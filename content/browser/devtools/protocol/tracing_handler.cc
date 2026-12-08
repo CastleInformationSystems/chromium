@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/342213636): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "content/browser/devtools/protocol/tracing_handler.h"
 
 #include <algorithm>
@@ -24,12 +19,14 @@
 #include "base/memory/ref_counted_memory.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/trace_event/memory_dump_manager.h"
-#include "base/trace_event/trace_event_impl.h"
+#include "base/trace_event/trace_event.h"
 #include "base/trace_event/traced_value.h"
 #include "base/trace_event/tracing_agent.h"
 #include "base/values.h"
@@ -52,6 +49,7 @@
 #include "content/public/browser/tracing_service.h"
 #include "content/public/browser/web_contents.h"
 #include "services/resource_coordinator/public/cpp/memory_instrumentation/memory_instrumentation.h"
+#include "services/resource_coordinator/public/mojom/memory_instrumentation/memory_instrumentation.mojom-shared.h"
 #include "services/tracing/public/cpp/perfetto/perfetto_config.h"
 #include "services/tracing/public/cpp/perfetto/perfetto_session.h"
 #include "services/tracing/public/cpp/perfetto/trace_packet_tokenizer.h"
@@ -98,9 +96,9 @@ std::string ConvertFromCamelCase(const std::string& in_str, char separator) {
 }
 
 base::Value ConvertDictKeyStyle(const base::Value& value) {
-  const base::Value::Dict* dict = value.GetIfDict();
+  const base::DictValue* dict = value.GetIfDict();
   if (dict) {
-    base::Value::Dict out;
+    base::DictValue out;
     for (auto kv : *dict) {
       out.Set(ConvertFromCamelCase(kv.first, '_'),
               ConvertDictKeyStyle(kv.second));
@@ -108,9 +106,9 @@ base::Value ConvertDictKeyStyle(const base::Value& value) {
     return base::Value(std::move(out));
   }
 
-  const base::Value::List* list = value.GetIfList();
+  const base::ListValue* list = value.GetIfList();
   if (list) {
-    base::Value::List out;
+    base::ListValue out;
     for (const auto& v : *list) {
       out.Append(ConvertDictKeyStyle(v));
     }
@@ -623,8 +621,7 @@ void TracingHandler::OnTraceDataCollected(
   const size_t messageSuffixSize = 10;
   message.reserve(message.size() + valid_trace_fragment.size() +
                   messageSuffixSize - trace_data_buffer_state_.offset);
-  message.append(valid_trace_fragment.c_str() +
-                 trace_data_buffer_state_.offset);
+  message.append(valid_trace_fragment, trace_data_buffer_state_.offset);
   message += "] } }";
 
   frontend_->sendRawNotification(
@@ -768,7 +765,7 @@ void TracingHandler::Start(
     base::trace_event::TraceConfig browser_config =
         base::trace_event::TraceConfig();
     if (config) {
-      base::Value::Dict dict;
+      base::DictValue dict;
       CHECK(crdtp::ConvertProtocolValue(*config, &dict));
       browser_config =
           GetTraceConfigFromDevToolsConfig(base::Value(std::move(dict)));
@@ -864,7 +861,6 @@ perfetto::TraceConfig TracingHandler::CreatePerfettoConfiguration(
       browser_config,
       /*privacy_filtering_enabled=*/false,
       /*convert_to_legacy_json=*/!proto_format,
-      perfetto::protos::gen::ChromeConfig::USER_INITIATED,
       /*json_agent_label_filter*/
       (proto_format || return_as_stream)
           ? ""
@@ -941,6 +937,12 @@ void TracingHandler::GetCategories(
   TracingController::GetInstance()->GetCategories(
       base::BindOnce(&TracingHandler::OnCategoriesReceived,
                      weak_factory_.GetWeakPtr(), std::move(callback)));
+}
+
+Response TracingHandler::GetTrackEventDescriptor(Binary* out_descriptor) {
+  *out_descriptor = Binary::fromVector(
+      TracingController::GetInstance()->GetTrackEventDescriptor());
+  return Response::Success();
 }
 
 void TracingHandler::OnRecordingEnabled(std::unique_ptr<StartCallback> callback,
@@ -1035,9 +1037,11 @@ void TracingHandler::RequestMemoryDump(
 
 void TracingHandler::OnMemoryDumpFinished(
     std::unique_ptr<RequestMemoryDumpCallback> callback,
-    bool success,
+    memory_instrumentation::mojom::RequestOutcome outcome,
     uint64_t dump_id) {
-  callback->sendSuccess(base::StringPrintf("0x%" PRIx64, dump_id), success);
+  callback->sendSuccess(
+      base::StringPrintf("0x%" PRIx64, dump_id),
+      outcome == memory_instrumentation::mojom::RequestOutcome::kSuccess);
 }
 
 void TracingHandler::OnFrameFromVideoConsumer(
@@ -1195,7 +1199,7 @@ bool TracingHandler::IsStartupTracingActive() {
 base::trace_event::TraceConfig TracingHandler::GetTraceConfigFromDevToolsConfig(
     const base::Value& devtools_config) {
   base::Value config = ConvertDictKeyStyle(devtools_config);
-  base::Value::Dict& config_dict = config.GetDict();
+  base::DictValue& config_dict = config.GetDict();
   if (std::string* mode = config_dict.FindString(kRecordModeParam)) {
     config_dict.Set(kRecordModeParam, ConvertFromCamelCase(*mode, '-'));
   }

@@ -7,30 +7,36 @@
 #include <memory>
 #include <utility>
 
+#include "ash/constants/ash_switches.h"
 #include "ash/shell.h"
 #include "ash/test/ash_test_helper.h"
 #include "ash/wm/tablet_mode/tablet_mode_controller.h"
 #include "base/check_deref.h"
 #include "base/functional/callback.h"
+#include "base/strings/strcat.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "build/config/chromebox_for_meetings/buildflags.h"
 #include "chrome/browser/ash/app_mode/kiosk_chrome_app_manager.h"
+#include "chrome/browser/ash/app_mode/kiosk_cryptohome_remover.h"
+#include "chrome/browser/ash/browser_delegate/browser_controller_impl.h"
 #include "chrome/browser/ash/input_method/input_method_configuration.h"
 #include "chrome/browser/ash/login/enrollment/mock_enrollment_launcher.h"
 #include "chrome/browser/ash/login/startup_utils.h"
 #include "chrome/browser/ash/login/wizard_context.h"
-#include "chrome/browser/ash/net/network_portal_detector_test_impl.h"
 #include "chrome/browser/ash/net/rollback_network_config/fake_rollback_network_config.h"
 #include "chrome/browser/ash/net/rollback_network_config/rollback_network_config_service.h"
+#include "chrome/browser/ash/policy/enrollment/auto_enrollment_type_checker.h"
 #include "chrome/browser/ash/profiles/signin_profile_handler.h"
-#include "chrome/browser/ash/settings/device_settings_cache.h"
 #include "chrome/browser/ash/settings/device_settings_test_helper.h"
+#include "chrome/browser/ash/settings/scoped_test_device_settings_service.h"
 #include "chrome/browser/ash/settings/scoped_testing_cros_settings.h"
 #include "chrome/browser/ash/settings/stats_reporting_controller.h"
 #include "chrome/browser/ash/wallpaper_handlers/test_wallpaper_fetcher_delegate.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/test_extension_system.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/browser/ui/ash/keyboard/chrome_keyboard_controller_client_test_helper.h"
 #include "chrome/browser/ui/ash/login/fake_login_display_host.h"
@@ -52,13 +58,17 @@
 #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
 #include "chromeos/ash/components/dbus/oobe_config/fake_oobe_configuration_client.h"
 #include "chromeos/ash/components/dbus/oobe_config/oobe_configuration_client.h"
+#include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/dbus/update_engine/fake_update_engine_client.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
 #include "chromeos/ash/components/login/auth/auth_events_recorder.h"
+#include "chromeos/ash/components/login/session/session_termination_manager.h"
 #include "chromeos/ash/components/network/network_handler_test_helper.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
+#include "chromeos/ash/components/settings/device_settings_cache.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #include "chromeos/ash/services/network_config/public/cpp/cros_network_config_test_helper.h"
+#include "components/ownership/mock_owner_key_util.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "components/user_manager/fake_user_manager.h"
@@ -66,6 +76,7 @@
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_web_contents_factory.h"
 #include "content/public/test/test_web_ui.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -112,11 +123,11 @@ constexpr StaticOobeScreenId kGaiaSigninScreen = GaiaScreenHandler::kScreenId;
 #endif  // !BUILDFLAG(PLATFORM_CFM)
 
 // Converts an arbitrary number of arguments to a list of `base::Value`.
-base::Value::List ToList() {
-  return base::Value::List();
+base::ListValue ToList() {
+  return base::ListValue();
 }
 template <typename A, typename... Args>
-base::Value::List ToList(A&& value, Args&&... values) {
+base::ListValue ToList(A&& value, Args&&... values) {
   auto list = ToList(values...);
   list.Insert(list.begin(), base::Value(std::move(value)));
   return list;
@@ -176,16 +187,36 @@ void CreateExtensionServiceFor(Profile* profile) {
 // be done to run unit tests, but is not directly related to the tests.
 class WizardControllerTestBase : public ::testing::Test {
  public:
-  WizardControllerTestBase() = default;
+  WizardControllerTestBase() {
+    // Stabilizes the behavior on branded build.
+    command_line_.GetProcessCommandLine()->AppendSwitchASCII(
+        ash::switches::kEnterpriseEnableUnifiedStateDetermination,
+        policy::AutoEnrollmentTypeChecker::kUnifiedStateDeterminationNever);
+  }
 
   void SetUp() override {
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(
+        test_url_loader_factory_.GetSafeWeakWrapper());
+
+    SessionManagerClient::InitializeFake();
+
+    DeviceSettingsService::Get()->StartProcessing(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        SessionManagerClient::Get(), new ownership::MockOwnerKeyUtil());
+    DeviceSettingsService::Get()->Load();
+
     profile_manager_ = std::make_unique<TestingProfileManager>(
         TestingBrowserProcess::GetGlobal());
+
+    browser_controller_ = std::make_unique<ash::BrowserControllerImpl>();
     network_handler_test_helper_ = std::make_unique<NetworkHandlerTestHelper>();
-    input_method::Initialize();
+    input_method::Initialize(TestingBrowserProcess::GetGlobal()->local_state(),
+                             TestingBrowserProcess::GetGlobal()
+                                 ->GetFeatures()
+                                 ->application_locale_storage());
     AshTestHelper::InitParams params;
     params.start_session = false;
-    params.local_state = profile_manager_->local_state()->Get();
+    params.local_state = TestingBrowserProcess::GetGlobal()->local_state();
     test_context_factories_ = std::make_unique<ui::TestContextFactories>(
         /*enable_pixel_output=*/false);
     ash_test_helper_ = std::make_unique<AshTestHelper>(
@@ -214,10 +245,9 @@ class WizardControllerTestBase : public ::testing::Test {
         std::make_unique<ScopedEnrollmentLauncherFactoryOverrideForTesting>(
             base::BindRepeating(FakeEnrollmentLauncher::Create,
                                 &mock_enrollment_launcher_));
-    network_portal_detector::InitializeForTesting(&network_portal_detector_);
     chromeos::TpmManagerClient::InitializeFake();
     StatsReportingController::Initialize(
-        profile_manager_->local_state()->Get());
+        TestingBrowserProcess::GetGlobal()->local_state());
     CreateExtensionServiceFor(profile_.get());
     CreateExtensionServiceFor(
         profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true));
@@ -232,13 +262,8 @@ class WizardControllerTestBase : public ::testing::Test {
   void TearDown() override {
     wallpaper_controller_client_.reset();
     auth_events_recorder_.reset();
-    extensions::ExtensionSystem::Get(profile_)->Shutdown();
-    extensions::ExtensionSystem::Get(
-        profile_->GetPrimaryOTRProfile(/*create_if_needed=*/false))
-        ->Shutdown();
     StatsReportingController::Shutdown();
     chromeos::TpmManagerClient::Shutdown();
-    network_portal_detector::InitializeForTesting(nullptr);
     enrollment_launcher_factory_.reset();
     OobeConfigurationClient::Shutdown();
     DBusThreadManager::Shutdown();
@@ -253,8 +278,15 @@ class WizardControllerTestBase : public ::testing::Test {
     // Need to call `StartTearDown` otherwise timezone resolver still registered
     // with prefs when we delete profile manager.
     TestingBrowserProcess::GetGlobal()->platform_part()->StartTearDown();
+
+    browser_controller_.reset();
     profile_ = nullptr;
     profile_manager_.reset();
+
+    DeviceSettingsService::Get()->StopProcessing();
+    SessionManagerClient::Shutdown();
+
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(nullptr);
   }
 
   void FakeInstallAttributesForDemoMode() {
@@ -266,14 +298,19 @@ class WizardControllerTestBase : public ::testing::Test {
   testing::NiceMock<MockEnrollmentLauncher> mock_enrollment_launcher_;
 
  private:
+  base::test::ScopedCommandLine command_line_;
+
   std::unique_ptr<base::test::TaskEnvironment> task_environment_ =
       std::make_unique<content::BrowserTaskEnvironment>(
           base::test::TaskEnvironment::ThreadingMode::MULTIPLE_THREADS,
           base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+  network::TestURLLoaderFactory test_url_loader_factory_;
 
+  ash::SessionTerminationManager session_termination_manager_;
   user_manager::TypedScopedUserManager<user_manager::FakeUserManager>
       fake_user_manager_{std::make_unique<user_manager::FakeUserManager>()};
   std::unique_ptr<TestingProfileManager> profile_manager_;
+  std::unique_ptr<ash::BrowserControllerImpl> browser_controller_;
   raw_ptr<Profile> profile_ = nullptr;
   std::unique_ptr<ui::TestContextFactories> test_context_factories_;
   std::unique_ptr<AshTestHelper> ash_test_helper_;
@@ -284,14 +321,18 @@ class WizardControllerTestBase : public ::testing::Test {
   std::unique_ptr<NetworkHandlerTestHelper> network_handler_test_helper_;
   std::unique_ptr<ChromeKeyboardControllerClientTestHelper>
       chrome_keyboard_controller_client_test_helper_;
+  ash::ScopedTestDeviceSettingsService device_settings_service_;
   ScopedTestingCrosSettings settings_;
-  KioskChromeAppManager kiosk_chrome_app_manager_;
+  KioskCryptohomeRemover kiosk_cryptohome_remover_{
+      TestingBrowserProcess::GetGlobal()->local_state()};
+  KioskChromeAppManager kiosk_chrome_app_manager_{
+      TestingBrowserProcess::GetGlobal()->local_state(),
+      TestingBrowserProcess::GetGlobal()->shared_url_loader_factory(),
+      &kiosk_cryptohome_remover_};
   ScopedStubInstallAttributes scoped_stub_install_attributes_;
-  ash::ScopedDeviceSettingsTestHelper device_settings_test_helper_;
   ash::system::ScopedFakeStatisticsProvider statistics_provider_;
   std::unique_ptr<ScopedEnrollmentLauncherFactoryOverrideForTesting>
       enrollment_launcher_factory_;
-  NetworkPortalDetectorTestImpl network_portal_detector_;
   std::unique_ptr<AuthEventsRecorder> auth_events_recorder_;
   std::unique_ptr<WallpaperControllerClientImpl> wallpaper_controller_client_;
 };
@@ -317,13 +358,14 @@ class WizardControllerTest : public WizardControllerTestBase {
     fake_update_engine_client_ = UpdateEngineClient::InitializeFakeForTest();
 
     auto wizard_controller = std::make_unique<WizardController>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        TestingBrowserProcess::GetGlobal()
+            ->GetFeatures()
+            ->application_locale_storage(),
+        TestingBrowserProcess::GetGlobal()->shared_url_loader_factory(),
         fake_login_display_host_->GetWizardContext());
     wizard_controller_ = wizard_controller.get();
     fake_login_display_host_->SetWizardController(std::move(wizard_controller));
-    test_url_loader_factory_ =
-        std::make_unique<network::TestURLLoaderFactory>();
-    wizard_controller_->SetSharedURLLoaderFactoryForTesting(
-        test_url_loader_factory_->GetSafeWeakWrapper());
 
     // Make sure to test OOBE on an "official" build.
     OverrideBranding(/*is_branded=*/true);
@@ -333,7 +375,6 @@ class WizardControllerTest : public WizardControllerTestBase {
     cros_network_config_test_helper_.network_state_helper()
         .ResetDevicesAndServices();
 
-    test_url_loader_factory_.reset();
     wizard_controller_ = nullptr;
     fake_update_engine_client_ = nullptr;
     fake_login_display_host_.reset();
@@ -396,7 +437,6 @@ class WizardControllerTest : public WizardControllerTestBase {
   network_config::CrosNetworkConfigTestHelper cros_network_config_test_helper_;
   std::unique_ptr<FakeLoginDisplayHost> fake_login_display_host_;
   std::unique_ptr<content::TestWebContentsFactory> web_contents_factory_;
-  std::unique_ptr<network::TestURLLoaderFactory> test_url_loader_factory_;
   SigninProfileHandler signing_profile_handler_;
 };
 
@@ -549,7 +589,7 @@ TEST_F(WizardControllerAfterRollbackTest, ImportNetworkConfigAfterRollback) {
   ASSERT_TRUE(imported_config != nullptr);
   ASSERT_TRUE(imported_config->is_dict());
 
-  const base::Value::List* network_list =
+  const base::ListValue* network_list =
       imported_config->GetDict().FindList("NetworkConfigurations");
   ASSERT_TRUE(network_list);
 

@@ -2,9 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'chrome://tab-search.top-chrome/tab_search.js';
+
+import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {MetricsReporterImpl} from 'chrome://resources/js/metrics_reporter/metrics_reporter.js';
 import type {ProfileData, RecentlyClosedTab, Tab, TabSearchItemElement, TabSearchPageElement} from 'chrome://tab-search.top-chrome/tab_search.js';
-import {TabGroupColor, TabSearchApiProxyImpl} from 'chrome://tab-search.top-chrome/tab_search.js';
+import {SEARCH_QUERY_MAX_LENGTH, TabGroupColor, TabSearchApiProxyImpl} from 'chrome://tab-search.top-chrome/tab_search.js';
 import {assertEquals, assertFalse, assertGT, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {keyDownOn} from 'chrome://webui-test/keyboard_mock_interactions.js';
 import {MockedMetricsReporter} from 'chrome://webui-test/mocked_metrics_reporter.js';
@@ -77,6 +80,7 @@ suite('TabSearchAppTest', () => {
         {
           windows: [{
             active: true,
+            isHostWindow: true,
             height: SAMPLE_WINDOW_HEIGHT,
             tabs: generateSampleTabsFromSiteNames(['OpenTab1'], true),
           }],
@@ -121,6 +125,7 @@ suite('TabSearchAppTest', () => {
         createProfileData({
           windows: [{
             active: true,
+            isHostWindow: true,
             height: SAMPLE_WINDOW_HEIGHT,
             tabs: generateSampleTabsFromSiteNames(['OpenTab1'], true),
           }],
@@ -141,6 +146,16 @@ suite('TabSearchAppTest', () => {
     assertNotEquals(
         -1, tabSearchPage.getSelectedTabIndex(),
         'No default selection in the presence of data');
+  });
+
+  test('Search text has an upper limit', async () => {
+    await setupTest(createProfileData());
+    // Ensure an upper limit exists, to prevent errors like
+    // "SyntaxError: Invalid regular expression: ..."
+    assertEquals(
+        SEARCH_QUERY_MAX_LENGTH,
+        Number.parseInt(
+            tabSearchPage.getSearchInput().getAttribute('maxlength')!, 10));
   });
 
   test('Search text changes tab items', async () => {
@@ -166,6 +181,7 @@ suite('TabSearchAppTest', () => {
         createProfileData({
           windows: [{
             active: true,
+            isHostWindow: true,
             height: SAMPLE_WINDOW_HEIGHT,
             tabs: generateSampleTabsFromSiteNames(['Open sample tab'], true),
           }],
@@ -206,11 +222,16 @@ suite('TabSearchAppTest', () => {
   test('Click on tab item triggers actions', async () => {
     const tabData = createTab({
       title: 'Google',
-      url: {url: 'https://www.google.com'},
+      url: 'https://www.google.com',
       lastActiveTimeTicks: {internalValue: BigInt(4)},
     });
     await setupTest(createProfileData({
-      windows: [{active: true, height: SAMPLE_WINDOW_HEIGHT, tabs: [tabData]}],
+      windows: [{
+        active: true,
+        isHostWindow: true,
+        height: SAMPLE_WINDOW_HEIGHT,
+        tabs: [tabData],
+      }],
     }));
 
     const tabSearchItem =
@@ -230,7 +251,7 @@ suite('TabSearchAppTest', () => {
     const tabData: RecentlyClosedTab = {
       tabId: 100,
       title: 'PayPal',
-      url: {url: 'https://www.paypal.com'},
+      url: 'https://www.paypal.com',
       lastActiveElapsedText: '',
       lastActiveTime: {internalValue: BigInt(11)},
       groupId: null,
@@ -239,10 +260,11 @@ suite('TabSearchAppTest', () => {
     await setupTest(createProfileData({
       windows: [{
         active: true,
+        isHostWindow: true,
         height: SAMPLE_WINDOW_HEIGHT,
         tabs: [createTab({
           title: 'Google',
-          url: {url: 'https://www.google.com'},
+          url: 'https://www.google.com',
           lastActiveTimeTicks: {internalValue: BigInt(4)},
         })],
       }],
@@ -275,10 +297,11 @@ suite('TabSearchAppTest', () => {
     await setupTest(createProfileData({
       windows: [{
         active: true,
+        isHostWindow: true,
         height: SAMPLE_WINDOW_HEIGHT,
         tabs: [createTab({
           title: 'Google',
-          url: {url: 'https://www.google.com'},
+          url: 'https://www.google.com',
           lastActiveTimeTicks: {internalValue: BigInt(4)},
         })],
       }],
@@ -299,7 +322,12 @@ suite('TabSearchAppTest', () => {
 
   test('Keyboard navigation on an empty list', async () => {
     await setupTest(createProfileData({
-      windows: [{active: true, height: SAMPLE_WINDOW_HEIGHT, tabs: []}],
+      windows: [{
+        active: true,
+        isHostWindow: true,
+        height: SAMPLE_WINDOW_HEIGHT,
+        tabs: [],
+      }],
     }));
 
     const searchField = tabSearchPage.$.searchField;
@@ -411,6 +439,7 @@ suite('TabSearchAppTest', () => {
     testProxy.getCallbackRouterRemote().tabsChanged(createProfileData({
       windows: [{
         active: true,
+        isHostWindow: true,
         height: SAMPLE_WINDOW_HEIGHT,
         tabs: [testData.windows[0]!.tabs[0]!],
       }],
@@ -426,12 +455,13 @@ suite('TabSearchAppTest', () => {
         tabSearchPage.$.tabsList.querySelector<TabSearchItemElement>(
             'tab-search-item[id="1"]')!;
     assertEquals('Google', tabSearchItem.data.tab.title);
-    assertEquals('https://www.google.com', tabSearchItem.data.tab.url.url);
+    assertEquals('https://www.google.com', tabSearchItem.data.tab.url);
     const updatedTab: Tab = createTab({
       lastActiveTimeTicks: {internalValue: BigInt(5)},
     });
     const tabUpdateInfo = {
       inActiveWindow: true,
+      inHostWindow: true,
       tab: updatedTab,
     };
     testProxy.getCallbackRouterRemote().tabUpdated(tabUpdateInfo);
@@ -441,7 +471,7 @@ suite('TabSearchAppTest', () => {
     tabSearchItem =
         tabSearchPage.$.tabsList.querySelector('tab-search-item[id="1"]')!;
     assertEquals(updatedTab.title, tabSearchItem.data.tab.title);
-    assertEquals(updatedTab.url.url, tabSearchItem.data.tab.url.url);
+    assertEquals(updatedTab.url, tabSearchItem.data.tab.url);
     assertEquals('www.example.com', tabSearchItem.data.hostname);
   });
 
@@ -449,6 +479,7 @@ suite('TabSearchAppTest', () => {
     await setupTest(createProfileData({
       windows: [{
         active: true,
+        isHostWindow: true,
         height: SAMPLE_WINDOW_HEIGHT,
         tabs: generateSampleTabsFromSiteNames(['OpenTab1'], true),
       }],
@@ -461,6 +492,7 @@ suite('TabSearchAppTest', () => {
     });
     const tabUpdateInfo = {
       inActiveWindow: true,
+      inHostWindow: true,
       tab: updatedTab,
     };
     testProxy.getCallbackRouterRemote().tabUpdated(tabUpdateInfo);
@@ -494,6 +526,7 @@ suite('TabSearchAppTest', () => {
     await setupTest(createProfileData({
       windows: [{
         active: true,
+        isHostWindow: true,
         height: SAMPLE_WINDOW_HEIGHT,
         tabs:
             generateSampleTabsFromSiteNames(['SampleTab', 'SampleTab2'], true),
@@ -508,7 +541,7 @@ suite('TabSearchAppTest', () => {
         groupId: null,
         tabId: 3,
         title: `SampleTab`,
-        url: {url: 'https://www.sampletab.com'},
+        url: 'https://www.sampletab.com',
         lastActiveTime: {internalValue: BigInt(3)},
         lastActiveElapsedText: '',
       }],
@@ -614,15 +647,15 @@ suite('TabSearchAppTest', () => {
     });
   });
 
-  test('Verify notifySearchUiReadyToShow() is called correctly', async () => {
+  test('Verify maybeShowUi() is called correctly', async () => {
     await setupTest(createProfileData());
 
     // Make sure that tab data has been received.
     verifyTabIds(queryRows(), [1, 5, 6, 2, 3, 4]);
 
-    // Ensure that notifySearchUiReadyToShow() has been called after the
+    // Ensure that maybeShowUi() has been called after the
     // initial data has been rendered.
-    await testProxy.whenCalled('notifySearchUiReadyToShow');
+    await testProxy.whenCalled('maybeShowUi');
 
     // Force a change to filtered tab data that would result in a
     // re-render.
@@ -630,8 +663,8 @@ suite('TabSearchAppTest', () => {
     await microtasksFinished();
     verifyTabIds(queryRows(), [2]);
 
-    // |notifySearchUiReadyToShow()| should still have only been called once.
-    assertEquals(1, testProxy.getCallCount('notifySearchUiReadyToShow'));
+    // |maybeShowUi()| should still have only been called once.
+    assertEquals(1, testProxy.getCallCount('maybeShowUi'));
   });
 
   test('Sort by most recent active tabs', async () => {
@@ -640,31 +673,46 @@ suite('TabSearchAppTest', () => {
         index: 0,
         tabId: 1,
         title: 'Google',
-        url: {url: 'https://www.google.com'},
+        url: 'https://www.google.com',
         lastActiveTimeTicks: {internalValue: BigInt(2)},
       }),
       createTab({
         index: 1,
         tabId: 2,
         title: 'Bing',
-        url: {url: 'https://www.bing.com'},
-        lastActiveTimeTicks: {internalValue: BigInt(4)},
+        url: 'https://www.bing.com',
+        lastActiveTimeTicks: {internalValue: BigInt(5)},
         active: true,
+        visible: true,
       }),
       createTab({
         index: 2,
         tabId: 3,
+        title: 'Gmail',
+        url: 'https://www.gmail.com',
+        lastActiveTimeTicks: {internalValue: BigInt(4)},
+        active: false,
+        visible: true,
+      }),
+      createTab({
+        index: 3,
+        tabId: 4,
         title: 'Yahoo',
-        url: {url: 'https://www.yahoo.com'},
+        url: 'https://www.yahoo.com',
         lastActiveTimeTicks: {internalValue: BigInt(3)},
       }),
     ];
 
     // Move active tab to the bottom of the list.
     await setupTest(createProfileData({
-      windows: [{active: true, height: SAMPLE_WINDOW_HEIGHT, tabs}],
+      windows: [{
+        active: true,
+        isHostWindow: true,
+        height: SAMPLE_WINDOW_HEIGHT,
+        tabs,
+      }],
     }));
-    verifyTabIds(queryRows(), [3, 1, 2]);
+    verifyTabIds(queryRows(), [4, 1, 2, 3]);
   });
 
   test('Tab associated with TabGroup data', async () => {
@@ -673,7 +721,7 @@ suite('TabSearchAppTest', () => {
       createTab({
         groupId: token,
         title: 'Google',
-        url: {url: 'https://www.google.com'},
+        url: 'https://www.google.com',
         lastActiveTimeTicks: {internalValue: BigInt(2)},
       }),
     ];
@@ -684,7 +732,12 @@ suite('TabSearchAppTest', () => {
     };
 
     await setupTest(createProfileData({
-      windows: [{active: true, height: SAMPLE_WINDOW_HEIGHT, tabs}],
+      windows: [{
+        active: true,
+        isHostWindow: true,
+        height: SAMPLE_WINDOW_HEIGHT,
+        tabs,
+      }],
       tabGroups: [tabGroup],
     }));
 
@@ -699,6 +752,7 @@ suite('TabSearchAppTest', () => {
     await setupTest(createProfileData({
       windows: [{
         active: true,
+        isHostWindow: true,
         height: SAMPLE_WINDOW_HEIGHT,
         tabs: generateSampleTabsFromSiteNames(['SampleOpenTab'], true),
       }],
@@ -790,5 +844,43 @@ suite('TabSearchAppTest', () => {
     // Assert switchToTab() was called appropriately for an unfiltered tab list.
     const [tabInfo] = await testProxy.whenCalled('switchToTab');
     assertEquals(1, tabInfo.tabId);
+  });
+
+  test('Handles file URLs', async () => {
+    await setupTest(createProfileData({
+      windows: [{
+        active: true,
+        isHostWindow: true,
+        height: SAMPLE_WINDOW_HEIGHT,
+        tabs: [createTab({
+          title: 'My file',
+          url: 'file:///home',
+          lastActiveTimeTicks: {internalValue: BigInt(4)},
+        })],
+      }],
+    }));
+    const tabSearchItem =
+        tabSearchPage.$.tabsList.querySelector('tab-search-item')!;
+    assertEquals(
+        loadTimeData.getString('fileUrlSource'), tabSearchItem.data.hostname);
+  });
+
+  test('Handles blob URLs', async () => {
+    await setupTest(createProfileData({
+      windows: [{
+        active: true,
+        isHostWindow: true,
+        height: SAMPLE_WINDOW_HEIGHT,
+        tabs: [createTab({
+          title: 'My blob',
+          url: 'blob:null/foo',
+          lastActiveTimeTicks: {internalValue: BigInt(4)},
+        })],
+      }],
+    }));
+    const tabSearchItem =
+        tabSearchPage.$.tabsList.querySelector('tab-search-item')!;
+    assertEquals(
+        loadTimeData.getString('blobUrlSource'), tabSearchItem.data.hostname);
   });
 });

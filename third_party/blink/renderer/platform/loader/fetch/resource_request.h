@@ -38,6 +38,7 @@
 #include "net/filter/source_stream_type.h"
 #include "net/storage_access_api/status.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
+#include "services/network/public/cpp/fetch_retry_options.h"
 #include "services/network/public/mojom/attribution.mojom-blink.h"
 #include "services/network/public/mojom/chunked_data_pipe_getter.mojom-blink-forward.h"
 #include "services/network/public/mojom/cors.mojom-blink-forward.h"
@@ -49,6 +50,7 @@
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink-forward.h"
 #include "third_party/blink/public/platform/resource_request_blocked_reason.h"
 #include "third_party/blink/public/platform/web_url_request_extra_data.h"
+#include "third_party/blink/renderer/platform/loader/fetch/ad_tagging_utils.h"
 #include "third_party/blink/renderer/platform/loader/fetch/render_blocking_behavior.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_load_priority.h"
 #include "third_party/blink/renderer/platform/network/http_header_map.h"
@@ -66,6 +68,7 @@ namespace blink {
 
 class FeatureContext;
 class EncodedFormData;
+struct IntegrityMetadataSet;
 
 // ResourceRequestHead represents request without request body.
 // See ResourceRequest below to see what request is.
@@ -167,10 +170,10 @@ class PLATFORM_EXPORT ResourceRequestHead {
 
   // The chain of URLs seen during navigation redirects.  This should only
   // contain values if the mode is `RedirectMode::kNavigate`.
-  const WTF::Vector<KURL>& NavigationRedirectChain() const {
+  const Vector<KURL>& NavigationRedirectChain() const {
     return navigation_redirect_chain_;
   }
-  void SetNavigationRedirectChain(const WTF::Vector<KURL>& value) {
+  void SetNavigationRedirectChain(const Vector<KURL>& value) {
     navigation_redirect_chain_ = value;
   }
 
@@ -291,6 +294,16 @@ class PLATFORM_EXPORT ResourceRequestHead {
                    : std::nullopt;
   }
 
+  bool HasFetchRetryOptions() const { return fetch_retry_options_.has_value(); }
+  const std::optional<network::FetchRetryOptions>& FetchRetryOptions() const {
+    return fetch_retry_options_;
+  }
+
+  void SetFetchRetryOptions(
+      const network::FetchRetryOptions& fetch_retry_options) {
+    fetch_retry_options_ = fetch_retry_options;
+  }
+
   // True if the request should be considered for computing and attaching the
   // topics headers.
   bool GetBrowsingTopics() const { return browsing_topics_; }
@@ -406,10 +419,10 @@ class PLATFORM_EXPORT ResourceRequestHead {
   const String& GetFetchIntegrity() const { return fetch_integrity_; }
   void SetFetchIntegrity(const String& integrity, const FeatureContext*);
 
-  // The list of expected signatures is set as a side-effect of
-  // `SetFetchIntegrity()`.
-  const WTF::Vector<String>& GetExpectedSignatures() const {
-    return expected_signatures_;
+  // This is also called as a side-effect of `SetFetchIntegrity()`.
+  void SetExpectedPublicKeys(const IntegrityMetadataSet&);
+  const Vector<Vector<uint8_t>>& GetExpectedPublicKeys() const {
+    return expected_public_keys_;
   }
 
   bool CacheControlContainsNoCache() const;
@@ -434,8 +447,20 @@ class PLATFORM_EXPORT ResourceRequestHead {
     return suggested_filename_;
   }
 
-  void SetIsAdResource() { is_ad_resource_ = true; }
-  bool IsAdResource() const { return is_ad_resource_; }
+  void SetIsAdResource(AdProvenance ad_provenance = NoProvenance{}) {
+    // Only update `ad_provenance_` if it wasn't set.
+    // TODO(crbug.com/490396399): Ideally, we should ensure `SetIsAdResource` is
+    // only called once.
+    if (!ad_provenance_.has_value()) {
+      ad_provenance_ = std::move(ad_provenance);
+    }
+  }
+
+  bool IsAdResource() const { return ad_provenance_.has_value(); }
+
+  const std::optional<AdProvenance>& GetAdProvenance() const {
+    return ad_provenance_;
+  }
 
   void SetUpgradeIfInsecure(bool upgrade_if_insecure) {
     upgrade_if_insecure_ = upgrade_if_insecure;
@@ -673,6 +698,16 @@ class PLATFORM_EXPORT ResourceRequestHead {
 #endif
   }
 
+  bool AllowsDeviceBoundSessionRegistration() const {
+    return allows_device_bound_session_registration_;
+  }
+
+  void SetAllowsDeviceBoundSessionRegistration(
+      bool allows_device_bound_session_registration) {
+    allows_device_bound_session_registration_ =
+        allows_device_bound_session_registration;
+  }
+
  private:
   const CacheControlHeader& GetCacheControlHeader() const;
 
@@ -686,7 +721,7 @@ class PLATFORM_EXPORT ResourceRequestHead {
   scoped_refptr<const SecurityOrigin> top_frame_origin_;
 
   scoped_refptr<const SecurityOrigin> requestor_origin_;
-  WTF::Vector<KURL> navigation_redirect_chain_;
+  Vector<KURL> navigation_redirect_chain_;
   scoped_refptr<const SecurityOrigin> isolated_world_origin_;
 
   AtomicString http_method_;
@@ -707,7 +742,6 @@ class PLATFORM_EXPORT ResourceRequestHead {
   bool site_for_cookies_set_ : 1;
   bool is_form_submission_ : 1;
   bool priority_incremental_ : 1;
-  bool is_ad_resource_ : 1;
   bool upgrade_if_insecure_ : 1;
   bool is_revalidating_ : 1;
   bool is_automatic_upgrade_ : 1;
@@ -725,8 +759,9 @@ class PLATFORM_EXPORT ResourceRequestHead {
   bool prefetch_maybe_for_top_level_navigation_ : 1;
   // Indicate the state of CompressionDictionaryTransport feature. When it is
   // true, `use-as-dictionary` response HTTP header may be processed.
-  // TODO(crbug.com/1413922): Remove this flag when we launch
-  // CompressionDictionaryTransport feature.
+  // TODO(crbug.com/40255884): Remove this flag when the
+  // CompressionDictionaryTransport feature can no longer be disabled by
+  // feature flag or enterprise policy.
   bool shared_dictionary_writer_enabled_ : 1;
   bool requires_upgrade_for_loader_ : 1;
   mojom::blink::FetchCacheMode cache_mode_;
@@ -742,14 +777,16 @@ class PLATFORM_EXPORT ResourceRequestHead {
   network::mojom::RedirectMode redirect_mode_;
   // Exposed as Request.integrity in Service Workers
   String fetch_integrity_;
-  // Signature expectations extracted from `fetch_integrity_`
-  WTF::Vector<String> expected_signatures_;
+  // Public key expectations extracted from `integrity_`
+  Vector<Vector<uint8_t>> expected_public_keys_;
   String referrer_string_;
   network::mojom::ReferrerPolicy referrer_policy_;
   network::mojom::CorsPreflightPolicy cors_preflight_policy_;
   std::optional<RedirectInfo> redirect_info_;
   std::optional<network::mojom::blink::TrustTokenParams> trust_token_params_;
   network::mojom::IPAddressSpace target_address_space_;
+
+  std::optional<AdProvenance> ad_provenance_;
 
   std::optional<String> suggested_filename_;
 
@@ -823,9 +860,16 @@ class PLATFORM_EXPORT ResourceRequestHead {
   // TODO(crbug.com/382527001): Consider merge this field with `keepalive_`.
   std::optional<base::UnguessableToken> keepalive_token_;
 
+  std::optional<network::FetchRetryOptions> fetch_retry_options_;
+
 #if DCHECK_IS_ON()
   bool is_set_url_allowed_ = true;
 #endif
+
+  // Whether this request is allowed to register new device bound
+  // sessions or accept challenges on device bound sessions (e.g. due to
+  // an Origin Trial)
+  bool allows_device_bound_session_registration_ = false;
 };
 
 class PLATFORM_EXPORT ResourceRequestBody {

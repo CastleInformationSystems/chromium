@@ -4,26 +4,31 @@
 
 package org.chromium.chrome.browser.hub;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
+import static org.chromium.build.NullUtil.assumeNonNull;
 
 import com.google.common.collect.ImmutableMap;
 
 import org.chromium.base.Callback;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.supplier.LazyOneshotSupplier;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 
 /** Implementation of {@link PaneManager} for managing {@link Pane}s. */
+@NullMarked
 public class PaneManagerImpl implements PaneManager {
-    private final ObservableSupplierImpl<Pane> mCurrentPaneSupplierImpl =
-            new ObservableSupplierImpl<>();
+    private final SettableMonotonicObservableSupplier<Pane> mCurrentPaneSupplierImpl =
+            ObservableSuppliers.createMonotonic();
     private final ImmutableMap<Integer, LazyOneshotSupplier<Pane>> mPanes;
-    private final ObservableSupplier<Boolean> mHubVisibilitySupplier;
+    private final NonNullObservableSupplier<Boolean> mHubVisibilitySupplier;
     private final Callback<Boolean> mHubVisibilityObserver;
     private final PaneTransitionHelper mPaneTransitionHelper;
     private final PaneOrderController mPaneOrderController;
+    private final @PaneId int mDefaultPaneId;
 
     /**
      * Create a {@link PaneManagerImpl}.
@@ -31,15 +36,19 @@ public class PaneManagerImpl implements PaneManager {
      * @param paneListBuilder The {@link PaneListBuilder} consumed to build the list of {@link
      *     Pane}s to manage.
      * @param hubVisibilitySupplier The supplier for visibility of the Hub.
+     * @param defaultPaneId The default pane's Id.
      */
     public PaneManagerImpl(
-            PaneListBuilder paneListBuilder, ObservableSupplier<Boolean> hubVisibilitySupplier) {
+            PaneListBuilder paneListBuilder,
+            NonNullObservableSupplier<Boolean> hubVisibilitySupplier,
+            @PaneId int defaultPaneId) {
         mPanes = paneListBuilder.build();
         mHubVisibilitySupplier = hubVisibilitySupplier;
         mHubVisibilityObserver = this::onHubVisibilityChanged;
-        mHubVisibilitySupplier.addObserver(mHubVisibilityObserver);
+        mHubVisibilitySupplier.addSyncObserverAndPostIfNonNull(mHubVisibilityObserver);
         mPaneTransitionHelper = new PaneTransitionHelper(this);
         mPaneOrderController = paneListBuilder.getPaneOrderController();
+        mDefaultPaneId = defaultPaneId;
     }
 
     /** Destroys the {@link PaneManager}. */
@@ -55,19 +64,19 @@ public class PaneManagerImpl implements PaneManager {
     }
 
     @Override
-    public @NonNull PaneOrderController getPaneOrderController() {
+    public PaneOrderController getPaneOrderController() {
         return mPaneOrderController;
     }
 
     @Override
-    public @NonNull ObservableSupplier<Pane> getFocusedPaneSupplier() {
+    public MonotonicObservableSupplier<Pane> getFocusedPaneSupplier() {
         return mCurrentPaneSupplierImpl;
     }
 
     @Override
     public boolean focusPane(@PaneId int paneId) {
         Pane nextPane = getPaneForId(paneId);
-        if (nextPane == null || !nextPane.getReferenceButtonDataSupplier().hasValue()) {
+        if (nextPane == null || nextPane.getReferenceButtonDataSupplier().get() == null) {
             return false;
         }
 
@@ -77,11 +86,11 @@ public class PaneManagerImpl implements PaneManager {
         RecordHistogram.recordEnumeratedHistogram("Android.Hub.PaneFocused", paneId, PaneId.COUNT);
 
         mCurrentPaneSupplierImpl.set(nextPane);
-        if (isHubVisible()) {
+        if (mHubVisibilitySupplier.get()) {
             mPaneTransitionHelper.processTransition(nextPane.getPaneId(), LoadHint.HOT);
         }
 
-        if (previousPane != null && isHubVisible()) {
+        if (previousPane != null && mHubVisibilitySupplier.get()) {
             mPaneTransitionHelper.queueTransition(previousPane.getPaneId(), LoadHint.WARM);
         }
         return true;
@@ -103,8 +112,14 @@ public class PaneManagerImpl implements PaneManager {
         return pane;
     }
 
-    private boolean isHubVisible() {
-        return Boolean.TRUE.equals(mHubVisibilitySupplier.get());
+    @Override
+    public @Nullable Pane getDefaultPane() {
+        return getPaneForId(getDefaultPaneId());
+    }
+
+    @Override
+    public @PaneId int getDefaultPaneId() {
+        return mDefaultPaneId;
     }
 
     private void onHubVisibilityChanged(boolean isVisible) {
@@ -114,18 +129,20 @@ public class PaneManagerImpl implements PaneManager {
         boolean hasCurrentPane = currentPane != null;
         if (hasCurrentPane) {
             mPaneTransitionHelper.processTransition(
-                    currentPane.getPaneId(), isVisible ? LoadHint.HOT : LoadHint.WARM);
+                    assumeNonNull(currentPane).getPaneId(),
+                    isVisible ? LoadHint.HOT : LoadHint.WARM);
         }
 
         for (int paneId : mPanes.keySet()) {
-            if (hasCurrentPane && currentPane.getPaneId() == paneId) continue;
+            if (hasCurrentPane && assumeNonNull(currentPane).getPaneId() == paneId) continue;
 
             mPaneTransitionHelper.queueTransition(paneId, loadHint);
         }
 
         // Queue this as the last transition in case the user quickly returns.
         if (hasCurrentPane && !isVisible) {
-            mPaneTransitionHelper.queueTransition(currentPane.getPaneId(), LoadHint.COLD);
+            mPaneTransitionHelper.queueTransition(
+                    assumeNonNull(currentPane).getPaneId(), LoadHint.COLD);
         }
     }
 }

@@ -9,7 +9,9 @@ import os
 import sys
 import xml.dom.minidom
 
-import xml_utils
+import setup_modules
+
+import chromium_src.tools.metrics.common.xml_utils as xml_utils
 
 
 def ValidateTokenInFile(xml_path: str) -> bool:

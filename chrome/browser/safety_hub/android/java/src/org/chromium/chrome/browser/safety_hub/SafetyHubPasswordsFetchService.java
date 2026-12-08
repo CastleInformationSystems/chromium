@@ -4,26 +4,30 @@
 
 package org.chromium.chrome.browser.safety_hub;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
 import org.chromium.base.TimeUtils;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.password_manager.PasswordCheckReferrer;
 import org.chromium.chrome.browser.password_manager.PasswordManagerHelper;
 import org.chromium.chrome.browser.password_manager.PasswordManagerUtilBridge;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.components.prefs.PrefService;
+import org.chromium.components.signin.AccountManagerFacade;
+import org.chromium.components.signin.AccountManagerFacadeProvider;
 
 /** Manages fetching and setting the password information for Safety Hub. */
+@NullMarked
 public class SafetyHubPasswordsFetchService {
     private static final long CHECKUP_COOL_DOWN_PERIOD_IN_MS =
             60 * TimeUtils.MILLISECONDS_PER_MINUTE;
 
-    @NonNull private final PrefService mPrefService;
-    @NonNull private final PasswordManagerHelper mPasswordManagerHelper;
+    private final PrefService mPrefService;
+    private final PasswordManagerHelper mPasswordManagerHelper;
+    private final AccountManagerFacade mAccountManagerFacade;
 
     /**
      * These booleans indicate if the specific type of passwords count has returned. They are used
@@ -54,6 +58,7 @@ public class SafetyHubPasswordsFetchService {
         mPasswordManagerHelper = passwordManagerHelper;
         mPrefService = prefService;
         mAccount = account;
+        mAccountManagerFacade = AccountManagerFacadeProvider.getInstance();
     }
 
     public void setAccount(@Nullable String account) {
@@ -87,25 +92,36 @@ public class SafetyHubPasswordsFetchService {
      * also triggers several calls to GMSCore to fetch the compromised, weak and reuse password
      * counts.
      *
-     * <p>The password checkup has a holdback period of one hour. In other words, if the client has
+     * <p>The password checkup has a cool down period of one hour. In other words, if the client has
      * made a password checkup call to GMSCore for this account in the last hour, then it assumes
      * the results are still fresh and they can be reused.
      *
-     * <p>`onFinishedCallback` runs either: (1) on success, when all password counts have
+     * <p>{@code onFinishedCallback} runs either: (1) on success, when all password counts have
      * successfully been returned and the appropriate preferences have been updated with the
      * results; or (2) if any error has occurred either when running the checkup or fetching the
      * counts.
+     *
+     * @return {@code true} if the checkup will be performed by GMSCore. Otherwise, returns {@code
+     *     false}, e.g. when the last checkup results are within the cool down period.
      */
-    public void runPasswordCheckup(Callback<Boolean> onFinishedCallback) {
+    public boolean runPasswordCheckup(Callback<Boolean> onFinishedCallback) {
         if (!canPerformFetch()) {
             clearPrefs();
             onFinishedCallback.onResult(/* errorOccurred */ true);
-            return;
+            return false;
         }
 
-        if (getTimeSinceLastCheckupInMs() <= CHECKUP_COOL_DOWN_PERIOD_IN_MS) {
+        boolean inCoolDownPeriod = getTimeSinceLastCheckupInMs() <= CHECKUP_COOL_DOWN_PERIOD_IN_MS;
+
+        if (inCoolDownPeriod) {
             onFinishedCallback.onResult(/* errorOccurred */ false);
-            return;
+            return false;
+        }
+
+        if (noAccountsOnDevice()) {
+            clearPrefsIfCheckUpLongAgo();
+            onFinishedCallback.onResult(/* errorOccurred */ true);
+            return false;
         }
 
         mPasswordManagerHelper.runPasswordCheckupInBackground(
@@ -118,39 +134,57 @@ public class SafetyHubPasswordsFetchService {
                     fetchPasswordsCount(onFinishedCallback);
                 },
                 error -> {
-                    // If the last check up was performed a long time ago, then don't reuse the
-                    // counts.
-                    if (getTimeSinceLastCheckupInMs()
-                            > (SafetyHubFetchService.SAFETY_HUB_JOB_INTERVAL_IN_DAYS
-                                    * TimeUtils.MILLISECONDS_PER_DAY)) {
-                        clearPrefs();
-                    }
+                    clearPrefsIfCheckUpLongAgo();
                     onFinishedCallback.onResult(/* errorOccurred */ true);
                 });
+
+        return true;
     }
 
     /** Returns true if a password fetch can be performed, namely if GMSCore can be called. */
     public boolean canPerformFetch() {
-        return ChromeFeatureList.isEnabled(ChromeFeatureList.SAFETY_HUB) && canUseUpm();
+        return PasswordManagerUtilBridge.isPasswordManagerAvailable();
     }
 
     public void clearPrefs() {
         mPrefService.clearPref(getBreachedPreference());
         mPrefService.clearPref(getWeakPreference());
         mPrefService.clearPref(getReusedPreference());
+        if (mAccount == null) {
+            mPrefService.clearPref(getLastTimeInMsCheckCompletedPreference());
+        }
+    }
+
+    /**
+     * Clears the count preferences if the last check up was performed a long time ago, so they
+     * don't get reused.
+     */
+    private void clearPrefsIfCheckUpLongAgo() {
+        if (getTimeSinceLastCheckupInMs()
+                > (SafetyHubFetchService.SAFETY_HUB_JOB_INTERVAL_IN_DAYS
+                        * TimeUtils.MILLISECONDS_PER_DAY)) {
+            clearPrefs();
+        }
+    }
+
+    /**
+     * Returns true if there are no accounts on device. If there are accounts on the device or if
+     * there isn't yet information about accounts on the device, returns false.
+     */
+    private boolean noAccountsOnDevice() {
+        if (!mAccountManagerFacade.getAccounts().isFulfilled()
+                || !mAccountManagerFacade.didAccountFetchSucceed()) {
+            return false;
+        }
+
+        return mAccountManagerFacade.getAccounts().getResult().isEmpty();
     }
 
     private long getTimeSinceLastCheckupInMs() {
+        // TODO(crbug.com/420659257): Migrate to GMSCore API for the timestamp of the last check
+        // when it's available.
         return TimeUtils.currentTimeMillis()
                 - mPrefService.getLong(getLastTimeInMsCheckCompletedPreference());
-    }
-
-    private boolean canUseUpm() {
-        if (ChromeFeatureList.isEnabled(ChromeFeatureList.LOGIN_DB_DEPRECATION_ANDROID)) {
-            return PasswordManagerUtilBridge.isPasswordManagerAvailable(mPrefService);
-        }
-        return PasswordManagerUtilBridge.areMinUpmRequirementsMet()
-                && mPasswordManagerHelper.canUseUpm();
     }
 
     private String getBreachedPreference() {
@@ -170,8 +204,9 @@ public class SafetyHubPasswordsFetchService {
     }
 
     private String getLastTimeInMsCheckCompletedPreference() {
-        assert mAccount == null; // Not yet implemented for account passwords.
-        return Pref.LAST_TIME_IN_MS_LOCAL_PASSWORD_CHECK_COMPLETED;
+        return mAccount == null
+                ? Pref.LAST_TIME_IN_MS_LOCAL_PASSWORD_CHECK_COMPLETED
+                : Pref.LAST_TIME_IN_MS_ACCOUNT_PASSWORD_CHECK_COMPLETED;
     }
 
     /** Makes a call to GMSCore to fetch the latest leaked passwords count for `mAccount`. */

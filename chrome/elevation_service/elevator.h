@@ -9,6 +9,7 @@
 
 #include <wrl/implements.h>
 
+#include <cstdint>
 #include <string>
 
 #include "base/gtest_prod_util.h"
@@ -20,11 +21,10 @@ namespace elevation_service {
 // `protection_level` argument. Access these via the `EncryptAppBoundString` API
 // in chrome.
 struct EncryptFlags {
-  // Specify that the Encrypt operation should always use the latest key.
-  bool use_latest_key = false;
+  // Currently no flags are supported.
 };
 
-constexpr IID kTestElevatorClsid = {
+inline constexpr IID kTestElevatorClsid = {
     0x416C51AC,
     0x4DEF,
     0x43CA,
@@ -32,17 +32,21 @@ constexpr IID kTestElevatorClsid = {
      0x57}};  // Elevator Test CLSID. {416C51AC-4DEF-43CA-96E8-E735210AB257}
 
 namespace switches {
-constexpr char kElevatorClsIdForTestingSwitch[] = "elevator-clsid-for-testing";
-constexpr char kFakeReencryptForTestingSwitch[] =
+inline constexpr char kElevatorClsIdForTestingSwitch[] =
+    "elevator-clsid-for-testing";
+inline constexpr char kFakeReencryptForTestingSwitch[] =
     "elevator-fake-reencrypt-for-testing";
+inline constexpr char kAllowUntrustedPathForTesting[] =
+    "elevator-allow-untrusted-path-for-testing";
 }  // namespace switches
 
 namespace internal {
 
-constexpr uint32_t kFlagUseLatestKey = 1 << 23;
+// Deprecated flag. Do not reuse value.
+inline constexpr uint32_t kFlagUseLatestKeyDeprecated = 1 << 23;
 
 // Update this each time a new flag is added.
-constexpr uint32_t kMaxFlag = kFlagUseLatestKey;
+inline constexpr uint32_t kMaxFlag = kFlagUseLatestKeyDeprecated;
 
 // A static assert verifies the flags can always fit into 24 bits.
 static_assert((kMaxFlag & 0xFFFFFF) == kMaxFlag);
@@ -80,12 +84,21 @@ static_assert(ExtractProtectionLevel(PackFlagsAndProtectionLevel(0x12345678,
 class Elevator
     : public Microsoft::WRL::RuntimeClass<
           Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+          IElevator2,
+          IElevator2Chromium,
+          IElevator2Chrome,
+          IElevator2ChromeBeta,
+          IElevator2ChromeDev,
+          IElevator2ChromeCanary,
+
+          // This class also implements all the Elevator methods.
           IElevator,
           IElevatorChromium,
           IElevatorChrome,
           IElevatorChromeBeta,
           IElevatorChromeDev,
-          IElevatorChromeCanary> {
+          IElevatorChromeCanary,
+          IFastRundown> {
  public:
   // Failure codes.
   static constexpr HRESULT kErrorCouldNotObtainCallingProcess =
@@ -108,6 +121,32 @@ class Elevator
       MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA009);
   static constexpr HRESULT kErrorUnsupportedProtectionLevel =
       MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA00A);
+  static constexpr HRESULT kErrorInvalidValidationData =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA00B);
+  static constexpr HRESULT kErrorCouldNotObtainThreadToken =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA00C);
+  static constexpr HRESULT kErrorCouldNotCreatePrimaryToken =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA00D);
+  static constexpr HRESULT kErrorCouldNotObtainSidString =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA00E);
+  static constexpr HRESULT kErrorCouldCreateSecurityDescriptor =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA00F);
+  static constexpr HRESULT kErrorCouldAssignDefaultDacl =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA010);
+  static constexpr HRESULT kErrorCouldNotLaunchBrowser =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA011);
+  static constexpr HRESULT kErrorCouldNotDuplicateHandle =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA012);
+  static constexpr HRESULT kErrorChromePathNotFound =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA013);
+  static constexpr HRESULT kErrorCouldNotObtainUserEnvironment =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA014);
+  static constexpr HRESULT kErrorCouldMutatePrimaryToken =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA015);
+  static constexpr HRESULT kErrorCouldQueryPrimaryToken =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA016);
+  static constexpr HRESULT kErrorCouldCreateAccessControlList =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA017);
 
   // Success codes.
   static constexpr HRESULT kSuccessShouldReencrypt =
@@ -134,6 +173,14 @@ class Elevator
   IFACEMETHODIMP DecryptData(const BSTR ciphertext,
                              BSTR* plaintext,
                              DWORD* last_error) override;
+
+  IFACEMETHODIMP RunIsolatedChrome(DWORD flags,
+                                   const WCHAR* command_line,
+                                   [[maybe_unused]] BSTR* log,
+                                   ULONG_PTR* proc_handle,
+                                   DWORD* last_error) override;
+
+  IFACEMETHODIMP AcceptInvitation(const wchar_t* server_name) override;
 
  private:
   FRIEND_TEST_ALL_PREFIXES(ElevatorTest, StringHandlingTest);

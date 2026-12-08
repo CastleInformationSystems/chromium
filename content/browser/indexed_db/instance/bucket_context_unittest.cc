@@ -9,13 +9,12 @@
 
 #include "base/files/scoped_temp_dir.h"
 #include "base/run_loop.h"
-#include "base/task/updateable_sequenced_task_runner.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
-#include "components/services/storage/privileged/mojom/indexed_db_internals_types.mojom-shared.h"
 #include "components/services/storage/privileged/mojom/indexed_db_internals_types.mojom.h"
 #include "content/browser/indexed_db/instance/fake_transaction.h"
+#include "content/browser/indexed_db/instance/mock_blob_storage_context.h"
 #include "storage/browser/test/mock_quota_manager_proxy.h"
 #include "storage/browser/test/mock_special_storage_policy.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -42,27 +41,30 @@ class BucketContextTest : public testing::Test {
         /*is_incognito=*/false, temp_dir_.GetPath(),
         base::SingleThreadTaskRunner::GetCurrentDefault().get(),
         quota_policy_.get());
-
     quota_manager_proxy_ = base::MakeRefCounted<storage::MockQuotaManagerProxy>(
         quota_manager_.get(),
         base::SingleThreadTaskRunner::GetCurrentDefault().get());
 
+    bucket_context_ = CreateBucketContext();
+  }
+
+  std::unique_ptr<BucketContext> CreateBucketContext() {
     storage::BucketInfo bucket_info = quota_manager_->CreateBucket(
         storage::BucketInitParams::ForDefaultBucket(
             blink::StorageKey::CreateFromStringForTesting(
-                "https://example.com")),
-        blink::mojom::StorageType::kTemporary);
-    bucket_context_ = std::make_unique<BucketContext>(
+                "https://example.com")));
+    mojo::PendingRemote<storage::mojom::BlobStorageContext>
+        blob_storage_context;
+    mock_blob_storage_context_.Clone(
+        blob_storage_context.InitWithNewPipeAndPassReceiver());
+    return std::make_unique<BucketContext>(
         bucket_info, base::FilePath(), BucketContext::Delegate(),
-        scoped_refptr<base::UpdateableSequencedTaskRunner>(),
-        quota_manager_proxy_,
-        /*blob_storage_context=*/mojo::NullRemote(),
+        quota_manager_proxy_, std::move(blob_storage_context),
         /*file_system_access_context=*/mojo::NullRemote());
   }
 
   void SetQuotaLeft(int64_t quota_manager_response) {
     quota_manager_->SetQuota(bucket_context_->bucket_locator().storage_key,
-                             blink::mojom::StorageType::kTemporary,
                              quota_manager_response);
   }
 
@@ -73,6 +75,7 @@ class BucketContextTest : public testing::Test {
   scoped_refptr<storage::MockSpecialStoragePolicy> quota_policy_;
   scoped_refptr<storage::MockQuotaManager> quota_manager_;
   scoped_refptr<storage::MockQuotaManagerProxy> quota_manager_proxy_;
+  MockBlobStorageContext mock_blob_storage_context_;
   std::unique_ptr<BucketContext> bucket_context_;
 };
 
@@ -315,6 +318,26 @@ TEST_F(BucketContextTest, MetadataRecordingStateHistory) {
   EXPECT_EQ(tx->state_history[3]->duration, 20);
   EXPECT_EQ(tx->state_history[4]->state, ITS::kFinished);
   EXPECT_EQ(tx->state_history[4]->duration, 0);
+}
+
+TEST_F(BucketContextTest, OverrideShouldUseSqliteForTesting) {
+  auto is_sqlite_used_by_new_bucket = [this]() {
+    std::unique_ptr<BucketContext> bucket_context = CreateBucketContext();
+    std::ignore = bucket_context->InitBackingStore(/*create_if_missing=*/true);
+    return bucket_context->IsUsingSqlite();
+  };
+  bucket_context_->InitBackingStore(/*create_if_missing=*/true);
+  {
+    base::AutoReset<std::optional<bool>> scoped_override =
+        BucketContext::OverrideShouldUseSqliteForTesting(false);
+    EXPECT_FALSE(is_sqlite_used_by_new_bucket());
+  }
+  EXPECT_EQ(bucket_context_->IsUsingSqlite(), is_sqlite_used_by_new_bucket());
+  {
+    base::AutoReset<std::optional<bool>> scoped_override =
+        BucketContext::OverrideShouldUseSqliteForTesting(true);
+    EXPECT_TRUE(is_sqlite_used_by_new_bucket());
+  }
 }
 
 }  // namespace content::indexed_db

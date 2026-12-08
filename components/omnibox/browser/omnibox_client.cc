@@ -7,7 +7,9 @@
 #include <memory>
 
 #include "base/strings/string_util.h"
+#include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "ui/gfx/image/image.h"
+#include "url/gurl.h"
 
 bool OmniboxClient::CurrentPageExists() const {
   return true;
@@ -45,11 +47,21 @@ bookmarks::BookmarkModel* OmniboxClient::GetBookmarkModel() {
   return nullptr;
 }
 
+bool OmniboxClient::ShowConfirmationDialogIfDefaultSearchExtensionControlled(
+    const GURL& url,
+    base::OnceCallback<void(bool)> callback) {
+  return false;
+}
+
 TemplateURLService* OmniboxClient::GetTemplateURLService() {
   return nullptr;
 }
 
 AutocompleteClassifier* OmniboxClient::GetAutocompleteClassifier() {
+  return nullptr;
+}
+
+omnibox::OmniboxPopupCloser* OmniboxClient::GetOmniboxPopupCloser() {
   return nullptr;
 }
 
@@ -59,6 +71,19 @@ bool OmniboxClient::ShouldDefaultTypedNavigationsToHttps() const {
 
 int OmniboxClient::GetHttpsPortForTesting() const {
   return 0;
+}
+
+bool OmniboxClient::IsContextualTasksPage() const {
+  return false;
+}
+
+GURL OmniboxClient::GetContextualTasksInnerFrameURL() const {
+  return GURL();
+}
+
+metrics::OmniboxEventProto::PageClassification
+OmniboxClient::GetOmniboxComposeboxPageClassification() const {
+  return metrics::OmniboxEventProto::INVALID_SPEC;
 }
 
 bool OmniboxClient::IsUsingFakeHttpsForHttpsUpgradeTesting() const {
@@ -88,6 +113,11 @@ OmniboxClient::GetLensOverlaySuggestInputs() const {
   return std::nullopt;
 }
 
+std::optional<lens::ContextualInputData> OmniboxClient::GetContextualInputData()
+    const {
+  return std::nullopt;
+}
+
 void OmniboxClient::ProcessExtensionMatch(const std::u16string& text,
                                           const TemplateURL* template_url,
                                           const AutocompleteMatch& match,
@@ -114,4 +144,12 @@ gfx::Image OmniboxClient::GetFaviconForKeywordSearchProvider(
 
 bool OmniboxClient::IsHistoryEmbeddingsEnabled() const {
   return false;
+}
+
+bool OmniboxClient::IsAimPopupEnabled() const {
+  return false;
+}
+
+omnibox::InputState OmniboxClient::GetInputState() const {
+  return omnibox::InputState();
 }

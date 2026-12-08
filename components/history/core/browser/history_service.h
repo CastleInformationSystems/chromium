@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -16,10 +17,11 @@
 #include "base/callback_list.h"
 #include "base/check.h"
 #include "base/containers/flat_set.h"
-#include "base/feature_list.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_forward.h"
+#include "base/gtest_prod_util.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
@@ -33,6 +35,7 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/favicon_base/favicon_callback.h"
+#include "components/favicon_base/favicon_types.h"
 #include "components/favicon_base/favicon_usage_data.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/history/core/browser/keyword_id.h"
@@ -42,6 +45,7 @@
 #include "components/sync_device_info/device_info.h"
 #include "components/sync_device_info/device_info_tracker.h"
 #include "components/sync_device_info/local_device_info_provider.h"
+#include "components/user_data_importer/common/importer_visit_row.h"
 #include "sql/init_status.h"
 #include "ui/base/page_transition_types.h"
 
@@ -49,10 +53,6 @@ class GURL;
 class HistoryQuickProviderTest;
 class InMemoryURLIndexTest;
 class SkBitmap;
-
-namespace base {
-class FilePath;
-}  // namespace base
 
 namespace favicon {
 class FaviconServiceImpl;
@@ -96,10 +96,14 @@ class HistoryService : public KeyedService,
   // Must call Init after construction. The empty constructor provided only for
   // unit tests. When using the full constructor, `history_client` may only be
   // null during testing, while `visit_delegate` may be null if the embedder use
-  // another way to track visited links.
+  // another way to track visited links. `device_info_tracker` and
+  // `local_device_info_provider` may be null, but if non-null must outlive this
+  // class.
   HistoryService();
   HistoryService(std::unique_ptr<HistoryClient> history_client,
-                 std::unique_ptr<VisitDelegate> visit_delegate);
+                 std::unique_ptr<VisitDelegate> visit_delegate,
+                 syncer::DeviceInfoTracker* device_info_tracker,
+                 syncer::LocalDeviceInfoProvider* local_device_info_provider);
 
   HistoryService(const HistoryService&) = delete;
   HistoryService& operator=(const HistoryService&) = delete;
@@ -178,16 +182,12 @@ class HistoryService : public KeyedService,
   // should be the unique ID of the current navigation entry in the given
   // process.
   //
-  // TODO(avi): This is no longer true. 'page id' was removed years ago, and
-  // their uses replaced by globally-unique nav_entry_ids. Is ContextID still
-  // needed? https://crbug.com/859902
-  //
-  // 'redirects' is an array of redirect URLs leading to this page, with the
+  // `redirects` is an array of redirect URLs leading to this page, with the
   // page itself as the last item (so when there is no redirect, it will have
   // one entry). If there are no redirects, this array may also be empty for
   // the convenience of callers.
   //
-  // 'did_replace_entry' is true when the navigation entry for this page has
+  // `did_replace_entry` is true when the navigation entry for this page has
   // replaced the existing entry. A non-user initiated redirect causes such
   // replacement.
   //
@@ -200,9 +200,13 @@ class HistoryService : public KeyedService,
                const RedirectList& redirects,
                ui::PageTransition transition,
                VisitSource visit_source,
+               VisitResponseCodeCategory response_code_category,
                bool did_replace_entry);
 
-  // For adding pages to history where no tracking information can be done.
+  // For adding pages to history where no tracking information can be done
+  // (namely, `chrome.history.addUrl()`). NOTE: when adding to the
+  // VisitedLinkDatabase, this function will construct a "self-link" of
+  // `<url, url, url>`.
   void AddPage(const GURL& url, base::Time time, VisitSource visit_source);
 
   // All AddPage variants end up here.
@@ -286,33 +290,38 @@ class HistoryService : public KeyedService,
 
   // Querying ------------------------------------------------------------------
 
-  // Returns the most recent visit associated with each url. Similar to
-  // QueryURL but it sends a vector of visits to the caller instead of a
-  // QueryResult.
-  // Note: Virtual needed for mocking.
-  virtual base::CancelableTaskTracker::TaskId GetMostRecentVisitForEachURL(
-      const std::vector<GURL>& urls,
-      base::OnceCallback<void(std::map<GURL, VisitRow>)> callback,
-      base::CancelableTaskTracker* tracker);
+  // Returns the information about the requested URL. If the URL is found,
+  // `success` will be true and the information will be in the URLRow parameter.
+  //
+  // If success is false, `row` will not be valid.
+  using QueryURLCallback = base::OnceCallback<void(QueryURLResult)>;
 
   // Returns the information about the requested URL. If the URL is found,
-  // success will be true and the information will be in the URLRow parameter.
-  // On success, the visits, if requested, will be sorted by date. If they have
-  // not been requested, the pointer will be valid, but the vector will be
-  // empty.
+  // `success` will be true and the information will be in the URLRow parameter.
+  // On success, `visits` will be sorted by date.
   //
-  // If success is false, neither the row nor the vector will be valid.
-  using QueryURLCallback = base::OnceCallback<void(QueryURLResult)>;
+  // If `success` is false, neither `row` nor the `visits` vector will be valid.
+  using QueryURLAndVisitsCallback =
+      base::OnceCallback<void(QueryURLAndVisitsResult)>;
 
   // Queries the basic information about the URL in the history database. If
   // the caller is interested in the visits (each time the URL is visited),
-  // set `want_visits` to true. If these are not needed, the function will be
-  // faster by setting this to false.
+  // use `QueryURLAndVisits()`. If visits are not needed, use this function, as
+  // it's faster.
   // Note: Virtual needed for mocking.
   virtual base::CancelableTaskTracker::TaskId QueryURL(
       const GURL& url,
-      bool want_visits,
       QueryURLCallback callback,
+      base::CancelableTaskTracker* tracker);
+
+  // Queries the basic information about the URL in the history database, and
+  // includes the visits (each time the URL is visited). If visits are not
+  // needed, use `QueryURL()` instead, as it's faster.
+  // Note: Virtual needed for mocking.
+  virtual base::CancelableTaskTracker::TaskId QueryURLAndVisits(
+      const GURL& url,
+      VisitQuery404sPolicy policy_for_404s,
+      QueryURLAndVisitsCallback callback,
       base::CancelableTaskTracker* tracker);
 
   // Provides the result of a query. See QueryResults in history_types.h.
@@ -320,9 +329,9 @@ class HistoryService : public KeyedService,
   // the results out of the passed in parameter and take ownership of them.
   using QueryHistoryCallback = base::OnceCallback<void(QueryResults)>;
 
-  // Queries all history with the given options (see QueryOptions in
-  // history_types.h).  If empty, all results matching the given options
-  // will be returned.
+  // Queries all history with the given options (see `QueryOptions` in
+  // history_types.h). If empty, all results matching the given options will be
+  // returned.
   virtual base::CancelableTaskTracker::TaskId QueryHistory(
       const std::u16string& text_query,
       const QueryOptions& options,
@@ -364,8 +373,8 @@ class HistoryService : public KeyedService,
       base::OnceCallback<void(VisibleVisitCountToHostResult)>;
 
   // TODO(crbug.com/40778368): Rename this function to use origin instead of
-  // host.
-  base::CancelableTaskTracker::TaskId GetVisibleVisitCountToHost(
+  // host. Virtual for mocking.
+  virtual base::CancelableTaskTracker::TaskId GetVisibleVisitCountToHost(
       const GURL& url,
       GetVisibleVisitCountToHostCallback callback,
       base::CancelableTaskTracker* tracker);
@@ -379,7 +388,9 @@ class HistoryService : public KeyedService,
   virtual base::CancelableTaskTracker::TaskId QueryMostVisitedURLs(
       int result_count,
       QueryMostVisitedURLsCallback callback,
-      base::CancelableTaskTracker* tracker);
+      base::CancelableTaskTracker* tracker,
+      const std::optional<std::string>& recency_factor_name = std::nullopt,
+      std::optional<size_t> recency_window_days = std::nullopt);
 
   // Request `result_count` of the most repeated queries for the given keyword.
   // Used by TopSites.
@@ -400,33 +411,36 @@ class HistoryService : public KeyedService,
   base::CancelableTaskTracker::TaskId GetHistoryCount(
       const base::Time& begin_time,
       const base::Time& end_time,
+      VisitQuery404sPolicy policy_for_404_visits,
       GetHistoryCountCallback callback,
       base::CancelableTaskTracker* tracker);
-
-  // Returns, via a callback, the number of Hosts visited in the last month.
-  void CountUniqueHostsVisitedLastMonth(GetHistoryCountCallback callback,
-                                        base::CancelableTaskTracker* tracker);
 
   // For each of the continuous `number_of_days_to_report` midnights
   // immediately preceding `report_time` (inclusive), report (a subset of) the
   // last 1-day, 7-day and 28-day domain visit counts ending at that midnight.
   // The subset of metric types to report is specified by `metric_type_bitmask`.
+  // Visits with an HTTP response code of 404 will be counted or ignored
+  // according to `policy_for_404_visits`.
   void GetDomainDiversity(base::Time report_time,
                           int number_of_days_to_report,
                           DomainMetricBitmaskType metric_type_bitmask,
+                          VisitQuery404sPolicy policy_for_404_visits,
                           DomainDiversityCallback callback,
                           base::CancelableTaskTracker* tracker);
 
-  // Returns, via a callback, unique domains (eTLD+1) visited within the time
-  // range [`begin_time`, `end_time`) for local and synced visits sorted in
-  // reverse-chronological order.
   using GetUniqueDomainsVisitedCallback =
       base::OnceCallback<void(DomainsVisitedResult)>;
 
-  virtual void GetUniqueDomainsVisited(const base::Time begin_time,
-                                       const base::Time end_time,
-                                       GetUniqueDomainsVisitedCallback callback,
-                                       base::CancelableTaskTracker* tracker);
+  // Returns, via a callback, unique domains (eTLD+1) visited within the time
+  // range [`begin_time`, `end_time`) for local and synced visits sorted in
+  // reverse-chronological order. Visits with an HTTP response code of 404 will
+  // be counted or ignored according to `policy_for_404_visits`.
+  virtual void GetUniqueDomainsVisited(
+      const base::Time begin_time,
+      const base::Time end_time,
+      VisitQuery404sPolicy policy_for_404_visits,
+      GetUniqueDomainsVisitedCallback callback,
+      base::CancelableTaskTracker* tracker);
 
   // Gets all the app IDs used in the database entries. The callback will be
   // invoked with a struct containing a vector of the IDs.
@@ -440,19 +454,25 @@ class HistoryService : public KeyedService,
   // Gets the last time any webpage on the given host was visited within the
   // time range [`begin_time`, `end_time`). If the given host has not been
   // visited in the given time range, the callback will be called with a null
-  // base::Time.
+  // `base::Time`. `policy_for_404_visits` determines whether a visit with an
+  // HTTP response code of 404 is counted as a visit; if set to `kExclude404s`,
+  // the callback will be called with the time of the most recent non-404 in the
+  // specified time range, or a null `base::Time` if there was none.
   virtual base::CancelableTaskTracker::TaskId GetLastVisitToHost(
       const std::string& host,
       base::Time begin_time,
       base::Time end_time,
+      VisitQuery404sPolicy policy_for_404_visits,
       GetLastVisitCallback callback,
       base::CancelableTaskTracker* tracker);
 
-  // Same as the above, but for the given origin instead of host.
-  base::CancelableTaskTracker::TaskId GetLastVisitToOrigin(
+  // Same as the above, but for the given origin instead of host. Virtual for
+  // testing.
+  virtual base::CancelableTaskTracker::TaskId GetLastVisitToOrigin(
       const url::Origin& origin,
       base::Time begin_time,
       base::Time end_time,
+      VisitQuery404sPolicy policy_for_404_visits,
       GetLastVisitCallback callback,
       base::CancelableTaskTracker* tracker);
 
@@ -467,6 +487,7 @@ class HistoryService : public KeyedService,
       const url::Origin& origin,
       base::Time begin_time,
       base::Time end_time,
+      VisitQuery404sPolicy policy_for_404_visits,
       GetDailyVisitsToOriginCallback callback,
       base::CancelableTaskTracker* tracker);
 
@@ -476,7 +497,8 @@ class HistoryService : public KeyedService,
   base::CancelableTaskTracker::TaskId GetMostRecentVisitsForGurl(
       GURL url,
       int max_visits,
-      QueryURLCallback callback,
+      VisitQuery404sPolicy policy_for_404_visits,
+      QueryURLAndVisitsCallback callback,
       base::CancelableTaskTracker* tracker);
 
   // Database management operations --------------------------------------------
@@ -509,12 +531,6 @@ class HistoryService : public KeyedService,
   void ExpireHistory(const std::vector<ExpireHistoryArgs>& expire_list,
                      base::OnceClosure callback,
                      base::CancelableTaskTracker* tracker);
-
-  // Expires all visits before and including the given time, updating the URLs
-  // accordingly.
-  void ExpireHistoryBeforeForTesting(base::Time end_time,
-                                     base::OnceClosure callback,
-                                     base::CancelableTaskTracker* tracker);
 
   // Mark all favicons as out of date that have been modified at or after
   // `begin` and before `end`. Calls `callback` when done.
@@ -616,6 +632,8 @@ class HistoryService : public KeyedService,
       VisitID visit_id,
       const VisitContextAnnotations& visit_context_annotations);
 
+  using GetAnnotatedVisitsCallback =
+      base::OnceCallback<void(std::vector<AnnotatedVisit>)>;
   // Gets a vector of reverse-chronological `AnnotatedVisit` instances based on
   // `options`. Uses the same de-duplication and visibility logic as
   // `HistoryService::QueryHistory()`.
@@ -623,8 +641,6 @@ class HistoryService : public KeyedService,
   // If `compute_redirect_chain_start_properties` is true, the opener and
   // referring visit IDs for the start of the redirect chain will be computed.
   // Virtual for testing.
-  using GetAnnotatedVisitsCallback =
-      base::OnceCallback<void(std::vector<AnnotatedVisit>)>;
   virtual base::CancelableTaskTracker::TaskId GetAnnotatedVisits(
       const QueryOptions& options,
       bool compute_redirect_chain_start_properties,
@@ -632,40 +648,30 @@ class HistoryService : public KeyedService,
       GetAnnotatedVisitsCallback callback,
       base::CancelableTaskTracker* tracker) const;
 
-  // Does the same as GetAnnotatedVisits above but uses
-  // visits instead of querying for the visits with the options.
-  using ToAnnotatedVisitsCallback =
-      base::OnceCallback<void(std::vector<AnnotatedVisit>)>;
-  virtual base::CancelableTaskTracker::TaskId ToAnnotatedVisits(
-      const VisitVector& visit_rows,
-      bool compute_redirect_chain_start_properties,
-      ToAnnotatedVisitsCallback callback,
-      base::CancelableTaskTracker* tracker) const;
-
   // Delete and add 2 sets of clusters. Doing this in one call avoids an
   // additional thread hops.
   base::CancelableTaskTracker::TaskId ReplaceClusters(
-      const std::vector<int64_t>& ids_to_delete,
+      const std::vector<ClusterId>& ids_to_delete,
       const std::vector<Cluster>& clusters_to_add,
       base::OnceClosure callback,
       base::CancelableTaskTracker* tracker);
 
   // Implemented and called by `ReserveNextClusterIdWithVisit()` below with the
   // last cluster ID that was added to the database.
-  using ClusterIdCallback = base::OnceCallback<void(int64_t)>;
+  using ClusterIdCallback = base::OnceCallback<void(ClusterId)>;
 
   // Adds a cluster with `cluster_visit` and invokes `callback` with the ID of
   // the new cluster. It is expected for this to only be called for local
   // visits. Virtual for testing.
   virtual base::CancelableTaskTracker::TaskId ReserveNextClusterIdWithVisit(
       const ClusterVisit& cluster_visit,
-      base::OnceCallback<void(int64_t)> callback,
+      base::OnceCallback<void(ClusterId)> callback,
       base::CancelableTaskTracker* tracker);
 
   // Adds `visits` to the cluster `cluster_id`.
   // Virtual for testing.
   virtual base::CancelableTaskTracker::TaskId AddVisitsToCluster(
-      int64_t cluster_id,
+      ClusterId cluster_id,
       const std::vector<ClusterVisit>& visits,
       base::OnceClosure callback,
       base::CancelableTaskTracker* tracker);
@@ -676,8 +682,7 @@ class HistoryService : public KeyedService,
       base::OnceClosure callback,
       base::CancelableTaskTracker* tracker);
 
-  // Sets scores of cluster visits to 0 to hide them from the webUI. Use
-  // `UpdateVisitsInteractionState` instead to preserve the visits' scores.
+  // Sets scores of cluster visits to 0 to hide them from the webUI.
   //  Virtual for testing.
   virtual base::CancelableTaskTracker::TaskId HideVisits(
       const std::vector<VisitID>& visit_ids,
@@ -688,13 +693,6 @@ class HistoryService : public KeyedService,
   // ID as `new_cluster_visit`.
   virtual base::CancelableTaskTracker::TaskId UpdateClusterVisit(
       const history::ClusterVisit& new_cluster_visit,
-      base::OnceClosure callback,
-      base::CancelableTaskTracker* tracker);
-
-  // Updates the interaction state of cluster visits.
-  virtual base::CancelableTaskTracker::TaskId UpdateVisitsInteractionState(
-      const std::vector<VisitID>& visit_ids,
-      const ClusterVisit::InteractionState interaction_state,
       base::OnceClosure callback,
       base::CancelableTaskTracker* tracker);
 
@@ -719,20 +717,12 @@ class HistoryService : public KeyedService,
 
   // Generic Stuff -------------------------------------------------------------
 
-  // Sets the history service's device info tracker and local device info
-  // provider.
-  void SetDeviceInfoServices(
-      syncer::DeviceInfoTracker* device_info_tracker,
-      syncer::LocalDeviceInfoProvider* local_device_info_provider);
-
   // Tells the `HistoryBackend` whether or not foreign history should be
   // added to segments data.
   void SetCanAddForeignVisitsToSegmentsOnBackend(bool add_foreign_visits);
 
   // syncer::DeviceInfoTracker::Observer overrides.
   void OnDeviceInfoChange() override;
-
-  void OnDeviceInfoShutdown() override;
 
   // Schedules a HistoryDBTask for running on the history backend. See
   // HistoryDBTask for details on what this does. Takes ownership of `task`.
@@ -802,6 +792,9 @@ class HistoryService : public KeyedService,
   // The same as AddPageWithDetails() but takes a vector.
   void AddPagesWithDetails(const URLRows& info, VisitSource visit_source);
 
+  void AddImportedVisits(
+    std::vector<history::ImportedExternalVisit> visits);
+
   base::SafeRef<HistoryService> AsSafeRef();
 
   base::WeakPtr<HistoryService> AsWeakPtr();
@@ -825,10 +818,6 @@ class HistoryService : public KeyedService,
       scoped_refptr<base::SequencedTaskRunner> task_runner) {
     DCHECK(!backend_task_runner_);
     backend_task_runner_ = std::move(task_runner);
-  }
-
-  void set_origin_queried_closure_for_testing(base::OnceClosure closure) {
-    origin_queried_closure_for_testing_ = std::move(closure);
   }
 
  protected:
@@ -882,14 +871,16 @@ class HistoryService : public KeyedService,
 
   // Observers ----------------------------------------------------------------
 
-  // Notify all HistoryServiceObservers registered that there's a `new_visit`
-  // for `url_row`. This happens when the user visited the URL on this machine,
-  // or if Sync has brought over a remote visit onto this device.
-  // The `local_navigation_id` will contain the unique navigation id from
-  // `content::NavigationHandle` and will be populated only during local visits.
-  void NotifyURLVisited(const URLRow& url_row,
-                        const VisitRow& new_visit,
-                        std::optional<int64_t> local_navigation_id);
+  // Notify all HistoryServiceObservers registered that there's a new visit.
+  // `visited_url_info` contains all the necessary information about
+  // the visit, including the url row, visit row, navigation ID, and response
+  // code category. This happens when the user visited the URL on this machine,
+  // or if Sync has brought over a remote visit onto this device. The
+  // `local_navigation_id` member of `visited_url_info` will contain the unique
+  // navigation id from `content::NavigationHandle` and will be populated only
+  // during local visits. The `reponse_code_category` member will indicate
+  // whether or not the visit had a 404 response.
+  void NotifyURLVisited(const VisitedURLInfo& visited_url_info);
 
   // Notify all HistoryServiceObservers registered that URLs have been added or
   // modified. `changed_urls` contains the list of affects URLs.
@@ -1169,14 +1160,12 @@ class HistoryService : public KeyedService,
 
   // Has the backend finished loading? The backend is loaded once Init has
   // completed.
-  bool backend_loaded_;
+  bool backend_loaded_ = false;
 
   base::ObserverList<HistoryServiceObserver>::Unchecked observers_;
   FaviconsChangedCallbackList favicons_changed_callback_list_;
 
   std::unique_ptr<DeleteDirectiveHandler> delete_directive_handler_;
-
-  base::OnceClosure origin_queried_closure_for_testing_;
 
   raw_ptr<syncer::DeviceInfoTracker> device_info_tracker_ = nullptr;
 

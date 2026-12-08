@@ -37,11 +37,8 @@
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/supplementable.h"
+#include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "ui/gfx/geometry/rect.h"
-
-namespace WTF {
-class String;
-}  // namespace WTF
 
 namespace blink {
 
@@ -62,16 +59,16 @@ class PagePopupController : public ScriptWrappable, public Supplement<Page> {
   static PagePopupController* From(Page&);
 
   void setValueAndClosePopup(int num_value,
-                             const WTF::String& string_value,
+                             const String& string_value,
                              bool is_keyboard_event);
-  void setValue(const WTF::String&);
+  void setValue(const String&);
   void closePopup();
-  WTF::String localizeNumberString(const WTF::String&);
-  WTF::String formatMonth(int year, int zero_base_month);
-  WTF::String formatShortMonth(int year, int zero_base_month);
-  WTF::String formatWeek(int year,
-                         int week_number,
-                         const WTF::String& localized_start_date);
+  String localizeNumberString(const String&);
+  String formatMonth(int year, int zero_base_month);
+  String formatShortMonth(int year, int zero_base_month);
+  String formatWeek(int year,
+                    int week_number,
+                    const String& localized_start_date);
   void ClearPagePopupClient();
   void setWindowRect(int x, int y, int width, int height);
 
@@ -86,11 +83,16 @@ class PagePopupController : public ScriptWrappable, public Supplement<Page> {
       const HeapVector<Member<DOMRect>>& options_bounds,
       bool children_updated);
 
+  // This methis is used to log messages from script running in the popup for
+  // debugging purposes because running console.log in the popup doesn't print
+  // to stdout or stderr.
+  void debugLog(const String&);
+
  private:
   PagePopup& popup_;
   std::optional<gfx::Point> popup_origin_;
 
-  WTF::Vector<gfx::Rect> options_bounds_;
+  Vector<gfx::Rect> options_bounds_;
 
  protected:
   PagePopupClient* popup_client_;

@@ -1186,7 +1186,7 @@ TEST_F(OfflinePageRequestHandlerTest, LoadOtherPageOnDigestMismatch) {
   ExpectOfflinePageServed(offline_id1, kFileSize1);
 }
 
-// Disabled due to https://crbug.com/917113.
+// Disabled due to https://crbug.com/40607411.
 TEST_F(OfflinePageRequestHandlerTest, DISABLED_EmptyFile) {
   SimulateHasNetworkConnectivity(false);
 
@@ -1211,7 +1211,7 @@ TEST_F(OfflinePageRequestHandlerTest, TinyFile) {
   std::string expected_data("hello world");
   base::FilePath temp_file_path = CreateFileWithContent(expected_data);
   ArchiveValidator archive_validator;
-  archive_validator.Update(expected_data.c_str(), expected_data.length());
+  archive_validator.Update(expected_data);
   std::string expected_digest = archive_validator.Finish();
   int expected_size = expected_data.length();
 
@@ -1231,7 +1231,7 @@ TEST_F(OfflinePageRequestHandlerTest, SmallFile) {
   std::string expected_data(MakeContentOfSize(2 * 1024));
   base::FilePath temp_file_path = CreateFileWithContent(expected_data);
   ArchiveValidator archive_validator;
-  archive_validator.Update(expected_data.c_str(), expected_data.length());
+  archive_validator.Update(expected_data);
   std::string expected_digest = archive_validator.Finish();
   int expected_size = expected_data.length();
 
@@ -1251,7 +1251,7 @@ TEST_F(OfflinePageRequestHandlerTest, BigFile) {
   std::string expected_data(MakeContentOfSize(3 * 1024 * 1024));
   base::FilePath temp_file_path = CreateFileWithContent(expected_data);
   ArchiveValidator archive_validator;
-  archive_validator.Update(expected_data.c_str(), expected_data.length());
+  archive_validator.Update(expected_data);
   std::string expected_digest = archive_validator.Finish();
   int expected_size = expected_data.length();
 
@@ -1270,7 +1270,7 @@ TEST_F(OfflinePageRequestHandlerTest, LoadFromFileUrlIntent) {
 
   std::string expected_data(MakeContentOfSize(2 * 1024));
   ArchiveValidator archive_validator;
-  archive_validator.Update(expected_data.c_str(), expected_data.length());
+  archive_validator.Update(expected_data);
   std::string expected_digest = archive_validator.Finish();
   int expected_size = expected_data.length();
 
@@ -1305,7 +1305,7 @@ TEST_F(OfflinePageRequestHandlerTest, IntentFileNotFound) {
 
   std::string expected_data(MakeContentOfSize(2 * 1024));
   ArchiveValidator archive_validator;
-  archive_validator.Update(expected_data.c_str(), expected_data.length());
+  archive_validator.Update(expected_data);
   std::string expected_digest = archive_validator.Finish();
   int expected_size = expected_data.length();
 
@@ -1342,7 +1342,7 @@ TEST_F(OfflinePageRequestHandlerTest, IntentFileModifiedInTheMiddle) {
 
   std::string expected_data(MakeContentOfSize(2 * 1024));
   ArchiveValidator archive_validator;
-  archive_validator.Update(expected_data.c_str(), expected_data.length());
+  archive_validator.Update(expected_data);
   std::string expected_digest = archive_validator.Finish();
   int expected_size = expected_data.length();
 
@@ -1380,7 +1380,7 @@ TEST_F(OfflinePageRequestHandlerTest, IntentFileModifiedWithMoreDataAppended) {
 
   std::string expected_data(MakeContentOfSize(2 * 1024));
   ArchiveValidator archive_validator;
-  archive_validator.Update(expected_data.c_str(), expected_data.length());
+  archive_validator.Update(expected_data);
   std::string expected_digest = archive_validator.Finish();
   int expected_size = expected_data.length();
 

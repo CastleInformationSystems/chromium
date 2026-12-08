@@ -27,6 +27,7 @@
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "content/public/test/browser_test.h"
+#include "ui/base/unowned_user_data/user_data_factory.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 
 class BaseBookmarkBubbleViewBrowserTest : public DialogBrowserTest {
@@ -40,13 +41,6 @@ class BaseBookmarkBubbleViewBrowserTest : public DialogBrowserTest {
 
   ~BaseBookmarkBubbleViewBrowserTest() override = default;
 
-  void SetUpOnMainThread() override {
-    EXPECT_TRUE(is_browser_context_services_created);
-    mock_shopping_service_ = static_cast<commerce::MockShoppingService*>(
-        commerce::ShoppingServiceFactory::GetForBrowserContext(
-            browser()->profile()));
-  }
-
   void SetUpInProcessBrowserTestFixture() override {
     create_services_subscription_ =
         BrowserContextDependencyManager::GetInstance()
@@ -56,12 +50,7 @@ class BaseBookmarkBubbleViewBrowserTest : public DialogBrowserTest {
                                     weak_ptr_factory_.GetWeakPtr()));
   }
 
-  void TearDownInProcessBrowserTestFixture() override {
-    is_browser_context_services_created = false;
-  }
-
   void OnWillCreateBrowserContextServices(content::BrowserContext* context) {
-    is_browser_context_services_created = true;
     commerce::ShoppingServiceFactory::GetInstance()->SetTestingFactory(
         context, base::BindRepeating([](content::BrowserContext* context) {
           return commerce::MockShoppingService::Build();
@@ -73,21 +62,20 @@ class BaseBookmarkBubbleViewBrowserTest : public DialogBrowserTest {
 #if !BUILDFLAG(IS_CHROMEOS)
     signin::IdentityManager* identity_manager =
         IdentityManagerFactory::GetForProfile(browser()->profile());
-
-    signin::ConsentLevel consent_level = (name == "bookmark_details_synced_off")
-                                             ? signin::ConsentLevel::kSignin
-                                             : signin::ConsentLevel::kSync;
-    constexpr char kTestUserEmail[] = "testuser@gtest.com";
-    signin::MakePrimaryAccountAvailable(identity_manager, kTestUserEmail,
-                                        consent_level);
+    signin::MakePrimaryAccountAvailable(identity_manager, "testuser@gtest.com",
+                                        signin::ConsentLevel::kSignin);
 #endif
 
     if (name == "bookmark_details_on_trackable_product") {
       commerce::ProductInfo info;
       info.product_cluster_id.emplace(12345L);
-      mock_shopping_service_->SetIsShoppingListEligible(true);
-      mock_shopping_service_->SetResponseForGetProductInfoForUrl(info);
-      mock_shopping_service_->SetIsSubscribedCallbackValue(false);
+      commerce::MockShoppingService* mock_shopping_service =
+          static_cast<commerce::MockShoppingService*>(
+              commerce::ShoppingServiceFactory::GetForBrowserContext(
+                  browser()->profile()));
+      mock_shopping_service->SetIsShoppingListEligible(true);
+      mock_shopping_service->SetResponseForGetProductInfoForUrl(info);
+      mock_shopping_service->SetIsSubscribedCallbackValue(false);
     }
 
     const GURL url = GURL("https://www.google.com");
@@ -107,10 +95,7 @@ class BaseBookmarkBubbleViewBrowserTest : public DialogBrowserTest {
   base::test::ScopedFeatureList test_features_;
 
  private:
-  raw_ptr<commerce::MockShoppingService, DanglingUntriaged>
-      mock_shopping_service_;
   base::CallbackListSubscription create_services_subscription_;
-  bool is_browser_context_services_created{false};
   base::WeakPtrFactory<BaseBookmarkBubbleViewBrowserTest> weak_ptr_factory_{
       this};
 };
@@ -119,7 +104,7 @@ class PowerBookmarkBubbleViewBrowserTest
     : public BaseBookmarkBubbleViewBrowserTest {
  public:
   PowerBookmarkBubbleViewBrowserTest() {
-    MockCommerceUiTabHelper::ReplaceFactory();
+    commerce_ui_override_ = MockCommerceUiTabHelper::ReplaceFactory();
     test_features_.InitWithFeatures({commerce::kShoppingList}, {});
   }
 
@@ -129,6 +114,9 @@ class PowerBookmarkBubbleViewBrowserTest
       const PowerBookmarkBubbleViewBrowserTest&) = delete;
 
   ~PowerBookmarkBubbleViewBrowserTest() override = default;
+
+ private:
+  ui::UserDataFactory::ScopedOverride commerce_ui_override_;
 };
 
 IN_PROC_BROWSER_TEST_F(PowerBookmarkBubbleViewBrowserTest,

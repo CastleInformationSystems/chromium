@@ -5,13 +5,14 @@
 #include "chrome/browser/ui/webui/ash/user_image/user_image_source.h"
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/webui_url_constants.h"
 #include "base/memory/ref_counted_memory.h"
+#include "base/notimplemented.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "chrome/browser/ash/login/users/default_user_image/default_user_images.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/common/url_constants.h"
 #include "components/account_id/account_id.h"
 #include "components/user_manager/known_user.h"
 #include "components/user_manager/user_manager.h"
@@ -35,7 +36,7 @@ const char kFrameIndex[] = "frame";
 void ParseRequest(const GURL& url, std::string* email, int* frame) {
   DCHECK(url.is_valid());
   const std::string serialized_account_id = base::UnescapeURLComponent(
-      url.path().substr(1),
+      url.GetPath().substr(1),
       base::UnescapeRule::URL_SPECIAL_CHARS_EXCEPT_PATH_SEPARATORS |
           base::UnescapeRule::PATH_SEPARATORS | base::UnescapeRule::SPACES);
   AccountId account_id(EmptyAccountId());
@@ -53,7 +54,7 @@ void ParseRequest(const GURL& url, std::string* email, int* frame) {
   *email = account_id.GetUserEmail();
   *frame = -1;
   base::StringPairs parameters;
-  base::SplitStringIntoKeyValuePairs(url.query(), '=', '&', &parameters);
+  base::SplitStringIntoKeyValuePairs(url.GetQuery(), '=', '&', &parameters);
   for (base::StringPairs::const_iterator iter = parameters.begin();
        iter != parameters.end(); ++iter) {
     if (iter->first == kFrameIndex) {
@@ -131,7 +132,7 @@ scoped_refptr<base::RefCountedMemory> GetUserImageInternal(
   ui::ResourceScaleFactor scale_factor = ui::k100Percent;
   // Use the scaling that matches primary display. These source images are
   // 96x96 and often used at that size in WebUI pages.
-  display::Screen* screen = display::Screen::GetScreen();
+  display::Screen* screen = display::Screen::Get();
   if (screen) {
     scale_factor = ui::GetSupportedResourceScaleFactor(
         screen->GetPrimaryDisplay().device_scale_factor());
@@ -176,7 +177,7 @@ UserImageSource::UserImageSource() = default;
 UserImageSource::~UserImageSource() = default;
 
 std::string UserImageSource::GetSource() {
-  return chrome::kChromeUIUserImageHost;
+  return ash::kChromeUIUserImageHost;
 }
 
 void UserImageSource::StartDataRequest(
@@ -184,7 +185,7 @@ void UserImageSource::StartDataRequest(
     const content::WebContents::Getter& wc_getter,
     content::URLDataSource::GotDataCallback callback) {
   // TODO(crbug.com/40050262): Make sure |url| matches
-  // |chrome::kChromeUIUserImageURL| now that |url| is available.
+  // |ash::kChromeUIUserImageURL| now that |url| is available.
   const std::string path = content::URLDataSource::URLToRequestPath(url);
   std::string email;
   int frame = -1;

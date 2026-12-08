@@ -7,6 +7,7 @@ package org.chromium.chrome.browser.signin;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
@@ -17,7 +18,9 @@ import static org.hamcrest.CoreMatchers.allOf;
 import static org.hamcrest.Matchers.not;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -36,6 +39,7 @@ import androidx.test.filters.LargeTest;
 import androidx.test.filters.MediumTest;
 import androidx.test.runner.lifecycle.Stage;
 
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -50,47 +54,61 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DoNotBatch;
+import org.chromium.base.test.util.Feature;
+import org.chromium.base.test.util.Features;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
-import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.browser.device_lock.DeviceLockActivityLauncherImpl;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.ui.signin.FullscreenSigninAndHistorySyncConfig;
 import org.chromium.chrome.browser.ui.signin.SigninUtils;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninMediator;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncHelper;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.util.ActivityTestUtils;
-import org.chromium.chrome.test.util.browser.signin.AccountManagerTestRule;
 import org.chromium.chrome.test.util.browser.signin.SigninTestRule;
+import org.chromium.chrome.test.util.browser.signin.SigninTestUtil;
 import org.chromium.chrome.test.util.browser.sync.SyncTestUtil;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.policy.test.annotations.Policies;
+import org.chromium.components.policy.test.annotations.Policies.Add;
+import org.chromium.components.policy.test.annotations.Policies.Item;
+import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.metrics.AccountConsistencyPromoAction;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
-import org.chromium.components.signin.metrics.SyncButtonClicked;
 import org.chromium.components.signin.test.util.TestAccounts;
+import org.chromium.components.sync.SyncService;
+import org.chromium.components.sync.UserSelectableType;
 import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
+import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.BlankUiTestActivity;
 import org.chromium.ui.test.util.DeviceRestriction;
 import org.chromium.ui.test.util.GmsCoreVersionRestriction;
+import org.chromium.ui.test.util.RenderTestRule;
 import org.chromium.ui.test.util.ViewUtils;
 
 /** Integration tests for the re-FRE. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @DoNotBatch(reason = "This test relies on native initialization")
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-// The upgrade promo does not get displayed when Google Play Services are not available or on
-// Android Automotive.
-@Restriction({
-    DeviceRestriction.RESTRICTION_TYPE_NON_AUTO,
-    GmsCoreVersionRestriction.RESTRICTION_TYPE_VERSION_GE_20W02
-})
+@Restriction({GmsCoreVersionRestriction.RESTRICTION_TYPE_VERSION_GE_20W02})
 public class FullscreenSigninAndHistorySyncIntegrationTest {
     @Rule
     public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
+
+    @Rule
+    public final RenderTestRule mRenderTestRule =
+            RenderTestRule.Builder.withPublicCorpus()
+                    .setRevision(0)
+                    .setBugComponent(RenderTestRule.Component.SERVICES_SIGN_IN)
+                    .build();
 
     @Rule(order = 0)
     public final SigninTestRule mSigninTestRule = new SigninTestRule();
@@ -106,15 +124,38 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
     @Mock private HistorySyncHelper mHistorySyncHelperMock;
 
     private SigninAndHistorySyncActivity mActivity;
-    private @SigninAccessPoint int mSigninAccessPoint = SigninAccessPoint.SIGNIN_PROMO;
+    private @SigninAccessPoint int mSigninAccessPoint = SigninAccessPoint.FULLSCREEN_SIGNIN_PROMO;
     private @HistorySyncConfig.OptInMode int mHistoryOptInMode =
             HistorySyncConfig.OptInMode.OPTIONAL;
+    private final SigninTestUtil.CustomDeviceLockActivityLauncher mDeviceLockActivityLauncher =
+            new SigninTestUtil.CustomDeviceLockActivityLauncher();
 
     @Before
     public void setUp() {
         NativeLibraryTestUtils.loadNativeLibraryAndInitBrowserProcess();
         mSigninTestRule.addAccount(TestAccounts.AADC_ADULT_ACCOUNT);
         HistorySyncHelper.setInstanceForTesting(mHistorySyncHelperMock);
+        DeviceLockActivityLauncherImpl.setInstanceForTesting(mDeviceLockActivityLauncher);
+        FullscreenSigninMediator.setAnimationsEnabledForTesting(false);
+        // Simulate the real HistorySyncHelper's interaction with SyncService to ensure
+        // UserSelectableType.HISTORY and UserSelectableType.TABS are correctly set.
+        lenient()
+                .doAnswer(
+                        invocation -> {
+                            boolean isTypeOn = invocation.getArgument(0);
+                            SyncService syncService =
+                                    SyncTestUtil.getSyncServiceForLastUsedProfile();
+                            syncService.setSelectedType(UserSelectableType.HISTORY, isTypeOn);
+                            syncService.setSelectedType(UserSelectableType.TABS, isTypeOn);
+                            return null;
+                        })
+                .when(mHistorySyncHelperMock)
+                .setHistoryAndTabsSync(anyBoolean());
+    }
+
+    @After
+    public void tearDown() {
+        ApplicationTestUtils.finishActivity(mActivity);
     }
 
     @Test
@@ -133,6 +174,9 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
                         .expectIntRecord(
                                 "Signin.AccountConsistencyPromoAction.DismissedButton",
                                 mSigninAccessPoint)
+                        .expectNoRecords(
+                                "Signin.SignIn.Timestamps.Fullscreen.ManagementStatusLoaded")
+                        .expectNoRecords("Signin.SignIn.Timestamps.Fullscreen.SigninCompleted")
                         .build();
         HistogramWatcher accountStartedHistogram =
                 HistogramWatcher.newSingleRecordWatcher(
@@ -145,7 +189,7 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
         // Check that the privacy disclaimer is not displayed.
         onView(withId(R.id.signin_fre_footer)).check(matches(not(isDisplayed())));
         // Refuse sign-in.
-        onViewWaiting(withId(R.id.signin_fre_dismiss_button)).perform(click());
+        onViewWaiting(withId(R.id.signin_fre_dismiss_button)).perform(scrollTo(), click());
 
         accountConsistencyHistogram.assertExpected();
         accountStartedHistogram.assertExpected();
@@ -170,17 +214,21 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
                         .expectIntRecord(
                                 "Signin.AccountConsistencyPromoAction.SignedInWithDefaultAccount",
                                 mSigninAccessPoint)
+                        .expectAnyRecord(
+                                "Signin.SignIn.Timestamps.Fullscreen.ManagementStatusLoaded")
+                        .expectAnyRecord("Signin.SignIn.Timestamps.Fullscreen.SigninCompleted")
                         .build();
         HistogramWatcher accountStartedHistogram =
                 HistogramWatcher.newSingleRecordWatcher(
                         "Signin.SignIn.Started", mSigninAccessPoint);
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(false);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
 
         launchActivity();
 
         // Verify that the fullscreen sign-in promo is shown and accept.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onView(withId(R.id.signin_fre_continue_button)).perform(click());
+        onView(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
         accountConsistencyHistogram.assertExpected();
         accountStartedHistogram.assertExpected();
 
@@ -197,18 +245,19 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
     @Test
     @MediumTest
     public void testWithExistingAccount_signIn_refuseHistorySync_historySyncRequired() {
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(false);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
         mHistoryOptInMode = HistorySyncConfig.OptInMode.REQUIRED;
 
         launchActivity();
 
         // Verify that the fullscreen sign-in promo is shown and accept.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onView(withId(R.id.signin_fre_continue_button)).perform(click());
+        onView(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         // Verify that the history opt-in dialog is shown and refuse.
         onView(withId(R.id.history_sync)).check(matches(isDisplayed()));
-        onViewWaiting(withId(org.chromium.chrome.test.R.id.button_secondary)).perform(click());
+        onViewWaiting(withId(R.id.button_secondary)).perform(click());
 
         // Verify that the flow completion callback, which finishes the activity, is called.
         ApplicationTestUtils.waitForActivityState(mActivity, Stage.DESTROYED);
@@ -222,13 +271,14 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
     @Test
     @MediumTest
     public void testWithExistingAccount_signIn_acceptHistorySync_historySyncOptional() {
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(false);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
 
         launchActivity();
 
         // Verify that the fullscreen sign-in promo is shown and accept.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onView(withId(R.id.signin_fre_continue_button)).perform(click());
+        onView(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         // Verify that the history opt-in dialog is shown and accept.
         onView(withId(R.id.history_sync)).check(matches(isDisplayed()));
@@ -244,13 +294,15 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
     @Test
     @MediumTest
     public void testWithExistingAccount_signIn_acceptHistorySync_historySyncRequired() {
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
         mHistoryOptInMode = HistorySyncConfig.OptInMode.REQUIRED;
 
         launchActivity();
 
         // Verify that the fullscreen sign-in promo is shown and accept.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onViewWaiting(withId(R.id.signin_fre_continue_button)).perform(click());
+        onViewWaiting(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         // Verify that the history opt-in dialog is shown and accept.
         onView(withId(R.id.history_sync)).check(matches(isDisplayed()));
@@ -271,6 +323,9 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
                 HistogramWatcher.newBuilder()
                         .expectAnyRecord("Signin.Timestamps.Android.Fullscreen.NativeInitialized")
                         .expectAnyRecord("Signin.Timestamps.Android.Fullscreen.LoadCompleted")
+                        .expectAnyRecord(
+                                "Signin.SignIn.Timestamps.Fullscreen.ManagementStatusLoaded")
+                        .expectAnyRecord("Signin.SignIn.Timestamps.Fullscreen.SigninCompleted")
                         .build();
         mHistoryOptInMode = HistorySyncConfig.OptInMode.NONE;
 
@@ -278,7 +333,8 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
 
         // Verify that the fullscreen sign-in promo is shown and accept.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onView(withId(R.id.signin_fre_continue_button)).perform(click());
+        onView(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         ApplicationTestUtils.waitForActivityState(mActivity, Stage.DESTROYED);
         mSigninTestRule.waitForSignin(TestAccounts.AADC_ADULT_ACCOUNT);
@@ -290,13 +346,14 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
     @Test
     @MediumTest
     public void testHistorySyncSuppressed_historySyncOptional() {
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(true);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(false);
 
         launchActivity();
 
         // Verify that the fullscreen sign-in promo is shown and accept.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onViewWaiting(withId(R.id.signin_fre_continue_button)).perform(click());
+        onViewWaiting(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         ApplicationTestUtils.waitForActivityState(mActivity, Stage.DESTROYED);
         mSigninTestRule.waitForSignin(TestAccounts.AADC_ADULT_ACCOUNT);
@@ -307,7 +364,7 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
     @Test
     @MediumTest
     public void testHistorySyncSuppressed_historySyncRequired() {
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(true);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(false);
         mHistoryOptInMode = HistorySyncConfig.OptInMode.REQUIRED;
         mSigninAccessPoint = SigninAccessPoint.RECENT_TABS;
 
@@ -315,7 +372,8 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
 
         // Verify that the fullscreen sign-in promo is shown and accept.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onViewWaiting(withId(R.id.signin_fre_continue_button)).perform(click());
+        onViewWaiting(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         ApplicationTestUtils.waitForActivityState(mActivity, Stage.DESTROYED);
         mSigninTestRule.waitForSignin(TestAccounts.AADC_ADULT_ACCOUNT);
@@ -326,13 +384,15 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
     @Test
     @MediumTest
     public void testHistorySyncDeclinedOften_historySyncOptional() {
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
         when(mHistorySyncHelperMock.isDeclinedOften()).thenReturn(true);
 
         launchActivity();
 
         // Verify that the fullscreen sign-in promo is shown and accept.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onViewWaiting(withId(R.id.signin_fre_continue_button)).perform(click());
+        onViewWaiting(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         ApplicationTestUtils.waitForActivityState(mActivity, Stage.DESTROYED);
         mSigninTestRule.waitForSignin(TestAccounts.AADC_ADULT_ACCOUNT);
@@ -346,12 +406,12 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
         HistogramWatcher historySyncHistogramWatcher =
                 HistogramWatcher.newBuilder()
                         .expectIntRecord("Signin.HistorySyncOptIn.Completed", mSigninAccessPoint)
-                        .expectIntRecord(
-                                "Signin.SyncButtons.Clicked",
-                                SyncButtonClicked.HISTORY_SYNC_OPT_IN_NOT_EQUAL_WEIGHTED)
+                        .expectNoRecords(
+                                "Signin.SignIn.Timestamps.Fullscreen.ManagementStatusLoaded")
+                        .expectNoRecords("Signin.SignIn.Timestamps.Fullscreen.SigninCompleted")
                         .build();
         mSigninTestRule.addAccountThenSignin(TestAccounts.AADC_ADULT_ACCOUNT);
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(false);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
 
         launchActivity(/* shouldReplaceProgressBars= */ false);
 
@@ -372,12 +432,9 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
         HistogramWatcher historySyncHistogramWatcher =
                 HistogramWatcher.newBuilder()
                         .expectIntRecord("Signin.HistorySyncOptIn.Completed", mSigninAccessPoint)
-                        .expectIntRecord(
-                                "Signin.SyncButtons.Clicked",
-                                SyncButtonClicked.HISTORY_SYNC_OPT_IN_EQUAL_WEIGHTED)
                         .build();
         mSigninTestRule.addAccountThenSignin(TestAccounts.AADC_MINOR_ACCOUNT);
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(false);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
 
         launchActivity(/* shouldReplaceProgressBars= */ false);
 
@@ -398,19 +455,16 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
         HistogramWatcher historySyncHistogramWatcher =
                 HistogramWatcher.newBuilder()
                         .expectIntRecord("Signin.HistorySyncOptIn.Declined", mSigninAccessPoint)
-                        .expectIntRecord(
-                                "Signin.SyncButtons.Clicked",
-                                SyncButtonClicked.HISTORY_SYNC_CANCEL_NOT_EQUAL_WEIGHTED)
                         .build();
         mSigninTestRule.addAccountThenSignin(TestAccounts.AADC_ADULT_ACCOUNT);
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(false);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
         mHistoryOptInMode = HistorySyncConfig.OptInMode.REQUIRED;
 
         launchActivity(/* shouldReplaceProgressBars= */ false);
 
         // Verify that the history opt-in dialog is shown and refuse.
         onView(withId(R.id.history_sync)).check(matches(isDisplayed()));
-        onViewWaiting(withId(org.chromium.chrome.test.R.id.button_secondary)).perform(click());
+        onViewWaiting(withId(R.id.button_secondary)).perform(click());
 
         // Verify that the flow completion callback, which finishes the activity, is called.
         ApplicationTestUtils.waitForActivityState(mActivity, Stage.DESTROYED);
@@ -428,12 +482,9 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
         HistogramWatcher historySyncHistogramWatcher =
                 HistogramWatcher.newBuilder()
                         .expectIntRecord("Signin.HistorySyncOptIn.Declined", mSigninAccessPoint)
-                        .expectIntRecord(
-                                "Signin.SyncButtons.Clicked",
-                                SyncButtonClicked.HISTORY_SYNC_CANCEL_EQUAL_WEIGHTED)
                         .build();
         mSigninTestRule.addAccountThenSignin(TestAccounts.AADC_MINOR_ACCOUNT);
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(false);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
         mHistoryOptInMode = HistorySyncConfig.OptInMode.REQUIRED;
 
         launchActivity(/* shouldReplaceProgressBars= */ false);
@@ -451,11 +502,10 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
 
     @Test
     @MediumTest
-    // There is an issue causing {@link Activity.setRequestedOrientation} to throw an exception in
-    // Android 8 which was fixed in Android 8.1. See b/70718000 for example.
-    @MinAndroidSdkLevel(Build.VERSION_CODES.O_MR1)
+    @Restriction(DeviceRestriction.RESTRICTION_TYPE_NON_AUTO)
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/376528174
     public void testScreenRotation() {
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(false);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
 
         launchActivity();
 
@@ -474,7 +524,8 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
         }
 
         // Sign in.
-        onView(withId(R.id.signin_fre_continue_button)).perform(scrollTo()).perform(click());
+        onView(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         // Verify that the view is displayed with the correct layout.
         onView(withId(R.id.history_sync)).check(matches(isDisplayed()));
@@ -503,36 +554,42 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
 
     @Test
     @MediumTest
+    // TODO(crbug.com/428056054): The top content is blocked by system UI on B+.
+    @DisableIf.Build(
+            sdk_is_greater_than = Build.VERSION_CODES.VANILLA_ICE_CREAM,
+            message = "crbug.com/428056054")
     public void testAddAccount() {
         launchActivity();
 
         // Verify that the fullscreen sign-in promo is shown with the default account.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onViewWaiting(withText(TestAccounts.AADC_ADULT_ACCOUNT.getEmail()))
+        onViewWaiting(withText(TestAccounts.AADC_ADULT_ACCOUNT.getFullName()))
                 .check(matches(isDisplayed()));
 
         // Add the second account.
-        onView(withText(TestAccounts.AADC_ADULT_ACCOUNT.getEmail())).perform(click());
+        onView(withText(TestAccounts.AADC_ADULT_ACCOUNT.getFullName())).perform(click());
         onView(withText(R.string.signin_add_account_to_device)).perform(click());
         mSigninTestRule.setAddAccountFlowResult(TestAccounts.ACCOUNT2);
-        onViewWaiting(AccountManagerTestRule.ADD_ACCOUNT_BUTTON_MATCHER).perform(click());
+        onViewWaiting(SigninTestRule.ADD_ACCOUNT_BUTTON_MATCHER).perform(click());
 
         // Verify that the fullscreen sign-in promo is shown with the newly added account.
         onViewWaiting(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onViewWaiting(withText(TestAccounts.ACCOUNT2.getEmail())).check(matches(isDisplayed()));
+        onViewWaiting(withText(TestAccounts.ACCOUNT2.getFullName())).check(matches(isDisplayed()));
     }
 
     @Test
     @MediumTest
+    @DisableFeatures(SigninFeatures.SUPPORT_FORCED_SIGNIN_POLICY)
     public void testBackPress() {
         mBlankUiActivityTestRule.launchActivity(null);
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(false);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
 
         launchActivity();
 
         // Verify that the fullscreen sign-in promo is shown and accept.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
-        onView(withId(R.id.signin_fre_continue_button)).perform(click());
+        onView(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
         mSigninTestRule.waitForSignin(TestAccounts.AADC_ADULT_ACCOUNT);
 
         // Verify that the history opt-in dialog is shown press back.
@@ -552,11 +609,29 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
 
     @Test
     @MediumTest
+    @EnableFeatures(SigninFeatures.SUPPORT_FORCED_SIGNIN_POLICY)
+    @Add(@Item(key = "BrowserSignin", string = "2"))
+    public void testBackPressWhenSigninIsForcedByPolicy() {
+        mBlankUiActivityTestRule.launchActivity(null);
+
+        launchActivity();
+
+        // Verify that the fullscreen sign-in promo is shown and press back.
+        onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
+        Espresso.pressBack();
+
+        // The backpress should be ignored, verify that the fullscreen sign-in promo is still
+        // displayed.
+        onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
+    }
+
+    @Test
+    @MediumTest
     public void testUserAlreadySignedIn_backpress_historySyncOptional() {
         NativeLibraryTestUtils.loadNativeLibraryAndInitBrowserProcess();
         mBlankUiActivityTestRule.launchActivity(null);
         mSigninTestRule.addAccountThenSignin(TestAccounts.ACCOUNT1);
-        when(mHistorySyncHelperMock.shouldSuppressHistorySync()).thenReturn(false);
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
 
         launchActivity(/* shouldReplaceProgressBars= */ false);
 
@@ -574,7 +649,7 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
     @Test
     @LargeTest
     @Policies.Add({@Policies.Item(key = "RandomPolicy", string = "true")})
-    public void testFragmentWhenSigninIsDisabledByPolicy() {
+    public void testSigninDisabledByPolicy() {
         HistogramWatcher policyLoadedHistogram =
                 HistogramWatcher.newSingleRecordWatcher(
                         "Signin.Timestamps.Android.Fullscreen.PoliciesLoaded");
@@ -588,40 +663,82 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
     }
 
     @Test
-    @LargeTest
-    public void testFullscreenSigninCustomization() {
-        // Create a config which only uses non-default resource values to test customization.
-        // For instance, the default sign-in strings are used for history sync and vice versa.
+    @MediumTest
+    public void testSigninDisabledByConfig() {
+        mSigninTestRule.addAccount(TestAccounts.ACCOUNT1);
         FullscreenSigninAndHistorySyncConfig config =
-                new FullscreenSigninAndHistorySyncConfig.Builder()
-                        .signinTitleId(R.string.history_sync_title)
-                        .signinSubtitleId(R.string.history_sync_subtitle)
+                getDefaultConfigBuilder().shouldDisableSignin(true).build();
+
+        launchActivity(/* shouldReplaceProgressBars= */ true, config);
+
+        ViewUtils.waitForVisibleView(withText(R.string.continue_button));
+        onView(allOf(withId(R.id.title), withText(R.string.fre_welcome)))
+                .check(matches(isDisplayed()));
+        onView(allOf(withId(R.id.subtitle))).check(matches(not(isDisplayed())));
+        onView(withText(TestAccounts.ACCOUNT1.getEmail())).check(doesNotExist());
+    }
+
+    @Test
+    @LargeTest
+    @Feature("RenderTest")
+    @Features.EnableFeatures(SigninFeatures.SMART_EMAIL_LINE_BREAKING)
+    public void testSigninAndHistorySync() throws Exception {
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
+        FullscreenSigninAndHistorySyncConfig config = getDefaultConfigBuilder().build();
+
+        launchActivity(/* shouldReplaceProgressBars= */ true, config);
+
+        onViewWaiting(withId(R.id.signin_fre_continue_button))
+                .perform(scrollTo())
+                .check(matches(isDisplayed()));
+
+        mRenderTestRule.render(
+                mActivityTestRule.getActivity().findViewById(android.R.id.content),
+                "fullscreen_signin_and_history_sync_sign_in");
+
+        // Go to the history sync screen and wait for the screen to show fully.
+        onView(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
+        onViewWaiting(withId(R.id.button_primary)).check(matches(isDisplayed()));
+
+        mRenderTestRule.render(
+                mActivityTestRule.getActivity().findViewById(android.R.id.content),
+                "fullscreen_signin_and_history_sync_history_sync");
+    }
+
+    @Test
+    @MediumTest
+    @Feature("RenderTest")
+    @Features.EnableFeatures(SigninFeatures.SMART_EMAIL_LINE_BREAKING)
+    public void testSigninAndHistorySyncCustomization() throws Exception {
+        when(mHistorySyncHelperMock.shouldDisplayHistorySync()).thenReturn(true);
+        // Create a config which only uses non-default resource values to test customization.
+        FullscreenSigninAndHistorySyncConfig config =
+                new FullscreenSigninAndHistorySyncConfig.Builder(
+                                "custom title",
+                                "custom subtitle",
+                                "custom dismiss",
+                                "custom hystory sync title",
+                                "custom hystory sync subtitle")
                         .signinLogoId(R.drawable.ic_globe_24dp)
-                        .signinDismissTextId(R.string.signin_add_account_to_device)
-                        .historySyncTitleId(R.string.signin_fre_title)
-                        .historySyncSubtitleId(R.string.signin_fre_subtitle)
                         .build();
         launchActivity(/* shouldReplaceProgressBars= */ true, config);
 
-        // Verify that the strings are corrects and that the logo is shown.
-        onView(allOf(withId(R.id.title), withText(R.string.history_sync_title)))
-                .check(matches(isDisplayed()));
-        onView(allOf(withId(R.id.subtitle), withText(R.string.history_sync_subtitle)))
-                .check(matches(isDisplayed()));
-        onView(
-                        allOf(
-                                withId(R.id.signin_fre_dismiss_button),
-                                withText(R.string.signin_add_account_to_device)))
-                .check(matches(isDisplayed()));
-        onView(withId(R.id.fre_logo)).check(matches(isDisplayed()));
+        // Wait for the sign-in screen to show.
+        onViewWaiting(withId(R.id.signin_fre_continue_button));
 
-        onView(withId(R.id.signin_fre_continue_button)).perform(click());
+        mRenderTestRule.render(
+                mActivityTestRule.getActivity().findViewById(android.R.id.content),
+                "fullscreen_signin_and_history_sync_sign_in_customized");
 
-        // Verify that the history opt-in dialog is shown with custom strings.
-        onView(allOf(withId(R.id.history_sync_title), withText(R.string.signin_fre_title)))
-                .check(matches(isDisplayed()));
-        onView(allOf(withId(R.id.history_sync_subtitle), withText(R.string.signin_fre_subtitle)))
-                .check(matches(isDisplayed()));
+        // Go to the history sync screen and wait for the screen to show fully.
+        onView(withId(R.id.signin_fre_continue_button)).perform(scrollTo(), click());
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
+        onViewWaiting(withId(R.id.button_primary)).check(matches(isDisplayed()));
+
+        mRenderTestRule.render(
+                mActivityTestRule.getActivity().findViewById(android.R.id.content),
+                "fullscreen_signin_and_history_sync_history_sync_customized");
     }
 
     private void launchActivity() {
@@ -630,9 +747,7 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
 
     private void launchActivity(boolean shouldReplaceProgressBars) {
         FullscreenSigninAndHistorySyncConfig config =
-                new FullscreenSigninAndHistorySyncConfig.Builder()
-                        .historyOptInMode(mHistoryOptInMode)
-                        .build();
+                getDefaultConfigBuilder().historyOptInMode(mHistoryOptInMode).build();
         launchActivity(shouldReplaceProgressBars, config);
     }
 
@@ -672,7 +787,12 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
                                 new ColorDrawable(SemanticColorUtils.getDefaultBgColor(mActivity)));
                     });
 
-            ViewUtils.waitForVisibleView(allOf(withId(R.id.fre_logo), isDisplayed()));
+            ViewUtils.waitForVisibleView(allOf(withId(R.id.fre_icon), isDisplayed()));
         }
+    }
+
+    private FullscreenSigninAndHistorySyncConfig.Builder getDefaultConfigBuilder() {
+        return new FullscreenSigninAndHistorySyncConfig.Builder(
+                "title", "subtitle", "dismiss", "hystory sync title", "hystory sync subtitle");
     }
 }

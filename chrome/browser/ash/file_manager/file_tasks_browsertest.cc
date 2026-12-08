@@ -11,7 +11,9 @@
 #include <unordered_map>
 
 #include "ash/constants/web_app_id_constants.h"
+#include "ash/constants/webui_url_constants.h"
 #include "ash/webui/file_manager/url_constants.h"
+#include "base/compiler_specific.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -29,14 +31,15 @@
 #include "base/test/test_future.h"
 #include "base/threading/thread_restrictions.h"
 #include "build/branding_buildflags.h"
-#include "chrome/browser/apps/app_service/app_launch_params.h"
 #include "chrome/browser/apps/app_service/app_registry_cache_waiter.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/apps/app_service/app_service_test.h"
+#include "chrome/browser/apps/app_service/chrome_app_deprecation/chrome_app_deprecation.h"
 #include "chrome/browser/apps/app_service/launch_result_type.h"
 #include "chrome/browser/apps/app_service/publishers/app_publisher.h"
 #include "chrome/browser/ash/arc/fileapi/arc_documents_provider_util.h"
+#include "chrome/browser/ash/drive/drive_integration_service_factory.h"
 #include "chrome/browser/ash/drive/file_system_util.h"
 #include "chrome/browser/ash/extensions/file_manager/event_router_factory.h"
 #include "chrome/browser/ash/file_manager/file_manager_browsertest_base.h"
@@ -55,11 +58,12 @@
 #include "chrome/browser/ash/login/test/logged_in_user_mixin.h"
 #include "chrome/browser/ash/policy/dlp/dlp_files_controller_ash.h"
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager_factory.h"
 #include "chrome/browser/chromeos/policy/dlp/test/mock_dlp_rules_manager.h"
 #include "chrome/browser/chromeos/upload_office_to_cloud/upload_office_to_cloud.h"
-#include "chrome/browser/extensions/extension_service.h"
+#include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/notifications/notification_display_service.h"
 #include "chrome/browser/notifications/notification_display_service_factory.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
@@ -80,9 +84,9 @@
 #include "chrome/browser/web_applications/web_app_registry_update.h"
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
 #include "chrome/common/chrome_paths.h"
+#include "chrome/common/extensions/api/file_manager_private.h"
 #include "chrome/common/extensions/extension_constants.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -90,6 +94,7 @@
 #include "chromeos/ash/components/file_manager/app_id.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "components/services/app_service/public/cpp/app_instance_waiter.h"
+#include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/app_types.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/test/browser_test.h"
@@ -97,6 +102,7 @@
 #include "content/public/test/test_navigation_observer.h"
 #include "extensions/browser/api/file_handlers/mime_util.h"
 #include "extensions/browser/entry_info.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/constants.h"
 #include "net/base/mime_util.h"
@@ -211,7 +217,7 @@ void ConvertExpectation(const Expectation& test,
 content::WebContents* GetWebContentsFromOfficeFallbackAndWaitForDialog() {
   ash::SystemWebDialogDelegate* dialog =
       ash::SystemWebDialogDelegate::FindInstance(
-          chrome::kChromeUIOfficeFallbackURL);
+          ash::kChromeUIOfficeFallbackURL);
   EXPECT_TRUE(dialog);
   content::WebUI* webui = dialog->GetWebUIForTest();
   EXPECT_TRUE(webui);
@@ -243,12 +249,6 @@ class TestController {
 
   std::string InstallExtension(const char* path) {
     return test::InstallTestingChromeApp(profile(), path)->id();
-  }
-
-  void RemoveComponentExtension(const std::string& extension_id) {
-    extensions::ExtensionSystem::Get(profile())
-        ->extension_service()
-        ->RemoveComponentExtension(extension_id);
   }
 
   std::string ExecuteFileTaskAndWaitForDomMessage(
@@ -525,6 +525,9 @@ IN_PROC_BROWSER_TEST_P(FileTasksBrowserTest, MediaAppPreferredOverChromeApps) {
 
 // Test expectations for files coming from provided file systems.
 IN_PROC_BROWSER_TEST_P(FileTasksBrowserTest, ProvidedFileSystemFileSource) {
+  // TODO(https://crbug.com/40804030): Remove this when updated to use MV3.
+  extensions::ScopedTestMV2Enabler mv2_enabler;
+
   if (profile_type() == TestProfileType::kGuest) {
     // Provided file systems don't exist in guest.
     return;
@@ -608,17 +611,15 @@ IN_PROC_BROWSER_TEST_P(FileTasksBrowserTest, ExecuteWebApp) {
 
   base::RunLoop run_loop;
   web_app::WebAppLaunchProcess::SetOpenApplicationCallbackForTesting(
-      base::BindLambdaForTesting(
-          [&run_loop](apps::AppLaunchParams params) {
-            EXPECT_EQ(params.override_url,
-                      "https://www.example.com/handle_file");
-            EXPECT_EQ(params.launch_files.size(), 2U);
-            EXPECT_TRUE(base::EndsWith(params.launch_files.at(0).MaybeAsASCII(),
-                                       "foo.jpeg"));
-            EXPECT_TRUE(base::EndsWith(params.launch_files.at(1).MaybeAsASCII(),
-                                       "bar.png"));
-            run_loop.Quit();
-          }));
+      base::BindLambdaForTesting([&run_loop](apps::AppLaunchParams params) {
+        EXPECT_EQ(params.override_url, "https://www.example.com/handle_file");
+        EXPECT_EQ(params.launch_files.size(), 2U);
+        EXPECT_TRUE(base::EndsWith(params.launch_files.at(0).MaybeAsASCII(),
+                                   "foo.jpeg"));
+        EXPECT_TRUE(base::EndsWith(params.launch_files.at(1).MaybeAsASCII(),
+                                   "bar.png"));
+        run_loop.Quit();
+      }));
 
   base::FilePath file1 =
       util::GetMyFilesFolderForProfile(profile).AppendASCII("foo.jpeg");
@@ -646,6 +647,8 @@ IN_PROC_BROWSER_TEST_P(FileTasksBrowserTest, ExecuteChromeApp) {
   }
 
   std::string extension_id = InstallTiffHandlerChromeApp();
+  apps::chrome_app_deprecation::ScopedAddAppToAllowlistForTesting allowlist(
+      extension_id);
 
   Profile* const profile = browser()->profile();
   std::vector<storage::FileSystemURL> files =
@@ -722,13 +725,13 @@ IN_PROC_BROWSER_TEST_P(FileTasksBrowserTest, FallbackFailsNoQuickOffice) {
   }
 
   // Uninstall QuickOffice.
-  test_controller()->RemoveComponentExtension(
+  Profile* const profile = browser()->profile();
+  extensions::ExtensionRegistrar::Get(profile)->RemoveComponentExtension(
       extension_misc::kQuickOfficeComponentExtensionId);
 
   // GetUserFallbackChoice() returns `False` because QuickOffice is not
   // installed.
   storage::FileSystemURL test_url;
-  Profile* const profile = browser()->profile();
   const TaskDescriptor task = CreateWebDriveOfficeTask();
   std::vector<FileSystemURL> file_url{test_url};
   ash::office_fallback::FallbackReason fallback_reason =
@@ -764,7 +767,8 @@ class FileTasksPolicyBrowserTest : public FileTasksBrowserTest {
       // Verifies that all tasks are either blocked or not by DLP, according to
       // |test|.
       bool expect_dlp_blocked =
-          test.dlp_source_url && strcmp(test.dlp_source_url, blockedUrl) == 0;
+          test.dlp_source_url &&
+          (std::string_view(test.dlp_source_url) == blockedUrl);
       EXPECT_EQ(expect_dlp_blocked,
                 std::ranges::all_of(resulting_tasks.tasks,
                                     &FullTaskDescriptor::is_dlp_blocked));
@@ -916,10 +920,8 @@ class WithEnterpriseFlag : public TestAccountBrowserTest {
  public:
   explicit WithEnterpriseFlag(bool is_managed)
       : TestAccountBrowserTest(is_managed ? kEnterprise : kNonManaged) {
-    feature_list_.InitWithFeatures(
-        {chromeos::features::kUploadOfficeToCloud,
-         chromeos::features::kUploadOfficeToCloudForEnterprise},
-        {});
+    feature_list_.InitWithFeatures({chromeos::features::kUploadOfficeToCloud},
+                                   {});
   }
 
  private:
@@ -933,8 +935,7 @@ class NonManagedAccountWithEnterpriseFlag : public WithEnterpriseFlag {
 };
 
 // Tests that IsEligibleAndEnabledUploadOfficeToCloud() returns true when a
-// non-managed user is logged in and both |kUploadOfficeToCloud| and
-// |kUploadOfficeToCloudForEnterprise| are enabled.
+// non-managed user is logged in and |kUploadOfficeToCloud| is enabled.
 IN_PROC_BROWSER_TEST_F(NonManagedAccountWithEnterpriseFlag,
                        IsEligibleAndEnabledUploadOfficeToCloud) {
   ASSERT_TRUE(
@@ -1091,10 +1092,8 @@ IN_PROC_BROWSER_TEST_F(EnterpriseAccount,
 class EnterpriseAccountWithEnterpriseFlag : public TestAccountBrowserTest {
  public:
   EnterpriseAccountWithEnterpriseFlag() : TestAccountBrowserTest(kEnterprise) {
-    feature_list_.InitWithFeatures(
-        {chromeos::features::kUploadOfficeToCloud,
-         chromeos::features::kUploadOfficeToCloudForEnterprise},
-        {});
+    feature_list_.InitWithFeatures({chromeos::features::kUploadOfficeToCloud},
+                                   {});
   }
 
  private:
@@ -1102,8 +1101,7 @@ class EnterpriseAccountWithEnterpriseFlag : public TestAccountBrowserTest {
 };
 
 // Tests that IsEligibleAndEnabledUploadOfficeToCloud() returns true when an
-// enterprise user is logged in and both |kUploadOfficeToCloud| and
-// |kUploadOfficeToCloudForEnterprise| are enabled.
+// enterprise user is logged in and |kUploadOfficeToCloud| is enabled.
 IN_PROC_BROWSER_TEST_F(EnterpriseAccountWithEnterpriseFlag,
                        IsEligibleAndEnabledUploadOfficeToCloud) {
   ASSERT_TRUE(
@@ -1131,10 +1129,8 @@ IN_PROC_BROWSER_TEST_F(ChildAccount, IsEligibleAndEnabledUploadOfficeToCloud) {
 class ChildAccountWithEnterpriseFlag : public TestAccountBrowserTest {
  public:
   ChildAccountWithEnterpriseFlag() : TestAccountBrowserTest(kChild) {
-    feature_list_.InitWithFeatures(
-        {chromeos::features::kUploadOfficeToCloud,
-         chromeos::features::kUploadOfficeToCloudForEnterprise},
-        {});
+    feature_list_.InitWithFeatures({chromeos::features::kUploadOfficeToCloud},
+                                   {});
   }
 
  private:
@@ -1142,8 +1138,7 @@ class ChildAccountWithEnterpriseFlag : public TestAccountBrowserTest {
 };
 
 // Tests that IsEligibleAndEnabledUploadOfficeToCloud() returns false when a
-// child user is logged in and both |kUploadOfficeToCloud| and
-// |kUploadOfficeToCloudForEnterprise| are enabled.
+// child user is logged in and |kUploadOfficeToCloud| is enabled.
 IN_PROC_BROWSER_TEST_F(ChildAccountWithEnterpriseFlag,
                        IsEligibleAndEnabledUploadOfficeToCloud) {
   ASSERT_FALSE(
@@ -1234,7 +1229,7 @@ class DriveTest : public TestAccountBrowserTest {
         std::make_unique<test::FakeSimpleDriveFsHelper>(profile,
                                                         drive_mount_point_);
     return new DriveIntegrationService(
-        profile, "", drive_mount_point_,
+        g_browser_process->local_state(), profile, "", drive_mount_point_,
         fake_drivefs_helpers_[profile]->CreateFakeDriveFsListenerFactory());
   }
 
@@ -1295,6 +1290,7 @@ class DriveTest : public TestAccountBrowserTest {
   }
 
  protected:
+  base::FilePath drive_mount_point_;
   const std::string alternate_url_ =
       "https://docs.google.com/document/d/smalldocxid?rtpof=true&usp=drive_fs";
   const TaskDescriptor web_drive_office_task_ = CreateWebDriveOfficeTask();
@@ -1304,7 +1300,6 @@ class DriveTest : public TestAccountBrowserTest {
 
  private:
   base::ScopedTempDir temp_dir_;
-  base::FilePath drive_mount_point_;
   const std::string test_file_name_ = "text.docx";
   base::FilePath relative_test_file_path;
   base::test::ScopedFeatureList feature_list_;
@@ -1331,7 +1326,7 @@ IN_PROC_BROWSER_TEST_F(DriveTest, OfficeFallbackTryAgain) {
             ConnectionStatus::kNoNetwork);
 
   // Watch for dialog URL chrome://office-fallback.
-  GURL expected_dialog_URL(chrome::kChromeUIOfficeFallbackURL);
+  GURL expected_dialog_URL(ash::kChromeUIOfficeFallbackURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -1397,7 +1392,7 @@ IN_PROC_BROWSER_TEST_F(DriveTest, OfficeFallbackClosesUnexpectedly) {
             ConnectionStatus::kNoNetwork);
 
   // Watch for dialog URL chrome://office-fallback.
-  GURL expected_dialog_URL(chrome::kChromeUIOfficeFallbackURL);
+  GURL expected_dialog_URL(ash::kChromeUIOfficeFallbackURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -1421,7 +1416,7 @@ IN_PROC_BROWSER_TEST_F(DriveTest, OfficeFallbackClosesUnexpectedly) {
   content::WebContentsDestroyedWatcher watcher(web_contents);
   ash::SystemWebDialogDelegate* dialog =
       ash::SystemWebDialogDelegate::FindInstance(
-          chrome::kChromeUIOfficeFallbackURL);
+          ash::kChromeUIOfficeFallbackURL);
   EXPECT_TRUE(dialog);
   dialog->Close();
 
@@ -1515,7 +1510,7 @@ IN_PROC_BROWSER_TEST_F(DriveTest, FileInDriveOpensSetUpDialog) {
   SetUpTest(/*disable_set_up=*/false, /*launch_files_app=*/true);
 
   // Watch for dialog URL chrome://cloud-upload.
-  GURL expected_dialog_URL(chrome::kChromeUICloudUploadURL);
+  GURL expected_dialog_URL(ash::kChromeUICloudUploadURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -1549,7 +1544,7 @@ IN_PROC_BROWSER_TEST_F(DriveTest, FileNotInDriveOpensSetUpDialog) {
   std::vector<storage::FileSystemURL> file_urls{file_outside_drive};
 
   // Watch for dialog URL chrome://cloud-upload.
-  GURL expected_dialog_URL(chrome::kChromeUICloudUploadURL);
+  GURL expected_dialog_URL(ash::kChromeUICloudUploadURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -1567,6 +1562,37 @@ IN_PROC_BROWSER_TEST_F(DriveTest, FileNotInDriveOpensSetUpDialog) {
   histogram_.ExpectUniqueSample(
       ash::cloud_upload::kOpenInitialCloudProviderMetric,
       ash::cloud_upload::CloudProvider::kGoogleDrive, 1);
+}
+
+// Test that CloudOpenTask::Execute() will fail to open the file when source
+// volume cannot be found.
+IN_PROC_BROWSER_TEST_F(DriveTest, SourceVolumeNotFound) {
+  // Set up DriveFs.
+  SetUpTest(/*disable_set_up=*/false, /*launch_files_app=*/true);
+
+  // Create a test file outside of Drive.
+  FileSystemURL file_outside_drive = CreateOfficeFileSourceURL(profile());
+  std::vector<storage::FileSystemURL> file_urls{file_outside_drive};
+
+  // Remove source volume from the VolumeManager.
+  VolumeManager* volume_manager = VolumeManager::Get(profile());
+  base::WeakPtr<file_manager::Volume> source_volume =
+      volume_manager->FindVolumeFromPath(file_outside_drive.path());
+  volume_manager->RemoveVolumeForTesting(source_volume->volume_id());
+
+  // Ensure that the file cannot be opened.
+  ASSERT_FALSE(ash::cloud_upload::CloudOpenTask::Execute(
+      profile(), file_urls, CreateWebDriveOfficeTask(),
+      ash::cloud_upload::CloudProvider::kGoogleDrive,
+      std::move(cloud_open_metrics_)));
+
+  // The TaskResult should be kCannotGetSourceType and no TransferRequired
+  // metric should be logged.
+  histogram_.ExpectUniqueSample(
+      ash::cloud_upload::kGoogleDriveTaskResultMetricName,
+      ash::cloud_upload::OfficeTaskResult::kCannotGetSourceType, 1);
+  histogram_.ExpectTotalCount(ash::cloud_upload::kDriveTransferRequiredMetric,
+                              0);
 }
 
 // Fake app service web app publisher to test when an app is launched.
@@ -1793,9 +1819,10 @@ class OneDriveTest : public TestAccountBrowserTest,
   void SetNetworkConnected(const bool connected) {
     content::SetNetworkConnectionTrackerForTesting(nullptr);
     content::SetNetworkConnectionTrackerForTesting(connection_tracker_.get());
-    using enum network::mojom::ConnectionType;
-    connection_tracker_->SetConnectionType(connected ? CONNECTION_WIFI
-                                                     : CONNECTION_NONE);
+    using ConnectionType = net::NetworkChangeNotifier::ConnectionType;
+    connection_tracker_->SetConnectionType(
+        connected ? ConnectionType::CONNECTION_WIFI
+                  : ConnectionType::CONNECTION_NONE);
     SetDriveConnectionStatusForTesting(connected
                                            ? ConnectionStatus::kConnected
                                            : ConnectionStatus::kNoNetwork);
@@ -1858,7 +1885,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, OfficeFallbackTryAgain) {
             /*connect_to_network=*/false);
 
   // Watch for dialog URL chrome://office-fallback.
-  GURL expected_dialog_URL(chrome::kChromeUIOfficeFallbackURL);
+  GURL expected_dialog_URL(ash::kChromeUIOfficeFallbackURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -1921,7 +1948,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, OfficeFallbackCancel) {
             /*connect_to_network=*/false);
 
   // Watch for dialog URL chrome://office-fallback.
-  GURL expected_dialog_URL(chrome::kChromeUIOfficeFallbackURL);
+  GURL expected_dialog_URL(ash::kChromeUIOfficeFallbackURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -1974,7 +2001,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, CannotGetOfficeFallbackChoice) {
             /*connect_to_network=*/false);
 
   // Watch for dialog URL chrome://office-fallback.
-  GURL expected_dialog_URL(chrome::kChromeUIOfficeFallbackURL);
+  GURL expected_dialog_URL(ash::kChromeUIOfficeFallbackURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -2033,7 +2060,7 @@ IN_PROC_BROWSER_TEST_F(
       android_onedrive_path_no_equivalent);
 
   // Watch for dialog URL chrome://office-fallback.
-  GURL expected_dialog_URL(chrome::kChromeUIOfficeFallbackURL);
+  GURL expected_dialog_URL(ash::kChromeUIOfficeFallbackURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -2042,6 +2069,7 @@ IN_PROC_BROWSER_TEST_F(
   // will fail as there is not an equivalent ODFS file path.
   auto task = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
       profile(), {android_onedrive_url}, open_in_office_task_,
+      ash::cloud_upload::SourceType::CLOUD,
       ash::cloud_upload::CloudProvider::kOneDrive,
       std::make_unique<ash::cloud_upload::CloudOpenMetrics>(
           ash::cloud_upload::CloudProvider::kOneDrive, 1)));
@@ -2087,7 +2115,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, CannotShowDifferentSetupDialog) {
   std::vector<storage::FileSystemURL> file_urls2{odfs_pptx_test_file_url_2_};
 
   // Watch for dialog URL chrome://cloud-upload.
-  GURL expected_dialog_URL(chrome::kChromeUICloudUploadURL);
+  GURL expected_dialog_URL(ash::kChromeUICloudUploadURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -2134,7 +2162,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, CannotShowDifferentMoveConfirmation) {
   std::vector<storage::FileSystemURL> file_urls2{file_outside_one_drive2};
 
   // Watch for dialog URL chrome://cloud-upload.
-  GURL expected_dialog_URL(chrome::kChromeUICloudUploadURL);
+  GURL expected_dialog_URL(ash::kChromeUICloudUploadURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -2174,7 +2202,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, CannotShowDuplicateSetupDialogs) {
   SetUpTest(/*disable_set_up=*/false, /*launch_files_app=*/true);
 
   // Watch for dialog URL chrome://cloud-upload.
-  GURL expected_dialog_URL(chrome::kChromeUICloudUploadURL);
+  GURL expected_dialog_URL(ash::kChromeUICloudUploadURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -2237,7 +2265,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, CannotShowDuplicateMoveConfirmation) {
   SetWordFileHandlerToFilesSWA(profile(), kActionIdWebDriveOfficeWord);
 
   // Watch for dialog URL chrome://cloud-upload.
-  GURL expected_dialog_URL(chrome::kChromeUICloudUploadURL);
+  GURL expected_dialog_URL(ash::kChromeUICloudUploadURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -2468,7 +2496,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, OpenFileNotFromODFS) {
   std::vector<storage::FileSystemURL> file_urls{file_outside_one_drive};
 
   // Watch for dialog URL chrome://cloud-upload.
-  GURL expected_dialog_URL(chrome::kChromeUICloudUploadURL);
+  GURL expected_dialog_URL(ash::kChromeUICloudUploadURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -2478,6 +2506,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, OpenFileNotFromODFS) {
   // Triggers Move Confirmation dialog.
   auto task = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
       profile(), file_urls, CreateOpenInOfficeTask(),
+      ash::cloud_upload::SourceType::LOCAL,
       ash::cloud_upload::CloudProvider::kOneDrive,
       std::move(cloud_open_metrics_)));
   task->OpenOrMoveFiles();
@@ -2513,6 +2542,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest,
   // Open file directly from ODFS.
   auto task = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
       profile(), file_urls_, open_in_office_task_,
+      ash::cloud_upload::SourceType::CLOUD,
       ash::cloud_upload::CloudProvider::kOneDrive,
       std::move(cloud_open_metrics_)));
   task->OpenOrMoveFiles();
@@ -2560,6 +2590,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, FailToOpenFileFromODFSOtherAccessError) {
   // Open file directly from ODFS.
   auto task = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
       profile(), file_urls_, open_in_office_task_,
+      ash::cloud_upload::SourceType::CLOUD,
       ash::cloud_upload::CloudProvider::kOneDrive,
       std::move(cloud_open_metrics_)));
   task->OpenOrMoveFiles();
@@ -2608,6 +2639,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, OpenFileFromAndroidOneDriveViaODFS) {
   // Open the file indirectly from Android OneDrive (via ODFS).
   auto task = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
       profile(), {android_onedrive_url}, open_in_office_task_,
+      ash::cloud_upload::SourceType::CLOUD,
       ash::cloud_upload::CloudProvider::kOneDrive,
       std::move(cloud_open_metrics_)));
   task->OpenOrMoveFiles();
@@ -2652,6 +2684,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest,
   // Open file directly from ODFS.
   auto task = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
       profile(), file_urls_, open_in_office_task_,
+      ash::cloud_upload::SourceType::CLOUD,
       ash::cloud_upload::CloudProvider::kOneDrive,
       std::move(cloud_open_metrics_)));
   task->OpenOrMoveFiles();
@@ -2741,6 +2774,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest,
   // Open the file indirectly from Android OneDrive (via ODFS).
   auto task = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
       profile(), {android_onedrive_url}, open_in_office_task_,
+      ash::cloud_upload::SourceType::CLOUD,
       ash::cloud_upload::CloudProvider::kOneDrive,
       std::move(cloud_open_metrics_)));
   task->OpenOrMoveFiles();
@@ -2795,6 +2829,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest,
   // will fail as the email accounts don't match.
   auto task = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
       profile(), {android_onedrive_url}, open_in_office_task_,
+      ash::cloud_upload::SourceType::CLOUD,
       ash::cloud_upload::CloudProvider::kOneDrive,
       std::move(cloud_open_metrics_)));
   task->OpenOrMoveFiles();
@@ -2838,6 +2873,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest,
   // will fail as there is not an equivalent ODFS file path.
   auto task = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
       profile(), {android_onedrive_url}, open_in_office_task_,
+      ash::cloud_upload::SourceType::CLOUD,
       ash::cloud_upload::CloudProvider::kOneDrive,
       std::move(cloud_open_metrics_)));
   task->OpenOrMoveFiles();
@@ -2865,7 +2901,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, FileInOneDriveOpensSetUpDialog) {
   SetUpTest(/*disable_set_up=*/false, /*launch_files_app=*/true);
 
   // Watch for dialog URL chrome://cloud-upload.
-  GURL expected_dialog_URL(chrome::kChromeUICloudUploadURL);
+  GURL expected_dialog_URL(ash::kChromeUICloudUploadURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -2897,7 +2933,7 @@ IN_PROC_BROWSER_TEST_F(OneDriveTest, FileNotInOneDriveOpensSetUpDialog) {
   std::vector<storage::FileSystemURL> file_urls{file_outside_one_drive};
 
   // Watch for dialog URL chrome://cloud-upload.
-  GURL expected_dialog_URL(chrome::kChromeUICloudUploadURL);
+  GURL expected_dialog_URL(ash::kChromeUICloudUploadURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();
@@ -3009,7 +3045,7 @@ IN_PROC_BROWSER_TEST_F(OfficeMS365HatsSurvey, FallbackQuickOffice) {
             /*connect_to_network=*/false);
 
   // Watch for dialog URL chrome://office-fallback.
-  GURL expected_dialog_URL(chrome::kChromeUIOfficeFallbackURL);
+  GURL expected_dialog_URL(ash::kChromeUIOfficeFallbackURL);
   content::TestNavigationObserver navigation_observer_dialog(
       expected_dialog_URL);
   navigation_observer_dialog.StartWatchingNewWebContents();

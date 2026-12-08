@@ -58,7 +58,8 @@ class WorkletModuleResponsesMapTest : public PageTestBase {
         UserAgentMetadata(), nullptr /* web_worker_fetch_context */,
         Vector<network::mojom::blink::ContentSecurityPolicyPtr>(),
         Vector<network::mojom::blink::ContentSecurityPolicyPtr>(),
-        network::mojom::ReferrerPolicy::kDefault, security_origin_.get(),
+        network::mojom::ReferrerPolicy::kDefault,
+        DocumentPolicy::DocumentPolicyBundle{}, security_origin_.get(),
         true /* is_secure_context */, HttpsState::kModern,
         nullptr /* worker_clients */, nullptr /* content_settings_client */,
         nullptr /* inherited_trial_features */,
@@ -95,15 +96,15 @@ class WorkletModuleResponsesMapTest : public PageTestBase {
         const ModuleScriptCreationParams& params) override {
       ASSERT_EQ(Result::kInitial, result_);
       result_ = Result::kOK;
-      params_.emplace(std::move(params));
+      has_params_ = true;
     }
 
     Result GetResult() const { return result_; }
-    bool HasParams() const { return params_.has_value(); }
+    bool HasParams() const { return has_params_; }
 
    private:
     Result result_ = Result::kInitial;
-    std::optional<ModuleScriptCreationParams> params_;
+    bool has_params_ = false;
   };
 
   void Fetch(const KURL& url, ClientImpl* client) {
@@ -118,8 +119,10 @@ class WorkletModuleResponsesMapTest : public PageTestBase {
     WorkletModuleScriptFetcher* module_fetcher =
         MakeGarbageCollected<WorkletModuleScriptFetcher>(
             global_scope_, ModuleScriptLoader::CreatePassKeyForTests());
-    module_fetcher->Fetch(fetch_params, ModuleType::kJavaScript, fetcher_.Get(),
-                          ModuleGraphLevel::kTopLevelModuleFetch, client);
+    module_fetcher->Fetch(fetch_params, ModuleType::kJavaScriptOrWasm,
+                          fetcher_.Get(),
+                          ModuleGraphLevel::kTopLevelModuleFetch, client,
+                          ModuleImportPhase::kEvaluation);
   }
 
   void RunUntilIdle() {
@@ -264,7 +267,7 @@ TEST_F(WorkletModuleResponsesMapTest, InvalidURL) {
   EXPECT_EQ(ClientImpl::Result::kFailed, client1->GetResult());
   EXPECT_FALSE(client1->HasParams());
 
-  const KURL kNullURL = NullURL();
+  const KURL kNullURL = NullUrl();
   ASSERT_TRUE(kNullURL.IsNull());
   ClientImpl* client2 = MakeGarbageCollected<ClientImpl>();
   Fetch(kNullURL, client2);

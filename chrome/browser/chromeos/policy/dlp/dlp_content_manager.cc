@@ -11,13 +11,15 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/check_is_test.h"
 #include "base/check_op.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/notreached.h"
 #include "base/time/time.h"
+#include "chrome/browser/ash/browser_delegate/browser_controller.h"
+#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
 #include "chrome/browser/chromeos/policy/dlp/dialogs/dlp_warn_notifier.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_confidential_contents.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_content_manager_observer.h"
@@ -27,7 +29,7 @@
 #include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager_factory.h"
 #include "chrome/browser/enterprise/data_controls/dlp_reporting_manager.h"
 #include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/enterprise/data_controls/core/browser/dlp_histogram_helper.h"
 #include "content/public/browser/browser_thread.h"
@@ -100,6 +102,7 @@ const std::optional<std::string> RestrictionToWarnProceededUMASuffix(
     case DlpRulesManager::Restriction::kClipboard:
     case DlpRulesManager::Restriction::kPrivacyScreen:
     case DlpRulesManager::Restriction::kFiles:
+    case DlpRulesManager::Restriction::kFileDownload:
       NOTREACHED();
   }
 }
@@ -131,9 +134,11 @@ DlpContentManager* DlpContentManager::Get() {
 
 DlpContentRestrictionSet DlpContentManager::GetConfidentialRestrictions(
     content::WebContents* web_contents) const {
-  if (!base::Contains(confidential_web_contents_, web_contents))
-    return DlpContentRestrictionSet();
-  return confidential_web_contents_.at(web_contents);
+  if (auto it = confidential_web_contents_.find(web_contents);
+      it != confidential_web_contents_.end()) {
+    return it->second;
+  }
+  return DlpContentRestrictionSet();
 }
 
 bool DlpContentManager::IsScreenShareBlocked(
@@ -289,11 +294,6 @@ void DlpContentManager::ScreenShareInfo::UpdateAfterSourceChange(
 bool DlpContentManager::ScreenShareInfo::operator==(
     const DlpContentManager::ScreenShareInfo& other) const {
   return label_ == other.label_ && media_id_ == other.media_id_;
-}
-
-bool DlpContentManager::ScreenShareInfo::operator!=(
-    const DlpContentManager::ScreenShareInfo& other) const {
-  return !(*this == other);
 }
 
 const content::DesktopMediaID& DlpContentManager::ScreenShareInfo::media_id()
@@ -520,18 +520,20 @@ DlpContentManager::GetWebContentsInfo() const {
 
 DlpContentManager::DlpContentManager() {
   // Start observing tab strip models for all browsers.
-  BrowserList* browser_list = BrowserList::GetInstance();
-  for (Browser* browser : *browser_list)
-    browser->tab_strip_model()->AddObserver(this);
-  browser_list->AddObserver(this);
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [this](BrowserWindowInterface* browser_window_interface) {
+        // TODO(crbug.com/452120900): TabStripModel auto-unregistered by dtor
+        browser_window_interface->GetTabStripModel()->AddObserver(this);
+        return true;
+      });
+  if (auto* browser_controller = ash::BrowserController::GetInstance()) {
+    browser_controller_observation_.Observe(browser_controller);
+  } else {
+    CHECK_IS_TEST();
+  }
 }
 
-DlpContentManager::~DlpContentManager() {
-  BrowserList* browser_list = BrowserList::GetInstance();
-  browser_list->RemoveObserver(this);
-  for (Browser* browser : *browser_list)
-    browser->tab_strip_model()->RemoveObserver(this);
-}
+DlpContentManager::~DlpContentManager() = default;
 
 // static
 void DlpContentManager::ReportWarningProceededEvent(
@@ -589,8 +591,9 @@ void DlpContentManager::OnConfidentialityChanged(
     content::WebContents* web_contents,
     const DlpContentRestrictionSet& restriction_set) {
   DlpContentRestrictionSet old_restriction_set;
-  if (confidential_web_contents_.contains(web_contents)) {
-    old_restriction_set = confidential_web_contents_[web_contents];
+  if (auto it = confidential_web_contents_.find(web_contents);
+      it != confidential_web_contents_.end()) {
+    old_restriction_set = it->second;
   }
   UpdateConfidentiality(web_contents, restriction_set);
   NotifyOnConfidentialityChanged(old_restriction_set, restriction_set,
@@ -602,12 +605,11 @@ void DlpContentManager::OnWebContentsDestroyed(
   RemoveFromConfidential(web_contents);
 }
 
-void DlpContentManager::OnBrowserAdded(Browser* browser) {
-  browser->tab_strip_model()->AddObserver(this);
-}
-
-void DlpContentManager::OnBrowserRemoved(Browser* browser) {
-  browser->tab_strip_model()->RemoveObserver(this);
+void DlpContentManager::OnBrowserCreated(ash::BrowserDelegate* browser) {
+  // DlpContentManager is a singleton that outlives any browser instance. When a
+  // browser gets destroyed, its tab strip model gets destroyed too, so there's
+  // no need to unregister the observer.
+  browser->GetBrowser().GetTabStripModel()->AddObserver(this);
 }
 
 void DlpContentManager::OnTabStripModelChanged(
@@ -768,7 +770,6 @@ void DlpContentManager::CheckRunningScreenShares() {
                   info.restriction_info.level, reporting_manager_);
     }
 
-    // TODO(crbug.com/1326541): Fix for new tab shares.
     if (screen_share->GetLatestRestriction() == info.restriction_info &&
         screen_share->GetConfidentialContents() == info.confidential_contents) {
       // No change in restrictions that apply to this screen share.
@@ -936,7 +937,6 @@ void DlpContentManager::OnDlpWarnDialogReply(
 void DlpContentManager::MaybeReportEvent(
     const RestrictionLevelAndUrl& restriction_info,
     DlpRulesManager::Restriction restriction) {
-  // TODO(crbug.com/1260302): Add reporting and metrics for WARN restrictions.
   if (IsReported(restriction_info) && reporting_manager_) {
     ReportEvent(restriction_info.url, restriction, restriction_info.level,
                 reporting_manager_);

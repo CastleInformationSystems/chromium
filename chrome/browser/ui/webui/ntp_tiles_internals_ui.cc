@@ -33,7 +33,13 @@
 #include "services/network/public/mojom/content_security_policy.mojom.h"
 #include "ui/webui/webui_util.h"
 
+#if BUILDFLAG(IS_ANDROID)
+#include "base/feature_list.h"
+#include "chrome/browser/flags/android/chrome_feature_list.h"
+#endif
+
 #if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/new_tab_page/new_tab_page_util.h"
 #include "chrome/browser/ui/webui/new_tab_page/ntp_pref_names.h"
 #include "components/prefs/pref_service.h"
 #endif
@@ -65,8 +71,7 @@ class ChromeNTPTilesInternalsMessageHandlerClient
   PrefService* GetPrefs() override;
   void RegisterMessageCallback(
       std::string_view message,
-      base::RepeatingCallback<void(const base::Value::List&)> callback)
-      override;
+      base::RepeatingCallback<void(const base::ListValue&)> callback) override;
   void CallJavascriptFunctionSpan(
       std::string_view name,
       base::span<const base::ValueView> values) override;
@@ -85,12 +90,28 @@ bool ChromeNTPTilesInternalsMessageHandlerClient::SupportsNTPTiles() {
 
 std::unique_ptr<ntp_tiles::MostVisitedSites>
 ChromeNTPTilesInternalsMessageHandlerClient::MakeMostVisitedSites() {
-  auto most_visited_sites = ChromeMostVisitedSitesFactory::NewForProfile(
-      Profile::FromWebUI(web_ui()));
-  // Custom links only exist on Desktop.
-#if !BUILDFLAG(IS_ANDROID)
-  most_visited_sites->EnableCustomLinks(
-      !GetPrefs()->GetBoolean(ntp_prefs::kNtpUseMostVisitedTiles));
+  Profile* profile = Profile::FromWebUI(web_ui());
+  auto most_visited_sites =
+      ChromeMostVisitedSitesFactory::NewForProfile(profile);
+#if BUILDFLAG(IS_ANDROID)
+  // Custom links on Android: ntp_prefs::kNtpCustomLinksVisible is
+  // unavailable. Use feature list instead.
+  most_visited_sites->EnableTileTypes(
+      ntp_tiles::MostVisitedSites::EnableTileTypesOptions()
+          .with_top_sites(true)
+          .with_custom_links(base::FeatureList::IsEnabled(
+              chrome::android::kMostVisitedTilesCustomization)));
+#else
+  // Custom links on Desktop.
+  auto enabled_types = GetEnabledTileTypes(profile);
+  most_visited_sites->EnableTileTypes(
+      ntp_tiles::MostVisitedSites::EnableTileTypesOptions()
+          .with_top_sites(
+              enabled_types.contains(ntp_tiles::TileType::kTopSites))
+          .with_custom_links(
+              enabled_types.contains(ntp_tiles::TileType::kCustomLinks))
+          .with_enterprise_shortcuts(enabled_types.contains(
+              ntp_tiles::TileType::kEnterpriseShortcuts)));
 #endif
   return most_visited_sites;
 }
@@ -101,7 +122,7 @@ PrefService* ChromeNTPTilesInternalsMessageHandlerClient::GetPrefs() {
 
 void ChromeNTPTilesInternalsMessageHandlerClient::RegisterMessageCallback(
     std::string_view message,
-    base::RepeatingCallback<void(const base::Value::List&)> callback) {
+    base::RepeatingCallback<void(const base::ListValue&)> callback) {
   web_ui()->RegisterMessageCallback(message, std::move(callback));
 }
 

@@ -7,22 +7,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <optional>
 #include <set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/barrier_closure.h"
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
-#include "base/functional/overloaded.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
@@ -33,6 +33,7 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
 #include "base/observer_list.h"
+#include "base/strings/strcat.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/task/updateable_sequenced_task_runner.h"
@@ -55,10 +56,10 @@
 #include "content/browser/aggregation_service/report_scheduler_timer.h"
 #include "content/browser/attribution_reporting/aggregatable_attribution_utils.h"
 #include "content/browser/attribution_reporting/aggregatable_debug_report.h"
+#include "content/browser/attribution_reporting/attribution_constants.h"
 #include "content/browser/attribution_reporting/attribution_data_host_manager.h"
 #include "content/browser/attribution_reporting/attribution_data_host_manager_impl.h"
 #include "content/browser/attribution_reporting/attribution_debug_report.h"
-#include "content/browser/attribution_reporting/attribution_features.h"
 #include "content/browser/attribution_reporting/attribution_info.h"
 #include "content/browser/attribution_reporting/attribution_observer.h"
 #include "content/browser/attribution_reporting/attribution_os_level_manager.h"
@@ -89,12 +90,12 @@
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_switches.h"
 #include "net/base/schemeful_site.h"
+#include "services/metrics/public/cpp/metrics_utils.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
-#include "services/network/public/mojom/network_change_manager.mojom-forward.h"
 #include "storage/browser/quota/special_storage_policy.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -123,7 +124,8 @@ enum class ConversionReportSendOutcome {
   kFailed = 1,
   kDropped = 2,
   kFailedToAssemble = 3,
-  kMaxValue = kFailedToAssemble,
+  kExpired = 4,
+  kMaxValue = kExpired,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/attribution_reporting/enums.xml:ConversionReportSendOutcome)
 
@@ -135,7 +137,8 @@ enum class ConversionReportSendRetryCount {
   kNone = 0,
   kOnce = 1,
   kTwice = 2,
-  kFailed = 3,
+  kThrice = 3,
+  kFailed = 4,
   kMaxValue = kFailed,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/attribution_reporting/enums.xml:ConversionReportSendRetryCount)
@@ -231,6 +234,11 @@ void RecordStoreSourceStatus(const StoreSourceResult& result) {
   base::UmaHistogramEnumeration("Conversions.SourceStoredStatus8",
                                 result.status());
 
+  dwa::builders::AttributionConversionsStoreSource()
+      .SetContent(result.source().common_info().reporting_origin().Serialize())
+      .SetStatus(static_cast<int64_t>(result.status()))
+      .Record(metrics::dwa::DwaRecorder::Get());
+
   if (ukm::SourceId ukm_source_id = result.source().ukm_source_id();
       ukm_source_id != ukm::kInvalidSourceId) {
     ukm::builders::Conversions_SourceRegistration(ukm_source_id)
@@ -263,19 +271,37 @@ void RecordCreateReportStatus(const CreateReportResult& result) {
   }
 }
 
-// If `retry_attempts` <= 2, represents the number of retries before success.
-// If `retry_attempts == 3`, represents failure after two retries.
-void RecordReportRetriesEventLevel(int retry_attempts) {
-  DCHECK_LE(retry_attempts, 3);
-  base::UmaHistogramEnumeration(
-      "Conversions.EventLevelReport.ReportRetriesTillSuccessOrFailure",
-      static_cast<ConversionReportSendRetryCount>(retry_attempts));
+// If `retry_attempts` is a number, represents the number of retries before
+// success. If `retry_attempts` is null, represents failure after all retries.
+void RecordReportRetriesEventLevel(std::optional<int> retry_attempts) {
+  static constexpr char kNavigationRetryMetric[] =
+      "Conversions.EventLevelReport.ReportRetriesTillSuccessOrFailure2";
+
+  if (retry_attempts.has_value()) {
+    CHECK_LT(*retry_attempts,
+             static_cast<int>(ConversionReportSendRetryCount::kFailed));
+    base::UmaHistogramEnumeration(
+        kNavigationRetryMetric,
+        static_cast<ConversionReportSendRetryCount>(*retry_attempts));
+  } else {
+    base::UmaHistogramEnumeration(kNavigationRetryMetric,
+                                  ConversionReportSendRetryCount::kFailed);
+  }
 }
-void RecordReportRetriesAggregatable(int retry_attempts) {
-  DCHECK_LE(retry_attempts, 3);
-  base::UmaHistogramEnumeration(
-      "Conversions.AggregatableReport.ReportRetriesTillSuccessOrFailure",
-      static_cast<ConversionReportSendRetryCount>(retry_attempts));
+void RecordReportRetriesAggregatable(std::optional<int> retry_attempts) {
+  static constexpr char kNavigationRetryMetric[] =
+      "Conversions.AggregatableReport.ReportRetriesTillSuccessOrFailure2";
+
+  if (retry_attempts.has_value()) {
+    CHECK_LT(*retry_attempts,
+             static_cast<int>(ConversionReportSendRetryCount::kFailed));
+    base::UmaHistogramEnumeration(
+        kNavigationRetryMetric,
+        static_cast<ConversionReportSendRetryCount>(*retry_attempts));
+  } else {
+    base::UmaHistogramEnumeration(kNavigationRetryMetric,
+                                  ConversionReportSendRetryCount::kFailed);
+  }
 }
 
 ConversionReportSendOutcome ConvertToConversionReportSendOutcome(
@@ -288,28 +314,11 @@ ConversionReportSendOutcome ConvertToConversionReportSendOutcome(
       return ConversionReportSendOutcome::kFailed;
     case SendResult::Status::kDropped:
       return ConversionReportSendOutcome::kDropped;
+    case SendResult::Status::kExpired:
+      return ConversionReportSendOutcome::kExpired;
     case SendResult::Status::kAssemblyFailure:
     case SendResult::Status::kTransientAssemblyFailure:
       return ConversionReportSendOutcome::kFailedToAssemble;
-  }
-}
-
-void RecordNetworkConnectionTypeOnFailure(
-    AttributionReport::Type report_type,
-    network::mojom::ConnectionType connection_type) {
-  switch (report_type) {
-    case AttributionReport::Type::kEventLevel:
-      base::UmaHistogramEnumeration(
-          "Conversions.EventLevelReport.NetworkConnectionTypeOnFailure",
-          connection_type);
-      break;
-    case AttributionReport::Type::kAggregatableAttribution:
-      base::UmaHistogramEnumeration(
-          "Conversions.AggregatableReport.NetworkConnectionTypeOnFailure",
-          connection_type);
-      break;
-    case AttributionReport::Type::kNullAggregatable:
-      break;
   }
 }
 
@@ -342,8 +351,8 @@ void LogAggregatableReportHistogramCustomTimes(const char* suffix,
 // Called when |report| is to be sent over network for event-level reports or
 // to be assembled for aggregatable reports, for logging metrics.
 void LogMetricsOnReportSend(const AttributionReport& report, base::Time now) {
-  absl::visit(
-      base::Overloaded{
+  std::visit(
+      absl::Overload{
           [&](const AttributionReport::EventLevelData&) {
             // Use a large time range to capture users that might not open the
             // browser for a long time while a conversion report is pending.
@@ -361,10 +370,6 @@ void LogMetricsOnReportSend(const AttributionReport& report, base::Time now) {
             UMA_HISTOGRAM_COUNTS_1000(
                 "Conversions.TimeFromConversionToReportSend",
                 time_from_conversion_to_report_send.InHours());
-
-            UMA_HISTOGRAM_CUSTOM_TIMES("Conversions.SchedulerReportDelay",
-                                       now - report.report_time(),
-                                       base::Seconds(1), base::Days(1), 50);
           },
           [&](const AttributionReport::AggregatableData& data) {
             if (data.is_null()) {
@@ -386,71 +391,24 @@ void LogMetricsOnReportSend(const AttributionReport& report, base::Time now) {
                     .has_value(),
                 now - report.initial_report_time(), base::Seconds(1),
                 base::Days(24), 50);
-
-            UMA_HISTOGRAM_CUSTOM_TIMES(
-                "Conversions.AggregatableReport.SchedulerReportDelay",
-                now - report.report_time(), base::Seconds(1), base::Days(1),
-                50);
           },
       },
       report.data());
 }
 
-void RecordTimeSinceLastNavigationOnReportComplete(
-    base::Time last_navigation,
-    SendResult::Status status,
-    std::string_view report_type_string) {
-  base::Time now = base::Time::Now();
-  switch (status) {
-    case SendResult::Status::kSent:
-      base::UmaHistogramCustomTimes(
-          base::StrCat(
-              {"Conversions.TimeFromLastNavigationToDelivery_Succeeded.",
-               report_type_string}),
-          now - last_navigation, base::Seconds(1), base::Days(24),
-          /*buckets=*/100);
-      break;
-    case SendResult::Status::kTransientFailure:
-    case SendResult::Status::kFailure:
-      base::UmaHistogramCustomTimes(
-          base::StrCat({"Conversions.TimeFromLastNavigationToDelivery_Failed.",
-                        report_type_string}),
-          now - last_navigation, base::Seconds(1), base::Days(24),
-          /*buckets=*/100);
-      break;
-    case SendResult::Status::kDropped:
-    case SendResult::Status::kAssemblyFailure:
-    case SendResult::Status::kTransientAssemblyFailure:
-      break;
-  }
-}
-
 // Called when |report| is sent, failed or dropped, for logging metrics.
 void LogMetricsOnReportCompleted(const AttributionReport& report,
-                                 SendResult::Status status,
-                                 std::optional<base::Time> last_navigation) {
+                                 SendResult::Status status) {
   switch (report.GetReportType()) {
     case AttributionReport::Type::kEventLevel:
       base::UmaHistogramEnumeration(
           "Conversions.ReportSendOutcome3",
           ConvertToConversionReportSendOutcome(status));
-
-      if (last_navigation.has_value()) {
-        RecordTimeSinceLastNavigationOnReportComplete(
-            *last_navigation, status,
-            /*report_type_string=*/"EventLevelReport");
-      }
       break;
     case AttributionReport::Type::kAggregatableAttribution:
       base::UmaHistogramEnumeration(
           "Conversions.AggregatableReport.ReportSendOutcome2",
           ConvertToConversionReportSendOutcome(status));
-
-      if (last_navigation.has_value()) {
-        RecordTimeSinceLastNavigationOnReportComplete(
-            *last_navigation, status,
-            /*report_type_string=*/"AggregatableReport");
-      }
       break;
     case AttributionReport::Type::kNullAggregatable:
       break;
@@ -475,12 +433,19 @@ void LogMetricsOnReportSent(const AttributionReport& report) {
       UMA_HISTOGRAM_COUNTS_1000(
           "Conversions.TimeFromTriggerToReportSentSuccessfully",
           time_from_conversion_to_report_sent.InHours());
-      UMA_HISTOGRAM_BOOLEAN(
-          "Conversions."
-          "TimeFromTriggerToReportSentSuccessfullyExceeds30Days",
-          time_from_conversion_to_report_sent > base::Days(30));
 
       RecordReportRetriesEventLevel(report.failed_send_attempts());
+
+      // `time_since_original_report_time` can be negative when sent from the
+      // web UI.
+      dwa::builders::AttributionConversionsSendReport()
+          .SetContent(report.reporting_origin().Serialize())
+          .SetEventLevelExtraReportDelay(
+              ukm::GetSemanticBucketMinForDurationTiming(
+                  std::max(time_since_original_report_time.InMilliseconds(),
+                           int64_t(0))))
+          .Record(metrics::dwa::DwaRecorder::Get());
+
       break;
     case AttributionReport::Type::kAggregatableAttribution:
       UMA_HISTOGRAM_CUSTOM_TIMES(
@@ -489,16 +454,22 @@ void LogMetricsOnReportSent(const AttributionReport& report) {
           time_from_conversion_to_report_sent, base::Minutes(1), base::Days(24),
           50);
 
-      UMA_HISTOGRAM_BOOLEAN(
-          "Conversions.AggregatableReport."
-          "TimeFromTriggerToReportSentSuccessfullyExceeds30Days",
-          time_from_conversion_to_report_sent > base::Days(30));
       UMA_HISTOGRAM_CUSTOM_TIMES(
           "Conversions.AggregatableReport.ExtraReportDelayForSuccessfulSend",
           time_since_original_report_time, base::Seconds(1), base::Days(24),
           /*bucket_count=*/50);
 
       RecordReportRetriesAggregatable(report.failed_send_attempts());
+
+      // `time_from_conversion_to_report_sent` can be negative in edge cases,
+      // e.g. the user adjusted the clock backwards and sent from the web UI.
+      dwa::builders::AttributionConversionsSendReport()
+          .SetContent(report.reporting_origin().Serialize())
+          .SetAggregatableReportDelayFromTrigger(
+              ukm::GetSemanticBucketMinForDurationTiming(
+                  std::max(time_from_conversion_to_report_sent.InMilliseconds(),
+                           int64_t(0))))
+          .Record(metrics::dwa::DwaRecorder::Get());
       break;
     case AttributionReport::Type::kNullAggregatable:
       break;
@@ -559,20 +530,23 @@ std::unique_ptr<AttributionOsLevelManager> CreateOsLevelManager() {
 #endif
 }
 
+base::Time GetReportExpiryTime(const AttributionReport& report) {
+  return report.initial_report_time() + kReportExpiry;
+}
+
 // Returns new report time if any.
 std::optional<base::Time> HandleTransientFailureOnSendReport(
     const AttributionReport& report) {
-  int retry_attempts = report.failed_send_attempts() + 1;
-  if (std::optional<base::TimeDelta> delay =
-          GetFailedReportDelay(retry_attempts)) {
-    return base::Time::Now() + *delay;
+  if (std::optional<base::Time> report_retry_time = GetReportTimeForRetry(
+          /*failed_send_attempts=*/report.failed_send_attempts() + 1)) {
+    return *report_retry_time;
   } else {
     switch (report.GetReportType()) {
       case AttributionReport::Type::kEventLevel:
-        RecordReportRetriesEventLevel(retry_attempts);
+        RecordReportRetriesEventLevel(/*retry_attempts=*/std::nullopt);
         break;
       case AttributionReport::Type::kAggregatableAttribution:
-        RecordReportRetriesAggregatable(retry_attempts);
+        RecordReportRetriesAggregatable(/*retry_attempts=*/std::nullopt);
         break;
       case AttributionReport::Type::kNullAggregatable:
         break;
@@ -585,15 +559,17 @@ bool g_run_in_memory = false;
 
 }  // namespace
 
-std::optional<base::TimeDelta> GetFailedReportDelay(int failed_send_attempts) {
-  DCHECK_GT(failed_send_attempts, 0);
+std::optional<base::Time> GetReportTimeForRetry(int failed_send_attempts) {
+  CHECK_GT(failed_send_attempts, 0);
 
   constexpr int kMaxFailedSendAttempts = 3;
+
   if (failed_send_attempts >= kMaxFailedSendAttempts) {
     return std::nullopt;
   }
-  return failed_send_attempts == 1 ? kReportDeliveryFirstRetryDelay
-                                   : kReportDeliverySecondRetryDelay;
+  return base::Time::Now() + (failed_send_attempts == 1
+                                  ? kReportDeliveryFirstRetryDelay
+                                  : kReportDeliverySecondRetryDelay);
 }
 
 ScopedUseInMemoryStorageForTesting::ScopedUseInMemoryStorageForTesting()
@@ -680,9 +656,9 @@ AttributionManagerImpl::AttributionManagerImpl(
       report_sender_(std::move(report_sender)),
       os_level_manager_(std::move(os_level_manager)),
       debug_mode_(debug_mode) {
-  DCHECK(resolver_task_runner_);
-  DCHECK(report_sender_);
-  DCHECK(os_level_manager_);
+  CHECK(resolver_task_runner_);
+  CHECK(report_sender_);
+  CHECK(os_level_manager_);
 
   scheduler_timer_ = std::make_unique<ReportSchedulerTimer>(
       std::make_unique<ReportScheduler>(weak_factory_.GetWeakPtr()));
@@ -716,7 +692,7 @@ void AttributionManagerImpl::RemoveObserver(AttributionObserver* observer) {
 }
 
 AttributionDataHostManager* AttributionManagerImpl::GetDataHostManager() {
-  DCHECK(data_host_manager_);
+  CHECK(data_host_manager_);
   return data_host_manager_.get();
 }
 
@@ -812,7 +788,7 @@ void AttributionManagerImpl::OnSourceStored(
   }
 
   if (const auto* success =
-          absl::get_if<StoreSourceResult::Success>(&result.result())) {
+          std::get_if<StoreSourceResult::Success>(&result.result())) {
     scheduler_timer_->MaybeSet(success->min_fake_report_time);
     if (success->min_fake_report_time.has_value()) {
       NotifyReportsChanged();
@@ -972,7 +948,7 @@ void AttributionManagerImpl::GetPendingReportsForInternalUse(
 
 void AttributionManagerImpl::SendReportForWebUI(AttributionReport::Id id,
                                                 base::OnceClosure done) {
-  DCHECK(done);
+  CHECK(done);
 
   OnUserVisibleTaskStarted();
   done = std::move(done).Then(
@@ -1032,7 +1008,7 @@ void AttributionManagerImpl::OnUserVisibleTaskStarted() {
 }
 
 void AttributionManagerImpl::OnUserVisibleTaskComplete() {
-  DCHECK_GT(num_pending_user_visible_tasks_, 0);
+  CHECK_GT(num_pending_user_visible_tasks_, 0);
   --num_pending_user_visible_tasks_;
 
   // No more user-visible tasks, so we can reset the priority.
@@ -1079,11 +1055,6 @@ void AttributionManagerImpl::RemoveAttributionDataByDataKey(
           weak_factory_.GetWeakPtr(), /*was_user_visible=*/true)));
 }
 
-void AttributionManagerImpl::UpdateLastNavigationTime(
-    base::Time navigation_time) {
-  last_navigation_time_ = navigation_time;
-}
-
 void AttributionManagerImpl::GetReportsToSend() {
   // We only get the next report time strictly after now, because if we are
   // sending a report now but haven't finished doing so and it is still present
@@ -1102,7 +1073,7 @@ void AttributionManagerImpl::GetReportsToSend() {
 void AttributionManagerImpl::OnGetReportToSendFromWebUI(
     base::OnceClosure done,
     std::optional<AttributionReport> report) {
-  DCHECK(done);
+  CHECK(done);
 
   if (!report.has_value()) {
     std::move(done).Run();
@@ -1120,7 +1091,6 @@ void AttributionManagerImpl::SendReports(
   for (auto& report : reports) {
     SendReport(base::NullCallback(), now, std::move(report));
   }
-  report_sender_->SetInFirstBatch(/*in_first_batch=*/false);
 }
 
 // If `web_ui_callback` is null, assumes that `report` is being sent at its
@@ -1128,8 +1098,6 @@ void AttributionManagerImpl::SendReports(
 void AttributionManagerImpl::SendReport(base::OnceClosure web_ui_callback,
                                         const base::Time now,
                                         AttributionReport report) {
-  DCHECK_LE(report.report_time(), now);
-
   bool inserted = reports_being_sent_.emplace(report.id()).second;
   if (!inserted) {
     if (web_ui_callback) {
@@ -1138,11 +1106,19 @@ void AttributionManagerImpl::SendReport(base::OnceClosure web_ui_callback,
     return;
   }
 
+  // Drop the report on the floor if the report is expired. We need to make sure
+  // we forward that the report was "sent" to ensure it is deleted from storage,
+  // etc. This simulates sending the report through a null channel.
+
+  if (now > GetReportExpiryTime(report)) {
+    OnReportSent(std::move(web_ui_callback), std::move(report),
+                 SendResult(SendResult::Expired()));
+    return;
+  }
+
   if (!IsReportAllowed(report)) {
-    // If measurement is disallowed, just drop the report on the floor. We
-    // need to make sure we forward that the report was "sent" to ensure it is
-    // deleted from storage, etc. This simulates sending the report through a
-    // null channel.
+    // If measurement is disallowed, just drop the report on the floor the same
+    // way we do above.
     OnReportSent(std::move(web_ui_callback), std::move(report),
                  SendResult(SendResult::Dropped()));
     return;
@@ -1200,38 +1176,35 @@ void AttributionManagerImpl::OnReportSent(base::OnceClosure done,
   // from storage.
 
   std::optional<base::Time> new_report_time =
-      absl::visit(base::Overloaded{
-                      [&](SendResult::Sent sent) -> std::optional<base::Time> {
-                        switch (sent.result) {
-                          case SendResult::Sent::Result::kSent:
-                            LogMetricsOnReportSent(report);
-                            return std::nullopt;
-                          case SendResult::Sent::Result::kTransientFailure:
-                            RecordNetworkConnectionTypeOnFailure(
-                                report.GetReportType(),
-                                scheduler_timer_->connection_type());
-                            return HandleTransientFailureOnSendReport(report);
-                          case SendResult::Sent::Result::kFailure:
-                            RecordNetworkConnectionTypeOnFailure(
-                                report.GetReportType(),
-                                scheduler_timer_->connection_type());
-                            return std::nullopt;
-                        }
-                      },
-                      [](SendResult::Dropped) -> std::optional<base::Time> {
-                        return std::nullopt;
-                      },
-                      [&](SendResult::AssemblyFailure failure)
-                          -> std::optional<base::Time> {
-                        // TODO(linnan): Retry on transient assembly failure
-                        // isn't privacy sensitive, therefore we could consider
-                        // subjecting these failures to a different limit.
-                        return failure.transient
-                                   ? HandleTransientFailureOnSendReport(report)
-                                   : std::nullopt;
-                      },
-                  },
-                  info.result);
+      std::visit(absl::Overload{
+                     [&](SendResult::Sent sent) -> std::optional<base::Time> {
+                       switch (sent.result) {
+                         case SendResult::Sent::Result::kSent:
+                           LogMetricsOnReportSent(report);
+                           return std::nullopt;
+                         case SendResult::Sent::Result::kTransientFailure:
+                           return HandleTransientFailureOnSendReport(report);
+                         case SendResult::Sent::Result::kFailure:
+                           return std::nullopt;
+                       }
+                     },
+                     [](SendResult::Dropped) -> std::optional<base::Time> {
+                       return std::nullopt;
+                     },
+                     [](SendResult::Expired) -> std::optional<base::Time> {
+                       return std::nullopt;
+                     },
+                     [&](SendResult::AssemblyFailure failure)
+                         -> std::optional<base::Time> {
+                       // TODO(linnan): Retry on transient assembly failure
+                       // isn't privacy sensitive, therefore we could consider
+                       // subjecting these failures to a different limit.
+                       return failure.transient
+                                  ? HandleTransientFailureOnSendReport(report)
+                                  : std::nullopt;
+                     },
+                 },
+                 info.result);
 
   base::OnceCallback then = base::BindOnce(
       [](base::OnceClosure done, base::WeakPtr<AttributionManagerImpl> manager,
@@ -1267,7 +1240,7 @@ void AttributionManagerImpl::OnReportSent(base::OnceClosure done,
       .WithArgs(report.id())
       .Then(std::move(then));
 
-  LogMetricsOnReportCompleted(report, info.status(), last_navigation_time_);
+  LogMetricsOnReportCompleted(report, info.status());
 }
 
 void AttributionManagerImpl::NotifyReportSent(bool is_debug_report,
@@ -1337,8 +1310,7 @@ void AttributionManagerImpl::OnAggregatableReportAssembled(
     return;
   }
 
-  auto* data =
-      absl::get_if<AttributionReport::AggregatableData>(&report.data());
+  auto* data = std::get_if<AttributionReport::AggregatableData>(&report.data());
   CHECK(data);
   data->SetAssembledReport(std::move(assembled_report));
 
@@ -1376,7 +1348,7 @@ void AttributionManagerImpl::MaybeSendAggregatableDebugReport(
           AggregatableDebugReport::Create(is_operation_allowed, result)) {
     std::optional<StoredSource::Id> source_id;
     if (const auto* success =
-            absl::get_if<StoreSourceResult::Success>(&result.result())) {
+            std::get_if<StoreSourceResult::Success>(&result.result())) {
       source_id.emplace(success->source_id);
     }
 
@@ -1428,7 +1400,7 @@ void AttributionManagerImpl::OnAggregatableDebugReportProcessed(
       storage_partition_->GetAggregationService();
   if (!aggregation_service) {
     NotifyAggregatableDebugReportSent(
-        result.report, /*report_body=*/base::Value::Dict(), result.result,
+        result.report, /*report_body=*/base::DictValue(), result.result,
         SendAggregatableDebugReportResult(
             SendAggregatableDebugReportResult::AssemblyFailed()));
     return;
@@ -1437,7 +1409,7 @@ void AttributionManagerImpl::OnAggregatableDebugReportProcessed(
       result.report.CreateAggregatableReportRequest();
   if (!request.has_value()) {
     NotifyAggregatableDebugReportSent(
-        result.report, /*report_body=*/base::Value::Dict(), result.result,
+        result.report, /*report_body=*/base::DictValue(), result.result,
         SendAggregatableDebugReportResult(
             SendAggregatableDebugReportResult::AssemblyFailed()));
     return;
@@ -1457,7 +1429,7 @@ void AttributionManagerImpl::OnAggregatableDebugReportAssembled(
     AggregationService::AssemblyStatus) {
   if (!assembled_report.has_value()) {
     NotifyAggregatableDebugReportSent(
-        result.report, /*report_body=*/base::Value::Dict(), result.result,
+        result.report, /*report_body=*/base::DictValue(), result.result,
         SendAggregatableDebugReportResult(
             SendAggregatableDebugReportResult::AssemblyFailed()));
     return;

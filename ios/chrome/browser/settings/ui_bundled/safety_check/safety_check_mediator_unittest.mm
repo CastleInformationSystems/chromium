@@ -77,7 +77,7 @@ using password_manager::InsecureType;
 using password_manager::TestPasswordStore;
 
 // The size of trailing symbol icons.
-NSInteger kTrailingSymbolImagePointSize = 22;
+constexpr NSInteger kTrailingSymbolImagePointSize = 22;
 
 // Registers account preference that will be used for Safe Browsing.
 PrefService* SetPrefService() {
@@ -122,21 +122,20 @@ class SafetyCheckMediatorTest : public PlatformTest {
             std::make_unique<FakeAuthenticationServiceDelegate>()));
     builder.AddTestingFactory(
         SyncServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](web::BrowserState*) -> std::unique_ptr<KeyedService> {
+        base::BindOnce(
+            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
               return std::make_unique<syncer::MockSyncService>();
             }));
     builder.AddTestingFactory(
         IOSChromeProfilePasswordStoreFactory::GetInstance(),
-        base::BindRepeating(
-            &password_manager::BuildPasswordStore<web::BrowserState,
+        base::BindOnce(
+            &password_manager::BuildPasswordStore<ProfileIOS,
                                                   TestPasswordStore>));
     builder.AddTestingFactory(
         IOSChromeAffiliationServiceFactory::GetInstance(),
-        base::BindRepeating(base::BindLambdaForTesting([](web::BrowserState*) {
-          return std::unique_ptr<KeyedService>(
-              std::make_unique<affiliations::FakeAffiliationService>());
-        })));
+        base::BindOnce([](ProfileIOS*) -> std::unique_ptr<KeyedService> {
+          return std::make_unique<affiliations::FakeAffiliationService>();
+        }));
 
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
 
@@ -163,6 +162,12 @@ class SafetyCheckMediatorTest : public PlatformTest {
                     syncService:syncService()
                        referrer:password_manager::PasswordCheckReferrer::
                                     kSafetyCheck];
+  }
+
+  void TearDown() override {
+    [mediator_ disconnect];
+    mediator_ = nil;
+    PlatformTest::TearDown();
   }
 
   syncer::SyncService* syncService() {
@@ -252,11 +257,12 @@ class SafetyCheckMediatorTest : public PlatformTest {
 
  protected:
   base::test::ScopedFeatureList feature_list_;
-  web::WebTaskEnvironment environment_;
+  web::WebTaskEnvironment environment_{
+      web::WebTaskEnvironment::TimeSource::MOCK_TIME};
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
-  raw_ptr<ProfileIOS> profile_;
+  raw_ptr<ProfileIOS, DanglingUntriaged> profile_;
   scoped_refptr<TestPasswordStore> store_;
-  raw_ptr<AuthenticationService> auth_service_;
+  raw_ptr<AuthenticationService, DanglingUntriaged> auth_service_;
   scoped_refptr<IOSChromePasswordCheckManager> password_check_;
   TestProfileManagerIOS profile_manager_;
   SafetyCheckMediator* mediator_;
@@ -814,8 +820,7 @@ TEST_F(SafetyCheckMediatorTest, CheckNowClickableAll) {
 // Tests that the notifications opt-in button correctly displays the "Turn Off"
 // notifications prompt when notifications are currently enabled.
 TEST_F(SafetyCheckMediatorTest, NotificationsOptInButtonPromptsTurnOff) {
-  feature_list_.InitWithFeatures({kSafetyCheckNotifications}, {});
-
+  [mediator_ disconnect];
   mediator_ = [[SafetyCheckMediator alloc]
       initWithUserPrefService:pref_service_
              localPrefService:local_pref_service_
@@ -836,8 +841,7 @@ TEST_F(SafetyCheckMediatorTest, NotificationsOptInButtonPromptsTurnOff) {
 // Tests that the notifications opt-in button correctly displays the "Turn On"
 // notifications prompt when notifications are currently disabled.
 TEST_F(SafetyCheckMediatorTest, NotificationsOptInButtonPromptsTurnOn) {
-  feature_list_.InitWithFeatures({kSafetyCheckNotifications}, {});
-
+  [mediator_ disconnect];
   mediator_ = [[SafetyCheckMediator alloc]
       initWithUserPrefService:pref_service_
              localPrefService:local_pref_service_
@@ -857,8 +861,6 @@ TEST_F(SafetyCheckMediatorTest, NotificationsOptInButtonPromptsTurnOn) {
 
 // Tests that the histogram is correctly fired for opting in to notifications.
 TEST_F(SafetyCheckMediatorTest, NotificationsHistogramFiresForOptIn) {
-  feature_list_.InitWithFeatures({kSafetyCheckNotifications}, {});
-
   UpdateSafetyCheckNotificationsPermission(NO);
 
   TableViewItem* opt_in_item =
@@ -878,8 +880,6 @@ TEST_F(SafetyCheckMediatorTest, NotificationsHistogramFiresForOptIn) {
 
 // Tests that the histogram is correctly fired for opting out of notifications.
 TEST_F(SafetyCheckMediatorTest, NotificationsHistogramFiresForOptOut) {
-  feature_list_.InitWithFeatures({kSafetyCheckNotifications}, {});
-
   UpdateSafetyCheckNotificationsPermission(YES);
 
   TableViewItem* opt_in_item =
@@ -895,4 +895,24 @@ TEST_F(SafetyCheckMediatorTest, NotificationsHistogramFiresForOptOut) {
       static_cast<int>(
           SafetyCheckNotificationsOptInSource::kSafetyCheckPageOptOut),
       1);
+}
+
+// Tests that delayed tasks (like Omaha timeout or UI updates) do not crash
+// if they execute after the mediator has been disconnected and its C++
+// pointers have been nullified.
+TEST_F(SafetyCheckMediatorTest, DoesNotCrashOnDelayedTasksAfterDisconnect) {
+  // Trigger the safety check (this will post several delayed tasks).
+  TableViewItem* start =
+      [[TableViewItem alloc] initWithType:CheckStartItemType];
+  [mediator_ didSelectItem:start];
+
+  // Verify the checks have started.
+  EXPECT_EQ(mediator_.updateCheckRowState, UpdateCheckRowStateRunning);
+
+  [mediator_ disconnect];
+
+  // Fast-forward time to force all delayed tasks to execute immediately.
+  environment_.FastForwardUntilNoTasksRemain();
+
+  // If the test reaches this point without a seg fault, it passes.
 }

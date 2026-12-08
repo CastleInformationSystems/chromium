@@ -9,6 +9,7 @@
 #include <string>
 
 #include "base/values.h"
+#include "components/enterprise/browser/reporting/report_generation_config.h"
 #include "components/enterprise/browser/reporting/report_type.h"
 #include "components/policy/core/browser/policy_conversions_client.h"
 #include "components/policy/proto/device_management_backend.pb.h"
@@ -83,12 +84,16 @@ class ProfileReportGenerator {
   // Pass a callback to enable/disable extension report with dynamic condition.
   void SetExtensionsEnabledCallback(ExtensionsEnabledCallback callback);
 
-  // Generates a report for the profile associated with |path| and |name| if
-  // it's activated, and returns the report. The report is null if it can't be
-  // generated.
-  std::unique_ptr<enterprise_management::ChromeUserProfileInfo> MaybeGenerate(
+  // Generates a report for the profile associated with `path` if
+  // it's activated, and returns the report by invoking `callback` with its
+  // value. The report is null if it can't be generated.
+  void MaybeGenerate(
       const base::FilePath& path,
-      ReportType report_type);
+      ReportType report_type,
+      SecuritySignalsMode signals_mode,
+      base::OnceCallback<
+          void(std::unique_ptr<enterprise_management::ChromeUserProfileInfo>)>
+          callback);
 
  protected:
   void GetChromePolicyInfo();
@@ -97,7 +102,7 @@ class ProfileReportGenerator {
 
  private:
   std::unique_ptr<Delegate> delegate_;
-  base::Value::Dict policies_;
+  base::DictValue policies_;
 
   bool extensions_enabled_ = true;
   bool policies_enabled_ = true;

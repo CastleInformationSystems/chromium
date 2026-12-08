@@ -181,7 +181,7 @@ bool XRWebGLDrawingBuffer::Initialize(const gfx::Size& size,
       Extensions3DUtil::Create(gl);
 
   gl->GetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size_);
-  DVLOG(2) << __FUNCTION__ << ": max_texture_size_=" << max_texture_size_;
+  DVLOG(2) << __func__ << ": max_texture_size_=" << max_texture_size_;
 
   // Check context capabilities
   int max_sample_count = 0;
@@ -201,7 +201,7 @@ bool XRWebGLDrawingBuffer::Initialize(const gfx::Size& size,
       anti_aliasing_mode_ = kMSAAImplicitResolve;
     }
   }
-  DVLOG(2) << __FUNCTION__
+  DVLOG(2) << __func__
            << ": anti_aliasing_mode_=" << static_cast<int>(anti_aliasing_mode_);
 
 #if BUILDFLAG(IS_ANDROID)
@@ -267,7 +267,8 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
   DCHECK(buffer_shared_image);
   DVLOG(3) << __func__
            << ": mailbox=" << buffer_shared_image->mailbox().ToDebugString()
-           << ", SyncToken=" << buffer_sync_token.ToDebugString();
+           << ", SyncToken=" << buffer_sync_token.ToDebugString()
+           << ", size=" << buffer_shared_image->size().ToString();
 
   // Create a texture backed by the shared buffer image.
   DCHECK(!shared_buffer_texture_);
@@ -319,7 +320,7 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
 }
 
 void XRWebGLDrawingBuffer::DoneWithSharedBuffer() {
-  DVLOG(3) << __FUNCTION__;
+  DVLOG(3) << __func__;
 
   ScopedPixelLocalStorageInterrupt scoped_pls_interrupt(
       drawing_buffer_->client());
@@ -552,7 +553,7 @@ void XRWebGLDrawingBuffer::BindAndResolveDestinationFramebuffer() {
 
   // Resolve multisample buffers if needed
   if (WantExplicitResolve()) {
-    DVLOG(3) << __FUNCTION__ << ": explicit resolve";
+    DVLOG(3) << __func__ << ": explicit resolve";
     gl->BindFramebuffer(GL_READ_FRAMEBUFFER_ANGLE, framebuffer_);
     gl->BindFramebuffer(GL_DRAW_FRAMEBUFFER_ANGLE, resolved_framebuffer_);
     gl->Disable(GL_SCISSOR_TEST);
@@ -568,7 +569,7 @@ void XRWebGLDrawingBuffer::BindAndResolveDestinationFramebuffer() {
     client->DrawingBufferClientRestoreScissorTest();
   } else {
     gl->BindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
-    DVLOG(3) << __FUNCTION__ << ": nothing to do";
+    DVLOG(3) << __func__ << ": nothing to do";
   }
 
   // On exit, leaves the destination framebuffer active. Caller is responsible
@@ -622,8 +623,8 @@ void XRWebGLDrawingBuffer::SwapColorBuffers() {
   client->DrawingBufferClientRestoreFramebufferBinding();
 }
 
-scoped_refptr<StaticBitmapImage>
-XRWebGLDrawingBuffer::TransferToStaticBitmapImage() {
+std::unique_ptr<SharedImageHolder>
+XRWebGLDrawingBuffer::TransferToSharedImageHolder() {
   scoped_refptr<ColorBuffer> buffer;
   bool success = false;
 
@@ -640,16 +641,14 @@ XRWebGLDrawingBuffer::TransferToStaticBitmapImage() {
     }
   }
 
-  if (!success) {
-    // If we can't get a mailbox, return an transparent black ImageBitmap.
-    // The only situation in which this could happen is when two or more calls
-    // to transferToImageBitmap are made back-to-back, if the framebuffer is
-    // incomplete (likely due to a failed buffer allocation), or when the
-    // context gets lost.
-    sk_sp<SkSurface> surface = SkSurfaces::Raster(
-        SkImageInfo::MakeN32Premul(size_.width(), size_.height()));
-    return UnacceleratedStaticBitmapImage::Create(surface->makeImageSnapshot());
-  }
+  // If we can't get a mailbox, simply crash here since the image returned
+  // by the current function will be used in XRFrameProvider::SubmitLayer()
+  // later, where an UnacceleratedStaticBitmapImage will cause a crash anyway.
+  // The only situation in which this could happen is when two or more calls
+  // to transferToImageBitmap are made back-to-back, if the framebuffer is
+  // incomplete (likely due to a failed buffer allocation), or when the
+  // context gets lost.
+  CHECK(success) << "WebXR requires hardware-accelerated rendering to texture";
 
   // This holds a ref on the XRWebGLDrawingBuffer that will keep it alive
   // until the mailbox is released (and while the callback is running).
@@ -657,13 +656,9 @@ XRWebGLDrawingBuffer::TransferToStaticBitmapImage() {
       base::BindOnce(&XRWebGLDrawingBuffer::NotifyMailboxReleased, buffer);
   exported_color_buffers_.insert(buffer);
 
-  return AcceleratedStaticBitmapImage::CreateFromCanvasSharedImage(
-      buffer->shared_image, buffer->produce_sync_token,
-      /* shared_image_texture_id = */ 0, size_, GetN32FormatForCanvas(),
-      kPremul_SkAlphaType, nullptr, drawing_buffer_->ContextProviderWeakPtr(),
-      base::PlatformThread::CurrentRef(),
-      ThreadScheduler::Current()->CleanupTaskRunner(),
-      std::move(release_callback));
+  return std::make_unique<SharedImageHolder>(buffer->shared_image,
+                                             buffer->produce_sync_token,
+                                             std::move(release_callback));
 }
 
 // static
@@ -700,6 +695,20 @@ void XRWebGLDrawingBuffer::MailboxReleased(
     recycled_color_buffer_queue_.TakeLast();
 
   recycled_color_buffer_queue_.push_front(color_buffer);
+}
+
+SharedImageHolder::SharedImageHolder(
+    scoped_refptr<gpu::ClientSharedImage> shared_image,
+    const gpu::SyncToken& sync_token,
+    viz::ReleaseCallback release_callback)
+    : shared_image(std::move(shared_image)),
+      sync_token(sync_token),
+      release_callback(std::move(release_callback)) {}
+
+SharedImageHolder::~SharedImageHolder() {
+  if (release_callback) {
+    std::move(release_callback).Run(sync_token, /*is_lost=*/false);
+  }
 }
 
 }  // namespace blink

@@ -14,10 +14,10 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/constants/web_app_id_constants.h"
+#include "ash/constants/webui_url_constants.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback_helpers.h"
-#include "base/json/json_parser.h"
 #include "base/json/json_reader.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
@@ -27,6 +27,7 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "build/branding_buildflags.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/ash/file_manager/file_manager_test_util.h"
 #include "chrome/browser/ash/file_manager/file_tasks.h"
@@ -53,13 +54,13 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/extensions/extension_constants.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chromeos/ash/components/file_manager/app_id.h"
 #include "chromeos/ash/experiences/system_web_apps/types/system_web_app_delegate.h"
 #include "chromeos/constants/chromeos_features.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/test/browser_test.h"
@@ -68,7 +69,7 @@
 #include "extensions/common/constants.h"
 #include "storage/browser/file_system/external_mount_points.h"
 #include "ui/base/l10n/l10n_util.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 
 namespace ash::cloud_upload {
 
@@ -147,7 +148,7 @@ void CreateFakeWebApps(
 
 // Returns the position of `elt` in `list`. If `list` does not contain `elt`,
 // return -1.
-int PositionInList(base::Value::List& list, const std::string& elt) {
+int PositionInList(base::ListValue& list, const std::string& elt) {
   for (size_t i = 0; i < list.size(); i++) {
     if (elt == list[i]) {
       return i;
@@ -159,8 +160,7 @@ int PositionInList(base::Value::List& list, const std::string& elt) {
 // Get web contents of chrome://cloud-upload.
 content::WebContents* GetWebContentsFromCloudUploadDialog() {
   ash::SystemWebDialogDelegate* dialog =
-      ash::SystemWebDialogDelegate::FindInstance(
-          chrome::kChromeUICloudUploadURL);
+      ash::SystemWebDialogDelegate::FindInstance(ash::kChromeUICloudUploadURL);
   EXPECT_TRUE(dialog);
   content::WebUI* webui = dialog->GetWebUIForTest();
   EXPECT_TRUE(webui);
@@ -179,7 +179,7 @@ void LaunchCloudUploadDialog(
     std::unique_ptr<CloudOpenMetrics> cloud_open_metrics) {
   // Watch for dialog URL chrome://cloud-upload.
   content::TestNavigationObserver navigation_observer_dialog(
-      (GURL(chrome::kChromeUICloudUploadURL)));
+      (GURL(ash::kChromeUICloudUploadURL)));
   navigation_observer_dialog.StartWatchingNewWebContents();
 
   // Launch dialog.
@@ -264,10 +264,8 @@ auto IsOpenInOfficeTask() {
 class FileHandlerDialogBrowserTest : public InProcessBrowserTest {
  public:
   FileHandlerDialogBrowserTest() {
-    feature_list_.InitWithFeatures(
-        {chromeos::features::kUploadOfficeToCloud,
-         chromeos::features::kUploadOfficeToCloudForEnterprise},
-        {});
+    feature_list_.InitWithFeatures({chromeos::features::kUploadOfficeToCloud},
+                                   {});
   }
 
   explicit FileHandlerDialogBrowserTest(int num_tasks)
@@ -352,13 +350,12 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest,
   ASSERT_EQ(nullptr, browser);
 
   // Open a files app window.
-  ui_test_utils::BrowserChangeObserver browser_added_observer(
-      nullptr, ui_test_utils::BrowserChangeObserver::ChangeType::kAdded);
+  ui_test_utils::BrowserCreatedObserver browser_created_observer;
   base::test::TestFuture<platform_util::OpenOperationResult> future;
   file_manager::util::ShowItemInFolder(profile(), files_.at(0).path(),
                                        future.GetCallback());
   EXPECT_EQ(future.Get(), platform_util::OpenOperationResult::OPEN_SUCCEEDED);
-  browser_added_observer.Wait();
+  browser_created_observer.Wait();
 
   browser = FindSystemWebAppBrowser(profile(), SystemWebAppType::FILE_MANAGER);
   ASSERT_NE(nullptr, browser);
@@ -468,8 +465,7 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest, DialogClosedUnexpectedly) {
   // Close the dialog with no user response and wait for the dialog to close.
   content::WebContentsDestroyedWatcher watcher(web_contents);
   ash::SystemWebDialogDelegate* dialog =
-      ash::SystemWebDialogDelegate::FindInstance(
-          chrome::kChromeUICloudUploadURL);
+      ash::SystemWebDialogDelegate::FindInstance(ash::kChromeUICloudUploadURL);
   EXPECT_TRUE(dialog);
   dialog->Close();
 
@@ -511,7 +507,7 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest, OpenFileTaskFromDialog) {
 
   // Get the `tasks` member from the `FileHandlerPageElement` which are all of
   // the observed local file tasks.
-  base::Value::List observed_app_ids;
+  base::ListValue observed_app_ids;
   ASSERT_TRUE(base::test::RunUntil([&] {
     // It is possible that the `FileHandlerPageElement` element still hasn't
     // been initiated yet. It is completed when the `localTasks` member is
@@ -520,10 +516,10 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest, OpenFileTaskFromDialog) {
         content::EvalJs(web_contents,
                         "document.querySelector('file-handler-page')"
                         ".localTasks.map(task => task.appId)");
-    if (!eval_result.error.empty()) {
+    if (!eval_result.is_ok()) {
       return false;
     }
-    observed_app_ids = eval_result.ExtractList();
+    observed_app_ids = std::move(eval_result).TakeValue().TakeList();
     return !observed_app_ids.empty();
   }));
 
@@ -639,7 +635,7 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest, DefaultSetForDocsOnly) {
         content::EvalJs(web_contents,
                         "document.querySelector('file-handler-page')"
                         ".localTasks.map(task => task.appId)");
-    if (!eval_result.error.empty()) {
+    if (!eval_result.is_ok()) {
       return false;
     }
     return !eval_result.ExtractList().empty();
@@ -663,7 +659,7 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest, DefaultSetForDocsOnly) {
       "document.querySelector('file-handler-page').$('#drive').click()"));
 
   content::TestNavigationObserver navigation_observer_move_page(
-      (GURL(chrome::kChromeUICloudUploadURL)));
+      (GURL(ash::kChromeUICloudUploadURL)));
   navigation_observer_move_page.StartWatchingNewWebContents();
 
   // Click the open button.
@@ -1118,7 +1114,7 @@ IN_PROC_BROWSER_TEST_F(
     ShowConnectOneDriveDialogWithModalParent_OpensAndClosesDialog) {
   // Watch for the Connect OneDrive dialog URL chrome://cloud-upload.
   content::TestNavigationObserver navigation_observer_dialog(
-      (GURL(chrome::kChromeUICloudUploadURL)));
+      (GURL(ash::kChromeUICloudUploadURL)));
   navigation_observer_dialog.StartWatchingNewWebContents();
 
   // Launch the Connect OneDrive dialog on top of a files app.
@@ -1146,7 +1142,7 @@ IN_PROC_BROWSER_TEST_F(
     ShowConnectOneDriveDialogWithoutModalParent_OpensAndClosesDialog) {
   // Watch for the Connect OneDrive dialog URL chrome://cloud-upload.
   content::TestNavigationObserver navigation_observer_dialog(
-      (GURL(chrome::kChromeUICloudUploadURL)));
+      (GURL(ash::kChromeUICloudUploadURL)));
   navigation_observer_dialog.StartWatchingNewWebContents();
 
   // Launch the Connect OneDrive dialog without a modal parent.
@@ -1179,7 +1175,8 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest,
 
     auto cloud_open_task = base::WrapRefCounted(new CloudOpenTask(
         profile(), files_, file_manager::file_tasks::TaskDescriptor(),
-        CloudProvider::kGoogleDrive, std::move(cloud_open_metrics)));
+        SourceType::LOCAL, CloudProvider::kGoogleDrive,
+        std::move(cloud_open_metrics)));
     cloud_open_task->SetTasksForTest(tasks_);
 
     for (int selected_task = 0; selected_task < num_tasks_; selected_task++) {
@@ -1215,7 +1212,8 @@ IN_PROC_BROWSER_TEST_F(FileHandlerDialogBrowserTest,
   {
     auto cloud_open_task = base::WrapRefCounted(new CloudOpenTask(
         profile(), files_, file_manager::file_tasks::TaskDescriptor(),
-        CloudProvider::kGoogleDrive, std::move(cloud_open_metrics)));
+        SourceType::LOCAL, CloudProvider::kGoogleDrive,
+        std::move(cloud_open_metrics)));
     cloud_open_task->SetTasksForTest(tasks_);
 
     int out_of_range_task = num_tasks_;
@@ -1561,7 +1559,7 @@ IN_PROC_BROWSER_TEST_F(FixUpFlowBrowserTest,
 
   auto cloud_open_task = base::WrapRefCounted(new CloudOpenTask(
       profile(), files_, file_manager::file_tasks::TaskDescriptor(),
-      CloudProvider::kOneDrive,
+      SourceType::LOCAL, CloudProvider::kOneDrive,
       std::make_unique<CloudOpenMetrics>(CloudProvider::kOneDrive,
                                          /*file_count=*/1)));
   mojom::DialogArgsPtr args =
@@ -1572,7 +1570,7 @@ IN_PROC_BROWSER_TEST_F(FixUpFlowBrowserTest,
 
   // Watch for OneDrive Setup dialog URL chrome://cloud-upload.
   content::TestNavigationObserver navigation_observer_dialog(
-      (GURL(chrome::kChromeUICloudUploadURL)));
+      (GURL(ash::kChromeUICloudUploadURL)));
   navigation_observer_dialog.StartWatchingNewWebContents();
 
   // Check that there is not a default task for doc or xlsx files.
@@ -1641,7 +1639,7 @@ IN_PROC_BROWSER_TEST_F(FixUpFlowBrowserTest,
 
   auto cloud_open_task = base::WrapRefCounted(new CloudOpenTask(
       profile(), files_, file_manager::file_tasks::TaskDescriptor(),
-      CloudProvider::kOneDrive,
+      SourceType::LOCAL, CloudProvider::kOneDrive,
       std::make_unique<CloudOpenMetrics>(CloudProvider::kOneDrive,
                                          /*file_count=*/1)));
   mojom::DialogArgsPtr args =
@@ -1652,7 +1650,7 @@ IN_PROC_BROWSER_TEST_F(FixUpFlowBrowserTest,
 
   // Watch for OneDrive Setup dialog URL chrome://cloud-upload.
   content::TestNavigationObserver navigation_observer_dialog(
-      (GURL(chrome::kChromeUICloudUploadURL)));
+      (GURL(ash::kChromeUICloudUploadURL)));
   navigation_observer_dialog.StartWatchingNewWebContents();
 
   // Open the Welcome Page for the OneDrive set up part of the Setup flow. This
@@ -1723,7 +1721,7 @@ class CloudOpenTaskBrowserTest : public InProcessBrowserTest {
 
     upload_task_ = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
         profile(), source_files_, file_manager::file_tasks::TaskDescriptor(),
-        ash::cloud_upload::CloudProvider::kGoogleDrive,
+        SourceType::LOCAL, ash::cloud_upload::CloudProvider::kGoogleDrive,
         std::make_unique<CloudOpenMetrics>(CloudProvider::kGoogleDrive,
                                            /*file_count=*/1)));
   }
@@ -1738,7 +1736,7 @@ class CloudOpenTaskBrowserTest : public InProcessBrowserTest {
 
     upload_task_ = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
         profile(), source_files_, file_manager::file_tasks::TaskDescriptor(),
-        ash::cloud_upload::CloudProvider::kGoogleDrive,
+        SourceType::CLOUD, ash::cloud_upload::CloudProvider::kGoogleDrive,
         std::make_unique<CloudOpenMetrics>(CloudProvider::kGoogleDrive,
                                            /*file_count=*/1)));
   }
@@ -1753,7 +1751,7 @@ class CloudOpenTaskBrowserTest : public InProcessBrowserTest {
 
     upload_task_ = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
         profile(), source_files_, file_manager::file_tasks::TaskDescriptor(),
-        ash::cloud_upload::CloudProvider::kGoogleDrive,
+        SourceType::READ_ONLY, ash::cloud_upload::CloudProvider::kGoogleDrive,
         std::make_unique<CloudOpenMetrics>(CloudProvider::kGoogleDrive,
                                            /*file_count=*/1)));
   }
@@ -1768,7 +1766,7 @@ class CloudOpenTaskBrowserTest : public InProcessBrowserTest {
 
     upload_task_ = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
         profile(), source_files_, file_manager::file_tasks::TaskDescriptor(),
-        ash::cloud_upload::CloudProvider::kOneDrive,
+        SourceType::LOCAL, ash::cloud_upload::CloudProvider::kOneDrive,
         std::make_unique<CloudOpenMetrics>(CloudProvider::kOneDrive,
                                            /*file_count=*/1)));
   }
@@ -1783,7 +1781,7 @@ class CloudOpenTaskBrowserTest : public InProcessBrowserTest {
 
     upload_task_ = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
         profile(), source_files_, file_manager::file_tasks::TaskDescriptor(),
-        ash::cloud_upload::CloudProvider::kOneDrive,
+        SourceType::CLOUD, ash::cloud_upload::CloudProvider::kOneDrive,
         std::make_unique<CloudOpenMetrics>(CloudProvider::kOneDrive,
                                            /*file_count=*/1)));
   }
@@ -1798,7 +1796,7 @@ class CloudOpenTaskBrowserTest : public InProcessBrowserTest {
 
     upload_task_ = base::WrapRefCounted(new ash::cloud_upload::CloudOpenTask(
         profile(), source_files_, file_manager::file_tasks::TaskDescriptor(),
-        ash::cloud_upload::CloudProvider::kOneDrive,
+        SourceType::READ_ONLY, ash::cloud_upload::CloudProvider::kOneDrive,
         std::make_unique<CloudOpenMetrics>(CloudProvider::kOneDrive,
                                            /*file_count=*/1)));
   }

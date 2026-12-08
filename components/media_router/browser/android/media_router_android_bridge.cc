@@ -27,7 +27,7 @@ MediaRouterAndroidBridge::MediaRouterAndroidBridge(MediaRouterAndroid* router)
     : native_media_router_(router) {
   JNIEnv* env = AttachCurrentThread();
   java_media_router_.Reset(
-      Java_BrowserMediaRouter_create(env, reinterpret_cast<jlong>(this)));
+      Java_BrowserMediaRouter_create(env, reinterpret_cast<int64_t>(this)));
 }
 
 MediaRouterAndroidBridge::~MediaRouterAndroidBridge() {
@@ -148,9 +148,8 @@ MediaRouterAndroidBridge::GetFlingingController(
 
 void MediaRouterAndroidBridge::OnSinksReceived(
     JNIEnv* env,
-    const JavaRef<jobject>& obj,
     const JavaRef<jstring>& jsource_urn,
-    jint jcount) {
+    int32_t jcount) {
   std::vector<MediaSink> sinks_converted;
   sinks_converted.reserve(jcount);
   for (int i = 0; i < jcount; ++i) {
@@ -170,11 +169,10 @@ void MediaRouterAndroidBridge::OnSinksReceived(
 
 void MediaRouterAndroidBridge::OnRouteCreated(
     JNIEnv* env,
-    const JavaRef<jobject>& obj,
     const JavaRef<jstring>& jmedia_route_id,
     const JavaRef<jstring>& jsink_id,
-    jint jroute_request_id,
-    jboolean jis_local) {
+    int32_t jroute_request_id,
+    bool jis_local) {
   native_media_router_->OnRouteCreated(
       ConvertJavaStringToUTF8(env, jmedia_route_id),
       ConvertJavaStringToUTF8(env, jsink_id), jroute_request_id, jis_local);
@@ -182,7 +180,6 @@ void MediaRouterAndroidBridge::OnRouteCreated(
 
 void MediaRouterAndroidBridge::OnRouteMediaSourceUpdated(
     JNIEnv* env,
-    const base::android::JavaRef<jobject>& obj,
     const base::android::JavaRef<jstring>& jmedia_route_id,
     const base::android::JavaRef<jstring>& jmedia_source_id) {
   native_media_router_->OnRouteMediaSourceUpdated(
@@ -192,25 +189,22 @@ void MediaRouterAndroidBridge::OnRouteMediaSourceUpdated(
 
 void MediaRouterAndroidBridge::OnCreateRouteRequestError(
     JNIEnv* env,
-    const JavaRef<jobject>& obj,
     const JavaRef<jstring>& jerror_text,
-    jint jroute_request_id) {
+    int32_t jroute_request_id) {
   native_media_router_->OnCreateRouteRequestError(
       ConvertJavaStringToUTF8(jerror_text), jroute_request_id);
 }
 
 void MediaRouterAndroidBridge::OnJoinRouteRequestError(
     JNIEnv* env,
-    const JavaRef<jobject>& obj,
     const JavaRef<jstring>& jerror_text,
-    jint jroute_request_id) {
+    int32_t jroute_request_id) {
   native_media_router_->OnJoinRouteRequestError(
       ConvertJavaStringToUTF8(jerror_text), jroute_request_id);
 }
 
 void MediaRouterAndroidBridge::OnRouteTerminated(
     JNIEnv* env,
-    const JavaRef<jobject>& obj,
     const JavaRef<jstring>& jmedia_route_id) {
   native_media_router_->OnRouteTerminated(
       ConvertJavaStringToUTF8(env, jmedia_route_id));
@@ -218,7 +212,6 @@ void MediaRouterAndroidBridge::OnRouteTerminated(
 
 void MediaRouterAndroidBridge::OnRouteClosed(
     JNIEnv* env,
-    const JavaRef<jobject>& obj,
     const JavaRef<jstring>& jmedia_route_id,
     const JavaRef<jstring>& jerror) {
   native_media_router_->OnRouteClosed(
@@ -230,7 +223,6 @@ void MediaRouterAndroidBridge::OnRouteClosed(
 
 void MediaRouterAndroidBridge::OnMessage(
     JNIEnv* env,
-    const JavaRef<jobject>& obj,
     const JavaRef<jstring>& jmedia_route_id,
     const JavaRef<jstring>& jmessage) {
   native_media_router_->OnMessage(ConvertJavaStringToUTF8(env, jmedia_route_id),
@@ -238,3 +230,5 @@ void MediaRouterAndroidBridge::OnMessage(
 }
 
 }  // namespace media_router
+
+DEFINE_JNI(BrowserMediaRouter)

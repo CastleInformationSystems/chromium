@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "components/search_provider_logos/google_logo_api.h"
 
 #include <stdint.h>
@@ -15,7 +10,6 @@
 #include <memory>
 #include <string_view>
 
-#include "base/base64.h"
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
@@ -29,6 +23,7 @@
 #include "base/values.h"
 #include "components/google/core/common/google_util.h"
 #include "components/search_provider_logos/switches.h"
+#include "net/base/data_url.h"
 #include "url/third_party/mozilla/url_parse.h"
 #include "url/url_constants.h"
 
@@ -52,7 +47,7 @@ GURL GetGoogleDoodleURL(const GURL& google_base_url) {
   replacements.SetPathStr("async/ddljson");
   // Make sure we use https rather than http (except for .cn).
   if (google_base_url.SchemeIs(url::kHttpScheme) &&
-      !base::EndsWith(google_base_url.host_piece(), ".cn",
+      !base::EndsWith(google_base_url.host(), ".cn",
                       base::CompareCase::INSENSITIVE_ASCII)) {
     replacements.SetSchemeStr(url::kHttpsScheme);
   }
@@ -82,7 +77,7 @@ GURL AppendPreliminaryParamsToDoodleURL(bool gray_background,
 namespace {
 const char kResponsePreamble[] = ")]}'";
 
-GURL ParseUrl(const base::Value::Dict& parent_dict,
+GURL ParseUrl(const base::DictValue& parent_dict,
               const std::string& key,
               const GURL& base_url) {
   const std::string* url_str = parent_dict.FindString(key);
@@ -107,41 +102,21 @@ ParseEncodedImageData(const std::string& encoded_image_data) {
   std::pair<std::string, scoped_refptr<base::RefCountedString>> result;
 
   GURL encoded_image_uri(encoded_image_data);
+
   if (!encoded_image_uri.is_valid() ||
       !encoded_image_uri.SchemeIs(url::kDataScheme)) {
     return result;
   }
-  std::string content = encoded_image_uri.GetContent();
-  // The content should look like this: "image/png;base64,aaa..." (where
-  // "aaa..." is the base64-encoded image data).
-  size_t mime_type_end = content.find_first_of(';');
-  if (mime_type_end == std::string::npos) {
-    return result;
-  }
 
-  std::string mime_type = content.substr(0, mime_type_end);
-
-  size_t base64_begin = mime_type_end + 1;
-  size_t base64_end = content.find_first_of(',', base64_begin);
-  if (base64_end == std::string::npos) {
-    return result;
-  }
-  auto base64 = base::MakeStringPiece(content.begin() + base64_begin,
-                                      content.begin() + base64_end);
-  if (base64 != "base64") {
-    return result;
-  }
-
-  size_t data_begin = base64_end + 1;
-  auto data =
-      base::MakeStringPiece(content.begin() + data_begin, content.end());
-
+  std::string mime_type;
+  std::string charset;
   std::string decoded_data;
-  if (!base::Base64Decode(data, &decoded_data)) {
+  if (!net::DataURL::Parse(encoded_image_uri, &mime_type, &charset,
+                           &decoded_data)) {
     return result;
   }
 
-  result.first = mime_type;
+  result.first = std::move(mime_type);
   result.second =
       base::MakeRefCounted<base::RefCountedString>(std::move(decoded_data));
   return result;
@@ -149,21 +124,19 @@ ParseEncodedImageData(const std::string& encoded_image_data) {
 
 }  // namespace
 
-std::unique_ptr<EncodedLogo> ParseDoodleLogoResponse(
-    const GURL& base_url,
-    std::unique_ptr<std::string> response,
-    base::Time response_time,
-    bool* parsing_failed) {
+std::unique_ptr<EncodedLogo> ParseDoodleLogoResponse(const GURL& base_url,
+                                                     std::string response,
+                                                     base::Time response_time,
+                                                     bool* parsing_failed) {
   // The response may start with )]}'. Ignore this.
-  std::string_view response_sp(*response);
-  if (base::StartsWith(response_sp, kResponsePreamble)) {
-    response_sp.remove_prefix(strlen(kResponsePreamble));
-  }
+  std::string_view response_sp =
+      base::RemovePrefix(response, kResponsePreamble).value_or(response);
 
   // Default parsing failure to be true.
   *parsing_failed = true;
 
-  auto parsed_json = base::JSONReader::ReadAndReturnValueWithError(response_sp);
+  auto parsed_json = base::JSONReader::ReadAndReturnValueWithError(
+      response_sp, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (!parsed_json.has_value()) {
     LOG(WARNING) << parsed_json.error().message << " at "
                  << parsed_json.error().line << ":"
@@ -175,7 +148,7 @@ std::unique_ptr<EncodedLogo> ParseDoodleLogoResponse(
     return nullptr;
   }
 
-  const base::Value::Dict* ddljson = parsed_json->GetDict().FindDict("ddljson");
+  const base::DictValue* ddljson = parsed_json->GetDict().FindDict("ddljson");
   if (!ddljson) {
     return nullptr;
   }
@@ -207,7 +180,7 @@ std::unique_ptr<EncodedLogo> ParseDoodleLogoResponse(
   // Check if the main image is animated.
   if (is_animated) {
     // If animated, get the URL for the animated image.
-    const base::Value::Dict* image = ddljson->FindDict("large_image");
+    const base::DictValue* image = ddljson->FindDict("large_image");
     if (!image) {
       return nullptr;
     }
@@ -216,14 +189,14 @@ std::unique_ptr<EncodedLogo> ParseDoodleLogoResponse(
       return nullptr;
     }
 
-    const base::Value::Dict* dark_image = ddljson->FindDict("dark_large_image");
+    const base::DictValue* dark_image = ddljson->FindDict("dark_large_image");
     if (dark_image) {
       logo->metadata.dark_animated_url = ParseUrl(*dark_image, "url", base_url);
     }
   }
 
   if (is_simple || is_animated) {
-    const base::Value::Dict* image = ddljson->FindDict("large_image");
+    const base::DictValue* image = ddljson->FindDict("large_image");
     if (image) {
       if (std::optional<int> width_px = image->FindInt("width")) {
         logo->metadata.width_px = *width_px;
@@ -233,7 +206,7 @@ std::unique_ptr<EncodedLogo> ParseDoodleLogoResponse(
       }
     }
 
-    const base::Value::Dict* dark_image = ddljson->FindDict("dark_large_image");
+    const base::DictValue* dark_image = ddljson->FindDict("dark_large_image");
     if (dark_image) {
       if (const std::string* background_color =
               dark_image->FindString("background_color")) {
@@ -248,9 +221,7 @@ std::unique_ptr<EncodedLogo> ParseDoodleLogoResponse(
     }
   }
 
-  const bool is_eligible_for_share_button =
-      (logo->metadata.type == LogoType::ANIMATED ||
-       logo->metadata.type == LogoType::SIMPLE);
+  const bool is_eligible_for_share_button = is_simple || is_animated;
 
   if (is_eligible_for_share_button) {
     const std::string* short_link_ptr = ddljson->FindString("short_link");

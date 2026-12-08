@@ -6,40 +6,39 @@
 
 #include <memory>
 
+#include "base/i18n/rtl.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/time/time.h"
 #include "base/types/pass_key.h"
+#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
-#include "chrome/browser/ui/tabs/organization/tab_declutter_controller.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/organization/tab_organization_service.h"
 #include "chrome/browser/ui/tabs/organization/tab_organization_service_factory.h"
 #include "chrome/browser/ui/tabs/organization/tab_organization_utils.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/tabs/tab_search_button.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "chrome/browser/ui/views/tabs/tab_strip_controller.h"
 #include "chrome/browser/ui/views/tabs/tab_strip_nudge_button.h"
+#include "chrome/browser/ui/webui/tab_search/tab_search.mojom.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/grit/generated_resources.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/gfx/animation/tween.h"
+#include "ui/gfx/vector_icon_types.h"
+#include "ui/views/animation/animation_delegate_views.h"
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/mouse_watcher.h"
 #include "ui/views/mouse_watcher_view_host.h"
 #include "ui/views/view_class_properties.h"
 
 namespace {
-
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-enum class TriggerOutcome {
-  kAccepted = 0,
-  kDismissed = 1,
-  kTimedOut = 2,
-  kMaxValue = kTimedOut,
-};
 
 constexpr base::TimeDelta kExpansionInDuration = base::Milliseconds(500);
 constexpr base::TimeDelta kExpansionOutDuration = base::Milliseconds(250);
@@ -49,12 +48,6 @@ constexpr base::TimeDelta kOpacityInDuration = base::Milliseconds(300);
 constexpr base::TimeDelta kOpacityOutDuration = base::Milliseconds(100);
 constexpr base::TimeDelta kOpacityDelay = base::Milliseconds(100);
 constexpr base::TimeDelta kShowDuration = base::Seconds(16);
-constexpr char kAutoTabGroupsTriggerOutcomeName[] =
-    "Tab.Organization.Trigger.Outcome";
-constexpr char kDeclutterTriggerOutcomeName[] =
-    "Tab.Organization.Declutter.Trigger.Outcome";
-constexpr char kDeclutterTriggerBucketedCTRName[] =
-    "Tab.Organization.Declutter.Trigger.BucketedCTR";
 constexpr int kSpaceBetweenButtons = 2;
 
 Edge GetFlatEdge(bool is_search_button, bool tab_search_before_chips) {
@@ -91,6 +84,37 @@ TabSearchContainer::TabOrganizationAnimationSession::
 TabSearchContainer::TabOrganizationAnimationSession::
     ~TabOrganizationAnimationSession() = default;
 
+void TabSearchContainer::TabOrganizationAnimationSession::ApplyAnimationValue(
+    const gfx::Animation* animation) {
+  float value = animation->GetCurrentValue();
+  if (animation == &expansion_animation_) {
+    button_->SetWidthFactor(value);
+  } else if (animation == &flat_edge_animation_) {
+    container_->tab_search_button()->SetFlatEdgeFactor(1 - value);
+    button_->SetFlatEdgeFactor(1 - value);
+  } else if (animation == &opacity_animation_) {
+    button_->SetOpacity(value);
+  }
+}
+
+void TabSearchContainer::TabOrganizationAnimationSession::MarkAnimationDone(
+    const gfx::Animation* animation) {
+  if (animation == &expansion_animation_) {
+    expansion_animation_done_ = true;
+  } else if (animation == &flat_edge_animation_) {
+    flat_edge_animation_done_ = true;
+  } else {
+    opacity_animation_done_ = true;
+  }
+
+  if (expansion_animation_done_ && flat_edge_animation_done_ &&
+      opacity_animation_done_) {
+    if (on_animation_ended_) {
+      std::move(on_animation_ended_).Run();
+    }
+  }
+}
+
 void TabSearchContainer::TabOrganizationAnimationSession::Start() {
   if (session_type_ ==
       TabOrganizationAnimationSession::AnimationSessionType::SHOW) {
@@ -101,37 +125,22 @@ void TabSearchContainer::TabOrganizationAnimationSession::Start() {
 }
 
 void TabSearchContainer::TabOrganizationAnimationSession::
-    ResetAnimationForTesting(double value) {
+    ResetExpansionAnimationForTesting(double value) {
+  expansion_animation_.Reset(value);
+}
+
+void TabSearchContainer::TabOrganizationAnimationSession::
+    ResetOpacityAnimationForTesting(double value) {
   if (opacity_animation_delay_timer_.IsRunning()) {
     opacity_animation_delay_timer_.FireNow();
   }
 
-  expansion_animation_.Reset(value);
-  flat_edge_animation_.Reset(value);
   opacity_animation_.Reset(value);
 }
 
-void TabSearchContainer::TabOrganizationAnimationSession::Show() {
-  expansion_animation_.SetTweenType(gfx::Tween::Type::ACCEL_20_DECEL_100);
-  opacity_animation_.SetTweenType(gfx::Tween::Type::LINEAR);
-  flat_edge_animation_.SetTweenType(gfx::Tween::Type::LINEAR);
-
-  expansion_animation_.SetSlideDuration(
-      gfx::Animation::RichAnimationDuration(kExpansionInDuration));
-  flat_edge_animation_.SetSlideDuration(
-      gfx::Animation::RichAnimationDuration(kFlatEdgeInDuration));
-  opacity_animation_.SetSlideDuration(
-      gfx::Animation::RichAnimationDuration(kOpacityInDuration));
-
-  expansion_animation_.Show();
-  flat_edge_animation_.Show();
-
-  const base::TimeDelta delay =
-      gfx::Animation::RichAnimationDuration(kOpacityDelay);
-  opacity_animation_delay_timer_.Start(
-      FROM_HERE, delay, this,
-      &TabSearchContainer::TabOrganizationAnimationSession::
-          ShowOpacityAnimation);
+void TabSearchContainer::TabOrganizationAnimationSession::
+    ResetFlatEdgeAnimationForTesting(double value) {
+  flat_edge_animation_.Reset(value);
 }
 
 void TabSearchContainer::TabOrganizationAnimationSession::Hide() {
@@ -167,57 +176,44 @@ void TabSearchContainer::TabOrganizationAnimationSession::
   opacity_animation_.Show();
 }
 
-void TabSearchContainer::TabOrganizationAnimationSession::ApplyAnimationValue(
-    const gfx::Animation* animation) {
-  float value = animation->GetCurrentValue();
-  if (animation == &expansion_animation_) {
-    button_->SetWidthFactor(value);
-  } else if (animation == &flat_edge_animation_) {
-    container_->tab_search_button()->SetFlatEdgeFactor(1 - value);
-    button_->SetFlatEdgeFactor(1 - value);
-  } else if (animation == &opacity_animation_) {
-    button_->SetOpacity(value);
-  }
+void TabSearchContainer::TabOrganizationAnimationSession::Show() {
+  expansion_animation_.SetTweenType(gfx::Tween::Type::ACCEL_20_DECEL_100);
+  opacity_animation_.SetTweenType(gfx::Tween::Type::LINEAR);
+  flat_edge_animation_.SetTweenType(gfx::Tween::Type::LINEAR);
+
+  expansion_animation_.SetSlideDuration(
+      gfx::Animation::RichAnimationDuration(kExpansionInDuration));
+  flat_edge_animation_.SetSlideDuration(
+      gfx::Animation::RichAnimationDuration(kFlatEdgeInDuration));
+  opacity_animation_.SetSlideDuration(
+      gfx::Animation::RichAnimationDuration(kOpacityInDuration));
+
+  expansion_animation_.Show();
+  flat_edge_animation_.Show();
+
+  const base::TimeDelta delay =
+      gfx::Animation::RichAnimationDuration(kOpacityDelay);
+  opacity_animation_delay_timer_.Start(
+      FROM_HERE, delay, this,
+      &TabSearchContainer::TabOrganizationAnimationSession::
+          ShowOpacityAnimation);
 }
 
-void TabSearchContainer::TabOrganizationAnimationSession::MarkAnimationDone(
-    const gfx::Animation* animation) {
-  if (animation == &expansion_animation_) {
-    expansion_animation_done_ = true;
-  } else if (animation == &flat_edge_animation_) {
-    flat_edge_animation_done_ = true;
-  } else {
-    opacity_animation_done_ = true;
-  }
-
-  if (expansion_animation_done_ && flat_edge_animation_done_ &&
-      opacity_animation_done_) {
-    if (on_animation_ended_) {
-      std::move(on_animation_ended_).Run();
-    }
-  }
-}
-
-TabSearchContainer::TabSearchContainer(
-    TabStripController* tab_strip_controller,
-    TabStripModel* tab_strip_model,
-    bool tab_search_before_chips,
-    View* locked_expansion_view,
-    BrowserWindowInterface* browser_window_interface,
-    tabs::TabDeclutterController* tab_declutter_controller,
-    views::View* anchor_view,
-    TabStrip* tab_strip)
+TabSearchContainer::TabSearchContainer(bool tab_search_before_chips,
+                                       View* locked_expansion_view,
+                                       TabStrip* tab_strip)
     : AnimationDelegateViews(this),
-      locked_expansion_view_(locked_expansion_view),
-      tab_declutter_controller_(tab_declutter_controller),
-      tab_strip_model_(tab_strip_model) {
+      locked_expansion_view_(locked_expansion_view) {
+  TabStripController* const tab_strip_controller = tab_strip->controller();
+  browser_window_interface_ = tab_strip_controller->GetBrowserWindowInterface();
+  SetProperty(views::kElementIdentifierKey, kTabSearchContainerElementId);
   mouse_watcher_ = std::make_unique<views::MouseWatcher>(
       std::make_unique<views::MouseWatcherViewHost>(locked_expansion_view,
                                                     gfx::Insets()),
       this);
 
   tab_organization_service_ = TabOrganizationServiceFactory::GetForProfile(
-      tab_strip_controller->GetProfile());
+      browser_window_interface_->GetProfile());
   if (tab_organization_service_) {
     tab_organization_observation_.Observe(tab_organization_service_);
   }
@@ -226,9 +222,8 @@ TabSearchContainer::TabSearchContainer(
   // should animate to flat on chip show.
   std::unique_ptr<TabSearchButton> tab_search_button =
       std::make_unique<TabSearchButton>(
-          tab_strip_controller, browser_window_interface, Edge::kNone,
-          GetFlatEdge(true, tab_search_before_chips),
-          anchor_view ? anchor_view : this, tab_strip);
+          browser_window_interface_, Edge::kNone,
+          GetFlatEdge(true, tab_search_before_chips));
   tab_search_button->SetProperty(views::kCrossAxisAlignmentKey,
                                  views::LayoutAlignment::kCenter);
   tab_search_button_ = AddChildView(std::move(tab_search_button));
@@ -238,25 +233,10 @@ TabSearchContainer::TabSearchContainer(
                                       : tab_search_button_index;
   // TODO(crbug.com/40925230): Consider hiding the button when the request has
   // started, vs. when the button as clicked.
-  auto_tab_group_button_ = AddChildViewAt(
-      CreateAutoTabGroupButton(tab_strip_controller, tab_search_before_chips),
-      index);
+  auto_tab_group_button_ =
+      AddChildViewAt(CreateAutoTabGroupButton(tab_search_before_chips), index);
 
   SetupButtonProperties(auto_tab_group_button_, tab_search_before_chips);
-
-  browser_ = tab_strip_controller->GetBrowser();
-
-  // `tab_declutter_controller_` will be null for some profile types and if
-  // feature is not enabled.
-  if (tab_declutter_controller_) {
-    tab_declutter_button_ = AddChildViewAt(
-        CreateTabDeclutterButton(tab_strip_controller, tab_search_before_chips),
-        index);
-
-    SetupButtonProperties(tab_declutter_button_, tab_search_before_chips);
-
-    tab_declutter_observation_.Observe(tab_declutter_controller_);
-  }
 
   SetLayoutManager(std::make_unique<views::FlexLayout>());
 }
@@ -265,72 +245,6 @@ TabSearchContainer::~TabSearchContainer() {
   if (scoped_tab_strip_modal_ui_) {
     scoped_tab_strip_modal_ui_.reset();
   }
-}
-
-void TabSearchContainer::SetupButtonProperties(TabStripNudgeButton* button,
-                                               bool tab_search_before_chips) {
-  // Set the margins for the button
-  gfx::Insets margin;
-  if (tab_search_before_chips) {
-    margin.set_left(kSpaceBetweenButtons);
-  } else {
-    margin.set_right(kSpaceBetweenButtons);
-  }
-  button->SetProperty(views::kMarginsKey, margin);
-
-  // Set opacity for the button
-  button->SetOpacity(0);
-}
-
-std::unique_ptr<TabStripNudgeButton>
-TabSearchContainer::CreateAutoTabGroupButton(
-    TabStripController* tab_strip_controller,
-    bool tab_search_before_chips) {
-  auto button = std::make_unique<TabStripNudgeButton>(
-      tab_strip_controller,
-      base::BindRepeating(&TabSearchContainer::OnAutoTabGroupButtonClicked,
-                          base::Unretained(this)),
-      base::BindRepeating(&TabSearchContainer::OnAutoTabGroupButtonDismissed,
-                          base::Unretained(this)),
-      l10n_util::GetStringUTF16(IDS_TAB_ORGANIZE), kAutoTabGroupButtonElementId,
-      GetFlatEdge(false, tab_search_before_chips),
-      gfx::VectorIcon::EmptyIcon());
-  button->SetTooltipText(l10n_util::GetStringUTF16(IDS_TOOLTIP_TAB_ORGANIZE));
-  button->GetViewAccessibility().SetName(
-      l10n_util::GetStringUTF16(IDS_ACCNAME_TAB_ORGANIZE));
-  button->SetProperty(views::kCrossAxisAlignmentKey,
-                      views::LayoutAlignment::kCenter);
-  return button;
-}
-
-std::unique_ptr<TabStripNudgeButton>
-TabSearchContainer::CreateTabDeclutterButton(
-    TabStripController* tab_strip_controller,
-    bool tab_search_before_chips) {
-  auto button = std::make_unique<TabStripNudgeButton>(
-      tab_strip_controller,
-      base::BindRepeating(&TabSearchContainer::OnTabDeclutterButtonClicked,
-                          base::Unretained(this)),
-      base::BindRepeating(&TabSearchContainer::OnTabDeclutterButtonDismissed,
-                          base::Unretained(this)),
-      features::IsTabstripDedupeEnabled()
-          ? l10n_util::GetStringUTF16(IDS_TAB_DECLUTTER)
-          : l10n_util::GetStringUTF16(IDS_TAB_DECLUTTER_NO_DEDUPE),
-      kTabDeclutterButtonElementId, GetFlatEdge(false, tab_search_before_chips),
-      gfx::VectorIcon::EmptyIcon());
-
-  button->SetTooltipText(
-      features::IsTabstripDedupeEnabled()
-          ? l10n_util::GetStringUTF16(IDS_TOOLTIP_TAB_DECLUTTER)
-          : l10n_util::GetStringUTF16(IDS_TOOLTIP_TAB_DECLUTTER_NO_DEDUPE));
-  button->GetViewAccessibility().SetName(
-      features::IsTabstripDedupeEnabled()
-          ? l10n_util::GetStringUTF16(IDS_ACCNAME_TAB_DECLUTTER)
-          : l10n_util::GetStringUTF16(IDS_ACCNAME_TAB_DECLUTTER_NO_DEDUPE));
-
-  button->SetProperty(views::kCrossAxisAlignmentKey,
-                      views::LayoutAlignment::kCenter);
-  return button;
 }
 
 void TabSearchContainer::ShowTabOrganization(TabStripNudgeButton* button) {
@@ -358,41 +272,57 @@ void TabSearchContainer::SetLockedExpansionModeForTesting(
 }
 
 void TabSearchContainer::OnAutoTabGroupButtonClicked() {
-  base::UmaHistogramEnumeration(kAutoTabGroupsTriggerOutcomeName,
-                                TriggerOutcome::kAccepted);
-  tab_organization_service_->OnActionUIAccepted(browser_);
-
-  UMA_HISTOGRAM_BOOLEAN("Tab.Organization.AllEntrypoints.Clicked", true);
-  UMA_HISTOGRAM_BOOLEAN("Tab.Organization.Proactive.Clicked", true);
+  tab_organization_service_->OnActionUIAccepted(
+      browser_window_interface_->GetBrowserForMigrationOnly());
 
   // Force hide the button when pressed, bypassing locked expansion mode.
   ExecuteHideTabOrganization(auto_tab_group_button_);
 }
 
 void TabSearchContainer::OnAutoTabGroupButtonDismissed() {
-  base::UmaHistogramEnumeration(kAutoTabGroupsTriggerOutcomeName,
-                                TriggerOutcome::kDismissed);
-  tab_organization_service_->OnActionUIDismissed(browser_);
-
-  UMA_HISTOGRAM_BOOLEAN("Tab.Organization.Proactive.Clicked", false);
+  tab_organization_service_->OnActionUIDismissed(
+      browser_window_interface_->GetBrowserForMigrationOnly());
 
   // Force hide the button when pressed, bypassing locked expansion mode.
   ExecuteHideTabOrganization(auto_tab_group_button_);
 }
 
 void TabSearchContainer::OnOrganizeButtonTimeout(TabStripNudgeButton* button) {
-  if (button == auto_tab_group_button_) {
-    base::UmaHistogramEnumeration(kAutoTabGroupsTriggerOutcomeName,
-                                  TriggerOutcome::kTimedOut);
-    UMA_HISTOGRAM_BOOLEAN("Tab.Organization.Proactive.Clicked", false);
-  } else if (button == tab_declutter_button_) {
-    base::UmaHistogramEnumeration(kDeclutterTriggerOutcomeName,
-                                  TriggerOutcome::kTimedOut);
-  }
-
   // Hide the button if not pressed. Use locked expansion mode to avoid
   // disrupting the user.
   HideTabOrganization(button);
+}
+
+void TabSearchContainer::MouseMovedOutOfHost() {
+  SetLockedExpansionMode(LockedExpansionMode::kNone, nullptr);
+}
+
+void TabSearchContainer::AnimationCanceled(const gfx::Animation* animation) {
+  AnimationEnded(animation);
+}
+
+void TabSearchContainer::AnimationEnded(const gfx::Animation* animation) {
+  animation_session_->ApplyAnimationValue(animation);
+  animation_session_->MarkAnimationDone(animation);
+}
+
+void TabSearchContainer::AnimationProgressed(const gfx::Animation* animation) {
+  animation_session_->ApplyAnimationValue(animation);
+}
+
+void TabSearchContainer::OnToggleActionUIState(const Browser* browser,
+                                               bool should_show) {
+  CHECK(tab_organization_service_);
+
+  if (locked_expansion_mode_ != LockedExpansionMode::kNone) {
+    return;
+  }
+
+  if (should_show && browser_window_interface_ == browser) {
+    ShowTabOrganization(auto_tab_group_button_);
+  } else {
+    HideTabOrganization(auto_tab_group_button_);
+  }
 }
 
 void TabSearchContainer::SetLockedExpansionMode(LockedExpansionMode mode,
@@ -413,17 +343,20 @@ void TabSearchContainer::SetLockedExpansionMode(LockedExpansionMode mode,
 
 void TabSearchContainer::ExecuteShowTabOrganization(
     TabStripNudgeButton* button) {
-  if (browser_ && (button == auto_tab_group_button_) &&
-      !TabOrganizationUtils::GetInstance()->IsEnabled(browser_->profile())) {
+  if (browser_window_interface_ && (button == auto_tab_group_button_) &&
+      !TabOrganizationUtils::GetInstance()->IsEnabled(
+          browser_window_interface_->GetProfile())) {
     return;
   }
 
+  TabStripModel* const tab_strip_model =
+      browser_window_interface_->GetTabStripModel();
   // If the tab strip already has a modal UI showing, exit early.
-  if (!tab_strip_model_->CanShowModalUI()) {
+  if (!tab_strip_model->CanShowModalUI()) {
     return;
   }
 
-  scoped_tab_strip_modal_ui_ = tab_strip_model_->ShowModalUI();
+  scoped_tab_strip_modal_ui_ = tab_strip_model->ShowModalUI();
 
   animation_session_ = std::make_unique<TabOrganizationAnimationSession>(
       button, this, TabOrganizationAnimationSession::AnimationSessionType::SHOW,
@@ -435,10 +368,6 @@ void TabSearchContainer::ExecuteShowTabOrganization(
       FROM_HERE, kShowDuration,
       base::BindOnce(&TabSearchContainer::OnOrganizeButtonTimeout,
                      base::Unretained(this), button));
-
-  if (button == tab_declutter_button_) {
-    LogDeclutterTriggerBucket(false);
-  }
 }
 
 void TabSearchContainer::ExecuteHideTabOrganization(
@@ -468,19 +397,6 @@ void TabSearchContainer::ExecuteHideTabOrganization(
   animation_session_->Start();
 }
 
-void TabSearchContainer::MouseMovedOutOfHost() {
-  SetLockedExpansionMode(LockedExpansionMode::kNone, nullptr);
-}
-
-void TabSearchContainer::AnimationCanceled(const gfx::Animation* animation) {
-  AnimationEnded(animation);
-}
-
-void TabSearchContainer::AnimationEnded(const gfx::Animation* animation) {
-  animation_session_->ApplyAnimationValue(animation);
-  animation_session_->MarkAnimationDone(animation);
-}
-
 void TabSearchContainer::OnAnimationSessionEnded() {
   // If the button went from shown -> hidden, unblock the tab strip from
   // showing other modal UIs.
@@ -492,104 +408,38 @@ void TabSearchContainer::OnAnimationSessionEnded() {
   animation_session_.reset();
 }
 
-void TabSearchContainer::AnimationProgressed(const gfx::Animation* animation) {
-  animation_session_->ApplyAnimationValue(animation);
+std::unique_ptr<TabStripNudgeButton>
+TabSearchContainer::CreateAutoTabGroupButton(bool tab_search_before_chips) {
+  auto button = std::make_unique<TabStripNudgeButton>(
+      browser_window_interface_,
+      base::BindRepeating(&TabSearchContainer::OnAutoTabGroupButtonClicked,
+                          base::Unretained(this)),
+      base::BindRepeating(&TabSearchContainer::OnAutoTabGroupButtonDismissed,
+                          base::Unretained(this)),
+      l10n_util::GetStringUTF16(IDS_TAB_ORGANIZE), kAutoTabGroupButtonElementId,
+      GetFlatEdge(false, tab_search_before_chips), gfx::VectorIcon::EmptyIcon(),
+      /*show_close_button=*/true);
+  button->SetTooltipText(l10n_util::GetStringUTF16(IDS_TOOLTIP_TAB_ORGANIZE));
+  button->GetViewAccessibility().SetName(
+      l10n_util::GetStringUTF16(IDS_ACCNAME_TAB_ORGANIZE));
+  button->SetProperty(views::kCrossAxisAlignmentKey,
+                      views::LayoutAlignment::kCenter);
+  return button;
 }
 
-void TabSearchContainer::OnToggleActionUIState(const Browser* browser,
-                                               bool should_show) {
-  CHECK(tab_organization_service_);
-
-  if (locked_expansion_mode_ != LockedExpansionMode::kNone) {
-    return;
-  }
-
-  if (should_show && browser_ == browser) {
-    ShowTabOrganization(auto_tab_group_button_);
+void TabSearchContainer::SetupButtonProperties(TabStripNudgeButton* button,
+                                               bool tab_search_before_chips) {
+  // Set the margins for the button
+  gfx::Insets margin;
+  if (tab_search_before_chips) {
+    margin.set_left(kSpaceBetweenButtons);
   } else {
-    HideTabOrganization(auto_tab_group_button_);
+    margin.set_right(kSpaceBetweenButtons);
   }
-}
+  button->SetProperty(views::kMarginsKey, margin);
 
-void TabSearchContainer::OnTabDeclutterButtonClicked() {
-  tabs::TabDeclutterController::EmitEntryPointHistogram(
-      tab_search::mojom::TabDeclutterEntryPoint::kNudge);
-  base::UmaHistogramEnumeration(kDeclutterTriggerOutcomeName,
-                                TriggerOutcome::kAccepted);
-  LogDeclutterTriggerBucket(true);
-  tab_search_button_->tab_search_bubble_host()->ShowTabSearchBubble(
-      false, tab_search::mojom::TabSearchSection::kOrganize,
-      tab_search::mojom::TabOrganizationFeature::kDeclutter);
-
-  // Force hide the button when pressed, bypassing locked expansion mode.
-  ExecuteHideTabOrganization(tab_declutter_button_);
-}
-
-void TabSearchContainer::OnTabDeclutterButtonDismissed() {
-  base::UmaHistogramEnumeration(kDeclutterTriggerOutcomeName,
-                                TriggerOutcome::kDismissed);
-  tab_declutter_controller_->OnActionUIDismissed(
-      base::PassKey<TabSearchContainer>());
-
-  // Force hide the button when pressed, bypassing locked expansion mode.
-  ExecuteHideTabOrganization(tab_declutter_button_);
-}
-
-void TabSearchContainer::OnTriggerDeclutterUIVisibility() {
-  CHECK(tab_declutter_controller_);
-  if (locked_expansion_mode_ != LockedExpansionMode::kNone) {
-    return;
-  }
-
-  ShowTabOrganization(tab_declutter_button_);
-}
-
-DeclutterTriggerCTRBucket TabSearchContainer::GetDeclutterTriggerBucket(
-    bool clicked) {
-  const auto total_tab_count =
-      tab_declutter_controller_->tab_strip_model()->GetTabCount();
-  const auto stale_tab_count = tab_declutter_controller_->GetStaleTabs().size();
-
-  if (total_tab_count < 15) {
-    return clicked ? DeclutterTriggerCTRBucket::kClickedUnder15Tabs
-                   : DeclutterTriggerCTRBucket::kShownUnder15Tabs;
-  } else if (total_tab_count < 20) {
-    if (stale_tab_count < 2) {
-      return clicked ? DeclutterTriggerCTRBucket::kClicked15To19TabsUnder2Stale
-                     : DeclutterTriggerCTRBucket::kShown15To19TabsUnder2Stale;
-    } else if (stale_tab_count < 5) {
-      return clicked ? DeclutterTriggerCTRBucket::kClicked15To19Tabs2To4Stale
-                     : DeclutterTriggerCTRBucket::kShown15To19Tabs2To4Stale;
-    } else if (stale_tab_count < 8) {
-      return clicked ? DeclutterTriggerCTRBucket::kClicked15To19Tabs5To7Stale
-                     : DeclutterTriggerCTRBucket::kShown15To19Tabs5To7Stale;
-    } else {
-      return clicked ? DeclutterTriggerCTRBucket::kClicked15To19TabsOver7Stale
-                     : DeclutterTriggerCTRBucket::kShown15To19TabsOver7Stale;
-    }
-  } else if (total_tab_count < 25) {
-    if (stale_tab_count < 2) {
-      return clicked ? DeclutterTriggerCTRBucket::kClicked20To24TabsUnder2Stale
-                     : DeclutterTriggerCTRBucket::kShown20To24TabsUnder2Stale;
-    } else if (stale_tab_count < 5) {
-      return clicked ? DeclutterTriggerCTRBucket::kClicked20To24Tabs2To4Stale
-                     : DeclutterTriggerCTRBucket::kShown20To24Tabs2To4Stale;
-    } else if (stale_tab_count < 8) {
-      return clicked ? DeclutterTriggerCTRBucket::kClicked20To24Tabs5To7Stale
-                     : DeclutterTriggerCTRBucket::kShown20To24Tabs5To7Stale;
-    } else {
-      return clicked ? DeclutterTriggerCTRBucket::kClicked20To24TabsOver7Stale
-                     : DeclutterTriggerCTRBucket::kShown20To24TabsOver7Stale;
-    }
-  } else {
-    return clicked ? DeclutterTriggerCTRBucket::kClickedOver24Tabs
-                   : DeclutterTriggerCTRBucket::kShownOver24Tabs;
-  }
-}
-
-void TabSearchContainer::LogDeclutterTriggerBucket(bool clicked) {
-  const DeclutterTriggerCTRBucket bucket = GetDeclutterTriggerBucket(clicked);
-  base::UmaHistogramEnumeration(kDeclutterTriggerBucketedCTRName, bucket);
+  // Set opacity for the button
+  button->SetOpacity(0);
 }
 
 BEGIN_METADATA(TabSearchContainer)

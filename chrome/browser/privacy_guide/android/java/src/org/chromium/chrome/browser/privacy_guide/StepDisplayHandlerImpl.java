@@ -6,18 +6,18 @@ package org.chromium.chrome.browser.privacy_guide;
 
 import static org.chromium.chrome.browser.privacy_guide.PrivacyGuideUtils.canUpdateHistorySyncValue;
 
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.privacy_sandbox.PrivacySandboxBridge;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.safe_browsing.SafeBrowsingState;
 import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridge;
 import org.chromium.components.content_settings.ContentSettingsType;
-import org.chromium.components.content_settings.CookieControlsMode;
 
 /** Computes for each privacy guide step whether it should be displayed or not. */
+@NullMarked
 class StepDisplayHandlerImpl implements StepDisplayHandler {
     private final Profile mProfile;
-    private PrivacySandboxBridge mPrivacySandboxBridge;
+    private final PrivacySandboxBridge mPrivacySandboxBridge;
 
     StepDisplayHandlerImpl(Profile profile) {
         mProfile = profile;
@@ -37,15 +37,8 @@ class StepDisplayHandlerImpl implements StepDisplayHandler {
 
     @Override
     public boolean shouldDisplayCookies() {
-        boolean allowCookies =
-                WebsitePreferenceBridge.isCategoryEnabled(mProfile, ContentSettingsType.COOKIES);
-        @CookieControlsMode
-        int cookieControlsMode = PrivacyGuideUtils.getCookieControlsMode(mProfile);
-        return !PrivacyGuideUtils.trackingProtectionUiEnabled(mProfile)
-                && allowCookies
-                && (cookieControlsMode != CookieControlsMode.OFF
-                        || ChromeFeatureList.isEnabled(
-                                ChromeFeatureList.ALWAYS_BLOCK_3PCS_INCOGNITO));
+        // Only show third-party cookies step if first-party cookies are allowed.
+        return WebsitePreferenceBridge.isCategoryEnabled(mProfile, ContentSettingsType.COOKIES);
     }
 
     @Override

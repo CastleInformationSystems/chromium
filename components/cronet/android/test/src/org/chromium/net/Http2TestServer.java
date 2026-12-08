@@ -10,6 +10,7 @@ import android.os.Build;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
@@ -49,6 +50,7 @@ public final class Http2TestServer {
 
     private static ReportingCollector sReportingCollector;
 
+    private static final String SERVER_CA_PEM;
     public static final String SERVER_CERT_PEM;
     private static final String SERVER_KEY_PKCS8_PEM;
     // Used to start http2 test server.
@@ -59,11 +61,46 @@ public final class Http2TestServer {
         // Currently, MockCertVerifier uses different certificates, so make the server also use
         // those.
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.M) {
+            SERVER_CA_PEM = "quic-root.pem";
             SERVER_CERT_PEM = "quic-chain.pem";
             SERVER_KEY_PKCS8_PEM = "quic-leaf-cert.key.pkcs8.pem";
         } else {
+            SERVER_CA_PEM = "cronet-quic-root.pem";
             SERVER_CERT_PEM = "cronet-quic-chain.pem";
             SERVER_KEY_PKCS8_PEM = "cronet-quic-leaf-cert.key.pkcs8.pem";
+        }
+    }
+
+    /** Options for starting the HTTP/2 test server. */
+    public static class ServerStartOptions {
+        private final Context mContext;
+        private CountDownLatch mHangingUrlLatch;
+        private ChannelInboundHandlerAdapter mPreTlsPacketHandler;
+
+        public ServerStartOptions(Context context) {
+            mContext = context;
+        }
+
+        /**
+         * When using this you must provide a CountDownLatch in the call to startHttp2TestServer.
+         * The request handler will continue to hang until the provided CountDownLatch reaches 0.
+         *
+         * @param hangingUrlLatch the latch to use for the hanging URL.
+         */
+        public ServerStartOptions setHangingUrlLatch(CountDownLatch hangingUrlLatch) {
+            mHangingUrlLatch = hangingUrlLatch;
+            return this;
+        }
+
+        /**
+         * Sets the pre-TLS packet handler. This handler will be called before the TLS handshake
+         * and can be used to modify packets before they are sent to the server.
+         *
+         * @param preTlsPacketHandler the pre-TLS packet handler to set.
+         */
+        public ServerStartOptions setPreTlsPacketHandler(ChannelInboundHandlerAdapter preTlsPacketHandler) {
+            mPreTlsPacketHandler = preTlsPacketHandler;
+            return this;
         }
     }
 
@@ -72,6 +109,10 @@ public final class Http2TestServer {
             sServerChannel.close().sync();
             sServerChannel = null;
             sReportingCollector = null;
+            // TODO: this will clear all test root certificates, not just ours. This may lead to
+            // somewhat confusing behavior if other test root certificates are used at the same
+            // time, e.g. from EmbeddedTestServer. Ideally we should only clear our own certificate.
+            X509Util.clearTestRootCertificates();
             return true;
         }
         return false;
@@ -125,18 +166,6 @@ public final class Http2TestServer {
         return getServerUrl() + Http2TestHandler.ECHO_TRAILERS_PATH;
     }
 
-    /** @return url of a brotli-encoded server resource. */
-    public static String getServeSimpleBrotliResponse() {
-        return getServerUrl() + Http2TestHandler.SERVE_SIMPLE_BROTLI_RESPONSE;
-    }
-
-    /**
-     * @return url of a shared-brotli-encoded server resource.
-     */
-    public static String getServeSharedBrotliResponse() {
-        return getServerUrl() + Http2TestHandler.SERVE_SHARED_BROTLI_RESPONSE;
-    }
-
     /**
      * @return url of the reporting collector
      */
@@ -155,34 +184,52 @@ public final class Http2TestServer {
     }
 
     public static boolean startHttp2TestServer(Context context) throws Exception {
-        TestFilesInstaller.installIfNeeded(context);
-        return startHttp2TestServer(context, SERVER_CERT_PEM, SERVER_KEY_PKCS8_PEM, null);
+        return startHttp2TestServer(context, null);
     }
 
     public static boolean startHttp2TestServer(Context context, CountDownLatch hangingUrlLatch)
             throws Exception {
-        TestFilesInstaller.installIfNeeded(context);
+        return startHttp2TestServer(new ServerStartOptions(context)
+                .setHangingUrlLatch(hangingUrlLatch));
+    }
+
+    public static boolean startHttp2TestServer(ServerStartOptions options)
+            throws Exception {
+        TestFilesInstaller.installIfNeeded(options.mContext);
         return startHttp2TestServer(
-                context, SERVER_CERT_PEM, SERVER_KEY_PKCS8_PEM, hangingUrlLatch);
+                options.mContext, SERVER_CA_PEM, SERVER_CERT_PEM, SERVER_KEY_PKCS8_PEM, options.mHangingUrlLatch, options.mPreTlsPacketHandler);
     }
 
     private static boolean startHttp2TestServer(
             Context context,
+            String caFileName,
             String certFileName,
             String keyFileName,
-            CountDownLatch hangingUrlLatch)
+            CountDownLatch hangingUrlLatch,
+            ChannelInboundHandlerAdapter preTlsPacketHandler)
             throws Exception {
         sReportingCollector = new ReportingCollector();
         Http2TestServerRunnable http2TestServerRunnable =
                 new Http2TestServerRunnable(
                         new File(CertTestUtil.CERTS_DIRECTORY + certFileName),
                         new File(CertTestUtil.CERTS_DIRECTORY + keyFileName),
-                        hangingUrlLatch);
+                        hangingUrlLatch,
+                        preTlsPacketHandler);
         // This will run synchronously as we can't run the test before we have
         // started the test-server, if the test-server has failed to start then
         // the caller should assert on the value returned to make sure that the test
         // fails if the server has failed to start up.
-        return EXECUTOR.submit(http2TestServerRunnable).get();
+        if (!EXECUTOR.submit(http2TestServerRunnable).get()) return false;
+        // Make the server certificate globally trusted for Chromium //net code, so that connections
+        // to the test server do not hit "CA not trusted" errors.
+        // Note: this can only talk to the X509Util class that is reachable from this classloader.
+        // When testing against HttpEngine (i.e. AOSP_PLATFORM), the X509Util class that Cronet uses
+        // is not reachable, so this approach doesn't work for this case. To work around this we
+        // also use custom trust anchors in
+        // components/cronet/android/test/res/xml/network_security_config.xml.
+        X509Util.addTestRootCertificate(
+                CertTestUtil.pemToDer(CertTestUtil.CERTS_DIRECTORY + caFileName));
+        return true;
     }
 
     private Http2TestServer() {}
@@ -190,8 +237,10 @@ public final class Http2TestServer {
     private static class Http2TestServerRunnable implements Callable<Boolean> {
         private final SslContext mSslCtx;
         private final CountDownLatch mHangingUrlLatch;
+        private final ChannelInboundHandlerAdapter mPreTlsPacketHandler;
 
-        Http2TestServerRunnable(File certFile, File keyFile, CountDownLatch hangingUrlLatch)
+        Http2TestServerRunnable(File certFile, File keyFile, CountDownLatch hangingUrlLatch,
+                ChannelInboundHandlerAdapter preTlsPacketHandler)
                 throws Exception {
             ApplicationProtocolConfig applicationProtocolConfig =
                     new ApplicationProtocolConfig(
@@ -216,6 +265,7 @@ public final class Http2TestServer {
                             0);
 
             mHangingUrlLatch = hangingUrlLatch;
+            mPreTlsPacketHandler = preTlsPacketHandler;
         }
 
         @Override
@@ -229,7 +279,7 @@ public final class Http2TestServer {
                     b.group(group)
                             .channel(NioServerSocketChannel.class)
                             .handler(new LoggingHandler(LogLevel.INFO))
-                            .childHandler(new Http2ServerInitializer(mSslCtx, mHangingUrlLatch));
+                            .childHandler(new Http2ServerInitializer(mSslCtx, mHangingUrlLatch, mPreTlsPacketHandler));
 
                     sServerChannel = b.bind(PORT).sync().channel();
                     Log.i(TAG, "Netty HTTP/2 server started on " + getServerUrl());
@@ -253,14 +303,20 @@ public final class Http2TestServer {
     private static class Http2ServerInitializer extends ChannelInitializer<SocketChannel> {
         private final SslContext mSslCtx;
         private final CountDownLatch mHangingUrlLatch;
+        private final ChannelInboundHandlerAdapter mPreTlsPacketHandler;
 
-        public Http2ServerInitializer(SslContext sslCtx, CountDownLatch hangingUrlLatch) {
+        public Http2ServerInitializer(SslContext sslCtx, CountDownLatch hangingUrlLatch,
+                ChannelInboundHandlerAdapter preTlsPacketHandler) {
             mSslCtx = sslCtx;
             mHangingUrlLatch = hangingUrlLatch;
+            mPreTlsPacketHandler = preTlsPacketHandler;
         }
 
         @Override
         public void initChannel(SocketChannel ch) {
+            if (mPreTlsPacketHandler != null) {
+                ch.pipeline().addLast(mPreTlsPacketHandler);
+            }
             ch.pipeline()
                     .addLast(
                             mSslCtx.newHandler(ch.alloc()),

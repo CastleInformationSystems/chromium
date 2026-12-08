@@ -2,17 +2,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "content/browser/web_package/mock_signed_exchange_handler.h"
+
+#include <string.h>
 
 #include <memory>
 #include <string_view>
 #include <utility>
 
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/task/sequenced_task_runner.h"
@@ -160,9 +159,12 @@ class PrefixStrippingSourceStream : public net::SourceStream {
     // the `wrapped_stream_`.
     bool maybe_incorrect_eof = bytes_read.empty() && MayHaveMoreBytes();
     if (remaining_prefix_to_strip_.empty() && !maybe_incorrect_eof) {
-      // Source and destination may overlap - need to use `memmove`.
-      memmove(pending_read->dest_buffer->data(), bytes_read.data(),
-              bytes_read.size());
+      // Source and destination may overlap - `base::span::copy_from()` handles
+      // that.
+      auto dest_buffer_span = pending_read->dest_buffer->span();
+      auto src_span = base::as_bytes(base::span(bytes_read));
+      auto dest_span = dest_buffer_span.first(src_span.size());
+      dest_span.copy_from(src_span);
       return bytes_read.size();
     }
 
@@ -219,7 +221,9 @@ MockSignedExchangeHandler::MockSignedExchangeHandler(
     for (const auto& header : params.response_headers)
       head->headers->AddHeader(header.first, header.second);
     head->is_signed_exchange_inner_response = true;
-    head->content_length = head->headers->GetContentLength();
+    std::optional<base::ByteCount> content_length =
+        head->headers->GetContentLength();
+    head->content_length = content_length ? content_length->InBytes() : -1;
   }
   body = std::make_unique<PrefixStrippingSourceStream>(kMockSxgPrefix,
                                                        std::move(body));

@@ -82,19 +82,21 @@ class PLATFORM_EXPORT ClipPaintPropertyNode final
   // a struct with default values is used to represent the state.
   struct PLATFORM_EXPORT State {
     DISALLOW_NEW();
+
    public:
     State(const TransformPaintPropertyNodeOrAlias& local_transform_space,
-          const gfx::RectF& layout_clip_rect,
-          const FloatRoundedRect& paint_clip_rect)
+          const gfx::RectF& precise_layout_clip_rect,
+          const FloatRoundedRect& paint_clip_rect,
+          const std::optional<gfx::RectF> expanded_rect = std::nullopt)
         : local_transform_space(&local_transform_space) {
-      SetClipRect(layout_clip_rect, paint_clip_rect);
+      SetClipRect(precise_layout_clip_rect, paint_clip_rect, expanded_rect);
     }
     State(const TransformPaintPropertyNodeOrAlias& local_transform_space,
           const EffectPaintPropertyNode* pixel_moving_filter)
         : local_transform_space(&local_transform_space),
           pixel_moving_filter(pixel_moving_filter) {
-      DCHECK(layout_clip_rect_.IsInfinite());
-      paint_clip_rect_ = FloatRoundedRect(layout_clip_rect_.Rect());
+      DCHECK(expanded_layout_clip_rect_.IsInfinite());
+      paint_clip_rect_ = FloatRoundedRect(expanded_layout_clip_rect_.Rect());
     }
 
     Member<const TransformPaintPropertyNodeOrAlias> local_transform_space;
@@ -104,11 +106,20 @@ class PLATFORM_EXPORT ClipPaintPropertyNode final
     // expand clip rect for a pixel-moving filter.
     Member<const EffectPaintPropertyNode> pixel_moving_filter;
 
-    void SetClipRect(const gfx::RectF& layout_clip_rect_arg,
-                     const FloatRoundedRect& paint_clip_rect_arg) {
-      layout_clip_rect_.SetRect(layout_clip_rect_arg);
-      if (paint_clip_rect_arg.IsRounded())
-        layout_clip_rect_.SetHasRadius();
+    void SetClipRect(
+        const gfx::RectF& precise_layout_clip_rect_arg,
+        const FloatRoundedRect& paint_clip_rect_arg,
+        const std::optional<gfx::RectF> expanded_rect = std::nullopt) {
+      precise_layout_clip_rect_.SetRect(precise_layout_clip_rect_arg);
+      expanded_layout_clip_rect_.SetRect(
+          expanded_rect.value_or(precise_layout_clip_rect_arg));
+      if (paint_clip_rect_arg.IsRounded()) {
+        // Clip rects for cc clip-path animations are never rounded
+        if (!expanded_rect.has_value()) {
+          expanded_layout_clip_rect_.SetHasRadius();
+        }
+        precise_layout_clip_rect_.SetHasRadius();
+      }
       paint_clip_rect_ = paint_clip_rect_arg;
     }
 
@@ -122,7 +133,11 @@ class PLATFORM_EXPORT ClipPaintPropertyNode final
 
    private:
     friend class ClipPaintPropertyNode;
-    FloatClipRect layout_clip_rect_;
+
+    // See getter functions in parent ClipPaintPropertyNode for a description
+    // of each of these values.
+    FloatClipRect expanded_layout_clip_rect_;
+    FloatClipRect precise_layout_clip_rect_;
     FloatRoundedRect paint_clip_rect_;
   };
 
@@ -135,6 +150,9 @@ class PLATFORM_EXPORT ClipPaintPropertyNode final
     return MakeGarbageCollected<ClipPaintPropertyNode>(kNonParentAlias, parent,
                                                        std::move(state));
   }
+
+  static const FloatClipRect& ExpandedLayoutClipRect();
+  static const FloatRoundedRect& ExpandedPaintClipRect();
 
   void Trace(Visitor* visitor) const final {
     ClipPaintPropertyNodeOrAlias::Trace(visitor);
@@ -170,14 +188,32 @@ class PLATFORM_EXPORT ClipPaintPropertyNode final
   const FloatRoundedRect& PaintClipRect() const {
     return state_.paint_clip_rect_;
   }
-  // The clip rect used for GeometryMapper to map in layout coordinates.
+  // The clip rect used for GeometryMapper to map in layout coordinates,
+  // including potential expansions for cc-side clip-path animations which
+  // require a larger area to accommodate the entire animated path, which may be
+  // larger than the clip-path for the current animation frame. This is used in
+  // multiple places, including calculating cull rects. For better understanding
+  // of when this is used vs. PreciseLayoutClipRect, search for usage of
+  // blink::VisualRectFlags.
   const FloatClipRect& LayoutClipRect() const {
-    return state_.layout_clip_rect_;
+    return state_.expanded_layout_clip_rect_;
   }
+  // The clip rect used for GeometryMapper to map in layout coordinates,
+  // accounting for only the clip path of the current main-thread animation
+  // frame. Currently used only by intersection observers.
+  const FloatClipRect& PreciseLayoutClipRect() const {
+    return state_.precise_layout_clip_rect_;
+  }
+
+  bool IsForCompositeClipPathAnimation() const {
+    return state_.expanded_layout_clip_rect_ !=
+           state_.precise_layout_clip_rect_;
+  }
+
   const FloatClipRect& LayoutClipRectExcludingOverlayScrollbars() const {
     return state_.layout_clip_rect_excluding_overlay_scrollbars
                ? *state_.layout_clip_rect_excluding_overlay_scrollbars
-               : state_.layout_clip_rect_;
+               : state_.precise_layout_clip_rect_;
   }
 
   const std::optional<Path>& ClipPath() const { return state_.clip_path; }

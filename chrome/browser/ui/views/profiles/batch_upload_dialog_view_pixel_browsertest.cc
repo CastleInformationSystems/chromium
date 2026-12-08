@@ -5,6 +5,7 @@
 #include <string>
 
 #include "base/i18n/number_formatting.h"
+#include "base/strings/to_string.h"
 #include "chrome/browser/profiles/batch_upload/batch_upload_service.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
@@ -12,10 +13,8 @@
 #include "chrome/browser/ui/views/profiles/batch_upload_dialog_view.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
-#include "components/signin/public/identity_manager/signin_constants.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/service/local_data_description.h"
 #include "content/public/test/browser_test.h"
@@ -24,15 +23,14 @@
 #include "ui/gfx/image/image_unittest_util.h"
 #include "ui/views/widget/any_widget_observer.h"
 
-using signin::constants::kNoHostedDomainFound;
-
 namespace {
 
 const gfx::Image kSignedInImage = gfx::test::CreateImage(20, 20, SK_ColorBLUE);
 const char kSignedInImageUrl[] = "SIGNED_IN_IMAGE_URL";
 
 syncer::LocalDataDescription GetFakeLocalData(syncer::DataType type,
-                                              int item_count) {
+                                              int item_count,
+                                              bool long_title) {
   syncer::LocalDataDescription data_descriptions;
   data_descriptions.type = type;
 
@@ -59,10 +57,18 @@ syncer::LocalDataDescription GetFakeLocalData(syncer::DataType type,
         NOTREACHED();
     }
 
-    item.title =
-        data_name + "_title_" + base::UTF16ToUTF8(base::FormatNumber(i));
-    item.subtitle =
-        data_name + "_subtitle_" + base::UTF16ToUTF8(base::FormatNumber(i));
+    // Theme item has a different title as it is shown in the section title.
+    if (type == syncer::DataType::THEMES) {
+      item.title = long_title ? "Custom theme name that is very very long long "
+                                "long long long long"
+                              : "Custom theme name";
+    } else {
+      item.title =
+          data_name + "_title_" + base::UTF16ToUTF8(base::FormatNumber(i));
+      item.subtitle =
+          data_name + "_subtitle_" + base::UTF16ToUTF8(base::FormatNumber(i));
+    }
+
     data_descriptions.local_data_models.push_back(std::move(item));
   }
   return data_descriptions;
@@ -75,6 +81,9 @@ struct TestParam {
       {2, syncer::DataType::PASSWORDS},
       {1, syncer::DataType::CONTACT_INFO},
   };
+  // Currently only relevant for Themes section as the item title is shown in
+  // the section title.
+  bool long_title = false;
 };
 
 // Allows the test to be named like
@@ -142,10 +151,18 @@ const TestParam kTestParams[] = {
     // Themes data type section has a specific UI.
     {.test_suffix = "ThemesSectionOnly",
      .section_item_count_type = {{1, syncer::DataType::THEMES}}},
+    {.test_suffix = "ThemesSectionOnlyWithLongName",
+     .section_item_count_type = {{1, syncer::DataType::THEMES}},
+     .long_title = true},
     {.test_suffix = "MultipleSectionsWithThemes",
      .section_item_count_type = {{5, syncer::DataType::CONTACT_INFO},
                                  {5, syncer::DataType::PASSWORDS},
                                  {1, syncer::DataType::THEMES}}},
+    {.test_suffix = "MultipleSectionsWithThemesLongName",
+     .section_item_count_type = {{5, syncer::DataType::CONTACT_INFO},
+                                 {5, syncer::DataType::PASSWORDS},
+                                 {1, syncer::DataType::THEMES}},
+     .long_title = true},
 };
 
 }  // namespace
@@ -156,7 +173,8 @@ class BatchUploadDialogViewPixelTest
  public:
   BatchUploadDialogViewPixelTest() {
     for (const auto& [count, type] : GetParam().section_item_count_type) {
-      fake_descriptions_.emplace_back(GetFakeLocalData(type, count));
+      fake_descriptions_.emplace_back(
+          GetFakeLocalData(type, count, GetParam().long_title));
     }
 
     // The Batch Upload view seems not to be resized properly on changes which
@@ -184,11 +202,13 @@ class BatchUploadDialogViewPixelTest
         identity_manager, "test@gmail.com", signin::ConsentLevel::kSignin);
     ASSERT_FALSE(account_info.IsEmpty());
 
-    account_info.full_name = "Joe Testing";
-    account_info.given_name = "Joe";
-    account_info.picture_url = "SOME_FAKE_URL";
-    account_info.hosted_domain = kNoHostedDomainFound;
-    account_info.locale = "en";
+    account_info = AccountInfo::Builder(account_info)
+                       .SetFullName("Joe Testing")
+                       .SetGivenName("Joe")
+                       .SetHostedDomain(std::string())
+                       .SetAvatarUrl("SOME_FAKE_URL")
+                       .SetLocale("en")
+                       .Build();
     ASSERT_TRUE(account_info.IsValid());
     signin::UpdateAccountInfoForAccount(identity_manager, account_info);
 
@@ -216,9 +236,6 @@ class BatchUploadDialogViewPixelTest
 
  private:
   std::vector<syncer::LocalDataDescription> fake_descriptions_;
-
-  base::test::ScopedFeatureList scoped_feature_list_{
-      switches::kBatchUploadDesktop};
 };
 
 IN_PROC_BROWSER_TEST_P(BatchUploadDialogViewPixelTest, InvokeUi_default) {

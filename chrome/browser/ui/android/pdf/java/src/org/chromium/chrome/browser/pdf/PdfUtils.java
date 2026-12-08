@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.pdf;
 
+import android.content.ContentResolver;
+import android.content.Context;
 import android.net.Uri;
 import android.os.Build;
 import android.os.ext.SdkExtensions;
@@ -22,9 +24,8 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.ui.native_page.NativePage;
 import org.chromium.chrome.browser.util.ChromeFileProvider;
 import org.chromium.components.embedder_support.util.UrlConstants;
-import org.chromium.content_public.browser.ContentFeatureList;
-import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.ui.base.MimeTypeUtils;
 import org.chromium.url.GURL;
 
 import java.io.File;
@@ -68,9 +69,6 @@ public class PdfUtils {
     }
 
     private static final String TAG = "PdfUtils";
-    private static final String PARAM_ANDROID_INLINE_PDF_IN_INCOGNITO = "inline_pdf_in_incognito";
-    private static final String PARAM_ANDROID_INLINE_PDF_BACKPORT_IN_INCOGNITO =
-            "inline_pdf_backport_in_incognito";
     private static final Set<String> TRANSIENT_PDF_SCHEMES =
             Set.of(
                     UrlConstants.HTTP_SCHEME,
@@ -137,29 +135,14 @@ public class PdfUtils {
     public static boolean shouldOpenPdfInline(boolean isIncognito) {
         if (sShouldOpenPdfInlineForTesting) return true;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            if (!ContentFeatureMap.isEnabled(ContentFeatureList.ANDROID_OPEN_PDF_INLINE)) {
-                return false;
-            }
-            if (isIncognito
-                    && !ContentFeatureMap.getInstance()
-                            .getFieldTrialParamByFeatureAsBoolean(
-                                    ContentFeatureList.ANDROID_OPEN_PDF_INLINE,
-                                    PARAM_ANDROID_INLINE_PDF_IN_INCOGNITO,
-                                    false)) {
+            if (isIncognito) {
                 return false;
             }
             return true;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 13) {
-            if (!ChromeFeatureList.isEnabled(ChromeFeatureList.ANDROID_OPEN_PDF_INLINE_BACKPORT)) {
-                return false;
-            }
-            if (isIncognito
-                    && !ChromeFeatureList.getFieldTrialParamByFeatureAsBoolean(
-                            ChromeFeatureList.ANDROID_OPEN_PDF_INLINE_BACKPORT,
-                            PARAM_ANDROID_INLINE_PDF_BACKPORT_IN_INCOGNITO,
-                            false)) {
+            if (isIncognito) {
                 return false;
             }
             return true;
@@ -173,7 +156,7 @@ public class PdfUtils {
      * @param nativePage The NativePage being used to retrieve pdf information.
      * @return Pdf information including filename, filepath etc.
      */
-    public static @Nullable PdfInfo getPdfInfo(NativePage nativePage) {
+    public static @Nullable PdfInfo getPdfInfo(@Nullable NativePage nativePage) {
         if (nativePage == null || !nativePage.isPdf()) {
             return null;
         }
@@ -220,7 +203,7 @@ public class PdfUtils {
     }
 
     /** Return the type of the pdf page. */
-    public static @PdfPageType int getPdfPageType(NativePage pdfPage) {
+    public static @PdfPageType int getPdfPageType(@Nullable NativePage pdfPage) {
         if (pdfPage == null || !pdfPage.isPdf()) {
             return PdfPageType.NONE;
         }
@@ -278,7 +261,7 @@ public class PdfUtils {
      * @param nativePage When the native page is a pdf page, record whether it is frozen before the
      *     tab is displayed.
      */
-    public static void recordIsPdfFrozen(NativePage nativePage) {
+    public static void recordIsPdfFrozen(@Nullable NativePage nativePage) {
         if (nativePage == null) {
             return;
         }
@@ -333,17 +316,62 @@ public class PdfUtils {
         }
     }
 
+    /**
+     * Extracts a valid HTTP(S) URL from a PDF page URL for re-downloading.
+     *
+     * <p>This method decodes the provided {@code originalUrl} and verifies that the result uses a
+     * supported scheme (HTTP or HTTPS).
+     *
+     * @param originalUrl The original, potentially encoded, URL string to process.
+     * @return The decoded URL string if it is a valid HTTP(S) URL; {@code null} otherwise.
+     */
+    public static @Nullable String getPdfReDownloadUrl(String originalUrl) {
+        String decodedUrl = decodePdfPageUrl(originalUrl);
+
+        if (decodedUrl == null) {
+            return null;
+        }
+
+        if (decodedUrl.startsWith(UrlConstants.HTTP_URL_PREFIX)
+                || decodedUrl.startsWith(UrlConstants.HTTPS_URL_PREFIX)) {
+            return decodedUrl;
+        }
+
+        return null;
+    }
+
+    /**
+     * Encode content uri if it is PDF MIME type.
+     *
+     * @param uri The uri to be encoded.
+     * @param context The {@link Context} to retrieve {@link ContentResolver}.
+     * @return the encoded content uri if it is PDF MIME type; or null otherwise.
+     */
+    public static @Nullable String getEncodedContentUri(@Nullable String uri, Context context) {
+        if (TextUtils.isEmpty(uri)
+                || !UrlConstants.CONTENT_SCHEME.equals(Uri.parse(uri).getScheme())) {
+            return null;
+        }
+        ContentResolver contentResolver = context.getContentResolver();
+        String mimeType = contentResolver.getType(Uri.parse(uri));
+        if (MimeTypeUtils.PDF_MIME_TYPE.equals(mimeType)) {
+            return PdfUtils.encodePdfPageUrl(uri);
+        }
+        return null;
+    }
+
+    /**
+     * Checks whether the inline PDF V2 feature is enabled.
+     *
+     * @return {@code true} if the inline PDF V2 feature is enabled, {@code false} otherwise.
+     */
+    public static boolean isInlinePdfV2Enabled() {
+        // TODO(crbug.com/484388543): Add a check for minimum SDK version.
+        return ChromeFeatureList.isEnabled(ChromeFeatureList.INLINE_PDF_V2);
+    }
+
     static void recordPdfLoad() {
         RecordHistogram.recordBooleanHistogram("Android.Pdf.DocumentLoad", true);
-    }
-
-    static void recordPdfLoadResult(boolean isLoadSuccess) {
-        RecordHistogram.recordBooleanHistogram("Android.Pdf.DocumentLoadResult", isLoadSuccess);
-    }
-
-    static void recordPdfLoadResultPaired(boolean isLoadSuccess) {
-        RecordHistogram.recordBooleanHistogram(
-                "Android.Pdf.DocumentLoadResult.Paired", isLoadSuccess);
     }
 
     static void recordPdfLoadResultDetail(@PdfLoadResult int loadResult) {
@@ -351,16 +379,16 @@ public class PdfUtils {
                 "Android.Pdf.DocumentLoadResult.Detail", loadResult, PdfLoadResult.NUM_ENTRIES);
     }
 
-    static void recordPdfLoadTime(long duration) {
-        RecordHistogram.recordTimesHistogram("Android.Pdf.DocumentLoadTime", duration);
-    }
-
-    static void recordPdfLoadTimePaired(long duration) {
-        RecordHistogram.recordTimesHistogram("Android.Pdf.DocumentLoadTime.Paired", duration);
-    }
-
     static void recordPdfLoadTimeFirstPaired(long duration) {
         RecordHistogram.recordTimesHistogram("Android.Pdf.DocumentLoadTime.FirstPaired", duration);
+    }
+
+    static void recordPdfLoadInterval(long duration) {
+        RecordHistogram.recordMediumTimesHistogram("Android.Pdf.DocumentLoadInterval", duration);
+    }
+
+    static void recordPdfTransientDownloadTime(long duration) {
+        RecordHistogram.recordTimesHistogram("Android.Pdf.DownloadTime.Transient", duration);
     }
 
     static void recordFindInPage(int findInPageCounts) {
@@ -371,6 +399,11 @@ public class PdfUtils {
     static void recordIsWorkProfile(boolean isWorkProfile) {
         RecordHistogram.recordBooleanHistogram(
                 "Android.Pdf.AssistContent.IsWorkProfile", isWorkProfile);
+    }
+
+    static void recordGetAssistantPackageResult(boolean success) {
+        RecordHistogram.recordBooleanHistogram(
+                "Android.Pdf.AssistContent.GetAssistantPackageResult", success);
     }
 
     private static void recordIsPdfDownloadUrlEncoded(boolean encodeResult) {

@@ -11,12 +11,14 @@
 #include "base/containers/circular_deque.h"
 #include "base/containers/queue.h"
 #include "base/feature_list.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_install_source.h"
-#include "chrome/browser/web_applications/isolated_web_apps/key_distribution/iwa_key_distribution_info_provider.h"
+#include "chrome/browser/web_applications/isolated_web_apps/install/isolated_web_app_install_source.h"
 #include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_external_install_options.h"
 #include "chrome/browser/web_applications/isolated_web_apps/policy/isolated_web_app_installer.h"
+#include "chrome/browser/web_applications/isolated_web_apps/runtime_data/chrome_iwa_runtime_data_provider.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_management_type.h"
 #include "components/pref_registry/pref_registry_syncable.h"
@@ -31,36 +33,41 @@ BASE_DECLARE_FEATURE(kIwaPolicyManagerOnDemandComponentUpdate);
 
 // This class is responsible for installing, uninstalling, updating etc.
 // of the policy installed IWAs.
-class IsolatedWebAppPolicyManager
-    : public IwaKeyDistributionInfoProvider::Observer {
+class IsolatedWebAppPolicyManager {
  public:
   static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 
   static void SetOnInstallTaskCompletedCallbackForTesting(
       base::RepeatingCallback<void(web_package::SignedWebBundleId,
                                    IwaInstaller::Result)> callback);
+  // Fired every time policy is processed and does not need reprocessing.
+  static void SetOnPolicyFullyProcessedCallbackForTesting(
+      base::RepeatingClosure callback);
+
+  static std::vector<IsolatedWebAppExternalInstallOptions>
+  GetIwaInstallForceList(const Profile& profile);
 
   explicit IsolatedWebAppPolicyManager(Profile* profile);
 
   IsolatedWebAppPolicyManager(const IsolatedWebAppPolicyManager&) = delete;
   IsolatedWebAppPolicyManager& operator=(const IsolatedWebAppPolicyManager&) =
       delete;
-  ~IsolatedWebAppPolicyManager() override;
+  ~IsolatedWebAppPolicyManager();
 
   void Start(base::OnceClosure on_started_callback);
   void SetProvider(base::PassKey<WebAppProvider>, WebAppProvider& provider);
 
   base::Value GetDebugValue() const;
 
+  static void RemoveDelayForBundleCleanupForTesting();
+
  private:
   void StartImpl();
 
   void ConfigureObserversOnSessionStart();
   void CleanupAndProcessPolicyOnSessionStart();
-  int GetPendingInitCount();
-  void SetPendingInitCount(int pending_count);
   void ProcessPolicy();
-  void DoProcessPolicy(AllAppsLock& lock, base::Value::Dict& debug_info);
+  void DoProcessPolicy(AllAppsLock& lock, base::DictValue& debug_info);
   void OnPolicyProcessed();
 
   void LogAddPolicyInstallSourceResult(
@@ -80,13 +87,11 @@ class IsolatedWebAppPolicyManager
 
   void MaybeStartNextInstallTask();
 
-  void CleanupOrphanedBundles(base::OnceClosure finished_closure);
+  void CleanupOrphanedBundles();
 
   void OnPolicyChanged();
 
-  // IwaKeyDistributionInfoProvider::Observer:
-  void OnComponentUpdateSuccess(const base::Version& version,
-                                bool is_preloaded) override;
+  void OnRuntimeDataChanged();
 
   // Keeps track of the last few processing logs for debugging purposes.
   // Automatically discards older logs to keep at most `kMaxEntries`.
@@ -97,12 +102,12 @@ class IsolatedWebAppPolicyManager
     ProcessLogs();
     ~ProcessLogs();
 
-    void AppendCompletedStep(base::Value::Dict log);
+    void AppendCompletedStep(base::DictValue log);
 
     base::Value ToDebugValue() const;
 
    private:
-    base::circular_deque<base::Value::Dict> logs_;
+    base::circular_deque<base::DictValue> logs_;
   };
 
   raw_ptr<Profile> profile_ = nullptr;
@@ -112,20 +117,16 @@ class IsolatedWebAppPolicyManager
 
   bool reprocess_policy_needed_ = false;
   bool policy_is_being_processed_ = false;
-  base::Value::Dict current_process_log_;
+  base::DictValue current_process_log_;
 
   net::BackoffEntry install_retry_backoff_entry_;
-
-  base::OnceClosure initial_policy_processing_finished_cb_;
 
   // We must execute install tasks in a queue, because each task uses a
   // `WebContents`, and installing an unbound number of apps in parallel would
   // use too many resources.
   base::queue<std::unique_ptr<IwaInstaller>> install_tasks_;
 
-  base::ScopedObservation<IwaKeyDistributionInfoProvider,
-                          IwaKeyDistributionInfoProvider::Observer>
-      key_distribution_info_observation_{this};
+  base::CallbackListSubscription runtime_data_changed_subscription_;
 
   base::WeakPtrFactory<IsolatedWebAppPolicyManager> weak_ptr_factory_{this};
 };

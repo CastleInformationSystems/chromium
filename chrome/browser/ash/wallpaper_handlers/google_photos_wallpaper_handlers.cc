@@ -14,6 +14,8 @@
 #include "base/functional/bind.h"
 #include "base/i18n/time_formatting.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/ash/wallpaper_handlers/wallpaper_prefs.h"
@@ -177,7 +179,7 @@ constexpr net::NetworkTrafficAnnotationTag
 void AddGooglePhotosPhotoIfValid(
     ash::personalization_app::mojom::FetchGooglePhotosPhotosResponsePtr&
         parsed_response,
-    const base::Value::Dict* photo) {
+    const base::DictValue* photo) {
   if (!photo) {
     return;
   }
@@ -264,11 +266,8 @@ void GooglePhotosFetcher<T>::AddRequestAndStartIfNecessary(
     return;
   }
 
-  signin::ScopeSet scopes;
-  scopes.insert(GaiaConstants::kPhotosModuleOAuth2Scope);
-
   auto fetcher = std::make_unique<signin::PrimaryAccountAccessTokenFetcher>(
-      "wallpaper_google_photos_fetcher", identity_manager_, scopes,
+      signin::OAuthConsumerId::kWallpaperGooglePhotosFetcher, identity_manager_,
       signin::PrimaryAccountAccessTokenFetcher::Mode::kWaitUntilAvailable,
       signin::ConsentLevel::kSignin);
   auto* fetcher_ptr = fetcher.get();
@@ -337,7 +336,7 @@ void GooglePhotosFetcher<T>::OnJsonReceived(
     std::unique_ptr<network::SimpleURLLoader> loader,
     const GURL& service_url,
     base::TimeTicks start_time,
-    std::unique_ptr<std::string> response_body) {
+    std::optional<std::string> response_body) {
   const int net_error = loader->NetError();
   if (net_error != net::OK || !response_body) {
     LOG(ERROR) << "Google Photos API request to " << service_url.spec()
@@ -434,7 +433,7 @@ void GooglePhotosAlbumsFetcher::AddRequestAndStartIfNecessary(
 }
 
 GooglePhotosAlbumsCbkArgs GooglePhotosAlbumsFetcher::ParseResponse(
-    const base::Value::Dict* response) {
+    const base::DictValue* response) {
   auto parsed_response =
       ash::personalization_app::mojom::FetchGooglePhotosAlbumsResponse::New();
   if (!response) {
@@ -528,7 +527,7 @@ void GooglePhotosSharedAlbumsFetcher::AddRequestAndStartIfNecessary(
 }
 
 GooglePhotosAlbumsCbkArgs GooglePhotosSharedAlbumsFetcher::ParseResponse(
-    const base::Value::Dict* response) {
+    const base::DictValue* response) {
   auto parsed_response =
       ash::personalization_app::mojom::FetchGooglePhotosAlbumsResponse::New();
   if (!response) {
@@ -602,7 +601,7 @@ void GooglePhotosEnabledFetcher::AddRequestAndStartIfNecessary(
 }
 
 GooglePhotosEnablementState GooglePhotosEnabledFetcher::ParseResponse(
-    const base::Value::Dict* response) {
+    const base::DictValue* response) {
   if (!response) {
     return GooglePhotosEnablementState::kError;
   }
@@ -689,15 +688,14 @@ std::optional<base::Value> GooglePhotosPhotosFetcher::CreateErrorResponse(
   // photos with the given attributes exist. We return an empty list of photos
   // to communicate this back to the caller.
   if (error_code == net::HTTP_NOT_FOUND) {
-    auto empty_list_response =
-        base::Value::Dict().Set("item", base::Value::List());
+    auto empty_list_response = base::DictValue().Set("item", base::ListValue());
     return base::Value(std::move(empty_list_response));
   }
   return std::nullopt;
 }
 
 GooglePhotosPhotosCbkArgs GooglePhotosPhotosFetcher::ParseResponse(
-    const base::Value::Dict* response) {
+    const base::DictValue* response) {
   auto parsed_response =
       ash::personalization_app::mojom::FetchGooglePhotosPhotosResponse::New();
   if (!response) {

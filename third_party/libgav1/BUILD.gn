@@ -39,8 +39,7 @@ config("libgav1_config") {
   if (!is_debug) {
     configs += [ "//build/config/compiler:optimize_max" ]
   }
-  if (current_cpu == "arm64" ||
-      (current_cpu == "arm" && arm_version >= 7 && arm_use_neon)) {
+  if (current_cpu == "arm64" || current_cpu == "arm") {
     # The default thumb mode will impact performance of dsp intrinsics.
     configs += [ "//build/config/compiler:compiler_arm" ]
   }
@@ -103,5 +102,9 @@ if (use_libgav1_parser) {
     deps = [ ":libgav1_parser" ]
     defines = [ "LIBGAV1_EXAMPLES_ENABLE_LOGGING=0" ]
     additional_configs = [ ":libgav1_config" ]
+
+    # Clang's libcxx recently made this warn on more things by default, and
+    # libgav1 doesn't have the annotations necessary to support its analysis.
+    cflags_cc = [ "-Wno-thread-safety" ]
   }
 }

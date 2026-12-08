@@ -4,18 +4,13 @@
 
 #include "net/http/http_cache_writers.h"
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include <algorithm>
 #include <utility>
 
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
-#include "base/not_fatal_until.h"
 #include "base/pickle.h"
 #include "base/task/single_thread_task_runner.h"
 #include "net/base/net_errors.h"
@@ -198,7 +193,7 @@ void HttpCache::Writers::EraseTransaction(Transaction* transaction,
                                           int result) {
   // The transaction should be part of all_writers.
   auto it = all_writers_.find(transaction);
-  CHECK(it != all_writers_.end(), base::NotFatalUntil::M130);
+  CHECK(it != all_writers_.end());
   EraseTransaction(it, result);
 }
 
@@ -285,6 +280,35 @@ void HttpCache::Writers::TruncateEntry() {
                                 base::DoNothing(), true);
 }
 
+void HttpCache::Writers::UpdateEncodedBodySizeInCacheEntry() {
+  if (!network_transaction_ || !entry_) {
+    return;
+  }
+
+  // Only store the encoded body size for shared dictionary responses, where
+  // the cache stores the decompressed body and we need to remember the
+  // original on-the-wire size. For other content encodings (e.g., gzip),
+  // decompression happens after cache, so the cached size already matches
+  // the encoded size.
+  if (!response_info_truncation_.did_use_shared_dictionary) {
+    return;
+  }
+
+  int64_t encoded_body_bytes = network_transaction_->GetReceivedBodyBytes();
+  if (encoded_body_bytes <= 0) {
+    return;
+  }
+
+  response_info_truncation_.encoded_body_size = encoded_body_bytes;
+  auto data = base::MakeRefCounted<PickledIOBuffer>(
+      response_info_truncation_.MakePickle(
+          /*skip_transient_headers=*/true,
+          /*response_truncated=*/false));
+  io_buf_len_ = data->size();
+  entry_->GetEntry()->WriteData(kResponseInfoIndex, 0, data.get(), io_buf_len_,
+                                base::DoNothing(), true);
+}
+
 bool HttpCache::Writers::ShouldTruncate() {
   // Don't set the flag for sparse entries or for entries that cannot be
   // resumed.
@@ -295,7 +319,9 @@ bool HttpCache::Writers::ShouldTruncate() {
   // Check the response headers for strong validators.
   // Note that if this is a 206, content-length was already fixed after calling
   // PartialData::ResponseHeadersOK().
-  if (response_info_truncation_.headers->GetContentLength() <= 0 ||
+  std::optional<base::ByteCount> content_length =
+      response_info_truncation_.headers->GetContentLength();
+  if (!content_length.has_value() || content_length->is_zero() ||
       response_info_truncation_.headers->HasHeaderValue("Accept-Ranges",
                                                         "none") ||
       !response_info_truncation_.headers->HasStrongValidators()) {
@@ -315,9 +341,7 @@ bool HttpCache::Writers::ShouldTruncate() {
     return false;
   }
 
-  int64_t content_length =
-      response_info_truncation_.headers->GetContentLength();
-  if (content_length >= 0 && content_length <= current_size) {
+  if (content_length->InBytes() <= current_size) {
     return false;
   }
 
@@ -527,11 +551,17 @@ void HttpCache::Writers::OnDataReceived(int result) {
     DCHECK(network_transaction_);
     const HttpResponseInfo* response_info =
         network_transaction_->GetResponseInfo();
-    int64_t content_length = response_info->headers->GetContentLength();
-    if (content_length >= 0 && content_length > current_size) {
+    std::optional<base::ByteCount> content_length =
+        response_info->headers->GetContentLength();
+    if (content_length && content_length->InBytes() > current_size) {
       OnNetworkReadFailure(result);
       return;
     }
+
+    // Store the original encoded body size in the cached response info so
+    // that future reads from cache can report the correct encodedBodySize
+    // for Resource Timing.
+    UpdateEncodedBodySizeInCacheEntry();
 
     if (active_transaction_) {
       EraseTransaction(active_transaction_, result);
@@ -585,8 +615,8 @@ void HttpCache::Writers::CompleteWaitingForReadTransactions(int result) {
     if (result >= 0) {  // success
       // Save the data in the waiting transaction's read buffer.
       it->second.write_len = std::min(it->second.read_buf_len, result);
-      memcpy(it->second.read_buf->data(), read_buf_->data(),
-             it->second.write_len);
+      it->second.read_buf->span().copy_prefix_from(
+          read_buf_->first(it->second.write_len));
       callback_result = it->second.write_len;
     }
 

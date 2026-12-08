@@ -2,30 +2,31 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "base/files/file.h"
 
 #include <stdint.h>
 
+#include <array>
 #include <optional>
 #include <utility>
+#include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/files/file_util.h"
 #include "base/files/memory_mapped_file.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/perfetto/include/perfetto/test/traced_value_test_support.h"
 
-#if BUILDFLAG(ENABLE_BASE_TRACING)
-#include "third_party/perfetto/include/perfetto/test/traced_value_test_support.h"  // no-presubmit-check nogncheck
-#endif  // BUILDFLAG(ENABLE_BASE_TRACING)
+#if BUILDFLAG(IS_ANDROID)
+#include "base/test/android/content_uri_test_utils.h"
+#endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -33,7 +34,7 @@
 #include "base/environment.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/gtest_util.h"
-#endif
+#endif  // BUILDFLAG(IS_WIN)
 
 namespace base {
 
@@ -124,6 +125,85 @@ TEST(FileTest, Create) {
   EXPECT_FALSE(PathExists(file_path));
 }
 
+#if BUILDFLAG(IS_ANDROID)
+// Same as Create, but exercising FilePaths that are virtual document paths.
+TEST(FileTest, CreateAndroid) {
+  ScopedTempDir scoped_temp_dir;
+  ASSERT_TRUE(scoped_temp_dir.CreateUniqueTempDir());
+
+  FilePath temp_dir =
+      *test::android::GetVirtualDocumentPathFromCacheDirDirectory(
+          scoped_temp_dir.GetPath());
+
+  FilePath file_path = temp_dir.AppendASCII("create_file_1");
+
+  {
+    // Default-constructed file should be invalid with a default error.
+    File file;
+    EXPECT_FALSE(file.IsValid());
+    EXPECT_EQ(File::FILE_ERROR_FAILED, file.error_details());
+  }
+
+  {
+    // Open a file that doesn't exist.
+    File file(file_path, File::FLAG_OPEN | File::FLAG_READ);
+    EXPECT_FALSE(file.IsValid());
+    EXPECT_EQ(File::FILE_ERROR_NOT_FOUND, file.error_details());
+  }
+
+  {
+    // Open or create a file.
+    File file(file_path, File::FLAG_OPEN_ALWAYS | File::FLAG_READ);
+    EXPECT_TRUE(file.IsValid());
+    EXPECT_TRUE(file.created());
+    EXPECT_EQ(File::FILE_OK, file.error_details());
+  }
+
+  {
+    // Open an existing file.
+    File file(file_path, File::FLAG_OPEN | File::FLAG_READ);
+    EXPECT_TRUE(file.IsValid());
+    EXPECT_FALSE(file.created());
+    EXPECT_EQ(File::FILE_OK, file.error_details());
+
+    // This time verify closing the file.
+    file.Close();
+    EXPECT_FALSE(file.IsValid());
+  }
+
+  {
+    // Open an existing file through Initialize
+    File file;
+    file.Initialize(file_path, File::FLAG_OPEN | File::FLAG_READ);
+    EXPECT_TRUE(file.IsValid());
+    EXPECT_FALSE(file.created());
+    EXPECT_EQ(File::FILE_OK, file.error_details());
+
+    // This time verify closing the file.
+    file.Close();
+    EXPECT_FALSE(file.IsValid());
+  }
+
+  {
+    // Create a file that exists.
+    File file(file_path, File::FLAG_CREATE | File::FLAG_READ);
+    EXPECT_FALSE(file.IsValid());
+    EXPECT_FALSE(file.created());
+    EXPECT_EQ(File::FILE_ERROR_EXISTS, file.error_details());
+  }
+
+  {
+    // Create or overwrite a file.
+    File file(file_path, File::FLAG_CREATE_ALWAYS | File::FLAG_WRITE);
+    EXPECT_TRUE(file.IsValid());
+    EXPECT_TRUE(file.created());
+    EXPECT_EQ(File::FILE_OK, file.error_details());
+  }
+
+  EXPECT_TRUE(PathExists(file_path));
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
 TEST(FileTest, SelfSwap) {
   ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
@@ -176,109 +256,38 @@ TEST(FileTest, DeleteOpenFile) {
   EXPECT_FALSE(PathExists(file_path));
 }
 
-TEST(FileTest, ReadWrite) {
+TEST(FileTest, ReadWriteOverflow) {
   ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
-  FilePath file_path = temp_dir.GetPath().AppendASCII("read_write_file");
+  FilePath file_path = temp_dir.GetPath().AppendASCII("read_write_overflow");
   File file(file_path, File::FLAG_CREATE | File::FLAG_READ | File::FLAG_WRITE);
   ASSERT_TRUE(file.IsValid());
 
-  char data_to_write[] = "test";
-  const int kTestDataSize = 4;
+  constexpr int64_t kOffset = std::numeric_limits<int64_t>::max() - 1;
+  constexpr int kSize = 10;
+  char data[kSize];
 
-  // Write 0 bytes to the file.
-  int bytes_written = file.Write(0, data_to_write, 0);
-  EXPECT_EQ(0, bytes_written);
-
-  // Write 0 bytes, with buf=nullptr.
-  bytes_written = file.Write(0, nullptr, 0);
-  EXPECT_EQ(0, bytes_written);
-
-  // Write "test" to the file.
-  bytes_written = file.Write(0, data_to_write, kTestDataSize);
-  EXPECT_EQ(kTestDataSize, bytes_written);
-
-  // Read from EOF.
-  char data_read_1[32];
-  int bytes_read = file.Read(kTestDataSize, data_read_1, kTestDataSize);
-  EXPECT_EQ(0, bytes_read);
-
-  // Read from somewhere in the middle of the file.
-  const int kPartialReadOffset = 1;
-  bytes_read = file.Read(kPartialReadOffset, data_read_1, kTestDataSize);
-  EXPECT_EQ(kTestDataSize - kPartialReadOffset, bytes_read);
-  for (int i = 0; i < bytes_read; i++) {
-    EXPECT_EQ(data_to_write[i + kPartialReadOffset], data_read_1[i]);
-  }
-
-  // Read 0 bytes.
-  bytes_read = file.Read(0, data_read_1, 0);
-  EXPECT_EQ(0, bytes_read);
-
-  // Read the entire file.
-  bytes_read = file.Read(0, data_read_1, kTestDataSize);
-  EXPECT_EQ(kTestDataSize, bytes_read);
-  for (int i = 0; i < bytes_read; i++) {
-    EXPECT_EQ(data_to_write[i], data_read_1[i]);
-  }
-
-  // Read again, but using the trivial native wrapper.
-  std::optional<size_t> maybe_bytes_read =
-      file.ReadNoBestEffort(0, as_writable_byte_span(data_read_1)
-                                   .first(static_cast<size_t>(kTestDataSize)));
-  ASSERT_TRUE(maybe_bytes_read.has_value());
-  EXPECT_LE(maybe_bytes_read.value(), static_cast<size_t>(kTestDataSize));
-  for (size_t i = 0; i < maybe_bytes_read.value(); i++) {
-    EXPECT_EQ(data_to_write[i], data_read_1[i]);
-  }
-
-  // Write past the end of the file.
-  const int kOffsetBeyondEndOfFile = 10;
-  const int kPartialWriteLength = 2;
-  bytes_written =
-      file.Write(kOffsetBeyondEndOfFile, data_to_write, kPartialWriteLength);
-  EXPECT_EQ(kPartialWriteLength, bytes_written);
-
-  // Make sure the file was extended.
-  std::optional<int64_t> file_size = GetFileSize(file_path);
-  ASSERT_TRUE(file_size.has_value());
-  EXPECT_EQ(kOffsetBeyondEndOfFile + kPartialWriteLength, file_size.value());
-
-  // Make sure the file was zero-padded.
-  char data_read_2[32];
-  bytes_read = file.Read(0, data_read_2, static_cast<int>(file_size.value()));
-  EXPECT_EQ(file_size, bytes_read);
-  for (int i = 0; i < kTestDataSize; i++) {
-    EXPECT_EQ(data_to_write[i], data_read_2[i]);
-  }
-  for (int i = kTestDataSize; i < kOffsetBeyondEndOfFile; i++) {
-    EXPECT_EQ(0, data_read_2[i]);
-  }
-  for (int i = kOffsetBeyondEndOfFile; i < file_size; i++) {
-    EXPECT_EQ(data_to_write[i - kOffsetBeyondEndOfFile], data_read_2[i]);
-  }
+  // Check that it returns an error correctly when offset + size - 1 overflows.
+  EXPECT_EQ(std::nullopt, file.Read(kOffset, as_writable_byte_span(data)));
+  EXPECT_EQ(std::nullopt, file.Write(kOffset, as_byte_span(data)));
 }
 
-TEST(FileTest, ReadWriteSpans) {
-  ScopedTempDir temp_dir;
-  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
-  FilePath file_path = temp_dir.GetPath().AppendASCII("read_write_file");
-  File file(file_path, File::FLAG_CREATE | File::FLAG_READ | File::FLAG_WRITE);
-  ASSERT_TRUE(file.IsValid());
+namespace {
 
+void CheckReadWriteSpansForFile(File& file, const FilePath& file_path) {
   // Write 0 bytes to the file.
   std::optional<size_t> bytes_written = file.Write(0, span<uint8_t>());
   ASSERT_TRUE(bytes_written.has_value());
   EXPECT_EQ(0u, bytes_written.value());
 
   // Write "test" to the file.
-  std::string data_to_write("test");
+  const std::string data_to_write("test");
   bytes_written = file.Write(0, as_byte_span(data_to_write));
   ASSERT_TRUE(bytes_written.has_value());
   EXPECT_EQ(data_to_write.size(), bytes_written.value());
 
   // Read from EOF.
-  uint8_t data_read_1[32];
+  std::array<uint8_t, 32> data_read_1;
   std::optional<size_t> bytes_read =
       file.Read(bytes_written.value(), data_read_1);
   ASSERT_TRUE(bytes_read.has_value());
@@ -306,6 +315,14 @@ TEST(FileTest, ReadWriteSpans) {
     EXPECT_EQ(data_to_write[i], data_read_1[i]);
   }
 
+  // Read again, but using the trivial native wrapper.
+  std::optional<size_t> maybe_bytes_read = file.ReadNoBestEffort(
+      0, as_writable_byte_span(data_read_1).first(data_to_write.size()));
+  ASSERT_EQ(data_to_write.size(), maybe_bytes_read);
+  for (size_t i = 0; i < maybe_bytes_read.value(); i++) {
+    EXPECT_EQ(data_to_write[i], data_read_1[i]);
+  }
+
   // Write past the end of the file.
   const size_t kOffsetBeyondEndOfFile = 10;
   const size_t kPartialWriteLength = 2;
@@ -322,7 +339,7 @@ TEST(FileTest, ReadWriteSpans) {
             file_size.value());
 
   // Make sure the file was zero-padded.
-  uint8_t data_read_2[32];
+  std::array<uint8_t, 32> data_read_2;
   bytes_read = file.Read(0, data_read_2);
   ASSERT_TRUE(bytes_read.has_value());
   EXPECT_EQ(file_size, static_cast<int64_t>(bytes_read.value()));
@@ -336,6 +353,35 @@ TEST(FileTest, ReadWriteSpans) {
     EXPECT_EQ(data_to_write[i], data_read_2[i + kOffsetBeyondEndOfFile]);
   }
 }
+
+}  // namespace
+
+TEST(FileTest, ReadWriteSpans) {
+  ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  FilePath file_path = temp_dir.GetPath().AppendASCII("read_write_file");
+  File file(file_path, File::FLAG_CREATE | File::FLAG_READ | File::FLAG_WRITE);
+  ASSERT_TRUE(file.IsValid());
+
+  CheckReadWriteSpansForFile(file, file_path);
+}
+
+#if BUILDFLAG(IS_ANDROID)
+TEST(FileTest, ReadWriteSpans_AndroidVp) {
+  ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  FilePath dir_vp = *test::android::GetVirtualDocumentPathFromCacheDirDirectory(
+      temp_dir.GetPath());
+  FilePath file_path = dir_vp.Append("read_write_file_vp");
+  ASSERT_TRUE(file_path.IsVirtualDocumentPath());
+  File file(file_path,
+            File::FLAG_CREATE_ALWAYS | File::FLAG_READ | File::FLAG_WRITE);
+  ASSERT_TRUE(file.IsValid());
+
+  CheckReadWriteSpansForFile(file, file_path);
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 TEST(FileTest, GetLastFileError) {
 #if BUILDFLAG(IS_WIN)
@@ -363,19 +409,17 @@ TEST(FileTest, Append) {
   File file(file_path, File::FLAG_CREATE | File::FLAG_APPEND);
   ASSERT_TRUE(file.IsValid());
 
-  char data_to_write[] = "test";
-  const int kTestDataSize = 4;
+  std::array<char, 5> data_to_write{"test"};
+  constexpr size_t kTestDataSize = 4;
 
   // Write 0 bytes to the file.
-  int bytes_written = file.Write(0, data_to_write, 0);
-  EXPECT_EQ(0, bytes_written);
-
-  // Write 0 bytes, with buf=nullptr.
-  bytes_written = file.Write(0, nullptr, 0);
+  std::optional<size_t> bytes_written =
+      file.Write(0, as_byte_span(data_to_write).first(0u));
   EXPECT_EQ(0, bytes_written);
 
   // Write "test" to the file.
-  bytes_written = file.Write(0, data_to_write, kTestDataSize);
+  bytes_written =
+      file.Write(0, as_byte_span(data_to_write).first(kTestDataSize));
   EXPECT_EQ(kTestDataSize, bytes_written);
 
   file.Close();
@@ -387,16 +431,19 @@ TEST(FileTest, Append) {
   EXPECT_FALSE(file2.IsValid());  // NOLINT(bugprone-use-after-move)
   ASSERT_TRUE(file.IsValid());
 
-  char append_data_to_write[] = "78";
-  const int kAppendDataSize = 2;
+  std::array<char, 3> append_data_to_write{"78"};
+  constexpr size_t kAppendDataSize = 2;
 
   // Append "78" to the file.
-  bytes_written = file.Write(0, append_data_to_write, kAppendDataSize);
+  bytes_written =
+      file.Write(0, as_byte_span(append_data_to_write).first(kAppendDataSize));
   EXPECT_EQ(kAppendDataSize, bytes_written);
 
   // Read the entire file.
-  char data_read_1[32];
-  int bytes_read = file.Read(0, data_read_1, kTestDataSize + kAppendDataSize);
+  std::array<char, 32> data_read_1;
+  std::optional<size_t> bytes_read =
+      file.Read(0, as_writable_byte_span(data_read_1)
+                       .first(kTestDataSize + kAppendDataSize));
   EXPECT_EQ(kTestDataSize + kAppendDataSize, bytes_read);
   for (int i = 0; i < kTestDataSize; i++) {
     EXPECT_EQ(data_to_write[i], data_read_1[i]);
@@ -415,9 +462,10 @@ TEST(FileTest, Length) {
   EXPECT_EQ(0, file.GetLength());
 
   // Write "test" to the file.
-  char data_to_write[] = "test";
-  int kTestDataSize = 4;
-  int bytes_written = file.Write(0, data_to_write, kTestDataSize);
+  std::array<char, 5> data_to_write{"test"};
+  constexpr size_t kTestDataSize = 4;
+  std::optional<size_t> bytes_written =
+      file.Write(0, as_byte_span(data_to_write).first(kTestDataSize));
   EXPECT_EQ(kTestDataSize, bytes_written);
 
   // Extend the file.
@@ -429,8 +477,10 @@ TEST(FileTest, Length) {
   EXPECT_EQ(kExtendedFileLength, file_size.value());
 
   // Make sure the file was zero-padded.
-  char data_read[32];
-  int bytes_read = file.Read(0, data_read, static_cast<int>(file_size.value()));
+  std::array<char, 32> data_read;
+  std::optional<size_t> bytes_read =
+      file.Read(0, as_writable_byte_span(data_read).first(
+                       static_cast<size_t>(file_size.value())));
   EXPECT_EQ(file_size, bytes_read);
   for (int i = 0; i < kTestDataSize; i++) {
     EXPECT_EQ(data_to_write[i], data_read[i]);
@@ -449,7 +499,8 @@ TEST(FileTest, Length) {
   EXPECT_EQ(kTruncatedFileLength, file_size.value());
 
   // Make sure the file was truncated.
-  bytes_read = file.Read(0, data_read, kTestDataSize);
+  bytes_read =
+      file.Read(0, as_writable_byte_span(data_read).first(kTestDataSize));
   EXPECT_EQ(file_size.value(), bytes_read);
   for (int i = 0; i < file_size.value(); i++) {
     EXPECT_EQ(data_to_write[i], data_read[i]);
@@ -501,8 +552,9 @@ TEST(FileTest, DISABLED_TouchGetInfo) {
 
   // Write "test" to the file.
   char data[] = "test";
-  const int kTestDataSize = 4;
-  int bytes_written = file.Write(0, data, kTestDataSize);
+  constexpr size_t kTestDataSize = 4;
+  std::optional<size_t> bytes_written =
+      file.Write(0, as_byte_span(data).first(kTestDataSize));
   EXPECT_EQ(kTestDataSize, bytes_written);
 
   // Change the last_accessed and last_modified dates.
@@ -559,29 +611,6 @@ TEST(FileTest, GetInfoForCreationTime) {
             after_creation_time_s);
 }
 
-TEST(FileTest, ReadAtCurrentPosition) {
-  ScopedTempDir temp_dir;
-  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
-  FilePath file_path =
-      temp_dir.GetPath().AppendASCII("read_at_current_position");
-  File file(file_path, File::FLAG_CREATE | File::FLAG_READ | File::FLAG_WRITE);
-  EXPECT_TRUE(file.IsValid());
-
-  const char kData[] = "test";
-  const int kDataSize = sizeof(kData) - 1;
-  EXPECT_EQ(kDataSize, file.Write(0, kData, kDataSize));
-
-  EXPECT_EQ(0, file.Seek(File::FROM_BEGIN, 0));
-
-  char buffer[kDataSize];
-  int first_chunk_size = kDataSize / 2;
-  EXPECT_EQ(first_chunk_size, file.ReadAtCurrentPos(buffer, first_chunk_size));
-  EXPECT_EQ(kDataSize - first_chunk_size,
-            file.ReadAtCurrentPos(buffer + first_chunk_size,
-                                  kDataSize - first_chunk_size));
-  EXPECT_EQ(std::string(buffer, buffer + kDataSize), std::string(kData));
-}
-
 TEST(FileTest, ReadAtCurrentPositionSpans) {
   ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
@@ -597,7 +626,7 @@ TEST(FileTest, ReadAtCurrentPositionSpans) {
 
   EXPECT_EQ(0, file.Seek(File::FROM_BEGIN, 0));
 
-  uint8_t buffer[4];
+  std::array<uint8_t, 4> buffer;
   size_t first_chunk_size = 2;
   const auto [chunk1, chunk2] = span(buffer).split_at(first_chunk_size);
   EXPECT_EQ(chunk1.size(), file.ReadAtCurrentPos(chunk1));
@@ -619,14 +648,15 @@ TEST(FileTest, WriteAtCurrentPosition) {
   const int kDataSize = sizeof(kData) - 1;
 
   int first_chunk_size = kDataSize / 2;
-  EXPECT_EQ(first_chunk_size, file.WriteAtCurrentPos(kData, first_chunk_size));
+  EXPECT_EQ(first_chunk_size,
+            UNSAFE_TODO(file.WriteAtCurrentPos(kData, first_chunk_size)));
   EXPECT_EQ(kDataSize - first_chunk_size,
-            file.WriteAtCurrentPos(kData + first_chunk_size,
-                                   kDataSize - first_chunk_size));
+            UNSAFE_TODO(file.WriteAtCurrentPos(kData + first_chunk_size,
+                                               kDataSize - first_chunk_size)));
 
-  char buffer[kDataSize];
-  EXPECT_EQ(kDataSize, file.Read(0, buffer, kDataSize));
-  EXPECT_EQ(std::string(buffer, buffer + kDataSize), std::string(kData));
+  std::array<char, kDataSize> buffer;
+  EXPECT_EQ(kDataSize, file.Read(0, as_writable_byte_span(buffer)));
+  EXPECT_EQ(std::string(base::as_string_view(buffer)), std::string(kData));
 }
 
 TEST(FileTest, WriteAtCurrentPositionSpans) {
@@ -649,9 +679,10 @@ TEST(FileTest, WriteAtCurrentPositionSpans) {
   EXPECT_EQ(first_chunk_size, result.value());
 
   const int kDataSize = 4;
-  char buffer[kDataSize];
-  EXPECT_EQ(kDataSize, file.Read(0, buffer, kDataSize));
-  EXPECT_EQ(std::string(buffer, buffer + kDataSize), data);
+  std::array<char, kDataSize> buffer;
+  EXPECT_EQ(kDataSize, file.Read(0, as_writable_byte_span(buffer)));
+
+  EXPECT_EQ(std::string(base::as_string_view(buffer)), data);
 }
 
 TEST(FileTest, Seek) {
@@ -686,12 +717,12 @@ TEST(FileTest, Duplicate) {
 
   ASSERT_EQ(0, file.Seek(File::FROM_CURRENT, 0));
   ASSERT_EQ(0, file2.Seek(File::FROM_CURRENT, 0));
-  ASSERT_EQ(kDataLen, file.WriteAtCurrentPos(kData, kDataLen));
+  ASSERT_EQ(kDataLen, UNSAFE_TODO(file.WriteAtCurrentPos(kData, kDataLen)));
   ASSERT_EQ(kDataLen, file.Seek(File::FROM_CURRENT, 0));
   ASSERT_EQ(kDataLen, file2.Seek(File::FROM_CURRENT, 0));
   file.Close();
   char buf[kDataLen];
-  ASSERT_EQ(kDataLen, file2.Read(0, &buf[0], kDataLen));
+  ASSERT_EQ(kDataLen, file2.Read(0, as_writable_byte_span(buf)));
   ASSERT_EQ(std::string(kData, kDataLen), std::string(&buf[0], kDataLen));
 }
 
@@ -709,7 +740,6 @@ TEST(FileTest, DuplicateDeleteOnClose) {
   ASSERT_FALSE(PathExists(file_path));
 }
 
-#if BUILDFLAG(ENABLE_BASE_TRACING)
 TEST(FileTest, TracedValueSupport) {
   ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
@@ -722,15 +752,12 @@ TEST(FileTest, TracedValueSupport) {
   EXPECT_EQ(perfetto::TracedValueToString(file),
             "{is_valid:true,created:true,async:false,error_details:FILE_OK}");
 }
-#endif  // BUILDFLAG(ENABLE_BASE_TRACING)
 
-#if BUILDFLAG(IS_WIN)
-// Flakily times out on Windows, see http://crbug.com/846276.
-#define MAYBE_WriteDataToLargeOffset DISABLED_WriteDataToLargeOffset
-#else
-#define MAYBE_WriteDataToLargeOffset WriteDataToLargeOffset
-#endif
-TEST(FileTest, MAYBE_WriteDataToLargeOffset) {
+#if !BUILDFLAG(IS_WIN)
+// This test is too slow on Windows which ends up with Timeout.
+// Writing to a large offset can be slow on some filesystems if they don't
+// efficiently support sparse files.
+TEST(FileTest, ReadWriteDataToLargeOffset) {
   ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
   FilePath file_path = temp_dir.GetPath().AppendASCII("file");
@@ -739,17 +766,31 @@ TEST(FileTest, MAYBE_WriteDataToLargeOffset) {
   ASSERT_TRUE(file.IsValid());
 
   const char kData[] = "this file is sparse.";
-  const int kDataLen = sizeof(kData) - 1;
+  constexpr size_t kDataLen = sizeof(kData) - 1;
   const int64_t kLargeFileOffset = (1LL << 31);
+
+  std::optional<size_t> bytes_written = file.Write(
+      kLargeFileOffset - kDataLen - 1, as_byte_span(kData).first(kDataLen));
 
   // If the file fails to write, it is probably we are running out of disk space
   // and the file system doesn't support sparse file.
-  if (file.Write(kLargeFileOffset - kDataLen - 1, kData, kDataLen) < 0) {
+  if (!bytes_written.has_value()) {
     return;
   }
 
-  ASSERT_EQ(kDataLen, file.Write(kLargeFileOffset + 1, kData, kDataLen));
+  ASSERT_EQ(kDataLen, *bytes_written);
+
+  // Now, try reading the content.
+  char data_read[kDataLen];
+  std::optional<size_t> bytes_read = file.Read(
+      kLargeFileOffset - kDataLen - 1, as_writable_byte_span(data_read));
+
+  ASSERT_EQ(kDataLen, bytes_read);
+  for (int i = 0; i < bytes_read; i++) {
+    EXPECT_EQ(UNSAFE_TODO(kData[i]), UNSAFE_TODO(data_read[i]));
+  }
 }
+#endif  // !BUILDFLAG(IS_WIN)
 
 TEST(FileTest, AddFlagsForPassingToUntrustedProcess) {
   {
@@ -920,7 +961,7 @@ TEST(FileTest, NoDeleteOnCloseWithMappedFile) {
   File file(file_path, (File::FLAG_CREATE | File::FLAG_READ | File::FLAG_WRITE |
                         File::FLAG_CAN_DELETE_ON_CLOSE));
   ASSERT_TRUE(file.IsValid());
-  ASSERT_EQ(5, file.WriteAtCurrentPos("12345", 5));
+  ASSERT_EQ(5, UNSAFE_TODO(file.WriteAtCurrentPos("12345", 5)));
 
   {
     MemoryMappedFile mapping;
@@ -944,7 +985,7 @@ TEST(FileTest, UseSyncApiWithAsyncFile) {
   File lying_file(file.TakePlatformFile(), false /* async */);
   ASSERT_TRUE(lying_file.IsValid());
 
-  ASSERT_EQ(lying_file.WriteAtCurrentPos("12345", 5), -1);
+  ASSERT_EQ(UNSAFE_TODO(lying_file.WriteAtCurrentPos("12345", 5)), -1);
 }
 
 TEST(FileDeathTest, InvalidFlags) {
@@ -960,11 +1001,12 @@ TEST(FileDeathTest, InvalidFlags) {
         // temporary folder in TMP, which is set by the test runner parent
         // process to a temporary folder for the test. This means that the
         // folder created here is always deleted during test runner cleanup.
-        std::string tmp_folder;
-        ASSERT_TRUE(Environment::Create()->GetVar("TMP", &tmp_folder));
+        std::optional<std::string> tmp_folder =
+            Environment::Create()->GetVar("TMP");
+        ASSERT_TRUE(tmp_folder.has_value());
         ScopedTempDir temp_dir;
         ASSERT_TRUE(temp_dir.CreateUniqueTempDirUnderPath(
-            FilePath(UTF8ToWide(tmp_folder))));
+            FilePath(UTF8ToWide(tmp_folder.value()))));
         FilePath file_path = temp_dir.GetPath().AppendASCII("file");
 
         File file(file_path, File::FLAG_CREATE | File::FLAG_WIN_EXECUTE |

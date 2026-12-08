@@ -18,13 +18,17 @@
 #include <algorithm>
 
 #include "base/logging.h"
+#include "base/notimplemented.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/trace_event/trace_event.h"
 #include "base/win/scoped_variant.h"
 #include "components/stylus_handwriting/win/features.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/ime/text_input_flags.h"
 #include "ui/base/ime/win/tsf_input_scope.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/display/win/screen_win.h"
 #include "ui/events/event_dispatcher.h"
 #include "ui/gfx/geometry/rect.h"
@@ -178,7 +182,7 @@ HRESULT TSFTextStore::GetACPFromPoint(TsViewCookie view_cookie,
       index_flags |= IndexFromPointFlags::kNearestToContainedPoint;
     }
     const gfx::Point screen_point_in_dips =
-        gfx::ToFlooredPoint(display::win::ScreenWin::ScreenToDIPPoint(
+        gfx::ToFlooredPoint(display::win::GetScreenWin()->ScreenToDIPPoint(
             gfx::PointF(gfx::Point(*point))));
     const std::optional<size_t> index =
         text_input_client_->GetProximateCharacterIndexFromPoint(
@@ -187,6 +191,8 @@ HRESULT TSFTextStore::GetACPFromPoint(TsViewCookie view_cookie,
       return TS_E_INVALIDPOINT;
     }
     *acp = index.value();
+    TRACE_EVENT2("ime", "TSFTextStore::GetACPFromPoint", "POINT",
+                 gfx::Point(*point).ToString(), "ACP", acp);
     return S_OK;
   }
 
@@ -248,8 +254,8 @@ HRESULT TSFTextStore::GetScreenExt(TsViewCookie view_cookie, RECT* rect) {
                                                             &tmp_rect);
   if (result_rect) {
     // This conversion is required for high dpi monitors.
-    *rect = display::win::ScreenWin::DIPToScreenRect(window_handle_,
-                                                     result_rect.value())
+    *rect = display::win::GetScreenWin()
+                ->DIPToScreenRect(window_handle_, result_rect.value())
                 .ToRECT();
   } else {
     // Default if the layout bounds are not present in text input client.
@@ -454,8 +460,8 @@ HRESULT TSFTextStore::GetTextExt(TsViewCookie view_cookie,
   TRACE_EVENT1("ime", "TSFTextStore::GetTextExt", "DIP rect",
                result_rect->ToString());
 
-  *rect = display::win::ScreenWin::DIPToScreenRect(window_handle_,
-                                                   result_rect.value())
+  *rect = display::win::GetScreenWin()
+              ->DIPToScreenRect(window_handle_, result_rect.value())
               .ToRECT();
   *clipped = FALSE;
   TRACE_EVENT1("ime", "TSFTextStore::GetTextExt", "screen rect",
@@ -650,10 +656,22 @@ HRESULT TSFTextStore::RequestLock(DWORD lock_flags, HRESULT* result) {
   current_lock_type_ = (lock_flags & TS_LF_READWRITE);
 
   edit_flag_ = false;
+  if (features::IsHandleIMESpanChangesOnUpdateCompositionEnabled()) {
+    on_update_composition_called_ = false;
+  }
+  // Save the buffer state before the lock for autocorrect detection.
+  const bool should_block_autocorrect =
+      features::IsTSFHonorAutocorrectOffEnabled() &&
+      (text_input_client_->GetTextInputFlags() &
+       TEXT_INPUT_FLAG_AUTOCORRECT_OFF) != 0;
+  const bool had_composition_at_lock_start = has_composition_range_;
+  const std::u16string pre_lock_buffer =
+      should_block_autocorrect ? string_buffer_document_ : std::u16string();
+
   // if there is not already some composition text, they we are about to start
-  // composition. we need to set last_composition_start to the selection start.
-  // Otherwise we are updating an existing composition, we should use the cached
-  // composition_start_ for reference.
+  // composition. we need to set `last_composition_start` to the selection
+  // start. Otherwise we are updating an existing composition, we should use
+  // the cached `composition_start_` for reference.
   const size_t last_composition_start = text_input_client_->HasCompositionText()
                                             ? composition_start_
                                             : selection_.start();
@@ -665,6 +683,13 @@ HRESULT TSFTextStore::RequestLock(DWORD lock_flags, HRESULT* result) {
   current_lock_type_ = 0;
 
   // Handles the pending lock requests.
+  // Note: The `pre_lock_buffer` snapshot (taken before the main lock is
+  // granted) intentionally spans queued locks as well. Queued locks occur
+  // when TSF requests a lock while one is already held (concurrent lock
+  // requests), which does not happen in the touch keyboard autocorrect
+  // flow, that uses separate RequestLock calls. If queued locks causing
+  // false positives becomes an issue in practice, consider re-snapshotting
+  // per queued lock.
   while (!lock_queue_.empty()) {
     current_lock_type_ = lock_queue_.front();
     lock_queue_.pop_front();
@@ -674,7 +699,7 @@ HRESULT TSFTextStore::RequestLock(DWORD lock_flags, HRESULT* result) {
 
   // if nothing has changed from input service, then only need to
   // compare our cache with latest textinputstate.
-  if (!edit_flag_) {
+  if (!edit_flag_ || is_cancel_composition_in_progress_) {
     ResetCacheAfterEditSession();
     CalculateTextandSelectionDiffAndNotifyIfNeeded();
     return S_OK;
@@ -682,6 +707,38 @@ HRESULT TSFTextStore::RequestLock(DWORD lock_flags, HRESULT* result) {
 
   if (!text_input_client_)
     return E_UNEXPECTED;
+
+  // Detect and revert touch keyboard autocorrect when the HTML element has
+  // the autocorrect="off" attribute (a web-standard hint on <input> and
+  // <textarea> elements that tells the user agent not to autocorrect).
+  //
+  // The Windows touch keyboard performs autocorrect by replacing
+  // already-committed text via a separate TSF SetText call after the word
+  // is completed (e.g., when the user presses space).
+  //
+  // Compare the buffer before and after the lock. If existing text was
+  // modified (`pre_lock_buffer` is not a prefix of
+  // `string_buffer_document_`) and there was no active composition at
+  // lock start, this is an autocorrect replacement by the touch keyboard.
+  if (should_block_autocorrect && !pre_lock_buffer.empty() &&
+      !string_pending_insertion_.empty() && !had_composition_at_lock_start) {
+    // Check if the pre-lock buffer content was preserved. Normal typing
+    // appends new characters, so the old content remains as a prefix.
+    // Autocorrect replaces existing characters, breaking the prefix.
+    const bool existing_text_modified =
+        !base::StartsWith(string_buffer_document_, pre_lock_buffer);
+
+    if (existing_text_modified) {
+      string_buffer_document_ = pre_lock_buffer;
+      string_pending_insertion_.clear();
+      selection_.set_start(pre_lock_buffer.size());
+      selection_.set_end(pre_lock_buffer.size());
+      edit_flag_ = false;
+      ResetCacheAfterEditSession();
+      CalculateTextandSelectionDiffAndNotifyIfNeeded();
+      return S_OK;
+    }
+  }
 
   // If string_pending_insertion_ is empty, then there are four cases:
   // 1. there is no composition We only need to do comparison between our
@@ -781,7 +838,9 @@ HRESULT TSFTextStore::RequestLock(DWORD lock_flags, HRESULT* result) {
         previous_composition_string_ != composition_string ||
         !previous_composition_selection_range_.EqualsIgnoringDirection(
             selection_) ||
-        previous_text_spans_ != text_spans_)) ||
+        ((!features::IsHandleIMESpanChangesOnUpdateCompositionEnabled() ||
+          on_update_composition_called_) &&
+         previous_text_spans_ != text_spans_))) ||
       ((wparam_keydown_fired_ != 0) &&
        text_input_client_->HasCompositionText() &&
        composition_string.empty())) {
@@ -957,6 +1016,9 @@ HRESULT TSFTextStore::OnStartComposition(ITfCompositionView* composition_view,
 
 HRESULT TSFTextStore::OnUpdateComposition(ITfCompositionView* composition_view,
                                           ITfRange* range) {
+  if (features::IsHandleIMESpanChangesOnUpdateCompositionEnabled()) {
+    on_update_composition_called_ = true;
+  }
   return S_OK;
 }
 
@@ -1420,10 +1482,12 @@ bool TSFTextStore::CancelComposition() {
     return false;
 
   TRACE_EVENT0("ime", "TSFTextStore::CancelComposition");
-
+  is_cancel_composition_in_progress_ = true;
   ResetCompositionState();
 
-  return TerminateComposition();
+  bool result = TerminateComposition();
+  is_cancel_composition_in_progress_ = false;
+  return result;
 }
 
 bool TSFTextStore::ConfirmComposition() {
@@ -1566,6 +1630,8 @@ void TSFTextStore::CommitTextAndEndCompositionIfAny(size_t old_size,
     text_input_client_->InsertText(
         new_committed_string,
         ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
+    TRACE_EVENT1("ime", "TSFTextStore::CommitTextAndEndCompositionIfAny",
+                 "data", new_committed_string);
   } else {
     text_input_client_->ClearCompositionText();
   }

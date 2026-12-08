@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <stddef.h>
 #include <stdint.h>
 
@@ -15,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
@@ -116,54 +112,6 @@ void TestVisitedLinkDelegate::AddVisitedLinkForRebuild(
   rebuild_links_.push_back(link);
 }
 
-class TestURLIterator : public VisitedLinkWriter::URLIterator {
- public:
-  explicit TestURLIterator(const URLs& urls);
-
-  const GURL& NextURL() override;
-  bool HasNextURL() const override;
-
- private:
-  URLs::const_iterator iterator_;
-  URLs::const_iterator end_;
-};
-
-TestURLIterator::TestURLIterator(const URLs& urls)
-    : iterator_(urls.begin()), end_(urls.end()) {}
-
-const GURL& TestURLIterator::NextURL() {
-  return *(iterator_++);
-}
-
-bool TestURLIterator::HasNextURL() const {
-  return iterator_ != end_;
-}
-
-class TestVisitedLinkIterator
-    : public PartitionedVisitedLinkWriter::VisitedLinkIterator {
- public:
-  explicit TestVisitedLinkIterator(const std::vector<VisitedLink>& links);
-
-  const VisitedLink& NextVisitedLink() override;
-  bool HasNextVisitedLink() const override;
-
- private:
-  std::vector<VisitedLink>::const_iterator iterator_;
-  std::vector<VisitedLink>::const_iterator end_;
-};
-
-TestVisitedLinkIterator::TestVisitedLinkIterator(
-    const std::vector<VisitedLink>& links)
-    : iterator_(links.begin()), end_(links.end()) {}
-
-const VisitedLink& TestVisitedLinkIterator::NextVisitedLink() {
-  return *(iterator_++);
-}
-
-bool TestVisitedLinkIterator::HasNextVisitedLink() const {
-  return iterator_ != end_;
-}
-
 }  // namespace
 
 class TrackingVisitedLinkEventListener
@@ -215,9 +163,8 @@ class VisitedLinkTest : public testing::Test {
  public:
   VisitedLinkTest() {
     // Disable any partitioning for this test suite.
-    scoped_feature_list_.InitWithFeatures(
-        {}, {blink::features::kPartitionVisitedLinkDatabase,
-             blink::features::kPartitionVisitedLinkDatabaseWithSelfLinks});
+    scoped_feature_list_.InitAndDisableFeature(
+        blink::features::kPartitionVisitedLinkDatabaseWithSelfLinks);
   }
 
  protected:
@@ -377,11 +324,11 @@ TEST_F(VisitedLinkTest, Delete) {
 
   // Deleting 14 should move the next value up one slot (we do not specify an
   // order).
-  EXPECT_EQ(kFingerprint3, writer_->hash_table_[0]);
+  EXPECT_EQ(kFingerprint3, UNSAFE_TODO(writer_->hash_table_[0]));
   writer_->DeleteFingerprint(kFingerprint3, false);
   const VisitedLinkCommon::Fingerprint kZeroFingerprint = 0;
-  EXPECT_EQ(kZeroFingerprint, writer_->hash_table_[1]);
-  EXPECT_NE(kZeroFingerprint, writer_->hash_table_[0]);
+  EXPECT_EQ(kZeroFingerprint, UNSAFE_TODO(writer_->hash_table_[1]));
+  EXPECT_NE(kZeroFingerprint, UNSAFE_TODO(writer_->hash_table_[0]));
 
   // Deleting the other four should leave the table empty.
   writer_->DeleteFingerprint(kFingerprint0, false);
@@ -391,7 +338,7 @@ TEST_F(VisitedLinkTest, Delete) {
 
   EXPECT_EQ(0, writer_->used_items_);
   for (int i = 0; i < kInitialSize; i++) {
-    EXPECT_EQ(kZeroFingerprint, writer_->hash_table_[i])
+    EXPECT_EQ(kZeroFingerprint, UNSAFE_TODO(writer_->hash_table_[i]))
         << "Hash table has values in it.";
   }
 }
@@ -415,8 +362,7 @@ TEST_F(VisitedLinkTest, BigDelete) {
     urls_to_delete.push_back(url);
   }
 
-  TestURLIterator iterator(urls_to_delete);
-  writer_->DeleteURLs(&iterator);
+  writer_->DeleteURLs(urls_to_delete);
   writer_->DebugValidate();
 
   Reload();
@@ -500,7 +446,7 @@ TEST_F(VisitedLinkTest, Resizing) {
   reader.GetUsageStatistics(&child_table_size, &child_table);
   ASSERT_EQ(table_size, child_table_size);
   for (int32_t i = 0; i < table_size; i++) {
-    ASSERT_EQ(table[i], child_table[i]);
+    UNSAFE_TODO(ASSERT_EQ(table[i], child_table[i]));
   }
 
   writer_->DebugValidate();
@@ -537,8 +483,7 @@ TEST_F(VisitedLinkTest, Rebuild) {
   writer_->AddURL(TestURL(kTestCount));
   URLs urls_to_delete;
   urls_to_delete.push_back(TestURL(kTestCount));
-  TestURLIterator iterator(urls_to_delete);
-  writer_->DeleteURLs(&iterator);
+  writer_->DeleteURLs(urls_to_delete);
 
   // Wait for the rebuild to complete. The task will terminate the message
   // loop when the rebuild is done. There's no chance that the rebuild will
@@ -594,8 +539,7 @@ TEST_F(VisitedLinkTest, Listener) {
   // Delete an URL.
   URLs urls_to_delete;
   urls_to_delete.push_back(TestURL(0));
-  TestURLIterator iterator(urls_to_delete);
-  writer_->DeleteURLs(&iterator);
+  writer_->DeleteURLs(urls_to_delete);
 
   // ... and all of the remaining ones.
   writer_->DeleteAllURLs();
@@ -650,6 +594,30 @@ TEST_F(VisitedLinkTest, HashRangeWraparound) {
   ASSERT_TRUE(writer_->IsVisited(kFingerprint1));
 }
 
+TEST_F(VisitedLinkTest, IntegerOverflow) {
+  // 1. Test extremely large num_entries (2^29).
+  // 2^29 * sizeof(Fingerprint) (8) = 2^32.
+  // 2^32 + sizeof(SharedHeader) (16) overflows uint32_t to 16.
+  const int32_t kOverflowSize = 536870912;
+
+  // We want to suppress rebuild to avoid history complications, just testing
+  // creation. InitVisited calls Init().
+  if (!InitVisited(kOverflowSize, true, false)) {
+    return;
+  }
+  // If initialization succeeded, check the allocated size.
+  size_t actual_size = writer_->mapped_table_memory().region.GetSize();
+  EXPECT_GT(actual_size, 1000000u)
+      << "Allocated region is suspiciously small, indicating integer "
+         "truncation.";
+}
+
+TEST_F(VisitedLinkTest, IntegerOverflowNegative) {
+  const int32_t kNegativeSize = -1;
+  EXPECT_FALSE(InitVisited(kNegativeSize, true, false))
+      << "Initialization should fail for negative num_entries.";
+}
+
 TEST_F(VisitedLinkTest, ResizeErrorHandling) {
   // Create a small database.
   const int32_t initial_size = 17;
@@ -675,35 +643,12 @@ TEST_F(VisitedLinkTest, ResizeErrorHandling) {
   ASSERT_TRUE(writer_->IsVisited(url));
 }
 
-enum TestMode {
-  kPartitionedNoSelfLinks,
-  kPartitionedWithSelfLinks,
-  kPartitionedBothEnabled
-};
-
-class PartitionedVisitedLinkTest
-    : public testing::Test,
-      public ::testing::WithParamInterface<TestMode> {
+class PartitionedVisitedLinkTest : public testing::Test {
  public:
   PartitionedVisitedLinkTest() {
-    switch (GetParam()) {
-      case TestMode::kPartitionedNoSelfLinks:
-        scoped_feature_list_.InitWithFeatures(
-            {blink::features::kPartitionVisitedLinkDatabase},
-            {blink::features::kPartitionVisitedLinkDatabaseWithSelfLinks});
-        break;
-      case TestMode::kPartitionedWithSelfLinks:
-        scoped_feature_list_.InitWithFeatures(
-            {blink::features::kPartitionVisitedLinkDatabaseWithSelfLinks},
-            {blink::features::kPartitionVisitedLinkDatabase});
-        break;
-      case TestMode::kPartitionedBothEnabled:
-        scoped_feature_list_.InitWithFeatures(
-            {blink::features::kPartitionVisitedLinkDatabase,
-             blink::features::kPartitionVisitedLinkDatabaseWithSelfLinks},
-            {});
-        break;
-    }
+    // Enable partitioning for this test suite.
+    scoped_feature_list_.InitAndEnableFeature(
+        blink::features::kPartitionVisitedLinkDatabaseWithSelfLinks);
   }
 
  protected:
@@ -729,24 +674,13 @@ class PartitionedVisitedLinkTest
 
   void TearDown() override { g_readers.clear(); }
 
-  bool are_self_links_enabled() {
-    return GetParam() == TestMode::kPartitionedWithSelfLinks ||
-           (GetParam() == TestMode::kPartitionedBothEnabled);
-  }
-
   base::test::ScopedFeatureList scoped_feature_list_;
   std::unique_ptr<PartitionedVisitedLinkWriter> partitioned_writer_;
   TestVisitedLinkDelegate delegate_;
   content::BrowserTaskEnvironment task_environment_;
 };
 
-INSTANTIATE_TEST_SUITE_P(All,
-                         PartitionedVisitedLinkTest,
-                         testing::Values(TestMode::kPartitionedNoSelfLinks,
-                                         TestMode::kPartitionedWithSelfLinks,
-                                         TestMode::kPartitionedBothEnabled));
-
-TEST_P(PartitionedVisitedLinkTest, BuildPartitionedTable) {
+TEST_F(PartitionedVisitedLinkTest, BuildPartitionedTable) {
   // Add half of our links to history. This needs to be done before we
   // initialize the visited link hashtable.
   int history_count = kTestCount / 2;
@@ -789,7 +723,7 @@ TEST_P(PartitionedVisitedLinkTest, BuildPartitionedTable) {
   }
 }
 
-TEST_P(PartitionedVisitedLinkTest, BuildPartitionedTableWithSelfLinks) {
+TEST_F(PartitionedVisitedLinkTest, BuildPartitionedTableWithSelfLinks) {
   // Add half of our links to history. This needs to be done before we
   // initialize the visited link hashtable.
   const net::SchemefulSite& top_level_site =
@@ -800,7 +734,6 @@ TEST_P(PartitionedVisitedLinkTest, BuildPartitionedTableWithSelfLinks) {
   for (int i = 0; i < history_count; i++) {
     VisitedLink link = {TestURL(i), top_level_site, frame_origin};
     delegate_.AddVisitedLinkForRebuild(link);
-    if (are_self_links_enabled()) {
       // Because this test mocks out the VisitedLinkDatabase, we must add our
       // own self-links here. However, any calls to
       // `partitioned_writer->AddVisitedLink()` have full fidelity and we expect
@@ -808,7 +741,6 @@ TEST_P(PartitionedVisitedLinkTest, BuildPartitionedTableWithSelfLinks) {
       VisitedLink self_link = {TestURL(i), net::SchemefulSite(TestURL(i)),
                                url::Origin::Create(TestURL(i))};
       delegate_.AddVisitedLinkForRebuild(self_link);
-    }
   }
 
   // Initialize the visited link hashtable. This will load from history.
@@ -851,12 +783,12 @@ TEST_P(PartitionedVisitedLinkTest, BuildPartitionedTableWithSelfLinks) {
     self_link_found = partitioned_writer_->IsVisited(
         cur, net::SchemefulSite(cur), url::Origin::Create(cur),
         self_link_salt.value());
-    EXPECT_EQ(self_link_found, are_self_links_enabled())
+    EXPECT_TRUE(self_link_found)
         << "Partitioned self-link " << i << "not found in writer.";
   }
 }
 
-TEST_P(PartitionedVisitedLinkTest, NotVisitedEmptyDB) {
+TEST_F(PartitionedVisitedLinkTest, NotVisitedEmptyDB) {
   ASSERT_TRUE(InitVisited(true, 0));
   ASSERT_EQ(partitioned_writer_->GetUsedCount(), 0);
 
@@ -879,7 +811,7 @@ TEST_P(PartitionedVisitedLinkTest, NotVisitedEmptyDB) {
   EXPECT_FALSE(reader.IsVisited(link_0, salt.value()));
 }
 
-TEST_P(PartitionedVisitedLinkTest, NotVisitedSomeFieldsMatch) {
+TEST_F(PartitionedVisitedLinkTest, NotVisitedSomeFieldsMatch) {
   // Add a link to the mock VisitedLinkDatabase. This needs to be done before
   // we initialize the visited link hashtable.
   const GURL url_0 = GURL("http://example.com");
@@ -943,7 +875,7 @@ TEST_P(PartitionedVisitedLinkTest, NotVisitedSomeFieldsMatch) {
   EXPECT_TRUE(reader.IsVisited(link_0, salt_0.value()));
 }
 
-TEST_P(PartitionedVisitedLinkTest, AddAndDelete) {
+TEST_F(PartitionedVisitedLinkTest, AddAndDelete) {
   ASSERT_TRUE(InitVisited(true, 0));
 
   // Add a single link and ensure it is in the hashtable.
@@ -957,12 +889,11 @@ TEST_P(PartitionedVisitedLinkTest, AddAndDelete) {
 
   // Delete that link and ensure it isn't in the hashtable.
   std::vector<VisitedLink> links_to_delete = {link_0};
-  TestVisitedLinkIterator iterator(links_to_delete);
-  partitioned_writer_->DeleteVisitedLinks(&iterator);
+  partitioned_writer_->DeleteVisitedLinks(links_to_delete);
   EXPECT_FALSE(partitioned_writer_->IsVisited(link_0, salt_0.value()));
 }
 
-TEST_P(PartitionedVisitedLinkTest, AddAndDeleteSelfLink) {
+TEST_F(PartitionedVisitedLinkTest, AddAndDeleteSelfLink) {
   ASSERT_TRUE(InitVisited(true, 0));
 
   // Add a single link and ensure it is in the hashtable.
@@ -982,21 +913,20 @@ TEST_P(PartitionedVisitedLinkTest, AddAndDeleteSelfLink) {
   std::optional<uint64_t> self_link_salt =
       partitioned_writer_->GetOrAddOriginSalt(self_link.frame_origin);
   ASSERT_NE(self_link_salt, std::nullopt);
-  EXPECT_EQ(partitioned_writer_->IsVisited(self_link, self_link_salt.value()),
-            are_self_links_enabled());
+  EXPECT_TRUE(
+      partitioned_writer_->IsVisited(self_link, self_link_salt.value()));
 
   // Request to delete both links and ensure they aren't in the hashtable. (If
   // self-links are not enabled, requesting to delete a link which has never
   // been added to the hashtable in the first place is a no-op).
   std::vector<VisitedLink> links_to_delete = {link, self_link};
-  TestVisitedLinkIterator iterator(links_to_delete);
-  partitioned_writer_->DeleteVisitedLinks(&iterator);
+  partitioned_writer_->DeleteVisitedLinks(links_to_delete);
   EXPECT_FALSE(partitioned_writer_->IsVisited(link, salt.value()));
   EXPECT_FALSE(
       partitioned_writer_->IsVisited(self_link, self_link_salt.value()));
 }
 
-TEST_P(PartitionedVisitedLinkTest, DoesNotAddSubframeSelfLinks) {
+TEST_F(PartitionedVisitedLinkTest, DoesNotAddSubframeSelfLinks) {
   ASSERT_TRUE(InitVisited(true, 0));
 
   // Add a single link with cross-origin top-level and frame origins.
@@ -1025,7 +955,7 @@ TEST_P(PartitionedVisitedLinkTest, DoesNotAddSubframeSelfLinks) {
 }
 
 // Checks that we can delete things properly when there are collisions.
-TEST_P(PartitionedVisitedLinkTest, DeleteWithCollisions) {
+TEST_F(PartitionedVisitedLinkTest, DeleteWithCollisions) {
   static const int32_t kInitialSize = 17;
   ASSERT_TRUE(InitVisited(true, kInitialSize));
 
@@ -1046,10 +976,10 @@ TEST_P(PartitionedVisitedLinkTest, DeleteWithCollisions) {
   // Deleting 14 should move the next value up one slot (we do not specify an
   // order).
   const VisitedLinkCommon::Fingerprint kZeroFingerprint = 0;
-  EXPECT_EQ(kFingerprint3, partitioned_writer_->hash_table_[0]);
+  EXPECT_EQ(kFingerprint3, UNSAFE_TODO(partitioned_writer_->hash_table_[0]));
   partitioned_writer_->DeleteFingerprint(kFingerprint3);
-  EXPECT_EQ(kZeroFingerprint, partitioned_writer_->hash_table_[1]);
-  EXPECT_NE(kZeroFingerprint, partitioned_writer_->hash_table_[0]);
+  EXPECT_EQ(kZeroFingerprint, UNSAFE_TODO(partitioned_writer_->hash_table_[1]));
+  EXPECT_NE(kZeroFingerprint, UNSAFE_TODO(partitioned_writer_->hash_table_[0]));
 
   // Deleting the other four should leave the table empty.
   partitioned_writer_->DeleteFingerprint(kFingerprint0);
@@ -1059,12 +989,13 @@ TEST_P(PartitionedVisitedLinkTest, DeleteWithCollisions) {
 
   EXPECT_EQ(0, partitioned_writer_->used_items_);
   for (int i = 0; i < kInitialSize; i++) {
-    EXPECT_EQ(kZeroFingerprint, partitioned_writer_->hash_table_[i])
+    EXPECT_EQ(kZeroFingerprint,
+              UNSAFE_TODO(partitioned_writer_->hash_table_[i]))
         << "Hash table has values in it.";
   }
 }
 
-TEST_P(PartitionedVisitedLinkTest, DeleteAll) {
+TEST_F(PartitionedVisitedLinkTest, DeleteAll) {
   ASSERT_TRUE(InitVisited(true, 0));
 
   // Create a reader instance and populate its hashtable.
@@ -1112,7 +1043,7 @@ TEST_P(PartitionedVisitedLinkTest, DeleteAll) {
   }
 }
 
-TEST_P(PartitionedVisitedLinkTest, Resizing) {
+TEST_F(PartitionedVisitedLinkTest, Resizing) {
   // Create a very small database.
   const int32_t initial_size = 17;
   ASSERT_TRUE(InitVisited(true, initial_size));
@@ -1148,11 +1079,11 @@ TEST_P(PartitionedVisitedLinkTest, Resizing) {
   reader.GetUsageStatistics(&reader_table_size, &reader_table);
   ASSERT_EQ(table_size, reader_table_size);
   for (int32_t i = 0; i < table_size; i++) {
-    ASSERT_EQ(table[i], reader_table[i]);
+    UNSAFE_TODO(ASSERT_EQ(table[i], reader_table[i]));
   }
 }
 
-TEST_P(PartitionedVisitedLinkTest, HashRangeWraparound) {
+TEST_F(PartitionedVisitedLinkTest, HashRangeWraparound) {
   ASSERT_TRUE(InitVisited(true, 0));
 
   // Create two fingerprints that, when added, will create a wraparound hash
@@ -1173,7 +1104,25 @@ TEST_P(PartitionedVisitedLinkTest, HashRangeWraparound) {
   EXPECT_EQ(hash1, 0);
 }
 
-TEST_P(PartitionedVisitedLinkTest, Listener) {
+TEST_F(PartitionedVisitedLinkTest, IntegerOverflowLarge) {
+  const int32_t kOverflowSize = 536870912;
+  if (!InitVisited(true, kOverflowSize)) {
+    return;
+  }
+  size_t actual_size =
+      partitioned_writer_->GetMappedTableMemoryForTesting().region.GetSize();
+  EXPECT_GT(actual_size, 1000000u)
+      << "Allocated region is suspiciously small, indicating integer "
+         "truncation.";
+}
+
+TEST_F(PartitionedVisitedLinkTest, IntegerOverflowNegative) {
+  const int32_t kNegativeSize = -1;
+  EXPECT_FALSE(InitVisited(true, kNegativeSize))
+      << "Initialization should fail for negative num_entries.";
+}
+
+TEST_F(PartitionedVisitedLinkTest, Listener) {
   // Create an initialized but empty hashtable.
   ASSERT_TRUE(InitVisited(false, 0));
 
@@ -1204,8 +1153,7 @@ TEST_P(PartitionedVisitedLinkTest, Listener) {
   VisitedLink link_0 = {TestURL(0), net::SchemefulSite(TestURL(0)),
                         url::Origin::Create(TestURL(0))};
   std::vector<VisitedLink> links_to_delete = {link_0};
-  TestVisitedLinkIterator iterator(links_to_delete);
-  partitioned_writer_->DeleteVisitedLinks(&iterator);
+  partitioned_writer_->DeleteVisitedLinks(links_to_delete);
   // Verify that PartitionedVisitedLinkWriter::Listener::Reset(false) was called
   // when the single link was deleted.
   EXPECT_EQ(2, listener->reset_count());
@@ -1359,12 +1307,14 @@ class VisitedLinkRenderProcessHostFactory
     listener_ = listener;
   }
 
+  void ClearVisitedLinkEventListener() { listener_ = nullptr; }
+
   VisitCountingContext* context() { return context_.get(); }
 
   void DeleteRenderProcessHosts() { processes_.clear(); }
 
  private:
-  raw_ptr<VisitedLinkEventListener, DanglingUntriaged> listener_ = nullptr;
+  raw_ptr<VisitedLinkEventListener> listener_ = nullptr;
 
   std::list<std::unique_ptr<VisitRelayingRenderProcessHost>> processes_;
   std::unique_ptr<VisitCountingContext> context_;
@@ -1379,6 +1329,10 @@ class VisitedLinkEventsTest : public content::RenderViewHostTestHarness {
   }
 
   void TearDown() override {
+    // Clear the listener reference before destroying the writer to avoid
+    // dangling pointer issues.
+    vc_rph_factory_.ClearVisitedLinkEventListener();
+
     // Explicitly destroy the writer before proceeding with the rest
     // of teardown because it posts a task to close a file handle, and
     // we need to make sure we've finished all file related work
@@ -1599,6 +1553,10 @@ class PartitionedVisitedLinkEventsTest
   }
 
   void TearDown() override {
+    // Clear the listener reference before destroying the writer to avoid
+    // dangling pointer issues.
+    vc_rph_factory_.ClearVisitedLinkEventListener();
+
     partitioned_writer_.reset();
     DeleteContents();
     vc_rph_factory_.DeleteRenderProcessHosts();

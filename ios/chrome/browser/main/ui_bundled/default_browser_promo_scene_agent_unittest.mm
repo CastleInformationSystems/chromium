@@ -5,20 +5,25 @@
 #import "ios/chrome/browser/main/ui_bundled/default_browser_promo_scene_agent.h"
 
 #import "base/test/scoped_feature_list.h"
+#import "base/time/time.h"
+#import "base/time/time_override.h"
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/feature_constants.h"
 #import "components/feature_engagement/test/mock_tracker.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "ios/chrome/app/profile/profile_init_stage.h"
 #import "ios/chrome/app/profile/profile_state.h"
+#import "ios/chrome/browser/default_browser/model/features.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
 #import "ios/chrome/browser/default_browser/model/utils_test_support.h"
-#import "ios/chrome/browser/default_promo/ui_bundled/post_default_abandonment/features.h"
+#import "ios/chrome/browser/default_browser/promo/post_default_abandonment/public/features.h"
+#import "ios/chrome/browser/dom_distiller/model/distiller_service_factory.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/promos_manager/model/constants.h"
-#import "ios/chrome/browser/promos_manager/model/features.h"
 #import "ios/chrome/browser/promos_manager/model/mock_promos_manager.h"
 #import "ios/chrome/browser/promos_manager/model/promos_manager_factory.h"
+#import "ios/chrome/browser/reader_mode/model/features.h"
+#import "ios/chrome/browser/reader_mode/model/reader_mode_metrics_helper.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/test/fake_scene_state.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
@@ -31,8 +36,11 @@
 #import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
+#import "ios/chrome/browser/signin/model/signin_util.h"
+#import "ios/chrome/common/app_group/app_group_constants.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/chrome/test/testing_application_context.h"
+#import "ios/web/public/test/fakes/fake_web_state.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "testing/gmock/include/gmock/gmock.h"
 #import "testing/platform_test.h"
@@ -48,13 +56,12 @@ namespace {
 
 // Factory returning a mock feature engagement tracker.
 std::unique_ptr<KeyedService> BuildMockFeatureEngagementTracker(
-    web::BrowserState* context) {
+    ProfileIOS* profile) {
   return std::make_unique<feature_engagement::test::MockTracker>();
 }
 
 // Factory returning a mock PromosManager.
-std::unique_ptr<KeyedService> BuildMockPromosManager(
-    web::BrowserState* context) {
+std::unique_ptr<KeyedService> BuildMockPromosManager(ProfileIOS* profile) {
   return std::make_unique<NiceMock<MockPromosManager>>();
 }
 
@@ -64,9 +71,16 @@ class DefaultBrowserPromoSceneAgentTest : public PlatformTest {
  public:
   DefaultBrowserPromoSceneAgentTest() : PlatformTest() {}
 
+  static base::Time NowOverride() { return now_override_; }
+
+  static void SetNowOverride(base::Time now_override) {
+    now_override_ = now_override;
+  }
+
  protected:
   void SetUp() override {
     ClearDefaultBrowserPromoData();
+    ClearSharedUserDefaults();
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
@@ -98,14 +112,30 @@ class DefaultBrowserPromoSceneAgentTest : public PlatformTest {
     agent_ = [[DefaultBrowserPromoSceneAgent alloc] init];
     agent_.sceneState = scene_state_;
     agent_.promosManager = promos_manager_.get();
+
+    web_state_.SetBrowserState(profile_.get());
+    distilled_page_prefs_ =
+        DistillerServiceFactory::GetForProfile(profile_.get())
+            ->GetDistilledPagePrefs();
+    metrics_helper_ = std::make_unique<ReaderModeMetricsHelper>(
+        &web_state_, distilled_page_prefs_);
+
+    base::RunLoop run_loop;
+    // Call IsFirstSessionAfterDeviceRestore() explicitly to make sure sentinel
+    // files related to backup/restore are fully created before the test begins.
+    IsFirstSessionAfterDeviceRestore(run_loop.QuitClosure());
+    run_loop.Run();
   }
 
   void TearDown() override {
     [[NSUserDefaults standardUserDefaults]
         setBool:NO
          forKey:@"SimulatePostDeviceRestore"];
-    profile_.reset();
+    [scene_state_ shutdown];
+    scene_state_ = nil;
     ClearDefaultBrowserPromoData();
+    ClearSharedUserDefaults();
+    ResetDeviceRestoreDataForTesting();
   }
 
   void SignIn() {
@@ -115,13 +145,19 @@ class DefaultBrowserPromoSceneAgentTest : public PlatformTest {
             GetApplicationContext()->GetSystemIdentityManager());
     system_identity_manager->AddIdentity(identity);
     AuthenticationServiceFactory::GetForProfile(profile_.get())
-        ->SignIn(identity, signin_metrics::AccessPoint::kUnknown);
+        ->SignIn(identity, signin_metrics::AccessPoint::kStartPage);
   }
 
   void SimulatePostDeviceRestore() {
     [[NSUserDefaults standardUserDefaults]
         setBool:YES
          forKey:@"SimulatePostDeviceRestore"];
+
+    ResetDeviceRestoreDataForTesting();
+  }
+
+  void SimulateReadingModeInteraction() {
+    metrics_helper_->RecordReaderShown();
   }
 
   void VerifyPromoRegistration(std::set<promos_manager::Promo> promos) {
@@ -184,6 +220,16 @@ class DefaultBrowserPromoSceneAgentTest : public PlatformTest {
     EXPECT_CALL(*promos_manager_.get(),
                 DeregisterPromo(promos_manager::Promo::DefaultBrowser))
         .Times(1);
+    EXPECT_CALL(*promos_manager_.get(),
+                DeregisterPromo(promos_manager::Promo::DefaultBrowserOffCycle))
+        .Times(1);
+  }
+
+  void ClearSharedUserDefaults() {
+    NSUserDefaults* sharedDefaults = app_group::GetCommonGroupUserDefaults();
+    [sharedDefaults removeObjectForKey:app_group::kChromeLikelyDefaultBrowser];
+    [sharedDefaults removeObjectForKey:
+                        app_group::kChromeLikelyDefaultBrowserUpdateTimestamp];
   }
 
   web::WebTaskEnvironment task_environment_;
@@ -195,7 +241,13 @@ class DefaultBrowserPromoSceneAgentTest : public PlatformTest {
   ProfileState* profile_state_;
   FakeSceneState* scene_state_;
   DefaultBrowserPromoSceneAgent* agent_;
+  web::FakeWebState web_state_;
+  std::unique_ptr<ReaderModeMetricsHelper> metrics_helper_;
+  raw_ptr<dom_distiller::DistilledPagePrefs> distilled_page_prefs_;
+  static base::Time now_override_;
 };
+
+base::Time DefaultBrowserPromoSceneAgentTest::now_override_;
 
 // Tests that DefaultBrowser was registered with the promo manager when user is
 // likely not a default browser user.
@@ -205,18 +257,21 @@ TEST_F(DefaultBrowserPromoSceneAgentTest,
   VerifyPromoRegistration({promos_manager::Promo::DefaultBrowser});
 
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
 }
 
 // Tests that no promo was registered to the promo manager when Chrome is likley
 // default browser.
 TEST_F(DefaultBrowserPromoSceneAgentTest,
        TestChromeLikelyDefaultBrowserNoPromoRegistration) {
+  scoped_feature_list_.InitAndEnableFeature(kIOSDefaultBrowserOffCyclePromo);
   LogOpenHTTPURLFromExternalURL();
 
   // All promos should be deregistered.
   VerifyAllDeregistration();
 
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
 }
 
 // Tests that the Post Restore Default Browser Promo is not registered when the
@@ -231,6 +286,7 @@ TEST_F(DefaultBrowserPromoSceneAgentTest,
       {promos_manager::Promo::PostRestoreDefaultBrowserAlert});
 
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
 }
 
 // Tests that the Post Restore Default Browser Promo is not registered when
@@ -257,6 +313,7 @@ TEST_F(DefaultBrowserPromoSceneAgentTest, TestPromoRegistrationPostRestore) {
       {promos_manager::Promo::PostRestoreDefaultBrowserAlert});
 
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
 }
 
 // Tests that Made for iOS and Stay Safe default browser promos are registered
@@ -269,6 +326,7 @@ TEST_F(DefaultBrowserPromoSceneAgentTest, TestTailoredPromoRegistration) {
                            promos_manager::Promo::StaySafeDefaultBrowser});
 
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
 }
 
 // Tests that all individual tailored default browser promos are registered with
@@ -284,126 +342,149 @@ TEST_F(DefaultBrowserPromoSceneAgentTest, TestTailoredPromoRegistrationSignIn) {
                            promos_manager::Promo::StaySafeDefaultBrowser});
 
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
 }
 
 TEST_F(DefaultBrowserPromoSceneAgentTest,
-       TestPostDefaultAbandonmentPromoDisabled) {
+       TestPostDefaultAbandonmentPromoDisabled_NoTimeSet) {
   scoped_feature_list_.InitAndDisableFeature(kPostDefaultAbandonmentPromo);
 
-  // Verify that the promo is never registered regardless of the eligibility
-  // interval and the last external URL open time if the feature is disabled.
   VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
   Mock::VerifyAndClearExpectations(promos_manager_.get());
-  scene_state_.activationLevel = SceneActivationLevelBackground;
-
-  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
-  NSDate* two_days_ago =
-      (base::Time::Now() - base::Days(2) + base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, two_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
-
-  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
-  NSDate* under_seven_days_ago =
-      (base::Time::Now() - base::Days(7) + base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, under_seven_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
-
-  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
-  NSDate* over_seven_days_ago =
-      (base::Time::Now() - base::Days(7) - base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, over_seven_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
-
-  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
-  NSDate* twelve_days_ago =
-      (base::Time::Now() - base::Days(12) + base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, twelve_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
-
-  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
-  NSDate* fifty_days_ago =
-      (base::Time::Now() - base::Days(50) + base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, fifty_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
 }
 
 TEST_F(DefaultBrowserPromoSceneAgentTest,
-       TestPostDefaultAbandonmentPromoDefaultParamValues) {
+       TestPostDefaultAbandonmentPromoDisabled_TwoDaysAgo) {
+  scoped_feature_list_.InitAndDisableFeature(kPostDefaultAbandonmentPromo);
+  NSDate* two_days_ago =
+      (base::Time::Now() - base::Days(2) + base::Minutes(10)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, two_days_ago);
+
+  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoDisabled_UnderSevenDaysAgo) {
+  scoped_feature_list_.InitAndDisableFeature(kPostDefaultAbandonmentPromo);
+  NSDate* under_seven_days_ago =
+      (base::Time::Now() - base::Days(7) + base::Minutes(10)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, under_seven_days_ago);
+
+  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoDisabled_OverSevenDaysAgo) {
+  scoped_feature_list_.InitAndDisableFeature(kPostDefaultAbandonmentPromo);
+  NSDate* over_seven_days_ago =
+      (base::Time::Now() - base::Days(7) - base::Minutes(10)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, over_seven_days_ago);
+
+  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoDisabled_TwelveDaysAgo) {
+  scoped_feature_list_.InitAndDisableFeature(kPostDefaultAbandonmentPromo);
+  NSDate* twelve_days_ago =
+      (base::Time::Now() - base::Days(12) + base::Minutes(10)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, twelve_days_ago);
+
+  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoDisabled_FiftyDaysAgo) {
+  scoped_feature_list_.InitAndDisableFeature(kPostDefaultAbandonmentPromo);
+  NSDate* fifty_days_ago =
+      (base::Time::Now() - base::Days(50) + base::Minutes(10)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, fifty_days_ago);
+
+  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoDefaultParamValues_NeverDefault) {
   scoped_feature_list_.InitAndEnableFeature(kPostDefaultAbandonmentPromo);
 
-  // Verify scenario where Chrome was never likely default browser. Promo should
-  // not be registered.
   VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
-
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-
-  Mock::VerifyAndClearExpectations(promos_manager_.get());
-  scene_state_.activationLevel = SceneActivationLevelBackground;
-
-  // Verify scenarios where Chrome is still likely default browser. Promo should
-  // not be registered.
-  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
-  NSDate* two_days_ago =
-      (base::Time::Now() - base::Days(2) + base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, two_days_ago);
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
   Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
-
-  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
-  NSDate* under_seven_days_ago =
-      (base::Time::Now() - base::Days(7) + base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, under_seven_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
-
-  // Verify scenarios where Chrome was likely default browser, but no longer is.
-  // Promo should be registered.
-  VerifyPromoRegistration({promos_manager::Promo::PostDefaultAbandonment});
-  NSDate* over_seven_days_ago =
-      (base::Time::Now() - base::Days(7) - base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, over_seven_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
-
-  VerifyPromoRegistration({promos_manager::Promo::PostDefaultAbandonment});
-  NSDate* twelve_days_ago =
-      (base::Time::Now() - base::Days(12) + base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, twelve_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
-
-  // Verify scenario where Chrome was likely default browser, but only a long
-  // time ago. Promo should not be registered.
-  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
-  NSDate* fifty_days_ago =
-      (base::Time::Now() - base::Days(50) + base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, fifty_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
 }
 
 TEST_F(DefaultBrowserPromoSceneAgentTest,
-       TestPostDefaultAbandonmentPromoCustomParamValues) {
+       TestPostDefaultAbandonmentPromoDefaultParamValues_TwoDaysAgo) {
+  scoped_feature_list_.InitAndEnableFeature(kPostDefaultAbandonmentPromo);
+  NSDate* two_days_ago =
+      (base::Time::Now() - base::Days(2) + base::Minutes(10)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, two_days_ago);
+
+  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoDefaultParamValues_UnderSevenDaysAgo) {
+  scoped_feature_list_.InitAndEnableFeature(kPostDefaultAbandonmentPromo);
+  NSDate* under_seven_days_ago =
+      (base::Time::Now() - base::Days(7) + base::Minutes(10)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, under_seven_days_ago);
+
+  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoDefaultParamValues_OverSevenDaysAgo) {
+  scoped_feature_list_.InitAndEnableFeature(kPostDefaultAbandonmentPromo);
+  NSDate* over_seven_days_ago =
+      (base::Time::Now() - base::Days(7) - base::Minutes(10)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, over_seven_days_ago);
+
+  VerifyPromoRegistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoDefaultParamValues_TwelveDaysAgo) {
+  scoped_feature_list_.InitAndEnableFeature(kPostDefaultAbandonmentPromo);
+  NSDate* twelve_days_ago =
+      (base::Time::Now() - base::Days(12) + base::Minutes(10)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, twelve_days_ago);
+
+  VerifyPromoRegistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoDefaultParamValues_FiftyDaysAgo) {
+  scoped_feature_list_.InitAndEnableFeature(kPostDefaultAbandonmentPromo);
+  NSDate* fifty_days_ago =
+      (base::Time::Now() - base::Days(50) + base::Minutes(10)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, fifty_days_ago);
+
+  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoCustomParamValues_NeverDefault) {
   scoped_feature_list_.InitAndEnableFeatureWithParameters(
       kPostDefaultAbandonmentPromo,
       {
@@ -411,86 +492,183 @@ TEST_F(DefaultBrowserPromoSceneAgentTest,
           {kPostDefaultAbandonmentIntervalEnd.name, "14"},
       });
 
-  // Verify scenario where Chrome was never likely default browser. Promo should
-  // not be registered.
   VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
   Mock::VerifyAndClearExpectations(promos_manager_.get());
-  scene_state_.activationLevel = SceneActivationLevelBackground;
+}
 
-  // Verify scenarios where Chrome is still likely default browser. Promo should
-  // not be registered.
-  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoCustomParamValues_TwoDaysAgo) {
+  scoped_feature_list_.InitAndEnableFeatureWithParameters(
+      kPostDefaultAbandonmentPromo,
+      {
+          {kPostDefaultAbandonmentIntervalStart.name, "35"},
+          {kPostDefaultAbandonmentIntervalEnd.name, "14"},
+      });
   NSDate* two_days_ago =
       (base::Time::Now() - base::Days(2) + base::Minutes(10)).ToNSDate();
   SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, two_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
 
   VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoCustomParamValues_UnderFourteenDaysAgo) {
+  scoped_feature_list_.InitAndEnableFeatureWithParameters(
+      kPostDefaultAbandonmentPromo,
+      {
+          {kPostDefaultAbandonmentIntervalStart.name, "35"},
+          {kPostDefaultAbandonmentIntervalEnd.name, "14"},
+      });
   NSDate* under_fourteen_days_ago =
       (base::Time::Now() - base::Days(14) + base::Minutes(10)).ToNSDate();
   SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, under_fourteen_days_ago);
+
+  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
   Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
+}
 
-  // Verify scenarios where Chrome was likely default browser, but no longer is.
-  // Promo should be registered.
-  VerifyPromoRegistration({promos_manager::Promo::PostDefaultAbandonment});
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoCustomParamValues_OverFourteenDaysAgo) {
+  scoped_feature_list_.InitAndEnableFeatureWithParameters(
+      kPostDefaultAbandonmentPromo,
+      {
+          {kPostDefaultAbandonmentIntervalStart.name, "35"},
+          {kPostDefaultAbandonmentIntervalEnd.name, "14"},
+      });
   NSDate* over_fourteen_days_ago =
       (base::Time::Now() - base::Days(14) - base::Minutes(10)).ToNSDate();
   SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, over_fourteen_days_ago);
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
 
   VerifyPromoRegistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoCustomParamValues_TwentyFiveDaysAgo) {
+  scoped_feature_list_.InitAndEnableFeatureWithParameters(
+      kPostDefaultAbandonmentPromo,
+      {
+          {kPostDefaultAbandonmentIntervalStart.name, "35"},
+          {kPostDefaultAbandonmentIntervalEnd.name, "14"},
+      });
   NSDate* twenty_five_days_ago =
       (base::Time::Now() - base::Days(25) + base::Minutes(10)).ToNSDate();
   SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, twenty_five_days_ago);
+
+  VerifyPromoRegistration({promos_manager::Promo::PostDefaultAbandonment});
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
   Mock::VerifyAndClearExpectations(promos_manager_.get());
-  ClearDefaultBrowserPromoData();
-  scene_state_.activationLevel = SceneActivationLevelBackground;
+}
 
-  // Verify scenario where Chrome was likely default browser, but only a long
-  // time ago. Promo should not be registered.
-  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestPostDefaultAbandonmentPromoCustomParamValues_FiftyDaysAgo) {
+  scoped_feature_list_.InitAndEnableFeatureWithParameters(
+      kPostDefaultAbandonmentPromo,
+      {
+          {kPostDefaultAbandonmentIntervalStart.name, "35"},
+          {kPostDefaultAbandonmentIntervalEnd.name, "14"},
+      });
   NSDate* fifty_days_ago =
       (base::Time::Now() - base::Days(50) + base::Minutes(10)).ToNSDate();
   SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, fifty_days_ago);
+
+  VerifyPromoDeregistration({promos_manager::Promo::PostDefaultAbandonment});
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
 }
 
-TEST_F(DefaultBrowserPromoSceneAgentTest, TestTriggerCriteriaExperiment) {
-  scoped_feature_list_.InitAndEnableFeature(
-      feature_engagement::kDefaultBrowserTriggerCriteriaExperiment);
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestMultipleCallsNoRegistrationChange) {
+  scoped_feature_list_.InitAndEnableFeature(kPostDefaultAbandonmentPromo);
 
-  // FET shouldn't be notified if the experiment has just been started.
-  EXPECT_CALL(*mock_tracker_,
-              NotifyEvent(feature_engagement::events::
-                              kDefaultBrowserPromoTriggerCriteriaConditionsMet))
+  NSDate* over_seven_days_ago = (base::Time::Now() - base::Days(8)).ToNSDate();
+  SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, over_seven_days_ago);
+
+  // First call should register the promo.
+  VerifyPromoRegistration({promos_manager::Promo::PostDefaultAbandonment});
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+
+  // Second call should not register or deregister the promo, as
+  // _foregroundPromoHandled remains YES after the first call, preventing
+  // further registration changes.
+  EXPECT_CALL(*promos_manager_.get(), RegisterPromoForSingleDisplay(_))
       .Times(0);
+  EXPECT_CALL(*promos_manager_.get(), DeregisterPromo(_)).Times(0);
   scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(mock_tracker_);
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestDefaultBrowserOffCyclePromoRegistration) {
+  scoped_feature_list_.InitAndEnableFeature(kIOSDefaultBrowserOffCyclePromo);
+  if (IsDefaultBrowserOffCyclePromoEnabled()) {
+    VerifyPromoRegistration({promos_manager::Promo::DefaultBrowserOffCycle});
+    EXPECT_CALL(*promos_manager_.get(),
+                DeregisterPromo(promos_manager::Promo::DefaultBrowser))
+        .Times(1);
+  } else {
+    VerifyPromoDeregistration({promos_manager::Promo::DefaultBrowserOffCycle});
+  }
+
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+TEST_F(DefaultBrowserPromoSceneAgentTest,
+       TestDefaultBrowserOffCyclePromoDeregistration) {
+  scoped_feature_list_.InitAndEnableFeature(kIOSDefaultBrowserOffCyclePromo);
+  LogOpenHTTPURLFromExternalURL();
+
+  VerifyAllDeregistration();
+
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  Mock::VerifyAndClearExpectations(promos_manager_.get());
+}
+
+// Test that the default status is correctly set to true with the right
+// timestamp.
+TEST_F(DefaultBrowserPromoSceneAgentTest, ShareDefaultStatusIsDefault) {
+  scoped_feature_list_.InitAndEnableFeature(kShareDefaultBrowserStatus);
+  base::subtle::ScopedTimeClockOverrides time_override(
+      &DefaultBrowserPromoSceneAgentTest::NowOverride, nullptr, nullptr);
+  base::Time now_override = base::Time::FromNSDate([NSDate date]);
+  SetNowOverride(now_override);
+
+  LogOpenHTTPURLFromExternalURL();
+
   scene_state_.activationLevel = SceneActivationLevelBackground;
 
-  // FET should be notified because it has been 21 days since the experiment
-  // started.
-  NSDate* over_twenty_one_days_ago =
-      (base::Time::Now() - base::Days(21) - base::Minutes(10)).ToNSDate();
-  SetObjectIntoStorageForKey(kTimestampTriggerCriteriaExperimentStarted,
-                             over_twenty_one_days_ago);
-  EXPECT_CALL(
-      *mock_tracker_,
-      NotifyEvent(feature_engagement::events::
-                      kDefaultBrowserPromoTriggerCriteriaConditionsMet));
-  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
-  Mock::VerifyAndClearExpectations(mock_tracker_);
+  NSUserDefaults* sharedDefaults = app_group::GetCommonGroupUserDefaults();
+  EXPECT_TRUE(
+      [sharedDefaults boolForKey:app_group::kChromeLikelyDefaultBrowser]);
+  NSDate* timestamp = [sharedDefaults
+      objectForKey:app_group::kChromeLikelyDefaultBrowserUpdateTimestamp];
+  EXPECT_TRUE(timestamp);
+  EXPECT_EQ(base::Time::FromNSDate(timestamp), now_override);
+}
+
+// Test that the default status is correctly set to false with the right
+// timestamp.
+TEST_F(DefaultBrowserPromoSceneAgentTest, ShareDefaultStatusIsNotDefault) {
+  scoped_feature_list_.InitAndEnableFeature(kShareDefaultBrowserStatus);
+  base::subtle::ScopedTimeClockOverrides time_override(
+      &DefaultBrowserPromoSceneAgentTest::NowOverride, nullptr, nullptr);
+  base::Time now_override = base::Time::FromNSDate([NSDate date]);
+  SetNowOverride(now_override);
+
   scene_state_.activationLevel = SceneActivationLevelBackground;
+
+  NSUserDefaults* sharedDefaults = app_group::GetCommonGroupUserDefaults();
+  EXPECT_FALSE(
+      [sharedDefaults boolForKey:app_group::kChromeLikelyDefaultBrowser]);
+  NSDate* timestamp = [sharedDefaults
+      objectForKey:app_group::kChromeLikelyDefaultBrowserUpdateTimestamp];
+  EXPECT_TRUE(timestamp);
+  EXPECT_EQ(base::Time::FromNSDate(timestamp), now_override);
 }

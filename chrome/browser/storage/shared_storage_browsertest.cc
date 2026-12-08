@@ -9,15 +9,16 @@
 #include <tuple>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/json/json_reader.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_base.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/to_string.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -37,7 +38,6 @@
 #include "components/content_settings/core/browser/content_settings_pref_provider.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
 #include "components/content_settings/core/common/content_settings.h"
-#include "components/content_settings/core/common/content_settings_partition_key.h"
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/pref_names.h"
@@ -84,7 +84,7 @@
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "chrome/browser/extensions/extension_browsertest.h"
-#include "chrome/browser/extensions/extension_service.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/test/test_extension_dir.h"
 #endif
 
@@ -259,8 +259,8 @@ int GetSampleCountForHistogram(const std::string& histogram_name) {
   histogram->WriteJSON(
       &json_output,
       base::JSONVerbosityLevel::JSON_VERBOSITY_LEVEL_OMIT_BUCKETS);
-  std::optional<base::Value::Dict> json_dict =
-      base::JSONReader::ReadDict(json_output);
+  std::optional<base::DictValue> json_dict = base::JSONReader::ReadDict(
+      json_output, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (!json_dict) {
     LOG(ERROR) << "Error parsing JSON of histogram data";
     return 0;
@@ -527,7 +527,7 @@ class SharedStorageChromeBrowserTestBase : public PlatformBrowserTest {
     main_url_ = https_server()->GetURL(kMainHost, kSimplePagePath);
     SetThirdPartyCookieSetting(main_url_);
     MaybeEnrollMainHost(main_url_);
-    EXPECT_TRUE(NavigateToURL(GetActiveWebContents(), main_url_));
+    EXPECT_TRUE(content::NavigateToURL(GetActiveWebContents(), main_url_));
   }
 
   void
@@ -540,7 +540,7 @@ class SharedStorageChromeBrowserTestBase : public PlatformBrowserTest {
     }
     SetThirdPartyCookieSetting(main_url_);
     SetAttestationsMap(MakeSharedStoragePrivacySandboxAttestationsMap(urls));
-    EXPECT_TRUE(NavigateToURL(GetActiveWebContents(), main_url_));
+    EXPECT_TRUE(content::NavigateToURL(GetActiveWebContents(), main_url_));
   }
 
   void SetSiteException(const GURL& url, ContentSetting content_setting) {
@@ -552,8 +552,7 @@ class SharedStorageChromeBrowserTestBase : public PlatformBrowserTest {
     provider->SetWebsiteSetting(
         ContentSettingsPattern::FromURL(url),
         ContentSettingsPattern::Wildcard(), ContentSettingsType::COOKIES,
-        base::Value(content_setting), /*constraints=*/{},
-        content_settings::PartitionKey::GetDefaultForTesting());
+        base::Value(content_setting), /*constraints=*/{});
   }
 
   void AddSimpleModule(const content::ToRenderFrameHost& execution_target) {
@@ -642,7 +641,7 @@ class SharedStorageChromeBrowserTestBase : public PlatformBrowserTest {
           last_script_message,
           base::UTF16ToUTF8(script_console_observer.messages()[0].message));
 
-      return result.error.empty();
+      return result.is_ok();
     }
     EXPECT_TRUE(
         ExecJs(execution_target,
@@ -680,7 +679,7 @@ class SharedStorageChromeBrowserTestBase : public PlatformBrowserTest {
     EXPECT_EQ(last_script_message,
               base::UTF16ToUTF8(script_console_observer.messages()[0].message));
 
-    if (!result.error.empty()) {
+    if (!result.is_ok()) {
       return false;
     }
 
@@ -979,7 +978,7 @@ class SharedStoragePrefBrowserTest
     WaitForHistograms({kTimingDocumentRunHistogram});
     histogram_tester_.ExpectTotalCount(kTimingDocumentRunHistogram, 1);
 
-    return result.error.empty();
+    return result.is_ok();
   }
 
  private:
@@ -1057,9 +1056,10 @@ IN_PROC_BROWSER_TEST_P(SharedStoragePrefBrowserTest, AddModule) {
 
   if (!SuccessExpected()) {
     // Shared Storage will be disabled.
-    EXPECT_TRUE(base::StartsWith(
-        result.error, GetSharedStorageAddModuleDisabledErrorMessage()));
-    VerifyDebugErrorMessage(result.error);
+    EXPECT_TRUE(
+        base::StartsWith(result.ExtractError(),
+                         GetSharedStorageAddModuleDisabledErrorMessage()));
+    VerifyDebugErrorMessage(result.ExtractError());
     EXPECT_EQ(0u, console_observer.messages().size());
 
     WaitForHistograms({kErrorTypeHistogram});
@@ -1080,7 +1080,7 @@ IN_PROC_BROWSER_TEST_P(SharedStoragePrefBrowserTest, AddModule) {
 
   // Privacy Sandbox is enabled and 3P cookies are allowed, so Shared Storage
   // should be allowed.
-  EXPECT_TRUE(result.error.empty());
+  EXPECT_TRUE(result.is_ok());
   EXPECT_EQ(1u, console_observer.messages().size());
   EXPECT_EQ("Finish executing simple_module.js",
             base::UTF16ToUTF8(console_observer.messages()[0].message));
@@ -1128,9 +1128,9 @@ IN_PROC_BROWSER_TEST_P(SharedStoragePrefBrowserTest, RunOperation) {
 
   if (!SuccessExpected()) {
     // Shared Storage will be disabled.
-    EXPECT_TRUE(base::StartsWith(run_op_result.error,
+    EXPECT_TRUE(base::StartsWith(run_op_result.ExtractError(),
                                  GetSharedStorageDisabledErrorMessage()));
-    VerifyDebugErrorMessage(run_op_result.error);
+    VerifyDebugErrorMessage(run_op_result.ExtractError());
 
     WaitForHistogramsWithSampleCounts(
         {std::make_tuple(kErrorTypeHistogram, 2)});
@@ -1151,7 +1151,7 @@ IN_PROC_BROWSER_TEST_P(SharedStoragePrefBrowserTest, RunOperation) {
 
   // Privacy Sandbox is enabled and 3P cookies are allowed, so Shared Storage
   // should be allowed.
-  EXPECT_TRUE(run_op_result.error.empty());
+  EXPECT_TRUE(run_op_result.is_ok());
   EXPECT_EQ(1u, run_op_console_observer.messages().size());
   EXPECT_EQ("Finish executing \'test-operation\'",
             base::UTF16ToUTF8(run_op_console_observer.messages()[0].message));
@@ -1234,9 +1234,9 @@ IN_PROC_BROWSER_TEST_P(SharedStoragePrefBrowserTest, RunURLSelectionOperation) {
   if (!SuccessExpected()) {
     // Shared Storage will be disabled.
     EXPECT_TRUE(
-        base::StartsWith(run_url_op_result.error,
+        base::StartsWith(run_url_op_result.ExtractError(),
                          GetSharedStorageSelectURLDisabledErrorMessage()));
-    VerifyDebugErrorMessage(run_url_op_result.error);
+    VerifyDebugErrorMessage(run_url_op_result.ExtractError());
 
     WaitForHistogramsWithSampleCounts(
         {std::make_tuple(kErrorTypeHistogram, 2)});
@@ -1259,7 +1259,7 @@ IN_PROC_BROWSER_TEST_P(SharedStoragePrefBrowserTest, RunURLSelectionOperation) {
 
   // Privacy Sandbox is enabled and 3P cookies are allowed, so Shared Storage
   // should be allowed.
-  EXPECT_TRUE(run_url_op_result.error.empty());
+  EXPECT_TRUE(run_url_op_result.is_ok());
   std::optional<GURL> observed_urn_uuid = config_observer.GetUrnUuid();
   EXPECT_TRUE(observed_urn_uuid.has_value());
   EXPECT_TRUE(blink::IsValidUrnUuidURL(observed_urn_uuid.value()));
@@ -1298,15 +1298,15 @@ IN_PROC_BROWSER_TEST_P(SharedStoragePrefBrowserTest, Set) {
 
   if (!SuccessExpected()) {
     // Shared Storage will be disabled.
-    EXPECT_TRUE(base::StartsWith(set_result.error,
+    EXPECT_TRUE(base::StartsWith(set_result.ExtractError(),
                                  GetSharedStorageDisabledErrorMessage()));
-    VerifyDebugErrorMessage(set_result.error);
+    VerifyDebugErrorMessage(set_result.ExtractError());
     return;
   }
 
   // Privacy Sandbox is enabled and 3P cookies are allowed, so Shared Storage
   // should be allowed.
-  EXPECT_TRUE(set_result.error.empty());
+  EXPECT_TRUE(set_result.is_ok());
 
   WaitForHistograms({kTimingDocumentSetHistogram});
   histogram_tester_.ExpectTotalCount(kTimingDocumentSetHistogram, 1);
@@ -1322,15 +1322,15 @@ IN_PROC_BROWSER_TEST_P(SharedStoragePrefBrowserTest, Append) {
 
   if (!SuccessExpected()) {
     // Shared Storage will be disabled.
-    EXPECT_TRUE(base::StartsWith(append_result.error,
+    EXPECT_TRUE(base::StartsWith(append_result.ExtractError(),
                                  GetSharedStorageDisabledErrorMessage()));
-    VerifyDebugErrorMessage(append_result.error);
+    VerifyDebugErrorMessage(append_result.ExtractError());
     return;
   }
 
   // Privacy Sandbox is enabled and 3P cookies are allowed, so Shared Storage
   // should be allowed.
-  EXPECT_TRUE(append_result.error.empty());
+  EXPECT_TRUE(append_result.is_ok());
 
   WaitForHistograms({kTimingDocumentAppendHistogram});
   histogram_tester_.ExpectTotalCount(kTimingDocumentAppendHistogram, 1);
@@ -1346,15 +1346,15 @@ IN_PROC_BROWSER_TEST_P(SharedStoragePrefBrowserTest, Delete) {
 
   if (!SuccessExpected()) {
     // Shared Storage will be disabled.
-    EXPECT_TRUE(base::StartsWith(delete_result.error,
+    EXPECT_TRUE(base::StartsWith(delete_result.ExtractError(),
                                  GetSharedStorageDisabledErrorMessage()));
-    VerifyDebugErrorMessage(delete_result.error);
+    VerifyDebugErrorMessage(delete_result.ExtractError());
     return;
   }
 
   // Privacy Sandbox is enabled and 3P cookies are allowed, so Shared Storage
   // should be allowed.
-  EXPECT_TRUE(delete_result.error.empty());
+  EXPECT_TRUE(delete_result.is_ok());
 
   WaitForHistograms({kTimingDocumentDeleteHistogram});
   histogram_tester_.ExpectTotalCount(kTimingDocumentDeleteHistogram, 1);
@@ -1370,15 +1370,15 @@ IN_PROC_BROWSER_TEST_P(SharedStoragePrefBrowserTest, Clear) {
 
   if (!SuccessExpected()) {
     // Shared Storage will be disabled.
-    EXPECT_TRUE(base::StartsWith(clear_result.error,
+    EXPECT_TRUE(base::StartsWith(clear_result.ExtractError(),
                                  GetSharedStorageDisabledErrorMessage()));
-    VerifyDebugErrorMessage(clear_result.error);
+    VerifyDebugErrorMessage(clear_result.ExtractError());
     return;
   }
 
   // Privacy Sandbox is enabled and 3P cookies are allowed, so Shared Storage
   // should be allowed.
-  EXPECT_TRUE(clear_result.error.empty());
+  EXPECT_TRUE(clear_result.is_ok());
 
   WaitForHistograms({kTimingDocumentClearHistogram});
   histogram_tester_.ExpectTotalCount(kTimingDocumentClearHistogram, 1);
@@ -2251,7 +2251,7 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
                     "    at __const_std::string&_script__:1:24):\n",
                     "        {sharedStorage.worklet.addModule(\"", invalid_url,
                     "\")\n", "                               ^^^^^\n"}),
-      result.error);
+      result.ExtractError());
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -2272,7 +2272,7 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
   EXPECT_EQ(
       base::StrCat({"a JavaScript error: \"OperationError: Failed to load ",
                     script_url.spec(), " HTTP status = 404 Not Found.\"\n"}),
-      result.error);
+      result.ExtractError());
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -2294,7 +2294,7 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
       base::StrCat(
           {"a JavaScript error: \"OperationError: Unexpected redirect on ",
            script_url.spec(), ".\"\n"}),
-      result.error);
+      result.ExtractError());
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -2308,13 +2308,12 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
 
   GURL script_url =
       https_server()->GetURL(kMainHost, "/shared_storage/erroneous_module.js");
-  content::EvalJsResult result = content::EvalJs(
-      GetActiveWebContents(),
-      content::JsReplace("sharedStorage.worklet.addModule($1)", script_url));
-
   EXPECT_THAT(
-      result.error,
-      testing::HasSubstr("ReferenceError: undefinedVariable is not defined"));
+      content::EvalJs(GetActiveWebContents(),
+                      content::JsReplace("sharedStorage.worklet.addModule($1)",
+                                         script_url)),
+      content::EvalJsResult::ErrorIs(testing::HasSubstr(
+          "ReferenceError: undefinedVariable is not defined")));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -2338,13 +2337,12 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
   EXPECT_TRUE(content::ExecJs(
       GetActiveWebContents(),
       content::JsReplace("sharedStorage.worklet.addModule($1)", script_url)));
-  content::EvalJsResult result = content::EvalJs(
-      GetActiveWebContents(),
-      content::JsReplace("sharedStorage.worklet.addModule($1)", script_url));
-
   EXPECT_THAT(
-      result.error,
-      testing::HasSubstr("addModule() can only be invoked once per worklet"));
+      content::EvalJs(GetActiveWebContents(),
+                      content::JsReplace("sharedStorage.worklet.addModule($1)",
+                                         script_url)),
+      content::EvalJsResult::ErrorIs(testing::HasSubstr(
+          "addModule() can only be invoked once per worklet")));
 
   WaitForHistogramsWithSampleCounts(
       {std::make_tuple(kTimingDocumentAddModuleHistogram, 1),
@@ -2365,15 +2363,13 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
 IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest, Run_NotLoadedError) {
   Set3rdPartyCookieAndMainHostAttestationSettingsThenNavigateToMainHostPage();
 
-  content::EvalJsResult result = content::EvalJs(GetActiveWebContents(), R"(
+  EXPECT_THAT(
+      content::EvalJs(GetActiveWebContents(), R"(
       sharedStorage.run(
           'test-operation', {data: {}});
-    )");
-
-  EXPECT_THAT(
-      result.error,
-      testing::HasSubstr(
-          "sharedStorage.worklet.addModule() has to be called before run()"));
+    )"),
+      content::EvalJsResult::ErrorIs(testing::HasSubstr(
+          "sharedStorage.worklet.addModule() has to be called before run()")));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -2538,7 +2534,7 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
   EXPECT_TRUE(ExecJs(GetActiveWebContents(),
                      content::JsReplace("window.resolveSelectURLToConfig = $1;",
                                         ResolveSelectURLToConfig())));
-  content::EvalJsResult result = EvalJs(GetActiveWebContents(), R"(
+  EXPECT_THAT(EvalJs(GetActiveWebContents(), R"(
         (async function() {
           window.select_url_result = await sharedStorage.selectURL(
             'test-url-selection-operation-1',
@@ -2558,11 +2554,10 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
           }
           return window.select_url_result;
         })()
-      )");
-
-  EXPECT_THAT(result.error,
-              testing::HasSubstr("sharedStorage.worklet.addModule() has to be "
-                                 "called before selectURL()"));
+      )"),
+              content::EvalJsResult::ErrorIs(testing::HasSubstr(
+                  "sharedStorage.worklet.addModule() has to be "
+                  "called before selectURL()")));
 
   WaitForHistograms({kErrorTypeHistogram});
 
@@ -2954,8 +2949,8 @@ IN_PROC_BROWSER_TEST_P(
           "sharedStorage.createWorklet($1, {dataOrigin: 'script-origin'})",
           script_url));
 
-  EXPECT_TRUE(base::StartsWith(
-      result.error, GetSharedStorageAddModuleDisabledErrorMessage()));
+  EXPECT_THAT(result, content::EvalJsResult::ErrorIs(testing::StartsWith(
+                          GetSharedStorageAddModuleDisabledErrorMessage())));
 
   EXPECT_EQ(0u, content::GetAttachedSharedStorageWorkletHostsCount(
                     GetActiveWebContents()
@@ -3033,7 +3028,7 @@ IN_PROC_BROWSER_TEST_P(
           script_url));
 
   EXPECT_TRUE(base::StartsWith(
-      result.error, GetSharedStorageAddModuleDisabledErrorMessage()));
+      result.ExtractError(), GetSharedStorageAddModuleDisabledErrorMessage()));
 
   EXPECT_EQ(0u, content::GetAttachedSharedStorageWorkletHostsCount(
                     GetActiveWebContents()
@@ -3087,7 +3082,7 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
       )");
 
   EXPECT_TRUE(base::StartsWith(
-      result.error, GetSharedStorageSelectURLDisabledErrorMessage()));
+      result.ExtractError(), GetSharedStorageSelectURLDisabledErrorMessage()));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectBucketCount(
@@ -3187,8 +3182,8 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
         window.testWorklet.run('test-operation')
       )");
 
-  EXPECT_TRUE(
-      base::StartsWith(result.error, GetSharedStorageDisabledErrorMessage()));
+  EXPECT_TRUE(base::StartsWith(result.ExtractError(),
+                               GetSharedStorageDisabledErrorMessage()));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectBucketCount(
@@ -3262,16 +3257,16 @@ IN_PROC_BROWSER_TEST_P(
           content::SharedStorageCrossOriginWorkletResponseHeaderReplacement(
               "", "Shared-Storage-Cross-Origin-Worklet-Allowed: ?1")));
 
-  content::EvalJsResult result =
+  EXPECT_THAT(
       content::EvalJs(GetActiveWebContents(), content::JsReplace(R"(
         (async function() {
           window.testWorklet = await sharedStorage.createWorklet($1,
             {dataOrigin: 'script-origin'});
         })()
       )",
-                                                                 script_url));
-
-  EXPECT_THAT(result.error, testing::HasSubstr("Error: Failed to load"));
+                                                                 script_url)),
+      content::EvalJsResult::ErrorIs(
+          testing::HasSubstr("Error: Failed to load")));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -3294,16 +3289,16 @@ IN_PROC_BROWSER_TEST_P(
           content::SharedStorageCrossOriginWorkletResponseHeaderReplacement(
               "Access-Control-Allow-Origin: *", "")));
 
-  content::EvalJsResult result =
+  EXPECT_THAT(
       content::EvalJs(GetActiveWebContents(), content::JsReplace(R"(
         (async function() {
           window.testWorklet = await sharedStorage.createWorklet($1,
             {dataOrigin: 'script-origin'});
         })()
       )",
-                                                                 script_url));
-
-  EXPECT_THAT(result.error, testing::HasSubstr("Error: Failed to load"));
+                                                                 script_url)),
+      content::EvalJsResult::ErrorIs(
+          testing::HasSubstr("Error: Failed to load")));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -3322,16 +3317,16 @@ IN_PROC_BROWSER_TEST_P(
   GURL script_url = https_server()->GetURL(
       kCrossOriginHost, "/shared_storage/nonexistent_module.js");
 
-  content::EvalJsResult result =
+  EXPECT_THAT(
       content::EvalJs(GetActiveWebContents(), content::JsReplace(R"(
         (async function() {
           window.testWorklet = await sharedStorage.createWorklet($1,
             {dataOrigin: 'script-origin'});
         })()
       )",
-                                                                 script_url));
-
-  EXPECT_THAT(result.error, testing::HasSubstr("Error: Failed to load"));
+                                                                 script_url)),
+      content::EvalJsResult::ErrorIs(
+          testing::HasSubstr("Error: Failed to load")));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -3405,7 +3400,7 @@ IN_PROC_BROWSER_TEST_P(
       content::JsReplace("sharedStorage.createWorklet($1)", script_url));
 
   EXPECT_TRUE(base::StartsWith(
-      result.error, GetSharedStorageAddModuleDisabledErrorMessage()));
+      result.ExtractError(), GetSharedStorageAddModuleDisabledErrorMessage()));
 
   EXPECT_EQ(0u, content::GetAttachedSharedStorageWorkletHostsCount(
                     GetActiveWebContents()
@@ -3444,7 +3439,7 @@ IN_PROC_BROWSER_TEST_P(
                                                                  script_url));
 
   EXPECT_TRUE(base::StartsWith(
-      result.error, GetSharedStorageAddModuleDisabledErrorMessage()));
+      result.ExtractError(), GetSharedStorageAddModuleDisabledErrorMessage()));
 
   EXPECT_EQ(0u, content::GetAttachedSharedStorageWorkletHostsCount(
                     GetActiveWebContents()
@@ -3470,15 +3465,15 @@ IN_PROC_BROWSER_TEST_P(
           content::SharedStorageCrossOriginWorkletResponseHeaderReplacement(
               "", "")));
 
-  content::EvalJsResult result =
+  EXPECT_THAT(
       content::EvalJs(GetActiveWebContents(), content::JsReplace(R"(
         (async function() {
           await sharedStorage.createWorklet($1);
         })()
       )",
-                                                                 script_url));
-
-  EXPECT_THAT(result.error, testing::HasSubstr("Error: Failed to load"));
+                                                                 script_url)),
+      content::EvalJsResult::ErrorIs(
+          testing::HasSubstr("Error: Failed to load")));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -3551,7 +3546,7 @@ IN_PROC_BROWSER_TEST_P(
           script_url));
 
   EXPECT_TRUE(base::StartsWith(
-      result.error, GetSharedStorageAddModuleDisabledErrorMessage()));
+      result.ExtractError(), GetSharedStorageAddModuleDisabledErrorMessage()));
 
   EXPECT_EQ(0u, content::GetAttachedSharedStorageWorkletHostsCount(
                     GetActiveWebContents()
@@ -3590,7 +3585,7 @@ IN_PROC_BROWSER_TEST_P(
                                                                  script_url));
 
   EXPECT_TRUE(base::StartsWith(
-      result.error, GetSharedStorageAddModuleDisabledErrorMessage()));
+      result.ExtractError(), GetSharedStorageAddModuleDisabledErrorMessage()));
 
   EXPECT_EQ(0u, content::GetAttachedSharedStorageWorkletHostsCount(
                     GetActiveWebContents()
@@ -3616,15 +3611,15 @@ IN_PROC_BROWSER_TEST_P(
           content::SharedStorageCrossOriginWorkletResponseHeaderReplacement(
               "", "")));
 
-  content::EvalJsResult result =
+  EXPECT_THAT(
       content::EvalJs(GetActiveWebContents(), content::JsReplace(R"(
         (async function() {
           await sharedStorage.createWorklet($1, {dataOrigin: 'context-origin'});
         })()
       )",
-                                                                 script_url));
-
-  EXPECT_THAT(result.error, testing::HasSubstr("Error: Failed to load"));
+                                                                 script_url)),
+      content::EvalJsResult::ErrorIs(
+          testing::HasSubstr("Error: Failed to load")));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -3696,7 +3691,7 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
       content::JsReplace("sharedStorage.worklet.addModule($1)", script_url));
 
   EXPECT_TRUE(base::StartsWith(
-      result.error, GetSharedStorageAddModuleDisabledErrorMessage()));
+      result.ExtractError(), GetSharedStorageAddModuleDisabledErrorMessage()));
 
   EXPECT_EQ(0u, content::GetAttachedSharedStorageWorkletHostsCount(
                     GetActiveWebContents()
@@ -3735,7 +3730,7 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
       content::JsReplace("sharedStorage.worklet.addModule($1)", script_url));
 
   EXPECT_TRUE(base::StartsWith(
-      result.error, GetSharedStorageAddModuleDisabledErrorMessage()));
+      result.ExtractError(), GetSharedStorageAddModuleDisabledErrorMessage()));
 
   EXPECT_EQ(0u, content::GetAttachedSharedStorageWorkletHostsCount(
                     GetActiveWebContents()
@@ -3771,7 +3766,7 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
       content::JsReplace("sharedStorage.worklet.addModule($1)", script_url));
 
   EXPECT_TRUE(base::StartsWith(
-      result.error, GetSharedStorageAddModuleDisabledErrorMessage()));
+      result.ExtractError(), GetSharedStorageAddModuleDisabledErrorMessage()));
 
   EXPECT_EQ(0u, content::GetAttachedSharedStorageWorkletHostsCount(
                     GetActiveWebContents()
@@ -3797,11 +3792,12 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
           content::SharedStorageCrossOriginWorkletResponseHeaderReplacement(
               "", "")));
 
-  content::EvalJsResult result = content::EvalJs(
-      GetActiveWebContents(),
-      content::JsReplace("sharedStorage.worklet.addModule($1)", script_url));
-
-  EXPECT_THAT(result.error, testing::HasSubstr("Error: Failed to load"));
+  EXPECT_THAT(
+      content::EvalJs(GetActiveWebContents(),
+                      content::JsReplace("sharedStorage.worklet.addModule($1)",
+                                         script_url)),
+      content::EvalJsResult::ErrorIs(
+          testing::HasSubstr("Error: Failed to load")));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -3819,11 +3815,12 @@ IN_PROC_BROWSER_TEST_P(SharedStorageChromeBrowserTest,
   GURL script_url = https_server()->GetURL(
       kCrossOriginHost, "/shared_storage/nonexistent_module.js");
 
-  content::EvalJsResult result = content::EvalJs(
-      GetActiveWebContents(),
-      content::JsReplace("sharedStorage.worklet.addModule($1)", script_url));
-
-  EXPECT_THAT(result.error, testing::HasSubstr("Error: Failed to load"));
+  EXPECT_THAT(
+      content::EvalJs(GetActiveWebContents(),
+                      content::JsReplace("sharedStorage.worklet.addModule($1)",
+                                         script_url)),
+      content::EvalJsResult::ErrorIs(
+          testing::HasSubstr("Error: Failed to load")));
 
   WaitForHistograms({kErrorTypeHistogram});
   histogram_tester_.ExpectUniqueSample(
@@ -4251,7 +4248,7 @@ class SharedStorageFencedFrameChromeBrowserTest
     SetAttestationsMap(
         MakeSharedStoragePrivacySandboxAttestationsMap(std::vector<GURL>(
             {main_url_, iframe_url_, new_page_url1_, new_page_url2_})));
-    EXPECT_TRUE(NavigateToURL(GetActiveWebContents(), main_url_));
+    EXPECT_TRUE(content::NavigateToURL(GetActiveWebContents(), main_url_));
   }
 
   content::RenderFrameHost* SelectURLAndCreateFencedFrame(
@@ -4314,7 +4311,7 @@ class SharedStorageFencedFrameChromeBrowserTest
       )");
 
     EXPECT_TRUE(run_url_op_console_observer.Wait());
-    EXPECT_TRUE(run_url_op_result.error.empty());
+    EXPECT_TRUE(run_url_op_result.is_ok());
     const std::optional<GURL>& observed_urn_uuid = config_observer.GetUrnUuid();
     EXPECT_TRUE(observed_urn_uuid.has_value());
     EXPECT_TRUE(blink::IsValidUrnUuidURL(observed_urn_uuid.value()));
@@ -4766,22 +4763,15 @@ IN_PROC_BROWSER_TEST_P(
       sharedStorage.set('customKey', 'customValue');
     )");
 
-  if (!AllowThirdPartyCookies()) {
-    // Enable block of all third party cookies in the tracking protection
-    // setting.
-    GetProfile()->GetPrefs()->SetBoolean(prefs::kBlockAll3pcToggleEnabled,
-                                         true);
-  }
-
   if (SharedStorageSuccessExpected()) {
-    EXPECT_TRUE(set_result.error.empty());
+    EXPECT_TRUE(set_result.is_ok());
     WaitForHistograms({kTimingDocumentSetHistogram});
     histogram_tester_.ExpectTotalCount(kTimingDocumentSetHistogram, 1);
   } else {
     // Shared Storage will be disabled.
-    EXPECT_TRUE(base::StartsWith(set_result.error,
+    EXPECT_TRUE(base::StartsWith(set_result.ExtractError(),
                                  GetSharedStorageDisabledErrorMessage()));
-    VerifyDebugErrorMessage(set_result.error);
+    VerifyDebugErrorMessage(set_result.ExtractError());
   }
 
   // Set up console observer.
@@ -4799,13 +4789,14 @@ IN_PROC_BROWSER_TEST_P(
   if (SuccessExpectedForFencedStorageReadWhenUntrustedNetworkAccessRevoked()) {
     // Fenced storage read is disabled when untrusted network access is not
     // revoked.
-    ASSERT_FALSE(get_result.error.empty());
-    EXPECT_TRUE(base::StartsWith(
-        get_result.error, GetFencedStorageReadWithoutRevokeNetworkMessage()));
+    ASSERT_FALSE(get_result.is_ok());
+    EXPECT_TRUE(
+        base::StartsWith(get_result.ExtractError(),
+                         GetFencedStorageReadWithoutRevokeNetworkMessage()));
     EXPECT_TRUE(console_observer.messages().empty());
   } else if (!AllowThirdPartyCookies()) {
     // Fenced storage read is disabled. A JavaScript error is shown.
-    EXPECT_TRUE(base::StartsWith(get_result.error,
+    EXPECT_TRUE(base::StartsWith(get_result.ExtractError(),
                                  GetFencedStorageReadDisabledMessage()));
 
     // Fenced storage read is disabled when all third party cookies are blocked.
@@ -4818,7 +4809,7 @@ IN_PROC_BROWSER_TEST_P(
              EnforcementAndEnrollmentStatus::
                  kAttestationsEnforcedMainHostUnenrolled) {
     // Fenced storage read is disabled. A JavaScript error is shown.
-    EXPECT_TRUE(base::StartsWith(get_result.error,
+    EXPECT_TRUE(base::StartsWith(get_result.ExtractError(),
                                  GetFencedStorageReadDisabledMessage()));
 
     // Fenced storage read is disabled when the accessing site is not enrolled.
@@ -4832,7 +4823,7 @@ IN_PROC_BROWSER_TEST_P(
   } else {
     // Fenced storage read is disabled. A JavaScript error is shown.
     ASSERT_FALSE(EnablePrivacySandbox());
-    EXPECT_TRUE(base::StartsWith(get_result.error,
+    EXPECT_TRUE(base::StartsWith(get_result.ExtractError(),
                                  GetFencedStorageReadDisabledMessage()));
   }
 }
@@ -4850,22 +4841,15 @@ IN_PROC_BROWSER_TEST_P(
       sharedStorage.set('customKey', 'customValue');
     )");
 
-  if (!AllowThirdPartyCookies()) {
-    // Enable block of all third party cookies in the tracking protection
-    // setting.
-    GetProfile()->GetPrefs()->SetBoolean(prefs::kBlockAll3pcToggleEnabled,
-                                         true);
-  }
-
   if (SharedStorageSuccessExpected()) {
-    EXPECT_TRUE(set_result.error.empty());
+    EXPECT_TRUE(set_result.is_ok());
     WaitForHistograms({kTimingDocumentSetHistogram});
     histogram_tester_.ExpectTotalCount(kTimingDocumentSetHistogram, 1);
   } else {
     // Shared Storage will be disabled.
-    EXPECT_TRUE(base::StartsWith(set_result.error,
+    EXPECT_TRUE(base::StartsWith(set_result.ExtractError(),
                                  GetSharedStorageDisabledErrorMessage()));
-    VerifyDebugErrorMessage(set_result.error);
+    VerifyDebugErrorMessage(set_result.ExtractError());
   }
 
   // Set up console observer.
@@ -4887,14 +4871,14 @@ IN_PROC_BROWSER_TEST_P(
 
   if (SuccessExpectedForFencedStorageReadWhenUntrustedNetworkAccessRevoked()) {
     // Fenced storage read is allowed when untrusted network access is revoked.
-    ASSERT_TRUE(get_result.error.empty());
+    ASSERT_TRUE(get_result.is_ok());
     EXPECT_EQ(get_result.ExtractString(), "customValue");
     EXPECT_TRUE(console_observer.messages().empty());
     WaitForHistograms({kTimingDocumentGetHistogram});
     histogram_tester_.ExpectTotalCount(kTimingDocumentGetHistogram, 1);
   } else if (!AllowThirdPartyCookies()) {
     // Fenced storage read is disabled. A JavaScript error is shown.
-    EXPECT_TRUE(base::StartsWith(get_result.error,
+    EXPECT_TRUE(base::StartsWith(get_result.ExtractError(),
                                  GetFencedStorageReadDisabledMessage()));
 
     // Fenced storage read is disabled when all third party cookies are blocked.
@@ -4907,7 +4891,7 @@ IN_PROC_BROWSER_TEST_P(
              EnforcementAndEnrollmentStatus::
                  kAttestationsEnforcedMainHostUnenrolled) {
     // Fenced storage read is disabled. A JavaScript error is shown.
-    EXPECT_TRUE(base::StartsWith(get_result.error,
+    EXPECT_TRUE(base::StartsWith(get_result.ExtractError(),
                                  GetFencedStorageReadDisabledMessage()));
 
     // Fenced storage read is disabled when the accessing site is not enrolled.
@@ -4922,7 +4906,7 @@ IN_PROC_BROWSER_TEST_P(
     // Fenced storage read is disabled. A JavaScript
     // error is shown.
     ASSERT_FALSE(EnablePrivacySandbox());
-    EXPECT_TRUE(base::StartsWith(get_result.error,
+    EXPECT_TRUE(base::StartsWith(get_result.ExtractError(),
                                  GetFencedStorageReadDisabledMessage()));
   }
 }
@@ -4992,8 +4976,8 @@ IN_PROC_BROWSER_TEST_P(SharedStorageHeaderPrefBrowserTest, Basic) {
       content::EvalJsOptions::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
 
   response.WaitForRequest();
-  ASSERT_TRUE(base::Contains(response.http_request()->headers,
-                             "Sec-Shared-Storage-Writable"));
+  ASSERT_TRUE(
+      response.http_request()->headers.contains("Sec-Shared-Storage-Writable"));
   EXPECT_EQ(response.http_request()->content, "");
   response.Send(
       /*http_status=*/net::HTTP_OK,
@@ -5192,24 +5176,24 @@ class SharedStorageExtensionBrowserTest
     extensions::TestExtensionDir test_dir;
 
     auto manifest =
-        base::Value::Dict()
+        base::DictValue()
             .Set("name", "Shared Storage Header Modifier")
             .Set("version", "1")
             .Set("manifest_version", 3)
             .Set("permissions",
-                 base::Value::List()
+                 base::ListValue()
                      .Append("declarativeNetRequest")
                      .Append("declarativeNetRequestWithHostAccess"))
-            .Set("host_permissions", base::Value::List().Append("<all_urls>"))
+            .Set("host_permissions", base::ListValue().Append("<all_urls>"))
             .Set("background",
-                 base::Value::Dict().Set("service_worker", "background.js"));
+                 base::DictValue().Set("service_worker", "background.js"));
 
     test_dir.WriteManifest(manifest);
 
     std::string operation = value_to_set ? "set" : "remove";
 
     auto request_header_dict =
-        base::Value::Dict()
+        base::DictValue()
             .Set("header", "Sec-Shared-Storage-Data-Origin")
             .Set("operation", operation);
 
@@ -5217,19 +5201,19 @@ class SharedStorageExtensionBrowserTest
       request_header_dict.Set("value", *value_to_set);
     }
 
-    auto rules = base::Value::List().Append(
-        base::Value::Dict()
+    auto rules = base::ListValue().Append(
+        base::DictValue()
             .Set("id", 1)
             .Set("priority", 1)
             .Set("condition",
-                 base::Value::Dict().Set(
+                 base::DictValue().Set(
                      "resourceTypes",
-                     base::Value::List().Append("script").Append("other")))
-            .Set("action", base::Value::Dict()
-                               .Set("type", "modifyHeaders")
-                               .Set("requestHeaders",
-                                    base::Value::List().Append(
-                                        std::move(request_header_dict)))));
+                     base::ListValue().Append("script").Append("other")))
+            .Set("action",
+                 base::DictValue()
+                     .Set("type", "modifyHeaders")
+                     .Set("requestHeaders", base::ListValue().Append(std::move(
+                                                request_header_dict)))));
 
     std::string background_js =
         content::JsReplace(kBackgroundJSTemplate, std::move(rules));
@@ -5254,7 +5238,7 @@ class SharedStorageExtensionBrowserTest
     privacy_sandbox::PrivacySandboxAttestations::GetInstance()
         ->SetAttestationsForTesting(
             MakeSharedStoragePrivacySandboxAttestationsMap(urls));
-    EXPECT_TRUE(NavigateToURL(GetActiveWebContents(), main_url_));
+    EXPECT_TRUE(content::NavigateToURL(GetActiveWebContents(), main_url_));
   }
 
  protected:
@@ -5278,7 +5262,7 @@ IN_PROC_BROWSER_TEST_F(
   // Install extension that will remove the "Sec-Shared-Storage-Data-Origin"
   // request header.
   ASSERT_TRUE(InstallExtension(/*value_to_set=*/std::nullopt));
-  ASSERT_TRUE(extension_service()->IsExtensionEnabled(extension_->id()));
+  ASSERT_TRUE(extension_registrar()->IsExtensionEnabled(extension_->id()));
 
   AttestMainHostPlusAdditionalSitesThenNavigateToMainHostPage(
       {kCrossOriginHost});
@@ -5302,8 +5286,8 @@ IN_PROC_BROWSER_TEST_F(
 
   response.WaitForRequest();
 
-  if (base::Contains(response.http_request()->headers,
-                     "Sec-Shared-Storage-Data-Origin")) {
+  if (response.http_request()->headers.contains(
+          "Sec-Shared-Storage-Data-Origin")) {
     // There is a race condition that still sometimes prevents the extension
     // from operating on the request before it is sent. Since the effect of the
     // extension is needed to test the shared storage code path, we bail out
@@ -5313,8 +5297,8 @@ IN_PROC_BROWSER_TEST_F(
 
   // "Sec-Shared-Storage-Data-Origin" request header was removed by the
   // extension before the request was sent to the server.
-  ASSERT_FALSE(base::Contains(response.http_request()->headers,
-                              "Sec-Shared-Storage-Data-Origin"));
+  ASSERT_FALSE(response.http_request()->headers.contains(
+      "Sec-Shared-Storage-Data-Origin"));
 
   // The "Shared-Storage-Cross-Origin-Worklet-Allowed: ?1" response header is
   // missing, while the CorsURLLoader still sees the original
@@ -5343,7 +5327,7 @@ IN_PROC_BROWSER_TEST_F(
   // Install extension that will remove the "Sec-Shared-Storage-Data-Origin"
   // request header.
   ASSERT_TRUE(InstallExtension(/*value_to_set=*/std::nullopt));
-  ASSERT_TRUE(extension_service()->IsExtensionEnabled(extension_->id()));
+  ASSERT_TRUE(extension_registrar()->IsExtensionEnabled(extension_->id()));
 
   AttestMainHostPlusAdditionalSitesThenNavigateToMainHostPage(
       {kCrossOriginHost});
@@ -5367,8 +5351,8 @@ IN_PROC_BROWSER_TEST_F(
 
   response.WaitForRequest();
 
-  if (base::Contains(response.http_request()->headers,
-                     "Sec-Shared-Storage-Data-Origin")) {
+  if (response.http_request()->headers.contains(
+          "Sec-Shared-Storage-Data-Origin")) {
     // There is a race condition that still sometimes prevents the extension
     // from operating on the request before it is sent. Since the effect of the
     // extension is needed to test the shared storage code path, we bail out
@@ -5378,8 +5362,8 @@ IN_PROC_BROWSER_TEST_F(
 
   // "Sec-Shared-Storage-Data-Origin" request header was removed by the
   // extension before the request was sent to the server.
-  ASSERT_FALSE(base::Contains(response.http_request()->headers,
-                              "Sec-Shared-Storage-Data-Origin"));
+  ASSERT_FALSE(response.http_request()->headers.contains(
+      "Sec-Shared-Storage-Data-Origin"));
 
   response.Send(
       /*http_status=*/net::HTTP_OK,
@@ -5411,7 +5395,7 @@ IN_PROC_BROWSER_TEST_F(
   // Install extension that will modify the "Sec-Shared-Storage-Data-Origin"
   // request header value to "https://google.com".
   ASSERT_TRUE(InstallExtension(/*value_to_set=*/"https://google.com"));
-  ASSERT_TRUE(extension_service()->IsExtensionEnabled(extension_->id()));
+  ASSERT_TRUE(extension_registrar()->IsExtensionEnabled(extension_->id()));
 
   AttestMainHostPlusAdditionalSitesThenNavigateToMainHostPage(
       {kCrossOriginHost});
@@ -5435,8 +5419,8 @@ IN_PROC_BROWSER_TEST_F(
 
   response.WaitForRequest();
 
-  if (!base::Contains(response.http_request()->headers,
-                      "Sec-Shared-Storage-Data-Origin") ||
+  if (!response.http_request()->headers.contains(
+          "Sec-Shared-Storage-Data-Origin") ||
       response.http_request()
               ->headers.find("Sec-Shared-Storage-Data-Origin")
               ->second != "https://google.com") {
@@ -5449,8 +5433,8 @@ IN_PROC_BROWSER_TEST_F(
 
   // "Sec-Shared-Storage-Data-Origin" request header was modified by the
   // extension before the request was sent to the server.
-  ASSERT_TRUE(base::Contains(response.http_request()->headers,
-                             "Sec-Shared-Storage-Data-Origin"));
+  ASSERT_TRUE(response.http_request()->headers.contains(
+      "Sec-Shared-Storage-Data-Origin"));
   ASSERT_EQ(response.http_request()
                 ->headers.find("Sec-Shared-Storage-Data-Origin")
                 ->second,
@@ -5483,7 +5467,7 @@ IN_PROC_BROWSER_TEST_F(
   // Install extension that will modify the "Sec-Shared-Storage-Data-Origin"
   // request header value to "https://google.com".
   ASSERT_TRUE(InstallExtension(/*value_to_set=*/"https://google.com"));
-  ASSERT_TRUE(extension_service()->IsExtensionEnabled(extension_->id()));
+  ASSERT_TRUE(extension_registrar()->IsExtensionEnabled(extension_->id()));
 
   AttestMainHostPlusAdditionalSitesThenNavigateToMainHostPage(
       {kCrossOriginHost});
@@ -5507,8 +5491,8 @@ IN_PROC_BROWSER_TEST_F(
 
   response.WaitForRequest();
 
-  if (!base::Contains(response.http_request()->headers,
-                      "Sec-Shared-Storage-Data-Origin") ||
+  if (!response.http_request()->headers.contains(
+          "Sec-Shared-Storage-Data-Origin") ||
       response.http_request()
               ->headers.find("Sec-Shared-Storage-Data-Origin")
               ->second != "https://google.com") {
@@ -5521,8 +5505,8 @@ IN_PROC_BROWSER_TEST_F(
 
   // "Sec-Shared-Storage-Data-Origin" request header was modified by the
   // extension before the request was sent to the server.
-  ASSERT_TRUE(base::Contains(response.http_request()->headers,
-                             "Sec-Shared-Storage-Data-Origin"));
+  ASSERT_TRUE(response.http_request()->headers.contains(
+      "Sec-Shared-Storage-Data-Origin"));
   ASSERT_EQ(response.http_request()
                 ->headers.find("Sec-Shared-Storage-Data-Origin")
                 ->second,
@@ -5559,7 +5543,7 @@ IN_PROC_BROWSER_TEST_F(
   // Install extension that will add the "Sec-Shared-Storage-Data-Origin"
   // request header.
   ASSERT_TRUE(InstallExtension(/*value_to_set=*/origin_str));
-  ASSERT_TRUE(extension_service()->IsExtensionEnabled(extension_->id()));
+  ASSERT_TRUE(extension_registrar()->IsExtensionEnabled(extension_->id()));
 
   AttestMainHostPlusAdditionalSitesThenNavigateToMainHostPage({});
 
@@ -5582,8 +5566,8 @@ IN_PROC_BROWSER_TEST_F(
 
   response.WaitForRequest();
 
-  if (!base::Contains(response.http_request()->headers,
-                      "Sec-Shared-Storage-Data-Origin") ||
+  if (!response.http_request()->headers.contains(
+          "Sec-Shared-Storage-Data-Origin") ||
       response.http_request()
               ->headers.find("Sec-Shared-Storage-Data-Origin")
               ->second != origin_str) {
@@ -5596,8 +5580,8 @@ IN_PROC_BROWSER_TEST_F(
 
   // "Sec-Shared-Storage-Data-Origin" request header was added by the
   // extension before the request was sent to the server.
-  ASSERT_TRUE(base::Contains(response.http_request()->headers,
-                             "Sec-Shared-Storage-Data-Origin"));
+  ASSERT_TRUE(response.http_request()->headers.contains(
+      "Sec-Shared-Storage-Data-Origin"));
   ASSERT_EQ(response.http_request()
                 ->headers.find("Sec-Shared-Storage-Data-Origin")
                 ->second,
@@ -5637,7 +5621,7 @@ IN_PROC_BROWSER_TEST_F(
   // Install extension that will add the "Sec-Shared-Storage-Data-Origin"
   // request header.
   ASSERT_TRUE(InstallExtension(/*value_to_set=*/origin_str));
-  ASSERT_TRUE(extension_service()->IsExtensionEnabled(extension_->id()));
+  ASSERT_TRUE(extension_registrar()->IsExtensionEnabled(extension_->id()));
 
   AttestMainHostPlusAdditionalSitesThenNavigateToMainHostPage({});
 
@@ -5660,8 +5644,8 @@ IN_PROC_BROWSER_TEST_F(
 
   response.WaitForRequest();
 
-  if (!base::Contains(response.http_request()->headers,
-                      "Sec-Shared-Storage-Data-Origin") ||
+  if (!response.http_request()->headers.contains(
+          "Sec-Shared-Storage-Data-Origin") ||
       response.http_request()
               ->headers.find("Sec-Shared-Storage-Data-Origin")
               ->second != origin_str) {
@@ -5674,8 +5658,8 @@ IN_PROC_BROWSER_TEST_F(
 
   // "Sec-Shared-Storage-Data-Origin" request header was added by the
   // extension before the request was sent to the server.
-  ASSERT_TRUE(base::Contains(response.http_request()->headers,
-                             "Sec-Shared-Storage-Data-Origin"));
+  ASSERT_TRUE(response.http_request()->headers.contains(
+      "Sec-Shared-Storage-Data-Origin"));
   ASSERT_EQ(response.http_request()
                 ->headers.find("Sec-Shared-Storage-Data-Origin")
                 ->second,

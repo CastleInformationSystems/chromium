@@ -25,6 +25,7 @@
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
+#include "services/network/public/mojom/connection_change_observer_client.mojom.h"
 #include "services/network/public/mojom/content_security_policy.mojom-shared.h"
 #include "services/network/public/mojom/fetch_api.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
@@ -198,83 +199,6 @@ network::mojom::CredentialsMode CalculateCredentialsMode(
 
 }  // namespace
 
-NavigationEarlyHintsManagerParams::NavigationEarlyHintsManagerParams(
-    const url::Origin& origin,
-    net::IsolationInfo isolation_info,
-    mojo::Remote<network::mojom::URLLoaderFactory> loader_factory)
-    : origin(origin),
-      isolation_info(std::move(isolation_info)),
-      loader_factory(std::move(loader_factory)) {}
-
-NavigationEarlyHintsManagerParams::~NavigationEarlyHintsManagerParams() =
-    default;
-
-NavigationEarlyHintsManagerParams::NavigationEarlyHintsManagerParams(
-    NavigationEarlyHintsManagerParams&&) = default;
-
-NavigationEarlyHintsManagerParams& NavigationEarlyHintsManagerParams::operator=(
-    NavigationEarlyHintsManagerParams&&) = default;
-
-// Represents a preconnect.
-struct NavigationEarlyHintsManager::PreconnectEntry {
-  PreconnectEntry(const url::Origin& origin,
-                  network::mojom::CrossOriginAttribute cross_origin);
-  ~PreconnectEntry();
-  PreconnectEntry(const PreconnectEntry&);
-  PreconnectEntry& operator=(const PreconnectEntry&);
-
-  bool operator==(const PreconnectEntry&);
-  bool operator<(const PreconnectEntry&) const;
-
-  url::Origin origin;
-  network::mojom::CrossOriginAttribute cross_origin;
-};
-
-NavigationEarlyHintsManager::PreconnectEntry::PreconnectEntry(
-    const url::Origin& origin,
-    network::mojom::CrossOriginAttribute cross_origin)
-    : origin(origin), cross_origin(cross_origin) {}
-
-NavigationEarlyHintsManager::PreconnectEntry::~PreconnectEntry() = default;
-
-NavigationEarlyHintsManager::PreconnectEntry::PreconnectEntry(
-    const PreconnectEntry&) = default;
-
-NavigationEarlyHintsManager::PreconnectEntry&
-NavigationEarlyHintsManager::PreconnectEntry::operator=(
-    const PreconnectEntry&) = default;
-
-bool NavigationEarlyHintsManager::PreconnectEntry::operator==(
-    const PreconnectEntry& other) {
-  return origin == other.origin && cross_origin == other.cross_origin;
-}
-
-bool NavigationEarlyHintsManager::PreconnectEntry::operator<(
-    const PreconnectEntry& other) const {
-  if (origin == other.origin) {
-    return cross_origin < other.cross_origin;
-  }
-  return origin < other.origin;
-}
-
-NavigationEarlyHintsManager::PreloadedResource::PreloadedResource() = default;
-
-NavigationEarlyHintsManager::PreloadedResource::~PreloadedResource() = default;
-
-NavigationEarlyHintsManager::PreloadedResource::PreloadedResource(
-    const PreloadedResource&) = default;
-
-NavigationEarlyHintsManager::PreloadedResource&
-NavigationEarlyHintsManager::PreloadedResource::operator=(
-    const PreloadedResource&) = default;
-
-NavigationEarlyHintsManager::InflightPreload::InflightPreload(
-    std::unique_ptr<blink::ThrottlingURLLoader> loader,
-    std::unique_ptr<PreloadURLLoaderClient> client)
-    : client(std::move(client)), loader(std::move(loader)) {}
-
-NavigationEarlyHintsManager::InflightPreload::~InflightPreload() = default;
-
 // A URLLoaderClient which drains the content of a request to put a
 // response into the disk cache. If the response was already in the cache,
 // this tries to cancel reading body to avoid further disk access.
@@ -371,6 +295,83 @@ class NavigationEarlyHintsManager::PreloadURLLoaderClient
   PreloadedResource result_;
   std::unique_ptr<mojo::DataPipeDrainer> response_body_drainer_;
 };
+
+NavigationEarlyHintsManagerParams::NavigationEarlyHintsManagerParams(
+    const url::Origin& origin,
+    net::IsolationInfo isolation_info,
+    mojo::Remote<network::mojom::URLLoaderFactory> loader_factory)
+    : origin(origin),
+      isolation_info(std::move(isolation_info)),
+      loader_factory(std::move(loader_factory)) {}
+
+NavigationEarlyHintsManagerParams::~NavigationEarlyHintsManagerParams() =
+    default;
+
+NavigationEarlyHintsManagerParams::NavigationEarlyHintsManagerParams(
+    NavigationEarlyHintsManagerParams&&) = default;
+
+NavigationEarlyHintsManagerParams& NavigationEarlyHintsManagerParams::operator=(
+    NavigationEarlyHintsManagerParams&&) = default;
+
+// Represents a preconnect.
+struct NavigationEarlyHintsManager::PreconnectEntry {
+  PreconnectEntry(const url::Origin& origin,
+                  network::mojom::CrossOriginAttribute cross_origin);
+  ~PreconnectEntry();
+  PreconnectEntry(const PreconnectEntry&);
+  PreconnectEntry& operator=(const PreconnectEntry&);
+
+  bool operator==(const PreconnectEntry&);
+  bool operator<(const PreconnectEntry&) const;
+
+  url::Origin origin;
+  network::mojom::CrossOriginAttribute cross_origin;
+};
+
+NavigationEarlyHintsManager::PreconnectEntry::PreconnectEntry(
+    const url::Origin& origin,
+    network::mojom::CrossOriginAttribute cross_origin)
+    : origin(origin), cross_origin(cross_origin) {}
+
+NavigationEarlyHintsManager::PreconnectEntry::~PreconnectEntry() = default;
+
+NavigationEarlyHintsManager::PreconnectEntry::PreconnectEntry(
+    const PreconnectEntry&) = default;
+
+NavigationEarlyHintsManager::PreconnectEntry&
+NavigationEarlyHintsManager::PreconnectEntry::operator=(
+    const PreconnectEntry&) = default;
+
+bool NavigationEarlyHintsManager::PreconnectEntry::operator==(
+    const PreconnectEntry& other) {
+  return origin == other.origin && cross_origin == other.cross_origin;
+}
+
+bool NavigationEarlyHintsManager::PreconnectEntry::operator<(
+    const PreconnectEntry& other) const {
+  if (origin == other.origin) {
+    return cross_origin < other.cross_origin;
+  }
+  return origin < other.origin;
+}
+
+NavigationEarlyHintsManager::PreloadedResource::PreloadedResource() = default;
+
+NavigationEarlyHintsManager::PreloadedResource::~PreloadedResource() = default;
+
+NavigationEarlyHintsManager::PreloadedResource::PreloadedResource(
+    const PreloadedResource&) = default;
+
+NavigationEarlyHintsManager::PreloadedResource&
+NavigationEarlyHintsManager::PreloadedResource::operator=(
+    const PreloadedResource&) = default;
+
+NavigationEarlyHintsManager::InflightPreload::InflightPreload(
+    std::unique_ptr<blink::ThrottlingURLLoader> loader,
+    std::unique_ptr<PreloadURLLoaderClient> client)
+    : client(std::move(client)), loader(std::move(loader)) {}
+
+NavigationEarlyHintsManager::InflightPreload::~InflightPreload() = default;
 
 NavigationEarlyHintsManager::NavigationEarlyHintsManager(
     BrowserContext& browser_context,
@@ -477,13 +478,18 @@ void NavigationEarlyHintsManager::MaybePreconnect(
 
   bool allow_credentials =
       link->cross_origin != network::mojom::CrossOriginAttribute::kAnonymous;
+
+  // TODO(crbug.com/447954811): pass the `network_restrictions_id` from the
+  // caller.
   network_context->PreconnectSockets(
       /*num_streams=*/1, link->href,
       allow_credentials ? network::mojom::CredentialsMode::kInclude
                         : network::mojom::CredentialsMode::kOmit,
       isolation_info_.network_anonymization_key(),
+      /*network_restrictions_id=*/std::nullopt,
       net::MutableNetworkTrafficAnnotationTag(
-          kEarlyHintsPreloadTrafficAnnotation));
+          kEarlyHintsPreloadTrafficAnnotation),
+      /*keepalive_config=*/std::nullopt, mojo::NullRemote());
   preconnect_entries_.insert(std::move(entry));
 }
 

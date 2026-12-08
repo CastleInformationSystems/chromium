@@ -4,6 +4,9 @@
 
 package org.chromium.chrome.browser.bookmarks;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
+import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -11,17 +14,16 @@ import android.net.Uri;
 import android.provider.Browser;
 import android.text.format.DateUtils;
 
-import androidx.annotation.Nullable;
-
+import org.chromium.base.ContextUtils;
 import org.chromium.base.IntentUtils;
-import org.chromium.base.ObserverList;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
-import org.chromium.base.supplier.Supplier;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.ActivityUtils;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.components.bookmarks.BookmarkId;
 import org.chromium.components.bookmarks.BookmarkItem;
@@ -30,13 +32,12 @@ import org.chromium.ui.base.PageTransition;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
+import java.util.function.Supplier;
 
 /** Implementation of {@link BookmarkOpener} which relies on intents. */
 @NullMarked
 public class BookmarkOpenerImpl implements BookmarkOpener {
-    private final ObserverList<BookmarkOpener.Observer> mObservers = new ObserverList<>();
-    private final Supplier<BookmarkModel> mBookmarkModelSupplier;
+    private final Supplier<@Nullable BookmarkModel> mBookmarkModelSupplier;
     private final Context mContext;
     private final @Nullable ComponentName mComponentName;
 
@@ -47,7 +48,7 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
      * @param componentName The name of the parent component, can be null on tablets.
      */
     public BookmarkOpenerImpl(
-            Supplier<BookmarkModel> bookmarkModelSupplier,
+            Supplier<@Nullable BookmarkModel> bookmarkModelSupplier,
             Context context,
             @Nullable ComponentName componentName) {
         mBookmarkModelSupplier = bookmarkModelSupplier;
@@ -56,24 +57,9 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
     }
 
     @Override
-    public void destroy() {
-        mObservers.clear();
-    }
-
-    @Override
-    public void addObserver(Observer obs) {
-        mObservers.addObserver(obs);
-    }
-
-    @Override
-    public void removeObserver(Observer obs) {
-        mObservers.removeObserver(obs);
-    }
-
-    @Override
     public boolean openBookmarkInCurrentTab(BookmarkId id, boolean incognito) {
         if (id == null) return false;
-        BookmarkItem item = mBookmarkModelSupplier.get().getBookmarkById(id);
+        BookmarkItem item = assumeNonNull(mBookmarkModelSupplier.get()).getBookmarkById(id);
         if (item == null) return false;
         maybeMarkReadingListItemAsRead(item);
         recordMetricsForOpenBookmarkInCurrentTab(item);
@@ -88,14 +74,15 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
     public boolean openBookmarksInNewTabs(
             List<BookmarkId> bookmarkIds,
             boolean incognito,
-            Optional<@TabLaunchType Integer> tabLaunchType) {
+            @Nullable @TabLaunchType Integer tabLaunchType) {
         if (bookmarkIds.size() == 0) return false;
 
+        BookmarkModel bookmarkModel = assumeNonNull(mBookmarkModelSupplier.get());
         BookmarkItem firstItem = null;
         ArrayList<String> additionalUrls = new ArrayList<>();
         List<BookmarkItem> items = new ArrayList<>();
         for (BookmarkId id : bookmarkIds) {
-            BookmarkItem item = mBookmarkModelSupplier.get().getBookmarkById(id);
+            BookmarkItem item = bookmarkModel.getBookmarkById(id);
             if (item == null) continue;
             maybeMarkReadingListItemAsRead(item);
 
@@ -116,10 +103,68 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
         intent.putExtra(Browser.EXTRA_CREATE_NEW_TAB, true);
         intent.putExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, incognito);
         intent.putExtra(IntentHandler.EXTRA_ADDITIONAL_URLS, additionalUrls);
-        tabLaunchType.ifPresent(v -> IntentHandler.setTabLaunchType(intent, v));
+        if (tabLaunchType != null) {
+            IntentHandler.setTabLaunchType(intent, tabLaunchType);
+        }
         IntentHandler.startActivityForTrustedIntent(intent);
 
         return true;
+    }
+
+    @Override
+    public boolean openBookmarksInNewWindow(List<BookmarkId> bookmarkIds, boolean incognito) {
+        if (bookmarkIds.isEmpty()) return false;
+
+        BookmarkModel bookmarkModel = assumeNonNull(mBookmarkModelSupplier.get());
+        BookmarkItem firstItem = null;
+        ArrayList<String> additionalUrls = new ArrayList<>();
+        List<BookmarkItem> items = new ArrayList<>();
+        for (BookmarkId id : bookmarkIds) {
+            BookmarkItem item = bookmarkModel.getBookmarkById(id);
+            if (item == null) continue;
+            maybeMarkReadingListItemAsRead(item);
+
+            if (firstItem == null) {
+                firstItem = item;
+            } else {
+                additionalUrls.add(item.getUrl().getSpec());
+            }
+
+            items.add(item);
+        }
+        if (firstItem == null) return false;
+        recordMetricsForOpenBookmarksInNewTabs(items);
+
+        Intent intent = createBasicOpenIntent(firstItem, incognito);
+        intent.putExtra(Browser.EXTRA_CREATE_NEW_TAB, true);
+        intent.putExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, incognito);
+        intent.putExtra(IntentHandler.EXTRA_ADDITIONAL_URLS, additionalUrls);
+
+        Activity activity = ContextUtils.activityFromContext(mContext);
+        if (activity != null) {
+            Class<? extends Activity> targetActivity =
+                    MultiWindowUtils.getInstance().getOpenInOtherWindowActivity(activity);
+            if (targetActivity != null) {
+                MultiWindowUtils.setOpenInOtherWindowIntentExtras(intent, activity, targetActivity);
+            }
+
+            if (MultiWindowUtils.isMultiInstanceApi31Enabled()) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+                intent.putExtra(IntentHandler.EXTRA_PREFER_NEW, true);
+            }
+        }
+
+        IntentHandler.startActivityForTrustedIntent(intent);
+
+        return true;
+    }
+
+    @Override
+    public boolean isOpenInNewWindowSupported() {
+        Activity activity = ContextUtils.activityFromContext(mContext);
+        return activity != null
+                && (MultiWindowUtils.getInstance().isOpenInOtherWindowSupported(activity)
+                        || MultiWindowUtils.isMultiInstanceApi31Enabled());
     }
 
     private Intent createBasicOpenIntent(BookmarkItem item, boolean incognito) {
@@ -129,7 +174,6 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         intent.putExtra(IntentHandler.EXTRA_PAGE_TRANSITION_TYPE, PageTransition.AUTO_BOOKMARK);
         intent.putExtra(IntentHandler.EXTRA_PAGE_TRANSITION_BOOKMARK_ID, item.getId().toString());
-        intent.putExtra(IntentHandler.EXTRA_INCOGNITO_MODE, incognito);
 
         if (mComponentName != null) {
             ActivityUtils.setNonAliasedComponentForMainBrowsingActivity(intent, mComponentName);
@@ -155,7 +199,8 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
 
     private void maybeMarkReadingListItemAsRead(BookmarkItem item) {
         if (item.getId().getType() == BookmarkType.READING_LIST) {
-            mBookmarkModelSupplier.get().setReadStatusForReadingList(item.getId(), true);
+            assumeNonNull(mBookmarkModelSupplier.get())
+                    .setReadStatusForReadingList(item.getId(), true);
         }
     }
 
@@ -165,6 +210,7 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
         RecordUserAction.record("MobileBookmarkManagerEntryOpened");
         recordTypeOpened(item, "Bookmarks.OpenBookmarkType");
         recordTimeSinceAdded(item, "Bookmarks.OpenBookmarkTimeInterval2.");
+        recordBookmarkURLOpened();
     }
 
     private void recordMetricsForOpenBookmarksInNewTabs(List<BookmarkItem> items) {
@@ -173,6 +219,7 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
         for (BookmarkItem item : items) {
             recordTypeOpened(item, "Bookmarks.MultipleOpened.OpenBookmarkType");
             recordTimeSinceAdded(item, "Bookmarks.MultipleOpened.OpenBookmarkTimeInterval2.");
+            recordBookmarkURLOpened();
         }
     }
 
@@ -201,5 +248,9 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
                 1,
                 DateUtils.DAY_IN_MILLIS * 30,
                 50);
+    }
+
+    private void recordBookmarkURLOpened() {
+        RecordHistogram.recordBooleanHistogram("Bookmarks.MobileBookmarkManager.OpenedURL", true);
     }
 }

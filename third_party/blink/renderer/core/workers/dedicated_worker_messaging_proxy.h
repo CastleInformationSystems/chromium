@@ -8,7 +8,6 @@
 #include <memory>
 
 #include "base/functional/function_ref.h"
-#include "base/memory/scoped_refptr.h"
 #include "services/network/public/mojom/referrer_policy.mojom-blink-forward.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/mojom/frame/back_forward_cache_controller.mojom-blink-forward.h"
@@ -23,6 +22,7 @@
 #include "third_party/blink/renderer/core/workers/parent_execution_context_task_runners.h"
 #include "third_party/blink/renderer/core/workers/threaded_messaging_proxy_base.h"
 #include "third_party/blink/renderer/core/workers/worker_backing_thread_startup_data.h"
+#include "third_party/blink/renderer/platform/bindings/cross_thread_source_location.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 
 namespace blink {
@@ -62,8 +62,6 @@ class CORE_EXPORT DedicatedWorkerMessagingProxy
       const KURL& script_url,
       const FetchClientSettingsObjectSnapshot& outside_settings_object,
       const v8_inspector::V8StackTraceId&,
-      const String& source_code,
-      RejectCoepUnsafeNone reject_coep_unsafe_none,
       const blink::DedicatedWorkerToken& token,
       mojo::PendingRemote<mojom::blink::DedicatedWorkerHost>
           dedicated_worker_host,
@@ -89,7 +87,7 @@ class CORE_EXPORT DedicatedWorkerMessagingProxy
   void DidEvaluateScript(bool success);
   void PostMessageToWorkerObject(BlinkTransferableMessage);
   void DispatchErrorEvent(const String& error_message,
-                          std::unique_ptr<SourceLocation>,
+                          const CrossThreadSourceLocation& cross_location,
                           int exception_id);
 
   // Freezes the WorkerThread. `is_in_back_forward_cache` is true only when the

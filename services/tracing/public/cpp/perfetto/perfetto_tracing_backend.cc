@@ -8,6 +8,7 @@
 #include "base/command_line.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
+#include "base/feature_list.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/shared_memory_switch.h"
@@ -19,9 +20,11 @@
 #include "build/build_config.h"
 #include "components/tracing/common/tracing_switches.h"
 #include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/system/data_pipe_drainer.h"
 #include "services/tracing/public/cpp/perfetto/shared_memory.h"
 #include "services/tracing/public/cpp/perfetto/trace_packet_tokenizer.h"
+#include "services/tracing/public/cpp/tracing_features.h"
 #include "services/tracing/public/mojom/perfetto_service.mojom.h"
 #include "services/tracing/public/mojom/tracing_service.mojom.h"
 #include "third_party/perfetto/include/perfetto/base/task_runner.h"
@@ -39,15 +42,6 @@ using ShmemMode = perfetto::SharedMemoryArbiter::ShmemMode;
 
 namespace tracing {
 namespace {
-
-// TODO(crbug.com/40574593): Find a good compromise between performance and
-// data granularity (mainly relevant to running with small buffer sizes
-// when we use background tracing) on Android.
-#if BUILDFLAG(IS_ANDROID)
-constexpr size_t kDefaultSMBPageSizeBytes = 4 * 1024;
-#else
-constexpr size_t kDefaultSMBPageSizeBytes = 32 * 1024;
-#endif
 
 constexpr char kErrorTracingFailed[] = "Tracing failed";
 
@@ -423,7 +417,6 @@ class ConsumerEndpoint : public perfetto::ConsumerEndpoint,
         tracing_session_host_->DisableTracingAndEmitJson(
             data_source.config().chrome_config().json_agent_label_filter(),
             std::move(producer_handle),
-            data_source.config().chrome_config().privacy_filtering_enabled(),
             base::BindOnce(&ConsumerEndpoint::OnReadBuffersComplete,
                            base::Unretained(this)));
         return;
@@ -524,9 +517,17 @@ class ConsumerEndpoint : public perfetto::ConsumerEndpoint,
           .error = "Session name is not an UnguessableToken",
       });
     }
+
+    bool privacy_filtering_enabled = false;
+    for (const auto& data_source : trace_config_.data_sources()) {
+      if (data_source.config().chrome_config().privacy_filtering_enabled()) {
+        privacy_filtering_enabled = true;
+      }
+    }
     consumer_host_->CloneSession(
         tracing_session_host_.BindNewPipeAndPassReceiver(),
         tracing_session_client_.BindNewPipeAndPassRemote(), *uuid,
+        privacy_filtering_enabled,
         base::BindOnce(
             [](ConsumerEndpoint* endpoint, bool success,
                const std::string& error, const base::Token& uuid) {
@@ -582,7 +583,7 @@ class ConsumerEndpoint : public perfetto::ConsumerEndpoint,
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     if (tokenizer_) {
       // Protobuf-format data.
-      auto packets = tokenizer_->Parse(data.data(), data.size());
+      auto packets = tokenizer_->Parse(data);
       if (!packets.empty())
         consumer_->OnTraceData(std::move(packets), /*has_more=*/true);
     } else {
@@ -686,9 +687,9 @@ PerfettoTracingBackend::ConnectProducer(const ConnectProducerArgs& args) {
   uint32_t shmem_size_hint = args.shmem_size_hint_bytes;
   uint32_t shmem_page_size_hint = args.shmem_page_size_hint_bytes;
   if (shmem_size_hint == 0)
-    shmem_size_hint = kDefaultSharedMemorySize;
+    shmem_size_hint = features::kPerfettoSharedMemorySizeBytes.Get();
   if (shmem_page_size_hint == 0)
-    shmem_page_size_hint = kDefaultSMBPageSizeBytes;
+    shmem_page_size_hint = features::kPerfettoSMBPageSizeBytes.Get();
 
   if (args.use_producer_provided_smb) {
     auto* command_line = base::CommandLine::ForCurrentProcess();

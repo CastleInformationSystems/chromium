@@ -9,7 +9,6 @@
 #include <string_view>
 
 #include "base/files/file_path.h"
-#include "base/files/file_util.h"
 #include "base/metrics/histogram.h"
 #include "base/metrics/histogram_samples.h"
 #include "base/metrics/statistics_recorder.h"
@@ -77,7 +76,7 @@ class MultiLogCTVerifierTest : public ::testing::Test {
       return false;
     }
 
-    const base::Value::List* scts = parsed.params.FindList("scts");
+    const base::ListValue* scts = parsed.params.FindList("scts");
     if (!scts || scts->size() != 1)
       return false;
 

@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
+#!/usr/bin/env vpython3
 # Copyright 2012 The Chromium Authors
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
-
 """Snapshot Build Bisect Tool
 
 This script bisects a snapshot archive using binary search. It starts at
@@ -10,6 +9,9 @@ a bad revision (it will try to guess HEAD) and asks for a last known-good
 revision. It will then binary search across this revision range by downloading,
 unzipping, and opening Chromium for you. After testing the specific revision,
 it will ask you whether it is good or bad before continuing the search.
+
+Docs: https://www.chromium.org/developers/bisect-builds-py/
+Googlers: go/chrome-bisect
 """
 
 import abc
@@ -35,13 +37,12 @@ import urllib.request
 from xml.etree import ElementTree
 import zipfile
 
-
 # These constants are used for android bisect which depends on
 # Catapult repo.
 DEFAULT_CATAPULT_DIR = os.path.abspath(
     os.path.join(os.path.dirname(__file__), 'catapult_bisect_dep'))
 CATAPULT_DIR = os.environ.get('CATAPULT_DIR', DEFAULT_CATAPULT_DIR)
-CATAPULT_REPO = 'https://github.com/catapult-project/catapult.git'
+CATAPULT_REPO = 'https://chromium.googlesource.com/catapult.git'
 DEVIL_PATH = os.path.abspath(os.path.join(CATAPULT_DIR, 'devil'))
 
 # The base URL for stored build archives.
@@ -97,15 +98,18 @@ DEPS_FILE_NEW = ('https://chromium.googlesource.com/chromium/src/+/%s/DEPS')
 SOURCE_TAG_URL = ('https://chromium.googlesource.com/chromium/src/'
                   '+/refs/tags/%s?format=JSON')
 
-
-DONE_MESSAGE_GOOD_MIN = ('You are probably looking for a change made after %s ('
-                         'known good), but no later than %s (first known bad).')
-DONE_MESSAGE_GOOD_MAX = ('You are probably looking for a change made after %s ('
-                         'known bad), but no later than %s (first known good).')
+DONE_MESSAGE_GOOD_MIN = (
+    'You are probably looking for a change made after %s%s ('
+    'known good), but no later than %s%s (first known bad).')
+DONE_MESSAGE_GOOD_MAX = (
+    'You are probably looking for a change made after %s%s ('
+    'known bad), but no later than %s%s (first known good).')
 
 VERSION_INFO_URL = ('https://chromiumdash.appspot.com/fetch_version?version=%s')
 
 MILESTONES_URL = ('https://chromiumdash.appspot.com/fetch_milestones?mstone=%s')
+
+COMMITS_URL = ('https://chromiumdash.appspot.com/fetch_commits?revision=r%s')
 
 CREDENTIAL_ERROR_MESSAGE = ('You are attempting to access protected data with '
                             'no configured credentials')
@@ -135,6 +139,12 @@ PATH_CONTEXT = {
             'listing_platform_dir': 'high-arm_64/',
             'archive_name': None,
             'archive_extract_dir': 'android-arm64'
+        },
+        'android-desktop-x64': {
+            'binary_name': None,
+            'listing_platform_dir': 'desktop-x86_64/',
+            'archive_name': None,
+            'archive_extract_dir': 'android-desktop-x64'
         },
         'android-x86': {
             'binary_name': None,
@@ -233,6 +243,12 @@ PATH_CONTEXT = {
         'android-arm64-high': {
             'binary_name': None,
             'listing_platform_dir': 'android_arm64_high_end-builder-perf/',
+            'archive_name': 'full-build-linux.zip',
+            'archive_extract_dir': 'full-build-linux'
+        },
+        'android-desktop-x64': {
+            'binary_name': None,
+            'listing_platform_dir': 'android-desktop-x64-builder-perf/',
             'archive_name': 'full-build-linux.zip',
             'archive_extract_dir': 'full-build-linux'
         },
@@ -348,7 +364,12 @@ PATH_CONTEXT = {
         },
     },
     'asan': {
-        'linux': {},
+        'linux': {
+            'binary_name': 'chrome',
+        },
+        'linux64': {
+            'binary_name': 'chrome',
+        },
         'mac': {},
         'win': {},
     },
@@ -413,12 +434,22 @@ TRICHROME_APK_FILENAMES = {
     'chrome_stable': 'TrichromeChromeGoogleStable.apks',
 }
 
-TRICHROME64_APK_FILENAMES = {
+TRICHROME64_32_APK_FILENAMES = {
     'chrome': 'TrichromeChromeGoogle6432.apks',
     'chrome_beta': 'TrichromeChromeGoogle6432Beta.apks',
     'chrome_canary': 'TrichromeChromeGoogle6432Canary.apks',
     'chrome_dev': 'TrichromeChromeGoogle6432Dev.apks',
     'chrome_stable': 'TrichromeChromeGoogle6432Stable.apks',
+    'webview': 'TrichromeWebViewGoogle6432.apks',
+}
+
+TRICHROME64_APK_FILENAMES = {
+    'chrome': 'TrichromeChromeGoogle64.apks',
+    'chrome_beta': 'TrichromeChromeGoogle64Beta.apks',
+    'chrome_canary': 'TrichromeChromeGoogle64Canary.apks',
+    'chrome_dev': 'TrichromeChromeGoogle64Dev.apks',
+    'chrome_stable': 'TrichromeChromeGoogle64Stable.apks',
+    'webview': 'TrichromeWebViewGoogle64.apks',
 }
 
 TRICHROME_LIBRARY_FILENAMES = {
@@ -429,21 +460,26 @@ TRICHROME_LIBRARY_FILENAMES = {
     'chrome_stable': 'TrichromeLibraryGoogleStable.apk',
 }
 
-TRICHROME64_LIBRARY_FILENAMES = {
+TRICHROME64_32_LIBRARY_FILENAMES = {
     'chrome': 'TrichromeLibraryGoogle6432.apk',
     'chrome_beta': 'TrichromeLibraryGoogle6432Beta.apk',
     'chrome_canary': 'TrichromeLibraryGoogle6432Canary.apk',
     'chrome_dev': 'TrichromeLibraryGoogle6432Dev.apk',
     'chrome_stable': 'TrichromeLibraryGoogle6432Stable.apk',
+    'webview': 'TrichromeLibraryGoogle6432.apk',
+}
+
+TRICHROME64_LIBRARY_FILENAMES = {
+    'chrome': 'TrichromeLibraryGoogle64.apk',
+    'chrome_beta': 'TrichromeLibraryGoogle64Beta.apk',
+    'chrome_canary': 'TrichromeLibraryGoogle64Canary.apk',
+    'chrome_dev': 'TrichromeLibraryGoogle64Dev.apk',
+    'chrome_stable': 'TrichromeLibraryGoogle64Stable.apk',
+    'webview': 'TrichromeLibraryGoogle64.apk',
 }
 
 WEBVIEW_APK_FILENAMES = {
-    # clank release
-    'android_webview': 'AndroidWebview.apk',
-    # clank official
-    'system_webview_google': 'SystemWebViewGoogle.apk',
-    # upstream
-    'system_webview': 'SystemWebView.apk',
+    'webview': 'SystemWebViewGoogle.apk',
 }
 
 # Old storage locations for per CL builds
@@ -845,14 +881,15 @@ class ChromiumVersion:
 
   This class is used to compare the version numbers.
   """
+
   def __init__(self, vstring: str):
     self.vstring = vstring
     self.version = tuple(int(x) for x in vstring.split('.'))
 
-  def __str__ (self):
+  def __str__(self):
     return self.vstring
 
-  def __repr__ (self):
+  def __repr__(self):
     return "ChromiumVersion ('%s')" % str(self)
 
   def __lt__(self, other):
@@ -903,7 +940,7 @@ class ReleaseBuild(ArchiveBuild):
     final_list = []
     for batch in (build_numbers[i:i + batch_size]
                   for i in range(0, len(build_numbers), batch_size)):
-      sys.stdout.write('\rFetching revisions at marker %s' % batch[0])
+      sys.stdout.write('\rFetching revisions at marker %s\n' % batch[0])
       sys.stdout.flush()
       # List the files that exists with listing_platform_dir and archive_name.
       # Gsutil could fail because some of the path not exists. It's safe to
@@ -1175,6 +1212,8 @@ class ASANBuild(SnapshotBuild):
     except in the case of Windows where they use "win32" instead of "win"."""
     if self.platform == 'win':
       return 'win32'
+    elif self.platform == 'linux64':
+      return 'linux'
     else:
       return self.platform
 
@@ -1182,7 +1221,7 @@ class ASANBuild(SnapshotBuild):
     """Returns the base name of the ASAN zip file."""
     # TODO: These files were not update since 2016 for linux, 2021 for win.
     # Need to confirm if it's moved.
-    if 'linux' in self.platform:
+    if self.platform == 'linux':
       return 'asan-symbolized-%s-%s' % (self.GetASANPlatformDir(),
                                         self.asan_build_type)
     else:
@@ -1211,8 +1250,16 @@ class ASANBuild(SnapshotBuild):
   def get_download_url(self, revision):
     return '%s/%s' % (self.base_url, self._get_marker_for_revision(revision))
 
+  def _get_extract_binary_glob(self, tempdir):
+    if self.platform == "linux64":
+      return f'{tempdir}/{self.binary_name}'
+    else:
+      return super()._get_extract_binary_glob(tempdir)
+
 
 class AndroidBuildMixin:
+  _64bit_platforms = ('android-arm64', 'android-x64', 'android-arm64-high')
+  _pure_64bit_platforms = ('android-desktop-x64')
 
   def __init__(self, options):
     super().__init__(options)
@@ -1222,27 +1269,52 @@ class AndroidBuildMixin:
     if not self.device:
       raise BisectException('Failed to initialize device.')
     self.binary_name = self._get_apk_filename()
+    if 'Trichrome' in self.binary_name:
+      self.library_binary_name = self._get_library_filename()
 
-  def _get_apk_mapping(self):
-    sdk = self.device.build_version_sdk
-    if 'webview' in self.apk.lower():
+  def _get_apk_mapping(self, prefer_64bit=True):
+    if self.apk == 'webview':
       return WEBVIEW_APK_FILENAMES
+
+    sdk = self.device.build_version_sdk
+    if sdk >= version_codes.Q:
+      if self.platform in self._pure_64bit_platforms and prefer_64bit:
+        mapping = TRICHROME64_APK_FILENAMES
+      elif self.platform in self._64bit_platforms and prefer_64bit:
+        mapping = TRICHROME64_32_APK_FILENAMES
+      else:
+        mapping = TRICHROME_APK_FILENAMES
+      if self.apk in mapping:
+        return mapping
+      raise BisectException(f'SDK {sdk} requires Trichrome.')
+
     # Need these logic to bisect very old build. Release binaries are stored
     # forever and occasionally there are requests to bisect issues introduced
     # in very old versions.
-    elif sdk < version_codes.LOLLIPOP:
+    if sdk < version_codes.LOLLIPOP:
       return CHROME_APK_FILENAMES
-    elif sdk < version_codes.NOUGAT:
+    if sdk < version_codes.NOUGAT:
       return CHROME_MODERN_APK_FILENAMES
-    else:
-      return MONOCHROME_APK_FILENAMES
+    return MONOCHROME_APK_FILENAMES
 
-  def _get_apk_filename(self):
-    apk_mapping = self._get_apk_mapping()
+  def _get_apk_filename(self, prefer_64bit=True):
+    apk_mapping = self._get_apk_mapping(prefer_64bit)
     if self.apk not in apk_mapping:
       raise BisectException(
           'Bisecting on Android only supported for these apks: [%s].' %
           '|'.join(apk_mapping))
+    return apk_mapping[self.apk]
+
+  def _get_library_filename(self, prefer_64bit=True):
+    apk_mapping = None
+    if self.platform in self._pure_64bit_platforms and prefer_64bit:
+      apk_mapping = TRICHROME64_LIBRARY_FILENAMES
+    elif self.platform in self._64bit_platforms and prefer_64bit:
+      apk_mapping = TRICHROME64_32_LIBRARY_FILENAMES
+    else:
+      apk_mapping = TRICHROME_LIBRARY_FILENAMES
+    if self.apk not in apk_mapping:
+      return None
     return apk_mapping[self.apk]
 
   def _show_available_apks(self, tempdir):
@@ -1252,7 +1324,7 @@ class AndroidBuildMixin:
     reversed_apk_mapping = {v: k for k, v in self._get_apk_mapping().items()}
     for apk_path in glob.glob(self._get_extract_binary_glob(tempdir, "*")):
       apk_name = os.path.basename(apk_path)
-      if not re.search("\.apks?$", apk_name):
+      if not re.search(r'\.apks?$', apk_name):
         continue
       all_apks.append(apk_name)
       if apk_name in reversed_apk_mapping:
@@ -1265,13 +1337,60 @@ class AndroidBuildMixin:
     else:
       print("No APK(s) found.")
 
+  def _swap_webview_apk_filename(self):
+    if self.binary_name == 'SystemWebViewGoogle.apk':
+      self.binary_name = 'SystemWebView.apk'
+    elif self.binary_name == 'SystemWebView.apk':
+      self.binary_name = 'SystemWebViewGoogle.apk'
+    else:
+      raise BisectException(
+          f'{self.binary_name} is not a known WebView APK filename.')
+
   def _install_revision(self, download, tempdir):
     UnzipFilenameToDir(download, tempdir)
+    if 'Trichrome' in self.binary_name:
+      trichrome_library_filename = self._get_library_filename()
+      trichrome_library_path = glob.glob(
+          f'{tempdir}/*/apks/{trichrome_library_filename}')
+      if len(trichrome_library_path) == 0:
+        self._show_available_apks(tempdir)
+        raise BisectException(
+            f'Can not find {trichrome_library_filename} from {tempdir}')
+      trichrome_filename = self._get_apk_filename()
+      trichrome_path = glob.glob(f'{tempdir}/*/apks/{trichrome_filename}')
+      if len(trichrome_path) == 0:
+        self._show_available_apks(tempdir)
+        raise BisectException(
+            f'Can not find {trichrome_filename} from {tempdir}')
+      InstallOnAndroid(self.device, trichrome_library_path[0])
+      InstallOnAndroid(self.device, trichrome_path[0])
+      return
     apk_path = glob.glob(self._get_extract_binary_glob(tempdir))
     if len(apk_path) == 0:
-      self._show_available_apks(tempdir)
-      raise BisectException(f'Can not find {self.binary_name} from {tempdir}')
-    InstallOnAndroid(self.device, apk_path[0])
+      if self.apk == 'webview':
+        self._swap_webview_apk_filename()
+        print(f'Retrying with {self.binary_name}')
+        apk_path = glob.glob(self._get_extract_binary_glob(tempdir))
+        if len(apk_path) == 0:
+          self._show_available_apks(tempdir)
+          raise BisectException(
+              f'Cannot find {self.binary_name} from {tempdir}')
+      else:
+        self._show_available_apks(tempdir)
+        raise BisectException(f'Cannot find {self.binary_name} from {tempdir}')
+    try:
+      InstallOnAndroid(self.device, apk_path[0])
+    except Exception as e:
+      print(f'Failed to install {self.binary_name} due to {e}')
+      if self.apk == 'webview':
+        self._swap_webview_apk_filename()
+        print(f'Retrying with {self.binary_name}')
+        apk_path = glob.glob(self._get_extract_binary_glob(tempdir))
+        if len(apk_path) == 0:
+          self._show_available_apks(tempdir)
+          raise BisectException(
+              f'Cannot find {self.binary_name} from {tempdir}')
+        InstallOnAndroid(self.device, apk_path[0])
 
   def _launch_revision(self, tempdir, executables, args=()):
     if args:
@@ -1291,67 +1410,20 @@ class AndroidBuildMixin:
     return '%s/*/apks/%s' % (tempdir, binary_name)
 
 
-class AndroidTrichromeMixin(AndroidBuildMixin):
-
-  def __init__(self, options):
-    self._64bit_platforms = ('android-arm64', 'android-x64',
-                             'android-arm64-high')
-    super().__init__(options)
-    if self.device.build_version_sdk < version_codes.Q:
-      raise BisectException("Trichrome is only supported after Android Q.")
-    self.library_binary_name = self._get_library_filename()
-
-  def _get_apk_mapping(self, prefer_64bit=True):
-    if self.platform in self._64bit_platforms and prefer_64bit:
-      return TRICHROME64_APK_FILENAMES
-    else:
-      return TRICHROME_APK_FILENAMES
-
-  def _get_apk_filename(self, prefer_64bit=True):
-    apk_mapping = self._get_apk_mapping(prefer_64bit)
-    if self.apk not in apk_mapping:
-      raise BisectException(
-          'Bisecting on Android only supported for these apks: [%s].' %
-          '|'.join(apk_mapping))
-    return apk_mapping[self.apk]
-
-  def _get_library_filename(self, prefer_64bit=True):
-    apk_mapping = None
-    if self.platform in self._64bit_platforms and prefer_64bit:
-      apk_mapping = TRICHROME64_LIBRARY_FILENAMES
-    else:
-      apk_mapping = TRICHROME_LIBRARY_FILENAMES
-    if self.apk not in apk_mapping:
-      raise BisectException(
-          'Bisecting for Android Trichrome only supported for these apks: [%s].'
-          % '|'.join(apk_mapping))
-    return apk_mapping[self.apk]
-
-  def _install_revision(self, download, tempdir):
-    UnzipFilenameToDir(download, tempdir)
-    trichrome_library_filename = self._get_library_filename()
-    trichrome_library_path = glob.glob(
-        f'{tempdir}/*/apks/{trichrome_library_filename}')
-    if len(trichrome_library_path) == 0:
-      self._show_available_apks(tempdir)
-      raise BisectException(
-          f'Can not find {trichrome_library_filename} from {tempdir}')
-    trichrome_filename = self._get_apk_filename()
-    trichrome_path = glob.glob(f'{tempdir}/*/apks/{trichrome_filename}')
-    if len(trichrome_path) == 0:
-      self._show_available_apks(tempdir)
-      raise BisectException(f'Can not find {trichrome_filename} from {tempdir}')
-    InstallOnAndroid(self.device, trichrome_library_path[0])
-    InstallOnAndroid(self.device, trichrome_path[0])
-
-
 class AndroidReleaseBuild(AndroidBuildMixin, ReleaseBuild):
 
   def __init__(self, options):
     super().__init__(options)
     self.signed = options.signed
     # We could download the apk directly from build bucket
-    self.archive_name = self.binary_name
+    self.base_url = self._get_release_bucket()
+
+  def _get_apk_filename(self, prefer_64bit=True):
+    if self.apk == 'webview':
+      sdk = self.device.build_version_sdk
+      if sdk < version_codes.Q:
+        return 'AndroidWebview.apk'
+    return super()._get_apk_filename(prefer_64bit)
 
   def _get_release_bucket(self):
     if self.signed:
@@ -1359,10 +1431,32 @@ class AndroidReleaseBuild(AndroidBuildMixin, ReleaseBuild):
     else:
       return ANDROID_RELEASE_BASE_URL
 
+  def _get_archive_path(self, build_number, archive_name=None):
+    if archive_name is None:
+      archive_name = self.binary_name
+    platform_dir = self.listing_platform_dir.rstrip('/')
+    return f'{self.base_url}/{build_number}/{platform_dir}/{archive_name}'
+
+  def get_download_url(self, revision):
+    if 'Trichrome' in self.binary_name:
+      if not isinstance(revision, ChromiumVersion):
+        rev_ver = ChromiumVersion(revision)
+      else:
+        rev_ver = revision
+      if rev_ver >= ChromiumVersion('112'):
+        trichrome = self.binary_name
+        trichrome_library = self.library_binary_name
+      else:
+        trichrome = self._get_apk_filename(prefer_64bit=False)
+        trichrome_library = self._get_library_filename(prefer_64bit=False)
+      return {
+          'trichrome': self._get_archive_path(revision, trichrome),
+          'trichrome_library': self._get_archive_path(revision,
+                                                      trichrome_library),
+      }
+    return self._get_archive_path(revision)
+
   def _get_rev_list(self, min_rev=None, max_rev=None):
-    # Android release builds store archives directly in a GCS bucket that
-    # contains a large number of objects. Listing the full revision list takes
-    # too much time, so we should disallow it and fail fast.
     if not min_rev or not max_rev:
       raise BisectException(
           "Could not found enough revisions for Android %s release channel." %
@@ -1371,54 +1465,31 @@ class AndroidReleaseBuild(AndroidBuildMixin, ReleaseBuild):
 
   def _install_revision(self, download, tempdir):
     # AndroidRelease build downloads the apks directly from GCS bucket.
-    InstallOnAndroid(self.device, download)
+    if 'Trichrome' in self.binary_name:
+      if not isinstance(download, dict):
+        raise Exception("Trichrome should download multiple files from GCS.")
+      InstallOnAndroid(self.device, download['trichrome_library'])
+      InstallOnAndroid(self.device, download['trichrome'])
+    else:
+      InstallOnAndroid(self.device, download)
 
 
-class AndroidTrichromeReleaseBuild(AndroidTrichromeMixin, AndroidReleaseBuild):
+class AndroidDesktopReleaseBuild(AndroidReleaseBuild):
 
-  def __init__(self, options):
-    super().__init__(options)
-    # Release build will download the binary directly from GCS bucket.
-    self.archive_name = self.binary_name
-    self.library_archive_name = self.library_binary_name
+  def _get_apk_filename(self, *args, **kwargs):
+    apk_filename = super()._get_apk_filename(*args, **kwargs)
+    return apk_filename.replace('Google64', 'GoogleDesktop64')
 
   def _get_library_filename(self, prefer_64bit=True):
-    if self.apk == 'chrome' and self.platform == 'android-arm64-high':
+    if self.apk == 'chrome':
       raise BisectException('chrome debug build is not supported for %s' %
                             self.platform)
-    return super()._get_library_filename(prefer_64bit)
-
-  def get_download_url(self, revision):
-    # M112 is when we started serving 6432 to 4GB+ devices. Before this it was
-    # only to 6GB+ devices.
-    if revision >= ChromiumVersion('112'):
-      trichrome = self.binary_name
-      trichrome_library = self.library_binary_name
-    else:
-      trichrome = self._get_apk_filename(prefer_64bit=False)
-      trichrome_library = self._get_library_filename(prefer_64bit=False)
-    return {
-        'trichrome': self._get_archive_path(revision, trichrome),
-        'trichrome_library': self._get_archive_path(revision,
-                                                    trichrome_library),
-    }
-
-  def _install_revision(self, download, tempdir):
-    if not isinstance(download, dict):
-      raise Exception("Trichrome should download multiple files from GCS.")
-    # AndroidRelease build downloads the apks directly from GCS bucket.
-    # Trichrome need to install the trichrome_library first.
-    InstallOnAndroid(self.device, download['trichrome_library'])
-    InstallOnAndroid(self.device, download['trichrome'])
-
-
-class AndroidTrichromeOfficialBuild(AndroidTrichromeMixin, OfficialBuild):
-
-  def _get_apk_mapping(self, prefer_64bit=True):
-    return {
-        k: v.replace(".apks", ".minimal.apks")
-        for k, v in super()._get_apk_mapping(prefer_64bit).items()
-    }
+    library_filename = super()._get_library_filename(prefer_64bit)
+    if library_filename:
+      # android-desktop release APKs have a different naming scheme:
+      # http://shortn/_LC4UqvdoeC.
+      return library_filename.replace('Google64', 'GoogleDesktop64')
+    return None
 
 
 class LinuxReleaseBuild(ReleaseBuild):
@@ -1432,7 +1503,10 @@ class LinuxReleaseBuild(ReleaseBuild):
 
 
 class AndroidOfficialBuild(AndroidBuildMixin, OfficialBuild):
-  pass
+
+  def _get_apk_mapping(self, prefer_64bit=True):
+    mapping = super()._get_apk_mapping(prefer_64bit)
+    return {k: v.replace(".apks", ".minimal.apks") for k, v in mapping.items()}
 
 
 class AndroidSnapshotBuild(AndroidBuildMixin, SnapshotBuild):
@@ -1577,8 +1651,8 @@ class IOSSimulatorReleaseBuild(ReleaseBuild):
 
 def create_archive_build(options):
   if options.build_type == 'release':
-    if options.archive == 'android-arm64-high':
-      return AndroidTrichromeReleaseBuild(options)
+    if options.archive == 'android-desktop-x64':
+      return AndroidDesktopReleaseBuild(options)
     elif options.archive.startswith('android'):
       return AndroidReleaseBuild(options)
     elif options.archive.startswith('linux'):
@@ -1589,9 +1663,7 @@ def create_archive_build(options):
       return IOSReleaseBuild(options)
     return ReleaseBuild(options)
   elif options.build_type == 'official':
-    if options.archive == 'android-arm64-high':
-      return AndroidTrichromeOfficialBuild(options)
-    elif options.archive.startswith('android'):
+    if options.archive.startswith('android'):
       return AndroidOfficialBuild(options)
     return OfficialBuild(options)
   elif options.build_type == 'asan':
@@ -1630,7 +1702,9 @@ def UnzipFilenameToDir(filename, directory):
   # unsuitable for Mac builds. so use ditto instead.
   if IsMac():
     unzip_cmd = ['ditto', '-x', '-k', filename, '.']
-    proc = subprocess.Popen(unzip_cmd, bufsize=0, stdout=subprocess.PIPE,
+    proc = subprocess.Popen(unzip_cmd,
+                            bufsize=0,
+                            stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE)
     proc.communicate()
     os.chdir(cwd)
@@ -1666,8 +1740,9 @@ def EvaluateRevision(archive_build, download, revision, args, evaluate):
     exit_status = stdout = stderr = None
     # Create a temp directory and unzip the revision into it.
     with tempfile.TemporaryDirectory(prefix='bisect_tmp') as tempdir:
-      # On Windows 10, file system needs to be readable from App Container.
-      if sys.platform == 'win32' and platform.release() == '10':
+      # On Windows 10 and later, file system needs to be readable from
+      # App Container.
+      if sys.platform == 'win32' and sys.getwindowsversion().build >= 19041:
         icacls_cmd = ['icacls', tempdir, '/grant', '*S-1-15-2-2:(OI)(CI)(RX)']
         proc = subprocess.Popen(icacls_cmd,
                                 bufsize=0,
@@ -1717,8 +1792,8 @@ def IsGoodASANBuild(rev, exit_status, stdout, stderr):
   if stderr:
     bad_count = 0
     for line in stderr.splitlines():
-      print(line)
-      if line.find('ERROR: AddressSanitizer:') != -1:
+      print(line.decode('utf-8'))
+      if line.find(b'ERROR: AddressSanitizer:') != -1:
         bad_count += 1
     if bad_count > 0:
       print('Revision %d determined to be bad.' % rev)
@@ -1898,11 +1973,22 @@ def Bisect(archive_build,
     change_log_url_fn = GetShortChangeLogURL
 
   if verify_range:
-    good_rev_fetch = archive_build.get_download_job(rev_list[0],
-                                                    'good_rev_fetch').start()
-    bad_rev_fetch = archive_build.get_download_job(rev_list[-1],
-                                                   'bad_rev_fetch').start()
+    good_rev_fetch = None
+    bad_rev_fetch = None
     try:
+      bad_rev_fetch = archive_build.get_download_job(rev_list[-1],
+                                                     'bad_rev_fetch').start()
+      bad_download = bad_rev_fetch.wait_for()
+      # Start fetching the good revision in parallel with the bad evaluation.
+      good_rev_fetch = archive_build.get_download_job(rev_list[0],
+                                                      'good_rev_fetch').start()
+      answer = EvaluateRevision(archive_build, bad_download, rev_list[-1],
+                                try_args, evaluate)
+      if answer != 'b':
+        print(f'Expecting revision {rev_list[-1]} to be bad but got {answer}. '
+              'Please make sure that the issue can be reproduced for --bad.')
+        raise SystemExit
+
       good_download = good_rev_fetch.wait_for()
       answer = EvaluateRevision(archive_build, good_download, rev_list[0],
                                 try_args, evaluate)
@@ -1910,19 +1996,14 @@ def Bisect(archive_build,
         print(f'Expecting revision {rev_list[0]} to be good but got {answer}. '
               'Please make sure the --good is a good revision.')
         raise SystemExit
-      bad_download = bad_rev_fetch.wait_for()
-      answer = EvaluateRevision(archive_build, bad_download, rev_list[-1],
-                                try_args, evaluate)
-      if answer != 'b':
-        print(f'Expecting revision {rev_list[-1]} to be bad but got {answer}. '
-              'Please make sure that the issue can be reproduced for --bad.')
-        raise SystemExit
     except (KeyboardInterrupt, SystemExit):
       print('Cleaning up...')
       return None, None
     finally:
-      good_rev_fetch.stop()
-      bad_rev_fetch.stop()
+      if good_rev_fetch:
+        good_rev_fetch.stop()
+      if bad_rev_fetch:
+        bad_rev_fetch.stop()
 
   prefetch = {}
   try:
@@ -1934,8 +2015,8 @@ def Bisect(archive_build,
       change_log_url = ""
       if (len(rev_list) - 2).bit_length() <= STEPS_TO_SHOW_CHANGELOG_URL:
         change_log_url = f"({change_log_url_fn(rev_list[-1], rev_list[0])})"
-      print('Bisecting range [%s (bad), %s (good)]%s.' % (
-          rev_list[-1], rev_list[0], change_log_url))
+      print('Bisecting range [%s (bad), %s (good)]%s.' %
+            (rev_list[-1], rev_list[0], change_log_url))
       # clean prefetch to keep only the valid fetches
       for key in list(prefetch.keys()):
         if key not in rev_list:
@@ -1995,6 +2076,7 @@ def Bisect(archive_build,
     prefetch.clear()
   return sorted((rev_list[0], rev_list[-1]))
 
+
 def GetChromiumRevision(url, default=999999999):
   """Returns the chromium revision read from given URL."""
   if not url:
@@ -2025,6 +2107,7 @@ def FetchJsonFromURL(url):
       print(f'urlopen {url} JSON decode error: {e}')
   return None
 
+
 def GetGitHashFromSVNRevision(svn_revision):
   """Returns GitHash from SVN Revision"""
   crrev_url = CRREV_URL + str(svn_revision)
@@ -2033,9 +2116,11 @@ def GetGitHashFromSVNRevision(svn_revision):
     return data['git_sha']
   return None
 
+
 def GetShortChangeLogURL(rev1, rev2):
   min_rev, max_rev = sorted([rev1, rev2])
   return SHORT_CHANGELOG_URL % (min_rev, max_rev)
+
 
 def GetChangeLogURL(rev1, rev2):
   """Prints the changelog URL."""
@@ -2043,9 +2128,10 @@ def GetChangeLogURL(rev1, rev2):
   return CHANGELOG_URL % (GetGitHashFromSVNRevision(min_rev),
                           GetGitHashFromSVNRevision(max_rev))
 
+
 def GetReleaseChangeLogURL(version1, version2):
   """Prints the changelog URL."""
-  min_ver, max_ver= sorted([version1, version2])
+  min_ver, max_ver = sorted([version1, version2])
   return RELEASE_CHANGELOG_URL % (min_ver, max_ver)
 
 
@@ -2109,6 +2195,38 @@ def GetRevisionFromMilestone(milestone):
     if m['milestone'] == milestone and m.get('chromium_main_branch_position'):
       return m['chromium_main_branch_position']
   raise BisectException(f'Can not find revision for milestone {milestone}')
+
+
+def GetEarliestBuildVersionFromRevision(revision):
+  """Returns the earliest Chromium build version for a given revision.
+
+  Args:
+    revision: An Cr-Commit-Position number.
+
+  Returns:
+    A ChromiumVersion object for the earliest build version.
+
+  Raises:
+    BisectException: If "commits" has no or multiple values.
+  """
+  if not isinstance(revision, int):
+    return None
+  commits_url = COMMITS_URL % str(revision)
+  data = FetchJsonFromURL(commits_url)
+  if not data or not data.get('commits'):
+    raise BisectException(f'No commits found for revision {revision}')
+
+  commits = data.get('commits')
+  if len(commits) != 1:
+    raise BisectException(f'Expected exactly 1 commit for revision {revision}, '
+                          f'but got {len(commits)}')
+
+  earliest = commits[0].get('earliest')
+  if not earliest:
+    raise BisectException(
+        f'No earliest build version found for revision {revision}')
+
+  return ChromiumVersion(earliest)
 
 
 def GetRevision(revision):
@@ -2190,6 +2308,7 @@ def SetupAndroidEnvironment():
 
   # Modules required from devil
   devil_imports = {
+      'apk_helper': 'devil.android.apk_helper',
       'devil_env': 'devil.devil_env',
       'device_errors': 'devil.android.device_errors',
       'device_utils': 'devil.android.device_utils',
@@ -2219,15 +2338,39 @@ def InitializeAndroidDevice(device_id, apk, chrome_flags):
   return device
 
 
+def _IsWebViewProvider(apk_helper_instance):
+  try:
+    meta_data = apk_helper_instance.GetAllMetadata()
+    meta_data_keys = [pair[0] for pair in meta_data]
+    return 'com.android.webview.WebViewLibrary' in meta_data_keys
+  except Exception as e:
+    print(f'Failed to get APK metadata: {e}')
+    return False
+
+
 def InstallOnAndroid(device, apk_path):
-  """Installs the chromium build on a given device."""
-  print('Installing %s on android device...' % apk_path)
-  device.Install(apk_path)
+  """Installs the Chromium build on a given device."""
+  print('Installing %s on Android device...' % apk_path)
+  device.Install(apk_path, reinstall=True, allow_downgrade=True)
+  print('Installation succeeded.')
+
+  # TODO(crbug.com/479283691): add _GenerateBundleApks() to support the app
+  # bundle case.
+  if apk_path.endswith('.apk'):
+    helper = apk_helper.ApkHelper(apk_path)
+    if _IsWebViewProvider(helper):
+      package_name = helper.GetPackageName()
+      print(f'Detected {apk_path} to be a WebView package. Setting your '
+            f'WebView implementation to {package_name}...')
+      device.SetWebViewImplementation(package_name)
+  else:
+    print('Warn: this is an app bundle. Unable to change WebView provider '
+          'setting.')
 
 
 def LaunchOnAndroid(device, apk):
   """Launches the chromium build on a given device."""
-  if 'webview' in apk:
+  if apk == 'webview':
     return
 
   print('Launching  chrome on android device...')
@@ -2338,8 +2481,8 @@ Tip: add "-- --no-first-run" to bypass the first run prompts.
       '--user-data-dir',
       type=str,
       default='%t/profile',
-      help='Profile to use; this will not reset every run. Defaults to a clean '
-      'profile.',
+      help='Profile to use; this will not reset every run. Defaults to a new, '
+      'clean profile for every run.',
   )
   parser.add_argument(
       '-t',
@@ -2403,10 +2546,10 @@ Tip: add "-- --no-first-run" to bypass the first run prompts.
       help='Test the first and last revisions in the range before proceeding '
       'with the bisect.',
   )
-  apk_choices = sorted(
-      set().union(CHROME_APK_FILENAMES, CHROME_MODERN_APK_FILENAMES,
-                  MONOCHROME_APK_FILENAMES, WEBVIEW_APK_FILENAMES,
-                  TRICHROME_APK_FILENAMES, TRICHROME64_APK_FILENAMES))
+  apk_choices = sorted(set().union(
+      CHROME_APK_FILENAMES, CHROME_MODERN_APK_FILENAMES,
+      MONOCHROME_APK_FILENAMES, WEBVIEW_APK_FILENAMES, TRICHROME_APK_FILENAMES,
+      TRICHROME64_32_APK_FILENAMES, TRICHROME64_APK_FILENAMES))
   parser.add_argument(
       '--apk',
       choices=apk_choices,
@@ -2457,6 +2600,8 @@ def _DetectArchive(opts=None):
   """Detect the buildbot archive to use based on local environment."""
   if opts:
     if opts.apk:
+      if opts.build_type == 'official':
+        return 'android-arm64-high'
       return 'android-arm64'
     elif opts.ipa:
       return 'ios-simulator'
@@ -2494,6 +2639,10 @@ def ParseCommandLine(args=None):
       opts.archive = archive
     else:
       parser.error('Error: Missing required parameter: --archive')
+
+  if opts.build_type == 'official' and opts.archive == 'android-arm64':
+    print('WARNING: android-arm64 is not supported for official builds (-o). '
+          'Please use android-arm64-high instead.')
 
   if opts.archive not in PATH_CONTEXT[opts.build_type]:
     supported_build_types = [
@@ -2556,6 +2705,12 @@ def ParseCommandLine(args=None):
               'channels if you see `[Bisect Exception]: Could not found enough'
               'revisions for Android chrome release channel.\n')
 
+  if opts.apk and opts.apk == 'webview':
+    if opts.archive == 'android-arm64-high' and opts.build_type != 'official':
+      parser.error(
+          'Bisecting WebView for android-arm64-high, please choose official '
+          'builds (-o)')
+
   if opts.times < 1:
     parser.error(f'Number of times to run ({opts.times}) must be greater than '
                  'or equal to 1.')
@@ -2576,6 +2731,8 @@ def BuildTypeToCommandLineArgument(build_type, omit_default=True):
       return ''
   elif build_type == 'asan':
     return '--asan'
+  elif build_type == 'cft':
+    return '--cft'
   else:
     raise ValueError(f'Unknown build type: {build_type}')
 
@@ -2657,6 +2814,7 @@ def MaybeSwitchBuildType(opts, good, bad):
 
 
 class UpdateScriptAction(argparse.Action):
+
   def __call__(self, parser, namespace, values, option_string=None):
     script_path = sys.argv[0]
     script_content = str(
@@ -2699,13 +2857,25 @@ def main():
   if min_chromium_rev is None or max_chromium_rev is None:
     return
   # We're done. Let the user know the results in an official manner.
+  min_chromium_version_str = ''
+  min_ver = GetEarliestBuildVersionFromRevision(min_chromium_rev)
+  if min_ver:
+    min_chromium_version_str = f' (build version: {min_ver})'
+
+  max_chromium_version_str = ''
+  max_ver = GetEarliestBuildVersionFromRevision(max_chromium_rev)
+  if max_ver:
+    max_chromium_version_str = f' (build version: {max_ver})'
+
   if good_rev > bad_rev:
     print(DONE_MESSAGE_GOOD_MAX %
-          (str(min_chromium_rev), str(max_chromium_rev)))
+          (str(min_chromium_rev), min_chromium_version_str,
+           str(max_chromium_rev), max_chromium_version_str))
     good_rev, bad_rev = max_chromium_rev, min_chromium_rev
   else:
     print(DONE_MESSAGE_GOOD_MIN %
-          (str(min_chromium_rev), str(max_chromium_rev)))
+          (str(min_chromium_rev), min_chromium_version_str,
+           str(max_chromium_rev), max_chromium_version_str))
     good_rev, bad_rev = min_chromium_rev, max_chromium_rev
 
   print('CHANGELOG URL:')
@@ -2717,6 +2887,7 @@ def main():
     if opts.build_type == 'official':
       print('The script might not always return single CL as suspect '
             'as some perf builds might get missing due to failure.')
+
 
 if __name__ == '__main__':
   sys.exit(main())

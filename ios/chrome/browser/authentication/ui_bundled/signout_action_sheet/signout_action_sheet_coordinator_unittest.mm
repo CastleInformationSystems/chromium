@@ -11,12 +11,11 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/mock_callback.h"
-#import "base/test/scoped_feature_list.h"
-#import "base/test/task_environment.h"
 #import "components/prefs/pref_service.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "components/signin/public/base/signin_pref_names.h"
 #import "components/sync/test/mock_sync_service.h"
+#import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/app/application_delegate/app_state.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
@@ -28,7 +27,6 @@
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
@@ -38,6 +36,7 @@
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/chrome/test/scoped_key_window.h"
+#import "ios/web/public/test/web_task_environment.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
@@ -54,14 +53,11 @@ class SignoutActionSheetCoordinatorTest : public PlatformTest {
   void SetUp() override {
     PlatformTest::SetUp();
 
-    identity_ = [FakeSystemIdentity fakeIdentity1];
-    managed_identity_ = [FakeSystemIdentity fakeManagedIdentity];
-    FakeSystemIdentityManager* system_identity_manager =
-        FakeSystemIdentityManager::FromSystemIdentityManager(
-            GetApplicationContext()->GetSystemIdentityManager());
-    system_identity_manager->AddIdentity(identity_);
-    system_identity_manager->AddIdentity(managed_identity_);
     TestProfileIOS::Builder builder;
+    builder.SetName(GetApplicationContext()
+                        ->GetProfileManager()
+                        ->GetProfileAttributesStorage()
+                        ->GetPersonalProfileName());
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
         AuthenticationServiceFactory::GetFactoryWithDelegate(
@@ -69,6 +65,15 @@ class SignoutActionSheetCoordinatorTest : public PlatformTest {
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
                               base::BindRepeating(&CreateMockSyncService));
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
+
+    identity_ = [FakeSystemIdentity fakeIdentity1];
+    managed_identity_ = [FakeSystemIdentity fakeManagedIdentity];
+    FakeSystemIdentityManager* system_identity_manager =
+        FakeSystemIdentityManager::FromSystemIdentityManager(
+            GetApplicationContext()->GetSystemIdentityManager());
+    system_identity_manager->AddIdentity(identity_);
+    system_identity_manager->AddIdentity(managed_identity_);
+
     AppState* app_state = [[AppState alloc] initWithStartupInformation:nil];
     SceneState* scene_state = [[SceneState alloc] initWithAppState:app_state];
     browser_ = std::make_unique<TestBrowser>(profile_.get(), scene_state);
@@ -87,6 +92,11 @@ class SignoutActionSheetCoordinatorTest : public PlatformTest {
     [browser_->GetCommandDispatcher()
         startDispatchingToTarget:snackbar_handler_
                      forProtocol:@protocol(SnackbarCommands)];
+
+    // Ensure the AuthenticationService is created: It does some first-time
+    // setup on construction, and it's confusing if that happens implicitly on
+    // the first access, potentially in the middle of a test.
+    authentication_service();
   }
 
   void TearDown() override {
@@ -103,17 +113,20 @@ class SignoutActionSheetCoordinatorTest : public PlatformTest {
 
   // Sign-out coordinator.
   SignoutActionSheetCoordinator* CreateCoordinator() {
+    constexpr signin_metrics::ProfileSignout metricSignOut =
+        signin_metrics::ProfileSignout::kUserClickedSignoutSettings;
+
     signout_coordinator_ = [[SignoutActionSheetCoordinator alloc]
         initWithBaseViewController:view_controller_
                            browser:browser_.get()
                               rect:view_controller_.view.frame
                               view:view_controller_.view
           forceSnackbarOverToolbar:NO
-                        withSource:signin_metrics::ProfileSignout::
-                                       kUserClickedSignoutSettings];
-    signout_coordinator_.signoutCompletion = ^(BOOL success) {
-      completion_callback_.Run(success);
-    };
+                        withSource:metricSignOut
+                        completion:^(BOOL success, SceneState* scene_state) {
+                          signout_coordinator_ = nil;
+                          completion_callback_.Run(success);
+                        }];
     return signout_coordinator_;
   }
 
@@ -123,13 +136,36 @@ class SignoutActionSheetCoordinatorTest : public PlatformTest {
 
   PrefService* GetPrefs() { return profile_->GetPrefs(); }
 
+  void SignInManagedIdentity() {
+    // These tests only apply when a managed account is signed in to the
+    // personal profile (which, in prod, can only happen if the account was
+    // already signed in before kSeparateProfilesForManagedAccounts was
+    // enabled). This situation is tricky to replicate in a unit test; it's done
+    // here by first converting the (single) test profile to a managed profile,
+    // then marking it as the personal profile again.
+    // TODO(crbug.com/407498240): Remove the affected tests once all users are
+    // migrated to kSeparateProfilesForManagedAccounts.
+    GetApplicationContext()
+        ->GetAccountProfileMapper()
+        ->MakePersonalProfileManagedWithGaiaID(managed_identity_.gaiaId);
+
+    authentication_service()->SignIn(managed_identity_,
+                                     signin_metrics::AccessPoint::kStartPage);
+
+    GetApplicationContext()
+        ->GetProfileManager()
+        ->GetProfileAttributesStorage()
+        ->SetPersonalProfileName(profile_->GetProfileName());
+
+    ASSERT_TRUE(authentication_service()->HasPrimaryIdentityManaged(
+        signin::ConsentLevel::kSignin));
+  }
+
  protected:
   // Needed for test profile created by TestProfileIOS().
-  base::test::TaskEnvironment task_environment_;
+  web::WebTaskEnvironment task_environment_;
 
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
-
-  base::test::ScopedFeatureList scoped_feature_list_;
 
   SignoutActionSheetCoordinator* signout_coordinator_ = nullptr;
   ScopedKeyWindow scoped_key_window_;
@@ -138,7 +174,7 @@ class SignoutActionSheetCoordinatorTest : public PlatformTest {
   SceneState* scene_state_mock_;
   StubBrowserProviderInterface* stub_browser_interface_provider_;
   std::unique_ptr<Browser> browser_;
-  raw_ptr<TestProfileIOS> profile_;
+  raw_ptr<TestProfileIOS, DanglingUntriaged> profile_;
   TestProfileManagerIOS profile_manager_;
   id<SystemIdentity> identity_ = nil;
   id<SystemIdentity> managed_identity_ = nil;
@@ -146,21 +182,24 @@ class SignoutActionSheetCoordinatorTest : public PlatformTest {
       OCMStrictProtocolMock(@protocol(SnackbarCommands));
   base::MockRepeatingCallback<void(bool)> completion_callback_;
 
-  raw_ptr<syncer::MockSyncService> sync_service_mock_ = nullptr;
+  raw_ptr<syncer::MockSyncService, DanglingUntriaged> sync_service_mock_ =
+      nullptr;
 };
 
 TEST_F(SignoutActionSheetCoordinatorTest,
        ShouldNotShowActionSheetIfNoUnsyncedData) {
   authentication_service()->SignIn(identity_,
-                                   signin_metrics::AccessPoint::kUnknown);
+                                   signin_metrics::AccessPoint::kStartPage);
 
   CreateCoordinator();
   // Mock returning no unsynced datatype.
   ON_CALL(*sync_service_mock_, GetTypesWithUnsyncedData)
       .WillByDefault(
           [](syncer::DataTypeSet requested_types,
-             base::OnceCallback<void(syncer::DataTypeSet)> callback) {
-            std::move(callback).Run(syncer::DataTypeSet());
+             base::OnceCallback<void(
+                 absl::flat_hash_map<syncer::DataType, size_t>)> callback) {
+            std::move(callback).Run(
+                absl::flat_hash_map<syncer::DataType, size_t>());
           });
   EXPECT_CALL(completion_callback_, Run);
 
@@ -174,18 +213,24 @@ TEST_F(SignoutActionSheetCoordinatorTest,
 
 TEST_F(SignoutActionSheetCoordinatorTest, ShouldShowActionSheetIfUnsyncedData) {
   authentication_service()->SignIn(identity_,
-                                   signin_metrics::AccessPoint::kUnknown);
+                                   signin_metrics::AccessPoint::kStartPage);
 
   CreateCoordinator();
   // Mock returning unsynced datatypes.
   ON_CALL(*sync_service_mock_, GetTypesWithUnsyncedData)
       .WillByDefault(
           [](syncer::DataTypeSet requested_types,
-             base::OnceCallback<void(syncer::DataTypeSet)> callback) {
+             base::OnceCallback<void(
+                 absl::flat_hash_map<syncer::DataType, size_t>)> callback) {
             constexpr syncer::DataTypeSet kUnsyncedTypes = {
                 syncer::BOOKMARKS, syncer::PREFERENCES};
-            std::move(callback).Run(
-                base::Intersection(kUnsyncedTypes, requested_types));
+            syncer::DataTypeSet returned_types =
+                base::Intersection(kUnsyncedTypes, requested_types);
+            absl::flat_hash_map<syncer::DataType, size_t> type_counts;
+            for (auto type : returned_types) {
+              type_counts[type] = 1u;
+            }
+            std::move(callback).Run(std::move(type_counts));
           });
   EXPECT_CALL(completion_callback_, Run);
 
@@ -202,23 +247,22 @@ TEST_F(SignoutActionSheetCoordinatorTest, ShouldShowActionSheetIfUnsyncedData) {
       "Sync.UnsyncedDataOnSignout2",
       syncer::DataTypeForHistograms::kPreferences, 0u);
 
+  histogram_tester.ExpectUniqueSample(
+      "Sync.BookmarksLimitExceededOnSignoutPrompt", false, 1u);
+
   histogram_tester.ExpectTotalCount("Sync.SignoutWithUnsyncedData", 0u);
 }
 
 TEST_F(SignoutActionSheetCoordinatorTest,
        ShouldShowActionSheetForManagedUserMigratedFromSyncing) {
   // Sign in with a *managed* account.
-  authentication_service()->SignIn(managed_identity_,
-                                   signin_metrics::AccessPoint::kUnknown);
-  ASSERT_TRUE(authentication_service()->HasPrimaryIdentityManaged(
-      signin::ConsentLevel::kSignin));
+  SignInManagedIdentity();
+
   // Mark the user as "migrated from previously syncing".
-  GetPrefs()->SetString(
-      prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn,
-      base::SysNSStringToUTF8(
-          authentication_service()
-              ->GetPrimaryIdentity(signin::ConsentLevel::kSignin)
-              .gaiaID));
+  GetPrefs()->SetString(prefs::kGoogleServicesSyncingGaiaIdMigratedToSignedIn,
+                        authentication_service()
+                            ->GetPrimaryIdentity(signin::ConsentLevel::kSignin)
+                            .gaiaId.ToString());
   GetPrefs()->SetString(
       prefs::kGoogleServicesSyncingUsernameMigratedToSignedIn,
       base::SysNSStringToUTF8(
@@ -239,15 +283,45 @@ TEST_F(SignoutActionSheetCoordinatorTest,
 TEST_F(SignoutActionSheetCoordinatorTest,
        ShouldShowActionSheetForManagedUserWithClearDataonSignoutFeature) {
   // Sign in with a *managed* account.
-  authentication_service()->SignIn(managed_identity_,
-                                   signin_metrics::AccessPoint::kUnknown);
-  ASSERT_TRUE(authentication_service()->HasPrimaryIdentityManaged(
-      signin::ConsentLevel::kSignin));
+  SignInManagedIdentity();
 
   CreateCoordinator();
 
   [signout_coordinator_ start];
   ASSERT_NE(nil, signout_coordinator_.title);
+}
+
+TEST_F(SignoutActionSheetCoordinatorTest,
+       ShouldShowActionSheetIfBookmarksLimitExceeded) {
+  authentication_service()->SignIn(identity_,
+                                   signin_metrics::AccessPoint::kStartPage);
+
+  CreateCoordinator();
+  // Mock returning no unsynced datatype.
+  ON_CALL(*sync_service_mock_, GetTypesWithUnsyncedData)
+      .WillByDefault(
+          [](syncer::DataTypeSet requested_types,
+             base::OnceCallback<void(
+                 absl::flat_hash_map<syncer::DataType, size_t>)> callback) {
+            std::move(callback).Run(
+                absl::flat_hash_map<syncer::DataType, size_t>());
+          });
+
+  ON_CALL(*sync_service_mock_, GetUserActionableError())
+      .WillByDefault(testing::Return(
+          syncer::SyncService::UserActionableError::kBookmarksLimitExceeded));
+
+  EXPECT_CALL(completion_callback_, Run);
+
+  base::HistogramTester histogram_tester;
+
+  [signout_coordinator_ start];
+
+  // The action sheet should be shown.
+  ASSERT_NE(nil, signout_coordinator_.message);
+
+  histogram_tester.ExpectUniqueSample(
+      "Sync.BookmarksLimitExceededOnSignoutPrompt", true, 1u);
 }
 
 // TODO(crbug.com/40075765): Add test for recording signout outcome upon warning

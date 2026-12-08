@@ -310,16 +310,22 @@ inline bool Interval::Contains(int value) const {
   return value >= min_ && value <= max_;
 }
 
-void Function::SetArguments(HeapVector<Member<Expression>>& args) {
+void Function::SetArguments(GCedHeapVector<Member<Expression>>* args) {
   DCHECK(!SubExprCount());
+
+  if (!args) {
+    return;
+  }
 
   // Some functions use context node as implicit argument, so when explicit
   // arguments are added, they may no longer be context node sensitive.
-  if (name_ != "lang" && !args.empty())
+  if (name_ != "lang" && !args->empty()) {
     SetIsContextNodeSensitive(false);
+  }
 
-  for (Expression* arg : args)
+  for (Expression* arg : *args) {
     AddSubExpression(arg);
+  }
 }
 
 Value FunLast::Evaluate(EvaluationContext& context) const {
@@ -418,7 +424,7 @@ static inline String ExpandedName(Node* node) {
   }
 
   return prefix.empty() ? ExpandedNameLocalPart(node)
-                        : prefix + ":" + ExpandedNameLocalPart(node);
+                        : StrCat({prefix, ":", ExpandedNameLocalPart(node)});
 }
 
 Value FunLocalName::Evaluate(EvaluationContext& context) const {
@@ -493,7 +499,7 @@ Value FunStartsWith::Evaluate(EvaluationContext& context) const {
   if (s2.empty())
     return true;
 
-  return s1.StartsWith(s2);
+  return s1.starts_with(s2);
 }
 
 Value FunContains::Evaluate(EvaluationContext& context) const {
@@ -504,7 +510,7 @@ Value FunContains::Evaluate(EvaluationContext& context) const {
   if (s2.empty())
     return true;
 
-  return s1.Contains(s2) != 0;
+  return s1.contains(s2) != 0;
 }
 
 Value FunSubstringBefore::Evaluate(EvaluationContext& context) const {
@@ -515,7 +521,7 @@ Value FunSubstringBefore::Evaluate(EvaluationContext& context) const {
   if (s2.empty())
     return "";
 
-  wtf_size_t i = s1.Find(s2);
+  wtf_size_t i = s1.find(s2);
 
   if (i == kNotFound)
     return "";
@@ -528,7 +534,7 @@ Value FunSubstringAfter::Evaluate(EvaluationContext& context) const {
   String s1 = Arg(0)->Evaluate(context).ToString();
   String s2 = Arg(1)->Evaluate(cloned_context).ToString();
 
-  wtf_size_t i = s1.Find(s2);
+  wtf_size_t i = s1.find(s2);
   if (i == kNotFound)
     return "";
 
@@ -641,7 +647,7 @@ Value FunLang::Evaluate(EvaluationContext& context) const {
     return false;
 
   String lang_value = language_attribute->Value();
-  return lang_value.StartsWithIgnoringASCIICase(lang) &&
+  return lang_value.StartsWithIgnoringAsciiCase(lang) &&
          (lang.length() == lang_value.length() ||
           lang_value[lang.length()] == '-');
 }
@@ -738,12 +744,11 @@ static void CreateFunctionMap() {
 }
 
 Function* CreateFunction(const String& name) {
-  HeapVector<Member<Expression>> args;
-  return CreateFunction(name, args);
+  return CreateFunction(name, nullptr);
 }
 
 Function* CreateFunction(const String& name,
-                         HeapVector<Member<Expression>>& args) {
+                         GCedHeapVector<Member<Expression>>* args) {
   if (!g_function_map)
     CreateFunctionMap();
 
@@ -752,8 +757,10 @@ Function* CreateFunction(const String& name,
   FunctionRec* function_rec = nullptr;
 
   if (function_map_iter == g_function_map->end() ||
-      !(function_rec = &function_map_iter->value)->args.Contains(args.size()))
+      !(function_rec = &function_map_iter->value)
+           ->args.Contains(args ? args->size() : 0)) {
     return nullptr;
+  }
 
   Function* function = function_rec->factory_fn();
   function->SetArguments(args);

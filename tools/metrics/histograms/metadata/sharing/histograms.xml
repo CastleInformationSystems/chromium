@@ -30,7 +30,7 @@ chromium-metrics-reviews@google.com.
 </variants>
 
 <histogram name="SharedHighlights.AndroidShareSheet.SharedState"
-    enum="LinkGenerationSharedStatus" expires_after="2025-06-29">
+    enum="LinkGenerationSharedStatus" expires_after="2026-01-04">
   <owner>sebsg@chromium.org</owner>
   <owner>jeffreycohen@chromium.org</owner>
   <owner>chrome-shared-highlighting@google.com</owner>
@@ -73,7 +73,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="SharedHighlights.LinkGenerated.Error"
-    enum="LinkGenerationError" expires_after="2025-08-10">
+    enum="LinkGenerationError" expires_after="2026-08-30">
   <owner>jeffreycohen@chromium.org</owner>
   <owner>chrome-shared-highlighting@google.com</owner>
   <summary>
@@ -94,7 +94,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="SharedHighlights.LinkGenerated.Error.Requested"
-    enum="LinkGenerationError" expires_after="2025-08-10">
+    enum="LinkGenerationError" expires_after="2026-08-23">
   <owner>jeffreycohen@chromium.org</owner>
   <owner>chrome-shared-highlighting@google.com</owner>
   <summary>
@@ -172,6 +172,16 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Sharing.Android.Origin" enum="ShareOrigin"
+    expires_after="2026-07-26">
+  <owner>jinsukkim@chromium.org</owner>
+  <owner>clank-app-team@google.com</owner>
+  <summary>
+    Records the origin of the sharing action in the Intent object. Recorded when
+    the Intent is processed in browser app for viewing. Android only.
+  </summary>
+</histogram>
+
 <histogram name="Sharing.AndroidPageSummary.SheetEvents"
     enum="PageSummarySheetEvents" expires_after="2024-06-30">
   <owner>salg@google.com</owner>
@@ -210,18 +220,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Sharing.ClickToCallDevicesToShow" units="devices"
-    expires_after="2022-10-23">
-<!-- Name completed by histogram_suffixes name="SharingClickToCallUi" -->
-
-  <owner>mvanouwerkerk@chromium.org</owner>
-  <owner>peter@chromium.org</owner>
-  <summary>
-    The number of available devices that are about to be shown in a UI for
-    picking a device to start a phone call on. Desktop only.
-  </summary>
-</histogram>
-
 <histogram name="Sharing.ClickToCallDialerPresent" enum="BooleanPresent"
     expires_after="2023-06-25">
   <owner>mvanouwerkerk@chromium.org</owner>
@@ -233,42 +231,8 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Sharing.ClickToCallDialogShown" enum="SharingDialogType"
-    expires_after="2021-10-25">
-  <owner>mvanouwerkerk@chromium.org</owner>
-  <owner>knollr@chromium.org</owner>
-  <summary>
-    Logged whenever a dialog is shown for the Click to Call feature. Desktop
-    only.
-  </summary>
-</histogram>
-
-<histogram name="Sharing.ClickToCallSelectedAppIndex" units="index"
-    expires_after="2023-03-05">
-<!-- Name completed by histogram_suffixes name="SharingClickToCallUi" -->
-
-  <owner>mvanouwerkerk@chromium.org</owner>
-  <owner>peter@chromium.org</owner>
-  <summary>
-    The index of the app selected by the user for Click to Call. Zero based.
-    Desktop only.
-  </summary>
-</histogram>
-
-<histogram name="Sharing.ClickToCallSelectedDeviceIndex" units="index"
-    expires_after="2024-03-24">
-<!-- Name completed by histogram_suffixes name="SharingClickToCallUi" -->
-
-  <owner>mvanouwerkerk@chromium.org</owner>
-  <owner>peter@chromium.org</owner>
-  <summary>
-    The index of the device selected by the user for Click to Call. Zero based.
-    Desktop only.
-  </summary>
-</histogram>
-
 <histogram name="Sharing.DefaultSharesheetAndroid.Opened" enum="ShareOrigin"
-    expires_after="2025-08-17">
+    expires_after="2026-08-30">
   <owner>wenyufu@chromium.org</owner>
   <owner>sophey@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
@@ -278,25 +242,25 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Sharing.LocalSharingTargetInfoSupportsSync" enum="Boolean"
-    expires_after="2025-08-27">
-  <owner>rushans@google.com</owner>
-  <owner>src/chrome/browser/share/OWNERS</owner>
-  <summary>
-    Records whether the local device contains sharing information to use sync
-    (as opposed to FCM) from other devices. Recorded during device registration
-    on every browser startup or after sync reset.
-  </summary>
-</histogram>
-
 <histogram name="Sharing.MessageReceivedType" enum="SharingMessageType"
-    expires_after="2025-07-13">
+    expires_after="2026-07-26">
   <owner>mvanouwerkerk@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
     The type of SharingMessage (aka the PayloadCase). This is logged when a
     message is received through FCM by the handler in the Sharing service. All
     platforms.
+  </summary>
+</histogram>
+
+<histogram
+    name="Sharing.OneTimeTokenSharingHandler.NotificationValidationResult"
+    enum="OneTimeTokenValidationResult" expires_after="2027-02-16">
+  <owner>bkassenov@google.com</owner>
+  <owner>src/chrome/browser/sharing/OWNERS</owner>
+  <summary>
+    Records the result of validating an incoming OneTimeTokenSharing message.
+    Recorded when a message is received by OneTimeTokenSharingHandler.
   </summary>
 </histogram>
 
@@ -332,7 +296,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="Sharing.ScrollCapture.BitmapGeneratorStatus"
     enum="SharingScrollCaptureBitmapGenerationStatus"
-    expires_after="2025-04-01">
+    expires_after="2026-10-01">
   <owner>ckitagawa@chromium.org</owner>
   <owner>src/components/paint_preview/OWNERS</owner>
   <summary>
@@ -344,7 +308,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.ScrollCapture.SuccessfulCaptureDuration" units="ms"
-    expires_after="2025-04-01">
+    expires_after="2026-10-01">
   <owner>ckitagawa@chromium.org</owner>
   <owner>src/components/paint_preview/OWNERS</owner>
   <summary>
@@ -354,22 +318,55 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Sharing.SendMessageResult" enum="SharingSendMessageResult"
-    expires_after="2025-08-10">
-<!-- Name completed by histogram_suffixes SharingChannelType,
-    SharingDevicePlatform, SharingMessage, and SharingPulseInterval. -->
-
+<histogram
+    name="Sharing.SendMessageResult{DevicePlatformOrChannel}{PulseIntervalOrSharingMessage}"
+    enum="SharingSendMessageResult" expires_after="2026-04-26">
   <owner>peter@chromium.org</owner>
   <owner>knollr@chromium.org</owner>
   <summary>
     Result of sending a SharingMessage by the Sharing service. Logged after the
-    send message callback is run. Not logged for sending ack messages. All
-    platforms.
+    send message callback is run. Not logged for sending ack messages.
+    {DevicePlatformOrChannel} {PulseIntervalOrSharingMessage}
   </summary>
+  <token key="DevicePlatformOrChannel">
+    <variant name="" summary="All platforms"/>
+    <variant name=".Android" summary="Android OS"/>
+    <variant name=".ChromeOS" summary="Chrome OS"/>
+    <variant name=".FcmSenderId" summary="FCM Sender ID channel"/>
+    <variant name=".iOS" summary="iOS"/>
+    <variant name=".Linux" summary="Linux OS"/>
+    <variant name=".Mac" summary="Mac OS"/>
+    <variant name=".Server" summary="Server platform or server channel"/>
+    <variant name=".Unknown" summary="Device type or channel unknown"/>
+    <variant name=".Windows" summary="Windows OS"/>
+  </token>
+  <token key="PulseIntervalOrSharingMessage">
+    <variant name=""/>
+    <variant name=".ACK_MESSAGE" summary="Ack Message"/>
+    <variant name=".CLICK_TO_CALL_MESSAGE" summary="Click To Call Message"/>
+    <variant name=".DISCOVERY_REQUEST" summary="Discovery Request Message"/>
+    <variant name=".OPTIMIZATION_GUIDE_PUSH_NOTIFICATION"
+        summary="Optimization Guide Push Notification Message"/>
+    <variant name=".PEER_CONNECTION_ICE_CANDIDATES_MESSAGE"
+        summary="Peer Connection Ice Candidates Message"/>
+    <variant name=".PEER_CONNECTION_OFFER_MESSAGE"
+        summary="Peer Connection Offer Message"/>
+    <variant name=".PING_MESSAGE" summary="Ping Message"/>
+    <variant name=".PulseIntervalLong" summary="Long pulse interval"/>
+    <variant name=".PulseIntervalMedium" summary="Medium pulse interval"/>
+    <variant name=".PulseIntervalShort" summary="Short pulse interval"/>
+    <variant name=".REMOTE_COPY_MESSAGE" summary="Remote Copy Message"/>
+    <variant name=".SHARED_CLIPBOARD_MESSAGE"
+        summary="Shared Clipboard Message"/>
+    <variant name=".SMS_FETCH_REQUEST" summary="SMS Fetch Request"/>
+    <variant name=".UNKNOWN_MESSAGE" summary="Unknown Message"/>
+    <variant name=".WEB_RTC_SIGNALING_FRAME"
+        summary="Web RTC Signalling Message"/>
+  </token>
 </histogram>
 
 <histogram name="Sharing.SendMessageUsingSync" enum="Boolean"
-    expires_after="2025-08-24">
+    expires_after="2026-07-05">
   <owner>rushans@google.com</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
   <summary>
@@ -378,18 +375,19 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Sharing.SendMessageWithSyncAckFcmConfiguration" enum="Boolean"
-    expires_after="2025-08-24">
-  <owner>rushans@google.com</owner>
-  <owner>src/chrome/browser/share/OWNERS</owner>
+<histogram name="Sharing.SendTabToSelf.NotificationClicked.HasScrollPosition"
+    enum="Boolean" expires_after="2027-03-04">
+  <owner>mtatarski@google.com</owner>
+  <owner>src/components/sync/OWNERS</owner>
   <summary>
-    Records whether a SharingMessage contains data required to send Ack message
-    using sync. Recorded for non-ack messages before sending them.
+    Records whether an opened Send Tab To Self notification contained a valid
+    scroll position (text fragment). Recorded when the user clicks the
+    notification on the receiving device.
   </summary>
 </histogram>
 
 <histogram name="Sharing.SendTabToSelf.NotificationStatus"
-    enum="SendTabToSelfNotificationStatus" expires_after="2025-08-24">
+    enum="SendTabToSelfNotificationStatus" expires_after="2026-07-05">
   <owner>jeffreycohen@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
   <summary>
@@ -398,41 +396,55 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Sharing.SharedClipboardDevicesToShow" units="devices"
-    expires_after="M88">
-  <owner>mvanouwerkerk@chromium.org</owner>
-  <owner>knollr@chromium.org</owner>
+<histogram name="Sharing.SendTabToSelf.PageContextSize" units="bytes"
+    expires_after="2027-03-04">
+  <owner>mtatarski@google.com</owner>
+  <owner>src/components/sync/OWNERS</owner>
   <summary>
-    The number of available devices that are about to be shown in a UI for
-    picking a device to share the clipboard with. On desktop, it gets recorded
-    when the user right clicks on selected text. On Android, it gest recorded
-    when the user does long press, share and &quot;Send text to Your
-    Devices&quot;.
+    Records the serialized size in bytes of the PageContext proto when a user
+    sends a tab to themselves. Recorded when the entry is successfully added to
+    the SendTabToSelf model on the sending device. This size represents the
+    pre-truncation size, before it potentially gets dropped if it exceeds the
+    limit.
   </summary>
 </histogram>
 
-<histogram name="Sharing.SharedClipboardDialogShown" enum="SharingDialogType"
-    expires_after="M88">
-  <owner>mvanouwerkerk@chromium.org</owner>
-  <owner>knollr@chromium.org</owner>
+<histogram name="Sharing.SendTabToSelf.ScrollPosition.GenerationOutcome"
+    enum="SendTabToSelfScrollPositionGenerationOutcome"
+    expires_after="2026-10-01">
+  <owner>mtatarski@google.com</owner>
+  <owner>src/components/sync/OWNERS</owner>
   <summary>
-    Logged whenever a dialog is shown for the Shared Clipboard feature.
+    Records the outcome of attempting to generate a text fragment for scroll
+    position restoration when a user sends a tab to themselves. Recorded when
+    the selector generation completes, times out, or fails.
   </summary>
 </histogram>
 
-<histogram name="Sharing.SharedClipboardSelectedDeviceIndex" units="index"
-    expires_after="M88">
-  <owner>mvanouwerkerk@chromium.org</owner>
-  <owner>knollr@chromium.org</owner>
+<histogram name="Sharing.SendTabToSelf.ScrollPosition.GenerationTime"
+    units="ms" expires_after="2026-10-01">
+  <owner>mtatarski@google.com</owner>
+  <owner>src/components/sync/OWNERS</owner>
   <summary>
-    The index of the device selected by the user for Shared Clipboard gets
-    recorded when the user chooses the destination device for sharing text. Zero
-    based.
+    Records the time taken to generate the text fragment selector for scroll
+    position restoration when a user sends a tab to themselves. Recorded when
+    the selector generation completes, times out, or fails.
+  </summary>
+</histogram>
+
+<histogram name="Sharing.SendTabToSelf.ScrollPosition.SelectorLength"
+    units="characters" expires_after="2027-03-04">
+  <owner>mtatarski@google.com</owner>
+  <owner>src/components/sync/OWNERS</owner>
+  <summary>
+    Records the length (in characters) of the generated text fragment selector
+    for scroll position restoration when a user sends a tab to themselves.
+    Recorded only for successful generations.
   </summary>
 </histogram>
 
 <histogram name="Sharing.SharingHubAndroid.CustomAction"
-    enum="ShareCustomAction" expires_after="2025-07-06">
+    enum="ShareCustomAction" expires_after="2026-07-19">
   <owner>wenyufu@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
   <summary>
@@ -442,7 +454,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SharingHubAndroid.Opened" enum="ShareOrigin"
-    expires_after="2025-08-17">
+    expires_after="2026-08-30">
   <owner>wenyufu@chromium.org</owner>
   <owner>sophey@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
@@ -464,7 +476,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SharingHubAndroid.TimeToCustomAction" units="ms"
-    expires_after="2025-07-06">
+    expires_after="2026-07-19">
   <owner>wenyufu@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
   <summary>
@@ -512,7 +524,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SmsFetcherAvailableDeviceCount" units="devices"
-    expires_after="2025-08-10">
+    expires_after="2026-07-05">
   <owner>yigu@chromium.org</owner>
   <owner>src/content/browser/sms/OWNERS</owner>
   <summary>
@@ -523,7 +535,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SmsFetcherScreenOnAndUnlocked" enum="Boolean"
-    expires_after="2025-08-10">
+    expires_after="2026-08-16">
   <owner>yigu@chromium.org</owner>
   <owner>src/content/browser/sms/OWNERS</owner>
   <summary>
@@ -534,7 +546,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SmsFetcherTapWithChromeDestroyed" enum="Boolean"
-    expires_after="2025-08-10">
+    expires_after="2026-06-21">
   <owner>yigu@chromium.org</owner>
   <owner>src/content/browser/sms/OWNERS</owner>
   <summary>
@@ -556,7 +568,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.{ShareSurface}.ShareContentType"
-    enum="SharingContentTypeAndroid" expires_after="2025-08-24">
+    enum="SharingContentTypeAndroid" expires_after="2026-07-05">
   <owner>wenyufu@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
   <summary>

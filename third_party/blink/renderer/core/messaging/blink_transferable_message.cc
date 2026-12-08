@@ -2,17 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "third_party/blink/renderer/core/messaging/blink_transferable_message.h"
 
 #include <utility>
+
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
-#include "third_party/blink/public/mojom/blob/blob.mojom-blink.h"
+#include "third_party/blink/public/mojom/blob/blob.mojom.h"
 #include "third_party/blink/public/platform/cross_variant_mojo_util.h"
 #include "third_party/blink/renderer/core/frame/user_activation.h"
 #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
@@ -47,7 +43,7 @@ BlinkTransferableMessage BlinkTransferableMessage::FromTransferableMessage(
   result.sender_agent_cluster_id = message.sender_agent_cluster_id;
   result.locked_to_sender_agent_cluster =
       message.locked_to_sender_agent_cluster;
-  result.ports.AppendRange(message.ports.begin(), message.ports.end());
+  result.ports.append_range(message.ports);
   for (auto& channel : message.stream_channels) {
     result.message->GetStreams().push_back(
         SerializedScriptValue::Stream(channel.ReleaseHandle()));
@@ -59,7 +55,7 @@ BlinkTransferableMessage BlinkTransferableMessage::FromTransferableMessage(
   }
   result.delegated_capability = message.delegated_capability;
 
-  result.parent_task_id = message.parent_task_id;
+  result.task_state_id = message.task_state_id;
 
   if (!message.array_buffer_contents_array.empty()) {
     SerializedScriptValue::ArrayBufferContentsArray array_buffer_contents_array;
@@ -69,10 +65,7 @@ BlinkTransferableMessage BlinkTransferableMessage::FromTransferableMessage(
 
     for (auto& item : message.array_buffer_contents_array) {
       mojo_base::BigBuffer& big_buffer = item->contents;
-      std::optional<size_t> max_byte_length;
-      if (item->is_resizable_by_user_javascript) {
-        max_byte_length = base::checked_cast<size_t>(item->max_byte_length);
-      }
+      std::optional<size_t> max_byte_length = item->javascript_resize_limit;
       ArrayBufferContents contents(
           big_buffer.size(), max_byte_length, 1,
           ArrayBufferContents::kNotShared, ArrayBufferContents::kDontInitialize,
@@ -80,7 +73,7 @@ BlinkTransferableMessage BlinkTransferableMessage::FromTransferableMessage(
       // Check if we allocated the backing store of the ArrayBufferContents
       // correctly.
       CHECK_EQ(contents.DataLength(), big_buffer.size());
-      memcpy(contents.Data(), big_buffer.data(), big_buffer.size());
+      contents.ByteSpan().copy_from(base::span(big_buffer));
       array_buffer_contents_array.push_back(std::move(contents));
     }
     result.message->SetArrayBufferContentsArray(
@@ -143,11 +136,8 @@ scoped_refptr<StaticBitmapImage> ToStaticBitmapImage(
 
 scoped_refptr<StaticBitmapImage> WrapAcceleratedBitmapImage(
     AcceleratedImageInfo image) {
-  const auto& sk_image_info = image.image_info;
   return AcceleratedStaticBitmapImage::CreateFromExternalSharedImage(
-      std::move(image.shared_image), image.sync_token,
-      gfx::Size(sk_image_info.width(), sk_image_info.height()),
-      sk_image_info.colorType(), sk_image_info.alphaType(),
-      sk_image_info.refColorSpace(), std::move(image.release_callback));
+      std::move(image.shared_image), image.sync_token, image.alpha_type,
+      std::move(image.release_callback));
 }
 }  // namespace blink

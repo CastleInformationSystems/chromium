@@ -29,7 +29,6 @@
 #include "ash/public/cpp/accelerators.h"
 #include "ash/system/input_device_settings/input_device_settings_notification_controller.h"
 #include "base/files/file_path.h"
-#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/timer/timer.h"
 #include "ui/base/accelerators/accelerator.h"
@@ -44,7 +43,6 @@ namespace ash {
 
 struct AcceleratorData;
 class ExitWarningHandler;
-class DebugDelegate;
 
 // AcceleratorControllerImpl provides functions for registering or unregistering
 // global keyboard accelerators, which are handled earlier than any windows. It
@@ -110,8 +108,7 @@ class ASH_EXPORT AcceleratorControllerImpl
     void SetCanHandleCapsLock(bool can_handle);
 
    private:
-    raw_ptr<AcceleratorControllerImpl, DanglingUntriaged>
-        controller_;  // Not owned.
+    raw_ptr<AcceleratorControllerImpl> controller_;  // Not owned.
   };
 
   explicit AcceleratorControllerImpl(AshAcceleratorConfiguration* config);
@@ -197,9 +194,6 @@ class ASH_EXPORT AcceleratorControllerImpl
     return accelerator_configuration_;
   }
 
-  // Sets |DebugDelegate| which is implemented by lacros-chrome.
-  void SetDebugDelegate(DebugDelegate* delegate);
-
  private:
   // A map for looking up actions from accelerators.
   using AcceleratorActionMap = ui::AcceleratorMap<AcceleratorAction>;
@@ -225,10 +219,6 @@ class ASH_EXPORT AcceleratorControllerImpl
   // data the action needs.
   void PerformAction(AcceleratorAction action,
                      const ui::Accelerator& accelerator);
-
-  // Performs |action| on |DebugDelegate|s if registered and debug accelerators
-  // are enabled.
-  void PerformDebugActionOnDelegateIfEnabled(AcceleratorAction action);
 
   // Returns whether performing |action| should consume the key event.
   bool ShouldActionConsumeKeyEvent(AcceleratorAction action);
@@ -304,10 +294,6 @@ class ASH_EXPORT AcceleratorControllerImpl
   // Timer used to prevent the input gain from recording each time the user
   // presses a volume key while setting the desired volume.
   base::DelayTimer output_volume_metric_delay_timer_;
-
-  // Please refer to the comment on |DebugInterfaceAsh| for the lifetime of this
-  // pointer.
-  raw_ptr<DebugDelegate> debug_delegate_ = nullptr;
 
   std::unique_ptr<InputDeviceSettingsNotificationController>
       notification_controller_;

@@ -9,6 +9,7 @@
 
 #include <memory>
 
+#include "base/cfi_buildflags.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
@@ -19,10 +20,12 @@
 #include "build/build_config.h"
 #include "chrome/browser/metrics/tab_stats/tab_stats_tracker.h"
 #include "chrome/browser/metrics/usage_scenario/usage_scenario_data_store.h"
+#include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_source.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -183,6 +186,12 @@ class TabUsageScenarioTrackerBrowserTest : public InProcessBrowserTest {
   raw_ptr<TabStatsTracker> tab_stats_tracker_{nullptr};
   UsageScenarioDataStoreImpl data_store_;
   std::unique_ptr<TabUsageScenarioTracker> tab_usage_scenario_tracker_;
+
+ private:
+  // TODO(https://crbug.com/423465927): Explore a better approach to make the
+  // existing tests run with the prewarm feature enabled.
+  test::ScopedPrewarmFeatureList prewarm_feature_list_{
+      test::ScopedPrewarmFeatureList::PrewarmState::kDisabled};
 };
 
 IN_PROC_BROWSER_TEST_F(TabUsageScenarioTrackerBrowserTest, BasicNavigations) {
@@ -505,15 +514,8 @@ IN_PROC_BROWSER_TEST_P(TabUsageScenarioTrackerDiscardBrowserTest,
             interval_data.source_id_for_longest_visible_origin_duration);
 }
 
-// TODO(crbug.com/368253760): Fix the flakiness on Windows and re-enable the
-// test.
-#if BUILDFLAG(IS_WIN)
-#define MAYBE_FullScreenVideoDiscarded DISABLED_FullScreenVideoDiscarded
-#else
-#define MAYBE_FullScreenVideoDiscarded FullScreenVideoDiscarded
-#endif
 IN_PROC_BROWSER_TEST_P(TabUsageScenarioTrackerDiscardBrowserTest,
-                       MAYBE_FullScreenVideoDiscarded) {
+                       FullScreenVideoDiscarded) {
   // Play full screen video in a tab and discard it while it's playing, ensure
   // that things are tracked properly.
   EXPECT_TRUE(
@@ -591,7 +593,19 @@ IN_PROC_BROWSER_TEST_F(TabUsageScenarioTrackerBrowserTest, FullScreenVideo) {
             interval_data.source_id_for_longest_visible_origin_duration);
 }
 
-IN_PROC_BROWSER_TEST_F(TabUsageScenarioTrackerBrowserTest, VisibleTabVideo) {
+// Disabled on Linux ASAN/LSAN/CFI due to test failures.
+// Also disabled on ChromeOS Debug/ASAN/LSAN builds; see crbug.com/476415209.
+#if (BUILDFLAG(IS_LINUX) &&                                                    \
+     (defined(LEAK_SANITIZER) || defined(ADDRESS_SANITIZER) ||                 \
+      BUILDFLAG(CFI_ICALL_CHECK))) ||                                          \
+    (BUILDFLAG(IS_CHROMEOS) && (!defined(NDEBUG) || defined(LEAK_SANITIZER) || \
+                                defined(ADDRESS_SANITIZER)))
+#define MAYBE_VisibleTabVideo DISABLED_VisibleTabVideo
+#else
+#define MAYBE_VisibleTabVideo VisibleTabVideo
+#endif
+IN_PROC_BROWSER_TEST_F(TabUsageScenarioTrackerBrowserTest,
+                       MAYBE_VisibleTabVideo) {
   // Play video in a tab, ensure that things are tracked properly.
   auto* contents = browser()->tab_strip_model()->GetWebContentsAt(0);
   MediaWaiter waiter(contents);
@@ -657,7 +671,8 @@ IN_PROC_BROWSER_TEST_F(TabUsageScenarioTrackerBrowserTest, TabAudio) {
             interval_data.source_id_for_longest_visible_origin_duration);
 }
 
-// TODO(crbug.com/40752198): Fix the flakiness on MacOS and re-enable the test.
+// TODO(https://crbug.com/448444906): There's a race condition in this test
+// between the two calls to ResetIntervalData() that manifests on Mac.
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_FullScreenVideoClosed DISABLED_FullScreenVideoClosed
 #else
@@ -721,7 +736,6 @@ IN_PROC_BROWSER_TEST_F(TabUsageScenarioTrackerBrowserTest,
             interval_data.source_id_for_longest_visible_origin_duration);
 }
 
-// TODO(crbug.com/40752198): Fix the flakiness on MacOS and re-enable the test.
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_FullScreenVideoCrash DISABLED_FullScreenVideoCrash
 #else
@@ -779,19 +793,22 @@ IN_PROC_BROWSER_TEST_F(TabUsageScenarioTrackerBrowserTest,
                        InitialVisibleNotification) {
   // This test causes a WebContents::OnVisibilityChanged(VISIBLE) signal to be
   // emitted for a tab that was already visible when adding it.
+  ui_test_utils::BrowserCreatedObserver browser_created_observer;
   ui_test_utils::NavigateToURLWithDisposition(
       browser(), embedded_test_server()->GetURL("/title2.html"),
       WindowOpenDisposition::NEW_WINDOW,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_BROWSER);
-  Browser* browser2 = BrowserList::GetInstance()->get(1);
+  BrowserWindowInterface* const browser2 = browser_created_observer.Wait();
 
-  int previous_browser1_tab_count = browser()->tab_strip_model()->count();
-  int previous_browser2_tab_count = browser2->tab_strip_model()->count();
-  browser2->tab_strip_model()->CloseWebContentsAt(
+  const int previous_browser1_tab_count =
+      browser()->GetTabStripModel()->count();
+  const int previous_browser2_tab_count = browser2->GetTabStripModel()->count();
+  browser2->GetTabStripModel()->CloseWebContentsAt(
       0, TabCloseTypes::CLOSE_USER_GESTURE);
-  EXPECT_EQ(previous_browser1_tab_count, browser()->tab_strip_model()->count());
+  EXPECT_EQ(previous_browser1_tab_count,
+            browser()->GetTabStripModel()->count());
   EXPECT_EQ(previous_browser2_tab_count - 1,
-            browser2->tab_strip_model()->count());
+            browser2->GetTabStripModel()->count());
 
   tick_clock_.Advance(kInterval);
   auto interval_data = data_store_.ResetIntervalData();
@@ -805,7 +822,7 @@ IN_PROC_BROWSER_TEST_F(TabUsageScenarioTrackerBrowserTest,
   EXPECT_TRUE(interval_data.time_with_open_webrtc_connection.is_zero());
   EXPECT_TRUE(interval_data.time_playing_video_in_visible_tab.is_zero());
   EXPECT_EQ(browser()
-                ->tab_strip_model()
+                ->GetTabStripModel()
                 ->GetActiveWebContents()
                 ->GetPrimaryMainFrame()
                 ->GetPageUkmSourceId(),

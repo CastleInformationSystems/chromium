@@ -12,19 +12,27 @@
 #import "ios/chrome/browser/orchestrator/ui_bundled/location_bar_animatee.h"
 #import "ios/chrome/browser/shared/public/commands/omnibox_commands.h"
 
-@class LayoutGuideCenter;
 @protocol ActivityServiceCommands;
-@protocol ApplicationCommands;
 @protocol BadgeViewVisibilityDelegate;
+@protocol BrowserCoordinatorCommands;
+@protocol BWGCommands;
 @protocol ContextualPanelEntrypointVisibilityDelegate;
 @protocol FakeboxButtonsSnapshotProvider;
 @protocol HelpCommands;
+@protocol IncognitoBadgeViewVisibilityDelegate;
+@class LayoutGuideCenter;
 @protocol LensCommands;
 @protocol LensOverlayCommands;
 @protocol LocationBarOffsetProvider;
-@protocol LoadQueryCommands;
-@protocol TextFieldViewContaining;
+@protocol LocationBarMutator;
+@class LocationBarViewController;
+@protocol PageActionMenuCommands;
+@protocol PageActionMenuEntryPointCommands;
 class PrefService;
+@protocol RagLocationBarCommands;
+@protocol ReaderModeChipVisibilityDelegate;
+@protocol SceneCommands;
+@protocol TextFieldViewContaining;
 namespace feature_engagement {
 class Tracker;
 }
@@ -65,6 +73,15 @@ class Tracker;
 // if it should currently be displayed.
 - (void)displayContextualPanelEntrypointView:(BOOL)display;
 
+// Handles AI Hub "New" badge being tapped in the location bar.
+- (void)locationBarDidTapAIHubNewBadge;
+
+// Decides if AI Hub new badge should show.
+- (BOOL)shouldShowAIHubNewFeatureBadge;
+
+// Notifies the delegate about a tap on the Hide Toolbar context menu action.
+- (void)locationBarHideToolbarTapped;
+
 @end
 
 // The view controller displaying the location bar. Manages the two states of
@@ -84,15 +101,18 @@ class Tracker;
 
 // The dispatcher for the share button, voice search, and long press actions.
 @property(nonatomic, weak) id<ActivityServiceCommands,
-                              ApplicationCommands,
-                              LoadQueryCommands,
+                              BrowserCoordinatorCommands,
                               LensCommands,
                               LensOverlayCommands,
-                              OmniboxCommands>
+                              OmniboxCommands,
+                              SceneCommands>
     dispatcher;
 
 // Delegate for this location bar view controller.
 @property(nonatomic, weak) id<LocationBarViewControllerDelegate> delegate;
+
+// Mutator for this location bar view controller.
+@property(nonatomic, weak) id<LocationBarMutator> mutator;
 
 // The offset provider for the edit/steady transition animation.
 @property(nonatomic, weak) id<LocationBarOffsetProvider> offsetProvider;
@@ -110,14 +130,37 @@ class Tracker;
 // The help command handler.
 @property(nonatomic, weak) id<HelpCommands> helpCommandsHandler;
 
+// The page action menu handler.
+@property(nonatomic, weak) id<PageActionMenuCommands> pageActionMenuHandler;
+
+// The Gemini command handler.
+@property(nonatomic, weak) id<BWGCommands> geminiHandler;
+
+// The page action menu entry point handler. Returns the page action menu entry
+// point view for direct communication between a command dispatched and the page
+// action button.
+@property(nonatomic, weak, readonly) id<PageActionMenuEntryPointCommands>
+    pageActionMenuEntryPointHandler;
+
 // An object to provide a snapshot of the fakebox buttons to be used during
 // focus and defocus transitions.
 @property(nonatomic, weak) id<FakeboxButtonsSnapshotProvider>
     fakeboxButtonsSnapshotProvider;
 
+// Whether Lens overlay is currently visible.
+@property(nonatomic, assign) BOOL lensOverlayVisible;
+
+@property(nonatomic, strong) UIButton* jatterButton;
+@property(nonatomic, weak) id<RagLocationBarCommands> ragLocationBarHandler;
+
 // Sets the edit view to use in the editing state. This must be set before the
 // view of this view controller is initialized. This must only be called once.
 - (void)setEditView:(UIView<TextFieldViewContaining>*)editView;
+
+// Sets the incognito badge view to display the incognito badge. This must
+// be called only once and set before the view of this view controller is
+// initialized.
+- (void)setIncognitoBadgeView:(UIView*)incognitoBadgeView;
 
 // Sets the badge view to display badges. This must be set before the
 // view of this view controller is initialized. This must only be called once.
@@ -127,6 +170,10 @@ class Tracker;
 // UIs. This must be called only once and set before the view of this view
 // controller is initialized.
 - (void)setContextualPanelEntrypointView:(UIView*)contextualPanelEntrypointView;
+
+// Sets the Reader Mode Chip view. This must be called only once and set before
+// the view of this view controller is initialized.
+- (void)setReaderModeChipView:(UIView*)readerModeChipView;
 
 // Switches between the two states of the location bar:
 // - editing state, with the textfield;
@@ -164,11 +211,26 @@ class Tracker;
 // Returns the badge view visibility delegate.
 - (id<BadgeViewVisibilityDelegate>)badgeViewVisibilityDelegate;
 
+// Returns the badge view visibility delegate.
+- (id<IncognitoBadgeViewVisibilityDelegate>)
+    incognitoBadgeViewVisibilityDelegate;
+
+// Returns the reader mode chip visibility delegate.
+- (id<ReaderModeChipVisibilityDelegate>)readerModeChipVisibilityDelegate;
+
 // Attempts to show the lens overlay IPH.
 - (void)attemptShowingLensOverlayIPH;
 
 // Records the lens overlay entrypoint availability in the location bar.
 - (void)recordLensOverlayAvailability;
+
+// Moves the focus of VoiceOver to the steady view.
+- (void)focusSteadyViewForVoiceOver;
+
+// Creates a visual copy of the location bar steady view.
+- (UIView*)locationBarSteadyViewVisualCopy;
+
+- (void)updateJatterIconWithState:(int)state;
 
 @end
 

@@ -69,11 +69,9 @@
 - (void)start {
   self.viewController = [[PrivacySafeBrowsingViewController alloc]
       initWithStyle:ChromeTableViewStyle()];
-  self.viewController.styler.cellHighlightColor =
-      [UIColor colorNamed:kTextfieldHighlightBackgroundColor];
   self.viewController.presentationDelegate = self;
   self.mediator = [[PrivacySafeBrowsingMediator alloc]
-      initWithUserPrefService:self.browser->GetProfile()->GetPrefs()];
+      initWithUserPrefService:self.profile->GetPrefs()];
   self.mediator.consumer = self.viewController;
   self.mediator.handler = self;
   self.viewController.modelDelegate = self.mediator;
@@ -86,6 +84,8 @@
 - (void)stop {
   [self stopSafeBrowsingEnhancedProtectionCoordinator];
   [self stopSafeBrowsingStandardProtectionCoordinator];
+  [self.mediator disconnect];
+  self.mediator = nil;
   [super stop];
 }
 
@@ -114,8 +114,8 @@
   }
   self.safeBrowsingEnhancedProtectionCoordinator =
       [[SafeBrowsingEnhancedProtectionCoordinator alloc]
-          initWithBaseNavigationController:self.baseNavigationController
-                                   browser:self.browser];
+          initWithBaseViewController:self.baseNavigationController
+                             browser:self.browser];
   self.safeBrowsingEnhancedProtectionCoordinator.delegate = self;
   [self.safeBrowsingEnhancedProtectionCoordinator start];
 }

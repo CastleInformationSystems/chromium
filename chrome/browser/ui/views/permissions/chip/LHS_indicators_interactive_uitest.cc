@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/feature_list.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/permissions/quiet_notification_permission_ui_config.h"
@@ -9,6 +11,8 @@
 #include "chrome/browser/permissions/system/system_permission_settings.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/test/test_browser_ui.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
@@ -23,8 +27,9 @@
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/features.h"
 #include "components/omnibox/browser/location_bar_model.h"
-#include "components/omnibox/browser/omnibox_view.h"
 #include "components/omnibox/browser/test_location_bar_model.h"
+#include "components/permissions/request_type.h"
+#include "components/permissions/resolvers/permission_prompt_options.h"
 #include "components/permissions/test/mock_permission_ui_selector.h"
 #include "components/permissions/test/permission_request_observer.h"
 #include "content/public/test/browser_test.h"
@@ -128,7 +133,7 @@ class LHSIndicatorsInteractiveUITest : public UiBrowserTest {
         new TestLocationBarModel;
     std::unique_ptr<LocationBarModel> location_bar_model(
         test_location_bar_model_);
-    browser()->swap_location_bar_models(&location_bar_model);
+    browser()->GetFeatures().swap_location_bar_models(&location_bar_model);
 
     test_location_bar_model_->set_formatted_full_url(text);
 
@@ -158,7 +163,7 @@ class LHSIndicatorsInteractiveUITest : public UiBrowserTest {
 
   void WaitForUserDismissal() override {
     // Consider closing the browser to be dismissal.
-    ui_test_utils::WaitForBrowserToClose();
+    ui_test_utils::BrowserDestroyedObserver().Wait();
   }
 
   void RequestPermission(permissions::RequestType request_type) {
@@ -171,7 +176,7 @@ class LHSIndicatorsInteractiveUITest : public UiBrowserTest {
   LocationBarView* GetLocationBarView(Browser* browser) {
     return BrowserView::GetBrowserViewForBrowser(browser)
         ->toolbar()
-        ->location_bar();
+        ->location_bar_view();
   }
 
   net::EmbeddedTestServer* https_server() { return https_server_.get(); }
@@ -264,14 +269,11 @@ class LHSIndicatorsInteractiveUITest : public UiBrowserTest {
   }
 
   using QuietUiReason = permissions::PermissionUiSelector::QuietUiReason;
-  using WarningReason = permissions::PermissionUiSelector::WarningReason;
+  using Decision = permissions::PermissionUiSelector::Decision;
 
-  void SetCannedUiDecision(std::optional<QuietUiReason> quiet_ui_reason,
-                           std::optional<WarningReason> warning_reason) {
+  void SetCannedUiDecision(const Decision& decision) {
     test_api_->manager()->set_permission_ui_selector_for_testing(
-        std::make_unique<MockPermissionUiSelector>(
-            permissions::PermissionUiSelector::Decision(quiet_ui_reason,
-                                                        warning_reason)));
+        std::make_unique<MockPermissionUiSelector>(decision));
   }
 
   TargetViewToVerify target_ = TargetViewToVerify::kLocationBar;
@@ -525,7 +527,7 @@ IN_PROC_BROWSER_TEST_F(LHSIndicatorsInteractiveUITest,
   RequestPermission(permissions::RequestType::kNotifications);
   GetLocationBarView(browser())->GetChipController()->DoNotCollapseForTesting();
 
-  test_api()->manager()->Accept();
+  test_api()->manager()->Accept(/*prompt_options=*/std::monostate());
   base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(GetLocationBarView(browser())
                   ->GetChipController()
@@ -536,8 +538,9 @@ IN_PROC_BROWSER_TEST_F(LHSIndicatorsInteractiveUITest,
 
 IN_PROC_BROWSER_TEST_F(LHSIndicatorsInteractiveUITest,
                        InvokeUi_NotificationsRequest_VeryUnlikelyGrant) {
-  SetCannedUiDecision(QuietUiReason::kServicePredictedVeryUnlikelyGrant,
-                      std::nullopt);
+  SetCannedUiDecision(
+      Decision::UseQuietUi(QuietUiReason::kServicePredictedVeryUnlikelyGrant,
+                           Decision::ShowNoWarning()));
   RequestPermission(permissions::RequestType::kNotifications);
   ShowAndVerifyUi();
 }
@@ -545,12 +548,13 @@ IN_PROC_BROWSER_TEST_F(LHSIndicatorsInteractiveUITest,
 IN_PROC_BROWSER_TEST_F(
     LHSIndicatorsInteractiveUITest,
     InvokeUi_NotificationsRequest_VeryUnlikelyGrant_Confirmation) {
-  SetCannedUiDecision(QuietUiReason::kServicePredictedVeryUnlikelyGrant,
-                      std::nullopt);
+  SetCannedUiDecision(
+      Decision::UseQuietUi(QuietUiReason::kServicePredictedVeryUnlikelyGrant,
+                           Decision::ShowNoWarning()));
   RequestPermission(permissions::RequestType::kNotifications);
   GetLocationBarView(browser())->GetChipController()->DoNotCollapseForTesting();
 
-  test_api()->manager()->Accept();
+  test_api()->manager()->Accept(/*prompt_options=*/std::monostate());
   base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(GetLocationBarView(browser())
                   ->GetChipController()
@@ -561,8 +565,9 @@ IN_PROC_BROWSER_TEST_F(
 
 IN_PROC_BROWSER_TEST_F(LHSIndicatorsInteractiveUITest,
                        InvokeUi_NotificationsRequest_AbusiveRequests) {
-  SetCannedUiDecision(QuietUiReason::kTriggeredDueToAbusiveRequests,
-                      std::nullopt);
+  SetCannedUiDecision(
+      Decision::UseQuietUi(QuietUiReason::kTriggeredDueToAbusiveRequests,
+                           Decision::ShowNoWarning()));
   RequestPermission(permissions::RequestType::kNotifications);
   ShowAndVerifyUi();
 }
@@ -570,12 +575,13 @@ IN_PROC_BROWSER_TEST_F(LHSIndicatorsInteractiveUITest,
 IN_PROC_BROWSER_TEST_F(
     LHSIndicatorsInteractiveUITest,
     InvokeUi_NotificationsRequest_AbusiveRequests_Confirmation) {
-  SetCannedUiDecision(QuietUiReason::kTriggeredDueToAbusiveRequests,
-                      std::nullopt);
+  SetCannedUiDecision(
+      Decision::UseQuietUi(QuietUiReason::kTriggeredDueToAbusiveRequests,
+                           Decision::ShowNoWarning()));
   RequestPermission(permissions::RequestType::kNotifications);
   GetLocationBarView(browser())->GetChipController()->DoNotCollapseForTesting();
 
-  test_api()->manager()->Accept();
+  test_api()->manager()->Accept(/*prompt_options=*/std::monostate());
   base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(GetLocationBarView(browser())
                   ->GetChipController()
@@ -586,7 +592,8 @@ IN_PROC_BROWSER_TEST_F(
 
 IN_PROC_BROWSER_TEST_F(LHSIndicatorsInteractiveUITest,
                        InvokeUi_NotificationsRequest_EnabledInPrefs) {
-  SetCannedUiDecision(QuietUiReason::kEnabledInPrefs, std::nullopt);
+  SetCannedUiDecision(Decision::UseQuietUi(QuietUiReason::kEnabledInPrefs,
+                                           Decision::ShowNoWarning()));
   RequestPermission(permissions::RequestType::kNotifications);
   ShowAndVerifyUi();
 }
@@ -594,11 +601,12 @@ IN_PROC_BROWSER_TEST_F(LHSIndicatorsInteractiveUITest,
 IN_PROC_BROWSER_TEST_F(
     LHSIndicatorsInteractiveUITest,
     InvokeUi_NotificationsRequest_EnabledInPrefs_Confirmation) {
-  SetCannedUiDecision(QuietUiReason::kEnabledInPrefs, std::nullopt);
+  SetCannedUiDecision(Decision::UseQuietUi(QuietUiReason::kEnabledInPrefs,
+                                           Decision::ShowNoWarning()));
   RequestPermission(permissions::RequestType::kNotifications);
   GetLocationBarView(browser())->GetChipController()->DoNotCollapseForTesting();
 
-  test_api()->manager()->Accept();
+  test_api()->manager()->Accept(/*prompt_options=*/std::monostate());
   base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(GetLocationBarView(browser())
                   ->GetChipController()
@@ -618,7 +626,13 @@ IN_PROC_BROWSER_TEST_F(LHSIndicatorsInteractiveUITest,
   RequestPermission(permissions::RequestType::kGeolocation);
   GetLocationBarView(browser())->GetChipController()->DoNotCollapseForTesting();
 
-  test_api()->manager()->Accept();
+  PromptOptions prompt_options =
+      base::FeatureList::IsEnabled(
+          content_settings::features::kApproximateGeolocationPermission)
+          ? PromptOptions(GeolocationPromptOptions{
+                .selected_accuracy = GeolocationAccuracy::kPrecise})
+          : std::monostate();
+  test_api()->manager()->Accept(prompt_options);
   base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(GetLocationBarView(browser())
                   ->GetChipController()

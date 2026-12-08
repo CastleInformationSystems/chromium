@@ -17,6 +17,8 @@
 #include "components/live_caption/live_caption_controller.h"
 #include "components/live_caption/views/caption_bubble.h"
 #include "components/live_caption/views/caption_bubble_model.h"
+#include "components/live_caption/views/translation_view_wrapper.h"
+#include "components/live_caption/views/translation_view_wrapper_base.h"
 #include "components/prefs/pref_service.h"
 #include "components/soda/soda_installer.h"
 #include "components/strings/grit/components_strings.h"
@@ -27,17 +29,21 @@ namespace captions {
 // Static
 std::unique_ptr<CaptionBubbleController> CaptionBubbleController::Create(
     CaptionBubbleSettings* caption_bubble_settings,
-    const std::string& application_locale) {
-  return std::make_unique<CaptionBubbleControllerViews>(caption_bubble_settings,
-                                                        application_locale);
+    const std::string& application_locale,
+    std::unique_ptr<TranslationViewWrapperBase> translation_view_wrapper) {
+  return std::make_unique<CaptionBubbleControllerViews>(
+      caption_bubble_settings, application_locale,
+      std::move(translation_view_wrapper));
 }
 
 CaptionBubbleControllerViews::CaptionBubbleControllerViews(
     CaptionBubbleSettings* caption_bubble_settings,
-    const std::string& application_locale)
+    const std::string& application_locale,
+    std::unique_ptr<TranslationViewWrapperBase> translation_view_wrapper)
     : application_locale_(application_locale) {
   caption_bubble_ = new CaptionBubble(
-      caption_bubble_settings, application_locale,
+      caption_bubble_settings, std::move(translation_view_wrapper),
+      application_locale,
       base::BindOnce(&CaptionBubbleControllerViews::OnCaptionBubbleDestroyed,
                      base::Unretained(this)));
   caption_widget_ =
@@ -73,6 +79,7 @@ void CaptionBubbleControllerViews::OnCaptionBubbleDestroyed() {
 }
 
 bool CaptionBubbleControllerViews::OnTranscription(
+    content::RenderFrameHost* rfh,
     CaptionBubbleContext* caption_bubble_context,
     const media::SpeechRecognitionResult& result) {
   if (!caption_bubble_)
@@ -103,6 +110,7 @@ void CaptionBubbleControllerViews::OnError(
 }
 
 void CaptionBubbleControllerViews::OnAudioStreamEnd(
+    content::RenderFrameHost* rfh,
     CaptionBubbleContext* caption_bubble_context) {
   if (!caption_bubble_)
     return;
@@ -139,8 +147,7 @@ void CaptionBubbleControllerViews::SetActiveModel(
             // owns |caption_bubble_model|.
             base::Unretained(this)));
 
-    if (base::Contains(closed_sessions_,
-                       caption_bubble_context->GetSessionId())) {
+    if (closed_sessions_.contains(caption_bubble_context->GetSessionId())) {
       caption_bubble_model->Close();
     }
 
@@ -186,7 +193,7 @@ void CaptionBubbleControllerViews::OnSessionEnded(
 
 void CaptionBubbleControllerViews::OnSessionReset(
     const std::string& session_id) {
-  if (base::Contains(closed_sessions_, session_id)) {
+  if (closed_sessions_.contains(session_id)) {
     closed_sessions_.erase(session_id);
   }
 
@@ -223,6 +230,7 @@ CaptionBubble* CaptionBubbleControllerViews::GetCaptionBubbleForTesting() {
 }
 
 void CaptionBubbleControllerViews::OnLanguageIdentificationEvent(
+    content::RenderFrameHost* rfh,
     CaptionBubbleContext* caption_bubble_context,
     const media::mojom::LanguageIdentificationEventPtr& event) {
   if (!caption_bubble_) {

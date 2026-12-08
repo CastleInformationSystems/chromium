@@ -9,7 +9,6 @@ import android.content.res.Resources.NotFoundException;
 import android.os.Looper;
 import android.os.MessageQueue;
 import android.os.SystemClock;
-import android.util.Log;
 import android.util.Printer;
 import android.view.View;
 import android.view.ViewGroup;
@@ -50,12 +49,11 @@ public class TraceEvent implements AutoCloseable {
     private static volatile boolean sUiThreadReady;
     private static boolean sEventNameFilteringEnabled;
 
-    @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+    @VisibleForTesting
     static class BasicLooperMonitor implements Printer {
-        @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
-        static final String LOOPER_TASK_PREFIX = "Looper.dispatch: ";
+        @VisibleForTesting static final String LOOPER_TASK_PREFIX = "Looper.dispatch: ";
 
-        @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+        @VisibleForTesting
         static final String FILTERED_EVENT_NAME = LOOPER_TASK_PREFIX + "EVENT_NAME_FILTERED";
 
         private static final int SHORTEST_LOG_PREFIX_LENGTH = "<<<<< Finished to ".length();
@@ -99,7 +97,7 @@ public class TraceEvent implements AutoCloseable {
             mCurrentTarget = null;
         }
 
-        @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+        @VisibleForTesting
         static String getTraceEventName(String line) {
             if (sEventNameFilteringEnabled) {
                 return FILTERED_EVENT_NAME;
@@ -320,8 +318,11 @@ public class TraceEvent implements AutoCloseable {
         // by other applications
         if (sEnabled != enabled) {
             sEnabled = enabled;
-            ThreadUtils.getUiThreadLooper()
-                    .setMessageLogging(enabled ? LooperMonitorHolder.sInstance : null);
+            // UI Thread may not be set by this point.
+            if (sUiThreadReady) {
+                ThreadUtils.getUiThreadLooper()
+                        .setMessageLogging(enabled ? LooperMonitorHolder.sInstance : null);
+            }
         }
 
         if (sEnabled) {
@@ -356,7 +357,10 @@ public class TraceEvent implements AutoCloseable {
             EarlyTraceEvent.maybeEnableInBrowserProcess();
         }
         if (EarlyTraceEvent.enabled()) {
-            ThreadUtils.getUiThreadLooper().setMessageLogging(LooperMonitorHolder.sInstance);
+            // UI Thread may not be set by this point.
+            if (sUiThreadReady) {
+                ThreadUtils.getUiThreadLooper().setMessageLogging(LooperMonitorHolder.sInstance);
+            }
         }
     }
 
@@ -369,6 +373,7 @@ public class TraceEvent implements AutoCloseable {
         sUiThreadReady = true;
         if (sEnabled) {
             ViewHierarchyDumper.updateEnabledState();
+            ThreadUtils.getUiThreadLooper().setMessageLogging(LooperMonitorHolder.sInstance);
         }
     }
 
@@ -469,14 +474,19 @@ public class TraceEvent implements AutoCloseable {
     /**
      * Records a 'WebView.Startup.CreationTime.StartChromiumLocked' event with the
      * 'android_webview.timeline' category starting at `startTimeMs` with the duration of
-     * `durationMs`. `callSite` and `fromUIThread` are set as the arguments for the event.
+     * `durationMs`. `startCallSite`, `finishCallSite` and `startupMode are set as the arguments for
+     * the event.
      */
     public static void webViewStartupStartChromiumLocked(
-            long startTimeMs, long durationMs, int callSite, boolean fromUIThread) {
+            long startTimeMs,
+            long durationMs,
+            int startCallSite,
+            int finishCallSite,
+            int startupMode) {
         if (sEnabled) {
             TraceEventJni.get()
                     .webViewStartupStartChromiumLocked(
-                            startTimeMs, durationMs, callSite, fromUIThread);
+                            startTimeMs, durationMs, startCallSite, finishCallSite, startupMode);
         }
     }
 
@@ -690,7 +700,11 @@ public class TraceEvent implements AutoCloseable {
         void webViewStartupNotFirstInstance(long startTimeMs, long durationMs);
 
         void webViewStartupStartChromiumLocked(
-                long startTimeMs, long durationMs, int callSite, boolean fromUIThread);
+                long startTimeMs,
+                long durationMs,
+                int startCallSite,
+                int finishCallSite,
+                int startupMode);
 
         void startupActivityStart(long activityId, long startTimeMs);
 
@@ -764,13 +778,13 @@ public class TraceEvent implements AutoCloseable {
             mRes = res;
         }
 
-        private int mId;
-        private int mParentId;
-        private boolean mIsShown;
-        private boolean mIsDirty;
-        private String mClassName;
+        private final int mId;
+        private final int mParentId;
+        private final boolean mIsShown;
+        private final boolean mIsDirty;
+        private final String mClassName;
         // One can use mRes to resolve mId to a resource name.
-        private android.content.res.Resources mRes;
+        private final android.content.res.Resources mRes;
     }
 
     /**

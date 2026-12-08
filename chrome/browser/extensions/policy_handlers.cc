@@ -31,6 +31,7 @@
 #include "components/prefs/pref_value_map.h"
 #include "components/strings/grit/components_strings.h"
 #include "extensions/browser/pref_names.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension_urls.h"
 #include "extensions/common/url_pattern.h"
 #include "url/gurl.h"
@@ -38,6 +39,8 @@
 #if BUILDFLAG(IS_WIN)
 #include "base/enterprise_util.h"
 #endif
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 namespace {
@@ -51,7 +54,7 @@ bool IsValidIdList(const std::string& extension_ids) {
     return false;
   }
   for (const auto& id : ids) {
-    if (!crx_file::id_util::IdIsValid(std::string(id))) {
+    if (!crx_file::id_util::IdIsValid(id)) {
       return false;
     }
   }
@@ -69,7 +72,6 @@ bool IsValidUpdateUrl(const std::string& update_url) {
 
 }  // namespace
 
-#if !BUILDFLAG(IS_ANDROID)
 // ExtensionListPolicyHandler implementation -----------------------------------
 
 ExtensionListPolicyHandler::ExtensionListPolicyHandler(const char* policy_name,
@@ -91,7 +93,7 @@ bool ExtensionListPolicyHandler::CheckListEntry(const base::Value& value) {
   return crx_file::id_util::IdIsValid(str);
 }
 
-void ExtensionListPolicyHandler::ApplyList(base::Value::List filtered_list,
+void ExtensionListPolicyHandler::ApplyList(base::ListValue filtered_list,
                                            PrefValueMap* prefs) {
   prefs->SetValue(pref_path_, base::Value(std::move(filtered_list)));
 }
@@ -123,7 +125,7 @@ void ExtensionInstallForceListPolicyHandler::ApplyPolicySettings(
 
 bool ExtensionInstallForceListPolicyHandler::ParseList(
     const base::Value* policy_value,
-    base::Value::Dict* extension_dict,
+    base::DictValue* extension_dict,
     policy::PolicyErrorMap* errors) {
   if (!policy_value) {
     return true;
@@ -188,11 +190,11 @@ bool ExtensionInstallForceListPolicyHandler::ParseList(
   return true;
 }
 
-std::optional<base::Value::Dict>
+std::optional<base::DictValue>
 ExtensionInstallForceListPolicyHandler::GetPolicyDict(
     const policy::PolicyMap& policies) {
   const base::Value* value = nullptr;
-  base::Value::Dict dict;
+  base::DictValue dict;
   if (CheckAndGetValue(policies, nullptr, &value) && value &&
       ParseList(value, &dict, nullptr)) {
     return dict;
@@ -285,7 +287,6 @@ void ExtensionURLPatternListPolicyHandler::ApplyPolicySettings(
     prefs->SetValue(pref_path_, value->Clone());
   }
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 // ExtensionSettingsPolicyHandler implementation  ------------------------------
 
@@ -318,7 +319,7 @@ void ExtensionSettingsPolicyHandler::SanitizePolicySettings(
     DCHECK(policy.is_dict());
 
     // Extracts sub dictionary.
-    const base::Value::Dict& sub_dict = policy.GetDict();
+    const base::DictValue& sub_dict = policy.GetDict();
 
     const std::string* installation_mode =
         sub_dict.FindString(schema_constants::kInstallationMode);
@@ -357,7 +358,7 @@ void ExtensionSettingsPolicyHandler::SanitizePolicySettings(
     const int extension_scheme_mask =
         URLPattern::GetValidSchemeMaskForExtensions();
     for (const char* key : host_keys) {
-      const base::Value::List* unparsed_urls = sub_dict.FindList(key);
+      const base::ListValue* unparsed_urls = sub_dict.FindList(key);
       if (unparsed_urls != nullptr) {
         for (const auto& url_value : *unparsed_urls) {
           const std::string& unparsed_url = url_value.GetString();
@@ -393,7 +394,7 @@ void ExtensionSettingsPolicyHandler::SanitizePolicySettings(
       }
     }
 
-    const base::Value::List* runtime_blocked_hosts =
+    const base::ListValue* runtime_blocked_hosts =
         sub_dict.FindList(schema_constants::kPolicyBlockedHosts);
     if (runtime_blocked_hosts != nullptr &&
         runtime_blocked_hosts->size() >
@@ -408,7 +409,7 @@ void ExtensionSettingsPolicyHandler::SanitizePolicySettings(
       }
     }
 
-    const base::Value::List* runtime_allowed_hosts =
+    const base::ListValue* runtime_allowed_hosts =
         sub_dict.FindList(schema_constants::kPolicyAllowedHosts);
     if (runtime_allowed_hosts != nullptr &&
         runtime_allowed_hosts->size() >

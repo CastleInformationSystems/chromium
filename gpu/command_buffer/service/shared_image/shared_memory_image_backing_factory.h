@@ -20,6 +20,14 @@ class GPU_GLES2_EXPORT SharedMemoryImageBackingFactory
 
   ~SharedMemoryImageBackingFactory() override;
 
+  static bool IsBufferUsageSupported(gfx::BufferUsage usage);
+  static bool IsSizeValidForFormat(const gfx::Size& size,
+                                   viz::SharedImageFormat format);
+
+  static gfx::GpuMemoryBufferHandle CreateGpuMemoryBufferHandle(
+      const gfx::Size& size,
+      viz::SharedImageFormat format);
+
   // SharedImageBackingFactory implementation
   std::unique_ptr<SharedImageBacking> CreateSharedImage(
       const Mailbox& mailbox,
@@ -30,6 +38,7 @@ class GPU_GLES2_EXPORT SharedMemoryImageBackingFactory
       SkAlphaType alpha_type,
       SharedImageUsageSet usage,
       std::string debug_label,
+      bool is_thread_safe,
       gfx::GpuMemoryBufferHandle handle) override;
 
   std::unique_ptr<SharedImageBacking> CreateSharedImage(

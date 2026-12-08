@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/path_service.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
@@ -47,6 +48,7 @@
 #if BUILDFLAG(IS_WIN)
 #include <mfapi.h>
 
+#include "base/win/scoped_co_mem.h"
 #include "base/win/windows_version.h"
 #include "chrome/browser/media/media_foundation_service_monitor.h"
 #include "content/public/browser/gpu_data_manager.h"
@@ -93,10 +95,6 @@ const char kDefaultMseOnlyEmePlayer[] = "mse_different_containers.html";
 
 #if BUILDFLAG(IS_WIN) && BUILDFLAG(USE_PROPRIETARY_CODECS) && \
     BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 static constexpr wchar_t kDolbyVisionProfile5[] = L"dvhe.05";
 static constexpr wchar_t kDolbyVisionProfile8[] = L"dvhe.08";
 #endif
@@ -138,6 +136,7 @@ using ukm::builders::Media_EME_CdmMetrics;
 using ukm::builders::Media_EME_CreateMediaKeys;
 using ukm::builders::Media_EME_RequestMediaKeySystemAccess;
 using ukm::builders::Media_EME_Usage;
+using ukm::builders::Media_WebMediaPlayerState;
 
 // Base class for encrypted media tests.
 class EncryptedMediaTestBase : public MediaBrowserTest {
@@ -408,7 +407,7 @@ class EncryptedMediaTestBase : public MediaBrowserTest {
         // For now, `switches::kDisableGpu` should not be set. Otherwise,
         // the video playback will not work with software rendering. Note that
         // this switch is appended to browser_tests.exe by force as a workaround
-        // of http://crbug.com/687387.
+        // of http://crbug.com/40504416.
         command_line->RemoveSwitch(switches::kDisableGpu);
       }
     }
@@ -515,39 +514,6 @@ class ECKEncryptedMediaReportMetricsTest : public EncryptedMediaTestBase,
     ukm_recorder_ = std::make_unique<ukm::TestAutoSetUkmRecorder>();
   }
 
-  void TearDown() override {
-    auto report_metric_entries = ukm_recorder_->GetEntries(
-        Media_EME_CdmMetrics::kEntryName,
-        {
-            Media_EME_CdmMetrics::kCertificateSerialNumberName,
-            Media_EME_CdmMetrics::kDecoderBypassBlockCountName,
-            Media_EME_CdmMetrics::kLicenseSdkVersionName,
-            Media_EME_CdmMetrics::kNumberOfOnMessageEventsName,
-            Media_EME_CdmMetrics::kNumberOfUpdateCallsName,
-        });
-
-    // The ReportMetrics functionality only works in v11 and onwards, but verify
-    // that in v10, RecordUkm is not called and the Ukm is not set.
-    if (GetCdmInterfaceVersion() > 10) {
-      EXPECT_EQ(report_metric_entries.size(), 1u);
-
-      EXPECT_EQ(ukm::GetSourceIdType(report_metric_entries[0].source_id),
-                ukm::SourceIdType::CDM_ID);
-
-      // The ClearKey cdm does not report kCertificateSerialNumber or
-      // kDecoderBypassBlockCount, so the entries should not even be set in the
-      // ukm data.
-      EXPECT_THAT(
-          report_metric_entries[0].metrics,
-          UnorderedElementsAre(
-              Pair(Media_EME_CdmMetrics::kLicenseSdkVersionName, 12345),
-              Pair(Media_EME_CdmMetrics::kNumberOfOnMessageEventsName, 1),
-              Pair(Media_EME_CdmMetrics::kNumberOfUpdateCallsName, 1)));
-    } else {
-      EXPECT_EQ(report_metric_entries.size(), 0u);
-    }
-  }
-
  protected:
   void SetUpCommandLine(base::CommandLine* command_line) override {
     EncryptedMediaTestBase::SetUpCommandLine(command_line);
@@ -558,6 +524,83 @@ class ECKEncryptedMediaReportMetricsTest : public EncryptedMediaTestBase,
     command_line->AppendSwitchASCII(
         switches::kOverrideEnabledCdmInterfaceVersion,
         base::NumberToString(GetCdmInterfaceVersion()));
+  }
+
+  std::unique_ptr<ukm::TestAutoSetUkmRecorder> ukm_recorder_;
+};
+
+class EncryptedMediaVisibilityRatioReportTest : public EncryptedMediaTestBase {
+ public:
+  void SetUpOnMainThread() override {
+    EncryptedMediaTestBase::SetUpOnMainThread();
+    ukm_recorder_ = std::make_unique<ukm::TestAutoSetUkmRecorder>();
+  }
+
+ protected:
+  enum class Expectation {
+    kZero,
+    kGreaterThanZero,
+    kPartial,
+  };
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    EncryptedMediaTestBase::SetUpCommandLine(command_line);
+    SetUpCommandLineForKeySystem(
+        media::kExternalClearKeyKeySystem, command_line,
+        {{media::kEncryptedMediaOcclusionTracking, {}}});
+  }
+
+  void TestVisibility(const std::pair<std::string, std::string>& param,
+                      Expectation expectation) {
+    base::StringPairs query_params;
+    query_params.emplace_back("mediaFile", "bear-320x240-av_enc-av.webm");
+    query_params.emplace_back("mediaType",
+                              "video/webm; codecs=\"vorbis, vp8\"");
+    query_params.emplace_back("keySystem", media::kExternalClearKeyKeySystem);
+    query_params.emplace_back("useMSE", "1");
+    query_params.emplace_back("playCount", "1");
+
+    if (!param.first.empty()) {
+      query_params.push_back(param);
+    }
+
+    RunEncryptedMediaTestPage(kDefaultEmePlayer,
+                              media::kExternalClearKeyKeySystem, query_params,
+                              media::kEndedTitle);
+
+    base::RunLoop run_loop;
+    ukm_recorder_->SetOnAddEntryCallback(Media_WebMediaPlayerState::kEntryName,
+                                         run_loop.QuitClosure());
+
+    browser()->tab_strip_model()->CloseWebContentsAt(
+        0, TabCloseTypes::CLOSE_USER_GESTURE);
+    run_loop.Run();
+
+    auto wmps_entries = ukm_recorder_->GetEntries(
+        Media_WebMediaPlayerState::kEntryName,
+        {Media_WebMediaPlayerState::kIsEMEName,
+         Media_WebMediaPlayerState::kVisibilityRatioAtPlaybackStartName});
+
+    ASSERT_EQ(1u, wmps_entries.size());
+
+    const auto& metrics = wmps_entries[0].metrics;
+    auto is_eme_it = metrics.find(Media_WebMediaPlayerState::kIsEMEName);
+
+    ASSERT_NE(is_eme_it, metrics.end());
+    EXPECT_EQ(is_eme_it->second, 1);
+
+    auto playback_start_it = metrics.find(
+        Media_WebMediaPlayerState::kVisibilityRatioAtPlaybackStartName);
+    ASSERT_NE(playback_start_it, metrics.end());
+
+    if (expectation == Expectation::kZero) {
+      EXPECT_EQ(playback_start_it->second, 0);
+    } else if (expectation == Expectation::kGreaterThanZero) {
+      EXPECT_GT(playback_start_it->second, 0);
+    } else if (expectation == Expectation::kPartial) {
+      EXPECT_GT(playback_start_it->second, 0);
+      EXPECT_LT(playback_start_it->second, 100);
+    }
   }
 
   std::unique_ptr<ukm::TestAutoSetUkmRecorder> ukm_recorder_;
@@ -775,8 +818,8 @@ class EncryptedMediaTest
 
 // Similar to EncryptedMediaTest, but the source type is always MSE. This is
 // needed because many tests can only work with MSE (not with SRC), e.g.
-// encrypted MP4, see http://crbug.com/170793. Use this class for those tests so
-// we don't have to start the test and then skip it.
+// encrypted MP4, see http://crbug.com/40960332. Use this class for those tests
+// so we don't have to start the test and then skip it.
 class MseEncryptedMediaTest : public ParameterizedEncryptedMediaTestBase,
                               public WithParamInterface<const char*> {
  public:
@@ -1088,15 +1131,33 @@ IN_PROC_BROWSER_TEST_P(MseEncryptedMediaTest, Playback_Check_Ukm) {
   }
 
   // Check Media_EME_Usage UKM. It is recorded for all key systems. Currently
-  // only update() will be called during playback.
+  // only setServerCertificate(), generateRequest() and update() will be called
+  // during playback.
   auto usage_entries = ukm_recorder.GetEntries(
       Media_EME_Usage::kEntryName,
       {Media_EME_Usage::kApiName, Media_EME_Usage::kIsPersistentSessionName,
        Media_EME_Usage::kKeySystemName,
        Media_EME_Usage::kUseHardwareSecureCodecsName});
-  EXPECT_EQ(usage_entries.size(), 1u);
+  EXPECT_EQ(usage_entries.size(), 3u);
+  EXPECT_THAT(usage_entries[0].metrics,
+              UnorderedElementsAre(
+                  Pair(Media_EME_Usage::kApiName,
+                       /*blink::EmeApiType::kSetServerCertificate=*/2),
+                  Pair(Media_EME_Usage::kIsPersistentSessionName, 0),
+                  Pair(Media_EME_Usage::kKeySystemName,
+                       media::GetKeySystemIntForUKM(CurrentKeySystem())),
+                  Pair(Media_EME_Usage::kUseHardwareSecureCodecsName, 0)));
   EXPECT_THAT(
-      usage_entries[0].metrics,
+      usage_entries[1].metrics,
+      UnorderedElementsAre(
+          Pair(Media_EME_Usage::kApiName,
+               /*blink::EmeApiType::kGenerateRequest=*/4),
+          Pair(Media_EME_Usage::kIsPersistentSessionName, /*false=*/0),
+          Pair(Media_EME_Usage::kKeySystemName,
+               media::GetKeySystemIntForUKM(CurrentKeySystem())),
+          Pair(Media_EME_Usage::kUseHardwareSecureCodecsName, /*false=*/0)));
+  EXPECT_THAT(
+      usage_entries[2].metrics,
       UnorderedElementsAre(
           Pair(Media_EME_Usage::kApiName, /*blink::EmeApiType::kUpdate=*/6),
           Pair(Media_EME_Usage::kIsPersistentSessionName, /*false=*/0),
@@ -1203,10 +1264,64 @@ INSTANTIATE_TEST_SUITE_P(CDM_12,
                          Values(12));
 
 IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaReportMetricsTest, RecordUkmTest) {
-  RunSimpleEncryptedMediaTest("bear-320x240-av_enc-a.webm",
-                              media::kExternalClearKeyKeySystem, SrcType::SRC,
-                              PlayCount::ONCE);
-  base::RunLoop().RunUntilIdle();
+  base::RunLoop run_loop;
+
+  // The ReportMetrics functionality only works in v11 and onwards, so verify
+  // that in v10, RecordUkm is not called and the Cdm Metrics UKM is not set.
+  if (GetCdmInterfaceVersion() > 10) {
+    ukm_recorder_->SetOnAddEntryCallback(Media_EME_CdmMetrics::kEntryName,
+                                         run_loop.QuitClosure());
+    RunSimpleEncryptedMediaTest("bear-320x240-av_enc-a.webm",
+                                media::kExternalClearKeyKeySystem, SrcType::SRC,
+                                PlayCount::ONCE);
+    browser()->tab_strip_model()->CloseWebContentsAt(
+        0, TabCloseTypes::CLOSE_USER_GESTURE);
+    run_loop.Run();
+
+    auto report_metric_entries = ukm_recorder_->GetEntries(
+        Media_EME_CdmMetrics::kEntryName,
+        {
+            Media_EME_CdmMetrics::kCertificateSerialNumberName,
+            Media_EME_CdmMetrics::kDecoderBypassBlockCountName,
+            Media_EME_CdmMetrics::kDecoderCheck1SuccessCountName,
+            Media_EME_CdmMetrics::kDecoderCheck1WarningCountName,
+            Media_EME_CdmMetrics::kDecoderCheck1ErrorCountName,
+            Media_EME_CdmMetrics::kLicenseSdkVersionName,
+            Media_EME_CdmMetrics::kNumberOfOnMessageEventsName,
+            Media_EME_CdmMetrics::kNumberOfUpdateCallsName,
+        });
+
+    ASSERT_EQ(report_metric_entries.size(), 1u);
+
+    EXPECT_EQ(ukm::GetSourceIdType(report_metric_entries[0].source_id),
+              ukm::SourceIdType::CDM_ID);
+
+    // The ClearKey cdm does not report kCertificateSerialNumber or
+    // kDecoderBypassBlockCount, so the entries should not even be set in the
+    // ukm data.
+    EXPECT_THAT(
+        report_metric_entries[0].metrics,
+        UnorderedElementsAre(
+            Pair(Media_EME_CdmMetrics::kLicenseSdkVersionName, 12345),
+            Pair(Media_EME_CdmMetrics::kNumberOfOnMessageEventsName, 1),
+            Pair(Media_EME_CdmMetrics::kNumberOfUpdateCallsName, 1),
+            Pair(Media_EME_CdmMetrics::kDecoderCheck1SuccessCountName, 1)));
+  } else {
+    // Wait for a standard media metric to ensure the reporting pipeline has
+    // flushed.
+    ukm_recorder_->SetOnAddEntryCallback(Media_WebMediaPlayerState::kEntryName,
+                                         run_loop.QuitClosure());
+    RunSimpleEncryptedMediaTest("bear-320x240-av_enc-a.webm",
+                                media::kExternalClearKeyKeySystem, SrcType::SRC,
+                                PlayCount::ONCE);
+    browser()->tab_strip_model()->CloseWebContentsAt(
+        0, TabCloseTypes::CLOSE_USER_GESTURE);
+    run_loop.Run();
+
+    auto report_metric_entries =
+        ukm_recorder_->GetEntries(Media_EME_CdmMetrics::kEntryName, {});
+    EXPECT_EQ(report_metric_entries.size(), 0u);
+  }
 }
 
 IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, InitializeCDMFail) {
@@ -1238,7 +1353,7 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaFileIOTest, FileIOTest) {
                        kUnitTestSuccess);
 }
 
-// Intermittent leaks on ASan/LSan runs: crbug.com/889923
+// Intermittent leaks on ASan/LSan runs: crbug.com/41417613
 #if defined(LEAK_SANITIZER) || defined(ADDRESS_SANITIZER)
 #define MAYBE_MessageTypeTest DISABLED_MessageTypeTest
 #else
@@ -1290,10 +1405,10 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, DecryptOnly_VideoOnly_MP4_VP9) {
 #if BUILDFLAG(USE_PROPRIETARY_CODECS)
 
 IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, DecryptOnly_VideoOnly_MP4_CBCS) {
-  // 'cbcs' decryption is only supported on CDM 10 or later as long as
-  // the appropriate buildflag is enabled.
-  std::string expected_result =
-      GetCdmInterfaceVersion() >= 10 ? media::kEndedTitle : media::kErrorTitle;
+  // 'cbcs' decryption is supported on CDM 10 or later as long as the
+  // appropriate buildflag is enabled.
+  std::string expected_result = media::kEndedTitle;
+
   RunEncryptedMediaTest(kDefaultEmePlayer, "bear-640x360-v_frag-cbcs.mp4",
                         media::kExternalClearKeyDecryptOnlyKeySystem,
                         SrcType::MSE, kNoSessionToLoad, false, PlayCount::ONCE,
@@ -1321,10 +1436,10 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, Playback_Encryption_CENS) {
 }
 
 IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, Playback_Encryption_CBCS) {
-  // 'cbcs' decryption is only supported on CDM 10 or later as long as
-  // the appropriate buildflag is enabled.
-  std::string expected_result =
-      GetCdmInterfaceVersion() >= 10 ? media::kEndedTitle : media::kErrorTitle;
+  // 'cbcs' decryption is supported on CDM 10 or later as long as the
+  // appropriate buildflag is enabled.
+  std::string expected_result = media::kEndedTitle;
+
   RunEncryptedMediaMultipleFileTest(
       media::kExternalClearKeyKeySystem, "bear-640x360-v_frag-cbcs.mp4",
       "bear-640x360-a_frag-cbcs.mp4", expected_result);
@@ -1345,8 +1460,8 @@ IN_PROC_BROWSER_TEST_P(ECKEncryptedMediaTest, StorageIdTest) {
 }
 
 // TODO(crbug.com/40601162): Times out in debug builds.
-// TODO(crbug.com/40916095, crbug.com/348996697): Test flakiness.
-#if !defined(NDEBUG) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
+// TODO(crbug.com/40916095): Test flakiness.
+#if !defined(NDEBUG) || BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_MultipleCdmTypes DISABLED_MultipeCdmTypes
 #else
 #define MAYBE_MultipleCdmTypes MultipeCdmTypes
@@ -1547,7 +1662,7 @@ class MediaFoundationEncryptedMediaTest : public EncryptedMediaTestBase {
 #if BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
   bool IsVideoDecoderSupported(const GUID& video_decoder_guid) {
     MFT_REGISTER_TYPE_INFO inputInfo{MFMediaType_Video, video_decoder_guid};
-    IMFActivate** activates;
+    base::win::ScopedCoMem<IMFActivate*> activates;
     unsigned int numActivates = 0;
     auto result = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT,
                             &inputInfo, nullptr, &activates, &numActivates);
@@ -1556,12 +1671,17 @@ class MediaFoundationEncryptedMediaTest : public EncryptedMediaTestBase {
       return false;
     }
 
+    // Clean up the activates
+    for (unsigned int i = 0; i < numActivates; ++i) {
+      UNSAFE_TODO(activates[i]->Release());
+    }
+
     return true;
   }
 
   bool IsVideoRendererEffectSupported(const wchar_t* profile) {
     bool supported = false;
-    IMFActivate** activates = nullptr;
+    base::win::ScopedCoMem<IMFActivate*> activates;
     unsigned int numActivates = 0;
     auto result = MFTEnumEx(MFT_CATEGORY_VIDEO_RENDERER_EFFECT,
                             MFT_ENUM_FLAG_SORTANDFILTER, nullptr, nullptr,
@@ -1574,11 +1694,11 @@ class MediaFoundationEncryptedMediaTest : public EncryptedMediaTestBase {
     for (unsigned int i = 0; i < numActivates && !supported; i++) {
       PROPVARIANT var;
       PropVariantInit(&var);
-      auto hr = activates[i]->GetItem(MFT_ENUM_VIDEO_RENDERER_EXTENSION_PROFILE,
-                                      &var);
+      auto hr = UNSAFE_TODO(activates[i]->GetItem(
+          MFT_ENUM_VIDEO_RENDERER_EXTENSION_PROFILE, &var));
       if (hr == S_OK && var.vt == VARTYPE(VT_VECTOR | VT_LPWSTR)) {
         for (unsigned long j = 0; j < var.calpwstr.cElems; j++) {
-          auto elem = *(var.calpwstr.pElems + j);
+          auto elem = *(UNSAFE_TODO(var.calpwstr.pElems + j));
           if (_wcsicmp(elem, profile) == 0) {
             supported = true;
             break;
@@ -1589,8 +1709,9 @@ class MediaFoundationEncryptedMediaTest : public EncryptedMediaTestBase {
       PropVariantClear(&var);
     }
 
-    if (*activates) {
-      (*activates)->Release();
+    // Clean up the activates
+    for (unsigned int i = 0; i < numActivates; ++i) {
+      UNSAFE_TODO(activates[i]->Release());
     }
 
     return supported;
@@ -1765,9 +1886,9 @@ IN_PROC_BROWSER_TEST_F(MediaFoundationEncryptedMediaTest,
   // Enable 127.0.0.1 as an exception.
   prefs->SetDict(
       kProtectedContentIdExceptionPrefPath,
-      base::Value::Dict().Set(
+      base::DictValue().Set(
           "http://127.0.0.1,*",
-          base::Value::Dict().Set("setting", kAllowProtectedContentId)));
+          base::DictValue().Set("setting", kAllowProtectedContentId)));
 
   RunEncryptedMediaTest(kDefaultEmePlayer, "bear-640x360-v_frag-cbcs.mp4",
                         media::kMediaFoundationClearKeyKeySystem, SrcType::MSE,
@@ -1790,9 +1911,9 @@ IN_PROC_BROWSER_TEST_F(MediaFoundationEncryptedMediaTest,
   // Disable 127.0.0.1 as an exception.
   prefs->SetDict(
       kProtectedContentIdExceptionPrefPath,
-      base::Value::Dict().Set(
+      base::DictValue().Set(
           "http://127.0.0.1,*",
-          base::Value::Dict().Set("setting", kDisallowProtectedContentId)));
+          base::DictValue().Set("setting", kDisallowProtectedContentId)));
 
   RunEncryptedMediaTest(kDefaultEmePlayer, "bear-640x360-v_frag-cbcs.mp4",
                         media::kMediaFoundationClearKeyKeySystem, SrcType::MSE,
@@ -1865,3 +1986,28 @@ IN_PROC_BROWSER_TEST_F(
 #endif  // BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
 
 #endif  // BUILDFLAG(IS_WIN) && BUILDFLAG(USE_PROPRIETARY_CODECS)
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaVisibilityRatioReportTest,
+                       VisibilityRatio) {
+  TestVisibility({}, Expectation::kGreaterThanZero);
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaVisibilityRatioReportTest,
+                       VisibilityRatio_Hidden) {
+  TestVisibility({"hidden", "true"}, Expectation::kZero);
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaVisibilityRatioReportTest,
+                       VisibilityRatio_Occluded) {
+  TestVisibility({"occluded", "true"}, Expectation::kZero);
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaVisibilityRatioReportTest,
+                       VisibilityRatio_PartiallyOccluded) {
+  TestVisibility({"partial_occlusion", "true"}, Expectation::kPartial);
+}
+
+IN_PROC_BROWSER_TEST_F(EncryptedMediaVisibilityRatioReportTest,
+                       VisibilityRatio_OpacityZero) {
+  TestVisibility({"opacity", "0"}, Expectation::kZero);
+}

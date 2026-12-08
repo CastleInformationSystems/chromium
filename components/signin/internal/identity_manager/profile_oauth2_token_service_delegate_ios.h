@@ -4,7 +4,6 @@
 #ifndef COMPONENTS_SIGNIN_INTERNAL_IDENTITY_MANAGER_PROFILE_OAUTH2_TOKEN_SERVICE_DELEGATE_IOS_H_
 #define COMPONENTS_SIGNIN_INTERNAL_IDENTITY_MANAGER_PROFILE_OAUTH2_TOKEN_SERVICE_DELEGATE_IOS_H_
 
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -63,15 +62,10 @@ class ProfileOAuth2TokenServiceIOSDelegate
       const std::optional<CoreAccountId>& primary_account_id) override;
   void ReloadAccountFromSystem(const CoreAccountId& account_id) override;
 
-  // Adds |account_id| to |accounts_| if it does not exist or udpates
-  // the auth error state of |account_id| if it exists. Fires
-  // |OnRefreshTokenAvailable| if the account info is updated.
-  virtual void AddOrUpdateAccount(const CoreAccountId& account_id);
-
   // DeviceAccountsProvider::Observer:
   void OnAccountsOnDeviceChanged() override;
   void OnAccountOnDeviceUpdated(
-      const DeviceAccountsProvider::AccountInfo& device_account) override;
+      const DeviceAccountsProvider::DeviceAccountInfo& device_account) override;
 
  protected:
   // Removes |account_id| from |accounts_|. Fires |OnRefreshTokenRevoked|
@@ -79,14 +73,17 @@ class ProfileOAuth2TokenServiceIOSDelegate
   virtual void RemoveAccount(const CoreAccountId& account_id);
 
  private:
-  friend class ProfileOAuth2TokenServiceIOSDelegateTest;
+  FRIEND_TEST_ALL_PREFIXES(ProfileOAuth2TokenServiceIOSDelegateTest,
+                           OnAuthErrorChangedAfterUpdatingCredentials);
 
   // ProfileOAuth2TokenServiceDelegate implementation:
-  void LoadCredentialsInternal(const CoreAccountId& primary_account_id,
-                               bool is_syncing) override;
+  void LoadCredentialsInternal(
+      const CoreAccountId& primary_account_id) override;
   // This method should not be called when using shared authentication.
-  void UpdateCredentialsInternal(const CoreAccountId& account_id,
-                                 const std::string& refresh_token) override;
+  void UpdateCredentialsInternal(
+      const CoreAccountId& account_id,
+      const std::string& refresh_token,
+      const std::vector<uint8_t>& wrapped_binding_key) override;
   // Removes all credentials from this instance of |ProfileOAuth2TokenService|,
   // however, it does not revoke the identities from the device.
   // Subsequent calls to |RefreshTokenIsAvailable| will return |false|.
@@ -97,6 +94,13 @@ class ProfileOAuth2TokenServiceIOSDelegate
   // each new account. Fires |OnRefreshTokenRevoked| for each account that was
   // removed.
   void ReloadCredentials(const CoreAccountId& primary_account_id);
+
+  // Adds `account_id` to `accounts_` if it does not exist or updates the auth
+  // error state of `account_id` to match `error` if it exists. Fires
+  // `OnRefreshTokenAvailable` if the account info is updated or
+  // `OnAuthErrorChanged` if the auth error changed.
+  void AddOrUpdateAccount(const CoreAccountId& account_id,
+                          GoogleServiceAuthError error);
 
   // Info about the existing accounts.
   std::set<CoreAccountId> accounts_;

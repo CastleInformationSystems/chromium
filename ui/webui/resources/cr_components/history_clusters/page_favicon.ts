@@ -19,12 +19,6 @@ import {getHtml} from './page_favicon.html.js';
  * @fileoverview This file provides a custom element displaying a page favicon.
  */
 
-declare global {
-  interface HTMLElementTagNameMap {
-    'page-favicon': PageFaviconElement;
-  }
-}
-
 /**
  * TODO(tommycli): This element should be renamed to reflect the reality that
  * it's used to both render the visit's "important image" if it exists, and
@@ -67,8 +61,9 @@ export class PageFaviconElement extends CrLitElement {
       /**
        * The URL of the representative image for the page. Not every page has
        * this defined, in which case we fallback to the favicon.
+       * Mojo Url type is type mapped to a TS string.
        */
-      imageUrl_: {type: Object},
+      imageUrl_: {type: String},
 
       isImageCover_: {
         type: Boolean,
@@ -81,11 +76,12 @@ export class PageFaviconElement extends CrLitElement {
   // Properties
   //============================================================================
 
-  isKnownToSync: boolean = false;
-  url: Url|null = null;
-  protected imageUrl_: Url|null = null;
-  protected inSidePanel_: boolean = loadTimeData.getBoolean('inSidePanel');
-  protected isImageCover_: boolean =
+  accessor isKnownToSync: boolean = false;
+  accessor url: Url|null = null;
+  protected accessor imageUrl_: Url|null = null;
+  protected accessor inSidePanel_: boolean =
+      loadTimeData.getBoolean('inSidePanel');
+  protected accessor isImageCover_: boolean =
       loadTimeData.getBoolean('isHistoryClustersImageCover');
 
   //============================================================================
@@ -102,7 +98,7 @@ export class PageFaviconElement extends CrLitElement {
 
     if (changedProperties.has('url') ||
         (changedProperties as Map<PropertyKey, unknown>).has('imageUrl_')) {
-      if ((this.imageUrl_ && this.imageUrl_.url) || !this.url) {
+      if (this.imageUrl_ || !this.url) {
         // Pages with a pre-set image URL or no favicon URL don't show the
         // favicon.
         this.style.setProperty('background-image', '');
@@ -110,7 +106,7 @@ export class PageFaviconElement extends CrLitElement {
         this.style.setProperty(
             'background-image',
             getFaviconForPageURL(
-                this.url.url, this.isKnownToSync, '',
+                this.url, this.isKnownToSync, '',
                 /* --favicon-size */ 16));
       }
     }
@@ -141,6 +137,12 @@ export class PageFaviconElement extends CrLitElement {
       // reuse the same element for the infinite scrolling list.
       this.imageUrl_ = null;
     }
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'page-favicon': PageFaviconElement;
   }
 }
 

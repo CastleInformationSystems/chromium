@@ -69,6 +69,8 @@ component("animation") {
     ]
   }
 
+  public_deps = [ "//ui/gfx:animation_scale" ]
+
   deps = [
     "//base",
     "//skia",
@@ -78,7 +80,7 @@ component("animation") {
   ]
 
   if (is_android) {
-    deps += [ "//ui/gfx:gfx_jni_headers" ]
+    deps += [ "//ui/accessibility:ax_base_android" ]
   }
 
   if (is_linux) {

@@ -14,6 +14,7 @@
 #include "ash/system/focus_mode/sounds/playlist_image_button.h"
 #include "ash/system/focus_mode/sounds/sound_section_view.h"
 #include "base/functional/bind.h"
+#include "base/strings/utf_string_conversions.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
@@ -55,9 +56,8 @@ PlaylistView::PlaylistView(focus_mode_util::SoundType type,
   // Set the `playlist_image_button_` background color and the opacity for the
   // initial loading state.
   SetCanProcessEventsWithinSubtree(false);
-  playlist_image_button_->SetBackground(
-      views::CreateThemedRoundedRectBackground(cros_tokens::kCrosSysOnSurface,
-                                               kLoadingBackgroundCornerRadius));
+  playlist_image_button_->SetBackground(views::CreateRoundedRectBackground(
+      cros_tokens::kCrosSysOnSurface, kLoadingBackgroundCornerRadius));
   playlist_image_button_->SetPaintToLayer();
   playlist_image_button_->layer()->SetFillsBoundsOpaquely(false);
   playlist_image_button_->layer()->SetOpacity(kLoadingLayerOpacity);
@@ -74,7 +74,7 @@ PlaylistView::PlaylistView(focus_mode_util::SoundType type,
 
   // Set the `title_label_` background color and the opacity for the initial
   // loading state.
-  title_label_->SetBackground(views::CreateThemedRoundedRectBackground(
+  title_label_->SetBackground(views::CreateRoundedRectBackground(
       cros_tokens::kCrosSysOnSurface, kLoadingBackgroundCornerRadius));
   title_label_->SetPaintToLayer();
   title_label_->layer()->SetFillsBoundsOpaquely(false);

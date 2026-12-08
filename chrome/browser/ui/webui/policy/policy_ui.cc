@@ -12,6 +12,7 @@
 #include "base/strings/stringprintf.h"
 #include "base/system/sys_info.h"
 #include "base/values.h"
+#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
@@ -22,6 +23,7 @@
 #include "chrome/common/channel_info.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/grit/branded_strings.h"
+#include "components/embedder_support/user_agent_utils.h"
 #include "components/grit/policy_resources.h"
 #include "components/grit/policy_resources_map.h"
 #include "components/policy/core/common/features.h"
@@ -38,7 +40,6 @@
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_controller.h"
 #include "content/public/browser/web_ui_message_handler.h"
-#include "content/public/common/user_agent.h"
 #include "services/network/public/mojom/content_security_policy.mojom.h"
 #include "ui/base/webui/web_ui_util.h"
 #include "ui/webui/webui_util.h"
@@ -56,8 +57,9 @@ std::string GetOsInfo() {
   return base::StringPrintf(
       kOSVersionAndBuildFormat,
       (base::SysInfo::OperatingSystemVersion()).c_str(),
-      (content::GetAndroidOSInfo(content::IncludeAndroidBuildNumber::Include,
-                                 content::IncludeAndroidModel::Include))
+      (embedder_support::GetAndroidOSInfo(
+           embedder_support::IncludeAndroidBuildNumber::Include,
+           embedder_support::IncludeAndroidModel::Include))
           .c_str());
 #else
   return base::StringPrintf("%s %s",
@@ -68,8 +70,8 @@ std::string GetOsInfo() {
 
 // Returns the version information to be displayed on the chrome://policy/logs
 // page.
-base::Value::Dict GetVersionInfo() {
-  base::Value::Dict version_info;
+base::DictValue GetVersionInfo() {
+  base::DictValue version_info;
 
   version_info.Set("revision", version_info::GetLastChange());
   version_info.Set("version", version_info::GetVersionNumber());
@@ -170,10 +172,8 @@ void CreateAndAddPolicyUIHtmlSource(Profile* profile) {
   };
   source->AddLocalizedStrings(kPolicyLogsStrings);
 
-  std::string variations_json_value;
-  base::JSONWriter::Write(GetVersionInfo(), &variations_json_value);
-
-  source->AddString("versionInfo", variations_json_value);
+  source->AddString("versionInfo",
+                    base::WriteJson(GetVersionInfo()).value_or(""));
 
   source->AddResourcePath("logs/", IDR_POLICY_LOGS_POLICY_LOGS_HTML);
   source->AddResourcePath("logs", IDR_POLICY_LOGS_POLICY_LOGS_HTML);
@@ -301,7 +301,7 @@ base::Value PolicyUI::GetSchema(Profile* profile) {
   //   },
   //   ...
   // }
-  base::Value::Dict dict;
+  base::DictValue dict;
   for (const auto domain : kDomains) {
     const policy::ComponentMap* components =
         registry->schema_map()->GetComponents(domain);
@@ -310,7 +310,7 @@ base::Value PolicyUI::GetSchema(Profile* profile) {
     }
     for (const auto& [component_id, schema] : *components) {
       DCHECK_EQ(schema.type(), base::Value::Type::DICT);
-      base::Value::List policy_names;
+      base::ListValue policy_names;
       auto it = schema.GetPropertiesIterator();
       for (; !it.IsAtEnd(); it.Advance()) {
         if (it.schema().IsSensitiveValue() ||

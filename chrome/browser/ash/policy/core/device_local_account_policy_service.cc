@@ -11,7 +11,6 @@
 
 #include "ash/constants/ash_paths.h"
 #include "base/check_op.h"
-#include "base/containers/contains.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -27,14 +26,11 @@
 #include "chrome/browser/ash/policy/core/device_local_account_policy_store.h"
 #include "chrome/browser/ash/policy/core/file_util.h"
 #include "chrome/browser/ash/policy/external_data/device_local_account_external_data_service.h"
-#include "chrome/browser/ash/policy/invalidation/affiliated_cloud_policy_invalidator.h"
 #include "chrome/browser/ash/settings/device_settings_service.h"
 #include "chrome/common/chrome_content_client.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/ash/components/settings/cros_settings_provider.h"
-#include "components/invalidation/impl/fcm_invalidation_listener.h"
-#include "components/invalidation/invalidation_factory.h"
 #include "components/invalidation/invalidation_listener.h"
 #include "components/policy/core/common/cloud/cloud_policy_client.h"
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
@@ -46,6 +42,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/network_service_instance.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "url/gurl.h"
 
 namespace policy {
@@ -55,14 +52,15 @@ namespace {
 // Cleans up the cache directory by removing subdirectories that are not found
 // in |subdirectories_to_keep|. Only caches whose cache directory is found in
 // |subdirectories_to_keep| may be running while the clean-up is in progress.
-void DeleteOrphanedCaches(const base::FilePath& cache_root_dir,
-                          const std::set<std::string>& subdirectories_to_keep) {
+void DeleteOrphanedCaches(
+    const base::FilePath& cache_root_dir,
+    const absl::flat_hash_set<std::string>& subdirectories_to_keep) {
   base::FileEnumerator enumerator(cache_root_dir, false,
                                   base::FileEnumerator::DIRECTORIES);
   for (base::FilePath path = enumerator.Next(); !path.empty();
        path = enumerator.Next()) {
     const std::string subdirectory(path.BaseName().MaybeAsASCII());
-    if (!base::Contains(subdirectories_to_keep, subdirectory)) {
+    if (!subdirectories_to_keep.contains(subdirectory)) {
       base::DeletePathRecursively(path);
     }
   }
@@ -86,10 +84,9 @@ DeviceLocalAccountPolicyService::DeviceLocalAccountPolicyService(
     ash::SessionManagerClient* session_manager_client,
     ash::DeviceSettingsService* device_settings_service,
     ash::CrosSettings* cros_settings,
-    std::variant<AffiliatedInvalidationServiceProvider*,
-                 invalidation::InvalidationListener*>
-        invalidation_service_provider_or_listener,
+    invalidation::InvalidationListener* invalidation_listener,
     scoped_refptr<base::SequencedTaskRunner> store_background_task_runner,
+    scoped_refptr<base::SequencedTaskRunner> store_first_load_task_runner,
     scoped_refptr<base::SequencedTaskRunner> extension_cache_task_runner,
     scoped_refptr<base::SequencedTaskRunner>
         external_data_service_backend_task_runner,
@@ -97,13 +94,12 @@ DeviceLocalAccountPolicyService::DeviceLocalAccountPolicyService(
     : session_manager_client_(session_manager_client),
       device_settings_service_(device_settings_service),
       cros_settings_(cros_settings),
-      invalidation_service_provider_or_listener_(
-          invalidation::PointerVariantToRawPointer(
-              invalidation_service_provider_or_listener)),
+      invalidation_listener_(invalidation_listener),
       device_management_service_(nullptr),
       waiting_for_cros_settings_(false),
       orphan_extension_cache_deletion_state_(NOT_STARTED),
       store_background_task_runner_(store_background_task_runner),
+      store_first_load_task_runner_(store_first_load_task_runner),
       extension_cache_task_runner_(extension_cache_task_runner),
       resource_cache_task_runner_(base::ThreadPool::CreateSequencedTaskRunner(
           {base::MayBlock(), base::TaskPriority::BEST_EFFORT})),
@@ -131,10 +127,9 @@ void DeviceLocalAccountPolicyService::Shutdown() {
   cros_settings_ = nullptr;
   device_management_service_ = nullptr;
 
-  // Drop the reference to `invalidation_service_provider_or_listener_` as it
+  // Drop the reference to `invalidation_listener_` as it
   // may be destroyed sooner than `DeviceLocalAccountPolicyService`.
-  std::visit([](auto& v) { v = nullptr; },
-             invalidation_service_provider_or_listener_);
+  invalidation_listener_ = nullptr;
 
   DeleteBrokers(&policy_brokers_);
 }
@@ -281,7 +276,7 @@ void DeviceLocalAccountPolicyService::UpdateAccountList() {
   // Update |policy_brokers_|, keeping existing entries.
   PolicyBrokerMap old_policy_brokers;
   policy_brokers_.swap(old_policy_brokers);
-  std::set<std::string> subdirectories_to_keep;
+  absl::flat_hash_set<std::string> subdirectories_to_keep;
   const std::vector<DeviceLocalAccount> device_local_accounts =
       GetDeviceLocalAccounts(cros_settings_);
   for (const auto& device_local_account : device_local_accounts) {
@@ -298,7 +293,8 @@ void DeviceLocalAccountPolicyService::UpdateAccountList() {
     } else {
       auto store = std::make_unique<DeviceLocalAccountPolicyStore>(
           device_local_account.account_id, session_manager_client_,
-          device_settings_service_, store_background_task_runner_);
+          device_settings_service_, store_background_task_runner_,
+          store_first_load_task_runner_);
       scoped_refptr<DeviceLocalAccountExternalDataManager>
           external_data_manager =
               external_data_service_->GetExternalDataManager(
@@ -315,9 +311,7 @@ void DeviceLocalAccountPolicyService::UpdateAccountList() {
               &DeviceLocalAccountPolicyService::NotifyPolicyUpdated,
               base::Unretained(this), device_local_account.user_id),
           base::SingleThreadTaskRunner::GetCurrentDefault(),
-          resource_cache_task_runner_,
-          invalidation::RawPointerVariantToPointer(
-              invalidation_service_provider_or_listener_));
+          resource_cache_task_runner_, invalidation_listener_);
     }
 
     // Fire up the cloud connection for fetching policy for the account from

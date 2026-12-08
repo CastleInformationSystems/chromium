@@ -59,10 +59,9 @@ BEGIN_METADATA(AmbientSigninBubbleView)
 END_METADATA
 
 AmbientSigninBubbleView::AmbientSigninBubbleView(
-    View* anchor_view,
+    views::BubbleAnchor anchor,
     AmbientSigninController* controller)
-    : BubbleDialogDelegateView(anchor_view,
-                               views::BubbleBorder::Arrow::TOP_RIGHT),
+    : BubbleDialogDelegateView(anchor, views::BubbleBorder::Arrow::TOP_RIGHT),
       controller_(controller) {
   SetShowCloseButton(true);
   UseCompactMargins();
@@ -70,9 +69,9 @@ AmbientSigninBubbleView::AmbientSigninBubbleView(
   SetShowIcon(true);
   SetIcon(ui::ImageModel::FromVectorIcon(GooglePasswordManagerVectorIcon()));
   SetShowTitle(true);
-  // TODO(crbug.com/358119268): Make sure to  translate the final string.
-  SetTitle(l10n_util::GetStringFUTF16(IDS_WEBAUTHN_AMBIENT_BUBBLE_TITLE,
-                                      controller_->GetRpId()));
+  SetTitle(
+      l10n_util::GetStringFUTF16(IDS_WEBAUTHN_SIGN_IN_TO_WEBSITE_DIALOG_TITLE,
+                                 controller_->GetRpIdForDisplay()));
 
   auto layout = std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical);

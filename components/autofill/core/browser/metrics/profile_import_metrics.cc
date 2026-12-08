@@ -4,13 +4,18 @@
 
 #include "components/autofill/core/browser/metrics/profile_import_metrics.h"
 
-#include "base/containers/contains.h"
+#include <algorithm>
+#include <string_view>
+
+#include "base/i18n/char_iterator.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_cleaner.h"
 #include "components/autofill/core/browser/data_quality/addresses/profile_requirement_utils.h"
+#include "components/autofill/core/browser/form_import/addresses/autofill_profile_import_process.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics_utils.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
+#include "third_party/icu/source/common/unicode/uchar.h"
 
 namespace autofill::autofill_metrics {
 
@@ -44,6 +49,86 @@ const char* GetAddressPromptDecisionMetricsSuffix(
   }
   NOTREACHED();
 }
+
+AddressValidZipCodeSeparatorMetric GetAddressValidZipCodeSeparatorMetric(
+    UChar32 code_point) {
+  switch (code_point) {
+    case 0x002D:
+      return AddressValidZipCodeSeparatorMetric::kHyphenMinus;
+    case 0x2013:
+      return AddressValidZipCodeSeparatorMetric::kEnDash;
+    case 0x2014:
+      return AddressValidZipCodeSeparatorMetric::kEmDash;
+    case 0x2010:
+      return AddressValidZipCodeSeparatorMetric::kHyphen;
+    case 0x2011:
+      return AddressValidZipCodeSeparatorMetric::kNonBreakingHyphen;
+    case 0x2212:
+      return AddressValidZipCodeSeparatorMetric::kMinusSign;
+    case 0x02D7:
+      return AddressValidZipCodeSeparatorMetric::kModifierMinus;
+    case 0x2012:
+      return AddressValidZipCodeSeparatorMetric::kFigureDash;
+    case 0x2015:
+      return AddressValidZipCodeSeparatorMetric::kHorizontalBar;
+    case 0xFE63:
+      return AddressValidZipCodeSeparatorMetric::kSmallHyphenMinus;
+    case 0xFF0D:
+      return AddressValidZipCodeSeparatorMetric::kFullwidthHyphenMinus;
+    case 0x0020:
+      return AddressValidZipCodeSeparatorMetric::kSpace;
+    case 0x00A0:
+      return AddressValidZipCodeSeparatorMetric::kNonBreakingSpace;
+    case 0x2002:
+      return AddressValidZipCodeSeparatorMetric::kEnSpace;
+    case 0x2003:
+      return AddressValidZipCodeSeparatorMetric::kEmSpace;
+    case 0x2009:
+      return AddressValidZipCodeSeparatorMetric::kThinSpace;
+    case 0x3000:
+      return AddressValidZipCodeSeparatorMetric::kIdeographicSpace;
+    case 0x2007:
+      return AddressValidZipCodeSeparatorMetric::kFigureSpace;
+    case 0x202F:
+      return AddressValidZipCodeSeparatorMetric::kNarrowNonBreakingSpace;
+    default:
+      return AddressValidZipCodeSeparatorMetric::kOther;
+  }
+}
+
+// LINT.IfChange(GetImportTypeMetricsString)
+
+std::string_view GetImportTypeEditedMetricsString(
+    AutofillProfileImportType type) {
+  switch (type) {
+    case AutofillProfileImportType::kNewProfile:
+      return "NewProfile";
+    case AutofillProfileImportType::kConfirmableMerge:
+    case AutofillProfileImportType::kConfirmableMergeAndSilentUpdate:
+      return "UpdateProfile";
+    case AutofillProfileImportType::kProfileMigration:
+    case AutofillProfileImportType::kProfileMigrationAndSilentUpdate:
+      return "MigrateProfile";
+    case AutofillProfileImportType::kHomeAndWorkSuperset:
+      return "HomeAndWorkSuperset";
+    case AutofillProfileImportType::kNameEmailSuperset:
+      return "NameEmailSuperset";
+    case AutofillProfileImportType::kHomeWorkNameEmailMerge:
+      return "HomeWorkNameEmailMerge";
+    // Those import types do not cause save/update/migrate/merge bubble to be
+    // displayed, thus they will never lead to emission of this metric.
+    case AutofillProfileImportType::kDuplicateImport:
+    case AutofillProfileImportType::kSilentUpdate:
+    case AutofillProfileImportType::kSuppressedNewProfile:
+    case AutofillProfileImportType::kSuppressedConfirmableMergeAndSilentUpdate:
+    case AutofillProfileImportType::kSuppressedConfirmableMerge:
+    case AutofillProfileImportType::kImportTypeUnspecified:
+      NOTREACHED();
+  }
+  NOTREACHED();
+}
+
+// LINT.ThenChange(//tools/metrics/histograms/metadata/autofill/histograms.xml:Autofill.ProfileImport.EditedType.ImportTypes)
 
 }  // namespace
 
@@ -91,16 +176,16 @@ void LogAddressFormImportRequirementMetric(const AutofillProfile& profile) {
     LogAddressFormImportRequirementMetric(requirement);
   }
 
-  bool is_zip_missing = base::Contains(
+  bool is_zip_missing = std::ranges::contains(
       requirements,
       AddressProfileImportRequirementMetric::kZipRequirementViolated);
-  bool is_state_missing = base::Contains(
+  bool is_state_missing = std::ranges::contains(
       requirements,
       AddressProfileImportRequirementMetric::kStateRequirementViolated);
-  bool is_city_missing = base::Contains(
+  bool is_city_missing = std::ranges::contains(
       requirements,
       AddressProfileImportRequirementMetric::kCityRequirementViolated);
-  bool is_line1_missing = base::Contains(
+  bool is_line1_missing = std::ranges::contains(
       requirements,
       AddressProfileImportRequirementMetric::kLine1RequirementViolated);
   const auto metric =
@@ -127,6 +212,7 @@ void LogSilentUpdatesProfileImportType(AutofillProfileImportType import_type) {
 
 void LogNewProfileImportDecision(
     AutofillClient::AddressPromptUserDecision decision,
+    const ProfileImportMetadata& profile_import_metadata,
     const std::vector<const AutofillProfile*>& existing_profiles,
     const AutofillProfile& import_candidate,
     std::string_view app_locale) {
@@ -151,6 +237,16 @@ void LogNewProfileImportDecision(
           base::StrCat({kNameBase, "UserHasQuasiDuplicateProfile"}), decision);
     }
   }
+  if (profile_import_metadata.observed_split_zip) {
+    base::UmaHistogramEnumeration(
+        "Autofill.ProfileImport.SplitZipFields.NewProfileDecision", decision);
+  }
+}
+
+void LogHomeWorkNameEmailMergeImportDecision(
+    AutofillClient::AddressPromptUserDecision decision) {
+  base::UmaHistogramEnumeration(
+      "Autofill.ProfileImport.HomeOrWorkAndNameEmailMergeDecision", decision);
 }
 
 void LogNewProfileStorageLocation(const AutofillProfile& import_candidate) {
@@ -179,6 +275,33 @@ void LogProfileUpdateImportDecision(
   }
 }
 
+void LogNameEmailSupersetImportDecision(
+    AutofillClient::AddressPromptUserDecision decision) {
+  base::UmaHistogramEnumeration(
+      "Autofill.ProfileImport.NameEmailSupersetProfileDecision", decision);
+}
+
+void LogHomeAndWorkSupersetImportDecision(
+    AutofillClient::AddressPromptUserDecision decision) {
+  base::UmaHistogramEnumeration(
+      "Autofill.ProfileImport.HomeAndWorkSupersetProfileDecision", decision);
+}
+
+void LogHomeAndWorkSupersetAffectedType(FieldType affected_type) {
+  base::UmaHistogramEnumeration(
+      "Autofill.ProfileImport.HomeAndWorkSupersetAffectedType",
+      ConvertSettingsVisibleFieldTypeForMetrics(affected_type));
+}
+
+void LogProfileImportTypeEditedType(AutofillProfileImportType import_type,
+                                    FieldType edited_type) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"Autofill.ProfileImport.",
+                    GetImportTypeEditedMetricsString(import_type),
+                    "EditedType"}),
+      ConvertSettingsVisibleFieldTypeForMetrics(edited_type));
+}
+
 // static
 void LogRemovedSettingInaccessibleFields(bool did_remove) {
   base::UmaHistogramBoolean(
@@ -198,12 +321,6 @@ void LogPhoneNumberImportParsingResult(bool parsed_successfully) {
                             parsed_successfully);
 }
 
-void LogNewProfileEditedType(FieldType edited_type) {
-  base::UmaHistogramEnumeration(
-      "Autofill.ProfileImport.NewProfileEditedType",
-      ConvertSettingsVisibleFieldTypeForMetrics(edited_type));
-}
-
 void LogProfileUpdateAffectedType(
     FieldType affected_type,
     AutofillClient::AddressPromptUserDecision decision) {
@@ -217,12 +334,6 @@ void LogProfileUpdateAffectedType(
   base::UmaHistogramEnumeration(
       "Autofill.ProfileImport.UpdateProfileAffectedType.Any",
       ConvertSettingsVisibleFieldTypeForMetrics(affected_type));
-}
-
-void LogProfileUpdateEditedType(FieldType edited_type) {
-  base::UmaHistogramEnumeration(
-      "Autofill.ProfileImport.UpdateProfileEditedType",
-      ConvertSettingsVisibleFieldTypeForMetrics(edited_type));
 }
 
 void LogUpdateProfileNumberOfAffectedFields(
@@ -247,10 +358,119 @@ void LogProfileMigrationImportDecision(
                                 decision);
 }
 
-void LogProfileMigrationEditedType(FieldType edited_type) {
+void LogZipCodeLengthMetric(std::u16string_view zip) {
+  base::UmaHistogramExactLinear(
+      "Autofill.ProfileImportValidCandidate.ZipCode.Length", zip.size(), 20);
+}
+
+void LogZipCodeSeparatorMetric(std::u16string_view zip) {
+  if (zip.empty()) {
+    return;
+  }
+
+  for (base::i18n::UTF16CharIterator it(zip); !it.end(); it.Advance()) {
+    if (!u_isalnum(it.get())) {
+      base::UmaHistogramEnumeration(
+          "Autofill.ProfileImportValidCandidate.ZipCode.Separator",
+          GetAddressValidZipCodeSeparatorMetric(it.get()));
+      return;
+    }
+  }
+
   base::UmaHistogramEnumeration(
-      "Autofill.ProfileImport.MigrateProfileEditedType",
-      ConvertSettingsVisibleFieldTypeForMetrics(edited_type));
+      "Autofill.ProfileImportValidCandidate.ZipCode.Separator",
+      AddressValidZipCodeSeparatorMetric::kNoSeparator);
+}
+
+void LogNewProfileUserDecisionPerSubmissionSourceMetric(
+    AutofillClient::AddressPromptUserDecision user_decision,
+    mojom::SubmissionSource submission_source) {
+  enum class SupportedDecision { kAccepted = 0, kDeclined = 1, kIgnored = 2 };
+  auto supported_decision =
+      [&user_decision] -> std::optional<SupportedDecision> {
+    switch (user_decision) {
+      case AutofillClient::AddressPromptUserDecision::kUndefined:
+      case AutofillClient::AddressPromptUserDecision::kUserNotAsked:
+      case AutofillClient::AddressPromptUserDecision::kAutoDeclined:
+        // The metric is only logged for the typical user decisions.
+        return std::nullopt;
+      case AutofillClient::AddressPromptUserDecision::kEditAccepted:
+      case AutofillClient::AddressPromptUserDecision::kAccepted:
+        return SupportedDecision::kAccepted;
+      case AutofillClient::AddressPromptUserDecision::kNever:
+      case AutofillClient::AddressPromptUserDecision::kMessageDeclined:
+      case AutofillClient::AddressPromptUserDecision::kEditDeclined:
+      case AutofillClient::AddressPromptUserDecision::kDeclined:
+        return SupportedDecision::kDeclined;
+      case AutofillClient::AddressPromptUserDecision::kMessageTimeout:
+      case AutofillClient::AddressPromptUserDecision::kIgnored:
+        return SupportedDecision::kIgnored;
+    }
+  }();
+  if (!supported_decision) {
+    return;
+  }
+
+  enum class SupportedSource {
+    kSameDocumentNavigation = 0,
+    kXhrSucceeded = 1,
+    kFrameDetached = 2,
+    kProbablyFormSubmitted = 3,
+    kFormSubmission = 4
+  };
+  auto supported_source =
+      [&submission_source] -> std::optional<SupportedSource> {
+    switch (submission_source) {
+      case mojom::SubmissionSource::NONE:
+      case mojom::SubmissionSource::DOM_MUTATION_AFTER_AUTOFILL:
+        // The metric is only logged for Autofill-supported submission sources.
+        return std::nullopt;
+      case mojom::SubmissionSource::SAME_DOCUMENT_NAVIGATION:
+        return SupportedSource::kSameDocumentNavigation;
+      case mojom::SubmissionSource::XHR_SUCCEEDED:
+        return SupportedSource::kXhrSucceeded;
+      case mojom::SubmissionSource::FRAME_DETACHED:
+        return SupportedSource::kFrameDetached;
+      case mojom::SubmissionSource::PROBABLY_FORM_SUBMITTED:
+        return SupportedSource::kProbablyFormSubmitted;
+      case mojom::SubmissionSource::FORM_SUBMISSION:
+        return SupportedSource::kFormSubmission;
+    }
+  }();
+  if (!supported_source) {
+    return;
+  }
+
+  enum class DecisionPerSource {
+    kSameDocumentNavigationAccepted = 0,
+    kSameDocumentNavigationDeclined = 1,
+    kSameDocumentNavigationIgnored = 2,
+    kXhrSucceededAccepted = 3,
+    kXhrSucceededDeclined = 4,
+    kXhrSucceededIgnored = 5,
+    kFrameDetachedAccepted = 6,
+    kFrameDetachedDeclined = 7,
+    kFrameDetachedIgnored = 8,
+    kProbablyFormSubmittedAccepted = 9,
+    kProbablyFormSubmittedDeclined = 10,
+    kProbablyFormSubmittedIgnored = 11,
+    kFormSubmissionAccepted = 12,
+    kFormSubmissionDeclined = 13,
+    kFormSubmissionIgnored = 14,
+    kMaxValue = kFormSubmissionIgnored,
+  };
+  DecisionPerSource decision_per_source =
+      static_cast<DecisionPerSource>(std::to_underlying(*supported_source) * 3 +
+                                     std::to_underlying(*supported_decision));
+  base::UmaHistogramEnumeration(
+      "Autofill.ProfileImport.NewProfileUserDecisionPerSubmissionSource",
+      decision_per_source);
+}
+
+void LogRemovedPlaceholderValue(FieldType field_type) {
+  base::UmaHistogramEnumeration(
+      "Autofill.ProfileImport.PlaceholderValueRemoved.ByFieldType", field_type,
+      FieldType::MAX_VALID_FIELD_TYPE);
 }
 
 }  // namespace autofill::autofill_metrics

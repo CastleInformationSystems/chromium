@@ -17,9 +17,10 @@
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
+#include "components/unexportable_keys/background_task_origin.h"
 #include "components/unexportable_keys/unexportable_key_service_impl.h"
 #include "components/unexportable_keys/unexportable_key_task_manager.h"
-#include "crypto/scoped_mock_unexportable_key_provider.h"
+#include "crypto/scoped_fake_unexportable_key_provider.h"
 #include "crypto/unexportable_key.h"
 #include "net/base/schemeful_site.h"
 #include "net/base/test_completion_callback.h"
@@ -45,6 +46,8 @@ constexpr crypto::SignatureVerifier::SignatureAlgorithm
     kAcceptableAlgorithms[] = {crypto::SignatureVerifier::ECDSA_SHA256};
 constexpr unexportable_keys::BackgroundTaskPriority kTaskPriority =
     unexportable_keys::BackgroundTaskPriority::kUserBlocking;
+constexpr unexportable_keys::BackgroundTaskOrigin kTaskOrigin =
+    unexportable_keys::BackgroundTaskOrigin::kDeviceBoundSessionCredentials;
 
 perf_test::PerfResultReporter SetUpDbscSSReporter(const std::string& story) {
   perf_test::PerfResultReporter reporter(kMetricPrefixDbscSS, story);
@@ -56,8 +59,6 @@ perf_test::PerfResultReporter SetUpDbscSSReporter(const std::string& story) {
 
 class DBSCSessionStorePerfTest : public testing::Test {
  public:
-  DBSCSessionStorePerfTest() : key_service_(task_manager_) {}
-
   void CreateStore() {
     store_ = std::make_unique<SessionStoreImpl>(
         temp_dir_.GetPath().Append(dbsc_filename), key_service_);
@@ -113,7 +114,8 @@ class DBSCSessionStorePerfTest : public testing::Test {
                          refresh_url,
                          std::move(scope),
                          std::move(cookie_credentials),
-                         GenerateNewKey()};
+                         GenerateNewKey(),
+                         /*allowed_refresh_initiators=*/{}};
     auto session_or_error = Session::CreateIfValid(params);
     ASSERT_TRUE(session_or_error.has_value());
     std::unique_ptr<Session> session = std::move(*session_or_error);
@@ -164,10 +166,10 @@ class DBSCSessionStorePerfTest : public testing::Test {
   base::test::TaskEnvironment task_environment_;
   base::ScopedTempDir temp_dir_;
   std::unique_ptr<SessionStoreImpl> store_;
-  crypto::ScopedMockUnexportableKeyProvider scoped_key_provider_;
-  unexportable_keys::UnexportableKeyTaskManager task_manager_{
-      crypto::UnexportableKeyProvider::Config()};
-  unexportable_keys::UnexportableKeyServiceImpl key_service_;
+  crypto::ScopedFakeUnexportableKeyProvider scoped_key_provider_;
+  unexportable_keys::UnexportableKeyTaskManager task_manager_;
+  unexportable_keys::UnexportableKeyServiceImpl key_service_{
+      task_manager_, kTaskOrigin, crypto::UnexportableKeyProvider::Config()};
   base::Time perf_measurement_start_;
 };
 

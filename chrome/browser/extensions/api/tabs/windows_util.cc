@@ -9,7 +9,6 @@
 
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/extensions/api/tabs/tabs_constants.h"
-#include "chrome/browser/extensions/chrome_extension_function_details.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/extensions/window_controller.h"
@@ -17,17 +16,20 @@
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_navigator.h"
+#include "chrome/browser/ui/incognito_allowed_url.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "extensions/browser/extension_function.h"
 #include "extensions/browser/extension_function_dispatcher.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/error_utils.h"
 #include "extensions/common/extension.h"
 #include "url/gurl.h"
 
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+
 namespace windows_util {
 
-#if !BUILDFLAG(IS_ANDROID)
 bool GetControllerFromWindowID(ExtensionFunction* function,
                                int window_id,
                                extensions::WindowController::TypeFilter filter,
@@ -70,13 +72,13 @@ bool GetControllerFromWindowID(ExtensionFunction* function,
     return false;
   }
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 bool CanOperateOnWindow(const ExtensionFunction* function,
                         const extensions::WindowController* controller,
                         extensions::WindowController::TypeFilter filter) {
-  if (filter && !controller->MatchesFilter(filter))
+  if (filter && !controller->MatchesFilter(filter)) {
     return false;
+  }
 
   // TODO(crbug.com/41367902): Remove this.
   bool allow_dev_tools_windows = !!filter;
@@ -86,11 +88,13 @@ bool CanOperateOnWindow(const ExtensionFunction* function,
     return false;
   }
 
-  if (function->browser_context() == controller->profile())
+  if (function->browser_context() == controller->profile()) {
     return true;
+  }
 
-  if (!function->include_incognito_information())
+  if (!function->include_incognito_information()) {
     return false;
+  }
 
   Profile* profile = Profile::FromBrowserContext(function->browser_context());
   return profile->HasPrimaryOTRProfile() &&
@@ -98,9 +102,6 @@ bool CanOperateOnWindow(const ExtensionFunction* function,
              controller->profile();
 }
 
-#if !BUILDFLAG(IS_ANDROID)
-// TODO(crbug.com/371432155): Support on Android, specifically the call to
-// IsURLAllowedInIncognito() which is part of browser_navigator.h.
 IncognitoResult ShouldOpenIncognitoWindow(Profile* profile,
                                           std::optional<bool> incognito,
                                           std::vector<GURL>* urls,
@@ -135,8 +136,9 @@ IncognitoResult ShouldOpenIncognitoWindow(Profile* profile,
       if (IsURLAllowedInIncognito((*urls)[i])) {
         i++;
       } else {
-        if (first_url_erased.empty())
+        if (first_url_erased.empty()) {
           first_url_erased = (*urls)[i].spec();
+        }
         urls->erase(urls->begin() + i);
       }
     }
@@ -150,6 +152,5 @@ IncognitoResult ShouldOpenIncognitoWindow(Profile* profile,
   return incognito_result ? IncognitoResult::kIncognito
                           : IncognitoResult::kRegular;
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 }  // namespace windows_util

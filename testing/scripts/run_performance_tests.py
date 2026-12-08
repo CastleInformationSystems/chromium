@@ -31,7 +31,7 @@ could be histogram or graph json), and test_results.json.
 TESTING:
 To test changes to this script, please run unit tests:
 $ cd testing/scripts
-$ python3 -m unittest run_performance_tests_unittest.py
+$ vpython3 run_performance_tests_unittest.py
 
 Run end-to-end tests:
 $ cd tools/perf
@@ -39,16 +39,22 @@ $ ./run_tests ScriptsSmokeTest.testRunPerformanceTests
 """
 
 import argparse
-from collections import OrderedDict
+from collections import deque, OrderedDict
 import datetime
 import json
+import logging
 import os
 import pathlib
+import shlex
 import shutil
+import subprocess
 import sys
 import time
 import tempfile
 import traceback
+
+if sys.platform == 'darwin':
+  import plistlib
 
 # vpython-provided modules.
 # pylint: disable=import-error
@@ -94,10 +100,17 @@ else:
 
 SHARD_MAPS_DIR = CHROMIUM_SRC_DIR / 'tools/perf/core/shard_maps'
 CROSSBENCH_TOOL = CHROMIUM_SRC_DIR / 'third_party/crossbench/cb.py'
-ADB_TOOL = THIRD_PARTY_DIR / 'catapult/devil/bin/deps/linux2/x86_64/bin/adb'
+ADB_TOOL = THIRD_PARTY_DIR / 'android_sdk/public/platform-tools/adb'
+BUNDLETOOL = THIRD_PARTY_DIR / 'android_build_tools/bundletool/cipd/bundletool.jar'  # pylint: disable=line-too-long
 GSUTIL_DIR = THIRD_PARTY_DIR / 'catapult/third_party/gsutil'
 PAGE_SETS_DATA = CHROMIUM_SRC_DIR / 'tools/perf/page_sets/data'
 PERF_TOOLS = ['benchmarks', 'executables', 'crossbench']
+
+# Constants for CBB support.
+# CBB uses a pseudo benchmark that retrieves the versions of alternative
+# browsers (Edge on Windows, or Safari on Mac) installed on the device.
+CBB_BROWSER_VERSIONS_BENCHMARK = 'browser_versions'
+CBB_BROWSER_VERSIONS_FILENAME = 'browser_versions.json'
 
 # See https://crbug.com/923564.
 # We want to switch over to using histograms for everything, but converting from
@@ -324,6 +337,12 @@ def upload_simple_test_results(return_code, benchmark_name):
   else:
     summary = '<p>Benchmark passed</p>'
 
+  struct_test_dict = {
+      'coarseName': None,
+      'fineName': None,
+      'caseNameComponents': [benchmark_name],
+  }
+
   result_json = {
       'testResults': [{
           'testId': benchmark_name,
@@ -334,6 +353,7 @@ def upload_simple_test_results(return_code, benchmark_name):
               'key': 'exit_code',
               'value': str(return_code)
           }],
+          'testIdStructured': struct_test_dict,
       }]
   }
 
@@ -726,18 +746,32 @@ class CrossbenchTest(object):
   EXECUTABLE = 'cb.py'
   OUTDIR = '--out-dir=%s/output'
   CHROME_BROWSER = '--browser=%s'
-  ANDROID_HJSON = '{browser:"%s", driver:{type:"Android", adb_bin:"%s"}}'
+  ANDROID_HJSON = ('{browser:"%s", driver:{type:"Android", '
+                   f'adb_bin:"{ADB_TOOL}", '
+                   f'bundletool:"{BUNDLETOOL}'
+                   '"}}')
   STORY_LABEL = 'default'
   BENCHMARK_FILESERVERS = {
+      'speedometer_3.1': 'third_party/speedometer/v3.1',
       'speedometer_3.0': 'third_party/speedometer/v3.0',
+      'speedometer_3': 'third_party/speedometer/v3.1',
+      'sp3': 'third_party/speedometer/v3.1',
       'speedometer_2.1': 'third_party/speedometer/v2.1',
-      'speedometer_2.0': 'third_party/speedometer/v2.0'
+      'speedometer_2.0': 'third_party/speedometer/v2.0',
+      'speedometer_2': 'third_party/speedometer/v2.1',
+      'jetstream_2.2': 'third_party/jetstream/v2.2',
+      'jetstream_2': 'third_party/jetstream/v2.2',
+      'jetstream_main': 'third_party/jetstream/main',
+      'motionmark_1.3': 'third_party/blink/perf_tests/MotionMark'
   }
 
   def __init__(self, options, isolated_out_dir):
     self.options = options
+    self._parse_arguments()
     self.isolated_out_dir = isolated_out_dir
-    self.network = self._get_network_arg(options.passthrough_args)
+    self.is_chrome = (not self.cb_options.official_browser
+                      or self.cb_options.official_browser.startswith('chrome'))
+    self.env = self._create_env_arg()
     if self.options.luci_chromium:
       # In luci.chromium the Chrome and driver are in the user path.
       self.browser = '--browser=%s' % get_abs_user_path('chrome')
@@ -748,7 +782,34 @@ class CrossbenchTest(object):
       browser_arg = _get_browser_arg(options.passthrough_args)
       self.is_android = _is_android(browser_arg)
       self._find_browser(browser_arg)
-      self.driver_path_arg = self._find_chromedriver(browser_arg)
+    self.network = self._get_network_arg(options.passthrough_args)
+
+  def _parse_arguments(self):
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--official-browser',
+                        type=str,
+                        required=False,
+                        help='Use official build of the browser')
+    parser.add_argument(
+        '--connect-to-device-over-network',
+        action='store_true',
+        default=False,
+        help='Connect to test device over TCP (used on Android desktop)')
+    parser.add_argument('--device', help='The device to connect to')
+    parser.add_argument(
+        '--disable-field-trial-config',
+        action='store_true',
+        help='Start Chrome with --disable-field-trial-config option')
+    parser.add_argument('--variations-test-seed-path',
+                        type=pathlib.Path,
+                        help='Specify location of a Finch variations seed file')
+    parser.add_argument(
+        '--extra-browser-args',
+        action='extend',
+        nargs=1,
+        help='Additional arguments to pass to the browser when it starts')
+    self.cb_options, self.options.passthrough_args = parser.parse_known_args(
+        self.options.passthrough_args)
 
   def _get_network_arg(self, args):
     if _arg := _get_arg(args, '--network='):
@@ -757,11 +818,23 @@ class CrossbenchTest(object):
       return self._create_fileserver_network(_arg)
     if _get_arg(args, '--wpr'):
       return self._create_wpr_network(args)
-    if self.options.benchmarks in self.BENCHMARK_FILESERVERS:
+    if self.options.benchmarks.startswith('motionmark') and not self.is_android:
+      # TODO(crbug.com/413452730): Enable local file server in all platforms.
+      return []
+    if ((self.options.benchmarks in self.BENCHMARK_FILESERVERS)
+        and not (self.options.benchmarks.startswith('speedometer')
+                 and sys.platform == 'darwin')):
       # Use file server when it is available.
       arg = '--fileserver'
       args.append(arg)
       return self._create_fileserver_network(arg)
+    return []
+
+  def _create_env_arg(self):
+    if (self.options.benchmarks.startswith('motionmark')
+        and sys.platform == 'darwin'):
+      # Set screen refresh rate to 60Hz on Mac due to crbug.com/415318275.
+      return ['--env={screen_refresh_rate:60}']
     return []
 
   def _create_fileserver_network(self, arg):
@@ -793,7 +866,25 @@ class CrossbenchTest(object):
     if wpr_arg:
       # Replacing --wpr with --network.
       self.options.passthrough_args.remove(wpr_arg)
-    return [_create_network_json('wpr', path=archive, wpr_go_bin=wpr_go)]
+    skip_injection_arg = '--skip-wpr-script-injection'
+    skip_injection = _get_arg(args, skip_injection_arg)
+    if skip_injection:
+      self.options.passthrough_args.remove(skip_injection_arg)
+    return [
+        _create_network_json('wpr',
+                             path=archive,
+                             wpr_go_bin=wpr_go,
+                             skip_injection=bool(skip_injection))
+    ]
+
+  def _check_for_embedder_arg(self):
+    embedder_arg = _get_arg(self.options.passthrough_args, '--embedder=')
+    if embedder_arg:
+      embedder_package_name = embedder_arg.split('=', 1)[1]
+      # This will affect browser arg, but is not to be passed by itself
+      self.options.passthrough_args.remove(embedder_arg)
+      return embedder_package_name
+    return None
 
   def _find_browser(self, browser_arg):
     # Replacing --browser with the generated self.browser.
@@ -801,6 +892,15 @@ class CrossbenchTest(object):
         arg for arg in self.options.passthrough_args
         if not arg.startswith('--browser=')
     ]
+    if self.cb_options.official_browser:
+      if self.is_android:
+        android_json = self.ANDROID_HJSON % self.cb_options.official_browser
+        self.browser = self.CHROME_BROWSER % android_json
+      else:
+        self.browser = self.CHROME_BROWSER % self.cb_options.official_browser
+      self.driver_path_arg = []
+      return
+    self.driver_path_arg = self._find_chromedriver()
     if '/' in browser_arg or '\\' in browser_arg:
       # The --browser arg looks like a path. Use it as-is.
       self.browser = self.CHROME_BROWSER % browser_arg
@@ -808,27 +908,28 @@ class CrossbenchTest(object):
     options = browser_options.BrowserFinderOptions()
     options.chrome_root = CHROMIUM_SRC_DIR
     parser = options.CreateParser()
-    parser.parse_args([self.CHROME_BROWSER % browser_arg])
+    browser_finder_args = [self.CHROME_BROWSER % browser_arg]
+    if self.cb_options.connect_to_device_over_network:
+      browser_finder_args.append('--connect-to-device-over-network')
+      logging.getLogger().setLevel(logging.DEBUG)
+    if self.cb_options.device:
+      browser_finder_args.extend(['--device', self.cb_options.device])
+    parser.parse_args(browser_finder_args)
     possible_browser = browser_finder.FindBrowser(options)
     if not possible_browser:
       raise ValueError(f'Unable to find Chrome browser of type: {browser_arg}')
     if self.is_android:
-      browser_app = possible_browser.settings.package
-      android_json = self.ANDROID_HJSON % (browser_app, ADB_TOOL)
+      # Check for an arg with embedder package name to override browser (WV)
+      browser_app = (self._check_for_embedder_arg()
+                     or possible_browser.settings.package)
+      android_json = self.ANDROID_HJSON % browser_app
       self.browser = self.CHROME_BROWSER % android_json
     else:
       assert hasattr(possible_browser, 'local_executable')
       self.browser = self.CHROME_BROWSER % possible_browser.local_executable
 
-  def _find_chromedriver(self, browser_arg):
-    browser_arg = browser_arg.lower()
-    if browser_arg == 'release_x64':
-      path = '../Release_x64'
-    elif self.is_android:
-      path = 'clang_x64'
-    else:
-      path = '.'
-
+  def _find_chromedriver(self):
+    path = 'clang_x64' if self.is_android else '.'
     abspath = pathlib.Path(path).absolute()
     if ((driver_path := (abspath / 'chromedriver')).exists()
         or (driver_path := (abspath / 'chromedriver.exe')).exists()):
@@ -837,23 +938,36 @@ class CrossbenchTest(object):
     return []
 
   def _get_default_args(self):
-    default_args = [
-        '--no-symlinks',
-        # Required until crbug/41491492 and crbug/346323630 are fixed.
-        '--enable-features=DisablePrivacySandboxPrompts',
-    ]
-    if not self.is_android:
-      # See http://shortn/_xGSaVM9P5g
-      default_args.append('--enable-field-trial-config')
+    default_args = ['--no-symlinks']
+    if self.is_chrome and not self.is_android:
+      if self.cb_options.disable_field_trial_config:
+        default_args.append('--disable-field-trial-config')
+      else:
+        # See http://shortn/_xGSaVM9P5g
+        default_args.append('--enable-field-trial-config')
     if self.options.luci_chromium:
       default_args.append('--headless')
     return default_args
 
   def _generate_command_list(self, benchmark, benchmark_args, working_dir):
-    return (['vpython3'] + [self.options.executable] + [benchmark] +
+    extra_browser_args = []
+    if self.cb_options.extra_browser_args:
+      extra_browser_args = ['--']
+      for arg in self.cb_options.extra_browser_args:
+        extra_browser_args.extend(shlex.split(arg, posix=(not IsWindows())))
+    if self.cb_options.variations_test_seed_path:
+      # Chrome is picky about how the path is specified. Must resolve it first.
+      resolved_path = self.cb_options.variations_test_seed_path.resolve()
+      if not extra_browser_args:
+        extra_browser_args = ['--']
+      extra_browser_args += [
+          f'--variations-test-seed-path={resolved_path}',
+          '--accept-empty-variations-seed-signature',
+      ]
+    return (['vpython3', '-Xutf8'] + [self.options.executable] + [benchmark] +
             ['--env-validation=throw'] + [self.OUTDIR % working_dir] +
-            [self.browser] + benchmark_args + self.driver_path_arg +
-            self.network + self._get_default_args())
+            [self.browser] + self.driver_path_arg + self.network + self.env +
+            self._get_default_args() + benchmark_args + extra_browser_args)
 
   def execute_benchmark(self,
                         benchmark,
@@ -864,7 +978,7 @@ class CrossbenchTest(object):
 
     env = os.environ.copy()
     env['CHROME_HEADLESS'] = '1'
-    env['PATH'] = f'{GSUTIL_DIR}:' + env['PATH']
+    env['PATH'] = f"{GSUTIL_DIR}{';' if IsWindows() else ':'}{env['PATH']}"
 
     return_code = 1
     output_paths = OutputFilePaths(self.isolated_out_dir, display_name).SetUp()
@@ -885,11 +999,22 @@ class CrossbenchTest(object):
                                                               handle,
                                                               env=env)
 
-      if return_code == 0:
+      if return_code == 0 or self.options.ignore_benchmark_exit_code:
         crossbench_result_converter.convert(
             pathlib.Path(output_paths.benchmark_path) / 'output',
             pathlib.Path(output_paths.perf_results), display_name,
             self.STORY_LABEL, self.options.results_label)
+      if return_code and os.path.exists(output_paths.logs):
+        # To avoid printing too large log file, we print the last 100 lines.
+        bottom_of_log = deque(maxlen=100)
+        with open(output_paths.logs, 'r') as handle:
+          for line in handle:
+            if line.strip():
+              bottom_of_log.append(line.replace('\n', ''))
+        print(f'The last 100 lines of {output_paths.logs}:')
+        while bottom_of_log:
+          print(f'    {bottom_of_log.popleft()}')
+        print('See the complete logs in the CAS Outputs')
     except Exception:  # pylint: disable=broad-except
       print('The following exception may have prevented the code from '
             'outputing structured test results and perf results output:')
@@ -930,13 +1055,19 @@ class CrossbenchTest(object):
         self.options.passthrough_args)
 
 
-def _create_network_json(config_type, path, url=None, wpr_go_bin=None):
+def _create_network_json(config_type,
+                         path,
+                         url=None,
+                         wpr_go_bin=None,
+                         skip_injection=False):
   network_dict = {'type': config_type}
   network_dict['path'] = path
   if url:
     network_dict['url'] = url
   if wpr_go_bin:
     network_dict['wpr_go_bin'] = wpr_go_bin
+  if skip_injection:
+    network_dict['skip_deterministic_script_injection'] = True
   network_json = json.dumps(network_dict)
   return f'--network={network_json}'
 
@@ -1107,6 +1238,81 @@ def _set_cwd():
   os.chdir(candidates[0])
 
 
+def get_browser_versions(isolated_out_dir):
+  """Detect versions of alternative browsers installed on the device.
+
+  Detect which version of Edge (and Safari in the future) is currently
+  installed. The result is saved in a file named CBB_BROWSER_VERSIONS_FILENAME
+  in the isolated output directory.
+  """
+  results = {}
+  if IsWindows():
+    channels = {
+        'stable':
+        'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+        'dev':
+        'C:/Program Files (x86)/Microsoft/Edge Dev/Application/msedge.exe',
+    }
+    for channel, path in channels.items():
+      cmd = [
+          'powershell', '-command',
+          f"(Get-Item '{path}').VersionInfo.ProductVersion"
+      ]
+      results[channel] = subprocess.run(cmd,
+                                        capture_output=True,
+                                        encoding='utf8',
+                                        check=True).stdout.strip()
+  elif sys.platform == 'darwin':
+    channels = {
+        'stable': {
+            'driver': '/usr/bin/safaridriver',
+            'prefix': 'Included with Safari ',
+        },
+        # pylint: disable=line-too-long
+        'technology-preview': {
+            'plist': '/Applications/Safari Technology Preview.app/Contents/Info.plist',
+            'driver': '/Applications/Safari Technology Preview.app/Contents/MacOS/safaridriver',
+            'prefix': 'Included with Safari Technology Preview ',
+        },
+        # pylint: enable=line-too-long
+    }
+    for channel, info in channels.items():
+      driver_version = subprocess.run([info['driver'], '--version'],
+                                      capture_output=True,
+                                      encoding='utf8',
+                                      check=True).stdout.strip()
+      prefix = info['prefix']
+      if not driver_version.startswith(prefix):
+        # pylint: disable=line-too-long
+        print(f'Missing expected prefix from Safari {channel} output: {driver_version}')
+        # pylint: enable=line-too-long
+        return 1
+      driver_version = driver_version[len(prefix):]
+      # For Safari stable, the version reported by safaridriver is complete and
+      # can be used as is. For Safari Technology Preview, however, the version
+      # reported by safaridriver is missing the main version (such as '26.0'),
+      # and we need to retrieve it from the app's plist file.
+      if plist_path := info.get('plist'):
+        plist = plistlib.loads(pathlib.Path(plist_path).read_bytes())
+        version = plist.get('CFBundleShortVersionString')
+        if not version:
+          print(f'Missing version info for Safari {channel}')
+          return 1
+        results[channel] = f'{version} {driver_version}'
+      else:
+        results[channel] = driver_version
+  else:
+    print('Only Windows OS and MacOS are supported')
+    return 1
+
+  with open(os.path.join(isolated_out_dir, CBB_BROWSER_VERSIONS_FILENAME),
+            'w') as f:
+    json.dump(results, f)
+    f.write('\n')
+
+  return 0
+
+
 def main(sys_args):
   sys.stdout.reconfigure(line_buffering=True)
   _set_cwd()
@@ -1170,6 +1376,8 @@ def main(sys_args):
         options.xvfb,
         results_label=options.results_label)
     test_results_files.append(output_paths.test_results)
+  elif options.benchmarks == CBB_BROWSER_VERSIONS_BENCHMARK:
+    overall_return_code = get_browser_versions(isolated_out_dir)
   elif options.benchmarks:
     benchmarks = options.benchmarks.split(',')
     for benchmark in benchmarks:
@@ -1286,8 +1494,8 @@ def _run_benchmarks_on_shardmap(shard_map, options, isolated_out_dir,
     # Overwriting the "run_benchmark" with the Crossbench tool.
     options.executable = str(CROSSBENCH_TOOL)
     original_passthrough_args = options.passthrough_args.copy()
-    for benchmark, benchmark_config in benchmarks.items():
-      display_name = benchmark_config.get('display_name', benchmark)
+    for display_name, benchmark_config in benchmarks.items():
+      benchmark = benchmark_config.get('crossbench_name', display_name)
       if benchmark_args := benchmark_config.get('arguments', []):
         options.passthrough_args.extend(benchmark_args)
       options.benchmarks = benchmark

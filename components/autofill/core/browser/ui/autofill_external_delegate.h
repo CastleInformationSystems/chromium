@@ -6,13 +6,14 @@
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_UI_AUTOFILL_EXTERNAL_DELEGATE_H_
 
 #include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/compiler_specific.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
-#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
@@ -27,6 +28,7 @@
 #include "components/autofill/core/common/aliases.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_field_data.h"
+#include "components/device_reauth/device_authenticator.h"
 
 namespace gfx {
 class Rect;
@@ -34,14 +36,24 @@ class Rect;
 
 namespace autofill {
 
+class AddressDataManager;
 class AutofillDriver;
 class BrowserAutofillManager;
 class CreditCard;
+class FormStructure;
+
+// Retrieves a copy of the profile that the `payload` refers to.
+std::optional<AutofillProfile> GetProfileFromPayload(
+    const AddressDataManager& adm,
+    const Suggestion::AutofillProfilePayload& payload);
 
 // Delegate for in-browser Autocomplete and Autofill display and selection.
 class AutofillExternalDelegate : public AutofillSuggestionDelegate {
  public:
   class ScopedSuggestionSelectionShortcut;
+  using UpdateSuggestionsCallback =
+      base::RepeatingCallback<void(std::vector<Suggestion>,
+                                   AutofillSuggestionTriggerSource)>;
 
   // Creates an AutofillExternalDelegate for the specified
   // BrowserAutofillManager and AutofillDriver.
@@ -57,7 +69,7 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
   static bool IsAutofillAndFirstLayerSuggestionId(SuggestionType item_id);
 
   // AutofillSuggestionDelegate implementation.
-  absl::variant<AutofillDriver*, password_manager::PasswordManagerDriver*>
+  std::variant<AutofillDriver*, password_manager::PasswordManagerDriver*>
   GetDriver() override;
   void OnSuggestionsShown(base::span<const Suggestion> suggestions) override;
   void OnSuggestionsHidden() override;
@@ -93,13 +105,9 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
 
   // Records query results and correctly formats them before sending them off
   // to be displayed. Called when an Autofill query result is available.
-  // `suggestion_ranking_context` contains information regarding the ranking of
-  // suggestions in `input_suggestions` and is used for metrics logging.
   virtual void OnSuggestionsReturned(
       FieldGlobalId field_id,
-      const std::vector<Suggestion>& input_suggestions,
-      std::optional<autofill_metrics::SuggestionRankingContext>
-          suggestion_ranking_context);
+      const std::vector<Suggestion>& input_suggestions);
 
   // Returns true if there is a screen reader installed on the machine.
   virtual bool HasActiveScreenReader() const;
@@ -118,19 +126,29 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
 
   void AttemptToDisplayAutofillSuggestionsForTest(
       std::vector<Suggestion> suggestions,
-      std::optional<autofill_metrics::SuggestionRankingContext>
-          suggestion_ranking_context,
       AutofillSuggestionTriggerSource trigger_source,
       bool is_update) {
-    AttemptToDisplayAutofillSuggestions(std::move(suggestions),
-                                        std::move(suggestion_ranking_context),
-                                        trigger_source, is_update);
+    AttemptToDisplayAutofillSuggestions(
+        std::move(suggestions), trigger_source, is_update,
+        AutofillSuggestionsIgnoreFocusLoss(false));
   }
   base::WeakPtr<AutofillExternalDelegate> GetWeakPtrForTest() {
     return GetWeakPtr();
   }
 
  private:
+  // Returns the `AutofillProfile` that an address suggestion contains as
+  // payload or `std::nullopt` if the profile cannot be found. Assumes that
+  // `suggestion` has an `AutofillProfilePayload`.
+  std::optional<AutofillProfile> GetProfileFromAddressSuggestion(
+      const Suggestion& suggestion) const;
+
+  // Returns the `EntityInstance` that an Autofill AI suggestion contains as
+  // payload or `std::nullopt` if it cannot be found. Assumes that `suggestion`
+  // has an `AutofillAiPayload`.
+  base::optional_ref<const EntityInstance> GetEntityInstance(
+      const Suggestion& suggestion) const;
+
   // Tries to display `suggestions` in the suggestions UI. If `is_update` is
   // true, then `AutofillClient::UpdateAutofillSuggestions` is called, which
   // means that suggestions will only be shown if there is currently suggestion
@@ -138,10 +156,9 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
   // `SuggestionsUiSessionId` will be assigned.
   void AttemptToDisplayAutofillSuggestions(
       std::vector<Suggestion> suggestions,
-      std::optional<autofill_metrics::SuggestionRankingContext>
-          suggestion_ranking_context,
       AutofillSuggestionTriggerSource trigger_source,
-      bool is_update);
+      bool is_update,
+      AutofillSuggestionsIgnoreFocusLoss ignore_focus_loss);
 
   // Returns a callback that, when run, attempts to update the currently shown
   // suggestions. If the `SuggestionUiSessionId` of the currently showing UI
@@ -152,20 +169,6 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
                                AutofillSuggestionTriggerSource)>
   CreateUpdateSuggestionsCallback();
 
-  // Returns a callback that, when run, attempts to close the currently shown
-  // suggestion UI. If the `SuggestionUiSessionId` of the currently showing UI
-  // surface has changed between when this callback is created and when it is
-  // run, running it is a no-op. The callback is also safe to call even if
-  // `this` is no longer alive.
-  base::OnceCallback<void(SuggestionHidingReason)>
-  CreateHideSuggestionsCallback();
-
-  // Creates a callback that, when run, fills the field that was last queried
-  // when the callback was created.
-  base::RepeatingCallback<void(const std::u16string&)>
-  CreateSingleFieldFillCallback(SuggestionType suggestion_type,
-                                std::optional<FieldType> field_type_used);
-
   // Private handler for DidAcceptSuggestions for address related suggestions.
   void DidAcceptAddressSuggestion(const Suggestion& suggestion,
                                   const SuggestionMetadata& metadata);
@@ -174,37 +177,29 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
   void DidAcceptPaymentsSuggestion(const Suggestion& suggestion,
                                    const SuggestionMetadata& metadata);
 
-  // Creates a specialized version of a single field fill callback that converts
-  // the argument from UTF8 to UTF16 and set `EMAIL_ADDRESS` as the filled type.
-  PlusAddressCallback CreatePlusAddressCallback(SuggestionType suggestion_type);
-
-  // Creates a plus address callback (see `CreatePlusAddressCallback`) which
-  // triggers a plus address was created using the manual fallback.
-  PlusAddressCallback CreateInlinePlusAddressCallback(
-      SuggestionType suggestion_type);
-
-  // Informs the `AutofillPlusAddress` delegate and passes callbacks for
-  // hiding/updating suggestions UI and filling.
-  void DidAcceptCreateNewPlusAddressInlineSuggestion(
-      const Suggestion& suggestion);
-
   // Called when a credit card is scanned using device camera.
   void OnCreditCardScanned(const CreditCard& card);
 
   // Returns the last Autofill triggering field. Derived from the `form` and
   // `field` parameters of `OnQuery(). Returns nullptr if called before
   // `OnQuery()` or if the `form` becomes outdated, see crbug.com/1117028.
-  const AutofillField* GetQueriedAutofillField() const;
+  const AutofillField* GetQueriedField() const;
+
+  // Returns the last Autofill triggering field and its form.
+  std::pair<const FormStructure*, const AutofillField*> GetQueriedFormAndField()
+      const;
+
+  AutofillTriggerSource GetTriggerSource() const;
 
   // Fills the form with the Autofill data corresponding to `guid`.
   // If `is_preview` is true then this is just a preview to show the user what
   // would be selected and if `is_preview` is false then the user has selected
   // this data.
-  void FillAutofillFormData(SuggestionType type,
-                            const Suggestion::Payload& payload,
-                            std::optional<SuggestionMetadata> metadata,
-                            bool is_preview,
-                            AutofillTriggerSource trigger_source);
+  void AutofillForm(SuggestionType type,
+                    const Suggestion::Payload& payload,
+                    std::optional<SuggestionMetadata> metadata,
+                    bool is_preview,
+                    AutofillTriggerSource trigger_source);
 
   // Previews the value from `profile` specified in the `suggestion`.
   void PreviewAddressFieldByFieldFillingSuggestion(
@@ -236,14 +231,20 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
   // Returns the text (i.e. |Suggestion| value) for Chrome autofill options.
   std::u16string GetSettingsSuggestionValue() const;
 
-  // Returns the trigger source to use to reopen the popup after an edit or
-  // delete address profile dialog is closed.
-  AutofillSuggestionTriggerSource GetReopenTriggerSource() const;
+  // Called when biometric authentication is completed.
+  // Triggers `callback` with an `auth_succeeded` parameter.
+  void OnReauthCompleted(base::OnceCallback<void(bool)> callback,
+                         bool auth_succeeded);
 
-  // Checks the user's accepted suggestion and logs metrics on the ranking of
-  // the suggestion in the Autofill dropdown.
-  void LogRankingContextAfterSuggestionAccepted(
-      const Suggestion& accepted_suggestion);
+  // Requires user authentication and runs `callback` with an `auth_suceeded`
+  // parameter on completion. `reauth_message` specifies the string displayed in
+  // the re-auth dialog.
+  void MaybeAuthenticateBeforeFilling(const std::u16string& reauth_message,
+                                      std::string histogram,
+                                      base::OnceCallback<void(bool)> callback);
+
+  // Attempts to fill an Autofill AI `suggestion` into for `query_field_`;
+  void FillAutofillAiFormAndHidePopup(const Suggestion& suggestion);
 
   base::WeakPtr<AutofillExternalDelegate> GetWeakPtr();
 
@@ -260,21 +261,16 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
   // The method how suggestions were triggered on the current form.
   AutofillSuggestionTriggerSource trigger_source_;
 
-  bool show_cards_from_account_suggestion_was_shown_ = false;
-
   std::vector<SuggestionType> shown_suggestion_types_;
-
-  // Contains information on the ranking of suggestions using the new and old
-  // ranking algorithm. Used for metrics logging. If the new ranking algorithm
-  // is not enabled, this will be nullopt.
-  std::optional<autofill_metrics::SuggestionRankingContext>
-      suggestion_ranking_context_;
 
   // The current data list values.
   std::vector<SelectOption> datalist_;
 
   // The caret position of the focused field.
   gfx::Rect caret_bounds_;
+
+  // Used to re-authenticate the user before filling.
+  std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator_;
 
   base::WeakPtrFactory<AutofillExternalDelegate> weak_ptr_factory_{this};
 };

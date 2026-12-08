@@ -11,7 +11,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
-#include "components/subresource_filter/content/shared/browser/child_frame_navigation_filtering_throttle.h"
+#include "components/subresource_filter/content/browser/child_frame_navigation_filtering_throttle.h"
 #include "third_party/blink/public/common/frame/frame_ad_evidence.h"
 
 class GURL;
@@ -35,7 +35,7 @@ class SafeBrowsingChildNavigationThrottle
     : public ChildFrameNavigationFilteringThrottle {
  public:
   SafeBrowsingChildNavigationThrottle(
-      content::NavigationHandle* handle,
+      content::NavigationThrottleRegistry& registry,
       AsyncDocumentSubresourceFilter* parent_frame_filter,
       base::WeakPtr<ProfileInteractionManager> profile_interaction_manager,
       base::RepeatingCallback<std::string(const GURL& url)>

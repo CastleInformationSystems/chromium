@@ -33,6 +33,7 @@
 #include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/html/html_head_element.h"
 #include "third_party/blink/renderer/core/html/html_html_element.h"
+#include "third_party/blink/renderer/core/html/html_template_element.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/mathml_names.h"
 #include "third_party/blink/renderer/core/svg_names.h"
@@ -44,17 +45,12 @@ using HTMLTag = html_names::HTMLTag;
 
 namespace {
 
-inline bool IsScopeMarkerTag(const HTMLTag& tag, ContainerNode* node) {
+inline bool IsScopeMarkerTag(const HTMLTag& tag) {
   if (tag == HTMLTag::kCaption || tag == HTMLTag::kApplet ||
       tag == HTMLTag::kHTML || tag == HTMLTag::kMarquee ||
       tag == HTMLTag::kObject || tag == HTMLTag::kTable ||
-      tag == HTMLTag::kTd || tag == HTMLTag::kTemplate || tag == HTMLTag::kTh) {
-    return true;
-  }
-  // TODO(crbug.com/40146374): the `node` parameter can be removed once the
-  // SelectParserRelaxationOptOut flag is removed.
-  if (tag == HTMLTag::kSelect &&
-      HTMLSelectElement::SelectParserRelaxationEnabled(node)) {
+      tag == HTMLTag::kTd || tag == HTMLTag::kTemplate || tag == HTMLTag::kTh ||
+      tag == HTMLTag::kSelect) {
     return true;
   }
   return false;
@@ -80,7 +76,7 @@ inline bool IsScopeMarkerNonHTML(HTMLStackItem* item) {
 
 inline bool IsScopeMarker(HTMLStackItem* item) {
   if (item->IsHTMLNamespace()) {
-    return IsScopeMarkerTag(item->GetHTMLTag(), item->GetNode()) ||
+    return IsScopeMarkerTag(item->GetHTMLTag()) ||
            item->IsDocumentFragmentNode();
   }
   return IsScopeMarkerNonHTML(item);
@@ -88,7 +84,7 @@ inline bool IsScopeMarker(HTMLStackItem* item) {
 
 inline bool IsListItemScopeMarker(HTMLStackItem* item) {
   if (item->IsHTMLNamespace()) {
-    return IsScopeMarkerTag(item->GetHTMLTag(), item->GetNode()) ||
+    return IsScopeMarkerTag(item->GetHTMLTag()) ||
            item->IsDocumentFragmentNode() ||
            item->GetHTMLTag() == HTMLTag::kOl ||
            item->GetHTMLTag() == HTMLTag::kUl;
@@ -148,16 +144,11 @@ inline bool IsForeignContentScopeMarker(HTMLStackItem* item) {
 
 inline bool IsButtonScopeMarker(HTMLStackItem* item) {
   if (item->IsHTMLNamespace()) {
-    return IsScopeMarkerTag(item->GetHTMLTag(), item->GetNode()) ||
+    return IsScopeMarkerTag(item->GetHTMLTag()) ||
            item->IsDocumentFragmentNode() ||
            item->GetHTMLTag() == HTMLTag::kButton;
   }
   return IsScopeMarkerNonHTML(item);
-}
-
-inline bool IsSelectScopeMarker(HTMLStackItem* item) {
-  return !item->HasTagName(html_names::kOptgroupTag) &&
-         !item->HasTagName(html_names::kOptionTag);
 }
 
 }  // namespace
@@ -288,8 +279,8 @@ bool HTMLElementStack::IsHTMLIntegrationPoint(HTMLStackItem* item) {
         item->GetAttributeItem(mathml_names::kEncodingAttr);
     if (encoding_attr) {
       const String& encoding = encoding_attr->Value();
-      return EqualIgnoringASCIICase(encoding, "text/html") ||
-             EqualIgnoringASCIICase(encoding, "application/xhtml+xml");
+      return EqualIgnoringAsciiCase(encoding, "text/html") ||
+             EqualIgnoringAsciiCase(encoding, "application/xhtml+xml");
     }
     return false;
   }
@@ -476,18 +467,6 @@ bool HTMLElementStack::InButtonScope(html_names::HTMLTag tag) const {
   return InScopeCommon<IsButtonScopeMarker>(top_.Get(), tag);
 }
 
-bool HTMLElementStack::InSelectScope(html_names::HTMLTag tag) const {
-  // IsSelectScopeMarker has rigid checks about having <option>s or
-  // <optgroup>s between the top and the <select> which don't hold
-  // true anymore when permitting other tags when SelectParserRelaxation is
-  // enabled.
-  if (HTMLSelectElement::SelectParserRelaxationEnabled(root_node_)) {
-    return InScopeCommon<IsScopeMarker>(top_.Get(), tag);
-  } else {
-    return InScopeCommon<IsSelectScopeMarker>(top_.Get(), tag);
-  }
-}
-
 bool HTMLElementStack::HasTemplateInHTMLScope() const {
   return InScopeCommon<IsRootNode>(top_.Get(), HTMLTag::kTemplate);
 }
@@ -515,12 +494,6 @@ ContainerNode* HTMLElementStack::RootNode() const {
 void HTMLElementStack::PushCommon(HTMLStackItem* item) {
   DCHECK(root_node_);
 
-  if (dom_parts_allowed_state_ == DOMPartsAllowed::kInsideParseParts &&
-      item->HasParsePartsAttribute() && body_element_) {
-    DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-    ++parse_parts_count_;
-  }
-
   stack_depth_++;
   item->SetNextItemInStack(top_.Release());
   top_ = item;
@@ -531,14 +504,6 @@ void HTMLElementStack::PopCommon() {
   DCHECK(!TopStackItem()->HasTagName(html_names::kHeadTag) || !head_element_);
   DCHECK(!TopStackItem()->HasTagName(html_names::kBodyTag) || !body_element_);
   Top()->FinishParsingChildren();
-
-  DCHECK(!TopStackItem()->HasParsePartsAttribute() || parse_parts_count_ ||
-         !body_element_ ||
-         dom_parts_allowed_state_ != DOMPartsAllowed::kInsideParseParts);
-  if (parse_parts_count_ && TopStackItem()->HasParsePartsAttribute() &&
-      dom_parts_allowed_state_ == DOMPartsAllowed::kInsideParseParts) {
-    --parse_parts_count_;
-  }
 
   top_ = top_->ReleaseNextItemInStack();
 
@@ -554,13 +519,6 @@ void HTMLElementStack::RemoveNonTopCommon(Element* element) {
       // FIXME: Is it OK to call finishParsingChildren()
       // when the children aren't actually finished?
       element->FinishParsingChildren();
-
-      DCHECK(!TopStackItem()->HasParsePartsAttribute() || parse_parts_count_);
-      if (parse_parts_count_ &&
-          item->NextItemInStack()->HasParsePartsAttribute() &&
-          dom_parts_allowed_state_ == DOMPartsAllowed::kInsideParseParts) {
-        --parse_parts_count_;
-      }
 
       item->SetNextItemInStack(
           item->ReleaseNextItemInStack()->ReleaseNextItemInStack());

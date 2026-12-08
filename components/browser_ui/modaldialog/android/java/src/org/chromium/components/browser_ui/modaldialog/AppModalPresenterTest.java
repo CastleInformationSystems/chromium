@@ -47,17 +47,18 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.EnableFeatures;
-import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.components.browser_ui.modaldialog.test.R;
-import org.chromium.ui.InsetObserver;
 import org.chromium.ui.base.ImmutableWeakReference;
+import org.chromium.ui.insets.InsetObserver;
 import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
@@ -89,7 +90,7 @@ public class AppModalPresenterTest {
     private static Activity sActivity;
     private static ModalDialogManager sManager;
     private static InsetObserver sInsetObserver;
-    private static ObservableSupplierImpl<Boolean> sEdgeToEdgeStateSupplier;
+    private static SettableNonNullObservableSupplier<Boolean> sEdgeToEdgeStateSupplier;
     private TestObserver mTestObserver;
     private Integer mExpectedDismissalCause;
 
@@ -99,7 +100,7 @@ public class AppModalPresenterTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     sActivity = activityTestRule.getActivity();
-                    sEdgeToEdgeStateSupplier = new ObservableSupplierImpl<>();
+                    sEdgeToEdgeStateSupplier = ObservableSuppliers.createNonNull(false);
                     sManager =
                             new ModalDialogManager(
                                     new AppModalPresenter(sActivity),
@@ -109,7 +110,10 @@ public class AppModalPresenterTest {
                     sInsetObserver =
                             new InsetObserver(
                                     new ImmutableWeakReference<>(
-                                            sActivity.getWindow().getDecorView().getRootView()));
+                                            sActivity.getWindow().getDecorView().getRootView()),
+                                    new ImmutableWeakReference<>(sActivity),
+                                    /* enableKeyboardOverlayMode= */ true,
+                                    /* enableExtraEdgeToEdgeLogging= */ false);
                     sManager.setInsetObserver(sInsetObserver);
                 });
     }
@@ -236,7 +240,10 @@ public class AppModalPresenterTest {
     @Test
     @MediumTest
     @Feature({"ModalDialog"})
-    @MinAndroidSdkLevel(Build.VERSION_CODES.O)
+    // TODO(crbug.com/428056054): Do not read color from system window bars on B+.
+    @DisableIf.Build(
+            sdk_is_greater_than = Build.VERSION_CODES.VANILLA_ICE_CREAM,
+            message = "crbug.com/428056054")
     public void testFullscreenDarkStyle() {
         PropertyModel dialog =
                 createDialogWithDialogStyle(
@@ -254,11 +261,9 @@ public class AppModalPresenterTest {
         assertEquals(
                 sActivity.getColor(R.color.toolbar_background_primary_dark),
                 window.getNavigationBarColor());
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            assertEquals(
-                    sActivity.getColor(R.color.bottom_system_nav_divider_color_light),
-                    window.getNavigationBarDividerColor());
-        }
+        assertEquals(
+                sActivity.getColor(R.color.bottom_system_nav_divider_color_light),
+                window.getNavigationBarDividerColor());
     }
 
     @Test
@@ -333,7 +338,7 @@ public class AppModalPresenterTest {
     }
 
     private static Matcher<View> hasCurrentTextColor(int expected) {
-        return new BoundedMatcher<View, Button>(Button.class) {
+        return new BoundedMatcher<>(Button.class) {
             private int mColor;
 
             @Override

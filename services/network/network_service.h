@@ -18,7 +18,6 @@
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/containers/unique_ptr_adapters.h"
-#include "base/feature_list.h"
 #include "base/files/file.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -26,9 +25,6 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
-#include "components/ip_protection/common/masked_domain_list_manager.h"
-#include "components/ip_protection/common/probabilistic_reveal_token_registry.h"
-#include "components/privacy_sandbox/masked_domain_list/masked_domain_list.pb.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -44,11 +40,15 @@
 #include "net/log/net_log.h"
 #include "net/log/trace_net_log_observer.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "services/network/devtools_durable_msg_collector.h"
+#include "services/network/devtools_durable_msg_collector_manager.h"
 #include "services/network/first_party_sets/first_party_sets_manager.h"
 #include "services/network/keepalive_statistics_recorder.h"
+#include "services/network/multiple_durable_message_writer_impl.h"
 #include "services/network/network_change_manager.h"
 #include "services/network/network_quality_estimator_manager.h"
 #include "services/network/public/cpp/network_service_buildflags.h"
+#include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/host_resolver.mojom.h"
 #include "services/network/public/mojom/key_pinning.mojom.h"
 #include "services/network/public/mojom/net_log.mojom.h"
@@ -56,6 +56,9 @@
 #include "services/network/public/mojom/network_change_manager.mojom.h"
 #include "services/network/public/mojom/network_quality_estimator_manager.mojom.h"
 #include "services/network/public/mojom/network_service.mojom.h"
+#if BUILDFLAG(IS_ANDROID)
+#include "services/network/public/mojom/network_context.mojom.h"
+#endif  // BUILDFLAG(IS_ANDROID)
 #include "services/network/public/mojom/system_dns_resolution.mojom.h"
 #include "services/network/public/mojom/trust_tokens.mojom.h"
 #include "services/network/public/mojom/url_loader_network_service_observer.mojom.h"
@@ -68,14 +71,11 @@
 #include "services/network/public/mojom/ct_log_info.mojom.h"
 #endif  // BUILDFLAG(IS_CT_SUPPORTED)
 
-namespace mojo_base {
-class ProtoWrapper;
-}
-
 namespace net {
 class FileNetLogObserver;
 class HostResolverManager;
 class HttpAuthHandlerFactory;
+class IPEndPoint;
 class LoggingNetworkChangeObserver;
 class NetworkChangeNotifier;
 class NetworkQualityEstimator;
@@ -85,7 +85,7 @@ class URLRequestContext;
 namespace network {
 
 class DnsConfigChangeManager;
-class HttpAuthCacheCopier;
+class HttpAuthCacheProxyCopier;
 class NetLogProxySink;
 class NetworkContext;
 class NetworkService;
@@ -161,7 +161,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   void StartNetLog(base::File file,
                    uint64_t max_total_size,
                    net::NetLogCaptureMode capture_mode,
-                   base::Value::Dict constants) override;
+                   base::DictValue constants,
+                   std::optional<base::TimeDelta> duration) override;
   void AttachNetLogProxy(
       mojo::PendingRemote<mojom::NetLogProxySource> proxy_source,
       mojo::PendingReceiver<mojom::NetLogProxySink>) override;
@@ -171,17 +172,19 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
       mojom::NetworkContextParamsPtr params) override;
   void ConfigureStubHostResolver(
       bool insecure_dns_client_enabled,
+      bool happy_eyeballs_v3_enabled,
       net::SecureDnsMode secure_dns_mode,
       const net::DnsOverHttpsConfig& dns_over_https_config,
-      bool additional_dns_types_enabled) override;
+      bool additional_dns_types_enabled,
+      const std::vector<net::IPEndPoint>& fallback_doh_nameservers) override;
   void DisableQuic() override;
   void SetUpHttpAuth(
       mojom::HttpAuthStaticParamsPtr http_auth_static_params) override;
   void ConfigureHttpAuthPrefs(
       mojom::HttpAuthDynamicParamsPtr http_auth_dynamic_params) override;
-  void SetRawHeadersAccess(int32_t process_id,
+  void SetRawHeadersAccess(network::RendererProcessId process_id,
                            const std::vector<url::Origin>& origins) override;
-  void SetMaxConnectionsPerProxyChain(int32_t max_connections) override;
+  void SetMaxConnectionsPerProxyChain(uint32_t max_connections) override;
   void GetNetworkChangeManager(
       mojo::PendingReceiver<mojom::NetworkChangeManager> receiver) override;
   void GetNetworkQualityEstimatorManager(
@@ -195,8 +198,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   void OnTrustStoreChanged() override;
   void OnClientCertStoreChanged() override;
   void SetEncryptionKey(const std::string& encryption_key) override;
-  void OnMemoryPressure(base::MemoryPressureListener::MemoryPressureLevel
-                            memory_pressure_level) override;
   void OnPeerToPeerConnectionsCountChange(uint32_t count) override;
 #if BUILDFLAG(IS_ANDROID)
   void OnApplicationStateChange(base::android::ApplicationState state) override;
@@ -225,19 +226,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   void UpdateKeyPinsList(mojom::PinListPtr pin_list,
                          base::Time update_time) override;
 
-  void UpdateMaskedDomainList(
-      mojo_base::ProtoWrapper masked_domain_list,
-      const std::vector<std::string>& exclusion_list) override;
-
-  void UpdateMaskedDomainListFlatbuffer(
-      base::File default_file,
-      uint64_t default_file_size,
-      base::File regular_browsing_file,
-      uint64_t regular_browsing_file_size) override;
-
-  void UpdateProbabilisticRevealTokenRegistry(
-      base::Value::Dict registry) override;
-
 #if BUILDFLAG(IS_ANDROID)
   void DumpWithoutCrashing(base::Time dump_request_time) override;
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -254,22 +242,59 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
       mojo::PendingRemote<mojom::GssapiLibraryLoadObserver>
           gssapi_library_load_observer) override;
 #endif  // BUILDFLAG(IS_LINUX)
+
+  // Set up a content decoding interceptor for an existing URLLoader connection.
+  // See comments in services/network/public/mojom/network_service.mojom for
+  // more details.
+  void InterceptUrlLoaderForBodyDecoding(
+      const std::vector<net::SourceStreamType>& content_encoding_types,
+      mojo::ScopedDataPipeConsumerHandle source_body,
+      mojo::ScopedDataPipeProducerHandle dest_body,
+      mojo::PendingRemote<network::mojom::URLLoader> source_url_loader,
+      mojo::PendingReceiver<network::mojom::URLLoaderClient>
+          source_url_loader_client,
+      mojo::PendingReceiver<network::mojom::URLLoader> dest_url_loader,
+      mojo::PendingRemote<network::mojom::URLLoaderClient>
+          dest_url_loader_client) override;
+
+  void DecodeContentEncoding(
+      const std::vector<net::SourceStreamType>& content_encoding_types,
+      mojo::ScopedDataPipeConsumerHandle source_body,
+      mojo::ScopedDataPipeProducerHandle dest_body,
+      DecodeContentEncodingCallback callback) override;
+
+  void SetTLS13EarlyDataEnabled(bool enabled) override;
+
+  // Adds a Durable Message collector to NetworkService, with its lifetime tied
+  // to the pipe associated with the receiver supplied. There may be multiple
+  // collectors enabled concurrently, each created by its own independent
+  // DevTools Root Session.
+  void AddDurableMessageCollector(
+      mojo::PendingReceiver<mojom::DurableMessageCollector> receiver) override;
+
+#if BUILDFLAG(IS_MAC)
+  void CreateURLSessionURLLoaderAndStart(
+      const ResourceRequest& request,
+      mojo::PendingReceiver<mojom::URLLoader> loader_receiver,
+      mojo::PendingRemote<mojom::URLLoaderClient> client_remote) override;
+#endif
+
   void StartNetLogBounded(base::File file,
                           uint64_t max_total_size,
                           net::NetLogCaptureMode capture_mode,
-                          base::Value::Dict client_constants);
+                          base::DictValue client_constants);
 
   // Called after StartNetLogBounded() finishes creating a scratch dir.
   void OnStartNetLogBoundedScratchDirectoryCreated(
       base::File file,
       uint64_t max_total_size,
       net::NetLogCaptureMode capture_mode,
-      base::Value::Dict constants,
+      base::DictValue constants,
       const base::FilePath& in_progress_dir_path);
 
   void StartNetLogUnbounded(base::File file,
                             net::NetLogCaptureMode capture_mode,
-                            base::Value::Dict client_constants);
+                            base::DictValue client_constants);
 
   // Returns an HttpAuthHandlerFactory for the given NetworkContext.
   std::unique_ptr<net::HttpAuthHandlerFactory> CreateHttpAuthHandlerFactory(
@@ -281,7 +306,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
 #endif  // BUILDFLAG(IS_LINUX)
 
   bool quic_disabled() const { return quic_disabled_; }
-  bool HasRawHeadersAccess(int32_t process_id, const GURL& resource_url) const;
+  bool HasRawHeadersAccess(const network::OriginatingProcessId& process_id,
+                           const GURL& resource_url) const;
 
   net::NetworkQualityEstimator* network_quality_estimator() {
     return network_quality_estimator_manager_->GetNetworkQualityEstimator();
@@ -296,8 +322,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   net::HostResolver::Factory* host_resolver_factory() {
     return host_resolver_factory_.get();
   }
-  HttpAuthCacheCopier* http_auth_cache_copier() {
-    return http_auth_cache_copier_.get();
+  HttpAuthCacheProxyCopier* http_auth_cache_proxy_copier() {
+    return http_auth_cache_proxy_copier_.get();
   }
 
   FirstPartySetsManager* first_party_sets_manager() const {
@@ -308,22 +334,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
     return tpcd_metadata_manager_.get();
   }
 
-  ip_protection::MaskedDomainListManager* masked_domain_list_manager() const {
-    return masked_domain_list_manager_.get();
-  }
-
-  ip_protection::ProbabilisticRevealTokenRegistry*
-  probabilistic_reveal_token_registry() const {
-    return probabilistic_reveal_token_registry_.get();
-  }
-
   void set_host_resolver_factory_for_testing(
       std::unique_ptr<net::HostResolver::Factory> host_resolver_factory) {
     host_resolver_factory_ = std::move(host_resolver_factory);
-  }
-
-  bool split_auth_cache_by_network_isolation_key() const {
-    return split_auth_cache_by_network_isolation_key_;
   }
 
   // From initialization on, this will be non-null and will always point to the
@@ -385,12 +398,30 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
 
   static NetworkService* GetNetworkServiceForTesting();
 
+  std::unique_ptr<DevtoolsDurableMessageWriter> MaybeCreateDurableMessageWriter(
+      const base::UnguessableToken& throttling_profile_id,
+      const std::string& devtools_request_id);
+  DevtoolsDurableMessageCollectorManager*
+  GetDurableMessageCollectorManagerForTesting() {
+    return durable_message_collector_manager_.get();
+  }
+
+#if BUILDFLAG(IS_MAC)
+  inline void SetUseMockURLSessionURLLoaderForTesting(
+      bool use_mock_url_session_url_loader) {
+    use_mock_url_session_url_loader_for_testing_ =
+        use_mock_url_session_url_loader;
+  }
+#endif
+
  private:
   class DelayedDohProbeActivator;
 
   void InitMockNetworkChangeNotifierForTesting();
 
   void DestroyNetworkContexts();
+
+  void StopNetLog();
 
   // Called by a NetworkContext when its mojo pipe is closed. Deletes the
   // context.
@@ -426,7 +457,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   std::unique_ptr<net::FileNetLogObserver> file_net_log_observer_;
   // When capturing NetLog events, this keeps a NetworkContext's polled data
   // on the destruction of the NetworkContext.
-  base::Value::List net_log_polled_data_list_;
+  base::ListValue net_log_polled_data_list_;
 
   net::TraceNetLogObserver trace_net_log_observer_;
 
@@ -457,7 +488,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
 
   std::unique_ptr<net::HostResolverManager> host_resolver_manager_;
   std::unique_ptr<net::HostResolver::Factory> host_resolver_factory_;
-  std::unique_ptr<HttpAuthCacheCopier> http_auth_cache_copier_;
+  std::unique_ptr<HttpAuthCacheProxyCopier> http_auth_cache_proxy_copier_;
 
   // Members that would store the http auth network_service related params.
   // These Params are later used by NetworkContext to create
@@ -477,30 +508,43 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   std::set<std::unique_ptr<NetworkContext>, base::UniquePtrComparator>
       owned_network_contexts_;
 
+#if BUILDFLAG(IS_ANDROID)
+  // Holds state for a NetworkContext whose creation is deferred until
+  // CookieStoreReadyCallback::OnCookieStoreReady() is received.
+  struct PendingNetworkContext : public mojom::CookieStoreReadyCallback {
+    PendingNetworkContext(NetworkService* service,
+                          mojo::PendingReceiver<mojom::NetworkContext> receiver,
+                          mojom::NetworkContextParamsPtr params);
+    ~PendingNetworkContext() override;
+
+    // mojom::CookieStoreReadyCallback:
+    void OnCookieStoreReady() override;
+
+    raw_ptr<NetworkService> service;
+    mojo::PendingReceiver<mojom::NetworkContext> context_receiver;
+    mojom::NetworkContextParamsPtr params;
+    mojo::Receiver<mojom::CookieStoreReadyCallback> ready_receiver{this};
+  };
+
+  void OnPendingNetworkContextReady(PendingNetworkContext* pending);
+  void OnPendingNetworkContextDisconnected(PendingNetworkContext* pending);
+
+  std::set<std::unique_ptr<PendingNetworkContext>, base::UniquePtrComparator>
+      pending_network_contexts_;
+#endif  // BUILDFLAG(IS_ANDROID)
+
   // List of all NetworkContexts that are associated with the NetworkService,
   // including ones it does not own.
   // TODO(mmenke): Once the NetworkService always owns NetworkContexts, merge
   // this with |owned_network_contexts_|.
   std::set<raw_ptr<NetworkContext, SetExperimental>> network_contexts_;
 
-  std::unique_ptr<ip_protection::MaskedDomainListManager>
-      masked_domain_list_manager_;
-
-  // Holds the list of domains that have registered to receive Probabilistic
-  // Reveal Tokens.
-  std::unique_ptr<ip_protection::ProbabilisticRevealTokenRegistry>
-      probabilistic_reveal_token_registry_;
-
   // A per-process_id map of origins that are white-listed to allow
   // them to request raw headers for resources they request.
-  std::map<int32_t, base::flat_set<url::Origin>>
+  std::map<network::RendererProcessId, base::flat_set<url::Origin>>
       raw_headers_access_origins_by_pid_;
 
   bool quic_disabled_ = false;
-
-  // Whether new NetworkContexts will be configured to partition their
-  // HttpAuthCaches by NetworkIsolationKey.
-  bool split_auth_cache_by_network_isolation_key_ = false;
 
   // Globally-scoped cryptographic state for the Trust Tokens protocol
   // (https://github.com/wicg/trust-token-api), updated via a Mojo IPC and
@@ -538,6 +582,16 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkService
   std::unique_ptr<network::tpcd::metadata::Manager> tpcd_metadata_manager_;
 
   bool exclusive_cookie_database_locking_ = true;
+
+  // When this is set, it overrides the default setting used by the net stack.
+  std::optional<bool> tls_13_early_data_enabled_;
+
+  std::unique_ptr<DevtoolsDurableMessageCollectorManager>
+      durable_message_collector_manager_;
+
+#if BUILDFLAG(IS_MAC)
+  bool use_mock_url_session_url_loader_for_testing_{false};
+#endif
 
   base::WeakPtrFactory<NetworkService> weak_factory_{this};
 };

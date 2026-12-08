@@ -22,6 +22,7 @@
 #include <sstream>
 
 #include "base/compiler_specific.h"
+#include "base/containers/heap_array.h"
 #include "base/version_info/channel.h"
 #include "build/branding_buildflags.h"
 #include "chrome/chrome_elf/nt_registry/nt_registry.h"
@@ -30,7 +31,6 @@
 #include "chrome/install_static/install_modes.h"
 #include "chrome/install_static/policy_path_parser.h"
 #include "chrome/install_static/user_data_dir.h"
-#include "components/nacl/common/buildflags.h"
 
 namespace install_static {
 
@@ -38,9 +38,6 @@ enum class ProcessType {
   UNINITIALIZED,
   OTHER_PROCESS,
   BROWSER_PROCESS,
-#if BUILDFLAG(ENABLE_NACL)
-  NACL_LOADER_PROCESS,
-#endif
   CRASHPAD_HANDLER_PROCESS,
 };
 
@@ -82,10 +79,6 @@ constexpr wchar_t kChromeChannelStableExplicit[] = L"stable";
 // need to unify them.
 constexpr wchar_t kRegValueUsageStats[] = L"usagestats";
 constexpr wchar_t kMetricsReportingEnabled[] = L"MetricsReportingEnabled";
-
-#if BUILDFLAG(ENABLE_NACL)
-constexpr wchar_t kNaClLoaderProcess[] = L"nacl-loader";
-#endif
 
 void Trace(const wchar_t* format_string, ...) {
   static const int kMaxLogBufferSize = 1024;
@@ -262,10 +255,6 @@ bool GetChromeChannelNameFromString(const wchar_t* channel_test,
 ProcessType GetProcessType(const std::wstring& process_type) {
   if (process_type.empty())
     return ProcessType::BROWSER_PROCESS;
-#if BUILDFLAG(ENABLE_NACL)
-  if (process_type == kNaClLoaderProcess)
-    return ProcessType::NACL_LOADER_PROCESS;
-#endif
   if (process_type == kCrashpadHandler)
     return ProcessType::CRASHPAD_HANDLER_PROCESS;
   return ProcessType::OTHER_PROCESS;
@@ -278,9 +267,6 @@ bool ProcessNeedsProfileDir(ProcessType process_type) {
   // lies on a network share the sandbox will prevent us from accessing it.
   switch (process_type) {
     case ProcessType::BROWSER_PROCESS:
-#if BUILDFLAG(ENABLE_NACL)
-    case ProcessType::NACL_LOADER_PROCESS:
-#endif
       return true;
     case ProcessType::OTHER_PROCESS:
       return false;
@@ -350,8 +336,9 @@ std::wstring GetClientStateMediumKeyPath() {
 std::wstring GetUninstallRegistryPath() {
   std::wstring result(
       L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\");
-  if (*kCompanyPathName)
+  if constexpr (*kCompanyPathName) {
     result.append(kCompanyPathName).append(1, L' ');
+  }
   result.append(kProductPathName, kProductPathNameLength);
   return result.append(InstallDetails::Get().mode().install_suffix);
 }
@@ -374,7 +361,7 @@ const IID& GetElevatorIid() {
 
 std::wstring GetElevationServiceName() {
   std::wstring name = GetElevationServiceDisplayName();
-  name.erase(std::remove_if(name.begin(), name.end(), isspace), name.end());
+  std::erase_if(name, isspace);
   return name;
 }
 
@@ -394,7 +381,7 @@ const IID& GetTracingServiceIid() {
 
 std::wstring GetTracingServiceName() {
   std::wstring name = GetTracingServiceDisplayName();
-  name.erase(std::remove_if(name.begin(), name.end(), isspace), name.end());
+  std::erase_if(name, isspace);
   return name;
 }
 
@@ -417,6 +404,10 @@ const wchar_t* GetBrowserProgIdPrefix() {
 
 const wchar_t* GetBrowserProgIdDescription() {
   return InstallDetails::Get().mode().browser_prog_id_description;
+}
+
+const char* GetDirectLaunchUrlScheme() {
+  return InstallDetails::Get().mode().direct_launch_url_scheme;
 }
 
 const wchar_t* GetPDFProgIdPrefix() {
@@ -521,7 +512,7 @@ bool SetCollectStatsInSample(bool in_sample) {
 std::wstring& AppendChromeInstallSubDirectory(const InstallConstants& mode,
                                               bool include_suffix,
                                               std::wstring* path) {
-  if (*kCompanyPathName) {
+  if constexpr (*kCompanyPathName) {
     path->append(kCompanyPathName);
     path->push_back(L'\\');
   }
@@ -581,7 +572,7 @@ bool ProcessNeedsProfileDir(const std::string& process_type) {
 std::wstring GetCrashDumpLocation() {
   // In order to be able to start crash handling very early and in chrome_elf,
   // we cannot rely on chrome's PathService entries (for DIR_CRASH_DUMPS) being
-  // available on Windows. See https://crbug.com/564398.
+  // available on Windows. See https://crbug.com/40447216.
   std::wstring user_data_dir;
   bool ret = GetUserDataDirectory(&user_data_dir, nullptr);
   assert(ret);
@@ -642,18 +633,18 @@ void GetExecutableVersionDetails(const std::wstring& exe_path,
   DWORD dummy = 0;
   DWORD length = ::GetFileVersionInfoSize(exe_path.c_str(), &dummy);
   if (length) {
-    std::unique_ptr<char[]> data(new char[length]);
-    if (::GetFileVersionInfo(exe_path.c_str(), dummy, length, data.get())) {
-      GetValueFromVersionResource(data.get(), L"ProductVersion", version);
+    auto data = base::HeapArray<char>::Uninit(length);
+    if (::GetFileVersionInfo(exe_path.c_str(), dummy, length, data.data())) {
+      GetValueFromVersionResource(data.data(), L"ProductVersion", version);
 
       std::wstring official_build;
-      GetValueFromVersionResource(data.get(), L"Official Build",
+      GetValueFromVersionResource(data.data(), L"Official Build",
                                   &official_build);
       if (official_build != L"1")
         version->append(L"-devel");
-      GetValueFromVersionResource(data.get(), L"ProductShortName",
+      GetValueFromVersionResource(data.data(), L"ProductShortName",
                                   product_name);
-      GetValueFromVersionResource(data.get(), L"SpecialBuild", special_build);
+      GetValueFromVersionResource(data.data(), L"SpecialBuild", special_build);
     }
   }
   *channel_name = GetChromeChannelName(/*with_extended_stable=*/true);
@@ -677,7 +668,7 @@ version_info::Channel GetChromeChannel() {
   }
 #endif
 
-  return version_info::Channel::UNKNOWN;
+  return version_info::Channel::STABLE;
 }
 
 std::wstring GetChromeChannelName(bool with_extended_stable) {
@@ -692,7 +683,7 @@ bool IsExtendedStableChannel() {
 
 std::string WideToUTF8(const std::wstring& source) {
   if (source.empty() ||
-      static_cast<int>(source.size()) > std::numeric_limits<int>::max()) {
+      source.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
     return std::string();
   }
   int size = ::WideCharToMultiByte(CP_UTF8, 0, &source[0],
@@ -710,7 +701,7 @@ std::string WideToUTF8(const std::wstring& source) {
 
 std::wstring UTF8ToWide(const std::string& source) {
   if (source.empty() ||
-      static_cast<int>(source.size()) > std::numeric_limits<int>::max()) {
+      source.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
     return std::wstring();
   }
   int size = ::MultiByteToWideChar(CP_UTF8, 0, &source[0],

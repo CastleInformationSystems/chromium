@@ -10,6 +10,7 @@
 
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -437,34 +438,6 @@ TEST_P(ManagerCohortsTest, DTRP_LT_Rand) {
   } else {
     EXPECT_EQ(picked_cohort,
               content_settings::mojom::TpcdMetadataCohort::DEFAULT);
-  }
-}
-
-TEST_P(ManagerCohortsTest, MetadataCohortDistributionUma) {
-  Metadata metadata;
-  for (const auto& source : testing::Range<int32_t>(
-           static_cast<int32_t>(TpcdMetadataRuleSource::kMinValue),
-           static_cast<int32_t>(TpcdMetadataRuleSource::kMaxValue) + 1,
-           /*step=*/1)) {
-    helpers::AddEntryToMetadata(
-        metadata, "*",
-        base::StrCat({"[*.]foo-", base::NumberToString(source), ".com"}),
-        ToRuleSourceStr(static_cast<TpcdMetadataRuleSource>(source)),
-        /*dtrp=*/0);
-  }
-  helpers::AddEntryToMetadata(metadata, "*", "[*.]foo.com");
-
-  base::HistogramTester histogram_tester;
-  GetParser()->ParseMetadata(metadata.SerializeAsString());
-  EXPECT_EQ(GetManager()->GetGrants().size(), 9u);
-
-  if (IsTpcdMetadataStagedRollbackEnabled()) {
-    histogram_tester.ExpectUniqueSample(
-        helpers::kMetadataCohortDistributionHistogram,
-        content_settings::mojom::TpcdMetadataCohort::GRACE_PERIOD_FORCED_ON, 1);
-  } else {
-    histogram_tester.ExpectTotalCount(
-        helpers::kMetadataCohortDistributionHistogram, 0);
   }
 }
 

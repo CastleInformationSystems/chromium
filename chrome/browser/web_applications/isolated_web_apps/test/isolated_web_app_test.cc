@@ -4,24 +4,20 @@
 
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_test.h"
 
-#include "base/test/gmock_expected_support.h"
 #include "base/test/test_timeouts.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_delegate_factory.h"
-#include "chrome/browser/component_updater/iwa_key_distribution_component_installer.h"
-#include "chrome/browser/web_applications/isolated_web_apps/test/key_distribution/test_utils.h"
+#include "chrome/browser/web_applications/isolated_web_apps/key_distribution/features.h"
 #include "chrome/common/chrome_features.h"
-#include "components/nacl/common/buildflags.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
-
-#if BUILDFLAG(ENABLE_NACL)
-#include "chrome/browser/nacl_host/nacl_browser_delegate_impl.h"
-#include "components/nacl/browser/nacl_browser.h"
-#endif  // BUILDFLAG(ENABLE_NACL)
 
 #if !BUILDFLAG(IS_CHROMEOS)
 #include "content/public/common/content_features.h"
 #endif  // !BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+#include "chrome/browser/component_updater/iwa_key_distribution_component_installer.h"
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 namespace web_app {
 
@@ -46,20 +42,8 @@ IwaTestServerConfigurator& IsolatedWebAppTest::test_update_server() {
 void IsolatedWebAppTest::SetUp() {
   ASSERT_TRUE(profile_manager_.SetUp());
   profile_ = profile_manager_.CreateTestingProfile(
-      TestingProfile::kDefaultProfileUserName, /*is_main_profile=*/true,
+      TestingProfile::kDefaultProfileUserName, /*testing_factories=*/{},
       url_loader_factory_.GetSafeWeakWrapper());
-
-#if BUILDFLAG(ENABLE_NACL)
-  // Clearing Cache will clear PNACL cache, which needs this delegate set.
-  nacl::NaClBrowser::SetDelegate(std::make_unique<NaClBrowserDelegateImpl>(
-      profile_manager_.profile_manager()));
-#endif  // BUILDFLAG(ENABLE_NACL)
-
-  if (kdc_type_ == KeyDistributionComponentType::kDownloaded) {
-    EXPECT_THAT(test::UpdateKeyDistributionInfo(base::Version("0.0.1"),
-                                                IwaKeyDistribution()),
-                base::test::HasValue());
-  }
 }
 
 void IsolatedWebAppTest::TearDown() {
@@ -83,26 +67,20 @@ void IsolatedWebAppTest::TearDown() {
     task_environment().FastForwardBy(TestTimeouts::tiny_timeout());
   }
 
-#if BUILDFLAG(ENABLE_NACL)
-  nacl::NaClBrowser::ClearAndDeleteDelegate();
-#endif  // BUILDFLAG(ENABLE_NACL)
-
   os_integration_test_override_.reset();
 
   profile_ = nullptr;
   profile_manager_.DeleteAllTestingProfiles();
-
-  IwaKeyDistributionInfoProvider::GetInstance()->DestroyInstanceForTesting();
 
   env_.reset();
 }
 
 IsolatedWebAppTest::IsolatedWebAppTest(
     std::unique_ptr<content::BrowserTaskEnvironment> env,
-    bool dev_mode,
-    KeyDistributionComponentType kdc_type)
-    : env_(std::move(env)), kdc_type_(kdc_type) {
+    bool dev_mode)
+    : env_(std::move(env)) {
   std::vector<base::test::FeatureRef> enabled_features = {
+      features::kIsolatedWebAppManagedAllowlist,
 #if !BUILDFLAG(IS_CHROMEOS)
       features::kIsolatedWebApps,
 #endif  // !BUILDFLAG(IS_CHROMEOS)

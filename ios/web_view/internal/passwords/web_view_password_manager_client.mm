@@ -8,6 +8,7 @@
 #import <utility>
 
 #import "base/functional/callback.h"
+#import "base/notimplemented.h"
 #import "components/autofill/core/browser/logging/log_manager.h"
 #import "components/autofill/core/browser/logging/log_router.h"
 #import "components/keyed_service/core/service_access_type.h"
@@ -82,7 +83,7 @@ WebViewPasswordManagerClient::WebViewPasswordManagerClient(
       profile_store_(profile_store),
       account_store_(account_store),
       reuse_manager_(reuse_manager),
-      password_feature_manager_(pref_service, sync_service),
+      password_feature_manager_(sync_service),
       credentials_filter_(this),
       requirements_service_(requirements_service),
       helper_(this) {
@@ -106,7 +107,7 @@ bool WebViewPasswordManagerClient::PromptUserToSaveOrUpdatePassword(
   if (form_to_save->IsBlocklisted()) {
     return false;
   }
-  if (!password_feature_manager_.IsAccountStorageEnabled()) {
+  if (!password_feature_manager_.IsAccountStorageActive()) {
     return false;
   }
 
@@ -229,6 +230,7 @@ void WebViewPasswordManagerClient::NotifySuccessfulLoginWithExistingPassword(
         submitted_manager) {
   helper_.NotifySuccessfulLoginWithExistingPassword(
       std::move(submitted_manager));
+  [bridge_ showSignedInWithSavedCredentialMessage];
 }
 
 bool WebViewPasswordManagerClient::IsPasswordChangeOngoing() {
@@ -242,8 +244,8 @@ void WebViewPasswordManagerClient::NotifyStorePasswordCalled() {
 void WebViewPasswordManagerClient::NotifyUserCredentialsWereLeaked(
     password_manager::LeakedPasswordDetails details) {
   [bridge_ showPasswordBreachForLeakType:details.leak_type
-                                     URL:details.origin
-                                username:details.username];
+                                     URL:details.credentials.url
+                                username:details.credentials.username_value];
 }
 
 void WebViewPasswordManagerClient::NotifyKeychainError() {}
@@ -292,6 +294,11 @@ WebViewPasswordManagerClient::GetMetricsRecorder() {
 }
 
 signin::IdentityManager* WebViewPasswordManagerClient::GetIdentityManager() {
+  return identity_manager_;
+}
+
+const signin::IdentityManager*
+WebViewPasswordManagerClient::GetIdentityManager() const {
   return identity_manager_;
 }
 

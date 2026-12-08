@@ -12,7 +12,6 @@
 #include "chrome/browser/page_info/page_info_features.h"
 #include "chrome/browser/permissions/permission_manager_factory.h"
 #include "chrome/browser/permissions/system/system_permission_settings.h"
-#include "chrome/browser/privacy_sandbox/tracking_protection_settings_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/chrome_pages.h"
@@ -25,14 +24,13 @@
 #include "components/page_info/core/about_this_site_service.h"
 #include "components/page_info/core/features.h"
 #include "components/page_info/core/merchant_trust_service.h"
-#include "components/page_info/core/pref_names.h"
 #include "components/permissions/permission_decision_auto_blocker.h"
 #include "components/permissions/permission_manager.h"
 #include "components/permissions/permissions_client.h"
 #include "components/prefs/pref_service.h"
-#include "components/privacy_sandbox/tracking_protection_settings.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/permission_controller.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/permission_result.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/url_util.h"
@@ -66,10 +64,11 @@ ChromePageInfoUiDelegate::ChromePageInfoUiDelegate(
 
 bool ChromePageInfoUiDelegate::ShouldShowAllow(ContentSettingsType type) {
   switch (type) {
-    // Notifications and idle detection do not support CONTENT_SETTING_ALLOW in
-    // incognito.
+    // Notifications, idle detection, and web app installation do not support
+    // CONTENT_SETTING_ALLOW in incognito.
     case ContentSettingsType::NOTIFICATIONS:
     case ContentSettingsType::IDLE_DETECTION:
+    case ContentSettingsType::WEB_APP_INSTALLATION:
       return !GetProfile()->IsOffTheRecord();
     // Media only supports CONTENT_SETTING_ALLOW for secure origins.
     case ContentSettingsType::MEDIASTREAM_MIC:
@@ -93,10 +92,11 @@ bool ChromePageInfoUiDelegate::ShouldShowAllow(ContentSettingsType type) {
 std::u16string ChromePageInfoUiDelegate::GetAutomaticallyBlockedReason(
     ContentSettingsType type) {
   switch (type) {
-    // Notifications and idle detection do not support CONTENT_SETTING_ALLOW in
-    // incognito.
+    // Notifications, idle detection, and web app installation do not support
+    // CONTENT_SETTING_ALLOW in incognito.
     case ContentSettingsType::NOTIFICATIONS:
-    case ContentSettingsType::IDLE_DETECTION: {
+    case ContentSettingsType::IDLE_DETECTION:
+    case ContentSettingsType::WEB_APP_INSTALLATION: {
       if (GetProfile()->IsOffTheRecord()) {
         return l10n_util::GetStringUTF16(
             GetProfile()->IsGuestSession()
@@ -222,8 +222,7 @@ bool ChromePageInfoUiDelegate::ShouldShowSettingsLinkForPermission(
       // ), however as we don't have any testcase for this branch, the changes
       // were refused by the test coverage bot.
       // TODO(b/345431801): Add a testcase to cover this case.
-      if (base::FeatureList::IsEnabled(
-              features::kAppShimNotificationAttribution)) {
+      if (web_app::UseNotificationAttributionForWebAppShims()) {
         // If this notification permission is associated with a locally
         // installed web app, the corresponding app shim needs to have system
         // level notification permission for notifications to work. If system
@@ -287,6 +286,15 @@ bool ChromePageInfoUiDelegate::ShouldShowSettingsLinkForPermission(
       }
       return false;
 #endif
+    case ContentSettingsType::CLIPBOARD_READ_WRITE:
+      if (base::FeatureList::IsEnabled(
+              content_settings::features::kLeftHandSideActivityIndicators) &&
+          system_permission_settings::IsDenied(type)) {
+        *text_id = IDS_PAGE_INFO_CLIPBOARD_SYSTEM_SETTINGS_DESCRIPTION;
+        *link_id = IDS_PAGE_INFO_SETTINGS_OF_A_SYSTEM_LINK;
+        return true;
+      }
+      return false;
     default:
       return false;
   }
@@ -306,12 +314,9 @@ content::PermissionResult ChromePageInfoUiDelegate::GetPermissionResult(
   return GetProfile()
       ->GetPermissionController()
       ->GetPermissionResultForOriginWithoutContext(
-          permission, url::Origin::Create(site_url_));
-}
-
-bool ChromePageInfoUiDelegate::IsTrackingProtection3pcdEnabled() {
-  return TrackingProtectionSettingsFactory::GetForProfile(GetProfile())
-      ->IsTrackingProtection3pcdEnabled();
+          content::PermissionDescriptorUtil::
+              CreatePermissionDescriptorForPermissionType(permission),
+          url::Origin::Create(site_url_));
 }
 
 std::optional<content::PermissionResult>
@@ -335,11 +340,6 @@ void ChromePageInfoUiDelegate::GetMerchantTrustInfo(
     service->GetMerchantTrustInfo(web_contents_->GetVisibleURL(),
                                   std::move(callback));
   }
-}
-
-void ChromePageInfoUiDelegate::RecordPageInfoWithMerchantTrustOpenTime() {
-  GetProfile()->GetPrefs()->SetTime(prefs::kMerchantTrustPageInfoLastOpenTime,
-                                    clock_->Now());
 }
 
 void ChromePageInfoUiDelegate::RecordMerchantTrustButtonShown() {

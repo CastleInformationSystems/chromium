@@ -39,7 +39,7 @@ import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.test.util.BlankUiTestActivity;
 import org.chromium.ui.widget.LoadingView;
 
-import java.util.LinkedList;
+import java.util.ArrayList;
 import java.util.concurrent.TimeoutException;
 
 /** Tests for {@link AutofillSaveCardBottomSheetViewBinder}. */
@@ -135,6 +135,26 @@ public class AutofillSaveCardBottomSheetViewBinderTest {
 
     @Test
     @SmallTest
+    public void testLogoIconDescription() {
+        bind(mModelBuilder.with(AutofillSaveCardBottomSheetProperties.LOGO_ICON_DESCRIPTION, ""));
+        assertEquals(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO,
+                mView.mLogoIcon.getImportantForAccessibility());
+        assertThat(String.valueOf(mView.mLogoIcon.getContentDescription()), isEmptyString());
+
+        String descriptionText = "Logo Icon";
+        bind(
+                mModelBuilder.with(
+                        AutofillSaveCardBottomSheetProperties.LOGO_ICON_DESCRIPTION,
+                        descriptionText));
+        assertEquals(
+                View.IMPORTANT_FOR_ACCESSIBILITY_YES,
+                mView.mLogoIcon.getImportantForAccessibility());
+        assertEquals(descriptionText, String.valueOf(mView.mLogoIcon.getContentDescription()));
+    }
+
+    @Test
+    @SmallTest
     public void testCard() {
         assertEquals(R.id.autofill_credit_card_chip, mView.mCardView.getId());
     }
@@ -198,7 +218,7 @@ public class AutofillSaveCardBottomSheetViewBinderTest {
         assertEquals(View.GONE, mView.mLegalMessage.getVisibility());
 
         final String messageText = "Legal message line";
-        LinkedList<LegalMessageLine> legalMessageLines = new LinkedList<>();
+        ArrayList<LegalMessageLine> legalMessageLines = new ArrayList<>();
         legalMessageLines.add(new LegalMessageLine(messageText));
         bind(
                 mModelBuilder.with(
@@ -210,7 +230,7 @@ public class AutofillSaveCardBottomSheetViewBinderTest {
 
         LegalMessageLine legalMessageLine = new LegalMessageLine(messageText);
         legalMessageLine.links.add(new Link(0, 5, "https://example.test"));
-        legalMessageLines = new LinkedList<>();
+        legalMessageLines = new ArrayList<>();
         legalMessageLines.add(legalMessageLine);
         bind(
                 mModelBuilder.with(

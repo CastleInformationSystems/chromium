@@ -119,10 +119,16 @@ void BirchCoralItem::LaunchGroup(BirchChipButtonBase* birch_chip_button) {
 
   auto* birch_coral_provider = BirchCoralProvider::Get();
 
+  std::vector<coral::mojom::EntityPtr> initial_entities;
+
   switch (source_) {
     case CoralSource::kPostLogin: {
       coral::mojom::GroupPtr group =
           birch_coral_provider->ExtractGroupById(group_id_);
+
+      // Cache the group entities.
+      initial_entities = mojo::Clone(group->entities);
+
       Shell::Get()->coral_delegate()->LaunchPostLoginGroup(std::move(group));
       BirchCoralProvider::Get()->OnPostLoginClusterRestored();
       base::UmaHistogramEnumeration("Ash.Birch.Coral.Action",
@@ -156,6 +162,10 @@ void BirchCoralItem::LaunchGroup(BirchChipButtonBase* birch_chip_button) {
 
       coral::mojom::GroupPtr group =
           birch_coral_provider->ExtractGroupById(group_id_);
+
+      // Cache the group entities.
+      initial_entities = mojo::Clone(group->entities);
+
       Shell::Get()->coral_controller()->OpenNewDeskWithGroup(std::move(group),
                                                              source_desk);
 
@@ -174,6 +184,15 @@ void BirchCoralItem::LaunchGroup(BirchChipButtonBase* birch_chip_button) {
     case CoralSource::kUnknown:
       NOTREACHED() << "Invalid response with unknown source.";
   }
+
+  // Assign the first `kMaxItemsForCoralSuppressionContext` initial entities to
+  // the current active desk as suppression context.
+  const int initial_entities_size = initial_entities.size();
+  initial_entities.resize(
+      std::min(initial_entities_size, kMaxItemsForCoralSuppressionContext));
+  auto* desks_controller = DesksController::Get();
+  desks_controller->GetDeskAtIndex(desks_controller->GetActiveDeskIndex())
+      ->set_tab_app_entities(std::move(initial_entities));
 }
 
 BirchItemType BirchCoralItem::GetType() const {
@@ -181,31 +200,31 @@ BirchItemType BirchCoralItem::GetType() const {
 }
 
 std::string BirchCoralItem::ToString() const {
-  auto root = base::Value::Dict().Set(
+  auto root = base::DictValue().Set(
       "Coral item",
-      base::Value::Dict().Set("Title", title()).Set("Subtitle", subtitle()));
+      base::DictValue().Set("Title", title()).Set("Subtitle", subtitle()));
   return root.DebugString();
 }
 
-base::Value::Dict BirchCoralItem::ToCoralItemDetails() const {
+base::DictValue BirchCoralItem::ToCoralItemDetails() const {
   const coral::mojom::GroupPtr& group =
       BirchCoralProvider::Get()->GetGroupById(group_id_);
-  base::Value::List items;
+  base::ListValue items;
   for (const auto& entity : group->entities) {
     if (entity->is_tab()) {
-      items.Append(base::Value::Dict()
+      items.Append(base::DictValue()
                        .Set("type", "tab")
                        .Set("title", entity->get_tab()->title)
                        .Set("url", entity->get_tab()->url.spec()));
     } else {
-      items.Append(base::Value::Dict()
+      items.Append(base::DictValue()
                        .Set("type", "app")
                        .Set("title", entity->get_app()->title)
                        .Set("id", entity->get_app()->id));
     }
   }
   return std::move(
-      base::Value::Dict().Set("title", title()).Set("items", std::move(items)));
+      base::DictValue().Set("title", title()).Set("items", std::move(items)));
 }
 
 void BirchCoralItem::PerformAction() {}

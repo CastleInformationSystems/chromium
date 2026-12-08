@@ -12,7 +12,7 @@
 
 #include "base/atomic_sequence_num.h"
 #include "base/check_op.h"
-#include "base/containers/contains.h"
+#include "base/feature_list.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_macros.h"
@@ -58,18 +58,14 @@ bool CheckBeginFrameContinuity(BeginFrameObserver* observer,
                                const BeginFrameArgs& args) {
   const BeginFrameArgs& last_args = observer->LastUsedBeginFrameArgs();
   if (!last_args.IsValid() || (args.frame_time > last_args.frame_time)) {
-    DCHECK(!last_args.frame_id.IsNextInSequenceTo(args.frame_id))
+    DCHECK(args.frame_id.source_id == BeginFrameArgs::kManualSourceId ||
+           !last_args.frame_id.IsNextInSequenceTo(args.frame_id))
         << "current " << args.ToString() << ", last " << last_args.ToString();
     return true;
   }
   return false;
 }
 }  // namespace
-
-// BeginFrameObserver -----------------------------------------------------
-bool BeginFrameObserver::IsRoot() const {
-  return false;
-}
 
 // BeginFrameObserverBase -------------------------------------------------
 BeginFrameObserverBase::BeginFrameObserverBase() = default;
@@ -87,7 +83,8 @@ bool BeginFrameObserverBase::WantsAnimateOnlyBeginFrames() const {
 void BeginFrameObserverBase::OnBeginFrame(const BeginFrameArgs& args) {
   DCHECK(args.IsValid());
   DCHECK_GE(args.frame_time, last_begin_frame_args_.frame_time);
-  DCHECK(!last_begin_frame_args_.frame_id.IsNextInSequenceTo(args.frame_id))
+  DCHECK((args.frame_id.source_id == BeginFrameArgs::kManualSourceId) ||
+         !last_begin_frame_args_.frame_id.IsNextInSequenceTo(args.frame_id))
       << "current " << args.ToString() << ", last "
       << last_begin_frame_args_.ToString();
   bool used = OnBeginFrameDerivedImpl(args);
@@ -112,16 +109,17 @@ BeginFrameSource::BeginFrameArgsGenerator::GenerateBeginFrameArgs(
     uint64_t source_id,
     base::TimeTicks frame_time,
     base::TimeTicks deadline,
-    base::TimeDelta vsync_interval) {
+    base::TimeDelta vsync_interval,
+    base::TimeDelta unthrottled_interval) {
   uint64_t sequence_number =
       next_sequence_number_ +
       EstimateTickCountsBetween(frame_time, next_expected_frame_time_,
                                 vsync_interval);
   next_expected_frame_time_ = deadline;
   next_sequence_number_ = sequence_number + 1;
-  return BeginFrameArgs::Create(BEGINFRAME_FROM_HERE, source_id,
-                                sequence_number, frame_time, deadline,
-                                vsync_interval, BeginFrameArgs::NORMAL);
+  return BeginFrameArgs::Create(
+      BEGINFRAME_FROM_HERE, source_id, sequence_number, frame_time, deadline,
+      vsync_interval, BeginFrameArgs::NORMAL, unthrottled_interval);
 }
 
 uint64_t BeginFrameSource::BeginFrameArgsGenerator::EstimateTickCountsBetween(
@@ -173,6 +171,14 @@ void BeginFrameSource::SetIsGpuBusy(bool busy) {
   }
 }
 
+void BeginFrameSource::SetSchedulerClient(SchedulerClient* scheduler_client) {
+  scheduler_client_ = scheduler_client;
+}
+
+void BeginFrameSource::SetInputClient(InputClient* input_client) {
+  input_client_ = input_client;
+}
+
 bool BeginFrameSource::RequestCallbackOnGpuAvailable() {
   if (!is_gpu_busy_) {
     DCHECK_EQ(gpu_busy_response_state_, GpuBusyThrottlingState::kIdle);
@@ -222,6 +228,20 @@ void BeginFrameSource::RecordBeginFrameSourceAccuracy(base::TimeDelta delta) {
 }
 #endif
 
+void BeginFrameSource::IssueBeginFrameToSchedulerClient(
+    const BeginFrameArgs& args) {
+  if (scheduler_client_) {
+    scheduler_client_->OnBeginFrameForScheduling(args);
+  }
+}
+
+void BeginFrameSource::IssueBeginFrameToInputClient(
+    const BeginFrameArgs& args) {
+  if (input_client_) {
+    input_client_->OnBeginFrameForInput(args);
+  }
+}
+
 // StubBeginFrameSource ---------------------------------------------------
 StubBeginFrameSource::StubBeginFrameSource()
     : BeginFrameSource(kNotRestartableId) {}
@@ -248,7 +268,7 @@ BackToBackBeginFrameSource::~BackToBackBeginFrameSource() = default;
 
 void BackToBackBeginFrameSource::AddObserver(BeginFrameObserver* obs) {
   DCHECK(obs);
-  DCHECK(!base::Contains(observers_, obs));
+  DCHECK(!observers_.contains(obs));
   observers_.insert(obs);
   pending_begin_frame_observers_.insert(obs);
   obs->OnBeginFrameSourcePausedChanged(false);
@@ -257,7 +277,7 @@ void BackToBackBeginFrameSource::AddObserver(BeginFrameObserver* obs) {
 
 void BackToBackBeginFrameSource::RemoveObserver(BeginFrameObserver* obs) {
   DCHECK(obs);
-  DCHECK(base::Contains(observers_, obs));
+  DCHECK(observers_.contains(obs));
   observers_.erase(obs);
   pending_begin_frame_observers_.erase(obs);
   if (pending_begin_frame_observers_.empty()) {
@@ -266,7 +286,7 @@ void BackToBackBeginFrameSource::RemoveObserver(BeginFrameObserver* obs) {
 }
 
 void BackToBackBeginFrameSource::DidFinishFrame(BeginFrameObserver* obs) {
-  if (base::Contains(observers_, obs)) {
+  if (observers_.contains(obs)) {
     pending_begin_frame_observers_.insert(obs);
     time_source_->SetActive(true);
   }
@@ -301,7 +321,7 @@ void BackToBackBeginFrameSource::OnTimerTick() {
   base::TimeDelta interval = max_vrr_interval_.value_or(vsync_interval_);
   BeginFrameArgs args = BeginFrameArgs::Create(
       BEGINFRAME_FROM_HERE, source_id(), next_sequence_number_, frame_time,
-      frame_time + interval, interval, BeginFrameArgs::NORMAL);
+      frame_time + interval, interval, BeginFrameArgs::NORMAL, vsync_interval_);
   next_sequence_number_++;
 
   // This must happen after getting the LastTickTime() from the time source.
@@ -311,8 +331,11 @@ void BackToBackBeginFrameSource::OnTimerTick() {
       pending_observers;
   pending_observers.swap(pending_begin_frame_observers_);
   DCHECK(!pending_observers.empty());
+
+  IssueBeginFrameToInputClient(args);
   for (BeginFrameObserver* obs : pending_observers)
     FilterAndIssueBeginFrame(obs, args);
+  IssueBeginFrameToSchedulerClient(args);
 }
 
 // DelayBasedBeginFrameSource ---------------------------------------------
@@ -353,12 +376,12 @@ BeginFrameArgs DelayBasedBeginFrameSource::CreateBeginFrameArgs(
   base::TimeTicks deadline =
       time_source_->NextTickTime() - time_source_->Interval() + interval;
   return begin_frame_args_generator_.GenerateBeginFrameArgs(
-      source_id(), frame_time, deadline, interval);
+      source_id(), frame_time, deadline, interval, time_source_->Interval());
 }
 
 void DelayBasedBeginFrameSource::AddObserver(BeginFrameObserver* obs) {
   DCHECK(obs);
-  DCHECK(!base::Contains(observers_, obs));
+  DCHECK(!observers_.contains(obs));
 
   observers_.insert(obs);
   obs->OnBeginFrameSourcePausedChanged(false);
@@ -381,6 +404,9 @@ void DelayBasedBeginFrameSource::AddObserver(BeginFrameObserver* obs) {
           last_begin_frame_args_.frame_time + double_tick_margin) {
     last_begin_frame_args_ = CreateBeginFrameArgs(last_or_missed_tick_time);
   }
+  if (base::FeatureList::IsEnabled(features::kNoLateBeginFrames)) {
+    return;
+  }
   BeginFrameArgs missed_args = last_begin_frame_args_;
   missed_args.type = BeginFrameArgs::MISSED;
   IssueBeginFrameToObserver(obs, missed_args);
@@ -388,7 +414,7 @@ void DelayBasedBeginFrameSource::AddObserver(BeginFrameObserver* obs) {
 
 void DelayBasedBeginFrameSource::RemoveObserver(BeginFrameObserver* obs) {
   DCHECK(obs);
-  DCHECK(base::Contains(observers_, obs));
+  DCHECK(observers_.contains(obs));
 
   observers_.erase(obs);
   if (observers_.empty())
@@ -429,11 +455,14 @@ void DelayBasedBeginFrameSource::OnTimerTick() {
   if (max_vrr_interval_.has_value()) {
     vrr_tick_count_++;
   }
+
+  IssueBeginFrameToInputClient(last_begin_frame_args_);
   base::flat_set<raw_ptr<BeginFrameObserver, CtnExperimental>> observers(
       observers_);
   for (BeginFrameObserver* obs : observers) {
     IssueBeginFrameToObserver(obs, last_begin_frame_args_);
   }
+  IssueBeginFrameToSchedulerClient(last_begin_frame_args_);
   last_vsync_interval_ = time_source_->Interval();
 }
 
@@ -451,13 +480,9 @@ void DelayBasedBeginFrameSource::IssueBeginFrameToObserver(
   //
   // Both cases can cause the double tick check below to fail and an unexpected
   // frame drop. To avoid this, we use the cached |last_vsync_interval_| here.
-  auto interval_for_margin =
-      base::FeatureList::IsEnabled(features::kLastVSyncArgsKillswitch)
-          ? args.interval
-          : last_vsync_interval_;
   const base::TimeDelta double_tick_margin =
       max_vrr_interval_.has_value() ? base::TimeDelta()
-                                    : interval_for_margin / kDoubleTickDivisor;
+                                    : last_vsync_interval_ / kDoubleTickDivisor;
   if (!last_args.IsValid() ||
       (args.frame_time > last_args.frame_time + double_tick_margin)) {
     if (args.type == BeginFrameArgs::MISSED) {
@@ -499,7 +524,7 @@ void ExternalBeginFrameSource::AsProtozeroInto(
 
 void ExternalBeginFrameSource::AddObserver(BeginFrameObserver* obs) {
   DCHECK(obs);
-  DCHECK(!base::Contains(observers_, obs));
+  DCHECK(!observers_.contains(obs));
 
   if (observers_.empty()) {
     client_->OnNeedsBeginFrames(true);
@@ -508,6 +533,9 @@ void ExternalBeginFrameSource::AddObserver(BeginFrameObserver* obs) {
   observers_.insert(obs);
   obs->OnBeginFrameSourcePausedChanged(paused_);
 
+  if (base::FeatureList::IsEnabled(features::kNoLateBeginFrames)) {
+    return;
+  }
   // Send a MISSED begin frame if necessary.
   BeginFrameArgs missed_args = GetMissedBeginFrameArgs(obs);
   if (missed_args.IsValid()) {
@@ -518,7 +546,7 @@ void ExternalBeginFrameSource::AddObserver(BeginFrameObserver* obs) {
 
 void ExternalBeginFrameSource::RemoveObserver(BeginFrameObserver* obs) {
   DCHECK(obs);
-  DCHECK(base::Contains(observers_, obs));
+  DCHECK(observers_.contains(obs));
 
   observers_.erase(obs);
   if (observers_.empty()) {
@@ -572,27 +600,17 @@ void ExternalBeginFrameSource::OnBeginFrame(const BeginFrameArgs& args) {
   }
 
   last_begin_frame_args_ = args;
+
+  IssueBeginFrameToInputClient(args);
   base::flat_set<raw_ptr<BeginFrameObserver, CtnExperimental>> observers(
       observers_);
 
-  // Process non-root observers.
-  // TODO(ericrk): Remove root/non-root handling once a better workaround
-  // exists. https://crbug.com/947717
   for (BeginFrameObserver* obs : observers) {
-    if (obs->IsRoot())
-      continue;
     if (!CheckBeginFrameContinuity(obs, args))
       continue;
     FilterAndIssueBeginFrame(obs, args);
   }
-  // Process root observers.
-  for (BeginFrameObserver* obs : observers) {
-    if (!obs->IsRoot())
-      continue;
-    if (!CheckBeginFrameContinuity(obs, args))
-      continue;
-    FilterAndIssueBeginFrame(obs, args);
-  }
+  IssueBeginFrameToSchedulerClient(args);
 }
 
 BeginFrameArgs ExternalBeginFrameSource::GetMissedBeginFrameArgs(

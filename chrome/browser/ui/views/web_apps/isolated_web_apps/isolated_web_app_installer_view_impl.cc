@@ -8,22 +8,26 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
+#include "base/check_deref.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/functional/overloaded.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ui/views/accessibility/non_accessible_image_view.h"
-#include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/web_apps/isolated_web_apps/isolated_web_app_installer_model.h"
 #include "chrome/browser/ui/views/web_apps/isolated_web_apps/isolated_web_app_installer_view.h"
-#include "chrome/browser/ui/views/web_apps/web_app_info_image_source.h"
+#include "chrome/browser/ui/web_applications/web_app_info_image_source.h"
+#include "chrome/browser/web_applications/icons/icon_masker.h"
 #include "chrome/browser/web_applications/isolated_web_apps/signed_web_bundle_metadata.h"
+#include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/theme_resources.h"
 #include "components/vector_icons/vector_icons.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -36,7 +40,6 @@
 #include "ui/color/color_id.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/insets.h"
-#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/range/range.h"
 #include "ui/gfx/vector_icon_types.h"
@@ -54,6 +57,7 @@
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_observer.h"
+#include "ui/views/window/dialog_delegate.h"
 
 namespace web_app {
 namespace {
@@ -63,16 +67,9 @@ constexpr int kNestedDialogIconSize = 24;
 constexpr int kInfoPaneCornerRadius = 10;
 constexpr int kProgressViewHorizontalPadding = 45;
 
-views::View* GetRootView(views::View* view) {
-  while (view->parent()) {
-    view = view->parent();
-  }
-  return view;
-}
-
 gfx::Insets BottomPadding(views::DistanceMetric distance) {
   return gfx::Insets::TLBR(
-      0, 0, ChromeLayoutProvider::Get()->GetDistanceMetric(distance), 0);
+      0, 0, views::LayoutProvider::Get()->GetDistanceMetric(distance), 0);
 }
 
 std::unique_ptr<views::StyledLabel> CreateLabelWithContextAndStyle(
@@ -98,11 +95,19 @@ ui::ImageModel CreateImageModelFromBundleMetadata(
     const SignedWebBundleMetadata& metadata) {
   // WebAppInfoImageSource only stores images at specific sizes. Request the
   // smallest size that's bigger than kIconSize.
-  int app_icon_size = 32;
   gfx::ImageSkia icon_image(std::make_unique<WebAppInfoImageSource>(
-                                app_icon_size, metadata.icons().any),
-                            gfx::Size(app_icon_size, app_icon_size));
+                                kIconSize, metadata.image_info().bitmaps),
+                            gfx::Size(kIconSize, kIconSize));
   return ui::ImageModel::FromImageSkia(icon_image);
+}
+
+// As per `PopulateTrustedIconBitmaps()` and `web_app::SizesToGenerate()`,
+// `kIconSize` is guaranteed to exist in `bitmaps`.
+SkBitmap GetIconBitmapFromBundleMetadataToUseInDialog(
+    const SignedWebBundleMetadata& metadata) {
+  auto* bitmap = base::FindOrNull(metadata.image_info().bitmaps, kIconSize);
+  CHECK(bitmap);
+  return *bitmap;
 }
 
 // Implicitly converts an id or raw string to a string. Used as an argument to
@@ -158,7 +163,7 @@ class InfoPane : public views::BoxLayoutView {
     SetInsideBorderInsets(
         provider->GetInsetsMetric(views::InsetsMetric::INSETS_DIALOG));
     SetOrientation(views::BoxLayout::Orientation::kVertical);
-    SetBackground(views::CreateThemedRoundedRectBackground(
+    SetBackground(views::CreateRoundedRectBackground(
         ui::kColorSubtleEmphasisBackground, kInfoPaneCornerRadius));
     SetData(metadata);
   }
@@ -184,6 +189,8 @@ class InfoPane : public views::BoxLayoutView {
 };
 BEGIN_METADATA(InfoPane)
 END_METADATA
+
+}  // namespace
 
 // The contents view used for all installer screens. This will handle rendering
 // common UI elements like icon, title, subtitle, and an optional View for the
@@ -234,7 +241,14 @@ class InstallerDialogView : public views::BoxLayoutView {
   }
 
   void SetTitle(const ToU16String& title) {
-    title_label_->SetText(title.get());
+    const std::u16string& title_text = title.get();
+    title_label_->SetText(title_text);
+
+    views::StyledLabel::RangeStyleInfo bold_style;
+    bold_style.custom_font = title_label_->GetFontList().Derive(
+        0, gfx::Font::FontStyle::NORMAL, gfx::Font::Weight::BOLD);
+
+    title_label_->AddStyleRange(gfx::Range(0, title_text.length()), bold_style);
   }
 
   void SetSubtitle(int subtitle_id,
@@ -271,7 +285,7 @@ class InstallerDialogView : public views::BoxLayoutView {
 
     contents_wrapper_->SetProperty(
         views::kMarginsKey,
-        gfx::Insets::VH(ChromeLayoutProvider::Get()->GetDistanceMetric(
+        gfx::Insets::VH(views::LayoutProvider::Get()->GetDistanceMetric(
                             views::DISTANCE_UNRELATED_CONTROL_VERTICAL),
                         0));
     if (region_name_id.has_value()) {
@@ -295,8 +309,6 @@ class InstallerDialogView : public views::BoxLayoutView {
 
 BEGIN_METADATA(InstallerDialogView)
 END_METADATA
-
-}  // namespace
 
 class DisabledView : public InstallerDialogView {
   METADATA_HEADER(DisabledView, InstallerDialogView)
@@ -359,6 +371,7 @@ class ShowMetadataView : public InstallerDialogView {
     std::vector<std::pair<int, std::u16string>> info = {
         {IDS_IWA_INSTALLER_SHOW_METADATA_APP_NAME_LABEL, u""},
         {IDS_IWA_INSTALLER_SHOW_METADATA_APP_VERSION_LABEL, u""},
+        {IDS_IWA_INSTALLER_SHOW_METADATA_APP_ENTERPRISE_NAME_LABEL, u""},
     };
     info_pane_ = SetContentsView(std::make_unique<InfoPane>(info),
                                  IDS_IWA_INSTALLER_DETAILS_SCREENREADER_NAME);
@@ -426,10 +439,12 @@ class DimOverlayView : public views::View {
   METADATA_HEADER(DimOverlayView, views::View)
 
  public:
-  DimOverlayView() {
+  explicit DimOverlayView(int corner_radius) {
     SetBackground(views::CreateSolidBackground(SkColorSetARGB(125, 0, 0, 0)));
     SetPaintToLayer();
     layer()->SetFillsBoundsOpaquely(false);
+
+    layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(corner_radius));
   }
 
   std::string GetObjectName() const override { return "DimOverlayView"; }
@@ -438,23 +453,37 @@ class DimOverlayView : public views::View {
 BEGIN_METADATA(DimOverlayView)
 END_METADATA
 
-void IsolatedWebAppInstallerViewImpl::Dim(bool dim) {
-  views::View* root = GetRootView(this);
+void IsolatedWebAppInstallerViewImpl::ApplyDim(
+    const views::DialogDelegate* dialog_delegate) {
+  CHECK(dialog_delegate);
 
-  // Undim: remove all |DimOverlayView|
-  if (!dim) {
-    for (views::View* child : root->children()) {
-      if (child->GetObjectName().compare("DimOverlayView") == 0) {
-        // |RemoveChildViewT()| returns the ownership of the child, which gets
-        // dropped, effectively deleting the child from memory.
-        root->RemoveChildViewT(child);
-      }
-    }
-    return;
-  }
+  views::View* parent_view = parent();
+  CHECK(parent_view);
+
+  auto dim_overlay = std::make_unique<DimOverlayView>(
+      CHECK_DEREF(dialog_delegate).GetCornerRadius());
+  dim_overlay->SetProperty(views::kViewIgnoredByLayoutKey, true);
+
+  const auto bounds = parent_view->GetVisibleBounds();
+  // Setting the new bounds relative to the parent widget will almost perfectly
+  // overlay the dimming widget. However, this will result in a 1 pixel frame,
+  // which is what we correct for with -1 / +2.
+  dim_overlay->SetBoundsRect(gfx::Rect(
+      bounds.x() - 1, bounds.y() - 1, bounds.width() + 2, bounds.height() + 2));
 
   // Dim: add a |DimOverlayView| as the last child.
-  root->AddChildView(std::make_unique<DimOverlayView>());
+  parent_view->AddChildView((std::move(dim_overlay)));
+}
+
+void IsolatedWebAppInstallerViewImpl::RemoveDim() {
+  views::View* parent_view = parent();
+  for (views::View* child : parent_view->children()) {
+    if (child->GetObjectName().compare("DimOverlayView") == 0) {
+      // |RemoveChildViewT()| returns the ownership of the child, which gets
+      // dropped, effectively deleting the child from memory.
+      parent_view->RemoveChildViewT(child);
+    }
+  }
 }
 
 // static
@@ -521,11 +550,19 @@ void IsolatedWebAppInstallerViewImpl::ShowMetadataScreen(
        bundle_metadata.app_name()},
       {IDS_IWA_INSTALLER_SHOW_METADATA_APP_VERSION_LABEL,
        base::UTF8ToUTF16(bundle_metadata.version().GetString())},
-  };
+      {IDS_IWA_INSTALLER_SHOW_METADATA_APP_ENTERPRISE_NAME_LABEL,
+       base::UTF8ToUTF16(bundle_metadata.enterprise_name().value_or(""))}};
   show_metadata_view_->UpdateInfoPaneContents(data);
   show_metadata_view_->SetTitle(bundle_metadata.app_name());
   show_metadata_view_->SetIcon(
       CreateImageModelFromBundleMetadata(bundle_metadata));
+  if (bundle_metadata.image_info().is_maskable) {
+    web_app::MaskIconOnOs(
+        GetIconBitmapFromBundleMetadataToUseInDialog(bundle_metadata),
+        base::BindOnce(
+            &IsolatedWebAppInstallerViewImpl::OnIconMaskedUpdateAppIcon,
+            weak_ptr_factory_.GetWeakPtr(), show_metadata_view_));
+  }
   ShowChildView(show_metadata_view_);
 }
 
@@ -533,6 +570,13 @@ void IsolatedWebAppInstallerViewImpl::ShowInstallScreen(
     const SignedWebBundleMetadata& bundle_metadata) {
   install_view_->SetTitle(bundle_metadata.app_name());
   install_view_->SetIcon(CreateImageModelFromBundleMetadata(bundle_metadata));
+  if (bundle_metadata.image_info().is_maskable) {
+    web_app::MaskIconOnOs(
+        GetIconBitmapFromBundleMetadataToUseInDialog(bundle_metadata),
+        base::BindOnce(
+            &IsolatedWebAppInstallerViewImpl::OnIconMaskedUpdateAppIcon,
+            weak_ptr_factory_.GetWeakPtr(), install_view_));
+  }
   ShowChildView(install_view_);
 }
 
@@ -547,14 +591,22 @@ void IsolatedWebAppInstallerViewImpl::ShowInstallSuccessScreen(
                                      bundle_metadata.app_name());
   install_success_view_->SetIcon(
       CreateImageModelFromBundleMetadata(bundle_metadata));
+  if (bundle_metadata.image_info().is_maskable) {
+    web_app::MaskIconOnOs(
+        GetIconBitmapFromBundleMetadataToUseInDialog(bundle_metadata),
+        base::BindOnce(
+            &IsolatedWebAppInstallerViewImpl::OnIconMaskedUpdateAppIcon,
+            weak_ptr_factory_.GetWeakPtr(), install_success_view_));
+  }
   ShowChildView(install_success_view_);
 }
 
 views::Widget* IsolatedWebAppInstallerViewImpl::ShowDialog(
-    const IsolatedWebAppInstallerModel::Dialog& dialog) {
-  Dim(true);
-  return absl::visit(
-      base::Overloaded{
+    const IsolatedWebAppInstallerModel::Dialog& dialog,
+    const views::DialogDelegate* dialog_delegate) {
+  ApplyDim(dialog_delegate);
+  return std::visit(
+      absl::Overload{
           [this](const IsolatedWebAppInstallerModel::BundleInvalidDialog&) {
             return ShowChildDialog(
                 IDS_IWA_INSTALLER_VERIFICATION_ERROR_TITLE,
@@ -589,11 +641,10 @@ views::Widget* IsolatedWebAppInstallerViewImpl::ShowDialog(
           },
           [this](const IsolatedWebAppInstallerModel::ConfirmInstallationDialog&
                      confirm_installation_dialog) {
-            auto subtitle = ui::DialogModelLabel::CreateWithReplacement(
-                IDS_IWA_INSTALLER_CONFIRM_SUBTITLE,
-                ui::DialogModelLabel::CreateLink(
-                    IDS_IWA_INSTALLER_CONFIRM_LEARN_MORE,
-                    confirm_installation_dialog.learn_more_callback));
+            // TODO(crbug.com/315374696): Re-introduce Learn More link once
+            // user-facing articles are released.
+            auto subtitle =
+                ui::DialogModelLabel(IDS_IWA_INSTALLER_CONFIRM_SUBTITLE);
             return ShowChildDialog(
                 IDS_IWA_INSTALLER_CONFIRM_TITLE, subtitle,
                 CreateImageModelFromVector(kPrivacyTipIcon, ui::kColorAccent),
@@ -607,17 +658,28 @@ views::Widget* IsolatedWebAppInstallerViewImpl::ShowDialog(
                 CreateImageModelFromVector(vector_icons::kErrorOutlineIcon,
                                            ui::kColorAlertMediumSeverityIcon),
                 IDS_IWA_INSTALLER_INSTALL_FAILED_RETRY);
+          },
+          [this](const IsolatedWebAppInstallerModel::
+                     BundleNotAllowlistedForUserInstallationDialog&) {
+            return ShowChildDialog(
+                IDS_IWA_INSTALLER_INSTALL_FAILED_TITLE,
+                ui::DialogModelLabel(
+                    IDS_IWA_INSTALLER_INSTALL_FAILED_BUNDLE_NOT_ON_USER_INSTALL_ALLOWLIST_SUBTITLE),
+                CreateImageModelFromVector(vector_icons::kErrorOutlineIcon,
+                                           ui::kColorAlertMediumSeverityIcon),
+                std::nullopt);
+          },
+          [this](const IsolatedWebAppInstallerModel::
+                     BundleBlocklistedInstallationDialog&) {
+            return ShowChildDialog(
+                IDS_IWA_INSTALLER_INSTALL_FAILED_TITLE,
+                ui::DialogModelLabel(
+                    IDS_IWA_INSTALLER_INSTALL_FAILED_BUNDLE_BLOCKLISTED),
+                CreateImageModelFromVector(vector_icons::kErrorOutlineIcon,
+                                           ui::kColorAlertMediumSeverityIcon),
+                std::nullopt);
           }},
       dialog);
-}
-
-gfx::Size IsolatedWebAppInstallerViewImpl::GetMaximumSize() const {
-  // `SetCanResize` only works in ash. ash will consider Lacros windows to be
-  // non-resizable if their min and max height are the same. To achieve this,
-  // we set the max size to the View's preferred size.
-  int width = ChromeLayoutProvider::Get()->GetDistanceMetric(
-      DISTANCE_LARGE_MODAL_DIALOG_PREFERRED_WIDTH);
-  return gfx::Size(width, GetHeightForWidth(width));
 }
 
 views::Widget* IsolatedWebAppInstallerViewImpl::ShowChildDialog(
@@ -661,7 +723,7 @@ views::Widget* IsolatedWebAppInstallerViewImpl::ShowChildDialog(
   // the way we want, so we have to manually create a header View that
   // positions the icon correctly.
   auto header = std::make_unique<views::BoxLayoutView>();
-  int inset = ChromeLayoutProvider::Get()->GetDistanceMetric(
+  int inset = views::LayoutProvider::Get()->GetDistanceMetric(
       views::DISTANCE_UNRELATED_CONTROL_VERTICAL);
   header->SetInsideBorderInsets(gfx::Insets::TLBR(inset, inset, 0, inset));
   auto* icon = header->AddChildView(std::make_unique<NonAccessibleImageView>());
@@ -674,7 +736,7 @@ views::Widget* IsolatedWebAppInstallerViewImpl::ShowChildDialog(
                                                 ui::mojom::ModalType::kChild);
   bubble->SetAnchorView(GetWidget()->GetContentsView());
   bubble->SetArrow(views::BubbleBorder::FLOAT);
-  bubble->set_fixed_width(ChromeLayoutProvider::Get()->GetDistanceMetric(
+  bubble->set_fixed_width(views::LayoutProvider::Get()->GetDistanceMetric(
       views::DISTANCE_BUBBLE_PREFERRED_WIDTH));
   bubble->RegisterWidgetInitializedCallback(base::BindOnce(
       [](views::BubbleDialogModelHost* bubble,
@@ -691,6 +753,15 @@ views::Widget* IsolatedWebAppInstallerViewImpl::ShowChildDialog(
   return widget;
 }
 
+void IsolatedWebAppInstallerViewImpl::OnIconMaskedUpdateAppIcon(
+    InstallerDialogView* view,
+    SkBitmap masked_bitmap) {
+  CHECK(!masked_bitmap.drawsNothing());
+  CHECK(view);
+  view->SetIcon(ui::ImageModel::FromImageSkia(
+      gfx::ImageSkia::CreateFrom1xBitmap(std::move(masked_bitmap))));
+}
+
 void IsolatedWebAppInstallerViewImpl::ShowChildView(views::View* view) {
   for (views::View* child : children()) {
     child->SetVisible(child == view);
@@ -699,7 +770,7 @@ void IsolatedWebAppInstallerViewImpl::ShowChildView(views::View* view) {
 
 void IsolatedWebAppInstallerViewImpl::OnChildDialogDestroying() {
   dialog_visible_ = false;
-  Dim(false);
+  RemoveDim();
   delegate_->OnChildDialogDestroying();
 }
 

@@ -5,6 +5,7 @@
 import 'chrome://history/strings.m.js';
 import 'chrome://resources/cr_components/history_embeddings/history_embeddings.js';
 
+import {HistoryResultType} from '//resources/cr_components/history/constants.js';
 import {CrFeedbackOption} from '//resources/cr_elements/cr_feedback_buttons/cr_feedback_buttons.js';
 import {getFaviconForPageURL} from '//resources/js/icon.js';
 import {HistoryEmbeddingsBrowserProxyImpl} from 'chrome://resources/cr_components/history_embeddings/browser_proxy.js';
@@ -25,7 +26,7 @@ import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test
     const mockResults: SearchResultItem[] = [
       {
         title: 'Google',
-        url: {url: 'http://google.com'},
+        url: 'http://google.com',
         urlForDisplay: 'google.com',
         relativeTime: '2 hours ago',
         shortDateTime: 'Sept 2, 2022',
@@ -36,7 +37,7 @@ import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test
       },
       {
         title: 'Youtube',
-        url: {url: 'http://youtube.com'},
+        url: 'http://youtube.com',
         urlForDisplay: 'youtube.com',
         relativeTime: '4 hours ago',
         shortDateTime: 'Sept 2, 2022',
@@ -115,14 +116,14 @@ import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test
       const headingEl = element.shadowRoot.querySelector('.results-heading');
       assertTrue(!!headingEl);
       assertEquals(
-          'loading results for "my query"', headingEl.textContent!.trim());
+          'loading results for "my query"', headingEl.textContent.trim());
       await handler.whenCalled('search');
       await microtasksFinished();
       if (enableAnswers) {
         assertEquals(
-            'searched with answers enabled', headingEl.textContent!.trim());
+            'searched with answers enabled', headingEl.textContent.trim());
       } else {
-        assertEquals('searched for "my query"', headingEl.textContent!.trim());
+        assertEquals('searched for "my query"', headingEl.textContent.trim());
       }
     });
 
@@ -302,6 +303,19 @@ import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test
       assertEquals(true, resultClickEvent.detail.shiftKey);
     });
 
+    test('FiresRecordHistoryLinkClick', async () => {
+      const resultsElements = getResultElements();
+      const recordClickEventPromise =
+          eventToPromise('record-history-link-click', element);
+      // Prevent clicking from actually open in new tabs for native anchor tags.
+      resultsElements[1]!.addEventListener('click', e => e.preventDefault());
+      resultsElements[1]!.click();
+      const recordClickEvent = await recordClickEventPromise;
+      assertEquals(
+          HistoryResultType.EMBEDDINGS, recordClickEvent.detail.resultType);
+      assertEquals(1, recordClickEvent.detail.index);
+    });
+
     test('FiresContextMenu', async () => {
       const resultsElements = getResultElements();
       const resultContextMenuEventPromise =
@@ -321,7 +335,7 @@ import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test
 
       const resultWithAnswer = {
         title: 'Website with answer',
-        url: {url: 'http://answer.com'},
+        url: 'http://answer.com',
         urlForDisplay: 'Answer.com',
         relativeTime: '2 months ago',
         shortDateTime: 'Sept 2, 2022',
@@ -825,7 +839,7 @@ import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test
       const answerElement = getAnswer();
       assertTrue(!!answerElement);
       assertFalse(answerElement.hasAttribute('is-error'));
-      assertEquals('some answer', answerElement.textContent!.trim());
+      assertEquals('some answer', answerElement.textContent.trim());
     });
 
     test('DisplaysAnswerSource', async () => {
@@ -836,7 +850,7 @@ import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test
       // Make the result at index 1 the result corresponding to the answer.
       const resultWithAnswer = {
         title: 'Website with answer',
-        url: {url: 'http://answer.com'},
+        url: 'http://answer.com',
         urlForDisplay: 'Answer.com',
         relativeTime: '2 months ago',
         shortDateTime: 'Sept 2, 2022',
@@ -881,7 +895,7 @@ import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test
       function sendAnswerWithTextDirectives(directives: string[] = []) {
         const resultWithAnswer = {
           title: 'Website with answer',
-          url: {url: 'http://answer.com'},
+          url: 'http://answer.com',
           urlForDisplay: 'Answer.com',
           relativeTime: '2 months ago',
           shortDateTime: 'Jan 2, 2022',
@@ -934,10 +948,10 @@ import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test
           '.result-url-and-favicon  .favicon');
       assertEquals(2, favicons.length);
       assertEquals(
-          getFaviconForPageURL(mockResults[0]!.url.url, true),
+          getFaviconForPageURL(mockResults[0]!.url, true),
           favicons[0]!.style.backgroundImage);
       assertEquals(
-          getFaviconForPageURL(mockResults[1]!.url.url, true),
+          getFaviconForPageURL(mockResults[1]!.url, true),
           favicons[1]!.style.backgroundImage);
     });
 

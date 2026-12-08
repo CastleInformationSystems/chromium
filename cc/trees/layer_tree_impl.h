@@ -5,6 +5,7 @@
 #ifndef CC_TREES_LAYER_TREE_IMPL_H_
 #define CC_TREES_LAYER_TREE_IMPL_H_
 
+#include <array>
 #include <map>
 #include <memory>
 #include <set>
@@ -50,7 +51,6 @@ namespace cc {
 enum class ActivelyScrollingType;
 class DebugRectHistory;
 class ViewTransitionRequest;
-class DroppedFrameCounter;
 class GlobalStateThatImpactsTilePriority;
 class HeadsUpDisplayLayerImpl;
 class ImageDecodeCache;
@@ -69,7 +69,6 @@ struct PendingPageScaleAnimation;
 using UIResourceRequestQueue = std::vector<UIResourceRequest>;
 using SyncedScale = SyncedProperty<ScaleGroup>;
 using SyncedBrowserControls = SyncedProperty<AdditionGroup<float>>;
-using SyncedElasticOverscroll = SyncedProperty<AdditionGroup<gfx::Vector2dF>>;
 
 class LayerTreeLifecycle {
  public:
@@ -107,8 +106,7 @@ class CC_EXPORT LayerTreeImpl {
       viz::BeginFrameArgs begin_frame_args,
       scoped_refptr<SyncedScale> page_scale_factor,
       scoped_refptr<SyncedBrowserControls> top_controls_shown_ratio,
-      scoped_refptr<SyncedBrowserControls> bottom_controls_shown_ratio,
-      scoped_refptr<SyncedElasticOverscroll> elastic_overscroll);
+      scoped_refptr<SyncedBrowserControls> bottom_controls_shown_ratio);
   LayerTreeImpl(const LayerTreeImpl&) = delete;
   virtual ~LayerTreeImpl();
 
@@ -132,7 +130,7 @@ class CC_EXPORT LayerTreeImpl {
   TileManager* tile_manager() const;
   ImageDecodeCache* image_decode_cache() const;
   ImageAnimationController* image_animation_controller() const;
-  DroppedFrameCounter* dropped_frame_counter() const;
+  FrameSorter* frame_sorter() const;
   MemoryHistory* memory_history() const;
   DebugRectHistory* debug_rect_history() const;
   const GlobalStateThatImpactsTilePriority& global_tile_state() const {
@@ -162,8 +160,7 @@ class CC_EXPORT LayerTreeImpl {
   CreateScrollbarAnimationController(ElementId scroll_element_id,
                                      float initial_opacity);
   void DidAnimateScrollOffset();
-  bool use_gpu_rasterization() const;
-  bool create_low_res_tiling() const;
+  const RasterCapabilities& raster_caps() const;
   bool RequiresHighResToDraw() const;
   bool SmoothnessTakesPriority() const;
   VideoFrameControllerClient* GetVideoFrameControllerClient() const;
@@ -271,12 +268,30 @@ class CC_EXPORT LayerTreeImpl {
     return const_reverse_iterator(layer_list_.crend());
   }
 
+  // Tests precondition for mutating a property based on element id.
+  // These enumerated values are used in metrics, and must not be renumbered.
+  // New values must be added to the end of the list increasing kMaxValue, and
+  // obsolete values must be preserved.
+  enum class PropertyMutation {
+    kTransform = 0,
+    kOpacity = 1,
+    kFilter = 2,
+    kBackdropFilter = 3,
+    kMaxValue = kBackdropFilter
+  };
+  void ValidateEffectTreeMapping(ElementId, PropertyMutation);
+  void RequestCommitForPropertyMutationIfNeeded(PropertyMutation);
+
   void SetTransformMutated(ElementId element_id,
                            const gfx::Transform& transform);
   void SetOpacityMutated(ElementId element_id, float opacity);
   void SetFilterMutated(ElementId element_id, const FilterOperations& filters);
   void SetBackdropFilterMutated(ElementId element_id,
                                 const FilterOperations& backdrop_filters);
+  PropertyChangeForcesCommitCriteria property_change_forces_commit_criteria()
+      const {
+    return property_change_forces_commit_criteria_;
+  }
 
   int source_frame_number() const { return source_frame_number_; }
   void set_source_frame_number(int frame_number) {
@@ -293,7 +308,9 @@ class CC_EXPORT LayerTreeImpl {
   }
 
   gfx::PointF TotalScrollOffset() const;
+  gfx::PointF TotalScrollOffset(ElementId element_id) const;
   gfx::PointF TotalMaxScrollOffset() const;
+  gfx::PointF TotalMaxScrollOffset(ElementId element_id) const;
 
   void AddPresentationCallbacks(
       std::vector<PresentationTimeCallbackBuffer::Callback> callbacks);
@@ -369,6 +386,7 @@ class CC_EXPORT LayerTreeImpl {
   void PushPageScaleFromMainThread(float page_scale_factor,
                                    float min_page_scale_factor,
                                    float max_page_scale_factor);
+  const LayerSelection& selection() const { return selection_; }
   float current_page_scale_factor() const {
     return page_scale_factor()->Current(IsActiveTree());
   }
@@ -456,13 +474,6 @@ class CC_EXPORT LayerTreeImpl {
     return viewport_property_ids_;
   }
 
-  SyncedElasticOverscroll* elastic_overscroll() {
-    return elastic_overscroll_.get();
-  }
-  const SyncedElasticOverscroll* elastic_overscroll() const {
-    return elastic_overscroll_.get();
-  }
-
   SyncedBrowserControls* top_controls_shown_ratio() {
     return top_controls_shown_ratio_.get();
   }
@@ -474,9 +485,6 @@ class CC_EXPORT LayerTreeImpl {
   }
   const SyncedBrowserControls* bottom_controls_shown_ratio() const {
     return bottom_controls_shown_ratio_.get();
-  }
-  gfx::Vector2dF current_elastic_overscroll() const {
-    return elastic_overscroll()->Current(IsActiveTree());
   }
 
   void SetElementIdsForTesting();
@@ -496,6 +504,9 @@ class CC_EXPORT LayerTreeImpl {
   void set_needs_update_draw_properties() {
     needs_update_draw_properties_ = true;
   }
+  void clear_needs_update_draw_properties_for_testing() {
+    needs_update_draw_properties_ = false;
+  }
   bool needs_update_draw_properties() const {
     return needs_update_draw_properties_;
   }
@@ -510,10 +521,6 @@ class CC_EXPORT LayerTreeImpl {
   bool needs_surface_ranges_sync() const { return needs_surface_ranges_sync_; }
   void set_needs_surface_ranges_sync(bool needs_surface_ranges_sync) {
     needs_surface_ranges_sync_ = needs_surface_ranges_sync;
-  }
-
-  bool always_push_properties_on_picture_layers() const {
-    return always_push_properties_on_picture_layers_;
   }
 
   void ForceRedrawNextActivation() { next_activation_forces_redraw_ = true; }
@@ -548,6 +555,11 @@ class CC_EXPORT LayerTreeImpl {
   // These should be called by LayerImpl's ctor/dtor.
   void RegisterLayer(LayerImpl* layer);
   void UnregisterLayer(LayerImpl* layer);
+
+  // Reserve memory for the total number of layers that will be added
+  // with AddLayer(). This is only for performance reasons, and has no
+  // functional effect.
+  void ReserveLayers(size_t count);
 
   // Append a layer to the list.
   void AddLayer(std::unique_ptr<LayerImpl> layer);
@@ -594,6 +606,7 @@ class CC_EXPORT LayerTreeImpl {
   void DidModifyTilePriorities(bool pending_update_tiles = false);
 
   viz::ResourceId ResourceIdForUIResource(UIResourceId uid) const;
+  gfx::Size GetUIResourceSize(UIResourceId uid) const;
   void ProcessUIResourceRequestQueue();
 
   bool IsUIResourceOpaque(UIResourceId uid) const;
@@ -619,6 +632,12 @@ class CC_EXPORT LayerTreeImpl {
 
   LayerImpl* FindLayerThatIsHitByPoint(const gfx::PointF& screen_space_point);
 
+  LayerImpl* FindLayerThatIsHitByPointInTouchHandlerRegion(
+      const gfx::RectF& screen_space_touch_rect);
+
+  // TODO(crbug.com/355578906): This wrapper mostly exists because a lot of
+  // tests still use this variant of the function. Delete this once the
+  // references are updated.
   LayerImpl* FindLayerThatIsHitByPointInTouchHandlerRegion(
       const gfx::PointF& screen_space_point);
 
@@ -652,6 +671,10 @@ class CC_EXPORT LayerTreeImpl {
   // Compute the current selection handle location and visbility with respect to
   // the viewport.
   void GetViewportSelection(viz::Selection<gfx::SelectionBound>* selection);
+
+  const BrowserControlsParams& browser_controls_params() const {
+    return browser_controls_params_;
+  }
 
   bool browser_controls_shrink_blink_size() const {
     return browser_controls_params_.browser_controls_shrink_blink_size;
@@ -697,7 +720,9 @@ class CC_EXPORT LayerTreeImpl {
   std::unique_ptr<PendingPageScaleAnimation> TakePendingPageScaleAnimation();
 
   void AppendEventsMetricsFromMainThread(EventMetrics::List events_metrics);
+  void AppendEventMetricsFromRasterThread(EventMetrics::List event_metrics);
   EventMetrics::List TakeEventsMetrics();
+  EventMetrics::List TakeRasterEventsMetrics();
 
   // Requests that we force send RenderFrameMetadata with the next frame.
   void RequestForceSendMetadata() { force_send_metadata_request_ = true; }
@@ -779,6 +804,10 @@ class CC_EXPORT LayerTreeImpl {
     return events_metrics_from_main_thread_.size();
   }
 
+  size_t events_metrics_from_raster_thread_count_for_testing() const {
+    return event_metrics_from_raster_thread_.size();
+  }
+
   bool device_viewport_rect_changed() const {
     return device_viewport_rect_changed_;
   }
@@ -793,7 +822,7 @@ class CC_EXPORT LayerTreeImpl {
   // Returns all of the view transition requests stored so far, and empties
   // the internal list.
   std::vector<std::unique_ptr<ViewTransitionRequest>>
-  TakeViewTransitionRequests();
+  TakeViewTransitionRequests(bool should_set_needs_update_draw_properties);
 
   // Returns true if there are pending ViewTransition requests that need a draw.
   bool HasViewTransitionRequests() const;
@@ -802,10 +831,23 @@ class CC_EXPORT LayerTreeImpl {
   // output of the current frame.
   bool HasViewTransitionSaveRequest() const;
 
+  // Returns true if there is a HUD layer and it has animating contents.
+  bool IsAnimatingHUDContents() const;
+
+  void set_is_animating_hud_contents(bool is_animating_hud_contents) {
+    DCHECK(settings().trees_in_viz_in_viz_process);
+    is_animating_hud_contents_ = is_animating_hud_contents;
+  }
+
   // Returns a set of all view transition tokens that are currently in the
   // capture phase.
   base::flat_set<blink::ViewTransitionToken> GetCaptureViewTransitionTokens()
       const;
+
+  const std::vector<std::unique_ptr<ViewTransitionRequest>>&
+  view_transition_requests() const {
+    return view_transition_requests_;
+  }
 
   void UpdateAllScrollbarGeometriesForTesting() {
     UpdateAllScrollbarGeometries();
@@ -815,6 +857,12 @@ class CC_EXPORT LayerTreeImpl {
                                     const gfx::RectF&);
 
   void AddLayerNeedingUpdateDiscardableImageMap(PictureLayerImpl* layer);
+
+  void SetPageScaleFactorAndLimitsForDisplayTree(float page_scale_factor,
+                                                 float min_page_scale_factor,
+                                                 float max_page_scale_factor);
+
+  LayerTreeHostImpl* host_impl() { return host_impl_; }
 
   class CC_EXPORT DiscardableImageMapUpdater {
     STACK_ALLOCATED();
@@ -854,7 +902,7 @@ class CC_EXPORT LayerTreeImpl {
   void UpdateTransformAnimation(ElementId element_id, int transform_node_index);
   template <typename Functor>
   LayerImpl* FindLayerThatIsHitByPointInEventHandlerRegion(
-      const gfx::PointF& screen_space_point,
+      const gfx::RectF& screen_space_touch_rect,
       const Functor& func);
 
   // Update the geometries of all scrollbars (e.g., thumb size and position).
@@ -866,7 +914,7 @@ class CC_EXPORT LayerTreeImpl {
   viz::BeginFrameArgs created_begin_frame_args_;
   int source_frame_number_ = 0;
   BeginMainFrameTraceId trace_id_{0};
-  raw_ptr<HeadsUpDisplayLayerImpl, DanglingUntriaged> hud_layer_;
+  raw_ptr<HeadsUpDisplayLayerImpl> hud_layer_;
   PropertyTrees property_trees_;
   SkColor4f background_color_;
 
@@ -875,6 +923,9 @@ class CC_EXPORT LayerTreeImpl {
   LayerSelection selection_;
 
   scoped_refptr<SyncedScale> page_scale_factor_;
+
+  // The minimum and maximum page scale factor.  A value of 0 indicates that the
+  // limit is not enforced.
   float min_page_scale_factor_;
   float max_page_scale_factor_;
   float external_page_scale_factor_;
@@ -915,7 +966,17 @@ class CC_EXPORT LayerTreeImpl {
   // frame.
   bool force_send_metadata_request_ : 1 = false;
 
-  bool always_push_properties_on_picture_layers_ : 1 = false;
+  // This is only used in TreesInViz.
+  // It is Equivalent to LayerTreeImpl::hud_layer() &&
+  // LayerTreeImpl::hud_layer()->IsAnimatingHUDContents().
+  // It is always false in renderer process, but is wired to viz process
+  // and used to replace the above logic. This is because hud layers aren't
+  // deserialized as HeadsUoDisplayLayerImpl so LayerTreeImpl::hud_layer()
+  // always returns false in viz.
+  bool is_animating_hud_contents_ : 1 = false;
+
+  PropertyChangeForcesCommitCriteria property_change_forces_commit_criteria_ =
+      PropertyChangeForcesCommitCriteria::kNone;
 
   gfx::Rect device_viewport_rect_;
 
@@ -924,8 +985,6 @@ class CC_EXPORT LayerTreeImpl {
   // browser for the display cutout. It has been scaled to the size of physical
   // pixels.
   float max_safe_area_inset_bottom_ = 0;
-
-  scoped_refptr<SyncedElasticOverscroll> elastic_overscroll_;
 
   // TODO(wangxianzhu): Combine layers_ and layer_list_ when we remove
   // support of mask layers.
@@ -1003,6 +1062,8 @@ class CC_EXPORT LayerTreeImpl {
 
   // Event metrics that are reported back from the main thread.
   EventMetrics::List events_metrics_from_main_thread_;
+  // Event metrics that are reported back from the raster thread.
+  EventMetrics::List event_metrics_from_raster_thread_;
 
   std::unique_ptr<gfx::DelegatedInkMetadata> delegated_ink_metadata_;
 

@@ -1,7 +1,9 @@
 Name: Zstandard
 Short Name: zstd
 URL: https://github.com/facebook/zstd
-Version: ef2bf5781112a4cd6b62ac1817f7842bbdc7ea8f
+Version: N/A
+Revision: 1168da0e567960d50cba1b58c9b0ba047ece4733
+Update Mechanism: Manual
 License: BSD-3-Clause
 License File: src/LICENSE
 CPEPrefix: cpe:/a:facebook:zstandard:1.5.5

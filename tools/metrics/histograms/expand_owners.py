@@ -4,13 +4,15 @@
 
 """Functions for extracting emails and components from OWNERS files."""
 
-import extract_histograms
 import json
 import os
 import subprocess
 import sys
 import re
-import xml_utils
+
+import setup_modules
+
+import chromium_src.tools.metrics.common.xml_utils as xml_utils
 
 _EMAIL_PATTERN = r'^[\w\-\+\%\.]+\@[\w\-\+\%\.]+$'
 _OWNERS = 'OWNERS'

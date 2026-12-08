@@ -62,7 +62,7 @@ class HTMLSelectElementTest : public PageTestBase {
   bool FirstSelectIsConnectedAfterSelectMultiple(const Vector<int>& indices) {
     auto* select = To<HTMLSelectElement>(GetDocument().body()->firstChild());
     select->Focus();
-    select->SelectMultipleOptionsByPopup(indices);
+    select->SelectMultipleOptions(indices);
     return select->isConnected();
   }
 
@@ -70,21 +70,14 @@ class HTMLSelectElementTest : public PageTestBase {
     auto* select = To<HTMLSelectElement>(GetDocument().body()->firstChild());
     return select->InnerElement().textContent();
   }
-
- private:
-  bool original_delegates_flag_;
 };
 
 void HTMLSelectElementTest::SetUp() {
   PageTestBase::SetUp();
   GetDocument().SetMimeType(AtomicString("text/html"));
-  original_delegates_flag_ =
-      LayoutTheme::GetTheme().DelegatesMenuListRendering();
 }
 
 void HTMLSelectElementTest::TearDown() {
-  LayoutTheme::GetTheme().SetDelegatesMenuListRenderingForTesting(
-      original_delegates_flag_);
   PageTestBase::TearDown();
 }
 
@@ -182,7 +175,7 @@ TEST_F(HTMLSelectElementTest, RestoreUnmatchedFormControlState) {
 
   SetHtmlInnerHTML(R"HTML(
     <select id='sel'>
-    <option selected>Default</option>
+    <option id='1' selected>Default</option>
     <option id='2'>222</option>
     </select>
   )HTML");
@@ -202,8 +195,9 @@ TEST_F(HTMLSelectElementTest, RestoreUnmatchedFormControlState) {
 
   // Restore
   select->RestoreFormControlState(select_state);
-  EXPECT_EQ(-1, To<HTMLSelectElement>(element)->selectedIndex());
-  EXPECT_EQ(nullptr, To<HTMLSelectElement>(element)->OptionToBeShown());
+  EXPECT_EQ(0, To<HTMLSelectElement>(element)->selectedIndex());
+  EXPECT_EQ(GetElementById("1"),
+            To<HTMLSelectElement>(element)->OptionToBeShown());
 }
 
 TEST_F(HTMLSelectElementTest, VisibleBoundsInLocalRoot) {
@@ -490,8 +484,8 @@ TEST_F(HTMLSelectElementTest, SetRecalcListItemsByOptgroupRemoval) {
       "<select><optgroup><option>sub1</option><option>sub2</option></"
       "optgroup></select>");
   auto* select = To<HTMLSelectElement>(GetDocument().body()->firstChild());
-  select->setInnerHTML("");
-  // PASS if setInnerHTML didn't have a check failure.
+  select->SetInnerHTMLWithoutTrustedTypes("");
+  // PASS if SetInnerHTMLWithoutTrustedTypes didn't have a check failure.
 }
 
 TEST_F(HTMLSelectElementTest, ScrollToOptionAfterLayoutCrash) {
@@ -552,21 +546,20 @@ TEST_F(HTMLSelectElementTest, SlotAssignmentRecalcDuringOptionRemoval) {
 }
 
 // crbug.com/1060039
-TEST_F(HTMLSelectElementTest, SelectMultipleOptionsByPopup) {
+TEST_F(HTMLSelectElementTest, SelectMultipleOptions) {
   GetDocument().GetSettings()->SetScriptEnabled(true);
-  LayoutTheme::GetTheme().SetDelegatesMenuListRenderingForTesting(true);
 
   // Select the same set of options.
   {
     SetHtmlInnerHTML(
-        "<select multiple onchange='this.remove();'>"
+        "<select multiple size=1 onchange='this.remove();'>"
         "<option>o0</option><option>o1</option></select>");
     EXPECT_TRUE(FirstSelectIsConnectedAfterSelectMultiple(Vector<int>{}))
         << "Onchange handler should not be executed.";
   }
   {
     SetHtmlInnerHTML(
-        "<select multiple onchange='this.remove();'>"
+        "<select multiple size=1 onchange='this.remove();'>"
         "<option>o0</option><option selected>o1</option></select>");
     EXPECT_TRUE(FirstSelectIsConnectedAfterSelectMultiple(Vector<int>{1}))
         << "Onchange handler should not be executed.";
@@ -575,7 +568,7 @@ TEST_F(HTMLSelectElementTest, SelectMultipleOptionsByPopup) {
   // 0 old selected options -> 1+ selected options
   {
     SetHtmlInnerHTML(
-        "<select multiple onchange='this.remove();'>"
+        "<select multiple size=1 onchange='this.remove();'>"
         "<option>o0</option><option>o1</option></select>");
     EXPECT_FALSE(FirstSelectIsConnectedAfterSelectMultiple(Vector<int>{0}))
         << "Onchange handler should be executed.";
@@ -584,7 +577,7 @@ TEST_F(HTMLSelectElementTest, SelectMultipleOptionsByPopup) {
   // 1+ old selected options -> more selected options
   {
     SetHtmlInnerHTML(
-        "<select multiple onchange='this.remove();'>"
+        "<select multiple size=1 onchange='this.remove();'>"
         "<option>o0</option><option selected>o1</option></select>");
     EXPECT_FALSE(FirstSelectIsConnectedAfterSelectMultiple(Vector<int>{0, 1}))
         << "Onchange handler should be executed.";
@@ -593,7 +586,7 @@ TEST_F(HTMLSelectElementTest, SelectMultipleOptionsByPopup) {
   // 1+ old selected options -> 0 selected options
   {
     SetHtmlInnerHTML(
-        "<select multiple onchange='this.remove();'>"
+        "<select multiple size=1 onchange='this.remove();'>"
         "<option>o0</option><option selected>o1</option></select>");
     EXPECT_FALSE(FirstSelectIsConnectedAfterSelectMultiple(Vector<int>{}))
         << "Onchange handler should be executed.";
@@ -602,7 +595,7 @@ TEST_F(HTMLSelectElementTest, SelectMultipleOptionsByPopup) {
   // Multiple old selected options -> less selected options
   {
     SetHtmlInnerHTML(
-        "<select multiple onchange='this.remove();'>"
+        "<select multiple size=1 onchange='this.remove();'>"
         "<option selected>o0</option><option selected>o1</option></select>");
     EXPECT_FALSE(FirstSelectIsConnectedAfterSelectMultiple(Vector<int>{1}))
         << "Onchange handler should be executed.";
@@ -611,11 +604,21 @@ TEST_F(HTMLSelectElementTest, SelectMultipleOptionsByPopup) {
   // Check if the label is correctly updated.
   {
     SetHtmlInnerHTML(
-        "<select multiple>"
-        "<option selected>o0</option><option selected>o1</option></select>");
+        "<select multiple size=1>"
+        "<option selected size=1>o0</option><option "
+        "selected>o1</option></select>");
     EXPECT_EQ("2 selected", MenuListLabel());
     EXPECT_TRUE(FirstSelectIsConnectedAfterSelectMultiple(Vector<int>{1}));
     EXPECT_EQ("o1", MenuListLabel());
+  }
+
+  // 0 old selected options -> 1+ selected options (size attribute != 1)
+  {
+    SetHtmlInnerHTML(
+        "<select multiple onchange='this.remove();'>"
+        "<option>o0</option><option>o1</option></select>");
+    EXPECT_FALSE(FirstSelectIsConnectedAfterSelectMultiple(Vector<int>{0}))
+        << "Onchange handler should be executed.";
   }
 }
 
@@ -1083,6 +1086,27 @@ TEST_F(HTMLSelectElementTest, ListItemsNesting) {
   check_selects();
 }
 
+TEST_F(HTMLSelectElementTest, InnerElementOverflow) {
+  SetHtmlInnerHTML(R"HTML(
+    <!DOCTYPE html>
+    <select id=select>
+      <option>option</option>
+    </select>
+  )HTML");
+  HTMLSelectElement* select = To<HTMLSelectElement>(GetElementById("select"));
+  Element& inner_element = select->InnerElement();
+
+  GetDocument().UpdateStyleAndLayoutTree();
+  EXPECT_EQ(inner_element.GetComputedStyle()->OverflowX(), EOverflow::kVisible);
+  EXPECT_EQ(inner_element.GetComputedStyle()->OverflowY(), EOverflow::kVisible);
+
+  select->SetInlineStyleProperty(CSSPropertyID::kTextOverflow,
+                                 CSSValueID::kEllipsis);
+  GetDocument().UpdateStyleAndLayoutTree();
+  EXPECT_EQ(inner_element.GetComputedStyle()->OverflowX(), EOverflow::kHidden);
+  EXPECT_EQ(inner_element.GetComputedStyle()->OverflowY(), EOverflow::kHidden);
+}
+
 class HTMLSelectElementSimTest : public SimTest {};
 
 TEST_F(HTMLSelectElementSimTest, DialogModeBaseSelectAddAllowedButton) {
@@ -1204,30 +1228,5 @@ TEST_F(HTMLSelectElementSimTest, DialogModeBaseSelectNestedButton) {
 
   ASSERT_FALSE(select->IsInDialogMode());
 }
-
-class HTMLSelectElementUATest : public HTMLSelectElementTest,
-                                public testing::WithParamInterface<bool>,
-                                public ScopedCSSLogicalOverflowForTest {
- public:
-  HTMLSelectElementUATest() : ScopedCSSLogicalOverflowForTest(GetParam()) {}
-};
-
-TEST_P(HTMLSelectElementUATest, OverflowStyle) {
-  CSSDefaultStyleSheets::Instance().PrepareForLeakDetection();
-  SetHtmlInnerHTML(R"HTML(
-    <select id="target" multiple></select>
-  )HTML");
-
-  HTMLSelectElement* select = To<HTMLSelectElement>(GetElementById("target"));
-  if (select->UsesMenuList()) {
-    // The UA styles won't apply when the menu list rendering is delegated.
-    return;
-  }
-  GetDocument().UpdateStyleAndLayoutTree();
-  EXPECT_EQ(select->ComputedStyleRef().OverflowX(), EOverflow::kHidden);
-  EXPECT_EQ(select->ComputedStyleRef().OverflowY(), EOverflow::kScroll);
-}
-
-INSTANTIATE_TEST_SUITE_P(All, HTMLSelectElementUATest, ::testing::Bool());
 
 }  // namespace blink

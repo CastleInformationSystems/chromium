@@ -440,7 +440,7 @@ GLuint GLES2Implementation::CreateProgram() {
   GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glCreateProgram(" << ")");
   GLuint client_id;
   GetIdHandler(SharedIdNamespaces::kProgramsAndShaders)
-      ->MakeIds(this, 0, 1, &client_id);
+      ->MakeIds(this, 1, &client_id);
   helper_->CreateProgram(client_id);
   GPU_CLIENT_LOG("returned " << client_id);
   CheckGLError();
@@ -453,7 +453,7 @@ GLuint GLES2Implementation::CreateShader(GLenum type) {
                      << GLES2Util::GetStringShaderType(type) << ")");
   GLuint client_id;
   GetIdHandler(SharedIdNamespaces::kProgramsAndShaders)
-      ->MakeIds(this, 0, 1, &client_id);
+      ->MakeIds(this, 1, &client_id);
   helper_->CreateShader(type, client_id);
   GPU_CLIENT_LOG("returned " << client_id);
   CheckGLError();
@@ -517,8 +517,9 @@ void GLES2Implementation::DeleteProgram(GLuint program) {
   GPU_CLIENT_SINGLE_THREAD_CHECK();
   GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glDeleteProgram(" << program
                      << ")");
-  if (program == 0)
+  if (program == 0) {
     return;
+  }
   DeleteProgramHelper(program);
   CheckGLError();
 }
@@ -571,8 +572,9 @@ void GLES2Implementation::DeleteSamplers(GLsizei n, const GLuint* samplers) {
 void GLES2Implementation::DeleteSync(GLsync sync) {
   GPU_CLIENT_SINGLE_THREAD_CHECK();
   GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glDeleteSync(" << sync << ")");
-  if (sync == 0)
+  if (sync == 0) {
     return;
+  }
   DeleteSyncHelper(sync);
   CheckGLError();
 }
@@ -580,8 +582,9 @@ void GLES2Implementation::DeleteSync(GLsync sync) {
 void GLES2Implementation::DeleteShader(GLuint shader) {
   GPU_CLIENT_SINGLE_THREAD_CHECK();
   GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glDeleteShader(" << shader << ")");
-  if (shader == 0)
+  if (shader == 0) {
     return;
+  }
   DeleteShaderHelper(shader);
   CheckGLError();
 }
@@ -677,7 +680,7 @@ GLsync GLES2Implementation::FenceSync(GLenum condition, GLbitfield flags) {
     return 0;
   }
   GLuint client_id;
-  GetIdHandler(SharedIdNamespaces::kSyncs)->MakeIds(this, 0, 1, &client_id);
+  GetIdHandler(SharedIdNamespaces::kSyncs)->MakeIds(this, 1, &client_id);
   helper_->FenceSync(client_id);
   GPU_CLIENT_LOG("returned " << client_id);
   CheckGLError();
@@ -745,11 +748,9 @@ void GLES2Implementation::GenBuffers(GLsizei n, GLuint* buffers) {
     return;
   }
   GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GetIdHandler(SharedIdNamespaces::kBuffers)->MakeIds(this, 0, n, buffers);
+  GetIdHandler(SharedIdNamespaces::kBuffers)->MakeIds(this, n, buffers);
   GenBuffersHelper(n, buffers);
   helper_->GenBuffersImmediate(n, buffers);
-  if (share_group_->bind_generates_resource())
-    helper_->CommandBufferHelper::Flush();
   GPU_CLIENT_LOG_CODE_BLOCK({
     for (GLsizei i = 0; i < n; ++i) {
       GPU_CLIENT_LOG("  " << i << ": " << buffers[i]);
@@ -775,8 +776,9 @@ void GLES2Implementation::GenFramebuffers(GLsizei n, GLuint* framebuffers) {
   }
   GPU_CLIENT_SINGLE_THREAD_CHECK();
   IdAllocator* id_allocator = GetIdAllocator(IdNamespaces::kFramebuffers);
-  for (GLsizei ii = 0; ii < n; ++ii)
+  for (GLsizei ii = 0; ii < n; ++ii) {
     framebuffers[ii] = id_allocator->AllocateID();
+  }
   GenFramebuffersHelper(n, framebuffers);
   helper_->GenFramebuffersImmediate(n, framebuffers);
   GPU_CLIENT_LOG_CODE_BLOCK({
@@ -796,11 +798,9 @@ void GLES2Implementation::GenRenderbuffers(GLsizei n, GLuint* renderbuffers) {
   }
   GPU_CLIENT_SINGLE_THREAD_CHECK();
   GetIdHandler(SharedIdNamespaces::kRenderbuffers)
-      ->MakeIds(this, 0, n, renderbuffers);
+      ->MakeIds(this, n, renderbuffers);
   GenRenderbuffersHelper(n, renderbuffers);
   helper_->GenRenderbuffersImmediate(n, renderbuffers);
-  if (share_group_->bind_generates_resource())
-    helper_->CommandBufferHelper::Flush();
   GPU_CLIENT_LOG_CODE_BLOCK({
     for (GLsizei i = 0; i < n; ++i) {
       GPU_CLIENT_LOG("  " << i << ": " << renderbuffers[i]);
@@ -817,11 +817,9 @@ void GLES2Implementation::GenSamplers(GLsizei n, GLuint* samplers) {
     return;
   }
   GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GetIdHandler(SharedIdNamespaces::kSamplers)->MakeIds(this, 0, n, samplers);
+  GetIdHandler(SharedIdNamespaces::kSamplers)->MakeIds(this, n, samplers);
   GenSamplersHelper(n, samplers);
   helper_->GenSamplersImmediate(n, samplers);
-  if (share_group_->bind_generates_resource())
-    helper_->CommandBufferHelper::Flush();
   GPU_CLIENT_LOG_CODE_BLOCK({
     for (GLsizei i = 0; i < n; ++i) {
       GPU_CLIENT_LOG("  " << i << ": " << samplers[i]);
@@ -838,11 +836,9 @@ void GLES2Implementation::GenTextures(GLsizei n, GLuint* textures) {
     return;
   }
   GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GetIdHandler(SharedIdNamespaces::kTextures)->MakeIds(this, 0, n, textures);
+  GetIdHandler(SharedIdNamespaces::kTextures)->MakeIds(this, n, textures);
   GenTexturesHelper(n, textures);
   helper_->GenTexturesImmediate(n, textures);
-  if (share_group_->bind_generates_resource())
-    helper_->CommandBufferHelper::Flush();
   GPU_CLIENT_LOG_CODE_BLOCK({
     for (GLsizei i = 0; i < n; ++i) {
       GPU_CLIENT_LOG("  " << i << ": " << textures[i]);
@@ -860,8 +856,9 @@ void GLES2Implementation::GenTransformFeedbacks(GLsizei n, GLuint* ids) {
   }
   GPU_CLIENT_SINGLE_THREAD_CHECK();
   IdAllocator* id_allocator = GetIdAllocator(IdNamespaces::kTransformFeedbacks);
-  for (GLsizei ii = 0; ii < n; ++ii)
+  for (GLsizei ii = 0; ii < n; ++ii) {
     ids[ii] = id_allocator->AllocateID();
+  }
   GenTransformFeedbacksHelper(n, ids);
   helper_->GenTransformFeedbacksImmediate(n, ids);
   GPU_CLIENT_LOG_CODE_BLOCK({
@@ -893,36 +890,6 @@ void GLES2Implementation::GetBooleanv(GLenum pname, GLboolean* params) {
     return;
   }
   result->CopyResult(params);
-  GPU_CLIENT_LOG_CODE_BLOCK({
-    for (int32_t i = 0; i < result->GetNumResults(); ++i) {
-      GPU_CLIENT_LOG("  " << i << ": " << result->GetData()[i]);
-    }
-  });
-  CheckGLError();
-}
-void GLES2Implementation::GetBooleani_v(GLenum pname,
-                                        GLuint index,
-                                        GLboolean* data) {
-  GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GPU_CLIENT_VALIDATE_DESTINATION_INITALIZATION(GLboolean, data);
-  GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glGetBooleani_v("
-                     << GLES2Util::GetStringIndexedGLState(pname) << ", "
-                     << index << ", " << static_cast<const void*>(data) << ")");
-  TRACE_EVENT0("gpu", "GLES2Implementation::GetBooleani_v");
-  if (GetBooleani_vHelper(pname, index, data)) {
-    return;
-  }
-  typedef cmds::GetBooleani_v::Result Result;
-  ScopedResultPtr<Result> result = GetResultAs<Result>();
-  if (!result) {
-    return;
-  }
-  result->SetNumResults(0);
-  helper_->GetBooleani_v(pname, index, GetResultShmId(), result.offset());
-  if (!WaitForCmd()) {
-    return;
-  }
-  result->CopyResult(data);
   GPU_CLIENT_LOG_CODE_BLOCK({
     for (int32_t i = 0; i < result->GetNumResults(); ++i) {
       GPU_CLIENT_LOG("  " << i << ": " << result->GetData()[i]);
@@ -3047,8 +3014,9 @@ void GLES2Implementation::GenQueriesEXT(GLsizei n, GLuint* queries) {
   }
   GPU_CLIENT_SINGLE_THREAD_CHECK();
   IdAllocator* id_allocator = GetIdAllocator(IdNamespaces::kQueries);
-  for (GLsizei ii = 0; ii < n; ++ii)
+  for (GLsizei ii = 0; ii < n; ++ii) {
     queries[ii] = id_allocator->AllocateID();
+  }
   GenQueriesEXTHelper(n, queries);
   helper_->GenQueriesEXTImmediate(n, queries);
   GPU_CLIENT_LOG_CODE_BLOCK({
@@ -3107,8 +3075,9 @@ void GLES2Implementation::GenVertexArraysOES(GLsizei n, GLuint* arrays) {
   }
   GPU_CLIENT_SINGLE_THREAD_CHECK();
   IdAllocator* id_allocator = GetIdAllocator(IdNamespaces::kVertexArrays);
-  for (GLsizei ii = 0; ii < n; ++ii)
+  for (GLsizei ii = 0; ii < n; ++ii) {
     arrays[ii] = id_allocator->AllocateID();
+  }
   GenVertexArraysOESHelper(n, arrays);
   helper_->GenVertexArraysOESImmediate(n, arrays);
   GPU_CLIENT_LOG_CODE_BLOCK({
@@ -3184,96 +3153,6 @@ void GLES2Implementation::FramebufferParameteri(GLenum target,
                      << GLES2Util::GetStringFramebufferParameter(pname) << ", "
                      << param << ")");
   helper_->FramebufferParameteri(target, pname, param);
-  CheckGLError();
-}
-
-void GLES2Implementation::BindImageTexture(GLuint unit,
-                                           GLuint texture,
-                                           GLint level,
-                                           GLboolean layered,
-                                           GLint layer,
-                                           GLenum access,
-                                           GLenum format) {
-  GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glBindImageTexture(" << unit
-                     << ", " << texture << ", " << level << ", "
-                     << GLES2Util::GetStringBool(layered) << ", " << layer
-                     << ", " << GLES2Util::GetStringEnum(access) << ", "
-                     << GLES2Util::GetStringEnum(format) << ")");
-  helper_->BindImageTexture(unit, texture, level, layered, layer, access,
-                            format);
-  CheckGLError();
-}
-
-void GLES2Implementation::DispatchCompute(GLuint num_groups_x,
-                                          GLuint num_groups_y,
-                                          GLuint num_groups_z) {
-  GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glDispatchCompute(" << num_groups_x
-                     << ", " << num_groups_y << ", " << num_groups_z << ")");
-  helper_->DispatchCompute(num_groups_x, num_groups_y, num_groups_z);
-  CheckGLError();
-}
-
-void GLES2Implementation::DispatchComputeIndirect(GLintptr offset) {
-  GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glDispatchComputeIndirect("
-                     << offset << ")");
-  if (offset < 0) {
-    SetGLError(GL_INVALID_VALUE, "glDispatchComputeIndirect", "offset < 0");
-    return;
-  }
-  helper_->DispatchComputeIndirect(offset);
-  CheckGLError();
-}
-
-void GLES2Implementation::GetProgramInterfaceiv(GLuint program,
-                                                GLenum program_interface,
-                                                GLenum pname,
-                                                GLint* params) {
-  GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GPU_CLIENT_VALIDATE_DESTINATION_INITALIZATION(GLint, params);
-  GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glGetProgramInterfaceiv("
-                     << program << ", "
-                     << GLES2Util::GetStringEnum(program_interface) << ", "
-                     << GLES2Util::GetStringEnum(pname) << ", "
-                     << static_cast<const void*>(params) << ")");
-  TRACE_EVENT0("gpu", "GLES2Implementation::GetProgramInterfaceiv");
-  if (GetProgramInterfaceivHelper(program, program_interface, pname, params)) {
-    return;
-  }
-  typedef cmds::GetProgramInterfaceiv::Result Result;
-  ScopedResultPtr<Result> result = GetResultAs<Result>();
-  if (!result) {
-    return;
-  }
-  result->SetNumResults(0);
-  helper_->GetProgramInterfaceiv(program, program_interface, pname,
-                                 GetResultShmId(), result.offset());
-  if (!WaitForCmd()) {
-    return;
-  }
-  result->CopyResult(params);
-  GPU_CLIENT_LOG_CODE_BLOCK({
-    for (int32_t i = 0; i < result->GetNumResults(); ++i) {
-      GPU_CLIENT_LOG("  " << i << ": " << result->GetData()[i]);
-    }
-  });
-  CheckGLError();
-}
-void GLES2Implementation::MemoryBarrierEXT(GLbitfield barriers) {
-  GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glMemoryBarrierEXT(" << barriers
-                     << ")");
-  helper_->MemoryBarrierEXT(barriers);
-  CheckGLError();
-}
-
-void GLES2Implementation::MemoryBarrierByRegion(GLbitfield barriers) {
-  GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GPU_CLIENT_LOG("[" << GetLogPrefix() << "] glMemoryBarrierByRegion("
-                     << barriers << ")");
-  helper_->MemoryBarrierByRegion(barriers);
   CheckGLError();
 }
 
@@ -3595,7 +3474,7 @@ void GLES2Implementation::CopySharedImageToTextureINTERNAL(
     GLint src_y,
     GLsizei width,
     GLsizei height,
-    GLboolean flip_y,
+    GLboolean is_dst_origin_top_left,
     const GLbyte* src_mailbox) {
   GPU_CLIENT_SINGLE_THREAD_CHECK();
   GPU_CLIENT_LOG(
@@ -3603,7 +3482,7 @@ void GLES2Implementation::CopySharedImageToTextureINTERNAL(
           << texture << ", " << GLES2Util::GetStringEnum(target) << ", "
           << internal_format << ", " << GLES2Util::GetStringEnum(type) << ", "
           << src_x << ", " << src_y << ", " << width << ", " << height << ", "
-          << GLES2Util::GetStringBool(flip_y) << ", "
+          << GLES2Util::GetStringBool(is_dst_origin_top_left) << ", "
           << static_cast<const void*>(src_mailbox) << ")");
   uint32_t count = 16;
   for (uint32_t ii = 0; ii < count; ++ii) {
@@ -3621,7 +3500,7 @@ void GLES2Implementation::CopySharedImageToTextureINTERNAL(
   }
   helper_->CopySharedImageToTextureINTERNALImmediate(
       texture, target, internal_format, type, src_x, src_y, width, height,
-      flip_y, src_mailbox);
+      is_dst_origin_top_left, src_mailbox);
   CheckGLError();
 }
 
@@ -3693,13 +3572,15 @@ void GLES2Implementation::ProvokingVertexANGLE(GLenum provokeMode) {
 
 void GLES2Implementation::FramebufferMemorylessPixelLocalStorageANGLE(
     GLint plane,
-    GLenum internalformat) {
+    GLenum internalformat,
+    GLbitfield usage) {
   GPU_CLIENT_SINGLE_THREAD_CHECK();
-  GPU_CLIENT_LOG("[" << GetLogPrefix()
-                     << "] glFramebufferMemorylessPixelLocalStorageANGLE("
-                     << plane << ", "
-                     << GLES2Util::GetStringEnum(internalformat) << ")");
-  helper_->FramebufferMemorylessPixelLocalStorageANGLE(plane, internalformat);
+  GPU_CLIENT_LOG(
+      "[" << GetLogPrefix()
+          << "] glFramebufferMemorylessPixelLocalStorageANGLE(" << plane << ", "
+          << GLES2Util::GetStringEnum(internalformat) << ", " << usage << ")");
+  helper_->FramebufferMemorylessPixelLocalStorageANGLE(plane, internalformat,
+                                                       usage);
   CheckGLError();
 }
 
@@ -3707,14 +3588,15 @@ void GLES2Implementation::FramebufferTexturePixelLocalStorageANGLE(
     GLint plane,
     GLuint backingtexture,
     GLint level,
-    GLint layer) {
+    GLint layer,
+    GLbitfield usage) {
   GPU_CLIENT_SINGLE_THREAD_CHECK();
   GPU_CLIENT_LOG("[" << GetLogPrefix()
                      << "] glFramebufferTexturePixelLocalStorageANGLE(" << plane
                      << ", " << backingtexture << ", " << level << ", " << layer
-                     << ")");
+                     << ", " << usage << ")");
   helper_->FramebufferTexturePixelLocalStorageANGLE(plane, backingtexture,
-                                                    level, layer);
+                                                    level, layer, usage);
   CheckGLError();
 }
 
@@ -3805,6 +3687,14 @@ void GLES2Implementation::EndPixelLocalStorageANGLE(GLsizei count,
     return;
   }
   helper_->EndPixelLocalStorageANGLEImmediate(count, storeops);
+  CheckGLError();
+}
+
+void GLES2Implementation::EndPixelLocalStorageImplicitANGLE() {
+  GPU_CLIENT_SINGLE_THREAD_CHECK();
+  GPU_CLIENT_LOG("[" << GetLogPrefix()
+                     << "] glEndPixelLocalStorageImplicitANGLE(" << ")");
+  helper_->EndPixelLocalStorageImplicitANGLE();
   CheckGLError();
 }
 

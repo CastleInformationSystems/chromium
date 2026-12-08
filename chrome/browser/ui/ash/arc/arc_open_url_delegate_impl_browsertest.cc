@@ -8,18 +8,21 @@
 #include <memory>
 #include <string>
 
+#include "ash/constants/webui_url_constants.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
 #include "ash/webui/system_apps/public/system_web_app_type.h"
 #include "base/run_loop.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
+#include "chrome/browser/apps/link_capturing/link_capturing_feature_test_support.h"
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
 #include "chrome/browser/chromeos/arc/arc_web_contents_data.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/settings_window_manager_chromeos.h"
 #include "chrome/browser/ui/web_applications/test/web_app_navigation_browsertest.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
@@ -30,6 +33,7 @@
 #include "components/services/app_service/public/cpp/share_target.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
@@ -40,11 +44,12 @@ using arc::mojom::ChromePage;
 
 // Return the number of windows that hosts OS Settings.
 size_t GetNumberOfSettingsWindows() {
-  return std::ranges::count_if(*BrowserList::GetInstance(),
-                               [](Browser* browser) {
-                                 return ash::IsBrowserForSystemWebApp(
-                                     browser, ash::SystemWebAppType::SETTINGS);
-                               });
+  auto settings_browsers =
+      ui_test_utils::FindMatchingBrowsers([](BrowserWindowInterface* browser) {
+        return ash::IsBrowserForSystemWebApp(browser,
+                                             ash::SystemWebAppType::SETTINGS);
+      });
+  return settings_browsers.size();
 }
 
 // Give the underlying function a clearer name.
@@ -54,11 +59,25 @@ Browser* GetLastActiveBrowser() {
 
 using ArcOpenUrlDelegateImplBrowserTest = InProcessBrowserTest;
 
-using ArcOpenUrlDelegateImplWebAppBrowserTest =
-    web_app::WebAppNavigationBrowserTest;
+class ArcOpenUrlDelegateImplWebAppBrowserTest
+    : public web_app::WebAppNavigationBrowserTest,
+      public testing::WithParamInterface<
+          apps::test::LinkCapturingFeatureVersion> {
+ public:
+  ArcOpenUrlDelegateImplWebAppBrowserTest() {
+    features_list_.InitWithFeaturesAndParameters(
+        apps::test::GetFeaturesToEnableLinkCapturingUX(GetParam()), {});
+  }
 
-IN_PROC_BROWSER_TEST_F(ArcOpenUrlDelegateImplWebAppBrowserTest, OpenWebApp) {
+ private:
+  base::test::ScopedFeatureList features_list_;
+};
+
+IN_PROC_BROWSER_TEST_P(ArcOpenUrlDelegateImplWebAppBrowserTest, OpenWebApp) {
   InstallTestWebApp();
+  // Enabling link capturing to ensure it doesn't interfere.
+  ASSERT_EQ(apps::test::EnableLinkCapturingByUser(profile(), test_web_app_id()),
+            base::ok());
   const GURL app_url = https_server().GetURL(GetAppUrlHost(), GetAppUrlPath());
   const char* key =
       arc::ArcWebContentsData::ArcWebContentsData::kArcTransitionFlag;
@@ -95,57 +114,7 @@ IN_PROC_BROWSER_TEST_F(ArcOpenUrlDelegateImplWebAppBrowserTest, OpenWebApp) {
   }
 }
 
-void TestOpenSettingFromArc(Browser* browser,
-                            ChromePage page,
-                            const GURL& expected_url,
-                            bool expected_setting_window) {
-  // Install the Settings App.
-  ash::SystemWebAppManager::GetForTest(browser->profile())
-      ->InstallSystemAppsForTesting();
-
-  ui_test_utils::BrowserChangeObserver browser_opened(
-      nullptr, ui_test_utils::BrowserChangeObserver::ChangeType::kAdded);
-  ArcOpenUrlDelegateImpl::GetForTesting()->OpenChromePageFromArc(page);
-  if (expected_setting_window) {
-    browser_opened.Wait();
-  }
-
-  EXPECT_EQ(expected_setting_window ? 1ul : 0ul, GetNumberOfSettingsWindows());
-
-  // The right settings are loaded (not just the settings main page).
-  content::WebContents* contents =
-      GetLastActiveBrowser()->tab_strip_model()->GetActiveWebContents();
-  EXPECT_EQ(expected_url, contents->GetVisibleURL());
-}
-
-IN_PROC_BROWSER_TEST_F(ArcOpenUrlDelegateImplBrowserTest,
-                       OpenOSSettingsAppFromArc) {
-  // Opening a browser setting should not open the OS setting window.
-  TestOpenSettingFromArc(
-      browser(), ChromePage::AUTOFILL,
-      GURL("chrome://settings/").Resolve(chrome::kAutofillSubPage),
-      /*expected_setting_window=*/false);
-
-  // But opening an OS setting should open the OS setting window.
-  TestOpenSettingFromArc(
-      browser(), ChromePage::POWER,
-      GURL("chrome://os-settings/")
-          .Resolve(chromeos::settings::mojom::kPowerSubpagePath),
-      /*expected_setting_window=*/true);
-}
-
-IN_PROC_BROWSER_TEST_F(ArcOpenUrlDelegateImplBrowserTest, OpenAboutChromePage) {
-  // Opening an about: chrome page opens a new tab, and not the Settings window.
-  ArcOpenUrlDelegateImpl::GetForTesting()->OpenChromePageFromArc(
-      ChromePage::ABOUTHISTORY);
-  EXPECT_EQ(0u, GetNumberOfSettingsWindows());
-
-  content::WebContents* contents =
-      GetLastActiveBrowser()->tab_strip_model()->GetActiveWebContents();
-  EXPECT_EQ(GURL(chrome::kChromeUIHistoryURL), contents->GetVisibleURL());
-}
-
-IN_PROC_BROWSER_TEST_F(ArcOpenUrlDelegateImplWebAppBrowserTest,
+IN_PROC_BROWSER_TEST_P(ArcOpenUrlDelegateImplWebAppBrowserTest,
                        OpenAppWithIntent) {
   ASSERT_TRUE(https_server().Start());
   const GURL app_url = https_server().GetURL(GetAppUrlHost(), GetAppUrlPath());
@@ -165,6 +134,8 @@ IN_PROC_BROWSER_TEST_F(ArcOpenUrlDelegateImplWebAppBrowserTest,
   web_app_info->share_target = share_target;
   std::string id =
       web_app::test::InstallWebApp(profile(), std::move(web_app_info));
+  // Enabling link capturing to ensure it doesn't interfere.
+  ASSERT_EQ(apps::test::EnableLinkCapturingByUser(profile(), id), base::ok());
 
   const char* arc_transition_key =
       arc::ArcWebContentsData::ArcWebContentsData::kArcTransitionFlag;
@@ -235,6 +206,64 @@ IN_PROC_BROWSER_TEST_F(ArcOpenUrlDelegateImplWebAppBrowserTest,
   }
 }
 
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    ArcOpenUrlDelegateImplWebAppBrowserTest,
+    testing::Values(apps::test::LinkCapturingFeatureVersion::kV1DefaultOff,
+                    apps::test::LinkCapturingFeatureVersion::kV2DefaultOff,
+                    apps::test::LinkCapturingFeatureVersion::
+                        kV2DefaultOffCaptureExistingFrames),
+    apps::test::LinkCapturingVersionToString);
+
+void TestOpenSettingFromArc(Browser* browser,
+                            ChromePage page,
+                            const GURL& expected_url,
+                            bool expected_setting_window) {
+  // Install the Settings App.
+  ash::SystemWebAppManager::GetForTest(browser->profile())
+      ->InstallSystemAppsForTesting();
+
+  ui_test_utils::BrowserCreatedObserver browser_created_observer;
+  ArcOpenUrlDelegateImpl::GetForTesting()->OpenChromePageFromArc(page);
+  if (expected_setting_window) {
+    browser_created_observer.Wait();
+  }
+
+  EXPECT_EQ(expected_setting_window ? 1ul : 0ul, GetNumberOfSettingsWindows());
+
+  // The right settings are loaded (not just the settings main page).
+  content::WebContents* contents =
+      GetLastActiveBrowser()->tab_strip_model()->GetActiveWebContents();
+  EXPECT_EQ(expected_url, contents->GetVisibleURL());
+}
+
+IN_PROC_BROWSER_TEST_F(ArcOpenUrlDelegateImplBrowserTest,
+                       OpenOSSettingsAppFromArc) {
+  // Opening a browser setting should not open the OS setting window.
+  TestOpenSettingFromArc(
+      browser(), ChromePage::AUTOFILL,
+      GURL("chrome://settings/").Resolve(chrome::kAutofillSubPage),
+      /*expected_setting_window=*/false);
+
+  // But opening an OS setting should open the OS setting window.
+  TestOpenSettingFromArc(
+      browser(), ChromePage::POWER,
+      GURL("chrome://os-settings/")
+          .Resolve(chromeos::settings::mojom::kPowerSubpagePath),
+      /*expected_setting_window=*/true);
+}
+
+IN_PROC_BROWSER_TEST_F(ArcOpenUrlDelegateImplBrowserTest, OpenAboutChromePage) {
+  // Opening an about: chrome page opens a new tab, and not the Settings window.
+  ArcOpenUrlDelegateImpl::GetForTesting()->OpenChromePageFromArc(
+      ChromePage::ABOUTHISTORY);
+  EXPECT_EQ(0u, GetNumberOfSettingsWindows());
+
+  content::WebContents* contents =
+      GetLastActiveBrowser()->tab_strip_model()->GetActiveWebContents();
+  EXPECT_EQ(GURL(chrome::kChromeUIHistoryURL), contents->GetVisibleURL());
+}
+
 void TestOpenChromePage(ChromePage page, const GURL& expected_url) {
   // Note: It is impossible currently to 'wait until done' for this method, as
   // it doesn't guarantee a new browser, web contents, or even navigation.
@@ -244,129 +273,91 @@ void TestOpenChromePage(ChromePage page, const GURL& expected_url) {
   EXPECT_EQ(expected_url, contents->GetVisibleURL());
 }
 
-class TestSettingsWindowManager : public chrome::SettingsWindowManager {
- public:
-  void ShowChromePageForProfile(Profile* profile,
-                                const GURL& gurl,
-                                int64_t display_id,
-                                apps::LaunchCallback callback) override {
-    last_navigation_url_ = gurl;
-    chrome::SettingsWindowManager::ShowChromePageForProfile(
-        profile, gurl, display_id, std::move(callback));
-  }
-  const GURL& last_navigation_url() { return last_navigation_url_; }
-
- private:
-  GURL last_navigation_url_;
-};
-
-void TestOpenOSSettingsChromePage(ChromePage page, const GURL& expected_url) {
-  TestSettingsWindowManager test_manager;
-  chrome::SettingsWindowManager::SetInstanceForTesting(&test_manager);
-
-  // Note: It is impossible currently to 'wait until done' for this method, as
-  // it doesn't guarantee a new browser, web contents, or even navigation.
-  ArcOpenUrlDelegateImpl::GetForTesting()->OpenChromePageFromArc(page);
-
-  EXPECT_EQ(expected_url, test_manager.last_navigation_url());
-
-  chrome::SettingsWindowManager::SetInstanceForTesting(nullptr);
-}
-
 void TestAllOSSettingPages(const GURL& base_url) {
-  TestOpenOSSettingsChromePage(ChromePage::MAIN, base_url);
-  TestOpenOSSettingsChromePage(
-      ChromePage::MULTIDEVICE,
-      base_url.Resolve(chromeos::settings::mojom::kMultiDeviceSectionPath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::WIFI,
-      base_url.Resolve(chromeos::settings::mojom::kWifiNetworksSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::POWER,
-      base_url.Resolve(chromeos::settings::mojom::kPowerSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::BLUETOOTH,
-      base_url.Resolve(
-          chromeos::settings::mojom::kBluetoothDevicesSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::DATETIME,
-      base_url.Resolve(
-          chromeos::settings::mojom::kSystemPreferencesSectionPath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::DISPLAY,
-      base_url.Resolve(chromeos::settings::mojom::kDisplaySubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::AUDIO,
-      base_url.Resolve(chromeos::settings::mojom::kAudioSubpagePath));
-  TestOpenOSSettingsChromePage(
+  // First request opens a new settings app.
+  content::CreateAndLoadWebContentsObserver app_loaded_observer;
+  ArcOpenUrlDelegateImpl::GetForTesting()->OpenChromePageFromArc(
+      ChromePage::MAIN);
+  auto* web_contents = app_loaded_observer.Wait();
+  EXPECT_EQ(web_contents->GetURL(), base_url);
+
+  // Following requests just override the existing app.
+  auto verify = [&](ChromePage page, const GURL& expected_url) {
+    content::TestNavigationObserver observer(web_contents);
+    ArcOpenUrlDelegateImpl::GetForTesting()->OpenChromePageFromArc(page);
+    observer.WaitForNavigationFinished();
+    EXPECT_EQ(expected_url, observer.last_navigation_url());
+  };
+
+  verify(ChromePage::MULTIDEVICE,
+         base_url.Resolve(chromeos::settings::mojom::kMultiDeviceSectionPath));
+  verify(ChromePage::WIFI,
+         base_url.Resolve(chromeos::settings::mojom::kWifiNetworksSubpagePath));
+  verify(ChromePage::POWER,
+         base_url.Resolve(chromeos::settings::mojom::kPowerSubpagePath));
+  verify(ChromePage::BLUETOOTH,
+         base_url.Resolve(
+             chromeos::settings::mojom::kBluetoothDevicesSubpagePath));
+  verify(ChromePage::DATETIME,
+         base_url.Resolve(
+             chromeos::settings::mojom::kSystemPreferencesSectionPath));
+  verify(ChromePage::DISPLAY,
+         base_url.Resolve(chromeos::settings::mojom::kDisplaySubpagePath));
+  verify(ChromePage::AUDIO,
+         base_url.Resolve(chromeos::settings::mojom::kAudioSubpagePath));
+  verify(
       ChromePage::PERDEVICEMOUSE,
       base_url.Resolve(chromeos::settings::mojom::kPerDeviceMouseSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::PERDEVICETOUCHPAD,
-      base_url.Resolve(
-          chromeos::settings::mojom::kPerDeviceTouchpadSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::PERDEVICEPOINTINGSTICK,
-      base_url.Resolve(
-          chromeos::settings::mojom::kPerDevicePointingStickSubpagePath));
-  TestOpenOSSettingsChromePage(
+  verify(ChromePage::PERDEVICETOUCHPAD,
+         base_url.Resolve(
+             chromeos::settings::mojom::kPerDeviceTouchpadSubpagePath));
+  verify(ChromePage::PERDEVICEPOINTINGSTICK,
+         base_url.Resolve(
+             chromeos::settings::mojom::kPerDevicePointingStickSubpagePath));
+  verify(
       ChromePage::HELP,
       base_url.Resolve(chromeos::settings::mojom::kAboutChromeOsSectionPath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::ACCOUNTS,
-      base_url.Resolve(
-          chromeos::settings::mojom::kManageOtherPeopleSubpagePathV2));
-  TestOpenOSSettingsChromePage(
-      ChromePage::BLUETOOTHDEVICES,
-      base_url.Resolve(
-          chromeos::settings::mojom::kBluetoothDevicesSubpagePath));
-  TestOpenOSSettingsChromePage(
+  verify(ChromePage::ACCOUNTS,
+         base_url.Resolve(
+             chromeos::settings::mojom::kManageOtherPeopleSubpagePathV2));
+  verify(ChromePage::BLUETOOTHDEVICES,
+         base_url.Resolve(
+             chromeos::settings::mojom::kBluetoothDevicesSubpagePath));
+  verify(
       ChromePage::CUPSPRINTERS,
       base_url.Resolve(chromeos::settings::mojom::kPrintingDetailsSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::KEYBOARDOVERLAY,
-      base_url.Resolve(chromeos::settings::mojom::kKeyboardSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::OSLANGUAGESINPUT,
-      base_url.Resolve(chromeos::settings::mojom::kInputSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::OSLANGUAGESLANGUAGES,
-      base_url.Resolve(chromeos::settings::mojom::kLanguagesSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::LOCKSCREEN,
-      base_url.Resolve(
-          chromeos::settings::mojom::kSecurityAndSignInSubpagePathV2));
-  TestOpenOSSettingsChromePage(
+  verify(ChromePage::KEYBOARDOVERLAY,
+         base_url.Resolve(chromeos::settings::mojom::kKeyboardSubpagePath));
+  verify(ChromePage::OSLANGUAGESINPUT,
+         base_url.Resolve(chromeos::settings::mojom::kInputSubpagePath));
+  verify(ChromePage::OSLANGUAGESLANGUAGES,
+         base_url.Resolve(chromeos::settings::mojom::kLanguagesSubpagePath));
+  verify(ChromePage::LOCKSCREEN,
+         base_url.Resolve(
+             chromeos::settings::mojom::kSecurityAndSignInSubpagePathV2));
+  verify(
       ChromePage::MANAGEACCESSIBILITY,
       base_url.Resolve(chromeos::settings::mojom::kAccessibilitySectionPath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::NETWORKSTYPEVPN,
-      base_url.Resolve(chromeos::settings::mojom::kVpnDetailsSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::POINTEROVERLAY,
-      base_url.Resolve(chromeos::settings::mojom::kPointersSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::SMARTPRIVACY,
-      base_url.Resolve(chromeos::settings::mojom::kSmartPrivacySubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::STORAGE,
-      base_url.Resolve(chromeos::settings::mojom::kStorageSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::MANAGEACCESSIBILITYTTS,
-      base_url.Resolve(chromeos::settings::mojom::kTextToSpeechSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::PRIVACYHUB,
-      base_url.Resolve(chromeos::settings::mojom::kPrivacyHubSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::PERDEVICEKEYBOARD,
-      base_url.Resolve(
-          chromeos::settings::mojom::kPerDeviceKeyboardSubpagePath));
-  TestOpenOSSettingsChromePage(
+  verify(ChromePage::NETWORKSTYPEVPN,
+         base_url.Resolve(chromeos::settings::mojom::kVpnDetailsSubpagePath));
+  verify(ChromePage::POINTEROVERLAY,
+         base_url.Resolve(chromeos::settings::mojom::kPointersSubpagePath));
+  verify(ChromePage::SMARTPRIVACY,
+         base_url.Resolve(chromeos::settings::mojom::kSmartPrivacySubpagePath));
+  verify(ChromePage::STORAGE,
+         base_url.Resolve(chromeos::settings::mojom::kStorageSubpagePath));
+  verify(ChromePage::MANAGEACCESSIBILITYTTS,
+         base_url.Resolve(chromeos::settings::mojom::kTextToSpeechSubpagePath));
+  verify(ChromePage::PRIVACYHUB,
+         base_url.Resolve(chromeos::settings::mojom::kPrivacyHubSubpagePath));
+  verify(ChromePage::PERDEVICEKEYBOARD,
+         base_url.Resolve(
+             chromeos::settings::mojom::kPerDeviceKeyboardSubpagePath));
+  verify(
       ChromePage::GRAPHICSTABLET,
       base_url.Resolve(chromeos::settings::mojom::kGraphicsTabletSubpagePath));
-  TestOpenOSSettingsChromePage(
-      ChromePage::NETWORKS,
-      base_url.Resolve(chromeos::settings::mojom::kNetworkSectionPath));
+  verify(ChromePage::NETWORKS,
+         base_url.Resolve(chromeos::settings::mojom::kNetworkSectionPath));
 }
 
 void TestAllBrowserSettingPages(const GURL& base_url) {
@@ -407,7 +398,7 @@ IN_PROC_BROWSER_TEST_F(ArcOpenUrlDelegateImplBrowserTest, TestOpenChromePage) {
   ash::SystemWebAppManager::GetForTest(browser()->profile())
       ->InstallSystemAppsForTesting();
 
-  TestAllOSSettingPages(GURL(chrome::kChromeUIOSSettingsURL));
+  TestAllOSSettingPages(GURL(ash::kChromeUIOSSettingsURL));
   TestAllBrowserSettingPages(GURL(chrome::kChromeUISettingsURL));
   TestAllAboutPages();
   // This is required to make sure that all pending launches are flushed through

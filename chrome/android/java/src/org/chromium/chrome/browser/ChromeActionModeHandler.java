@@ -4,7 +4,9 @@
 
 package org.chromium.chrome.browser;
 
-import android.content.Intent;
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.pm.ResolveInfo;
 import android.graphics.Rect;
 import android.os.Handler;
@@ -14,14 +16,14 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
 import org.chromium.base.PackageManagerUtils;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.firstrun.FirstRunStatus;
@@ -40,6 +42,7 @@ import org.chromium.components.browser_ui.share.ShareParams;
 import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.content_public.browser.ActionModeCallback;
 import org.chromium.content_public.browser.ActionModeCallbackHelper;
+import org.chromium.content_public.browser.SelectionMenuItem;
 import org.chromium.content_public.browser.SelectionPopupController;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.url.GURL;
@@ -47,13 +50,15 @@ import org.chromium.url.GURL;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /** A class that handles selection action mode for the active {@link Tab}. */
+@NullMarked
 public class ChromeActionModeHandler {
     /** Observes the active WebContents being initialized into a Tab. */
     private final Callback<WebContents> mInitWebContentsObserver;
 
-    private Tab mActiveTab;
+    private @Nullable Tab mActiveTab;
 
     /**
      * @param activityTabProvider {@link ActivityTabProvider} instance.
@@ -77,7 +82,7 @@ public class ChromeActionModeHandler {
                             SelectionPopupController.fromWebContents(webContents);
                     spc.setActionModeCallback(
                             new ChromeActionModeCallback(
-                                    mActiveTab,
+                                    assertNonNull(mActiveTab),
                                     webContents,
                                     searchCallback,
                                     showWebSearch,
@@ -89,7 +94,7 @@ public class ChromeActionModeHandler {
 
         new ActivityTabProvider.ActivityTabTabObserver(activityTabProvider) {
             @Override
-            public void onObservingDifferentTab(Tab tab, boolean hint) {
+            public void onObservingDifferentTab(@Nullable Tab tab) {
                 // ActivityTabProvider will null out the tab passed to onObservingDifferentTab when
                 // the tab is non-interactive (e.g. when entering the TabSwitcher), but in those
                 // cases we actually still want to use the most recently selected tab.
@@ -105,12 +110,14 @@ public class ChromeActionModeHandler {
 
             @Override
             public void onPageLoadStarted(Tab tab, GURL url) {
-                SelectionPopupController.fromWebContents(tab.getWebContents()).clearSelection();
+                SelectionPopupController.fromWebContents(assertNonNull(tab.getWebContents()))
+                        .clearSelection();
             }
 
             @Override
             public void onContentChanged(Tab tab) {
-                SelectionPopupController.fromWebContents(tab.getWebContents()).clearSelection();
+                SelectionPopupController.fromWebContents(assertNonNull(tab.getWebContents()))
+                        .clearSelection();
             }
         };
     }
@@ -203,14 +210,17 @@ public class ChromeActionModeHandler {
 
         private void showShareIph() {
             View view = mTab.getView();
+            assumeNonNull(view);
             int padding =
                     view.getResources()
                             .getDimensionPixelSize(R.dimen.iph_shared_highlighting_padding_top);
             Rect anchorRect = new Rect(view.getWidth() / 2, padding, view.getWidth() / 2, padding);
-            UserEducationHelper mUserEducationHelper =
+            UserEducationHelper userEducationHelper =
                     new UserEducationHelper(
-                            TabUtils.getActivity(mTab), mTab.getProfile(), new Handler());
-            mUserEducationHelper.requestShowIph(
+                            assertNonNull(TabUtils.getActivity(mTab)),
+                            mTab.getProfile(),
+                            new Handler());
+            userEducationHelper.requestShowIph(
                     new IphCommandBuilder(
                                     view.getResources(),
                                     FeatureConstants.SHARED_HIGHLIGHTING_BUILDER_FEATURE,
@@ -235,16 +245,10 @@ public class ChromeActionModeHandler {
         }
 
         @Override
-        public boolean onDropdownItemClicked(
-                int groupId,
-                int id,
-                @Nullable Intent intent,
-                @Nullable View.OnClickListener clickListener) {
+        public boolean onDropdownItemClicked(SelectionMenuItem item, boolean closeMenu) {
             boolean res =
-                    handleItemClick(id)
-                            || mHelper.onDropdownItemClicked(groupId, id, intent, clickListener);
-            // We will always dismiss the drop-down menu here.
-            mHelper.dismissMenu();
+                    handleItemClick(item.id) || mHelper.onDropdownItemClicked(item, closeMenu);
+            if (closeMenu) mHelper.dismissMenu();
             return res;
         }
 
@@ -256,7 +260,8 @@ public class ChromeActionModeHandler {
                             if (result != null && result) search(selectedText);
                         };
                 LocaleManager.getInstance()
-                        .showSearchEnginePromoIfNeeded(TabUtils.getActivity(mTab), callback);
+                        .showSearchEnginePromoIfNeeded(
+                                assertNonNull(TabUtils.getActivity(mTab)), callback);
                 mHelper.dismissMenu();
                 return true;
             } else if (mShareDelegateSupplier.get() != null
@@ -265,11 +270,12 @@ public class ChromeActionModeHandler {
                 RecordHistogram.deprecatedRecordMediumTimesHistogram(
                         "ContextMenu.TimeToSelectShare",
                         System.currentTimeMillis() - mContextMenuStartTime);
+                mHelper.dismissMenu();
                 mShareDelegateSupplier
                         .get()
                         .share(
                                 new ShareParams.Builder(
-                                                mTab.getWindowAndroid(),
+                                                assertNonNull(mTab.getWindowAndroid()),
                                                 /* title= */ "",
                                                 /* url= */ "")
                                         .setText(sanitizeTextForShare(mHelper.getSelectedText()))

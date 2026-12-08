@@ -11,34 +11,97 @@
 
 namespace flag_descriptions {
 
-const char kAddAddressManuallyName[] =
-    "Enable adding an address manually from Address Settings";
-const char kAddAddressManuallyDescription[] =
-    "When enabled, allows users to manually enter and save an address.";
+const char kAIHubNewBadgeName[] = "AI Hub New Badge";
+const char kAIHubNewBadgeDescription[] =
+    "Enables showing a new badge on the AI Hub button in the toolbar.";
+
+const char kAIMCobrowseDebugEntrypointName[] = "AIM Cobrowse debug entrypoint";
+const char kAIMCobrowseDebugEntrypointDescription[] =
+    "Enables the AIM Cobrowse debug entrypoint feature.";
+
+const char kAIMEligibilityRefreshNTPModulesName[] =
+    "AIMEligibilityRefreshNTPModules";
+const char kAIMEligibilityRefreshNTPModulesDescription[] =
+    "Enables the AIMEligibilityRefreshNTPModules feature.";
+
+const char kAIMEligibilityServiceStartWithProfileName[] =
+    "AIMEligibilityServiceStartWithProfile";
+const char kAIMEligibilityServiceStartWithProfileDescription[] =
+    "Start the AIM eligibility service with the profile.";
+
+const char kAIMNTPEntrypointTabletName[] = "AIMNTPEntrypointTablet";
+const char kAIMNTPEntrypointTabletDescription[] =
+    "Enables the AIMNTPEntrypointTablet feature.";
+
+const char kAimCobrowseName[] = "AimCobrowse";
+const char kAimCobrowseDescription[] = "Enables the AimCobrowse feature.";
+
+const char kAnimatedDefaultBrowserPromoInFREName[] =
+    "Enable the animated Default Browser Promo in the FRE";
+const char kAnimatedDefaultBrowserPromoInFREDescription[] =
+    "When enabled, the Default Browser Promo in the FRE will be animated.";
 
 const char kAppBackgroundRefreshName[] = "Enable app background refresh";
 const char kAppBackgroundRefreshDescription[] =
     "Schedules app background refresh after some minimum period of time has "
     "passed after the last refresh.";
 
-// Title and description for the flag that enables autofill across iframes.
-extern const char kAutofillAcrossIframesName[] =
-    "Enables Autofill across iframes";
-extern const char kAutofillAcrossIframesDescription[] =
+const char kAppleCalendarExperienceKitName[] = "Experience Kit Apple Calendar";
+const char kAppleCalendarExperienceKitDescription[] =
+    "When enabled, long pressing on dates will trigger Experience Kit Apple "
+    "Calendar event handling.";
+
+const char kApplyClientsideModelPredictionsForPasswordTypesName[] =
+    "Apply clientside model predictions for password forms.";
+const char kApplyClientsideModelPredictionsForPasswordTypesDescription[] =
+    "Enable using clientside model predictions to fill password forms.";
+
+const char kAskAboutThisPageName[] = "AskAboutThisPage";
+const char kAskAboutThisPageDescription[] =
+    "Enables the AskAboutThisPage feature.";
+
+const char kAskGeminiChipName[] = "Ask Gemini Chip";
+const char kAskGeminiChipDescription[] = "Enables the Ask Gemini Chip feature.";
+
+const char kAssistantContainerName[] = "Assistant Container";
+const char kAssistantContainerDescription[] =
+    "Enables the Assistant Container feature.";
+
+const char kAutofillAcrossIframesName[] = "Enables Autofill across iframes";
+const char kAutofillAcrossIframesDescription[] =
     "When enabled, Autofill will fill and save information on forms that "
     "spread across multiple iframes.";
+
+const char kAutofillAiCreateEntityDataManagerName[] =
+    "Autofill AI Create Entity Data Manager";
+const char kAutofillAiCreateEntityDataManagerDescription[] =
+    "Enables Autofill AI Create Entity Data Manager.";
+
+const char kAutofillAiReauthRequiredName[] = "Autofill AI Reauth Required";
+const char kAutofillAiReauthRequiredDescription[] =
+    "Enables Autofill AI Reauth Required.";
+
+const char kAutofillAiWithDataSchemaName[] = "Autofill AI With Data Schema";
+const char kAutofillAiWithDataSchemaDescription[] =
+    "Enables Autofill AI With Data Schema.";
+
+const char kAutofillBottomSheetNewBlurName[] =
+    "New Blur Method for Autofill Bottom Sheet";
+const char kAutofillBottomSheetNewBlurDescription[] =
+    "Enables a new method for blurring the autofill bottom sheet to prevent "
+    "the keyboard from showing up. This uses `mousedown` instead of `focus`.";
+
+const char kAutofillCreditCardScannerIosName[] =
+    "Enable the credit card scanner for Autofill";
+const char kAutofillCreditCardScannerIosDescription[] =
+    "When enabled, users are offered the ability to use their phone camera to "
+    "scan their credit card when adding it to Chrome Autofill";
 
 const char kAutofillCreditCardUploadName[] =
     "Offers uploading Autofilled credit cards";
 const char kAutofillCreditCardUploadDescription[] =
     "Offers uploading Autofilled credit cards to Google Payments after form "
     "submission.";
-
-const char kAutofillDisableDefaultSaveCardFixFlowDetectionName[] =
-    "Disables save card fix flow values as detected by default";
-const char kAutofillDisableDefaultSaveCardFixFlowDetectionDescription[] =
-    "When enabled, save card fix flow values for missing cardholder "
-    "name and expiry date won't be defaulted as detected.";
 
 const char kAutofillDisableProfileUpdatesName[] =
     "Disables Autofill profile updates from form submissions";
@@ -52,11 +115,11 @@ const char kAutofillDisableSilentProfileUpdatesDescription[] =
     "When enabled, Autofill will not apply silent updates to address profiles. "
     "For testing purposes.";
 
-const char kAutofillEnableAllowlistForBmoCardCategoryBenefitsName[] =
-    "Enable allowlist for showing category benefits for BMO cards";
-const char kAutofillEnableAllowlistForBmoCardCategoryBenefitsDescription[] =
-    "When enabled, card category benefits offered by BMO will be shown in "
-    "Autofill suggestions on the allowlisted merchant websites.";
+const char kAutofillEnableBottomSheetScanCardAndFillName[] =
+    "Enable scan card BottomSheet, then save and fill of the credit card";
+const char kAutofillEnableBottomSheetScanCardAndFillDescription[] =
+    "When enabled, offers a card scanning BottomSheet and allows users to "
+    "save and autofill credit cards in autofill forms.";
 
 const char kAutofillEnableCardBenefitsForAmericanExpressName[] =
     "Enable showing American Express card benefits";
@@ -76,25 +139,38 @@ const char kAutofillEnableCardBenefitsSyncDescription[] =
     "When enabled, card benefits offered by issuers will be synced from "
     "the Payments server.";
 
-const char kAutofillEnableCardExpiredTextName[] =
-    "Enable 'expired' text for expired cards.";
-const char kAutofillEnableCardExpiredTextDescription[] =
-    "When enabled, cards that have expired will display 'expired' instead of "
-    "'expires' text.";
+const char kAutofillEnableCardInfoRuntimeRetrievalName[] =
+    "Enable retrieval of card info(with CVC) from issuer for enrolled cards";
+const char kAutofillEnableCardInfoRuntimeRetrievalDescription[] =
+    "When enabled, runtime retrieval of CVC along with card number and expiry "
+    "from issuer for enrolled cards will be enabled during form fill.";
 
-const char kAutofillEnableDynamicallyLoadingFieldsForAddressInputName[] =
-    "Enable dynamically loading fields for address input";
-const char kAutofillEnableDynamicallyLoadingFieldsForAddressInputDescription[] =
-    "When enabled, the address fields for input would be dynamically loaded "
-    "based on the country value";
+const char kAutofillEnableCvcStorageAndFillingEnhancementName[] =
+    "Enable CVC storage and filling enhancement for payments autofill";
+const char kAutofillEnableCvcStorageAndFillingEnhancementDescription[] =
+    "When enabled, will enhance CVV storage project. Provide better "
+    "suggestion, resolve conflict with COF project and add logging.";
 
-const char kAutofillEnableLogFormEventsToAllParsedFormTypesName[] =
-    "Enable logging form events to all parsed form on a web page.";
-const char kAutofillEnableLogFormEventsToAllParsedFormTypesDescription[] =
-    "When enabled, a form event will log to all of the parsed forms of the "
-    "same type on a webpage. This means credit card form events will log to "
-    "all credit card form types and address form events will log to all "
-    "address form types.";
+const char kAutofillEnableCvcStorageAndFillingName[] =
+    "Enable CVC storage and filling for payments autofill";
+const char kAutofillEnableCvcStorageAndFillingDescription[] =
+    "When enabled, we will store CVC for both local and server credit cards. "
+    "This will also allow the users to autofill their CVCs on checkout pages.";
+
+const char kAutofillEnableCvcStorageAndFillingStandaloneFormEnhancementName[] =
+    "Enable CVC storage and filling standalone form enhancement for payments "
+    "autofill";
+const char
+    kAutofillEnableCvcStorageAndFillingStandaloneFormEnhancementDescription[] =
+        "When enabled, this will enhance the CVV storage project. The "
+        "enhancement will enable CVV storage suggestions for standalone CVC "
+        "fields.";
+
+const char kAutofillEnableFlatRateCardBenefitsFromCurinosName[] =
+    "Enable showing flat rate card benefits sourced from Curinos";
+const char kAutofillEnableFlatRateCardBenefitsFromCurinosDescription[] =
+    "When enabled, flat rate card benefits sourced from Curinos will be shown "
+    "in Autofill suggestions.";
 
 const char kAutofillEnablePrefetchingRiskDataForRetrievalName[] =
     "Enable prefetching of risk data during payments autofill retrieval";
@@ -102,34 +178,34 @@ const char kAutofillEnablePrefetchingRiskDataForRetrievalDescription[] =
     "When enabled, risk data is prefetched during payments autofill flows "
     "to reduce user-perceived latency.";
 
-const char kAutofillEnableRankingFormulaAddressProfilesName[] =
-    "Enable new Autofill suggestion ranking formula for address profiles";
-const char kAutofillEnableRankingFormulaAddressProfilesDescription[] =
-    "When enabled, Autofill will use a new ranking formula to rank Autofill "
-    "address profile suggestions.";
+const char kAutofillEnableSupportForHomeAndWorkName[] =
+    "Enable support for home and work addresses";
+const char kAutofillEnableSupportForHomeAndWorkDescription[] =
+    "When enabled, chrome will support home and work addresses from account.";
 
-const char kAutofillEnableRankingFormulaCreditCardsName[] =
-    "Enable new Autofill suggestion ranking formula for credit cards";
-const char kAutofillEnableRankingFormulaCreditCardsDescription[] =
-    "When enabled, Autofill will use a new ranking formula to rank Autofill "
-    "data model credit card suggestions.";
+const char kAutofillEnableSupportForNameAndEmailName[] =
+    "Support for name and email addresses in Autofill";
+const char kAutofillEnableSupportForNameAndEmailDescription[] =
+    "When enabled, a name and email profile with data comming from the account "
+    "will be created for autofilling.";
 
-const char kAutofillEnableCardProductNameName[] =
-    "Enable showing card product name";
-const char kAutofillEnableCardProductNameDescription[] =
-    "When enabled, card product name (instead of issuer network) will be shown "
-    "in Payments UI.";
+const char kAutofillEnableWalletBrandingName[] =
+    "Update Google Pay branding to Wallet where applicable";
+const char kAutofillEnableWalletBrandingDescription[] =
+    "When enabled, certain strings and logos referencing Google Account, "
+    "Google Payments, and Google Pay will instead reference Google Wallet.";
 
-const char kAutofillEnableVerveCardSupportName[] =
-    "Enable autofill support for Verve cards";
-const char kAutofillEnableVerveCardSupportDescription[] =
-    "When enabled, Verve-branded card art will be shown for Verve cards.";
+const char kAutofillManualTestingDataName[] = "Autofill manual testing data";
+const char kAutofillManualTestingDataDescription[] =
+    "When set, imports the addresses and cards specified on startup. WARNING: "
+    "If at least one address/card is specified, all other existing "
+    "addresses/cards are overwritten.";
 
-const char kAutofillIsolatedWorldForJavascriptIOSName[] =
-    "Isolated content world for Autofill";
-const char kAutofillIsolatedWorldForJavascriptIOSDescription[] =
-    "Use the isolated content world instead of the page content world "
-    "for the Autofill JS feature scripts.";
+const char kAutofillPaymentsFieldSwappingName[] =
+    "Swap credit card suggestions";
+const char kAutofillPaymentsFieldSwappingDescription[] =
+    "When enabled, swapping autofilled payment suggestions would result"
+    "in overriding all of the payments fields with the swapped profile data";
 
 const char kAutofillPaymentsSheetV2Name[] =
     "Enable the payments suggestion bottom sheet V2";
@@ -137,26 +213,9 @@ const char kAutofillPaymentsSheetV2Description[] =
     "When enabled, the V2 of the payments suggestion bottom sheet will be "
     "used.";
 
-const char kPasswordSuggestionBottomSheetV2Name[] =
-    "Enable the password suggestion bottom sheet V2";
-const char kPasswordSuggestionBottomSheetV2Description[] =
-    "When enabled, the V2 of the password suggestion bottom sheet will be "
-    "used.";
-
 const char kAutofillPruneSuggestionsName[] = "Autofill Prune Suggestions";
 const char kAutofillPruneSuggestionsDescription[] =
     "Further limits the number of suggestions in the Autofill dropdown.";
-
-const char kAutofillShowManualFillForVirtualCardsName[] =
-    "Show Manual Fill for Virtual Cards";
-const char kAutofillShowManualFillForVirtualCardsDescription[] =
-    "When enabled, Autfoill will show the manual fill view directly on form "
-    "focusing events for virtual cards.";
-
-const char kAutofillStickyInfobarName[] = "Sticky Autofill Infobar";
-const char kAutofillStickyInfobarDescription[] =
-    "Makes the Address Infobar sticky to only dismiss on navigation from user "
-    "gesture.";
 
 const char kAutofillThrottleDocumentFormScanName[] =
     "Throttle Autofill Document Form Scans";
@@ -177,25 +236,26 @@ const char kAutofillUnmaskCardRequestTimeoutDescription[] =
     "unmask request. Upon timeout, the client will terminate the current "
     "unmask server call, which may or may not terminate the ongoing unmask UI.";
 
-const char kAutofillUploadCardRequestTimeoutName[] =
-    "Timeout for the credit card upload request";
-const char kAutofillUploadCardRequestTimeoutDescription[] =
-    "When enabled, sets a client-side timeout on the Autofill credit card "
-    "upload request. Upon timeout, the client will terminate the upload UI, "
-    "but the request may still succeed server-side.";
-
 const char kAutofillUseRendererIDsName[] =
     "Autofill logic uses unqiue renderer IDs";
 const char kAutofillUseRendererIDsDescription[] =
     "When enabled, Autofill logic uses unique numeric renderer IDs instead "
     "of string form and field identifiers in form filling logic.";
 
-const char kAutofillVcnEnrollRequestTimeoutName[] =
-    "Timeout for the credit card VCN enrollment request";
-const char kAutofillVcnEnrollRequestTimeoutDescription[] =
-    "When enabled, sets a client-side timeout on the Autofill credit card "
-    "VCN enrollment request. Upon timeout, the client will terminate the VCN "
-    "enrollment UI, but the request may still succeed server-side.";
+const char kAutofillVcnEnrollStrikeExpiryTimeName[] =
+    "Expiry duration for VCN enrollment strikes";
+const char kAutofillVcnEnrollStrikeExpiryTimeDescription[] =
+    "When enabled, changes the amount of time required for VCN enrollment "
+    "prompt strikes to expire.";
+
+const char kBWGPreciseLocationName[] = "BWG Precise Location";
+const char kBWGPreciseLocationDescription[] =
+    "When enabled, the precise location row is shown in BWG settings.";
+
+const char kBWGPromoConsentName[] = "BWG Promo Consent";
+const char kBWGPromoConsentDescription[] =
+    "Whether the promo consent flow is composed of a single or a double screen "
+    "view.";
 
 const char kBestFeaturesScreenInFirstRunName[] =
     "Display Best Features screen in the FRE";
@@ -203,18 +263,10 @@ const char kBestFeaturesScreenInFirstRunDescription[] =
     "When enabled, displays the BestFeatures screen in the First Run sequence. "
     "Screen can be displayed either before or after the DB promo.";
 
-const char kBlueDotOnToolsMenuButtonName[] =
-    "Show blue dot promo on tools menu button";
-const char kBlueDotOnToolsMenuButtonDescription[] =
-    "When enabled, blue dot promo on tools menu button will be displayed to "
-    "user";
-
-const char kBottomOmniboxDefaultSettingName[] =
-    "Bottom Omnibox Default Setting";
-const char kBottomOmniboxDefaultSettingDescription[] =
-    "Changes the default setting of the omnibox position. If the user "
-    "hasn't already changed the setting, changes the omnibox position to top "
-    "or bottom of the screen on iPhone. The default is top omnibox.";
+const char kBestOfAppFREName[] = "Display Best of App view in the FRE";
+const char kBestOfAppFREDescription[] =
+    "When enabled, displays some views during the FRE highlighting the best "
+    "features in the app.";
 
 const char kBreakpadNoDelayInitialUploadName[] =
     "Remove delay on initial crash upload";
@@ -223,17 +275,16 @@ const char kBreakpadNoDelayInitialUploadDescription[] =
     "disabled, initial upload is delayed until deferred initialization. This "
     "does not affect recovery mode.";
 
-extern const char kAppleCalendarExperienceKitName[] =
-    "Experience Kit Apple Calendar";
-extern const char kAppleCalendarExperienceKitDescription[] =
-    "When enabled, long pressing on dates will trigger Experience Kit Apple "
-    "Calendar event handling.";
+const char kCacheIdentityListInChromeName[] = "Cache identity list in chrome.";
+const char kCacheIdentityListInChromeDescription[] =
+    "Changes the implementation of the cache of the list of identities on "
+    "device.";
 
-const char kClearUndecryptablePasswordsName[] =
-    "Removes passwords that can no longer be decrypted";
-const char kClearUndecryptablePasswordsDescription[] =
-    "If enabled local passwords that current encyrption key cannot decrypt, "
-    "will be deleted to restore the full functionality of password manager.";
+const char kChromeNextIaName[] = "ChromeNextIa";
+const char kChromeNextIaDescription[] = "Enables the chrome_next_ia feature.";
+
+const char kCloseOtherTabsName[] = "CloseOtherTabs";
+const char kCloseOtherTabsDescription[] = "Enables the CloseOtherTabs feature.";
 
 const char kCollaborationMessagingName[] = "Collaboration Messaging";
 const char kCollaborationMessagingDescription[] =
@@ -241,10 +292,95 @@ const char kCollaborationMessagingDescription[] =
     "including features such as recent activity, dirty dots, and description "
     "action chips.";
 
-const char kContentNotificationExperimentName[] =
-    "Content Notification Experiment";
-const char kContentNotificationExperimentDescription[] =
-    "Enable Content Notification Experiment.";
+const char kComposeboxAIMDisabledName[] = "ComposeboxAIMDisabled";
+const char kComposeboxAIMDisabledDescription[] =
+    "When enabled, AIM feature are disabled in the composebox.";
+
+const char kComposeboxAIMNudgeName[] = "ComposeboxAIMNudge";
+const char kComposeboxAIMNudgeDescription[] =
+    "Enables the AIM nudge button in the composebox, tapping on the button "
+    "enables AIM. This is conditionned by AIM availability.";
+
+const char kComposeboxAdditionalAdvancedToolsName[] =
+    "Enable additional advanced tools in composebox";
+extern const char kComposeboxAdditionalAdvancedToolsDescription[] =
+    "When enabled, the additional tools in the input plate are shown, such as "
+    "canvas and the model picker";
+
+const char kComposeboxAttachmentsTypedStateName[] =
+    "Enable contextual suggestions for typed state";
+const char kComposeboxAttachmentsTypedStateDescription[] =
+    "Enables showing suggestions for multiple composebox attachments in a "
+    "typed state.";
+
+const char kComposeboxCloseButtonTopAlignName[] =
+    "Align the close button in composebox to the top edge of the view";
+const char kComposeboxCloseButtonTopAlignDescription[] =
+    "If the user preference is set to top, enabling this feature aligns the "
+    "compose box close button with the top edge of the input plate instead of "
+    "centering.";
+
+const char kComposeboxCompactModeName[] = "ComposeboxCompactMode";
+const char kComposeboxCompactModeDescription[] =
+    "Enables the compact composebox, adding attachment or enabling AIM will "
+    "expand it to the regular size.";
+
+const char kComposeboxDeepSearchName[] = "Enable Composebox Deep Search";
+extern const char kComposeboxDeepSearchDescription[] =
+    "Enables the deep search advanced tool in Composebox";
+
+const char kComposeboxDevToolsName[] = "Enable Composebox Dev Tools";
+const char kComposeboxDevToolsDescription[] =
+    "Enables development tools for the composebox, allowing simulation of "
+    "delays and failures.";
+
+const char kComposeboxFetchContextualSuggestionsForMultipleAttachmentsName[] =
+    "Enable Composebox Fetch Contextual Suggestions For multiple attachments";
+const char
+    kComposeboxFetchContextualSuggestionsForMultipleAttachmentsDescription[] =
+        "Enables showing suggestions for multiple attachments";
+
+const char kComposeboxForceTopName[] = "ComposeboxForceTop";
+const char kComposeboxForceTopDescription[] =
+    "Forces the composebox to be at the top.";
+
+const char kComposeboxIOSName[] = "ComposeboxIOS";
+const char kComposeboxIOSDescription[] =
+    "Enables the composebox that replaces the regular omnibox in edit state.";
+
+const char kComposeboxImmersiveSRPName[] =
+    "Enable the immersive SRP within the composebox";
+const char kComposeboxImmersiveSRPDescription[] =
+    "When enabled, the composebox will open SRPs in an embedded web view.";
+
+const char kComposeboxIpadName[] = "ComposeboxIpad";
+const char kComposeboxIpadDescription[] = "Enables the composeboxIpad feature.";
+
+const char kComposeboxMenuTitleName[] = "ComposeboxMenuTitle";
+const char kComposeboxMenuTitleDescription[] =
+    "Enables the ComposeboxMenuTitle feature.";
+
+const char kComposeboxServerSideStateName[] =
+    "Enable server side state in Composebox";
+extern const char kComposeboxServerSideStateDescription[] =
+    "When enabled, the server side state will be used in the composebox";
+
+const char kComposeboxTabPickerVariationName[] =
+    "Enable tab picker variation in the composebox";
+const char kComposeboxTabPickerVariationDescription[] =
+    "When enabled, the method of attaching tabs differs.";
+
+const char kConfirmationButtonSwapOrderName[] =
+    "Swap Button Order in confirmation alerts";
+const char kConfirmationButtonSwapOrderDescription[] =
+    "Swaps the positions of the primary and secondary buttons in the "
+    "confirmation alerts, so that the primary button is placed at the bottom.";
+
+const char kConsistentLogoDoodleHeightName[] =
+    "Consistent NTP Logo and Doodle Height";
+const char kConsistentLogoDoodleHeightDescription[] =
+    "Ensures the NTP Logo and Doodle have a consistent height to prevent "
+    "content jumping.";
 
 const char kContentNotificationProvisionalIgnoreConditionsName[] =
     "Content Notification Provisional Ignore Conditions";
@@ -255,20 +391,17 @@ const char kContentPushNotificationsName[] = "Content Push Notifications";
 const char kContentPushNotificationsDescription[] =
     "Enables the content push notifications.";
 
-extern const char kContextualPanelForceShowEntrypointName[] =
-    "Force show Contextual Panel entrypoint";
-extern const char kContextualPanelForceShowEntrypointDescription[] =
-    "When enabled, the Contextual Panel entrypoint will be shown regardless of "
-    "appearance prerequisites.";
+const char kCredentialProviderExtensionPromoName[] =
+    "Enable the Credential Provider Extension promo.";
+const char kCredentialProviderExtensionPromoDescription[] =
+    "When enabled, Credential Provider Extension promo will be "
+    "presented to eligible users.";
 
-const char kContextualPanelName[] = "Contextual Panel";
-const char kContextualPanelDescription[] =
-    "Enables the contextual panel feature.";
-
-const char kCredentialProviderAutomaticPasskeyUpgradeName[] =
-    "Credential Provider Automatic Passkey Upgrade";
-const char kCredentialProviderAutomaticPasskeyUpgradeDescription[] =
-    "Enables automatic passkey upgrade in the Credential Provider Extension.";
+const char kCredentialProviderPasskeyLargeBlobName[] =
+    "Credential Provider Large Blob support";
+const char kCredentialProviderPasskeyLargeBlobDescription[] =
+    "Enables support for the Large Blob extension for Passkeys in the "
+    "Credential Provider Extension.";
 
 const char kCredentialProviderPasskeyPRFName[] =
     "Credential Provider PRF support";
@@ -282,116 +415,71 @@ const char kCredentialProviderPerformanceImprovementsDescription[] =
     "Enables a series of performance improvements for the Credential Provider "
     "Extension.";
 
-const char kChromeStartupParametersAsyncName[] =
-    "Enable the async chrome startup";
-const char kChromeStartupParametersAsyncDescription[] =
-    "When enabled the async version of the chrome startup method is used. This "
-    "method is used to parse the startup parameters.";
-
-extern const char kPhoneNumberName[] = "Phone number experience enable";
-extern const char kPhoneNumberDescription[] =
-    "When enabled, one tapping or long pressing on a phone number will trigger "
-    "the phone number experience.";
-
-const char kMeasurementsName[] = "Measurements experience enable";
-const char kMeasurementsDescription[] =
-    "When enabled, one tapping or long pressing on a measurement will trigger "
-    "the measurement conversion experience.";
-
-const char kEnableNewParcelTrackingNumberDetectionName[] =
-    "Improve Tracking Number Detection";
-const char kEnableNewParcelTrackingNumberDetectionDescription[] =
-    "When enabled carrier names are parsed out and must match tracking "
-    "numbers.";
-
-const char kEnableExpKitTextClassifierDateName[] =
-    "Date with Text Classifier in Experience Kit";
-const char kEnableExpKitTextClassifierDateDescription[] =
-    "When enabled, Experience Kit will use Text Classifier library in "
-    "date detection on long presses.";
-
-const char kEnableExpKitTextClassifierAddressName[] =
-    "Address with Text Classifier in Experience Kit";
-const char kEnableExpKitTextClassifierAddressDescription[] =
-    "When enabled, Experience Kit will use Text Classifier library in "
-    "address detection on long presses.";
-
-const char kEnableExpKitTextClassifierPhoneNumberName[] =
-    "Phone Number with Text Classifier in Experience Kit";
-const char kEnableExpKitTextClassifierPhoneNumberDescription[] =
-    "When enabled, Experience Kit will use Text Classifier library in "
-    "phone number detection on long presses.";
-
-const char kEnableExpKitTextClassifierEmailName[] =
-    "Email with Text Classifier in Experience Kit";
-const char kEnableExpKitTextClassifierEmailDescription[] =
-    "When enabled, Experience Kit will use Text Classifier library in "
-    "email detection on long presses.";
-
-const char kEnableFamilyLinkControlsName[] = "Family Link parental controls";
-const char kEnableFamilyLinkControlsDescription[] =
-    "Enables parental controls from Family Link on supervised accounts "
-    "signed-in to Chrome.";
-
-extern const char kOneTapForMapsName[] = "Enable one Tap Experience for Maps";
-extern const char kOneTapForMapsDescription[] =
-    "Enables the one tap experience for maps experience kit.";
-
-extern const char kMagicStackName[] = "Enable Magic Stack";
-extern const char kMagicStackDescription[] =
-    "When enabled, a Magic Stack will be shown in the Home surface displaying "
-    "a variety of modules.";
-
-const char kCredentialProviderExtensionPromoName[] =
-    "Enable the Credential Provider Extension promo.";
-const char kCredentialProviderExtensionPromoDescription[] =
-    "When enabled, Credential Provider Extension promo will be "
-    "presented to eligible users.";
-
-const char kDataSharingName[] = "Data Sharing";
-const char kDataSharingDescription[] =
-    "Enabled Data Sharing related UI and features.";
+const char kDataSharingDebugLogsName[] = "Enable data sharing debug logs";
+const char kDataSharingDebugLogsDescription[] =
+    "Enables the data sharing infrastructure to log and save debug messages "
+    "that can be shown in the internals page.";
 
 const char kDataSharingJoinOnlyName[] = "Data Sharing Join Only";
 const char kDataSharingJoinOnlyDescription[] =
     "Enabled Data Sharing Joining flow related UI and features.";
 
-const char kDefaultBrowserBannerPromoName[] = "Default Browser banner promo";
-const char kDefaultBrowserBannerPromoDescription[] =
-    "When enabled, the default browser banner promo will show when conditions "
-    "are met.";
+const char kDataSharingName[] = "Data Sharing";
+const char kDataSharingDescription[] =
+    "Enabled Data Sharing related UI and features.";
 
-const char kDefaultBrowserTriggerCriteriaExperimentName[] =
-    "Show default browser promo trigger criteria experiment";
-const char kDefaultBrowserTriggerCriteriaExperimentDescription[] =
-    "When enabled, default browser promo will be displayed to user without "
-    "matching all the trigger criteria.";
+const char kDataSharingSharedDataTypesEnabled[] = "Version out-of-date, no UI";
+const char kDataSharingSharedDataTypesEnabledWithUi[] =
+    "Version out-of-date, show UI ";
 
-const char kDeprecateFeedHeaderExperimentName[] =
-    "Deprecate feed header toggle experiment";
-const char kDeprecateFeedHeaderExperimentDescription[] =
-    "When enabled, the feed header toggle would be removed, and users will use "
-    "other ways to access the following feed. New tab page elements will also "
-    "be repositioned according to the variation chosen.";
+const char kDataSharingVersioningStatesName[] =
+    "Data Sharing Versioning Test Scenarios";
+const char kDataSharingVersioningStatesDescription[] =
+    "Testing multiple scenarios for versioning.";
+
+const char kDefaultBrowserOffCyclePromoName[] =
+    "Default Browser off-cycle promo";
+const char kDefaultBrowserOffCyclePromoDescription[] =
+    "When enabled, an off-cycle default browser promo will be shown.";
+
+const char kDefaultBrowserPictureInPictureName[] =
+    "Default Browser Promo Picture in Picture";
+const char kDefaultBrowserPictureInPictureDescription[] =
+    "When enabled, default browser instructions will be displayed in "
+    "picture-in-picture format over the iOS settings.";
+
+const char kDefaultBrowserPromoIpadInstructionsName[] =
+    "Default Browser Promo iPad Instructions";
+const char kDefaultBrowserPromoIpadInstructionsDescription[] =
+    "When enabled, displays default browser promo instructions specifically "
+    "adapted for iPad.";
+
+const char kDefaultBrowserPromoPropensityModelName[] =
+    "Default Browser promo propensity model";
+const char kDefaultBrowserPromoPropensityModelDescription[] =
+    "When enabled, a propensity model will help make the determination of "
+    "whether to show a default browser promo";
 
 const char kDetectMainThreadFreezeName[] = "Detect freeze in the main thread.";
 const char kDetectMainThreadFreezeDescription[] =
     "A crash report will be uploaded if the main thread is frozen more than "
     "the time specified by this flag.";
 
-extern const char kDownloadAutoDeletionName[] = "Enable Download Auto Deletion";
-extern const char kDownloadAutoDeletionDescription[] =
-    "When enabled, files downloaded on the device can be scheduled to be "
-    "deleted automatically after 30 days.";
+const char kDisableAutofillStrikeSystemName[] =
+    "Disable the Autofill strike system";
+const char kDisableAutofillStrikeSystemDescription[] =
+    "When enabled, the Autofill strike system will not block a feature from "
+    "being offered.";
 
-const char kDownloadedPDFOpeningName[] = "Enables downloaded PDF opening";
-const char kDownloadedPDFOpeningDescription[] =
-    "Enables the direct opening of downloaded PDF files in Chrome";
+const char kDisableComposeboxFromAIMNTPName[] = "DisableComposeboxFromAIMNTP";
+const char kDisableComposeboxFromAIMNTPDescription[] =
+    "When enabled, the NTP entrypoint will always lead to the AIM webpage even "
+    "when composebox is enabled.";
 
-const char kEnableFeedHeaderSettingsName[] =
-    "Enables the feed header settings.";
-const char kEnableFeedHeaderSettingsDescription[] =
-    "When enabled, some UI elements of the feed header can be modified.";
+const char kDisableKeyboardAccessoryName[] =
+    "Disable Omnibox Keyboard Accessory";
+const char kDisableKeyboardAccessoryDescription[] =
+    "Disables parts or all of omnibox keyboard accessory.";
 
 const char kDisableLensCameraName[] = "Disable Lens camera experience";
 const char kDisableLensCameraDescription[] =
@@ -399,19 +487,57 @@ const char kDisableLensCameraDescription[] =
     "camera menu when Google is the selected search engine, accessible from "
     "the home screen widget, new tab page, and keyboard, is disabled.";
 
+const char kDisableShareButtonName[] = "Disable Share Button in Toolbar";
+const char kDisableShareButtonDescription[] =
+    "Hides the share button in toolbar.";
+
+const char kDisableU18FeedbackIosName[] = "DisableU18FeedbackIos";
+const char kDisableU18FeedbackIosDescription[] =
+    "When enabled, the primary identity is set to the feedback UI when opened. "
+    "The user is free add it to the feedback or not. Also the feedback cannot "
+    "be sent if the primary user is under 18. When disabled, the feedback is "
+    "anoymous";
+
+const char kDownloadAutoDeletionClearFilesOnEveryStartupName[] =
+    "Enable Download Auto-Deletion Testing Mode";
+const char kDownloadAutoDeletionClearFilesOnEveryStartupDescription[] =
+    "When enabled, the Auto-deletion feature wil clear all downloaded files "
+    "scheduled for deletion on every application startup, regardless of when "
+    "the file was downloaded. This feature is intended for testing-only.";
+
+const char kDownloadAutoDeletionName[] = "Enable Download Auto Deletion";
+const char kDownloadAutoDeletionDescription[] =
+    "When enabled, files downloaded on the device can be scheduled to be "
+    "deleted automatically after 30 days.";
+
+const char kDownloadListName[] = "Enable Download List";
+const char kDownloadListDescription[] =
+    "Controls the UI type for the download list. When enabled, allows "
+    "switching between default and custom UI implementations.";
+
+const char kDownloadServiceForegroundSessionName[] =
+    "Download service foreground download";
+const char kDownloadServiceForegroundSessionDescription[] =
+    "Enable download service to download in app foreground only";
+
 const char kEditPasswordsInSettingsName[] = "Edit passwords in settings";
 const char kEditPasswordsInSettingsDescription[] =
     "Enables password editing in settings.";
+
+const char kEnableACPrefetchName[] = "Enable AC Prefetch";
+const char kEnableACPrefetchDescription[] =
+    "Ensures that account capabilities are prefetched and cached.";
 
 const char kEnableAutofillAddressSavePromptName[] =
     "Autofill Address Save Prompts";
 const char kEnableAutofillAddressSavePromptDescription[] =
     "Enable the Autofill address save prompts.";
 
-const char kEnableASWebAuthenticationSessionName[] =
-    "Enable ASWebAuthenticationSession";
-const char kEnableASWebAuthenticationSessionDescription[] =
-    "Enables using ASWebAuthenticationSession to add Google accounts to device";
+const char kEnableClientCertificateProvisioningOnIOSName[] =
+    "Enable client certificate provisioning on iOS";
+const char kEnableClientCertificateProvisioningOnIOSDescription[] =
+    "When enabled, client certificate provisioning from the cloud is allowed "
+    "for enterprise users on iOS.";
 
 const char kEnableCompromisedPasswordsMutingName[] =
     "Enable the muting of compromised passwords in the Password Manager";
@@ -419,10 +545,10 @@ const char kEnableCompromisedPasswordsMutingDescription[] =
     "Enable the compromised password alert mutings in Password Manager to be "
     "respected in the app.";
 
-const char kEnableDiscoverFeedDiscoFeedEndpointName[] =
-    "Enable discover feed discofeed";
-const char kEnableDiscoverFeedDiscoFeedEndpointDescription[] =
-    "Enable using the discofeed endpoint for the discover feed.";
+const char kEnableFamilyLinkControlsName[] = "Family Link parental controls";
+const char kEnableFamilyLinkControlsDescription[] =
+    "Enables parental controls from Family Link on supervised accounts "
+    "signed-in to Chrome.";
 
 const char kEnableFeedAblationName[] = "Enables Feed Ablation";
 const char kEnableFeedAblationDescription[] =
@@ -434,24 +560,37 @@ const char kEnableFeedCardMenuSignInPromoDescription[] =
     "Display a sign-in promotion UI when signed out users click on "
     "personalization options within the feed card menu.";
 
-const char kEnableFollowIPHExpParamsName[] =
-    "Enable Follow IPH Experiment Parameters";
-const char kEnableFollowIPHExpParamsDescription[] =
-    "Enable follow IPH experiment parameters.";
+const char kEnableFeedHeaderSettingsName[] =
+    "Enables the feed header settings.";
+const char kEnableFeedHeaderSettingsDescription[] =
+    "When enabled, some UI elements of the feed header can be modified.";
 
-const char kEnableFollowUIUpdateName[] = "Enable the Follow UI Update";
-const char kEnableFollowUIUpdateDescription[] =
-    "Enable Follow UI Update for the Feed.";
+const char kEnableFileDownloadConnectorIOSName[] =
+    "Enable file download connectors on iOS.";
+const char kEnableFileDownloadConnectorIOSDescription[] =
+    "When enabled, the enterprise DLP file download featured is available on "
+    "iOS. ";
 
-const char kEnableTraitCollectionRegistrationName[] =
-    "Enable Customizable Trait Registration";
-const char kEnableTraitCollectionRegistrationDescription[] =
-    "When enabled, UI elements will only observe and respond to the UITraits "
-    "to which they have been registered.";
+const char kEnableFuseboxKeyboardAccessoryName[] =
+    "Enable Omnibox Keyboard Accessory in Fusebox";
+extern const char kEnableFuseboxKeyboardAccessoryDescription[] =
+    "Enables parts or all of omnibox keyboard accessory.";
 
-const char kEnableiPadFeedGhostCardsName[] = "Enable ghost cards on iPad feeds";
-const char kEnableiPadFeedGhostCardsDescription[] =
-    "Enables ghost cards placeholder when feed is loading on iPads.";
+const char kEnableLensInOmniboxCopiedImageName[] =
+    "Enable Google Lens in the Omnibox for Copied Images";
+const char kEnableLensInOmniboxCopiedImageDescription[] =
+    "When enabled, use Lens to search images from your device clipboard "
+    "when Google is the selected search engine, accessible from the omnibox or "
+    "popup menu.";
+
+const char kEnableNTPBackgroundImageCacheName[] =
+    "Enable NTP Background Image Cache";
+const char kEnableNTPBackgroundImageCacheDescription[] =
+    "Enables the NTP background image cache service to improve performance.";
+
+const char kEnableNewStartupFlowName[] = "EnableNewStartupFlow";
+const char kEnableNewStartupFlowDescription[] =
+    "Enables the EnableNewStartupFlow feature.";
 
 const char kEnableReadingListAccountStorageName[] =
     "Enable Reading List Account Storage";
@@ -463,91 +602,331 @@ const char kEnableReadingListSignInPromoName[] =
 const char kEnableReadingListSignInPromoDescription[] =
     "Enable the sign-in promo view in the reading list screen.";
 
-const char kEnableSignedOutViewDemotionName[] =
-    "Enable signed out user view demotion";
-const char kEnableSignedOutViewDemotionDescription[] =
-    "Enable signed out user view demotion to avoid repeated content for signed "
-    "out users.";
+const char kEnableTraitCollectionRegistrationName[] =
+    "Enable Customizable Trait Registration";
+const char kEnableTraitCollectionRegistrationDescription[] =
+    "When enabled, UI elements will only observe and respond to the UITraits "
+    "to which they have been registered.";
 
-const char kEnableIdentityInAuthErrorName[] = "Enable Identities in Auth Error";
-const char kEnableIdentityInAuthErrorDescription[] =
-    "Enable identities in auth error state.";
+const char kEnhancedCalendarName[] = "Enable Enhanced Calendar integration";
+const char kEnhancedCalendarDescription[] =
+    "When enabled, the enhanced calendar flow will be available to eligible "
+    "users when adding a calendar event.";
 
-const char kEnableWebChannelsName[] = "Enable WebFeed";
-const char kEnableWebChannelsDescription[] =
-    "Enable folowing content from web and display Following feed on NTP based "
-    "on sites that users followed.";
+const char kExplainGeminiEditMenuName[] = "Enable Explain Gemini Edit Menu";
+const char kExplainGeminiEditMenuDescription[] =
+    "When enabled, the explain Gemini edit menu will be available to eligible "
+    "users when highlighting any text on a web page.";
 
-const char kEnhancedSafeBrowsingPromoName[] =
-    "Enable Enhanced Safe Browsing Promos";
-const char kEnhancedSafeBrowsingPromoDescription[] =
-    "When enabled, the Enhanced Safe Browsing inline and infobar promos are "
-    "displayed given certain preconditions are met.";
+const char kFRESignInHeaderTextUpdateName[] =
+    "Enable header text variations on the FRE sign-in page.";
+const char kFRESignInHeaderTextUpdateDescription[] =
+    "When enabled, the FRE sign-in page displays a different header text.";
 
 const char kFeedBackgroundRefreshName[] = "Enable feed background refresh";
 const char kFeedBackgroundRefreshDescription[] =
     "Schedules a feed background refresh after some minimum period of time has "
     "passed after the last refresh.";
 
+const char kFeedSwipeInProductHelpName[] = "Enable Feed Swipe IPH";
+const char kFeedSwipeInProductHelpDescription[] =
+    "Presents an in-product help on the NTP to promote swiping on the Feed";
+
 const char kForceStartupSigninPromoName[] = "Display the startup sign-in promo";
 const char kForceStartupSigninPromoDescription[] =
     "When enabled, the startup sign-in promo is always displayed when starting "
     "Chrome.";
 
-const char kAnimatedDefaultBrowserPromoInFREName[] =
-    "Enable the animated Default Browser Promo in the FRE";
-const char kAnimatedDefaultBrowserPromoInFREDescription[] =
-    "When enabled, the Default Browser Promo in the FRE will be animated.";
+const char kFullscreenRefactoringName[] = "FullscreenRefactoring";
+const char kFullscreenRefactoringDescription[] =
+    "Enables the FullscreenRefactoring feature.";
 
-const char kFullscreenImprovementName[] = "Improve fullscreen";
-const char kFullscreenImprovementDescription[] =
-    "When enabled, fullscreen should have a better stability.";
-
-const char kFullscreenPromosManagerSkipInternalLimitsName[] =
-    "Fullscreen Promos Manager (Skip internal Impression Limits)";
-const char kFullscreenPromosManagerSkipInternalLimitsDescription[] =
-    "When enabled, the internal Impression Limits of the Promos Manager will "
-    "be ignored; this is useful for local development.";
-
-const char kFullscreenTransitionName[] = "Fullscreen Transition Tweaks";
-const char kFullscreenTransitionDescription[] =
-    "When enabled, the transition of fullscreen is either delayed or the speed "
-    "of the transition is increased-decreased.";
+const char kFullscreenScrollThresholdName[] = "Fullscreen Scroll Threshold";
+const char kFullscreenScrollThresholdDescription[] =
+    "When enabled, scrolling must exceed a small threshold before the web view "
+    "begins to enter or exit fullscreen.";
 
 const char kFullscreenSmoothScrollingName[] = "Fullscreen Smooth Scrolling";
 const char kFullscreenSmoothScrollingDescription[] =
     "When enabled, the web view's insets are updated for scoll events. If "
     "disabled, the the web view's frame are updated.";
 
-const char kHomeCustomizationName[] = "Home Customization";
-const char kHomeCustomizationDescription[] =
-    "When enabled, adds a menu to personalize the Home surface.";
+const char kFullscreenTransitionSpeedName[] =
+    "Fullscreen Transition Speed Tweaks";
+const char kFullscreenTransitionSpeedDescription[] =
+    "When enabled, the speed of the fullscreen' transition is "
+    "increased-decreased.";
 
-const char kHomeMemoryImprovementsName[] = "Home Memory Improvements";
-const char kHomeMemoryImprovementsDescription[] =
-    "When enabled, uses code that aims to improve the memory footprint in "
-    "Home.";
+const char kGeminiActorName[] = "Gemini Actor";
+const char kGeminiActorDescription[] = "Enables the Gemini Actor.";
+
+const char kGeminiBackendMigrationName[] = "Gemini Backend Migration";
+const char kGeminiBackendMigrationDescription[] =
+    "Enables the backend migration for Gemini.";
+
+const char kGeminiBinaryMigrationName[] = "Gemini Binary Migration";
+const char kGeminiBinaryMigrationDescription[] =
+    "Enables the binary network migration for Gemini.";
+
+const char kGeminiChatPersistenceName[] = "Gemini Chat Persistence";
+const char kGeminiChatPersistenceDescription[] =
+    "Enables improvements to Gemini Chat persistence.";
+
+const char kGeminiCopresenceName[] = "Gemini Copresence";
+const char kGeminiCopresenceDescription[] =
+    "Enables the Gemini Copresence feature, which provides a persistent Gemini "
+    "overlay.";
+
+const char kGeminiDynamicSettingsName[] = "Gemini Dynamic Settings";
+const char kGeminiDynamicSettingsDescription[] =
+    "Enables loading Gemini settings dynamically using the Gemini SDK.";
+
+const char kGeminiFloatyAllPagesName[] = "Gemini Floaty All Pages";
+const char kGeminiFloatyAllPagesDescription[] =
+    "Enables the Gemini floaty on all pages.";
+
+const char kGeminiFullChatHistoryName[] = "GeminiFullChatHistory";
+const char kGeminiFullChatHistoryDescription[] =
+    "Enables the full chat history being shown in the floaty.";
+
+const char kGeminiImageRemixToolName[] = "Gemini Image Remix Tool";
+const char kGeminiImageRemixToolDescription[] =
+    "Enables the image remix tool in the Gemini floaty.";
+
+const char kGeminiLatencyImprovementName[] = "GeminiLatencyImprovement";
+const char kGeminiLatencyImprovementDescription[] =
+    "Enables the latency improvements for Gemini.";
+
+const char kGeminiLiveName[] = "GeminiLive";
+const char kGeminiLiveDescription[] = "Enables Gemini Live.";
+
+const char kGeminiLoadingStateRedesignName[] = "GeminiLoadingStateRedesign";
+const char kGeminiLoadingStateRedesignDescription[] =
+    "Enables the redesigned UI for the floaty's loading state.";
+
+const char kGeminiMapsRichUIName[] = "Gemini Maps Rich UI";
+const char kGeminiMapsRichUIDescription[] =
+    "Enables the rich Maps UI in Gemini.";
+
+const char kGeminiNavigationPromoName[] = "GeminiNavigationPromo";
+const char kGeminiNavigationPromoDescription[] =
+    "Enables the automatic promo for Gemini on navigation.";
+
+const char kGeminiPersonalizationName[] = "GeminiPersonalization";
+const char kGeminiPersonalizationDescription[] =
+    "Enables the GeminiPersonalization feature.";
+
+const char kGeminiRefactoredFREName[] = "Gemini Refactored FRE";
+const char kGeminiRefactoredFREDescription[] =
+    "Enables the refactored Gemini First Run Experience (FRE).";
+
+const char kGeminiResponseViewDynamicResizingName[] =
+    "Gemini Response View Dynamic Resizing";
+const char kGeminiResponseViewDynamicResizingDescription[] =
+    "Enables dynamic resizing for the Gemini response view.";
+
+const char kGeminiRichAPCExtractionName[] = "Gemini Rich APC Extraction";
+const char kGeminiRichAPCExtractionDescription[] =
+    "Enables rich APC extraction for Gemini.";
+
+const char kGeminiUnaryMigrationName[] = "Gemini Unary Migration";
+const char kGeminiUnaryMigrationDescription[] =
+    "Enables the unary network migration for Gemini.";
+
+const char kGeminiUpdatedEligibilityName[] = "Gemini Updated Eligibility";
+const char kGeminiUpdatedEligibilityDescription[] =
+    "Enables the updated eligibility checks for Gemini users.";
+
+const char kHandleMdmErrorsForDasherAccountsName[] =
+    "Mdm error handling for dasher accounts";
+const char kHandleMdmErrorsForDasherAccountsDescription[] =
+    "Enables the mdm error handling feature for dasher accounts";
+
+const char kHideFuseboxVoiceLensActionsName[] =
+    "Hide Voice and Lens in Fusebox";
+const char kHideFuseboxVoiceLensActionsDescription[] =
+    "Hides voice and lens shortcuts in fusebox.";
+
+const char kHideToolbarsInOverflowMenuName[] = "Hide Toolbars in Overflow menu";
+const char kHideToolbarsInOverflowMenuDescription[] =
+    "When enabled, adds a button in the overflow menu that force the "
+    "fullscreen mode on iOS.";
 
 const char kHttpsUpgradesName[] = "HTTPS Upgrades";
 const char kHttpsUpgradesDescription[] =
     "When enabled, eligible navigations will automatically be upgraded to "
     "HTTPS.";
 
-const char kIdentityDiscAccountMenuName[] = "Identity Disc Account Menu";
-const char kIdentityDiscAccountMenuDescription[] =
-    "When enabled, tapping the identity disc on the New Tab page shows the "
-    "account menu UI.";
+const char kIOSAppBundlePromoEphemeralCardName[] =
+    "Enable App Bundle Promo Magic Stack Card";
+const char kIOSAppBundlePromoEphemeralCardDescription[] =
+    "Enables showing a promotional card for the Best of Google app "
+    "bundle in the Magic Stack.";
+
+const char kIOSBrowserEditMenuMetricsName[] = "Browser edit menu metrics";
+const char kIOSBrowserEditMenuMetricsDescription[] =
+    "Collect metrics for edit menu usage.";
+
+const char kIOSBrowserReportIncludeAllProfilesName[] =
+    "Include all profiles in browser reports";
+const char kIOSBrowserReportIncludeAllProfilesDescription[] =
+    "When enabled, enterprise browser reports include all profiles (instead of "
+    "only the current profile).";
+
+const char kIOSChooseFromDriveName[] = "IOS Choose from Drive";
+const char kIOSChooseFromDriveDescription[] =
+    "Enables the Choose from Drive feature on iOS.";
+
+const char kIOSChooseFromDriveSignedOutName[] = "Choose from Drive Signed Out";
+const char kIOSChooseFromDriveSignedOutDescription[] =
+    "Enables the Choose from Drive feature to signed out users.";
+
+const char kIOSCobaltName[] = "IOS Cobalt";
+const char kIOSCobaltDescription[] = "Enables the Cobalt feature on iOS.";
+
+const char kIOSCustomFileUploadMenuName[] = "Custom file upload menu";
+const char kIOSCustomFileUploadMenuDescription[] =
+    "Enables the custom file upload menu implementation.";
+
+const char kIOSDateToCalendarSignedOutName[] = "Date to Calendar Signed Out";
+const char kIOSDateToCalendarSignedOutDescription[] =
+    "When enabled, signed-out users can long-press detected dates to access "
+    "the 'Add to Google Calendar' feature.";
+
+const char kIOSDockingPromoName[] = "Docking Promo";
+const char kIOSDockingPromoDescription[] =
+    "When enabled, the user will be presented an animated, instructional "
+    "promo showing how to move Chrome to their native iOS dock.";
+
+const char kIOSDockingPromoV2Name[] = "Docking Promo V2";
+const char kIOSDockingPromoV2Description[] =
+    "When enabled, the user will be presented an animated, instructional "
+    "promo V2 showing how to move Chrome to their native iOS dock.";
+
+const char kIOSEnableCloudProfileReportingName[] =
+    "Enable profile reporting on iOS";
+const char kIOSEnableCloudProfileReportingDescription[] =
+    "When enabled, profile reports will be reported to the user's "
+    "organization.";
+
+const char kIOSEnableRealtimeEventReportingName[] =
+    "Enable realtime event reporting on iOS";
+const char kIOSEnableRealtimeEventReportingDescription[] =
+    "When enabled, realtime events will be reported to the user's "
+    "organization.";
+
+const char kIOSExpandedSetupListName[] = "Expanded Setup List";
+const char kIOSExpandedSetupListDescription[] =
+    "Enables a feature that adds new items in the Setup List.";
+
+const char kIOSExpandedTipsName[] = "Expanded Tips Notifications";
+const char kIOSExpandedTipsDescription[] =
+    "Enables a feature that adds several new Tips Notifications that can be "
+    "sent.";
+
+const char kIOSKeyboardAccessoryDefaultViewName[] =
+    "Default Input Accessory View";
+const char kIOSKeyboardAccessoryDefaultViewDescription[] =
+    "When enabled, a default Keyboard Accessory view with navigation buttons "
+    "is provided for a <select> HTML element.";
+
+const char kIOSKeyboardAccessoryTwoBubbleName[] =
+    "Enable the two-bubble design for the Keyboard Accessory view";
+const char kIOSKeyboardAccessoryTwoBubbleDescription[] =
+    "When enabled, the two-bubble design is used for the Keyboard Accessory "
+    "view.";
+
+const char kIOSOmniboxAimServerEligibilityEnName[] =
+    "AIM Server Eligibility EN locales";
+const char kIOSOmniboxAimServerEligibilityEnDescription[] =
+    "Enable AIM server eligibility checks for EN locales.";
+
+const char kIOSOmniboxAimServerEligibilityName[] = "AIM Server Eligibility";
+const char kIOSOmniboxAimServerEligibilityDescription[] =
+    "Enable AIM server eligibility checks for all locales.";
+
+const char kIOSOmniboxAimShortcutName[] = "Enable the omnibox aim shortcut";
+const char kIOSOmniboxAimShortcutDescription[] =
+    "When enabled, an aim shortcut entrypoint will be displayed when the "
+    "omnibox is on edit mode.";
+
+const char kIOSOneTapMiniMapRestrictionsName[] =
+    "Revalidate detected addresses for one tap Mini Map.";
+const char kIOSOneTapMiniMapRestrictionsDescription[] =
+    "Different restrictions to block false positive for one tap Mini Map.";
+
+const char kIOSOneTimeDefaultBrowserNotificationName[] =
+    "One-time default browser notification";
+const char kIOSOneTimeDefaultBrowserNotificationDescription[] =
+    "Enables a one-time notification to prompt the user to set the app as the "
+    "default browser.";
+
+const char kIOSProactivePasswordGenerationBottomSheetName[] =
+    "IOS Proactive Password Generation Bottom Sheet";
+const char kIOSProactivePasswordGenerationBottomSheetDescription[] =
+    "Enables the display of the proactive password generation bottom sheet on "
+    "IOS.";
+
+const char kIOSProvidesAppNotificationSettingsName[] =
+    "IOS Provides App Notification Settings";
+const char kIOSProvidesAppNotificationSettingsDescription[] =
+    "Enabled integration with iOS's ProvidesAppNotificationSettings feature.";
+
+const char kIOSReactivationNotificationsName[] = "Reactivation Notifications";
+const char kIOSReactivationNotificationsDescription[] =
+    "Enables a feature to send provisional notifications of interest to new"
+    "users and encourage them to return to the app.";
+
+const char kIOSSaveToDriveClientFolderName[] = "Save to Drive client folder";
+const char kIOSSaveToDriveClientFolderDescription[] =
+    "Enables a feature to use a client folder API for Save to Drive on iOS.";
+
+const char kIOSSaveToDriveSignedOutName[] = "Save to Drive Signed Out";
+const char kIOSSaveToDriveSignedOutDescription[] =
+    "Enables the Save to Drive feature to signed out users.";
+
+const char kIOSSaveToPhotosSignedOutName[] = "Save to Photos Signed Out";
+const char kIOSSaveToPhotosSignedOutDescription[] =
+    "Enables the Save to Photos feature to signed out users.";
+
+const char kIOSSoftLockName[] = "Soft Lock on iOS";
+const char kIOSSoftLockDescription[] = "Enables experimental Soft Lock on iOS.";
+
+const char kIOSSyncedSetUpName[] = "Synced Set Up";
+const char kIOSSyncedSetUpDescription[] =
+    "Enables the Synced Set Up experience, allowing the user to locally apply "
+    "settings from their synced devices.";
+
+const char kIOSTabRemindersName[] = "Tab Reminders";
+const char kIOSTabRemindersDescription[] =
+    "Enables the Tab Reminder notifications feature on iOS.";
+
+const char kIOSTipsNotificationsStringAlternativesName[] =
+    "Tips notifications alternative string experiment";
+const char kIOSTipsNotificationsStringAlternativesDescription[] =
+    "Enables different alternative strings for tips notifications";
+
+const char kIOSTrustedVaultNotificationName[] =
+    "Enable the trusted vault notification on iOS";
+const char kIOSTrustedVaultNotificationDescription[] =
+    "When enabled and when the trusted vault key is missing, the provisional "
+    "notification will be delivered.";
+
+const char kIOSWebContextMenuNewTitleName[] =
+    "Use the new title for the Web context menu";
+const char kIOSWebContextMenuNewTitleDescription[] =
+    "Enables actions in context menu title instead of customized action for "
+    "web context menu.";
 
 const char kIdentityConfirmationSnackbarName[] =
     "Identity Confirmation Snackbar";
 const char kIdentityConfirmationSnackbarDescription[] =
     "When enabled, the identity confirmation snackbar will show on startup.";
 
-const char kIndicateIdentityErrorInOverflowMenuName[] =
-    "Indicate Identity Error in Overflow Menu";
-const char kIndicateIdentityErrorInOverflowMenuDescription[] =
-    "When enabled, the Overflow Menu indicates the identity error with an "
-    "error badge on the Settings destination";
+const char kInFlowTrustedVaultKeyRetrievalIosName[] =
+    "In-flow Trusted Vault key retrieval";
+const char kInFlowTrustedVaultKeyRetrievalIosDescription[] =
+    "Starts the key retrieval flow after offering to save a password.";
 
 const char kInProductHelpDemoModeName[] = "In-Product Help Demo Mode";
 const char kInProductHelpDemoModeDescription[] =
@@ -556,166 +935,53 @@ const char kInProductHelpDemoModeDescription[] =
     "an individual promotion causes that promotion but no other promotions to "
     "occur.";
 
-const char kIOSInterruptibleCoordinatorAlwaysDismissedName[] =
-    "InterruptibleChromeCoordinator dismisses all views.";
-const char kIOSInterruptibleCoordinatorAlwaysDismissedDescription[] =
-    "When enabled, the interruptible coordinator’s interrupt methods always "
-    "dismiss their view. Requires "
-    "IOSInterruptibleCoordinatorStoppedSynchronously "
-    "to be enabled.";
+const char kIndicateIdentityErrorInOverflowMenuName[] =
+    "Indicate Identity Error in Overflow Menu";
+const char kIndicateIdentityErrorInOverflowMenuDescription[] =
+    "When enabled, the Overflow Menu indicates the identity error with an "
+    "error badge on the Settings destination";
 
-const char kIOSInterruptibleCoordinatorStoppedSynchronouslyName[] =
-    "Stop interruptible coordinators synchronously";
-const char kIOSInterruptibleCoordinatorStoppedSynchronouslyDescription[] =
-    "When enabled, the interruptible coordinator’s completion method are "
-    "called synchronously during interrupt.";
+const char kInvalidateSearchEngineChoiceOnDeviceRestoreDetectionName[] =
+    "Invalidate search engine choice after device restore";
+const char kInvalidateSearchEngineChoiceOnDeviceRestoreDetectionDescription[] =
+    "When enabled, search engine choices made before backup & restore will not "
+    "be considered valid on the restored device, leading to the choice screen "
+    "potentially retriggering.";
 
-const char kIOSBrowserEditMenuMetricsName[] = "Browser edit menu metrics";
-const char kIOSBrowserEditMenuMetricsDescription[] =
-    "Collect metrics for edit menu usage.";
+// --- JATTER(omnibox-ask) ---
+const char kJatterOmniboxAskRowName[] = "Ask Jatter in the omnibox";
+const char kJatterOmniboxAskRowDescription[] =
+    "Adds an \"Ask Jatter\" suggestion for typed text that isn't a URL, and "
+    "the @jatter keyword. Turns off the composebox.";
+// --- JATTER END ---
 
-// Title and description for the flag to enable detecting the username in the
-// username first flows for saving.
-const char kIOSDetectUsernameInUffName[] = "Detect username in UFF";
-const char kIOSDetectUsernameInUffDescription[] =
-    "Detect the username in UFF for saving.";
+const char kLensBlockFetchObjectsInteractionRPCsOnSeparateHandshakeName[] =
+    "Lens blocks fetch objects interaction RPCs on separate handshake";
+const char
+    kLensBlockFetchObjectsInteractionRPCsOnSeparateHandshakeDescription[] =
+        "When enabled, RPCs are blocked on separate handshake.";
 
-const char kIOSDisableParcelTrackingName[] = "Disable Parcel Tracking";
-const char kIOSDisableParcelTrackingDescription[] =
-    "Disables the parcel tracking feature; when set, users will not be offered "
-    "to track new parcels nor will they see Magic Stack cards for parcel "
-    "tracking.";
+const char kLensCameraNoStillOutputRequiredName[] =
+    "Lens camera avoids creating unused outputs";
+const char kLensCameraNoStillOutputRequiredDescription[] =
+    "When enabled, Lens camera doesn't create unused still output.";
 
-const char kIOSDockingPromoName[] = "Docking Promo";
-const char kIOSDockingPromoDescription[] =
-    "When enabled, the user will be presented an animated, instructional "
-    "promo showing how to move Chrome to their native iOS dock.";
+const char kLensCameraUnbinnedCaptureFormatsPreferredName[] =
+    "Lens camera prefers unbinned formats";
+const char kLensCameraUnbinnedCaptureFormatsPreferredDescription[] =
+    "When enabled, Lens camera prefers unbinned pixel formats.";
 
-extern const char kIOSEnableDeleteAllSavedCredentialsName[] =
-    "Enable delete all saved credentials in PWM";
-extern const char kIOSEnableDeleteAllSavedCredentialsDescription[] =
-    "When enabled, the delete all data button in PWM will be presented.";
+const char kLensContinuousZoomEnabledName[] =
+    "Enable Lens camera continuous zoom";
+const char kLensContinuousZoomEnabledDescription[] =
+    "When enabled, Lens camera supports continuous zoom.";
 
-const char kIOSKeyboardAccessoryUpgradeName[] =
-    "Enable the keyboard accessory upgrade on iOS";
-const char kIOSKeyboardAccessoryUpgradeDescription[] =
-    "When enabled, the upgraded keyboard accessory UI will be presented.";
+const char kLensExactMatchesEnabledName[] = "Lens exact matches enabled";
+const char kLensExactMatchesEnabledDescription[] =
+    "Enables exact matches in the Lens results.";
 
-const char kIOSKeyboardAccessoryUpgradeForIPadName[] =
-    "Enable the keyboard accessory upgrade on iOS for iPads";
-const char kIOSKeyboardAccessoryUpgradeForIPadDescription[] =
-    "When enabled, the upgraded keyboard accessory UI will be presented on "
-    "iPads.";
-
-const char kIOSKeyboardAccessoryUpgradeShortManualFillMenuName[] =
-    "Enable the keyboard accessory upgrade on iOS with a shorter manual fill "
-    "menu";
-const char kIOSKeyboardAccessoryUpgradeShortManualFillMenuDescription[] =
-    "When enabled, the upgraded keyboard accessory UI will be presented with a "
-    "shorter manual fill menu.";
-
-const char kIOSPasskeysM2Name[] = "Enable the passkey syncing follow-ups";
-const char kIOSPasskeysM2Description[] =
-    "When enabled, the passkey syncing-related features will be available in "
-    "the app.";
-
-const char kIOSChooseFromDriveName[] = "IOS Choose from Drive";
-const char kIOSChooseFromDriveDescription[] =
-    "Enables the Choose from Drive feature on iOS.";
-
-const char kIOSManageAccountStorageName[] = "Allow managing Account storage.";
-const char kIOSManageAccountStorageDescription[] =
-    "Add entry points to manage Google One account storage.";
-
-const char kIOSSaveToPhotosImprovementsName[] =
-    "IOS Save to Photos Improvements";
-const char kIOSSaveToPhotosImprovementsDescription[] =
-    "Enables the Save to Photos Improvements on iOS.";
-
-const char kIOSPasswordBottomSheetAutofocusName[] =
-    "IOS Password Manager Bottom Sheet Autofocus";
-const char kIOSPasswordBottomSheetAutofocusDescription[] =
-    "Enables triggering the password bottom sheet on autofocus on IOS.";
-
-const char kIOSProactivePasswordGenerationBottomSheetName[] =
-    "IOS Proactive Password Generation Bottom Sheet";
-const char kIOSProactivePasswordGenerationBottomSheetDescription[] =
-    "Enables the display of the proactive password generation bottom sheet on "
-    "IOS.";
-
-const char kIOSQuickDeleteName[] = "Quick Delete for iOS";
-const char kIOSQuickDeleteDescription[] =
-    "Enables a new way for users to more easily delete their browsing data in "
-    "iOS.";
-
-const char kNewFeedPositioningExperimentName[] =
-    "New Personalized Feed Positioning for iOS";
-const char kNewFeedPositioningExperimentDescription[] =
-    "Positions the most visited tiles based on user frequency.";
-
-const char kNewShareExtensionName[] = "New Share Extension for iOS";
-const char kNewShareExtensionDescription[] =
-    "Update the share extension UI and add new share entries";
-
-const char kNewTabPageFieldTrialName[] =
-    "New tab page features that target new users";
-const char kNewTabPageFieldTrialDescription[] =
-    "Enables new tab page features that are available on first run for new "
-    "Chrome iOS users.";
-
-const char kNonModalSignInPromoName[] = "Non-modal sign-in promo";
-const char kNonModalSignInPromoDescription[] =
-    "Enables a non-modal sign-in promo that prompts users to sign in.";
-
-const char kIOSSharedHighlightingColorChangeName[] =
-    "IOS Shared Highlighting color change";
-const char kIOSSharedHighlightingColorChangeDescription[] =
-    "Changes the Shared Highlighting color of the text fragment"
-    "away from the default yellow in iOS. Works with #scroll-to-text-ios flag.";
-
-const char kIOSSharedHighlightingAmpName[] = "Shared Highlighting on AMP pages";
-const char kIOSSharedHighlightingAmpDescription[] =
-    "Enables the Create Link option on AMP pages.";
-
-const char kIOSSoftLockName[] = "Soft Lock on iOS";
-const char kIOSSoftLockDescription[] = "Enables experimental Soft Lock on iOS.";
-
-const char kIOSStartTimeBrowserBackgroundRemediationsName[] =
-    "Browser Background Termination remediations for the Bling Start 4 hour "
-    "reduction";
-const char kIOSStartTimeBrowserBackgroundRemediationsDescription[] =
-    "Enables potential remediations for Browser Background Termination "
-    "regressions caused by the reduction of Bling Start time from 6 hours to "
-    "4.";
-
-const char kIOSStartTimeStartupRemediationsName[] =
-    "Startup remediations for the Bling Start 4 hour reduction";
-const char kIOSStartTimeStartupRemediationsDescription[] =
-    "Enables potential remediations for startup regressions caused by the "
-    "reduction of Bling Start time from 6 hours to 4.";
-
-const char kIOSTipsNotificationsName[] = "Tips Notifications";
-const char kIOSTipsNotificationsDescription[] =
-    "Enables Notifications with content to help new users get the most out of "
-    "the app.";
-
-const char kIOSReactivationNotificationsName[] = "Reactivation Notifications";
-const char kIOSReactivationNotificationsDescription[] =
-    "Enables a feature to send provisional notifications of interest to new"
-    "users and encourage them to return to the app.";
-
-const char kIPHForSafariSwitcherName[] = "IPH for Safari Switcher";
-const char kIPHForSafariSwitcherDescription[] =
-    "Enables displaying IPH for users who are considered Safari Switcher";
-
-const char kLensClearcutBackgroundUploadEnabledName[] =
-    "Lens clearcut background upload";
-const char kLensClearcutBackgroundUploadEnabledDescription[] =
-    "Enables uploading of clearcut logs in the background.";
-
-const char kLensClearcutLoggerFastQosEnabledName[] =
-    "Lens clearcut logger fast QOS";
-const char kLensClearcutLoggerFastQosEnabledDescription[] = "Enables fast QOS.";
+const char kLensFetchSrpApiEnabledName[] = "Lens fetch SRP API enabled";
+const char kLensFetchSrpApiEnabledDescription[] = "Enables the fetch SRP API.";
 
 const char kLensFiltersAblationModeEnabledName[] =
     "Lens filters ablation mode enabled";
@@ -727,112 +993,93 @@ const char kLensGestureTextSelectionDisabledName[] =
 const char kLensGestureTextSelectionDisabledDescription[] =
     "When disabled, turns off gesture text selection.";
 
-const char kLensInkMultiSampleModeDisabledName[] =
-    "Disable Lens Ink multi-sample mode";
-const char kLensInkMultiSampleModeDisabledDescription[] =
-    "When disabled, turns off multi-sample mode and uses less memory.";
+const char kLensInitialLvfZoomLevel90PercentName[] =
+    "Initial Lens camera zoom 90 percent";
+const char kLensInitialLvfZoomLevel90PercentDescription[] =
+    "When enabled, sets the initial Lens camera zoom level to 90 percent.";
 
-extern const char kLensOverlayAlternativeOnboardingName[] =
-    "Lens Overlay Onboarding";
-extern const char kLensOverlayAlternativeOnboardingDescription[] =
-    "Selects which lens overlay onboarding/entrypoint treatment is active. "
-    "No-op if lens overlay is off.";
+const char kLensLoadAIMInLensResultPageName[] =
+    "Enable loading AIM in the Lens result page";
+const char kLensLoadAIMInLensResultPageDescription[] =
+    "Opens in Lens result page rather than a new tab.";
 
-extern const char kLensOverlayDisablePriceInsightsName[] =
-    "Allow Lens overlay to disable price insights";
-extern const char kLensOverlayDisablePriceInsightsDescription[] =
-    "When enabled, price insights is disabled. The price insight entrypoint "
-    "trumps lens overlay entrypoint in the location bar. This should only be "
-    "used for experiments.";
+const char kLensOmnientShaderV2EnabledName[] = "Enable Lens Omnient Shader V2";
+const char kLensOmnientShaderV2EnabledDescription[] =
+    "When enabled, Lens Omnient will use the new Shader V2";
 
-extern const char kLensOverlayPriceInsightsCounterfactualName[] =
-    "Lens overlay disable price insights counterfactual.";
-extern const char kLensOverlayPriceInsightsCounterfactualDescription[] =
-    "When enabled, show the lens overlay location bar entrypoint only when "
-    "price insights should have triggered.";
+const char kLensOverlayCustomBottomSheetName[] =
+    "Use a custom bottom sheet presentation for Lens Overlay";
+const char kLensOverlayCustomBottomSheetDescription[] =
+    "When enabled the system bottom sheet for the Lens result page is "
+    "replaced by a custom bottom sheet presentation";
 
-extern const char kLensOverlayEnableIPadCompatibilityName[] =
-    "Allow Lens overlay to also run on iPad devices if the feature is enabled";
-extern const char kLensOverlayEnableIPadCompatibilityDescription[] =
-    "When enabled, it allows Lens Overlay to run on iPad devices";
-
-extern const char kLensOverlayEnableLandscapeCompatibilityName[] =
+const char kLensOverlayEnableLandscapeCompatibilityName[] =
     "Allow Lens overlay to also run in landscape if the feature is enabled";
-extern const char kLensOverlayEnableLandscapeCompatibilityDescription[] =
+const char kLensOverlayEnableLandscapeCompatibilityDescription[] =
     "When enabled, it allows Lens Overlay to run in landscape orientation";
 
-extern const char kLensOverlayEnableLVFEscapeHatchName[] =
-    "Escape hatch to LVF in the overflow menu in Lens Overlay";
-extern const char kLensOverlayEnableLVFEscapeHatchDescription[] =
-    "When enabled, the escape hatch to LVF is presented in the overflow menu";
+const char kLensOverlayNavigationHistoryName[] =
+    "Enable Lens overlay navigation history";
+const char kLensOverlayNavigationHistoryDescription[] =
+    "When enabled, web navigation in the Lens overlay are recorded in browser "
+    "history.";
 
-extern const char kLensOverlayEnableLocationBarEntrypointName[] =
-    "Enable Lens overlay location bar entrypoint.";
-extern const char kLensOverlayEnableLocationBarEntrypointDescription[] =
-    "When enabled, shows the Lens overlay entrypoint in the location bar when "
-    "no other buttons are shown (price insight or messages). Enabled by "
-    "default. ";
+const char kLensPrewarmHardStickinessInInputSelectionName[] =
+    "Lens prewarm hard stickiness in input selection";
+const char kLensPrewarmHardStickinessInInputSelectionDescription[] =
+    "When enabled, input selection prewarms hard stickiness.";
 
-extern const char kLensOverlayEnableLocationBarEntrypointOnSRPName[] =
-    "Enable Lens overlay location bar entrypoint on SRP.";
-extern const char kLensOverlayEnableLocationBarEntrypointOnSRPDescription[] =
-    "When enabled, the location bar entrypoint is available on SRP. Enabled by "
-    "default.";
+const char kLensPrewarmHardStickinessInQueryFormulationName[] =
+    "Lens prewarm hard stickiness in query formulation";
+const char kLensPrewarmHardStickinessInQueryFormulationDescription[] =
+    "When enabled, query formulation prewarms hard stickiness.";
 
-extern const char kLensOverlayEnableSameTabNavigationName[] =
-    "Lens overlay same tab navigation";
-extern const char kLensOverlayEnableSameTabNavigationDescription[] =
-    "When enabled, lens overlay navigations are opened in the same tab instead "
-    "of a new tab.";
+const char kLensSearchHeadersCheckEnabledName[] = "Lens search headers check";
+const char kLensSearchHeadersCheckEnabledDescription[] =
+    "When enabled, ensures headers are attached to Lens search requests.";
 
-extern const char kLensOverlayForceShowOnboardingScreenName[] =
-    "Force show Lens overlay onboarding screen";
-extern const char kLensOverlayForceShowOnboardingScreenDescription[] =
-    "When enabled, it forces showing the onboarding screen everytime lens "
-    "overlay is open";
-
-extern const char kLensSingleTapTextSelectionDisabledName[] =
+const char kLensSingleTapTextSelectionDisabledName[] =
     "Disable Lens single tap text selection";
-extern const char kLensSingleTapTextSelectionDisabledDescription[] =
+const char kLensSingleTapTextSelectionDisabledDescription[] =
     "When disabled, single taps do not trigger text selections.";
+
+const char kLensStreamServiceWebChannelTransportEnabledName[] =
+    "Lens stream service web channel transport";
+const char kLensStreamServiceWebChannelTransportEnabledDescription[] =
+    "When enabled, uses web channel transport for the stream service.";
 
 const char kLensTranslateToggleModeEnabledName[] =
     "Lens translate toggle mode enabled";
 const char kLensTranslateToggleModeEnabledDescription[] =
     "Enables the translate toggle mode.";
 
-const char kLensUnaryApisWithHttpTransportEnabledName[] =
-    "Lens unary APIs with HTTP transport enabled";
-const char kLensUnaryApisWithHttpTransportEnabledDescription[] =
-    "Enables the unary APIs with HTTP transport.";
+const char kLensTripleCameraEnabledName[] = "Enable Lens triple camera";
+const char kLensTripleCameraEnabledDescription[] =
+    "When enabled, Lens LVF uses virtual triple camera.";
 
 const char kLensUnaryApiSalientTextEnabledName[] =
     "Lens unary API salient text enabled";
 const char kLensUnaryApiSalientTextEnabledDescription[] =
     "Enables the unary salient text API.";
 
-const char kLensUnaryClientDataHeaderEnabledName[] =
-    "Lens unary client data header enabled";
-const char kLensUnaryClientDataHeaderEnabledDescription[] =
-    "Enables the client data header for unary request.";
+const char kLensUnaryApisWithHttpTransportEnabledName[] =
+    "Lens unary APIs with HTTP transport enabled";
+const char kLensUnaryApisWithHttpTransportEnabledDescription[] =
+    "Enables the unary APIs with HTTP transport.";
 
 const char kLensUnaryHttpTransportEnabledName[] =
     "Lens unary HTTP transport enabled";
 const char kLensUnaryHttpTransportEnabledDescription[] =
     "Enables the HTTP transport for unary requests.";
 
-const char kLensVsintParamEnabledName[] = "Lens vsint param enabled";
-const char kLensVsintParamEnabledDescription[] =
-    "Enables the vsint param for requests.";
-
 const char kLensWebPageLoadOptimizationEnabledName[] =
     "Lens web page load optimization";
 const char kLensWebPageLoadOptimizationEnabledDescription[] =
     "Enables optmized loading for the Lens web page.";
 
-const char kLinkedServicesSettingIosName[] = "Linked Services Setting";
-const char kLinkedServicesSettingIosDescription[] =
-    "Add Linked Services Setting to the Sync Settings page.";
+const char kLocationBarBadgeMigrationName[] = "LocationBarBadgeMigration";
+const char kLocationBarBadgeMigrationDescription[] =
+    "Enables the LocationBarBadgeMigration feature.";
 
 const char kLockBottomToolbarName[] = "Lock bottom toolbar";
 const char kLockBottomToolbarDescription[] =
@@ -843,19 +1090,73 @@ const char kManualLogUploadsInFREName[] = "Manual log uploads in the FRE";
 const char kManualLogUploadsInFREDescription[] =
     "Enables triggering an UMA log upload after each FRE screen.";
 
+const char kMeasurementsName[] = "Measurements experience enable";
+const char kMeasurementsDescription[] =
+    "When enabled, one tapping or long pressing on a measurement will trigger "
+    "the measurement conversion experience.";
+
 const char kMetrickitNonCrashReportName[] = "Metrickit non-crash reports";
 const char kMetrickitNonCrashReportDescription[] =
     "Enables sending Metrickit reports for non crash type (hang, "
     "cpu-exception, diskwrite-exception)";
 
-const char kModernTabStripName[] = "Modern TabStrip";
-const char kModernTabStripDescription[] =
-    "When enabled, the newly implemented tabstrip can be tested.";
+const char kMigrateIOSKeychainAccessibilityName[] =
+    "Migrate iOS Keychain Accessibility";
+const char kMigrateIOSKeychainAccessibilityDescription[] =
+    "Migrate the accessibility attribute in the iOS keychain to 'after first "
+    "unlock'.";
+
+const char kMobilePromoOnDesktopName[] = "Mobile Promo On Desktop";
+const char kMobilePromoOnDesktopDescription[] =
+    "When enabled, shows a mobile promo on the desktop new tab page.";
+
+const char kMobilePromoOnDesktopRecordActiveDaysName[] =
+    "Mobile Promo On Desktop Record Active Days";
+const char kMobilePromoOnDesktopRecordActiveDaysDescription[] =
+    "When enabled, records the user's number of active days for the mobile "
+    "promo on desktop.";
+
+const char kMobilePromoOnDesktopWave1Name[] =
+    "Mobile Promo On Desktop (Wave 1)";
+const char kMobilePromoOnDesktopWave1Description[] =
+    "When enabled, shows a mobile promo with a reminder flow on desktop for "
+    "eligible users. This version highlights features not included in the "
+    "existing mobile promos.";
+
+const char kModelBasedPageClassificationName[] =
+    "Model Based Page Classification";
+const char kModelBasedPageClassificationDescription[] =
+    "Enables the model based page classification.";
+
+const char kMostVisitedTilesCustomizationName[] =
+    "Most Visited Tiles Customization on iOS";
+const char kMostVisitedTilesCustomizationDescription[] =
+    "Enables customization of Most Visited tiles on the New Tab Page.";
 
 const char kMostVisitedTilesHorizontalRenderGroupName[] =
     "MVTiles Horizontal Render Group";
 const char kMostVisitedTilesHorizontalRenderGroupDescription[] =
     "When enabled, the MV tiles are represented as individual matches";
+
+const char kNTPBackgroundColorSliderName[] =
+    "Enable the background color slider in the background customization color "
+    "picker";
+const char kNTPBackgroundColorSliderDescription[] =
+    "When enabled, the color slider is available in the background "
+    "customization color picker.";
+
+const char kNTPBackgroundCustomizationName[] =
+    "Enable background customization menu on the NTP";
+const char kNTPBackgroundCustomizationDescription[] =
+    "When enabled, the background customization menu is available on the NTP.";
+
+const char kNTPMIAEntrypointName[] = "Entrypoint for MIA in the new tab page";
+const char kNTPMIAEntrypointDescription[] =
+    "Selects which variant of the MIA entrypoint is used in the new tab page";
+
+const char kNTPViewHierarchyRepairName[] = "NTP View Hierarchy Repair";
+const char kNTPViewHierarchyRepairDescription[] =
+    "Checks if NTP view hierarchy is broken and fixes it if necessary.";
 
 const char kNativeFindInPageName[] = "Native Find in Page";
 const char kNativeFindInPageDescription[] =
@@ -863,19 +1164,49 @@ const char kNativeFindInPageDescription[] =
     "is replaced with a native implementation which also enables searching "
     "text in PDF files. Available for iOS 16 or later.";
 
-const char kNTPViewHierarchyRepairName[] = "NTP View Hierarchy Repair";
-const char kNTPViewHierarchyRepairDescription[] =
-    "Checks if NTP view hierarchy is broken and fixes it if necessary.";
+const char kNewTabPageFieldTrialName[] =
+    "New tab page features that target new users";
+const char kNewTabPageFieldTrialDescription[] =
+    "Enables new tab page features that are available on first run for new "
+    "Chrome iOS users.";
 
-const char kOmniboxGroupingFrameworkForZPSName[] =
-    "Omnibox Grouping Framework for ZPS";
-const char kOmniboxGroupingFrameworkForZPSDescription[] =
-    "Enables an alternative grouping implementation for omnibox "
-    "autocompletion.";
+const char kNonModalSignInPromoName[] = "Non-modal sign-in promo";
+const char kNonModalSignInPromoDescription[] =
+    "Enables a non-modal sign-in promo that prompts users to sign in.";
+
+const char kNotificationCollisionManagementName[] =
+    "Notification collision management";
+const char kNotificationCollisionManagementDescription[] =
+    "Enables delays to notifications to space them out more";
+
+const char kNtpAlphaBackgroundCollectionsName[] =
+    "Enable alpha background collections";
+const char kNtpAlphaBackgroundCollectionsDescription[] =
+    "When enabled, the alpha background collections are available on the NTP.";
+
+const char kNtpComposeboxUsesChromeComposeClientName[] =
+    "Enable composebox to use the suggest chrome compose client";
+const char kNtpComposeboxUsesChromeComposeClientDescription[] =
+    "When enabled, the composebox will use the suggest chrome compose client "
+    "when AIM is enabled";
+
+const char kOmniboxCrashFixKillSwitchName[] = "OmniboxCrashFixKillSwitch";
+const char kOmniboxCrashFixKillSwitchDescription[] =
+    "Enables the OmniboxCrashFixKillSwitch feature.";
+
+const char kOmniboxDRSPrototypeName[] = "Enable the Omnibox DRS prototype";
+const char kOmniboxDRSPrototypeDescription[] =
+    "Enables the omnibox dynamic response system prototype";
 
 const char kOmniboxGroupingFrameworkForTypedSuggestionsName[] =
     "Omnibox Grouping Framework for Typed Suggestions";
 const char kOmniboxGroupingFrameworkForTypedSuggestionsDescription[] =
+    "Enables an alternative grouping implementation for omnibox "
+    "autocompletion.";
+
+const char kOmniboxGroupingFrameworkForZPSName[] =
+    "Omnibox Grouping Framework for ZPS";
+const char kOmniboxGroupingFrameworkForZPSDescription[] =
     "Enables an alternative grouping implementation for omnibox "
     "autocompletion.";
 
@@ -889,16 +1220,21 @@ const char kOmniboxInspireMeSignedOutDescription[] =
     "When enabled, appends additional suggestions based on local trends and "
     "optionally extends the ZPS limit (for signed out users).";
 
-const char kOmniboxUIMaxAutocompleteMatchesName[] =
-    "Omnibox UI Max Autocomplete Matches";
-const char kOmniboxUIMaxAutocompleteMatchesDescription[] =
-    "Changes the maximum number of autocomplete matches displayed in the "
-    "Omnibox UI.";
+const char kOmniboxLocalHistoryZeroSuggestBeyondNTPName[] =
+    "Allow local history zero-prefix suggestions beyond NTP";
+const char kOmniboxLocalHistoryZeroSuggestBeyondNTPDescription[] =
+    "Enables local history zero-prefix suggestions in every context in which "
+    "the remote zero-prefix suggestions are enabled.";
 
-const char kOmniboxMaxZPSMatchesName[] = "Omnibox Max ZPS Matches";
-const char kOmniboxMaxZPSMatchesDescription[] =
-    "Changes the maximum number of autocomplete matches displayed in the "
-    "zero-prefix state in the omnibox (e.g. on NTP when tapped on OB).";
+const char kOmniboxMaxURLMatchesName[] = "Omnibox Max URL matches";
+const char kOmniboxMaxURLMatchesDescription[] =
+    "Limit the number of URL suggestions in the omnibox. The omnibox will "
+    "still display more than MaxURLMatches if there are no non-URL suggestions "
+    "to replace them.";
+
+const char kOmniboxMiaZpsName[] = "Omnibox Mia ZPS on NTP";
+const char kOmniboxMiaZpsDescription[] =
+    "Enables Mia ZPS suggestions in NTP omnibox";
 
 const char kOmniboxMlLogUrlScoringSignalsName[] =
     "Log Omnibox URL Scoring Signals";
@@ -915,17 +1251,28 @@ const char kOmniboxMlUrlScoreCachingName[] = "Omnibox ML URL Score Caching";
 const char kOmniboxMlUrlScoreCachingDescription[] =
     "Enables in-memory caching of ML URL scores.";
 
-const char kOmniboxMlUrlScoringName[] = "Omnibox ML URL Scoring";
-const char kOmniboxMlUrlScoringDescription[] =
-    "Enables ML-based relevance scoring for Omnibox URL Suggestions.";
-
 const char kOmniboxMlUrlScoringModelName[] = "Omnibox URL Scoring Model";
 const char kOmniboxMlUrlScoringModelDescription[] =
     "Enables ML scoring model for Omnibox URL sugestions.";
 
+const char kOmniboxMlUrlScoringName[] = "Omnibox ML URL Scoring";
+const char kOmniboxMlUrlScoringDescription[] =
+    "Enables ML-based relevance scoring for Omnibox URL Suggestions.";
+
 const char kOmniboxMlUrlSearchBlendingName[] = "Omnibox ML URL Search Blending";
 const char kOmniboxMlUrlSearchBlendingDescription[] =
     "Specifies how to blend URL ML scores and search traditional scores.";
+
+const char kOmniboxMobileParityUpdateName[] = "Omnibox Mobile parity update";
+const char kOmniboxMobileParityUpdateDescription[] =
+    "When set, applies certain assets to match Desktop visuals and "
+    "descriptions";
+
+const char kOmniboxMobileParityUpdateV2Name[] =
+    "Omnibox Mobile parity update V2";
+const char kOmniboxMobileParityUpdateV2Description[] =
+    "When set, applies certain assets to match Desktop visuals and "
+    "descriptions";
 
 const char kOmniboxOnClobberFocusTypeOnIOSName[] =
     "Omnibox On Clobber Focus Type On IOS";
@@ -945,18 +1292,6 @@ const char kOmniboxOnDeviceHeadSuggestionsNonIncognitoDescription[] =
     "Shows Google head non personalized search suggestions provided by a "
     "compact on device model for non-incognito";
 
-const char kOmniboxMaxURLMatchesName[] = "Omnibox Max URL matches";
-const char kOmniboxMaxURLMatchesDescription[] =
-    "Limit the number of URL suggestions in the omnibox. The omnibox will "
-    "still display more than MaxURLMatches if there are no non-URL suggestions "
-    "to replace them.";
-
-const char kOmniboxLocalHistoryZeroSuggestBeyondNTPName[] =
-    "Allow local history zero-prefix suggestions beyond NTP";
-const char kOmniboxLocalHistoryZeroSuggestBeyondNTPDescription[] =
-    "Enables local history zero-prefix suggestions in every context in which "
-    "the remote zero-prefix suggestions are enabled.";
-
 const char kOmniboxOnDeviceTailSuggestionsName[] =
     "Omnibox on device tail suggestions";
 const char kOmniboxOnDeviceTailSuggestionsDescription[] =
@@ -969,16 +1304,11 @@ const char kOmniboxSuggestionAnswerMigrationDescription[] =
     "Enables omnibox Suggestion answer migration, when enabled the omnibox "
     "will use the migrated Answer_template instead of answer.";
 
-const char kOmniboxZeroSuggestInMemoryCachingName[] =
-    "Omnibox Zero Prefix Suggestion in-memory caching";
-const char kOmniboxZeroSuggestInMemoryCachingDescription[] =
-    "Enables in-memory caching of zero prefix suggestions.";
-
-const char kOmniboxZeroSuggestPrefetchingName[] =
-    "Omnibox Zero Prefix Suggestion Prefetching on NTP";
-const char kOmniboxZeroSuggestPrefetchingDescription[] =
-    "Enables prefetching of the zero prefix suggestions for eligible users "
-    "on the New Tab page.";
+const char kOmniboxUIMaxAutocompleteMatchesName[] =
+    "Omnibox UI Max Autocomplete Matches";
+const char kOmniboxUIMaxAutocompleteMatchesDescription[] =
+    "Changes the maximum number of autocomplete matches displayed in the "
+    "Omnibox UI.";
 
 const char kOmniboxZeroSuggestPrefetchingOnSRPName[] =
     "Omnibox Zero Prefix Suggestion Prefetching on SRP";
@@ -992,57 +1322,41 @@ const char kOmniboxZeroSuggestPrefetchingOnWebDescription[] =
     "Enables prefetching of the zero prefix suggestions for eligible users "
     "on the Web (i.e. non-NTP and non-SRP URLs).";
 
-const char kOnlyAccessClipboardAsyncName[] =
-    "Only access the clipboard asynchronously";
-const char kOnlyAccessClipboardAsyncDescription[] =
-    "Only accesses the clipboard asynchronously.";
-
 const char kOptimizationGuideDebugLogsName[] =
     "Enable optimization guide debug logs";
 const char kOptimizationGuideDebugLogsDescription[] =
     "Enables the optimization guide to log and save debug messages that can be "
     "shown in the internals page.";
 
-const char kOptimizationGuidePushNotificationClientName[] =
-    "Enable optimization guide push notification client";
-const char kOptimizationGuidePushNotificationClientDescription[] =
-    "Enables the client that handles incoming push notifications on behalf of "
-    "the optimization guide.";
+const char kPageActionMenuIconName[] = "PageActionMenuIcon";
+const char kPageActionMenuIconDescription[] =
+    "When enabled, changes the icon for the page action menu entry point.";
+
+const char kPageActionMenuName[] = "Page Action Menu";
+const char kPageActionMenuDescription[] =
+    "When enabled, the entry point for the Page Action Menu becomes available "
+    "for actions relating to the web page.";
 
 const char kPageContentAnnotationsName[] = "Page content annotations";
 const char kPageContentAnnotationsDescription[] =
     "Enables page content to be annotated on-device.";
-
-const char kPageImageServiceSalientImageName[] =
-    "Page Image Service - Optimization Guide Salient Images";
-extern const char kPageImageServiceSalientImageDescription[] =
-    "Enables the PageImageService fetching images from the Optimization Guide "
-    "Salient Images source.";
-
-const char kPageInfoLastVisitedIOSName[] = "Last Visited in Page Info for iOS";
-const char kPageInfoLastVisitedIOSDescription[] =
-    "Shows the Last Visited row in Page Info for iOS.";
-
-const char kPageContentAnnotationsPersistSalientImageMetadataName[] =
-    "Page content annotations - Persist salient image metadata";
-const char kPageContentAnnotationsPersistSalientImageMetadataDescription[] =
-    "Enables salient image metadata per page load to be persisted on-device.";
 
 const char kPageContentAnnotationsRemotePageMetadataName[] =
     "Page content annotations - Remote page metadata";
 const char kPageContentAnnotationsRemotePageMetadataDescription[] =
     "Enables fetching of page load metadata to be persisted on-device.";
 
-const char kPageVisibilityPageContentAnnotationsName[] =
-    "Page visibility content annotations";
-const char kPageVisibilityPageContentAnnotationsDescription[] =
-    "Enables annotating the page visibility model for each page load "
-    "on-device.";
-
 const char kPasswordFormClientsideClassifierName[] =
     "Clientside password form classifier.";
 const char kPasswordFormClientsideClassifierDescription[] =
     "Enable usage of new password form classifier on the client.";
+
+const char kPasswordRemovalFromDeleteBrowsingDataName[] =
+    "Removal of Passwords from Quick Delete Browsing Data";
+const char kPasswordRemovalFromDeleteBrowsingDataDescription[] =
+    "Disables the deletion of passwords via the quick delete bottom sheet. "
+    "Enables a new navigational view towards the appropriate pages to delete "
+    "passwords or manage other Google data (Search History and My Activities).";
 
 const char kPasswordReuseDetectionName[] =
     "PhishGuard password reuse detection";
@@ -1054,15 +1368,38 @@ const char kPasswordSharingName[] = "Enables password sharing";
 const char kPasswordSharingDescription[] =
     "Enables password sharing between members of the same family.";
 
+const char kPersistTabContextName[] = "Persist Tab APC and Inner Text";
+const char kPersistTabContextDescription[] =
+    "Enables persisting tab APC and inner text in storage for fast access to "
+    "multi-tab context.";
+
+const char kPersistentDefaultBrowserPromoName[] =
+    "Persist default browser promo through app backgrounding";
+const char kPersistentDefaultBrowserPromoDescription[] =
+    "When enabled, the default browser promo will persist through "
+    "backgrounding the app so the instructions remain visible when coming "
+    "back.";
+
+const char kPhoneNumberName[] = "Phone number experience enable";
+const char kPhoneNumberDescription[] =
+    "When enabled, one tapping or long pressing on a phone number will trigger "
+    "the phone number experience.";
+
 const char kPriceTrackingPromoName[] =
     "Enables price tracking notification promo card";
 const char kPriceTrackingPromoDescription[] =
     "Enables being able to show the card in the Magic Stack";
 
-const char kPrivacyGuideIosName[] = "Privacy Guide on iOS";
-const char kPrivacyGuideIosDescription[] =
-    "Shows a new subpage in Settings that helps the user to review various "
-    "privacy settings.";
+const char kProactiveSuggestionsFrameworkName[] =
+    "Proactive Suggestions Framework";
+const char kProactiveSuggestionsFrameworkDescription[] =
+    "When enabled, consolidates omnibox proactive suggestions (Reader Mode, "
+    "Translate, Price History, etc.) into a unified badge system with "
+    "centralized settings access through the AI Hub Page Tools.";
+
+const char kProactiveSuggestionsFrameworkPopupBlockerName[] = "Popup Blocker";
+const char kProactiveSuggestionsFrameworkPopupBlockerDescription[] =
+    "Enables the popup blocker feature row in the Page Action Menu.";
 
 const char kProvisionalNotificationAlertName[] =
     "Provisional notifiation alert on iOS";
@@ -1070,24 +1407,57 @@ const char kProvisionalNotificationAlertDescription[] =
     "Shows an alert to the user when app notification settings are changed but "
     "only provisonal notifications are enabled";
 
-const char kIpadZpsSuggestionMatchesLimitName[] = "Ipad Zps Suggestions limit";
-const char kIpadZpsSuggestionMatchesLimitDescription[] =
-    "Change the zps suggestion limit";
+const char kRcapsDynamicProfileCountryName[] = "Dynamic Profile Country";
+const char kRcapsDynamicProfileCountryDescription[] =
+    "When enabled, Chrome updates the country associated with "
+    "the profile on open";
 
-const char kIPHPriceNotificationsWhileBrowsingName[] =
-    "Price Tracking IPH Display";
-const char kIPHPriceNotificationsWhileBrowsingDescription[] =
-    "Displays the Price Tracking IPH when the user navigates to a "
-    "product "
-    "webpage that supports price tracking.";
+const char kReaderModeContentSettingsForLinksName[] =
+    "Enables Content Settings options for Reading Mode";
+const char kReaderModeContentSettingsForLinksDescription[] =
+    "Enables Content Settings options for disabling/enabling links in Reading "
+    "Mode.";
 
-const char kNotificationSettingsMenuItemName[] =
-    "Notification Settings Menu Item";
-const char kNotificationSettingsMenuItemDescription[] =
-    "Displays the menu item for the notification controls inside the chrome "
-    "settings UI.";
+const char kReaderModeIgnoreBadgeThresholdName[] =
+    "Reader Mode ignore badge threshold";
+const char kReaderModeIgnoreBadgeThresholdDescription[] =
+    "When enabled, the badge threshold is ignored for Reader Mode.";
 
-const char kRefactorToolbarsSizeName[] = "Refactor toolbars State";
+const char kReaderModeOmniboxEntrypointInUSName[] =
+    "Reader Mode Omnibox Entrypoint In US";
+const char kReaderModeOmniboxEntrypointInUSDescription[] =
+    "Enables the omnibox entrypoint for Reader Mode for users in the US.";
+
+const char kReaderModeOptimizationGuideEligibilityName[] =
+    "Enables Reader Mode Optimization Guide Eligibility";
+const char kReaderModeOptimizationGuideEligibilityDescription[] =
+    "Enables the optimization guide eligibility check for Reader Mode.";
+
+const char kReaderModeReadabilityDistillerName[] =
+    "Enables Readability distiller for Reader Mode";
+const char kReaderModeReadabilityDistillerDescription[] =
+    "Enables Readability distiller for Reader Mode UI.";
+
+const char kReaderModeReadabilityHeuristicName[] =
+    "Enables Readability heuristic for Reader Mode";
+const char kReaderModeReadabilityHeuristicDescription[] =
+    "Enables Readability heuristic for Reader Mode UI.";
+
+const char kReaderModeSupportNewFontsName[] = "Reader Mode support new fonts";
+const char kReaderModeSupportNewFontsDescription[] =
+    "Enables new accessible font options in Reader Mode.";
+
+const char kReaderModeTranslationWithInfobarName[] =
+    "Enables Reader Mode Translation Settings";
+const char kReaderModeTranslationWithInfobarDescription[] =
+    "Enables translation of web pages in Reader Mode with Settings available "
+    "via the infobar.";
+
+const char kReaderModeUSEnabledName[] = "Enables Reader Mode in US";
+const char kReaderModeUSEnabledDescription[] =
+    "Enables Reader Mode for users in the US. Requires reader-mode-enabled.";
+
+const char kRefactorToolbarsSizeName[] = "Refactor toolbars size";
 const char kRefactorToolbarsSizeDescription[] =
     "When enabled, the toolbars size does not use broadcaster but observers.";
 
@@ -1095,12 +1465,6 @@ const char kRemoveExcessNTPsExperimentName[] = "Remove extra New Tab Pages";
 const char kRemoveExcessNTPsExperimentDescription[] =
     "When enabled, extra tabs with the New Tab Page open and no navigation "
     "history will be removed.";
-
-const char kSafeBrowsingAsyncRealTimeCheckName[] =
-    "Safe Browsing Async Real Time Check";
-const char kSafeBrowsingAsyncRealTimeCheckDescription[] =
-    "Safe Browsing real-time checks are conducted asynchronously. They no "
-    "longer delay page load.";
 
 const char kSafeBrowsingAvailableName[] = "Make Safe Browsing available";
 const char kSafeBrowsingAvailableDescription[] =
@@ -1118,19 +1482,10 @@ const char kSafeBrowsingRealTimeLookupDescription[] =
     "When enabled, navigation URLs are checked using real-time queries to Safe "
     "Browsing servers, subject to an opt-in preference.";
 
-const char kSafetyCheckMagicStackName[] = "Enable Safety Check (Magic Stack)";
-const char kSafetyCheckMagicStackDescription[] =
-    "When enabled, the Safety Check module will be displayed in the Magic "
-    "Stack.";
-
-const char kSafetyCheckNotificationsName[] =
-    "Enable Safety Check Push Notifications";
-const char kSafetyCheckNotificationsDescription[] =
-    "Enables push notifications for important Safety Check findings.";
-
-const char kScreenTimeIntegrationName[] = "Enables ScreenTime Integration";
-const char kScreenTimeIntegrationDescription[] =
-    "Enables integration with ScreenTime in iOS 14.0 and above.";
+const char kSafeBrowsingTrustedURLName[] =
+    "Enable the Trusted URL for Safe Browsing";
+const char kSafeBrowsingTrustedURLDescription[] =
+    "When enabled, chrome://safe-browsing will be accessible.";
 
 const char kSegmentationPlatformEphemeralCardRankerName[] =
     "Enable Segmentation Ranking for Ephemeral Cards";
@@ -1155,78 +1510,138 @@ const char kSegmentationPlatformIosModuleRankerSplitBySurfaceDescription[] =
     "Enables the Magic Stack module ranking to be split by surface for "
     "engagement";
 
-const char kSegmentationPlatformTipsEphemeralCardName[] =
-    "Enable Tips (Magic Stack)";
-const char kSegmentationPlatformTipsEphemeralCardDescription[] =
-    "When enabled, the Tips module will be displayed in the Magic Stack.";
+const char kSendTabToSelfEnhancedHandoffName[] =
+    "Send Tab To Self enhanced handoff";
+const char kSendTabToSelfEnhancedHandoffDescription[] =
+    "Enables an enhanced version of Send Tab To Self that propagates more "
+    "information, such as form fields.";
 
-const char kSegmentedDefaultBrowserPromoName[] =
-    "Enable Personalized Messaging in Default Browser Promos";
-const char kSegmentedDefaultBrowserPromoDescription[] =
-    "Enables Default Browser promos with personalized messaging (using "
-    "Segmentation Platform).";
+const char kShareInOmniboxLongPressName[] = "Share in Omnibox Long Press";
+const char kShareInOmniboxLongPressDescription[] =
+    "Displays an option to share current page in the omnibox long press menu";
 
-const char kSendTabToSelfIOSPushNotificationsName[] =
-    "Send tab to self iOS push notifications";
-const char kSendTabToSelfIOSPushNotificationsDescription[] =
-    "Feature to allow users to send tabs to their iOS device through a system "
-    "push notitification.";
+const char kShareInOverflowMenuName[] = "Share in Overflow Menu";
+const char kShareInOverflowMenuDescription[] =
+    "Displays share menu item in overflow menu";
 
-const char kSendUmaOverAnyNetwork[] =
-    "Send UMA data over any network available.";
-const char kSendUmaOverAnyNetworkDescription[] =
-    "When enabled, will send UMA data over either WiFi or cellular by default.";
-
-const char kSeparateProfilesForManagedAccountsName[] =
-    "Put each managed account into its own profile";
-const char kSeparateProfilesForManagedAccountsDescription[] =
-    "If enabled, each managed account will be assigned to its own separate "
-    "profile. Requires #use-account-list-from-identity-manager";
+const char kShareInVerbatimMatchName[] = "Share in Verbatim Match";
+const char kShareInVerbatimMatchDescription[] =
+    "Displays share button in the omnibox verbatim match";
 
 const char kSharedHighlightingIOSName[] = "Enable Shared Highlighting features";
 const char kSharedHighlightingIOSDescription[] =
     "Adds a Link to Text option in the Edit Menu which generates URLs with a "
     "text fragment.";
 
-const char kSetUpListInFirstRunName[] = "Set Up List in First Run";
-const char kSetUpListInFirstRunNameDescription[] =
-    "Displays the Set Up List in the First Run.";
+const char kShopCardImpressionLimitsName[] =
+    "Enables ShopCard Impression limits";
+const char kShopCardImpressionLimitsDescription[] =
+    "Limits the number of times ShopCards can be shown in the Magic Stack";
 
-const char kSetUpListShortenedDurationName[] = "Set Up List Shortened Duration";
-const char kSetUpListShortenedDurationDescription[] =
-    "Reduces the Set Up List duration in the NTP to the selected parameter.";
-
-const char kSetUpListWithoutSignInItemName[] =
-    "Set Up List without sign-in item";
-const char kSetUpListWithoutSignInItemDescription[] =
-    "Removes the sign-in item from the Set Up List.";
-
-const char kShareInWebContextMenuIOSName[] = "Share in web context menu";
-const char kShareInWebContextMenuIOSDescription[] =
-    "Enables the Share button in the web context menu in iOS 16.0 and above.";
-
-const char kShopCardName[] = "Enables ShopCard";
+const char kShopCardName[] = "Enables Tab Resumption ShopCard";
 const char kShopCardDescription[] =
-    "Enables being able to show ShopCard in the Magic Stack";
+    "Enables being able to show Tab Resumption ShopCard in the Magic Stack";
 
 const char kShowAutofillTypePredictionsName[] = "Show Autofill predictions";
 const char kShowAutofillTypePredictionsDescription[] =
     "Annotates web forms with Autofill field type predictions as placeholder "
     "text.";
 
-const char kSpotlightNeverRetainIndexName[] = "Don't retain spotlight index";
-const char kSpotlightNeverRetainIndexDescription[] =
-    "Tentative spotlight memory improvement by not storing a strong pointer to "
-    "the spotlight default index";
+const char kShowTabGroupInGridOnStartName[] = "Show tab group in grid on start";
+const char kShowTabGroupInGridOnStartDescription[] =
+    "Show tab group in grid on start if the last activation is within a "
+    "specific time interval";
 
-const char kSupervisedUserLocalWebApprovalsName[] =
-    "Enable local web approvals feature";
-const char kSupervisedUserLocalWebApprovalsDescription[] =
-    "Enables parents to approve blocked websites on a child's device.";
+const char kSkipDefaultBrowserPromoInFirstRunName[] =
+    "Skip the FRE Default Browser Promo in EEA";
+const char kSkipDefaultBrowserPromoInFirstRunDescription[] =
+    "When enabled, users in the EEA will not see a Default Browser Promo in "
+    "the FRE.";
+
+const char kSmartTabGroupingName[] = "Enable Smart Tab Grouping";
+const char kSmartTabGroupingDescription[] =
+    "When enabled, users will have access to use the smart tab grouping "
+    "feature in the tab grid.";
+
+const char kSmoothScrollingUseDelegateName[] =
+    "Fullscreen Smooth Scrolling No Broadcaster";
+const char kSmoothScrollingUseDelegateDescription[] =
+    "When enabled, the SmoothScrollingDefault experiment uses the regular "
+    "UIScrollViewDelegate instead of KVO and broadcasting.";
+
+const char kStrokesAPIEnabledName[] = "Enable Strokes API for Lens";
+const char kStrokesAPIEnabledDescription[] =
+    "When enabled, Lens will use the Strokes API.";
+
+const char kSupervisedUserBlockInterstitialV3Name[] =
+    "Enable URL filter interstitial V3";
+const char kSupervisedUserBlockInterstitialV3Description[] =
+    "Enables URL filter interstitial V3 for Family Link users.";
+
+const char kSupervisedUserEmitLogRecordSeparatelyName[] =
+    "Emit supervised user log record separately";
+const char kSupervisedUserEmitLogRecordSeparatelyDescription[] =
+    "Emit supervised user log record separately for Family Link and device "
+    "parental controls users (no user-visible effect).";
+
+const char kSupervisedUserMergeDeviceParentalControlsAndFamilyLinkPrefsName[] =
+    "Merge device parental controls and Family Link prefs";
+const char
+    kSupervisedUserMergeDeviceParentalControlsAndFamilyLinkPrefsDescription[] =
+        "Merges non-web filtering device parental controls settings with "
+        "Family Link settings in the SupervisedUserPrefStore (no user-visible "
+        "effect).";
+
+const char kSupervisedUserUseUrlFilteringServiceName[] =
+    "Use URL filtering service";
+const char kSupervisedUserUseUrlFilteringServiceDescription[] =
+    "Use the SupervisedUserUrlFilteringService to get URL filtering settings "
+    "directly from supervision services instead of using PrefService (no "
+    "user-visible effect).";
+
+const char kSyncAutofillWalletCredentialDataName[] =
+    "Sync Autofill Wallet Credential Data";
+const char kSyncAutofillWalletCredentialDataDescription[] =
+    "When enabled, allows syncing of the autofill wallet credential data type.";
 
 const char kSyncSandboxName[] = "Use Chrome Sync sandbox";
 const char kSyncSandboxDescription[] =
     "Connects to the testing server for Chrome Sync.";
+
+const char kSyncThemesIosName[] = "Enable Sync Themes on iOS";
+const char kSyncThemesIosDescription[] =
+    "Enables syncing of themes across iOS devices.";
+
+const char kSyncTrustedVaultInfobarMessageImprovementsName[] =
+    "Trusted vault infobar message improvements";
+const char kSyncTrustedVaultInfobarMessageImprovementsDescription[] =
+    "Enables massage improvements for the UI of the trusted vault error "
+    "infobar.";
+
+const char kTabGridDragAndDropName[] = "Enable Drag and Drop in Tab Grid";
+const char kTabGridDragAndDropDescription[] =
+    "Enables drag and drop in the tab grid to reorder tabs and create tab "
+    "groups.";
+
+const char kTabGridNewTransitionsName[] = "Enable new TabGrid transitions";
+const char kTabGridNewTransitionsDescription[] =
+    "When enabled, the new Tab Grid to Browser (and vice versa) transitions"
+    "are used.";
+
+const char kTabGroupColorOnSurfaceName[] = "Tab group color on surfaces";
+const char kTabGroupColorOnSurfaceDescription[] =
+    "Adds the tab group color to the tab group and tab grid surfaces.";
+
+const char kTabGroupInOverflowMenuName[] =
+    "Enable the Tab Group button in the overflow menu";
+const char kTabGroupInOverflowMenuDescription[] =
+    "When enabled, a Tab Group button will appear in the overflow menu.";
+
+const char kTabGroupInTabIconContextMenuName[] =
+    "Enable the Tab Group button in the tab icon context menu";
+const char kTabGroupInTabIconContextMenuDescription[] =
+    "When enabled, a Tab Group button will appear in the tab icon context "
+    "menu.";
 
 const char kTabGroupIndicatorName[] = "Tab Group Indicator";
 const char kTabGroupIndicatorDescription[] =
@@ -1235,84 +1650,31 @@ const char kTabGroupIndicatorDescription[] =
 const char kTabGroupSyncName[] = "Enable Tab Group Sync";
 const char kTabGroupSyncDescription[] =
     "When enabled, tab groups are synced between syncing devices. Requires "
-    "#tab-groups-on-ipad and #modern-tab-strip to also be enabled on iPad.";
+    "#tab-groups-on-ipad to also be enabled on iPad.";
 
-const char kStartSurfaceName[] = "Start Surface";
-const char kStartSurfaceDescription[] =
-    "Enable showing the Start Surface when launching Chrome via clicking the "
-    "icon or the app switcher.";
+const char kTabRecallNewTabGroupButtonName[] =
+    "Enable the New Tab Group Button on the Tab Group recall surface.";
+const char kTabRecallNewTabGroupButtonDescription[] =
+    "When enabled, a New Tab Group Button will appear on the Tab Group recall "
+    "surface.";
 
-const char kDownloadServiceForegroundSessionName[] =
-    "Download service foreground download";
-const char kDownloadServiceForegroundSessionDescription[] =
-    "Enable download service to download in app foreground only";
-
-const char kTFLiteLanguageDetectionName[] = "TFLite-based Language Detection";
-const char kTFLiteLanguageDetectionDescription[] =
-    "Uses TFLite for language detection in place of CLD3";
-
-const char kThemeColorInTopToolbarName[] = "Top toolbar use page's theme color";
-const char kThemeColorInTopToolbarDescription[] =
-    "When enabled with bottom omnibox, the top toolbar background color is the "
-    "page's theme color. Disabled when a dynamic color flag is enabled.";
-
-const char kEnableLensInOmniboxCopiedImageName[] =
-    "Enable Google Lens in the Omnibox for Copied Images";
-const char kEnableLensInOmniboxCopiedImageDescription[] =
-    "When enabled, use Lens to search images from your device clipboard "
-    "when Google is the selected search engine, accessible from the omnibox or "
-    "popup menu.";
-
-const char kEnableLensOverlayName[] = "Enable Lens Overlay";
-const char kEnableLensOverlayDescription[] = "Enables lens overlay UI";
-
-const char kEnableLensViewFinderUnifiedExperienceName[] =
-    "Enable LVF Unified Experience";
-const char kEnableLensViewFinderUnifiedExperienceDescription[] =
-    "Enables Lens View Finder unified experience";
-
-const char kEnableLensContextMenuUnifiedExperienceName[] =
-    "Enable Lens Context Menu Unified Experience";
-const char kEnableLensContextMenuUnifiedExperienceDescription[] =
-    "Enables unified native experience for Lens Context Menu";
-
-const char kTabGridNewTransitionsName[] = "Enable new TabGrid transitions";
-const char kTabGridNewTransitionsDescription[] =
-    "When enabled, the new Tab Grid to Browser (and vice versa) transitions"
-    "are used.";
-
-const char kTabGroupsIPadName[] = "Enable Tab Groups on iPad";
-const char kTabGroupsIPadDescription[] =
-    "When enabled, tab groups can be created and edited on iPad. Requires "
-    "#modern-tab-strip to also be enabled on iPad.";
-
-const char kInactiveTabsIPadName[] = "Enable inactive tabs";
-const char kInactiveTabsIPadDescription[] =
-    "When turned on, the tabs will be moved to \"inactive\" after some time.";
+const char kTabResumptionImagesName[] = "Enable Tab Resumption images";
+const char kTabResumptionImagesDescription[] =
+    "When enabled, a relevant image is displayed in Tab resumption items.";
 
 const char kTabResumptionName[] = "Enable Tab Resumption";
 const char kTabResumptionDescription[] =
     "When enabled, offer users with a quick shortcut to resume the last synced "
     "tab from another device.";
 
-const char kTabResumption1_5Name[] = "Enable Tab Resumption Enhancements";
-const char kTabResumption1_5Description[] =
-    "When enabled, add some improvements to Tab Resumption UI: Add a See more "
-    "button to the cards and show better thumbnails. Requires #tab-resumption.";
+const char kTabSwitcherOverflowMenuName[] =
+    "Enable the Tab Switcher overflow menu";
+const char kTabSwitcherOverflowMenuDescription[] =
+    "When enabled, the Tab Switcher edit button and edit menu will be replaced "
+    "by a three dot button and overflow menu.";
 
-const char kTabResumption2Name[] = "Enable Tab Resumption 2.0";
-const char kTabResumption2Description[] =
-    "When enabled, enable the version 2.0 of tab resumption. Requires Tab "
-    "resumption to be enabled.";
-
-const char kTabResumption2ReasonName[] = "Enable Tab Resumption 2.0 Reason";
-const char kTabResumption2ReasonDescription[] =
-    "When enabled, a bubble showing the reason why the tab is shown is "
-    "displayed.";
-
-const char kTabResumptionImagesName[] = "Enable Tab Resumption images";
-const char kTabResumptionImagesDescription[] =
-    "When enabled, a relevant image is displayed in Tab resumption items.";
+const char kTaiyakiName[] = "Taiyaki";
+const char kTaiyakiDescription[] = "Enables Taiyaki.";
 
 const char kUpdatedFRESequenceName[] =
     "Update the sequence of the First Run screens";
@@ -1320,11 +1682,35 @@ const char kUpdatedFRESequenceDescription[] =
     "Updates the sequence of the FRE screens to show the DB promo first, "
     "remove the Sin-In & Sync screens, or both.";
 
-const char kUseAccountListFromIdentityManagerName[] =
-    "Get the list of accounts from IdentityManager";
-const char kUseAccountListFromIdentityManagerDescription[] =
-    "If enabled, UIs query the list of accounts from IdentityManager instead "
-    "of from ChromeAccountManagerService.";
+const char kUseDefaultAppsDestinationForPromosName[] =
+    "Use Default Apps page for promos";
+const char kUseDefaultAppsDestinationForPromosDescription[] =
+    "When enabled, all Default Browser promos redirecting to the iOS settings "
+    "will use the new Default Apps page, if the current device supports it.";
+
+const char kUseFeedEligibilityServiceName[] =
+    "[iOS] Use the new feed eligibility service";
+const char kUseFeedEligibilityServiceDescription[] =
+    "Use the new eligibility service to handle whether the Discover "
+    "feed is displayed on NTP";
+
+const char kUseSceneViewControllerName[] = "Use Scene View Controller";
+const char kUseSceneViewControllerDescription[] =
+    "Enables the use of SceneViewController.";
+
+const char kVariationsExperimentalCorpusName[] =
+    "Variations experimental corpus";
+const char kVariationsExperimentalCorpusDescription[] =
+    "When enabled, request the experimental variations seed from the "
+    "variations server.";
+
+const char kVariationsRestrictDogfoodName[] = "Variations restrict dogfood";
+const char kVariationsRestrictDogfoodDescription[] =
+    "When enabled, request dogfood variations from the variations server.";
+
+const char kViewCertificateInformationName[] = "View Certificate Information";
+const char kViewCertificateInformationDescription[] =
+    "Enables viewing detailed certificate information in Page Info.";
 
 const char kWaitThresholdMillisecondsForCapabilitiesApiName[] =
     "Maximum wait time (in seconds) for a response from the Account "
@@ -1336,32 +1722,14 @@ const char kWalletServiceUseSandboxName[] = "Use Google Payments sandbox";
 const char kWalletServiceUseSandboxDescription[] =
     "Uses the sandbox service for Google Payments API calls.";
 
-const char kWebFeedFeedbackRerouteName[] =
-    "Send discover feed feedback to a updated destination";
-const char kWebFeedFeedbackRerouteDescription[] =
-    "Directs discover feed feedback to a new target for better handling of the"
-    "feedback reports.";
+const char kWelcomeBackName[] = "Enable Welcome Back screen";
+const char kWelcomeBackDescription[] =
+    "When enabled, returning users will see the Welcome Back screen.";
 
-const char kWebPageDefaultZoomFromDynamicTypeName[] =
-    "Use dynamic type size for default text zoom level";
-const char kWebPageDefaultZoomFromDynamicTypeDescription[] =
-    "When enabled, the default text zoom level for a website comes from the "
-    "current dynamic type setting.";
-
-const char kWebPageAlternativeTextZoomName[] =
-    "Use different method for zooming web pages";
-const char kWebPageAlternativeTextZoomDescription[] =
-    "When enabled, switches the method used to zoom web pages.";
-
-const char kWebPageTextZoomIPadName[] = "Enable text zoom on iPad";
-const char kWebPageTextZoomIPadDescription[] =
-    "When enabled, text zoom works again on iPad";
-
-const char kYoutubeIncognitoName[] =
-    "Enable the opening of links from Youtube incognito in Chrome incognito";
-const char kYoutubeIncognitoDescription[] =
-    "When enabled, the links from Youtube incognito will be opened in Chrome "
-    "incognito.";
+const char kZeroStateSuggestionsName[] = "Enable Zero-State Suggestions";
+const char kZeroStateSuggestionsDescription[] =
+    "Enables fetching zero-state suggestions for the 'Ask Gemini' feature,"
+    "based on the current page context.";
 
 // Please insert your name/description above in alphabetical order.
 

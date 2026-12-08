@@ -5,6 +5,7 @@
 package org.chromium.components.omnibox.action;
 
 import org.jni_zero.CalledByNative;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.annotations.NullMarked;
@@ -22,8 +23,23 @@ public interface OmniboxActionFactory {
      * @return new instance of an OmniboxPedal
      */
     @CalledByNative
-    OmniboxAction buildOmniboxPedal(
+    @Nullable OmniboxAction buildOmniboxPedal(
             long instance, String hint, String accessibilityHint, @OmniboxPedalId int pedalId);
+
+    /**
+     * Create a new SiteSearchAction.
+     *
+     * @param hint the title displayed on the chip
+     * @param accessibilityHint the text to be announced to the accessibility-enabled users
+     * @param keyword the site search keyword
+     * @return new instance of a SiteSearchAction
+     */
+    @CalledByNative
+    @Nullable OmniboxAction buildSiteSearchAction(
+            long instance,
+            @JniType("std::u16string") String hint,
+            @JniType("std::u16string") String accessibilityHint,
+            @JniType("std::u16string") String keyword);
 
     /**
      * Create a new OmniboxActionInSuggest.
@@ -31,28 +47,20 @@ public interface OmniboxActionFactory {
      * @param hint the title displayed on the chip
      * @param accessibilityHint the text to be announced to the accessibility-enabled users
      * @param actionType the specific type of an action matching the {@link
-     *     EntityInfoProto.ActionInfo.ActionType}
+     *     SuggestTemplateInfo.TemplateAction.ActionType}
      * @param actionUri the corresponding action URI/URL (serialized intent)
+     * @param showAsActionButton whether to show it as action button
      * @return new instance of an OmniboxActionInSuggest
      */
     @CalledByNative
-    OmniboxAction buildActionInSuggest(
+    @Nullable OmniboxAction buildActionInSuggest(
             long instance,
             String hint,
             String accessibilityHint,
-            /* EntityInfoProto.ActionInfo.ActionType */ int actionType,
-            String actionUri);
-
-    /**
-     * Construct a new OmniboxAnswerAction.
-     *
-     * @param nativeInstance Pointer to native instance of the object.
-     * @param hint Text that should be displayed in the associated action chip.
-     * @param accessibilityHint Text for screen reader to read when focusing action chip
-     */
-    @CalledByNative
-    OmniboxAction buildOmniboxAnswerAction(
-            long nativeInstance, String hint, String accessibilityHint);
+            /* SuggestTemplateInfo.TemplateAction.ActionType */ int actionType,
+            String actionUri,
+            int tabId,
+            boolean showAsActionButton);
 
     @NativeMethods
     public interface Natives {

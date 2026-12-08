@@ -1419,6 +1419,74 @@ TEST_P(ScrollingTest, NonCompositedMainThreadRepaintWithCaptureRegion) {
       cc::MainThreadScrollingReason::kNotOpaqueForTextAndLCDText);
 }
 
+TEST_P(ScrollingTest, NonCompositedMainThreadRepaintWithTrackedElement) {
+  SetPreferCompositingToLCDText(false);
+  LoadHTML(R"HTML(
+    <!DOCTYPE html>
+    <div id="composited" style="width: 200px; height: 200px; overflow: scroll;
+                                background: white">
+      <div id="middle" style="width: 150px; height: 300px; overflow: scroll">
+        <div id="inner" style="width: 100px; height: 400px; overflow: scroll">
+          <div id="highlight" style="width: 50px; height: 500px"></div>
+          <div style="height: 1000px"></div>
+        </div>
+        <div style="height: 1000px"></div>
+      </div>
+    </div>
+  )HTML");
+
+  auto highlight_id = base::Token(1, 2);
+  auto highlight =
+      std::make_unique<TrackedElementRect>(TrackedElementId(highlight_id));
+  Document& document = *GetFrame()->GetDocument();
+  document.getElementById(AtomicString("highlight"))
+      ->SetTrackedElementRect(std::move(highlight));
+
+  ForceFullCompositingUpdate();
+
+  const cc::Layer* cc_layer =
+      ScrollingContentsLayerByDOMElementId("composited");
+  EXPECT_EQ(1, cc_layer->tracked_element_bounds().size());
+  EXPECT_EQ(gfx::Rect(0, 0, 50, 300),
+            cc_layer->tracked_element_bounds().at(highlight_id).visible_bounds);
+
+  ASSERT_COMPOSITED(ScrollNodeByDOMElementId("composited"));
+  ASSERT_NOT_COMPOSITED(
+      ScrollNodeByDOMElementId("middle"),
+      cc::MainThreadScrollingReason::kNotOpaqueForTextAndLCDText);
+  ASSERT_NOT_COMPOSITED(
+      ScrollNodeByDOMElementId("inner"),
+      cc::MainThreadScrollingReason::kNotOpaqueForTextAndLCDText);
+
+  document.getElementById(AtomicString("middle"))->setScrollTop(200);
+  ForceFullCompositingUpdate();
+  EXPECT_EQ(gfx::Rect(0, 0, 50, 200),
+            cc_layer->tracked_element_bounds().at(highlight_id).visible_bounds);
+  ASSERT_COMPOSITED(ScrollNodeByDOMElementId("composited"));
+  ASSERT_NOT_COMPOSITED(
+      ScrollNodeByDOMElementId("middle"),
+      cc::MainThreadScrollingReason::kNotOpaqueForTextAndLCDText);
+  ASSERT_NOT_COMPOSITED(
+      ScrollNodeByDOMElementId("inner"),
+      cc::MainThreadScrollingReason::kNotOpaqueForTextAndLCDText);
+
+  document.getElementById(AtomicString("inner"))->setScrollTop(200);
+  ForceFullCompositingUpdate();
+  EXPECT_EQ(gfx::Rect(0, 0, 50, 100),
+            cc_layer->tracked_element_bounds().at(highlight_id).visible_bounds);
+  ASSERT_COMPOSITED(ScrollNodeByDOMElementId("composited"));
+  ASSERT_NOT_COMPOSITED(
+      ScrollNodeByDOMElementId("middle"),
+      cc::MainThreadScrollingReason::kNotOpaqueForTextAndLCDText);
+  ASSERT_NOT_COMPOSITED(
+      ScrollNodeByDOMElementId("inner"),
+      cc::MainThreadScrollingReason::kNotOpaqueForTextAndLCDText);
+
+  document.getElementById(AtomicString("highlight"))->ClearTrackedElementRect();
+  ForceFullCompositingUpdate();
+  EXPECT_EQ(0, cc_layer->tracked_element_bounds().size());
+}
+
 TEST_P(ScrollingTest, NonCompositedMainThreadRepaintWithLayerSelection) {
   SetPreferCompositingToLCDText(false);
   LoadHTML(R"HTML(
@@ -2082,7 +2150,8 @@ TEST_P(ScrollingTest, NestedIFramesMainThreadScrollingRegion) {
 
   // Scroll the frame to ensure the rect is in the correct coordinate space.
   GetFrame()->GetDocument()->View()->GetScrollableArea()->SetScrollOffset(
-      ScrollOffset(0, 1000), mojom::blink::ScrollType::kProgrammatic);
+      ScrollOffset(0, 1000), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
 
   ForceFullCompositingUpdate();
 
@@ -2149,7 +2218,8 @@ TEST_P(ScrollingTest, NestedFixedIFramesMainThreadScrollingRegion) {
 
   // Scroll the frame to ensure the rect is in the correct coordinate space.
   GetFrame()->GetDocument()->View()->GetScrollableArea()->SetScrollOffset(
-      ScrollOffset(0, 1000), mojom::blink::ScrollType::kProgrammatic);
+      ScrollOffset(0, 1000), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
 
   ForceFullCompositingUpdate();
   auto* non_fast_layer = LayerByDOMElementId("iframe");
@@ -2622,7 +2692,8 @@ TEST_P(ScrollingTest, ScrollOffsetClobberedBeforeCompositingUpdate) {
   // Before updating the lifecycle, set the scroll offset back to what it was
   // before the commit from the main thread.
   scrollable_area->SetScrollOffset(ScrollOffset(0, 0),
-                                   mojom::blink::ScrollType::kProgrammatic);
+                                   mojom::blink::ScrollType::kProgrammatic,
+                                   cc::ScrollSourceType::kNone);
 
   // Ensure the offset is up-to-date on the cc::Layer even though, as far as
   // the main thread is concerned, it was unchanged since the last time we
@@ -2795,7 +2866,8 @@ TEST_P(ScrollingTest, TouchActionUpdatesOutsideInterestRect) {
 
   ScrollableAreaByDOMElementId("scroller")
       ->SetScrollOffset(ScrollOffset(0, 5100),
-                        mojom::blink::ScrollType::kProgrammatic);
+                        mojom::blink::ScrollType::kProgrammatic,
+                        cc::ScrollSourceType::kNone);
 
   ForceFullCompositingUpdate();
 
@@ -2821,7 +2893,7 @@ TEST_P(ScrollingTest, MainThreadScrollAndDeltaFromImplSide) {
   EXPECT_EQ(gfx::PointF(), CurrentScrollOffset(element_id));
 
   // Simulate a direct scroll update out of document lifecycle update.
-  scroller->scrollTo(0, 200);
+  scroller->scrollToForTesting(0, 200);
   EXPECT_EQ(gfx::PointF(0, 200), scrollable_area->ScrollPosition());
   EXPECT_EQ(gfx::PointF(0, 200), CurrentScrollOffset(element_id));
 
@@ -3276,14 +3348,18 @@ class ScrollingSimTest : public SimTest {
                                        int delta_y = 0) {
     WebGestureEvent event(type, WebInputEvent::kNoModifiers,
                           WebInputEvent::GetStaticTimeStampForTests(),
-                          WebGestureDevice::kTouchscreen);
+                          WebGestureDevice::kTouchpad);
     event.SetPositionInWidget(gfx::PointF(100, 100));
     if (type == WebInputEvent::Type::kGestureScrollUpdate) {
       event.data.scroll_update.delta_x = delta_x;
       event.data.scroll_update.delta_y = delta_y;
+      event.data.scroll_update.delta_units =
+          ui::ScrollGranularity::kScrollByPixel;
     } else if (type == WebInputEvent::Type::kGestureScrollBegin) {
       event.data.scroll_begin.delta_x_hint = delta_x;
       event.data.scroll_begin.delta_y_hint = delta_y;
+      event.data.scroll_begin.delta_hint_units =
+          ui::ScrollGranularity::kScrollByPixel;
     }
     return event;
   }
@@ -3341,6 +3417,53 @@ TEST_F(ScrollingSimTest, BasicScroll) {
       GenerateGestureEvent(WebInputEvent::Type::kGestureScrollBegin, 0, -100));
   widget.DispatchThroughCcInputHandler(
       GenerateGestureEvent(WebInputEvent::Type::kGestureScrollUpdate, 0, -100));
+  widget.DispatchThroughCcInputHandler(
+      GenerateGestureEvent(WebInputEvent::Type::kGestureScrollEnd));
+
+  Compositor().BeginFrame();
+
+  Element* scroller = GetDocument().getElementById(AtomicString("s"));
+  LayoutBox* box = To<LayoutBox>(scroller->GetLayoutObject());
+  EXPECT_EQ(100, box->ScrolledContentOffset().top);
+}
+
+// TODO(crbug.com/434513378) Fix flakiness on Fuchsia with enable_smooth_scroll
+// (see GetSynchronousSingleThreadLayerTreeSettings in frame_test_helpers.cc)
+// and re-enable. Note this was only caught in the "test new tests for
+// flakiness" step in fuchsia-x64-cast-receiver-rel try bot when adding this
+// test but it appears the existing BasicScroll test above can fail as well with
+// the same error. So the failure is not related to the new test, and rather an
+// existing issue with the BasicScroll test with smooth scrolling.
+#if BUILDFLAG(IS_FUCHSIA)
+#define MAYBE_BasicScrollClampedToScrollerSize \
+  DISABLED_BasicScrollClampedToScrollerSize
+#else
+#define MAYBE_BasicScrollClampedToScrollerSize BasicScrollClampedToScrollerSize
+#endif  // BUILDFLAG(IS_FUCHSIA)
+TEST_F(ScrollingSimTest, MAYBE_BasicScrollClampedToScrollerSize) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({::features::kLimitScrollDeltaToScrollerSize},
+                                {});
+  String kUrl = "https://example.com/test.html";
+  SimRequest request(kUrl, "text/html");
+  LoadURL(kUrl);
+
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      #s { overflow: scroll; width: 100px; height: 100px; }
+      #sp { width: 600px; height: 600px; }
+    </style>
+    <div id=s><div id=sp>hello</div></div>
+  )HTML");
+
+  Compositor().BeginFrame();
+
+  auto& widget = GetWebFrameWidget();
+  widget.DispatchThroughCcInputHandler(
+      GenerateGestureEvent(WebInputEvent::Type::kGestureScrollBegin, 0, -120));
+  widget.DispatchThroughCcInputHandler(
+      GenerateGestureEvent(WebInputEvent::Type::kGestureScrollUpdate, 0, -120));
   widget.DispatchThroughCcInputHandler(
       GenerateGestureEvent(WebInputEvent::Type::kGestureScrollEnd));
 
@@ -3536,7 +3659,7 @@ TEST_F(ScrollingSimTest, CompositedStickyTracksMainRepaintScroll) {
                               base::Seconds(0.016));
 
   // Update draw properties.
-  cc::LayerTreeHostImpl::FrameData frame;
+  cc::FrameData frame;
   auto* lthi = GetLayerTreeHostImpl();
   lthi->PrepareToDraw(&frame);
 
@@ -3579,7 +3702,7 @@ TEST_F(ScrollingSimTest, ScrollTimelineActiveAtBoundary) {
       static_cast<cc::AnimationHost*>(GetLayerTreeHostImpl()->mutator_host());
 
   // First frame: Initial commit creates the cc::Animation etc.
-  Compositor().BeginFrame();
+  Compositor().BeginFrame(0.016, /*raster=*/true);
 
   blink::Animation* animation =
       GetDocument().getElementById(AtomicString("align"))->getAnimations()[0];
@@ -3605,7 +3728,7 @@ TEST_F(ScrollingSimTest, ScrollTimelineActiveAtBoundary) {
   // Second frame: LTHI::Animate transitions to RunState::STARTING. Pass
   // raster=true to also reach LTHI::UpdateAnimationState, which transitions
   // STARTING -> RUNNING.
-  Compositor().BeginFrame(0.016, /* raster */ true);
+  Compositor().BeginFrame(0.016, /*raster=*/true);
   EXPECT_EQ(gfx::KeyframeModel::RUNNING, keyframe_model_impl->run_state());
 
   // Scroll to the end.
@@ -3614,7 +3737,7 @@ TEST_F(ScrollingSimTest, ScrollTimelineActiveAtBoundary) {
   // Third frame: LayerTreeHost::ApplyMutatorEvents dispatches
   // AnimationEvent::STARTED and resets
   // KeyframeModel::needs_synchronized_start_time_.
-  Compositor().BeginFrame();
+  Compositor().BeginFrame(0.016, /*raster=*/true);
   EXPECT_EQ(gfx::KeyframeModel::RUNNING, keyframe_model_impl->run_state());
 
   // Verify that KeyframeModel::CalculatePhase returns ACTIVE for the case of
@@ -3627,8 +3750,8 @@ TEST_F(ScrollingSimTest, ScrollTimelineActiveAtBoundary) {
   // local_time == before_active_boundary_time.
   animation->setPlaybackRate(-1);
   GetDocument().getElementById(AtomicString("s"))->setScrollTop(0);
-  Compositor().BeginFrame(0.016, /* raster */ true);
-  Compositor().BeginFrame();
+  Compositor().BeginFrame(0.016, /*raster=*/true);
+  Compositor().BeginFrame(0.016, /*raster=*/true);
 
   cc_animation = animation->GetCompositorAnimation()->CcAnimation();
   keyframe_model_main =
@@ -3759,7 +3882,7 @@ class ScrollingTestWithAcceleratedContext : public ScrollingTest {
       return std::make_unique<FakeWebGraphicsContext3DProvider>(gl);
     };
     SharedGpuContext::SetContextProviderFactoryForTesting(
-        WTF::BindRepeating(factory, WTF::Unretained(&gl_)));
+        BindRepeating(factory, Unretained(&gl_)));
     ScrollingTest::SetUp();
   }
 

@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "media/gpu/windows/d3d11_copying_texture_wrapper.h"
+
 #include <string.h>
 
 #include <utility>
@@ -9,12 +11,12 @@
 #include "base/functional/callback_helpers.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/task_environment.h"
-#include "media/gpu/windows/d3d11_copying_texture_wrapper.h"
 #include "media/gpu/windows/d3d11_picture_buffer.h"
 #include "media/gpu/windows/d3d11_texture_wrapper.h"
 #include "media/gpu/windows/d3d11_video_processor_proxy.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/gfx/color_space.h"
 
 using ::testing::_;
 using ::testing::Bool;
@@ -79,7 +81,6 @@ class MockTexture2DWrapper : public Texture2DWrapper {
   MockTexture2DWrapper() {}
 
   D3D11Status ProcessTexture(
-      const gfx::ColorSpace& input_color_space,
       scoped_refptr<gpu::ClientSharedImage>& shared_image_dest) override {
     return MockProcessTexture();
   }
@@ -205,13 +206,14 @@ TEST_P(D3D11CopyingTexture2DWrapperTest,
   MockVideoProcessorProxy* processor_raw = processor.get();
   auto texture_wrapper = ExpectTextureWrapper();
   MockTexture2DWrapper* texture_wrapper_raw = texture_wrapper.get();
+  gfx::ColorSpace input_color_space = gfx::ColorSpace::CreateSRGBLinear();
+  gfx::ColorSpace output_color_space = gfx::ColorSpace::CreateHDR10();
   auto wrapper = std::make_unique<CopyingTexture2DWrapper>(
-      size, std::move(texture_wrapper), processor, nullptr);
+      size, input_color_space, output_color_space, std::move(texture_wrapper),
+      processor, nullptr);
 
   // TODO: check |gpu_task_runner_|.
-
   scoped_refptr<gpu::ClientSharedImage> shared_image;
-  gfx::ColorSpace input_color_space = gfx::ColorSpace::CreateSRGBLinear();
   EXPECT_EQ(
       wrapper
           ->Init(gpu_task_runner_, CreateMockHelperCB(),
@@ -224,16 +226,16 @@ TEST_P(D3D11CopyingTexture2DWrapperTest,
   if (GetProcessorProxyInit()) {
     EXPECT_EQ(texture_wrapper_raw->gpu_task_runner_, gpu_task_runner_);
   }
-  EXPECT_EQ(wrapper->ProcessTexture(input_color_space, shared_image).is_ok(),
+  EXPECT_EQ(wrapper->ProcessTexture(shared_image).is_ok(),
             ProcessTextureSucceeds());
 
-  if (ProcessTextureSucceeds()) {
+  if (InitSucceeds()) {
     // Also expect that the input and copy spaces were provided to the video
     // processor as the stream and output color spaces, respectively.
     EXPECT_TRUE(processor_raw->last_stream_color_space_);
     EXPECT_EQ(*processor_raw->last_stream_color_space_, input_color_space);
     EXPECT_TRUE(processor_raw->last_output_color_space_);
-    EXPECT_EQ(*processor_raw->last_output_color_space_, input_color_space);
+    EXPECT_EQ(*processor_raw->last_output_color_space_, output_color_space);
   }
 
   // TODO: verify that these aren't sent multiple times, unless they change.

@@ -10,6 +10,7 @@
 #include "base/containers/flat_map.h"
 #include "build/build_config.h"
 #include "chrome/browser/enterprise/connectors/device_trust/test/test_constants.h"
+#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/device_signals/core/browser/pref_names.h"
 #include "components/policy/policy_constants.h"
@@ -21,16 +22,18 @@
 
 namespace enterprise_connectors::test {
 
+using ManagementContext = enterprise::test::ManagementContext;
+
 namespace {
 
 base::Value GetAllowedHostValue(const std::string& url) {
-  base::Value::List list;
+  base::ListValue list;
   list.Append(url);
   return base::Value(std::move(list));
 }
 
 base::Value GetEmptyListValue() {
-  return base::Value(base::Value::List());
+  return base::Value(base::ListValue());
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -63,10 +66,11 @@ DeviceTrustManagementMixin::DeviceTrustManagementMixin(
     : InProcessBrowserTestMixin(host),
       test_base_(test_base),
       device_trust_state_(std::move(device_trust_state)),
-      management_context_mixin_(ManagementContextMixin::Create(
-          host,
-          test_base,
-          ToManagementContext(device_trust_state_))) {}
+      management_context_mixin_(
+          enterprise::test::ManagementContextMixin::Create(
+              host,
+              test_base,
+              ToManagementContext(device_trust_state_))) {}
 
 DeviceTrustManagementMixin::~DeviceTrustManagementMixin() = default;
 

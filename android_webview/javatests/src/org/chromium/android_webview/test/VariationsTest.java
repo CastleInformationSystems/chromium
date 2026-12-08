@@ -15,7 +15,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 import org.junit.runners.Parameterized.UseParametersRunnerFactory;
 
-import org.chromium.android_webview.AwFeatureMap;
+import org.chromium.android_webview.common.AwFeatureMap;
 import org.chromium.android_webview.common.AwFeatures;
 import org.chromium.android_webview.common.variations.VariationsUtils;
 import org.chromium.android_webview.test.util.VariationsTestUtils;
@@ -76,7 +76,7 @@ public class VariationsTest extends AwParameterizedTest {
         seedInfo.date = new Date().getTime();
         seedInfo.seedData = seed.toByteArray();
         FileOutputStream out = new FileOutputStream(VariationsUtils.getNewSeedFile());
-        VariationsUtils.writeSeed(out, seedInfo);
+        VariationsUtils.writeSeed(out, seedInfo, -1);
 
         // Because our tests bypass WebView's glue layer, we need to load the seed manually.
         ThreadUtils.runOnUiThreadBlocking(

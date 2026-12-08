@@ -7,12 +7,13 @@
 #include "base/command_line.h"
 #include "base/memory/weak_ptr.h"
 #include "build/build_config.h"
-#include "build/chromeos_buildflags.h"
 #include "chrome/browser/extensions/api/page_capture/page_capture_api.h"
 #include "chrome/browser/extensions/extension_apitest.h"
 #include "content/public/test/browser_test.h"
 #include "net/dns/mock_host_resolver.h"
 #include "third_party/blink/public/common/switches.h"
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 
@@ -38,16 +39,18 @@ class PageCaptureSaveAsMHTMLDelegate
   }
 
   void WaitForFinalRelease() {
-    if (temp_file_count_ > 0)
+    if (temp_file_count_ > 0) {
       run_loop_.Run();
+    }
   }
 
   int temp_file_count() const { return temp_file_count_; }
 
  private:
   void OnReleaseCallback(const base::FilePath& path) {
-    if (--temp_file_count_ == 0)
+    if (--temp_file_count_ == 0) {
       release_closure_.Run();
+    }
   }
 
   base::RunLoop run_loop_;
@@ -80,8 +83,9 @@ class ExtensionPageCaptureApiTest
   void WaitForFileCleanup(PageCaptureSaveAsMHTMLDelegate* delegate) {
     // Garbage collection in SW-based extensions doesn't clean up the temp
     // file.
-    if (GetParam() != ContextType::kServiceWorker)
+    if (GetParam() != ContextType::kServiceWorker) {
       delegate->WaitForFinalRelease();
+    }
   }
 };
 
@@ -92,15 +96,8 @@ INSTANTIATE_TEST_SUITE_P(ServiceWorker,
                          ExtensionPageCaptureApiTest,
                          ::testing::Values(ContextType::kServiceWorker));
 
-// TODO(crbug.com/326868086, crbug.com/342254075, crbug.com/374409662): Test is
-// flaky on MSan, Windows, and Linux.
-#if defined(MEMORY_SANITIZER) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
-#define MAYBE_SaveAsMHTMLWithoutFileAccess DISABLED_SaveAsMHTMLWithoutFileAccess
-#else
-#define MAYBE_SaveAsMHTMLWithoutFileAccess SaveAsMHTMLWithoutFileAccess
-#endif
 IN_PROC_BROWSER_TEST_P(ExtensionPageCaptureApiTest,
-                       MAYBE_SaveAsMHTMLWithoutFileAccess) {
+                       SaveAsMHTMLWithoutFileAccess) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   PageCaptureSaveAsMHTMLDelegate delegate;
   ASSERT_TRUE(RunTest("page_capture", "ONLY_PAGE_CAPTURE_PERMISSION"))
@@ -108,9 +105,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionPageCaptureApiTest,
   WaitForFileCleanup(&delegate);
 }
 
-// TODO(crbug.com/326868086): Test is flaky.
-IN_PROC_BROWSER_TEST_P(ExtensionPageCaptureApiTest,
-                       DISABLED_SaveAsMHTMLWithFileAccess) {
+IN_PROC_BROWSER_TEST_P(ExtensionPageCaptureApiTest, SaveAsMHTMLWithFileAccess) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   PageCaptureSaveAsMHTMLDelegate delegate;
   ASSERT_TRUE(RunTest("page_capture", /*custom_arg=*/nullptr,

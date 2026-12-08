@@ -12,6 +12,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/containers/span.h"
@@ -21,6 +22,7 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/notreached.h"
+#include "base/strings/to_string.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/gmock_expected_support.h"
@@ -28,16 +30,8 @@
 #include "base/test/test_future.h"
 #include "base/types/expected.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
-#include "chrome/browser/web_applications/isolated_web_apps/error/unusable_swbn_file_error.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_response_reader_factory.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_source.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_storage_location.h"
+#include "chrome/browser/web_applications/isolated_web_apps/install/non_installed_bundle_inspection_context.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_validator.h"
-#include "chrome/browser/web_applications/isolated_web_apps/iwa_identity_validator.h"
-#include "chrome/browser/web_applications/isolated_web_apps/pending_install_info.h"
-#include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_fake_response_reader_factory.h"
-#include "chrome/browser/web_applications/isolated_web_apps/test/test_signed_web_bundle_builder.h"
 #include "chrome/browser/web_applications/test/mock_data_retriever.h"
 #include "chrome/browser/web_applications/test/test_web_app_url_loader.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
@@ -50,6 +44,11 @@
 #include "components/web_package/signed_web_bundles/ed25519_public_key.h"
 #include "components/web_package/signed_web_bundles/signed_web_bundle_id.h"
 #include "components/webapps/browser/web_contents/web_app_url_loader.h"
+#include "components/webapps/isolated_web_apps/error/unusable_swbn_file_error.h"
+#include "components/webapps/isolated_web_apps/identity/iwa_identity_validator.h"
+#include "components/webapps/isolated_web_apps/test_support/signing_keys.h"
+#include "components/webapps/isolated_web_apps/types/source.h"
+#include "components/webapps/isolated_web_apps/types/storage_location.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_task_environment.h"
@@ -184,12 +183,13 @@ TEST_F(IsolatedWebAppInstallCommandHelperTrustAndSignaturesTest,
        DevProxySucceeds) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   base::test::TestFuture<base::expected<void, std::string>> future;
-  command_helper->CheckTrustAndSignatures(CreateDevProxySource(), &*profile(),
-                                          future.GetCallback());
+  command_helper->CheckTrustAndSignatures(
+      CreateDevProxySource(),
+      IwaInstallOperation{.source = webapps::WebappInstallSource::IWA_DEV_UI},
+      &*profile(), future.GetCallback());
   EXPECT_THAT(future.Get(), HasValue());
 }
 
@@ -200,90 +200,17 @@ TEST_F(IsolatedWebAppInstallCommandHelperTrustAndSignaturesTest,
 
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   base::test::TestFuture<base::expected<void, std::string>> future;
-  command_helper->CheckTrustAndSignatures(CreateDevProxySource(), &*profile(),
-                                          future.GetCallback());
+  command_helper->CheckTrustAndSignatures(
+      CreateDevProxySource(),
+      IwaInstallOperation{.source = webapps::WebappInstallSource::IWA_DEV_UI},
+      &*profile(), future.GetCallback());
   EXPECT_THAT(
       future.Take(),
       ErrorIs(HasSubstr("Isolated Web App Developer Mode is not enabled")));
 }
-
-class IsolatedWebAppInstallCommandHelperTrustAndSignaturesBundleTest
-    : public IsolatedWebAppInstallCommandHelperTrustAndSignaturesTest,
-      public ::testing::WithParamInterface<bool> {
- public:
-  IsolatedWebAppInstallCommandHelperTrustAndSignaturesBundleTest()
-      : is_dev_mode_(GetParam()),
-        source_(IwaSourceBundleWithMode(
-            base::FilePath{FILE_PATH_LITERAL("/testing/path/to/a/bundle")},
-            /*dev_mode=*/is_dev_mode_)) {}
-
- protected:
-  bool is_dev_mode_;
-  IwaSourceWithMode source_;
-};
-
-TEST_P(IsolatedWebAppInstallCommandHelperTrustAndSignaturesBundleTest,
-       SucceedsWhenThereIsNoError) {
-  IsolatedWebAppUrlInfo url_info = CreateEd25519IsolatedWebAppUrlInfo();
-  auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      std::make_unique<FakeResponseReaderFactory>(*profile(), base::ok()));
-
-  base::test::TestFuture<base::expected<void, std::string>> future;
-  command_helper->CheckTrustAndSignatures(source_, &*profile(),
-                                          future.GetCallback());
-  EXPECT_THAT(future.Get(), HasValue());
-}
-
-TEST_P(IsolatedWebAppInstallCommandHelperTrustAndSignaturesBundleTest,
-       ErrorsOnBundleError) {
-  IsolatedWebAppUrlInfo url_info = CreateEd25519IsolatedWebAppUrlInfo();
-  auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      std::make_unique<FakeResponseReaderFactory>(
-          *profile(),
-          base::unexpected(UnusableSwbnFileError(
-              UnusableSwbnFileError::Error::kMetadataParserVersionError,
-              "test error"))));
-
-  base::test::TestFuture<base::expected<void, std::string>> future;
-  command_helper->CheckTrustAndSignatures(source_, &*profile(),
-                                          future.GetCallback());
-  EXPECT_THAT(future.Take(), ErrorIs(HasSubstr("test error")));
-}
-
-TEST_P(IsolatedWebAppInstallCommandHelperTrustAndSignaturesBundleTest,
-       DoesNotInstallDevModeBundleWhenDevModeIsDisabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(features::kIsolatedWebAppDevMode);
-
-  IsolatedWebAppUrlInfo url_info = CreateEd25519IsolatedWebAppUrlInfo();
-  auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      std::make_unique<FakeResponseReaderFactory>(*profile(), base::ok()));
-  base::test::TestFuture<base::expected<void, std::string>> future;
-  command_helper->CheckTrustAndSignatures(source_, &*profile(),
-                                          future.GetCallback());
-  if (is_dev_mode_) {
-    EXPECT_THAT(
-        future.Take(),
-        ErrorIs(HasSubstr("Isolated Web App Developer Mode is not enabled")));
-  } else {
-    EXPECT_THAT(future.Get(), HasValue());
-  }
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    IsolatedWebAppInstallCommandHelperTrustAndSignaturesBundleTest,
-    ::testing::Bool(),
-    [](::testing::TestParamInfo<bool> param_info) {
-      return param_info.param ? "DevModeBundle" : "InstalledBundle";
-    });
 
 using IsolatedWebAppInstallCommandHelperStoragePartitionTest =
     IsolatedWebAppInstallCommandHelperTest;
@@ -292,8 +219,7 @@ TEST_F(IsolatedWebAppInstallCommandHelperStoragePartitionTest,
        CreateIfNotPresent) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   command_helper->CreateStoragePartitionIfNotPresent(*profile());
   EXPECT_THAT(profile()->GetStoragePartition(
@@ -306,8 +232,7 @@ TEST_F(IsolatedWebAppInstallCommandHelperStoragePartitionTest,
        CreateIfPresent) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   auto* partition = profile()->GetStoragePartition(
       url_info.storage_partition_config(profile()),
@@ -327,8 +252,7 @@ TEST_F(IsolatedWebAppInstallCommandHelperLoadUrlTest,
        URLLoaderIsCalledWithUrlGivenToTheInstallCommand) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   auto url_loader = std::make_unique<TestWebAppUrlLoader>();
   url_loader->SetNextLoadUrlResult(
@@ -345,8 +269,10 @@ TEST_F(IsolatedWebAppInstallCommandHelperLoadUrlTest,
       }));
 
   base::test::TestFuture<base::expected<void, std::string>> future;
-  command_helper->LoadInstallUrl(CreateDevProxySource(), web_contents(),
-                                 *url_loader, future.GetCallback());
+  command_helper->LoadInstallUrl(
+      CreateDevProxySource(),
+      IwaInstallOperation{.source = webapps::WebappInstallSource::IWA_DEV_UI},
+      web_contents(), *url_loader, future.GetCallback());
   EXPECT_THAT(future.Get(), HasValue());
   EXPECT_THAT(
       last_url_comparison,
@@ -357,8 +283,7 @@ TEST_F(IsolatedWebAppInstallCommandHelperLoadUrlTest,
        SetDevModeLocationBeforeUrlLoading) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   auto url_loader = std::make_unique<TestWebAppUrlLoader>();
   url_loader->SetNextLoadUrlResult(
@@ -371,14 +296,15 @@ TEST_F(IsolatedWebAppInstallCommandHelperLoadUrlTest,
       [&](const GURL& unused_url, content::WebContents* web_contents,
           webapps::WebAppUrlLoader::UrlComparison unused_url_comparison) {
         source =
-            IsolatedWebAppPendingInstallInfo::FromWebContents(*web_contents)
-                .source();
+            NonInstalledBundleInspectionContext::FromWebContents(web_contents)
+                ->source();
       }));
 
   base::test::TestFuture<base::expected<void, std::string>> future;
   command_helper->LoadInstallUrl(
       IwaSourceProxy{
           url::Origin::Create(GURL("http://some-testing-proxy-url.com/"))},
+      IwaInstallOperation{.source = webapps::WebappInstallSource::IWA_DEV_UI},
       web_contents(), *url_loader, future.GetCallback());
   EXPECT_THAT(future.Get(), HasValue());
   EXPECT_THAT(source, Optional(Eq(IwaSourceProxy{url::Origin::Create(
@@ -389,8 +315,7 @@ TEST_F(IsolatedWebAppInstallCommandHelperLoadUrlTest,
        SetInstalledBundleLocationBeforeUrlLoading) {
   IsolatedWebAppUrlInfo url_info = CreateEd25519IsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   auto url_loader = std::make_unique<TestWebAppUrlLoader>();
   url_loader->SetNextLoadUrlResult(
@@ -403,14 +328,16 @@ TEST_F(IsolatedWebAppInstallCommandHelperLoadUrlTest,
       [&](const GURL& unused_url, content::WebContents* web_contents,
           webapps::WebAppUrlLoader::UrlComparison unused_url_comparison) {
         source =
-            IsolatedWebAppPendingInstallInfo::FromWebContents(*web_contents)
-                .source();
+            NonInstalledBundleInspectionContext::FromWebContents(web_contents)
+                ->source();
       }));
 
   base::test::TestFuture<base::expected<void, std::string>> future;
   command_helper->LoadInstallUrl(
       IwaSourceBundleProdMode{
           base::FilePath{FILE_PATH_LITERAL("/testing/path/to/a/bundle")}},
+      IwaInstallOperation{
+          .source = webapps::WebappInstallSource::IWA_GRAPHICAL_INSTALLER},
       web_contents(), *url_loader, future.GetCallback());
   EXPECT_THAT(future.Get(), HasValue());
   EXPECT_THAT(source, Optional(Eq(IwaSourceBundleProdMode{base::FilePath{
@@ -420,8 +347,7 @@ TEST_F(IsolatedWebAppInstallCommandHelperLoadUrlTest,
 TEST_F(IsolatedWebAppInstallCommandHelperLoadUrlTest, HandlesFailure) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   auto url_loader = std::make_unique<TestWebAppUrlLoader>();
   url_loader->SetNextLoadUrlResult(
@@ -430,8 +356,10 @@ TEST_F(IsolatedWebAppInstallCommandHelperLoadUrlTest, HandlesFailure) {
       webapps::WebAppUrlLoaderResult::kFailedErrorPageLoaded);
 
   base::test::TestFuture<base::expected<void, std::string>> future;
-  command_helper->LoadInstallUrl(CreateDevProxySource(), web_contents(),
-                                 *url_loader, future.GetCallback());
+  command_helper->LoadInstallUrl(
+      CreateDevProxySource(),
+      IwaInstallOperation{.source = webapps::WebappInstallSource::IWA_DEV_UI},
+      web_contents(), *url_loader, future.GetCallback());
   EXPECT_THAT(future.Get(), ErrorIs(HasSubstr("FailedErrorPageLoaded")));
 }
 
@@ -449,8 +377,7 @@ TEST_F(IsolatedWebAppInstallCommandHelperRetrieveManifestTest,
       .WillOnce(
           ReturnManifest(CreateDefaultManifest(url_info.origin().GetURL())));
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, std::move(fake_data_retriever),
-      /*response_reader_factory=*/nullptr);
+      url_info, std::move(fake_data_retriever));
 
   base::test::TestFuture<base::expected<blink::mojom::ManifestPtr, std::string>>
       future;
@@ -470,8 +397,7 @@ TEST_F(IsolatedWebAppInstallCommandHelperRetrieveManifestTest,
           ReturnManifest(blink::mojom::Manifest::New(),
                          webapps::InstallableStatusCode::NO_MANIFEST));
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, std::move(fake_data_retriever),
-      /*response_reader_factory=*/nullptr);
+      url_info, std::move(fake_data_retriever));
 
   base::test::TestFuture<base::expected<blink::mojom::ManifestPtr, std::string>>
       future;
@@ -490,8 +416,7 @@ TEST_F(IsolatedWebAppInstallCommandHelperRetrieveManifestTest,
       .WillByDefault(ReturnManifest(
           /*manifest=*/nullptr));
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, std::move(fake_data_retriever),
-      /*response_reader_factory=*/nullptr);
+      url_info, std::move(fake_data_retriever));
   base::test::TestFuture<base::expected<blink::mojom::ManifestPtr, std::string>>
       future;
   command_helper->CheckInstallabilityAndRetrieveManifest(web_contents(),
@@ -516,18 +441,16 @@ TEST_P(InstallIsolatedWebAppCommandHelperInvalidVersionTest,
        InstallationFails) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   std::unique_ptr<MockDataRetriever> fake_data_retriever =
       CreateDefaultDataRetriever(url_info.origin().GetURL());
   auto manifest = CreateDefaultManifest(url_info.origin().GetURL());
   manifest->version = GetParam().version;
 
-  base::expected<WebAppInstallInfo, std::string> result =
-      command_helper->ValidateManifestAndCreateInstallInfo(
-          /*expected_version=*/std::nullopt, *manifest);
-  EXPECT_THAT(result, ErrorIs(HasSubstr(GetParam().error)));
+  EXPECT_THAT(command_helper->ValidateManifestAndGetVersion(
+                  /*expected_version=*/std::nullopt, *manifest),
+              ErrorIs(HasSubstr(GetParam().error)));
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -552,14 +475,11 @@ TEST_F(IsolatedWebAppInstallCommandHelperValidateManifestTest,
        FailsWhenAppVersionDoesNotMatchExpectedVersion) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
-  base::expected<WebAppInstallInfo, std::string> result =
-      command_helper->ValidateManifestAndCreateInstallInfo(
-          base::Version("99.99.99"),
-          *CreateDefaultManifest(url_info.origin().GetURL()));
-  EXPECT_THAT(result,
+  EXPECT_THAT(command_helper->ValidateManifestAndGetVersion(
+                  *IwaVersion::Create("99.99.99"),
+                  *CreateDefaultManifest(url_info.origin().GetURL())),
               ErrorIs(HasSubstr(
                   "does not match the version provided in the manifest")));
 }
@@ -568,86 +488,42 @@ TEST_F(IsolatedWebAppInstallCommandHelperValidateManifestTest,
        SucceedsWhenManifestIdIsEmpty) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
-  base::expected<WebAppInstallInfo, std::string> result =
-      command_helper->ValidateManifestAndCreateInstallInfo(
-          /*expected_version=*/std::nullopt,
-          *CreateDefaultManifest(url_info.origin().GetURL()));
-  EXPECT_THAT(result, HasValue());
+  EXPECT_THAT(command_helper->ValidateManifestAndGetVersion(
+                  /*expected_version=*/std::nullopt,
+                  *CreateDefaultManifest(url_info.origin().GetURL())),
+              HasValue());
 }
 
 TEST_F(IsolatedWebAppInstallCommandHelperValidateManifestTest,
        FailsWhenManifestIdIsNotEmpty) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   blink::mojom::ManifestPtr manifest =
       CreateDefaultManifest(url_info.origin().GetURL());
   manifest->id = url_info.origin().GetURL().Resolve("/test-manifest-id");
 
-  base::expected<WebAppInstallInfo, std::string> result =
-      command_helper->ValidateManifestAndCreateInstallInfo(
-          /*expected_version=*/std::nullopt, *manifest);
-  EXPECT_THAT(result, ErrorIs(HasSubstr(R"(Manifest `id` must be "/")")));
+  EXPECT_THAT(command_helper->ValidateManifestAndGetVersion(
+                  /*expected_version=*/std::nullopt, *manifest),
+              ErrorIs(HasSubstr(R"(Manifest `id` must be "/")")));
 }
 
 TEST_F(IsolatedWebAppInstallCommandHelperValidateManifestTest,
        FailsWhenManifestScopeIsNotSlash) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
+      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()));
 
   blink::mojom::ManifestPtr manifest =
       CreateDefaultManifest(url_info.origin().GetURL());
   manifest->scope = url_info.origin().GetURL().Resolve("/scope");
 
-  base::expected<WebAppInstallInfo, std::string> result =
-      command_helper->ValidateManifestAndCreateInstallInfo(
-          /*expected_version=*/std::nullopt, *manifest);
-  EXPECT_THAT(result, ErrorIs(HasSubstr("Scope should resolve to the origin")));
-}
-
-TEST_F(IsolatedWebAppInstallCommandHelperValidateManifestTest,
-       ScopeIsResolvedToRootWhenManifestScopeIsSlash) {
-  IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
-  auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
-
-  blink::mojom::ManifestPtr manifest =
-      CreateDefaultManifest(url_info.origin().GetURL());
-  manifest->scope = url_info.origin().GetURL().Resolve("/");
-
-  base::expected<WebAppInstallInfo, std::string> result =
-      command_helper->ValidateManifestAndCreateInstallInfo(
-          /*expected_version=*/std::nullopt, *manifest);
-  EXPECT_THAT(result, ValueIs(Field(&WebAppInstallInfo::scope,
-                                    Eq(url_info.origin().GetURL()))));
-}
-
-TEST_F(IsolatedWebAppInstallCommandHelperValidateManifestTest,
-       UntranslatedNameIsEmptyWhenNameAndShortNameAreNotPresent) {
-  IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
-  auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, CreateDefaultDataRetriever(url_info.origin().GetURL()),
-      /*response_reader_factory=*/nullptr);
-
-  blink::mojom::ManifestPtr manifest =
-      CreateDefaultManifest(url_info.origin().GetURL());
-  manifest->name = std::nullopt;
-  manifest->short_name = std::nullopt;
-
-  base::expected<WebAppInstallInfo, std::string> result =
-      command_helper->ValidateManifestAndCreateInstallInfo(
-          /*expected_version=*/std::nullopt, *manifest);
-  EXPECT_THAT(result,
-              ErrorIs(HasSubstr(
-                  "App manifest must have either 'name' or 'short_name'")));
+  EXPECT_THAT(command_helper->ValidateManifestAndGetVersion(
+                  /*expected_version=*/std::nullopt, *manifest),
+              ErrorIs(HasSubstr("Scope should resolve to the origin")));
 }
 
 class InstallIsolatedWebAppCommandHelperManifestIconsTest
@@ -672,50 +548,61 @@ class InstallIsolatedWebAppCommandHelperManifestIconsTest
     return image;
   }
 
+  std::unique_ptr<MockDataRetriever> GetDataRetrieverForSuccessfulDownloads(
+      IsolatedWebAppUrlInfo url_info) {
+    GURL image_url = GetImageUrl(url_info);
+    DownloadedIconsHttpResults http_result = {
+        {IconUrlWithSize::CreateForUnspecifiedSize(image_url),
+         net::HttpStatusCode::HTTP_OK},
+    };
+
+    std::map<GURL, std::vector<SkBitmap>> icons = {{
+        image_url,
+        {gfx::test::CreateBitmap(kImageSize, SK_ColorRED)},
+    }};
+
+    std::unique_ptr<MockDataRetriever> fake_data_retriever =
+        CreateDefaultDataRetriever(GetTestApplicationUrl(url_info));
+    EXPECT_CALL(
+        *fake_data_retriever,
+        GetIcons(_,
+                 UnorderedElementsAre(
+                     IconUrlWithSize::CreateForUnspecifiedSize(image_url)),
+                 /*download_page_favicons=*/false,
+                 /*fail_all_if_any_fail=*/true, IsNotNullCallback()))
+        .WillOnce(RunOnceCallback<4>(IconsDownloadedResult::kCompleted, icons,
+                                     http_result));
+    return fake_data_retriever;
+  }
+
+  GURL GetImageUrl(IsolatedWebAppUrlInfo url_info) {
+    return url_info.origin().GetURL().Resolve("icon.png");
+  }
+
+  GURL GetTestApplicationUrl(IsolatedWebAppUrlInfo url_info) {
+    return url_info.origin().GetURL();
+  }
+
   constexpr static int kImageSize = 96;
 };
 
 TEST_F(InstallIsolatedWebAppCommandHelperManifestIconsTest,
-       ManifestIconIsDownloaded) {
+       ManifestIconIsDownloadedAndUpdateManifestIsParsed) {
   IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
-
-  kSomeTestApplicationUrl = url_info.origin().GetURL();
-  GURL img_url = url_info.origin().GetURL().Resolve("icon.png");
+  GURL image_url = GetImageUrl(url_info);
 
   blink::mojom::ManifestPtr manifest = CreateManifest();
-  manifest->icons = {CreateImageResourceForAnyPurpose(img_url)};
+  manifest->icons = {CreateImageResourceForAnyPurpose(image_url)};
+  manifest->update_manifest_url =
+      GURL("https://otters.com/update_manifest.json");
 
-  std::map<GURL, std::vector<SkBitmap>> icons = {{
-      img_url,
-      {gfx::test::CreateBitmap(kImageSize, SK_ColorRED)},
-  }};
-
-  DownloadedIconsHttpResults http_result = {
-      {IconUrlWithSize::CreateForUnspecifiedSize(img_url),
-       net::HttpStatusCode::HTTP_OK},
-  };
-
-  std::unique_ptr<MockDataRetriever> fake_data_retriever =
-      CreateDefaultDataRetriever(kSomeTestApplicationUrl);
-  EXPECT_CALL(*fake_data_retriever,
-              GetIcons(_,
-                       UnorderedElementsAre(
-                           IconUrlWithSize::CreateForUnspecifiedSize(img_url)),
-                       /*skip_page_favicons=*/true,
-                       /*fail_all_if_any_fail=*/true, IsNotNullCallback()))
-      .WillOnce(RunOnceCallback<4>(IconsDownloadedResult::kCompleted,
-                                   std::move(icons), http_result));
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, std::move(fake_data_retriever),
-      /*response_reader_factory=*/nullptr);
-
-  ASSERT_OK_AND_ASSIGN(auto install_info,
-                       command_helper->ValidateManifestAndCreateInstallInfo(
-                           std::nullopt, *manifest));
+      url_info, GetDataRetrieverForSuccessfulDownloads(url_info));
 
   base::test::TestFuture<base::expected<WebAppInstallInfo, std::string>> future;
-  command_helper->RetrieveIconsAndPopulateInstallInfo(
-      std::move(install_info), web_contents(), future.GetCallback());
+  command_helper->RetrieveInstallInfoWithIconsFromManifest(
+      *manifest, web_contents(), *IwaVersion::Create("1.0.0"),
+      future.GetCallback());
   auto result = future.Take();
   EXPECT_THAT(result, HasValue());
 
@@ -734,7 +621,56 @@ TEST_F(InstallIsolatedWebAppCommandHelperManifestIconsTest,
       result,
       ValueIs(Field(
           "manifest_icons", &WebAppInstallInfo::manifest_icons,
-          UnorderedElementsAre(Field(&apps::IconInfo::url, Eq(img_url))))));
+          UnorderedElementsAre(Field(&apps::IconInfo::url, Eq(image_url))))));
+
+  EXPECT_THAT(result->iwa_update_manifest_url,
+              Optional(Eq(manifest->update_manifest_url.value())));
+}
+
+TEST_F(InstallIsolatedWebAppCommandHelperManifestIconsTest,
+       ScopeIsResolvedToRootWhenManifestScopeIsSlash) {
+  IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
+  GURL image_url = GetImageUrl(url_info);
+
+  blink::mojom::ManifestPtr manifest =
+      CreateDefaultManifest(url_info.origin().GetURL());
+  manifest->scope = url_info.origin().GetURL().Resolve("/");
+  manifest->icons = {CreateImageResourceForAnyPurpose(image_url)};
+
+  auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
+      url_info, GetDataRetrieverForSuccessfulDownloads(url_info));
+
+  base::test::TestFuture<base::expected<WebAppInstallInfo, std::string>> future;
+  command_helper->RetrieveInstallInfoWithIconsFromManifest(
+      *manifest, web_contents(), *IwaVersion::Create("1.0.0"),
+      future.GetCallback());
+  auto result = future.Take();
+  EXPECT_THAT(result, ValueIs(Field(&WebAppInstallInfo::scope,
+                                    Eq(url_info.origin().GetURL()))));
+}
+
+TEST_F(InstallIsolatedWebAppCommandHelperManifestIconsTest,
+       UntranslatedNameIsEmptyWhenNameAndShortNameAreNotPresent) {
+  IsolatedWebAppUrlInfo url_info = CreateRandomIsolatedWebAppUrlInfo();
+  GURL image_url = GetImageUrl(url_info);
+
+  blink::mojom::ManifestPtr manifest =
+      CreateDefaultManifest(url_info.origin().GetURL());
+  manifest->name = std::nullopt;
+  manifest->short_name = std::nullopt;
+  manifest->icons = {CreateImageResourceForAnyPurpose(image_url)};
+
+  auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
+      url_info, GetDataRetrieverForSuccessfulDownloads(url_info));
+
+  base::test::TestFuture<base::expected<WebAppInstallInfo, std::string>> future;
+  command_helper->RetrieveInstallInfoWithIconsFromManifest(
+      *manifest, web_contents(), *IwaVersion::Create("1.0.0"),
+      future.GetCallback());
+  auto result = future.Take();
+  EXPECT_THAT(result,
+              ErrorIs(HasSubstr(
+                  "App manifest must have either 'name' or 'short_name'")));
 }
 
 TEST_F(InstallIsolatedWebAppCommandHelperManifestIconsTest,
@@ -753,20 +689,16 @@ TEST_F(InstallIsolatedWebAppCommandHelperManifestIconsTest,
       .WillOnce(RunOnceCallback<4>(IconsDownloadedResult::kAbortedDueToFailure,
                                    IconsMap{}, DownloadedIconsHttpResults{}));
   auto command_helper = std::make_unique<IsolatedWebAppInstallCommandHelper>(
-      url_info, std::move(fake_data_retriever),
-      /*response_reader_factory=*/nullptr);
-
-  ASSERT_OK_AND_ASSIGN(auto install_info,
-                       command_helper->ValidateManifestAndCreateInstallInfo(
-                           std::nullopt, *manifest));
+      url_info, std::move(fake_data_retriever));
 
   base::test::TestFuture<base::expected<WebAppInstallInfo, std::string>> future;
-  command_helper->RetrieveIconsAndPopulateInstallInfo(
-      std::move(install_info), web_contents(), future.GetCallback());
+  command_helper->RetrieveInstallInfoWithIconsFromManifest(
+      *manifest, web_contents(), *IwaVersion::Create("1.0.0"),
+      future.GetCallback());
   auto result = future.Take();
-  EXPECT_THAT(
-      result,
-      ErrorIs(HasSubstr("Error during icon downloading: AbortedDueToFailure")));
+  EXPECT_THAT(result,
+              ErrorIs(HasSubstr(
+                  "Error during icon downloading, stopping installation.")));
 }
 
 struct VerifyRelocationVisitor {
@@ -866,16 +798,16 @@ TEST_P(InstallIsolatedWebAppCommandHelperRelocationTest, NormalFlow) {
   UpdateBundlePathAndCreateStorageLocation(profile_dir_, source,
                                            future.GetCallback());
   RelocationResult result = future.Take();
-  ASSERT_TRUE(result.has_value());
-  absl::visit(VerifyRelocationVisitor{profile_dir_, bundle, GetParam()},
-              result->variant());
+  EXPECT_THAT(result, HasValue());
+  std::visit(VerifyRelocationVisitor{profile_dir_, bundle, GetParam()},
+             result->variant());
 
   // Check that cleanup works.
   base::test::TestFuture<void> cleanup_future;
   CleanupLocationIfOwned(profile_dir_, result.value(),
                          cleanup_future.GetCallback());
   ASSERT_TRUE(cleanup_future.Wait());
-  absl::visit(VerifyCleanupVisitor{profile_dir_}, result->variant());
+  std::visit(VerifyCleanupVisitor{profile_dir_}, result->variant());
 }
 
 INSTANTIATE_TEST_SUITE_P(

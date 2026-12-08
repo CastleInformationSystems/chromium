@@ -4,8 +4,10 @@
 
 #include "ash/system/status_area_widget.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "ash/annotator/annotation_tray.h"
 #include "ash/capture_mode/stop_recording_button_tray.h"
@@ -36,6 +38,7 @@
 #include "ash/system/session/logout_button_tray.h"
 #include "ash/system/status_area_animation_controller.h"
 #include "ash/system/status_area_widget_delegate.h"
+#include "ash/system/tray/imaged_tray_icon.h"
 #include "ash/system/tray/status_area_overflow_button_tray.h"
 #include "ash/system/tray/tray_background_view.h"
 #include "ash/system/tray/tray_constants.h"
@@ -46,20 +49,35 @@
 #include "ash/system/video_conference/video_conference_tray.h"
 #include "ash/system/virtual_keyboard/virtual_keyboard_tray.h"
 #include "ash/wm/tablet_mode/tablet_mode_controller.h"
+#include "ash/wm/window_pin_util.h"
 #include "ash/wm_mode/wm_mode_button_tray.h"
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/containers/adapters.h"
+#include "base/functional/callback_forward.h"
 #include "base/i18n/time_formatting.h"
 #include "base/metrics/histogram_macros.h"
-#include "chromeos/ash/services/assistant/public/cpp/features.h"
+#include "chromeos/ui/base/window_pin_type.h"
+#include "ui/base/models/image_model.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/scoped_layer_animation_settings.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/message_center/message_center.h"
 #include "ui/message_center/message_center_types.h"
+#include "ui/views/accessibility/view_accessibility.h"
 
 namespace ash {
+namespace {
+
+// Ensures that there is no id collision within the subtree of StatusAreaWidget.
+constexpr uint64_t kCustomIconsBaseId = 10000;
+
+uint64_t GetCustomIconId(const TrayIconConfiguration& configuration) {
+  return configuration.id + kCustomIconsBaseId;
+}
+
+}  // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 // StatusAreaWidget
@@ -79,6 +97,8 @@ StatusAreaWidget::StatusAreaWidget(aura::Window* status_container, Shelf* shelf)
   Init(std::move(params));
   set_focus_on_creation(false);
   SetContentsView(status_area_widget_delegate_);
+
+  Shell::Get()->AddShellObserver(this);
 }
 
 void StatusAreaWidget::Initialize() {
@@ -91,9 +111,7 @@ void StatusAreaWidget::Initialize() {
     video_conference_tray_ =
         AddTrayButton(std::make_unique<VideoConferenceTray>(shelf_));
   }
-  if (features::IsFocusModeEnabled()) {
-    focus_mode_tray_ = AddTrayButton(std::make_unique<FocusModeTray>(shelf_));
-  }
+  focus_mode_tray_ = AddTrayButton(std::make_unique<FocusModeTray>(shelf_));
   holding_space_tray_ =
       AddTrayButton(std::make_unique<HoldingSpaceTray>(shelf_));
   logout_button_tray_ =
@@ -176,6 +194,7 @@ void StatusAreaWidget::Initialize() {
 }
 
 StatusAreaWidget::~StatusAreaWidget() {
+  Shell::Get()->RemoveShellObserver(this);
   Shell::Get()->session_controller()->RemoveObserver(this);
 
   // Resets `animation_controller_` before destroying
@@ -302,6 +321,7 @@ void StatusAreaWidget::LogVisiblePodCountMetric() {
       case TrayBackgroundViewCatalogName::kVideoConferenceTray:
       case TrayBackgroundViewCatalogName::kFocusMode:
       case TrayBackgroundViewCatalogName::kMouseKeysStatusArea:
+      case TrayBackgroundViewCatalogName::kChromeCustom:
         if (!tray_button->GetVisible()) {
           continue;
         }
@@ -310,7 +330,7 @@ void StatusAreaWidget::LogVisiblePodCountMetric() {
     }
   }
 
-  if (display::Screen::GetScreen()->InTabletMode()) {
+  if (display::Screen::Get()->InTabletMode()) {
     UMA_HISTOGRAM_COUNTS_100("ChromeOS.SystemTray.Tablet.ShelfPodCount",
                              visible_pod_count);
   } else {
@@ -393,6 +413,18 @@ void StatusAreaWidget::UpdateTargetBoundsForGesture(int shelf_position) {
     target_bounds_.set_y(shelf_position);
   } else {
     target_bounds_.set_x(shelf_position);
+  }
+}
+
+void StatusAreaWidget::OnPinnedStateChanged(aura::Window* pinned_window) {
+  // Close all tray bubbles when in locked fullscreen mode to prevent users from
+  // exiting this mode.
+  if (GetWindowPinType(pinned_window) ==
+      chromeos::WindowPinType::kLockedFullscreen) {
+    for (ash::TrayBackgroundView* const tray_button : tray_buttons_) {
+      tray_button->CloseBubble(
+          TrayBackgroundView::CloseReason::kWindowActivation);
+    }
   }
 }
 
@@ -488,6 +520,27 @@ void StatusAreaWidget::EnsureTrayOrder() {
   }
   status_area_widget_delegate_->ReorderChildView(stop_recording_button_tray_,
                                                  annotation_tray_ ? 2 : 1);
+
+  auto reorder_before = [&](views::View* view_to_move, views::View* ref_view) {
+    size_t target_index =
+        status_area_widget_delegate_->GetIndexOf(ref_view).value();
+
+    // If the view is currently BEFORE the target, moving it to 'target_index'
+    // would actually place it AFTER the target (because the target shifts
+    // left). We must decrement the target index in this case.
+    if (status_area_widget_delegate_->GetIndexOf(view_to_move).value() <
+        target_index) {
+      target_index--;
+    }
+
+    status_area_widget_delegate_->ReorderChildView(view_to_move, target_index);
+  };
+
+  // The custom tray button should come before fixed pods.
+  for (auto id : custom_tray_buttons_ids_) {
+    reorder_before(status_area_widget_delegate_->GetViewByID(id),
+                   notification_center_tray_);
+  }
 }
 
 StatusAreaWidget::CollapseState StatusAreaWidget::CalculateCollapseState()
@@ -503,8 +556,8 @@ StatusAreaWidget::CollapseState StatusAreaWidget::CalculateCollapseState()
     return CollapseState::NOT_COLLAPSIBLE;
   }
 
-  bool is_collapsible = display::Screen::GetScreen()->InTabletMode() &&
-                        ShelfConfig::Get()->is_in_app();
+  bool is_collapsible =
+      display::Screen::Get()->InTabletMode() && ShelfConfig::Get()->is_in_app();
 
   bool force_collapsible = base::CommandLine::ForCurrentProcess()->HasSwitch(
       switches::kAshForceStatusAreaCollapsible);
@@ -632,6 +685,95 @@ void StatusAreaWidget::InitializeTrayButtonsAccessibleNavFocus() {
   }
 }
 
+bool StatusAreaWidget::AddTrayIcon(const TrayIconConfiguration& configuration,
+                                   base::RepeatingClosure callback) {
+  const int64_t icon_id = GetCustomIconId(configuration);
+  CHECK(!custom_tray_buttons_ids_.contains(icon_id));
+
+  std::u16string tooltip_text = configuration.tool_tip.value_or(u"");
+  ui::ImageModel image_model =
+      configuration.image ? ui::ImageModel::FromImageSkia(*configuration.image)
+                          : ui::ImageModel();
+
+  auto icon = std::make_unique<ImagedTrayIcon>(
+      shelf_, std::move(image_model), tooltip_text,
+      TrayBackgroundViewCatalogName::kChromeCustom);
+  icon->SetID(icon_id);
+  icon->SetCallback(std::move(callback));
+  icon->GetViewAccessibility().SetName(std::move(tooltip_text));
+  icon->SetVisiblePreferred(true);
+
+  custom_tray_buttons_ids_.insert(icon_id);
+
+  auto* icon_ptr = AddTrayButton(std::move(icon));
+  icon_ptr->Initialize();
+
+  EnsureTrayOrder();
+  CalculateTargetBounds();
+  UpdateLayout(/*animate=*/true);
+  UpdateCollapseState();
+  return true;
+}
+
+bool StatusAreaWidget::UpdateTrayIcon(
+    const TrayIconConfiguration& configuration) {
+  const int64_t icon_id = GetCustomIconId(configuration);
+  if (!custom_tray_buttons_ids_.contains(icon_id)) {
+    return false;
+  }
+
+  auto* icon = static_cast<ImagedTrayIcon*>(
+      status_area_widget_delegate_->GetViewByID(icon_id));
+  CHECK(icon);
+
+  auto* image_view = icon->image_view();
+  CHECK(image_view);
+  if (configuration.tool_tip) {
+    const std::u16string& new_tooltip = *configuration.tool_tip;
+    if (new_tooltip != image_view->GetTooltipText()) {
+      image_view->SetTooltipText(new_tooltip);
+      icon->GetViewAccessibility().SetName(new_tooltip);
+    }
+  }
+
+  if (configuration.image) {
+    ui::ImageModel model = ui::ImageModel::FromImageSkia(*configuration.image);
+    if (model != image_view->GetImageModel()) {
+      image_view->SetImage(model);
+    }
+  }
+
+  return true;
+}
+
+bool StatusAreaWidget::RemoveTrayIcon(
+    const TrayIconConfiguration& configuration) {
+  const int64_t icon_id = GetCustomIconId(configuration);
+  if (!custom_tray_buttons_ids_.contains(icon_id)) {
+    return false;
+  }
+
+  auto* icon = static_cast<ImagedTrayIcon*>(
+      status_area_widget_delegate_->GetViewByID(icon_id));
+  CHECK(icon);
+
+  icon->SetVisiblePreferred(false);
+
+  auto position = std::find(tray_buttons_.begin(), tray_buttons_.end(), icon);
+  if (position != tray_buttons_.end()) {
+    tray_buttons_.erase(position);
+  }
+
+  custom_tray_buttons_ids_.erase(icon_id);
+  status_area_widget_delegate_->RemoveChildViewT(icon);
+
+  EnsureTrayOrder();
+  CalculateTargetBounds();
+  UpdateLayout(/*animate=*/true);
+  UpdateCollapseState();
+  return true;
+}
+
 void StatusAreaWidget::SetOpenShelfPodBubble(
     TrayBubbleView* open_shelf_pod_bubble) {
   if (open_shelf_pod_bubble_ == open_shelf_pod_bubble) {
@@ -671,7 +813,8 @@ void StatusAreaWidget::OnViewIsDeleting(views::View* observed_view) {
 }
 
 void StatusAreaWidget::OnViewVisibilityChanged(views::View* observed_view,
-                                               views::View* starting_view) {
+                                               views::View* starting_view,
+                                               bool visible) {
   CHECK(observed_view == notification_center_tray_);
   UpdateDateTrayRoundedCorners();
 }

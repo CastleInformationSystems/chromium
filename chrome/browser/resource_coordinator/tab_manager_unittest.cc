@@ -27,11 +27,9 @@
 #include "chrome/browser/resource_coordinator/tab_helper.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
-#include "chrome/browser/resource_coordinator/tab_manager_features.h"
 #include "chrome/browser/resource_coordinator/tab_manager_resource_coordinator_signal_observer.h"
 #include "chrome/browser/resource_coordinator/time.h"
 #include "chrome/browser/resource_coordinator/utils.h"
-#include "chrome/browser/sessions/tab_loader.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tab_ui_helper.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -114,8 +112,8 @@ TEST_F(TabManagerTest, IsInternalPage) {
       GURL(chrome::kChromeUISettingsURL).ReplaceComponents(replace_fake_path)));
 }
 
-// Data race on Linux. http://crbug.com/787842
-// Flaky on Mac and Windows: https://crbug.com/995682
+// Data race on Linux. http://crbug.com/41357022
+// Flaky on Mac and Windows: https://crbug.com/41477172
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC) || \
     BUILDFLAG(IS_WIN)
 #define MAYBE_DiscardTabWithNonVisibleTabs DISABLED_DiscardTabWithNonVisibleTabs
@@ -134,8 +132,8 @@ TEST_F(TabManagerTest, MAYBE_DiscardTabWithNonVisibleTabs) {
   auto window1 = std::make_unique<TestBrowserWindow>();
   Browser::CreateParams params1(profile(), true);
   params1.type = Browser::TYPE_NORMAL;
-  params1.window = window1.get();
-  auto browser1 = std::unique_ptr<Browser>(Browser::Create(params1));
+  params1.window = window1.release();
+  auto browser1 = Browser::DeprecatedCreateOwnedForTesting(params1);
   TabStripModel* tab_strip1 = browser1->tab_strip_model();
   tab_strip1->AppendWebContents(CreateWebContents(), true);
   tab_strip1->AppendWebContents(CreateWebContents(), false);
@@ -145,19 +143,16 @@ TEST_F(TabManagerTest, MAYBE_DiscardTabWithNonVisibleTabs) {
   auto window2 = std::make_unique<TestBrowserWindow>();
   Browser::CreateParams params2(profile(), true);
   params2.type = Browser::TYPE_NORMAL;
-  params2.window = window2.get();
-  auto browser2 = std::unique_ptr<Browser>(Browser::Create(params1));
+  params2.window = window2.release();
+  auto browser2 = Browser::DeprecatedCreateOwnedForTesting(params1);
   TabStripModel* tab_strip2 = browser2->tab_strip_model();
   tab_strip2->AppendWebContents(CreateWebContents(), true);
   tab_strip2->AppendWebContents(CreateWebContents(), false);
   tab_strip2->GetWebContentsAt(0)->WasHidden();
   tab_strip2->GetWebContentsAt(1)->WasHidden();
 
-  // Advance time enough that the tabs are urgent discardable.
-  task_environment()->AdvanceClock(kBackgroundUrgentProtectionTime);
-
   for (int i = 0; i < 4; ++i)
-    tab_manager_->DiscardTab(LifecycleUnitDiscardReason::URGENT);
+    tab_manager_->DiscardTabByExtension(nullptr);
 
   // Active tab in a visible window should not be discarded.
   EXPECT_FALSE(IsTabDiscarded(tab_strip1->GetWebContentsAt(0)));
@@ -179,32 +174,6 @@ TEST_F(TabManagerTest, MAYBE_DiscardTabWithNonVisibleTabs) {
   // Tabs with a committed URL must be closed explicitly to avoid DCHECK errors.
   tab_strip1->CloseAllTabs();
   tab_strip2->CloseAllTabs();
-}
-
-TEST_F(TabManagerTest, GetSortedLifecycleUnits) {
-  auto window = std::make_unique<TestBrowserWindow>();
-  Browser::CreateParams params(profile(), true);
-  params.type = Browser::TYPE_NORMAL;
-  params.window = window.get();
-  auto browser = std::unique_ptr<Browser>(Browser::Create(params));
-  TabStripModel* tab_strip = browser->tab_strip_model();
-
-  const int num_of_tabs_to_test = 20;
-  for (int i = 0; i < num_of_tabs_to_test; ++i) {
-    task_environment()->FastForwardBy(base::Seconds(10));
-    tab_strip->AppendWebContents(CreateWebContents(), /*foreground=*/true);
-  }
-
-  LifecycleUnitVector lifecycle_units = tab_manager_->GetSortedLifecycleUnits();
-  EXPECT_EQ(lifecycle_units.size(), static_cast<size_t>(num_of_tabs_to_test));
-
-  // Check that the lifecycle_units are sorted with ascending importance.
-  for (int i = 0; i < num_of_tabs_to_test - 1; ++i) {
-    EXPECT_TRUE(lifecycle_units[i]->GetSortKey() <
-                lifecycle_units[i + 1]->GetSortKey());
-  }
-
-  tab_strip->CloseAllTabs();
 }
 
 }  // namespace resource_coordinator

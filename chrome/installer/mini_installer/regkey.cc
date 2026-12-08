@@ -57,12 +57,6 @@ LONG RegKey::ReadDWValue(const wchar_t* value_name, DWORD* value) const {
   return result;
 }
 
-LONG RegKey::WriteSZValue(const wchar_t* value_name, const wchar_t* value) {
-  return ::RegSetValueEx(key_, value_name, 0, REG_SZ,
-                         reinterpret_cast<const BYTE*>(value),
-                         (lstrlen(value) + 1) * sizeof(wchar_t));
-}
-
 LONG RegKey::WriteDWValue(const wchar_t* value_name, DWORD value) {
   return ::RegSetValueEx(key_, value_name, 0, REG_DWORD,
                          reinterpret_cast<const BYTE*>(&value), sizeof(value));
@@ -94,10 +88,9 @@ LONG OpenClientsKey(HKEY root_key,
   StackString<MAX_PATH> clients_key;
   if (!clients_key.assign(kClientsKeyBase))
     return ERROR_BUFFER_OVERFLOW;
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   if (!clients_key.append(app_guid))
     return ERROR_BUFFER_OVERFLOW;
-#endif
+
   return key->Open(root_key, clients_key.get(), access | KEY_WOW64_32KEY);
 }
 
@@ -109,10 +102,9 @@ LONG OpenClientStateKey(HKEY root_key,
   StackString<MAX_PATH> client_state_key;
   if (!client_state_key.assign(kClientStateKeyBase))
     return ERROR_BUFFER_OVERFLOW;
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   if (!client_state_key.append(app_guid))
     return ERROR_BUFFER_OVERFLOW;
-#endif
+    
   return key->Open(root_key, client_state_key.get(), access | KEY_WOW64_32KEY);
 }
 

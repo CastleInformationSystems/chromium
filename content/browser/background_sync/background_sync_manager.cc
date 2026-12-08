@@ -8,7 +8,7 @@
 #include <utility>
 
 #include "base/barrier_closure.h"
-#include "base/containers/contains.h"
+#include "base/debug/crash_logging.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
@@ -27,6 +27,7 @@
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/permission_controller.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/render_process_host.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "third_party/blink/public/common/service_worker/embedded_worker_status.h"
@@ -135,13 +136,18 @@ SyncAndNotificationPermissions GetBackgroundSyncPermission(
 
   // The requesting origin always matches the embedding origin.
   auto sync_permission = permission_controller->GetPermissionStatusForWorker(
-      sync_type == BackgroundSyncType::ONE_SHOT
-          ? blink::PermissionType::BACKGROUND_SYNC
-          : blink::PermissionType::PERIODIC_BACKGROUND_SYNC,
+      content::PermissionDescriptorUtil::
+          CreatePermissionDescriptorForPermissionType(
+              sync_type == BackgroundSyncType::ONE_SHOT
+                  ? blink::PermissionType::BACKGROUND_SYNC
+                  : blink::PermissionType::PERIODIC_BACKGROUND_SYNC),
       render_process_host, origin);
   auto notification_permission =
       permission_controller->GetPermissionStatusForWorker(
-          blink::PermissionType::NOTIFICATIONS, render_process_host, origin);
+          content::PermissionDescriptorUtil::
+              CreatePermissionDescriptorForPermissionType(
+                  blink::PermissionType::NOTIFICATIONS),
+          render_process_host, origin);
   return {sync_permission, notification_permission};
 }
 
@@ -281,7 +287,7 @@ BackgroundSyncType GetBackgroundSyncType(
                                     : BackgroundSyncType::PERIODIC;
 }
 
-std::string GetSyncEventName(const BackgroundSyncType sync_type) {
+std::string_view GetSyncEventName(const BackgroundSyncType sync_type) {
   if (sync_type == BackgroundSyncType::ONE_SHOT)
     return "sync";
   else
@@ -1347,8 +1353,9 @@ void BackgroundSyncManager::AddOrUpdateActiveRegistration(
     devtools_context_->LogBackgroundServiceEvent(
         sw_registration_id, blink::StorageKey::CreateFirstParty(origin),
         GetDevToolsBackgroundService(sync_type),
-        /* event_name= */ "Registered " + GetSyncEventName(sync_type),
-        /* instance_id= */ sync_registration.options()->tag, event_metadata);
+        /*event_name=*/
+        base::StrCat({"Registered ", GetSyncEventName(sync_type)}),
+        /*instance_id=*/sync_registration.options()->tag, event_metadata);
   }
 }
 
@@ -1524,7 +1531,7 @@ bool BackgroundSyncManager::AllConditionsExceptConnectivitySatisfied(
   if (registration.is_suspended())
     return false;
 
-  if (base::Contains(emulated_offline_sw_, service_worker_id))
+  if (emulated_offline_sw_.contains(service_worker_id))
     return false;
 
   return true;
@@ -2218,8 +2225,9 @@ void BackgroundSyncManager::EventCompleteDidGetDelay(
     registration_completed = false;
     registration->set_delay_until(clock_->Now() + delay);
 
-    std::string event_name = GetSyncEventName(registration->sync_type()) +
-                             (succeeded ? " event completed" : " event failed");
+    std::string event_name =
+        base::StrCat({GetSyncEventName(registration->sync_type()),
+                      (succeeded ? " event completed" : " event failed")});
     base::TimeDelta display_delay =
         registration->sync_type() == BackgroundSyncType::ONE_SHOT
             ? delay
@@ -2366,7 +2374,7 @@ blink::ServiceWorkerStatusCode BackgroundSyncManager::CanEmulateSyncEvent(
   if (!network_observer_->NetworkSufficient())
     return blink::ServiceWorkerStatusCode::kErrorEventWaitUntilRejected;
   int64_t registration_id = active_version->registration_id();
-  if (base::Contains(emulated_offline_sw_, registration_id))
+  if (emulated_offline_sw_.contains(registration_id))
     return blink::ServiceWorkerStatusCode::kErrorEventWaitUntilRejected;
   return blink::ServiceWorkerStatusCode::kOk;
 }

@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.tab_ui;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -15,13 +17,14 @@ import android.graphics.drawable.LayerDrawable;
 
 import androidx.annotation.ColorInt;
 import androidx.annotation.IntDef;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.content.res.AppCompatResources;
 
 import org.chromium.base.Callback;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
@@ -32,11 +35,10 @@ import org.chromium.url.GURL;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
-import java.util.Arrays;
-import java.util.List;
 import java.util.Objects;
 
 /** Provider for processed favicons in Tab list. */
+@NullMarked
 public class TabListFaviconProvider {
     /**
      * Interface for lazily fetching favicons. Instances of this class should implement the fetch
@@ -65,14 +67,12 @@ public class TabListFaviconProvider {
      * comparisons of favicon objects.
      */
     public abstract static class TabFavicon {
-        private final @NonNull Drawable mDefaultDrawable;
-        private final @NonNull Drawable mSelectedDrawable;
+        private final Drawable mDefaultDrawable;
+        private final Drawable mSelectedDrawable;
         private final boolean mIsRecolorAllowed;
 
         protected TabFavicon(
-                @NonNull Drawable defaultDrawable,
-                @NonNull Drawable selectedDrawable,
-                boolean allowRecolor) {
+                Drawable defaultDrawable, Drawable selectedDrawable, boolean allowRecolor) {
             mDefaultDrawable = defaultDrawable;
             mSelectedDrawable = selectedDrawable;
             mIsRecolorAllowed = allowRecolor;
@@ -105,19 +105,19 @@ public class TabListFaviconProvider {
     /** A favicon that is sourced from and equality checked on a single URL. */
     @VisibleForTesting
     public static class UrlTabFavicon extends TabFavicon {
-        private final @NonNull GURL mGurl;
+        private final GURL mGurl;
 
         private UrlTabFavicon(
-                @NonNull Drawable defaultDrawable,
-                @NonNull Drawable selectedDrawable,
+                Drawable defaultDrawable,
+                Drawable selectedDrawable,
                 boolean allowRecolor,
-                @NonNull GURL gurl) {
+                GURL gurl) {
             super(defaultDrawable, selectedDrawable, allowRecolor);
             mGurl = gurl;
         }
 
         @VisibleForTesting
-        public UrlTabFavicon(@NonNull Drawable drawable, @NonNull GURL gurl) {
+        public UrlTabFavicon(Drawable drawable, GURL gurl) {
             this(drawable, drawable, false, gurl);
         }
 
@@ -129,28 +129,6 @@ public class TabListFaviconProvider {
         @Override
         public boolean equals(Object obj) {
             return (obj instanceof UrlTabFavicon other) && Objects.equals(mGurl, other.mGurl);
-        }
-    }
-
-    /** Tracks the GURLS that were used for the composed favicon for the equality check.  */
-    @VisibleForTesting
-    public static class ComposedTabFavicon extends TabFavicon {
-        private final @NonNull GURL[] mGurls;
-
-        @VisibleForTesting
-        public ComposedTabFavicon(@NonNull Drawable drawable, @NonNull GURL[] gurls) {
-            super(drawable, drawable, false);
-            mGurls = gurls;
-        }
-
-        @Override
-        public int hashCode() {
-            return Arrays.hashCode(mGurls);
-        }
-
-        @Override
-        public boolean equals(Object obj) {
-            return (obj instanceof ComposedTabFavicon other) && Arrays.equals(mGurls, other.mGurls);
         }
     }
 
@@ -185,8 +163,8 @@ public class TabListFaviconProvider {
         private final @StaticTabFaviconType int mType;
 
         private ResourceTabFavicon(
-                @NonNull Drawable defaultDrawable,
-                @NonNull Drawable selectedDrawable,
+                Drawable defaultDrawable,
+                Drawable selectedDrawable,
                 boolean allowRecolor,
                 @StaticTabFaviconType int type) {
             super(defaultDrawable, selectedDrawable, allowRecolor);
@@ -194,7 +172,7 @@ public class TabListFaviconProvider {
         }
 
         @VisibleForTesting
-        public ResourceTabFavicon(@NonNull Drawable defaultDrawable, @StaticTabFaviconType int type) {
+        public ResourceTabFavicon(Drawable defaultDrawable, @StaticTabFaviconType int type) {
             this(defaultDrawable, defaultDrawable, false, type);
         }
 
@@ -219,8 +197,7 @@ public class TabListFaviconProvider {
     private static class LazyTabFaviconResolver {
         // Null after resolution succeeds.
         private @Nullable TabFaviconResolver mResolver;
-        // Null until resolution succeeds.
-        private @Nullable TabFavicon mTabFavicon;
+        private @MonotonicNonNull TabFavicon mTabFavicon;
 
         LazyTabFaviconResolver(TabFaviconResolver resolver) {
             assert resolver != null;
@@ -229,20 +206,52 @@ public class TabListFaviconProvider {
 
         TabFavicon get(Context context) {
             if (mTabFavicon == null) {
-                mTabFavicon = mResolver.resolve(context);
-                if (mTabFavicon != null) {
-                    mResolver = null;
-                }
+                assert mResolver != null;
+                mTabFavicon = assertNonNull(mResolver.resolve(context));
+                mResolver = null;
             }
             return mTabFavicon;
+        }
+    }
+
+    /**
+     * The metadata details for a tab that has its favicon requested. This object services both real
+     * {@link Tab}s and {@link SavedTabGroupTab}s. If the tab field is null, a SavedTabGroupTab is
+     * being referenced. The tab field is only used for live tabs when retrieving a thumbnail via
+     * the web contents state if possible.
+     */
+    public static class TabFaviconMetadata {
+        public final @Nullable Tab tab;
+        public final GURL url;
+        public final boolean isIncognito;
+        public final boolean isInTabGroup;
+
+        public TabFaviconMetadata(
+                @Nullable Tab tab, GURL url, boolean isIncognito, boolean isInTabGroup) {
+            this.tab = tab;
+            this.url = url;
+            this.isIncognito = isIncognito;
+            this.isInTabGroup = isInTabGroup;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(this.tab, this.url, this.isIncognito, this.isInTabGroup);
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return (obj instanceof TabFaviconMetadata other)
+                    && this.tab == other.tab
+                    && Objects.equals(this.url, other.url)
+                    && this.isIncognito == other.isIncognito
+                    && this.isInTabGroup == other.isInTabGroup;
         }
     }
 
     private static LazyTabFaviconResolver sRoundedGlobeFavicon;
     private static LazyTabFaviconResolver sRoundedGlobeFaviconForStrip;
     private static LazyTabFaviconResolver sRoundedGlobeFaviconIncognito;
-    private static LazyTabFaviconResolver sRoundedComposedDefaultFavicon;
-    private static LazyTabFaviconResolver sRoundedComposedDefaultFaviconIncognito;
 
     /** These icons may fail to load. See crbug.com/324996488. */
     private static LazyTabFaviconResolver sRoundedChromeFavicon;
@@ -262,7 +271,7 @@ public class TabListFaviconProvider {
     private final @Nullable TabWebContentsFaviconDelegate mTabWebContentsFaviconDelegate;
 
     private boolean mIsInitialized;
-    private Profile mProfile;
+    private @MonotonicNonNull Profile mProfile;
     private @Nullable FaviconHelper mFaviconHelper;
 
     /**
@@ -296,13 +305,13 @@ public class TabListFaviconProvider {
 
         @ColorInt
         int defaultIconColor =
-                TabUiThemeUtils.getChromeOwnedFaviconTintColor(context, false, false);
-        mSelectedIconColor = TabUiThemeUtils.getChromeOwnedFaviconTintColor(context, false, true);
+                TabCardThemeUtil.getChromeOwnedFaviconTintColor(context, false, false);
+        mSelectedIconColor = TabCardThemeUtil.getChromeOwnedFaviconTintColor(context, false, true);
         @ColorInt
         int incognitoIconColor =
-                TabUiThemeUtils.getChromeOwnedFaviconTintColor(context, true, false);
+                TabCardThemeUtil.getChromeOwnedFaviconTintColor(context, true, false);
         mIncognitoSelectedIconColor =
-                TabUiThemeUtils.getChromeOwnedFaviconTintColor(context, true, true);
+                TabCardThemeUtil.getChromeOwnedFaviconTintColor(context, true, true);
         maybeSetUpLazyTabFaviconResolvers(
                 defaultIconColor,
                 mSelectedIconColor,
@@ -373,7 +382,13 @@ public class TabListFaviconProvider {
         return new TabFaviconFetcher() {
             @Override
             public void fetch(Callback<TabFavicon> faviconCallback) {
-                getFaviconForTabAsync(tab, faviconCallback);
+                getFaviconForTabAsync(
+                        new TabFaviconMetadata(
+                                tab,
+                                tab.getUrl(),
+                                tab.isIncognitoBranded(),
+                                tab.getTabGroupId() != null),
+                        faviconCallback);
             }
         };
     }
@@ -381,12 +396,13 @@ public class TabListFaviconProvider {
     /**
      * Asynchronously get the processed favicon as a {@link Drawable}.
      *
-     * @param tab The tab to get a favicon for.
+     * @param metadata The {@link TabFaviconMetadata} of the tab to get a favicon for.
      * @param faviconCallback The callback to be serviced with the drawable when ready.
      */
-    public void getFaviconDrawableForTabAsync(Tab tab, Callback<Drawable> faviconCallback) {
+    public void getFaviconDrawableForTabAsync(
+            TabFaviconMetadata metadata, Callback<Drawable> faviconCallback) {
         getFaviconForTabAsync(
-                tab, tabFavicon -> faviconCallback.onResult(tabFavicon.getDefaultDrawable()));
+                metadata, tabFavicon -> faviconCallback.onResult(tabFavicon.getDefaultDrawable()));
     }
 
     /**
@@ -397,30 +413,12 @@ public class TabListFaviconProvider {
      * @param iconUrl The url the favicon came from.
      * @return a favicon fetcher that returns a processed version of the bitmap.
      */
-    public TabFaviconFetcher getFaviconFromBitmapFetcher(
-            @NonNull Bitmap icon, @NonNull GURL iconUrl) {
+    public TabFaviconFetcher getFaviconFromBitmapFetcher(Bitmap icon, GURL iconUrl) {
         Drawable processedBitmap = processBitmap(icon, mIsTabStrip);
         return new TabFaviconFetcher() {
             @Override
             public void fetch(Callback<TabFavicon> faviconCallback) {
                 faviconCallback.onResult(new UrlTabFavicon(processedBitmap, iconUrl));
-            }
-        };
-    }
-
-    /**
-     * Creates a fetcher that asynchronously creates a composed, up to 4 favicon, {{@link
-     * TabFavicon}}.
-     *
-     * @param urls List of urls, up to 4, whose favicon are requested to be composed.
-     * @param isIncognito Whether the processed composed favicon is used for incognito or not.
-     * @return a favicon fetcher that returns the composed favicon.
-     */
-    public TabFaviconFetcher getComposedFaviconImageFetcher(List<GURL> urls, boolean isIncognito) {
-        return new TabFaviconFetcher() {
-            @Override
-            public void fetch(Callback<TabFavicon> faviconCallback) {
-                getComposedFaviconImageAsync(urls, isIncognito, faviconCallback);
             }
         };
     }
@@ -449,7 +447,7 @@ public class TabListFaviconProvider {
 
     /** Returns the bitmap as a favicon. Visible for testing to override return value. */
     @VisibleForTesting
-    public TabFavicon getFaviconFromBitmap(@NonNull Bitmap icon, @NonNull GURL iconUrl) {
+    public TabFavicon getFaviconFromBitmap(Bitmap icon, GURL iconUrl) {
         return new UrlTabFavicon(processBitmap(icon, mIsTabStrip), iconUrl);
     }
 
@@ -477,13 +475,14 @@ public class TabListFaviconProvider {
      *       been visited and will have a favicon in the local favicon database.
      * </ol>
      *
-     * @param tab The tab whose favicon is being requested.
+     * @param metadata The {@link TabFaviconMetadata} of the tab whose favicon is being requested.
      * @param faviconCallback The callback that requests for favicon.
      */
     @VisibleForTesting
-    public void getFaviconForTabAsync(Tab tab, Callback<TabFavicon> faviconCallback) {
-        boolean isIncognito = tab.isIncognitoBranded();
-        GURL tabUrl = tab.getUrl();
+    public void getFaviconForTabAsync(
+            TabFaviconMetadata metadata, Callback<TabFavicon> faviconCallback) {
+        boolean isIncognito = metadata.isIncognito;
+        GURL tabUrl = metadata.url;
 
         // Case 1: NTP specialization.
         if (UrlUtilities.isNtpUrl(tabUrl)) {
@@ -495,7 +494,8 @@ public class TabListFaviconProvider {
         }
 
         // Case 2: The Tab is live and its WebContent's already has a bitmap.
-        @Nullable Bitmap webContentsBitmap = getFaviconFromTabWebContents(tab);
+        @Nullable Bitmap webContentsBitmap =
+                metadata.tab == null ? null : getFaviconFromTabWebContents(metadata.tab);
         if (webContentsBitmap != null) {
             Drawable processedBitmap = processBitmap(webContentsBitmap, mIsTabStrip);
             faviconCallback.onResult(new UrlTabFavicon(processedBitmap, tabUrl));
@@ -525,9 +525,7 @@ public class TabListFaviconProvider {
                 };
 
         Profile profile = getProfile(isIncognito);
-        if (tab.getTabGroupId() != null
-                && !isIncognito
-                && ChromeFeatureList.sTabSwitcherForeignFaviconSupport.isEnabled()) {
+        if (metadata.isInTabGroup && !isIncognito) {
             // Case 3: The tab is in a tab group and is not incognito.
             //
             // This approach first checks the local favicon DB and falls back to a proxy service to
@@ -557,34 +555,6 @@ public class TabListFaviconProvider {
             mFaviconHelper.getLocalFaviconImageForURL(
                     profile, tabUrl, mFaviconSize, faviconImageCallback);
         }
-    }
-
-    private void getComposedFaviconImageAsync(
-            List<GURL> urls, boolean isIncognito, Callback<TabFavicon> faviconCallback) {
-        assert urls != null && urls.size() > 1 && urls.size() <= 4;
-        if (mFaviconHelper == null) {
-            faviconCallback.onResult(getRoundedGlobeFavicon(isIncognito));
-            return;
-        }
-        mFaviconHelper.getComposedFaviconImage(
-                getProfile(isIncognito),
-                urls,
-                mFaviconSize,
-                (image, iconUrls) -> {
-                    if (image == null) {
-                        faviconCallback.onResult(getDefaultComposedImageFavicon(isIncognito));
-                    } else {
-                        faviconCallback.onResult(
-                                new ComposedTabFavicon(
-                                        processBitmap(image, mIsTabStrip), iconUrls));
-                    }
-                });
-    }
-
-    private TabFavicon getDefaultComposedImageFavicon(boolean isIncognito) {
-        return isIncognito
-                ? sRoundedComposedDefaultFaviconIncognito.get(mContext)
-                : colorFaviconWithTheme(sRoundedComposedDefaultFavicon.get(mContext));
     }
 
     private TabFavicon getRoundedGlobeFavicon(boolean isIncognito) {
@@ -666,13 +636,13 @@ public class TabListFaviconProvider {
     private TabFavicon colorFaviconWithTheme(TabFavicon favicon) {
         assert favicon.isRecolorAllowed();
 
-        int colorDefault = TabUiThemeUtils.getChromeOwnedFaviconTintColor(mContext, false, false);
+        int colorDefault = TabCardThemeUtil.getChromeOwnedFaviconTintColor(mContext, false, false);
         favicon.getDefaultDrawable()
                 .setColorFilter(new PorterDuffColorFilter(colorDefault, PorterDuff.Mode.SRC_IN));
 
         if (favicon.hasSelectedState()) {
             int colorSelected =
-                    TabUiThemeUtils.getChromeOwnedFaviconTintColor(mContext, false, true);
+                    TabCardThemeUtil.getChromeOwnedFaviconTintColor(mContext, false, true);
             favicon.getSelectedDrawable()
                     .setColorFilter(
                             new PorterDuffColorFilter(colorSelected, PorterDuff.Mode.SRC_IN));
@@ -682,6 +652,7 @@ public class TabListFaviconProvider {
     }
 
     private Profile getProfile(boolean isIncognito) {
+        assert mProfile != null;
         if (!isIncognito) return mProfile;
 
         Profile otrProfile = mProfile.getPrimaryOtrProfile(/* createIfNeeded= */ false);
@@ -699,7 +670,7 @@ public class TabListFaviconProvider {
 
     private Drawable processBitmap(Bitmap bitmap, boolean isTabStrip) {
         if (isTabStrip) {
-            return processBitampWithBackground(
+            return processBitmapWithBackground(
                     mContext, bitmap, mStripFaviconSize, mFaviconCornerRadius, mFaviconInset);
         } else {
             return processBitmapNoBackground(
@@ -715,7 +686,7 @@ public class TabListFaviconProvider {
                 cornerRadius);
     }
 
-    private static Drawable processBitampWithBackground(
+    private static Drawable processBitmapWithBackground(
             Context context, Bitmap bitmap, int size, int cornerRadius, int inset) {
         Drawable favicon = processBitmapNoBackground(context, bitmap, size, cornerRadius);
         Drawable circleBackground =
@@ -726,6 +697,7 @@ public class TabListFaviconProvider {
         return layerDrawable;
     }
 
+    @Initializer
     private static void maybeSetUpLazyTabFaviconResolvers(
             @ColorInt int defaultIconColor,
             @ColorInt int selectedIconColor,
@@ -764,8 +736,6 @@ public class TabListFaviconProvider {
                                 Bitmap chromeBitmap =
                                         BitmapFactory.decodeResource(
                                                 context.getResources(), R.drawable.chromelogo16);
-                                if (chromeBitmap == null) return null;
-
                                 return createChromeOwnedResourceTabFavicon(
                                         context,
                                         chromeBitmap,
@@ -775,26 +745,6 @@ public class TabListFaviconProvider {
                                         selectedIconColor,
                                         false,
                                         StaticTabFaviconType.ROUNDED_CHROME);
-                            });
-        }
-        if (sRoundedComposedDefaultFavicon == null) {
-            sRoundedComposedDefaultFavicon =
-                    new LazyTabFaviconResolver(
-                            (context) -> {
-                                Bitmap composedBitmap =
-                                        getResizedBitmapFromDrawable(
-                                                AppCompatResources.getDrawable(
-                                                        context, R.drawable.ic_group_icon_16dp),
-                                                defaultFaviconSize);
-                                return createChromeOwnedResourceTabFavicon(
-                                        context,
-                                        composedBitmap,
-                                        defaultFaviconSize,
-                                        cornerRadius,
-                                        defaultIconColor,
-                                        selectedIconColor,
-                                        false,
-                                        StaticTabFaviconType.ROUNDED_COMPOSED_DEFAULT);
                             });
         }
         if (sRoundedGlobeFaviconIncognito == null) {
@@ -824,8 +774,6 @@ public class TabListFaviconProvider {
                                 Bitmap chromeBitmap =
                                         BitmapFactory.decodeResource(
                                                 context.getResources(), R.drawable.chromelogo16);
-                                if (chromeBitmap == null) return null;
-
                                 return createChromeOwnedResourceTabFavicon(
                                         context,
                                         chromeBitmap,
@@ -835,26 +783,6 @@ public class TabListFaviconProvider {
                                         incognitoSelectedIconColor,
                                         false,
                                         StaticTabFaviconType.ROUNDED_CHROME_INCOGNITO);
-                            });
-        }
-        if (sRoundedComposedDefaultFaviconIncognito == null) {
-            sRoundedComposedDefaultFaviconIncognito =
-                    new LazyTabFaviconResolver(
-                            (context) -> {
-                                Bitmap composedBitmap =
-                                        getResizedBitmapFromDrawable(
-                                                AppCompatResources.getDrawable(
-                                                        context, R.drawable.ic_group_icon_16dp),
-                                                defaultFaviconSize);
-                                return createChromeOwnedResourceTabFavicon(
-                                        context,
-                                        composedBitmap,
-                                        defaultFaviconSize,
-                                        cornerRadius,
-                                        incognitoIconColor,
-                                        incognitoSelectedIconColor,
-                                        false,
-                                        StaticTabFaviconType.ROUNDED_COMPOSED_DEFAULT_INCOGNITO);
                             });
         }
 
@@ -867,7 +795,7 @@ public class TabListFaviconProvider {
                                         AppCompatResources.getDrawable(
                                                 context, R.drawable.ic_globe_24dp);
                                 return new ResourceTabFavicon(
-                                        processBitampWithBackground(
+                                        processBitmapWithBackground(
                                                 context,
                                                 getResizedBitmapFromDrawable(
                                                         globeDrawable, stripFaviconSize),
@@ -885,7 +813,7 @@ public class TabListFaviconProvider {
                                         AppCompatResources.getDrawable(
                                                 context, R.drawable.chromelogo16);
                                 return new ResourceTabFavicon(
-                                        processBitampWithBackground(
+                                        processBitmapWithBackground(
                                                 context,
                                                 getResizedBitmapFromDrawable(
                                                         chromeDrawable, stripFaviconSize),

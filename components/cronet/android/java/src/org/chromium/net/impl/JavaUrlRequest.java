@@ -10,12 +10,12 @@ import android.net.Network;
 import android.net.TrafficStats;
 import android.os.Build;
 import android.os.Process;
-import android.util.Log;
 
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 
+import org.chromium.base.Log;
 import org.chromium.base.metrics.ScopedSysTraceEvent;
 import org.chromium.net.ConnectionCloseSource;
 import org.chromium.net.CronetException;
@@ -26,6 +26,7 @@ import org.chromium.net.ThreadStatsUid;
 import org.chromium.net.UploadDataProvider;
 import org.chromium.net.UrlRequest;
 import org.chromium.net.UrlResponseInfo;
+import org.chromium.net.impl.CronetLogger.CronetSource;
 import org.chromium.net.impl.CronetLogger.CronetTrafficInfo;
 import org.chromium.net.impl.JavaUrlRequestUtils.CheckedRunnable;
 import org.chromium.net.impl.JavaUrlRequestUtils.DirectPreventingExecutor;
@@ -90,8 +91,8 @@ final class JavaUrlRequest extends ExperimentalUrlRequest {
 
     /* These don't change with redirects */
     private final String mInitialMethod;
-    private VersionSafeCallbacks.UploadDataProviderWrapper mUploadDataProvider;
-    private Executor mUploadExecutor;
+    private final VersionSafeCallbacks.UploadDataProviderWrapper mUploadDataProvider;
+    private final Executor mUploadExecutor;
 
     /**
      * Holds a subset of StatusValues - {@link State#STARTED} can represent {@link
@@ -560,7 +561,8 @@ final class JavaUrlRequest extends ExperimentalUrlRequest {
                                             false,
                                             selectedTransport,
                                             "",
-                                            0);
+                                            0,
+                                            /* isProxied= */ false);
                             // TODO(clm) actual redirect handling? post -> get and whatnot?
                             if (responseCode >= 300 && responseCode < 400) {
                                 List<String> locationFields =
@@ -998,7 +1000,6 @@ final class JavaUrlRequest extends ExperimentalUrlRequest {
                 }
             }
 
-            final Duration headersLatency = Duration.ofSeconds(0);
             final Duration totalLatency = Duration.ofSeconds(0);
 
             @State int state = mState.get();
@@ -1026,7 +1027,6 @@ final class JavaUrlRequest extends ExperimentalUrlRequest {
                     responseHeaderSizeInBytes,
                     responseBodySizeInBytes,
                     httpStatusCode,
-                    headersLatency,
                     totalLatency,
                     negotiatedProtocol,
                     // There is no connection migration for the fallback implementation.
@@ -1043,7 +1043,15 @@ final class JavaUrlRequest extends ExperimentalUrlRequest {
                     /* quicErrorCode */ 0,
                     /* connectionCloseSource */ ConnectionCloseSource.UNKNOWN,
                     /* failureReason */ CronetTrafficInfo.RequestFailureReason.UNKNOWN,
-                    /* socketReused */ false);
+                    /* socketReused */ false,
+                    ImplVersion.getCronetVersion(),
+                    CronetSource.CRONET_SOURCE_FALLBACK,
+                    /* timeToEstablishDnsMicros= */ -1,
+                    /* timeToEstablishSSLMicros= */ -1,
+                    /* timeToConnectMicros= */ -1,
+                    /* timeToSendFirstByteMicros= */ -1,
+                    /* timeToReceiveHeaderLastByteMicros= */ -1,
+                    /* isProxied= */ null);
         }
 
         // Maybe report metrics. This method should only be called on Callback's executor thread and

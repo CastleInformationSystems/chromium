@@ -10,10 +10,11 @@
 #include <vector>
 
 #include "base/memory/scoped_refptr.h"
+#include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/threading/sequence_bound.h"
 #include "base/time/time.h"
-#include "crypto/encryptor.h"
+#include "media/base/data_source.h"
 #include "media/base/media_export.h"
 #include "media/base/media_log.h"
 #include "media/base/media_track.h"
@@ -22,7 +23,6 @@
 #include "media/filters/hls_demuxer_status.h"
 #include "media/filters/hls_network_access_impl.h"
 #include "media/filters/hls_rendition.h"
-#include "media/filters/hls_stats_reporter.h"
 #include "media/filters/manifest_demuxer.h"
 #include "media/formats/hls/media_playlist.h"
 #include "media/formats/hls/parse_status.h"
@@ -37,14 +37,15 @@ class MEDIA_EXPORT HlsManifestDemuxerEngine : public ManifestDemuxer::Engine,
                                               public HlsRenditionHost,
                                               public DataSourceInfo {
  public:
-  HlsManifestDemuxerEngine(
-      base::SequenceBound<HlsDataSourceProvider> dsp,
-      scoped_refptr<base::SequencedTaskRunner> task_runner,
-      base::RepeatingCallback<void(const MediaTrack&)> add_track,
-      base::RepeatingCallback<void(const MediaTrack&)> remove_track,
-      bool was_already_tainted,
-      GURL root_playlist_uri,
-      MediaLog* media_log);
+  using TrackStateCB =
+      base::RepeatingCallback<void(const MediaTrack&, MediaTrack::State)>;
+
+  HlsManifestDemuxerEngine(base::SequenceBound<HlsDataSourceProvider> dsp,
+                           scoped_refptr<base::SequencedTaskRunner> task_runner,
+                           std::unique_ptr<TrackManager> track_manager,
+                           bool was_already_tainted,
+                           GURL root_playlist_uri,
+                           MediaLog* media_log);
   ~HlsManifestDemuxerEngine() override;
 
   // DataSourceInfo implementation
@@ -65,6 +66,11 @@ class MEDIA_EXPORT HlsManifestDemuxerEngine : public ManifestDemuxer::Engine,
   bool IsSeekable() const override;
   int64_t GetMemoryUsage() const override;
   void Stop() override;
+
+  void SelectVideoTrack(const MediaTrack::Id&) override;
+  void SelectAudioTrack(const MediaTrack::Id&) override;
+  std::vector<DemuxerStream*> FilterDemuxerStreams(
+      std::vector<DemuxerStream*>&&) override;
 
   // HlsRenditionHost implementation.
   void ReadKey(const hls::MediaSegment::EncryptionData& data,
@@ -181,9 +187,11 @@ class MEDIA_EXPORT HlsManifestDemuxerEngine : public ManifestDemuxer::Engine,
       HlsDataSourceProvider::ReadResult maybe_stream);
 
   // Posted by `::OnRenditionsReselected()`
-  void AdaptationAction(const hls::VariantStream* variant,
-                        const hls::AudioRendition* audio_override_rendition,
-                        HlsDemuxerStatusCallback status_cb);
+  void AdaptationAction(
+      const hls::VariantStream* variant,
+      std::optional<hls::RenditionGroup::RenditionTrack> video,
+      std::optional<hls::RenditionGroup::RenditionTrack> audio,
+      HlsDemuxerStatusCallback status_cb);
 
   // The `prior_delay` arg represents the time that was previously calculated
   // for delay by another rendition. If it is kNoTimestamp, then the other
@@ -226,18 +234,24 @@ class MEDIA_EXPORT HlsManifestDemuxerEngine : public ManifestDemuxer::Engine,
                      PlaylistParseInfo parse_info,
                      HlsDataSourceProvider::ReadResult m_stream);
 
+  HlsDemuxerStatusCallback BindPlaylistLoader(
+      hls::RenditionGroup::RenditionTrack rendition,
+      std::string rendition_role,
+      HlsDemuxerStatusCallback do_next);
   void OnMultivariantPlaylist(
       HlsDemuxerStatusCallback parse_complete_cb,
       scoped_refptr<hls::MultivariantPlaylist> playlist);
   void OnRenditionsReselected(
       hls::AdaptationReason reason,
       const hls::VariantStream* variant,
-      const hls::AudioRendition* audio_override_rendition);
-
+      std::optional<hls::RenditionGroup::RenditionTrack> video,
+      std::optional<hls::RenditionGroup::RenditionTrack> audio);
   void OnRenditionsSelected(
       HlsDemuxerStatusCallback on_complete,
       const hls::VariantStream* variant,
-      const hls::AudioRendition* audio_override_rendition);
+      std::optional<hls::RenditionGroup::RenditionTrack> video,
+      std::optional<hls::RenditionGroup::RenditionTrack> audio);
+  void UpdateSelectableTrackLists();
 
   void LoadPlaylist(PlaylistParseInfo parse_info,
                     HlsDemuxerStatusCallback on_complete);
@@ -270,10 +284,8 @@ class MEDIA_EXPORT HlsManifestDemuxerEngine : public ManifestDemuxer::Engine,
                                      hls::types::DecimalInteger version);
 
   scoped_refptr<base::SequencedTaskRunner> media_task_runner_;
-
-  // Track helper functions
-  base::RepeatingCallback<void(const MediaTrack&)> add_track_;
-  base::RepeatingCallback<void(const MediaTrack&)> remove_track_;
+  std::unique_ptr<TrackManager> track_manager_
+      GUARDED_BY_CONTEXT(media_sequence_checker_);
 
   // root playlist, either multivariant or media.
   GURL root_playlist_uri_;
@@ -293,6 +305,14 @@ class MEDIA_EXPORT HlsManifestDemuxerEngine : public ManifestDemuxer::Engine,
   std::unique_ptr<hls::RenditionManager> rendition_manager_
       GUARDED_BY_CONTEXT(media_sequence_checker_);
   std::vector<std::string> selected_variant_codecs_
+      GUARDED_BY_CONTEXT(media_sequence_checker_);
+
+  // Keep track of tracks :)
+  // If tracks change, we have to know which ones to delete and which ones to
+  // add via `add_track_` and `remove_track_`.
+  std::vector<MediaTrack> audio_tracks_
+      GUARDED_BY_CONTEXT(media_sequence_checker_);
+  std::vector<MediaTrack> video_tracks_
       GUARDED_BY_CONTEXT(media_sequence_checker_);
 
   // Multiple renditions are allowed, and have to be synchronized.
@@ -324,9 +344,6 @@ class MEDIA_EXPORT HlsManifestDemuxerEngine : public ManifestDemuxer::Engine,
   // When renditions are added, this ensures that they are all of the same
   // liveness, and allows access to the liveness check later.
   std::optional<bool> is_seekable_ = std::nullopt;
-
-  hls::HlsStatsReporter stats_reporter_
-      GUARDED_BY_CONTEXT(media_sequence_checker_);
 
   // Ensure that safe member fields are only accessed on the media sequence.
   SEQUENCE_CHECKER(media_sequence_checker_);

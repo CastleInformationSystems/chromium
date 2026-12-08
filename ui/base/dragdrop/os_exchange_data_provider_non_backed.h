@@ -48,15 +48,13 @@ class COMPONENT_EXPORT(UI_BASE) OSExchangeDataProviderNonBacked
   void MarkAsFromPrivileged() override;
   bool IsFromPrivileged() const override;
   void SetString(std::u16string_view data) override;
-  void SetURL(const GURL& url, std::u16string_view title) override;
+  void SetURLs(base::span<const ClipboardUrlInfo> url_infos) override;
   void SetFilename(const base::FilePath& path) override;
   void SetFilenames(const std::vector<FileInfo>& filenames) override;
   void SetPickledData(const ClipboardFormatType& format,
                       const base::Pickle& data) override;
   std::optional<std::u16string> GetString() const override;
-  std::optional<UrlInfo> GetURLAndTitle(
-      FilenameToURLPolicy policy) const override;
-  std::optional<std::vector<GURL>> GetURLs(
+  std::vector<ClipboardUrlInfo> GetURLs(
       FilenameToURLPolicy policy) const override;
   std::optional<std::vector<FileInfo>> GetFilenames() const override;
   std::optional<base::Pickle> GetPickledData(
@@ -94,9 +92,10 @@ class COMPONENT_EXPORT(UI_BASE) OSExchangeDataProviderNonBacked
   // parsed as a URL.
   bool GetFileURL(GURL* url) const;
 
-  // Returns true if |formats_| contains a string format and the string can be
-  // parsed as a URL.
-  bool GetPlainTextURL(GURL* url) const;
+  // Returns a GURL if `formats_` contains a string format and the string is a
+  // valid GURL, and if `IsRendererTainted()` is true, that the scheme of the
+  // url is http or https. Otherwise, returns `std::nullopt`.
+  std::optional<GURL> GetPlainTextURL() const;
 
   // Actual formats that have been set.
   // for details.

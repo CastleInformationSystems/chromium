@@ -5,9 +5,12 @@
 #include "third_party/blink/renderer/core/trustedtypes/trusted_type_policy.h"
 
 #include "third_party/blink/renderer/bindings/core/v8/v8_create_html_callback.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_create_parser_options_callback.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_create_script_callback.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_create_url_callback.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_set_html_unsafe_options.h"
 #include "third_party/blink/renderer/core/trustedtypes/trusted_html.h"
+#include "third_party/blink/renderer/core/trustedtypes/trusted_parser_options.h"
 #include "third_party/blink/renderer/core/trustedtypes/trusted_script.h"
 #include "third_party/blink/renderer/core/trustedtypes/trusted_script_url.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
@@ -24,10 +27,33 @@ TrustedHTML* TrustedTypePolicy::createHTML(v8::Isolate* isolate,
                                            const String& input,
                                            const HeapVector<ScriptValue>& args,
                                            ExceptionState& exception_state) {
+  // https://w3c.github.io/trusted-types/dist/spec/#create-a-trusted-type-algorithm
+  // with |type name| being TrustedHTML.
+  TrustedHTML* html = createHTMLInternal(isolate, input, args, exception_state);
+  if (exception_state.HadException()) {
+    return nullptr;
+  }
+  // createHTMLInternal does not do step 4,
+  // "If policyValue is null or undefined, set dataString to the empty string."
+  if (html->toString().IsNull()) {
+    return MakeGarbageCollected<TrustedHTML>(g_empty_string);
+  }
+  return html;
+}
+
+TrustedHTML* TrustedTypePolicy::createHTMLInternal(
+    v8::Isolate* isolate,
+    const String& input,
+    const HeapVector<ScriptValue>& args,
+    ExceptionState& exception_state) {
+  // https://w3c.github.io/trusted-types/dist/spec/#get-trusted-type-policy-value-algorithm
+  // Except that we'll pass through null-ish Strings to the caller, so that we
+  // can use this for both createHTML and default policy handling.
   if (!policy_options_->hasCreateHTML()) {
     exception_state.ThrowTypeError(
-        "Policy " + name_ +
-        "'s TrustedTypePolicyOptions did not specify a 'createHTML' member.");
+        StrCat({"Policy ", name_,
+                "'s TrustedTypePolicyOptions did not specify a 'createHTML' "
+                "member."}));
     return nullptr;
   }
   TryRethrowScope rethrow_scope(isolate, exception_state);
@@ -44,10 +70,34 @@ TrustedScript* TrustedTypePolicy::createScript(
     const String& input,
     const HeapVector<ScriptValue>& args,
     ExceptionState& exception_state) {
+  // https://w3c.github.io/trusted-types/dist/spec/#create-a-trusted-type-algorithm
+  // with |type name| being TrustedScript.
+  TrustedScript* script =
+      createScriptInternal(isolate, input, args, exception_state);
+  if (exception_state.HadException()) {
+    return nullptr;
+  }
+  // createScriptInternal does not do step 4,
+  // "If policyValue is null or undefined, set dataString to the empty string."
+  if (script->toString().IsNull()) {
+    return MakeGarbageCollected<TrustedScript>(g_empty_string);
+  }
+  return script;
+}
+
+TrustedScript* TrustedTypePolicy::createScriptInternal(
+    v8::Isolate* isolate,
+    const String& input,
+    const HeapVector<ScriptValue>& args,
+    ExceptionState& exception_state) {
+  // https://w3c.github.io/trusted-types/dist/spec/#get-trusted-type-policy-value-algorithm
+  // Except that we'll pass through null-ish Strings to the caller, so that we
+  // can use this for both createScript and default policy handling.
   if (!policy_options_->hasCreateScript()) {
     exception_state.ThrowTypeError(
-        "Policy " + name_ +
-        "'s TrustedTypePolicyOptions did not specify a 'createScript' member.");
+        StrCat({"Policy ", name_,
+                "'s TrustedTypePolicyOptions did not "
+                "specify a 'createScript' member."}));
     return nullptr;
   }
   TryRethrowScope rethrow_scope(isolate, exception_state);
@@ -66,10 +116,34 @@ TrustedScriptURL* TrustedTypePolicy::createScriptURL(
     const String& input,
     const HeapVector<ScriptValue>& args,
     ExceptionState& exception_state) {
+  // https://w3c.github.io/trusted-types/dist/spec/#create-a-trusted-type-algorithm
+  // with |type name| being TrustedScriptURL.
+  TrustedScriptURL* script_url =
+      createScriptURLInternal(isolate, input, args, exception_state);
+  if (exception_state.HadException()) {
+    return nullptr;
+  }
+  // createScriptURLInternal does not do step 4,
+  // "If policyValue is null or undefined, set dataString to the empty string."
+  if (script_url->toString().IsNull()) {
+    return MakeGarbageCollected<TrustedScriptURL>(g_empty_string);
+  }
+  return script_url;
+}
+
+TrustedScriptURL* TrustedTypePolicy::createScriptURLInternal(
+    v8::Isolate* isolate,
+    const String& input,
+    const HeapVector<ScriptValue>& args,
+    ExceptionState& exception_state) {
+  // https://w3c.github.io/trusted-types/dist/spec/#get-trusted-type-policy-value-algorithm
+  // Except that we'll pass through null-ish Strings to the caller, so that we
+  // can use this for both createScriptURL and default policy handling.
   if (!policy_options_->hasCreateScriptURL()) {
-    exception_state.ThrowTypeError("Policy " + name_ +
-                                   "'s TrustedTypePolicyOptions did not "
-                                   "specify a 'createScriptURL' member.");
+    exception_state.ThrowTypeError(
+        StrCat({"Policy ", name_,
+                "'s TrustedTypePolicyOptions did not specify a "
+                "'createScriptURL' member."}));
     return nullptr;
   }
   TryRethrowScope rethrow_scope(isolate, exception_state);
@@ -83,16 +157,47 @@ TrustedScriptURL* TrustedTypePolicy::createScriptURL(
   return MakeGarbageCollected<TrustedScriptURL>(script_url);
 }
 
-bool TrustedTypePolicy::HasCreateHTML() {
+TrustedParserOptions* TrustedTypePolicy::createParserOptions(
+    const SetHTMLUnsafeOptions* options,
+    ExceptionState& exception_state) {
+  if (!policy_options_->hasCreateParserOptions()) {
+    exception_state.ThrowTypeError(
+        StrCat({"Policy ", name_,
+                "'s TrustedTypePolicyOptions did not specify a "
+                "'createParserOptions' member."}));
+    return nullptr;
+  }
+  ScriptValue out;
+  auto result =
+      policy_options_->createParserOptions()->Invoke(nullptr, options);
+  if (!result.To(&out) || out.IsNull() || out.IsUndefined()) {
+    return nullptr;
+  }
+
+  SetHTMLUnsafeOptions* new_options = SetHTMLUnsafeOptions::Create(
+      out.GetIsolate(), out.V8Value(), exception_state);
+  if (!new_options || exception_state.HadException()) {
+    return nullptr;
+  }
+  return MakeGarbageCollected<TrustedParserOptions>(
+      new_options->sanitizer(),
+      new_options->runScripts() && options->runScripts());
+}
+
+bool TrustedTypePolicy::HasCreateHTML() const {
   return policy_options_->hasCreateHTML();
 }
 
-bool TrustedTypePolicy::HasCreateScript() {
+bool TrustedTypePolicy::HasCreateScript() const {
   return policy_options_->hasCreateScript();
 }
 
-bool TrustedTypePolicy::HasCreateScriptURL() {
+bool TrustedTypePolicy::HasCreateScriptURL() const {
   return policy_options_->hasCreateScriptURL();
+}
+
+bool TrustedTypePolicy::HasCreateParserOptions() const {
+  return policy_options_->hasCreateParserOptions();
 }
 
 String TrustedTypePolicy::name() const {

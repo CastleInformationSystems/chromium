@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <variant>
 #include <vector>
 
 #include "base/containers/circular_deque.h"
@@ -27,7 +28,6 @@
 #include "net/dns/public/secure_dns_mode.h"
 #include "net/dns/resolve_context.h"
 #include "net/log/net_log_with_source.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 
 namespace net {
 
@@ -79,6 +79,8 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
 
     virtual RequestPriority priority() const = 0;
 
+    virtual bool IsHappyEyeballsV3Enabled() const = 0;
+
     virtual void AddTransactionTimeQueued(base::TimeDelta time_queued) = 0;
 
    protected:
@@ -112,6 +114,8 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
   }
 
   bool secure() const { return secure_; }
+
+  bool https_disabled() const { return https_disabled_; }
 
   void StartNextTransaction();
 
@@ -153,9 +157,9 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
     std::unique_ptr<DnsTransaction> transaction;
   };
 
-  base::Value::Dict NetLogDnsTaskCreationParams();
+  base::DictValue NetLogDnsTaskCreationParams();
 
-  base::Value::Dict NetLogDnsTaskTimeoutParams();
+  base::DictValue NetLogDnsTaskTimeoutParams();
 
   DnsQueryTypeSet MaybeDisableAdditionalQueries(DnsQueryTypeSet types);
 
@@ -262,6 +266,9 @@ class NET_EXPORT_PRIVATE HostResolverDnsTask final {
   bool fallback_available_;
 
   const HostResolver::HttpsSvcbOptions https_svcb_options_;
+
+  // Set to true when HTTPS query is disabled.
+  bool https_disabled_ = false;
 
   base::WeakPtrFactory<HostResolverDnsTask> weak_ptr_factory_{this};
 };

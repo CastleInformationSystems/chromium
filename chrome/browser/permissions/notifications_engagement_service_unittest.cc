@@ -4,6 +4,7 @@
 
 #include <array>
 
+#include "base/strings/string_number_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/permissions/notifications_engagement_service_factory.h"
@@ -16,6 +17,7 @@
 namespace permissions {
 constexpr char kEngagementKey[] = "click_count";
 constexpr char kDisplayedKey[] = "display_count";
+constexpr char kSuspiciousKey[] = "suspicious_count";
 
 class NotificationsEngagementServiceTest : public testing::Test {
  public:
@@ -98,10 +100,10 @@ TEST_F(NotificationsEngagementServiceTest,
 
   // Verify the contents of the |notifications_engagement_setting| for
   // hosts[0].
-  base::Value::Dict engagement_dict1;
-  base::Value::Dict dict1_entry1;
+  base::DictValue engagement_dict1;
+  base::DictValue dict1_entry1;
   dict1_entry1.Set(kDisplayedKey, 2);
-  base::Value::Dict dict1_entry2;
+  base::DictValue dict1_entry2;
   dict1_entry2.Set(kDisplayedKey, 1);
   dict1_entry2.Set(kEngagementKey, 1);
   engagement_dict1.Set(displayedDate, std::move(dict1_entry1));
@@ -117,8 +119,8 @@ TEST_F(NotificationsEngagementServiceTest,
 
   // Verify the contents of the |notifications_engagement_setting| for
   // hosts[1].
-  base::Value::Dict engagement_dict2;
-  base::Value::Dict dict2_entry1;
+  base::DictValue engagement_dict2;
+  base::DictValue dict2_entry1;
   dict2_entry1.Set(kDisplayedKey, 1);
   engagement_dict2.Set(displayedDateLater, std::move(dict2_entry1));
   base::Value engagement_dict_value2 = base::Value(std::move(engagement_dict2));
@@ -149,7 +151,7 @@ TEST_F(NotificationsEngagementServiceTest,
       host_content_settings_map->GetWebsiteSetting(
           url1, GURL(), ContentSettingsType::NOTIFICATION_INTERACTIONS);
   ASSERT_TRUE(website_engagement_value1.is_dict());
-  base::Value::Dict& website_engagement_dict1 =
+  base::DictValue& website_engagement_dict1 =
       website_engagement_value1.GetDict();
 
   ASSERT_EQ(1U, website_engagement_dict1.size());
@@ -167,7 +169,7 @@ TEST_F(NotificationsEngagementServiceTest,
       host_content_settings_map->GetWebsiteSetting(
           url2, GURL(), ContentSettingsType::NOTIFICATION_INTERACTIONS);
   ASSERT_TRUE(website_engagement_value2.is_dict());
-  base::Value::Dict& website_engagement_dict2 =
+  base::DictValue& website_engagement_dict2 =
       website_engagement_value2.GetDict();
 
   ASSERT_EQ(3U, website_engagement_dict2.size());
@@ -184,7 +186,7 @@ TEST_F(NotificationsEngagementServiceTest,
       host_content_settings_map->GetWebsiteSetting(
           url3, GURL(), ContentSettingsType::NOTIFICATION_INTERACTIONS);
   ASSERT_TRUE(website_engagement_value3.is_dict());
-  base::Value::Dict& website_engagement_dict3 =
+  base::DictValue& website_engagement_dict3 =
       website_engagement_value3.GetDict();
 
   std::string displayedDate = service()->GetBucketLabel(base::Time::Now());
@@ -192,6 +194,64 @@ TEST_F(NotificationsEngagementServiceTest,
 
   ASSERT_EQ(2, entryForDate->GetDict().FindInt(kDisplayedKey).value());
   ASSERT_EQ(3, entryForDate->GetDict().FindInt(kEngagementKey).value());
+}
+
+TEST_F(NotificationsEngagementServiceTest, RecordNotificationSuspicious) {
+  GURL url1("https://www.suspicious1.site.com/");
+  GURL url2("https://www.suspicious2.site.com/");
+
+  HostContentSettingsMap* host_content_settings_map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+
+  // Notification interaction with display only.
+  task_environment_.FastForwardBy(base::Days(2));
+  service()->RecordNotificationDisplayed(url1);
+  std::string date0 = service()->GetBucketLabel(base::Time::Now());
+
+  // Simulate initial notification interaction with suspicious warning.
+  task_environment_.FastForwardBy(base::Days(2));
+  service()->RecordNotificationSuspicious(url1);
+  service()->RecordNotificationSuspicious(url1);
+  std::string date1 = service()->GetBucketLabel(base::Time::Now());
+
+  // Simulate later notification interaction.
+  task_environment_.FastForwardBy(base::Days(5));
+  service()->RecordNotificationSuspicious(url1);
+  // Add to content setting for different url.
+  service()->RecordNotificationSuspicious(url2);
+  service()->RecordNotificationSuspicious(url2);
+  service()->RecordNotificationSuspicious(url2);
+  std::string date2 = service()->GetBucketLabel(base::Time::Now());
+
+  // Verify notification interaction content setting for url 1.
+  base::Value url1_notification_interaction =
+      host_content_settings_map->GetWebsiteSetting(
+          url1, GURL(), ContentSettingsType::NOTIFICATION_INTERACTIONS);
+  ASSERT_TRUE(url1_notification_interaction.is_dict());
+  base::DictValue& url1_notification_interaction_dict =
+      url1_notification_interaction.GetDict();
+  ASSERT_EQ(3U, url1_notification_interaction_dict.size());
+  base::Value* url1_date0_entry =
+      url1_notification_interaction_dict.Find(date0);
+  ASSERT_EQ(0, url1_date0_entry->GetDict().FindInt(kSuspiciousKey).value_or(0));
+  base::Value* url1_date1_entry =
+      url1_notification_interaction_dict.Find(date1);
+  ASSERT_EQ(2, url1_date1_entry->GetDict().FindInt(kSuspiciousKey).value());
+  base::Value* url1_date2_entry =
+      url1_notification_interaction_dict.Find(date2);
+  ASSERT_EQ(1, url1_date2_entry->GetDict().FindInt(kSuspiciousKey).value_or(0));
+
+  // Verify notification interaction content setting for url 2.
+  base::Value url2_notification_interaction =
+      host_content_settings_map->GetWebsiteSetting(
+          url2, GURL(), ContentSettingsType::NOTIFICATION_INTERACTIONS);
+  ASSERT_TRUE(url2_notification_interaction.is_dict());
+  base::DictValue& url2_notification_interaction_dict =
+      url2_notification_interaction.GetDict();
+  ASSERT_EQ(1U, url2_notification_interaction_dict.size());
+  base::Value* url2_date2_entry =
+      url2_notification_interaction_dict.Find(date2);
+  ASSERT_EQ(3, url2_date2_entry->GetDict().FindInt(kSuspiciousKey).value());
 }
 
 TEST_F(NotificationsEngagementServiceTest,
@@ -267,6 +327,16 @@ TEST_F(NotificationsEngagementServiceTest,
   }
 }
 
+TEST_F(NotificationsEngagementServiceTest,
+       RecordNotificationSuspiciousReportsUMA) {
+  GURL url("https://url.test/");
+
+  base::HistogramTester histogram_tester;
+  service()->RecordNotificationSuspicious(url);
+  histogram_tester.ExpectUniqueSample(
+      "Notifications.Engagement.Suspicious.Volume0", 0, 1);
+}
+
 TEST_F(NotificationsEngagementServiceTest, EraseStaleEntries) {
   GURL url("https://www.google.com/");
 
@@ -282,7 +352,7 @@ TEST_F(NotificationsEngagementServiceTest, EraseStaleEntries) {
   HostContentSettingsMap* host_content_settings_map =
       HostContentSettingsMapFactory::GetForProfile(profile());
 
-  base::Value::Dict website_engagement =
+  base::DictValue website_engagement =
       host_content_settings_map
           ->GetWebsiteSetting(url, GURL(),
                               ContentSettingsType::NOTIFICATION_INTERACTIONS)
@@ -292,6 +362,65 @@ TEST_F(NotificationsEngagementServiceTest, EraseStaleEntries) {
   // Stale entries should be erased, when a new display/interaction is
   // recorded.
   ASSERT_EQ(2u, website_engagement.size());
+}
+
+TEST_F(NotificationsEngagementServiceTest,
+       GetSuspiciousNotificationCountForPeriod) {
+  GURL url("https://www.suspicious.site.com/");
+  HostContentSettingsMap* host_content_settings_map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+
+  // Record suspicious notifications over several days.
+  task_environment_.FastForwardBy(base::Days(2));
+  service()->RecordNotificationSuspicious(url);
+  service()->RecordNotificationSuspicious(url);
+
+  task_environment_.FastForwardBy(base::Days(5));
+  service()->RecordNotificationSuspicious(url);
+
+  task_environment_.FastForwardBy(base::Days(10));
+  service()->RecordNotificationSuspicious(url);
+  service()->RecordNotificationSuspicious(url);
+  service()->RecordNotificationSuspicious(url);
+
+  task_environment_.FastForwardBy(base::Days(1));
+  service()->RecordNotificationSuspicious(url);
+  service()->RecordNotificationSuspicious(url);
+
+  base::Value website_engagement_value =
+      host_content_settings_map->GetWebsiteSetting(
+          url, GURL(), ContentSettingsType::NOTIFICATION_INTERACTIONS);
+  ASSERT_TRUE(website_engagement_value.is_dict());
+  base::DictValue& website_engagement_dict = website_engagement_value.GetDict();
+
+  // No lookback period.
+  EXPECT_EQ(
+      NotificationsEngagementService::GetSuspiciousNotificationCountForPeriod(
+          website_engagement_dict, 0),
+      0);
+  // Lookback period of 1 day.
+  EXPECT_EQ(
+      NotificationsEngagementService::GetSuspiciousNotificationCountForPeriod(
+          website_engagement_dict, 1),
+      2);
+
+  // Lookback period of 7 days.
+  EXPECT_EQ(
+      NotificationsEngagementService::GetSuspiciousNotificationCountForPeriod(
+          website_engagement_dict, 7),
+      5);
+
+  // Long lookback period.
+  EXPECT_EQ(
+      NotificationsEngagementService::GetSuspiciousNotificationCountForPeriod(
+          website_engagement_dict, 12),
+      6);
+  // Lookback period that includes all recorded suspicious
+  // notifications.
+  EXPECT_EQ(
+      NotificationsEngagementService::GetSuspiciousNotificationCountForPeriod(
+          website_engagement_dict, 30),
+      8);
 }
 
 // Disabled, due to http://go/crb/1407635.

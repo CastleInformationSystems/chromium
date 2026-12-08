@@ -11,7 +11,6 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/prefs/pref_service.h"
-#include "components/webui/chrome_urls/features.h"
 #include "components/webui/chrome_urls/pref_names.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/internal_webui_config.h"
@@ -35,6 +34,7 @@ base::span<const base::cstring_view> WebUIHostsWithoutConfigs() {
           content::kChromeUIBlobInternalsHost,
           content::kChromeUIDinoHost,
           chrome::kChromeUIExtensionsInternalsHost,
+          chrome::kChromeUIPrefsInternalsHost,
       });
   return base::span(kHostsWithoutConfigs);
 }
@@ -48,10 +48,10 @@ bool CompareWebuiUrlInfos(const chrome_urls::mojom::WebuiUrlInfoPtr& info1,
         info2->url.SchemeIs(content::kChromeUIUntrustedScheme));
   // Sort chrome:// before chrome-untrusted://. If the schemes are not equal,
   // given the check above one must be chrome:// and one chrome-untrusted://.
-  if (info1->url.scheme() != info2->url.scheme()) {
+  if (info1->url.GetScheme() != info2->url.GetScheme()) {
     return info1->url.SchemeIs(content::kChromeUIScheme);
   }
-  return info1->url.host() < info2->url.host();
+  return info1->url.GetHost() < info2->url.GetHost();
 }
 
 }  // namespace
@@ -63,7 +63,6 @@ ChromeUrlsHandler::ChromeUrlsHandler(
     : receiver_(this, std::move(receiver)),
       page_(std::move(page)),
       browser_context_(browser_context) {
-  DCHECK(base::FeatureList::IsEnabled(chrome_urls::kInternalOnlyUisPref));
 }
 
 ChromeUrlsHandler::~ChromeUrlsHandler() = default;

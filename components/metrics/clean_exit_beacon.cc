@@ -175,8 +175,9 @@ void RecordBeaconFileState(BeaconFileState file_state) {
 // 4. A user may delete the file.
 std::unique_ptr<base::Value> MaybeGetFileContents(
     const base::FilePath& beacon_file_path) {
-  if (beacon_file_path.empty())
+  if (beacon_file_path.empty()) {
     return nullptr;
+  }
 
   int error_code;
   JSONFileValueDeserializer deserializer(beacon_file_path);
@@ -195,7 +196,7 @@ std::unique_ptr<base::Value> MaybeGetFileContents(
     RecordBeaconFileState(BeaconFileState::kMissingDictionary);
     return nullptr;
   }
-  const base::Value::Dict& beacon_dict = beacon_file_contents->GetDict();
+  const base::DictValue& beacon_dict = beacon_file_contents->GetDict();
   if (!beacon_dict.FindInt(kVariationsCrashStreak)) {
     RecordBeaconFileState(BeaconFileState::kMissingCrashStreak);
     return nullptr;
@@ -382,8 +383,9 @@ void CleanExitBeacon::RegisterPrefs(PrefRegistrySimple* registry) {
 
 // static
 void CleanExitBeacon::EnsureCleanShutdown(PrefService* local_state) {
-  if (!g_skip_clean_shutdown_steps)
+  if (!g_skip_clean_shutdown_steps) {
     CHECK(local_state->GetBoolean(prefs::kStabilityExitedCleanly));
+  }
 }
 
 // static
@@ -428,7 +430,7 @@ bool CleanExitBeacon::IsBeaconFileSupported() const {
 }
 
 void CleanExitBeacon::WriteBeaconFile(bool exited_cleanly) const {
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set(prefs::kStabilityExitedCleanly, exited_cleanly);
   dict.Set(kVariationsCrashStreak,
            local_state_->GetInteger(kVariationsCrashStreak));

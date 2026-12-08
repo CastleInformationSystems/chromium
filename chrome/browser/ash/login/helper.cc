@@ -15,8 +15,7 @@
 #include "chrome/browser/ash/login/signin_partition_manager.h"
 #include "chrome/browser/ash/policy/core/device_local_account_policy_broker.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/browser_process.h"
-#include "chrome/browser/password_manager/password_reuse_manager_factory.h"
+#include "chrome/browser/password_manager/factories/password_reuse_manager_factory.h"
 #include "chrome/browser/policy/networking/user_network_configuration_updater_ash.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
@@ -95,7 +94,7 @@ bool PolicyHasWebTrustedAuthorityCertificate(
 }  // namespace
 
 gfx::Rect CalculateScreenBounds(const gfx::Size& size) {
-  gfx::Rect bounds = display::Screen::GetScreen()->GetPrimaryDisplay().bounds();
+  gfx::Rect bounds = display::Screen::Get()->GetPrimaryDisplay().bounds();
   if (!size.IsEmpty()) {
     int horizontal_diff = bounds.width() - size.width();
     int vertical_diff = bounds.height() - size.height();
@@ -200,7 +199,7 @@ scoped_refptr<network::SharedURLLoaderFactory> GetSigninURLLoaderFactory() {
   content::StoragePartition* signin_partition = GetSigninPartition();
 
   // Special case for unit tests. There's no LoginDisplayHost thus no
-  // webview instance. See http://crbug.com/477402
+  // webview instance. See http://crbug.com/41168501
   if (!signin_partition && !LoginDisplayHost::default_host())
     return ProfileHelper::GetSigninProfile()->GetURLLoaderFactory();
 
@@ -232,12 +231,12 @@ base::TimeDelta TimeToOnlineSignIn(base::Time last_online_signin,
 }
 
 bool IsFullManagementDisclosureNeeded(
+    const PrefService& local_state,
     policy::DeviceLocalAccountPolicyBroker* broker) {
-  auto* local_state = g_browser_process->local_state();
   return AreRiskyPoliciesUsed(broker) ||
-         local_state->GetBoolean(::prefs::kManagedSessionUseFullLoginWarning) ||
+         local_state.GetBoolean(::prefs::kManagedSessionUseFullLoginWarning) ||
          PolicyHasWebTrustedAuthorityCertificate(broker) ||
-         IsProxyUsed(local_state);
+         IsProxyUsed(&local_state);
 }
 
 void SetAuthFactorsForUser(const AccountId& user,

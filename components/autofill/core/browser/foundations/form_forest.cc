@@ -9,18 +9,18 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/check.h"
 #include "base/check_op.h"
-#include "base/containers/contains.h"
 #include "base/containers/stack.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/not_fatal_until.h"
 #include "base/numerics/safe_conversions.h"
 #include "components/autofill/core/browser/foundations/form_forest_util_inl.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
 namespace autofill::internal {
 
@@ -73,14 +73,14 @@ FormForest::FrameAndForm FormForest::GetRoot(FormGlobalId form) {
 }
 
 void FormForest::EraseReferencesTo(
-    absl::variant<LocalFrameToken, FormGlobalId> frame_or_form,
+    std::variant<LocalFrameToken, FormGlobalId> frame_or_form,
     base::flat_set<FormGlobalId>* forms_with_removed_fields) {
   auto Match = [&](FormGlobalId form) {
-    return absl::holds_alternative<LocalFrameToken>(frame_or_form)
-               ? absl::get<LocalFrameToken>(frame_or_form) == form.frame_token
-               : absl::get<FormGlobalId>(frame_or_form) == form;
+    return std::holds_alternative<LocalFrameToken>(frame_or_form)
+               ? std::get<LocalFrameToken>(frame_or_form) == form.frame_token
+               : std::get<FormGlobalId>(frame_or_form) == form;
   };
-  for (std::unique_ptr<FrameData>& some_frame : frame_datas_) {
+  for (const std::unique_ptr<FrameData>& some_frame : frame_datas_) {
     for (FormData& some_form : some_frame->child_forms) {
       size_t num_removed =
           std::erase_if(some_form.mutable_fields(/*pass_key=*/{}),
@@ -194,8 +194,8 @@ void FormForest::UpdateTreeOfRendererForm(FormData* form,
     *old_form = std::move(*form);
     form = old_form;
   } else {
-    DCHECK(!base::Contains(frame->child_forms, form->renderer_id(),
-                           &FormData::renderer_id));
+    DCHECK(!std::ranges::contains(frame->child_forms, form->renderer_id(),
+                                  &FormData::renderer_id));
     form->set_fields({});
     child_frames_changed = false;
     frame->child_forms.push_back(std::move(*form));
@@ -507,7 +507,7 @@ const FormData& FormForest::GetBrowserForm(FormGlobalId renderer_form) const {
 FormForest::SecurityOptions::SecurityOptions(
     const url::Origin* main_origin,
     const url::Origin* triggered_origin,
-    const base::flat_map<FieldGlobalId, FieldType>* field_type_map)
+    const absl::flat_hash_map<FieldGlobalId, FieldType>* field_type_map)
     : main_origin_(main_origin),
       triggered_origin_(triggered_origin),
       field_type_map_(field_type_map) {
@@ -585,23 +585,25 @@ FormForest::RendererForms FormForest::GetRendererFormsOfBrowserFields(
             return true;
         }
       };
-      // Fields whose document enables the policy-controlled feature
-      // shared-autofill may be safe to fill.
-      auto HasSharedAutofillPermission =
+      // Fields whose document enables the policy-controlled feature "autofill"
+      // may be safe to fill.
+      auto IsPolicyControlledFeatureAutofillEnabled =
           [&mutable_this](LocalFrameToken frame_token) {
             FrameData* frame = mutable_this.GetFrameData(frame_token);
             return frame && frame->driver &&
-                   frame->driver->HasSharedAutofillPermission();
+                   frame->driver->IsPolicyControlledFeatureAutofillEnabled();
           };
       return security_options.all_origins_are_trusted() ||
              field.origin() == security_options.triggered_origin() ||
              (field.origin() == security_options.main_origin() &&
               !IsSensitiveFieldType(
                   security_options.GetFieldType(field.global_id())) &&
-              HasSharedAutofillPermission(renderer_form->host_frame())) ||
+              IsPolicyControlledFeatureAutofillEnabled(
+                  renderer_form->host_frame())) ||
              (security_options.triggered_origin() ==
                   security_options.main_origin() &&
-              HasSharedAutofillPermission(renderer_form->host_frame()));
+              IsPolicyControlledFeatureAutofillEnabled(
+                  renderer_form->host_frame()));
     };
 
     renderer_form->mutable_fields(/*pass_key=*/{}).push_back(browser_field);

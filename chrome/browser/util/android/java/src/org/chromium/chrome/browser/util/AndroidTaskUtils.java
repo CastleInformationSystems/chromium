@@ -12,20 +12,20 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
-import android.os.Build.VERSION;
-import android.os.Build.VERSION_CODES;
 import android.text.TextUtils;
-import android.util.Log;
 import android.util.Pair;
 
 import org.chromium.base.ContextUtils;
+import org.chromium.base.Log;
 import org.chromium.base.PackageManagerUtils;
+import org.chromium.base.ResettersForTesting;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Deals with Document-related API calls. */
@@ -38,6 +38,9 @@ public class AndroidTaskUtils {
     // versions. However, theoretically this task list could be unbounded, so limit it to a number
     // that won't cause Chrome to blow up in degenerate cases.
     private static final int MAX_NUM_TASKS = 100;
+
+    @Nullable private static AppTask sAppTaskForTesting;
+    @Nullable private static Map<AppTask, RecentTaskInfo> sTaskInfosForTesting;
 
     /**
      * Finishes tasks other than the one with the given ID that were started with the given data in
@@ -86,10 +89,15 @@ public class AndroidTaskUtils {
 
     /**
      * Returns the RecentTaskInfo for the task, if the ActivityManager succeeds in finding the task.
+     *
      * @param task AppTask containing information about a task.
      * @return The RecentTaskInfo associated with the task, or null if it couldn't be found.
      */
     public static @Nullable RecentTaskInfo getTaskInfoFromTask(AppTask task) {
+        if (sTaskInfosForTesting != null) {
+            return sTaskInfosForTesting.get(task);
+        }
+
         RecentTaskInfo info = null;
         try {
             info = task.getTaskInfo();
@@ -99,8 +107,14 @@ public class AndroidTaskUtils {
         return info;
     }
 
+    public static void setTaskInfosForTesting(Map<AppTask, RecentTaskInfo> map) {
+        sTaskInfosForTesting = map;
+        ResettersForTesting.register(() -> sTaskInfosForTesting = null);
+    }
+
     /**
      * Returns the baseIntent of the RecentTaskInfo associated with the given task.
+     *
      * @param task Task to get the baseIntent for.
      * @return The baseIntent, or null if it couldn't be retrieved.
      */
@@ -173,8 +187,13 @@ public class AndroidTaskUtils {
         // without needing an extra IPC for each task you want to get the info for. It also
         // includes some known-safe tasks like the home screen on older Android versions, but
         // that's fine for this purpose.
-        List<ActivityManager.RecentTaskInfo> tasks =
-                activityManager.getRecentTasks(MAX_NUM_TASKS, 0);
+        List<ActivityManager.RecentTaskInfo> tasks = null;
+        try {
+            tasks = activityManager.getRecentTasks(MAX_NUM_TASKS, 0);
+        } catch (Exception e) {
+            // Mitigate OEM-sepcific crash: b/362825812
+            Log.w(TAG, e);
+        }
         if (tasks != null) {
             for (ActivityManager.RecentTaskInfo task : tasks) {
                 // Note that Android documentation lies, and TaskInfo#origActivity does not
@@ -200,18 +219,26 @@ public class AndroidTaskUtils {
      * @return The {@link AppTask} for a given taskId if found, {@code null} otherwise.
      */
     public static @Nullable AppTask getAppTaskFromId(Context context, int taskId) {
+        if (sAppTaskForTesting != null) {
+            return sAppTaskForTesting;
+        }
+
         ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return null;
+
         for (var appTask : am.getAppTasks()) {
             var taskInfo = appTask.getTaskInfo();
             if (taskInfo == null) continue;
-            int taskInfoId = taskInfo.id;
-            if (VERSION.SDK_INT >= VERSION_CODES.Q) {
-                taskInfoId = taskInfo.taskId;
-            }
+            int taskInfoId = taskInfo.taskId;
             if (taskInfoId == taskId) {
                 return appTask;
             }
         }
         return null;
+    }
+
+    public static void setAppTaskForTesting(@Nullable AppTask task) {
+        sAppTaskForTesting = task;
+        ResettersForTesting.register(() -> sAppTaskForTesting = null);
     }
 }

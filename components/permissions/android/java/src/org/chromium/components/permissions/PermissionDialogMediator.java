@@ -8,13 +8,15 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.content.Context;
 import android.view.View;
+import android.widget.LinearLayout;
 
 import androidx.annotation.IntDef;
 
-import org.chromium.base.BuildInfo;
+import org.chromium.base.ApkInfo;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.components.content_settings.ContentSettingValues;
+import org.chromium.components.content_settings.ContentSetting;
+import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
@@ -57,6 +59,7 @@ public class PermissionDialogMediator
 
     protected @Nullable PropertyModel mDialogModel;
     private @Nullable PropertyModel mOverlayDetectedDialogModel;
+    private @Nullable LocationPrecisionChooserController mLocationPrecisionChooserController;
     protected @Nullable PermissionDialogDelegate mDialogDelegate;
     protected @Nullable ModalDialogManager mModalDialogManager;
     protected PermissionDialogCoordinator.@Nullable Delegate mCoordinatorDelegate;
@@ -81,9 +84,49 @@ public class PermissionDialogMediator
         assert mState == State.NOT_SHOWING;
         mDialogDelegate = delegate;
         mModalDialogManager = manager;
+
+        setupLocationPrecisionChooser(view);
+
         mDialogModel = createModalDialogModel(view);
         mModalDialogManager.showDialog(mDialogModel, ModalDialogManager.ModalDialogType.TAB);
         mState = State.PROMPT_OPEN;
+    }
+
+    protected void setupLocationPrecisionChooser(View view) {
+        assert mDialogDelegate != null;
+        boolean isGeolocationContentSetting =
+                mDialogDelegate.getContentSettingsTypes().length == 1
+                        && mDialogDelegate.getContentSettingsTypes()[0]
+                                == ContentSettingsType.GEOLOCATION_WITH_OPTIONS;
+        boolean isApproximateGeolocationEnabled =
+                PermissionsAndroidFeatureMap.isEnabled(
+                        PermissionsAndroidFeatureList.APPROXIMATE_GEOLOCATION_PERMISSION);
+
+        LinearLayout locationPrecisionContainer = view.findViewById(R.id.custom_view_container);
+
+        if (isGeolocationContentSetting
+                && isApproximateGeolocationEnabled
+                && locationPrecisionContainer != null) {
+
+            mLocationPrecisionChooserController =
+                    new LocationPrecisionChooserController(
+                            view.getContext(),
+                            locationPrecisionContainer,
+                            mDialogDelegate.getInitialGeolocationAccuracySelection(),
+                            this::onLocationAccuracyRadioButtonSelected);
+            mLocationPrecisionChooserController.show();
+        } else {
+            if (locationPrecisionContainer != null) {
+                locationPrecisionContainer.setVisibility(View.GONE);
+                locationPrecisionContainer.removeAllViews();
+            }
+        }
+    }
+
+    private void onLocationAccuracyRadioButtonSelected(@LocationAccuracy int locationAccuracy) {
+        if (mDialogDelegate != null) {
+            mDialogDelegate.onGeolocationAccuracySelected(locationAccuracy);
+        }
     }
 
     /** Update the current displaying dialog. */
@@ -109,6 +152,16 @@ public class PermissionDialogMediator
         }
     }
 
+    /** Dismiss the dialog by the close button. */
+    public void dismissByCloseButton() {
+        if (mState == State.PROMPT_OPEN) {
+            assumeNonNull(mModalDialogManager)
+                    .dismissDialog(mDialogModel, DialogDismissalCause.ACTION_ON_CONTENT);
+        } else {
+            onPermissionDialogEnded();
+        }
+    }
+
     /**
      * Setting up the modal dialog model for the permission's dialog.
      *
@@ -119,7 +172,16 @@ public class PermissionDialogMediator
                 this,
                 assumeNonNull(mDialogDelegate),
                 view,
-                () -> showFilteredTouchEventDialog(getContext()));
+                () -> showFilteredTouchEventDialogIfPossible());
+    }
+
+    /** Attempts to show the filtered touch event dialog if the dialog delegate is available. */
+    private void showFilteredTouchEventDialogIfPossible() {
+        // The dialog delegate may be null if destroyed before this callback is invoked.
+        // Occasionally observed on HarmonyOS.
+        if (mDialogDelegate == null) return;
+
+        showFilteredTouchEventDialog(getContext());
     }
 
     /**
@@ -152,7 +214,7 @@ public class PermissionDialogMediator
                                 ModalDialogProperties.TITLE,
                                 context.getString(
                                         R.string.overlay_detected_dialog_title,
-                                        BuildInfo.getInstance().hostPackageLabel))
+                                        ApkInfo.getHostPackageLabel()))
                         .with(
                                 ModalDialogProperties.MESSAGE_PARAGRAPH_1,
                                 context.getString(R.string.overlay_detected_dialog_message))
@@ -179,7 +241,7 @@ public class PermissionDialogMediator
             assert mState == State.REQUEST_ANDROID_PERMISSIONS_FOR_PERSISTENT_GRANT
                     || mState == State.REQUEST_ANDROID_PERMISSIONS_FOR_EPHEMERAL_GRANT;
 
-            onPermissionDialogResult(ContentSettingValues.ALLOW);
+            onPermissionDialogResult(ContentSetting.ALLOW);
             if (mState == State.REQUEST_ANDROID_PERMISSIONS_FOR_PERSISTENT_GRANT) {
                 mDialogDelegate.onAccept();
             } else {
@@ -199,7 +261,7 @@ public class PermissionDialogMediator
         if (mDialogDelegate == null) {
             mState = State.NOT_SHOWING;
         } else {
-            onPermissionDialogResult(ContentSettingValues.DEFAULT);
+            onPermissionDialogResult(ContentSetting.DEFAULT);
             // The user accepted the site-level prompt but denied the app-level prompt.
             // No content setting should be set.
             mDialogDelegate.onDismiss(DismissalType.AUTODISMISS_OS_DENIED);
@@ -237,8 +299,10 @@ public class PermissionDialogMediator
                 type = DismissalType.NAVIGATE_BACK;
             } else if (dismissalCause == DialogDismissalCause.TOUCH_OUTSIDE) {
                 type = DismissalType.TOUCH_OUTSIDE;
+            } else if (dismissalCause == DialogDismissalCause.ACTION_ON_CONTENT) {
+                type = DismissalType.CLOSE_BUTTON_CLICKED;
             }
-            onPermissionDialogResult(ContentSettingValues.DEFAULT);
+            onPermissionDialogResult(ContentSetting.DEFAULT);
             mDialogDelegate.onDismiss(type);
             onPermissionDialogEnded();
         }
@@ -283,7 +347,7 @@ public class PermissionDialogMediator
     /** Handle negative button clicked state, after dialog is dismissed */
     protected void handleDismissNegativeButtonClickedState() {
         // Run the necessary delegate callback immediately and will schedule the next dialog.
-        onPermissionDialogResult(ContentSettingValues.BLOCK);
+        onPermissionDialogResult(ContentSetting.BLOCK);
         assumeNonNull(mDialogDelegate).onDeny();
         onPermissionDialogEnded();
     }
@@ -324,7 +388,7 @@ public class PermissionDialogMediator
     }
 
     /** Notify that user has just completed a permissions prompt flow with a result */
-    protected void onPermissionDialogResult(@ContentSettingValues int result) {
+    protected void onPermissionDialogResult(@ContentSetting int result) {
         if (mCoordinatorDelegate != null) {
             mCoordinatorDelegate.onPermissionDialogResult(result);
         }
@@ -340,6 +404,11 @@ public class PermissionDialogMediator
     public void destroy() {
         if (mModalDialogManager != null) {
             mModalDialogManager.dismissDialog(mDialogModel, DialogDismissalCause.UNKNOWN);
+        }
+
+        if (mLocationPrecisionChooserController != null) {
+            mLocationPrecisionChooserController.hide();
+            mLocationPrecisionChooserController = null;
         }
 
         mDialogModel = null;

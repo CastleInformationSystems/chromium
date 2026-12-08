@@ -4,11 +4,7 @@
 
 #include "net/socket/udp_socket_posix.h"
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
+#include "base/notimplemented.h"
 #include "build/build_config.h"
 
 #if BUILDFLAG(IS_APPLE)
@@ -29,6 +25,8 @@
 #include <memory>
 
 #include "base/debug/alias.h"
+#include "base/debug/crash_logging.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -38,15 +36,16 @@
 #include "base/rand_util.h"
 #include "base/task/current_thread.h"
 #include "base/task/thread_pool.h"
+#include "base/trace_event/trace_event.h"
 #include "net/base/cronet_buildflags.h"
 #include "net/base/io_buffer.h"
 #include "net/base/ip_address.h"
+#include "net/base/ip_address_util.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/net_errors.h"
 #include "net/base/network_activity_monitor.h"
 #include "net/base/sockaddr_storage.h"
 #include "net/base/trace_constants.h"
-#include "net/base/tracing.h"
 #include "net/log/net_log.h"
 #include "net/log/net_log_event_type.h"
 #include "net/log/net_log_source.h"
@@ -55,6 +54,7 @@
 #include "net/socket/socket_options.h"
 #include "net/socket/socket_tag.h"
 #include "net/socket/udp_net_log_parameters.h"
+#include "net/base/network_interfaces.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -64,9 +64,13 @@
 
 #if BUILDFLAG(IS_APPLE)
 #include "net/base/apple/guarded_fd.h"
+#include "net/socket/socket_apple.h"
 #endif  // BUILDFLAG(IS_APPLE)
 
 #if BUILDFLAG(IS_MAC)
+#include <ifaddrs.h>
+
+#include "base/files/scoped_file.h"
 #include "base/mac/mac_util.h"
 #endif  // BUILDFLAG(IS_MAC)
 
@@ -81,6 +85,117 @@ constexpr int kPortEnd = 65535;
 int GetSocketFDHash(int fd) {
   return fd ^ 1595649551;
 }
+
+#if BUILDFLAG(IS_MAC)
+// macOS: Resolves interface index for SSM operations (both IPv4 and IPv6).
+// Returns the interface index for routing to `destination_address`, or 0 if
+// not found. Uses a temporary UDP socket with connect() to determine the
+// outgoing interface via the kernel's routing table.
+uint32_t GetInterfaceForDestination(const IPAddress& destination_address) {
+  int family = destination_address.IsIPv4() ? AF_INET : AF_INET6;
+  base::ScopedFD sock(socket(family, SOCK_DGRAM, 0));
+  if (!sock.is_valid()) {
+    return 0;
+  }
+
+  // Connect to destination to determine the outgoing interface.
+  // This doesn't send any traffic - it just sets up the routing.
+  SockaddrStorage storage;
+  if (!IPEndPoint(destination_address, 1)
+           .ToSockAddr(storage.addr(), &storage.addr_len) ||
+      connect(sock.get(), storage.addr(), storage.addr_len) != 0) {
+    return 0;
+  }
+
+  SockaddrStorage local_storage;
+  if (getsockname(sock.get(), local_storage.addr(), &local_storage.addr_len) !=
+      0) {
+    return 0;
+  }
+
+  IPEndPoint local_endpoint;
+  if (!local_endpoint.FromSockAddr(local_storage.addr(),
+                                   local_storage.addr_len)) {
+    return 0;
+  }
+
+  // Get network interfaces list and find the one matching local address.
+  NetworkInterfaceList interfaces;
+  if (!GetNetworkList(&interfaces, INCLUDE_HOST_SCOPE_VIRTUAL_INTERFACES)) {
+    return 0;
+  }
+
+  for (const auto& iface : interfaces) {
+    if (iface.address == local_endpoint.address()) {
+      return iface.interface_index;
+    }
+  }
+
+  return 0;
+}
+#endif  // BUILDFLAG(IS_MAC)
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_FUCHSIA)
+// Helper for IPv4 SSM. Sets sin_len on macOS, no-op on Linux.
+group_source_req CreateIPv4SourceGroupRequest(const IPAddress& group_address,
+                                              const IPAddress& source_address,
+                                              uint32_t interface_index) {
+  group_source_req mreq = {};
+  mreq.gsr_interface = interface_index;
+
+  sockaddr_in* group = reinterpret_cast<sockaddr_in*>(&mreq.gsr_group);
+  group->sin_family = AF_INET;
+#if BUILDFLAG(IS_MAC)
+  group->sin_len = sizeof(sockaddr_in);
+#endif
+  group->sin_addr = ToInAddr(group_address);
+
+  sockaddr_in* source = reinterpret_cast<sockaddr_in*>(&mreq.gsr_source);
+  source->sin_family = AF_INET;
+#if BUILDFLAG(IS_MAC)
+  source->sin_len = sizeof(sockaddr_in);
+#endif
+  source->sin_addr = ToInAddr(source_address);
+
+  return mreq;
+}
+
+// Helper to populate a group_source_req struct for IPv6 SSM operations.
+group_source_req CreateIPv6SourceGroupRequest(const IPAddress& group_address,
+                                              const IPAddress& source_address,
+                                              uint32_t interface_index) {
+  group_source_req mreq = {};
+  mreq.gsr_interface = interface_index;
+
+  sockaddr_in6* group = reinterpret_cast<sockaddr_in6*>(&mreq.gsr_group);
+  group->sin6_family = AF_INET6;
+#if BUILDFLAG(IS_MAC)
+  group->sin6_len = sizeof(sockaddr_in6);
+#endif
+  group->sin6_addr = ToIn6Addr(group_address);
+
+  sockaddr_in6* source = reinterpret_cast<sockaddr_in6*>(&mreq.gsr_source);
+  source->sin6_family = AF_INET6;
+#if BUILDFLAG(IS_MAC)
+  source->sin6_len = sizeof(sockaddr_in6);
+#endif
+  source->sin6_addr = ToIn6Addr(source_address);
+
+  return mreq;
+}
+
+// Creates a group_source_req for either IPv4 or IPv6 based on the address type.
+group_source_req CreateSourceGroupRequest(const IPAddress& group_address,
+                                          const IPAddress& source_address,
+                                          uint32_t interface_index) {
+  if (group_address.IsIPv4()) {
+    return CreateIPv4SourceGroupRequest(group_address, source_address,
+                                        interface_index);
+  }
+  return CreateIPv6SourceGroupRequest(group_address, source_address,
+                                      interface_index);
+}
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_FUCHSIA)
 
 }  // namespace
 
@@ -153,9 +268,11 @@ int UDPSocketPosix::AdoptOpenedSocket(AddressFamily address_family,
 }
 
 int UDPSocketPosix::ConfigureOpenedSocket() {
-#if BUILDFLAG(IS_APPLE) && !BUILDFLAG(CRONET_BUILD)
+#if BUILDFLAG(IS_APPLE) && !BUILDFLAG(CRONET_BUILD) && !BUILDFLAG(IS_IOS_TVOS)
   // https://crbug.com/41271555: Guard against a file descriptor being closed
-  // out from underneath the socket.
+  // out from underneath the socket. The change_fdguard_np() and related APIs
+  // are undocumented, except for comments in the Darwin kernel source code:
+  // http://fxr.watson.org/fxr/source/bsd/kern/kern_guarded.c?v=xnu-8792;im=10#L451
   guardid_t guardid = reinterpret_cast<guardid_t>(this);
   PCHECK(change_fdguard_np(socket_, nullptr, 0, &guardid,
                            GUARD_CLOSE | GUARD_DUP, nullptr) == 0);
@@ -200,7 +317,7 @@ void UDPSocketPosix::Close() {
   CHECK_EQ(socket_hash_, GetSocketFDHash(socket_));
   TRACE_EVENT("base", perfetto::StaticString{"CloseSocketUDP"});
 
-#if BUILDFLAG(IS_APPLE) && !BUILDFLAG(CRONET_BUILD)
+#if BUILDFLAG(IS_APPLE) && !BUILDFLAG(CRONET_BUILD) && !BUILDFLAG(IS_IOS_TVOS)
   // Attempt to clear errors on the socket so that they are not returned by
   // close(). This seems to be effective at clearing some, but not all,
   // EPROTOTYPE errors. See https://crbug.com/40732798.
@@ -211,6 +328,8 @@ void UDPSocketPosix::Close() {
   // https://crbug.com/41271555: Guard against a file descriptor being closed
   // out from underneath the socket.
   guardid_t guardid = reinterpret_cast<guardid_t>(this);
+  // See the comment in ConfigureOpenedSocket(), above, for information about
+  // guarded_close_np().
   if (IGNORE_EINTR(guarded_close_np(socket_, &guardid)) != 0) {
     // There is a bug in the Mac OS kernel that it can return an ENOTCONN or
     // EPROTOTYPE error. In this case we don't know whether the file descriptor
@@ -218,7 +337,35 @@ void UDPSocketPosix::Close() {
     // because it may have been reused by another thread in the meantime. We may
     // leak file handles here and cause a crash indirectly later. See
     // https://crbug.com/40732798.
-    PCHECK(errno == ENOTCONN || errno == EPROTOTYPE);
+
+    // Temporary workaround to investigate EINVAL return values.
+    // TODO(https://crbug.com/437414746): Remove this or update it once we have
+    // information.
+    if (errno == EINVAL) {
+      int fdflags = 0;
+      // This call should be a successful no-op. If it fails, we know the state
+      // of the filehandle is not what we're expecting.
+      const int retval = HANDLE_EINTR(
+          change_fdguard_np(socket_, &guardid, GUARD_CLOSE | GUARD_DUP,
+                            &guardid, GUARD_CLOSE | GUARD_DUP, &fdflags));
+      // We have seen the case
+      //   retval == -1
+      //   errno == EBADF
+      //   fdflags == 0
+      // many times and we don't need any more dumps for it. Only gather dumps
+      // for novel cases.
+      if (retval != -1 || errno != EBADF || fdflags != 0) {
+        SCOPED_CRASH_KEY_NUMBER("UdpSocketPosix", "change_fdguard_retval",
+                                retval);
+        SCOPED_CRASH_KEY_NUMBER("UdpSocketPosix", "change_fdguard_errno",
+                                errno);
+        SCOPED_CRASH_KEY_NUMBER("UdpSocketPosix", "change_fdguard_fdflags",
+                                fdflags);
+        base::debug::DumpWithoutCrashing();
+      }
+    } else if (errno != ENOTCONN && errno != EPROTOTYPE) {
+      PLOG(FATAL) << "Unexpected errno from guarded_close_np";
+    }
   }
 #else
   PCHECK(IGNORE_EINTR(close(socket_)) == 0);
@@ -776,7 +923,9 @@ int UDPSocketPosix::InternalRecvFromNonConnectedSocket(IOBuffer* buf,
     last_tos_ = 0;
     if (bytes_transferred > 0 && msg.msg_controllen > 0) {
       for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg); cmsg != nullptr;
-           cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+           // SAFETY: Size and null pointer checks are done in system header
+           // files.
+           cmsg = UNSAFE_BUFFERS(CMSG_NXTHDR(&msg, cmsg))) {
 #if BUILDFLAG(IS_APPLE)
         if ((cmsg->cmsg_level == IPPROTO_IP && cmsg->cmsg_type == IP_RECVTOS) ||
             (cmsg->cmsg_level == IPPROTO_IPV6 &&
@@ -786,7 +935,11 @@ int UDPSocketPosix::InternalRecvFromNonConnectedSocket(IOBuffer* buf,
             (cmsg->cmsg_level == IPPROTO_IPV6 &&
              cmsg->cmsg_type == IPV6_TCLASS)) {
 #endif  // BUILDFLAG(IS_APPLE)
-          last_tos_ = *(reinterpret_cast<uint8_t*>(CMSG_DATA(cmsg)));
+          auto cmsg_data_as_span =
+              // SAFETY: `CMSG_DATA` points to `control_buffer`. Its size is
+              // 512.
+              UNSAFE_BUFFERS(base::span(CMSG_DATA(cmsg), sizeof(uint8_t)));
+          base::byte_span_from_ref(last_tos_).copy_from(cmsg_data_as_span);
         }
       }
     }
@@ -812,12 +965,26 @@ int UDPSocketPosix::InternalSendTo(IOBuffer* buf,
     }
   }
 
-  int result = HANDLE_EINTR(sendto(socket_, buf->data(), buf_len, sendto_flags_,
-                                   addr, storage.addr_len));
-  if (result < 0)
+#if !defined(WORK_AROUND_CRBUG_40064248)
+  ssize_t result = HANDLE_EINTR(sendto(socket_, buf->data(), buf_len,
+                                       sendto_flags_, addr, storage.addr_len));
+#else   // !WORK_AROUND_CRBUG_40064248
+  ssize_t result = HANDLE_EINTR(SendtoAndDetectBogusReturnValue(
+      socket_, buf->data(), buf_len, sendto_flags_, addr, storage.addr_len));
+  if (result == kSendBogusReturnValueDetected) {
+    // https://crbug.com/40064248 is known to occur as a result of certain
+    // network configuration changes.
+    result = ERR_NETWORK_CHANGED;
+  } else
+#endif  // !WORK_AROUND_CRBUG_40064248
+  if (result < 0) {
     result = MapSystemError(errno);
-  if (result != ERR_IO_PENDING)
+  } else {
+    CHECK_LE(result, buf_len);
+  }
+  if (result != ERR_IO_PENDING) {
     LogWrite(result, buf->data(), address);
+  }
   return result;
 }
 
@@ -902,7 +1069,8 @@ int UDPSocketPosix::RandomBind(const IPAddress& address) {
   DCHECK_EQ(bind_type_, DatagramSocket::RANDOM_BIND);
 
   for (int i = 0; i < kBindRetries; ++i) {
-    int rv = DoBind(IPEndPoint(address, base::RandInt(kPortStart, kPortEnd)));
+    int rv = DoBind(
+        IPEndPoint(address, base::RandIntInclusive(kPortStart, kPortEnd)));
     if (rv != ERR_ADDRESS_IN_USE)
       return rv;
   }
@@ -922,8 +1090,7 @@ int UDPSocketPosix::JoinGroup(const IPAddress& group_address) const {
       ip_mreqn mreq = {};
       mreq.imr_ifindex = multicast_interface_;
       mreq.imr_address.s_addr = htonl(INADDR_ANY);
-      memcpy(&mreq.imr_multiaddr, group_address.bytes().data(),
-             IPAddress::kIPv4AddressSize);
+      mreq.imr_multiaddr = ToInAddr(group_address);
       int rv = setsockopt(socket_, IPPROTO_IP, IP_ADD_MEMBERSHIP,
                           &mreq, sizeof(mreq));
       if (rv < 0)
@@ -935,8 +1102,7 @@ int UDPSocketPosix::JoinGroup(const IPAddress& group_address) const {
         return ERR_ADDRESS_INVALID;
       ipv6_mreq mreq;
       mreq.ipv6mr_interface = multicast_interface_;
-      memcpy(&mreq.ipv6mr_multiaddr, group_address.bytes().data(),
-             IPAddress::kIPv6AddressSize);
+      mreq.ipv6mr_multiaddr = ToIn6Addr(group_address);
       int rv = setsockopt(socket_, IPPROTO_IPV6, IPV6_JOIN_GROUP,
                           &mreq, sizeof(mreq));
       if (rv < 0)
@@ -961,8 +1127,7 @@ int UDPSocketPosix::LeaveGroup(const IPAddress& group_address) const {
       ip_mreqn mreq = {};
       mreq.imr_ifindex = multicast_interface_;
       mreq.imr_address.s_addr = INADDR_ANY;
-      memcpy(&mreq.imr_multiaddr, group_address.bytes().data(),
-             IPAddress::kIPv4AddressSize);
+      mreq.imr_multiaddr = ToInAddr(group_address);
       int rv = setsockopt(socket_, IPPROTO_IP, IP_DROP_MEMBERSHIP,
                           &mreq, sizeof(mreq));
       if (rv < 0)
@@ -978,8 +1143,7 @@ int UDPSocketPosix::LeaveGroup(const IPAddress& group_address) const {
 #else   // BUILDFLAG(IS_FUCHSIA)
       mreq.ipv6mr_interface = 0;  // 0 indicates default multicast interface.
 #endif  // !BUILDFLAG(IS_FUCHSIA)
-      memcpy(&mreq.ipv6mr_multiaddr, group_address.bytes().data(),
-             IPAddress::kIPv6AddressSize);
+      mreq.ipv6mr_multiaddr = ToIn6Addr(group_address);
       int rv = setsockopt(socket_, IPPROTO_IPV6, IPV6_LEAVE_GROUP,
                           &mreq, sizeof(mreq));
       if (rv < 0)
@@ -989,6 +1153,67 @@ int UDPSocketPosix::LeaveGroup(const IPAddress& group_address) const {
     default:
       NOTREACHED() << "Invalid address family";
   }
+}
+
+int UDPSocketPosix::SetSourceGroupMembership(const IPAddress& group_address,
+                                             const IPAddress& source_address,
+                                             int option) const {
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_FUCHSIA)
+  return ERR_NOT_IMPLEMENTED;
+#else
+  uint32_t interface_index = multicast_interface_;
+#if BUILDFLAG(IS_MAC)
+  // macOS currently requires explicit interface index for IGMPv3/MLDv2.
+  // Try to determine the interface; if it fails, pass 0 and let the kernel
+  // handle it (in case macOS adds automatic interface selection in the future).
+  if (interface_index == 0) {
+    interface_index = GetInterfaceForDestination(source_address);
+  }
+#endif
+
+  int expected_family = group_address.IsIPv4() ? AF_INET : AF_INET6;
+  if (addr_family_ != expected_family) {
+    return ERR_ADDRESS_INVALID;
+  }
+
+  group_source_req mreq =
+      CreateSourceGroupRequest(group_address, source_address, interface_index);
+  int proto = group_address.IsIPv4() ? IPPROTO_IP : IPPROTO_IPV6;
+  int rv = setsockopt(socket_, proto, option, &mreq, sizeof(mreq));
+  return rv < 0 ? MapSystemError(errno) : OK;
+#endif
+}
+
+int UDPSocketPosix::JoinSourceGroup(const IPAddress& group_address,
+                                    const IPAddress& source_address) const {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+
+  if (!is_connected()) {
+    return ERR_SOCKET_NOT_CONNECTED;
+  }
+  // Validate that both addresses are the same IP version.
+  if (group_address.size() != source_address.size()) {
+    return ERR_INVALID_ARGUMENT;
+  }
+
+  return SetSourceGroupMembership(group_address, source_address,
+                                  MCAST_JOIN_SOURCE_GROUP);
+}
+
+int UDPSocketPosix::LeaveSourceGroup(const IPAddress& group_address,
+                                     const IPAddress& source_address) const {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+
+  if (!is_connected()) {
+    return ERR_SOCKET_NOT_CONNECTED;
+  }
+  // Validate that both addresses are the same IP version.
+  if (group_address.size() != source_address.size()) {
+    return ERR_INVALID_ARGUMENT;
+  }
+
+  return SetSourceGroupMembership(group_address, source_address,
+                                  MCAST_LEAVE_SOURCE_GROUP);
 }
 
 int UDPSocketPosix::SetMulticastInterface(uint32_t interface_index) {
@@ -1095,6 +1320,19 @@ int UDPSocketPosix::SetIOSNetworkServiceType(int ios_network_service_type) {
   }
 #endif  // BUILDFLAG(IS_IOS)
   return OK;
+}
+
+void UDPSocketPosix::RegisterQuicConnectionClosePayload(
+    base::span<uint8_t> payload) {
+#if BUILDFLAG(IS_ANDROID)
+  net::android::RegisterQuicConnectionClosePayload(socket_, payload);
+#endif  // BUILDFLAG(IS_ANDROID)
+}
+
+void UDPSocketPosix::UnregisterQuicConnectionClosePayload() {
+#if BUILDFLAG(IS_ANDROID)
+  net::android::UnregisterQuicConnectionClosePayload(socket_);
+#endif  // BUILDFLAG(IS_ANDROID)
 }
 
 }  // namespace net

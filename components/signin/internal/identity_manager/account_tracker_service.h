@@ -12,11 +12,10 @@
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
-#include "base/values.h"
 #include "build/build_config.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/signin/public/base/signin_metrics.h"
@@ -106,10 +105,11 @@ class AccountTrackerService {
   // Seeds the account whose account_id is given by PickAccountIdForAccount()
   // with its corresponding gaia id and email address.  Returns the same
   // value PickAccountIdForAccount() when given the same arguments.
-  CoreAccountId SeedAccountInfo(const GaiaId& gaia,
-                                const std::string& email,
-                                signin_metrics::AccessPoint access_point =
-                                    signin_metrics::AccessPoint::kUnknown);
+  CoreAccountId SeedAccountInfo(
+      const GaiaId& gaia,
+      const std::string& email,
+      std::optional<signin_metrics::AccessPoint> access_point =
+          std::optional<signin_metrics::AccessPoint>());
 
   // Seeds the account represented by |info|. If the account is already tracked
   // and compatible, the empty fields will be updated with values from |info|.
@@ -156,7 +156,7 @@ class AccountTrackerService {
  protected:
   // Available to be called in tests.
   void SetAccountInfoFromUserInfo(const CoreAccountId& account_id,
-                                  const base::Value::Dict& user_info);
+                                  const AccountInfo& fetched_user_info);
 
   // Updates the account image. Does nothing if |account_id| does not exist in
   // |accounts_|.
@@ -198,6 +198,10 @@ class AccountTrackerService {
   // Load the current state of the account info from the preferences file.
   void LoadFromPrefs();
   void SaveToPrefs(const AccountInfo& account);
+
+  base::DictValue* FindOrCreateDictForAccount(ScopedListPrefUpdate& update,
+                                              const CoreAccountId& account_id);
+
   void RemoveFromPrefs(const AccountInfo& account);
 
   // Used to load/save account images from/to disc.

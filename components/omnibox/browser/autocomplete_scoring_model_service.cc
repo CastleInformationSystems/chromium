@@ -14,7 +14,7 @@
 #include "components/omnibox/browser/autocomplete_scoring_model_executor.h"
 #include "components/omnibox/browser/autocomplete_scoring_model_handler.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
-#include "components/optimization_guide/core/optimization_guide_model_provider.h"
+#include "components/optimization_guide/core/delivery/optimization_guide_model_provider.h"
 #include "components/optimization_guide/proto/autocomplete_scoring_model_metadata.pb.h"
 #include "components/optimization_guide/proto/models.pb.h"
 
@@ -28,7 +28,7 @@ const char kAutocompleteScoringModelMetadataTypeUrl[] =
 // The current version the client supports for the autocomplete scoring model.
 // This should be incremented any time we update the client code to add new
 // scoring signals beyond those which are currently supported for ML scoring.
-extern const int32_t kAutocompleteScoringModelVersion = 1;
+extern const int32_t kAutocompleteScoringModelVersion = 2;
 
 void LogMLScoreCacheHit(bool cache_hit) {
   base::UmaHistogramBoolean(
@@ -42,21 +42,21 @@ AutocompleteScoringModelService::AutocompleteScoringModelService(
     : score_cache_(OmniboxFieldTrial::GetMLConfig().max_ml_score_cache_size) {
   // `model_provider` may be null for tests.
   if (OmniboxFieldTrial::IsUrlScoringModelEnabled() && model_provider) {
-    model_executor_task_runner_ =
-        base::SequencedTaskRunner::GetCurrentDefault();
-
     optimization_guide::proto::Any any_metadata;
     any_metadata.set_type_url(kAutocompleteScoringModelMetadataTypeUrl);
     optimization_guide::proto::AutocompleteScoringModelMetadata model_metadata;
     model_metadata.set_version(kAutocompleteScoringModelVersion);
     model_metadata.SerializeToString(any_metadata.mutable_value());
 
-    url_scoring_model_handler_ =
-        std::make_unique<AutocompleteScoringModelHandler>(
-            model_provider, model_executor_task_runner_.get(),
-            std::make_unique<AutocompleteScoringModelExecutor>(),
-            optimization_guide::proto::OPTIMIZATION_TARGET_OMNIBOX_URL_SCORING,
-            /*model_metadata=*/any_metadata);
+    url_scoring_model_handler_ = std::make_unique<
+        AutocompleteScoringModelHandler>(
+        model_provider,
+        /*model_task_runner=*/base::SequencedTaskRunner::GetCurrentDefault(),
+        std::make_unique<AutocompleteScoringModelExecutor>(),
+        optimization_guide::proto::OPTIMIZATION_TARGET_OMNIBOX_URL_SCORING,
+        /*model_metadata=*/any_metadata,
+        /*model_loading_task_runner=*/
+        base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()}));
   }
 }
 

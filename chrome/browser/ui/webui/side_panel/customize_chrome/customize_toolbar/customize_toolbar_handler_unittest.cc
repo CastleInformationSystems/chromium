@@ -8,17 +8,20 @@
 #include "base/test/bind.h"
 #include "base/test/gmock_move_support.h"
 #include "base/test/mock_callback.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/actions/chrome_actions.h"
 #include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model_factory.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/browser_with_test_window_test.h"
 #include "chrome/test/base/search_test_utils.h"
+#include "components/contextual_tasks/public/features.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -63,14 +66,14 @@ class MockPinnedToolbarActionsModel : public PinnedToolbarActionsModel {
  public:
   explicit MockPinnedToolbarActionsModel(Profile* profile)
       : PinnedToolbarActionsModel(profile) {}
-  MOCK_METHOD(bool, Contains, (const actions::ActionId& action_id), (const));
+  MOCK_METHOD(bool, Contains, (actions::ActionId action_id), (const));
   MOCK_METHOD(const std::vector<actions::ActionId>&,
               PinnedActionIds,
               (),
               (const));
   MOCK_METHOD(void,
               UpdatePinnedState,
-              (const actions::ActionId& action_id, const bool should_pin));
+              (actions::ActionId action_id, const bool should_pin));
   MOCK_METHOD(void, ResetToDefault, ());
 
   MOCK_METHOD(void, AddObserver, (PinnedToolbarActionsModel::Observer*));
@@ -101,6 +104,11 @@ class CustomizeToolbarHandlerTest : public BrowserWithTestWindowTest {
   void SetUp() override {
     InitializeActionIdStringMapping();
     BrowserWithTestWindowTest::SetUp();
+
+    feature_list_.InitWithFeaturesAndParameters(
+        {{contextual_tasks::kContextualTasks,
+          {{"ContextualTasksEntryPoint", "toolbar-permanent"}}}},
+        {});
 
     // Open a tab to get a webcontents in the same browser.
     AddTab(browser(), GURL("about:blank"));
@@ -148,6 +156,7 @@ class CustomizeToolbarHandlerTest : public BrowserWithTestWindowTest {
 
  protected:
   testing::NiceMock<MockPage> mock_page_;
+  base::test::ScopedFeatureList feature_list_;
 
   raw_ptr<MockPinnedToolbarActionsModel> mock_pinned_toolbar_actions_model_;
   raw_ptr<PinnedToolbarActionsModel::Observer>
@@ -239,6 +248,10 @@ TEST_F(CustomizeToolbarHandlerTest, ListActions) {
       side_panel::customize_chrome::mojom::ActionId::kDevTools));
   // EXPECT_TRUE(contains_action(
   //     side_panel::customize_chrome::mojom::ActionId::kShowChromeLabs));
+  EXPECT_TRUE(contains_action(
+      side_panel::customize_chrome::mojom::ActionId::kSplitTab));
+  EXPECT_TRUE(contains_action(
+      side_panel::customize_chrome::mojom::ActionId::kContextualTasks));
 }
 
 TEST_F(CustomizeToolbarHandlerTest, PinAction) {
@@ -284,6 +297,33 @@ TEST_F(CustomizeToolbarHandlerTest, PinForward) {
   EXPECT_EQ(true, profile()->GetPrefs()->GetBoolean(prefs::kShowForwardButton));
 }
 
+TEST_F(CustomizeToolbarHandlerTest, PinSplitTab) {
+  ASSERT_FALSE(profile()->GetPrefs()->GetBoolean(prefs::kPinSplitTabButton));
+
+  handler().PinAction(side_panel::customize_chrome::mojom::ActionId::kSplitTab,
+                      false);
+  EXPECT_FALSE(profile()->GetPrefs()->GetBoolean(prefs::kPinSplitTabButton));
+
+  handler().PinAction(side_panel::customize_chrome::mojom::ActionId::kSplitTab,
+                      true);
+  EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(prefs::kPinSplitTabButton));
+}
+
+TEST_F(CustomizeToolbarHandlerTest, PinContextualTasks) {
+  ASSERT_TRUE(
+      profile()->GetPrefs()->GetBoolean(prefs::kPinContextualTaskButton));
+
+  handler().PinAction(
+      side_panel::customize_chrome::mojom::ActionId::kContextualTasks, false);
+  EXPECT_FALSE(
+      profile()->GetPrefs()->GetBoolean(prefs::kPinContextualTaskButton));
+
+  handler().PinAction(
+      side_panel::customize_chrome::mojom::ActionId::kContextualTasks, true);
+  EXPECT_TRUE(
+      profile()->GetPrefs()->GetBoolean(prefs::kPinContextualTaskButton));
+}
+
 TEST_F(CustomizeToolbarHandlerTest, ActionsChanged) {
   EXPECT_CALL(mock_page_, NotifyActionsUpdated).Times(1);
 
@@ -327,9 +367,113 @@ TEST_F(CustomizeToolbarHandlerTest, ForwardPrefUpdated) {
   EXPECT_EQ(pin, true);
 }
 
+TEST_F(CustomizeToolbarHandlerTest, SplitTabPrefUpdated) {
+  bool pin;
+  side_panel::customize_chrome::mojom::ActionId id;
+  EXPECT_CALL(mock_page_, SetActionPinned)
+      .Times(2)
+      .WillRepeatedly(DoAll(SaveArg<0>(&id), SaveArg<1>(&pin)));
+
+  profile()->GetPrefs()->SetBoolean(prefs::kPinSplitTabButton, false);
+  mock_page_.FlushForTesting();
+  EXPECT_EQ(id, side_panel::customize_chrome::mojom::ActionId::kSplitTab);
+  EXPECT_EQ(pin, false);
+
+  profile()->GetPrefs()->SetBoolean(prefs::kPinSplitTabButton, true);
+  mock_page_.FlushForTesting();
+  EXPECT_EQ(id, side_panel::customize_chrome::mojom::ActionId::kSplitTab);
+  EXPECT_EQ(pin, true);
+}
+
+TEST_F(CustomizeToolbarHandlerTest, PinContextualTaskPrefUpdated) {
+  bool pin;
+  side_panel::customize_chrome::mojom::ActionId id;
+  EXPECT_CALL(mock_page_, SetActionPinned)
+      .Times(2)
+      .WillRepeatedly(DoAll(SaveArg<0>(&id), SaveArg<1>(&pin)));
+
+  profile()->GetPrefs()->SetBoolean(prefs::kPinContextualTaskButton, false);
+  mock_page_.FlushForTesting();
+  EXPECT_EQ(id,
+            side_panel::customize_chrome::mojom::ActionId::kContextualTasks);
+  EXPECT_EQ(pin, false);
+
+  profile()->GetPrefs()->SetBoolean(prefs::kPinContextualTaskButton, true);
+  mock_page_.FlushForTesting();
+  EXPECT_EQ(id,
+            side_panel::customize_chrome::mojom::ActionId::kContextualTasks);
+  EXPECT_EQ(pin, true);
+}
+
 TEST_F(CustomizeToolbarHandlerTest, ResetToDefault) {
   EXPECT_CALL(mock_pinned_toolbar_actions_model(), ResetToDefault).Times(1);
   handler().ResetToDefault();
+}
+
+TEST_F(CustomizeToolbarHandlerTest, GetIsCustomizedForNonPinnedActions) {
+  EXPECT_CALL(mock_pinned_toolbar_actions_model(), ResetToDefault())
+      .WillRepeatedly([this]() {
+        mock_pinned_toolbar_actions_model()
+            .PinnedToolbarActionsModel::ResetToDefault();
+      });
+
+  // Initially, everything is default.
+  // Home: False, Forward: True, SplitTab: False, ContextualTasks: True
+  ASSERT_FALSE(profile()->GetPrefs()->GetBoolean(prefs::kShowHomeButton));
+  ASSERT_TRUE(profile()->GetPrefs()->GetBoolean(prefs::kShowForwardButton));
+  ASSERT_FALSE(profile()->GetPrefs()->GetBoolean(prefs::kPinSplitTabButton));
+  ASSERT_TRUE(
+      profile()->GetPrefs()->GetBoolean(prefs::kPinContextualTaskButton));
+
+  {
+    base::MockCallback<CustomizeToolbarHandler::GetIsCustomizedCallback>
+        callback;
+    EXPECT_CALL(callback, Run(false)).Times(1);
+    handler().GetIsCustomized(callback.Get());
+  }
+
+  // Toggle all to non-default values.
+  handler().PinAction(side_panel::customize_chrome::mojom::ActionId::kHome,
+                      true);
+  handler().PinAction(side_panel::customize_chrome::mojom::ActionId::kForward,
+                      false);
+  handler().PinAction(side_panel::customize_chrome::mojom::ActionId::kSplitTab,
+                      true);
+  handler().PinAction(
+      side_panel::customize_chrome::mojom::ActionId::kContextualTasks, false);
+
+  // Verify all prefs changed.
+  EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(prefs::kShowHomeButton));
+  EXPECT_FALSE(profile()->GetPrefs()->GetBoolean(prefs::kShowForwardButton));
+  EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(prefs::kPinSplitTabButton));
+  EXPECT_FALSE(
+      profile()->GetPrefs()->GetBoolean(prefs::kPinContextualTaskButton));
+
+  // Verify GetIsCustomized returns true.
+  {
+    base::MockCallback<CustomizeToolbarHandler::GetIsCustomizedCallback>
+        callback;
+    EXPECT_CALL(callback, Run(true)).Times(1);
+    handler().GetIsCustomized(callback.Get());
+  }
+
+  // Reset to default.
+  handler().ResetToDefault();
+
+  // Verify all reset to default.
+  EXPECT_FALSE(profile()->GetPrefs()->GetBoolean(prefs::kShowHomeButton));
+  EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(prefs::kShowForwardButton));
+  EXPECT_FALSE(profile()->GetPrefs()->GetBoolean(prefs::kPinSplitTabButton));
+  EXPECT_TRUE(
+      profile()->GetPrefs()->GetBoolean(prefs::kPinContextualTaskButton));
+
+  // Verify GetIsCustomized returns false.
+  {
+    base::MockCallback<CustomizeToolbarHandler::GetIsCustomizedCallback>
+        callback;
+    EXPECT_CALL(callback, Run(false)).Times(1);
+    handler().GetIsCustomized(callback.Get());
+  }
 }
 
 TEST_F(CustomizeToolbarHandlerTest, ActionsUpdatedOnVisibilityChange) {
@@ -370,9 +514,8 @@ TEST_F(CustomizeToolbarHandlerTest, ActionsUpdatedOnVisibilityChange) {
 
 TEST_F(CustomizeToolbarHandlerTest, ChangeBrowserWhileOpen) {
   // Open a second browser with a new tab.
-  std::unique_ptr<BrowserWindow> window_2 = CreateBrowserWindow();
   std::unique_ptr<Browser> browser_2 =
-      CreateBrowser(profile(), Browser::TYPE_NORMAL, false, window_2.get());
+      CreateBrowser(profile(), Browser::TYPE_NORMAL, false);
   AddTab(browser_2.get(), GURL("about:blank"));
 
   // Set up a second handler associated with that tab in the second browser.

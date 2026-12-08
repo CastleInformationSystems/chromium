@@ -9,6 +9,7 @@
 #import "base/check.h"
 #import "base/compiler_specific.h"
 #import "base/functional/bind.h"
+#import "base/functional/callback_helpers.h"
 #import "base/metrics/histogram_macros.h"
 #import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
@@ -77,7 +78,7 @@ class WebStateImpl::RealizedWebState::PendingSession {
   // The WebStateStorage is only needed to implement SerializeToProto() while
   // the navigation history restoration is in progress for the legacy session
   // serialization logic.
-  // TODO(crbug.com/40245950): Remove it once the feature has launched.
+  // TODO(crbug.com/40945317): Remove it once the feature has launched.
   const proto::WebStateStorage storage_;
   const std::u16string page_title_;
   const GURL page_visible_url_;
@@ -98,16 +99,13 @@ WebStateImpl::RealizedWebState::PendingSession::PendingSession(
 
 WebStateImpl::RealizedWebState::RealizedWebState(WebStateImpl* owner,
                                                  base::Time creation_time,
-                                                 NSString* stable_identifier,
                                                  WebStateID unique_identifier)
     : owner_(owner),
       interface_binder_(owner),
       creation_time_(creation_time),
       user_agent_type_(UserAgentType::AUTOMATIC),
-      stable_identifier_([stable_identifier copy]),
       unique_identifier_(unique_identifier) {
   DCHECK(owner_);
-  DCHECK(stable_identifier_.length);
   DCHECK(unique_identifier_.valid());
 }
 
@@ -384,7 +382,7 @@ void WebStateImpl::RealizedWebState::OnFaviconUrlUpdated(
 
 void WebStateImpl::RealizedWebState::CreateWebUI(const GURL& url) {
   if (HasWebUI()) {
-    if (web_ui_->GetController()->GetHost() == url.host()) {
+    if (web_ui_->GetController()->GetHost() == url.GetHost()) {
       // Don't recreate webUI for the same host.
       return;
     }
@@ -404,7 +402,7 @@ bool WebStateImpl::RealizedWebState::HasWebUI() const {
 void WebStateImpl::RealizedWebState::HandleWebUIMessage(
     const GURL& source_url,
     std::string_view message,
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   if (!HasWebUI()) {
     return;
   }
@@ -504,7 +502,7 @@ void WebStateImpl::RealizedWebState::ShowRepostFormWarningDialog(
 }
 
 void WebStateImpl::RealizedWebState::RunJavaScriptAlertDialog(
-    const GURL& origin_url,
+    const url::Origin& origin,
     NSString* message_text,
     base::OnceClosure callback) {
   JavaScriptDialogPresenter* presenter =
@@ -516,12 +514,12 @@ void WebStateImpl::RealizedWebState::RunJavaScriptAlertDialog(
 
   running_javascript_dialog_ = true;
   presenter->RunJavaScriptAlertDialog(
-      owner_, origin_url, message_text,
+      owner_, origin, message_text,
       WrapCallbackForJavaScriptDialog(std::move(callback)));
 }
 
 void WebStateImpl::RealizedWebState::RunJavaScriptConfirmDialog(
-    const GURL& origin_url,
+    const url::Origin& origin,
     NSString* message_text,
     base::OnceCallback<void(bool success)> callback) {
   JavaScriptDialogPresenter* presenter =
@@ -533,12 +531,12 @@ void WebStateImpl::RealizedWebState::RunJavaScriptConfirmDialog(
 
   running_javascript_dialog_ = true;
   presenter->RunJavaScriptConfirmDialog(
-      owner_, origin_url, message_text,
+      owner_, origin, message_text,
       WrapCallbackForJavaScriptDialog(std::move(callback)));
 }
 
 void WebStateImpl::RealizedWebState::RunJavaScriptPromptDialog(
-    const GURL& origin_url,
+    const url::Origin& origin,
     NSString* message_text,
     NSString* default_prompt_text,
     base::OnceCallback<void(NSString* user_input)> callback) {
@@ -551,7 +549,7 @@ void WebStateImpl::RealizedWebState::RunJavaScriptPromptDialog(
 
   running_javascript_dialog_ = true;
   presenter->RunJavaScriptPromptDialog(
-      owner_, origin_url, message_text, default_prompt_text,
+      owner_, origin, message_text, default_prompt_text,
       WrapCallbackForJavaScriptDialog(std::move(callback)));
 }
 
@@ -574,12 +572,22 @@ WebState* WebStateImpl::RealizedWebState::CreateNewWebState(
 void WebStateImpl::RealizedWebState::OnAuthRequired(
     NSURLProtectionSpace* protection_space,
     NSURLCredential* proposed_credential,
-    WebStateDelegate::AuthCallback callback) {
+    WebStateDelegate::HTTPAuthCallback callback) {
   if (delegate_) {
     delegate_->OnAuthRequired(owner_, protection_space, proposed_credential,
                               std::move(callback));
   } else {
     std::move(callback).Run(nil, nil);
+  }
+}
+
+void WebStateImpl::RealizedWebState::OnAuthRequired(
+    NSURLProtectionSpace* protection_space,
+    WebStateDelegate::ClientCertAuthCallback callback) {
+  if (delegate_) {
+    delegate_->OnAuthRequired(owner_, protection_space, std::move(callback));
+  } else {
+    std::move(callback).Run(nil);
   }
 }
 
@@ -671,10 +679,6 @@ void WebStateImpl::RealizedWebState::SetKeepRenderProcessAlive(
 
 BrowserState* WebStateImpl::RealizedWebState::GetBrowserState() const {
   return navigation_manager_->GetBrowserState();
-}
-
-NSString* WebStateImpl::RealizedWebState::GetStableIdentifier() const {
-  return [stable_identifier_ copy];
 }
 
 WebStateID WebStateImpl::RealizedWebState::GetUniqueIdentifier() const {
@@ -912,12 +916,6 @@ void WebStateImpl::RealizedWebState::OnStateChangedForPermission(
   }
 }
 
-void WebStateImpl::RealizedWebState::OnUnderPageBackgroundColorChanged() {
-  for (auto& observer : observers()) {
-    observer.UnderPageBackgroundColorChanged(owner_);
-  }
-}
-
 void WebStateImpl::RealizedWebState::RequestPermissionsWithDecisionHandler(
     NSArray<NSNumber*>* permissions,
     const GURL& origin,
@@ -1012,12 +1010,18 @@ WebStateImpl::RealizedWebState::GetWebViewNavigationProxy() const {
 void WebStateImpl::RealizedWebState::GoToBackForwardListItem(
     WKBackForwardListItem* wk_item,
     NavigationItem* item,
-    NavigationInitiationType type,
+    BackForwardNavigationType navigation_type,
+    NavigationInitiationType initiation_type,
     bool has_user_gesture) {
   return [web_controller_ goToBackForwardListItem:wk_item
                                    navigationItem:item
-                         navigationInitiationType:type
+                        backForwardNavigationType:navigation_type
+                         navigationInitiationType:initiation_type
                                    hasUserGesture:has_user_gesture];
+}
+
+void WebStateImpl::RealizedWebState::UpdateSSLStatusForCurrentNavigationItem() {
+  [web_controller_ updateSSLStatusForCurrentNavigationItem];
 }
 
 void WebStateImpl::RealizedWebState::RemoveWebView() {

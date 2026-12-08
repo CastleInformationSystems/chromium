@@ -7,10 +7,11 @@
 #import <UIKit/UIKit.h>
 
 #import "base/apple/foundation_util.h"
-#import "base/test/task_environment.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/test/app/uikit_test_util.h"
 #import "ios/chrome/test/scoped_key_window.h"
+#import "ios/web/public/test/web_task_environment.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
@@ -55,7 +56,7 @@ class AlertCoordinatorTest : public PlatformTest {
   }
 
  private:
-  base::test::TaskEnvironment task_environment_;
+  web::WebTaskEnvironment task_environment_;
   std::unique_ptr<TestProfileIOS> profile_;
   std::unique_ptr<TestBrowser> browser_;
   AlertCoordinator* alert_coordinator_;
@@ -92,8 +93,9 @@ TEST_F(AlertCoordinatorTest, ValidateIsVisible) {
 // visible view.
 TEST_F(AlertCoordinatorTest, ValidateIsNotVisible) {
   // Setup.
-  UIWindow* window =
-      [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
+  UIWindow* window = [[UIWindow alloc]
+      initWithWindowScene:chrome_test_util::GetAnyWindowScene()];
+  window.frame = [[UIScreen mainScreen] bounds];
   UIViewController* view_controller = [[UIViewController alloc] init];
   [window setRootViewController:view_controller];
 

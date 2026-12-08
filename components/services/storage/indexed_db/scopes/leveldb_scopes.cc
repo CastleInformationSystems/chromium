@@ -9,7 +9,9 @@
 #include <utility>
 
 #include "base/compiler_specific.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
@@ -31,6 +33,24 @@
 
 namespace content::indexed_db {
 
+namespace {
+
+// Whether to use a non-sequenced TaskRunner for cleanup tasks.
+//
+// A significant memory increase is associated with the versions in which
+// crrev.com/c/5954764 was landed in M132 and merged in M131. Our current theory
+// is that using a sequence significantly increases the duration of
+// Web-observable operations (closing a BucketContext?), causing pages to retry
+// operations and creating a large number of connections as a result. To test
+// that hypothesis, we'll run an experiment which reverts to the old behavior of
+// running cleanup tasks in parallel.
+//
+// TODO(crbug.com/381086791): Clean up after the bug is resolved.
+BASE_FEATURE(kNoSequenceForLevelDBCleanupTasks,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+}  // namespace
+
 LevelDBScopes::LevelDBScopes(std::vector<uint8_t> metadata_key_prefix,
                              size_t max_write_batch_size_bytes,
                              scoped_refptr<LevelDBState> level_db,
@@ -51,9 +71,13 @@ LevelDBScopes::LevelDBScopes(std::vector<uint8_t> metadata_key_prefix,
   // `LevelDBScopes` object is destroyed, such as when the database is being
   // deleted.
   // TODO(estade): consider making this BEST_EFFORT.
-  cleanup_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
-      {base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN,
-       base::TaskPriority::USER_VISIBLE});
+  constexpr base::TaskTraits kCleanupTraits = {
+      base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN,
+      base::TaskPriority::USER_VISIBLE};
+  cleanup_runner_ =
+      base::FeatureList::IsEnabled(kNoSequenceForLevelDBCleanupTasks)
+          ? base::ThreadPool::CreateTaskRunner(kCleanupTraits)
+          : base::ThreadPool::CreateSequencedTaskRunner(kCleanupTraits);
 }
 
 LevelDBScopes::~LevelDBScopes() = default;
@@ -237,7 +261,7 @@ void LevelDBScopes::StartRecoveryAndCleanupTasks() {
             std::move(startup_scopes_to_clean_), level_db_,
             metadata_key_prefix_, max_write_batch_size_bytes_),
         base::BindOnce(&LevelDBScopes::OnCleanupTaskResult,
-                       weak_factory_.GetWeakPtr(), base::OnceClosure()));
+                       weak_factory_.GetWeakPtr()));
   }
 }
 
@@ -271,9 +295,18 @@ leveldb::Status LevelDBScopes::Commit(std::unique_ptr<LevelDBScope> scope,
         max_write_batch_size_bytes_);
     cleanup_runner_->PostTaskAndReplyWithResult(
         FROM_HERE, base::BindOnce(&CleanupScopeTask::Run, std::move(task)),
-        base::BindOnce(&LevelDBScopes::OnCleanupTaskResult,
-                       weak_factory_.GetWeakPtr(),
-                       std::move(on_cleanup_complete)));
+        base::BindOnce(
+            [](base::OnceClosure on_cleanup_complete,
+               base::OnceCallback<void(leveldb::Status)> callback,
+               leveldb::Status result) {
+              if (on_cleanup_complete) {
+                std::move(on_cleanup_complete).Run();
+              }
+              std::move(callback).Run(result);
+            },
+            std::move(on_cleanup_complete),
+            base::BindOnce(&LevelDBScopes::OnCleanupTaskResult,
+                           weak_factory_.GetWeakPtr())));
   }
   return status;
 }
@@ -300,17 +333,13 @@ void LevelDBScopes::Rollback(int64_t scope_id,
   cleanup_runner_->PostTaskAndReplyWithResult(
       FROM_HERE, base::BindOnce(&CleanupScopeTask::Run, std::move(task)),
       base::BindOnce(&LevelDBScopes::OnCleanupTaskResult,
-                     weak_factory_.GetWeakPtr(), base::OnceClosure()));
+                     weak_factory_.GetWeakPtr()));
 }
 
-void LevelDBScopes::OnCleanupTaskResult(base::OnceClosure on_complete,
-                                        leveldb::Status result) {
+void LevelDBScopes::OnCleanupTaskResult(leveldb::Status result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!result.ok()) [[unlikely]] {
     tear_down_callback_.Run(result);
-  }
-  if (on_complete) {
-    std::move(on_complete).Run();
   }
 }
 

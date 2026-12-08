@@ -7,8 +7,11 @@
 #include <limits>
 #include <memory>
 
+#include "extensions/buildflags/buildflags.h"
 #include "net/cookies/canonical_cookie.h"
 #include "testing/gtest/include/gtest/gtest.h"
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 
@@ -16,7 +19,7 @@ namespace {
 std::optional<extensions::api::cookies::CookiePartitionKey>
 BuildApiPartitionKey(const std::optional<std::string>& top_level_site,
                      const std::optional<bool>& has_cross_site_ancestor) {
-  base::Value::Dict partition_key_vals;
+  base::DictValue partition_key_vals;
 
   if (top_level_site.has_value()) {
     partition_key_vals.Set("topLevelSite", top_level_site.value());
@@ -35,7 +38,7 @@ BuildApiPartitionKey(const std::optional<std::string>& top_level_site,
 
 // Tests that cookies with an expiration date too far in the future to represent
 // with base::Time serialize gracefully.
-// Regression test for https://crbug.com/848221.
+// Regression test for https://crbug.com/41392020.
 TEST(CookiesHelperUnittest, CookieConversionWithInfiniteExpirationDate) {
   // Set a cookie to expire at base::Time::Max(). This can happen when the
   // cookie is set to expire farther in the future than we can accurately
@@ -52,7 +55,7 @@ TEST(CookiesHelperUnittest, CookieConversionWithInfiniteExpirationDate) {
   // expiration date, which should be converted to the maximum value.
   api::cookies::Cookie serialized_cookie =
       cookies_helpers::CreateCookie(*cookie, "1");
-  base::Value::Dict value_cookie = serialized_cookie.ToValue();
+  base::DictValue value_cookie = serialized_cookie.ToValue();
   std::optional<double> expiration_time =
       value_cookie.FindDouble("expirationDate");
   ASSERT_TRUE(expiration_time);

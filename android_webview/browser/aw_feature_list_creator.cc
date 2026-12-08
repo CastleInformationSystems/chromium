@@ -13,13 +13,15 @@
 #include "android_webview/browser/aw_browser_context.h"
 #include "android_webview/browser/aw_browser_context_store.h"
 #include "android_webview/browser/aw_browser_process.h"
-#include "android_webview/browser/aw_feature_entries.h"
 #include "android_webview/browser/aw_metrics_service_client_delegate.h"
 #include "android_webview/browser/metrics/android_metrics_provider.h"
 #include "android_webview/browser/metrics/aw_metrics_service_client.h"
 #include "android_webview/browser/supervised_user/aw_supervised_user_url_classifier.h"
 #include "android_webview/browser/tracing/aw_tracing_delegate.h"
+#include "android_webview/browser/variations/aw_entropy_providers.h"
 #include "android_webview/browser/variations/variations_seed_loader.h"
+#include "android_webview/common/aw_cached_flags.h"
+#include "android_webview/common/aw_features.h"
 #include "android_webview/common/aw_switches.h"
 #include "android_webview/proto/aw_variations_seed.pb.h"
 #include "base/command_line.h"
@@ -33,7 +35,6 @@
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "components/autofill/core/common/autofill_prefs.h"
-#include "components/embedder_support/android/metrics/android_metrics_service_client.h"
 #include "components/embedder_support/origin_trials/origin_trial_prefs.h"
 #include "components/embedder_support/origin_trials/pref_names.h"
 #include "components/metrics/android_metrics_helper.h"
@@ -54,7 +55,6 @@
 #include "components/variations/pref_names.h"
 #include "components/variations/service/safe_seed_manager.h"
 #include "components/variations/service/variations_service.h"
-#include "components/variations/synthetic_trial_registry.h"
 #include "components/variations/variations_safe_seed_store_local_state.h"
 #include "components/variations/variations_switches.h"
 #include "content/public/common/content_switch_dependent_feature_overrides.h"
@@ -67,11 +67,21 @@ namespace {
 
 bool g_signature_verification_enabled = true;
 
+// A list of Finch study names that should use the nonembedded low entropy
+// source.
+const char* const kNonembeddedLowEntropySourceAllowlist[] = {
+    "DefaultPassthroughCommandDecoder",
+    "WebViewTestNonembeddedLowEntropySource",
+};
+
 // These prefs go in the JsonPrefStore, and will persist across runs. Other
 // prefs go in the InMemoryPrefStore, and will be lost when the process ends.
 const char* const kPersistentPrefsAllowlist[] = {
     // Restricted content blocking.
     android_webview::prefs::kShouldBlockRestrictedContent,
+
+    // Last known value of the app's cache quota.
+    android_webview::prefs::kLastKnownAppCacheQuota,
 
     // Origin Trial config overrides.
     embedder_support::prefs::kOriginTrialPublicKey,
@@ -176,6 +186,7 @@ std::unique_ptr<PrefService> AwFeatureListCreator::CreatePrefService() {
   AwBrowserProcess::RegisterNetworkContextLocalStatePrefs(pref_registry.get());
   AwBrowserProcess::RegisterEnterpriseAuthenticationAppLinkPolicyPref(
       pref_registry.get());
+  AwBrowserProcess::RegisterAppCacheQuotaLocalStatePref(pref_registry.get());
   AwTracingDelegate::RegisterPrefs(pref_registry.get());
   AwBrowserContextStore::RegisterPrefs(pref_registry.get());
   AwSupervisedUserUrlClassifier::RegisterPrefs(pref_registry.get());
@@ -189,7 +200,7 @@ std::unique_ptr<PrefService> AwFeatureListCreator::CreatePrefService() {
   persistent_prefs.insert(std::string(metrics::prefs::kMetricsLastSeenPrefix) +
                           kBrowserMetricsName);
   persistent_prefs.insert(std::string(metrics::prefs::kMetricsLastSeenPrefix) +
-                          metrics::kCrashpadHistogramAllocatorName);
+                          kCrashpadHistogramAllocatorName);
 
   // SegregatedPrefStore may be validated with a MAC (message authentication
   // code). On Android, the store is protected by app sandboxing, so validation
@@ -221,6 +232,7 @@ void AwFeatureListCreator::SetUpFieldTrials() {
   std::unique_ptr<AwVariationsSeed> seed_proto = TakeSeed();
   std::unique_ptr<variations::SeedResponse> seed;
   base::Time seed_date;  // Initializes to null time.
+  int nonembedded_low_entropy_source = -1;
   if (seed_proto) {
     // We set the seed fetch time to when the service downloaded the seed rather
     // than base::Time::Now() because we want to compute seed freshness based on
@@ -234,6 +246,14 @@ void AwFeatureListCreator::SetUpFieldTrials() {
     seed->country = seed_proto->country();
     seed->date = seed_date;
     seed->is_gzip_compressed = seed_proto->is_gzip_compressed();
+    // Use the cached flag to gate the nonembedded low entropy source logic.
+    // This is required because entropy provider selection happens before
+    // the variations framework is fully initialized.
+    if (CachedFlags::IsEnabled(
+            features::kWebViewUseNonembeddedLowEntropySource) &&
+        seed_proto->has_low_entropy_source()) {
+      nonembedded_low_entropy_source = seed_proto->low_entropy_source();
+    }
   }
 
   client_ = std::make_unique<AwVariationsServiceClient>();
@@ -250,12 +270,9 @@ void AwFeatureListCreator::SetUpFieldTrials() {
   if (!seed_date.is_null())
     seed_store->RecordLastFetchTime(seed_date);
 
-  variations::UIStringOverrider ui_string_overrider;
   variations_field_trial_creator_ =
       std::make_unique<variations::VariationsFieldTrialCreator>(
-          client_.get(), std::move(seed_store), ui_string_overrider,
-          // Limited entropy field trials are not supported on WebView.
-          /*limited_entropy_synthetic_trial=*/nullptr);
+          client_.get(), std::move(seed_store));
   variations_field_trial_creator_->OverrideVariationsPlatform(
       variations::Study::PLATFORM_ANDROID_WEBVIEW);
 
@@ -268,35 +285,50 @@ void AwFeatureListCreator::SetUpFieldTrials() {
   // able to break seed downloads. See https://crbug.com/801771 for more info.
   variations::SafeSeedManager ignored_safe_seed_manager(local_state_.get());
 
-  base::Time fetchTime =
-      variations_field_trial_creator_->CalculateSeedFreshness();
-  long seedFreshnessMinutes = (base::Time::Now() - fetchTime).InMinutes();
-  CacheSeedFreshness(seedFreshnessMinutes);
+  base::Time fetch_time = variations_field_trial_creator_->GetSeedFetchTime();
+  long seed_freshness_minutes = (base::Time::Now() - fetch_time).InMinutes();
+  CacheSeedFreshness(seed_freshness_minutes);
 
   auto feature_list = std::make_unique<base::FeatureList>();
-  std::vector<std::string> variation_ids =
-      aw_feature_entries::RegisterEnabledFeatureEntries(feature_list.get());
+  // Experiment variation ids if any.
+  std::vector<std::string> variation_ids;
 
   auto* metrics_client = AwMetricsServiceClient::GetInstance();
   const base::CommandLine* command_line =
       base::CommandLine::ForCurrentProcess();
 
+  // Always create the standard providers first to handle benchmarking logic
+  // and default entropy state.
+  auto standard_providers =
+      metrics_client->metrics_state_manager()->CreateEntropyProviders(
+          /*enable_limited_entropy_mode=*/false);
+
+  std::unique_ptr<const variations::EntropyProviders> entropy_providers;
+
+  if (nonembedded_low_entropy_source >= 0) {
+    // If we have a nonembedded low entropy source, wrap the standard providers.
+    entropy_providers = std::make_unique<AwEntropyProviders>(
+        std::move(standard_providers),
+        /*nonembedded_low_entropy_source=*/nonembedded_low_entropy_source,
+        std::make_unique<std::set<std::string_view>>(
+            std::from_range, kNonembeddedLowEntropySourceAllowlist));
+  } else {
+    entropy_providers = std::move(standard_providers);
+  }
+
   // Populate FieldTrialList.
   // If you update this, consider whether "WebViewEnvironment" in
   // components/variations/variations_seed_processor_unittest.cc needs updates.
-  // TODO(b/263797385): Re-evaluate if we can add entropy source id to
-  // variations ids for WebView or not.
+  // variation_ids can be overridden by calls to ForceVariationIds in other
+  // places.
   variations_field_trial_creator_->SetUpFieldTrials(
       variation_ids,
       command_line->GetSwitchValueASCII(
           variations::switches::kForceVariationIds),
       GetSwitchDependentFeatureOverrides(*command_line),
       std::move(feature_list), metrics_client->metrics_state_manager(),
-      metrics_client->GetSyntheticTrialRegistry(), aw_field_trials_.get(),
-      &ignored_safe_seed_manager,
-      /*add_entropy_source_to_variations_ids=*/false,
-      *metrics_client->metrics_state_manager()->CreateEntropyProviders(
-          /*enable_limited_entropy_mode=*/false));
+      aw_field_trials_.get(), &ignored_safe_seed_manager,
+      /*add_entropy_source_to_variations_ids=*/true, *entropy_providers);
 }
 
 }  // namespace android_webview

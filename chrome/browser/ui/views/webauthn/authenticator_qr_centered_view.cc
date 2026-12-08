@@ -10,13 +10,13 @@
 #include "base/check.h"
 #include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
-#include "base/not_fatal_until.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/qr_code_generator/bitmap_generator.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
+#include "ui/color/color_provider.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
@@ -63,7 +63,7 @@ AuthenticatorQrCenteredView::AuthenticatorQrCenteredView(
 
   // Success is guaranteed, because `qr_string`'s size is bounded and smaller
   // than QR code limits.
-  CHECK(qr_code.has_value(), base::NotFatalUntil::M124);
+  CHECK(qr_code.has_value());
 
   qr_code_image_->SetImage(ui::ImageModel::FromImageSkia(qr_code.value()));
   qr_code_image_->SetVisible(true);

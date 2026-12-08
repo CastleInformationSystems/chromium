@@ -146,7 +146,7 @@ void LayerTreeView::ClearPreviousDelegateAndReattachIfNeeded(
     // `LayerTreeHost::DetachInputDelegateAndRenderFrameObserver()` to avoid
     // having a gap in time in the compositor where the LayerTreeHost is already
     // detached but is still marked as visible. This is done to stop the compositor from producing frames which require an input delegate. See also
-    // https://crbug,com/41496745 for more details.
+    // https://crbug.com/41496745 for more details.
     layer_tree_host_->SetVisible(false);
   }
   layer_tree_host_->DetachInputDelegateAndRenderFrameObserver();
@@ -244,6 +244,13 @@ void LayerTreeView::WillBeginMainFrame() {
   delegate_->WillBeginMainFrame();
 }
 
+void LayerTreeView::WillBeginImplCommit() {
+  if (!delegate_) {
+    return;
+  }
+  delegate_->WillBeginImplCommit();
+}
+
 void LayerTreeView::DidBeginMainFrame() {
   if (!delegate_)
     return;
@@ -339,10 +346,9 @@ void LayerTreeView::RequestNewLayerTreeFrameSink() {
   // When the compositor is not visible it would not request a
   // LayerTreeFrameSink so this is a race where it requested one on the
   // compositor thread while becoming non-visible on the main thread. In that
-  // case, we can wait for it to become visible again before replying. If
-  // `kWarmUpCompositor` is enabled and warm-up is triggered, a
-  // LayerTreeFrameSink is requested even if non-visible state. We can ignore
-  // this branch in that case. If not enabled, `ShouldWarmUp()` is always false.
+  // case, we can wait for it to become visible again before replying.
+  // If the warm-up is triggered, a LayerTreeFrameSink is requested even if
+  // non-visible state. We can ignore this branch in that case.
   if (!layer_tree_host_->ShouldWarmUp() && !layer_tree_host_->IsVisible()) {
     frame_sink_state_ = FrameSinkState::kRequestBufferedInvisible;
     return;
@@ -371,10 +377,8 @@ void LayerTreeView::DidFailToInitializeLayerTreeFrameSink() {
   // LayerTreeFrameSink is being processed, then if it fails we would arrive
   // here. Since the compositor does not request a LayerTreeFrameSink while not
   // visible, we can delay trying again until becoming visible again.
-  // If `kWarmUpCompositor` is enabled and warm-up is
-  // triggered, a LayerTreeFrameSink is requested even if non-visible state. We
-  // can ignore this branch in that case. If not enabled, `ShouldWarmUp()` is
-  // always false.
+  // If the warm-up is triggered, a LayerTreeFrameSink is requested even if
+  // non-visible state. We can ignore this branch in that case.
   if (!layer_tree_host_->ShouldWarmUp() && !layer_tree_host_->IsVisible()) {
     frame_sink_state_ = FrameSinkState::kRequestBufferedInvisible;
     return;
@@ -387,7 +391,9 @@ void LayerTreeView::DidFailToInitializeLayerTreeFrameSink() {
   // unable to be killed after Chrome is closed.
   // https://issues.chromium.org/336164423
   if (!Platform::Current()->IsGpuRemoteDisconnected()) {
-    layer_tree_host_->GetTaskRunnerProvider()->MainThreadTaskRunner()->PostTask(
+    // Run this task on a default priority task runner, so we don't starve mojo
+    // messages while we're in a retry loop.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&LayerTreeView::RequestNewLayerTreeFrameSink,
                                   weak_factory_.GetWeakPtr()));
   }

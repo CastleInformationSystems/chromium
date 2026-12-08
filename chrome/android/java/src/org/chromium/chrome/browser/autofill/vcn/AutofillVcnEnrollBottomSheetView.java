@@ -13,11 +13,13 @@ import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.R;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.widget.LoadingView;
 
 /** The view of the autofill virtual card enrollment bottom sheet UI. */
+@NullMarked
 /*package*/ class AutofillVcnEnrollBottomSheetView {
     /** The view that contains all other views. */
     final ViewGroup mContentView;
@@ -33,6 +35,9 @@ import org.chromium.ui.widget.LoadingView;
 
     /** The container for the card icon, label, and description. */
     final View mCardContainer;
+
+    /** The Google Pay icon. */
+    final ImageView mGpayIcon;
 
     /** The icon for the card. */
     final ImageView mIssuerIcon;
@@ -81,6 +86,7 @@ import org.chromium.ui.widget.LoadingView;
         mDialogTitle = mContentView.findViewById(R.id.dialog_title);
         mVirtualCardDescription = mContentView.findViewById(R.id.virtual_card_description);
         mCardContainer = mContentView.findViewById(R.id.card_container);
+        mGpayIcon = mContentView.findViewById(R.id.gpay_icon);
         mIssuerIcon = mContentView.findViewById(R.id.issuer_icon);
         mCardLabel = mContentView.findViewById(R.id.card_label);
         mCardDescription = mContentView.findViewById(R.id.card_description);

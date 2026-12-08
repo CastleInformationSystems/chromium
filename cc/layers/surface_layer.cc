@@ -5,12 +5,14 @@
 #include "cc/layers/surface_layer.h"
 
 #include <stdint.h>
+
 #include <memory>
 #include <utility>
 
 #include "base/trace_event/trace_event.h"
 #include "cc/layers/surface_layer_impl.h"
 #include "cc/trees/layer_tree_host.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 
 namespace cc {
 
@@ -25,8 +27,7 @@ scoped_refptr<SurfaceLayer> SurfaceLayer::Create(
 }
 
 SurfaceLayer::SurfaceLayer()
-    : may_contain_video_(false),
-      deadline_in_frames_(0u),
+    : deadline_in_frames_(0u),
       stretch_content_to_fill_bounds_(false),
       surface_hit_testable_(false),
       has_pointer_events_none_(false),
@@ -37,7 +38,6 @@ SurfaceLayer::SurfaceLayer(
     UpdateSubmissionStateCB update_submission_state_callback)
     : update_submission_state_callback_(
           std::move(update_submission_state_callback)),
-      may_contain_video_(false),
       deadline_in_frames_(0u),
       stretch_content_to_fill_bounds_(false),
       surface_hit_testable_(false),
@@ -57,12 +57,11 @@ void SurfaceLayer::SetSurfaceId(const viz::SurfaceId& surface_id,
   }
   auto& surface_range = surface_range_.Write(*this);
   if (surface_id.local_surface_id().is_valid()) {
-    TRACE_EVENT_WITH_FLOW2(
+    TRACE_EVENT(
         TRACE_DISABLED_BY_DEFAULT("viz.surface_id_flow"),
         "LocalSurfaceId.Embed.Flow",
-        TRACE_ID_GLOBAL(surface_id.local_surface_id().embed_trace_id()),
-        TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT, "step",
-        "SetSurfaceId", "surface_id", surface_id.ToString());
+        perfetto::Flow::Global(surface_id.local_surface_id().embed_trace_id()),
+        "step", "SetSurfaceId", "surface_id", surface_id.ToString());
   }
 
   if (layer_tree_host() && surface_range.IsValid())
@@ -138,11 +137,6 @@ void SurfaceLayer::SetIsReflection(bool is_reflection) {
 
 void SurfaceLayer::SetOverrideChildPaintFlags(bool override_child_paint_flags) {
   override_child_paint_flags_.Write(*this) = true;
-}
-
-void SurfaceLayer::SetMayContainVideo(bool may_contain_video) {
-  may_contain_video_.Write(*this) = may_contain_video;
-  SetNeedsCommit();
 }
 
 std::unique_ptr<LayerImpl> SurfaceLayer::CreateLayerImpl(

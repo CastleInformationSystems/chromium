@@ -6,10 +6,10 @@
 
 #include <string.h>
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 
-#include "base/containers/contains.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
@@ -50,8 +50,10 @@ constexpr auto kDumpProviderAllowlist =
         "DOMStorage",
         "DawnSharedContext",
         "DevTools",
+        "DevtoolsDurableMessageCollectorManager",
         "DiscardableSharedMemoryManager",
         "DownloadService",
+        "DawnCache",
         "ExtensionFunctions",
         "FontCaches",
         "FrameEvictionManager",
@@ -100,6 +102,8 @@ constexpr auto kDumpProviderAllowlist =
 
 // A list of string names that are allowed for the memory allocator dumps in
 // background mode.
+// NOTE: There is no generic pattern matching support and only names containing
+// "0x?" match "0x" followed by hex digits.
 constexpr auto kAllocatorDumpNameAllowlist =
     base::MakeFixedFlatSet<std::string_view>({
 // clang-format off
@@ -143,6 +147,7 @@ constexpr auto kAllocatorDumpNameAllowlist =
         "cc/tile_memory/provider_0x?",
         "components/download/controller_0x?",
         "devtools/file_watcher_0x?",
+        "devtools/durable_message_collectors",
         "discardable",
         "discardable/madv_free_allocated",
         "discardable/child_0x?",
@@ -161,19 +166,25 @@ constexpr auto kAllocatorDumpNameAllowlist =
         "frame_evictor",
         "gpu/command_buffer_memory/buffer_0x?",
         "gpu/dawn",
+        "gpu/dawn/textures",
+        "gpu/dawn/textures/depth_stencil",
+        "gpu/dawn/textures/msaa",
+        "gpu/dawn/buffers",
         "gpu/discardable_cache/cache_0x?",
         "gpu/discardable_cache/cache_0x?/avg_image_size",
         "gpu/gl/buffers/context_group_0x?",
         "gpu/gl/renderbuffers/context_group_0x?",
         "gpu/gl/textures/context_group_0x?",
-        "gpu/gr_shader_cache/cache_0x?",
         "gpu/mapped_memory/manager_0x?",
+        "gpu/shader_cache/graphite_cache",
+        "gpu/shader_cache/gr_shader_cache/cache_0x?",
         "gpu/shared_images",
-        "gpu/media_texture_owner_?",
+        "gpu/media_texture_owner_0x?",
         "gpu/transfer_buffer_memory/buffer_0x?",
         "gpu/transfer_cache/cache_0x?",
         "gpu/transfer_cache/cache_0x?/avg_image_size",
         "gpu/vulkan/vma_allocator_0x?",
+        "gpu/vulkan/graphite_allocator",
         "history/delta_file_service/leveldb_0x?",
         "history/usage_reports_buffer/leveldb_0x?",
 #if BUILDFLAG(IS_MAC)
@@ -208,6 +219,10 @@ constexpr auto kAllocatorDumpNameAllowlist =
         "malloc/partitions/original",
         "malloc/sys_malloc",
         "malloc/win_heap",
+        "partition_alloc/partitions/buffer/",
+        "partition_alloc/partitions/buffer/scheduler_loop_quarantine",
+        "partition_alloc/partitions/buffer/thread_cache",
+        "partition_alloc/partitions/buffer/thread_cache/main_thread",
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
         "media/webmediaplayer/audio/player_0x?",
         "media/webmediaplayer/data_source/player_0x?",
@@ -248,7 +263,7 @@ constexpr auto kAllocatorDumpNameAllowlist =
 #endif
         "partition_alloc/partitions/layout",
         "skia/gpu_resources/context_0x?",
-        "skia/gpu_resources/graphite_context_0x?",
+        "skia/gpu_resources/graphite_shared_context_0x?",
         "skia/gpu_resources/gpu_main_graphite_image_provider_0x?",
         "skia/gpu_resources/gpu_main_graphite_recorder_0x?",
         "skia/gpu_resources/viz_compositor_graphite_image_provider_0x?",
@@ -280,26 +295,26 @@ constexpr auto kAllocatorDumpNameAllowlist =
         "v8/main/heap/trusted_large_object_space",
         "v8/main/malloc",
         "v8/main/zapped_for_debug",
-        "v8/utility/code_stats",
-        "v8/utility/contexts/detached_context",
-        "v8/utility/contexts/native_context",
-        "v8/utility/global_handles",
-        "v8/utility/heap/code_space",
-        "v8/utility/heap/code_large_object_space",
-        "v8/utility/heap/large_object_space",
-        "v8/utility/heap/map_space",
-        "v8/utility/heap/new_large_object_space",
-        "v8/utility/heap/new_space",
-        "v8/utility/heap/old_space",
-        "v8/utility/heap/read_only_space",
-        "v8/utility/heap/shared_large_object_space",
-        "v8/utility/heap/shared_space",
-        "v8/utility/heap/shared_trusted_large_object_space",
-        "v8/utility/heap/shared_trusted_space",
-        "v8/utility/heap/trusted_space",
-        "v8/utility/heap/trusted_large_object_space",
-        "v8/utility/malloc",
-        "v8/utility/zapped_for_debug",
+        "v8/utility/code_stats/isolate_0x?",
+        "v8/utility/contexts/detached_context/isolate_0x?",
+        "v8/utility/contexts/native_context/isolate_0x?",
+        "v8/utility/global_handles/isolate_0x?",
+        "v8/utility/heap/code_space/isolate_0x?",
+        "v8/utility/heap/code_large_object_space/isolate_0x?",
+        "v8/utility/heap/large_object_space/isolate_0x?",
+        "v8/utility/heap/map_space/isolate_0x?",
+        "v8/utility/heap/new_large_object_space/isolate_0x?",
+        "v8/utility/heap/new_space/isolate_0x?",
+        "v8/utility/heap/old_space/isolate_0x?",
+        "v8/utility/heap/read_only_space/isolate_0x?",
+        "v8/utility/heap/shared_large_object_space/isolate_0x?",
+        "v8/utility/heap/shared_space/isolate_0x?",
+        "v8/utility/heap/shared_trusted_large_object_space/isolate_0x?",
+        "v8/utility/heap/shared_trusted_space/isolate_0x?",
+        "v8/utility/heap/trusted_space/isolate_0x?",
+        "v8/utility/heap/trusted_large_object_space/isolate_0x?",
+        "v8/utility/malloc/isolate_0x?",
+        "v8/utility/zapped_for_debug/isolate_0x?",
         "v8/workers/code_stats/isolate_0x?",
         "v8/workers/contexts/detached_context/isolate_0x?",
         "v8/workers/contexts/native_context/isolate_0x?",
@@ -347,7 +362,8 @@ bool IsMemoryDumpProviderInAllowlist(const char* mdp_name) {
   if (g_dump_provider_allowlist_for_testing.empty()) {
     return kDumpProviderAllowlist.contains(mdp_name);
   } else {
-    return base::Contains(g_dump_provider_allowlist_for_testing, mdp_name);
+    return std::ranges::contains(g_dump_provider_allowlist_for_testing,
+                                 mdp_name);
   }
 }
 
@@ -395,8 +411,8 @@ bool IsMemoryAllocatorDumpNameInAllowlist(const std::string& name) {
   if (g_allocator_dump_name_allowlist_for_testing.empty()) {
     return kAllocatorDumpNameAllowlist.contains(stripped_str);
   } else {
-    return base::Contains(g_allocator_dump_name_allowlist_for_testing,
-                          stripped_str);
+    return std::ranges::contains(g_allocator_dump_name_allowlist_for_testing,
+                                 stripped_str);
   }
 }
 

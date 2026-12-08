@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/time/time.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ui/passwords/bubble_controllers/manage_passwords_bubble_controller.h"
@@ -24,8 +25,10 @@
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_sync_util.h"
 #include "components/password_manager/core/common/password_manager_constants.h"
+#include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
 #include "ui/base/interaction/element_identifier.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/gfx/favicon_size.h"
@@ -40,7 +43,7 @@
 using password_manager::metrics_util::PasswordManagementBubbleInteractions;
 
 ManagePasswordsView::ManagePasswordsView(content::WebContents* web_contents,
-                                         views::View* anchor_view)
+                                         views::BubbleAnchor anchor_view)
     : PasswordBubbleViewBase(web_contents,
                              anchor_view,
                              /*easily_dismissable=*/true),
@@ -52,12 +55,12 @@ ManagePasswordsView::ManagePasswordsView(content::WebContents* web_contents,
 
   // Title insets assume there is content (and thus have no bottom padding). Use
   // dialog insets to get the bottom margin back.
-  set_title_margins(
-      ChromeLayoutProvider::Get()->GetInsetsMetric(views::INSETS_DIALOG));
   // Set the right and left margins to 0 such that the `page_container_` fills
   // the whole page bubble width. Top margin is handled by the title above, and
   // remove bottom margin such that `page_container_` can assign it if needed.
-  set_margins(gfx::Insets());
+  set_frame_margins({.contents = gfx::Insets(),
+                     .title = ChromeLayoutProvider::Get()->GetInsetsMetric(
+                         views::INSETS_DIALOG)});
 
   page_container_ = AddChildView(
       std::make_unique<PageSwitcherView>(std::make_unique<views::View>()));
@@ -168,7 +171,7 @@ ManagePasswordsView::CreatePasswordListView() {
                         kManagePasswordsButtonClicked);
           },
           base::Unretained(this)),
-      controller_.IsAccountStorageEnabled());
+      controller_.IsAccountStorageActive());
 }
 
 std::unique_ptr<ManagePasswordsDetailsView>
@@ -276,7 +279,7 @@ ManagePasswordsView::CreateMovePasswordFooterView() {
       std::make_unique<views::ImageView>(ui::ImageModel::FromVectorIcon(
           vector_icons::kSaveCloudIcon, ui::kColorIcon,
           layout_provider->GetDistanceMetric(
-              DISTANCE_BUBBLE_HEADER_VECTOR_ICON_SIZE))));
+              views::DISTANCE_BUBBLE_HEADER_VECTOR_ICON_SIZE))));
   icon_view->SetVerticalAlignment(views::ImageView::Alignment::kLeading);
   icon_view->SetProperty(
       views::kMarginsKey,
@@ -319,7 +322,7 @@ void ManagePasswordsView::RecreateLayout() {
         CreatePasswordDetailsView();
     password_details_view_ = details_view.get();
     page_container_->SwitchToPage(std::move(details_view));
-    if (controller_.IsAccountStorageEnabled() &&
+    if (controller_.IsAccountStorageActive() &&
         !controller_.get_details_bubble_credential()
              .value()
              .IsUsingAccountStore()) {
@@ -399,9 +402,7 @@ void ManagePasswordsView::AuthenticateUserAndDisplayDetailsOf(
             // remains open till the OS closes the authentication dialog and
             // reactivates the bubble.
             base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-                FROM_HERE,
-                base::BindOnce([](std::unique_ptr<CloseOnDeactivatePin> pin) {},
-                               std::move(pin)),
+                FROM_HERE, base::DoNothingWithBoundArgs(std::move(pin)),
                 base::Seconds(1));
           },
           base::Unretained(this), std::move(pin)));

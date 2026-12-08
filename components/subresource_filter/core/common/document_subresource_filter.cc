@@ -11,7 +11,6 @@
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/not_fatal_until.h"
 #include "base/strings/strcat.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
@@ -34,7 +33,7 @@ DocumentSubresourceFilter::DocumentSubresourceFilter(
       ruleset_matcher_(ruleset_->data()),
       uma_tag_(uma_tag) {
   CHECK_NE(activation_state_.activation_level,
-           mojom::ActivationLevel::kDisabled, base::NotFatalUntil::M129);
+           mojom::ActivationLevel::kDisabled);
   if (!activation_state_.filtering_disabled_for_document) {
     document_origin_ =
         std::make_unique<FirstPartyOrigin>(std::move(document_origin));
@@ -45,17 +44,20 @@ DocumentSubresourceFilter::~DocumentSubresourceFilter() = default;
 
 LoadPolicy DocumentSubresourceFilter::GetLoadPolicy(
     const GURL& subresource_url,
-    url_pattern_index::proto::ElementType subresource_type) {
+    url_pattern_index::proto::ElementType subresource_type,
+    ScopedRule* out_rule) {
   TRACE_EVENT1(TRACE_DISABLED_BY_DEFAULT("loading"),
                "DocumentSubresourceFilter::GetLoadPolicy", "url",
                subresource_url.spec());
 
   ++statistics_.num_loads_total;
 
-  if (activation_state_.filtering_disabled_for_document)
+  if (activation_state_.filtering_disabled_for_document) {
     return LoadPolicy::ALLOW;
-  if (subresource_url.SchemeIs(url::kDataScheme))
+  }
+  if (subresource_url.SchemeIs(url::kDataScheme)) {
     return LoadPolicy::ALLOW;
+  }
 
   // If ThreadTicks is not supported, then no CPU time measurements have been
   // collected. Don't report both CPU and wall duration to be consistent.
@@ -63,6 +65,7 @@ LoadPolicy DocumentSubresourceFilter::GetLoadPolicy(
       activation_state_.measure_performance &&
           ScopedThreadTimers::IsSupported(),
       [this](base::TimeDelta delta) {
+        static bool first_run = true;
         statistics_.evaluation_total_wall_duration += delta;
         // Here we use custom histograms to maintain subresource filter
         // metrics, which used UMA_HISTOGRAM_MICRO_TIMES prior to introducing
@@ -71,6 +74,14 @@ LoadPolicy DocumentSubresourceFilter::GetLoadPolicy(
             base::StrCat(
                 {uma_tag_, ".SubresourceLoad.Evaluation.WallDuration"}),
             delta, base::Microseconds(1), base::Seconds(1), 50);
+        if (first_run) {
+          UmaHistogramCustomMicrosecondsTimes(
+              base::StrCat(
+                  {uma_tag_,
+                   ".SubresourceLoad.Evaluation.WallDuration.FirstRun"}),
+              delta, base::Microseconds(1), base::Seconds(1), 50);
+          first_run = false;
+        }
       });
   auto cpu_duration_timer = ScopedThreadTimers::StartIf(
       activation_state_.measure_performance, [this](base::TimeDelta delta) {
@@ -81,11 +92,17 @@ LoadPolicy DocumentSubresourceFilter::GetLoadPolicy(
       });
 
   ++statistics_.num_loads_evaluated;
-  CHECK(document_origin_, base::NotFatalUntil::M129);
+  CHECK(document_origin_);
+
+  const url_pattern_index::flat::UrlRule* rule = nullptr;
   LoadPolicy result = ruleset_matcher_.GetLoadPolicyForResourceLoad(
       subresource_url, *document_origin_, subresource_type,
-      activation_state_.generic_blocking_rules_disabled);
-  CHECK_NE(LoadPolicy::WOULD_DISALLOW, result, base::NotFatalUntil::M129);
+      activation_state_.generic_blocking_rules_disabled, /*out_rule=*/&rule);
+  if (out_rule && rule) {
+    *out_rule = ScopedRule(ruleset_, rule);
+  }
+
+  CHECK_NE(LoadPolicy::WOULD_DISALLOW, result);
   if (result == LoadPolicy::DISALLOW) {
     ++statistics_.num_loads_matching_rules;
     if (activation_state_.activation_level ==
@@ -104,10 +121,12 @@ const url_pattern_index::flat::UrlRule*
 DocumentSubresourceFilter::FindMatchingUrlRule(
     const GURL& subresource_url,
     url_pattern_index::proto::ElementType subresource_type) {
-  if (activation_state_.filtering_disabled_for_document)
+  if (activation_state_.filtering_disabled_for_document) {
     return nullptr;
-  if (subresource_url.SchemeIs(url::kDataScheme))
+  }
+  if (subresource_url.SchemeIs(url::kDataScheme)) {
     return nullptr;
+  }
 
   return ruleset_matcher_.MatchedUrlRule(
       subresource_url, *document_origin_, subresource_type,

@@ -75,7 +75,6 @@ if (include_js2gtest_tests) {
     test_type = "mojo_webui"
     sources = [
       "crostini_installer_browsertest.js",
-      "crostini_upgrader_browsertest.js",
       "manage_mirrorsync/manage_mirrorsync_browsertest.js",
       "nearby_share/nearby_browsertest.js",
       "nearby_share/shared/nearby_shared_v3_browsertest.js",
@@ -125,15 +124,25 @@ group("closure_compile") {
 build_webui_tests("build") {
   ts_composite = true
   ts_tsconfig_base = "tsconfig_base.json"
+  cc_test_files = [
+    "account_manager/account_manager_browsertest.js",
+    "cr_components_chromeos_v3_browsertest.js",
+    "cr_focus_row_behavior_interactive_test.js",
+    "crostini_installer_browsertest.js",
+    "internet_config_dialog_browsertest.js",
+    "internet_detail_dialog_browsertest.js",
+    "set_time_dialog/set_time_dialog_browsertest.js",
+    "sys_internals/all_tests.js",
+  ]
   files = [
     "chai_assert.js",
     "cr_focus_row_behavior_test.ts",
     "crostini_installer_app_test.js",
-    "crostini_upgrader_app_test.js",
     "fake_network_config_mojom.js",
     "fake_passpoint_service_mojom.ts",
     "internet_config_dialog_test.ts",
     "internet_detail_dialog_test.ts",
+    "mocha_adapter.js",
     "mock_controller.js",
     "mock_controller.m.js",
     "mojo_webui_test_support.ts",
@@ -186,10 +195,6 @@ build_webui_tests("build") {
     "network/cr_policy_network_behavior_mojo_tests.js",
     "network/cr_policy_network_indicator_mojo_tests.js",
     "network/cr_policy_strings.js",
-    "network_health/fake_network_diagnostics_routines.ts",
-    "network_health/network_diagnostics_test.ts",
-    "network_health/network_health_test_utils.ts",
-    "network_health/routine_group_test.ts",
     "network/network_apnlist_test.js",
     "network/network_choose_mobile_test.ts",
     "network/network_config_element_behavior_test.js",
@@ -213,6 +218,10 @@ build_webui_tests("build") {
     "network/network_siminfo_test.ts",
     "network/sim_lock_dialogs_test.ts",
     "network/test_utils.ts",
+    "network_health/fake_network_diagnostics_routines.ts",
+    "network_health/network_diagnostics_test.ts",
+    "network_health/network_health_test_utils.ts",
+    "network_health/routine_group_test.ts",
     "set_time_dialog/set_time_dialog_test.js",
     "set_time_dialog/test_set_time_browser_proxy.js",
     "sys_internals/all_tests.js",

@@ -5,14 +5,12 @@
 #include "chrome/browser/extensions/api/scripting/scripting_api.h"
 
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/json/json_writer.h"
+#include "base/strings/escape.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/optional_util.h"
-#include "chrome/browser/extensions/extension_tab_util.h"
-#include "chrome/browser/extensions/tab_helper.h"
 #include "chrome/common/extensions/api/scripting.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -118,9 +116,9 @@ std::vector<mojom::JSSourcePtr> FileSourcesToJSSources(
   std::vector<mojom::JSSourcePtr> js_sources;
   js_sources.reserve(file_sources.size());
   for (auto& file_source : file_sources) {
-    js_sources.push_back(
-        mojom::JSSource::New(std::move(*file_source.data),
-                             extension.GetResourceURL(file_source.file_name)));
+    js_sources.push_back(mojom::JSSource::New(
+        std::move(file_source.data),
+        extension.GetResourceURL(base::EscapePath(file_source.file_name))));
   }
 
   return js_sources;
@@ -135,9 +133,9 @@ std::vector<mojom::CSSSourcePtr> FileSourcesToCSSSources(
   css_sources.reserve(file_sources.size());
   for (auto& file_source : file_sources) {
     css_sources.push_back(mojom::CSSSource::New(
-        std::move(*file_source.data),
-        InjectionKeyForFile(host_id,
-                            extension.GetResourceURL(file_source.file_name))));
+        std::move(file_source.data),
+        InjectionKeyForFile(host_id, extension.GetResourceURL(base::EscapePath(
+                                         file_source.file_name)))));
   }
 
   return css_sources;
@@ -291,14 +289,17 @@ ExtensionFunction::ResponseAction ScriptingExecuteScriptFunction::Run() {
   }
 
   if (injection_.files) {
-    if (injection_.args)
+    if (injection_.args) {
       return RespondNow(Error("'args' may not be used with file injections."));
+    }
 
     // JS files don't require localization.
     constexpr bool kRequiresLocalization = false;
     std::string error;
     if (!CheckAndLoadFiles(
-            std::move(*injection_.files), *extension(), kRequiresLocalization,
+            std::move(*injection_.files),
+            script_parsing::ContentScriptType::kJs, *extension(),
+            kRequiresLocalization,
             base::BindOnce(&ScriptingExecuteScriptFunction::DidLoadResources,
                            this),
             &error)) {
@@ -318,8 +319,9 @@ ExtensionFunction::ResponseAction ScriptingExecuteScriptFunction::Run() {
     string_args.reserve(injection_.args->size());
     for (const auto& arg : *injection_.args) {
       std::string json;
-      if (!base::JSONWriter::Write(arg, &json))
+      if (!base::JSONWriter::Write(arg, &json)) {
         return RespondNow(Error("Unserializable argument passed."));
+      }
       string_args.push_back(std::move(json));
     }
     args_expression = base::JoinString(string_args, ",");
@@ -332,8 +334,9 @@ ExtensionFunction::ResponseAction ScriptingExecuteScriptFunction::Run() {
   sources.push_back(mojom::JSSource::New(std::move(code_to_execute), GURL()));
 
   std::string error;
-  if (!Execute(std::move(sources), &error))
+  if (!Execute(std::move(sources), &error)) {
     return RespondNow(Error(std::move(error)));
+  }
 
   return RespondLater();
 }
@@ -399,13 +402,15 @@ void ScriptingExecuteScriptFunction::OnScriptExecuted(
   // to the extension.
   std::vector<api::scripting::InjectionResult> injection_results;
   for (auto& result : frame_results) {
-    if (!result.error.empty())
+    if (!result.error.empty()) {
       continue;
+    }
     api::scripting::InjectionResult injection_result;
     injection_result.result = std::move(result.value);
     injection_result.frame_id = result.frame_id;
-    if (result.document_id)
+    if (result.document_id) {
       injection_result.document_id = result.document_id.ToString();
+    }
 
     // Put the top frame first; otherwise, any order.
     if (result.frame_id == ExtensionApiFrameIdMap::kTopFrameId) {
@@ -440,7 +445,9 @@ ExtensionFunction::ResponseAction ScriptingInsertCSSFunction::Run() {
     constexpr bool kRequiresLocalization = true;
     std::string error;
     if (!CheckAndLoadFiles(
-            std::move(*injection_.files), *extension(), kRequiresLocalization,
+            std::move(*injection_.files),
+            script_parsing::ContentScriptType::kCss, *extension(),
+            kRequiresLocalization,
             base::BindOnce(&ScriptingInsertCSSFunction::DidLoadResources, this),
             &error)) {
       return RespondNow(Error(std::move(error)));
@@ -479,8 +486,9 @@ void ScriptingInsertCSSFunction::DidLoadResources(
       FileSourcesToCSSSources(*extension(), std::move(file_sources));
 
   std::string error;
-  if (!Execute(std::move(sources), &error))
+  if (!Execute(std::move(sources), &error)) {
     Respond(Error(std::move(error)));
+  }
 }
 
 bool ScriptingInsertCSSFunction::Execute(
@@ -559,8 +567,9 @@ ExtensionFunction::ResponseAction ScriptingRemoveCSSFunction::Run() {
 
   if (injection.files) {
     std::vector<ExtensionResource> resources;
-    if (!scripting::GetFileResources(*injection.files, *extension(), &resources,
-                                     &error)) {
+    if (!scripting::GetFileResources(*injection.files,
+                                     script_parsing::ContentScriptType::kCss,
+                                     *extension(), &resources, &error)) {
       return RespondNow(Error(std::move(error)));
     }
 
@@ -572,7 +581,8 @@ ExtensionFunction::ResponseAction ScriptingRemoveCSSFunction::Run() {
     for (const auto& file : *injection.files) {
       sources.push_back(mojom::CSSSource::New(
           empty_code,
-          InjectionKeyForFile(host_id, extension()->GetResourceURL(file))));
+          InjectionKeyForFile(
+              host_id, extension()->GetResourceURL(base::EscapePath(file)))));
     }
   } else {
     DCHECK(injection.css);
@@ -739,10 +749,11 @@ void ScriptingRegisterContentScriptsFunction::OnContentScriptFilesValidated(
 
 void ScriptingRegisterContentScriptsFunction::OnContentScriptsRegistered(
     const std::optional<std::string>& error) {
-  if (error.has_value())
+  if (error.has_value()) {
     Respond(Error(std::move(*error)));
-  else
+  } else {
     Respond(NoArguments());
+  }
   Release();  // Matches the `AddRef()` in `Run()`.
 }
 
@@ -781,13 +792,13 @@ ScriptingGetRegisteredContentScriptsFunction::Run() {
       continue;
     }
 
-    if (!id_filter.empty() && !base::Contains(id_filter, script->id())) {
+    if (!id_filter.empty() && !id_filter.contains(script->id())) {
       continue;
     }
 
     auto registered_script = CreateRegisteredContentScriptInfo(*script);
     registered_script.persist_across_sessions =
-        base::Contains(persistent_script_ids, script->id());
+        persistent_script_ids.contains(script->id());
 
     // Remove the internally used prefix from the `script`'s ID before
     // returning.
@@ -839,10 +850,11 @@ ScriptingUnregisterContentScriptsFunction::Run() {
 
 void ScriptingUnregisterContentScriptsFunction::OnContentScriptsUnregistered(
     const std::optional<std::string>& error) {
-  if (error.has_value())
+  if (error.has_value()) {
     Respond(Error(std::move(*error)));
-  else
+  } else {
     Respond(NoArguments());
+  }
 }
 
 ScriptingUpdateContentScriptsFunction::ScriptingUpdateContentScriptsFunction() =
@@ -957,7 +969,7 @@ std::unique_ptr<UserScript> ScriptingUpdateContentScriptsFunction::ApplyUpdate(
   // original script is persisted and the flag is not specified.
   if (new_script.persist_across_sessions.value_or(false) ||
       (!new_script.persist_across_sessions &&
-       base::Contains(*script_ids_to_persist, new_script.id))) {
+       script_ids_to_persist->contains(new_script.id))) {
     script_ids_to_persist->insert(new_script.id);
   }
 
@@ -1019,10 +1031,11 @@ void ScriptingUpdateContentScriptsFunction::OnContentScriptFilesValidated(
 
 void ScriptingUpdateContentScriptsFunction::OnContentScriptsUpdated(
     const std::optional<std::string>& error) {
-  if (error.has_value())
+  if (error.has_value()) {
     Respond(Error(std::move(*error)));
-  else
+  } else {
     Respond(NoArguments());
+  }
   Release();  // Matches the `AddRef()` in `Run()`.
 }
 

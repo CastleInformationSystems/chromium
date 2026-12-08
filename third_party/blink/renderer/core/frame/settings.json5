@@ -54,15 +54,28 @@
 
   data: [
     {
+      name: "acceptLanguages",
+      type: "String",
+      invalidate: ["AcceptLanguages"],
+    },
+
+    {
       name: "defaultTextEncodingName",
       type: "String",
     },
 
     // Do not hide chars typed in password fields immediately, but let the last char stay
-    // visible for N seconds, configured by the passwordEchoDurationInSeconds setting
-    // FIXME: Enable automatically if passwordEchoDurationInSeconds is set to a positive value.
+    // visible for N seconds, configured by the passwordEchoDurationInSeconds setting.
+
+    // Controls password echoing when input is received from physical devices (like a hardware keyboard).
     {
-      name: "passwordEchoEnabled",
+      name: "passwordEchoEnabledPhysical",
+      initial: false,
+    },
+
+    // Controls password echoing when input is received from touch-based sources (like an on-screen soft keyboard).
+    {
+      name: "passwordEchoEnabledTouch",
       initial: false,
     },
 
@@ -103,7 +116,7 @@
     {
       name: "defaultFontSize",
       initial: 0,
-      invalidate: ["Style"],
+      invalidate: ["Style", "FontScaleFactor"],
       type: "int",
     },
     {
@@ -182,6 +195,10 @@
 
     {
       name: "allowScriptsToCloseWindows",
+      initial: false,
+    },
+    {
+      name: "allowWindowFocusWithoutUserGesture",
       initial: false,
     },
 
@@ -313,7 +330,7 @@
       initial: true,
     },
     {
-      name: "allowNonEmptyNavigatorPlugins",
+      name: "ignorePermissionForDeviceChangedEvent",
       initial: false,
     },
     {
@@ -442,6 +459,11 @@
       name: "forceZeroLayoutHeight",
       initial: false,
       invalidate: ["ViewportDescription"],
+    },
+
+    {
+      name: "scaleAllFontsIfNoMetaTextScaleTag",
+      initial: false,
     },
 
     {
@@ -1089,6 +1111,15 @@
       type: "bool",
     },
 
+    // Holds the browser's theme color to be used to render root non-overlay
+    // Fluent scrollbars. Stored from an SkColor as ARGB.
+    {
+      name: "rootScrollbarThemeColor",
+      initial: "std::nullopt",
+      invalidate: ["Paint"],
+      type: "std::optional<SkColor>",
+    },
+
     // The preferred color scheme set by the user's browser settings. The
     // variable follows the browser's color mode setting unless a browser theme
     // (custom or not) is defined, in which case the color scheme is set to the
@@ -1191,6 +1222,10 @@
     {
       name: "selectionClipboardBufferAvailable",
       initial: false,
+    },
+    {
+      name: "middleClickPasteAllowed",
+      initial: true
     },
     {
       name: "accessibilityIncludeSvgGElement",

@@ -11,7 +11,7 @@ distributed to end-users through one or more distribution methods.
 ## `isolated-app:` Scheme
 
 Isolated Web Apps are served from an `isolated-app:`
-(`chrome::kIsolatedAppScheme`) scheme. [This
+(`webapps::kIsolatedAppScheme`) scheme. [This
 explainer](https://github.com/WICG/isolated-web-apps/blob/main/Scheme.md)
 provides more details. The scheme is registered in `ChromeContentClient`.
 
@@ -41,7 +41,6 @@ content from an Isolated Web App:
 6. The validity of the Integrity Block is verified by
    `IsolatedWebAppValidator::ValidateIntegrityBlock`. This includes a check on
    whether the browser trusts the public key(s) used to sign the Web Bundle.
-   TODO(crbug.com/40239530): Not yet implemented.
 7. If the Integrity Block is valid, then:
    - On non-ChromeOS: The signatures contained in the Isolated Web App are
      verified using `web_package::SignedWebBundleSignatureVerifier`.

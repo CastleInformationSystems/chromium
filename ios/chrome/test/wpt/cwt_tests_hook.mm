@@ -2,15 +2,24 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+// clang-format off
+#import "ios/chrome/app/tests_hook.h"
+// clang-format on
+
 #import "base/time/time.h"
+#import "components/commerce/core/shopping_service.h"
 #import "components/feature_engagement/public/feature_activation.h"
 #import "components/signin/internal/identity_manager/profile_oauth2_token_service_delegate.h"
-#import "ios/chrome/app/tests_hook.h"
+#import "ios/chrome/browser/shared/public/snackbar/snackbar_constants.h"
 #import "ios/chrome/test/wpt/cwt_constants.h"
 #import "ios/chrome/test/wpt/cwt_webdriver_app_interface.h"
 #import "ios/third_party/edo/src/Service/Sources/EDOHostService.h"
 
 namespace tests_hook {
+
+bool DisableGeminiEligibilityCheck() {
+  return false;
+}
 
 bool DisableAppGroupAccess() {
   return true;
@@ -36,7 +45,7 @@ bool DisableGeolocation() {
 bool DisablePromoManagerDisplayingPromo() {
   return true;
 }
-bool DisableUpgradeSigninPromo() {
+bool DisableFullscreenSigninPromo() {
   return true;
 }
 bool DisableUpdateService() {
@@ -49,6 +58,13 @@ bool DelayAppLaunchPromos() {
 bool NeverPurgeDiscardedSessionsData() {
   return false;
 }
+
+bool ShouldLoadMinimalAppUI() {
+  return false;
+}
+
+void LoadMinimalAppUI(UIWindow* window) {}
+
 std::unique_ptr<ProfileOAuth2TokenService> GetOverriddenTokenService(
     PrefService* user_prefs,
     std::unique_ptr<ProfileOAuth2TokenServiceDelegate> delegate) {
@@ -70,12 +86,17 @@ std::unique_ptr<tab_groups::TabGroupSyncService> CreateTabGroupSyncService(
     ProfileIOS* profile) {
   return nullptr;
 }
+std::unique_ptr<commerce::ShoppingService> CreateShoppingService(
+    ProfileIOS* profile) {
+  return nullptr;
+}
 void DataSharingServiceHooks(
     data_sharing::DataSharingService* data_sharing_service) {}
 std::unique_ptr<ShareKitService> CreateShareKitService(
     data_sharing::DataSharingService* data_sharing_service,
     collaboration::CollaborationService* collaboration_service,
-    tab_groups::TabGroupSyncService* sync_service) {
+    tab_groups::TabGroupSyncService* sync_service,
+    TabGroupService* tab_group_service) {
   return nullptr;
 }
 std::unique_ptr<password_manager::BulkLeakCheckServiceInterface>
@@ -107,10 +128,6 @@ base::TimeDelta PasswordCheckMinimumDuration() {
   return base::Seconds(0);
 }
 
-base::TimeDelta GetOverriddenSnackbarDuration() {
-  return base::Seconds(0);
-}
-
 std::unique_ptr<drive::DriveService> GetOverriddenDriveService() {
   return nullptr;
 }
@@ -119,13 +136,39 @@ feature_engagement::FeatureActivation FETDemoModeOverride() {
   return feature_engagement::FeatureActivation::AllEnabled();
 }
 
-void WipeProfileIfRequested(int argc, char* argv[]) {
+void WipeProfileIfRequested(base::span<const char* const> args) {
   // Do nothing.
 }
 
 base::TimeDelta
 GetOverriddenDelayForRequestingTurningOnCredentialProviderExtension() {
   return base::Seconds(0);
+}
+
+base::TimeDelta GetSnackbarMessageDuration() {
+  return kSnackbarMessageDuration;
+}
+
+std::optional<base::TimeDelta> GetOverrideInfobarDuration() {
+  return std::nullopt;
+}
+
+UIImage* GetPHPickerViewControllerImage() {
+  return nil;
+}
+
+std::unique_ptr<AimEligibilityService> CreateAimEligibilityService(
+    ProfileIOS* profile) {
+  return nullptr;
+}
+
+std::unique_ptr<contextual_search::ContextualSearchService>
+CreateContextualSearchService(ProfileIOS* profile) {
+  return nullptr;
+}
+
+void InjectFakeTabsInBrowser(Browser* browser) {
+  // No-op for CWT tests.
 }
 
 }  // namespace tests_hook

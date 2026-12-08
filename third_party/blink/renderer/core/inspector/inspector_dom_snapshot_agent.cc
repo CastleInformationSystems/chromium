@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/inspector/inspector_dom_snapshot_agent.h"
 
+#include "third_party/blink/renderer/bindings/core/v8/capture_source_location.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/core/css/css_computed_style_declaration.h"
 #include "third_party/blink/renderer/core/css/parser/css_property_parser.h"
@@ -44,7 +45,6 @@
 #include "third_party/blink/renderer/core/paint/paint_layer_paint_order_iterator.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/platform/bindings/thread_debugger.h"
-#include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "v8/include/v8-inspector.h"
 
 namespace blink {
@@ -105,7 +105,7 @@ String GetOriginUrl(const Node* node) {
   if (!isolate || !isolate->InContext() || !debugger)
     return String();
   v8::HandleScope handleScope(isolate);
-  String url = GetCurrentScriptUrl(isolate);
+  String url = CaptureCurrentScriptUrl(isolate);
   if (!url.empty())
     return url;
   // If we did not get anything from the sync stack, let's try the slow
@@ -168,7 +168,7 @@ class DOMTreeIterator {
 
  private:
   Node* current_;
-  WTF::Vector<int> path_to_current_node_;
+  Vector<int> path_to_current_node_;
 };
 
 }  // namespace
@@ -285,7 +285,6 @@ protocol::Response InspectorDOMSnapshotAgent::captureSnapshot(
     std::unique_ptr<protocol::Array<String>>* strings) {
   // This function may kick the layout, but external clients may call this
   // function outside of the layout phase.
-  FontCachePurgePreventer fontCachePurgePreventer;
 
   auto* main_window = inspected_frames_->Root()->DomWindow();
   if (!main_window)
@@ -573,7 +572,7 @@ void InspectorDOMSnapshotAgent::VisitNode(Node* node,
       SetRare(nodes->getPseudoType(nullptr), index,
               InspectorDOMAgent::ProtocolPseudoElementType(
                   element->GetPseudoIdForStyling()));
-      if (auto tag = To<PseudoElement>(element)->view_transition_name()) {
+      if (auto tag = To<PseudoElement>(element)->GetPseudoArgument()) {
         SetRare(nodes->getPseudoIdentifier(nullptr), index, tag);
       }
     }
@@ -593,7 +592,8 @@ void InspectorDOMSnapshotAgent::VisitPseudoElements(
     InspectorContrast& contrast) {
   for (PseudoId pseudo_id :
        {kPseudoIdFirstLetter, kPseudoIdCheckMark, kPseudoIdBefore,
-        kPseudoIdAfter, kPseudoIdPickerIcon, kPseudoIdMarker}) {
+        kPseudoIdAfter, kPseudoIdPickerIcon, kPseudoIdInterestHint,
+        kPseudoIdMarker}) {
     if (Node* pseudo_node = parent->GetPseudoElement(pseudo_id))
       VisitNode(pseudo_node, parent_index, contrast);
   }
@@ -706,7 +706,7 @@ int InspectorDOMSnapshotAgent::BuildLayoutTreeNode(
   layout_tree_snapshot->getText()->emplace_back(AddString(text));
 
   if (node->GetPseudoIdForStyling()) {
-    // For pseudo elements, visit the children of the layout object.
+    // For pseudo-elements, visit the children of the layout object.
     // Combinding ::before { content: 'hello' } and ::first-letter would produce
     // two boxes for the ::before node, one for 'hello' and one for 'ello'.
     for (LayoutObject* child = layout_object->SlowFirstChild(); child;

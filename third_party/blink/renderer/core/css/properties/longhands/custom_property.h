@@ -22,7 +22,7 @@ class PropertyRegistry;
 // TODO(andruud): Move functionality from Variable to here, and eventually
 // remove Variable.
 class CORE_EXPORT CustomProperty : public Variable {
-  DISALLOW_NEW();
+  STACK_ALLOCATED();
 
  public:
   CustomProperty() = default;
@@ -42,7 +42,7 @@ class CORE_EXPORT CustomProperty : public Variable {
   // Never used.
   const CSSValue* ParseSingleValue(CSSParserTokenStream&,
                                    const CSSParserContext&,
-                                   const CSSParserLocalContext&) const override;
+                                   CSSParserLocalContext&) const override;
 
   // The custom property is parsed according to the registered syntax (if
   // available).
@@ -51,7 +51,7 @@ class CORE_EXPORT CustomProperty : public Variable {
   // original_text, not a token stream.
   const CSSValue* Parse(StringView,
                         const CSSParserContext&,
-                        const CSSParserLocalContext&) const;
+                        CSSParserLocalContext&) const;
 
   const CSSValue* CSSValueFromComputedStyleInternal(
       const ComputedStyle&,
@@ -69,8 +69,6 @@ class CORE_EXPORT CustomProperty : public Variable {
   // https://drafts.css-houdini.org/css-properties-values-api-1/#universal-syntax-definition
   bool HasUniversalSyntax() const;
 
-  void Trace(Visitor* visitor) const { visitor->Trace(registration_); }
-
  private:
   CustomProperty(const AtomicString& name,
                  const PropertyRegistration* registration);
@@ -78,10 +76,10 @@ class CORE_EXPORT CustomProperty : public Variable {
 
   const CSSValue* ParseUntyped(StringView,
                                const CSSParserContext&,
-                               const CSSParserLocalContext&) const;
+                               CSSParserLocalContext&) const;
 
   AtomicString name_;
-  Member<const PropertyRegistration> registration_;
+  const PropertyRegistration* registration_;
 };
 
 template <>

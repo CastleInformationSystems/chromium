@@ -34,6 +34,7 @@
 #include "services/network/test/mock_devtools_observer.h"
 #include "services/network/test/test_url_loader_client.h"
 #include "services/network/url_loader.h"
+#include "services/network/url_loader_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/origin.h"
@@ -127,7 +128,7 @@ TEST_F(CorsURLLoaderTest, ForbiddenMethods) {
           url::Origin::Create(GURL("https://example.com"));
       ResetFactory(
           url::Origin::Create(GURL("https://example.com")) /* initiator */,
-          mojom::kBrowserProcessId);
+          OriginatingProcessId::browser());
 
       bool expect_allowed = (mode == mojom::RequestMode::kNoCors &&
                              test_case.expect_allowed_for_no_cors);
@@ -192,7 +193,7 @@ TEST_F(CorsURLLoaderTest, NoCorsWithoutInitiator) {
   // `request_initiator`.  A renderer process would have run into NOTREACHED and
   // mojo::ReportBadMessage via InitiatorLockCompatibility::kNoInitiator case in
   // CorsURLLoaderFactory::IsValidRequest.
-  ResetFactory(std::nullopt /* initiator */, mojom::kBrowserProcessId);
+  ResetFactory(std::nullopt /* initiator */, OriginatingProcessId::browser());
 
   ResourceRequest request;
   request.mode = mojom::RequestMode::kNoCors;
@@ -234,7 +235,7 @@ TEST_F(CorsURLLoaderTest, CorsWithoutInitiator) {
 }
 
 TEST_F(CorsURLLoaderTest, NavigateWithoutInitiator) {
-  ResetFactory(std::nullopt /* initiator */, mojom::kBrowserProcessId);
+  ResetFactory(std::nullopt /* initiator */, OriginatingProcessId::browser());
 
   ResourceRequest request;
   request.mode = mojom::RequestMode::kNavigate;
@@ -256,7 +257,7 @@ TEST_F(CorsURLLoaderTest, NavigateWithoutInitiator) {
 }
 
 TEST_F(CorsURLLoaderTest, NavigateWithEarlyHints) {
-  ResetFactory(std::nullopt /* initiator */, mojom::kBrowserProcessId);
+  ResetFactory(std::nullopt /* initiator */, OriginatingProcessId::browser());
 
   ResourceRequest request;
   request.mode = mojom::RequestMode::kNavigate;
@@ -488,7 +489,7 @@ TEST_F(CorsURLLoaderTest, CorsEnabledSameCustomSchemeRequest) {
   // Scheme check can be skipped via the factory params.
   ResetFactoryParams factory_params;
   factory_params.skip_cors_enabled_scheme_check = true;
-  ResetFactory(url::Origin::Create(origin), mojom::kBrowserProcessId,
+  ResetFactory(url::Origin::Create(origin), OriginatingProcessId::browser(),
                factory_params);
 
   // "Access-Control-Allow-Origin: *" accepts the custom scheme.
@@ -1208,8 +1209,8 @@ TEST_F(CorsURLLoaderTest, OriginAccessList_Allowed) {
 
   // Adds an entry to allow the cross origin request beyond the CORS
   // rules.
-  AddAllowListEntryForOrigin(url::Origin::Create(origin), url.scheme(),
-                             url.host(),
+  AddAllowListEntryForOrigin(url::Origin::Create(origin), url.GetScheme(),
+                             url.GetHost(),
                              mojom::CorsDomainMatchMode::kDisallowSubdomains);
 
   CreateLoaderAndStart(origin, url, mojom::RequestMode::kCors);
@@ -1242,7 +1243,8 @@ TEST_F(CorsURLLoaderTest, OriginAccessList_IsolatedWorldOrigin) {
   factory_params.ignore_isolated_world_origin = false;
   ResetFactory(main_world_origin, kRendererProcessId, factory_params);
 
-  AddAllowListEntryForOrigin(isolated_world_origin, url.scheme(), url.host(),
+  AddAllowListEntryForOrigin(isolated_world_origin, url.GetScheme(),
+                             url.GetHost(),
                              mojom::CorsDomainMatchMode::kDisallowSubdomains);
 
   ResourceRequest request;
@@ -1286,10 +1288,11 @@ TEST_F(CorsURLLoaderTest, OriginAccessList_IsolatedWorldOrigin_Redirect) {
   factory_params.ignore_isolated_world_origin = false;
   ResetFactory(main_world_origin, kRendererProcessId, factory_params);
 
-  AddAllowListEntryForOrigin(isolated_world_origin, url.scheme(), url.host(),
+  AddAllowListEntryForOrigin(isolated_world_origin, url.GetScheme(),
+                             url.GetHost(),
                              mojom::CorsDomainMatchMode::kDisallowSubdomains);
-  AddAllowListEntryForOrigin(isolated_world_origin, new_url.scheme(),
-                             new_url.host(),
+  AddAllowListEntryForOrigin(isolated_world_origin, new_url.GetScheme(),
+                             new_url.GetHost(),
                              mojom::CorsDomainMatchMode::kDisallowSubdomains);
 
   ResourceRequest request;
@@ -1338,7 +1341,8 @@ TEST_F(CorsURLLoaderTest, OriginAccessList_IsolatedWorldOriginIgnored) {
 
   ResetFactory(main_world_origin, kRendererProcessId);
 
-  AddAllowListEntryForOrigin(isolated_world_origin, url.scheme(), url.host(),
+  AddAllowListEntryForOrigin(isolated_world_origin, url.GetScheme(),
+                             url.GetHost(),
                              mojom::CorsDomainMatchMode::kDisallowSubdomains);
 
   ResourceRequest request;
@@ -1368,11 +1372,11 @@ TEST_F(CorsURLLoaderTest, OriginAccessList_Blocked) {
   const GURL origin("https://example.com");
   const GURL url("http://other.example.com/foo.png");
 
-  AddAllowListEntryForOrigin(url::Origin::Create(origin), url.scheme(),
-                             url.host(),
+  AddAllowListEntryForOrigin(url::Origin::Create(origin), url.GetScheme(),
+                             url.GetHost(),
                              mojom::CorsDomainMatchMode::kDisallowSubdomains);
-  AddBlockListEntryForOrigin(url::Origin::Create(origin), url.scheme(),
-                             url.host(),
+  AddBlockListEntryForOrigin(url::Origin::Create(origin), url.GetScheme(),
+                             url.GetHost(),
                              mojom::CorsDomainMatchMode::kDisallowSubdomains);
 
   CreateLoaderAndStart(origin, url, mojom::RequestMode::kCors);
@@ -1396,8 +1400,8 @@ TEST_F(CorsURLLoaderTest, OriginAccessList_NoCors) {
 
   // Adds an entry to allow the cross origin request without using
   // CORS.
-  AddAllowListEntryForOrigin(url::Origin::Create(origin), url.scheme(),
-                             url.host(),
+  AddAllowListEntryForOrigin(url::Origin::Create(origin), url.GetScheme(),
+                             url.GetHost(),
                              mojom::CorsDomainMatchMode::kDisallowSubdomains);
 
   CreateLoaderAndStart(origin, url, mojom::RequestMode::kNoCors);
@@ -1423,8 +1427,8 @@ TEST_F(CorsURLLoaderTest, OriginAccessList_POST) {
 
   // Adds an entry to allow the cross origin request beyond the CORS
   // rules.
-  AddAllowListEntryForOrigin(url::Origin::Create(origin), url.scheme(),
-                             url.host(),
+  AddAllowListEntryForOrigin(url::Origin::Create(origin), url.GetScheme(),
+                             url.GetHost(),
                              mojom::CorsDomainMatchMode::kDisallowSubdomains);
 
   ResourceRequest request;
@@ -1779,7 +1783,7 @@ TEST_F(CorsURLLoaderTest, SameOriginCredentialsModeWithoutInitiator) {
   // `request_initiator`.  A renderer process would have run into NOTREACHED and
   // mojo::ReportBadMessage via InitiatorLockCompatibility::kNoInitiator case in
   // CorsURLLoaderFactory::IsValidRequest.
-  ResetFactory(std::nullopt /* initiator */, mojom::kBrowserProcessId);
+  ResetFactory(std::nullopt /* initiator */, OriginatingProcessId::browser());
 
   ResourceRequest request;
   request.mode = mojom::RequestMode::kNoCors;
@@ -1802,7 +1806,7 @@ TEST_F(CorsURLLoaderTest, SameOriginCredentialsModeWithoutInitiator) {
 }
 
 TEST_F(CorsURLLoaderTest, SameOriginCredentialsModeOnNavigation) {
-  ResetFactory(std::nullopt /* initiator */, mojom::kBrowserProcessId);
+  ResetFactory(std::nullopt /* initiator */, OriginatingProcessId::browser());
 
   ResourceRequest request;
   request.mode = mojom::RequestMode::kNavigate;
@@ -1826,7 +1830,7 @@ TEST_F(CorsURLLoaderTest, SameOriginCredentialsModeOnNavigation) {
 }
 
 TEST_F(CorsURLLoaderTest, OmitCredentialsModeOnNavigation) {
-  ResetFactory(std::nullopt /* initiator */, mojom::kBrowserProcessId);
+  ResetFactory(std::nullopt /* initiator */, OriginatingProcessId::browser());
 
   ResourceRequest request;
   request.mode = mojom::RequestMode::kNavigate;
@@ -2238,7 +2242,7 @@ TEST_F(CorsURLLoaderTest, NetLogCrossOriginSimpleRequest) {
 
 TEST_F(CorsURLLoaderTest, NetLogPreflightMissingAllowOrigin) {
   auto initiator = url::Origin::Create(GURL("https://foo.example"));
-  ResetFactory(initiator, mojom::kBrowserProcessId);
+  ResetFactory(initiator, OriginatingProcessId::browser());
 
   ResourceRequest request;
   request.method = "PUT";
@@ -2270,7 +2274,7 @@ TEST_F(CorsURLLoaderTest, NetLogPreflightMissingAllowOrigin) {
 
 TEST_F(CorsURLLoaderTest, NetLogPreflightMethodDisallowed) {
   auto initiator = url::Origin::Create(GURL("https://foo.example"));
-  ResetFactory(initiator, mojom::kBrowserProcessId);
+  ResetFactory(initiator, OriginatingProcessId::browser());
 
   ResourceRequest request;
   request.method = "PUT";
@@ -2310,7 +2314,7 @@ TEST_F(CorsURLLoaderTest, NetLogPreflightMethodDisallowed) {
 
 TEST_F(CorsURLLoaderTest, NetLogPreflightNetError) {
   auto initiator = url::Origin::Create(GURL("https://foo.example"));
-  ResetFactory(initiator, mojom::kBrowserProcessId);
+  ResetFactory(initiator, OriginatingProcessId::browser());
 
   ResourceRequest request;
   request.method = "PUT";
@@ -2336,7 +2340,7 @@ TEST_F(CorsURLLoaderTest, NetLogPreflightNetError) {
 
 TEST_F(CorsURLLoaderTest, PreflightMissingAllowOrigin) {
   auto initiator = url::Origin::Create(GURL("https://foo.example"));
-  ResetFactory(initiator, mojom::kBrowserProcessId);
+  ResetFactory(initiator, OriginatingProcessId::browser());
 
   ResourceRequest request;
   request.method = "PUT";
@@ -2388,41 +2392,137 @@ TEST_F(CorsURLLoaderTest, NonBrowserNavigationRedirect) {
                           "should not call FollowRedirect"));
 }
 
-TEST_F(CorsURLLoaderTest, PrivateNetworkAccessTargetAddressSpaceCheck) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      features::kPrivateNetworkAccessPermissionPrompt);
+// Test that in manual redirect mode with empty destination (i.e., fetch()),
+// non-HTTP(S) redirect URLs are censored to "data:," for security.
+TEST_F(CorsURLLoaderTest, ManualRedirectCensorsUnsafeSchemes) {
+  struct TestCase {
+    std::string_view redirect_url;
+    std::string_view expected_url;
+  };
+  static constexpr TestCase kTestCases[] = {
+      // HTTP(S) URLs pass through unchanged.
+      {"https://other.example.com/bar.png",
+       "https://other.example.com/bar.png"},
+      {"http://other.example.com/bar.png", "http://other.example.com/bar.png"},
+      // All non-HTTP(S) URLs are censored to "data:," for security.
+      {"data:text/html,hello", "data:,"},
+      {"file:///etc/passwd", "data:,"},
+      {"javascript:alert(1)", "data:,"},
+  };
 
-  auto initiator = url::Origin::Create(GURL("https://foo.example"));
-  ResetFactoryParams factory_params;
-  factory_params.is_trusted = true;
-  factory_params.client_security_state = mojom::ClientSecurityState::New();
-  factory_params.client_security_state->is_web_secure_context = true;
-  ResetFactory(initiator, mojom::kBrowserProcessId, factory_params);
+  const GURL origin_url("https://example.com");
+  const url::Origin origin = url::Origin::Create(origin_url);
+  const GURL url("https://example.com/foo.png");
+
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(test_case.redirect_url);
+    ResetFactory(origin, kRendererProcessId);
+
+    ResourceRequest request;
+    request.url = url;
+    request.request_initiator = origin;
+    request.mode = mojom::RequestMode::kCors;
+    request.redirect_mode = mojom::RedirectMode::kManual;
+    // destination defaults to kEmpty, which identifies this as a fetch() call.
+    // This triggers URL censoring for non-HTTP(S) redirects.
+    CreateLoaderAndStart(request);
+    RunUntilCreateLoaderAndStartCalled();
+
+    NotifyLoaderClientOnReceiveRedirect(
+        CreateRedirectInfo(302, "GET", GURL(test_case.redirect_url)));
+    RunUntilRedirectReceived();
+
+    EXPECT_TRUE(client().has_received_redirect());
+    EXPECT_EQ(client().redirect_info().new_url, GURL(test_case.expected_url));
+    ClearHasReceivedRedirect();
+  }
+}
+
+// Test that manual redirect mode with non-empty destination (i.e., navigations)
+// does NOT censor URLs.
+// Note: In practice, URLRequest would reject a redirect to file:// before
+// reaching CorsURLLoader. This test exercises the CorsURLLoader code path
+// in isolation to verify it doesn't incorrectly apply censoring.
+TEST_F(CorsURLLoaderTest, ManualRedirectWithoutFlagDoesNotCensor) {
+  const GURL url("https://example.com/foo.png");
+  const GURL file_redirect("file:///etc/passwd");
+
+  ResetFactory(std::nullopt, OriginatingProcessId::browser());
 
   ResourceRequest request;
-  request.mode = mojom::RequestMode::kCors;
-  request.required_ip_address_space = mojom::IPAddressSpace::kPrivate;
-  request.target_ip_address_space = mojom::IPAddressSpace::kPrivate;
-  request.url = GURL("http://foo.example/");
-  request.request_initiator = initiator;
-  request.trusted_params = ResourceRequest::TrustedParams();
-  request.trusted_params->client_security_state =
-      mojom::ClientSecurityState::New();
-  request.trusted_params->client_security_state->is_web_secure_context = true;
-
-  BadMessageTestHelper bad_message_helper;
+  request.url = url;
+  request.request_initiator = std::nullopt;
+  request.mode = mojom::RequestMode::kNavigate;
+  request.redirect_mode = mojom::RedirectMode::kManual;
+  request.destination = mojom::RequestDestination::kDocument;
+  request.navigation_redirect_chain.push_back(request.url);
   CreateLoaderAndStart(request);
   RunUntilCreateLoaderAndStartCalled();
 
-  EXPECT_EQ(client().completion_status().error_code, net::OK);
+  NotifyLoaderClientOnReceiveRedirect(
+      CreateRedirectInfo(302, "GET", file_redirect));
+  RunUntilRedirectReceived();
+
+  EXPECT_TRUE(client().has_received_redirect());
+  // With non-empty destination (navigation), URL should NOT be censored.
+  EXPECT_EQ(client().redirect_info().new_url, file_redirect);
+}
+
+// Test that service worker pass-through navigations (renderer process with
+// kNavigate mode and kManual redirect) DO censor non-HTTP(S) redirect URLs.
+// This prevents a compromised renderer from observing unsafe redirect targets
+// via the IPC redirect info.
+TEST_F(CorsURLLoaderTest,
+       ManualRedirectCensorsUnsafeSchemesForServiceWorkerNavigation) {
+  const GURL url("https://example.com/page");
+  const url::Origin origin = url::Origin::Create(url);
+
+  struct TestCase {
+    std::string_view redirect_url;
+    std::string_view expected_url;
+  };
+  static constexpr TestCase kTestCases[] = {
+      // HTTP(S) URLs pass through unchanged.
+      {"https://other.example.com/page2", "https://other.example.com/page2"},
+      {"http://other.example.com/page2", "http://other.example.com/page2"},
+      // Non-HTTP(S) URLs are censored to "data:," for security.
+      {"data:text/html,hello", "data:,"},
+      {"file:///etc/passwd", "data:,"},
+  };
+
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(test_case.redirect_url);
+    // Use renderer process ID to simulate a service worker pass-through.
+    ResetFactory(origin, kRendererProcessId);
+
+    ResourceRequest request;
+    request.url = url;
+    request.request_initiator = origin;
+    request.mode = mojom::RequestMode::kNavigate;
+    request.redirect_mode = mojom::RedirectMode::kManual;
+    request.destination = mojom::RequestDestination::kDocument;
+    request.navigation_redirect_chain.push_back(request.url);
+    CreateLoaderAndStart(request);
+    RunUntilCreateLoaderAndStartCalled();
+
+    NotifyLoaderClientOnReceiveRedirect(
+        CreateRedirectInfo(302, "GET", GURL(test_case.redirect_url)));
+    RunUntilRedirectReceived();
+
+    EXPECT_TRUE(client().has_received_redirect());
+    EXPECT_EQ(client().redirect_info().new_url, GURL(test_case.expected_url));
+    ClearHasReceivedRedirect();
+  }
 }
 
 class StorageAccessHeadersCorsURLLoaderTest : public CorsURLLoaderTest {
  public:
   StorageAccessHeadersCorsURLLoaderTest() : CorsURLLoaderTest() {
-    feature_list_.InitAndEnableFeature(
-        network::features::kStorageAccessHeaders);
+    feature_list_.InitWithFeatures(
+        {// TODO(crbug.com/382291442): Remove features when launched.
+         network::features::kPopulatePermissionsPolicyOnRequest,
+         network::features::kStorageAccessHeadersRespectPermissionsPolicy},
+        {});
 
     ResetFactoryParams factory_params;
     factory_params.is_trusted = true;
@@ -2437,10 +2537,11 @@ class StorageAccessHeadersCorsURLLoaderTest : public CorsURLLoaderTest {
         .GetStorageAccessStatus(
             request.url, request.site_for_cookies,
             request.trusted_params->isolation_info.top_frame_origin(),
-            URLLoader::CalculateCookieSettingOverrides(
+            url_loader_util::CalculateCookieSettingOverrides(
                 /*factory_overrides=*/net::CookieSettingOverrides(),
                 /*devtools_overrides=*/net::CookieSettingOverrides(), request,
-                /*emit_metrics=*/false));
+                /*emit_metrics=*/false),
+            /*cookie_partition_key=*/std::nullopt, request.permissions_policy);
   }
 
   ResourceRequest CreateNoCorsResourceRequest(
@@ -2459,6 +2560,15 @@ class StorageAccessHeadersCorsURLLoaderTest : public CorsURLLoaderTest {
     request.method = "GET";
     request.site_for_cookies = site_for_cookies;
     request.url = url;
+    request.permissions_policy = *PermissionsPolicy::CreateFromParentPolicy(
+        /*parent_policy=*/nullptr,
+        /*header_policy=*/
+        {{{mojom::PermissionsPolicyFeature::kStorageAccessAPI,
+           /*allowed_origins=*/{},
+           /*self_if_matches=*/std::nullopt,
+           /*matches_all_origins=*/true,
+           /*matches_opaque_src=*/false}}},
+        /*container_policy=*/{}, url::Origin::Create(url));
     request.request_initiator =
         initiator.has_value() ? initiator.value() : kInitiator;
     request.trusted_params = ResourceRequest::TrustedParams();
@@ -2574,7 +2684,7 @@ TEST_F(StorageAccessHeadersCorsURLLoaderTest,
        ResourceRequestParamsActivateAccess) {
   ResetFactoryParams factory_params;
   factory_params.is_trusted = true;
-  url::Origin initiator = url::Origin::Create(GURL("https://sub.example.com"));
+  url::Origin initiator = url::Origin::Create(kUrl);
   ResetFactory(initiator, kRendererProcessId, factory_params);
   network_context()->cookie_manager()->BlockThirdPartyCookies(true);
   base::test::TestFuture<void> future;
@@ -2600,8 +2710,8 @@ TEST_F(StorageAccessHeadersCorsURLLoaderTest,
   // The status is active because this is a cross-site context, cross-site
   // cookies are blocked, there's a matching STORAGE_ACCESS grant that could
   // allow access, the caller is opting to use that permission via
-  // `storage_access_api_status`, *and* the request initiator is same-site with
-  // the target URL.
+  // `storage_access_api_status`, *and* the request initiator is same-origin
+  // with the target URL.
   ASSERT_EQ(ComputeStorageAccessStatus(request),
             net::cookie_util::StorageAccessStatus::kActive);
 

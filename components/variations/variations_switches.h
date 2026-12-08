@@ -18,9 +18,11 @@ extern const char kDisableFieldTrialTestingConfig[];
 COMPONENT_EXPORT(VARIATIONS)
 extern const char kDisableVariationsSafeMode[];
 COMPONENT_EXPORT(VARIATIONS)
+extern const char kDisableVariationsSeedFetch[];
+COMPONENT_EXPORT(VARIATIONS)
 extern const char kDisableVariationsSeedFetchThrottling[];
 COMPONENT_EXPORT(VARIATIONS)
-extern const char kEnableBenchmarking[];
+extern const char kEnableBenchmarkingApi[];
 COMPONENT_EXPORT(VARIATIONS)
 extern const char kEnableFieldTrialTestingConfig[];
 COMPONENT_EXPORT(VARIATIONS)
@@ -31,6 +33,8 @@ COMPONENT_EXPORT(VARIATIONS)
 extern const char kForceVariationIds[];
 COMPONENT_EXPORT(VARIATIONS)
 extern const char kForceDisableVariationIds[];
+COMPONENT_EXPORT(VARIATIONS)
+extern const char kVariationsSeedCorpus[];
 COMPONENT_EXPORT(VARIATIONS)
 extern const char kVariationsSeedVersion[];
 COMPONENT_EXPORT(VARIATIONS)

@@ -14,6 +14,7 @@
 #include "base/scoped_observation.h"
 #include "components/collaboration/internal/messaging/configuration.h"
 #include "components/collaboration/internal/messaging/data_sharing_change_notifier.h"
+#include "components/collaboration/internal/messaging/instant_message_processor.h"
 #include "components/collaboration/internal/messaging/storage/messaging_backend_store.h"
 #include "components/collaboration/internal/messaging/tab_group_change_notifier.h"
 #include "components/collaboration/public/messaging/message.h"
@@ -47,6 +48,7 @@ class MessagingBackendServiceImpl : public MessagingBackendService,
       std::unique_ptr<TabGroupChangeNotifier> tab_group_change_notifier,
       std::unique_ptr<DataSharingChangeNotifier> data_sharing_change_notifier,
       std::unique_ptr<MessagingBackendStore> messaging_backend_store,
+      std::unique_ptr<InstantMessageProcessor> instant_message_processor,
       tab_groups::TabGroupSyncService* tab_group_sync_service,
       data_sharing::DataSharingService* data_sharing_service,
       signin::IdentityManager* identity_manager);
@@ -62,19 +64,18 @@ class MessagingBackendServiceImpl : public MessagingBackendService,
   bool IsInitialized() override;
   std::vector<PersistentMessage> GetMessagesForTab(
       tab_groups::EitherTabID tab_id,
-      std::optional<PersistentNotificationType> type) override;
+      PersistentNotificationType type) override;
   std::vector<PersistentMessage> GetMessagesForGroup(
       tab_groups::EitherGroupID group_id,
-      std::optional<PersistentNotificationType> type) override;
+      PersistentNotificationType type) override;
   std::vector<PersistentMessage> GetMessages(
-      std::optional<PersistentNotificationType> type) override;
+      PersistentNotificationType type) override;
   std::vector<ActivityLogItem> GetActivityLog(
       const ActivityLogQueryParams& params) override;
   void ClearDirtyTabMessagesForGroup(
       const data_sharing::GroupId& collaboration_group_id) override;
-  void ClearPersistentMessage(
-      const base::Uuid& message_id,
-      std::optional<PersistentNotificationType> type) override;
+  void ClearPersistentMessage(const base::Uuid& message_id,
+                              PersistentNotificationType type) override;
   void RemoveMessages(const std::vector<base::Uuid>& message_ids) override;
   void AddActivityLogForTesting(
       data_sharing::GroupId collaboration_id,
@@ -96,28 +97,28 @@ class MessagingBackendServiceImpl : public MessagingBackendService,
   void OnTabRemoved(tab_groups::SavedTabGroupTab removed_tab,
                     tab_groups::TriggerSource source,
                     bool is_selected) override;
-  void OnTabUpdated(const tab_groups::SavedTabGroupTab& updated_tab,
+  void OnTabUpdated(const tab_groups::SavedTabGroupTab& before,
+                    const tab_groups::SavedTabGroupTab& after,
                     tab_groups::TriggerSource source,
                     bool is_selected) override;
   void OnTabSelectionChanged(const tab_groups::LocalTabID& tab_id,
                              bool is_selected) override;
+  void OnTabLastSeenTimeChanged(const base::Uuid& tab_id,
+                                tab_groups::TriggerSource source) override;
   void OnTabGroupOpened(const tab_groups::SavedTabGroup& tab_group) override;
   void OnTabGroupClosed(const tab_groups::SavedTabGroup& tab_group) override;
 
   // DataSharingChangeNotifier::Observer.
   void OnDataSharingChangeNotifierInitialized() override;
-  void OnGroupAdded(const data_sharing::GroupId& group_id,
-                    const std::optional<data_sharing::GroupData>& group_data,
-                    const base::Time& event_time) override;
-  void OnGroupRemoved(const data_sharing::GroupId& group_id,
-                      const std::optional<data_sharing::GroupData>& group_data,
-                      const base::Time& event_time) override;
   void OnGroupMemberAdded(const data_sharing::GroupData& group_data,
                           const GaiaId& member_gaia_id,
                           const base::Time& event_time) override;
   void OnGroupMemberRemoved(const data_sharing::GroupData& group_data,
                             const GaiaId& member_gaia_id,
                             const base::Time& event_time) override;
+
+  static std::u16string GetTruncatedTabTitleForTesting(
+      const std::u16string& original_title);
 
  private:
   void OnStoreInitialized(bool success);
@@ -130,15 +131,14 @@ class MessagingBackendServiceImpl : public MessagingBackendService,
   // given user.
   std::optional<std::string> GetDisplayNameForUserInGroup(
       const data_sharing::GroupId& group_id,
-      const GaiaId& gaia_id,
-      const std::optional<data_sharing::GroupData>& group_data,
-      const std::optional<collaboration_pb::Message>& db_message);
+      const GaiaId& gaia_id);
 
   // Converts a stored message to an ActivityLogItem for display. Some events
   // should not be part of the activity log and for those std::nullopt is
   // return.
   std::optional<ActivityLogItem> ConvertMessageToActivityLogItem(
-      const collaboration_pb::Message& message);
+      const collaboration_pb::Message& message,
+      bool is_tab_activity);
 
   // Looks for the related collaboration GroupId for the given tab, using the
   // information available in the tab group sync service.
@@ -156,9 +156,9 @@ class MessagingBackendServiceImpl : public MessagingBackendService,
       const collaboration_pb::Message& message,
       const std::optional<tab_groups::SavedTabGroup>& tab_group);
 
-  // Tries to retrieve the correct tab group based on data in the Message.
-  std::optional<tab_groups::SavedTabGroup> GetTabGroupFromMessage(
-      const collaboration_pb::Message& message);
+  // Tries to retrieve the tab group from CollaborationId.
+  std::optional<tab_groups::SavedTabGroup> GetTabGroupFromCollaborationId(
+      const std::string& collaboration_id);
 
   // Uses the available data to look up a GroupMember.
   std::optional<data_sharing::GroupMember> GetGroupMemberFromGaiaId(
@@ -178,14 +178,14 @@ class MessagingBackendServiceImpl : public MessagingBackendService,
   std::vector<PersistentMessage> ConvertMessagesToPersistentMessages(
       const std::vector<collaboration_pb::Message>& messages,
       DirtyType lookup_dirty_type,
-      const std::optional<PersistentNotificationType>& type);
+      PersistentNotificationType type);
 
   // Convert a single stored Message to PersistentMessages. Each stored message
   // may result in multiple PersistentMessages, e.g. both CHIP and DIRTY_TAB.
   std::vector<PersistentMessage> ConvertMessageToPersistentMessages(
       const collaboration_pb::Message& message,
       DirtyType lookup_dirty_type,
-      const std::optional<PersistentNotificationType>& type,
+      PersistentNotificationType type,
       bool allow_dirty_tab_group_message);
 
   // Creates a PersistentMessage based on the provided information.
@@ -193,7 +193,7 @@ class MessagingBackendServiceImpl : public MessagingBackendService,
       const collaboration_pb::Message& message,
       const std::optional<tab_groups::SavedTabGroup>& tab_group,
       const std::optional<tab_groups::SavedTabGroupTab>& tab,
-      const std::optional<PersistentNotificationType>& type);
+      PersistentNotificationType type);
 
   InstantMessage CreateInstantMessage(
       const collaboration_pb::Message& message,
@@ -269,6 +269,10 @@ class MessagingBackendServiceImpl : public MessagingBackendService,
   // data sharing service.
   DataSharingChangeNotifier::FlushCallback data_sharing_flush_callback_;
 
+  // Queues and processes instant messages. Invokes the delegate to ask UI to
+  // show the instant message.
+  std::unique_ptr<InstantMessageProcessor> instant_message_processor_;
+
   // Service providing information about tabs and tab groups.
   raw_ptr<tab_groups::TabGroupSyncService> tab_group_sync_service_;
 
@@ -277,10 +281,6 @@ class MessagingBackendServiceImpl : public MessagingBackendService,
 
   // Service providing information about sign in.
   raw_ptr<signin::IdentityManager> identity_manager_;
-
-  // The single delegate for when we need to inform the UI about instant
-  // (one-off) messages.
-  raw_ptr<InstantMessageDelegate> instant_message_delegate_;
 
   // The list of observers for any changes to persistent messages.
   base::ObserverList<PersistentMessageObserver> persistent_message_observers_;

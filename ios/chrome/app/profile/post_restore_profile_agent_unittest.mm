@@ -35,8 +35,7 @@ namespace {
 const char kFakePreRestoreAccountEmail[] = "person@example.org";
 
 // Creates a mock PromosManager.
-std::unique_ptr<KeyedService> CreateMockPromosManager(
-    web::BrowserState* context) {
+std::unique_ptr<KeyedService> CreateMockPromosManager(ProfileIOS* profile) {
   return std::make_unique<NiceMock<MockPromosManager>>();
 }
 
@@ -66,6 +65,8 @@ class PostRestoreProfileAgentTest : public PlatformTest {
     [profile_state_ addAgent:profile_agent_];
   }
 
+  ~PostRestoreProfileAgentTest() override { profile_state_.profile = nullptr; }
+
   void TriggerProfileStateChange() {
     [profile_agent_ profileState:profile_state_
         didTransitionToInitStage:ProfileInitStage::kProfileLoaded
@@ -90,7 +91,8 @@ class PostRestoreProfileAgentTest : public PlatformTest {
         FakeSystemIdentityManager::FromSystemIdentityManager(
             GetApplicationContext()->GetSystemIdentityManager());
     system_identity_manager->AddIdentity(fake_identity);
-    auth_service_->SignIn(fake_identity, signin_metrics::AccessPoint::kUnknown);
+    auth_service_->SignIn(fake_identity,
+                          signin_metrics::AccessPoint::kStartPage);
   }
 
   PrefService* pref_service() { return profile_.get()->GetPrefs(); }

@@ -15,11 +15,11 @@ import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import androidx.annotation.Nullable;
-
 import org.jni_zero.CalledByNative;
 import org.jni_zero.NativeMethods;
 
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.components.autofill.payments.CardDetail;
 import org.chromium.components.autofill.payments.LegalMessageLine;
@@ -30,10 +30,10 @@ import org.chromium.components.infobars.InfoBarLayout;
 import org.chromium.ui.UiUtils;
 
 import java.util.ArrayList;
-import java.util.LinkedList;
 import java.util.List;
 
 /** An infobar for saving credit card information. */
+@NullMarked
 public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
 
     private final @Nullable String mAccountFooterEmail;
@@ -41,11 +41,10 @@ public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
     private final long mNativeAutofillSaveCardInfoBar;
     private final List<CardDetail> mCardDetails = new ArrayList<>();
     private int mIconDrawableId = -1;
-    private String mTitleText;
-    private String mDescriptionText;
-    private boolean mIsGooglePayBrandingEnabled;
-    private final LinkedList<LegalMessageLine> mLegalMessageLines =
-            new LinkedList<LegalMessageLine>();
+    private final String mTitleText;
+    private @Nullable String mDescriptionText;
+    private final boolean mIsChromeBrandingEnabled;
+    private final List<LegalMessageLine> mLegalMessageLines = new ArrayList<>();
 
     /**
      * Creates a new instance of the infobar.
@@ -57,10 +56,11 @@ public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
      * @param linkText Link text to display in addition to the message.
      * @param buttonOk String to display on the OK button.
      * @param buttonCancel String to display on the Cancel button.
-     * @param accountFooterEmail The email to be shown on the footer, or null. The footer is
-     * only shown if both this and |accountFooterAvatar| are provided.
-     * @param accountFooterAvatar The avatar to be shown on the footer, or null. The footer is
-     * only shown if both this and |accountFooterEmail| are provided.
+     * @param isChromeBrandingEnabled Whether Google Chrome branding is enabled for the build.
+     * @param accountFooterEmail The email to be shown on the footer, or null. The footer is only
+     *     shown if both this and |accountFooterAvatar| are provided.
+     * @param accountFooterAvatar The avatar to be shown on the footer, or null. The footer is only
+     *     shown if both this and |accountFooterEmail| are provided.
      */
     private AutofillSaveCardInfoBar(
             long nativeAutofillSaveCardInfoBar,
@@ -70,15 +70,15 @@ public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
             String linkText,
             String buttonOk,
             String buttonCancel,
-            boolean isGooglePayBrandingEnabled,
+            boolean isChromeBrandingEnabled,
             @Nullable String accountFooterEmail,
             @Nullable Bitmap accountFooterAvatar) {
-        // If Google Pay branding is enabled, no icon is specified here; it is rather added in
+        // If Google Chrome branding is enabled, no icon is specified here; it is rather added in
         // |createContent|. This hides the ImageView that normally shows the icon and gets rid of
         // the left padding of the infobar content.
         super(
-                isGooglePayBrandingEnabled ? 0 : iconId,
-                isGooglePayBrandingEnabled ? 0 : R.color.infobar_icon_drawable_color,
+                isChromeBrandingEnabled ? 0 : iconId,
+                isChromeBrandingEnabled ? 0 : R.color.infobar_icon_drawable_color,
                 iconBitmap,
                 message,
                 linkText,
@@ -86,7 +86,7 @@ public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
                 buttonCancel);
         mIconDrawableId = iconId;
         mTitleText = message;
-        mIsGooglePayBrandingEnabled = isGooglePayBrandingEnabled;
+        mIsChromeBrandingEnabled = isChromeBrandingEnabled;
         mNativeAutofillSaveCardInfoBar = nativeAutofillSaveCardInfoBar;
         mAccountFooterEmail = accountFooterEmail;
         mAccountFooterAvatar = accountFooterAvatar;
@@ -102,10 +102,11 @@ public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
      * @param linkText Link text to display in addition to the message.
      * @param buttonOk String to display on the OK button.
      * @param buttonCancel String to display on the Cancel button.
-     * @param accountFooterEmail The email to be shown on the footer, or null. The footer is
-     * only shown if both this and |accountFooterAvatar| are provided.
-     * @param accountFooterAvatar The avatar to be shown on the footer, or null. The footer is
-     * only shown if both this and |accountFooterEmail| are provided.
+     * @param isChromeBrandingEnabled Whether Google Chrome branding is enabled for the build.
+     * @param accountFooterEmail The email to be shown on the footer, or null. The footer is only
+     *     shown if both this and |accountFooterAvatar| are provided.
+     * @param accountFooterAvatar The avatar to be shown on the footer, or null. The footer is only
+     *     shown if both this and |accountFooterEmail| are provided.
      * @return A new instance of the infobar.
      */
     @CalledByNative
@@ -117,7 +118,7 @@ public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
             String linkText,
             String buttonOk,
             String buttonCancel,
-            boolean isGooglePayBrandingEnabled,
+            boolean isChromeBrandingEnabled,
             @Nullable String accountFooterEmail,
             @Nullable Bitmap accountFooterAvatar) {
         return new AutofillSaveCardInfoBar(
@@ -128,7 +129,7 @@ public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
                 linkText,
                 buttonOk,
                 buttonCancel,
-                isGooglePayBrandingEnabled,
+                isChromeBrandingEnabled,
                 accountFooterEmail,
                 accountFooterAvatar);
     }
@@ -174,16 +175,19 @@ public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
      */
     @CalledByNative
     private void addLinkToLastLegalMessageLine(int start, int end, String url) {
-        mLegalMessageLines.getLast().links.add(new LegalMessageLine.Link(start, end, url));
+        mLegalMessageLines
+                .get(mLegalMessageLines.size() - 1)
+                .links
+                .add(new LegalMessageLine.Link(start, end, url));
     }
 
     @Override
     public void createContent(InfoBarLayout layout) {
         super.createContent(layout);
 
-        // If Google Pay branding is enabled, add both the icon and the title message to the message
-        // container, since no icon was added to the ImageView that normally shows the icon.
-        if (mIsGooglePayBrandingEnabled) {
+        // If Google Chrome branding is enabled, add both the icon and the title message to the
+        // message container, since no icon was added to the ImageView that normally shows the icon.
+        if (mIsChromeBrandingEnabled) {
             UiUtils.removeViewFromParent(layout.getMessageTextView());
             layout.getMessageLayout().addIconTitle(mIconDrawableId, mTitleText);
         }
@@ -212,9 +216,7 @@ public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
                             public void onClick(View view) {
                                 AutofillSaveCardInfoBarJni.get()
                                         .onLegalMessageLinkClicked(
-                                                mNativeAutofillSaveCardInfoBar,
-                                                AutofillSaveCardInfoBar.this,
-                                                link.url);
+                                                mNativeAutofillSaveCardInfoBar, link.url);
                             }
                         },
                         link.start,
@@ -251,7 +253,6 @@ public class AutofillSaveCardInfoBar extends ConfirmInfoBar {
 
     @NativeMethods
     interface Natives {
-        void onLegalMessageLinkClicked(
-                long nativeAutofillSaveCardInfoBar, AutofillSaveCardInfoBar caller, String url);
+        void onLegalMessageLinkClicked(long nativeAutofillSaveCardInfoBar, String url);
     }
 }

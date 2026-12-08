@@ -7,8 +7,8 @@
 #import <map>
 #import <string_view>
 
-#import "base/containers/contains.h"
 #import "base/json/json_reader.h"
+#import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/uuid.h"
@@ -41,23 +41,17 @@ autofill::FieldType FieldTypeFromString(std::string_view str, NSError** error) {
   // creating the recipe either type can be returned from predictions.
   // Therefore, store both in this map.
   if (string_to_field_type_map.empty()) {
-    for (size_t i = autofill::NO_SERVER_DATA;
-         i < autofill::MAX_VALID_FIELD_TYPE; ++i) {
-      autofill::FieldType field_type(static_cast<autofill::FieldType>(i));
-      string_to_field_type_map[autofill::FieldTypeToStringView(field_type)] =
-          field_type;
+    for (autofill::FieldType ft : autofill::FieldTypeSet::all()) {
+      string_to_field_type_map[autofill::FieldTypeToStringView(ft)] = ft;
     }
 
-    for (size_t i = static_cast<size_t>(autofill::HtmlFieldType::kUnspecified);
-         i <= static_cast<size_t>(autofill::HtmlFieldType::kMaxValue); ++i) {
-      autofill::AutofillType autofill_type(
-          static_cast<autofill::HtmlFieldType>(i));
-      string_to_field_type_map[autofill_type.ToStringView()] =
-          autofill_type.GetStorableType();
+    for (autofill::HtmlFieldType hft : autofill::HtmlFieldTypeSet::all()) {
+      string_to_field_type_map[autofill::FieldTypeToStringView(hft)] =
+          autofill::HtmlFieldTypeToBestCorrespondingFieldType(hft);
     }
   }
 
-  if (!base::Contains(string_to_field_type_map, str)) {
+  if (!string_to_field_type_map.contains(str)) {
     NSString* error_description = [NSString
         stringWithFormat:@"Unable to recognize autofill field type %@!",
                          base::SysUTF8ToNSString(str)];
@@ -77,7 +71,7 @@ autofill::FieldType FieldTypeFromString(std::string_view str, NSError** error) {
 //   { "type": "NAME_LAST", "value": "Yumizuka" },
 //  ],
 NSError* PrepareAutofillProfileWithValues(
-    const base::Value::List* autofill_profile) {
+    const base::ListValue* autofill_profile) {
   if (!autofill_profile) {
     return testing::NSErrorWithLocalizedDescription(
         @"Unable to find autofill profile in parsed JSON value.");
@@ -92,7 +86,7 @@ NSError* PrepareAutofillProfileWithValues(
   // For each type-value dictionary in the autofill profile list, validate it,
   // then add it to the appropriate profile.
   for (const auto& profile_list_item : *autofill_profile) {
-    const base::Value::Dict* entry = profile_list_item.GetIfDict();
+    const base::DictValue* entry = profile_list_item.GetIfDict();
     if (!entry) {
       return testing::NSErrorWithLocalizedDescription(
           @"Failed to extract an entry!");
@@ -157,7 +151,8 @@ NSError* PrepareAutofillProfileWithValues(
 
 + (NSError*)setAutofillAutomationProfile:(NSString*)profileJSON {
   std::optional<base::Value> readResult =
-      base::JSONReader::Read(base::SysNSStringToUTF8(profileJSON));
+      base::JSONReader::Read(base::SysNSStringToUTF8(profileJSON),
+                             base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (!readResult.has_value()) {
     return testing::NSErrorWithLocalizedDescription(
         @"Unable to parse JSON string in app side.");
@@ -165,7 +160,7 @@ NSError* PrepareAutofillProfileWithValues(
 
   base::Value recipeRoot = std::move(readResult).value();
 
-  const base::Value::List* autofillProfile =
+  const base::ListValue* autofillProfile =
       recipeRoot.GetDict().FindList("autofillProfile");
   return PrepareAutofillProfileWithValues(autofillProfile);
 }

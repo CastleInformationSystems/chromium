@@ -34,6 +34,10 @@
 @synthesize subject;
 @synthesize sharedItem = _sharedItem;
 
+- (NSString*)menuItemTitle {
+  return @"Test";
+}
+
 - (void)performWithItems:(NSArray*)items {
   self.sharedItem = items.firstObject;
 }
@@ -51,6 +55,10 @@ MockSharingService* MakeMockSharingService() {
 }
 }  // namespace
 
+@interface ShareMenuController (ExposedForTesting)
+- (NSMenuItem*)menuItemForService:(NSSharingService*)service;
+@end
+
 class ShareMenuControllerTest : public InProcessBrowserTest {
  public:
   ShareMenuControllerTest() = default;
@@ -67,32 +75,18 @@ class ShareMenuControllerTest : public InProcessBrowserTest {
   }
 
  protected:
-  // Create a menu item for |service| and trigger it using
-  // the target/action of real menu items created by
-  // |controller_|
+  // Create a menu item for `service` and trigger it using the target/action of
+  // real menu items created by `controller_`.
   void PerformShare(NSSharingService* service) {
-    NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Share"];
-
-    [controller_ menuNeedsUpdate:menu];
-
-    NSMenuItem* mock_menu_item = [[NSMenuItem alloc] initWithTitle:@"test"
-                                                            action:nil
-                                                     keyEquivalent:@""];
-    mock_menu_item.representedObject = service;
-
-    NSMenuItem* first_menu_item = [menu itemAtIndex:0];
-    id target = first_menu_item.target;
-    SEL action = first_menu_item.action;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-    [target performSelector:action withObject:mock_menu_item];
-#pragma clang diagnostic pop
+    NSMenuItem* menu_item = [controller_ menuItemForService:service];
+    [NSApp sendAction:menu_item.action to:menu_item.target from:menu_item];
   }
   GURL url_;
   ShareMenuController* __strong controller_;
 };
 
-IN_PROC_BROWSER_TEST_F(ShareMenuControllerTest, PopulatesMenu) {
+// TODO(crbug.com/439676515): Renable this test once the flakiness is addressed.
+IN_PROC_BROWSER_TEST_F(ShareMenuControllerTest, DISABLED_PopulatesMenu) {
   NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Share"];
   NSArray* sharing_services_for_url = [NSSharingService
       sharingServicesForItems:@[ [NSURL URLWithString:@"http://example.com"] ]];
@@ -108,11 +102,17 @@ IN_PROC_BROWSER_TEST_F(ShareMenuControllerTest, PopulatesMenu) {
 
   NSSharingService* reading_list_service = [NSSharingService
       sharingServiceNamed:NSSharingServiceNameAddToSafariReadingList];
+  NSSharingService* email_service =
+      [NSSharingService sharingServiceNamed:NSSharingServiceNameComposeEmail];
 
-  NSUInteger i = 0;
+  // The email menu item doesn't use the share system.
+  NSUInteger i = 1;
   // Ensure there's a menu item for each service besides reading list.
   for (NSSharingService* service in sharing_services_for_url) {
     if ([service isEqual:reading_list_service]) {
+      continue;
+    }
+    if ([service isEqual:email_service]) {
       continue;
     }
     NSMenuItem* menu_item = [menu itemAtIndex:i];
@@ -215,7 +215,8 @@ IN_PROC_BROWSER_TEST_F(ShareMenuControllerTest, MenuHasKeyEquivalent) {
                            (menuHasKeyEquivalent:forEvent:target:action:)]);
 
   // Ensure that calling |menuHasKeyEquivalent:...| the first time populates the
-  // menu.
+  // menu. It should only populate the static "Email Link" item to avoid
+  // blocking on sharing service lookup.
   NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Share"];
   EXPECT_EQ(menu.numberOfItems, 0);
   NSEvent* event = cocoa_test_event_utils::KeyEventWithKeyCode(
@@ -227,7 +228,8 @@ IN_PROC_BROWSER_TEST_F(ShareMenuControllerTest, MenuHasKeyEquivalent) {
                                         forEvent:event
                                           target:&ignored_target
                                           action:&ignored_action]);
-  EXPECT_GT([menu numberOfItems], 0);
+  EXPECT_EQ([menu numberOfItems], 1);
+  EXPECT_EQ([[menu itemAtIndex:0] action], @selector(emailLink:));
 
   NSMenuItem* item = [menu itemAtIndex:0];
   // |menuHasKeyEquivalent:....| shouldn't populate the menu after the first

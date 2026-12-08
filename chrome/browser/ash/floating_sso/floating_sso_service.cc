@@ -11,12 +11,11 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/values.h"
-#include "base/version_info/channel.h"
 #include "chrome/browser/ash/floating_sso/cookie_sync_conversions.h"
 #include "chrome/browser/ash/floating_sso/floating_sso_sync_bridge.h"
 #include "chrome/browser/ash/floating_workspace/floating_workspace_util.h"
-#include "chrome/common/channel_info.h"
 #include "chrome/common/pref_names.h"
+#include "chromeos/constants/pref_names.h"
 #include "components/google/core/common/google_util.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
@@ -29,15 +28,11 @@ namespace ash::floating_sso {
 
 namespace {
 
-bool IsGoogleCookie(const net::CanonicalCookie& cookie) {
-  GURL cookie_domain_url = net::cookie_util::CookieOriginToURL(
-      cookie.Domain(), cookie.SecureAttribute());
-
+bool IsGoogleUrl(const GURL& url) {
   return google_util::IsGoogleDomainUrl(
-             cookie_domain_url, google_util::ALLOW_SUBDOMAIN,
+             url, google_util::ALLOW_SUBDOMAIN,
              google_util::ALLOW_NON_STANDARD_PORTS) ||
-         google_util::IsYoutubeDomainUrl(cookie_domain_url,
-                                         google_util::ALLOW_SUBDOMAIN,
+         google_util::IsYoutubeDomainUrl(url, google_util::ALLOW_SUBDOMAIN,
                                          google_util::ALLOW_NON_STANDARD_PORTS);
 }
 
@@ -66,7 +61,7 @@ void FloatingSsoService::Shutdown() {
 
 void FloatingSsoService::RegisterPolicyListeners() {
   pref_change_registrar_->Add(
-      ::prefs::kFloatingSsoEnabled,
+      chromeos::prefs::kFloatingSsoEnabled,
       base::BindRepeating(&FloatingSsoService::StartOrStop,
                           base::Unretained(this)));
   pref_change_registrar_->Add(
@@ -99,9 +94,9 @@ void FloatingSsoService::UpdateUrlMatchers() {
   block_url_matcher_ = std::make_unique<url_matcher::URLMatcher>();
   except_url_matcher_ = std::make_unique<url_matcher::URLMatcher>();
 
-  const base::Value::List& blocklist =
+  const base::ListValue& blocklist =
       prefs_->GetList(::prefs::kFloatingSsoDomainBlocklist);
-  const base::Value::List& blocklist_exceptions =
+  const base::ListValue& blocklist_exceptions =
       prefs_->GetList(::prefs::kFloatingSsoDomainBlocklistExceptions);
 
   if (!blocklist.empty()) {
@@ -131,18 +126,8 @@ void FloatingSsoService::StartOrStop() {
 }
 
 bool FloatingSsoService::IsFloatingSsoEnabled() {
-  // The feature is restricted to Beta users for the initial testing
-  // period. Unknown channel is added to support test execution in CQ,
-  // where tests are run on non-branded builds.
-  // TODO(crbug.com/379092376): remove this once Floating SSO is out of beta.
-  version_info::Channel channel = chrome::GetChannel();
-  if (channel != version_info::Channel::BETA &&
-      channel != version_info::Channel::DEV &&
-      channel != version_info::Channel::UNKNOWN) {
-    return false;
-  }
   // Check FloatingSsoEnabled policy.
-  if (!prefs_->GetBoolean(::prefs::kFloatingSsoEnabled)) {
+  if (!prefs_->GetBoolean(chromeos::prefs::kFloatingSsoEnabled)) {
     return false;
   }
   // Check SyncDisabled policy (it maps to kSyncManaged pref).
@@ -163,6 +148,14 @@ void FloatingSsoService::RunWhenCookiesAreReady(base::OnceClosure callback) {
   } else {
     on_no_changes_in_progress_callback_ = std::move(callback);
   }
+}
+
+void FloatingSsoService::RunWhenCookiesAreReadyOnFirstSync(
+    base::OnceClosure callback) {
+  // base::Unretained() is safe since `bridge_` is owned by `this`.
+  bridge_->SetOnMergeFullSyncDataCallback(
+      base::BindOnce(&FloatingSsoService::RunWhenCookiesAreReady,
+                     base::Unretained(this), std::move(callback)));
 }
 
 void FloatingSsoService::MarkToNotOverride(const net::CanonicalCookie& cookie) {
@@ -207,27 +200,12 @@ void FloatingSsoService::OnCookieChange(const net::CookieChangeInfo& change) {
   if (!ShouldSyncCookie(cookie)) {
     return;
   }
-  std::optional<sync_pb::CookieSpecifics> sync_specifics = ToSyncProto(cookie);
-  if (!sync_specifics.has_value()) {
-    return;
-  }
 
-  const auto& in_store_specifics = bridge_->CookieSpecificsInStore();
   switch (change.cause) {
-    case net::CookieChangeCause::INSERTED: {
-      // Check if an identical cookie already exists in the bridge's store,
-      // to avoid sending no-op changes to sync.
-      if (auto it = in_store_specifics.find(sync_specifics->unique_key());
-          it != in_store_specifics.end()) {
-        const sync_pb::CookieSpecifics& local_specifics = it->second;
-        std::unique_ptr<net::CanonicalCookie> in_store_cookie =
-            FromSyncProto(local_specifics);
-        if (in_store_cookie &&
-            in_store_cookie->HasEquivalentDataMembers(cookie)) {
-          break;
-        }
-      }
-      bridge_->AddOrUpdateCookie(sync_specifics.value());
+    case net::CookieChangeCause::INSERTED:
+    case net::CookieChangeCause::INSERTED_NO_CHANGE_OVERWRITE:
+    case net::CookieChangeCause::INSERTED_NO_VALUE_CHANGE_OVERWRITE: {
+      bridge_->AddOrUpdateCookie(cookie);
       break;
     }
     // All cases below correspond to deletion of a cookie. When intention is to
@@ -240,12 +218,7 @@ void FloatingSsoService::OnCookieChange(const net::CookieChangeInfo& change) {
     case net::CookieChangeCause::EXPIRED:
     case net::CookieChangeCause::EVICTED:
     case net::CookieChangeCause::EXPIRED_OVERWRITE:
-      // Check if the key is present in the bridge's store, to avoid sending
-      // no-op changes to sync.
-      if (auto it = in_store_specifics.find(sync_specifics->unique_key());
-          it != in_store_specifics.end()) {
-        bridge_->DeleteCookie(sync_specifics.value().unique_key());
-      }
+      bridge_->DeleteCookie(cookie);
       break;
   }
 }
@@ -301,12 +274,7 @@ void FloatingSsoService::OnCookiesLoaded(const net::CookieList& cookies) {
     if (!ShouldSyncCookie(cookie)) {
       continue;
     }
-    std::optional<sync_pb::CookieSpecifics> sync_specifics =
-        ToSyncProto(cookie);
-    if (!sync_specifics.has_value()) {
-      continue;
-    }
-    bridge_->AddOrUpdateCookie(sync_specifics.value());
+    bridge_->AddOrUpdateCookie(cookie);
   }
 }
 
@@ -319,30 +287,44 @@ bool FloatingSsoService::ShouldSyncCookie(
   if (cookie.SourceType() != net::CookieSourceType::kHTTP) {
     return false;
   }
-  // Filter out session cookies (except when Floating Workspace is enabled).
-  if (!cookie.IsPersistent() &&
-      !ash::floating_workspace_util::IsFloatingWorkspaceV2Enabled()) {
+
+  if (!cookie.IsPersistent() && !ShouldSyncSessionCookies()) {
     return false;
   }
 
+  const GURL cookie_domain_url = net::cookie_util::CookieOriginToURL(
+      cookie.Domain(), cookie.SecureAttribute());
+  return ShouldSyncCookiesForUrl(cookie_domain_url);
+}
+
+bool FloatingSsoService::ShouldSyncSessionCookies() const {
+  const PrefService::Preference* session_cookies_pref =
+      prefs_->FindPreference(::prefs::kFloatingSsoSessionCookiesIncluded);
+
+  // If the pref is null or the policy isn't managed, the FWS logic applies.
+  // Otherwise, the FloatingSsoSessionCookiesIncluded policy value directly
+  // determines if session cookies are synced, overriding any FWS logic.
+  if (session_cookies_pref && session_cookies_pref->IsManaged()) {
+    return session_cookies_pref->GetValue()->GetBool();
+  }
+
+  return ash::floating_workspace_util::IsFloatingWorkspaceV2Enabled();
+}
+
+bool FloatingSsoService::ShouldSyncCookiesForUrl(const GURL& url) const {
   // Filter out Google cookies.
-  if (IsGoogleCookie(cookie)) {
+  if (IsGoogleUrl(url)) {
     return false;
   }
-
   // Filter out policy-blocked URLs.
-  if (!IsDomainAllowed(cookie)) {
+  if (!IsDomainAllowed(url)) {
     return false;
   }
-
   return true;
 }
 
-bool FloatingSsoService::IsDomainAllowed(
-    const net::CanonicalCookie& cookie) const {
-  GURL cookie_domain_url = net::cookie_util::CookieOriginToURL(
-      cookie.Domain(), cookie.SecureAttribute());
-  bool is_excepted = !except_url_matcher_->MatchURL(cookie_domain_url).empty();
+bool FloatingSsoService::IsDomainAllowed(const GURL& url) const {
+  bool is_excepted = !except_url_matcher_->MatchURL(url).empty();
 
   // Exception list takes precedence.
   if (is_excepted) {
@@ -350,7 +332,7 @@ bool FloatingSsoService::IsDomainAllowed(
   }
 
   // The domain is not blocked if it doesn't have matches in the blocklist.
-  return block_url_matcher_->MatchURL(cookie_domain_url).empty();
+  return block_url_matcher_->MatchURL(url).empty();
 }
 
 void FloatingSsoService::OnCookieSet(net::CookieAccessResult result) {

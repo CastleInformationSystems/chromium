@@ -7,10 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
@@ -18,27 +18,31 @@
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_renderer_host.h"
+#include "content/public/test/test_utils.h"
+#include "content/test/test_content_browser_client.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/system/message_pipe.h"
 #include "skia/ext/skia_utils_base.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "third_party/blink/public/mojom/tokens/tokens.mojom-forward.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/clipboard_buffer.h"
 #include "ui/base/clipboard/clipboard_format_type.h"
+#include "ui/base/clipboard/clipboard_monitor.h"
 #include "ui/base/clipboard/custom_data_helper.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/clipboard/test/test_clipboard.h"
 #include "ui/base/data_transfer_policy/data_transfer_policy_controller.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/image/image_unittest_util.h"
 #include "ui/gfx/skia_util.h"
@@ -48,6 +52,26 @@ namespace ui {
 class DataTransferEndpoint;
 }
 namespace content {
+
+// Custom ContentBrowserClient for testing clipboard paste permissions.
+class ClipboardPasteAllowedBrowserClient : public TestContentBrowserClient {
+ public:
+  ClipboardPasteAllowedBrowserClient() = default;
+  ~ClipboardPasteAllowedBrowserClient() override = default;
+
+  void set_is_clipboard_paste_allowed(bool allowed) {
+    is_clipboard_paste_allowed_ = allowed;
+  }
+
+  // ContentBrowserClient:
+  bool IsClipboardPasteAllowed(
+      content::RenderFrameHost* render_frame_host) override {
+    return is_clipboard_paste_allowed_;
+  }
+
+ private:
+  bool is_clipboard_paste_allowed_ = true;
+};
 
 class ClipboardHostImplTest : public RenderViewHostTestHarness {
  protected:
@@ -61,6 +85,17 @@ class ClipboardHostImplTest : public RenderViewHostTestHarness {
     RenderViewHostTestHarness::SetUp();
     SetContents(CreateTestWebContents());
     NavigateAndCommit(GURL("https://google.com/"));
+    ClipboardHostImpl::Create(web_contents()->GetPrimaryMainFrame(),
+                              remote_.BindNewPipeAndPassReceiver());
+  }
+
+  void NavigateAndCreateClipboardHostImpl(const GURL& url) {
+    if (remote_.is_bound()) {
+      remote_.reset();
+    }
+    NavigateAndCommit(url);
+    // Recreating this after navigation is necessary because we usually change
+    // RFH on navigation and clipboard host is bound to RFH.
     ClipboardHostImpl::Create(web_contents()->GetPrimaryMainFrame(),
                               remote_.BindNewPipeAndPassReceiver());
   }
@@ -109,15 +144,16 @@ TEST_F(ClipboardHostImplTest, SimpleImage_ReadPng) {
       ui::ClipboardFormatType::PngType(), ui::ClipboardBuffer::kCopyPaste,
       /*data_dst=*/nullptr));
 
-  std::vector<uint8_t> png =
-      ui::clipboard_test_util::ReadPng(system_clipboard());
+  std::vector<uint8_t> png = ui::clipboard_test_util::ReadPng(
+      system_clipboard(), ui::ClipboardBuffer::kCopyPaste,
+      /*data_dst=*/nullptr);
   SkBitmap actual = gfx::PNGCodec::Decode(png);
   ASSERT_TRUE(!actual.isNull());
   EXPECT_TRUE(gfx::BitmapsAreEqual(bitmap, actual));
 }
 
 TEST_F(ClipboardHostImplTest, DoesNotCacheClipboard) {
-  ui::ClipboardSequenceNumberToken unused_sequence_number;
+  absl::uint128 unused_sequence_number;
   mojo_clipboard()->GetSequenceNumber(ui::ClipboardBuffer::kCopyPaste,
                                       &unused_sequence_number);
 
@@ -163,8 +199,36 @@ TEST_F(ClipboardHostImplTest, ReadAvailableTypes_TextUriList) {
       IsFormatAvailable(ui::ClipboardFormatType::DataTransferCustomType()));
   EXPECT_TRUE(IsFormatAvailable(ui::ClipboardFormatType::PlainTextType()));
   mojo_clipboard()->ReadAvailableTypes(ui::ClipboardBuffer::kCopyPaste, &types);
-  EXPECT_TRUE(base::Contains(types, u"text/plain"));
-  EXPECT_TRUE(base::Contains(types, u"text/uri-list"));
+  EXPECT_TRUE(std::ranges::contains(types, u"text/plain"));
+  EXPECT_TRUE(std::ranges::contains(types, u"text/uri-list"));
+}
+
+TEST_F(ClipboardHostImplTest, GetSequenceNumber) {
+  NavigateAndCreateClipboardHostImpl(GURL("https://google.com/"));
+  absl::uint128 id1;
+  mojo_clipboard()->GetSequenceNumber(ui::ClipboardBuffer::kCopyPaste, &id1);
+
+  // Writing to the clipboard should change the sequence number and thus the ID.
+  const SkBitmap kBitmap = gfx::test::CreateBitmap(3, 2);
+  mojo_clipboard()->WriteImage(kBitmap);
+  mojo_clipboard()->CommitWrite();
+  mojo_clipboard().FlushForTesting();
+
+  absl::uint128 id2;
+  mojo_clipboard()->GetSequenceNumber(ui::ClipboardBuffer::kCopyPaste, &id2);
+  EXPECT_NE(id1, id2);
+
+  // The ID should be stable if the clipboard hasn't changed.
+  absl::uint128 id3;
+  mojo_clipboard()->GetSequenceNumber(ui::ClipboardBuffer::kCopyPaste, &id3);
+  EXPECT_EQ(id2, id3);
+
+  NavigateAndCreateClipboardHostImpl(GURL("https://foobar.com/"));
+  // Even though the clipboard contents haven't changed, a different origin
+  // should not have the same sequence number.
+  absl::uint128 id4;
+  mojo_clipboard()->GetSequenceNumber(ui::ClipboardBuffer::kCopyPaste, &id4);
+  EXPECT_NE(id3, id4);
 }
 
 class ClipboardHostImplWriteTest : public RenderViewHostTestHarness {
@@ -212,8 +276,10 @@ class ClipboardHostImplWriteTest : public RenderViewHostTestHarness {
   RenderFrameHost& rfh() { return *web_contents()->GetPrimaryMainFrame(); }
 
   void ValidateClipboardSource() {
-    ClipboardEndpoint source_endpoint =
-        GetSourceClipboardEndpoint(nullptr, ui::ClipboardBuffer::kCopyPaste);
+    base::test::TestFuture<ClipboardEndpoint> future;
+    GetSourceClipboardEndpoint(nullptr, ui::ClipboardBuffer::kCopyPaste,
+                               future.GetCallback());
+    ClipboardEndpoint source_endpoint = future.Take();
     EXPECT_TRUE(source_endpoint.data_transfer_endpoint());
     EXPECT_TRUE(source_endpoint.data_transfer_endpoint()->IsUrlType());
     EXPECT_EQ(source_endpoint.web_contents(),
@@ -227,6 +293,23 @@ class ClipboardHostImplWriteTest : public RenderViewHostTestHarness {
   // lifetime.
   raw_ptr<ClipboardHostImpl> fake_clipboard_host_impl_;
 };
+
+TEST_F(ClipboardHostImplWriteTest, NoSourceWithoutDataWrite) {
+  clipboard_host_impl()->CommitWrite();
+
+  base::test::TestFuture<const std::u16string&> future;
+  clipboard_host_impl()->ReadText(ui::ClipboardBuffer::kCopyPaste,
+                                  future.GetCallback());
+  EXPECT_EQ(u"", future.Take());
+
+  base::test::TestFuture<ClipboardEndpoint> source_future;
+  GetSourceClipboardEndpoint(nullptr, ui::ClipboardBuffer::kCopyPaste,
+                             source_future.GetCallback());
+  ClipboardEndpoint source_endpoint = source_future.Take();
+  EXPECT_FALSE(source_endpoint.data_transfer_endpoint());
+  EXPECT_FALSE(source_endpoint.web_contents());
+  EXPECT_FALSE(source_endpoint.browser_context());
+}
 
 TEST_F(ClipboardHostImplWriteTest, MainFrameURL) {
   GURL gurl1("https://example.com");
@@ -356,8 +439,9 @@ TEST_F(ClipboardHostImplWriteTest, WriteBitmap) {
   clipboard_host_impl()->WriteImage(kBitmap);
   clipboard_host_impl()->CommitWrite();
 
-  std::vector<uint8_t> png =
-      ui::clipboard_test_util::ReadPng(system_clipboard());
+  std::vector<uint8_t> png = ui::clipboard_test_util::ReadPng(
+      system_clipboard(), ui::ClipboardBuffer::kCopyPaste,
+      /*data_dst=*/nullptr);
   SkBitmap actual = gfx::PNGCodec::Decode(png);
   ASSERT_FALSE(actual.isNull());
   EXPECT_TRUE(gfx::BitmapsAreEqual(kBitmap, actual));
@@ -369,8 +453,9 @@ TEST_F(ClipboardHostImplWriteTest, WriteBitmap_Empty) {
   clipboard_host_impl()->WriteImage(SkBitmap());
   clipboard_host_impl()->CommitWrite();
 
-  std::vector<uint8_t> png =
-      ui::clipboard_test_util::ReadPng(system_clipboard());
+  std::vector<uint8_t> png = ui::clipboard_test_util::ReadPng(
+      system_clipboard(), ui::ClipboardBuffer::kCopyPaste,
+      /*data_dst=*/nullptr);
   SkBitmap actual = gfx::PNGCodec::Decode(png);
   EXPECT_TRUE(actual.isNull());
   EXPECT_TRUE(gfx::BitmapsAreEqual(kBitmap, actual));
@@ -462,6 +547,26 @@ class ClipboardHostImplAsyncWriteTest : public RenderViewHostTestHarness {
       }
     }
 
+    void OnCopyCustomFormatAllowedResult(
+        const std::u16string& format,
+        mojo_base::BigBuffer data,
+        const ui::ClipboardFormatType& data_type,
+        const ClipboardPasteData& paste_data,
+        std::optional<std::u16string> replacement_data) override {
+      if (delay_) {
+        // We push this to same queue as other delayed allowed results so
+        // `CallOneDelayedResult()` continues to work.
+        delayed_on_copy_allowed_results_.push(
+            base::BindOnce(&ClipboardHostImpl::OnCopyCustomFormatAllowedResult,
+                           base::Unretained(this), format, std::move(data),
+                           data_type, paste_data, std::move(replacement_data)));
+      } else {
+        ClipboardHostImpl::OnCopyCustomFormatAllowedResult(
+            format, std::move(data), data_type, paste_data,
+            std::move(replacement_data));
+      }
+    }
+
     void CallOneDelayedResult() {
       delay_ = false;
       auto& front = delayed_on_copy_allowed_results_.front();
@@ -499,6 +604,8 @@ class ClipboardHostImplAsyncWriteTest : public RenderViewHostTestHarness {
   ~ClipboardHostImplAsyncWriteTest() override {
     ui::Clipboard::DestroyClipboardForCurrentThread();
   }
+
+  mojo::Remote<blink::mojom::ClipboardHost>& remote() { return remote_; }
 
   AsyncWriteClipboardHostImpl* async_write_clipboard_host_impl() {
     return fake_clipboard_host_impl_;
@@ -738,6 +845,354 @@ TEST_F(ClipboardHostImplAsyncWriteTest, ConcurrentWrites) {
   async_write_clipboard_host_impl()->ReadSvg(ui::ClipboardBuffer::kCopyPaste,
                                              last_svg_future.GetCallback());
   EXPECT_EQ(last_svg_future.Take(), kSvg);
+}
+
+TEST_F(ClipboardHostImplAsyncWriteTest, WriteUnsanitizedCustomFormat) {
+  ui::Clipboard::GetForCurrentThread()->Clear(ui::ClipboardBuffer::kCopyPaste);
+
+  std::string test_data = "test custom format data";
+  // The 'web ' prefix is added by blink and stripped by the browser during
+  // initial parsing.
+  const std::u16string write_format = u"text/custom-format";
+  const std::u16string read_format = u"web text/custom-format";
+  remote()->WriteUnsanitizedCustomFormat(
+      write_format, mojo_base::BigBuffer(base::as_byte_span(test_data)));
+  remote()->CommitWrite();
+  remote().FlushForTesting();
+
+  // Initially empty before policy evaluates.
+  base::test::TestFuture<mojo_base::BigBuffer> pre_policy_future;
+  remote()->ReadUnsanitizedCustomFormat(read_format,
+                                        pre_policy_future.GetCallback());
+  EXPECT_EQ(0u, pre_policy_future.Get().size());
+
+  // Wait for mojo messages to process, then for delayed policy result to
+  // propagate through `CommitWrite()`.
+  async_write_clipboard_host_impl()->CallOneDelayedResult();
+  remote().FlushForTesting();
+
+  base::test::TestFuture<mojo_base::BigBuffer> post_policy_future;
+  remote()->ReadUnsanitizedCustomFormat(read_format,
+                                        post_policy_future.GetCallback());
+  const auto& actual_result = post_policy_future.Get();
+  EXPECT_GT(actual_result.size(), 0u);
+
+  std::string read_string(actual_result.begin(), actual_result.end());
+  EXPECT_EQ(read_string, test_data);
+}
+
+class PolicyBlockBrowserClient : public TestContentBrowserClient {
+ public:
+  PolicyBlockBrowserClient() = default;
+  ~PolicyBlockBrowserClient() override = default;
+
+  void IsClipboardCopyAllowedByPolicy(
+      const ClipboardEndpoint& source,
+      const ui::ClipboardMetadata& metadata,
+      const ClipboardPasteData& data,
+      IsClipboardCopyAllowedCallback callback) override {
+    // Simulate a policy block returning a replacement string.
+    std::optional<std::u16string> replacement_data = u"Policy Blocked";
+    std::move(callback).Run(metadata.format_type, data,
+                            std::move(replacement_data));
+  }
+
+  void IsClipboardPasteAllowedByPolicy(
+      const ClipboardEndpoint& source,
+      const ClipboardEndpoint& destination,
+      const ui::ClipboardMetadata& metadata,
+      ClipboardPasteData data,
+      IsClipboardPasteAllowedCallback callback) override {
+    // Simulate a policy block returning a replacement string.
+    std::optional<ClipboardPasteData> replacement_data(data);
+    replacement_data->text = u"Paste Policy Blocked";
+    std::move(callback).Run(std::move(replacement_data));
+  }
+};
+
+TEST_F(ClipboardHostImplAsyncWriteTest,
+       WriteUnsanitizedCustomFormat_PolicyBlocked) {
+  PolicyBlockBrowserClient browser_client;
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  ui::Clipboard::GetForCurrentThread()->Clear(ui::ClipboardBuffer::kCopyPaste);
+
+  std::string test_data = "test custom format data";
+  // The 'web ' prefix is added by blink and stripped by the browser during
+  // initial parsing, so we use the un-prefixed format for writing to mock a
+  // browser write, but the prefixed format for reading to mock a blink read.
+  const std::u16string write_format = u"text/custom-format";
+  const std::u16string read_format = u"web text/custom-format";
+  remote()->WriteUnsanitizedCustomFormat(
+      write_format, mojo_base::BigBuffer(base::as_byte_span(test_data)));
+  remote()->CommitWrite();
+  remote().FlushForTesting();
+
+  // Wait for mojo messages to process, then for delayed policy result to
+  // propagate through `CommitWrite()`.
+  async_write_clipboard_host_impl()->CallOneDelayedResult();
+  remote().FlushForTesting();
+
+  // Custom format should not be available, and replacement text should be on
+  // clipboard instead.
+  base::test::TestFuture<mojo_base::BigBuffer> future;
+  remote()->ReadUnsanitizedCustomFormat(read_format, future.GetCallback());
+  EXPECT_EQ(0u, future.Get().size());
+
+  base::test::TestFuture<std::u16string> clipboard_text_future;
+  ui::Clipboard::GetForCurrentThread()->ReadText(
+      ui::ClipboardBuffer::kCopyPaste, /*data_dst=*/std::nullopt,
+      clipboard_text_future.GetCallback());
+  EXPECT_EQ(u"Policy Blocked", clipboard_text_future.Get());
+}
+
+TEST_F(ClipboardHostImplAsyncWriteTest,
+       ReadUnsanitizedCustomFormat_PolicyBlocked) {
+  PolicyBlockBrowserClient browser_client;
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  ui::Clipboard::GetForCurrentThread()->Clear(ui::ClipboardBuffer::kCopyPaste);
+
+  std::string test_data = "test custom format data";
+  const std::u16string format = u"text/custom-format";
+
+  // Write directly to the OS clipboard, so we can set up a paste scenario
+  // without triggering the copy mock.
+  {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+    writer.WriteData(format,
+                     mojo_base::BigBuffer(base::as_byte_span(test_data)));
+  }
+
+  // Reading the custom format should be blocked by policy mock. Since custom
+  // formats cannot be string-replaced, the result should simply be an empty
+  // buffer.
+  base::test::TestFuture<mojo_base::BigBuffer> future;
+  remote()->ReadUnsanitizedCustomFormat(format, future.GetCallback());
+
+  EXPECT_EQ(0u, future.Get().size());
+}
+
+class ClipboardHostImplChangeTest : public RenderViewHostTestHarness {
+ protected:
+  ClipboardHostImplChangeTest()
+      : RenderViewHostTestHarness(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
+    scoped_feature_list_.InitAndEnableFeature(
+        features::kPlatformClipboardMonitor);
+    ui::TestClipboard::CreateForCurrentThread();
+  }
+
+  void SetUp() override {
+    RenderViewHostTestHarness::SetUp();
+    SetContents(CreateTestWebContents());
+    NavigateAndCommit(GURL("https://foobar.com/"));
+  }
+
+  void TearDown() override {
+    fake_clipboard_host_impl_ = nullptr;
+    RenderViewHostTestHarness::TearDown();
+  }
+
+  ~ClipboardHostImplChangeTest() override {
+    ui::Clipboard::DestroyClipboardForCurrentThread();
+  }
+
+  // Creates a fake clipboard host if it doesn't exist, or returns the already
+  // created pointer.
+  ClipboardHostImpl* clipboard_host_impl() {
+    if (!fake_clipboard_host_impl_) {
+      fake_clipboard_host_impl_ =
+          new ClipboardHostImpl(*web_contents()->GetPrimaryMainFrame(),
+                                remote_.BindNewPipeAndPassReceiver());
+    }
+    return fake_clipboard_host_impl_;
+  }
+
+ private:
+  mojo::Remote<blink::mojom::ClipboardHost> remote_;
+  // `ClipboardHostImpl` is a `DocumentService` and manages its own
+  // lifetime.
+  raw_ptr<ClipboardHostImpl> fake_clipboard_host_impl_;
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+class MockClipboardListener : public blink::mojom::ClipboardListener {
+ public:
+  MockClipboardListener() = default;
+  ~MockClipboardListener() override = default;
+
+  // Implementation of blink::mojom::ClipboardListener
+  MOCK_METHOD(void,
+              OnClipboardDataChanged,
+              (const std::vector<std::u16string>& types,
+               const absl::uint128& change_id),
+              (override));
+
+  mojo::PendingRemote<blink::mojom::ClipboardListener> GetRemote() {
+    mojo::PendingRemote<blink::mojom::ClipboardListener> remote;
+    receiver_.Bind(remote.InitWithNewPipeAndPassReceiver());
+    return remote;
+  }
+
+  void CloseConnection() { receiver_.reset(); }
+
+ private:
+  mojo::Receiver<blink::mojom::ClipboardListener> receiver_{this};
+};
+
+TEST_F(ClipboardHostImplChangeTest, AddClipboardListener) {
+  // Initially, the clipboard host should not be listening to clipboard changes
+  EXPECT_FALSE(clipboard_host_impl()->listening_to_clipboard_);
+
+  // Create the mock listener and bind it
+  auto mock_listener = std::make_unique<MockClipboardListener>();
+
+  // Set up the expectation that OnClipboardDataChanged will be called once
+  EXPECT_CALL(*mock_listener, OnClipboardDataChanged).Times(1);
+
+  // Add the clipboard listener to the clipboard host
+  clipboard_host_impl()->RegisterClipboardListener(mock_listener->GetRemote());
+
+  // Verify that the class is now listening for clipboard changes
+  EXPECT_TRUE(clipboard_host_impl()->listening_to_clipboard_);
+
+  // Simulate clipboard data change - this should trigger OnClipboardDataChanged
+  ui::ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+
+  // Run message loop to allow mojo communication to complete
+  base::RunLoop().RunUntilIdle();
+}
+
+TEST_F(ClipboardHostImplChangeTest, ClipboardListenerDisconnect) {
+  // Initially, the clipboard host should not be listening to clipboard changes
+  EXPECT_FALSE(clipboard_host_impl()->listening_to_clipboard_);
+
+  // Create the mock listener and bind it
+  auto mock_listener = std::make_unique<MockClipboardListener>();
+
+  // Set up the expectation that OnClipboardDataChanged will not be called
+  EXPECT_CALL(*mock_listener, OnClipboardDataChanged).Times(0);
+
+  // Add the clipboard listener to the clipboard host
+  clipboard_host_impl()->RegisterClipboardListener(mock_listener->GetRemote());
+
+  // Verify that the class is now listening for clipboard changes
+  EXPECT_TRUE(clipboard_host_impl()->listening_to_clipboard_);
+
+  // Close the connection from the client side
+  mock_listener->CloseConnection();
+
+  // Run message loop to allow mojo communication to complete
+  base::RunLoop().RunUntilIdle();
+
+  // Verify that the class is no longer listening for clipboard changes
+  EXPECT_FALSE(clipboard_host_impl()->listening_to_clipboard_);
+
+  // Simulate clipboard data change - this should not trigger
+  // OnClipboardDataChanged
+  ui::ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+
+  // Run message loop again to ensure no pending messages exist
+  base::RunLoop().RunUntilIdle();
+}
+
+TEST_F(ClipboardHostImplTest,
+       ReadUnsanitizedCustomFormat_WithoutUserActivation) {
+  // Setup: Custom browser client that denies clipboard paste
+  ClipboardPasteAllowedBrowserClient browser_client;
+  browser_client.set_is_clipboard_paste_allowed(false);
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  // Write custom format to clipboard
+  std::string test_data = "confidential_custom_data";
+  {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+    writer.WriteData(u"web text/custom",
+                     mojo_base::BigBuffer(base::as_byte_span(test_data)));
+  }
+
+  // Test: Try to read custom format without user activation
+  base::test::TestFuture<mojo_base::BigBuffer> future;
+  mojo_clipboard()->ReadUnsanitizedCustomFormat(u"web text/custom",
+                                                future.GetCallback());
+
+  // Verify: Should return empty buffer due to permission check failure
+  EXPECT_EQ(0u, future.Get().size());
+}
+
+TEST_F(ClipboardHostImplTest,
+       ReadAvailableCustomAndStandardFormats_WithUserActivation) {
+  // Setup: Custom browser client that allows clipboard paste
+  ClipboardPasteAllowedBrowserClient browser_client;
+  browser_client.set_is_clipboard_paste_allowed(true);
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  // Write some standard format data that TestClipboard can handle
+  mojo_clipboard()->WriteText(u"test text");
+  mojo_clipboard()->CommitWrite();
+  base::RunLoop().RunUntilIdle();
+
+  // Test: Read available formats with permission allowed
+  base::test::TestFuture<const std::vector<std::u16string>&> future;
+  mojo_clipboard()->ReadAvailableCustomAndStandardFormats(future.GetCallback());
+
+  // Verify: With permission allowed, the call completes successfully.
+  // TestClipboard should return standard formats like "text/plain".
+  const auto& formats = future.Get();
+  EXPECT_TRUE(std::ranges::contains(formats, u"text/plain"));
+}
+
+TEST_F(ClipboardHostImplTest, ReadUnsanitizedCustomFormat_WithUserActivation) {
+  // Setup: Custom browser client that allows clipboard paste
+  ClipboardPasteAllowedBrowserClient browser_client;
+  browser_client.set_is_clipboard_paste_allowed(true);
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  // Write custom format data using ScopedClipboardWriter which properly
+  // handles web custom format metadata
+  std::string test_data = "test_custom_data";
+  {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+    writer.WriteData(u"text/custom",
+                     mojo_base::BigBuffer(base::as_byte_span(test_data)));
+  }
+
+  // Test: Read custom format with permission allowed
+  // Note: Need to prepend "web " prefix to match how ExtractCustomPlatformNames
+  // works
+  base::test::TestFuture<mojo_base::BigBuffer> future;
+  mojo_clipboard()->ReadUnsanitizedCustomFormat(u"web text/custom",
+                                                future.GetCallback());
+
+  // Verify: With permission allowed, the data should be successfully retrieved
+  const auto& result = future.Get();
+  EXPECT_GT(result.size(), 0u);
+
+  // Verify the content matches what was written
+  std::string retrieved_data(result.begin(), result.end());
+  EXPECT_EQ(retrieved_data, test_data);
+}
+
+TEST_F(ClipboardHostImplTest,
+       ReadAvailableCustomAndStandardFormats_TextWithoutUserActivation) {
+  // Setup: Custom browser client that denies clipboard paste
+  ClipboardPasteAllowedBrowserClient browser_client;
+  browser_client.set_is_clipboard_paste_allowed(false);
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  // Write standard text format to clipboard
+  {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+    writer.WriteText(u"test text");
+  }
+
+  // Test: Try to read available formats without permission
+  base::test::TestFuture<const std::vector<std::u16string>&> future;
+  mojo_clipboard()->ReadAvailableCustomAndStandardFormats(future.GetCallback());
+
+  // Verify: Should return empty vector due to permission check failure
+  EXPECT_EQ(0u, future.Get().size());
 }
 
 }  // namespace content

@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "chrome/test/chromedriver/key_converter.h"
 
@@ -574,8 +570,8 @@ Status ConvertKeysToKeyEvents(const std::u16string& client_keys,
   return Status(kOk);
 }
 
-Status ConvertKeyActionToKeyEvent(const base::Value::Dict& action_object,
-                                  base::Value::Dict& input_state,
+Status ConvertKeyActionToKeyEvent(const base::DictValue& action_object,
+                                  base::DictValue& input_state,
                                   bool is_key_down,
                                   std::vector<KeyEvent>* key_events) {
   const std::string* raw_key = action_object.FindString("value");
@@ -584,8 +580,7 @@ Status ConvertKeyActionToKeyEvent(const base::Value::Dict& action_object,
 
   size_t char_index = 0;
   base_icu::UChar32 code_point;
-  base::ReadUnicodeCharacter(raw_key->c_str(), raw_key->size(), &char_index,
-                             &code_point);
+  base::ReadUnicodeCharacter(*raw_key, &char_index, &code_point);
 
   std::string key;
   if (code_point >= kNormalisedKeyValueBase &&
@@ -596,7 +591,7 @@ Status ConvertKeyActionToKeyEvent(const base::Value::Dict& action_object,
   if (key.size() == 0)
     key = *raw_key;
 
-  base::Value::Dict* pressed = input_state.FindDict("pressed");
+  base::DictValue* pressed = input_state.FindDict("pressed");
   if (!pressed)
     return Status(kUnknownError, "missing 'pressed'");
   bool already_pressed = pressed->contains(key);

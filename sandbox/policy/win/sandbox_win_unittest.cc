@@ -19,6 +19,7 @@
 #include "base/notreached.h"
 #include "base/path_service.h"
 #include "base/scoped_native_library.h"
+#include "base/strings/string_util.h"
 #include "base/test/scoped_amount_of_physical_memory_override.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/types/expected.h"
@@ -64,13 +65,15 @@ class TestTargetConfig : public TargetConfig {
   JobLevel GetJobLevel() const override { return sandbox::JobLevel{}; }
   void SetJobMemoryLimit(size_t memory_limit) override {}
   ResultCode AllowFileAccess(FileSemantics semantics,
-                             const wchar_t* pattern) override {
+                             std::wstring_view pattern) override {
     return SBOX_ALL_OK;
   }
-  ResultCode AllowExtraDll(const wchar_t* path) override { return SBOX_ALL_OK; }
+  ResultCode AllowExtraDll(std::wstring_view path) override {
+    return SBOX_ALL_OK;
+  }
   ResultCode SetFakeGdiInit() override { return SBOX_ALL_OK; }
-  void AddDllToUnload(const wchar_t* dll_name) override {
-    blocklisted_dlls_.push_back(dll_name);
+  void AddDllToUnload(std::wstring_view dll_name) override {
+    blocklisted_dlls_.emplace_back(dll_name);
   }
   const std::vector<std::wstring>& blocklisted_dlls() const {
     return blocklisted_dlls_;
@@ -80,7 +83,7 @@ class TestTargetConfig : public TargetConfig {
   }
   IntegrityLevel GetIntegrityLevel() const override { return IntegrityLevel{}; }
   void SetDelayedIntegrityLevel(IntegrityLevel level) override {}
-  ResultCode SetLowBox(const wchar_t* sid) override { return SBOX_ALL_OK; }
+  ResultCode SetLowBox(base::wcstring_view sid) override { return SBOX_ALL_OK; }
   ResultCode SetProcessMitigations(MitigationFlags flags) override {
     return SBOX_ALL_OK;
   }
@@ -96,7 +99,7 @@ class TestTargetConfig : public TargetConfig {
   void AddKernelObjectToClose(HandleToClose handle_info) override {}
   void SetDisconnectCsrss() override {}
 
-  ResultCode AddAppContainerProfile(const wchar_t* package_name) override {
+  ResultCode AddAppContainerProfile(base::wcstring_view package_name) override {
     app_container_ = AppContainerBase::Open(package_name);
     if (!app_container_) {
       return SBOX_ERROR_CREATE_APPCONTAINER;
@@ -114,6 +117,7 @@ class TestTargetConfig : public TargetConfig {
   void SetFilterEnvironment(bool env) override {}
   bool GetEnvironmentFiltered() override { return false; }
   void SetZeroAppShim() override {}
+  void SetSecurityAttributeName(std::wstring_view name) override {}
 
  private:
   std::vector<std::wstring> blocklisted_dlls_;
@@ -297,7 +301,7 @@ TEST_F(SandboxWinTest, AppContainerCheckProfile) {
         kLpacIdentityServices, kLpacCryptoServices, kLpacChromeInstallFiles,
         kRegistryRead},
        {}},
-      {sandbox::mojom::Sandbox::kWindowsSystemProxyResolver,
+      {sandbox::mojom::Sandbox::kProxyResolver,
        L"S-1-15-2-1733900417-1595997880-1847635518-1308794714-877418578-"
        L"3685220290-3324296907",
        true,
@@ -375,6 +379,12 @@ class TestSandboxDelegate : public SandboxDelegate {
 
   bool CetCompatible() override { return true; }
 
+  bool RestrictCoreSharing() override { return false; }
+
+  std::optional<std::wstring> GetSecurityAttributeName() override {
+    return std::nullopt;
+  }
+
  private:
   sandbox::mojom::Sandbox sandbox_type_;
 };
@@ -445,61 +455,56 @@ TEST_F(SandboxWinTest, GeneratedPolicyTestNoSandbox) {
 }
 
 TEST_F(SandboxWinTest, GetJobMemoryLimit) {
-  constexpr uint64_t k8GB = 8192;
 #if defined(ARCH_CPU_64_BITS)
-  constexpr uint64_t kGB = 1024 * 1024 * 1024;
-  constexpr uint64_t k65GB = 66560;
-  constexpr uint64_t k33GB = 33792;
-  constexpr uint64_t k17GB = 17408;
-
   // Test GPU with physical memory > 64GB.
   {
-    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(k65GB);
+    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(
+        base::GiBU(65));
     std::optional<size_t> memory_limit =
         SandboxWin::GetJobMemoryLimit(sandbox::mojom::Sandbox::kGpu);
-    EXPECT_TRUE(memory_limit.has_value());
-    EXPECT_EQ(memory_limit, 64 * kGB);
+    EXPECT_THAT(memory_limit, ::testing::Optional(base::GiBU(64).InBytes()));
   }
 
   // Test GPU with physical memory > 32GB
   {
-    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(k33GB);
+    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(
+        base::GiBU(33));
     std::optional<size_t> memory_limit =
         SandboxWin::GetJobMemoryLimit(sandbox::mojom::Sandbox::kGpu);
-    EXPECT_TRUE(memory_limit.has_value());
-    EXPECT_EQ(memory_limit, 32 * kGB);
+    EXPECT_THAT(memory_limit, ::testing::Optional(base::GiBU(32).InBytes()));
   }
 
   // Test GPU with physical memory > 16GB
   {
-    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(k17GB);
+    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(
+        base::GiBU(17));
     std::optional<size_t> memory_limit =
         SandboxWin::GetJobMemoryLimit(sandbox::mojom::Sandbox::kGpu);
-    EXPECT_TRUE(memory_limit.has_value());
-    EXPECT_EQ(memory_limit, 16 * kGB);
+    EXPECT_THAT(memory_limit, ::testing::Optional(base::GiBU(16).InBytes()));
   }
 
   // Test GPU with physical memory < 16GB
   {
-    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(k8GB);
+    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(
+        base::GiBU(8));
     std::optional<size_t> memory_limit =
         SandboxWin::GetJobMemoryLimit(sandbox::mojom::Sandbox::kGpu);
-    EXPECT_TRUE(memory_limit.has_value());
-    EXPECT_EQ(memory_limit, 8 * kGB);
+    EXPECT_THAT(memory_limit, ::testing::Optional(base::GiBU(8).InBytes()));
   }
 
   // Test that Renderer has high (1TB) memory limit.
   {
-    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(k8GB);
+    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(
+        base::GiBU(8));
     std::optional<size_t> memory_limit =
         SandboxWin::GetJobMemoryLimit(sandbox::mojom::Sandbox::kRenderer);
-    EXPECT_TRUE(memory_limit.has_value());
-    EXPECT_EQ(memory_limit, 1024 * kGB);
+    EXPECT_THAT(memory_limit, ::testing::Optional(base::TiBU(1).InBytes()));
   }
 #else
   // Test 32-bit processes don't get a limit.
   {
-    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(k8GB);
+    base::test::ScopedAmountOfPhysicalMemoryOverride memory_override(
+        base::GiBU(8));
     std::optional<size_t> memory_limit =
         SandboxWin::GetJobMemoryLimit(sandbox::mojom::Sandbox::kRenderer);
     EXPECT_FALSE(memory_limit.has_value());

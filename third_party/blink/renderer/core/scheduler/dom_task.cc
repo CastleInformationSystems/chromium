@@ -24,7 +24,8 @@
 #include "third_party/blink/renderer/core/probe/core_probes.h"
 #include "third_party/blink/renderer/core/scheduler/dom_task_signal.h"
 #include "third_party/blink/renderer/core/scheduler/scheduler_task_context.h"
-#include "third_party/blink/renderer/core/scheduler/script_wrappable_task_state.h"
+#include "third_party/blink/renderer/core/scheduler/task_attribution_task_state.h"
+#include "third_party/blink/renderer/core/scheduler/task_attribution_util.h"
 #include "third_party/blink/renderer/core/scheduler/web_scheduling_task_state.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
@@ -60,40 +61,35 @@ class TaskPromiseResolveHandler final
 
 DOMTask::DOMTask(ScriptPromiseResolver<IDLAny>* resolver,
                  V8SchedulerPostTaskCallback* callback,
-                 SchedulerTaskContext* task_context,
+                 SchedulerTaskContext* scheduler_task_context,
                  DOMScheduler::DOMTaskQueue* task_queue,
                  base::TimeDelta delay,
                  uint64_t task_id_for_tracing)
     : callback_(callback),
       resolver_(resolver),
-      scheduler_task_context_(task_context),
       task_queue_(task_queue),
       delay_(delay),
       task_id_for_tracing_(task_id_for_tracing) {
   CHECK(task_queue_);
   CHECK(callback_);
-  CHECK(scheduler_task_context_);
+  CHECK(scheduler_task_context);
 
-  if (AbortSignal* abort_source = scheduler_task_context_->AbortSource();
+  if (AbortSignal* abort_source = scheduler_task_context->AbortSource();
       abort_source && abort_source->CanAbort()) {
     abort_handle_ = abort_source->AddAlgorithm(
-        WTF::BindOnce(&DOMTask::OnAbort, WrapWeakPersistent(this)));
+        BindOnce(&DOMTask::OnAbort, WrapWeakPersistent(this)));
   }
 
   task_handle_ = PostDelayedCancellableTask(
       task_queue_->GetTaskRunner(), FROM_HERE,
-      WTF::BindOnce(&DOMTask::Invoke, WrapPersistent(this)), delay);
+      BindOnce(&DOMTask::Invoke, WrapPersistent(this)), delay);
 
   ScriptState* script_state =
       callback_->CallbackRelevantScriptStateOrReportError("DOMTask", "Create");
   DCHECK(script_state && script_state->ContextIsValid());
 
-  if (script_state->World().IsMainWorld()) {
-    if (auto* tracker = scheduler::TaskAttributionTracker::From(
-            script_state->GetIsolate())) {
-      parent_task_ = tracker->RunningTask();
-    }
-  }
+  web_scheduling_task_state_ = MakeGarbageCollected<WebSchedulingTaskState>(
+      CaptureCurrentTaskStateIfMainWorld(script_state), scheduler_task_context);
 
   auto* context = ExecutionContext::From(script_state);
   DEVTOOLS_TIMELINE_TRACE_EVENT_INSTANT(
@@ -106,10 +102,9 @@ DOMTask::DOMTask(ScriptPromiseResolver<IDLAny>* resolver,
 void DOMTask::Trace(Visitor* visitor) const {
   visitor->Trace(callback_);
   visitor->Trace(resolver_);
-  visitor->Trace(scheduler_task_context_);
+  visitor->Trace(web_scheduling_task_state_);
   visitor->Trace(abort_handle_);
   visitor->Trace(task_queue_);
-  visitor->Trace(parent_task_);
 }
 
 void DOMTask::Invoke() {
@@ -171,18 +166,14 @@ void DOMTask::InvokeInternal(ScriptState* script_state) {
   // For the main thread (tracker exists), create the task scope with the signal
   // to set up propagation. On workers, set the current context here since there
   // is no tracker.
-  if (auto* tracker =
-          scheduler::TaskAttributionTracker::From(script_state->GetIsolate())) {
-    task_attribution_scope = tracker->CreateTaskScope(
-        script_state, parent_task_,
-        scheduler::TaskAttributionTracker::TaskScopeType::kSchedulerPostTask,
-        scheduler_task_context_);
+  auto* tracker =
+      scheduler::TaskAttributionTracker::From(script_state->GetIsolate());
+  if (tracker) {
+    task_attribution_scope = tracker->SetCurrentTaskState(
+        web_scheduling_task_state_, TaskScopeType::kSchedulerPostTask);
   } else {
-    auto* task_state = MakeGarbageCollected<WebSchedulingTaskState>(
-        /*TaskAttributionInfo=*/nullptr, scheduler_task_context_);
-    ScriptWrappableTaskState::SetCurrent(
-        script_state,
-        MakeGarbageCollected<ScriptWrappableTaskState>(task_state));
+    TaskAttributionTaskState::SetCurrent(script_state->GetIsolate(),
+                                         web_scheduling_task_state_);
   }
 
   execution_state_ = ExecutionState::kRunningSync;
@@ -204,6 +195,11 @@ void DOMTask::InvokeInternal(ScriptState* script_state) {
   }
   execution_state_ = pending_result.IsEmpty() ? ExecutionState::kFinished
                                               : ExecutionState::kRunningAsync;
+  // If this is a worker, clear the context to prevent it from leaking to the
+  // next task (`task_attribution_scope` handles this on the main thread).
+  if (!tracker) {
+    TaskAttributionTaskState::SetCurrent(script_state->GetIsolate(), nullptr);
+  }
 }
 
 void DOMTask::OnAbort() {
@@ -245,15 +241,17 @@ void DOMTask::OnAbort() {
                                 task_id_for_tracing_);
 
   // TODO(crbug.com/1293949): Add an error message.
-  CHECK(scheduler_task_context_->AbortSource());
-  resolver_->Reject(scheduler_task_context_->AbortSource()
-                        ->reason(resolver_script_state)
+  AbortSignal* abort_source =
+      web_scheduling_task_state_->GetSchedulerTaskContext()->AbortSource();
+  CHECK(abort_source);
+  resolver_->Reject(abort_source->reason(resolver_script_state)
                         .V8ValueFor(resolver_script_state));
 }
 
 void DOMTask::RemoveAbortAlgorithm() {
   if (abort_handle_) {
-    AbortSignal* abort_source = scheduler_task_context_->AbortSource();
+    AbortSignal* abort_source =
+        web_scheduling_task_state_->GetSchedulerTaskContext()->AbortSource();
     CHECK(abort_source);
     abort_source->RemoveAlgorithm(abort_handle_);
     abort_handle_ = nullptr;

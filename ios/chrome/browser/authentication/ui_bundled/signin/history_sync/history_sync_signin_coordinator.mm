@@ -8,10 +8,11 @@
 #import "components/sync/base/user_selectable_type.h"
 #import "components/sync/service/sync_service.h"
 #import "components/sync/service/sync_user_settings.h"
-#import "ios/chrome/browser/authentication/ui_bundled/history_sync/history_sync_popup_coordinator.h"
+#import "ios/chrome/browser/authentication/history_sync/coordinator/history_sync_popup_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator+protected.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
+#import "ios/chrome/browser/shared/ui/util/identity_snackbar/identity_snackbar_utils.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
@@ -22,15 +23,34 @@
 
 @implementation HistorySyncSigninCoordinator {
   HistorySyncPopupCoordinator* _syncPopupCoordinator;
+  // Whether to show the snackbar once the coordinator is stopped with an
+  // identity.
+  BOOL _showSnackbar;
+}
+
+- (instancetype)initWithBaseViewController:(UIViewController*)viewController
+                                   browser:(Browser*)browser
+                              contextStyle:(SigninContextStyle)contextStyle
+                               accessPoint:
+                                   (signin_metrics::AccessPoint)accessPoint
+                              showSnackbar:(BOOL)showSnackbar {
+  self = [super initWithBaseViewController:viewController
+                                   browser:browser
+                              contextStyle:contextStyle
+                               accessPoint:accessPoint];
+  if (self) {
+    _showSnackbar = showSnackbar;
+  }
+  return self;
 }
 
 - (void)start {
-  ProfileIOS* profile = self.browser->GetProfile();
   signin::IdentityManager* identityManager =
-      IdentityManagerFactory::GetForProfile(profile);
+      IdentityManagerFactory::GetForProfile(self.profile);
   CHECK(identityManager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 
-  syncer::SyncService* syncService = SyncServiceFactory::GetForProfile(profile);
+  syncer::SyncService* syncService =
+      SyncServiceFactory::GetForProfile(self.profile);
   syncer::SyncUserSettings* userSettings = syncService->GetUserSettings();
   BOOL alreadyOptIn = userSettings->GetSelectedTypes().HasAll(
       {syncer::UserSelectableType::kHistory,
@@ -44,30 +64,56 @@
                    showUserEmail:NO
                signOutIfDeclined:NO
                       isOptional:NO
+                    contextStyle:self.contextStyle
                      accessPoint:self.accessPoint];
   _syncPopupCoordinator.delegate = self;
   [_syncPopupCoordinator start];
 }
 
-#pragma mark - SigninCoordinator
+#pragma mark - BuggyAuthenticationViewOwner
 
-- (void)interruptWithAction:(SigninCoordinatorInterrupt)action
-                 completion:(ProceduralBlock)completion {
-  [_syncPopupCoordinator interruptWithAction:action completion:completion];
+- (BOOL)viewWillPersist {
+  return YES;
+}
+
+#pragma mark - AnimatedCoordinator
+
+- (void)stopAnimated:(BOOL)animated {
+  [_syncPopupCoordinator stopAnimated:animated];
+  _syncPopupCoordinator.delegate = nil;
+  _syncPopupCoordinator = nil;
+  [super stopAnimated:animated];
 }
 
 #pragma mark - HistorySyncPopupCoordinatorDelegate
 
 - (void)historySyncPopupCoordinator:(HistorySyncPopupCoordinator*)coordinator
-                didFinishWithResult:(SigninCoordinatorResult)result {
-  id<SystemIdentity> identity;
-  if (result == SigninCoordinatorResultSuccess) {
-    AuthenticationService* authService =
-        AuthenticationServiceFactory::GetForProfile(self.browser->GetProfile());
-    identity = authService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
+                didFinishWithResult:(HistorySyncResult)result {
+  AuthenticationService* authenticationService =
+      AuthenticationServiceFactory::GetForProfile(
+          self.profile->GetOriginalProfile());
+  id<SystemIdentity> primaryIdentity =
+      authenticationService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
+  SigninCoordinatorResult signinResult;
+  switch (result) {
+    case HistorySyncResult::kSuccess:
+    case HistorySyncResult::kUserCanceled:
+    case HistorySyncResult::kSkipped:
+      signinResult = SigninCoordinatorResultSuccess;
+      CHECK(primaryIdentity, base::NotFatalUntil::M145);
+      break;
+    case HistorySyncResult::kPrimaryIdentityRemoved:
+      signinResult = SigninCoordinatorResultInterrupted;
+      CHECK(!primaryIdentity, base::NotFatalUntil::M145);
+      break;
   }
-
-  [self runCompletionWithSigninResult:result completionIdentity:identity];
+  if (primaryIdentity && _showSnackbar) {
+    // If `_showSnackbar` is YES, the snackbar must be displayed independently
+    // of whether the history sync was displayed and/or accepted.
+    TriggerAccountSwitchSnackbarWithIdentity(primaryIdentity, self.browser);
+  }
+  [self runCompletionWithSigninResult:signinResult
+                   completionIdentity:primaryIdentity];
 }
 
 @end

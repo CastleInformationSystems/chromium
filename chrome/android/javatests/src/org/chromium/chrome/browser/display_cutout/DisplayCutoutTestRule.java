@@ -5,10 +5,8 @@
 package org.chromium.chrome.browser.display_cutout;
 
 import android.graphics.Rect;
-import android.os.Build;
 import android.view.WindowManager.LayoutParams;
 
-import androidx.annotation.RequiresApi;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.hamcrest.Matchers;
@@ -17,7 +15,7 @@ import org.json.JSONObject;
 import org.junit.Assert;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.CriteriaNotSatisfiedException;
@@ -42,7 +40,6 @@ import java.util.concurrent.TimeoutException;
  *
  * @param <T> The type of {@link ChromeActivity} to use for the test.
  */
-@RequiresApi(Build.VERSION_CODES.P)
 public class DisplayCutoutTestRule<T extends ChromeActivity> extends ChromeActivityTestRule<T> {
     /** These are the two test safe areas with and without the test cutout. */
     public static final Rect TEST_SAFE_AREA_WITH_CUTOUT = new Rect(10, 20, 30, 40);
@@ -66,11 +63,12 @@ public class DisplayCutoutTestRule<T extends ChromeActivity> extends ChromeActiv
         private float mDipScale = 1;
 
         public static TestDisplayCutoutController create(
-                Tab tab, final ObservableSupplier<Integer> browserCutoutModeSupplier) {
+                Tab tab, final MonotonicObservableSupplier<Integer> browserCutoutModeSupplier) {
             DisplayCutoutTabHelper.ChromeDisplayCutoutDelegate delegate =
                     new DisplayCutoutTabHelper.ChromeDisplayCutoutDelegate(tab) {
                         @Override
-                        public ObservableSupplier<Integer> getBrowserDisplayCutoutModeSupplier() {
+                        public MonotonicObservableSupplier<Integer>
+                                getBrowserDisplayCutoutModeSupplier() {
                             return browserCutoutModeSupplier;
                         }
                     };
@@ -157,7 +155,7 @@ public class DisplayCutoutTestRule<T extends ChromeActivity> extends ChromeActiv
         super.before();
 
         startActivity();
-        mTab = getActivity().getActivityTab();
+        mTab = getActivityTab();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {

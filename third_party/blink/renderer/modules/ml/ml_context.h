@@ -9,6 +9,7 @@
 #include <string>
 
 #include "base/containers/span.h"
+#include "base/memory/scoped_refptr.h"
 #include "services/webnn/public/cpp/context_properties.h"
 #include "services/webnn/public/cpp/ml_tensor_usage.h"
 #include "services/webnn/public/cpp/operand_descriptor.h"
@@ -34,6 +35,10 @@
 #include "third_party/blink/renderer/platform/heap/visitor.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
 
+namespace gpu {
+class ClientSharedImage;
+}  // namespace gpu
+
 namespace blink {
 
 class ExecutionContext;
@@ -41,6 +46,8 @@ class MLTensor;
 class MLTensorDescriptor;
 class MLContextLostInfo;
 class MLOpSupportLimits;
+class GPUBuffer;
+class GPUDevice;
 
 class MODULES_EXPORT MLContext : public ScriptWrappable {
   DEFINE_WRAPPERTYPEINFO();
@@ -75,6 +82,18 @@ class MODULES_EXPORT MLContext : public ScriptWrappable {
                                        const MLTensorDescriptor* descriptor,
                                        ExceptionState& exception_state);
 
+  ScriptPromise<MLTensor> createExportableTensor(
+      ScriptState* script_state,
+      const MLTensorDescriptor* descriptor,
+      GPUDevice* device,
+      ExceptionState& exception_state);
+
+  ScriptPromise<MLTensor> createConstantTensor(
+      ScriptState* script_state,
+      const MLOperandDescriptor* descriptor,
+      AllowSharedBufferSource* src_data,
+      ExceptionState& exception_state);
+
   void writeTensor(ScriptState* script_state,
                    MLTensor* dst_tensor,
                    AllowSharedBufferSource* src_data,
@@ -95,12 +114,24 @@ class MODULES_EXPORT MLContext : public ScriptWrappable {
                 const MLNamedTensors& outputs,
                 ExceptionState& exception_state);
 
+  ScriptPromise<GPUBuffer> exportToGPU(ScriptState* script_state,
+                                       MLTensor* tensor,
+                                       ExceptionState& exception_state);
+
   MLGraphBuilder* CreateWebNNGraphBuilder(ScriptState* script_state,
                                           ExceptionState& exception_state);
 
   const MLOpSupportLimits* opSupportLimits(ScriptState* script_state);
 
   void OnGraphCreated(MLGraph* graph);
+
+  const mojo::ScopedDataPipeProducerHandle& write_tensor_producer() const {
+    return write_tensor_producer_;
+  }
+
+  const mojo::ScopedDataPipeConsumerHandle& read_tensor_consumer() const {
+    return read_tensor_consumer_;
+  }
 
  private:
   using LostProperty = ScriptPromiseProperty<MLContextLostInfo, IDLUndefined>;
@@ -112,6 +143,8 @@ class MODULES_EXPORT MLContext : public ScriptWrappable {
                             ScriptPromiseResolver<blink::MLTensor>* resolver,
                             webnn::OperandDescriptor validated_descriptor,
                             webnn::MLTensorUsage usage,
+                            scoped_refptr<gpu::ClientSharedImage> shared_image,
+                            GPUDevice* gpu_device,
                             webnn::mojom::blink::CreateTensorResultPtr result);
 
   V8MLDeviceType device_type_;
@@ -123,6 +156,9 @@ class MODULES_EXPORT MLContext : public ScriptWrappable {
   // hardware accelerated OS machine learning API.
   HeapMojoRemote<webnn::mojom::blink::WebNNContext> context_remote_;
   webnn::ContextProperties properties_;
+
+  mojo::ScopedDataPipeProducerHandle write_tensor_producer_;
+  mojo::ScopedDataPipeConsumerHandle read_tensor_consumer_;
 
   // Identifies this `WebNNContext` mojo instance in the service process.
   const blink::WebNNContextToken webnn_handle_;

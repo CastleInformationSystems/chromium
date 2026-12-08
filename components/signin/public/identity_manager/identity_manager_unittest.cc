@@ -18,6 +18,8 @@
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
 #include "components/image_fetcher/core/fake_image_decoder.h"
@@ -27,7 +29,7 @@
 #include "components/signin/internal/identity_manager/accounts_mutator_impl.h"
 #include "components/signin/internal/identity_manager/device_accounts_synchronizer_impl.h"
 #include "components/signin/internal/identity_manager/diagnostics_provider_impl.h"
-#include "components/signin/internal/identity_manager/fake_account_capabilities_fetcher_factory.h"
+#include "components/signin/internal/identity_manager/fake_account_fetcher_factory.h"
 #include "components/signin/internal/identity_manager/fake_profile_oauth2_token_service.h"
 #include "components/signin/internal/identity_manager/gaia_cookie_manager_service.h"
 #include "components/signin/internal/identity_manager/primary_account_manager.h"
@@ -36,6 +38,7 @@
 #include "components/signin/public/base/account_consistency_method.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/list_accounts_test_utils.h"
+#include "components/signin/public/base/oauth_consumer_id.h"
 #include "components/signin/public/base/signin_prefs.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/base/test_signin_client.h"
@@ -43,12 +46,12 @@
 #include "components/signin/public/identity_manager/accounts_cookie_mutator.h"
 #include "components/signin/public/identity_manager/device_accounts_synchronizer.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
-#include "components/signin/public/identity_manager/scope_set.h"
 #include "components/signin/public/identity_manager/set_accounts_in_cookie_result.h"
 #include "components/signin/public/identity_manager/test_identity_manager_observer.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "google_apis/gaia/core_account_id.h"
 #include "google_apis/gaia/gaia_auth_fetcher.h"
+#include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 #include "net/cookies/cookie_change_dispatcher.h"
@@ -58,21 +61,18 @@
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-#if BUILDFLAG(IS_ANDROID)
-#include "components/signin/internal/identity_manager/child_account_info_fetcher_android.h"
-#endif
-
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chromeos/ash/components/account_manager/account_manager_factory.h"
 #include "components/account_manager_core/account.h"
 #include "components/account_manager_core/account_manager_facade_impl.h"
 #include "components/account_manager_core/chromeos/account_manager.h"
-#include "components/account_manager_core/chromeos/account_manager_mojo_service.h"
 #include "components/signin/internal/identity_manager/test_profile_oauth2_token_service_delegate_chromeos.h"
 #endif
 
 namespace signin {
 namespace {
+
+using ::testing::IsEmpty;
 
 // Subclass of FakeOAuth2AccessTokenManager with bespoke behavior.
 class CustomFakeOAuth2AccessTokenManager : public FakeOAuth2AccessTokenManager {
@@ -83,7 +83,7 @@ class CustomFakeOAuth2AccessTokenManager : public FakeOAuth2AccessTokenManager {
 
   void set_on_access_token_invalidated_info(
       CoreAccountId expected_account_id_to_invalidate,
-      std::set<std::string> expected_scopes_to_invalidate,
+      const ScopeSet& expected_scopes_to_invalidate,
       std::string expected_access_token_to_invalidate,
       base::OnceClosure callback) {
     expected_account_id_to_invalidate_ = expected_account_id_to_invalidate;
@@ -115,7 +115,7 @@ class CustomFakeOAuth2AccessTokenManager : public FakeOAuth2AccessTokenManager {
   }
 
   CoreAccountId expected_account_id_to_invalidate_;
-  std::set<std::string> expected_scopes_to_invalidate_;
+  ScopeSet expected_scopes_to_invalidate_;
   std::string expected_access_token_to_invalidate_;
   base::OnceClosure on_access_token_invalidated_callback_;
 };
@@ -142,7 +142,7 @@ class CustomFakeProfileOAuth2TokenService
 
   void set_on_access_token_invalidated_info(
       CoreAccountId expected_account_id_to_invalidate,
-      std::set<std::string> expected_scopes_to_invalidate,
+      const ScopeSet& expected_scopes_to_invalidate,
       std::string expected_access_token_to_invalidate,
       base::OnceClosure callback) {
     GetCustomAccessTokenManager()->set_on_access_token_invalidated_info(
@@ -181,8 +181,8 @@ class TestIdentityManagerDiagnosticsObserver
   const CoreAccountId& token_requestor_account_id() {
     return token_requestor_account_id_;
   }
-  const std::string& token_requestor_consumer_id() {
-    return token_requestor_consumer_id_;
+  const std::string& token_requestor_consumer_name() {
+    return token_requestor_consumer_name_;
   }
   const ScopeSet& token_requestor_scopes() { return token_requestor_scopes_; }
   const CoreAccountId& token_remover_account_id() {
@@ -205,10 +205,10 @@ class TestIdentityManagerDiagnosticsObserver
  private:
   // IdentityManager::DiagnosticsObserver:
   void OnAccessTokenRequested(const CoreAccountId& account_id,
-                              const std::string& consumer_id,
+                              const std::string& consumer_name,
                               const ScopeSet& scopes) override {
     token_requestor_account_id_ = account_id;
-    token_requestor_consumer_id_ = consumer_id;
+    token_requestor_consumer_name_ = consumer_name;
     token_requestor_scopes_ = scopes;
 
     if (on_access_token_requested_callback_) {
@@ -241,7 +241,7 @@ class TestIdentityManagerDiagnosticsObserver
   base::OnceClosure on_access_token_requested_callback_;
   base::OnceClosure on_access_token_request_completed_callback_;
   CoreAccountId token_requestor_account_id_;
-  std::string token_requestor_consumer_id_;
+  std::string token_requestor_consumer_name_;
   CoreAccountId token_remover_account_id_;
   ScopeSet token_requestor_scopes_;
   ScopeSet token_remover_scopes_;
@@ -258,8 +258,6 @@ class IdentityManagerTest : public testing::Test {
   IdentityManagerTest(const IdentityManagerTest&) = delete;
   IdentityManagerTest& operator=(const IdentityManagerTest&) = delete;
 
-  const std::string kTestConsumerId = "dummy_consumer";
-  const std::string kTestConsumerId2 = "dummy_consumer 2";
   const GaiaId kTestGaiaId = GaiaId("dummyId");
   const GaiaId kTestGaiaId2 = GaiaId("dummyId2");
   const GaiaId kTestGaiaId3 = GaiaId("dummyId3");
@@ -356,10 +354,6 @@ class IdentityManagerTest : public testing::Test {
 
     ASSERT_TRUE(temp_profile_dir_.CreateUniqueTempDir());
 
-#if BUILDFLAG(IS_ANDROID)
-    // Required to create AccountTrackerService on Android.
-    SetUpMockAccountManagerFacade();
-#endif
     auto account_tracker_service = std::make_unique<AccountTrackerService>();
     account_tracker_service->Initialize(&pref_service_,
                                         temp_profile_dir_.GetPath());
@@ -373,25 +367,15 @@ class IdentityManagerTest : public testing::Test {
             &test_url_loader_factory_));
     ash_account_manager->SetPrefService(&pref_service_);
 
-    auto* ash_account_manager_mojo_service =
-        GetAccountManagerFactory()->GetAccountManagerMojoService(
+    auto* account_manager_facade =
+        GetAccountManagerFactory()->GetAccountManagerFacade(
             temp_profile_dir_.GetPath().value());
-
-    mojo::Remote<crosapi::mojom::AccountManager> remote;
-    ash_account_manager_mojo_service->BindReceiver(
-        remote.BindNewPipeAndPassReceiver());
-    account_manager_facade_ =
-        std::make_unique<account_manager::AccountManagerFacadeImpl>(
-            std::move(remote),
-            /*remote_version=*/std::numeric_limits<uint32_t>::max(),
-            /*account_manager_for_tests=*/
-            ash_account_manager->GetWeakPtr());
 
     auto token_service = std::make_unique<CustomFakeProfileOAuth2TokenService>(
         &pref_service_,
         std::make_unique<TestProfileOAuth2TokenServiceDelegateChromeOS>(
             &signin_client_, account_tracker_service.get(),
-            ash_account_manager_mojo_service,
+            account_manager_facade,
             /*is_regular_profile=*/true));
 #else
     auto token_service =
@@ -407,7 +391,7 @@ class IdentityManagerTest : public testing::Test {
     account_fetcher_service->Initialize(
         &signin_client_, token_service.get(), account_tracker_service.get(),
         std::make_unique<image_fetcher::FakeImageDecoder>(),
-        std::make_unique<FakeAccountCapabilitiesFetcherFactory>());
+        std::make_unique<FakeAccountFetcherFactory>());
 
     DCHECK_EQ(account_consistency, AccountConsistencyMethod::kDisabled)
         << "AccountConsistency is not used by PrimaryAccountManager";
@@ -426,7 +410,7 @@ class IdentityManagerTest : public testing::Test {
           account_tracker_service->SeedAccountInfo(kTestGaiaId, kTestEmail);
       primary_account_manager->SetPrimaryAccountInfo(
           account_tracker_service->GetAccountInfo(account_id),
-          ConsentLevel::kSync, signin_metrics::AccessPoint::kUnknown);
+          ConsentLevel::kSync, signin_metrics::AccessPoint::kStartPage);
     }
 
     IdentityManager::InitParameters init_params;
@@ -455,7 +439,7 @@ class IdentityManagerTest : public testing::Test {
         primary_account_manager.get(), &pref_service_);
 #endif
 #if BUILDFLAG(IS_CHROMEOS)
-    init_params.account_manager_facade = account_manager_facade_.get();
+    init_params.account_manager_facade = account_manager_facade;
 #endif
     init_params.signin_client = &signin_client_;
     init_params.account_fetcher_service = std::move(account_fetcher_service);
@@ -515,8 +499,6 @@ class IdentityManagerTest : public testing::Test {
   base::test::TaskEnvironment task_environment_;
 #if BUILDFLAG(IS_CHROMEOS)
   ash::AccountManagerFactory account_manager_factory_;
-  std::unique_ptr<account_manager::AccountManagerFacadeImpl>
-      account_manager_facade_;
 #endif
   sync_preferences::TestingPrefServiceSyncable pref_service_;
   network::TestURLLoaderFactory test_url_loader_factory_;
@@ -1134,8 +1116,8 @@ TEST_F(IdentityManagerTest,
   CoreAccountId account_id2 = account_info2.account_id;
   SetRefreshTokenForAccount(identity_manager(), account_id2);
 
-  GoogleServiceAuthError user_not_signed_up_error =
-      GoogleServiceAuthError(GoogleServiceAuthError::State::USER_NOT_SIGNED_UP);
+  GoogleServiceAuthError account_not_found_error =
+      GoogleServiceAuthError(GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND);
   GoogleServiceAuthError invalid_gaia_credentials_error =
       GoogleServiceAuthError(
           GoogleServiceAuthError::State::INVALID_GAIA_CREDENTIALS);
@@ -1144,12 +1126,12 @@ TEST_F(IdentityManagerTest,
 
   // Set a persistent error for |account_id2| and check that it's reflected.
   token_service()->UpdateAuthErrorForTesting(account_id2,
-                                             user_not_signed_up_error);
+                                             account_not_found_error);
   EXPECT_EQ(account_id2,
             identity_manager_observer()
                 ->AccountFromErrorStateOfRefreshTokenUpdatedCallback()
                 .account_id);
-  EXPECT_EQ(user_not_signed_up_error,
+  EXPECT_EQ(account_not_found_error,
             identity_manager_observer()
                 ->ErrorFromErrorStateOfRefreshTokenUpdatedCallback());
 
@@ -1160,7 +1142,7 @@ TEST_F(IdentityManagerTest,
             identity_manager_observer()
                 ->AccountFromErrorStateOfRefreshTokenUpdatedCallback()
                 .account_id);
-  EXPECT_EQ(user_not_signed_up_error,
+  EXPECT_EQ(account_not_found_error,
             identity_manager_observer()
                 ->ErrorFromErrorStateOfRefreshTokenUpdatedCallback());
 
@@ -1176,6 +1158,66 @@ TEST_F(IdentityManagerTest,
             identity_manager_observer()
                 ->ErrorFromErrorStateOfRefreshTokenUpdatedCallback());
 }
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+TEST_F(IdentityManagerTest,
+       GetWrappedBindingKeyReturnsEmptyVectorIfNoAccountIsBound) {
+  // Set a refresh token for the primary account.
+  SetRefreshTokenForAccount(
+      identity_manager(),
+      identity_manager()->GetPrimaryAccountId(ConsentLevel::kSignin),
+      "refresh_token_1");
+  // Add a secondary account and set a refresh token for it.
+  account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
+  SetRefreshTokenForAccount(
+      identity_manager(),
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id,
+      "refresh_token_2");
+
+  EXPECT_THAT(identity_manager()->GetWrappedBindingKey(), IsEmpty());
+}
+
+TEST_F(IdentityManagerTest,
+       GetWrappedBindingKeyReturnsTheWrappedBindingKeyOfThePrimaryAccount) {
+  const std::vector<uint8_t> primary_account_wrapped_binding_key = {1, 2, 3};
+  // Set a refresh token for the primary account.
+  SetRefreshTokenForAccount(
+      identity_manager(),
+      identity_manager()->GetPrimaryAccountId(ConsentLevel::kSignin),
+      "refresh_token_1", primary_account_wrapped_binding_key);
+  // Add a secondary account and set a refresh token for it.
+  account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
+  // NOTE: This should NOT happen in production as all accounts are supposed to
+  // use the same wrapped binding key.
+  const std::vector<uint8_t> secondary_account_wrapped_binding_key = {4, 5, 6};
+  SetRefreshTokenForAccount(
+      identity_manager(),
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id,
+      "refresh_token_2", secondary_account_wrapped_binding_key);
+
+  EXPECT_EQ(identity_manager()->GetWrappedBindingKey(),
+            primary_account_wrapped_binding_key);
+}
+
+TEST_F(IdentityManagerTest,
+       GetWrappedBindingKeyReturnsTheWrappedBindingKeyOfTheSecondaryAccount) {
+  // Set a refresh token for the primary account.
+  SetRefreshTokenForAccount(
+      identity_manager(),
+      identity_manager()->GetPrimaryAccountId(ConsentLevel::kSignin),
+      "refresh_token_1");
+  // Add a secondary account and set a refresh token for it.
+  account_tracker()->SeedAccountInfo(kTestGaiaId2, kTestEmail2);
+  const std::vector<uint8_t> secondary_account_wrapped_binding_key = {1, 2, 3};
+  SetRefreshTokenForAccount(
+      identity_manager(),
+      account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id,
+      "refresh_token_2", secondary_account_wrapped_binding_key);
+
+  EXPECT_EQ(identity_manager()->GetWrappedBindingKey(),
+            secondary_account_wrapped_binding_key);
+}
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 TEST_F(IdentityManagerTest, GetErrorStateOfRefreshTokenForAccount) {
   CoreAccountInfo primary_account_info =
@@ -1220,8 +1262,8 @@ TEST_F(IdentityManagerTest, GetErrorStateOfRefreshTokenForAccount) {
       identity_manager()->HasAccountWithRefreshTokenInPersistentErrorState(
           account_id2));
 
-  GoogleServiceAuthError user_not_signed_up_error =
-      GoogleServiceAuthError(GoogleServiceAuthError::State::USER_NOT_SIGNED_UP);
+  GoogleServiceAuthError account_not_found_error =
+      GoogleServiceAuthError(GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND);
   GoogleServiceAuthError invalid_gaia_credentials_error =
       GoogleServiceAuthError(
           GoogleServiceAuthError::State::INVALID_GAIA_CREDENTIALS);
@@ -1230,9 +1272,9 @@ TEST_F(IdentityManagerTest, GetErrorStateOfRefreshTokenForAccount) {
 
   // Set a persistent error for |account_id2| and check that it's reflected.
   token_service()->UpdateAuthErrorForTesting(account_id2,
-                                             user_not_signed_up_error);
+                                             account_not_found_error);
   EXPECT_EQ(
-      user_not_signed_up_error,
+      account_not_found_error,
       identity_manager()->GetErrorStateOfRefreshTokenForAccount(account_id2));
   EXPECT_TRUE(
       identity_manager()->HasAccountWithRefreshTokenInPersistentErrorState(
@@ -1259,7 +1301,7 @@ TEST_F(IdentityManagerTest, GetErrorStateOfRefreshTokenForAccount) {
   token_service()->UpdateAuthErrorForTesting(primary_account_id,
                                              invalid_gaia_credentials_error);
   EXPECT_EQ(
-      user_not_signed_up_error,
+      account_not_found_error,
       identity_manager()->GetErrorStateOfRefreshTokenForAccount(account_id2));
   EXPECT_TRUE(
       identity_manager()->HasAccountWithRefreshTokenInPersistentErrorState(
@@ -1289,23 +1331,23 @@ TEST_F(IdentityManagerTest, GetErrorStateOfRefreshTokenForAccount) {
 }
 
 TEST_F(IdentityManagerTest, RemoveAccessTokenFromCache) {
-  std::set<std::string> scopes{"scope"};
   std::string access_token = "access_token";
 
   identity_manager()->GetAccountTrackerService()->SeedAccountInfo(kTestGaiaId,
                                                                   kTestEmail);
   identity_manager()->GetPrimaryAccountMutator()->SetPrimaryAccount(
       primary_account_id(), ConsentLevel::kSync,
-      signin_metrics::AccessPoint::kUnknown);
+      signin_metrics::AccessPoint::kStartPage);
   SetRefreshTokenForAccount(identity_manager(), primary_account_id(),
                             "refresh_token");
 
   base::RunLoop run_loop;
+  ScopeSet scopes = {GaiaConstants::kChromeSyncOAuth2Scope};
   token_service()->set_on_access_token_invalidated_info(
       primary_account_id(), scopes, access_token, run_loop.QuitClosure());
 
-  identity_manager()->RemoveAccessTokenFromCache(primary_account_id(), scopes,
-                                                 access_token);
+  identity_manager()->RemoveAccessTokenFromCache(
+      primary_account_id(), signin::OAuthConsumerId::kSync, access_token);
 
   run_loop.Run();
 
@@ -1319,13 +1361,12 @@ TEST_F(IdentityManagerTest, RemoveAccessTokenFromCache) {
 }
 
 TEST_F(IdentityManagerTest, CreateAccessTokenFetcher) {
-  std::set<std::string> scopes{"scope"};
   AccessTokenFetcher::TokenCallback callback = base::BindOnce(
       [](GoogleServiceAuthError error, AccessTokenInfo access_token_info) {});
   std::unique_ptr<AccessTokenFetcher> token_fetcher =
       identity_manager()->CreateAccessTokenFetcherForAccount(
           identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSync),
-          kTestConsumerId, scopes, std::move(callback),
+          signin::OAuthConsumerId::kSync, std::move(callback),
           AccessTokenFetcher::Mode::kImmediate);
   EXPECT_TRUE(token_fetcher);
 }
@@ -1340,11 +1381,10 @@ TEST_F(IdentityManagerTest,
                                                                   kTestEmail);
   identity_manager()->GetPrimaryAccountMutator()->SetPrimaryAccount(
       primary_account_id(), ConsentLevel::kSync,
-      signin_metrics::AccessPoint::kUnknown);
+      signin_metrics::AccessPoint::kStartPage);
   SetRefreshTokenForAccount(identity_manager(), primary_account_id(),
                             "refresh_token");
 
-  std::set<std::string> scopes{"scope"};
   AccessTokenFetcher::TokenCallback callback = base::BindOnce(
       [](GoogleServiceAuthError error, AccessTokenInfo access_token_info) {});
 
@@ -1356,8 +1396,9 @@ TEST_F(IdentityManagerTest,
           &test_url_loader_factory));
   std::unique_ptr<AccessTokenFetcher> token_fetcher =
       identity_manager()->CreateAccessTokenFetcherForAccount(
-          primary_account_id(), kTestConsumerId, test_shared_url_loader_factory,
-          scopes, std::move(callback), AccessTokenFetcher::Mode::kImmediate);
+          primary_account_id(), signin::OAuthConsumerId::kSync,
+          test_shared_url_loader_factory, std::move(callback),
+          AccessTokenFetcher::Mode::kImmediate);
 
   run_loop.Run();
 
@@ -1374,8 +1415,8 @@ TEST_F(IdentityManagerTest,
       primary_account_id(),
       identity_manager_diagnostics_observer()->token_requestor_account_id());
   EXPECT_EQ(
-      kTestConsumerId,
-      identity_manager_diagnostics_observer()->token_requestor_consumer_id());
+      "sync",
+      identity_manager_diagnostics_observer()->token_requestor_consumer_name());
 
   // Cancel the pending request in preparation to check that creating an
   // AccessTokenFetcher without a custom factory works as expected as well.
@@ -1394,12 +1435,11 @@ TEST_F(IdentityManagerTest,
       account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id;
   SetRefreshTokenForAccount(identity_manager(), account_id2, "refresh_token");
 
-  // No changes to the declared scopes, we can reuse it.
   callback = base::BindOnce(
       [](GoogleServiceAuthError error, AccessTokenInfo access_token_info) {});
   std::unique_ptr<AccessTokenFetcher> token_fetcher2 =
       identity_manager()->CreateAccessTokenFetcherForAccount(
-          account_id2, kTestConsumerId2, scopes, std::move(callback),
+          account_id2, signin::OAuthConsumerId::kSync, std::move(callback),
           AccessTokenFetcher::Mode::kImmediate);
 
   run_loop2.Run();
@@ -1421,8 +1461,8 @@ TEST_F(IdentityManagerTest,
       account_id2,
       identity_manager_diagnostics_observer()->token_requestor_account_id());
   EXPECT_EQ(
-      kTestConsumerId2,
-      identity_manager_diagnostics_observer()->token_requestor_consumer_id());
+      "sync",
+      identity_manager_diagnostics_observer()->token_requestor_consumer_name());
 }
 
 TEST_F(IdentityManagerTest, ObserveAccessTokenFetch) {
@@ -1434,17 +1474,16 @@ TEST_F(IdentityManagerTest, ObserveAccessTokenFetch) {
                                                                   kTestEmail);
   identity_manager()->GetPrimaryAccountMutator()->SetPrimaryAccount(
       primary_account_id(), ConsentLevel::kSync,
-      signin_metrics::AccessPoint::kUnknown);
+      signin_metrics::AccessPoint::kStartPage);
   SetRefreshTokenForAccount(identity_manager(), primary_account_id(),
                             "refresh_token");
 
-  std::set<std::string> scopes{"scope"};
   AccessTokenFetcher::TokenCallback callback = base::BindOnce(
       [](GoogleServiceAuthError error, AccessTokenInfo access_token_info) {});
   std::unique_ptr<AccessTokenFetcher> token_fetcher =
       identity_manager()->CreateAccessTokenFetcherForAccount(
           identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSync),
-          kTestConsumerId, scopes, std::move(callback),
+          signin::OAuthConsumerId::kSync, std::move(callback),
           AccessTokenFetcher::Mode::kImmediate);
 
   run_loop.Run();
@@ -1453,9 +1492,9 @@ TEST_F(IdentityManagerTest, ObserveAccessTokenFetch) {
       primary_account_id(),
       identity_manager_diagnostics_observer()->token_requestor_account_id());
   EXPECT_EQ(
-      kTestConsumerId,
-      identity_manager_diagnostics_observer()->token_requestor_consumer_id());
-  EXPECT_EQ(scopes,
+      "sync",
+      identity_manager_diagnostics_observer()->token_requestor_consumer_name());
+  EXPECT_EQ(ScopeSet({GaiaConstants::kChromeSyncOAuth2Scope}),
             identity_manager_diagnostics_observer()->token_requestor_scopes());
 }
 
@@ -1465,26 +1504,26 @@ TEST_F(IdentityManagerTest,
   identity_manager_diagnostics_observer()
       ->set_on_access_token_request_completed_callback(run_loop.QuitClosure());
 
-  std::set<std::string> scopes{"scope"};
   AccessTokenFetcher::TokenCallback callback = base::BindOnce(
       [](GoogleServiceAuthError error, AccessTokenInfo access_token_info) {});
   // Account has no refresh token.
   std::unique_ptr<AccessTokenFetcher> token_fetcher =
       identity_manager()->CreateAccessTokenFetcherForAccount(
           identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSync),
-          kTestConsumerId, scopes, std::move(callback),
+          signin::OAuthConsumerId::kSync, std::move(callback),
           AccessTokenFetcher::Mode::kImmediate);
 
   run_loop.Run();
 
   EXPECT_TRUE(token_fetcher);
-  EXPECT_EQ(GoogleServiceAuthError(GoogleServiceAuthError::USER_NOT_SIGNED_UP),
+  EXPECT_EQ(GoogleServiceAuthError(GoogleServiceAuthError::ACCOUNT_NOT_FOUND),
             identity_manager_diagnostics_observer()
                 ->on_access_token_request_completed_error());
 }
 
 TEST_F(IdentityManagerTest,
        ObserveAccessTokenRequestCompletionWithRefreshToken) {
+  base::HistogramTester histogram_tester;
   base::RunLoop run_loop;
   identity_manager_diagnostics_observer()
       ->set_on_access_token_request_completed_callback(run_loop.QuitClosure());
@@ -1493,19 +1532,18 @@ TEST_F(IdentityManagerTest,
                                                                   kTestEmail);
   identity_manager()->GetPrimaryAccountMutator()->SetPrimaryAccount(
       primary_account_id(), ConsentLevel::kSync,
-      signin_metrics::AccessPoint::kUnknown);
+      signin_metrics::AccessPoint::kStartPage);
   SetRefreshTokenForAccount(identity_manager(), primary_account_id(),
                             "refresh_token");
   token_service()->set_auto_post_fetch_response_on_message_loop(true);
 
-  std::set<std::string> scopes{"scope"};
   AccessTokenFetcher::TokenCallback callback = base::BindOnce(
       [](GoogleServiceAuthError error, AccessTokenInfo access_token_info) {});
   // This should result in a request for an access token without an error.
   std::unique_ptr<AccessTokenFetcher> token_fetcher =
       identity_manager()->CreateAccessTokenFetcherForAccount(
           identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSync),
-          kTestConsumerId, scopes, std::move(callback),
+          signin::OAuthConsumerId::kSync, std::move(callback),
           AccessTokenFetcher::Mode::kImmediate);
 
   run_loop.Run();
@@ -1514,18 +1552,20 @@ TEST_F(IdentityManagerTest,
   EXPECT_EQ(primary_account_id(),
             identity_manager_diagnostics_observer()
                 ->on_access_token_request_completed_account_id());
-  EXPECT_EQ(kTestConsumerId,
+  EXPECT_EQ("sync", identity_manager_diagnostics_observer()
+                        ->on_access_token_request_completed_consumer_id());
+  EXPECT_EQ(ScopeSet({GaiaConstants::kChromeSyncOAuth2Scope}),
             identity_manager_diagnostics_observer()
-                ->on_access_token_request_completed_consumer_id());
-  EXPECT_EQ(scopes, identity_manager_diagnostics_observer()
-                        ->on_access_token_request_completed_scopes());
+                ->on_access_token_request_completed_scopes());
   EXPECT_EQ(GoogleServiceAuthError(GoogleServiceAuthError::NONE),
             identity_manager_diagnostics_observer()
                 ->on_access_token_request_completed_error());
+  histogram_tester.ExpectUniqueSample("Signin.AccessTokenFetch.Success", 0, 1);
 }
 
 TEST_F(IdentityManagerTest,
        ObserveAccessTokenRequestCompletionAfterRevokingRefreshToken) {
+  base::HistogramTester histogram_tester;
   base::RunLoop run_loop;
   identity_manager_diagnostics_observer()
       ->set_on_access_token_request_completed_callback(run_loop.QuitClosure());
@@ -1535,13 +1575,12 @@ TEST_F(IdentityManagerTest,
       account_tracker()->FindAccountInfoByGaiaId(kTestGaiaId2).account_id;
   SetRefreshTokenForAccount(identity_manager(), account_id2, "refresh_token");
 
-  std::set<std::string> scopes{"scope"};
   AccessTokenFetcher::TokenCallback callback = base::BindOnce(
       [](GoogleServiceAuthError error, AccessTokenInfo access_token_info) {});
   // This should result in a request for an access token.
   std::unique_ptr<AccessTokenFetcher> token_fetcher =
       identity_manager()->CreateAccessTokenFetcherForAccount(
-          account_id2, kTestConsumerId2, scopes, std::move(callback),
+          account_id2, signin::OAuthConsumerId::kSync, std::move(callback),
           AccessTokenFetcher::Mode::kImmediate);
 
   // Revoke the refresh token result cancelling access token request.
@@ -1550,9 +1589,11 @@ TEST_F(IdentityManagerTest,
   run_loop.Run();
 
   EXPECT_TRUE(token_fetcher);
-  EXPECT_EQ(GoogleServiceAuthError(GoogleServiceAuthError::USER_NOT_SIGNED_UP),
+  EXPECT_EQ(GoogleServiceAuthError(GoogleServiceAuthError::ACCOUNT_NOT_FOUND),
             identity_manager_diagnostics_observer()
                 ->on_access_token_request_completed_error());
+  histogram_tester.ExpectUniqueSample(
+      "Signin.AccessTokenFetch.Failure.AccountNotFound", 0, 1);
 }
 
 TEST_F(IdentityManagerTest, GetAccountsCookieMutator) {
@@ -1762,7 +1803,7 @@ TEST_F(IdentityManagerTest, IdentityManagerGetsTokensLoadedEvent) {
   // we fake the credentials loaded state and force another load in
   // order to be able to capture the TokensLoaded event.
   token_service()->set_all_credentials_loaded_for_testing(false);
-  token_service()->LoadCredentials(CoreAccountId(), /*is_syncing=*/false);
+  token_service()->LoadCredentials(CoreAccountId());
   run_loop.Run();
 }
 
@@ -2173,7 +2214,7 @@ TEST_F(IdentityManagerTest,
                                                                   kTestEmail);
   identity_manager()->GetPrimaryAccountMutator()->SetPrimaryAccount(
       primary_account_id(), ConsentLevel::kSync,
-      signin_metrics::AccessPoint::kUnknown);
+      signin_metrics::AccessPoint::kStartPage);
   SetRefreshTokenForAccount(identity_manager(), primary_account_id(),
                             "refresh_token");
 
@@ -2182,6 +2223,16 @@ TEST_F(IdentityManagerTest,
             identity_manager_observer()->BatchChangeRecords().at(0).size());
   EXPECT_EQ(primary_account_id(),
             identity_manager_observer()->BatchChangeRecords().at(0).at(0));
+}
+
+// Verifies that passing an empty access token does not crash.
+TEST_F(IdentityManagerTest, RevokeEmptyAccessToken) {
+  account_tracker()->SeedAccountInfo(kTestGaiaId, kTestEmail);
+  identity_manager()->GetPrimaryAccountMutator()->SetPrimaryAccount(
+      primary_account_id(), ConsentLevel::kSync,
+      signin_metrics::AccessPoint::kStartPage);
+  identity_manager()->RemoveAccessTokenFromCache(
+      primary_account_id(), signin::OAuthConsumerId::kSync, std::string());
 }
 
 // Check that FindExtendedAccountInfo returns a valid account info iff the
@@ -2206,12 +2257,8 @@ TEST_F(IdentityManagerTest, FindExtendedAccountInfo) {
       account_tracker()->SeedAccountInfo(account_info.gaia, account_info.email);
   ASSERT_EQ(account_info.account_id, account_id);
 
-  // The refresh token is not available.
-  EXPECT_TRUE(
-      identity_manager()->FindExtendedAccountInfo(account_info).IsEmpty());
-
   // FindExtendedAccountInfo() returns extended account information if the
-  // account is known and the token is available.
+  // account is known.
   SetRefreshTokenForAccount(identity_manager(), account_info.account_id,
                             "token");
   const AccountInfo extended_account_info =
@@ -2237,16 +2284,9 @@ TEST_F(IdentityManagerTest, FindExtendedAccountInfoByAccountId) {
           account_info.account_id);
   EXPECT_TRUE(maybe_account_info.IsEmpty());
 
-  // Refresh token is not available.
+  // Account is known.
   const CoreAccountId account_id =
       account_tracker()->SeedAccountInfo(account_info.gaia, account_info.email);
-  maybe_account_info = identity_manager()->FindExtendedAccountInfoByAccountId(
-      account_info.account_id);
-  EXPECT_TRUE(maybe_account_info.IsEmpty());
-
-  // Account with refresh token.
-  SetRefreshTokenForAccount(identity_manager(), account_info.account_id,
-                            "token");
   maybe_account_info = identity_manager()->FindExtendedAccountInfoByAccountId(
       account_info.account_id);
   EXPECT_FALSE(maybe_account_info.IsEmpty());
@@ -2270,17 +2310,9 @@ TEST_F(IdentityManagerTest, FindExtendedAccountInfoByEmailAddress) {
           account_info.email);
   EXPECT_TRUE(maybe_account_info.IsEmpty());
 
-  // Refresh token is not available.
+  // Account is known.
   const CoreAccountId account_id =
       account_tracker()->SeedAccountInfo(account_info.gaia, account_info.email);
-  maybe_account_info =
-      identity_manager()->FindExtendedAccountInfoByEmailAddress(
-          account_info.email);
-  EXPECT_TRUE(maybe_account_info.IsEmpty());
-
-  // Account with refresh token.
-  SetRefreshTokenForAccount(identity_manager(), account_info.account_id,
-                            "token");
   maybe_account_info =
       identity_manager()->FindExtendedAccountInfoByEmailAddress(
           account_info.email);
@@ -2304,16 +2336,9 @@ TEST_F(IdentityManagerTest, FindExtendedAccountInfoByGaiaId) {
       identity_manager()->FindExtendedAccountInfoByGaiaId(account_info.gaia);
   EXPECT_TRUE(maybe_account_info.IsEmpty());
 
-  // Refresh token is not available.
+  // Account is known.
   const CoreAccountId account_id =
       account_tracker()->SeedAccountInfo(account_info.gaia, account_info.email);
-  maybe_account_info =
-      identity_manager()->FindExtendedAccountInfoByGaiaId(account_info.gaia);
-  EXPECT_TRUE(maybe_account_info.IsEmpty());
-
-  // Account with refresh token.
-  SetRefreshTokenForAccount(identity_manager(), account_info.account_id,
-                            "token");
   maybe_account_info =
       identity_manager()->FindExtendedAccountInfoByGaiaId(account_info.gaia);
   EXPECT_FALSE(maybe_account_info.IsEmpty());
@@ -2363,7 +2388,7 @@ TEST_F(IdentityManagerTest, AreRefreshTokensLoaded) {
   // order to test AreRefreshTokensLoaded.
   token_service()->set_all_credentials_loaded_for_testing(false);
   EXPECT_FALSE(identity_manager()->AreRefreshTokensLoaded());
-  token_service()->LoadCredentials(CoreAccountId(), /*is_syncing=*/false);
+  token_service()->LoadCredentials(CoreAccountId());
   run_loop.Run();
   EXPECT_TRUE(identity_manager()->AreRefreshTokensLoaded());
 }
@@ -2418,15 +2443,10 @@ TEST_F(IdentityManagerTest, TestPickAccountIdForAccount) {
 
 #if BUILDFLAG(IS_ANDROID)
 TEST_F(IdentityManagerTest, RefreshAccountInfoIfStale) {
-  // The flow of this test results in an interaction with
-  // ChildAccountInfoFetcherAndroid, which requires initialization of
-  // AccountManagerFacade in java code to avoid a crash.
-  SetUpMockAccountManagerFacade();
-
   identity_manager()->GetAccountFetcherService()->OnNetworkInitialized();
   AccountInfo account_info =
       MakeAccountAvailable(identity_manager(), kTestEmail2);
-  identity_manager()->RefreshAccountInfoIfStale(account_info.account_id);
+  identity_manager()->RefreshAccountInfoIfStale(account_info.GetAccountId());
 
   SimulateSuccessfulFetchOfAccountInfo(
       identity_manager(), account_info.account_id, account_info.email,
@@ -2435,14 +2455,14 @@ TEST_F(IdentityManagerTest, RefreshAccountInfoIfStale) {
 
   const AccountInfo& refreshed_account_info =
       identity_manager_observer()->AccountFromAccountUpdatedCallback();
-  EXPECT_EQ(account_info.account_id, refreshed_account_info.account_id);
-  EXPECT_EQ(account_info.email, refreshed_account_info.email);
-  EXPECT_EQ(account_info.gaia, refreshed_account_info.gaia);
-  EXPECT_EQ(kTestHostedDomain, refreshed_account_info.hosted_domain);
-  EXPECT_EQ(kTestFullName, refreshed_account_info.full_name);
-  EXPECT_EQ(kTestGivenName, refreshed_account_info.given_name);
-  EXPECT_EQ(kTestLocale, refreshed_account_info.locale);
-  EXPECT_EQ(kTestPictureUrl, refreshed_account_info.picture_url);
+  EXPECT_EQ(refreshed_account_info.GetAccountId(), account_info.GetAccountId());
+  EXPECT_EQ(refreshed_account_info.GetEmail(), account_info.GetEmail());
+  EXPECT_EQ(refreshed_account_info.GetGaiaId(), account_info.GetGaiaId());
+  EXPECT_EQ(refreshed_account_info.GetHostedDomain(), kTestHostedDomain);
+  EXPECT_EQ(refreshed_account_info.GetFullName(), kTestFullName);
+  EXPECT_EQ(refreshed_account_info.GetGivenName(), kTestGivenName);
+  EXPECT_EQ(refreshed_account_info.GetLocale(), kTestLocale);
+  EXPECT_EQ(refreshed_account_info.GetAvatarUrl(), kTestPictureUrl);
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 

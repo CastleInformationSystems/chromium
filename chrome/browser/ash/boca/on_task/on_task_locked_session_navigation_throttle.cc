@@ -9,6 +9,8 @@
 #include "ash/shell.h"
 #include "ash/webui/boca_ui/url_constants.h"
 #include "chrome/browser/ash/boca/on_task/on_task_locked_session_window_tracker.h"
+#include "chrome/browser/ash/browser_delegate/browser_controller.h"
+#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
 #include "chrome/browser/login_detection/login_detection_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -17,6 +19,7 @@
 #include "chromeos/ash/components/boca/on_task/on_task_blocklist.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
+#include "components/google/core/common/google_util.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/user_manager/user_manager.h"
 #include "content/public/browser/navigation_controller.h"
@@ -24,6 +27,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/common/url_constants.h"
+#include "extensions/common/extension_urls.h"
 #include "net/base/url_util.h"
 #include "net/http/http_request_headers.h"
 #include "ui/base/page_transition_types.h"
@@ -33,9 +37,6 @@ namespace ash {  // namespace
 namespace {
 
 using ::boca::LockedNavigationOptions;
-
-// Chrome Web Store host.
-constexpr char kCWSHost[] = "chromewebstore.google.com";
 
 // Returns whether all the given query parameters are found in the URL.
 bool DoAllQueryParamsExist(const std::set<std::string>& request_params,
@@ -64,11 +65,21 @@ bool IsOauthLoginComplete(const GURL& url) {
       login_detection::GetOAuthLoginCompleteQueryParams(), url);
 }
 
+bool IsChromeWebStoreURL(const GURL& url) {
+  return (url.GetHost() == extension_urls::GetWebstoreLaunchURL().GetHost()) ||
+         (url.GetHost() == extension_urls::GetNewWebstoreLaunchURL().GetHost());
+}
+
+bool IsBocaAppHostURL(const GURL& url) {
+  return (url.SchemeIs(content::kChromeUIUntrustedScheme) &&
+          url.GetHost() == boca::kChromeBocaAppHost);
+}
+
 }  // namespace
 
 OnTaskLockedSessionNavigationThrottle::OnTaskLockedSessionNavigationThrottle(
-    content::NavigationHandle* navigation_handle)
-    : content::NavigationThrottle(navigation_handle) {}
+    content::NavigationThrottleRegistry& registry)
+    : content::NavigationThrottle(registry) {}
 
 OnTaskLockedSessionNavigationThrottle::
     ~OnTaskLockedSessionNavigationThrottle() = default;
@@ -78,18 +89,18 @@ const char* OnTaskLockedSessionNavigationThrottle::GetNameForLogging() {
 }
 
 // static
-std::unique_ptr<content::NavigationThrottle>
-OnTaskLockedSessionNavigationThrottle::MaybeCreateThrottleFor(
-    content::NavigationHandle* handle) {
+void OnTaskLockedSessionNavigationThrottle::MaybeCreateAndAdd(
+    content::NavigationThrottleRegistry& registry) {
+  content::NavigationHandle& handle = registry.GetNavigationHandle();
   if (!ash::boca_util::IsEnabled(
           ash::BrowserContextHelper::Get()->GetUserByBrowserContext(
-              handle->GetWebContents()->GetBrowserContext()))) {
-    return nullptr;
+              handle.GetWebContents()->GetBrowserContext()))) {
+    return;
   }
 
   LockedSessionWindowTracker* const window_tracker =
       LockedSessionWindowTrackerFactory::GetForBrowserContext(
-          handle->GetWebContents()->GetBrowserContext());
+          handle.GetWebContents()->GetBrowserContext());
   // We do not need to create the throttle when we are not currently observing a
   // window that needs to be in locked mode, or if the navigation throttle is
   // not ready to start (where we are adding new tabs), or if the navigation is
@@ -98,27 +109,30 @@ OnTaskLockedSessionNavigationThrottle::MaybeCreateThrottleFor(
   // we are not navigating to a new page).
   if (!window_tracker || !window_tracker->browser() ||
       !window_tracker->can_start_navigation_throttle()) {
-    return nullptr;
+    return;
   }
 
-  if (!handle->IsInOutermostMainFrame()) {
-    return nullptr;
+  if (!handle.IsInOutermostMainFrame()) {
+    return;
   }
 
-  if (handle->IsSameDocument()) {
-    return nullptr;
+  if (handle.IsSameDocument()) {
+    return;
   }
 
-  Browser* const content_browser =
-      LockedSessionWindowTracker::GetBrowserWithTab(handle->GetWebContents());
+  BrowserDelegate* const content_browser =
+      BrowserController::GetInstance()->GetBrowserForTab(
+          handle.GetWebContents());
 
   // Ensure we only apply the nav throttle on OnTask SWA navigations.
-  if (content_browser && (content_browser != window_tracker->browser() &&
-                          !content_browser->is_type_app_popup())) {
-    return nullptr;
+  if (content_browser &&
+      (&content_browser->GetBrowser() != window_tracker->browser() &&
+       content_browser->GetType() != BrowserType::kAppPopup)) {
+    return;
   }
-  window_tracker->ObserveWebContents(handle->GetWebContents());
-  return base::WrapUnique(new OnTaskLockedSessionNavigationThrottle(handle));
+  window_tracker->ObserveWebContents(handle.GetWebContents());
+  registry.AddThrottle(
+      base::WrapUnique(new OnTaskLockedSessionNavigationThrottle(registry)));
 }
 
 void OnTaskLockedSessionNavigationThrottle::MaybeShowBlockedURLToast() {
@@ -149,6 +163,16 @@ bool OnTaskLockedSessionNavigationThrottle::MaybeProceedForOneLevelDeep(
   if (!window_tracker) {
     return false;
   }
+
+  // Google search sometimes redirects to the captcha page. We let this
+  // navigation proceed by default.
+  if (google_util::IsGoogleDomainUrl(
+          url, google_util::SubdomainPermission::DISALLOW_SUBDOMAIN,
+          google_util::PortPermission::ALLOW_NON_STANDARD_PORTS) &&
+      url.path().starts_with("/sorry/")) {
+    return true;
+  }
+
   OnTaskBlocklist* const on_task_blocklist =
       window_tracker->on_task_blocklist();
   if (!on_task_blocklist->CanPerformOneLevelNavigation(tab)) {
@@ -166,23 +190,19 @@ bool OnTaskLockedSessionNavigationThrottle::
   // an exception), blob urls, non-boca app chrome urls, and other local
   // schemes.
   const GURL& url = navigation_handle()->GetURL();
-  bool is_boca_app_host_url =
-      (url.SchemeIs(content::kChromeUIUntrustedScheme) &&
-       url.host() == boca::kChromeBocaAppHost);
-  bool is_cws_host_url = (url.host() == kCWSHost);
   return (navigation_handle()->IsDownload() ||
           (navigation_handle()->GetRequestMethod() !=
                net::HttpRequestHeaders::kGetMethod &&
            !navigation_handle()->IsFormSubmission()) ||
-          (!url.SchemeIsHTTPOrHTTPS() && !is_boca_app_host_url) ||
-          is_cws_host_url);
+          (!url.SchemeIsHTTPOrHTTPS() && !IsBocaAppHostURL(url)) ||
+          IsChromeWebStoreURL(url));
 }
 
 bool OnTaskLockedSessionNavigationThrottle::IsOutsideOnTaskAppNavigation() {
   // TODO(b/377347487): Add test for Navigations that happen outside the OnTask
   // SWA but attach the tab to the OnTask SWA subsequently.
-  Browser* const content_browser =
-      LockedSessionWindowTracker::GetBrowserWithTab(
+  BrowserDelegate* const content_browser =
+      BrowserController::GetInstance()->GetBrowserForTab(
           navigation_handle()->GetWebContents());
   LockedSessionWindowTracker* const window_tracker =
       LockedSessionWindowTrackerFactory::GetForBrowserContext(
@@ -190,8 +210,9 @@ bool OnTaskLockedSessionNavigationThrottle::IsOutsideOnTaskAppNavigation() {
   // Handle the case where the creation of the tab is in the OnTask app
   // context, but is moved to a different browser right after (such as open link
   // in chrome window context menu).
-  if (!content_browser || (content_browser != window_tracker->browser() &&
-                           !content_browser->is_type_app_popup())) {
+  if (!content_browser ||
+      (&content_browser->GetBrowser() != window_tracker->browser() &&
+       content_browser->GetType() != BrowserType::kAppPopup)) {
     return true;
   }
   return false;
@@ -208,8 +229,8 @@ OnTaskLockedSessionNavigationThrottle::CheckRestrictions() {
   LockedSessionWindowTracker* const window_tracker =
       LockedSessionWindowTrackerFactory::GetForBrowserContext(
           navigation_handle()->GetWebContents()->GetBrowserContext());
-  Browser* const content_browser =
-      LockedSessionWindowTracker::GetBrowserWithTab(
+  BrowserDelegate* const content_browser =
+      BrowserController::GetInstance()->GetBrowserForTab(
           navigation_handle()->GetWebContents());
 
   if (IsOutsideOnTaskAppNavigation()) {
@@ -221,7 +242,26 @@ OnTaskLockedSessionNavigationThrottle::CheckRestrictions() {
     MaybeShowBlockedURLToast();
     return CANCEL;
   }
+
+  // Allow redirects triggered as separate navigation requests to go through so
+  // they do not count towards the 1LD quota. We do not extend this to other
+  // navigation restrictions to prevent users from circumventing said
+  // restrictions.
+  OnTaskBlocklist* const on_task_blocklist =
+      window_tracker->on_task_blocklist();
+  if (navigation_handle()->GetRedirectChain().size() > 1 &&
+      on_task_blocklist->IsCurrentRestrictionOneLevelDeep()) {
+    return PROCEED;
+  }
   const GURL& url = navigation_handle()->GetURL();
+
+  // There is no nav restriction associated with the home tab so the blocklist
+  // may enforce nav restrictions based on the previous active tab. We allow all
+  // requests to the home URL to go through for now.
+  // TODO(crbug.com/413468168) - Associate a nav restriction with the home tab.
+  if (IsBocaAppHostURL(url)) {
+    return PROCEED;
+  }
 
   // Checks if the query is the end of an OAuth login. If so, then we want
   // to let these pass.
@@ -245,7 +285,7 @@ OnTaskLockedSessionNavigationThrottle::CheckRestrictions() {
   // OAuth navigation, still give it a chance to finish. If by the end
   //  of the navigation we haven't determined that it is an OAuth login flow,
   //  the window_tracker will close the popup.
-  if (content_browser && content_browser->is_type_app_popup() &&
+  if (content_browser && content_browser->GetType() == BrowserType::kAppPopup &&
       !window_tracker->CanOpenNewPopup()) {
     return PROCEED;
   }
@@ -258,7 +298,7 @@ OnTaskLockedSessionNavigationThrottle::CheckRestrictions() {
   // that URL needs to be blocked by another blocklist, such as the one imposed
   // by the device admin panel, this would be enforced by a different
   // NavigationThrottle.
-  if (window_tracker->on_task_blocklist()->IsCurrentRestrictionOneLevelDeep() &&
+  if (on_task_blocklist->IsCurrentRestrictionOneLevelDeep() &&
       navigation_handle()->GetReloadType() != content::ReloadType::NONE &&
       navigation_handle()->GetWebContents()->GetLastCommittedURL().is_valid()) {
     should_redirects_pass_ = true;
@@ -269,7 +309,7 @@ OnTaskLockedSessionNavigationThrottle::CheckRestrictions() {
   // the context menu. Back needs to be explicitly allowed to go back in the
   // case this was a one level deep navigation and we do not want to block
   // the navigation from going back.
-  if (window_tracker->on_task_blocklist()->IsCurrentRestrictionOneLevelDeep() &&
+  if (on_task_blocklist->IsCurrentRestrictionOneLevelDeep() &&
       navigation_handle()->GetNavigationEntry() &&
       navigation_handle()->GetNavigationEntry()->GetTransitionType() &
           ui::PageTransition::PAGE_TRANSITION_FORWARD_BACK) {
@@ -282,9 +322,6 @@ OnTaskLockedSessionNavigationThrottle::CheckRestrictions() {
       return PROCEED;
     }
   }
-
-  OnTaskBlocklist* const on_task_blocklist =
-      window_tracker->on_task_blocklist();
 
   policy::URLBlocklist::URLBlocklistState blocklist_state =
       on_task_blocklist->GetURLBlocklistState(url);
@@ -337,7 +374,7 @@ OnTaskLockedSessionNavigationThrottle::CheckRestrictions() {
             on_task_blocklist->one_level_deep_original_url()[original_tab_id];
       }
       if (source_url.is_valid()) {
-        if (url.DomainIs(source_url.host())) {
+        if (OnTaskBlocklist::IsURLInDomain(url, source_url)) {
           // Same domain navigation.
           on_task_blocklist->MaybeSetURLRestrictionLevel(
               navigation_handle()->GetWebContents(), url,
@@ -411,13 +448,13 @@ OnTaskLockedSessionNavigationThrottle::WillProcessResponse() {
 
 content::NavigationThrottle::ThrottleCheckResult
 OnTaskLockedSessionNavigationThrottle::WillRedirectRequest() {
-  Browser* const content_browser =
-      LockedSessionWindowTracker::GetBrowserWithTab(
+  BrowserDelegate* const content_browser =
+      BrowserController::GetInstance()->GetBrowserForTab(
           navigation_handle()->GetWebContents());
   LockedSessionWindowTracker* const window_tracker =
       LockedSessionWindowTrackerFactory::GetForBrowserContext(
           navigation_handle()->GetWebContents()->GetBrowserContext());
-  if (content_browser && content_browser->is_type_app_popup()) {
+  if (content_browser && content_browser->GetType() == BrowserType::kAppPopup) {
     // After the Oauth flow is completed, we let the `OnBrowserClosing`
     // observer from the `window_tracker` to set `oauth_in_progress` to be false
     // since a request may have returned with the auth code and marked as

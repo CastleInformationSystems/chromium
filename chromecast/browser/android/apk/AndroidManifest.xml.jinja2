@@ -21,12 +21,12 @@
     <uses-feature android:name="android.hardware.screen.landscape" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
 
-    <application android:name="org.chromium.chromecast.shell.CastApplication"
+    <application android:name="org.chromium.chromecast.shell.CastBrowserApplication"
                  android:icon="@drawable/ic_settings_cast">
         <service android:name="org.chromium.chromecast.shell.CastBrowserService"
                  android:process=":cast_browser_process"
                  android:hardwareAccelerated="true"
-                 android:label="Chromecast Web Browser"
+                 android:label="Cast Web Browser"
                  android:exported="true"
                  android:foregroundServiceType="mediaPlayback"
                  tools:ignore="ExportedService">
@@ -54,6 +54,7 @@
         </activity>
 
         <service android:name="org.chromium.chromecast.shell.TaskRemovedMonitorService"
+                 android:process=":cast_browser_process"
                  android:exported="false">
         </service>
 

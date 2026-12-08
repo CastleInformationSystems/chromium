@@ -23,7 +23,10 @@ from core import path_util
 
 path_util.AddTelemetryToPath()
 
-from core import bot_platforms
+# We don't use bot_platforms, but importing it is needed to ensure the
+# inclusion of some dependencies required for testing.
+from core import bot_platforms  # pylint: disable=unused-import
+
 from core import results_merger
 from core import upload_results_to_perf_dashboard
 import cross_device_test_config
@@ -36,9 +39,10 @@ logging.basicConfig(
            '  %(module)s.%(funcName)s:%(lineno)d  %(message)s')
 
 path_util.AddAndroidPylibToPath()
+path_util.AddBuildUtilToPath()
 
 try:
-  from pylib.utils import google_storage_helper  # pylint: disable=import-error
+  from lib.common import google_storage_helper  # pylint: disable=import-error
   from pylib.utils import logdog_helper
 except ImportError:
   pass
@@ -86,7 +90,7 @@ def _GetMachineGroup(build_properties):
     raise ValueError(
         'Must set perf_dashboard_machine_group or have a valid '
         'mapping in '
-        'src/tools/perf/core/perf_dashboard_machine_group_mapping.json'
+        'src/tools/perf/core/perf_dashboard_machine_group_mapping.json. '
         'See bit.ly/perf-dashboard-machine-group for more details')
   return machine_group
 
@@ -398,12 +402,6 @@ def process_perf_results(output_json,
     # we are deprecating perf-id crbug.com/817823
     configuration_name = build_properties_map['buildername']
 
-  # The calibration project is paused and the experiments of adding device id,
-  # which currently broken, is removed for now.
-  # _update_perf_results_for_calibration(benchmarks_shard_map_file,
-  #                                      benchmark_enabled_map,
-  #                                      benchmark_directory_map,
-  #                                      configuration_name)
   if not smoke_test_mode and handle_perf:
     try:
       return_code, benchmark_upload_result_map = _handle_perf_results(
@@ -429,49 +427,49 @@ def process_perf_results(output_json,
   return return_code, benchmark_upload_result_map
 
 
-def _merge_chartjson_results(chartjson_dicts):
-  merged_results = chartjson_dicts[0]
-  for chartjson_dict in chartjson_dicts[1:]:
-    for key in chartjson_dict:
-      if key == 'charts':
-        for add_key in chartjson_dict[key]:
-          merged_results[key][add_key] = chartjson_dict[key][add_key]
-  return merged_results
-
-
-def _merge_histogram_results(histogram_lists):
-  merged_results = []
-  for histogram_list in histogram_lists:
-    merged_results += histogram_list
-
-  return merged_results
+def _chartjson_results(charts_results, json_dict):
+  for key in json_dict:
+    if key == 'charts':
+      for add_key in json_dict[key]:
+        charts_results[key][add_key] = json_dict[key][add_key]
+    else:
+      charts_results.setdefault(key, json_dict[key])
 
 
 def _merge_perf_results(benchmark_name, results_filename, directories):
   begin_time = time.time()
-  collected_results = []
+  charts_count = 0
+  charts_results = {'charts': {}}
+  histograms_results = []
   for directory in directories:
     filename = os.path.join(directory, 'perf_results.json')
     try:
       with open(filename) as pf:
-        collected_results.append(json.load(pf))
+        json_obj = json.load(pf)
+        if isinstance(json_obj, dict):
+          # The Charts results format.
+          _chartjson_results(charts_results, json_obj)
+          charts_count += 1
+        elif isinstance(json_obj, list):
+          # The Histograms results format.
+          histograms_results += json_obj
     except IOError as e:
       # TODO(crbug.com/40615891): Figure out how to surface these errors. Should
       # we have a non-zero exit code if we error out?
       logging.error('Failed to obtain perf results from %s: %s',
                     directory, e)
-  if not collected_results:
+  if len(histograms_results) == 0 and charts_count == 0:
     logging.error('Failed to obtain any perf results from %s.',
                   benchmark_name)
-    return
-
-  # Assuming that multiple shards will only be chartjson or histogram set
-  # Non-telemetry benchmarks only ever run on one shard
-  merged_results = []
-  if isinstance(collected_results[0], dict):
-    merged_results = _merge_chartjson_results(collected_results)
-  elif isinstance(collected_results[0], list):
-    merged_results =_merge_histogram_results(collected_results)
+    return False, 0, 0
+  if len(histograms_results) > 0:
+    # Ignoring Charts, as uploading mixed results isn't supported.
+    merged_results = histograms_results
+  else:
+    # Skip uploading Charts due to crbug.com/418674022#comment19
+    logging.warning('Skip uploading Charts results to legacy dashboard: %s.',
+                    benchmark_name)
+    return True, charts_count, 0
 
   with open(results_filename, 'w') as rf:
     json.dump(merged_results, rf)
@@ -479,6 +477,7 @@ def _merge_perf_results(benchmark_name, results_filename, directories):
   end_time = time.time()
   print_duration(('%s results merging' % (benchmark_name)),
                  begin_time, end_time)
+  return True, charts_count, len(histograms_results)
 
 
 def _upload_individual(benchmark_name, directories, configuration_name,
@@ -500,22 +499,18 @@ def _upload_individual(benchmark_name, directories, configuration_name,
   logdog_dict = {}
   logdog_dict[base_benchmark_name] = {}
   tmpfile_dir = tempfile.mkdtemp()
+  merge_perf_dir = os.path.join(os.path.abspath(tmpfile_dir), benchmark_name)
+  if not os.path.exists(merge_perf_dir):
+    os.makedirs(merge_perf_dir)
+  results_filename = os.path.join(merge_perf_dir, 'perf_results.json')
   try:
     upload_begin_time = time.time()
-    # There are potentially multiple directores with results, re-write and
-    # merge them if necessary
-    if len(directories) > 1:
-      merge_perf_dir = os.path.join(
-          os.path.abspath(tmpfile_dir), benchmark_name)
-      if not os.path.exists(merge_perf_dir):
-        os.makedirs(merge_perf_dir)
-      results_filename = os.path.join(
-          merge_perf_dir, 'merged_perf_results.json')
-      _merge_perf_results(benchmark_name, results_filename, directories)
-    else:
-      # It was only written to one shard, use that shards data
-      results_filename = os.path.join(directories[0], 'perf_results.json')
-
+    success, charts_count, _ = _merge_perf_results(benchmark_name,
+                                                   results_filename,
+                                                   directories)
+    if not success or charts_count > 0:
+      # Skip uploading Charts due to crbug.com/418674022#comment19
+      return (benchmark_name, success, logdog_dict)
     results_size_in_mib = os.path.getsize(results_filename) / (2 ** 20)
     logging.info('Uploading perf results from %s benchmark (size %s Mib)' %
           (benchmark_name, results_size_in_mib))
@@ -542,12 +537,14 @@ def _upload_individual(benchmark_name, directories, configuration_name,
 
 def _process_skia_json(
     results_filename: str,
-    builder_details: json_util.PerfBuilderDetails) -> Optional[Dict[Any, Any]]:
+    builder_details: json_util.PerfBuilderDetails,
+    benchmark_name: str) -> Optional[Dict[Any, Any]]:
   """Converts result2 json to skia json.
 
   Args:
     results_filename: The filename of the results.
     builder_details: The perf builder details.
+    benchmark_name: The name of the benchmark.
 
   Returns:
     The skia json data if successful, None otherwise.
@@ -557,7 +554,8 @@ def _process_skia_json(
   with open(results_filename) as pf:
     util.add(json.load(pf))
   try:
-    skia_json_data = util.process(builder_details=builder_details)
+    skia_json_data = util.process(builder_details=builder_details,
+                                  benchmark_name=benchmark_name)
     process_end_time = time.time()
     print_duration(('%s skia json processing time' % (builder_details.bot)),
                    process_begin_time, process_end_time)
@@ -575,6 +573,8 @@ def _upload_skia_json(benchmark_name: str,
                       logdog_benchmark_dict: Dict[str, Any]) -> int:
   """Converts result2 json to skia json and uploads to gcs.
 
+  This function currently supports Histograms results, but not Charts.
+
   Args:
     benchmark_name: The name of the benchmark.
     configuration_name: The configuration name.
@@ -589,10 +589,11 @@ def _upload_skia_json(benchmark_name: str,
       properties=build_properties,
       configuration_name=configuration_name,
       machine_group=_GetMachineGroup(build_properties))
-  skia_json_data = _process_skia_json(results_filename, builder_details)
-  if not skia_json_data:
-    logdog_benchmark_dict['skia_json_conversion_failed'] = 'True'
-    logdog_benchmark_dict['skia_json_upload_failed'] = 'True'  # skip upload.
+  skia_json_data = _process_skia_json(
+      results_filename, builder_details, benchmark_name)
+  if json_util.is_empty(skia_json_data):
+    logdog_benchmark_dict['skia_json_empty'] = 'True'  # skip upload.
+    logdog_benchmark_dict['skia_json_upload_skipped'] = 'True'
     return 1
   skia_results_filename = os.path.join(tmpfile_dir, 'skia_results.json')
   with open(skia_results_filename, 'w') as f:
@@ -603,7 +604,7 @@ def _upload_skia_json(benchmark_name: str,
   bucket_names = json_util.gcs_buckets_from_builder_name(
       builder_name=build_properties['buildername'],
       master_name=_GetMachineGroup(build_properties),
-      experiment_only=True)
+      public_copy_to_experiment=True)
   logging.info('Uploading skia json to buckets: %s', bucket_names)
   for bucket_name in bucket_names:
     dest = google_storage_helper.unique_name(
@@ -741,32 +742,6 @@ def _update_perf_json_with_summary_on_device_id(directory, device_id):
     logging.error('Failed to writing perf_results.json to %s: %s',
                   perf_json_path, e)
   logging.info('Finished adding device id %s in perf result.', device_id)
-
-
-def _should_add_device_id_in_perf_result(builder_name):
-  # We should always add device id in calibration builders.
-  # For testing purpose, adding fyi as well for faster turnaround, because
-  # calibration builders run every 24 hours.
-  return any(builder_name == p.name
-             for p in bot_platforms.CALIBRATION_PLATFORMS) or (
-                 builder_name == 'android-pixel2-perf-fyi')
-
-
-def _update_perf_results_for_calibration(benchmarks_shard_map_file,
-                                         benchmark_enabled_map,
-                                         benchmark_directory_map,
-                                         configuration_name):
-  if not _should_add_device_id_in_perf_result(configuration_name):
-    return
-  logging.info('Updating perf results for %s.', configuration_name)
-  for benchmark_name, directories in benchmark_directory_map.items():
-    if not benchmark_enabled_map.get(benchmark_name, False):
-      continue
-    for directory in directories:
-      shard_id = _load_shard_id_from_test_results(directory)
-      device_id = _find_device_id_by_shard_id(benchmarks_shard_map_file,
-                                              shard_id)
-      _update_perf_json_with_summary_on_device_id(directory, device_id)
 
 
 def _handle_perf_results(benchmark_enabled_map,

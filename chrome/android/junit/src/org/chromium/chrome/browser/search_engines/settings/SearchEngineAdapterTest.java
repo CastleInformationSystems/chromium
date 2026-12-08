@@ -32,12 +32,16 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.version_info.VersionInfo;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.regional_capabilities.RegionalCapabilitiesServiceFactory;
 import org.chromium.chrome.browser.search_engines.R;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.components.favicon.LargeIconBridge;
 import org.chromium.components.favicon.LargeIconBridgeJni;
+import org.chromium.components.omnibox.OmniboxFeatureList;
 import org.chromium.components.regional_capabilities.RegionalCapabilitiesService;
 import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.components.search_engines.TemplateUrlService;
@@ -49,6 +53,7 @@ import java.util.List;
 /** Unit tests for {@link SearchEngineAdapter}. */
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
+@DisableFeatures(OmniboxFeatureList.OMNIBOX_SITE_SEARCH)
 public class SearchEngineAdapterTest {
     public @Rule MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -195,6 +200,19 @@ public class SearchEngineAdapterTest {
         checkSortAndFilterOutput(templateUrls, c3, List.of(p1, c3, c1));
     }
 
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_SITE_SEARCH)
+    public void testSortAndFilterUnnecessaryTemplateUrl_DisableRecentSearchEngines() {
+        long lastVisitedTime = System.currentTimeMillis();
+        TemplateUrl p1 = buildMockTemplateUrl("prepopulated", 1, lastVisitedTime);
+        TemplateUrl c1 = buildMockTemplateUrl("custom1", 0, lastVisitedTime);
+        TemplateUrl r1 = buildMockTemplateUrl("recent1", 0, lastVisitedTime);
+        TemplateUrl r2 = buildMockTemplateUrl("recent2", 0, lastVisitedTime);
+
+        List<TemplateUrl> templateUrls = new ArrayList<>(List.of(p1, c1, r1, r2));
+        checkSortAndFilterOutput(templateUrls, c1, List.of(p1, c1));
+    }
+
     /**
      * Calls {@link SearchEngineAdapter#sortAndFilterUnnecessaryTemplateUrl} twice to verify that
      * the outputs are consistent. The first time it indicates that the user is in the EEA, and the
@@ -234,34 +252,106 @@ public class SearchEngineAdapterTest {
         doReturn(false).when(mRegionalCapabilities).isInEeaCountry();
         RegionalCapabilitiesServiceFactory.setInstanceForTesting(mRegionalCapabilities);
 
-        var adapter = new SearchEngineAdapter(mContext, mProfile);
+        var adapter =
+                new SearchEngineAdapter(mContext, mProfile, /* siteSearchClickHandler= */ null);
         adapter.start();
 
         assertEquals(4, adapter.getCount());
 
         // Checking the data that was used to render the view.
-        assertEquals(SearchEngineAdapter.VIEW_TYPE_ITEM, adapter.getItemViewType(0));
+        assertEquals(SearchEngineAdapter.ViewType.ITEM, adapter.getItemViewType(0));
         verify(p1, never()).getShortName();
         View v = adapter.getView(0, null, null);
         verify(p1, atLeastOnce()).getShortName();
         assertEquals(View.VISIBLE, v.findViewById(R.id.url).getVisibility());
         assertThat(v.findViewById(R.id.logo), notNullValue());
 
-        assertEquals(SearchEngineAdapter.VIEW_TYPE_ITEM, adapter.getItemViewType(1));
+        assertEquals(SearchEngineAdapter.ViewType.ITEM, adapter.getItemViewType(1));
         verify(p2, never()).getShortName();
         v = adapter.getView(1, null, null);
         verify(p2, atLeastOnce()).getShortName();
         assertEquals(View.GONE, v.findViewById(R.id.url).getVisibility()); // Because no keyword.
         assertThat(v.findViewById(R.id.logo), notNullValue());
 
-        assertEquals(SearchEngineAdapter.VIEW_TYPE_DIVIDER, adapter.getItemViewType(2));
+        assertEquals(SearchEngineAdapter.ViewType.DIVIDER, adapter.getItemViewType(2));
         assertNotNull(adapter.getView(2, null, null));
 
-        assertEquals(SearchEngineAdapter.VIEW_TYPE_ITEM, adapter.getItemViewType(3));
+        assertEquals(SearchEngineAdapter.ViewType.ITEM, adapter.getItemViewType(3));
         verify(c1, never()).getShortName();
         v = adapter.getView(3, null, null);
         verify(c1, atLeastOnce()).getShortName();
         assertEquals(View.VISIBLE, v.findViewById(R.id.url).getVisibility());
         assertThat(v.findViewById(R.id.logo), notNullValue());
+    }
+
+    @Test
+    public void refreshData_unknownDseAddedToRecents() {
+        // Avoid JavaExceptionReporter misfires on bots that test official builds.
+        if (VersionInfo.isOfficialBuild()) return;
+        long lastVisitedTime = System.currentTimeMillis();
+        TemplateUrl p1 = buildMockTemplateUrl("prepopulated1", 1, lastVisitedTime);
+        TemplateUrl p2 = buildMockTemplateUrl("prepopulated2", 2, lastVisitedTime);
+        TemplateUrl unknownDse = buildMockTemplateUrl("unknown", 0, lastVisitedTime);
+
+        doReturn(true).when(mTemplateUrlService).isLoaded();
+        doReturn(new ArrayList<>(List.of(p1, p2))).when(mTemplateUrlService).getTemplateUrls();
+        doReturn(unknownDse).when(mTemplateUrlService).getDefaultSearchEngineTemplateUrl();
+        TemplateUrlServiceFactory.setInstanceForTesting(mTemplateUrlService);
+
+        // Test for non-EEA country.
+        doReturn(false).when(mRegionalCapabilities).isInEeaCountry();
+        RegionalCapabilitiesServiceFactory.setInstanceForTesting(mRegionalCapabilities);
+
+        var adapter =
+                new SearchEngineAdapter(mContext, mProfile, /* siteSearchClickHandler= */ null);
+        adapter.start();
+
+        // The adapter will show 2 prepopulated engines, a divider, and the unknown DSE.
+        assertEquals(4, adapter.getCount());
+        assertEquals(p1, adapter.getItem(0));
+        assertEquals(p2, adapter.getItem(1));
+        // Item 2 is a divider.
+        assertEquals(unknownDse, adapter.getItem(3));
+
+        // Test for EEA country.
+        doReturn(true).when(mRegionalCapabilities).isInEeaCountry();
+        RegionalCapabilitiesServiceFactory.setInstanceForTesting(mRegionalCapabilities);
+
+        adapter = new SearchEngineAdapter(mContext, mProfile, /* siteSearchClickHandler= */ null);
+        adapter.start();
+
+        // The adapter will show 2 prepopulated engines, a divider, and the unknown DSE.
+        assertEquals(4, adapter.getCount());
+        assertEquals(p1, adapter.getItem(0));
+        assertEquals(p2, adapter.getItem(1));
+        // Item 2 is a divider.
+        assertEquals(unknownDse, adapter.getItem(3));
+    }
+
+    @Test
+    public void refreshData_dseSuppressedByPolicy() {
+        // Avoid JavaExceptionReporter misfires on bots that test official builds.
+        if (VersionInfo.isOfficialBuild()) return;
+        long lastVisitedTime = System.currentTimeMillis();
+        TemplateUrl p1 = buildMockTemplateUrl("prepopulated1", 1, lastVisitedTime);
+        TemplateUrl p2 = buildMockTemplateUrl("prepopulated2", 2, lastVisitedTime);
+
+        doReturn(true).when(mTemplateUrlService).isLoaded();
+        doReturn(new ArrayList<>(List.of(p1, p2))).when(mTemplateUrlService).getTemplateUrls();
+        doReturn(null).when(mTemplateUrlService).getDefaultSearchEngineTemplateUrl();
+        TemplateUrlServiceFactory.setInstanceForTesting(mTemplateUrlService);
+
+        // Test for non-EEA country.
+        doReturn(false).when(mRegionalCapabilities).isInEeaCountry();
+        RegionalCapabilitiesServiceFactory.setInstanceForTesting(mRegionalCapabilities);
+
+        var adapter =
+                new SearchEngineAdapter(mContext, mProfile, /* siteSearchClickHandler= */ null);
+        adapter.start();
+
+        // The adapter will show 2 prepopulated engines, a divider, and the unknown DSE.
+        assertEquals(2, adapter.getCount());
+        assertEquals(p1, adapter.getItem(0));
+        assertEquals(p2, adapter.getItem(1));
     }
 }

@@ -13,8 +13,6 @@
 #include "ash/shelf/shelf.h"
 #include "ash/shell.h"
 #include "ash/strings/grit/ash_strings.h"
-#include "ash/style/ash_color_id.h"
-#include "ash/style/ash_color_provider.h"
 #include "ash/style/icon_button.h"
 #include "ash/style/typography.h"
 #include "ash/system/media/media_notification_provider.h"
@@ -28,7 +26,6 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "components/global_media_controls/public/constants.h"
-#include "components/media_message_center/notification_theme.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
@@ -36,6 +33,7 @@
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
+#include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/compositor/layer.h"
 #include "ui/display/manager/display_manager.h"
 #include "ui/display/manager/managed_display_info.h"
@@ -71,7 +69,7 @@ bool GetIsPinnedToShelfByDefault() {
 
   display::ManagedDisplayInfo info =
       Shell::Get()->display_manager()->GetDisplayInfo(
-          display::Screen::GetScreen()->GetPrimaryDisplay().id());
+          display::Screen::Get()->GetPrimaryDisplay().id());
   DCHECK(info.device_dpi());
   float screen_width = info.size_in_pixel().width() / info.device_dpi();
   float screen_height = info.size_in_pixel().height() / info.device_dpi();
@@ -109,6 +107,7 @@ class GlobalMediaControlsTitleView : public views::View {
     pin_button_ = AddChildView(std::make_unique<MediaTray::PinButton>());
 
     title_label_->SetHorizontalAlignment(gfx::ALIGN_CENTER);
+    title_label_->SetEnabledColor(cros_tokens::kTextColorPrimary);
     TypographyProvider::Get()->StyleLabel(TypographyToken::kCrosTitle1,
                                           *title_label_);
     SetPreferredSize(gfx::Size(kWideTrayMenuWidth, kTitleViewHeight));
@@ -118,12 +117,6 @@ class GlobalMediaControlsTitleView : public views::View {
         gfx::Insets::TLBR(0, pin_button_->GetPreferredSize().width(), 0, 0)));
 
     box_layout->SetFlexForView(title_label_, 1);
-  }
-
-  void OnThemeChanged() override {
-    views::View::OnThemeChanged();
-    title_label_->SetEnabledColor(AshColorProvider::Get()->GetContentLayerColor(
-        AshColorProvider::ContentLayerType::kTextColorPrimary));
   }
 
   views::Button* pin_button() { return pin_button_; }
@@ -367,8 +360,7 @@ void MediaTray::UpdateDisplayState() {
 }
 
 void MediaTray::ShowBubbleWithItem(const std::string& item_id) {
-  DCHECK(MediaNotificationProvider::Get());
-  SetNotificationColorTheme();
+  CHECK(MediaNotificationProvider::Get());
 
   std::unique_ptr<TrayBubbleView> bubble_view =
       std::make_unique<TrayBubbleView>(CreateInitParamsForTrayBubble(this));
@@ -404,27 +396,6 @@ std::u16string MediaTray::GetAccessibleNameForBubble() {
   return l10n_util::GetStringUTF16(IDS_ASH_GLOBAL_MEDIA_CONTROLS_TITLE);
 }
 
-void MediaTray::SetNotificationColorTheme() {
-  if (!MediaNotificationProvider::Get()) {
-    return;
-  }
-
-  media_message_center::NotificationTheme theme;
-  theme.primary_text_color = AshColorProvider::Get()->GetContentLayerColor(
-      AshColorProvider::ContentLayerType::kTextColorPrimary);
-  theme.secondary_text_color = AshColorProvider::Get()->GetContentLayerColor(
-      AshColorProvider::ContentLayerType::kTextColorSecondary);
-  theme.enabled_icon_color = AshColorProvider::Get()->GetContentLayerColor(
-      AshColorProvider::ContentLayerType::kIconColorPrimary);
-  theme.disabled_icon_color = AshColorProvider::Get()->GetContentLayerColor(
-      AshColorProvider::ContentLayerType::kIconColorSecondary);
-  theme.separator_color = AshColorProvider::Get()->GetContentLayerColor(
-      AshColorProvider::ContentLayerType::kSeparatorColor);
-  theme.background_color =
-      GetColorProvider()->GetColor(kColorAshControlBackgroundColorInactive);
-  MediaNotificationProvider::Get()->SetColorTheme(theme);
-}
-
 void MediaTray::OnGlobalMediaControlsPinPrefChanged() {
   UpdateDisplayState();
 }
@@ -450,8 +421,7 @@ void MediaTray::ShowEmptyState() {
   auto no_media_label = std::make_unique<views::Label>();
   no_media_label->SetAutoColorReadabilityEnabled(false);
   no_media_label->SetSubpixelRenderingEnabled(false);
-  no_media_label->SetEnabledColor(AshColorProvider::Get()->GetContentLayerColor(
-      AshColorProvider::ContentLayerType::kTextColorSecondary));
+  no_media_label->SetEnabledColor(cros_tokens::kTextColorSecondary);
   no_media_label->SetText(
       l10n_util::GetStringUTF16(IDS_ASH_GLOBAL_MEDIA_CONTROLS_NO_MEDIA_TEXT));
   no_media_label->SetFontList(

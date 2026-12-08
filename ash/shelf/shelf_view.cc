@@ -45,11 +45,11 @@
 #include "ash/user_education/user_education_class_properties.h"
 #include "ash/wm/desks/desks_util.h"
 #include "ash/wm/mru_window_tracker.h"
+#include "ash/wm/window_pin_util.h"
 #include "ash/wm/window_util.h"
 #include "base/auto_reset.h"
 #include "base/check_op.h"
 #include "base/containers/adapters.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -61,6 +61,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/timer/timer.h"
+#include "chromeos/ui/base/window_pin_type.h"
 #include "chromeos/utils/haptics_util.h"
 #include "components/account_id/account_id.h"
 #include "components/services/app_service/public/cpp/app_registry_cache_wrapper.h"
@@ -79,7 +80,6 @@
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animation_observer.h"
 #include "ui/compositor/layer_animator.h"
-#include "ui/compositor/scoped_animation_duration_scale_mode.h"
 #include "ui/compositor/scoped_layer_animation_settings.h"
 #include "ui/display/scoped_display_for_new_windows.h"
 #include "ui/events/devices/haptic_touchpad_effects.h"
@@ -89,6 +89,7 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/transform_util.h"
 #include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/bounds_animator.h"
@@ -180,7 +181,7 @@ void ReportFadeOutAnimationSmoothness(int smoothness) {
 // Returns the id of the display on which |view| is shown.
 int64_t GetDisplayIdForView(const View* view) {
   aura::Window* window = view->GetWidget()->GetNativeWindow();
-  return display::Screen::GetScreen()->GetDisplayNearestWindow(window).id();
+  return display::Screen::Get()->GetDisplayNearestWindow(window).id();
 }
 
 // Whether |item_view| is a ShelfAppButton and its state is STATE_DRAGGING.
@@ -358,7 +359,7 @@ ShelfView::ShelfView(ShelfModel* model,
   shelf_->AddObserver(this);
   bounds_animator_->AddObserver(this);
   bounds_animator_->SetAnimationDuration(
-      ui::ScopedAnimationDurationScaleMode::duration_multiplier() *
+      gfx::ScopedAnimationDurationScaleMode::duration_multiplier() *
       ShelfConfig::Get()->shelf_animation_duration());
   set_context_menu_controller(this);
   set_allow_deactivate_on_esc(true);
@@ -371,7 +372,7 @@ ShelfView::ShelfView(ShelfModel* model,
   SetProperty(views::kElementIdentifierKey, kShelfViewElementId);
 
   announcement_view_ = new views::View();
-  AddChildView(announcement_view_.get());
+  AddChildViewRaw(announcement_view_.get());
 
   GetViewAccessibility().SetRole(ax::mojom::Role::kToolbar);
   GetViewAccessibility().SetName(
@@ -766,10 +767,11 @@ void ShelfView::ButtonPressed(views::Button* sender,
       base::Milliseconds(100));
 
   // Slow down activation animations if Control key is pressed.
-  std::unique_ptr<ui::ScopedAnimationDurationScaleMode> slowing_animations;
+  std::unique_ptr<gfx::ScopedAnimationDurationScaleMode> slowing_animations;
   if (event.IsControlDown()) {
-    slowing_animations = std::make_unique<ui::ScopedAnimationDurationScaleMode>(
-        ui::ScopedAnimationDurationScaleMode::SLOW_DURATION);
+    slowing_animations =
+        std::make_unique<gfx::ScopedAnimationDurationScaleMode>(
+            gfx::ScopedAnimationDurationScaleMode::SLOW_DURATION);
   }
 
   // Collect usage statistics before we decide what to do with the click.
@@ -1399,9 +1401,8 @@ void ShelfView::AnimateDragImageLayer(
     }
 
     // |target_layer| bounds are in display coordinates.
-    display::Display display =
-        display::Screen::GetScreen()->GetDisplayNearestWindow(
-            GetWidget()->GetNativeWindow());
+    display::Display display = display::Screen::Get()->GetDisplayNearestWindow(
+        GetWidget()->GetNativeWindow());
     current_bounds.Offset(display.bounds().OffsetFromOrigin());
 
     const gfx::Transform transform = gfx::TransformBetweenRects(
@@ -1920,7 +1921,7 @@ bool ShelfView::ShouldFocusOut(bool reverse, views::View* button) {
 }
 
 std::pair<size_t, size_t> ShelfView::GetDragRange(size_t index) {
-  DCHECK(base::Contains(visible_views_indices_, index));
+  DCHECK(std::ranges::contains(visible_views_indices_, index));
   const ShelfItem& dragged_item = model_->items()[index];
 
   // If |drag_view_| is allowed to be dragged across the separator, return the
@@ -1950,7 +1951,7 @@ std::pair<size_t, size_t> ShelfView::GetDragRange(size_t index) {
 }
 
 bool ShelfView::ShouldUpdateDraggedViewPinStatus(size_t dragged_view_index) {
-  DCHECK(base::Contains(visible_views_indices_, dragged_view_index));
+  DCHECK(std::ranges::contains(visible_views_indices_, dragged_view_index));
   bool is_moved_item_pinned =
       IsPinnedShelfItemType(model_->items()[dragged_view_index].type);
   if (!separator_index_.has_value()) {
@@ -2012,7 +2013,7 @@ gfx::Rect ShelfView::GetMenuAnchorRect(const views::View& source,
 
   gfx::Rect shelf_bounds_in_screen;
   if (ShelfConfig::Get()->is_in_app() &&
-      display::Screen::GetScreen()->InTabletMode()) {
+      display::Screen::Get()->InTabletMode()) {
     // Use the shelf widget background as the menu anchor point in tablet mode
     // and in app.
     ShelfWidget* shelf_widget = shelf_->shelf_widget();
@@ -2189,10 +2190,6 @@ void ShelfView::OnGestureEvent(ui::GestureEvent* event) {
 void ShelfView::MaybeDuplicatePromiseAppForRemoval(
     ShelfAppButton* promise_app_view,
     const ShelfItem& item) {
-  if (!ash::features::ArePromiseIconsEnabled()) {
-    return;
-  }
-
   if (!promise_app_view || !promise_app_view->is_promise_app()) {
     return;
   }
@@ -2527,6 +2524,16 @@ void ShelfView::OnShelfAlignmentChanged(aura::Window* root_window,
   AnnounceShelfAlignment();
 }
 
+void ShelfView::OnPinnedStateChanged(aura::Window* pinned_window) {
+  // Close context menus in locked fullscreen mode to prevent users from exiting
+  // this mode.
+  if ((GetWindowPinType(pinned_window) ==
+       chromeos::WindowPinType::kLockedFullscreen) &&
+      IsShowingMenu()) {
+    shelf_menu_model_adapter_->Cancel();
+  }
+}
+
 void ShelfView::OnShelfAutoHideBehaviorChanged() {
   AnnounceShelfAutohideBehavior();
 }
@@ -2631,7 +2638,7 @@ void ShelfView::ShowMenu(std::unique_ptr<ui::SimpleMenuModel> menu_model,
       source_type,
       base::BindOnce(&ShelfView::OnMenuClosed, base::Unretained(this),
                      base::UnsafeDangling(source)),
-      display::Screen::GetScreen()->InTabletMode(),
+      display::Screen::Get()->InTabletMode(),
       /*for_application_menu_items*/ !context_menu);
   shelf_menu_model_adapter_->Run(
       GetMenuAnchorRect(*source, click_point, context_menu),
@@ -2689,8 +2696,9 @@ void ShelfView::OnBoundsAnimatorDone(views::BoundsAnimator* animator) {
       // previously hidden status can be shown again. Since the button itself
       // might have gone away or changed locations we check that the button
       // is still in the shelf and show its status again.
-      if (base::Contains(view_model_->entries(), snap_back_from_rip_off_view_,
-                         &views::ViewModelBase::Entry::view))
+      if (std::ranges::contains(view_model_->entries(),
+                                snap_back_from_rip_off_view_,
+                                &views::ViewModelBase::Entry::view))
         snap_back_from_rip_off_view_->ClearState(ShelfAppButton::STATE_HIDDEN);
 
       snap_back_from_rip_off_view_ = nullptr;
@@ -2823,7 +2831,6 @@ void ShelfView::EndDragCallback(
     const ui::DropTargetEvent& event,
     ui::mojom::DragOperation& output_drag_op,
     std::unique_ptr<ui::LayerTreeOwner> drag_image_layer_owner) {
-  // TODO(b/271601288): Hook up drop animation with the drag image icon.
   output_drag_op = ui::mojom::DragOperation::kMove;
   drag_image_layer_ = std::move(drag_image_layer_owner);
   EndDrag(false);

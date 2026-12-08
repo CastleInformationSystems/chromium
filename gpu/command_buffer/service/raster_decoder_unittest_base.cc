@@ -125,11 +125,11 @@ void RasterDecoderTestBase::InitDecoder(const InitState& init) {
   context_->GLContextStub::MakeCurrentImpl(surface_.get());
 
   GpuFeatureInfo gpu_feature_info;
-  feature_info_ = base::MakeRefCounted<gles2::FeatureInfo>(init.workarounds,
-                                                           gpu_feature_info);
   gles2::TestHelper::SetupFeatureInfoInitExpectationsWithGLVersion(
       gl_.get(), all_extensions.c_str(), "", init.gl_version.c_str(),
       context_type);
+  feature_info_ = base::MakeRefCounted<gles2::FeatureInfo>(init.workarounds,
+                                                           gpu_feature_info);
   feature_info_->Initialize(context_type,
                             gpu_preferences_.use_passthrough_cmd_decoder,
                             gles2::DisallowedFeatures());
@@ -154,25 +154,20 @@ void RasterDecoderTestBase::InitDecoder(const InitState& init) {
       feature_info()->workarounds().use_virtualized_gl_contexts,
       base::DoNothing(), GpuPreferences().gr_context_type);
   shared_context_state_->disable_check_reset_status_throttling_for_test_ = true;
-  shared_context_state_->InitializeGL(GpuPreferences(), feature_info_);
+  shared_context_state_->InitializeGLWithFeatureInfo(feature_info_);
 
   command_buffer_service_ = std::make_unique<FakeCommandBufferServiceBase>();
 
-  decoder_.reset(RasterDecoder::Create(
+  decoder_ = RasterDecoder::Create(
       this, command_buffer_service_.get(), &outputter_, gpu_feature_info,
-      gpu_preferences_, nullptr /* memory_tracker */, &shared_image_manager_,
-      shared_context_state_, true /* is_privileged */));
+      gpu_preferences_, /*memory_tracker=*/nullptr, &shared_image_manager_,
+      shared_context_state_, /*is_privileged=*/true);
   decoder_->SetIgnoreCachedStateForTest(ignore_cached_state_for_test_);
   decoder_->DisableFlushWorkaroundForTest();
   decoder_->GetLogger()->set_log_synthesized_gl_errors(false);
 
-  ContextCreationAttribs attribs;
-  attribs.lose_context_when_out_of_memory =
-      init.lose_context_when_out_of_memory;
-  attribs.context_type = context_type;
-
-  ASSERT_EQ(decoder_->Initialize(surface_, shared_context_state_->context(),
-                                 true, gles2::DisallowedFeatures(), attribs),
+  ASSERT_EQ(decoder_->Initialize(/*lose_context_when_out_of_memory=*/init
+                                     .lose_context_when_out_of_memory),
             gpu::ContextResult::kSuccess);
 
   EXPECT_CALL(*context_, MakeCurrentImpl(surface_.get()))

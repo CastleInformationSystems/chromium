@@ -31,6 +31,7 @@ TEST(SerializeAuctionConfigTest, SerializeComponents) {
    },
    "componentAuctions": [ "https://example.org", "https://example.com" ],
    "decisionLogicURL": "https://seller.test/foo",
+   "executionMode": "compatibility",
    "deprecatedRenderURLReplacements": {
       "pending": false,
       "value": [ ]
@@ -62,6 +63,8 @@ TEST(SerializeAuctionConfigTest, SerializeComponents) {
       "pending": false,
       "value": null
    },
+   "perBuyerTKVSignals": {
+   },
    "perBuyerTimeouts": {
       "pending": false,
       "value": {
@@ -70,6 +73,10 @@ TEST(SerializeAuctionConfigTest, SerializeComponents) {
    "requiredSellerCapabilities": [  ],
    "seller": "https://seller.test",
    "sellerSignals": {
+      "pending": false,
+      "value": null
+   },
+   "sellerTKVSignals": {
       "pending": false,
       "value": null
    }
@@ -120,6 +127,7 @@ TEST(SerializeAuctionConfigTest, FullConfig) {
    "expectsDirectFromSellerSignalsHeaderAdSlot": false,
    "maxTrustedScoringSignalsURLLength": 2560,
    "trustedScoringSignalsCoordinator": "https://example.test",
+   "executionMode": "group-by-origin",
    "deprecatedRenderURLReplacements" : {
       "pending": false,
       "value": [ {
@@ -172,6 +180,12 @@ TEST(SerializeAuctionConfigTest, FullConfig) {
          "https://buyer.test": "[7]"
       }
    },
+   "perBuyerTKVSignals": {
+      "https://buyer.test": {
+         "pending": false,
+         "value": "[8]"
+      }
+   },
    "perBuyerTimeouts": {
       "pending": false,
       "value": {
@@ -191,6 +205,10 @@ TEST(SerializeAuctionConfigTest, FullConfig) {
       "pending": false,
       "value": "[5]"
    },
+   "sellerTKVSignals": {
+      "pending": false,
+      "value": "[6]"
+   },
    "sellerTimeout": 6000.0,
    "reportingTimeout": 7000.0,
    "trustedScoringSignalsURL": "https://seller.test/bar",
@@ -206,12 +224,44 @@ TEST(SerializeAuctionConfigTest, FullConfig) {
               base::test::IsJson(kExpected));
 }
 
-TEST(SerializeAuctionConfigTest, PendingPromise) {
+TEST(SerializeAuctionConfigTest, AuctionSignalsPendingPromise) {
+  AuctionConfig config = CreateBasicAuctionConfig();
+  config.non_shared_params.auction_signals =
+      AuctionConfig::MaybePromiseJson::FromPromise();
+  base::DictValue serialized = SerializeAuctionConfigForDevtools(config);
+  const base::DictValue* signal_dict = serialized.FindDict("auctionSignals");
+  ASSERT_TRUE(signal_dict);
+
+  const char kExpected[] = R"({
+   "pending": true
+}
+)";
+
+  EXPECT_THAT(*signal_dict, base::test::IsJson(kExpected));
+}
+
+TEST(SerializeAuctionConfigTest, SellerSignalsPendingPromise) {
   AuctionConfig config = CreateBasicAuctionConfig();
   config.non_shared_params.seller_signals =
       AuctionConfig::MaybePromiseJson::FromPromise();
-  base::Value::Dict serialized = SerializeAuctionConfigForDevtools(config);
-  const base::Value::Dict* signal_dict = serialized.FindDict("sellerSignals");
+  base::DictValue serialized = SerializeAuctionConfigForDevtools(config);
+  const base::DictValue* signal_dict = serialized.FindDict("sellerSignals");
+  ASSERT_TRUE(signal_dict);
+
+  const char kExpected[] = R"({
+   "pending": true
+}
+)";
+
+  EXPECT_THAT(*signal_dict, base::test::IsJson(kExpected));
+}
+
+TEST(SerializeAuctionConfigTest, SellerTKVSignalsPendingPromise) {
+  AuctionConfig config = CreateBasicAuctionConfig();
+  config.non_shared_params.seller_tkv_signals =
+      AuctionConfig::MaybePromiseJson::FromPromise();
+  base::DictValue serialized = SerializeAuctionConfigForDevtools(config);
+  const base::DictValue* signal_dict = serialized.FindDict("sellerTKVSignals");
   ASSERT_TRUE(signal_dict);
 
   const char kExpected[] = R"({
@@ -227,8 +277,8 @@ TEST(SerializeAuctionConfigTest, ServerResponse) {
   config.server_response.emplace();
   config.server_response->request_id =
       base::Uuid::ParseLowercase("626e6419-1872-48ac-877d-c4c096f28284");
-  base::Value::Dict serialized = SerializeAuctionConfigForDevtools(config);
-  const base::Value::Dict* server_dict = serialized.FindDict("serverResponse");
+  base::DictValue serialized = SerializeAuctionConfigForDevtools(config);
+  const base::DictValue* server_dict = serialized.FindDict("serverResponse");
   ASSERT_TRUE(server_dict);
 
   const char kExpected[] = R"({

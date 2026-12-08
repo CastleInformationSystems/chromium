@@ -16,6 +16,7 @@
 #include "chrome/browser/ui/views/borealis/borealis_launch_error_dialog.h"
 #include "chrome/browser/ui/views/borealis/borealis_splash_screen_view.h"
 #include "chrome/browser/ui/webui/ash/borealis_installer/borealis_installer_dialog.h"
+#include "chromeos/ash/experiences/guest_os/borealis/motd/borealis_motd_dialog.h"
 
 namespace borealis {
 BorealisAppLauncherImpl::~BorealisAppLauncherImpl() = default;
@@ -33,12 +34,31 @@ void BorealisAppLauncherImpl::Launch(std::string app_id,
                                      const std::vector<std::string>& args,
                                      BorealisLaunchSource source,
                                      OnLaunchedCallback callback) {
+  borealis::BorealisMOTDDialog::MaybeShow(
+      profile_,
+      base::BindOnce(&BorealisAppLauncherImpl::LaunchAfterMOTD,
+                     weak_factory_.GetWeakPtr(), std::move(app_id),
+                     std::move(args), std::move(source), std::move(callback)));
+}
+
+void BorealisAppLauncherImpl::LaunchAfterMOTD(
+    std::string app_id,
+    const std::vector<std::string>& args,
+    BorealisLaunchSource source,
+    OnLaunchedCallback callback,
+    UserMotdAction motd_user_action) {
+  // If user uninstalled borealis, we don't need to continue.
+  if (motd_user_action == UserMotdAction::kUninstall) {
+    std::move(callback).Run(LaunchResult::kUninstalled);
+    return;
+  }
+
   if (!borealis::BorealisServiceFactory::GetForProfile(profile_)
            ->Features()
            .IsEnabled()) {
     ash::BorealisInstallerDialog::Show(profile_);
     RecordBorealisInstallSourceHistogram(source);
-    std::move(callback).Run(LaunchResult::kSuccess);
+    std::move(callback).Run(LaunchResult::kUnknownApp);
     return;
   }
   if (!borealis::BorealisServiceFactory::GetForProfile(profile_)

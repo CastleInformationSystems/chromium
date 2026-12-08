@@ -14,18 +14,17 @@
 #include "chrome/browser/ash/login/test/login_manager_mixin.h"
 #include "chrome/browser/ash/policy/core/device_policy_cros_browser_test.h"
 #include "chrome/browser/ash/policy/test_support/embedded_policy_test_server_mixin.h"
-#include "chrome/browser/ash/settings/scoped_testing_cros_settings.h"
-#include "chrome/browser/ash/settings/stub_cros_settings_provider.h"
 #include "chrome/browser/ash/system/timezone_util.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part_ash.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/login/user_adding_screen.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chromeos/ash/components/dbus/session_manager/fake_session_manager_client.h"
+#include "chromeos/ash/components/policy/device_policy/cached_device_policy_updater.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
+#include "chromeos/ash/components/settings/cros_settings_waiter.h"
 #include "components/account_id/account_id.h"
 #include "components/policy/proto/chrome_device_policy.pb.h"
 #include "components/prefs/pref_service.h"
@@ -95,21 +94,21 @@ class TimeZoneResolverManagerTestBase : public LoginManagerTest {
     // they want to use coarse (IP-based) or precise (Wi-Fi and Cellular-based)
     // location.
     if (!pref_service->GetBoolean(
-            ::prefs::kResolveTimezoneByGeolocationMigratedToMethod)) {
+            ash::prefs::kResolveTimezoneByGeolocationMigratedToMethod)) {
       pref_service->SetBoolean(
-          ::prefs::kResolveTimezoneByGeolocationMigratedToMethod, true);
+          ash::prefs::kResolveTimezoneByGeolocationMigratedToMethod, true);
     }
 
-    pref_service->SetInteger(::prefs::kResolveTimezoneByGeolocationMethod,
+    pref_service->SetInteger(ash::prefs::kResolveTimezoneByGeolocationMethod,
                              static_cast<int>(method));
   }
 
   bool IsStaticTimezoneSelected(PrefService* pref_service) {
     return !pref_service->GetBoolean(
-               ::prefs::kResolveTimezoneByGeolocationMigratedToMethod) &&
+               ash::prefs::kResolveTimezoneByGeolocationMigratedToMethod) &&
            static_cast<system::TimeZoneResolverManager::TimeZoneResolveMethod>(
                pref_service->GetInteger(
-                   ::prefs::kResolveTimezoneByGeolocationMethod)) ==
+                   ash::prefs::kResolveTimezoneByGeolocationMethod)) ==
                system::TimeZoneResolverManager::TimeZoneResolveMethod::DISABLED;
   }
 
@@ -140,9 +139,6 @@ class TimeZoneResolverManagerTestBase : public LoginManagerTest {
 
   ash::EmbeddedPolicyTestServerMixin policy_test_server_mixin_{&mixin_host_};
   LoginManagerMixin login_manager_{&mixin_host_};
-
-  ScopedTestingCrosSettings cros_settings_;
-  policy::DevicePolicyBuilder device_policy_builder_;
 };
 
 class TimeZoneResolverManagerEnrolledDeviceTest
@@ -154,29 +150,27 @@ class TimeZoneResolverManagerEnrolledDeviceTest
       em::SystemTimezoneProto::AutomaticTimezoneDetectionType detection_type) {
     // Override the cloud policy for automatic time zone detection to the given
     // value.
-    device_policy_builder_.SetDefaultSigningKey();
-    device_policy_builder_.payload()
-        .mutable_system_timezone()
-        ->set_timezone_detection_type(detection_type);
-    device_policy_builder_.Build();
+    policy::CachedDevicePolicyUpdater updater;
+    updater.payload().mutable_system_timezone()->set_timezone_detection_type(
+        detection_type);
+    updater.Commit();
     policy_test_server_mixin_.UpdateDevicePolicy(
-        device_policy_builder_.payload());
-
-    // Simulating a policy fetch.
-    ash::FakeSessionManagerClient::Get()->set_device_policy(
-        device_policy_builder_.GetBlob());
-    ash::FakeSessionManagerClient::Get()->OnPropertyChangeComplete(true);
+        std::cref(updater).get().payload());
 
     // Wait for the policy value to get propagated.
     policy::LocalStateValueWaiter(
-        ::prefs::kSystemTimezoneAutomaticDetectionPolicy,
+        ash::prefs::kSystemTimezoneAutomaticDetectionPolicy,
         base::Value(detection_type))
         .Wait();
   }
 
   // Static policy overrides automatic detection policy
   void SetDeviceTimeZoneStaticPolicy(const std::string& value) {
-    cros_settings_.device_settings()->SetString(kSystemTimezonePolicy, value);
+    ash::CrosSettingsWaiter waiter({ash::kSystemTimezonePolicy});
+    policy::CachedDevicePolicyUpdater updater;
+    updater.payload().mutable_system_timezone()->set_timezone(value);
+    updater.Commit();
+    waiter.Wait();
   }
 
  private:
@@ -384,9 +378,9 @@ IN_PROC_BROWSER_TEST_F(TimeZoneResolverManagerEnrolledDeviceTest,
   // Without any policy applied, the timezone pref should be not managed by
   // default.
   EXPECT_FALSE(system::IsTimezonePrefsManaged(kSystemTimezone));
-  EXPECT_FALSE(system::IsTimezonePrefsManaged(::prefs::kUserTimezone));
+  EXPECT_FALSE(system::IsTimezonePrefsManaged(ash::prefs::kUserTimezone));
   EXPECT_FALSE(system::IsTimezonePrefsManaged(
-      ::prefs::kResolveTimezoneByGeolocationMethod));
+      ash::prefs::kResolveTimezoneByGeolocationMethod));
 
   // Apply device timezone automatic detection policy. kSystemTimezone is only
   // managed if kSystemTimezonePolicy is applied. Since kSystemTimezonePolicy is
@@ -397,20 +391,20 @@ IN_PROC_BROWSER_TEST_F(TimeZoneResolverManagerEnrolledDeviceTest,
     if (tz_policy ==
         enterprise_management::
             SystemTimezoneProto_AutomaticTimezoneDetectionType_USERS_DECIDE) {
-      EXPECT_FALSE(system::IsTimezonePrefsManaged(::prefs::kUserTimezone));
+      EXPECT_FALSE(system::IsTimezonePrefsManaged(ash::prefs::kUserTimezone));
       EXPECT_FALSE(system::IsTimezonePrefsManaged(
-          ::prefs::kResolveTimezoneByGeolocationMethod));
+          ash::prefs::kResolveTimezoneByGeolocationMethod));
     } else if (
         tz_policy ==
         enterprise_management::
             SystemTimezoneProto_AutomaticTimezoneDetectionType_DISABLED) {
-      EXPECT_FALSE(system::IsTimezonePrefsManaged(::prefs::kUserTimezone));
+      EXPECT_FALSE(system::IsTimezonePrefsManaged(ash::prefs::kUserTimezone));
       EXPECT_TRUE(system::IsTimezonePrefsManaged(
-          ::prefs::kResolveTimezoneByGeolocationMethod));
+          ash::prefs::kResolveTimezoneByGeolocationMethod));
     } else {
-      EXPECT_TRUE(system::IsTimezonePrefsManaged(::prefs::kUserTimezone));
+      EXPECT_TRUE(system::IsTimezonePrefsManaged(ash::prefs::kUserTimezone));
       EXPECT_TRUE(system::IsTimezonePrefsManaged(
-          ::prefs::kResolveTimezoneByGeolocationMethod));
+          ash::prefs::kResolveTimezoneByGeolocationMethod));
     }
   }
 
@@ -420,16 +414,16 @@ IN_PROC_BROWSER_TEST_F(TimeZoneResolverManagerEnrolledDeviceTest,
       enterprise_management::
           SystemTimezoneProto_AutomaticTimezoneDetectionType_USERS_DECIDE);
   EXPECT_FALSE(system::IsTimezonePrefsManaged(kSystemTimezone));
-  EXPECT_FALSE(system::IsTimezonePrefsManaged(::prefs::kUserTimezone));
+  EXPECT_FALSE(system::IsTimezonePrefsManaged(ash::prefs::kUserTimezone));
   EXPECT_FALSE(system::IsTimezonePrefsManaged(
-      ::prefs::kResolveTimezoneByGeolocationMethod));
+      ash::prefs::kResolveTimezoneByGeolocationMethod));
 
   // Apply device timezone static policy, all timezone prefs should be managed.
   SetDeviceTimeZoneStaticPolicy("Europe/Berlin");
   EXPECT_TRUE(system::IsTimezonePrefsManaged(kSystemTimezone));
-  EXPECT_TRUE(system::IsTimezonePrefsManaged(::prefs::kUserTimezone));
+  EXPECT_TRUE(system::IsTimezonePrefsManaged(ash::prefs::kUserTimezone));
   EXPECT_TRUE(system::IsTimezonePrefsManaged(
-      ::prefs::kResolveTimezoneByGeolocationMethod));
+      ash::prefs::kResolveTimezoneByGeolocationMethod));
 }
 
 IN_PROC_BROWSER_TEST_F(TimeZoneResolverManagerEnrolledDeviceTest,
@@ -493,9 +487,8 @@ IN_PROC_BROWSER_TEST_F(TimeZoneResolverManagerUnenrolledDeviceTest,
       system::TimeZoneResolverManager::TimeZoneResolveMethod::IP_ONLY);
 
   // Check the permission is granted and timezone resolver is actually running.
-  EXPECT_EQ(
-      SimpleGeolocationProvider::GetInstance()->GetGeolocationAccessLevel(),
-      GeolocationAccessLevel::kAllowed);
+  EXPECT_EQ(SystemLocationProvider::GetInstance()->GetGeolocationAccessLevel(),
+            GeolocationAccessLevel::kAllowed);
   EXPECT_TRUE(tz_resolver_manager->TimeZoneResolverShouldBeRunning());
   EXPECT_TRUE(tz_resolver->IsRunning());
 

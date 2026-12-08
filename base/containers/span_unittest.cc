@@ -25,10 +25,12 @@
 #include "base/memory/raw_span.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/strings/cstring_view.h"
+#include "base/strings/to_string.h"
 #include "base/strings/utf_ostream_operators.h"
 #include "base/test/gtest_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/hash/hash_testing.h"
 
 using ::testing::ElementsAre;
 using ::testing::ElementsAreArray;
@@ -81,21 +83,19 @@ TEST(SpanTest, DeductionGuides) {
   }
 
   // Tests for span(Range&&) deduction guide.
-  {
-    const int kArray[] = {1, 2, 3};
-    static_assert(std::is_same_v<decltype(span(kArray)), span<const int, 3>>);
-  }
-  {
-    int kArray[] = {1, 2, 3};
-    static_assert(std::is_same_v<decltype(span(kArray)), span<int, 3>>);
-  }
-  static_assert(
-      std::is_same_v<decltype(span(std::declval<std::array<const bool, 3>&>())),
-                     span<const bool, 3>>);
-  static_assert(
-      std::is_same_v<decltype(span(std::declval<std::array<bool, 3>&>())),
-                     span<bool, 3>>);
 
+  // C-style arrays.
+  static_assert(std::is_same_v<decltype(span(std::declval<const int (&)[3]>())),
+                               span<const int, 3>>);
+  static_assert(
+      std::is_same_v<decltype(span(std::declval<const int (&&)[3]>())),
+                     span<const int, 3>>);
+  static_assert(
+      std::is_same_v<decltype(span(std::declval<int (&)[3]>())), span<int, 3>>);
+  static_assert(std::is_same_v<decltype(span(std::declval<int (&&)[3]>())),
+                               span<const int, 3>>);
+
+  // std::array<const T, N>.
   static_assert(
       std::is_same_v<decltype(span(
                          std::declval<const std::array<const bool, 3>&>())),
@@ -104,16 +104,28 @@ TEST(SpanTest, DeductionGuides) {
       std::is_same_v<decltype(span(
                          std::declval<const std::array<const bool, 3>&&>())),
                      span<const bool, 3>>);
+  static_assert(
+      std::is_same_v<decltype(span(std::declval<std::array<const bool, 3>&>())),
+                     span<const bool, 3>>);
   static_assert(std::is_same_v<
                 decltype(span(std::declval<std::array<const bool, 3>&&>())),
                 span<const bool, 3>>);
+
+  // std::array<T, N>.
   static_assert(
       std::is_same_v<decltype(span(std::declval<const std::array<bool, 3>&>())),
                      span<const bool, 3>>);
   static_assert(std::is_same_v<
                 decltype(span(std::declval<const std::array<bool, 3>&&>())),
                 span<const bool, 3>>);
+  static_assert(
+      std::is_same_v<decltype(span(std::declval<std::array<bool, 3>&>())),
+                     span<bool, 3>>);
+  static_assert(
+      std::is_same_v<decltype(span(std::declval<std::array<bool, 3>&&>())),
+                     span<const bool, 3>>);
 
+  // std::string.
   static_assert(
       std::is_same_v<decltype(span(std::declval<const std::string&>())),
                      span<const char>>);
@@ -122,6 +134,10 @@ TEST(SpanTest, DeductionGuides) {
                      span<const char>>);
   static_assert(
       std::is_same_v<decltype(span(std::declval<std::string&>())), span<char>>);
+  static_assert(std::is_same_v<decltype(span(std::declval<std::string&&>())),
+                               span<const char>>);
+
+  // std::u16string.
   static_assert(
       std::is_same_v<decltype(span(std::declval<const std::u16string&>())),
                      span<const char16_t>>);
@@ -130,15 +146,42 @@ TEST(SpanTest, DeductionGuides) {
                      span<const char16_t>>);
   static_assert(std::is_same_v<decltype(span(std::declval<std::u16string&>())),
                                span<char16_t>>);
+  static_assert(std::is_same_v<decltype(span(std::declval<std::u16string&&>())),
+                               span<const char16_t>>);
+
+  // std::ranges::subrange<const T*>.
   static_assert(std::is_same_v<
-                decltype(span(std::declval<const std::array<float, 9>&>())),
-                span<const float, 9>>);
+                decltype(span(
+                    std::declval<const std::ranges::subrange<const int*>&>())),
+                span<const int>>);
   static_assert(std::is_same_v<
-                decltype(span(std::declval<const std::array<float, 9>&&>())),
-                span<const float, 9>>);
+                decltype(span(
+                    std::declval<const std::ranges::subrange<const int*>&&>())),
+                span<const int>>);
   static_assert(
-      std::is_same_v<decltype(span(std::declval<std::array<float, 9>&>())),
-                     span<float, 9>>);
+      std::is_same_v<decltype(span(
+                         std::declval<std::ranges::subrange<const int*>&>())),
+                     span<const int>>);
+  static_assert(
+      std::is_same_v<decltype(span(
+                         std::declval<std::ranges::subrange<const int*>&&>())),
+                     span<const int>>);
+
+  // std::ranges::subrange<T*>.
+  static_assert(
+      std::is_same_v<decltype(span(
+                         std::declval<const std::ranges::subrange<int*>&>())),
+                     span<int>>);
+  static_assert(
+      std::is_same_v<decltype(span(
+                         std::declval<const std::ranges::subrange<int*>&&>())),
+                     span<int>>);
+  static_assert(std::is_same_v<
+                decltype(span(std::declval<std::ranges::subrange<int*>&>())),
+                span<int>>);
+  static_assert(std::is_same_v<
+                decltype(span(std::declval<std::ranges::subrange<int*>&&>())),
+                span<int>>);
 }
 
 TEST(SpanTest, DefaultConstructor) {
@@ -649,6 +692,11 @@ TEST(SpanTest, ConstructFromRange) {
       !std::constructible_from<span<const bool>, const std::vector<bool>>);
   static_assert(
       !std::constructible_from<span<const bool, 3u>, const std::vector<bool>>);
+}
+
+TEST(SpanTest, ConstructFromSubrange) {
+  std::vector<int> v = {1, 2, 3, 4, 5};
+  EXPECT_THAT(span(std::ranges::subrange(v)), ElementsAre(1, 2, 3, 4, 5));
 }
 
 TEST(SpanTest, FromRefOfMutableStackVariable) {
@@ -1938,37 +1986,6 @@ TEST(SpanTest, ByteSpansFromNonUnique) {
   }
 }
 
-TEST(SpanTest, AsStringView) {
-  {
-    constexpr uint8_t kArray[] = {'h', 'e', 'l', 'l', 'o'};
-    // Fixed size span.
-    auto s = as_string_view(kArray);
-    static_assert(std::is_same_v<decltype(s), std::string_view>);
-    EXPECT_EQ(s.data(), reinterpret_cast<const char*>(&kArray[0u]));
-    EXPECT_EQ(s.size(), std::size(kArray));
-
-    // Dynamic size span.
-    auto s2 = as_string_view(span<const uint8_t>(kArray));
-    static_assert(std::is_same_v<decltype(s2), std::string_view>);
-    EXPECT_EQ(s2.data(), reinterpret_cast<const char*>(&kArray[0u]));
-    EXPECT_EQ(s2.size(), std::size(kArray));
-  }
-  {
-    constexpr char kArray[] = {'h', 'e', 'l', 'l', 'o'};
-    // Fixed size span.
-    auto s = as_string_view(kArray);
-    static_assert(std::is_same_v<decltype(s), std::string_view>);
-    EXPECT_EQ(s.data(), &kArray[0u]);
-    EXPECT_EQ(s.size(), std::size(kArray));
-
-    // Dynamic size span.
-    auto s2 = as_string_view(span<const char>(kArray));
-    static_assert(std::is_same_v<decltype(s2), std::string_view>);
-    EXPECT_EQ(s2.data(), &kArray[0u]);
-    EXPECT_EQ(s2.size(), std::size(kArray));
-  }
-}
-
 TEST(SpanTest, EnsureConstexprGoodness) {
   static constexpr std::array<int, 5> kArray = {5, 4, 3, 2, 1};
   constexpr span<const int> constexpr_span(kArray);
@@ -2058,51 +2075,6 @@ TEST(SpanTest, OutOfBoundsDeath) {
   // Copying more values than exist in the source.
   ASSERT_DEATH_IF_SUPPORTED(
       std::copy_n(span_len2.begin(), 3, span_len3.begin()), "");
-}
-
-TEST(SpanTest, IteratorIsRangeMoveSafe) {
-  static constexpr int kArray[] = {1, 6, 1, 8, 0};
-  const size_t kNumElements = 5;
-  constexpr span<const int> span(kArray);
-
-  static constexpr int kOverlappingStartIndexes[] = {-4, 0, 3, 4};
-  static constexpr int kNonOverlappingStartIndexes[] = {-7, -5, 5, 7};
-
-  // Overlapping ranges.
-  for (const int dest_start_index : kOverlappingStartIndexes) {
-    EXPECT_FALSE(CheckedContiguousIterator<const int>::IsRangeMoveSafe(
-        span.begin(), span.end(),
-        // SAFETY: TODO(tsepez): iterator constructor safety is dubious
-        // given that we are adding indices like -4 to `data()`.
-        UNSAFE_BUFFERS(CheckedContiguousIterator<const int>(
-            span.data() + dest_start_index,
-            span.data() + dest_start_index + kNumElements))));
-  }
-
-  // Non-overlapping ranges.
-  for (const int dest_start_index : kNonOverlappingStartIndexes) {
-    EXPECT_TRUE(CheckedContiguousIterator<const int>::IsRangeMoveSafe(
-        span.begin(), span.end(),
-        // SAFETY: TODO(tsepez): iterator constructor safety is dubious
-        // given that we are adding indices like -7 to `data()`.
-        UNSAFE_BUFFERS(CheckedContiguousIterator<const int>(
-            span.data() + dest_start_index,
-            span.data() + dest_start_index + kNumElements))));
-  }
-
-  // IsRangeMoveSafe is true if the length to be moved is 0.
-  EXPECT_TRUE(CheckedContiguousIterator<const int>::IsRangeMoveSafe(
-      span.begin(), span.begin(),
-      // SAFETY: Empty range at the start of a span is always valid.
-      UNSAFE_BUFFERS(
-          CheckedContiguousIterator<const int>(span.data(), span.data()))));
-
-  // IsRangeMoveSafe is false if end < begin.
-  EXPECT_FALSE(CheckedContiguousIterator<const int>::IsRangeMoveSafe(
-      span.end(), span.begin(),
-      // SAFETY: Empty range at the start of a span is always valid.
-      UNSAFE_BUFFERS(
-          CheckedContiguousIterator<const int>(span.data(), span.data()))));
 }
 
 TEST(SpanTest, Sort) {
@@ -2492,6 +2464,63 @@ TEST(SpanTest, CopyPrefixFrom) {
   dyn3.first(2u).copy_prefix_from(dyn2);
   EXPECT_THAT(arr, ElementsAre(1, 2, 1, 2, 5));
   span(arr).copy_from(vals);
+}
+
+TEST(SpanTest, CopyFromVolatile) {
+  // Test basic copy from volatile memory (dynamic extent).
+  volatile int volatile_source[] = {7, 8, 9};
+  int dest[] = {1, 2, 3};
+
+  span<int> dest_span(dest);
+  span<const volatile int> source_span(volatile_source);
+
+  dest_span.copy_from(source_span);
+  EXPECT_THAT(dest, ElementsAre(7, 8, 9));
+
+  // Test with different values.
+  volatile_source[0] = 10;
+  volatile_source[1] = 20;
+  volatile_source[2] = 30;
+
+  dest_span.copy_from(source_span);
+  EXPECT_THAT(dest, ElementsAre(10, 20, 30));
+
+  // Test with empty spans.
+  span<int> empty_dest;
+  span<const volatile int> empty_source;
+  empty_dest.copy_from(empty_source);
+
+  // Test partial copy with subspans.
+  volatile int partial_source[] = {100, 200, 300, 400};
+  int partial_dest[] = {0, 0, 0, 0};
+
+  span<int>(partial_dest)
+      .first(2u)
+      .copy_from(span<const volatile int>(partial_source).first(2u));
+  EXPECT_THAT(partial_dest, ElementsAre(100, 200, 0, 0));
+
+  span<int>(partial_dest)
+      .last(2u)
+      .copy_from(span<const volatile int>(partial_source).last(2u));
+  EXPECT_THAT(partial_dest, ElementsAre(100, 200, 300, 400));
+
+  // Test fixed-extent span copying from fixed-extent volatile span.
+  volatile int fixed_source[] = {11, 22, 33};
+  int fixed_dest[] = {0, 0, 0};
+  span<int, 3> fixed_dest_span(fixed_dest);
+  span<const volatile int, 3> fixed_source_span(fixed_source);
+
+  fixed_dest_span.copy_from(fixed_source_span);
+  EXPECT_THAT(fixed_dest, ElementsAre(11, 22, 33));
+
+  // Test fixed-extent span copying from dynamic-extent volatile span.
+  volatile int dynamic_source[] = {44, 55, 66};
+  int fixed_dest2[] = {0, 0, 0};
+  span<int, 3> fixed_dest_span2(fixed_dest2);
+  span<const volatile int> dynamic_source_span(dynamic_source);
+
+  fixed_dest_span2.copy_from(dynamic_source_span);
+  EXPECT_THAT(fixed_dest2, ElementsAre(44, 55, 66));
 }
 
 TEST(SpanTest, SplitAt) {
@@ -3181,6 +3210,57 @@ TEST(SpanTest, GTestMacroCompatibility) {
   EXPECT_NE(dynamic_span1, vec3);
 }
 
+TEST(SpanTest, AbslHash) {
+  // Dynamic extent.
+  {
+    std::vector<int> empty_vec;
+    std::vector<int> vec1 = {1, 2, 3};
+    std::vector<int> vec2 = {1, 2, 3};
+    std::vector<int> vec3 = {3, 2, 1};
+    EXPECT_TRUE(absl::VerifyTypeImplementsAbslHashCorrectly({
+        span<int>(empty_vec),
+        span<int>(vec1),
+        span<int>(vec2),
+        span<int>(vec3),
+    }));
+  }
+  // Fixed extent.
+  {
+    int arr1[] = {1, 2, 3};
+    int arr2[] = {1, 2, 3};
+    int arr3[] = {3, 2, 1};
+    EXPECT_TRUE(absl::VerifyTypeImplementsAbslHashCorrectly({
+        span<int, 3>(arr1),
+        span<int, 3>(arr2),
+        span<int, 3>(arr3),
+    }));
+  }
+  // Const dynamic extent.
+  {
+    const std::vector<int> empty_vec;
+    const std::vector<int> vec1 = {1, 2, 3};
+    const std::vector<int> vec2 = {1, 2, 3};
+    const std::vector<int> vec3 = {3, 2, 1};
+    EXPECT_TRUE(absl::VerifyTypeImplementsAbslHashCorrectly({
+        span<const int>(empty_vec),
+        span<const int>(vec1),
+        span<const int>(vec2),
+        span<const int>(vec3),
+    }));
+  }
+  // Const fixed extent.
+  {
+    const int arr1[] = {1, 2, 3};
+    const int arr2[] = {1, 2, 3};
+    const int arr3[] = {3, 2, 1};
+    EXPECT_TRUE(absl::VerifyTypeImplementsAbslHashCorrectly({
+        span<const int, 3>(arr1),
+        span<const int, 3>(arr2),
+        span<const int, 3>(arr3),
+    }));
+  }
+}
+
 // These are all examples from //docs/unsafe_buffers.md, copied here to ensure
 // they compile.
 TEST(SpanTest, Example_UnsafeBuffersPatterns) {
@@ -3331,44 +3411,6 @@ TEST(SpanTest, Example_UnsafeBuffersPatterns) {
   }
 }
 
-TEST(SpanTest, Printing) {
-  struct S {
-    std::string ToString() const { return "S()"; }
-  };
-
-  // Gtest prints values in the spans. Chars are special.
-  EXPECT_EQ(testing::PrintToString(span<const int>({1, 2, 3})), "[1, 2, 3]");
-  EXPECT_EQ(testing::PrintToString(span<const S>({S(), S()})), "[S(), S()]");
-  EXPECT_EQ(testing::PrintToString(span<const char>({'a', 'b', 'c'})),
-            "[\"abc\"]");
-  EXPECT_EQ(testing::PrintToString(span<const char>({'a', 'b', 'c', '\0'})),
-            std::string_view("[\"abc\0\"]", 8u));
-  EXPECT_EQ(
-      testing::PrintToString(span<const char>({'a', 'b', '\0', 'c', '\0'})),
-      std::string_view("[\"ab\0c\0\"]", 9u));
-  EXPECT_EQ(testing::PrintToString(span<int>()), "[]");
-  EXPECT_EQ(testing::PrintToString(span<char>()), "[\"\"]");
-
-  EXPECT_EQ(testing::PrintToString(span<const char16_t>({u'a', u'b', u'c'})),
-            "[u\"abc\"]");
-  EXPECT_EQ(testing::PrintToString(span<const wchar_t>({L'a', L'b', L'c'})),
-            "[L\"abc\"]");
-
-  // Base prints values in spans. Chars are special.
-  EXPECT_EQ(ToString(span<const int>({1, 2, 3})), "[1, 2, 3]");
-  EXPECT_EQ(ToString(span<const S>({S(), S()})), "[S(), S()]");
-  EXPECT_EQ(ToString(span<const char>({'a', 'b', 'c'})), "[\"abc\"]");
-  EXPECT_EQ(ToString(span<const char>({'a', 'b', 'c', '\0'})),
-            std::string_view("[\"abc\0\"]", 8u));
-  EXPECT_EQ(ToString(span<const char>({'a', 'b', '\0', 'c', '\0'})),
-            std::string_view("[\"ab\0c\0\"]", 9u));
-  EXPECT_EQ(ToString(span<int>()), "[]");
-  EXPECT_EQ(ToString(span<char>()), "[\"\"]");
-
-  EXPECT_EQ(ToString(span<const char16_t>({u'a', u'b', u'c'})), "[u\"abc\"]");
-  EXPECT_EQ(ToString(span<const wchar_t>({L'a', L'b', L'c'})), "[L\"abc\"]");
-}
-
 }  // namespace base
 
 // Test for compatibility with std::span<>, in case some third-party
@@ -3472,4 +3514,99 @@ TEST(SpanTest, ToStdSpan) {
   }
 
   // no as_byte_span() in std::span.
+}
+
+TEST(SpanTest, ReinterpretSpan) {
+  // Basic usage:
+  {
+    alignas(uint32_t) uint8_t kAlignedArray[] = {0, 1, 2, 3, 4, 5, 6, 7};
+    auto s = base::span(kAlignedArray);
+    auto rs = base::subtle::reinterpret_span<uint32_t>(s);
+    static_assert(
+        std::is_same_v<typename decltype(rs)::element_type, uint32_t>);
+    EXPECT_EQ(rs.size(), 2u);
+  }
+
+  // Fixed extent:
+  {
+    alignas(uint32_t) uint8_t kAlignedArray[] = {0, 1, 2, 3, 4, 5, 6, 7};
+    auto s = base::span<uint8_t, 8u>(kAlignedArray);
+    auto rs = base::subtle::reinterpret_span<uint32_t>(s);
+    static_assert(
+        std::is_same_v<typename decltype(rs)::element_type, uint32_t>);
+    static_assert(decltype(rs)::extent == 2u);
+    EXPECT_EQ(rs.size(), 2u);
+  }
+
+  // Const => Const.
+  {
+    alignas(uint32_t) uint8_t kAlignedArray[] = {0, 1, 2, 3, 4, 5, 6, 7};
+    auto s = base::span<const uint8_t>(kAlignedArray);
+    auto rs = base::subtle::reinterpret_span<const uint32_t>(s);
+    static_assert(
+        std::is_same_v<typename decltype(rs)::element_type, const uint32_t>);
+    EXPECT_EQ(rs.size(), 2u);
+  }
+
+  // Mutable => Const
+  {
+    alignas(uint32_t) uint8_t kAlignedArray[] = {0, 1, 2, 3, 4, 5, 6, 7};
+    auto s = base::span<uint8_t>(kAlignedArray);
+    auto rs = base::subtle::reinterpret_span<const uint32_t>(s);
+    static_assert(
+        std::is_same_v<typename decltype(rs)::element_type, const uint32_t>);
+    EXPECT_EQ(rs.size(), 2u);
+  }
+
+  // Empty span.
+  {
+    auto s = base::span<uint8_t>();
+    auto rs = base::subtle::reinterpret_span<uint32_t>(s);
+    CHECK_EQ(s.size(), 0u);
+    CHECK_EQ(s.data(), nullptr);
+    static_assert(
+        std::is_same_v<typename decltype(rs)::element_type, uint32_t>);
+    EXPECT_EQ(rs.size(), 0u);
+  }
+
+  // Check unaligned empty span.
+  // Empty slice (e.g. data() != nullptr, but size() == 0).
+  {
+    alignas(uint32_t) uint8_t kAlignedArray[] = {0, 1, 2, 3};
+    auto s = base::span(kAlignedArray).subspan(1u, 0u);
+    CHECK_EQ(s.size(), 0u);
+    CHECK_NE(s.data(), nullptr);  // Unaligned, but valid pointer.
+    EXPECT_CHECK_DEATH({
+      [[maybe_unused]] auto rs = base::subtle::reinterpret_span<uint32_t>(s);
+    });
+  }
+
+  // Alignment check fails:
+  {
+    alignas(uint32_t) uint8_t kAlignedArray[] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    auto s = base::span(kAlignedArray).subspan(1u, 4u);
+    if (alignof(uint32_t) > 1) {
+      EXPECT_CHECK_DEATH({
+        [[maybe_unused]] auto r = base::subtle::reinterpret_span<uint32_t>(s);
+      });
+    }
+  }
+
+  // Size check fails:
+  {
+    alignas(uint32_t) uint8_t kAlignedArray[] = {0, 0, 0, 0, 0, 0, 0, 0};
+    auto s = base::span(kAlignedArray).first(7u);
+    EXPECT_CHECK_DEATH({
+      [[maybe_unused]] auto r = base::subtle::reinterpret_span<uint32_t>(s);
+    });
+  }
+
+  // Data integrity after round-trip.
+  {
+    uint32_t data[] = {0x12345678, 0x9ABCDEF0};
+    auto bytes = base::as_byte_span(data);
+    auto reconstructed = base::subtle::reinterpret_span<const uint32_t>(bytes);
+    EXPECT_EQ(reconstructed[0], data[0]);
+    EXPECT_EQ(reconstructed[1], data[1]);
+  }
 }

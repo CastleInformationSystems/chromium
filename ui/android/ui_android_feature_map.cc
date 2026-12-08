@@ -17,16 +17,18 @@ namespace {
 
 // Array of features exposed through the Java UiAndroidFeatureMap API.
 const base::Feature* const kFeaturesExposedToJava[] = {
-    &features::kDragDropEmpty,
-    &ui::kConvertTrackpadEventsToMouse,
+    &ui::kAndroidUseCorrectDisplayWorkArea,
+    &ui::kAndroidUseCorrectWindowBounds,
+    &ui::kAndroidUseDisplayTopology,
+    &ui::kAndroidWindowOcclusion,
+    &ui::kCheckIntentCallerPermission,
     &ui::kDeprecatedExternalPickerFunction,
-    &ui::kMirrorBackForwardGesturesInRTL,
-    &ui::kReportAllAvailablePointerTypes,
+    &ui::kDisablePhotoPickerForVideoCapture,
+    &ui::kRefactorMinWidthContextOverride,
+    &ui::kReportBottomOverscrolls,
     &ui::kRequireLeadingInTextViewWithLeading,
     &ui::kSelectFileOpenDocument,
-    &ui::kCheckIntentCallerPermission,
-    &ui::kDisablePhotoPickerForVideoCapture,
-    &ui::kUsingCorrectWorkArea,
+    &ui::kAndroidTouchpadOverscrollHistoryNavigation,
 };
 
 // static
@@ -38,8 +40,10 @@ base::android::FeatureMap* GetFeatureMap() {
 
 }  // namespace
 
-static jlong JNI_UiAndroidFeatureMap_GetNativeMap(JNIEnv* env) {
-  return reinterpret_cast<jlong>(GetFeatureMap());
+static int64_t JNI_UiAndroidFeatureMap_GetNativeMap(JNIEnv* env) {
+  return reinterpret_cast<int64_t>(GetFeatureMap());
 }
 
 }  // namespace ui
+
+DEFINE_JNI(UiAndroidFeatureMap)

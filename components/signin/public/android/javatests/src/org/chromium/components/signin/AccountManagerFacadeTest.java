@@ -4,6 +4,8 @@
 
 package org.chromium.components.signin;
 
+import static com.google.common.truth.Truth.assertThat;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -17,24 +19,36 @@ import androidx.annotation.Nullable;
 import androidx.test.InstrumentationRegistry;
 import androidx.test.filters.SmallTest;
 
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import org.chromium.base.FeatureOverrides;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.BaseJUnit4ClassRunner;
-import org.chromium.base.test.util.Batch;
+import org.chromium.base.test.params.BaseJUnit4RunnerDelegate;
+import org.chromium.base.test.params.ParameterAnnotations;
+import org.chromium.base.test.params.ParameterProvider;
+import org.chromium.base.test.params.ParameterSet;
+import org.chromium.base.test.params.ParameterizedRunner;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DoNotBatch;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.base.CoreAccountInfo;
 import org.chromium.components.signin.test.util.FakeAccountManagerDelegate;
 import org.chromium.components.signin.test.util.TestAccounts;
+import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
+import org.chromium.google_apis.gaia.GoogleServiceAuthError;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /** Tests for {@link AccountManagerFacade}. See also {@link AccountManagerFacadeImplTest}. */
-@RunWith(BaseJUnit4ClassRunner.class)
-@Batch(Batch.UNIT_TESTS)
+@RunWith(ParameterizedRunner.class)
+@ParameterAnnotations.UseRunnerDelegate(BaseJUnit4RunnerDelegate.class)
+@DoNotBatch(reason = "Test needs to be torn down to allow parameters to take effect")
 public class AccountManagerFacadeTest {
     private static final class BlockingAccountManagerDelegate extends FakeAccountManagerDelegate {
         private @Nullable CountDownLatch mGetAccountsLatch;
@@ -46,8 +60,15 @@ public class AccountManagerFacadeTest {
             return super.getAccountsSynchronous();
         }
 
+        @Override
+        public List<PlatformAccount> getPlatformAccountsSynchronous()
+                throws AccountManagerDelegateException {
+            maybeBlockOnLatch(mGetAccountsLatch);
+            return super.getPlatformAccountsSynchronous();
+        }
+
         void blockGetAccount() {
-            assert mGetAccountsLatch == null;
+            assertThat(mGetAccountsLatch).isNull();
             mGetAccountsLatch = new CountDownLatch(1);
         }
 
@@ -61,8 +82,15 @@ public class AccountManagerFacadeTest {
             return super.getAccessToken(account, scope);
         }
 
+        @Override
+        public AccessTokenData getAccessTokenForPlatformAccount(
+                PlatformAccount platformAccount, String authTokenScopes) throws AuthException {
+            maybeBlockOnLatch(mGetAuthTokenLatch);
+            return super.getAccessTokenForPlatformAccount(platformAccount, authTokenScopes);
+        }
+
         void blockGetAuthToken() {
-            assert mGetAuthTokenLatch == null;
+            assertThat(mGetAuthTokenLatch).isNull();
             mGetAuthTokenLatch = new CountDownLatch(1);
         }
 
@@ -115,17 +143,45 @@ public class AccountManagerFacadeTest {
         }
 
         @Override
-        public void onGetTokenFailure(boolean isTransientError) {
+        public void onGetTokenFailure(GoogleServiceAuthError authError) {
             mToken = null;
             mTokenRetrievedCountDown.countDown();
         }
     }
 
-    private static final String TOKEN_SCOPE = "oauth2:http://example.com/scope";
+    private static final String TOKEN_SCOPE = "http://example.com/scope";
+    private static final String OAUTH2_SCOPE_PREFIX = "oauth2:";
+
+    public static class AccountManagerFacadeTestParams implements ParameterProvider {
+        private static final List<ParameterSet> sAccountManagerFacadeTestParams =
+                Arrays.asList(
+                        new ParameterSet().value(true).name("migrateAccountManagerDelegateEnabled"),
+                        new ParameterSet()
+                                .value(false)
+                                .name("migrateAccountManagerDelegateDisabled"));
+
+        @Override
+        public List<ParameterSet> getParameters() {
+            return sAccountManagerFacadeTestParams;
+        }
+    }
+
+    @ParameterAnnotations.UseMethodParameterBefore(AccountManagerFacadeTestParams.class)
+    public void enableMigrateAccountManagerDelegateFlag(boolean enabled) {
+        FeatureOverrides.overrideFlag(SigninFeatures.MIGRATE_ACCOUNT_MANAGER_DELEGATE, enabled);
+    }
+
+    @Before
+    public void setUp() {
+        // Load native library because GoogleServiceAuthError may be created during access token
+        // tests and it calls into native code.
+        NativeLibraryTestUtils.loadNativeLibraryNoBrowserProcess();
+    }
 
     @Test
     @SmallTest
-    public void testIsCachePopulated() throws InterruptedException {
+    @ParameterAnnotations.UseMethodParameter(AccountManagerFacadeTestParams.class)
+    public void testIsCachePopulated(boolean isMigrationEnabled) throws InterruptedException {
         BlockingAccountManagerDelegate blockingDelegate = new BlockingAccountManagerDelegate();
         blockingDelegate.blockGetAccount();
         AccountManagerFacade facade =
@@ -135,19 +191,13 @@ public class AccountManagerFacadeTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     // Cache shouldn't be populated until getAccountsSync is unblocked.
-                    assertFalse(facade.getCoreAccountInfos().isFulfilled());
                     assertFalse(facade.getAccounts().isFulfilled());
                 });
 
         blockingDelegate.unblockGetAccounts();
-        CountDownLatch countDownLatch = new CountDownLatch(2);
+        CountDownLatch countDownLatch = new CountDownLatch(1);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    facade.getCoreAccountInfos()
-                            .then(
-                                    coreAccountInfos -> {
-                                        countDownLatch.countDown();
-                                    });
                     facade.getAccounts()
                             .then(
                                     accounts -> {
@@ -158,29 +208,25 @@ public class AccountManagerFacadeTest {
         countDownLatch.await();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    assertTrue(facade.getCoreAccountInfos().isFulfilled());
                     assertTrue(facade.getAccounts().isFulfilled());
                 });
     }
 
     @Test
     @SmallTest
-    public void testRunAfterCacheIsPopulated() throws InterruptedException {
+    @ParameterAnnotations.UseMethodParameter(AccountManagerFacadeTestParams.class)
+    public void testRunAfterCacheIsPopulated(boolean isMigrationEnabled)
+            throws InterruptedException {
         BlockingAccountManagerDelegate blockingDelegate = new BlockingAccountManagerDelegate();
         blockingDelegate.blockGetAccount();
         AccountManagerFacade facade =
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> new AccountManagerFacadeImpl(blockingDelegate));
 
-        CountDownLatch firstCounter = new CountDownLatch(2);
+        CountDownLatch firstCounter = new CountDownLatch(1);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     // Add callback. This should be done on the main thread.
-                    facade.getCoreAccountInfos()
-                            .then(
-                                    coreAccountInfos -> {
-                                        firstCounter.countDown();
-                                    });
                     facade.getAccounts()
                             .then(
                                     accounts -> {
@@ -189,21 +235,16 @@ public class AccountManagerFacadeTest {
                 });
         assertEquals(
                 "Callback shouldn't be invoked until cache is populated",
-                2,
+                1,
                 firstCounter.getCount());
 
         blockingDelegate.unblockGetAccounts();
         // Cache should be populated & callback should be invoked
         firstCounter.await();
 
-        CountDownLatch secondCounter = new CountDownLatch(2);
+        CountDownLatch secondCounter = new CountDownLatch(1);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    facade.getCoreAccountInfos()
-                            .then(
-                                    coreAccountInfos -> {
-                                        secondCounter.countDown();
-                                    });
                     facade.getAccounts()
                             .then(
                                     accounts -> {
@@ -212,7 +253,7 @@ public class AccountManagerFacadeTest {
                     assertEquals(
                             "Callback should be posted on UI thread, not "
                                     + "executed synchronously",
-                            2,
+                            1,
                             secondCounter.getCount());
                 });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
@@ -222,15 +263,26 @@ public class AccountManagerFacadeTest {
 
     @Test
     @SmallTest
-    public void testGetOAuth2AccessTokenOnSuccess() throws AuthException {
+    @ParameterAnnotations.UseMethodParameter(AccountManagerFacadeTestParams.class)
+    public void testGetOAuth2AccessTokenOnSuccess(boolean isMigrationEnabled) throws AuthException {
         FakeAccountManagerDelegate delegate = new FakeAccountManagerDelegate();
         AccountManagerFacade facade =
                 ThreadUtils.runOnUiThreadBlocking(() -> new AccountManagerFacadeImpl(delegate));
+        PlatformAccount platformAccount = delegate.addAccount(TestAccounts.ACCOUNT1);
+        waitForAccountToBeAdded(facade, TestAccounts.ACCOUNT1);
 
-        delegate.addAccount(TestAccounts.ACCOUNT1);
-        AccessTokenData expectedToken =
-                delegate.getAccessToken(
-                        CoreAccountInfo.getAndroidAccountFrom(TestAccounts.ACCOUNT1), TOKEN_SCOPE);
+        final AccessTokenData expectedToken;
+        if (isMigrationEnabled) {
+            assert SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+            expectedToken = delegate.getAccessTokenForPlatformAccount(platformAccount, TOKEN_SCOPE);
+            assertNotNull(expectedToken);
+        } else {
+            expectedToken =
+                    delegate.getAccessToken(
+                            CoreAccountInfo.getAndroidAccountFrom(TestAccounts.ACCOUNT1),
+                            OAUTH2_SCOPE_PREFIX + TOKEN_SCOPE);
+            assertNotNull(expectedToken);
+        }
 
         CustomGetAccessTokenCallback callback = new CustomGetAccessTokenCallback();
         ThreadUtils.runOnUiThread(
@@ -240,7 +292,8 @@ public class AccountManagerFacadeTest {
 
     @Test
     @SmallTest
-    public void testGetOAuth2AccessTokenOnFailure() throws AuthException {
+    @ParameterAnnotations.UseMethodParameter(AccountManagerFacadeTestParams.class)
+    public void testGetOAuth2AccessTokenOnFailure(boolean isMigrationEnabled) throws AuthException {
         FakeAccountManagerDelegate delegate = new FakeAccountManagerDelegate();
         AccountManagerFacade facade =
                 ThreadUtils.runOnUiThreadBlocking(() -> new AccountManagerFacadeImpl(delegate));
@@ -255,12 +308,13 @@ public class AccountManagerFacadeTest {
 
     @Test
     @SmallTest
-    public void testGetAndInvalidateAccessToken() throws Exception {
+    @ParameterAnnotations.UseMethodParameter(AccountManagerFacadeTestParams.class)
+    public void testGetAndInvalidateAccessToken(boolean isMigrationEnabled) throws Exception {
         FakeAccountManagerDelegate delegate = new FakeAccountManagerDelegate();
         AccountManagerFacade facade =
                 ThreadUtils.runOnUiThreadBlocking(() -> new AccountManagerFacadeImpl(delegate));
-
         delegate.addAccount(TestAccounts.ACCOUNT1);
+        waitForAccountToBeAdded(facade, TestAccounts.ACCOUNT1);
 
         CustomGetAccessTokenCallback callback1 = new CustomGetAccessTokenCallback();
         ThreadUtils.runOnUiThread(
@@ -320,5 +374,31 @@ public class AccountManagerFacadeTest {
         blockingDelegate.unblockGetAuthToken();
         pendingRequestsCompleteCallback.waitForOnly();
         assertTrue(tokenCallback.isReady());
+    }
+
+    @Test
+    @SmallTest
+    public void testFetchAccessTokenIfNoAccountsAreLoaded() throws Exception {
+        FeatureOverrides.overrideFlag(SigninFeatures.MIGRATE_ACCOUNT_MANAGER_DELEGATE, true);
+
+        FakeAccountManagerDelegate delegate = new FakeAccountManagerDelegate();
+        AccountManagerFacade facade =
+                ThreadUtils.runOnUiThreadBlocking(() -> new AccountManagerFacadeImpl(delegate));
+        assert SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+        CustomGetAccessTokenCallback callback = new CustomGetAccessTokenCallback();
+
+        // Fetching account with a test
+        ThreadUtils.runOnUiThread(
+                () -> facade.getAccessToken(TestAccounts.ACCOUNT1, TOKEN_SCOPE, callback));
+
+        assertNull(callback.getToken());
+    }
+
+    private static void waitForAccountToBeAdded(AccountManagerFacade facade, AccountInfo account) {
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    return facade.getAccounts().isFulfilled()
+                            && facade.getAccounts().getResult().contains(account);
+                });
     }
 }

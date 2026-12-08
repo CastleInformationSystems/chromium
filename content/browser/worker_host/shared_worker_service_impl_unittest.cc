@@ -16,6 +16,7 @@
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/test/run_until.h"
 #include "build/build_config.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/site_instance_impl.h"
@@ -49,8 +50,6 @@ namespace {
 
 using ::testing::ElementsAre;
 
-const ukm::SourceId kClientUkmSourceId = 1;
-
 void ConnectToSharedWorker(
     mojo::Remote<blink::mojom::SharedWorkerConnector> connector,
     const GURL& url,
@@ -63,9 +62,15 @@ void ConnectToSharedWorker(
       url, std::move(options),
       std::vector<network::mojom::ContentSecurityPolicyPtr>(),
       blink::mojom::FetchClientSettingsObject::New(
-          network::mojom::ReferrerPolicy::kDefault, GURL(),
-          blink::mojom::InsecureRequestsPolicy::kDoNotUpgrade),
-      blink::mojom::SharedWorkerSameSiteCookies::kAll));
+          []() {
+            auto policies = blink::mojom::PolicyContainerPolicies::New();
+            policies->referrer_policy =
+                network::mojom::ReferrerPolicy::kDefault;
+            return policies;
+          }(),
+          GURL(), blink::mojom::InsecureRequestsPolicy::kDoNotUpgrade),
+      blink::mojom::SharedWorkerSameSiteCookies::kAll,
+      /*extended_lifetime=*/false));
 
   blink::MessagePortDescriptorPair pipe;
   *local_port = MessagePortChannel(pipe.TakePort0());
@@ -75,7 +80,7 @@ void ConnectToSharedWorker(
 
   connector->Connect(std::move(info), std::move(client_proxy),
                      blink::mojom::SharedWorkerCreationContextType::kSecure,
-                     pipe.TakePort1(), mojo::NullRemote(), kClientUkmSourceId);
+                     pipe.TakePort1(), mojo::NullRemote());
 }
 
 }  // namespace
@@ -94,8 +99,9 @@ class SharedWorkerServiceImplTest : public RenderViewHostImplTestHarness {
 
     void BindReceiver(mojo::GenericPendingReceiver receiver) override {
       if (*receiver.interface_name() !=
-          blink::mojom::SharedWorkerFactory::Name_)
+          blink::mojom::SharedWorkerFactory::Name_) {
         return;
+      }
       test_->BindSharedWorkerFactory(GetDeprecatedID(), receiver.PassPipe());
     }
 
@@ -109,28 +115,16 @@ class SharedWorkerServiceImplTest : public RenderViewHostImplTestHarness {
         SharedWorkerServiceImplTest* test)
         : test_(test) {}
 
-    RenderProcessHost* CreateRenderProcessHost(
+   protected:
+    std::unique_ptr<MockRenderProcessHost> BuildRenderProcessHost(
         BrowserContext* browser_context,
         SiteInstance* site_instance) override {
-      auto host = std::make_unique<MockRenderProcessHostForSharedWorker>(
+      return std::make_unique<MockRenderProcessHostForSharedWorker>(
           browser_context, test_);
-      processes_.push_back(std::move(host));
-      return processes_.back().get();
-    }
-
-    void Remove(MockRenderProcessHostForSharedWorker* host) {
-      for (auto it = processes_.begin(); it != processes_.end(); ++it) {
-        if (it->get() == host) {
-          processes_.erase(it);
-          break;
-        }
-      }
     }
 
    private:
     const raw_ptr<SharedWorkerServiceImplTest> test_;
-    std::vector<std::unique_ptr<MockRenderProcessHostForSharedWorker>>
-        processes_;
   };
 
   SharedWorkerServiceImplTest(const SharedWorkerServiceImplTest&) = delete;
@@ -164,8 +158,9 @@ class SharedWorkerServiceImplTest : public RenderViewHostImplTestHarness {
   // Receives a PendingReceiver<blink::mojom::SharedWorkerFactory>.
   void BindSharedWorkerFactory(int process_id,
                                mojo::ScopedMessagePipeHandle handle) {
-    if (factory_receiver_callback_)
+    if (factory_receiver_callback_) {
       std::move(factory_receiver_callback_).Run();
+    }
 
     factorys_receivers_.emplace(std::move(handle), process_id);
   }
@@ -199,8 +194,9 @@ class SharedWorkerServiceImplTest : public RenderViewHostImplTestHarness {
   }
 
   void TearDown() override {
-    if (url_loader_factory_wrapper_)
+    if (url_loader_factory_wrapper_) {
       url_loader_factory_wrapper_->Detach();
+    }
     render_process_host_factory_.reset();
 
     browser_context_.reset();
@@ -1281,8 +1277,9 @@ class TestSharedWorkerServiceObserver : public SharedWorkerService::Observer {
 
   size_t GetClientCount() {
     size_t client_count = 0;
-    for (const auto& worker : shared_workers_)
+    for (const auto& worker : shared_workers_) {
       client_count += worker.second.size();
+    }
     return client_count;
   }
 
@@ -1535,6 +1532,133 @@ TEST_F(SharedWorkerServiceImplTest, Observer_OnClientConnectionLost) {
 
   EXPECT_EQ(0u, observer.GetWorkerCount());
   EXPECT_EQ(0u, observer.GetClientCount());
+}
+
+// This test ensures that the shared worker is frozen when all connected clients
+// are in the BackForwardCache, and resumed when a client is restored.
+TEST_F(SharedWorkerServiceImplTest, FreezeAndResumeOnBFCache) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(blink::features::kFreezeSharedWorker);
+
+  std::unique_ptr<TestWebContents> web_contents =
+      CreateWebContents(GURL("http://example.com/"));
+  TestRenderFrameHost* render_frame_host = web_contents->GetPrimaryMainFrame();
+  MockRenderProcessHost* renderer_host = render_frame_host->GetProcess();
+  const int process_id = renderer_host->GetDeprecatedID();
+  renderer_host->OverrideBinderForTesting(
+      blink::mojom::SharedWorkerFactory::Name_,
+      base::BindRepeating(&SharedWorkerServiceImplTest::BindSharedWorkerFactory,
+                          base::Unretained(this), process_id));
+
+  MockSharedWorkerClient client;
+  MessagePortChannel local_port;
+  const GURL kUrl("http://example.com/w.js");
+  ConnectToSharedWorker(
+      MakeSharedWorkerConnector(render_frame_host->GetGlobalId()), kUrl, "name",
+      &client, &local_port);
+
+  mojo::PendingReceiver<blink::mojom::SharedWorkerFactory> factory_receiver;
+  std::tie(factory_receiver, std::ignore) = WaitForFactoryReceiver();
+  MockSharedWorkerFactory factory(std::move(factory_receiver));
+  base::RunLoop().RunUntilIdle();
+
+  mojo::Remote<blink::mojom::SharedWorkerHost> worker_host;
+  mojo::PendingReceiver<blink::mojom::SharedWorker> worker_receiver;
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return factory.CheckReceivedCreateSharedWorker(
+        kUrl, "name", std::vector<network::mojom::ContentSecurityPolicyPtr>(),
+        &worker_host, &worker_receiver);
+  }));
+  MockSharedWorker worker(std::move(worker_receiver));
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return worker.CheckReceivedConnect(nullptr, nullptr);
+  }));
+  EXPECT_TRUE(client.CheckReceivedOnCreated());
+
+  // The worker is not frozen when the frame is active.
+  EXPECT_FALSE(worker.IsFrozen());
+
+  RenderFrameHostImpl* rfh_impl =
+      static_cast<RenderFrameHostImpl*>(render_frame_host);
+  rfh_impl->SetLifecycleState(
+      RenderFrameHostImpl::LifecycleStateImpl::kInBackForwardCache);
+  // The worker is frozen when the frame is in BackForwardCache.
+  EXPECT_TRUE(base::test::RunUntil([&]() { return worker.IsFrozen(); }));
+
+  rfh_impl->SetLifecycleState(RenderFrameHostImpl::LifecycleStateImpl::kActive);
+  // The worker is resumed when the frame is active.
+  EXPECT_TRUE(base::test::RunUntil([&]() { return !worker.IsFrozen(); }));
+}
+
+// This test ensures that a frozen shared worker is resumed when a new client
+// connects to it.
+TEST_F(SharedWorkerServiceImplTest, FreezeAndResumeOnAddClient) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(blink::features::kFreezeSharedWorker);
+
+  std::unique_ptr<TestWebContents> web_contents1 =
+      CreateWebContents(GURL("http://example.com/"));
+  TestRenderFrameHost* rfh1 = web_contents1->GetPrimaryMainFrame();
+  MockRenderProcessHost* renderer_host1 = rfh1->GetProcess();
+  const int process_id = renderer_host1->GetDeprecatedID();
+  renderer_host1->OverrideBinderForTesting(
+      blink::mojom::SharedWorkerFactory::Name_,
+      base::BindRepeating(&SharedWorkerServiceImplTest::BindSharedWorkerFactory,
+                          base::Unretained(this), process_id));
+
+  MockSharedWorkerClient client1;
+  MessagePortChannel local_port1;
+  const GURL kUrl("http://example.com/w.js");
+  ConnectToSharedWorker(
+      MakeSharedWorkerConnector(rfh1->GetGlobalId()), kUrl, "name",
+      &client1, &local_port1);
+
+  mojo::PendingReceiver<blink::mojom::SharedWorkerFactory> factory_receiver;
+  std::tie(factory_receiver, std::ignore) = WaitForFactoryReceiver();
+  MockSharedWorkerFactory factory(std::move(factory_receiver));
+  base::RunLoop().RunUntilIdle();
+
+  mojo::Remote<blink::mojom::SharedWorkerHost> worker_host;
+  mojo::PendingReceiver<blink::mojom::SharedWorker> worker_receiver;
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return factory.CheckReceivedCreateSharedWorker(
+        kUrl, "name", std::vector<network::mojom::ContentSecurityPolicyPtr>(),
+        &worker_host, &worker_receiver);
+  }));
+  MockSharedWorker worker(std::move(worker_receiver));
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return worker.CheckReceivedConnect(nullptr, nullptr);
+  }));
+  EXPECT_TRUE(client1.CheckReceivedOnCreated());
+
+  // The worker is not frozen when the frame is active.
+  EXPECT_FALSE(worker.IsFrozen());
+
+  RenderFrameHostImpl* rfh_impl1 = static_cast<RenderFrameHostImpl*>(rfh1);
+  rfh_impl1->SetLifecycleState(
+      RenderFrameHostImpl::LifecycleStateImpl::kInBackForwardCache);
+  // The worker is frozen when the frame is in BackForwardCache.
+  EXPECT_TRUE(base::test::RunUntil([&]() { return worker.IsFrozen(); }));
+
+  std::unique_ptr<TestWebContents> web_contents2 =
+      CreateWebContents(GURL("http://example.com/"));
+  TestRenderFrameHost* rfh2 = web_contents2->GetPrimaryMainFrame();
+
+  MockSharedWorkerClient client2;
+  MessagePortChannel local_port2;
+  ConnectToSharedWorker(
+      MakeSharedWorkerConnector(rfh2->GetGlobalId()), kUrl, "name",
+      &client2, &local_port2);
+
+  // The worker is resumed when a new client connects to it.
+  EXPECT_TRUE(base::test::RunUntil([&]() { return !worker.IsFrozen(); }));
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return worker.CheckReceivedConnect(nullptr, nullptr);
+  }));
+  EXPECT_TRUE(client2.CheckReceivedOnCreated());
 }
 
 }  // namespace content

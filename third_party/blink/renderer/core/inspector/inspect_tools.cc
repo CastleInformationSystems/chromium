@@ -454,7 +454,8 @@ String PersistentTool::GetOverlayName() {
 bool PersistentTool::IsEmpty() {
   return !grid_node_highlights_.size() && !flex_container_configs_.size() &&
          !scroll_snap_configs_.size() && !container_query_configs_.size() &&
-         !isolated_element_configs_.size();
+         !isolated_element_configs_.size() &&
+         !green_dev_floaty_anchor_configs_.size();
 }
 
 void PersistentTool::SetGridConfigs(GridConfigs configs) {
@@ -477,8 +478,20 @@ void PersistentTool::SetIsolatedElementConfigs(IsolatedElementConfigs configs) {
   isolated_element_configs_ = std::move(configs);
 }
 
+void PersistentTool::SetGreenDevFloatyAnchorConfigs(
+    GreenDevFloatyAnchorConfigs configs) {
+  green_dev_floaty_anchor_configs_ = std::move(configs);
+}
+
+void PersistentTool::AddGreenDevFloatyAnchorConfig(
+    Node* node,
+    std::unique_ptr<InspectorGreenDevFloatyAnchorConfig> config) {
+  green_dev_floaty_anchor_configs_.insert(node, std::move(config));
+}
+
 bool PersistentTool::ForwardEventsToOverlay() {
-  return isolated_element_configs_.size();
+  return isolated_element_configs_.size() ||
+         green_dev_floaty_anchor_configs_.size();
 }
 
 bool PersistentTool::HideOnHideHighlight() {
@@ -529,6 +542,21 @@ void PersistentTool::Draw(float scale) {
     overlay_->EvaluateInOverlay("drawIsolatedElementHighlight",
                                 std::move(highlight));
   }
+  std::unique_ptr<protocol::ListValue> greendev_floaty_anchors =
+      protocol::ListValue::create();
+  for (auto& entry : green_dev_floaty_anchor_configs_) {
+    std::unique_ptr<protocol::Value> highlight =
+        InspectorGreenDevFloatyAnchorHighlight(entry.key, *(entry.value),
+                                               scale);
+    if (!highlight) {
+      continue;
+    }
+    greendev_floaty_anchors->pushValue(std::move(highlight));
+  }
+  if (greendev_floaty_anchors->size() > 0) {
+    overlay_->EvaluateInOverlay("drawGreenDevFloatyAnchors",
+                                std::move(greendev_floaty_anchors));
+  }
 }
 
 // Accepts a message of the following format:
@@ -558,6 +586,28 @@ void PersistentTool::Dispatch(const ScriptValue& message,
 
   if (exception_state.HadException())
     return;
+
+  if (highlight_type == "greenDevFloaty") {
+    String command =
+        dict.Get<IDLString>("command", exception_state).value_or("");
+    if (command == "debugMessage") {
+      String msg = dict.Get<IDLString>("message", exception_state).value_or("");
+      LOG(ERROR) << "GreenDevFloaty: " << msg;
+    } else if (command == "openDevTools") {
+      int backend_node_id =
+          dict.Get<IDLLong>("nodeId", exception_state).value_or(0);
+      if (backend_node_id) {
+        frontend_->inspectPanelShowRequested(backend_node_id);
+      }
+    } else if (command == "restoreFloaty") {
+      int backend_node_id =
+          dict.Get<IDLLong>("nodeId", exception_state).value_or(0);
+      if (backend_node_id) {
+        frontend_->inspectedElementWindowRestored(backend_node_id);
+      }
+    }
+    return;
+  }
 
   Element* element = nullptr;
   if (highlight_type == "isolatedElement") {
@@ -606,6 +656,7 @@ void PersistentTool::Trace(Visitor* visitor) const {
   visitor->Trace(scroll_snap_configs_);
   visitor->Trace(container_query_configs_);
   visitor->Trace(isolated_element_configs_);
+  visitor->Trace(green_dev_floaty_anchor_configs_);
 }
 
 // SourceOrderTool -----------------------------------------------------------
@@ -678,70 +729,6 @@ SourceOrderTool::GetNodeInspectorSourceOrderHighlightAsJson() const {
 void SourceOrderTool::Trace(Visitor* visitor) const {
   InspectTool::Trace(visitor);
   visitor->Trace(node_);
-}
-
-// NearbyDistanceTool ----------------------------------------------------------
-
-String NearbyDistanceTool::GetOverlayName() {
-  return OverlayNames::OVERLAY_DISTANCES;
-}
-
-bool NearbyDistanceTool::HandleMouseDown(const WebMouseEvent& event,
-                                         bool* swallow_next_mouse_up) {
-  return true;
-}
-
-bool NearbyDistanceTool::HandleMouseMove(const WebMouseEvent& event) {
-  Node* node = HoveredNodeForEvent(overlay_->GetFrame(), event, true);
-
-  // Do not highlight within user agent shadow root
-  ShadowRoot* shadow_root = InspectorDOMAgent::UserAgentShadowRoot(node);
-  if (shadow_root)
-    node = &shadow_root->host();
-
-  // Shadow roots don't have boxes - use host element instead.
-  if (node && node->IsShadowRoot())
-    node = node->ParentOrShadowHostNode();
-
-  if (!node)
-    return true;
-
-  if (auto* frame_owner = DynamicTo<HTMLFrameOwnerElement>(node)) {
-    if (!IsA<LocalFrame>(frame_owner->ContentFrame())) {
-      // Do not consume event so that remote frame can handle it.
-      overlay_->hideHighlight();
-      hovered_node_.Clear();
-      return false;
-    }
-  }
-  node = DetermineContentVisibilityState(node).first;
-
-  // Store values for the highlight.
-  hovered_node_ = node;
-  overlay_->EnsureAXContext(node);
-  return true;
-}
-
-bool NearbyDistanceTool::HandleMouseUp(const WebMouseEvent& event) {
-  return true;
-}
-
-void NearbyDistanceTool::Draw(float scale) {
-  Node* node = hovered_node_.Get();
-  if (!node)
-    return;
-  DCHECK(overlay_->HasAXContext(node));
-  auto content_visibility_state = DetermineSelfContentVisibilityState(node);
-  InspectorHighlight highlight(
-      node, InspectorHighlight::DefaultConfig(),
-      InspectorHighlightContrastInfo(), false /* append_element_info */,
-      true /* append_distance_info */, content_visibility_state);
-  overlay_->EvaluateInOverlay("drawDistances", highlight.AsProtocolValue());
-}
-
-void NearbyDistanceTool::Trace(Visitor* visitor) const {
-  InspectTool::Trace(visitor);
-  visitor->Trace(hovered_node_);
 }
 
 // ShowViewSizeTool ------------------------------------------------------------
@@ -867,20 +854,47 @@ void PausedInDebuggerTool::Dispatch(const ScriptValue& message,
         overlay_->GetFrame()->GetTaskRunner(TaskType::kInternalInspector);
     if (message_string == "resume") {
       task_runner->PostTask(
-          FROM_HERE, WTF::BindOnce(&v8_inspector::V8InspectorSession::resume,
-                                   WTF::Unretained(v8_session_),
-                                   /* setTerminateOnResume */ false));
+          FROM_HERE,
+          blink::BindOnce(&PausedInDebuggerTool::ExecuteOnV8Session,
+                          WrapPersistent(weak_factory_.GetWeakCell()),
+                          Action::kResume));
       return;
     }
     if (message_string == "stepOver") {
       task_runner->PostTask(
-          FROM_HERE, WTF::BindOnce(&v8_inspector::V8InspectorSession::stepOver,
-                                   WTF::Unretained(v8_session_)));
+          FROM_HERE,
+          blink::BindOnce(&PausedInDebuggerTool::ExecuteOnV8Session,
+                          WrapPersistent(weak_factory_.GetWeakCell()),
+                          Action::kStepOver));
       return;
     }
   }
   exception_state.ThrowDOMException(DOMExceptionCode::kSyntaxError,
                                     kInvalidOverlayCommand);
+}
+
+void PausedInDebuggerTool::ExecuteOnV8Session(Action action) {
+  if (!v8_session_) {
+    return;
+  }
+
+  switch (action) {
+    case Action::kResume:
+      v8_session_->resume(/* setTerminateOnResume */ false);
+      break;
+    case Action::kStepOver:
+      v8_session_->stepOver();
+      break;
+  }
+}
+
+void PausedInDebuggerTool::OnAgentDisable() {
+  v8_session_ = nullptr;
+}
+
+void PausedInDebuggerTool::Trace(Visitor* visitor) const {
+  InspectTool::Trace(visitor);
+  visitor->Trace(weak_factory_);
 }
 
 // WcoTool --------------------------------------------------------

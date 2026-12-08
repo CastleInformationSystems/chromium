@@ -13,14 +13,13 @@
 #include "base/android/jni_array.h"
 #include "base/android/jni_string.h"
 #include "base/command_line.h"
+#include "base/containers/to_vector.h"
 #include "base/format_macros.h"
 #include "base/functional/bind.h"
-#include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "chrome/browser/android/resource_mapper.h"
-#include "chrome/browser/autofill/android/autofill_image_fetcher_impl.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
@@ -32,6 +31,7 @@
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_constants.h"
 #include "components/autofill/core/browser/data_model/payments/bank_account.h"
+#include "components/autofill/core/browser/data_model/payments/bnpl_issuer.h"
 #include "components/autofill/core/browser/data_model/payments/ewallet.h"
 #include "components/autofill/core/browser/data_model/payments/payment_instrument.h"
 #include "components/autofill/core/browser/data_quality/autofill_data_util.h"
@@ -41,7 +41,8 @@
 #include "components/autofill/core/browser/geo/autofill_country.h"
 #include "components/autofill/core/browser/geo/country_names.h"
 #include "components/autofill/core/browser/studies/autofill_experiments.h"
-#include "components/autofill/core/browser/suggestions/payments/payments_suggestion_generator.h"
+#include "components/autofill/core/browser/suggestions/payments/payments_suggestion_generator_util.h"
+#include "components/autofill/core/browser/ui/addresses/autofill_address_util.h"
 #include "components/autofill/core/browser/ui/autofill_resource_utils.h"
 #include "components/autofill/core/common/autofill_clock.h"
 #include "components/autofill/core/common/autofill_constants.h"
@@ -51,13 +52,14 @@
 #include "components/autofill/core/common/credit_card_number_validation.h"
 #include "components/autofill/core/common/dense_set.h"
 #include "components/prefs/pref_service.h"
+#include "third_party/jni_zero/default_conversions.h"
 #include "third_party/re2/src/re2/re2.h"
 #include "url/android/gurl_android.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "chrome/browser/autofill/android/jni_headers/PersonalDataManager_jni.h"
 #include "components/autofill/android/payments_jni_headers/BankAccount_jni.h"
-#include "components/autofill/android/payments_jni_headers/Ewallet_jni.h"
+#include "components/autofill/android/payments_jni_headers/BnplIssuerForSettings_jni.h"
 #include "components/autofill/android/payments_jni_headers/PaymentInstrument_jni.h"
 
 namespace autofill {
@@ -67,7 +69,6 @@ using ::base::android::ConvertJavaStringToUTF16;
 using ::base::android::ConvertJavaStringToUTF8;
 using ::base::android::ConvertUTF16ToJavaString;
 using ::base::android::ConvertUTF8ToJavaString;
-using ::base::android::JavaParamRef;
 using ::base::android::JavaRef;
 using ::base::android::ScopedJavaGlobalRef;
 using ::base::android::ScopedJavaLocalRef;
@@ -142,10 +143,10 @@ PersonalDataManagerAndroid::CreateJavaCreditCardFromNative(
       card.billing_address_id(), card.server_id(), card.instrument_id(),
       card.CardNameAndLastFourDigits(), card.nickname(),
       url::GURLAndroid::FromNativeGURL(env, card.card_art_url()),
-      static_cast<jint>(card.virtual_card_enrollment_state()),
+      static_cast<int32_t>(card.virtual_card_enrollment_state()),
       card.product_description(), card.CardNameForAutofillDisplay(),
       card.ObfuscatedNumberWithVisibleLastFourDigits(), card.cvc(),
-      card.issuer_id(),
+      card.issuer_id(), card.benefit_source(),
       url::GURLAndroid::FromNativeGURL(env, card.product_terms_url()));
 }
 
@@ -197,6 +198,11 @@ void PersonalDataManagerAndroid::PopulateNativeCreditCardFromJava(
   if (issuer_id) {
     card->set_issuer_id(ConvertJavaStringToUTF8(env, issuer_id));
   }
+  ScopedJavaLocalRef<jstring> benefit_source =
+      Java_CreditCard_getBenefitSource(env, jcard);
+  if (benefit_source) {
+    card->set_benefit_source(ConvertJavaStringToUTF8(env, benefit_source));
+  }
   ScopedJavaLocalRef<jobject> java_product_terms_url =
       Java_CreditCard_getProductTermsUrl(env, jcard);
   if (!java_product_terms_url.is_null()) {
@@ -205,7 +211,7 @@ void PersonalDataManagerAndroid::PopulateNativeCreditCardFromJava(
   }
 }
 
-jboolean PersonalDataManagerAndroid::IsDataLoaded(JNIEnv* env) const {
+bool PersonalDataManagerAndroid::IsDataLoaded(JNIEnv* env) const {
   return pdm_observation_.GetSource()->IsDataLoaded();
 }
 
@@ -221,7 +227,7 @@ PersonalDataManagerAndroid::GetProfileGUIDsToSuggest(JNIEnv* env) {
 
 ScopedJavaLocalRef<jobject> PersonalDataManagerAndroid::GetProfileByGUID(
     JNIEnv* env,
-    std::string& guid) {
+    const std::string& guid) {
   const AutofillProfile* profile =
       address_data_manager().GetProfileByGUID(guid);
   if (!profile) {
@@ -230,7 +236,7 @@ ScopedJavaLocalRef<jobject> PersonalDataManagerAndroid::GetProfileByGUID(
   return profile->CreateJavaObject(g_browser_process->GetApplicationLocale());
 }
 
-jboolean PersonalDataManagerAndroid::IsEligibleForAddressAccountStorage(
+bool PersonalDataManagerAndroid::IsEligibleForAddressAccountStorage(
     JNIEnv* env) {
   return address_data_manager().IsEligibleForAddressAccountStorage();
 }
@@ -240,17 +246,10 @@ std::string PersonalDataManagerAndroid::GetDefaultCountryCodeForNewAddress(
   return address_data_manager().GetDefaultCountryCodeForNewAddress().value();
 }
 
-bool PersonalDataManagerAndroid::IsCountryEligibleForAccountStorage(
-    JNIEnv* env,
-    std::string& country_code) const {
-  return address_data_manager().IsCountryEligibleForAccountStorage(
-      country_code);
-}
-
 std::string PersonalDataManagerAndroid::SetProfile(
     JNIEnv* env,
-    const JavaParamRef<jobject>& jprofile,
-    std::string& guid) {
+    const JavaRef<jobject>& jprofile,
+    const std::string& guid) {
   AutofillProfile profile = AutofillProfile::CreateFromJavaObject(
       jprofile, address_data_manager().GetProfileByGUID(guid),
       g_browser_process->GetApplicationLocale());
@@ -274,8 +273,8 @@ std::string PersonalDataManagerAndroid::SetProfile(
 
 std::string PersonalDataManagerAndroid::SetProfileToLocal(
     JNIEnv* env,
-    const JavaParamRef<jobject>& jprofile,
-    std::string& guid) {
+    const JavaRef<jobject>& jprofile,
+    const std::string& guid) {
   const AutofillProfile* target_profile =
       address_data_manager().GetProfileByGUID(guid);
   AutofillProfile profile = AutofillProfile::CreateFromJavaObject(
@@ -293,29 +292,31 @@ std::string PersonalDataManagerAndroid::SetProfileToLocal(
 ScopedJavaLocalRef<jobjectArray>
 PersonalDataManagerAndroid::GetProfileLabelsForSettings(JNIEnv* env) {
   return GetProfileLabels(env, false /* address_only */,
-                          false /* include_name_in_label */,
-                          true /* include_organization_in_label */,
-                          true /* include_country_in_label */,
                           address_data_manager().GetProfilesForSettings());
 }
 
-ScopedJavaLocalRef<jobjectArray>
-PersonalDataManagerAndroid::GetProfileLabelsToSuggest(
+std::u16string PersonalDataManagerAndroid::GetProfileDescriptionForEditor(
     JNIEnv* env,
-    jboolean include_name_in_label,
-    jboolean include_organization_in_label,
-    jboolean include_country_in_label) {
-  return GetProfileLabels(env, true /* address_only */, include_name_in_label,
-                          include_organization_in_label,
-                          include_country_in_label,
+    const std::string& guid) {
+  const AutofillProfile* profile =
+      address_data_manager().GetProfileByGUID(guid);
+  return profile ? GetProfileDescription(
+                       *profile, g_browser_process->GetApplicationLocale(),
+                       /*include_address_and_contacts=*/true)
+                 : std::u16string();
+}
+
+ScopedJavaLocalRef<jobjectArray>
+PersonalDataManagerAndroid::GetProfileLabelsToSuggest(JNIEnv* env) {
+  return GetProfileLabels(env, true /* address_only */,
                           address_data_manager().GetProfilesToSuggest());
 }
 
 std::u16string
 PersonalDataManagerAndroid::GetShippingAddressLabelForPaymentRequest(
     JNIEnv* env,
-    const JavaParamRef<jobject>& jprofile,
-    std::string& guid,
+    const JavaRef<jobject>& jprofile,
+    const std::string& guid,
     bool include_country_in_label) {
   // The full name is not included in the label for shipping address. It is
   // added separately instead.
@@ -350,7 +351,7 @@ PersonalDataManagerAndroid::GetCreditCardGUIDsToSuggest(JNIEnv* env) {
 
 ScopedJavaLocalRef<jobject> PersonalDataManagerAndroid::GetCreditCardByGUID(
     JNIEnv* env,
-    std::string& guid) {
+    const std::string& guid) {
   const CreditCard* card = payments_data_manager().GetCreditCardByGUID(guid);
   if (!card) {
     return ScopedJavaLocalRef<jobject>();
@@ -360,7 +361,7 @@ ScopedJavaLocalRef<jobject> PersonalDataManagerAndroid::GetCreditCardByGUID(
 
 ScopedJavaLocalRef<jobject> PersonalDataManagerAndroid::GetCreditCardForNumber(
     JNIEnv* env,
-    std::u16string& card_number) {
+    const std::u16string& card_number) {
   // A local card with empty GUID.
   CreditCard card("", "");
   card.SetNumber(card_number);
@@ -369,7 +370,7 @@ ScopedJavaLocalRef<jobject> PersonalDataManagerAndroid::GetCreditCardForNumber(
 
 std::string PersonalDataManagerAndroid::SetCreditCard(
     JNIEnv* env,
-    const JavaParamRef<jobject>& jcard) {
+    const JavaRef<jobject>& jcard) {
   std::string guid = Java_CreditCard_getGUID(env, jcard);
 
   CreditCard card;
@@ -386,7 +387,7 @@ std::string PersonalDataManagerAndroid::SetCreditCard(
 
 void PersonalDataManagerAndroid::UpdateServerCardBillingAddress(
     JNIEnv* env,
-    const JavaParamRef<jobject>& jcard) {
+    const JavaRef<jobject>& jcard) {
   CreditCard card;
   PopulateNativeCreditCardFromJava(jcard, env, &card);
 
@@ -416,8 +417,9 @@ void PersonalDataManagerAndroid::OnPersonalDataChanged() {
   Java_PersonalDataManager_personalDataChanged(env, java_obj);
 }
 
-void PersonalDataManagerAndroid::RecordAndLogProfileUse(JNIEnv* env,
-                                                        std::string& guid) {
+void PersonalDataManagerAndroid::RecordAndLogProfileUse(
+    JNIEnv* env,
+    const std::string& guid) {
   const AutofillProfile* profile =
       address_data_manager().GetProfileByGUID(guid);
   if (profile) {
@@ -425,37 +427,13 @@ void PersonalDataManagerAndroid::RecordAndLogProfileUse(JNIEnv* env,
   }
 }
 
-void PersonalDataManagerAndroid::RecordAndLogCreditCardUse(JNIEnv* env,
-                                                           std::string& guid) {
+void PersonalDataManagerAndroid::RecordAndLogCreditCardUse(
+    JNIEnv* env,
+    const std::string& guid) {
   if (const CreditCard* card =
           payments_data_manager().GetCreditCardByGUID(guid)) {
     payments_data_manager().RecordUseOfCard(*card);
   }
-}
-
-jboolean PersonalDataManagerAndroid::HasProfiles(JNIEnv* env) {
-  return !address_data_manager().GetProfiles().empty();
-}
-
-jboolean PersonalDataManagerAndroid::HasCreditCards(JNIEnv* env) {
-  return !payments_data_manager().GetCreditCards().empty();
-}
-
-jboolean PersonalDataManagerAndroid::IsFidoAuthenticationAvailable(
-    JNIEnv* env) {
-  // Don't show toggle switch if user is unable to downstream cards.
-  if (!payments_data_manager().IsPaymentsDownloadActive()) {
-    return false;
-  }
-  // Show the toggle switch only if FIDO authentication is available.
-  return IsCreditCardFidoAuthenticationEnabled();
-}
-
-ScopedJavaLocalRef<jobject>
-PersonalDataManagerAndroid::GetOrCreateJavaImageFetcher(JNIEnv* env) {
-  return static_cast<AutofillImageFetcherImpl*>(
-             payments_data_manager().GetImageFetcher())
-      ->GetOrCreateJavaImageFetcher();
 }
 
 // static
@@ -486,33 +464,30 @@ PersonalDataManagerAndroid::CreateJavaBankAccountFromNative(
   }
   return Java_BankAccount_create(
       env,
-      static_cast<jlong>(bank_account.payment_instrument().instrument_id()),
+      static_cast<int64_t>(bank_account.payment_instrument().instrument_id()),
       jnickname, jdisplay_icon_url,
       ToJavaIntArray(env, supported_payment_rails_array),
-      static_cast<jboolean>(
-          bank_account.payment_instrument().is_fido_enrolled()),
+      static_cast<bool>(bank_account.payment_instrument().is_fido_enrolled()),
       jbank_name, jaccount_number_suffix,
-      static_cast<jint>(bank_account.account_type()));
+      static_cast<int32_t>(bank_account.account_type()));
 }
 
 // static
 BankAccount PersonalDataManagerAndroid::CreateNativeBankAccountFromJava(
     JNIEnv* env,
-    const JavaParamRef<jobject>& jbank_account) {
-  int64_t instrument_id = static_cast<int64_t>(
-      Java_PaymentInstrument_getInstrumentId(env, jbank_account));
-  const ScopedJavaLocalRef<jstring>& jnickname =
+    const JavaRef<jobject>& jbank_account) {
+  int64_t instrument_id =
+      Java_PaymentInstrument_getInstrumentId(env, jbank_account);
+  std::u16string nickname =
       Java_PaymentInstrument_getNickname(env, jbank_account);
-  std::u16string nickname;
-  if (!jnickname.is_null()) {
-    nickname = ConvertJavaStringToUTF16(jnickname);
-  }
   const ScopedJavaLocalRef<jobject>& jdisplay_icon_url =
       Java_PaymentInstrument_getDisplayIconUrl(env, jbank_account);
   GURL display_icon_url = GURL();
   if (!jdisplay_icon_url.is_null()) {
     display_icon_url = url::GURLAndroid::ToNativeGURL(env, jdisplay_icon_url);
   }
+  // This is done to avoid unused function compile error.
+  (void)Java_PaymentInstrument_getIsFidoEnrolled;
   const ScopedJavaLocalRef<jstring>& jbank_name =
       Java_BankAccount_getBankName(env, jbank_account);
   std::u16string bank_name;
@@ -537,100 +512,8 @@ BankAccount PersonalDataManagerAndroid::CreateNativeBankAccountFromJava(
                      account_number_suffix, bank_account_type);
 }
 
-ScopedJavaLocalRef<jobjectArray> PersonalDataManagerAndroid::GetEwallets(
-    JNIEnv* env) {
-  std::vector<base::android::ScopedJavaLocalRef<jobject>> jewallets_list;
-  std::ranges::transform(payments_data_manager().GetEwalletAccounts(),
-                         std::back_inserter(jewallets_list),
-                         [env](const Ewallet& ewallet) {
-                           return CreateJavaEwalletFromNative(env, ewallet);
-                         });
-  ScopedJavaLocalRef<jclass> type = base::android::GetClass(
-      env, "org/chromium/components/autofill/payments/Ewallet");
-  return base::android::ToTypedJavaArrayOfObjects(env, jewallets_list,
-                                                  type.obj());
-}
-
-// static
-ScopedJavaLocalRef<jobject>
-PersonalDataManagerAndroid::CreateJavaEwalletFromNative(
-    JNIEnv* env,
-    const Ewallet& ewallet) {
-  std::vector<int> supported_payment_rails_array =
-      GetPaymentRailsFromPaymentInstrument(ewallet.payment_instrument());
-
-  ScopedJavaLocalRef<jstring> jnickname = nullptr;
-  if (!ewallet.payment_instrument().nickname().empty()) {
-    jnickname =
-        ConvertUTF16ToJavaString(env, ewallet.payment_instrument().nickname());
-  }
-
-  ScopedJavaLocalRef<jobject> jdisplay_icon_url = nullptr;
-  if (!ewallet.payment_instrument().display_icon_url().is_empty()) {
-    jdisplay_icon_url = url::GURLAndroid::FromNativeGURL(
-        env, ewallet.payment_instrument().display_icon_url());
-  }
-
-  ScopedJavaLocalRef<jstring> jewallet_name = nullptr;
-  if (!ewallet.ewallet_name().empty()) {
-    jewallet_name = ConvertUTF16ToJavaString(env, ewallet.ewallet_name());
-  }
-
-  ScopedJavaLocalRef<jstring> jaccount_display_name = nullptr;
-  if (!ewallet.account_display_name().empty()) {
-    jaccount_display_name =
-        ConvertUTF16ToJavaString(env, ewallet.account_display_name());
-  }
-
-  return Java_Ewallet_create(
-      env, static_cast<jlong>(ewallet.payment_instrument().instrument_id()),
-      jnickname, jdisplay_icon_url,
-      ToJavaIntArray(env, supported_payment_rails_array),
-      static_cast<jboolean>(ewallet.payment_instrument().is_fido_enrolled()),
-      jewallet_name, jaccount_display_name);
-}
-
-// static
-Ewallet PersonalDataManagerAndroid::CreateNativeEwalletFromJava(
-    JNIEnv* env,
-    const JavaParamRef<jobject>& jewallet) {
-  int64_t instrument_id = static_cast<int64_t>(
-      Java_PaymentInstrument_getInstrumentId(env, jewallet));
-
-  const ScopedJavaLocalRef<jstring>& jnickname =
-      Java_PaymentInstrument_getNickname(env, jewallet);
-  std::u16string nickname;
-  if (!jnickname.is_null()) {
-    nickname = ConvertJavaStringToUTF16(jnickname);
-  }
-
-  const ScopedJavaLocalRef<jobject>& jdisplay_icon_url =
-      Java_PaymentInstrument_getDisplayIconUrl(env, jewallet);
-  GURL display_icon_url = GURL();
-  if (!jdisplay_icon_url.is_null()) {
-    display_icon_url = url::GURLAndroid::ToNativeGURL(env, jdisplay_icon_url);
-  }
-
-  bool is_fido_enrolled = static_cast<bool>(
-      Java_PaymentInstrument_getIsFidoEnrolled(env, jewallet));
-
-  const ScopedJavaLocalRef<jstring>& jewallet_name =
-      Java_Ewallet_getEwalletName(env, jewallet);
-  std::u16string ewallet_name;
-  if (!jewallet_name.is_null()) {
-    ewallet_name = ConvertJavaStringToUTF16(jewallet_name);
-  }
-
-  const ScopedJavaLocalRef<jstring>& jaccount_display_name =
-      Java_Ewallet_getAccountDisplayName(env, jewallet);
-  std::u16string account_display_name;
-  if (!jaccount_display_name.is_null()) {
-    account_display_name = ConvertJavaStringToUTF16(jaccount_display_name);
-  }
-
-  return Ewallet(instrument_id, nickname, display_icon_url, ewallet_name,
-                 account_display_name, /*supported_payment_link_uris=*/{},
-                 is_fido_enrolled);
+base::span<const Ewallet> PersonalDataManagerAndroid::GetEwallets() {
+  return payments_data_manager().GetEwalletAccounts();
 }
 
 ScopedJavaLocalRef<jobjectArray> PersonalDataManagerAndroid::GetProfileGUIDs(
@@ -658,20 +541,12 @@ ScopedJavaLocalRef<jobjectArray> PersonalDataManagerAndroid::GetCreditCardGUIDs(
 ScopedJavaLocalRef<jobjectArray> PersonalDataManagerAndroid::GetProfileLabels(
     JNIEnv* env,
     bool address_only,
-    bool include_name_in_label,
-    bool include_organization_in_label,
-    bool include_country_in_label,
     std::vector<const AutofillProfile*> profiles) {
   FieldTypeSet suggested_fields;
   size_t minimal_fields_shown = 2;
   if (address_only) {
     suggested_fields = FieldTypeSet();
-    if (include_name_in_label) {
-      suggested_fields.insert(NAME_FULL);
-    }
-    if (include_organization_in_label) {
-      suggested_fields.insert(COMPANY_NAME);
-    }
+    suggested_fields.insert(COMPANY_NAME);
     suggested_fields.insert(ADDRESS_HOME_LINE1);
     suggested_fields.insert(ADDRESS_HOME_LINE2);
     suggested_fields.insert(ADDRESS_HOME_DEPENDENT_LOCALITY);
@@ -679,21 +554,15 @@ ScopedJavaLocalRef<jobjectArray> PersonalDataManagerAndroid::GetProfileLabels(
     suggested_fields.insert(ADDRESS_HOME_STATE);
     suggested_fields.insert(ADDRESS_HOME_ZIP);
     suggested_fields.insert(ADDRESS_HOME_SORTING_CODE);
-    if (include_country_in_label) {
-      suggested_fields.insert(ADDRESS_HOME_COUNTRY);
-    }
+    suggested_fields.insert(ADDRESS_HOME_COUNTRY);
     minimal_fields_shown = suggested_fields.size();
   }
 
-  FieldType excluded_field = include_name_in_label ? UNKNOWN_TYPE : NAME_FULL;
-
-  // TODO(crbug.com/40283168): Replace by `profiles`.
   std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
-      std::vector<raw_ptr<const AutofillProfile, VectorExperimental>>(
-          profiles.begin(), profiles.end()),
+      profiles,
       address_only ? std::make_optional(suggested_fields) : std::nullopt,
-      /*triggering_field_type=*/std::nullopt, {excluded_field},
-      minimal_fields_shown, g_browser_process->GetApplicationLocale());
+      /*excluded_fields=*/{NAME_FULL}, minimal_fields_shown,
+      g_browser_process->GetApplicationLocale());
 
   return base::android::ToJavaArrayOfStrings(env, labels);
 }
@@ -704,15 +573,10 @@ PersonalDataManagerAndroid::GetPaymentRailsFromPaymentInstrument(
     const PaymentInstrument& payment_instrument) {
   DenseSet<PaymentInstrument::PaymentRail> payment_instrument_supported_rails =
       payment_instrument.supported_rails();
-  std::vector<int> supported_payment_rails_array(
-      payment_instrument.supported_rails().size());
-  std::transform(payment_instrument_supported_rails.begin(),
-                 payment_instrument_supported_rails.end(),
-                 supported_payment_rails_array.begin(),
-                 [](PaymentInstrument::PaymentRail rail) {
-                   return static_cast<int>(rail);
-                 });
-  return supported_payment_rails_array;
+  return base::ToVector(payment_instrument_supported_rails,
+                        [](PaymentInstrument::PaymentRail rail) {
+                          return static_cast<int>(rail);
+                        });
 }
 
 ScopedJavaLocalRef<jobject>
@@ -758,7 +622,7 @@ void PersonalDataManagerAndroid::PopulateNativeIbanFromJava(
 // TODO(crbug.com/369626137): Move test functions to a new test helper file.
 void PersonalDataManagerAndroid::AddServerIbanForTest(
     JNIEnv* env,
-    const JavaParamRef<jobject>& jiban) {
+    const JavaRef<jobject>& jiban) {
   std::unique_ptr<Iban> iban = std::make_unique<Iban>();
   iban->set_nickname(Java_Iban_getNickname(env, jiban));
   iban->set_identifier(
@@ -770,7 +634,7 @@ void PersonalDataManagerAndroid::AddServerIbanForTest(
 
 ScopedJavaLocalRef<jobject> PersonalDataManagerAndroid::GetIbanByGuid(
     JNIEnv* env,
-    std::string& guid) {
+    const std::string& guid) {
   const Iban* iban = payments_data_manager().GetIbanByGUID(guid);
   if (!iban) {
     return ScopedJavaLocalRef<jobject>();
@@ -793,7 +657,7 @@ PersonalDataManagerAndroid::GetIbansForSettings(JNIEnv* env) {
 
 std::string PersonalDataManagerAndroid::AddOrUpdateLocalIban(
     JNIEnv* env,
-    const JavaParamRef<jobject>& jiban) {
+    const JavaRef<jobject>& jiban) {
   Iban iban;
   PopulateNativeIbanFromJava(jiban, env, &iban);
 
@@ -806,12 +670,12 @@ std::string PersonalDataManagerAndroid::AddOrUpdateLocalIban(
   return guid;
 }
 
-jboolean PersonalDataManagerAndroid::IsValidIban(JNIEnv* env,
-                                                 std::u16string& iban_value) {
+bool PersonalDataManagerAndroid::IsValidIban(JNIEnv* env,
+                                             const std::u16string& iban_value) {
   return Iban::IsValid(iban_value);
 }
 
-jboolean PersonalDataManagerAndroid::ShouldShowAddIbanButtonOnSettingsPage(
+bool PersonalDataManagerAndroid::ShouldShowAddIbanButtonOnSettingsPage(
     JNIEnv* env) {
   return ShouldShowIbanOnSettingsPage(
       payments_data_manager().GetCountryCodeForExperimentGroup(), prefs_);
@@ -819,28 +683,23 @@ jboolean PersonalDataManagerAndroid::ShouldShowAddIbanButtonOnSettingsPage(
 
 ScopedJavaLocalRef<jobjectArray>
 PersonalDataManagerAndroid::GetMaskedBankAccounts(JNIEnv* env) {
-  std::vector<ScopedJavaLocalRef<jobject>> j_bank_accounts_list;
-  std::ranges::transform(payments_data_manager().GetMaskedBankAccounts(),
-                         std::back_inserter(j_bank_accounts_list),
-                         [env](const BankAccount& bank_account) {
-                           return CreateJavaBankAccountFromNative(env,
-                                                                  bank_account);
-                         });
+  std::vector<ScopedJavaLocalRef<jobject>> j_bank_accounts_list =
+      base::ToVector(payments_data_manager().GetMaskedBankAccounts(),
+                     [env](const BankAccount& bank_account) {
+                       return CreateJavaBankAccountFromNative(env,
+                                                              bank_account);
+                     });
   ScopedJavaLocalRef<jclass> type = base::android::GetClass(
       env, "org/chromium/components/autofill/payments/BankAccount");
   return base::android::ToTypedJavaArrayOfObjects(env, j_bank_accounts_list,
                                                   type.obj());
 }
 
-jboolean PersonalDataManagerAndroid::IsAutofillManaged(JNIEnv* env) {
-  return prefs::IsAutofillManaged(prefs_);
-}
-
-jboolean PersonalDataManagerAndroid::IsAutofillProfileManaged(JNIEnv* env) {
+bool PersonalDataManagerAndroid::IsAutofillProfileManaged(JNIEnv* env) {
   return prefs::IsAutofillProfileManaged(prefs_);
 }
 
-jboolean PersonalDataManagerAndroid::IsAutofillCreditCardManaged(JNIEnv* env) {
+bool PersonalDataManagerAndroid::IsAutofillCreditCardManaged(JNIEnv* env) {
   return prefs::IsAutofillCreditCardManaged(prefs_);
 }
 
@@ -849,10 +708,9 @@ jboolean PersonalDataManagerAndroid::IsAutofillCreditCardManaged(JNIEnv* env) {
 // is true.
 static std::string JNI_PersonalDataManager_GetBasicCardIssuerNetwork(
     JNIEnv* env,
-    std::u16string& card_number,
-    const jboolean jempty_if_invalid) {
-  if (static_cast<bool>(jempty_if_invalid) &&
-      !IsValidCreditCardNumber(card_number)) {
+    const std::u16string& card_number,
+    const bool jempty_if_invalid) {
+  if (jempty_if_invalid && !IsValidCreditCardNumber(card_number)) {
     return "";
   }
   return data_util::GetPaymentRequestData(GetCardNetwork(card_number))
@@ -863,13 +721,13 @@ static std::string JNI_PersonalDataManager_GetBasicCardIssuerNetwork(
 // the application locale, or an empty string.
 static std::string JNI_PersonalDataManager_ToCountryCode(
     JNIEnv* env,
-    std::u16string& country_name) {
+    const std::u16string& country_name) {
   return CountryNames::GetInstance()->GetCountryCode(country_name);
 }
 
-static jlong JNI_PersonalDataManager_Init(JNIEnv* env,
-                                          const JavaParamRef<jobject>& obj,
-                                          Profile* profile) {
+static int64_t JNI_PersonalDataManager_Init(JNIEnv* env,
+                                            const JavaRef<jobject>& obj,
+                                            Profile* profile) {
   CHECK(profile);
   PersonalDataManagerAndroid* personal_data_manager_android =
       new PersonalDataManagerAndroid(
@@ -878,4 +736,49 @@ static jlong JNI_PersonalDataManager_Init(JNIEnv* env,
   return reinterpret_cast<intptr_t>(personal_data_manager_android);
 }
 
+bool PersonalDataManagerAndroid::IsCardEligibleForBenefits(
+    JNIEnv* env,
+    const std::string& guid) {
+  if (const CreditCard* card =
+          payments_data_manager().GetCreditCardByGUID(guid)) {
+    return payments_data_manager().IsCardEligibleForBenefits(*card);
+  }
+  return false;
+}
+
+bool PersonalDataManagerAndroid::ShouldShowBnplSettings(JNIEnv* env) {
+  return payments_data_manager().ShouldShowBnplSettings();
+}
+
+base::android::ScopedJavaLocalRef<jobjectArray>
+PersonalDataManagerAndroid::GetBnplIssuersForSettings(JNIEnv* env) {
+  std::vector<base::android::ScopedJavaLocalRef<jobject>> jbnpl_issuers_list =
+      base::ToVector(payments_data_manager().GetLinkedBnplIssuers(),
+                     [env](const BnplIssuer& bnpl_issuer) {
+                       return CreateBnplIssuerForSettingsFromNative(
+                           env, bnpl_issuer);
+                     });
+  ScopedJavaLocalRef<jclass> type = base::android::GetClass(
+      env, "org/chromium/components/autofill/payments/BnplIssuerForSettings");
+  return base::android::ToTypedJavaArrayOfObjects(env, jbnpl_issuers_list,
+                                                  type.obj());
+}
+
+// static
+ScopedJavaLocalRef<jobject>
+PersonalDataManagerAndroid::CreateBnplIssuerForSettingsFromNative(
+    JNIEnv* env,
+    const BnplIssuer& bnpl_issuer) {
+  CHECK(bnpl_issuer.payment_instrument());
+  return Java_BnplIssuerForSettings_Constructor(
+      env, std::string(ConvertToBnplIssuerIdString(bnpl_issuer.issuer_id())),
+      bnpl_issuer.payment_instrument()->instrument_id(),
+      bnpl_issuer.GetDisplayName());
+}
+
 }  // namespace autofill
+
+DEFINE_JNI(PersonalDataManager)
+DEFINE_JNI(BankAccount)
+DEFINE_JNI(BnplIssuerForSettings)
+DEFINE_JNI(PaymentInstrument)

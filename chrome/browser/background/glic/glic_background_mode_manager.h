@@ -10,11 +10,15 @@
 
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/background/glic/glic_launcher_configuration.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
 #include "chrome/browser/profiles/profile_observer.h"
-#include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "chrome/browser/startup/startup_launch_manager.h"
+#endif
 
 class ScopedKeepAlive;
 class StatusTray;
@@ -28,15 +32,23 @@ namespace glic {
 class GlicController;
 class GlicStatusIcon;
 
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(HotkeyUsage)
+enum class HotkeyUsage {
+  kDefault = 0,
+  kCustom = 1,
+  kMaxValue = kCustom,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicHotkeyUsage)
+
 // This is a global feature in the browser process that manages the
 // enabling/disabling of glic background mode. When background mode is enabled,
 // chrome is set to keep alive the browser process, so that this class can
 // listen to a global hotkey, and provide a status icon for triggering the UI.
-class GlicBackgroundModeManager
-    : public GlicLauncherConfiguration::Observer,
-      public ui::GlobalAcceleratorListener::Observer,
-      public ProfileManagerObserver,
-      public ProfileObserver {
+class GlicBackgroundModeManager : public GlicLauncherConfiguration::Observer,
+                                  public ProfileManagerObserver,
+                                  public ProfileObserver {
  public:
   explicit GlicBackgroundModeManager(StatusTray* status_tray);
   ~GlicBackgroundModeManager() override;
@@ -45,12 +57,7 @@ class GlicBackgroundModeManager
 
   // GlicConfiguration::Observer
   void OnEnabledChanged(bool enabled) override;
-  void OnGlobalHotkeyChanged(ui::Accelerator hotkey) override;
-
-  // ui::GlobalAcceleratorListener::Observer
-  void OnKeyPressed(const ui::Accelerator& accelerator) override;
-  void ExecuteCommand(const std::string& accelerator_group_id,
-                      const std::string& command_id) override;
+  void OnGlobalHotkeyChanged() override;
 
   // ProfileManagerObserver:
   void OnProfileAdded(Profile* profile) override;
@@ -58,10 +65,17 @@ class GlicBackgroundModeManager
   // ProfileObserver:
   void OnProfileWillBeDestroyed(Profile* profile) override;
 
+  void HandleHotkey(const ui::Accelerator& accelerator);
+
   void Shutdown();
 
-  ui::Accelerator RegisteredHotkeyForTesting() {
-    return actual_registered_hotkey_;
+  enum class HotkeyIndex : uint8_t {
+    kPanelKey,
+    kSelectionKey,
+  };
+
+  const std::vector<ui::Accelerator>& RegisteredHotkeyForTesting() {
+    return actual_registered_hotkeys_;
   }
 
   bool IsInBackgroundModeForTesting() {
@@ -69,16 +83,17 @@ class GlicBackgroundModeManager
     return keep_alive_ != nullptr;
   }
 
+  GlicStatusIcon* GetStatusIconForTesting() { return status_icon_.get(); }
+
   void EnterBackgroundMode();
   void ExitBackgroundMode();
 
  private:
-  void EnableLaunchOnStartup(bool should_launch);
-  void RegisterHotkey(ui::Accelerator updated_hotkey);
+  class AcceleratorRegistrar;
+
+  void RegisterHotkeys(const std::vector<ui::Accelerator>& updated_hotkeys);
   void UnregisterHotkey();
   void UpdateState();
-
-  void OnProfileEnableChanged();
 
   bool IsEnabledInAnyLoadedProfile();
 
@@ -97,6 +112,12 @@ class GlicBackgroundModeManager
   // mode is enabled.
   std::unique_ptr<GlicStatusIcon> status_icon_;
 
+#if BUILDFLAG(IS_WIN)
+  // Handles interactions with StartupLaunchManager
+  StartupLaunchManager::Client startup_launch_client_{
+      StartupLaunchReason::kGlic};
+#endif
+
   // The current state of the launcher_enabled pref. Note that the pref is a
   // local state and is thus per-installation. Each profile also has a
   // "settings_policy" pref which can be used to disable the feature for a
@@ -108,14 +129,22 @@ class GlicBackgroundModeManager
   // because the Glic launcher may be disabled or registration fails which
   // results in no hotkey being registered and is represented with an empty
   // accelerator.
-  ui::Accelerator expected_registered_hotkey_;
-  ui::Accelerator actual_registered_hotkey_;
+  std::vector<ui::Accelerator> expected_registered_hotkeys_;
+  std::vector<ui::Accelerator> actual_registered_hotkeys_;
+
+  // Accelerator subclass to control accelerator registration between different
+  // platform.
+  std::unique_ptr<AcceleratorRegistrar> accelerator_registrar_;
 
   // Listens to changes to IsEnabled() for profiles.
-  std::map<Profile*, base::CallbackListSubscription> profile_subscriptions_;
+  std::map<Profile*, base::CallbackListSubscription>
+      profile_enabled_subscriptions_;
+  std::map<Profile*, base::CallbackListSubscription>
+      profile_consent_subscriptions_;
   using ScopedProfileObserver =
       base::ScopedObservation<Profile, ProfileObserver>;
   std::map<Profile*, ScopedProfileObserver> profile_observers_;
+  base::WeakPtrFactory<GlicBackgroundModeManager> weak_ptr_factory_{this};
 };
 }  // namespace glic
 

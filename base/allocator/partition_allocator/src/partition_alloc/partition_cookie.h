@@ -37,22 +37,23 @@ inline constexpr unsigned char kCookieValue[] = {
 
 constexpr size_t kPartitionCookieSizeAdjustment = kCookieSize;
 
-[[noreturn]] PA_NOINLINE PA_NOT_TAIL_CALLED PA_COMPONENT_EXPORT(
-    PARTITION_ALLOC) void CookieCorruptionDetected(unsigned char* cookie_ptr,
-                                                   size_t slot_usable_size);
+[[noreturn]] PA_NOINLINE PA_NOT_TAIL_CALLED
+    PA_COMPONENT_EXPORT(PARTITION_ALLOC) void CookieCorruptionDetected(
+        const unsigned char* cookie_ptr,
+        size_t slot_usable_size);
 
-PA_ALWAYS_INLINE void PartitionCookieCheckValue(unsigned char* cookie_ptr,
+PA_ALWAYS_INLINE void PartitionCookieCheckValue(const unsigned char* cookie_ptr,
                                                 size_t slot_usable_size) {
-  for (size_t i = 0; i < kCookieSize; ++i, ++cookie_ptr) {
-    if (*cookie_ptr != kCookieValue[i]) {
+  for (size_t i = 0; i < kCookieSize; ++i, PA_UNSAFE_TODO(++cookie_ptr)) {
+    if (*cookie_ptr != PA_UNSAFE_TODO(kCookieValue[i])) {
       CookieCorruptionDetected(cookie_ptr, slot_usable_size);
     }
   }
 }
 
 PA_ALWAYS_INLINE void PartitionCookieWriteValue(unsigned char* cookie_ptr) {
-  for (size_t i = 0; i < kCookieSize; ++i, ++cookie_ptr) {
-    *cookie_ptr = kCookieValue[i];
+  for (size_t i = 0; i < kCookieSize; ++i, PA_UNSAFE_TODO(++cookie_ptr)) {
+    *cookie_ptr = PA_UNSAFE_TODO(kCookieValue[i]);
   }
 }
 
@@ -60,7 +61,7 @@ PA_ALWAYS_INLINE void PartitionCookieWriteValue(unsigned char* cookie_ptr) {
 
 constexpr size_t kPartitionCookieSizeAdjustment = 0;
 
-PA_ALWAYS_INLINE void PartitionCookieCheckValue(unsigned char* address,
+PA_ALWAYS_INLINE void PartitionCookieCheckValue(const unsigned char* address,
                                                 size_t slot_usable_size) {}
 
 PA_ALWAYS_INLINE void PartitionCookieWriteValue(unsigned char* cookie_ptr) {}

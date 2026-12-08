@@ -201,8 +201,7 @@ class BorderedScrollView : public views::ScrollView {
   };
 
   BorderedScrollView() : border_insets_(gfx::Insets::VH(1, 0)) {
-    SetBackground(
-        views::CreateThemedSolidBackground(ui::kColorDialogBackground));
+    SetBackground(views::CreateSolidBackground(ui::kColorDialogBackground));
     // The border color will be set to the theme color in OnThemeChanged, but we
     // need to initialize the view with an empty border so that the correct
     // bounds are computed.
@@ -245,21 +244,16 @@ class PaymentRequestBackArrowButton : public views::ImageButton {
       views::Button::PressedCallback back_arrow_callback)
       : views::ImageButton(std::move(back_arrow_callback)) {
     ConfigureVectorImageButton(this);
+    views::SetImageFromVectorIconWithColor(
+        this, vector_icons::kBackArrowIcon,
+        {kColorPaymentsRequestBackArrowButtonIcon,
+         kColorPaymentsRequestBackArrowButtonIconDisabled});
     constexpr int kBackArrowSize = 16;
     SetSize(gfx::Size(kBackArrowSize, kBackArrowSize));
     SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
     SetID(static_cast<int>(DialogViewID::BACK_BUTTON));
     GetViewAccessibility().SetName(
         l10n_util::GetStringUTF16(IDS_PAYMENTS_BACK));
-  }
-
-  void OnThemeChanged() override {
-    views::View::OnThemeChanged();
-    const auto* const cp = GetColorProvider();
-    views::SetImageFromVectorIconWithColor(
-        this, vector_icons::kBackArrowIcon,
-        cp->GetColor(kColorPaymentsRequestBackArrowButtonIcon),
-        cp->GetColor(kColorPaymentsRequestBackArrowButtonIconDisabled));
   }
 };
 
@@ -302,8 +296,8 @@ std::unique_ptr<views::View> PaymentRequestSheetController::CreateView() {
                   sheet_view->SetID(static_cast<int>(sheet_id));
                 }
 
-                sheet_view->SetBackground(views::CreateThemedSolidBackground(
-                    ui::kColorDialogBackground));
+                sheet_view->SetBackground(
+                    views::CreateSolidBackground(ui::kColorDialogBackground));
 
                 // Paint the sheets to layers, otherwise the MD buttons (which
                 // do paint to a layer) won't do proper clipping.
@@ -335,7 +329,7 @@ std::unique_ptr<views::View> PaymentRequestSheetController::CreateView() {
                               content_view->layer()->SetFillsBoundsOpaquely(
                                   true);
                               content_view->SetBackground(
-                                  views::CreateThemedSolidBackground(
+                                  views::CreateSolidBackground(
                                       ui::kColorDialogBackground));
                             })));
 
@@ -491,7 +485,7 @@ void PaymentRequestSheetController::PopulateSheetHeaderView(
 
   container->SetID(static_cast<int>(DialogViewID::PAYMENT_APP_HEADER));
   container->SetBackground(
-      views::CreateThemedSolidBackground(ui::kColorDialogBackground));
+      views::CreateSolidBackground(ui::kColorDialogBackground));
   views::BoxLayout* layout =
       container->SetLayoutManager(std::make_unique<views::BoxLayout>());
   layout->set_cross_axis_alignment(
@@ -576,8 +570,12 @@ std::unique_ptr<views::View> PaymentRequestSheetController::CreateFooterView() {
 }
 
 views::View* PaymentRequestSheetController::GetFirstFocusedView() {
-  // Do not focus either of the buttons, per guidelines in
+  // Do not focus the primary button, per guidelines in
   // docs/security/security-considerations-for-browser-ui.md
+  if (secondary_button_ && secondary_button_->GetEnabled()) {
+    return secondary_button_;
+  }
+
   DCHECK(content_view_);
   return content_view_;
 }

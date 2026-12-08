@@ -27,7 +27,6 @@
 #include "components/services/app_service/public/cpp/permission.h"
 #include "components/webapps/common/web_app_id.h"
 #include "ui/base/resource/resource_scale_factor.h"
-#include "url/gurl.h"
 
 class Profile;
 
@@ -56,7 +55,7 @@ class WebApps final : public apps::AppPublisher,
   WebApps& operator=(const WebApps&) = delete;
   ~WebApps() override;
 
-  virtual void Shutdown();
+  void Shutdown();
 
  protected:
   const WebApp* GetWebApp(const webapps::AppId& app_id) const;

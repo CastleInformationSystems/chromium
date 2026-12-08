@@ -9,6 +9,7 @@
 #include <algorithm>
 
 #include "base/auto_reset.h"
+#include "base/byte_count.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
@@ -19,15 +20,14 @@
 #include "url/gurl.h"
 
 namespace {
-constexpr int64_t kMBytes = 1024 * 1024;
 constexpr double kUsageRatioToStartEviction = 0.7;
 constexpr int kThresholdOfErrorsToStopEviction = 5;
 constexpr base::TimeDelta kHistogramReportInterval = base::Minutes(60);
 constexpr double kDiskSpaceShortageAllowanceRatio = 0.5;
 
-void UmaHistogramMbytes(const std::string& name, int sample) {
-  base::UmaHistogramCustomCounts(name, sample / kMBytes, 1,
-                                 10 * 1024 * 1024 /* 10 TB */, 100);
+void UmaHistogramMbytes(const std::string& name, base::ByteCount sample) {
+  base::UmaHistogramCustomCounts(name, sample.InMiB(), 1, base::TiB(10).InMiB(),
+                                 100);
 }
 
 }  // namespace
@@ -38,7 +38,7 @@ QuotaTemporaryStorageEvictor::QuotaTemporaryStorageEvictor(
     QuotaEvictionHandler* quota_eviction_handler,
     base::TimeDelta interval)
     : quota_eviction_handler_(quota_eviction_handler), interval_(interval) {
-  DCHECK(quota_eviction_handler);
+  CHECK(quota_eviction_handler, base::NotFatalUntil::M148);
 }
 
 QuotaTemporaryStorageEvictor::~QuotaTemporaryStorageEvictor() {
@@ -48,7 +48,7 @@ QuotaTemporaryStorageEvictor::~QuotaTemporaryStorageEvictor() {
 void QuotaTemporaryStorageEvictor::GetStatistics(
     std::map<std::string, int64_t>* statistics) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(statistics);
+  CHECK(statistics, base::NotFatalUntil::M148);
 
   (*statistics)["errors-on-getting-usage-and-quota"] =
       statistics_.num_errors_on_getting_usage_and_quota;
@@ -60,17 +60,19 @@ void QuotaTemporaryStorageEvictor::GetStatistics(
 
 void QuotaTemporaryStorageEvictor::ReportPerRoundHistogram() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(round_statistics_.in_round);
-  DCHECK(round_statistics_.is_initialized);
+  CHECK(round_statistics_.in_round, base::NotFatalUntil::M148);
+  CHECK(round_statistics_.is_initialized, base::NotFatalUntil::M148);
 
   base::Time now = base::Time::Now();
   base::UmaHistogramTimes("Quota.TimeSpentToAEvictionRound",
                           now - round_statistics_.start_time);
-  UmaHistogramMbytes("Quota.DiskspaceShortage",
-                     round_statistics_.diskspace_shortage_at_round);
-  UmaHistogramMbytes("Quota.EvictedBytesPerRound",
-                     round_statistics_.usage_on_beginning_of_round -
-                         round_statistics_.usage_on_end_of_round);
+  UmaHistogramMbytes(
+      "Quota.DiskspaceShortage",
+      base::ByteCount(round_statistics_.diskspace_shortage_at_round));
+  UmaHistogramMbytes(
+      "Quota.EvictedBytesPerRound",
+      base::ByteCount(round_statistics_.usage_on_beginning_of_round -
+                      round_statistics_.usage_on_end_of_round));
   base::UmaHistogramCounts1M("Quota.NumberOfEvictedBucketsPerRound",
                              round_statistics_.num_evicted_buckets);
 }
@@ -172,7 +174,7 @@ void QuotaTemporaryStorageEvictor::OnGotEvictionRoundInfo(
     int64_t current_usage,
     bool current_usage_is_complete) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_GE(current_usage, 0);
+  CHECK_GE(current_usage, 0, base::NotFatalUntil::M148);
 
   // Note: if there is no storage pressure, |current_usage|
   // may not be fully calculated and may be 0.
@@ -186,7 +188,8 @@ void QuotaTemporaryStorageEvictor::OnGotEvictionRoundInfo(
                                            kUsageRatioToStartEviction));
   int64_t diskspace_shortage =
       std::max(INT64_C(0), settings.should_remain_available - available_space);
-  DCHECK(current_usage_is_complete || diskspace_shortage == 0);
+  CHECK(current_usage_is_complete || diskspace_shortage == 0,
+        base::NotFatalUntil::M148);
 
   // If we're using so little that freeing all of it wouldn't help,
   // don't let the low space condition cause us to delete it all.

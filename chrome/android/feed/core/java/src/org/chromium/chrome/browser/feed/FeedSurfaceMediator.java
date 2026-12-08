@@ -4,7 +4,8 @@
 
 package org.chromium.chrome.browser.feed;
 
-import static org.chromium.components.browser_ui.widget.BrowserUiListMenuUtils.buildMenuListItem;
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.content.Context;
 import android.content.Intent;
@@ -13,8 +14,6 @@ import android.os.Handler;
 import android.view.View;
 import android.view.ViewGroup;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.RecyclerView.LayoutManager;
@@ -24,12 +23,16 @@ import org.chromium.base.Callback;
 import org.chromium.base.MemoryPressureListener;
 import org.chromium.base.ObserverList;
 import org.chromium.base.memory.MemoryPressureCallback;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.app.feed.feedmanagement.FeedManagementActivity;
 import org.chromium.chrome.browser.feed.FeedSurfaceProvider.RestoringState;
 import org.chromium.chrome.browser.feed.Stream.ContentChangedListener;
+import org.chromium.chrome.browser.feed.componentinterfaces.SurfaceCoordinator;
 import org.chromium.chrome.browser.feed.sections.OnSectionHeaderSelectedListener;
 import org.chromium.chrome.browser.feed.sections.SectionHeaderListProperties;
 import org.chromium.chrome.browser.feed.sections.SectionHeaderProperties;
@@ -40,21 +43,18 @@ import org.chromium.chrome.browser.feed.v2.ContentOrder;
 import org.chromium.chrome.browser.feed.v2.FeedUserActionType;
 import org.chromium.chrome.browser.feed.webfeed.WebFeedBridge;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.gesturenav.GestureNavigationUtils;
 import org.chromium.chrome.browser.new_tab_url.DseNewTabUrlManager;
-import org.chromium.chrome.browser.ntp.NewTabPageLaunchOrigin;
 import org.chromium.chrome.browser.ntp.cards.SignInPromo;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.preferences.PrefServiceUtil;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
+import org.chromium.chrome.browser.setup_list.SetupListModuleUtils;
 import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.SigninManager;
-import org.chromium.chrome.browser.suggestions.SuggestionsMetrics;
 import org.chromium.chrome.browser.ui.native_page.TouchEnabledDelegate;
-import org.chromium.chrome.browser.ui.signin.PersonalizedSigninPromoView;
-import org.chromium.chrome.browser.ui.signin.SyncPromoController;
-import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetStrings;
 import org.chromium.chrome.browser.ui.signin.signin_promo.NtpSigninPromoDelegate;
 import org.chromium.chrome.browser.ui.signin.signin_promo.SigninPromoCoordinator;
 import org.chromium.chrome.browser.xsurface.ListLayoutHelper;
@@ -67,30 +67,32 @@ import org.chromium.components.prefs.PrefChangeRegistrar;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.search_engines.TemplateUrlService.TemplateUrlServiceObserver;
+import org.chromium.components.signin.SigninFeatureMap;
+import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.identitymanager.PrimaryAccountChangeEvent;
-import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.listmenu.ListMenu;
 import org.chromium.ui.listmenu.ListMenuItemProperties;
-import org.chromium.ui.modelutil.MVCListAdapter;
-import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyListModel;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.mojom.WindowOpenDisposition;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  * A mediator for the {@link FeedSurfaceCoordinator} responsible for interacting with the native
  * library and handling business logic.
  */
 @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
+@NullMarked
 public class FeedSurfaceMediator
         implements FeedSurfaceScrollDelegate,
                 TouchEnabledDelegate,
@@ -110,10 +112,12 @@ public class FeedSurfaceMediator
 
         @Override
         public void onSectionHeaderUnselected(int index) {
+            assumeNonNull(mSectionHeaderModel);
             PropertyListModel<PropertyModel, PropertyKey> headerList =
                     mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY);
             PropertyModel headerModel = headerList.get(index);
-            if (mTabToStreamMap.get(index).supportsOptions()) {
+            if (mTabToStreamMap.containsKey(index)
+                    && mTabToStreamMap.get(index).supportsOptions()) {
                 headerModel.set(
                         SectionHeaderProperties.OPTIONS_INDICATOR_VISIBILITY_KEY,
                         ViewVisibility.INVISIBLE);
@@ -124,9 +128,10 @@ public class FeedSurfaceMediator
 
         @Override
         public void onSectionHeaderReselected(int index) {
-            Stream stream = mTabToStreamMap.get(index);
+            Stream stream = assumeNonNull(mTabToStreamMap.get(index));
             if (!stream.supportsOptions()) return;
 
+            assumeNonNull(mSectionHeaderModel);
             PropertyListModel<PropertyModel, PropertyKey> headerList =
                     mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY);
             PropertyModel headerModel = headerList.get(index);
@@ -139,59 +144,13 @@ public class FeedSurfaceMediator
     }
 
     /**
-     * The {@link SignInPromo} for the Feed. TODO(huayinz): Update content and visibility through a
-     * ModelChangeProcessor.
-     */
-    private class LegacyFeedSignInPromo extends SignInPromo {
-        LegacyFeedSignInPromo(
-                SigninManager signinManager, SyncPromoController syncPromoController) {
-            super(signinManager, syncPromoController);
-            maybeUpdateSignInPromo();
-        }
-
-        @Override
-        protected void setVisibilityInternal(boolean visible) {
-            if (isVisible() == visible) return;
-
-            super.setVisibilityInternal(visible);
-            mCoordinator.updateHeaderViews(visible ? mCoordinator.getSigninPromoView() : null);
-            maybeUpdateSignInPromo();
-        }
-
-        @Override
-        protected void notifyDataChanged() {
-            maybeUpdateSignInPromo();
-        }
-
-        /** Update the content displayed in {@link PersonalizedSigninPromoView}. */
-        private void maybeUpdateSignInPromo() {
-            // Only call #setupPromoViewFromCache() if SignInPromo is visible to avoid potentially
-            // blocking the UI thread for several seconds if the accounts cache is not populated
-            // yet.
-            if (isVisible()) {
-                mSyncPromoController.setUpSyncPromoView(
-                        mProfileDataCache,
-                        mCoordinator
-                                .getSigninPromoView()
-                                .findViewById(R.id.signin_promo_view_container),
-                        this::onDismissPromo);
-            }
-        }
-
-        @Override
-        public void onDismissPromo() {
-            super.onDismissPromo();
-            mCoordinator.updateHeaderViews(/* signinPromoView= */ null);
-        }
-    }
-
-    /**
      * Wrapper class on top of {@link SigninPromoCoordinator} to also account for suggestions
-     * available signal.
+     * available signal. TODO(crbug.com/448227402): remove this class once Seamless Sign-in is
+     * launched.
      */
     private class FeedSigninPromo {
         private final SigninPromoCoordinator mSigninPromoCoordinator;
-        private final View mPromoView;
+        private @Nullable View mPromoView;
         private boolean mCanShowPersonalizedSuggestions;
         private boolean mCanShowPromo;
 
@@ -204,20 +163,24 @@ public class FeedSurfaceMediator
                                     mContext,
                                     mProfile,
                                     SigninAndHistorySyncActivityLauncherImpl.get(),
-                                    this::onPromoStateChange));
+                                    this::onPromoStateChange,
+                                    SetupListModuleUtils::isSetupListActive));
             mCanShowPersonalizedSuggestions = canShowPersonalizedSuggestions;
             mCanShowPromo =
                     mSigninPromoCoordinator.canShowPromo() && mCanShowPersonalizedSuggestions;
 
-            mPromoView = mSigninPromoCoordinator.buildPromoView((ViewGroup) mCoordinator.getView());
-            mSigninPromoCoordinator.setView(mPromoView);
+            if (mCanShowPromo) {
+                // The view is created lazily to avoid increasing the browser memory footprint by
+                // keeping the view in memory even when it's never shown to the user.
+                initializePromoView();
+            }
         }
 
         boolean canShowPromo() {
             return mCanShowPromo;
         }
 
-        View getPromoView() {
+        @Nullable View getPromoView() {
             return mPromoView;
         }
 
@@ -239,12 +202,20 @@ public class FeedSurfaceMediator
             }
 
             mCanShowPromo = canShowPromo;
+            if (mPromoView == null && mCanShowPromo) {
+                initializePromoView();
+            }
             mCoordinator.updateHeaderViews(mCanShowPromo ? mPromoView : null);
+        }
+
+        private void initializePromoView() {
+            mPromoView = mSigninPromoCoordinator.buildPromoView((ViewGroup) mCoordinator.getView());
+            mSigninPromoCoordinator.setView(mPromoView);
         }
     }
 
     /** Internal implementation of Stream.StreamsMediator. */
-    @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+    @VisibleForTesting
     public class StreamsMediatorImpl implements Stream.StreamsMediator {
         @Override
         public void switchToStreamKind(@StreamKind int streamKind) {
@@ -267,11 +238,11 @@ public class FeedSurfaceMediator
         sPrefServiceForTest = prefService;
     }
 
-    private static PrefChangeRegistrar sTestPrefChangeRegistar;
-    private static PrefService sPrefServiceForTest;
+    private static @Nullable PrefChangeRegistrar sTestPrefChangeRegistar;
+    private static @Nullable PrefService sPrefServiceForTest;
     private static final int SPAN_COUNT_SMALL_WIDTH = 1;
     private static final int SPAN_COUNT_LARGE_WIDTH = 2;
-    private static final int SMALL_WIDTH_DP = 600;
+    private static final int SMALL_WIDTH_DP = 700;
 
     private final FeedSurfaceCoordinator mCoordinator;
     private final Context mContext;
@@ -280,24 +251,23 @@ public class FeedSurfaceMediator
     private final PrefChangeRegistrar mPrefChangeRegistrar;
     private final SigninManager mSigninManager;
     private final TemplateUrlService mTemplateUrlService;
-    private final PropertyModel mSectionHeaderModel;
+    private final @Nullable PropertyModel mSectionHeaderModel;
     private final FeedActionDelegate mActionDelegate;
     private final FeedOptionsCoordinator mOptionsCoordinator;
 
     // It is non-null for NTP on tablets.
     private @Nullable final UiConfig mUiConfig;
     private final DisplayStyleObserver mDisplayStyleObserver = this::onDisplayStyleChanged;
-    private final ObservableSupplierImpl<Integer> mGetRestoringStateSupplier =
-            new ObservableSupplierImpl<>(RestoringState.WAITING_TO_RESTORE);
+    private final SettableNonNullObservableSupplier<Integer> mGetRestoringStateSupplier =
+            ObservableSuppliers.createNonNull(RestoringState.WAITING_TO_RESTORE);
 
-    private @Nullable RecyclerView.OnScrollListener mStreamScrollListener;
+    private RecyclerView.@Nullable OnScrollListener mStreamScrollListener;
     private final ObserverList<ScrollListener> mScrollListeners = new ObserverList<>();
-    private HasContentListener mHasContentListener;
-    private ContentChangedListener mStreamContentChangedListener;
-    private MemoryPressureCallback mMemoryPressureCallback;
+    private final HasContentListener mHasContentListener;
+    private @Nullable ContentChangedListener mStreamContentChangedListener;
+    private @Nullable MemoryPressureCallback mMemoryPressureCallback;
     private @Nullable FeedSigninPromo mSigninPromo;
-    private @Nullable SignInPromo mLegacySignInPromo;
-    private RecyclerViewAnimationFinishDetector mRecyclerViewAnimationFinishDetector =
+    private final RecyclerViewAnimationFinishDetector mRecyclerViewAnimationFinishDetector =
             new RecyclerViewAnimationFinishDetector();
 
     private boolean mFeedEnabled;
@@ -309,21 +279,21 @@ public class FeedSurfaceMediator
     private int mRestoreTabId;
     private int mHeaderCount;
 
-    /** The model representing feed-related cog menu items. */
-    private ModelList mFeedMenuModel;
-
     /** Whether the Feed content is loading. */
     private boolean mIsLoadingFeed;
 
-    private FeedScrollState mRestoreScrollState;
+    private @Nullable FeedScrollState mRestoreScrollState;
     private int mPositionToRestore = RecyclerView.NO_POSITION;
 
+    // Track multiple streams when section header is supported.
     private final HashMap<Integer, Stream> mTabToStreamMap = new HashMap<>();
-    private Stream mCurrentStream;
+    // Track single main stream when section header is not supported.
+    private @Nullable Stream mStreamHolder;
+    private @Nullable Stream mCurrentStream;
     // Whether we're currently adding the streams. If this is true, streams should not be bound yet.
     // This avoids automatically binding the first stream when it's added.
     private boolean mSettingUpStreams;
-    private boolean mIsNewTabSearchEngineUrlAndroidEnabled;
+    private final boolean mIsNewTabSearchEngineUrlAndroidEnabled;
     private boolean mIsPropertiesInitializedForStream;
     private @ClosedReason int mClosedReason = ClosedReason.SUSPEND_APP;
 
@@ -341,8 +311,8 @@ public class FeedSurfaceMediator
             FeedSurfaceCoordinator coordinator,
             Context context,
             @Nullable SnapScrollHelper snapScrollHelper,
-            PropertyModel headerModel,
-            @FeedSurfaceCoordinator.StreamTabId int openingTabId,
+            @Nullable PropertyModel headerModel,
+            @SurfaceCoordinator.StreamTabId int openingTabId,
             FeedActionDelegate actionDelegate,
             FeedOptionsCoordinator optionsCoordinator,
             @Nullable UiConfig uiConfig,
@@ -351,8 +321,11 @@ public class FeedSurfaceMediator
         mHasContentListener = coordinator;
         mContext = context;
         mSnapScrollHelper = snapScrollHelper;
+        mSectionHeaderModel = headerModel;
         mProfile = profile;
-        mSigninManager = IdentityServicesProvider.get().getSigninManager(mProfile);
+        var signinManager = IdentityServicesProvider.get().getSigninManager(mProfile);
+        assertNonNull(signinManager);
+        mSigninManager = signinManager;
         mTemplateUrlService = TemplateUrlServiceFactory.getForProfile(mProfile);
         mActionDelegate = actionDelegate;
         mOptionsCoordinator = optionsCoordinator;
@@ -392,7 +365,6 @@ public class FeedSurfaceMediator
             mRestoreTabId = openingTabId;
         }
 
-        mSectionHeaderModel = headerModel;
         // This works around the bug that the out-of-screen toolbar is not brought back together
         // with the new tab page view when it slides down. This is because the RecyclerView
         // animation may not finish when content changed event is triggered and thus the new tab
@@ -432,6 +404,7 @@ public class FeedSurfaceMediator
     }
 
     private boolean shouldUseSingleSpan(boolean isSmallLayoutWidth) {
+        assumeNonNull(mCurrentStream);
         boolean supportsOptions = mCurrentStream.supportsOptions();
         boolean isFollowingFeedSortDisabled =
                 (!ChromeFeatureList.isEnabled(ChromeFeatureList.WEB_FEED_SORT)
@@ -446,6 +419,7 @@ public class FeedSurfaceMediator
     }
 
     private void switchToStream(int headerIndex) {
+        assert mSectionHeaderModel != null;
         PropertyListModel<PropertyModel, PropertyKey> headerList =
                 mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY);
         mSectionHeaderModel.set(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY, headerIndex);
@@ -455,7 +429,7 @@ public class FeedSurfaceMediator
 
         FeedFeatures.setLastSeenFeedTabId(mProfile, headerIndex);
 
-        Stream newStream = mTabToStreamMap.get(headerIndex);
+        Stream newStream = assumeNonNull(mTabToStreamMap.get(headerIndex));
         if (newStream.supportsOptions()) {
             headerList
                     .get(headerIndex)
@@ -503,13 +477,16 @@ public class FeedSurfaceMediator
                         });
     }
 
-    /** Update the content based on enterprise policy. */
+    /**
+     * Update the feed content based on whether it is enabled or disabled per enterprise policy.
+     * When the feed is disabled, the feed content is completely gone.
+     */
     void updateContent() {
         // See https://crbug.com/1498004.
         if (ApplicationStatus.isEveryActivityDestroyed()) return;
 
         mFeedEnabled = FeedFeatures.isFeedEnabled(mProfile);
-        if (mFeedEnabled && !mTabToStreamMap.isEmpty()) {
+        if (mFeedEnabled && (mStreamHolder != null || !mTabToStreamMap.isEmpty())) {
             return;
         }
 
@@ -535,8 +512,10 @@ public class FeedSurfaceMediator
     /** Gets the current state, for restoring later. */
     String getSavedInstanceString() {
         FeedScrollState state = new FeedScrollState();
-        int tabId = mSectionHeaderModel.get(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY);
-        state.tabId = tabId;
+        if (mSectionHeaderModel != null) {
+            int tabId = mSectionHeaderModel.get(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY);
+            state.tabId = tabId;
+        }
         LayoutManager layoutManager = null;
         if (mCoordinator.getRecyclerView() != null) {
             layoutManager = mCoordinator.getRecyclerView().getLayoutManager();
@@ -544,6 +523,7 @@ public class FeedSurfaceMediator
         if (layoutManager != null) {
             ListLayoutHelper layoutHelper =
                     mCoordinator.getHybridListRenderer().getListLayoutHelper();
+            assumeNonNull(layoutHelper);
             state.position = layoutHelper.findFirstVisibleItemPosition();
             state.lastPosition = layoutHelper.findLastVisibleItemPosition();
             if (state.position != RecyclerView.NO_POSITION) {
@@ -560,15 +540,15 @@ public class FeedSurfaceMediator
     }
 
     /** Restores a previously saved state. */
-    void restoreSavedInstanceState(String json) {
+    void restoreSavedInstanceState(@Nullable String json) {
         FeedScrollState state = FeedScrollState.fromJson(json);
         if (state == null) {
             mPositionToRestore = RecyclerView.NO_POSITION;
             mGetRestoringStateSupplier.set(RestoringState.NO_STATE_TO_RESTORE);
             return;
         }
-        mRestoreTabId = state.tabId;
         if (mSectionHeaderModel != null) {
+            mRestoreTabId = state.tabId;
             mSectionHeaderModel.set(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY, state.tabId);
         }
         mPositionToRestore = state.position;
@@ -580,72 +560,60 @@ public class FeedSurfaceMediator
     }
 
     /**
-     * Sets the current tab to {@code tabId}.
-     *
-     * <p>Called when the the mediator is already initialized in Start Surface, but the feed is
-     * being shown again with a different {@link NewTabPageLaunchOrigin}.
-     */
-    void setTabId(@FeedSurfaceCoordinator.StreamTabId int tabId) {
-        if (tabId == FeedSurfaceCoordinator.StreamTabId.DEFAULT) {
-            tabId = FeedFeatures.getFeedTabIdToRestore(mProfile);
-        }
-        if (mTabToStreamMap.size() <= tabId) tabId = 0;
-        mSectionHeaderModel.set(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY, tabId);
-    }
-
-    /**
-     * Initialize properties for UI components in the {@link NewTabPage}.
-     * TODO(huayinz): Introduce a Model for these properties.
+     * Initialize properties for UI components in the {@link NewTabPage}. TODO(huayinz): Introduce a
+     * Model for these properties.
      */
     private void initializePropertiesForStream() {
         assert !mSettingUpStreams;
         mSettingUpStreams = true;
-        mSectionHeaderModel.set(
-                SectionHeaderListProperties.ON_TAB_SELECTED_CALLBACK_KEY,
-                new FeedSurfaceHeaderSelectedCallback());
-
-        mPrefChangeRegistrar.addObserver(Pref.ARTICLES_LIST_VISIBLE, this::updateSectionHeader);
+        mPrefChangeRegistrar.addObserver(Pref.ARTICLES_LIST_VISIBLE, this::showOrHideFeed);
 
         boolean suggestionsVisible = isSuggestionsVisible();
-
-        addHeaderAndStream(
-                getInterestFeedHeaderText(suggestionsVisible),
-                mCoordinator.createFeedStream(StreamKind.FOR_YOU, new StreamsMediatorImpl()));
-        setHeaderIndicatorState(suggestionsVisible);
-
-        // Build menu after section enabled key is set.
-        mFeedMenuModel = buildMenuItems();
+        Stream mainStream =
+                mCoordinator.createFeedStream(StreamKind.FOR_YOU, new StreamsMediatorImpl());
 
         mCoordinator.initializeBubbleTriggering();
         mSigninManager.getIdentityManager().addObserver(this);
 
-        mSectionHeaderModel.set(SectionHeaderListProperties.MENU_MODEL_LIST_KEY, mFeedMenuModel);
-        mSectionHeaderModel.set(SectionHeaderListProperties.MENU_DELEGATE_KEY, this);
+        String headerText = getHeaderText(suggestionsVisible);
+        if (mSectionHeaderModel != null) {
+            addHeaderAndStream(headerText, mainStream);
+            setHeaderIndicatorState(suggestionsVisible);
 
-        setUpWebFeedTab();
+            mSectionHeaderModel.set(
+                    SectionHeaderListProperties.ON_TAB_SELECTED_CALLBACK_KEY,
+                    new FeedSurfaceHeaderSelectedCallback());
 
-        // Set the current tab index to what restoreSavedInstanceState had.
-        if (mTabToStreamMap.size() <= mRestoreTabId) mRestoreTabId = 0;
-        mSectionHeaderModel.set(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY, mRestoreTabId);
-        mSettingUpStreams = false;
+            setUpWebFeedTab();
 
-        if (mSectionHeaderModel.get(SectionHeaderListProperties.IS_SECTION_ENABLED_KEY)) {
-            bindStream(
-                    mTabToStreamMap.get(
-                            mSectionHeaderModel.get(
-                                    SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY)));
+            // Set the current tab index to what restoreSavedInstanceState had.
+            if (mTabToStreamMap.size() <= mRestoreTabId) mRestoreTabId = 0;
+            mSectionHeaderModel.set(
+                    SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY, mRestoreTabId);
+
+            if (mSectionHeaderModel.get(SectionHeaderListProperties.IS_SECTION_ENABLED_KEY)) {
+                bindStream(
+                        mTabToStreamMap.get(
+                                mSectionHeaderModel.get(
+                                        SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY)));
+            } else {
+                unbindStream();
+            }
         } else {
-            unbindStream();
+            mCoordinator.updateHeaderText(headerText);
+            mStreamHolder = mainStream;
+            bindStream(mStreamHolder);
         }
+
+        mSettingUpStreams = false;
 
         mStreamScrollListener =
                 new RecyclerView.OnScrollListener() {
-                    private RecyclerViewAnimationFinishDetector mAnimationFinishDetector =
+                    private final RecyclerViewAnimationFinishDetector mAnimationFinishDetector =
                             new RecyclerViewAnimationFinishDetector();
 
                     @Override
-                    public void onScrollStateChanged(
-                            @NonNull RecyclerView recyclerView, int newState) {
+                    public void onScrollStateChanged(RecyclerView recyclerView, int newState) {
                         for (ScrollListener listener : mScrollListeners) {
                             listener.onScrollStateChanged(newState);
                         }
@@ -662,16 +630,16 @@ public class FeedSurfaceMediator
                                         listener.onScrolled(dx, dy);
                                     }
                                     // Null if the stream has not been binded yet.
-                                    if (ChromeFeatureList.isEnabled(
-                                                    ChromeFeatureList.BACK_FORWARD_TRANSITIONS)
+                                    if (GestureNavigationUtils.shouldAnimateBackForwardTransitions()
                                             && mCoordinator.getHybridListRenderer() != null
                                             && mCoordinator
                                                             .getHybridListRenderer()
                                                             .getListLayoutHelper()
                                                     != null
                                             && mPositionToRestore != RecyclerView.NO_POSITION
-                                            && mGetRestoringStateSupplier.get()
-                                                    == RestoringState.WAITING_TO_RESTORE) {
+                                            && Objects.equals(
+                                                    mGetRestoringStateSupplier.get(),
+                                                    RestoringState.WAITING_TO_RESTORE)) {
                                         final boolean restored =
                                                 mCoordinator
                                                                 .getHybridListRenderer()
@@ -706,12 +674,12 @@ public class FeedSurfaceMediator
                         mCoordinator.getView().postOnAnimation(callback);
                     }
                 };
-        mCoordinator.getRecyclerView().addOnScrollListener(mStreamScrollListener);
+        var view = mCoordinator.getRecyclerView();
+        view.addOnScrollListener(mStreamScrollListener);
 
         initStreamHeaderViews();
 
-        mMemoryPressureCallback =
-                pressure -> mCoordinator.getRecyclerView().getRecycledViewPool().clear();
+        mMemoryPressureCallback = pressure -> view.getRecycledViewPool().clear();
         MemoryPressureListener.addCallback(mMemoryPressureCallback);
 
         mIsPropertiesInitializedForStream = true;
@@ -725,7 +693,8 @@ public class FeedSurfaceMediator
         mScrollListeners.removeObserver(listener);
     }
 
-    private void addHeaderAndStream(String headerText, Stream stream) {
+    private void addHeaderAndStream(@Nullable String headerText, Stream stream) {
+        assumeNonNull(mSectionHeaderModel);
         int tabId = mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY).size();
         mTabToStreamMap.put(tabId, stream);
 
@@ -750,12 +719,15 @@ public class FeedSurfaceMediator
                     headerModel.set(SectionHeaderProperties.UNREAD_CONTENT_KEY, hasUnreadContent);
                     mHasContentListener.hasContentChanged(stream.getStreamKind(), hasUnreadContent);
                 };
-        callback.onResult(stream.hasUnreadContent().addObserver(callback));
+        Boolean hasUnreadContent =
+                stream.hasUnreadContent().addSyncObserverAndPostIfNonNull(callback);
+        callback.onResult(hasUnreadContent);
     }
 
     private int getTabIdForSection(@StreamKind int streamKind) {
         for (int tabId : mTabToStreamMap.keySet()) {
-            if (mTabToStreamMap.get(tabId).getStreamKind() == streamKind) {
+            Stream stream = assumeNonNull(mTabToStreamMap.get(tabId));
+            if (stream.getStreamKind() == streamKind) {
                 return tabId;
             }
         }
@@ -777,6 +749,7 @@ public class FeedSurfaceMediator
                     mContext.getString(R.string.ntp_following),
                     mCoordinator.createFeedStream(StreamKind.FOLLOWING, new StreamsMediatorImpl()));
             if (FeedFeatures.shouldUseNewIndicator(mProfile)) {
+                assumeNonNull(mSectionHeaderModel);
                 PropertyModel followingHeaderModel =
                         mSectionHeaderModel
                                 .get(SectionHeaderListProperties.SECTION_HEADERS_KEY)
@@ -788,12 +761,15 @@ public class FeedSurfaceMediator
                 // Set up a content changed listener on the main feed to start animation
                 // after main feed loads more than 1 feed card.
                 Stream mainFeedStream = mTabToStreamMap.get(getTabIdForSection(StreamKind.FOR_YOU));
+                assumeNonNull(mainFeedStream);
                 mainFeedStream.addOnContentChangedListener(
                         new ContentChangedListener() {
                             @Override
                             public void onContentChanged(
-                                    List<FeedListContentManager.FeedContent> feedContents) {
-                                if (feedContents.size() > mHeaderCount + 1) {
+                                    @Nullable List<FeedListContentManager.FeedContent>
+                                            feedContents) {
+                                if (feedContents != null
+                                        && feedContents.size() > mHeaderCount + 1) {
                                     followingHeaderModel.set(
                                             SectionHeaderProperties.ANIMATION_START_KEY, true);
                                     FeedFeatures.updateNewIndicatorTimestamp(mProfile);
@@ -810,18 +786,23 @@ public class FeedSurfaceMediator
      * different from new stream. Once bound, the stream can add/remove contents.
      */
     @VisibleForTesting
-    void bindStream(Stream stream) {
+    void bindStream(@Nullable Stream stream) {
         if (mCurrentStream == stream) return;
         if (mCurrentStream != null) {
             unbindStream(/* shouldPlaceSpacer= */ true, /* switchingStream= */ true);
         }
         // Don't bind before the coordinator is active, or when the feed should not show.
         if (!mCoordinator.isActive()
-                || !mSectionHeaderModel.get(SectionHeaderListProperties.IS_SECTION_ENABLED_KEY)) {
+                || (mSectionHeaderModel != null
+                        && !mSectionHeaderModel.get(
+                                SectionHeaderListProperties.IS_SECTION_ENABLED_KEY))
+                || !isSuggestionsVisible()) {
             return;
         }
         mCurrentStream = stream;
         updateLayout(false);
+        assumeNonNull(mCurrentStream);
+        assumeNonNull(mStreamContentChangedListener);
         mCurrentStream.addOnContentChangedListener(mStreamContentChangedListener);
 
         mGetRestoringStateSupplier.set(RestoringState.WAITING_TO_RESTORE);
@@ -851,6 +832,10 @@ public class FeedSurfaceMediator
         return mIsLoadingFeed;
     }
 
+    public List<String> getFeedUrls() {
+        return (mCurrentStream != null) ? mCurrentStream.getFeedUrls() : new ArrayList<String>();
+    }
+
     /** Unbinds the stream and clear all the stream's contents. */
     private void unbindStream() {
         unbindStream(false, false);
@@ -862,6 +847,7 @@ public class FeedSurfaceMediator
         mClosedReason = mCurrentStream.getClosedReason();
         mCoordinator.getHybridListRenderer().onSurfaceClosed();
         mCurrentStream.unbind(shouldPlaceSpacer, switchingStream);
+        assumeNonNull(mStreamContentChangedListener);
         mCurrentStream.removeOnContentChangedListener(mStreamContentChangedListener);
         mCurrentStream = null;
     }
@@ -874,9 +860,11 @@ public class FeedSurfaceMediator
         unbindStream();
     }
 
-    /** @return The stream that represents the 1st tab. */
+    /**
+     * @return The stream that represents the 1st tab.
+     */
     boolean hasStreams() {
-        return !mTabToStreamMap.isEmpty();
+        return mStreamHolder != null || !mTabToStreamMap.isEmpty();
     }
 
     long getLastFetchTimeMsForCurrentStream() {
@@ -884,7 +872,7 @@ public class FeedSurfaceMediator
         return mCurrentStream.getLastFetchTimeMs();
     }
 
-    Stream getCurrentStreamForTesting() {
+    @Nullable Stream getCurrentStreamForTesting() {
         return mCurrentStream;
     }
 
@@ -893,9 +881,16 @@ public class FeedSurfaceMediator
         if (mCurrentStream != null) return;
         // Find the stream that should be bound and bind it. If no stream matches, then we haven't
         // fully set up yet. This will be taken care of by setup.
-        Stream stream =
-                mTabToStreamMap.get(
-                        mSectionHeaderModel.get(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY));
+        Stream stream = null;
+        if (mSectionHeaderModel != null) {
+            stream =
+                    mTabToStreamMap.get(
+                            mSectionHeaderModel.get(
+                                    SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY));
+
+        } else if (mStreamHolder != null) {
+            stream = mStreamHolder;
+        }
         if (stream != null) {
             bindStream(stream);
         }
@@ -903,6 +898,7 @@ public class FeedSurfaceMediator
 
     /**
      * Notifies a bound stream of new header count number.
+     *
      * @param newHeaderCount Number of headers in the {@link RecyclerView}.
      */
     void notifyHeadersChanged(int newHeaderCount) {
@@ -916,8 +912,6 @@ public class FeedSurfaceMediator
         boolean signInPromoVisible = shouldShowSigninPromo();
         if (signInPromoVisible && mSigninPromo != null) {
             mCoordinator.updateHeaderViews(mSigninPromo.getPromoView());
-        } else if (signInPromoVisible && mLegacySignInPromo != null) {
-            mCoordinator.updateHeaderViews(mCoordinator.getSigninPromoView());
         } else {
             mCoordinator.updateHeaderViews(/* signinPromoView= */ null);
         }
@@ -929,73 +923,63 @@ public class FeedSurfaceMediator
      * @return Whether the SignPromo should be visible.
      */
     private boolean shouldShowSigninPromo() {
-        // TODO(crbug.com/327387704): Move SignInPromo.shouldCreatePromo inside FeedSigninPromo
-        //  after phase 2 follow-up launch.
-        boolean shouldCreatePromo = SignInPromo.shouldCreatePromo();
-        if (ChromeFeatureList.isEnabled(ChromeFeatureList.UNO_PHASE_2_FOLLOW_UP)) {
-            if (!shouldCreatePromo) {
-                return false;
-            }
-            if (mSigninPromo == null) {
-                mSigninPromo = new FeedSigninPromo(isSuggestionsVisible());
-            }
-            return mSigninPromo.canShowPromo();
-        } else {
-            AccountPickerBottomSheetStrings bottomSheetStrings =
-                    new AccountPickerBottomSheetStrings.Builder(
-                                    R.string.signin_account_picker_bottom_sheet_title)
-                            .build();
-            SyncPromoController promoController =
-                    new SyncPromoController(
-                            mProfile,
-                            bottomSheetStrings,
-                            SigninAccessPoint.NTP_FEED_TOP_PROMO,
-                            SigninAndHistorySyncActivityLauncherImpl.get());
-            if (!shouldCreatePromo || !promoController.canShowSyncPromo()) {
-                return false;
-            }
-            if (mLegacySignInPromo == null) {
-                mLegacySignInPromo = new LegacyFeedSignInPromo(mSigninManager, promoController);
-                mLegacySignInPromo.setCanShowPersonalizedSuggestions(isSuggestionsVisible());
-            }
-            return mLegacySignInPromo.isVisible();
+        if (SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN)) {
+            return false;
         }
+        // TODO(crbug.com/352735671): Move SignInPromo.shouldCreatePromo inside FeedSigninPromo
+        //  after phase 2 follow-up launch.§
+        boolean shouldCreatePromo = SignInPromo.shouldCreatePromo();
+        if (!shouldCreatePromo) {
+            return false;
+        }
+        if (mSigninPromo == null) {
+            mSigninPromo = new FeedSigninPromo(isSuggestionsVisible());
+        }
+        return mSigninPromo.canShowPromo();
     }
 
     /** Clear any dependencies related to the {@link Stream}. */
     @VisibleForTesting
     void destroyPropertiesForStream() {
-        if (mTabToStreamMap.isEmpty()) return;
-
         if (mStreamScrollListener != null) {
             mCoordinator.getRecyclerView().removeOnScrollListener(mStreamScrollListener);
             mStreamScrollListener = null;
         }
 
-        MemoryPressureListener.removeCallback(mMemoryPressureCallback);
-        mMemoryPressureCallback = null;
-
-        if (mLegacySignInPromo != null) {
-            mLegacySignInPromo.destroy();
-            mLegacySignInPromo = null;
+        if (mMemoryPressureCallback != null) {
+            MemoryPressureListener.removeCallback(mMemoryPressureCallback);
+            mMemoryPressureCallback = null;
         }
+
         if (mSigninPromo != null) {
             mSigninPromo.destroy();
             mSigninPromo = null;
         }
 
-        unbindStream();
-        for (Stream s : mTabToStreamMap.values()) {
-            s.removeOnContentChangedListener(mStreamContentChangedListener);
-            s.destroy();
+        if (mSectionHeaderModel != null) {
+            if (!mTabToStreamMap.isEmpty()) {
+                mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY).clear();
+                assumeNonNull(mStreamContentChangedListener);
+                for (Stream s : mTabToStreamMap.values()) {
+                    s.removeOnContentChangedListener(mStreamContentChangedListener);
+                    s.destroy();
+                }
+                mTabToStreamMap.clear();
+            }
+        } else {
+            if (mStreamHolder != null) {
+                assumeNonNull(mStreamContentChangedListener);
+                mStreamHolder.removeOnContentChangedListener(mStreamContentChangedListener);
+                mStreamHolder.destroy();
+                mStreamHolder = null;
+            }
         }
-        mTabToStreamMap.clear();
         mStreamContentChangedListener = null;
+        unbindStream();
 
         mPrefChangeRegistrar.removeObserver(Pref.ARTICLES_LIST_VISIBLE);
         mSigninManager.getIdentityManager().removeObserver(this);
 
-        mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY).clear();
         mIsPropertiesInitializedForStream = false;
 
         if (mCoordinator.getSurfaceScope() != null) {
@@ -1004,6 +988,7 @@ public class FeedSurfaceMediator
     }
 
     private void setHeaderIndicatorState(boolean suggestionsVisible) {
+        assert mSectionHeaderModel != null;
         boolean isSignedIn = FeedServiceBridge.isSignedIn();
         boolean isTabMode =
                 isSignedIn && FeedFeatures.isWebFeedUIEnabled(mProfile) && suggestionsVisible;
@@ -1051,69 +1036,70 @@ public class FeedSurfaceMediator
     }
 
     /**
-     * Update whether the section header should be expanded.
+     * Show or hide the feed. When the feed is hidden, the discover off message will be shown.
      *
-     * Called when a settings change or update to this/another NTP caused the feed to show/hide.
+     * <p>Called when a settings change or update to this/another NTP caused the feed to show/hide.
      */
-    void updateSectionHeader() {
-        // It is possible that updateSectionHeader() is called when the surface which contains the
+    void showOrHideFeed() {
+        // It is possible that showOrHideFeed() is called when the surface which contains the
         // Feeds isn't visible or headers of streams haven't been added, returns here.
         // See https://crbug.com/1485070 and https://crbug.com/1488210.
         // TODO(crbug.com/40934702): Figure out the root cause of setting
         // SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY to -1 and fix it.
         if (!mIsPropertiesInitializedForStream
-                || mSectionHeaderModel.get(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY) < 0) {
+                || (mSectionHeaderModel != null
+                        && mSectionHeaderModel.get(
+                                        SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY)
+                                < 0)) {
             return;
         }
 
         boolean suggestionsVisible = isSuggestionsVisible();
-        mSectionHeaderModel
-                .get(SectionHeaderListProperties.SECTION_HEADERS_KEY)
-                .get(PRIMARY_FEED_HEADER_POSITION)
-                .set(
-                        SectionHeaderProperties.HEADER_TEXT_KEY,
-                        getInterestFeedHeaderText(suggestionsVisible));
 
-        setHeaderIndicatorState(suggestionsVisible);
-
-        // Update toggleswitch item, which is last item in list.
-        mSectionHeaderModel.set(SectionHeaderListProperties.MENU_MODEL_LIST_KEY, buildMenuItems());
-
-        if (mLegacySignInPromo != null) {
-            mLegacySignInPromo.setCanShowPersonalizedSuggestions(suggestionsVisible);
-        }
         if (mSigninPromo != null) {
             mSigninPromo.setCanShowPersonalizedSuggestions(suggestionsVisible);
         }
-        if (suggestionsVisible) mCoordinator.getSurfaceLifecycleManager().show();
+        if (suggestionsVisible) {
+            assumeNonNull(mCoordinator.getSurfaceLifecycleManager()).show();
+        }
         mStreamContentChanged = true;
 
-        PropertyModel currentStreamHeaderModel =
-                mSectionHeaderModel
-                        .get(SectionHeaderListProperties.SECTION_HEADERS_KEY)
-                        .get(
-                                mSectionHeaderModel.get(
-                                        SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY));
-        Stream currentStream =
-                mTabToStreamMap.get(
-                        mSectionHeaderModel.get(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY));
+        String headerText = getHeaderText(suggestionsVisible);
+        if (mSectionHeaderModel != null) {
+            mSectionHeaderModel
+                    .get(SectionHeaderListProperties.SECTION_HEADERS_KEY)
+                    .get(PRIMARY_FEED_HEADER_POSITION)
+                    .set(SectionHeaderProperties.HEADER_TEXT_KEY, headerText);
+
+            setHeaderIndicatorState(suggestionsVisible);
+
+            PropertyModel currentStreamHeaderModel =
+                    mSectionHeaderModel
+                            .get(SectionHeaderListProperties.SECTION_HEADERS_KEY)
+                            .get(
+                                    mSectionHeaderModel.get(
+                                            SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY));
+            Stream currentStream =
+                    mTabToStreamMap.get(
+                            mSectionHeaderModel.get(
+                                    SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY));
+            if (currentStream != null && currentStream.supportsOptions()) {
+                currentStreamHeaderModel.set(
+                        SectionHeaderProperties.OPTIONS_INDICATOR_VISIBILITY_KEY,
+                        suggestionsVisible ? ViewVisibility.VISIBLE : ViewVisibility.INVISIBLE);
+                if (!suggestionsVisible) {
+                    currentStreamHeaderModel.set(
+                            SectionHeaderProperties.OPTIONS_INDICATOR_IS_OPEN_KEY, false);
+                }
+            }
+        } else {
+            mCoordinator.updateHeaderText(headerText);
+        }
 
         // If feed turned on, we bind the last stream that was visible. Else unbind it.
         if (suggestionsVisible) {
-            if (currentStream.supportsOptions()) {
-                currentStreamHeaderModel.set(
-                        SectionHeaderProperties.OPTIONS_INDICATOR_VISIBILITY_KEY,
-                        ViewVisibility.VISIBLE);
-            }
             rebindStream();
         } else {
-            if (currentStream.supportsOptions()) {
-                currentStreamHeaderModel.set(
-                        SectionHeaderProperties.OPTIONS_INDICATOR_VISIBILITY_KEY,
-                        ViewVisibility.INVISIBLE);
-                currentStreamHeaderModel.set(
-                        SectionHeaderProperties.OPTIONS_INDICATOR_IS_OPEN_KEY, false);
-            }
             unbindStream();
         }
     }
@@ -1123,21 +1109,20 @@ public class FeedSurfaceMediator
      * expand icon on the section header view.
      */
     private void onSectionHeaderToggled() {
+        assert mSectionHeaderModel != null;
         boolean isExpanded =
                 !mSectionHeaderModel.get(SectionHeaderListProperties.IS_SECTION_ENABLED_KEY);
 
         // Record in prefs and UMA.
-        // Model and stream visibility set in {@link #updateSectionHeader}
+        // Model and stream visibility set in {@link #showOrHideFeed}
         // which is called by the prefService observer.
         getPrefService().setBoolean(Pref.ARTICLES_LIST_VISIBLE, isExpanded);
-        FeedUma.recordFeedControlsAction(FeedUma.CONTROLS_ACTION_TOGGLED_FEED);
-        SuggestionsMetrics.recordArticlesListVisible(mProfile);
 
         int streamType =
-                mTabToStreamMap
-                        .get(
-                                mSectionHeaderModel.get(
-                                        SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY))
+                assumeNonNull(
+                                mTabToStreamMap.get(
+                                        mSectionHeaderModel.get(
+                                                SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY)))
                         .getStreamKind();
         FeedServiceBridge.reportOtherUserAction(
                 streamType,
@@ -1146,15 +1131,23 @@ public class FeedSurfaceMediator
                         : FeedUserActionType.TAPPED_TURN_OFF);
     }
 
-    /** Returns the interest feed header text and the selected default search engine. */
-    private String getInterestFeedHeaderText(boolean isExpanded) {
-        Resources res = mContext.getResources();
-        final boolean isDefaultSearchEngineGoogle =
-                mTemplateUrlService.isDefaultSearchEngineGoogle();
+    /** Returns the feed header text. */
+    private @Nullable String getHeaderText(boolean isExpanded) {
+        if (isExpanded && ChromeFeatureList.isEnabled(ChromeFeatureList.FEED_HEADER_REMOVAL)) {
+            String treatment =
+                    ChromeFeatureList.getFieldTrialParamByFeature(
+                            ChromeFeatureList.FEED_HEADER_REMOVAL, "treatment");
+            // Returns null to indicate that no feed header is shown.
+            if (!treatment.equals("label")) return null;
+        }
 
-        if (WebFeedBridge.isWebFeedEnabled() && FeedServiceBridge.isSignedIn() && isExpanded) {
+        Resources res = mContext.getResources();
+        if (mSectionHeaderModel != null
+                && WebFeedBridge.isWebFeedEnabled()
+                && FeedServiceBridge.isSignedIn()
+                && isExpanded) {
             return res.getString(R.string.ntp_discover_on);
-        } else if (isDefaultSearchEngineGoogle) {
+        } else if (mTemplateUrlService.isDefaultSearchEngineGoogle()) {
             return isExpanded
                     ? res.getString(R.string.ntp_discover_on)
                     : res.getString(R.string.ntp_discover_off);
@@ -1162,57 +1155,6 @@ public class FeedSurfaceMediator
         return isExpanded
                 ? res.getString(R.string.ntp_discover_on_branded)
                 : res.getString(R.string.ntp_discover_off_branded);
-    }
-
-    private ModelList buildMenuItems() {
-        ModelList itemList = new ModelList();
-        int iconId = 0;
-
-        if (FeedServiceBridge.isSignedIn()) {
-            if (WebFeedBridge.isWebFeedEnabled()) {
-                itemList.add(
-                        buildMenuListItem(
-                                R.string.ntp_manage_feed,
-                                R.id.ntp_feed_header_menu_item_manage,
-                                iconId));
-            } else {
-                itemList.add(
-                        buildMenuListItem(
-                                R.string.ntp_manage_my_activity,
-                                R.id.ntp_feed_header_menu_item_activity,
-                                iconId));
-                itemList.add(
-                        buildMenuListItem(
-                                R.string.ntp_manage_interests,
-                                R.id.ntp_feed_header_menu_item_interest,
-                                iconId));
-            }
-        }
-        itemList.add(
-                buildMenuListItem(
-                        R.string.learn_more, R.id.ntp_feed_header_menu_item_learn, iconId));
-        itemList.add(
-                getMenuToggleSwitch(
-                        mSectionHeaderModel.get(SectionHeaderListProperties.IS_SECTION_ENABLED_KEY),
-                        iconId));
-        return itemList;
-    }
-
-    /**
-     * Returns the menu list item that represents turning the feed on/off.
-     *
-     * @param isEnabled Whether the feed section is currently enabled.
-     * @param iconId IconId for the list item if any.
-     */
-    private MVCListAdapter.ListItem getMenuToggleSwitch(boolean isEnabled, int iconId) {
-        if (isEnabled) {
-            return buildMenuListItem(
-                    R.string.ntp_turn_off_feed,
-                    R.id.ntp_feed_header_menu_item_toggle_switch,
-                    iconId);
-        }
-        return buildMenuListItem(
-                R.string.ntp_turn_on_feed, R.id.ntp_feed_header_menu_item_toggle_switch, iconId);
     }
 
     /** Whether a new thumbnail should be captured. */
@@ -1232,8 +1174,8 @@ public class FeedSurfaceMediator
     }
 
     /**
-     * @return Whether the touch events are enabled.
-     * TODO(huayinz): Move this method to a Model once a Model is introduced.
+     * @return Whether the touch events are enabled. TODO(huayinz): Move this method to a Model once
+     *     a Model is introduced.
      */
     boolean getTouchEnabled() {
         return mTouchEnabled;
@@ -1255,7 +1197,7 @@ public class FeedSurfaceMediator
     @Override
     public boolean isScrollViewInitialized() {
         RecyclerView recyclerView = mCoordinator.getRecyclerView();
-        return recyclerView != null && recyclerView.getHeight() > 0;
+        return recyclerView != null && (!mFeedEnabled || recyclerView.getHeight() > 0);
     }
 
     @Override
@@ -1284,6 +1226,13 @@ public class FeedSurfaceMediator
     @Override
     public boolean isChildVisibleAtPosition(int position) {
         if (!isScrollViewInitialized()) return false;
+
+        // When feed is disabled on tablet, the existing implementation of ListLayoutHelper for
+        // staggered layout doesn't return the first and last visible item positions correctly. To
+        // work around this, we check for the header explicitly.
+        if (!mFeedEnabled && position == 0) {
+            return mHeaderCount > 0;
+        }
 
         ListLayoutHelper layoutHelper = mCoordinator.getHybridListRenderer().getListLayoutHelper();
         if (layoutHelper == null) {
@@ -1316,6 +1265,7 @@ public class FeedSurfaceMediator
 
     /**
      * Scrolls the page to show the view at the given {@code viewPosition} if not already visible.
+     *
      * @param viewPosition The position of the view that should be visible or scrolled to.
      */
     void scrollToViewIfNecessary(int viewPosition) {
@@ -1334,23 +1284,24 @@ public class FeedSurfaceMediator
                             mTemplateUrlService.isDefaultSearchEngineGoogle());
             return;
         }
-        updateSectionHeader();
+        showOrHideFeed();
     }
 
+    // TODO(crbug.com/376238770): Remove the feed menu related code
     @Override
-    public void onItemSelected(PropertyModel item) {
+    public void onItemSelected(PropertyModel item, View view) {
+        assert mSectionHeaderModel != null;
         int itemId = item.get(ListMenuItemProperties.MENU_ITEM_ID);
         int feedType =
-                mTabToStreamMap
-                        .get(
-                                mSectionHeaderModel.get(
-                                        SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY))
+                assumeNonNull(
+                                mTabToStreamMap.get(
+                                        mSectionHeaderModel.get(
+                                                SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY)))
                         .getStreamKind();
         if (itemId == R.id.ntp_feed_header_menu_item_manage) {
             Intent intent = new Intent(mContext, FeedManagementActivity.class);
             intent.putExtra(FeedManagementActivity.INITIATING_STREAM_TYPE_EXTRA, feedType);
             FeedServiceBridge.reportOtherUserAction(feedType, FeedUserActionType.TAPPED_MANAGE);
-            FeedUma.recordFeedControlsAction(FeedUma.CONTROLS_ACTION_CLICKED_MANAGE);
             mContext.startActivity(intent);
         } else if (itemId == R.id.ntp_feed_header_menu_item_activity) {
             mActionDelegate.openUrl(
@@ -1358,25 +1309,21 @@ public class FeedSurfaceMediator
                     new LoadUrlParams("https://myactivity.google.com/myactivity?product=50"));
             FeedServiceBridge.reportOtherUserAction(
                     feedType, FeedUserActionType.TAPPED_MANAGE_ACTIVITY);
-            FeedUma.recordFeedControlsAction(FeedUma.CONTROLS_ACTION_CLICKED_MY_ACTIVITY);
         } else if (itemId == R.id.ntp_feed_header_menu_item_interest) {
             mActionDelegate.openUrl(
                     WindowOpenDisposition.CURRENT_TAB,
                     new LoadUrlParams("https://www.google.com/preferences/interests"));
             FeedServiceBridge.reportOtherUserAction(
                     feedType, FeedUserActionType.TAPPED_MANAGE_INTERESTS);
-            FeedUma.recordFeedControlsAction(FeedUma.CONTROLS_ACTION_CLICKED_MANAGE_INTERESTS);
         } else if (itemId == R.id.ntp_feed_header_menu_item_reactions) {
             mActionDelegate.openUrl(
                     WindowOpenDisposition.CURRENT_TAB,
                     new LoadUrlParams("https://www.google.com/search/contributions/reactions"));
             FeedServiceBridge.reportOtherUserAction(
                     feedType, FeedUserActionType.TAPPED_MANAGE_REACTIONS);
-            FeedUma.recordFeedControlsAction(FeedUma.CONTROLS_ACTION_CLICKED_MANAGE_INTERESTS);
         } else if (itemId == R.id.ntp_feed_header_menu_item_learn) {
             mActionDelegate.openHelpPage();
             FeedServiceBridge.reportOtherUserAction(feedType, FeedUserActionType.TAPPED_LEARN_MORE);
-            FeedUma.recordFeedControlsAction(FeedUma.CONTROLS_ACTION_CLICKED_LEARN_MORE);
         } else if (itemId == R.id.ntp_feed_header_menu_item_toggle_switch) {
             onSectionHeaderToggled();
         } else {
@@ -1392,7 +1339,7 @@ public class FeedSurfaceMediator
 
     @Override
     public void onPrimaryAccountChanged(PrimaryAccountChangeEvent eventDetails) {
-        updateSectionHeader();
+        showOrHideFeed();
     }
 
     /**
@@ -1400,12 +1347,8 @@ public class FeedSurfaceMediator
      *
      * @return The restoring state {@link RestoringState}.
      */
-    public ObservableSupplier<Integer> getRestoringStateSupplier() {
+    public NonNullObservableSupplier<Integer> getRestoringStateSupplier() {
         return mGetRestoringStateSupplier;
-    }
-
-    public SignInPromo getSignInPromoForTesting() {
-        return mLegacySignInPromo;
     }
 
     void manualRefresh(Callback<Boolean> callback) {
@@ -1428,7 +1371,7 @@ public class FeedSurfaceMediator
          *
          * @param finishedCallback Callback to invoke when the animation finishes.
          */
-        public void runWhenAnimationComplete(Runnable finishedCallback) {
+        public void runWhenAnimationComplete(@Nullable Runnable finishedCallback) {
             if (mCoordinator.getRecyclerView() == null) {
                 return;
             }
@@ -1444,7 +1387,7 @@ public class FeedSurfaceMediator
 
             if (recyclerView != null && recyclerView.isAnimating()) {
                 // The RecyclerView is still animating, try again when the animation has finished.
-                recyclerView.getItemAnimator().isRunning(this);
+                assumeNonNull(recyclerView.getItemAnimator()).isRunning(this);
                 return;
             }
 
@@ -1473,14 +1416,14 @@ public class FeedSurfaceMediator
         public boolean animateDisappearance(
                 RecyclerView.ViewHolder viewHolder,
                 ItemHolderInfo itemHolderInfo,
-                ItemHolderInfo itemHolderInfo1) {
+                @Nullable ItemHolderInfo itemHolderInfo1) {
             return false;
         }
 
         @Override
         public boolean animateAppearance(
                 RecyclerView.ViewHolder viewHolder,
-                ItemHolderInfo itemHolderInfo,
+                @Nullable ItemHolderInfo itemHolderInfo,
                 ItemHolderInfo itemHolderInfo1) {
             return false;
         }
@@ -1536,13 +1479,18 @@ public class FeedSurfaceMediator
         }
     }
 
-    private boolean isSuggestionsVisible() {
+    public boolean isSuggestionsVisible() {
         return getPrefService().getBoolean(Pref.ARTICLES_LIST_VISIBLE);
+    }
+
+    public boolean isFeedEnabled() {
+        return mFeedEnabled;
     }
 
     OnSectionHeaderSelectedListener getOrCreateSectionHeaderListenerForTesting() {
         OnSectionHeaderSelectedListener listener =
-                mSectionHeaderModel.get(SectionHeaderListProperties.ON_TAB_SELECTED_CALLBACK_KEY);
+                assumeNonNull(mSectionHeaderModel)
+                        .get(SectionHeaderListProperties.ON_TAB_SELECTED_CALLBACK_KEY);
         if (listener == null) {
             listener = new FeedSurfaceHeaderSelectedCallback();
         }
@@ -1558,9 +1506,11 @@ public class FeedSurfaceMediator
     }
 
     private void onDisplayStyleChanged(UiConfig.DisplayStyle newDisplayStyle) {
-        mSectionHeaderModel.set(
-                SectionHeaderListProperties.IS_NARROW_WINDOW_ON_TABLET_KEY,
-                newDisplayStyle.horizontal < HorizontalDisplayStyle.WIDE);
+        if (mSectionHeaderModel != null) {
+            mSectionHeaderModel.set(
+                    SectionHeaderListProperties.IS_NARROW_WINDOW_ON_TABLET_KEY,
+                    newDisplayStyle.horizontal < HorizontalDisplayStyle.WIDE);
+        }
     }
 
     public @ClosedReason int getClosedReason() {

@@ -8,6 +8,7 @@
 #import "base/location.h"
 #import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/time/time.h"
 #import "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #import "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #import "components/autofill/core/browser/data_manager/personal_data_manager.h"
@@ -16,6 +17,7 @@
 #import "components/password_manager/core/browser/password_store/password_store_change.h"
 #import "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #import "components/password_manager/core/browser/password_store/password_store_interface.h"
+#import "components/password_manager/core/browser/password_store/password_store_util.h"
 #import "ios/web/public/thread/web_task_traits.h"
 #import "ios/web/public/thread/web_thread.h"
 #import "ios/web_view/internal/autofill/cwv_autofill_data_manager_internal.h"
@@ -24,6 +26,7 @@
 #import "ios/web_view/internal/passwords/cwv_password_internal.h"
 #import "ios/web_view/public/cwv_autofill_data_manager_observer.h"
 #import "ios/web_view/public/cwv_credential_provider_extension_utils.h"
+#import "ui/base/resource/resource_bundle.h"
 #import "url/gurl.h"
 
 // Typedefs of |completionHandler| in |fetchProfilesWithCompletionHandler:|,
@@ -35,6 +38,10 @@ typedef void (^CWVFetchCreditCardsCompletionHandler)(
     NSArray<CWVCreditCard*>* creditCards);
 typedef void (^CWVFetchPasswordsCompletionHandler)(
     NSArray<CWVPassword*>* passwords);
+
+namespace {
+using PasswordFormList = std::vector<password_manager::PasswordForm>;
+}  // namespace
 
 @interface CWVAutofillDataManager ()
 
@@ -54,6 +61,8 @@ typedef void (^CWVFetchPasswordsCompletionHandler)(
 // Collects and converts autofill::CreditCards stored internally in
 // |_personalDataManager| to CWVCreditCards.
 - (NSArray<CWVCreditCard*>*)creditCards;
+// Check if the password affiliation is enabled.
+- (BOOL)isPasswordAffiliationEnabled;
 
 @end
 
@@ -86,12 +95,23 @@ class WebViewPasswordStoreConsumer
   void OnGetPasswordStoreResults(
       std::vector<std::unique_ptr<password_manager::PasswordForm>> results)
       override {
-    NSMutableArray<CWVPassword*>* passwords = [NSMutableArray array];
+    BOOL isAffiliationsEnabled = [data_manager_ isPasswordAffiliationEnabled];
+
+    // Move forms to a regular vector.
+    PasswordFormList forms;
+    forms.reserve(results.size());
     for (auto& form : results) {
-      CWVPassword* password = [[CWVPassword alloc] initWithPasswordForm:*form];
-      [passwords addObject:password];
+      forms.push_back(*form);
     }
-    [data_manager_ handlePasswordStoreResults:passwords];
+
+      NSMutableArray<CWVPassword*>* passwords = [NSMutableArray array];
+      for (auto& form : results) {
+        CWVPassword* password =
+            [[CWVPassword alloc] initWithPasswordForm:*form
+                                 isAffiliationEnabled:isAffiliationsEnabled];
+        [passwords addObject:password];
+      }
+      [data_manager_ handlePasswordStoreResults:passwords];
   }
 
   base::WeakPtr<password_manager::PasswordStoreConsumer> GetWeakPtr() {
@@ -112,6 +132,7 @@ class WebViewPasswordStoreObserver
   void OnLoginsChanged(
       password_manager::PasswordStoreInterface* store,
       const password_manager::PasswordStoreChangeList& changes) override {
+    BOOL isAffiliationsEnabled = [data_manager_ isPasswordAffiliationEnabled];
     NSMutableArray* added = [NSMutableArray array];
     NSMutableArray* updated = [NSMutableArray array];
     NSMutableArray* removed = [NSMutableArray array];
@@ -120,7 +141,8 @@ class WebViewPasswordStoreObserver
         continue;
       }
       CWVPassword* password =
-          [[CWVPassword alloc] initWithPasswordForm:change.form()];
+          [[CWVPassword alloc] initWithPasswordForm:change.form()
+                               isAffiliationEnabled:isAffiliationsEnabled];
       switch (change.type()) {
         case password_manager::PasswordStoreChange::ADD:
           [added addObject:password];
@@ -134,10 +156,10 @@ class WebViewPasswordStoreObserver
         default:
           NOTREACHED();
       }
-    }
-    [data_manager_ handlePasswordStoreLoginsAdded:added
-                                          updated:updated
-                                          removed:removed];
+      }
+      [data_manager_ handlePasswordStoreLoginsAdded:added
+                                            updated:updated
+                                            removed:removed];
   }
   void OnLoginsRetained(password_manager::PasswordStoreInterface* store,
                         const std::vector<password_manager::PasswordForm>&
@@ -147,6 +169,7 @@ class WebViewPasswordStoreObserver
 
  private:
   __weak CWVAutofillDataManager* data_manager_;
+  base::WeakPtrFactory<WebViewPasswordStoreObserver> weak_ptr_factory_{this};
 };
 
 }  // namespace ios_web_view
@@ -167,21 +190,24 @@ class WebViewPasswordStoreObserver
   NSHashTable<id<CWVAutofillDataManagerObserver>>* _observers;
 
   password_manager::PasswordStoreInterface* _passwordStore;
+  BOOL _isPasswordAffiliationEnabled;
   std::unique_ptr<ios_web_view::WebViewPasswordStoreConsumer>
       _passwordStoreConsumer;
   std::unique_ptr<ios_web_view::WebViewPasswordStoreObserver>
       _passwordStoreObserver;
 }
 
-- (instancetype)initWithPersonalDataManager:
-                    (autofill::PersonalDataManager*)personalDataManager
-                              passwordStore:
-                                  (password_manager::PasswordStoreInterface*)
-                                      passwordStore {
+- (instancetype)
+     initWithPersonalDataManager:
+         (autofill::PersonalDataManager*)personalDataManager
+                   passwordStore:
+                       (password_manager::PasswordStoreInterface*)passwordStore
+    isPasswordAffiliationEnabled:(BOOL)isPasswordAffiliationEnabled {
   self = [super init];
   if (self) {
     _personalDataManager = personalDataManager;
     _passwordStore = passwordStore;
+    _isPasswordAffiliationEnabled = isPasswordAffiliationEnabled;
     _passwordStoreObserver =
         std::make_unique<ios_web_view::WebViewPasswordStoreObserver>(self);
     _passwordStore->AddObserver(_passwordStoreObserver.get());
@@ -237,6 +263,29 @@ class WebViewPasswordStoreObserver
       profile.internalProfile->guid());
 }
 
+- (UIImage*)fetchIconForCreditCard:(CWVCreditCard*)creditCard {
+  // Check if custom card art is available.
+  GURL cardArtURL = _personalDataManager->payments_data_manager().GetCardArtURL(
+      *creditCard.internalCard);
+  if (!cardArtURL.is_empty() && cardArtURL.is_valid()) {
+    if (const gfx::Image* image =
+            _personalDataManager->payments_data_manager()
+                .GetCachedCardArtImageForUrl(cardArtURL)) {
+      return image->ToUIImage();
+    }
+  }
+
+  // Otherwise, try to get the default card icon
+  autofill::Suggestion::Icon icon =
+      creditCard.internalCard->CardIconForAutofillSuggestion();
+  return icon == autofill::Suggestion::Icon::kNoIcon
+             ? nil
+             : ui::ResourceBundle::GetSharedInstance()
+                   .GetNativeImageNamed(
+                       autofill::CreditCard::IconResourceId(icon))
+                   .ToUIImage();
+}
+
 - (void)fetchCreditCardsWithCompletionHandler:
     (void (^)(NSArray<CWVCreditCard*>* creditCards))completionHandler {
   // If data is already loaded, return the existing data asynchronously to match
@@ -263,14 +312,17 @@ class WebViewPasswordStoreObserver
 
   _passwordStoreConsumer.reset(
       new ios_web_view::WebViewPasswordStoreConsumer(self));
-  _passwordStore->GetAllLogins(_passwordStoreConsumer->GetWeakPtr());
+  _passwordStore->GetAllLoginsWithAffiliationAndBrandingInformation(
+      _passwordStoreConsumer->GetWeakPtr());
 }
 
 - (void)updatePassword:(CWVPassword*)password
            newUsername:(nullable NSString*)newUsername
-           newPassword:(nullable NSString*)newPassword {
+           newPassword:(nullable NSString*)newPassword
+             timestamp:(NSDate*)timestamp {
   password_manager::PasswordForm* passwordForm =
       [password internalPasswordForm];
+  passwordForm->date_password_modified = base::Time::FromNSDate(timestamp);
 
   // Only change the password if it actually changed and not empty.
   if (newPassword && newPassword.length > 0 &&
@@ -298,7 +350,8 @@ class WebViewPasswordStoreObserver
 
 - (void)addNewPasswordForUsername:(NSString*)username
                          password:(NSString*)password
-                             site:(NSString*)site {
+                             site:(NSString*)site
+                        timestamp:(NSDate*)timestamp {
   password_manager::PasswordForm form;
 
   DCHECK_GT(username.length, 0ul);
@@ -310,13 +363,15 @@ class WebViewPasswordStoreObserver
   form.signon_realm = form.url.DeprecatedGetOriginAsURL().spec();
   form.username_value = base::SysNSStringToUTF16(username);
   form.password_value = base::SysNSStringToUTF16(password);
+  form.date_created = base::Time::FromNSDate(timestamp);
 
   _passwordStore->AddLogin(form);
 }
 
 - (void)addNewPasswordForUsername:(NSString*)username
                 serviceIdentifier:(NSString*)serviceIdentifier
-               keychainIdentifier:(NSString*)keychainIdentifier {
+               keychainIdentifier:(NSString*)keychainIdentifier
+                        timestamp:(NSDate*)timestamp {
   password_manager::PasswordForm form;
 
   GURL url(base::SysNSStringToUTF8(serviceIdentifier));
@@ -326,11 +381,16 @@ class WebViewPasswordStoreObserver
   form.signon_realm = form.url.DeprecatedGetOriginAsURL().spec();
   form.username_value = base::SysNSStringToUTF16(username);
   form.keychain_identifier = base::SysNSStringToUTF8(keychainIdentifier);
+  form.date_created = base::Time::FromNSDate(timestamp);
 
   _passwordStore->AddLogin(form);
 }
 
 #pragma mark - Private Methods
+
+- (BOOL)isPasswordAffiliationEnabled {
+  return _isPasswordAffiliationEnabled;
+}
 
 - (void)handlePasswordStoreLoginsAdded:(NSArray<CWVPassword*>*)added
                                updated:(NSArray<CWVPassword*>*)updated
@@ -389,12 +449,23 @@ class WebViewPasswordStoreObserver
 }
 
 - (NSArray<CWVCreditCard*>*)creditCards {
+  std::vector<const autofill::CreditCard*> fetchedCards =
+      _personalDataManager->payments_data_manager().GetCreditCards();
+
   NSMutableArray* creditCards = [NSMutableArray array];
-  for (const autofill::CreditCard* internalCard :
-       _personalDataManager->payments_data_manager().GetCreditCards()) {
-    CWVCreditCard* creditCard =
-        [[CWVCreditCard alloc] initWithCreditCard:*internalCard];
-    [creditCards addObject:creditCard];
+  for (const autofill::CreditCard* card : fetchedCards) {
+    if (card->virtual_card_enrollment_state() ==
+        autofill::CreditCard::VirtualCardEnrollmentState::kEnrolled) {
+      autofill::CreditCard virtualCard =
+          autofill::CreditCard::CreateVirtualCard(*card);
+      CWVCreditCard* cwvVirtualCard =
+          [[CWVCreditCard alloc] initWithCreditCard:virtualCard];
+      [creditCards addObject:cwvVirtualCard];
+      // Do not `continue` here. Enrolled cards should be added twice, once as
+      // a virtual card and once as a regular card, to allow the user to choose.
+    }
+    CWVCreditCard* cwvCard = [[CWVCreditCard alloc] initWithCreditCard:*card];
+    [creditCards addObject:cwvCard];
   }
   return [creditCards copy];
 }

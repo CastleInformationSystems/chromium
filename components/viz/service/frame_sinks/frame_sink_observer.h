@@ -5,6 +5,8 @@
 #ifndef COMPONENTS_VIZ_SERVICE_FRAME_SINKS_FRAME_SINK_OBSERVER_H_
 #define COMPONENTS_VIZ_SERVICE_FRAME_SINKS_FRAME_SINK_OBSERVER_H_
 
+#include "components/viz/common/quads/compositor_frame_metadata.h"
+
 namespace viz {
 
 class FrameSinkId;
@@ -13,16 +15,6 @@ struct BeginFrameArgs;
 class FrameSinkObserver {
  public:
   virtual ~FrameSinkObserver() = default;
-
-  // Called when FrameSinkId is registered
-  virtual void OnRegisteredFrameSinkId(const FrameSinkId& frame_sink_id) {}
-
-  // Called when FrameSinkId is being invalidated
-  virtual void OnInvalidatedFrameSinkId(const FrameSinkId& frame_sink_id) {}
-
-  // Called when CompositorFrameSink is created
-  virtual void OnCreatedCompositorFrameSink(const FrameSinkId& frame_sink_id,
-                                            bool is_root) {}
 
   // Called when CompositorFrameSink is about to be destroyed
   virtual void OnDestroyedCompositorFrameSink(
@@ -54,8 +46,19 @@ class FrameSinkObserver {
       const FrameSinkId& frame_sink_id,
       float device_scale_factor) {}
 
+  // Called when the |is_mobile_optimized| related to |frame_sink_id| changes
+  // with latest activated frame.
+  virtual void OnFrameSinkMobileOptimizedChanged(
+      const FrameSinkId& frame_sink_id,
+      bool is_mobile_optimized) {}
+
   // Called when capturing is started for `frame_sink_id`.
   virtual void OnCaptureStarted(const FrameSinkId& frame_sink_id) {}
+
+  // Called when ViewTransition identified by `transition_token` has had its
+  // Save directive fulfilled.
+  virtual void OnViewTransitionSaved(
+      const blink::ViewTransitionToken& transition_token) {}
 };
 
 }  // namespace viz

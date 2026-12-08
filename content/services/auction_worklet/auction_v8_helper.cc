@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "content/services/auction_worklet/auction_v8_helper.h"
 
 #include <limits>
@@ -15,14 +10,12 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/functional/callback.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/not_fatal_until.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -393,6 +386,9 @@ v8::Local<v8::Context> AuctionV8Helper::CreateContext(
   auto result =
       context->Global()->Delete(context, CreateStringFromLiteral("Date"));
   DCHECK(!result.IsNothing());
+  auto result2 =
+      context->Global()->Delete(context, CreateStringFromLiteral("Temporal"));
+  DCHECK(!result2.IsNothing());
   return context;
 }
 
@@ -561,8 +557,8 @@ v8::MaybeLocal<v8::UnboundScript> AuctionV8Helper::Compile(
   auto result = v8::ScriptCompiler::CompileUnboundScript(
       v8_isolate, &script_source, compile_options);
   if (try_catch.HasCaught()) {
-    error_out = FormatExceptionMessage(v8_isolate->GetCurrentContext(),
-                                       try_catch.Message());
+    error_out = FormatExceptionMessage(
+        v8_isolate, v8_isolate->GetCurrentContext(), try_catch.Message());
   }
 
   DCHECK(!cached_data || (script_source.GetCachedData() &&
@@ -633,7 +629,7 @@ AuctionV8Helper::Result AuctionV8Helper::RunScript(
     TimeLimit* script_timeout,
     std::vector<std::string>& error_out) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_EQ(isolate(), context->GetIsolate());
+  DCHECK_EQ(isolate(), v8::Isolate::GetCurrent());
 
   std::string script_name = FormatScriptName(script);
   DebugContextScope maybe_debug(inspector(), context, debug_id, script_name);
@@ -658,7 +654,8 @@ AuctionV8Helper::Result AuctionV8Helper::RunScript(
   }
 
   if (try_catch.HasCaught()) {
-    error_out.push_back(FormatExceptionMessage(context, try_catch.Message()));
+    error_out.push_back(
+        FormatExceptionMessage(isolate(), context, try_catch.Message()));
     return Result::kFailure;
   }
 
@@ -679,7 +676,7 @@ AuctionV8Helper::Result AuctionV8Helper::CallFunction(
     v8::MaybeLocal<v8::Value>& value_out,
     std::vector<std::string>& error_out) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_EQ(isolate(), context->GetIsolate());
+  DCHECK_EQ(isolate(), v8::Isolate::GetCurrent());
 
   value_out = v8::MaybeLocal<v8::Value>();
   DebugContextScope maybe_debug(inspector(), context, debug_id, script_name);
@@ -730,7 +727,8 @@ AuctionV8Helper::Result AuctionV8Helper::CallFunction(
     return Result::kTimeout;
   }
   if (try_catch.HasCaught()) {
-    error_out.push_back(FormatExceptionMessage(context, try_catch.Message()));
+    error_out.push_back(
+        FormatExceptionMessage(isolate(), context, try_catch.Message()));
     return Result::kFailure;
   }
   value_out = func_result;
@@ -765,7 +763,7 @@ int AuctionV8Helper::AllocContextGroupId() {
     int candidate = ++last_context_group_id_;
     DCHECK_GT(candidate, 0);
 
-    if (!base::Contains(resume_callbacks_, candidate)) {
+    if (!resume_callbacks_.contains(candidate)) {
       resume_callbacks_.emplace(candidate, base::OnceClosure());
       return candidate;
     }
@@ -777,7 +775,7 @@ void AuctionV8Helper::SetResumeCallback(int context_group_id,
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   base::AutoLock hold_lock(context_groups_lock_);
   auto it = resume_callbacks_.find(context_group_id);
-  CHECK(it != resume_callbacks_.end(), base::NotFatalUntil::M130);
+  CHECK(it != resume_callbacks_.end());
   DCHECK(it->second.is_null());
   it->second = std::move(resume_callback);
 }
@@ -918,20 +916,20 @@ void AuctionV8Helper::CreateIsolate() {
 
 // static
 std::string AuctionV8Helper::FormatExceptionMessage(
+    v8::Isolate* isolate,
     v8::Local<v8::Context> context,
     v8::Local<v8::Message> message) {
   if (message.IsEmpty()) {
     return "Unknown exception.";
-  } else {
-    v8::Isolate* isolate = message->GetIsolate();
-    int line_num;
-    return base::StrCat(
-        {FormatValue(isolate, message->GetScriptResourceName()),
-         !context.IsEmpty() && message->GetLineNumber(context).To(&line_num)
-             ? std::string(":") + base::NumberToString(line_num)
-             : std::string(),
-         " ", FormatValue(isolate, message->Get()), "."});
   }
+
+  int line_num;
+  return base::StrCat(
+      {FormatValue(isolate, message->GetScriptResourceName()),
+       !context.IsEmpty() && message->GetLineNumber(context).To(&line_num)
+           ? std::string(":") + base::NumberToString(line_num)
+           : std::string(),
+       " ", FormatValue(isolate, message->Get()), "."});
 }
 
 // static

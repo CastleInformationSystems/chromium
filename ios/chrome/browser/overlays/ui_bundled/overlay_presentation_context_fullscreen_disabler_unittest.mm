@@ -8,19 +8,21 @@
 
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request.h"
+#import "ios/chrome/browser/overlays/model/public/overlay_request_config.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue.h"
 #import "ios/chrome/browser/overlays/model/test/fake_overlay_presentation_context.h"
-#import "ios/chrome/browser/overlays/model/test/overlay_test_macros.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
+#import "ios/chrome/browser/web/model/web_view_proxy/web_view_proxy_tab_helper.h"
 #import "ios/chrome/test/scoped_key_window.h"
-#import "ios/web/common/crw_web_view_content_view.h"
+#import "ios/web/common/crw_obscured_insets_controller.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "ios/web/public/ui/crw_web_view_proxy.h"
 #import "ios/web/public/ui/crw_web_view_scroll_view_proxy.h"
+#import "ios/web/web_state/crw_web_view.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
 
@@ -28,7 +30,7 @@ namespace {
 // The modality used in tests.
 const OverlayModality kModality = OverlayModality::kWebContentArea;
 // Request config used in tests.
-DEFINE_TEST_OVERLAY_REQUEST_CONFIG(kConfig);
+DEFINE_STATELESS_OVERLAY_REQUEST_CONFIG(kConfig);
 }  // namespace
 
 // Test fixture for OverlayPresentationContextFullscreenDisabler.
@@ -37,21 +39,20 @@ class OverlayPresentationContextFullscreenDisablerTest : public PlatformTest {
   OverlayPresentationContextFullscreenDisablerTest() {
     profile_ = TestProfileIOS::Builder().Build();
     browser_ = std::make_unique<TestBrowser>(profile_.get());
+    FullscreenController::CreateForBrowser(browser_.get());
 
     disabler_ = std::make_unique<OverlayContainerFullscreenDisabler>(
         browser_.get(), kModality);
-    web_view_ =
-        [[WKWebView alloc] initWithFrame:scoped_window_.Get().bounds
-                           configuration:[[WKWebViewConfiguration alloc] init]];
-    content_view_ = [[CRWWebViewContentView alloc]
-        initWithWebView:web_view_
-             scrollView:web_view_.scrollView
-        fullscreenState:CrFullscreenState::kNotInFullScreen];
+    web_view_ = [[CRWWebView alloc]
+        initWithFrame:scoped_window_.Get().bounds
+        configuration:[[WKWebViewConfiguration alloc] init]];
+    content_view_ = [[UIView alloc] init];
     // Set up the fake presentation context so OverlayPresenterObserver
     // callbacks are sent.
     overlay_presenter()->SetPresentationContext(&presentation_context_);
 
     auto web_state = std::make_unique<web::FakeWebState>();
+    WebViewProxyTabHelper::CreateForWebState(web_state.get());
     web_state->SetView(content_view_);
     CRWWebViewScrollViewProxy* scroll_view_proxy =
         [[CRWWebViewScrollViewProxy alloc] init];
@@ -87,8 +88,8 @@ class OverlayPresentationContextFullscreenDisablerTest : public PlatformTest {
   std::unique_ptr<OverlayContainerFullscreenDisabler> disabler_;
   FakeOverlayPresentationContext presentation_context_;
   ScopedKeyWindow scoped_window_;
-  WKWebView* web_view_ = nil;
-  CRWWebViewContentView* content_view_ = nil;
+  CRWWebView* web_view_ = nil;
+  UIView* content_view_ = nil;
 };
 
 // Tests that OverlayPresentationContextFullscreenDisabler disables fullscreen

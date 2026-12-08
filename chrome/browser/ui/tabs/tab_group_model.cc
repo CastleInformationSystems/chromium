@@ -10,16 +10,13 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/types/pass_key.h"
-#include "chrome/browser/ui/tabs/tab_group.h"
-#include "chrome/browser/ui/tabs/tab_group_controller.h"
 #include "components/tab_groups/tab_group_color.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
+#include "components/tabs/public/tab_group.h"
 
-TabGroupModel::TabGroupModel(TabGroupController* controller)
-    : controller_(controller) {}
+TabGroupModel::TabGroupModel() = default;
 
 TabGroupModel::~TabGroupModel() = default;
 
@@ -30,30 +27,50 @@ void TabGroupModel::AddTabGroup(TabGroup* group, base::PassKey<TabStripModel>) {
   CHECK(!ContainsTabGroup(group->id()));
   group_ids_.emplace_back(group->id());
   groups_[group->id()] = group;
-  group->set_controller(controller_, base::PassKey<TabGroupModel>());
+  group_ids_by_activity_.emplace_front(group->id());
 }
 
 bool TabGroupModel::ContainsTabGroup(const tab_groups::TabGroupId& id) const {
-  return base::Contains(groups_, id);
+  return groups_.contains(id);
 }
 
 TabGroup* TabGroupModel::GetTabGroup(const tab_groups::TabGroupId& id) const {
-  CHECK(ContainsTabGroup(id), base::NotFatalUntil::M127);
+  CHECK(ContainsTabGroup(id));
   return groups_.find(id)->second.get();
 }
 
 void TabGroupModel::RemoveTabGroup(const tab_groups::TabGroupId& id,
                                    base::PassKey<TabStripModel>) {
   CHECK(ContainsTabGroup(id));
-  // TODO(397754004): Set the controller for the group to nullptr. This might
-  // break callers that try to query any group related information of remove
-  // notification from tabstripmodel.
   std::erase(group_ids_, id);
   groups_.erase(id);
+  group_ids_by_activity_.remove(id);
 }
 
 std::vector<tab_groups::TabGroupId> TabGroupModel::ListTabGroups() const {
   return group_ids_;
+}
+
+std::optional<tab_groups::TabGroupId> TabGroupModel::GetMostRecentTabGroupId()
+    const {
+  if (group_ids_by_activity_.empty()) {
+    return std::nullopt;
+  } else {
+    return {group_ids_by_activity_.front()};
+  }
+}
+
+void TabGroupModel::OnTabGroupActivated(const tab_groups::TabGroupId& id,
+                                        base::PassKey<TabStripModel>) {
+  // This group was activated so we have to  push it to the front
+  CHECK(ContainsTabGroup(id));
+
+  if (group_ids_by_activity_.front() == id) {
+    return;
+  }
+
+  group_ids_by_activity_.remove(id);
+  group_ids_by_activity_.emplace_front(id);
 }
 
 tab_groups::TabGroupColorId TabGroupModel::GetNextColor(

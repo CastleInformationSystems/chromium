@@ -24,4 +24,9 @@ found in the LICENSE file.
              lines. -->
         <attr name="singleLine" format="boolean" />
     </declare-styleable>
+
+    <declare-styleable name="ChromeExpandableSwitchPreference">
+        <!-- The layout resource ID to inflate into the expanded area. -->
+        <attr name="expandedContentLayout" format="reference" />
+    </declare-styleable>
 </resources>

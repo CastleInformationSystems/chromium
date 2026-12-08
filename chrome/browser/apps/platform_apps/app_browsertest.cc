@@ -9,7 +9,6 @@
 #include "apps/launcher.h"
 #include "base/auto_reset.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
@@ -21,10 +20,8 @@
 #include "base/threading/thread_restrictions.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
-#include "chrome/browser/apps/app_service/app_launch_params.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
-#include "chrome/browser/apps/app_service/browser_app_launcher.h"
 #include "chrome/browser/apps/app_service/launch_utils.h"
 #include "chrome/browser/apps/platform_apps/app_browsertest_util.h"
 #include "chrome/browser/devtools/devtools_window.h"
@@ -46,6 +43,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
+#include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/devtools_agent_host.h"
@@ -75,11 +73,11 @@
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/apps/app_service/chrome_app_deprecation/chrome_app_deprecation.h"
 #include "chrome/browser/ash/login/test/local_state_mixin.h"
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chromeos/components/kiosk/kiosk_test_utils.h"
+#include "chrome/browser/ash/test/kiosk_app_logged_in_browser_test_mixin.h"
 #include "chromeos/dbus/power/fake_power_manager_client.h"
-#include "components/user_manager/scoped_user_manager.h"
+#include "components/user_manager/user_manager.h"
 #endif
 
 #if BUILDFLAG(ENABLE_PRINT_PREVIEW)
@@ -109,7 +107,9 @@ class PlatformAppContextMenu : public RenderViewContextMenu {
  public:
   PlatformAppContextMenu(content::RenderFrameHost& render_frame_host,
                          const content::ContextMenuParams& params)
-      : RenderViewContextMenu(render_frame_host, params) {}
+      : RenderViewContextMenu(render_frame_host,
+                              params,
+                              /*is_paste_enabled=*/false) {}
 
   bool HasCommandWithId(int command_id) {
     return menu_model_.GetIndexOfCommandId(command_id).has_value();
@@ -243,8 +243,7 @@ class PlatformAppWithFileBrowserTest : public PlatformAppBrowserTest {
     params.command_line = command_line;
     params.current_directory = test_data_dir_;
     apps::AppServiceProxyFactory::GetForProfile(browser()->profile())
-        ->BrowserAppLauncher()
-        ->LaunchAppWithParamsForTesting(std::move(params));
+        ->LaunchAppWithParams(std::move(params));
 
     if (!catcher.GetNextResult()) {
       message_ = catcher.message();
@@ -340,8 +339,19 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest, AppWithContextMenu) {
 }
 
 IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest, InstalledAppWithContextMenu) {
+  const Extension* extension = InstallPlatformApp("context_menu");
+  ASSERT_TRUE(extension);
+#if BUILDFLAG(IS_CHROMEOS)
+  apps::chrome_app_deprecation::ScopedAddAppToAllowlistForTesting allowlist(
+      extension->id());
+#endif
+
   ExtensionTestMessageListener launched_listener("Launched");
-  InstallAndLaunchPlatformApp("context_menu");
+  {
+    content::CreateAndLoadWebContentsObserver app_loaded_observer;
+    LaunchPlatformApp(extension);
+    app_loaded_observer.Wait();
+  }
 
   // Wait for the extension to tell us it's initialized its context menus and
   // launched a window.
@@ -482,7 +492,7 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest,
             observer.tabs()[kExpectedNumberOfTabs - 2]->GetURL());
 }
 
-// Failing on some Win and Linux buildbots.  See crbug.com/354425.
+// Failing on some Win and Linux buildbots.  See crbug.com/41095977.
 // TODO(crbug.com/40846460): Fix flakiness on macOS and re-enable this test.
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
     BUILDFLAG(IS_MAC)
@@ -557,7 +567,7 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest, DISABLED_Isolation) {
       << message_;
 }
 
-// See crbug.com/248441
+// See crbug.com/40321301
 #if BUILDFLAG(IS_WIN)
 #define MAYBE_ExtensionWindowingApis DISABLED_ExtensionWindowingApis
 #else
@@ -819,12 +829,6 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest, OpenLink) {
   ASSERT_EQ(2, browser()->tab_strip_model()->count());
 }
 
-IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest, MutationEventsDisabled) {
-  ASSERT_TRUE(RunExtensionTest("platform_apps/mutation_events",
-                               {.launch_as_platform_app = true}))
-      << message_;
-}
-
 // This appears to be unreliable.
 // TODO(stevenjb): Investigate and enable
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
@@ -929,13 +933,16 @@ void MAYBE_PlatformAppDevToolsBrowserTest::RunTestWithDevTools(const char* name,
     CloseAppWindow(window);
     ASSERT_FALSE(GetFirstAppWindow());
 
+#if BUILDFLAG(IS_CHROMEOS)
+    apps::chrome_app_deprecation::ScopedAddAppToAllowlistForTesting allowlist(
+        extension->id());
+#endif
+
     // Relaunch the app and get a new AppWindow.
     content::CreateAndLoadWebContentsObserver app_loaded_observer(
         /*num_expected_contents=*/2);
-
     apps::AppServiceProxyFactory::GetForProfile(browser()->profile())
-        ->BrowserAppLauncher()
-        ->LaunchAppWithParamsForTesting(apps::AppLaunchParams(
+        ->LaunchAppWithParams(apps::AppLaunchParams(
             extension->id(), apps::LaunchContainer::kLaunchContainerNone,
             WindowOpenDisposition::NEW_WINDOW, apps::LaunchSource::kFromTest));
     app_loaded_observer.Wait();
@@ -1123,8 +1130,7 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest,
 
   ExtensionTestMessageListener launched_listener("Launched");
   apps::AppServiceProxyFactory::GetForProfile(browser()->profile())
-      ->BrowserAppLauncher()
-      ->LaunchAppWithParamsForTesting(apps::AppLaunchParams(
+      ->LaunchAppWithParams(apps::AppLaunchParams(
           extension->id(), apps::LaunchContainer::kLaunchContainerNone,
           WindowOpenDisposition::NEW_WINDOW, apps::LaunchSource::kFromTest));
 
@@ -1147,8 +1153,7 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest, PRE_ComponentAppBackgroundPage) {
 
   ExtensionTestMessageListener launched_listener("Launched");
   apps::AppServiceProxyFactory::GetForProfile(browser()->profile())
-      ->BrowserAppLauncher()
-      ->LaunchAppWithParamsForTesting(apps::AppLaunchParams(
+      ->LaunchAppWithParams(apps::AppLaunchParams(
           extension->id(), apps::LaunchContainer::kLaunchContainerNone,
           WindowOpenDisposition::NEW_WINDOW, apps::LaunchSource::kFromTest));
 
@@ -1184,15 +1189,14 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest, ComponentAppBackgroundPage) {
 
   ExtensionTestMessageListener launched_listener("Launched");
   apps::AppServiceProxyFactory::GetForProfile(browser()->profile())
-      ->BrowserAppLauncher()
-      ->LaunchAppWithParamsForTesting(apps::AppLaunchParams(
+      ->LaunchAppWithParams(apps::AppLaunchParams(
           extension->id(), apps::LaunchContainer::kLaunchContainerNone,
           WindowOpenDisposition::NEW_WINDOW, apps::LaunchSource::kFromTest));
 
   ASSERT_TRUE(launched_listener.WaitUntilSatisfied());
 }
 
-// Disabled due to flakiness. http://crbug.com/468609
+// Disabled due to flakiness. http://crbug.com/41163518
 IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest,
                        DISABLED_ComponentExtensionRuntimeReload) {
   // Ensure that we wait until the background page is run (to register the
@@ -1209,8 +1213,7 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest,
   {
     ExtensionTestMessageListener launched_listener("Launched");
     apps::AppServiceProxyFactory::GetForProfile(browser()->profile())
-        ->BrowserAppLauncher()
-        ->LaunchAppWithParamsForTesting(apps::AppLaunchParams(
+        ->LaunchAppWithParams(apps::AppLaunchParams(
             extension->id(), apps::LaunchContainer::kLaunchContainerNone,
             WindowOpenDisposition::NEW_WINDOW, apps::LaunchSource::kFromTest));
     ASSERT_TRUE(launched_listener.WaitUntilSatisfied());
@@ -1238,7 +1241,7 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest, Messaging) {
 }
 
 // This test depends on focus and so needs to be in interactive_ui_tests.
-// http://crbug.com/227041
+// http://crbug.com/41004007
 IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest, DISABLED_WebContentsHasFocus) {
   LoadAndLaunchPlatformApp("minimal", "Launched");
 
@@ -1260,7 +1263,7 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest,
   print_observer.WaitUntilPreviewIsReady();
 }
 
-// This test verifies that http://crbug.com/297179 is fixed.
+// This test verifies that http://crbug.com/40334084 is fixed.
 IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest,
                        DISABLED_ClosingWindowWhilePrintingShouldNotCrash) {
   printing::TestPrintPreviewObserver print_observer(/*wait_for_loaded=*/false);
@@ -1299,7 +1302,7 @@ class PlatformAppIncognitoBrowserTest : public PlatformAppBrowserTest,
   std::set<std::string> opener_app_ids_;
 };
 
-// Seen to fail repeatedly; crbug.com/774011.
+// Seen to fail repeatedly; crbug.com/41349411.
 IN_PROC_BROWSER_TEST_F(PlatformAppIncognitoBrowserTest,
                        DISABLED_IncognitoComponentApp) {
   // Get the file manager app.
@@ -1330,7 +1333,7 @@ IN_PROC_BROWSER_TEST_F(PlatformAppIncognitoBrowserTest,
                                    true /* prefer_container */),
                apps::LaunchSource::kFromTest);
 
-  while (!base::Contains(opener_app_ids_, file_manager->id())) {
+  while (!opener_app_ids_.contains(file_manager->id())) {
     content::RunAllPendingInMessageLoop();
   }
 }
@@ -1338,6 +1341,8 @@ IN_PROC_BROWSER_TEST_F(PlatformAppIncognitoBrowserTest,
 class RestartKioskDeviceTest : public PlatformAppBrowserTest,
                                public ash::LocalStateMixin::Delegate {
  public:
+  RestartKioskDeviceTest() { set_chromeos_user_ = false; }
+
   void SetUpLocalState() override {
     // Until EnterKioskSession is called, the setup and the test run in a
     // regular user session. Marking another user as the owner prevents the
@@ -1347,9 +1352,6 @@ class RestartKioskDeviceTest : public PlatformAppBrowserTest,
   }
 
   void SetUpOnMainThread() override {
-    user_manager_.Reset(std::make_unique<ash::FakeChromeUserManager>());
-    chromeos::SetUpFakeKioskSession();
-
     PlatformAppBrowserTest::SetUpOnMainThread();
     // Disable "faked" shutdown of Chrome if the OS was supposed to restart.
     // The fakes this test injects would cause it to crash.
@@ -1359,11 +1361,6 @@ class RestartKioskDeviceTest : public PlatformAppBrowserTest,
     fake_power_manager_client->set_restart_callback(base::DoNothing());
   }
 
-  void TearDownOnMainThread() override {
-    PlatformAppBrowserTest::TearDownOnMainThread();
-    user_manager_.Reset();
-  }
-
  protected:
   static int num_request_restart_calls() {
     return chromeos::FakePowerManagerClient::Get()->num_request_restart_calls();
@@ -1371,8 +1368,8 @@ class RestartKioskDeviceTest : public PlatformAppBrowserTest,
 
  private:
   ash::LocalStateMixin local_state_mixin_{&mixin_host_, this};
-  user_manager::TypedScopedUserManager<ash::FakeChromeUserManager>
-      user_manager_;
+  ash::KioskAppLoggedInBrowserTestMixin login_mixin_{&mixin_host_,
+                                                     "kiosk-app-account"};
 };
 
 // Tests that chrome.runtime.restart would request device restart in
@@ -1439,6 +1436,10 @@ IN_PROC_BROWSER_TEST_F(PlatformAppBrowserTest, AppsIgnoreDefaultZoom) {
   // that would have been delivered to the app renderer and back for zoom have
   // made it through.
   ExtensionTestMessageListener launched_listener("Launched");
+#if BUILDFLAG(IS_CHROMEOS)
+  apps::chrome_app_deprecation::ScopedAddAppToAllowlistForTesting allowlist(
+      extension->id());
+#endif
   LaunchPlatformApp(extension);
   EXPECT_TRUE(launched_listener.WaitUntilSatisfied());
 

@@ -9,6 +9,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.assertThat;
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.hasItem;
 import static org.hamcrest.Matchers.not;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -45,18 +46,21 @@ import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.mockito.InOrder;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
 import org.mockito.invocation.InvocationOnMock;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.mockito.stubbing.Answer;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
-import org.robolectric.annotation.LooperMode;
 
 import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.task.PostTask;
+import org.chromium.base.task.TaskTraits;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.chrome.browser.firstrun.FirstRunStatus;
 import org.chromium.chrome.browser.init.AsyncInitTaskRunner;
@@ -68,10 +72,10 @@ import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.test.util.browser.signin.AccountManagerTestRule;
 import org.chromium.components.prefs.PrefService;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
-import org.chromium.components.signin.test.util.FakeAccountManagerFacade;
+import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.sync.internal.SyncPrefNames;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.user_prefs.UserPrefsJni;
@@ -95,8 +99,8 @@ import java.util.stream.Collectors;
         shadows = {
             ChromeBackupAgentTest.BackupManagerShadow.class,
         })
-@LooperMode(LooperMode.Mode.INSTRUMENTATION_TEST)
 public class ChromeBackupAgentTest {
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Rule public TemporaryFolder mTempDir = new TemporaryFolder();
 
     /** Shadow to allow counting of dataChanged calls. */
@@ -133,9 +137,7 @@ public class ChromeBackupAgentTest {
     private AsyncInitTaskRunner mTaskRunner;
     private boolean mIsAccountManaged;
 
-    private final CoreAccountInfo mAccountInfo =
-            CoreAccountInfo.createFromEmailAndGaiaId(
-                    "user1", FakeAccountManagerFacade.toGaiaId("user1"));
+    private final AccountInfo mAccountInfo = TestAccounts.ACCOUNT1;
 
     private static final String SHARED_PREF_NOT_BACKED_UP = "shared_pref_not_backed_up";
     private static final String NATIVE_PREF_NOT_BACKED_UP = "native_pref_not_backed_up";
@@ -143,18 +145,18 @@ public class ChromeBackupAgentTest {
     private static final int BACKUP_BOOL_PREF_COUNT =
             new BoolPrefBackupSerializer().getAllowlistedPrefs().size()
                     + ChromeBackupAgentImpl.BACKUP_ANDROID_BOOL_PREFS.length;
-    // The 2 additional preferences are: the syncing account and the signed-in account.
+    // The 1 additional preference is the signed-in account.
     private static final int BACKUP_PREF_COUNT =
             ChromeBackupAgentImpl.NATIVE_PREFS_SERIALIZERS.stream()
                             .mapToInt(serializer -> serializer.getAllowlistedPrefs().size())
                             .sum()
                     + ChromeBackupAgentImpl.BACKUP_ANDROID_BOOL_PREFS.length
-                    + 2;
+                    + 1;
     // Number of preferences that default to true in the test, see setUpPrefsToBackup().
     private static final int DEFAULT_TRUE_BOOL_PREF_COUNT = 2;
 
     // Mutable map containing boolean preferences names and their values for the fake backup.
-    private Map<String, Boolean> mNativeBoolPrefBackupValues =
+    private final Map<String, Boolean> mNativeBoolPrefBackupValues =
             new BoolPrefBackupSerializer()
                     .getAllowlistedPrefs().stream()
                             .collect(Collectors.toMap(identity(), pref -> false));
@@ -172,7 +174,6 @@ public class ChromeBackupAgentTest {
         // but ChromeBackupAgentImpl is agnostic to that. The focus of these tests is making sure
         // that all the allowlisted prefs are backed up, and none other.
         editor.putBoolean(ChromePreferenceKeys.FIRST_RUN_FLOW_COMPLETE, true);
-        editor.putBoolean(ChromePreferenceKeys.FIRST_RUN_CACHED_TOS_ACCEPTED, false);
         editor.putBoolean(ChromePreferenceKeys.FIRST_RUN_LIGHTWEIGHT_FLOW_COMPLETE, false);
         editor.putBoolean(ChromePreferenceKeys.PRIVACY_METRICS_REPORTING_PERMITTED_BY_USER, false);
         editor.putBoolean(
@@ -198,7 +199,6 @@ public class ChromeBackupAgentTest {
                             }
                         });
 
-        MockitoAnnotations.initMocks(this);
         ProfileManager.setLastUsedProfileForTesting(mProfile);
         ChromeBackupAgentImplJni.setInstanceForTesting(mChromeBackupAgentJniMock);
         DictPrefBackupSerializerJni.setInstanceForTesting(mDictPrefBackupSerializerJniMock);
@@ -209,7 +209,6 @@ public class ChromeBackupAgentTest {
         IdentityServicesProvider identityServicesProvider = mock(IdentityServicesProvider.class);
         IdentityServicesProvider.setInstanceForTests(identityServicesProvider);
         when(identityServicesProvider.getIdentityManager(any())).thenReturn(mIdentityManagerMock);
-        when(mIdentityManagerMock.getPrimaryAccountInfo(ConsentLevel.SYNC)).thenReturn(null);
         when(identityServicesProvider.getSigninManager(any())).thenReturn(mSigninManager);
         doAnswer(
                         (invocation) -> {
@@ -249,115 +248,6 @@ public class ChromeBackupAgentTest {
     }
 
     /**
-     * Test method for {@link ChromeBackupAgent#onBackup} testing first backup with a syncing
-     * account.
-     */
-    @Test
-    public void testOnBackup_firstBackup_syncing() throws IOException, ClassNotFoundException {
-        // Mock the backup data.
-        BackupDataOutput backupData = mock(BackupDataOutput.class);
-
-        // Set up some preferences to back up.
-        SharedPreferences prefs = ContextUtils.getAppSharedPreferences();
-        setUpPrefsToBackup(prefs);
-
-        File stateFile = mTempDir.newFile();
-        try (ParcelFileDescriptor newState =
-                ParcelFileDescriptor.open(stateFile, ParcelFileDescriptor.MODE_WRITE_ONLY)) {
-            // Run the test function.
-            mAgent.onBackup(null, backupData, newState);
-        }
-
-        // Check that the right things were written to the backup
-        verify(backupData).writeEntityHeader("native." + SyncPrefNames.SYNC_PASSWORDS, 1);
-        byte[] accountSettingsPrefBytes =
-                ApiCompatibilityUtils.getBytesUtf8(ACCOUNT_SETTINGS_PREF_VALUE);
-        verify(backupData)
-                .writeEntityHeader(
-                        "NativeJsonDict." + SyncPrefNames.SELECTED_TYPES_PER_ACCOUNT,
-                        accountSettingsPrefBytes.length);
-        verify(backupData)
-                .writeEntityHeader(
-                        "AndroidDefault." + ChromePreferenceKeys.FIRST_RUN_FLOW_COMPLETE, 1);
-        verify(backupData)
-                .writeEntityHeader(
-                        "AndroidDefault." + ChromePreferenceKeys.FIRST_RUN_CACHED_TOS_ACCEPTED, 1);
-        verify(backupData)
-                .writeEntityHeader(
-                        "AndroidDefault."
-                                + ChromePreferenceKeys.FIRST_RUN_LIGHTWEIGHT_FLOW_COMPLETE,
-                        1);
-        verify(backupData)
-                .writeEntityHeader(
-                        "AndroidDefault."
-                                + ChromePreferenceKeys.PRIVACY_METRICS_REPORTING_PERMITTED_BY_USER,
-                        1);
-
-        verify(backupData, times(DEFAULT_TRUE_BOOL_PREF_COUNT)).writeEntityData(new byte[] {1}, 1);
-        verify(backupData, times(BACKUP_BOOL_PREF_COUNT - DEFAULT_TRUE_BOOL_PREF_COUNT))
-                .writeEntityData(new byte[] {0}, 1);
-        byte[] unameBytes = ApiCompatibilityUtils.getBytesUtf8(mAccountInfo.getEmail());
-        verify(backupData)
-                .writeEntityHeader(
-                        "AndroidDefault." + ChromeBackupAgentImpl.SYNCING_ACCOUNT_KEY,
-                        unameBytes.length);
-        verify(backupData).writeEntityData(unameBytes, unameBytes.length);
-        byte[] uidBytes = ApiCompatibilityUtils.getBytesUtf8(mAccountInfo.getGaiaId().toString());
-        verify(backupData)
-                .writeEntityHeader(
-                        "AndroidDefault." + ChromeBackupAgentImpl.SIGNED_IN_ACCOUNT_ID_KEY,
-                        uidBytes.length);
-        verify(backupData).writeEntityData(uidBytes, uidBytes.length);
-
-        verify(backupData, times(0))
-                .writeEntityHeader(eq("AndroidDefault." + SHARED_PREF_NOT_BACKED_UP), anyInt());
-
-        // Check that the state was saved correctly.
-        try (ObjectInputStream newStateStream =
-                new ObjectInputStream(new FileInputStream(stateFile))) {
-            ArrayList<String> names = (ArrayList<String>) newStateStream.readObject();
-            assertThat(names.size(), equalTo(BACKUP_PREF_COUNT));
-            assertThat(names, hasItem("native." + SyncPrefNames.SYNC_PASSWORDS));
-            assertThat(
-                    names, hasItem("NativeJsonDict." + SyncPrefNames.SELECTED_TYPES_PER_ACCOUNT));
-            assertThat(
-                    names,
-                    hasItem("AndroidDefault." + ChromePreferenceKeys.FIRST_RUN_FLOW_COMPLETE));
-            assertThat(
-                    names,
-                    hasItem(
-                            "AndroidDefault."
-                                    + ChromePreferenceKeys.FIRST_RUN_CACHED_TOS_ACCEPTED));
-            assertThat(
-                    names,
-                    hasItem(
-                            "AndroidDefault."
-                                    + ChromePreferenceKeys.FIRST_RUN_LIGHTWEIGHT_FLOW_COMPLETE));
-            assertThat(
-                    names,
-                    hasItem(
-                            "AndroidDefault."
-                                    + ChromePreferenceKeys
-                                            .PRIVACY_METRICS_REPORTING_PERMITTED_BY_USER));
-            assertThat(
-                    names, hasItem("AndroidDefault." + ChromeBackupAgentImpl.SYNCING_ACCOUNT_KEY));
-            assertThat(
-                    names,
-                    hasItem("AndroidDefault." + ChromeBackupAgentImpl.SIGNED_IN_ACCOUNT_ID_KEY));
-            ArrayList<byte[]> values = (ArrayList<byte[]>) newStateStream.readObject();
-            assertThat(values.size(), equalTo(BACKUP_PREF_COUNT));
-            assertThat(values, hasItem(unameBytes));
-            assertThat(values, hasItem(uidBytes));
-            assertThat(values, hasItem(accountSettingsPrefBytes));
-            assertThat(values, hasItem(new byte[] {0}));
-            assertThat(values, hasItem(new byte[] {1}));
-
-            // Make sure that there are no extra objects.
-            assertThat(newStateStream.available(), equalTo(0));
-        }
-    }
-
-    /**
      * Test method for {@link ChromeBackupAgent#onBackup} testing first backup with a signed-in only
      * user.
      */
@@ -370,7 +260,6 @@ public class ChromeBackupAgentTest {
         // Set up some preferences to back up.
         SharedPreferences prefs = ContextUtils.getAppSharedPreferences();
         setUpPrefsToBackup(prefs);
-        doReturn(null).when(mIdentityManagerMock).getPrimaryAccountInfo(ConsentLevel.SYNC);
 
         File stateFile = mTempDir.newFile();
         try (ParcelFileDescriptor newState =
@@ -390,9 +279,6 @@ public class ChromeBackupAgentTest {
         verify(backupData)
                 .writeEntityHeader(
                         "AndroidDefault." + ChromePreferenceKeys.FIRST_RUN_FLOW_COMPLETE, 1);
-        verify(backupData)
-                .writeEntityHeader(
-                        "AndroidDefault." + ChromePreferenceKeys.FIRST_RUN_CACHED_TOS_ACCEPTED, 1);
         verify(backupData)
                 .writeEntityHeader(
                         "AndroidDefault."
@@ -437,11 +323,6 @@ public class ChromeBackupAgentTest {
                     names,
                     hasItem(
                             "AndroidDefault."
-                                    + ChromePreferenceKeys.FIRST_RUN_CACHED_TOS_ACCEPTED));
-            assertThat(
-                    names,
-                    hasItem(
-                            "AndroidDefault."
                                     + ChromePreferenceKeys.FIRST_RUN_LIGHTWEIGHT_FLOW_COMPLETE));
             assertThat(
                     names,
@@ -449,8 +330,6 @@ public class ChromeBackupAgentTest {
                             "AndroidDefault."
                                     + ChromePreferenceKeys
                                             .PRIVACY_METRICS_REPORTING_PERMITTED_BY_USER));
-            assertThat(
-                    names, hasItem("AndroidDefault." + ChromeBackupAgentImpl.SYNCING_ACCOUNT_KEY));
             assertThat(
                     names,
                     hasItem("AndroidDefault." + ChromeBackupAgentImpl.SIGNED_IN_ACCOUNT_ID_KEY));
@@ -655,7 +534,7 @@ public class ChromeBackupAgentTest {
 
         when(backupData.getKey())
                 .thenAnswer(
-                        new Answer<String>() {
+                        new Answer<>() {
                             private int mPos;
 
                             @Override
@@ -666,7 +545,7 @@ public class ChromeBackupAgentTest {
 
         when(backupData.getDataSize())
                 .thenAnswer(
-                        new Answer<Integer>() {
+                        new Answer<>() {
                             private int mPos;
 
                             @Override
@@ -677,7 +556,7 @@ public class ChromeBackupAgentTest {
 
         when(backupData.readEntityData(any(byte[].class), anyInt(), anyInt()))
                 .thenAnswer(
-                        new Answer<Integer>() {
+                        new Answer<>() {
                             private int mPos;
 
                             @Override
@@ -692,7 +571,7 @@ public class ChromeBackupAgentTest {
 
         when(backupData.readNextHeader())
                 .thenAnswer(
-                        new Answer<Boolean>() {
+                        new Answer<>() {
                             private int mPos;
 
                             @Override
@@ -829,7 +708,7 @@ public class ChromeBackupAgentTest {
     public void testOnRestore_withSyncUserAndAccountSettings() throws IOException {
         executeNormalRestoreAndCheckPrefs(
                 /* withSyncingUser= */ true,
-                /* withSignedInUser= */ false,
+                /* withSignedInUser= */ true,
                 /* withAccountSettings= */ true);
 
         verifyRestoreFinishWithSignin();
@@ -860,7 +739,7 @@ public class ChromeBackupAgentTest {
         mNativeBoolPrefBackupValues.put(SyncPrefNames.SYNC_KEEP_EVERYTHING_SYNCED, true);
         executeNormalRestoreAndCheckPrefs(
                 /* withSyncingUser= */ true,
-                /* withSignedInUser= */ false,
+                /* withSignedInUser= */ true,
                 /* withAccountSettings= */ true);
 
         verifyRestoreFinishWithSignin();
@@ -887,7 +766,7 @@ public class ChromeBackupAgentTest {
                 ParcelFileDescriptor.open(
                         mTempDir.newFile(), ParcelFileDescriptor.MODE_WRITE_ONLY)) {
             // Triggers a restore.
-            mAgent.onRestore(backupData, 0, newState);
+            onRestore(backupData, 0, newState);
         }
 
         SharedPreferences prefs = ContextUtils.getAppSharedPreferences();
@@ -924,7 +803,7 @@ public class ChromeBackupAgentTest {
                 ParcelFileDescriptor.open(
                         mTempDir.newFile(), ParcelFileDescriptor.MODE_WRITE_ONLY)) {
             // Do a restore.
-            mAgent.onRestore(backupData, 0, newState);
+            onRestore(backupData, 0, newState);
         }
 
         // Verify that the restore is not done since no valid account can be signed-in.
@@ -958,7 +837,7 @@ public class ChromeBackupAgentTest {
                 ParcelFileDescriptor.open(
                         mTempDir.newFile(), ParcelFileDescriptor.MODE_WRITE_ONLY)) {
             // Do a restore.
-            mAgent.onRestore(backupData, 0, newState);
+            onRestore(backupData, 0, newState);
         }
         SharedPreferences prefs = ContextUtils.getAppSharedPreferences();
         assertFalse(prefs.contains(ChromePreferenceKeys.FIRST_RUN_FLOW_COMPLETE));
@@ -983,7 +862,7 @@ public class ChromeBackupAgentTest {
                 ParcelFileDescriptor.open(
                         mTempDir.newFile(), ParcelFileDescriptor.MODE_WRITE_ONLY)) {
             // Do a restore.
-            mAgent.onRestore(backupData, 0, newState);
+            onRestore(backupData, 0, newState);
         }
         SharedPreferences prefs = ContextUtils.getAppSharedPreferences();
         assertTrue(prefs.contains(ChromePreferenceKeys.FIRST_RUN_FLOW_COMPLETE));
@@ -992,6 +871,31 @@ public class ChromeBackupAgentTest {
         assertThat(
                 ChromeBackupAgentImpl.getRestoreStatus(),
                 equalTo(ChromeBackupAgentImpl.RestoreStatus.RESTORE_AFTER_FIRST_RUN));
+    }
+
+    /**
+     * Test method for {@link ChromeBackupAgent#onRestore}. The backup contains the previously
+     * signed-in user only. An account is already signed-in.
+     */
+    @Test
+    public void testOnRestore_alreadySignedIn() throws IOException {
+        BackupDataInput backupData =
+                createMockBackupData(
+                        /* hasSyncingUser= */ false,
+                        /* hasSignedInUser= */ true,
+                        /* hasAccountSettings= */ true);
+        mAccountManagerTestRule.addAccount(mAccountInfo);
+        doReturn(true).when(mIdentityManagerMock).hasPrimaryAccount(anyInt());
+
+        try (ParcelFileDescriptor newState =
+                ParcelFileDescriptor.open(
+                        mTempDir.newFile(), ParcelFileDescriptor.MODE_WRITE_ONLY)) {
+            onRestore(backupData, 0, newState);
+        }
+
+        assertEquals(
+                ChromeBackupAgentImpl.RestoreStatus.ALREADY_SIGNED_IN,
+                ChromeBackupAgentImpl.getRestoreStatus());
     }
 
     /** Test of {@link ChromeBackupAgent#getRestoreStatus} */
@@ -1077,12 +981,12 @@ public class ChromeBackupAgentTest {
                         /* hasSyncingUser= */ withSyncingUser,
                         /* hasSignedInUser= */ withSignedInUser,
                         /* hasAccountSettings= */ withAccountSettings);
-        mAccountManagerTestRule.addAccount(mAccountInfo.getEmail());
+        mAccountManagerTestRule.addAccount(mAccountInfo);
 
         try (ParcelFileDescriptor newState =
                 ParcelFileDescriptor.open(
                         mTempDir.newFile(), ParcelFileDescriptor.MODE_WRITE_ONLY)) {
-            mAgent.onRestore(backupData, 0, newState);
+            onRestore(backupData, 0, newState);
         }
         SharedPreferences prefs = ContextUtils.getAppSharedPreferences();
         assertTrue(prefs.getBoolean(ChromePreferenceKeys.FIRST_RUN_FLOW_COMPLETE, false));
@@ -1158,5 +1062,19 @@ public class ChromeBackupAgentTest {
         // Verify that the account is not recorded to trigger the sign-in & sync flow later.
         SharedPreferences prefs = ContextUtils.getAppSharedPreferences();
         assertFalse(prefs.contains(ChromePreferenceKeys.BACKUP_FLOW_SIGNIN_ACCOUNT_NAME));
+    }
+
+    private void onRestore(
+            BackupDataInput data, int appVersionCode, ParcelFileDescriptor newState) {
+        PostTask.postTask(
+                TaskTraits.USER_BLOCKING,
+                () -> {
+                    try {
+                        mAgent.onRestore(data, appVersionCode, newState);
+                    } catch (IOException e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+        RobolectricUtil.runAllBackgroundAndUiAllowBlocking();
     }
 }

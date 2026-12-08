@@ -11,6 +11,8 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "build/build_config.h"
+#include "device/fido/public/fido_constants.h"
+#include "mojo/public/mojom/base/values.mojom-blink.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/sms/webotp_constants.h"
@@ -18,6 +20,8 @@
 #include "third_party/blink/public/mojom/credentialmanagement/credential_type_flags.mojom-blink.h"
 #include "third_party/blink/public/mojom/payments/secure_payment_confirmation_service.mojom-blink.h"
 #include "third_party/blink/public/mojom/sms/webotp_service.mojom-blink.h"
+#include "third_party/blink/public/platform/platform.h"
+#include "third_party/blink/public/platform/web_v8_value_converter.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_arraybuffer_arraybufferview.h"
@@ -88,10 +92,6 @@
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 
-#if BUILDFLAG(IS_ANDROID)
-#include "third_party/blink/renderer/bindings/modules/v8/v8_public_key_credential_rp_entity.h"
-#endif
-
 namespace blink {
 
 namespace {
@@ -104,10 +104,10 @@ using mojom::blink::CredentialInfo;
 using mojom::blink::CredentialInfoPtr;
 using mojom::blink::CredentialManagerError;
 using mojom::blink::CredentialMediationRequirement;
-using mojom::blink::PaymentCredentialInstrument;
 using mojom::blink::WebAuthnDOMExceptionDetailsPtr;
 using MojoPublicKeyCredentialCreationOptions =
     mojom::blink::PublicKeyCredentialCreationOptions;
+using mojom::blink::GetCredentialOptions;
 using mojom::blink::MakeCredentialAuthenticatorResponsePtr;
 using MojoPublicKeyCredentialRequestOptions =
     mojom::blink::PublicKeyCredentialRequestOptions;
@@ -474,7 +474,7 @@ void OnRequestToken(std::unique_ptr<ScopedPromiseResolver> scoped_resolver,
                     const CredentialRequestOptions* options,
                     RequestTokenStatus status,
                     const std::optional<KURL>& selected_idp_config_url,
-                    const WTF::String& token,
+                    std::optional<base::Value> token_value,
                     mojom::blink::TokenErrorPtr error,
                     bool is_auto_selected) {
   auto* resolver =
@@ -512,8 +512,22 @@ void OnRequestToken(std::unique_ptr<ScopedPromiseResolver> scoped_resolver,
     }
     case RequestTokenStatus::kSuccess: {
       CHECK(selected_idp_config_url);
+      CHECK(token_value);
+
+      auto* script_state = resolver->GetScriptState();
+      ScriptState::Scope script_state_scope(script_state);
+
+      ScriptValue token_script_value;
+
+      // Create WebV8ValueConverter and convert base::Value to v8::Value
+      auto converter = Platform::Current()->CreateWebV8ValueConverter();
+      v8::Local<v8::Value> v8_value =
+          converter->ToV8Value(*token_value, script_state->GetContext());
+      token_script_value = ScriptValue(script_state->GetIsolate(), v8_value);
+
       IdentityCredential* credential = IdentityCredential::Create(
-          token, is_auto_selected, *selected_idp_config_url);
+          token_script_value, is_auto_selected, *selected_idp_config_url);
+
       resolver->Resolve(credential);
       return;
     }
@@ -541,6 +555,8 @@ void OnPreventSilentAccessComplete(
 
 void OnGetComplete(std::unique_ptr<ScopedPromiseResolver> scoped_resolver,
                    RequiredOriginType required_origin_type,
+                   Mediation mediation,
+
                    CredentialManagerError error,
                    CredentialInfoPtr credential_info) {
   auto* resolver =
@@ -549,12 +565,20 @@ void OnGetComplete(std::unique_ptr<ScopedPromiseResolver> scoped_resolver,
   AssertSecurityRequirementsBeforeResponse(resolver, required_origin_type);
   if (error != CredentialManagerError::SUCCESS) {
     DCHECK(!credential_info);
+    if (mediation == Mediation::IMMEDIATE) {
+      UseCounter::Count(resolver->GetExecutionContext(),
+                        WebFeature::kCredentialsGetImmediateMediationFailure);
+    }
     resolver->Reject(CredentialManagerErrorToDOMException(error));
     return;
   }
   DCHECK(credential_info);
   UseCounter::Count(resolver->GetExecutionContext(),
                     WebFeature::kCredentialManagerGetReturnedCredential);
+  if (mediation == Mediation::IMMEDIATE) {
+    UseCounter::Count(resolver->GetExecutionContext(),
+                      WebFeature::kCredentialsGetImmediateMediationPasswordSuccess);
+  }
   resolver->Resolve(mojo::ConvertTo<Credential*>(std::move(credential_info)));
 }
 
@@ -645,8 +669,6 @@ void OnMakePublicKeyCredentialComplete(
     extension_outputs->setCredBlob(credential->cred_blob);
   }
   if (credential->echo_large_blob) {
-    DCHECK(
-        RuntimeEnabledFeatures::WebAuthenticationLargeBlobExtensionEnabled());
     AuthenticationExtensionsLargeBlobOutputs* large_blob_outputs =
         AuthenticationExtensionsLargeBlobOutputs::Create();
     large_blob_outputs->setSupported(credential->supports_large_blob);
@@ -711,7 +733,7 @@ void OnMakePublicKeyCredentialWithPaymentExtensionComplete(
     std::unique_ptr<ScopedAbortState> scoped_abort_state,
     FrameOrWorkerScheduler::SchedulingAffectingFeatureHandle feature_handle,
     const String& rp_id_for_payment_extension,
-    const WTF::Vector<uint8_t>& user_id_for_payment_extension,
+    const Vector<uint8_t>& user_id_for_payment_extension,
     AuthenticatorStatus status,
     MakeCredentialAuthenticatorResponsePtr credential,
     WebAuthnDOMExceptionDetailsPtr dom_exception_details) {
@@ -742,10 +764,10 @@ void OnMakePublicKeyCredentialWithPaymentExtensionComplete(
   spc_service->StorePaymentCredential(
       std::move(credential_id), rp_id_for_payment_extension,
       std::move(user_id_for_payment_extension),
-      WTF::BindOnce(&OnSaveCredentialIdForPaymentExtension,
-                    std::make_unique<ScopedPromiseResolver>(resolver),
-                    std::move(scoped_abort_state), std::move(feature_handle),
-                    std::move(credential)));
+      BindOnce(&OnSaveCredentialIdForPaymentExtension,
+               std::make_unique<ScopedPromiseResolver>(resolver),
+               std::move(scoped_abort_state), std::move(feature_handle),
+               std::move(credential)));
 }
 
 void OnGetAssertionComplete(
@@ -772,6 +794,9 @@ void OnGetAssertionComplete(
     if (mediation == Mediation::CONDITIONAL) {
       UseCounter::Count(resolver->GetExecutionContext(),
                         WebFeature::kWebAuthnConditionalUiGetSuccess);
+    } else if (mediation == Mediation::IMMEDIATE) {
+      UseCounter::Count(resolver->GetExecutionContext(),
+                        WebFeature::kCredentialsGetImmediateMediationPublicKeySuccess);
     }
 
     auto* authenticator_response =
@@ -795,6 +820,10 @@ void OnGetAssertionComplete(
         authenticator_response, credential->authenticator_attachment,
         extension_outputs));
     return;
+  }
+  if (mediation == Mediation::IMMEDIATE) {
+    UseCounter::Count(resolver->GetExecutionContext(),
+                      WebFeature::kCredentialsGetImmediateMediationFailure);
   }
   DCHECK(!credential);
   AbortSignal* signal =
@@ -832,7 +861,7 @@ void OnAuthenticatorGetCredentialComplete(
   auto password_response =
       std::move(get_credential_response->get_password_response());
   OnGetComplete(std::move(scoped_resolver), RequiredOriginType::kSecure,
-                CredentialManagerError::SUCCESS, std::move(password_response));
+                mediation, CredentialManagerError::SUCCESS, std::move(password_response));
 }
 
 void OnSmsReceive(ScriptPromiseResolver<IDLNullable<Credential>>* resolver,
@@ -892,26 +921,6 @@ bool IsPaymentExtensionValid(const CredentialCreationOptions* options,
     return true;
   }
 
-  // TODO(crbug.com/1512245): Remove this check in favour of the validation in
-  // |AuthenticationCredentialsContainer::create|, which throws a
-  // NotAllowedError rather than a SecurityError like the SPC spec currently
-  // requires.
-  if (!RuntimeEnabledFeatures::
-          WebAuthenticationAlignErrorTypeForPaymentCredentialCreateEnabled() &&
-      !IsSameSecurityOriginWithAncestors(
-          To<LocalDOMWindow>(resolver->GetExecutionContext())->GetFrame())) {
-    bool has_user_activation = LocalFrame::ConsumeTransientUserActivation(
-        To<LocalDOMWindow>(resolver->GetExecutionContext())->GetFrame(),
-        UserActivationUpdateSource::kRenderer);
-    if (!has_user_activation) {
-      resolver->Reject(MakeGarbageCollected<DOMException>(
-          DOMExceptionCode::kSecurityError,
-          "A user activation is required to create a credential in a "
-          "cross-origin iframe."));
-      return false;
-    }
-  }
-
   const auto* context = resolver->GetExecutionContext();
   DCHECK(RuntimeEnabledFeatures::SecurePaymentConfirmationEnabled(context));
 
@@ -963,10 +972,9 @@ bool IsPaymentExtensionValid(const CredentialCreationOptions* options,
 
 const char* validatePRFInputs(
     const blink::AuthenticationExtensionsPRFValues& values) {
-  constexpr size_t kMaxInputSize = 256;
-  if (DOMArrayPiece(values.first()).ByteLength() > kMaxInputSize ||
-      (values.hasSecond() &&
-       DOMArrayPiece(values.second()).ByteLength() > kMaxInputSize)) {
+  if (DOMArrayPiece(values.first()).ByteLength() > device::kMaxPRFInputSize ||
+      (values.hasSecond() && DOMArrayPiece(values.second()).ByteLength() >
+                                 device::kMaxPRFInputSize)) {
     return "'prf' extension contains excessively large input";
   }
   return nullptr;
@@ -1014,9 +1022,9 @@ const char* validateGetPublicKeyCredentialPRFExtension(
 
   if (prf.hasEvalByCredential()) {
     for (const auto& pair : prf.evalByCredential()) {
-      Vector<char> cred_id;
+      Vector<uint8_t> cred_id;
       if (!pair.first.Is8Bit() ||
-          !WTF::Base64UnpaddedURLDecode(pair.first, cred_id)) {
+          !Base64UnpaddedUrlDecode(pair.first, cred_id)) {
         return "'prf' extension contains invalid base64url data in "
                "'evalByCredential'";
       }
@@ -1036,6 +1044,79 @@ const char* validateGetPublicKeyCredentialPRFExtension(
     }
   }
   return nullptr;
+}
+
+void EmitImmediateUiModeUseCounters(ExecutionContext* context,
+                                    const CredentialRequestOptions* options) {
+  CHECK(options->hasUiMode() &&
+        options->uiMode() == V8CredentialUiModeRequirement::Enum::kImmediate);
+  if (options->hasPublicKey() && options->password()) {
+    UseCounter::Count(
+        context,
+        WebFeature::kCredentialsGetImmediateMediationWithWebAuthnAndPasswords);
+  } else if (options->hasPublicKey()) {
+    UseCounter::Count(
+        context, WebFeature::kCredentialsGetImmediateMediationWithWebAuthnOnly);
+  } else if (options->password()) {
+    UseCounter::Count(
+        context,
+        WebFeature::kCredentialsGetImmediateMediationWithPasswordsOnly);
+  }
+}
+
+bool IsImmediateGetRequest(const ExecutionContext& context,
+                           const CredentialRequestOptions& options) {
+  if (RuntimeEnabledFeatures::WebAuthenticationImmediateGetEnabled(&context) &&
+      options.hasUiMode() &&
+      options.uiMode() == V8CredentialUiModeRequirement::Enum::kImmediate) {
+    return true;
+  }
+  return false;
+}
+
+enum class WebAuthenticationResidentKeyRequirement {
+  // LINT.IfChange(WebAuthenticationResidentKeyRequirement)
+  kUnspecified = 0,
+  kRkDiscouraged = 1,
+  kRkPreferred = 2,
+  kRkRequired = 3,
+  kRequireRkTrue = 4,
+  kRequireRkFalse = 5,
+  kRkUnknown = 6,
+
+  kMaxValue = kRkUnknown,
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/webauthn/enums.xml:WebAuthenticationResidentKeyRequirement)
+};
+
+WebAuthenticationResidentKeyRequirement GetResidentKeyRequirementForLogging(
+    PublicKeyCredentialCreationOptions* public_key) {
+  if (public_key->hasAuthenticatorSelection()) {
+    const auto* authenticator_selection = public_key->authenticatorSelection();
+    if (authenticator_selection->hasResidentKey()) {
+      if (authenticator_selection->residentKey() == "discouraged") {
+        return WebAuthenticationResidentKeyRequirement::kRkDiscouraged;
+      } else if (authenticator_selection->residentKey() == "preferred") {
+        return WebAuthenticationResidentKeyRequirement::kRkPreferred;
+      } else if (authenticator_selection->residentKey() == "required") {
+        return WebAuthenticationResidentKeyRequirement::kRkRequired;
+      } else {
+        return WebAuthenticationResidentKeyRequirement::kRkUnknown;
+      }
+    } else if (authenticator_selection->hasRequireResidentKey()) {
+      if (authenticator_selection->requireResidentKey()) {
+        return WebAuthenticationResidentKeyRequirement::kRequireRkTrue;
+      } else {
+        return WebAuthenticationResidentKeyRequirement::kRequireRkFalse;
+      }
+    }
+  }
+  return WebAuthenticationResidentKeyRequirement::kUnspecified;
+}
+
+void LogResidentKeyRequirement(PublicKeyCredentialCreationOptions* public_key) {
+  base::UmaHistogramEnumeration(
+      "WebAuthentication.MakeCredential.ResidentKeyRequirement",
+      GetResidentKeyRequirementForLogging(public_key));
 }
 
 }  // namespace
@@ -1208,7 +1289,7 @@ DOMException* AuthenticatorStatusToDOMException(
           "to the credential manager.");
     case AuthenticatorStatus::IMMEDIATE_NOT_FOUND:
       return MakeGarbageCollected<DOMException>(
-          DOMExceptionCode::kNotFoundError,
+          DOMExceptionCode::kNotAllowedError,
           "No immediate discoverable credentials are found.");
   }
   return nullptr;
@@ -1309,8 +1390,7 @@ ScriptPromise<IDLNullable<Credential>> AuthenticationCredentialsContainer::get(
   if (RuntimeEnabledFeatures::WebIdentityDigitalCredentialsEnabled(
           resolver->GetExecutionContext()) &&
       IsDigitalIdentityCredentialType(*options)) {
-    DiscoverDigitalIdentityCredentialFromExternalSource(resolver, *options,
-                                                        exception_state);
+    DiscoverDigitalIdentityCredentialFromExternalSource(resolver, *options);
     return promise;
   }
 
@@ -1351,9 +1431,6 @@ ScriptPromise<IDLNullable<Credential>> AuthenticationCredentialsContainer::get(
     return promise;
   }
 
-  uint32_t requested_credential_types =
-      static_cast<int>(mojom::blink::CredentialTypeFlags::kNone);
-
   // TODO(cbiesinger): Consider removing the hasIdentity() check after FedCM
   // ships. Before then, it is useful for RPs to pass both identity and
   // federated while transitioning from the older to the new API.
@@ -1361,235 +1438,21 @@ ScriptPromise<IDLNullable<Credential>> AuthenticationCredentialsContainer::get(
       options->federated()->providers().size() > 0 && !options->hasIdentity()) {
     UseCounter::Count(
         context, WebFeature::kCredentialManagerGetLegacyFederatedCredential);
-    requested_credential_types |=
-        static_cast<int>(mojom::blink::CredentialTypeFlags::kFederated);
-  }
-
-  if (options->hasPublicKey()) {
-    requested_credential_types |=
-        static_cast<int>(mojom::blink::CredentialTypeFlags::kPublicKey);
   }
 
   if (options->hasPassword() && options->password()) {
     UseCounter::Count(context,
                       WebFeature::kCredentialManagerGetPasswordCredential);
-    requested_credential_types |=
-        static_cast<int>(mojom::blink::CredentialTypeFlags::kPassword);
-  }
-
-  bool ambient_request_enabled = false;
-  if (RuntimeEnabledFeatures::WebAuthenticationAmbientEnabled() &&
-      options->hasPublicKey() && options->hasPassword() &&
-      options->password() && options->mediation() == "conditional") {
-    // TODO(crbug.com/358119268): For prototyping we allow this for all
-    // conditionally-mediated requests that contain both credential types. This
-    // will change.
-    ambient_request_enabled = true;
-
-    // Unsupported ambient credential types:
-    if (options->hasOtp() || options->hasIdentity() ||
-        (options->publicKey()->hasExtensions() &&
-         options->publicKey()->extensions()->hasPayment()) ||
-        options->hasFederated()) {
-      resolver->Reject(MakeGarbageCollected<DOMException>(
-          DOMExceptionCode::kNotSupportedError,
-          "Unsupported combination of credential types requested."));
-      return promise;
-    }
   }
 
   if (options->hasPublicKey()) {
-    UseCounter::Count(context,
-                      WebFeature::kCredentialManagerGetPublicKeyCredential);
-
-#if BUILDFLAG(IS_ANDROID)
-    if (options->publicKey()->hasExtensions() &&
-        options->publicKey()->extensions()->hasUvm()) {
-      UseCounter::Count(context, WebFeature::kCredentialManagerGetWithUVM);
-    }
-#endif
-
-    if (options->publicKey()->hasChallenge() &&
-        !IsArrayBufferOrViewBelowSizeLimit(options->publicKey()->challenge())) {
-      resolver->Reject(DOMException::Create(
-          "The `challenge` attribute exceeds the maximum allowed size.",
-          "RangeError"));
-      return promise;
-    }
-
-    if (!IsCredentialDescriptorListBelowSizeLimit(
-            options->publicKey()->allowCredentials())) {
-      resolver->Reject(
-          DOMException::Create("The `allowCredentials` attribute exceeds the "
-                               "maximum allowed size (64).",
-                               "RangeError"));
-      return promise;
-    }
-
-    if (options->publicKey()->hasExtensions()) {
-      if (options->publicKey()->extensions()->hasAppid()) {
-        const auto& appid = options->publicKey()->extensions()->appid();
-        if (!appid.empty()) {
-          KURL appid_url(appid);
-          if (!appid_url.IsValid()) {
-            resolver->Reject(MakeGarbageCollected<DOMException>(
-                DOMExceptionCode::kSyntaxError,
-                "The `appid` extension value is neither "
-                "empty/null nor a valid URL"));
-            return promise;
-          }
-        }
-      }
-      if (options->publicKey()->extensions()->credProps()) {
-        resolver->Reject(MakeGarbageCollected<DOMException>(
-            DOMExceptionCode::kNotSupportedError,
-            "The 'credProps' extension is only valid when creating "
-            "a credential"));
-        return promise;
-      }
-      if (options->publicKey()->extensions()->hasLargeBlob()) {
-        DCHECK(RuntimeEnabledFeatures::
-                   WebAuthenticationLargeBlobExtensionEnabled());
-        if (options->publicKey()->extensions()->largeBlob()->hasSupport()) {
-          resolver->Reject(MakeGarbageCollected<DOMException>(
-              DOMExceptionCode::kNotSupportedError,
-              "The 'largeBlob' extension's 'support' parameter is only valid "
-              "when creating a credential"));
-          return promise;
-        }
-        if (options->publicKey()->extensions()->largeBlob()->hasWrite()) {
-          const size_t write_size =
-              DOMArrayPiece(
-                  options->publicKey()->extensions()->largeBlob()->write())
-                  .ByteLength();
-          if (write_size > kMaxLargeBlobSize) {
-            resolver->Reject(MakeGarbageCollected<DOMException>(
-                DOMExceptionCode::kNotSupportedError,
-                "The 'largeBlob' extension's 'write' parameter exceeds the "
-                "maximum allowed size (2kb)"));
-            return promise;
-          }
-        }
-      }
-      if (options->publicKey()->extensions()->hasPrf()) {
-        if (options->publicKey()->extensions()->prf()->hasEvalByCredential() &&
-            options->publicKey()->allowCredentials().empty()) {
-          resolver->Reject(MakeGarbageCollected<DOMException>(
-              DOMExceptionCode::kNotSupportedError,
-              "'prf' extension has 'evalByCredential' with an empty allow "
-              "list"));
-          return promise;
-        }
-
-        const char* error = validateGetPublicKeyCredentialPRFExtension(
-            *options->publicKey()->extensions()->prf(),
-            options->publicKey()->allowCredentials());
-        if (error != nullptr) {
-          resolver->Reject(MakeGarbageCollected<DOMException>(
-              DOMExceptionCode::kSyntaxError, error));
-          return promise;
-        }
-
-        // Prohibiting uv=preferred is omitted. See
-        // https://github.com/w3c/webauthn/pull/1836.
-      }
-      if (RuntimeEnabledFeatures::SecurePaymentConfirmationEnabled(context) &&
-          options->publicKey()->extensions()->hasPayment()) {
-        resolver->Reject(MakeGarbageCollected<DOMException>(
-            DOMExceptionCode::kNotAllowedError,
-            "The 'payment' extension is only valid when creating a "
-            "credential"));
-        return promise;
-      }
-    }
-
-    if (options->publicKey()->hasUserVerification() &&
-        !mojo::ConvertTo<
-            std::optional<mojom::blink::UserVerificationRequirement>>(
-            options->publicKey()->userVerification())) {
-      resolver->GetExecutionContext()->AddConsoleMessage(
-          MakeGarbageCollected<ConsoleMessage>(
-              mojom::blink::ConsoleMessageSource::kJavaScript,
-              mojom::blink::ConsoleMessageLevel::kWarning,
-              "Ignoring unknown publicKey.userVerification value"));
-    }
-
-    std::unique_ptr<ScopedAbortState> scoped_abort_state = nullptr;
-    if (auto* signal = options->getSignalOr(nullptr)) {
-      auto* handle = signal->AddAlgorithm(
-          MakeGarbageCollected<PublicKeyRequestAbortAlgorithm>(script_state));
-      scoped_abort_state = std::make_unique<ScopedAbortState>(signal, handle);
-    }
-
-    Mediation mediation = Mediation::MODAL;
-    if (options->mediation() == "conditional") {
-      UseCounter::Count(context, WebFeature::kWebAuthnConditionalUiGet);
-      CredentialMetrics::From(script_state).RecordWebAuthnConditionalUiCall();
-      mediation = Mediation::CONDITIONAL;
-    } else if (options->mediation() == "immediate") {
-      if (RuntimeEnabledFeatures::WebAuthenticationImmediateGetEnabled()) {
-        mediation = Mediation::IMMEDIATE;
-      } else {
-        resolver->Reject(MakeGarbageCollected<DOMException>(
-            DOMExceptionCode::kNotSupportedError, "Not implemented"));
-        return promise;
-      }
-    }
-    if (mediation == Mediation::IMMEDIATE) {
-      if (!options->publicKey()->allowCredentials().empty()) {
-        resolver->Reject(MakeGarbageCollected<DOMException>(
-            DOMExceptionCode::kNotAllowedError,
-            "An allowCredentials is not allowed with immediate mediation."));
-        return promise;
-      }
-      if (!LocalFrame::ConsumeTransientUserActivation(
-              To<LocalDOMWindow>(resolver->GetExecutionContext())->GetFrame(),
-              UserActivationUpdateSource::kRenderer)) {
-        resolver->Reject(MakeGarbageCollected<DOMException>(
-            DOMExceptionCode::kNotAllowedError,
-            "A user activation is required to request immediate credentials."));
-        return promise;
-      }
-    }
-    auto mojo_options =
-        MojoPublicKeyCredentialRequestOptions::From(*options->publicKey());
-    if (mojo_options) {
-      mojo_options->mediation = mediation;
-      if (!mojo_options->relying_party_id) {
-        mojo_options->relying_party_id = context->GetSecurityOrigin()->Domain();
-      }
-      mojo_options->requested_credential_type_flags =
-          requested_credential_types;
-      auto* authenticator =
-          CredentialManagerProxy::From(script_state)->Authenticator();
-      authenticator->GetCredential(
-          std::move(mojo_options),
-          WTF::BindOnce(
-              &OnAuthenticatorGetCredentialComplete,
-              std::make_unique<ScopedPromiseResolver>(resolver),
-              std::move(scoped_abort_state),
-              RuntimeEnabledFeatures::
-                      WebAuthenticationNewBfCacheHandlingBlinkEnabled()
-                  ? ExecutionContext::From(script_state)
-                        ->GetScheduler()
-                        ->RegisterFeature(
-                            SchedulingPolicy::Feature::kWebAuthentication,
-                            SchedulingPolicy::DisableBackForwardCache())
-                  : FrameOrWorkerScheduler::SchedulingAffectingFeatureHandle(),
-              mediation));
-    } else {
-      resolver->Reject(MakeGarbageCollected<DOMException>(
-          DOMExceptionCode::kNotSupportedError,
-          "Required parameters missing in 'options.publicKey'."));
-      return promise;
-    }
-    if (!ambient_request_enabled) {
-      return promise;
-    }
+    ForwardRequestToAuthenticator(script_state, resolver, options);
+    return promise;
   }
 
   if (options->hasOtp() && options->otp()->hasTransport()) {
-    if (!options->otp()->transport().Contains("sms")) {
+    if (!options->otp()->transport().Contains(
+            V8OTPCredentialTransportType::Enum::kSms)) {
       resolver->Reject(MakeGarbageCollected<DOMException>(
           DOMExceptionCode::kNotSupportedError,
           "Unsupported transport type for OTP Credentials"));
@@ -1606,8 +1469,8 @@ ScriptPromise<IDLNullable<Credential>> AuthenticationCredentialsContainer::get(
     auto* webotp_service =
         CredentialManagerProxy::From(script_state)->WebOTPService();
     webotp_service->Receive(
-        WTF::BindOnce(&OnSmsReceive, WrapPersistent(resolver),
-                      std::move(scoped_abort_state), base::TimeTicks::Now()));
+        blink::BindOnce(&OnSmsReceive, WrapPersistent(resolver),
+                        std::move(scoped_abort_state), base::TimeTicks::Now()));
 
     UseCounter::Count(context, WebFeature::kWebOTP);
     return promise;
@@ -1621,43 +1484,66 @@ ScriptPromise<IDLNullable<Credential>> AuthenticationCredentialsContainer::get(
   Vector<KURL> providers;
   if (options->hasFederated() && options->federated()->hasProviders()) {
     for (const auto& provider : options->federated()->providers()) {
-      KURL url = KURL(NullURL(), provider);
+      KURL url = KURL(NullUrl(), provider);
       if (url.IsValid()) {
         providers.push_back(std::move(url));
       }
     }
   }
   CredentialMediationRequirement requirement;
-  if (!ambient_request_enabled && options->mediation() == "conditional") {
+  if (options->mediation() ==
+      V8CredentialMediationRequirement::Enum::kConditional) {
     resolver->Reject(MakeGarbageCollected<DOMException>(
         DOMExceptionCode::kNotSupportedError,
         "Conditional mediation is not supported for this credential type"));
     return promise;
   }
-  if (options->mediation() == "silent") {
-    UseCounter::Count(context,
-                      WebFeature::kCredentialManagerGetMediationSilent);
-    requirement = CredentialMediationRequirement::kSilent;
-  } else if (options->mediation() == "optional") {
-    UseCounter::Count(context,
-                      WebFeature::kCredentialManagerGetMediationOptional);
-    requirement = CredentialMediationRequirement::kOptional;
-  } else if (options->mediation() == "required") {
-    UseCounter::Count(context,
-                      WebFeature::kCredentialManagerGetMediationRequired);
-    requirement = CredentialMediationRequirement::kRequired;
-  } else {
-    CHECK_EQ("conditional", options->mediation());
-    requirement = CredentialMediationRequirement::kRequired;
+  if (IsImmediateGetRequest(*context, *options)) {
+    if (options->password()) {
+      if (RuntimeEnabledFeatures::
+              AuthenticatorPasswordsOnlyImmediateRequestsEnabled(context)) {
+        ForwardRequestToAuthenticator(script_state, resolver, options);
+        return promise;
+      }
+      resolver->Reject(MakeGarbageCollected<DOMException>(
+          DOMExceptionCode::kNotSupportedError,
+          "Immediate mediation is not yet implemented for requests that do "
+          "not accept PublicKeyCredential. An Immediate request for "
+          "passwords must also include a request for passkeys."));
+    } else {
+      resolver->Reject(MakeGarbageCollected<DOMException>(
+          DOMExceptionCode::kNotSupportedError,
+          "Immediate mediation is not supported for this credential type"));
+    }
+    return promise;
+  }
+  switch (options->mediation().AsEnum()) {
+    case V8CredentialMediationRequirement::Enum::kSilent:
+      UseCounter::Count(context,
+                        WebFeature::kCredentialManagerGetMediationSilent);
+      requirement = CredentialMediationRequirement::kSilent;
+      break;
+    case V8CredentialMediationRequirement::Enum::kOptional:
+      UseCounter::Count(context,
+                        WebFeature::kCredentialManagerGetMediationOptional);
+      requirement = CredentialMediationRequirement::kOptional;
+      break;
+    case V8CredentialMediationRequirement::Enum::kRequired:
+      UseCounter::Count(context,
+                        WebFeature::kCredentialManagerGetMediationRequired);
+      requirement = CredentialMediationRequirement::kRequired;
+      break;
+    case V8CredentialMediationRequirement::Enum::kConditional:
+      NOTREACHED();
   }
 
   auto* credential_manager =
       CredentialManagerProxy::From(script_state)->CredentialManager();
   credential_manager->Get(
-      requirement, requested_credential_types, std::move(providers),
-      WTF::BindOnce(&OnGetComplete,
-                    std::make_unique<ScopedPromiseResolver>(resolver),
-                    required_origin_type));
+      requirement, options->password(), std::move(providers),
+      BindOnce(&OnGetComplete,
+               std::make_unique<ScopedPromiseResolver>(resolver),
+               required_origin_type, Mediation::MODAL));
 
   return promise;
 }
@@ -1715,8 +1601,8 @@ ScriptPromise<Credential> AuthenticationCredentialsContainer::store(
 
   credential_manager->Store(
       CredentialInfo::From(credential),
-      WTF::BindOnce(&OnStoreComplete,
-                    std::make_unique<ScopedPromiseResolver>(resolver)));
+      BindOnce(&OnStoreComplete,
+               std::make_unique<ScopedPromiseResolver>(resolver)));
 
   return promise;
 }
@@ -1737,11 +1623,15 @@ AuthenticationCredentialsContainer::create(
           script_state);
   auto promise = resolver->Promise();
 
+  if (options->hasSignal() && options->signal()->aborted()) {
+    resolver->Reject(options->signal()->reason(script_state));
+    return promise;
+  }
+
   if (RuntimeEnabledFeatures::WebIdentityDigitalCredentialsCreationEnabled(
           resolver->GetExecutionContext()) &&
       IsDigitalIdentityCredentialType(*options)) {
-    CreateDigitalIdentityCredentialInExternalSource(resolver, *options,
-                                                    exception_state);
+    CreateDigitalIdentityCredentialInExternalSource(resolver, *options);
     return promise;
   }
 
@@ -1772,21 +1662,29 @@ AuthenticationCredentialsContainer::create(
   if (options->hasPassword()) {
     UseCounter::Count(resolver->GetExecutionContext(),
                       WebFeature::kCredentialManagerCreatePasswordCredential);
-    resolver->Resolve(
+    auto* password_credentials =
         options->password()->IsPasswordCredentialData()
             ? PasswordCredential::Create(
                   options->password()->GetAsPasswordCredentialData(),
                   exception_state)
             : PasswordCredential::Create(
-                  options->password()->GetAsHTMLFormElement(),
-                  exception_state));
+                  options->password()->GetAsHTMLFormElement(), exception_state);
+    if (exception_state.HadException()) [[unlikely]] {
+      return {};
+    }
+    resolver->Resolve(password_credentials);
     return promise;
   }
   if (options->hasFederated()) {
     UseCounter::Count(resolver->GetExecutionContext(),
                       WebFeature::kCredentialManagerCreateFederatedCredential);
-    resolver->Resolve(
-        FederatedCredential::Create(options->federated(), exception_state));
+    auto* federated_credentials =
+        FederatedCredential::Create(options->federated(), exception_state);
+    if (exception_state.HadException()) [[unlikely]] {
+      return {};
+    }
+
+    resolver->Resolve(federated_credentials);
     return promise;
   }
   DCHECK(options->hasPublicKey());
@@ -1849,13 +1747,6 @@ AuthenticationCredentialsContainer::create(
         }
       }
     }
-    if (options->publicKey()->extensions()->hasCableAuthentication()) {
-      resolver->Reject(MakeGarbageCollected<DOMException>(
-          DOMExceptionCode::kNotSupportedError,
-          "The 'cableAuthentication' extension is only valid when requesting "
-          "an assertion"));
-      return promise;
-    }
     if (options->publicKey()->extensions()->hasLargeBlob()) {
       if (options->publicKey()->extensions()->largeBlob()->hasRead()) {
         resolver->Reject(MakeGarbageCollected<DOMException>(
@@ -1890,17 +1781,8 @@ AuthenticationCredentialsContainer::create(
   // In the case of create() in a cross-origin iframe, the spec requires that
   // the caller must have transient user activation (which is consumed).
   // https://w3c.github.io/webauthn/#sctn-createCredential, step 2.
-  //
-  // TODO(crbug.com/1512245): This check should be used for payment credentials
-  // as well, but currently the SPC spec expects a SecurityError rather than
-  // NotAllowedError.
-  bool has_payment_extension = options->publicKey()->hasExtensions() &&
-                               options->publicKey()->extensions()->hasPayment();
   if (!IsSameSecurityOriginWithAncestors(
-          To<LocalDOMWindow>(resolver->GetExecutionContext())->GetFrame()) &&
-      (RuntimeEnabledFeatures::
-           WebAuthenticationAlignErrorTypeForPaymentCredentialCreateEnabled() ||
-       !has_payment_extension)) {
+          To<LocalDOMWindow>(resolver->GetExecutionContext())->GetFrame())) {
     bool has_user_activation = LocalFrame::ConsumeTransientUserActivation(
         To<LocalDOMWindow>(resolver->GetExecutionContext())->GetFrame(),
         UserActivationUpdateSource::kRenderer);
@@ -1915,10 +1797,6 @@ AuthenticationCredentialsContainer::create(
 
   std::unique_ptr<ScopedAbortState> scoped_abort_state = nullptr;
   if (auto* signal = options->getSignalOr(nullptr)) {
-    if (signal->aborted()) {
-      resolver->Reject(signal->reason(script_state));
-      return promise;
-    }
     auto* handle = signal->AddAlgorithm(
         MakeGarbageCollected<PublicKeyRequestAbortAlgorithm>(script_state));
     scoped_abort_state = std::make_unique<ScopedAbortState>(signal, handle);
@@ -1982,9 +1860,10 @@ AuthenticationCredentialsContainer::create(
           (rk_requirement == mojom::blink::ResidentKeyRequirement::REQUIRED);
     }
   }
+
   // An empty list uses default algorithm identifiers.
   if (options->publicKey()->pubKeyCredParams().size() != 0) {
-    WTF::HashSet<int16_t> algorithm_set;
+    HashSet<int16_t> algorithm_set;
     for (const auto& param : options->publicKey()->pubKeyCredParams()) {
       // 0 and -1 are special values that cannot be inserted into the HashSet.
       if (param->alg() != 0 && param->alg() != -1) {
@@ -2027,18 +1906,18 @@ AuthenticationCredentialsContainer::create(
         resolver->GetExecutionContext()->GetSecurityOrigin()->Domain();
   }
 
+  LogResidentKeyRequirement(options->publicKey());
+
   auto* authenticator =
       CredentialManagerProxy::From(script_state)->Authenticator();
   FrameOrWorkerScheduler::SchedulingAffectingFeatureHandle feature_handle =
-      RuntimeEnabledFeatures::WebAuthenticationNewBfCacheHandlingBlinkEnabled()
-          ? ExecutionContext::From(script_state)
-                ->GetScheduler()
-                ->RegisterFeature(SchedulingPolicy::Feature::kWebAuthentication,
-                                  SchedulingPolicy::DisableBackForwardCache())
-          : FrameOrWorkerScheduler::SchedulingAffectingFeatureHandle();
+      ExecutionContext::From(script_state)
+          ->GetScheduler()
+          ->RegisterFeature(SchedulingPolicy::Feature::kWebAuthentication,
+                            SchedulingPolicy::DisableBackForwardCache());
   if (mojo_options->is_payment_credential_creation) {
     String rp_id_for_payment_extension = mojo_options->relying_party->id;
-    WTF::Vector<uint8_t> user_id_for_payment_extension = mojo_options->user->id;
+    Vector<uint8_t> user_id_for_payment_extension = mojo_options->user->id;
     if (base::FeatureList::IsEnabled(
             blink::features::kSecurePaymentConfirmationBrowserBoundKeys)) {
       auto* spc_service =
@@ -2046,30 +1925,30 @@ AuthenticationCredentialsContainer::create(
               ->SecurePaymentConfirmationService();
       spc_service->MakePaymentCredential(
           std::move(mojo_options),
-          WTF::BindOnce(&OnMakePublicKeyCredentialWithPaymentExtensionComplete,
-                        std::make_unique<ScopedPromiseResolver>(resolver),
-                        std::move(scoped_abort_state),
-                        std::move(feature_handle), rp_id_for_payment_extension,
-                        std::move(user_id_for_payment_extension)));
+          BindOnce(&OnMakePublicKeyCredentialWithPaymentExtensionComplete,
+                   std::make_unique<ScopedPromiseResolver>(resolver),
+                   std::move(scoped_abort_state), std::move(feature_handle),
+                   rp_id_for_payment_extension,
+                   std::move(user_id_for_payment_extension)));
     } else {
       authenticator->MakeCredential(
           std::move(mojo_options),
-          WTF::BindOnce(&OnMakePublicKeyCredentialWithPaymentExtensionComplete,
-                        std::make_unique<ScopedPromiseResolver>(resolver),
-                        std::move(scoped_abort_state),
-                        std::move(feature_handle), rp_id_for_payment_extension,
-                        std::move(user_id_for_payment_extension)));
+          BindOnce(&OnMakePublicKeyCredentialWithPaymentExtensionComplete,
+                   std::make_unique<ScopedPromiseResolver>(resolver),
+                   std::move(scoped_abort_state), std::move(feature_handle),
+                   rp_id_for_payment_extension,
+                   std::move(user_id_for_payment_extension)));
     }
   } else {
-    if (RuntimeEnabledFeatures::WebAuthenticationConditionalCreateEnabled()) {
-      mojo_options->is_conditional = options->mediation() == "conditional";
-    }
+    mojo_options->is_conditional =
+        options->mediation() ==
+        V8CredentialMediationRequirement::Enum::kConditional;
     authenticator->MakeCredential(
         std::move(mojo_options),
-        WTF::BindOnce(&OnMakePublicKeyCredentialComplete,
-                      std::make_unique<ScopedPromiseResolver>(resolver),
-                      std::move(scoped_abort_state), std::move(feature_handle),
-                      required_origin_type, is_rk_required));
+        BindOnce(&OnMakePublicKeyCredentialComplete,
+                 std::make_unique<ScopedPromiseResolver>(resolver),
+                 std::move(scoped_abort_state), std::move(feature_handle),
+                 required_origin_type, is_rk_required));
   }
 
   return promise;
@@ -2096,16 +1975,16 @@ AuthenticationCredentialsContainer::preventSilentAccess(
   auto* credential_manager =
       CredentialManagerProxy::From(script_state)->CredentialManager();
   credential_manager->PreventSilentAccess(
-      WTF::BindOnce(&OnPreventSilentAccessComplete,
-                    std::make_unique<ScopedPromiseResolver>(resolver)));
+      BindOnce(&OnPreventSilentAccessComplete,
+               std::make_unique<ScopedPromiseResolver>(resolver)));
 
   // TODO(https://crbug.com/1441075): Unify the implementation for
   // different CredentialTypes and avoid the duplication eventually.
   auto* auth_request =
       CredentialManagerProxy::From(script_state)->FederatedAuthRequest();
   auth_request->PreventSilentAccess(
-      WTF::BindOnce(&OnPreventSilentAccessComplete,
-                    std::make_unique<ScopedPromiseResolver>(resolver)));
+      BindOnce(&OnPreventSilentAccessComplete,
+               std::make_unique<ScopedPromiseResolver>(resolver)));
 
   return promise;
 }
@@ -2115,11 +1994,236 @@ void AuthenticationCredentialsContainer::Trace(Visitor* visitor) const {
   CredentialsContainer::Trace(visitor);
 }
 
+void AuthenticationCredentialsContainer::ForwardRequestToAuthenticator(
+    ScriptState* script_state,
+    ScriptPromiseResolver<IDLNullable<Credential>>* resolver,
+    const CredentialRequestOptions* options) {
+  ExecutionContext* context = ExecutionContext::From(script_state);
+
+  std::unique_ptr<ScopedAbortState> scoped_abort_state = nullptr;
+  if (auto* signal = options->getSignalOr(nullptr)) {
+    auto* handle = signal->AddAlgorithm(
+        MakeGarbageCollected<PublicKeyRequestAbortAlgorithm>(script_state));
+    scoped_abort_state = std::make_unique<ScopedAbortState>(signal, handle);
+  }
+
+  Mediation mediation = Mediation::MODAL;
+  if (RuntimeEnabledFeatures::WebAuthenticationAmbientEnabled() &&
+      options->uiMode() == V8CredentialUiModeRequirement::Enum::kPassive &&
+      options->mediation() ==
+          V8CredentialMediationRequirement::Enum::kConditional) {
+    // Unsupported ambient credential types:
+    if (options->hasOtp() || options->hasIdentity() ||
+        (options->publicKey()->hasExtensions() &&
+         options->publicKey()->extensions()->hasPayment()) ||
+        options->hasFederated()) {
+      resolver->Reject(MakeGarbageCollected<DOMException>(
+          DOMExceptionCode::kNotSupportedError,
+          "Unsupported combination of credential types requested."));
+      return;
+    }
+    mediation = Mediation::AMBIENT;
+  } else if (options->mediation() ==
+             V8CredentialMediationRequirement::Enum::kConditional) {
+    if (IsImmediateGetRequest(*context, *options)) {
+      resolver->Reject(MakeGarbageCollected<DOMException>(
+          DOMExceptionCode::kNotSupportedError,
+          "Immediate uiMode is not compatible with conditional mediation"));
+      return;
+    }
+    UseCounter::Count(context, WebFeature::kWebAuthnConditionalUiGet);
+    CredentialMetrics::From(script_state).RecordWebAuthnConditionalUiCall();
+    mediation = Mediation::CONDITIONAL;
+  } else if (IsImmediateGetRequest(*context, *options)) {
+    mediation = Mediation::IMMEDIATE;
+    EmitImmediateUiModeUseCounters(context, options);
+  }
+  if (mediation == Mediation::IMMEDIATE) {
+    if (options->hasPublicKey() &&
+        !options->publicKey()->allowCredentials().empty()) {
+      resolver->Reject(MakeGarbageCollected<DOMException>(
+          DOMExceptionCode::kNotAllowedError,
+          "An allowCredentials is not allowed with immediate mediation."));
+      return;
+    }
+    if (options->hasPublicKey() && options->publicKey()->hasExtensions() &&
+        options->publicKey()->extensions()->hasRemoteDesktopClientOverride()) {
+      resolver->Reject(MakeGarbageCollected<DOMException>(
+          DOMExceptionCode::kNotAllowedError,
+          "Immediate mediation cannot be used with a remote desktop override "
+          "request."));
+      return;
+    }
+    if (!LocalFrame::ConsumeTransientUserActivation(
+            To<LocalDOMWindow>(resolver->GetExecutionContext())->GetFrame(),
+            UserActivationUpdateSource::kRenderer)) {
+      resolver->Reject(MakeGarbageCollected<DOMException>(
+          DOMExceptionCode::kNotAllowedError,
+          "A user activation is required to request immediate credentials."));
+      return;
+    }
+  }
+  mojom::blink::GetCredentialOptionsPtr get_credential_options =
+      GetCredentialOptions::New();
+  get_credential_options->mediation = mediation;
+
+  if (options->hasPublicKey()) {
+    UseCounter::Count(context,
+                      WebFeature::kCredentialManagerGetPublicKeyCredential);
+
+#if BUILDFLAG(IS_ANDROID)
+    if (options->publicKey()->hasExtensions() &&
+        options->publicKey()->extensions()->hasUvm()) {
+      UseCounter::Count(context, WebFeature::kCredentialManagerGetWithUVM);
+    }
+#endif
+
+    if (options->publicKey()->hasChallenge() &&
+        !IsArrayBufferOrViewBelowSizeLimit(options->publicKey()->challenge())) {
+      resolver->Reject(DOMException::Create(
+          "The `challenge` attribute exceeds the maximum allowed size.",
+          "RangeError"));
+      return;
+    }
+
+    if (!IsCredentialDescriptorListBelowSizeLimit(
+            options->publicKey()->allowCredentials())) {
+      resolver->Reject(
+          DOMException::Create("The `allowCredentials` attribute exceeds the "
+                               "maximum allowed size (64).",
+                               "RangeError"));
+      return;
+    }
+
+    if (options->publicKey()->hasExtensions()) {
+      if (options->publicKey()->extensions()->hasAppid()) {
+        const auto& appid = options->publicKey()->extensions()->appid();
+        if (!appid.empty()) {
+          KURL appid_url(appid);
+          if (!appid_url.IsValid()) {
+            resolver->Reject(MakeGarbageCollected<DOMException>(
+                DOMExceptionCode::kSyntaxError,
+                "The `appid` extension value is neither "
+                "empty/null nor a valid URL"));
+            return;
+          }
+        }
+      }
+      if (options->publicKey()->extensions()->credProps()) {
+        resolver->Reject(MakeGarbageCollected<DOMException>(
+            DOMExceptionCode::kNotSupportedError,
+            "The 'credProps' extension is only valid when creating "
+            "a credential"));
+        return;
+      }
+      if (options->publicKey()->extensions()->hasLargeBlob()) {
+        if (options->publicKey()->extensions()->largeBlob()->hasSupport()) {
+          resolver->Reject(MakeGarbageCollected<DOMException>(
+              DOMExceptionCode::kNotSupportedError,
+              "The 'largeBlob' extension's 'support' parameter is only valid "
+              "when creating a credential"));
+          return;
+        }
+        if (options->publicKey()->extensions()->largeBlob()->hasWrite()) {
+          const size_t write_size =
+              DOMArrayPiece(
+                  options->publicKey()->extensions()->largeBlob()->write())
+                  .ByteLength();
+          if (write_size > kMaxLargeBlobSize) {
+            resolver->Reject(MakeGarbageCollected<DOMException>(
+                DOMExceptionCode::kNotSupportedError,
+                "The 'largeBlob' extension's 'write' parameter exceeds the "
+                "maximum allowed size (2kb)"));
+            return;
+          }
+        }
+      }
+      if (options->publicKey()->extensions()->hasPrf()) {
+        if (options->publicKey()->extensions()->prf()->hasEvalByCredential() &&
+            options->publicKey()->allowCredentials().empty()) {
+          resolver->Reject(MakeGarbageCollected<DOMException>(
+              DOMExceptionCode::kNotSupportedError,
+              "'prf' extension has 'evalByCredential' with an empty allow "
+              "list"));
+          return;
+        }
+
+        const char* error = validateGetPublicKeyCredentialPRFExtension(
+            *options->publicKey()->extensions()->prf(),
+            options->publicKey()->allowCredentials());
+        if (error != nullptr) {
+          resolver->Reject(MakeGarbageCollected<DOMException>(
+              DOMExceptionCode::kSyntaxError, error));
+          return;
+        }
+
+        // Prohibiting uv=preferred is omitted. See
+        // https://github.com/w3c/webauthn/pull/1836.
+      }
+      if (RuntimeEnabledFeatures::SecurePaymentConfirmationEnabled(context) &&
+          options->publicKey()->extensions()->hasPayment()) {
+        resolver->Reject(MakeGarbageCollected<DOMException>(
+            DOMExceptionCode::kNotAllowedError,
+            "The 'payment' extension is only valid when creating a "
+            "credential"));
+        return;
+      }
+    }
+
+    if (options->publicKey()->hasUserVerification() &&
+        !mojo::ConvertTo<
+            std::optional<mojom::blink::UserVerificationRequirement>>(
+            options->publicKey()->userVerification())) {
+      resolver->GetExecutionContext()->AddConsoleMessage(
+          MakeGarbageCollected<ConsoleMessage>(
+              mojom::blink::ConsoleMessageSource::kJavaScript,
+              mojom::blink::ConsoleMessageLevel::kWarning,
+              "Ignoring unknown publicKey.userVerification value"));
+    }
+
+    auto public_key_options =
+        MojoPublicKeyCredentialRequestOptions::From(*options->publicKey());
+    if (public_key_options) {
+      if (!public_key_options->relying_party_id) {
+        public_key_options->relying_party_id =
+            context->GetSecurityOrigin()->Domain();
+      }
+      get_credential_options->public_key = std::move(public_key_options);
+    } else {
+      resolver->Reject(MakeGarbageCollected<DOMException>(
+          DOMExceptionCode::kNotSupportedError,
+          "Required parameters missing in 'options.publicKey'."));
+      return;
+    }
+  }
+
+  auto* authenticator =
+      CredentialManagerProxy::From(script_state)->Authenticator();
+  get_credential_options->password = options->password();
+  authenticator->GetCredential(
+      std::move(get_credential_options),
+      BindOnce(
+          &OnAuthenticatorGetCredentialComplete,
+          std::make_unique<ScopedPromiseResolver>(resolver),
+          std::move(scoped_abort_state),
+          ExecutionContext::From(script_state)
+              ->GetScheduler()
+              ->RegisterFeature(SchedulingPolicy::Feature::kWebAuthentication,
+                                SchedulingPolicy::DisableBackForwardCache()),
+          mediation));
+}
+
 void AuthenticationCredentialsContainer::GetForIdentity(
     ScriptState* script_state,
     ScriptPromiseResolver<IDLNullable<Credential>>* resolver,
     const CredentialRequestOptions& options,
     const IdentityCredentialRequestOptions& identity_options) {
+  // FedCM is disabled in webview, check this early to avoid unnecessary work.
+  if (!RuntimeEnabledFeatures::FedCmEnabled(resolver->GetExecutionContext())) {
+    resolver->Reject(MakeGarbageCollected<DOMException>(
+        DOMExceptionCode::kNotSupportedError, "FedCM is not supported."));
+    return;
+  }
   // Common errors for FedCM and WebIdentityDigitalCredential.
   if (identity_options.providers().size() == 0) {
     resolver->RejectWithTypeError("Need at least one identity provider.");
@@ -2136,14 +2240,10 @@ void AuthenticationCredentialsContainer::GetForIdentity(
       resolver->GetExecutionContext()
           ->GetContentSecurityPolicyForCurrentWorld();
   if (identity_options.providers().size() > 1) {
-    if (RuntimeEnabledFeatures::FedCmMultipleIdentityProvidersEnabled(
-            context)) {
-      UseCounter::Count(resolver->GetExecutionContext(),
-                        WebFeature::kFedCmMultipleIdentityProviders);
-    } else {
-      resolver->RejectWithTypeError(
-          "Multiple providers specified but FedCmMultipleIdentityProviders "
-          "flag is disabled.");
+    UseCounter::Count(resolver->GetExecutionContext(),
+                      WebFeature::kFedCmMultipleIdentityProviders);
+    if (identity_options.providers().size() > 10u) {
+      resolver->RejectWithTypeError("More than 10 providers are not allowed.");
       return;
     }
   }
@@ -2235,19 +2335,26 @@ void AuthenticationCredentialsContainer::GetForIdentity(
   base::UmaHistogramEnumeration("Blink.FedCm.RpContext", rp_context);
 
   CredentialMediationRequirement mediation_requirement;
-  if (options.mediation() == "conditional") {
-    resolver->Reject(MakeGarbageCollected<DOMException>(
-        DOMExceptionCode::kNotSupportedError,
-        "Conditional mediation is not supported for this credential type"));
-    return;
-  }
-  if (options.mediation() == "silent") {
-    mediation_requirement = CredentialMediationRequirement::kSilent;
-  } else if (options.mediation() == "required") {
-    mediation_requirement = CredentialMediationRequirement::kRequired;
-  } else {
-    DCHECK_EQ("optional", options.mediation());
-    mediation_requirement = CredentialMediationRequirement::kOptional;
+  switch (options.mediation().AsEnum()) {
+    case V8CredentialMediationRequirement::Enum::kConditional:
+      if (RuntimeEnabledFeatures::FedCmAutofillEnabled()) {
+        mediation_requirement = CredentialMediationRequirement::kConditional;
+      } else {
+        resolver->Reject(MakeGarbageCollected<DOMException>(
+            DOMExceptionCode::kNotSupportedError,
+            "Conditional mediation is not supported for this credential type"));
+        return;
+      }
+      break;
+    case V8CredentialMediationRequirement::Enum::kSilent:
+      mediation_requirement = CredentialMediationRequirement::kSilent;
+      break;
+    case V8CredentialMediationRequirement::Enum::kRequired:
+      mediation_requirement = CredentialMediationRequirement::kRequired;
+      break;
+    case V8CredentialMediationRequirement::Enum::kOptional:
+      mediation_requirement = CredentialMediationRequirement::kOptional;
+      break;
   }
 
   if (identity_options.hasMediation()) {
@@ -2261,20 +2368,6 @@ void AuthenticationCredentialsContainer::GetForIdentity(
 
   mojom::blink::RpMode rp_mode = mojom::blink::RpMode::kPassive;
   auto v8_rp_mode = identity_options.mode();
-  // TODO(crbug.com/372198646): remove the debugging aid enums after shipping
-  // active mode.
-  if (v8_rp_mode ==
-          blink::V8IdentityCredentialRequestOptionsMode::Enum::kWidget ||
-      v8_rp_mode ==
-          blink::V8IdentityCredentialRequestOptionsMode::Enum::kButton) {
-    resolver->GetExecutionContext()->AddConsoleMessage(
-        MakeGarbageCollected<ConsoleMessage>(
-            mojom::blink::ConsoleMessageSource::kJavaScript,
-            mojom::blink::ConsoleMessageLevel::kWarning,
-            "The mode button/widget are renamed to active/passive "
-            "respectively and will be deprecated soon."));
-  }
-
   rp_mode = mojo::ConvertTo<mojom::blink::RpMode>(v8_rp_mode);
   if (rp_mode == mojom::blink::RpMode::kActive) {
     if (identity_provider_ptrs.size() > 1u) {
@@ -2296,8 +2389,8 @@ void AuthenticationCredentialsContainer::GetForIdentity(
   if (auto* signal = options.getSignalOr(nullptr)) {
     // Checked signal->aborted() at the top of get().
 
-    auto callback = WTF::BindOnce(&AbortIdentityCredentialRequest,
-                                  WrapPersistent(script_state));
+    auto callback =
+        BindOnce(&AbortIdentityCredentialRequest, WrapPersistent(script_state));
 
     auto* handle = signal->AddAlgorithm(std::move(callback));
     scoped_abort_state = std::make_unique<ScopedAbortState>(signal, handle);
@@ -2313,9 +2406,9 @@ void AuthenticationCredentialsContainer::GetForIdentity(
       CredentialManagerProxy::From(script_state)->FederatedAuthRequest();
   auth_request->RequestToken(
       std::move(idp_get_params), mediation_requirement,
-      WTF::BindOnce(&OnRequestToken,
-                    std::make_unique<ScopedPromiseResolver>(resolver),
-                    std::move(scoped_abort_state), WrapPersistent(&options)));
+      blink::BindOnce(&OnRequestToken,
+                      std::make_unique<ScopedPromiseResolver>(resolver),
+                      std::move(scoped_abort_state), WrapPersistent(&options)));
 }
 
 }  // namespace blink

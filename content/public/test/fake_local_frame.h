@@ -21,6 +21,10 @@
 #include "third_party/blink/public/mojom/input/focus_type.mojom-forward.h"
 #include "third_party/blink/public/mojom/navigation/navigation_api_history_entry_arrays.mojom.h"
 
+namespace base {
+class UnguessableToken;
+}
+
 namespace gfx {
 class Point;
 class Rect;
@@ -46,13 +50,16 @@ class FakeLocalFrame : public blink::mojom::LocalFrame {
   void GetTextSurroundingSelection(
       uint32_t max_length,
       GetTextSurroundingSelectionCallback callback) override;
-  void SendInterventionReport(const std::string& id,
-                              const std::string& message) override;
+  void SendInterventionReport(
+      const std::string& id,
+      const std::string& message,
+      const std::optional<blink::FrameToken>& child_frame_token) override;
   void SetFrameOwnerProperties(
       blink::mojom::FrameOwnerPropertiesPtr properties) override;
   void NotifyUserActivation(
       blink::mojom::UserActivationNotificationType notification_type) override;
   void NotifyVirtualKeyboardOverlayRect(const gfx::Rect&) override;
+  void ShowInterestInElement(int) override;
   void AddMessageToConsole(blink::mojom::ConsoleMessageLevel level,
                            const std::string& message,
                            bool discard_duplicates) override;
@@ -89,13 +96,13 @@ class FakeLocalFrame : public blink::mojom::LocalFrame {
       blink::mojom::FrameVisibility visibility) override;
   void PostMessageEvent(
       const std::optional<blink::RemoteFrameToken>& source_frame_token,
-      const std::u16string& source_origin,
-      const std::u16string& target_origin,
+      const std::optional<url::Origin>& source_origin,
+      const std::optional<url::Origin>& target_origin,
       blink::TransferableMessage message) override;
   void JavaScriptMethodExecuteRequest(
       const std::u16string& object_name,
       const std::u16string& method_name,
-      base::Value::List arguments,
+      base::ListValue arguments,
       bool wants_result,
       JavaScriptMethodExecuteRequestCallback callback) override;
   void JavaScriptExecuteRequest(
@@ -117,8 +124,10 @@ class FakeLocalFrame : public blink::mojom::LocalFrame {
   void GetSavableResourceLinks(
       GetSavableResourceLinksCallback callback) override;
 #if BUILDFLAG(IS_MAC)
-  void GetCharacterIndexAtPoint(const gfx::Point& point) override;
-  void GetFirstRectForRange(const gfx::Range& range) override;
+  void GetCharacterIndexAtPoint(const base::UnguessableToken& request_token,
+                                const gfx::Point& point) override;
+  void GetFirstRectForRange(const base::UnguessableToken& request_token,
+                            const gfx::Range& range) override;
   void GetStringForRange(const gfx::Range& range,
                          GetStringForRangeCallback callback) override;
 #endif
@@ -182,6 +191,10 @@ class FakeLocalFrame : public blink::mojom::LocalFrame {
       const ::network::URLLoaderCompletionStatus& completion_status) override;
   void UpdatePrerenderURL(const ::GURL& matched_url,
                           UpdatePrerenderURLCallback callback) override;
+  void GetScrollPosition(GetScrollPositionCallback callback) override;
+#if BUILDFLAG(IS_ANDROID)
+  void PerformFullContentSpellCheck() override;
+#endif
 
  private:
   void BindFrameHostReceiver(mojo::ScopedInterfaceEndpointHandle handle);

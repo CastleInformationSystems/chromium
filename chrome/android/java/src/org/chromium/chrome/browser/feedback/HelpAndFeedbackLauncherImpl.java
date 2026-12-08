@@ -4,6 +4,13 @@
 
 package org.chromium.chrome.browser.feedback;
 
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeBookmarksUrl;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeHistoryUrl;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNonNativeBookmarksUrl;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNonNativeHistoryUrl;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNonNativeNtpUrl;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -12,28 +19,28 @@ import android.os.SystemClock;
 import android.provider.Browser;
 import android.text.TextUtils;
 
-import androidx.annotation.Nullable;
-
 import org.chromium.base.ServiceLoaderUtil;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileKeyedMap;
-import org.chromium.components.embedder_support.util.UrlConstants;
-import org.chromium.components.embedder_support.util.UrlUtilitiesJni;
+import org.chromium.components.embedder_support.util.UrlUtilities;
 
 import java.util.Map;
 
 /**
  * Launches an activity that displays a relevant support page and has an option to provide feedback.
  */
+@NullMarked
 public class HelpAndFeedbackLauncherImpl implements HelpAndFeedbackLauncher {
     protected static final String FALLBACK_SUPPORT_URL =
-            "https://support.google.com/chrome/topic/6069782";
+            "https://docs.jatter.ai/contact";
 
-    private static ProfileKeyedMap<HelpAndFeedbackLauncher> sProfileToLauncherMap;
+    private static @Nullable ProfileKeyedMap<HelpAndFeedbackLauncher> sProfileToLauncherMap;
     private final HelpAndFeedbackLauncherDelegate mDelegate;
     private final Profile mProfile;
 
@@ -164,19 +171,22 @@ public class HelpAndFeedbackLauncherImpl implements HelpAndFeedbackLauncher {
     public static String getHelpContextIdFromUrl(Context context, String url, boolean isIncognito) {
         if (TextUtils.isEmpty(url)) {
             return context.getString(R.string.help_context_general);
-        } else if (url.startsWith(UrlConstants.BOOKMARKS_URL)) {
+        } else if (url.startsWith(getOriginalNativeBookmarksUrl())
+                || url.startsWith(getOriginalNonNativeBookmarksUrl())) {
             return context.getString(R.string.help_context_bookmarks);
-        } else if (url.equals(UrlConstants.HISTORY_URL)) {
+        } else if (url.equals(getOriginalNativeHistoryUrl())
+                || url.equals(getOriginalNonNativeHistoryUrl())) {
             return context.getString(R.string.help_context_history);
         }
         // Note: For www.google.com the following function returns false.
-        else if (UrlUtilitiesJni.get().isGoogleSearchUrl(url)) {
+        else if (UrlUtilities.isGoogleSearchUrl(url)) {
             return context.getString(R.string.help_context_search_results);
         }
         // For incognito NTP, we want to show incognito help.
         else if (isIncognito) {
             return context.getString(R.string.help_context_incognito);
-        } else if (url.equals(UrlConstants.NTP_URL)) {
+        } else if (url.equals(getOriginalNativeNtpUrl())
+                || url.equals(getOriginalNonNativeNtpUrl())) {
             return context.getString(R.string.help_context_new_tab);
         }
         return context.getString(R.string.help_context_webpage);

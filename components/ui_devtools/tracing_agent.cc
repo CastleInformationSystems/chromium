@@ -15,6 +15,7 @@
 #include "base/memory/ref_counted.h"
 #include "base/process/process.h"
 #include "base/strings/cstring_view.h"
+#include "base/strings/string_view_util.h"
 #include "base/timer/timer.h"
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/traced_value.h"
@@ -164,7 +165,6 @@ class TracingAgent::PerfettoTracingSession
         this, std::move(consumer_handle));
     tracing_session_host_->DisableTracingAndEmitJson(
         agent_label_, std::move(producer_handle),
-        /*privacy_filtering_enabled=*/false,
         base::BindOnce(&PerfettoTracingSession::OnReadBuffersComplete,
                        base::Unretained(this)));
   }
@@ -206,8 +206,7 @@ class TracingAgent::PerfettoTracingSession
     return tracing::GetDefaultPerfettoConfig(
         chrome_config,
         /*privacy_filtering_enabled=*/false,
-        /*convert_to_legacy_json=*/false,
-        perfetto::protos::gen::ChromeConfig::USER_INITIATED);
+        /*convert_to_legacy_json=*/false);
   }
 
   void OnTracingSessionFailed() {

@@ -11,6 +11,9 @@
 #include "chrome/browser/extensions/api/identity/web_auth_flow.h"
 #include "extensions/browser/extension_function.h"
 #include "extensions/browser/extension_function_histogram_value.h"
+#include "extensions/buildflags/buildflags.h"
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 
@@ -69,7 +72,7 @@ class IdentityLaunchWebAuthFlowFunction : public ExtensionFunction,
 
   // Helper to initialize final URL prefix.
   void InitFinalRedirectURLDomains(const std::string& extension_id,
-                                   const base::Value::List* redirect_urls);
+                                   const base::ListValue* redirect_urls);
 
   std::unique_ptr<WebAuthFlow> auth_flow_;
   std::vector<GURL> final_url_domains_;

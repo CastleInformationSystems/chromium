@@ -14,7 +14,6 @@
 #include "chrome/browser/ui/webui/browser_command/browser_command_handler.h"
 #include "chrome/browser/ui/webui/whats_new/whats_new_handler.h"
 #include "chrome/browser/ui/webui/whats_new/whats_new_util.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
@@ -53,9 +52,9 @@ void CreateAndAddWhatsNewUIHtmlSource(Profile* profile, bool enable_staging) {
   source->OverrideContentSecurityPolicy(
       network::mojom::CSPDirectiveName::ChildSrc,
       enable_staging
-          ? "child-src chrome://webui-test https://www.google.com/ "
+          ? "frame-src chrome://webui-test https://www.google.com/ "
             "https://chrome-staging.corp.google.com/;"
-          : "child-src chrome://webui-test https://www.google.com/;");
+          : "frame-src chrome://webui-test https://www.google.com/;");
 }
 
 }  // namespace
@@ -83,7 +82,9 @@ WhatsNewUI::WhatsNewUI(content::WebUI* web_ui)
       browser_command_factory_receiver_(this),
       profile_(Profile::FromWebUI(web_ui)) {
   GURL url = web_ui->GetWebContents()->GetVisibleURL();
-  bool enable_staging = url.query_piece().compare("staging=true") == 0;
+  const bool staging_param_enabled = url.query().compare("staging=true") == 0;
+  const bool enable_staging =
+      staging_param_enabled || whats_new::UseStagingOverrideEnabled();
   CreateAndAddWhatsNewUIHtmlSource(profile_, enable_staging);
 }
 
@@ -148,7 +149,8 @@ void WhatsNewUI::CreateBrowserCommandHandler(
           browser_command::mojom::Command::kOpenSafetyCheckFromWhatsNew,
       });
   command_handler_ = std::make_unique<BrowserCommandHandler>(
-      std::move(pending_handler), profile_, supported_commands);
+      std::move(pending_handler), profile_, supported_commands,
+      web_ui()->GetWebContents());
 }
 
 WhatsNewUI::~WhatsNewUI() = default;

@@ -5,7 +5,6 @@
 #include <string>
 
 #include "base/scoped_environment_variable_override.h"
-#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
@@ -20,7 +19,7 @@
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/profiles/avatar_toolbar_button.h"
 #include "chrome/browser/ui/views/profiles/dice_web_signin_interception_bubble_view.h"
-#include "chrome/common/chrome_features.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/profile_destruction_waiter.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
@@ -28,7 +27,6 @@
 #include "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/signin_constants.h"
-#include "components/supervised_user/core/common/features.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_navigation_observer.h"
@@ -81,6 +79,7 @@ struct TestParam {
   SkColor4f primary_profile_color = SkColors::kBlue;
   NameFormat name_format = NameFormat::Regular;
   bool use_right_to_left_language = false;
+  bool use_primary_and_tonal_buttons_for_promos = false;
 };
 
 // To be passed as 4th argument to `INSTANTIATE_TEST_SUITE_P()`, allows the test
@@ -109,6 +108,15 @@ const TestParam kTestParams[] = {
             WebSigninInterceptor::SigninInterceptionType::kMultiUser,
         .use_dark_theme = true,
         .intercepted_profile_color = SkColors::kMagenta,
+    },
+
+    // Ditto, with primary and tonal buttons for promos.
+    {
+        .test_suffix = "ConsumerSimpleExplicitBrowserSigninPrimaryAndTonalButto"
+                       "nsForPromos",
+        .interception_type =
+            WebSigninInterceptor::SigninInterceptionType::kMultiUser,
+        .use_primary_and_tonal_buttons_for_promos = true,
     },
 
     // Regular account signing in to a profile having a regular account on a
@@ -188,6 +196,17 @@ const TestParam kTestParams[] = {
             WebSigninInterceptor::SigninInterceptionType::kProfileSwitch,
     },
 
+    // Profile switch bubble: the account used for signing in is already
+    // associated with another profile, with primary and tonal buttons for
+    // promos.
+    {
+        .test_suffix = "ProfileSwitchExplicitBrowserSigninPrimaryAndTonalButto"
+                       "nsForPromos",
+        .interception_type =
+            WebSigninInterceptor::SigninInterceptionType::kProfileSwitch,
+        .use_primary_and_tonal_buttons_for_promos = true,
+    },
+
     // Supervised user sign-in intercept bubble, no accounts in chrome.
     {
         .test_suffix = "ChromeSignInSupervisedUserIntercepted",
@@ -257,13 +276,9 @@ class DiceWebSigninInterceptionBubblePixelTest
       public testing::WithParamInterface<TestParam> {
  public:
   DiceWebSigninInterceptionBubblePixelTest() {
-    std::vector<base::test::FeatureRef> enabled_features;
-
-    enabled_features.push_back(
-        supervised_user::kCustomProfileStringsForSupervisedUsers);
-    enabled_features.push_back(supervised_user::kShowKiteForSupervisedUsers);
-    scoped_feature_list_.InitWithFeatures(enabled_features,
-                                          /*disabled_features=*/{});
+    scoped_feature_list_.InitWithFeatureState(
+        switches::kUsePrimaryAndTonalButtonsForPromos,
+        GetParam().use_primary_and_tonal_buttons_for_promos);
   }
 
   // DialogBrowserTest:
@@ -343,34 +358,46 @@ class DiceWebSigninInterceptionBubblePixelTest
 
   // Generates bubble parameters for testing.
   WebSigninInterceptor::Delegate::BubbleParameters GetTestBubbleParameters() {
-    AccountInfo intercepted_account;
-    intercepted_account.account_id =
-        CoreAccountId::FromGaiaId(GaiaId("intercepted_ID"));
-    intercepted_account.given_name = GivenNameFromNameFormat();
-    intercepted_account.full_name = intercepted_account.given_name + " Sample";
-    intercepted_account.email = "sam.sample@intercepted.com";
-    intercepted_account.hosted_domain =
+    bool is_managed_intercepted_account =
         GetParam().intercepted_account_management_state ==
-                ManagedAccountState::kEnterpriseAccount
-            ? "intercepted.com"
-            : kNoHostedDomainFound;
+        ManagedAccountState::kEnterpriseAccount;
+    AccountCapabilities capabilities;
+    AccountCapabilitiesTestMutator mutator(&capabilities);
+    mutator.set_is_subject_to_enterprise_features(
+        is_managed_intercepted_account);
     if (GetParam().intercepted_account_management_state ==
         ManagedAccountState::kSupervisedAccount) {
-      AccountCapabilitiesTestMutator mutator(&intercepted_account.capabilities);
       mutator.set_is_subject_to_parental_controls(true);
     }
 
-    AccountInfo primary_account;
-    primary_account.account_id =
-        CoreAccountId::FromGaiaId(GaiaId("primary_ID"));
-    primary_account.given_name = "Tessa";
-    primary_account.full_name = "Tessa Tester";
-    primary_account.email = "tessa.tester@primary.com";
-    primary_account.hosted_domain =
-        GetParam().primary_account_management_state ==
-                ManagedAccountState::kEnterpriseAccount
-            ? "primary.com"
-            : kNoHostedDomainFound;
+    AccountInfo intercepted_account =
+        AccountInfo::Builder(GaiaId("intercepted_ID"),
+                             "sam.sample@intercepted.com")
+            .SetAccountId(CoreAccountId::FromGaiaId(GaiaId("intercepted_ID")))
+            .SetGivenName(GivenNameFromNameFormat())
+            .SetFullName(GivenNameFromNameFormat() + " Sample")
+            .SetHostedDomain(is_managed_intercepted_account
+                                 ? "intercepted.com"
+                                 : kNoHostedDomainFound)
+            .UpdateAccountCapabilitiesWith(capabilities)
+            .Build();
+
+    AccountCapabilities primary_capabilities;
+    AccountCapabilitiesTestMutator(&primary_capabilities)
+        .set_is_subject_to_enterprise_features(
+            GetParam().primary_account_management_state ==
+            ManagedAccountState::kEnterpriseAccount);
+    AccountInfo primary_account =
+        AccountInfo::Builder(GaiaId("primary_ID"), "tessa.tester@primary.com")
+            .SetAccountId(CoreAccountId::FromGaiaId(GaiaId("primary_ID")))
+            .SetGivenName("Tessa")
+            .SetFullName("Tessa Tester")
+            .SetHostedDomain(GetParam().primary_account_management_state ==
+                                     ManagedAccountState::kEnterpriseAccount
+                                 ? "primary.com"
+                                 : kNoHostedDomainFound)
+            .UpdateAccountCapabilitiesWith(primary_capabilities)
+            .Build();
     bool show_managed_disclaimer =
         (GetParam().intercepted_account_management_state ==
              ManagedAccountState::kEnterpriseAccount ||
@@ -385,9 +412,9 @@ class DiceWebSigninInterceptionBubblePixelTest
             show_managed_disclaimer};
   }
 
-  base::test::ScopedFeatureList scoped_feature_list_;
   std::unique_ptr<ScopedWebSigninInterceptionBubbleHandle> bubble_handle_;
   std::unique_ptr<base::ScopedEnvironmentVariableOverride> scoped_env_override_;
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_P(DiceWebSigninInterceptionBubblePixelTest,

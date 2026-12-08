@@ -43,6 +43,7 @@
 #include "third_party/blink/renderer/modules/indexeddb/idb_transaction.h"
 #include "third_party/blink/renderer/modules/indexeddb/indexed_db.h"
 #include "third_party/blink/renderer/modules/modules_export.h"
+#include "third_party/blink/renderer/platform/bindings/v8_external_memory_accounter.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_associated_receiver.h"
@@ -69,6 +70,7 @@ class MODULES_EXPORT IDBDatabase final
           callbacks_receiver,
       mojo::PendingAssociatedRemote<mojom::blink::IDBDatabase> pending_database,
       int scheduling_priority);
+  ~IDBDatabase() override;
 
   void Trace(Visitor*) const override;
 
@@ -118,7 +120,7 @@ class MODULES_EXPORT IDBDatabase final
   void VersionChange(int64_t old_version, int64_t new_version) override;
   void Abort(int64_t transaction_id,
              mojom::blink::IDBException code,
-             const WTF::String& message) override;
+             const String& message) override;
   void Complete(int64_t transaction_id) override;
 
   // ScriptWrappable
@@ -166,8 +168,6 @@ class MODULES_EXPORT IDBDatabase final
   static const char kTransactionReadOnlyErrorMessage[];
   static const char kDatabaseClosedErrorMessage[];
 
-  static const int64_t kMinimumIndexId = 30;
-
   void RenameObjectStore(int64_t transaction_id,
                          int64_t object_store_id,
                          const String& new_name) {
@@ -197,16 +197,9 @@ class MODULES_EXPORT IDBDatabase final
               int64_t index_id,
               const IDBKeyRange*,
               mojom::blink::IDBGetAllResultType result_type,
-              int64_t max_count,
+              uint32_t max_count,
               mojom::blink::IDBCursorDirection direction,
               IDBRequest*);
-  void SetIndexKeys(int64_t transaction_id,
-                    int64_t object_store_id,
-                    std::unique_ptr<IDBKey> primary_key,
-                    Vector<IDBIndexKeys>);
-  void SetIndexesReady(int64_t transaction_id,
-                       int64_t object_store_id,
-                       const Vector<int64_t>& index_ids);
   void OpenCursor(int64_t object_store_id,
                   int64_t index_id,
                   const IDBKeyRange*,
@@ -287,6 +280,8 @@ class MODULES_EXPORT IDBDatabase final
   void OnSchedulerLifecycleStateChanged(
       scheduler::SchedulingLifecycleState lifecycle_state);
 
+  void ClearExternalMemory();
+
   IDBDatabaseMetadata metadata_;
   HeapMojoAssociatedRemote<mojom::blink::IDBDatabase> database_remote_;
   Member<IDBTransaction> version_change_transaction_;
@@ -301,6 +296,12 @@ class MODULES_EXPORT IDBDatabase final
 
   HeapMojoAssociatedReceiver<mojom::blink::IDBDatabaseCallbacks, IDBDatabase>
       callbacks_receiver_;
+
+  // Accounts for browser-process memory retained by the
+  // `content::indexed_db::Connection` object kept-alive via `database_remote_`.
+  // This allows V8 to include this external memory cost in its garbage
+  // collection scheduling heuristics.
+  V8ExternalMemoryAccounter external_memory_accounter_;
 };
 
 }  // namespace blink

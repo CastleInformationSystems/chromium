@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "base/memory/raw_ptr.h"
+#include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/browser/bitmap_fetcher/bitmap_fetcher.h"
 #include "chrome/browser/media/router/chrome_media_router_factory.h"
@@ -19,7 +20,6 @@
 #include "components/media_router/common/media_route.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/test/browser_task_environment.h"
-#include "media/base/media_switches.h"
 #include "net/url_request/referrer_policy.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -61,7 +61,8 @@ class MockBitmapFetcher : public BitmapFetcher {
               (net::ReferrerPolicy referrer_policy,
                network::mojom::CredentialsMode credentials_mode,
                const net::HttpRequestHeaders& additional_headers,
-               const url::Origin& initiator),
+               const url::Origin& initiator,
+               bool is_same_site_request),
               (override));
   MOCK_METHOD(void,
               Start,
@@ -89,9 +90,6 @@ class MockSessionController : public CastMediaSessionController {
 class CastMediaNotificationItemTest : public testing::Test {
  public:
   void SetUp() override {
-#if !BUILDFLAG(IS_CHROMEOS)
-    feature_list_.InitAndEnableFeature(media::kGlobalMediaControlsUpdatedUI);
-#endif
     auto session_controller =
         std::make_unique<testing::NiceMock<MockSessionController>>(
             mojo::Remote<media_router::mojom::MediaController>());

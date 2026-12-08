@@ -79,13 +79,13 @@ const CGFloat kSpringDampiness = 0.35;
 static int gInstanceCount = 0;
 
 // This holds the current state of the bounce back animation.
-typedef struct {
-  CGFloat yInset;
-  CGFloat headerInset;
-  CGFloat velocityInset;
-  CGFloat initialTopMargin;
-  CFAbsoluteTime time;
-} SpringInsetState;
+struct SpringInsetState {
+  CGFloat yInset = 0.0;
+  CGFloat headerInset = 0.0;
+  CGFloat velocityInset = 0.0;
+  CGFloat initialTopMargin = 0.0;
+  CFAbsoluteTime time = 0.0;
+};
 
 // Used to set the height of a view frame.
 // Implicit animations are disabled when setting the new frame.
@@ -128,7 +128,6 @@ UIEdgeInsets TopContentInset(UIScrollView* scrollView, CGFloat topInset) {
 @property(nonatomic, assign) CGPoint contentOffset;
 @property(nonatomic, assign) UIEdgeInsets scrollIndicatorInsets;
 @property(nonatomic, readonly) UIPanGestureRecognizer* panGestureRecognizer;
-@property(nonatomic, readonly) BOOL isZooming;
 
 - (void)setContentOffset:(CGPoint)contentOffset animated:(BOOL)animated;
 - (void)addGestureRecognizer:(UIGestureRecognizer*)gestureRecognizer;
@@ -465,9 +464,16 @@ UIEdgeInsets TopContentInset(UIScrollView* scrollView, CGFloat topInset) {
   // positive while scrolling the main content, resetting the insets causes
   // after scrolling is done seems wrong.
 #if !BUILDFLAG(USE_BLINK)
+  // When the user lets go of the overscroll, a `_dpLink` is created to animate
+  // the bounce back. Checking `isBounceAnimationRunning` prevents prematurely
+  // resetting the content inset, allowing the overscroll to gracefully ease
+  // back.
+  BOOL isBounceAnimationRunning = (_dpLink != nil);
+
   if (contentOffset.y >= 0 ||
       self.overscrollState == OverscrollState::NO_PULL_STARTED ||
-      self.overscrollActionView.selectedAction == OverscrollAction::NONE) {
+      (!isBounceAnimationRunning &&
+       self.overscrollActionView.selectedAction == OverscrollAction::NONE)) {
     [self resetScrollViewTopContentInset];
   }
 #endif
@@ -965,7 +971,7 @@ UIEdgeInsets TopContentInset(UIScrollView* scrollView, CGFloat topInset) {
       [CADisplayLink displayLinkWithTarget:self
                                   selector:@selector(updateBounce)];
   _dpLink = dpLink;
-  memset(&_bounceState, 0, sizeof(_bounceState));
+  _bounceState = SpringInsetState();
   if (self.overscrollState == OverscrollState::ACTION_READY) {
     CGFloat distanceScrolled =
         [self scrollView].contentOffset.y - self.initialContentOffset;

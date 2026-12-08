@@ -4,6 +4,7 @@
 
 #include "remoting/protocol/webrtc_video_stream.h"
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -19,8 +20,6 @@
 #include "remoting/protocol/desktop_capturer.h"
 #include "remoting/protocol/frame_stats.h"
 #include "remoting/protocol/host_video_stats_dispatcher.h"
-#include "remoting/protocol/no_op_webrtc_frame_scheduler.h"
-#include "remoting/protocol/webrtc_frame_scheduler_constant_rate.h"
 #include "remoting/protocol/webrtc_transport.h"
 #include "remoting/protocol/webrtc_video_encoder_factory.h"
 #include "remoting/protocol/webrtc_video_frame_adapter.h"
@@ -28,6 +27,7 @@
 #include "third_party/webrtc/api/media_stream_interface.h"
 #include "third_party/webrtc/api/notifier.h"
 #include "third_party/webrtc/api/peer_connection_interface.h"
+#include "third_party/webrtc/api/scoped_refptr.h"
 
 namespace remoting::protocol {
 
@@ -55,6 +55,10 @@ struct WebrtcVideoStream::FrameStats : public WebrtcVideoEncoder::FrameStats {
   FrameStats(const FrameStats&) = default;
   FrameStats& operator=(const FrameStats&) = default;
   ~FrameStats() override = default;
+
+  std::unique_ptr<WebrtcVideoEncoder::FrameStats> Clone() const override {
+    return std::make_unique<FrameStats>(*this);
+  }
 
   // The input-event fields are only valid for the frame after an input event.
   InputEventTimestamps input_event_timestamps;
@@ -99,9 +103,6 @@ class WebrtcVideoStream::Core : public webrtc::DesktopCapturer::Callback {
   void SetMaxFramerateFps(int max_framerate_fps);
 
  private:
-  // Called by the |scheduler_|.
-  void CaptureNextFrame();
-
   // The current frame size.
   webrtc::DesktopSize frame_size_;
 
@@ -117,9 +118,6 @@ class WebrtcVideoStream::Core : public webrtc::DesktopCapturer::Callback {
 
   // Capturer used to capture the screen.
   std::unique_ptr<DesktopCapturer> capturer_;
-
-  // Schedules the next video frame.
-  std::unique_ptr<WebrtcFrameScheduler> scheduler_;
 
   // Provides event timestamps which are used for |current_frame_stats|.
   scoped_refptr<InputEventTimestampsSource> event_timestamps_source_;
@@ -141,11 +139,6 @@ WebrtcVideoStream::Core::Core(webrtc::ScreenId screen_id,
       video_stream_(std::move(video_stream)),
       video_stream_task_runner_(
           base::SingleThreadTaskRunner::GetCurrentDefault()) {
-  if (capturer_->SupportsFrameCallbacks()) {
-    scheduler_ = std::make_unique<NoOpWebrtcFrameScheduler>(capturer_.get());
-  } else {
-    scheduler_ = std::make_unique<WebrtcFrameSchedulerConstantRate>();
-  }
   DETACH_FROM_THREAD(thread_checker_);
 }
 
@@ -155,8 +148,6 @@ void WebrtcVideoStream::Core::Start() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   capturer_->Start(this);
-  scheduler_->Start(base::BindRepeating(
-      &WebrtcVideoStream::Core::CaptureNextFrame, base::Unretained(this)));
 }
 
 void WebrtcVideoStream::Core::OnFrameCaptureStart() {
@@ -174,12 +165,16 @@ void WebrtcVideoStream::Core::OnCaptureResult(
     std::unique_ptr<webrtc::DesktopFrame> frame) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
+  if (!current_frame_stats_) {
+    LOG(WARNING) << "OnCaptureResult() was called before OnFrameCaptureStart()";
+    // Call OnFrameCaptureStart() to create the `current_frame_stats_`.
+    OnFrameCaptureStart();
+  }
   current_frame_stats_->capture_ended_time = base::TimeTicks::Now();
   current_frame_stats_->capture_delay =
       base::Milliseconds(frame ? frame->capture_time_ms() : 0);
 
   if (!frame || frame->size().is_empty()) {
-    scheduler_->OnFrameCaptured(nullptr);
     return;
   }
 
@@ -198,8 +193,6 @@ void WebrtcVideoStream::Core::OnCaptureResult(
 
   current_frame_stats_->capturer_id = frame->capturer_id();
 
-  scheduler_->OnFrameCaptured(frame.get());
-
   video_stream_task_runner_->PostTask(
       FROM_HERE,
       base::BindOnce(&WebrtcVideoStream::SendCapturedFrame, video_stream_,
@@ -214,7 +207,7 @@ void WebrtcVideoStream::Core::SetEventTimestampsSource(
 
 void WebrtcVideoStream::Core::Pause(bool pause) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  scheduler_->Pause(pause);
+  capturer_->Pause(pause);
 }
 
 void WebrtcVideoStream::Core::SelectSource(webrtc::ScreenId id) {
@@ -243,30 +236,18 @@ void WebrtcVideoStream::Core::SetMouseCursorPosition(
 void WebrtcVideoStream::Core::BoostFramerate(base::TimeDelta capture_interval,
                                              base::TimeDelta boost_duration) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  scheduler_->BoostCaptureRate(capture_interval, boost_duration);
+  capturer_->BoostCaptureRate(capture_interval, boost_duration);
 }
 
 void WebrtcVideoStream::Core::SetMaxFramerateFps(int max_framerate_fps) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  scheduler_->SetMaxFramerateFps(max_framerate_fps);
-}
-
-void WebrtcVideoStream::Core::CaptureNextFrame() {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-
-  current_frame_stats_ = std::make_unique<FrameStats>();
-  current_frame_stats_->capture_started_time = base::TimeTicks::Now();
-  current_frame_stats_->input_event_timestamps =
-      event_timestamps_source_->TakeLastEventTimestamps();
-  current_frame_stats_->screen_id = screen_id_;
-
-  capturer_->CaptureFrame();
+  capturer_->SetMaxFrameRate(max_framerate_fps);
 }
 
 WebrtcVideoStream::WebrtcVideoStream(const SessionOptions& session_options)
     : session_options_(session_options) {
-// TODO(joedow): Dig into the threading model on other platforms to see if they
-// can also be updated to run on a dedicated thread.
+// TODO: yuweih - Check if the other platforms can also be updated to run on a
+// dedicated thread.
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   core_task_runner_ = base::ThreadPool::CreateSingleThreadTaskRunner(
       {base::TaskPriority::HIGHEST},
@@ -313,10 +294,10 @@ void WebrtcVideoStream::Start(
   DCHECK(peer_connection_);
 
   std::string stream_name = StreamNameForId(screen_id);
-  video_track_source_ = new rtc::RefCountedObject<WebrtcVideoTrackSource>(
+  video_track_source_ = new webrtc::RefCountedObject<WebrtcVideoTrackSource>(
       base::BindRepeating(&WebrtcVideoStream::OnSinkAddedOrUpdated,
                           weak_factory_.GetWeakPtr()));
-  rtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
+  webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track =
       peer_connection_factory->CreateVideoTrack(video_track_source_,
                                                 stream_name);
 
@@ -499,9 +480,15 @@ void WebrtcVideoStream::OnEncodedFrameSent(
   stats.capture_delay = current_frame_stats->capture_delay;
 
   // Total overhead time for IPC and threading when capturing frames.
-  stats.capture_overhead_delay = (current_frame_stats->capture_ended_time -
-                                  current_frame_stats->capture_started_time) -
-                                 stats.capture_delay;
+  // For extrapolated frames, both capture_ended_time and capture_started_time
+  // are set to the same number, so the calculated capture overhead will be
+  // negative. In that case, we just set it to 0 so that the stats don't confuse
+  // the user.
+  stats.capture_overhead_delay =
+      std::max((current_frame_stats->capture_ended_time -
+                current_frame_stats->capture_started_time) -
+                   stats.capture_delay,
+               base::TimeDelta());
 
   stats.encode_pending_delay = current_frame_stats->encode_started_time -
                                current_frame_stats->capture_ended_time;
@@ -528,7 +515,8 @@ void WebrtcVideoStream::OnEncodedFrameSent(
   video_stats_dispatcher_->OnVideoFrameStats(result.frame_id, stats);
 }
 
-void WebrtcVideoStream::OnSinkAddedOrUpdated(const rtc::VideoSinkWants& wants) {
+void WebrtcVideoStream::OnSinkAddedOrUpdated(
+    const webrtc::VideoSinkWants& wants) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   auto framerate = wants.max_framerate_fps;

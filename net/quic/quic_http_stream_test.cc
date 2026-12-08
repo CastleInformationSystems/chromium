@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "net/quic/quic_http_stream.h"
 
 #include <stdint.h>
@@ -138,10 +133,10 @@ std::vector<TestParams> GetTestParams() {
 // entry is a list of strings, which when interpreted as colon-separated
 // key-value pairs has exactly one entry with |key| and that entry has value
 // |expected_value|.
-bool CheckHeader(const base::Value::Dict& params,
+bool CheckHeader(const base::DictValue& params,
                  std::string_view key,
                  std::string_view expected_value) {
-  const base::Value::List* headers = params.FindList("headers");
+  const base::ListValue* headers = params.FindList("headers");
   if (!headers) {
     return false;
   }
@@ -341,18 +336,18 @@ class QuicHttpStreamTest : public ::testing::TestWithParam<TestParams>,
 
   // Configures the test fixture to use the list of expected writes.
   void Initialize() {
-    mock_writes_ = std::make_unique<MockWrite[]>(writes_.size());
+    mock_writes_.resize(writes_.size());
     for (size_t i = 0; i < writes_.size(); i++) {
       if (writes_[i].packet == nullptr) {
         mock_writes_[i] = MockWrite(writes_[i].mode, writes_[i].rv, i);
       } else {
-        mock_writes_[i] = MockWrite(writes_[i].mode, writes_[i].packet->data(),
-                                    writes_[i].packet->length());
+        mock_writes_[i] =
+            MockWrite(writes_[i].mode, writes_[i].packet->AsStringPiece());
       }
     }
 
     socket_data_ = std::make_unique<StaticSocketDataProvider>(
-        base::span<MockRead>(), base::span(mock_writes_.get(), writes_.size()));
+        base::span<MockRead>(), mock_writes_);
     socket_data_->set_printer(&printer_);
 
     auto socket = std::make_unique<MockUDPClientSocket>(socket_data_.get(),
@@ -410,11 +405,13 @@ class QuicHttpStreamTest : public ::testing::TestWithParam<TestParams>,
         base::WrapUnique(static_cast<QuicServerInfo*>(nullptr)),
         QuicSessionAliasKey(
             url::SchemeHostPort(),
-            QuicSessionKey(kDefaultServerHostName, kDefaultServerPort,
-                           PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
-                           SessionUsage::kDestination, SocketTag(),
-                           NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                           /*require_dns_https_alpn=*/false)),
+            QuicSessionKey(
+                kDefaultServerHostName, kDefaultServerPort,
+                PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                SessionUsage::kDestination, SocketTag(),
+                NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                /*require_dns_https_alpn=*/false,
+                /*disable_cert_verification_network_fetches=*/false)),
         /*require_confirmation=*/false,
         /*migrate_session_early_v2=*/false,
         /*migrate_session_on_network_change_v2=*/false,
@@ -435,8 +432,7 @@ class QuicHttpStreamTest : public ::testing::TestWithParam<TestParams>,
         base::DefaultTickClock::GetInstance(),
         base::SingleThreadTaskRunner::GetCurrentDefault().get(),
         /*socket_performance_watcher=*/nullptr, ConnectionEndpointMetadata(),
-        /*report_ecn=*/true, /*enable_origin_frame=*/true,
-        /*allow_server_preferred_address=*/true,
+        /*enable_origin_frame=*/true, /*allow_server_preferred_address=*/true,
         MultiplexedSessionCreationInitiator::kUnknown,
         NetLogWithSource::Make(NetLogSourceType::NONE));
     session_->Initialize();
@@ -636,7 +632,7 @@ class QuicHttpStreamTest : public ::testing::TestWithParam<TestParams>,
       NetLogWithSource::Make(NetLog::Get(), NetLogSourceType::NONE)};
   RecordingNetLogObserver net_log_observer_;
   scoped_refptr<TestTaskRunner> runner_;
-  std::unique_ptr<MockWrite[]> mock_writes_;
+  std::vector<MockWrite> mock_writes_;
   quic::MockClock clock_;
   std::unique_ptr<QuicChromiumConnectionHelper> helper_;
   std::unique_ptr<QuicChromiumAlarmFactory> alarm_factory_;
@@ -1153,6 +1149,54 @@ TEST_P(QuicHttpStreamTest, GetSSLInfoAfterSessionClosed) {
   SSLInfo ssl_info2;
   stream_->GetSSLInfo(&ssl_info2);
   EXPECT_TRUE(ssl_info2.is_valid());
+}
+
+// Regression test for https://crbug.com/484218878.
+// Verify that GetSSLInfo() refreshes from the live session, so that
+// early_data_accepted reflects the post-handshake state rather than the
+// stale value cached at stream creation time. In the mock, ZERO_RTT mode
+// reports early_data_accepted=true before the handshake confirms and
+// early_data_accepted=false after; real BoringSSL does the opposite, but
+// both directions prove GetSSLInfo() is not returning stale data.
+TEST_P(QuicHttpStreamTest, GetSSLInfoRefreshesEarlyDataAccepted) {
+  crypto_client_stream_factory_.set_handshake_mode(
+      MockCryptoClientStream::ZERO_RTT);
+
+  SetRequest("GET", "/", DEFAULT_PRIORITY);
+  size_t spdy_request_headers_frame_length;
+  client_maker_.SetEncryptionLevel(quic::ENCRYPTION_ZERO_RTT);
+  int packet_number = 1;
+  AddWrite(ConstructInitialSettingsPacket(packet_number++));
+  AddWrite(InnerConstructRequestHeadersPacket(
+      packet_number++, GetNthClientInitiatedBidirectionalStreamId(0), kFin,
+      DEFAULT_PRIORITY, &spdy_request_headers_frame_length));
+  Initialize();
+
+  request_.method = "GET";
+  request_.url = GURL("https://www.example.org/");
+
+  stream_->RegisterRequest(&request_);
+  EXPECT_EQ(OK, stream_->InitializeStream(true, DEFAULT_PRIORITY,
+                                          net_log_with_source_,
+                                          callback_.callback()));
+
+  // During 0-RTT (before handshake confirmed), the mock reports
+  // early_data_accepted = true.
+  SSLInfo ssl_info_before;
+  stream_->GetSSLInfo(&ssl_info_before);
+  EXPECT_TRUE(ssl_info_before.is_valid());
+  EXPECT_TRUE(ssl_info_before.early_data_accepted);
+
+  // Confirm the handshake. The mock now reports early_data_accepted = false.
+  crypto_client_stream_factory_.last_stream()
+      ->NotifySessionOneRttKeyAvailable();
+
+  // GetSSLInfo() must reflect the updated state from the live session,
+  // not the stale cached value from stream creation time.
+  SSLInfo ssl_info_after;
+  stream_->GetSSLInfo(&ssl_info_after);
+  EXPECT_TRUE(ssl_info_after.is_valid());
+  EXPECT_FALSE(ssl_info_after.early_data_accepted);
 }
 
 TEST_P(QuicHttpStreamTest, GetAlternativeService) {

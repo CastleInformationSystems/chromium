@@ -6,18 +6,20 @@
 #define COMPONENTS_ENTERPRISE_DATA_CONTROLS_CORE_BROWSER_FEATURES_H_
 
 #include "base/feature_list.h"
+#include "build/build_config.h"
 
 namespace data_controls {
 
-// Controls enabling screenshot blocking Data Controls rules for supported
-// desktop browser platforms (Windows, Mac).
-//
-// Use `kEnableDesktopDataControls` to gate the implementation ofother rule
-// types.
-BASE_DECLARE_FEATURE(kEnableScreenshotProtection);
-
+#if BUILDFLAG(IS_ANDROID)
 // Controls enabling Data Controls rules for clipboard copy / paste on Android.
 BASE_DECLARE_FEATURE(kEnableClipboardDataControlsAndroid);
+#endif
+
+// Controls enabling Data Controls rules for downloads.
+BASE_DECLARE_FEATURE(kEnableDownloadDataControls);
+
+// Controls enabling Data Controls rules for drag and drop.
+BASE_DECLARE_FEATURE(kDataControlsDragEnforcement);
 
 }  // namespace data_controls
 

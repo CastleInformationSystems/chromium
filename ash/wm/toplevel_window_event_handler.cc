@@ -76,10 +76,8 @@ bool CanStartOneFingerDrag(int window_component) {
 void ShowResizeShadow(aura::Window* window, int component) {
   // Don't show resize shadow if
   // 1) the window is not toplevel.
-  // 2) the device is in tablet mode.
-  // 3) the window is not resizable.
-  if (display::Screen::GetScreen()->InTabletMode() ||
-      window != window->GetToplevelWindow() ||
+  // 2) the window is not resizable.
+  if (window != window->GetToplevelWindow() ||
       ((window->GetProperty(aura::client::kResizeBehaviorKey) &
         aura::client::kResizeBehaviorCanResize) == 0)) {
     return;
@@ -174,8 +172,12 @@ ToplevelWindowEventHandler::ScopedWindowResizer::ScopedWindowResizer(
   target->AddObserver(this);
   WindowState::Get(target)->AddObserver(this);
 
-  if (IsResize())
+  if (IsMove()) {
+    target->NotifyMoveLoopStarted();
+  }
+  if (IsResize()) {
     target->NotifyResizeLoopStarted();
+  }
 
   if (grab_capture && !target->HasCapture()) {
     grabbed_capture_ = true;
@@ -189,8 +191,14 @@ ToplevelWindowEventHandler::ScopedWindowResizer::~ScopedWindowResizer() {
   WindowState::Get(target)->RemoveObserver(this);
   if (grabbed_capture_)
     target->ReleaseCapture();
-  if (!window_destroying_ && IsResize())
-    target->NotifyResizeLoopEnded();
+  if (!window_destroying_) {
+    if (IsMove()) {
+      target->NotifyMoveLoopEnded();
+    }
+    if (IsResize()) {
+      target->NotifyResizeLoopEnded();
+    }
+  }
 }
 
 bool ToplevelWindowEventHandler::ScopedWindowResizer::IsMove() const {
@@ -240,7 +248,7 @@ void ToplevelWindowEventHandler::OnDisplayMetricsChanged(
     return;
 
   display::Display current_display =
-      display::Screen::GetScreen()->GetDisplayNearestWindow(
+      display::Screen::Get()->GetDisplayNearestWindow(
           window_resizer_->resizer()->GetTarget());
   if (display.id() != current_display.id())
     return;
@@ -812,7 +820,8 @@ bool ToplevelWindowEventHandler::PrepareForPinch(
   }
 
   std::unique_ptr<WindowResizer> resizer(CreateWindowResizer(
-      window, point_in_parent, window_component, wm::WINDOW_MOVE_SOURCE_TOUCH));
+      window, point_in_parent, window_component, wm::WINDOW_MOVE_SOURCE_TOUCH,
+      /*pinch=*/true));
   if (!resizer) {
     return false;
   }
@@ -841,7 +850,7 @@ aura::Window* ToplevelWindowEventHandler::GetTargetForClientAreaGesture(
 
   aura::Window* toplevel = widget->GetNativeWindow();
 
-  if (!display::Screen::GetScreen()->InTabletMode()) {
+  if (!display::Screen::Get()->InTabletMode()) {
     return nullptr;
   }
   WindowState* window_state = WindowState::Get(toplevel);
@@ -862,7 +871,7 @@ aura::Window* ToplevelWindowEventHandler::GetTargetForClientAreaGesture(
   const gfx::Point location_in_screen =
       event->target()->GetScreenLocation(*event);
   const gfx::Rect work_area_bounds =
-      display::Screen::GetScreen()
+      display::Screen::Get()
           ->GetDisplayNearestWindow(static_cast<aura::Window*>(event->target()))
           .work_area();
 
@@ -920,6 +929,12 @@ bool ToplevelWindowEventHandler::PrepareForDrag(
       window);
 
   requires_reinitialization_ = false;
+
+  if (auto* snap_group_divider =
+          SnapGroupController::Get()->GetSnapGroupDividerForWindow(window)) {
+    snap_group_divider->OnWindowDragStarted(window);
+  }
+
   return true;
 }
 
@@ -928,6 +943,12 @@ bool ToplevelWindowEventHandler::CompleteDrag(DragResult result) {
 
   if (!window_resizer_) {
     return false;
+  }
+
+  if (auto* snap_group_divider =
+          SnapGroupController::Get()->GetSnapGroupDividerForWindow(
+              window_resizer_->resizer()->GetTarget())) {
+    snap_group_divider->OnWindowDragEnded();
   }
 
   std::unique_ptr<ScopedWindowResizer> resizer(std::move(window_resizer_));
@@ -1017,16 +1038,6 @@ void ToplevelWindowEventHandler::HandleDrag(aura::Window* target,
   // moves from the move/size operation from being sent to the target.
   if (event->phase() != ui::EP_PRETARGET)
     return;
-
-  // Break the Snap Group when dragging a window out of it. Check
-  // `window_resizer_` to avoid breaking the group if it is tab dragging.
-  if (SnapGroupController* snap_group_controller = SnapGroupController::Get()) {
-    if (SnapGroup* snap_group =
-            snap_group_controller->GetSnapGroupForGivenWindow(target);
-        snap_group && window_resizer_) {
-      snap_group->OnLocatedEvent(event);
-    }
-  }
 
   // `window_resizer_` may have been reset, early return in this case.
   if (!window_resizer_) {

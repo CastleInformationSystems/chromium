@@ -8,12 +8,16 @@ import android.text.TextUtils;
 import android.view.View;
 
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.ui.listmenu.ListMenuButton;
+import org.chromium.ui.listmenu.ListMenuDelegate;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
-import org.chromium.ui.modaldialog.ModalDialogProperties.ButtonType;
 import org.chromium.ui.modaldialog.ModalDialogProperties.ModalDialogButtonSpec;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
+
+import java.util.ArrayList;
+import java.util.Collections;
 
 /**
  * This class is responsible for binding view properties from {@link ModalDialogProperties} to a
@@ -33,10 +37,34 @@ public class ModalDialogViewBinder
             view.setTitleMaxLines(model.get(ModalDialogProperties.TITLE_MAX_LINES));
         } else if (ModalDialogProperties.TITLE_ICON == propertyKey) {
             view.setTitleIcon(model.get(ModalDialogProperties.TITLE_ICON));
+        } else if (ModalDialogProperties.TITLE_END_ICON == propertyKey) {
+            view.setTitleEndIcon(model.get(ModalDialogProperties.TITLE_END_ICON));
+        } else if (ModalDialogProperties.TITLE_BACK_BUTTON_CLICK_LISTENER == propertyKey) {
+            view.setTitleBackButtonClickListener(
+                    model.get(ModalDialogProperties.TITLE_BACK_BUTTON_CLICK_LISTENER));
+        } else if (ModalDialogProperties.TITLE_BACK_BUTTON_VISIBLE == propertyKey) {
+            view.setTitleBackButtonVisible(
+                    model.get(ModalDialogProperties.TITLE_BACK_BUTTON_VISIBLE));
+        } else if (ModalDialogProperties.TITLE_MORE_BUTTON_VISIBLE == propertyKey) {
+            view.setMoreMenuVisible(model.get(ModalDialogProperties.TITLE_MORE_BUTTON_VISIBLE));
+        } else if (ModalDialogProperties.TITLE_MORE_BUTTON_DELEGATE == propertyKey) {
+            ListMenuDelegate delegate = model.get(ModalDialogProperties.TITLE_MORE_BUTTON_DELEGATE);
+            ((ListMenuButton) view.findViewById(R.id.title_more_button)).setDelegate(delegate);
         } else if (ModalDialogProperties.MESSAGE_PARAGRAPH_1 == propertyKey) {
-            view.setMessageParagraph1(model.get(ModalDialogProperties.MESSAGE_PARAGRAPH_1));
-        } else if (ModalDialogProperties.MESSAGE_PARAGRAPH_2 == propertyKey) {
-            view.setMessageParagraph2(model.get(ModalDialogProperties.MESSAGE_PARAGRAPH_2));
+            assert model.get(ModalDialogProperties.MESSAGE_PARAGRAPHS) == null
+                    : "Do not use MESSAGE_PARAGRAPH_1 and MESSAGE_PARAGRAPHS at the same time.";
+            CharSequence message = model.get(ModalDialogProperties.MESSAGE_PARAGRAPH_1);
+            if (TextUtils.isEmpty(message)) {
+                view.setMessageParagraphs(null);
+            } else {
+                view.setMessageParagraphs(new ArrayList<>(Collections.singletonList(message)));
+            }
+        } else if (ModalDialogProperties.MESSAGE_PARAGRAPHS == propertyKey) {
+            assert model.get(ModalDialogProperties.MESSAGE_PARAGRAPH_1) == null
+                    : "Do not use MESSAGE_PARAGRAPH_1 and MESSAGE_PARAGRAPHS at the same time.";
+            view.setMessageParagraphs(model.get(ModalDialogProperties.MESSAGE_PARAGRAPHS));
+        } else if (ModalDialogProperties.MENU_ITEMS == propertyKey) {
+            view.setMenuItems(model.get(ModalDialogProperties.MENU_ITEMS));
         } else if (ModalDialogProperties.BUTTON_GROUP_BUTTON_SPEC_LIST == propertyKey) {
             assert checkFilterTouchConsistency(model);
             assert checkDefaultButtonsNotCombinedWithButtonGroup(model);
@@ -45,6 +73,26 @@ public class ModalDialogViewBinder
             view.setCustomView(model.get(ModalDialogProperties.CUSTOM_VIEW));
         } else if (ModalDialogProperties.CUSTOM_BUTTON_BAR_VIEW == propertyKey) {
             view.setCustomButtonBar(model.get(ModalDialogProperties.CUSTOM_BUTTON_BAR_VIEW));
+        } else if (ModalDialogProperties.CHECKBOX_TEXT == propertyKey) {
+            String text = model.get(ModalDialogProperties.CHECKBOX_TEXT);
+            view.setCheckboxText(text);
+
+            if (!TextUtils.isEmpty(text)) {
+                view.setOnCheckboxCheckedChangeListener(
+                        (buttonView, isChecked) -> {
+                            model.set(ModalDialogProperties.CHECKBOX_CHECKED, isChecked);
+
+                            ModalDialogProperties.Controller controller =
+                                    model.get(ModalDialogProperties.CONTROLLER);
+                            if (controller != null) {
+                                controller.onCheckboxChecked(isChecked);
+                            }
+                        });
+            } else {
+                view.setOnCheckboxCheckedChangeListener(null);
+            }
+        } else if (ModalDialogProperties.CHECKBOX_CHECKED == propertyKey) {
+            view.setCheckboxChecked(model.get(ModalDialogProperties.CHECKBOX_CHECKED));
         } else if (ModalDialogProperties.POSITIVE_BUTTON_TEXT == propertyKey) {
             assert checkFilterTouchConsistency(model);
             assert checkDefaultButtonsNotCombinedWithButtonGroup(model);
@@ -126,21 +174,15 @@ public class ModalDialogViewBinder
             view.setVerticalMargin(model.get(ModalDialogProperties.VERTICAL_MARGIN));
         } else if (ModalDialogProperties.PADDING == propertyKey) {
             view.setPadding(model.get(ModalDialogProperties.PADDING));
-        } else if (ModalDialogProperties.POSITIVE_BUTTON_LOADING == propertyKey) {
-            view.setLoadingButtonState(
-                    model.get(ModalDialogProperties.POSITIVE_BUTTON_LOADING),
-                    model.get(ModalDialogProperties.BUTTON_STYLES),
-                    ButtonType.POSITIVE);
-        } else if (ModalDialogProperties.NEGATIVE_BUTTON_LOADING == propertyKey) {
-            view.setLoadingButtonState(
-                    model.get(ModalDialogProperties.NEGATIVE_BUTTON_LOADING),
-                    model.get(ModalDialogProperties.BUTTON_STYLES),
-                    ButtonType.NEGATIVE);
         } else if (ModalDialogProperties.BLOCK_INPUTS == propertyKey) {
             view.blockInputs(model.get(ModalDialogProperties.BLOCK_INPUTS));
         } else if (ModalDialogProperties.CHANGE_CUSTOM_VIEW_OR_BUTTONS == propertyKey) {
             // Intentionally left empty since this is a property used for switching button group to
             // default buttons, or switching custom view.
+        } else if (ModalDialogProperties.DISABLE_SCRIM == propertyKey) {
+            // Intentionally left empty since this is a property used for the dialog container.
+        } else if (ModalDialogProperties.MAX_HEIGHT == propertyKey) {
+            view.setMaxHeight(model.get(ModalDialogProperties.MAX_HEIGHT));
         } else {
             assert false : "Unhandled property detected in ModalDialogViewBinder!";
         }
@@ -248,7 +290,6 @@ public class ModalDialogViewBinder
      * and default buttons are present, and we should tolerate some above assertions.
      */
     private static boolean canChangeCustomViewOrButtons(PropertyModel model) {
-        return model.containsKey(ModalDialogProperties.CHANGE_CUSTOM_VIEW_OR_BUTTONS)
-                && model.get(ModalDialogProperties.CHANGE_CUSTOM_VIEW_OR_BUTTONS);
+        return model.containsKeyEqualTo(ModalDialogProperties.CHANGE_CUSTOM_VIEW_OR_BUTTONS, true);
     }
 }

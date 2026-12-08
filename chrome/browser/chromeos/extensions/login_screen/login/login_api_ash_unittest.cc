@@ -18,18 +18,18 @@
 #include "chrome/browser/ash/login/existing_user_controller.h"
 #include "chrome/browser/ash/login/signin_specifics.h"
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/chromeos/extensions/login_screen/login/cleanup/cleanup_manager_ash.h"
 #include "chrome/browser/chromeos/extensions/login_screen/login/cleanup/mock_cleanup_handler.h"
 #include "chrome/browser/chromeos/extensions/login_screen/login/errors.h"
-#include "chrome/browser/chromeos/extensions/login_screen/login/external_logout_done/external_logout_done_event_handler.h"
-#include "chrome/browser/chromeos/extensions/login_screen/login/external_logout_request/external_logout_request_event_handler.h"
 #include "chrome/browser/chromeos/extensions/login_screen/login/login_api.h"
 #include "chrome/browser/chromeos/extensions/login_screen/login/login_api_lock_handler.h"
 #include "chrome/browser/chromeos/extensions/login_screen/login/shared_session_handler.h"
 #include "chrome/browser/extensions/extension_api_unittest.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/ui/ash/login/mock_login_display_host.h"
+#include "chrome/common/extensions/api/login.h"
 #include "chrome/common/pref_names.h"
+#include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/ash/components/login/auth/public/cryptohome_key_constants.h"
@@ -43,6 +43,9 @@
 #include "content/public/browser/browser_context.h"
 #include "extensions/browser/api_test_utils.h"
 #include "extensions/browser/api_unittest.h"
+#include "extensions/browser/event_router.h"
+#include "extensions/browser/event_router_factory.h"
+#include "extensions/browser/test_event_router_observer.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
 #include "google_apis/gaia/gaia_id.h"
@@ -51,7 +54,6 @@
 #include "ui/base/user_activity/user_activity_detector.h"
 
 using testing::_;
-using testing::Invoke;
 using testing::Return;
 using testing::SaveArg;
 using testing::StrictMock;
@@ -71,7 +73,12 @@ const char kLaunchSamlUserSessionArguments[] =
 
 class MockExistingUserController : public ash::ExistingUserController {
  public:
-  MockExistingUserController() = default;
+  // `local_state` and `application_locale_storage` must be non-null and must
+  // outlive `this`.
+  MockExistingUserController(
+      PrefService* local_state,
+      const ApplicationLocaleStorage* application_locale_storage)
+      : ash::ExistingUserController(local_state, application_locale_storage) {}
 
   MockExistingUserController(const MockExistingUserController&) = delete;
 
@@ -178,7 +185,11 @@ class LoginApiUnittest : public ExtensionApiUnittest {
         std::unique_ptr<ash::FakeChromeUserManager>(fake_chrome_user_manager_));
     mock_login_display_host_ = std::make_unique<ash::MockLoginDisplayHost>();
     mock_existing_user_controller_ =
-        std::make_unique<MockExistingUserController>();
+        std::make_unique<MockExistingUserController>(
+            TestingBrowserProcess::GetGlobal()->local_state(),
+            TestingBrowserProcess::GetGlobal()
+                ->GetFeatures()
+                ->application_locale_storage());
     mock_lock_handler_ = std::make_unique<MockLoginApiLockHandler>();
     // Set `LOGIN_PRIMARY` as the default state.
 
@@ -312,7 +323,7 @@ TEST_F(LoginApiUnittest, ExitCurrentSessionWithData) {
       base::MakeRefCounted<LoginExitCurrentSessionFunction>(),
       base::StringPrintf(R"(["%s"])", data_for_next_login_attempt.c_str()));
 
-  PrefService* local_state = g_browser_process->local_state();
+  PrefService* local_state = TestingBrowserProcess::GetGlobal()->local_state();
   ASSERT_EQ(
       data_for_next_login_attempt,
       local_state->GetString(prefs::kLoginExtensionApiDataForNextLoginAttempt));
@@ -321,7 +332,7 @@ TEST_F(LoginApiUnittest, ExitCurrentSessionWithData) {
 // Test that calling `login.exitCurrentSession()` with no data clears the
 // `kLoginExtensionApiDataForNextLoginAttempt` pref.
 TEST_F(LoginApiUnittest, ExitCurrentSessionWithNoData) {
-  PrefService* local_state = g_browser_process->local_state();
+  PrefService* local_state = TestingBrowserProcess::GetGlobal()->local_state();
   local_state->SetString(prefs::kLoginExtensionApiDataForNextLoginAttempt,
                          "hello world");
 
@@ -337,7 +348,7 @@ TEST_F(LoginApiUnittest, ExitCurrentSessionWithNoData) {
 TEST_F(LoginApiUnittest, FetchDataForNextLoginAttemptClearsPref) {
   const std::string data_for_next_login_attempt = "hello world";
 
-  PrefService* local_state = g_browser_process->local_state();
+  PrefService* local_state = TestingBrowserProcess::GetGlobal()->local_state();
   local_state->SetString(prefs::kLoginExtensionApiDataForNextLoginAttempt,
                          data_for_next_login_attempt);
 
@@ -358,7 +369,7 @@ TEST_F(LoginApiUnittest, SetDataForNextLoginAttempt) {
       base::MakeRefCounted<LoginSetDataForNextLoginAttemptFunction>(),
       "[\"" + data_for_next_login_attempt + "\"]");
 
-  PrefService* local_state = g_browser_process->local_state();
+  PrefService* local_state = TestingBrowserProcess::GetGlobal()->local_state();
   ASSERT_EQ(
       data_for_next_login_attempt,
       local_state->GetString(prefs::kLoginExtensionApiDataForNextLoginAttempt));
@@ -881,19 +892,19 @@ class LoginApiSharedSessionUnittest : public LoginApiUnittest {
     std::unique_ptr<chromeos::MockCleanupHandler> mock_cleanup_handler1 =
         std::make_unique<StrictMock<chromeos::MockCleanupHandler>>();
     EXPECT_CALL(*mock_cleanup_handler1, Cleanup(_))
-        .WillOnce(Invoke(
-            ([error1](
-                 chromeos::CleanupHandler::CleanupHandlerCallback callback) {
+        .WillOnce(
+            [error1](
+                chromeos::CleanupHandler::CleanupHandlerCallback callback) {
               std::move(callback).Run(error1);
-            })));
+            });
     std::unique_ptr<chromeos::MockCleanupHandler> mock_cleanup_handler2 =
         std::make_unique<StrictMock<chromeos::MockCleanupHandler>>();
     EXPECT_CALL(*mock_cleanup_handler2, Cleanup(_))
-        .WillOnce(Invoke(
-            ([error2](
-                 chromeos::CleanupHandler::CleanupHandlerCallback callback) {
+        .WillOnce(
+            [error2](
+                chromeos::CleanupHandler::CleanupHandlerCallback callback) {
               std::move(callback).Run(error2);
-            })));
+            });
 
     std::map<std::string, std::unique_ptr<chromeos::CleanupHandler>>
         cleanup_handlers;
@@ -1389,96 +1400,66 @@ TEST_F(LoginApiSharedSessionUnittest, SharedSessionFlow) {
   EXPECT_NE(foo_salt, baz_salt);
 }
 
-class LoginApiExternalLogoutRequestUnittest : public ExtensionApiUnittest {
- public:
-  // A mock around the external logout event handler for tracking method calls.
-  class MockExternalLogoutRequestEventHandler
-      : public ExternalLogoutRequestEventHandler {
-   public:
-    explicit MockExternalLogoutRequestEventHandler(
-        content::BrowserContext* context)
-        : ExternalLogoutRequestEventHandler(context) {}
-    ~MockExternalLogoutRequestEventHandler() override = default;
-    MOCK_METHOD0(OnRequestExternalLogout, void());
-  };
+TEST_F(LoginApiUnittest, CallsOnRequestExternalLogout) {
+  // Register second profile. Not necessary to be a User profile.
+  profile_manager()->CreateTestingProfile("other@test");
 
-  LoginApiExternalLogoutRequestUnittest() = default;
-
-  LoginApiExternalLogoutRequestUnittest(
-      const LoginApiExternalLogoutRequestUnittest&) = delete;
-  LoginApiExternalLogoutRequestUnittest& operator=(
-      const LoginApiExternalLogoutRequestUnittest&) = delete;
-
-  ~LoginApiExternalLogoutRequestUnittest() override = default;
-
- protected:
-  void SetUp() override {
-    ExtensionApiUnittest::SetUp();
-
-    mock_external_logout_request_event_handler_ =
-        std::make_unique<MockExternalLogoutRequestEventHandler>(profile());
+  std::vector<std::unique_ptr<extensions::TestEventRouterObserver>> observers;
+  {
+    auto loaded_profiles =
+        profile_manager()->profile_manager()->GetLoadedProfiles();
+    ASSERT_GE(loaded_profiles.size(), 2u);
+    for (auto* profile : loaded_profiles) {
+      observers.push_back(std::make_unique<TestEventRouterObserver>(
+          EventRouterFactory::GetInstance()->SetTestingSubclassFactoryAndUse(
+              profile,
+              base::BindOnce([](content::BrowserContext* browser_context) {
+                return std::make_unique<EventRouter>(
+                    browser_context,
+                    /*extension_prefs=*/nullptr);
+              }))));
+    }
   }
-
-  std::unique_ptr<MockExternalLogoutRequestEventHandler>
-      mock_external_logout_request_event_handler_;
-};
-
-TEST_F(LoginApiExternalLogoutRequestUnittest, CallsOnRequestExternalLogout) {
-  // Expect the |OnRequestExternalLogout()| method to be called.
-  EXPECT_CALL(*mock_external_logout_request_event_handler_,
-              OnRequestExternalLogout())
-      .Times(1);
 
   auto function = base::MakeRefCounted<LoginRequestExternalLogoutFunction>();
   RunFunction(function.get(), "[]");
+
+  // Make sure events are routed to all profiles.
+  for (const auto& observer : observers) {
+    EXPECT_TRUE(observer->events().contains(
+        api::login::OnRequestExternalLogout::kEventName));
+  }
 }
 
-class LoginApiExternalLogoutDoneUnittest : public ExtensionApiUnittest {
- public:
-  class MockExternalLogoutDoneEventHandler
-      : public ExternalLogoutDoneEventHandler {
-   public:
-    explicit MockExternalLogoutDoneEventHandler(
-        content::BrowserContext* context)
-        : ExternalLogoutDoneEventHandler(context) {}
-    ~MockExternalLogoutDoneEventHandler() override = default;
-    MOCK_METHOD0(OnExternalLogoutDone, void());
-  };
+TEST_F(LoginApiUnittest, CallsOnExternalLogoutDone) {
+  // Register second profile. Not necessary to be a User profile.
+  profile_manager()->CreateTestingProfile("other@test");
 
-  LoginApiExternalLogoutDoneUnittest() = default;
-
-  LoginApiExternalLogoutDoneUnittest(
-      const LoginApiExternalLogoutDoneUnittest&) = delete;
-  LoginApiExternalLogoutDoneUnittest& operator=(
-      const LoginApiExternalLogoutDoneUnittest&) = delete;
-
-  ~LoginApiExternalLogoutDoneUnittest() override = default;
-
- protected:
-  void SetUp() override {
-    ExtensionApiUnittest::SetUp();
-
-    mock_external_logout_done_event_handler_ =
-        std::make_unique<MockExternalLogoutDoneEventHandler>(profile());
+  std::vector<std::unique_ptr<extensions::TestEventRouterObserver>> observers;
+  {
+    auto loaded_profiles =
+        profile_manager()->profile_manager()->GetLoadedProfiles();
+    ASSERT_GE(loaded_profiles.size(), 2u);
+    for (auto* profile : loaded_profiles) {
+      observers.push_back(std::make_unique<TestEventRouterObserver>(
+          EventRouterFactory::GetInstance()->SetTestingSubclassFactoryAndUse(
+              profile,
+              base::BindOnce([](content::BrowserContext* browser_context) {
+                return std::make_unique<EventRouter>(
+                    browser_context,
+                    /*extension_prefs=*/nullptr);
+              }))));
+    }
   }
-
-  void TearDown() override {
-    mock_external_logout_done_event_handler_.reset();
-
-    ExtensionApiUnittest::TearDown();
-  }
-
-  std::unique_ptr<MockExternalLogoutDoneEventHandler>
-      mock_external_logout_done_event_handler_;
-};
-
-TEST_F(LoginApiExternalLogoutDoneUnittest, CallsOnExternalLogoutDone) {
-  // Expect the |OnExternalLogoutDone()| method to be called.
-  EXPECT_CALL(*mock_external_logout_done_event_handler_, OnExternalLogoutDone())
-      .Times(1);
 
   auto function = base::MakeRefCounted<LoginNotifyExternalLogoutDoneFunction>();
   RunFunction(function.get(), "[]");
+
+  // Make sure events are routed to all profiles.
+  for (const auto& observer : observers) {
+    EXPECT_TRUE(observer->events().contains(
+        api::login::OnExternalLogoutDone::kEventName));
+  }
 }
 
 }  // namespace extensions

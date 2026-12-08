@@ -9,7 +9,7 @@
 
 #import "ios/chrome/browser/keyboard/ui_bundled/key_command_actions.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_controller_protocol.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
 
 class Browser;
@@ -46,7 +46,7 @@ extern NSString* const kSettingsDoneButtonId;
 
 // Controller to modify user settings.
 @interface SettingsNavigationController
-    : UINavigationController <SettingsCommands, KeyCommandActions>
+    : UINavigationController <KeyCommandActions, SettingsCommands>
 
 // Creates a new SettingsTableViewController and the chrome around it.
 // `browser` is the browser where settings are being displayed and should not be
@@ -59,11 +59,30 @@ extern NSString* const kSettingsDoneButtonId;
 
 // Creates a new ManageAccountsTableViewController and the chrome around it.
 // `browser` is the browser where settings are being displayed and should not be
+// nil.
+//`showSignoutButton` whether the view should contains a "signout" button.
+//`showDoneButton` whether the navigation controller top trailing corner should
+// have a "Done" button.
+// `signoutDismissalByParentCoordinator` if `YES` the view should not dismiss
+// itself when the user is signed-out, the owning coordinator will do it.
++ (instancetype)
+           accountsControllerForBrowser:(Browser*)browser
+                     baseViewController:(UIViewController*)baseViewController
+                               delegate:
+                                   (id<SettingsNavigationControllerDelegate>)
+                                       delegate
+              closeSettingsOnAddAccount:(BOOL)closeSettingsOnAddAccount
+                      showSignoutButton:(BOOL)showSignoutButton
+                         showDoneButton:(BOOL)showDoneButton
+    signoutDismissalByParentCoordinator:
+        (BOOL)signoutDismissalByParentCoordinator;
+
+// Creates a new SettingsNavigationController and the chrome around it.
+// `browser` is the browser where settings are being displayed and should not be
 // nil. `delegate` may be nil.
 + (instancetype)
-    accountsControllerForBrowser:(Browser*)browser
-                        delegate:
-                            (id<SettingsNavigationControllerDelegate>)delegate;
+    BWGControllerForBrowser:(Browser*)browser
+                   delegate:(id<SettingsNavigationControllerDelegate>)delegate;
 
 // Creates a new GoogleServicesSettingsCollectionViewController and the chrome
 // around it. `browser` is the browser where settings are being displayed and
@@ -103,14 +122,11 @@ extern NSString* const kSettingsDoneButtonId;
 
 // Creates a new view controller presenting the saved passwords list and the
 // chrome around it. `browser` is the browser where settings are being displayed
-// and should not be nil. `delegate` may be nil. `showCancelButton` indicates
-// whether a cancel button should be shown in the upper left corner if the
-// navigation stack is empty.
+// and should not be nil. `delegate` may be nil.
 + (instancetype)
     savePasswordsControllerForBrowser:(Browser*)browser
                              delegate:(id<SettingsNavigationControllerDelegate>)
-                                          delegate
-                     showCancelButton:(BOOL)showCancelButton;
+                                          delegate;
 
 // Creates a new PasswordManagerViewController in search mode and the chrome
 // around it. `browser` is the browser where settings are being displayed and
@@ -134,18 +150,19 @@ extern NSString* const kSettingsDoneButtonId;
                                  (password_manager::CredentialUIEntry)credential
                              inEditMode:(BOOL)editMode;
 
-// Creates and displays a new UIViewController for user to report an issue.
-// `browser` is the browser where settings are being displayed and should not be
-// nil. `dataSource` is used to populate the UIViewController. `dispatcher`,
-// which can be nil, is an object that can perform operations for the view
-// controller. `delegate` may be nil.
+// Creates a new CredentialImportViewController displayed from a
+// PasswordManagerViewController and the chrome around it. `browser` is the
+// browser where settings are being displayed and should not be nil. `delegate`
+// may be nil. `UUID` is a token received from the OS during app launch needed
+// to receive credentials from an OS library.
 + (instancetype)
-    userFeedbackControllerForBrowser:(Browser*)browser
-                            delegate:(id<SettingsNavigationControllerDelegate>)
-                                         delegate
-                    userFeedbackData:(UserFeedbackData*)userFeedbackData;
+    credentialImportControllerForBrowser:(Browser*)browser
+                                delegate:
+                                    (id<SettingsNavigationControllerDelegate>)
+                                        delegate
+                                    UUID:(NSUUID*)UUID API_AVAILABLE(ios(26.0));
 
-// Creates a new AutofillProfileEditTableViewController and the
+// Creates a new AutofillProfileEditTableViewHelper and the
 // chrome around it. `browser` is the browser where settings are being displayed
 // and should not be nil. `delegate` may be nil. `address` is the address for
 // which the details should be opened.
@@ -204,15 +221,6 @@ extern NSString* const kSettingsDoneButtonId;
                                       delegate
                           sourceForUMA:(DefaultBrowserSettingsPageSource)source;
 
-// Creates a new ClearBrowsingDataTableViewController and the chrome
-// around it. `browser` is the browser where settings are being displayed and
-// should not be nil. `delegate` may be nil.
-+ (instancetype)
-    clearBrowsingDataControllerForBrowser:(Browser*)browser
-                                 delegate:
-                                     (id<SettingsNavigationControllerDelegate>)
-                                         delegate;
-
 // Creates a new SafetyCheckTableViewController and the chrome
 // around it. `browser` is the browser where settings are being displayed and
 // should not be nil. `delegate` may be nil. `referrer` represents where in the
@@ -254,6 +262,9 @@ extern NSString* const kSettingsDoneButtonId;
 // `delegate` may be nil.
 + (instancetype)
     notificationsSettingsControllerForBrowser:(Browser*)browser
+                                       client:(std::optional<
+                                                  PushNotificationClientId>)
+                                                  clientID
                                      delegate:
                                          (id<SettingsNavigationControllerDelegate>)
                                              delegate;

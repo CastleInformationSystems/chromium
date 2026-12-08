@@ -4,30 +4,36 @@
 
 package org.chromium.chrome.browser.bookmarks;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
 import android.content.res.Resources;
 import android.text.TextUtils;
 
 import androidx.annotation.IdRes;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
-import androidx.core.content.res.ResourcesCompat;
 
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.supplier.OneshotSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.build.annotations.RequiresNonNull;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.BookmarkRowDisplayPref;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.BookmarkRowSortOrder;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.Observer;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiState.BookmarkUiMode;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.components.bookmarks.BookmarkId;
 import org.chromium.components.bookmarks.BookmarkItem;
 import org.chromium.components.bookmarks.BookmarkType;
-import org.chromium.components.browser_ui.widget.dragreorder.DragReorderableRecyclerViewAdapter;
-import org.chromium.components.browser_ui.widget.dragreorder.DragReorderableRecyclerViewAdapter.DragListener;
+import org.chromium.components.browser_ui.widget.dragreorder.DragTouchHandler;
+import org.chromium.components.browser_ui.widget.dragreorder.DragTouchHandler.DragListener;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectableListToolbar.NavigationButton;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelegate;
+import org.chromium.ui.base.Clipboard;
 import org.chromium.ui.modelutil.PropertyModel;
 
 import java.util.Arrays;
@@ -35,6 +41,7 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 
 /** Responsible for the business logic for the BookmarkManagerToolbar. */
+@NullMarked
 class BookmarkToolbarMediator
         implements BookmarkUiObserver,
                 DragListener,
@@ -70,27 +77,29 @@ class BookmarkToolbarMediator
     private final Context mContext;
     private final Profile mProfile;
     private final PropertyModel mModel;
-    private final DragReorderableRecyclerViewAdapter mDragReorderableRecyclerViewAdapter;
+    private final DragTouchHandler mDragTouchHandler;
     private final SelectionDelegate mSelectionDelegate;
     private final BookmarkModel mBookmarkModel;
     private final BookmarkOpener mBookmarkOpener;
     private final BookmarkUiPrefs mBookmarkUiPrefs;
     private final BookmarkAddNewFolderCoordinator mBookmarkAddNewFolderCoordinator;
     private final Runnable mEndSearchRunnable;
-    private final BookmarkMoveSnackbarManager mBookmarkMoveSnackbarManager;
     private final BooleanSupplier mIncognitoEnabledSupplier;
+    private final BookmarkManagerOpener mBookmarkManagerOpener;
+    private final SnackbarManager mSnackbarManager;
+    private final Clipboard mClipboard;
 
     // TODO(crbug.com/40255666): Remove reference to BookmarkDelegate if possible.
     private @Nullable BookmarkDelegate mBookmarkDelegate;
 
-    private BookmarkId mCurrentFolder;
+    private @Nullable BookmarkId mCurrentFolder;
     private @BookmarkUiMode int mCurrentUiMode;
 
     BookmarkToolbarMediator(
             Context context,
             Profile profile,
             PropertyModel model,
-            DragReorderableRecyclerViewAdapter dragReorderableRecyclerViewAdapter,
+            DragTouchHandler dragTouchHandler,
             OneshotSupplier<BookmarkDelegate> bookmarkDelegateSupplier,
             SelectionDelegate<BookmarkId> selectionDelegate,
             BookmarkModel bookmarkModel,
@@ -98,15 +107,17 @@ class BookmarkToolbarMediator
             BookmarkUiPrefs bookmarkUiPrefs,
             BookmarkAddNewFolderCoordinator bookmarkAddNewFolderCoordinator,
             Runnable endSearchRunnable,
-            BookmarkMoveSnackbarManager bookmarkMoveSnackbarManager,
-            BooleanSupplier incognitoEnabledSupplier) {
+            BooleanSupplier incognitoEnabledSupplier,
+            BookmarkManagerOpener bookmarkManagerOpener,
+            SnackbarManager snackbarManager,
+            Clipboard clipboard) {
         mContext = context;
         mProfile = profile;
         mModel = model;
 
         mModel.set(BookmarkToolbarProperties.MENU_ID_CLICKED_FUNCTION, this::onMenuIdClick);
-        mDragReorderableRecyclerViewAdapter = dragReorderableRecyclerViewAdapter;
-        mDragReorderableRecyclerViewAdapter.addDragListener(this);
+        mDragTouchHandler = dragTouchHandler;
+        mDragTouchHandler.addDragListener(this);
         mSelectionDelegate = selectionDelegate;
         mSelectionDelegate.addObserver(this);
         mBookmarkModel = bookmarkModel;
@@ -115,8 +126,10 @@ class BookmarkToolbarMediator
         mBookmarkUiPrefs.addObserver(mBookmarkUiPrefsObserver);
         mBookmarkAddNewFolderCoordinator = bookmarkAddNewFolderCoordinator;
         mEndSearchRunnable = endSearchRunnable;
-        mBookmarkMoveSnackbarManager = bookmarkMoveSnackbarManager;
         mIncognitoEnabledSupplier = incognitoEnabledSupplier;
+        mBookmarkManagerOpener = bookmarkManagerOpener;
+        mSnackbarManager = snackbarManager;
+        mClipboard = clipboard;
 
         mModel.set(BookmarkToolbarProperties.SORT_MENU_IDS, SORT_MENU_IDS);
         mModel.set(
@@ -143,7 +156,7 @@ class BookmarkToolbarMediator
     boolean onMenuIdClick(@IdRes int id) {
         // Sorting/viewing submenu needs to be caught, but haven't been implemented yet.
         if (id == R.id.create_new_folder_menu_id) {
-            mBookmarkAddNewFolderCoordinator.show(mCurrentFolder);
+            mBookmarkAddNewFolderCoordinator.show(assumeNonNull(mCurrentFolder));
             return true;
         } else if (id == R.id.normal_options_submenu) {
             return true;
@@ -186,22 +199,24 @@ class BookmarkToolbarMediator
             mModel.set(BookmarkToolbarProperties.CHECKED_VIEW_MENU_ID, id);
             return true;
         } else if (id == R.id.edit_menu_id) {
-            BookmarkUtils.startEditActivity(mContext, mProfile, mCurrentFolder);
+            mBookmarkManagerOpener.startEditActivity(
+                    mContext, mProfile, assumeNonNull(mCurrentFolder));
             return true;
         } else if (id == R.id.close_menu_id) {
-            BookmarkUtils.finishActivityOnPhone(mContext);
+            mBookmarkManagerOpener.finishActivityOnPhone(mContext);
             return true;
         } else if (id == R.id.selection_mode_edit_menu_id) {
             List<BookmarkId> list = mSelectionDelegate.getSelectedItemsAsList();
             assert list.size() == 1;
             BookmarkItem item = mBookmarkModel.getBookmarkById(list.get(0));
-            BookmarkUtils.startEditActivity(mContext, mProfile, item.getId());
+            assumeNonNull(item);
+            mBookmarkManagerOpener.startEditActivity(mContext, mProfile, item.getId());
             return true;
         } else if (id == R.id.selection_mode_move_menu_id) {
             List<BookmarkId> list = mSelectionDelegate.getSelectedItemsAsList();
             if (list.size() >= 1) {
-                mBookmarkMoveSnackbarManager.startFolderPickerAndObserveResult(
-                        list.toArray(new BookmarkId[0]));
+                mBookmarkManagerOpener.startFolderPickerActivity(
+                        mContext, mProfile, list.toArray(new BookmarkId[0]));
                 RecordUserAction.record("MobileBookmarkManagerMoveToFolderBulk");
             }
             return true;
@@ -227,6 +242,22 @@ class BookmarkToolbarMediator
             mBookmarkOpener.openBookmarksInNewTabs(
                     mSelectionDelegate.getSelectedItemsAsList(), /* incognito= */ true);
             return true;
+        } else if (id == R.id.selection_mode_copy_link) {
+            RecordUserAction.record("MobileBookmarkManagerCopyLink");
+            List<BookmarkId> selectedItems = mSelectionDelegate.getSelectedItemsAsList();
+            assert selectedItems.size() == 1;
+            BookmarkItem bookmarkItem = mBookmarkModel.getBookmarkById(selectedItems.get(0));
+            assumeNonNull(bookmarkItem);
+            mClipboard.setText(bookmarkItem.getUrl().getSpec());
+            mSelectionDelegate.clearSelection();
+            Snackbar snackbar =
+                    Snackbar.make(
+                            mContext.getString(R.string.copied),
+                            null,
+                            Snackbar.TYPE_NOTIFICATION,
+                            Snackbar.UMA_BOOKMARK_LINK_COPIED);
+            mSnackbarManager.showSnackbar(snackbar);
+            return true;
         } else if (id == R.id.reading_list_mark_as_read_id
                 || id == R.id.reading_list_mark_as_unread_id) {
             // Handle the seclection "mark as" buttons in the same block because the behavior is
@@ -237,6 +268,7 @@ class BookmarkToolbarMediator
                 if (bookmark.getType() != BookmarkType.READING_LIST) continue;
 
                 BookmarkItem bookmarkItem = mBookmarkModel.getBookmarkById(bookmark);
+                assumeNonNull(bookmarkItem);
                 mBookmarkModel.setReadStatusForReadingList(
                         bookmarkItem.getId(), /* read= */ id == R.id.reading_list_mark_as_read_id);
             }
@@ -252,7 +284,7 @@ class BookmarkToolbarMediator
 
     @Override
     public void onDestroy() {
-        mDragReorderableRecyclerViewAdapter.removeDragListener(this);
+        mDragTouchHandler.removeDragListener(this);
         mSelectionDelegate.removeObserver(this);
         mBookmarkUiPrefs.removeObserver(mBookmarkUiPrefsObserver);
 
@@ -265,7 +297,6 @@ class BookmarkToolbarMediator
     public void onUiModeChanged(@BookmarkUiMode int mode) {
         mCurrentUiMode = mode;
 
-        // TODO(https://crbug.com/1439583): Update buttons.
         mModel.set(BookmarkToolbarProperties.BOOKMARK_UI_MODE, mode);
         if (mode == BookmarkUiMode.LOADING) {
             mModel.set(BookmarkToolbarProperties.NAVIGATION_BUTTON_STATE, NavigationButton.NONE);
@@ -291,7 +322,7 @@ class BookmarkToolbarMediator
     }
 
     @Override
-    public void onFolderStateSet(BookmarkId folder) {
+    public void onFolderStateSet(@Nullable BookmarkId folder) {
         mCurrentFolder = folder;
 
         BookmarkItem folderItem =
@@ -301,11 +332,13 @@ class BookmarkToolbarMediator
                 folderItem != null && folderItem.isEditable());
         if (folderItem == null) return;
 
+        assumeNonNull(mCurrentFolder);
+
         // Title, navigation buttons.
         String title;
         @NavigationButton int navigationButton;
         Resources res = mContext.getResources();
-        if (folder.equals(mBookmarkModel.getRootFolderId())) {
+        if (mCurrentFolder.equals(mBookmarkModel.getRootFolderId())) {
             title = res.getString(R.string.bookmarks);
             navigationButton = NavigationButton.NONE;
         } else if (mBookmarkModel.getTopLevelFolderIds().contains(folderItem.getParentId())
@@ -374,58 +407,44 @@ class BookmarkToolbarMediator
     }
 
     private void updateSelectedMenuItemVisibility(List<BookmarkId> selectedBookmarks) {
-        boolean showEdit = selectedBookmarks.size() == 1;
-        boolean showOpenInNewTab = selectedBookmarks.size() > 0;
-        boolean showOpenInIncognito =
-                selectedBookmarks.size() > 0 && mIncognitoEnabledSupplier.getAsBoolean();
-        boolean showMove = selectedBookmarks.size() > 0;
-        boolean showMarkRead;
-        boolean showMarkUnread;
+        int numSelected = selectedBookmarks.size();
+        boolean hasFolder = false;
+        boolean hasPartnerBookmark = false;
+        boolean hasOnlyReadingListItems = true;
+        boolean hasSelection = numSelected > 0;
+        int numRead = 0;
 
-        // It does not make sense to open a folder in new tab.
         for (BookmarkId bookmark : selectedBookmarks) {
             BookmarkItem item = mBookmarkModel.getBookmarkById(bookmark);
-            if (item != null && item.isFolder()) {
-                showOpenInNewTab = false;
-                showOpenInIncognito = false;
-                break;
-            }
-        }
+            if (item == null) continue;
 
-        boolean hasPartnerBoomarkSelected = false;
-        // Partner bookmarks can't move, so if the selection includes a partner bookmark,
-        // disable the move button.
-        for (BookmarkId bookmark : selectedBookmarks) {
-            if (bookmark.getType() == BookmarkType.PARTNER) {
-                hasPartnerBoomarkSelected = true;
-                showMove = false;
-                break;
-            }
-        }
-        if (hasPartnerBoomarkSelected) {
-            showMove = false;
-            showEdit = false;
-        }
-
-        // Compute whether all selected bookmarks are reading list items and add up the number
-        // of read items.
-        int numReadingListItems = 0;
-        int numRead = 0;
-        for (int i = 0; i < selectedBookmarks.size(); i++) {
-            BookmarkId bookmark = selectedBookmarks.get(i);
-            BookmarkItem bookmarkItem = mBookmarkModel.getBookmarkById(bookmark);
+            if (item.isFolder()) hasFolder = true;
+            if (bookmark.getType() == BookmarkType.PARTNER) hasPartnerBookmark = true;
             if (bookmark.getType() == BookmarkType.READING_LIST) {
-                numReadingListItems++;
-                if (bookmarkItem.isRead()) numRead++;
+                if (item.isRead()) numRead++;
+            } else {
+                hasOnlyReadingListItems = false;
             }
         }
+
+        // Partner bookmarks can't move or be edited, so if the selection includes a partner
+        // bookmark, disable the move and edit buttons. Only one bookmark can be edited at a time,
+        // but any non-zero amount can be moved at a time.
+        boolean showEdit = !hasPartnerBookmark && numSelected == 1;
+        boolean showMove = !hasPartnerBookmark && numSelected > 0;
+
+        // It does not make sense to open a folder in new tab or copy a folder link, so do not show
+        // these options if any folder is part of the selection. Only one link can be copied at a
+        // time, but any amount can be opened; to open in incognito it must be enabled.
+        boolean showCopyLink = !hasFolder && numSelected == 1;
+        boolean showOpenInNewTab = !hasFolder && numSelected > 0;
+        boolean showOpenInIncognito =
+                !hasFolder && numSelected > 0 && mIncognitoEnabledSupplier.getAsBoolean();
 
         // Only show the "mark as" options when all selections are reading list items and
-        // have the same read state.
-        boolean onlyReadingListSelected =
-                selectedBookmarks.size() > 0 && numReadingListItems == selectedBookmarks.size();
-        showMarkRead = onlyReadingListSelected && numRead == 0;
-        showMarkUnread = onlyReadingListSelected && numRead == selectedBookmarks.size();
+        // have the same read state; 'Read' when all items are unread, and vice versa.
+        boolean showMarkRead = hasOnlyReadingListItems && hasSelection && numRead == 0;
+        boolean showMarkUnread = hasOnlyReadingListItems && hasSelection && numRead == numSelected;
 
         mModel.set(BookmarkToolbarProperties.SELECTION_MODE_SHOW_EDIT, showEdit);
         mModel.set(BookmarkToolbarProperties.SELECTION_MODE_SHOW_OPEN_IN_NEW_TAB, showOpenInNewTab);
@@ -433,6 +452,7 @@ class BookmarkToolbarMediator
                 BookmarkToolbarProperties.SELECTION_MODE_SHOW_OPEN_IN_INCOGNITO,
                 showOpenInIncognito);
         mModel.set(BookmarkToolbarProperties.SELECTION_MODE_SHOW_MOVE, showMove);
+        mModel.set(BookmarkToolbarProperties.SELECTION_MODE_SHOW_COPY_LINK, showCopyLink);
         mModel.set(BookmarkToolbarProperties.SELECTION_MODE_SHOW_MARK_READ, showMarkRead);
         mModel.set(BookmarkToolbarProperties.SELECTION_MODE_SHOW_MARK_UNREAD, showMarkUnread);
     }
@@ -444,7 +464,7 @@ class BookmarkToolbarMediator
             case BookmarkRowDisplayPref.VISUAL:
                 return R.id.visual_view;
         }
-        return ResourcesCompat.ID_NULL;
+        return Resources.ID_NULL;
     }
 
     private @IdRes int getMenuIdFromSortOrder(@BookmarkRowSortOrder int sortOrder) {
@@ -462,17 +482,19 @@ class BookmarkToolbarMediator
             case BookmarkRowSortOrder.MANUAL:
                 return R.id.sort_by_manual;
         }
-        return ResourcesCompat.ID_NULL;
+        return Resources.ID_NULL;
     }
 
     // Private methods.
 
+    @RequiresNonNull("mBookmarkDelegate")
     private void onNavigateBack() {
         if (mCurrentUiMode == BookmarkUiMode.SEARCHING) {
             mEndSearchRunnable.run();
             return;
         }
 
-        mBookmarkDelegate.openFolder(mBookmarkModel.getBookmarkById(mCurrentFolder).getParentId());
+        mBookmarkDelegate.openFolder(
+                assumeNonNull(mBookmarkModel.getBookmarkById(mCurrentFolder)).getParentId());
     }
 }

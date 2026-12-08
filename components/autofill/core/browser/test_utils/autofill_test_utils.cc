@@ -8,11 +8,18 @@
 #include <cstdint>
 #include <iterator>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
 
-#include "base/functional/overloaded.h"
+#include "base/containers/to_vector.h"
+#include "base/hash/hash.h"
+#include "base/i18n/time_formatting.h"
 #include "base/memory/raw_ptr.h"
 #include "base/rand_util.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
@@ -24,8 +31,6 @@
 #include "components/autofill/core/browser/data_manager/test_personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile_test_api.h"
-#include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
-#include "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
 #include "components/autofill/core/browser/data_model/payments/bank_account.h"
 #include "components/autofill/core/browser/data_model/payments/bnpl_issuer.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
@@ -34,10 +39,10 @@
 #include "components/autofill/core/browser/data_model/payments/iban.h"
 #include "components/autofill/core/browser/data_model/payments/payment_instrument.h"
 #include "components/autofill/core/browser/field_types.h"
-#include "components/autofill/core/browser/integrators/mock_autofill_optimization_guide.h"
+#include "components/autofill/core/browser/integrators/optimization_guide/mock_autofill_optimization_guide_decider.h"
 #include "components/autofill/core/browser/metrics/suggestions_list_metrics.h"
 #include "components/autofill/core/browser/payments/card_unmask_challenge_option.h"
-#include "components/autofill/core/browser/payments/constants.h"
+#include "components/autofill/core/browser/proto/server.pb.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
 #include "components/autofill/core/browser/ui/autofill_external_delegate.h"
@@ -53,6 +58,7 @@
 #include "components/autofill/core/common/form_data_test_api.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/form_field_data_predictions.h"
+#include "components/autofill/core/common/signatures.h"
 #include "components/autofill/core/common/unique_ids.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
@@ -62,6 +68,7 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/sync/protocol/autofill_specifics.pb.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "ui/gfx/geometry/rect.h"
 
 using base::ASCIIToUTF16;
@@ -74,8 +81,8 @@ bool operator==(const FormFieldDataPredictions& a,
                 const FormFieldDataPredictions& b) = default;
 
 bool operator==(const FormDataPredictions& a, const FormDataPredictions& b) {
-  return FormData::DeepEqual(test::WithoutUnserializedData(a.data),
-                             test::WithoutUnserializedData(b.data)) &&
+  return test::WithoutUnserializedData(test::WithoutValues(a.data)) ==
+             test::WithoutUnserializedData(test::WithoutValues(b.data)) &&
          a.signature == b.signature && a.fields == b.fields;
 }
 
@@ -88,7 +95,7 @@ std::string GetRandomCardNumber() {
   std::string value;
   value.reserve(length);
   for (size_t i = 0; i < length; ++i) {
-    value.push_back(static_cast<char>(base::RandInt('0', '9')));
+    value.push_back(static_cast<char>(base::RandIntInclusive('0', '9')));
   }
   return value;
 }
@@ -139,7 +146,6 @@ std::unique_ptr<AutofillTestingPrefService> PrefServiceForTesting() {
   registry->RegisterBooleanPref(
       RandomizedEncoder::kUrlKeyedAnonymizedDataCollectionEnabled, false);
   registry->RegisterBooleanPref(::prefs::kMixedFormsWarningsEnabled, true);
-  registry->RegisterStringPref(prefs::kAutofillStatesDataDir, "");
   prefs::RegisterProfilePrefs(registry);
   return pref_service;
 }
@@ -153,11 +159,11 @@ std::unique_ptr<PrefService> PrefServiceForTesting(
   return factory.Create(registry);
 }
 
-[[nodiscard]] FormData CreateTestAddressFormData(const char* unique_id) {
+[[nodiscard]] FormData CreateTestAddressFormData(std::string_view unique_id) {
   FormData form;
   form.set_host_frame(MakeLocalFrameToken());
   form.set_renderer_id(MakeFormRendererId());
-  form.set_name(u"MyForm" + ASCIIToUTF16(unique_id ? unique_id : ""));
+  form.set_name(u"MyForm" + ASCIIToUTF16(unique_id));
   form.set_button_titles({std::make_pair(
       u"Submit", mojom::ButtonTitleType::BUTTON_ELEMENT_SUBMIT_TYPE)});
   form.set_url(GURL("https://myform.com/form.html"));
@@ -192,12 +198,52 @@ std::unique_ptr<PrefService> PrefServiceForTesting(
   return form;
 }
 
+[[nodiscard]] FormData CreateTestOtpFormData(const char* unique_id) {
+  FormData form;
+  form.set_host_frame(MakeLocalFrameToken());
+  form.set_renderer_id(MakeFormRendererId());
+  form.set_name(u"MyForm" + ASCIIToUTF16(unique_id ? unique_id : ""));
+  form.set_button_titles({std::make_pair(
+      u"Submit", mojom::ButtonTitleType::BUTTON_ELEMENT_SUBMIT_TYPE)});
+  form.set_url(GURL("https://myform.com/form.html"));
+  form.set_action(GURL("https://myform.com/submit.html"));
+  form.set_is_action_empty(true);
+  form.set_main_frame_origin(
+      url::Origin::Create(GURL("https://myform_root.com/form.html")));
+  form.set_submission_event(
+      mojom::SubmissionIndicatorEvent::SAME_DOCUMENT_NAVIGATION);
+
+  form.set_fields({CreateTestFormField("One time password", "otp", "",
+                                       FormControlType::kInputText)});
+  return form;
+}
+
+[[nodiscard]] FormData CreateTestHybridSignUpFormData(const char* unique_id) {
+  FormData form;
+  form.set_host_frame(MakeLocalFrameToken());
+  form.set_renderer_id(MakeFormRendererId());
+  form.set_name(u"MyForm" + ASCIIToUTF16(unique_id ? unique_id : ""));
+  form.set_button_titles({std::make_pair(
+      u"Submit", mojom::ButtonTitleType::BUTTON_ELEMENT_SUBMIT_TYPE)});
+  form.set_url(GURL("https://myform.com/form.html"));
+  form.set_action(GURL("https://myform.com/submit.html"));
+  form.set_is_action_empty(true);
+  form.set_main_frame_origin(
+      url::Origin::Create(GURL("https://myform_root.com/form.html")));
+  form.set_submission_event(
+      mojom::SubmissionIndicatorEvent::SAME_DOCUMENT_NAVIGATION);
+
+  form.set_fields({CreateTestFormField(
+      "Email", "email", "", FormControlType::kInputEmail, "webauthn")});
+  return form;
+}
+
 inline void check_and_set(
     FormGroup* profile,
     FieldType type,
-    const char* value,
+    std::string_view value,
     VerificationStatus status = VerificationStatus::kObserved) {
-  if (value) {
+  if (!value.empty()) {
     profile->SetRawInfoWithVerificationStatus(type, base::UTF8ToUTF16(value),
                                               status);
   }
@@ -205,48 +251,101 @@ inline void check_and_set(
 
 AutofillProfile GetFullValidProfileForCanada() {
   AutofillProfile profile(AddressCountryCode("CA"));
-  SetProfileInfo(&profile, "Alice", "", "Wonderland", "alice@wonderland.ca",
-                 "Fiction", "666 Notre-Dame Ouest", "Apt 8", "Montreal", "QC",
-                 "H3B 2T9", "CA", "15141112233");
+  SetProfileInfo(&profile, SetProfileInfoOptionsBuilder()
+                               .with_first_name("Alice")
+                               .with_last_name("Wonderland")
+                               .with_email("alice@wonderland.ca")
+                               .with_company("Fiction")
+                               .with_address1("666 Notre-Dame Ouest")
+                               .with_address2("Apt 8")
+                               .with_city("Montreal")
+                               .with_state("QC")
+                               .with_zipcode("H3B 2T9")
+                               .with_country("CA")
+                               .with_phone("15141112233")
+                               .Build());
   return profile;
 }
 
 AutofillProfile GetFullProfile(AddressCountryCode country_code) {
   AutofillProfile profile(country_code);
-  SetProfileInfo(&profile, "John", "H.", "Doe", "johndoe@hades.com",
-                 "Underworld", "666 Erebus St.", "Apt 8", "Elysium", "CA",
-                 "91111", country_code->c_str(), "16502111111");
+  SetProfileInfo(&profile, SetProfileInfoOptionsBuilder()
+                               .with_first_name("John")
+                               .with_middle_name("H.")
+                               .with_last_name("Doe")
+                               .with_email("johndoe@hades.com")
+                               .with_company("Underworld")
+                               .with_address1("666 Erebus St.")
+                               .with_address2("Apt 8")
+                               .with_city("Elysium")
+                               .with_state("CA")
+                               .with_zipcode("91111")
+                               .with_country(country_code->c_str())
+                               .with_phone("16502111111")
+                               .Build());
   return profile;
 }
 
 AutofillProfile GetFullProfile2(AddressCountryCode country_code) {
   AutofillProfile profile(country_code);
-  SetProfileInfo(&profile, "Jane", "A.", "Smith", "jsmith@example.com", "ACME",
-                 "123 Main Street", "Unit 1", "Greensdale", "MI", "48838",
-                 country_code->c_str(), "13105557889");
+  SetProfileInfo(&profile, SetProfileInfoOptionsBuilder()
+                               .with_first_name("Jane")
+                               .with_middle_name("A.")
+                               .with_last_name("Smith")
+                               .with_email("jsmith@example.com")
+                               .with_company("ACME")
+                               .with_address1("123 Main Street")
+                               .with_address2("Unit 1")
+                               .with_city("Greensdale")
+                               .with_state("MI")
+                               .with_zipcode("48838")
+                               .with_country(country_code->c_str())
+                               .with_phone("13105557889")
+                               .Build());
   return profile;
 }
 
 AutofillProfile GetFullCanadianProfile() {
   AutofillProfile profile(AddressCountryCode("CA"));
-  SetProfileInfo(&profile, "Wayne", "", "Gretzky", "wayne@hockey.com", "NHL",
-                 "123 Hockey rd.", "Apt 8", "Moncton", "New Brunswick",
-                 "E1A 0A6", "CA", "15068531212");
+  SetProfileInfo(&profile, SetProfileInfoOptionsBuilder()
+                               .with_first_name("Wayne")
+                               .with_last_name("Gretzky")
+                               .with_email("wayne@hockey.com")
+                               .with_company("NHL")
+                               .with_address1("123 Hockey rd.")
+                               .with_address2("Apt 8")
+                               .with_city("Moncton")
+                               .with_state("New Brunswick")
+                               .with_zipcode("E1A 0A6")
+                               .with_country("CA")
+                               .with_phone("15068531212")
+                               .Build());
   return profile;
 }
 
 AutofillProfile GetIncompleteProfile1() {
   AutofillProfile profile(AddressCountryCode("US"));
-  SetProfileInfo(&profile, "John", "H.", "Doe", "jsmith@example.com", "ACME",
-                 "123 Main Street", "Unit 1", "Greensdale", "MI", "48838", "US",
-                 "");
+  SetProfileInfo(&profile, SetProfileInfoOptionsBuilder()
+                               .with_first_name("John")
+                               .with_middle_name("H.")
+                               .with_last_name("Doe")
+                               .with_email("jsmith@example.com")
+                               .with_company("ACME")
+                               .with_address1("123 Main Street")
+                               .with_address2("Unit 1")
+                               .with_city("Greensdale")
+                               .with_state("MI")
+                               .with_zipcode("48838")
+                               .with_country("US")
+                               .Build());
   return profile;
 }
 
 AutofillProfile GetIncompleteProfile2() {
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
-  SetProfileInfo(&profile, "", "", "", "jsmith@example.com", "", "", "", "", "",
-                 "", "", "");
+  SetProfileInfo(
+      &profile,
+      SetProfileInfoOptionsBuilder().with_email("jsmith@example.com").Build());
   return profile;
 }
 
@@ -259,16 +358,30 @@ void SetProfileCategory(
           AutofillProfile::RecordType::kLocalOrSyncable);
       break;
     case autofill_metrics::AutofillProfileRecordTypeCategory::kAccountChrome:
-    case autofill_metrics::AutofillProfileRecordTypeCategory::kAccountNonChrome:
+    case autofill_metrics::AutofillProfileRecordTypeCategory::
+        kAccountNonChrome: {
       test_api(profile).set_record_type(AutofillProfile::RecordType::kAccount);
-      // Any value that is not kInitialCreatorOrModifierChrome works.
-      const int kInitialCreatorOrModifierNonChrome =
-          AutofillProfile::kInitialCreatorOrModifierChrome + 1;
+      // Any value that is not kInitialCreatorChrome works.
+      const int kInitialCreatorNonChrome =
+          AutofillProfile::kInitialCreatorChrome + 1;
       profile.set_initial_creator_id(
           category == autofill_metrics::AutofillProfileRecordTypeCategory::
                           kAccountChrome
-              ? AutofillProfile::kInitialCreatorOrModifierChrome
-              : kInitialCreatorOrModifierNonChrome);
+              ? AutofillProfile::kInitialCreatorChrome
+              : kInitialCreatorNonChrome);
+      break;
+    }
+    case autofill_metrics::AutofillProfileRecordTypeCategory::kAccountHome:
+      test_api(profile).set_record_type(
+          AutofillProfile::RecordType::kAccountHome);
+      break;
+    case autofill_metrics::AutofillProfileRecordTypeCategory::kAccountWork:
+      test_api(profile).set_record_type(
+          AutofillProfile::RecordType::kAccountWork);
+      break;
+    case autofill_metrics::AutofillProfileRecordTypeCategory::kAccountNameEmail:
+      test_api(profile).set_record_type(
+          AutofillProfile::RecordType::kAccountNameEmail);
       break;
   }
 }
@@ -454,6 +567,7 @@ CreditCard GetVirtualCard() {
   credit_card.set_record_type(CreditCard::RecordType::kVirtualCard);
   credit_card.set_virtual_card_enrollment_state(
       CreditCard::VirtualCardEnrollmentState::kEnrolled);
+  credit_card.set_cvc(u"123");
   test_api(credit_card).set_network_for_card(kMasterCard);
   return credit_card;
 }
@@ -483,18 +597,29 @@ CreditCard GetRandomCreditCard(CreditCard::RecordType record_type) {
                 base::Uuid::GenerateRandomV4().AsLowercaseString().substr(24));
   test::SetCreditCardInfo(
       &credit_card, "Justin Thyme", GetRandomCardNumber().c_str(),
-      base::StringPrintf("%d", base::RandInt(1, 12)).c_str(),
-      base::StringPrintf("%d", now.year + base::RandInt(1, 4)).c_str(), "1");
+      base::StringPrintf("%d", base::RandIntInclusive(1, 12)).c_str(),
+      base::StringPrintf("%d", now.year + base::RandIntInclusive(1, 4)).c_str(),
+      "1");
   if (record_type == CreditCard::RecordType::kMaskedServerCard) {
     credit_card.SetNetworkForMaskedCard(
-        kNetworks[base::RandInt(0, kNetworks.size() - 1)]);
+        kNetworks[base::RandIntInclusive(0, kNetworks.size() - 1)]);
   }
 
   return credit_card;
 }
 
 CreditCard WithCvc(CreditCard credit_card, std::u16string cvc) {
-  credit_card.set_cvc(cvc);
+  credit_card.set_cvc(std::move(cvc));
+  return credit_card;
+}
+
+CreditCard AsFullServerCard(CreditCard credit_card) {
+  credit_card.set_record_type(CreditCard::RecordType::kFullServerCard);
+  return credit_card;
+}
+
+CreditCard AsVirtualCard(CreditCard credit_card) {
+  credit_card.set_record_type(CreditCard::RecordType::kVirtualCard);
   return credit_card;
 }
 
@@ -686,14 +811,29 @@ base::flat_set<url::Origin> GetOriginsForMerchantBenefit() {
           url::Origin::Create(GURL("http://www.example3.com"))};
 }
 
+void HideAccountNameEmailProfile(PrefService* pref_service,
+                                 const AccountInfo& info) {
+  // Sets the `kAutofillNameAndEmailProfileNotSelectedCounter` and
+  // `kAutofillNameAndEmailProfileSignature` prefs in `pref_service`, such that
+  // the kAccountNameEmail profile that matches `info` will be removed.
+  pref_service->SetInteger(
+      prefs::kAutofillNameAndEmailProfileNotSelectedCounter,
+      features::kAutofillNameAndEmailProfileNotSelectedThreshold.Get() + 1);
+  pref_service->SetString(
+      prefs::kAutofillNameAndEmailProfileSignature,
+      base::NumberToString(base::PersistentHash(base::StrCat(
+          {info.GetFullName().value_or(""), "|", info.GetEmail()}))));
+}
+
 void SetUpCreditCardAndBenefitData(
     CreditCard& card,
-    const CreditCardBenefit& benefit,
     const std::string& issuer_id,
+    const CreditCardBenefit& benefit,
+    const std::string& benefit_source,
     TestPersonalDataManager& personal_data,
-    AutofillOptimizationGuide* optimization_guide) {
-  absl::visit(
-      base::Overloaded{
+    AutofillOptimizationGuideDecider* optimization_guide) {
+  std::visit(
+      absl::Overload{
           [&card](const CreditCardFlatRateBenefit& flat_rate_benefit) {
             card.set_instrument_id(
                 *flat_rate_benefit.linked_card_instrument_id());
@@ -706,7 +846,7 @@ void SetUpCreditCardAndBenefitData(
               const CreditCardCategoryBenefit& category_benefit) {
             card.set_instrument_id(
                 *category_benefit.linked_card_instrument_id());
-            ON_CALL(*static_cast<MockAutofillOptimizationGuide*>(
+            ON_CALL(*static_cast<MockAutofillOptimizationGuideDecider*>(
                         optimization_guide),
                     AttemptToGetEligibleCreditCardBenefitCategory)
                 .WillByDefault(testing::Return(
@@ -715,118 +855,141 @@ void SetUpCreditCardAndBenefitData(
       benefit);
   personal_data.payments_data_manager().AddCreditCardBenefitForTest(benefit);
   card.set_issuer_id(issuer_id);
+  card.set_benefit_source(benefit_source);
   personal_data.test_payments_data_manager().AddServerCreditCard(card);
 }
 
-void SetProfileInfo(AutofillProfile* profile,
-                    const char* first_name,
-                    const char* middle_name,
-                    const char* last_name,
-                    const char* email,
-                    const char* company,
-                    const char* address1,
-                    const char* address2,
-                    const char* dependent_locality,
-                    const char* city,
-                    const char* state,
-                    const char* zipcode,
-                    const char* country,
-                    const char* phone,
-                    bool finalize,
-                    VerificationStatus status) {
-  check_and_set(profile, NAME_FIRST, first_name, status);
-  check_and_set(profile, NAME_MIDDLE, middle_name, status);
-  check_and_set(profile, NAME_LAST, last_name, status);
-  check_and_set(profile, EMAIL_ADDRESS, email, status);
-  check_and_set(profile, COMPANY_NAME, company, status);
-  check_and_set(profile, ADDRESS_HOME_LINE1, address1, status);
-  check_and_set(profile, ADDRESS_HOME_LINE2, address2, status);
-  check_and_set(profile, ADDRESS_HOME_DEPENDENT_LOCALITY, dependent_locality,
-                status);
-  check_and_set(profile, ADDRESS_HOME_CITY, city, status);
-  check_and_set(profile, ADDRESS_HOME_STATE, state, status);
-  check_and_set(profile, ADDRESS_HOME_ZIP, zipcode, status);
-  check_and_set(profile, ADDRESS_HOME_COUNTRY, country, status);
-  check_and_set(profile, PHONE_HOME_WHOLE_NUMBER, phone, status);
-  if (finalize) {
-    profile->FinalizeAfterImport();
-  }
+SetProfileInfoOptions::SetProfileInfoOptions() = default;
+SetProfileInfoOptions::SetProfileInfoOptions(const SetProfileInfoOptions&) =
+    default;
+SetProfileInfoOptions::SetProfileInfoOptions(SetProfileInfoOptions&&) = default;
+SetProfileInfoOptions& SetProfileInfoOptions::operator=(
+    const SetProfileInfoOptions&) = default;
+SetProfileInfoOptions& SetProfileInfoOptions::operator=(
+    SetProfileInfoOptions&&) = default;
+SetProfileInfoOptions::~SetProfileInfoOptions() = default;
+
+SetProfileInfoOptionsBuilder::SetProfileInfoOptionsBuilder() = default;
+SetProfileInfoOptionsBuilder::SetProfileInfoOptionsBuilder(
+    const SetProfileInfoOptionsBuilder&) = default;
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::operator=(
+    const SetProfileInfoOptionsBuilder&) = default;
+SetProfileInfoOptionsBuilder::~SetProfileInfoOptionsBuilder() = default;
+
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_guid(
+    std::string_view guid) {
+  options_.guid = guid;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_first_name(
+    std::string_view first_name) {
+  options_.first_name = first_name;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_middle_name(
+    std::string_view middle_name) {
+  options_.middle_name = middle_name;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_last_name(
+    std::string_view last_name) {
+  options_.last_name = last_name;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_full_name(
+    std::string_view full_name) {
+  options_.full_name = full_name;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_email(
+    std::string_view email) {
+  options_.email = email;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_company(
+    std::string_view company) {
+  options_.company = company;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_address1(
+    std::string_view address1) {
+  options_.address1 = address1;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_address2(
+    std::string_view address2) {
+  options_.address2 = address2;
+  return *this;
+}
+SetProfileInfoOptionsBuilder&
+SetProfileInfoOptionsBuilder::with_dependent_locality(
+    std::string_view dependent_locality) {
+  options_.dependent_locality = dependent_locality;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_city(
+    std::string_view city) {
+  options_.city = city;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_state(
+    std::string_view state) {
+  options_.state = state;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_zipcode(
+    std::string_view zipcode) {
+  options_.zipcode = zipcode;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_country(
+    std::string_view country) {
+  options_.country = country;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_phone(
+    std::string_view phone) {
+  options_.phone = phone;
+  return *this;
+}
+SetProfileInfoOptionsBuilder& SetProfileInfoOptionsBuilder::with_status(
+    VerificationStatus status) {
+  options_.status = status;
+  return *this;
+}
+
+SetProfileInfoOptions SetProfileInfoOptionsBuilder::Build() {
+  return std::move(options_);
 }
 
 void SetProfileInfo(AutofillProfile* profile,
-                    const char* first_name,
-                    const char* middle_name,
-                    const char* last_name,
-                    const char* email,
-                    const char* company,
-                    const char* address1,
-                    const char* address2,
-                    const char* city,
-                    const char* state,
-                    const char* zipcode,
-                    const char* country,
-                    const char* phone,
-                    bool finalize,
-                    VerificationStatus status) {
+                    SetProfileInfoOptions options,
+                    bool finalize) {
+  if (!options.guid.empty()) {
+    profile->set_guid(options.guid);
+  }
   // Set the country first to ensure that the proper address model is used.
-  check_and_set(profile, ADDRESS_HOME_COUNTRY, country, status);
+  check_and_set(profile, ADDRESS_HOME_COUNTRY, options.country, options.status);
 
-  check_and_set(profile, NAME_FIRST, first_name, status);
-  check_and_set(profile, NAME_MIDDLE, middle_name, status);
-  check_and_set(profile, NAME_LAST, last_name, status);
-  check_and_set(profile, EMAIL_ADDRESS, email, status);
-  check_and_set(profile, COMPANY_NAME, company, status);
-  check_and_set(profile, ADDRESS_HOME_LINE1, address1, status);
-  check_and_set(profile, ADDRESS_HOME_LINE2, address2, status);
-  check_and_set(profile, ADDRESS_HOME_CITY, city, status);
-  check_and_set(profile, ADDRESS_HOME_STATE, state, status);
-  check_and_set(profile, ADDRESS_HOME_ZIP, zipcode, status);
-  check_and_set(profile, PHONE_HOME_WHOLE_NUMBER, phone, status);
-  if (finalize) {
-    profile->FinalizeAfterImport();
-  }
-}
-
-void SetProfileInfo(AutofillProfile* profile,
-                    const char* first_name,
-                    const char* middle_name,
-                    const char* last_name,
-                    const char* country,
-                    bool finalize,
-                    VerificationStatus status) {
-  // Set the country first to ensure that the proper address model is used.
-  check_and_set(profile, ADDRESS_HOME_COUNTRY, country, status);
-  check_and_set(profile, NAME_FIRST, first_name, status);
-  check_and_set(profile, NAME_MIDDLE, middle_name, status);
-  check_and_set(profile, NAME_LAST, last_name, status);
+  check_and_set(profile, NAME_FIRST, options.first_name, options.status);
+  check_and_set(profile, NAME_MIDDLE, options.middle_name, options.status);
+  check_and_set(profile, NAME_LAST, options.last_name, options.status);
+  check_and_set(profile, NAME_FULL, options.full_name, options.status);
+  check_and_set(profile, EMAIL_ADDRESS, options.email, options.status);
+  check_and_set(profile, COMPANY_NAME, options.company, options.status);
+  check_and_set(profile, ADDRESS_HOME_LINE1, options.address1, options.status);
+  check_and_set(profile, ADDRESS_HOME_LINE2, options.address2, options.status);
+  check_and_set(profile, ADDRESS_HOME_DEPENDENT_LOCALITY,
+                options.dependent_locality, options.status);
+  check_and_set(profile, ADDRESS_HOME_CITY, options.city, options.status);
+  check_and_set(profile, ADDRESS_HOME_STATE, options.state, options.status);
+  check_and_set(profile, ADDRESS_HOME_ZIP, options.zipcode, options.status);
+  check_and_set(profile, PHONE_HOME_WHOLE_NUMBER, options.phone,
+                options.status);
 
   if (finalize) {
     profile->FinalizeAfterImport();
   }
-}
-
-void SetProfileInfoWithGuid(AutofillProfile* profile,
-                            const char* guid,
-                            const char* first_name,
-                            const char* middle_name,
-                            const char* last_name,
-                            const char* email,
-                            const char* company,
-                            const char* address1,
-                            const char* address2,
-                            const char* city,
-                            const char* state,
-                            const char* zipcode,
-                            const char* country,
-                            const char* phone,
-                            bool finalize,
-                            VerificationStatus status) {
-  if (guid) {
-    profile->set_guid(guid);
-  }
-  SetProfileInfo(profile, first_name, middle_name, last_name, email, company,
-                 address1, address2, city, state, zipcode, country, phone,
-                 finalize, status);
 }
 
 void SetCreditCardInfo(CreditCard* credit_card,
@@ -836,10 +999,14 @@ void SetCreditCardInfo(CreditCard* credit_card,
                        const char* expiration_year,
                        const std::string& billing_address_id,
                        const std::u16string& cvc) {
-  check_and_set(credit_card, CREDIT_CARD_NAME_FULL, name_on_card);
-  check_and_set(credit_card, CREDIT_CARD_NUMBER, card_number);
-  check_and_set(credit_card, CREDIT_CARD_EXP_MONTH, expiration_month);
-  check_and_set(credit_card, CREDIT_CARD_EXP_4_DIGIT_YEAR, expiration_year);
+  check_and_set(credit_card, CREDIT_CARD_NAME_FULL,
+                name_on_card ? name_on_card : "");
+  check_and_set(credit_card, CREDIT_CARD_NUMBER,
+                card_number ? card_number : "");
+  check_and_set(credit_card, CREDIT_CARD_EXP_MONTH,
+                expiration_month ? expiration_month : "");
+  check_and_set(credit_card, CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                expiration_year ? expiration_year : "");
   credit_card->set_cvc(cvc);
   credit_card->set_billing_address_id(billing_address_id);
 }
@@ -864,78 +1031,6 @@ void SetServerCreditCards(PaymentsAutofillTable* table,
                          /*last_updated_timestamp=*/AutofillClock::Now()});
   }
   table->SetServerCreditCards(cards);
-}
-
-EntityInstance GetPassportEntityInstance(PassportEntityOptions options) {
-  using enum AttributeTypeName;
-  std::vector<AttributeInstance> attributes;
-  if (options.number) {
-    attributes.emplace_back(AttributeType(kPassportNumber));
-    attributes.back().SetInfo(PASSPORT_NUMBER, options.number,
-                              /*app_locale=*/"");
-  }
-  if (options.name) {
-    attributes.emplace_back(AttributeType(kPassportName));
-    attributes.back().SetInfo(PASSPORT_NAME_TAG, options.name,
-                              /*app_locale=*/"");
-    attributes.back().FinalizeInfo();
-  }
-  if (options.country) {
-    attributes.emplace_back(AttributeType(kPassportCountry));
-    attributes.back().SetInfo(PASSPORT_ISSUING_COUNTRY_TAG, options.country,
-                              /*app_locale=*/"en-US");
-  }
-  if (options.expiry_date) {
-    attributes.emplace_back(AttributeType(kPassportExpiryDate));
-    attributes.back().SetInfo(PASSPORT_EXPIRATION_DATE_TAG, options.expiry_date,
-                              /*app_locale=*/"");
-  }
-  if (options.issue_date) {
-    attributes.emplace_back(AttributeType(kPassportIssueDate));
-    attributes.back().SetInfo(PASSPORT_ISSUE_DATE_TAG, options.issue_date,
-                              /*app_locale=*/"");
-  }
-  return EntityInstance(
-      EntityType(EntityTypeName::kPassport), std::move(attributes),
-      base::Uuid::ParseLowercase(options.guid), std::string(options.nickname),
-      base::Time::FromTimeT(options.date_modified.ToTimeT()));
-}
-
-EntityInstance GetDriversLicenseEntityInstance(DriversLicenseOptions options) {
-  using enum AttributeTypeName;
-  std::vector<AttributeInstance> attributes;
-  if (options.name) {
-    attributes.emplace_back(AttributeType(kDriversLicenseName));
-    attributes.back().SetInfo(DRIVERS_LICENSE_NAME_TAG, options.name,
-                              /*app_locale=*/"");
-    attributes.back().FinalizeInfo();
-  }
-  if (options.region) {
-    attributes.emplace_back(AttributeType(kDriversLicenseRegion));
-    attributes.back().SetInfo(DRIVERS_LICENSE_REGION, options.region,
-                              /*app_locale=*/"en-US");
-  }
-  if (options.number) {
-    attributes.emplace_back(AttributeType(kDriversLicenseNumber));
-    attributes.back().SetInfo(DRIVERS_LICENSE_NUMBER, options.number,
-                              /*app_locale=*/"");
-  }
-  if (options.expiration_date) {
-    attributes.emplace_back(AttributeType(kDriversLicenseExpirationDate));
-    attributes.back().SetInfo(DRIVERS_LICENSE_EXPIRATION_DATE_TAG,
-                              options.expiration_date,
-                              /*app_locale=*/"");
-  }
-  if (options.issue_date) {
-    attributes.emplace_back(AttributeType(kDriversLicenseIssueDate));
-    attributes.back().SetInfo(DRIVERS_LICENSE_ISSUE_DATE_TAG,
-                              options.issue_date,
-                              /*app_locale=*/"");
-  }
-  return EntityInstance(
-      EntityType(EntityTypeName::kDriversLicense), std::move(attributes),
-      base::Uuid::ParseLowercase(options.guid), std::string(options.nickname),
-      base::Time::FromTimeT(options.date_modified.ToTimeT()));
 }
 
 void InitializePossibleTypes(std::vector<FieldTypeSet>& possible_field_types,
@@ -980,10 +1075,10 @@ void GenerateTestAutofillPopup(
       /*update_datalist=*/false);
 
   std::vector<Suggestion> suggestions;
-  suggestions.push_back(Suggestion(u"Test suggestion"));
-  autofill_metrics::SuggestionRankingContext context;
-  autofill_external_delegate->OnSuggestionsReturned(
-      field.global_id(), suggestions, std::move(context));
+  suggestions.emplace_back(u"Test suggestion",
+                           SuggestionType::kAutocompleteEntry);
+  autofill_external_delegate->OnSuggestionsReturned(field.global_id(),
+                                                    suggestions);
 }
 
 std::string ObfuscatedCardDigitsAsUTF8(const std::string& str,
@@ -1020,12 +1115,15 @@ std::vector<FormSignature> GetEncodedSignatures(const FormStructure& form) {
 }
 
 std::vector<FormSignature> GetEncodedSignatures(
-    const std::vector<raw_ptr<FormStructure, VectorExperimental>>& forms) {
-  std::vector<FormSignature> all_signatures;
-  for (const FormStructure* form : forms) {
-    all_signatures.push_back(form->form_signature());
-  }
-  return all_signatures;
+    const std::vector<raw_ref<FormStructure>>& forms) {
+  return base::ToVector(
+      forms, [](const auto& form) { return form->form_signature(); });
+}
+
+std::vector<FormSignature> GetEncodedSignatures(
+    base::span<const FormData> forms) {
+  return base::ToVector(
+      forms, [](const auto& form) { return CalculateFormSignature(form); });
 }
 
 std::vector<FormSignature> GetEncodedAlternativeSignatures(
@@ -1034,12 +1132,10 @@ std::vector<FormSignature> GetEncodedAlternativeSignatures(
 }
 
 std::vector<FormSignature> GetEncodedAlternativeSignatures(
-    const std::vector<raw_ptr<FormStructure, VectorExperimental>>& forms) {
-  std::vector<FormSignature> all_signatures;
-  for (const FormStructure* form : forms) {
-    all_signatures.push_back(form->alternative_form_signature());
-  }
-  return all_signatures;
+    const std::vector<raw_ref<FormStructure>>& forms) {
+  return base::ToVector(forms, [](const auto& form) {
+    return form->alternative_form_signature();
+  });
 }
 
 FieldPrediction CreateFieldPrediction(FieldType type,
@@ -1062,7 +1158,8 @@ FieldPrediction CreateFieldPrediction(FieldType type, bool is_override) {
     return CreateFieldPrediction(type, FieldPrediction::SOURCE_UNSPECIFIED);
   }
   return CreateFieldPrediction(
-      type, GroupTypeOfFieldType(type) == FieldTypeGroup::kPasswordField
+      type, ToSafeFieldType(type, NO_SERVER_DATA) == type &&
+                    GroupTypeOfFieldType(type) == FieldTypeGroup::kPasswordField
                 ? FieldPrediction::SOURCE_PASSWORDS_DEFAULT
                 : FieldPrediction::SOURCE_AUTOFILL_DEFAULT);
 }
@@ -1083,10 +1180,8 @@ void AddFieldPredictionsToForm(
     const FormFieldData& field_data,
     const std::vector<FieldType>& field_types,
     AutofillQueryResponse_FormSuggestion* form_suggestion) {
-  std::vector<FieldPrediction> field_predictions;
-  field_predictions.reserve(field_types.size());
-  std::ranges::transform(
-      field_types, std::back_inserter(field_predictions),
+  std::vector<FieldPrediction> field_predictions = base::ToVector(
+      field_types,
       [](FieldType field_type) { return CreateFieldPrediction(field_type); });
   return AddFieldPredictionsToForm(field_data, field_predictions,
                                    form_suggestion);
@@ -1107,19 +1202,19 @@ void AddFieldPredictionsToForm(
 Suggestion CreateAutofillSuggestion(SuggestionType type,
                                     const std::u16string& main_text_value,
                                     const Suggestion::Payload& payload) {
-  Suggestion suggestion;
-  suggestion.type = type;
+  Suggestion suggestion(type);
   suggestion.main_text.value = main_text_value;
   suggestion.payload = payload;
   return suggestion;
 }
 
-Suggestion CreateAutofillSuggestion(const std::u16string& main_text_value,
+Suggestion CreateAutofillSuggestion(SuggestionType type,
+                                    const std::u16string& main_text_value,
                                     const std::u16string& minor_text_value,
                                     bool has_deactivated_style) {
-  Suggestion suggestion;
+  Suggestion suggestion(type);
   suggestion.main_text.value = main_text_value;
-  suggestion.minor_text.value = minor_text_value;
+  suggestion.minor_texts.emplace_back(minor_text_value);
   suggestion.acceptability =
       has_deactivated_style
           ? Suggestion::Acceptability::kUnacceptableWithDeactivatedStyle
@@ -1187,7 +1282,8 @@ sync_pb::PaymentInstrument CreatePaymentInstrumentWithLinkedBnplIssuer(
     std::string issuer_id,
     std::string currency,
     uint64_t min_price_in_micros,
-    uint64_t max_price_in_micros) {
+    uint64_t max_price_in_micros,
+    std::vector<sync_pb::PaymentInstrument_ActionRequired> actions_required) {
   sync_pb::PaymentInstrument payment_instrument;
   payment_instrument.set_instrument_id(instrument_id);
   payment_instrument.add_supported_rails(
@@ -1202,17 +1298,25 @@ sync_pb::PaymentInstrument CreatePaymentInstrumentWithLinkedBnplIssuer(
   eligible_price_range->set_min_price_in_micros(min_price_in_micros);
   eligible_price_range->set_max_price_in_micros(max_price_in_micros);
   eligible_price_range->set_currency(std::move(currency));
+
+  for (auto& action_required : actions_required) {
+    payment_instrument.add_action_required(action_required);
+  }
+
   return payment_instrument;
 }
 
-BnplIssuer GetTestLinkedBnplIssuer() {
+BnplIssuer GetTestLinkedBnplIssuer(
+    autofill::BnplIssuer::IssuerId issuer_id,
+    DenseSet<PaymentInstrument::ActionRequired> actions_required) {
   std::vector<BnplIssuer::EligiblePriceRange> eligible_price_ranges;
   // Currency: USD, price lower bound: $50, price upper bound: $200.
   eligible_price_ranges.emplace_back(/*currency=*/"USD",
                                      /*price_lower_bound=*/50'000'000,
                                      /*price_upper_bound=*/200'000'000);
-  return BnplIssuer(12345, std::string(kBnplAffirmIssuerId),
-                    std::move(eligible_price_ranges));
+  return BnplIssuer(
+      /*instrument_id=*/12345, issuer_id, std::move(eligible_price_ranges),
+      std::move(actions_required));
 }
 
 BnplIssuer GetTestUnlinkedBnplIssuer() {
@@ -1221,7 +1325,7 @@ BnplIssuer GetTestUnlinkedBnplIssuer() {
   eligible_price_ranges.emplace_back(/*currency=*/"USD",
                                      /*price_lower_bound=*/35'000'000,
                                      /*price_upper_bound=*/100'000'000);
-  return BnplIssuer(std::nullopt, std::string(kBnplZipIssuerId),
+  return BnplIssuer(std::nullopt, autofill::BnplIssuer::IssuerId::kBnplZip,
                     std::move(eligible_price_ranges));
 }
 
@@ -1241,6 +1345,46 @@ CreatePaymentInstrumentCreationOptionWithBnplIssuer(const std::string& id) {
   *bnpl_option->add_eligible_price_range() = eligible_price_range;
 
   return payment_instrument_creation_option;
+}
+
+namespace {
+
+// Verifies that the histogram `histogram_name` has a single sample with the
+// value `expectation.value()` if `expectation` has a value, or no samples
+// otherwise.
+void VerifySingleBooleanSampleOrEmpty(
+    const base::HistogramTester& histogram_tester,
+    const std::string& histogram_name,
+    std::optional<bool> expectation) {
+  if (expectation.has_value()) {
+    histogram_tester.ExpectUniqueSample(histogram_name, expectation.value(), 1);
+  } else {
+    histogram_tester.ExpectTotalCount(histogram_name, 0);
+  }
+}
+
+}  // namespace
+
+void VerifySingleSubmissionKeyMetricExpectations(
+    const base::HistogramTester& histogram_tester,
+    std::string_view form_type_name,
+    const SingleSubmissionKeyMetricExpectations& expectations) {
+  VerifySingleBooleanSampleOrEmpty(
+      histogram_tester,
+      base::StrCat({"Autofill.KeyMetrics.FillingReadiness.", form_type_name}),
+      expectations.readiness);
+  VerifySingleBooleanSampleOrEmpty(
+      histogram_tester,
+      base::StrCat({"Autofill.KeyMetrics.FillingAcceptance.", form_type_name}),
+      expectations.acceptance);
+  VerifySingleBooleanSampleOrEmpty(
+      histogram_tester,
+      base::StrCat({"Autofill.KeyMetrics.FillingAssistance.", form_type_name}),
+      expectations.assistance);
+  VerifySingleBooleanSampleOrEmpty(
+      histogram_tester,
+      base::StrCat({"Autofill.KeyMetrics.FillingCorrectness.", form_type_name}),
+      expectations.correctness);
 }
 
 }  // namespace test

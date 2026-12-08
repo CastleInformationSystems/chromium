@@ -10,7 +10,6 @@
 namespace switches {
 
 BASE_FEATURE(kMigrateSyncingUserToSignedIn,
-             "MigrateSyncingUserToSignedIn",
 #if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
              base::FEATURE_ENABLED_BY_DEFAULT);
 #else
@@ -24,15 +23,21 @@ BASE_FEATURE_PARAM(base::TimeDelta,
                    base::Days(7));
 
 BASE_FEATURE(kUndoMigrationOfSyncingUserToSignedIn,
-             "UndoMigrationOfSyncingUserToSignedIn",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kForceMigrateSyncingUserToSignedIn,
-             "ForceMigrateSyncingUserToSignedIn",
 #if BUILDFLAG(IS_IOS)
              base::FEATURE_ENABLED_BY_DEFAULT);
 #else
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
+
+BASE_FEATURE(kForceMigrateNoopForDebugging,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+#if !BUILDFLAG(IS_CHROMEOS)
+BASE_FEATURE(kMigrateOutOfSyncSetupIncompleteState,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace switches

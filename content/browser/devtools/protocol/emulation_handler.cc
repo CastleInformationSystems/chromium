@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/notreached.h"
@@ -20,11 +21,13 @@
 #include "content/browser/compute_pressure/web_contents_pressure_manager_proxy.h"
 #include "content/browser/device_posture/device_posture_provider_impl.h"
 #include "content/browser/devtools/devtools_agent_host_impl.h"
+#include "content/browser/devtools/protocol/emulation.h"
 #include "content/browser/generic_sensor/web_contents_sensor_provider_proxy.h"
 #include "content/browser/idle/idle_manager_impl.h"
 #include "content/browser/renderer_host/input/touch_emulator_impl.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_impl.h"
+#include "content/browser/screen_orientation/screen_orientation_provider.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/url_constants.h"
@@ -38,6 +41,7 @@
 #include "services/device/public/mojom/sensor.mojom-shared.h"
 #include "services/network/public/cpp/client_hints.h"
 #include "third_party/blink/public/mojom/device_posture/device_posture_provider.mojom.h"
+#include "third_party/blink/public/mojom/page/widget.mojom-shared.h"
 #include "ui/display/mojom/screen_orientation.mojom.h"
 #include "ui/events/gesture_detection/gesture_provider_config_helper.h"
 
@@ -150,10 +154,12 @@ void EmulationHandler::SetRenderer(int process_host_id,
   if (touch_emulation_enabled_)
     UpdateTouchEventEmulationState();
   if (device_emulation_enabled_)
-    UpdateDeviceEmulationState();
+    UpdateDeviceEmulationState(
+        blink::mojom::DeviceEmulationCacheBehavior::kKeepCache);
 }
 
 void EmulationHandler::Wire(UberDispatcher* dispatcher) {
+  frontend_ = std::make_unique<Emulation::Frontend>(dispatcher->channel());
   Emulation::Dispatcher::wire(dispatcher, this);
 }
 
@@ -165,6 +171,10 @@ Response EmulationHandler::Disable() {
   user_agent_ = std::string();
   if (device_emulation_enabled_) {
     device_emulation_enabled_ = false;
+    if (screen_orientation_lock_emulation_enabled_) {
+      screen_orientation_lock_emulation_enabled_ = false;
+      UpdateScreenOrientationEmulation(false);
+    }
     UpdateDeviceEmulationState();
   }
   if (focus_emulation_enabled_)
@@ -488,10 +498,23 @@ Response EmulationHandler::SetPressureSourceOverrideEnabled(
 #endif  // BUILDFLAG(ENABLE_COMPUTE_PRESSURE)
 }
 
+// TODO: Remove obsolete method.
+// `SetPressureStateOverride` will be replaced by SetPressureDataOverride.
+// The method UpdateVirtualPressureSourceState called previously
+// was removed in //content.
 void EmulationHandler::SetPressureStateOverride(
     const Emulation::PressureSource& source,
     const Emulation::PressureState& state,
     std::unique_ptr<SetPressureStateOverrideCallback> callback) {
+  callback->sendFailure(Response::InternalError());
+  return;
+}
+
+void EmulationHandler::SetPressureDataOverride(
+    const Emulation::PressureSource& source,
+    const Emulation::PressureState& state,
+    std::optional<double> own_contribution_estimate,
+    std::unique_ptr<SetPressureDataOverrideCallback> callback) {
   if (!host_) {
     callback->sendFailure(Response::InternalError());
     return;
@@ -516,9 +539,10 @@ void EmulationHandler::SetPressureStateOverride(
         Response::InvalidParams(kPressureSourceIsNotOverridden));
     return;
   }
-  it->second->UpdateVirtualPressureSourceState(
-      mojo_state, base::BindOnce(&SetPressureStateOverrideCallback::sendSuccess,
-                                 std::move(callback)));
+  it->second->UpdateVirtualPressureSourceData(
+      mojo_state, own_contribution_estimate.value_or(0.0),
+      base::BindOnce(&SetPressureDataOverrideCallback::sendSuccess,
+                     std::move(callback)));
 #else
   callback->sendFailure(Response::InternalError());
 #endif  // BUILDFLAG(ENABLE_COMPUTE_PRESSURE)
@@ -542,7 +566,12 @@ Response EmulationHandler::ClearIdleOverride() {
 Response EmulationHandler::SetGeolocationOverride(
     std::optional<double> latitude,
     std::optional<double> longitude,
-    std::optional<double> accuracy) {
+    std::optional<double> accuracy,
+    std::optional<double> altitude,
+    std::optional<double> altitude_accuracy,
+    std::optional<double> heading,
+    std::optional<double> speed
+) {
   if (!host_)
     return Response::InternalError();
 
@@ -553,6 +582,18 @@ Response EmulationHandler::SetGeolocationOverride(
     position->latitude = latitude.value();
     position->longitude = longitude.value();
     position->accuracy = accuracy.value();
+    if (altitude.has_value()) {
+      position->altitude = altitude.value();
+    }
+    if (altitude_accuracy.has_value()) {
+      position->altitude_accuracy = altitude_accuracy.value();
+    }
+    if (heading.has_value()) {
+      position->heading = heading.value();
+    }
+    if (speed.has_value()) {
+      position->speed = speed.value();
+    }
     position->timestamp = base::Time::Now();
     if (!device::ValidateGeoposition(*position)) {
       return Response::ServerError("Invalid geolocation");
@@ -621,7 +662,9 @@ Response EmulationHandler::SetDeviceMetricsOverride(
     std::unique_ptr<Emulation::ScreenOrientation> screen_orientation,
     std::unique_ptr<protocol::Page::Viewport> viewport,
     std::unique_ptr<protocol::Emulation::DisplayFeature> display_feature,
-    std::unique_ptr<protocol::Emulation::DevicePosture> device_posture) {
+    std::unique_ptr<protocol::Emulation::DevicePosture> device_posture,
+    std::optional<std::string> scrollbar_type,
+    std::optional<bool> screen_orientation_lock_emulation) {
   const static int max_size = 10000000;
   const static double max_scale = 10;
   const static int max_orientation_angle = 360;
@@ -738,6 +781,15 @@ Response EmulationHandler::SetDeviceMetricsOverride(
         DevicePostureTypeFromString(device_posture->GetType()).value();
   }
 
+  if (mobile ||
+      (scrollbar_type &&
+       *scrollbar_type ==
+           Emulation::SetDeviceMetricsOverride::ScrollbarTypeEnum::Overlay)) {
+    params.force_android_overlay_scrollbar = true;
+  } else {
+    params.force_android_overlay_scrollbar = false;
+  }
+
   if (viewport) {
     params.viewport_offset.SetPoint(viewport->GetX(), viewport->GetY());
 
@@ -761,6 +813,13 @@ Response EmulationHandler::SetDeviceMetricsOverride(
     } else {
       return Response::ServerError("Can't find the associated web contents");
     }
+  }
+
+  bool enable_orientation_lock =
+      screen_orientation_lock_emulation.value_or(false);
+  if (enable_orientation_lock != screen_orientation_lock_emulation_enabled_) {
+    screen_orientation_lock_emulation_enabled_ = enable_orientation_lock;
+    UpdateScreenOrientationEmulation(enable_orientation_lock);
   }
 
   if (device_emulation_enabled_ && params == device_emulation_params_) {
@@ -794,6 +853,10 @@ Response EmulationHandler::ClearDeviceMetricsOverride() {
   GetWebContents()->ClearDeviceEmulationSize();
   device_emulation_enabled_ = false;
   device_emulation_params_ = blink::DeviceEmulationParams();
+  if (screen_orientation_lock_emulation_enabled_) {
+    screen_orientation_lock_emulation_enabled_ = false;
+    UpdateScreenOrientationEmulation(false);
+  }
   UpdateDeviceEmulationState();
   // Renderer should answer after emulation was disabled, so that the response
   // is only sent to the client once updates were applied.
@@ -925,6 +988,14 @@ Response EmulationHandler::SetUserAgentOverride(
     new_ua_metadata.wow64 = default_ua_metadata.wow64;
   }
 
+  for (const auto& form_factor :
+       *ua_metadata.GetFormFactors(&default_ua_metadata.form_factors)) {
+    if (!ValidateClientHintString(form_factor)) {
+      return Response::InvalidParams("Invalid form factor string");
+    }
+    new_ua_metadata.form_factors.push_back(form_factor);
+  }
+
   // All checks OK, can update user_agent_metadata_.
   user_agent_metadata_.emplace(std::move(new_ua_metadata));
   return Response::FallThrough();
@@ -1028,7 +1099,8 @@ void EmulationHandler::UpdateTouchEventEmulationState() {
   GetWebContents()->SetForceDisableOverscrollContent(touch_emulation_enabled_);
 }
 
-void EmulationHandler::UpdateDeviceEmulationState() {
+void EmulationHandler::UpdateDeviceEmulationState(
+    const blink::mojom::DeviceEmulationCacheBehavior& cache_behavior) {
   if (!host_)
     return;
 
@@ -1043,21 +1115,24 @@ void EmulationHandler::UpdateDeviceEmulationState() {
   // WidgetMsg and acknowledgment, as well as plump the acknowledgment back to
   // the EmulationHandler somehow. Mojo callbacks should make this much simpler.
   host_->ForEachRenderFrameHostImplIncludingSpeculative(
-      [this](RenderFrameHostImpl* host) {
+      [this, &cache_behavior](RenderFrameHostImpl* host) {
         // The main frame of nested subpages (ex. fenced frames) inside this
         // page are updated as well.
         if (host->is_main_frame())
-          UpdateDeviceEmulationStateForHost(host->GetRenderWidgetHost());
+          UpdateDeviceEmulationStateForHost(host->GetRenderWidgetHost(),
+                                            cache_behavior);
       });
 }
 
 void EmulationHandler::UpdateDeviceEmulationStateForHost(
-    RenderWidgetHostImpl* render_widget_host) {
+    RenderWidgetHostImpl* render_widget_host,
+    const blink::mojom::DeviceEmulationCacheBehavior& cache_behavior) {
   auto& frame_widget = render_widget_host->GetAssociatedFrameWidget();
   if (!frame_widget)
     return;
   if (device_emulation_enabled_) {
-    frame_widget->EnableDeviceEmulation(device_emulation_params_);
+    frame_widget->EnableDeviceEmulation(device_emulation_params_,
+                                        cache_behavior);
   } else {
     frame_widget->DisableDeviceEmulation();
   }
@@ -1081,6 +1156,65 @@ Response EmulationHandler::ClearDevicePostureOverride() {
         ->GetDevicePostureProvider()
         ->DisableDevicePostureOverrideForEmulation();
   }
+  return Response::Success();
+}
+
+Response EmulationHandler::SetDisplayFeaturesOverride(
+    std::unique_ptr<protocol::Array<protocol::Emulation::DisplayFeature>>
+        features) {
+  if (!host_->GetView()) {
+    return Response::InternalError();
+  }
+
+  // TODO(crbug.com/40113439): Chromium only supports one display feature at the
+  // moment.
+  if (features->size() > 1) {
+    return Response::InvalidParams("Only one display feature is supported");
+  }
+  protocol::Emulation::DisplayFeature& emu_display_feature =
+      CHECK_DEREF(features->front().get());
+  std::optional<content::DisplayFeature::Orientation> disp_orientation =
+      DisplayFeatureOrientationTypeFromString(
+          emu_display_feature.GetOrientation());
+  if (!disp_orientation) {
+    return Response::InvalidParams("Invalid display feature orientation type");
+  }
+  content::DisplayFeature::ParamErrorEnum error;
+  const gfx::Size viewport_size = host_->GetView()->GetVisibleViewportSize();
+  std::optional<content::DisplayFeature> content_display_feature =
+      content::DisplayFeature::Create(
+          *disp_orientation, emu_display_feature.GetOffset(),
+          emu_display_feature.GetMaskLength(), viewport_size.width(),
+          viewport_size.height(), &error);
+
+  if (!content_display_feature) {
+    switch (error) {
+      case content::DisplayFeature::ParamErrorEnum::
+          kDisplayFeatureWithZeroScreenSize:
+        return Response::InvalidParams(
+            "Cannot specify a display feature with zero width and height");
+      case content::DisplayFeature::ParamErrorEnum::
+          kNegativeDisplayFeatureParams:
+        return Response::InvalidParams("Negative display feature parameters");
+      case content::DisplayFeature::ParamErrorEnum::kOutsideScreenWidth:
+        return Response::InvalidParams(
+            "Display feature viewport segments outside screen width");
+      case content::DisplayFeature::ParamErrorEnum::kOutsideScreenHeight:
+        return Response::InvalidParams(
+            "Display feature viewport segments outside screen height");
+    }
+  }
+
+  host_->GetView()->OverrideDisplayFeatureForEmulation(
+      &content_display_feature.value());
+  return Response::Success();
+}
+
+Response EmulationHandler::ClearDisplayFeaturesOverride() {
+  if (!host_->GetView()) {
+    return Response::InternalError();
+  }
+  host_->GetView()->DisableDisplayFeatureOverrideForEmulation();
   return Response::Success();
 }
 
@@ -1144,6 +1278,77 @@ void EmulationHandler::ApplyNetworkOverridesForDownload(
   ApplyOverrides(&headers, &user_agent_overridden, &accept_language_overridden);
   for (net::HttpRequestHeaders::Iterator it(headers); it.GetNext();) {
     parameters->add_request_header(it.name(), it.value());
+  }
+}
+
+void EmulationHandler::UpdateScreenOrientationEmulation(bool enabled) {
+  WebContentsImpl* web_contents = GetWebContents();
+  if (!web_contents) {
+    return;
+  }
+  ScreenOrientationProvider* provider =
+      web_contents->GetScreenOrientationProvider();
+  if (!provider) {
+    return;
+  }
+  provider->SetDevToolsEmulationEnabled(enabled);
+  if (enabled) {
+    provider->SetOrientationLockChangedCallback(base::BindRepeating(
+        &EmulationHandler::OnOrientationLockChanged, base::Unretained(this)));
+  } else {
+    provider->SetOrientationLockChangedCallback(
+        ScreenOrientationProvider::OrientationLockChangedCallback());
+  }
+}
+
+void EmulationHandler::OnOrientationLockChanged(
+    bool locked,
+    std::optional<device::mojom::ScreenOrientationLockType> orientation) {
+  if (!frontend_) {
+    return;
+  }
+
+  if (locked && orientation.has_value()) {
+    std::string type;
+    int angle = 0;
+    switch (orientation.value()) {
+      case device::mojom::ScreenOrientationLockType::PORTRAIT_PRIMARY:
+        type = Emulation::ScreenOrientation::TypeEnum::PortraitPrimary;
+        angle = 0;
+        break;
+      case device::mojom::ScreenOrientationLockType::PORTRAIT_SECONDARY:
+        type = Emulation::ScreenOrientation::TypeEnum::PortraitSecondary;
+        angle = 180;
+        break;
+      case device::mojom::ScreenOrientationLockType::LANDSCAPE_PRIMARY:
+        type = Emulation::ScreenOrientation::TypeEnum::LandscapePrimary;
+        angle = 90;
+        break;
+      case device::mojom::ScreenOrientationLockType::LANDSCAPE_SECONDARY:
+        type = Emulation::ScreenOrientation::TypeEnum::LandscapeSecondary;
+        angle = 270;
+        break;
+      case device::mojom::ScreenOrientationLockType::PORTRAIT:
+        type = Emulation::ScreenOrientation::TypeEnum::PortraitPrimary;
+        angle = 0;
+        break;
+      case device::mojom::ScreenOrientationLockType::LANDSCAPE:
+        type = Emulation::ScreenOrientation::TypeEnum::LandscapePrimary;
+        angle = 90;
+        break;
+      default:
+        type = Emulation::ScreenOrientation::TypeEnum::PortraitPrimary;
+        angle = 0;
+        break;
+    }
+    auto screen_orientation = Emulation::ScreenOrientation::Create()
+                                  .SetType(type)
+                                  .SetAngle(angle)
+                                  .Build();
+    frontend_->ScreenOrientationLockChanged(locked,
+                                            std::move(screen_orientation));
+  } else {
+    frontend_->ScreenOrientationLockChanged(locked);
   }
 }
 

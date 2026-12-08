@@ -4,6 +4,8 @@
 
 #include "components/autofill/core/browser/payments/iban_access_manager.h"
 
+#include <variant>
+
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/metrics/payments/iban_metrics.h"
@@ -13,6 +15,7 @@
 #include "components/autofill/core/browser/payments/payments_requests/payments_request.h"
 #include "components/autofill/core/browser/payments/payments_util.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
+#include "components/autofill/core/browser/ui/payments/autofill_progress_ui_type.h"
 #include "components/strings/grit/components_strings.h"
 #include "ui/base/l10n/l10n_util.h"
 
@@ -26,31 +29,35 @@ IbanAccessManager::~IbanAccessManager() = default;
 void IbanAccessManager::FetchValue(const Suggestion::Payload& payload,
                                    OnIbanFetchedCallback on_iban_fetched) {
   if (auto* form_data_importer = client_->GetFormDataImporter()) {
-    // Reset the variable in FormDataImporter that denotes if non-interactive
-    // authentication happened. This variable will be set to a value if a
-    // payments autofill non-interactive flow successfully completes.
-    form_data_importer
-        ->SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
+    // Reset the variable in PaymentsFormDataImporter that denotes if
+    // non-interactive authentication happened. This variable will be set to a
+    // value if a payments autofill non-interactive flow successfully completes.
+    form_data_importer->GetPaymentsFormDataImporter()
+        .SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
             std::nullopt);
   }
 
   // If `Guid` has a value then that means that it's a local IBAN suggestion.
   // In this case, retrieving the complete IBAN value requires accessing the
   // saved IBAN from the PersonalDataManager.
-  if (const Suggestion::Guid* guid = absl::get_if<Suggestion::Guid>(&payload)) {
+  if (const Suggestion::Guid* guid = std::get_if<Suggestion::Guid>(&payload)) {
     const Iban* iban = GetPaymentsDataManager().GetIbanByGUID(guid->value());
     if (iban) {
       Iban iban_copy = *iban;
       GetPaymentsDataManager().RecordUseOfIban(iban_copy);
-      if (GetPaymentsDataManager().IsPaymentMethodsMandatoryReauthEnabled()) {
+      if (auto* mandatory_reauth_manager =
+              GetPaymentsAutofillClient()
+                  .GetOrCreatePaymentsMandatoryReauthManager();
+          mandatory_reauth_manager &&
+          GetPaymentsAutofillClient().IsMandatoryReauthEnabled()) {
         StartDeviceAuthenticationForFilling(
             std::move(on_iban_fetched), iban_copy.value(),
             NonInteractivePaymentMethodType::kLocalIban);
       } else {
         std::move(on_iban_fetched).Run(iban_copy.value());
         if (auto* form_data_importer = client_->GetFormDataImporter()) {
-          form_data_importer
-              ->SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
+          form_data_importer->GetPaymentsFormDataImporter()
+              .SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
                   payments::MandatoryReauthManager::
                       GetNonInteractivePaymentMethodType(
                           Iban::RecordType::kLocalIban));
@@ -60,7 +67,7 @@ void IbanAccessManager::FetchValue(const Suggestion::Payload& payload,
     return;
   }
 
-  int64_t instrument_id = absl::get<Suggestion::InstrumentId>(payload).value();
+  int64_t instrument_id = std::get<Suggestion::InstrumentId>(payload).value();
 
   // The suggestion is now presumed to be a masked server IBAN.
   // If there are no server IBANs in the PersonalDataManager that have the same
@@ -70,7 +77,7 @@ void IbanAccessManager::FetchValue(const Suggestion::Payload& payload,
   }
 
   GetPaymentsAutofillClient().ShowAutofillProgressDialog(
-      AutofillProgressDialogType::kServerIbanUnmaskProgressDialog,
+      AutofillProgressUiType::kServerIbanUnmaskProgressUi,
       base::BindOnce(&IbanAccessManager::OnServerIbanUnmaskCancelled,
                      weak_ptr_factory_.GetWeakPtr()));
 
@@ -106,7 +113,11 @@ void IbanAccessManager::OnUnmaskResponseReceived(
       base::TimeTicks::Now() - unmask_request_timestamp, is_successful);
   autofill_metrics::LogServerIbanUnmaskStatus(is_successful);
   if (is_successful) {
-    if (GetPaymentsDataManager().IsPaymentMethodsMandatoryReauthEnabled()) {
+    if (auto* mandatory_reauth_manager =
+            GetPaymentsAutofillClient()
+                .GetOrCreatePaymentsMandatoryReauthManager();
+        mandatory_reauth_manager &&
+        GetPaymentsDataManager().IsPaymentMethodsMandatoryReauthEnabled()) {
       // On some operating systems (for example, macOS and Windows), the
       // device authentication prompt freezes Chrome. Thus we can only trigger
       // the prompt after the progress dialog has been closed, which we can do
@@ -128,8 +139,8 @@ void IbanAccessManager::OnUnmaskResponseReceived(
           /*no_interactive_authentication_callback=*/base::OnceClosure());
       std::move(on_iban_fetched).Run(value);
       if (auto* form_data_importer = client_->GetFormDataImporter()) {
-        form_data_importer
-            ->SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
+        form_data_importer->GetPaymentsFormDataImporter()
+            .SetPaymentMethodTypeIfNonInteractiveAuthenticationFlowCompleted(
                 payments::MandatoryReauthManager::
                     GetNonInteractivePaymentMethodType(
                         Iban::RecordType::kServerIban));

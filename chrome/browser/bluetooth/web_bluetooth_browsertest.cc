@@ -23,14 +23,14 @@
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_dialogs.h"
 #include "chrome/browser/ui/chooser_bubble_testapi.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/permissions/bluetooth_delegate_impl.h"
+#include "components/permissions/content_setting_permission_context_base.h"
 #include "components/permissions/contexts/bluetooth_chooser_context.h"
-#include "components/permissions/permission_context_base.h"
 #include "components/variations/variations_associated_data.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
@@ -124,7 +124,7 @@ class WebBluetoothTest : public InProcessBrowserTest {
     url_loader_interceptor_ =
         std::make_unique<content::URLLoaderInterceptor>(base::BindRepeating(
             [](content::URLLoaderInterceptor::RequestParams* params) {
-              if (params->url_request.url.host() == "example.com") {
+              if (params->url_request.url.GetHost() == "example.com") {
                 content::URLLoaderInterceptor::WriteResponse(
                     "content/test/data/simple_page.html", params->client.get());
                 return true;
@@ -264,13 +264,15 @@ IN_PROC_BROWSER_TEST_F(WebBluetoothTest, KillSwitchShouldBlock) {
 
   // Turn on the global kill switch.
   std::map<std::string, std::string> params;
-  params["Bluetooth"] =
-      permissions::PermissionContextBase::kPermissionsKillSwitchBlockedValue;
+  params["Bluetooth"] = permissions::ContentSettingPermissionContextBase::
+      kPermissionsKillSwitchBlockedValue;
   base::AssociateFieldTrialParams(
-      permissions::PermissionContextBase::kPermissionsKillSwitchFieldStudy,
+      permissions::ContentSettingPermissionContextBase::
+          kPermissionsKillSwitchFieldStudy,
       "TestGroup", params);
   base::FieldTrialList::CreateFieldTrial(
-      permissions::PermissionContextBase::kPermissionsKillSwitchFieldStudy,
+      permissions::ContentSettingPermissionContextBase::
+          kPermissionsKillSwitchFieldStudy,
       "TestGroup");
 
   std::string rejection =
@@ -419,7 +421,7 @@ IN_PROC_BROWSER_TEST_F(WebBluetoothTest, NotificationStartValueChangeRead) {
       return Promise.all([readPromise, notifyPromise]);
     })())");
 
-  const base::Value::List promise_values = js_values.ExtractList();
+  const base::ListValue& promise_values = js_values.ExtractList();
   EXPECT_EQ(2U, promise_values.size());
   EXPECT_EQ(content::ListValueOf(1, 1), js_values);
 }
@@ -538,8 +540,6 @@ IN_PROC_BROWSER_TEST_P(WebBluetoothPermissionsPolicyTest,
       InvokeRequestDevice(web_contents_.get());
   content::EvalJsResult inner_device_id = InvokeGetDevices(
       content::ChildFrameAt(web_contents_->GetPrimaryMainFrame(), 0));
-  ASSERT_TRUE(outer_device_id.value.is_list()) << outer_device_id.value;
-  ASSERT_TRUE(inner_device_id.value.is_list()) << inner_device_id.value;
   EXPECT_EQ(outer_device_id.ExtractList(), inner_device_id.ExtractList());
 
   // If we navigate the main frame to inner.com, it should lose access to the
@@ -550,7 +550,7 @@ IN_PROC_BROWSER_TEST_P(WebBluetoothPermissionsPolicyTest,
   content::EvalJsResult inner_device_id_after_navigation =
       InvokeGetDevices(web_contents_.get());
   // Expect an empty list.
-  EXPECT_EQ(base::Value(base::Value::List()), inner_device_id_after_navigation);
+  EXPECT_EQ(base::Value(base::ListValue()), inner_device_id_after_navigation);
 }
 
 IN_PROC_BROWSER_TEST_P(WebBluetoothPermissionsPolicyTest,
@@ -570,8 +570,6 @@ IN_PROC_BROWSER_TEST_P(WebBluetoothPermissionsPolicyTest,
   content::EvalJsResult inner_device_id = InvokeRequestDevice(
       content::ChildFrameAt(web_contents_->GetPrimaryMainFrame(), 0));
   content::EvalJsResult outer_device_id = InvokeGetDevices(web_contents_.get());
-  ASSERT_TRUE(outer_device_id.value.is_list()) << outer_device_id.value;
-  ASSERT_TRUE(inner_device_id.value.is_list()) << inner_device_id.value;
   EXPECT_EQ(outer_device_id.ExtractList(), inner_device_id.ExtractList());
 }
 
@@ -1127,7 +1125,7 @@ IN_PROC_BROWSER_TEST_F(
   // Loads a page in the prerender.
   auto prerender_url = embedded_test_server()->GetURL("/simple.html");
   // The prerendering doesn't affect the current scanning.
-  content::FrameTreeNodeId host_id =
+  content::PrerenderHostId host_id =
       prerender_helper()->AddPrerender(prerender_url);
   content::test::PrerenderHostObserver host_observer(*GetWebContents(),
                                                      host_id);
@@ -1141,7 +1139,8 @@ IN_PROC_BROWSER_TEST_F(
       navigator.bluetooth.requestDevice({
           filters: [{name: 'Test Device', services: ['heart_rate']}]}))",
                       content::EvalJsOptions::EXECUTE_SCRIPT_NO_USER_GESTURE);
-  EXPECT_THAT(result.error, ::testing::HasSubstr(kUserGestureError));
+  EXPECT_THAT(result, content::EvalJsResult::ErrorIs(
+                          ::testing::HasSubstr(kUserGestureError)));
 
   // In the prerendering, the connection of Web Bluetooth is deferred and
   // `observer` doesn't have any update.

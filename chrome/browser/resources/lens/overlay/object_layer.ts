@@ -27,7 +27,7 @@ import type {Vertex} from './polygon.mojom-webui.js';
 import type {PostSelectionBoundingBox} from './post_selection_renderer.js';
 import {ScreenshotBitmapBrowserProxyImpl} from './screenshot_bitmap_browser_proxy.js';
 import {renderScreenshot} from './screenshot_utils.js';
-import type {CursorData} from './selection_overlay.js';
+import type {CursorData} from './selection_overlay_base_element.js';
 import {CursorType, focusShimmerOnRegion, type GestureEvent, ShimmerControlRequester, unfocusShimmer} from './selection_utils.js';
 import {toPercent} from './values_converter.js';
 
@@ -195,18 +195,19 @@ export class ObjectLayerElement extends PolymerElement {
   }
 
   private eventTracker_: EventTracker = new EventTracker();
-  private canvasHeight: number;
-  private canvasWidth: number;
-  private canvasPhysicalHeight: number;
-  private canvasPhysicalWidth: number;
+  declare private canvasHeight: number;
+  declare private canvasWidth: number;
+  declare private canvasPhysicalHeight: number;
+  declare private canvasPhysicalWidth: number;
   private context: CanvasRenderingContext2D;
   // The objects rendered in this layer.
-  private renderedObjects: OverlayObject[];
+  declare private renderedObjects: OverlayObject[];
   // The last post selection made. Updated by events from the post selection
   // layer.
   private lastPostSelection: PostSelectionBoundingBox|null = null;
+  declare private debugMode: boolean;
   // The overlay theme.
-  private theme: OverlayTheme;
+  declare private theme: OverlayTheme;
   private fadeOutAnimations: Animation[] = [];
   private fadeOutTimeoutIds: number[] = [];
   private postSelectionComparisonThreshold: number =
@@ -236,6 +237,15 @@ export class ObjectLayerElement extends PolymerElement {
 
     ScreenshotBitmapBrowserProxyImpl.getInstance().fetchScreenshot(
         (screenshot: ImageBitmap) => {
+          renderScreenshot(this.$.highlightImgCanvas, screenshot);
+        });
+    ScreenshotBitmapBrowserProxyImpl.getInstance().addOnOverlayReshownListener(
+        (screenshot: ImageBitmap) => {
+          // Clear the existing state.
+          this.clearAndCancelAnimation();
+          this.renderedObjects = [];
+          this.lastPostSelection = null;
+
           renderScreenshot(this.$.highlightImgCanvas, screenshot);
         });
   }

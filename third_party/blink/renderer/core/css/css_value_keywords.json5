@@ -485,6 +485,7 @@
     "right",
     "center",
     "justify",
+    "match-parent",
     "-webkit-left",
     "-webkit-right",
     "-webkit-center",
@@ -512,6 +513,7 @@
     //none
     //
     // The order must match the order found in IsDisplayOutside().
+    // "block" also a keyword for caret-shape
     "inline",
     "block",
     // The order must match the order found in IsDisplayInside().
@@ -520,7 +522,7 @@
     "table",
     "flex",
     "grid",
-    "masonry",
+    "grid-lanes",
     //"math",
     //"ruby",
     // The order must match the order found in IsDisplayBox().
@@ -541,7 +543,7 @@
     "inline-table",
     "inline-flex",
     "inline-grid",
-    "inline-masonry",
+    "inline-grid-lanes",
     "-webkit-box",
     "-webkit-inline-box",
     "-webkit-flex",
@@ -606,6 +608,7 @@
     "lowercase",
     //none
     "math-auto",
+    "full-size-kana",
     //
     // visibility
     //
@@ -785,6 +788,13 @@
     "max-content",
     "fit-content",
 
+    // frame-sizing
+    // "auto",
+    "content-width",
+    "content-height",
+    "content-block-size",
+    "content-inline-size",
+
     //
     // text-autospace
     //
@@ -829,6 +839,7 @@
     //
     // auto
     // none
+    // all
 
     //
     // text-decoration-thickness
@@ -904,10 +915,12 @@
     // stretch
     // repeat
     "round",
-    // TODO(crbug.com/1511354): "base-select" is a temporary name for customizable
-    // <select>. It should be renamed when a standardized name is chosen.
+    "base",
     "base-select",
     "-internal-auto-base",
+    // Used to set the `content` property of the pseudo-element "hint" given to
+    // elements with partial interest (via `interestfor` keyboard activation).
+    "-internal-partial-interest-content",
 
     //
     // background-clip/background-origin
@@ -1154,6 +1167,7 @@
     "window-controls-overlay",
     "tabbed",
     "picture-in-picture",
+    "unframed",
 
     // (display-state:) media feature
     // normal
@@ -1211,7 +1225,7 @@
     // "round",
     "scoop",
     "squircle",
-    "straight",
+    // "square",
     "superellipse",
 
     // -webkit-app-region
@@ -1220,6 +1234,17 @@
 
     // grid-{column|row}-{start|end}
     "span",
+
+    // grid-lanes-direction
+    // normal
+    // row
+    // column
+    "fill-reverse",
+    "track-reverse",
+
+    // grid-lanes-pack
+    // normal
+    // dense
 
     // grid-template-{columns|rows}
     "minmax",
@@ -1245,21 +1270,6 @@
     // alpha
     // luminance
     "match-source",
-
-    // masonry-auto-tracks
-    // min-content
-    // max-content
-    // auto
-
-    // masonry-direction
-    // row
-    // row-reverse
-    // column
-    // column-reverse
-
-    // masonry-fill
-    // normal
-    // reverse
 
     // color-interpolation / color-interpolation-filters
     // auto
@@ -1289,19 +1299,31 @@
     "hanging",
     "mathematical",
 
-    // gap-rule-paint-order
+    // rule-overlap
     "row-over-column",
     "column-over-row",
 
     // column-rule-break
     // none
     "intersection",
-    "spanning-item",
+    // normal
 
     // row-rule-break
     // none
     // intersection
-    // spanning-item
+    // normal
+
+    // column-rule-visibility-items
+    // auto
+    // all
+    "around",
+    "between",
+
+    // row-rule-visibility-items
+    // auto
+    // all
+    // around
+    // between
 
     // dominant-baseline
     // auto
@@ -1317,11 +1339,6 @@
     // vector-effect
     // none
     "non-scaling-stroke",
-
-    //
-    // CSS3 viewport-length keywords
-    //
-    "-internal-extend-to-zoom",
 
     // isolation
     // auto
@@ -1373,6 +1390,7 @@
     // inherit
     "revert",
     "revert-layer",
+    "revert-rule",
     "unset",
 
     // background-image, etc.
@@ -1467,6 +1485,10 @@
     "drop-shadow",
     "url",
 
+    // Route matching, such as @route, @navigation, and :link-to().
+    "url-pattern",
+    "navigation-param",
+
     // colors
     "rgb",
     "rgba",
@@ -1485,8 +1507,10 @@
     // "rec2020", included in color-gamut
     "srgb-linear",
     "display-p3",
+    "display-p3-linear",
     "a98-rgb",
     "prophoto-rgb",
+    "rec2100-linear",
     "xyz",
     "xyz-d50",
     "xyz-d65",
@@ -1556,6 +1580,10 @@
     // coord-box
     "stroke-box",
 
+    // border-shape specific geometry box
+    // https://drafts.csswg.org/css-borders-4/#border-shape
+    "half-border-box",
+
     // math functions
     // https://drafts.csswg.org/css-values-4/#math
     "calc",
@@ -1596,6 +1624,9 @@
     "hypot",
     "log",
     "exp",
+
+    // Random functions
+    "random",
 
     //<calc-constant>
     //https://drafts.csswg.org/css-values/#calc-syntax
@@ -1645,6 +1676,7 @@
     "block-end",
     // inline-start,
     // inline-end,
+    "anchored",
 
     // grid auto-repeat
     "auto-fill",
@@ -1780,24 +1812,23 @@
     // ([video]-dynamic-range) media feature, and dynamic-range-limit property
     "standard",
     "high",
-    "constrained-high",
+    "no-limit",
+    "constrained",
     "dynamic-range-limit-mix",
 
     // Layered @import rule
     "layer",
+
+    // if(navigation())
+    "navigation",
 
     // supports in import rule: @import supports()
     "supports",
     // @import scope()
     "scope",
 
-    // color-contrast()
-    "color-contrast",
-    "vs",
-    "AA",
-    "AA-large",
-    "AAA",
-    "AAA-large",
+    // contrast-color()
+    "contrast-color",
 
     // initial-letter
     "drop",
@@ -1865,6 +1896,7 @@
     // normal,
     // size,
     // scroll-state,
+    // anchored,
 
     // (scripting:) media feature
     "enabled",
@@ -1886,6 +1918,10 @@
     "x-self-end",
     "span-x-self-start",
     "span-x-self-end",
+    "self-x-start",
+    "self-x-end",
+    "span-self-x-start",
+    "span-self-x-end",
     "span-all",
     // top,
     // bottom,
@@ -1899,6 +1935,10 @@
     "y-self-end",
     "span-y-self-start",
     "span-y-self-end",
+    "self-y-start",
+    "self-y-end",
+    "span-self-y-start",
+    "span-self-y-end",
     // block-start,
     // block-end,
     "span-block-start",
@@ -1948,6 +1988,8 @@
     "flip-block",
     "flip-inline",
     "flip-start",
+    "flip-x",
+    "flip-y",
 
     // position-visibility
     // always
@@ -1963,10 +2005,18 @@
     "grid-rows",
     "grid-columns",
     "grid-order",
+    "source-order",
 
     // fill / stroke
     "context-fill",
     "context-stroke",
+
+    // text-fit
+    "grow",
+    "shrink",
+    "per-line",
+    "per-line-all",
+    "consistent",
 
     // media-progress()
     "media-progress",
@@ -1990,6 +2040,9 @@
     "sibling-count",
     "sibling-index",
 
+    // https://drafts.csswg.org/css-values-5/#ident
+    "ident",
+
     // @function
     "returns",
 
@@ -2003,5 +2056,50 @@
     "if",
     "else",
     "media",
+
+    // scroll-marker-group navigation/a11y modes
+    "tabs",
+    "links",
+
+    // caret-shape
+    // block is elsewhere
+    "bar",
+    "underscore",
+
+    // continue
+    "-webkit-legacy",
+
+    // block-ellipsis
+    "no-ellipsis",
+
+    // text-indent
+    "each-line",
+    // "hanging",
+
+    // text-justify
+    // "auto",
+    // "none",
+    "inter-word",
+    // "inter-character",
+    "distribute",
+
+    // animation-trigger
+    "play",
+    "pause",
+    // "reset",
+    "play-once",
+    "play-alternate",
+    "play-forwards",
+    "play-backwards",
+    "play-pause",
+    "replay",
+    // "none",
+
+    // counter-reset
+    "reversed",
+
+    // https://drafts.csswg.org/css-conditional-5/#typedef-supports-named-feature-fn
+    "named-feature",
+    "align-content-on-display-block",
   ],
 }

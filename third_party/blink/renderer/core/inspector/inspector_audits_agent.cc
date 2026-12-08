@@ -21,6 +21,7 @@
 #include "third_party/blink/renderer/core/inspector/inspector_network_agent.h"
 #include "third_party/blink/renderer/core/inspector/protocol/audits.h"
 #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
+#include "third_party/blink/renderer/platform/image-encoders/image_encoder_utils.h"
 #include "third_party/blink/renderer/platform/wtf/text/base64.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/skia/include/core/SkImage.h"
@@ -65,46 +66,12 @@ bool EncodeAsImage(base::span<const uint8_t> body,
   if (!image_to_encode)
     return false;
 
-  String mime_type_name = StringView("image/") + encoding;
+  String mime_type_name = StrCat({"image/", encoding});
   ImageEncodingMimeType mime_type;
-  bool valid_mime_type = ParseImageEncodingMimeType(mime_type_name, mime_type);
+  bool valid_mime_type =
+      ImageEncoderUtils::ParseMimeType(mime_type_name, mime_type);
   DCHECK(valid_mime_type);
   return image_to_encode->EncodeImage(mime_type, quality, output);
-}
-
-std::unique_ptr<protocol::Audits::InspectorIssue> CreateLowTextContrastIssue(
-    const ContrastInfo& info) {
-  Element* element = info.element;
-
-  StringBuilder sb;
-  auto element_id = element->GetIdAttribute().LowerASCII();
-  sb.Append(element->nodeName().LowerASCII());
-  if (!element_id.empty()) {
-    sb.Append("#");
-    sb.Append(element_id);
-  }
-  for (unsigned i = 0; i < element->classList().length(); i++) {
-    sb.Append(".");
-    sb.Append(element->classList().item(i));
-  }
-
-  auto issue_details = protocol::Audits::InspectorIssueDetails::create();
-  auto low_contrast_details =
-      protocol::Audits::LowTextContrastIssueDetails::create()
-          .setThresholdAA(info.threshold_aa)
-          .setThresholdAAA(info.threshold_aaa)
-          .setFontSize(info.font_size)
-          .setFontWeight(info.font_weight)
-          .setContrastRatio(info.contrast_ratio)
-          .setViolatingNodeSelector(sb.ToString())
-          .setViolatingNodeId(element->GetDomNodeId())
-          .build();
-  issue_details.setLowTextContrastIssueDetails(std::move(low_contrast_details));
-
-  return protocol::Audits::InspectorIssue::create()
-      .setCode(protocol::Audits::InspectorIssueCodeEnum::LowTextContrastIssue)
-      .setDetails(issue_details.build())
-      .build();
 }
 
 }  // namespace
@@ -148,7 +115,7 @@ protocol::Response InspectorAuditsAgent::getEncodedResponse(
   if (!response.IsSuccess())
     return response;
 
-  Vector<char> base64_decoded_buffer;
+  Vector<uint8_t> base64_decoded_buffer;
   if (!is_base64_encoded || !Base64Decode(body, base64_decoded_buffer) ||
       base64_decoded_buffer.size() == 0) {
     return protocol::Response::ServerError("Failed to decode original image");
@@ -167,33 +134,6 @@ protocol::Response InspectorAuditsAgent::getEncodedResponse(
   if (!size_only.value_or(false)) {
     *out_body = protocol::Binary::fromVector(std::move(encoded_image));
   }
-  return protocol::Response::Success();
-}
-
-void InspectorAuditsAgent::CheckContrastForDocument(Document* document,
-                                                    bool report_aaa) {
-  InspectorContrast contrast(document);
-  unsigned max_elements = 100;
-  for (ContrastInfo info :
-       contrast.GetElementsWithContrastIssues(report_aaa, max_elements)) {
-    GetFrontend()->issueAdded(CreateLowTextContrastIssue(info));
-  }
-  GetFrontend()->flush();
-}
-
-protocol::Response InspectorAuditsAgent::checkContrast(
-    std::optional<bool> report_aaa) {
-  if (!inspected_frames_) {
-    return protocol::Response::ServerError(
-        "Inspected frames are not available");
-  }
-
-  auto* main_window = inspected_frames_->Root()->DomWindow();
-  if (!main_window)
-    return protocol::Response::ServerError("Document is not available");
-
-  CheckContrastForDocument(main_window->document(), report_aaa.value_or(false));
-
   return protocol::Response::Success();
 }
 

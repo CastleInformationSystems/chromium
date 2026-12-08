@@ -114,6 +114,8 @@ const struct AcceleratorMapping {
      ui::VKEY_I},
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
     {IDC_TAB_SEARCH, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN, ui::VKEY_A},
+    {IDC_CREATE_NEW_TAB_GROUP, ui::EF_CONTROL_DOWN | ui::EF_COMMAND_DOWN,
+     ui::VKEY_P},
 };
 
 ui::Accelerator AcceleratorForCloseWindow() {
@@ -127,14 +129,8 @@ ui::Accelerator AcceleratorForCloseWindow() {
 }
 
 ui::Accelerator AcceleratorForEnterFullscreen() {
-  int modifiers = ui::EF_COMMAND_DOWN | ui::EF_CONTROL_DOWN;
-
-  // The default keyboard accelerator for Enter Full Screen changed in macOS 12.
-  if (base::mac::MacOSMajorVersion() >= 12) {
-    modifiers = ui::EF_FUNCTION_DOWN;
-  }
-
-  return ui::Accelerator(ui::VKEY_F, modifiers);
+  return ui::Accelerator(ui::VKEY_F, ui::EF_COMMAND_DOWN | ui::EF_CONTROL_DOWN |
+                                         ui::EF_FUNCTION_DOWN);
 }
 
 }  // namespace

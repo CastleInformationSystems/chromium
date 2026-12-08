@@ -89,6 +89,8 @@ class CORE_EXPORT KeyframeEffect final : public AnimationEffect {
   void setPseudoElement(String, ExceptionState&);
   V8CompositeOperation composite() const;
   void setComposite(const V8CompositeOperation&);
+  V8IterationCompositeOperation iterationComposite() const;
+  void setIterationComposite(const V8IterationCompositeOperation&);
   HeapVector<ScriptObject> getKeyframes(ScriptState*);
   void setKeyframes(ScriptState*,
                     const ScriptValue& keyframes,
@@ -114,7 +116,7 @@ class CORE_EXPORT KeyframeEffect final : public AnimationEffect {
   CompositorAnimations::FailureReasons CheckCanStartAnimationOnCompositor(
       const PaintArtifactCompositor*,
       double animation_playback_rate,
-      PropertyHandleSet* unsupported_properties = nullptr) const;
+      PropertyHandleSet* unsupported_properties_for_tracing = nullptr) const;
   // Must only be called once.
   void StartAnimationOnCompositor(int group,
                                   std::optional<double> start_time,
@@ -180,6 +182,11 @@ class CORE_EXPORT KeyframeEffect final : public AnimationEffect {
 
   Priority priority_;
 
+  // A keyframe effect with model ids has an animation on the compositor;
+  // however, it may be in the process of being cancelled and the animation
+  // should not be treated as if running on the compositor from the perspective
+  // of paint.  Composited animations are cancelled asynchronously, to avoid
+  // blocking the main thread in a protected sequence longer than necessary.
   Vector<int> compositor_keyframe_model_ids_;
 
   bool ignore_css_keyframes_;

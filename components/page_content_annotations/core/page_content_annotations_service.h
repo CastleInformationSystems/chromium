@@ -29,12 +29,14 @@
 #include "components/history/core/browser/url_row.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/omnibox/common/zero_suggest_cache_service_interface.h"
-#include "components/optimization_guide/core/model_info.h"
-#include "components/optimization_guide/core/optimization_guide_decision.h"
+#include "components/optimization_guide/core/delivery/model_info.h"
+#include "components/optimization_guide/core/hints/optimization_guide_decision.h"
 #include "components/optimization_guide/machine_learning_tflite_buildflags.h"
 #include "components/optimization_guide/proto/hints.pb.h"
 #include "components/optimization_guide/proto/page_entities_metadata.pb.h"
 #include "components/optimization_guide/proto/salient_image_metadata.pb.h"
+#include "components/page_content_annotations/core/on_device_category_classifier.h"
+#include "components/page_content_annotations/core/page_category_classifier_bridge.h"
 #include "components/page_content_annotations/core/page_content_annotations_common.h"
 #include "components/page_content_annotations/core/page_content_annotator.h"
 #include "components/search_engines/template_url_service.h"
@@ -49,6 +51,10 @@ class HistoryService;
 namespace leveldb_proto {
 class ProtoDatabaseProvider;
 }  // namespace leveldb_proto
+
+namespace passage_embeddings {
+class EmbedderMetadataProvider;
+}  // namespace passage_embeddings
 
 namespace optimization_guide {
 class OptimizationGuideDecider;
@@ -121,7 +127,8 @@ enum class PageContentAnnotationsType {
 class PageContentAnnotationsService
     : public KeyedService,
       public history::HistoryServiceObserver,
-      public ZeroSuggestCacheServiceInterface::Observer {
+      public ZeroSuggestCacheServiceInterface::Observer,
+      public OnDeviceCategoryClassifier::Observer {
  public:
   // Observer interface to listen for PageContentAnnotations for page loads.
   // Annotations will be sent for each page load for the registered annotation
@@ -129,7 +136,7 @@ class PageContentAnnotationsService
   class PageContentAnnotationsObserver : public base::CheckedObserver {
    public:
     virtual void OnPageContentAnnotated(
-        const GURL& url,
+        const HistoryVisit& visit,
         const PageContentAnnotationsResult& result) = 0;
   };
 
@@ -145,6 +152,7 @@ class PageContentAnnotationsService
       const base::FilePath& database_dir,
       OptimizationGuideLogger* optimization_guide_logger,
       optimization_guide::OptimizationGuideDecider* optimization_guide_decider,
+      passage_embeddings::EmbedderMetadataProvider* embedder_metadata_provider,
       scoped_refptr<base::SequencedTaskRunner> background_task_runner);
   ~PageContentAnnotationsService() override;
   PageContentAnnotationsService(const PageContentAnnotationsService&) = delete;
@@ -177,9 +185,7 @@ class PageContentAnnotationsService
                       const history::URLRows& changed_urls) override;
   void OnURLVisitedWithNavigationId(
       history::HistoryService* history_service,
-      const history::URLRow& url_row,
-      const history::VisitRow& visit_row,
-      std::optional<int64_t> local_navigation_id) override;
+      const history::VisitedURLInfo& visited_url_info) override;
 
   // Overrides the PageContentAnnotator for testing. See
   // test_page_content_annotator.h for an implementation designed for testing.
@@ -215,6 +221,27 @@ class PageContentAnnotationsService
   OptimizationGuideLogger* optimization_guide_logger() const {
     return optimization_guide_logger_;
   }
+
+  // Sets the bridge that connects the on-device category classifier to the
+  // page embeddings service.
+  void SetPageCategoryClassifierBridge(
+      std::unique_ptr<PageCategoryClassifierBridge>
+          page_category_classifier_bridge);
+
+  OnDeviceCategoryClassifier* on_device_category_classifier() const {
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+    return on_device_category_classifier_.get();
+#else
+    return nullptr;
+#endif
+  }
+
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+  // OnDeviceCategoryClassifier::Observer:
+  void OnCategoriesClassified(const GURL& url,
+                              ukm::SourceId source_id,
+                              const std::vector<Category>& categories) override;
+#endif
 
  private:
 #if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
@@ -253,7 +280,15 @@ class PageContentAnnotationsService
 
   std::unique_ptr<PageContentAnnotationsModelManager> model_manager_;
 
+  std::unique_ptr<OnDeviceCategoryClassifier> on_device_category_classifier_;
 #endif
+
+  // A bridge that allows page category classification. The functionality of the
+  // bridge is type-erased at the 'core' level, but it's stored on this object
+  // because it shares the same lifetime -- hence it has an interface that only
+  // exposes a virtual destructor.
+  std::unique_ptr<PageCategoryClassifierBridge>
+      page_category_classifier_bridge_;
 
   // The annotator to use for requests to |BatchAnnotate| and |Annotate|. In
   // prod, this is simply |model_manager_.get()| but is set as a separate
@@ -311,13 +346,13 @@ class PageContentAnnotationsService
   void OnURLQueried(const HistoryVisit& visit,
                     PersistAnnotationsCallback callback,
                     PageContentAnnotationsType annotation_type,
-                    history::QueryURLResult url_result);
+                    history::QueryURLAndVisitsResult url_result);
 
   // Notifies the PageContentAnnotationsResult to the observers for
   // |annotation_type|.
   void NotifyPageContentAnnotatedObservers(
       AnnotationType annotation_type,
-      const GURL& url,
+      const page_content_annotations::HistoryVisit& visit,
       const PageContentAnnotationsResult& page_content_annotations_result);
 
   // Callback invoked when a response for |optimization_type| has been received
@@ -377,6 +412,11 @@ class PageContentAnnotationsService
   base::HashingLRUCache<std::string, history::VisitContentModelAnnotations>
       annotated_text_cache_;
 
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+  // A LRU cache from URL to the latest history visit for that URL.
+  base::LRUCache<GURL, HistoryVisit> last_visit_for_url_;
+#endif
+
   // The set of visits to be annotated, this is added to by Annotate requests
   // from the web content observer. These will be annotated when the set is full
   // and annotations can be scheduled with minimal impact to browsing.
@@ -398,12 +438,6 @@ class PageContentAnnotationsService
   std::unique_ptr<PageContentAnnotationsValidator> validator_;
 
   raw_ptr<OptimizationGuideLogger> optimization_guide_logger_ = nullptr;
-
-  // Whether fetching for remote page metadata enabled.
-  bool is_remote_page_metadata_fetching_enabled_ = false;
-
-  // Whether fetching for salient image metadata is enabled.
-  bool is_salient_image_metadata_fetching_enabled_ = false;
 
   // Not owned and must outlive |this|.
   raw_ptr<optimization_guide::OptimizationGuideDecider>

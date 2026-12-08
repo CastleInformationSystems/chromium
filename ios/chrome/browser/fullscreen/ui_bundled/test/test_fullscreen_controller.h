@@ -11,6 +11,7 @@
 
 class FullscreenModel;
 @class FullscreenAnimator;
+enum class FullscreenExitReason;
 
 // Test version of FullscreenController with limited functionality:
 // - Enables/disables a FullscreenModel.
@@ -18,8 +19,15 @@ class FullscreenModel;
 // - Supports FullscreenControllerObserver::FullscreenControllerWillShutDown().
 class TestFullscreenController : public FullscreenController {
  public:
-  TestFullscreenController();
+  TestFullscreenController(Browser* browser);
   ~TestFullscreenController() override;
+
+  // Overrides FullscreenController::CreateForBrowser(...) for tests.
+  static void CreateForBrowser(Browser* browser);
+
+  // Overrides FullscreenController::FromBrowser(...) for tests.
+  static TestFullscreenController* FromBrowser(Browser* browser);
+  static const TestFullscreenController* FromBrowser(const Browser* browser);
 
   // FullscreenController:
   ChromeBroadcaster* broadcaster() override;
@@ -37,6 +45,7 @@ class TestFullscreenController : public FullscreenController {
   UIEdgeInsets GetCurrentViewportInsets() const override;
   void EnterFullscreen() override;
   void ExitFullscreen() override;
+  void ExitFullscreen(FullscreenExitReason fullscreen_exit_reason) override;
   void ExitFullscreenWithoutAnimation() override;
   bool IsForceFullscreenMode() const override;
   void EnterForceFullscreenMode(bool insets_update_enabled) override;
@@ -44,9 +53,6 @@ class TestFullscreenController : public FullscreenController {
   void ResizeHorizontalViewport() override;
   void SetToolbarsSize(ToolbarsSize* ToolbarsSize) override;
   ToolbarsSize* GetToolbarsSize() const override;
-
-  // Needs to be cleanup after internal test changes.
-  void SetToolbarUIState(ToolbarUIState* toolbar_ui_state) override;
 
   // Calls FullscreenViewportInsetRangeChanged() on observers.
   void OnFullscreenViewportInsetRangeChanged(UIEdgeInsets min_viewport_insets,
@@ -66,7 +72,7 @@ class TestFullscreenController : public FullscreenController {
 
  private:
   // The model.
-  std::unique_ptr<FullscreenModel> model_ = std::make_unique<FullscreenModel>();
+  std::unique_ptr<FullscreenModel> model_;
   // The broadcaster.
   ChromeBroadcaster* broadcaster_ = nil;
   // The observers.

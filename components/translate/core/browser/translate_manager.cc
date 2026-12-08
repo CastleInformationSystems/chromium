@@ -158,15 +158,6 @@ void TranslateManager::InitiateTranslation(const std::string& page_lang) {
 bool TranslateManager::CanManuallyTranslate(bool menuLogging) {
   bool can_translate = true;
 
-  if (!base::FeatureList::IsEnabled(translate::kTranslate)) {
-    if (!menuLogging)
-      return false;
-    TranslateBrowserMetrics::ReportMenuTranslationUnavailableReason(
-        TranslateBrowserMetrics::MenuTranslationUnavailableReason::
-            kTranslateDisabled);
-    can_translate = false;
-  }
-
   if (net::NetworkChangeNotifier::IsOffline()) {
     if (!menuLogging)
       return false;
@@ -277,7 +268,8 @@ bool TranslateManager::IsMimeTypeSupported(const std::string& mime_type) {
   return true;
 }
 
-void TranslateManager::ShowTranslateUI(const std::string& target_lang,
+void TranslateManager::ShowTranslateUI(std::optional<std::string> source_code,
+                                       std::optional<std::string> target_code,
                                        bool auto_translate,
                                        bool triggered_from_menu) {
   // If a translation is in progress, do nothing.
@@ -286,10 +278,21 @@ void TranslateManager::ShowTranslateUI(const std::string& target_lang,
   }
   std::unique_ptr<TranslatePrefs> translate_prefs(
       translate_client_->GetTranslatePrefs());
-  const std::string source_code = TranslateDownloadManager::GetLanguageCode(
-      language_state_.source_language());
-  bool is_translated = language_state_.IsPageTranslated() &&
-                       target_lang == language_state_.current_language();
+
+  // Get language codes.
+  std::string converted_source_code =
+      source_code.has_value() ? source_code.value()
+                              : TranslateDownloadManager::GetLanguageCode(
+                                    language_state_.source_language());
+  language::ToTranslateLanguageSynonym(&converted_source_code);
+  const std::string converted_target_code =
+      target_code.has_value()
+          ? target_code.value()
+          : GetTargetLanguageForDisplay(translate_prefs.get(), language_model_);
+
+  bool is_translated =
+      language_state_.IsPageTranslated() &&
+      converted_target_code == language_state_.current_language();
 
   language_state_.SetTranslateEnabled(true);
   const TranslateStep step = is_translated ? TRANSLATE_STEP_AFTER_TRANSLATE
@@ -298,24 +301,20 @@ void TranslateManager::ShowTranslateUI(const std::string& target_lang,
   // should trigger translation automatically. Otherwise, only show the infobar.
   if (auto_translate && !is_translated) {
     TranslatePage(
-        source_code, target_lang, triggered_from_menu,
+        converted_source_code, converted_target_code, triggered_from_menu,
         GetActiveTranslateMetricsLogger()->GetNextManualTranslationType(
             triggered_from_menu));
     return;
   }
-  translate_client_->ShowTranslateUI(step, source_code, target_lang,
-                                     TranslateErrors::NONE,
-                                     triggered_from_menu);
+  translate_client_->ShowTranslateUI(
+      step, converted_source_code, converted_target_code, TranslateErrors::NONE,
+      triggered_from_menu);
 }
 
 void TranslateManager::ShowTranslateUI(bool auto_translate,
                                        bool triggered_from_menu) {
-  std::unique_ptr<TranslatePrefs> translate_prefs(
-      translate_client_->GetTranslatePrefs());
-  const std::string target_lang =
-      GetTargetLanguageForDisplay(translate_prefs.get(), language_model_);
-
-  ShowTranslateUI(target_lang, auto_translate, triggered_from_menu);
+  ShowTranslateUI(std::nullopt, std::nullopt, auto_translate,
+                  triggered_from_menu);
 }
 
 void TranslateManager::TranslatePage(const std::string& original_source_lang,
@@ -677,8 +676,7 @@ void TranslateManager::SetIgnoreMissingKeyForTesting(bool ignore) {
 // static
 bool TranslateManager::IsAvailable(const TranslatePrefs* prefs) {
   // These conditions mirror the conditions in InitiateTranslation.
-  return base::FeatureList::IsEnabled(translate::kTranslate) &&
-         (ignore_missing_key_for_testing_ ||
+  return (ignore_missing_key_for_testing_ ||
           ::google_apis::HasAPIKeyConfigured()) &&
          prefs->IsOfferTranslateEnabled();
 }
@@ -823,12 +821,6 @@ void TranslateManager::FilterIsTranslatePossible(
         TriggerDecision::kDisabledDoesntNeedTranslation);
   }
 
-  if (!base::FeatureList::IsEnabled(translate::kTranslate)) {
-    decision->PreventAllTriggering();
-    GetActiveTranslateMetricsLogger()->LogTriggerDecision(
-        TriggerDecision::kDisabledTranslationFeatureDisabled);
-  }
-
   // Also, skip if the connection is currently offline - initiation doesn't make
   // sense there, either.
   if (net::NetworkChangeNotifier::IsOffline()) {
@@ -903,21 +895,41 @@ void TranslateManager::FilterAutoTranslate(
     TranslateTriggerDecision* decision,
     TranslatePrefs* translate_prefs,
     const std::string& page_language_code) {
+  // If auto translate is not enabled for the translate manager, prevent auto
+  // translation and return early.
+  if (!enable_auto_translate_) {
+    decision->PreventAutoTranslate();
+    return;
+  }
+
   // Determine whether auto-translate is required, and if so for which target
   // language.
   std::string always_translate_target =
       GetAutoTargetLanguage(page_language_code, translate_prefs);
   std::string link_auto_translate_target = language_state_.AutoTranslateTo();
+  base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+  std::string command_line_target =
+      command_line->GetSwitchValueASCII(switches::kTranslateTargetLanguage);
+
   if (!translate_driver_->IsIncognito() && !always_translate_target.empty()) {
-    // If the user has previously selected "always translate" for this language
-    // we automatically translate.  Note that in incognito mode we disable that
-    // feature; the user will get an infobar, so they can control whether the
-    // page's text is sent to the translate server.
+    // If the user has previously selected "always translate" for this
+    // language we automatically translate.  Note that in incognito mode we
+    // disable that feature; the user will get an infobar, so they can control
+    // whether the page's text is sent to the translate server.
     decision->auto_translate_target = always_translate_target;
     decision->ranker_events.push_back(
         metrics::TranslateEventProto::AUTO_TRANSLATION_BY_PREF);
     GetActiveTranslateMetricsLogger()->LogTriggerDecision(
         TriggerDecision::kAutomaticTranslationByPref);
+  } else if (!translate_driver_->IsIncognito() &&
+             TranslateDownloadManager::IsSupportedLanguage(
+                 command_line_target)) {
+    // If the user has specified a target language via the command line,
+    // automatically translate to that language.
+    decision->auto_translate_target = command_line_target;
+    GetActiveTranslateMetricsLogger()->LogTriggerDecision(
+        TriggerDecision::kAutomaticTranslationByCommandline);
+
   } else if (!link_auto_translate_target.empty()) {
     // This page was navigated through a click from a translated page.
     decision->auto_translate_target = link_auto_translate_target;
@@ -1210,6 +1222,10 @@ void TranslateManager::SetPredefinedTargetLanguage(
     bool should_auto_translate) {
   language_state_.SetPredefinedTargetLanguage(language_code,
                                               should_auto_translate);
+}
+
+void TranslateManager::SetEnableAutoTranslate(bool enable_auto_translate) {
+  enable_auto_translate_ = enable_auto_translate;
 }
 
 TranslateMetricsLogger* TranslateManager::GetActiveTranslateMetricsLogger() {

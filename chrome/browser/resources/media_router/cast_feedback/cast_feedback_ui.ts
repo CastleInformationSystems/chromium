@@ -27,27 +27,10 @@ export enum FeedbackType {
 }
 
 /**
- * Keep in sync with MediaRouterCastFeedbackEvent in enums.xml.
- */
-export enum FeedbackEvent {
-  OPENED = 0,
-  SENDING = 1,
-  RESENDING = 2,
-  SUCCEEDED = 3,
-  FAILED = 4,
-  MAX_VALUE = 4,
-}
-
-/**
  * See
  * https://docs.google.com/document/d/1c20VYdwpUPyBRQeAS0CMr6ahwWnb0s26gByomOwqDjk
  */
 export interface FeedbackUiBrowserProxy {
-  /**
-   * Records an event using Chrome Metrics.
-   */
-  recordEvent(event: FeedbackEvent): void;
-
   /**
    * Proxy for chrome.feedbackPrivate.sendFeedback().
    */
@@ -56,12 +39,6 @@ export interface FeedbackUiBrowserProxy {
 }
 
 export class FeedbackUiBrowserProxyImpl implements FeedbackUiBrowserProxy {
-  recordEvent(event: FeedbackEvent) {
-    chrome.send(
-        'metricsHandler:recordInHistogram',
-        ['MediaRouter.Cast.Feedback.Event', event, FeedbackEvent.MAX_VALUE]);
-  }
-
   sendFeedback(info: chrome.feedbackPrivate.FeedbackInfo) {
     return chrome.feedbackPrivate.sendFeedback(
         info, /*loadSystemInfo=*/ undefined, /*formOpenTime=*/ undefined);
@@ -126,23 +103,23 @@ export class CastFeedbackUiElement extends CrLitElement {
     };
   }
 
-  protected allowContactByEmail_: boolean = false;
-  protected attachLogs_: boolean = false;
-  protected audioQuality_: string = '';
-  protected comments_: string = '';
-  protected feedbackType_: FeedbackType = FeedbackType.BUG;
-  protected hasNetworkSoftware_: string = '';
-  private networkDescription_: string = '';
-  protected logData_: string = loadTimeData.getString('logData');
+  protected accessor allowContactByEmail_: boolean = false;
+  protected accessor attachLogs_: boolean = false;
+  protected accessor audioQuality_: string = '';
+  protected accessor comments_: string = '';
+  protected accessor feedbackType_: FeedbackType = FeedbackType.BUG;
+  protected accessor hasNetworkSoftware_: string = '';
+  private accessor networkDescription_: string = '';
+  protected accessor logData_: string = loadTimeData.getString('logData');
   private categoryTag_: string = loadTimeData.getString('categoryTag');
-  protected projectedContentUrl_: string = '';
-  protected sendDialogText_: string = '';
-  protected sendDialogIsInteractive_: boolean = false;
-  protected sufficientFeedback_: boolean = false;
-  protected userEmail_: string = '';
-  protected videoQuality_: string = '';
-  protected videoSmoothness_: string = '';
-  protected visibleInSetup_: string = '';
+  protected accessor projectedContentUrl_: string = '';
+  protected accessor sendDialogText_: string = '';
+  protected accessor sendDialogIsInteractive_: boolean = false;
+  protected accessor sufficientFeedback_: boolean = false;
+  protected accessor userEmail_: string = '';
+  protected accessor videoQuality_: string = '';
+  protected accessor videoSmoothness_: string = '';
+  protected accessor visibleInSetup_: string = '';
 
   private browserProxy_: FeedbackUiBrowserProxy =
       FeedbackUiBrowserProxyImpl.getInstance();
@@ -158,8 +135,6 @@ export class CastFeedbackUiElement extends CrLitElement {
     chrome.feedbackPrivate.getUserEmail(email => {
       this.userEmail_ = email;
     });
-
-    this.browserProxy_.recordEvent(FeedbackEvent.OPENED);
   }
 
   override willUpdate(changedProperties: PropertyValues<this>) {
@@ -206,7 +181,7 @@ export class CastFeedbackUiElement extends CrLitElement {
     return this.feedbackType_ === FeedbackType.DISCOVERY;
   }
 
-  protected onSubmit_() {
+  protected onSubmitClick_() {
     const parts = [`Type: ${this.feedbackType_}`, ''];
 
     function append(label: string, value: string) {
@@ -250,7 +225,7 @@ export class CastFeedbackUiElement extends CrLitElement {
       };
     }
 
-    this.updateSendDialog_(FeedbackEvent.SENDING, 'sending', false);
+    this.updateSendDialog_('sending', false);
     this.$.sendDialog.showModal();
     this.trySendFeedback_(feedback, 0, 0);
   }
@@ -266,15 +241,15 @@ export class CastFeedbackUiElement extends CrLitElement {
       this.browserProxy_.sendFeedback(feedback).then(result => {
         if (result.status === chrome.feedbackPrivate.Status.SUCCESS) {
           this.feedbackSent = true;
-          this.updateSendDialog_(FeedbackEvent.SUCCEEDED, 'sendSuccess', true);
+          this.updateSendDialog_('sendSuccess', true);
         } else if (failureCount < this.maxResendAttempts) {
-          this.updateSendDialog_(FeedbackEvent.RESENDING, 'resending', false);
+          this.updateSendDialog_('resending', false);
           const sendDuration = Date.now() - sendStartTime;
           this.trySendFeedback_(
               feedback, failureCount + 1,
               Math.max(0, this.resendDelayMs - sendDuration));
         } else {
-          this.updateSendDialog_(FeedbackEvent.FAILED, 'sendFail', true);
+          this.updateSendDialog_('sendFail', true);
         }
       });
     }, delayMs);
@@ -283,14 +258,12 @@ export class CastFeedbackUiElement extends CrLitElement {
   /**
    * Updates the status of the "send" dialog and records the event.
    */
-  private updateSendDialog_(
-      event: FeedbackEvent, stringKey: string, isInteractive: boolean) {
-    this.browserProxy_.recordEvent(event);
+  private updateSendDialog_(stringKey: string, isInteractive: boolean) {
     this.sendDialogText_ = loadTimeData.getString(stringKey);
     this.sendDialogIsInteractive_ = isInteractive;
   }
 
-  protected onSendDialogOk_() {
+  protected onSendDialogOkClick_() {
     if (this.feedbackSent) {
       chrome.send('close');
     } else {
@@ -298,14 +271,14 @@ export class CastFeedbackUiElement extends CrLitElement {
     }
   }
 
-  protected onCancel_() {
+  protected onCancelClick_() {
     if (!this.comments_ ||
         confirm(loadTimeData.getString('discardConfirmation'))) {
       chrome.send('close');
     }
   }
 
-  protected onLogsDialogOk_() {
+  protected onLogsDialogOkClick_() {
     this.$.logsDialog.close();
   }
 
@@ -319,39 +292,43 @@ export class CastFeedbackUiElement extends CrLitElement {
     return data;
   }
 
-  protected onFeedbackTypeChanged_(e: CustomEvent<{value: FeedbackType}>) {
+  protected onFeedbackTypeSelectedChanged_(
+      e: CustomEvent<{value: FeedbackType}>) {
     this.feedbackType_ = e.detail.value;
   }
 
-  protected onVideoSmoothnessChanged_(e: CustomEvent<{value: string}>) {
+  protected onVideoSmoothnessSelectedChanged_(e: CustomEvent<{value: string}>) {
     this.videoSmoothness_ = e.detail.value;
   }
 
-  protected onVideoQualityChanged_(e: CustomEvent<{value: string}>) {
+  protected onVideoQualitySelectedChanged_(e: CustomEvent<{value: string}>) {
     this.videoQuality_ = e.detail.value;
   }
 
-  protected onAudioQualityChanged_(e: CustomEvent<{value: string}>) {
+  protected onAudioQualitySelectedChanged_(e: CustomEvent<{value: string}>) {
     this.audioQuality_ = e.detail.value;
   }
 
-  protected onProjectedContentUrlChanged_(e: CustomEvent<{value: string}>) {
+  protected onProjectedContentUrlValueChanged_(
+      e: CustomEvent<{value: string}>) {
     this.projectedContentUrl_ = e.detail.value;
   }
 
-  protected onVisibleInSetupChanged_(e: CustomEvent<{value: string}>) {
+  protected onVisibleInSetupSelectedChanged_(e: CustomEvent<{value: string}>) {
     this.visibleInSetup_ = e.detail.value;
   }
 
-  protected onHasNetworkSoftwareChanged_(e: CustomEvent<{value: string}>) {
+  protected onHasNetworkSoftwareSelectedChanged_(
+      e: CustomEvent<{value: string}>) {
     this.hasNetworkSoftware_ = e.detail.value;
   }
 
-  protected onAllowContactByEmailChanged_(e: CustomEvent<{value: boolean}>) {
+  protected onAllowContactByEmailCheckedChanged_(
+      e: CustomEvent<{value: boolean}>) {
     this.allowContactByEmail_ = e.detail.value;
   }
 
-  protected onAttachLogsChanged_(e: CustomEvent<{value: boolean}>) {
+  protected onAttachLogsCheckedChanged_(e: CustomEvent<{value: boolean}>) {
     this.attachLogs_ = e.detail.value;
   }
 

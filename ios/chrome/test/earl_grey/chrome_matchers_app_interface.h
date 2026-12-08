@@ -45,9 +45,20 @@
 // and accessibility trait UIAccessibilityTraitButton.
 + (id<GREYMatcher>)buttonWithForegroundColor:(NSString*)colorName;
 
-// Matcher for element with background color corresponding to `colorName`
-// and accessibility trait UIAccessibilityTraitButton.
-+ (id<GREYMatcher>)buttonWithBackgroundColor:(NSString*)colorName;
+// Matcher for element with background color corresponding to `colorName` or
+// `color` and accessibility trait UIAccessibilityTraitButton.
++ (id<GREYMatcher>)buttonWithBackgroundColor:(UIColor*)color;
++ (id<GREYMatcher>)buttonWithBackgroundColorNamed:(NSString*)colorName;
+
+// Returns a matcher for element with with background/foreground colors related
+// to the Primary type and accessibility trait UIAccessibilityTraitButton.
++ (id<GREYMatcher>)buttonWithPrimaryColor;
+// Returns a matcher for element with with background/foreground colors related
+// to the Secondary type and accessibility trait UIAccessibilityTraitButton.
++ (id<GREYMatcher>)buttonWithSecondaryColor;
+// Returns a matcher for element with with background/foreground colors related
+// to the Equal Weight type and accessibility trait UIAccessibilityTraitButton.
++ (id<GREYMatcher>)buttonWithEqualWeightColor;
 
 // Matcher for context menu items with accessibility label
 // corresponding to `label`.
@@ -56,6 +67,18 @@
 // Matcher for context menu items with accessibility label
 // corresponding to `messageID`.
 + (id<GREYMatcher>)contextMenuItemWithAccessibilityLabelID:(int)messageID;
+
+// Matcher for action sheet items with accessibility label
+// corresponding to `label`.
++ (id<GREYMatcher>)actionSheetItemWithAccessibilityLabel:(NSString*)label;
+
+// Matcher for action sheet items with accessibility label
+// corresponding to `messageID`.
++ (id<GREYMatcher>)actionSheetItemWithAccessibilityLabelID:(int)messageID;
+
+// Matcher for an alert item with accessibility label corresponding to
+// `messageID`.
++ (id<GREYMatcher>)alertItemWithAccessibilityLabelId:(int)messageID;
 
 // Matcher for element with an image corresponding to `image`.
 + (id<GREYMatcher>)imageViewWithImage:(UIImage*)image;
@@ -105,6 +128,12 @@
 // Returns matcher for a cancel button.
 + (id<GREYMatcher>)cancelButton;
 
+// Returns matcher for a cancel button in an action sheet.
++ (id<GREYMatcher>)actionSheetCancelButton;
+
+// Returns matcher for a close button.
++ (id<GREYMatcher>)closeButton;
+
 // Returns the matcher for an enabled cancel button in a navigation bar.
 + (id<GREYMatcher>)navigationBarCancelButton;
 
@@ -128,6 +157,10 @@
 
 // Matcher for the stop loading button.
 + (id<GREYMatcher>)stopButton;
+
+// Matcher for the search bar's clear text button, which is displayed when the
+// search bar is non-empty. Tapping it clears the search text.
++ (id<GREYMatcher>)searchBarClearTextButton;
 
 // Returns a matcher for the omnibox.
 + (id<GREYMatcher>)omnibox;
@@ -161,6 +194,9 @@
 // view.
 + (id<GREYMatcher>)locationViewContainingText:(NSString*)text;
 
+// Returns matcher for the location view being empty.
++ (id<GREYMatcher>)locationViewEmpty;
+
 // Matcher for Tools menu button.
 + (id<GREYMatcher>)toolsMenuButton;
 
@@ -180,6 +216,9 @@
 
 // Matcher for show tabs button.
 + (id<GREYMatcher>)showTabsButton;
+
+// Returns a matcher for the blue dot on the show tabs button.
++ (id<GREYMatcher>)blueDotOnShowTabsButton;
 
 // Matcher for Add to reading list button.
 + (id<GREYMatcher>)addToReadingListButton;
@@ -212,6 +251,9 @@
 // pressing a link.
 + (id<GREYMatcher>)openLinkInNewWindowButton;
 
+// Matcher for the close button on the navigation bar.
++ (id<GREYMatcher>)navigationBarCloseButton;
+
 // Matcher for the done button on the navigation bar.
 + (id<GREYMatcher>)navigationBarDoneButton;
 
@@ -220,6 +262,9 @@
 
 // Matcher for the back button on the Bookmarks navigation bar.
 + (id<GREYMatcher>)bookmarksNavigationBarBackButton;
+
+// Matcher for the back button on the Managed profile creation navigation bar.
++ (id<GREYMatcher>)managedProfileCreationNavigationBarBackButton;
 
 // Returns matcher for the add account accounts button.
 + (id<GREYMatcher>)addAccountButton;
@@ -276,6 +321,10 @@
 // Returns a matcher for a popup row containing `string` as accessibility label.
 + (id<GREYMatcher>)omniboxPopupRowWithString:(NSString*)string;
 
+// Returns a matcher for a visible popup row containing `string` as
+// accessibility label.
++ (id<GREYMatcher>)omniboxPopupRowVisibleWithString:(NSString*)string;
+
 // Returns matcher for the omnibox popup list view.
 + (id<GREYMatcher>)omniboxPopupList;
 
@@ -297,16 +346,6 @@
 
 // Returns matcher for the cancel button in the fake add account flow.
 + (id<GREYMatcher>)fakeFakeAddAccountScreenCancelButton;
-
-// Returns matcher for the primary button (typically labeled somethings like
-// "Yes") in various promo screens, including sign-in, history sync, default
-// browser choice, and more.
-+ (id<GREYMatcher>)promoScreenPrimaryButtonMatcher;
-
-// Returns matcher for the secondary button (typically labeled somethings like
-// "No Thanks") in various promo screens, including sign-in, history sync,
-// default browser choice, and more.
-+ (id<GREYMatcher>)promoScreenSecondaryButtonMatcher;
 
 // Returns matcher for the button for the currently signed in account in the
 // settings menu.
@@ -376,12 +415,6 @@
 // Returns matcher for the Safety Check cell on the main Settings screen.
 + (id<GREYMatcher>)settingsMenuSafetyCheckButton;
 
-// Returns matcher for the payment request collection view.
-+ (id<GREYMatcher>)paymentRequestView;
-
-// Returns matcher for the error confirmation view for payment request.
-+ (id<GREYMatcher>)paymentRequestErrorView;
-
 // Returns matcher for the voice search button on the main Settings screen.
 + (id<GREYMatcher>)voiceSearchButton;
 
@@ -397,8 +430,13 @@
 // Returns the matcher for the quick delete browsing data button.
 + (id<GREYMatcher>)browsingDataButtonMatcher;
 
-// Returns the matcher for the quick delete browsing data button.
+// TODO(crbug.com/487269108): Delete the BrowsingDataConfirmButtonMatcher()
+// once the feature flag `kPasswordRemovalFromDeleteBrowsingData` is enabled.
+// Returns the matcher for the quick delete browsing data confirm button.
 + (id<GREYMatcher>)browsingDataConfirmButtonMatcher;
+
+// Returns the matcher for the quick delete browsing data done button.
++ (id<GREYMatcher>)browsingDataDoneButtonMatcher;
 
 // Returns matcher for the clear browsing history cell on the clear browsing
 // data panel.
@@ -433,17 +471,11 @@
 // Returns matcher for the NTP Feed menu button which disables the feed.
 + (id<GREYMatcher>)ntpFeedMenuDisableButton;
 
-// Returns matcher for the warning message while filling in payment requests.
-+ (id<GREYMatcher>)warningMessageView;
-
-// Returns matcher for the payment picker cell.
-+ (id<GREYMatcher>)paymentRequestPickerRow;
-
-// Returns matcher for the payment request search bar.
-+ (id<GREYMatcher>)paymentRequestPickerSearchBar;
-
 // Returns matcher for the New Window button on the Tools menu.
 + (id<GREYMatcher>)openNewWindowMenuButton;
+
+// Returns matcher for the search bar.
++ (id<GREYMatcher>)searchBar;
 
 // Matcher for a Copy button, such as the one in the Activity View. This matcher
 // is very broad and will look for any button with a matching string.
@@ -465,8 +497,11 @@
 // Matcher for the Mark as Unread option on the Reading List's context menus.
 + (id<GREYMatcher>)readingListMarkAsUnreadButton;
 
-// Matcher for the Share option on the updated context menus.
+// Matcher for the Delete option on the updated context menus.
 + (id<GREYMatcher>)deleteButton;
+
+// Matcher for the swipe action Delete button.
++ (id<GREYMatcher>)swipeActionDeleteButton;
 
 // Returns matcher for the Copy item on the old-style context menu.
 + (id<GREYMatcher>)contextMenuCopyButton;
@@ -476,6 +511,9 @@
 
 // Returns matcher for a fake omnibox on a new tab page.
 + (id<GREYMatcher>)fakeOmnibox;
+
+// Returns matcher for the snackbar view.
++ (id<GREYMatcher>)snackbarViewMatcher;
 
 // Returns matcher for a label of a Discover feed header.
 + (id<GREYMatcher>)discoverHeaderLabel;
@@ -519,20 +557,45 @@
 // Returns the GREYMatcher for the group cell at `index` in the tab strip.
 + (id<GREYMatcher>)tabStripGroupCellAtIndex:(unsigned int)index;
 
+// Returns a matcher for the blue dot view on the cell at `index` in the tab
+// strip.
++ (id<GREYMatcher>)blueDotOnTabStripCellAtIndex:(unsigned int)index;
+
+// Returns a matcher for the notification dot view on the group cell at `index`
+// in the tab strip.
++ (id<GREYMatcher>)notificationDotOnTabStripGroupCellAtIndex:
+    (unsigned int)index;
+
+// Returns a matcher for the notification cell at `index` in the tab groups
+// panel.
++ (id<GREYMatcher>)tabGroupsPanelNotificationCellAtIndex:(unsigned int)index;
+
 // Returns a matcher for the group cell at `index` in the tab groups panel.
 + (id<GREYMatcher>)tabGroupsPanelCellAtIndex:(unsigned int)index;
 
-// Returns a matcher for the group cell created just now in the tab groups panel
+// Returns a matcher for the group cell created just now in the Tab Groups panel
 // for the given `group_name` and `tab_count`.
 + (id<GREYMatcher>)tabGroupsPanelCellWithName:(NSString*)groupName
-                                        count:(NSInteger)count;
+                                        count:(NSInteger)count
+                                       shared:(BOOL)shared;
+
+// Returns a matcher for the recent activity log cell at `index` in the recent
+// activity in the tab group.
++ (id<GREYMatcher>)tabGroupRecentActivityCellAtIndex:(unsigned int)index;
+
+// Returns a matcher for the activity label on the group cell at `index` in the
+// tab grid.
++ (id<GREYMatcher>)tabGroupActivityLabelOnGroupCellAtIndex:(unsigned int)index;
+
+// Returns a matcher for the activity label on the grid cell at `index` in the
+// tab grid.
++ (id<GREYMatcher>)tabGroupActivityLabelOnGridCellAtIndex:(unsigned int)index;
 
 // Returns the GREYMatcher for the button that closes the tab grid.
 + (id<GREYMatcher>)tabGridDoneButton;
 
-// Returns the GREYMatcher for the button that closes all the tabs in the tab
-// grid.
-+ (id<GREYMatcher>)tabGridCloseAllButton;
+// Returns the GREYMatcher for the button to open the overflow menu.
++ (id<GREYMatcher>)tabGridOverflowMenuButton;
 
 // Returns the GREYMatcher for the button that reverts the close all tabs action
 // in the tab grid.
@@ -574,12 +637,6 @@
 // the tab grid.
 + (id<GREYMatcher>)tabGridTabGroupsPanelButton;
 
-// Returns the GREYMatcher for the button to go to the third panel in
-// the tab grid. If Tab Group Sync is enabled, it's equivalent to
-// `tabGridTabGroupsPanelButton`. Otherwise, it's equivalent to
-// `tabGridOtherDevicesPanelButton`.
-+ (id<GREYMatcher>)tabGridThirdPanelButton;
-
 // Returns a matcher that matches tab grid normal mode page control - The
 // PageControl panel always exist only on the tab grid normal mode, So this can
 // be used to validate that the tab grid normal mode is active.
@@ -596,6 +653,9 @@
 
 // Returns the GREYMatcher for the incognito tab grid.
 + (id<GREYMatcher>)incognitoTabGrid;
+
+// Returns the GREYMatcher for the inactive tab grid.
++ (id<GREYMatcher>)inactiveTabGrid;
 
 // Returns the GREYMatcher for the button to close the cell at `index` in the
 // tab grid.
@@ -633,9 +693,6 @@
 // Returns a matcher to test whether the element is a scroll view with a content
 // smaller than the scroll view bounds.
 + (id<GREYMatcher>)contentViewSmallerThanScrollView;
-
-// Returns a matcher for a history entry with `url` and `title`.
-+ (id<GREYMatcher>)historyEntryForURL:(NSString*)URL title:(NSString*)title;
 
 // Returns a matcher to the add button in the toolbar of the settings view.
 + (id<GREYMatcher>)settingsToolbarAddButton;
@@ -686,6 +743,10 @@
 // carousel.
 + (id<GREYMatcher>)siteInfoDestinationButton;
 
+// Returns matcher for the translate destination button in the overflow menu
+// carousel.
++ (id<GREYMatcher>)translateDestinationButton;
+
 // Returns matcher for the downloads destination button in the overflow menu
 // carousel.
 + (id<GREYMatcher>)downloadsDestinationButton;
@@ -694,19 +755,15 @@
 // carousel.
 + (id<GREYMatcher>)whatsNewDestinationButton;
 
+// Matcher for Toolbar element item corresponding to the given accessibility ID
+// `button_id`.
++ (id<GREYMatcher>)toolbarButtonWithID:(NSString*)button_id;
+
 #pragma mark - Overflow Menu Actions
 
 // Returns matcher for the settings action button in the overflow menu
 // carousel.
 + (id<GREYMatcher>)settingsActionButton;
-
-#pragma mark - Promo style view controller
-
-// Returns matcher for the primary action button.
-+ (id<GREYMatcher>)promoStylePrimaryActionButtonMatcher;
-
-// Returns matcher for the secondary action button.
-+ (id<GREYMatcher>)promoStyleSecondaryActionButtonMatcher;
 
 #pragma mark - Incognito Interstitial
 
@@ -804,8 +861,15 @@
 // Returns the matcher for the overflow menu button in the tab group view.
 + (id<GREYMatcher>)tabGroupOverflowMenuButton;
 
-// Returns the matcher for the back button in the tab group view.
-+ (id<GREYMatcher>)tabGroupBackButton;
+// Returns the matcher for the button to close the tab group view.
++ (id<GREYMatcher>)closeTabGroupButton;
+
+// Returns the matcher for the activity summary cell in the tab group view.
++ (id<GREYMatcher>)tabGroupActivitySummaryCell;
+
+// Returns the matcher for the close button in the activity summary cell in the
+// tab group view.
++ (id<GREYMatcher>)tabGroupActivitySummaryCellCloseButton;
 
 #pragma mark - Tab Groups Context Menus
 
@@ -847,6 +911,10 @@
 // group.
 + (id<GREYMatcher>)manageGroupButton;
 
+// Returns the matcher for `Recent activity` button in the context menu of a tab
+// group.
++ (id<GREYMatcher>)recentActivityButton;
+
 // Returns the matcher for `Leave Group` button in the context menu of a shared
 // tab group.
 + (id<GREYMatcher>)leaveSharedGroupButton;
@@ -880,6 +948,20 @@
 
 // Returns the matcher for the tab groups panel view.
 + (id<GREYMatcher>)tabGroupsPanel;
+
+#pragma mark - Button Stack
+
+// Returns a matcher for the primary button in a button stack.
++ (id<GREYMatcher>)buttonStackPrimaryButton;
+
+// Returns a matcher for the secondary button in a button stack.
++ (id<GREYMatcher>)buttonStackSecondaryButton;
+
+// Returns a matcher for the tertiary button in a button stack.
++ (id<GREYMatcher>)buttonStackTertiaryButton;
+
+// Returns a matcher for the checkmark symbol in a button stack.
++ (id<GREYMatcher>)buttonStackCheckmarkSymbol;
 
 @end
 

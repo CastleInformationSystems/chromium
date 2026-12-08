@@ -16,7 +16,6 @@ import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.PopupWindow;
@@ -37,10 +36,10 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.LooperMode;
 import org.robolectric.shadows.ShadowPhoneWindow;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.ui.accessibility.AccessibilityState;
 import org.chromium.ui.dragdrop.DragEventDispatchHelper.DragEventDispatchDestination;
 import org.chromium.ui.widget.UiWidgetFactory;
@@ -50,7 +49,6 @@ import org.chromium.ui.widget.UiWidgetFactory;
 @Config(
         manifest = Config.NONE,
         shadows = {ShadowPhoneWindow.class})
-@LooperMode(LooperMode.Mode.LEGACY)
 public class ContextMenuDialogUnitTest {
     private static final int DIALOG_SIZE_DIP = 50;
 
@@ -59,12 +57,12 @@ public class ContextMenuDialogUnitTest {
     ContextMenuDialog mDialog;
 
     Activity mActivity;
-    FrameLayout mMenuContentView;
     View mRootView;
     TestDragDispatchingDestinationView mSpyDragDispatchingDestinationView;
 
     @Mock UiWidgetFactory mMockUiWidgetFactory;
     @Spy PopupWindow mSpyPopupWindow;
+    @Spy FrameLayout mMenuContentView;
 
     @Before
     public void setup() {
@@ -72,8 +70,12 @@ public class ContextMenuDialogUnitTest {
         mRootView = new FrameLayout(mActivity);
         TextView textView = new TextView(mActivity);
         textView.setText("Test String");
-        mMenuContentView = new FrameLayout(mActivity);
+
+        mMenuContentView = Mockito.spy(new FrameLayout(mActivity));
         mMenuContentView.addView(textView);
+        Mockito.when(mMenuContentView.getMeasuredHeight()).thenReturn(DIALOG_SIZE_DIP);
+        Mockito.when(mMenuContentView.getMeasuredWidth()).thenReturn(DIALOG_SIZE_DIP);
+
         mActivity.setContentView(
                 mRootView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
@@ -86,16 +88,11 @@ public class ContextMenuDialogUnitTest {
                 .when(mSpyPopupWindow)
                 .showAtLocation(any(View.class), anyInt(), anyInt(), anyInt());
         Mockito.doNothing().when(mSpyPopupWindow).dismiss();
-
-        View mockContentView = Mockito.mock(ViewGroup.class);
-        Mockito.when(mockContentView.getMeasuredHeight()).thenReturn(DIALOG_SIZE_DIP);
-        Mockito.when(mockContentView.getMeasuredWidth()).thenReturn(DIALOG_SIZE_DIP);
-        Mockito.doReturn(mockContentView).when(mSpyPopupWindow).getContentView();
     }
 
     @After
     public void tearDown() {
-        AccessibilityState.setIsScreenReaderEnabledForTesting(false);
+        AccessibilityState.setIsKnownScreenReaderEnabledForTesting(false);
         UiWidgetFactory.setInstance(null);
         mActivity.finish();
     }
@@ -138,25 +135,7 @@ public class ContextMenuDialogUnitTest {
                 window.getFlag(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL));
     }
 
-    @Test
-    public void testCreateDialog_dontMatchSysUi() {
-        mDialog =
-                createContextMenuDialog(
-                        /* isPopup= */ false,
-                        /* shouldRemoveScrim= */ false,
-                        /* shouldSysUiMatchActivity */ false);
-        mDialog.show();
 
-        // Only checks the flag is unset to make sure the setup for |shouldSysUiMatchActivity| is
-        // not ran.
-        ShadowPhoneWindow window = (ShadowPhoneWindow) Shadows.shadowOf(mDialog.getWindow());
-        Assert.assertFalse(
-                "FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS is in window flags.",
-                window.getFlag(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS));
-        Assert.assertFalse(
-                "FLAG_NOT_TOUCH_MODAL is in window flags.",
-                window.getFlag(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL));
-    }
 
     @Test
     public void testShowPopupWindow() {
@@ -166,8 +145,7 @@ public class ContextMenuDialogUnitTest {
 
         final ArgumentCaptor<Integer> gravityCaptor = ArgumentCaptor.forClass(Integer.class);
         Mockito.verify(mSpyPopupWindow)
-                .showAtLocation(
-                        eq(mRootView.getRootView()), gravityCaptor.capture(), anyInt(), anyInt());
+                .showAtLocation(any(View.class), gravityCaptor.capture(), anyInt(), anyInt());
 
         Assert.assertEquals(
                 "Popup gravity should have Gravity.START.",
@@ -190,7 +168,7 @@ public class ContextMenuDialogUnitTest {
         // Change layout params and request layout so #onLayoutChange is triggered.
         requestLayoutForRootView();
         Mockito.verify(mSpyPopupWindow)
-                .showAtLocation(eq(mRootView.getRootView()), anyInt(), anyInt(), anyInt());
+                .showAtLocation(any(View.class), anyInt(), anyInt(), anyInt());
 
         // Mock up popup window is showing.
         Mockito.doReturn(true).when(mSpyPopupWindow).isShowing();
@@ -215,7 +193,7 @@ public class ContextMenuDialogUnitTest {
 
     @Test
     public void testShowPopupWindow_NotFocusableInA11y() throws Exception {
-        AccessibilityState.setIsScreenReaderEnabledForTesting(true);
+        AccessibilityState.setIsKnownScreenReaderEnabledForTesting(true);
 
         mDialog = createContextMenuDialog(/* isPopup= */ true, /* shouldRemoveScrim= */ false);
         mDialog.show();
@@ -231,7 +209,7 @@ public class ContextMenuDialogUnitTest {
         mDialog.show();
         requestLayoutForRootView();
         Mockito.verify(mSpyPopupWindow)
-                .showAtLocation(eq(mRootView.getRootView()), anyInt(), anyInt(), anyInt());
+                .showAtLocation(any(View.class), anyInt(), anyInt(), anyInt());
         Mockito.doReturn(true).when(mSpyDragDispatchingDestinationView).isAttachedToWindow();
 
         // common motion events other than ACTION_DOWN should be forwarded to touch event delegate.
@@ -271,7 +249,7 @@ public class ContextMenuDialogUnitTest {
         mDialog.show();
         requestLayoutForRootView();
         Mockito.verify(mSpyPopupWindow)
-                .showAtLocation(eq(mRootView.getRootView()), anyInt(), anyInt(), anyInt());
+                .showAtLocation(any(View.class), anyInt(), anyInt(), anyInt());
         Assert.assertNotNull("OnDragListener is null.", mDialog.getOnDragListenerForTesting());
 
         final DragEvent mockDragEvent = Mockito.mock(DragEvent.class);
@@ -290,31 +268,30 @@ public class ContextMenuDialogUnitTest {
     }
 
     private ContextMenuDialog createContextMenuDialog(boolean isPopup, boolean shouldRemoveScrim) {
-        return createContextMenuDialog(isPopup, shouldRemoveScrim, true);
-    }
-
-    private ContextMenuDialog createContextMenuDialog(
-            boolean isPopup, boolean shouldRemoveScrim, boolean shouldSysUiMatchActivity) {
         return new ContextMenuDialog(
                 mActivity,
-                0,
+                /* theme= */ 0,
                 ContextMenuDialog.NO_CUSTOM_MARGIN,
                 ContextMenuDialog.NO_CUSTOM_MARGIN,
                 mRootView,
                 mMenuContentView,
                 isPopup,
+                /* isFlyout= */ false,
                 shouldRemoveScrim,
-                shouldSysUiMatchActivity,
-                0,
-                0,
+                /* popupMargin= */ 0,
+                /* desiredPopupContentWidth= */ 0,
                 mSpyDragDispatchingDestinationView,
-                new Rect(0, 0, 0, 0));
+                /* rootView= */ null,
+                new Rect(0, 0, 0, 0),
+                /* shouldPadForWindowInsets= */ true,
+                /* onDismissCallback */ null);
     }
 
     private void requestLayoutForRootView() {
         // Change layout params and request layout so #onLayoutChange is triggered.
         mRootView.setRight(mRootView.getRight() + 1);
         mRootView.requestLayout();
+        RobolectricUtil.runAllBackgroundAndUi();
     }
 
     private MotionEvent createMockMotionEventWithActionType(int actionType) {
@@ -326,7 +303,7 @@ public class ContextMenuDialogUnitTest {
 
     static class TestDragDispatchingDestinationView extends View
             implements DragEventDispatchDestination {
-        public TestDragDispatchingDestinationView(Context context) {
+        TestDragDispatchingDestinationView(Context context) {
             super(context);
         }
 

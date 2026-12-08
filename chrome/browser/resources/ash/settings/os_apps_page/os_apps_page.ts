@@ -29,7 +29,7 @@ import {I18nMixin} from 'chrome://resources/ash/common/cr_elements/i18n_mixin.js
 import type {App} from 'chrome://resources/cr_components/app_management/app_management.mojom-webui.js';
 import {AppManagementEntryPoint, AppManagementEntryPointsHistogramName} from 'chrome://resources/cr_components/app_management/constants.js';
 import {getAppIcon, getSelectedApp} from 'chrome://resources/cr_components/app_management/util.js';
-import {assert} from 'chrome://resources/js/assert.js';
+import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 
@@ -67,6 +67,8 @@ export function isAppInstalled(app: AppWithNotifications): boolean {
     case Readiness.kRemoved:
     case Readiness.kUnknown:
       return false;
+    default:
+      assertNotReached();
   }
 }
 
@@ -205,26 +207,23 @@ export class OsSettingsAppsPageElement extends OsSettingsAppsPageElementBase {
         type: Boolean,
         value: false,
       },
-
-      /**
-       * Used by DeepLinkingMixin to focus this page's deep links.
-       */
-      supportedSettingIds: {
-        type: Object,
-        value: () => new Set<Setting>([
-          Setting.kManageAndroidPreferences,
-          Setting.kTurnOnPlayStore,
-          Setting.kAppParentalControls,
-        ]),
-      },
     };
   }
 
   androidAppsInfo: AndroidAppsInfo;
   searchTerm: string;
+
+  // DeepLinkingMixin override
+  override supportedSettingIds = new Set<Setting>([
+    Setting.kManageAndroidPreferences,
+    Setting.kTurnOnPlayStore,
+    Setting.kAppParentalControls,
+  ]);
+
   private app_: App;
   private appNotificationsObserverReceiver_: AppNotificationsObserverReceiver;
   private appsWithNotifications_: AppWithNotifications[];
+  private readonly isAppParentalControlsFeatureAvailable_: boolean;
   private isArcVmManageUsbAvailable_: boolean;
   private isDndEnabled_: boolean;
   private isPinVerified_: boolean;

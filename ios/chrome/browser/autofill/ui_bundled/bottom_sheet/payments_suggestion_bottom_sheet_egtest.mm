@@ -14,12 +14,13 @@
 #import "components/autofill/ios/common/features.h"
 #import "components/strings/grit/components_strings.h"
 #import "components/url_formatter/elide_url.h"
+#import "ios/chrome/browser/autofill/authentication/test/authentication_egtest_util.h"
 #import "ios/chrome/browser/autofill/model/features.h"
 #import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
+#import "ios/chrome/browser/autofill/ui_bundled/autofill_ui_constants.h"
 #import "ios/chrome/browser/autofill/ui_bundled/manual_fill/manual_fill_matchers.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
@@ -36,21 +37,44 @@ using chrome_test_util::TextFieldForCellWithLabelId;
 
 namespace {
 
-const char kCreditCardUrl[] = "/credit_card.html";
 const char kCreditCardWithAutofocusUrl[] = "/credit_card_autofocused.html";
-const char kFormCardName[] = "CCName";
 const char kFormCardNumber[] = "CCNo";
 const char kFormCardExpirationMonth[] = "CCExpiresMonth";
 const char kFormCardExpirationYear[] = "CCExpiresYear";
 
+// Matcher for the credit card suggestion chip.
+id<GREYMatcher> KeyboardAccessoryCreditCardSuggestionChip() {
+  // Represents the masked server card that was saved.
+  autofill::CreditCard serverCard = autofill::test::GetMaskedServerCard();
+
+  NSString* username = base::SysUTF16ToNSString(serverCard.GetInfo(
+      autofill::CREDIT_CARD_NAME_FULL, l10n_util::GetLocaleOverride()));
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    // On iPad, the suggestion text is an attributed string containing the
+    // obfuscated credit card on the 2nd line.
+    NSString* network = base::SysUTF16ToNSString(
+        serverCard.NetworkAndLastFourDigits(/*obfuscation_length=*/2));
+    return grey_text([NSString stringWithFormat:@"%@\n%@", username, network]);
+  } else {
+    return grey_text(username);
+  }
+}
+
 }  // namespace
 
 @interface PaymentsSuggestionBottomSheetEGTest : ChromeTestCase
+
+- (bool)shouldUseNewBlur;
+
 @end
 
 @implementation PaymentsSuggestionBottomSheetEGTest {
   // Last digits of the credit card
   NSString* _lastDigits;
+}
+
+- (bool)shouldUseNewBlur {
+  return NO;
 }
 
 - (void)setUp {
@@ -86,27 +110,26 @@ const char kFormCardExpirationYear[] = "CCExpiresYear";
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config;
+  config.features_enabled.push_back(
+      autofill::features::kAutofillEnableCvcStorageAndFilling);
   if ([self isRunningTest:@selector
-            (testOpenPaymentsBottomSheetShowDetailsEditNickname)] ||
-      [self
-          isRunningTest:@selector(testOpenPaymentsBottomSheetAfterLongPress)]) {
-    // Disable V2 for that test case as it doesn't support the flow tested by
-    // that test case.
-    config.features_disabled.push_back(kAutofillPaymentsSheetV2Ios);
-  } else if ([self isRunningTest:@selector
-                   (testOpenPaymentsBottomSheetUseCreditCardOnV3)] ||
-             [self
-                 isRunningTest:@selector
-                 (testAttemptToOpenPaymentsBottomSheetWithoutCreditCardOnV3)]) {
+            (testOpenPaymentsBottomSheetUseCreditCardOnV3)] ||
+      [self isRunningTest:@selector
+            (testAttemptToOpenPaymentsBottomSheetWithoutCreditCardOnV3)]) {
     config.features_enabled.push_back(kAutofillPaymentsSheetV3Ios);
-    config.features_enabled.push_back(kStatelessFormSuggestionController);
-  } else if ([self isRunningTest:@selector
-                   (testFillingFromKeyboardOnAutofocus_WithFix)]) {
-    config.features_enabled.push_back(kAutofillFixPaymentSheetSpam);
-  } else if ([self isRunningTest:@selector
-                   (testFillingFromKeyboardOnAutofocus_WithoutFix)]) {
-    config.features_disabled.push_back(kAutofillFixPaymentSheetSpam);
   }
+  if ([self isRunningTest:@selector
+            (FLAKY_testPaymentsBottomSheetNotShownAfterFieldTypeChanges)]) {
+    config.features_enabled.push_back(
+        kAutofillPaymentsSheetDetachInvalidatedListenersIos);
+  }
+
+  if ([self shouldUseNewBlur]) {
+    config.features_enabled.push_back(kAutofillBottomSheetNewBlur);
+  } else {
+    config.features_disabled.push_back(kAutofillBottomSheetNewBlur);
+  }
+
   return config;
 }
 
@@ -247,11 +270,23 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
   [ChromeEarlGrey waitForJavaScriptCondition:condition];
 }
 
+// Triggers a form rescan by appending a dummy element to the DOM.
+// This triggers the MutationObserver in form_handlers.ts which sends
+// a form.activity message with type 'form_changed', forcing a rescan.
+- (void)triggerFormRescan {
+  [ChromeEarlGrey
+      evaluateJavaScriptForSideEffect:
+          @"var dummy = document.createElement('form');"
+           "document.body.appendChild(dummy);"
+           "setTimeout(function() { document.body.removeChild(dummy); }, 0);"];
+}
+
 #pragma mark - Tests
 
 // Tests that the Payments Bottom Sheet appears when tapping on a credit card
 // related field.
-- (void)testOpenPaymentsBottomSheetUseCreditCard {
+// TODO(crbug.com/444085918): Test is flaky.
+- (void)FLAKY_testOpenPaymentsBottomSheetUseCreditCard {
   [self loadPaymentsPage];
 
   [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
@@ -292,6 +327,31 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
   [self verifyCreditCardInfosHaveBeenFilled:autofill::test::GetCreditCard()];
 }
 
+// Tests that the Payments Bottom Sheet appears when tapping on a credit card
+// related field with the new blur logic.
+// TODO(crbug.com/444033658): Fix test and re-enable.
+- (void)DISABLED_testOpenPaymentsBottomSheetUseCreditCardWithNewBlur {
+  [self loadPaymentsPage];
+
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:chrome_test_util::TapWebElementWithId(kFormCardName)];
+
+  id<GREYMatcher> continueButton = WaitOnResponsiveContinueButton();
+
+  // Verify that the credit card is visible to the user.
+  [[EarlGrey selectElementWithMatcher:grey_text(_lastDigits)]
+      assertWithMatcher:grey_notNil()];
+
+  // Make sure the user is seeing 1 card on the bottom sheet.
+  GREYAssertEqual(1, [AutofillAppInterface localCreditCount],
+                  @"Wrong number of stored credit cards.");
+
+  [[EarlGrey selectElementWithMatcher:continueButton] performAction:grey_tap()];
+
+  // Verify that the page is filled properly.
+  [self verifyCreditCardInfosHaveBeenFilled:autofill::test::GetCreditCard()];
+}
+
 // Tests that the Payments Bottom Sheet V3 can fill the credit card information.
 - (void)testOpenPaymentsBottomSheetUseCreditCardOnV3 {
   [self loadPaymentsPage];
@@ -300,22 +360,6 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
       performAction:chrome_test_util::TapWebElementWithId(kFormCardName)];
 
   id<GREYMatcher> continueButton = WaitOnResponsiveContinueButton();
-
-  // Verify that the sheet trigger outcome was recorded.
-  GREYAssertNil(
-      [MetricsAppInterface
-          expectUniqueSampleWithCount:1
-                            forBucket:1
-                         forHistogram:@"IOS.PaymentsBottomSheetV3.Triggered"],
-      @"IOS.PaymentsBottomSheetV3.Triggered was not recorded when "
-      @"the sheet was triggered");
-
-  // Verify that the time to trigger the sheet was recorded.
-  GREYAssertNil(
-      [MetricsAppInterface
-          expectTotalCount:1
-              forHistogram:@"IOS.PaymentsBottomSheet.TimeToTrigger.Triggered"],
-      @"IOS.PaymentsBottomSheet.TimeToTrigger.Triggered wasn't recorded");
 
   // Verify that the credit card is visible to the user.
   [[EarlGrey selectElementWithMatcher:grey_text(_lastDigits)]
@@ -372,34 +416,6 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
   [[EarlGrey selectElementWithMatcher:continueButton]
       assertWithMatcher:grey_nil()];
 
-  // Verify that the sheet trigger outcome was recorded for the case where the
-  // outcome was to not trigger the sheet.
-  GREYAssertNil(
-      [MetricsAppInterface
-          expectUniqueSampleWithCount:1
-                            forBucket:0
-                         forHistogram:@"IOS.PaymentsBottomSheetV3.Triggered"],
-      @"IOS.PaymentsBottomSheetV3.Triggered was not recorded when "
-      @"the sheet was not triggered");
-
-  // Verify that the time to evaluate to trigger the sheet was recorded for the
-  // case where it was decided to not trigger/show the sheet.
-  GREYAssertNil(
-      [MetricsAppInterface
-          expectTotalCount:1
-              forHistogram:
-                  @"IOS.PaymentsBottomSheet.TimeToTrigger.NotTriggered"],
-      @"IOS.PaymentsBottomSheet.TimeToTrigger.NotTriggered wasn't recorded");
-
-  // Verify that the case for the time to trigger for the triggered outcome case
-  // wasn't recorded since the outcome was to not trigger.
-  GREYAssertNil(
-      [MetricsAppInterface
-          expectTotalCount:0
-              forHistogram:@"IOS.PaymentsBottomSheet.TimeToTrigger.Triggered"],
-      @"IOS.PaymentsBottomSheet.TimeToTrigger.Triggered "
-       " was recorded when it should not");
-
   // Verify that the time to selection was not recorded because the sheet wasn't
   // shown.
   GREYAssertNil(
@@ -411,7 +427,8 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
 
 // Tests that the expected metric is logged when accepting a suggestion from
 // the bottom sheet that is not the first one in the list.
-- (void)testAcceptedSuggestionIndexLogged {
+// TODO(crbug.com/415030578): Fix test and re-enable.
+- (void)DISABLED_testAcceptedSuggestionIndexLogged {
   // Add a credit card to the Personal Data Manager.
   [AutofillAppInterface saveMaskedCreditCard];
 
@@ -449,6 +466,8 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
 
   id<GREYMatcher> continueButton = WaitOnResponsiveContinueButton();
 
+  [AutofillAppInterface setUpFakeCreditCardServer];
+
   // Add a credit card to the Personal Data Manager.
   id<GREYMatcher> serverCreditCardEntry =
       grey_text([AutofillAppInterface saveMaskedCreditCard]);
@@ -478,9 +497,27 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
 
   [[EarlGrey selectElementWithMatcher:continueButton] performAction:grey_tap()];
 
-  // Verify the CVC requester is visible.
-  [[EarlGrey selectElementWithMatcher:grey_text(@"Verification")]
-      assertWithMatcher:grey_notNil()];
+  // Wait for the progress dialog to appear.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
+                      chrome_test_util::StaticTextWithAccessibilityLabelId(
+                          IDS_AUTOFILL_CARD_UNMASK_PROGRESS_DIALOG_TITLE)];
+  // Fake the successful server response that triggers Dismiss.
+  [AutofillAppInterface
+      setPaymentsResponse:kUnmaskCardSuccessResponseNoAuthNeeded
+               forRequest:kUnmaskCardRequestUrl
+            withErrorCode:net::HTTP_OK];
+  // This delay is the autodismiss delay (1 second) + extra time to avoid
+  // flakiness on the simulators (2 seconds).
+  const base::TimeDelta total_delay_for_dismiss =
+      autofill_ui_constants::kProgressDialogConfirmationDismissDelay +
+      base::Seconds(2);
+
+  // Wait for the dialog to disappear after the delay.
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:
+          chrome_test_util::StaticTextWithAccessibilityLabelId(
+              IDS_AUTOFILL_CARD_UNMASK_PROGRESS_DIALOG_TITLE)
+                                     timeout:total_delay_for_dismiss];
 
   GREYAssertNil(
       [MetricsAppInterface
@@ -490,52 +527,6 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
                              @"Autofill.TouchToFill.CreditCard.SelectedIndex"],
       @"Unexpected histogram error for touch to fill credit card selected "
       @"index");
-
-  // TODO(crbug.com/40577448): Figure out a way to enter CVC and get the
-  // unlocked card result.
-}
-
-// Tests that accessing a long press menu does not disable the bottom sheet.
-- (void)testOpenPaymentsBottomSheetAfterLongPress {
-  [self loadPaymentsPage];
-
-  // Open the Payments Bottom Sheet.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId(kFormCardName)];
-
-  id<GREYMatcher> continueButton = WaitOnResponsiveContinueButton();
-
-  // Long press to open context menu.
-  id<GREYMatcher> creditCardEntry = grey_text(_lastDigits);
-
-  [[EarlGrey selectElementWithMatcher:creditCardEntry]
-      performAction:grey_longPress()];
-
-  [ChromeEarlGreyUI waitForAppToIdle];
-
-  [[EarlGrey
-      selectElementWithMatcher:
-          grey_allOf(
-              chrome_test_util::ButtonWithAccessibilityLabel(
-                  l10n_util::GetNSString(
-                      IDS_IOS_PAYMENT_BOTTOM_SHEET_MANAGE_PAYMENT_METHODS)),
-              grey_interactable(), nullptr)] performAction:grey_tap()];
-
-  [ChromeEarlGreyUI waitForAppToIdle];
-
-  // Close the context menu.
-  [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::NavigationBarCancelButton()]
-      performAction:grey_tap()];
-
-  [ChromeEarlGreyUI waitForAppToIdle];
-
-  // Try to open the Payments Bottom Sheet again.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId(kFormCardName)];
-
-  // Make sure the bottom sheet re-opens.
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:continueButton];
 }
 
 // Verify that the Payments Bottom Sheet works in incognito mode.
@@ -578,59 +569,6 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
       performAction:grey_tap()];
 
   [ChromeEarlGrey waitForKeyboardToAppear];
-}
-
-// Verify that the Payments Bottom Sheet "Show Details" button opens the proper
-// menu and allows the nickname to be edited.
-- (void)testOpenPaymentsBottomSheetShowDetailsEditNickname {
-  [self loadPaymentsPage];
-
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId(kFormCardName)];
-
-  WaitOnResponsiveContinueButton();
-
-  // Long press to open context menu.
-  id<GREYMatcher> creditCardEntry = grey_text(_lastDigits);
-
-  [[EarlGrey selectElementWithMatcher:creditCardEntry]
-      performAction:grey_longPress()];
-
-  [ChromeEarlGreyUI waitForAppToIdle];
-
-  [[EarlGrey
-      selectElementWithMatcher:
-          grey_allOf(chrome_test_util::ContextMenuItemWithAccessibilityLabelId(
-                         IDS_IOS_PAYMENT_BOTTOM_SHEET_SHOW_DETAILS),
-                     grey_interactable(), nullptr)] performAction:grey_tap()];
-
-  [ChromeEarlGreyUI waitForAppToIdle];
-
-  // Edit the card's nickname.
-  [[EarlGrey selectElementWithMatcher:SettingsToolbarEditButton()]
-      performAction:grey_tap()];
-
-  NSString* nickname = @"Card Nickname";
-  [[EarlGrey selectElementWithMatcher:NicknameTextField()]
-      performAction:grey_replaceText(nickname)];
-
-  [[EarlGrey selectElementWithMatcher:SettingToolbarDoneButton()]
-      performAction:grey_tap()];
-
-  // Close the context menu.
-  [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::NavigationBarDoneButton()]
-      performAction:grey_tap()];
-
-  // Reopen the bottom sheet.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId(kFormCardName)];
-
-  // Make sure the nickname is active.
-  NSString* nicknameAndCardNumber =
-      [nickname stringByAppendingString:[_lastDigits substringFromIndex:4]];
-  id<GREYMatcher> nicknamedCreditCard = grey_text(nicknameAndCardNumber);
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:nicknamedCreditCard];
 }
 
 // Verify that the Payments Bottom Sheet "Show Details" button opens the proper
@@ -716,7 +654,7 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
 
   // Close the context menu.
   [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::NavigationBarCancelButton()]
+      selectElementWithMatcher:chrome_test_util::NavigationBarDoneButton()]
       performAction:grey_tap()];
 
   // Try to reopen the bottom sheet.
@@ -780,10 +718,17 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
 
 // Tests that the payment sheet doesn't spam after filling from the KA on an
 // autofocused field This ensures that crbug.com/389077460 doesn't happen.
-- (void)testFillingFromKeyboardOnAutofocus_WithFix {
+- (void)testFillingFromKeyboardOnAutofocus {
+  // TODO(crbug.com/443234028): Test is flaky on iPad.
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_SKIPPED(@"Test skipped on iPad.");
+  }
+
   // Clear the credit cards to remove the default local cards that aren't needed
   // for this test case.
   [AutofillAppInterface clearCreditCardStore];
+
+  [AutofillAppInterface setUpFakeCreditCardServer];
 
   // Add the server credit card. Before loading the page so it can be in the
   // autofill suggestion upon autofocusing the credit card field.
@@ -804,13 +749,8 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
                       manual_fill::FormSuggestionViewMatcher()];
 
-  // Represents the masked server card that was saved.
-  autofill::CreditCard serverCard = autofill::test::GetMaskedServerCard();
-
   // Tap on the card chip in the KA.
-  id<GREYMatcher> serverCardChip =
-      grey_text(base::SysUTF16ToNSString(serverCard.GetInfo(
-          autofill::CREDIT_CARD_NAME_FULL, l10n_util::GetLocaleOverride())));
+  id<GREYMatcher> serverCardChip = KeyboardAccessoryCreditCardSuggestionChip();
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:serverCardChip];
   [[EarlGrey selectElementWithMatcher:serverCardChip] performAction:grey_tap()];
 
@@ -827,64 +767,90 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
   base::test::ios::SpinRunLoopWithMinDelay(base::Milliseconds(500));
 
   // Verify that the sheet didn't pop up after filling from the KA on the
-  // autofucsed field. Use the continue button of the sheet as a proxy.
+  // autofocused field. Use the continue button of the sheet as a proxy.
   [[EarlGrey selectElementWithMatcher:ContinueButton()]
       assertWithMatcher:grey_nil()];
 }
 
-// Tests that the payment sheet spams after filling from the KA on an
-// autofocused field, when the fix is disabled. This is a sanity check to make
-// sure that the test setup is right for testing that the fix really works (and
-// it doesn't only work because the tested case can't be reproed correctly).
-- (void)testFillingFromKeyboardOnAutofocus_WithoutFix {
-  if (!@available(iOS 18, *)) {
-    EARL_GREY_TEST_SKIPPED(@"The issue tested here started on ios18");
-  }
+// Tests that the sheet is NOT shown if a field that was previously recognized
+// as a credit card field dynamically changes to a non-credit card field type
+// (e.g. password) before it is tapped, verifying that listeners are correctly
+// detached during re-evaluations.
+- (void)FLAKY_testPaymentsBottomSheetNotShownAfterFieldTypeChanges {
+  [self loadPaymentsPage];
 
-  // Clear the credit cards to remove the default local cards that aren't needed
-  // for this test case.
-  [AutofillAppInterface clearCreditCardStore];
+  // At this point, the page is loaded and listeners are attached.
+  // Execute JS to mutate the field so it is no longer recognized as a credit
+  // card field. We change its type to 'password' which forces Autofill to
+  // classify it as a password field.
+  [ChromeEarlGrey
+      evaluateJavaScriptForSideEffect:
+          @"document.getElementById('CCName').type = 'password';"
+          @"document.getElementById('CCName').autocomplete = 'new-password';"];
 
-  // Add the server credit card. Before loading the page so it can be in the
-  // autofill suggestion upon autofocusing the credit card field.
-  [AutofillAppInterface saveMaskedCreditCard];
+  // Trigger a form rescan so that the new field type is picked up by Autofill.
+  // Reset the histogram tester to capture only new metrics from this point.
+  chrome_test_util::GREYAssertErrorNil(
+      [MetricsAppInterface releaseHistogramTester]);
+  chrome_test_util::GREYAssertErrorNil(
+      [MetricsAppInterface setupHistogramTester]);
+  [self triggerFormRescan];
 
-  // Load page for testing autofocus.
-  [self loadPaymentsWithAutofocusPage];
+  // Wait for the form rescan to be processed by Autofill.
+  bool metricLogged =
+      base::test::ios::WaitUntilConditionOrTimeout(base::Seconds(2), ^bool {
+        return [MetricsAppInterface
+                   expectTotalCount:1
+                       forHistogram:@"Autofill.Timing.ParseFormsAsync."
+                                    @"UpdateCache"] == nil;
+      });
+  GREYAssertTrue(metricLogged, @"Autofill did not update its cache.");
 
-  // Create the payment form dynamically with a field programmatically
-  // focused right after creation which will emulate an autofocus from the
-  // perspective of the bottom sheet (because the element will be already
-  // focused when the form is detected by Autofill which is when the sheet
-  // listeners are attached). The keyboard will automatically pop up.
+  // Tap on the field.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId("create-form-btn")];
+      performAction:chrome_test_util::TapWebElementWithId("CCName")];
 
-  // Wait for the keyboard accessory to appear.
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
-                      manual_fill::FormSuggestionViewMatcher()];
+  // Wait enough time to hypothetically show the sheet if it was still
+  // listening.
+  base::test::ios::SpinRunLoopWithMinDelay(base::Seconds(1));
 
-  // Represents the masked server card that was saved.
-  autofill::CreditCard serverCard = autofill::test::GetMaskedServerCard();
+  // Verify that the sheet wasn't shown because the listener should be detached.
+  // We check for the absence of the 'Continue' button which only appears on the
+  // sheet.
+  [[EarlGrey selectElementWithMatcher:ContinueButton()]
+      assertWithMatcher:grey_nil()];
 
-  // Tap on the card chip in the KA.
-  id<GREYMatcher> serverCardChip =
-      grey_text(base::SysUTF16ToNSString(serverCard.GetInfo(
-          autofill::CREDIT_CARD_NAME_FULL, l10n_util::GetLocaleOverride())));
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:serverCardChip];
-  [[EarlGrey selectElementWithMatcher:serverCardChip] performAction:grey_tap()];
+  // Since the trigger (tap) was completely ignored by the iOS bottom sheet
+  // logic (because the JS listener was removed), no trigger metrics for
+  // Payments Bottom Sheet should be recorded at all.
+  GREYAssertNil(
+      [MetricsAppInterface
+          expectTotalCount:0
+              forHistogram:@"IOS.PaymentsBottomSheet.ExitReason"],
+      @"IOS.PaymentsBottomSheet.ExitReason was recorded when the sheet "
+      @"should not have been triggered");
 
-  // Tap on the "Cancel" button on the card unmask dialog to dismiss the dialog.
-  id<GREYMatcher> cancelBtnMatcher =
-      grey_allOf(grey_buttonTitle(l10n_util::GetNSString(IDS_CANCEL)),
-                 grey_sufficientlyVisible(), nil);
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:cancelBtnMatcher];
-  [[EarlGrey selectElementWithMatcher:cancelBtnMatcher]
-      performAction:grey_tap()];
+  // The keyboard should instead appear because it's a standard password field
+  // tap.
+  [ChromeEarlGrey waitForKeyboardToAppear];
+}
 
-  // Verify that the sheet popped up after filling from the KA on the
-  // autofocused field.
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ContinueButton()];
+@end
+
+// Test suite for testing the new blur approach.
+@interface PaymentsSuggestionBottomSheetWithNewBlurEGTest
+    : PaymentsSuggestionBottomSheetEGTest
+
+@end
+
+@implementation PaymentsSuggestionBottomSheetWithNewBlurEGTest
+
+- (bool)shouldUseNewBlur {
+  return YES;
+}
+
+// No op test to have the test fixture visible.
+- (void)testVoid {
 }
 
 @end

@@ -7,16 +7,16 @@
 
 #include <variant>
 
+#include "base/containers/flat_set.h"
 #include "base/no_destructor.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/bindings/remote_set.h"
-#include "third_party/blink/public/mojom/ai/ai_language_model.mojom-forward.h"
+#include "services/on_device_model/public/mojom/download_observer.mojom.h"
 #include "third_party/blink/public/mojom/ai/ai_language_model.mojom.h"
 #include "third_party/blink/public/mojom/ai/ai_manager.mojom.h"
-#include "third_party/blink/public/mojom/ai/model_download_progress_observer.mojom.h"
 
 namespace content {
 
@@ -43,8 +43,7 @@ class EchoAIManagerImpl : public blink::mojom::AIManager {
 
   // `blink::mojom::AIManager` implementation.
   void CanCreateLanguageModel(
-      std::optional<std::vector<blink::mojom::AILanguageCodePtr>>
-          expected_input_languages,
+      blink::mojom::AILanguageModelCreateOptionsPtr options,
       CanCreateLanguageModelCallback callback) override;
   void CreateLanguageModel(
       mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
@@ -66,23 +65,59 @@ class EchoAIManagerImpl : public blink::mojom::AIManager {
   void CreateRewriter(
       mojo::PendingRemote<blink::mojom::AIManagerCreateRewriterClient> client,
       blink::mojom::AIRewriterCreateOptionsPtr options) override;
+  void CanCreateProofreader(blink::mojom::AIProofreaderCreateOptionsPtr options,
+                            CanCreateProofreaderCallback callback) override;
+  void CreateProofreader(
+      mojo::PendingRemote<blink::mojom::AIManagerCreateProofreaderClient>
+          client,
+      blink::mojom::AIProofreaderCreateOptionsPtr options) override;
   void AddModelDownloadProgressObserver(
-      mojo::PendingRemote<blink::mojom::ModelDownloadProgressObserver>
+      mojo::PendingRemote<on_device_model::mojom::DownloadObserver>
           observer_remote) override;
+
+  template <typename CanCreateCallback>
+  void CanCreateClient(CanCreateCallback callback);
+
+  template <typename AIClientRemote,
+            typename AIPendingRemote,
+            typename EchoAIClient>
+  void CreateClient(mojo::Remote<AIClientRemote> client_remote);
+
+  template <typename AICreateOptions, typename CanCreateCallback>
+  void CanCreateWritingAssistanceClient(AICreateOptions options,
+                                        CanCreateCallback callback);
+
+  template <typename AICreateOptions,
+            typename AIClientRemote,
+            typename AIPendingRemote,
+            typename EchoAIClient>
+  void CreateWritingAssistanceClient(mojo::PendingRemote<AIClientRemote> client,
+                                     AICreateOptions options);
+
+  template <typename AIClientRemote,
+            typename AIPendingRemote,
+            typename EchoAIClient>
+  void ReturnAIClientCreationResult(mojo::Remote<AIClientRemote> client_remote);
 
   void ReturnAILanguageModelCreationResult(
       mojo::Remote<blink::mojom::AIManagerCreateLanguageModelClient>
           client_remote,
-      blink::mojom::AILanguageModelSamplingParamsPtr sampling_params);
-  void ReturnAISummarizerCreationResult(
-      mojo::Remote<blink::mojom::AIManagerCreateSummarizerClient>
-          client_remote);
+      blink::mojom::AILanguageModelSamplingParamsPtr sampling_params,
+      base::flat_set<blink::mojom::AILanguageModelPromptType>
+          enabled_input_types,
+      std::vector<blink::mojom::AILanguageModelPromptPtr> initial_prompts,
+      uint32_t initial_context_usage,
+      std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools);
 
   void DoMockDownloadingAndReturn(base::OnceClosure callback);
 
-  bool summarizer_downloaded_ = false;
+  // Returns whether the current mojo receiver triggered mock model download.
+  bool IsModelDownloadedForCurrentReciever() const;
 
-  mojo::RemoteSet<blink::mojom::ModelDownloadProgressObserver>
+  // The set of mojo receivers that have triggered mock model download.
+  base::flat_set<mojo::ReceiverId> model_downloaded_receivers_;
+
+  mojo::RemoteSet<on_device_model::mojom::DownloadObserver>
       download_progress_observers_;
 
   mojo::ReceiverSet<blink::mojom::AIManager> receivers_;

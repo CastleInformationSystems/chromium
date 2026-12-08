@@ -15,11 +15,15 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/message_loop/message_pump.h"
+#include "base/rand_util.h"
+#include "base/strings/strcat.h"
+#include "base/synchronization/lock_metrics_recorder.h"
 #include "base/task/sequence_manager/task_queue.h"
 #include "base/task/sequence_manager/thread_controller_power_monitor.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/task_features.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_tick_clock.h"
@@ -30,7 +34,6 @@
 
 using testing::_;
 using testing::ElementsAre;
-using testing::Invoke;
 
 namespace base::sequence_manager::internal {
 
@@ -64,9 +67,9 @@ class ThreadControllerForTest : public ThreadControllerWithMessagePumpImpl {
   class MockTraceObserver
       : public ThreadController::RunLevelTracker::TraceObserverForTesting {
    public:
-    MOCK_METHOD0(OnThreadControllerActiveBegin, void());
-    MOCK_METHOD0(OnThreadControllerActiveEnd, void());
-    MOCK_METHOD1(OnPhaseRecorded, void(Phase));
+    MOCK_METHOD(void, OnThreadControllerActiveBegin, (), (override));
+    MOCK_METHOD(void, OnThreadControllerActiveEnd, (), (override));
+    MOCK_METHOD(void, OnPhaseRecorded, (Phase), (override));
   };
 
   void InstallTraceObserver() {
@@ -90,10 +93,10 @@ class MockMessagePump : public MessagePump {
   MockMessagePump() = default;
   ~MockMessagePump() override = default;
 
-  MOCK_METHOD1(Run, void(MessagePump::Delegate*));
-  MOCK_METHOD0(Quit, void());
-  MOCK_METHOD0(ScheduleWork, void());
-  MOCK_METHOD1(ScheduleDelayedWork_TimeTicks, void(const TimeTicks&));
+  MOCK_METHOD(void, Run, (MessagePump::Delegate*), (override));
+  MOCK_METHOD(void, Quit, (), (override));
+  MOCK_METHOD(void, ScheduleWork, (), (override));
+  MOCK_METHOD(void, ScheduleDelayedWork_TimeTicks, (const TimeTicks&));
 
   void ScheduleDelayedWork(
       const MessagePump::Delegate::NextWorkInfo& next_work_info) override {
@@ -148,7 +151,7 @@ class FakeSequencedTaskSource : public SequencedTaskSource {
                         TaskExecutionTraceLogger(),
                         static_cast<TaskQueue::QueuePriority>(
                             TaskQueue::DefaultQueuePriority::kNormalPriority),
-                        QueueName::TEST_TQ);
+                        ThreadType::kDefault, QueueName::TEST_TQ);
   }
 
   void DidRunTask(LazyNow& lazy_now) override {
@@ -185,14 +188,14 @@ class FakeSequencedTaskSource : public SequencedTaskSource {
         EnqueueOrder::FromIntForTesting(13), EnqueueOrder(), queue_time);
   }
 
-  bool HasPendingHighResolutionTasks() override {
-    return has_pending_high_resolution_tasks;
-  }
+#if BUILDFLAG(IS_WIN)
+  bool NextWakeUpNeedsHighRes() override { return next_wakeup_needs_high_res; }
+#endif
 
   void OnBeginWork() override {}
 
-  void SetHasPendingHighResolutionTasks(bool state) {
-    has_pending_high_resolution_tasks = state;
+  void SetNextWakeUpNeedsHighRes(bool state) {
+    next_wakeup_needs_high_res = state;
   }
 
   bool OnIdle() override { return false; }
@@ -211,7 +214,7 @@ class FakeSequencedTaskSource : public SequencedTaskSource {
   //
   // See also `SequenceManagerImpl::MainThreadOnly::task_execution_stack`.
   std::deque<Task> task_execution_stack_;
-  bool has_pending_high_resolution_tasks = false;
+  bool next_wakeup_needs_high_res = false;
 };
 
 }  // namespace
@@ -222,6 +225,7 @@ class ThreadControllerWithMessagePumpTestBase : public testing::Test {
       bool can_run_tasks_by_batches)
       : settings_(SequenceManager::Settings::Builder()
                       .SetTickClock(&clock_)
+                      .SetShouldReportLockMetrics(true)
                       .SetCanRunTasksByBatches(can_run_tasks_by_batches)
                       .Build()),
         thread_controller_(
@@ -254,6 +258,7 @@ class ThreadControllerWithMessagePumpTestBase : public testing::Test {
   ThreadControllerForTest thread_controller_;
   raw_ptr<MockMessagePump> message_pump_;
   FakeSequencedTaskSource task_source_;
+  MetricsSubSampler::ScopedNeverSampleForTesting never_sample_;
 };
 
 class ThreadControllerWithMessagePumpTest
@@ -370,21 +375,21 @@ TEST_F(ThreadControllerWithMessagePumpTest, NestedExecution) {
       MakeRefCounted<FakeTaskRunner>());
 
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&log, this](MessagePump::Delegate* delegate) {
+      .WillOnce([&log, this](MessagePump::Delegate* delegate) {
         log.push_back("entering top-level runloop");
         EXPECT_EQ(delegate, &thread_controller_);
         EXPECT_TRUE(delegate->DoWork().is_immediate());
         EXPECT_TRUE(delegate->DoWork().is_immediate());
         EXPECT_EQ(delegate->DoWork().delayed_run_time, TimeTicks::Max());
         log.push_back("exiting top-level runloop");
-      }))
-      .WillOnce(Invoke([&log, this](MessagePump::Delegate* delegate) {
+      })
+      .WillOnce([&log, this](MessagePump::Delegate* delegate) {
         log.push_back("entering nested runloop");
         EXPECT_EQ(delegate, &thread_controller_);
         EXPECT_FALSE(thread_controller_.IsTaskExecutionAllowed());
         EXPECT_EQ(delegate->DoWork().delayed_run_time, TimeTicks::Max());
         log.push_back("exiting nested runloop");
-      }));
+      });
 
   task_source_.AddTask(FROM_HERE,
                        base::BindOnce(
@@ -436,20 +441,20 @@ TEST_F(ThreadControllerWithMessagePumpTest,
       MakeRefCounted<FakeTaskRunner>());
 
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&log, this](MessagePump::Delegate* delegate) {
+      .WillOnce([&log, this](MessagePump::Delegate* delegate) {
         log.push_back("entering top-level runloop");
         EXPECT_EQ(delegate, &thread_controller_);
         EXPECT_EQ(delegate->DoWork().delayed_run_time, TimeTicks::Max());
         log.push_back("exiting top-level runloop");
-      }))
-      .WillOnce(Invoke([&log, this](MessagePump::Delegate* delegate) {
+      })
+      .WillOnce([&log, this](MessagePump::Delegate* delegate) {
         log.push_back("entering nested runloop");
         EXPECT_EQ(delegate, &thread_controller_);
         EXPECT_TRUE(thread_controller_.IsTaskExecutionAllowed());
         EXPECT_TRUE(delegate->DoWork().is_immediate());
         EXPECT_EQ(delegate->DoWork().delayed_run_time, TimeTicks::Max());
         log.push_back("exiting nested runloop");
-      }));
+      });
 
   task_source_.AddTask(
       FROM_HERE,
@@ -539,10 +544,10 @@ TEST_F(ThreadControllerWithMessagePumpTest, WorkBatching) {
 
   int task_count = 0;
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         EXPECT_EQ(delegate->DoWork().delayed_run_time, TimeTicks::Max());
         EXPECT_EQ(5, task_count);
-      }));
+      });
 
   for (int i = 0; i < kBatchSize; i++) {
     task_source_.AddTask(FROM_HERE, BindLambdaForTesting([&] { task_count++; }),
@@ -565,7 +570,7 @@ TEST_F(ThreadControllerWithMessagePumpTest, QuitInterruptsBatch) {
 
   int task_count = 0;
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         EXPECT_EQ(delegate->DoWork().delayed_run_time, TimeTicks::Max());
         EXPECT_EQ(1, task_count);
 
@@ -577,7 +582,7 @@ TEST_F(ThreadControllerWithMessagePumpTest, QuitInterruptsBatch) {
         EXPECT_EQ(2, task_count);
         EXPECT_EQ(delegate->DoWork().delayed_run_time, TimeTicks::Max());
         EXPECT_EQ(3, task_count);
-      }));
+      });
   EXPECT_CALL(*message_pump_, Quit());
 
   RunLoop run_loop;
@@ -609,11 +614,11 @@ TEST_F(ThreadControllerWithMessagePumpTest, EarlyQuit) {
   testing::Mock::VerifyAndClearExpectations(message_pump_);
 
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([this](MessagePump::Delegate* delegate) {
+      .WillOnce([this](MessagePump::Delegate* delegate) {
         EXPECT_EQ(delegate, &thread_controller_);
         EXPECT_TRUE(delegate->DoWork().is_immediate());
         EXPECT_EQ(delegate->DoWork().delayed_run_time, TimeTicks::Max());
-      }));
+      });
 
   RunLoop run_loop;
 
@@ -693,26 +698,24 @@ TEST_F(ThreadControllerWithMessagePumpTest, RunWithTimeout) {
   task_source_.AddTask(FROM_HERE, task3.Get(), FromNow(Seconds(20)),
                        clock_.NowTicks());
 
-  EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate*) {
-        clock_.Advance(Seconds(5));
-        EXPECT_CALL(task1, Run()).Times(1);
-        EXPECT_EQ(thread_controller_.DoWork().delayed_run_time,
-                  FromNow(Seconds(5)));
+  EXPECT_CALL(*message_pump_, Run(_)).WillOnce([&](MessagePump::Delegate*) {
+    clock_.Advance(Seconds(5));
+    EXPECT_CALL(task1, Run()).Times(1);
+    EXPECT_EQ(thread_controller_.DoWork().delayed_run_time,
+              FromNow(Seconds(5)));
 
-        clock_.Advance(Seconds(5));
-        EXPECT_CALL(task2, Run()).Times(1);
-        EXPECT_EQ(thread_controller_.DoWork().delayed_run_time,
-                  FromNow(Seconds(5)));
+    clock_.Advance(Seconds(5));
+    EXPECT_CALL(task2, Run()).Times(1);
+    EXPECT_EQ(thread_controller_.DoWork().delayed_run_time,
+              FromNow(Seconds(5)));
 
-        clock_.Advance(Seconds(5));
-        EXPECT_CALL(task3, Run()).Times(0);
-        EXPECT_EQ(thread_controller_.DoWork().delayed_run_time,
-                  TimeTicks::Max());
+    clock_.Advance(Seconds(5));
+    EXPECT_CALL(task3, Run()).Times(0);
+    EXPECT_EQ(thread_controller_.DoWork().delayed_run_time, TimeTicks::Max());
 
-        EXPECT_CALL(*message_pump_, Quit());
-        thread_controller_.DoIdleWork();
-      }));
+    EXPECT_CALL(*message_pump_, Quit());
+    thread_controller_.DoIdleWork();
+  });
   thread_controller_.Run(true, Seconds(15));
 }
 
@@ -726,33 +729,30 @@ TEST_F(ThreadControllerWithMessagePumpTest, SetHighResolutionTimer) {
       MakeRefCounted<FakeTaskRunner>());
 
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         // Should initially not be in high resolution.
         EXPECT_FALSE(
             thread_controller_.MainThreadOnlyForTesting().in_high_res_mode);
 
         // Ensures timer resolution is set to high resolution.
-        task_source_.SetHasPendingHighResolutionTasks(true);
+        task_source_.SetNextWakeUpNeedsHighRes(true);
         delegate->DoIdleWork();
         EXPECT_TRUE(
             thread_controller_.MainThreadOnlyForTesting().in_high_res_mode);
 
         // Ensures time resolution is set back to low resolution.
-        task_source_.SetHasPendingHighResolutionTasks(false);
+        task_source_.SetNextWakeUpNeedsHighRes(false);
         delegate->DoIdleWork();
         EXPECT_FALSE(
             thread_controller_.MainThreadOnlyForTesting().in_high_res_mode);
 
         EXPECT_CALL(*message_pump_, Quit());
         thread_controller_.Quit();
-      }));
+      });
 
   RunLoop run_loop;
   run_loop.Run();
 }
-#endif  // BUILDFLAG(IS_WIN)
-
-#if BUILDFLAG(IS_WIN)
 TEST_F(ThreadControllerWithMessagePumpTest,
        SetHighResolutionTimerWithPowerSuspend) {
   MockCallback<OnceClosure> task;
@@ -763,7 +763,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
       MakeRefCounted<FakeTaskRunner>());
 
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         // Should initially not be in high resolution.
         EXPECT_FALSE(
             thread_controller_.MainThreadOnlyForTesting().in_high_res_mode);
@@ -773,7 +773,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
             ->OnSuspend();
 
         // The timer resolution should NOT be updated during power suspend.
-        task_source_.SetHasPendingHighResolutionTasks(true);
+        task_source_.SetNextWakeUpNeedsHighRes(true);
         delegate->DoIdleWork();
         EXPECT_FALSE(
             thread_controller_.MainThreadOnlyForTesting().in_high_res_mode);
@@ -788,7 +788,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
 
         EXPECT_CALL(*message_pump_, Quit());
         thread_controller_.Quit();
-      }));
+      });
 
   RunLoop run_loop;
   run_loop.Run();
@@ -862,7 +862,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         // Don't expect a call to OnThreadControllerActiveBegin on the first
         // pass as the Run() call already triggered the active state.
         bool first_pass = true;
@@ -904,7 +904,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
           testing::Mock::VerifyAndClearExpectations(
               &*thread_controller_.trace_observer_);
         }
-      }));
+      });
 
   RunLoop().Run();
 }
@@ -922,7 +922,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         std::array<MockCallback<OnceClosure>, 5> tasks;
         // Post 5 tasks, run them, go idle. Expected to only exit
         // "ThreadController active" state at the end.
@@ -955,7 +955,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         EXPECT_CALL(*thread_controller_.trace_observer_,
                     OnThreadControllerActiveEnd);
         thread_controller_.DoIdleWork();
-      }));
+      });
 
   RunLoop().Run();
 }
@@ -973,7 +973,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         // Don't expect a call to OnThreadControllerActiveBegin on the first
         // pass as the Run() call already triggered the active state.
         bool first_pass = true;
@@ -1009,7 +1009,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
           testing::Mock::VerifyAndClearExpectations(
               &*thread_controller_.trace_observer_);
         }
-      }));
+      });
 
   RunLoop().Run();
 }
@@ -1074,7 +1074,7 @@ TEST_F(ThreadControllerWithMessagePumpTest, DoWorkBatchesForSetTime) {
 }
 
 // TODO(https://crbug.com/341965228): Deflake and re-enable.
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
 #define MAYBE_ThreadControllerActiveAdvancedNesting \
   DISABLED_ThreadControllerActiveAdvancedNesting
 #else
@@ -1094,7 +1094,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         std::array<MockCallback<OnceClosure>, 5> tasks;
 
         // A: Post 2 tasks
@@ -1118,7 +1118,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         EXPECT_CALL(
             *thread_controller_.trace_observer_,
             OnPhaseRecorded(ThreadController::kSelectingApplicationTask));
-        EXPECT_CALL(tasks[0], Run()).WillOnce(Invoke([&] {
+        EXPECT_CALL(tasks[0], Run()).WillOnce([&] {
           // C:
           // kChromeTask phase is suspended when the nested loop is entered.
           EXPECT_CALL(*thread_controller_.trace_observer_,
@@ -1126,7 +1126,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
           EXPECT_CALL(*thread_controller_.trace_observer_,
                       OnThreadControllerActiveBegin);
           EXPECT_CALL(*message_pump_, Run(_))
-              .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+              .WillOnce([&](MessagePump::Delegate* delegate) {
                 // D:
                 EXPECT_CALL(tasks[1], Run());
                 EXPECT_EQ(thread_controller_.DoWork().delayed_run_time,
@@ -1164,9 +1164,9 @@ TEST_F(ThreadControllerWithMessagePumpTest,
                 EXPECT_CALL(
                     *thread_controller_.trace_observer_,
                     OnPhaseRecorded(ThreadController::kApplicationTask));
-              }));
+              });
           RunLoop(RunLoop::Type::kNestableTasksAllowed).Run();
-        }));
+        });
 
         // B:
         EXPECT_EQ(thread_controller_.DoWork().delayed_run_time, TimeTicks());
@@ -1217,13 +1217,13 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         thread_controller_.DoIdleWork();
         testing::Mock::VerifyAndClearExpectations(
             &*thread_controller_.trace_observer_);
-      }));
+      });
 
   RunLoop().Run();
 }
 
 // TODO(https://crbug.com/341965228): Deflake and re-enable.
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
 #define MAYBE_ThreadControllerActiveNestedNativeLoop \
   DISABLED_ThreadControllerActiveNestedNativeLoop
 #else
@@ -1243,7 +1243,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         std::array<MockCallback<OnceClosure>, 2> tasks;
         size_t run_level_depth = delegate->RunDepth();
 
@@ -1267,7 +1267,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         EXPECT_CALL(
             *thread_controller_.trace_observer_,
             OnPhaseRecorded(ThreadController::kSelectingApplicationTask));
-        EXPECT_CALL(tasks[0], Run()).WillOnce(Invoke([&] {
+        EXPECT_CALL(tasks[0], Run()).WillOnce([&] {
           // C:
           EXPECT_FALSE(thread_controller_.IsTaskExecutionAllowed());
           EXPECT_CALL(*message_pump_, ScheduleWork());
@@ -1319,7 +1319,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
           EXPECT_CALL(*thread_controller_.trace_observer_,
                       OnPhaseRecorded(ThreadController::kNested));
           thread_controller_.SetTaskExecutionAllowedInNativeNestedLoop(false);
-        }));
+        });
 
         // B:
         EXPECT_EQ(thread_controller_.DoWork().delayed_run_time,
@@ -1335,13 +1335,13 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         thread_controller_.DoIdleWork();
         testing::Mock::VerifyAndClearExpectations(
             &*thread_controller_.trace_observer_);
-      }));
+      });
 
   RunLoop().Run();
 }
 
 // TODO(https://crbug.com/341965228): Deflake and re-enable.
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
 #define MAYBE_ThreadControllerActiveUnusedNativeLoop \
   DISABLED_ThreadControllerActiveUnusedNativeLoop
 #else
@@ -1361,7 +1361,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         std::array<MockCallback<OnceClosure>, 2> tasks;
 
         // A: Post 2 application tasks
@@ -1380,7 +1380,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         EXPECT_CALL(
             *thread_controller_.trace_observer_,
             OnPhaseRecorded(ThreadController::kSelectingApplicationTask));
-        EXPECT_CALL(tasks[0], Run()).WillOnce(Invoke([&] {
+        EXPECT_CALL(tasks[0], Run()).WillOnce([&] {
           // C:
           EXPECT_FALSE(thread_controller_.IsTaskExecutionAllowed());
           EXPECT_CALL(*message_pump_, ScheduleWork());
@@ -1390,7 +1390,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
           thread_controller_.SetTaskExecutionAllowedInNativeNestedLoop(false);
           EXPECT_CALL(*thread_controller_.trace_observer_,
                       OnPhaseRecorded(ThreadController::kApplicationTask));
-        }));
+        });
 
         // B:
         EXPECT_EQ(thread_controller_.DoWork().delayed_run_time, TimeTicks());
@@ -1419,13 +1419,13 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         thread_controller_.DoIdleWork();
         testing::Mock::VerifyAndClearExpectations(
             &*thread_controller_.trace_observer_);
-      }));
+      });
 
   RunLoop().Run();
 }
 
 // TODO(https://crbug.com/341965228): Deflake and re-enable.
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
 #define MAYBE_ThreadControllerActiveNestedNativeLoopWithoutAllowance \
   DISABLED_ThreadControllerActiveNestedNativeLoopWithoutAllowance
 #else
@@ -1445,7 +1445,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         std::array<MockCallback<OnceClosure>, 2> tasks;
         size_t run_level_depth = delegate->RunDepth();
 
@@ -1467,7 +1467,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         EXPECT_CALL(
             *thread_controller_.trace_observer_,
             OnPhaseRecorded(ThreadController::kSelectingApplicationTask));
-        EXPECT_CALL(tasks[0], Run()).WillOnce(Invoke([&] {
+        EXPECT_CALL(tasks[0], Run()).WillOnce([&] {
           // C:
           // D:
           // kChromeTask phase is suspended when the nested loop is entered.
@@ -1485,7 +1485,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
                       OnThreadControllerActiveEnd);
           EXPECT_CALL(*thread_controller_.trace_observer_,
                       OnPhaseRecorded(ThreadController::kNested));
-        }));
+        });
 
         // B:
         EXPECT_EQ(thread_controller_.DoWork().delayed_run_time, TimeTicks());
@@ -1512,13 +1512,13 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         thread_controller_.DoIdleWork();
         testing::Mock::VerifyAndClearExpectations(
             &*thread_controller_.trace_observer_);
-      }));
+      });
 
   RunLoop().Run();
 }
 
 // TODO(https://crbug.com/341965228): Deflake and re-enable.
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
 #define MAYBE_ThreadControllerActiveMultipleNativeLoopsUnderOneApplicationTask \
   DISABLED_ThreadControllerActiveMultipleNativeLoopsUnderOneApplicationTask
 #else
@@ -1538,7 +1538,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         std::array<MockCallback<OnceClosure>, 2> tasks;
         size_t run_level_depth = delegate->RunDepth();
 
@@ -1561,7 +1561,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         EXPECT_CALL(
             *thread_controller_.trace_observer_,
             OnPhaseRecorded(ThreadController::kSelectingApplicationTask));
-        EXPECT_CALL(tasks[0], Run()).WillOnce(Invoke([&] {
+        EXPECT_CALL(tasks[0], Run()).WillOnce([&] {
           for (int i = 0; i < 2; ++i) {
             // C & F:
             EXPECT_FALSE(thread_controller_.IsTaskExecutionAllowed());
@@ -1592,7 +1592,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
                       OnThreadControllerActiveEnd);
           EXPECT_CALL(*thread_controller_.trace_observer_,
                       OnPhaseRecorded(ThreadController::kNested));
-        }));
+        });
 
         // B:
         EXPECT_EQ(thread_controller_.DoWork().delayed_run_time,
@@ -1608,13 +1608,13 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         thread_controller_.DoIdleWork();
         testing::Mock::VerifyAndClearExpectations(
             &*thread_controller_.trace_observer_);
-      }));
+      });
 
   RunLoop().Run();
 }
 
 // TODO(https://crbug.com/341965228): Deflake and re-enable.
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
 #define MAYBE_ThreadControllerActiveNativeLoopsReachingIdle \
   DISABLED_ThreadControllerActiveNativeLoopsReachingIdle
 #else
@@ -1634,7 +1634,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         MockCallback<OnceClosure> task;
         size_t run_level_depth = delegate->RunDepth();
 
@@ -1665,7 +1665,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         EXPECT_CALL(
             *thread_controller_.trace_observer_,
             OnPhaseRecorded(ThreadController::kSelectingApplicationTask));
-        EXPECT_CALL(task, Run()).WillOnce(Invoke([&] {
+        EXPECT_CALL(task, Run()).WillOnce([&] {
           // C:
           EXPECT_FALSE(thread_controller_.IsTaskExecutionAllowed());
           EXPECT_CALL(*message_pump_, ScheduleWork());
@@ -1705,7 +1705,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
                       OnThreadControllerActiveEnd);
           EXPECT_CALL(*thread_controller_.trace_observer_,
                       OnPhaseRecorded(ThreadController::kNested));
-        }));
+        });
 
         // B:
         EXPECT_EQ(thread_controller_.DoWork().delayed_run_time,
@@ -1721,13 +1721,13 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         thread_controller_.DoIdleWork();
         testing::Mock::VerifyAndClearExpectations(
             &*thread_controller_.trace_observer_);
-      }));
+      });
 
   RunLoop().Run();
 }
 
 // TODO(https://crbug.com/341965228): Deflake and re-enable.
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
 #define MAYBE_ThreadControllerActiveQuitNestedWhileApplicationIdle \
   DISABLED_ThreadControllerActiveQuitNestedWhileApplicationIdle
 #else
@@ -1747,7 +1747,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         std::array<MockCallback<OnceClosure>, 2> tasks;
 
         // A: Post 2 application tasks
@@ -1769,7 +1769,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         EXPECT_CALL(
             *thread_controller_.trace_observer_,
             OnPhaseRecorded(ThreadController::kSelectingApplicationTask));
-        EXPECT_CALL(tasks[0], Run()).WillOnce(Invoke([&] {
+        EXPECT_CALL(tasks[0], Run()).WillOnce([&] {
           // C:
           EXPECT_FALSE(thread_controller_.IsTaskExecutionAllowed());
           EXPECT_CALL(*message_pump_, ScheduleWork());
@@ -1800,7 +1800,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
           // H:
           EXPECT_CALL(*thread_controller_.trace_observer_,
                       OnPhaseRecorded(ThreadController::kNested));
-        }));
+        });
 
         // B:
         EXPECT_EQ(thread_controller_.DoWork().delayed_run_time,
@@ -1816,7 +1816,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         thread_controller_.DoIdleWork();
         testing::Mock::VerifyAndClearExpectations(
             &*thread_controller_.trace_observer_);
-      }));
+      });
 
   RunLoop().Run();
 }
@@ -1839,7 +1839,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         // Start this test idle for a change.
         EXPECT_CALL(*thread_controller_.trace_observer_,
                     OnPhaseRecorded(ThreadController::kIdleWork));
@@ -1864,7 +1864,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
 
         EXPECT_CALL(*thread_controller_.trace_observer_,
                     OnThreadControllerActiveBegin)
-            .WillOnce(Invoke([&] {
+            .WillOnce([&] {
               // C:
               EXPECT_TRUE(thread_controller_.IsTaskExecutionAllowed());
 
@@ -1879,7 +1879,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
                         TimeTicks::Max());
               testing::Mock::VerifyAndClearExpectations(
                   &*thread_controller_.trace_observer_);
-            }));
+            });
 
         // B:
         thread_controller_.OnBeginWorkItem();
@@ -1901,7 +1901,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         thread_controller_.DoIdleWork();
         testing::Mock::VerifyAndClearExpectations(
             &*thread_controller_.trace_observer_);
-      }));
+      });
 
   RunLoop().Run();
 }
@@ -1927,7 +1927,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         // Start this test idle for a change.
         EXPECT_CALL(*thread_controller_.trace_observer_,
                     OnPhaseRecorded(ThreadController::kIdleWork));
@@ -1955,7 +1955,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
 
         EXPECT_CALL(*thread_controller_.trace_observer_,
                     OnThreadControllerActiveBegin)
-            .WillOnce(Invoke([&] {
+            .WillOnce([&] {
               // C + D:
               EXPECT_TRUE(thread_controller_.IsTaskExecutionAllowed());
               EXPECT_CALL(*message_pump_, ScheduleWork());
@@ -1980,7 +1980,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
               EXPECT_CALL(*message_pump_, ScheduleWork());
               thread_controller_.SetTaskExecutionAllowedInNativeNestedLoop(
                   true);
-            }));
+            });
 
         // B:
         thread_controller_.OnBeginWorkItem();
@@ -2002,7 +2002,7 @@ TEST_F(ThreadControllerWithMessagePumpTest,
         thread_controller_.DoIdleWork();
         testing::Mock::VerifyAndClearExpectations(
             &*thread_controller_.trace_observer_);
-      }));
+      });
 
   RunLoop().Run();
 }
@@ -2021,7 +2021,7 @@ TEST_F(ThreadControllerWithMessagePumpTest, MessagePumpPhasesWithQueuingTime) {
   EXPECT_CALL(*thread_controller_.trace_observer_,
               OnThreadControllerActiveBegin);
   EXPECT_CALL(*message_pump_, Run(_))
-      .WillOnce(Invoke([&](MessagePump::Delegate* delegate) {
+      .WillOnce([&](MessagePump::Delegate* delegate) {
         // Start this test idle.
         EXPECT_CALL(*thread_controller_.trace_observer_,
                     OnPhaseRecorded(ThreadController::kIdleWork));
@@ -2076,7 +2076,7 @@ TEST_F(ThreadControllerWithMessagePumpTest, MessagePumpPhasesWithQueuingTime) {
 
         testing::Mock::VerifyAndClearExpectations(
             &*thread_controller_.trace_observer_);
-      }));
+      });
 
   RunLoop().Run();
 }
@@ -2215,6 +2215,48 @@ TEST_F(ThreadControllerWithMessagePumpTest, WorkIdIncrementedDelegateRun) {
   testing::Mock::VerifyAndClearExpectations(message_pump_);
   // Delegate::Run() itself will increment work id to account for pump overhead.
   EXPECT_EQ(work_id_provider->GetWorkId(), 1u);
+}
+
+TEST_F(ThreadControllerWithMessagePumpTest, LockMetricsReportedOnIdle) {
+  constexpr TimeDelta test_sample1 = Microseconds(42);
+  constexpr TimeDelta test_sample2 = Milliseconds(42);
+  const std::string base_lock_histogram_name =
+      StrCat({"Scheduling.ContendedLockAcquisitionTime.BaseLock.",
+              PlatformThread::GetName()});
+  const std::string pa_lock_histogram_name =
+      StrCat({"Scheduling.ContendedLockAcquisitionTime.PartitionAllocLock.",
+              PlatformThread::GetName()});
+
+  SingleThreadTaskRunner::CurrentDefaultHandle handle(
+      MakeRefCounted<FakeTaskRunner>());
+  ASSERT_TRUE(LockMetricsRecorder::Get()->IsCurrentThreadTarget());
+
+  HistogramTester histogram_tester;
+
+  LockMetricsRecorder::Get()->RecordLockAcquisitionTime(
+      test_sample1, LockMetricsRecorder::LockType::kBaseLock);
+  LockMetricsRecorder::Get()->RecordLockAcquisitionTime(
+      test_sample2, LockMetricsRecorder::LockType::kPartitionAllocLock);
+  LockMetricsRecorder::Get()->RecordLockAcquisitionTime(
+      test_sample2, LockMetricsRecorder::LockType::kPartitionAllocLock);
+
+  EXPECT_CALL(*message_pump_, Run(_))
+      .WillOnce([&](MessagePump::Delegate* delegate) {
+        histogram_tester.ExpectBucketCount(base_lock_histogram_name,
+                                           test_sample1.InMicroseconds(), 0);
+        histogram_tester.ExpectBucketCount(pa_lock_histogram_name,
+                                           test_sample2.InMicroseconds(), 0);
+
+        thread_controller_.DoIdleWork();
+
+        histogram_tester.ExpectBucketCount(base_lock_histogram_name,
+                                           test_sample1.InMicroseconds(), 1);
+        histogram_tester.ExpectBucketCount(pa_lock_histogram_name,
+                                           test_sample2.InMicroseconds(), 2);
+      });
+
+  RunLoop().Run();
+  testing::Mock::VerifyAndClearExpectations(message_pump_);
 }
 
 }  // namespace base::sequence_manager::internal

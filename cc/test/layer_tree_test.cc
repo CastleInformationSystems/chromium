@@ -44,6 +44,7 @@
 #include "cc/trees/proxy_main.h"
 #include "cc/trees/single_thread_proxy.h"
 #include "components/ukm/test_ukm_recorder.h"
+#include "components/viz/common/features.h"
 #include "components/viz/common/frame_timing_details.h"
 #include "components/viz/service/display/display_compositor_memory_and_task_controller.h"
 #include "components/viz/service/display/skia_output_surface.h"
@@ -68,6 +69,10 @@
 
 namespace cc {
 namespace {
+
+bool TreesInViz() {
+  return base::FeatureList::IsEnabled(features::kTreesInViz);
+}
 
 class SynchronousLayerTreeFrameSink : public TestLayerTreeFrameSink {
  public:
@@ -120,20 +125,25 @@ class SynchronousLayerTreeFrameSink : public TestLayerTreeFrameSink {
   }
   void DidReceiveCompositorFrameAck(
       std::vector<viz::ReturnedResource> resources) override {
-    if (!frame_ack_pending_) {
-      DCHECK(resources.empty());
-      return;
+    if (!TreesInViz()) {
+      DCHECK(frame_ack_pending_);
+      frame_ack_pending_ = false;
+    } else {
+      // In TreesInViz mode, the above SubmitCompositorFrame() is not
+      // triggered in the client side, thus |frame_ack_pending_| is not set.
+      DCHECK(!frame_ack_pending_);
     }
-    DCHECK(frame_ack_pending_);
-    frame_ack_pending_ = false;
     TestLayerTreeFrameSink::DidReceiveCompositorFrameAck(std::move(resources));
     InvalidateIfPossible();
   }
 
  private:
   void InvalidateIfPossible() {
-    if (!frame_request_pending_ || frame_ack_pending_)
+    if (!frame_request_pending_ ||
+        (frame_ack_pending_ &&
+         !base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks))) {
       return;
+    }
     compositor_task_runner_->PostTask(
         FROM_HERE,
         base::BindOnce(&SynchronousLayerTreeFrameSink::DispatchInvalidation,
@@ -228,12 +238,10 @@ class LayerTreeHostImplForTesting : public LayerTreeHostImpl {
         this, reason, scroll_and_viewport_changes_synced);
   }
 
-  void ReadyToCommit(const viz::BeginFrameArgs& commit_args,
-                     bool scroll_and_viewport_changes_synced,
+  void ReadyToCommit(bool scroll_and_viewport_changes_synced,
                      const BeginMainFrameMetrics* begin_main_frame_metrics,
                      bool commit_timeout) override {
-    LayerTreeHostImpl::ReadyToCommit(commit_args,
-                                     scroll_and_viewport_changes_synced,
+    LayerTreeHostImpl::ReadyToCommit(scroll_and_viewport_changes_synced,
                                      begin_main_frame_metrics, commit_timeout);
     test_hooks_->ReadyToCommitOnThread(this);
   }
@@ -255,9 +263,18 @@ class LayerTreeHostImplForTesting : public LayerTreeHostImpl {
     return LayerTreeHostImpl::PrepareTiles();
   }
 
-  DrawResult PrepareToDraw(FrameData* frame) override {
+  DrawResult PrepareToDraw(FrameData* frame, bool expects_to_draw) override {
     test_hooks_->WillPrepareToDrawOnThread(this);
-    DrawResult draw_result = LayerTreeHostImpl::PrepareToDraw(frame);
+
+    if (!active_tree()->local_surface_id_from_parent().is_valid()) {
+      // Make sure the active tree always has a valid LocalSurfaceId.
+      active_tree()->SetLocalSurfaceIdFromParent(viz::LocalSurfaceId(
+          1, base::UnguessableToken::CreateForTesting(2u, 3u)));
+      UpdateChildLocalSurfaceId();
+    }
+
+    DrawResult draw_result =
+        LayerTreeHostImpl::PrepareToDraw(frame, expects_to_draw);
     return test_hooks_->PrepareToDrawOnThread(this, frame, draw_result);
   }
 
@@ -357,9 +374,12 @@ class LayerTreeHostImplForTesting : public LayerTreeHostImpl {
     test_hooks_->UpdateAnimationState(this, has_unfinished_animation);
   }
 
-  void NotifyTileStateChanged(const Tile* tile) override {
-    LayerTreeHostImpl::NotifyTileStateChanged(tile);
-    test_hooks_->NotifyTileStateChangedOnThread(this, tile);
+  void NotifyTileStateChanged(const Tile* tile,
+                              bool update_damage,
+                              bool set_needs_redraw) override {
+    LayerTreeHostImpl::NotifyTileStateChanged(tile, update_damage,
+                                              set_needs_redraw);
+    test_hooks_->NotifyTileStateChangedOnThread(this, tile, update_damage);
   }
 
   void InvalidateContentOnImplSide() override {
@@ -417,8 +437,9 @@ class LayerTreeHostClientForTesting : public LayerTreeHostClient,
 
   void WillBeginMainFrame() override { test_hooks_->WillBeginMainFrame(); }
 
-  void DidBeginMainFrame() override { test_hooks_->DidBeginMainFrame(); }
+  void WillBeginImplCommit() override { test_hooks_->WillBeginImplCommit(); }
 
+  void DidBeginMainFrame() override { test_hooks_->DidBeginMainFrame(); }
   void WillUpdateLayers() override {}
   void DidUpdateLayers() override {}
 
@@ -493,7 +514,9 @@ class LayerTreeHostClientForTesting : public LayerTreeHostClient,
   void BeginMainFrameNotExpectedSoon() override {
     test_hooks_->BeginMainFrameNotExpectedSoon();
   }
-  void BeginMainFrameNotExpectedUntil(base::TimeTicks time) override {}
+  void BeginMainFrameNotExpectedUntil(base::TimeTicks time) override {
+    test_hooks_->BeginMainFrameNotExpectedUntil(time);
+  }
   void DidPresentCompositorFrame(
       uint32_t frame_token,
       const viz::FrameTimingDetails& frame_timing_details) override {
@@ -673,11 +696,11 @@ class LayerTreeTestLayerTreeFrameSinkClient
 
  private:
   raw_ptr<TestHooks> hooks_;
-  raw_ptr<TaskRunnerProvider, AcrossTasksDanglingUntriaged>
-      task_runner_provider_;
+  raw_ptr<TaskRunnerProvider> task_runner_provider_;
 };
 
-LayerTreeTest::LayerTreeTest(viz::RendererType renderer_type)
+LayerTreeTest::LayerTreeTest(viz::RendererType renderer_type,
+                             bool disable_trees_in_viz)
     : renderer_type_(renderer_type), initial_root_bounds_(1, 1) {
   main_thread_weak_ptr_ = weak_factory_.GetWeakPtr();
 
@@ -724,34 +747,35 @@ LayerTreeTest::LayerTreeTest(viz::RendererType renderer_type)
   // Check if the graphics backend needs to initialize Vulkan.
   bool init_vulkan = false;
   bool init_dawn = false;
+  std::vector<base::test::FeatureRef> enabled_features;
+  std::vector<base::test::FeatureRef> disabled_features;
   if (renderer_type_ == viz::RendererType::kSkiaVk) {
-    scoped_feature_list_.InitAndEnableFeature(features::kVulkan);
+    enabled_features.push_back(features::kVulkan);
     init_vulkan = true;
   } else if (renderer_type_ == viz::RendererType::kSkiaGraphiteDawn) {
-    scoped_feature_list_.InitAndEnableFeature(features::kSkiaGraphite);
+    enabled_features.push_back(features::kSkiaGraphite);
     bool use_gpu = command_line->HasSwitch(::switches::kUseGpuInTests);
     // Force the use of Graphite even if disallowed for other reasons e.g.
-    // ANGLE Metal is not enabled on Mac. Use dawn-swiftshader backend if
+    // ANGLE Metal is not enabled on Mac. Use swiftshader backend if
     // kUseGpuInTests is not set.
     command_line->AppendSwitch(::switches::kEnableSkiaGraphite);
-    command_line->AppendSwitchASCII(
-        ::switches::kSkiaGraphiteBackend,
-        use_gpu ? ::switches::kSkiaGraphiteBackendDawn
-                : ::switches::kSkiaGraphiteBackendDawnSwiftshader);
+    if (!use_gpu) {
+      command_line->AppendSwitchASCII(
+          ::switches::kSkiaGraphiteDawnBackend,
+          ::switches::kSkiaGraphiteDawnBackendSwiftshader);
+    }
     init_dawn = true;
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
     init_vulkan = true;
 #endif
-  } else if (renderer_type_ == viz::RendererType::kSkiaGraphiteMetal) {
-    scoped_feature_list_.InitAndEnableFeature(features::kSkiaGraphite);
-    // Force the use of Graphite even if disallowed for other reasons.
-    command_line->AppendSwitch(::switches::kEnableSkiaGraphite);
-    command_line->AppendSwitchASCII(::switches::kSkiaGraphiteBackend,
-                                    ::switches::kSkiaGraphiteBackendMetal);
   } else {
-    scoped_feature_list_.InitWithFeatures(
-        {}, {features::kVulkan, features::kSkiaGraphite});
+    disabled_features.push_back(features::kVulkan);
+    disabled_features.push_back(features::kSkiaGraphite);
   }
+  if (disable_trees_in_viz) {
+    disabled_features.push_back(features::kTreesInViz);
+  }
+  scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
 
   if (init_vulkan) {
     bool use_gpu = command_line->HasSwitch(::switches::kUseGpuInTests);
@@ -1191,7 +1215,7 @@ void LayerTreeTest::RunTest(CompositorMode mode) {
   base::RunLoop loop;
   quit_closure_ = loop.QuitWhenIdleClosure();
   loop.Run();
-  CleanupBeforeDestroy();
+  AfterTest();
   DestroyLayerTreeHost();
 
   timeout_.Cancel();
@@ -1201,7 +1225,6 @@ void LayerTreeTest::RunTest(CompositorMode mode) {
   if (timed_out_) {
     FAIL() << "Test timed out";
   }
-  AfterTest();
 }
 
 void LayerTreeTest::RequestNewLayerTreeFrameSink() {
@@ -1295,6 +1318,22 @@ size_t LayerTreeTest::NumCallsToWaitForProtectedSequenceCompletion() const {
 }
 
 void LayerTreeTest::DestroyLayerTreeHost() {
+  // The `LayerTreeFrameSink` must be released before the LayerTreeHost as some
+  // subclasses, such as `TestLayerTreeFrameSink` hold onto pointers to
+  // `LayerTreeTestLayerTreeFrameSinkClient` and other objects, such as
+  // `TestCompositorFrameSinkSupport` (which also references the task runner and
+  // client), which will trigger dangling ptr warnings if destroyed in the wrong
+  // order.
+  if (layer_tree_host_) {
+    // Forcing the LayerTreeHost to be !visible to avoid triggering the DCHECK
+    // in ReleaseLayerTreeFrameSink.
+    layer_tree_host_->SetVisible(false);
+    layer_tree_host_->ReleaseLayerTreeFrameSink();
+  }
+  // References the TaskRunnerProvider owned by LayerTreeHost so must be
+  // cleaned up first to avoid being a dangling ptr.
+  layer_tree_frame_sink_client_ = nullptr;
+
   if (layer_tree_host_ && layer_tree_host_->root_layer())
     layer_tree_host_->root_layer()->SetLayerTreeHost(nullptr);
   layer_tree_host_ = nullptr;

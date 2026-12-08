@@ -27,16 +27,17 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.Mockito;
-import org.mockito.MockitoAnnotations;
-import org.robolectric.Robolectric;
-import org.robolectric.annotation.LooperMode;
-import org.robolectric.shadows.ShadowLog;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
+import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
 import org.chromium.base.UserDataHost;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.feed.webfeed.WebFeedSnackbarController.FeedLauncher;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
@@ -65,7 +66,6 @@ import java.util.concurrent.TimeUnit;
 
 /** Tests {@link WebFeedFollowIntroController}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@LooperMode(LooperMode.Mode.LEGACY)
 public final class WebFeedFollowIntroControllerTest {
     private static final long SAFE_INTRO_WAIT_TIME_MILLIS = 3 * 1000 + 100;
     private static final GURL sTestUrl = JUnitTestGURLs.EXAMPLE_URL;
@@ -74,12 +74,13 @@ public final class WebFeedFollowIntroControllerTest {
     private static final SharedPreferencesManager sChromeSharedPreferences =
             ChromeSharedPreferences.getInstance();
 
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
+
     @Rule
     public ActivityScenarioRule<TestActivity> mActivityScenarioRule =
             new ActivityScenarioRule<>(TestActivity.class);
 
     @Mock FeedLauncher mFeedLauncher;
-    @Mock private ObservableSupplier<Tab> mTabSupplier;
     @Mock private Tracker mTracker;
     @Mock private WebFeedBridge.Natives mWebFeedBridgeJniMock;
     @Mock private Tab mTab;
@@ -93,6 +94,7 @@ public final class WebFeedFollowIntroControllerTest {
     @Mock private NavigationController mNavigationController;
     @Mock private NavigationHandle mNavigationHandle;
 
+    private SettableMonotonicObservableSupplier<Tab> mTabSupplier;
     private Activity mActivity;
     private EmptyTabObserver mEmptyTabObserver;
     private FakeClock mClock;
@@ -101,10 +103,8 @@ public final class WebFeedFollowIntroControllerTest {
 
     @Before
     public void setUp() {
-        // Print logs to stdout.
-        ShadowLog.stream = System.out;
+        mTabSupplier = ObservableSuppliers.createMonotonic(mTab);
 
-        MockitoAnnotations.initMocks(this);
         WebFeedBridgeJni.setInstanceForTesting(mWebFeedBridgeJniMock);
         UserPrefsJni.setInstanceForTesting(mUserPrefsJniMock);
 
@@ -130,7 +130,6 @@ public final class WebFeedFollowIntroControllerTest {
         when(mTab.getUrl()).thenReturn(sTestUrl);
         when(mTab.isIncognito()).thenReturn(false);
         when(mTab.getWebContents()).thenReturn(mWebContents);
-        when(mTabSupplier.get()).thenReturn(mTab);
         when(mWebContents.getNavigationController()).thenReturn(mNavigationController);
 
         mTestUserDataHost = new UserDataHost();
@@ -153,6 +152,7 @@ public final class WebFeedFollowIntroControllerTest {
                         mFeedLauncher,
                         mDialogManager,
                         mSnackbarManager);
+        RobolectricUtil.runAllBackgroundAndUi();
         mEmptyTabObserver = mWebFeedFollowIntroController.getEmptyTabObserverForTesting();
         mWebFeedFollowIntroController.setClockForTesting(mClock);
         // TextBubble is impossible to show in a junit.
@@ -504,7 +504,8 @@ public final class WebFeedFollowIntroControllerTest {
 
     private void advanceClockByMs(long timeMs) {
         mClock.advanceCurrentTimeMillis(timeMs);
-        Robolectric.getForegroundThreadScheduler().advanceBy(timeMs, TimeUnit.MILLISECONDS);
+        ShadowLooper.idleMainLooper(timeMs, TimeUnit.MILLISECONDS);
+        RobolectricUtil.runAllBackgroundAndUi();
     }
 
     /** FakeClock for setting the time. */

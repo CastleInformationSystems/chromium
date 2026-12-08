@@ -2,10 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/dom_distiller/tab_utils.h"
+
 #include <string>
 
+#include "base/android/callback_android.h"
 #include "base/android/jni_string.h"
-#include "chrome/browser/dom_distiller/tab_utils.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/functional/function_ref.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/dom_distiller/core/experiments.h"
 #include "components/navigation_interception/intercept_navigation_delegate.h"
@@ -18,31 +23,32 @@
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "chrome/android/chrome_jni_headers/DomDistillerTabUtils_jni.h"
 
-using base::android::JavaParamRef;
+using base::android::JavaRef;
 using base::android::ScopedJavaLocalRef;
 
 namespace android {
 
-void JNI_DomDistillerTabUtils_DistillCurrentPageAndView(
+static void JNI_DomDistillerTabUtils_DistillCurrentPageAndViewIfSuccessful(
     JNIEnv* env,
-    const JavaParamRef<jobject>& j_web_contents) {
+    const JavaRef<jobject>& j_web_contents,
+    base::OnceCallback<void(bool)> callback) {
   content::WebContents* web_contents =
       content::WebContents::FromJavaWebContents(j_web_contents);
-  ::DistillCurrentPageAndView(web_contents);
+  ::DistillCurrentPageAndViewIfSuccessful(web_contents, std::move(callback));
 }
 
-void JNI_DomDistillerTabUtils_DistillCurrentPage(
+static void JNI_DomDistillerTabUtils_DistillCurrentPage(
     JNIEnv* env,
-    const JavaParamRef<jobject>& j_source_web_contents) {
+    const JavaRef<jobject>& j_source_web_contents) {
   content::WebContents* source_web_contents =
       content::WebContents::FromJavaWebContents(j_source_web_contents);
   ::DistillCurrentPage(source_web_contents);
 }
 
-void JNI_DomDistillerTabUtils_DistillAndView(
+static void JNI_DomDistillerTabUtils_DistillAndView(
     JNIEnv* env,
-    const JavaParamRef<jobject>& j_source_web_contents,
-    const JavaParamRef<jobject>& j_destination_web_contents) {
+    const JavaRef<jobject>& j_source_web_contents,
+    const JavaRef<jobject>& j_destination_web_contents) {
   content::WebContents* source_web_contents =
       content::WebContents::FromJavaWebContents(j_source_web_contents);
   content::WebContents* destination_web_contents =
@@ -50,14 +56,15 @@ void JNI_DomDistillerTabUtils_DistillAndView(
   ::DistillAndView(source_web_contents, destination_web_contents);
 }
 
-std::u16string JNI_DomDistillerTabUtils_GetFormattedUrlFromOriginalDistillerUrl(
+static std::u16string
+JNI_DomDistillerTabUtils_GetFormattedUrlFromOriginalDistillerUrl(
     JNIEnv* env,
-    const JavaParamRef<jobject>& j_url) {
+    const JavaRef<jobject>& j_url) {
   GURL url = url::GURLAndroid::ToNativeGURL(env, j_url);
 
   if (url.spec().length() > content::kMaxURLDisplayChars)
     url = url.IsStandard() ? url.DeprecatedGetOriginAsURL()
-                           : GURL(url.scheme() + ":");
+                           : GURL(url.GetScheme() + ":");
 
   // Note that we can't unescape spaces here, because if the user copies this
   // and pastes it into another program, that program may think the URL ends at
@@ -67,14 +74,14 @@ std::u16string JNI_DomDistillerTabUtils_GetFormattedUrlFromOriginalDistillerUrl(
                                   nullptr);
 }
 
-jint JNI_DomDistillerTabUtils_GetDistillerHeuristics(JNIEnv* env) {
-  return static_cast<jint>(dom_distiller::GetDistillerHeuristicsType());
+static int32_t JNI_DomDistillerTabUtils_GetDistillerHeuristics(JNIEnv* env) {
+  return static_cast<int32_t>(dom_distiller::GetDistillerHeuristicsType());
 }
 
-void JNI_DomDistillerTabUtils_SetInterceptNavigationDelegate(
+static void JNI_DomDistillerTabUtils_SetInterceptNavigationDelegate(
     JNIEnv* env,
-    const JavaParamRef<jobject>& delegate,
-    const JavaParamRef<jobject>& j_web_contents) {
+    const JavaRef<jobject>& delegate,
+    const JavaRef<jobject>& j_web_contents) {
   content::WebContents* web_contents =
       content::WebContents::FromJavaWebContents(j_web_contents);
   DCHECK(web_contents);
@@ -84,4 +91,15 @@ void JNI_DomDistillerTabUtils_SetInterceptNavigationDelegate(
           env, delegate));
 }
 
+static void JNI_DomDistillerTabUtils_RunReadabilityHeuristicsOnWebContents(
+    JNIEnv* env,
+    const JavaRef<jobject>& j_web_contents,
+    base::OnceCallback<void(bool)> callback) {
+  content::WebContents* web_contents =
+      content::WebContents::FromJavaWebContents(j_web_contents);
+  ::RunReadabilityHeuristicsOnWebContents(web_contents, std::move(callback));
+}
+
 }  // namespace android
+
+DEFINE_JNI(DomDistillerTabUtils)

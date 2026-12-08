@@ -4,6 +4,11 @@
 
 package org.chromium.chrome.browser.permissions;
 
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doReturn;
+
+import static org.chromium.components.permissions.PermissionUtil.getGeolocationType;
+
 import android.Manifest;
 import android.text.TextUtils;
 
@@ -15,6 +20,9 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.Mock;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
@@ -24,6 +32,7 @@ import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.build.BuildConfig;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.permissions.PermissionTestRule.PermissionUpdateWaiter;
@@ -31,9 +40,11 @@ import org.chromium.chrome.browser.permissions.RuntimePermissionTestUtils.Runtim
 import org.chromium.chrome.browser.permissions.RuntimePermissionTestUtils.TestAndroidPermissionDelegate;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.ui.hats.SurveyClient;
+import org.chromium.chrome.browser.ui.hats.SurveyClientFactory;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridgeJni;
-import org.chromium.components.content_settings.ContentSettingValues;
+import org.chromium.components.content_settings.ContentSetting;
 import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.components.permissions.EmbeddedPermissionDialogMediator;
 import org.chromium.components.permissions.PermissionDialogController;
@@ -66,11 +77,18 @@ public class EmbeddedPermissionPromptTest {
     private static final int TEST_TIMEOUT = 10000;
     private static final int TEST_POLLING = 1000;
 
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
+
+    @Mock SurveyClient mSurveyClient;
+    @Mock SurveyClientFactory mSurveyClientFactory;
+
     @Rule public PermissionTestRule mActivityTestRule = new PermissionTestRule();
     private TestAndroidPermissionDelegate mTestAndroidPermissionDelegate;
 
     @Before
     public void setUp() throws Exception {
+        SurveyClientFactory.setInstanceForTesting(mSurveyClientFactory);
+        doReturn(mSurveyClient).when(mSurveyClientFactory).createClient(any(), any(), any(), any());
         mActivityTestRule.getEmbeddedTestServerRule().setServerPort(12345);
         mActivityTestRule.setUpActivity();
     }
@@ -85,32 +103,43 @@ public class EmbeddedPermissionPromptTest {
     private void setNativeContentSetting(
             @ContentSettingsType.EnumType int type,
             final String origin,
-            @ContentSettingValues int value) {
+            @ContentSetting int value) {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    WebsitePreferenceBridgeJni.get()
-                            .setPermissionSettingForOrigin(
-                                    ProfileManager.getLastUsedRegularProfile(),
-                                    type,
-                                    origin,
-                                    origin,
-                                    value);
+                    if (type == ContentSettingsType.GEOLOCATION_WITH_OPTIONS) {
+                        WebsitePreferenceBridgeJni.get()
+                                .setGeolocationSettingForOrigin(
+                                        ProfileManager.getLastUsedRegularProfile(),
+                                        type,
+                                        origin,
+                                        origin,
+                                        value,
+                                        value);
+                    } else {
+                        WebsitePreferenceBridgeJni.get()
+                                .setPermissionSettingForOrigin(
+                                        ProfileManager.getLastUsedRegularProfile(),
+                                        type,
+                                        origin,
+                                        origin,
+                                        value);
+                    }
                 });
     }
 
     private void checkPermission(
             @ContentSettingsType.EnumType int type, String title, ChromeActivity activity)
             throws Exception {
-        final Tab tab = activity.getActivityTab();
+        final Tab tab = ThreadUtils.runOnUiThreadBlocking(() -> activity.getActivityTab());
         final PermissionUpdateWaiter permissionUpdateWaiter =
                 new PermissionUpdateWaiter(title, activity);
         ThreadUtils.runOnUiThreadBlocking(() -> tab.addObserver(permissionUpdateWaiter));
         switch (type) {
-            case ContentSettingsType.GEOLOCATION -> {
+            case ContentSettingsType.GEOLOCATION, ContentSettingsType.GEOLOCATION_WITH_OPTIONS -> {
                 mActivityTestRule.runJavaScriptCodeInCurrentTab("checkGeolocation();");
             }
             default -> {
-                assert false : "Unreached";
+                throw new AssertionError("Unreached");
             }
         }
         permissionUpdateWaiter.waitForNumUpdates(0);
@@ -118,7 +147,7 @@ public class EmbeddedPermissionPromptTest {
     }
 
     private void waitForTitleUpdate(String title, ChromeActivity activity) throws Exception {
-        final Tab tab = activity.getActivityTab();
+        final Tab tab = ThreadUtils.runOnUiThreadBlocking(() -> activity.getActivityTab());
         final PermissionUpdateWaiter permissionUpdateWaiter =
                 new PermissionUpdateWaiter(title, activity);
         ThreadUtils.runOnUiThreadBlocking(() -> tab.addObserver(permissionUpdateWaiter));
@@ -136,7 +165,7 @@ public class EmbeddedPermissionPromptTest {
             final String page,
             final String nodeId,
             @ContentSettingsType.EnumType int type,
-            @ContentSettingValues int value,
+            @ContentSetting int value,
             final String expectedPromptText,
             final String expectedPositiveButtonText,
             final String expectedPositiveEphemeralButtonText,
@@ -154,7 +183,7 @@ public class EmbeddedPermissionPromptTest {
                 expectedPositiveEphemeralButtonText,
                 expectedNegativeButtonText,
                 /*expectedPermission*/ "",
-                "dismiss");
+                "promptdismiss");
     }
 
     /**
@@ -186,7 +215,7 @@ public class EmbeddedPermissionPromptTest {
             final String page,
             final String nodeId,
             @ContentSettingsType.EnumType int type,
-            @ContentSettingValues int value,
+            @ContentSetting int value,
             final EmbeddedPermissiontResponse response,
             final String expectedPromptText,
             final String expectedPositiveButtonText,
@@ -261,7 +290,7 @@ public class EmbeddedPermissionPromptTest {
                             PermissionTestRule.PromptDecision.ALLOW_ONCE, activity);
                 }
                 default -> {
-                    assert false : "Unexpected response ";
+                    throw new AssertionError("Unexpected response ");
                 }
             }
             waitForTitleUpdate(expectedTitle, activity);
@@ -269,7 +298,7 @@ public class EmbeddedPermissionPromptTest {
                 checkPermission(type, expectedPermission, activity);
             }
         } finally {
-            setNativeContentSetting(type, url, ContentSettingValues.DEFAULT);
+            setNativeContentSetting(type, url, ContentSetting.DEFAULT);
         }
     }
 
@@ -285,7 +314,9 @@ public class EmbeddedPermissionPromptTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.GRANT);
         final String expectedTitle =
-                (response == EmbeddedPermissiontResponse.NEGATIVE) ? "dismiss" : "resolve";
+                (response == EmbeddedPermissiontResponse.NEGATIVE)
+                        ? "promptdismiss"
+                        : "promptaction";
         final String expectedPermission =
                 (response == EmbeddedPermissiontResponse.NEGATIVE) ? "prompt" : "granted";
         runTest(
@@ -293,7 +324,7 @@ public class EmbeddedPermissionPromptTest {
                 TEST_PAGE,
                 "geolocation",
                 stringToContentSettingsType("geolocation"),
-                ContentSettingValues.ASK,
+                ContentSetting.ASK,
                 response,
                 LOOPBACK_ADDRESS + " wants to use your device's location",
                 "Allow while visiting the site",
@@ -315,7 +346,9 @@ public class EmbeddedPermissionPromptTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.GRANT);
         final String expectedTitle =
-                (response == EmbeddedPermissiontResponse.NEGATIVE) ? "resolve" : "dismiss";
+                (response == EmbeddedPermissiontResponse.NEGATIVE)
+                        ? "promptaction"
+                        : "promptdismiss";
         final String expectedPermission =
                 (response == EmbeddedPermissiontResponse.NEGATIVE) ? "granted" : "denied";
         runTest(
@@ -323,7 +356,7 @@ public class EmbeddedPermissionPromptTest {
                 TEST_PAGE,
                 "geolocation",
                 stringToContentSettingsType("geolocation"),
-                ContentSettingValues.BLOCK,
+                ContentSetting.BLOCK,
                 response,
                 "You previously didn't allow location for this site",
                 "Continue not allowing",
@@ -345,7 +378,9 @@ public class EmbeddedPermissionPromptTest {
                 new TestAndroidPermissionDelegate(
                         requestablePermission, RuntimePromptResponse.GRANT);
         final String expectedTitle =
-                (response == EmbeddedPermissiontResponse.NEGATIVE) ? "resolve" : "dismiss";
+                (response == EmbeddedPermissiontResponse.NEGATIVE)
+                        ? "promptaction"
+                        : "promptdismiss";
         final String expectedPermission =
                 (response == EmbeddedPermissiontResponse.NEGATIVE) ? "denied" : "granted";
         runTest(
@@ -353,7 +388,7 @@ public class EmbeddedPermissionPromptTest {
                 TEST_PAGE,
                 "geolocation",
                 stringToContentSettingsType("geolocation"),
-                ContentSettingValues.ALLOW,
+                ContentSetting.ALLOW,
                 response,
                 "You have allowed location on " + LOOPBACK_ADDRESS,
                 "Continue allowing",
@@ -375,45 +410,15 @@ public class EmbeddedPermissionPromptTest {
             case "microphone":
                 return ContentSettingsType.MEDIASTREAM_MIC;
             case "geolocation":
-                return ContentSettingsType.GEOLOCATION;
+                return getGeolocationType();
             default:
-                assert false : "Unreached";
+                throw new AssertionError("Unreached");
         }
-        return ContentSettingsType.DEFAULT;
     }
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({PermissionsAndroidFeatureList.PERMISSION_ELEMENT})
-    @Features.DisableFeatures(PermissionsAndroidFeatureList.ONE_TIME_PERMISSION)
-    @DisabledTest(message = "crbug.com/394097674")
-    public void testAskPromptTextWithoutOneTime() throws Exception {
-        String[] requestablePermission =
-                new String[] {
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.ACCESS_FINE_LOCATION
-                };
-        mTestAndroidPermissionDelegate =
-                new TestAndroidPermissionDelegate(
-                        requestablePermission, RuntimePromptResponse.GRANT);
-        runTest(
-                mTestAndroidPermissionDelegate,
-                TEST_PAGE,
-                "geolocation",
-                stringToContentSettingsType("geolocation"),
-                ContentSettingValues.ASK,
-                LOOPBACK_ADDRESS + " wants to use your device's location",
-                "Allow",
-                "",
-                "Don't allow");
-    }
-
-    @Test
-    @MediumTest
-    @Features.EnableFeatures({
-        PermissionsAndroidFeatureList.ONE_TIME_PERMISSION,
-        PermissionsAndroidFeatureList.PERMISSION_ELEMENT
-    })
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     @DisabledTest(message = "crbug.com/394097674")
     public void testAskPromptTextWithOneTime() throws Exception {
         String[] requestablePermission =
@@ -429,7 +434,7 @@ public class EmbeddedPermissionPromptTest {
                 TEST_PAGE,
                 "geolocation",
                 stringToContentSettingsType("geolocation"),
-                ContentSettingValues.ASK,
+                ContentSetting.ASK,
                 LOOPBACK_ADDRESS + " wants to use your device's location",
                 "Allow while visiting the site",
                 "Allow this time",
@@ -438,10 +443,7 @@ public class EmbeddedPermissionPromptTest {
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({
-        PermissionsAndroidFeatureList.ONE_TIME_PERMISSION,
-        PermissionsAndroidFeatureList.PERMISSION_ELEMENT
-    })
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     @DisabledTest(message = "crbug.com/394097674")
     public void testPreviouslyDeniedPromptTextWithOneTime() throws Exception {
         String[] requestablePermission =
@@ -457,7 +459,7 @@ public class EmbeddedPermissionPromptTest {
                 TEST_PAGE,
                 "geolocation",
                 stringToContentSettingsType("geolocation"),
-                ContentSettingValues.BLOCK,
+                ContentSetting.BLOCK,
                 "You previously didn't allow location for this site",
                 "Continue not allowing",
                 /* expectedPositiveEphemeralButtonText */ "",
@@ -466,33 +468,7 @@ public class EmbeddedPermissionPromptTest {
 
     @Test
     @MediumTest
-    @Features.EnableFeatures(PermissionsAndroidFeatureList.PERMISSION_ELEMENT)
-    @Features.DisableFeatures(PermissionsAndroidFeatureList.ONE_TIME_PERMISSION)
-    @DisabledTest(message = "crbug.com/394097674")
-    public void testPreviouslyDeniedPromptTextWithoutOneTime() throws Exception {
-        String[] requestablePermission =
-                new String[] {
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.ACCESS_FINE_LOCATION
-                };
-        mTestAndroidPermissionDelegate =
-                new TestAndroidPermissionDelegate(
-                        requestablePermission, RuntimePromptResponse.GRANT);
-        runTest(
-                mTestAndroidPermissionDelegate,
-                TEST_PAGE,
-                "geolocation",
-                stringToContentSettingsType("geolocation"),
-                ContentSettingValues.BLOCK,
-                "You previously didn't allow location for this site",
-                "Continue not allowing",
-                /* expectedPositiveEphemeralButtonText */ "",
-                "Allow this time");
-    }
-
-    @Test
-    @MediumTest
-    @Features.EnableFeatures({PermissionsAndroidFeatureList.PERMISSION_ELEMENT})
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     @DisabledTest(message = "crbug.com/392083174")
     public void testPreviouslyGrantedPromptText() throws Exception {
         String[] requestablePermission =
@@ -508,7 +484,7 @@ public class EmbeddedPermissionPromptTest {
                 TEST_PAGE,
                 "geolocation",
                 stringToContentSettingsType("geolocation"),
-                ContentSettingValues.ALLOW,
+                ContentSetting.ALLOW,
                 "You have allowed location on " + LOOPBACK_ADDRESS,
                 "Continue allowing",
                 /* expectedPositiveEphemeralButtonText */ "",
@@ -517,8 +493,12 @@ public class EmbeddedPermissionPromptTest {
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({PermissionsAndroidFeatureList.PERMISSION_ELEMENT})
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     public void testDisableLocationSettingsPromptText() throws Exception {
+        String productName = "Chromium";
+        if (BuildConfig.IS_CHROME_BRANDED) {
+            productName = "Chrome";
+        }
         RuntimePermissionTestUtils.setupGeolocationSystemMock(false);
         String[] requestablePermission =
                 new String[] {
@@ -533,8 +513,8 @@ public class EmbeddedPermissionPromptTest {
                 TEST_PAGE,
                 "geolocation",
                 stringToContentSettingsType("geolocation"),
-                ContentSettingValues.BLOCK,
-                "To use your location on this site, give Chrome access",
+                ContentSetting.BLOCK,
+                "To use your location on this site, give " + productName + " access",
                 "Android settings",
                 /* expectedPositiveEphemeralButtonText */ "",
                 "Cancel");
@@ -542,8 +522,13 @@ public class EmbeddedPermissionPromptTest {
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({PermissionsAndroidFeatureList.PERMISSION_ELEMENT})
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
+    @DisabledTest(message = "crbug.com/456384544")
     public void testOsSettingsPromptText() throws Exception {
+        String productName = "Chromium";
+        if (BuildConfig.IS_CHROME_BRANDED) {
+            productName = "Chrome";
+        }
         mTestAndroidPermissionDelegate =
                 new TestAndroidPermissionDelegate(new String[] {}, RuntimePromptResponse.DENY);
         runTest(
@@ -551,8 +536,8 @@ public class EmbeddedPermissionPromptTest {
                 TEST_PAGE,
                 "geolocation",
                 stringToContentSettingsType("geolocation"),
-                ContentSettingValues.ALLOW,
-                "To use your location on this site, give Chrome access",
+                ContentSetting.ALLOW,
+                "To use your location on this site, give " + productName + " access",
                 "Android settings",
                 /* expectedPositiveEphemeralButtonText */ "",
                 "Cancel");
@@ -560,60 +545,42 @@ public class EmbeddedPermissionPromptTest {
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({
-        PermissionsAndroidFeatureList.ONE_TIME_PERMISSION,
-        PermissionsAndroidFeatureList.PERMISSION_ELEMENT
-    })
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     public void testAskPromptInteractionAllow() throws Exception {
         testAskPromptInteraction(EmbeddedPermissiontResponse.POSITIVE);
     }
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({
-        PermissionsAndroidFeatureList.ONE_TIME_PERMISSION,
-        PermissionsAndroidFeatureList.PERMISSION_ELEMENT
-    })
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     public void testAskPromptInteractionAllowEphemeral() throws Exception {
         testAskPromptInteraction(EmbeddedPermissiontResponse.POSITIVE_EPHEMERAL);
     }
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({
-        PermissionsAndroidFeatureList.ONE_TIME_PERMISSION,
-        PermissionsAndroidFeatureList.PERMISSION_ELEMENT
-    })
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     public void testAskPromptInteractionDeny() throws Exception {
         testAskPromptInteraction(EmbeddedPermissiontResponse.NEGATIVE);
     }
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({
-        PermissionsAndroidFeatureList.ONE_TIME_PERMISSION,
-        PermissionsAndroidFeatureList.PERMISSION_ELEMENT
-    })
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     public void testPreviousDeniedInteractionContinue() throws Exception {
         testPreviousDeniedInteraction(EmbeddedPermissiontResponse.POSITIVE);
     }
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({
-        PermissionsAndroidFeatureList.ONE_TIME_PERMISSION,
-        PermissionsAndroidFeatureList.PERMISSION_ELEMENT
-    })
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     public void testPreviousDeniedInteractionAllow() throws Exception {
         testPreviousDeniedInteraction(EmbeddedPermissiontResponse.NEGATIVE);
     }
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({
-        PermissionsAndroidFeatureList.ONE_TIME_PERMISSION,
-        PermissionsAndroidFeatureList.PERMISSION_ELEMENT
-    })
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     @DisabledTest(message = "crbug.com/392083174")
     public void testPreviousGrantedInteractionContinue() throws Exception {
         testPreviousGrantedInteraction(EmbeddedPermissiontResponse.POSITIVE);
@@ -621,10 +588,7 @@ public class EmbeddedPermissionPromptTest {
 
     @Test
     @MediumTest
-    @Features.EnableFeatures({
-        PermissionsAndroidFeatureList.ONE_TIME_PERMISSION,
-        PermissionsAndroidFeatureList.PERMISSION_ELEMENT
-    })
+    @Features.EnableFeatures({PermissionsAndroidFeatureList.GEOLOCATION_ELEMENT})
     @DisabledTest(message = "crbug.com/392083174")
     public void testPreviousGrantedInteractionStop() throws Exception {
         testPreviousGrantedInteraction(EmbeddedPermissiontResponse.NEGATIVE);

@@ -41,6 +41,7 @@
 #include "ui/views/background.h"
 #include "ui/views/border.h"
 #include "ui/views/controls/button/button.h"
+#include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
@@ -285,8 +286,8 @@ void ToggleEffectsButton::UpdateColorsAndBackground() {
   ui::ColorId background_color_id =
       toggled_ ? cros_tokens::kCrosSysSystemPrimaryContainer
                : cros_tokens::kCrosSysSystemOnBase;
-  SetBackground(views::CreateThemedRoundedRectBackground(background_color_id,
-                                                         kButtonCornerRadius));
+  SetBackground(views::CreateRoundedRectBackground(background_color_id,
+                                                   kButtonCornerRadius));
 
   ui::ColorId foreground_color_id =
       toggled_ ? cros_tokens::kCrosSysSystemOnPrimaryContainer

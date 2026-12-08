@@ -6,7 +6,6 @@
 
 #include <string_view>
 
-#include "base/containers/contains.h"
 #include "base/notreached.h"
 #include "services/device/public/mojom/nfc.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
@@ -35,10 +34,10 @@ namespace blink {
 
 namespace {
 
-WTF::Vector<uint8_t> GetUTF8DataFromString(const String& string) {
-  StringUTF8Adaptor utf8_string(string);
-  WTF::Vector<uint8_t> data;
-  data.AppendSpan(base::span(utf8_string));
+Vector<uint8_t> GetUTF8DataFromString(const String& string) {
+  StringUtf8Adaptor utf8_string(string);
+  Vector<uint8_t> data;
+  data.append_range(utf8_string);
   return data;
 }
 
@@ -67,7 +66,7 @@ bool MaybeIsBufferSource(const ScriptValue& script_value) {
 }
 
 bool GetBytesOfBufferSource(const V8BufferSource* buffer_source,
-                            WTF::Vector<uint8_t>* target,
+                            Vector<uint8_t>* target,
                             ExceptionState& exception_state) {
   DOMArrayPiece array_piece;
   if (buffer_source->IsArrayBuffer()) {
@@ -82,7 +81,7 @@ bool GetBytesOfBufferSource(const V8BufferSource* buffer_source,
         "The provided buffer source exceeds the maximum supported length");
     return false;
   }
-  target->AppendSpan(array_piece.ByteSpan());
+  target->append_range(array_piece.ByteSpan());
   return true;
 }
 
@@ -90,8 +89,9 @@ bool GetBytesOfBufferSource(const V8BufferSource* buffer_source,
 // Validates |input| as an external type.
 bool IsValidExternalType(const String& input) {
   // Ensure |input| is an ASCII string.
-  if (!input.ContainsOnlyASCIIOrEmpty())
+  if (!input.ContainsOnlyAsciiOrEmpty()) {
     return false;
+  }
 
   // As all characters in |input| is ASCII, limiting its length within 255 just
   // limits the length of its utf-8 encoded bytes we finally write into the
@@ -105,20 +105,20 @@ bool IsValidExternalType(const String& input) {
     return false;
 
   // Validates the domain (the part before ':').
-  String domain = input.Left(colon_index);
+  StringView domain(input, 0, colon_index);
   if (domain.empty())
     return false;
   // TODO(https://crbug.com/520391): Validate |domain|.
 
   // Validates the type (the part after ':').
-  String type = input.Substring(colon_index + 1);
+  StringView type(input, colon_index + 1);
   if (type.empty())
     return false;
 
   static constexpr std::string_view kOtherCharsForCustomType(":!()+,-=@;$_*'.");
   for (wtf_size_t i = 0; i < type.length(); i++) {
     if (!IsASCIIAlphanumeric(type[i]) &&
-        !base::Contains(kOtherCharsForCustomType, type[i])) {
+        !kOtherCharsForCustomType.contains(type[i])) {
       return false;
     }
   }
@@ -130,8 +130,9 @@ bool IsValidExternalType(const String& input) {
 // Validates |input| as an local type.
 bool IsValidLocalType(const String& input) {
   // Ensure |input| is an ASCII string.
-  if (!input.ContainsOnlyASCIIOrEmpty())
+  if (!input.ContainsOnlyAsciiOrEmpty()) {
     return false;
+  }
 
   // The prefix ':' will be omitted when we actually write the record type into
   // the nfc tag. We're taking it into consideration for validating the length
@@ -194,7 +195,7 @@ static NDEFRecord* CreateTextRecord(const ScriptState* script_state,
   }
 
   const String& encoding_label = record.getEncodingOr("utf-8");
-  WTF::Vector<uint8_t> bytes;
+  Vector<uint8_t> bytes;
 
   if (MaybeIsBufferSource(record.data())) {
     if (encoding_label != "utf-8" && encoding_label != "utf-16" &&
@@ -250,7 +251,7 @@ NDEFRecord* CreateUrlRecord(const ScriptState* script_state,
       isolate, GetPayloadDataOrUndefined(isolate, record), exception_state);
   if (exception_state.HadException())
     return nullptr;
-  if (!KURL(NullURL(), url).IsValid()) {
+  if (!KURL(NullUrl(), url).IsValid()) {
     exception_state.ThrowDOMException(DOMExceptionCode::kSyntaxError,
                                       "Cannot parse data for url record.");
     return nullptr;
@@ -280,7 +281,7 @@ NDEFRecord* CreateMimeRecord(const ScriptState* script_state,
     mime_type = "application/octet-stream";
   }
 
-  WTF::Vector<uint8_t> bytes;
+  Vector<uint8_t> bytes;
   if (!GetBytesOfBufferSource(buffer_source, &bytes, exception_state))
     return nullptr;
 
@@ -297,7 +298,7 @@ NDEFRecord* CreateUnknownRecord(const ScriptState* script_state,
   if (exception_state.HadException())
     return nullptr;
 
-  WTF::Vector<uint8_t> bytes;
+  Vector<uint8_t> bytes;
   if (!GetBytesOfBufferSource(buffer_source, &bytes, exception_state))
     return nullptr;
 
@@ -467,7 +468,7 @@ NDEFRecord* NDEFRecord::Create(const ScriptState* script_state,
     // https://w3c.github.io/web-nfc/#mapping-empty-record-to-ndef
     return MakeGarbageCollected<NDEFRecord>(
         device::mojom::blink::NDEFRecordTypeCategory::kStandardized,
-        record_type, /*id=*/String(), WTF::Vector<uint8_t>());
+        record_type, /*id=*/String(), Vector<uint8_t>());
   } else if (record_type == "text") {
     return CreateTextRecord(script_state, id, *record, exception_state);
   } else if (record_type == "url" || record_type == "absolute-url") {
@@ -500,7 +501,7 @@ NDEFRecord* NDEFRecord::Create(const ScriptState* script_state,
 NDEFRecord::NDEFRecord(device::mojom::blink::NDEFRecordTypeCategory category,
                        const String& record_type,
                        const String& id,
-                       WTF::Vector<uint8_t> data)
+                       Vector<uint8_t> data)
     : category_(category),
       record_type_(record_type),
       id_(id),
@@ -533,7 +534,7 @@ NDEFRecord::NDEFRecord(device::mojom::blink::NDEFRecordTypeCategory category,
 NDEFRecord::NDEFRecord(const String& id,
                        const String& encoding,
                        const String& lang,
-                       WTF::Vector<uint8_t> data)
+                       Vector<uint8_t> data)
     : category_(device::mojom::blink::NDEFRecordTypeCategory::kStandardized),
       record_type_("text"),
       id_(id),
@@ -550,7 +551,7 @@ NDEFRecord::NDEFRecord(const ScriptState* script_state, const String& text)
 
 NDEFRecord::NDEFRecord(const String& id,
                        const String& media_type,
-                       WTF::Vector<uint8_t> data)
+                       Vector<uint8_t> data)
     : category_(device::mojom::blink::NDEFRecordTypeCategory::kStandardized),
       record_type_("mime"),
       id_(id),

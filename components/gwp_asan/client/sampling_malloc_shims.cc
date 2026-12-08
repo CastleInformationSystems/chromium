@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "components/gwp_asan/client/sampling_malloc_shims.h"
 
 #include <algorithm>
@@ -51,26 +46,30 @@ GuardedPageAllocator* gpa = nullptr;
 
 extern AllocatorDispatch g_allocator_dispatch;
 
-void* AllocFn(size_t size, void* context) {
-  if (sampling_state.Sample()) [[unlikely]] {
+void* AllocFn(size_t size, AllocToken alloc_token, void* context) {
+  if (sampling_state.Sample(size)) [[unlikely]] {
     if (void* allocation = gpa->Allocate(size))
       return allocation;
   }
 
-  return g_allocator_dispatch.next->alloc_function(size, context);
+  return g_allocator_dispatch.next->alloc_function(size, alloc_token, context);
 }
 
-void* AllocUncheckedFn(size_t size, void* context) {
-  if (sampling_state.Sample()) [[unlikely]] {
+void* AllocUncheckedFn(size_t size, AllocToken alloc_token, void* context) {
+  if (sampling_state.Sample(size)) [[unlikely]] {
     if (void* allocation = gpa->Allocate(size))
       return allocation;
   }
 
-  return g_allocator_dispatch.next->alloc_unchecked_function(size, context);
+  return g_allocator_dispatch.next->alloc_unchecked_function(size, alloc_token,
+                                                             context);
 }
 
-void* AllocZeroInitializedFn(size_t n, size_t size, void* context) {
-  if (sampling_state.Sample()) [[unlikely]] {
+void* AllocZeroInitializedFn(size_t n,
+                             size_t size,
+                             AllocToken alloc_token,
+                             void* context) {
+  if (sampling_state.Sample(size)) [[unlikely]] {
     base::CheckedNumeric<size_t> checked_total = size;
     checked_total *= n;
     if (!checked_total.IsValid()) [[unlikely]] {
@@ -79,32 +78,63 @@ void* AllocZeroInitializedFn(size_t n, size_t size, void* context) {
 
     size_t total_size = checked_total.ValueOrDie();
     if (void* allocation = gpa->Allocate(total_size)) {
-      memset(allocation, 0, total_size);
+      UNSAFE_TODO(memset(allocation, 0, total_size));
       return allocation;
     }
   }
 
-  return g_allocator_dispatch.next->alloc_zero_initialized_function(n, size,
-                                                                    context);
+  return g_allocator_dispatch.next->alloc_zero_initialized_function(
+      n, size, alloc_token, context);
 }
 
-void* AllocAlignedFn(size_t alignment, size_t size, void* context) {
-  if (sampling_state.Sample()) [[unlikely]] {
+void* AllocZeroInitializedUncheckedFn(size_t n,
+                                      size_t size,
+                                      AllocToken alloc_token,
+                                      void* context) {
+  if (sampling_state.Sample(size)) [[unlikely]] {
+    base::CheckedNumeric<size_t> checked_total = size;
+    checked_total *= n;
+    if (!checked_total.IsValid()) [[unlikely]] {
+      return nullptr;
+    }
+
+    size_t total_size = checked_total.ValueOrDie();
+    if (void* allocation = gpa->Allocate(total_size)) {
+      // SAFETY: This is a low-level function.
+      // The memory was just allocated for this size above.
+      UNSAFE_BUFFERS(memset(allocation, 0, total_size));
+      return allocation;
+    }
+  }
+
+  return g_allocator_dispatch.next->alloc_zero_initialized_unchecked_function(
+      n, size, alloc_token, context);
+}
+
+void* AllocAlignedFn(size_t alignment,
+                     size_t size,
+                     AllocToken alloc_token,
+                     void* context) {
+  if (sampling_state.Sample(size)) [[unlikely]] {
     if (void* allocation = gpa->Allocate(size, alignment))
       return allocation;
   }
 
-  return g_allocator_dispatch.next->alloc_aligned_function(alignment, size,
-                                                           context);
+  return g_allocator_dispatch.next->alloc_aligned_function(
+      alignment, size, alloc_token, context);
 }
 
-void* ReallocFn(void* address, size_t size, void* context) {
+void* ReallocFn(void* address,
+                size_t size,
+                AllocToken alloc_token,
+                void* context) {
   if (!address) [[unlikely]] {
-    return AllocFn(size, context);
+    return AllocFn(size, alloc_token, context);
   }
 
   if (!gpa->PointerIsMine(address)) [[likely]] {
-    return g_allocator_dispatch.next->realloc_function(address, size, context);
+    return g_allocator_dispatch.next->realloc_function(address, size,
+                                                       alloc_token, context);
   }
 
   if (!size) {
@@ -114,23 +144,28 @@ void* ReallocFn(void* address, size_t size, void* context) {
 
   void* new_alloc = gpa->Allocate(size);
   if (!new_alloc)
-    new_alloc = g_allocator_dispatch.next->alloc_function(size, context);
+    new_alloc =
+        g_allocator_dispatch.next->alloc_function(size, alloc_token, context);
   if (!new_alloc)
     return nullptr;
 
-  memcpy(new_alloc, address, std::min(size, gpa->GetRequestedSize(address)));
+  UNSAFE_TODO(memcpy(new_alloc, address,
+                     std::min(size, gpa->GetRequestedSize(address))));
   gpa->Deallocate(address);
   return new_alloc;
 }
 
-void* ReallocUncheckedFn(void* address, size_t size, void* context) {
+void* ReallocUncheckedFn(void* address,
+                         size_t size,
+                         AllocToken alloc_token,
+                         void* context) {
   if (!address) [[unlikely]] {
-    return AllocFn(size, context);
+    return AllocFn(size, alloc_token, context);
   }
 
   if (!gpa->PointerIsMine(address)) [[likely]] {
-    return g_allocator_dispatch.next->realloc_unchecked_function(address, size,
-                                                                 context);
+    return g_allocator_dispatch.next->realloc_unchecked_function(
+        address, size, alloc_token, context);
   }
 
   if (!size) {
@@ -140,14 +175,15 @@ void* ReallocUncheckedFn(void* address, size_t size, void* context) {
 
   void* new_alloc = gpa->Allocate(size);
   if (!new_alloc) {
-    new_alloc =
-        g_allocator_dispatch.next->alloc_unchecked_function(size, context);
+    new_alloc = g_allocator_dispatch.next->alloc_unchecked_function(
+        size, alloc_token, context);
   }
   if (!new_alloc) {
     return nullptr;
   }
 
-  memcpy(new_alloc, address, std::min(size, gpa->GetRequestedSize(address)));
+  UNSAFE_TODO(memcpy(new_alloc, address,
+                     std::min(size, gpa->GetRequestedSize(address))));
   gpa->Deallocate(address);
   return new_alloc;
 }
@@ -158,6 +194,44 @@ void FreeFn(void* address, void* context) {
   }
 
   g_allocator_dispatch.next->free_function(address, context);
+}
+
+void FreeWithSizeFn(void* address, size_t size, void* context) {
+  if (gpa->PointerIsMine(address)) [[unlikely]] {
+    // TODO(vtsyrklevich): Perform this check in GuardedPageAllocator and report
+    // failed checks using the same pipeline.
+    CHECK_EQ(size, gpa->GetRequestedSize(address));
+    gpa->Deallocate(address);
+    return;
+  }
+
+  g_allocator_dispatch.next->free_with_size_function(address, size, context);
+}
+
+void FreeWithAlignmentFn(void* address, size_t alignment, void* context) {
+  if (gpa->PointerIsMine(address)) [[unlikely]] {
+    gpa->Deallocate(address);
+    return;
+  }
+
+  g_allocator_dispatch.next->free_with_alignment_function(address, alignment,
+                                                          context);
+}
+
+void FreeWithSizeAndAlignmentFn(void* address,
+                                size_t size,
+                                size_t alignment,
+                                void* context) {
+  if (gpa->PointerIsMine(address)) [[unlikely]] {
+    // TODO(vtsyrklevich): Perform this check in GuardedPageAllocator and report
+    // failed checks using the same pipeline.
+    CHECK_EQ(size, gpa->GetRequestedSize(address));
+    gpa->Deallocate(address);
+    return;
+  }
+
+  g_allocator_dispatch.next->free_with_size_and_alignment_function(
+      address, size, alignment, context);
 }
 
 size_t GetSizeEstimateFn(void* address, void* context) {
@@ -198,31 +272,18 @@ void BatchFreeFn(void** to_be_freed, unsigned num_to_be_freed, void* context) {
   // A batch_free() hook is implemented because it is imperative that we never
   // call free() with a GWP-ASan allocation.
   for (size_t i = 0; i < num_to_be_freed; i++) {
-    if (gpa->PointerIsMine(to_be_freed[i])) [[unlikely]] {
+    if (gpa->PointerIsMine(UNSAFE_TODO(to_be_freed[i]))) [[unlikely]] {
       // If this batch includes guarded allocations, call free() on all of the
       // individual allocations to ensure the guarded allocations are handled
       // correctly.
       for (size_t j = 0; j < num_to_be_freed; j++)
-        FreeFn(to_be_freed[j], context);
+        FreeFn(UNSAFE_TODO(to_be_freed[j]), context);
       return;
     }
   }
 
   g_allocator_dispatch.next->batch_free_function(to_be_freed, num_to_be_freed,
                                                  context);
-}
-
-void FreeDefiniteSizeFn(void* address, size_t size, void* context) {
-  if (gpa->PointerIsMine(address)) [[unlikely]] {
-    // TODO(vtsyrklevich): Perform this check in GuardedPageAllocator and report
-    // failed checks using the same pipeline.
-    CHECK_EQ(size, gpa->GetRequestedSize(address));
-    gpa->Deallocate(address);
-    return;
-  }
-
-  g_allocator_dispatch.next->free_definite_size_function(address, size,
-                                                         context);
 }
 
 void TryFreeDefaultFn(void* address, void* context) {
@@ -234,40 +295,45 @@ void TryFreeDefaultFn(void* address, void* context) {
   g_allocator_dispatch.next->try_free_default_function(address, context);
 }
 
-static void* AlignedMallocFn(size_t size, size_t alignment, void* context) {
-  if (sampling_state.Sample()) [[unlikely]] {
+static void* AlignedMallocFn(size_t size,
+                             size_t alignment,
+                             AllocToken alloc_token,
+                             void* context) {
+  if (sampling_state.Sample(size)) [[unlikely]] {
     if (void* allocation = gpa->Allocate(size, alignment))
       return allocation;
   }
 
-  return g_allocator_dispatch.next->aligned_malloc_function(size, alignment,
-                                                            context);
+  return g_allocator_dispatch.next->aligned_malloc_function(
+      size, alignment, alloc_token, context);
 }
 
 static void* AlignedMallocUncheckedFn(size_t size,
                                       size_t alignment,
+                                      AllocToken alloc_token,
                                       void* context) {
-  if (sampling_state.Sample()) [[unlikely]] {
+  if (sampling_state.Sample(size)) [[unlikely]] {
     if (void* allocation = gpa->Allocate(size, alignment)) {
       return allocation;
     }
   }
 
   return g_allocator_dispatch.next->aligned_malloc_unchecked_function(
-      size, alignment, context);
+      size, alignment, alloc_token, context);
 }
 
 static void* AlignedReallocFn(void* address,
                               size_t size,
                               size_t alignment,
+                              AllocToken alloc_token,
                               void* context) {
   if (!address) [[unlikely]] {
-    return AlignedMallocFn(size, alignment, context);
+    return AlignedMallocFn(size, alignment, alloc_token, context);
   }
 
   if (!gpa->PointerIsMine(address)) [[likely]] {
     return g_allocator_dispatch.next->aligned_realloc_function(
-        address, size, alignment, context);
+        address, size, alignment, alloc_token, context);
   }
 
   if (!size) {
@@ -278,11 +344,12 @@ static void* AlignedReallocFn(void* address,
   void* new_alloc = gpa->Allocate(size, alignment);
   if (!new_alloc)
     new_alloc = g_allocator_dispatch.next->aligned_malloc_function(
-        size, alignment, context);
+        size, alignment, alloc_token, context);
   if (!new_alloc)
     return nullptr;
 
-  memcpy(new_alloc, address, std::min(size, gpa->GetRequestedSize(address)));
+  UNSAFE_TODO(memcpy(new_alloc, address,
+                     std::min(size, gpa->GetRequestedSize(address))));
   gpa->Deallocate(address);
   return new_alloc;
 }
@@ -290,14 +357,15 @@ static void* AlignedReallocFn(void* address,
 static void* AlignedReallocUncheckedFn(void* address,
                                        size_t size,
                                        size_t alignment,
+                                       AllocToken alloc_token,
                                        void* context) {
   if (!address) [[unlikely]] {
-    return AlignedMallocFn(size, alignment, context);
+    return AlignedMallocFn(size, alignment, alloc_token, context);
   }
 
   if (!gpa->PointerIsMine(address)) [[likely]] {
     return g_allocator_dispatch.next->aligned_realloc_unchecked_function(
-        address, size, alignment, context);
+        address, size, alignment, alloc_token, context);
   }
 
   if (!size) {
@@ -308,13 +376,14 @@ static void* AlignedReallocUncheckedFn(void* address,
   void* new_alloc = gpa->Allocate(size, alignment);
   if (!new_alloc) {
     new_alloc = g_allocator_dispatch.next->aligned_malloc_unchecked_function(
-        size, alignment, context);
+        size, alignment, alloc_token, context);
   }
   if (!new_alloc) {
     return nullptr;
   }
 
-  memcpy(new_alloc, address, std::min(size, gpa->GetRequestedSize(address)));
+  UNSAFE_TODO(memcpy(new_alloc, address,
+                     std::min(size, gpa->GetRequestedSize(address))));
   gpa->Deallocate(address);
   return new_alloc;
 }
@@ -331,16 +400,19 @@ AllocatorDispatch g_allocator_dispatch = {
     &AllocFn,
     &AllocUncheckedFn,
     &AllocZeroInitializedFn,
+    &AllocZeroInitializedUncheckedFn,
     &AllocAlignedFn,
     &ReallocFn,
     &ReallocUncheckedFn,
     &FreeFn,
+    &FreeWithSizeFn,
+    &FreeWithAlignmentFn,
+    &FreeWithSizeAndAlignmentFn,
     &GetSizeEstimateFn,
     &GoodSizeFn,
     &ClaimedAddressFn,
     &BatchMallocFn,
     &BatchFreeFn,
-    &FreeDefiniteSizeFn,
     &TryFreeDefaultFn,
     &AlignedMallocFn,
     &AlignedMallocUncheckedFn,
@@ -357,14 +429,20 @@ GWP_ASAN_EXPORT GuardedPageAllocator& GetMallocGpaForTesting() {
   return *gpa;
 }
 
-void InstallMallocHooks(const AllocatorSettings& settings,
+bool InstallMallocHooks(const AllocatorSettings& settings,
                         GuardedPageAllocator::OutOfMemoryCallback callback) {
   static crash_reporter::CrashKeyString<24> malloc_crash_key(kMallocCrashKey);
   gpa = new GuardedPageAllocator();
-  gpa->Init(settings, std::move(callback), false);
+  if (!gpa->Init(settings, std::move(callback), false)) {
+    return false;
+  }
   malloc_crash_key.Set(gpa->GetCrashKey());
   sampling_state.Init(settings.sampling_frequency);
+  sampling_state.SetSampleSizeRestriction(settings.sampling_min_size,
+                                          settings.sampling_max_size);
+
   allocator_shim::InsertAllocatorDispatch(&g_allocator_dispatch);
+  return true;
 }
 
 }  // namespace internal

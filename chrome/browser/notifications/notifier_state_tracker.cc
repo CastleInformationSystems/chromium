@@ -9,7 +9,6 @@
 #include <memory>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/values.h"
 #include "build/build_config.h"
@@ -18,6 +17,7 @@
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "content/public/browser/permission_controller.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/permission_result.h"
 #include "extensions/buildflags/buildflags.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
@@ -69,7 +69,9 @@ bool NotifierStateTracker::IsNotifierEnabled(
     case message_center::NotifierType::WEB_PAGE:
       return profile_->GetPermissionController()
                  ->GetPermissionResultForOriginWithoutContext(
-                     blink::PermissionType::NOTIFICATIONS,
+                     content::PermissionDescriptorUtil::
+                         CreatePermissionDescriptorForPermissionType(
+                             blink::PermissionType::NOTIFICATIONS),
                      url::Origin::Create(notifier_id.url))
                  .status == blink::mojom::PermissionStatus::GRANTED;
     case message_center::NotifierType::SYSTEM_COMPONENT:
@@ -109,13 +111,13 @@ void NotifierStateTracker::SetNotifierEnabled(
 
   bool add_new_item = false;
   const char* pref_name = nullptr;
-  base::Value id;
+  std::string id;
   switch (notifier_id.type) {
     case message_center::NotifierType::APPLICATION:
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
       pref_name = prefs::kMessageCenterDisabledExtensionIds;
       add_new_item = !enabled;
-      id = base::Value(notifier_id.id);
+      id = notifier_id.id;
       FirePermissionLevelChangedEvent(notifier_id, enabled);
       break;
 #else
@@ -127,19 +129,20 @@ void NotifierStateTracker::SetNotifierEnabled(
   DCHECK(pref_name != nullptr);
 
   ScopedListPrefUpdate update(profile_->GetPrefs(), pref_name);
-  base::Value::List& update_list = update.Get();
+  base::ListValue& update_list = update.Get();
   if (add_new_item) {
-    if (!base::Contains(update_list, id))
-      update_list.Append(std::move(id));
+    if (!update_list.contains(id)) {
+      update_list.Append(id);
+    }
   } else {
-    update_list.EraseValue(id);
+    update_list.EraseValue(base::Value(id));
   }
 }
 
 void NotifierStateTracker::OnStringListPrefChanged(
     const char* pref_name, std::set<std::string>* ids_field) {
   ids_field->clear();
-  const base::Value::List& pref_list = profile_->GetPrefs()->GetList(pref_name);
+  const base::ListValue& pref_list = profile_->GetPrefs()->GetList(pref_name);
   for (size_t i = 0; i < pref_list.size(); ++i) {
     const std::string* element = pref_list[i].GetIfString();
     if (element && !element->empty())
@@ -175,7 +178,7 @@ void NotifierStateTracker::FirePermissionLevelChangedEvent(
   extensions::api::notifications::PermissionLevel permission =
       enabled ? extensions::api::notifications::PermissionLevel::kGranted
               : extensions::api::notifications::PermissionLevel::kDenied;
-  base::Value::List args;
+  base::ListValue args;
   args.Append(extensions::api::notifications::ToString(permission));
   auto event = std::make_unique<extensions::Event>(
       extensions::events::NOTIFICATIONS_ON_PERMISSION_LEVEL_CHANGED,

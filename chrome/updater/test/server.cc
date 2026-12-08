@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -50,16 +52,16 @@ std::string SerializeRequest(HttpRequest& request) {
 
 }  // namespace
 
-ScopedServer::ScopedServer() {
-  test_server_->RegisterRequestHandler(base::BindRepeating(
+ScopedServer::ScopedServer(scoped_refptr<IntegrationTestCommands> commands) {
+  test_server_.RegisterRequestHandler(base::BindRepeating(
       &ScopedServer::HandleRequest, base::Unretained(this)));
-  EXPECT_TRUE((test_server_handle_ = test_server_->StartAndReturnHandle()));
-}
-
-ScopedServer::ScopedServer(
-    scoped_refptr<IntegrationTestCommands> integration_test_commands)
-    : ScopedServer() {
-  ConfigureTestMode(integration_test_commands.get());
+  EXPECT_TRUE((test_server_handle_ = test_server_.StartAndReturnHandle()));
+  CHECK(commands);
+  commands->EnterTestMode(update_url(), crash_upload_url(),
+                          /*app_logo_url=*/{},
+                          /*event_logging_url=*/{}, base::Minutes(5),
+                          base::Seconds(2), base::Seconds(10),
+                          /*event_logging_permission_provider=*/std::nullopt);
 }
 
 ScopedServer::~ScopedServer() {
@@ -73,18 +75,23 @@ ScopedServer::~ScopedServer() {
   }
 }
 
-void ScopedServer::ConfigureTestMode(IntegrationTestCommands* commands) {
-  CHECK(commands);
-  commands->EnterTestMode(update_url(), crash_upload_url(),
-                          device_management_url(), {}, base::Minutes(5),
-                          base::Seconds(2), base::Seconds(10));
-}
-
 void ScopedServer::ExpectOnce(request::MatcherGroup request_matcher_group,
                               const std::string& response_body,
                               net::HttpStatusCode http_status_code) {
   request_matcher_groups_.push_back(std::move(request_matcher_group));
-  responses_.push_back(std::make_pair(http_status_code, response_body));
+  responses_.emplace_back(
+      http_status_code,
+      base::BindRepeating([](const std::string& response_body,
+                             bool v4) { return response_body; },
+                          response_body));
+}
+
+void ScopedServer::ExpectOnce(
+    request::MatcherGroup request_matcher_group,
+    base::RepeatingCallback<std::string(bool)> response_body_provider,
+    net::HttpStatusCode http_status_code) {
+  request_matcher_groups_.push_back(std::move(request_matcher_group));
+  responses_.emplace_back(http_status_code, response_body_provider);
 }
 
 std::unique_ptr<net::test_server::HttpResponse> ScopedServer::HandleRequest(
@@ -115,7 +122,10 @@ std::unique_ptr<net::test_server::HttpResponse> ScopedServer::HandleRequest(
     response.reset(new net::test_server::DelayedHttpResponse(download_delay_));
   }
 
-  const auto& [response_code, response_body] = responses_.front();
+  const auto& [response_code, response_body_provider] = responses_.front();
+  const std::string response_body =
+      response_body_provider.Run(re2::RE2::PartialMatch(
+          request.decoded_content, "\"protocol\": *\"4\\.0\""));
   response->set_code(response_code);
   if (base::StartsWith(request.relative_url, device_management_path())) {
     response->set_content_type("application/x-protobuf");

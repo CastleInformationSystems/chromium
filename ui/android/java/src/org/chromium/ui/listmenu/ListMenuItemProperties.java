@@ -5,8 +5,11 @@
 package org.chromium.ui.listmenu;
 
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
 import android.view.View;
+
+import androidx.annotation.DrawableRes;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -26,18 +29,50 @@ public class ListMenuItemProperties {
     // TODO(crbug.com/40738791): Consider passing menu item title through TITLE property instead of
     // TITLE_ID.
     public static final WritableIntPropertyKey TITLE_ID = new WritableIntPropertyKey();
-    public static final WritableObjectPropertyKey<String> TITLE = new WritableObjectPropertyKey<>();
+    public static final WritableObjectPropertyKey<CharSequence> TITLE =
+            new WritableObjectPropertyKey<>();
+    public static final WritableObjectPropertyKey<CharSequence> SUBTITLE =
+            new WritableObjectPropertyKey<>();
+    public static final ReadableBooleanPropertyKey IS_SUBTITLE_ELLIPSIZED_AT_END =
+            new ReadableBooleanPropertyKey();
+
     // A11y content description of menu item
     public static final WritableObjectPropertyKey<@Nullable String> CONTENT_DESCRIPTION =
             new WritableObjectPropertyKey<>();
+
+    // Mouse hover tooltip text
+    public static final WritableObjectPropertyKey<@Nullable String> TOOLTIP =
+            new WritableObjectPropertyKey<>();
+
+    /**
+     * The {@link DrawableRes} ID of the start icon. Mutually exclusive from {@code
+     * START_ICON_DRAWABLE} and {@code START_ICON_BITMAP}.
+     */
     public static final WritableIntPropertyKey START_ICON_ID = new WritableIntPropertyKey();
+
+    /**
+     * The {@link Drawable} for the start icon. Mutually exclusive from {@code START_ICON_ID} and
+     * {@code START_ICON_BITMAP}.
+     */
     public static final WritableObjectPropertyKey<@Nullable Drawable> START_ICON_DRAWABLE =
             new WritableObjectPropertyKey<>();
+
+    /**
+     * The {@link Bitmap} for the start icon. Mutually exclusive from {@code START_ICON_ID} and
+     * {@code START_ICON_DRAWABLE}.
+     */
+    public static final WritableObjectPropertyKey<@Nullable Bitmap> START_ICON_BITMAP =
+            new WritableObjectPropertyKey<>();
+
     public static final WritableIntPropertyKey END_ICON_ID = new WritableIntPropertyKey();
     public static final WritableIntPropertyKey GROUP_ID = new WritableIntPropertyKey();
     public static final WritableIntPropertyKey MENU_ITEM_ID = new WritableIntPropertyKey();
     public static final WritableObjectPropertyKey<View.@Nullable OnClickListener> CLICK_LISTENER =
             new WritableObjectPropertyKey<>();
+    public static final WritableObjectPropertyKey<View.@Nullable OnHoverListener> HOVER_LISTENER =
+            new WritableObjectPropertyKey<>();
+    public static final WritableBooleanPropertyKey IS_HIGHLIGHTED =
+            new WritableBooleanPropertyKey();
     public static final WritableObjectPropertyKey<@Nullable Intent> INTENT =
             new WritableObjectPropertyKey<>();
     public static final WritableBooleanPropertyKey ENABLED = new WritableBooleanPropertyKey();
@@ -49,21 +84,38 @@ public class ListMenuItemProperties {
     public static final ReadableBooleanPropertyKey KEEP_START_ICON_SPACING_WHEN_HIDDEN =
             new ReadableBooleanPropertyKey();
 
+    public static final WritableObjectPropertyKey<View.OnKeyListener> KEY_LISTENER =
+            new WritableObjectPropertyKey<>();
+
+    public static final WritableObjectPropertyKey<View.OnTouchListener> TOUCH_LISTENER =
+            new WritableObjectPropertyKey<>();
+
+    public static final WritableIntPropertyKey ORDER = new WritableIntPropertyKey();
+
     public static final PropertyKey[] ALL_KEYS = {
         TITLE_ID,
         TITLE,
+        SUBTITLE,
+        IS_SUBTITLE_ELLIPSIZED_AT_END,
         CONTENT_DESCRIPTION,
+        TOOLTIP,
         START_ICON_ID,
         START_ICON_DRAWABLE,
+        START_ICON_BITMAP,
         END_ICON_ID,
         GROUP_ID,
         MENU_ITEM_ID,
         CLICK_LISTENER,
+        HOVER_LISTENER,
+        IS_HIGHLIGHTED,
         INTENT,
         ENABLED,
         ICON_TINT_COLOR_STATE_LIST_ID,
         TEXT_APPEARANCE_ID,
         IS_TEXT_ELLIPSIZED_AT_END,
-        KEEP_START_ICON_SPACING_WHEN_HIDDEN
+        KEEP_START_ICON_SPACING_WHEN_HIDDEN,
+        KEY_LISTENER,
+        TOUCH_LISTENER,
+        ORDER
     };
 }

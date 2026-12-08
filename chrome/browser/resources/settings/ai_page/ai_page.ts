@@ -2,33 +2,30 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import '../settings_page/settings_animated_pages.js';
-import '../settings_page/settings_subpage.js';
+import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
+import '../settings_page/settings_section.js';
 
 import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
+import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
 import {OpenWindowProxyImpl} from 'chrome://resources/js/open_window_proxy.js';
 import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 
-import {EntityDataManagerProxyImpl} from '../autofill_page/entity_data_manager_proxy.js';
-import {BaseMixin} from '../base_mixin.js';
 import {loadTimeData} from '../i18n_setup.js';
 import type {MetricsBrowserProxy} from '../metrics_browser_proxy.js';
 import {AiPageInteractions, MetricsBrowserProxyImpl} from '../metrics_browser_proxy.js';
 import {routes} from '../route.js';
 import {Router} from '../router.js';
+import {SettingsViewMixin} from '../settings_page/settings_view_mixin.js';
+
+import '../controls/settings_toggle_button.js';
+// JATTER(omnibox-ask): "Pressing Enter in the address bar".
+import '../controls/collapse_radio_button.js';
+import '../controls/settings_radio_group.js';
 
 import {getTemplate} from './ai_page.html.js';
 import {FeatureOptInState, SettingsAiPageFeaturePrefName} from './constants.js';
 
-export interface SettingsAiPageElement {
-  $: {
-    historySearchRow: HTMLElement,
-  };
-}
-
-// BaseMixin is needed to populate the associatedControl field for search in
-// subpages, see crbug.com/378927854.
-const SettingsAiPageElementBase = PrefsMixin(BaseMixin(PolymerElement));
+const SettingsAiPageElementBase = SettingsViewMixin(PrefsMixin(PolymerElement));
 export class SettingsAiPageElement extends SettingsAiPageElementBase {
   static get is() {
     return 'settings-ai-page';
@@ -40,24 +37,9 @@ export class SettingsAiPageElement extends SettingsAiPageElementBase {
 
   static get properties() {
     return {
-      enableAiSettingsPageRefresh_: {
-        type: Boolean,
-        value: () => loadTimeData.getBoolean('enableAiSettingsPageRefresh'),
-      },
-
-      showAutofillAIControl_: {
-        type: Boolean,
-        value: false,
-      },
-
       showComposeControl_: {
         type: Boolean,
         value: () => loadTimeData.getBoolean('showComposeControl'),
-      },
-
-      showCompareControl_: {
-        type: Boolean,
-        value: () => loadTimeData.getBoolean('showCompareControl'),
       },
 
       showHistorySearchControl_: {
@@ -75,81 +57,41 @@ export class SettingsAiPageElement extends SettingsAiPageElementBase {
         value: () => loadTimeData.getBoolean('showPasswordChangeControl'),
       },
 
-      focusConfig_: {
-        type: Object,
-        value() {
-          const map = new Map();
-
-          if (routes.HISTORY_SEARCH) {
-            map.set(routes.HISTORY_SEARCH.path, '#historySearchRowV2');
-          }
-
-          if (routes.COMPARE) {
-            map.set(routes.COMPARE.path, '#compareRowV2');
-          }
-
-          if (routes.OFFER_WRITING_HELP) {
-            map.set(routes.OFFER_WRITING_HELP.path, '#composeRowV2');
-          }
-
-          if (routes.AI_TAB_ORGANIZATION) {
-            map.set(routes.AI_TAB_ORGANIZATION.path, '#tabOrganizationRowV2');
-          }
-
-          if (routes.AUTOFILL_AI) {
-            map.set(routes.AUTOFILL_AI.path, '#autofillAiRowV2');
-          }
-
-          return map;
-        },
-      },
-
-      historySearchRowSublabel_: {
-        type: String,
-        value: () => {
-          return loadTimeData.getBoolean(
-                     'historyEmbeddingsAnswersFeatureEnabled') ?
-              loadTimeData.getString('historySearchAnswersSettingSublabel') :
-              loadTimeData.getString('historySearchSettingSublabel');
-        },
+      // JATTER(omnibox-ask): on while Ask Jatter is in the omnibox.
+      showJatterOmniboxEnterDefault_: {
+        type: Boolean,
+        value: () => loadTimeData.getBoolean('showJatterOmniboxEnterDefault'),
       },
     };
   }
 
-  private enableAiSettingsPageRefresh_: boolean;
-  private showAutofillAIControl_: boolean;
-  private showComposeControl_: boolean;
-  private showCompareControl_: boolean;
-  private showHistorySearchControl_: boolean;
-  private showTabOrganizationControl_: boolean;
-  private showPasswordChangeControl_: boolean;
-  private numericUncheckedValues_: FeatureOptInState[];
+  declare private showComposeControl_: boolean;
+  declare private showHistorySearchControl_: boolean;
+  declare private showTabOrganizationControl_: boolean;
+  declare private showPasswordChangeControl_: boolean;
+  // JATTER(omnibox-ask)
+  declare private showJatterOmniboxEnterDefault_: boolean;
+
   private shouldRecordMetrics_: boolean = true;
   private metricsBrowserProxy_: MetricsBrowserProxy =
       MetricsBrowserProxyImpl.getInstance();
 
-  override async connectedCallback() {
+  override connectedCallback() {
     super.connectedCallback();
-    await this.setShowAutofillAiControl_();
     this.maybeLogVisibilityMetrics_();
   }
 
   private maybeLogVisibilityMetrics_() {
     // Only record metrics when the user first navigates to the main AI page.
-    if (!this.shouldRecordMetrics_ || !this.enableAiSettingsPageRefresh_ ||
+    if (!this.shouldRecordMetrics_ ||
         Router.getInstance().getCurrentRoute() !== routes.AI) {
       return;
     }
     this.shouldRecordMetrics_ = false;
 
     this.metricsBrowserProxy_.recordBooleanHistogram(
-        'Settings.AiPage.ElementVisibility.AutofillAI',
-        this.showAutofillAIControl_);
-    this.metricsBrowserProxy_.recordBooleanHistogram(
         'Settings.AiPage.ElementVisibility.HistorySearch',
         this.showHistorySearchControl_);
-    this.metricsBrowserProxy_.recordBooleanHistogram(
-        'Settings.AiPage.ElementVisibility.Compare', this.showCompareControl_);
     this.metricsBrowserProxy_.recordBooleanHistogram(
         'Settings.AiPage.ElementVisibility.Compose', this.showComposeControl_);
     this.metricsBrowserProxy_.recordBooleanHistogram(
@@ -160,55 +102,13 @@ export class SettingsAiPageElement extends SettingsAiPageElementBase {
         this.showPasswordChangeControl_);
   }
 
-  private async setShowAutofillAiControl_() {
-    if (loadTimeData.valueExists('showAiSettingsForTesting') &&
-        loadTimeData.getBoolean('showAiSettingsForTesting')) {
-      this.showAutofillAIControl_ = true;
-      return;
-    }
-
-    if (!loadTimeData.getBoolean('autofillAiFeatureEnabled')) {
-      this.showAutofillAIControl_ = false;
-      return;
-    }
-
-    // Display the Autofill Ai row only if the user is eligible or if they have
-    // data saved.
-    // TODO(crbug.com/393318914): Allow the Ai page to be shown if autofill Ai
-    // is the only entry on the page.
-    this.showAutofillAIControl_ =
-        loadTimeData.getBoolean('userEligibleForAutofillAi') ||
-        (await EntityDataManagerProxyImpl.getInstance().loadEntityInstances())
-                .length > 0;
-  }
-
   private onHistorySearchRowClick_() {
-    if (this.enableAiSettingsPageRefresh_) {
-      this.recordInteractionMetrics_(
-          AiPageInteractions.HISTORY_SEARCH_CLICK,
-          'Settings.AiPage.HistorySearchEntryPointClick');
-    }
+    this.recordInteractionMetrics_(
+        AiPageInteractions.HISTORY_SEARCH_CLICK,
+        'Settings.AiPage.HistorySearchEntryPointClick');
 
     const router = Router.getInstance();
     router.navigateTo(router.getRoutes().HISTORY_SEARCH);
-  }
-
-  private onAutofillAiRowClick_() {
-    this.recordInteractionMetrics_(
-        AiPageInteractions.AUTOFILL_AI_CLICK,
-        'Settings.AiPage.AutofillAIEntryPointClick');
-
-    const router = Router.getInstance();
-    router.navigateTo(router.getRoutes().AUTOFILL_AI);
-  }
-
-  private onCompareRowClick_() {
-    this.recordInteractionMetrics_(
-        AiPageInteractions.COMPARE_CLICK,
-        'Settings.AiPage.CompareEntryPointClick');
-
-    const router = Router.getInstance();
-    router.navigateTo(router.getRoutes().COMPARE);
   }
 
   private onComposeRowClick_() {
@@ -256,6 +156,60 @@ export class SettingsAiPageElement extends SettingsAiPageElementBase {
     return isAnswersEnabled ?
         loadTimeData.getString('historySearchWithAnswersSublabelOff') :
         loadTimeData.getString('historySearchSublabelOff');
+  }
+
+  // SettingsViewMixin implementation.
+  override getFocusConfig() {
+    const map = new Map();
+
+    if (routes.HISTORY_SEARCH) {
+      map.set(routes.HISTORY_SEARCH.path, '#historySearchRowV2');
+    }
+
+    if (routes.OFFER_WRITING_HELP) {
+      map.set(routes.OFFER_WRITING_HELP.path, '#composeRowV2');
+    }
+
+    if (routes.AI_TAB_ORGANIZATION) {
+      map.set(routes.AI_TAB_ORGANIZATION.path, '#tabOrganizationRowV2');
+    }
+
+    return map;
+  }
+
+  // SettingsViewMixin implementation.
+  override getAssociatedControlFor(childViewId: string): HTMLElement {
+    const ids = [
+      'compose',
+      'historySearch',
+      'tabOrganization',
+    ];
+    assert(ids.includes(childViewId));
+
+    let triggerId: string|null = null;
+    switch (childViewId) {
+      case 'compose':
+        assert(this.showComposeControl_);
+        triggerId = 'composeRowV2';
+        break;
+      case 'historySearch':
+        assert(this.showHistorySearchControl_);
+        triggerId = 'historySearchRowV2';
+        break;
+      case 'tabOrganization':
+        assert(this.showTabOrganizationControl_);
+        triggerId = 'tabOrganizationRowV2';
+        break;
+      default:
+        assertNotReached();
+    }
+
+    assert(triggerId);
+
+    const control =
+        this.shadowRoot!.querySelector<HTMLElement>(`#${triggerId}`);
+    assert(control);
+    return control;
   }
 }
 

@@ -9,6 +9,7 @@
 #include "base/notreached.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/commerce/shopping_service_factory.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -27,7 +28,9 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/url_database.h"
 #include "components/offline_pages/buildflags/buildflags.h"
+#include "components/os_crypt/async/browser/os_crypt_async.h"
 #include "components/power_bookmarks/core/suggested_save_location_provider.h"
+#include "components/signin/public/base/persistent_repeating_timer.h"
 #include "components/sync/base/features.h"
 #include "components/sync_bookmarks/bookmark_model_view.h"
 #include "components/sync_bookmarks/bookmark_sync_service.h"
@@ -36,6 +39,11 @@
 #if BUILDFLAG(ENABLE_OFFLINE_PAGES)
 #include "chrome/browser/offline_pages/offline_page_bookmark_observer.h"
 #endif
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/bookmarks/bookmark_merged_surface_service.h"
+#include "chrome/browser/bookmarks/bookmark_merged_surface_service_factory.h"
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 namespace {
 
@@ -106,8 +114,9 @@ ChromeBookmarkClient::~ChromeBookmarkClient() {
 
 void ChromeBookmarkClient::Init(bookmarks::BookmarkModel* model) {
   BookmarkClientBase::Init(model);
-  if (managed_bookmark_service_)
+  if (managed_bookmark_service_) {
     managed_bookmark_service_->BookmarkModelCreated(model);
+  }
   model_ = model;
 
   shopping_save_location_provider_ =
@@ -123,6 +132,23 @@ void ChromeBookmarkClient::Init(bookmarks::BookmarkModel* model) {
       offline_page_observer_.get());
   model_observation_->Observe(model);
 #endif
+
+#if !BUILDFLAG(IS_ANDROID)
+  // Ensure `BookmarkMergedSurfaceService` is created all the time when
+  // `BookmarkModel` is created and before the `BookmarkModel` completes loading
+  // to catch if `ids_reassigned`. Posting a task is required as
+  // `BookmarkMergedSurfaceServiceFactory` will invoke the factory for the
+  // `BookmarkModel`.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<Profile> profile) {
+            if (profile) {
+              BookmarkMergedSurfaceServiceFactory::GetForProfile(profile.get());
+            }
+          },
+          profile_->GetWeakPtr()));
+#endif  // !BUILDFLAG(IS_ANDROID)
 }
 
 base::CancelableTaskTracker::TaskId
@@ -147,8 +173,9 @@ void ChromeBookmarkClient::GetTypedCountForUrls(
           profile_, ServiceAccessType::EXPLICIT_ACCESS);
   history::URLDatabase* url_db =
       history_service ? history_service->InMemoryDatabase() : nullptr;
-  if (!url_db)
+  if (!url_db) {
     return;
+  }
 
   for (auto& url_typed_count_pair : *url_typed_count_map) {
     // The in-memory URLDatabase might not cache all URLRows, but it
@@ -156,15 +183,17 @@ void ChromeBookmarkClient::GetTypedCountForUrls(
     // fetch the URLRow, it is safe to assume that its `typed_count` is 0.
     history::URLRow url_row;
     const GURL* url = url_typed_count_pair.first;
-    if (url && url_db->GetRowForURL(*url, &url_row))
+    if (url && url_db->GetRowForURL(*url, &url_row)) {
       url_typed_count_pair.second = url_row.typed_count();
+    }
   }
 }
 
 bookmarks::LoadManagedNodeCallback
 ChromeBookmarkClient::GetLoadManagedNodeCallback() {
-  if (!managed_bookmark_service_)
+  if (!managed_bookmark_service_) {
     return bookmarks::LoadManagedNodeCallback();
+  }
 
   return managed_bookmark_service_->GetLoadManagedNodeCallback();
 }
@@ -230,4 +259,23 @@ void ChromeBookmarkClient::OnBookmarkNodeRemovedUndoable(
     std::unique_ptr<bookmarks::BookmarkNode> node) {
   bookmark_undo_service_->AddUndoEntryForRemovedNode(parent, index,
                                                      std::move(node));
+}
+
+void ChromeBookmarkClient::SchedulePersistentTimerForDailyMetrics(
+    base::RepeatingClosure metrics_callback) {
+  if (PrefService* prefs = profile_->GetPrefs()) {
+    // Periodically records the metrics for local and/or account bookmarks
+    // availability in permanent nodes.
+    repeating_timer_ = std::make_unique<signin::PersistentRepeatingTimer>(
+        prefs, bookmarks::prefs::kBookmarkStorageComputationLastUpdatePref,
+        base::Hours(24), metrics_callback);
+    repeating_timer_->Start();
+  }
+}
+
+void ChromeBookmarkClient::GetEncryptor(
+    base::OnceCallback<void(os_crypt_async::Encryptor encryptor)> callback) {
+  CHECK(g_browser_process);
+  CHECK(g_browser_process->os_crypt_async());
+  g_browser_process->os_crypt_async()->GetInstance(std::move(callback));
 }

@@ -35,7 +35,7 @@ class TrustSafetySentimentServiceBrowserTest : public InProcessBrowserTest {
  public:
   TrustSafetySentimentServiceBrowserTest() {
     feature_list_.InitAndEnableFeatureWithParameters(
-        features::kTrustSafetySentimentSurvey,
+        features::kTrustSafetySentimentSurveyV2,
         {{"trusted-surface-probability", "1.0"}});
   }
 
@@ -108,8 +108,8 @@ IN_PROC_BROWSER_TEST_F(TrustSafetySentimentServiceBrowserTest,
   SurveyBitsData expected_product_specific_data = {
       {"Interacted with Page Info", false}};
   EXPECT_CALL(*mock_hats_service_,
-              LaunchSurvey(kHatsSurveyTriggerTrustSafetyTrustedSurface, _, _,
-                           expected_product_specific_data, _));
+              LaunchSurvey(kHatsSurveyTriggerTrustSafetyV2TrustedSurface, _, _,
+                           expected_product_specific_data, _, _, _));
   {
     base::subtle::ScopedTimeClockOverrides override(
         []() {
@@ -152,8 +152,8 @@ IN_PROC_BROWSER_TEST_F(TrustSafetySentimentServiceBrowserTest,
   SurveyBitsData expected_product_specific_data = {
       {"Interacted with Page Info", true}};
   EXPECT_CALL(*mock_hats_service_,
-              LaunchSurvey(kHatsSurveyTriggerTrustSafetyTrustedSurface, _, _,
-                           expected_product_specific_data, _));
+              LaunchSurvey(kHatsSurveyTriggerTrustSafetyV2TrustedSurface, _, _,
+                           expected_product_specific_data, _, _, _));
 
   {
     base::subtle::ScopedTimeClockOverrides override(

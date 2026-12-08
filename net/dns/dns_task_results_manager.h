@@ -9,6 +9,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -21,7 +22,6 @@
 #include "net/dns/public/dns_query_type.h"
 #include "net/dns/public/host_resolver_results.h"
 #include "net/log/net_log_with_source.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "url/scheme_host_port.h"
 
 namespace net {
@@ -107,6 +107,9 @@ class NET_EXPORT_PRIVATE DnsTaskResultsManager {
   std::vector<ServiceEndpoint> current_endpoints_;
 
   bool is_metadata_ready_ = false;
+
+  // True when the AAAA DNS transaction completes (including NODATA / empty
+  // results).
   bool aaaa_response_received_ = false;
 
   std::set<std::string> aliases_;
@@ -116,6 +119,10 @@ class NET_EXPORT_PRIVATE DnsTaskResultsManager {
 
   base::TimeTicks resolution_delay_start_time_;
   base::OneShotTimer resolution_delay_timer_;
+
+  // True when the AAAA resolution delay timer times out, meaning we stop
+  // waiting for an AAAA response and allow intermediate endpoint updates.
+  bool aaaa_resolution_delay_timed_out_ = false;
 };
 
 }  // namespace net

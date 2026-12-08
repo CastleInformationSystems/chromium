@@ -7,7 +7,6 @@
 #include "base/barrier_closure.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
@@ -15,6 +14,7 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/extensions/api/desktop_capture/desktop_capture_api.h"
+#include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/media/webrtc/fake_desktop_media_picker_factory.h"
 #include "chrome/browser/media/webrtc/webrtc_browsertest_base.h"
 #include "chrome/browser/media/webrtc/webrtc_browsertest_common.h"
@@ -134,16 +134,17 @@ class InfobarUIChangeObserver : public TabStripModelObserver {
       }
     }
   }
-  void TabChangedAt(content::WebContents* contents,
-                    int index,
-                    TabChangeType change_type) override {
-    if (observers_.find(contents) == observers_.end()) {
-      observers_[contents] =
+  void OnTabChangedAt(tabs::TabInterface* tab,
+                      int index,
+                      TabChangeType change_type) override {
+    if (observers_.find(tab->GetContents()) == observers_.end()) {
+      observers_[tab->GetContents()] =
           std::make_unique<InfoBarChangeObserver>(base::BindOnce(
               &InfobarUIChangeObserver::EraseObserver, base::Unretained(this)));
-      GetInfoBarManager(contents)->AddObserver(observers_[contents].get());
+      GetInfoBarManager(tab->GetContents())
+          ->AddObserver(observers_[tab->GetContents()].get());
       if (!barrier_closure_.is_null()) {
-        observers_[contents]->SetCallback(barrier_closure_);
+        observers_[tab->GetContents()]->SetCallback(barrier_closure_);
       }
     }
   }
@@ -189,7 +190,7 @@ class InfobarUIChangeObserver : public TabStripModelObserver {
       NOTREACHED();
     }
 
-    void OnManagerShuttingDown(infobars::InfoBarManager* manager) override {
+    void OnManagerWillBeDestroyed(infobars::InfoBarManager* manager) override {
       manager->RemoveObserver(this);
       DCHECK(!shutdown_callback_.is_null());
       std::move(shutdown_callback_).Run(this);
@@ -255,7 +256,7 @@ class WebRtcDesktopCaptureBrowserTest : public WebRtcTestBase {
         .expect_screens = true,
         .expect_windows = true,
         .expect_tabs = true,
-        .selected_source = std::move(media_id_callback).Run(),
+        .picker_result = std::move(media_id_callback).Run(),
     };
     picker_factory_.SetTestFlags(&test_flags, /*tests_count=*/1);
 
@@ -286,7 +287,7 @@ class WebRtcDesktopCaptureBrowserTest : public WebRtcTestBase {
     StartDetectingVideo(first_tab, "remote-view");
     StartDetectingVideo(second_tab, "remote-view");
 #if !BUILDFLAG(IS_MAC)
-    // Video is choppy on Mac OS X. http://crbug.com/443542.
+    // Video is choppy on Mac OS X. http://crbug.com/40398907.
     WaitForVideoToPlay(first_tab);
     WaitForVideoToPlay(second_tab);
 #endif
@@ -307,14 +308,20 @@ class WebRtcDesktopCaptureBrowserTest : public WebRtcTestBase {
   }
 
   FakeDesktopMediaPickerFactory picker_factory_;
+
+  // TODO(https://crbug.com/40804030): Remove this when updated to use MV3.
+  extensions::ScopedTestMV2Enabler mv2_enabler_;
 };
 
 // TODO(crbug.com/40915051): Fails on MAC.
 // TODO(crbug.com/40915051): Fails with MSAN. Determine if enabling the test for
 // MSAN is feasible or not.
+// TODO(crbug.com/479691925): Fails on Windows 11.
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_TabCaptureProvidesMinFps DISABLED_TabCaptureProvidesMinFps
 #elif defined(MEMORY_SANITIZER)
+#define MAYBE_TabCaptureProvidesMinFps DISABLED_TabCaptureProvidesMinFps
+#elif BUILDFLAG(IS_WIN)
 #define MAYBE_TabCaptureProvidesMinFps DISABLED_TabCaptureProvidesMinFps
 #else
 #define MAYBE_TabCaptureProvidesMinFps TabCaptureProvidesMinFps

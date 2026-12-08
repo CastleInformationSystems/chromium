@@ -4,13 +4,16 @@
 
 #include "chrome/browser/ash/policy/skyvault/policy_utils.h"
 
+#include <optional>
+
 #include "ash/constants/ash_pref_names.h"
 #include "base/check_is_test.h"
+#include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
+#include "base/time/time.h"
 #include "chrome/browser/ash/policy/skyvault/file_location_utils.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/download/download_dir_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
@@ -20,8 +23,10 @@ namespace policy::local_user_files {
 
 namespace {
 
-FileSaveDestination GetDestinationForPref(Profile* profile,
-                                          const std::string& pref_name) {
+FileSaveDestination GetDestinationForPref(
+    Profile* profile,
+    const std::string& pref_name,
+    FileSaveDestination fallback = FileSaveDestination::kDownloads) {
   DCHECK(profile);
   auto* pref = profile->GetPrefs()->FindPreference(pref_name);
   if (!pref || !pref->GetValue() || !pref->IsManaged()) {
@@ -38,13 +43,17 @@ FileSaveDestination GetDestinationForPref(Profile* profile,
     return FileSaveDestination::kOneDrive;
   }
 
-  return FileSaveDestination::kDownloads;
+  return fallback;
 }
 
 }  // namespace
 
 constexpr char kGoogleDrivePolicyVariableName[] = "${google_drive}";
 constexpr char kOneDrivePolicyVariableName[] = "${microsoft_onedrive}";
+
+constexpr char kMigrationDestinationGoogleDrive[] = "google_drive";
+constexpr char kMigrationDestinationOneDrive[] = "microsoft_onedrive";
+constexpr char kMigrationDestinationDelete[] = "delete";
 
 bool LocalUserFilesAllowed() {
   // If the flag is disabled, ignore the policy value and allow local storage.
@@ -57,25 +66,34 @@ bool LocalUserFilesAllowed() {
     return true;
   }
   return g_browser_process->local_state()->GetBoolean(
-      prefs::kLocalUserFilesAllowed);
+      ash::prefs::kLocalUserFilesAllowed);
 }
 
-CloudProvider GetMigrationDestination() {
+MigrationDestination GetMigrationDestination() {
   if (!base::FeatureList::IsEnabled(features::kSkyVault) ||
       !base::FeatureList::IsEnabled(features::kSkyVaultV2)) {
-    return CloudProvider::kNotSpecified;
+    return MigrationDestination::kNotSpecified;
   }
 
   const std::string destination = g_browser_process->local_state()->GetString(
-      prefs::kLocalUserFilesMigrationDestination);
+      ash::prefs::kLocalUserFilesMigrationDestination);
 
-  if (destination == download_dir_util::kLocationGoogleDrive) {
-    return CloudProvider::kGoogleDrive;
+  if (destination == kMigrationDestinationGoogleDrive) {
+    return MigrationDestination::kGoogleDrive;
   }
-  if (destination == download_dir_util::kLocationOneDrive) {
-    return CloudProvider::kOneDrive;
+  if (destination == kMigrationDestinationOneDrive) {
+    return MigrationDestination::kOneDrive;
   }
-  return CloudProvider::kNotSpecified;
+  if (base::FeatureList::IsEnabled(features::kSkyVaultV3) &&
+      destination == kMigrationDestinationDelete) {
+    return MigrationDestination::kDelete;
+  }
+  return MigrationDestination::kNotSpecified;
+}
+
+bool IsCloudDestination(MigrationDestination destination) {
+  return destination == MigrationDestination::kGoogleDrive ||
+         destination == MigrationDestination::kOneDrive;
 }
 
 FileSaveDestination GetDownloadsDestination(Profile* profile) {
@@ -86,6 +104,11 @@ FileSaveDestination GetScreenCaptureDestination(Profile* profile) {
   return GetDestinationForPref(profile, ash::prefs::kCaptureModePolicySavePath);
 }
 
+FileSaveDestination GetCameraDestination(Profile* profile) {
+  return GetDestinationForPref(profile, ash::prefs::kCameraSaveLocation,
+                               FileSaveDestination::kNotSpecified);
+}
+
 bool DownloadToTemp(Profile* profile) {
   return base::FeatureList::IsEnabled(features::kSkyVault) &&
          GetDownloadsDestination(profile) == FileSaveDestination::kOneDrive;
@@ -93,6 +116,20 @@ bool DownloadToTemp(Profile* profile) {
 
 base::FilePath GetMyFilesPath(Profile* profile) {
   return profile->GetPath().Append("MyFiles");
+}
+
+std::optional<base::Time> GetMigrationStartTime(Profile* profile) {
+  if (!base::FeatureList::IsEnabled(features::kSkyVaultV3)) {
+    return std::nullopt;
+  }
+  PrefService* pref_service = profile->GetPrefs();
+  base::Time scheduled_start_time =
+      pref_service->GetTime(prefs::kSkyVaultMigrationScheduledStartTime);
+  if (scheduled_start_time.is_null()) {
+    LOG(ERROR) << "Migration/deletion start time cannot be determined.";
+    return std::nullopt;
+  }
+  return scheduled_start_time;
 }
 
 }  // namespace policy::local_user_files

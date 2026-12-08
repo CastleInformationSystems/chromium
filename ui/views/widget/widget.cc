@@ -18,9 +18,9 @@
 #include "base/observer_list.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/current_thread.h"
-#include "base/trace_event/base_tracing.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/platform/ax_platform.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/default_style.h"
@@ -43,13 +43,15 @@
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/image/image_skia.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
+#include "ui/views/accessibility/tree/widget_ax_manager.h"
+#include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/menu/menu_controller.h"
 #include "ui/views/drag_controller.h"
 #include "ui/views/event_monitor.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/focus/focus_manager_factory.h"
-#include "ui/views/focus/widget_focus_manager.h"
+#include "ui/views/focus/native_view_focus_manager.h"
 #include "ui/views/views_delegate.h"
 #include "ui/views/widget/any_widget_observer_singleton.h"
 #include "ui/views/widget/native_widget_private.h"
@@ -58,9 +60,9 @@
 #include "ui/views/widget/tooltip_manager.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/views/widget/widget_deletion_observer.h"
+#include "ui/views/widget/widget_enumerator.h"
 #include "ui/views/widget/widget_observer.h"
 #include "ui/views/widget/widget_removals_observer.h"
-#include "ui/views/window/custom_frame_view.h"
 #include "ui/views/window/dialog_delegate.h"
 
 #if BUILDFLAG(IS_LINUX)
@@ -147,8 +149,10 @@ class DefaultWidgetDelegate : public WidgetDelegate {
     // is used as a container, so that we want focus to advance to the top-level
     // widget. A good example of this is the find bar.
     SetFocusTraversesOut(true);
-    RegisterDeleteDelegateCallback(base::BindOnce(
-        &DefaultWidgetDelegate::Destroy, base::Unretained(this)));
+    RegisterDeleteDelegateCallback(
+        RegisterDeleteCallbackPassKey(),
+        base::BindOnce(&DefaultWidgetDelegate::Destroy,
+                       base::Unretained(this)));
   }
 
   DefaultWidgetDelegate(const DefaultWidgetDelegate&) = delete;
@@ -188,9 +192,6 @@ class Widget::PaintAsActiveLockImpl : public Widget::PaintAsActiveLock {
 ////////////////////////////////////////////////////////////////////////////////
 // Widget, InitParams:
 
-Widget::InitParams::InitParams(Type type)
-    : InitParams(NATIVE_WIDGET_OWNS_WIDGET, type) {}
-
 Widget::InitParams::InitParams(Ownership ownership, Type type)
     : type(type), ownership(ownership) {}
 
@@ -222,18 +223,6 @@ ui::ZOrderLevel Widget::InitParams::EffectiveZOrderLevel() const {
   }
 }
 
-bool Widget::InitParams::ShouldInitAsHeadless() const {
-  if (headless_mode) {
-    return true;
-  }
-
-  if (Widget* top_level_widget = GetTopLevelWidgetForNativeView(parent)) {
-    return top_level_widget->is_headless();
-  }
-
-  return false;
-}
-
 void Widget::InitParams::SetParent(Widget* parent_widget) {
   SetParent(parent_widget->GetNativeView());
 }
@@ -254,6 +243,7 @@ Widget::Widget(InitParams params) {
 Widget::~Widget() {
   // DestroyRootView() will cause InvalidateLayout() to ScheduleLayout() which
   // is unnecessary.
+  is_destroying_ = true;
   widget_closed_ = true;
   autosize_task_factory_.InvalidateWeakPtrs();
 
@@ -278,10 +268,19 @@ Widget::~Widget() {
         << "Widget probably should use WIDGET_OWNS_NATIVE_WIDGET ownership.";
   } else {
     DCHECK_EQ(ownership_, InitParams::CLIENT_OWNS_WIDGET);
+    // Specifically in the case of CLIENT_OWNS_WIDGET the native widget is
+    // notified to allow clearing of any widget-associated state. Do so before
+    // the call to `HandleWidgetDestroyed()` below which will invalidate
+    // `native_widget_`.
+    if (native_widget_) {
+      native_widget_->ClientDestroyedWidget();
+    }
+
+    HandleWidgetDestroying();
     if (native_widget_) {
       native_widget_->Close();
     }
-    HandleWidgetDestroying();
+
     HandleWidgetDestroyed();
     if (widget_delegate_) {
       widget_delegate_->WidgetDestroying();
@@ -384,6 +383,15 @@ Widget::Widgets Widget::GetAllOwnedWidgets(gfx::NativeView native_view) {
 }
 
 // static
+void Widget::ForEachOwnedWidget(gfx::NativeView native_view,
+                                base::FunctionRef<void(Widget*)> on_widget) {
+  WidgetEnumerator widget_iterator(GetAllOwnedWidgets(native_view));
+  while (!widget_iterator.IsEmpty()) {
+    on_widget(widget_iterator.Next());
+  }
+}
+
+// static
 void Widget::ReparentNativeView(gfx::NativeView native_view,
                                 gfx::NativeView new_parent) {
   DCHECK(native_view);
@@ -462,7 +470,6 @@ void Widget::Init(InitParams params) {
 
   params.child |= (params.type == InitParams::TYPE_CONTROL);
   is_top_level_ = !params.child;
-  is_headless_ = params.ShouldInitAsHeadless();
   is_autosized_ = params.autosize;
 
   if (params.opacity == views::Widget::InitParams::WindowOpacity::kInferred &&
@@ -499,39 +506,25 @@ void Widget::Init(InitParams params) {
 
   sublevel_manager_ = std::make_unique<SublevelManager>(this, params.sublevel);
 
-  if (params.native_theme) {
-    native_theme_ = params.native_theme;
-  }
-
   internal::NativeWidgetPrivate* native_widget_raw_ptr =
       CreateNativeWidget(params, this)->AsNativeWidgetPrivate();
   native_widget_ = native_widget_raw_ptr->GetWeakPtr();
   if (params.ownership == InitParams::WIDGET_OWNS_NATIVE_WIDGET) {
     owned_native_widget_ = base::WrapUnique(native_widget_raw_ptr);
   }
+
+  // The WidgetAXManager must be initialized *before* RootView is created,
+  // because RootView's constructor may access it (e.g., to fire events).
+  // However, the rest of InitAccessibility() depends on `root_view_`, so we
+  // defer calling it until after `root_view_` is initialized.
+  if (ViewAccessibility::IsViewsAccessibilityTreeEnabled()) {
+    CHECK(!ax_manager_)
+        << "Widget::InitAccessibility() should only be called once";
+    ax_manager_ = std::make_unique<WidgetAXManager>(this);
+  }
+
   root_view_.reset(CreateRootView());
-
-  // The root view must always be fully initialized so we at least expose one
-  // accessible element to the platform APIs. This is necessary for us to detect
-  // accessibility API usage and fully enable accessibility support for all
-  // views.
-  root_view_->GetViewAccessibility().CompleteCacheInitialization();
-
-  // The root view must always be initialized as it is being added to widget,
-  // like setting kClassName correctly.
-  root_view_->GetViewAccessibility().OnViewAddedToWidget();
-
-  // Once the root view is added to the widget, it should be marked as ready to
-  // send accessible event notifications. From that point on, any view that is
-  // connected to the RootView will be able to send accessible events.
-  root_view_->GetViewAccessibility().SetRootViewIsReadyToNotifyEvents();
-
-  // We need to add the RootView's ViewAccessibility as an observer of the
-  // widget, so that when the widget is closed, the accessible data is set
-  // accordingly.
-  AddObserver(&root_view_->GetViewAccessibility());
-
-  ax_mode_observation_.Observe(&ui::AXPlatform::GetInstance());
+  InitAccessibility();  // Requires `root_view_`.
 
   // Copy the elements of params that will be used after it is moved.
   const InitParams::Type type = params.type;
@@ -545,13 +538,11 @@ void Widget::Init(InitParams params) {
   should_set_initial_bounds = !params.display_id.has_value();
 #endif
 #if BUILDFLAG(IS_WIN)
-  // These are mutually exclusive.
-  CHECK(!(params.force_show_in_taskbar && params.dont_show_in_taskbar));
-
   // force_system_menu_for_frameless only applies to frameless windows.
   CHECK(!params.force_system_menu_for_frameless ||
         params.type == Widget::InitParams::TYPE_WINDOW_FRAMELESS);
 #endif  // BUILDFLAG(IS_WIN)
+  background_color_ = params.background_color;
   native_widget_->InitNativeWidget(std::move(params));
   if (type == InitParams::TYPE_MENU) {
     is_mouse_button_pressed_ = native_widget_->IsMouseButtonDown();
@@ -559,7 +550,7 @@ void Widget::Init(InitParams params) {
   if (RequiresNonClientView(type)) {
     non_client_view_ =
         new NonClientView(widget_delegate_->CreateClientView(this));
-    non_client_view_->SetFrameView(CreateNonClientFrameView());
+    non_client_view_->SetFrameView(CreateFrameView());
     non_client_view_->SetOverlayView(widget_delegate_->CreateOverlayView());
 
     // Bypass the layout that happens in Widget::SetContentsView().
@@ -596,7 +587,6 @@ void Widget::Init(InitParams params) {
     // state, wait till window is maximized or minimized.
     non_client_view_->frame_view()->UpdateWindowRoundedCorners();
 #endif
-
   } else if (delegate) {
     SetContentsView(delegate->TransferOwnershipOfContentsView());
     if (should_set_initial_bounds) {
@@ -608,7 +598,8 @@ void Widget::Init(InitParams params) {
     parent_->OnChildAdded(this);
   }
 
-  native_widget_->SetColorMode(GetColorMode());
+  native_widget_->SetBackgroundColor(
+      GetColorProvider()->GetColor(GetBackgroundColorId()));
 
   UpdateAccessibleNameForRootView();
   native_theme_observation_.Observe(GetNativeTheme());
@@ -621,6 +612,35 @@ void Widget::Init(InitParams params) {
 
   internal::AnyWidgetObserverSingleton::GetInstance()->OnAnyWidgetInitialized(
       this);
+}
+
+void Widget::InitAccessibility() {
+  // The root view must always be fully initialized so we at least expose one
+  // accessible element to the platform APIs. This is necessary for us to detect
+  // accessibility API usage and fully enable accessibility support for all
+  // views.
+  root_view_->GetViewAccessibility().CompleteCacheInitialization();
+
+  // The root view must always be initialized as it is being added to widget,
+  // like setting kClassName correctly.
+  root_view_->GetViewAccessibility().OnViewAddedToWidget();
+
+  // Once the root view is added to the widget, it should be marked as ready to
+  // send accessible event notifications. From that point on, any view that is
+  // connected to the RootView will be able to send accessible events.
+  root_view_->GetViewAccessibility().SetRootViewIsReadyToNotifyEvents();
+
+  // We need to add the RootView's ViewAccessibility as an observer of the
+  // widget, so that when the widget is closed, the accessible data is set
+  // accordingly.
+  AddObserver(&root_view_->GetViewAccessibility());
+
+  ax_mode_observation_.Observe(&ui::AXPlatform::GetInstance());
+
+  // Must be called after `root_view_` is initialized.
+  if (ax_manager_) {
+    ax_manager_->Init();
+  }
 }
 
 void Widget::ShowEmojiPanel() {
@@ -642,7 +662,7 @@ gfx::NativeWindow Widget::GetNativeWindow() const {
 
 std::optional<display::Display> Widget::GetNearestDisplay() {
   if (auto native_view = GetNativeView()) {
-    return display::Screen::GetScreen()->GetDisplayNearestView(native_view);
+    return display::Screen::Get()->GetDisplayNearestView(native_view);
   }
   return std::nullopt;
 }
@@ -709,7 +729,7 @@ void Widget::NotifyNativeViewHierarchyWillChange() {
   // |FocusManager::ViewRemoved()| calls are fouled.  We clear focus here
   // to avoid these redundant steps and to avoid accessing deleted views
   // that may have been in focus.
-  ClearFocusFromWidget();
+  ClearFocusManagerFromWidget();
   native_widget_->OnNativeViewHierarchyWillChange();
 }
 
@@ -775,13 +795,15 @@ void Widget::SetContentsView(View* view) {
   root_view_->LayoutImmediately();
 }
 
-View* Widget::GetContentsView() {
+View* Widget::GetContentsView() const {
   return root_view_->GetContentsView();
 }
 
-View* Widget::GetClientContentsView() {
+View* Widget::GetClientContentsView() const {
   if (non_client_view_) {
-    return non_client_view_->client_view()->children().front();
+    auto* client_view = non_client_view_->client_view();
+    return (!client_view->children().empty()) ? client_view->children().front()
+                                              : nullptr;
   }
   return GetContentsView();
 }
@@ -910,10 +932,7 @@ void Widget::CloseWithReason(ClosedReason closed_reason) {
   // added logic into this class, rather than modifying the client to not call
   // Close().
   if (override_close_) {
-    base::WeakPtr<Widget> weak_this = weak_ptr_factory_.GetWeakPtr();
     std::move(override_close_).Run(closed_reason);
-    // Ensure that `this` was destroyed.
-    CHECK(!weak_this);
     return;
   }
 
@@ -930,10 +949,6 @@ void Widget::CloseWithReason(ClosedReason closed_reason) {
                               CloseRequestResult::kCannotClose) {
     return;
   }
-  // This is the last chance to cancel closing.
-  if (widget_delegate_ && !widget_delegate_->OnCloseRequested(closed_reason)) {
-    return;
-  }
 
   // Cancel widget close on focus lost. This is used in UI Devtools to lock
   // bubbles and in some tests where we want to ignore spurious deactivation.
@@ -945,12 +960,17 @@ void Widget::CloseWithReason(ClosedReason closed_reason) {
     return;
   }
 
+  // This is the last chance to cancel closing.
+  if (widget_delegate_ && !widget_delegate_->OnCloseRequested(closed_reason)) {
+    return;
+  }
+
   // The actions below can cause this function to be called again, so mark
   // |this| as closed early. See crbug.com/714334
   widget_closed_ = true;
   closed_reason_ = closed_reason;
   SaveWindowPlacement();
-  ClearFocusFromWidget();
+  ClearFocusManagerFromWidget();
 
   ax_mode_observation_.Reset();
 
@@ -1119,6 +1139,14 @@ bool Widget::IsVisibleOnAllWorkspaces() const {
   return native_widget_ ? native_widget_->IsVisibleOnAllWorkspaces() : false;
 }
 
+#if BUILDFLAG(IS_MAC)
+void Widget::MoveToActiveFullscreenSpace() {
+  if (native_widget_) {
+    native_widget_->MoveToActiveFullscreenSpace();
+  }
+}
+#endif  // BUILDFLAG(IS_MAC)
+
 void Widget::Maximize() {
   if (native_widget_) {
     native_widget_->Maximize();
@@ -1237,6 +1265,10 @@ bool Widget::IsVisible() const {
   return native_widget_ ? native_widget_->IsVisible() : false;
 }
 
+bool Widget::IsVisibleOnScreen() const {
+  return native_widget_ ? native_widget_->IsVisibleOnScreen() : false;
+}
+
 const ui::ThemeProvider* Widget::GetThemeProvider() const {
   // The theme provider is provided by the very top widget in the ownership
   // chain, which may include parenting, anchoring, etc. Use
@@ -1319,7 +1351,7 @@ void Widget::RunShellDrag(View* view,
 
   // TODO(crbug.com/375959961): On X11, the native widget's mouse button state
   // is not updated when the mouse button is released to end a drag.
-#if !BUILDFLAG(IS_OZONE_X11)
+#if !BUILDFLAG(SUPPORTS_OZONE_X11)
   is_mouse_button_pressed_ = native_widget_->IsMouseButtonDown();
 #endif
 
@@ -1440,14 +1472,17 @@ FocusTraversable* Widget::GetFocusTraversable() {
 }
 
 void Widget::ThemeChanged() {
-  root_view_->ThemeChanged();
+  if (root_view_) {
+    root_view_->ThemeChanged();
+  }
 
   observers_.Notify(&WidgetObserver::OnWidgetThemeChanged, this);
 
   NotifyColorProviderChanged();
 
   if (native_widget_) {
-    native_widget_->SetColorMode(GetColorMode());
+    native_widget_->SetBackgroundColor(
+        GetColorProvider()->GetColor(GetBackgroundColorId()));
   }
 }
 
@@ -1471,23 +1506,19 @@ void Widget::ClearNativeFocus() {
   }
 }
 
-std::unique_ptr<NonClientFrameView> Widget::CreateNonClientFrameView() {
+std::unique_ptr<FrameView> Widget::CreateFrameView() {
   if (!native_widget_) {
     return nullptr;
   }
-  auto frame_view = widget_delegate_->CreateNonClientFrameView(this);
+  auto frame_view = widget_delegate_->CreateFrameView(this);
   if (!frame_view) {
-    frame_view = native_widget_->CreateNonClientFrameView();
+    frame_view = native_widget_->CreateFrameView();
   }
   if (!frame_view) {
-    frame_view =
-        ViewsDelegate::GetInstance()->CreateDefaultNonClientFrameView(this);
+    frame_view = ViewsDelegate::GetInstance()->CreateDefaultFrameView(this);
   }
-  if (frame_view) {
-    return frame_view;
-  }
-
-  return std::make_unique<CustomFrameView>(this);
+  CHECK(frame_view);
+  return frame_view;
 }
 
 bool Widget::ShouldUseNativeFrame() const {
@@ -1580,8 +1611,7 @@ gfx::Rect Widget::GetWorkAreaBoundsInScreen() const {
 
 void Widget::SynthesizeMouseMoveEvent() {
   // In screen coordinate.
-  gfx::Point mouse_location =
-      display::Screen::GetScreen()->GetCursorScreenPoint();
+  gfx::Point mouse_location = display::Screen::Get()->GetCursorScreenPoint();
   if (!GetWindowBoundsInScreen().Contains(mouse_location)) {
     return;
   }
@@ -1615,7 +1645,27 @@ void Widget::OnSizeConstraintsChanged() {
   observers_.Notify(&WidgetObserver::OnWidgetSizeConstraintsChanged, this);
 }
 
+void Widget::OnWindowModalVisibilityChanged(bool visible) {
+  // Because there are non-views window modals the initiator of this
+  // notification is platform-dependent:
+  // - On Mac: initiated by NativeWidget, i.e.,
+  //   NativeWidgetMacNSWindowHost::OnSheetModalShown/Closed.
+  // - Others: initiated by child Widget, i.e.,
+  //   Widget::OnNativeWidgetVisibilityChanged.
+  // - all platforms: initiated by a CLIENT_OWNS_WIDGET child Widget when the
+  //   client destroys it.
+  // TODO(crbug.com/450705434): on Windows and Linux the file select dialog is
+  // also non-views dialog. Send the notification on showing and closing such
+  // dialogs too.
+  observers_.Notify(&WidgetObserver::OnWidgetWindowModalVisibilityChanged, this,
+                    visible);
+}
+
 void Widget::OnOwnerClosing() {}
+
+bool Widget::GetIsDesktopWidget() const {
+  return native_widget_ ? native_widget_->IsDesktopNativeWidget() : false;
+}
 
 std::string Widget::GetName() const {
   return native_widget_ ? native_widget_->GetName() : "";
@@ -1676,6 +1726,12 @@ void Widget::OnParentShouldPaintAsActiveChanged() {
 }
 
 void Widget::NotifyPaintAsActiveChanged() {
+  // In the case the Widget has closed do not notify paint as active changes to
+  // mitigate the risk of UAFs and attempted accesses to torn-down Widget
+  // subclass state.
+  if (widget_closed_) {
+    return;
+  }
   paint_as_active_callbacks_.Notify();
   if (native_widget_) {
     native_widget_->PaintAsActiveChanged();
@@ -1683,12 +1739,6 @@ void Widget::NotifyPaintAsActiveChanged() {
 }
 
 void Widget::SetNativeTheme(ui::NativeTheme* native_theme) {
-  // If `native_theme_` has been set for testing ensure the theme instance is
-  // not reset.
-  if (native_theme_set_for_testing_) {
-    return;
-  }
-
   const bool is_update = native_theme_ && (native_theme_ != native_theme);
   native_theme_ = native_theme;
   native_theme_observation_.Reset();
@@ -1814,6 +1864,9 @@ bool Widget::OnNativeWidgetActivationChanged(bool active) {
   observers_.Notify(&WidgetObserver::OnWidgetActivationChanged, this, active);
 
   if (active) {
+    internal::AnyWidgetObserverSingleton::GetInstance()->OnAnyWidgetActivated(
+        this);
+
     base::AutoReset<bool> is_traversing_widget_tree(&is_traversing_widget_tree_,
                                                     true);
     Widget* root = nullptr;
@@ -1873,23 +1926,34 @@ bool Widget::ShouldHandleNativeWidgetActivationChanged(bool active) {
 }
 
 void Widget::OnNativeFocus() {
-  WidgetFocusManager::GetInstance()->OnNativeFocusChanged(GetNativeView());
+  NativeViewFocusManager::GetInstance()->OnNativeFocusChanged(GetNativeView());
 }
 
 void Widget::OnNativeBlur() {
-  WidgetFocusManager::GetInstance()->OnNativeFocusChanged(nullptr);
+  NativeViewFocusManager::GetInstance()->OnNativeFocusChanged(gfx::NativeView());
 }
 
 void Widget::OnNativeWidgetVisibilityChanged(bool visible) {
   View* root = GetRootView();
   if (root) {
-    root->PropagateVisibilityNotifications(root, visible);
+    root->PropagateVisibilityNotifications(nullptr, visible);
   }
   observers_.Notify(&WidgetObserver::OnWidgetVisibilityChanged, this, visible);
   if (GetCompositor() && root && root->layer()) {
     root->layer()->SetVisible(visible);
   }
-  MaybeNotifyWindowModalVisibilityChanged(visible);
+
+#if !BUILDFLAG(IS_MAC)
+  // MacOS sends these notifications through the NativeWidgetMacNSWindowHost's
+  // OnSheetModalShown and OnSheetModalClosed methods because there're non-views
+  // window modal sheets.
+  MaybeNotifyParentAboutWindowModalVisibilityChanged(visible);
+#endif
+}
+
+void Widget::OnNativeWidgetVisibilityOnScreenChanged(bool visible) {
+  observers_.Notify(&WidgetObserver::OnWidgetVisibilityOnScreenChanged, this,
+                    visible);
 }
 
 void Widget::OnNativeWidgetCreated() {
@@ -1915,7 +1979,19 @@ void Widget::OnNativeWidgetDestroyed() {
   // Mark the widget as closed so that DeleteDelegate() won't call
   // InvalidateLayout().
   widget_closed_ = true;
+  // HandleWidgetDestroyed() may cause the destruction of `this`. Save `this`
+  // as a WeakPtr in order to later check whether `this` has been destroyed.
+  auto weak_this = GetWeakPtr();
   HandleWidgetDestroyed();
+  // The following will ensure that a Widget is always destroyed synchronously
+  // along with the NativeWidget even if the NativeWidget is being destroyed by
+  // a parent Widget or the platform. If `override_close_` is set, the client
+  // is intending to make the closing process synchronous. If the callback
+  // does not reset the Widget, the Widget will be left in a closed, zombie-like
+  // state. It is strongly recommended to reset the Widget within the callback.
+  if (weak_this && override_close_) {
+    std::move(override_close_).Run(closed_reason());
+  }
 }
 
 void Widget::OnNativeWidgetParentChanged(gfx::NativeView parent) {
@@ -1966,6 +2042,14 @@ void Widget::OnNativeWidgetSizeChanged(const gfx::Size& new_size) {
     saved_show_state_ = show_state;
   }
 #endif
+}
+
+void Widget::OnNativeWidgetUserResizeStarted() {
+  observers_.Notify(&WidgetObserver::OnWidgetUserResizeStarted);
+}
+
+void Widget::OnNativeWidgetUserResizeEnded() {
+  observers_.Notify(&WidgetObserver::OnWidgetUserResizeEnded);
 }
 
 void Widget::OnNativeWidgetWorkspaceChanged() {}
@@ -2349,7 +2433,27 @@ void Widget::OnAXModeAdded(ui::AXMode mode) {
 
 void Widget::SetColorModeOverride(
     std::optional<ui::ColorProviderKey::ColorMode> color_mode) {
-  color_mode_override_ = color_mode;
+  if (color_mode != color_mode_override_) {
+    color_mode_override_ = color_mode;
+    ThemeChanged();
+  }
+}
+
+void Widget::SetUserColorOverride(std::optional<SkColor> user_color) {
+  if (user_color != user_color_override_) {
+    user_color_override_ = user_color;
+    ThemeChanged();
+  }
+}
+
+void Widget::SetBackgroundColor(std::optional<ui::ColorId> background_color) {
+  if (background_color != background_color_) {
+    background_color_ = background_color;
+    if (native_widget_) {
+      native_widget_->SetBackgroundColor(
+          GetColorProvider()->GetColor(GetBackgroundColorId()));
+    }
+  }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2369,6 +2473,12 @@ ui::ColorProviderKey Widget::GetColorProviderKey() const {
   // apply specifically to themselves and their children, apply these here.
   if (color_mode_override_.has_value()) {
     key.color_mode = color_mode_override_.value();
+  }
+
+  // Widgets may have specific overrides set on the Widget itself that should
+  // apply specifically to themselves and their children, apply these here.
+  if (user_color_override_.has_value()) {
+    key.user_color = user_color_override_.value();
   }
 
   return key;
@@ -2421,6 +2531,12 @@ void Widget::UpdateAccessibleURLForRootView(const GURL& url) {
   }
 }
 
+void Widget::SaveWindowPlacementIfNeeded() {
+  if (native_widget_initialized_ && save_window_placement_allowed_) {
+    SaveWindowPlacement();
+  }
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // Widget, protected:
 
@@ -2429,7 +2545,6 @@ internal::RootView* Widget::CreateRootView() {
 }
 
 void Widget::DestroyRootView() {
-  ClearFocusFromWidget();
   NotifyWillRemoveView(root_view_.get());
   non_client_view_ = nullptr;
   // Remove all children before the unique_ptr reset so that
@@ -2470,20 +2585,14 @@ void Widget::SaveWindowPlacement() {
   // by go/crash) that in some circumstances we can end up here after
   // WM_DESTROY, at which point the window delegate is likely gone. So just
   // bail.
-  if (!widget_delegate_ || !widget_delegate_->ShouldSaveWindowPlacement() ||
-      !native_widget_) {
+  if (is_destroying_ || !widget_delegate_ ||
+      !widget_delegate_->ShouldSaveWindowPlacement() || !native_widget_) {
     return;
   }
   ui::mojom::WindowShowState show_state = ui::mojom::WindowShowState::kNormal;
   gfx::Rect bounds;
   native_widget_->GetWindowPlacement(&bounds, &show_state);
   widget_delegate_->SaveWindowPlacement(bounds, show_state);
-}
-
-void Widget::SaveWindowPlacementIfNeeded() {
-  if (native_widget_initialized_ && save_window_placement_allowed_) {
-    SaveWindowPlacement();
-  }
 }
 
 void Widget::SetInitialBounds(const gfx::Rect& bounds) {
@@ -2617,16 +2726,22 @@ void Widget::UnlockPaintAsActive() {
   }
 }
 
-void Widget::ClearFocusFromWidget() {
+void Widget::ClearFocusManagerFromWidget() {
   FocusManager* focus_manager = GetFocusManager();
   // We are being removed from a window hierarchy.  Treat this as
   // the root_view_ being removed.
   if (focus_manager) {
     focus_manager->ViewRemoved(root_view_.get());
+    CHECK(root_view_);
+    // Also notify the view tree in the child widget
+    // to perform actions when focus is cleared.
+    if (!is_top_level()) {
+      root_view_->PropagateWillClearFocusManager();
+    }
   }
 }
 
-void Widget::MaybeNotifyWindowModalVisibilityChanged(bool visible) {
+void Widget::MaybeNotifyParentAboutWindowModalVisibilityChanged(bool visible) {
   if (!widget_delegate()) {
     return;
   }
@@ -2639,9 +2754,7 @@ void Widget::MaybeNotifyWindowModalVisibilityChanged(bool visible) {
     return;
   }
 
-  parent_->observers_.Notify(
-      &WidgetObserver::OnWidgetWindowModalVisibilityChanged, parent_.get(),
-      visible);
+  parent_->OnWindowModalVisibilityChanged(visible);
 }
 
 void Widget::HandleShowRequested() {
@@ -2653,9 +2766,7 @@ void Widget::HandleWidgetDestroying() {
   if (native_widget_destroyed_) {
     return;
   }
-  if (GetFocusManager() && root_view_) {
-    GetFocusManager()->ViewRemoved(root_view_.get());
-  }
+  ClearFocusManagerFromWidget();
   if (parent_) {
     parent_->OnChildRemoved(this);
   }
@@ -2677,7 +2788,7 @@ void Widget::HandleWidgetDestroyed() {
   // the client destroys a CLIENT_OWNS_WIDGET widget. The OS has no
   // chance to send us a visibility change event.
   if (IsVisible()) {
-    MaybeNotifyWindowModalVisibilityChanged(false);
+    MaybeNotifyParentAboutWindowModalVisibilityChanged(false);
   }
 
   ax_mode_observation_.Reset();
@@ -2709,10 +2820,18 @@ void Widget::HandleWidgetDestroyed() {
 }
 
 void Widget::OnChildAdded(Widget* child_widget) {
+  CHECK(child_widget);
+  if (ax_manager_ && child_widget->ax_manager_) {
+    ax_manager_->OnChildManagerAdded(*child_widget->ax_manager_);
+  }
   observers_.Notify(&WidgetObserver::OnWidgetChildAdded, this, child_widget);
 }
 
 void Widget::OnChildRemoved(Widget* child_widget) {
+  CHECK(child_widget);
+  if (ax_manager_ && child_widget->ax_manager_) {
+    ax_manager_->OnChildManagerRemoved(*child_widget->ax_manager_);
+  }
   observers_.Notify(&WidgetObserver::OnWidgetChildRemoved, this, child_widget);
 }
 
@@ -2730,12 +2849,32 @@ void Widget::ResizeToDelegateDesiredBounds() {
   SetBounds(desired_bounds);
 }
 
+void Widget::SetClientContentsViewInternal(std::unique_ptr<View> view) {
+  if (non_client_view_) {
+    auto* client_view = non_client_view_->client_view();
+    // Remove/destroy the existing client contents view(s), if present.
+    if (!client_view->children().empty()) {
+      client_view->RemoveAllChildViews();
+    }
+    client_view->set_contents_view(view.get());
+    client_view->AddChildView(std::move(view));
+  } else {
+    SetContentsView(view.release());
+  }
+  root_view_->LayoutImmediately();
+}
+
+ui::ColorId Widget::GetBackgroundColorId() const {
+  return background_color_.value_or(ui::kColorWindowBackground);
+}
+
 BEGIN_METADATA_BASE(Widget)
 ADD_READONLY_PROPERTY_METADATA(std::string_view, ClassName)
 ADD_READONLY_PROPERTY_METADATA(gfx::Rect, ClientAreaBoundsInScreen)
 ADD_READONLY_PROPERTY_METADATA(std::string, Name)
 ADD_READONLY_PROPERTY_METADATA(gfx::Rect, RestoredBounds)
 ADD_READONLY_PROPERTY_METADATA(gfx::Rect, WindowBoundsInScreen)
+ADD_READONLY_PROPERTY_METADATA(bool, IsDesktopWidget)
 ADD_PROPERTY_METADATA(int, X)
 ADD_PROPERTY_METADATA(int, Y)
 ADD_PROPERTY_METADATA(int, Width)

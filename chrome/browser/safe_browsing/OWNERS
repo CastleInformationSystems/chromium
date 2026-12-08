@@ -11,5 +11,4 @@ per-file BUILD.gn=anunoy@chromium.org
 
 per-file *client_side_detection*=andysjlim@chromium.org
 
-# Prefer skrakowi@ for reviews.
-per-file *notification_content_detection*=file://components/safe_browsing/content/browser/notification_content_detection/OWNERS
+per-file *notification_content_detection*=skrakowi@chromium.org

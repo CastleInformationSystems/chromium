@@ -4,18 +4,18 @@
 
 #include <string>
 #include <unordered_map>
+#include <utility>
 
-#include "base/types/cxx23_to_underlying.h"
+#include "base/strings/strcat.h"
 #include "base/values.h"
-#include "chrome/browser/autofill_ai/chrome_autofill_ai_client.h"
 #include "chrome/browser/policy/policy_test_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/autofill/core/common/autofill_features.h"
-#include "components/autofill_ai/core/browser/autofill_ai_features.h"
 #include "components/optimization_guide/core/feature_registry/feature_registration.h"
 #include "components/optimization_guide/core/model_execution/model_execution_prefs.h"
 #include "components/password_manager/core/browser/password_autofill_manager.h"
@@ -38,16 +38,40 @@ using enum ModelExecutionEnterprisePolicyValue;
 
 // The policy's value are 0, 1, 2 and Autofill expects that the enum
 // ModelExecutionEnterprisePolicyValue matches those values.
-static_assert(base::to_underlying(kAllow) == 0);
-static_assert(base::to_underlying(kAllowWithoutLogging) == 1);
-static_assert(base::to_underlying(kDisable) == 2);
+static_assert(std::to_underlying(kAllow) == 0);
+static_assert(std::to_underlying(kAllowWithoutLogging) == 1);
+static_assert(std::to_underlying(kDisable) == 2);
 
+// This test has two parameters:
+//  * Policy value.
+//  * kYourSavedInfoSettingsPage feature flag value. When this flag is on, the
+//  `/autofill` page is replaced with the '/identityDocs' and '/travel' pages.
 class AutofillAiPolicyTest
     : public PolicyTest,
-      public testing::WithParamInterface<ModelExecutionEnterprisePolicyValue> {
+      public testing::WithParamInterface<
+          std::tuple<ModelExecutionEnterprisePolicyValue, bool>> {
  public:
+  AutofillAiPolicyTest() {
+    std::vector<base::test::FeatureRef> enabled_features{
+        autofill::features::kAutofillAiWithDataSchema,
+        autofill::features::kAutofillAiIgnoreGeoIp};
+    std::vector<base::test::FeatureRef> disabled_features;
+
+    if (is_your_saved_info_settings_page_enabled()) {
+      enabled_features.push_back(
+          autofill::features::kYourSavedInfoSettingsPage);
+    } else {
+      disabled_features.push_back(
+          autofill::features::kYourSavedInfoSettingsPage);
+    }
+    scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
+  }
+
   ModelExecutionEnterprisePolicyValue policy_value() const {
-    return GetParam();
+    return std::get<0>(GetParam());
+  }
+  bool is_your_saved_info_settings_page_enabled() const {
+    return std::get<1>(GetParam());
   }
   bool disabled_by_policy() const { return policy_value() == kDisable; }
 
@@ -62,11 +86,11 @@ class AutofillAiPolicyTest
 
     PolicyMap policies;
     SetPolicy(&policies, key::kAutofillPredictionSettings,
-              base::Value(base::to_underlying(policy_value())));
+              base::Value(std::to_underlying(policy_value())));
     UpdateProviderPolicy(policies);
 
     // The base test fixture creates a tab before we set the policy. We create a
-    // new tab so a new ChromeAutofillAiClient is created.
+    // new tab so a new `AutofillClient` is created.
     AddBlankTabAndShow(browser());
     ASSERT_TRUE(embedded_test_server()->Start());
   }
@@ -83,6 +107,14 @@ class AutofillAiPolicyTest
             ->RegisterCreateServicesCallbackForTesting(base::BindRepeating(
                 &AutofillAiPolicyTest::OnWillCreateBrowserContextServices,
                 base::Unretained(this)));
+  }
+
+  void VerifySettingsUrlIsReachable(std::string_view sub_page) {
+    ASSERT_TRUE(ui_test_utils::NavigateToURL(
+        browser(), GURL(base::StrCat({"chrome://settings/", sub_page}))));
+    EXPECT_TRUE(content::WaitForLoadStop(GetWebContents()));
+    EXPECT_EQ(GetWebContents()->GetURL().GetPath(),
+              base::StrCat({"/", sub_page}));
   }
 
  private:
@@ -104,8 +136,7 @@ class AutofillAiPolicyTest
         SetIdentityTestEnvironmentFactoriesOnBrowserContext(context);
   }
 
-  base::test::ScopedFeatureList scoped_feature_list_{
-      autofill::features::kAutofillAiWithDataSchema};
+  base::test::ScopedFeatureList scoped_feature_list_;
 
   // Identity test support.
   std::unique_ptr<IdentityTestEnvironmentProfileAdaptor>
@@ -113,37 +144,21 @@ class AutofillAiPolicyTest
   base::CallbackListSubscription create_services_subscription_;
 };
 
-INSTANTIATE_TEST_SUITE_P(,
-                         AutofillAiPolicyTest,
-                         testing::Values(kAllow,
-                                         kAllowWithoutLogging,
-                                         kDisable));
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    AutofillAiPolicyTest,
+    testing::Combine(testing::Values(kAllow, kAllowWithoutLogging, kDisable),
+                     testing::Bool()));
 
-// Tests that the chrome://settings entry for Autofill AI is reachable iff the
-// policy is enabled.
-IN_PROC_BROWSER_TEST_P(AutofillAiPolicyTest, SettingsDisabledByPolicy) {
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(
-      browser(),
-      GURL(base::StrCat({"chrome://settings/", chrome::kAutofillAiSubPage}))));
-  EXPECT_EQ(autofill_ai::AutofillAiIsPlatformAndEnterprisePolicyEligible(
-                browser()->profile()->GetPrefs()),
-            !disabled_by_policy());
-  EXPECT_EQ(
-      GetWebContents()->GetURL().path(),
-      base::StrCat({"/", disabled_by_policy() ? chrome::kAutofillSubPage
-                                              : chrome::kAutofillAiSubPage}));
-}
-
-// Tests that `AutofillAiDelegate` exists iff it is allowed by the policy.
-IN_PROC_BROWSER_TEST_P(AutofillAiPolicyTest, DelegateDisabledByPolicy) {
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(
-      browser(), embedded_test_server()->GetURL(
-                     "/autofill/autofill_address_enabled.html")));
-  ChromeAutofillAiClient* client =
-      CHECK_DEREF(tabs::TabInterface::MaybeGetFromContents(GetWebContents()))
-          .GetTabFeatures()
-          ->chrome_autofill_ai_client();
-  EXPECT_EQ(client == nullptr, disabled_by_policy());
+// Tests that the chrome://settings entry for Autofill AI is always reachable
+// even if the policy is disabled.
+IN_PROC_BROWSER_TEST_P(AutofillAiPolicyTest, SettingsNotDisabledByPolicy) {
+  if (is_your_saved_info_settings_page_enabled()) {
+    VerifySettingsUrlIsReachable(chrome::kIdentityDocsSubPage);
+    VerifySettingsUrlIsReachable(chrome::kTravelSubPage);
+  } else {
+    VerifySettingsUrlIsReachable(chrome::kAutofillAiSubPage);
+  }
 }
 
 }  // namespace

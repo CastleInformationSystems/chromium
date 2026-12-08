@@ -24,22 +24,17 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
 #include <algorithm>
 #include <optional>
 
-#include "base/strings/string_util.h"
+#include "base/strings/span_printf.h"
 #include "third_party/blink/renderer/platform/wtf/dtoa.h"
 #include "third_party/blink/renderer/platform/wtf/text/integer_to_string_conversion.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
-namespace WTF {
+namespace blink {
 
 String StringBuilder::ReleaseString() {
   if (!length_)
@@ -263,7 +258,7 @@ void StringBuilder::Append(base::span<const UChar> chars) {
 
   unsigned length = base::checked_cast<unsigned>(chars.size());
   EnsureBuffer16(length);
-  buffer16_.AppendSpan(chars);
+  buffer16_.append_range(chars);
   length_ += length;
 }
 
@@ -276,13 +271,13 @@ void StringBuilder::Append(base::span<const LChar> chars) {
   unsigned length = base::checked_cast<unsigned>(chars.size());
   if (is_8bit_) {
     EnsureBuffer8(length);
-    buffer8_.AppendSpan(chars);
+    buffer8_.append_range(chars);
     length_ += length;
     return;
   }
 
   EnsureBuffer16(length);
-  buffer16_.AppendSpan(chars);
+  buffer16_.append_range(chars);
   length_ += length;
 }
 
@@ -295,8 +290,8 @@ void StringBuilder::AppendNumber(float number) {
 }
 
 void StringBuilder::AppendNumber(double number, unsigned precision) {
-  NumberToStringBuffer buffer;
-  Append(NumberToFixedPrecisionString(number, precision, buffer));
+  DoubleToStringConverter converter;
+  Append(converter.ToStringWithFixedPrecision(number, precision));
 }
 
 void StringBuilder::AppendFormat(const char* format, ...) {
@@ -306,14 +301,18 @@ void StringBuilder::AppendFormat(const char* format, ...) {
   Vector<char, kDefaultSize> buffer(kDefaultSize);
 
   va_start(args, format);
-  int length = base::vsnprintf(buffer.data(), kDefaultSize, format, args);
+  // SAFETY: The safety of this code depends on the content of `format`. Since
+  // unsafe usage is marked with UNSAFE_TODO or UNSAFE_BUFFERS at the call
+  // site, no action is required here.
+  int length = UNSAFE_BUFFERS(base::VSpanPrintf(buffer, format, args));
   va_end(args);
   DCHECK_GE(length, 0);
 
   if (length >= static_cast<int>(kDefaultSize)) {
     buffer.Grow(length + 1);
     va_start(args, format);
-    length = base::vsnprintf(buffer.data(), buffer.size(), format, args);
+    // SAFETY: See the previous comment on base::VSpanPrintf().
+    length = UNSAFE_BUFFERS(base::VSpanPrintf(buffer, format, args));
     va_end(args);
   }
 
@@ -334,4 +333,4 @@ void StringBuilder::erase(unsigned index) {
   --length_;
 }
 
-}  // namespace WTF
+}  // namespace blink

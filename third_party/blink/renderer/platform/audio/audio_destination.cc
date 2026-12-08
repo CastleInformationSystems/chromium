@@ -39,6 +39,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/trace_event/trace_event.h"
+#include "media/audio/audio_features.h"
 #include "media/base/audio_bus.h"
 #include "media/base/audio_glitch_info.h"
 #include "third_party/blink/public/common/features.h"
@@ -67,7 +68,7 @@ namespace {
 // to play audio via Web Audio API.
 constexpr uint32_t kFIFOSize = 128 * 128;
 
-const char* DeviceStateToString(AudioDestination::DeviceState state) {
+const String DeviceStateToString(AudioDestination::DeviceState state) {
   switch (state) {
     case AudioDestination::kRunning:
       return "running";
@@ -78,25 +79,11 @@ const char* DeviceStateToString(AudioDestination::DeviceState state) {
   }
 }
 
-bool BypassOutputBuffer(const WebAudioLatencyHint& latency_hint) {
+bool BypassOutputBuffer() {
   if (RuntimeEnabledFeatures::WebAudioBypassOutputBufferingOptOutEnabled()) {
     return false;
   }
-  if (!RuntimeEnabledFeatures::WebAudioBypassOutputBufferingEnabled()) {
-    return false;
-  }
-  switch (latency_hint.Category()) {
-    case WebAudioLatencyHint::kCategoryInteractive:
-      return features::kWebAudioBypassOutputBufferingInteractive.Get();
-    case WebAudioLatencyHint::kCategoryBalanced:
-      return features::kWebAudioBypassOutputBufferingBalanced.Get();
-    case WebAudioLatencyHint::kCategoryPlayback:
-      return features::kWebAudioBypassOutputBufferingPlayback.Get();
-    case WebAudioLatencyHint::kCategoryExact:
-      return features::kWebAudioBypassOutputBufferingExact.Get();
-    default:
-      return false;
-  }
+  return RuntimeEnabledFeatures::WebAudioBypassOutputBufferingEnabled();
 }
 
 }  // namespace
@@ -109,10 +96,9 @@ scoped_refptr<AudioDestination> AudioDestination::Create(
     std::optional<float> context_sample_rate,
     unsigned render_quantum_frames) {
   TRACE_EVENT0("webaudio", "AudioDestination::Create");
-  return base::AdoptRef(
-      new AudioDestination(callback, sink_descriptor, number_of_output_channels,
-                           latency_hint, context_sample_rate,
-                           render_quantum_frames));
+  return base::AdoptRef(new AudioDestination(
+      callback, sink_descriptor, number_of_output_channels, latency_hint,
+      context_sample_rate, render_quantum_frames));
 }
 
 AudioDestination::~AudioDestination() {
@@ -160,7 +146,7 @@ int AudioDestination::Render(base::TimeDelta delay,
 
   // Associate the destination data array with the output bus.
   for (unsigned i = 0; i < number_of_output_channels_; ++i) {
-    output_bus_->SetChannelMemory(i, dest->channel(i), number_of_frames);
+    output_bus_->SetChannelMemory(i, dest->channel(i).data(), number_of_frames);
   }
 
   if (is_output_buffer_bypassed_) {
@@ -172,13 +158,13 @@ int AudioDestination::Render(base::TimeDelta delay,
     if (worklet_task_runner_) {
       // Use the dual-thread rendering if the AudioWorklet is activated.
       output_buffer_bypass_wait_event_.Reset();
-      PostCrossThreadTask(
+      const bool posted_successfully = PostCrossThreadTask(
           *worklet_task_runner_, FROM_HERE,
           CrossThreadBindOnce(
               &AudioDestination::RequestRenderWait, WrapRefCounted(this),
               number_of_frames, frames_to_render, delay, delay_timestamp,
               glitch_info, /*request_timestamp=*/base::TimeTicks::Now()));
-      {
+      if (posted_successfully) {
         TRACE_EVENT0("webaudio", "AudioDestination::Render waiting");
         base::ScopedAllowBaseSyncPrimitivesOutsideBlockingScope allow_wait;
         // This is `Wait()`ing on the audio render thread for a `Signal()` from
@@ -197,6 +183,9 @@ int AudioDestination::Render(base::TimeDelta delay,
         // both threads waiting on each other. There is, however, no guarantee
         // that the task runner will finish within the real-time budget.
         output_buffer_bypass_wait_event_.Wait();
+      } else {
+        // The render request failed to post
+        state_change_underrun_in_bypass_mode_ = true;
       }
     } else {
       // Otherwise use the single-thread rendering.
@@ -368,7 +357,7 @@ void AudioDestination::StartWithWorkletTaskRunner(
   web_audio_device_->Start();
 }
 
-bool AudioDestination::IsPlaying() {
+bool AudioDestination::IsPlaying() const {
   DCHECK(IsMainThread());
   return device_state_ == DeviceState::kRunning;
 }
@@ -417,6 +406,7 @@ AudioDestination::AudioDestination(
           Platform::Current()->CreateAudioDevice(sink_descriptor,
                                                  number_of_output_channels,
                                                  latency_hint,
+                                                 context_sample_rate,
                                                  this)),
       callback_buffer_size_(
           web_audio_device_ ? web_audio_device_->FramesPerBuffer() : 0),
@@ -440,7 +430,7 @@ AudioDestination::AudioDestination(
           AudioDestinationUmaReporter(latency_hint,
                                       callback_buffer_size_,
                                       web_audio_device_->SampleRate())),
-      is_output_buffer_bypassed_(BypassOutputBuffer(latency_hint)) {
+      is_output_buffer_bypassed_(BypassOutputBuffer()) {
   CHECK(web_audio_device_);
 
   SendLogMessage(__func__, String::Format("({output_channels=%u})",
@@ -453,9 +443,11 @@ AudioDestination::AudioDestination(
                                 callback_buffer_size_));
   SendLogMessage(__func__, String::Format("=> (device sample rate=%.0f Hz)",
                                           web_audio_device_->SampleRate()));
-  SendLogMessage(__func__,
-                 String::Format("Output buffer bypass: %s",
-                                is_output_buffer_bypassed_ ? "yes" : "no"));
+  if (is_output_buffer_bypassed_) {
+    SendLogMessage(__func__, "Output buffer bypass: yes");
+  } else {
+    SendLogMessage(__func__, "Output buffer bypass: no");
+  }
 
   TRACE_EVENT1("webaudio", "AudioDestination::AudioDestination",
                "sink information",
@@ -479,7 +471,9 @@ AudioDestination::AudioDestination(
 
   double scale_factor = 1.0;
 
-  if (context_sample_rate_ != web_audio_device_->SampleRate()) {
+  if (!base::FeatureList::IsEnabled(
+          ::features::kWebAudioRemoveAudioDestinationResampler) &&
+      context_sample_rate_ != web_audio_device_->SampleRate()) {
     scale_factor = context_sample_rate_ / web_audio_device_->SampleRate();
     SendLogMessage(__func__,
                    String::Format("=> (resampling from %0.f Hz to %0.f Hz)",
@@ -596,7 +590,7 @@ bool AudioDestination::RequestRender(size_t frames_requested,
   // FIFO contains audio at the output device sample rate.
   base::TimeDelta fifo_delay = audio_utilities::FramesToTime(
       fifo_->GetFramesAvailable(), web_audio_device_->SampleRate());
-  uma_reporter_.UpdateFifoDelay(fifo_delay);
+  uma_reporter_.AddFifoDelay(fifo_delay);
   if (has_fifo_underrun_occurred) {
     uma_reporter_.IncreaseFifoUnderrunCount();
   }
@@ -659,13 +653,13 @@ void AudioDestination::ProvideResamplerInput(int resampler_frame_delay,
   TRACE_EVENT("webaudio", "AudioDestination::ProvideResamplerInput",
               "delay (frames)", resampler_frame_delay);
   auto adjusted_delay = delay_to_report_ + audio_utilities::FramesToTime(
-      resampler_frame_delay, context_sample_rate_);;
+      resampler_frame_delay, context_sample_rate_);
   PullFromCallback(dest, adjusted_delay);
 }
 
 void AudioDestination::PullFromCallback(AudioBus* destination_bus,
                                         base::TimeDelta delay) {
-  uma_reporter_.UpdateTotalPlayoutDelay(delay);
+  uma_reporter_.AddTotalPlayoutDelay(delay);
   callback_->Render(destination_bus, render_quantum_frames_, output_position_,
                     metric_reporter_.GetMetric(), delay,
                     glitch_info_to_report_.GetAndReset());
@@ -676,12 +670,26 @@ media::OutputDeviceStatus AudioDestination::MaybeCreateSinkAndGetStatus() {
   return web_audio_device_->MaybeCreateSinkAndGetStatus();
 }
 
-void AudioDestination::SendLogMessage(const char* const function_name,
+size_t AudioDestination::FramesElapsed() const {
+  DCHECK(IsMainThread());
+  DCHECK(!IsPlaying());
+  return frames_elapsed_;
+}
+
+void AudioDestination::TransferElapsedFramesFrom(
+    const scoped_refptr<AudioDestination> previous_platform_destination) {
+  DCHECK(IsMainThread());
+  DCHECK(!IsPlaying() && !previous_platform_destination->IsPlaying());
+  frames_elapsed_ += previous_platform_destination->FramesElapsed();
+}
+
+void AudioDestination::SendLogMessage(const String& function_name,
                                       const String& message) const {
-  WebRtcLogMessage(String::Format("[WA]AD::%s %s [state=%s]", function_name,
-                                  message.Utf8().c_str(),
-                                  DeviceStateToString(device_state_))
-                       .Utf8());
+  WebRtcLogMessage(
+      String::Format("[WA]AD::%s %s [state=%s]", function_name.Utf8().c_str(),
+                     message.Utf8().c_str(),
+                     DeviceStateToString(device_state_).Utf8().c_str())
+          .Utf8());
 }
 
 }  // namespace blink

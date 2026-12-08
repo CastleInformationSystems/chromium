@@ -25,13 +25,16 @@
 
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/css/css_rule.h"
-#include "third_party/blink/renderer/core/css/style_rule.h"
+#include "third_party/blink/renderer/core/css/parser/css_nesting_type.h"
+#include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
 
 class ExceptionState;
 class CSSRuleList;
+class StyleRule;
+class StyleRuleGroup;
 
 StyleRule* FindClosestParentStyleRuleOrNull(CSSRule* parent);
 
@@ -62,17 +65,19 @@ StyleRuleBase* ParseRuleForInsert(const ExecutionContext* execution_context,
                                   ExceptionState& exception_state);
 
 // See CSSStyleRule/CSSGroupingRule::QuietlyInsertRule.
+template <typename VectorType>
 void ParseAndQuietlyInsertRule(
     const ExecutionContext*,
     const String& rule_string,
     unsigned index,
     CSSRule& parent_rule,
-    HeapVector<Member<StyleRuleBase>>& child_rules,
+    VectorType& child_rules,
     HeapVector<Member<CSSRule>>& child_rule_cssom_wrappers);
 
 // See CSSStyleRule/CSSGroupingRule::QuietlyDeleteRule.
+template <typename VectorType>
 void QuietlyDeleteRule(unsigned index,
-                       HeapVector<Member<StyleRuleBase>>& child_rules,
+                       VectorType& child_rules,
                        HeapVector<Member<CSSRule>>& child_rule_cssom_wrappers);
 
 class CORE_EXPORT CSSGroupingRule : public CSSRule {
@@ -121,43 +126,54 @@ class CORE_EXPORT CSSGroupingRule : public CSSRule {
   mutable Member<CSSRuleList> rule_list_cssom_wrapper_;
 };
 
+constexpr bool IsCSSGroupingRuleType(CSSRule::Type type) {
+  switch (type) {
+    // CSSConditionRule (inherits CSSGroupingRule):
+    case CSSRule::kMediaRule:
+    case CSSRule::kSupportsRule:
+    case CSSRule::kContainerRule:
+    // CSSGroupingRule:
+    case CSSRule::kFunctionRule:
+    case CSSRule::kLayerBlockRule:
+    case CSSRule::kMixinRule:
+    case CSSRule::kPageRule:
+    case CSSRule::kNavigationRule:
+    case CSSRule::kResultRule:
+    case CSSRule::kScopeRule:
+    case CSSRule::kStartingStyleRule:
+      return true;
+    // go/keep-sorted start
+    case CSSRule::kApplyMixinRule:
+    case CSSRule::kCharsetRule:
+    case CSSRule::kContentsMixinRule:
+    case CSSRule::kCounterStyleRule:
+    case CSSRule::kCustomMediaRule:
+    case CSSRule::kFontFaceRule:
+    case CSSRule::kFontFeatureRule:
+    case CSSRule::kFontFeatureValuesRule:
+    case CSSRule::kFontPaletteValuesRule:
+    case CSSRule::kFunctionDeclarationsRule:
+    case CSSRule::kImportRule:
+    case CSSRule::kKeyframeRule:
+    case CSSRule::kKeyframesRule:
+    case CSSRule::kLayerStatementRule:
+    case CSSRule::kMarginRule:
+    case CSSRule::kNamespaceRule:
+    case CSSRule::kNestedDeclarationsRule:
+    case CSSRule::kPositionTryRule:
+    case CSSRule::kPropertyRule:
+    case CSSRule::kRouteRule:
+    case CSSRule::kStyleRule:
+    case CSSRule::kViewTransitionRule:
+      // go/keep-sorted end
+      return false;
+  }
+}
+
 template <>
 struct DowncastTraits<CSSGroupingRule> {
   static bool AllowFrom(const CSSRule& rule) {
-    switch (rule.GetType()) {
-      // CSSConditionRule (inherits CSSGroupingRule):
-      case CSSRule::kMediaRule:
-      case CSSRule::kSupportsRule:
-      case CSSRule::kContainerRule:
-      // CSSGroupingRule:
-      case CSSRule::kFunctionRule:
-      case CSSRule::kLayerBlockRule:
-      case CSSRule::kPageRule:
-      case CSSRule::kScopeRule:
-      case CSSRule::kStartingStyleRule:
-        return true;
-      // go/keep-sorted start
-      case CSSRule::kCharsetRule:
-      case CSSRule::kCounterStyleRule:
-      case CSSRule::kFontFaceRule:
-      case CSSRule::kFontFeatureRule:
-      case CSSRule::kFontFeatureValuesRule:
-      case CSSRule::kFontPaletteValuesRule:
-      case CSSRule::kFunctionDeclarationsRule:
-      case CSSRule::kImportRule:
-      case CSSRule::kKeyframeRule:
-      case CSSRule::kKeyframesRule:
-      case CSSRule::kLayerStatementRule:
-      case CSSRule::kMarginRule:
-      case CSSRule::kNamespaceRule:
-      case CSSRule::kNestedDeclarationsRule:
-      case CSSRule::kPositionTryRule:
-      case CSSRule::kPropertyRule:
-      case CSSRule::kStyleRule:
-      case CSSRule::kViewTransitionRule:
-        // go/keep-sorted end
-        return false;
-    }
+    return IsCSSGroupingRuleType(rule.GetType());
   }
 };
 

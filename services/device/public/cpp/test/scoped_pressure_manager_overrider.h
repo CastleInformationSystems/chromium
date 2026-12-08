@@ -10,7 +10,6 @@
 #include "base/time/time.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
-#include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/bindings/remote_set.h"
 #include "services/device/public/mojom/pressure_manager.mojom.h"
@@ -49,11 +48,12 @@ class FakePressureManager : public mojom::PressureManager {
       const base::UnguessableToken& token,
       mojom::PressureSource source,
       RemoveVirtualPressureSourceCallback callback) override {}
-  void UpdateVirtualPressureSourceState(
+  void UpdateVirtualPressureSourceData(
       const base::UnguessableToken& token,
       mojom::PressureSource source,
       mojom::PressureState state,
-      UpdateVirtualPressureSourceStateCallback callback) override {}
+      double own_contribution_estimate,
+      UpdateVirtualPressureSourceDataCallback callback) override {}
 
   bool is_supported_ = true;
   mojo::ReceiverSet<mojom::PressureManager> manager_receivers_;

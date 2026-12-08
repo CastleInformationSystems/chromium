@@ -27,8 +27,8 @@ import {i18n} from '../core/i18n.js';
 import {usePlatformHandler} from '../core/lit/context.js';
 import {
   GenaiResultType,
+  ModelLoadError,
   ModelResponse,
-  ModelResponseError,
   ModelState,
 } from '../core/on_device_model/types.js';
 import {ReactiveLitElement} from '../core/reactive/lit.js';
@@ -189,7 +189,7 @@ export class SummarizationView extends ReactiveLitElement {
   private readonly downloadRequested = signal(false);
 
   private readonly modelState =
-    computed(() => this.platformHandler.summaryModelLoader.state.value);
+    computed(() => this.platformHandler.getGenAiModelState());
 
   get summaryContainerForTest(): HTMLDivElement {
     return assertExists(this.summaryContainer.value);
@@ -320,27 +320,29 @@ export class SummarizationView extends ReactiveLitElement {
   }
 
   private onDownloadClicked() {
-    // TODO: b/399016315 - Have a wrapper to download models together.
-    this.platformHandler.summaryModelLoader.download();
-    this.platformHandler.titleSuggestionModelLoader.download();
+    this.platformHandler.downloadGenAiModel();
   }
 
   private renderDownloadStatus(state: ModelState) {
     switch (state.kind) {
       case 'installing':
         return html`<spoken-message role="status" aria-live="polite">
-            ${i18n.summaryDownloadStartedStatusMessage}
+            ${i18n.genAiDownloadStartedStatusMessage}
+          </spoken-message>`;
+      case 'needsReboot':
+        return html`<spoken-message role="status" aria-live="polite">
+            ${i18n.genAiNeedsRebootStatusMessage}
           </spoken-message>`;
       case 'error':
         return html`<spoken-message role="status" aria-live="polite">
-            ${i18n.summaryDownloadErrorStatusMessage}
+            ${i18n.genAiDownloadErrorStatusMessage}
           </spoken-message>`;
       case 'installed':
         if (!this.downloadRequested.value) {
           return nothing;
         }
         return html`<spoken-message role="status" aria-live="polite">
-            ${i18n.summaryDownloadFinishedStatusMessage}
+            ${i18n.genAiDownloadFinishedStatusMessage}
           </spoken-message>`;
       case 'notInstalled':
       case 'unavailable':
@@ -354,10 +356,17 @@ export class SummarizationView extends ReactiveLitElement {
     switch (state.kind) {
       case 'installing':
         return nothing;
+      case 'needsReboot':
+        return html`
+          <genai-error
+            .error=${ModelLoadError.NEEDS_REBOOT}
+            .resultType=${GenaiResultType.SUMMARY}
+          ></genai-error>
+        `;
       case 'error':
         return html`
           <genai-error
-            .error=${ModelResponseError.LOAD_FAILURE}
+            .error=${ModelLoadError.LOAD_FAILURE}
             @download-clicked=${this.onDownloadClicked}
           ></genai-error>
         `;
@@ -372,7 +381,6 @@ export class SummarizationView extends ReactiveLitElement {
   }
 
   private renderSummaryRow(state: ModelState) {
-    // TODO: b/384418702 - Have different tooltip for error state.
     const tooltipLabel = this.summaryOpened.value ?
       i18n.summaryCollapseTooltip :
       i18n.summaryExpandTooltip;
@@ -381,7 +389,7 @@ export class SummarizationView extends ReactiveLitElement {
     if (state.kind === 'installing') {
       progress = html`
         <span class="progress">
-          ${i18n.summaryDownloadingProgressDescription(state.progress)}
+          ${i18n.summaryGenAiDownloadingProgressDescription(state.progress)}
         </span>
       `;
     }
@@ -395,7 +403,7 @@ export class SummarizationView extends ReactiveLitElement {
           show-button-tooltip
           button-tooltip-label=${tooltipLabel}
           ?disabled=${state.kind === 'installing'}
-          ?expanded=${state.kind === 'error'}
+          ?expanded=${state.kind === 'error' || state.kind === 'needsReboot'}
         >
           <cra-icon name="summarize_auto" slot="leading"></cra-icon>
           <div slot="title">
@@ -426,6 +434,7 @@ export class SummarizationView extends ReactiveLitElement {
         return html`<summary-consent-card></summary-consent-card>`;
       case SummaryEnableState.ENABLED:
         switch (summaryModelState.kind) {
+          case 'needsReboot':
           case 'installing':
           case 'error':
           case 'installed':

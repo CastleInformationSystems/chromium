@@ -91,13 +91,13 @@ class SynthesizedClip : public cc::ContentLayerClient {
   bool FillsBoundsCompletely() const final { return false; }
 
  private:
-  scoped_refptr<cc::PictureLayer> layer_;
   gfx::Transform projection_;
-  bool rrect_is_local_ = false;
   SkRRect rrect_;
-  std::optional<Path> path_;
+  scoped_refptr<cc::PictureLayer> layer_;
   CompositorElementId mask_isolation_id_;
   CompositorElementId mask_effect_id_;
+  std::optional<Path> path_;
+  bool rrect_is_local_ = false;
 };
 
 // Responsible for managing compositing in terms of a PaintArtifact.
@@ -187,8 +187,6 @@ class PLATFORM_EXPORT PaintArtifactCompositor final
   // noncomposited nodes, and is used for Scroll Unification to generate scroll
   // nodes for noncomposited scrollers to complete the compositor's scroll
   // property tree.
-  using StackScrollTranslationVector =
-      HeapVector<Member<const TransformPaintPropertyNode>, 32>;
   void Update(const PaintArtifact& artifact,
               const ViewportProperties& viewport_properties,
               const StackScrollTranslationVector& scroll_translation_nodes,
@@ -219,6 +217,9 @@ class PLATFORM_EXPORT PaintArtifactCompositor final
 
   void SetTracksRasterInvalidations(bool);
 
+  std::optional<CanvasChildPaintRecord> GetCanvasChildPaintRecord(
+      DOMNodeId child_id) const;
+
   // Called when the local frame view that owns this compositor is
   // going to be removed from its frame.
   void WillBeRemovedFromFrame();
@@ -235,6 +236,7 @@ class PLATFORM_EXPORT PaintArtifactCompositor final
   ContentLayerClientImpl* ContentLayerClientForTesting(wtf_size_t i) const;
 
   void SetLCDTextPreference(LCDTextPreference);
+  void SetDevicePixelRatio(float ratio);
 
   // Returns true if a property tree node associated with |element_id| exists
   // on any of the PropertyTrees constructed by |Update|.
@@ -328,6 +330,7 @@ class PLATFORM_EXPORT PaintArtifactCompositor final
   UpdateType previous_update_for_testing_ = UpdateType::kNone;
 
   LCDTextPreference lcd_text_preference_ = LCDTextPreference::kIgnored;
+  float device_pixel_ratio_ = 1.f;
 
   scoped_refptr<cc::Layer> root_layer_;
 
@@ -335,6 +338,7 @@ class PLATFORM_EXPORT PaintArtifactCompositor final
 
   class OldPendingLayerMatcher;
   PendingLayers pending_layers_;
+  HashMap<DOMNodeId, wtf_size_t> canvas_child_layer_map_;
 
   class Layerizer;
 

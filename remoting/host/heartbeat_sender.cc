@@ -25,7 +25,6 @@
 #include "remoting/base/protobuf_http_request_config.h"
 #include "remoting/base/service_urls.h"
 #include "remoting/host/host_config.h"
-#include "remoting/host/server_log_entry_host.h"
 #include "remoting/signaling/ftl_signal_strategy.h"
 #include "remoting/signaling/signaling_address.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -122,7 +121,7 @@ HeartbeatSender::HeartbeatSender(
   DCHECK(observer_);
 
   signal_strategy_->AddListener(this);
-  OnSignalStrategyStateChange(signal_strategy_->GetState());
+  OnSignalingStateChanged(signal_strategy_->GetState());
   set_fqdn_ = set_fqdn;
 
   // Touch the unused traffic annotation value to avoid complaints.
@@ -150,7 +149,7 @@ void HeartbeatSender::SetHostOfflineReason(
   }
 }
 
-void HeartbeatSender::OnSignalStrategyStateChange(SignalStrategy::State state) {
+void HeartbeatSender::OnSignalingStateChanged(SignalStrategy::State state) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   switch (state) {
     case SignalStrategy::State::CONNECTED:
@@ -164,11 +163,6 @@ void HeartbeatSender::OnSignalStrategyStateChange(SignalStrategy::State state) {
       // Do nothing
       break;
   }
-}
-
-bool HeartbeatSender::OnSignalStrategyIncomingStanza(
-    const jingle_xmpp::XmlElement* stanza) {
-  return false;
 }
 
 void HeartbeatSender::OnHostOfflineReasonTimeout() {

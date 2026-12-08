@@ -30,9 +30,10 @@ import org.chromium.components.payments.PaymentManifestDownloader;
 import org.chromium.components.payments.PaymentManifestParser;
 import org.chromium.components.payments.PaymentManifestVerifier;
 import org.chromium.components.payments.PaymentManifestVerifier.ManifestVerifyCallback;
-import org.chromium.components.payments.PaymentManifestWebDataService;
-import org.chromium.components.payments.PaymentManifestWebDataService.PaymentManifestWebDataServiceCallback;
 import org.chromium.components.payments.WebAppManifestSection;
+import org.chromium.components.payments.WebPaymentsWebDataService;
+import org.chromium.components.payments.WebPaymentsWebDataService.WebPaymentsWebDataServiceCallback;
+import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
 import org.chromium.url.GURL;
@@ -97,7 +98,7 @@ public class PaymentManifestVerifierTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Rule public ChromeBrowserTestRule mTestRule = new ChromeBrowserTestRule();
 
-    @Mock private PaymentManifestWebDataService mWebDataService;
+    @Mock private WebPaymentsWebDataService mWebDataService;
     @Mock private PackageManagerDelegate mPackageManagerDelegate;
     @Mock private ManifestVerifyCallback mCallback;
 
@@ -123,7 +124,10 @@ public class PaymentManifestVerifierTest {
         mDownloader =
                 new PaymentManifestDownloader() {
                     @Override
-                    public void initialize(WebContents webContents, CSPChecker cspChecker) {}
+                    public void initialize(
+                            WebContents webContents,
+                            RenderFrameHost renderFrameHost,
+                            CSPChecker cspChecker) {}
 
                     @Override
                     public void downloadPaymentMethodManifest(
@@ -147,7 +151,7 @@ public class PaymentManifestVerifierTest {
         Mockito.when(
                         mWebDataService.getPaymentMethodManifest(
                                 Mockito.any(String.class),
-                                Mockito.any(PaymentManifestWebDataServiceCallback.class)))
+                                Mockito.any(WebPaymentsWebDataServiceCallback.class)))
                 .thenReturn(false);
 
         mParser =
@@ -203,7 +207,9 @@ public class PaymentManifestVerifierTest {
                         new PaymentManifestDownloader() {
                             @Override
                             public void initialize(
-                                    WebContents webContents, CSPChecker cspChecker) {}
+                                    WebContents webContents,
+                                    RenderFrameHost renderFrameHost,
+                                    CSPChecker cspChecker) {}
 
                             @Override
                             public void downloadPaymentMethodManifest(
@@ -239,7 +245,9 @@ public class PaymentManifestVerifierTest {
                         new PaymentManifestDownloader() {
                             @Override
                             public void initialize(
-                                    WebContents webContents, CSPChecker cspChecker) {}
+                                    WebContents webContents,
+                                    RenderFrameHost renderFrameHost,
+                                    CSPChecker cspChecker) {}
 
                             @Override
                             public void downloadPaymentMethodManifest(

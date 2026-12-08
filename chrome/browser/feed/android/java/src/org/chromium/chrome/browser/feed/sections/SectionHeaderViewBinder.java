@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.feed.sections;
 
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.ui.modelutil.ListModelChangeProcessor;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyListModel;
@@ -14,6 +16,7 @@ import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
  * View binder for {@link SectionHeaderListProperties}, {@link SectionHeaderProperties} and {@link
  * SectionHeaderView}.
  */
+@NullMarked
 public class SectionHeaderViewBinder
         implements PropertyModelChangeProcessor.ViewBinder<
                         PropertyModel, SectionHeaderView, PropertyKey>,
@@ -34,11 +37,6 @@ public class SectionHeaderViewBinder
         } else if (key == SectionHeaderListProperties.ON_TAB_SELECTED_CALLBACK_KEY) {
             view.setTabChangeListener(
                     model.get(SectionHeaderListProperties.ON_TAB_SELECTED_CALLBACK_KEY));
-        } else if (key == SectionHeaderListProperties.MENU_DELEGATE_KEY
-                || key == SectionHeaderListProperties.MENU_MODEL_LIST_KEY) {
-            view.setMenuDelegate(
-                    model.get(SectionHeaderListProperties.MENU_MODEL_LIST_KEY),
-                    model.get(SectionHeaderListProperties.MENU_DELEGATE_KEY));
         } else if (key == SectionHeaderListProperties.IS_TAB_MODE_KEY) {
             view.setTabMode(model.get(SectionHeaderListProperties.IS_TAB_MODE_KEY));
         } else if (key == SectionHeaderListProperties.INDICATOR_VIEW_VISIBILITY_KEY) {
@@ -107,7 +105,7 @@ public class SectionHeaderViewBinder
             SectionHeaderView view,
             int index,
             int count,
-            PropertyKey payload) {
+            @Nullable PropertyKey payload) {
         PropertyModel header = headers.get(0);
         if (payload == null
                 || payload == SectionHeaderProperties.HEADER_TEXT_KEY

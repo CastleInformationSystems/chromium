@@ -9,7 +9,6 @@
 #include <memory>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/task/single_thread_task_runner.h"
 #include "cc/animation/animation_host.h"
@@ -69,28 +68,23 @@ using ::testing::StrictMock;
     layer_tree_host_->VerifyAndClearExpectations();                      \
   } while (false)
 
-#define EXECUTE_AND_VERIFY_SUBTREE_CHANGED(code_to_test)                      \
-  code_to_test;                                                               \
-  root->layer_tree_host()->BuildPropertyTreesForTesting();                    \
-  EXPECT_FALSE(root->subtree_property_changed());                             \
-  EXPECT_TRUE(top->subtree_property_changed());                               \
-  EXPECT_TRUE(                                                                \
-      base::Contains(const_cast<const LayerTreeHost*>(top->layer_tree_host()) \
-                         ->pending_commit_state()                             \
-                         ->layers_that_should_push_properties,                \
-                     top.get()));                                             \
-  EXPECT_TRUE(child->subtree_property_changed());                             \
-  EXPECT_TRUE(base::Contains(                                                 \
-      const_cast<const LayerTreeHost*>(child->layer_tree_host())              \
-          ->pending_commit_state()                                            \
-          ->layers_that_should_push_properties,                               \
-      child.get()));                                                          \
-  EXPECT_TRUE(grand_child->subtree_property_changed());                       \
-  EXPECT_TRUE(base::Contains(                                                 \
-      const_cast<const LayerTreeHost*>(grand_child->layer_tree_host())        \
-          ->pending_commit_state()                                            \
-          ->layers_that_should_push_properties,                               \
-      grand_child.get()));
+#define EXECUTE_AND_VERIFY_SUBTREE_CHANGED(code_to_test)                       \
+  code_to_test;                                                                \
+  root->layer_tree_host()->BuildPropertyTreesForTesting();                     \
+  EXPECT_FALSE(root->subtree_property_changed());                              \
+  EXPECT_TRUE(top->subtree_property_changed());                                \
+  EXPECT_TRUE(const_cast<const LayerTreeHost*>(top->layer_tree_host())         \
+                  ->pending_commit_state()                                     \
+                  ->layers_that_should_push_properties.contains(top.get()));   \
+  EXPECT_TRUE(child->subtree_property_changed());                              \
+  EXPECT_TRUE(const_cast<const LayerTreeHost*>(child->layer_tree_host())       \
+                  ->pending_commit_state()                                     \
+                  ->layers_that_should_push_properties.contains(child.get())); \
+  EXPECT_TRUE(grand_child->subtree_property_changed());                        \
+  EXPECT_TRUE(                                                                 \
+      const_cast<const LayerTreeHost*>(grand_child->layer_tree_host())         \
+          ->pending_commit_state()                                             \
+          ->layers_that_should_push_properties.contains(grand_child.get()));
 
 #define EXECUTE_AND_VERIFY_SUBTREE_CHANGES_RESET_IN_COMMIT(code_to_test)       \
   do {                                                                         \
@@ -545,7 +539,7 @@ TEST_F(LayerTest, LayerPropertyChangedForSubtree) {
   TransformNode* node =
       layer_tree_host_->property_trees()->transform_tree_mutable().Node(
           top->transform_tree_index());
-  EXPECT_TRUE(node->transform_changed);
+  EXPECT_TRUE(node->transform_changed());
 
   EXECUTE_AND_VERIFY_SUBTREE_CHANGES_RESET_IN_COMMIT(
       top->PushPropertiesTo(top_impl.get(), *commit_state, unsafe_state);
@@ -554,14 +548,14 @@ TEST_F(LayerTest, LayerPropertyChangedForSubtree) {
       grand_child->PushPropertiesTo(grand_child_impl.get(), *commit_state,
                                     unsafe_state);
       layer_tree_host_->property_trees()->ResetAllChangeTracking());
-  EXPECT_FALSE(node->transform_changed);
+  EXPECT_FALSE(node->transform_changed());
   layer_tree_host_->VerifyAndClearExpectations();
 
   EXPECT_CALL_MOCK_DELEGATE(*layer_tree_host_, SetNeedsCommit()).Times(1);
   child->SetPosition(arbitrary_point_f);
   node = layer_tree_host_->property_trees()->transform_tree_mutable().Node(
       child->transform_tree_index());
-  EXPECT_TRUE(node->transform_changed);
+  EXPECT_TRUE(node->transform_changed());
   layer_tree_host_->VerifyAndClearExpectations();
 
   EXECUTE_AND_VERIFY_SUBTREE_CHANGES_RESET_IN_COMMIT(
@@ -571,14 +565,14 @@ TEST_F(LayerTest, LayerPropertyChangedForSubtree) {
       layer_tree_host_->property_trees()->ResetAllChangeTracking());
   node = layer_tree_host_->property_trees()->transform_tree_mutable().Node(
       child->transform_tree_index());
-  EXPECT_FALSE(node->transform_changed);
+  EXPECT_FALSE(node->transform_changed());
 
   gfx::Point3F arbitrary_point_3f = gfx::Point3F(0.125f, 0.25f, 0.f);
   EXPECT_CALL_MOCK_DELEGATE(*layer_tree_host_, SetNeedsCommit()).Times(1);
   top->SetTransformOrigin(arbitrary_point_3f);
   node = layer_tree_host_->property_trees()->transform_tree_mutable().Node(
       top->transform_tree_index());
-  EXPECT_TRUE(node->transform_changed);
+  EXPECT_TRUE(node->transform_changed());
   layer_tree_host_->VerifyAndClearExpectations();
 
   EXECUTE_AND_VERIFY_SUBTREE_CHANGES_RESET_IN_COMMIT(
@@ -595,7 +589,7 @@ TEST_F(LayerTest, LayerPropertyChangedForSubtree) {
   top->SetTransform(arbitrary_transform);
   node = layer_tree_host_->property_trees()->transform_tree_mutable().Node(
       top->transform_tree_index());
-  EXPECT_TRUE(node->transform_changed);
+  EXPECT_TRUE(node->transform_changed());
   layer_tree_host_->VerifyAndClearExpectations();
 }
 
@@ -738,9 +732,9 @@ TEST_F(LayerTest, ReorderChildren) {
   EXPECT_EQ(child2, parent->children()[2]);
 
   for (const auto& child : parent->children()) {
-    EXPECT_FALSE(base::Contains(layer_tree_host_->GetPendingCommitState()
-                                    ->layers_that_should_push_properties,
-                                child.get()));
+    EXPECT_FALSE(
+        layer_tree_host_->GetPendingCommitState()
+            ->layers_that_should_push_properties.contains(child.get()));
     EXPECT_TRUE(child->subtree_property_changed());
   }
 }
@@ -1778,9 +1772,9 @@ TEST_F(LayerTest, UpdateMirrorCount) {
   test_layer->IncrementMirrorCount();
   EXPECT_EQ(1, test_layer->mirror_count());
   EXPECT_TRUE(layer_tree_host_->property_trees()->needs_rebuild());
-  EXPECT_TRUE(base::Contains(layer_tree_host_->GetPendingCommitState()
-                                 ->layers_that_should_push_properties,
-                             test_layer.get()));
+  EXPECT_TRUE(
+      layer_tree_host_->GetPendingCommitState()
+          ->layers_that_should_push_properties.contains(test_layer.get()));
 
   layer_tree_host_->ClearPendingLayerCommitStates();
   layer_tree_host_->property_trees()->set_needs_rebuild(false);
@@ -1790,9 +1784,9 @@ TEST_F(LayerTest, UpdateMirrorCount) {
   test_layer->IncrementMirrorCount();
   EXPECT_EQ(2, test_layer->mirror_count());
   EXPECT_FALSE(layer_tree_host_->property_trees()->needs_rebuild());
-  EXPECT_TRUE(base::Contains(layer_tree_host_->GetPendingCommitState()
-                                 ->layers_that_should_push_properties,
-                             test_layer.get()));
+  EXPECT_TRUE(
+      layer_tree_host_->GetPendingCommitState()
+          ->layers_that_should_push_properties.contains(test_layer.get()));
 
   layer_tree_host_->ClearPendingLayerCommitStates();
 
@@ -1801,17 +1795,17 @@ TEST_F(LayerTest, UpdateMirrorCount) {
   test_layer->DecrementMirrorCount();
   EXPECT_EQ(1, test_layer->mirror_count());
   EXPECT_FALSE(layer_tree_host_->property_trees()->needs_rebuild());
-  EXPECT_TRUE(base::Contains(layer_tree_host_->GetPendingCommitState()
-                                 ->layers_that_should_push_properties,
-                             test_layer.get()));
+  EXPECT_TRUE(
+      layer_tree_host_->GetPendingCommitState()
+          ->layers_that_should_push_properties.contains(test_layer.get()));
 
   // Decrementing mirror count to zero should trigger property trees rebuild.
   test_layer->DecrementMirrorCount();
   EXPECT_EQ(0, test_layer->mirror_count());
   EXPECT_TRUE(layer_tree_host_->property_trees()->needs_rebuild());
-  EXPECT_TRUE(base::Contains(layer_tree_host_->GetPendingCommitState()
-                                 ->layers_that_should_push_properties,
-                             test_layer.get()));
+  EXPECT_TRUE(
+      layer_tree_host_->GetPendingCommitState()
+          ->layers_that_should_push_properties.contains(test_layer.get()));
 
   test_layer->SetLayerTreeHost(nullptr);
 }

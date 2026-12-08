@@ -4,6 +4,8 @@
 
 #include "chrome/browser/apps/app_service/app_install/web_app_installer.h"
 
+#include <variant>
+
 #include "base/functional/bind.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
@@ -14,6 +16,7 @@
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
+#include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
@@ -473,7 +476,7 @@ IN_PROC_BROWSER_TEST_F(WebAppInstallerBrowserTest, InstallWebsite) {
       "Example App", "website:https://www.example.com/",
       "https://www.example.com/manifest.json", "/manifest.json");
   // Unset user_window_override to request UserDisplayMode::kBrowser.
-  absl::get<WebAppInstallData>(data.app_type_data).open_as_window = false;
+  std::get<WebAppInstallData>(data.app_type_data).open_as_window = false;
 
   base::test::TestFuture<bool> result;
   installer.InstallApp(AppInstallSurface::kAppInstallUriUnknown, data,
@@ -488,10 +491,9 @@ IN_PROC_BROWSER_TEST_F(WebAppInstallerBrowserTest, InstallWebsite) {
         EXPECT_EQ(update.WindowMode(), apps::WindowMode::kBrowser);
       });
   ASSERT_TRUE(found);
-
-  EXPECT_TRUE(web_app::WebAppProvider::GetForWebApps(profile())
-                  ->registrar_unsafe()
-                  .IsDiyApp(app_id));
+  EXPECT_FALSE(web_app::WebAppProvider::GetForWebApps(profile())
+                   ->registrar_unsafe()
+                   .AppMatches(app_id, web_app::WebAppFilter::IsCraftedApp()));
 }
 
 IN_PROC_BROWSER_TEST_F(WebAppInstallerBrowserTest,
@@ -510,7 +512,7 @@ IN_PROC_BROWSER_TEST_F(WebAppInstallerBrowserTest,
       "Example App", "website:https://www.example.com/",
       "https://www.example.com/manifest.json", "/manifest.json");
   // Unset user_window_override to request UserDisplayMode::kStandalone.
-  absl::get<WebAppInstallData>(data.app_type_data).open_as_window = true;
+  std::get<WebAppInstallData>(data.app_type_data).open_as_window = true;
 
   base::test::TestFuture<bool> result;
   installer.InstallApp(AppInstallSurface::kAppInstallUriUnknown, data,
@@ -526,9 +528,9 @@ IN_PROC_BROWSER_TEST_F(WebAppInstallerBrowserTest,
       });
   ASSERT_TRUE(found);
 
-  EXPECT_TRUE(web_app::WebAppProvider::GetForWebApps(profile())
-                  ->registrar_unsafe()
-                  .IsDiyApp(app_id));
+  EXPECT_FALSE(web_app::WebAppProvider::GetForWebApps(profile())
+                   ->registrar_unsafe()
+                   .AppMatches(app_id, web_app::WebAppFilter::IsCraftedApp()));
 }
 
 }  // namespace apps

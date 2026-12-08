@@ -4,19 +4,21 @@
 
 package org.chromium.chrome.browser.tab;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.util.SparseArray;
 import android.view.ViewGroup;
 import android.view.ViewStructure;
 import android.view.autofill.AutofillValue;
 
-import androidx.annotation.Nullable;
-
 import org.chromium.base.Callback;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.dragdrop.ChromeDragAndDropBrowserDelegate;
 import org.chromium.components.embedder_support.view.ContentView;
 import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.content_public.common.ContentFeatures;
-import org.chromium.ui.base.ApplicationViewportInsetSupplier;
 import org.chromium.ui.base.ViewAndroidDelegate;
 import org.chromium.ui.base.ViewportInsets;
 import org.chromium.ui.base.WindowAndroid;
@@ -24,19 +26,20 @@ import org.chromium.ui.dragdrop.DragAndDropBrowserDelegate;
 import org.chromium.ui.dragdrop.DragStateTracker;
 
 /** Implementation of the abstract class {@link ViewAndroidDelegate} for Chrome. */
+@NullMarked
 public class TabViewAndroidDelegate extends ViewAndroidDelegate {
     private final TabImpl mTab;
 
-    @Nullable private DragAndDropBrowserDelegate mDragAndDropBrowserDelegate;
+    private @Nullable DragAndDropBrowserDelegate mDragAndDropBrowserDelegate;
 
     /**
-     * The inset for the bottom of the Visual Viewport in pixels, or 0 for no insetting.
-     * This is the source of truth for the application viewport inset for this embedder.
+     * The inset for the bottom of the Visual Viewport in pixels, or 0 for no insetting. This is the
+     * source of truth for the application viewport inset for this embedder.
      */
     private int mVisualViewportInsetBottomPx;
 
     /** The inset supplier the observer is currently attached to. */
-    private ApplicationViewportInsetSupplier mCurrentInsetSupplier;
+    private @Nullable NonNullObservableSupplier<ViewportInsets> mCurrentInsetSupplier;
 
     private final Callback<ViewportInsets> mInsetObserver =
             (unused) -> updateVisualViewportBottomInset();
@@ -56,8 +59,9 @@ public class TabViewAndroidDelegate extends ViewAndroidDelegate {
             getDragAndDropDelegate().setDragAndDropBrowserDelegate(mDragAndDropBrowserDelegate);
         }
 
-        mCurrentInsetSupplier = tab.getWindowAndroid().getApplicationBottomInsetSupplier();
-        mCurrentInsetSupplier.addObserver(mInsetObserver);
+        mCurrentInsetSupplier =
+                tab.getWindowAndroidChecked().getApplicationBottomInsetTracker().getSupplier();
+        mCurrentInsetSupplier.addSyncObserverAndPostIfNonNull(mInsetObserver);
 
         mTab.addObserver(
                 new EmptyTabObserver() {
@@ -70,8 +74,10 @@ public class TabViewAndroidDelegate extends ViewAndroidDelegate {
                         }
                         if (window != null) {
                             mCurrentInsetSupplier =
-                                    tab.getWindowAndroid().getApplicationBottomInsetSupplier();
-                            mCurrentInsetSupplier.addObserver(mInsetObserver);
+                                    tab.getWindowAndroidChecked()
+                                            .getApplicationBottomInsetTracker()
+                                            .getSupplier();
+                            mCurrentInsetSupplier.addSyncObserverAndPostIfNonNull(mInsetObserver);
                         }
                         updateVisualViewportBottomInset();
                     }
@@ -117,7 +123,9 @@ public class TabViewAndroidDelegate extends ViewAndroidDelegate {
     /** Sets the Visual Viewport bottom inset. */
     private void updateVisualViewportBottomInset() {
         int inset =
-                mTab.isHidden() || mCurrentInsetSupplier == null
+                mTab.isHidden()
+                                || mCurrentInsetSupplier == null
+                                || mCurrentInsetSupplier.get() == null
                         ? 0
                         : mCurrentInsetSupplier.get().visualViewportBottomInset;
 
@@ -141,8 +149,9 @@ public class TabViewAndroidDelegate extends ViewAndroidDelegate {
     }
 
     @Override
-    public void updateAnchorViews(ViewGroup oldContainerView) {
+    public void updateAnchorViews(@Nullable ViewGroup oldContainerView) {
         super.updateAnchorViews(oldContainerView);
+        assumeNonNull(oldContainerView);
 
         assert oldContainerView instanceof ContentView
                 : "TabViewAndroidDelegate does not host container views other than ContentView.";
@@ -159,7 +168,7 @@ public class TabViewAndroidDelegate extends ViewAndroidDelegate {
         return (ContentView) getContainerView();
     }
 
-    /* Destroy and clean up {@link DragStateTracker} to the content view. */
+    /** Destroy and clean up {@link DragStateTracker} to the content view. */
     @Override
     public void destroy() {
         super.destroy();
@@ -191,7 +200,7 @@ public class TabViewAndroidDelegate extends ViewAndroidDelegate {
         return mTab.providesAutofillStructure();
     }
 
-    DragAndDropBrowserDelegate getDragAndDropBrowserDelegateForTesting() {
+    @Nullable DragAndDropBrowserDelegate getDragAndDropBrowserDelegateForTesting() {
         return mDragAndDropBrowserDelegate;
     }
 }

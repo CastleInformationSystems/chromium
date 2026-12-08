@@ -62,16 +62,31 @@ class AutofillDriverFactory {
     observers_.RemoveObserver(observer);
   }
 
+  // Returns raw pointers to all drivers that the factory currently owns.
+  virtual std::vector<AutofillDriver*> GetExistingDrivers() = 0;
+
  protected:
   friend class AutofillDriverFactoryTestApi;
 
   void SetLifecycleStateAndNotifyObservers(AutofillDriver& driver,
                                            LifecycleState new_state);
 
-  const base::ObserverList<Observer>& observers() { return observers_; }
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  const base::ObserverList<
+      Observer,
+      /*check_empty=*/false,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>&
+  observers() {
+    return observers_;
+  }
 
  private:
-  base::ObserverList<Observer> observers_;
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  base::ObserverList<
+      Observer,
+      /*check_empty=*/false,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observers_;
 };
 
 }  // namespace autofill

@@ -2,20 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <stddef.h>
 #include <stdint.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <optional>
 #include <tuple>
 
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/aligned_memory.h"
@@ -55,22 +52,21 @@
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
-#include "gpu/ipc/client/client_shared_image_interface.h"
 #include "media/base/media_switches.h"
 #include "media/base/video_frame.h"
 #include "media/base/video_types.h"
 #include "media/renderers/video_resource_updater.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "third_party/skia/include/core/SkColorPriv.h"
 #include "third_party/skia/include/core/SkMatrix.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
 #include "third_party/skia/include/core/SkSurface.h"
 #include "third_party/skia/include/effects/SkColorMatrixFilter.h"
-#include "ui/gfx/color_transform.h"
+#include "third_party/skia/include/private/chromium/SkPMColor.h"
 #include "ui/gfx/geometry/mask_filter_info.h"
+#include "ui/gfx/geometry/point_f.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/geometry/transform_util.h"
-#include "ui/gfx/test/icc_profiles.h"
 #include "ui/gfx/video_types.h"
 #include "ui/gl/gl_implementation.h"
 
@@ -96,24 +92,8 @@ base::span<const uint8_t> MakePixelSpan(const std::vector<T>& vec) {
 }
 
 base::span<const uint8_t> MakePixelSpan(const SkBitmap& bitmap) {
-  return base::span(static_cast<const uint8_t*>(bitmap.getPixels()),
-                    bitmap.computeByteSize());
-}
-
-void AllocateAndRegisterSharedBitmapMemory(
-    scoped_refptr<RasterContextProvider> context_provider,
-    const gfx::Size& size,
-    scoped_refptr<gpu::ClientSharedImage>& shared_image,
-    gpu::SyncToken& sync_token) {
-  DCHECK(context_provider);
-  gpu::SharedImageInterface* shared_image_interface =
-      context_provider->SharedImageInterface();
-  shared_image = shared_image_interface->CreateSharedImageForSoftwareCompositor(
-      {SinglePlaneFormat::kBGRA_8888, size, gfx::ColorSpace(),
-       gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY, "PixelTestSharedBitmap"});
-
-  sync_token = shared_image_interface->GenVerifiedSyncToken();
-  CHECK(shared_image);
+  return UNSAFE_TODO(base::span(static_cast<const uint8_t*>(bitmap.getPixels()),
+                                bitmap.computeByteSize()));
 }
 
 void DeleteSharedImage(scoped_refptr<gpu::ClientSharedImage> shared_image,
@@ -127,6 +107,7 @@ ResourceId CreateGpuResource(
     ClientResourceProvider* resource_provider,
     const gfx::Size& size,
     SharedImageFormat format,
+    SkAlphaType alpha_type,
     gfx::ColorSpace color_space,
     base::span<const uint8_t> pixels,
     GrSurfaceOrigin origin = kTopLeft_GrSurfaceOrigin) {
@@ -134,16 +115,13 @@ ResourceId CreateGpuResource(
   gpu::SharedImageInterface* sii = context_provider->SharedImageInterface();
   DCHECK(sii);
   auto client_shared_image = sii->CreateSharedImage(
-      {format, size, color_space, gpu::SHARED_IMAGE_USAGE_DISPLAY_READ,
-       "TestLabel"},
+      {format, size, color_space, origin, alpha_type,
+       gpu::SHARED_IMAGE_USAGE_DISPLAY_READ, "TestLabel"},
       pixels);
-  gpu::SyncToken sync_token = sii->GenUnverifiedSyncToken();
 
-  TransferableResource gl_resource = TransferableResource::MakeGpu(
-      client_shared_image, GL_TEXTURE_2D, sync_token, size, format,
-      false /* is_overlay_candidate */);
-  gl_resource.color_space = std::move(color_space);
-  gl_resource.origin = origin;
+  TransferableResource gl_resource = TransferableResource::Make(
+      client_shared_image, TransferableResource::ResourceSource::kTest,
+      client_shared_image->creation_sync_token());
   auto release_callback =
       base::BindOnce(&DeleteSharedImage, std::move(client_shared_image));
   return resource_provider->ImportResource(gl_resource,
@@ -228,7 +206,8 @@ SharedQuadState* CreateTestSharedQuadStateClipped(
 void CreateTestRenderPassDrawQuad(const SharedQuadState* shared_state,
                                   const gfx::Rect& rect,
                                   AggregatedRenderPassId pass_id,
-                                  AggregatedRenderPass* render_pass) {
+                                  AggregatedRenderPass* render_pass,
+                                  cc::FilterOperations filters = {}) {
   auto* quad =
       render_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
   // The full `rect` is drawn (visible_rect == rect) but texture coords
@@ -236,14 +215,16 @@ void CreateTestRenderPassDrawQuad(const SharedQuadState* shared_state,
   gfx::RectF tex_coords{static_cast<float>(rect.width()),
                         static_cast<float>(rect.height())};
   quad->SetNew(shared_state, rect, rect, pass_id,
-               kInvalidResourceId,    // mask_resource_id
-               gfx::RectF(),          // mask_uv_rect
-               gfx::Size(),           // mask_texture_size
-               gfx::Vector2dF(1, 1),  // filters scale
-               gfx::PointF(),         // filter origin
-               tex_coords,            // tex_coord_rect
-               false,                 // force_anti_aliasing_off
-               1.0f);                 // backdrop_filter_quality
+               kInvalidResourceId,        // mask_resource_id
+               gfx::RectF(),              // mask_uv_rect
+               gfx::Size(),               // mask_texture_size
+               tex_coords,                // tex_coord_rect
+               false);                    // force_anti_aliasing_off
+  quad->SetFilters(filters, {},           // backdrop_filters
+                   std::nullopt,          // backdrop_filter_bounds
+                   gfx::Vector2dF(1, 1),  // filters scale
+                   gfx::PointF(),         // filter origin
+                   1.0f);                 // backdrop_filter_quality
 }
 
 // Create a TextureDrawDrawQuad with two given colors.
@@ -273,13 +254,15 @@ void CreateTestTwoColoredTextureDrawQuad(
   SkPMColor pixel_color_one =
       premultiplied_alpha
           ? SkPreMultiplyColor(texel_color_one.toSkColor())
-          : SkPackARGB32(255 * texel_color_one.fA, 255 * texel_color_one.fR,
-                         255 * texel_color_one.fG, 255 * texel_color_one.fB);
+          : SkPMColorSetARGB(255 * texel_color_one.fA, 255 * texel_color_one.fR,
+                             255 * texel_color_one.fG,
+                             255 * texel_color_one.fB);
   SkPMColor pixel_color_two =
       premultiplied_alpha
           ? SkPreMultiplyColor(texel_color_two.toSkColor())
-          : SkPackARGB32(255 * texel_color_two.fA, 255 * texel_color_two.fR,
-                         255 * texel_color_two.fG, 255 * texel_color_two.fB);
+          : SkPMColorSetARGB(255 * texel_color_two.fA, 255 * texel_color_two.fR,
+                             255 * texel_color_two.fG,
+                             255 * texel_color_two.fB);
   // The default color is texel_color_one
   std::vector<uint32_t> pixels(rect.size().GetArea(), pixel_color_one);
   if (half_and_half) {
@@ -301,24 +284,28 @@ void CreateTestTwoColoredTextureDrawQuad(
   const GrSurfaceOrigin origin = flipped_texture_quad
                                      ? kBottomLeft_GrSurfaceOrigin
                                      : kTopLeft_GrSurfaceOrigin;
+  const SkAlphaType alpha_type =
+      premultiplied_alpha ? kPremul_SkAlphaType : kUnpremul_SkAlphaType;
 
   ResourceId resource;
   if (gpu_resource) {
-    resource =
-        CreateGpuResource(child_context_provider, child_resource_provider,
-                          rect.size(), SinglePlaneFormat::kBGRA_8888,
-                          gfx::ColorSpace(), MakePixelSpan(pixels), origin);
+    resource = CreateGpuResource(
+        child_context_provider, child_resource_provider, rect.size(),
+        SinglePlaneFormat::kBGRA_8888, alpha_type, gfx::ColorSpace(),
+        MakePixelSpan(pixels), origin);
   } else {
-    scoped_refptr<gpu::ClientSharedImage> shared_image;
-    gpu::SyncToken sync_token;
-    AllocateAndRegisterSharedBitmapMemory(child_context_provider, rect.size(),
-                                          shared_image, sync_token);
+    auto shared_image =
+        child_context_provider->SharedImageInterface()
+            ->CreateSharedImageForSoftwareCompositor(
+                {SinglePlaneFormat::kBGRA_8888, rect.size(), gfx::ColorSpace(),
+                 origin, alpha_type, gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY,
+                 "PixelTest"});
+
     auto mapping = shared_image->Map();
 
-    auto transferable_resource = TransferableResource::MakeSoftwareSharedImage(
-        shared_image, sync_token, rect.size(), SinglePlaneFormat::kBGRA_8888,
-        TransferableResource::ResourceSource::kTileRasterTask);
-    transferable_resource.origin = origin;
+    auto transferable_resource = TransferableResource::Make(
+        shared_image, TransferableResource::ResourceSource::kTileRasterTask,
+        shared_image->creation_sync_token());
     auto release_callback =
         base::BindOnce(&DeleteSharedImage, std::move(shared_image));
 
@@ -334,20 +321,21 @@ void CreateTestTwoColoredTextureDrawQuad(
 
   // Return the mapped resource id.
   std::unordered_map<ResourceId, ResourceId, ResourceIdHasher> resource_map =
-      cc::SendResourceAndGetChildToParentMap({resource}, resource_provider,
-                                             child_resource_provider,
-                                             child_context_provider.get());
+      cc::SendResourceAndGetChildToParentMap(
+          {resource}, resource_provider, child_resource_provider,
+          child_context_provider->SharedImageInterface());
   ResourceId mapped_resource = resource_map[resource];
 
   bool needs_blending = true;
-  const gfx::PointF uv_top_left(0.0f, 0.0f);
-  const gfx::PointF uv_bottom_right(1.0f, 1.0f);
+  const gfx::PointF tex_coord_top_left(0.0f, 0.0f);
+  const gfx::PointF tex_coord_bottom_right(rect.width(), rect.height());
   const bool nearest_neighbor = false;
   auto* quad = render_pass->CreateAndAppendDrawQuad<TextureDrawQuad>();
   quad->SetNew(shared_state, rect, rect, needs_blending, mapped_resource,
-               premultiplied_alpha, uv_top_left, uv_bottom_right,
-               background_color, nearest_neighbor,
-               /*secure_output=*/false, gfx::ProtectedVideoType::kClear);
+               tex_coord_top_left, tex_coord_bottom_right, background_color,
+               nearest_neighbor,
+               /*secure_output=*/false, gfx::ProtectedVideoType::kClear,
+               /*is_tex_coords_normalized=*/false);
 }
 
 // TODO(crbug.com/40219248): Make this function use SkColor4f
@@ -367,27 +355,31 @@ void CreateTestTextureDrawQuad(
   SkPMColor pixel_color =
       premultiplied_alpha
           ? SkPreMultiplyColor(texel_color.toSkColor())
-          : SkPackARGB32(texel_color.fA * 255, texel_color.fR * 255,
-                         texel_color.fG * 255, texel_color.fB * 255);
+          : SkPMColorSetARGB(texel_color.fA * 255, texel_color.fR * 255,
+                             texel_color.fG * 255, texel_color.fB * 255);
   size_t num_pixels = static_cast<size_t>(rect.width()) * rect.height();
   std::vector<uint32_t> pixels(num_pixels, pixel_color);
 
+  const SkAlphaType alpha_type =
+      premultiplied_alpha ? kPremul_SkAlphaType : kUnpremul_SkAlphaType;
   ResourceId resource;
   if (gpu_resource) {
     resource =
         CreateGpuResource(child_context_provider, child_resource_provider,
                           rect.size(), SinglePlaneFormat::kRGBA_8888,
-                          gfx::ColorSpace(), MakePixelSpan(pixels));
+                          alpha_type, gfx::ColorSpace(), MakePixelSpan(pixels));
   } else {
-    scoped_refptr<gpu::ClientSharedImage> shared_image;
-    gpu::SyncToken sync_token;
-    AllocateAndRegisterSharedBitmapMemory(child_context_provider, rect.size(),
-                                          shared_image, sync_token);
+    auto shared_image =
+        child_context_provider->SharedImageInterface()
+            ->CreateSharedImageForSoftwareCompositor(
+                {SinglePlaneFormat::kBGRA_8888, rect.size(), gfx::ColorSpace(),
+                 kTopLeft_GrSurfaceOrigin, alpha_type,
+                 gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY, "PixelTest"});
     auto mapping = shared_image->Map();
 
-    auto transferable_resource = TransferableResource::MakeSoftwareSharedImage(
-        shared_image, sync_token, rect.size(), SinglePlaneFormat::kBGRA_8888,
-        TransferableResource::ResourceSource::kTileRasterTask);
+    auto transferable_resource = TransferableResource::Make(
+        shared_image, TransferableResource::ResourceSource::kTileRasterTask,
+        shared_image->creation_sync_token());
     auto release_callback =
         base::BindOnce(&DeleteSharedImage, std::move(shared_image));
 
@@ -403,20 +395,21 @@ void CreateTestTextureDrawQuad(
 
   // Return the mapped resource id.
   std::unordered_map<ResourceId, ResourceId, ResourceIdHasher> resource_map =
-      cc::SendResourceAndGetChildToParentMap({resource}, resource_provider,
-                                             child_resource_provider,
-                                             child_context_provider.get());
+      cc::SendResourceAndGetChildToParentMap(
+          {resource}, resource_provider, child_resource_provider,
+          child_context_provider->SharedImageInterface());
   ResourceId mapped_resource = resource_map[resource];
 
   bool needs_blending = true;
-  const gfx::PointF uv_top_left(0.0f, 0.0f);
-  const gfx::PointF uv_bottom_right(1.0f, 1.0f);
+  const gfx::PointF tex_coord_top_left(0.0f, 0.0f);
+  const gfx::PointF tex_coord_bottom_right(rect.width(), rect.height());
   const bool nearest_neighbor = false;
   auto* quad = render_pass->CreateAndAppendDrawQuad<TextureDrawQuad>();
   quad->SetNew(shared_state, rect, rect, needs_blending, mapped_resource,
-               premultiplied_alpha, uv_top_left, uv_bottom_right,
-               background_color, nearest_neighbor,
-               /*secure_output=*/false, gfx::ProtectedVideoType::kClear);
+               tex_coord_top_left, tex_coord_bottom_right, background_color,
+               nearest_neighbor,
+               /*secure_output=*/false, gfx::ProtectedVideoType::kClear,
+               /*is_tex_coords_normalized=*/false);
 }
 
 void CreateTestY16TextureDrawQuad_FromVideoFrame(
@@ -426,10 +419,7 @@ void CreateTestY16TextureDrawQuad_FromVideoFrame(
     CompositorRenderPass* render_pass,
     media::VideoResourceUpdater* video_resource_updater,
     const gfx::Rect& rect,
-    const gfx::Rect& visible_rect,
-    DisplayResourceProvider* resource_provider,
-    ClientResourceProvider* child_resource_provider,
-    RasterContextProvider* child_context_provider) {
+    const gfx::Rect& visible_rect) {
   bool contents_opaque = false;
   float draw_opacity = 1.0f;
 
@@ -441,19 +431,6 @@ void CreateTestY16TextureDrawQuad_FromVideoFrame(
                                      /*clip_rect=*/std::nullopt,
                                      contents_opaque, draw_opacity,
                                      sorting_context_id);
-
-  // Get the appended quad and map resource ids for transfer.
-  auto* quad = render_pass->quad_list.back();
-  EXPECT_EQ(quad->material, TextureDrawQuad::kMaterial);
-  ResourceId resource_y = quad->resource_id;
-  std::unordered_map<ResourceId, ResourceId, ResourceIdHasher> resource_map =
-      cc::SendResourceAndGetChildToParentMap({resource_y}, resource_provider,
-                                             child_resource_provider,
-                                             child_context_provider);
-
-  // Set correct resource ids and count.
-  EXPECT_EQ(resource_map.size(), 1u);
-  quad->resource_id = resource_map[resource_y];
 }
 
 void CreateTestY16TextureDrawQuad_TwoColor(
@@ -465,102 +442,54 @@ void CreateTestY16TextureDrawQuad_TwoColor(
     media::VideoResourceUpdater* video_resource_updater,
     const gfx::Rect& rect,
     const gfx::Rect& visible_rect,
-    const gfx::Rect& foreground_rect,
-    DisplayResourceProvider* resource_provider,
-    ClientResourceProvider* child_resource_provider,
-    RasterContextProvider* child_context_provider) {
-  std::unique_ptr<unsigned char, base::AlignedFreeDeleter> memory(
-      static_cast<unsigned char*>(
-          base::AlignedAlloc(rect.size().GetArea() * 2,
-                             media::VideoFrame::kFrameAddressAlignment)));
+    const gfx::Rect& foreground_rect) {
+  base::AlignedHeapArray<uint8_t> memory = base::AlignedUninit<uint8_t>(
+      rect.size().GetArea() * 2, media::VideoFrame::kFrameAddressAlignment);
   const gfx::Rect video_visible_rect = gfx::Rect(rect.width(), rect.height());
   scoped_refptr<media::VideoFrame> video_frame =
       media::VideoFrame::WrapExternalData(
           media::PIXEL_FORMAT_Y16, rect.size(), video_visible_rect,
-          visible_rect.size(), memory.get(), rect.size().GetArea() * 2,
-          base::TimeDelta());
+          visible_rect.size(), memory, base::TimeDelta());
   DCHECK_EQ(video_frame->rows(0) % 2, 0);
   DCHECK_EQ(video_frame->stride(0) % 2, 0ul);
 
   for (int j = 0; j < video_frame->rows(0); ++j) {
-    uint8_t* row = video_frame->writable_data(0) + j * video_frame->stride(0);
+    uint8_t* row =
+        UNSAFE_TODO(video_frame->writable_data(0) + j * video_frame->stride(0));
     if (j < foreground_rect.y() || j >= foreground_rect.bottom()) {
       for (size_t i = 0; i < video_frame->stride(0) / 2; ++i) {
-        *row++ = i & 0xFF;  // Fill R with anything. It is not rendered.
-        *row++ = g_background;
+        *UNSAFE_TODO(row++) =
+            i & 0xFF;  // Fill R with anything. It is not rendered.
+        *UNSAFE_TODO(row++) = g_background;
       }
     } else {
       for (size_t i = 0; i < std::min<size_t>(video_frame->stride(0) / 2,
                                               foreground_rect.x());
            ++i) {
-        *row++ = i & 0xFF;
-        *row++ = g_background;
+        *UNSAFE_TODO(row++) = i & 0xFF;
+        *UNSAFE_TODO(row++) = g_background;
       }
       for (size_t i = foreground_rect.x();
            i < std::min<size_t>(video_frame->stride(0) / 2,
                                 foreground_rect.right());
            ++i) {
-        *row++ = i & 0xFF;
-        *row++ = g_foreground;
+        *UNSAFE_TODO(row++) = i & 0xFF;
+        *UNSAFE_TODO(row++) = g_foreground;
       }
       for (size_t i = foreground_rect.right(); i < video_frame->stride(0) / 2;
            ++i) {
-        *row++ = i & 0xFF;
-        *row++ = g_background;
+        *UNSAFE_TODO(row++) = i & 0xFF;
+        *UNSAFE_TODO(row++) = g_background;
       }
     }
   }
 
   CreateTestY16TextureDrawQuad_FromVideoFrame(
       video_frame, transform, sorting_context_id, render_pass,
-      video_resource_updater, rect, visible_rect, resource_provider,
-      child_resource_provider, child_context_provider);
+      video_resource_updater, rect, visible_rect);
 }
 
-// Upshift video frame to 10 bit.
-scoped_refptr<media::VideoFrame> CreateHighbitVideoFrame(
-    media::VideoFrame* video_frame) {
-  media::VideoPixelFormat format;
-  switch (video_frame->format()) {
-    case media::PIXEL_FORMAT_I420:
-      format = media::PIXEL_FORMAT_YUV420P10;
-      break;
-    case media::PIXEL_FORMAT_I422:
-      format = media::PIXEL_FORMAT_YUV422P10;
-      break;
-    case media::PIXEL_FORMAT_I444:
-      format = media::PIXEL_FORMAT_YUV444P10;
-      break;
-
-    default:
-      NOTREACHED();
-  }
-  scoped_refptr<media::VideoFrame> ret = media::VideoFrame::CreateFrame(
-      format, video_frame->coded_size(), video_frame->visible_rect(),
-      video_frame->natural_size(), video_frame->timestamp());
-
-  // Copy all metadata.
-  ret->metadata().MergeMetadataFrom(video_frame->metadata());
-
-  for (int plane = media::VideoFrame::Plane::kY;
-       plane <= media::VideoFrame::Plane::kV; ++plane) {
-    int width = video_frame->row_bytes(plane);
-    const uint8_t* src = video_frame->data(plane);
-    uint16_t* dst = reinterpret_cast<uint16_t*>(ret->writable_data(plane));
-    for (int row = 0; row < video_frame->rows(plane); row++) {
-      for (int x = 0; x < width; x++) {
-        // Replicate the top bits into the lower bits, this way
-        // 0xFF becomes 0x3FF.
-        dst[x] = (src[x] << 2) | (src[x] >> 6);
-      }
-      src += video_frame->stride(plane);
-      dst += ret->stride(plane) / 2;
-    }
-  }
-  return ret;
-}
-
-void CreateTestMultiplanarVideoDrawQuad_FromVideoFrame(
+void CreateTestMultiplanarVideoDrawQuad(
     scoped_refptr<media::VideoFrame> video_frame,
     uint8_t alpha_value,
     gfx::Transform transform,
@@ -569,19 +498,18 @@ void CreateTestMultiplanarVideoDrawQuad_FromVideoFrame(
     CompositorRenderPass* render_pass,
     media::VideoResourceUpdater* video_resource_updater,
     const gfx::Rect& rect,
-    const gfx::Rect& visible_rect,
-    DisplayResourceProvider* resource_provider,
-    ClientResourceProvider* child_resource_provider,
-    RasterContextProvider* child_context_provider) {
+    const gfx::Rect& visible_rect) {
   DCHECK(video_frame->ColorSpace().IsValid());
-  bool contents_opaque = false;
+
   float draw_opacity = 1.0f;
   const bool with_alpha = (video_frame->format() == media::PIXEL_FORMAT_I420A);
   if (with_alpha) {
-    memset(video_frame->writable_data(media::VideoFrame::Plane::kA),
-           alpha_value,
-           video_frame->stride(media::VideoFrame::Plane::kA) *
-               video_frame->rows(media::VideoFrame::Plane::kA));
+    UNSAFE_TODO(memset(video_frame->writable_data(media::VideoFrame::Plane::kA),
+                       alpha_value,
+                       video_frame->stride(media::VideoFrame::Plane::kA) *
+                           video_frame->rows(media::VideoFrame::Plane::kA)));
+  } else {
+    EXPECT_EQ(alpha_value, 255);
   }
 
   // Obtain frame resources and perform AppendQuads which chooses the correct
@@ -589,229 +517,164 @@ void CreateTestMultiplanarVideoDrawQuad_FromVideoFrame(
   video_resource_updater->ObtainFrameResource(video_frame);
   video_resource_updater->AppendQuad(
       render_pass, video_frame, transform, rect, visible_rect, mask_filter_info,
-      /*clip_rect=*/std::nullopt, contents_opaque, draw_opacity,
+      /*clip_rect=*/std::nullopt, /*context_opaque=*/with_alpha, draw_opacity,
       sorting_context_id);
-
-  // Get the appended quad and map resource ids for transfer.
-  auto* quad = render_pass->quad_list.back();
-
-  std::unordered_map<ResourceId, ResourceId, ResourceIdHasher> resource_map =
-      cc::SendResourceAndGetChildToParentMap(
-          {quad->resource_id}, resource_provider, child_resource_provider,
-          child_context_provider);
-
-  // Set correct resource ids and count.
-  EXPECT_EQ(resource_map.size(), 1u);
-  quad->resource_id = resource_map[quad->resource_id];
 }
 
-void CreateTestMultiplanarVideoDrawQuad_Striped(
-    media::VideoPixelFormat format,
-    gfx::ColorSpace color_space,
-    bool is_transparent,
-    bool highbit,
-    const gfx::RectF& tex_coord_rect,
-    CompositorRenderPass* render_pass,
-    media::VideoResourceUpdater* video_resource_updater,
-    const gfx::Rect& rect,
-    const gfx::Rect& visible_rect,
-    DisplayResourceProvider* resource_provider,
-    ClientResourceProvider* child_resource_provider,
-    RasterContextProvider* child_context_provider) {
-  const gfx::Size coded_size = rect.size();
-  const gfx::Rect video_visible_rect = gfx::ToNearestRect(
-      gfx::RectF(tex_coord_rect.x() * coded_size.width(),
-                 tex_coord_rect.y() * coded_size.height(),
-                 tex_coord_rect.width() * coded_size.width(),
-                 tex_coord_rect.height() * coded_size.height()));
-  // Pass `visible_rect.size()` for natural_size except for videos with
-  // non-square pixels where it is `visible_rect.size()` scaled by aspect of the
-  // pixel.
-  scoped_refptr<media::VideoFrame> video_frame =
-      media::VideoFrame::CreateFrame(format, coded_size, video_visible_rect,
-                                     visible_rect.size(), base::TimeDelta());
+// A unit square at the origin to indicate full tex coordinate coverage.
+constexpr gfx::RectF kUnitSquare(0.f, 0.f, 1.f, 1.f);
 
-  // YUV values representing a striped pattern, for validating texture
-  // coordinates for sampling.
-  uint8_t y_value = 0;
-  uint8_t u_value = 0;
-  uint8_t v_value = 0;
-  for (int i = 0; i < video_frame->rows(media::VideoFrame::Plane::kY); ++i) {
-    uint8_t* y_row = video_frame->writable_data(media::VideoFrame::Plane::kY) +
-                     video_frame->stride(media::VideoFrame::Plane::kY) * i;
-    for (int j = 0; j < video_frame->row_bytes(media::VideoFrame::Plane::kY);
-         ++j) {
-      y_row[j] = (y_value += 1);
-    }
-  }
-  for (int i = 0; i < video_frame->rows(media::VideoFrame::Plane::kU); ++i) {
-    uint8_t* u_row = video_frame->writable_data(media::VideoFrame::Plane::kU) +
-                     video_frame->stride(media::VideoFrame::Plane::kU) * i;
-    uint8_t* v_row = video_frame->writable_data(media::VideoFrame::Plane::kV) +
-                     video_frame->stride(media::VideoFrame::Plane::kV) * i;
-    for (int j = 0; j < video_frame->row_bytes(media::VideoFrame::Plane::kU);
-         ++j) {
-      u_row[j] = (u_value += 3);
-      v_row[j] = (v_value += 5);
-    }
-  }
-  uint8_t alpha_value = is_transparent ? 0 : 128;
+class TestVideoFrameBuilder {
+ public:
+  TestVideoFrameBuilder() = delete;
 
-  if (highbit) {
-    video_frame = CreateHighbitVideoFrame(video_frame.get());
-  }
-  video_frame->set_color_space(color_space);
-
-  CreateTestMultiplanarVideoDrawQuad_FromVideoFrame(
-      video_frame, alpha_value, gfx::Transform(), gfx::MaskFilterInfo(),
-      /*sorting_context_id=*/0, render_pass, video_resource_updater, rect,
-      visible_rect, resource_provider, child_resource_provider,
-      child_context_provider);
-}
-
-// Creates a video frame of size background_size filled with yuv_background,
-// and then draws a foreground rectangle in a different color on top of
-// that. The foreground rectangle must have coordinates that are divisible
-// by 2 because YUV is a block format.
-void CreateTestMultiplanarVideoDrawQuad_TwoColor(
-    media::VideoPixelFormat format,
-    gfx::ColorSpace color_space,
-    gfx::Transform transform,
-    int sorting_context_id,
-    const gfx::RectF& tex_coord_rect,
-    const gfx::Size& background_size,
-    const gfx::Rect& visible_rect,
-    uint8_t y_background,
-    uint8_t u_background,
-    uint8_t v_background,
-    const gfx::Rect& foreground_rect,
-    uint8_t y_foreground,
-    uint8_t u_foreground,
-    uint8_t v_foreground,
-    CompositorRenderPass* render_pass,
-    media::VideoResourceUpdater* video_resource_updater,
-    DisplayResourceProvider* resource_provider,
-    ClientResourceProvider* child_resource_provider,
-    RasterContextProvider* child_context_provider) {
-  const gfx::Rect rect(background_size);
-  const gfx::Size coded_size = background_size;
-  const gfx::Rect video_visible_rect = gfx::ToNearestRect(
-      gfx::RectF(tex_coord_rect.x() * coded_size.width(),
-                 tex_coord_rect.y() * coded_size.height(),
-                 tex_coord_rect.width() * coded_size.width(),
-                 tex_coord_rect.height() * coded_size.height()));
-  // Pass `visible_rect.size()` for natural_size except for videos with
-  // non-square pixels where it is `visible_rect.size()` scaled by aspect of the
-  // pixel.
-  scoped_refptr<media::VideoFrame> video_frame =
-      media::VideoFrame::CreateFrame(format, coded_size, video_visible_rect,
-                                     visible_rect.size(), base::TimeDelta());
-  video_frame->set_color_space(color_space);
-
-  int planes[] = {media::VideoFrame::Plane::kY, media::VideoFrame::Plane::kU,
-                  media::VideoFrame::Plane::kV};
-  uint8_t yuv_background[] = {y_background, u_background, v_background};
-  uint8_t yuv_foreground[] = {y_foreground, u_foreground, v_foreground};
-  int sample_size[] = {1, 2, 2};
-
-  for (int i = 0; i < 3; ++i) {
-    memset(video_frame->writable_data(planes[i]), yuv_background[i],
-           video_frame->stride(planes[i]) * video_frame->rows(planes[i]));
+  // Create an empty video frame with common parameters.
+  TestVideoFrameBuilder(media::VideoPixelFormat format,
+                        const gfx::ColorSpace& color_space,
+                        const gfx::RectF& tex_coord_rect,
+                        const gfx::Size& coded_size,
+                        const gfx::Size& natural_size) {
+    const gfx::Rect video_visible_rect = gfx::ToNearestRect(
+        gfx::RectF(tex_coord_rect.x() * coded_size.width(),
+                   tex_coord_rect.y() * coded_size.height(),
+                   tex_coord_rect.width() * coded_size.width(),
+                   tex_coord_rect.height() * coded_size.height()));
+    video_frame_ =
+        media::VideoFrame::CreateFrame(format, coded_size, video_visible_rect,
+                                       natural_size, base::TimeDelta());
+    video_frame_->set_color_space(color_space);
   }
 
-  for (int i = 0; i < 3; ++i) {
-    // Since yuv encoding uses block encoding, widths have to be divisible
-    // by the sample size in order for this function to behave properly.
-    DCHECK_EQ(foreground_rect.x() % sample_size[i], 0);
-    DCHECK_EQ(foreground_rect.y() % sample_size[i], 0);
-    DCHECK_EQ(foreground_rect.width() % sample_size[i], 0);
-    DCHECK_EQ(foreground_rect.height() % sample_size[i], 0);
-
-    gfx::Rect sample_rect(foreground_rect.x() / sample_size[i],
-                          foreground_rect.y() / sample_size[i],
-                          foreground_rect.width() / sample_size[i],
-                          foreground_rect.height() / sample_size[i]);
-    for (int y = sample_rect.y(); y < sample_rect.bottom(); ++y) {
-      for (int x = sample_rect.x(); x < sample_rect.right(); ++x) {
-        size_t offset = y * video_frame->stride(planes[i]) + x;
-        video_frame->writable_data(planes[i])[offset] = yuv_foreground[i];
+  scoped_refptr<media::VideoFrame> DrawStriped() {
+    // YUV values representing a striped pattern, for validating texture
+    // coordinates for sampling.
+    uint8_t y_value = 0;
+    uint8_t u_value = 0;
+    uint8_t v_value = 0;
+    for (int i = 0; i < video_frame_->rows(media::VideoFrame::Plane::kY); ++i) {
+      uint8_t* y_row = UNSAFE_TODO(
+          video_frame_->writable_data(media::VideoFrame::Plane::kY) +
+          video_frame_->stride(media::VideoFrame::Plane::kY) * i);
+      for (int j = 0; j < video_frame_->row_bytes(media::VideoFrame::Plane::kY);
+           ++j) {
+        UNSAFE_TODO(y_row[j]) = (y_value += 1);
       }
     }
-  }
-
-  uint8_t alpha_value = 255;
-  CreateTestMultiplanarVideoDrawQuad_FromVideoFrame(
-      video_frame, alpha_value, transform, gfx::MaskFilterInfo(),
-      sorting_context_id, render_pass, video_resource_updater, rect,
-      visible_rect, resource_provider, child_resource_provider,
-      child_context_provider);
-}
-
-void CreateTestMultiplanarVideoDrawQuad_Solid(
-    media::VideoPixelFormat format,
-    const gfx::ColorSpace& color_space,
-    bool is_transparent,
-    const gfx::RectF& tex_coord_rect,
-    uint8_t y,
-    uint8_t u,
-    uint8_t v,
-    CompositorRenderPass* render_pass,
-    media::VideoResourceUpdater* video_resource_updater,
-    const gfx::Rect& rect,
-    const gfx::Rect& visible_rect,
-    DisplayResourceProvider* resource_provider,
-    ClientResourceProvider* child_resource_provider,
-    RasterContextProvider* child_context_provider) {
-  const gfx::Size coded_size = rect.size();
-  const gfx::Rect video_visible_rect = gfx::ToNearestRect(
-      gfx::RectF(tex_coord_rect.x() * coded_size.width(),
-                 tex_coord_rect.y() * coded_size.height(),
-                 tex_coord_rect.width() * coded_size.width(),
-                 tex_coord_rect.height() * coded_size.height()));
-  // Pass `visible_rect.size()` for natural_size except for videos with
-  // non-square pixels where it is `visible_rect.size()` scaled by aspect of the
-  // pixel.
-  scoped_refptr<media::VideoFrame> video_frame =
-      media::VideoFrame::CreateFrame(format, coded_size, video_visible_rect,
-                                     visible_rect.size(), base::TimeDelta());
-  video_frame->set_color_space(color_space);
-
-  // YUV values of a solid, constant, color. Useful for testing that color
-  // space/color range are being handled properly.
-  memset(video_frame->writable_data(media::VideoFrame::Plane::kY), y,
-         video_frame->stride(media::VideoFrame::Plane::kY) *
-             video_frame->rows(media::VideoFrame::Plane::kY));
-  if (format == media::PIXEL_FORMAT_NV12) {
-    const int stride_uv = video_frame->stride(media::VideoFrame::Plane::kUV);
-    const int half_height = (coded_size.height() + 1) / 2;
-    uint8_t* uv_plane =
-        video_frame->writable_data(media::VideoFrame::Plane::kUV);
-    // Set U and V.
-    for (int row = 0; row < half_height; ++row) {
-      for (int col = 0; col < stride_uv; col++) {
-        *uv_plane = col % 2 == 0 ? u : v;
-        uv_plane++;
+    for (int i = 0; i < video_frame_->rows(media::VideoFrame::Plane::kU); ++i) {
+      uint8_t* u_row = UNSAFE_TODO(
+          video_frame_->writable_data(media::VideoFrame::Plane::kU) +
+          video_frame_->stride(media::VideoFrame::Plane::kU) * i);
+      uint8_t* v_row = UNSAFE_TODO(
+          video_frame_->writable_data(media::VideoFrame::Plane::kV) +
+          video_frame_->stride(media::VideoFrame::Plane::kV) * i);
+      for (int j = 0; j < video_frame_->row_bytes(media::VideoFrame::Plane::kU);
+           ++j) {
+        UNSAFE_TODO(u_row[j]) = (u_value += 3);
+        UNSAFE_TODO(v_row[j]) = (v_value += 5);
       }
     }
-  } else {
-    // Only NV12, YV12 and I420 formats are used for testing here.
-    CHECK(format == media::PIXEL_FORMAT_I420 ||
-          format == media::PIXEL_FORMAT_YV12);
-    memset(video_frame->writable_data(media::VideoFrame::Plane::kU), u,
-           video_frame->stride(media::VideoFrame::Plane::kU) *
-               video_frame->rows(media::VideoFrame::Plane::kU));
-    memset(video_frame->writable_data(media::VideoFrame::Plane::kV), v,
-           video_frame->stride(media::VideoFrame::Plane::kV) *
-               video_frame->rows(media::VideoFrame::Plane::kV));
+
+    return std::move(video_frame_);
   }
 
-  uint8_t alpha_value = is_transparent ? 0 : 128;
-  CreateTestMultiplanarVideoDrawQuad_FromVideoFrame(
-      video_frame, alpha_value, gfx::Transform(), gfx::MaskFilterInfo(),
-      /*sorting_context_id=*/0, render_pass, video_resource_updater, rect,
-      visible_rect, resource_provider, child_resource_provider,
-      child_context_provider);
-}
+  // Creates a video frame of size background_size filled with yuv_background,
+  // and then draws a foreground rectangle in a different color on top of
+  // that. The foreground rectangle must have coordinates that are divisible
+  // by 2 because YUV is a block format.
+  scoped_refptr<media::VideoFrame> DrawTwoColor(
+      uint8_t y_background,
+      uint8_t u_background,
+      uint8_t v_background,
+      const gfx::Rect& foreground_rect,
+      uint8_t y_foreground,
+      uint8_t u_foreground,
+      uint8_t v_foreground) {
+    auto planes = std::to_array<int>({
+        media::VideoFrame::Plane::kY,
+        media::VideoFrame::Plane::kU,
+        media::VideoFrame::Plane::kV,
+    });
+    auto yuv_background = std::to_array<uint8_t>({
+        y_background,
+        u_background,
+        v_background,
+    });
+    auto yuv_foreground = std::to_array<uint8_t>({
+        y_foreground,
+        u_foreground,
+        v_foreground,
+    });
+    auto sample_size = std::to_array<int>({1, 2, 2});
+
+    for (int i = 0; i < 3; ++i) {
+      UNSAFE_TODO(memset(
+          video_frame_->writable_data(planes[i]), yuv_background[i],
+          video_frame_->stride(planes[i]) * video_frame_->rows(planes[i])));
+    }
+
+    for (int i = 0; i < 3; ++i) {
+      // Since yuv encoding uses block encoding, widths have to be divisible
+      // by the sample size in order for this function to behave properly.
+      DCHECK_EQ(foreground_rect.x() % sample_size[i], 0);
+      DCHECK_EQ(foreground_rect.y() % sample_size[i], 0);
+      DCHECK_EQ(foreground_rect.width() % sample_size[i], 0);
+      DCHECK_EQ(foreground_rect.height() % sample_size[i], 0);
+
+      gfx::Rect sample_rect(foreground_rect.x() / sample_size[i],
+                            foreground_rect.y() / sample_size[i],
+                            foreground_rect.width() / sample_size[i],
+                            foreground_rect.height() / sample_size[i]);
+      for (int y = sample_rect.y(); y < sample_rect.bottom(); ++y) {
+        for (int x = sample_rect.x(); x < sample_rect.right(); ++x) {
+          size_t offset = y * video_frame_->stride(planes[i]) + x;
+          UNSAFE_TODO(video_frame_->writable_data(planes[i])[offset]) =
+              yuv_foreground[i];
+        }
+      }
+    }
+
+    return std::move(video_frame_);
+  }
+
+  scoped_refptr<media::VideoFrame> DrawSolid(uint8_t y, uint8_t u, uint8_t v) {
+    // YUV values of a solid, constant, color. Useful for testing that color
+    // space/color range are being handled properly.
+    UNSAFE_TODO(
+        memset(video_frame_->writable_data(media::VideoFrame::Plane::kY), y,
+               video_frame_->stride(media::VideoFrame::Plane::kY) *
+                   video_frame_->rows(media::VideoFrame::Plane::kY)));
+    if (video_frame_->format() == media::PIXEL_FORMAT_NV12) {
+      const int stride_uv = video_frame_->stride(media::VideoFrame::Plane::kUV);
+      const int half_height = (video_frame_->coded_size().height() + 1) / 2;
+      uint8_t* uv_plane =
+          video_frame_->writable_data(media::VideoFrame::Plane::kUV);
+      // Set U and V.
+      for (int row = 0; row < half_height; ++row) {
+        for (int col = 0; col < stride_uv; col++) {
+          *uv_plane = col % 2 == 0 ? u : v;
+          UNSAFE_TODO(uv_plane++);
+        }
+      }
+    } else {
+      // Only NV12, YV12 and I420 formats are used for testing here.
+      CHECK(video_frame_->format() == media::PIXEL_FORMAT_I420 ||
+            video_frame_->format() == media::PIXEL_FORMAT_YV12);
+      UNSAFE_TODO(
+          memset(video_frame_->writable_data(media::VideoFrame::Plane::kU), u,
+                 video_frame_->stride(media::VideoFrame::Plane::kU) *
+                     video_frame_->rows(media::VideoFrame::Plane::kU)));
+      UNSAFE_TODO(
+          memset(video_frame_->writable_data(media::VideoFrame::Plane::kV), v,
+                 video_frame_->stride(media::VideoFrame::Plane::kV) *
+                     video_frame_->rows(media::VideoFrame::Plane::kV)));
+    }
+
+    return std::move(video_frame_);
+  }
+
+ private:
+  scoped_refptr<media::VideoFrame> video_frame_;
+};
 
 // Create two quads of specified colors on half-pixel boundaries.
 void CreateTestAxisAlignedQuads(const gfx::Rect& rect,
@@ -1120,8 +983,9 @@ TEST_P(RendererPixelTest,
   quad->rect.Offset(10, 10);
   quad->visible_rect.Offset(10, 10);
   quad->visible_rect.Inset(gfx::Insets::TLBR(50, 30, 12, 12));
-  quad->uv_top_left.SetPoint(.2, .3);
-  quad->uv_bottom_right.SetPoint(.4, .7);
+  quad->SetNormalizedTexCoordsForTesting(
+      gfx::BoundingRect(gfx::PointF(0.2f, 0.3f), gfx::PointF(0.4f, 0.7f)),
+      this->device_viewport_size_);
   quad->nearest_neighbor = true;  // To avoid bilinear filter differences.
   SharedQuadState* color_quad_state = CreateTestSharedQuadState(
       gfx::Transform(), rect, pass.get(), gfx::MaskFilterInfo());
@@ -1186,8 +1050,7 @@ TEST_P(RendererPixelTest, BypassableTextureQuad_ClipRect) {
           root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
       pass_quad->SetNew(sqs, child_pass_rect, child_pass_rect, child_pass_id,
                         kInvalidResourceId, gfx::RectF(), gfx::Size(),
-                        gfx::Vector2dF(1.0f, 1.0f), gfx::PointF(),
-                        gfx::RectF(child_pass_rect), false, 1.0f);
+                        gfx::RectF(child_pass_rect), false);
     }
     {
       auto* sqs =
@@ -1268,8 +1131,7 @@ TEST_P(RendererPixelTest, BypassableTextureQuad_Rotation_ClipRect) {
           root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
       pass_quad->SetNew(sqs, child_pass_rect, child_pass_rect, child_pass_id,
                         kInvalidResourceId, gfx::RectF(), gfx::Size(),
-                        gfx::Vector2dF(1.0f, 1.0f), gfx::PointF(),
-                        gfx::RectF(child_pass_rect), false, 1.0f);
+                        gfx::RectF(child_pass_rect), false);
     }
     {
       auto* sqs =
@@ -1360,8 +1222,7 @@ TEST_P(RendererPixelTest, BypassableRenderPassQuad) {
         child_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
     pass_quad->SetNew(sqs, grand_child_pass_rect, grand_child_pass_rect,
                       grand_child_pass_id, kInvalidResourceId, gfx::RectF(),
-                      gfx::Size(), gfx::Vector2dF(1.0f, 1.0f), gfx::PointF(),
-                      gfx::RectF(grand_child_pass_rect), false, 1.0f);
+                      gfx::Size(), gfx::RectF(grand_child_pass_rect), false);
     pass_list.push_back(std::move(child_pass));
   }
 
@@ -1377,8 +1238,7 @@ TEST_P(RendererPixelTest, BypassableRenderPassQuad) {
           root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
       pass_quad->SetNew(sqs, child_pass_rect, child_pass_rect, child_pass_id,
                         kInvalidResourceId, gfx::RectF(), gfx::Size(),
-                        gfx::Vector2dF(1.0f, 1.0f), gfx::PointF(),
-                        gfx::RectF(child_pass_rect), false, 1.0f);
+                        gfx::RectF(child_pass_rect), false);
     }
     {
       auto* sqs =
@@ -1459,8 +1319,7 @@ TEST_P(RendererPixelTest, BypassableRenderPassQuad_DoubleBypass) {
         child_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
     pass_quad->SetNew(sqs, grand_child_pass_rect, grand_child_pass_rect,
                       grand_child_pass_id, kInvalidResourceId, gfx::RectF(),
-                      gfx::Size(), gfx::Vector2dF(1.0f, 1.0f), gfx::PointF(),
-                      gfx::RectF(grand_child_pass_rect), false, 1.0f);
+                      gfx::Size(), gfx::RectF(grand_child_pass_rect), false);
     pass_list.push_back(std::move(child_pass));
   }
 
@@ -1476,8 +1335,7 @@ TEST_P(RendererPixelTest, BypassableRenderPassQuad_DoubleBypass) {
           root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
       pass_quad->SetNew(sqs, child_pass_rect, child_pass_rect, child_pass_id,
                         kInvalidResourceId, gfx::RectF(), gfx::Size(),
-                        gfx::Vector2dF(1.0f, 1.0f), gfx::PointF(),
-                        gfx::RectF(child_pass_rect), false, 1.0f);
+                        gfx::RectF(child_pass_rect), false);
     }
     {
       auto* sqs =
@@ -1560,8 +1418,7 @@ TEST_P(RendererPixelTest, BypassableRenderPassQuad_DoubleBypass_ScaledClip) {
         child_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
     pass_quad->SetNew(sqs, grand_child_pass_rect, grand_child_pass_rect,
                       grand_child_pass_id, kInvalidResourceId, gfx::RectF(),
-                      gfx::Size(), gfx::Vector2dF(1.0f, 1.0f), gfx::PointF(),
-                      gfx::RectF(grand_child_pass_rect), false, 1.0f);
+                      gfx::Size(), gfx::RectF(grand_child_pass_rect), false);
     pass_list.push_back(std::move(child_pass));
   }
 
@@ -1577,8 +1434,7 @@ TEST_P(RendererPixelTest, BypassableRenderPassQuad_DoubleBypass_ScaledClip) {
           root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
       pass_quad->SetNew(sqs, child_pass_rect, child_pass_rect, child_pass_id,
                         kInvalidResourceId, gfx::RectF(), gfx::Size(),
-                        gfx::Vector2dF(1.0f, 1.0f), gfx::PointF(),
-                        gfx::RectF(child_pass_rect), false, 1.0f);
+                        gfx::RectF(child_pass_rect), false);
     }
     {
       auto* sqs =
@@ -1595,6 +1451,124 @@ TEST_P(RendererPixelTest, BypassableRenderPassQuad_DoubleBypass_ScaledClip) {
   EXPECT_TRUE(this->RunPixelTest(
       &pass_list, base::FilePath(FILE_PATH_LITERAL("bypass_render_pass.png")),
       cc::ExactPixelComparator()));
+}
+
+TEST_P(RendererPixelTest, BypassableRenderPassQuad_BackdropFilter_Extents) {
+  // This tests that a bypassable render pass with a backdrop filter applies
+  // the backdrop filter to the RPDQ's entire visible_rect, even if the
+  // child of the render pass has smaller content that is being drawn directly
+  // because of the bypass.
+  gfx::Rect root_pass_rect(device_viewport_size_);
+  gfx::Rect backdrop_pass_rect(device_viewport_size_.width() - 20,
+                               device_viewport_size_.height() - 20);
+  gfx::Rect child_content_rect(90, 90);
+
+  AggregatedRenderPassId root_pass_id{1};
+  AggregatedRenderPassId backdrop_pass_id{2};
+
+  gfx::Transform transform_root_to_backdrop_pass;
+  transform_root_to_backdrop_pass.Translate(10, 10);
+
+  AggregatedRenderPassList pass_list;
+  {
+    // The child render pass has a single TextureDrawQuad so it will be bypassed
+    // by SkiaRenderer. The TextureDrawQuad is smaller than the visible rect
+    // of the child render pass, which has a backdrop filter that should cover
+    // the root pass up to a 10px inset.
+    auto backdrop_pass = std::make_unique<AggregatedRenderPass>();
+    backdrop_pass->SetNew(backdrop_pass_id, backdrop_pass_rect,
+                          backdrop_pass_rect,
+                          transform_root_to_backdrop_pass.GetCheckedInverse());
+
+    gfx::Transform transform_child_to_backdrop_pass;
+    transform_child_to_backdrop_pass.Translate(
+        backdrop_pass_rect.CenterPoint().x() -
+            0.5f * child_content_rect.width(),
+        backdrop_pass_rect.CenterPoint().y() -
+            0.5f * child_content_rect.height());
+
+    auto* sqs = CreateTestSharedQuadState(
+        transform_child_to_backdrop_pass, child_content_rect,
+        backdrop_pass.get(), gfx::MaskFilterInfo());
+    sqs->clip_rect = cc::MathUtil::MapEnclosingClippedRect(
+        transform_child_to_backdrop_pass, child_content_rect);
+
+    // NOTE: From https://g-issues.chromium.org/issues/355981041, the backdrop
+    // filter of a bypassed render pass was being restricted to the visible rect
+    // of the child. Use kTransparent for the outer color and background color
+    // to allow backdrop filtered content to be visible under part of this
+    // texture quad to highlight that the filter is being processed, but was
+    // incorrectly clipped during bypassing.
+    CreateTestTwoColoredTextureDrawQuad(
+        !is_software_renderer(), child_content_rect,
+        /*texel_color_one=*/SkColors::kTransparent,
+        /*texel_color_two=*/SkColors::kMagenta,
+        /*background_color=*/SkColors::kTransparent,
+        /*premultiplied_alpha=*/true,
+        /*flipped_texture_quad=*/false,
+        /*half_and_half=*/false, sqs, resource_provider_.get(),
+        child_resource_provider_.get(), child_context_provider_,
+        backdrop_pass.get());
+    pass_list.push_back(std::move(backdrop_pass));
+  }
+
+  {
+    // The root render pass has a blue and yellow checkerboard background and
+    // draws the (bypassed) render pass inset in the root by 10px.
+    auto root_pass = CreateTestRootRenderPass(root_pass_id, root_pass_rect);
+    {
+      auto* sqs = CreateTestSharedQuadState(transform_root_to_backdrop_pass,
+                                            backdrop_pass_rect, root_pass.get(),
+                                            gfx::MaskFilterInfo());
+      auto* pass_quad =
+          root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
+      pass_quad->SetNew(sqs, backdrop_pass_rect, backdrop_pass_rect,
+                        backdrop_pass_id, kInvalidResourceId, gfx::RectF(),
+                        gfx::Size(), gfx::RectF(backdrop_pass_rect), false);
+      pass_quad->SetFilters(
+          /*filters=*/{}, /*backdrop_filters=*/
+          cc::FilterOperations({cc::FilterOperation::CreateBlurFilter(
+              8.f, SkTileMode::kMirror)}),
+          /*backdrop_filter_bounds=*/std::nullopt,
+          /*filters_scale=*/gfx::Vector2dF(1.0f, 1.0f),
+          /*filters_origin=*/gfx::PointF(), /*backdrop_filter_quality=*/1.0f);
+    }
+    {
+      auto* sqs =
+          CreateTestSharedQuadState(gfx::Transform(), root_pass_rect,
+                                    root_pass.get(), gfx::MaskFilterInfo());
+      static constexpr int checker_size = 16;
+
+      for (int y = root_pass_rect.y(); y < root_pass_rect.bottom();
+           y += checker_size) {
+        for (int x = root_pass_rect.x(); x < root_pass_rect.right();
+             x += checker_size) {
+          gfx::Rect box{x, y, checker_size, checker_size};
+          bool firstColor =
+              ((x / checker_size) + ((y / checker_size) % 2)) % 2 == 0;
+          auto* quad = root_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
+          quad->SetNew(sqs, box, box,
+                       firstColor ? SkColors::kBlue : SkColors::kYellow, false);
+        }
+      }
+    }
+    pass_list.push_back(std::move(root_pass));
+  }
+
+  // Use a fairly fuzz comparison to allow for deviations in how the renderer
+  // types implement the actual blur. In particular, the SW renderer does not
+  // support the mirror tile mode so its blurs deviate more from GPU renderers.
+  const bool blur_fully_supported = !is_software_renderer();
+  auto comparator =
+      cc::FuzzyPixelComparator()
+          .SetErrorPixelsPercentageLimit(blur_fully_supported ? 0.2f : 53.f)
+          .SetAvgAbsErrorLimit(blur_fully_supported ? 1 : 2)
+          .SetAbsErrorLimit(blur_fully_supported ? 1 : 8);
+
+  EXPECT_TRUE(this->RunPixelTest(
+      &pass_list,
+      base::FilePath(FILE_PATH_LITERAL("bypass_texture_backdrop_extent.png")),
+      comparator));
 }
 
 TEST_P(RendererPixelTest, TextureDrawQuadVisibleRectInsetBottomRight) {
@@ -1708,16 +1682,16 @@ TEST_P(GPURendererPixelTest, SolidColorWithTemperatureNonRootRenderPass) {
 
   // Child pass.
   AggregatedRenderPassId child_pass_id{2};
-  AggregatedRenderPass* child_pass = cc::AddRenderPass(
-      &render_passes_in_draw_order, child_pass_id, viewport_rect,
-      gfx::Transform(), cc::FilterOperations());
+  AggregatedRenderPass* child_pass =
+      cc::AddRenderPass(&render_passes_in_draw_order, child_pass_id,
+                        viewport_rect, gfx::Transform());
   cc::AddQuad(child_pass, child_rect, SkColors::kGreen);
 
   // Root pass.
   AggregatedRenderPassId root_pass_id{1};
-  AggregatedRenderPass* root_pass = cc::AddRenderPass(
-      &render_passes_in_draw_order, root_pass_id, viewport_rect,
-      gfx::Transform(), cc::FilterOperations());
+  AggregatedRenderPass* root_pass =
+      cc::AddRenderPass(&render_passes_in_draw_order, root_pass_id,
+                        viewport_rect, gfx::Transform());
   cc::AddQuad(root_pass, root_rect, SkColors::kYellow);
 
   SharedQuadState* pass_shared_state =
@@ -1755,8 +1729,9 @@ TEST_P(GPURendererPixelTest, OverlayHintRequiredFallback) {
   TextureDrawQuad* quad = pass->CreateAndAppendDrawQuad<TextureDrawQuad>();
   quad->SetNew(texture_quad_state, gfx::Rect(this->device_viewport_size_),
                gfx::Rect(this->device_viewport_size_), false, ResourceId{1},
-               true, gfx::PointF(), gfx::PointF(), SkColors::kTransparent,
-               false, false, gfx::ProtectedVideoType::kClear);
+               gfx::PointF(), gfx::PointF(), SkColors::kTransparent, false,
+               false, gfx::ProtectedVideoType::kClear,
+               /*is_tex_coords_normalized=*/false);
   quad->overlay_priority_hint = OverlayPriority::kRequired;
 
   // Add a background that's not the expected fallback color.
@@ -1801,8 +1776,9 @@ TEST_P(GPURendererPixelTest, OverlayHintRequiredFallbackRPDQBypassCase) {
     TextureDrawQuad* quad = pass->CreateAndAppendDrawQuad<TextureDrawQuad>();
     quad->SetNew(sqs, gfx::Rect(this->device_viewport_size_),
                  gfx::Rect(this->device_viewport_size_), false, ResourceId{1},
-                 true, gfx::PointF(), gfx::PointF(), SkColors::kTransparent,
-                 false, false, gfx::ProtectedVideoType::kClear);
+                 gfx::PointF(), gfx::PointF(), SkColors::kTransparent, false,
+                 false, gfx::ProtectedVideoType::kClear,
+                 /*is_tex_coords_normalized=*/false);
     quad->overlay_priority_hint = OverlayPriority::kRequired;
 
     pass_list.push_back(std::move(pass));
@@ -1977,7 +1953,9 @@ class IntersectingMultiplanarVideoQuadPixelTest : public VizPixelTestWithParam {
 
     AggregatedRenderPassId new_id{1};
     auto copy_pass = cc::CopyToAggregatedRenderPass(
-        render_pass_.get(), new_id, gfx::ContentColorUsage::kSRGB);
+        render_pass_.get(), new_id, gfx::ContentColorUsage::kSRGB,
+        this->resource_provider_.get(), this->child_resource_provider_.get(),
+        this->child_context_provider_.get());
     pass_list_.push_back(std::move(copy_pass));
     EXPECT_TRUE(this->RunPixelTest(&pass_list_, ref_file, comparator));
   }
@@ -2134,11 +2112,10 @@ TEST_P(IntersectingQuadSoftwareTest, PictureQuads) {
   auto* blue_quad =
       this->render_pass_->template CreateAndAppendDrawQuad<PictureDrawQuad>();
 
-  blue_quad->SetNew(this->front_quad_state_, this->quad_rect_, this->quad_rect_,
-                    needs_blending, gfx::RectF(this->quad_rect_),
-                    this->quad_rect_.size(), false, this->quad_rect_, 1.f, {},
-                    blue_raster_source->GetDisplayItemList(),
-                    cc::ScrollOffsetMap());
+  blue_quad->SetNew(
+      this->front_quad_state_, this->quad_rect_, this->quad_rect_,
+      needs_blending, gfx::RectF(this->quad_rect_), false, this->quad_rect_,
+      1.f, {}, blue_raster_source->GetDisplayItemList(), cc::ScrollOffsetMap());
 
   cc::FakeRecordingSource green_recording(quad_rect_.size());
   green_recording.add_draw_rect_with_flags(outer_rect, green_flags);
@@ -2150,8 +2127,8 @@ TEST_P(IntersectingQuadSoftwareTest, PictureQuads) {
   auto* green_quad =
       this->render_pass_->template CreateAndAppendDrawQuad<PictureDrawQuad>();
   green_quad->SetNew(this->back_quad_state_, this->quad_rect_, this->quad_rect_,
-                     needs_blending, gfx::RectF(this->quad_rect_),
-                     this->quad_rect_.size(), false, this->quad_rect_, 1.f, {},
+                     needs_blending, gfx::RectF(this->quad_rect_), false,
+                     this->quad_rect_, 1.f, {},
                      green_raster_source->GetDisplayItemList(),
                      cc::ScrollOffsetMap());
   this->AppendBackgroundAndRunTest(
@@ -2210,21 +2187,23 @@ TEST_P(IntersectingMultiplanarVideoQuadPixelTest, YUVVideoQuads) {
       (this->quad_rect_.width() / 2) & ~0xF,
       (this->quad_rect_.height() / 2) & ~0xF);
 
-  CreateTestMultiplanarVideoDrawQuad_TwoColor(
-      media::PIXEL_FORMAT_I420, gfx::ColorSpace::CreateJpeg(), transform_,
-      sorting_context_id_, gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f),
-      this->quad_rect_.size(), this->quad_rect_, 0, 128, 128, inner_rect, 29,
-      255, 107, this->render_pass_.get(), this->video_resource_updater_.get(),
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420,
+                            gfx::ColorSpace::CreateJpeg(), kUnitSquare,
+                            this->quad_rect_.size(), this->quad_rect_.size())
+          .DrawTwoColor(0, 128, 128, inner_rect, 29, 255, 107),
+      /*alpha_value=*/255, transform_, gfx::MaskFilterInfo(),
+      sorting_context_id_, this->render_pass_.get(),
+      this->video_resource_updater_.get(), this->quad_rect_, this->quad_rect_);
 
-  CreateTestMultiplanarVideoDrawQuad_TwoColor(
-      media::PIXEL_FORMAT_I420, gfx::ColorSpace::CreateJpeg(), transform2_,
-      sorting_context_id_, gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f),
-      this->quad_rect_.size(), this->quad_rect_, 149, 43, 21, inner_rect, 0,
-      128, 128, this->render_pass_.get(), this->video_resource_updater2_.get(),
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420,
+                            gfx::ColorSpace::CreateJpeg(), kUnitSquare,
+                            this->quad_rect_.size(), this->quad_rect_.size())
+          .DrawTwoColor(149, 43, 21, inner_rect, 0, 128, 128),
+      /*alpha_value=*/255, transform2_, gfx::MaskFilterInfo(),
+      sorting_context_id_, this->render_pass_.get(),
+      this->video_resource_updater_.get(), this->quad_rect_, this->quad_rect_);
 
   base::FilePath baseline = base::FilePath(
       FILE_PATH_LITERAL("intersecting_blue_green_squares_video.png"));
@@ -2255,16 +2234,12 @@ TEST_P(IntersectingMultiplanarVideoQuadPixelTest, Y16VideoQuads) {
   CreateTestY16TextureDrawQuad_TwoColor(
       transform_, sorting_context_id_, 18, 0, this->render_pass_.get(),
       this->video_resource_updater_.get(), this->quad_rect_, this->quad_rect_,
-      inner_rect, this->resource_provider_.get(),
-      this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+      inner_rect);
 
   CreateTestY16TextureDrawQuad_TwoColor(
       transform2_, sorting_context_id_, 0, 182, this->render_pass_.get(),
       this->video_resource_updater2_.get(), this->quad_rect_, this->quad_rect_,
-      inner_rect, this->resource_provider_.get(),
-      this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+      inner_rect);
 
   base::FilePath baseline = base::FilePath(
       FILE_PATH_LITERAL("intersecting_light_dark_squares_video.png"));
@@ -2379,16 +2354,20 @@ class VideoRendererPixelTestBase : public VizPixelTest {
     // green sub-rectangle that should be the only thing displayed in
     // the final image.  Bleeding will appear on all four sides of the video
     // if the tex coords are not clamped.
-    CreateTestMultiplanarVideoDrawQuad_TwoColor(
-        format, color_space, scale_by_2,
-        /*sorting_context_id=*/0, tex_coord_rect, background_size,
-        gfx::Rect(background_size), 128, 128, 128, green_rect, 149, 43, 21,
-        pass.get(), video_resource_updater_.get(), resource_provider_.get(),
-        child_resource_provider_.get(), child_context_provider_.get());
+    CreateTestMultiplanarVideoDrawQuad(
+        TestVideoFrameBuilder(format, color_space, tex_coord_rect,
+                              background_size, background_size)
+            .DrawTwoColor(128, 128, 128, green_rect, 149, 43, 21),
+        /*alpha_value=*/255, scale_by_2, gfx::MaskFilterInfo(),
+        /*sorting_context_id=*/0, pass.get(),
+        this->video_resource_updater_.get(), gfx::Rect(background_size),
+        gfx::Rect(background_size));
 
     AggregatedRenderPassId new_id{1};
     auto copy_pass = cc::CopyToAggregatedRenderPass(
-        pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+        pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+        this->resource_provider_.get(), this->child_resource_provider_.get(),
+        this->child_context_provider_.get());
     pass_list->push_back(std::move(copy_pass));
   }
 
@@ -2411,6 +2390,51 @@ class VideoRendererPixelTestBase : public VizPixelTest {
 };
 
 #if BUILDFLAG(ENABLE_GL_BACKEND_TESTS)
+// Upshift video frame to 10 bit.
+scoped_refptr<media::VideoFrame> CreateHighbitVideoFrame(
+    media::VideoFrame* video_frame) {
+  media::VideoPixelFormat format;
+  switch (video_frame->format()) {
+    case media::PIXEL_FORMAT_I420:
+      format = media::PIXEL_FORMAT_YUV420P10;
+      break;
+    case media::PIXEL_FORMAT_I422:
+      format = media::PIXEL_FORMAT_YUV422P10;
+      break;
+    case media::PIXEL_FORMAT_I444:
+      format = media::PIXEL_FORMAT_YUV444P10;
+      break;
+
+    default:
+      NOTREACHED();
+  }
+  scoped_refptr<media::VideoFrame> ret = media::VideoFrame::CreateFrame(
+      format, video_frame->coded_size(), video_frame->visible_rect(),
+      video_frame->natural_size(), video_frame->timestamp());
+  ret->set_color_space(video_frame->ColorSpace());
+
+  // Copy all metadata.
+  ret->metadata().MergeMetadataFrom(video_frame->metadata());
+
+  for (int plane = media::VideoFrame::Plane::kY;
+       plane <= media::VideoFrame::Plane::kV; ++plane) {
+    int width = video_frame->row_bytes(plane);
+    const uint8_t* src = video_frame->data(plane);
+    uint16_t* dst = reinterpret_cast<uint16_t*>(ret->writable_data(plane));
+    for (int row = 0; row < video_frame->rows(plane); row++) {
+      for (int x = 0; x < width; x++) {
+        // Replicate the top bits into the lower bits, this way
+        // 0xFF becomes 0x3FF.
+        UNSAFE_TODO(dst[x]) =
+            (UNSAFE_TODO(src[x]) << 2) | (UNSAFE_TODO(src[x]) >> 6);
+      }
+      UNSAFE_TODO(src += video_frame->stride(plane));
+      UNSAFE_TODO(dst += ret->stride(plane) / 2);
+    }
+  }
+  return ret;
+}
+
 class VideoRendererPixelHiLoTest : public VideoRendererPixelTestBase,
                                    public testing::WithParamInterface<bool> {
  public:
@@ -2430,16 +2454,25 @@ TEST_P(VideoRendererPixelHiLoTest, SimpleYUVRect) {
   // Set the output color space to match the input primaries and transfer.
   this->display_color_spaces_ = kRec601DisplayColorSpaces;
 
-  CreateTestMultiplanarVideoDrawQuad_Striped(
-      media::PIXEL_FORMAT_I420, gfx::ColorSpace::CreateREC601(), false,
-      IsHighbit(), gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  auto video_frame =
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420,
+                            gfx::ColorSpace::CreateREC601(), kUnitSquare,
+                            rect.size(), rect.size())
+          .DrawStriped();
+  if (IsHighbit()) {
+    video_frame = CreateHighbitVideoFrame(video_frame.get());
+  }
+  CreateTestMultiplanarVideoDrawQuad(
+      std::move(video_frame), /*alpha_value=*/255, gfx::Transform(),
+      gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2513,16 +2546,24 @@ TEST_P(VideoRendererPixelHiLoColorSpaceTest, SimpleYUVRect) {
   // Set the output color space to match the input primaries and transfer.
   this->display_color_spaces_ = kRec601DisplayColorSpaces;
 
-  CreateTestMultiplanarVideoDrawQuad_Striped(
-      media::PIXEL_FORMAT_I420, GetColorSpace(), false, IsHighbit(),
-      gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  scoped_refptr<media::VideoFrame> video_frame =
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420, GetColorSpace(),
+                            kUnitSquare, rect.size(), rect.size())
+          .DrawStriped();
+  if (IsHighbit()) {
+    video_frame = CreateHighbitVideoFrame(video_frame.get());
+  }
+  CreateTestMultiplanarVideoDrawQuad(
+      std::move(video_frame), /*alpha_value=*/255, gfx::Transform(),
+      gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2557,16 +2598,25 @@ TEST_P(VideoRendererPixelHiLoTest, MAYBE_ClippedYUVRect) {
   // Set the output color space to match the input primaries and transfer.
   this->display_color_spaces_ = kRec601DisplayColorSpaces;
 
-  CreateTestMultiplanarVideoDrawQuad_Striped(
-      media::PIXEL_FORMAT_I420, gfx::ColorSpace::CreateREC601(), false,
-      IsHighbit(), gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), pass.get(),
-      this->video_resource_updater_.get(), draw_rect, viewport,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  scoped_refptr<media::VideoFrame> video_frame =
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420,
+                            gfx::ColorSpace::CreateREC601(), kUnitSquare,
+                            draw_rect.size(), viewport.size())
+          .DrawStriped();
+  if (IsHighbit()) {
+    video_frame = CreateHighbitVideoFrame(video_frame.get());
+  }
+  CreateTestMultiplanarVideoDrawQuad(
+      std::move(video_frame), /*alpha_value=*/255, gfx::Transform(),
+      gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      draw_rect, viewport);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2603,16 +2653,20 @@ TEST_P(VideoRendererPixelTest, OffsetYUVRect) {
   this->display_color_spaces_ = kRec601DisplayColorSpaces;
 
   // Intentionally sets frame format to I420 for testing coverage.
-  CreateTestMultiplanarVideoDrawQuad_Striped(
-      media::PIXEL_FORMAT_I420, gfx::ColorSpace::CreateREC601(), false, false,
-      gfx::RectF(0.125f, 0.25f, 0.75f, 0.5f), pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(
+          media::PIXEL_FORMAT_I420, gfx::ColorSpace::CreateREC601(),
+          gfx::RectF(0.125f, 0.25f, 0.75f, 0.5f), rect.size(), rect.size())
+          .DrawStriped(),
+      /*alpha_value=*/255, gfx::Transform(), gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2636,16 +2690,20 @@ TEST_P(VideoRendererPixelTest, SimpleYUVRectBlack) {
   this->display_color_spaces_ = kRec601DisplayColorSpaces;
 
   // In MPEG color range YUV values of (15,128,128) should produce black.
-  CreateTestMultiplanarVideoDrawQuad_Solid(
-      media::PIXEL_FORMAT_I420, gfx::ColorSpace::CreateREC601(), false,
-      gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), 15, 128, 128, pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420,
+                            gfx::ColorSpace::CreateREC601(), kUnitSquare,
+                            rect.size(), rect.size())
+          .DrawSolid(15, 128, 128),
+      /*alpha_value=*/255, gfx::Transform(), gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2664,16 +2722,20 @@ TEST_P(VideoRendererPixelTest, SimpleYUVJRect) {
   auto pass = CreateTestRootRenderPass(id, rect);
 
   // YUV of (149,43,21) should be green (0,255,0) in RGB.
-  CreateTestMultiplanarVideoDrawQuad_Solid(
-      media::PIXEL_FORMAT_I420, gfx::ColorSpace::CreateJpeg(), false,
-      gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), 149, 43, 21, pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420,
+                            gfx::ColorSpace::CreateJpeg(), kUnitSquare,
+                            rect.size(), rect.size())
+          .DrawSolid(149, 43, 21),
+      /*alpha_value=*/255, gfx::Transform(), gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2690,16 +2752,20 @@ TEST_P(VideoRendererPixelTest, SimpleYUVJRectWithYV12) {
   auto pass = CreateTestRootRenderPass(id, rect);
 
   // YUV of (84,114,224) should be crimson red (220,20,60) in RGB.
-  CreateTestMultiplanarVideoDrawQuad_Solid(
-      media::PIXEL_FORMAT_YV12, gfx::ColorSpace::CreateJpeg(), false,
-      gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), 84, 114, 224, pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_YV12,
+                            gfx::ColorSpace::CreateJpeg(), kUnitSquare,
+                            rect.size(), rect.size())
+          .DrawSolid(84, 114, 224),
+      /*alpha_value=*/255, gfx::Transform(), gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2721,16 +2787,20 @@ TEST_P(VideoRendererPixelTest, SimpleYUVJRectWithTemperature) {
   auto pass = CreateTestRootRenderPass(id, rect);
 
   // YUV of (225,0,148) should be yellow (255,255,0) in RGB.
-  CreateTestMultiplanarVideoDrawQuad_Solid(
-      media::PIXEL_FORMAT_I420, gfx::ColorSpace::CreateJpeg(), false,
-      gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), 225, 0, 148, pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420,
+                            gfx::ColorSpace::CreateJpeg(), kUnitSquare,
+                            rect.size(), rect.size())
+          .DrawSolid(225, 0, 148),
+      /*alpha_value=*/255, gfx::Transform(), gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2753,16 +2823,20 @@ TEST_P(VideoRendererPixelTest, SimpleNV12JRect) {
   auto pass = CreateTestRootRenderPass(id, rect);
 
   // YUV of (149,100,50) should be emerald green (39, 214, 99) in RGB.
-  CreateTestMultiplanarVideoDrawQuad_Solid(
-      media::PIXEL_FORMAT_NV12, gfx::ColorSpace::CreateJpeg(), false,
-      gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), 149, 100, 50, pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_NV12,
+                            gfx::ColorSpace::CreateJpeg(), kUnitSquare,
+                            rect.size(), rect.size())
+          .DrawSolid(149, 100, 50),
+      /*alpha_value=*/255, gfx::Transform(), gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2801,16 +2875,20 @@ TEST_P(VideoRendererPixelTest, SimpleYUVJRectGrey) {
   auto pass = CreateTestRootRenderPass(id, rect);
 
   // Dark grey in JPEG color range (in MPEG, this is black).
-  CreateTestMultiplanarVideoDrawQuad_Solid(
-      media::PIXEL_FORMAT_I420, gfx::ColorSpace::CreateJpeg(), false,
-      gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), 15, 128, 128, pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420,
+                            gfx::ColorSpace::CreateJpeg(), kUnitSquare,
+                            rect.size(), rect.size())
+          .DrawSolid(15, 128, 128),
+      /*alpha_value=*/255, gfx::Transform(), gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2828,12 +2906,14 @@ TEST_P(VideoRendererPixelTest, SimpleYUVARect) {
   // Set the output color space to match the input primaries and transfer.
   this->display_color_spaces_ = kRec601DisplayColorSpaces;
 
-  CreateTestMultiplanarVideoDrawQuad_Striped(
-      media::PIXEL_FORMAT_I420A, gfx::ColorSpace::CreateREC601(), false, false,
-      gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420A,
+                            gfx::ColorSpace::CreateREC601(), kUnitSquare,
+                            rect.size(), rect.size())
+          .DrawStriped(),
+      /*alpha_value=*/128, gfx::Transform(), gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   SharedQuadState* shared_state = CreateTestSharedQuadState(
       gfx::Transform(), rect, pass.get(), gfx::MaskFilterInfo());
@@ -2842,7 +2922,9 @@ TEST_P(VideoRendererPixelTest, SimpleYUVARect) {
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2860,12 +2942,14 @@ TEST_P(VideoRendererPixelTest, FullyTransparentYUVARect) {
   // Set the output color space to match the input primaries and transfer.
   this->display_color_spaces_ = kRec601DisplayColorSpaces;
 
-  CreateTestMultiplanarVideoDrawQuad_Striped(
-      media::PIXEL_FORMAT_I420A, gfx::ColorSpace::CreateREC601(), true, false,
-      gfx::RectF(0.0f, 0.0f, 1.0f, 1.0f), pass.get(),
-      this->video_resource_updater_.get(), rect, rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+  CreateTestMultiplanarVideoDrawQuad(
+      TestVideoFrameBuilder(media::PIXEL_FORMAT_I420A,
+                            gfx::ColorSpace::CreateREC601(), kUnitSquare,
+                            rect.size(), rect.size())
+          .DrawStriped(),
+      /*alpha_value=*/0, gfx::Transform(), gfx::MaskFilterInfo(),
+      /*sorting_context_id=*/0, pass.get(), this->video_resource_updater_.get(),
+      rect, rect);
 
   SharedQuadState* shared_state = CreateTestSharedQuadState(
       gfx::Transform(), rect, pass.get(), gfx::MaskFilterInfo());
@@ -2874,7 +2958,9 @@ TEST_P(VideoRendererPixelTest, FullyTransparentYUVARect) {
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2893,13 +2979,13 @@ TEST_P(VideoRendererPixelTest, TwoColorY16Rect) {
   gfx::Rect upper_rect(rect.x(), rect.y(), rect.width(), rect.height() / 2);
   CreateTestY16TextureDrawQuad_TwoColor(
       gfx::Transform(), /*sorting_context_id=*/0, 68, 123, pass.get(),
-      this->video_resource_updater_.get(), rect, rect, upper_rect,
-      this->resource_provider_.get(), this->child_resource_provider_.get(),
-      this->child_context_provider_.get());
+      this->video_resource_updater_.get(), rect, rect, upper_rect);
 
   AggregatedRenderPassId new_id{1};
   auto copy_pass = cc::CopyToAggregatedRenderPass(
-      pass.get(), new_id, gfx::ContentColorUsage::kSRGB);
+      pass.get(), new_id, gfx::ContentColorUsage::kSRGB,
+      this->resource_provider_.get(), this->child_resource_provider_.get(),
+      this->child_context_provider_.get());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(copy_pass));
@@ -2919,6 +3005,37 @@ TEST_P(RendererPixelTest, FastPassColorFilterAlpha) {
   AggregatedRenderPassId child_pass_id{2};
   gfx::Rect pass_rect(this->device_viewport_size_);
   gfx::Transform transform_to_root;
+
+  auto child_pass =
+      CreateTestRenderPass(child_pass_id, pass_rect, transform_to_root);
+
+  gfx::Transform quad_to_target_transform;
+  SharedQuadState* shared_state = CreateTestSharedQuadState(
+      quad_to_target_transform, viewport_rect, child_pass.get(), gfx::MaskFilterInfo());
+  shared_state->opacity = 0.5f;
+
+  gfx::Rect blue_rect(0, 0, this->device_viewport_size_.width(),
+                      this->device_viewport_size_.height() / 2);
+  auto* blue = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
+  blue->SetNew(shared_state, blue_rect, blue_rect, SkColors::kBlue, false);
+  gfx::Rect yellow_rect(0, this->device_viewport_size_.height() / 2,
+                        this->device_viewport_size_.width(),
+                        this->device_viewport_size_.height() / 2);
+  auto* yellow = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
+  yellow->SetNew(shared_state, yellow_rect, yellow_rect, SkColors::kYellow,
+                 false);
+
+  SharedQuadState* blank_state = CreateTestSharedQuadState(
+      quad_to_target_transform, viewport_rect, child_pass.get(), gfx::MaskFilterInfo());
+
+  auto* white = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
+  white->SetNew(blank_state, viewport_rect, viewport_rect, SkColors::kWhite,
+                false);
+
+  SharedQuadState* pass_shared_state =
+      CreateTestSharedQuadState(gfx::Transform(), pass_rect, root_pass.get(),
+                                gfx::MaskFilterInfo());
+
   float matrix[20];
   float amount = 0.5f;
   matrix[0] = 0.213f + 0.787f * amount;
@@ -2940,43 +3057,16 @@ TEST_P(RendererPixelTest, FastPassColorFilterAlpha) {
       sk_make_sp<cc::ColorFilterPaintFilter>(
           cc::ColorFilter::MakeMatrix(matrix), nullptr)));
 
-  auto child_pass =
-      CreateTestRenderPass(child_pass_id, pass_rect, transform_to_root);
-  child_pass->filters = filters;
-
-  gfx::Transform quad_to_target_transform;
-  SharedQuadState* shared_state = CreateTestSharedQuadState(
-      quad_to_target_transform, viewport_rect, child_pass.get(), gfx::MaskFilterInfo());
-  shared_state->opacity = 0.5f;
-
-  gfx::Rect blue_rect(0, 0, this->device_viewport_size_.width(),
-                      this->device_viewport_size_.height() / 2);
-  auto* blue = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
-  blue->SetNew(shared_state, blue_rect, blue_rect, SkColors::kBlue, false);
-  gfx::Rect yellow_rect(0, this->device_viewport_size_.height() / 2,
-                        this->device_viewport_size_.width(),
-                        this->device_viewport_size_.height() / 2);
-  auto* yellow = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
-  yellow->SetNew(shared_state, yellow_rect, yellow_rect, SkColors::kYellow,
-                 false);
-
-  SharedQuadState* blank_state = CreateTestSharedQuadState(
-      quad_to_target_transform, viewport_rect, child_pass.get(), gfx::MaskFilterInfo());
-
-  auto* white = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
-  white->SetNew(blank_state, viewport_rect, viewport_rect, SkColors::kWhite,
-                false);
-
-  SharedQuadState* pass_shared_state =
-      CreateTestSharedQuadState(gfx::Transform(), pass_rect, root_pass.get(),
-                                gfx::MaskFilterInfo());
-
   auto* render_pass_quad =
       root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
   render_pass_quad->SetNew(pass_shared_state, pass_rect, pass_rect,
                            child_pass_id, kInvalidResourceId, gfx::RectF(),
-                           gfx::Size(), gfx::Vector2dF(1.0f, 1.0f),
-                           gfx::PointF(), gfx::RectF(pass_rect), false, 1.0f);
+                           gfx::Size(), gfx::RectF(pass_rect), false);
+  render_pass_quad->SetFilters(filters, /*backdrop_filters=*/{},
+                               /*backdrop_filter_bounds=*/std::nullopt,
+                               /*filters_scale=*/gfx::Vector2dF(1.0f, 1.0f),
+                               /*filters_origin=*/gfx::PointF(),
+                               /*backdrop_filter_quality=*/1.0f);
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(child_pass));
@@ -2998,12 +3088,9 @@ TEST_P(RendererPixelTest, FastPassSaturateFilter) {
   AggregatedRenderPassId child_pass_id{2};
   gfx::Rect pass_rect(this->device_viewport_size_);
   gfx::Transform transform_to_root;
-  cc::FilterOperations filters;
-  filters.Append(cc::FilterOperation::CreateSaturateFilter(0.5f));
 
   auto child_pass =
       CreateTestRenderPass(child_pass_id, pass_rect, transform_to_root);
-  child_pass->filters = filters;
 
   gfx::Transform quad_to_target_transform;
   SharedQuadState* shared_state = CreateTestSharedQuadState(
@@ -3036,8 +3123,14 @@ TEST_P(RendererPixelTest, FastPassSaturateFilter) {
       root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
   render_pass_quad->SetNew(pass_shared_state, pass_rect, pass_rect,
                            child_pass_id, kInvalidResourceId, gfx::RectF(),
-                           gfx::Size(), gfx::Vector2dF(1.0f, 1.0f),
-                           gfx::PointF(), gfx::RectF(pass_rect), false, 1.0f);
+                           gfx::Size(), gfx::RectF(pass_rect), false);
+  render_pass_quad->SetFilters(
+      /*filters=*/cc::FilterOperations(
+          {cc::FilterOperation::CreateSaturateFilter(0.5f)}),
+      /*backdrop_filters=*/{},
+      /*backdrop_filter_bounds=*/std::nullopt,
+      /*filters_scale=*/gfx::Vector2dF(1.0f, 1.0f),
+      /*filters_origin=*/gfx::PointF(), /*backdrop_filter_quality=*/1.0f);
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(child_pass));
@@ -3059,13 +3152,9 @@ TEST_P(RendererPixelTest, FastPassFilterChain) {
   AggregatedRenderPassId child_pass_id{2};
   gfx::Rect pass_rect(this->device_viewport_size_);
   gfx::Transform transform_to_root;
-  cc::FilterOperations filters;
-  filters.Append(cc::FilterOperation::CreateGrayscaleFilter(1.f));
-  filters.Append(cc::FilterOperation::CreateBrightnessFilter(0.5f));
 
   auto child_pass =
       CreateTestRenderPass(child_pass_id, pass_rect, transform_to_root);
-  child_pass->filters = filters;
 
   gfx::Transform quad_to_target_transform;
   SharedQuadState* shared_state = CreateTestSharedQuadState(
@@ -3094,12 +3183,20 @@ TEST_P(RendererPixelTest, FastPassFilterChain) {
       CreateTestSharedQuadState(gfx::Transform(), pass_rect, root_pass.get(),
                                 gfx::MaskFilterInfo());
 
+  cc::FilterOperations filters;
+  filters.Append(cc::FilterOperation::CreateGrayscaleFilter(1.f));
+  filters.Append(cc::FilterOperation::CreateBrightnessFilter(0.5f));
+
   auto* render_pass_quad =
       root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
   render_pass_quad->SetNew(pass_shared_state, pass_rect, pass_rect,
                            child_pass_id, kInvalidResourceId, gfx::RectF(),
-                           gfx::Size(), gfx::Vector2dF(1.0f, 1.0f),
-                           gfx::PointF(), gfx::RectF(pass_rect), false, 1.0f);
+                           gfx::Size(), gfx::RectF(pass_rect), false);
+  render_pass_quad->SetFilters(filters, /*backdrop_filters=*/{},
+                               /*backdrop_filter_bounds=*/std::nullopt,
+                               /*filters_scale=*/gfx::Vector2dF(1.0f, 1.0f),
+                               /*filters_origin=*/gfx::PointF(),
+                               /*backdrop_filter_quality=*/1.0f);
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(child_pass));
@@ -3122,6 +3219,37 @@ TEST_P(RendererPixelTest, FastPassColorFilterAlphaTranslation) {
   AggregatedRenderPassId child_pass_id{2};
   gfx::Rect pass_rect(this->device_viewport_size_);
   gfx::Transform transform_to_root;
+
+  auto child_pass =
+      CreateTestRenderPass(child_pass_id, pass_rect, transform_to_root);
+
+  gfx::Transform quad_to_target_transform;
+  SharedQuadState* shared_state = CreateTestSharedQuadState(
+      quad_to_target_transform, viewport_rect, child_pass.get(), gfx::MaskFilterInfo());
+  shared_state->opacity = 0.5f;
+
+  gfx::Rect blue_rect(0, 0, this->device_viewport_size_.width(),
+                      this->device_viewport_size_.height() / 2);
+  auto* blue = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
+  blue->SetNew(shared_state, blue_rect, blue_rect, SkColors::kBlue, false);
+  gfx::Rect yellow_rect(0, this->device_viewport_size_.height() / 2,
+                        this->device_viewport_size_.width(),
+                        this->device_viewport_size_.height() / 2);
+  auto* yellow = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
+  yellow->SetNew(shared_state, yellow_rect, yellow_rect, SkColors::kYellow,
+                 false);
+
+  SharedQuadState* blank_state = CreateTestSharedQuadState(
+      quad_to_target_transform, viewport_rect, child_pass.get(), gfx::MaskFilterInfo());
+
+  auto* white = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
+  white->SetNew(blank_state, viewport_rect, viewport_rect, SkColors::kWhite,
+                false);
+
+  SharedQuadState* pass_shared_state =
+      CreateTestSharedQuadState(gfx::Transform(), pass_rect, root_pass.get(),
+                                gfx::MaskFilterInfo());
+
   float matrix[20];
   float amount = 0.5f;
   matrix[0] = 0.213f + 0.787f * amount;
@@ -3145,44 +3273,16 @@ TEST_P(RendererPixelTest, FastPassColorFilterAlphaTranslation) {
   filters.Append(cc::FilterOperation::CreateReferenceFilter(
       sk_make_sp<cc::ColorFilterPaintFilter>(
           cc::ColorFilter::MakeMatrix(matrix), nullptr)));
-
-  auto child_pass =
-      CreateTestRenderPass(child_pass_id, pass_rect, transform_to_root);
-  child_pass->filters = filters;
-
-  gfx::Transform quad_to_target_transform;
-  SharedQuadState* shared_state = CreateTestSharedQuadState(
-      quad_to_target_transform, viewport_rect, child_pass.get(), gfx::MaskFilterInfo());
-  shared_state->opacity = 0.5f;
-
-  gfx::Rect blue_rect(0, 0, this->device_viewport_size_.width(),
-                      this->device_viewport_size_.height() / 2);
-  auto* blue = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
-  blue->SetNew(shared_state, blue_rect, blue_rect, SkColors::kBlue, false);
-  gfx::Rect yellow_rect(0, this->device_viewport_size_.height() / 2,
-                        this->device_viewport_size_.width(),
-                        this->device_viewport_size_.height() / 2);
-  auto* yellow = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
-  yellow->SetNew(shared_state, yellow_rect, yellow_rect, SkColors::kYellow,
-                 false);
-
-  SharedQuadState* blank_state = CreateTestSharedQuadState(
-      quad_to_target_transform, viewport_rect, child_pass.get(), gfx::MaskFilterInfo());
-
-  auto* white = child_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
-  white->SetNew(blank_state, viewport_rect, viewport_rect, SkColors::kWhite,
-                false);
-
-  SharedQuadState* pass_shared_state =
-      CreateTestSharedQuadState(gfx::Transform(), pass_rect, root_pass.get(),
-                                gfx::MaskFilterInfo());
-
   auto* render_pass_quad =
       root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
   render_pass_quad->SetNew(pass_shared_state, pass_rect, pass_rect,
                            child_pass_id, kInvalidResourceId, gfx::RectF(),
-                           gfx::Size(), gfx::Vector2dF(1.0f, 1.0f),
-                           gfx::PointF(), gfx::RectF(pass_rect), false, 1.0f);
+                           gfx::Size(), gfx::RectF(pass_rect), false);
+  render_pass_quad->SetFilters(filters, /*backdrop_filters=*/{},
+                               /*backdrop_filter_bounds=*/std::nullopt,
+                               /*filters_scale=*/gfx::Vector2dF(1.0f, 1.0f),
+                               /*filters_origin=*/gfx::PointF(),
+                               /*backdrop_filter_quality=*/1.0f);
 
   AggregatedRenderPassList pass_list;
 
@@ -3195,6 +3295,66 @@ TEST_P(RendererPixelTest, FastPassColorFilterAlphaTranslation) {
       &pass_list,
       base::FilePath(FILE_PATH_LITERAL("blue_yellow_alpha_translate.png")),
       cc::FuzzyPixelOffByOneComparator()));
+}
+
+// Test that an RPDQ that has a filter that samples outside the output rect of
+// the render pass can draw the filter contents even if the embedding RPDQ has
+// an empty size.
+TEST_P(RendererPixelTest, NonEmptyFilterClipRectOnEmptyRenderPassQuad) {
+  const gfx::Rect viewport_rect(this->device_viewport_size_);
+
+  // Add a non-zero offset to the RPDQ to avoid depending on a zero offset in
+  // the implementation.
+  const gfx::Vector2d rpdq_offset(20, 10);
+  const gfx::Rect empty_rpdq_rect;
+
+  AggregatedRenderPassList pass_list;
+
+  // Zero-sized render pass with a reference filter that fills an area green.
+  AggregatedRenderPassId child_pass_id{2};
+  {
+    auto child_pass =
+        CreateTestRenderPass(child_pass_id, empty_rpdq_rect,
+                             /*transform_to_root_target=*/
+                             gfx::Transform::MakeTranslation(rpdq_offset));
+
+    pass_list.push_back(std::move(child_pass));
+  }
+
+  // Root pass that embeds the child pass as a zero-sized RPDQ.
+  {
+    AggregatedRenderPassId root_pass_id{1};
+    auto root_pass = CreateTestRootRenderPass(root_pass_id, viewport_rect);
+
+    cc::FilterOperations filters;
+    const SkRect filter_clip_rect = gfx::RectToSkRect(
+        gfx::Rect(gfx::Point() - rpdq_offset, this->device_viewport_size_));
+    filters.Append(cc::FilterOperation::CreateReferenceFilter(
+        sk_make_sp<cc::ColorFilterPaintFilter>(
+            cc::ColorFilter::MakeBlend(SkColors::kGreen, SkBlendMode::kSrc),
+            nullptr, &filter_clip_rect)));
+
+    CreateTestRenderPassDrawQuad(
+        CreateTestSharedQuadState(
+            /*quad_to_target_transform=*/gfx::Transform::MakeTranslation(
+                rpdq_offset),
+            gfx::Rect(gfx::Point() - rpdq_offset, this->device_viewport_size_),
+            root_pass.get(), gfx::MaskFilterInfo()),
+        empty_rpdq_rect, child_pass_id, root_pass.get(), filters);
+
+    // Add a red background to make it clear when the test is failing.
+    auto* color_quad = root_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
+    color_quad->SetNew(
+        CreateTestSharedQuadState(gfx::Transform(), viewport_rect,
+                                  root_pass.get(), gfx::MaskFilterInfo()),
+        viewport_rect, viewport_rect, SkColors::kRed, false);
+
+    pass_list.push_back(std::move(root_pass));
+  }
+
+  EXPECT_TRUE(this->RunPixelTest(&pass_list,
+                                 base::FilePath(FILE_PATH_LITERAL("green.png")),
+                                 cc::AlphaDiscardingExactPixelComparator()));
 }
 
 TEST_P(RendererPixelTest, EnlargedRenderPassTexture) {
@@ -3347,8 +3507,8 @@ TEST_P(RendererPixelTest, RenderPassAndMaskWithPartialQuad) {
   if (!is_software_renderer()) {
     mask_resource_id = CreateGpuResource(
         this->child_context_provider_, this->child_resource_provider_.get(),
-        mask_rect.size(), SinglePlaneFormat::kRGBA_8888, gfx::ColorSpace(),
-        MakePixelSpan(bitmap));
+        mask_rect.size(), SinglePlaneFormat::kRGBA_8888, kPremul_SkAlphaType,
+        gfx::ColorSpace(), MakePixelSpan(bitmap));
   } else {
     mask_resource_id = this->AllocateAndFillSoftwareResource(
         this->child_context_provider_, mask_rect.size(), bitmap);
@@ -3359,7 +3519,7 @@ TEST_P(RendererPixelTest, RenderPassAndMaskWithPartialQuad) {
       cc::SendResourceAndGetChildToParentMap(
           {mask_resource_id}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_mask_resource_id = resource_map[mask_resource_id];
 
   // This AggregatedRenderPassDrawQuad does not include the full |viewport_rect|
@@ -3379,11 +3539,8 @@ TEST_P(RendererPixelTest, RenderPassAndMaskWithPartialQuad) {
       gfx::ScaleRect(gfx::RectF(sub_rect), 2.f / mask_rect.width(),
                      2.f / mask_rect.height()),  // mask_uv_rect
       gfx::Size(mask_rect.size()),               // mask_texture_size
-      gfx::Vector2dF(1.0f, 1.0f),                // filters scale
-      gfx::PointF(),                             // filter origin
       gfx::RectF(sub_rect),                      // tex_coord_rect
-      false,                                     // force_anti_aliasing_off
-      1.0f);                                     // backdrop_filter_quality
+      false);                                    // force_anti_aliasing_off
   // White background behind the masked render pass.
   auto* white = root_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
   white->SetNew(root_pass_shared_state, viewport_rect, viewport_rect,
@@ -3445,8 +3602,8 @@ TEST_P(RendererPixelTest, RenderPassAndMaskWithPartialQuad2) {
   if (!is_software_renderer()) {
     mask_resource_id = CreateGpuResource(
         this->child_context_provider_, this->child_resource_provider_.get(),
-        mask_rect.size(), SinglePlaneFormat::kRGBA_8888, gfx::ColorSpace(),
-        MakePixelSpan(bitmap));
+        mask_rect.size(), SinglePlaneFormat::kRGBA_8888, kPremul_SkAlphaType,
+        gfx::ColorSpace(), MakePixelSpan(bitmap));
   } else {
     mask_resource_id = this->AllocateAndFillSoftwareResource(
         this->child_context_provider_, mask_rect.size(), bitmap);
@@ -3457,7 +3614,7 @@ TEST_P(RendererPixelTest, RenderPassAndMaskWithPartialQuad2) {
       cc::SendResourceAndGetChildToParentMap(
           {mask_resource_id}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_mask_resource_id = resource_map[mask_resource_id];
 
   // This AggregatedRenderPassDrawQuad does not include the full |viewport_rect|
@@ -3477,11 +3634,8 @@ TEST_P(RendererPixelTest, RenderPassAndMaskWithPartialQuad2) {
       gfx::ScaleRect(gfx::RectF(sub_rect), 2.f / mask_rect.width(),
                      2.f / mask_rect.height()),  // mask_uv_rect
       gfx::Size(mask_rect.size()),               // mask_texture_size
-      gfx::Vector2dF(1.0f, 1.0f),                // filters scale
-      gfx::PointF(),                             // filter origin
       gfx::RectF(sub_rect),                      // tex_coord_rect
-      false,                                     // force_anti_aliasing_off
-      1.0f);                                     // backdrop_filter_quality
+      false);                                    // force_anti_aliasing_off
   // White background behind the masked render pass.
   auto* white = root_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
   white->SetNew(root_pass_shared_state, viewport_rect, viewport_rect,
@@ -3538,8 +3692,8 @@ TEST_P(RendererPixelTest, RenderPassAndMaskForRoundedCorner) {
   if (!is_software_renderer()) {
     mask_resource_id = CreateGpuResource(
         this->child_context_provider_, this->child_resource_provider_.get(),
-        mask_rect.size(), SinglePlaneFormat::kRGBA_8888, gfx::ColorSpace(),
-        MakePixelSpan(bitmap));
+        mask_rect.size(), SinglePlaneFormat::kRGBA_8888, kPremul_SkAlphaType,
+        gfx::ColorSpace(), MakePixelSpan(bitmap));
   } else {
     mask_resource_id = this->AllocateAndFillSoftwareResource(
         this->child_context_provider_, mask_rect.size(), bitmap);
@@ -3550,7 +3704,7 @@ TEST_P(RendererPixelTest, RenderPassAndMaskForRoundedCorner) {
       cc::SendResourceAndGetChildToParentMap(
           {mask_resource_id}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_mask_resource_id = resource_map[mask_resource_id];
 
   // Set up a mask on the AggregatedRenderPassDrawQuad.
@@ -3562,11 +3716,8 @@ TEST_P(RendererPixelTest, RenderPassAndMaskForRoundedCorner) {
       gfx::ScaleRect(gfx::RectF(viewport_rect), 1.f / mask_rect.width(),
                      1.f / mask_rect.height()),  // mask_uv_rect
       gfx::Size(mask_rect.size()),               // mask_texture_size
-      gfx::Vector2dF(1.0f, 1.0f),                // filters scale
-      gfx::PointF(),                             // filter origin
       gfx::RectF(viewport_rect),                 // tex_coord_rect
-      false,                                     // force_anti_aliasing_off
-      1.0f);                                     // backdrop_filter_quality
+      false);                                    // force_anti_aliasing_off
   // White background behind the masked render pass.
   auto* white = root_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
   white->SetNew(root_pass_shared_state, viewport_rect, viewport_rect,
@@ -3644,8 +3795,8 @@ TEST_P(RendererPixelTest, RenderPassAndMaskForRoundedCornerMultiRadii) {
   if (!is_software_renderer()) {
     mask_resource_id = CreateGpuResource(
         this->child_context_provider_, this->child_resource_provider_.get(),
-        mask_rect.size(), SinglePlaneFormat::kRGBA_8888, gfx::ColorSpace(),
-        MakePixelSpan(bitmap));
+        mask_rect.size(), SinglePlaneFormat::kRGBA_8888, kPremul_SkAlphaType,
+        gfx::ColorSpace(), MakePixelSpan(bitmap));
   } else {
     mask_resource_id = this->AllocateAndFillSoftwareResource(
         this->child_context_provider_, mask_rect.size(), bitmap);
@@ -3656,7 +3807,7 @@ TEST_P(RendererPixelTest, RenderPassAndMaskForRoundedCornerMultiRadii) {
       cc::SendResourceAndGetChildToParentMap(
           {mask_resource_id}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_mask_resource_id = resource_map[mask_resource_id];
 
   // Set up a mask on the AggregatedRenderPassDrawQuad.
@@ -3668,11 +3819,8 @@ TEST_P(RendererPixelTest, RenderPassAndMaskForRoundedCornerMultiRadii) {
       gfx::ScaleRect(gfx::RectF(viewport_rect), 1.f / mask_rect.width(),
                      1.f / mask_rect.height()),  // mask_uv_rect
       gfx::Size(mask_rect.size()),               // mask_texture_size
-      gfx::Vector2dF(),                          // filters scale
-      gfx::PointF(),                             // filter origin
       gfx::RectF(viewport_rect),                 // tex_coord_rect
-      false,                                     // force_anti_aliasing_off
-      1.0f);                                     // backdrop_filter_quality
+      false);                                    // force_anti_aliasing_off
   // White background behind the masked render pass.
   auto* white = root_pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
   white->SetNew(root_pass_shared_state, viewport_rect, viewport_rect,
@@ -3695,7 +3843,8 @@ class RendererPixelTestWithBackdropFilter : public VizPixelTestWithParam {
     VizPixelTestWithParam::SetUp();
     filter_pass_layer_rect_ = gfx::Rect(device_viewport_size_);
     filter_pass_layer_rect_.Inset(gfx::Insets::TLBR(14, 12, 18, 16));
-    backdrop_filter_bounds_ = gfx::RRectF(gfx::RectF(filter_pass_layer_rect_));
+    backdrop_filter_bounds_ =
+        SkPath::Rect(gfx::RectToSkRect(filter_pass_layer_rect_));
   }
 
   void SetUpRenderPassList() {
@@ -3711,8 +3860,6 @@ class RendererPixelTestWithBackdropFilter : public VizPixelTestWithParam {
     gfx::Transform transform_to_root;
     auto filter_pass = CreateTestRenderPass(
         filter_pass_id, filter_pass_layer_rect_, transform_to_root);
-    filter_pass->backdrop_filters = this->backdrop_filters_;
-    filter_pass->backdrop_filter_bounds = this->backdrop_filter_bounds_;
 
     // A non-visible quad in the filtering render pass.
     {
@@ -3760,8 +3907,8 @@ class RendererPixelTestWithBackdropFilter : public VizPixelTestWithParam {
       if (!is_software_renderer()) {
         mask_resource_id = CreateGpuResource(
             this->child_context_provider_, this->child_resource_provider_.get(),
-            mask_rect.size(), SinglePlaneFormat::kRGBA_8888, gfx::ColorSpace(),
-            MakePixelSpan(bitmap));
+            mask_rect.size(), SinglePlaneFormat::kRGBA_8888,
+            kPremul_SkAlphaType, gfx::ColorSpace(), MakePixelSpan(bitmap));
       } else {
         mask_resource_id = this->AllocateAndFillSoftwareResource(
             this->child_context_provider_, mask_rect.size(), bitmap);
@@ -3772,7 +3919,7 @@ class RendererPixelTestWithBackdropFilter : public VizPixelTestWithParam {
           resource_map = cc::SendResourceAndGetChildToParentMap(
               {mask_resource_id}, this->resource_provider_.get(),
               this->child_resource_provider_.get(),
-              this->child_context_provider_.get());
+              this->child_context_provider_->SharedImageInterface());
       mapped_mask_resource_id = resource_map[mask_resource_id];
 
       mask_uv_rect =
@@ -3791,11 +3938,13 @@ class RendererPixelTestWithBackdropFilter : public VizPixelTestWithParam {
                                filter_pass_layer_rect_, filter_pass_id,
                                mapped_mask_resource_id, mask_uv_rect,
                                mask_texture_size,
-                               gfx::Vector2dF(1.0f, 1.0f),  // filters_scale
-                               gfx::PointF(),               // filters_origin
-                               gfx::RectF(),                // tex_coord_rect
-                               false,  // force_anti_aliasing_off
-                               1.0f);  // backdrop_filter_quality
+                               gfx::RectF(),  // tex_coord_rect
+                               false);        // force_anti_aliasing_off
+      filter_pass_quad->SetFilters(
+          /*filters=*/{}, this->backdrop_filters_,
+          this->backdrop_filter_bounds_,
+          /*filters_scale=*/gfx::Vector2dF(1.0f, 1.0f),
+          /*filters_origin=*/gfx::PointF(), /*backdrop_filter_quality=*/1.0f);
     }
 
     const int kColumnWidth = device_viewport_rect.width() / 3;
@@ -3851,7 +4000,7 @@ class RendererPixelTestWithBackdropFilter : public VizPixelTestWithParam {
 
   AggregatedRenderPassList pass_list_;
   cc::FilterOperations backdrop_filters_;
-  std::optional<gfx::RRectF> backdrop_filter_bounds_;
+  std::optional<SkPath> backdrop_filter_bounds_;
   bool include_backdrop_mask_ = false;
   gfx::Transform filter_pass_to_target_transform_;
   gfx::Rect filter_pass_layer_rect_;
@@ -3863,10 +4012,6 @@ INSTANTIATE_TEST_SUITE_P(,
                          testing::PrintToStringParamName());
 
 TEST_P(RendererPixelTestWithBackdropFilter, ZoomFilter) {
-  if (is_software_renderer()) {
-    GTEST_SKIP() << "SoftwareRenderer doesn't support zoom filter";
-  }
-
   backdrop_filters_.Append(cc::FilterOperation::CreateZoomFilter(2.0f, 20));
   SetUpRenderPassList();
   EXPECT_TRUE(RunPixelTest(
@@ -3880,14 +4025,7 @@ TEST_P(RendererPixelTestWithBackdropFilter, OffsetFilter) {
       cc::FilterOperation::CreateOffsetFilter(gfx::Point(5, 5)));
   SetUpRenderPassList();
 
-  // TODO(crbug.com/41473761): See comment in
-  // LayerTreeHostFiltersPixelTest/BackdropFilterOffsetTest. The software
-  // compositor does not correctly apply clamping when accessing content outside
-  // of the layer.
-  base::FilePath expected_path(
-      is_software_renderer()
-          ? FILE_PATH_LITERAL("backdrop_filter_offset_sw.png")
-          : FILE_PATH_LITERAL("backdrop_filter_offset.png"));
+  base::FilePath expected_path(FILE_PATH_LITERAL("backdrop_filter_offset.png"));
 
   EXPECT_TRUE(
       RunPixelTest(&pass_list_, expected_path, cc::ExactPixelComparator()));
@@ -4114,7 +4252,10 @@ TEST_P(GPURendererPixelTest, RenderPassDrawQuadForceAntiAliasingOff) {
                     child_pass_id, kInvalidResourceId, gfx::RectF(),
                     gfx::Size(), gfx::Vector2dF(1.0f, 1.0f), gfx::PointF(),
                     gfx::RectF(rect), force_anti_aliasing_off,
-                    backdrop_filter_quality, intersects_damage_under);
+                    backdrop_filter_quality, intersects_damage_under,
+                    /*filters=*/cc::FilterOperations(),
+                    /*backdrop_filters=*/cc::FilterOperations(),
+                    /*backdrop_filter_bounds=*/std::nullopt);
 
   gfx::Transform green_quad_to_target_transform;
   SharedQuadState* green_shared_state = CreateTestSharedQuadState(
@@ -4151,10 +4292,10 @@ TEST_P(GPURendererPixelTest, TileDrawQuadForceAntiAliasingOff) {
   gfx::Size tile_size(32, 32);
   ResourceId resource;
   if (!is_software_renderer()) {
-    resource = CreateGpuResource(this->child_context_provider_,
-                                 this->child_resource_provider_.get(),
-                                 tile_size, SinglePlaneFormat::kRGBA_8888,
-                                 gfx::ColorSpace(), MakePixelSpan(bitmap));
+    resource = CreateGpuResource(
+        this->child_context_provider_, this->child_resource_provider_.get(),
+        tile_size, SinglePlaneFormat::kRGBA_8888, kPremul_SkAlphaType,
+        gfx::ColorSpace(), MakePixelSpan(bitmap));
   } else {
     resource = this->AllocateAndFillSoftwareResource(
         this->child_context_provider_, tile_size, bitmap);
@@ -4165,7 +4306,7 @@ TEST_P(GPURendererPixelTest, TileDrawQuadForceAntiAliasingOff) {
       cc::SendResourceAndGetChildToParentMap(
           {resource}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_resource = resource_map[resource];
 
   AggregatedRenderPassId id{1};
@@ -4173,7 +4314,6 @@ TEST_P(GPURendererPixelTest, TileDrawQuadForceAntiAliasingOff) {
   auto pass = CreateTestRenderPass(id, rect, transform_to_root);
   pass->has_transparent_background = false;
 
-  bool contents_premultiplied = true;
   bool needs_blending = false;
   bool nearest_neighbor = true;
   bool force_anti_aliasing_off = true;
@@ -4186,8 +4326,7 @@ TEST_P(GPURendererPixelTest, TileDrawQuadForceAntiAliasingOff) {
                                 gfx::MaskFilterInfo());
   TileDrawQuad* hole = pass->CreateAndAppendDrawQuad<TileDrawQuad>();
   hole->SetNew(hole_shared_state, rect, rect, needs_blending, mapped_resource,
-               gfx::RectF(gfx::Rect(tile_size)), tile_size,
-               contents_premultiplied, nearest_neighbor,
+               gfx::RectF(gfx::Rect(tile_size)), nearest_neighbor,
                force_anti_aliasing_off);
 
   gfx::Transform green_quad_to_target_transform;
@@ -4258,7 +4397,6 @@ TEST_P(GPURendererPixelTest, TrilinearFiltering) {
   auto child_pass = std::make_unique<AggregatedRenderPass>();
   child_pass->SetAll(
       child_pass_id, child_pass_rect, child_pass_rect, transform_to_root,
-      cc::FilterOperations(), cc::FilterOperations(), gfx::RRectF(),
       gfx::ContentColorUsage::kSRGB, false, false, false, generate_mipmap);
 
   gfx::Rect red_rect(child_pass_rect);
@@ -4283,10 +4421,10 @@ TEST_P(GPURendererPixelTest, TrilinearFiltering) {
       child_to_root_transform, child_pass_rect, root_pass.get(), gfx::MaskFilterInfo());
   auto* child_pass_quad =
       root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
-  child_pass_quad->SetNew(
-      child_pass_shared_state, child_pass_rect, child_pass_rect, child_pass_id,
-      kInvalidResourceId, gfx::RectF(), gfx::Size(), gfx::Vector2dF(1.0f, 1.0f),
-      gfx::PointF(), gfx::RectF(child_pass_rect), false, 1.0f);
+  child_pass_quad->SetNew(child_pass_shared_state, child_pass_rect,
+                          child_pass_rect, child_pass_id, kInvalidResourceId,
+                          gfx::RectF(), gfx::Size(),
+                          gfx::RectF(child_pass_rect), false);
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(child_pass));
@@ -4359,7 +4497,7 @@ TEST_F(SoftwareRendererPixelTest, PictureDrawQuadIdentityScale) {
   blue_quad->SetNew(blue_shared_state,
                     viewport,  // Intentionally bigger than clip.
                     viewport, needs_blending, gfx::RectF(viewport),
-                    viewport.size(), nearest_neighbor, viewport, 1.f, {},
+                    nearest_neighbor, viewport, 1.f, {},
                     blue_raster_source->GetDisplayItemList(),
                     cc::ScrollOffsetMap());
 
@@ -4373,14 +4511,14 @@ TEST_F(SoftwareRendererPixelTest, PictureDrawQuadIdentityScale) {
       green_recording.CreateRasterSource();
 
   gfx::Transform green_quad_to_target_transform;
-  SharedQuadState* green_shared_state = CreateTestSharedQuadState(
-      green_quad_to_target_transform, viewport, pass.get(), gfx::MaskFilterInfo());
+  SharedQuadState* green_shared_state =
+      CreateTestSharedQuadState(green_quad_to_target_transform, viewport,
+                                pass.get(), gfx::MaskFilterInfo());
 
   auto* green_quad = pass->CreateAndAppendDrawQuad<PictureDrawQuad>();
   green_quad->SetNew(green_shared_state, viewport, viewport, needs_blending,
-                     gfx::RectF(0.f, 0.f, 1.f, 1.f), viewport.size(),
-                     nearest_neighbor, viewport, 1.f, {},
-                     green_raster_source->GetDisplayItemList(),
+                     gfx::RectF(0.f, 0.f, 1.f, 1.f), nearest_neighbor, viewport,
+                     1.f, {}, green_raster_source->GetDisplayItemList(),
                      cc::ScrollOffsetMap());
 
   AggregatedRenderPassList pass_list;
@@ -4412,15 +4550,16 @@ TEST_F(SoftwareRendererPixelTest, PictureDrawQuadOpacity) {
       green_recording.CreateRasterSource();
 
   gfx::Transform green_quad_to_target_transform;
-  SharedQuadState* green_shared_state = CreateTestSharedQuadState(
-      green_quad_to_target_transform, viewport, pass.get(), gfx::MaskFilterInfo());
+  SharedQuadState* green_shared_state =
+      CreateTestSharedQuadState(green_quad_to_target_transform, viewport,
+                                pass.get(), gfx::MaskFilterInfo());
   green_shared_state->opacity = 0.5f;
 
   auto* green_quad = pass->CreateAndAppendDrawQuad<PictureDrawQuad>();
-  green_quad->SetNew(
-      green_shared_state, viewport, viewport, needs_blending,
-      gfx::RectF(0, 0, 1, 1), viewport.size(), nearest_neighbor, viewport, 1.f,
-      {}, green_raster_source->GetDisplayItemList(), cc::ScrollOffsetMap());
+  green_quad->SetNew(green_shared_state, viewport, viewport, needs_blending,
+                     gfx::RectF(0, 0, 1, 1), nearest_neighbor, viewport, 1.f,
+                     {}, green_raster_source->GetDisplayItemList(),
+                     cc::ScrollOffsetMap());
 
   // One viewport-filling white quad.
   cc::FakeRecordingSource white_recording(viewport.size());
@@ -4436,10 +4575,10 @@ TEST_F(SoftwareRendererPixelTest, PictureDrawQuadOpacity) {
       white_quad_to_target_transform, viewport, pass.get(), gfx::MaskFilterInfo());
 
   auto* white_quad = pass->CreateAndAppendDrawQuad<PictureDrawQuad>();
-  white_quad->SetNew(
-      white_shared_state, viewport, viewport, needs_blending,
-      gfx::RectF(0, 0, 1, 1), viewport.size(), nearest_neighbor, viewport, 1.f,
-      {}, white_raster_source->GetDisplayItemList(), cc::ScrollOffsetMap());
+  white_quad->SetNew(white_shared_state, viewport, viewport, needs_blending,
+                     gfx::RectF(0, 0, 1, 1), nearest_neighbor, viewport, 1.f,
+                     {}, white_raster_source->GetDisplayItemList(),
+                     cc::ScrollOffsetMap());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(pass));
@@ -4473,11 +4612,10 @@ TEST_F(SoftwareRendererPixelTest, PictureDrawQuadOpacityWithAlpha) {
   transparent_shared_state->opacity = 0.5f;
 
   auto* transparent_quad = pass->CreateAndAppendDrawQuad<PictureDrawQuad>();
-  transparent_quad->SetNew(transparent_shared_state, viewport, viewport,
-                           needs_blending, gfx::RectF(0, 0, 1, 1),
-                           viewport.size(), nearest_neighbor, viewport, 1.f, {},
-                           transparent_raster_source->GetDisplayItemList(),
-                           cc::ScrollOffsetMap());
+  transparent_quad->SetNew(
+      transparent_shared_state, viewport, viewport, needs_blending,
+      gfx::RectF(0, 0, 1, 1), nearest_neighbor, viewport, 1.f, {},
+      transparent_raster_source->GetDisplayItemList(), cc::ScrollOffsetMap());
 
   // One viewport-filling white quad.
   cc::FakeRecordingSource white_recording(viewport.size());
@@ -4493,10 +4631,10 @@ TEST_F(SoftwareRendererPixelTest, PictureDrawQuadOpacityWithAlpha) {
       white_quad_to_target_transform, viewport, pass.get(), gfx::MaskFilterInfo());
 
   auto* white_quad = pass->CreateAndAppendDrawQuad<PictureDrawQuad>();
-  white_quad->SetNew(
-      white_shared_state, viewport, viewport, needs_blending,
-      gfx::RectF(0, 0, 1, 1), viewport.size(), nearest_neighbor, viewport, 1.f,
-      {}, white_raster_source->GetDisplayItemList(), cc::ScrollOffsetMap());
+  white_quad->SetNew(white_shared_state, viewport, viewport, needs_blending,
+                     gfx::RectF(0, 0, 1, 1), nearest_neighbor, viewport, 1.f,
+                     {}, white_raster_source->GetDisplayItemList(),
+                     cc::ScrollOffsetMap());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(pass));
@@ -4550,9 +4688,8 @@ TEST_F(SoftwareRendererPixelTest, PictureDrawQuadNearestNeighbor) {
 
   auto* quad = pass->CreateAndAppendDrawQuad<PictureDrawQuad>();
   quad->SetNew(shared_state, viewport, viewport, needs_blending,
-               gfx::RectF(0, 0, 2, 2), viewport.size(), nearest_neighbor,
-               viewport, 1.f, {}, raster_source->GetDisplayItemList(),
-               cc::ScrollOffsetMap());
+               gfx::RectF(0, 0, 2, 2), nearest_neighbor, viewport, 1.f, {},
+               raster_source->GetDisplayItemList(), cc::ScrollOffsetMap());
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(pass));
@@ -4653,8 +4790,8 @@ TEST_P(RendererPixelTest, PictureDrawQuadRasterInducingScroll) {
   };
   auto* quad = pass->CreateAndAppendDrawQuad<PictureDrawQuad>();
   quad->SetNew(shared_state, viewport, viewport, needs_blending,
-               gfx::RectF(viewport), viewport.size(), nearest_neighbor,
-               viewport, 1.f, {}, raster_source->GetDisplayItemList(),
+               gfx::RectF(viewport), nearest_neighbor, viewport, 1.f, {},
+               raster_source->GetDisplayItemList(),
                raster_inducing_scroll_offsets);
 
   AggregatedRenderPassList pass_list;
@@ -4669,7 +4806,6 @@ TEST_P(RendererPixelTest, PictureDrawQuadRasterInducingScroll) {
 // This disables filtering by setting |nearest_neighbor| on the
 // TileDrawQuad.
 TEST_P(RendererPixelTest, TileDrawQuadNearestNeighbor) {
-  constexpr bool contents_premultiplied = true;
   constexpr bool needs_blending = true;
   constexpr bool nearest_neighbor = true;
   constexpr bool force_anti_aliasing_off = false;
@@ -4691,9 +4827,10 @@ TEST_P(RendererPixelTest, TileDrawQuadNearestNeighbor) {
   gfx::Size tile_size(2, 2);
   ResourceId resource;
   if (!is_software_renderer()) {
-    resource = CreateGpuResource(
-        this->child_context_provider_, this->child_resource_provider_.get(),
-        tile_size, format, gfx::ColorSpace(), MakePixelSpan(bitmap));
+    resource = CreateGpuResource(this->child_context_provider_,
+                                 this->child_resource_provider_.get(),
+                                 tile_size, format, kPremul_SkAlphaType,
+                                 gfx::ColorSpace(), MakePixelSpan(bitmap));
   } else {
     resource = this->AllocateAndFillSoftwareResource(
         this->child_context_provider_, tile_size, bitmap);
@@ -4703,7 +4840,7 @@ TEST_P(RendererPixelTest, TileDrawQuadNearestNeighbor) {
       cc::SendResourceAndGetChildToParentMap(
           {resource}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_resource = resource_map[resource];
 
   AggregatedRenderPassId id{1};
@@ -4717,9 +4854,8 @@ TEST_P(RendererPixelTest, TileDrawQuadNearestNeighbor) {
 
   auto* quad = pass->CreateAndAppendDrawQuad<TileDrawQuad>();
   quad->SetNew(shared_state, viewport, viewport, needs_blending,
-               mapped_resource, gfx::RectF(gfx::Rect(tile_size)), tile_size,
-               contents_premultiplied, nearest_neighbor,
-               force_anti_aliasing_off);
+               mapped_resource, gfx::RectF(gfx::Rect(tile_size)),
+               nearest_neighbor, force_anti_aliasing_off);
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(pass));
@@ -4754,7 +4890,7 @@ TEST_F(SoftwareRendererPixelTest, TextureDrawQuadNearestNeighbor) {
       cc::SendResourceAndGetChildToParentMap(
           {resource}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_resource = resource_map[resource];
 
   AggregatedRenderPassId id{1};
@@ -4768,9 +4904,10 @@ TEST_F(SoftwareRendererPixelTest, TextureDrawQuadNearestNeighbor) {
 
   auto* quad = pass->CreateAndAppendDrawQuad<TextureDrawQuad>();
   quad->SetNew(shared_state, viewport, viewport, needs_blending,
-               mapped_resource, false, gfx::PointF(0, 0), gfx::PointF(1, 1),
+               mapped_resource, gfx::PointF(0, 0), gfx::PointF(2, 2),
                SkColors::kBlack, nearest_neighbor,
-               /*secure_output_only=*/false, gfx::ProtectedVideoType::kClear);
+               /*secure_output=*/false, gfx::ProtectedVideoType::kClear,
+               /*is_tex_coords_normalized=*/false);
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(pass));
@@ -4807,7 +4944,7 @@ TEST_F(SoftwareRendererPixelTest, TextureDrawQuadLinear) {
       cc::SendResourceAndGetChildToParentMap(
           {resource}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_resource = resource_map[resource];
 
   AggregatedRenderPassId id{1};
@@ -4821,9 +4958,10 @@ TEST_F(SoftwareRendererPixelTest, TextureDrawQuadLinear) {
 
   auto* quad = pass->CreateAndAppendDrawQuad<TextureDrawQuad>();
   quad->SetNew(shared_state, viewport, viewport, needs_blending,
-               mapped_resource, /*premultiplied=*/true, gfx::PointF(0, 0),
-               gfx::PointF(1, 1), SkColors::kBlack, nearest_neighbor,
-               /*secure_output=*/false, gfx::ProtectedVideoType::kClear);
+               mapped_resource, gfx::PointF(0, 0), gfx::PointF(2, 2),
+               SkColors::kBlack, nearest_neighbor,
+               /*secure_output=*/false, gfx::ProtectedVideoType::kClear,
+               /*is_tex_coords_normalized=*/false);
 
   AggregatedRenderPassList pass_list;
   pass_list.push_back(std::move(pass));
@@ -4877,14 +5015,14 @@ TEST_F(SoftwareRendererPixelTest, PictureDrawQuadNonIdentityScale) {
   green_quad1->SetNew(
       top_right_green_shared_quad_state, green_rect1, green_rect1,
       needs_blending, gfx::RectF(gfx::SizeF(green_rect1.size())),
-      green_rect1.size(), nearest_neighbor, green_rect1, 1.f, {},
+      nearest_neighbor, green_rect1, 1.f, {},
       green_raster_source->GetDisplayItemList(), cc::ScrollOffsetMap());
 
   auto* green_quad2 = pass->CreateAndAppendDrawQuad<PictureDrawQuad>();
   green_quad2->SetNew(
       top_right_green_shared_quad_state, green_rect2, green_rect2,
       needs_blending, gfx::RectF(gfx::SizeF(green_rect2.size())),
-      green_rect2.size(), nearest_neighbor, green_rect2, 1.f, {},
+      nearest_neighbor, green_rect2, 1.f, {},
       green_raster_source->GetDisplayItemList(), cc::ScrollOffsetMap());
 
   // Add a green clipped checkerboard in the bottom right to help test
@@ -4947,8 +5085,7 @@ TEST_F(SoftwareRendererPixelTest, PictureDrawQuadNonIdentityScale) {
   auto* blue_quad = pass->CreateAndAppendDrawQuad<PictureDrawQuad>();
   blue_quad->SetNew(blue_shared_state, quad_content_rect, quad_content_rect,
                     needs_blending, gfx::RectF(quad_content_rect),
-                    content_union_rect.size(), nearest_neighbor,
-                    content_union_rect, contents_scale, {},
+                    nearest_neighbor, content_union_rect, contents_scale, {},
                     raster_source->GetDisplayItemList(), cc::ScrollOffsetMap());
 
   // Fill left half of viewport with green.
@@ -5162,24 +5299,30 @@ TEST_P(GPURendererPixelTest, TextureQuadBatching) {
 
   ResourceId resource = CreateGpuResource(
       this->child_context_provider_, this->child_resource_provider_.get(),
-      mask_rect.size(), SinglePlaneFormat::kRGBA_8888, gfx::ColorSpace(),
-      MakePixelSpan(bitmap));
+      mask_rect.size(), SinglePlaneFormat::kRGBA_8888, kPremul_SkAlphaType,
+      gfx::ColorSpace(), MakePixelSpan(bitmap));
 
   // Return the mapped resource id.
   std::unordered_map<ResourceId, ResourceId, ResourceIdHasher> resource_map =
       cc::SendResourceAndGetChildToParentMap(
           {resource}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_resource = resource_map[resource];
 
   // Arbitrary dividing lengths to divide up the resource into 16 quads.
-  int widths[] = {
-      0, 60, 50, 40,
-  };
-  int heights[] = {
-      0, 10, 80, 50,
-  };
+  auto widths = std::to_array<int>({
+      0,
+      60,
+      50,
+      40,
+  });
+  auto heights = std::to_array<int>({
+      0,
+      10,
+      80,
+      50,
+  });
   size_t num_quads = 4;
   for (size_t i = 0; i < num_quads; ++i) {
     int x_start = widths[i];
@@ -5191,14 +5334,15 @@ TEST_P(GPURendererPixelTest, TextureQuadBatching) {
       DCHECK_LE(y_end, rect.height());
 
       gfx::Rect layer_rect(x_start, y_start, x_end - x_start, y_end - y_start);
-      gfx::RectF uv_rect = gfx::ScaleRect(
-          gfx::RectF(layer_rect), 1.f / rect.width(), 1.f / rect.height());
+      gfx::RectF tex_coord_rect = gfx::RectF(layer_rect);
 
       auto* texture_quad = pass->CreateAndAppendDrawQuad<TextureDrawQuad>();
       texture_quad->SetNew(
           shared_state, layer_rect, layer_rect, needs_blending, mapped_resource,
-          true, uv_rect.origin(), uv_rect.bottom_right(), SkColors::kWhite,
-          false, /*secure_output_only=*/false, gfx::ProtectedVideoType::kClear);
+          tex_coord_rect.origin(), tex_coord_rect.bottom_right(),
+          SkColors::kWhite, false,
+          /*secure_output=*/false, gfx::ProtectedVideoType::kClear,
+          /*is_tex_coords_normalized=*/false);
     }
   }
 
@@ -5212,7 +5356,6 @@ TEST_P(GPURendererPixelTest, TextureQuadBatching) {
 
 TEST_P(GPURendererPixelTest, TileQuadClamping) {
   gfx::Rect viewport(this->device_viewport_size_);
-  bool contents_premultiplied = true;
   bool needs_blending = true;
   bool nearest_neighbor = false;
   bool use_aa = false;
@@ -5237,10 +5380,10 @@ TEST_P(GPURendererPixelTest, TileQuadClamping) {
 
   ResourceId resource;
   if (!is_software_renderer()) {
-    resource = CreateGpuResource(this->child_context_provider_,
-                                 this->child_resource_provider_.get(),
-                                 tile_size, SinglePlaneFormat::kRGBA_8888,
-                                 gfx::ColorSpace(), MakePixelSpan(bitmap));
+    resource = CreateGpuResource(
+        this->child_context_provider_, this->child_resource_provider_.get(),
+        tile_size, SinglePlaneFormat::kRGBA_8888, kPremul_SkAlphaType,
+        gfx::ColorSpace(), MakePixelSpan(bitmap));
   } else {
     resource = this->AllocateAndFillSoftwareResource(
         this->child_context_provider_, tile_size, bitmap);
@@ -5250,7 +5393,7 @@ TEST_P(GPURendererPixelTest, TileQuadClamping) {
       cc::SendResourceAndGetChildToParentMap(
           {resource}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_resource = resource_map[resource];
 
   AggregatedRenderPassId id{1};
@@ -5266,8 +5409,8 @@ TEST_P(GPURendererPixelTest, TileQuadClamping) {
                                 gfx::MaskFilterInfo());
   auto* quad = pass->CreateAndAppendDrawQuad<TileDrawQuad>();
   quad->SetNew(quad_shared, gfx::Rect(layer_size), gfx::Rect(layer_size),
-               needs_blending, mapped_resource, tex_coord_rect, tile_size,
-               contents_premultiplied, nearest_neighbor, use_aa);
+               needs_blending, mapped_resource, tex_coord_rect,
+               nearest_neighbor, use_aa);
 
   // Green background.
   SharedQuadState* background_shared =
@@ -5348,24 +5491,25 @@ TEST_P(GPURendererPixelTest, RoundedCornerSimpleTextureDrawQuad) {
                             0, 0, 255, 255, 0, 0, 255, 255};
   ResourceId resource = CreateGpuResource(
       this->child_context_provider_, this->child_resource_provider_.get(),
-      gfx::Size(2, 2), SinglePlaneFormat::kRGBA_8888, gfx::ColorSpace(),
-      colors);
+      gfx::Size(2, 2), SinglePlaneFormat::kRGBA_8888, kPremul_SkAlphaType,
+      gfx::ColorSpace(), colors);
 
   std::unordered_map<ResourceId, ResourceId, ResourceIdHasher> resource_map =
       cc::SendResourceAndGetChildToParentMap(
           {resource}, this->resource_provider_.get(),
           this->child_resource_provider_.get(),
-          this->child_context_provider_.get());
+          this->child_context_provider_->SharedImageInterface());
   ResourceId mapped_resource = resource_map[resource];
   bool needs_blending = true;
-  const gfx::PointF uv_top_left(0.0f, 0.0f);
-  const gfx::PointF uv_bottom_right(1.0f, 1.0f);
+  const gfx::PointF tex_coord_top_left(0.0f, 0.0f);
+  const gfx::PointF tex_coord_bottom_right(2.0f, 2.0f);
   const bool nearest_neighbor = false;
   auto* blue = root_pass->CreateAndAppendDrawQuad<TextureDrawQuad>();
   blue->SetNew(shared_state_rounded, blue_rect, blue_rect, needs_blending,
-               mapped_resource, true, uv_top_left, uv_bottom_right,
+               mapped_resource, tex_coord_top_left, tex_coord_bottom_right,
                SkColors::kBlack, nearest_neighbor,
-               /*secure_output_only=*/false, gfx::ProtectedVideoType::kClear);
+               /*secure_output=*/false, gfx::ProtectedVideoType::kClear,
+               /*is_tex_coords_normalized=*/false);
 
   SharedQuadState* shared_state_normal = CreateTestSharedQuadState(
       quad_to_target_transform, viewport_rect, root_pass.get(), gfx::MaskFilterInfo());
@@ -5718,8 +5862,6 @@ TEST_P(RendererPixelTest, BlurExpandsBounds) {
   gfx::Rect pass_rect(this->device_viewport_size_);
   auto child_pass =
       CreateTestRenderPass(child_pass_id, pass_rect, gfx::Transform());
-  // Add 60px blur to child pass.
-  child_pass->filters.Append(cc::FilterOperation::CreateBlurFilter(20.0f));
 
   // Add blue and yellow rect to child render pass.
   SharedQuadState* shared_state = CreateTestSharedQuadState(
@@ -5743,8 +5885,15 @@ TEST_P(RendererPixelTest, BlurExpandsBounds) {
       root_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
   render_pass_quad->SetNew(pass_shared_state, pass_rect, pass_rect,
                            child_pass_id, kInvalidResourceId, gfx::RectF(),
-                           gfx::Size(), gfx::Vector2dF(1.0f, 1.0f),
-                           gfx::PointF(), gfx::RectF(pass_rect), false, 1.0f);
+                           gfx::Size(), gfx::RectF(pass_rect), false);
+  // Add 60px blur to draw quad.
+  render_pass_quad->SetFilters(
+      /*filters=*/cc::FilterOperations(
+          {cc::FilterOperation::CreateBlurFilter(20.0f)}),
+      /*backdrop_filters=*/{},
+      /*backdrop_filter_bounds=*/std::nullopt,
+      /*filters_scale=*/gfx::Vector2dF(1.0f, 1.0f),
+      /*filters_origin=*/gfx::PointF(), /*backdrop_filter_quality=*/1.0f);
 
   // White background underneath
   SharedQuadState* blank_state = CreateTestSharedQuadState(
@@ -5826,26 +5975,17 @@ INSTANTIATE_TEST_SUITE_P(,
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(
     RendererPixelTestWithOverdrawFeedback);
 
-class RendererPixelTestColorConversion
-    : public VizPixelTest,
-      public testing::WithParamInterface<std::tuple<RendererType, bool>> {
+class RendererPixelTestColorConversion : public VizPixelTestWithParam {
  public:
-  RendererPixelTestColorConversion() : VizPixelTest(std::get<0>(GetParam())) {
+  RendererPixelTestColorConversion() {
     // Set a color space that is not suitable for blending to ensure we go
     // through the color conversion code paths.
     this->display_color_spaces_ =
         gfx::DisplayColorSpaces(gfx::ColorSpace::CreateSCRGBLinear80Nits());
     this->display_color_spaces_.SetSDRMaxLuminanceNits(80.f);
-
-    if (std::get<1>(GetParam())) {
-      features_.InitAndEnableFeature(features::kColorConversionInRenderer);
-    } else {
-      features_.InitAndDisableFeature(features::kColorConversionInRenderer);
-    }
+    this->display_color_spaces_.SetOutputFormats(SinglePlaneFormat::kRGBA_F16,
+                                                 SinglePlaneFormat::kRGBA_F16);
   }
-
- private:
-  base::test::ScopedFeatureList features_;
 };
 
 // Check that render pass updates do not blend with previous frames.
@@ -5883,350 +6023,155 @@ TEST_P(RendererPixelTestColorConversion,
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    ,
-    RendererPixelTestColorConversion,
-    testing::Combine(testing::ValuesIn(GetGpuRendererTypes()),
-                     testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(,
+                         RendererPixelTestColorConversion,
+                         testing::ValuesIn(GetGpuRendererTypes()),
+                         testing::PrintToStringParamName());
 
 // GetGpuRendererTypes() can return an empty list, e.g. on Fuchsia ARM64.
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(RendererPixelTestColorConversion);
 
+#if BUILDFLAG(IS_WIN)
+class VideoPixelRendererPixelTestColorConversion
+    : public VideoRendererPixelTestBase,
+      public testing::WithParamInterface<RendererType> {
+ public:
+  VideoPixelRendererPixelTestColorConversion()
+      : VideoRendererPixelTestBase(GetParam()) {}
+
+  void SetUp() override {
+    // Set a color space that is not suitable for blending to ensure we go
+    // through the color conversion code paths.
+    this->display_color_spaces_ =
+        gfx::DisplayColorSpaces(gfx::ColorSpace::CreateSCRGBLinear80Nits());
+    this->display_color_spaces_.SetSDRMaxLuminanceNits(80.f);
+    this->display_color_spaces_.SetOutputFormats(SinglePlaneFormat::kRGBA_F16,
+                                                 SinglePlaneFormat::kRGBA_F16);
+
+    // Allow non-root render passes to have the above non-suitable-for-blending
+    // color space by being scanout.
+    renderer_settings_.force_non_scanout_backing_for_pixel_tests = true;
+
+    features_.InitAndEnableFeature(features::kDelegatedCompositing);
+
+    VideoRendererPixelTestBase::SetUp();
+  }
+
+ private:
+  base::test::ScopedFeatureList features_;
+};
+
+// This checks the correct color conversion is happening in the following case:
+// a non-root render pass has a texture quad that requires a color conversion
+// filter, but no quads in the render pass require blending.
+//
+// In this case, the color conversion layer is elided, but we choose the wrong
+// "destination" color space for the color conversion filter when we draw the
+// texture quad.
+// See: crbug.com/397995970
+TEST_P(VideoPixelRendererPixelTestColorConversion,
+       RenderPassWithHdrVideoDoesntNeedBlending) {
+  // Create a test frame that embeds a pass which:
+  // - contains a texture quad that requires a color conversion filter and
+  // - needs blending, iff `child_pass_needs_blending`.
+  auto CreateFrame =
+      [&](bool child_pass_needs_blending) -> AggregatedRenderPassList {
+    const gfx::Rect rect(this->device_viewport_size_);
+
+    CompositorRenderPassId id{1};
+    auto child_pass = CreateTestRootRenderPass(id, rect);
+
+    auto color_space = gfx::ColorSpace(
+        gfx::ColorSpace::PrimaryID::BT2020, gfx::ColorSpace::TransferID::PQ,
+        gfx::ColorSpace::MatrixID::BT2020_NCL, gfx::ColorSpace::RangeID::FULL);
+
+    CreateTestMultiplanarVideoDrawQuad(
+        TestVideoFrameBuilder(media::PIXEL_FORMAT_I420, color_space,
+                              kUnitSquare, rect.size(), rect.size())
+            .DrawSolid(144, 54, 34),
+        /*alpha_value=*/255, gfx::Transform(), gfx::MaskFilterInfo(),
+        /*sorting_context_id=*/0, child_pass.get(),
+        this->video_resource_updater_.get(), rect, rect);
+
+    AggregatedRenderPassList pass_list;
+
+    AggregatedRenderPassId hdr_child_id{2};
+    {
+      auto child_pass_copy = cc::CopyToAggregatedRenderPass(
+          child_pass.get(), hdr_child_id, gfx::ContentColorUsage::kHDR,
+          this->resource_provider_.get(), this->child_resource_provider_.get(),
+          this->child_context_provider_.get());
+
+      // Make `is_scanout == true` on Windows for non-root pass.
+      // See: `DirectRenderer::CalculateRenderPassRequirements`
+      {
+        EXPECT_TRUE(
+            base::FeatureList::IsEnabled(features::kDelegatedCompositing));
+        child_pass_copy->is_from_surface_root_pass = true;
+        child_pass_copy->will_backing_be_read_by_viz = false;
+      }
+
+      // Make the HDR child render pass not use the color conversion layer if
+      // it doesn't contain quads that require blending.
+      for (auto* quad : child_pass_copy->quad_list) {
+        quad->needs_blending = child_pass_needs_blending;
+      }
+
+      pass_list.push_back(std::move(child_pass_copy));
+    }
+
+    // Add a root pass that embeds the problematic pass. The root render pass
+    // color space is handled specially and we are testing the non-root case.
+    {
+      AggregatedRenderPassId root_id{1};
+      auto root_pass = CreateTestRootRenderPass(root_id, rect);
+      root_pass->content_color_usage = gfx::ContentColorUsage::kSRGB;
+
+      SharedQuadState* shared_state = CreateTestSharedQuadState(
+          gfx::Transform(), rect, root_pass.get(), gfx::MaskFilterInfo());
+      CreateTestRenderPassDrawQuad(shared_state, rect, hdr_child_id,
+                                   root_pass.get());
+
+      pass_list.push_back(std::move(root_pass));
+    }
+
+    return pass_list;
+  };
+
+  // Render the child pass with blending to use as a baseline, since we expect
+  // the output to be the same in both cases.
+  AggregatedRenderPassList pass_list_with_blending =
+      CreateFrame(/*child_pass_needs_blending=*/true);
+
+  AggregatedRenderPassList pass_list_without_blending =
+      CreateFrame(/*child_pass_needs_blending=*/false);
+  EXPECT_TRUE(this->RunPixelTest(&pass_list_without_blending,
+                                 &pass_list_with_blending,
+                                 cc::AlphaDiscardingExactPixelComparator()));
+}
+
+INSTANTIATE_TEST_SUITE_P(,
+                         VideoPixelRendererPixelTestColorConversion,
+                         testing::ValuesIn(GetGpuRendererTypes()),
+                         testing::PrintToStringParamName());
+#endif
+
 using PrimaryID = gfx::ColorSpace::PrimaryID;
 using TransferID = gfx::ColorSpace::TransferID;
 
-class ColorTransformPixelTest
-    : public VizPixelTest,
-      public testing::WithParamInterface<std::tuple<RendererType,
-                                                    gfx::ColorSpace,
-                                                    gfx::ColorSpace,
-                                                    bool,
-                                                    bool>> {
- public:
-  ColorTransformPixelTest() : VizPixelTest(std::get<0>(GetParam())) {
-    // Note that this size of 17 is not random -- it is chosen to match the
-    // size of LUTs that are created. If we did not match the LUT size exactly,
-    // then the error for LUT based transforms is much larger.
-    this->device_viewport_size_ = gfx::Size(17, 5);
-    this->src_color_space_ = std::get<1>(GetParam());
-    this->dst_color_space_ = std::get<2>(GetParam());
-    if (!this->src_color_space_.IsValid()) {
-      this->src_color_space_ =
-          gfx::ICCProfileForTestingNoAnalyticTrFn().GetColorSpace();
-    }
-    if (!this->dst_color_space_.IsValid()) {
-      this->dst_color_space_ =
-          gfx::ICCProfileForTestingNoAnalyticTrFn().GetColorSpace();
-    }
-    this->display_color_spaces_ =
-        gfx::DisplayColorSpaces(this->dst_color_space_);
-    this->premultiplied_alpha_ = std::get<3>(GetParam());
-    if (std::get<4>(GetParam())) {
-      features_.InitAndEnableFeature(features::kColorConversionInRenderer);
-    } else {
-      features_.InitAndDisableFeature(features::kColorConversionInRenderer);
-    }
-  }
-
-  // Add a new root pass to handle the color conversion to ensure the previous
-  // root pass can blend in a color space suitable for blending. This mimics
-  // what |SurfaceAggregator::AddColorConversionPass|.
-  void AddColorConversionPass(AggregatedRenderPassList& pass_list) {
-    AggregatedRenderPassId color_conversion_pass_id{2};
-
-    // Ensure that the color conversion pass id doesn't conflict with an
-    // existing render pass.
-    ASSERT_THAT(pass_list,
-                testing::Each(testing::Property(
-                    "get", &AggregatedRenderPassList::value_type::get,
-                    testing::Field(
-                        "id", &AggregatedRenderPass::id,
-                        testing::Not(testing::Eq(color_conversion_pass_id))))));
-
-    const gfx::Rect current_output_rect = pass_list.back()->output_rect;
-
-    auto color_conversion_pass = std::make_unique<AggregatedRenderPass>(1, 1);
-    color_conversion_pass->SetAll(
-        color_conversion_pass_id, current_output_rect,
-        pass_list.back()->damage_rect, gfx::Transform(),
-        /*filters=*/cc::FilterOperations(),
-        /*backdrop_filters=*/cc::FilterOperations(),
-        /*backdrop_filter_bounds=*/gfx::RRectF(),
-        dst_color_space_.GetContentColorUsage(),
-        pass_list.back()->has_transparent_background,
-        /*cache_render_pass=*/false,
-        /*has_damage_from_contributing_content=*/false,
-        /*generate_mipmap=*/false);
-    color_conversion_pass->is_color_conversion_pass = true;
-
-    auto* shared_quad_state =
-        color_conversion_pass->CreateAndAppendSharedQuadState();
-    shared_quad_state->SetAll(
-        /*transform=*/gfx::Transform(),
-        /*layer_rect=*/current_output_rect,
-        /*visible_layer_rect=*/current_output_rect, gfx::MaskFilterInfo(),
-        /*clip=*/std::nullopt, /*contents_opaque=*/false,
-        /*opacity_f=*/1.f, SkBlendMode::kSrc, /*sorting_context=*/0,
-        /*layer_id=*/0u,
-        /*fast_rounded_corner=*/false);
-
-    auto* quad = color_conversion_pass
-                     ->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
-    quad->SetNew(shared_quad_state, /*rect=*/current_output_rect,
-                 /*visible_rect=*/current_output_rect, pass_list.back()->id,
-                 /*mask_resource_id=*/kInvalidResourceId,
-                 /*mask_uv_rect=*/gfx::RectF(),
-                 /*mask_texture_size=*/gfx::Size(),
-                 /*filters_scale=*/gfx::Vector2dF(1.0f, 1.0f),
-                 /*filters_origin=*/gfx::PointF(),
-                 /*tex_coord_rect=*/gfx::RectF(current_output_rect),
-                 /*force_anti_aliasing_off=*/false,
-                 /*backdrop_filter_quality=*/1.0f);
-
-    pass_list.push_back(std::move(color_conversion_pass));
-  }
-
-  void Basic() {
-    if (this->src_color_space_.IsToneMappedByDefault() &&
-        !this->dst_color_space_.IsHDR()) {
-      GTEST_SKIP() << "Skipping tonemapped src for non-hdr dst";
-    }
-
-    gfx::Rect rect(this->device_viewport_size_);
-    std::vector<uint8_t> input_colors(4 * rect.width() * rect.height(), 0);
-    std::vector<SkColor> expected_output_colors(rect.width() * rect.height());
-
-    // Set the input data to be:
-    //   Row 0: Gradient of red from 0 to 255
-    //   Row 1: Gradient of green from 0 to 255
-    //   Row 2: Gradient of blue from 0 to 255
-    //   Row 3: Gradient of grey from 0 to 255
-    //   Row 4: Gradient of alpha from 0 to 255 with mixed colors.
-    for (int x = 0; x < rect.width(); ++x) {
-      int gradient_value = (x * 255) / (rect.width() - 1);
-      for (int y = 0; y < rect.height(); ++y) {
-        uint8_t* pixel = &input_colors[4 * (x + rect.width() * y)];
-        pixel[3] = 255;
-        if (y < 3) {
-          pixel[y] = gradient_value;
-        } else if (y == 3) {
-          pixel[0] = pixel[1] = pixel[2] = gradient_value;
-        } else {
-          if (this->premultiplied_alpha_) {
-            pixel[x % 3] = gradient_value;
-            pixel[3] = gradient_value;
-          } else {
-            pixel[x % 3] = 0xFF;
-            pixel[3] = gradient_value;
-          }
-        }
-      }
-    }
-
-    gfx::ColorTransform::Options options;
-    options.tone_map_pq_and_hlg_to_dst = true;
-    gfx::ColorTransform::RuntimeOptions runtime_options;
-    runtime_options.dst_sdr_max_luminance_nits =
-        this->display_color_spaces_.GetSDRMaxLuminanceNits();
-
-    // Ensure our expected color contains the texture color blended in a
-    // blending-suitable space, if a color conversion was required.
-    const gfx::ColorSpace blend_color_space =
-        this->display_color_spaces_.GetCompositingColorSpace(
-            /*needs_alpha=*/true,
-            this->dst_color_space_.GetContentColorUsage());
-    std::unique_ptr<gfx::ColorTransform> transform_src_to_blend =
-        gfx::ColorTransform::NewColorTransform(this->src_color_space_,
-                                               blend_color_space, options);
-    // If |dst_color_space_| is suitable for blending, this is a no-op.
-    std::unique_ptr<gfx::ColorTransform> transform_blend_to_dst =
-        gfx::ColorTransform::NewColorTransform(blend_color_space,
-                                               this->dst_color_space_, options);
-
-    for (size_t i = 0; i < expected_output_colors.size(); ++i) {
-      gfx::ColorTransform::TriStim color;
-      color.set_x(input_colors[4 * i + 0] / 255.f);
-      color.set_y(input_colors[4 * i + 1] / 255.f);
-      color.set_z(input_colors[4 * i + 2] / 255.f);
-      float alpha = input_colors[4 * i + 3] / 255.f;
-      if (this->premultiplied_alpha_ && alpha > 0.0) {
-        color.Scale(1.0f / alpha);
-      }
-      transform_src_to_blend->Transform(&color, 1, runtime_options);
-      // Simulate blending this color onto its black background in
-      // |blend_color_space|, which may be different than |dst_color_space_|.
-      color.Scale(alpha);
-      transform_blend_to_dst->Transform(&color, 1, runtime_options);
-      color.set_x(std::clamp(color.x(), 0.0f, 1.0f));
-      color.set_y(std::clamp(color.y(), 0.0f, 1.0f));
-      color.set_z(std::clamp(color.z(), 0.0f, 1.0f));
-      expected_output_colors[i] =
-          SkColorSetARGB(255, static_cast<size_t>(255.f * color.x() + 0.5f),
-                         static_cast<size_t>(255.f * color.y() + 0.5f),
-                         static_cast<size_t>(255.f * color.z() + 0.5f));
-    }
-
-    AggregatedRenderPassId id{1};
-    auto pass = CreateTestRootRenderPass(id, rect);
-
-    // Append a quad to execute the transform.
-    {
-      SharedQuadState* shared_state =
-          CreateTestSharedQuadState(gfx::Transform(), rect, pass.get(),
-                                    gfx::MaskFilterInfo());
-
-      ResourceId resource = CreateGpuResource(
-          this->child_context_provider_, this->child_resource_provider_.get(),
-          rect.size(), SinglePlaneFormat::kRGBA_8888, this->src_color_space_,
-          input_colors);
-
-      // Return the mapped resource id.
-      std::unordered_map<ResourceId, ResourceId, ResourceIdHasher>
-          resource_map = cc::SendResourceAndGetChildToParentMap(
-              {resource}, this->resource_provider_.get(),
-              this->child_resource_provider_.get(),
-              this->child_context_provider_.get());
-      ResourceId mapped_resource = resource_map[resource];
-
-      bool needs_blending = true;
-      const gfx::PointF uv_top_left(0.0f, 0.0f);
-      const gfx::PointF uv_bottom_right(1.0f, 1.0f);
-      const bool nearest_neighbor = false;
-      auto* quad = pass->CreateAndAppendDrawQuad<TextureDrawQuad>();
-
-      quad->SetNew(shared_state, rect, rect, needs_blending, mapped_resource,
-                   this->premultiplied_alpha_, uv_top_left, uv_bottom_right,
-                   SkColors::kBlack, nearest_neighbor,
-                   /*secure_output=*/false, gfx::ProtectedVideoType::kClear);
-
-      auto* color_quad = pass->CreateAndAppendDrawQuad<SolidColorDrawQuad>();
-      color_quad->SetNew(shared_state, rect, rect, SkColors::kBlack, false);
-    }
-
-    AggregatedRenderPassList pass_list;
-    pass_list.push_back(std::move(pass));
-
-    if (!this->dst_color_space_.IsSuitableForBlending() &&
-        !base::FeatureList::IsEnabled(features::kColorConversionInRenderer)) {
-      AddColorConversionPass(pass_list);
-    }
-
-    // Allow a difference of 2 bytes in comparison for most cases.
-    float avg_abs_error_limit = 2.0f;
-    int max_abs_error_limit = 2;
-#if BUILDFLAG(IS_FUCHSIA)
-    if (this->src_color_space_.GetTransferID() == TransferID::PQ) {
-      // Fuchsia+SwiftShader/Vulkan has higher error on some pixels with HDR
-      // color spaces. See https://crbug.com/1312141.
-      max_abs_error_limit = 5;
-    }
-#endif
-
-    auto comparator = cc::FuzzyPixelComparator()
-                          .SetErrorPixelsPercentageLimit(100.f)
-                          .SetAvgAbsErrorLimit(avg_abs_error_limit)
-                          .SetAbsErrorLimit(max_abs_error_limit);
-    EXPECT_TRUE(
-        this->RunPixelTest(&pass_list, &expected_output_colors, comparator))
-        << " src:" << src_color_space_ << ", dst:" << dst_color_space_;
-  }
-
-  base::test::ScopedFeatureList features_;
-
-  gfx::ColorSpace src_color_space_;
-  gfx::ColorSpace dst_color_space_;
-  bool premultiplied_alpha_ = false;
+enum class NamedColorSpace {
+  kBt709Bt709,
+  kWideGamutColorSpinGamma28,
+  kBt709LinearHdr,
+  kBt709Linear,
+  kBt709SrgbHdr,
+  kBt709Srgb,
+  kXyzD50Linear,
+  kXyzD50SrgbHdr,
+  kHdr10,
+  kHlg,
+  kScrgbLinear80Nits,
 };
-
-// TODO(https://crbug.com/40922049): use-of-uninitialized-value
-#if defined(MEMORY_SANITIZER)
-#define MAYBE_Basic DISABLED_Basic
-#else
-#define MAYBE_Basic Basic
-#endif
-TEST_P(ColorTransformPixelTest, MAYBE_Basic) {
-#if BUILDFLAG(IS_LINUX) && defined(THREAD_SANITIZER)
-  // Test is flaking with failed large allocations under TSAN when using
-  // SkiaRenderer with GL backend. See https://crbug.com/1320955.
-  if (renderer_type() == RendererType::kSkiaGL)
-    return;
-#endif
-
-  Basic();
-}
-
-gfx::ColorSpace src_color_spaces[] = {
-    // This will be replaced by an ICC-based space (which can't be initialized
-    // here).
-    gfx::ColorSpace(),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::BT709),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::GAMMA28),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::SMPTE240M),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::LINEAR),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::SRGB),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::SMPTEST428_1),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::SRGB_HDR),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::LINEAR_HDR),
-    gfx::ColorSpace::CreateHDR10(),
-};
-
-gfx::ColorSpace dst_color_spaces[] = {
-    // This will be replaced by an ICC-based space (which can't be initialized
-    // here).
-    gfx::ColorSpace(),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::BT709),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::GAMMA28),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::SMPTE240M),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::LINEAR),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::SRGB),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::SRGB_HDR),
-    gfx::ColorSpace(PrimaryID::BT709, TransferID::LINEAR_HDR),
-};
-
-gfx::ColorSpace intermediate_color_spaces[] = {
-    gfx::ColorSpace(PrimaryID::XYZ_D50, TransferID::LINEAR),
-    gfx::ColorSpace(PrimaryID::XYZ_D50, TransferID::SRGB_HDR),
-};
-
-INSTANTIATE_TEST_SUITE_P(
-    FromColorSpace,
-    ColorTransformPixelTest,
-    testing::Combine(testing::ValuesIn(GetGpuRendererTypes()),
-                     testing::ValuesIn(src_color_spaces),
-                     testing::ValuesIn(intermediate_color_spaces),
-                     testing::Bool(),
-                     testing::Values(false)));
-
-INSTANTIATE_TEST_SUITE_P(
-    ToColorSpace,
-    ColorTransformPixelTest,
-    testing::Combine(testing::ValuesIn(GetGpuRendererTypes()),
-                     testing::ValuesIn(intermediate_color_spaces),
-                     testing::ValuesIn(dst_color_spaces),
-                     testing::Bool(),
-                     testing::Values(false)));
-
-// Test cases that simulate HDR content with tone mapping, which may require
-// color conversion when the destination color space is not suitable for
-// blending.
-INSTANTIATE_TEST_SUITE_P(
-    HdrVideoCases,
-    ColorTransformPixelTest,
-    testing::Combine(testing::ValuesIn(GetGpuRendererTypes()),
-                     testing::ValuesIn({
-                         gfx::ColorSpace::CreateExtendedSRGB(),
-                         gfx::ColorSpace::CreateHDR10(),
-                         gfx::ColorSpace::CreateHLG(),
-                     }),
-                     testing::ValuesIn({
-                         gfx::ColorSpace::CreateExtendedSRGB(),
-                         gfx::ColorSpace::CreateSCRGBLinear80Nits(),
-                     }),
-                     testing::Bool(),
-                     testing::Bool()));
-
-// GetGpuRendererTypes() can return an empty list, e.g. on Fuchsia ARM64.
-GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(ColorTransformPixelTest);
 
 class DelegatedInkTest : public VizPixelTestWithParam,
                          public DelegatedInkPointPixelTestHelper {
@@ -6236,7 +6181,6 @@ class DelegatedInkTest : public VizPixelTestWithParam,
     // delegated ink trail damage rect is wrong, because the whole frame is
     // always redrawn otherwise.
     renderer_settings_.partial_swap_enabled = true;
-    feature_list_.InitAndEnableFeature(features::kRenderPassDrawnRect);
     VizPixelTestWithParam::SetUp();
     EXPECT_TRUE(VizPixelTestWithParam::renderer_->use_partial_swap());
 

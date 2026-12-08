@@ -18,7 +18,6 @@ import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ResettersForTesting;
 import org.chromium.build.annotations.NullMarked;
-import org.chromium.content.browser.webid.IdentityCredentialsDelegate;
 import org.chromium.content_public.browser.webid.DigitalIdentityRequestStatusForMetrics;
 import org.chromium.ui.base.WindowAndroid;
 
@@ -85,22 +84,25 @@ public class DigitalIdentityProvider {
             @JniType("std::string") String origin,
             @JniType("std::string") String request) {
         sCredentials
-                .get(assumeNonNull(window.getActivity().get()), origin, request)
+                .get(window, origin, request)
                 .then(
-                        data -> {
+                        response -> {
                             if (mDigitalIdentityProvider != 0) {
                                 DigitalIdentityProviderJni.get()
                                         .onReceive(
                                                 mDigitalIdentityProvider,
-                                                new String(data),
+                                                response.mProtocol,
+                                                response.mData,
                                                 DigitalIdentityRequestStatusForMetrics.SUCCESS);
                             }
                         },
                         e -> {
                             if (mDigitalIdentityProvider != 0) {
+                                assumeNonNull(e);
                                 DigitalIdentityProviderJni.get()
                                         .onReceive(
                                                 mDigitalIdentityProvider,
+                                                "",
                                                 "",
                                                 DigitalIdentityProvider
                                                         .computeStatusForMetricsFromException(e));
@@ -121,22 +123,25 @@ public class DigitalIdentityProvider {
             @JniType("std::string") String origin,
             @JniType("std::string") String request) {
         sCredentials
-                .create(assumeNonNull(window.getActivity().get()), origin, request)
+                .create(window, origin, request)
                 .then(
-                        data -> {
+                        response -> {
                             if (mDigitalIdentityProvider != 0) {
                                 DigitalIdentityProviderJni.get()
                                         .onReceive(
                                                 mDigitalIdentityProvider,
-                                                data,
+                                                response.mProtocol,
+                                                response.mData,
                                                 DigitalIdentityRequestStatusForMetrics.SUCCESS);
                             }
                         },
                         e -> {
                             if (mDigitalIdentityProvider != 0) {
+                                assumeNonNull(e);
                                 DigitalIdentityProviderJni.get()
                                         .onReceive(
                                                 mDigitalIdentityProvider,
+                                                "",
                                                 "",
                                                 DigitalIdentityProvider
                                                         .computeStatusForMetricsFromException(e));
@@ -148,7 +153,8 @@ public class DigitalIdentityProvider {
     interface Natives {
         void onReceive(
                 long nativeDigitalIdentityProviderAndroid,
-                String digitalIdentity,
+                @JniType("std::string") String protocol,
+                @JniType("std::string") String digitalIdentity,
                 @DigitalIdentityRequestStatusForMetrics int statusForMetrics);
     }
 }

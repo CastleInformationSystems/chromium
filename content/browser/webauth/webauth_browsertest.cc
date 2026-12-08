@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include <stdint.h>
 
 #include <cstring>
@@ -20,6 +15,7 @@
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/containers/flat_set.h"
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
@@ -41,6 +37,7 @@
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/webauth/authenticator_environment.h"
 #include "content/browser/webauth/authenticator_impl.h"
+#include "content/browser/webauth/default_authenticator_request_client_delegate.h"
 #include "content/browser/webauth/webauth_request_security_checker.h"
 #include "content/public/browser/authenticator_request_client_delegate.h"
 #include "content/public/browser/navigation_handle.h"
@@ -68,14 +65,15 @@
 #include "device/bluetooth/bluetooth_adapter_factory.h"
 #include "device/bluetooth/test/mock_bluetooth_adapter.h"
 #include "device/fido/fake_fido_discovery.h"
-#include "device/fido/features.h"
 #include "device/fido/fido_parsing_utils.h"
 #include "device/fido/fido_test_data.h"
-#include "device/fido/fido_transport_protocol.h"
-#include "device/fido/fido_types.h"
+#include "device/fido/fido_user_verification_requirement.h"
 #include "device/fido/large_blob.h"
-#include "device/fido/public_key_credential_params.h"
-#include "device/fido/public_key_credential_user_entity.h"
+#include "device/fido/public/features.h"
+#include "device/fido/public/fido_transport_protocol.h"
+#include "device/fido/public/fido_types.h"
+#include "device/fido/public/public_key_credential_params.h"
+#include "device/fido/public/public_key_credential_user_entity.h"
 #include "device/fido/virtual_fido_device.h"
 #include "device/fido/virtual_fido_device_factory.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -242,7 +240,7 @@ constexpr char kShortTimeout[] = "100";
 struct CreateParameters {
   std::string rp_id = "acme.com";
   bool require_resident_key = false;
-  std::string user_verification = "preferred";
+  std::string user_verification = device::kUserVerificationPreferred;
   std::string authenticator_attachment = "cross-platform";
   std::string algorithm_identifier = "-7";
   std::string attestation = "none";
@@ -305,7 +303,7 @@ constexpr char kGetPublicKeyWithAbortSignalTemplate[] =
 
 // Default values for kGetPublicKeyTemplate.
 struct GetParameters {
-  std::string user_verification = "preferred";
+  std::string user_verification = device::kUserVerificationPreferred;
   std::string allow_credentials =
       "[{type: 'public-key',"
       "  id: new TextEncoder().encode('allowedCredential'),"
@@ -383,8 +381,8 @@ class ScopedNavigationCancellingThrottleInstaller : public WebContentsObserver {
  protected:
   class CancellingThrottle : public NavigationThrottle {
    public:
-    explicit CancellingThrottle(NavigationHandle* handle)
-        : NavigationThrottle(handle) {}
+    explicit CancellingThrottle(NavigationThrottleRegistry& registry)
+        : NavigationThrottle(registry) {}
 
     CancellingThrottle(const CancellingThrottle&) = delete;
     CancellingThrottle& operator=(const CancellingThrottle&) = delete;
@@ -401,50 +399,13 @@ class ScopedNavigationCancellingThrottleInstaller : public WebContentsObserver {
     }
   };
 
+  // WebContentsObserver:
   void DidStartNavigation(NavigationHandle* navigation_handle) override {
-    navigation_handle->RegisterThrottleForTesting(
-        std::make_unique<CancellingThrottle>(navigation_handle));
+    NavigationThrottleRegistry& registry =
+        *NavigationRequest::From(navigation_handle)
+             ->GetNavigationThrottleRegistryForTesting();
+    registry.AddThrottle(std::make_unique<CancellingThrottle>(registry));
   }
-};
-
-struct WebAuthBrowserTestState {
-  // Set when |IsFocused| is called.
-  bool focus_checked = false;
-
-  // This is incremented when an |AuthenticatorRequestClientDelegate| is
-  // created.
-  int delegate_create_count = 0;
-};
-
-class WebAuthBrowserTestWebAuthenticationDelegate
-    : public WebAuthenticationDelegate {
- public:
-  explicit WebAuthBrowserTestWebAuthenticationDelegate(
-      WebAuthBrowserTestState* test_state)
-      : test_state_(test_state) {}
-
-  bool IsFocused(content::WebContents* web_contents) override {
-    test_state_->focus_checked = true;
-    return WebAuthenticationDelegate::IsFocused(web_contents);
-  }
-
- private:
-  const raw_ptr<WebAuthBrowserTestState> test_state_;
-};
-
-class WebAuthBrowserTestClientDelegate
-    : public AuthenticatorRequestClientDelegate {
- public:
-  explicit WebAuthBrowserTestClientDelegate(WebAuthBrowserTestState* test_state)
-      : test_state_(test_state) {}
-
-  WebAuthBrowserTestClientDelegate(const WebAuthBrowserTestClientDelegate&) =
-      delete;
-  WebAuthBrowserTestClientDelegate& operator=(
-      const WebAuthBrowserTestClientDelegate&) = delete;
-
- private:
-  const raw_ptr<WebAuthBrowserTestState> test_state_;
 };
 
 // Implements ContentBrowserClient and allows webauthn-related calls to be
@@ -452,25 +413,12 @@ class WebAuthBrowserTestClientDelegate
 class WebAuthBrowserTestContentBrowserClient
     : public ContentBrowserTestContentBrowserClient {
  public:
-  explicit WebAuthBrowserTestContentBrowserClient(
-      WebAuthBrowserTestState* test_state)
-      : test_state_(test_state) {}
+  WebAuthBrowserTestContentBrowserClient() = default;
 
   WebAuthBrowserTestContentBrowserClient(
       const WebAuthBrowserTestContentBrowserClient&) = delete;
   WebAuthBrowserTestContentBrowserClient& operator=(
       const WebAuthBrowserTestContentBrowserClient&) = delete;
-
-  WebAuthenticationDelegate* GetWebAuthenticationDelegate() override {
-    return &web_authentication_delegate_;
-  }
-
-  std::unique_ptr<AuthenticatorRequestClientDelegate>
-  GetWebAuthenticationRequestDelegate(
-      RenderFrameHost* render_frame_host) override {
-    test_state_->delegate_create_count++;
-    return std::make_unique<WebAuthBrowserTestClientDelegate>(test_state_);
-  }
 
   void CreateSecurePaymentConfirmationService(
       RenderFrameHost* render_frame_host,
@@ -576,11 +524,7 @@ class WebAuthBrowserTestContentBrowserClient
     mojo::PendingRemote<network::mojom::URLLoaderClient> client_;
   };
 
-  const raw_ptr<WebAuthBrowserTestState> test_state_;
-  const std::string source_origin_;
   scoped_refptr<network::SharedURLLoaderFactory> fake_url_loader_factory_;
-  WebAuthBrowserTestWebAuthenticationDelegate web_authentication_delegate_{
-      test_state_};
 };
 
 // Test fixture base class for common tasks.
@@ -601,7 +545,7 @@ class WebAuthBrowserTestBase : public content::ContentBrowserTest {
     ASSERT_TRUE(https_server().Start());
 
     test_client_ =
-        std::make_unique<WebAuthBrowserTestContentBrowserClient>(&test_state_);
+        std::make_unique<WebAuthBrowserTestContentBrowserClient>();
 
     EXPECT_TRUE(
         NavigateToURL(shell(), GetHttpsURL("www.acme.com", "/title1.html")));
@@ -628,8 +572,6 @@ class WebAuthBrowserTestBase : public content::ContentBrowserTest {
   }
 
   net::EmbeddedTestServer& https_server() { return https_server_; }
-
-  WebAuthBrowserTestState* test_state() { return &test_state_; }
 
   WebAuthBrowserTestContentBrowserClient* test_client() {
     return test_client_.get();
@@ -658,7 +600,6 @@ class WebAuthBrowserTestBase : public content::ContentBrowserTest {
   net::EmbeddedTestServer https_server_{net::EmbeddedTestServer::TYPE_HTTPS};
   std::unique_ptr<WebAuthBrowserTestContentBrowserClient> test_client_;
   std::unique_ptr<ScopedAuthenticatorEnvironmentForTesting> auth_env_;
-  WebAuthBrowserTestState test_state_;
 };
 
 // WebAuthLocalClientBrowserTest ----------------------------------------------
@@ -729,15 +670,14 @@ class WebAuthLocalClientBrowserTest : public WebAuthBrowserTestBase {
     return mojo_options;
   }
 
-  blink::mojom::PublicKeyCredentialRequestOptionsPtr BuildBasicGetOptions() {
+  blink::mojom::GetCredentialOptionsPtr BuildBasicGetOptions() {
     std::vector<device::PublicKeyCredentialDescriptor> credentials;
     base::flat_set<device::FidoTransportProtocol> transports;
     transports.emplace(device::FidoTransportProtocol::kUsbHumanInterfaceDevice);
 
     device::PublicKeyCredentialDescriptor descriptor(
         device::CredentialType::kPublicKey,
-        device::fido_parsing_utils::Materialize(
-            device::test_data::kTestGetAssertionCredentialId),
+        base::ToVector(device::test_data::kTestGetAssertionCredentialId),
         transports);
     credentials.push_back(descriptor);
 
@@ -751,7 +691,10 @@ class WebAuthLocalClientBrowserTest : public WebAuthBrowserTestBase {
     mojo_options->allow_credentials = std::move(credentials);
     mojo_options->user_verification =
         device::UserVerificationRequirement::kPreferred;
-    return mojo_options;
+
+    auto mojo_get_options = blink::mojom::GetCredentialOptions::New();
+    mojo_get_options->public_key = std::move(mojo_options);
+    return mojo_get_options;
   }
 
   void WaitForConnectionError() {
@@ -990,7 +933,7 @@ IN_PROC_BROWSER_TEST_F(WebAuthJavascriptClientBrowserTest,
     virtual_device_factory->SetSupportedProtocol(protocol);
 
     CreateParameters parameters;
-    parameters.user_verification = "required";
+    parameters.user_verification = device::kUserVerificationRequired;
     parameters.timeout = kShortTimeout;
     std::string result = EvalJs(shell()->web_contents()->GetPrimaryMainFrame(),
                                 BuildCreateCallWithParameters(parameters))
@@ -1193,7 +1136,7 @@ IN_PROC_BROWSER_TEST_F(WebAuthJavascriptClientBrowserTest,
     virtual_device_factory->SetSupportedProtocol(protocol);
 
     GetParameters parameters;
-    parameters.user_verification = "required";
+    parameters.user_verification = device::kUserVerificationRequired;
     std::string result = EvalJs(shell()->web_contents()->GetPrimaryMainFrame(),
                                 BuildGetCallWithParameters(parameters))
                              .ExtractString();
@@ -1231,9 +1174,9 @@ IN_PROC_BROWSER_TEST_F(WebAuthJavascriptClientBrowserTest, HybridRecognised) {
       kCredentialId, "acme.com"));
 
   GetParameters parameters;
-  for (const char* const transport_str : {"hybrid", "cable", "usb"}) {
+  for (std::string_view transport_str : {"hybrid", "cable", "usb"}) {
     SCOPED_TRACE(transport_str);
-    const bool should_fail = (strcmp(transport_str, "usb") == 0);
+    const bool should_fail = transport_str == "usb";
 
     parameters.allow_credentials =
         "[{"
@@ -1557,7 +1500,7 @@ IN_PROC_BROWSER_TEST_F(WebAuthJavascriptClientBrowserTest,
     CreateParameters create_parameters;
     create_parameters.rp_id = test.cross_origin ? "notacme.com" : "acme.com";
     create_parameters.require_resident_key = true;
-    create_parameters.user_verification = "required";
+    create_parameters.user_verification = device::kUserVerificationRequired;
     create_parameters.authenticator_attachment = "platform";
     create_parameters.is_payment = true;
     std::string result =
@@ -1922,15 +1865,14 @@ IN_PROC_BROWSER_TEST_F(WebAuthCrossDomainTest, Timeout) {
 }
 
 IN_PROC_BROWSER_TEST_F(WebAuthCrossDomainTest, Get) {
-  const uint8_t kCredentialId[] = {0x61, 0x6C, 0x6C, 0x6F, 0x77, 0x65,
-                                   0x64, 0x43, 0x72, 0x65, 0x64, 0x65,
-                                   0x6E, 0x74, 0x69, 0x61, 0x6C};
+  constexpr auto kCredentialId = std::to_array<uint8_t>(
+      {0x61, 0x6C, 0x6C, 0x6F, 0x77, 0x65, 0x64, 0x43, 0x72, 0x65, 0x64, 0x65,
+       0x6E, 0x74, 0x69, 0x61, 0x6C});
   ASSERT_TRUE(virtual_device_factory_->mutable_state()->InjectRegistration(
-      device::fido_parsing_utils::Materialize(base::span(kCredentialId)),
-      "foo.com"));
+      base::ToVector(kCredentialId), "foo.com"));
 
   GetParameters parameters;
-  parameters.user_verification = "discouraged";
+  parameters.user_verification = device::kUserVerificationDiscouraged;
   parameters.rp_id = "foo.com";
   test_client()->set_webauthn_origins_response(
       "application/json", GetHttpsURL("www.acme.com", "/").spec());
@@ -1940,33 +1882,6 @@ IN_PROC_BROWSER_TEST_F(WebAuthCrossDomainTest, Get) {
                               BuildGetCallWithParameters(parameters))
                            .ExtractString();
   ASSERT_EQ(kOkMessage, result);
-}
-
-class WebAuthLocalClientBackForwardCacheBrowserTest
-    : public WebAuthLocalClientBrowserTest {
- public:
-  WebAuthLocalClientBackForwardCacheBrowserTest() {
-    scoped_feature_list_.InitAndDisableFeature(
-        device::kWebAuthnNewBfCacheHandling);
-  }
-
- protected:
-  BackForwardCacheDisabledTester tester_;
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(WebAuthLocalClientBackForwardCacheBrowserTest,
-                       WebAuthDisablesBackForwardCache) {
-  // Initialisation of the test should disable bfcache.
-  EXPECT_TRUE(tester_.IsDisabledForFrameWithReason(
-      shell()
-          ->web_contents()
-          ->GetPrimaryMainFrame()
-          ->GetProcess()
-          ->GetDeprecatedID(),
-      shell()->web_contents()->GetPrimaryMainFrame()->GetRoutingID(),
-      BackForwardCacheDisable::DisabledReason(
-          BackForwardCacheDisable::DisabledReasonId::kWebAuthenticationAPI)));
 }
 
 // WebAuthBrowserCtapTest ----------------------------------------------
@@ -2003,15 +1918,13 @@ IN_PROC_BROWSER_TEST_F(WebAuthBrowserCtapTest,
     auto make_credential_request = BuildBasicCreateOptions();
     device::PublicKeyCredentialDescriptor excluded_credential(
         device::CredentialType::kPublicKey,
-        device::fido_parsing_utils::Materialize(
-            device::test_data::kCtap2MakeCredentialCredentialId),
+        base::ToVector(device::test_data::kCtap2MakeCredentialCredentialId),
         std::vector<device::FidoTransportProtocol>{
             device::FidoTransportProtocol::kUsbHumanInterfaceDevice});
     make_credential_request->exclude_credentials.push_back(excluded_credential);
 
     ASSERT_TRUE(virtual_device_factory->mutable_state()->InjectRegistration(
-        device::fido_parsing_utils::Materialize(
-            device::test_data::kCtap2MakeCredentialCredentialId),
+        base::ToVector(device::test_data::kCtap2MakeCredentialCredentialId),
         make_credential_request->relying_party.id));
 
     TestCreateFuture create_future;
@@ -2028,14 +1941,13 @@ IN_PROC_BROWSER_TEST_F(WebAuthBrowserCtapTest, TestGetAssertion) {
   for (const auto protocol : kAllProtocols) {
     auto* virtual_device_factory = InjectVirtualFidoDeviceFactory();
     virtual_device_factory->SetSupportedProtocol(protocol);
-    auto get_assertion_request_params = BuildBasicGetOptions();
+    auto get_options = BuildBasicGetOptions();
     ASSERT_TRUE(virtual_device_factory->mutable_state()->InjectRegistration(
-        device::fido_parsing_utils::Materialize(
-            device::test_data::kTestGetAssertionCredentialId),
-        get_assertion_request_params->relying_party_id));
+        base::ToVector(device::test_data::kTestGetAssertionCredentialId),
+        get_options->public_key->relying_party_id));
 
     TestGetFuture get_future;
-    authenticator()->GetCredential(std::move(get_assertion_request_params),
+    authenticator()->GetCredential(std::move(get_options),
                                    get_future.GetCallback());
     EXPECT_TRUE(get_future.Wait());
     EXPECT_EQ(AuthenticatorStatus::SUCCESS,
@@ -2048,10 +1960,9 @@ IN_PROC_BROWSER_TEST_F(WebAuthBrowserCtapTest,
   for (const auto protocol : kAllProtocols) {
     auto* virtual_device_factory = InjectVirtualFidoDeviceFactory();
     virtual_device_factory->SetSupportedProtocol(protocol);
-    auto get_assertion_request_params = BuildBasicGetOptions();
 
     TestGetFuture get_future;
-    authenticator()->GetCredential(std::move(get_assertion_request_params),
+    authenticator()->GetCredential(BuildBasicGetOptions(),
                                    get_future.GetCallback());
     EXPECT_TRUE(get_future.Wait());
     EXPECT_EQ(AuthenticatorStatus::NOT_ALLOWED_ERROR,
@@ -2073,7 +1984,7 @@ class WCOCallbackLogger : public WebContentsObserver,
   // Start WebContentsObserver overrides:
   void WebAuthnAssertionRequestSucceeded(
       content::RenderFrameHost* render_frame_host) override {
-    log_.push_back(render_frame_host->GetLastCommittedURL().host());
+    log_.push_back(render_frame_host->GetLastCommittedURL().GetHost());
   }
   // End WebContentsObserver overrides.
 
@@ -2099,15 +2010,13 @@ IN_PROC_BROWSER_TEST_F(WebAuthBrowserCtapTest,
   device::test::VirtualFidoDeviceFactory* virtual_device_factory =
       InjectVirtualFidoDeviceFactory();
   virtual_device_factory->SetSupportedProtocol(device::ProtocolVersion::kCtap2);
-  blink::mojom::PublicKeyCredentialRequestOptionsPtr
-      get_assertion_request_params = BuildBasicGetOptions();
+  auto get_options = BuildBasicGetOptions();
   ASSERT_TRUE(virtual_device_factory->mutable_state()->InjectRegistration(
-      device::fido_parsing_utils::Materialize(
-          device::test_data::kTestGetAssertionCredentialId),
-      get_assertion_request_params->relying_party_id));
+      base::ToVector(device::test_data::kTestGetAssertionCredentialId),
+      get_options->public_key->relying_party_id));
 
   TestGetFuture get_future;
-  authenticator()->GetCredential(std::move(get_assertion_request_params),
+  authenticator()->GetCredential(std::move(get_options),
                                  get_future.GetCallback());
   EXPECT_TRUE(get_future.Wait());
   EXPECT_EQ(AuthenticatorStatus::SUCCESS,
@@ -2124,11 +2033,9 @@ IN_PROC_BROWSER_TEST_F(WebAuthBrowserCtapTest,
   device::test::VirtualFidoDeviceFactory* virtual_device_factory =
       InjectVirtualFidoDeviceFactory();
   virtual_device_factory->SetSupportedProtocol(device::ProtocolVersion::kCtap2);
-  blink::mojom::PublicKeyCredentialRequestOptionsPtr
-      get_assertion_request_params = BuildBasicGetOptions();
 
   TestGetFuture get_future;
-  authenticator()->GetCredential(std::move(get_assertion_request_params),
+  authenticator()->GetCredential(BuildBasicGetOptions(),
                                  get_future.GetCallback());
   EXPECT_TRUE(get_future.Wait());
   EXPECT_EQ(AuthenticatorStatus::NOT_ALLOWED_ERROR,

@@ -4,18 +4,19 @@
 
 import("//build/buildflag_header.gni")
 import("//build/config/chrome_build.gni")
+import("//build/config/jatter_args.gni")
 import("//build/util/process_version.gni")
 import("//chrome/browser/downgrade/buildflags.gni")
 import("//chrome/common/features.gni")
-import("//components/nacl/features.gni")
+import("//components/cdm/common/playready.gni")
 import("//components/offline_pages/buildflags/features.gni")
 import("//components/signin/features.gni")
+import("//content/public/common/features.gni")
 import("//device/vr/buildflags/buildflags.gni")
 import("//extensions/buildflags/buildflags.gni")
 import("//media/media_options.gni")
 import("//mojo/public/tools/bindings/mojom.gni")
 import("//pdf/features.gni")
-import("//ppapi/buildflags/buildflags.gni")
 import("//printing/buildflags/buildflags.gni")
 import("//testing/libfuzzer/fuzzer_test.gni")
 import("//third_party/widevine/cdm/widevine.gni")
@@ -24,8 +25,13 @@ import("//tools/grit/grit_rule.gni")
 assert(enable_supervised_users)
 assert(!is_fuchsia, "Fuchsia shouldn't use anything in //chrome")
 
-declare_args() {
-  enable_android_site_isolation = is_desktop_android
+_is_jatter_prod = jatter_build_environment == "prod"
+
+buildflag_header("jatter_buildflags") {
+  header = "jatter_buildflags.h"
+  flags = [
+    "IS_JATTER_PROD=$_is_jatter_prod",
+  ]
 }
 
 fuzzer_test("ini_parser_fuzzer") {
@@ -54,13 +60,13 @@ buildflag_header("buildflags") {
   flags = [
     "CHROME_ENABLE_LOGGING_BY_DEFAULT=$chrome_enable_logging_by_default",
     "CHROME_ROOT_STORE_CERT_MANAGEMENT_UI=$chrome_root_store_cert_management_ui",
-    "ENABLE_ANDROID_SITE_ISOLATION=$enable_android_site_isolation",
+    "SKIP_ANDROID_UNMIGRATED_ACTOR_FILES=$skip_android_unmigrated_actor_files",
     "ENABLE_BACKGROUND_MODE=$enable_background_mode",
     "ENABLE_BACKGROUND_CONTENTS=$enable_background_contents",
     "ENABLE_CHROME_NOTIFICATIONS=$enable_chrome_notifications",
     "ENABLE_DOWNGRADE_PROCESSING=$enable_downgrade_processing",
-    "ENABLE_GLIC=$enable_glic",
     "ENABLE_HANGOUT_SERVICES_EXTENSION=$enable_hangout_services_extension",
+    "ENABLE_PDF_SAVE_TO_DRIVE=$enable_pdf_save_to_drive",
     "ENABLE_SERVICE_DISCOVERY=$enable_service_discovery",
     "ENABLE_SESSION_SERVICE=$enable_session_service",
     "ENABLE_WEBUI_CERTIFICATE_VIEWER=$enable_webui_certificate_viewer",
@@ -127,11 +133,18 @@ static_library("common_lib") {
     "//chrome/common/win:eventlog_messages",
   ]
   sources = [
-    "all_messages.h",
+    "actor/action_result.cc",
+    "actor/action_result.h",
+    "actor/actor_constants.h",
+    "actor/actor_logging.h",
+    "actor/journal_details_builder.cc",
+    "actor/journal_details_builder.h",
+    "actor/page_stability_metrics_common.cc",
+    "actor/page_stability_metrics_common.h",
+    "actor/task_id.h",
     "chrome_content_client.cc",
     "chrome_content_client.h",
     "chrome_content_client_constants.cc",
-    "chrome_descriptors.h",
     "chrome_isolated_world_ids.h",
     "chrome_result_codes.cc",
     "chrome_result_codes.h",
@@ -148,7 +161,6 @@ static_library("common_lib") {
     "media/cdm_registration.h",
     "media/media_resource_provider.cc",
     "media/media_resource_provider.h",
-    "media_galleries/metadata_types.h",
     "pdf_util.cc",
     "pdf_util.h",
     "pref_names_util.cc",
@@ -160,6 +172,8 @@ static_library("common_lib") {
     "search/ntp_logging_events.h",
     "secure_origin_allowlist.cc",
     "secure_origin_allowlist.h",
+    "webui_url_utils.cc",
+    "webui_url_utils.h",
     "webui_util.cc",
     "webui_util.h",
   ]
@@ -187,7 +201,6 @@ static_library("common_lib") {
     "//chrome/app/theme:theme_resources",
     "//chrome/common:constants",
     "//chrome/common/net",
-    "//chrome/common/privacy_budget",
     "//chrome/common/profiler",
     "//chrome/common/search:mojo_bindings",
     "//chrome/installer/util:with_no_strings",
@@ -205,9 +218,6 @@ static_library("common_lib") {
     "//components/language_detection/content/common",
     "//components/metrics",
     "//components/metrics:net",
-    "//components/nacl/common:buildflags",
-    "//components/nacl/common:process_type",
-    "//components/nacl/common:switches",
     "//components/net_log",
     "//components/network_session_configurator/common",
     "//components/ntp_tiles",
@@ -233,6 +243,7 @@ static_library("common_lib") {
     "//components/variations/net",
     "//components/visitedlink/common",
     "//components/webui/flags:switches",
+    "//content/public/common:buildflags",
     "//google_apis",
     "//gpu/command_buffer/service",
     "//gpu/config",
@@ -240,7 +251,6 @@ static_library("common_lib") {
     "//media",
     "//mojo/public/cpp/bindings",
     "//pdf:buildflags",
-    "//ppapi/buildflags",
     "//sandbox/policy",
     "//skia",
     "//third_party/icu",
@@ -250,15 +260,15 @@ static_library("common_lib") {
     "//ui/base",
     "//ui/gfx/ipc",
     "//ui/gfx/ipc/geometry",
-    "//ui/gfx/ipc/skia",
     "//ui/gl",
     "//ui/message_center/public/cpp",
     "//ui/native_theme",
-    "//ui/resources:resources",
+    "//ui/resources",
     "//url",
   ]
 
   deps = [
+    "//components/cdm/common:buildflags",
     "//components/crash/core/app",
     "//components/google/core/common",
     "//components/heap_profiling/in_process",
@@ -267,17 +277,17 @@ static_library("common_lib") {
     "//components/metrics:call_stack_profile_builder",
     "//components/no_state_prefetch/common",
     "//components/no_state_prefetch/common:mojo_bindings",
-    "//components/page_load_metrics/common:common",
+    "//components/page_load_metrics/common",
     "//components/pdf/common:constants",
     "//components/pdf/common:util",
   ]
 
-  if (is_android || enable_library_cdms) {
-    public_deps += [ "//components/cdm/common" ]
+  if (is_mac || is_win || is_linux || is_chromeos) {
+    deps += [ "//components/webapps/isolated_web_apps:scheme" ]
   }
 
-  if (enable_ppapi) {
-    public_deps += [ "//ppapi/shared_impl" ]
+  if (is_android || enable_library_cdms || enable_playready) {
+    public_deps += [ "//components/cdm/common" ]
   }
 
   if (enable_extensions_core) {
@@ -335,10 +345,6 @@ static_library("common_lib") {
     ]
   }
 
-  if (enable_nacl) {
-    public_deps += [ "//components/nacl/common" ]
-  }
-
   # Printing.
   if (enable_printing) {
     public_deps += [
@@ -348,8 +354,8 @@ static_library("common_lib") {
   }
 
   if (is_android) {
-    sources -= [ "media_galleries/metadata_types.h" ]
     sources += [
+      "chrome_descriptors_android.h",
       "media/chrome_media_drm_bridge_client.cc",
       "media/chrome_media_drm_bridge_client.h",
     ]
@@ -357,6 +363,7 @@ static_library("common_lib") {
     # Non-Android.
     public_deps += [ "//chrome/common/importer" ]
     sources += [
+      "media_galleries/metadata_types.h",
       "read_anything/read_anything_util.cc",
       "read_anything/read_anything_util.h",
     ]
@@ -390,19 +397,6 @@ static_library("common_lib") {
     public_deps += [ "//third_party/google_toolbox_for_mac" ]
 
     frameworks = [ "ServiceManagement.framework" ]
-  }
-
-  if (enable_plugins) {
-    sources += [
-      "ppapi_utils.cc",
-      "ppapi_utils.h",
-    ]
-  }
-  if (enable_plugins && enable_extensions) {
-    sources += [
-      "pepper_permission_util.cc",
-      "pepper_permission_util.h",
-    ]
   }
 
   if (enable_library_cdms) {
@@ -467,7 +461,6 @@ static_library("non_code_constants") {
     "chrome_constants.h",
     "chrome_switches.cc",
     "chrome_switches.h",
-    "env_vars.cc",
     "env_vars.h",
   ]
   configs += [ "//build/config/compiler:wexit_time_destructors" ]
@@ -476,11 +469,12 @@ static_library("non_code_constants") {
     ":buildflags",
     ":version_header",
     "//base",
-    "//ppapi/buildflags",
+    "//content/public/common:buildflags",
   ]
 
   public_deps = [
     "//build:branding_buildflags",
+    "//extensions/buildflags",
     "//printing/buildflags",
     "//ui/base:buildflags",
   ]
@@ -504,12 +498,12 @@ component("chrome_features") {
     ":non_code_constants",
     "//base",
     "//components/offline_pages/buildflags",
+    "//content/public/common:buildflags",
     "//device/vr/buildflags",
     "//extensions/buildflags",
     "//media:media_buildflags",
     "//net:buildflags",
-    "//ppapi/buildflags",
-    "//printing/buildflags",
+    "//pdf:buildflags",
     "//rlz/buildflags",
   ]
 
@@ -527,8 +521,10 @@ static_library("url_constants") {
 
   public_deps = [
     ":buildflags",
+    "//build:android_buildflags",
     "//build:branding_buildflags",
     "//build/config/chromebox_for_meetings:buildflags",
+    "//components/enterprise/buildflags",
     "//components/signin/public/base:signin_buildflags",
     "//components/supervised_user/core/common:buildflags",
     "//content/public/common",
@@ -540,12 +536,15 @@ static_library("url_constants") {
     "//components/commerce/core:commerce_constants",
     "//components/history_clusters/history_clusters_internals/webui:constants",
     "//components/lens:buildflags",
-    "//components/nacl/common:buildflags",
     "//components/optimization_guide/optimization_guide_internals/webui:url_constants",
     "//components/password_manager/content/common",
     "//components/safe_browsing/core/common",
     "//device/vr/buildflags",
   ]
+
+  if (is_chromeos) {
+    deps += [ "//ash/constants" ]
+  }
 }
 
 static_library("constants") {
@@ -568,6 +567,7 @@ static_library("constants") {
     "//components/signin/public/base:signin_buildflags",
     "//content/public/common:buildflags",
     "//content/public/common:result_codes",
+    "//pdf:buildflags",
     "//rlz/buildflags",
     "//third_party/widevine/cdm:buildflags",
   ]
@@ -578,12 +578,11 @@ static_library("constants") {
     "//build:branding_buildflags",
     "//build:chromeos_buildflags",
     "//components/bookmarks/common",
-    "//components/nacl/common:switches",
     "//components/offline_pages/buildflags",
     "//components/policy/core/common:policy_path_constants",
+    "//content/public/common:buildflags",
     "//extensions/buildflags",
     "//media:media_buildflags",
-    "//ppapi/buildflags",
     "//printing/buildflags",
     "//third_party/widevine/cdm:buildflags",
   ]
@@ -609,6 +608,7 @@ static_library("constants") {
   }
   if (is_mac) {
     sources += [ "chrome_paths_mac.mm" ]
+    deps += [ ":jatter_buildflags" ]
   }
   if (is_win) {
     sources += [ "chrome_paths_win.cc" ]
@@ -676,6 +676,7 @@ mojom("mojo_bindings") {
   disable_variants = true
 
   sources = [
+    "actor.mojom",
     "chrome_render_frame.mojom",
     "google_accounts_private_api_extension.mojom",
     "media/webrtc_logging.mojom",
@@ -685,7 +686,6 @@ mojom("mojo_bindings") {
     "network_easter_egg.mojom",
     "open_search_description_document_handler.mojom",
     "plugin.mojom",
-    "privacy_budget/identifiability_study_configurator.mojom",
     "renderer_configuration.mojom",
     "trusted_vault_encryption_keys_extension.mojom",
   ]
@@ -696,11 +696,27 @@ mojom("mojo_bindings") {
     sources += [ "sandbox_status_extension_android.mojom" ]
   }
 
+  cpp_typemaps = [
+    {
+      types = [
+        {
+          mojom = "actor.mojom.TaskId"
+          cpp = "::actor::TaskId"
+        },
+      ]
+      traits_headers = [
+        "actor_mojom_traits.h",
+        "actor/task_id.h",
+      ]
+      traits_public_deps = [ "//base" ]
+    },
+  ]
+
   if (is_mac) {
     sources += [ "mac/app_shim.mojom" ]
     deps +=
         [ "//components/metrics/public/mojom:histogram_fetcher_mojo_bindings" ]
-    cpp_typemaps = [
+    cpp_typemaps += [
       {
         types = [
           {
@@ -723,8 +739,10 @@ mojom("mojo_bindings") {
     ]
   }
 
-  if (enable_ppapi) {
-    sources += [ "ppapi_metrics.mojom" ]
+  enabled_features = []
+
+  if (skip_android_unmigrated_actor_files) {
+    enabled_features += [ "skip_android_unmigrated_actor_files" ]
   }
 
   public_deps = [
@@ -760,8 +778,6 @@ mojom("mojo_bindings") {
 
   component_deps = [ "//content/public/common" ]
 
-  enabled_features = []
-
   if (enable_offline_pages) {
     sources += [ "mhtml_page_notifier.mojom" ]
     deps += [ "//third_party/blink/public/mojom:mojom_mhtml_load_result" ]
@@ -775,6 +791,22 @@ mojom("mojo_bindings") {
   if (enable_bound_session_credentials) {
     enabled_features += [ "enable_bound_session_credentials" ]
   }
+}
+
+mojom("actor_webui_mojom") {
+  disable_variants = true
+
+  sources = [ "actor_webui.mojom" ]
+
+  webui_module_path = "/"
+
+  generate_legacy_js_bindings = true
+
+  public_deps = [
+    "//mojo/public/mojom/base",
+    "//skia/public/mojom",
+    "//url/mojom:url_mojom_origin",
+  ]
 }
 
 mojom("supervised_user_commands_mojom") {

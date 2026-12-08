@@ -6,7 +6,7 @@
 
 #include <algorithm>
 
-#include "base/not_fatal_until.h"
+#include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/trace_event/process_memory_dump.h"
 #include "build/build_config.h"
@@ -16,7 +16,6 @@
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/memory_tracking.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
-#include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 
@@ -65,6 +64,8 @@ const char* BackingTypeToString(SharedImageBackingType type) {
       return "DXGISwapChain";
     case SharedImageBackingType::kWrappedGraphiteTexture:
       return "WrappedGraphiteTexture";
+    case SharedImageBackingType::kDawn:
+      return "DawnImageBacking";
   }
   NOTREACHED();
 }
@@ -127,22 +128,20 @@ void SharedImageBacking::Update(std::unique_ptr<gfx::GpuFence> in_fence) {}
 
 bool SharedImageBacking::UploadFromMemory(
     const std::vector<SkPixmap>& pixmaps) {
-  NOTREACHED();
+  LOG(FATAL) << "Shared image debug info: " << debug_label()
+             << ", backing type = " << GetName();
 }
 
 bool SharedImageBacking::ReadbackToMemory(
     const std::vector<SkPixmap>& pixmaps) {
-  NOTREACHED();
+  LOG(FATAL) << "Shared image debug info: " << debug_label()
+             << ", backing type = " << GetName();
 }
 
 void SharedImageBacking::ReadbackToMemoryAsync(
     const std::vector<SkPixmap>& pixmaps,
     base::OnceCallback<void(bool)> callback) {
   std::move(callback).Run(ReadbackToMemory(pixmaps));
-}
-
-bool SharedImageBacking::PresentSwapChain() {
-  return false;
 }
 
 base::trace_event::MemoryAllocatorDump* SharedImageBacking::OnMemoryDump(
@@ -211,14 +210,11 @@ std::unique_ptr<SkiaImageRepresentation> SharedImageBacking::ProduceSkia(
     case gpu::GrContextType::kGL:
     case gpu::GrContextType::kVulkan:
       return ProduceSkiaGanesh(manager, tracker, context_state);
-    case gpu::GrContextType::kGraphiteMetal:
     case gpu::GrContextType::kGraphiteDawn:
       return ProduceSkiaGraphite(manager, tracker, context_state);
       // NOTE: Do not add a default case to force any new types to be
       // handled here on addition.
   }
-
-  NOTREACHED();
 }
 
 std::unique_ptr<SkiaGaneshImageRepresentation>
@@ -251,7 +247,14 @@ std::unique_ptr<DawnBufferRepresentation> SharedImageBacking::ProduceDawnBuffer(
     SharedImageManager* manager,
     MemoryTypeTracker* tracker,
     const wgpu::Device& device,
-    wgpu::BackendType backend_type) {
+    wgpu::BackendType backend_type,
+    scoped_refptr<SharedContextState> context_state) {
+  return nullptr;
+}
+
+std::unique_ptr<WebNNTensorRepresentation>
+SharedImageBacking::ProduceWebNNTensor(SharedImageManager* manager,
+                                       MemoryTypeTracker* tracker) {
   return nullptr;
 }
 
@@ -345,7 +348,7 @@ void SharedImageBacking::ReleaseRef(SharedImageRepresentation* representation) {
   DCHECK(is_ref_counted_);
 
   auto found = std::ranges::find(refs_, representation);
-  CHECK(found != refs_.end(), base::NotFatalUntil::M130);
+  CHECK(found != refs_.end());
 
   // If the found representation is the first (owning) ref, free the attributed
   // memory.
@@ -370,19 +373,6 @@ const MemoryTracker* SharedImageBacking::GetMemoryTracker() const {
     return nullptr;
 
   return refs_[0]->tracker()->memory_tracker();
-}
-
-void SharedImageBacking::RegisterImageFactory(SharedImageFactory* factory) {
-  DCHECK_CALLED_ON_VALID_THREAD(factory_thread_checker_);
-  DCHECK(!factory_);
-
-  factory_ = factory;
-}
-
-void SharedImageBacking::UnregisterImageFactory() {
-  DCHECK_CALLED_ON_VALID_THREAD(factory_thread_checker_);
-
-  factory_ = nullptr;
 }
 
 void SharedImageBacking::SetSharedImagePoolId(SharedImagePoolId pool_id) {
@@ -473,6 +463,14 @@ void ClearTrackingSharedImageBacking::SetClearedRectInternal(
   cleared_rect_ = cleared_rect;
 }
 
+void ClearTrackingSharedImageBacking::SetClearedInternal() {
+  cleared_rect_ = gfx::Rect(size());
+}
+
+bool ClearTrackingSharedImageBacking::IsClearedInternal() const {
+  return cleared_rect_ == gfx::Rect(size());
+}
+
 scoped_refptr<gfx::NativePixmap> SharedImageBacking::GetNativePixmap() {
   return nullptr;
 }
@@ -490,6 +488,17 @@ bool SharedImageBacking::IsPurgeable() const {
 
 bool SharedImageBacking::IsImportedFromExo() {
   return false;
+}
+
+AccessParams::AccessParams() = default;
+AccessParams::~AccessParams() = default;
+
+bool SharedImageBacking::SupportsAccess(SharedImageAccessStream stream,
+                                        const AccessParams& params) const {
+  // The default implementation allows access, assuming the backing is
+  // compatible. Subclasses with specific context requirements (like GL vs.
+  // Vulkan) should override this method.
+  return true;
 }
 
 }  // namespace gpu

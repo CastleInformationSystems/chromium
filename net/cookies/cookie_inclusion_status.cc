@@ -31,9 +31,6 @@ CookieInclusionStatus& CookieInclusionStatus::operator=(
 bool CookieInclusionStatus::operator==(
     const CookieInclusionStatus& other) const = default;
 
-bool CookieInclusionStatus::operator!=(
-    const CookieInclusionStatus& other) const = default;
-
 bool CookieInclusionStatus::IsInclude() const {
   return exclusion_reasons_.empty();
 }
@@ -261,6 +258,8 @@ std::string CookieInclusionStatus::GetDebugString() const {
       {ExclusionReason::EXCLUDE_THIRD_PARTY_PHASEOUT,
        "EXCLUDE_THIRD_PARTY_PHASEOUT"},
       {ExclusionReason::EXCLUDE_NO_COOKIE_CONTENT, "EXCLUDE_NO_COOKIE_CONTENT"},
+      {ExclusionReason::EXCLUDE_ANONYMOUS_CONTEXT, "EXCLUDE_ANONYMOUS_CONTEXT"},
+      {ExclusionReason::EXCLUDE_INVALID_PATH, "EXCLUDE_INVALID_PATH"},
   };
   static_assert(
       std::size(exclusion_reasons) == ExclusionReasonBitset::kValueCount,

@@ -8,7 +8,6 @@
 
 #include <utility>
 
-#include "base/check_op.h"
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
 #include "base/values.h"
@@ -28,7 +27,7 @@ using ::attribution_reporting::mojom::TriggerRegistrationError;
 // static
 base::expected<EventTriggerData, TriggerRegistrationError>
 EventTriggerData::FromJSON(base::Value& value) {
-  base::Value::Dict* dict = value.GetIfDict();
+  base::DictValue* dict = value.GetIfDict();
   if (!dict) {
     return base::unexpected(
         TriggerRegistrationError::kEventTriggerDataWrongType);
@@ -67,8 +66,8 @@ EventTriggerData::EventTriggerData(uint64_t data,
       dedup_key(dedup_key),
       filters(std::move(filters)) {}
 
-base::Value::Dict EventTriggerData::ToJson() const {
-  base::Value::Dict dict;
+base::DictValue EventTriggerData::ToJson() const {
+  base::DictValue dict;
 
   filters.SerializeIfNotEmpty(dict);
 
@@ -77,33 +76,6 @@ base::Value::Dict EventTriggerData::ToJson() const {
   SerializeDeduplicationKey(dict, dedup_key);
 
   return dict;
-}
-
-// static
-base::expected<EventTriggerValue, TriggerRegistrationError>
-EventTriggerValue::Parse(const base::Value::Dict& dict) {
-  const base::Value* v = dict.Find(kValue);
-  if (!v) {
-    return EventTriggerValue();
-  }
-
-  ASSIGN_OR_RETURN(uint32_t value, ParseUint32(*v), [](ParseError) {
-    return TriggerRegistrationError::kEventValueInvalid;
-  });
-
-  if (value == 0) {
-    return base::unexpected(TriggerRegistrationError::kEventValueInvalid);
-  }
-
-  return EventTriggerValue(value);
-}
-
-EventTriggerValue::EventTriggerValue(uint32_t value) : value_(value) {
-  CHECK_GT(value_, 0u);
-}
-
-void EventTriggerValue::Serialize(base::Value::Dict& dict) const {
-  dict.Set(kValue, Uint32ToJson(value_));
 }
 
 }  // namespace attribution_reporting

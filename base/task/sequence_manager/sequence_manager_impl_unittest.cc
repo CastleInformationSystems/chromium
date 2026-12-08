@@ -7,6 +7,7 @@
 #include <stddef.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -18,7 +19,6 @@
 #include "base/debug/stack_trace.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
@@ -61,20 +61,15 @@
 #include "base/test/test_mock_time_task_runner.h"
 #include "base/test/test_simple_task_runner.h"
 #include "base/test/test_timeouts.h"
+#include "base/test/trace_event_analyzer.h"
 #include "base/threading/platform_thread.h"
 #include "base/threading/sequence_local_storage_slot.h"
 #include "base/threading/thread.h"
 #include "base/time/time.h"
-#include "base/trace_event/base_tracing.h"
+#include "base/trace_event/trace_event.h"
 #include "base/tracing_buildflags.h"
 #include "build/build_config.h"
 #include "testing/gmock/include/gmock/gmock.h"
-
-#if BUILDFLAG(ENABLE_BASE_TRACING)
-#include <optional>
-
-#include "base/test/trace_event_analyzer.h"
-#endif  // BUILDFLAG(ENABLE_BASE_TRACING)
 
 using base::sequence_manager::EnqueueOrder;
 using testing::_;
@@ -187,7 +182,11 @@ class Fixture {
   virtual SequenceManagerForTest* sequence_manager() const = 0;
   virtual void DestroySequenceManager() = 0;
   virtual int GetNowTicksCallCount() = 0;
+  // Returns `delta` beyond the start time, optionally aligned if this fixture
+  // supports it.
   virtual TimeTicks FromStartAligned(TimeDelta delta) const = 0;
+  // Returns true if this fixture aligns to a low-res clock.
+  virtual bool AlignsToLowRes() const = 0;
 };
 
 class CallCountingTickClock : public TickClock {
@@ -217,6 +216,12 @@ class CallCountingTickClock : public TickClock {
 class FixtureWithMockTaskRunner final : public Fixture {
  public:
   FixtureWithMockTaskRunner()
+      : FixtureWithMockTaskRunner(SequenceManager::PrioritySettings(
+            TestQueuePriority::kQueuePriorityCount,
+            TestQueuePriority::kDefaultPriority)) {}
+
+  explicit FixtureWithMockTaskRunner(
+      SequenceManager::PrioritySettings priority_settings)
       : test_task_runner_(MakeRefCounted<TestMockTimeTaskRunner>(
             TestMockTimeTaskRunner::Type::kBoundToThread)),
         call_counting_clock_(BindRepeating(&TestMockTimeTaskRunner::NowTicks,
@@ -228,9 +233,7 @@ class FixtureWithMockTaskRunner final : public Fixture {
             SequenceManager::Settings::Builder()
                 .SetMessagePumpType(MessagePumpType::DEFAULT)
                 .SetTickClock(mock_tick_clock())
-                .SetPrioritySettings(SequenceManager::PrioritySettings(
-                    TestQueuePriority::kQueuePriorityCount,
-                    TestQueuePriority::kDefaultPriority))
+                .SetPrioritySettings(std::move(priority_settings))
                 .Build())) {
     // A null clock triggers some assertions.
     AdvanceMockTickClock(Milliseconds(1));
@@ -290,6 +293,11 @@ class FixtureWithMockTaskRunner final : public Fixture {
     return start_time_ + delta;
   }
 
+  bool AlignsToLowRes() const override {
+    // TestMockTimeTaskRunner doesn't support any alignment.
+    return false;
+  }
+
  private:
   scoped_refptr<TestMockTimeTaskRunner> test_task_runner_;
   CallCountingTickClock call_counting_clock_;
@@ -302,11 +310,9 @@ class FixtureWithMockMessagePump : public Fixture {
   explicit FixtureWithMockMessagePump(WakeUpType wake_up_type)
       : call_counting_clock_(&mock_clock_), wake_up_type_(wake_up_type) {
     if (wake_up_type_ == WakeUpType::kAlign) {
-      feature_list_.InitWithFeatures(
-          {kAlignWakeUps, kExplicitHighResolutionTimerWin}, {});
+      feature_list_.InitWithFeatureState(kAlignWakeUps, /*enabled=*/true);
     } else {
-      feature_list_.InitWithFeatures(
-          {}, {kAlignWakeUps, kExplicitHighResolutionTimerWin});
+      feature_list_.InitWithFeatureState(kAlignWakeUps, /*enabled=*/false);
     }
     // A null clock triggers some assertions.
     mock_clock_.Advance(Milliseconds(1));
@@ -391,6 +397,20 @@ class FixtureWithMockMessagePump : public Fixture {
       return (start_time_ + delta).SnappedToNextTick(TimeTicks(), kLeeway);
     }
     return start_time_ + delta;
+  }
+
+  bool AlignsToLowRes() const override {
+#if BUILDFLAG(IS_WIN)
+    // On Windows, the alignment relies on the low-res clock, see
+    // MessagePump::AdjustDelayedRunTime(), as long as the leeway is
+    // equal-or-below kMinLowResolutionThresholdMs which it is in the way these
+    // tests are currently configured.
+    static_assert(kLeeway <=
+                  base::Milliseconds(Time::kMinLowResolutionThresholdMs));
+    return true;
+#else
+    return false;
+#endif
   }
 
  private:
@@ -524,6 +544,8 @@ class SequenceManagerTest
   TimeTicks FromStartAligned(TimeDelta delta) const override {
     return fixture_->FromStartAligned(delta);
   }
+
+  bool AlignsToLowRes() const override { return fixture_->AlignsToLowRes(); }
 
  private:
   std::optional<base::MetricsSubSampler::ScopedAlwaysSampleForTesting>
@@ -1001,6 +1023,41 @@ TEST_P(SequenceManagerTest,
   EXPECT_TRUE(GetTaskQueueImpl(queue.get())->delayed_work_queue()->Empty());
 }
 
+TEST_P(SequenceManagerTest, CancelDelayedTaskDuringQueueDestruction) {
+  auto queue = CreateTaskQueue();
+
+  // Post a delayed task. We need the handle to cancel it.
+  base::DelayedTaskHandle handle =
+      queue->task_runner()->PostCancelableDelayedTask(
+          subtle::PostDelayedTaskPassKeyForTesting(), FROM_HERE,
+          base::DoNothing(), base::Seconds(10));
+
+  // Post an immediate task that, when destroyed, cancels the delayed task.
+  class Canceler {
+   public:
+    explicit Canceler(base::DelayedTaskHandle handle)
+        : handle_(std::move(handle)) {}
+    ~Canceler() {
+      if (handle_.IsValid()) {
+        handle_.CancelTask();
+      }
+    }
+
+   private:
+    base::DelayedTaskHandle handle_;
+  };
+
+  queue->task_runner()->PostTask(
+      FROM_HERE, base::BindOnce([](std::unique_ptr<Canceler> c) {},
+                                std::make_unique<Canceler>(std::move(handle))));
+
+  // Move the task from incoming queue to work queue.
+  GetTaskQueueImpl(queue.get())->ReloadEmptyImmediateWorkQueue();
+
+  // Now unregister the queue.
+  queue.reset();
+}
+
 TEST_P(SequenceManagerTest, DelayedTaskPosting) {
   auto queue = CreateTaskQueue();
 
@@ -1058,7 +1115,11 @@ TEST_P(SequenceManagerTest, DelayedTaskAtPosting_FlexiblePreferEarly) {
       sequence_manager()->NowTicks() + kDelay,
       subtle::DelayPolicy::kFlexiblePreferEarly);
   TimeTicks expected_run_time = start_time + kDelay;
-  if (GetWakeUpType() == WakeUpType::kAlign) {
+  if (AlignsToLowRes()) {
+    // When aligning to the low-res clock, we return the earliest time and let
+    // the clock fire within the range.
+    expected_run_time -= kLeeway;
+  } else if (GetWakeUpType() == WakeUpType::kAlign) {
     expected_run_time =
         (start_time + kDelay - kLeeway).SnappedToNextTick(TimeTicks(), kLeeway);
   }
@@ -1066,7 +1127,7 @@ TEST_P(SequenceManagerTest, DelayedTaskAtPosting_FlexiblePreferEarly) {
   EXPECT_FALSE(queue->HasTaskToRunImmediatelyOrReadyDelayedTask());
   EXPECT_TRUE(run_order.empty());
   LazyNow lazy_now(mock_tick_clock());
-  EXPECT_EQ((WakeUp{start_time + kDelay, kLeeway, WakeUpResolution::kLow,
+  EXPECT_EQ((WakeUp{start_time + kDelay, kLeeway,
                     subtle::DelayPolicy::kFlexiblePreferEarly}),
             sequence_manager()->GetPendingWakeUp(&lazy_now));
 
@@ -1100,7 +1161,7 @@ TEST_P(SequenceManagerTest, DelayedTaskAtPosting_MixedDelayPolicy) {
   EXPECT_TRUE(run_order.empty());
   LazyNow lazy_now(mock_tick_clock());
   EXPECT_EQ((WakeUp{start_time + Milliseconds(10), kLeeway,
-                    WakeUpResolution::kLow, subtle::DelayPolicy::kPrecise}),
+                    subtle::DelayPolicy::kPrecise}),
             sequence_manager()->GetPendingWakeUp(&lazy_now));
 
   // The task doesn't run before the delay has completed.
@@ -1919,9 +1980,11 @@ namespace {
 
 class MockTaskObserver : public TaskObserver {
  public:
-  MOCK_METHOD1(DidProcessTask, void(const PendingTask& task));
-  MOCK_METHOD2(WillProcessTask,
-               void(const PendingTask& task, bool was_blocked_or_low_priority));
+  MOCK_METHOD(void, DidProcessTask, (const PendingTask& task), (override));
+  MOCK_METHOD(void,
+              WillProcessTask,
+              (const PendingTask& task, bool was_blocked_or_low_priority),
+              (override));
 };
 
 }  // namespace
@@ -2506,9 +2569,9 @@ namespace {
 
 class MockObserver : public SequenceManager::Observer {
  public:
-  MOCK_METHOD0(OnTriedToExecuteBlockedTask, void());
-  MOCK_METHOD0(OnBeginNestedRunLoop, void());
-  MOCK_METHOD0(OnExitNestedRunLoop, void());
+  MOCK_METHOD(void, OnTriedToExecuteBlockedTask, ());
+  MOCK_METHOD(void, OnBeginNestedRunLoop, (), (override));
+  MOCK_METHOD(void, OnExitNestedRunLoop, (), (override));
 };
 
 }  // namespace
@@ -2619,9 +2682,9 @@ class MockTaskQueueThrottler : public TaskQueue::Throttler {
   MockTaskQueueThrottler() = default;
   ~MockTaskQueueThrottler() = default;
 
-  MOCK_METHOD1(OnWakeUp, void(LazyNow*));
-  MOCK_METHOD0(OnHasImmediateTask, void());
-  MOCK_METHOD1(GetNextAllowedWakeUp_DesiredWakeUpTime, void(TimeTicks));
+  MOCK_METHOD(void, OnWakeUp, (LazyNow*), (override));
+  MOCK_METHOD(void, OnHasImmediateTask, (), (override));
+  MOCK_METHOD(void, GetNextAllowedWakeUp_DesiredWakeUpTime, (TimeTicks));
 
   std::optional<WakeUp> GetNextAllowedWakeUp(
       LazyNow* lazy_now,
@@ -4580,113 +4643,98 @@ TEST_P(SequenceManagerTest, CreateUnboundSequenceManagerWhichIsNeverBound) {
   CreateUnboundSequenceManager();
 }
 
-TEST_P(SequenceManagerTest, HasPendingHighResolutionTasks) {
-  auto queue = CreateTaskQueue();
-  bool supports_high_res = false;
 #if BUILDFLAG(IS_WIN)
-  supports_high_res = true;
-#endif
+TEST_P(SequenceManagerTest, NextWakeUpNeedsHighRes) {
+  auto queue = CreateTaskQueue();
 
   // Only the third task needs high resolution timing.
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
   queue->task_runner()->PostTask(FROM_HERE, BindOnce(&NopTask));
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
   queue->task_runner()->PostDelayedTask(FROM_HERE, BindOnce(&NopTask),
                                         Milliseconds(100));
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
   queue->task_runner()->PostDelayedTaskAt(
       subtle::PostDelayedTaskPassKeyForTesting(), FROM_HERE, BindOnce(&NopTask),
       sequence_manager()->NowTicks() + Milliseconds(10),
       subtle::DelayPolicy::kPrecise);
-  EXPECT_EQ(sequence_manager()->HasPendingHighResolutionTasks(),
-            supports_high_res);
+  EXPECT_TRUE(sequence_manager()->NextWakeUpNeedsHighRes());
 
   // Running immediate tasks doesn't affect pending high resolution tasks.
   RunLoop().RunUntilIdle();
-  EXPECT_EQ(sequence_manager()->HasPendingHighResolutionTasks(),
-            supports_high_res);
+  EXPECT_TRUE(sequence_manager()->NextWakeUpNeedsHighRes());
 
   // Advancing to just before a pending low resolution task doesn't mean that we
   // have pending high resolution work.
   AdvanceMockTickClock(Milliseconds(99));
   RunLoop().RunUntilIdle();
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
 
   AdvanceMockTickClock(Milliseconds(100));
   RunLoop().RunUntilIdle();
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
 }
 
-TEST_P(SequenceManagerTest, HasPendingHighResolutionTasksLowPriority) {
+TEST_P(SequenceManagerTest, NextWakeUpNeedsHighResLowPriority) {
   auto queue = CreateTaskQueue();
   queue->SetQueuePriority(TestQueuePriority::kLowPriority);
-  bool supports_high_res = false;
-#if BUILDFLAG(IS_WIN)
-  supports_high_res = true;
-#endif
 
   // No task should be considered high resolution in a low priority queue.
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
   queue->task_runner()->PostTask(FROM_HERE, BindOnce(&NopTask));
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
   queue->task_runner()->PostDelayedTask(FROM_HERE, BindOnce(&NopTask),
                                         Milliseconds(100));
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
   queue->task_runner()->PostDelayedTaskAt(
       subtle::PostDelayedTaskPassKeyForTesting(), FROM_HERE, BindOnce(&NopTask),
       sequence_manager()->NowTicks() + Milliseconds(10),
       subtle::DelayPolicy::kPrecise);
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
 
   // Increasing queue priority should enable high resolution timer.
   queue->SetQueuePriority(TestQueuePriority::kNormalPriority);
-  EXPECT_EQ(sequence_manager()->HasPendingHighResolutionTasks(),
-            supports_high_res);
+  EXPECT_TRUE(sequence_manager()->NextWakeUpNeedsHighRes());
   queue->SetQueuePriority(TestQueuePriority::kLowPriority);
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
 
   // Running immediate tasks doesn't affect pending high resolution tasks.
   RunLoop().RunUntilIdle();
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
 
   // Advancing to just before a pending low resolution task doesn't mean that we
   // have pending high resolution work.
   AdvanceMockTickClock(Milliseconds(99));
   RunLoop().RunUntilIdle();
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
 
   AdvanceMockTickClock(Milliseconds(100));
   RunLoop().RunUntilIdle();
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
 }
 
-TEST_P(SequenceManagerTest,
-       HasPendingHighResolutionTasksLowAndNormalPriorityQueues) {
+TEST_P(SequenceManagerTest, NextWakeUpNeedsHighResLowAndNormalPriorityQueues) {
   auto queueLow = CreateTaskQueue();
   queueLow->SetQueuePriority(TestQueuePriority::kLowPriority);
   auto queueNormal = CreateTaskQueue();
   queueNormal->SetQueuePriority(TestQueuePriority::kNormalPriority);
-  bool supports_high_res = false;
-#if BUILDFLAG(IS_WIN)
-  supports_high_res = true;
-#endif
 
   // No task should be considered high resolution in a low priority queue.
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
   queueLow->task_runner()->PostDelayedTaskAt(
       subtle::PostDelayedTaskPassKeyForTesting(), FROM_HERE, BindOnce(&NopTask),
       sequence_manager()->NowTicks() + Milliseconds(10),
       subtle::DelayPolicy::kPrecise);
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
   queueNormal->task_runner()->PostDelayedTask(FROM_HERE, BindOnce(&NopTask),
                                               Milliseconds(100));
-  EXPECT_FALSE(sequence_manager()->HasPendingHighResolutionTasks());
+  EXPECT_FALSE(sequence_manager()->NextWakeUpNeedsHighRes());
 
   // Increasing queue priority should enable high resolution timer.
   queueLow->SetQueuePriority(TestQueuePriority::kNormalPriority);
-  EXPECT_EQ(sequence_manager()->HasPendingHighResolutionTasks(),
-            supports_high_res);
+  EXPECT_TRUE(sequence_manager()->NextWakeUpNeedsHighRes());
 }
+#endif  // BUILDFLAG(IS_WIN)
 
 namespace {
 
@@ -4709,8 +4757,7 @@ class PostTaskWhenDeleted {
   }
 
   ~PostTaskWhenDeleted() {
-    CHECK(tasks_alive_->find(full_name()) != tasks_alive_->end(),
-          base::NotFatalUntil::M125);
+    CHECK(tasks_alive_->contains(full_name()));
     tasks_alive_->erase(full_name());
     tasks_deleted_->push_back(full_name());
 
@@ -4876,7 +4923,7 @@ class MockTimeDomain : public TimeDomain {
     return MaybeFastForwardToWakeUp(quit_when_idle_requested);
   }
 
-  MOCK_METHOD1(MaybeFastForwardToWakeUp, bool(bool quit_when_idle_requested));
+  MOCK_METHOD(bool, MaybeFastForwardToWakeUp, (bool quit_when_idle_requested));
 
   const char* GetName() const override { return "Test"; }
 
@@ -5146,11 +5193,16 @@ namespace {
 
 class MockCrashKeyImplementation : public debug::CrashKeyImplementation {
  public:
-  MOCK_METHOD2(Allocate,
-               debug::CrashKeyString*(const char name[], debug::CrashKeySize));
-  MOCK_METHOD2(Set, void(debug::CrashKeyString*, std::string_view));
-  MOCK_METHOD1(Clear, void(debug::CrashKeyString*));
-  MOCK_METHOD1(OutputCrashKeysToStream, void(std::ostream&));
+  MOCK_METHOD(debug::CrashKeyString*,
+              Allocate,
+              (const char name[], debug::CrashKeySize),
+              (override));
+  MOCK_METHOD(void,
+              Set,
+              (debug::CrashKeyString*, std::string_view),
+              (override));
+  MOCK_METHOD(void, Clear, (debug::CrashKeyString*), (override));
+  MOCK_METHOD(void, OutputCrashKeysToStream, (std::ostream&), (override));
 };
 
 }  // namespace
@@ -6052,10 +6104,10 @@ TEST(
       SingleThreadTaskRunner::GetCurrentDefault();
 
   StrictMock<MockCallback<base::OnceClosure>> cb;
-  EXPECT_CALL(cb, Run).WillOnce(testing::Invoke([expected_task_runner] {
+  EXPECT_CALL(cb, Run).WillOnce([expected_task_runner] {
     EXPECT_EQ(SingleThreadTaskRunner::GetCurrentDefault(),
               expected_task_runner);
-  }));
+  });
 
   static base::SequenceLocalStorageSlot<std::unique_ptr<DestructionCallback>>
       storage_slot;
@@ -6099,6 +6151,54 @@ TEST(SequenceManagerTest, BindOnDifferentThreadWithActiveVoters) {
   done_event.Wait();
   thread.Stop();
   EXPECT_THAT(results, ElementsAre(false, true));
+}
+
+TEST(SequenceManagerTest, BestEffortPriority_SinglePriority) {
+  enum class SinglePriority : TaskQueue::QueuePriority {
+    kOnlyPriority = 0,
+    kPriorityCount = 1,
+  };
+  FixtureWithMockTaskRunner fixture(SequenceManager::PrioritySettings(
+      SinglePriority::kPriorityCount, SinglePriority::kOnlyPriority));
+  EXPECT_EQ(
+      fixture.sequence_manager()->GetPriorityCount(),
+      static_cast<TaskQueue::QueuePriority>(SinglePriority::kPriorityCount));
+  // Only one priority defined.
+  EXPECT_EQ(fixture.sequence_manager()->GetBestEffortPriority(), std::nullopt);
+}
+
+TEST(SequenceManagerTest, BestEffortPriority_ManyHighPriorities) {
+  enum class ManyHighPriorities : TaskQueue::QueuePriority {
+    kHighestPriority = 0,
+    kHigherPriority = 1,
+    kDefaultPriority = 2,
+    kPriorityCount = 3,
+  };
+  FixtureWithMockTaskRunner fixture(
+      SequenceManager::PrioritySettings(ManyHighPriorities::kPriorityCount,
+                                        ManyHighPriorities::kDefaultPriority));
+  EXPECT_EQ(fixture.sequence_manager()->GetPriorityCount(),
+            static_cast<TaskQueue::QueuePriority>(
+                ManyHighPriorities::kPriorityCount));
+  // Default is the lowest priority.
+  EXPECT_EQ(fixture.sequence_manager()->GetBestEffortPriority(), std::nullopt);
+}
+
+TEST(SequenceManagerTest, BestEffortPriority_ManyLowPriorities) {
+  enum class ManyLowPriorities : TaskQueue::QueuePriority {
+    kDefaultPriority = 0,
+    kLowerPriority = 1,
+    kLowestPriority = 2,
+    kPriorityCount = 3,
+  };
+  FixtureWithMockTaskRunner fixture(SequenceManager::PrioritySettings(
+      ManyLowPriorities::kPriorityCount, ManyLowPriorities::kDefaultPriority));
+  EXPECT_EQ(
+      fixture.sequence_manager()->GetPriorityCount(),
+      static_cast<TaskQueue::QueuePriority>(ManyLowPriorities::kPriorityCount));
+  EXPECT_THAT(fixture.sequence_manager()->GetBestEffortPriority(),
+              ::testing::Optional(static_cast<TaskQueue::QueuePriority>(
+                  ManyLowPriorities::kLowestPriority)));
 }
 
 }  // namespace base::sequence_manager::internal

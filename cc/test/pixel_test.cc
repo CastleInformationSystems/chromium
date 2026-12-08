@@ -74,24 +74,18 @@ PixelTest::PixelTest(GraphicsBackend backend)
     auto* command_line = base::CommandLine::ForCurrentProcess();
     bool use_gpu = command_line->HasSwitch(::switches::kUseGpuInTests);
     // Force the use of Graphite even if disallowed for other reasons e.g.
-    // ANGLE Metal is not enabled on Mac. Use dawn-swiftshader backend if
+    // ANGLE Metal is not enabled on Mac. Use swiftshader backend if
     // kUseGpuInTests is not set.
     command_line->AppendSwitch(::switches::kEnableSkiaGraphite);
-    command_line->AppendSwitchASCII(
-        ::switches::kSkiaGraphiteBackend,
-        use_gpu ? ::switches::kSkiaGraphiteBackendDawn
-                : ::switches::kSkiaGraphiteBackendDawnSwiftshader);
+    if (!use_gpu) {
+      command_line->AppendSwitchASCII(
+          ::switches::kSkiaGraphiteDawnBackend,
+          ::switches::kSkiaGraphiteDawnBackendSwiftshader);
+    }
     init_dawn = true;
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
     init_vulkan = true;
 #endif
-  } else if (backend == kSkiaGraphiteMetal) {
-    scoped_feature_list_.InitAndEnableFeature(features::kSkiaGraphite);
-    auto* command_line = base::CommandLine::ForCurrentProcess();
-    // Force the use of Graphite even if disallowed for other reasons.
-    command_line->AppendSwitch(::switches::kEnableSkiaGraphite);
-    command_line->AppendSwitchASCII(::switches::kSkiaGraphiteBackend,
-                                    ::switches::kSkiaGraphiteBackendMetal);
   } else {
     // Ensure that we don't accidentally have vulkan or graphite enabled.
     scoped_feature_list_.InitWithFeatures(
@@ -242,6 +236,15 @@ bool PixelTest::RunPixelTest(viz::AggregatedRenderPassList* pass_list,
   return result;
 }
 
+bool PixelTest::RunPixelTest(viz::AggregatedRenderPassList* pass_list,
+                             viz::AggregatedRenderPassList* ref_pass_list,
+                             const PixelComparator& comparator) {
+  RenderReadbackTargetAndAreaToResultBitmap(
+      ref_pass_list, ref_pass_list->back().get(), nullptr);
+  std::unique_ptr<SkBitmap> output = std::move(result_bitmap_);
+  return RunPixelTest(pass_list, *output, comparator);
+}
+
 void PixelTest::ReadbackResult(base::OnceClosure quit_run_loop,
                                std::unique_ptr<viz::CopyOutputResult> result) {
   ASSERT_FALSE(result->IsEmpty());
@@ -267,7 +270,7 @@ viz::ResourceId PixelTest::AllocateAndFillSoftwareResource(
           {viz::SinglePlaneFormat::kBGRA_8888, size, gfx::ColorSpace(),
            gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY, "PixelTestSharedBitmap"});
   auto mapping = shared_image->Map();
-  gpu::SyncToken sync_token = shared_image_interface->GenVerifiedSyncToken();
+  gpu::SyncToken sync_token = shared_image_interface->GenUnverifiedSyncToken();
 
   SkImageInfo info = SkImageInfo::MakeN32Premul(size.width(), size.height());
   const size_t row_bytes = info.minRowBytes();
@@ -275,10 +278,9 @@ viz::ResourceId PixelTest::AllocateAndFillSoftwareResource(
   CHECK_GE(mem.size(), info.computeByteSize(row_bytes));
   source.readPixels(info, mem.data(), row_bytes, 0, 0);
 
-  auto transferable_resource =
-      viz::TransferableResource::MakeSoftwareSharedImage(
-          shared_image, sync_token, size, viz::SinglePlaneFormat::kBGRA_8888,
-          viz::TransferableResource::ResourceSource::kTileRasterTask);
+  auto transferable_resource = viz::TransferableResource::Make(
+      shared_image, viz::TransferableResource::ResourceSource::kTileRasterTask,
+      sync_token);
   auto release_callback =
       base::BindOnce(&DeleteSharedImage, std::move(shared_image));
 
@@ -355,7 +357,7 @@ void PixelTest::FinishSetup() {
 
   child_context_provider_ =
       base::MakeRefCounted<viz::TestInProcessContextProvider>(
-          viz::TestContextType::kSoftwareRaster, /*support_locking=*/false);
+          viz::TestContextType::kRaster, /*support_locking=*/false);
   gpu::ContextResult result = child_context_provider_->BindToCurrentSequence();
   CHECK_EQ(result, gpu::ContextResult::kSuccess);
   child_resource_provider_ = std::make_unique<viz::ClientResourceProvider>();

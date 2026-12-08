@@ -6,28 +6,34 @@
 
 #include <stddef.h>
 
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
-#include "ash/public/cpp/multi_user_window_manager.h"
+#include "ash/multi_user/multi_user_window_manager.h"
+#include "ash/shell.h"
 #include "ash/webui/settings/public/constants/routes_util.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/files/file.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/i18n/time_formatting.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/notimplemented.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
 #include "chrome/browser/ash/crostini/crostini_export_import.h"
 #include "chrome/browser/ash/crostini/crostini_export_import_factory.h"
 #include "chrome/browser/ash/crostini/crostini_features.h"
-#include "chrome/browser/ash/crostini/crostini_package_service.h"
-#include "chrome/browser/ash/crostini/crostini_package_service_factory.h"
 #include "chrome/browser/ash/drive/drive_integration_service.h"
+#include "chrome/browser/ash/drive/drive_integration_service_factory.h"
 #include "chrome/browser/ash/drive/file_system_util.h"
 #include "chrome/browser/ash/extensions/file_manager/private_api_util.h"
 #include "chrome/browser/ash/file_manager/file_tasks.h"
@@ -53,27 +59,26 @@
 #include "chrome/browser/download/download_dir_util.h"
 #include "chrome/browser/extensions/devtools_util.h"
 #include "chrome/browser/feedback/show_feedback_page.h"
-#include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/ash/multi_user/multi_user_util.h"
-#include "chrome/browser/ui/ash/multi_user/multi_user_window_manager_helper.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/chrome_pages.h"
-#include "chrome/browser/ui/settings_window_manager_chromeos.h"
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload_dialog.h"
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload_util.h"
 #include "chrome/common/extensions/api/file_manager_private.h"
 #include "chrome/common/extensions/api/file_manager_private_internal.h"
 #include "chrome/common/extensions/extension_constants.h"
 #include "chrome/common/pref_names.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/drivefs/drivefs_pinning_manager.h"
 #include "chromeos/ash/components/settings/timezone_settings.h"
 #include "chromeos/ash/experiences/arc/arc_prefs.h"
+#include "chromeos/ash/experiences/settings_ui/settings_app_manager.h"
 #include "components/account_id/account_id.h"
 #include "components/drive/drive_pref_names.h"
 #include "components/prefs/pref_service.h"
@@ -252,24 +257,52 @@ api::file_manager_private::DefaultLocation GetDefaultLocation(
 }
 
 // Converts the value of LocalUserFilesMigrationDestination policy to
-// api::file_manager_private::CloudProvider. If SkyVault is misconfigured,
-// e.g. local files are enabled returns kNotSpecified, regardless of the policy
-// value.
-api::file_manager_private::CloudProvider GetSkyVaultMigrationDestination() {
+// api::file_manager_private::MigrationDestination. If SkyVault is
+// misconfigured, e.g. local files are enabled returns kNotSpecified, regardless
+// of the policy value.
+api::file_manager_private::MigrationDestination
+GetSkyVaultMigrationDestination() {
   if (policy::local_user_files::LocalUserFilesAllowed()) {
     // If local files are allowed, just return kNotSpecified.
-    return api::file_manager_private::CloudProvider::kNotSpecified;
+    return api::file_manager_private::MigrationDestination::kNotSpecified;
   }
 
-  auto cloud_provider = policy::local_user_files::GetMigrationDestination();
-  switch (cloud_provider) {
-    case policy::local_user_files::CloudProvider::kNotSpecified:
-      return api::file_manager_private::CloudProvider::kNotSpecified;
-    case policy::local_user_files::CloudProvider::kGoogleDrive:
-      return api::file_manager_private::CloudProvider::kGoogleDrive;
-    case policy::local_user_files::CloudProvider::kOneDrive:
-      return api::file_manager_private::CloudProvider::kOnedrive;
+  const auto migration_destination =
+      policy::local_user_files::GetMigrationDestination();
+  switch (migration_destination) {
+    case policy::local_user_files::MigrationDestination::kNotSpecified:
+      return api::file_manager_private::MigrationDestination::kNotSpecified;
+    case policy::local_user_files::MigrationDestination::kGoogleDrive:
+      return api::file_manager_private::MigrationDestination::kGoogleDrive;
+    case policy::local_user_files::MigrationDestination::kOneDrive:
+      return api::file_manager_private::MigrationDestination::kOnedrive;
+    case policy::local_user_files::MigrationDestination::kDelete:
+      return api::file_manager_private::MigrationDestination::kDelete;
   }
+}
+
+// Returns the SkyVault migration start time as a formatted string if the
+// policies are set to disable local storage and delete existing local files.
+std::optional<std::string> GetSkyVaultMigrationStartTime(Profile* profile) {
+  if (policy::local_user_files::LocalUserFilesAllowed()) {
+    return std::nullopt;
+  }
+
+  const auto migration_destination =
+      policy::local_user_files::GetMigrationDestination();
+  if (migration_destination !=
+      policy::local_user_files::MigrationDestination::kDelete) {
+    return std::nullopt;
+  }
+
+  const std::optional<base::Time> start_time =
+      policy::local_user_files::GetMigrationStartTime(profile);
+  if (!start_time.has_value()) {
+    LOG(ERROR) << "Could not retrieve SkyVault Migration Start time";
+    return std::nullopt;
+  }
+  return base::UTF16ToUTF8(
+      base::TimeFormatShortDateAndTimeWithTimeZone(start_time.value()));
 }
 
 }  // namespace
@@ -294,7 +327,7 @@ FileManagerPrivateGetPreferencesFunction::Run() {
       prefs->GetBoolean(drive::prefs::kDriveFsBulkPinningEnabled);
   result.search_suggest_enabled =
       prefs->GetBoolean(prefs::kSearchSuggestEnabled);
-  result.use24hour_clock = prefs->GetBoolean(prefs::kUse24HourClock);
+  result.use24hour_clock = prefs->GetBoolean(ash::prefs::kUse24HourClock);
   result.timezone = base::UTF16ToUTF8(
       ash::system::TimezoneSettings::GetInstance()->GetCurrentTimezoneID());
   result.arc_enabled = prefs->GetBoolean(arc::prefs::kArcEnabled);
@@ -308,16 +341,18 @@ FileManagerPrivateGetPreferencesFunction::Run() {
   }
   result.folder_shortcuts = folder_shortcuts;
   result.office_file_moved_one_drive =
-      prefs->GetTime(prefs::kOfficeFileMovedToOneDrive)
+      prefs->GetTime(ash::prefs::kOfficeFileMovedToOneDrive)
           .InMillisecondsFSinceUnixEpoch();
   result.office_file_moved_google_drive =
-      prefs->GetTime(prefs::kOfficeFileMovedToGoogleDrive)
+      prefs->GetTime(ash::prefs::kOfficeFileMovedToGoogleDrive)
           .InMillisecondsFSinceUnixEpoch();
   result.local_user_files_allowed =
       policy::local_user_files::LocalUserFilesAllowed();
-  result.default_location =
-      GetDefaultLocation(prefs->GetString(prefs::kFilesAppDefaultLocation));
+  result.default_location = GetDefaultLocation(
+      prefs->GetString(ash::prefs::kFilesAppDefaultLocation));
   result.sky_vault_migration_destination = GetSkyVaultMigrationDestination();
+  result.sky_vault_migration_start_time =
+      GetSkyVaultMigrationStartTime(profile);
 
   return RespondNow(WithArguments(result.ToValue()));
 }
@@ -355,7 +390,7 @@ FileManagerPrivateSetPreferencesFunction::Run() {
   }
 
   if (change.folder_shortcuts.has_value()) {
-    base::Value::List folder_shortcuts;
+    base::ListValue folder_shortcuts;
     for (const std::string& shortcut : change.folder_shortcuts.value()) {
       folder_shortcuts.Append(shortcut);
     }
@@ -395,8 +430,7 @@ ExtensionFunction::ResponseAction FileManagerPrivateGetProfilesFunction::Run() {
 
   // Obtains the display profile ID.
   AppWindow* const app_window = GetCurrentAppWindow(this);
-  ash::MultiUserWindowManager* const window_manager =
-      MultiUserWindowManagerHelper::GetWindowManager();
+  auto* const window_manager = ash::Shell::Get()->multi_user_window_manager();
   const AccountId current_profile_id = multi_user_util::GetAccountIdFromProfile(
       Profile::FromBrowserContext(browser_context()));
   const AccountId display_profile_id =
@@ -462,12 +496,14 @@ FileManagerPrivateOpenSettingsSubpageFunction::Run() {
   const optional<Params> params = Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
 
-  Profile* profile = ProfileManager::GetActiveUserProfile();
   if (chromeos::settings::IsOSSettingsSubPage(params->sub_page)) {
-    chrome::SettingsWindowManager::GetInstance()->ShowOSSettings(
-        profile, params->sub_page);
+    auto* user = ash::BrowserContextHelper::Get()->GetUserByBrowserContext(
+        browser_context());
+    ash::SettingsAppManager::Get()->Open(CHECK_DEREF(user),
+                                         {.sub_page = params->sub_page});
   } else {
-    chrome::ShowSettingsSubPageForProfile(profile, params->sub_page);
+    chrome::ShowSettingsSubPageForProfile(
+        Profile::FromBrowserContext(browser_context()), params->sub_page);
   }
   return RespondNow(NoArguments());
 }
@@ -576,10 +612,10 @@ FileManagerPrivateAddProvidedFileSystemFunction::Run() {
       params->provider_id == extension_misc::kODFSExtensionId &&
       first_file_system) {
     // Get Files App window, if it exists.
-    Browser* browser =
-        FindSystemWebAppBrowser(profile, ash::SystemWebAppType::FILE_MANAGER);
+    ash::BrowserDelegate* browser = FindSystemWebAppBrowser(
+        profile, ash::SystemWebAppType::FILE_MANAGER, ash::BrowserType::kApp);
     gfx::NativeWindow modal_parent =
-        browser ? browser->window()->GetNativeWindow() : nullptr;
+        browser ? browser->GetNativeWindow() : nullptr;
 
     // This will call into service->RequestMount() if necessary. This is 'fire
     // and forget' as Files app doesn't do anything if this succeeds or fails.
@@ -833,7 +869,7 @@ FileManagerPrivateInternalGetCrostiniSharedPathsFunction::Run() {
       guest_os_share_path->GetAndSetFirstForSession(params->vm_name);
   auto shared_paths =
       guest_os_share_path->GetPersistedSharedPaths(params->vm_name);
-  base::Value::List entries;
+  base::ListValue entries;
   fmpi::CrostiniSharedPathResponse response;
   response.first_for_session = first_for_session;
   for (const base::FilePath& path : shared_paths) {
@@ -859,86 +895,6 @@ FileManagerPrivateInternalGetCrostiniSharedPathsFunction::Run() {
     entry.file_is_directory = true;
   }
   return RespondNow(WithArguments(response.ToValue()));
-}
-
-ExtensionFunction::ResponseAction
-FileManagerPrivateInternalGetLinuxPackageInfoFunction::Run() {
-  using fmpi::GetLinuxPackageInfo::Params;
-  const optional<Params> params = Params::Create(args());
-  EXTENSION_FUNCTION_VALIDATE(params);
-
-  Profile* profile = Profile::FromBrowserContext(browser_context());
-  const scoped_refptr<storage::FileSystemContext> file_system_context =
-      file_manager::util::GetFileSystemContextForRenderFrameHost(
-          profile, render_frame_host());
-
-  crostini::CrostiniPackageServiceFactory::GetForProfile(profile)
-      ->GetLinuxPackageInfo(
-          crostini::DefaultContainerId(),
-          file_system_context->CrackURLInFirstPartyContext(GURL(params->url)),
-          base::BindOnce(
-              &FileManagerPrivateInternalGetLinuxPackageInfoFunction::
-                  OnGetLinuxPackageInfo,
-              this));
-  return RespondLater();
-}
-
-void FileManagerPrivateInternalGetLinuxPackageInfoFunction::
-    OnGetLinuxPackageInfo(
-        const crostini::LinuxPackageInfo& linux_package_info) {
-  fmp::LinuxPackageInfo result;
-  if (!linux_package_info.success) {
-    Respond(Error(linux_package_info.failure_reason));
-    return;
-  }
-
-  result.name = linux_package_info.name;
-  result.version = linux_package_info.version;
-  result.summary = linux_package_info.summary;
-  result.description = linux_package_info.description;
-
-  Respond(ArgumentList(fmpi::GetLinuxPackageInfo::Results::Create(result)));
-}
-
-ExtensionFunction::ResponseAction
-FileManagerPrivateInternalInstallLinuxPackageFunction::Run() {
-  using fmpi::InstallLinuxPackage::Params;
-  const optional<Params> params = Params::Create(args());
-  EXTENSION_FUNCTION_VALIDATE(params);
-
-  Profile* profile = Profile::FromBrowserContext(browser_context());
-  const scoped_refptr<storage::FileSystemContext> file_system_context =
-      file_manager::util::GetFileSystemContextForRenderFrameHost(
-          profile, render_frame_host());
-
-  crostini::CrostiniPackageServiceFactory::GetForProfile(profile)
-      ->QueueInstallLinuxPackage(
-          crostini::DefaultContainerId(),
-          file_system_context->CrackURLInFirstPartyContext(GURL(params->url)),
-          base::BindOnce(
-              &FileManagerPrivateInternalInstallLinuxPackageFunction::
-                  OnInstallLinuxPackage,
-              this));
-  return RespondLater();
-}
-
-void FileManagerPrivateInternalInstallLinuxPackageFunction::
-    OnInstallLinuxPackage(crostini::CrostiniResult result) {
-  fmp::InstallLinuxPackageStatus response;
-  switch (result) {
-    case crostini::CrostiniResult::SUCCESS:
-      response = fmp::InstallLinuxPackageStatus::kStarted;
-      break;
-    case crostini::CrostiniResult::INSTALL_LINUX_PACKAGE_FAILED:
-      response = fmp::InstallLinuxPackageStatus::kFailed;
-      break;
-    case crostini::CrostiniResult::BLOCKING_OPERATION_ALREADY_ACTIVE:
-      response = fmp::InstallLinuxPackageStatus::kInstallAlreadyActive;
-      break;
-    default:
-      NOTREACHED();
-  }
-  Respond(ArgumentList(fmpi::InstallLinuxPackage::Results::Create(response)));
 }
 
 FileManagerPrivateInternalGetCustomActionsFunction::
@@ -1145,8 +1101,7 @@ void FileManagerPrivateInternalGetRecentFilesFunction::
 
 ExtensionFunction::ResponseAction
 FileManagerPrivateIsTabletModeEnabledFunction::Run() {
-  return RespondNow(
-      WithArguments(display::Screen::GetScreen()->InTabletMode()));
+  return RespondNow(WithArguments(display::Screen::Get()->InTabletMode()));
 }
 
 ExtensionFunction::ResponseAction FileManagerPrivateOpenWindowFunction::Run() {

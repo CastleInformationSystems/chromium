@@ -12,36 +12,52 @@ if (is_android) {
 
 source_set("public") {
   sources = [
+    "client_version_info.h",
     "data_sharing_network_loader.cc",
     "data_sharing_network_loader.h",
     "data_sharing_network_utils.h",
     "data_sharing_sdk_delegate.h",
     "data_sharing_service.h",
     "data_sharing_ui_delegate.h",
-    "group_data.cc",
-    "group_data.h",
-    "logger.cc",
-    "logger.h",
-    "logger_utils.h",
     "share_url_interception_context.cc",
     "share_url_interception_context.h",
   ]
 
   public_deps = [
     ":features",
-    ":interfaces",
+    ":group_data",
+    ":logger",
     "//base",
+    "//components/data_sharing/migration/public",
     "//components/data_sharing/public/protocol",
     "//components/keyed_service/core",
     "//components/sync/model",
     "//net/traffic_annotation",
     "//url",
   ]
-
-  deps = [ "//components/url_formatter:url_formatter" ]
 }
 
-mojom("interfaces") {
+source_set("personal_collaboration_data") {
+  sources =
+      [ "personal_collaboration_data/personal_collaboration_data_service.h" ]
+  public_deps = [
+    "//base",
+    "//components/data_sharing/public/protocol",
+    "//components/keyed_service/core",
+    "//components/sync/model",
+  ]
+}
+
+source_set("logger") {
+  sources = [
+    "logger.cc",
+    "logger.h",
+    "logger_utils.h",
+  ]
+  public_deps = [ ":logger_interfaces" ]
+}
+
+mojom("logger_interfaces") {
   generate_java = true
 
   sources = [ "logger_common.mojom" ]
@@ -60,9 +76,44 @@ static_library("features") {
   public_deps = [ "//base" ]
 }
 
+static_library("group_data") {
+  sources = [
+    "data_sharing_utils.cc",
+    "data_sharing_utils.h",
+    "group_data.cc",
+    "group_data.h",
+  ]
+
+  public_deps = [
+    ":features",
+    "//base",
+    "//components/data_sharing/public/protocol",
+    "//google_apis",
+    "//net",
+    "//url",
+  ]
+
+  deps = [ "//components/url_formatter" ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  visibility = [ "//components/data_sharing:unit_tests" ]
+
+  sources = [ "data_sharing_utils_unittest.cc" ]
+
+  deps = [
+    ":group_data",
+    "//base",
+    "//testing/gtest",
+  ]
+}
+
 if (is_android) {
   android_library("public_java") {
     sources = [
+      "android/java/src/org/chromium/components/data_sharing/DataSharingConversionUtils.java",
       "android/java/src/org/chromium/components/data_sharing/DataSharingNetworkLoader.java",
       "android/java/src/org/chromium/components/data_sharing/DataSharingNetworkResult.java",
       "android/java/src/org/chromium/components/data_sharing/DataSharingSDKDelegate.java",
@@ -72,7 +123,6 @@ if (is_android) {
       "android/java/src/org/chromium/components/data_sharing/GroupData.java",
       "android/java/src/org/chromium/components/data_sharing/GroupMember.java",
       "android/java/src/org/chromium/components/data_sharing/GroupToken.java",
-      "android/java/src/org/chromium/components/data_sharing/Logger.java",
       "android/java/src/org/chromium/components/data_sharing/SharedDataPreview.java",
       "android/java/src/org/chromium/components/data_sharing/SharedTabGroupPreview.java",
       "android/java/src/org/chromium/components/data_sharing/TabPreview.java",
@@ -88,10 +138,12 @@ if (is_android) {
     ]
 
     deps = [
+      ":logger_java",
       "//base:base_java",
       "//components/data_sharing/public/protocol:proto_java",
       "//components/signin/public/android:java",
       "//components/sync/protocol:protocol_java",
+      "//google_apis/gaia/android:java",
       "//net/android:net_java",
       "//third_party/android_deps:protobuf_lite_runtime_java",
       "//third_party/androidx:androidx_annotation_annotation_java",
@@ -99,15 +151,24 @@ if (is_android) {
       "//url:gurl_java",
     ]
 
-    public_deps = [ ":interfaces_java" ]
+    srcjar_deps = [
+      ":enums_java",
+      ":jni_headers",
+    ]
+  }
 
-    srcjar_deps = [ ":enums_java" ]
+  android_library("logger_java") {
+    sources =
+        [ "android/java/src/org/chromium/components/data_sharing/Logger.java" ]
+    public_deps = [ ":logger_interfaces_java" ]
   }
 
   java_cpp_enum("enums_java") {
     sources = [
+      "client_version_info.h",
       "data_sharing_network_loader.h",
       "data_sharing_service.h",
+      "data_sharing_utils.h",
       "group_data.h",
       "server_environment.h",
     ]
@@ -117,6 +178,7 @@ if (is_android) {
     visibility = [ ":*" ]
 
     sources = [
+      "android/java/src/org/chromium/components/data_sharing/DataSharingConversionUtils.java",
       "android/java/src/org/chromium/components/data_sharing/DataSharingNetworkResult.java",
       "android/java/src/org/chromium/components/data_sharing/GroupData.java",
       "android/java/src/org/chromium/components/data_sharing/GroupMember.java",

@@ -24,10 +24,6 @@
 #include "third_party/boringssl/src/include/openssl/pool.h"
 #include "third_party/boringssl/src/pki/parsed_certificate.h"
 
-namespace crypto {
-class RSAPrivateKey;
-}
-
 namespace net {
 
 namespace x509_util {
@@ -67,28 +63,17 @@ NET_EXPORT_PRIVATE bool GetTLSServerEndPointChannelBinding(
     const X509Certificate& certificate,
     std::string* token);
 
-// Creates a public-private keypair and a self-signed certificate.
-// Subject, serial number and validity period are given as parameters.
-// The certificate is signed by the private key in |key|. The key length and
-// signature algorithm may be updated periodically to match best practices.
+// Creates a certificate which cannot be used: a random private key is
+// generated, then a self-signed certificate using that private key is created
+// and the private key is discarded. The resulting cert can never be used to
+// actually authenticate anything because the private key is unknown, so this
+// function is only useful for test and demonstration purposes.
 //
-// |subject| specifies the subject and issuer names as in AddName()
-//
-// SECURITY WARNING
-//
-// Using self-signed certificates has the following security risks:
-// 1. Encryption without authentication and thus vulnerable to
-//    man-in-the-middle attacks.
-// 2. Self-signed certificates cannot be revoked.
-//
-// Use this certificate only after the above risks are acknowledged.
-NET_EXPORT bool CreateKeyAndSelfSignedCert(
-    std::string_view subject,
-    uint32_t serial_number,
-    base::Time not_valid_before,
-    base::Time not_valid_after,
-    std::unique_ptr<crypto::RSAPrivateKey>* key,
-    std::string* der_cert);
+// |subject| specifies the subject and issuer names as in AddName() - a string
+// consisting of a very small subset of the X.509 DN syntax. All fields of the
+// cert that are not specified here are hardcoded. The certificate's lifetime is
+// always from 5 minutes ago to 1 hour from now.
+NET_EXPORT std::vector<uint8_t> CreateUnusableCert(std::string_view subject);
 
 struct NET_EXPORT Extension {
   Extension(base::span<const uint8_t> oid,
@@ -153,6 +138,10 @@ NET_EXPORT bssl::UniquePtr<CRYPTO_BUFFER> CreateCryptoBuffer(
 NET_EXPORT bssl::UniquePtr<CRYPTO_BUFFER>
 CreateCryptoBufferFromStaticDataUnsafe(base::span<const uint8_t> data);
 
+// Returns a vector containing new references to the same buffers.
+NET_EXPORT std::vector<bssl::UniquePtr<CRYPTO_BUFFER>> DupCryptoBuffers(
+    base::span<const bssl::UniquePtr<CRYPTO_BUFFER>> buffers);
+
 // Compares two CRYPTO_BUFFERs and returns true if they have the same contents.
 NET_EXPORT bool CryptoBufferEqual(const CRYPTO_BUFFER* a,
                                   const CRYPTO_BUFFER* b);
@@ -186,7 +175,7 @@ NET_EXPORT bssl::ParseCertificateOptions DefaultParseCertificateOptions();
 // valid certificate, returns false and |hash| is in an undefined state.
 [[nodiscard]] NET_EXPORT bool CalculateSha256SpkiHash(
     const CRYPTO_BUFFER* buffer,
-    HashValue* hash);
+    SHA256HashValue* hash);
 
 // Calls |verifier->VerifyInit|, using the public key from |certificate|,
 // checking if the digitalSignature key usage bit is present, and returns true
@@ -201,6 +190,41 @@ NET_EXPORT bool SignatureVerifierInitWithCertificate(
 // SHA-1.
 NET_EXPORT_PRIVATE bool HasRsaPkcs1Sha1Signature(
     const CRYPTO_BUFFER* cert_buffer);
+
+// Given a DER-encoded OID or Relative-OID, appends a single OID component and
+// returns the result.
+NET_EXPORT std::vector<uint8_t> AppendOidComponent(
+    base::span<const uint8_t> oid,
+    uint64_t component);
+
+// Given a DER-encoded OID or relative OID that starts with |base|, returns the
+// single component of the OID that follows base. Returns nullopt if |oid| does
+// not start with |base|, if the bytes are not well-formed after |base|, if it
+// does not contain exactly one component following |base|, or if the single
+// component does not fit in a uint64_t.
+//
+// This function performs steps 1 thru 3 of the procedure described in
+// https://www.ietf.org/archive/id/draft-davidben-tls-merkle-tree-certs-09.html#section-8.1
+NET_EXPORT std::optional<uint64_t> LastOidComponentFromBase(
+    base::span<const uint8_t> oid,
+    base::span<const uint8_t> base);
+
+// Returns the textual representation of a DER-encoded Relative-OID.
+NET_EXPORT std::string RelativeOidToString(
+    base::span<const uint8_t> relative_oid);
+
+// Converts the wire format of the trust anchor ID TLS extension (see
+// https://www.ietf.org/archive/id/draft-ietf-tls-trust-anchor-ids-02.html#section-4.1)
+// into a vector of trust anchor IDs. If the input is unparsable, returns an
+// empty vector. Note that |wire_ids| should not include the 16-bit length for
+// the whole list.
+NET_EXPORT std::vector<std::vector<uint8_t>> ParseTlsTrustAnchorIDs(
+    base::span<const uint8_t> wire_ids);
+
+// Returns a string representation of the provided trust anchor IDs by
+// stringifying each ID (using RelativeOidToString) and joining them with ", ".
+NET_EXPORT std::string TrustAnchorIDsToString(
+    const std::vector<std::vector<uint8_t>>& trust_anchor_ids);
 
 }  // namespace x509_util
 

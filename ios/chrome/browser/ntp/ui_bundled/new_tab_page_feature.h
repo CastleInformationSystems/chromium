@@ -9,14 +9,35 @@
 
 class PrefService;
 
+// Enum to represent arms of feature kFeedSwipeInProductHelp.
+enum class FeedSwipeIPHVariation {
+  kDisabled,
+  kStaticAfterFRE,
+  kStaticInSecondRun,
+  kAnimated,
+};
+
+// Represents the possible onboarding treatments of Lens Overlay.
+enum class NTPMIAEntrypointVariation {
+  // The default experience.
+  kDisabled = 0,
+  // The entrypoint is shown in the omnibox as a single button.
+  kOmniboxContainedSingleButton = 1,
+  // The entrypoint is shown in the omnibox as a button inline with Lens and
+  // Voice.
+  kOmniboxContainedInline = 2,
+  // The entrypoint is shown inside the enlarged fake omnibox.
+  kOmniboxContainedEnlargedFakebox = 3,
+  // The entrypoint is shown inside the enlarged fake omnibox without incognito
+  // shortcut.
+  kEnlargedFakeboxNoIncognito = 4,
+  // The entrypoint is shown as a quick actions button, with enlarged fake
+  // omnibox
+  kAIMInQuickAction = 5,
+  kMaxValue = kAIMInQuickAction,
+};
+
 #pragma mark - Feature declarations
-
-// Feature flag to enable static resource serving for the Discover feed.
-// TODO(crbug.com/40246814): Remove this.
-BASE_DECLARE_FEATURE(kEnableDiscoverFeedStaticResourceServing);
-
-// Feature flag to enable discofeed endpoint for the Discover feed.
-BASE_DECLARE_FEATURE(kEnableDiscoverFeedDiscoFeedEndpoint);
 
 // Feature flag to fix the NTP view hierarchy if it is broken before applying
 // constraints.
@@ -31,30 +52,24 @@ BASE_DECLARE_FEATURE(kFeedHeaderSettings);
 // its own does nothing; relies on feature parameters.
 BASE_DECLARE_FEATURE(kOverrideFeedSettings);
 
-// Feature flag to enable sending discover feedback to an updated target
-BASE_DECLARE_FEATURE(kWebFeedFeedbackReroute);
+// Feature flag to enable in-product help for swipe action on the Feed.
+BASE_DECLARE_FEATURE(kFeedSwipeInProductHelp);
 
-// Feature flag to enable signed out user view demotion.
-BASE_DECLARE_FEATURE(kEnableSignedOutViewDemotion);
+// Feature flag to handle feed eligibility and state in the new Discover
+// eligibility service instead of the new tab page mediator.
+BASE_DECLARE_FEATURE(kUseFeedEligibilityService);
 
-// Feature flag to enable ghost cards on the iPad feeds.
-BASE_DECLARE_FEATURE(kEnableiPadFeedGhostCards);
+// iOS counterpart for `chrome::android::kMostVisitedTilesCustomization`;
+// enables customizable most visited tiles when enabled.
+BASE_DECLARE_FEATURE(kMostVisitedTilesCustomizationIOS);
 
-// Feature flag to enable account-switching UI when tapping the NTP identity
-// disc.
-BASE_DECLARE_FEATURE(kIdentityDiscAccountMenu);
+// Feature flag to enable the NTP background image cache.
+BASE_DECLARE_FEATURE(kEnableNTPBackgroundImageCache);
+
+// Feature flag to make the height of the NTP Logo and Doodle consistent.
+BASE_DECLARE_FEATURE(kConsistentLogoDoodleHeight);
 
 #pragma mark - Feature parameters
-
-// A parameter to indicate whether Reconstructed Templates is enabled for static
-// resource serving.
-// TODO(crbug.com/40246814): Remove this.
-extern const char kDiscoverFeedSRSReconstructedTemplatesEnabled[];
-
-// A parameter to indicate whether Preload Templates is enabled for static
-// resource serving.
-// TODO(crbug.com/40246814): Remove this.
-extern const char kDiscoverFeedSRSPreloadTemplatesEnabled[];
 
 // A parameter value for the feed's refresh threshold when the feed has already
 // been seen by the user.
@@ -73,19 +88,9 @@ extern const char kFeedSettingTimeoutThresholdAfterClearBrowsingData[];
 // A parameter value for the feed referrer.
 extern const char kFeedSettingDiscoverReferrerParameter[];
 
-// Parameters for the `kDeprecateFeedHeader` feature.
-//
-// A parameter to indicate whether the label should be removed from the discover
-// feed header.
-extern const char kDeprecateFeedHeaderParameterRemoveLabel[];
-// A parameter to indicate whether the top padding above the Doodle should be
-// increased.
-extern const char kDeprecateFeedHeaderParameterTopPadding[];
-// A parameter to indicate whether we should enlarge the Doodle and the fakebox.
-extern const char kDeprecateFeedHeaderParameterEnlargeLogoAndFakebox[];
-
-// Parameter to remove the three-dot menu from the account menu.
-extern const char kDisableAccountMenuEllipsisParam[];
+// Parameter to indicate which arm of feature kFeedSwipeInProductHelp is
+// enabled.
+extern const char kFeedSwipeInProductHelpArmParam[];
 
 #pragma mark - Helpers
 
@@ -98,24 +103,32 @@ bool IsDiscoverFeedTopSyncPromoEnabled();
 // Whether content suggestions are enabled for supervised users.
 bool IsContentSuggestionsForSupervisedUserEnabled(PrefService* pref_service);
 
-// YES if discover feedback is going to be sent to the updated target.
-bool IsWebFeedFeedbackRerouteEnabled();
+// Returns the enabled variation of feature kFeedSwipeInProductHelp.
+FeedSwipeIPHVariation GetFeedSwipeIPHVariation();
 
-// YES if the signed out user view demotion is enabled.
-bool IsSignedOutViewDemotionEnabled();
+// YES if the feed visibility is handled by the eligibility service instead of
+// the new tab page mediator.
+bool UseFeedEligibilityService();
 
-// Whether ghost cards are enabled on the iPad feeds.
-bool IsiPadFeedGhostCardsEnabled();
+// Returns the enabled variation of feature kNTPMIAEntrypoint;
+NTPMIAEntrypointVariation GetNTPMIAEntrypointVariation();
 
-// YES if the NTP and feed header elements should be re-positioned as described.
-bool ShouldRemoveDiscoverLabel(bool is_google_default_search_engine);
-bool ShouldEnlargeLogoAndFakebox();
+// Whether to show only the MIA button in the fakebox.
+bool ShowOnlyMIAEntrypointInNTPFakebox();
 
-// Top padding that should be added to the top of the NTP. Returns 0 if the NTP
-// should not be padded.
-double TopPaddingToNTP();
+// Whether the quick actions row should be displayed.
+bool ShouldShowQuickActionsRow();
 
-// YES if the account menu is enabled without the three-dot menu.
-bool IdentityDiscAccountMenuEnabledWithoutEllipsis();
+// Whether a MIA variation should increase the size of the fakebox.
+bool ShouldEnlargeNTPFakeboxForMIA();
+
+// Whether customized most visited tiles is enabled on Chrome on iOS.
+bool IsContentSuggestionsCustomizable();
+
+// Whether the NTP background image cache is enabled.
+bool IsNTPBackgroundImageCacheEnabled();
+
+// Whether the NTP Logo and Doodle should have a consistent height.
+bool IsConsistentLogoDoodleHeightEnabled();
 
 #endif  // IOS_CHROME_BROWSER_NTP_UI_BUNDLED_NEW_TAB_PAGE_FEATURE_H_

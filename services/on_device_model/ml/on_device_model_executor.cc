@@ -23,10 +23,17 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/task/thread_pool.h"
+#include "base/threading/hang_watcher.h"
 #include "base/timer/elapsed_timer.h"
+#include "base/trace_event/trace_event.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "services/on_device_model/ml/chrome_ml.h"
+#include "services/on_device_model/ml/chrome_ml_api.h"
+#include "services/on_device_model/ml/gpu_blocklist.h"
+#include "services/on_device_model/ml/performance_class.h"
 #include "services/on_device_model/ml/session_accessor.h"
+#include "services/on_device_model/public/cpp/cpu.h"
+#include "services/on_device_model/public/cpp/features.h"
 #include "services/on_device_model/public/mojom/on_device_model.mojom.h"
 #include "services/on_device_model/public/mojom/on_device_model_service.mojom.h"
 
@@ -34,10 +41,15 @@
 #include "base/apple/foundation_util.h"
 #endif
 
-using on_device_model::mojom::LoadModelResult;
+#if defined(ENABLE_ON_DEVICE_CONSTRAINTS)
+#include "third_party/rust/chromium_crates_io/vendor/llguidance-v1/llguidance.h"
+#endif
 
 namespace ml {
 namespace {
+
+namespace odmm = ::on_device_model::mojom;
+using odmm::LoadModelResult;
 
 constexpr uint32_t kReserveTokensForSafety = 2;
 
@@ -95,14 +107,22 @@ int CalculateTokensPerSecond(int num_tokens, base::TimeDelta duration) {
          base::Time::kMicrosecondsPerSecond;
 }
 
-float GetTemperature(std::optional<float> temperature) {
-  return std::max(0.0f, temperature.value_or(0.0f));
-}
-
-uint32_t GetTopK(std::optional<uint32_t> top_k) {
-  return std::min(static_cast<uint32_t>(
-                      optimization_guide::features::GetOnDeviceModelMaxTopK()),
-                  std::max(1u, top_k.value_or(1)));
+// If `pieces` ends with ml::Token::kModel and then a text piece, returns the
+// final text piece.
+std::optional<std::string> GetModelResponsePrefix(
+    const std::vector<InputPiece>& pieces) {
+  if (pieces.size() < 2) {
+    return std::nullopt;
+  }
+  if (const ml::Token* token =
+          std::get_if<ml::Token>(&pieces[pieces.size() - 2]);
+      !token || *token != ml::Token::kModel) {
+    return std::nullopt;
+  }
+  if (const std::string* text = std::get_if<std::string>(&pieces.back())) {
+    return *text;
+  }
+  return std::nullopt;
 }
 
 }  // namespace
@@ -115,8 +135,8 @@ class Responder final {
       base::OnceClosure on_complete,
       SessionAccessor::Ptr session)
       : responder_(std::move(responder)),
-        on_complete_(std::move(on_complete)),
-        session_(std::move(session)) {
+        session_(std::move(session)),
+        on_complete_(std::move(on_complete)) {
     responder_.set_disconnect_handler(
         base::BindOnce(&Responder::Cancel, base::Unretained(this)));
   }
@@ -137,6 +157,13 @@ class Responder final {
         case ChromeMLExecutionStatus::kComplete:
           DCHECK(!output->text);
           break;
+        case ChromeMLExecutionStatus::kInvalidConstraint:
+          DCHECK(!output->text);
+          // TODO(crbug.com/391919456): Propagate error.
+          if (weak_ptr) {
+            weak_ptr->Cancel();
+          }
+          return;
       }
 
       task_runner->PostTask(
@@ -187,10 +214,12 @@ class Responder final {
   }
 
   void Cancel() {
-    session_ = nullptr;
+    // Must call `cancel_` before `session_` is destroyed or else `session_`'s
+    // destructor will block cancel until the decode task is complete.
     if (cancel_) {
       cancel_();
     }
+    session_ = nullptr;
     if (!on_complete_.is_null()) {
       std::move(on_complete_).Run();
     }
@@ -201,10 +230,52 @@ class Responder final {
   int num_output_tokens_ = 0;
   std::string output_so_far_;
   mojo::Remote<on_device_model::mojom::StreamingResponder> responder_;
+  SessionAccessor::Ptr session_;
   ChromeMLCancelFn cancel_;
   base::OnceClosure on_complete_;
-  SessionAccessor::Ptr session_;
   base::WeakPtrFactory<Responder> weak_ptr_factory_{this};
+};
+
+// Handles sending and cancelling ASR streams.
+class AsrStreamResponder final {
+ public:
+  explicit AsrStreamResponder(
+      mojo::PendingRemote<odmm::AsrStreamResponder> responder,
+      SessionAccessor::Ptr session)
+      : responder_(std::move(responder)), session_(std::move(session)) {
+    responder_.set_disconnect_handler(
+        base::BindOnce(&AsrStreamResponder::Cancel, base::Unretained(this)));
+  }
+  ~AsrStreamResponder() { Cancel(); }
+  SessionAccessor* session() { return session_.get(); }
+  ChromeMLASRStreamOutputFn CreateOutputFn() {
+    return [weak_ptr = weak_ptr_factory_.GetWeakPtr(),
+            task_runner = base::SequencedTaskRunner::GetCurrentDefault()](
+               const ChromeMLASRStreamOutput& output) {
+      std::vector<odmm::SpeechRecognitionResultPtr> result;
+      result.reserve(output.size());
+      for (const auto& t : output) {
+        result.push_back(
+            odmm::SpeechRecognitionResult::New(t.transcript, t.is_final));
+      }
+      task_runner->PostTask(
+          FROM_HERE, base::BindOnce(&AsrStreamResponder::OnOutput, weak_ptr,
+                                    std::move(result)));
+    };
+  }
+
+  base::WeakPtr<AsrStreamResponder> AsWeakPtr() {
+    return weak_ptr_factory_.GetWeakPtr();
+  }
+
+ private:
+  void Cancel() { session_ = nullptr; }
+  void OnOutput(std::vector<odmm::SpeechRecognitionResultPtr> output) {
+    responder_->OnResponse(std::move(output));
+  }
+  mojo::Remote<odmm::AsrStreamResponder> responder_;
+  SessionAccessor::Ptr session_;
+  base::WeakPtrFactory<AsrStreamResponder> weak_ptr_factory_{this};
 };
 
 // Handles calling the ContextClient on completion and canceling the context
@@ -244,6 +315,7 @@ class ContextHolder final {
 
  private:
   void OnComplete(int tokens_processed) {
+    TRACE_EVENT("optimization_guide", "ContextHolder::OnComplete");
     if (tokens_processed > 0) {
       base::UmaHistogramCounts10000("OnDeviceModel.TokenCount.Context",
                                     tokens_processed);
@@ -261,6 +333,7 @@ class ContextHolder final {
   }
 
   void OnDisconnect() {
+    TRACE_EVENT("optimization_guide", "ContextHolder::OnDisconnect");
     if (on_disconnect_) {
       std::move(on_disconnect_).Run(this);
     }
@@ -275,13 +348,83 @@ class ContextHolder final {
   base::WeakPtrFactory<ContextHolder> weak_ptr_factory_{this};
 };
 
-SessionImpl::SessionImpl(const ChromeML& chrome_ml,
-                         ChromeMLModel model,
+BackendImpl::BackendImpl(const ml::ChromeML* chrome_ml)
+    : chrome_ml_(chrome_ml), ts_holder_(ml::TsHolder::Create(*chrome_ml_)) {}
+
+base::expected<void, on_device_model::ServiceDisconnectReason>
+BackendImpl::CanCreate() {
+  if (!chrome_ml_) {
+    return base::unexpected(
+        on_device_model::ServiceDisconnectReason::kFailedToLoadLibrary);
+  }
+  ml::DeviceInfo device_info =
+      ml::QueryDeviceInfo(chrome_ml_->api(), /*log_histogram=*/false);
+  if (!on_device_model::IsCpuCapable() &&
+      device_info.gpu_blocked_reason != GpuBlockedReason::kNotBlocked) {
+    return base::unexpected(
+        on_device_model::ServiceDisconnectReason::kGpuBlocked);
+  }
+  return base::ok();
+}
+
+DISABLE_CFI_DLSYM
+on_device_model::Capabilities BackendImpl::GetCapabilities(
+    on_device_model::ModelFile model_file) {
+  TRACE_EVENT("optimization_guide", "BackendImpl::GetCapabilities");
+  on_device_model::Capabilities result;
+  if (!chrome_ml_->api().GetCapabilities) {
+    return result;
+  }
+
+  PlatformFile platform_file;
+  if (model_file.IsFile()) {
+    platform_file = model_file.file().TakePlatformFile();
+  } else {
+    base::File file(model_file.path(),
+                    base::File::FLAG_OPEN | base::File::FLAG_READ);
+    platform_file = file.TakePlatformFile();
+  }
+  ChromeMLCapabilities capabilities;
+  chrome_ml_->api().GetCapabilities(platform_file, capabilities);
+
+  if (capabilities.image_input) {
+    result.Put(on_device_model::CapabilityFlags::kImageInput);
+  }
+  if (capabilities.audio_input) {
+    result.Put(on_device_model::CapabilityFlags::kAudioInput);
+  }
+  return result;
+}
+
+base::expected<std::unique_ptr<on_device_model::BackendModel>,
+               on_device_model::mojom::LoadModelResult>
+BackendImpl::CreateWithResult(on_device_model::mojom::LoadModelParamsPtr params,
+                              base::OnceClosure on_complete) {
+  return OnDeviceModelExecutor::CreateWithResult(*chrome_ml_, std::move(params),
+                                                 std::move(on_complete));
+}
+
+void BackendImpl::LoadTextSafetyModel(
+    on_device_model::mojom::TextSafetyModelParamsPtr params,
+    mojo::PendingReceiver<on_device_model::mojom::TextSafetyModel> model) {
+  TRACE_EVENT("optimization_guide", "BackendImpl::LoadTextSafetyModel");
+  ts_holder_.AsyncCall(&ml::TsHolder::Reset)
+      .WithArgs(std::move(params), std::move(model));
+}
+
+std::pair<on_device_model::mojom::DevicePerformanceInfoPtr,
+          on_device_model::mojom::DeviceInfoPtr>
+BackendImpl::GetDeviceAndPerformanceInfo() {
+  return ml::GetDeviceAndPerformanceInfo(*chrome_ml_);
+}
+
+BackendImpl::~BackendImpl() = default;
+
+SessionImpl::SessionImpl(OnDeviceModelExecutor& executor,
                          SessionAccessor::Ptr session,
                          uint32_t max_tokens,
                          std::optional<uint32_t> adaptation_id)
-    : chrome_ml_(chrome_ml),
-      model_(model),
+    : executor_(executor),
       session_(std::move(session)),
       max_tokens_(max_tokens),
       adaptation_id_(adaptation_id) {}
@@ -292,6 +435,8 @@ void SessionImpl::Append(
     on_device_model::mojom::AppendOptionsPtr options,
     mojo::PendingRemote<on_device_model::mojom::ContextClient> client,
     base::OnceClosure on_complete) {
+  TRACE_EVENT("optimization_guide", "SessionImpl::Append");
+  model_response_prefix_ = GetModelResponsePrefix(options->input->pieces);
   auto context_holder = std::make_unique<ContextHolder>(
       std::move(client),
       base::BindOnce(&SessionImpl::RemoveContext, base::Unretained(this)),
@@ -311,20 +456,21 @@ void SessionImpl::Generate(
     on_device_model::mojom::GenerateOptionsPtr options,
     mojo::PendingRemote<on_device_model::mojom::StreamingResponder> response,
     base::OnceClosure on_complete) {
+  TRACE_EVENT("optimization_guide", "SessionImpl::Generate");
   auto cloned = session_->Clone();
   auto cloned_raw = cloned.get();  // For Generate after std::move
   responder_ = std::make_unique<Responder>(
       std::move(response), std::move(on_complete), std::move(cloned));
   ChromeMLExecutionOutputFn output_fn = responder_->CreateOutputFn();
-  options->top_k = GetTopK(options->top_k);
-  options->temperature = GetTemperature(options->temperature);
-  *responder_->GetCancelFn() =
-      cloned_raw->Generate(std::move(options), output_fn);
+  *responder_->GetCancelFn() = cloned_raw->Generate(
+      std::move(options), executor_->GetConstraintFactory(),
+      model_response_prefix_, output_fn);
 }
 
 DISABLE_CFI_DLSYM
 void SessionImpl::SizeInTokens(on_device_model::mojom::InputPtr input,
                                base::OnceCallback<void(uint32_t)> callback) {
+  TRACE_EVENT("optimization_guide", "SessionImpl::SizeInTokens");
   session_->SizeInTokens(std::move(input),
                          ConvertCallbackToFn(std::move(callback)));
 }
@@ -332,32 +478,57 @@ void SessionImpl::SizeInTokens(on_device_model::mojom::InputPtr input,
 DISABLE_CFI_DLSYM
 void SessionImpl::Score(const std::string& text,
                         base::OnceCallback<void(float)> callback) {
+  TRACE_EVENT("optimization_guide", "SessionImpl::Score");
   session_->Score(text, ConvertCallbackToFn(std::move(callback)));
 }
 
-std::unique_ptr<SessionImpl> SessionImpl::Clone() {
-  return std::make_unique<SessionImpl>(
-      chrome_ml_.get(), model_, session_->Clone(), max_tokens_, adaptation_id_);
+DISABLE_CFI_DLSYM
+void SessionImpl::GetProbabilitiesBlocking(
+    const std::string& input,
+    base::OnceCallback<void(const std::vector<float>&)> callback) {
+  TRACE_EVENT("optimization_guide", "SessionImpl::GetProbabilitiesBlocking");
+  session_->GetProbabilitiesBlocking(input,
+                                     ConvertCallbackToFn(std::move(callback)));
+}
+
+DISABLE_CFI_DLSYM
+void SessionImpl::AsrStream(
+    odmm::AsrStreamOptionsPtr options,
+    mojo::PendingRemote<odmm::AsrStreamResponder> responder) {
+  TRACE_EVENT("optimization_guide", "SessionImpl::AsrStream");
+  DCHECK_EQ(asr_responder_, nullptr);
+  auto cloned = session_->Clone();
+  auto cloned_raw = cloned.get();  // For CreateAsrStream after std::move
+  asr_responder_ = std::make_unique<AsrStreamResponder>(std::move(responder),
+                                                        std::move(cloned));
+  ChromeMLASRStreamOutputFn output_fn = asr_responder_->CreateOutputFn();
+  cloned_raw->CreateAsrStream(std::move(options), output_fn);
+}
+
+DISABLE_CFI_DLSYM
+void SessionImpl::AsrAddAudioChunk(odmm::AudioDataPtr data) {
+  TRACE_EVENT("optimization_guide.debug", "SessionImpl::AsrAddAudioChunk");
+  if (!asr_responder_) {
+    return;
+  }
+  asr_responder_->session()->AsrAddAudioChunk(std::move(data));
+}
+
+std::unique_ptr<on_device_model::BackendSession> SessionImpl::Clone() {
+  TRACE_EVENT("optimization_guide", "SessionImpl::Clone");
+  return std::make_unique<SessionImpl>(*executor_, session_->Clone(),
+                                       max_tokens_, adaptation_id_);
 }
 
 void SessionImpl::RemoveContext(ContextHolder* context) {
+  TRACE_EVENT("optimization_guide", "SessionImpl::RemoveContext");
   std::erase_if(context_holders_, base::MatchesUniquePtr(context));
 }
 
 DISABLE_CFI_DLSYM
 void DestroyModel(const ChromeML* chrome_ml, ChromeMLModel model) {
+  TRACE_EVENT("optimization_guide", "DestroyModel");
   chrome_ml->api().DestroyModel(model);
-}
-
-OnDeviceModelExecutor::ScopedAdaptation::ScopedAdaptation(
-    base::WeakPtr<OnDeviceModelExecutor> executor,
-    uint32_t adaptation_id)
-    : executor_(std::move(executor)), adaptation_id_(adaptation_id) {}
-
-OnDeviceModelExecutor::ScopedAdaptation::~ScopedAdaptation() {
-  if (executor_) {
-    executor_->base_sessions_.erase(adaptation_id_);
-  }
 }
 
 OnDeviceModelExecutor::OnDeviceModelExecutor(
@@ -365,9 +536,13 @@ OnDeviceModelExecutor::OnDeviceModelExecutor(
     const ChromeML& chrome_ml)
     : chrome_ml_(chrome_ml),
       model_task_runner_(
-          base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()})) {}
+          base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()})),
+      constraint_factory_(
+          ConstraintFactory::Create(*chrome_ml_, model_task_runner_)) {}
 
 OnDeviceModelExecutor::~OnDeviceModelExecutor() {
+  TRACE_EVENT("optimization_guide",
+              "OnDeviceModelExecutor::~OnDeviceModelExecutor");
   if (model_ != 0) {
     model_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(&DestroyModel, &chrome_ml_.get(), model_));
@@ -380,6 +555,7 @@ OnDeviceModelExecutor::CreateWithResult(
     const ChromeML& chrome_ml,
     on_device_model::mojom::LoadModelParamsPtr params,
     base::OnceClosure on_complete) {
+  TRACE_EVENT("optimization_guide", "OnDeviceModelExecutor::CreateWithResult");
   auto executor = std::make_unique<OnDeviceModelExecutor>(
       base::PassKey<OnDeviceModelExecutor>(), chrome_ml);
   auto load_model_result =
@@ -391,50 +567,77 @@ OnDeviceModelExecutor::CreateWithResult(
   return base::unexpected(load_model_result);
 }
 
-std::unique_ptr<SessionImpl> OnDeviceModelExecutor::CreateSession(
-    const ScopedAdaptation* adaptation) {
+std::unique_ptr<on_device_model::BackendSession>
+OnDeviceModelExecutor::CreateSession(
+    const ScopedAdaptation* adaptation,
+    on_device_model::mojom::SessionParamsPtr params) {
+  TRACE_EVENT("optimization_guide", "OnDeviceModelExecutor::CreateSession");
   std::optional<uint32_t> adaptation_id;
+  on_device_model::mojom::LoadAdaptationParamsPtr adaptation_params;
   if (adaptation) {
     adaptation_id = adaptation->adaptation_id();
+    auto it = adaptation_params_.find(*adaptation_id);
+    CHECK(it != adaptation_params_.end());
+    adaptation_params = it->second->Clone();
   }
-  auto it = base_sessions_.find(adaptation_id);
-  CHECK(it != base_sessions_.end());
-  return std::make_unique<SessionImpl>(*chrome_ml_, model_, it->second->Clone(),
+  auto session = SessionAccessor::Create(
+      *chrome_ml_, model_task_runner_, model_, std::move(params),
+      std::move(adaptation_params), adaptation_id);
+  return std::make_unique<SessionImpl>(*this, std::move(session),
                                        max_tokens_ - kReserveTokensForSafety,
                                        adaptation_id);
 }
 
-DISABLE_CFI_DLSYM
-base::expected<std::unique_ptr<OnDeviceModelExecutor::ScopedAdaptation>,
-               LoadModelResult>
+std::unique_ptr<OnDeviceModelExecutor::ScopedAdaptation>
 OnDeviceModelExecutor::LoadAdaptation(
-    on_device_model::mojom::LoadAdaptationParamsPtr params,
-    base::OnceClosure on_complete) {
-  static uint32_t next_id = 0;
-  base_sessions_.insert(
-      {next_id, SessionAccessor::Create(chrome_ml_.get(), model_task_runner_,
-                                        model_, std::move(params))});
-  model_task_runner_->PostTask(FROM_HERE, std::move(on_complete));
-  return base::ok(std::make_unique<ScopedAdaptation>(
-      weak_ptr_factory_.GetWeakPtr(), next_id++));
+    on_device_model::mojom::LoadAdaptationParamsPtr params) {
+  TRACE_EVENT("optimization_guide", "OnDeviceModelExecutor::LoadAdaptation");
+  adaptation_params_.insert({next_adaptation_id_, std::move(params)});
+  return std::make_unique<ScopedAdaptation>(weak_ptr_factory_.GetWeakPtr(),
+                                            next_adaptation_id_++);
+}
+
+void OnDeviceModelExecutor::UnloadAdaptation(uint32_t adaptation_id) {
+  TRACE_EVENT("optimization_guide", "OnDeviceModelExecutor::UnloadAdaptation");
+  adaptation_params_.erase(adaptation_id);
 }
 
 DISABLE_CFI_DLSYM
 LoadModelResult OnDeviceModelExecutor::Init(
     on_device_model::mojom::LoadModelParamsPtr params,
     base::OnceClosure on_complete) {
+  TRACE_EVENT("optimization_guide", "OnDeviceModelExecutor::Init");
+  ml::DeviceInfo device_info =
+      ml::QueryDeviceInfo(chrome_ml_->api(), /*log_histogram=*/false);
+  if (params->backend_type == ml::ModelBackendType::kGpuBackend &&
+      device_info.gpu_blocked_reason != GpuBlockedReason::kNotBlocked) {
+    return LoadModelResult::kGpuBlocked;
+  }
   on_device_model::ModelAssets assets = std::move(params->assets);
 
   max_tokens_ = std::max(params->max_tokens, kReserveTokensForSafety);
 
   ChromeMLModelData data;
-  std::string weights_path_str = assets.weights_path.AsUTF8Unsafe();
+  std::string weights_path_str;
   std::string sp_model_path_str = assets.sp_model_path.AsUTF8Unsafe();
-  if (params->backend_type == ml::ModelBackendType::kGpuBackend) {
-    data.weights_file = assets.weights.TakePlatformFile();
+  // Prefer to load the model from a file descriptor if possible.
+  if (assets.weights.IsFile()) {
+    data.weights_file = assets.weights.file().TakePlatformFile();
   } else {
+    weights_path_str = assets.weights.path().AsUTF8Unsafe();
     data.model_path = weights_path_str.data();
     data.sentencepiece_model_path = sp_model_path_str.data();
+  }
+  // TODO(crbug.com/400998489): Cache files are experimental for now.
+  data.cache_file = params->backend_type == ml::ModelBackendType::kCpuBackend &&
+                            assets.cache.IsValid()
+                        ? assets.cache.TakePlatformFile()
+                        : base::kInvalidPlatformFile;
+  if (assets.encoder_cache.IsValid()) {
+    data.encoder_cache_file = assets.encoder_cache.TakePlatformFile();
+  }
+  if (assets.adapter_cache.IsValid()) {
+    data.adapter_cache_file = assets.adapter_cache.TakePlatformFile();
   }
   ChromeMLModelDescriptor descriptor = {
       .backend_type = params->backend_type,
@@ -450,14 +653,13 @@ LoadModelResult OnDeviceModelExecutor::Init(
       .allow_fp16 = kAllowFp16.Get(),
       .performance_hint = params->performance_hint,
   };
+
+  // `SessionCreateModel` may take a long time to load the model. Deactivate
+  // hang watcher so it doesn't report it as a hang.
+  base::HangWatcher::InvalidateActiveExpectations();
   model_ = chrome_ml_->api().SessionCreateModel(
       &descriptor, reinterpret_cast<uintptr_t>(this),
       OnDeviceModelExecutor::Schedule);
-  if (model_) {
-    base_sessions_.insert(
-        {std::nullopt, SessionAccessor::Create(chrome_ml_.get(),
-                                               model_task_runner_, model_)});
-  }
   model_task_runner_->PostTask(FROM_HERE, std::move(on_complete));
   return (model_ != 0) ? LoadModelResult::kSuccess
                        : LoadModelResult::kFailedToLoadLibrary;
@@ -466,6 +668,7 @@ LoadModelResult OnDeviceModelExecutor::Init(
 // static
 void OnDeviceModelExecutor::Schedule(uintptr_t context,
                                      std::function<void()>* fn) {
+  TRACE_EVENT("optimization_guide", "OnDeviceModelExecutor::Schedule");
   base::ThreadPool::PostTask(
       FROM_HERE, {base::TaskPriority::USER_BLOCKING, base::MayBlock()},
       base::BindOnce([](std::function<void()> fn) { fn(); }, std::move(*fn)));

@@ -9,17 +9,20 @@
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/user_metrics.h"
 #import "base/strings/sys_string_conversions.h"
+#import "components/prefs/pref_service.h"
 #import "components/send_tab_to_self/send_tab_to_self_model.h"
 #import "components/send_tab_to_self/send_tab_to_self_sync_service.h"
 #import "ios/chrome/browser/push_notification/model/constants.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_client.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_client_id.h"
+#import "ios/chrome/browser/push_notification/model/push_notification_prefs.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_service.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_settings_util.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_util.h"
 #import "ios/chrome/browser/send_tab_to_self/model/send_tab_to_self_browser_agent.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
+#import "ios/chrome/browser/shared/model/profile/features.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
@@ -36,18 +39,42 @@ NSString* const kGuidKey = @"SendTabGuid";
 
 }  // namespace
 
+SendTabPushNotificationClient::SendTabPushNotificationClient(
+    ProfileIOS* profile)
+    : PushNotificationClient(PushNotificationClientId::kSendTab, profile) {
+  CHECK(IsMultiProfilePushNotificationHandlingEnabled());
+}
+
 SendTabPushNotificationClient::SendTabPushNotificationClient()
-    : PushNotificationClient(PushNotificationClientId::kSendTab) {}
+    : PushNotificationClient(PushNotificationClientId::kSendTab,
+                             PushNotificationClientScope::kPerProfile) {
+  CHECK(!IsMultiProfilePushNotificationHandlingEnabled());
+}
 
 SendTabPushNotificationClient::~SendTabPushNotificationClient() = default;
+
+std::optional<NotificationType>
+SendTabPushNotificationClient::GetNotificationType(
+    UNNotification* notification) {
+  if (CanHandleNotification(notification)) {
+    return NotificationType::kSendTab;
+  }
+  return std::nullopt;
+}
+
+bool SendTabPushNotificationClient::CanHandleNotification(
+    UNNotification* notification) {
+  NSDictionary* user_info = notification.request.content.userInfo;
+  return [user_info[kPushNotificationClientIdKey] intValue] ==
+         static_cast<int>(PushNotificationClientId::kSendTab);
+}
 
 bool SendTabPushNotificationClient::HandleNotificationInteraction(
     UNNotificationResponse* response) {
   NSDictionary* user_info = response.notification.request.content.userInfo;
-  DCHECK(user_info);
+  CHECK(user_info);
 
-  if ([user_info[kPushNotificationClientIdKey] intValue] !=
-      static_cast<int>(PushNotificationClientId::kSendTab)) {
+  if (!CanHandleNotification(response.notification)) {
     return false;
   }
 
@@ -61,6 +88,11 @@ bool SendTabPushNotificationClient::HandleNotificationInteraction(
       GURL(url),
       base::BindOnce(&SendTabPushNotificationClient::OnURLLoadedInNewTab,
                      weak_ptr_factory_.GetWeakPtr(), std::move(guid)));
+
+  if (IsNotificationCollisionManagementEnabled()) {
+    GetApplicationContext()->GetLocalState()->SetTime(
+        push_notification_prefs::kSendTabLastOpenTimestamp, base::Time::Now());
+  }
 
   base::RecordAction(
       base::UserMetricsAction("IOS.Notifications.SendTab.Interaction"));
@@ -97,13 +129,12 @@ void SendTabPushNotificationClient::OnURLLoadedInNewTab(std::string guid,
         AuthenticationServiceFactory::GetForProfile(browser->GetProfile());
     id<SystemIdentity> identity =
         authService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
-    const GaiaId gaiaID(identity.gaiaID);
     if (!push_notification_settings::
             GetMobileNotificationPermissionStatusForClient(
-                PushNotificationClientId::kSendTab, gaiaID)) {
+                PushNotificationClientId::kSendTab, identity.gaiaId)) {
       PushNotificationService* service =
           GetApplicationContext()->GetPushNotificationService();
-      service->SetPreference(gaiaID.ToNSString(),
+      service->SetPreference(identity.gaiaId,
                              PushNotificationClientId::kSendTab, true);
     }
   }

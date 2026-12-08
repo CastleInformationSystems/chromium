@@ -21,7 +21,7 @@ using blink::WebGestureEvent;
 using blink::WebInputEvent;
 
 using base::android::AttachCurrentThread;
-using base::android::JavaParamRef;
+using base::android::JavaRef;
 using base::android::ScopedJavaLocalRef;
 
 namespace content {
@@ -110,7 +110,7 @@ void GestureListenerManager::ResetScrollObserver::
 }
 
 GestureListenerManager::GestureListenerManager(JNIEnv* env,
-                                               const JavaParamRef<jobject>& obj,
+                                               const JavaRef<jobject>& obj,
                                                WebContentsImpl* web_contents)
     : RenderWidgetHostConnector(web_contents),
       WebContentsObserver(web_contents),
@@ -134,32 +134,26 @@ GestureListenerManager::~GestureListenerManager() {
   Java_GestureListenerManagerImpl_onNativeDestroyed(env, j_obj);
 }
 
-void GestureListenerManager::ResetGestureDetection(
-    JNIEnv* env,
-    const JavaParamRef<jobject>& obj) {
+void GestureListenerManager::ResetGestureDetection(JNIEnv* env) {
   if (rwhva_)
     rwhva_->ResetGestureDetection();
 }
 
-void GestureListenerManager::SetDoubleTapSupportEnabled(
-    JNIEnv* env,
-    const JavaParamRef<jobject>& obj,
-    jboolean enabled) {
+void GestureListenerManager::SetDoubleTapSupportEnabled(JNIEnv* env,
+                                                        bool enabled) {
   if (rwhva_)
     rwhva_->SetDoubleTapSupportEnabled(enabled);
 }
 
-void GestureListenerManager::SetMultiTouchZoomSupportEnabled(
-    JNIEnv* env,
-    const JavaParamRef<jobject>& obj,
-    jboolean enabled) {
+void GestureListenerManager::SetMultiTouchZoomSupportEnabled(JNIEnv* env,
+                                                             bool enabled) {
   if (rwhva_)
     rwhva_->SetMultiTouchZoomSupportEnabled(enabled);
 }
 
 void GestureListenerManager::SetRootScrollOffsetUpdateFrequency(
     JNIEnv* env,
-    jint frequency) {
+    int32_t frequency) {
   auto new_frequency =
       static_cast<cc::mojom::RootScrollOffsetUpdateFrequency>(frequency);
   root_scroll_offset_update_frequency_ = new_frequency;
@@ -185,33 +179,31 @@ void GestureListenerManager::RenderFrameHostChanged(RenderFrameHost* old_host,
 }
 
 void GestureListenerManager::OnInputEvent(const RenderWidgetHost& widget,
-                                          const blink::WebInputEvent& event) {
+                                          const blink::WebInputEvent& event,
+                                          InputEventSource source) {
   const blink::mojom::EventType event_type = event.GetType();
 
   if (IsUserInteractionInputType(event_type)) {
     web_contents_->GetNativeView()->RequestFocus();
   }
 
-  if (WebInputEvent::IsTouchEventType(event_type)) {
-    if (event_type == blink::mojom::EventType::kTouchStart) {
-      active_pointers_++;
-      if (active_pointers_ == 1) {
-        UpdateOnTouchDown();
-      }
-    } else if (event_type == blink::mojom::EventType::kTouchCancel) {
-      active_pointers_ = 0;
-    } else if (event_type == blink::mojom::EventType::kTouchEnd) {
-      active_pointers_--;
-      DCHECK(active_pointers_ >= 0);
-    }
+  if (WebInputEvent::IsTouchEventType(event_type) &&
+      static_cast<const blink::WebTouchEvent&>(event).IsTouchSequenceStart()) {
+    UpdateOnTouchDown();
     return;
+  }
+
+  if (WebInputEvent::IsTouchEventType(event_type) &&
+      static_cast<const blink::WebTouchEvent&>(event).IsTouchSequenceEnd()) {
+    UpdateOnTouchUp();
   }
 
   if (event_type == blink::mojom::EventType::kGestureFlingStart) {
     DCHECK(!is_in_a_fling_);
     is_in_a_fling_ = true;
   } else if (event_type == blink::mojom::EventType::kGestureFlingCancel ||
-             event_type == blink::mojom::EventType::kGestureScrollEnd) {
+             event_type == blink::mojom::EventType::kGestureScrollEnd ||
+             event_type == blink::mojom::EventType::kGestureScrollBegin) {
     if (is_in_a_fling_) {
       DidStopFlinging();
     }
@@ -321,6 +313,16 @@ void GestureListenerManager::UpdateOnTouchDown() {
   Java_GestureListenerManagerImpl_updateOnTouchDown(env, obj);
 }
 
+void GestureListenerManager::UpdateOnTouchUp() {
+  JNIEnv* env = AttachCurrentThread();
+  ScopedJavaLocalRef<jobject> obj = java_ref_.get(env);
+  if (obj.is_null()) {
+    return;
+  }
+
+  Java_GestureListenerManagerImpl_updateOnTouchUp(env, obj);
+}
+
 void GestureListenerManager::OnRootScrollOffsetChanged(
     const gfx::PointF& root_scroll_offset) {
   JNIEnv* env = AttachCurrentThread();
@@ -382,10 +384,10 @@ void GestureListenerManager::UnobserveRenderFrames() {
   observed_render_frames_.clear();
 }
 
-jlong JNI_GestureListenerManagerImpl_Init(
+static int64_t JNI_GestureListenerManagerImpl_Init(
     JNIEnv* env,
-    const JavaParamRef<jobject>& obj,
-    const JavaParamRef<jobject>& jweb_contents) {
+    const JavaRef<jobject>& obj,
+    const JavaRef<jobject>& jweb_contents) {
   auto* web_contents = WebContents::FromJavaWebContents(jweb_contents);
   CHECK(web_contents) << "Should be created with a valid WebContents.";
 
@@ -397,3 +399,5 @@ jlong JNI_GestureListenerManagerImpl_Init(
 }
 
 }  // namespace content
+
+DEFINE_JNI(GestureListenerManagerImpl)

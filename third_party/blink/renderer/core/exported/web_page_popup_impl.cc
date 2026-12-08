@@ -31,6 +31,7 @@
 
 #include <memory>
 
+#include "base/functional/callback_helpers.h"
 #include "cc/animation/animation_host.h"
 #include "cc/animation/animation_timeline.h"
 #include "cc/base/features.h"
@@ -44,6 +45,7 @@
 #include "third_party/blink/renderer/core/css/media_feature_overrides.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/events/event_dispatch_forbidden_scope.h"
+#include "third_party/blink/renderer/core/editing/editor.h"
 #include "third_party/blink/renderer/core/events/message_event.h"
 #include "third_party/blink/renderer/core/events/web_input_event_conversion.h"
 #include "third_party/blink/renderer/core/exported/web_settings_impl.h"
@@ -68,6 +70,7 @@
 #include "third_party/blink/renderer/core/page/page_animator.h"
 #include "third_party/blink/renderer/core/page/page_popup_client.h"
 #include "third_party/blink/renderer/core/page/page_popup_controller.h"
+#include "third_party/blink/renderer/core/scroll/scrollbar.h"
 #include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
@@ -156,13 +159,24 @@ Page* CreatePage(ChromeClient& chrome_client, WebViewImpl& opener_web_view) {
   return page;
 }
 
+WebPagePopup::Handle NextPopupHandle() {
+  static WebPagePopup::Handle::Generator generator;
+  return generator.GenerateNextId();
+}
+
 }  // namespace
 
 class PagePopupChromeClient final : public EmptyChromeClient {
  public:
   explicit PagePopupChromeClient(WebPagePopupImpl* popup) : popup_(popup) {}
 
+  void ChromeDestroyed() override {
+    // `popup_` is about to get deleted.
+    popup_ = nullptr;
+  }
+
   void SetWindowRect(const gfx::Rect& rect, LocalFrame&) override {
+    CHECK(popup_);
     popup_->SetWindowRect(rect);
   }
 
@@ -175,12 +189,14 @@ class PagePopupChromeClient final : public EmptyChromeClient {
 
  private:
   void CloseWindow() override {
+    CHECK(popup_);
     // This skips past the PopupClient by calling ClosePopup() instead of
     // Cancel().
     popup_->ClosePopup();
   }
 
   gfx::Rect RootWindowRect(LocalFrame&) override {
+    CHECK(popup_);
     // There is only one frame/widget in a WebPagePopup, so we can ignore the
     // param.
     return popup_->WindowRectInScreen();
@@ -188,6 +204,7 @@ class PagePopupChromeClient final : public EmptyChromeClient {
 
   gfx::Rect LocalRootToScreenDIPs(const gfx::Rect& rect_in_local_root,
                                   const LocalFrameView* view) const override {
+    CHECK(popup_);
     DCHECK(view);
     DCHECK_EQ(view->GetChromeClient(), this);
 
@@ -200,6 +217,7 @@ class PagePopupChromeClient final : public EmptyChromeClient {
 
   float WindowToViewportScalar(LocalFrame*,
                                const float scalar_value) const override {
+    CHECK(popup_);
     return popup_->widget_base_->DIPsToBlinkSpace(scalar_value);
   }
 
@@ -217,7 +235,13 @@ class PagePopupChromeClient final : public EmptyChromeClient {
   }
 
   void ScheduleAnimation(const LocalFrameView*,
-                         base::TimeDelta delay = base::TimeDelta()) override {
+                         base::TimeDelta delay = base::TimeDelta(),
+                         bool urgent = false) override {
+    if (!popup_) {
+      // Script can reach this function even after ChromeDestroyed(),
+      // see crbug.com/483589078.
+      return;
+    }
     // Destroying/removing the popup's content can be seen as a mutation that
     // ends up calling ScheduleAnimation(). Since the popup is going away, we
     // do not wish to actually do anything.
@@ -239,24 +263,28 @@ class PagePopupChromeClient final : public EmptyChromeClient {
       }
       return;
     }
-    popup_->widget_base_->RequestAnimationAfterDelay(delay);
+    popup_->widget_base_->RequestAnimationAfterDelay(delay, urgent);
   }
 
   cc::AnimationHost* GetCompositorAnimationHost(LocalFrame&) const override {
+    CHECK(popup_);
     return popup_->widget_base_->AnimationHost();
   }
 
   cc::AnimationTimeline* GetScrollAnimationTimeline(
       LocalFrame&) const override {
+    CHECK(popup_);
     return popup_->widget_base_->ScrollAnimationTimeline();
   }
 
   const display::ScreenInfo& GetScreenInfo(LocalFrame&) const override {
     // LocalFrame is ignored since there is only 1 frame in a popup.
+    CHECK(popup_);
     return popup_->GetScreenInfo();
   }
 
   const display::ScreenInfos& GetScreenInfos(LocalFrame&) const override {
+    CHECK(popup_);
     // LocalFrame is ignored since there is only 1 frame in a popup.
     return popup_->GetScreenInfos();
   }
@@ -283,12 +311,14 @@ class PagePopupChromeClient final : public EmptyChromeClient {
 
   void AttachRootLayer(scoped_refptr<cc::Layer> layer,
                        LocalFrame* local_root) override {
+    CHECK(popup_);
     popup_->SetRootLayer(layer.get());
   }
 
   void UpdateTooltipUnderCursor(LocalFrame&,
                                 const String& tooltip_text,
                                 TextDirection dir) override {
+    CHECK(popup_);
     popup_->widget_base_->UpdateTooltipUnderCursor(tooltip_text, dir);
   }
 
@@ -296,10 +326,12 @@ class PagePopupChromeClient final : public EmptyChromeClient {
                                  const String& tooltip_text,
                                  TextDirection dir,
                                  const gfx::Rect& bounds) override {
+    CHECK(popup_);
     popup_->widget_base_->UpdateTooltipFromKeyboard(tooltip_text, dir, bounds);
   }
 
   void ClearKeyboardTriggeredTooltip(LocalFrame&) override {
+    CHECK(popup_);
     popup_->widget_base_->ClearKeyboardTriggeredTooltip();
   }
 
@@ -309,6 +341,7 @@ class PagePopupChromeClient final : public EmptyChromeClient {
       ui::ScrollGranularity granularity,
       cc::ElementId scrollable_area_element_id,
       WebInputEvent::Type injected_type) override {
+    CHECK(popup_);
     popup_->InjectScrollbarGestureScroll(
         delta, granularity, scrollable_area_element_id, injected_type);
   }
@@ -343,10 +376,11 @@ WebPagePopupImpl::WebPagePopupImpl(
           /*hidden=*/false,
           /*never_composited=*/false,
           /*is_embedded=*/false,
-          /*is_for_scalable_page=*/true)) {
+          /*is_for_scalable_page=*/true)),
+      handle_(NextPopupHandle()) {
   DCHECK(popup_client_);
-  popup_widget_host_.set_disconnect_handler(WTF::BindOnce(
-      &WebPagePopupImpl::WidgetHostDisconnected, WTF::Unretained(this)));
+  popup_widget_host_.set_disconnect_handler(blink::BindOnce(
+      &WebPagePopupImpl::WidgetHostDisconnected, blink::Unretained(this)));
   if (auto* main_frame_widget = opener_web_view->MainFrameViewWidget()) {
     if (auto* device_emulator = main_frame_widget->DeviceEmulator()) {
       opener_widget_screen_origin_ = device_emulator->ViewRectOrigin();
@@ -398,7 +432,7 @@ WebPagePopupImpl::WebPagePopupImpl(
   // TODO(https://crbug.com/1355751) Initialize `storage_key`.
   frame->Init(/*opener=*/nullptr, DocumentToken(), /*policy_container=*/nullptr,
               StorageKey(), /*document_ukm_source_id=*/ukm::kInvalidSourceId,
-              /*creator_base_url=*/KURL());
+              /*creator_base_url=*/NullUrl());
   frame->View()->SetParentVisible(true);
   frame->View()->SetSelfVisible(true);
 
@@ -418,9 +452,9 @@ WebPagePopupImpl::WebPagePopupImpl(
 
   popup_owner_client_rect_ =
       popup_client_->OwnerElement().GetBoundingClientRect();
-  popup_widget_host_->ShowPopup(
-      initial_rect_, GetAnchorRectInScreen(),
-      WTF::BindOnce(&WebPagePopupImpl::DidShowPopup, WTF::Unretained(this)));
+  popup_widget_host_->ShowPopup(initial_rect_, GetAnchorRectInScreen(),
+                                blink::BindOnce(&WebPagePopupImpl::DidShowPopup,
+                                                blink::Unretained(this)));
   should_defer_setting_window_rect_ = false;
   widget_base_->SetPendingWindowRect(initial_rect_);
 
@@ -507,12 +541,19 @@ bool WebPagePopupImpl::HasFocus() {
   return widget_base_->has_focus();
 }
 
+WebHitTestResult WebPagePopupImpl::HitTestResultAt(const gfx::PointF& point) {
+  CHECK(page_);
+  HitTestLocation location(point);
+  return MainFrame().View()->HitTestWithThrottlingAllowed(
+      location, HitTestRequest::kReadOnly | HitTestRequest::kActive);
+}
+
 void WebPagePopupImpl::FlushInputProcessedCallback() {
   widget_base_->FlushInputProcessedCallback();
 }
 
-void WebPagePopupImpl::CancelCompositionForPepper() {
-  widget_base_->CancelCompositionForPepper();
+void WebPagePopupImpl::CancelComposition() {
+  widget_base_->CancelComposition();
 }
 
 void WebPagePopupImpl::ApplyVisualProperties(
@@ -632,8 +673,8 @@ void WebPagePopupImpl::SetWindowRect(const gfx::Rect& rect_in_screen) {
   if (!should_defer_setting_window_rect_) {
     widget_base_->SetPendingWindowRect(window_rect);
     popup_widget_host_->SetPopupBounds(
-        window_rect,
-        WTF::BindOnce(&WebPagePopupImpl::DidSetBounds, WTF::Unretained(this)));
+        window_rect, blink::BindOnce(&WebPagePopupImpl::DidSetBounds,
+                                     blink::Unretained(this)));
   } else {
     initial_rect_ = window_rect;
   }
@@ -783,7 +824,23 @@ WebInputEventResult WebPagePopupImpl::HandleGestureEvent(
     }
     ScrollOffset scroll_offset(-event.data.scroll_update.delta_x,
                                -event.data.scroll_update.delta_y);
+    cc::ScrollSourceType scroll_source_type =
+        cc::ScrollSourceType::kAbsoluteScroll;
+    bool vertical_scrollbar_thumb_pressed =
+        scrollable->VerticalScrollbar() &&
+        scrollable->VerticalScrollbar()->PressedPart() == kThumbPart;
+    bool horizontal_scrollbar_thumb_pressed =
+        scrollable->HorizontalScrollbar() &&
+        scrollable->HorizontalScrollbar()->PressedPart() == kThumbPart;
+    if (event.SourceDevice() == mojom::blink::GestureDevice::kTouchpad ||
+        event.SourceDevice() == mojom::blink::GestureDevice::kTouchscreen ||
+        (event.SourceDevice() == mojom::blink::GestureDevice::kScrollbar &&
+         !vertical_scrollbar_thumb_pressed &&
+         !horizontal_scrollbar_thumb_pressed)) {
+      scroll_source_type = cc::ScrollSourceType::kRelativeScroll;
+    }
     scrollable->UserScroll(event.data.scroll_update.delta_units, scroll_offset,
+                           scroll_source_type,
                            ScrollableArea::ScrollCallback());
     return WebInputEventResult::kHandledSystem;
   }
@@ -910,8 +967,8 @@ void WebPagePopupImpl::FocusChanged(mojom::blink::FocusState focus_state) {
                                          mojom::blink::FocusState::kFocused);
 }
 
-void WebPagePopupImpl::ScheduleAnimation() {
-  widget_base_->LayerTreeHost()->SetNeedsAnimate();
+void WebPagePopupImpl::ScheduleAnimation(bool urgent) {
+  widget_base_->LayerTreeHost()->SetNeedsAnimate(urgent);
 }
 
 void WebPagePopupImpl::UpdateVisualProperties(
@@ -1032,6 +1089,14 @@ WebDocument WebPagePopupImpl::GetDocument() {
   return WebDocument(MainFrame().GetDocument());
 }
 
+WebPagePopup::Handle WebPagePopupImpl::GetHandle() const {
+  if (!page_) {
+    WebPagePopup::Handle();
+  }
+
+  return handle_;
+}
+
 void WebPagePopupImpl::Cancel() {
   if (popup_client_)
     popup_client_->CancelPopup();
@@ -1077,6 +1142,18 @@ void WebPagePopupImpl::EmulatedToScreenRect(gfx::Rect& screen_rect) {
 std::unique_ptr<cc::LayerTreeFrameSink>
 WebPagePopupImpl::AllocateNewLayerTreeFrameSink() {
   return nullptr;
+}
+
+void WebPagePopupImpl::ExecuteEditCommand(const String& command,
+                                          const String& value) {
+  if (LocalFrame* frame = page_->GetFocusController().FocusedFrame()) {
+    frame->GetEditor().ExecuteCommand(command, value);
+  }
+}
+
+Element& WebPagePopupImpl::OwnerElement() {
+  CHECK(popup_client_);
+  return popup_client_->OwnerElement();
 }
 
 // WebPagePopup ----------------------------------------------------------------

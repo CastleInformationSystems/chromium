@@ -24,9 +24,7 @@
 #include "services/on_device_model/public/mojom/on_device_model.mojom.h"
 #include "services/on_device_model/public/mojom/on_device_model_service.mojom.h"
 #include "ui/message_center/message_center_observer.h"
-#include "ui/webui/color_change_listener/color_change_handler.h"
 #include "ui/webui/mojo_web_ui_controller.h"
-#include "ui/webui/resources/cr_components/color_change_listener/color_change_listener.mojom.h"
 
 namespace ash {
 
@@ -66,12 +64,9 @@ class RecorderAppUI
   void BindInterface(
       mojo::PendingReceiver<recorder_app::mojom::PageHandler> receiver);
   void BindInterface(
-      mojo::PendingReceiver<color_change_listener::mojom::PageHandler>
-          receiver);
-  void BindInterface(
       mojo::PendingReceiver<crosapi::mojom::StructuredMetricsService> receiver);
 
-  static constexpr std::string GetWebUIName() { return "RecorderApp"; }
+  static constexpr std::string_view GetWebUIName() { return "RecorderApp"; }
 
  private:
   using OnDeviceModelService =
@@ -115,6 +110,8 @@ class RecorderAppUI
 
   ModelState GetSodaState(const speech::LanguageCode& language_code);
 
+  ModelState GetCachedSodaState(const speech::LanguageCode& language_code);
+
   // recorder_app::mojom::PageHandler:
   void GetModelInfo(on_device_model::mojom::FormatFeature feature,
                     GetModelInfoCallback callback) override;
@@ -154,6 +151,8 @@ class RecorderAppUI
       AddSodaMonitorCallback callback) override;
 
   void GetAvailableLangPacks(GetAvailableLangPacksCallback callback) override;
+
+  void GetDefaultLanguage(GetDefaultLanguageCallback callback) override;
 
   void OpenAiFeedbackDialog(const std::string& description_template) override;
 
@@ -223,8 +222,6 @@ class RecorderAppUI
   mojo::RemoteSet<recorder_app::mojom::QuietModeMonitor> quiet_mode_monitors_;
 
   bool in_quiet_mode_;
-
-  std::unique_ptr<ui::ColorChangeHandler> color_provider_handler_;
 
   std::unique_ptr<ash::StructuredMetricsServiceWrapper>
       structured_metrics_service_wrapper_;

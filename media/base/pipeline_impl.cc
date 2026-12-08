@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/dcheck_is_on.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
@@ -16,6 +17,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/sequence_checker.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/synchronization/lock.h"
 #include "base/synchronization/waitable_event.h"
@@ -101,16 +103,10 @@ class PipelineImpl::RendererWrapper final : public DemuxerHost,
   PipelineStatistics GetStatistics() const;
   void SetCdm(CdmContext* cdm_context, CdmAttachedCB cdm_attached_cb);
 
-  // |enabled_track_ids| contains track ids of enabled audio tracks.
-  void OnEnabledAudioTracksChanged(
-      const std::vector<MediaTrack::Id>& enabled_track_ids,
-      base::OnceClosure change_completed_cb);
-
-  // |selected_track_id| is either empty, which means no video track is
-  // selected, or contains the selected video track id.
-  void OnSelectedVideoTrackChanged(
-      std::optional<MediaTrack::Id> selected_track_id,
-      base::OnceClosure change_completed_cb);
+  // Handles asynchronous track changing for the demuxer and renderer.
+  void OnTracksChanged(DemuxerStream::Type track_type,
+                       std::optional<MediaTrack::Id> enabled_track_id,
+                       base::OnceClosure change_completed_cb);
 
   void OnExternalVideoFrameRequest();
 
@@ -147,13 +143,6 @@ class PipelineImpl::RendererWrapper final : public DemuxerHost,
     // it from the main thread (locked).
     std::unique_ptr<Renderer> renderer;
 
-    // True when OnBufferedTimeRangesChanged() has been called more recently
-    // than DidLoadingProgress().
-    bool did_loading_progress = false;
-
-    // Amount of available buffered data as reported by Demuxer.
-    Ranges<base::TimeDelta> buffered_time_ranges;
-
     // Accumulated statistics reported by the renderer.
     PipelineStatistics statistics;
 
@@ -162,14 +151,85 @@ class PipelineImpl::RendererWrapper final : public DemuxerHost,
     base::TimeDelta suspend_timestamp = kNoTimestamp;
   };
 
+  // State shared between the main and media thread, which can be updated from
+  // either thread. Unlike SharedState, all access must be locked.
+  struct LockedSharedState {
+    // True when OnBufferedTimeRangesChanged() has been called more recently
+    // than DidLoadingProgress().
+    bool did_loading_progress = false;
+
+    // Amount of available buffered data as reported by Demuxer.
+    Ranges<base::TimeDelta> buffered_time_ranges;
+  };
+
+  // Wrapper for SharedState that enforces locking and sequencing guarantees.
+  class SharedStateAccessor {
+   public:
+    SharedStateAccessor() {
+      // The RendererWrapper constructor will bind these to the right sequence.
+      DETACH_FROM_SEQUENCE(main_sequence_checker);
+      DETACH_FROM_SEQUENCE(media_sequence_checker);
+    }
+
+    ~SharedStateAccessor() = default;
+
+    SharedStateAccessor(const SharedStateAccessor&) = delete;
+    SharedStateAccessor& operator=(const SharedStateAccessor&) = delete;
+
+    base::Lock& lock() const LOCK_RETURNED(lock_) { return lock_; }
+
+    // From the main thread, reading requires a lock. There is no mutable
+    // accessor for the main thread.
+    const SharedState& main() const
+        VALID_CONTEXT_REQUIRED(main_sequence_checker)
+            EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+      return state_;
+    }
+
+    // From the media thread, reading doesn't require a lock.
+    const SharedState& media() const
+        VALID_CONTEXT_REQUIRED(media_sequence_checker) {
+      return state_;
+    }
+
+    // From the media thread, writing requires a lock.
+    SharedState& mutable_media() VALID_CONTEXT_REQUIRED(media_sequence_checker)
+        EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+      return state_;
+    }
+
+    // LockedSharedState is accessible from any thread, but always requires a
+    // lock.
+    const LockedSharedState& any() const EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+      return locked_state_;
+    }
+    LockedSharedState& any() EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+      return locked_state_;
+    }
+
+    // Sequence checkers are public so the calling functions can access them.
+    SEQUENCE_CHECKER(main_sequence_checker);
+    SEQUENCE_CHECKER(media_sequence_checker);
+
+   private:
+    mutable base::Lock lock_;
+    SharedState state_;  // Only sometimes guarded by `lock_`.
+    LockedSharedState locked_state_ GUARDED_BY(lock_);
+  };
+
   static const char* GetStateString(State state);
+
+#if DCHECK_IS_ON()
+  void BindMediaSequenceChecker() const {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
+  }
+#endif
 
   base::TimeDelta GetCurrentTimestamp();
 
-  void OnDemuxerCompletedTrackChange(
-      DemuxerStream::Type stream_type,
-      base::OnceClosure change_completed_cb,
-      const std::vector<DemuxerStream*>& streams);
+  void OnDemuxerCompletedTrackChange(DemuxerStream::Type stream_type,
+                                     base::OnceClosure change_completed_cb,
+                                     DemuxerStream* streams);
 
   // DemuxerHost implementation.
   void OnBufferedTimeRangesChanged(const Ranges<base::TimeDelta>& ranges) final;
@@ -241,12 +301,8 @@ class PipelineImpl::RendererWrapper final : public DemuxerHost,
 
   bool was_played_with_user_activation_and_high_media_engagement_ = false;
 
-  // Lock used to serialize |shared_state_|.
-  // TODO(crbug.com/41419817): Add GUARDED_BY annotations.
-  mutable base::Lock shared_state_lock_;
-
   // State shared between main and media thread.
-  SharedState shared_state_;
+  SharedStateAccessor shared_state_;
 
   // Current state of the pipeline.
   State state_;
@@ -285,10 +341,18 @@ PipelineImpl::RendererWrapper::RendererWrapper(
       volume_(kDefaultVolume),
       state_(State::kCreated),
       status_(PIPELINE_OK),
-      renderer_ended_(false) {}
+      renderer_ended_(false) {
+#if DCHECK_IS_ON()
+  DCHECK(main_task_runner_->BelongsToCurrentThread());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.main_sequence_checker);
+  media_task_runner_->PostTask(
+      FROM_HERE, base::BindOnce(&RendererWrapper::BindMediaSequenceChecker,
+                                weak_factory_.GetWeakPtr()));
+#endif
+}
 
 PipelineImpl::RendererWrapper::~RendererWrapper() {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DCHECK(state_ == State::kCreated || state_ == State::kStopped);
 }
 
@@ -303,7 +367,7 @@ void PipelineImpl::RendererWrapper::Start(
     Demuxer* demuxer,
     std::unique_ptr<Renderer> default_renderer,
     base::WeakPtr<PipelineImpl> weak_pipeline) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DCHECK(state_ == State::kCreated || state_ == State::kStopped)
       << "Received start in unexpected state: " << GetStateString(state_);
   DCHECK(!demuxer_);
@@ -348,14 +412,15 @@ void PipelineImpl::RendererWrapper::Start(
 }
 
 void PipelineImpl::RendererWrapper::Stop() {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DCHECK(state_ != State::kStopping && state_ != State::kStopped);
 
   SetState(State::kStopping);
 
-  if (shared_state_.statistics.video_frames_decoded > 0) {
-    UMA_HISTOGRAM_COUNTS_1M("Media.DroppedFrameCount",
-                            shared_state_.statistics.video_frames_dropped);
+  if (shared_state_.media().statistics.video_frames_decoded > 0) {
+    UMA_HISTOGRAM_COUNTS_1M(
+        "Media.DroppedFrameCount",
+        shared_state_.media().statistics.video_frames_dropped);
   }
 
   // If we stop during starting/seeking/suspending/resuming we don't want to
@@ -380,7 +445,7 @@ void PipelineImpl::RendererWrapper::Stop() {
 }
 
 void PipelineImpl::RendererWrapper::Seek(base::TimeDelta time) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   // Suppress seeking if we're not fully started.
   if (state_ != State::kPlaying) {
@@ -404,9 +469,10 @@ void PipelineImpl::RendererWrapper::Seek(base::TimeDelta time) {
 
 
   // Flush.
-  DCHECK(shared_state_.renderer);
-  bound_fns.Push(base::BindOnce(
-      &Renderer::Flush, base::Unretained(shared_state_.renderer.get())));
+  DCHECK(shared_state_.media().renderer);
+  bound_fns.Push(
+      base::BindOnce(&Renderer::Flush,
+                     base::Unretained(shared_state_.media().renderer.get())));
 
   // Seek demuxer.
   bound_fns.Push(base::BindOnce(&Demuxer::Seek, base::Unretained(demuxer_),
@@ -420,7 +486,7 @@ void PipelineImpl::RendererWrapper::Seek(base::TimeDelta time) {
 }
 
 void PipelineImpl::RendererWrapper::Suspend() {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   // Suppress suspending if we're not playing.
   if (state_ != State::kPlaying) {
@@ -434,12 +500,13 @@ void PipelineImpl::RendererWrapper::Suspend() {
   SetState(State::kSuspending);
 
   // Freeze playback and record the media time before destroying the renderer.
-  shared_state_.renderer->SetPlaybackRate(0.0);
+  shared_state_.media().renderer->SetPlaybackRate(0.0);
   {
-    base::AutoLock auto_lock(shared_state_lock_);
-    DCHECK(shared_state_.renderer);
-    shared_state_.suspend_timestamp = shared_state_.renderer->GetMediaTime();
-    DCHECK(shared_state_.suspend_timestamp != kNoTimestamp);
+    base::AutoLock auto_lock(shared_state_.lock());
+    DCHECK(shared_state_.media().renderer);
+    shared_state_.mutable_media().suspend_timestamp =
+        shared_state_.media().renderer->GetMediaTime();
+    DCHECK(shared_state_.media().suspend_timestamp != kNoTimestamp);
   }
 
   // Queue the asynchronous actions required to stop playback.
@@ -454,7 +521,7 @@ void PipelineImpl::RendererWrapper::Suspend() {
 void PipelineImpl::RendererWrapper::Resume(
     std::unique_ptr<Renderer> default_renderer,
     base::TimeDelta timestamp) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   // Suppress resuming if we're not suspended.
   if (state_ != State::kSuspended) {
@@ -473,10 +540,7 @@ void PipelineImpl::RendererWrapper::Resume(
 
   SetState(State::kResuming);
 
-  {
-    base::AutoLock auto_lock(shared_state_lock_);
-    DCHECK(!shared_state_.renderer);
-  }
+  DCHECK(!shared_state_.media().renderer);
 
   default_renderer_ = std::move(default_renderer);
   renderer_ended_ = false;
@@ -486,8 +550,14 @@ void PipelineImpl::RendererWrapper::Resume(
   // Queue the asynchronous actions required to start playback.
   SerialRunner::Queue fns;
 
-  fns.Push(base::BindOnce(&Demuxer::Seek, base::Unretained(demuxer_),
-                          start_timestamp));
+  // Non-seekable demuxers are responsible for resetting their own media times
+  // and issuing a seek directly. This is common for live content, where a
+  // resumption of playback after a delay may cause `start_timestamp` to be
+  // outside of a valid window where data is still available.
+  if (demuxer_->IsSeekable()) {
+    fns.Push(base::BindOnce(&Demuxer::Seek, base::Unretained(demuxer_),
+                            start_timestamp));
+  }
 
   fns.Push(base::BindOnce(&RendererWrapper::CreateRenderer,
                           weak_factory_.GetWeakPtr()));
@@ -502,11 +572,11 @@ void PipelineImpl::RendererWrapper::Resume(
 }
 
 void PipelineImpl::RendererWrapper::SetPlaybackRate(double playback_rate) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   playback_rate_ = playback_rate;
   if (state_ == State::kPlaying) {
-    shared_state_.renderer->SetPlaybackRate(playback_rate_);
+    shared_state_.media().renderer->SetPlaybackRate(playback_rate_);
   }
 
   if (state_ != State::kCreated && state_ != State::kStopping &&
@@ -517,106 +587,111 @@ void PipelineImpl::RendererWrapper::SetPlaybackRate(double playback_rate) {
 }
 
 void PipelineImpl::RendererWrapper::SetVolume(float volume) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   volume_ = volume;
-  if (shared_state_.renderer)
-    shared_state_.renderer->SetVolume(volume_);
+  if (shared_state_.media().renderer) {
+    shared_state_.media().renderer->SetVolume(volume_);
+  }
 }
 
 void PipelineImpl::RendererWrapper::SetLatencyHint(
     std::optional<base::TimeDelta> latency_hint) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   if (latency_hint_ == latency_hint)
     return;
 
   latency_hint_ = latency_hint;
-  if (shared_state_.renderer)
-    shared_state_.renderer->SetLatencyHint(latency_hint_);
+  if (shared_state_.media().renderer) {
+    shared_state_.media().renderer->SetLatencyHint(latency_hint_);
+  }
 }
 
 void PipelineImpl::RendererWrapper::SetPreservesPitch(bool preserves_pitch) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   if (preserves_pitch_ == preserves_pitch)
     return;
 
   preserves_pitch_ = preserves_pitch;
-  if (shared_state_.renderer)
-    shared_state_.renderer->SetPreservesPitch(preserves_pitch_);
+  if (shared_state_.media().renderer) {
+    shared_state_.media().renderer->SetPreservesPitch(preserves_pitch_);
+  }
 }
 
 void PipelineImpl::RendererWrapper::SetRenderMutedAudio(
     bool render_muted_audio) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   if (render_muted_audio_ == render_muted_audio) {
     return;
   }
 
   render_muted_audio_ = render_muted_audio;
-  if (shared_state_.renderer) {
-    shared_state_.renderer->SetRenderMutedAudio(render_muted_audio_);
+  if (shared_state_.media().renderer) {
+    shared_state_.media().renderer->SetRenderMutedAudio(render_muted_audio_);
   }
 }
 
 void PipelineImpl::RendererWrapper::
     SetWasPlayedWithUserActivationAndHighMediaEngagement(
         bool was_played_with_user_activation_and_high_media_engagement) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   was_played_with_user_activation_and_high_media_engagement_ =
       was_played_with_user_activation_and_high_media_engagement;
-  if (shared_state_.renderer) {
-    shared_state_.renderer
-        ->SetWasPlayedWithUserActivationAndHighMediaEngagement(
+  if (shared_state_.media().renderer) {
+    shared_state_.media()
+        .renderer->SetWasPlayedWithUserActivationAndHighMediaEngagement(
             was_played_with_user_activation_and_high_media_engagement_);
   }
 }
 
 base::TimeDelta PipelineImpl::RendererWrapper::GetMediaTime() const {
-  DCHECK(main_task_runner_->BelongsToCurrentThread());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.main_sequence_checker);
 
-  base::AutoLock auto_lock(shared_state_lock_);
-  if (shared_state_.suspend_timestamp != kNoTimestamp)
-    return shared_state_.suspend_timestamp;
-  return shared_state_.renderer ? shared_state_.renderer->GetMediaTime()
-                                : base::TimeDelta();
+  base::AutoLock auto_lock(shared_state_.lock());
+  if (shared_state_.main().suspend_timestamp != kNoTimestamp) {
+    return shared_state_.main().suspend_timestamp;
+  }
+  return shared_state_.main().renderer
+             ? shared_state_.main().renderer->GetMediaTime()
+             : base::TimeDelta();
 }
 
 Ranges<base::TimeDelta> PipelineImpl::RendererWrapper::GetBufferedTimeRanges()
     const {
-  DCHECK(main_task_runner_->BelongsToCurrentThread());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.main_sequence_checker);
 
-  base::AutoLock auto_lock(shared_state_lock_);
-  return shared_state_.buffered_time_ranges;
+  base::AutoLock auto_lock(shared_state_.lock());
+  return shared_state_.any().buffered_time_ranges;
 }
 
 bool PipelineImpl::RendererWrapper::DidLoadingProgress() {
-  DCHECK(main_task_runner_->BelongsToCurrentThread());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.main_sequence_checker);
 
-  base::AutoLock auto_lock(shared_state_lock_);
-  bool did_progress = shared_state_.did_loading_progress;
-  shared_state_.did_loading_progress = false;
+  base::AutoLock auto_lock(shared_state_.lock());
+  bool did_progress = shared_state_.any().did_loading_progress;
+  shared_state_.any().did_loading_progress = false;
   return did_progress;
 }
 
 PipelineStatistics PipelineImpl::RendererWrapper::GetStatistics() const {
-  DCHECK(main_task_runner_->BelongsToCurrentThread());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.main_sequence_checker);
 
-  base::AutoLock auto_lock(shared_state_lock_);
-  return shared_state_.statistics;
+  base::AutoLock auto_lock(shared_state_.lock());
+  return shared_state_.main().statistics;
 }
 
 void PipelineImpl::RendererWrapper::SetCdm(CdmContext* cdm_context,
                                            CdmAttachedCB cdm_attached_cb) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DCHECK(cdm_context);
 
   // If there's already a renderer, set the CDM on the renderer directly.
-  if (shared_state_.renderer) {
-    shared_state_.renderer->SetCdm(
+  if (shared_state_.media().renderer) {
+    shared_state_.media().renderer->SetCdm(
         cdm_context, base::BindOnce(&RendererWrapper::OnCdmAttached,
                                     weak_factory_.GetWeakPtr(),
                                     std::move(cdm_attached_cb), cdm_context));
@@ -657,9 +732,11 @@ void PipelineImpl::RendererWrapper::CreateRendererInternal(
   }
 #endif  // BUILDFLAG(IS_WIN)
 
-  // TODO(xhwang): During Resume(), the |default_renderer_| might already match
-  // the |renderer_type|, in which case we shouldn't need to create a new one.
-  if (!default_renderer_ || renderer_type) {
+  // During Resume(), the |default_renderer_| might already match the
+  // |renderer_type|, in which case we shouldn't need to create a new one.
+  if (!default_renderer_ ||
+      (renderer_type &&
+       default_renderer_->GetRendererType() != renderer_type.value())) {
     // Create the Renderer asynchronously on the main task runner. Use
     // base::BindPostTaskToCurrentDefault to call OnRendererCreated() on the
     // media task runner.
@@ -680,10 +757,11 @@ void PipelineImpl::RendererWrapper::CreateRendererInternal(
 void PipelineImpl::RendererWrapper::OnBufferedTimeRangesChanged(
     const Ranges<base::TimeDelta>& ranges) {
   // TODO(alokp): Add thread DCHECK after ensuring that all Demuxer
-  // implementations call DemuxerHost on the media thread.
-  base::AutoLock auto_lock(shared_state_lock_);
-  shared_state_.did_loading_progress = true;
-  shared_state_.buffered_time_ranges = ranges;
+  // implementations call DemuxerHost on the media thread. Once that's done
+  // `buffered_time_ranges` can be moved from LockedSharedState to SharedState.
+  base::AutoLock auto_lock(shared_state_.lock());
+  shared_state_.any().did_loading_progress = true;
+  shared_state_.any().buffered_time_ranges = ranges;
 }
 
 void PipelineImpl::RendererWrapper::SetDuration(base::TimeDelta duration) {
@@ -727,20 +805,20 @@ void PipelineImpl::RendererWrapper::OnDemuxerError(PipelineStatus error) {
 }
 
 void PipelineImpl::RendererWrapper::OnError(PipelineStatus error) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DCHECK(error_cb_);
   media_task_runner_->PostTask(FROM_HERE, base::BindOnce(error_cb_, error));
 }
 
 void PipelineImpl::RendererWrapper::OnFallback(PipelineStatus fallback) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   main_task_runner_->PostTask(
       FROM_HERE, base::BindOnce(&PipelineImpl::OnFallback, weak_pipeline_,
                                 std::move(fallback).AddHere()));
 }
 
 void PipelineImpl::RendererWrapper::OnEnded() {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   media_log_->AddEvent<MediaLogEvent::kEnded>();
 
   if (state_ != State::kPlaying) {
@@ -755,30 +833,46 @@ void PipelineImpl::RendererWrapper::OnEnded() {
 // TODO(crbug.com/40564930): Combine this functionality into
 // renderer->GetMediaTime().
 base::TimeDelta PipelineImpl::RendererWrapper::GetCurrentTimestamp() {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DCHECK(demuxer_);
-  DCHECK(shared_state_.renderer || state_ != State::kPlaying);
+  DCHECK(shared_state_.media().renderer || state_ != State::kPlaying);
 
-  return state_ == State::kPlaying ? shared_state_.renderer->GetMediaTime()
-                                   : demuxer_->GetStartTime();
+  return state_ == State::kPlaying
+             ? shared_state_.media().renderer->GetMediaTime()
+             : demuxer_->GetStartTime();
 }
 
 void PipelineImpl::OnEnabledAudioTracksChanged(
-    const std::vector<MediaTrack::Id>& enabled_track_ids,
+    std::optional<MediaTrack::Id> enabled_track_id,
     base::OnceClosure change_completed_cb) {
   DCHECK(thread_checker_.CalledOnValidThread());
   media_task_runner_->PostTask(
       FROM_HERE,
       base::BindOnce(
-          &RendererWrapper::OnEnabledAudioTracksChanged,
-          base::Unretained(renderer_wrapper_.get()), enabled_track_ids,
+          &RendererWrapper::OnTracksChanged,
+          base::Unretained(renderer_wrapper_.get()), DemuxerStream::AUDIO,
+          std::move(enabled_track_id),
           base::BindPostTaskToCurrentDefault(std::move(change_completed_cb))));
 }
 
-void PipelineImpl::RendererWrapper::OnEnabledAudioTracksChanged(
-    const std::vector<MediaTrack::Id>& enabled_track_ids,
+void PipelineImpl::OnSelectedVideoTrackChanged(
+    std::optional<MediaTrack::Id> selected_track_id,
     base::OnceClosure change_completed_cb) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK(thread_checker_.CalledOnValidThread());
+  media_task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          &RendererWrapper::OnTracksChanged,
+          base::Unretained(renderer_wrapper_.get()), DemuxerStream::VIDEO,
+          std::move(selected_track_id),
+          base::BindPostTaskToCurrentDefault(std::move(change_completed_cb))));
+}
+
+void PipelineImpl::RendererWrapper::OnTracksChanged(
+    DemuxerStream::Type track_type,
+    std::optional<MediaTrack::Id> enabled_track_id,
+    base::OnceClosure change_completed_cb) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   // If the pipeline has been created, but not started yet, we may still receive
   // track notifications from blink level (e.g. when video track gets deselected
@@ -797,51 +891,27 @@ void PipelineImpl::RendererWrapper::OnEnabledAudioTracksChanged(
     std::move(change_completed_cb).Run();
     return;
   }
-  demuxer_->OnEnabledAudioTracksChanged(
-      enabled_track_ids, GetCurrentTimestamp(),
+
+  demuxer_->OnTracksChanged(
+      track_type, std::move(enabled_track_id), GetCurrentTimestamp(),
       base::BindOnce(&RendererWrapper::OnDemuxerCompletedTrackChange,
-                     weak_factory_.GetWeakPtr(), DemuxerStream::AUDIO,
+                     weak_factory_.GetWeakPtr(), track_type,
                      std::move(change_completed_cb)));
 }
 
-void PipelineImpl::OnSelectedVideoTrackChanged(
-    std::optional<MediaTrack::Id> selected_track_id,
-    base::OnceClosure change_completed_cb) {
-  DCHECK(thread_checker_.CalledOnValidThread());
-  media_task_runner_->PostTask(
-      FROM_HERE,
-      base::BindOnce(
-          &RendererWrapper::OnSelectedVideoTrackChanged,
-          base::Unretained(renderer_wrapper_.get()), selected_track_id,
-          base::BindPostTaskToCurrentDefault(std::move(change_completed_cb))));
-}
-
-void PipelineImpl::RendererWrapper::OnSelectedVideoTrackChanged(
-    std::optional<MediaTrack::Id> selected_track_id,
-    base::OnceClosure change_completed_cb) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
-
-  // See RenderWrapper::OnEnabledAudioTracksChanged.
-  if (state_ == State::kCreated) {
-    DCHECK(!demuxer_);
+void PipelineImpl::RendererWrapper::OnDemuxerCompletedTrackChange(
+    DemuxerStream::Type stream_type,
+    base::OnceClosure change_completed_cb,
+    DemuxerStream* stream) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
+  if (!shared_state_.media().renderer) {
+    // This can happen if the pipeline has been suspended.
     std::move(change_completed_cb).Run();
     return;
   }
 
-  if (state_ == State::kStopping || state_ == State::kStopped) {
-    std::move(change_completed_cb).Run();
-    return;
-  }
-
-  std::vector<MediaTrack::Id> tracks;
-  if (selected_track_id)
-    tracks.push_back(*selected_track_id);
-
-  demuxer_->OnSelectedVideoTrackChanged(
-      tracks, GetCurrentTimestamp(),
-      base::BindOnce(&RendererWrapper::OnDemuxerCompletedTrackChange,
-                     weak_factory_.GetWeakPtr(), DemuxerStream::VIDEO,
-                     std::move(change_completed_cb)));
+  shared_state_.media().renderer->OnTracksChanged(
+      stream_type, stream, std::move(change_completed_cb));
 }
 
 void PipelineImpl::OnExternalVideoFrameRequest() {
@@ -857,58 +927,41 @@ void PipelineImpl::OnExternalVideoFrameRequest() {
 }
 
 void PipelineImpl::RendererWrapper::OnExternalVideoFrameRequest() {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
-  if (!shared_state_.renderer) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
+  if (!shared_state_.media().renderer) {
     return;
   }
 
-  shared_state_.renderer->OnExternalVideoFrameRequest();
-}
-
-void PipelineImpl::RendererWrapper::OnDemuxerCompletedTrackChange(
-    DemuxerStream::Type stream_type,
-    base::OnceClosure change_completed_cb,
-    const std::vector<DemuxerStream*>& streams) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
-  if (!shared_state_.renderer) {
-    // This can happen if the pipeline has been suspended.
-    std::move(change_completed_cb).Run();
-    return;
-  }
-
-  switch (stream_type) {
-    case DemuxerStream::AUDIO:
-      shared_state_.renderer->OnEnabledAudioTracksChanged(
-          streams, std::move(change_completed_cb));
-      break;
-    case DemuxerStream::VIDEO:
-      shared_state_.renderer->OnSelectedVideoTracksChanged(
-          streams, std::move(change_completed_cb));
-      break;
-    case DemuxerStream::UNKNOWN:  // Fail on unknown type.
-      NOTREACHED();
-  }
+  shared_state_.media().renderer->OnExternalVideoFrameRequest();
 }
 
 void PipelineImpl::RendererWrapper::OnStatisticsUpdate(
     const PipelineStatistics& stats) {
   DVLOG(3) << __func__;
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
-  base::AutoLock auto_lock(shared_state_lock_);
-  shared_state_.statistics.audio_bytes_decoded += stats.audio_bytes_decoded;
-  shared_state_.statistics.video_bytes_decoded += stats.video_bytes_decoded;
-  shared_state_.statistics.video_frames_decoded += stats.video_frames_decoded;
-  shared_state_.statistics.video_frames_decoded_power_efficient +=
+  base::AutoLock auto_lock(shared_state_.lock());
+  shared_state_.mutable_media().statistics.audio_bytes_decoded +=
+      stats.audio_bytes_decoded;
+  shared_state_.mutable_media().statistics.video_bytes_decoded +=
+      stats.video_bytes_decoded;
+  shared_state_.mutable_media().statistics.video_frames_decoded +=
+      stats.video_frames_decoded;
+  shared_state_.mutable_media()
+      .statistics.video_frames_decoded_power_efficient +=
       stats.video_frames_decoded_power_efficient;
-  shared_state_.statistics.video_frames_dropped += stats.video_frames_dropped;
-  shared_state_.statistics.audio_memory_usage += stats.audio_memory_usage;
-  shared_state_.statistics.video_memory_usage += stats.video_memory_usage;
+  shared_state_.mutable_media().statistics.video_frames_dropped +=
+      stats.video_frames_dropped;
+  shared_state_.mutable_media().statistics.audio_memory_usage +=
+      stats.audio_memory_usage;
+  shared_state_.mutable_media().statistics.video_memory_usage +=
+      stats.video_memory_usage;
 
   if (stats.audio_pipeline_info.decoder_type != AudioDecoderType::kUnknown &&
       stats.audio_pipeline_info !=
-          shared_state_.statistics.audio_pipeline_info) {
-    shared_state_.statistics.audio_pipeline_info = stats.audio_pipeline_info;
+          shared_state_.media().statistics.audio_pipeline_info) {
+    shared_state_.mutable_media().statistics.audio_pipeline_info =
+        stats.audio_pipeline_info;
     main_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(&PipelineImpl::OnAudioPipelineInfoChange,
                                   weak_pipeline_, stats.audio_pipeline_info));
@@ -916,26 +969,27 @@ void PipelineImpl::RendererWrapper::OnStatisticsUpdate(
 
   if (stats.video_pipeline_info.decoder_type != VideoDecoderType::kUnknown &&
       stats.video_pipeline_info !=
-          shared_state_.statistics.video_pipeline_info) {
-    shared_state_.statistics.video_pipeline_info = stats.video_pipeline_info;
+          shared_state_.media().statistics.video_pipeline_info) {
+    shared_state_.mutable_media().statistics.video_pipeline_info =
+        stats.video_pipeline_info;
     main_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(&PipelineImpl::OnVideoPipelineInfoChange,
                                   weak_pipeline_, stats.video_pipeline_info));
   }
 
   if (stats.video_frame_duration_average != kNoTimestamp) {
-    shared_state_.statistics.video_frame_duration_average =
+    shared_state_.mutable_media().statistics.video_frame_duration_average =
         stats.video_frame_duration_average;
   }
 
   base::TimeDelta old_key_frame_distance_average =
-      shared_state_.statistics.video_keyframe_distance_average;
+      shared_state_.media().statistics.video_keyframe_distance_average;
   if (stats.video_keyframe_distance_average != kNoTimestamp) {
-    shared_state_.statistics.video_keyframe_distance_average =
+    shared_state_.mutable_media().statistics.video_keyframe_distance_average =
         stats.video_keyframe_distance_average;
   }
 
-  if (shared_state_.statistics.video_keyframe_distance_average !=
+  if (shared_state_.media().statistics.video_keyframe_distance_average !=
       old_key_frame_distance_average) {
     main_task_runner_->PostTask(
         FROM_HERE,
@@ -947,7 +1001,7 @@ void PipelineImpl::RendererWrapper::OnStatisticsUpdate(
 void PipelineImpl::RendererWrapper::OnBufferingStateChange(
     BufferingState state,
     BufferingStateChangeReason reason) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DVLOG(2) << __func__ << "(" << state << ", " << reason << ") ";
 
   main_task_runner_->PostTask(
@@ -956,7 +1010,7 @@ void PipelineImpl::RendererWrapper::OnBufferingStateChange(
 }
 
 void PipelineImpl::RendererWrapper::OnWaiting(WaitingReason reason) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   main_task_runner_->PostTask(
       FROM_HERE,
@@ -965,7 +1019,7 @@ void PipelineImpl::RendererWrapper::OnWaiting(WaitingReason reason) {
 
 void PipelineImpl::RendererWrapper::OnVideoNaturalSizeChange(
     const gfx::Size& size) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   main_task_runner_->PostTask(
       FROM_HERE, base::BindOnce(&PipelineImpl::OnVideoNaturalSizeChange,
@@ -973,7 +1027,7 @@ void PipelineImpl::RendererWrapper::OnVideoNaturalSizeChange(
 }
 
 void PipelineImpl::RendererWrapper::OnVideoOpacityChange(bool opaque) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   main_task_runner_->PostTask(
       FROM_HERE, base::BindOnce(&PipelineImpl::OnVideoOpacityChange,
@@ -982,7 +1036,7 @@ void PipelineImpl::RendererWrapper::OnVideoOpacityChange(bool opaque) {
 
 void PipelineImpl::RendererWrapper::OnVideoFrameRateChange(
     std::optional<int> fps) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   main_task_runner_->PostTask(
       FROM_HERE, base::BindOnce(&PipelineImpl::OnVideoFrameRateChange,
@@ -991,7 +1045,7 @@ void PipelineImpl::RendererWrapper::OnVideoFrameRateChange(
 
 void PipelineImpl::RendererWrapper::OnAudioConfigChange(
     const AudioDecoderConfig& config) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   main_task_runner_->PostTask(FROM_HERE,
                               base::BindOnce(&PipelineImpl::OnAudioConfigChange,
@@ -1000,7 +1054,7 @@ void PipelineImpl::RendererWrapper::OnAudioConfigChange(
 
 void PipelineImpl::RendererWrapper::OnVideoConfigChange(
     const VideoDecoderConfig& config) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   main_task_runner_->PostTask(FROM_HERE,
                               base::BindOnce(&PipelineImpl::OnVideoConfigChange,
@@ -1008,7 +1062,7 @@ void PipelineImpl::RendererWrapper::OnVideoConfigChange(
 }
 
 void PipelineImpl::RendererWrapper::OnPipelineError(PipelineStatus error) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DCHECK(!error.is_ok()) << "PIPELINE_OK isn't an error!";
 
   // Preserve existing abnormal status.
@@ -1039,7 +1093,7 @@ void PipelineImpl::RendererWrapper::OnPipelineError(PipelineStatus error) {
 void PipelineImpl::RendererWrapper::OnCdmAttached(CdmAttachedCB cdm_attached_cb,
                                                   CdmContext* cdm_context,
                                                   bool success) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   if (success)
     cdm_context_ = cdm_context;
@@ -1047,10 +1101,11 @@ void PipelineImpl::RendererWrapper::OnCdmAttached(CdmAttachedCB cdm_attached_cb,
 }
 
 void PipelineImpl::RendererWrapper::CheckPlaybackEnded() {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
-  if (shared_state_.renderer && !renderer_ended_)
+  if (shared_state_.media().renderer && !renderer_ended_) {
     return;
+  }
 
   // Don't fire an ended event if we're already in an error state.
   if (status_ != PIPELINE_OK)
@@ -1061,7 +1116,7 @@ void PipelineImpl::RendererWrapper::CheckPlaybackEnded() {
 }
 
 void PipelineImpl::RendererWrapper::SetState(State next_state) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DVLOG(1) << GetStateString(state_) << " -> " << GetStateString(next_state);
 
   state_ = next_state;
@@ -1075,7 +1130,7 @@ void PipelineImpl::RendererWrapper::SetState(State next_state) {
 void PipelineImpl::RendererWrapper::CompleteSeek(base::TimeDelta seek_time,
                                                  PipelineStatus status) {
   DVLOG(1) << __func__ << ": seek_time=" << seek_time << ", status=" << status;
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DCHECK(state_ == State::kStarting || state_ == State::kSeeking ||
          state_ == State::kResuming);
 
@@ -1087,14 +1142,14 @@ void PipelineImpl::RendererWrapper::CompleteSeek(base::TimeDelta seek_time,
     return;
   }
 
-  shared_state_.renderer->StartPlayingFrom(
+  shared_state_.media().renderer->StartPlayingFrom(
       std::max(seek_time, demuxer_->GetStartTime()));
   {
-    base::AutoLock auto_lock(shared_state_lock_);
-    shared_state_.suspend_timestamp = kNoTimestamp;
+    base::AutoLock auto_lock(shared_state_.lock());
+    shared_state_.mutable_media().suspend_timestamp = kNoTimestamp;
   }
 
-  shared_state_.renderer->SetPlaybackRate(playback_rate_);
+  shared_state_.media().renderer->SetPlaybackRate(playback_rate_);
 
   SetState(State::kPlaying);
   main_task_runner_->PostTask(
@@ -1104,7 +1159,7 @@ void PipelineImpl::RendererWrapper::CompleteSeek(base::TimeDelta seek_time,
 
 void PipelineImpl::RendererWrapper::CompleteSuspend(PipelineStatus status) {
   DVLOG(1) << __func__ << ": status=" << status;
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DCHECK_EQ(State::kSuspending, state_);
 
   DCHECK(pending_callbacks_);
@@ -1118,9 +1173,9 @@ void PipelineImpl::RendererWrapper::CompleteSuspend(PipelineStatus status) {
 
   DestroyRenderer();
   {
-    base::AutoLock auto_lock(shared_state_lock_);
-    shared_state_.statistics.audio_memory_usage = 0;
-    shared_state_.statistics.video_memory_usage = 0;
+    base::AutoLock auto_lock(shared_state_.lock());
+    shared_state_.mutable_media().statistics.audio_memory_usage = 0;
+    shared_state_.mutable_media().statistics.video_memory_usage = 0;
   }
 
   // Abort any reads the renderer may have kicked off.
@@ -1133,7 +1188,7 @@ void PipelineImpl::RendererWrapper::CompleteSuspend(PipelineStatus status) {
 
 void PipelineImpl::RendererWrapper::InitializeDemuxer(
     PipelineStatusCallback done_cb) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   demuxer_->Initialize(this, std::move(done_cb));
 }
@@ -1141,7 +1196,7 @@ void PipelineImpl::RendererWrapper::InitializeDemuxer(
 void PipelineImpl::RendererWrapper::CreateRenderer(
     PipelineStatusCallback done_cb) {
   DVLOG(1) << __func__;
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
   DCHECK(state_ == State::kStarting || state_ == State::kResuming);
 
   if (HasEncryptedStream() && !cdm_context_) {
@@ -1158,7 +1213,7 @@ void PipelineImpl::RendererWrapper::OnRendererCreated(
     PipelineStatusCallback done_cb,
     std::unique_ptr<Renderer> renderer) {
   DVLOG(1) << __func__ << ": renderer=" << renderer.get();
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   if (!renderer) {
     std::move(done_cb).Run({PIPELINE_ERROR_INITIALIZATION_FAILED,
@@ -1167,9 +1222,9 @@ void PipelineImpl::RendererWrapper::OnRendererCreated(
   }
 
   {
-    base::AutoLock auto_lock(shared_state_lock_);
-    DCHECK(!shared_state_.renderer);
-    shared_state_.renderer = std::move(renderer);
+    base::AutoLock auto_lock(shared_state_.lock());
+    DCHECK(!shared_state_.media().renderer);
+    shared_state_.mutable_media().renderer = std::move(renderer);
   }
   std::move(done_cb).Run(PIPELINE_OK);
 }
@@ -1177,50 +1232,38 @@ void PipelineImpl::RendererWrapper::OnRendererCreated(
 void PipelineImpl::RendererWrapper::InitializeRenderer(
     PipelineStatusCallback done_cb) {
   DVLOG(1) << __func__;
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
-  switch (demuxer_->GetType()) {
-    case MediaResource::Type::kStream:
-      if (demuxer_->GetAllStreams().empty()) {
-        DVLOG(1) << "Error: demuxer does not have an audio or a video stream.";
-        std::move(done_cb).Run(PIPELINE_ERROR_COULD_NOT_RENDER);
-        return;
-      }
-      break;
-
-    case MediaResource::Type::KUrl:
-      // NOTE: Empty GURL are not valid.
-      if (!demuxer_->GetMediaUrlParams().media_url.is_valid()) {
-        DVLOG(1) << "Error: demuxer does not have a valid URL.";
-        std::move(done_cb).Run(PIPELINE_ERROR_COULD_NOT_RENDER);
-        return;
-      }
-      break;
+  if (demuxer_->GetAllStreams().empty()) {
+    DVLOG(1) << "Error: demuxer does not have an audio or a video stream.";
+    std::move(done_cb).Run(PIPELINE_ERROR_COULD_NOT_RENDER);
+    return;
   }
 
   if (cdm_context_)
-    shared_state_.renderer->SetCdm(cdm_context_, base::DoNothing());
+    shared_state_.media().renderer->SetCdm(cdm_context_, base::DoNothing());
 
   if (latency_hint_)
-    shared_state_.renderer->SetLatencyHint(latency_hint_);
+    shared_state_.media().renderer->SetLatencyHint(latency_hint_);
 
   if (render_muted_audio_) {
-    shared_state_.renderer->SetRenderMutedAudio(render_muted_audio_);
+    shared_state_.media().renderer->SetRenderMutedAudio(render_muted_audio_);
   }
 
-  shared_state_.renderer->SetPreservesPitch(preserves_pitch_);
+  shared_state_.media().renderer->SetPreservesPitch(preserves_pitch_);
 
   // Calling SetVolume() before Initialize() allows renderers to optimize for
   // power by avoiding initialization of audio output until necessary.
-  shared_state_.renderer->SetVolume(volume_);
+  shared_state_.media().renderer->SetVolume(volume_);
 
-  shared_state_.renderer->SetWasPlayedWithUserActivationAndHighMediaEngagement(
-      was_played_with_user_activation_and_high_media_engagement_);
+  shared_state_.media()
+      .renderer->SetWasPlayedWithUserActivationAndHighMediaEngagement(
+          was_played_with_user_activation_and_high_media_engagement_);
 
   // Initialize Renderer and report timeout UMA.
   std::string uma_name = "Media.InitializeRendererTimeout";
   base::UmaHistogramEnumeration(uma_name, CallbackTimeoutStatus::kCreate);
-  shared_state_.renderer->Initialize(
+  shared_state_.media().renderer->Initialize(
       demuxer_, this,
       WrapCallbackWithTimeoutHandler(
           std::move(done_cb), /*timeout_delay=*/base::Seconds(10),
@@ -1228,49 +1271,38 @@ void PipelineImpl::RendererWrapper::InitializeRenderer(
 }
 
 void PipelineImpl::RendererWrapper::DestroyRenderer() {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   // Destroy the renderer outside the lock scope to avoid holding the lock
   // while renderer is being destroyed (in case Renderer destructor is costly).
   std::unique_ptr<Renderer> renderer;
   {
-    base::AutoLock auto_lock(shared_state_lock_);
-    renderer.swap(shared_state_.renderer);
+    base::AutoLock auto_lock(shared_state_.lock());
+    renderer.swap(shared_state_.mutable_media().renderer);
   }
 }
 
 void PipelineImpl::RendererWrapper::ReportMetadata(StartType start_type) {
-  DCHECK(media_task_runner_->RunsTasksInCurrentSequence());
+  DCHECK_CALLED_ON_VALID_SEQUENCE(shared_state_.media_sequence_checker);
 
   PipelineMetadata metadata;
   std::vector<DemuxerStream*> streams;
 
-  switch (demuxer_->GetType()) {
-    case MediaResource::Type::kStream:
-      metadata.timeline_offset = demuxer_->GetTimelineOffset();
-      // TODO(servolk): What should we do about metadata for multiple streams?
-      streams = demuxer_->GetAllStreams();
-      for (media::DemuxerStream* stream : streams) {
-        if (stream->type() == DemuxerStream::VIDEO && !metadata.has_video) {
-          metadata.has_video = true;
-          metadata.natural_size = GetRotatedVideoSize(
-              stream->video_decoder_config().video_transformation().rotation,
-              stream->video_decoder_config().natural_size());
-          metadata.video_decoder_config = stream->video_decoder_config();
-        }
-        if (stream->type() == DemuxerStream::AUDIO && !metadata.has_audio) {
-          metadata.has_audio = true;
-          metadata.audio_decoder_config = stream->audio_decoder_config();
-        }
-      }
-      break;
-
-    case MediaResource::Type::KUrl:
-      // We don't know if the MediaPlayerRender has Audio/Video until we start
-      // playing. Conservatively assume that they do.
+  metadata.timeline_offset = demuxer_->GetTimelineOffset();
+  // TODO(servolk): What should we do about metadata for multiple streams?
+  streams = demuxer_->GetAllStreams();
+  for (media::DemuxerStream* stream : streams) {
+    if (stream->type() == DemuxerStream::VIDEO && !metadata.has_video) {
       metadata.has_video = true;
+      metadata.natural_size = GetRotatedVideoSize(
+          stream->video_decoder_config().video_transformation().rotation,
+          stream->video_decoder_config().natural_size());
+      metadata.video_decoder_config = stream->video_decoder_config();
+    }
+    if (stream->type() == DemuxerStream::AUDIO && !metadata.has_audio) {
       metadata.has_audio = true;
-      break;
+      metadata.audio_decoder_config = stream->audio_decoder_config();
+    }
   }
 
   main_task_runner_->PostTask(
@@ -1288,8 +1320,12 @@ void PipelineImpl::RendererWrapper::ReportMetadata(StartType start_type) {
   // Abort pending render initialization tasks and suspend the pipeline.
   pending_callbacks_.reset();
   DestroyRenderer();
-  shared_state_.suspend_timestamp =
+  const base::TimeDelta suspend_timestamp =
       std::max(base::TimeDelta(), demuxer_->GetStartTime());
+  {
+    base::AutoLock lock(shared_state_.lock());
+    shared_state_.mutable_media().suspend_timestamp = suspend_timestamp;
+  }
   SetState(State::kSuspended);
   main_task_runner_->PostTask(
       FROM_HERE,
@@ -1297,10 +1333,6 @@ void PipelineImpl::RendererWrapper::ReportMetadata(StartType start_type) {
 }
 
 bool PipelineImpl::RendererWrapper::HasEncryptedStream() {
-  // Encrypted streams are only handled explicitly for STREAM type.
-  if (demuxer_->GetType() != MediaResource::Type::kStream)
-    return false;
-
   auto streams = demuxer_->GetAllStreams();
 
   for (media::DemuxerStream* stream : streams) {

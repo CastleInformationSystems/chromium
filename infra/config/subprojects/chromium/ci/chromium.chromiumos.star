@@ -3,29 +3,39 @@
 # found in the LICENSE file.
 """Definitions of builders in the chromium.chromiumos builder group."""
 
-load("//lib/args.star", "args")
-load("//lib/branches.star", "branches")
-load("//lib/builder_config.star", "builder_config")
-load("//lib/builder_health_indicators.star", "health_spec")
-load("//lib/builders.star", "gardener_rotations", "os", "siso")
-load("//lib/ci.star", "ci")
-load("//lib/consoles.star", "consoles")
-load("//lib/gn_args.star", "gn_args")
-load("//lib/targets.star", "targets")
+load("@chromium-luci//args.star", "args")
+load("@chromium-luci//branches.star", "branches")
+load("@chromium-luci//builder_config.star", "builder_config")
+load("@chromium-luci//builder_health_indicators.star", "health_spec")
+load("@chromium-luci//builders.star", "os")
+load("@chromium-luci//ci.star", "ci")
+load("@chromium-luci//consoles.star", "consoles")
+load("@chromium-luci//gn_args.star", "gn_args")
+load("@chromium-luci//targets.star", "targets")
+load("//lib/ci_constants.star", "ci_constants")
+load("//lib/gardener_rotations.star", "gardener_rotations")
+load("//lib/siso.star", "siso")
 
 ci.defaults.set(
-    executable = ci.DEFAULT_EXECUTABLE,
+    executable = ci_constants.DEFAULT_EXECUTABLE,
     builder_group = "chromium.chromiumos",
     builder_config_settings = builder_config.ci_settings(
         retry_failed_shards = True,
+        # TODO(crbug.com/451296512): VM has become unstable after kernel update,
+        # leading to frequent invalid shards. Retry them while the VM image is
+        # improved.
+        retry_invalid_shards = True,
     ),
-    pool = ci.DEFAULT_POOL,
+    pool = ci_constants.DEFAULT_POOL,
     cores = 8,
     os = os.LINUX_DEFAULT,
     gardener_rotations = gardener_rotations.CHROMIUM,
     tree_closing = True,
-    tree_closing_notifiers = ci.DEFAULT_TREE_CLOSING_NOTIFIERS,
-    execution_timeout = ci.DEFAULT_EXECUTION_TIMEOUT,
+    tree_closing_notifiers = ci_constants.DEFAULT_TREE_CLOSING_NOTIFIERS,
+    execution_timeout = ci_constants.DEFAULT_EXECUTION_TIMEOUT,
+    experiments = {
+        "chromium_tests.resultdb_module": 100,
+    },
     health_spec = health_spec.modified_default({
         "Unhealthy": struct(
             build_time = struct(
@@ -33,10 +43,8 @@ ci.defaults.set(
             ),
         ),
     }),
-    reclient_enabled = False,
-    service_account = ci.DEFAULT_SERVICE_ACCOUNT,
-    shadow_service_account = ci.DEFAULT_SHADOW_SERVICE_ACCOUNT,
-    siso_enabled = True,
+    service_account = ci_constants.DEFAULT_SERVICE_ACCOUNT,
+    shadow_service_account = ci_constants.DEFAULT_SHADOW_SERVICE_ACCOUNT,
     siso_project = siso.project.DEFAULT_TRUSTED,
     siso_remote_jobs = siso.remote_jobs.DEFAULT,
 )
@@ -79,7 +87,6 @@ ci.builder(
                 "amd64-generic",
             ],
         ),
-        build_gs_bucket = "chromium-chromiumos-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -129,7 +136,6 @@ ci.builder(
                 "amd64-generic",
             ],
         ),
-        build_gs_bucket = "chromium-chromiumos-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -188,7 +194,6 @@ ci.builder(
                 "amd64-generic",
             ],
         ),
-        build_gs_bucket = "chromium-chromiumos-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -245,7 +250,6 @@ ci.builder(
             ],
             cros_boards_with_qemu_images = "amd64-generic-vm",
         ),
-        build_gs_bucket = "chromium-chromiumos-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -278,7 +282,7 @@ ci.thin_tester(
     branch_selector = branches.selector.CROS_LTS_BRANCHES,
     description_html = "This is a tester builder for Ash chrome." +
                        " This builder only run gtest.",
-    triggered_by = ["ci/chromeos-amd64-generic-rel"],
+    parent = "ci/chromeos-amd64-generic-rel",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
         gclient_config = builder_config.gclient_config(
@@ -297,7 +301,6 @@ ci.thin_tester(
             ],
             cros_boards_with_qemu_images = "amd64-generic-vm",
         ),
-        build_gs_bucket = "chromium-chromiumos-archive",
     ),
     targets = targets.bundle(
         targets = [
@@ -307,6 +310,7 @@ ci.thin_tester(
         ],
         mixins = [
             "chromeos-generic-vm",
+            "retry_only_failed_tests",
         ],
     ),
     targets_settings = targets.settings(
@@ -331,7 +335,7 @@ ci.thin_tester(
                        " This builder only run tast tests. If you see" +
                        " test failures, please contact ChromeOS gardeners" +
                        " for help.",
-    triggered_by = ["ci/chromeos-amd64-generic-rel"],
+    parent = "ci/chromeos-amd64-generic-rel",
     builder_spec = builder_config.builder_spec(
         execution_mode = builder_config.execution_mode.TEST,
         gclient_config = builder_config.gclient_config(
@@ -350,7 +354,6 @@ ci.thin_tester(
             ],
             cros_boards_with_qemu_images = "amd64-generic-vm",
         ),
-        build_gs_bucket = "chromium-chromiumos-archive",
     ),
     targets = targets.bundle(
         targets = [
@@ -405,7 +408,6 @@ ci.builder(
                 "arm-generic",
             ],
         ),
-        build_gs_bucket = "chromium-chromiumos-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -527,168 +529,6 @@ ci.builder(
 )
 
 ci.builder(
-    name = "chromeos-jacuzzi-rel",
-    branch_selector = branches.selector.CROS_LTS_BRANCHES,
-    description_html = """\
-This builder builds chromium and tests it on the public CrOS image on skylab DUTs.
-""",
-    builder_spec = builder_config.builder_spec(
-        gclient_config = builder_config.gclient_config(
-            config = "chromium",
-            apply_configs = [
-                "chromeos",
-            ],
-        ),
-        chromium_config = builder_config.chromium_config(
-            config = "chromium",
-            apply_configs = [
-                "mb",
-            ],
-            build_config = builder_config.build_config.RELEASE,
-            target_arch = builder_config.target_arch.ARM,
-            target_bits = 32,
-            target_platform = builder_config.target_platform.CHROMEOS,
-            target_cros_boards = [
-                "jacuzzi",
-            ],
-        ),
-        skylab_upload_location = builder_config.skylab_upload_location(
-            # Both CI and try use the same `chromium-skylab-try` bucket.
-            gs_bucket = "chromium-skylab-try",
-            gs_extra = "ash",
-        ),
-    ),
-    builder_config_settings = builder_config.ci_settings(
-        # Disabling shard-level-retry-on-chromium-recipe for skylab builders,
-        # since a failed shard is retried even on CTP, which is more efficient.
-        retry_failed_shards = False,
-    ),
-    gn_args = gn_args.config(
-        configs = [
-            "chromeos_device",
-            "dcheck_off",
-            "include_unwind_tables",
-            "is_skylab",
-            "jacuzzi",
-            "ozone_headless",
-            "remoteexec",
-            "arm64",
-        ],
-    ),
-    targets = targets.bundle(
-        targets = [
-            targets.bundle(
-                targets = [
-                    "chromeos_jacuzzi_rel_skylab_tests",
-                ],
-                mixins = targets.mixin(
-                    skylab = targets.skylab(
-                        cros_board = "jacuzzi",
-                    ),
-                ),
-            ),
-        ],
-        additional_compile_targets = [
-            "chromiumos_preflight",
-        ],
-    ),
-    targets_settings = targets.settings(
-        os_type = targets.os_type.CROS,
-        use_swarming = False,
-    ),
-    # Tast tests should be monitored by CrOS gardeners, not Chromium gardeners.
-    gardener_rotations = args.ignore_default(gardener_rotations.CHROMIUMOS),
-    console_view_entry = consoles.console_view_entry(
-        category = "simple|release",
-        short_name = "jcz",
-    ),
-    main_console_view = "main",
-    contact_team_email = "chromeos-chrome-build@google.com",
-    siso_remote_jobs = siso.remote_jobs.HIGH_JOBS_FOR_CI,
-)
-
-ci.builder(
-    name = "chromeos-octopus-rel",
-    branch_selector = branches.selector.CROS_LTS_BRANCHES,
-    description_html = """\
-This builder builds chromium and tests it on the public CrOS image on skylab DUTs.
-""",
-    builder_spec = builder_config.builder_spec(
-        gclient_config = builder_config.gclient_config(
-            config = "chromium",
-            apply_configs = [
-                "chromeos",
-            ],
-        ),
-        chromium_config = builder_config.chromium_config(
-            config = "chromium",
-            apply_configs = [
-                "mb",
-            ],
-            build_config = builder_config.build_config.RELEASE,
-            target_arch = builder_config.target_arch.INTEL,
-            target_bits = 64,
-            target_platform = builder_config.target_platform.CHROMEOS,
-            target_cros_boards = [
-                "octopus",
-            ],
-        ),
-        skylab_upload_location = builder_config.skylab_upload_location(
-            # Both CI and try use the same `chromium-skylab-try` bucket.
-            gs_bucket = "chromium-skylab-try",
-            gs_extra = "ash",
-        ),
-    ),
-    builder_config_settings = builder_config.ci_settings(
-        # Disabling shard-level-retry-on-chromium-recipe for skylab builders,
-        # since a failed shard is retried even on CTP, which is more efficient.
-        retry_failed_shards = False,
-    ),
-    gn_args = gn_args.config(
-        configs = [
-            "chromeos_device",
-            "dcheck_off",
-            "include_unwind_tables",
-            "is_skylab",
-            "octopus",
-            "ozone_headless",
-            "remoteexec",
-            "x64",
-        ],
-    ),
-    targets = targets.bundle(
-        targets = [
-            targets.bundle(
-                targets = [
-                    "chromeos_octopus_rel_skylab_tests",
-                ],
-                mixins = targets.mixin(
-                    skylab = targets.skylab(
-                        cros_board = "octopus",
-                    ),
-                ),
-            ),
-        ],
-        additional_compile_targets = [
-            "chromiumos_preflight",
-        ],
-    ),
-    targets_settings = targets.settings(
-        os_type = targets.os_type.CROS,
-        use_swarming = False,
-    ),
-    # Tast tests should be monitored by CrOS gardeners, not Chromium gardeners.
-    gardener_rotations = args.ignore_default(gardener_rotations.CHROMIUMOS),
-    console_view_entry = consoles.console_view_entry(
-        category = "simple|release",
-        short_name = "oct",
-    ),
-    main_console_view = "main",
-    contact_team_email = "chromeos-chrome-build@google.com",
-    siso_remote_jobs = siso.remote_jobs.HIGH_JOBS_FOR_CI,
-)
-
-ci.builder(
     name = "linux-chromeos-dbg",
     branch_selector = branches.selector.CROS_BRANCHES,
     builder_spec = builder_config.builder_spec(
@@ -708,7 +548,6 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.CHROMEOS,
         ),
-        build_gs_bucket = "chromium-chromiumos-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -729,9 +568,14 @@ ci.builder(
             "linux-jammy",
         ],
         per_test_modifications = {
+            "angle_unittests": targets.mixin(
+                args = [
+                    "--gtest_filter=-TestSuiteTest.RunFlakyTests:TestSuiteTest.RunMockTests",
+                ],
+            ),
             "browser_tests": targets.mixin(
                 swarming = targets.swarming(
-                    shards = 140,
+                    shards = 160,
                 ),
             ),
             "content_browsertests": targets.mixin(
@@ -741,7 +585,7 @@ ci.builder(
             ),
             "interactive_ui_tests": targets.mixin(
                 swarming = targets.swarming(
-                    shards = 12,
+                    shards = 24,
                 ),
             ),
             "net_unittests": targets.mixin(
@@ -804,7 +648,6 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.CHROMEOS,
         ),
-        build_gs_bucket = "chromium-chromiumos-archive",
     ),
     gn_args = gn_args.config(
         configs = [
@@ -820,6 +663,7 @@ ci.builder(
             "linux_chromeos_rel_cq",
             "linux_chromeos_isolated_scripts",
             "chromeos_annotation_scripts",
+            "gtests_once",
         ],
         additional_compile_targets = [
             "all",
@@ -828,18 +672,20 @@ ci.builder(
             "x86-64",
             "isolate_profile_data",
             "linux-jammy",
+            "retry_only_failed_tests",
         ],
         per_test_modifications = {
+            "absl_hardening_tests": targets.mixin(
+                args = [
+                    "--fail-fast",
+                ],
+            ),
             "angle_unittests": targets.mixin(
                 # crbug.com/41493162: angle_unittests has a high failure rate.
                 # Re-enable cq when the issue is fixed.
                 ci_only = True,
             ),
             "browser_tests": targets.mixin(
-                # Only retry the individual failed tests instead of rerunning entire
-                # shards.
-                # crbug.com/1473501
-                retry_only_failed_tests = True,
                 swarming = targets.swarming(
                     dimensions = {
                         "kvm": "1",
@@ -848,18 +694,11 @@ ci.builder(
                 ),
             ),
             "content_browsertests": targets.mixin(
-                # Only retry the individual failed tests instead of rerunning entire
-                # shards.
-                # crbug.com/1475852
-                retry_only_failed_tests = True,
                 swarming = targets.swarming(
                     shards = 6,
                 ),
             ),
             "interactive_ui_tests": targets.mixin(
-                # Only retry the individual failed tests instead of rerunning entire
-                # shards.
-                retry_only_failed_tests = True,
                 swarming = targets.swarming(
                     shards = 5,
                 ),
@@ -873,9 +712,6 @@ ci.builder(
                 ),
             ),
             "unit_tests": targets.mixin(
-                # Only retry the individual failed tests instead of rerunning entire
-                # shards.
-                retry_only_failed_tests = True,
                 swarming = targets.swarming(
                     shards = 2,
                 ),
@@ -914,7 +750,6 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.CHROMEOS,
         ),
-        build_gs_bucket = "chromium-chromiumos-archive",
     ),
     gn_args = gn_args.config(
         configs = [

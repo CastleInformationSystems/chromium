@@ -55,12 +55,12 @@
 //       virtual void OnBar(MyWidget* w, int x, int y) = 0;
 //     };
 //
-//     void AddObserver(Observer* obs) {
-//       observers_.AddObserver(obs);
+//     void AddObserver(Observer* observer) {
+//       observers_.AddObserver(observer);
 //     }
 //
-//     void RemoveObserver(Observer* obs) {
-//       observers_.RemoveObserver(obs);
+//     void RemoveObserver(Observer* observer) {
+//       observers_.RemoveObserver(observer);
 //     }
 //
 //     void NotifyFoo() {
@@ -70,9 +70,9 @@
 //     void NotifyBar(int x, int y) {
 //       // Use manual iteration when Notify() is not suitable, e.g.
 //       // if passing different args to different observers is needed.
-//       for (Observer& obs : observers_) {
-//         gfx::Point local_point = GetLocalPoint(obs, x, y);
-//         obs.OnBar(this, local_point.x(), local_point.y());
+//       for (Observer& observer : observers_) {
+//         gfx::Point local_point = GetLocalPoint(observer, x, y);
+//         observer.OnBar(this, local_point.x(), local_point.y());
 //       }
 //     }
 //
@@ -96,13 +96,29 @@ enum class ObserverListPolicy {
   EXISTING_ONLY,
 };
 
-// When check_empty is true, assert that the list is empty on destruction.
-// When allow_reentrancy is false, iterating throught the list while already in
-// the iteration loop will result in DCHECK failure.
+// Enumeration of reentrancy policy for ObserverList.
+enum class ObserverListReentrancyPolicy {
+  // Specifies that iterating through the list while already in the iteration
+  // loop is prohibited and results in a check failure.
+  kDisallowReentrancy,
+
+  // Specifies that iterating through the list while already in the iteration
+  // loop is allowed.
+  kAllowReentrancy,
+
+  // Specifies that iterating through the list while already in the iteration
+  // loop is allowed, but this is untriaged.
+  kAllowReentrancyUntriaged,
+};
+
+// When `check_empty` is true, assert that the list is empty on destruction.
+// When `reentrancy` is kDisallowReentrancy, iterating through the list while
+// already in the iteration loop will result in DCHECK failure.
 // TODO(oshima): Change the default to non reentrant. https://crbug.com/812109
 template <class ObserverType,
           bool check_empty = false,
-          bool allow_reentrancy = true,
+          ObserverListReentrancyPolicy reentrancy =
+              ObserverListReentrancyPolicy::kAllowReentrancy,
           class ObserverStorageType = internal::CheckedObserverAdapter>
 class ObserverList {
  public:
@@ -115,7 +131,7 @@ class ObserverList {
   // in headers using a forward-declare of ObserverType.
   using Unchecked = ObserverList<ObserverType,
                                  check_empty,
-                                 allow_reentrancy,
+                                 reentrancy,
                                  internal::UncheckedObserverAdapter<>>;
   // Allow declaring an ObserverList<...>::UncheckedAndDanglingUntriaged that
   // replaces the default ObserverStorageType to use
@@ -126,7 +142,7 @@ class ObserverList {
   using UncheckedAndDanglingUntriaged =
       ObserverList<ObserverType,
                    check_empty,
-                   allow_reentrancy,
+                   reentrancy,
                    internal::UncheckedObserverAdapter<DanglingUntriaged>>;
 
   // Allow declaring an ObserverList<...>::UncheckedAndRawPtrExcluded that
@@ -136,10 +152,11 @@ class ObserverList {
   using UncheckedAndRawPtrExcluded = ObserverList<
       ObserverType,
       check_empty,
-      allow_reentrancy,
+      reentrancy,
       internal::UncheckedObserverAdapter<RawPtrTraits::kEmpty, true>>;
 
   // An iterator class that can be used to access the list of observers.
+  template <bool check_reentrancy = true>
   class Iter {
    public:
     using iterator_category = std::forward_iterator_tag;
@@ -159,7 +176,10 @@ class ObserverList {
       DCHECK(list);
       // TODO(crbug.com/40063488): Turn into CHECK once very prevalent failures
       // are weeded out.
-      DUMP_WILL_BE_CHECK(allow_reentrancy || list_.IsOnlyRemainingNode());
+      DUMP_WILL_BE_CHECK(
+          !check_reentrancy ||
+          reentrancy != ObserverListReentrancyPolicy::kDisallowReentrancy ||
+          list_.IsOnlyRemainingNode());
       // Bind to this sequence when creating the first iterator.
       DCHECK_CALLED_ON_VALID_SEQUENCE(list_->iteration_sequence_checker_);
       EnsureValidIndex();
@@ -201,8 +221,6 @@ class ObserverList {
       return (is_end() && other.is_end()) ||
              (list_.get() == other.list_.get() && index_ == other.index_);
     }
-
-    bool operator!=(const Iter& other) const { return !(*this == other); }
 
     Iter& operator++() {
       if (list_) {
@@ -265,8 +283,8 @@ class ObserverList {
     size_t max_index_;
   };
 
-  using iterator = Iter;
-  using const_iterator = Iter;
+  using iterator = Iter<>;
+  using const_iterator = Iter<>;
   using value_type = ObserverType;
 
   const_iterator begin() const {
@@ -293,44 +311,48 @@ class ObserverList {
     while (!live_iterators_.empty()) {
       live_iterators_.head()->value()->Invalidate();
     }
-    if (check_empty) {
+    if constexpr (check_empty) {
       Compact();
+      // Note that observer stack traces are only available for DCHECK-enabled
+      // builds (use dcheck_always_on=true).
       // TODO(crbug.com/40063488): Turn into a CHECK once very prevalent
       // failures are weeded out.
       DUMP_WILL_BE_CHECK(observers_.empty())
-          << "\n"
-          << GetObserversCreationStackString();
+#if DCHECK_IS_ON()
+          << GetObserversCreationStackString()
+#endif
+          ;
     }
   }
 
   // Add an observer to this list. An observer should not be added to the same
   // list more than once.
   //
-  // Precondition: obs != nullptr
-  // Precondition: !HasObserver(obs)
-  void AddObserver(ObserverType* obs) {
-    DCHECK(obs);
+  // Precondition: observer != nullptr
+  // Precondition: !HasObserver(observer)
+  void AddObserver(ObserverType* observer) {
+    DCHECK(observer);
     // TODO(crbug.com/40063488): Turn this into a CHECK once very prevalent
     // failures are weeded out.
-    if (HasObserver(obs)) {
+    if (HasObserver(observer)) {
       DUMP_WILL_BE_NOTREACHED() << "Observers can only be added once!";
       return;
     }
-    observers_count_++;
-    observers_.emplace_back(ObserverStorageType(obs));
+    ++observers_count_;
+    observers_.emplace_back(ObserverStorageType(observer));
   }
 
   // Removes the given observer from this list. Does nothing if this observer is
   // not in this list.
-  void RemoveObserver(const ObserverType* obs) {
-    DCHECK(obs);
+  void RemoveObserver(const ObserverType* observer) {
+    DCHECK(observer);
     const auto it = std::ranges::find_if(
-        observers_, [obs](const auto& o) { return o.IsEqual(obs); });
+        observers_, [observer](const auto& o) { return o.IsEqual(observer); });
     if (it == observers_.end()) {
       return;
     }
     if (!it->IsMarkedForRemoval()) {
-      observers_count_--;
+      --observers_count_;
     }
     if (live_iterators_.empty()) {
       observers_.erase(it);
@@ -341,15 +363,15 @@ class ObserverList {
   }
 
   // Determine whether a particular observer is in the list.
-  bool HasObserver(const ObserverType* obs) const {
+  bool HasObserver(const ObserverType* observer) const {
     // Client code passing null could be confused by the treatment of observers
     // removed mid-iteration. TODO(crbug.com/40590447): This should
     // probably DCHECK, but some client code currently does pass null.
-    if (obs == nullptr) {
+    if (observer == nullptr) {
       return false;
     }
-    return std::ranges::find_if(observers_, [obs](const auto& o) {
-             return o.IsEqual(obs);
+    return std::ranges::find_if(observers_, [observer](const auto& o) {
+             return o.IsEqual(observer);
            }) != observers_.end();
   }
 
@@ -397,6 +419,30 @@ class ObserverList {
     }
   }
 
+  // Same as `Notify` but doesn't check reentrancy. Use this if it's safe to
+  // call the method reentrantly even if the observer list itself should be
+  // non-reentrant. The observer should be non reentrant.
+  // TODO(40562847): Add static_assert to ensure the reentrancy is
+  // kDisallowReentrancy.
+  template <typename Method, typename... Args>
+    requires std::invocable<Method, ObserverType*, const Args&...>
+  void NotifyAllowReentrancy(Method method, const Args&... args) {
+    for (auto iter = Iter</*check_reentrancy=*/false>(this);
+         iter != Iter</*check_reentrancy=*/false>(); iter++) {
+      std::invoke(method, *iter, args...);
+    }
+  }
+
+  // Same as `NotifyReentrantly` but the reentrancy of the observer method is
+  // not trigaged and needs investigation.
+  // TODO(40562847(): Add static_assert to ensure the reentrancy is
+  // kDisallowReentrancy.
+  template <typename Method, typename... Args>
+    requires std::invocable<Method, ObserverType*, const Args&...>
+  void NotifyAllowReentrancyUntriaged(Method method, const Args&... args) {
+    NotifyAllowReentrancy(method, args...);
+  }
+
  private:
   friend class internal::WeakLinkNode<ObserverList>;
 
@@ -410,9 +456,11 @@ class ObserverList {
                   [](const auto& o) { return o.IsMarkedForRemoval(); });
   }
 
-  std::string GetObserversCreationStackString() const {
 #if DCHECK_IS_ON()
-    std::string result;
+  std::string GetObserversCreationStackString() const
+    requires check_empty
+  {
+    std::string result("\n");
 #if BUILDFLAG(IS_IOS)
     result += "Use go/observer-list-empty to interpret.\n";
 #endif
@@ -421,10 +469,8 @@ class ObserverList {
       result += "\n";
     }
     return result;
-#else
-    return "For observer stack traces, build with `dcheck_always_on=true`.";
-#endif  // DCHECK_IS_ON()
   }
+#endif  // DCHECK_IS_ON()
 
   std::vector<ObserverStorageType> observers_;
 
@@ -438,7 +484,10 @@ class ObserverList {
 };
 
 template <class ObserverType, bool check_empty = false>
-using ReentrantObserverList = ObserverList<ObserverType, check_empty, true>;
+using ReentrantObserverList =
+    ObserverList<ObserverType,
+                 check_empty,
+                 ObserverListReentrancyPolicy::kAllowReentrancy>;
 
 }  // namespace base
 

@@ -62,8 +62,8 @@ class ExtensionRequestReportGeneratorTest : public ::testing::Test {
 
   void SetExtensionSettings(const std::string& settings_string,
                             TestingProfile* profile) {
-    std::optional<base::Value> settings =
-        base::JSONReader::Read(settings_string);
+    std::optional<base::Value> settings = base::JSONReader::Read(
+        settings_string, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
     ASSERT_TRUE(settings.has_value());
     profile->GetTestingPrefService()->SetManagedPref(
         extensions::pref_names::kExtensionManagement,
@@ -109,11 +109,11 @@ class ExtensionRequestReportGeneratorTest : public ::testing::Test {
                        const std::string& pref_name,
                        const std::string& timestamp_name,
                        TestingProfile* profile) {
-    base::Value::Dict id_values;
+    base::DictValue id_values;
     for (const auto& id : ids) {
       id_values.Set(
           id,
-          base::Value::Dict()
+          base::DictValue()
               .Set(timestamp_name,
                    ::base::TimeToValue(
                        base::Time::FromMillisecondsSinceUnixEpoch(kTimeStamp)))

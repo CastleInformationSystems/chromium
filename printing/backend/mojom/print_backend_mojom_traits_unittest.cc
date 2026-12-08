@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,9 +16,17 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/gfx/geometry/size.h"
 
+#if BUILDFLAG(IS_CHROMEOS)
+#include "testing/gmock/include/gmock/gmock.h"
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
 namespace printing {
 
-TEST(PrintBackendMojomTraitsTest, TestSerializeAndDeserializePrinterBasicInfo) {
+#if BUILDFLAG(IS_CHROMEOS)
+using ::testing::UnorderedElementsAreArray;
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
+TEST(PrintBackendMojomTraitsTest, PrinterBasicInfo) {
   static const PrinterBasicInfo kPrinterBasicInfo1(
       /*printer_name=*/"test printer name 1",
       /*display_name=*/"test display name 1",
@@ -45,8 +54,7 @@ TEST(PrintBackendMojomTraitsTest, TestSerializeAndDeserializePrinterBasicInfo) {
   }
 }
 
-TEST(PrintBackendMojomTraitsTest,
-     TestSerializeAndDeserializePrinterBasicInfoEmptyNames) {
+TEST(PrintBackendMojomTraitsTest, PrinterBasicInfoEmptyNames) {
   static const PrinterBasicInfo kPrinterBasicInfoEmptyPrinterName(
       /*printer_name=*/"",
       /*display_name=*/"test display name",
@@ -68,7 +76,7 @@ TEST(PrintBackendMojomTraitsTest,
   }
 }
 
-TEST(PrintBackendMojomTraitsTest, TestSerializeAndDeserializePaper) {
+TEST(PrintBackendMojomTraitsTest, Paper) {
   PrinterSemanticCapsAndDefaults::Papers test_papers = kPapers;
   test_papers.push_back(kPaperCustom);
 
@@ -81,7 +89,7 @@ TEST(PrintBackendMojomTraitsTest, TestSerializeAndDeserializePaper) {
   }
 }
 
-TEST(PrintBackendMojomTraitsTest, TestPaperCtors) {
+TEST(PrintBackendMojomTraitsTest, PaperCtors) {
   // All constructors should be able to generate valid papers.
   constexpr gfx::Size kNonEmptySize(100, 200);
   constexpr gfx::Rect kNonEmptyPrintableArea(kNonEmptySize);
@@ -107,9 +115,29 @@ TEST(PrintBackendMojomTraitsTest, TestPaperCtors) {
       "display_name", "vendor_id", kNonEmptySize, kNonEmptyPrintableArea,
       /*max_height_um=*/200, /*has_borderless_variant=*/true);
   EXPECT_TRUE(mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
+
+#if BUILDFLAG(IS_CHROMEOS)
+  input = PrinterSemanticCapsAndDefaults::Paper(
+      "display_name", "vendor_id", kNonEmptySize, kNonEmptyPrintableArea,
+      /*max_height_um=*/200, /*has_borderless_variant=*/true,
+      /*supported_margins_um=*/PaperMargins(100, 200, 300, 400));
+  EXPECT_TRUE(mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
+
+  input = PrinterSemanticCapsAndDefaults::Paper(
+      "display_name", "vendor_id", kNonEmptySize, kNonEmptyPrintableArea,
+      /*max_height_um=*/200, /*has_borderless_variant=*/true, std::nullopt);
+  EXPECT_TRUE(mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
+
+  input = PrinterSemanticCapsAndDefaults::Paper(
+      "display_name", "vendor_id", kNonEmptySize, kNonEmptyPrintableArea,
+      /*max_height_um=*/200, /*has_borderless_variant=*/true,
+      /*supported_margins_um=*/PaperMargins(100, -200, 300, 400));
+  EXPECT_FALSE(
+      mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
+#endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
-TEST(PrintBackendMojomTraitsTest, TestPaperEmpty) {
+TEST(PrintBackendMojomTraitsTest, PaperEmpty) {
   // Empty Papers should be valid.
   PrinterSemanticCapsAndDefaults::Paper input;
   PrinterSemanticCapsAndDefaults::Paper output;
@@ -118,7 +146,7 @@ TEST(PrintBackendMojomTraitsTest, TestPaperEmpty) {
   EXPECT_EQ(input, output);
 }
 
-TEST(PrintBackendMojomTraitsTest, TestPaperInvalidCustomSize) {
+TEST(PrintBackendMojomTraitsTest, PaperInvalidCustomSize) {
   // The min height is larger than the max height, so it should be invalid.
   PrinterSemanticCapsAndDefaults::Paper input{
       /*display_name=*/"display_name",
@@ -126,15 +154,14 @@ TEST(PrintBackendMojomTraitsTest, TestPaperInvalidCustomSize) {
       /*size_um=*/gfx::Size(4000, 7000),
       /*printable_area_um=*/gfx::Rect(0, 0, 4000, 7000),
       /*max_height_um=*/6000,
-      /*has_borderless_variant=*/true,
-  };
+      /*has_borderless_variant=*/true};
   PrinterSemanticCapsAndDefaults::Paper output;
 
   EXPECT_FALSE(
       mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
 }
 
-TEST(PrintBackendMojomTraitsTest, TestPaperEmptyPrintableArea) {
+TEST(PrintBackendMojomTraitsTest, PaperEmptyPrintableArea) {
   // The printable area is empty, but the other fields are not, so it should be
   // invalid.
   PrinterSemanticCapsAndDefaults::Paper input{
@@ -147,7 +174,7 @@ TEST(PrintBackendMojomTraitsTest, TestPaperEmptyPrintableArea) {
       mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
 }
 
-TEST(PrintBackendMojomTraitsTest, TestPaperPrintableAreaLargerThanSize) {
+TEST(PrintBackendMojomTraitsTest, PaperPrintableAreaLargerThanSize) {
   // The printable area is larger than the size, so it should be invalid.
   PrinterSemanticCapsAndDefaults::Paper input{
       /*display_name=*/"display_name", /*vendor_id=*/"vendor_id",
@@ -159,7 +186,7 @@ TEST(PrintBackendMojomTraitsTest, TestPaperPrintableAreaLargerThanSize) {
       mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
 }
 
-TEST(PrintBackendMojomTraitsTest, TestPaperPrintableAreaLargerThanCustomSize) {
+TEST(PrintBackendMojomTraitsTest, PaperPrintableAreaLargerThanCustomSize) {
   // The printable area is larger than the custom size, so it should be invalid.
   PrinterSemanticCapsAndDefaults::Paper input{
       /*display_name=*/"display_name",
@@ -173,7 +200,7 @@ TEST(PrintBackendMojomTraitsTest, TestPaperPrintableAreaLargerThanCustomSize) {
       mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
 }
 
-TEST(PrintBackendMojomTraitsTest, TestPaperPrintableAreaOutOfBounds) {
+TEST(PrintBackendMojomTraitsTest, PaperPrintableAreaOutOfBounds) {
   // The printable area is out of bounds of the size, so it should be invalid.
   PrinterSemanticCapsAndDefaults::Paper input{
       /*display_name=*/"display_name", /*vendor_id=*/"vendor_id",
@@ -185,7 +212,7 @@ TEST(PrintBackendMojomTraitsTest, TestPaperPrintableAreaOutOfBounds) {
       mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
 }
 
-TEST(PrintBackendMojomTraitsTest, TestPaperNegativePrintableArea) {
+TEST(PrintBackendMojomTraitsTest, PaperNegativePrintableArea) {
   // The printable area has negative x and y values, so it should be invalid.
   PrinterSemanticCapsAndDefaults::Paper input{
       /*display_name=*/"display_name", /*vendor_id=*/"vendor_id",
@@ -198,8 +225,39 @@ TEST(PrintBackendMojomTraitsTest, TestPaperNegativePrintableArea) {
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
-TEST(PrintBackendMojomTraitsTest,
-     TestSerializeAndDeserializeAdvancedCapability) {
+TEST(PrintBackendMojomTraitsTest, ValidMargins) {
+  PrinterSemanticCapsAndDefaults::Paper input{
+      /*display_name=*/"display_name",
+      /*vendor_id=*/"vendor_id",
+      /*size_um=*/gfx::Size(4000, 7000),
+      /*printable_area_um=*/gfx::Rect(10, 10, 3500, 6000),
+      /*max_height_um=*/0,
+      /*has_borderless_variant=*/false,
+      /*supported_margins_um=*/PaperMargins(100, 300, 400, 50)};
+  PrinterSemanticCapsAndDefaults::Paper output;
+
+  EXPECT_TRUE(mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
+}
+
+TEST(PrintBackendMojomTraitsTest, InvalidMargins) {
+  // The printable area is valid, but the margins are invalid, so it should be
+  // invalid. The margins are invalid because content width and the top margins
+  // are negative.
+  PrinterSemanticCapsAndDefaults::Paper input{
+      /*display_name=*/"display_name",
+      /*vendor_id=*/"vendor_id",
+      /*size_um=*/gfx::Size(4000, 7000),
+      /*printable_area_um=*/gfx::Rect(10, 10, 3500, 6000),
+      /*max_height_um=*/0,
+      /*has_borderless_variant=*/false,
+      /*supported_margins_um=*/PaperMargins(-10, 10, 10, 10)};
+  PrinterSemanticCapsAndDefaults::Paper output;
+
+  EXPECT_FALSE(
+      mojo::test::SerializeAndDeserialize<mojom::Paper>(input, output));
+}
+
+TEST(PrintBackendMojomTraitsTest, AdvancedCapability) {
   for (const auto& advanced_capability : kAdvancedCapabilities) {
     AdvancedCapability input = advanced_capability;
     AdvancedCapability output;
@@ -208,13 +266,74 @@ TEST(PrintBackendMojomTraitsTest,
     EXPECT_EQ(advanced_capability, output);
   }
 }
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
 TEST(PrintBackendMojomTraitsTest,
-     TestSerializeAndDeserializePrinterSemanticCapsAndDefaults) {
+     PrinterSemanticCapsAndDefaultsPrintScalingTypes) {
+  // Normal scenario: valid types and default value
+  {
+    PrinterSemanticCapsAndDefaults input =
+        GenerateSamplePrinterSemanticCapsAndDefaults(
+            SampleWithScaleAndPinAndAdvancedCapabilities());
+    PrinterSemanticCapsAndDefaults output;
+    EXPECT_TRUE(mojo::test::SerializeAndDeserialize<
+                mojom::PrinterSemanticCapsAndDefaults>(input, output));
+    EXPECT_THAT(output.print_scaling_types,
+                UnorderedElementsAreArray(kPrintScalingTypes));
+    EXPECT_EQ(kPrintScalingTypeDefault, output.print_scaling_type_default);
+  }
+
+  // Empty print_scaling_types (should be valid)
+  {
+    PrinterSemanticCapsAndDefaults input =
+        GenerateSamplePrinterSemanticCapsAndDefaults(
+            SampleWithScaleAndPinAndAdvancedCapabilities());
+    input.print_scaling_types.clear();
+    PrinterSemanticCapsAndDefaults output;
+    EXPECT_TRUE(mojo::test::SerializeAndDeserialize<
+                mojom::PrinterSemanticCapsAndDefaults>(input, output));
+    EXPECT_TRUE(output.print_scaling_types.empty());
+    EXPECT_EQ(kPrintScalingTypeDefault, output.print_scaling_type_default);
+  }
+
+  // Unknown default type (should be valid)
+  {
+    PrinterSemanticCapsAndDefaults input =
+        GenerateSamplePrinterSemanticCapsAndDefaults(
+            SampleWithScaleAndPinAndAdvancedCapabilities());
+    input.print_scaling_type_default =
+        mojom::PrintScalingType::kUnknownPrintScalingType;
+    PrinterSemanticCapsAndDefaults output;
+    EXPECT_TRUE(mojo::test::SerializeAndDeserialize<
+                mojom::PrinterSemanticCapsAndDefaults>(input, output));
+    EXPECT_THAT(output.print_scaling_types,
+                UnorderedElementsAreArray(kPrintScalingTypes));
+    EXPECT_EQ(mojom::PrintScalingType::kUnknownPrintScalingType,
+              output.print_scaling_type_default);
+  }
+}
+
+TEST(PrintBackendMojomTraitsTest,
+     PrinterSemanticCapsAndDefaultsPrintScalingTypesDuplicate) {
+  // Duplicates in print_scaling_types (should be invalid)
+  PrinterSemanticCapsAndDefaults input =
+      GenerateSamplePrinterSemanticCapsAndDefaults(
+          SampleWithScaleAndPinAndAdvancedCapabilities());
+  input.print_scaling_types = {
+      mojom::PrintScalingType::kAuto,
+      mojom::PrintScalingType::kFit,
+      mojom::PrintScalingType::kAuto,  // Duplicate
+      mojom::PrintScalingType::kNone,
+  };
+  PrinterSemanticCapsAndDefaults output;
+  EXPECT_FALSE(mojo::test::SerializeAndDeserialize<
+               mojom::PrinterSemanticCapsAndDefaults>(input, output));
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
+TEST(PrintBackendMojomTraitsTest, PrinterSemanticCapsAndDefaults) {
   OptionalSampleCapabilities caps;
 #if BUILDFLAG(IS_CHROMEOS)
-  caps = SampleWithPinAndAdvancedCapabilities();
+  caps = SampleWithScaleAndPinAndAdvancedCapabilities();
 #endif  // BUILDFLAG(IS_CHROMEOS)
   PrinterSemanticCapsAndDefaults input =
       GenerateSamplePrinterSemanticCapsAndDefaults(std::move(caps));
@@ -242,11 +361,13 @@ TEST(PrintBackendMojomTraitsTest,
 #if BUILDFLAG(IS_CHROMEOS)
   EXPECT_EQ(kPinSupported, output.pin_supported);
   EXPECT_EQ(kAdvancedCapabilities, output.advanced_capabilities);
+  EXPECT_THAT(output.print_scaling_types,
+              UnorderedElementsAreArray(kPrintScalingTypes));
+  EXPECT_EQ(kPrintScalingTypeDefault, output.print_scaling_type_default);
 #endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
-TEST(PrintBackendMojomTraitsTest,
-     TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsCopiesMax) {
+TEST(PrintBackendMojomTraitsTest, PrinterSemanticCapsAndDefaultsCopiesMax) {
   PrinterSemanticCapsAndDefaults input =
       GenerateSamplePrinterSemanticCapsAndDefaults({});
   PrinterSemanticCapsAndDefaults output;
@@ -258,9 +379,8 @@ TEST(PrintBackendMojomTraitsTest,
                mojom::PrinterSemanticCapsAndDefaults>(input, output));
 }
 
-TEST(
-    PrintBackendMojomTraitsTest,
-    TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsAllowableEmptyArrays) {
+TEST(PrintBackendMojomTraitsTest,
+     PrinterSemanticCapsAndDefaultsAllowableEmptyArrays) {
   PrinterSemanticCapsAndDefaults input =
       GenerateSamplePrinterSemanticCapsAndDefaults({});
   PrinterSemanticCapsAndDefaults output;
@@ -292,8 +412,7 @@ TEST(
 #endif
 }
 
-TEST(PrintBackendMojomTraitsTest,
-     TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsEmptyPapers) {
+TEST(PrintBackendMojomTraitsTest, PrinterSemanticCapsAndDefaultsEmptyPapers) {
   PrinterSemanticCapsAndDefaults input =
       GenerateSamplePrinterSemanticCapsAndDefaults({});
   PrinterSemanticCapsAndDefaults output;
@@ -310,7 +429,7 @@ TEST(PrintBackendMojomTraitsTest,
 }
 
 TEST(PrintBackendMojomTraitsTest,
-     TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsEmptyMediaTypes) {
+     PrinterSemanticCapsAndDefaultsEmptyMediaTypes) {
   PrinterSemanticCapsAndDefaults input =
       GenerateSamplePrinterSemanticCapsAndDefaults({});
   PrinterSemanticCapsAndDefaults output;
@@ -325,9 +444,8 @@ TEST(PrintBackendMojomTraitsTest,
   EXPECT_EQ(kEmptyMediaTypes, output.media_types);
 }
 
-TEST(
-    PrintBackendMojomTraitsTest,
-    TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsNoDuplicatesInArrays) {
+TEST(PrintBackendMojomTraitsTest,
+     PrinterSemanticCapsAndDefaultsNoDuplicatesInArrays) {
   PrinterSemanticCapsAndDefaults input =
       GenerateSamplePrinterSemanticCapsAndDefaults({});
   PrinterSemanticCapsAndDefaults output;
@@ -360,9 +478,8 @@ TEST(
 #endif
 }
 
-TEST(
-    PrintBackendMojomTraitsTest,
-    TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsAllowedDuplicatesInArrays) {
+TEST(PrintBackendMojomTraitsTest,
+     PrinterSemanticCapsAndDefaultsAllowedDuplicatesInArrays) {
   PrinterSemanticCapsAndDefaults input =
       GenerateSamplePrinterSemanticCapsAndDefaults({});
   PrinterSemanticCapsAndDefaults output;
@@ -395,8 +512,7 @@ TEST(
 }
 
 #if BUILDFLAG(IS_WIN)
-TEST(PrintBackendMojomTraitsTest,
-     TestSerializeAndDeserializePageOutputQualityAttribute) {
+TEST(PrintBackendMojomTraitsTest, PageOutputQualityAttribute) {
   PageOutputQualityAttribute input = kPageOutputQualityAttribute1;
   PageOutputQualityAttribute output;
   EXPECT_TRUE(
@@ -406,8 +522,7 @@ TEST(PrintBackendMojomTraitsTest,
   EXPECT_EQ(kPageOutputQualityAttribute1.name, output.name);
 }
 
-TEST(PrintBackendMojomTraitsTest,
-     TestSerializeAndDeserializePageOutputQuality) {
+TEST(PrintBackendMojomTraitsTest, PageOutputQuality) {
   PageOutputQuality input = kPageOutputQuality;
   PageOutputQuality output;
   EXPECT_TRUE(mojo::test::SerializeAndDeserialize<mojom::PageOutputQuality>(
@@ -417,7 +532,7 @@ TEST(PrintBackendMojomTraitsTest,
 }
 
 TEST(PrintBackendMojomTraitsTest,
-     TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsXpsCapabilities) {
+     PrinterSemanticCapsAndDefaultsXpsCapabilities) {
   PrinterSemanticCapsAndDefaults input =
       GenerateSamplePrinterSemanticCapsAndDefaults(
           SampleWithPageOutputQuality());
@@ -431,9 +546,8 @@ TEST(PrintBackendMojomTraitsTest,
             output.page_output_quality->default_quality);
 }
 
-TEST(
-    PrintBackendMojomTraitsTest,
-    TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsAllowableEmptyArraysXpsCapabilities) {
+TEST(PrintBackendMojomTraitsTest,
+     PrinterSemanticCapsAndDefaultsAllowableEmptyArraysXpsCapabilities) {
   const PageOutputQualityAttributes kEmptyQualities;
   PageOutputQuality quality(kEmptyQualities, /*default_quality=*/std::nullopt);
   PrinterSemanticCapsAndDefaults input =
@@ -447,9 +561,8 @@ TEST(
   EXPECT_EQ(kEmptyQualities, output.page_output_quality->qualities);
 }
 
-TEST(
-    PrintBackendMojomTraitsTest,
-    TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsDefaultQualityInArraysXpsCapabilities) {
+TEST(PrintBackendMojomTraitsTest,
+     PrinterSemanticCapsAndDefaultsDefaultQualityInArraysXpsCapabilities) {
   PrinterSemanticCapsAndDefaults input =
       GenerateSamplePrinterSemanticCapsAndDefaults(
           SampleWithPageOutputQuality());
@@ -465,7 +578,7 @@ TEST(
 
 TEST(
     PrintBackendMojomTraitsTest,
-    TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsMissingDefaultQualityInArraysXpsCapabilities) {
+    PrinterSemanticCapsAndDefaultsMissingDefaultQualityInArraysXpsCapabilities) {
   PrinterSemanticCapsAndDefaults input =
       GenerateSamplePrinterSemanticCapsAndDefaults(
           SampleWithPageOutputQuality());
@@ -478,9 +591,8 @@ TEST(
                mojom::PrinterSemanticCapsAndDefaults>(input, output));
 }
 
-TEST(
-    PrintBackendMojomTraitsTest,
-    TestSerializeAndDeserializePrinterSemanticCapsAndDefaultsNoDuplicatesInArraysXpsCapabilities) {
+TEST(PrintBackendMojomTraitsTest,
+     PrinterSemanticCapsAndDefaultsNoDuplicatesInArraysXpsCapabilities) {
   // `kPageOutputQualityAttributePrime` has same display_name and name with
   // `kPageOutputQualityAttribute1`, which is not allowed.
   const PageOutputQualityAttribute kPageOutputQualityAttributePrime(

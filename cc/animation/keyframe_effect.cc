@@ -306,6 +306,17 @@ void KeyframeEffect::PauseKeyframeModel(int keyframe_model_id,
   }
 }
 
+void KeyframeEffect::PauseKeyframeModels(base::TimeDelta time_offset) {
+  for (auto& keyframe_model : keyframe_models()) {
+    keyframe_model->Pause(time_offset);
+  }
+
+  if (has_bound_element_animations()) {
+    animation_->SetNeedsCommit();
+    SetNeedsPushProperties();
+  }
+}
+
 void KeyframeEffect::AbortKeyframeModel(int keyframe_model_id) {
   if (gfx::KeyframeModel* keyframe_model =
           GetKeyframeModelById(keyframe_model_id)) {
@@ -402,13 +413,13 @@ void KeyframeEffect::KeyframeModelAdded() {
 }
 
 bool KeyframeEffect::DispatchAnimationEventToKeyframeModel(
-    const AnimationEvent& event) {
+    const AnimationPlaybackEvent& event) {
   DCHECK(!event.is_impl_only);
   KeyframeModel* keyframe_model = KeyframeModel::ToCcKeyframeModel(
       GetKeyframeModelById(event.uid.model_id));
   bool dispatched = false;
   switch (event.type) {
-    case AnimationEvent::Type::kStarted:
+    case AnimationPlaybackEvent::Type::kStarted:
       if (!keyframe_model) {
         KeyframeModel* replacement = KeyframeModel::ToCcKeyframeModel(
             GetKeyframeModel(event.target_property));
@@ -424,7 +435,7 @@ bool KeyframeEffect::DispatchAnimationEventToKeyframeModel(
       }
       break;
 
-    case AnimationEvent::Type::kFinished:
+    case AnimationPlaybackEvent::Type::kFinished:
       if (keyframe_model) {
         keyframe_model->set_received_finished_event(true);
         dispatched = true;
@@ -437,7 +448,7 @@ bool KeyframeEffect::DispatchAnimationEventToKeyframeModel(
       }
       break;
 
-    case AnimationEvent::Type::kAborted:
+    case AnimationPlaybackEvent::Type::kAborted:
       if (keyframe_model) {
         keyframe_model->SetRunState(gfx::KeyframeModel::ABORTED,
                                     event.monotonic_time);
@@ -448,14 +459,14 @@ bool KeyframeEffect::DispatchAnimationEventToKeyframeModel(
       }
       break;
 
-    case AnimationEvent::Type::kTakeOver:
+    case AnimationPlaybackEvent::Type::kTakeOver:
       // TODO(crbug.com/40655283): Routing TAKEOVER events is broken.
       // We need to purge KeyframeModels marked for deletion on CT.
       SetNeedsPushProperties();
       dispatched = true;
       break;
 
-    case AnimationEvent::Type::kTimeUpdated:
+    case AnimationPlaybackEvent::Type::kTimeUpdated:
       // TIME_UPDATED events are used to synchronize effect time between cc and
       // main thread worklet animations. Keyframe models are not involved in
       // this process.
@@ -961,8 +972,8 @@ void KeyframeEffect::PromoteStartedKeyframeModels(AnimationEvents* events) {
       else
         start_time = last_tick_time_.value_or(base::TimeTicks());
 
-      GenerateEvent(events, *cc_keyframe_model, AnimationEvent::Type::kStarted,
-                    start_time);
+      GenerateEvent(events, *cc_keyframe_model,
+                    AnimationPlaybackEvent::Type::kStarted, start_time);
     }
   }
 }
@@ -978,16 +989,16 @@ void KeyframeEffect::MarkKeyframeModelsForDeletion(
   };
 
   // Non-aborted KeyframeModels are marked for deletion after a corresponding
-  // AnimationEvent::Type::kFinished event is sent or received. This means that
-  // if we don't have an events vector, we must ensure that non-aborted
-  // KeyframeModels have received a finished event before marking them for
-  // deletion.
+  // AnimationPlaybackEvent::Type::kFinished event is sent or received. This
+  // means that if we don't have an events vector, we must ensure that
+  // non-aborted KeyframeModels have received a finished event before marking
+  // them for deletion.
   for (auto& keyframe_model : keyframe_models()) {
     KeyframeModel* cc_keyframe_model =
         KeyframeModel::ToCcKeyframeModel(keyframe_model.get());
     if (cc_keyframe_model->run_state() == gfx::KeyframeModel::ABORTED) {
-      GenerateEvent(events, *cc_keyframe_model, AnimationEvent::Type::kAborted,
-                    monotonic_time);
+      GenerateEvent(events, *cc_keyframe_model,
+                    AnimationPlaybackEvent::Type::kAborted, monotonic_time);
       // If this is the controlling instance or it has already received finish
       // event, keyframe model can be marked for deletion.
       if (!NeedsFinishedEvent(cc_keyframe_model))
@@ -1050,7 +1061,7 @@ void KeyframeEffect::MarkKeyframeModelsForDeletion(
         continue;
 
       GenerateEvent(events, *same_group_keyframe_model,
-                    AnimationEvent::Type::kFinished, monotonic_time);
+                    AnimationPlaybackEvent::Type::kFinished, monotonic_time);
       MarkForDeletion(same_group_keyframe_model);
     }
   }
@@ -1105,7 +1116,7 @@ std::optional<gfx::PointF> KeyframeEffect::ScrollOffsetForAnimation() const {
 
 void KeyframeEffect::GenerateEvent(AnimationEvents* events,
                                    const KeyframeModel& keyframe_model,
-                                   AnimationEvent::Type type,
+                                   AnimationPlaybackEvent::Type type,
                                    base::TimeTicks monotonic_time) {
   // An ungrouped model has been replaced by another model so avoid dispatching
   // any events from it.
@@ -1113,19 +1124,30 @@ void KeyframeEffect::GenerateEvent(AnimationEvents* events,
     return;
   }
 
-  AnimationEvent event(type,
-                       {animation_->animation_timeline()->id(),
-                        animation_->id(), keyframe_model.id()},
-                       keyframe_model.group(), keyframe_model.TargetProperty(),
-                       monotonic_time);
-  event.is_impl_only =
+  // Determine whether the animation is impl-only before proceeding.
+  bool is_impl_only =
       KeyframeModel::ToCcKeyframeModel(&keyframe_model)->is_impl_only();
-  if (!event.is_impl_only) {
-    events->events_.push_back(event);
-    return;
+
+  if (is_impl_only) {
+    // For impl-only animations, create and dispatch the event directly.
+    AnimationPlaybackEvent event(type,
+                                 {animation_->animation_timeline()->id(),
+                                  animation_->id(), keyframe_model.id()},
+                                 keyframe_model.group(),
+                                 keyframe_model.TargetProperty(),
+                                 monotonic_time);
+    event.is_impl_only = true;
+    animation_->DispatchAndDelegateAnimationEvent(event);
+  } else {
+    // For non-impl-only animations, construct the event directly.
+    events->events().emplace_back(AnimationPlaybackEvent(
+        type,
+        AnimationPlaybackEvent::UniqueKeyframeModelId{
+            animation_->animation_timeline()->id(), animation_->id(),
+            keyframe_model.id()},
+        keyframe_model.group(), keyframe_model.TargetProperty(),
+        monotonic_time));
   }
-  // For impl only animations notify delegate directly, do not record the event.
-  animation_->DispatchAndDelegateAnimationEvent(event);
 }
 
 void KeyframeEffect::GenerateTakeoverEventForScrollAnimation(
@@ -1136,21 +1158,26 @@ void KeyframeEffect::GenerateTakeoverEventForScrollAnimation(
   if (!events)
     return;
 
-  AnimationEvent takeover_event(
-      AnimationEvent::Type::kTakeOver,
-      {animation_->animation_timeline()->id(), animation_->id(),
-       keyframe_model.id()},
-      keyframe_model.group(), keyframe_model.TargetProperty(), monotonic_time);
+  // Takeover events are always added to the event list.
+  events->events().emplace_back(AnimationPlaybackEvent(
+      AnimationPlaybackEvent::Type::kTakeOver,
+      AnimationPlaybackEvent::UniqueKeyframeModelId{
+          animation_->animation_timeline()->id(), animation_->id(),
+          keyframe_model.id()},
+      keyframe_model.group(), keyframe_model.TargetProperty(), monotonic_time));
+
+  // Get the event reference just added.
+  auto& takeover_event =
+      std::get<AnimationPlaybackEvent>(events->events().back());
   takeover_event.animation_start_time = keyframe_model.start_time();
   const ScrollOffsetAnimationCurve* scroll_offset_animation_curve =
       ScrollOffsetAnimationCurve::ToScrollOffsetAnimationCurve(
           keyframe_model.curve());
   takeover_event.curve = scroll_offset_animation_curve->Clone();
-  // Notify main thread.
-  events->events_.push_back(takeover_event);
 
-  AnimationEvent finished_event(
-      AnimationEvent::Type::kFinished,
+  // Create and dispatch the finished event.
+  AnimationPlaybackEvent finished_event(
+      AnimationPlaybackEvent::Type::kFinished,
       {animation_->animation_timeline()->id(), animation_->id(),
        keyframe_model.id()},
       keyframe_model.group(), keyframe_model.TargetProperty(), monotonic_time);

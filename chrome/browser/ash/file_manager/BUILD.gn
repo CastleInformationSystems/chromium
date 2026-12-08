@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//build/config/chromeos/ui_mode.gni")
+import("//pdf/features.gni")
 
 assert(is_chromeos)
 
@@ -140,8 +141,6 @@ static_library("file_manager") {
     "//ash/webui/file_manager:constants",
     "//base:i18n",
     "//chrome/app:generated_resources",
-    "//chrome/browser:browser_process",
-    "//chrome/browser/apps/app_service:constants",
     "//chrome/browser/ash/app_list",
     "//chrome/browser/ash/app_list/search",
     "//chrome/browser/ash/arc:arc_util",
@@ -151,7 +150,6 @@ static_library("file_manager") {
     "//chrome/browser/ash/file_manager/virtual_tasks",
     "//chrome/browser/ash/fileapi",
     "//chrome/browser/ash/guest_os/public",
-    "//chrome/browser/ash/login/demo_mode",
     "//chrome/browser/ash/policy/core",
     "//chrome/browser/ash/policy/dlp",
     "//chrome/browser/ash/policy/dlp/dialogs",
@@ -169,8 +167,10 @@ static_library("file_manager") {
     "//chrome/common:non_code_constants",
     "//chrome/common/extensions/api",
     "//chromeos/ash/components/browser_context_helper",
+    "//chromeos/ash/components/demo_mode",
     "//chromeos/ash/components/drivefs",
     "//chromeos/ash/components/file_manager:constants",
+    "//chromeos/ash/components/install_attributes",
     "//chromeos/ash/components/policy",
     "//chromeos/ash/experiences/arc:arc_base_utils",
     "//chromeos/ash/experiences/arc:arc_features",
@@ -179,8 +179,10 @@ static_library("file_manager") {
     "//chromeos/components/disks:prefs",
     "//chromeos/constants",
     "//chromeos/dbus/power",
+    "//components/application_locale_storage",
     "//components/download/public/common:public",
     "//components/pref_registry",
+    "//components/services/app_service",
     "//components/services/app_service/public/cpp:app_types",
     "//components/services/unzip/content",
     "//components/services/unzip/public/mojom",
@@ -216,10 +218,13 @@ static_library("file_manager") {
     "//chrome/browser/ash/file_manager/virtual_tasks",
     "//chrome/browser/ash/fileapi",
     "//chrome/browser/ash/guest_os/public",
-    "//chrome/browser/ash/login/demo_mode",
     "//chrome/browser/ash/policy/dlp",
     "//chrome/browser/ash/smb_client",
   ]
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 static_library("test_support") {
@@ -385,6 +390,10 @@ source_set("unit_tests") {
     "//ui/shell_dialogs",
     "//url",
   ]
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 source_set("browser_tests") {
@@ -428,10 +437,11 @@ source_set("browser_tests") {
     "//build/config/coverage:buildflags",
     "//chrome/browser",
     "//chrome/browser:browser_process",
+    "//chrome/browser:global_features",
     "//chrome/browser/apps/app_service",
     "//chrome/browser/apps/app_service:app_registry_cache_waiter",
-    "//chrome/browser/apps/app_service:constants",
     "//chrome/browser/apps/app_service:test_support",
+    "//chrome/browser/apps/app_service/publishers",
     "//chrome/browser/ash/app_list/search",
     "//chrome/browser/ash/app_list/search/local_image_search",
     "//chrome/browser/ash/arc/fileapi",
@@ -445,6 +455,7 @@ source_set("browser_tests") {
     "//chrome/browser/ash/guest_os",
     "//chrome/browser/ash/guest_os/public",
     "//chrome/browser/ash/login/test:test_support",
+    "//chrome/browser/ash/policy/core:test_support",
     "//chrome/browser/ash/policy/dlp",
     "//chrome/browser/ash/policy/dlp/dialogs",
     "//chrome/browser/ash/policy/dlp/test:test_support",
@@ -459,12 +470,14 @@ source_set("browser_tests") {
     "//chrome/browser/extensions",
     "//chrome/browser/policy:test_support",
     "//chrome/browser/profiles:profile",
-    "//chrome/browser/sync:sync",
+    "//chrome/browser/signin",
+    "//chrome/browser/sync",
     "//chrome/browser/ui",
     "//chrome/browser/ui/ash/cast_config",
     "//chrome/browser/ui/ash/sharesheet",
     "//chrome/browser/ui/ash/system_web_apps",
     "//chrome/browser/ui/views/select_file_dialog_extension",
+    "//chrome/browser/ui/web_applications",
     "//chrome/browser/ui/webui/ash/cloud_upload",
     "//chrome/browser/ui/webui/ash/office_fallback",
     "//chrome/browser/web_applications",
@@ -484,7 +497,9 @@ source_set("browser_tests") {
     "//chromeos/ash/components/drivefs:test_support",
     "//chromeos/ash/components/drivefs/mojom",
     "//chromeos/ash/components/file_manager:constants",
+    "//chromeos/ash/components/policy/device_policy:test_support",
     "//chromeos/ash/components/settings",
+    "//chromeos/ash/components/settings:test_support",
     "//chromeos/ash/components/smbfs",
     "//chromeos/ash/components/smbfs/mojom",
     "//chromeos/ash/experiences/arc:arc_base_utils",
@@ -499,13 +514,17 @@ source_set("browser_tests") {
     "//chromeos/dbus/dlp",
     "//chromeos/dbus/dlp:dlp_proto",
     "//components/account_id",
+    "//components/application_locale_storage",
     "//components/download/public/common:public",
     "//components/drive",
+    "//components/enterprise/connectors/core:cloud_content_scanning",
+    "//components/enterprise/connectors/core:constants",
     "//components/file_access:test_support",
     "//components/keyed_service/core",
     "//components/media_router/browser:test_support",
     "//components/policy/core/common:test_support",
     "//components/prefs",
+    "//components/services/app_service",
     "//components/services/app_service/public/cpp:app_types",
     "//components/services/app_service/public/cpp:instance_update",
     "//components/services/app_service/public/cpp:test_support",
@@ -547,6 +566,14 @@ source_set("browser_tests") {
     "//ui/views",
     "//url",
   ]
+
+  if (enable_pdf) {
+    deps += [ "//pdf:features" ]
+  }
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 if (!is_chromeos_device) {

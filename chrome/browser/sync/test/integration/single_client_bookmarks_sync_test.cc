@@ -37,6 +37,7 @@
 #include "components/browser_sync/browser_sync_switches.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/signin/public/base/signin_prefs.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/sync/base/client_tag_hash.h"
 #include "components/sync/base/command_line_switches.h"
@@ -55,7 +56,6 @@
 #include "components/sync/test/bookmark_entity_builder.h"
 #include "components/sync/test/entity_builder_factory.h"
 #include "components/sync/test/fake_server.h"
-#include "components/sync/test/fake_server_http_post_provider.h"
 #include "components/sync/test/fake_server_verifier.h"
 #include "components/sync/test/test_matchers.h"
 #include "components/sync_bookmarks/bookmark_sync_service.h"
@@ -67,6 +67,7 @@
 #include "content/public/test/test_launcher.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_scale_factor.h"
 
 namespace {
@@ -100,7 +101,11 @@ using bookmarks_helper::SetFavicon;
 using bookmarks_helper::SetTitle;
 using BookmarkGeneration =
     fake_server::BookmarkEntityBuilder::BookmarkGeneration;
+using bookmarks_helper::StoreType;
 using syncer::MatchesDeletionOrigin;
+using syncer::MatchesLocalDataDescription;
+using syncer::MatchesLocalDataItemModel;
+using testing::_;
 using testing::AllOf;
 using testing::Contains;
 using testing::Each;
@@ -116,17 +121,17 @@ using testing::SizeIs;
 // All tests in this file utilize a single profile.
 // TODO(pvalenzuela): Standardize this pattern by moving this constant to
 // SyncTest and using it in all single client tests.
-const int kSingleProfileIndex = 0;
+constexpr int kSingleProfileIndex = 0;
 
 #if !BUILDFLAG(IS_ANDROID)
 // An arbitrary GUID, to be used for injecting the same bookmark entity to the
 // fake server across PRE_MyTest and MyTest.
-const char kBookmarkGuid[] = "e397ed62-9532-4dbf-ae55-200236eba15c";
+constexpr char kBookmarkGuid[] = "e397ed62-9532-4dbf-ae55-200236eba15c";
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 // A title and a URL which are used across PRE_MyTest and MyTest.
-const char16_t kBookmarkTitle[] = u"Title";
-const char kBookmarkPageUrl[] = "http://www.foo.com/";
+constexpr char16_t kBookmarkTitle[] = u"Title";
+constexpr char kBookmarkPageUrl[] = "http://www.foo.com/";
 
 MATCHER(HasUniquePosition, "") {
   return arg.specifics().bookmark().has_unique_position();
@@ -176,114 +181,68 @@ class BookmarksDataTypeErrorChecker : public SingleClientStatusChangeChecker {
   }
 };
 
-class SingleClientBookmarksSyncTest : public SyncTest {
+class SingleClientParameterizedBookmarksSyncTestBase
+    : public SyncTest,
+      public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
-  SingleClientBookmarksSyncTest() : SyncTest(SINGLE_CLIENT) {}
+  SingleClientParameterizedBookmarksSyncTestBase() : SyncTest(SINGLE_CLIENT) {
+    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
+      feature_overrides_.InitAndEnableFeature(
+          syncer::kReplaceSyncPromosWithSignInPromos);
+    } else {
+      // Skip sync-to-signin migration for sync-the-feature tests. This is to
+      // avoid the sync state changing between the PRE_ tests.
+      feature_overrides_.InitAndDisableFeature(
+          switches::kMigrateSyncingUserToSignedIn);
+    }
+  }
+
+  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
+    return GetParam();
+  }
+
+ protected:
+  StoreType GetStoreType() const {
+    return GetSetupSyncMode() == SyncTest::SetupSyncMode::kSyncTransportOnly
+               ? StoreType::kAccountStore
+               : StoreType::kLocalOrSyncableStore;
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_overrides_;
+};
+
+class SingleClientBookmarksSyncTest
+    : public SingleClientParameterizedBookmarksSyncTestBase {
+ public:
+  SingleClientBookmarksSyncTest() = default;
 
   SingleClientBookmarksSyncTest(const SingleClientBookmarksSyncTest&) = delete;
   SingleClientBookmarksSyncTest& operator=(
       const SingleClientBookmarksSyncTest&) = delete;
 
   ~SingleClientBookmarksSyncTest() override = default;
+
+ protected:
+  sync_bookmarks::BookmarkSyncService* GetBookmarkSyncService() const {
+    return GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly
+               ? AccountBookmarkSyncServiceFactory::GetForProfile(
+                     GetProfile(kSingleProfileIndex))
+               : LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(
+                     GetProfile(kSingleProfileIndex));
+  }
 };
 
-class SingleClientBookmarksSyncTestWithEnabledReuploadBookmarks
-    : public SyncTest {
- public:
-  SingleClientBookmarksSyncTestWithEnabledReuploadBookmarks()
-      : SyncTest(SINGLE_CLIENT) {
-    features_override_.InitAndEnableFeature(switches::kSyncReuploadBookmarks);
-  }
+INSTANTIATE_TEST_SUITE_P(,
+                         SingleClientBookmarksSyncTest,
+                         GetSyncTestModes(),
+                         testing::PrintToStringParamName());
 
- private:
-  base::test::ScopedFeatureList features_override_;
-};
-
-class SingleClientBookmarksSyncTestWithDisabledReuploadBookmarks
-    : public SyncTest {
- public:
-  SingleClientBookmarksSyncTestWithDisabledReuploadBookmarks()
-      : SyncTest(SINGLE_CLIENT) {
-    features_override_.InitAndDisableFeature(switches::kSyncReuploadBookmarks);
-  }
-
- private:
-  base::test::ScopedFeatureList features_override_;
-};
-
-class SingleClientBookmarksSyncTestWithEnabledReuploadPreexistingBookmarks
-    : public SingleClientBookmarksSyncTest {
- public:
-  SingleClientBookmarksSyncTestWithEnabledReuploadPreexistingBookmarks() {
-    features_override_.InitWithFeatureState(switches::kSyncReuploadBookmarks,
-                                            !content::IsPreTest());
-  }
-
- private:
-  base::test::ScopedFeatureList features_override_;
-};
-
-class SingleClientBookmarksSyncTestWithEnabledClientTagHashMigration
-    : public SyncTest {
- public:
-  SingleClientBookmarksSyncTestWithEnabledClientTagHashMigration()
-      : SyncTest(SINGLE_CLIENT) {
-    features_override_.InitAndEnableFeature(
-        switches::kSyncMigrateBookmarksWithoutClientTagHash);
-  }
-
- private:
-  base::test::ScopedFeatureList features_override_;
-};
-
-class SingleClientBookmarksThrottlingSyncTest : public SyncTest {
- public:
-  SingleClientBookmarksThrottlingSyncTest() : SyncTest(SINGLE_CLIENT) {}
-
-  void SetUpInProcessBrowserTestFixture() override {
-    SyncTest::SetUpInProcessBrowserTestFixture();
-    create_services_subscription_ =
-        BrowserContextDependencyManager::GetInstance()
-            ->RegisterCreateServicesCallbackForTesting(
-                base::BindRepeating(&SingleClientBookmarksThrottlingSyncTest::
-                                        OnWillCreateBrowserContextServices,
-                                    base::Unretained(this)));
-  }
-
-  void OnWillCreateBrowserContextServices(content::BrowserContext* context) {
-    // Fake DeviceInfoSyncService with its fake bridge for device info to make
-    // sure there are no device info commits interfering with the extended nudge
-    // delay.
-    DeviceInfoSyncServiceFactory::GetInstance()->SetTestingFactory(
-        context, base::BindRepeating(&BuildFakeDeviceInfoSyncService));
-  }
-
-  // Rarely, self notification for nigori interferes with the
-  // DepleteQuotaAndRecover test causing the tested commit to happen too early.
-  bool TestUsesSelfNotifications() override { return false; }
-
-  void SetupBookmarksSync() {
-    // Only enable bookmarks so that sync is not nudged by another data type
-    // (with a shorter delay).
-    ASSERT_TRUE(GetClient(0)->SetupSync(
-        base::BindOnce([](syncer::SyncUserSettings* user_settings) {
-#if BUILDFLAG(IS_CHROMEOS)
-          user_settings->SetSelectedOsTypes(false, {});
-#endif
-          user_settings->SetSelectedTypes(
-              false, {syncer::UserSelectableType::kBookmarks});
-        })));
-  }
-
- private:
-  base::CallbackListSubscription create_services_subscription_;
-};
-
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
-  ASSERT_TRUE(SetupClients());
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, Sanity) {
+  ASSERT_TRUE(SetupSync());
 
   // Starting state:
-  // other_node
+  // other_node/account_other_node
   //    -> top
   //      -> tier1_a
   //        -> http://mail.google.com  "tier1_a_url0"
@@ -291,7 +250,8 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
   //        -> http://www.facebook.com "tier1_a_url2"
   //      -> tier1_b
   //        -> http://www.nhl.com "tier1_b_url0"
-  const BookmarkNode* other_node = GetOtherNode(kSingleProfileIndex);
+  const BookmarkNode* other_node =
+      GetOtherNode(kSingleProfileIndex, GetStoreType());
   const BookmarkNode* top =
       AddFolder(kSingleProfileIndex, other_node, 0, u"top");
   const BookmarkNode* tier1_a =
@@ -311,11 +271,10 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
       AddURL(kSingleProfileIndex, tier1_b, 0, u"tier1_b_url0",
              GURL("http://www.nhl.com"));
 
-  // Setup sync, wait for its completion, and make sure changes were synced.
-  ASSERT_TRUE(SetupSync());
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
   EXPECT_THAT(
       other_node->children(),
@@ -337,7 +296,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
   //  Ultimately we want to end up with the following model; but this test is
   //  more about the journey than the destination.
   //
-  //  bookmark_bar
+  //  bookmark_bar/account_bookmark_bar
   //    -> CNN (www.cnn.com)
   //    -> tier1_a
   //      -> tier1_a_url2 (www.facebook.com)
@@ -345,7 +304,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
   //    -> Porsche (www.porsche.com)
   //    -> Bank of America (www.bankofamerica.com)
   //    -> Wikipedia
-  //  other_node
+  //  other_node/account_other_node
   //    -> top
   //      -> tier1_b
   //        -> Wired News (www.wired.com)
@@ -355,7 +314,8 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
   //            -> Toronto Maple Leafs (mapleleafs.nhl.com)
   //            -> Wynn (www.wynnlasvegas.com)
   //      -> tier1_a_url0
-  const BookmarkNode* bar = GetBookmarkBarNode(kSingleProfileIndex);
+  const BookmarkNode* bar =
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType());
   const BookmarkNode* cnn =
       AddURL(kSingleProfileIndex, bar, 0, u"CNN", GURL("http://www.cnn.com"));
   ASSERT_NE(nullptr, cnn);
@@ -363,9 +323,11 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
 
   // Wait for the bookmark position change to sync.
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
+
   EXPECT_THAT(bar->children(),
               ElementsAre(IsUrlBookmark(u"CNN", GURL("http://www.cnn.com")),
                           IsFolder(u"tier1_a")));
@@ -381,8 +343,9 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
 
   // Wait for the rearranged hierarchy to sync.
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
   EXPECT_THAT(
       bar->children(),
@@ -419,8 +382,9 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
 
   // Wait for the title change to sync.
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
   EXPECT_THAT(
       bar->children(),
@@ -464,8 +428,9 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
 
   // Wait for newly added bookmarks to sync.
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
 
   EXPECT_THAT(
@@ -502,7 +467,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, Sanity) {
                                   GURL("http://www.wynnlasvegas.com"))))))))));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, CommitLocalCreations) {
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, CommitLocalCreations) {
   ASSERT_TRUE(SetupClients());
 
   // Starting state:
@@ -514,7 +479,8 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, CommitLocalCreations) {
   //        -> http://www.facebook.com "tier1_a_url2"
   //      -> tier1_b
   //        -> http://www.nhl.com "tier1_b_url0"
-  const BookmarkNode* other_node = GetOtherNode(kSingleProfileIndex);
+  const BookmarkNode* other_node =
+      GetOtherNode(kSingleProfileIndex, StoreType::kLocalOrSyncableStore);
   const BookmarkNode* top =
       AddFolder(kSingleProfileIndex, other_node, 0, u"top");
   const BookmarkNode* tier1_a =
@@ -539,12 +505,19 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, CommitLocalCreations) {
   EXPECT_TRUE(tier1_b_url0);
   // Setup sync, wait for its completion, and make sure changes were synced.
   ASSERT_TRUE(SetupSync());
+  // Trigger batch upload for transport mode.
+  if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
+    GetSyncService(kSingleProfileIndex)
+        ->TriggerLocalDataMigration({syncer::BOOKMARKS});
+  }
+
   EXPECT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
   EXPECT_THAT(
-      other_node->children(),
+      GetOtherNode(kSingleProfileIndex, GetStoreType())->children(),
       ElementsAre(IsFolder(
           u"top",
           ElementsAre(
@@ -560,7 +533,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, CommitLocalCreations) {
                                                  "http://www.nhl.com/")))))));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, InjectedBookmark) {
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, InjectedBookmark) {
   std::u16string title = u"Montreal Canadiens";
   fake_server::EntityBuilderFactory entity_builder_factory;
   fake_server::BookmarkEntityBuilder bookmark_builder =
@@ -573,7 +546,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, InjectedBookmark) {
   EXPECT_EQ(1u, CountBookmarksWithTitlesMatching(kSingleProfileIndex, title));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        DownloadTwoPre2015BookmarksWithSameItemId) {
   const std::u16string title1 = u"Title1";
   const std::u16string title2 = u"Title2";
@@ -605,7 +578,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   EXPECT_EQ(1u, CountBookmarksWithTitlesMatching(kSingleProfileIndex, title2));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        DownloadLegacyUppercaseGuid2016BookmarksAndCommit) {
   const base::Uuid uuid = base::Uuid::GenerateRandomV4();
   const std::string uppercase_uuid_str =
@@ -633,13 +606,22 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
   // Changing the title should populate the server-side UUID in specifics in
   // lowercase form.
-  ASSERT_EQ(1u, GetBookmarkBarNode(0)->children().size());
-  ASSERT_EQ(title1, GetBookmarkBarNode(0)->children()[0]->GetTitle());
-  SetTitle(kSingleProfileIndex, GetBookmarkBarNode(0)->children().front().get(),
+  ASSERT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
+  ASSERT_EQ(title1, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                        ->children()[0]
+                        ->GetTitle());
+  SetTitle(kSingleProfileIndex,
+           GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+               ->children()
+               .front()
+               .get(),
            title2);
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
 
   // Verify the UUID that was committed to the server.
@@ -654,7 +636,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
             server_bookmarks[0].specifics().bookmark().guid());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        DownloadModernBookmarkCollidingPre2015BookmarkId) {
   const std::u16string title1 = u"Title1";
   const std::u16string title2 = u"Title2";
@@ -689,17 +671,17 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
   ASSERT_TRUE(SetupSync());
 
-  const BookmarkNode* bookmark_bar_node =
-      GetBookmarkBarNode(kSingleProfileIndex);
   // Check only number of bookmarks since any of them may be removed as
   // duplicate.
-  EXPECT_EQ(1u, bookmark_bar_node->children().size());
+  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
 }
 
 // Test that a client doesn't mutate the favicon data in the process
 // of storing the favicon data from sync to the database or in the process
 // of requesting data from the database for sync.
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        SetFaviconHiDPIDifferentCodec) {
   // Set the supported scale factors to 1x and 2x such that
   // BookmarkModel::GetFavicon() requests both 1x and 2x.
@@ -711,7 +693,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   const GURL page_url("http://www.google.com");
   const GURL icon_url("http://www.google.com/favicon.ico");
   const BookmarkNode* bookmark =
-      AddURL(kSingleProfileIndex, u"title", page_url);
+      AddURL(kSingleProfileIndex, u"title", page_url, GetStoreType());
 
   // Simulate receiving a favicon from sync encoded by a different PNG encoder
   // than the one native to the OS. This tests the PNG data is not decoded to
@@ -740,13 +722,13 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
 // Test that a client deletes favicons from sync when they have been removed
 // from the local database.
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, DeleteFaviconFromSync) {
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, DeleteFaviconFromSync) {
   ASSERT_TRUE(SetupSync());
 
   const GURL page_url("http://www.google.com");
   const GURL icon_url("http://www.google.com/favicon.ico");
   const BookmarkNode* bookmark =
-      AddURL(kSingleProfileIndex, u"title", page_url);
+      AddURL(kSingleProfileIndex, u"title", page_url, GetStoreType());
   SetFavicon(0, bookmark, icon_url, CreateFavicon(SK_ColorWHITE),
              bookmarks_helper::FROM_UI);
   ASSERT_TRUE(
@@ -758,34 +740,44 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, DeleteFaviconFromSync) {
 
   ASSERT_TRUE(
       UpdatedProgressMarkerChecker(GetSyncService(kSingleProfileIndex)).Wait());
-  ASSERT_THAT(GetBookmarkBarNode(kSingleProfileIndex)->children(),
-              ElementsAre(IsUrlBookmark(u"title", page_url)));
+  ASSERT_THAT(
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())->children(),
+      ElementsAre(IsUrlBookmark(u"title", page_url)));
 
   CheckHasNoFavicon(kSingleProfileIndex, page_url);
   EXPECT_TRUE(
       GetBookmarkModel(kSingleProfileIndex)->GetFavicon(bookmark).IsEmpty());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, OneFolderRemovedEvent) {
-  ASSERT_TRUE(SetupClients());
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, OneFolderRemovedEvent) {
+  ASSERT_TRUE(SetupSync());
+
   // Starting state:
-  // other_node
+  // other_node/account_other_node
   //    -> folder0
   //      -> http://yahoo.com
   //    -> http://www.cnn.com
-  // bookmark_bar
-
+  // bookmark_bar/account_bookmark_bar
   const BookmarkNode* folder0 = AddFolder(
-      kSingleProfileIndex, GetOtherNode(kSingleProfileIndex), 0, u"folder0");
+      kSingleProfileIndex, GetOtherNode(kSingleProfileIndex, GetStoreType()), 0,
+      u"folder0");
   ASSERT_TRUE(AddURL(kSingleProfileIndex, folder0, 0, u"Yahoo",
                      GURL("http://www.yahoo.com")));
-  ASSERT_TRUE(AddURL(kSingleProfileIndex, GetOtherNode(kSingleProfileIndex), 1,
+  ASSERT_TRUE(AddURL(kSingleProfileIndex,
+                     GetOtherNode(kSingleProfileIndex, GetStoreType()), 1,
                      u"CNN", GURL("http://www.cnn.com")));
 
-  // Set up sync, wait for its completion and verify that changes propagated.
-  ASSERT_TRUE(SetupSync());
-  ASSERT_EQ(2u, GetOtherNode(kSingleProfileIndex)->children().size());
-  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  ASSERT_EQ(
+      2u, GetOtherNode(kSingleProfileIndex, GetStoreType())->children().size());
+  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
+
+  ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
+                  .Wait());
 
   // Remove one folder and wait for sync completion.
   const base::Location kDeletionLocation = FROM_HERE;
@@ -793,12 +785,16 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, OneFolderRemovedEvent) {
       ->Remove(folder0, bookmarks::metrics::BookmarkEditSource::kOther,
                kDeletionLocation);
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
 
-  EXPECT_EQ(1u, GetOtherNode(kSingleProfileIndex)->children().size());
-  EXPECT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  EXPECT_EQ(
+      1u, GetOtherNode(kSingleProfileIndex, GetStoreType())->children().size());
+  EXPECT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
 
   // The folder contained one bookmark inside, so two deletions should have been
   // recorded.
@@ -809,11 +805,11 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, OneFolderRemovedEvent) {
                                        kDeletionLocation))));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        BookmarkAllNodesRemovedEvent) {
-  ASSERT_TRUE(SetupClients());
+  ASSERT_TRUE(SetupSync());
   // Starting state:
-  // other_node
+  // other_node/account_other_node
   //    -> folder0
   //      -> tier1_a
   //        -> http://mail.google.com
@@ -821,14 +817,15 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   //      -> http://news.google.com
   //      -> http://yahoo.com
   //    -> http://www.cnn.com
-  // bookmark_bar
+  // bookmark_bar/account_bookmark_bar
   // -> empty_folder
   // -> folder1
   //    -> http://yahoo.com
   // -> http://gmail.com
 
   const BookmarkNode* folder0 = AddFolder(
-      kSingleProfileIndex, GetOtherNode(kSingleProfileIndex), 0, u"folder0");
+      kSingleProfileIndex, GetOtherNode(kSingleProfileIndex, GetStoreType()), 0,
+      u"folder0");
   const BookmarkNode* tier1_a =
       AddFolder(kSingleProfileIndex, folder0, 0, u"tier1_a");
   ASSERT_TRUE(AddURL(kSingleProfileIndex, folder0, 1, u"News",
@@ -839,32 +836,41 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
                      GURL("http://mail.google.com")));
   ASSERT_TRUE(AddURL(kSingleProfileIndex, tier1_a, 1, u"Google",
                      GURL("http://www.google.com")));
-  ASSERT_TRUE(AddURL(kSingleProfileIndex, GetOtherNode(kSingleProfileIndex), 1,
+  ASSERT_TRUE(AddURL(kSingleProfileIndex,
+                     GetOtherNode(kSingleProfileIndex, GetStoreType()), 1,
                      u"CNN", GURL("http://www.cnn.com")));
 
   ASSERT_TRUE(AddFolder(kSingleProfileIndex,
-                        GetBookmarkBarNode(kSingleProfileIndex), 0,
-                        u"empty_folder"));
-  const BookmarkNode* folder1 =
-      AddFolder(kSingleProfileIndex, GetBookmarkBarNode(kSingleProfileIndex), 1,
-                u"folder1");
+                        GetBookmarkBarNode(kSingleProfileIndex, GetStoreType()),
+                        0, u"empty_folder"));
+  const BookmarkNode* folder1 = AddFolder(
+      kSingleProfileIndex,
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType()), 1, u"folder1");
   ASSERT_TRUE(AddURL(kSingleProfileIndex, folder1, 0, u"Yahoo",
                      GURL("http://www.yahoo.com")));
-  ASSERT_TRUE(AddURL(kSingleProfileIndex, GetBookmarkBarNode(0), 2, u"Gmail",
-                     GURL("http://gmail.com")));
+  ASSERT_TRUE(AddURL(kSingleProfileIndex,
+                     GetBookmarkBarNode(kSingleProfileIndex, GetStoreType()), 2,
+                     u"Gmail", GURL("http://gmail.com")));
 
-  // Set up sync, wait for its completion and verify that changes propagated.
-  ASSERT_TRUE(SetupSync());
-  ASSERT_EQ(2u, GetOtherNode(kSingleProfileIndex)->children().size());
-  ASSERT_EQ(3u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  ASSERT_EQ(
+      2u, GetOtherNode(kSingleProfileIndex, GetStoreType())->children().size());
+  ASSERT_EQ(3u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
+  ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
+                  .Wait());
 
   // Remove all bookmarks and wait for sync completion.
   const base::Location kDeletionLocation = FROM_HERE;
   GetBookmarkModel(kSingleProfileIndex)
       ->RemoveAllUserBookmarks(kDeletionLocation);
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
 
   EXPECT_THAT(
@@ -874,11 +880,14 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
                                        kDeletionLocation))));
 
   // Verify other node has no children now.
-  EXPECT_TRUE(GetOtherNode(kSingleProfileIndex)->children().empty());
-  EXPECT_TRUE(GetBookmarkBarNode(kSingleProfileIndex)->children().empty());
+  EXPECT_TRUE(
+      GetOtherNode(kSingleProfileIndex, GetStoreType())->children().empty());
+  EXPECT_TRUE(GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                  ->children()
+                  .empty());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, DownloadDeletedBookmark) {
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, DownloadDeletedBookmark) {
   std::u16string title = u"Patrick Star";
   fake_server::EntityBuilderFactory entity_builder_factory;
   fake_server::BookmarkEntityBuilder bookmark_builder =
@@ -904,7 +913,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, DownloadDeletedBookmark) {
                   .Wait());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        DownloadModifiedBookmark) {
   std::u16string title = u"Syrup";
   GURL original_url = GURL("https://en.wikipedia.org/?title=Maple_syrup");
@@ -939,7 +948,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   ASSERT_EQ(1u, CountBookmarksWithTitlesMatching(kSingleProfileIndex, title));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, DownloadBookmarkFolder) {
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, DownloadBookmarkFolder) {
   const std::u16string title = u"Title1";
   fake_server::EntityBuilderFactory entity_builder_factory;
   fake_server::BookmarkEntityBuilder bookmark_builder =
@@ -954,7 +963,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, DownloadBookmarkFolder) {
   ASSERT_EQ(1u, CountFoldersWithTitlesMatching(kSingleProfileIndex, title));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        DownloadLegacyBookmarkFolder) {
   const std::u16string title = u"Title1";
   fake_server::EntityBuilderFactory entity_builder_factory;
@@ -977,7 +986,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 // before committing them because historically they were illegal server titles.
 // This test makes sure that this functionality is implemented for backward
 // compatibility with legacy clients.
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ShouldCommitBookmarksWithIllegalServerNames) {
   ASSERT_TRUE(SetupSync());
 
@@ -985,13 +994,14 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   // Create 3 bookmarks under the bookmark bar with illegal titles.
   for (const std::u16string& illegal_title : illegal_titles) {
     ASSERT_TRUE(AddURL(kSingleProfileIndex, illegal_title,
-                       GURL("http://www.google.com")));
+                       GURL("http://www.google.com"), GetStoreType()));
   }
 
   // Wait till all entities are committed.
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
 
   // Collect the titles committed on the server.
@@ -1014,7 +1024,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 // commit because historically they were considered illegal server titles. This
 // test makes sure that this functionality is implemented for backward
 // compatibility with legacy clients.
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ShouldCreateLocalBookmarksWithIllegalServerNames) {
   const std::vector<std::u16string> illegal_titles = {u"", u".", u".."};
 
@@ -1042,10 +1052,26 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
 // Legacy bookmark clients append a blank space to empty titles. This tests that
 // this is respected when merging local and remote hierarchies.
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ShouldTruncateBlanksWhenMatchingTitles) {
   const std::u16string remote_blank_title = u" ";
   const std::u16string local_empty_title;
+
+  ASSERT_TRUE(SetupSync());
+
+  // Create a folder on the client under BookmarkBar with an empty title.
+  const BookmarkNode* node =
+      AddFolder(kSingleProfileIndex,
+                GetBookmarkBarNode(kSingleProfileIndex, GetStoreType()), 0,
+                local_empty_title);
+  ASSERT_TRUE(node);
+  ASSERT_EQ(1u, CountFoldersWithTitlesMatching(kSingleProfileIndex,
+                                               local_empty_title));
+  ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
+                  .Wait());
 
   // Create a folder on the server under BookmarkBar with a title with a blank
   // space.
@@ -1057,17 +1083,6 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
           .SetGeneration(BookmarkGeneration::kValidGuidAndLegacyTitle)
           .BuildFolder());
 
-  ASSERT_TRUE(SetupClients());
-
-  // Create a folder on the client under BookmarkBar with an empty title.
-  const BookmarkNode* node =
-      AddFolder(kSingleProfileIndex, GetBookmarkBarNode(kSingleProfileIndex), 0,
-                local_empty_title);
-  ASSERT_TRUE(node);
-  ASSERT_EQ(1u, CountFoldersWithTitlesMatching(kSingleProfileIndex,
-                                               local_empty_title));
-
-  ASSERT_TRUE(SetupSync());
   // There should be only one bookmark on the client. The remote node should
   // have been merged with the local node and either the local or remote titles
   // is picked.
@@ -1079,7 +1094,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
 // Legacy bookmark clients truncate long titles up to 255 bytes. This tests that
 // this is respected when merging local and remote hierarchies.
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ShouldTruncateLongTitles) {
   const std::u16string remote_truncated_title =
       u"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs"
@@ -1095,22 +1110,27 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
       "ijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzAB"
       "CDEFGHIJKLMNOPQRSTUVWXYZ";
 
+  ASSERT_TRUE(SetupSync());
+  // Create a folder on the client under BookmarkBar with a long title.
+  const BookmarkNode* node =
+      AddFolder(kSingleProfileIndex,
+                GetBookmarkBarNode(kSingleProfileIndex, GetStoreType()), 0,
+                local_full_title);
+  ASSERT_TRUE(node);
+  ASSERT_EQ(1u, CountFoldersWithTitlesMatching(kSingleProfileIndex,
+                                               local_full_title));
+  ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
+                  .Wait());
+
   // Create a folder on the server under BookmarkBar with a truncated title.
   fake_server::EntityBuilderFactory entity_builder_factory;
   fake_server::BookmarkEntityBuilder bookmark_builder =
       entity_builder_factory.NewBookmarkEntityBuilder(remote_truncated_title);
   fake_server_->InjectEntity(bookmark_builder.BuildFolder());
 
-  ASSERT_TRUE(SetupClients());
-  // Create a folder on the client under BookmarkBar with a long title.
-  const BookmarkNode* node =
-      AddFolder(kSingleProfileIndex, GetBookmarkBarNode(kSingleProfileIndex), 0,
-                local_full_title);
-  ASSERT_TRUE(node);
-  ASSERT_EQ(1u, CountFoldersWithTitlesMatching(kSingleProfileIndex,
-                                               local_full_title));
-
-  ASSERT_TRUE(SetupSync());
   // There should be only one bookmark on the client. The remote node should
   // have been merged with the local node and either the local or remote title
   // is picked.
@@ -1120,7 +1140,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
                                                    remote_truncated_title));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        DownloadBookmarkFoldersWithPositions) {
   const std::u16string title0 = u"Folder left";
   const std::u16string title1 = u"Folder middle";
@@ -1150,19 +1170,20 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   EXPECT_EQ(1u, CountFoldersWithTitlesMatching(kSingleProfileIndex, title1));
   EXPECT_EQ(1u, CountFoldersWithTitlesMatching(kSingleProfileIndex, title2));
 
-  const BookmarkNode* bar = GetBookmarkBarNode(kSingleProfileIndex);
+  const BookmarkNode* bar =
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType());
   ASSERT_EQ(3u, bar->children().size());
   EXPECT_EQ(title0, bar->children()[0]->GetTitle());
   EXPECT_EQ(title1, bar->children()[1]->GetTitle());
   EXPECT_EQ(title2, bar->children()[2]->GetTitle());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest, E2E_ONLY(SanitySetup)) {
-  ResetSyncForPrimaryAccount();
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, E2E_ONLY(SanitySetup)) {
+  ASSERT_TRUE(ResetSyncForPrimaryAccount());
   ASSERT_TRUE(SetupSync());
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     SingleClientBookmarksSyncTest,
     RemoveRightAfterAddShouldNotSendCommitRequestsOrTombstones) {
   base::HistogramTester histogram_tester;
@@ -1171,18 +1192,21 @@ IN_PROC_BROWSER_TEST_F(
   // Add a folder and directly remove it.
   ASSERT_NE(nullptr,
             AddFolder(kSingleProfileIndex,
-                      /*parent=*/GetBookmarkBarNode(kSingleProfileIndex),
+                      /*parent=*/
+                      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType()),
                       /*index=*/0, u"folder name"));
   Remove(kSingleProfileIndex,
-         /*parent=*/GetBookmarkBarNode(kSingleProfileIndex), 0);
+         /*parent=*/GetBookmarkBarNode(kSingleProfileIndex, GetStoreType()), 0);
 
   // Add another bookmark to make sure a full sync cycle completion.
-  ASSERT_NE(nullptr, AddURL(kSingleProfileIndex,
-                            /*parent=*/GetOtherNode(kSingleProfileIndex),
-                            /*index=*/0, u"title", GURL("http://www.url.com")));
+  ASSERT_NE(nullptr,
+            AddURL(kSingleProfileIndex,
+                   /*parent=*/GetOtherNode(kSingleProfileIndex, GetStoreType()),
+                   /*index=*/0, u"title", GURL("http://www.url.com")));
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
 
   // There should have been one creation and no deletions.
@@ -1196,7 +1220,7 @@ IN_PROC_BROWSER_TEST_F(
 
 // Android doesn't currently support PRE_ tests, see crbug.com/1117345.
 #if !BUILDFLAG(IS_ANDROID)
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        PRE_PersistProgressMarkerOnRestart) {
   const std::u16string title = u"Title1";
   fake_server::EntityBuilderFactory entity_builder_factory;
@@ -1209,14 +1233,16 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
   base::HistogramTester histogram_tester;
   ASSERT_TRUE(SetupSync());
-  ASSERT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  ASSERT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
 
   EXPECT_NE(0, histogram_tester.GetBucketCount(
                    "Sync.DataTypeEntityChange.BOOKMARK",
                    syncer::DataTypeEntityChange::kRemoteInitialUpdate));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        PersistProgressMarkerOnRestart) {
   const std::u16string title = u"Title1";
   fake_server::EntityBuilderFactory entity_builder_factory;
@@ -1229,16 +1255,21 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
   base::HistogramTester histogram_tester;
   ASSERT_TRUE(SetupClients());
-  ASSERT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  ASSERT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
 
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncSetupCompletion());
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncTransportActive());
 
   // After restart, the last sync cycle snapshot should be empty.
   // Once a sync request happened (e.g. by a poll), that snapshot is populated.
   // We use the following checker to simply wait for an non-empty snapshot.
-  GetSyncService(0)->TriggerRefresh({syncer::BOOKMARKS});
+  GetSyncService(0)->TriggerRefresh(
+      syncer::SyncService::TriggerRefreshSource::kUnknown, {syncer::BOOKMARKS});
   EXPECT_TRUE(UpdatedProgressMarkerChecker(GetSyncService(0)).Wait());
-  ASSERT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  ASSERT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
 
   EXPECT_EQ(0, histogram_tester.GetBucketCount(
                    "Sync.DataTypeEntityChange.BOOKMARK",
@@ -1246,11 +1277,13 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ApplyRemoteCreationWithValidUuid) {
   // Start syncing.
   ASSERT_TRUE(SetupSync());
-  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
 
   // Create a bookmark folder with a valid UUID.
   fake_server::EntityBuilderFactory entity_builder_factory;
@@ -1269,10 +1302,13 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
   // A folder should have been added with the corresponding UUID.
   EXPECT_TRUE(BookmarksUuidChecker(kSingleProfileIndex, uuid).Wait());
-  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
-  EXPECT_EQ(
-      uuid,
-      GetBookmarkBarNode(kSingleProfileIndex)->children()[0].get()->uuid());
+  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
+  EXPECT_EQ(uuid, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                      ->children()[0]
+                      .get()
+                      ->uuid());
   EXPECT_EQ(1, histogram_tester.GetBucketCount("Sync.BookmarkGUIDSource2",
                                                /*kSpecifics=*/0));
 
@@ -1283,11 +1319,13 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
                 .size());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ApplyRemoteCreationWithoutValidGUID) {
   // Start syncing.
   ASSERT_TRUE(SetupSync());
-  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
 
   const base::Uuid originator_client_item_id = base::Uuid::GenerateRandomV4();
   ASSERT_FALSE(ContainsBookmarkNodeWithUuid(kSingleProfileIndex,
@@ -1313,20 +1351,26 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   EXPECT_TRUE(
       BookmarksUuidChecker(kSingleProfileIndex, originator_client_item_id)
           .Wait());
-  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
-  EXPECT_EQ(
-      originator_client_item_id,
-      GetBookmarkBarNode(kSingleProfileIndex)->children()[0].get()->uuid());
+  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
+  EXPECT_EQ(originator_client_item_id,
+            GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                ->children()[0]
+                .get()
+                ->uuid());
 
   EXPECT_EQ(1, histogram_tester.GetBucketCount("Sync.BookmarkGUIDSource2",
                                                /*kValidOCII=*/1));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ApplyRemoteCreationWithoutValidGUIDOrOCII) {
   // Start syncing.
   ASSERT_TRUE(SetupSync());
-  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
 
   GURL url = GURL("http://foo.com");
   const std::string originator_client_item_id = "INVALID OCII";
@@ -1348,7 +1392,9 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
   // A bookmark should have been added with a newly assigned valid GUID.
   EXPECT_TRUE(BookmarksUrlChecker(kSingleProfileIndex, url, 1).Wait());
-  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
   EXPECT_FALSE(ContainsBookmarkNodeWithUuid(
       kSingleProfileIndex,
       base::Uuid::ParseCaseInsensitive(originator_client_item_id)));
@@ -1357,7 +1403,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
                                                /*kInferred=*/3));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        MergeRemoteCreationWithValidUuid) {
   const GURL url = GURL("http://www.foo.com");
   fake_server::EntityBuilderFactory entity_builder_factory;
@@ -1376,13 +1422,13 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
   // Start syncing.
   base::HistogramTester histogram_tester;
-  ASSERT_TRUE(SetupClients());
-  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
   ASSERT_TRUE(SetupSync());
 
   // A bookmark should have been added with the corresponding UUID.
   EXPECT_TRUE(BookmarksUrlChecker(kSingleProfileIndex, url, 1).Wait());
-  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
   EXPECT_TRUE(ContainsBookmarkNodeWithUuid(kSingleProfileIndex, uuid));
 
   EXPECT_EQ(1, histogram_tester.GetBucketCount("Sync.BookmarkGUIDSource2",
@@ -1395,21 +1441,22 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
                                                /*kInferred=*/3));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ShouldStartTrackingRestoredBookmark) {
   ASSERT_TRUE(SetupSync());
 
   BookmarkModel* bookmark_model = GetBookmarkModel(kSingleProfileIndex);
   const BookmarkNode* bookmark_bar_node =
-      GetBookmarkBarNode(kSingleProfileIndex);
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType());
 
   // First add a new bookmark.
   const std::u16string title = u"Title";
   const BookmarkNode* node =
       bookmark_model->AddFolder(bookmark_bar_node, /*index=*/0, title);
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
   const std::vector<sync_pb::SyncEntity> server_bookmarks_before =
       fake_server_->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
@@ -1438,7 +1485,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
             server_bookmarks_before.front().id_string());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        MergeRemoteCreationWithoutValidGUID) {
   const GURL url = GURL("http://www.foo.com");
   const base::Uuid originator_client_item_id = base::Uuid::GenerateRandomV4();
@@ -1458,14 +1505,14 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
   // Start syncing.
   base::HistogramTester histogram_tester;
-  ASSERT_TRUE(SetupClients());
-  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
   ASSERT_TRUE(SetupSync());
 
   // A bookmark should have been added with the originator_client_item_id as the
   // GUID.
   EXPECT_TRUE(BookmarksUrlChecker(kSingleProfileIndex, url, 1).Wait());
-  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
   EXPECT_TRUE(ContainsBookmarkNodeWithUuid(kSingleProfileIndex,
                                            originator_client_item_id));
 
@@ -1480,7 +1527,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
                                                /*kInferred=*/3));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        MergeRemoteCreationWithoutValidGUIDOrOCII) {
   const GURL url = GURL("http://www.foo.com");
   const std::string originator_client_item_id = "INVALID OCII";
@@ -1500,13 +1547,13 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
   // Start syncing.
   base::HistogramTester histogram_tester;
-  ASSERT_TRUE(SetupClients());
-  ASSERT_EQ(0u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
   ASSERT_TRUE(SetupSync());
 
   // A bookmark should have been added with a newly assigned valid GUID.
   EXPECT_TRUE(BookmarksUrlChecker(kSingleProfileIndex, url, 1).Wait());
-  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
+                    ->children()
+                    .size());
   EXPECT_FALSE(ContainsBookmarkNodeWithUuid(
       kSingleProfileIndex,
       base::Uuid::ParseCaseInsensitive(originator_client_item_id)));
@@ -1522,14 +1569,20 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
                                                /*kInferred=*/3));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
-                       MergeRemoteUpdateWithValidGUID) {
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
+                       MergeRemoteInitialUpdateWithValidGUID) {
+  if (GetSetupSyncMode() == SyncTest::SetupSyncMode::kSyncTransportOnly) {
+    GTEST_SKIP() << "Valid only for initial sync merge; irrelevant in "
+                    "transport mode as account storage is empty.";
+  }
   ASSERT_TRUE(SetupClients());
 
   // Create a local bookmark folder.
   const std::u16string title = u"Title1";
   const BookmarkNode* local_folder = AddFolder(
-      kSingleProfileIndex, GetBookmarkBarNode(kSingleProfileIndex), 0, title);
+      kSingleProfileIndex,
+      GetBookmarkBarNode(kSingleProfileIndex, StoreType::kLocalOrSyncableStore),
+      0, title);
   const base::Uuid old_uuid = local_folder->uuid();
   SCOPED_TRACE(std::string("old_uuid=") + old_uuid.AsLowercaseString());
 
@@ -1548,25 +1601,29 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   fake_server_->InjectEntity(std::move(remote_folder));
 
   // Start syncing.
-  ASSERT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  ASSERT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex,
+                                   StoreType::kLocalOrSyncableStore)
+                    ->children()
+                    .size());
   ASSERT_TRUE(SetupSync());
 
   // The folder UUID should have been updated with the corresponding value.
   EXPECT_TRUE(BookmarksUuidChecker(kSingleProfileIndex, new_uuid).Wait());
   EXPECT_FALSE(ContainsBookmarkNodeWithUuid(kSingleProfileIndex, old_uuid));
-  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex)->children().size());
+  EXPECT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex,
+                                   StoreType::kLocalOrSyncableStore)
+                    ->children()
+                    .size());
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     SingleClientBookmarksSyncTest,
     ShouldReportErrorIfIncrementalLocalCreationCrossesMaxCountLimit) {
   ASSERT_TRUE(SetupClients());
 
   // Set a limit of 4 bookmarks. This is to avoid erroring out when the fake
   // server sends an update of size 4.
-  LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(
-      GetProfile(kSingleProfileIndex))
-      ->SetBookmarksLimitForTesting(4);
+  GetBookmarkSyncService()->SetLocalBookmarksLimitForTesting(4);
 
   ASSERT_TRUE(SetupSync());
   ASSERT_FALSE(GetClient(kSingleProfileIndex)
@@ -1575,7 +1632,7 @@ IN_PROC_BROWSER_TEST_F(
 
   // Add 2 new bookmarks to exceed the limit.
   const BookmarkNode* bookmark_bar_node =
-      GetBookmarkBarNode(kSingleProfileIndex);
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType());
 
   const std::u16string kTitle1 = u"title1";
   const std::string kUrl1 = "http://www.url1.com";
@@ -1598,19 +1655,17 @@ IN_PROC_BROWSER_TEST_F(
   ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ShouldReportErrorIfBookmarksCountExceedsLimitOnStartup) {
   ASSERT_TRUE(SetupClients());
 
   // Set a limit of 4 bookmarks. This is to avoid erroring out when the fake
   // server sends an update of size 4.
-  LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(
-      GetProfile(kSingleProfileIndex))
-      ->SetBookmarksLimitForTesting(4);
+  GetBookmarkSyncService()->SetLocalBookmarksLimitForTesting(4);
 
   // Add 2 new bookmarks to exceed the limit.
   const BookmarkNode* bookmark_bar_node =
-      GetBookmarkBarNode(kSingleProfileIndex);
+      GetBookmarkBarNode(kSingleProfileIndex, StoreType::kLocalOrSyncableStore);
 
   const std::u16string kTitle1 = u"title1";
   const std::string kUrl1 = "http://www.url1.com";
@@ -1628,6 +1683,10 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
                    ->service()
                    ->HasAnyModelErrorForTest({syncer::BOOKMARKS}));
   ASSERT_TRUE(SetupSync());
+  if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
+    GetSyncService(kSingleProfileIndex)
+        ->TriggerLocalDataMigration({syncer::BOOKMARKS});
+  }
 
   // We now have 5 local bookmarks(3 permanent + 2 added), which exceeds our
   // limit of 4 bookmarks.
@@ -1639,9 +1698,13 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     SingleClientBookmarksSyncTest,
     ShouldReportErrorIfBookmarksCountExceedsLimitAfterInitialUpdate) {
+  if (GetSetupSyncMode() == SyncTest::SetupSyncMode::kSyncTransportOnly) {
+    GTEST_SKIP() << "Adding bookmarks to the account storage before the "
+                    "initial update is not possible in transport mode.";
+  }
   // Create a bookmark on the server under BookmarkBar with a truncated title.
   const std::u16string kTitle1 = u"title1";
   const std::string kUrl1 = "http://www.url1.com";
@@ -1655,10 +1718,11 @@ IN_PROC_BROWSER_TEST_F(
   // server sends an update of size 5.
   LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(
       GetProfile(kSingleProfileIndex))
-      ->SetBookmarksLimitForTesting(5);
+      ->SetLocalBookmarksLimitForTesting(5);
 
   // Set up 2 preexisting local bookmark under other node.
-  const BookmarkNode* other_node = GetOtherNode(kSingleProfileIndex);
+  const BookmarkNode* other_node =
+      GetOtherNode(kSingleProfileIndex, StoreType::kLocalOrSyncableStore);
 
   const std::u16string kTitle2 = u"title2";
   const std::string kUrl2 = "http://www.url2.com";
@@ -1682,25 +1746,25 @@ IN_PROC_BROWSER_TEST_F(
           .Wait());
   // Note that remote bookmarks being added, even though we error out, is the
   // current behaviour and is not a requirement.
-  EXPECT_THAT(GetBookmarkBarNode(kSingleProfileIndex)->children(),
-              ElementsAre(IsUrlBookmark(kTitle1, GURL(kUrl1))));
+  EXPECT_THAT(
+      GetBookmarkBarNode(kSingleProfileIndex, StoreType::kLocalOrSyncableStore)
+          ->children(),
+      ElementsAre(IsUrlBookmark(kTitle1, GURL(kUrl1))));
   // Bookmarks should be in an error state. Thus excluding it from the
   // CheckForDataTypeFailures() check.
   ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     SingleClientBookmarksSyncTest,
     ShouldReportErrorIfBookmarksCountExceedsLimitAfterIncrementalUpdate) {
-  ASSERT_TRUE(SetupClients());
+  ASSERT_TRUE(SetupSync());
   // Set a limit of 4 bookmarks. This is to avoid erroring out when the fake
   // server sends an update of size 4.
-  LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(
-      GetProfile(kSingleProfileIndex))
-      ->SetBookmarksLimitForTesting(4);
+  GetBookmarkSyncService()->SetLocalBookmarksLimitForTesting(4);
 
-  // Set up a preexisting local bookmark under other node.
-  const BookmarkNode* other_node = GetOtherNode(kSingleProfileIndex);
+  const BookmarkNode* other_node =
+      GetOtherNode(kSingleProfileIndex, GetStoreType());
 
   const std::u16string kTitle1 = u"title1";
   const std::string kUrl1 = "http://www.url1.com";
@@ -1710,7 +1774,6 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_FALSE(GetClient(kSingleProfileIndex)
                    ->service()
                    ->HasAnyModelErrorForTest({syncer::BOOKMARKS}));
-  ASSERT_TRUE(SetupSync());
 
   // Create a bookmark on the server under BookmarkBar.
   const std::u16string kTitle2 = u"title2";
@@ -1725,14 +1788,15 @@ IN_PROC_BROWSER_TEST_F(
           .Wait());
   // Note that remote bookmarks being added, even though we error out, is the
   // current behaviour and is not a requirement.
-  EXPECT_THAT(GetBookmarkBarNode(kSingleProfileIndex)->children(),
-              ElementsAre(IsUrlBookmark(kTitle2, GURL(kUrl2))));
+  EXPECT_THAT(
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())->children(),
+      ElementsAre(IsUrlBookmark(kTitle2, GURL(kUrl2))));
   // Bookmarks should be in an error state. Thus excluding it from the
   // CheckForDataTypeFailures() check.
   ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ShouldReportErrorIfInitialUpdatesCrossMaxCountLimit) {
   // Create two bookmarks on the server under BookmarkBar with a truncated
   // title.
@@ -1750,12 +1814,9 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
           GURL(kUrl2)));
 
   ASSERT_TRUE(SetupClients());
-  // Set a limit of 4 bookmarks. This should result in an error when we get an
-  // update of size 5.
-  LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(
-      GetProfile(kSingleProfileIndex))
-      ->SetBookmarksLimitForTesting(4);
-
+  // Set a limit of 2 bookmarks. This implies a remote limit of 2*2=4.
+  // This should result in an error when we get an update of size 5.
+  GetBookmarkSyncService()->SetLocalBookmarksLimitForTesting(2);
   ASSERT_FALSE(GetClient(kSingleProfileIndex)
                    ->service()
                    ->HasAnyModelErrorForTest({syncer::BOOKMARKS}));
@@ -1765,39 +1826,161 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   EXPECT_TRUE(
       BookmarksDataTypeErrorChecker(GetClient(kSingleProfileIndex)->service())
           .Wait());
-  EXPECT_TRUE(GetBookmarkBarNode(kSingleProfileIndex)->children().empty());
+  if (GetStoreType() == StoreType::kLocalOrSyncableStore) {
+    EXPECT_THAT(
+        GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())->children(),
+        IsEmpty());
+  } else {
+    EXPECT_THAT(GetBookmarkBarNode(kSingleProfileIndex, GetStoreType()),
+                IsNull());
+  }
   // Bookmarks should be in an error state. Thus excluding it from the
   // CheckForDataTypeFailures() check.
   ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
 }
 
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTest,
+    ShouldReportErrorIfInitialUpdatesCrossMaxCountLimitAfterMerge) {
+  // Create two bookmarks on the server under BookmarkBar.
+  fake_server::EntityBuilderFactory entity_builder_factory;
+  const std::u16string kTitle1 = u"title1";
+  const std::string kUrl1 = "http://www.url1.com";
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder(kTitle1).BuildBookmark(
+          GURL(kUrl1)));
+
+  const std::u16string kTitle2 = u"title2";
+  const std::string kUrl2 = "http://www.url2.com";
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder(kTitle2).BuildBookmark(
+          GURL(kUrl2)));
+
+  ASSERT_TRUE(SetupClients());
+  // Set a limit of 4 bookmarks. This implies a remote limit of 2*4=8.
+  // So 5 updates are allowed during merge, but will trigger a local count error
+  // afterwards.
+  GetBookmarkSyncService()->SetLocalBookmarksLimitForTesting(4);
+
+  ASSERT_FALSE(GetClient(kSingleProfileIndex)
+                   ->service()
+                   ->HasAnyModelErrorForTest({syncer::BOOKMARKS}));
+
+  ASSERT_TRUE(SetupSync());
+
+  // Update of size 5 (3 permanent + 2 injected) exceeds the limit of 4.
+  // But it is within the remote limit of 6.
+  // So we expect the merge to happen (bookmarks present), but then an error to
+  // be reported.
+
+  EXPECT_TRUE(
+      BookmarksDataTypeErrorChecker(GetClient(kSingleProfileIndex)->service())
+          .Wait());
+
+  // Bookmarks should be present despite the error.
+  EXPECT_THAT(
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())->children(),
+      SizeIs(2));
+
+  // Bookmarks should be in an error state.
+  ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
+}
+
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTest,
+    PRE_ShouldAllowRecoverIfInitialUpdatesCrossMaxCountLimitAfterMerge) {
+  // Create two bookmarks on the server under BookmarkBar.
+  fake_server::EntityBuilderFactory entity_builder_factory;
+  const std::u16string kTitle1 = u"title1";
+  const std::string kUrl1 = "http://www.url1.com";
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder(kTitle1).BuildBookmark(
+          GURL(kUrl1)));
+
+  const std::u16string kTitle2 = u"title2";
+  const std::string kUrl2 = "http://www.url2.com";
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder(kTitle2).BuildBookmark(
+          GURL(kUrl2)));
+
+  ASSERT_TRUE(SetupClients());
+  // Set a limit of 4 bookmarks. This implies a remote limit of 2*4=8.
+  // So 5 updates are allowed during merge, but will trigger a local count error
+  // afterwards.
+  GetBookmarkSyncService()->SetLocalBookmarksLimitForTesting(4);
+
+  ASSERT_FALSE(GetClient(kSingleProfileIndex)
+                   ->service()
+                   ->HasAnyModelErrorForTest({syncer::BOOKMARKS}));
+
+  ASSERT_TRUE(SetupSync());
+
+  // Update of size 5 (3 permanent + 2 injected) exceeds the limit of 4.
+  // But it is within the remote limit of 8.
+  // So we expect the merge to happen (bookmarks present), but then an error to
+  // be reported.
+
+  EXPECT_TRUE(
+      BookmarksDataTypeErrorChecker(GetClient(kSingleProfileIndex)->service())
+          .Wait());
+
+  // Bookmarks should be present despite the error.
+  const BookmarkNode* bookmark_bar =
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType());
+  EXPECT_THAT(bookmark_bar->children(), SizeIs(2));
+
+  // Delete one bookmark to bring the count below the limit.
+  // Total was 5 (3 permanent + 2 children).
+  // Removing 1 child makes total 4. 4 <= 4.
+  Remove(kSingleProfileIndex, bookmark_bar, /*index=*/0);
+
+  // Bookmarks should be in an error state.
+  ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
+}
+
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTest,
+    ShouldAllowRecoverIfInitialUpdatesCrossMaxCountLimitAfterMerge) {
+  ASSERT_TRUE(SetupClients());
+
+  // Set a limit of 20 bookmarks.
+  GetBookmarkSyncService()->SetLocalBookmarksLimitForTesting(20);
+
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncTransportActive());
+  EXPECT_FALSE(GetClient(kSingleProfileIndex)
+                   ->service()
+                   ->HasAnyModelErrorForTest({syncer::BOOKMARKS}));
+}
+
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
+                       CommitLocalCreationWithClientTag) {
+  ASSERT_TRUE(SetupSync());
+
+  const std::u16string kTitle = u"Title";
+  const BookmarkNode* folder =
+      AddFolder(kSingleProfileIndex,
+                GetOtherNode(kSingleProfileIndex, GetStoreType()), 0, kTitle);
+
+  // Wait until the local bookmark gets committed.
+  ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
+                  {{kTitle, /*url=*/GURL()}},
+                  /*cryptographer=*/nullptr)
+                  .Wait());
+
+  // Verify the client tag hash was committed to the server.
+  std::vector<sync_pb::SyncEntity> server_bookmarks =
+      GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
+  ASSERT_EQ(1u, server_bookmarks.size());
+  EXPECT_EQ(server_bookmarks[0].client_tag_hash(),
+            syncer::ClientTagHash::FromUnhashed(
+                syncer::BOOKMARKS, folder->uuid().AsLowercaseString())
+                .value());
+}
+
 // Android doesn't currently support PRE_ tests, see crbug.com/40200835 or
 // crbug.com/40145099.
 #if !BUILDFLAG(IS_ANDROID)
-IN_PROC_BROWSER_TEST_F(
-    SingleClientBookmarksSyncTestWithDisabledReuploadBookmarks,
-    PRE_ShouldNotReploadUponFaviconLoad) {
-  fake_server::EntityBuilderFactory entity_builder_factory;
-  fake_server::BookmarkEntityBuilder bookmark_builder =
-      entity_builder_factory.NewBookmarkEntityBuilder("Foo Title");
-
-  // Create a legacy bookmark on the server (no |type|, |unique_position| fields
-  // populated). The fact that it's a legacy bookmark means any locally-produced
-  // specifics would be different for this bookmark (new fields like |type|
-  // would be populated).
-  std::unique_ptr<syncer::LoopbackServerEntity> bookmark =
-      bookmark_builder.SetGeneration(BookmarkGeneration::kValidGuidAndFullTitle)
-          .BuildBookmark(GURL(kBookmarkPageUrl));
-  fake_server_->InjectEntity(std::move(bookmark));
-
-  // Start syncing.
-  ASSERT_TRUE(SetupSync());
-  ASSERT_TRUE(
-      BookmarksUrlChecker(kSingleProfileIndex, GURL(kBookmarkPageUrl), 1)
-          .Wait());
-}
-
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        PRE_ShouldUploadUnsyncedEntityAfterRestart) {
   ASSERT_TRUE(SetupSync());
 
@@ -1805,8 +1988,8 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   const std::u16string new_title = u"New Title";
   const GURL icon_url("http://www.google.com/favicon.ico");
 
-  const BookmarkNode* bookmark =
-      AddURL(kSingleProfileIndex, title, GURL(kBookmarkPageUrl));
+  const BookmarkNode* bookmark = AddURL(kSingleProfileIndex, title,
+                                        GURL(kBookmarkPageUrl), GetStoreType());
   SetFavicon(0, bookmark, icon_url, CreateFavicon(SK_ColorWHITE),
              bookmarks_helper::FROM_UI);
 
@@ -1820,12 +2003,12 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
 
   // Mimic the user being offline (until the next restart), to make sure the
   // entity is unsync-ed upon browser startup (next test).
-  fake_server::FakeServerHttpPostProvider::DisableNetwork();
+  DisableNetwork();
 
   SetTitle(kSingleProfileIndex, bookmark, new_title);
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        ShouldUploadUnsyncedEntityAfterRestart) {
   const std::u16string title = u"Title";
   const std::u16string new_title = u"New Title";
@@ -1872,38 +2055,74 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
   EXPECT_TRUE(server_bookmarks.front().specifics().bookmark().has_favicon());
 }
 
-IN_PROC_BROWSER_TEST_F(
-    SingleClientBookmarksSyncTestWithDisabledReuploadBookmarks,
-    ShouldNotReploadUponFaviconLoad) {
-  const GURL url = GURL("http://www.foo.com");
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTest,
+    PRE_ShouldAllowRecoverIfLocalBookmarksDeletedBelowMaxCountLimit) {
+  ASSERT_TRUE(SetupSync());
 
-  base::HistogramTester histogram_tester;
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitEngineInitialization());
+  GetBookmarkSyncService()->SetLocalBookmarksLimitForTesting(4);
 
-  // Make sure the favicon gets loaded.
-  const BookmarkNode* bookmark_node =
-      GetUniqueNodeByURL(kSingleProfileIndex, url);
-  ASSERT_NE(nullptr, bookmark_node);
-  GetBookmarkModel(kSingleProfileIndex)->GetFavicon(bookmark_node);
-  ASSERT_TRUE(BookmarkFaviconLoadedChecker(kSingleProfileIndex, url).Wait());
+  ASSERT_FALSE(GetClient(kSingleProfileIndex)
+                   ->service()
+                   ->HasAnyModelErrorForTest({syncer::BOOKMARKS}));
 
-  // Make sure all local commits make it to the server.
-  ASSERT_TRUE(
-      CommittedAllNudgedChangesChecker(GetSyncService(kSingleProfileIndex))
+  // Add 2 new bookmarks to exceed the limit.
+  const BookmarkNode* bookmark_bar_node =
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType());
+
+  ASSERT_TRUE(AddURL(kSingleProfileIndex,
+                     /*parent=*/bookmark_bar_node, /*index=*/0, u"title0",
+                     GURL("http://www.url0.com")));
+  ASSERT_TRUE(AddURL(kSingleProfileIndex,
+                     /*parent=*/bookmark_bar_node, /*index=*/1, u"title1",
+                     GURL("http://www.url1.com")));
+  EXPECT_TRUE(
+      BookmarksDataTypeErrorChecker(GetClient(kSingleProfileIndex)->service())
           .Wait());
 
-  // Verify that the bookmark hasn't been uploaded (no local updates issued). No
-  // commits are expected despite the fact that the server-side bookmark is a
-  // legacy bookmark without the most recent fields (e.g. GUID), because loading
-  // favicons should not lead to commits unless the favicon itself changed.
-  EXPECT_EQ(0, histogram_tester.GetBucketCount(
-                   "Sync.DataTypeEntityChange.BOOKMARK",
-                   syncer::DataTypeEntityChange::kLocalUpdate));
+  // Delete one bookmark to bring the count below the limit.
+  Remove(kSingleProfileIndex, bookmark_bar_node, /*index=*/0);
+
+  // Bookmarks should be in an error state. Thus excluding it from the
+  // CheckForDataTypeFailures() check.
+  ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
+}
+
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTest,
+    ShouldAllowRecoverIfLocalBookmarksDeletedBelowMaxCountLimit) {
+  ASSERT_TRUE(SetupClients());
+
+  GetBookmarkSyncService()->SetLocalBookmarksLimitForTesting(4);
+
+  ASSERT_TRUE(SetupSync());
+  EXPECT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetActiveDataTypes()
+                  .Has(syncer::BOOKMARKS));
+  EXPECT_FALSE(GetClient(kSingleProfileIndex)
+                   ->service()
+                   ->HasAnyModelErrorForTest({syncer::BOOKMARKS}));
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-IN_PROC_BROWSER_TEST_F(
+class SingleClientBookmarksSyncTestWithEnabledReuploadBookmarks
+    : public SingleClientParameterizedBookmarksSyncTestBase {
+ public:
+  SingleClientBookmarksSyncTestWithEnabledReuploadBookmarks() {
+    features_override_.InitAndEnableFeature(switches::kSyncReuploadBookmarks);
+  }
+
+ private:
+  base::test::ScopedFeatureList features_override_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SingleClientBookmarksSyncTestWithEnabledReuploadBookmarks,
+    GetSyncTestModes(),
+    testing::PrintToStringParamName());
+
+IN_PROC_BROWSER_TEST_P(
     SingleClientBookmarksSyncTestWithEnabledReuploadBookmarks,
     ShouldReuploadBookmarkAfterInitialMerge) {
   ASSERT_TRUE(SetupClients());
@@ -1927,86 +2146,7 @@ IN_PROC_BROWSER_TEST_F(
                   .Wait());
 }
 
-// Android doesn't currently support PRE_ tests, see crbug.com/1117345.
-#if !BUILDFLAG(IS_ANDROID)
-// Initiate reupload after restart when the feature toggle has been just enabled
-// (before restart the entity is in synced state).
-IN_PROC_BROWSER_TEST_F(
-    SingleClientBookmarksSyncTestWithEnabledReuploadPreexistingBookmarks,
-    PRE_ShouldReuploadForOldClients) {
-  ASSERT_TRUE(SetupSync());
-
-  // Make an incremental remote creation of bookmark without |unique_position|.
-  fake_server::EntityBuilderFactory entity_builder_factory;
-  fake_server::BookmarkEntityBuilder bookmark_builder =
-      entity_builder_factory.NewBookmarkEntityBuilder(kBookmarkTitle);
-  std::unique_ptr<syncer::LoopbackServerEntity> remote_folder =
-      bookmark_builder.SetGeneration(BookmarkGeneration::kValidGuidAndFullTitle)
-          .BuildBookmark(GURL(kBookmarkPageUrl));
-
-  fake_server_->InjectEntity(std::move(remote_folder));
-
-  ASSERT_TRUE(BookmarksTitleChecker(kSingleProfileIndex, kBookmarkTitle,
-                                    /*expected_count=*/1)
-                  .Wait());
-}
-
-IN_PROC_BROWSER_TEST_F(
-    SingleClientBookmarksSyncTestWithEnabledReuploadPreexistingBookmarks,
-    ShouldReuploadForOldClients) {
-  // This test checks that the legacy bookmark which was stored locally will
-  // imply reupload to the server when reupload feature is enabled.
-  ASSERT_EQ(
-      1u, GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS).size());
-  ASSERT_FALSE(GetFakeServer()
-                   ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
-                   .front()
-                   .specifics()
-                   .bookmark()
-                   .has_unique_position());
-  // |parent_guid| is used by BookmarkModelMatchesFakeServerChecker. It was
-  // introduced with |unique_position| and both fields should be reuploaded
-  // simultaneously.
-  ASSERT_FALSE(GetFakeServer()
-                   ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
-                   .front()
-                   .specifics()
-                   .bookmark()
-                   .has_parent_guid());
-
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitEngineInitialization());
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncSetupCompletion());
-
-  // Run a sync cycle to trigger bookmarks reupload on browser startup. This is
-  // required since bookmarks get reuploaded only after the latest changes are
-  // downloaded to avoid uploading outdated data.
-  GetSyncService(kSingleProfileIndex)->TriggerRefresh({syncer::BOOKMARKS});
-
-  // Bookmark favicon will be loaded if there are local changes.
-  ASSERT_TRUE(
-      BookmarkFaviconLoadedChecker(kSingleProfileIndex, GURL(kBookmarkPageUrl))
-          .Wait());
-  EXPECT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
-                  .Wait());
-  EXPECT_TRUE(GetFakeServer()
-                  ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
-                  .front()
-                  .specifics()
-                  .bookmark()
-                  .has_unique_position());
-  EXPECT_TRUE(GetFakeServer()
-                  ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
-                  .front()
-                  .specifics()
-                  .bookmark()
-                  .has_parent_guid());
-}
-#endif  // !BUILDFLAG(IS_ANDROID)
-
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     SingleClientBookmarksSyncTestWithEnabledReuploadBookmarks,
     ShouldReuploadBookmarkWithFaviconOnInitialMerge) {
   const GURL kIconUrl("http://www.google.com/favicon.ico");
@@ -2041,8 +2181,9 @@ IN_PROC_BROWSER_TEST_F(
   // model matches the server bookmarks which verifies that the bookmark has
   // been reuploaded.
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
   const std::vector<sync_pb::SyncEntity> server_bookmarks =
       GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
@@ -2056,7 +2197,7 @@ IN_PROC_BROWSER_TEST_F(
                    "Sync.BookmarkEntityReuploadNeeded.OnInitialMerge", true));
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     SingleClientBookmarksSyncTestWithEnabledReuploadBookmarks,
     ShouldReuploadUniquePositionOnIncrementalChange) {
   ASSERT_TRUE(SetupSync());
@@ -2093,10 +2234,11 @@ IN_PROC_BROWSER_TEST_F(
               Contains(Not(HasUniquePosition())).Times(2));
 
   // Add another folder to initiate commit to the server.
-  AddFolder(kSingleProfileIndex, u"Folder 2");
+  AddFolder(kSingleProfileIndex, u"Folder 2", GetStoreType());
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
 
   // All elements must have unique_position now.
@@ -2104,31 +2246,347 @@ IN_PROC_BROWSER_TEST_F(
               Contains(HasUniquePosition()).Times(3));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksSyncTest,
-                       CommitLocalCreationWithClientTag) {
+// Android doesn't currently support PRE_ tests, see crbug.com/40200835 or
+// crbug.com/40145099.
+#if !BUILDFLAG(IS_ANDROID)
+class SingleClientBookmarksSyncTestWithDisabledReuploadBookmarks
+    : public SingleClientParameterizedBookmarksSyncTestBase {
+ public:
+  SingleClientBookmarksSyncTestWithDisabledReuploadBookmarks() {
+    features_override_.InitAndDisableFeature(switches::kSyncReuploadBookmarks);
+  }
+
+ private:
+  base::test::ScopedFeatureList features_override_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SingleClientBookmarksSyncTestWithDisabledReuploadBookmarks,
+    GetSyncTestModes(),
+    testing::PrintToStringParamName());
+
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTestWithDisabledReuploadBookmarks,
+    PRE_ShouldNotReploadUponFaviconLoad) {
+  fake_server::EntityBuilderFactory entity_builder_factory;
+  fake_server::BookmarkEntityBuilder bookmark_builder =
+      entity_builder_factory.NewBookmarkEntityBuilder("Foo Title");
+
+  // Create a legacy bookmark on the server (no |type|, |unique_position| fields
+  // populated). The fact that it's a legacy bookmark means any locally-produced
+  // specifics would be different for this bookmark (new fields like |type|
+  // would be populated).
+  std::unique_ptr<syncer::LoopbackServerEntity> bookmark =
+      bookmark_builder.SetGeneration(BookmarkGeneration::kValidGuidAndFullTitle)
+          .BuildBookmark(GURL(kBookmarkPageUrl));
+  fake_server_->InjectEntity(std::move(bookmark));
+
+  // Start syncing.
   ASSERT_TRUE(SetupSync());
-
-  const std::u16string kTitle = u"Title";
-  const BookmarkNode* folder = AddFolder(
-      kSingleProfileIndex, GetOtherNode(kSingleProfileIndex), 0, kTitle);
-
-  // Wait until the local bookmark gets committed.
-  ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
-                  {{kTitle, /*url=*/GURL()}},
-                  /*cryptographer=*/nullptr)
-                  .Wait());
-
-  // Verify the client tag hash was committed to the server.
-  std::vector<sync_pb::SyncEntity> server_bookmarks =
-      GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
-  ASSERT_EQ(1u, server_bookmarks.size());
-  EXPECT_EQ(server_bookmarks[0].client_tag_hash(),
-            syncer::ClientTagHash::FromUnhashed(
-                syncer::BOOKMARKS, folder->uuid().AsLowercaseString())
-                .value());
+  ASSERT_TRUE(
+      BookmarksUrlChecker(kSingleProfileIndex, GURL(kBookmarkPageUrl), 1)
+          .Wait());
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest, DepleteQuota) {
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTestWithDisabledReuploadBookmarks,
+    ShouldNotReploadUponFaviconLoad) {
+  const GURL url = GURL("http://www.foo.com");
+
+  base::HistogramTester histogram_tester;
+  ASSERT_TRUE(SetupClients());
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitEngineInitialization());
+
+  // Make sure the favicon gets loaded.
+  const BookmarkNode* bookmark_node =
+      GetUniqueNodeByURL(kSingleProfileIndex, url);
+  ASSERT_NE(nullptr, bookmark_node);
+  GetBookmarkModel(kSingleProfileIndex)->GetFavicon(bookmark_node);
+  ASSERT_TRUE(BookmarkFaviconLoadedChecker(kSingleProfileIndex, url).Wait());
+
+  // Make sure all local commits make it to the server.
+  ASSERT_TRUE(
+      CommittedAllNudgedChangesChecker(GetSyncService(kSingleProfileIndex))
+          .Wait());
+
+  // Verify that the bookmark hasn't been uploaded (no local updates issued). No
+  // commits are expected despite the fact that the server-side bookmark is a
+  // legacy bookmark without the most recent fields (e.g. GUID), because loading
+  // favicons should not lead to commits unless the favicon itself changed.
+  EXPECT_EQ(0, histogram_tester.GetBucketCount(
+                   "Sync.DataTypeEntityChange.BOOKMARK",
+                   syncer::DataTypeEntityChange::kLocalUpdate));
+}
+
+class SingleClientBookmarksSyncTestWithEnabledReuploadPreexistingBookmarks
+    : public SingleClientParameterizedBookmarksSyncTestBase {
+ public:
+  SingleClientBookmarksSyncTestWithEnabledReuploadPreexistingBookmarks() {
+    features_override_.InitWithFeatureState(switches::kSyncReuploadBookmarks,
+                                            !content::IsPreTest());
+  }
+
+ private:
+  base::test::ScopedFeatureList features_override_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SingleClientBookmarksSyncTestWithEnabledReuploadPreexistingBookmarks,
+    GetSyncTestModes(),
+    testing::PrintToStringParamName());
+
+// Initiate reupload after restart when the feature toggle has been just enabled
+// (before restart the entity is in synced state).
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTestWithEnabledReuploadPreexistingBookmarks,
+    PRE_ShouldReuploadForOldClients) {
+  ASSERT_TRUE(SetupSync());
+
+  // Make an incremental remote creation of bookmark without |unique_position|.
+  fake_server::EntityBuilderFactory entity_builder_factory;
+  fake_server::BookmarkEntityBuilder bookmark_builder =
+      entity_builder_factory.NewBookmarkEntityBuilder(kBookmarkTitle);
+  std::unique_ptr<syncer::LoopbackServerEntity> remote_folder =
+      bookmark_builder.SetGeneration(BookmarkGeneration::kValidGuidAndFullTitle)
+          .BuildBookmark(GURL(kBookmarkPageUrl));
+
+  fake_server_->InjectEntity(std::move(remote_folder));
+
+  ASSERT_TRUE(BookmarksTitleChecker(kSingleProfileIndex, kBookmarkTitle,
+                                    /*expected_count=*/1)
+                  .Wait());
+}
+
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTestWithEnabledReuploadPreexistingBookmarks,
+    ShouldReuploadForOldClients) {
+  // This test checks that the legacy bookmark which was stored locally will
+  // imply reupload to the server when reupload feature is enabled.
+  ASSERT_EQ(
+      1u, GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS).size());
+  ASSERT_FALSE(GetFakeServer()
+                   ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
+                   .front()
+                   .specifics()
+                   .bookmark()
+                   .has_unique_position());
+  // |parent_guid| is used by BookmarkModelMatchesFakeServerChecker. It was
+  // introduced with |unique_position| and both fields should be reuploaded
+  // simultaneously.
+  ASSERT_FALSE(GetFakeServer()
+                   ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
+                   .front()
+                   .specifics()
+                   .bookmark()
+                   .has_parent_guid());
+
+  ASSERT_TRUE(SetupClients());
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitEngineInitialization());
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncTransportActive());
+
+  // Run a sync cycle to trigger bookmarks reupload on browser startup. This is
+  // required since bookmarks get reuploaded only after the latest changes are
+  // downloaded to avoid uploading outdated data.
+  GetSyncService(kSingleProfileIndex)
+      ->TriggerRefresh(syncer::SyncService::TriggerRefreshSource::kUnknown,
+                       {syncer::BOOKMARKS});
+
+  // Bookmark favicon will be loaded if there are local changes.
+  ASSERT_TRUE(
+      BookmarkFaviconLoadedChecker(kSingleProfileIndex, GURL(kBookmarkPageUrl))
+          .Wait());
+  EXPECT_TRUE(BookmarkModelMatchesFakeServerChecker(
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
+                  .Wait());
+  EXPECT_TRUE(GetFakeServer()
+                  ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
+                  .front()
+                  .specifics()
+                  .bookmark()
+                  .has_unique_position());
+  EXPECT_TRUE(GetFakeServer()
+                  ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
+                  .front()
+                  .specifics()
+                  .bookmark()
+                  .has_parent_guid());
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+class SingleClientBookmarksSyncTestWithEnabledClientTagHashMigration
+    : public SingleClientParameterizedBookmarksSyncTestBase {
+ public:
+  SingleClientBookmarksSyncTestWithEnabledClientTagHashMigration() {
+    features_override_.InitAndEnableFeature(
+        switches::kSyncMigrateBookmarksWithoutClientTagHash);
+  }
+
+ private:
+  base::test::ScopedFeatureList features_override_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SingleClientBookmarksSyncTestWithEnabledClientTagHashMigration,
+    GetSyncTestModes(),
+    testing::PrintToStringParamName());
+
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTestWithEnabledClientTagHashMigration,
+    MigratePreExistingBookmarks) {
+  const base::Uuid kOriginalFolder1Uuid = base::Uuid::GenerateRandomV4();
+  const base::Uuid kOriginalFolder2Uuid = base::Uuid::GenerateRandomV4();
+
+  ASSERT_TRUE(SetupClients());
+
+  fake_server::EntityBuilderFactory entity_builder_factory;
+  fake_server_->InjectEntity(
+      entity_builder_factory
+          .NewBookmarkEntityBuilder("Folder1", kOriginalFolder1Uuid)
+          .SetIndex(0)
+          .BuildFolder());
+  fake_server_->InjectEntity(
+      entity_builder_factory
+          .NewBookmarkEntityBuilder("Folder2", kOriginalFolder2Uuid)
+          .SetIndex(1)
+          .EnableClientTagHash()
+          .BuildFolder());
+
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder("Url1")
+          .SetParentGuid(kOriginalFolder1Uuid)
+          .SetIndex(0)
+          .BuildBookmark(GURL("http://url1.com")));
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder("Url2")
+          .SetParentGuid(kOriginalFolder1Uuid)
+          .SetIndex(1)
+          .BuildBookmark(GURL("http://url2.com")));
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder("Url3")
+          .SetParentGuid(kOriginalFolder1Uuid)
+          .SetIndex(2)
+          .EnableClientTagHash()
+          .BuildBookmark(GURL("http://url3.com")));
+
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder("Url4")
+          .SetParentGuid(kOriginalFolder2Uuid)
+          .SetIndex(0)
+          .BuildBookmark(GURL("http://url4.com")));
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder("Url5")
+          .SetParentGuid(kOriginalFolder2Uuid)
+          .SetIndex(1)
+          .BuildBookmark(GURL("http://url5.com")));
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder("Url6")
+          .SetParentGuid(kOriginalFolder2Uuid)
+          .SetIndex(2)
+          .EnableClientTagHash()
+          .BuildBookmark(GURL("http://url6.com")));
+
+  ASSERT_EQ(
+      8u, GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS).size());
+
+  ASSERT_TRUE(SetupSync());
+  ASSERT_THAT(
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())->children(),
+      ElementsAre(
+          IsFolder(
+              u"Folder1",
+              ElementsAre(IsUrlBookmark(u"Url1", GURL("http://url1.com")),
+                          IsUrlBookmark(u"Url2", GURL("http://url2.com")),
+                          IsUrlBookmark(u"Url3", GURL("http://url3.com")))),
+          IsFolder(
+              u"Folder2",
+              ElementsAre(IsUrlBookmark(u"Url4", GURL("http://url4.com")),
+                          IsUrlBookmark(u"Url5", GURL("http://url5.com")),
+                          IsUrlBookmark(u"Url6", GURL("http://url6.com"))))));
+
+  const std::vector<sync_pb::SyncEntity> server_bookmarks =
+      GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
+  EXPECT_EQ(8u, server_bookmarks.size());
+
+  for (const sync_pb::SyncEntity& entity : server_bookmarks) {
+    // All entities should have adopted a client tag hash.
+    EXPECT_TRUE(entity.has_client_tag_hash())
+        << "for title " << entity.specifics().bookmark().full_title();
+  }
+}
+
+class SingleClientBookmarksThrottlingSyncTest
+    : public SingleClientParameterizedBookmarksSyncTestBase {
+ public:
+  SingleClientBookmarksThrottlingSyncTest() = default;
+
+  void SetUpInProcessBrowserTestFixture() override {
+    SyncTest::SetUpInProcessBrowserTestFixture();
+    create_services_subscription_ =
+        BrowserContextDependencyManager::GetInstance()
+            ->RegisterCreateServicesCallbackForTesting(
+                base::BindRepeating(&SingleClientBookmarksThrottlingSyncTest::
+                                        OnWillCreateBrowserContextServices,
+                                    base::Unretained(this)));
+  }
+
+  void OnWillCreateBrowserContextServices(content::BrowserContext* context) {
+    // Fake DeviceInfoSyncService with its fake bridge for device info to make
+    // sure there are no device info commits interfering with the extended nudge
+    // delay.
+    DeviceInfoSyncServiceFactory::GetInstance()->SetTestingFactory(
+        context, base::BindRepeating(&BuildFakeDeviceInfoSyncService));
+  }
+
+  // Rarely, self notification for nigori interferes with the
+  // DepleteQuotaAndRecover test causing the tested commit to happen too early.
+  bool TestUsesSelfNotifications() override { return false; }
+
+  void SetupBookmarksSync() {
+    // Only enable bookmarks so that sync is not nudged by another data type
+    // (with a shorter delay).
+    if (GetSetupSyncMode() == SetupSyncMode::kSyncTheFeature) {
+      ASSERT_TRUE(
+          GetClient(kSingleProfileIndex)
+              ->SetupSyncWithCustomSettings(
+                  base::BindOnce([](syncer::SyncUserSettings* user_settings) {
+                    user_settings->SetSelectedTypes(
+                        false, {syncer::UserSelectableType::kBookmarks});
+#if BUILDFLAG(IS_CHROMEOS)
+                    user_settings->SetSelectedOsTypes(false, {});
+#else   // BUILDFLAG(IS_CHROMEOS)
+                    user_settings->SetInitialSyncFeatureSetupComplete(
+                        syncer::SyncFirstSetupCompleteSource::
+                            ADVANCED_FLOW_CONFIRM);
+#endif  // BUILDFLAG(IS_CHROMEOS)
+                  })));
+    } else {
+      ASSERT_TRUE(GetClient(kSingleProfileIndex)->SignInPrimaryAccount());
+      ASSERT_TRUE(GetClient(kSingleProfileIndex)->DisableAllSelectableTypes());
+#if BUILDFLAG(IS_CHROMEOS)
+      ASSERT_TRUE(
+          GetClient(kSingleProfileIndex)->DisableAllSelectableOsTypes());
+#endif  // BUILDFLAG(IS_CHROMEOS)
+      ASSERT_TRUE(
+          GetClient(kSingleProfileIndex)
+              ->EnableSelectableType(syncer::UserSelectableType::kBookmarks));
+    }
+  }
+
+ private:
+  base::CallbackListSubscription create_services_subscription_;
+};
+
+INSTANTIATE_TEST_SUITE_P(,
+                         SingleClientBookmarksThrottlingSyncTest,
+                         GetSyncTestModes(),
+                         testing::PrintToStringParamName());
+
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksThrottlingSyncTest, DepleteQuota) {
   ASSERT_TRUE(SetupClients());
 
   // Setup custom quota params: to effectively never refill.
@@ -2138,7 +2596,8 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest, DepleteQuota) {
   GetFakeServer()->SetClientCommand(client_command);
 
   // Add enough bookmarks to deplete quota in the initial cycle.
-  const BookmarkNode* folder = GetOtherNode(kSingleProfileIndex);
+  const BookmarkNode* folder =
+      GetOtherNode(kSingleProfileIndex, StoreType::kLocalOrSyncableStore);
   // The quota is fully depleted in 3 messages. As the default number of
   // entities per message on the client is 25, that requires 25*2+1 entities.
   for (int i = 0; i < (25 * 2 + 1); i++) {
@@ -2149,12 +2608,18 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest, DepleteQuota) {
 
   base::HistogramTester histogram_tester;
   SetupBookmarksSync();
+  // Trigger batch upload for transport mode.
+  if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
+    GetSyncService(kSingleProfileIndex)
+        ->TriggerLocalDataMigration({syncer::BOOKMARKS});
+  }
 
   // All bookmarks get committed in the commit cycle but the quota gets
   // depleted.
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
   EXPECT_EQ(1, histogram_tester.GetBucketCount(
                    "Sync.DataTypeCommitMessageHasDepletedQuota",
@@ -2162,7 +2627,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest, DepleteQuota) {
   // Recovering from depleted quota is tested by another test.
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksThrottlingSyncTest,
                        DepletedQuotaDoesNotStopCommitCycle) {
   ASSERT_TRUE(SetupClients());
 
@@ -2173,7 +2638,8 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
   GetFakeServer()->SetClientCommand(client_command);
 
   // Add enough bookmarks to deplete quota in the initial cycle.
-  const BookmarkNode* folder = GetOtherNode(kSingleProfileIndex);
+  const BookmarkNode* folder =
+      GetOtherNode(kSingleProfileIndex, StoreType::kLocalOrSyncableStore);
   // The quota is fully depleted in 3 messages. As the default number of
   // entities per message on the client is 25, that requires 25*2+1 entities.
   // If the browser commits 100 more entities, this means 4 more commits hit
@@ -2186,19 +2652,25 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
 
   base::HistogramTester histogram_tester;
   SetupBookmarksSync();
+  // Trigger batch upload for transport mode.
+  if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
+    GetSyncService(kSingleProfileIndex)
+        ->TriggerLocalDataMigration({syncer::BOOKMARKS});
+  }
 
   // All bookmarks get committed in the commit cycle despite the quota gets
   // depleted long before all is committed.
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
   EXPECT_EQ(4 + 1, histogram_tester.GetBucketCount(
                        "Sync.DataTypeCommitMessageHasDepletedQuota",
                        DataTypeHistogramValue(syncer::BOOKMARKS)));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksThrottlingSyncTest,
                        DoNotDepleteQuota) {
   ASSERT_TRUE(SetupClients());
 
@@ -2209,7 +2681,8 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
   GetFakeServer()->SetClientCommand(client_command);
 
   // Add not enough bookmarks to deplete quota in the initial cycle.
-  const BookmarkNode* folder = GetOtherNode(kSingleProfileIndex);
+  const BookmarkNode* folder =
+      GetOtherNode(kSingleProfileIndex, StoreType::kLocalOrSyncableStore);
   // The quota is still not fully depleted after 3 messages. As the default
   // number of entities per message on the client is 25, sending 2 messages
   // requires 25+1 entities. One extra message is sent later.
@@ -2220,20 +2693,27 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
   }
 
   SetupBookmarksSync();
+  // Trigger batch upload for transport mode.
+  if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
+    GetSyncService(kSingleProfileIndex)
+        ->TriggerLocalDataMigration({syncer::BOOKMARKS});
+  }
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
 
   base::HistogramTester histogram_tester;
 
   // Adding another entity does again trigger an update (normal nudge delay).
   std::u16string client_title = u"Foo";
-  AddFolder(kSingleProfileIndex, GetOtherNode(kSingleProfileIndex), 0,
-            client_title);
+  AddFolder(kSingleProfileIndex,
+            GetOtherNode(kSingleProfileIndex, GetStoreType()), 0, client_title);
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
 
   // There is no record in the depleted quota histogram.
@@ -2242,7 +2722,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
   histogram_tester.ExpectTotalCount("Sync.DataTypeCommitWithDepletedQuota", 0);
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksThrottlingSyncTest,
                        DepleteQuotaAndRecover) {
   ASSERT_TRUE(SetupClients());
 
@@ -2255,7 +2735,8 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
   GetFakeServer()->SetClientCommand(client_command);
 
   // Add enough bookmarks to deplete quota in the initial cycle.
-  const BookmarkNode* folder = GetOtherNode(kSingleProfileIndex);
+  const BookmarkNode* folder =
+      GetOtherNode(kSingleProfileIndex, StoreType::kLocalOrSyncableStore);
   // The quota is fully depleted in 3 messages. As the default number of
   // entities per message on the client is 25, that requires 25*2+1 entities.
   for (int i = 0; i < (25 * 2 + 1); i++) {
@@ -2267,10 +2748,16 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
   {
     base::HistogramTester histogram_tester;
     SetupBookmarksSync();
+    // Trigger batch upload for transport mode.
+    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
+      GetSyncService(kSingleProfileIndex)
+          ->TriggerLocalDataMigration({syncer::BOOKMARKS});
+    }
 
     ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                    kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                    GetFakeServer())
+                    GetBookmarkModel(kSingleProfileIndex),
+                    GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                    GetStoreType())
                     .Wait());
     // The quota should *just* be depleted now.
     EXPECT_EQ(1, histogram_tester.GetBucketCount(
@@ -2281,10 +2768,12 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
   // Need to send another bookmark in the next cycle. As the current cycle
   // determines the next nudge delay. Thus, only now the next commit is
   // scheduled in 3s from now.
-  AddFolder(kSingleProfileIndex, GetOtherNode(kSingleProfileIndex), 0, u"Foo");
+  AddFolder(kSingleProfileIndex,
+            GetOtherNode(kSingleProfileIndex, GetStoreType()), 0, u"Foo");
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
                   .Wait());
 
   {
@@ -2293,14 +2782,15 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
     // Adding another bookmark does not trigger an immediate commit: The
     // bookmarks data type is out of quota, so gets a long nudge delay.
     base::TimeTicks time = base::TimeTicks::Now();
-    AddFolder(kSingleProfileIndex, GetOtherNode(kSingleProfileIndex), 0,
-              u"Bar");
+    AddFolder(kSingleProfileIndex,
+              GetOtherNode(kSingleProfileIndex, GetStoreType()), 0, u"Bar");
 
     // Since the extra nudge delay is only two seconds, it still manages to
     // commit before test timeout.
     ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                    kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                    GetFakeServer())
+                    GetBookmarkModel(kSingleProfileIndex),
+                    GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                    GetStoreType())
                     .Wait());
     // Check that it takes at least one second, that should be robust enough to
     // not flake.
@@ -2319,10 +2809,9 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksThrottlingSyncTest,
 // On ChromeOS, Sync-the-feature gets started automatically once a primary
 // account is signed in and the transport mode is not a thing.
 #if !BUILDFLAG(IS_CHROMEOS)
-class SingleClientBookmarksWithAccountStorageSyncTest
-    : public SingleClientBookmarksSyncTest {
+class SingleClientBookmarksWithAccountStorageSyncTest : public SyncTest {
  public:
-  SingleClientBookmarksWithAccountStorageSyncTest() = default;
+  SingleClientBookmarksWithAccountStorageSyncTest() : SyncTest(SINGLE_CLIENT) {}
 
   SingleClientBookmarksWithAccountStorageSyncTest(
       const SingleClientBookmarksWithAccountStorageSyncTest&) = delete;
@@ -2330,6 +2819,11 @@ class SingleClientBookmarksWithAccountStorageSyncTest
       const SingleClientBookmarksWithAccountStorageSyncTest&) = delete;
 
   ~SingleClientBookmarksWithAccountStorageSyncTest() override = default;
+
+  // Bookmarks account storage is only supported with sync-transport-only.
+  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
+    return SetupSyncMode::kSyncTransportOnly;
+  }
 
  private:
   base::test::ScopedFeatureList features_override_{
@@ -2360,7 +2854,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
 
   // Setup a primary account, but don't actually enable Sync-the-feature (so
   // that Sync will start in transport mode).
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->SignInPrimaryAccount());
+  ASSERT_TRUE(SetupSync());
   // Note: Depending on the state of feature flags (specifically
   // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
   // selected by default.
@@ -2424,7 +2918,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
 
   // Setup a primary account, but don't actually enable Sync-the-feature (so
   // that Sync will start in transport mode).
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->SignInPrimaryAccount());
+  ASSERT_TRUE(SetupSync());
   // Note: Depending on the state of feature flags (specifically
   // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
   // selected by default.
@@ -2475,13 +2969,375 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
               ElementsAre(IsFolder(kInitiallyAccountTitle)));
 }
 
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
+                       ShouldReturnLocalDataDescriptions) {
+  ASSERT_TRUE(SetupClients());
+
+  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
+
+  // Create the following structure while the user is signed out:
+  // bookmark_bar
+  //   l1_folder
+  //     l2_folder
+  //       l3_url
+  //     l2_url
+  //   l1_url
+  const bookmarks::BookmarkNode* l1_folder = model->AddFolder(
+      /*parent=*/model->bookmark_bar_node(), /*index=*/0, u"l1_folder");
+  const bookmarks::BookmarkNode* l2_folder =
+      model->AddFolder(/*parent=*/l1_folder, /*index=*/0, u"l2_folder");
+  model->AddURL(/*parent=*/l2_folder, /*index=*/0, u"l3_url",
+                GURL("http://l3.com/"));
+  model->AddURL(/*parent=*/l1_folder, /*index=*/1, u"l2_url",
+                GURL("http://l2.com/"));
+  const bookmarks::BookmarkNode* l1_bookmark =
+      model->AddURL(/*parent=*/model->bookmark_bar_node(),
+                    /*index=*/1, u"l1_url", GURL("http://l1.com/"));
+
+  // Setup a primary account, but don't actually enable Sync-the-feature (so
+  // that Sync will start in transport mode).
+  ASSERT_TRUE(SetupSync());
+  // Note: Depending on the state of feature flags (specifically
+  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
+  // selected by default.
+  GetSyncService(kSingleProfileIndex)
+      ->GetUserSettings()
+      ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncTransportActive());
+  ASSERT_FALSE(GetSyncService(kSingleProfileIndex)->IsSyncFeatureEnabled());
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetUserSettings()
+                  ->GetSelectedTypes()
+                  .Has(syncer::UserSelectableType::kBookmarks));
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetActiveDataTypes()
+                  .Has(syncer::BOOKMARKS));
+
+  ASSERT_THAT(
+      model->bookmark_bar_node()->children(),
+      ElementsAre(
+          IsFolder(
+              u"l1_folder",
+              ElementsAre(IsFolder(u"l2_folder",
+                                   ElementsAre(IsUrlBookmark(
+                                       u"l3_url", GURL("http://l3.com/")))),
+                          IsUrlBookmark(u"l2_url", GURL("http://l2.com/")))),
+          IsUrlBookmark(u"l1_url", GURL("http://l1.com/"))));
+
+  EXPECT_THAT(
+      GetClient(kSingleProfileIndex)
+          ->GetLocalDataDescriptionAndWait(syncer::BOOKMARKS),
+      MatchesLocalDataDescription(
+          syncer::DataType::BOOKMARKS,
+          // The full list includes only the top-level items. The bookmark count
+          // includes the URLs in the subtree (but not the folder).
+          ElementsAre(
+              MatchesLocalDataItemModel(
+                  l1_folder->id(), syncer::LocalDataItemModel::FolderIcon(),
+                  "l1_folder", _),
+              MatchesLocalDataItemModel(l1_bookmark->id(),
+                                        syncer::LocalDataItemModel::PageUrlIcon(
+                                            GURL("http://l1.com/")),
+                                        /*title=*/"l1_url",
+                                        /*subtitle=*/IsEmpty())),
+          /*item_count=*/3u,
+          /*domains=*/ElementsAre("l1.com", "l2.com", "l3.com"),
+          /*domain_count=*/3u));
+}
+
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
+                       ShouldBatchUploadAllEntries) {
+  const std::u16string kTitle1 = u"Title1";
+  const GURL kUrl1("http://url1.com/");
+  const std::u16string kTitle2 = u"Title2";
+  const GURL kUrl2("http://url2.com/");
+
+  ASSERT_TRUE(SetupClients());
+
+  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
+
+  model->AddURL(/*parent=*/model->bookmark_bar_node(),
+                /*index=*/0, kTitle1, kUrl1);
+  model->AddURL(/*parent=*/model->bookmark_bar_node(),
+                /*index=*/1, kTitle2, kUrl2);
+
+  ASSERT_THAT(model->account_bookmark_bar_node(), IsNull());
+
+  // Setup a primary account, but don't actually enable Sync-the-feature (so
+  // that Sync will start in transport mode).
+  ASSERT_TRUE(SetupSync());
+  // Note: Depending on the state of feature flags (specifically
+  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
+  // selected by default.
+  GetSyncService(kSingleProfileIndex)
+      ->GetUserSettings()
+      ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncTransportActive());
+  ASSERT_FALSE(GetSyncService(kSingleProfileIndex)->IsSyncFeatureEnabled());
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetUserSettings()
+                  ->GetSelectedTypes()
+                  .Has(syncer::UserSelectableType::kBookmarks));
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetActiveDataTypes()
+                  .Has(syncer::BOOKMARKS));
+
+  ASSERT_THAT(model->bookmark_bar_node()->children(),
+              ElementsAre(IsUrlBookmark(kTitle1, kUrl1),
+                          IsUrlBookmark(kTitle2, kUrl2)));
+  ASSERT_THAT(model->account_bookmark_bar_node(), NotNull());
+  ASSERT_THAT(GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS),
+              IsEmpty());
+
+  GetSyncService(kSingleProfileIndex)
+      ->TriggerLocalDataMigration({syncer::BOOKMARKS});
+
+  EXPECT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
+                  {{kTitle1, kUrl1}, {kTitle2, kUrl2}},
+                  /*cryptographer=*/nullptr)
+                  .Wait());
+  EXPECT_THAT(model->account_bookmark_bar_node()->children(),
+              ElementsAre(IsUrlBookmark(kTitle1, kUrl1),
+                          IsUrlBookmark(kTitle2, kUrl2)));
+  EXPECT_THAT(model->bookmark_bar_node()->children(), IsEmpty());
+}
+
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
+                       ShouldBatchUploadSomeEntries) {
+  const std::u16string kTitle1 = u"Title1";
+  const GURL kUrl1("http://url1.com/");
+  const std::u16string kTitle2 = u"Title2";
+  const GURL kUrl2("http://url2.com/");
+
+  ASSERT_TRUE(SetupClients());
+
+  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
+
+  const bookmarks::BookmarkNode* bookmark1 =
+      model->AddURL(/*parent=*/model->bookmark_bar_node(),
+                    /*index=*/0, kTitle1, kUrl1);
+  model->AddURL(/*parent=*/model->bookmark_bar_node(),
+                /*index=*/1, kTitle2, kUrl2);
+
+  ASSERT_THAT(model->account_bookmark_bar_node(), IsNull());
+
+  // Setup a primary account, but don't actually enable Sync-the-feature (so
+  // that Sync will start in transport mode).
+  ASSERT_TRUE(SetupSync());
+  // Note: Depending on the state of feature flags (specifically
+  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
+  // selected by default.
+  GetSyncService(kSingleProfileIndex)
+      ->GetUserSettings()
+      ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncTransportActive());
+  ASSERT_FALSE(GetSyncService(kSingleProfileIndex)->IsSyncFeatureEnabled());
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetUserSettings()
+                  ->GetSelectedTypes()
+                  .Has(syncer::UserSelectableType::kBookmarks));
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetActiveDataTypes()
+                  .Has(syncer::BOOKMARKS));
+
+  ASSERT_THAT(model->bookmark_bar_node()->children(),
+              ElementsAre(IsUrlBookmark(kTitle1, kUrl1),
+                          IsUrlBookmark(kTitle2, kUrl2)));
+  ASSERT_THAT(model->account_bookmark_bar_node(), NotNull());
+  ASSERT_THAT(GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS),
+              IsEmpty());
+
+  GetSyncService(kSingleProfileIndex)
+      ->TriggerLocalDataMigrationForItems(
+          {{syncer::BOOKMARKS, {bookmark1->id()}}});
+
+  EXPECT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
+                  {{kTitle1, kUrl1}},
+                  /*cryptographer=*/nullptr)
+                  .Wait());
+  EXPECT_THAT(model->account_bookmark_bar_node()->children(),
+              ElementsAre(IsUrlBookmark(kTitle1, kUrl1)));
+  EXPECT_THAT(model->bookmark_bar_node()->children(),
+              ElementsAre(IsUrlBookmark(kTitle2, kUrl2)));
+}
+
+// Android doesn't currently support PRE_ tests, see crbug.com/1117345.
+#if !BUILDFLAG(IS_ANDROID)
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
+                       PRE_PersistAccountBookmarksAcrossRestarts) {
+  const std::u16string kInitiallyLocalTitle = u"Initially Local";
+  const std::u16string kInitiallyAccountTitle = u"Initially Account";
+
+  fake_server::EntityBuilderFactory entity_builder_factory;
+  fake_server::BookmarkEntityBuilder bookmark_builder =
+      entity_builder_factory.NewBookmarkEntityBuilder(kInitiallyAccountTitle);
+  fake_server_->InjectEntity(bookmark_builder.BuildFolder());
+
+  ASSERT_TRUE(SetupClients());
+
+  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
+
+  model->AddFolder(/*parent=*/model->bookmark_bar_node(), /*index=*/0,
+                   kInitiallyLocalTitle);
+
+  // Setup a primary account, but don't actually enable Sync-the-feature (so
+  // that Sync will start in transport mode).
+  ASSERT_TRUE(SetupSync());
+  // Note: Depending on the state of feature flags (specifically
+  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
+  // selected by default.
+  GetSyncService(kSingleProfileIndex)
+      ->GetUserSettings()
+      ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncTransportActive());
+  ASSERT_FALSE(GetSyncService(kSingleProfileIndex)->IsSyncFeatureEnabled());
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetUserSettings()
+                  ->GetSelectedTypes()
+                  .Has(syncer::UserSelectableType::kBookmarks));
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetActiveDataTypes()
+                  .Has(syncer::BOOKMARKS));
+
+  ASSERT_THAT(model->bookmark_bar_node()->children(),
+              ElementsAre(IsFolder(kInitiallyLocalTitle)));
+  ASSERT_THAT(model->account_bookmark_bar_node(), NotNull());
+  ASSERT_THAT(model->account_bookmark_bar_node()->children(),
+              ElementsAre(IsFolder(kInitiallyAccountTitle)));
+}
+
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
+                       PersistAccountBookmarksAcrossRestarts) {
+  // Same values as in the PRE_ test.
+  const std::u16string kInitiallyLocalTitle = u"Initially Local";
+  const std::u16string kInitiallyAccountTitle = u"Initially Account";
+
+  // Mimic the user being offline to verify that account bookmarks are loaded
+  // from disk instead of being redownloaded.
+  DisableNetwork();
+
+  ASSERT_TRUE(SetupClients());
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitEngineInitialization());
+  ASSERT_FALSE(GetSyncService(kSingleProfileIndex)->IsSyncFeatureEnabled());
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetUserSettings()
+                  ->GetSelectedTypes()
+                  .Has(syncer::UserSelectableType::kBookmarks));
+
+  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
+
+  // Local bookmarks should continue to exist (sanity-checking fixture).
+  ASSERT_THAT(model->bookmark_bar_node()->children(),
+              ElementsAre(IsFolder(kInitiallyLocalTitle)));
+
+  // Account bookmarks should continue existing even while offline.
+  ASSERT_THAT(model->account_bookmark_bar_node(), NotNull());
+  EXPECT_THAT(model->account_bookmark_bar_node()->children(),
+              ElementsAre(IsFolder(kInitiallyAccountTitle)));
+}
+
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
+                       PRE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit) {
+  // Create two bookmarks on the server under BookmarkBar with a truncated
+  // title.
+  fake_server::EntityBuilderFactory entity_builder_factory;
+  const std::u16string kTitle1 = u"title1";
+  const std::string kUrl1 = "http://www.url1.com";
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder(kTitle1).BuildBookmark(
+          GURL(kUrl1)));
+
+  const std::u16string kTitle2 = u"title2";
+  const std::string kUrl2 = "http://www.url2.com";
+  fake_server_->InjectEntity(
+      entity_builder_factory.NewBookmarkEntityBuilder(kTitle2).BuildBookmark(
+          GURL(kUrl2)));
+
+  ASSERT_TRUE(SetupClients());
+  // Set a limit of 2 bookmarks. This implies a remote limit of 2*2=4.
+  // This should result in an error when we get an update of size 5.
+  AccountBookmarkSyncServiceFactory::GetForProfile(
+      GetProfile(kSingleProfileIndex))
+      ->SetLocalBookmarksLimitForTesting(2);
+  // Setup a primary account, but don't actually enable Sync-the-feature (so
+  // that Sync will start in transport mode).
+  ASSERT_TRUE(SetupSync());
+  // Note: Depending on the state of feature flags (specifically
+  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
+  // selected by default.
+  GetSyncService(kSingleProfileIndex)
+      ->GetUserSettings()
+      ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
+
+  // Update of size 5 exceeds the limit.
+  EXPECT_TRUE(
+      BookmarksDataTypeErrorChecker(GetClient(kSingleProfileIndex)->service())
+          .Wait());
+
+  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
+  EXPECT_THAT(model->account_bookmark_bar_node(), IsNull());
+  EXPECT_THAT(model->account_other_node(), IsNull());
+  EXPECT_THAT(model->account_mobile_node(), IsNull());
+
+  // Bookmarks should be in an error state. Thus excluding it from the
+  // CheckForDataTypeFailures() check.
+  ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
+}
+
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
+                       ShouldPersistIfInitialUpdatesCrossMaxCountLimit) {
+  ASSERT_TRUE(SetupClients());
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitEngineInitialization());
+
+  // The fact that too many bookmarks were downloaded should have been persisted
+  // and hence remembered now. Note that this test doesn't override
+  // SetLocalBookmarksLimitForTesting(), so the error must have been detected in
+  // the PRE_ test.
+  EXPECT_TRUE(
+      BookmarksDataTypeErrorChecker(GetClient(kSingleProfileIndex)->service())
+          .Wait());
+
+  // Account permanent nodes should remain absent.
+  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
+  EXPECT_THAT(model->account_bookmark_bar_node(), IsNull());
+  EXPECT_THAT(model->account_other_node(), IsNull());
+  EXPECT_THAT(model->account_mobile_node(), IsNull());
+
+  // Bookmarks should be in an error state. Thus excluding it from the
+  // CheckForDataTypeFailures() check.
+  ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
+}
+
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+class
+    SingleClientBookmarksWithAccountStorageSyncTestSyncToSignInDisabledOnDesktop
+    : public SingleClientBookmarksWithAccountStorageSyncTest {
+ public:
+  SingleClientBookmarksWithAccountStorageSyncTestSyncToSignInDisabledOnDesktop() {
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+    features_override_.InitAndDisableFeature(
+        syncer::kReplaceSyncPromosWithSignInPromos);
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+  }
+
+  // The value doesn't matter, since the tests use SetupSyncWithMode(..) to
+  // explicitly pick Sync-the-feature or Sync-the-transport.
+  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
+    return SetupSyncMode::kSyncTheFeature;
+  }
+
+ private:
+  base::test::ScopedFeatureList features_override_;
+};
+
 // Regression test for crbug.com/329278277: turning sync-the-feature on, then
 // off, and later signing in with account bookmarks enabled should lead to all
 // bookmarks being duplicated (local bookmarks and account bookmarks). The user
 // needs to take explicit action (e.g. exercise batch upload flow) to clean up
 // these duplicates (but this part is not covered in the test).
 IN_PROC_BROWSER_TEST_F(
-    SingleClientBookmarksWithAccountStorageSyncTest,
+    SingleClientBookmarksWithAccountStorageSyncTestSyncToSignInDisabledOnDesktop,
     ShouldExposeDuplicatedBookmarksAfterTurningSyncOffAndSignIn) {
   const std::u16string kTitle1 = u"Title 1";
   const std::u16string kTitle2 = u"Title 2";
@@ -2496,7 +3352,7 @@ IN_PROC_BROWSER_TEST_F(
   AddFolder(kSingleProfileIndex, /*parent=*/model->bookmark_bar_node(),
             /*index=*/1, kTitle2);
 
-  ASSERT_TRUE(SetupSync());
+  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTheFeature));
   ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
                   {{kTitle1, /*url=*/GURL()}, {kTitle2, /*url=*/GURL()}},
                   /*cryptographer=*/nullptr)
@@ -2511,7 +3367,7 @@ IN_PROC_BROWSER_TEST_F(
 
   // Sign in again, but don't actually enable Sync-the-feature (so that Sync
   // will start in transport mode).
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->SignInPrimaryAccount());
+  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
   // Note: Depending on the state of feature flags (specifically
   // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
   // selected by default.
@@ -2557,209 +3413,6 @@ IN_PROC_BROWSER_TEST_F(
               /*index=*/model->bookmark_bar_node()->children().size());
 }
 
-// Android doesn't currently support PRE_ tests, see crbug.com/1117345.
-#if !BUILDFLAG(IS_ANDROID)
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
-                       PRE_PersistAccountBookmarksAcrossRestarts) {
-  const std::u16string kInitiallyLocalTitle = u"Initially Local";
-  const std::u16string kInitiallyAccountTitle = u"Initially Account";
-
-  fake_server::EntityBuilderFactory entity_builder_factory;
-  fake_server::BookmarkEntityBuilder bookmark_builder =
-      entity_builder_factory.NewBookmarkEntityBuilder(kInitiallyAccountTitle);
-  fake_server_->InjectEntity(bookmark_builder.BuildFolder());
-
-  ASSERT_TRUE(SetupClients());
-
-  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
-
-  model->AddFolder(/*parent=*/model->bookmark_bar_node(), /*index=*/0,
-                   kInitiallyLocalTitle);
-
-  // Setup a primary account, but don't actually enable Sync-the-feature (so
-  // that Sync will start in transport mode).
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->SignInPrimaryAccount());
-  // Note: Depending on the state of feature flags (specifically
-  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
-  // selected by default.
-  GetSyncService(kSingleProfileIndex)
-      ->GetUserSettings()
-      ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncTransportActive());
-  ASSERT_FALSE(GetSyncService(kSingleProfileIndex)->IsSyncFeatureEnabled());
-  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
-                  ->GetUserSettings()
-                  ->GetSelectedTypes()
-                  .Has(syncer::UserSelectableType::kBookmarks));
-  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
-                  ->GetActiveDataTypes()
-                  .Has(syncer::BOOKMARKS));
-
-  ASSERT_THAT(model->bookmark_bar_node()->children(),
-              ElementsAre(IsFolder(kInitiallyLocalTitle)));
-  ASSERT_THAT(model->account_bookmark_bar_node(), NotNull());
-  ASSERT_THAT(model->account_bookmark_bar_node()->children(),
-              ElementsAre(IsFolder(kInitiallyAccountTitle)));
-}
-
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
-                       PersistAccountBookmarksAcrossRestarts) {
-  // Same values as in the PRE_ test.
-  const std::u16string kInitiallyLocalTitle = u"Initially Local";
-  const std::u16string kInitiallyAccountTitle = u"Initially Account";
-
-  // Mimic the user being offline to verify that account bookmarks are loaded
-  // from disk instead of being redownloaded.
-  fake_server::FakeServerHttpPostProvider::DisableNetwork();
-
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitEngineInitialization());
-  ASSERT_FALSE(GetSyncService(kSingleProfileIndex)->IsSyncFeatureEnabled());
-  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
-                  ->GetUserSettings()
-                  ->GetSelectedTypes()
-                  .Has(syncer::UserSelectableType::kBookmarks));
-
-  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
-
-  // Local bookmarks should continue to exist (sanity-checking fixture).
-  ASSERT_THAT(model->bookmark_bar_node()->children(),
-              ElementsAre(IsFolder(kInitiallyLocalTitle)));
-
-  // Account bookmarks should continue existing even while offline.
-  ASSERT_THAT(model->account_bookmark_bar_node(), NotNull());
-  EXPECT_THAT(model->account_bookmark_bar_node()->children(),
-              ElementsAre(IsFolder(kInitiallyAccountTitle)));
-}
-
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
-                       PRE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit) {
-  // Create two bookmarks on the server under BookmarkBar with a truncated
-  // title.
-  fake_server::EntityBuilderFactory entity_builder_factory;
-  const std::u16string kTitle1 = u"title1";
-  const std::string kUrl1 = "http://www.url1.com";
-  fake_server_->InjectEntity(
-      entity_builder_factory.NewBookmarkEntityBuilder(kTitle1).BuildBookmark(
-          GURL(kUrl1)));
-
-  const std::u16string kTitle2 = u"title2";
-  const std::string kUrl2 = "http://www.url2.com";
-  fake_server_->InjectEntity(
-      entity_builder_factory.NewBookmarkEntityBuilder(kTitle2).BuildBookmark(
-          GURL(kUrl2)));
-
-  ASSERT_TRUE(SetupClients());
-  // Set a limit of 4 bookmarks. This should result in an error when we get an
-  // update of size 5.
-  AccountBookmarkSyncServiceFactory::GetForProfile(
-      GetProfile(kSingleProfileIndex))
-      ->SetBookmarksLimitForTesting(4);
-  // Setup a primary account, but don't actually enable Sync-the-feature (so
-  // that Sync will start in transport mode).
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->SignInPrimaryAccount());
-  // Note: Depending on the state of feature flags (specifically
-  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
-  // selected by default.
-  GetSyncService(kSingleProfileIndex)
-      ->GetUserSettings()
-      ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
-
-  // Update of size 5 exceeds the limit.
-  EXPECT_TRUE(
-      BookmarksDataTypeErrorChecker(GetClient(kSingleProfileIndex)->service())
-          .Wait());
-
-  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
-  EXPECT_THAT(model->account_bookmark_bar_node(), IsNull());
-  EXPECT_THAT(model->account_other_node(), IsNull());
-  EXPECT_THAT(model->account_mobile_node(), IsNull());
-
-  // Bookmarks should be in an error state. Thus excluding it from the
-  // CheckForDataTypeFailures() check.
-  ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
-}
-
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
-                       ShouldPersistIfInitialUpdatesCrossMaxCountLimit) {
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitEngineInitialization());
-
-  // The fact that too many bookmarks were downloaded should have been persisted
-  // and hence remembered now. Note that this test doesn't override
-  // SetBookmarksLimitForTesting(), so the error must have been detected in
-  // the PRE_ test.
-  EXPECT_TRUE(
-      BookmarksDataTypeErrorChecker(GetClient(kSingleProfileIndex)->service())
-          .Wait());
-
-  // Account permanent nodes should remain absent.
-  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
-  EXPECT_THAT(model->account_bookmark_bar_node(), IsNull());
-  EXPECT_THAT(model->account_other_node(), IsNull());
-  EXPECT_THAT(model->account_mobile_node(), IsNull());
-
-  // Bookmarks should be in an error state. Thus excluding it from the
-  // CheckForDataTypeFailures() check.
-  ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
-}
-
-IN_PROC_BROWSER_TEST_F(
-    SingleClientBookmarksSyncTest,
-    PRE_ShouldAllowRecoverIflLocalBookmarksDeletedBelowMaxCountLimit) {
-  ASSERT_TRUE(SetupClients());
-
-  LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(
-      GetProfile(kSingleProfileIndex))
-      ->SetBookmarksLimitForTesting(4);
-
-  ASSERT_TRUE(SetupSync());
-  ASSERT_FALSE(GetClient(kSingleProfileIndex)
-                   ->service()
-                   ->HasAnyModelErrorForTest({syncer::BOOKMARKS}));
-
-  // Add 2 new bookmarks to exceed the limit.
-  const BookmarkNode* bookmark_bar_node =
-      GetBookmarkBarNode(kSingleProfileIndex);
-
-  ASSERT_TRUE(AddURL(kSingleProfileIndex,
-                     /*parent=*/bookmark_bar_node, /*index=*/0, u"title0",
-                     GURL("http://www.url0.com")));
-  ASSERT_TRUE(AddURL(kSingleProfileIndex,
-                     /*parent=*/bookmark_bar_node, /*index=*/1, u"title1",
-                     GURL("http://www.url1.com")));
-  EXPECT_TRUE(
-      BookmarksDataTypeErrorChecker(GetClient(kSingleProfileIndex)->service())
-          .Wait());
-
-  // Delete one bookmark to bring the count below the limit.
-  Remove(kSingleProfileIndex, bookmark_bar_node, /*index=*/0);
-
-  // Bookmarks should be in an error state. Thus excluding it from the
-  // CheckForDataTypeFailures() check.
-  ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
-}
-
-IN_PROC_BROWSER_TEST_F(
-    SingleClientBookmarksSyncTest,
-    ShouldAllowRecoverIflLocalBookmarksDeletedBelowMaxCountLimit) {
-  ASSERT_TRUE(SetupClients());
-
-  LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(
-      GetProfile(kSingleProfileIndex))
-      ->SetBookmarksLimitForTesting(4);
-
-  ASSERT_TRUE(SetupSync());
-  EXPECT_TRUE(GetSyncService(kSingleProfileIndex)
-                  ->GetActiveDataTypes()
-                  .Has(syncer::BOOKMARKS));
-  EXPECT_FALSE(GetClient(kSingleProfileIndex)
-                   ->service()
-                   ->HasAnyModelErrorForTest({syncer::BOOKMARKS}));
-}
-
-#endif  // !BUILDFLAG(IS_ANDROID)
-
 // Android doesn't currently support PRE_ tests, see crbug.com/40200835 or
 // crbug.com/40145099.
 #if !BUILDFLAG(IS_ANDROID)
@@ -2773,9 +3426,16 @@ class SingleClientBookmarksSyncTestWithEnabledMigrateSyncingUserToSignedIn
     } else {
       features_override_.InitWithFeatures(
           /*enabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos,
-                                switches::kMigrateSyncingUserToSignedIn},
+                                switches::kMigrateSyncingUserToSignedIn,
+                                switches::kSyncEnableBookmarksInTransportMode},
           /*disabled_features=*/{});
     }
+  }
+
+  // The value doesn't matter, since the tests use SetupSyncWithMode(..) to
+  // explicitly pick Sync-the-feature or Sync-the-transport.
+  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
+    return SetupSyncMode::kSyncTheFeature;
   }
 
   const std::u16string kTestTitle = u"Test Title";
@@ -2784,18 +3444,246 @@ class SingleClientBookmarksSyncTestWithEnabledMigrateSyncingUserToSignedIn
   base::test::ScopedFeatureList features_override_;
 };
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+IN_PROC_BROWSER_TEST_F(
+    SingleClientBookmarksSyncTestWithEnabledMigrateSyncingUserToSignedIn,
+    ShouldDeduplicateBookmarksAfterTurningSyncOffAndSignIn) {
+  const std::u16string kSocialTitle = u"Social";
+  const std::u16string kTwitterTitle = u"Twitter";
+  const GURL kTwitterUrl("http://twitter.com");
+  const std::u16string kLinkedInTitle = u"LinkedIn";
+  const GURL kLinkedInUrl("http://linkedin.com");
+
+  const std::u16string kShoppingTitle = u"Shopping";
+  const std::u16string kAmazonTitle = u"Amazon";
+  const GURL kAmazonUrl("http://amazon.com");
+  const std::u16string kEbayTitle = u"eBay";
+  const GURL kEbayUrl("http://ebay.com");
+  const std::u16string kEtsyTitle = u"Etsy";
+  const GURL kEtsyUrl("http://etsy.com");
+
+  const std::u16string kFinanceTitle = u"Finance";
+  const std::u16string kBankTitle = u"Bank";
+  const GURL kBankUrl("http://bank.com");
+
+  const std::u16string kMapsTitle = u"Maps";
+  const GURL kMapsUrl("http://maps.com");
+
+  const std::u16string kNewsTitle = u"News";
+  const std::u16string kNytTitle = u"NYT";
+  const GURL kNytUrl("http://nyt.com");
+  const std::u16string kBbcTitle = u"BBC";
+  const GURL kBbcUrl("http://bbc.com");
+
+  const std::u16string kEmailTitle = u"Email";
+  const GURL kEmailUrl("http://email.com");
+
+  ASSERT_TRUE(SetupClients());
+
+  BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
+  const BookmarkNode* bookmark_bar = model->bookmark_bar_node();
+
+  const BookmarkNode* social_folder =
+      AddFolder(kSingleProfileIndex, bookmark_bar, 0, kSocialTitle);
+  AddURL(kSingleProfileIndex, social_folder, 0, kTwitterTitle, kTwitterUrl);
+  AddURL(kSingleProfileIndex, social_folder, 1, kLinkedInTitle, kLinkedInUrl);
+
+  const BookmarkNode* shopping_folder =
+      AddFolder(kSingleProfileIndex, bookmark_bar, 1, kShoppingTitle);
+  AddURL(kSingleProfileIndex, shopping_folder, 0, kAmazonTitle, kAmazonUrl);
+  AddURL(kSingleProfileIndex, shopping_folder, 1, kEbayTitle, kEbayUrl);
+
+  const BookmarkNode* news_folder =
+      AddFolder(kSingleProfileIndex, bookmark_bar, 2, kNewsTitle);
+  AddURL(kSingleProfileIndex, news_folder, 0, kNytTitle, kNytUrl);
+  AddURL(kSingleProfileIndex, news_folder, 1, kBbcTitle, kBbcUrl);
+
+  AddURL(kSingleProfileIndex, bookmark_bar, 3, kEmailTitle, kEmailUrl);
+
+  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTheFeature));
+  ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
+                  {{kSocialTitle, GURL()},
+                   {kTwitterTitle, kTwitterUrl},
+                   {kLinkedInTitle, kLinkedInUrl},
+                   {kShoppingTitle, GURL()},
+                   {kAmazonTitle, kAmazonUrl},
+                   {kEbayTitle, kEbayUrl},
+                   {kNewsTitle, GURL()},
+                   {kNytTitle, kNytUrl},
+                   {kBbcTitle, kBbcUrl},
+                   {kEmailTitle, kEmailUrl}},
+                  /*cryptographer=*/nullptr)
+                  .Wait());
+  ASSERT_THAT(model->account_bookmark_bar_node(), IsNull());
+
+  // Turn Sync off by removing the primary account.
+  GetClient(0)->SignOutPrimaryAccount();
+
+  // Verify the state of local bookmarks is equivalent to the account bookmarks
+  // immediately after signing out.
+  // 1. Account Bookmarks
+  // 🗂️ Bookmarks Bar (Account)
+  // ├── 📁 Social
+  // │   ├── 🔖 Twitter
+  // │   └── 🔖 LinkedIn
+  // ├── 📁 Shopping
+  // │   ├── 🔖 Amazon
+  // │   └── 🔖 eBay
+  // ├── 📁 News
+  // │   ├── 🔖 NYT
+  // │   └── 🔖 BBC
+  // └── 🔖 Email
+  auto expected_account_bookmarks_matcher = ElementsAre(
+      IsFolder(kSocialTitle,
+               ElementsAre(IsUrlBookmark(kTwitterTitle, kTwitterUrl),
+                           IsUrlBookmark(kLinkedInTitle, kLinkedInUrl))),
+      IsFolder(kShoppingTitle,
+               ElementsAre(IsUrlBookmark(kAmazonTitle, kAmazonUrl),
+                           IsUrlBookmark(kEbayTitle, kEbayUrl))),
+      IsFolder(kNewsTitle, ElementsAre(IsUrlBookmark(kNytTitle, kNytUrl),
+                                       IsUrlBookmark(kBbcTitle, kBbcUrl))),
+      IsUrlBookmark(kEmailTitle, kEmailUrl));
+
+  ASSERT_THAT(model->bookmark_bar_node()->children(),
+              expected_account_bookmarks_matcher);
+
+  const BookmarkNode* local_bookmark_bar = model->bookmark_bar_node();
+  ASSERT_THAT(local_bookmark_bar->children(), SizeIs(4));
+  const BookmarkNode* local_social_folder =
+      local_bookmark_bar->children()[0].get();
+  const BookmarkNode* local_shopping_folder =
+      local_bookmark_bar->children()[1].get();
+  const BookmarkNode* local_news_folder =
+      local_bookmark_bar->children()[2].get();
+
+  ASSERT_THAT(local_social_folder->children(), SizeIs(2));
+  const BookmarkNode* local_linkedin_node =
+      local_social_folder->children()[1].get();
+
+  ASSERT_THAT(local_news_folder->children(), SizeIs(2));
+  const BookmarkNode* local_bbc_node = local_news_folder->children()[1].get();
+
+  // Reorder children of "Social" folder.
+  model->Move(local_linkedin_node, local_social_folder, 0);
+
+  // Add "Etsy" to "Shopping" folder.
+  AddURL(kSingleProfileIndex, local_shopping_folder, 2, kEtsyTitle, kEtsyUrl);
+
+  // Remove "BBC" from "News" folder.
+  model->Remove(local_bbc_node, bookmarks::metrics::BookmarkEditSource::kOther,
+                FROM_HERE);
+
+  // Add "Finance" folder with "Bank" inside.
+  const BookmarkNode* local_finance_folder =
+      AddFolder(kSingleProfileIndex, local_bookmark_bar, 3, kFinanceTitle);
+  AddURL(kSingleProfileIndex, local_finance_folder, 0, kBankTitle, kBankUrl);
+
+  // Add "Maps" bookmark.
+  AddURL(kSingleProfileIndex, local_bookmark_bar, 5, kMapsTitle, kMapsUrl);
+
+  // Verify the state of local bookmarks after modifications and before signing
+  // back in.
+  // 2. Local Bookmarks (BEFORE Deduplication)
+  // 🗂️ Bookmarks Bar (Local)
+  // ├── 📁 Social
+  // │   ├── 🔖 LinkedIn
+  // │   └── 🔖 Twitter
+  // ├── 📁 Shopping
+  // │   ├── 🔖 Amazon
+  // │   ├── 🔖 eBay
+  // │   └── 🔖 Etsy
+  // ├── 📁 News
+  // │   └── 🔖 NYT
+  // ├── 📁 Finance
+  // │   └── 🔖 Bank
+  // ├── 🔖 Email
+  // └── 🔖 Maps
+  ASSERT_THAT(
+      model->bookmark_bar_node()->children(),
+      ElementsAre(
+          IsFolder(kSocialTitle,
+                   ElementsAre(IsUrlBookmark(kLinkedInTitle, kLinkedInUrl),
+                               IsUrlBookmark(kTwitterTitle, kTwitterUrl))),
+          IsFolder(kShoppingTitle,
+                   ElementsAre(IsUrlBookmark(kAmazonTitle, kAmazonUrl),
+                               IsUrlBookmark(kEbayTitle, kEbayUrl),
+                               IsUrlBookmark(kEtsyTitle, kEtsyUrl))),
+          IsFolder(kNewsTitle, ElementsAre(IsUrlBookmark(kNytTitle, kNytUrl))),
+          IsFolder(kFinanceTitle,
+                   ElementsAre(IsUrlBookmark(kBankTitle, kBankUrl))),
+          IsUrlBookmark(kEmailTitle, kEmailUrl),
+          IsUrlBookmark(kMapsTitle, kMapsUrl)));
+
+  // Sign in again, and enable sync in transport mode only.
+  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
+  GetSyncService(kSingleProfileIndex)
+      ->GetUserSettings()
+      ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
+  ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncTransportActive());
+  ASSERT_FALSE(GetSyncService(kSingleProfileIndex)->IsSyncFeatureEnabled());
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetUserSettings()
+                  ->GetSelectedTypes()
+                  .Has(syncer::UserSelectableType::kBookmarks));
+  ASSERT_TRUE(GetSyncService(kSingleProfileIndex)
+                  ->GetActiveDataTypes()
+                  .Has(syncer::BOOKMARKS));
+  ASSERT_THAT(model->account_bookmark_bar_node(), NotNull());
+
+  // After sign-in, the account bookmarks should reflect the state on the
+  // server.
+  EXPECT_THAT(model->account_bookmark_bar_node()->children(),
+              expected_account_bookmarks_matcher);
+
+  // The local bookmarks should be deduplicated (desktop).
+  // Social folder (local) is identical to account -> removed.
+  // News folder (local) is a subset of account -> removed.
+  // Email bookmark (local) is identical to account -> removed.
+  // Shopping folder (local) is a superset of account -> kept.
+  // Finance folder (local) is unique -> kept.
+  // Maps bookmark (local) is unique -> kept.
+  //
+  // 3. Local Bookmarks (AFTER Deduplication)
+  // 🗂️ Bookmarks Bar (Local)
+  // ├── 📁 Shopping
+  // │   ├── 🔖 Amazon
+  // │   ├── 🔖 eBay
+  // │   └── 🔖 Etsy
+  // ├── 📁 Finance
+  // │   └── 🔖 Bank
+  // └── 🔖 Maps
+  EXPECT_THAT(
+      model->bookmark_bar_node()->children(),
+      ElementsAre(IsFolder(kShoppingTitle,
+                           ElementsAre(IsUrlBookmark(kAmazonTitle, kAmazonUrl),
+                                       IsUrlBookmark(kEbayTitle, kEbayUrl),
+                                       IsUrlBookmark(kEtsyTitle, kEtsyUrl))),
+                  IsFolder(kFinanceTitle,
+                           ElementsAre(IsUrlBookmark(kBankTitle, kBankUrl))),
+                  IsUrlBookmark(kMapsTitle, kMapsUrl)));
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+
 IN_PROC_BROWSER_TEST_F(
     SingleClientBookmarksSyncTestWithEnabledMigrateSyncingUserToSignedIn,
     PRE_SyncToSigninMigration) {
   ASSERT_TRUE(SetupClients());
-  AddFolder(kSingleProfileIndex, kTestTitle);
+  AddFolder(kSingleProfileIndex, kTestTitle, StoreType::kLocalOrSyncableStore);
 
   // Setup sync, wait for its completion, and make sure changes were synced.
-  ASSERT_TRUE(SetupSync());
+  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTheFeature));
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
-                  kSingleProfileIndex, GetSyncService(kSingleProfileIndex),
-                  GetFakeServer())
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  StoreType::kLocalOrSyncableStore)
                   .Wait());
+
+  // Enable account storage for bookmarks.
+  SigninPrefs prefs(*GetProfile(kSingleProfileIndex)->GetPrefs());
+  const GaiaId gaia_id =
+      GetSyncService(kSingleProfileIndex)->GetSyncAccountInfoForPrefs().gaia;
+  prefs.SetBookmarksExplicitBrowserSignin(gaia_id, true);
+  ASSERT_TRUE(prefs.GetBookmarksExplicitBrowserSignin(gaia_id));
 
   BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
 
@@ -2811,7 +3699,7 @@ IN_PROC_BROWSER_TEST_F(
     SyncToSigninMigration) {
   // Mimic the user being offline to verify that account bookmarks are loaded
   // from disk instead of being redownloaded.
-  fake_server::FakeServerHttpPostProvider::DisableNetwork();
+  DisableNetwork();
 
   ASSERT_TRUE(SetupClients());
   ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitEngineInitialization());
@@ -2831,92 +3719,151 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_THAT(model->account_bookmark_bar_node()->children(),
               ElementsAre(IsFolder(kTestTitle)));
 }
+
+class SingleClientBookmarksExplicitSigninForBookmarksSyncTest
+    : public SyncTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  SingleClientBookmarksExplicitSigninForBookmarksSyncTest()
+      : SyncTest(SINGLE_CLIENT) {
+    if (content::IsPreTest()) {
+      feature_list_.InitWithFeatures(
+          /*enabled_features=*/{},
+          /*disabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos});
+    } else {
+      feature_list_.InitAndEnableFeatureWithParameters(
+          syncer::kReplaceSyncPromosWithSignInPromos,
+          {{syncer::kExplicitSigninForBookmarks.name,
+            GetParam() ? "true" : "false"}});
+    }
+  }
+
+  // The value doesn't matter, since the tests use SetupSyncWithMode(..) to
+  // explicitly pick Sync-the-feature or Sync-the-transport.
+  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
+    return SetupSyncMode::kSyncTransportOnly;
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksExplicitSigninForBookmarksSyncTest,
+                       PRE_BookmarksEnabledDefaultValue) {
+  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
+
+  ASSERT_FALSE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+}
+
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksExplicitSigninForBookmarksSyncTest,
+                       BookmarksEnabledDefaultValue) {
+  ASSERT_TRUE(SetupClients());
+  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+
+  // For the user group with `kReplaceSyncPromosWithSignInPromos` enabled but
+  // `kExplicitSigninForBookmarks` disabled: Bookmarks are enabled for
+  // pre-existing sessions and does not require new sign-in, therefore expect
+  // bookmarks sync to be on.
+  // If `kExplicitSigninForBookmarks` is enabled: Bookmarks are enabled for new
+  // sign-ins only. Therefore, expect sync bookmarks to be off.
+  EXPECT_NE(GetParam(),
+            GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
+                syncer::UserSelectableType::kBookmarks));
+}
+
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksExplicitSigninForBookmarksSyncTest,
+                       BookmarksEnabledAfterSignIn) {
+  // When the user signs in after the flags were enabled, bookmarks should
+  // always be available. See
+  // `PrimaryAccountManager::SetExplicitBrowserSigninPrefs()`.
+  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
+  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+
+  EXPECT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    SingleClientBookmarksExplicitSigninForBookmarksSyncTest,
+    testing::Bool());
+
+class SingleClientBookmarksExplicitSigninTransitionTest : public SyncTest {
+ public:
+  SingleClientBookmarksExplicitSigninTransitionTest()
+      : SyncTest(SINGLE_CLIENT) {
+    const std::string test_name =
+        testing::UnitTest::GetInstance()->current_test_info()->name();
+
+    if (test_name.starts_with("PRE_PRE_")) {
+      // Stage 1: Main feature OFF.
+      feature_list_.InitWithFeatures(
+          /*enabled_features=*/{},
+          /*disabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos});
+    } else if (test_name.starts_with("PRE_")) {
+      // Stage 2: Main ON, kExplicitSigninForBookmarks OFF.
+      feature_list_.InitAndEnableFeatureWithParameters(
+          syncer::kReplaceSyncPromosWithSignInPromos,
+          {{syncer::kExplicitSigninForBookmarks.name, "false"}});
+    } else {
+      // Stage 3: Main ON, kExplicitSigninForBookmarks ON.
+      feature_list_.InitAndEnableFeatureWithParameters(
+          syncer::kReplaceSyncPromosWithSignInPromos,
+          {{syncer::kExplicitSigninForBookmarks.name, "true"}});
+    }
+  }
+
+  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
+    return SetupSyncMode::kSyncTransportOnly;
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksExplicitSigninTransitionTest,
+                       PRE_PRE_ExplicitSigninForBookmarksOffToOn) {
+  ASSERT_FALSE(
+      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
+  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
+
+  // If `kReplaceSyncPromosWithSignInPromos` is disabled, syncing bookmarks is
+  // turned off.
+  EXPECT_FALSE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+}
+
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksExplicitSigninTransitionTest,
+                       PRE_ExplicitSigninForBookmarksOffToOn) {
+  ASSERT_TRUE(
+      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
+  ASSERT_FALSE(syncer::kExplicitSigninForBookmarks.Get());
+  ASSERT_TRUE(SetupClients());
+  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+
+  // For the user group with `kReplaceSyncPromosWithSignInPromos` but before
+  // `kExplicitSigninForBookmarks` being enabled, bookmarks were enabled for
+  // pre-existing sessions and did not require new sign-in.
+  EXPECT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+}
+
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksExplicitSigninTransitionTest,
+                       ExplicitSigninForBookmarksOffToOn) {
+  ASSERT_TRUE(
+      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
+  ASSERT_TRUE(syncer::kExplicitSigninForBookmarks.Get());
+  ASSERT_TRUE(SetupClients());
+  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+
+  // Moving the user group to `kExplicitSigninForBookmarks` enabled should not
+  // impact syncing bookmarks.
+  EXPECT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+}
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 #endif  // !BUILDFLAG(IS_CHROMEOS)
-
-IN_PROC_BROWSER_TEST_F(
-    SingleClientBookmarksSyncTestWithEnabledClientTagHashMigration,
-    MigratePreExistingBookmarks) {
-  const base::Uuid kOriginalFolder1Uuid = base::Uuid::GenerateRandomV4();
-  const base::Uuid kOriginalFolder2Uuid = base::Uuid::GenerateRandomV4();
-
-  ASSERT_TRUE(SetupClients());
-
-  fake_server::EntityBuilderFactory entity_builder_factory;
-  fake_server_->InjectEntity(
-      entity_builder_factory
-          .NewBookmarkEntityBuilder("Folder1", kOriginalFolder1Uuid)
-          .SetIndex(0)
-          .BuildFolder());
-  fake_server_->InjectEntity(
-      entity_builder_factory
-          .NewBookmarkEntityBuilder("Folder2", kOriginalFolder2Uuid)
-          .SetIndex(1)
-          .EnableClientTagHash()
-          .BuildFolder());
-
-  fake_server_->InjectEntity(
-      entity_builder_factory.NewBookmarkEntityBuilder("Url1")
-          .SetParentGuid(kOriginalFolder1Uuid)
-          .SetIndex(0)
-          .BuildBookmark(GURL("http://url1.com")));
-  fake_server_->InjectEntity(
-      entity_builder_factory.NewBookmarkEntityBuilder("Url2")
-          .SetParentGuid(kOriginalFolder1Uuid)
-          .SetIndex(1)
-          .BuildBookmark(GURL("http://url2.com")));
-  fake_server_->InjectEntity(
-      entity_builder_factory.NewBookmarkEntityBuilder("Url3")
-          .SetParentGuid(kOriginalFolder1Uuid)
-          .SetIndex(2)
-          .EnableClientTagHash()
-          .BuildBookmark(GURL("http://url3.com")));
-
-  fake_server_->InjectEntity(
-      entity_builder_factory.NewBookmarkEntityBuilder("Url4")
-          .SetParentGuid(kOriginalFolder2Uuid)
-          .SetIndex(0)
-          .BuildBookmark(GURL("http://url4.com")));
-  fake_server_->InjectEntity(
-      entity_builder_factory.NewBookmarkEntityBuilder("Url5")
-          .SetParentGuid(kOriginalFolder2Uuid)
-          .SetIndex(1)
-          .BuildBookmark(GURL("http://url5.com")));
-  fake_server_->InjectEntity(
-      entity_builder_factory.NewBookmarkEntityBuilder("Url6")
-          .SetParentGuid(kOriginalFolder2Uuid)
-          .SetIndex(2)
-          .EnableClientTagHash()
-          .BuildBookmark(GURL("http://url6.com")));
-
-  ASSERT_EQ(
-      8u, GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS).size());
-
-  ASSERT_TRUE(SetupSync());
-  ASSERT_THAT(
-      GetBookmarkBarNode(kSingleProfileIndex)->children(),
-      ElementsAre(
-          IsFolder(
-              u"Folder1",
-              ElementsAre(IsUrlBookmark(u"Url1", GURL("http://url1.com")),
-                          IsUrlBookmark(u"Url2", GURL("http://url2.com")),
-                          IsUrlBookmark(u"Url3", GURL("http://url3.com")))),
-          IsFolder(
-              u"Folder2",
-              ElementsAre(IsUrlBookmark(u"Url4", GURL("http://url4.com")),
-                          IsUrlBookmark(u"Url5", GURL("http://url5.com")),
-                          IsUrlBookmark(u"Url6", GURL("http://url6.com"))))));
-
-  const std::vector<sync_pb::SyncEntity> server_bookmarks =
-      GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
-  EXPECT_EQ(8u, server_bookmarks.size());
-
-  for (const sync_pb::SyncEntity& entity : server_bookmarks) {
-    // All entities should have adopted a client tag hash.
-    EXPECT_TRUE(entity.has_client_tag_hash())
-        << "for title " << entity.specifics().bookmark().full_title();
-  }
-}
 
 }  // namespace

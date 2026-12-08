@@ -4,6 +4,7 @@
 
 #include "components/autofill/core/browser/payments/payments_requests/get_bnpl_payment_instrument_for_fetching_url_request.h"
 
+#include "base/strings/string_number_conversions.h"
 #include "base/test/mock_callback.h"
 #include "base/test/values_test_util.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -12,7 +13,7 @@ namespace {
 using base::MockCallback;
 using base::test::IsJson;
 using testing::Field;
-using Dict = base::Value::Dict;
+using Dict = base::DictValue;
 using base::OnceCallback;
 using PaymentsRpcResult =
     autofill::payments::PaymentsAutofillClient::PaymentsRpcResult;
@@ -64,7 +65,7 @@ class GetBnplPaymentInstrumentForFetchingUrlRequestTest : public testing::Test {
 
 TEST_F(GetBnplPaymentInstrumentForFetchingUrlRequestTest, GetRequestUrlPath) {
   EXPECT_EQ(request_->GetRequestUrlPath(),
-            "payments/apis/chromepaymentsservice/getpaymentinstrument");
+            "payments/apis-secure/chromepaymentsservice/getpaymentinstrument");
 }
 
 TEST_F(GetBnplPaymentInstrumentForFetchingUrlRequestTest,

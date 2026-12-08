@@ -53,7 +53,13 @@ std::vector<PasskeyCredential> PasskeyCredential::FromCredentialSpecifics(
             ? std::optional<base::Time>(
                   base::Time::FromMillisecondsSinceUnixEpoch(
                       passkey.creation_time()))
-            : std::nullopt);
+            : std::nullopt,
+        passkey.has_last_used_time_windows_epoch_micros()
+            ? std::make_optional(
+                  base::Time::FromDeltaSinceWindowsEpoch(base::Microseconds(
+                      passkey.last_used_time_windows_epoch_micros())))
+            : std::nullopt,
+        passkey.hidden());
   }
   return ret;
 }
@@ -78,14 +84,18 @@ PasskeyCredential::PasskeyCredential(Source source,
                                      UserId user_id,
                                      Username username,
                                      DisplayName display_name,
-                                     std::optional<base::Time> creation_time)
+                                     std::optional<base::Time> creation_time,
+                                     std::optional<base::Time> last_used_time,
+                                     bool hidden)
     : source_(source),
       rp_id_(std::move(rp_id)),
       credential_id_(std::move(credential_id)),
       user_id_(std::move(user_id)),
       username_(std::move(username)),
       display_name_(std::move(display_name)),
-      creation_time_(std::move(creation_time)) {}
+      creation_time_(std::move(creation_time)),
+      last_used_time_(std::move(last_used_time)),
+      hidden_(hidden) {}
 
 PasskeyCredential::~PasskeyCredential() = default;
 
@@ -109,19 +119,19 @@ std::u16string PasskeyCredential::GetAuthenticatorLabelBySourceType() const {
   int id;
   switch (source_) {
     case Source::kWindowsHello:
-      id = IDS_PASSWORD_MANAGER_PASSKEY_FROM_WINDOWS_HELLO_NEW;
+      id = IDS_PASSWORD_MANAGER_PASSKEY_FROM_WINDOWS_HELLO;
       break;
     case Source::kTouchId:
-      id = IDS_PASSWORD_MANAGER_PASSKEY_FROM_CHROME_PROFILE_NEW;
+      id = IDS_PASSWORD_MANAGER_PASSKEY_FROM_CHROME_PROFILE;
       break;
     case Source::kICloudKeychain:
-      id = IDS_PASSWORD_MANAGER_PASSKEY_FROM_ICLOUD_KEYCHAIN_NEW;
+      id = IDS_PASSWORD_MANAGER_PASSKEY_FROM_ICLOUD_KEYCHAIN;
       break;
     case Source::kAndroidPhone:
       id = GetAuthenticationLabelForPasskeysFromAndroid();
       break;
     case Source::kGooglePasswordManager:
-      id = IDS_PASSWORD_MANAGER_PASSKEY_FROM_GOOGLE_PASSWORD_MANAGER_NEW;
+      id = IDS_PASSWORD_MANAGER_PASSKEY_FROM_GOOGLE_PASSWORD_MANAGER;
       break;
     case Source::kOther:
       id = IDS_PASSWORD_MANAGER_USE_GENERIC_DEVICE;

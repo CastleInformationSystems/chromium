@@ -4,14 +4,15 @@
 
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 
+#include <algorithm>
 #include <string_view>
 
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/values_equivalent.h"
 #include "base/strings/escape.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
@@ -22,10 +23,15 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window_state.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/color/chrome_color_provider_utils.h"
 #include "chrome/browser/ui/tabs/tab_menu_model_factory.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/page_action/action_ids.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
@@ -55,6 +61,7 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/models/image_model.h"
 #include "ui/color/color_id.h"
+#include "ui/color/color_provider.h"
 #include "ui/color/color_recipe.h"
 #include "ui/color/color_transform.h"
 #include "ui/display/display.h"
@@ -66,8 +73,10 @@
 #include "ui/gfx/geometry/resize_utils.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/native_theme/native_theme.h"
+#include "ui/native_theme/os_settings_provider.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+#include "url/url_constants.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/apps/icon_standardizer.h"
@@ -95,36 +104,108 @@ void SetWebContentsCanAcceptLoadDrops(content::WebContents* contents,
 
 namespace web_app {
 
+DEFINE_USER_DATA(AppBrowserController);
+
 // static
-bool AppBrowserController::IsWebApp(const Browser* browser) {
-  return browser && browser->app_controller();
+const AppBrowserController* AppBrowserController::From(
+    const BrowserWindowInterface* browser) {
+  return Get(browser->GetUnownedUserDataHost());
 }
 
 // static
-bool AppBrowserController::IsForWebApp(const Browser* browser,
+AppBrowserController* AppBrowserController::From(
+    BrowserWindowInterface* browser) {
+  return Get(browser->GetUnownedUserDataHost());
+}
+
+// static
+bool AppBrowserController::IsWebApp(const BrowserWindowInterface* browser) {
+  return browser && From(browser);
+}
+
+// static
+bool AppBrowserController::IsIsolatedWebApp(
+    const BrowserWindowInterface* browser) {
+  return IsWebApp(browser) && From(browser)->IsIsolatedWebApp();
+}
+
+// static
+bool AppBrowserController::IsForWebApp(const BrowserWindowInterface* browser,
                                        const webapps::AppId& app_id) {
-  return IsWebApp(browser) && browser->app_controller()->app_id() == app_id;
+  return IsWebApp(browser) && From(browser)->app_id() == app_id;
 }
 
 // static
-Browser* AppBrowserController::FindForWebApp(const Profile& profile,
-                                             const webapps::AppId& app_id) {
-  for (Browser* browser : BrowserList::GetInstance()->OrderedByActivation()) {
-    if (browser->IsAttemptingToCloseBrowser() || browser->IsBrowserClosing()) {
-      continue;
+bool AppBrowserController::IsForIsolatedSubApp(
+    const BrowserWindowInterface* browser,
+    const std::optional<webapps::AppId>& maybe_parent_app_id) {
+  return IsWebApp(browser) && maybe_parent_app_id.has_value() &&
+         From(browser)->app_id() == maybe_parent_app_id.value();
+}
+
+// static
+BrowserWindowInterface* AppBrowserController::FindForWebApp(
+    const Profile& profile,
+    const webapps::AppId& app_id) {
+  BrowserWindowInterface* browser_for_web_app = nullptr;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [&](BrowserWindowInterface* browser) {
+        if (browser->GetBrowserForMigrationOnly()
+                ->IsAttemptingToCloseBrowser()) {
+          return true;  // continue iterating
+        }
+        if (browser->GetType() != BrowserWindowInterface::TYPE_APP) {
+          return true;  // continue iterating
+        }
+        if (browser->GetProfile() != &profile) {
+          return true;  // continue iterating
+        }
+        if (!IsForWebApp(browser, app_id)) {
+          return true;  // continue iterating
+        }
+        browser_for_web_app = browser;
+        return false;  // stop iterating
+      });
+  return browser_for_web_app;
+}
+
+// static
+std::optional<int> AppBrowserController::FindTabIndexForApp(
+    BrowserWindowInterface* browser,
+    const webapps::AppId& app_id,
+    bool for_focus_existing,
+    HomeTabScope home_tab_scope) {
+  auto is_valid_tab = [&app_id, home_tab_scope, for_focus_existing,
+                       browser](content::WebContents* contents) {
+    WebAppTabHelper* tab_helper = WebAppTabHelper::FromWebContents(contents);
+    if (app_id != tab_helper->app_id() || contents->HasOpener()) {
+      return false;
     }
-    if (!browser->is_type_app()) {
-      continue;
+    if (for_focus_existing && !tab_helper->CanBeUsedForFocusExisting()) {
+      return false;
     }
-    if (browser->profile() != &profile) {
-      continue;
+    if (home_tab_scope == HomeTabScope::kDontCare) {
+      return true;
     }
-    if (!IsForWebApp(browser, app_id)) {
-      continue;
+    return (home_tab_scope == HomeTabScope::kInScope) ==
+           (From(browser)->GetPinnedHomeTab() == contents);
+  };
+  // The active web contents should have preference if it is in scope.
+  if (browser->GetFeatures().tab_strip_model()->active_index() !=
+      TabStripModel::kNoTab) {
+    if (is_valid_tab(
+            browser->GetFeatures().tab_strip_model()->GetActiveWebContents())) {
+      return {browser->GetFeatures().tab_strip_model()->active_index()};
     }
-    return browser;
   }
-  return nullptr;
+  // Otherwise, use the first one for the app.
+  for (int i = 0; i < browser->GetFeatures().tab_strip_model()->count(); ++i) {
+    if (is_valid_tab(
+            browser->GetFeatures().tab_strip_model()->GetWebContentsAt(i))) {
+      return {i};
+    }
+  }
+  return std::nullopt;
 }
 
 // static
@@ -132,47 +213,35 @@ std::optional<AppBrowserController::BrowserAndTabIndex>
 AppBrowserController::FindTopLevelBrowsingContextForWebApp(
     const Profile& profile,
     const webapps::AppId& app_id,
-    Browser::Type browser_type,
+    bool for_app_browser,
+    bool for_focus_existing,
     HomeTabScope home_tab_scope) {
-  auto is_valid_tab = [&app_id,
-                       home_tab_scope](content::WebContents* contents) {
-    WebAppTabHelper* tab_helper = WebAppTabHelper::FromWebContents(contents);
-    if (app_id != tab_helper->app_id() || contents->HasOpener()) {
-      return false;
-    }
-    if (home_tab_scope == HomeTabScope::kDontCare) {
-      return true;
-    }
-    return (home_tab_scope == HomeTabScope::kInScope) ==
-           tab_helper->is_pinned_home_tab();
-  };
-  for (Browser* browser : BrowserList::GetInstance()->OrderedByActivation()) {
-    if (browser->IsAttemptingToCloseBrowser() || browser->IsBrowserClosing()) {
-      continue;
-    }
-    if (browser->type() != browser_type) {
-      continue;
-    }
-    if (browser->profile() != &profile) {
-      continue;
-    }
-    if (IsWebApp(browser) && !IsForWebApp(browser, app_id)) {
-      continue;
-    }
-    // The active web contents should have preference if it is in scope.
-    if (browser->tab_strip_model()->active_index() != TabStripModel::kNoTab) {
-      if (is_valid_tab(browser->tab_strip_model()->GetActiveWebContents())) {
-        return {{browser, browser->tab_strip_model()->active_index()}};
-      }
-    }
-    // Otherwise, use the first one for the app.
-    for (int i = 0; i < browser->tab_strip_model()->count(); ++i) {
-      if (is_valid_tab(browser->tab_strip_model()->GetWebContentsAt(i))) {
-        return {{browser, i}};
-      }
-    }
-  }
-  return std::nullopt;
+  std::optional<AppBrowserController::BrowserAndTabIndex>
+      browser_and_tab_index = std::nullopt;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [&](BrowserWindowInterface* browser) {
+        if (browser->GetBrowserForMigrationOnly()
+                ->IsAttemptingToCloseBrowser()) {
+          return true;  // continue iterating
+        }
+        if (IsWebApp(browser) != for_app_browser) {
+          return true;  // continue iterating
+        }
+        if (browser->GetProfile() != &profile) {
+          return true;  // continue iterating
+        }
+        if (IsWebApp(browser) && !IsForWebApp(browser, app_id)) {
+          return true;  // continue iterating
+        }
+        std::optional<int> tab_index = FindTabIndexForApp(
+            browser, app_id, for_focus_existing, home_tab_scope);
+        if (tab_index.has_value()) {
+          browser_and_tab_index = {{browser, *tab_index}};
+          return false;  // stop iterating
+        }
+        return true;  // continue iterating
+      });
+  return browser_and_tab_index;
 }
 
 // static
@@ -197,7 +266,8 @@ AppBrowserController::AppBrowserController(Browser* browser,
       app_id_(std::move(app_id)),
       has_tab_strip_(has_tab_strip),
       theme_provider_(
-          ThemeService::CreateBoundThemeProvider(browser_->profile(), this)) {
+          ThemeService::CreateBoundThemeProvider(browser_->profile(), this)),
+      scoped_unowned_user_data_(browser->GetUnownedUserDataHost(), *this) {
   CHECK(browser->tab_strip_model()->empty());
   browser->tab_strip_model()->AddObserver(this);
 }
@@ -227,7 +297,7 @@ bool AppBrowserController::ShouldShowCustomTabBar() const {
   }
 
   GURL start_url = GetAppStartUrl();
-  std::string_view start_url_scheme = start_url.scheme_piece();
+  std::string_view start_url_scheme = start_url.scheme();
 
   bool is_internal_start_url_scheme =
       start_url_scheme == extensions::kExtensionScheme ||
@@ -260,6 +330,19 @@ bool AppBrowserController::ShouldShowCustomTabBar() const {
 
   if (last_committed_url.is_empty() && visible_url.is_empty()) {
     return should_show_toolbar_for_url(initial_url());
+  }
+
+  // Special case for about:blank app popup windows. If an app window creates a
+  // popup window to about:blank from a document within app scope, the toolbar
+  // should not be shown.
+  if (last_committed_url.spec() == url::kAboutBlankURL) {
+    auto* primary_main_frame = web_contents->GetPrimaryMainFrame();
+    if (primary_main_frame &&
+        primary_main_frame->GetLastCommittedOrigin().IsSameOriginWith(
+            start_url) &&
+        browser()->is_type_app_popup()) {
+      return false;
+    }
   }
 
   if (should_show_toolbar_for_url(visible_url) ||
@@ -311,19 +394,31 @@ bool AppBrowserController::HasTitlebarContentSettings() const {
 
 std::vector<actions::ActionId> AppBrowserController::GetTitleBarPageActions()
     const {
+  if (!base::FeatureList::IsEnabled(features::kPageActionsMigration)) {
+    return {};
+  }
 #if BUILDFLAG(IS_CHROMEOS)
   if (system_app()) {
-    return {};
+    return {
+        kActionFind,
+        kActionZoomNormal,
+    };
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   std::vector<actions::ActionId> types_enabled = {
+      kActionFind,
+      kActionShowPasswordsBubbleOrPage,
       kActionShowTranslate,
+      kActionZoomNormal,
+      kActionShowFileSystemAccess,
+      kActionShowCookieControls,
+      kActionShowAddressesBubbleOrPage,
   };
 
 #if DCHECK_IS_ON()
   for (auto action_id : types_enabled) {
-    DCHECK(base::Contains(page_actions::kActionIds, action_id));
+    DCHECK(std::ranges::contains(page_actions::kActionIds, action_id));
   }
 #endif
 
@@ -345,8 +440,8 @@ AppBrowserController::GetTitleBarPageActionTypes() const {
   types_enabled.push_back(PageActionIconType::kZoom);
   types_enabled.push_back(PageActionIconType::kFileSystemAccess);
   types_enabled.push_back(PageActionIconType::kCookieControls);
-  types_enabled.push_back(PageActionIconType::kLocalCardMigration);
   types_enabled.push_back(PageActionIconType::kSaveCard);
+  types_enabled.push_back(PageActionIconType::kAutofillAddress);
 
   return types_enabled;
 }
@@ -365,6 +460,10 @@ bool AppBrowserController::AppUsesWindowControlsOverlay() const {
 }
 
 bool AppBrowserController::AppUsesBorderlessMode() const {
+  return false;
+}
+
+bool AppBrowserController::UrlMatchesBorderlessPattern(const GURL& url) const {
   return false;
 }
 
@@ -395,6 +494,21 @@ bool AppBrowserController::HasReloadButton() const {
   return true;
 }
 
+bool AppBrowserController::HasPendingUpdate() const {
+  return false;
+}
+
+bool AppBrowserController::HasPendingUpdateNotIgnoredByUser() const {
+  return false;
+}
+
+bool AppBrowserController::HasPendingMigration() const {
+  return false;
+}
+
+void AppBrowserController::TriggerAppUpdateOrMigrationDialog(
+    base::TimeTicks start_time) const {}
+
 bool AppBrowserController::IsPreventCloseEnabled() const {
   auto* provider = WebAppProvider::GetForWebApps(browser()->profile());
   if (!provider) {
@@ -421,17 +535,16 @@ const ash::SystemWebAppDelegate* AppBrowserController::system_app() const {
 std::u16string AppBrowserController::GetLaunchFlashText() const {
   // Isolated Web Apps should show the app's name instead of the origin.
   // App Short Name is considered trustworthy because manifest comes from signed
-  // web bundle.
-  // TODO:(crbug.com/b/1394199) Disable IWA launch flash text for OSs that
-  // already display name on title bar.
+  // web bundle. The flash text is not needed on platforms that already display
+  // the app name in the title bar (e.g. Mac, Windows, and Linux).
   if (IsIsolatedWebApp()) {
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+    return std::u16string();
+#else   // !(BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX))
     return GetAppShortName();
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
   }
   return GetFormattedUrlOrigin();
-}
-
-bool AppBrowserController::IsHostedApp() const {
-  return false;
 }
 
 WebAppBrowserController* AppBrowserController::AsWebAppBrowserController() {
@@ -489,41 +602,29 @@ void AppBrowserController::PrimaryPageChanged(content::Page& page) {
   if (AppUsesWindowControlsOverlay()) {
     draggable_region_ = std::nullopt;
   }
-
-  // Collect draggable app regions if the app supports Window Controls Overlay
-  // or Borderless mode.
-  if (AppUsesWindowControlsOverlay() || AppUsesBorderlessMode()) {
-    content::RenderFrameHost& host = page.GetMainDocument();
-    UpdateSupportsDraggableRegions(/*supports_draggable_regions=*/true, &host);
-  }
 }
 
 std::optional<SkColor> AppBrowserController::GetThemeColor() const {
-  ui::NativeTheme* native_theme = ui::NativeTheme::GetInstanceForNativeUi();
-  if (native_theme->InForcedColorsMode()) {
-    // use system [Window ThemeColor] when enable high contrast
-    return native_theme->GetSystemThemeColor(
-        ui::NativeTheme::SystemThemeColor::kWindow);
-  }
-
-  std::optional<SkColor> result;
-  // HTML meta theme-color tag overrides manifest theme_color, see spec:
-  // https://www.w3.org/TR/appmanifest/#theme_color-member
-  content::WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  if (web_contents) {
-    std::optional<SkColor> color = web_contents->GetThemeColor();
-    if (color) {
-      result = color;
+  if (ui::NativeTheme::GetInstanceForNativeUi()->preferred_contrast() ==
+      ui::NativeTheme::PreferredContrast::kMore) {
+    if (const std::optional<SkColor> window_color =
+            ui::OsSettingsProvider::Get().Color(
+                ui::OsSettingsProvider::ColorId::kWindow)) {
+      return window_color;
     }
   }
 
-  if (!result) {
-    return std::nullopt;
+  if (content::WebContents* const web_contents =
+          browser()->tab_strip_model()->GetActiveWebContents()) {
+    // HTML meta theme-color tag overrides manifest theme_color, see spec:
+    // https://www.w3.org/TR/appmanifest/#theme_color-member
+    if (const std::optional<SkColor> color = web_contents->GetThemeColor()) {
+      // The frame/tabstrip code expects an opaque color.
+      return SkColorSetA(*color, SK_AlphaOPAQUE);
+    }
   }
 
-  // The frame/tabstrip code expects an opaque color.
-  return SkColorSetA(*result, SK_AlphaOPAQUE);
+  return std::nullopt;
 }
 
 std::optional<SkColor> AppBrowserController::GetBackgroundColor() const {
@@ -557,8 +658,12 @@ std::string AppBrowserController::GetTitleForMediaControls() const {
   return std::string();
 }
 
-GURL AppBrowserController::GetAppNewTabUrl() const {
+const GURL& AppBrowserController::GetAppNewTabUrl() const {
   return GetAppStartUrl();
+}
+
+content::WebContents* AppBrowserController::GetPinnedHomeTab() const {
+  return nullptr;
 }
 
 bool AppBrowserController::ShouldHideNewTabButton() const {
@@ -670,7 +775,8 @@ void AppBrowserController::AddColorMixers(
   mixer[kColorPwaToolbarButtonIconDisabled] =
       ui::SetAlpha(kColorPwaToolbarButtonIcon, gfx::kDisabledControlAlpha);
   if (bg_color) {
-    mixer[kColorWebContentsBackground] = {kColorPwaBackground};
+    mixer[kColorWebContentsBackground] =
+        ui::SetAlpha(kColorPwaBackground, SK_AlphaOPAQUE);
   }
 
   mixer[kColorInfoBarBackground] = {kColorPwaToolbarBackground};
@@ -721,6 +827,14 @@ void AppBrowserController::AddColorMixers(
       {ui::kColorSysStateDisabled}, {kColorToolbar})};
 #endif
   mixer[kColorToolbarButtonIconInactive] = {kColorToolbarButtonIconDisabled};
+
+  // App menu highlight colors in PWA window should be derived from the (active)
+  // frame color, as that is what it is drawn on top of.
+  mixer[kColorAppMenuHighlightDefault] =
+      ui::PickGoogleColor(ui::kColorFrameActiveUnthemed, kColorToolbar,
+                          color_utils::kMinimumVisibleContrastRatio);
+  mixer[kColorAppMenuExpandedForegroundDefault] =
+      ui::GetColorWithMaxContrast(kColorAppMenuHighlightDefault);
 }
 
 void AppBrowserController::OnReceivedInitialURL() {
@@ -763,8 +877,7 @@ void AppBrowserController::OnTabInserted(content::WebContents* contents) {
   // RenderFrameCreated to handle existing web contents being reparented into an
   // app window.
   if (AppUsesWindowControlsOverlay() || AppUsesBorderlessMode()) {
-    content::RenderFrameHost* host = contents->GetPrimaryMainFrame();
-    UpdateSupportsDraggableRegions(/*supports_draggable_regions=*/true, host);
+    contents->SetSupportsDraggableRegions(/*supports_draggable_regions=*/true);
   }
 
   SetWebContentsCanAcceptLoadDrops(contents, false);
@@ -773,8 +886,7 @@ void AppBrowserController::OnTabInserted(content::WebContents* contents) {
 void AppBrowserController::OnTabRemoved(content::WebContents* contents) {
   // Stop collecting draggable app regions when the web contents is removed
   // since it may be reparented to a tab in the browser.
-  content::RenderFrameHost* host = contents->GetPrimaryMainFrame();
-  UpdateSupportsDraggableRegions(/*supports_draggable_regions=*/false, host);
+  contents->SetSupportsDraggableRegions(/*supports_draggable_regions=*/false);
 
   SetWebContentsCanAcceptLoadDrops(contents, true);
 }
@@ -878,7 +990,8 @@ void AppBrowserController::UpdateThemePack() {
     theme_color = GetAltColor(*background_color);
   } else if (!background_color) {
     background_color =
-        ui::NativeTheme::GetInstanceForNativeUi()->ShouldUseDarkColors()
+        (ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
+         ui::NativeTheme::PreferredColorScheme::kDark)
             ? gfx::kGoogleGrey900
             : SK_ColorWHITE;
   }
@@ -898,21 +1011,6 @@ void AppBrowserController::SetInitialURL(const GURL& initial_url) {
   initial_url_ = initial_url;
 
   OnReceivedInitialURL();
-}
-
-void AppBrowserController::UpdateSupportsDraggableRegions(
-    bool supports_draggable_regions,
-    content::RenderFrameHost* host) {
-  CHECK(host);
-
-  // App regions are only supported in the main frame.
-  if (!host->IsInPrimaryMainFrame()) {
-    return;
-  }
-
-  mojo::AssociatedRemote<chrome::mojom::ChromeRenderFrame> client;
-  host->GetRemoteAssociatedInterfaces()->GetInterface(&client);
-  client->SetSupportsDraggableRegions(supports_draggable_regions);
 }
 
 }  // namespace web_app

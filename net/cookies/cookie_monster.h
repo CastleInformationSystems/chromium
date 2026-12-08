@@ -16,6 +16,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "base/containers/circular_deque.h"
@@ -26,14 +27,11 @@
 #include "base/memory/weak_ptr.h"
 #include "base/rand_util.h"
 #include "base/thread_annotations.h"
-#include "base/threading/thread_checker.h"
 #include "base/time/time.h"
 #include "net/base/net_export.h"
 #include "net/base/schemeful_site.h"
-#include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_access_delegate.h"
 #include "net/cookies/cookie_constants.h"
-#include "net/cookies/cookie_inclusion_status.h"
 #include "net/cookies/cookie_monster_change_dispatcher.h"
 #include "net/cookies/cookie_store.h"
 #include "net/log/net_log_with_source.h"
@@ -41,7 +39,9 @@
 
 namespace net {
 
+class CanonicalCookie;
 class CookieChangeDispatcher;
+class CookieInclusionStatus;
 
 // The cookie monster is the system for storing and retrieving cookies. It has
 // an in-memory list of all cookies, and synchronizes non-session cookies to an
@@ -70,10 +70,10 @@ class NET_EXPORT CookieMonster : public CookieStore {
     virtual ~PrefDelegate() = default;
 
     // Returns a dict of all domains under legacy mode.
-    virtual const base::Value::Dict& GetLegacyDomains() const = 0;
+    virtual const base::DictValue& GetLegacyDomains() const = 0;
 
     // Sets a dict of domain names under legacy scope mode.
-    virtual void SetLegacyDomains(base::Value::Dict dict) = 0;
+    virtual void SetLegacyDomains(base::DictValue dict) = 0;
 
     // Starts listening for prefs to be loaded. If prefs are already loaded,
     // `pref_loaded_callback` will be invoked asynchronously. Callback will be
@@ -237,20 +237,21 @@ class NET_EXPORT CookieMonster : public CookieStore {
   void FlushStore(base::OnceClosure callback) override;
   void SetForceKeepSessionState() override;
   CookieChangeDispatcher& GetChangeDispatcher() override;
-  void SetCookieableSchemes(const std::vector<std::string>& schemes,
+  void SetCookieableSchemes(std::vector<std::string> schemes,
                             SetCookieableSchemesCallback callback) override;
   std::optional<bool> SiteHasCookieInOtherPartition(
       const net::SchemefulSite& site,
-      const std::optional<CookiePartitionKey>& partition_key) const override;
+      const CookiePartitionKey& partition_key) const override;
 
   // Enables writing session cookies into the cookie database. If this this
   // method is called, it must be called before first use of the instance
   // (i.e. as part of the instance initialization process).
   void SetPersistSessionCookies(bool persist_session_cookies);
 
-  // The default list of schemes the cookie monster can handle.
-  static const char* const kDefaultCookieableSchemes[];
-  static const int kDefaultCookieableSchemesCount;
+  // The default list of schemes the cookie monster can handle. Returns a vector
+  // of strings rather than a span of string_views for easy use with
+  // SetCookieableSchemes().
+  static std::vector<std::string> GetDefaultCookieableSchemes();
 
   // Find a key based on the given domain, which will be used to find all
   // cookies potentially relevant to it. This is used for lookup in cookies_ as
@@ -420,6 +421,21 @@ class NET_EXPORT CookieMonster : public CookieStore {
     kMaxValue = kYes
   };
 
+  // Indicates whether the change during cookie insertion is observable to the
+  // web platform.
+  enum class CookieChangeObservability {
+    // The cookie insertion did not result in a web-observable change. This can
+    // happen if an equivalent cookie already existed with the same properties.
+    kNotWebObservable = 0,
+    // The cookie insertion resulted in a web-observable change. This can happen
+    // if a new cookie was inserted or an existing cookie was overwritten with
+    // new properties.
+    kWebObservable = 1,
+    // The cookie insertion resulted in a web-observable change, but the cookie
+    // value is not changed.
+    kWebObservableWithoutValueChange = 2
+  };
+
   // Record statistics every kRecordStatisticsIntervalSeconds of uptime.
   static const int kRecordStatisticsIntervalSeconds = 10 * 60;
 
@@ -538,11 +554,13 @@ class NET_EXPORT CookieMonster : public CookieStore {
       const CookiePartitionKey& cookie_partition_key,
       const GURL& url);
 
-  void FilterCookiesWithOptions(const GURL& url,
-                                const CookieOptions options,
-                                std::vector<CanonicalCookie*>* cookie_ptrs,
-                                CookieAccessResultList* included_cookies,
-                                CookieAccessResultList* excluded_cookies);
+  void FilterCookiesWithOptions(
+      const GURL& url,
+      const CookieOptions& options,
+      const CookiePartitionKeyCollection& cookie_partition_key_collection,
+      std::vector<CanonicalCookie*>& cookie_ptrs,
+      CookieAccessResultList& included_cookies,
+      CookieAccessResultList& excluded_cookies);
 
   // Possibly delete an existing cookie equivalent to |cookie_being_set| (same
   // path, domain, and name).
@@ -572,48 +590,54 @@ class NET_EXPORT CookieMonster : public CookieStore {
   // is the iterator of the CookieMap in |partitioned_cookies_| we should search
   // for duplicates.
   //
+  // The return value indicates whether new equivalent |cookie_being_set|
+  // results in a web-observable change. It will be |kWebObservable| when
+  // inserting a new cookie or overwriting an existing cookie with new
+  // properties observable to the web platform; or |kNotWebObservable| when the
+  // new cookie does not result in any changes that are observable to the web
+  // platform.
+  //
   // NOTE: There should never be more than a single matching equivalent cookie.
-  void MaybeDeleteEquivalentCookieAndUpdateStatus(
+  CookieChangeObservability MaybeDeleteEquivalentCookieAndUpdateStatus(
       const std::string& key,
       const CanonicalCookie& cookie_being_set,
       bool allowed_to_set_secure_cookie,
       bool skip_httponly,
       bool already_expired,
-      base::Time* creation_date_to_inherit,
-      CookieInclusionStatus* status,
+      base::Time& creation_date_to_inherit,
+      CookieInclusionStatus& status,
       std::optional<PartitionedCookieMap::iterator> cookie_partition_it);
 
-  // Inserts `cc` into cookies_. Returns an iterator that points to the inserted
-  // cookie in `cookies_`. Guarantee: all iterators to `cookies_` remain valid.
-  // Dispatches the change to `change_dispatcher_` iff `dispatch_change` is
-  // true.
-  CookieMap::iterator InternalInsertCookie(
-      const std::string& key,
-      std::unique_ptr<CanonicalCookie> cc,
-      bool sync_to_store,
-      const CookieAccessResult& access_result,
-      bool dispatch_change = true);
+  // Inserts `cc` into `cookies_` or `partition_cookies_` depending on whether
+  // the cookie is partitioned. Returns iterator(s) that point to the inserted
+  // cookie in `cookies_`/`partition_cookies_`. Guarantee: all iterators to
+  // `cookies_`/`partition_cookies_` remain valid.
+  // If `dispatch_change` is true, it will dispatch the change to
+  // `change_dispatcher_`.
+  // The `observability` indicates if the the insertion of the cookie will be
+  // web observable. Different `CookieChangeCause` will be dispatched based on
+  // the `observability` value.
+  std::variant<CookieMap::iterator,
+               CookieMonster::PartitionedCookieMapIterators>
+  InternalInsertCookie(const std::string& key,
+                       std::unique_ptr<CanonicalCookie> cc,
+                       bool sync_to_store,
+                       const CookieAccessResult& access_result,
+                       bool dispatch_change = true,
+                       CookieChangeObservability observability =
+                           CookieChangeObservability::kWebObservable);
 
   // Returns true if the cookie should be (or is already) synced to the store.
   // Used for cookies during insertion and deletion into the in-memory store.
-  bool ShouldUpdatePersistentStore(CanonicalCookie* cc);
-
-  // Inserts `cc` into partitioned_cookies_. Should only be used when
-  // cc->IsPartitioned() is true.
-  PartitionedCookieMapIterators InternalInsertPartitionedCookie(
-      std::string key,
-      std::unique_ptr<CanonicalCookie> cc,
-      bool sync_to_store,
-      const CookieAccessResult& access_result,
-      bool dispatch_change = true);
+  bool ShouldUpdatePersistentStore(CanonicalCookie& cc);
 
   // Sets all cookies from |list| after deleting any equivalent cookie.
   // For data gathering purposes, this routine is treated as if it is
   // restoring saved cookies; some statistics are not gathered in this case.
   void SetAllCookies(CookieList list, SetCookiesCallback callback);
 
-  void InternalUpdateCookieAccessTime(CanonicalCookie* cc,
-                                      const base::Time& current_time);
+  void InternalUpdateCookieAccessTime(CanonicalCookie& cc,
+                                      base::Time current_time);
 
   // |deletion_cause| argument is used for collecting statistics and choosing
   // the correct CookieChangeCause for OnCookieChange notifications. Guarantee:
@@ -640,7 +664,7 @@ class NET_EXPORT CookieMonster : public CookieStore {
   // constants for details. Also removes expired cookies.
   //
   // Returns the number of cookies deleted (useful for debugging).
-  size_t GarbageCollect(const base::Time& current, const std::string& key);
+  size_t GarbageCollect(base::Time current, const std::string& key);
 
   // Run garbage collection for PartitionedCookieMap keys |cookie_partition_key|
   // and |key|.
@@ -649,7 +673,7 @@ class NET_EXPORT CookieMonster : public CookieStore {
   // cookies in order to prevent leaking entropy about user behavior across
   // cookie partitions.
   size_t GarbageCollectPartitionedCookies(
-      const base::Time& current,
+      base::Time current,
       const CookiePartitionKey& cookie_partition_key,
       const std::string& key);
 
@@ -662,14 +686,14 @@ class NET_EXPORT CookieMonster : public CookieStore {
   // |cookies| must be sorted from least-recent to most-recent.
   //
   // Returns the number of cookies deleted.
-  size_t PurgeLeastRecentMatches(CookieItVector* cookies,
+  size_t PurgeLeastRecentMatches(CookieItVector& cookies,
                                  CookiePriority priority,
                                  size_t to_protect,
                                  size_t purge_goal,
                                  bool protect_secure_cookies);
   // Same as above except that for a given {priority, secureness} tuple domain
   // cookies will be deleted before host cookies.
-  size_t PurgeLeastRecentMatchesForOBC(CookieItList* cookies,
+  size_t PurgeLeastRecentMatchesForOBC(CookieItList& cookies,
                                        CookiePriority priority,
                                        size_t to_protect,
                                        size_t purge_goal,
@@ -680,7 +704,7 @@ class NET_EXPORT CookieMonster : public CookieStore {
   // non-expired cookies from |itpair| are appended to |cookie_its|.
   //
   // Returns the number of cookies deleted.
-  size_t GarbageCollectExpired(const base::Time& current,
+  size_t GarbageCollectExpired(base::Time current,
                                const CookieMapItPair& itpair,
                                CookieItVector* cookie_its);
 
@@ -691,18 +715,18 @@ class NET_EXPORT CookieMonster : public CookieStore {
   //
   // Returns the number of cookies deleted.
   size_t GarbageCollectExpiredPartitionedCookies(
-      const base::Time& current,
+      base::Time current,
       const PartitionedCookieMap::iterator& cookie_partition_it,
       const CookieMapItPair& itpair,
       CookieItVector* cookie_its);
 
   // Helper function to garbage collect all expired cookies in
   // PartitionedCookieMap.
-  void GarbageCollectAllExpiredPartitionedCookies(const base::Time& current);
+  void GarbageCollectAllExpiredPartitionedCookies(base::Time current);
 
   // Helper for GarbageCollect(). Deletes all cookies in the range specified by
   // [|it_begin|, |it_end|). Returns the number of cookies deleted.
-  size_t GarbageCollectDeleteRange(const base::Time& current,
+  size_t GarbageCollectDeleteRange(base::Time current,
                                    DeletionCause cause,
                                    CookieItVector::iterator cookie_its_begin,
                                    CookieItVector::iterator cookie_its_end);
@@ -713,11 +737,11 @@ class NET_EXPORT CookieMonster : public CookieStore {
   //
   // Sets |earliest_time| to be the earliest last access time of a cookie that
   // was not deleted, or base::Time() if no such cookie exists.
-  size_t GarbageCollectLeastRecentlyAccessed(const base::Time& current,
-                                             const base::Time& safe_date,
+  size_t GarbageCollectLeastRecentlyAccessed(base::Time current,
+                                             base::Time safe_date,
                                              size_t purge_goal,
                                              CookieItVector cookie_its,
-                                             base::Time* earliest_time);
+                                             base::Time& earliest_time);
 
   bool HasCookieableScheme(const GURL& url);
 
@@ -758,7 +782,7 @@ class NET_EXPORT CookieMonster : public CookieStore {
 
   // This function should be called repeatedly, and will record
   // statistics if a sufficient time period has passed.
-  void RecordPeriodicStats(const base::Time& current_time);
+  void RecordPeriodicStats(base::Time current_time);
 
   // Records the aforementioned stats if we have already finished loading all
   // cookies. Returns whether stats were recorded.
@@ -794,6 +818,11 @@ class NET_EXPORT CookieMonster : public CookieStore {
       const GURL& destination,
       int source_port,
       CookieSourceScheme source_scheme);
+
+  // Helper function that maps the `CookieChangeObservability` to
+  // `CookieChangeCause`.
+  static CookieChangeCause ToCookieChangeCause(
+      CookieChangeObservability observability);
 
   // Set of keys (eTLD+1's) for which non-expired cookies have
   // been evicted for hitting the per-domain max. The size of this set is
@@ -868,7 +897,7 @@ class NET_EXPORT CookieMonster : public CookieStore {
   const base::TimeDelta last_access_threshold_;
 
   // Local copy of pref's dictionary.
-  std::unique_ptr<base::Value::Dict> pref_delegate_dict_;
+  std::unique_ptr<base::DictValue> pref_delegate_dict_;
 
   // Approximate date of access time of least recently accessed cookie
   // in |cookies_|.  Note that this is not guaranteed to be accurate, only a)

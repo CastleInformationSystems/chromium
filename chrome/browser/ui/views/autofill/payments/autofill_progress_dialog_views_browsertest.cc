@@ -6,6 +6,7 @@
 
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
+#include "base/strings/strcat.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
@@ -14,10 +15,10 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
-#include "components/autofill/core/browser/autofill_progress_dialog_type.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/ui/payments/autofill_progress_dialog_controller_impl.h"
 #include "components/autofill/core/browser/ui/payments/autofill_progress_dialog_view.h"
+#include "components/autofill/core/browser/ui/payments/autofill_progress_ui_type.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "ui/views/test/widget_test.h"
@@ -35,16 +36,17 @@ class AutofillProgressDialogViewsBrowserTest
   AutofillProgressDialogViewsBrowserTest& operator=(
       const AutofillProgressDialogViewsBrowserTest&) = delete;
 
-  AutofillProgressDialogType GetDialogType() const {
+  AutofillProgressUiType GetDialogType() const {
     if (GetParam() == "VirtualCardUnmask") {
-      return AutofillProgressDialogType::kVirtualCardUnmaskProgressDialog;
+      return AutofillProgressUiType::kVirtualCardUnmaskProgressUi;
     } else if (GetParam() == "ServerCardUnmask") {
-      return AutofillProgressDialogType::kServerCardUnmaskProgressDialog;
+      return AutofillProgressUiType::kServerCardUnmaskProgressUi;
     } else if (GetParam() == "3dsFetchVirtualCard") {
-      return AutofillProgressDialogType::k3dsFetchVcnProgressDialog;
+      return AutofillProgressUiType::k3dsFetchVcnProgressUi;
     } else if (GetParam() == "CardInfoRetrievalEnrolledUnmask") {
-      return AutofillProgressDialogType::
-          kCardInfoRetrievalEnrolledUnmaskProgressDialog;
+      return AutofillProgressUiType::kCardInfoRetrievalEnrolledUnmaskProgressUi;
+    } else if (GetParam() == "BnplFetchVirtualCard") {
+      return AutofillProgressUiType::kBnplFetchVcnProgressUi;
     }
     NOTREACHED();
   }
@@ -194,6 +196,7 @@ INSTANTIATE_TEST_SUITE_P(,
                          testing::Values("VirtualCardUnmask",
                                          "ServerCardUnmask",
                                          "3dsFetchVirtualCard",
-                                         "CardInfoRetrievalEnrolledUnmask"));
+                                         "CardInfoRetrievalEnrolledUnmask",
+                                         "BnplFetchVirtualCard"));
 
 }  // namespace autofill

@@ -10,15 +10,16 @@
 #include <string_view>
 
 #include "base/base_export.h"
+#include "base/containers/flat_map.h"
 #include "base/dcheck_is_on.h"
 #include "base/functional/callback.h"
 #include "base/memory/ptr_util.h"
 #include "base/sequence_checker.h"
 #include "base/synchronization/atomic_flag.h"
 #include "base/task/single_thread_task_runner_thread_mode.h"
-#include "base/task/task_traits.h"
 #include "base/task/thread_pool/delayed_task_manager.h"
 #include "base/task/thread_pool/environment_config.h"
+#include "base/task/thread_pool/pooled_sequenced_task_runner.h"
 #include "base/task/thread_pool/pooled_single_thread_task_runner_manager.h"
 #include "base/task/thread_pool/pooled_task_runner_delegate.h"
 #include "base/task/thread_pool/service_thread.h"
@@ -55,7 +56,8 @@ class BASE_EXPORT ThreadPoolImpl : public ThreadPoolInstance,
   // priority.
   ThreadPoolImpl(std::string_view histogram_label,
                  std::unique_ptr<TaskTrackerImpl> task_tracker,
-                 bool use_background_threads = true);
+                 bool use_background_threads = true,
+                 bool monitor_worker_thread_priorities = true);
 
   ThreadPoolImpl(const ThreadPoolImpl&) = delete;
   ThreadPoolImpl& operator=(const ThreadPoolImpl&) = delete;
@@ -66,8 +68,7 @@ class BASE_EXPORT ThreadPoolImpl : public ThreadPoolInstance,
              WorkerThreadObserver* worker_thread_observer) override;
   bool WasStarted() const final;
   bool WasStartedUnsafe() const final;
-  size_t GetMaxConcurrentNonBlockedTasksWithTraitsDeprecated(
-      const TaskTraits& traits) const override;
+  size_t GetMaxConcurrentForegroundTasks() const override;
   void Shutdown() override;
   void FlushForTesting() override;
   void FlushAsyncForTesting(OnceClosure flush_callback) override;
@@ -154,15 +155,31 @@ class BASE_EXPORT ThreadPoolImpl : public ThreadPoolInstance,
   scoped_refptr<UpdateableSequencedTaskRunner>
   CreateUpdateableSequencedTaskRunner(const TaskTraits& traits);
 
- private:
-  // Invoked after |num_fences_| or |num_best_effort_fences_| is updated. Sets
-  // the CanRunPolicy in TaskTracker and wakes up workers as appropriate.
-  void UpdateCanRunPolicy();
+  // Returns a SequencedTaskRunner whose PostTask invocations result in
+  // scheduling tasks using |traits|. Tasks run one at a time in posting order.
+  // Returns the existing `SequenceTaskRunner` for 'path', or creates it.
+  // Ensures tasks accessing the same `path` are sequenced, even if posted from
+  // `SequencedTaskRunner`s obtained in different contexts. The same `traits`
+  // must be provided to all calls with the same `path`.
+  scoped_refptr<SequencedTaskRunner> CreateSequencedTaskRunnerForResource(
+      const TaskTraits& traits,
+      const base::FilePath& path);
 
-  const ThreadGroup* GetThreadGroupForTraits(const TaskTraits& traits) const;
+ private:
+  // Use after |num_fences_| or |num_best_effort_fences_| is updated to get the
+  // new effective policy.
+  CanRunPolicy CalculateCanRunPolicy();
+
+  // Sets the CanRunPolicy in TaskTracker to `can_run_policy` and wakes up
+  // workers as appropriate.
+  void UpdateCanRunPolicy(CanRunPolicy can_run_policy);
+
+  const ThreadGroup* GetThreadGroup(ThreadType thread_type,
+                                    ThreadPolicy policy) const;
 
   // ThreadGroup::Delegate:
-  ThreadGroup* GetThreadGroupForTraits(const TaskTraits& traits) override;
+  ThreadGroup* GetThreadGroup(ThreadType thread_type,
+                              ThreadPolicy policy) override;
 
   // Posts |task| to be executed by the appropriate thread group as part of
   // |sequence|. This must only be called after |task| has gone through
@@ -183,6 +200,8 @@ class BASE_EXPORT ThreadPoolImpl : public ThreadPoolInstance,
   std::unique_ptr<ThreadGroup> foreground_thread_group_;
   std::unique_ptr<ThreadGroup> utility_thread_group_;
   std::unique_ptr<ThreadGroup> background_thread_group_;
+  std::unique_ptr<ThreadGroup> presentation_thread_group_;
+  std::unique_ptr<ThreadGroup> audio_thread_group_;
 
   // Whether this TaskScheduler was started.
   bool started_ GUARDED_BY_CONTEXT(sequence_checker_) = false;
@@ -204,6 +223,10 @@ class BASE_EXPORT ThreadPoolImpl : public ThreadPoolInstance,
   // Provides COM initialization verification for supported builds.
   base::win::ComInitCheckHook com_init_check_hook_;
 #endif
+
+  base::Lock sequences_for_resources_lock_;
+  base::flat_map<base::FilePath, scoped_refptr<PooledSequencedTaskRunner>>
+      sequences_for_resources_ GUARDED_BY(sequences_for_resources_lock_);
 
   // Asserts that operations occur in sequence with Start().
   SEQUENCE_CHECKER(sequence_checker_);

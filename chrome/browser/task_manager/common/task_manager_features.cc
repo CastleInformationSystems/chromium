@@ -11,18 +11,12 @@ namespace features {
 #if BUILDFLAG(IS_ANDROID)
 // Enables the Task Manager on Clank.
 BASE_FEATURE(kTaskManagerClank,
-             "TaskManagerClank",
 #if BUILDFLAG(IS_DESKTOP_ANDROID)
              base::FEATURE_ENABLED_BY_DEFAULT
 #else
              base::FEATURE_DISABLED_BY_DEFAULT
 #endif  // BUILDFLAG(IS_DESKTOP_ANDROID)
 );
-#else
-// Enables the Task Manager Desktop Refresh project.
-BASE_FEATURE(kTaskManagerDesktopRefresh,
-             "TaskManagerDesktopRefresh",
-             base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace features

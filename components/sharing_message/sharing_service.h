@@ -28,14 +28,6 @@
 #include "components/sync/service/sync_service_observer.h"
 #include "net/base/backoff_entry.h"
 
-namespace favicon {
-class FaviconService;
-}  // namespace favicon
-
-namespace favicon_base {
-struct FaviconRawBitmapResult;
-}  // namespace favicon_base
-
 namespace send_tab_to_self {
 class SendTabToSelfEntry;
 class SendTabToSelfModel;
@@ -50,7 +42,6 @@ class SharingFCMHandler;
 class SharingHandlerRegistry;
 class SharingMessageHandler;
 class SharingSyncPreference;
-class VapidKeyManager;
 enum class SharingDeviceRegistrationResult;
 
 // Class to manage lifecycle of sharing feature, and provide APIs to send
@@ -76,14 +67,12 @@ class SharingService : public KeyedService,
 
   SharingService(
       std::unique_ptr<SharingSyncPreference> sync_prefs,
-      std::unique_ptr<VapidKeyManager> vapid_key_manager,
       std::unique_ptr<SharingDeviceRegistration> sharing_device_registration,
       std::unique_ptr<SharingMessageSender> message_sender,
       std::unique_ptr<SharingDeviceSource> device_source,
       std::unique_ptr<SharingHandlerRegistry> handler_registry,
       std::unique_ptr<SharingFCMHandler> fcm_handler,
       syncer::SyncService* sync_service,
-      favicon::FaviconService* favicon_service,
       send_tab_to_self::SendTabToSelfModel* send_tab_model,
       scoped_refptr<base::SingleThreadTaskRunner> task_runner);
   SharingService(const SharingService&) = delete;
@@ -176,11 +165,15 @@ class SharingService : public KeyedService,
       const send_tab_to_self::SendTabToSelfEntry* entry) override;
 
  private:
+  void ResetConnectionToSyncService();
+
+  // Overrides for KeyedService
+  void Shutdown() override;
+
   // Overrides for syncer::SyncServiceObserver.
   void OnSyncShutdown(syncer::SyncService* sync) override;
   void OnStateChanged(syncer::SyncService* sync) override;
 
-  void RefreshVapidKey();
   void RegisterDevice();
   void UnregisterDevice();
 
@@ -190,11 +183,9 @@ class SharingService : public KeyedService,
   // Sends a push notification to users after they send a tab to one of their
   // iOS devices.
   void SendNotificationForSendTabToSelfPush(
-      const send_tab_to_self::SendTabToSelfEntry& entry,
-      const favicon_base::FaviconRawBitmapResult& result);
+      const send_tab_to_self::SendTabToSelfEntry& entry);
 
   std::unique_ptr<SharingSyncPreference> sync_prefs_;
-  std::unique_ptr<VapidKeyManager> vapid_key_manager_;
   std::unique_ptr<SharingDeviceRegistration> sharing_device_registration_;
   std::unique_ptr<SharingMessageSender> message_sender_;
   const std::unique_ptr<SharingDeviceSource> device_source_;
@@ -202,7 +193,6 @@ class SharingService : public KeyedService,
   std::unique_ptr<SharingFCMHandler> fcm_handler_;
 
   raw_ptr<syncer::SyncService> sync_service_;
-  const raw_ptr<favicon::FaviconService> favicon_service_;
 
   scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
 

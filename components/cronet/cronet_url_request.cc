@@ -13,10 +13,12 @@
 #include "base/notreached.h"
 #include "build/build_config.h"
 #include "components/cronet/cronet_context.h"
+#include "components/cronet/metrics_util.h"
 #include "net/base/idempotency.h"
 #include "net/base/io_buffer.h"
 #include "net/base/load_flags.h"
 #include "net/base/load_states.h"
+#include "net/base/net_error_details.h"
 #include "net/base/net_errors.h"
 #include "net/base/proxy_chain.h"
 #include "net/base/proxy_server.h"
@@ -33,21 +35,12 @@
 #include "net/third_party/quiche/src/quiche/quic/core/quic_types.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/redirect_info.h"
+#include "net/url_request/referrer_policy.h"
 #include "net/url_request/url_request_context.h"
 
 namespace cronet {
 
 namespace {
-
-// Returns the string representation of the HostPortPair of the proxy server
-// that was used to fetch the response.
-std::string GetProxy(const net::HttpResponseInfo& info) {
-  if (!info.proxy_chain.IsValid() || info.proxy_chain.is_direct()) {
-    return net::HostPortPair().ToString();
-  }
-  CHECK(info.proxy_chain.is_single_proxy());
-  return info.proxy_chain.First().host_port_pair().ToString();
-}
 
 int CalculateLoadFlags(int load_flags,
                        bool disable_cache,
@@ -228,7 +221,8 @@ void CronetURLRequest::NetworkTasks::OnReceivedRedirect(
       request->response_headers()->GetStatusText(), request->response_headers(),
       request->response_info().was_cached,
       request->response_info().alpn_negotiated_protocol,
-      GetProxy(request->response_info()), received_byte_count_from_redirects_);
+      metrics_util::GetProxy(request->response_info().proxy_chain),
+      received_byte_count_from_redirects_);
   *defer_redirect = true;
 }
 
@@ -263,8 +257,9 @@ void CronetURLRequest::NetworkTasks::OnResponseStarted(net::URLRequest* request,
       request->GetResponseCode(), request->response_headers()->GetStatusText(),
       request->response_headers(), request->response_info().was_cached,
       request->response_info().alpn_negotiated_protocol,
-      GetProxy(request->response_info()),
-      received_byte_count_from_redirects_ + request->GetTotalReceivedBytes());
+      metrics_util::GetProxy(request->response_info().proxy_chain),
+      received_byte_count_from_redirects_ + request->GetTotalReceivedBytes(),
+      metrics_util::IsProxied(request->response_info().proxy_chain));
 }
 
 void CronetURLRequest::NetworkTasks::OnReadCompleted(net::URLRequest* request,
@@ -307,11 +302,10 @@ void CronetURLRequest::NetworkTasks::Start(
   url_request_->SetExtraRequestHeaders(*request_headers);
   url_request_->SetPriority(initial_priority_);
   url_request_->SetIdempotency(idempotency_);
-  if (std::optional<std::string> referer =
-          request_headers->GetHeader(net::HttpRequestHeaders::kReferer);
-      referer) {
-    url_request_->SetReferrer(*referer);
-  }
+  url_request_->SetReferrer(
+      request_headers->GetHeader(net::HttpRequestHeaders::kReferer)
+          .value_or(url_request_->referrer()));
+  url_request_->set_referrer_policy(net::ReferrerPolicy::NEVER_CLEAR);
   if (shared_dictionary_) {
     if (!context->GetURLRequestContext(network_)->enable_brotli()) {
       // Ideally this would be impossible. Unfortunately, due to Cronet's API

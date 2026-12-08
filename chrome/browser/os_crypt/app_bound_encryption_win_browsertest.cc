@@ -27,7 +27,7 @@
 #include "base/test/test_future.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/types/expected.h"
-#include "build/branding_buildflags.h"
+#include "build/build_config.h"
 #include "chrome/browser/browser_features.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/os_crypt/app_bound_encryption_provider_win.h"
@@ -35,11 +35,13 @@
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/common/chrome_paths_internal.h"
 #include "chrome/elevation_service/elevator.h"
 #include "chrome/install_static/test/scoped_install_details.h"
 #include "chrome/installer/util/install_service_work_item.h"
+#include "chrome/installer/util/util_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "chrome/windows_services/service_program/test_support/scoped_log_grabber.h"
+#include "chrome/windows_services/service_program/test_support/service_environment.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
 #include "components/os_crypt/sync/os_crypt.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
@@ -59,17 +61,15 @@ namespace {
 
 void WaitForHistogram(const std::string& histogram_name) {
   // Continue if histogram was already recorded.
-  if (base::StatisticsRecorder::FindHistogram(histogram_name))
+  if (base::StatisticsRecorder::FindHistogram(histogram_name)) {
     return;
+  }
 
   // Else, wait until the histogram is recorded.
   base::RunLoop run_loop;
   auto histogram_observer =
       std::make_unique<base::StatisticsRecorder::ScopedHistogramSampleObserver>(
-          histogram_name,
-          base::BindLambdaForTesting(
-              [&](std::string_view histogram_name, uint64_t name_hash,
-                  base::HistogramBase::Sample32 sample) { run_loop.Quit(); }));
+          histogram_name, run_loop.QuitClosure());
   run_loop.Run();
 }
 
@@ -77,37 +77,49 @@ os_crypt_async::Encryptor GetInstanceSync(
     os_crypt_async::OSCryptAsync& factory,
     os_crypt_async::Encryptor::Option option =
         os_crypt_async::Encryptor::Option::kNone) {
-  base::RunLoop run_loop;
-  std::optional<os_crypt_async::Encryptor> encryptor;
-  auto sub = factory.GetInstance(
-      base::BindLambdaForTesting(
-          [&](os_crypt_async::Encryptor instance, bool result) {
-            EXPECT_TRUE(result);
-            encryptor.emplace(std::move(instance));
-            run_loop.Quit();
-          }),
-      option);
-  run_loop.Run();
-  return std::move(*encryptor);
+  base::test::TestFuture<os_crypt_async::Encryptor> future;
+  factory.GetInstance(future.GetCallback(), option);
+  return future.Take();
 }
 
 }  // namespace
 
-class AppBoundEncryptionWinTest : public InProcessBrowserTest {
+class AppBoundEncryptionWinTestBase : public InProcessBrowserTest {
  public:
-  AppBoundEncryptionWinTest()
-      : scoped_install_details_(std::make_unique<FakeInstallDetails>()) {}
+  explicit AppBoundEncryptionWinTestBase(bool use_old_elevator_interface)
+      : scoped_install_details_(
+            std::make_unique<FakeInstallDetails>(use_old_elevator_interface)) {}
 
  protected:
   void SetUp() override {
-    if (base::GetCurrentProcessIntegrityLevel() != base::HIGH_INTEGRITY)
+    if (base::GetCurrentProcessIntegrityLevel() != base::HIGH_INTEGRITY) {
       GTEST_SKIP() << "Elevation is required for this test.";
-    maybe_uninstall_service_ = InstallService(log_grabber_);
-    EXPECT_TRUE(maybe_uninstall_service_.has_value());
+    }
+#if defined(ARCH_CPU_32_BITS)
+    // Flaky on 32-bit win-rel-ready bot. See crbug.com/430106357.
+    GTEST_SKIP() << "Temporarily disabled on 32-bit. See crbug.com/430106357.";
+#else
+    if (should_install_service_) {
+      maybe_service_environment_.emplace(
+          install_static::GetElevationServiceName(),
+          installer::kElevationServiceExe,
+          base::span_from_ref(std::string_view(
+              elevation_service::switches::kElevatorClsIdForTestingSwitch)),
+          install_static::GetElevatorClsid(), install_static::GetElevatorIid());
+    }
+    // Browser tests use a custom user data dir, which would normally result in
+    // App-Bound encryption being disabled with
+    // `SupportLevel::kNotUsingDefaultUserDataDir`, so this call forces the
+    // non-standard testing data dir to be considered a default one, except if
+    // a test is explicitly requesting to use a non-standard one see
+    // `AppBoundEncryptionWinTestWithUserDataDir`.
+    chrome::SetUsingDefaultUserDataDirectoryForTesting(
+        set_default_user_data_dir_);
     InProcessBrowserTest::SetUp();
+#endif  // defined(ARCH_CPU_32_BITS)
   }
 
-  void TearDown() override { maybe_uninstall_service_.reset(); }
+  void TearDown() override { maybe_service_environment_.reset(); }
 
   // Used by multi-stage tests to persist data between each part of the test.
   void StoreData(base::span<const uint8_t> data) {
@@ -131,11 +143,20 @@ class AppBoundEncryptionWinTest : public InProcessBrowserTest {
   }
 
   base::HistogramTester histogram_tester_;
-  std::optional<base::ScopedClosureRunner> maybe_uninstall_service_;
-  ScopedLogGrabber log_grabber_;
+  std::optional<ServiceEnvironment> maybe_service_environment_;
+  bool set_default_user_data_dir_ = true;
+  bool should_install_service_ = true;
 
  private:
   install_static::ScopedInstallDetails scoped_install_details_;
+};
+
+// App-Bound tests are expensive to run so only run the basic EncryptDecrypt
+// test with both elevator interface variants.
+class AppBoundEncryptionWinTest : public AppBoundEncryptionWinTestBase {
+ public:
+  AppBoundEncryptionWinTest()
+      : AppBoundEncryptionWinTestBase(/*use_old_elevator_interface=*/false) {}
 };
 
 // Test App-Bound is supported for tests.
@@ -144,8 +165,16 @@ IN_PROC_BROWSER_TEST_F(AppBoundEncryptionWinTest, Supported) {
                                           g_browser_process->local_state()));
 }
 
+class AppBoundEncryptionWinTestWithLegacy
+    : public AppBoundEncryptionWinTestBase,
+      public ::testing::WithParamInterface<bool> {
+ public:
+  AppBoundEncryptionWinTestWithLegacy()
+      : AppBoundEncryptionWinTestBase(GetParam()) {}
+};
+
 // Test the basic interface to Encrypt and Decrypt data.
-IN_PROC_BROWSER_TEST_F(AppBoundEncryptionWinTest, EncryptDecrypt) {
+IN_PROC_BROWSER_TEST_P(AppBoundEncryptionWinTestWithLegacy, EncryptDecrypt) {
   ASSERT_TRUE(install_static::IsSystemInstall());
   const std::string plaintext("plaintext");
   std::string ciphertext;
@@ -167,64 +196,12 @@ IN_PROC_BROWSER_TEST_F(AppBoundEncryptionWinTest, EncryptDecrypt) {
   EXPECT_EQ(plaintext, returned_plaintext);
 }
 
-// Test the basic interface to Encrypt and Decrypt data.
-IN_PROC_BROWSER_TEST_F(AppBoundEncryptionWinTest, EncryptDecryptWithFlags) {
-  ASSERT_TRUE(install_static::IsSystemInstall());
-  const std::string plaintext("plaintext");
-  std::string ciphertext;
-  {
-    DWORD last_error;
-    elevation_service::EncryptFlags flags{.use_latest_key = false};
-    HRESULT hr =
-        EncryptAppBoundString(ProtectionLevel::PROTECTION_PATH_VALIDATION,
-                              plaintext, ciphertext, last_error, &flags);
-    ASSERT_HRESULT_SUCCEEDED(hr);
-    EXPECT_EQ(last_error, DWORD{ERROR_SUCCESS});
-  }
-
-  {
-    std::string returned_plaintext;
-    std::optional<std::string> maybe_new_ciphertext;
-    DWORD last_error;
-    HRESULT hr =
-        DecryptAppBoundString(ciphertext, returned_plaintext,
-                              ProtectionLevel::PROTECTION_PATH_VALIDATION,
-                              maybe_new_ciphertext, last_error);
-    ASSERT_HRESULT_SUCCEEDED(hr);
-    EXPECT_FALSE(maybe_new_ciphertext);
-    EXPECT_EQ(last_error, DWORD{ERROR_SUCCESS});
-    EXPECT_EQ(plaintext, returned_plaintext);
-  }
-  // Encrypt with new encryption key. There's no real way to know the new key is
-  // being used because it's a blob of encrypted data.
-  {
-    DWORD last_error;
-    std::string new_ciphertext;
-    elevation_service::EncryptFlags flags{.use_latest_key = true};
-    HRESULT hr =
-        EncryptAppBoundString(ProtectionLevel::PROTECTION_PATH_VALIDATION,
-                              plaintext, new_ciphertext, last_error, &flags);
-    ASSERT_HRESULT_SUCCEEDED(hr);
-    EXPECT_EQ(last_error, DWORD{ERROR_SUCCESS});
-
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-    // Ciphertext is bigger for latest key version. Longer ciphertext, more
-    // security! This new encryption is only available in Chrome branded builds
-    // so this (fuzzy) check can only happen there.
-    EXPECT_GT(new_ciphertext.size(), ciphertext.size());
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
-    // Verify decrypt still works for data encrypted with the latest key.
-    std::string returned_plaintext;
-    std::optional<std::string> maybe_new_ciphertext;
-    hr = DecryptAppBoundString(ciphertext, returned_plaintext,
-                               ProtectionLevel::PROTECTION_PATH_VALIDATION,
-                               maybe_new_ciphertext, last_error);
-    ASSERT_HRESULT_SUCCEEDED(hr);
-    EXPECT_FALSE(maybe_new_ciphertext);
-    EXPECT_EQ(last_error, DWORD{ERROR_SUCCESS});
-    EXPECT_EQ(plaintext, returned_plaintext);
-  }
-}
+INSTANTIATE_TEST_SUITE_P(/* no prefix */,
+                         AppBoundEncryptionWinTestWithLegacy,
+                         ::testing::Bool(),
+                         [](const auto& info) {
+                           return info.param ? "IElevator" : "IElevator2";
+                         });
 
 // Test that invalid data is handled correctly.
 IN_PROC_BROWSER_TEST_F(AppBoundEncryptionWinTest, EncryptDecryptInvalid) {
@@ -338,17 +315,9 @@ IN_PROC_BROWSER_TEST_P(AppBoundEncryptionWinTestWithPolicy,
 class AppBoundEncryptionWinDecryptionNotAvailableTest
     : public AppBoundEncryptionWinTest {
   void SetUp() override {
-    if (base::GetCurrentProcessIntegrityLevel() != base::HIGH_INTEGRITY) {
-      GTEST_SKIP() << "Elevation is required for this test.";
-    }
-
     // Install the service only for the pre-test part.
-    if (IsPreTest()) {
-      maybe_uninstall_service_ = InstallService(log_grabber_);
-      EXPECT_TRUE(maybe_uninstall_service_.has_value());
-    }
-    // Note: intentionally do not call AppBoundEncryptionWinTest::SetUp here.
-    InProcessBrowserTest::SetUp();
+    should_install_service_ = IsPreTest();
+    AppBoundEncryptionWinTest::SetUp();
   }
 };
 
@@ -492,12 +461,19 @@ class AppBoundEncryptionWinReencryptTest
     if (base::GetCurrentProcessIntegrityLevel() != base::HIGH_INTEGRITY) {
       GTEST_SKIP() << "Elevation is required for this test.";
     }
-    maybe_uninstall_service_ =
-        InstallService(log_grabber_, std::get<0>(GetParam()));
-    EXPECT_TRUE(maybe_uninstall_service_.has_value());
-    // Note do not call SetUp from AppBoundEncryptionWinTest, call to
-    // InProcessBrowserTest.
-    InProcessBrowserTest::SetUp();
+    std::vector<std::string_view> switches = {
+        elevation_service::switches::kElevatorClsIdForTestingSwitch};
+    if (std::get<0>(GetParam())) {
+      switches.push_back(
+          elevation_service::switches::kFakeReencryptForTestingSwitch);
+    }
+    maybe_service_environment_.emplace(
+        install_static::GetElevationServiceName(),
+        installer::kElevationServiceExe, switches,
+        install_static::GetElevatorClsid(), install_static::GetElevatorIid());
+    // Service already installed, do not try installing again.
+    should_install_service_ = false;
+    AppBoundEncryptionWinTest::SetUp();
   }
 
  private:
@@ -511,9 +487,10 @@ IN_PROC_BROWSER_TEST_P(AppBoundEncryptionWinReencryptTest, EncryptDecrypt) {
   std::string ciphertext;
   DWORD last_error;
   base::HistogramTester histograms;
+  elevation_service::EncryptFlags flags;
   HRESULT hr =
       EncryptAppBoundString(ProtectionLevel::PROTECTION_PATH_VALIDATION,
-                            plaintext, ciphertext, last_error);
+                            plaintext, ciphertext, last_error, &flags);
 
   ASSERT_HRESULT_SUCCEEDED(hr);
 
@@ -526,8 +503,6 @@ IN_PROC_BROWSER_TEST_P(AppBoundEncryptionWinReencryptTest, EncryptDecrypt) {
   EXPECT_EQ(plaintext, returned_plaintext);
 
   if (ExpectReencrypt()) {
-    histograms.ExpectUniqueSample("OSCrypt.AppBound.ReEncrypt.ResultCode", S_OK,
-                                  1u);
     ASSERT_TRUE(maybe_new_ciphertext);
 
     std::optional<std::string> even_newer_ciphertext;
@@ -539,10 +514,8 @@ IN_PROC_BROWSER_TEST_P(AppBoundEncryptionWinReencryptTest, EncryptDecrypt) {
     ASSERT_HRESULT_SUCCEEDED(hr);
     EXPECT_EQ(plaintext, returned_plaintext);
   } else {
-    histograms.ExpectTotalCount("OSCrypt.AppBound.ReEncrypt.ResultCode", 0);
     ASSERT_FALSE(maybe_new_ciphertext);
   }
-  histograms.ExpectTotalCount("OSCrypt.AppBound.ReEncrypt.ResultLastError", 0);
 }
 
 // This could be a unit test, but it needs the service installed to work, so
@@ -608,6 +581,10 @@ IN_PROC_BROWSER_TEST_P(AppBoundEncryptionWinReencryptTest, KeyProviderTest) {
       // Re-encryption should always change the encrypted value, because the
       // underlying encryption schemes use random IVs, nonces or salts.
       EXPECT_NE(prefs.GetString(kPrefName), encrypted_key);
+      // Verify the encrypted key pref (base64, with the header "APPB") is long
+      // enough to be a valid encrypted key, and not just empty or truncated. A
+      // truncated key will be 'QVBQQg==' which is base64 for 'APPB'.
+      EXPECT_GT(prefs.GetString(kPrefName).length(), 10u);
     } else {
       EXPECT_EQ(prefs.GetString(kPrefName), encrypted_key);
     }
@@ -793,13 +770,9 @@ class AppBoundEncryptionWinTestWithUserDataDir
       public testing::WithParamInterface<AppBoundTestCase> {
  public:
   void SetUp() override {
-    if (IsPreTest()) {
-      os_crypt::SetNonStandardUserDataDirSupportedForTesting(
-          /*supported=*/GetParam().allow_non_standard_udd_in_pre);
-    } else {
-      os_crypt::SetNonStandardUserDataDirSupportedForTesting(
-          /*supported=*/GetParam().allow_non_standard_udd_in_main);
-    }
+    set_default_user_data_dir_ =
+        IsPreTest() ? GetParam().allow_non_standard_udd_in_pre
+                    : GetParam().allow_non_standard_udd_in_main;
     AppBoundEncryptionWinTest::SetUp();
   }
 };

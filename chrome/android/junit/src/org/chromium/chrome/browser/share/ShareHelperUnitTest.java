@@ -19,9 +19,8 @@ import android.content.IntentSender.SendIntentException;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
-import android.os.Bundle;
+import android.os.Build;
 import android.os.Looper;
-import android.os.Parcelable;
 
 import org.junit.After;
 import org.junit.Before;
@@ -30,14 +29,14 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowPendingIntent;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.CallbackHelper;
+import org.chromium.base.test.util.DestroyableHolder;
 import org.chromium.base.test.util.Matchers;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
@@ -66,6 +65,8 @@ public class ShareHelperUnitTest {
     private static final ComponentName TEST_COMPONENT_NAME_2 =
             new ComponentName("test.package.two", "test.class.name.two");
 
+    private final DestroyableHolder<WindowAndroid> mWindowDestroyRef = new DestroyableHolder<>();
+
     private WindowAndroid mWindow;
     private Activity mActivity;
     private Uri mImageUri;
@@ -80,14 +81,17 @@ public class ShareHelperUnitTest {
                         IntentRequestTracker.createFromActivity(mActivity),
                         /* insetObserver= */ null,
                         /* trackOcclusion= */ true);
+        mWindowDestroyRef.set(mWindow);
         mImageUri = Uri.parse(IMAGE_URI);
     }
 
     @After
     public void tearDown() {
+        RobolectricUtil.runAllBackgroundAndUi();
+        RobolectricUtil.runAllBackgroundAndUi();
         ChromeSharedPreferences.getInstance()
                 .removeKey(ChromePreferenceKeys.SHARING_LAST_SHARED_COMPONENT_NAME);
-        mWindow.destroy();
+        mWindowDestroyRef.destroy();
         mActivity.finish();
     }
 
@@ -233,7 +237,7 @@ public class ShareHelperUnitTest {
 
     @Test
     public void doNotShareWhenWindowDestroying() {
-        mWindow.destroy();
+        mWindowDestroyRef.destroy();
         ShareHelper.shareWithSystemShareSheetUi(emptyShareParams(), null, true);
 
         Intent nextIntent = Shadows.shadowOf(mActivity).peekNextStartedActivity();
@@ -280,7 +284,7 @@ public class ShareHelperUnitTest {
     }
 
     @Test
-    @Config(shadows = {ShadowChooserActionHelper.class})
+    @Config(sdk = 34)  // ChooserAction requires SDK 34+.
     public void shareWithCustomActions() throws SendIntentException {
         String actionKey = "key";
         CallbackHelper callbackHelper = new CallbackHelper();
@@ -353,30 +357,36 @@ public class ShareHelperUnitTest {
     private void selectComponentFromChooserIntent(Intent chooserIntent, ComponentName componentName)
             throws SendIntentException {
         Intent sendBackIntent = new Intent().putExtra(Intent.EXTRA_CHOSEN_COMPONENT, componentName);
-        IntentSender sender =
-                chooserIntent.getParcelableExtra(Intent.EXTRA_CHOSEN_COMPONENT_INTENT_SENDER);
+        String extraKey =
+                Build.VERSION.SDK_INT >= 35
+                        ? Intent.EXTRA_CHOOSER_RESULT_INTENT_SENDER
+                        : Intent.EXTRA_CHOSEN_COMPONENT_INTENT_SENDER;
+        IntentSender sender = chooserIntent.getParcelableExtra(extraKey);
         sender.sendIntent(
                 ContextUtils.getApplicationContext(),
                 Activity.RESULT_OK,
                 sendBackIntent,
                 null,
                 null);
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        RobolectricUtil.runAllBackgroundAndUi();
     }
 
     private void selectCustomActionFromChooserIntent(Intent chooserIntent, String action)
             throws SendIntentException {
         Intent sendBackIntent =
                 new Intent().putExtra(ShareHelper.EXTRA_SHARE_CUSTOM_ACTION, action);
-        IntentSender sender =
-                chooserIntent.getParcelableExtra(Intent.EXTRA_CHOSEN_COMPONENT_INTENT_SENDER);
+        String extraKey =
+                Build.VERSION.SDK_INT >= 35
+                        ? Intent.EXTRA_CHOOSER_RESULT_INTENT_SENDER
+                        : Intent.EXTRA_CHOSEN_COMPONENT_INTENT_SENDER;
+        IntentSender sender = chooserIntent.getParcelableExtra(extraKey);
         sender.sendIntent(
                 ContextUtils.getApplicationContext(),
                 Activity.RESULT_OK,
                 sendBackIntent,
                 null,
                 null);
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        RobolectricUtil.runAllBackgroundAndUi();
     }
 
     private void assertLastComponentNameRecorded(ComponentName name) {
@@ -408,24 +418,6 @@ public class ShareHelperUnitTest {
                                     Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)),
                             "label",
                             mCallbackHelper::notifyCalled));
-        }
-    }
-
-    /** Test implementation to build a ChooserAction. */
-    @Implements(ShareHelper.ChooserActionHelper.class)
-    static class ShadowChooserActionHelper {
-        @Implementation
-        protected static boolean isSupported() {
-            return true;
-        }
-
-        @Implementation
-        protected static Parcelable newChooserAction(Icon icon, String name, PendingIntent action) {
-            Bundle bundle = new Bundle();
-            bundle.putParcelable(KEY_CHOOSER_ACTION_ICON, icon);
-            bundle.putString(KEY_CHOOSER_ACTION_NAME, name);
-            bundle.putParcelable(KEY_CHOOSER_ACTION_ACTION, action);
-            return bundle;
         }
     }
 }

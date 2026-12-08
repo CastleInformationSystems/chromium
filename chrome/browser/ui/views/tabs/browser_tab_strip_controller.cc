@@ -6,42 +6,58 @@
 
 #include <limits>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
+#include "base/strings/string_util.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
-#include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/favicon/favicon_utils.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_source.h"
 #include "chrome/browser/search/search.h"
+#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_command_controller.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/tab_ui_helper.h"
+#include "chrome/browser/ui/tabs/features.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
+#include "chrome/browser/ui/tabs/split_tab_util.h"
+#include "chrome/browser/ui/tabs/tab_data.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
-#include "chrome/browser/ui/tabs/tab_group.h"
 #include "chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
+#include "chrome/browser/ui/tabs/tab_group_theme.h"
 #include "chrome/browser/ui/tabs/tab_menu_model.h"
+#include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_network_state.h"
-#include "chrome/browser/ui/tabs/tab_renderer_data.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/tabs/tab_utils.h"
 #include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
+#include "chrome/browser/ui/views/frame/browser_frame_view.h"
+#include "chrome/browser/ui/views/frame/browser_widget.h"
+#include "chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/tabs/tab.h"
+#include "chrome/browser/ui/views/tabs/tab/tab_accessibility.h"
+#include "chrome/browser/ui/views/tabs/tab/tab_context_menu_controller.h"
+#include "chrome/browser/ui/views/tabs/tab_group_accessibility.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "chrome/browser/ui/views/tabs/tab_strip_types.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
@@ -51,29 +67,35 @@
 #include "chrome/grit/generated_resources.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/feature_engagement/public/tracker.h"
-#include "components/omnibox/browser/autocomplete_classifier.h"
-#include "components/omnibox/browser/autocomplete_match.h"
 #include "components/performance_manager/public/user_tuning/prefs.h"
+#include "components/prefs/pref_service.h"
 #include "components/saved_tab_groups/public/features.h"
 #include "components/saved_tab_groups/public/saved_tab_group.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
+#include "components/split_tabs/split_tab_id.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tab_groups/tab_group_color.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
+#include "components/tabs/public/split_tab_data.h"
+#include "components/tabs/public/tab_group.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/peak_gpu_memory_tracker_factory.h"
 #include "content/public/browser/web_contents.h"
-#include "ipc/ipc_message.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/base/models/menu_model.h"
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
+#include "ui/color/color_provider_manager.h"
 #include "ui/compositor/compositor.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/range/range.h"
+#include "ui/gfx/text_elider.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/widget/widget.h"
 #include "url/origin.h"
@@ -91,20 +113,6 @@ using base::UserMetricsAction;
 using content::WebContents;
 
 namespace {
-
-// Gets the source browser view during a tab dragging. Returns nullptr if there
-// is none.
-BrowserView* GetSourceBrowserViewInTabDragging() {
-  auto* source_context = TabDragController::GetSourceContext();
-  if (source_context) {
-    gfx::NativeWindow source_window =
-        source_context->GetWidget()->GetNativeWindow();
-    if (source_window) {
-      return BrowserView::GetBrowserViewForNativeWindow(source_window);
-    }
-  }
-  return nullptr;
-}
 
 void DialogTimingToSource(
     base::OnceCallback<void(CloseTabSource)> callback,
@@ -124,87 +132,21 @@ void DialogTimingToSource(
   }
 }
 
+TabStripUserGestureDetails GetGestureDetail(const ui::Event& event) {
+  TabStripUserGestureDetails gesture_detail(
+      TabStripUserGestureDetails::GestureType::kOther, event.time_stamp());
+  TabStripUserGestureDetails::GestureType type =
+      TabStripUserGestureDetails::GestureType::kOther;
+  if (event.type() == ui::EventType::kMousePressed) {
+    type = TabStripUserGestureDetails::GestureType::kMouse;
+  } else if (event.type() == ui::EventType::kGestureTapDown) {
+    type = TabStripUserGestureDetails::GestureType::kTouch;
+  }
+  gesture_detail.type = type;
+  return gesture_detail;
+}
+
 }  // namespace
-
-class BrowserTabStripController::TabContextMenuContents
-    : public ui::SimpleMenuModel::Delegate {
- public:
-  TabContextMenuContents(Tab* tab, BrowserTabStripController* controller)
-      : tab_(tab), controller_(controller) {
-    model_ = controller_->menu_model_factory_->Create(
-        this, controller->browser()->tab_menu_model_delegate(),
-        controller->model_,
-        controller->tabstrip_->GetModelIndexOf(tab).value());
-
-    // Because we use "new" badging for feature promos, we cannot use system-
-    // native context menus. (See crbug.com/1109256.)
-    const int run_flags =
-        views::MenuRunner::HAS_MNEMONICS | views::MenuRunner::CONTEXT_MENU;
-    menu_runner_ = std::make_unique<views::MenuRunner>(model_.get(), run_flags);
-  }
-  TabContextMenuContents(const TabContextMenuContents&) = delete;
-  TabContextMenuContents& operator=(const TabContextMenuContents&) = delete;
-
-  void Cancel() { controller_ = nullptr; }
-
-  void CloseMenu() {
-    if (menu_runner_) {
-      menu_runner_->Cancel();
-    }
-  }
-
-  void RunMenuAt(const gfx::Point& point,
-                 ui::mojom::MenuSourceType source_type) {
-    menu_runner_->RunMenuAt(tab_->GetWidget(), nullptr,
-                            gfx::Rect(point, gfx::Size()),
-                            views::MenuAnchorPosition::kTopLeft, source_type);
-  }
-
-  // Overridden from ui::SimpleMenuModel::Delegate:
-  bool IsCommandIdChecked(int command_id) const override { return false; }
-  bool IsCommandIdEnabled(int command_id) const override {
-    return controller_->IsCommandEnabledForTab(
-        static_cast<TabStripModel::ContextMenuCommand>(command_id), tab_);
-  }
-
-  bool IsCommandIdAlerted(int command_id) const override { return false; }
-
-  bool GetAcceleratorForCommandId(int command_id,
-                                  ui::Accelerator* accelerator) const override {
-#if BUILDFLAG(IS_CHROMEOS)
-    auto* browser = controller_->browser_view_->browser();
-    auto* system_app = browser->app_controller()
-                           ? browser->app_controller()->system_app()
-                           : nullptr;
-    if (system_app && !system_app->ShouldShowTabContextMenuShortcut(
-                          browser->profile(), command_id)) {
-      return false;
-    }
-#endif  // BUILDFLAG(IS_CHROMEOS)
-
-    int browser_cmd;
-    return TabStripModel::ContextMenuCommandToBrowserCommand(command_id,
-                                                             &browser_cmd) &&
-           controller_->tabstrip_->GetWidget()->GetAccelerator(browser_cmd,
-                                                               accelerator);
-  }
-  void ExecuteCommand(int command_id, int event_flags) override {
-    // Executing the command destroys |this|, and can also end up destroying
-    // |controller_|. So stop the highlights before executing the command.
-    controller_->ExecuteCommandForTab(
-        static_cast<TabStripModel::ContextMenuCommand>(command_id), tab_);
-  }
-
- private:
-  std::unique_ptr<ui::SimpleMenuModel> model_;
-  std::unique_ptr<views::MenuRunner> menu_runner_;
-
-  // The tab we're showing a menu for.
-  raw_ptr<Tab, DanglingUntriaged> tab_;
-
-  // A pointer back to our hosting controller, for command state information.
-  raw_ptr<BrowserTabStripController, DanglingUntriaged> controller_;
-};
 
 ////////////////////////////////////////////////////////////////////////////////
 // BrowserTabStripController, public:
@@ -222,24 +164,14 @@ BrowserTabStripController::BrowserTabStripController(
     // Use the default one.
     menu_model_factory_ = std::make_unique<TabMenuModelFactory>();
   }
-  model_->SetTabStripUI(this);
-
-  should_show_discard_indicator_ = g_browser_process->local_state()->GetBoolean(
-      performance_manager::user_tuning::prefs::kDiscardRingTreatmentEnabled);
-  local_state_registrar_.Init(g_browser_process->local_state());
-  local_state_registrar_.Add(
-      performance_manager::user_tuning::prefs::kDiscardRingTreatmentEnabled,
-      base::BindRepeating(
-          &BrowserTabStripController::OnDiscardRingTreatmentEnabledChanged,
-          base::Unretained(this)));
 }
 
 BrowserTabStripController::~BrowserTabStripController() {
   // When we get here the TabStrip is being deleted. We need to explicitly
   // cancel the menu, otherwise it may try to invoke something on the tabstrip
   // from its destructor.
-  if (context_menu_contents_.get()) {
-    context_menu_contents_->Cancel();
+  if (context_menu_controller_.get()) {
+    context_menu_controller_.reset();
   }
 
   model_->RemoveObserver(this);
@@ -247,54 +179,55 @@ BrowserTabStripController::~BrowserTabStripController() {
 
 void BrowserTabStripController::InitFromModel(TabStrip* tabstrip) {
   tabstrip_ = tabstrip;
+  model_->SetTabStripUI(this);
 
-  // Walk the model, calling our insertion observer method for each item within
-  // it.
-  std::vector<std::pair<WebContents*, int>> tabs_to_add;
+  // Add all pinned / unpinned tabs regardless of group / split affiliation.
+  std::vector<std::pair<tabs::TabInterface*, int>> tabs_to_add;
   for (int i = 0; i < model_->count(); ++i) {
-    tabs_to_add.emplace_back(model_->GetWebContentsAt(i), i);
+    tabs_to_add.emplace_back(model_->GetTabAtIndex(i), i);
   }
   AddTabs(tabs_to_add);
-}
 
-bool BrowserTabStripController::IsCommandEnabledForTab(
-    TabStripModel::ContextMenuCommand command_id,
-    const Tab* tab) const {
-  const std::optional<int> model_index = tabstrip_->GetModelIndexOf(tab);
-  return model_index.has_value() ? model_->IsContextMenuCommandEnabled(
-                                       model_index.value(), command_id)
-                                 : false;
-}
+  // Add group data.
+  if (model_->SupportsTabGroups()) {
+    for (const tab_groups::TabGroupId& group_id :
+         model_->group_model()->ListTabGroups()) {
+      tabstrip_->OnGroupCreated(group_id);
 
-void BrowserTabStripController::ExecuteCommandForTab(
-    TabStripModel::ContextMenuCommand command_id,
-    const Tab* tab) {
-  const std::optional<int> model_index = tabstrip_->GetModelIndexOf(tab);
-  if (model_index.has_value()) {
-    model_->ExecuteContextMenuCommand(model_index.value(), command_id);
+      for (const int index : model_->group_model()
+                                 ->GetTabGroup(group_id)
+                                 ->ListTabs()
+                                 .ToIntVector()) {
+        tabstrip_->AddTabToGroup(group_id, index);
+      }
+
+      tabstrip_->OnGroupContentsChanged(group_id);
+    }
   }
+
+  // Add split data.
+  for (const split_tabs::SplitTabId& split_id : model_->ListSplits()) {
+    split_tabs::SplitTabData* data = model_->GetSplitData(split_id);
+    tabstrip_->OnSplitCreated(data->GetIndexRange().ToIntVector(), split_id);
+  }
+
+  tabstrip_->StopAnimating();
 }
 
-bool BrowserTabStripController::IsTabPinned(const Tab* tab) const {
-  return IsTabPinned(tabstrip_->GetModelIndexOf(tab).value());
+void BrowserTabStripController::Reset() {
+  // Stop observing.
+  model_->RemoveObserver(this);
+  tabstrip_ = nullptr;
 }
 
-const ui::ListSelectionModel& BrowserTabStripController::GetSelectionModel()
-    const {
-  return model_->selection_model();
+// TODO(crbug.com/435178910): Change this to return a
+// TabStripModelSelectionState instead of a ListSelectionModel.
+ui::ListSelectionModel BrowserTabStripController::GetSelectionModel() const {
+  return model_->selection_model().GetListSelectionModel();
 }
 
 int BrowserTabStripController::GetCount() const {
   return model_->count();
-}
-
-bool BrowserTabStripController::CanShowModalUI() const {
-  return model_->CanShowModalUI();
-}
-
-std::unique_ptr<ScopedTabStripModalUI>
-BrowserTabStripController::ShowModalUI() {
-  return model_->ShowModalUI();
 }
 
 bool BrowserTabStripController::IsValidIndex(int index) const {
@@ -321,23 +254,25 @@ bool BrowserTabStripController::IsTabPinned(int model_index) const {
   return model_->ContainsIndex(model_index) && model_->IsTabPinned(model_index);
 }
 
+bool BrowserTabStripController::IsBrowserClosing() const {
+  return model_->closing_all();
+}
+
 void BrowserTabStripController::SelectTab(int model_index,
                                           const ui::Event& event) {
+  // When selecting a split tab, activate the most recently focused tab in the
+  // split.
+  std::optional<split_tabs::SplitTabId> split_id =
+      tabstrip_->tab_at(model_index)->split();
+  if (split_id.has_value()) {
+    model_index = split_tabs::GetIndexOfLastActiveTab(model_, split_id.value());
+  }
+
   std::unique_ptr<viz::PeakGpuMemoryTracker> tracker =
       content::PeakGpuMemoryTrackerFactory::Create(
           viz::PeakGpuMemoryTracker::Usage::CHANGE_TAB);
 
-  TabStripUserGestureDetails gesture_detail(
-      TabStripUserGestureDetails::GestureType::kOther, event.time_stamp());
-  TabStripUserGestureDetails::GestureType type =
-      TabStripUserGestureDetails::GestureType::kOther;
-  if (event.type() == ui::EventType::kMousePressed) {
-    type = TabStripUserGestureDetails::GestureType::kMouse;
-  } else if (event.type() == ui::EventType::kGestureTapDown) {
-    type = TabStripUserGestureDetails::GestureType::kTouch;
-  }
-  gesture_detail.type = type;
-  model_->ActivateTabAt(model_index, gesture_detail);
+  model_->ActivateTabAt(model_index, GetGestureDetail(event));
 
   tabstrip_->GetWidget()
       ->GetCompositor()
@@ -345,7 +280,7 @@ void BrowserTabStripController::SelectTab(int model_index,
           [](std::unique_ptr<viz::PeakGpuMemoryTracker> tracker,
              const viz::FrameTimingDetails& frame_timing_details) {
             // This callback will be ran once the ui::Compositor presents the
-            // next frame for the |tabstrip_|. The destruction of |tracker| will
+            // next frame for the `tabstrip_`. The destruction of `tracker` will
             // get the peak GPU memory and record a histogram.
           },
           std::move(tracker)));
@@ -367,8 +302,8 @@ void BrowserTabStripController::RecordMetricsOnTabSelectionChange(
   }
 
   tab_groups::TabGroupSyncService* tab_group_service =
-      tab_groups::SavedTabGroupUtils::GetServiceForProfile(
-          browser_view_->GetProfile());
+      tab_groups::TabGroupSyncServiceFactory::GetForProfile(
+          GetBrowserWindowInterface()->GetProfile());
 
   if (!tab_group_service) {
     return;
@@ -387,7 +322,11 @@ void BrowserTabStripController::ExtendSelectionTo(int model_index) {
 }
 
 void BrowserTabStripController::ToggleSelected(int model_index) {
-  model_->ToggleSelectionAt(model_index);
+  if (model_->IsTabSelected(model_index)) {
+    model_->DeselectTabAt(model_index);
+  } else {
+    model_->SelectTabAt(model_index);
+  }
 }
 
 void BrowserTabStripController::AddSelectionFromAnchorTo(int model_index) {
@@ -403,9 +342,9 @@ void BrowserTabStripController::OnCloseTab(
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
-  // Tabs cannot be closed when the app is locked for OnTask. Only relevant for
-  // non-web browser scenarios.
-  if (browser_view_->browser()->IsLockedForOnTask()) {
+  // Tabs cannot be closed when the app is in locked fullscreen, which is
+  // available only on ChromeOS.
+  if (browser_view_->IsLockedFullscreen()) {
     return;
   }
 #endif
@@ -435,7 +374,7 @@ void BrowserTabStripController::OnCloseTab(
   std::vector<tab_groups::TabGroupId> groups_to_delete =
       model_->GetGroupsDestroyedFromRemovingIndices({model_index});
 
-  if (!tab_groups::IsTabGroupsSaveV2Enabled() || groups_to_delete.empty()) {
+  if (groups_to_delete.empty()) {
     std::move(callback).Run(source);
     return;
   }
@@ -461,8 +400,9 @@ void BrowserTabStripController::CloseTab(int model_index) {
 
   // Try to show reading list IPH if needed.
   if (tabstrip_->GetTabCount() >= 7) {
-    browser_view_->MaybeShowFeaturePromo(
-        feature_engagement::kIPHReadingListEntryPointFeature);
+    BrowserUserEducationInterface::From(GetBrowserWindowInterface())
+        ->MaybeShowFeaturePromo(
+            feature_engagement::kIPHReadingListEntryPointFeature);
   }
 }
 
@@ -470,7 +410,7 @@ void BrowserTabStripController::ToggleTabAudioMute(int model_index) {
   content::WebContents* const contents = model_->GetWebContentsAt(model_index);
   bool mute_tab = !contents->IsAudioMuted();
   UMA_HISTOGRAM_BOOLEAN("Media.Audio.TabAudioMuted", mute_tab);
-  SetTabAudioMuted(contents, mute_tab, TabMutedReason::AUDIO_INDICATOR,
+  SetTabAudioMuted(contents, mute_tab, TabMutedReason::kAudioIndicator,
                    std::string());
 }
 
@@ -507,7 +447,7 @@ void BrowserTabStripController::ToggleTabGroupCollapsedState(
       // available tabs for the active tab to switch to, a new tab will
       // be created.
       const std::optional<int> next_active =
-          model_->GetNextExpandedActiveTab(active_index, group);
+          model_->GetNextExpandedActiveTab(group);
       if (next_active.has_value()) {
         model_->ActivateTabAt(
             next_active.value(),
@@ -516,7 +456,12 @@ void BrowserTabStripController::ToggleTabGroupCollapsedState(
       } else {
         // Create a new tab that will automatically be activated
         should_toggle_group = false;
-        CreateNewTab();
+        // We intentionally do not call CreateNewTab() here because it
+        // respects the IsNewTabAddsToActiveGroupEnabled() feature, which would
+        // add the new tab to the same group as the currently active tab.
+        // In the "collapse group" scenario, we want the new tab to be created
+        // outside of any group to avoid it being collapsed immediately.
+        model_->delegate()->AddTabAt(GURL(), -1, true);
       }
     } else {
       // If the active tab is not in the group that is toggling to collapse,
@@ -531,7 +476,8 @@ void BrowserTabStripController::ToggleTabGroupCollapsedState(
   if (origin != ToggleTabGroupCollapsedStateOrigin::kMenuAction ||
       should_toggle_group) {
     tabstrip_->ToggleTabGroup(group, !is_currently_collapsed, origin);
-    model_->group_model()->GetTabGroup(group)->SetVisualData(
+    model_->ChangeTabGroupVisuals(
+        group,
         tab_groups::TabGroupVisualData(GetGroupTitle(group),
                                        GetGroupColorId(group),
                                        !is_currently_collapsed),
@@ -556,15 +502,29 @@ void BrowserTabStripController::ShowContextMenuForTab(
     Tab* tab,
     const gfx::Point& p,
     ui::mojom::MenuSourceType source_type) {
-  context_menu_contents_ = std::make_unique<TabContextMenuContents>(tab, this);
-  context_menu_contents_->RunMenuAt(p, source_type);
+  std::optional<int> tab_index = tabstrip_->GetModelIndexOf(tab);
+  if (!tab_index.has_value()) {
+    return;
+  }
+
+  context_menu_controller_ =
+      std::make_unique<TabContextMenuController>(tab_index.value(), this);
+
+  auto model = menu_model_factory_->Create(
+      context_menu_controller_.get(),
+      GetBrowserWindowInterface()->GetFeatures().tab_menu_model_delegate(),
+      model_, tab_index.value());
+
+  context_menu_controller_->LoadModel(std::move(model));
+
+  context_menu_controller_->RunMenuAt(p, source_type, tabstrip_->GetWidget());
   base::UmaHistogramEnumeration("TabStrip.Tab.Views.ActivationAction",
                                 TabActivationTypes::kContextMenu);
 }
 
 void BrowserTabStripController::CloseContextMenuForTesting() {
-  if (context_menu_contents_) {
-    context_menu_contents_->CloseMenu();
+  if (context_menu_controller_) {
+    context_menu_controller_->CloseMenu();
   }
 }
 
@@ -584,70 +544,32 @@ void BrowserTabStripController::OnDropIndexUpdate(
   }
 }
 
-void BrowserTabStripController::CreateNewTab() {
-  model_->delegate()->AddTabAt(GURL(), -1, true);
+void BrowserTabStripController::CreateNewTab(NewTabTypes context) {
+  chrome::NewTab(browser_view_->browser(), context);
 }
 
-void BrowserTabStripController::CreateNewTabWithLocation(
-    const std::u16string& location) {
-  // Use autocomplete to clean up the text, going so far as to turn it into
-  // a search query if necessary.
-  AutocompleteMatch match;
-  AutocompleteClassifierFactory::GetForProfile(GetProfile())
-      ->Classify(location, false, false, metrics::OmniboxEventProto::BLANK,
-                 &match, nullptr);
-  if (match.destination_url.is_valid()) {
-    model_->delegate()->AddTabAt(match.destination_url, -1, true);
-  }
-}
-
-void BrowserTabStripController::OnStartedDragging(bool dragging_window) {
+void BrowserTabStripController::OnStartedDragging() {
   if (!immersive_reveal_lock_.get()) {
     // The top-of-window views should be revealed while the user is dragging
     // tabs in immersive fullscreen. The top-of-window views may not be already
     // revealed if the user is attempting to attach a tab to a tabstrip
     // belonging to an immersive fullscreen window.
     immersive_reveal_lock_ =
-        browser_view_->immersive_mode_controller()->GetRevealedLock(
-            ImmersiveModeController::ANIMATE_REVEAL_NO);
+        ImmersiveModeController::From(GetBrowserWindowInterface())
+            ->GetRevealedLock(ImmersiveModeController::ANIMATE_REVEAL_NO);
   }
-
-  browser_view_->frame()->SetTabDragKind(dragging_window ? TabDragKind::kAllTabs
-                                                         : TabDragKind::kTab);
-  // We also use fast resize for the source browser window as the source browser
-  // window may also change bounds during dragging.
-  BrowserView* source_browser_view = GetSourceBrowserViewInTabDragging();
-  if (source_browser_view && source_browser_view != browser_view_) {
-    source_browser_view->frame()->SetTabDragKind(TabDragKind::kTab);
-  }
-
-#if BUILDFLAG(IS_CHROMEOS)
-  browser_view_->GetWidget()->GetNativeWindow()->SetProperty(
-      ash::kIsDraggingTabsKey, true);
-#endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
 void BrowserTabStripController::OnStoppedDragging() {
   immersive_reveal_lock_.reset();
-
-  BrowserView* source_browser_view = GetSourceBrowserViewInTabDragging();
-  // Only reset the source window's fast resize bit after the entire drag
-  // ends.
-  if (browser_view_ != source_browser_view) {
-    browser_view_->frame()->SetTabDragKind(TabDragKind::kNone);
-  }
-  if (source_browser_view && !TabDragController::IsActive()) {
-    source_browser_view->frame()->SetTabDragKind(TabDragKind::kNone);
-  }
-
-#if BUILDFLAG(IS_CHROMEOS)
-  browser_view_->GetWidget()->GetNativeWindow()->ClearProperty(
-      ash::kIsDraggingTabsKey);
-#endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
-void BrowserTabStripController::OnKeyboardFocusedTabChanged(
-    std::optional<int> index) {
+void BrowserTabStripController::TabKeyboardFocusChangedTo(
+    const tabs::TabInterface* tab) {
+  std::optional<int> index = std::nullopt;
+  if (tab) {
+    index = model_->GetIndexOfTab(tab);
+  }
   browser_view_->browser()->command_controller()->TabKeyboardFocusChangedTo(
       index);
 }
@@ -659,7 +581,8 @@ std::u16string BrowserTabStripController::GetGroupTitle(
 
 std::u16string BrowserTabStripController::GetGroupContentString(
     const tab_groups::TabGroupId& group) const {
-  return model_->group_model()->GetTabGroup(group)->GetContentString();
+  return tab_groups::GetGroupContentString(
+      model_->group_model()->GetTabGroup(group));
 }
 
 tab_groups::TabGroupColorId BrowserTabStripController::GetGroupColorId(
@@ -681,15 +604,30 @@ bool BrowserTabStripController::IsGroupCollapsed(
              ->is_collapsed();
 }
 
+std::optional<tab_groups::TabGroupId>
+BrowserTabStripController::GetFocusedGroup() const {
+  return model_->GetFocusedGroup();
+}
+
+void BrowserTabStripController::SetFocusedGroup(
+    std::optional<tab_groups::TabGroupId> group) {
+  model_->SetFocusedGroup(group);
+}
+
 void BrowserTabStripController::SetVisualDataForGroup(
     const tab_groups::TabGroupId& group,
     const tab_groups::TabGroupVisualData& visual_data) {
-  model_->group_model()->GetTabGroup(group)->SetVisualData(visual_data);
+  model_->ChangeTabGroupVisuals(group, visual_data);
 }
 
 std::optional<int> BrowserTabStripController::GetFirstTabInGroup(
     const tab_groups::TabGroupId& group) const {
-  return model_->group_model()->GetTabGroup(group)->GetFirstTab();
+  tabs::TabInterface* tab =
+      model_->group_model()->GetTabGroup(group)->GetFirstTab();
+  if (!tab) {
+    return std::nullopt;
+  }
+  return model_->GetIndexOfTab(tab);
 }
 
 gfx::Range BrowserTabStripController::ListTabsInGroup(
@@ -697,56 +635,16 @@ gfx::Range BrowserTabStripController::ListTabsInGroup(
   return model_->group_model()->GetTabGroup(group)->ListTabs();
 }
 
-bool BrowserTabStripController::IsFrameCondensed() const {
-  return GetFrameView()->IsFrameCondensed();
-}
-
-bool BrowserTabStripController::HasVisibleBackgroundTabShapes() const {
-  return GetFrameView()->HasVisibleBackgroundTabShapes(
-      BrowserFrameActiveState::kUseCurrent);
-}
-
-bool BrowserTabStripController::EverHasVisibleBackgroundTabShapes() const {
-  return GetFrameView()->EverHasVisibleBackgroundTabShapes();
-}
-
-bool BrowserTabStripController::CanDrawStrokes() const {
-  return GetFrameView()->CanDrawStrokes();
-}
-
-SkColor BrowserTabStripController::GetFrameColor(
-    BrowserFrameActiveState active_state) const {
-  return GetFrameView()->GetFrameColor(active_state);
-}
-
-std::optional<int> BrowserTabStripController::GetCustomBackgroundId(
-    BrowserFrameActiveState active_state) const {
-  return GetFrameView()->GetCustomBackgroundId(active_state);
-}
-
 std::u16string BrowserTabStripController::GetAccessibleTabName(
     const Tab* tab) const {
-  return browser_view_->GetAccessibleTabLabel(
-      tabstrip_->GetModelIndexOf(tab).value(), /*is_for_tab=*/true);
-}
-
-Profile* BrowserTabStripController::GetProfile() const {
-  return model_->profile();
+  int tab_index = tabstrip_->GetModelIndexOf(tab).value();
+  return tabs::GetAccessibleTabLabel(model_->GetTabAtIndex(tab_index),
+                                     /*is_for_tab=*/true);
 }
 
 BrowserWindowInterface* BrowserTabStripController::GetBrowserWindowInterface() {
   return browser_view_->browser();
 }
-
-const Browser* BrowserTabStripController::GetBrowser() const {
-  return browser();
-}
-
-#if BUILDFLAG(IS_CHROMEOS)
-bool BrowserTabStripController::IsLockedForOnTask() {
-  return browser_view_->browser()->IsLockedForOnTask();
-}
-#endif
 
 ////////////////////////////////////////////////////////////////////////////////
 // BrowserTabStripController, TabStripModelObserver implementation:
@@ -757,10 +655,10 @@ void BrowserTabStripController::OnTabStripModelChanged(
     const TabStripSelectionChange& selection) {
   switch (change.type()) {
     case TabStripModelChange::kInserted: {
-      std::vector<std::pair<WebContents*, int>> tabs_to_add;
+      std::vector<std::pair<tabs::TabInterface*, int>> tabs_to_add;
       for (const auto& contents : change.GetInsert()->contents) {
         DCHECK(model_->ContainsIndex(contents.index));
-        tabs_to_add.emplace_back(contents.contents, contents.index);
+        tabs_to_add.emplace_back(contents.tab, contents.index);
       }
       AddTabs(tabs_to_add);
       break;
@@ -770,6 +668,10 @@ void BrowserTabStripController::OnTabStripModelChanged(
         hover_tab_selector_.CancelTabTransition();
         tabstrip_->RemoveTabAt(contents.contents, contents.index,
                                contents.contents == selection.old_contents);
+        if (contents.remove_reason ==
+            TabRemovedReason::kInsertedIntoSidePanel) {
+          tabstrip_->StopAnimating();
+        }
       }
       break;
     }
@@ -779,17 +681,13 @@ void BrowserTabStripController::OnTabStripModelChanged(
       hover_tab_selector_.CancelTabTransition();
 
       // A move may have resulted in the pinned state changing, so pass in a
-      // TabRendererData.
-      tabstrip_->MoveTab(
-          move->from_index, move->to_index,
-          TabRendererData::FromTabInModel(model_, move->to_index));
+      // tabs::TabData.
+      tabstrip_->MoveTab(move->from_index, move->to_index,
+                         tabs::TabData::FromTabInterface(
+                             model_->GetTabAtIndex(move->to_index)));
       break;
     }
-    case TabStripModelChange::kReplaced: {
-      auto* replace = change.GetReplace();
-      SetTabDataAt(replace->new_contents, replace->index);
-      break;
-    }
+    case TabStripModelChange::kReplaced:
     case TabStripModelChange::kSelectionOnly:
       break;
   }
@@ -798,15 +696,17 @@ void BrowserTabStripController::OnTabStripModelChanged(
     return;
   }
 
-  if (selection.active_tab_changed()) {
-    // It's possible for |new_contents| to be null when the final tab in a tab
+  if (!base::FeatureList::IsEnabled(
+          tabs::kSessionRestoreShowThrobberOnVisible) &&
+      selection.active_tab_changed()) {
+    // It's possible for `new_contents` to be null when the final tab in a tab
     // strip is closed.
-    content::WebContents* new_contents = selection.new_contents;
+    content::WebContents* const new_contents = selection.new_contents;
+    tabs::TabInterface* const new_tab_interface = selection.new_tab;
     std::optional<size_t> index = selection.new_model.active();
-    if (new_contents && index.has_value()) {
-      TabUIHelper::FromWebContents(new_contents)
-          ->set_was_active_at_least_once();
-      SetTabDataAt(new_contents, index.value());
+    if (new_contents && new_tab_interface && index.has_value()) {
+      TabUIHelper::From(new_tab_interface)->SetWasActiveAtLeastOnce();
+      SetTabDataAt(index.value());
     }
   }
 
@@ -816,13 +716,12 @@ void BrowserTabStripController::OnTabStripModelChanged(
 }
 
 void BrowserTabStripController::OnTabWillBeAdded() {
-  tabstrip_->EndDrag(EndDragReason::END_DRAG_MODEL_ADDED_TAB);
+  tabstrip_->EndDrag(EndDragReason::kModelAddedTab);
 }
 
-void BrowserTabStripController::OnTabWillBeRemoved(
-    content::WebContents* contents,
-    int index) {
-  tabstrip_->OnTabWillBeRemoved(contents, index);
+void BrowserTabStripController::OnTabWillBeRemoved(tabs::TabInterface* tab,
+                                                   int index) {
+  tabstrip_->OnTabWillBeRemoved(tab->GetContents(), index);
 }
 
 void BrowserTabStripController::OnTabGroupChanged(
@@ -842,6 +741,7 @@ void BrowserTabStripController::OnTabGroupChanged(
              i < static_cast<int>(tabs_in_group.end()); i++) {
           tabstrip_->AddTabToGroup(change.group, i);
         }
+        tabstrip_->OnGroupContentsChanged(change.group);
       }
       break;
     }
@@ -887,22 +787,15 @@ void BrowserTabStripController::OnTabGroupChanged(
   }
 }
 
-void BrowserTabStripController::TabChangedAt(WebContents* contents,
-                                             int model_index,
-                                             TabChangeType change_type) {
-  SetTabDataAt(contents, model_index);
+void BrowserTabStripController::OnTabChangedAt(tabs::TabInterface* tab,
+                                               int model_index,
+                                               TabChangeType change_type) {
+  SetTabDataAt(model_index);
 }
 
-void BrowserTabStripController::TabPinnedStateChanged(
-    TabStripModel* tab_strip_model,
-    WebContents* contents,
-    int model_index) {
-  SetTabDataAt(contents, model_index);
-}
-
-void BrowserTabStripController::TabBlockedStateChanged(WebContents* contents,
-                                                       int model_index) {
-  SetTabDataAt(contents, model_index);
+void BrowserTabStripController::OnTabPinnedStateChanged(tabs::TabInterface* tab,
+                                                        int model_index) {
+  SetTabDataAt(model_index);
 }
 
 void BrowserTabStripController::TabGroupedStateChanged(
@@ -922,65 +815,138 @@ void BrowserTabStripController::TabGroupedStateChanged(
   }
 }
 
-void BrowserTabStripController::SetTabNeedsAttentionAt(int index,
-                                                       bool attention) {
-  tabstrip_->SetTabNeedsAttention(index, attention);
+void BrowserTabStripController::OnSplitTabChanged(
+    const SplitTabChange& change) {
+  if (change.type == SplitTabChange::Type::kAdded) {
+    std::vector<int> split_indices;
+    std::transform(
+        change.GetAddedChange()->tabs().begin(),
+        change.GetAddedChange()->tabs().end(),
+        std::back_inserter(split_indices),
+        [](const std::pair<tabs::TabInterface*, int>& p) { return p.second; });
+
+    tabstrip_->OnSplitCreated(split_indices, change.split_id);
+
+    // Stop animating if we are updating an active split.
+    if (change.GetAddedChange()->reason() ==
+        SplitTabChange::SplitTabAddReason::kSplitTabUpdated) {
+      tabstrip_->StopAnimating();
+    }
+  } else if (change.type == SplitTabChange::Type::kRemoved) {
+    std::vector<int> split_indices;
+    std::transform(
+        change.GetRemovedChange()->tabs().begin(),
+        change.GetRemovedChange()->tabs().end(),
+        std::back_inserter(split_indices),
+        [](const std::pair<tabs::TabInterface*, int>& p) { return p.second; });
+
+    tabstrip_->OnSplitRemoved(split_indices);
+
+    // Stop animating if we are updating an active split.
+    if (change.GetRemovedChange()->reason() ==
+        SplitTabChange::SplitTabRemoveReason::kSplitTabUpdated) {
+      tabstrip_->StopAnimating();
+    }
+  } else if (change.type == SplitTabChange::Type::kContentsChanged) {
+    std::vector<int> split_indices;
+    std::transform(
+        change.GetContentsChange()->new_tabs().begin(),
+        change.GetContentsChange()->new_tabs().end(),
+        std::back_inserter(split_indices),
+        [](const std::pair<tabs::TabInterface*, int>& p) { return p.second; });
+    tabstrip_->OnSplitContentsChanged(split_indices);
+    tabstrip_->StopAnimating();
+  }
 }
 
-bool BrowserTabStripController::IsFrameButtonsRightAligned() const {
-#if BUILDFLAG(IS_MAC)
-  return false;
-#else
-  return true;
-#endif  // BUILDFLAG(IS_MAC)
+void BrowserTabStripController::OnTabGroupFocusChanged(
+    std::optional<tab_groups::TabGroupId> new_group_id,
+    std::optional<tab_groups::TabGroupId> old_group_id) {
+  browser_view_->tab_strip_view()->OnTabGroupFocusChanged(new_group_id,
+                                                          old_group_id);
+
+  std::optional<SkColor> color;
+  if (new_group_id.has_value()) {
+    const TabGroup* group =
+        model_->group_model()->GetTabGroup(new_group_id.value());
+    const tab_groups::TabGroupVisualData* visual_data = group->visual_data();
+    const auto* color_provider = tabstrip_->GetColorProvider();
+    color = color_provider->GetColor(
+        GetTabGroupDialogColorId(visual_data->color()));
+  }
+
+  browser_view_->browser_widget()->SetUserColorOverride(color);
+  browser_view_->browser_widget()->ThemeChanged();
+  browser_view_->GetWidget()->non_client_view()->frame_view()->SchedulePaint();
 }
 
-BrowserNonClientFrameView* BrowserTabStripController::GetFrameView() {
-  return browser_view_->frame()->GetFrameView();
+BrowserFrameView* BrowserTabStripController::GetFrameView() {
+  return browser_view_->browser_widget()->GetFrameView();
 }
 
-const BrowserNonClientFrameView* BrowserTabStripController::GetFrameView()
-    const {
-  return browser_view_->frame()->GetFrameView();
+const BrowserFrameView* BrowserTabStripController::GetFrameView() const {
+  return browser_view_->browser_widget()->GetFrameView();
 }
 
-void BrowserTabStripController::SetTabDataAt(content::WebContents* web_contents,
-                                             int model_index) {
-  tabstrip_->SetTabData(model_index,
-                        TabRendererData::FromTabInModel(model_, model_index));
+void BrowserTabStripController::SetTabDataAt(int model_index) {
+  tabstrip_->SetTabData(model_index, tabs::TabData::FromTabInterface(
+                                         model_->GetTabAtIndex(model_index)));
 }
 
 void BrowserTabStripController::AddTabs(
-    std::vector<std::pair<WebContents*, int>> contents_list) {
+    std::vector<std::pair<tabs::TabInterface*, int>> contents_list) {
   // Cancel any pending tab transition.
   hover_tab_selector_.CancelTabTransition();
 
-  std::vector<std::pair<int, TabRendererData>> tabs_data;
-  for (const auto& [contents, index] : contents_list) {
-    tabs_data.emplace_back(index,
-                           TabRendererData::FromTabInModel(model_, index));
+  std::vector<TabStrip::AddTabData> tabs_data;
+  for (const auto& [tab, index] : contents_list) {
+    tabs_data.push_back({.index = index,
+                         .handle = tab->GetHandle(),
+                         .data = tabs::TabData::FromTabInterface(tab)});
   }
 
   tabstrip_->AddTabsAt(std::move(tabs_data));
-
-  for (const auto& [contents, index] : contents_list) {
-    tabstrip_->tab_at(index)->SetShouldShowDiscardIndicator(
-        should_show_discard_indicator_);
-  }
-
-  // Try to show tab search IPH if needed.
-  constexpr int kTabSearchIPHTriggerThreshold = 8;
-  if (tabstrip_->GetTabCount() >= kTabSearchIPHTriggerThreshold) {
-    browser_view_->MaybeShowFeaturePromo(
-        feature_engagement::kIPHTabSearchFeature);
-  }
 }
 
-void BrowserTabStripController::OnDiscardRingTreatmentEnabledChanged() {
-  should_show_discard_indicator_ = g_browser_process->local_state()->GetBoolean(
-      performance_manager::user_tuning::prefs::kDiscardRingTreatmentEnabled);
-  for (int tab_index = 0; tab_index < tabstrip_->GetTabCount(); ++tab_index) {
-    tabstrip_->tab_at(tab_index)->SetShouldShowDiscardIndicator(
-        should_show_discard_indicator_);
+bool BrowserTabStripController::IsContextMenuCommandChecked(
+    TabStripModel::ContextMenuCommand command_id) {
+  return false;
+}
+
+bool BrowserTabStripController::IsContextMenuCommandEnabled(
+    int index,
+    TabStripModel::ContextMenuCommand command_id) {
+  return model_->IsContextMenuCommandEnabled(index, command_id);
+}
+
+bool BrowserTabStripController::IsContextMenuCommandAlerted(
+    TabStripModel::ContextMenuCommand command_id) {
+  return false;
+}
+
+void BrowserTabStripController::ExecuteContextMenuCommand(
+    int index,
+    TabStripModel::ContextMenuCommand command_id,
+    int event_flags) {
+  model_->ExecuteContextMenuCommand(index, command_id);
+}
+
+bool BrowserTabStripController::GetContextMenuAccelerator(
+    int command_id,
+    ui::Accelerator* accelerator) {
+#if BUILDFLAG(IS_CHROMEOS)
+  auto* const app_controller =
+      web_app::AppBrowserController::From(GetBrowserWindowInterface());
+  auto* system_app = app_controller ? app_controller->system_app() : nullptr;
+  if (system_app &&
+      !system_app->ShouldShowTabContextMenuShortcut(
+          GetBrowserWindowInterface()->GetProfile(), command_id)) {
+    return false;
   }
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
+  int browser_cmd;
+  return TabStripModel::ContextMenuCommandToBrowserCommand(command_id,
+                                                           &browser_cmd) &&
+         tabstrip_->GetWidget()->GetAccelerator(browser_cmd, accelerator);
 }

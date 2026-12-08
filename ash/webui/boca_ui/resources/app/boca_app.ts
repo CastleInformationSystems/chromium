@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import type {BitmapN32} from '//resources/mojo/skia/public/mojom/bitmap.mojom-webui.js';
+
 /**
  * @ fileoverview
  * Types for the ChromeOS Boca App. The same file is consumed by both
@@ -73,7 +75,8 @@ export enum NavigationType {
   BLOCK = 2,
   DOMAIN = 3,
   LIMITED = 4,
-  SAME_DOMAIN_OPEN_OTHER_DOMAIN_LIMITED = 5
+  SAME_DOMAIN_OPEN_OTHER_DOMAIN_LIMITED = 5,
+  WORKSPACE_NAVIGATION = 6
 }
 
 export enum JoinMethod {
@@ -85,6 +88,37 @@ export enum SubmitAccessCodeResult {
   UNKNOWN = 0,
   SUCCESS = 1,
   INVALID_CODE = 2,
+  NETWORK_RESTRICTION = 3,
+}
+
+export enum CreateSessionResult {
+  UNKNOWN = 0,
+  SUCCESS = 1,
+  HTTP_ERROR = 2,
+  NETWORK_RESTRICTION = 3,
+  MAX_STUDENTS_EXCEEDED = 4,
+}
+
+export enum StudentStatusDetail {
+  STUDENT_STATE_UNKNOWN = 0,
+
+  NOT_FOUND = 1,
+
+  ADDED = 2,
+
+  ACTIVE = 3,
+
+  REMOVED_BY_OTHER_SESSION = 4,
+
+  REMOVED_BY_BEING_TEACHER = 5,
+
+  REMOVED_BY_TEACHER = 6,
+
+  NOT_ADDED_CONFIGURED_AS_TEACHER = 7,
+
+  NOT_ADDED_NOT_CONFIGURED = 8,
+
+  MULTIPLE_DEVICE_SIGNED_IN = 9,
 }
 
 /**
@@ -131,6 +165,7 @@ export enum PermissionSetting {
 export enum BocaValidPref {
   NAVIGATION_SETTING = 0,
   CAPTION_ENABLEMENT_SETTING = 1,
+  DEFAULT_MEDIASTREAM_SETTING = 2,
 }
 
 /**
@@ -155,6 +190,28 @@ export enum AssignmentType {
 }
 
 /**
+ * Declare Speech Recognition install state enum type
+ */
+export enum SpeechRecognitionInstallState {
+  UNKNOWN = 0,
+  SYSTEM_LANGUAGE_NOT_SUPPORTED = 1,
+  IN_PROGRESS = 2,
+  FAILED = 3,
+  READY = 4
+}
+
+/**
+ * Declare Speech Recognition install state enum type
+ */
+export enum CrdConnectionState {
+  UNKNOWN = 0,
+  CONNECTING = 1,
+  CONNECTED = 2,
+  DISCONNECTED = 3,
+  FAILED = 4
+}
+
+/**
  * Declare controlled tab
  */
 export declare interface ControlledTab {
@@ -167,6 +224,7 @@ export declare interface ControlledTab {
  */
 export declare interface OnTaskConfig {
   isLocked: boolean;
+  isPaused?: boolean;
   tabs: ControlledTab[];
 }
 
@@ -205,6 +263,7 @@ export declare interface Session {
  * Declare StudentActivity
  */
 export declare interface StudentActivity {
+  studentStatusDetail?: StudentStatusDetail;
   // Whether the student status have flipped from added to active in the
   // session.
   isActive: boolean;
@@ -260,6 +319,11 @@ export declare interface ClientApiDelegate {
   getStudentList(courseId: string): Promise<Identity[]>;
 
   /**
+   * Add students to the current session.
+   */
+  addStudents(students: Identity[]): Promise<boolean>;
+
+  /**
    * Get list of assignments in a course.
    */
   getAssignmentList(courseId: string): Promise<Assignment[]>;
@@ -267,7 +331,7 @@ export declare interface ClientApiDelegate {
   /**
    * Create a new session.
    */
-  createSession(sessionConfig: SessionConfig): Promise<boolean>;
+  createSession(sessionConfig: SessionConfig): Promise<CreateSessionResult>;
 
   /**
    * Remove a student from the current session.
@@ -346,6 +410,48 @@ export declare interface ClientApiDelegate {
   closeTab(tabId: number): Promise<boolean>;
 
   openFeedbackDialog(): Promise<void>;
+
+  /**
+   * Refresh the workbook for students.
+   */
+  refreshWorkbook(): Promise<void>;
+
+  /**
+   * Gets Speech Recognition DLC installation status.
+   */
+  getSpeechRecognitionInstallationStatus():
+      Promise<SpeechRecognitionInstallState>;
+
+  /**
+   * Renotify the student to connect to the session.
+   */
+  renotifyStudent(id: string): Promise<boolean>;
+
+  /**
+   * Notify the client to start the Spotlight session.
+   * @param crdConnectionCode
+   */
+  startSpotlight(crdConnectionCode: string): Promise<void>;
+
+  /**
+   * Present the teacher's screen to the given receiver.
+   */
+  presentOwnScreen(receiverId: string): Promise<boolean>;
+
+  /**
+   * Present the screen of the student with the given id to the given receiver.
+   */
+  presentStudentScreen(student: Identity, receiverId: string): Promise<boolean>;
+
+  /**
+   * Stop the current screen share presentation for the teacher.
+   */
+  stopPresentingOwnScreen(): Promise<boolean>;
+
+  /**
+   * Stop the current screen share presentation for the student.
+   */
+  stopPresentingStudentScreen(): Promise<boolean>;
 }
 
 /**
@@ -381,4 +487,38 @@ export declare interface ClientApi {
    * or outside of a session in the teacher case.
    */
   onLocalCaptionDisabled(): void;
+
+  /**
+   * Notify the app that the status for Soda Installation has changed.
+   */
+  onSpeechRecognitionInstallStateUpdated(state: SpeechRecognitionInstallState):
+      void;
+
+  /**
+   * Notify the app that the session captions has been turned off in chrome.
+   * This can be due to an error or because of an event such as device locked.
+   */
+  onSessionCaptionDisabled(isError: boolean): void;
+
+  /**
+   * Notify the app that a frame is available to be displayed for Spotlight.
+   */
+  onFrameDataReceived(frameData: BitmapN32): void;
+
+  /**
+   * Notify the app that the CRD session for Spotlight has ended.
+   */
+  onSpotlightCrdSessionStatusUpdated(state: CrdConnectionState): void;
+
+  /**
+   * Notify the app that the screen share presentation for the teacher has
+   * ended.
+   */
+  onPresentOwnScreenEnded(): void;
+
+  /**
+   * Notify the app that the screen share presentation for the student has
+   * ended.
+   */
+  onPresentStudentScreenEnded(): void;
 }

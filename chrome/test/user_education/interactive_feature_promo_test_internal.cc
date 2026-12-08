@@ -8,7 +8,6 @@
 #include <optional>
 #include <variant>
 
-#include "base/containers/contains.h"
 #include "base/containers/map_util.h"
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
@@ -31,6 +30,7 @@
 #include "content/public/browser/browser_context.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/interaction/interactive_test_internal.h"
 
 namespace internal {
 
@@ -50,17 +50,19 @@ std::optional<base::Time> CalculateNewTime(
 
 }  // namespace
 
+DEFINE_FRAMEWORK_SPECIFIC_METADATA(InteractiveFeaturePromoTestPrivate)
+
 InteractiveFeaturePromoTestPrivate::ProfileData::ProfileData() = default;
 InteractiveFeaturePromoTestPrivate::ProfileData::ProfileData(
     ProfileData&&) noexcept = default;
 InteractiveFeaturePromoTestPrivate::ProfileData::~ProfileData() = default;
 
 InteractiveFeaturePromoTestPrivate::InteractiveFeaturePromoTestPrivate(
-    std::unique_ptr<InteractionTestUtilBrowser> test_util,
+    ui::test::internal::InteractiveTestPrivate& test_impl,
     TrackerMode tracker_mode,
     ClockMode clock_mode,
     InitialSessionState initial_session_state)
-    : InteractiveBrowserTestPrivate(std::move(test_util)),
+    : InteractiveTestPrivateFrameworkBase(test_impl),
       tracker_mode_(std::move(tracker_mode)),
       clock_mode_(clock_mode),
       initial_session_state_(initial_session_state) {
@@ -72,23 +74,25 @@ InteractiveFeaturePromoTestPrivate::InteractiveFeaturePromoTestPrivate(
           ->RegisterCreateServicesCallbackForTesting(base::BindRepeating(
               &InteractiveFeaturePromoTestPrivate::CreateServicesCallback,
               base::Unretained(this)));
-  activation_lock_ = user_education::FeaturePromoControllerCommon::
+  activation_lock_ = user_education::FeaturePromoControllerImpl::
       BlockActiveWindowCheckForTesting();
+
+  // Keep additional context detailing all of the promos that were attempted to
+  // show, whether they succeeded or not, and why.
+  feature_promo_result_context_ = test_impl.CreateAdditionalContext();
+  feature_promo_result_string_ << "Feature Promo Results:";
+  feature_promo_result_context_.Set(feature_promo_result_string_.str());
+  feature_promo_result_subscription_ =
+      user_education::FeaturePromoController::AddResultCallbackForTesting(
+          base::BindRepeating(
+              &InteractiveFeaturePromoTestPrivate::OnFeaturePromoResult,
+              base::Unretained(this)));
 }
 
 InteractiveFeaturePromoTestPrivate::~InteractiveFeaturePromoTestPrivate() =
     default;
 
-void InteractiveFeaturePromoTestPrivate::SetControllerMode(
-    ControllerMode mode) {
-  CHECK(!controller_mode_.has_value());
-  controller_mode_ = mode;
-}
-
-void InteractiveFeaturePromoTestPrivate::CommitControllerMode() {
-  if (!controller_mode_.has_value()) {
-    SetControllerMode(ControllerMode::kUserEd25);
-  }
+void InteractiveFeaturePromoTestPrivate::ConfigureController() {
   if (clock_mode_ == ClockMode::kUseTestClock) {
     CHECK(!use_shortened_timeouts_for_internal_testing_)
         << "Changing timeouts has no effect with a test clock.";
@@ -100,45 +104,36 @@ void InteractiveFeaturePromoTestPrivate::CommitControllerMode() {
     for (const auto& feature : allow_promos->features) {
       enable.push_back(base::test::FeatureRefAndParams(*feature, {}));
     }
-  }
-  switch (*controller_mode_) {
-    case ControllerMode::kUserEd25:
-      if (use_shortened_timeouts_for_internal_testing_) {
-        enable.push_back(base::test::FeatureRefAndParams(
-            user_education::features::kUserEducationExperienceVersion2Point5,
-            {{"low_priority_timeout", "3s"},
-             {"medium_priority_timeout", "2s"},
-             {"high_priority_timeout", "1s"}}));
-      } else {
-        enable.push_back(base::test::FeatureRefAndParams(
-            user_education::features::kUserEducationExperienceVersion2Point5,
-            {}));
-      }
-      break;
-    case ControllerMode::kUserEd20:
-      disable.push_back(
-          user_education::features::kUserEducationExperienceVersion2Point5);
-      break;
+  } else if (const auto* const allow_promos_with_params =
+                 std::get_if<UseDefaultTrackerAllowingPromosWithParams>(
+                     &tracker_mode_)) {
+    for (const auto& feature_with_params :
+         allow_promos_with_params->features_with_params) {
+      enable.push_back(feature_with_params);
+    }
   }
   feature_list_.InitAndEnableFeaturesWithParameters(enable, disable);
+
+  if (use_shortened_timeouts_for_internal_testing_) {
+    user_education::features::testing::TimeoutOverrides overrides;
+    overrides.low_priority_timeout = base::Seconds(3);
+    overrides.medium_priority_timeout = base::Seconds(2);
+    overrides.high_priority_timeout = base::Seconds(1);
+    overrides.idle_before_heavyweight = base::Seconds(5);
+    timeout_override_handle_ =
+        user_education::features::testing::SetTimeoutOverridesForTest(
+            overrides);
+  }
 }
 
-void InteractiveFeaturePromoTestPrivate::ResetControllerMode() {
+void InteractiveFeaturePromoTestPrivate::ResetController() {
   feature_list_.Reset();
-}
-
-void InteractiveFeaturePromoTestPrivate::DoTestSetUp() {
-  InteractiveBrowserTestPrivate::DoTestSetUp();
-  CHECK(controller_mode_.has_value());
-  CHECK_NE(controller_mode_ == ControllerMode::kUserEd20,
-           user_education::features::IsUserEducationV25());
 }
 
 void InteractiveFeaturePromoTestPrivate::DoTestTearDown() {
   profile_observations_.RemoveAllObservations();
   profile_data_.clear();
   activation_lock_.reset();
-  InteractiveBrowserTestPrivate::DoTestTearDown();
 }
 
 InteractiveFeaturePromoTestPrivate::MockTracker*
@@ -171,10 +166,18 @@ void InteractiveFeaturePromoTestPrivate::SetLastActive(NewTime time) {
 
 void InteractiveFeaturePromoTestPrivate::MaybeWaitForTrackerInitialization(
     Browser* browser) {
-  const auto* const mode =
-      std::get_if<UseDefaultTrackerAllowingPromos>(&tracker_mode_);
-  if (mode && mode->initialization_mode ==
-                  TrackerInitializationMode::kWaitForMainBrowser) {
+  bool wait_for_browser = false;
+  if (const auto* const mode =
+          std::get_if<UseDefaultTrackerAllowingPromos>(&tracker_mode_)) {
+    wait_for_browser = mode->initialization_mode ==
+                       TrackerInitializationMode::kWaitForMainBrowser;
+  } else if (const auto* const mode2 =
+                 std::get_if<UseDefaultTrackerAllowingPromosWithParams>(
+                     &tracker_mode_)) {
+    wait_for_browser = mode2->initialization_mode ==
+                       TrackerInitializationMode::kWaitForMainBrowser;
+  }
+  if (wait_for_browser) {
     auto* const tracker =
         feature_engagement::TrackerFactory::GetForBrowserContext(
             browser->profile());
@@ -192,7 +195,7 @@ void InteractiveFeaturePromoTestPrivate::MaybeWaitForTrackerInitialization(
 void InteractiveFeaturePromoTestPrivate::CreateServicesCallback(
     content::BrowserContext* context) {
   auto* const profile = Profile::FromBrowserContext(context);
-  if (base::Contains(profile_data_, profile)) {
+  if (profile_data_.contains(profile)) {
     return;
   }
   profile_data_.emplace(profile, ProfileData());
@@ -210,6 +213,13 @@ void InteractiveFeaturePromoTestPrivate::CreateServicesCallback(
           weak_ptr_factory_.GetWeakPtr()));
 }
 
+void InteractiveFeaturePromoTestPrivate::OnFeaturePromoResult(
+    const base::Feature& feature,
+    user_education::FeaturePromoResult result) {
+  feature_promo_result_string_ << "\n   - " << feature.name << ": " << result;
+  feature_promo_result_context_.Set(feature_promo_result_string_.str());
+}
+
 // static
 std::unique_ptr<KeyedService>
 InteractiveFeaturePromoTestPrivate::CreateMockTracker(
@@ -219,6 +229,8 @@ InteractiveFeaturePromoTestPrivate::CreateMockTracker(
       std::make_unique<InteractiveFeaturePromoTestPrivate::MockTracker>();
 
   // Allow an unlimited number of calls to these methods.
+  EXPECT_CALL(*mock_tracker, IsInFeatureTestMode)
+      .WillRepeatedly(testing::Return(true));
   EXPECT_CALL(*mock_tracker, IsInitialized)
       .WillRepeatedly(testing::Return(true));
   EXPECT_CALL(*mock_tracker, AddOnInitializedCallback)

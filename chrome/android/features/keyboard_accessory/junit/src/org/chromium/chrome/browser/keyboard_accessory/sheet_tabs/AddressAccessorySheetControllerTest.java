@@ -10,7 +10,6 @@ import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.Assert.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -19,8 +18,6 @@ import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.Accessor
 import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabItemsModel.AccessorySheetDataPiece.Type.PLUS_ADDRESS_SECTION;
 import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabItemsModel.AccessorySheetDataPiece.Type.TITLE;
 import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabItemsModel.AccessorySheetDataPiece.getType;
-
-import android.graphics.drawable.Drawable;
 
 import org.junit.After;
 import org.junit.Before;
@@ -34,7 +31,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.ContextUtils;
-import org.chromium.base.task.test.CustomShadowAsyncTask;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.keyboard_accessory.AccessorySuggestionType;
 import org.chromium.chrome.browser.keyboard_accessory.AccessoryTabType;
@@ -42,7 +40,6 @@ import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.AccessorySheetData;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.PlusAddressInfo;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.UserInfo;
-import org.chromium.chrome.browser.keyboard_accessory.data.PropertyProvider;
 import org.chromium.chrome.browser.keyboard_accessory.data.UserInfoField;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
@@ -50,9 +47,7 @@ import org.chromium.ui.modelutil.ListObservable;
 
 /** Controller tests for the address accessory sheet. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {CustomShadowAsyncTask.class})
+@Config(manifest = Config.NONE)
 public class AddressAccessorySheetControllerTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -66,7 +61,6 @@ public class AddressAccessorySheetControllerTest {
     @Before
     public void setUp() {
         when(mMockView.getContext()).thenReturn(ContextUtils.getApplicationContext());
-        AccessorySheetTabCoordinator.IconProvider.setIconForTesting(mock(Drawable.class));
         mCoordinator =
                 new AddressAccessorySheetCoordinator(
                         RuntimeEnvironment.application, mProfile, null);
@@ -83,7 +77,6 @@ public class AddressAccessorySheetControllerTest {
     public void testCreatesValidTab() {
         KeyboardAccessoryData.Tab tab = mCoordinator.getTab();
         assertNotNull(tab);
-        assertNotNull(tab.getIcon());
         assertNotNull(tab.getListener());
     }
 
@@ -111,13 +104,14 @@ public class AddressAccessorySheetControllerTest {
 
     @Test
     public void testModelNotifiesAboutTabDataChangedByProvider() {
-        final PropertyProvider<AccessorySheetData> testProvider = new PropertyProvider<>();
+        final SettableNullableObservableSupplier<AccessorySheetData> testProvider =
+                ObservableSuppliers.createNullable();
 
         mSheetDataPieces.addObserver(mMockItemListObserver);
         mCoordinator.registerDataProvider(testProvider);
 
         // If the coordinator receives a set of initial items, the model should report an insertion.
-        testProvider.notifyObservers(
+        testProvider.set(
                 new AccessorySheetData(
                         AccessoryTabType.ADDRESSES,
                         /* userInfoTitle= */ "Addresses",
@@ -127,7 +121,7 @@ public class AddressAccessorySheetControllerTest {
         assertThat(mSheetDataPieces.size(), is(1));
 
         // If the coordinator receives a new set of items, the model should report a change.
-        testProvider.notifyObservers(
+        testProvider.set(
                 new AccessorySheetData(
                         AccessoryTabType.ADDRESSES,
                         /* userInfoTitle= */ "Other Addresses",
@@ -137,18 +131,19 @@ public class AddressAccessorySheetControllerTest {
         assertThat(mSheetDataPieces.size(), is(1));
 
         // If the coordinator receives an empty set of items, the model should report a deletion.
-        testProvider.notifyObservers(null);
+        testProvider.set(null);
         verify(mMockItemListObserver).onItemRangeRemoved(mSheetDataPieces, 0, 1);
         assertThat(mSheetDataPieces.size(), is(0));
 
         // There should be no notification if no item are reported repeatedly.
-        testProvider.notifyObservers(null);
+        testProvider.set(null);
         verifyNoMoreInteractions(mMockItemListObserver);
     }
 
     @Test
     public void testSplitsTabDataToList() {
-        final PropertyProvider<AccessorySheetData> testProvider = new PropertyProvider<>();
+        final SettableNullableObservableSupplier<AccessorySheetData> testProvider =
+                ObservableSuppliers.createNullable();
         final AccessorySheetData testData =
                 new AccessorySheetData(
                         AccessoryTabType.ADDRESSES,
@@ -186,7 +181,7 @@ public class AddressAccessorySheetControllerTest {
                                 .build());
 
         mCoordinator.registerDataProvider(testProvider);
-        testProvider.notifyObservers(testData);
+        testProvider.set(testData);
 
         assertThat(mSheetDataPieces.size(), is(2));
         assertThat(getType(mSheetDataPieces.get(0)), is(PLUS_ADDRESS_SECTION));
@@ -199,7 +194,8 @@ public class AddressAccessorySheetControllerTest {
 
     @Test
     public void testUsesTitleElementForEmptyState() {
-        final PropertyProvider<AccessorySheetData> testProvider = new PropertyProvider<>();
+        final SettableNullableObservableSupplier<AccessorySheetData> testProvider =
+                ObservableSuppliers.createNullable();
         final AccessorySheetData testData =
                 new AccessorySheetData(
                         AccessoryTabType.ADDRESSES,
@@ -208,7 +204,7 @@ public class AddressAccessorySheetControllerTest {
                         /* warning= */ "");
         mCoordinator.registerDataProvider(testProvider);
 
-        testProvider.notifyObservers(testData);
+        testProvider.set(testData);
 
         assertThat(mSheetDataPieces.size(), is(2));
         assertThat(getType(mSheetDataPieces.get(0)), is(TITLE));

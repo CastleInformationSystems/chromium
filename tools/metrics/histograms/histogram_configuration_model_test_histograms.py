@@ -2,15 +2,13 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import os
 from parameterized import parameterized
-import sys
 import unittest
 
-sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'common'))
-import etree_util
+import setup_modules
 
-import histogram_configuration_model
+import chromium_src.tools.metrics.common.etree_util as etree_util
+import chromium_src.tools.metrics.histograms.histogram_configuration_model as histogram_configuration_model
 
 XML_RIGHT_ORDER = """
 <histogram-configuration>
@@ -67,7 +65,7 @@ PRETTY_XML = """
 
 <histograms>
 
-<histogram base="true" name="hist.a" expires_after="2019-11-02">
+<histogram name="hist.a" expires_after="2019-11-02">
 <!-- Comment in histogram -->
 
   <owner>owner1@chromium.org</owner>
@@ -100,7 +98,7 @@ XML_WRONG_ATTRIBUTE_ORDER = """
 
 <histograms>
 
-<histogram expires_after="2019-11-02" name="hist.a" base="true" >
+<histogram expires_after="2019-11-02" name="hist.a" >
 <!-- Comment in histogram -->
 
   <owner>owner1@chromium.org</owner>
@@ -133,7 +131,7 @@ XML_MISSING_SEPARATOR = """
 
 <histograms>
 
-<histogram base="true" name="hist.a" expires_after="2019-11-02">
+<histogram name="hist.a" expires_after="2019-11-02">
 <!-- Comment in histogram -->
 
   <owner>owner1@chromium.org</owner>
@@ -165,7 +163,7 @@ XML_WRONG_INDENT = """
 
   <histograms>
 
-  <histogram base="true" name="hist.a" expires_after="2019-11-02">
+  <histogram name="hist.a" expires_after="2019-11-02">
   <!-- Comment in histogram -->
 
       <owner>owner1@chromium.org</owner>
@@ -198,7 +196,7 @@ XML_WRONG_SINGLELINE = """
 
 <histograms>
 
-<histogram base="true" name="hist.a" expires_after="2019-11-02">
+<histogram name="hist.a" expires_after="2019-11-02">
 <!-- Comment in histogram -->
 
   <owner>
@@ -236,7 +234,7 @@ XML_WRONG_LINEBREAK = """
 <!-- Histogram definitions -->
 <histograms>
 
-<histogram base="true" name="hist.a" expires_after="2019-11-02">
+<histogram name="hist.a" expires_after="2019-11-02">
 <!-- Comment in histogram -->
   <owner>owner1@chromium.org</owner>
   <owner>owner2@chromium.org</owner>
@@ -266,7 +264,7 @@ XML_WRONG_CHILDREN_ORDER = """
 
 <histograms>
 
-<histogram base="true" name="hist.a" expires_after="2019-11-02">
+<histogram name="hist.a" expires_after="2019-11-02">
 <!-- Comment in histogram -->
 
   <owner>owner1@chromium.org</owner>

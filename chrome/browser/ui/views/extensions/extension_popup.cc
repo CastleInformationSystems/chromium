@@ -4,12 +4,12 @@
 
 #include "chrome/browser/ui/views/extensions/extension_popup.h"
 
+#include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/views/extensions/extensions_dialogs_utils.h"
 #include "chrome/browser/ui/views/extensions/security_dialog_tracker.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/javascript_dialogs/app_modal_dialog_queue.h"
@@ -81,12 +81,13 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
 
 // static
 void ExtensionPopup::ShowPopup(
+    Browser* browser,
     std::unique_ptr<extensions::ExtensionViewHost> host,
-    views::View* anchor_view,
+    views::BubbleAnchor anchor,
     views::BubbleBorder::Arrow arrow,
     PopupShowAction show_action,
     ShowPopupCallback callback) {
-  auto* popup = new ExtensionPopup(std::move(host), anchor_view, arrow,
+  auto* popup = new ExtensionPopup(browser, std::move(host), anchor, arrow,
                                    show_action, std::move(callback));
   views::BubbleDialogDelegateView::CreateBubble(popup);
 
@@ -126,16 +127,26 @@ gfx::Size ExtensionPopup::CalculatePreferredSize(
 
 void ExtensionPopup::AddedToWidget() {
   BubbleDialogDelegateView::AddedToWidget();
-  const int radius = GetBubbleFrameView()->GetCornerRadius();
+
+  const gfx::RoundedCornersF& radii = GetBubbleFrameView()->GetRoundedCorners();
+  CHECK_EQ(radii.upper_left(), radii.upper_right());
+  CHECK_EQ(radii.lower_left(), radii.lower_right());
+
   const bool contents_has_rounded_corners =
-      extension_view_->holder()->SetCornerRadii(gfx::RoundedCornersF(radius));
-  SetBorder(views::CreateEmptyBorder(
-      gfx::Insets::VH(contents_has_rounded_corners ? 0 : radius, 0)));
+      extension_view_->holder()->SetCornerRadii(radii);
+  SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
+      contents_has_rounded_corners ? 0 : radii.upper_left(), 0,
+      contents_has_rounded_corners ? 0 : radii.lower_left(), 0)));
 }
 
 void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
   BubbleDialogDelegateView::OnWidgetDestroying(widget);
+  scoped_devtools_observation_.reset();
   anchor_widget_observation_.Reset();
+  extension_registry_observation_.Reset();
+  extension_view_ = nullptr;
+  host_.reset();
+  browser_ = nullptr;
 }
 
 void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
@@ -178,7 +189,7 @@ gfx::Size ExtensionPopup::GetMaxBounds() {
   gfx::Size max_size = kMaxSize;
   max_size.SetToMin(
       BubbleDialogDelegate::GetMaxAvailableScreenSpaceToPlaceBubble(
-          GetAnchorView(), arrow(), adjust_if_offscreen(),
+          GetAnchor(), arrow(), adjust_if_offscreen(),
           views::BubbleFrameView::PreferredArrowAdjustment::kMirror));
   max_size.SetToMax(kMinSize);
 
@@ -243,15 +254,17 @@ void ExtensionPopup::DevToolsAgentHostDetached(
 }
 
 ExtensionPopup::ExtensionPopup(
+    Browser* browser,
     std::unique_ptr<extensions::ExtensionViewHost> host,
-    views::View* anchor_view,
+    views::BubbleAnchor anchor,
     views::BubbleBorder::Arrow arrow,
     PopupShowAction show_action,
     ShowPopupCallback callback)
-    : BubbleDialogDelegateView(anchor_view,
+    : BubbleDialogDelegateView(anchor,
                                arrow,
                                views::BubbleBorder::STANDARD_SHADOW,
                                /*autosize=*/true),
+      browser_(browser),
       host_(std::move(host)),
       show_action_(show_action),
       shown_callback_(std::move(callback)),
@@ -267,8 +280,8 @@ ExtensionPopup::ExtensionPopup(
   // the correct value while calculating max bounds.
   set_adjust_if_offscreen(views::PlatformStyle::kAdjustBubbleIfOffscreen);
 
-  extension_view_ =
-      AddChildView(std::make_unique<ExtensionViewViews>(host_.get()));
+  extension_view_ = AddChildView(
+      std::make_unique<ExtensionViewViews>(browser_->profile(), host_.get()));
   extension_view_->SetContainer(this);
   extension_view_->Init();
 
@@ -277,7 +290,7 @@ ExtensionPopup::ExtensionPopup(
 
   scoped_devtools_observation_ =
       std::make_unique<ScopedDevToolsAgentHostObservation>(this);
-  host_->GetBrowser()->tab_strip_model()->AddObserver(this);
+  browser_->tab_strip_model()->AddObserver(this);
 
   CHECK(anchor_widget());
   anchor_widget_observation_.Observe(anchor_widget()->GetPrimaryWindowWidget());
@@ -305,7 +318,7 @@ void ExtensionPopup::ShowBubble() {
   // Don't show the popup if there are visible security dialogs. This protects
   // the security dialogs from spoofing.
   if (extensions::SecurityDialogTracker::GetInstance()
-          ->BrowserHasVisibleSecurityDialogs(host_->GetBrowser())) {
+          ->BrowserHasVisibleSecurityDialogs(browser_)) {
     CloseDeferredIfNecessary();
     return;
   }

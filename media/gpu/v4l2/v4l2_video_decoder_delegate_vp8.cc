@@ -16,6 +16,7 @@
 #include <type_traits>
 
 #include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/numerics/safe_conversions.h"
 #include "media/gpu/macros.h"
 #include "media/gpu/v4l2/v4l2_decode_surface.h"
@@ -80,11 +81,14 @@ void FillV4L2QuantizationHeader(const Vp8QuantizationHeader& vp8_quant_hdr,
 
 void FillV4L2Vp8EntropyHeader(const Vp8EntropyHeader& vp8_entropy_hdr,
                               struct v4l2_vp8_entropy* v4l2_entropy_hdr) {
-  SafeArrayMemcpy(v4l2_entropy_hdr->coeff_probs, vp8_entropy_hdr.coeff_probs);
-  SafeArrayMemcpy(v4l2_entropy_hdr->y_mode_probs, vp8_entropy_hdr.y_mode_probs);
-  SafeArrayMemcpy(v4l2_entropy_hdr->uv_mode_probs,
-                  vp8_entropy_hdr.uv_mode_probs);
-  SafeArrayMemcpy(v4l2_entropy_hdr->mv_probs, vp8_entropy_hdr.mv_probs);
+  base::as_writable_byte_span(v4l2_entropy_hdr->coeff_probs)
+      .copy_from(base::as_byte_span(vp8_entropy_hdr.coeff_probs));
+  base::span(v4l2_entropy_hdr->y_mode_probs)
+      .copy_from(vp8_entropy_hdr.y_mode_probs);
+  base::span(v4l2_entropy_hdr->uv_mode_probs)
+      .copy_from(vp8_entropy_hdr.uv_mode_probs);
+  base::as_writable_byte_span(v4l2_entropy_hdr->mv_probs)
+      .copy_from(base::as_byte_span(vp8_entropy_hdr.mv_probs));
 }
 
 }  // namespace
@@ -113,7 +117,7 @@ V4L2VideoDecoderDelegateVP8::V4L2VideoDecoderDelegateVP8(
   DCHECK(surface_handler_);
 }
 
-V4L2VideoDecoderDelegateVP8::~V4L2VideoDecoderDelegateVP8() {}
+V4L2VideoDecoderDelegateVP8::~V4L2VideoDecoderDelegateVP8() = default;
 
 scoped_refptr<VP8Picture> V4L2VideoDecoderDelegateVP8::CreateVP8Picture() {
   scoped_refptr<V4L2DecodeSurface> dec_surface =
@@ -121,7 +125,7 @@ scoped_refptr<VP8Picture> V4L2VideoDecoderDelegateVP8::CreateVP8Picture() {
   if (!dec_surface)
     return nullptr;
 
-  return new V4L2VP8Picture(dec_surface);
+  return base::MakeRefCounted<V4L2VP8Picture>(dec_surface);
 }
 
 bool V4L2VideoDecoderDelegateVP8::SubmitDecode(
@@ -177,7 +181,7 @@ bool V4L2VideoDecoderDelegateVP8::SubmitDecode(
   v4l2_frame_hdr.num_dct_parts = frame_hdr->num_of_dct_partitions;
 
   static_assert(std::extent<decltype(v4l2_frame_hdr.dct_part_sizes)>() ==
-                    std::extent<decltype(frame_hdr->dct_partition_sizes)>(),
+                    std::tuple_size<decltype(frame_hdr->dct_partition_sizes)>(),
                 "DCT partition size arrays must have equal number of elements");
   for (size_t i = 0; i < frame_hdr->num_of_dct_partitions &&
                      i < std::size(v4l2_frame_hdr.dct_part_sizes);
@@ -226,7 +230,6 @@ bool V4L2VideoDecoderDelegateVP8::SubmitDecode(
   ext_ctrls.controls = &ctrl;
   dec_surface->PrepareSetCtrls(&ext_ctrls);
   if (device_->Ioctl(VIDIOC_S_EXT_CTRLS, &ext_ctrls) != 0) {
-    RecordVidiocIoctlErrorUMA(VidiocIoctlRequests::kVidiocSExtCtrls);
     VPLOGF(1) << "ioctl() failed: VIDIOC_S_EXT_CTRLS";
     return false;
   }

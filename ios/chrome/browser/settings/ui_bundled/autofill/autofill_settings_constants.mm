@@ -10,6 +10,7 @@ NSString* const kAutofillProfileTableViewID = @"kAutofillProfileTableViewID";
 NSString* const kAutofillAddressSwitchViewId = @"kAutofillAddressSwitchViewId";
 NSString* const kAutofillAddressManagedViewId =
     @"kAutofillAddressManagedViewId";
+NSString* const kEnhancedAutofillTableViewId = @"kEnhancedAutofillTableViewId";
 
 NSString* const kAutofillCreditCardTableViewId =
     @"kAutofillCreditCardTableViewId";
@@ -17,13 +18,23 @@ NSString* const kAutofillCreditCardSwitchViewId =
     @"kAutofillCreditCardSwitchViewId";
 NSString* const kAutofillCreditCardManagedViewId =
     @"kAutofillCreditCardManagedViewId";
+NSString* const kAutofillDeleteSecurityCodesButtonId =
+    @"kAutofillDeleteSecurityCodesButtonId";
 NSString* const kAutofillPaymentMethodsToolbarId =
     @"kAutofillPaymentMethodsToolbarId";
 NSString* const kAutofillMandatoryReauthSwitchViewId =
     @"kAutofillMandatoryReauthSwitchViewId";
+NSString* const kAutofillSaveSecurityCodesSwitchViewId =
+    @"kAutofillSaveSecurityCodesSwitchViewId";
+NSString* const kAutofillSecurityCvcsTableViewId =
+    @"kAutofillSecurityCvcsTableViewId";
+NSString* const kEnhancedAutofillSwitchViewId =
+    @"kEnhancedAutofillSwitchViewId";
 
 NSString* const kAutofillCreditCardEditTableViewId =
     @"kAutofillCreditCardEditTableViewId";
 
 NSString* const kAutofillAddressMigrateToAccountButtonId =
     @"kAutofillAddressMigrateToAccountButtonId";
+
+NSString* const kAutofillEditButtonCellId = @"kAutofillEditButtonCellId";

@@ -5,14 +5,16 @@
 #ifndef CHROME_BROWSER_UI_LENS_LENS_OVERLAY_GEN204_CONTROLLER_H_
 #define CHROME_BROWSER_UI_LENS_LENS_OVERLAY_GEN204_CONTROLLER_H_
 
+#include "base/memory/raw_ptr.h"
 #include "chrome/browser/lens/core/mojom/lens.mojom.h"
 #include "components/lens/lens_overlay_invocation_source.h"
 #include "services/network/public/cpp/simple_url_loader.h"
-#include "third_party/lens_server_proto/lens_overlay_request_id.pb.h"
 
 class Profile;
 
 namespace lens {
+
+class LensOverlayRequestId;
 
 // Sends gen204 pings for the Lens Overlay.
 class LensOverlayGen204Controller {
@@ -30,6 +32,10 @@ class LensOverlayGen204Controller {
     // From when the overlay was invoked to when the initial full page
     // objects request was sent.
     kInvocationToInitialFullPageObjectsRequestSent = 1,
+
+    // From when the overlay was invoked to when the initial full page
+    // objects response was received.
+    kInvocationToInitialFullPageObjectsResponseReceived = 10,
 
     // From when the overlay was invoked to when the initial interaction
     // request was sent.
@@ -89,13 +95,14 @@ class LensOverlayGen204Controller {
   // event.
   // TODO(crbug.com/394645019): Remove the encoded analytics id parameter when
   // the analytics id param is no longer used on the server.
-  void SendTaskCompletionGen204IfEnabled(std::string encoded_analytics_id,
-                                         lens::mojom::UserAction user_action,
-                                         lens::LensOverlayRequestId request_id);
+  virtual void SendTaskCompletionGen204IfEnabled(
+      std::string encoded_analytics_id,
+      lens::mojom::UserAction user_action,
+      lens::LensOverlayRequestId request_id);
 
   // Sends a semantic event gen204 request. Some semantic events do not
   // have an associated request id (e.g. text gleam view end).
-  void SendSemanticEventGen204IfEnabled(
+  virtual void SendSemanticEventGen204IfEnabled(
       lens::mojom::SemanticEvent event,
       std::optional<lens::LensOverlayRequestId> request_id);
 
@@ -112,7 +119,7 @@ class LensOverlayGen204Controller {
   // Handles the gen204 network response and removes the source from
   // gen204_loaders_.
   void OnGen204NetworkResponse(const network::SimpleURLLoader* source,
-                               std::unique_ptr<std::string> response_body);
+                               std::optional<std::string> response_body);
 
   // The invocation source that triggered the query flow.
   lens::LensOverlayInvocationSource invocation_source_;

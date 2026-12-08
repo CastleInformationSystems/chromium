@@ -20,6 +20,7 @@
 #include "ui/gfx/image/image_skia_operations.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/image_view.h"
+#include "ui/views/metadata/view_factory.h"
 
 namespace ash {
 
@@ -43,7 +44,7 @@ QuickInsertGifView::QuickInsertGifView(
     : original_dimensions_(original_dimensions) {
   // Show a placeholder rect while the gif loads.
   views::Builder<QuickInsertGifView>(this)
-      .SetBackground(views::CreateThemedRoundedRectBackground(
+      .SetBackground(views::CreateRoundedRectBackground(
           cros_tokens::kCrosSysAppBaseShaded, kQuickInsertGifCornerRadius))
       .SetImage(ui::ImageModel::FromImageSkia(
           image_util::CreateEmptyImage(original_dimensions)))
@@ -65,11 +66,9 @@ QuickInsertGifView::~QuickInsertGifView() = default;
 void QuickInsertGifView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
   views::ImageView::OnBoundsChanged(previous_bounds);
 
-  SkPath path;
-  path.addRoundRect(gfx::RectToSkRect(GetImageBounds()),
-                    SkIntToScalar(kQuickInsertGifCornerRadius),
-                    SkIntToScalar(kQuickInsertGifCornerRadius));
-  SetClipPath(path);
+  SetClipPath(SkPath::RRect(SkRRect::MakeRectXY(
+      gfx::RectToSkRect(GetImageBounds()), kQuickInsertGifCornerRadius,
+      kQuickInsertGifCornerRadius)));
 }
 
 void QuickInsertGifView::UpdateFrame() {

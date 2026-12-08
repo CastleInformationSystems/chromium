@@ -10,6 +10,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -19,11 +20,12 @@
 #include "components/account_id/account_id.h"
 #include "components/enterprise/browser/reporting/browser_report_generator.h"
 #include "components/enterprise/browser/reporting/report_request.h"
+#include "components/enterprise/browser/reporting/report_util.h"
 #include "components/policy/core/common/mock_policy_service.h"
 #include "components/policy/core/common/policy_map.h"
 #include "components/sync_preferences/pref_service_syncable.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/test/browser_task_environment.h"
-#include "ppapi/buildflags/buildflags.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -54,8 +56,6 @@ const char kActiveProfileName2[] = "active_profile2";
 
 }  // namespace
 
-// TODO(crbug.com/40704763): Get rid of chrome/browser dependencies and then
-// move this file to components/enterprise/browser.
 class ReportRequestQueueGeneratorTest : public ::testing::Test {
  public:
   ReportRequestQueueGeneratorTest()
@@ -160,10 +160,17 @@ class ReportRequestQueueGeneratorTest : public ::testing::Test {
   }
 
   std::vector<std::unique_ptr<ReportRequest>> GenerateRequests(
-      const ReportRequest& request) {
+      std::unique_ptr<ReportRequest> request) {
     histogram_tester_ = std::make_unique<base::HistogramTester>();
-    std::queue<std::unique_ptr<ReportRequest>> requests =
-        report_request_queue_generator_.Generate(request);
+
+    base::test::TestFuture<base::expected<
+        std::queue<std::unique_ptr<ReportRequest>>, ReportGenerationError>>
+        test_future;
+    report_request_queue_generator_.Generate(std::move(request),
+                                             test_future.GetCallback());
+
+    auto results = test_future.Take();
+    ReportRequestQueue requests = std::move(results).value();
     std::vector<std::unique_ptr<ReportRequest>> result;
     while (!requests.empty()) {
       result.push_back(std::move(requests.front()));
@@ -250,8 +257,7 @@ class ReportRequestQueueGeneratorTest : public ::testing::Test {
 
 TEST_F(ReportRequestQueueGeneratorTest, GenerateSingleReport) {
   CreateActiveProfile(kActiveProfileName1);
-  auto basic_request = GenerateBasicRequest();
-  auto requests = GenerateRequests(*basic_request);
+  auto requests = GenerateRequests(GenerateBasicRequest());
   EXPECT_EQ(1u, requests.size());
 
   VerifyProfiles(requests[0]->GetDeviceReportRequest().browser_report(),
@@ -267,8 +273,7 @@ TEST_F(ReportRequestQueueGeneratorTest, BasicReportIsTooBig) {
 
   // Because the limitation is so small, no request can be created.
   CreateActiveProfiles();
-  auto basic_request = GenerateBasicRequest();
-  auto requests = GenerateRequests(*basic_request);
+  auto requests = GenerateRequests(GenerateBasicRequest());
   EXPECT_EQ(0u, requests.size());
 
   histogram_tester()->ExpectTotalCount("Enterprise.CloudReportingRequestSize",
@@ -286,7 +291,7 @@ TEST_F(ReportRequestQueueGeneratorTest, ChromePoliciesCollection) {
 
   policy_map.Set("kPolicyName1", policy::POLICY_LEVEL_MANDATORY,
                  policy::POLICY_SCOPE_USER, policy::POLICY_SOURCE_CLOUD,
-                 base::Value(base::Value::List()), nullptr);
+                 base::Value(base::ListValue()), nullptr);
   policy_map.Set("kPolicyName2", policy::POLICY_LEVEL_RECOMMENDED,
                  policy::POLICY_SCOPE_MACHINE, policy::POLICY_SOURCE_MERGED,
                  base::Value(true), nullptr);
@@ -294,8 +299,7 @@ TEST_F(ReportRequestQueueGeneratorTest, ChromePoliciesCollection) {
   CreateActiveProfileWithPolicies(kActiveProfileName1,
                                   std::move(policy_service));
 
-  auto basic_request = GenerateBasicRequest();
-  auto requests = GenerateRequests(*basic_request);
+  auto requests = GenerateRequests(GenerateBasicRequest());
   EXPECT_EQ(1u, requests.size());
 
   auto browser_report = requests[0]->GetDeviceReportRequest().browser_report();
@@ -319,8 +323,7 @@ TEST_F(ReportRequestQueueGeneratorTest, ChromePoliciesCollection) {
 
 TEST_F(ReportRequestQueueGeneratorTest, GenerateReport) {
   auto idle_profile_names = CreateIdleProfiles();
-  auto basic_request = GenerateBasicRequest();
-  auto requests = GenerateRequests(*basic_request);
+  auto requests = GenerateRequests(GenerateBasicRequest());
   EXPECT_EQ(1u, requests.size());
 
   VerifyProfiles(requests[0]->GetDeviceReportRequest().browser_report(),
@@ -332,8 +335,7 @@ TEST_F(ReportRequestQueueGeneratorTest, GenerateReport) {
 TEST_F(ReportRequestQueueGeneratorTest, GenerateActiveProfiles) {
   auto idle_profile_names = CreateIdleProfiles();
   auto active_profile_names = CreateActiveProfiles();
-  auto basic_request = GenerateBasicRequest();
-  auto requests = GenerateRequests(*basic_request);
+  auto requests = GenerateRequests(GenerateBasicRequest());
   EXPECT_EQ(1u, requests.size());
 
   VerifyProfiles(requests[0]->GetDeviceReportRequest().browser_report(),
@@ -344,15 +346,14 @@ TEST_F(ReportRequestQueueGeneratorTest, GenerateActiveProfiles) {
 
 TEST_F(ReportRequestQueueGeneratorTest, ReportSeparation) {
   auto active_profiles = CreateActiveProfilesWithContent();
-  auto basic_request = GenerateBasicRequest();
-  auto requests = GenerateRequests(*basic_request);
+  auto requests = GenerateRequests(GenerateBasicRequest());
   EXPECT_EQ(1u, requests.size());
 
   // Set the limitation just below the size of the report so that it needs to be
   // separated into two requests later.
   SetAndVerifyMaximumRequestSize(
       requests[0]->GetDeviceReportRequest().ByteSizeLong() - 30);
-  requests = GenerateRequests(*basic_request);
+  requests = GenerateRequests(GenerateBasicRequest());
   EXPECT_EQ(2u, requests.size());
 
   // The profile order in requests should match the return value of
@@ -382,8 +383,7 @@ TEST_F(ReportRequestQueueGeneratorTest, ReportSeparation) {
 
 TEST_F(ReportRequestQueueGeneratorTest, ProfileReportIsTooBig) {
   CreateActiveProfileWithContent(kActiveProfileName1);
-  auto basic_request = GenerateBasicRequest();
-  auto requests = GenerateRequests(*basic_request);
+  auto requests = GenerateRequests(GenerateBasicRequest());
   EXPECT_EQ(1u, requests.size());
 
   // Set the limitation just below the size of the report.
@@ -392,8 +392,7 @@ TEST_F(ReportRequestQueueGeneratorTest, ProfileReportIsTooBig) {
 
   // Add a smaller Profile.
   CreateActiveProfile(kActiveProfileName2);
-  basic_request = GenerateBasicRequest();
-  requests = GenerateRequests(*basic_request);
+  requests = GenerateRequests(GenerateBasicRequest());
   EXPECT_EQ(1u, requests.size());
 
   // Only the second Profile is activated while the first one is too big to be

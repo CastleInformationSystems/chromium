@@ -4,54 +4,74 @@
 
 #include "chrome/browser/content_settings/javascript_optimizer_provider_android.h"
 
+#include "base/metrics/histogram_functions.h"
 #include "base/values.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
+#include "chrome/browser/safe_browsing/advanced_protection_status_manager_factory.h"
 #include "components/content_settings/core/browser/single_value_wildcard_rule_iterator.h"
 #include "components/content_settings/core/common/content_settings.h"
-#include "components/permissions/android/os_additional_security_permission_util_android.h"
 
-JavascriptOptimizerProviderAndroid::JavascriptOptimizerProviderAndroid()
-    : has_permission_callback_(
-          base::BindRepeating(&permissions::HasJavascriptOptimizerPermission)) {
+using safe_browsing::AdvancedProtectionStatusManager;
+using safe_browsing::AdvancedProtectionStatusManagerFactory;
+
+JavascriptOptimizerProviderAndroid::JavascriptOptimizerProviderAndroid(
+    Profile* profile,
+    bool should_record_metrics)
+    : advanced_protection_manager_(
+          AdvancedProtectionStatusManagerFactory::GetForProfile(profile)),
+      is_under_advanced_protection_(
+          advanced_protection_manager_->IsUnderAdvancedProtection()) {
+  advanced_protection_manager_->AddObserver(this);
+  if (should_record_metrics) {
+    RecordHistogramMetrics();
+  }
 }
 
 JavascriptOptimizerProviderAndroid::JavascriptOptimizerProviderAndroid(
-    CheckPermissionCallback callback)
-    : has_permission_callback_(std::move(callback)) {}
+    safe_browsing::AdvancedProtectionStatusManager* advanced_protection_manager,
+    bool should_record_metrics)
+    : advanced_protection_manager_(advanced_protection_manager),
+      is_under_advanced_protection_(
+          advanced_protection_manager_->IsUnderAdvancedProtection()) {
+  advanced_protection_manager_->AddObserver(this);
+  if (should_record_metrics) {
+    RecordHistogramMetrics();
+  }
+}
 
-JavascriptOptimizerProviderAndroid::~JavascriptOptimizerProviderAndroid() {}
+JavascriptOptimizerProviderAndroid::~JavascriptOptimizerProviderAndroid() =
+    default;
 
 std::unique_ptr<content_settings::RuleIterator>
 JavascriptOptimizerProviderAndroid::GetRuleIterator(
     ContentSettingsType content_type,
-    bool off_the_record,
-    const content_settings::PartitionKey& partition_key) const {
+    bool off_the_record) const {
   if (content_type != ContentSettingsType::JAVASCRIPT_OPTIMIZER) {
     return nullptr;
   }
-  return !has_permission_callback_ || has_permission_callback_.Run()
-             ? nullptr
-             : std::make_unique<
+  return is_under_advanced_protection_
+             ? std::make_unique<
                    content_settings::SingleValueWildcardRuleIterator>(
-                   base::Value(CONTENT_SETTING_BLOCK));
+                   base::Value(CONTENT_SETTING_BLOCK))
+             : nullptr;
 }
 
 std::unique_ptr<content_settings::Rule>
-JavascriptOptimizerProviderAndroid::GetRule(
-    const GURL& primary_url,
-    const GURL& secondary_url,
-    ContentSettingsType content_type,
-    bool off_the_record,
-    const content_settings::PartitionKey& partition_key) const {
+JavascriptOptimizerProviderAndroid::GetRule(const GURL& primary_url,
+                                            const GURL& secondary_url,
+                                            ContentSettingsType content_type,
+                                            bool off_the_record) const {
   if (content_type != ContentSettingsType::JAVASCRIPT_OPTIMIZER) {
     return nullptr;
   }
-  return !has_permission_callback_ || has_permission_callback_.Run()
-             ? nullptr
-             : std::make_unique<content_settings::Rule>(
+  return is_under_advanced_protection_
+             ? std::make_unique<content_settings::Rule>(
                    ContentSettingsPattern::Wildcard(),
                    ContentSettingsPattern::Wildcard(),
                    base::Value(CONTENT_SETTING_BLOCK),
-                   content_settings::RuleMetaData{});
+                   content_settings::RuleMetaData{})
+             : nullptr;
 }
 
 bool JavascriptOptimizerProviderAndroid::SetWebsiteSetting(
@@ -59,17 +79,32 @@ bool JavascriptOptimizerProviderAndroid::SetWebsiteSetting(
     const ContentSettingsPattern& secondary_pattern,
     ContentSettingsType content_type,
     base::Value&& value,
-    const content_settings::ContentSettingConstraints& constraints,
-    const content_settings::PartitionKey& partition_key) {
+    const content_settings::ContentSettingConstraints& constraints) {
   return false;
 }
 
 void JavascriptOptimizerProviderAndroid::ClearAllContentSettingsRules(
-    ContentSettingsType content_type,
-    const content_settings::PartitionKey& partition_key) {}
+    ContentSettingsType content_type) {}
 
 void JavascriptOptimizerProviderAndroid::ShutdownOnUIThread() {
   CHECK(CalledOnValidThread());
   RemoveAllObservers();
-  has_permission_callback_.Reset();
+  if (advanced_protection_manager_) {
+    advanced_protection_manager_->RemoveObserver(this);
+    advanced_protection_manager_ = nullptr;
+  }
+}
+
+void JavascriptOptimizerProviderAndroid::OnAdvancedProtectionStatusChanged(
+    bool enrolled) {
+  is_under_advanced_protection_ = enrolled;
+  NotifyObservers(ContentSettingsPattern::Wildcard(),
+                  ContentSettingsPattern::Wildcard(),
+                  ContentSettingsType::JAVASCRIPT_OPTIMIZER);
+}
+
+void JavascriptOptimizerProviderAndroid::RecordHistogramMetrics() {
+  base::UmaHistogramBoolean(
+      "ContentSettings.RegularProfile.DefaultJavascriptOptimizationBlockedByOs",
+      is_under_advanced_protection_);
 }

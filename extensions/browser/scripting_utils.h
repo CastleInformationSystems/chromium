@@ -7,7 +7,6 @@
 
 #include <string>
 
-#include "base/containers/contains.h"
 #include "base/functional/callback_forward.h"
 #include "base/strings/utf_string_conversions.h"
 #include "extensions/browser/extension_user_script_loader.h"
@@ -18,6 +17,7 @@
 #include "extensions/common/extension_resource.h"
 #include "extensions/common/url_pattern_set.h"
 #include "extensions/common/user_script.h"
+#include "extensions/common/utils/content_script_utils.h"
 
 namespace content {
 class BrowserContext;
@@ -44,12 +44,12 @@ struct InjectionTarget {
 // Details specifying the read file (either CSS or JS) for the script to be
 // injected.
 struct InjectedFileSource {
-  InjectedFileSource(std::string file_name, std::unique_ptr<std::string> data);
+  InjectedFileSource(std::string file_name, std::string data);
   InjectedFileSource(InjectedFileSource&&);
   ~InjectedFileSource();
 
   std::string file_name;
-  std::unique_ptr<std::string> data;
+  std::string data;
 };
 
 using ResourcesLoadedCallback =
@@ -90,8 +90,8 @@ std::set<std::string> CreateDynamicScriptIds(
 
     std::string new_script_id =
         scripting::AddPrefixToDynamicScriptId(script.id, source);
-    if (base::Contains(existing_script_ids, new_script_id) ||
-        base::Contains(new_script_ids, new_script_id)) {
+    if (existing_script_ids.contains(new_script_id) ||
+        new_script_ids.contains(new_script_id)) {
       *error = ErrorUtils::FormatErrorMessage("Duplicate script ID '*'",
                                               script.id.c_str());
       return std::set<std::string>();
@@ -148,7 +148,7 @@ UserScriptList UpdateScripts(
   UserScriptList parsed_scripts;
   parsed_scripts.reserve(scripts_to_update.size());
   for (Script& new_script : scripts_to_update) {
-    CHECK(base::Contains(loaded_scripts_metadata, new_script.id));
+    CHECK(loaded_scripts_metadata.contains(new_script.id));
     Script& existent_script = loaded_scripts_metadata[new_script.id];
 
     // Note: `new_script` and `existent_script` may be unsafe to use after this.
@@ -224,6 +224,7 @@ bool CanAccessTarget(const PermissionsData& permissions,
 // them, invoking `callback` with the result. Returns true on success; on
 // failure, populates `error_out`.
 bool CheckAndLoadFiles(std::vector<std::string> files,
+                       script_parsing::ContentScriptType resources_type,
                        const Extension& extension,
                        bool requires_localization,
                        ResourcesLoadedCallback callback,
@@ -232,6 +233,7 @@ bool CheckAndLoadFiles(std::vector<std::string> files,
 // Checks `files` and populates `resources_out` with the appropriate extension
 // resource. Returns true on success; on failure, populates `error_out`.
 bool GetFileResources(const std::vector<std::string>& files,
+                      script_parsing::ContentScriptType resources_type,
                       const Extension& extension,
                       std::vector<ExtensionResource>* resources_out,
                       std::string* error_out);

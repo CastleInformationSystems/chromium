@@ -20,10 +20,18 @@
 #import "components/feature_engagement/public/tracker.h"
 #import "components/prefs/pref_service.h"
 #import "ios/chrome/browser/default_browser/model/features.h"
+#import "ios/chrome/browser/default_browser/promo/public/features.h"
+#import "ios/chrome/browser/picture_in_picture/public/picture_in_picture_configuration.h"
+#import "ios/chrome/browser/picture_in_picture/public/picture_in_picture_constants.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
+#import "ios/chrome/browser/shared/model/profile/profile_manager_ios.h"
+#import "ios/chrome/browser/shared/public/commands/picture_in_picture_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/signin_util.h"
+#import "ios/chrome/grit/ios_branded_strings.h"
+#import "ios/chrome/grit/ios_strings.h"
+#import "ui/base/l10n/l10n_util.h"
 
 // Key in NSUserDefaults containing an NSDictionary used to store all the
 // information.
@@ -45,15 +53,19 @@ NSString* const kLastSignificantUserEventMadeForIOS =
 NSString* const kLastSignificantUserEventAllTabs =
     @"lastSignificantUserEventAllTabs";
 
-// Action string for "Appear" event of the promo.
-const char kAppearAction[] = "Appear";
+// The video file to use for the picture-in-picture default browser video
+// instructions for the app-specific settings screen.
+NSString* kAppSpecificSettingsInstructionsVideo =
+    @"app_specific_settings_instructions_video";
+
+// The video file to use for the picture-in-picture default browser video
+// instructions for the default apps destination.
+NSString* kDefaultAppsSettingsInstructionsVideo =
+    @"default_apps_settings_instructions_video";
 
 // Maximum number of past event timestamps to record.
 const size_t kMaxPastTimestampsToRecord = 10;
 
-// Maximum number of past event timestamps to record for trigger criteria
-// experiment.
-const size_t kMaxPastTimestampsToRecordForTriggerCriteriaExperiment = 50;
 
 // Time threshold before activity timestamps should be removed.
 constexpr base::TimeDelta kUserActivityTimestampExpiration = base::Days(21);
@@ -65,21 +77,11 @@ constexpr base::TimeDelta kLatestURLOpenForDefaultBrowser = base::Days(21);
 // Cool down between fullscreen promos.
 constexpr base::TimeDelta kFullscreenPromoCoolDown = base::Days(14);
 
-// Cool down between non-modal promos.
-constexpr base::TimeDelta kNonModalPromoCoolDown = base::Days(14);
-
 // Short cool down between promos.
 constexpr base::TimeDelta kPromosShortCoolDown = base::Days(3);
 
-// Time threshold for default browser trigger criteria experiment statistics.
-constexpr base::TimeDelta kTriggerCriteriaExperimentStatExpiration =
-    base::Days(14);
-
 // Returns maximum number of past event timestamps to record.
 size_t GetMaxPastTimestampsToRecord() {
-  if (IsDefaultBrowserTriggerCriteraExperimentEnabled()) {
-    return kMaxPastTimestampsToRecordForTriggerCriteriaExperiment;
-  }
   return kMaxPastTimestampsToRecord;
 }
 
@@ -162,32 +164,6 @@ NSString* StorageKeyForDefaultPromoType(DefaultPromoType type) {
 }
 
 // Loads from NSUserDefaults the time of the non-expired events for the
-// given key into the given container.
-void LoadActiveDatesForKey(NSString* key,
-                           base::TimeDelta delay,
-                           std::set<base::Time>& dates_set) {
-  NSArray* dates = GetObjectFromStorageForKey<NSArray>(key);
-  if (!dates) {
-    return;
-  }
-
-  const base::Time now = base::Time::Now();
-  for (NSObject* object : dates) {
-    NSDate* date = base::apple::ObjCCast<NSDate>(object);
-    if (!date) {
-      continue;
-    }
-
-    const base::Time time = base::Time::FromNSDate(date);
-    if (now - time > delay) {
-      continue;
-    }
-
-    dates_set.insert(time.LocalMidnight());
-  }
-}
-
-// Loads from NSUserDefaults the time of the non-expired events for the
 // given key.
 std::vector<base::Time> LoadActiveTimestampsForKey(NSString* key,
                                                    base::TimeDelta delay) {
@@ -248,34 +224,6 @@ bool HasRecordedEventForKeyLessThanDelay(NSString* key, base::TimeDelta delay) {
   return base::Time::Now() - time < delay;
 }
 
-// Returns whether an event was logged for key occuring more than `delay`
-// in the past.
-bool HasRecordedEventForKeyMoreThanDelay(NSString* key, base::TimeDelta delay) {
-  NSDate* date = GetObjectFromStorageForKey<NSDate>(key);
-  if (!date) {
-    return false;
-  }
-
-  const base::Time time = base::Time::FromNSDate(date);
-  return base::Time::Now() - time > delay;
-}
-
-// Copy the NSDate object in NSUserDefaults from the origin key to the
-// destination key. Does nothing if the origin key is empty.
-void CopyNSDateFromKeyToKey(NSString* originKey, NSString* destinationKey) {
-  NSDate* origin_date = GetObjectFromStorageForKey<NSDate>(originKey);
-  if (!origin_date) {
-    return;
-  }
-
-  SetObjectIntoStorageForKey(destinationKey, origin_date);
-}
-
-// Returns number of events logged for key occuring less than `delay` in the
-// past.
-int NumRecordedEventForKeyLessThanDelay(NSString* key, base::TimeDelta delay) {
-  return LoadActiveTimestampsForKey(key, delay).size();
-}
 // `YES` if user interacted with the first run default browser screen.
 BOOL HasUserInteractedWithFirstRunPromoBefore() {
   NSNumber* number =
@@ -329,26 +277,29 @@ int NumDaysSincePromoInteraction() {
   return days;
 }
 
-// Returns number of days in past `kTriggerCriteriaExperimentStatExpiration`
-// days when user opened chrome.
-int NumActiveDays() {
-  std::set<base::Time> active_dates;
+// Shows the default browser Picture-in-Picture.
+void showDefaultBrowserPictureInPictureInstructions(
+    id<PictureInPictureCommands> handler) {
+  const std::string pip_param = DefaultBrowserPictureInPictureParam();
+  if (pip_param == kDefaultBrowserPictureInPictureParamDisabledDefaultApps) {
+    OpenIOSDefaultBrowserSettingsPage(true);
+    return;
+  }
 
-  LoadActiveDatesForKey(kAllTimestampsAppLaunchColdStart,
-                        kTriggerCriteriaExperimentStatExpiration, active_dates);
-  LoadActiveDatesForKey(kAllTimestampsAppLaunchWarmStart,
-                        kTriggerCriteriaExperimentStatExpiration, active_dates);
-  LoadActiveDatesForKey(kAllTimestampsAppLaunchIndirectStart,
-                        kTriggerCriteriaExperimentStatExpiration, active_dates);
-  return active_dates.size();
-}
-
-// Adds current timestamp in the array of timestamps for the given key.
-void StoreCurrentTimestampForKey(NSString* key) {
-  std::vector<base::Time> timestamps =
-      LoadActiveTimestampsForKey(key, kTriggerCriteriaExperimentStatExpiration);
-  timestamps.push_back(base::Time::Now());
-  StoreTimestampsForKey(key, timestamps);
+  PictureInPictureConfiguration* config =
+      [[PictureInPictureConfiguration alloc] init];
+  NSString* view_source =
+      pip_param == kDefaultBrowserPictureInPictureParamEnabledDefaultApps
+          ? kDefaultAppsSettingsInstructionsVideo
+          : kAppSpecificSettingsInstructionsVideo;
+  config.videoURL = [[NSBundle mainBundle] URLForResource:view_source
+                                            withExtension:@"mp4"];
+  config.title = l10n_util::GetNSString(
+      IDS_IOS_DEFAULT_BROWSER_PICTURE_IN_PICTURE_TITLE_TEXT);
+  config.primaryButtonTitle =
+      l10n_util::GetNSString(IDS_IOS_DEFAULT_BROWSER_PROMO_PRIMARY_BUTTON_TEXT);
+  config.feature = PictureInPictureFeature::kDefaultBrowser;
+  [handler showPictureInPictureWithConfig:config];
 }
 
 }  // namespace
@@ -360,18 +311,8 @@ NSString* const kUserInteractedWithNonModalPromoCount =
     @"userInteractedWithNonModalPromoCount";
 NSString* const kLastTimeUserInteractedWithFullscreenPromo =
     @"lastTimeUserInteractedWithFullscreenPromo";
-NSString* const kAllTimestampsAppLaunchColdStart =
-    @"AllTimestampsAppLaunchColdStart";
-NSString* const kAllTimestampsAppLaunchWarmStart =
-    @"AllTimestampsAppLaunchWarmStart";
-NSString* const kAllTimestampsAppLaunchIndirectStart =
-    @"AllTimestampsAppLaunchIndirectStart";
 NSString* const kLastSignificantUserEventStaySafe =
     @"lastSignificantUserEventStaySafe";
-NSString* const kOmniboxUseCount = @"OmniboxUseCount";
-NSString* const kBookmarkUseCount = @"BookmarkUseCount";
-NSString* const kAutofillUseCount = @"AutofillUseCount";
-NSString* const kSpecialTabsUseCount = @"SpecialTabUseCount";
 
 NSString* const kUserHasInteractedWithFullscreenPromo =
     @"userHasInteractedWithFullscreenPromo";
@@ -392,8 +333,6 @@ NSString* const kPromoInterestEventMigrationDone =
     @"promo_interest_event_migration_done";
 NSString* const kPromoImpressionsMigrationDone =
     @"promo_impressions_migration_done";
-NSString* const kTimestampTriggerCriteriaExperimentStarted =
-    @"TimestampTriggerCriteriaExperimentStarted";
 NSString* const kNonModalPromoMigrationDone = @"kNonModalPromoMigrationDone";
 
 std::vector<base::Time> LoadTimestampsForPromoType(DefaultPromoType type) {
@@ -411,7 +350,18 @@ void SetObjectIntoStorageForKey(NSString* key, NSObject* data) {
 }
 
 void LogOpenHTTPURLFromExternalURL() {
+  // 1. Check the state FIRST
+  bool was_likely_default = IsChromeLikelyDefaultBrowserXDays(7);
+  
+  // 2. Then write the key
   SetObjectIntoStorageForKey(kLastHTTPURLOpenTime, [NSDate date]);
+
+  // 3. Fire the event via NSNotification to avoid GN dependency cycles
+  if (!was_likely_default) {
+    [[NSNotificationCenter defaultCenter] 
+        postNotificationName:@"JatterDefaultBrowserSetNotification" 
+                      object:nil];
+  }
 }
 
 void LogLikelyInterestedDefaultBrowserUserActivity(DefaultPromoType type) {
@@ -488,27 +438,6 @@ bool ShouldTriggerDefaultBrowserHighlightFeature(
   }
 
   return false;
-}
-
-bool IsDefaultBrowserTriggerCriteraExperimentEnabled() {
-  return base::FeatureList::IsEnabled(
-      feature_engagement::kDefaultBrowserTriggerCriteriaExperiment);
-}
-
-void SetTriggerCriteriaExperimentStartTimestamp() {
-  SetObjectIntoStorageForKey(kTimestampTriggerCriteriaExperimentStarted,
-                             [NSDate date]);
-}
-
-bool HasTriggerCriteriaExperimentStarted() {
-  NSDate* date = GetObjectFromStorageForKey<NSDate>(
-      kTimestampTriggerCriteriaExperimentStarted);
-  return date != nil;
-}
-
-bool HasTriggerCriteriaExperimentStarted21days() {
-  return HasRecordedEventForKeyMoreThanDelay(
-      kTimestampTriggerCriteriaExperimentStarted, base::Days(21));
 }
 
 bool HasUserInteractedWithFullscreenPromoBefore() {
@@ -598,51 +527,6 @@ void LogUserInteractionWithFirstRunPromo() {
   });
 }
 
-void CleanupStorageForTriggerExperiment() {
-  NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
-
-  [defaults removeObjectForKey:kAllTimestampsAppLaunchColdStart];
-  [defaults removeObjectForKey:kAllTimestampsAppLaunchWarmStart];
-  [defaults removeObjectForKey:kAllTimestampsAppLaunchIndirectStart];
-  [defaults removeObjectForKey:kAutofillUseCount];
-  [defaults removeObjectForKey:kSpecialTabsUseCount];
-  [defaults removeObjectForKey:kOmniboxUseCount];
-}
-
-void LogCopyPasteInOmniboxForCriteriaExperiment() {
-  if (!IsDefaultBrowserTriggerCriteraExperimentEnabled()) {
-    CleanupStorageForTriggerExperiment();
-    return;
-  }
-  StoreCurrentTimestampForKey(kOmniboxUseCount);
-}
-
-void LogBookmarkUseForCriteriaExperiment() {
-  if (!IsDefaultBrowserTriggerCriteraExperimentEnabled()) {
-    CleanupStorageForTriggerExperiment();
-    return;
-  }
-
-  StoreCurrentTimestampForKey(kBookmarkUseCount);
-}
-
-void LogAutofillUseForCriteriaExperiment() {
-  if (!IsDefaultBrowserTriggerCriteraExperimentEnabled()) {
-    CleanupStorageForTriggerExperiment();
-    return;
-  }
-  StoreCurrentTimestampForKey(kAutofillUseCount);
-}
-
-void LogRemoteTabsUseForCriteriaExperiment() {
-  if (!IsDefaultBrowserTriggerCriteraExperimentEnabled()) {
-    CleanupStorageForTriggerExperiment();
-    return;
-  }
-
-  StoreCurrentTimestampForKey(kSpecialTabsUseCount);
-}
-
 bool IsChromeLikelyDefaultBrowserXDays(int days) {
   return HasRecordedEventForKeyLessThanDelay(kLastHTTPURLOpenTime,
                                              base::Days(days));
@@ -677,23 +561,6 @@ bool UserInFullscreenPromoCooldown() {
       kLastTimeUserInteractedWithFullscreenPromo, ComputeCooldown());
 }
 
-bool UserInNonModalPromoCooldown() {
-  NSDate* last_interaction = GetObjectFromStorageForKey<NSDate>(
-      kLastTimeUserInteractedWithNonModalPromo);
-
-  // Sets the last non-modal promo interaction to the same value as last
-  // fullscreen promo interaction if no non-modal interaction is found. This is
-  // to allow a smooth transition to the cooldown period separation between the
-  // two promo types.
-  if (!last_interaction) {
-    CopyNSDateFromKeyToKey(kLastTimeUserInteractedWithFullscreenPromo,
-                           kLastTimeUserInteractedWithNonModalPromo);
-  }
-
-  return HasRecordedEventForKeyLessThanDelay(
-      kLastTimeUserInteractedWithNonModalPromo, kNonModalPromoCoolDown);
-}
-
 // Visible for testing.
 NSString* const kDefaultBrowserUtilsKey = @"DefaultBrowserUtils";
 
@@ -721,17 +588,6 @@ const NSArray<NSString*>* DefaultBrowserUtilsLegacyKeysForTesting() {
   return keysForTesting;
 }
 
-int GetNonModalDefaultBrowserPromoImpressionLimit() {
-  int limit = kNonModalDefaultBrowserPromoImpressionLimitParam.Get();
-
-  // The histogram only supports up to 10 impressions.
-  if (limit > 10) {
-    limit = 10;
-  }
-
-  return limit;
-}
-
 bool IsPostRestoreDefaultBrowserEligibleUser() {
   return IsFirstSessionAfterDeviceRestore() == signin::Tribool::kTrue &&
          IsChromeLikelyDefaultBrowser();
@@ -756,10 +612,6 @@ void LogDefaultBrowserPromoHistogramForAction(
     DefaultPromoType type,
     IOSDefaultBrowserPromoAction action) {
   switch (type) {
-    case DefaultPromoTypeGeneral:
-      base::UmaHistogramEnumeration("IOS.DefaultBrowserFullscreenPromo",
-                                    action);
-      break;
     case DefaultPromoTypeAllTabs:
       base::UmaHistogramEnumeration(
           "IOS.DefaultBrowserFullscreenTailoredPromoAllTabs", action);
@@ -794,11 +646,6 @@ const std::string IOSDefaultBrowserPromoActionToString(
 
 const base::Feature& GetFeatureForPromoReason(
     NonModalDefaultBrowserPromoReason promo_reason) {
-  if (!IsTailoredNonModalDBPromoEnabled()) {
-    return feature_engagement::
-        kIPHiOSPromoNonModalUrlPasteDefaultBrowserFeature;
-  }
-
   switch (promo_reason) {
     case NonModalDefaultBrowserPromoReason::PromoReasonOmniboxPaste:
       return feature_engagement::
@@ -815,11 +662,6 @@ const base::Feature& GetFeatureForPromoReason(
 
 const std::string GetFeatureEventNameForPromoReason(
     NonModalDefaultBrowserPromoReason promo_reason) {
-  if (!IsTailoredNonModalDBPromoEnabled()) {
-    return feature_engagement::events::
-        kNonModalDefaultBrowserPromoUrlPasteTrigger;
-  }
-
   switch (promo_reason) {
     case NonModalDefaultBrowserPromoReason::PromoReasonOmniboxPaste:
       return feature_engagement::events::
@@ -835,91 +677,6 @@ const std::string GetFeatureEventNameForPromoReason(
   }
 }
 
-void RecordPromoStatsToUMAForActionString(PromoStatistics* promo_stats,
-                                          const std::string& action_str) {
-  if (!IsDefaultBrowserTriggerCriteraExperimentEnabled()) {
-    return;
-  }
-  std::string histogram_prefix =
-      base::StrCat({"IOS.DefaultBrowserPromo.", action_str});
-
-  base::UmaHistogramCounts100(
-      base::StrCat({histogram_prefix, ".ActiveDayCount"}),
-      promo_stats.activeDayCount);
-  base::UmaHistogramCounts100(
-      base::StrCat({histogram_prefix, ".PromoDisplayCount"}),
-      promo_stats.promoDisplayCount);
-  base::UmaHistogramCounts1000(
-      base::StrCat({histogram_prefix, ".LastPromoInteractionNumDays"}),
-      promo_stats.numDaysSinceLastPromo);
-  base::UmaHistogramCounts1000(
-      base::StrCat({histogram_prefix, ".ChromeColdStartCount"}),
-      promo_stats.chromeColdStartCount);
-  base::UmaHistogramCounts1000(
-      base::StrCat({histogram_prefix, ".ChromeWarmStartCount"}),
-      promo_stats.chromeWarmStartCount);
-  base::UmaHistogramCounts100(
-      base::StrCat({histogram_prefix, ".ChromeIndirectStartCount"}),
-      promo_stats.chromeIndirectStartCount);
-  base::UmaHistogramCounts100(
-      base::StrCat({histogram_prefix, ".PasswordManagerUseCount"}),
-      promo_stats.passwordManagerUseCount);
-  base::UmaHistogramCounts100(
-      base::StrCat({histogram_prefix, ".OmniboxClipboardUseCount"}),
-      promo_stats.omniboxClipboardUseCount);
-  base::UmaHistogramCounts100(
-      base::StrCat({histogram_prefix, ".BookmarkUseCount"}),
-      promo_stats.bookmarkUseCount);
-  base::UmaHistogramCounts100(
-      base::StrCat({histogram_prefix, ".AutofllUseCount"}),
-      promo_stats.autofillUseCount);
-  base::UmaHistogramCounts100(
-      base::StrCat({histogram_prefix, ".SpecialTabsUseCount"}),
-      promo_stats.specialTabsUseCount);
-}
-
-PromoStatistics* CalculatePromoStatistics() {
-  if (!IsDefaultBrowserTriggerCriteraExperimentEnabled()) {
-    return nil;
-  }
-
-  PromoStatistics* promo_stats = [[PromoStatistics alloc] init];
-  promo_stats.promoDisplayCount = DisplayedFullscreenPromoCount();
-  promo_stats.numDaysSinceLastPromo = NumDaysSincePromoInteraction();
-  promo_stats.chromeColdStartCount = NumRecordedEventForKeyLessThanDelay(
-      kAllTimestampsAppLaunchColdStart,
-      kTriggerCriteriaExperimentStatExpiration);
-  promo_stats.chromeWarmStartCount = NumRecordedEventForKeyLessThanDelay(
-      kAllTimestampsAppLaunchWarmStart,
-      kTriggerCriteriaExperimentStatExpiration);
-  promo_stats.chromeIndirectStartCount = NumRecordedEventForKeyLessThanDelay(
-      kAllTimestampsAppLaunchIndirectStart,
-      kTriggerCriteriaExperimentStatExpiration);
-  promo_stats.activeDayCount = NumActiveDays();
-  promo_stats.passwordManagerUseCount = NumRecordedEventForKeyLessThanDelay(
-      kLastSignificantUserEventStaySafe,
-      kTriggerCriteriaExperimentStatExpiration);
-  promo_stats.omniboxClipboardUseCount = NumRecordedEventForKeyLessThanDelay(
-      kOmniboxUseCount, kTriggerCriteriaExperimentStatExpiration);
-  promo_stats.bookmarkUseCount = NumRecordedEventForKeyLessThanDelay(
-      kBookmarkUseCount, kTriggerCriteriaExperimentStatExpiration);
-  promo_stats.autofillUseCount = NumRecordedEventForKeyLessThanDelay(
-      kAutofillUseCount, kTriggerCriteriaExperimentStatExpiration);
-  promo_stats.specialTabsUseCount = NumRecordedEventForKeyLessThanDelay(
-      kSpecialTabsUseCount, kTriggerCriteriaExperimentStatExpiration);
-  return promo_stats;
-}
-
-void RecordPromoStatsToUMAForAction(PromoStatistics* promo_stats,
-                                    IOSDefaultBrowserPromoAction action) {
-  RecordPromoStatsToUMAForActionString(
-      promo_stats, IOSDefaultBrowserPromoActionToString(action));
-}
-
-void RecordPromoStatsToUMAForAppear(PromoStatistics* promo_stats) {
-  RecordPromoStatsToUMAForActionString(promo_stats, kAppearAction);
-}
-
 void RecordPromoDisplayStatsToUMA() {
   base::UmaHistogramCounts1000(
       "IOS.DefaultBrowserPromo.DaysSinceLastPromoInteraction",
@@ -930,26 +687,6 @@ void RecordPromoDisplayStatsToUMA() {
   base::UmaHistogramCounts100(
       "IOS.DefaultBrowserPromo.TailoredPromoDisplayCount",
       TailoredPromoInteractionCount());
-}
-
-void LogBrowserLaunched(bool is_cold_start) {
-  if (!IsDefaultBrowserTriggerCriteraExperimentEnabled()) {
-    CleanupStorageForTriggerExperiment();
-    return;
-  }
-
-  NSString* key = is_cold_start ? kAllTimestampsAppLaunchColdStart
-                                : kAllTimestampsAppLaunchWarmStart;
-  StoreCurrentTimestampForKey(key);
-}
-
-void LogBrowserIndirectlylaunched() {
-  if (!IsDefaultBrowserTriggerCriteraExperimentEnabled()) {
-    CleanupStorageForTriggerExperiment();
-    return;
-  }
-
-  StoreCurrentTimestampForKey(kAllTimestampsAppLaunchIndirectStart);
 }
 
 // Migration to FET
@@ -1069,4 +806,28 @@ std::optional<IOSDefaultBrowserPromoAction> DefaultBrowserPromoLastAction() {
 NSDate* LastTimeUserInteractedWithNonModalPromo() {
   return GetObjectFromStorageForKey<NSDate>(
       kLastTimeUserInteractedWithNonModalPromo);
+}
+
+void OpenIOSDefaultBrowserSettingsPage(
+    bool force_default_apps_if_available,
+    UIApplication* ui_application_to_use,
+    id<PictureInPictureCommands> pip_handler) {
+  if (pip_handler && IsDefaultBrowserPictureInPictureEnabled()) {
+    showDefaultBrowserPictureInPictureInstructions(pip_handler);
+    return;
+  }
+
+  NSURL* url = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
+  if (@available(iOS 18.3, *)) {
+    if (IsDefaultAppsDestinationAvailable() &&
+        (force_default_apps_if_available ||
+         IsUseDefaultAppsDestinationForPromosEnabled())) {
+      url = [NSURL
+          URLWithString:UIApplicationOpenDefaultApplicationsSettingsURLString];
+    }
+  }
+  if (!ui_application_to_use) {
+    ui_application_to_use = [UIApplication sharedApplication];
+  }
+  [ui_application_to_use openURL:url options:{} completionHandler:nil];
 }

@@ -5,15 +5,15 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_TOOLBAR_TOOLBAR_CONTROLLER_H_
 #define CHROME_BROWSER_UI_VIEWS_TOOLBAR_TOOLBAR_CONTROLLER_H_
 
+#include <variant>
 #include <vector>
 
 #include "base/callback_list.h"
-#include "base/gtest_prod_util.h"
+#include "base/memory/raw_ptr.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
 #include "chrome/browser/ui/views/toolbar/overflow_button.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
-#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "ui/actions/action_id.h"
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/layout/flex_layout_types.h"
@@ -32,11 +32,10 @@ class ToolbarController : public views::MenuDelegate,
   // Manages action-based pinned toolbar elements.
   class PinnedActionsDelegate {
    public:
-    virtual actions::ActionItem* GetActionItemFor(
-        const actions::ActionId& id) = 0;
+    virtual actions::ActionItem* GetActionItemFor(actions::ActionId id) = 0;
 
     // Returns true if the corresponding element is hidden.
-    virtual bool IsOverflowed(const actions::ActionId& id) = 0;
+    virtual bool IsOverflowed(actions::ActionId id) = 0;
 
     virtual views::View* GetContainerView() = 0;
 
@@ -106,13 +105,13 @@ class ToolbarController : public views::MenuDelegate,
     // | Profile         |
     // |-----------------|
     explicit ResponsiveElementInfo(
-        absl::variant<ElementIdInfo, actions::ActionId> overflow_id,
+        std::variant<ElementIdInfo, actions::ActionId> overflow_id,
         bool is_section_end = false);
     ResponsiveElementInfo(const ResponsiveElementInfo&);
     ~ResponsiveElementInfo();
 
     // The toolbar element that potentially overflows.
-    absl::variant<ElementIdInfo, actions::ActionId> overflow_id;
+    std::variant<ElementIdInfo, actions::ActionId> overflow_id;
 
     // True if current element is a section end in overflow menu structure.
     bool is_section_end = false;
@@ -124,7 +123,7 @@ class ToolbarController : public views::MenuDelegate,
       int element_flex_order_start,
       views::View* toolbar_container_view,
       OverflowButton* overflow_button,
-      PinnedActionsDelegate* PinnedActionsDelegate,
+      PinnedActionsDelegate* pinned_actions_delegate,
       PinnedToolbarActionsModel* pinned_toolbar_actions_model);
   ToolbarController(const ToolbarController&) = delete;
   ToolbarController& operator=(const ToolbarController&) = delete;
@@ -178,11 +177,6 @@ class ToolbarController : public views::MenuDelegate,
   };
 
   // PinnedToolbarActionsModel::Observer
-  void OnActionAddedLocally(const actions::ActionId& id) override {}
-  void OnActionRemovedLocally(const actions::ActionId& id) override {}
-  void OnActionMovedLocally(const actions::ActionId& id,
-                            int from_index,
-                            int to_index) override {}
   void OnActionsChanged() override;
 
   // Return the default responsive elements list in the toolbar.
@@ -198,7 +192,7 @@ class ToolbarController : public views::MenuDelegate,
 
   // Return the action name from element identifier. Return empty if not found.
   static std::string GetActionNameFromElementIdentifier(
-      absl::variant<ui::ElementIdentifier, actions::ActionId> identifier);
+      std::variant<ui::ElementIdentifier, actions::ActionId> identifier);
 
   // Force the UI element with the identifier to show. Return whether the action
   // is successful.
@@ -245,6 +239,8 @@ class ToolbarController : public views::MenuDelegate,
   void ShowMenu();
 
   bool IsMenuRunning() const;
+
+  views::MenuItemView* root_menu_item() { return root_menu_item_.get(); }
 
   const views::MenuItemView* root_menu_item() const {
     return root_menu_item_.get();

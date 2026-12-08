@@ -89,82 +89,6 @@ CrasAudioHandler::AudioSurvey::AudioSurvey() : type_(SurveyType::kGeneral) {}
 
 CrasAudioHandler::AudioSurvey::~AudioSurvey() = default;
 
-CrasAudioHandler::AudioObserver::AudioObserver() = default;
-
-CrasAudioHandler::AudioObserver::~AudioObserver() = default;
-
-void CrasAudioHandler::AudioObserver::OnOutputNodeVolumeChanged(
-    uint64_t /* node_id */,
-    int /* volume */) {}
-
-void CrasAudioHandler::AudioObserver::OnInputNodeGainChanged(
-    uint64_t /* node_id */,
-    int /* gain */) {}
-
-void CrasAudioHandler::AudioObserver::OnOutputMuteChanged(bool /* mute_on */) {}
-
-void CrasAudioHandler::AudioObserver::OnInputMuteChanged(
-    bool /* mute_on */,
-    InputMuteChangeMethod /* method */) {}
-
-void CrasAudioHandler::AudioObserver::OnInputMutedByMicrophoneMuteSwitchChanged(
-    bool /* muted */) {}
-
-void CrasAudioHandler::AudioObserver::OnInputMutedBySecurityCurtainChanged(
-    bool /* muted */) {}
-
-void CrasAudioHandler::AudioObserver::OnAudioNodesChanged() {}
-
-void CrasAudioHandler::AudioObserver::OnActiveOutputNodeChanged() {}
-
-void CrasAudioHandler::AudioObserver::OnActiveInputNodeChanged() {}
-
-void CrasAudioHandler::AudioObserver::OnOutputChannelRemixingChanged(
-    bool /* mono_on */) {}
-
-void CrasAudioHandler::AudioObserver::OnVoiceIsolationUIAppearanceChanged(
-    VoiceIsolationUIAppearance appearance) {}
-
-void CrasAudioHandler::AudioObserver::OnNoiseCancellationStateChanged() {}
-
-void CrasAudioHandler::AudioObserver::OnStyleTransferStateChanged() {}
-
-void CrasAudioHandler::AudioObserver::OnForceRespectUiGainsStateChanged() {}
-
-void CrasAudioHandler::AudioObserver::OnHfpMicSrStateChanged() {}
-
-void CrasAudioHandler::AudioObserver::OnSpatialAudioStateChanged() {}
-
-void CrasAudioHandler::AudioObserver::OnHotwordTriggered(
-    uint64_t /* tv_sec */,
-    uint64_t /* tv_nsec */) {}
-
-void CrasAudioHandler::AudioObserver::OnBluetoothBatteryChanged(
-    const std::string& /* address */,
-    uint32_t /* level */) {}
-
-void CrasAudioHandler::AudioObserver::
-    OnNumberOfInputStreamsWithPermissionChanged() {}
-
-void CrasAudioHandler::AudioObserver::OnOutputStarted() {}
-
-void CrasAudioHandler::AudioObserver::OnOutputStopped() {}
-
-void CrasAudioHandler::AudioObserver::OnNonChromeOutputStarted() {}
-
-void CrasAudioHandler::AudioObserver::OnNonChromeOutputStopped() {}
-
-void CrasAudioHandler::AudioObserver::OnSurveyTriggered(
-    const AudioSurvey& /*survey*/) {}
-
-void CrasAudioHandler::AudioObserver::OnSpeakOnMuteDetected() {}
-
-void CrasAudioHandler::AudioObserver::OnNumStreamIgnoreUiGainsChanged(
-    int32_t num) {}
-
-void CrasAudioHandler::AudioObserver::OnNumberOfArcStreamsChanged(int32_t num) {
-}
-
 void CrasAudioHandler::NumberOfNonChromeOutputStreamsChanged() {
   GetNumberOfNonChromeOutputStreams();
 }
@@ -1947,8 +1871,7 @@ void CrasAudioHandler::InitializeAudioAfterCrasServiceAvailable(
   GetNumberOfInputStreamsWithPermissionInternal();
   GetNumStreamIgnoreUiGains();
   GetNumberOfArcStreams();
-  CrasAudioClient::Get()->SetFixA2dpPacketSize(
-      base::FeatureList::IsEnabled(features::kBluetoothFixA2dpPacketSize));
+  CrasAudioClient::Get()->SetFixA2dpPacketSize(false);
 
   // Sets Floss enabled based on feature flag.
   CrasAudioClient::Get()->SetFlossEnabled(floss::features::IsFlossEnabled());
@@ -2503,7 +2426,7 @@ void CrasAudioHandler::HandleSystemBoots(bool is_input,
 }
 
 bool CrasAudioHandler::ActivateMostRecentActiveDevice(bool is_input) {
-  const base::Value::List& ids =
+  const base::ListValue& ids =
       audio_pref_handler_->GetMostRecentActivatedDeviceIdList(is_input);
   for (int i = ids.size() - 1; i >= 0; i--) {
     std::optional<uint64_t> device_stable_id =

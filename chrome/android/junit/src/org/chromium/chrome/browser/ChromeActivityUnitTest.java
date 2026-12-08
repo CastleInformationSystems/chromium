@@ -6,7 +6,9 @@ package org.chromium.chrome.browser;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
@@ -17,31 +19,41 @@ import android.app.Activity;
 import android.app.PictureInPictureUiState;
 import android.app.assist.AssistContent;
 import android.net.Uri;
+import android.os.Build;
 import android.util.Pair;
 import android.view.ViewGroup;
+import android.window.OnBackInvokedDispatcher;
+
+import androidx.annotation.Nullable;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mock;
 import org.mockito.Mockito;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
 
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.UserDataHost;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplier;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.UserActionTester;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.app.metrics.LaunchCauseMetrics;
 import org.chromium.chrome.browser.app.tabmodel.TabModelOrchestrator;
+import org.chromium.chrome.browser.dom_distiller.ReaderModeManager;
 import org.chromium.chrome.browser.enterprise.util.EnterpriseInfo;
 import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
@@ -54,30 +66,40 @@ import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.ui.BottomContainer;
 import org.chromium.chrome.browser.ui.RootUiCoordinator;
+import org.chromium.chrome.browser.ui.appmenu.AppMenuPropertiesDelegate;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.components.dom_distiller.core.DomDistillerUrlUtilsJni;
+import org.chromium.components.ukm.UkmRecorder;
+import org.chromium.components.ukm.UkmRecorderJni;
 import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.TestActivity;
+import org.chromium.ui.theme.ThemeResourceWrapper;
+import org.chromium.ui.theme.ThemeResourceWrapperProvider;
 import org.chromium.url.JUnitTestGURLs;
 
 /** Unit tests for ChromeActivity. */
 @RunWith(BaseRobolectricTestRunner.class)
 public class ChromeActivityUnitTest {
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     Activity mActivity;
 
     @Mock RootUiCoordinator mRootUiCoordinatorMock;
     @Mock TabModel mTabModel;
     @Mock Profile mProfile;
     @Mock Tab mActivityTab;
-    @Mock ActivityTabProvider mActivityTabProvider;
     @Mock ReadAloudController mReadAloudController;
+    @Mock ReaderModeManager mReaderModeManager;
     @Mock FullscreenVideoPictureInPictureController mFullscreenVideoPictureInPictureController;
     @Mock PictureInPictureUiState mPictureInPictureUiState;
     @Mock EnterpriseInfo mEnterpriseInfo;
+    @Mock UkmRecorder.Natives mUkmRecorderJniMock;
+    @Mock DomDistillerUrlUtilsJni mDomDistillerUrlUtilsJni;
+    @Mock private TabStateThemeResourceProvider mThemeResourceProvider;
 
-    ObservableSupplierImpl<ReadAloudController> mReadAloudControllerSupplier =
-            new ObservableSupplierImpl<>();
+    private final SettableMonotonicObservableSupplier<ReadAloudController>
+            mReadAloudControllerSupplier = ObservableSuppliers.createMonotonic();
 
     class TestChromeActivity extends ChromeActivity {
         public TestChromeActivity() {
@@ -106,6 +128,11 @@ public class ChromeActivityUnitTest {
         }
 
         @Override
+        public AppMenuPropertiesDelegate createAppMenuPropertiesDelegate() {
+            return null;
+        }
+
+        @Override
         public @ActivityType int getActivityType() {
             return ActivityType.TABBED;
         }
@@ -121,16 +148,25 @@ public class ChromeActivityUnitTest {
         }
 
         @Override
-        protected FullscreenVideoPictureInPictureController
+        protected @Nullable FullscreenVideoPictureInPictureController
                 ensureFullscreenVideoPictureInPictureController() {
+            if (!ChromeFeatureList.sFullscreenVideoPictureInPicture.isEnabled()) {
+                return null;
+            }
             return mFullscreenVideoPictureInPictureController;
+        }
+
+        @Override
+        protected void onPreCreate() {
+            // Override the method in test so it can be accessible in test body.
+            super.onPreCreate();
         }
     }
 
     @Before
     public void setup() {
-        MockitoAnnotations.initMocks(this);
         mActivity = Robolectric.buildActivity(TestActivity.class).setup().get();
+        DomDistillerUrlUtilsJni.setInstanceForTesting(mDomDistillerUrlUtilsJni);
     }
 
     @Test
@@ -138,11 +174,11 @@ public class ChromeActivityUnitTest {
         String errorString = "Some error.";
         ViewGroup viewGroup = new BottomContainer(mActivity, null);
         SnackbarManager snackbarManager =
-                Mockito.spy(new SnackbarManager(mActivity, viewGroup, null));
+                Mockito.spy(new SnackbarManager(mActivity, viewGroup, null, null, null));
         ChromeActivity.createWindowErrorSnackbar(errorString, snackbarManager);
         Snackbar snackbar = snackbarManager.getCurrentSnackbarForTesting();
         Mockito.verify(snackbarManager).showSnackbar(ArgumentMatchers.any());
-        Assert.assertNull("Snackbar controller should be null.", snackbar.getController());
+        assertNull("Snackbar controller should be null.", snackbar.getController());
         Assert.assertEquals(
                 "Snackbar text should match.", errorString, snackbar.getTextForTesting());
         Assert.assertEquals(
@@ -176,6 +212,7 @@ public class ChromeActivityUnitTest {
 
     @Test
     @Config(sdk = 31)
+    @EnableFeatures(ChromeFeatureList.FULLSCREEN_VIDEO_PICTURE_IN_PICTURE)
     public void testPictureInPictureStashing() {
         // Verify that ChromeActivity reports `isStashed` correctly to the controller.
         TestChromeActivity chromeActivity = Mockito.spy(new TestChromeActivity());
@@ -192,16 +229,30 @@ public class ChromeActivityUnitTest {
     }
 
     @Test
+    @Config(sdk = 31)
+    @DisableFeatures(ChromeFeatureList.FULLSCREEN_VIDEO_PICTURE_IN_PICTURE)
+    public void testPictureInPictureStashing_Disabled() {
+        // Verify that ChromeActivity does not report `isStashed` when the feature is disabled.
+        TestChromeActivity chromeActivity = Mockito.spy(new TestChromeActivity());
+
+        when(mPictureInPictureUiState.isStashed()).thenReturn(true);
+        chromeActivity.onPictureInPictureUiStateChanged(mPictureInPictureUiState);
+        Mockito.verify(mFullscreenVideoPictureInPictureController, Mockito.never())
+                .onStashReported(Mockito.anyBoolean());
+    }
+
+    @Test
     @EnableFeatures({ChromeFeatureList.PAGE_CONTENT_PROVIDER})
-    @DisableFeatures({ChromeFeatureList.ANDROID_PDF_ASSIST_CONTENT})
     public void testPageContentStructuredData() throws JSONException {
         TestChromeActivity chromeActivity = Mockito.spy(new TestChromeActivity());
+        chromeActivity.getActivityTabProvider().setForTesting(mActivityTab);
         when(chromeActivity.getActivityTab()).thenReturn(mActivityTab);
-        when(chromeActivity.getActivityTabProvider()).thenReturn(mActivityTabProvider);
-        when(mActivityTabProvider.get()).thenReturn(mActivityTab);
         when(mActivityTab.getUrl()).thenReturn(JUnitTestGURLs.GOOGLE_URL);
-        when(mActivityTab.getWebContents()).thenReturn(mock(WebContents.class));
-        when(mActivityTab.getWebContents().getMainFrame()).thenReturn(mock(RenderFrameHost.class));
+        WebContents webContents = mock(WebContents.class);
+        when(webContents.getMainFrame()).thenReturn(mock(RenderFrameHost.class));
+        when(mActivityTab.getWebContents()).thenReturn(webContents);
+        UkmRecorderJni.setInstanceForTesting(mUkmRecorderJniMock);
+
         // Set enterprise info to report as enterprise owned.
         EnterpriseInfo.setInstanceForTest(mEnterpriseInfo);
         EnterpriseInfo.OwnedState enterpriseInfoState =
@@ -221,5 +272,139 @@ public class ChromeActivityUnitTest {
         var contentUri = pageMetadata.getString("content_uri");
         assertTrue(isWorkProfile);
         assertEquals("content", Uri.parse(contentUri).getScheme());
+    }
+
+    @Test
+    public void testReaderModeMenuItemClicked_ShowReadingMode() {
+        TestChromeActivity chromeActivity = Mockito.spy(new TestChromeActivity());
+        UserActionTester userActionTester = new UserActionTester();
+
+        UserDataHost userDataHost = new UserDataHost();
+        userDataHost.setUserData(ReaderModeManager.class, mReaderModeManager);
+
+        doReturn(mActivityTab).when(chromeActivity).getActivityTab();
+        doReturn(mTabModel).when(chromeActivity).getCurrentTabModel();
+        when(mTabModel.getProfile()).thenReturn(mProfile);
+        when(mActivityTab.getUserDataHost()).thenReturn(userDataHost);
+        when(mActivityTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
+        when(mDomDistillerUrlUtilsJni.isDistilledPage(any())).thenReturn(false);
+
+        assertTrue(
+                chromeActivity.onMenuOrKeyboardAction(
+                        R.id.reader_mode_menu_id, /* fromMenu= */ true));
+        verify(mReaderModeManager).activateReaderMode(ReaderModeManager.EntryPoint.APP_MENU);
+        assertEquals(1, userActionTester.getActionCount("MobileMenuShowReaderMode"));
+    }
+
+    @Test
+    public void testReaderModeMenuItemClicked_HideReadingMode() {
+        TestChromeActivity chromeActivity = Mockito.spy(new TestChromeActivity());
+        UserActionTester userActionTester = new UserActionTester();
+
+        UserDataHost userDataHost = new UserDataHost();
+        userDataHost.setUserData(ReaderModeManager.class, mReaderModeManager);
+
+        doReturn(mActivityTab).when(chromeActivity).getActivityTab();
+        doReturn(mTabModel).when(chromeActivity).getCurrentTabModel();
+        when(mTabModel.getProfile()).thenReturn(mProfile);
+        when(mActivityTab.getUserDataHost()).thenReturn(userDataHost);
+        when(mActivityTab.getUrl()).thenReturn(JUnitTestGURLs.CHROME_DISTILLER_EXAMPLE_URL);
+        when(mDomDistillerUrlUtilsJni.isDistilledPage(any())).thenReturn(true);
+
+        assertTrue(
+                chromeActivity.onMenuOrKeyboardAction(
+                        R.id.reader_mode_menu_id, /* fromMenu= */ true));
+        verify(mReaderModeManager).hideReaderMode();
+        assertEquals(1, userActionTester.getActionCount("MobileMenuHideReaderMode"));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_THEME_RESOURCE_PROVIDER)
+    public void testThemeResourceProvider_enabled() {
+        TestChromeActivity chromeActivity = Mockito.spy(new TestChromeActivity());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            doReturn(Mockito.mock(OnBackInvokedDispatcher.class))
+                    .when(chromeActivity)
+                    .getOnBackInvokedDispatcher();
+        }
+        chromeActivity.onPreCreate();
+        assertNotNull(
+                "ThemeResourceProvider should be created.",
+                chromeActivity.getThemeResourceProviderForTesting());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_THEME_RESOURCE_PROVIDER)
+    public void testThemeResourceProvider_disabled() {
+        TestChromeActivity chromeActivity = Mockito.spy(new TestChromeActivity());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            doReturn(Mockito.mock(OnBackInvokedDispatcher.class))
+                    .when(chromeActivity)
+                    .getOnBackInvokedDispatcher();
+        }
+        chromeActivity.onPreCreate();
+        assertNull(
+                "ThemeResourceProvider should not be created.",
+                chromeActivity.getThemeResourceProviderForTesting());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_THEME_RESOURCE_PROVIDER)
+    public void testThemeResourceProvider_wrongActivityType() {
+        TestChromeActivity chromeActivity = Mockito.spy(new TestChromeActivity());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            doReturn(Mockito.mock(OnBackInvokedDispatcher.class))
+                    .when(chromeActivity)
+                    .getOnBackInvokedDispatcher();
+        }
+        doReturn(ActivityType.CUSTOM_TAB).when(chromeActivity).getActivityType();
+        chromeActivity.onPreCreate();
+        assertNull(
+                "ThemeResourceProvider should not be created.",
+                chromeActivity.getThemeResourceProviderForTesting());
+    }
+
+    // Bare minimum test to ensure #getResource call is delegate to the theme resource provider.
+    // Real use case covered by java integration test.
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_THEME_RESOURCE_PROVIDER)
+    public void testGetResources() {
+
+        TestChromeActivity chromeActivity = new TestChromeActivity();
+        chromeActivity.setThemeResourceProviderForTesting(mThemeResourceProvider);
+        chromeActivity.getResources();
+
+        verify(mThemeResourceProvider).getResources();
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_THEME_RESOURCE_PROVIDER)
+    public void testHasThemeResourceWrapper() {
+        TestChromeActivity chromeActivity = new TestChromeActivity();
+        chromeActivity.setThemeResourceProviderForTesting(mThemeResourceProvider);
+        Assert.assertTrue(
+                "Should be changeable with a provider.", chromeActivity.hasThemeResourceWrapper());
+
+        chromeActivity.setThemeResourceProviderForTesting(null);
+        Assert.assertFalse(
+                "Should not be changeable without a provider.",
+                chromeActivity.hasThemeResourceWrapper());
+
+        assertEquals(chromeActivity, ThemeResourceWrapperProvider.getFromContext(chromeActivity));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_THEME_RESOURCE_PROVIDER)
+    public void testAttachThemeObserver() {
+        TestChromeActivity chromeActivity = new TestChromeActivity();
+        chromeActivity.setThemeResourceProviderForTesting(mThemeResourceProvider);
+
+        ThemeResourceWrapper.ThemeObserver observer =
+                mock(ThemeResourceWrapper.ThemeObserver.class);
+        chromeActivity.attachThemeObserver(observer);
+        verify(mThemeResourceProvider).addObserver(observer);
+
+        chromeActivity.detachThemeObserver(observer);
+        verify(mThemeResourceProvider).removeObserver(observer);
     }
 }

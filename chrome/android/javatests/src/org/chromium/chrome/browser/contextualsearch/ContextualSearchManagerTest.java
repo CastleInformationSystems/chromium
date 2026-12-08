@@ -49,6 +49,7 @@ import org.chromium.base.test.util.CriteriaNotSatisfiedException;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.MaxAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
@@ -83,6 +84,7 @@ import org.chromium.chrome.test.util.MenuUtils;
 import org.chromium.components.external_intents.ExternalNavigationHandler;
 import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.content_public.common.ContentFeatures;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.ViewUtils;
@@ -101,6 +103,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 // NOTE: Disable online detection so we we'll default to online on test bots with no network.
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @EnableFeatures(ChromeFeatureList.CONTEXTUAL_SEARCH_DISABLE_ONLINE_DETECTION)
+@DisableFeatures({ContentFeatures.ANDROID_DESKTOP_ZOOM_SCALING})
 @Restriction(RESTRICTION_TYPE_NON_LOW_END_DEVICE)
 @Batch(Batch.PER_CLASS)
 public class ContextualSearchManagerTest extends ContextualSearchInstrumentationBase {
@@ -255,7 +258,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
                     }
                 };
         ThreadUtils.runOnUiThreadBlocking(
-                () -> sActivityTestRule.getActivity().getTabModelSelector().addObserver(observer));
+                () -> mActivityTestRule.getActivity().getTabModelSelector().addObserver(observer));
         // Track User Actions
         mActionTester = new UserActionTester();
 
@@ -289,7 +292,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
         // -------- CLEAN UP ---------
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    sActivityTestRule.getActivity().getTabModelSelector().removeObserver(observer);
+                    mActivityTestRule.getActivity().getTabModelSelector().removeObserver(observer);
                 });
     }
 
@@ -325,7 +328,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
     @Test
     @SmallTest
     @Feature({"ContextualSearch"})
-    @DisableIf.Device(DeviceFormFactor.TABLET) // crbug.com/41485867
+    @DisableIf.Device(DeviceFormFactor.ONLY_TABLET) // https://crbug.com/41485867
     public void testRedirectedExternalNavigationWithUserGesture() throws Exception {
         ExternalNavigationHandler.sAllowIntentsToSelfForTesting = true;
         simulateResolveSearch("intelligence");
@@ -489,9 +492,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
     public void testTapContentAndExpandPanelInFullscreen() throws Exception {
         // Toggle tab to fulllscreen.
         FullscreenTestUtils.togglePersistentFullscreenAndAssert(
-                sActivityTestRule.getActivity().getActivityTab(),
-                true,
-                sActivityTestRule.getActivity());
+                mActivityTestRule.getActivityTab(), true, mActivityTestRule.getActivity());
 
         // Simulate a resolving search and assert that the panel peeks.
         simulateResolveSearch("search");
@@ -512,14 +513,15 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
     @SmallTest
     @Feature({"ContextualSearch"})
     // Previously flaky on phones: https://crbug.com/765796
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481444937
     public void testPanelDismissedOnToggleFullscreen() throws Exception {
         // Simulate a resolving search and assert that the panel peeks.
         simulateResolveSearch("search");
 
         // Toggle tab to fullscreen.
-        Tab tab = sActivityTestRule.getActivity().getActivityTab();
+        Tab tab = mActivityTestRule.getActivityTab();
         FullscreenTestUtils.togglePersistentFullscreenAndAssert(
-                tab, true, sActivityTestRule.getActivity());
+                tab, true, mActivityTestRule.getActivity());
 
         // Assert that the panel is closed.
         waitForPanelToClose();
@@ -529,7 +531,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
 
         // Toggle tab to non-fullscreen.
         FullscreenTestUtils.togglePersistentFullscreenAndAssert(
-                tab, false, sActivityTestRule.getActivity());
+                tab, false, mActivityTestRule.getActivity());
 
         // Assert that the panel is closed.
         waitForPanelToClose();
@@ -624,11 +626,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
                 expectedCaptionStart,
                 barControl.getCaptionText().subSequence(0, expectedCaptionStart.length()));
         // TODO(donnd): figure out why we get ~0.65 on Oreo rather than 1. https://crbug.com/818515.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            Assert.assertEquals(1.f, imageControl.getCustomImageVisibilityPercentage(), 0);
-        } else {
-            Assert.assertTrue(0.5f < imageControl.getCustomImageVisibilityPercentage());
-        }
+        Assert.assertTrue(0.5f < imageControl.getCustomImageVisibilityPercentage());
 
         CompositorAnimationHandler.setTestingMode(false);
     }
@@ -665,7 +663,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
                                 CardTag.CT_LOCATION,
                                 /* relatedSearchesInBar= */ null));
 
-        sActivityTestRule.getActivity().onUserInteraction();
+        mActivityTestRule.getActivity().onUserInteraction();
         // Expand the panel to trigger the quick action intent to be fired.
         expandPanelAndAssert();
 
@@ -684,7 +682,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
     @SmallTest
     @Feature({"ContextualSearch"})
     // TODO(donnd): reenable - recent fixes as of 3/31/2023
-    @DisableIf.Build(sdk_is_greater_than = Build.VERSION_CODES.O, message = "crbug.com/1075895")
+    @DisabledTest(message = "crbug.com/1075895")
     // Previously disabled: https://crbug.com/1127796
     public void testQuickActionUrl() throws Exception {
         final String testUrl = mTestServer.getURL("/chrome/test/data/android/google.html");
@@ -701,7 +699,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
                                 CardTag.CT_URL,
                                 /* relatedSearchesInBar= */ null));
 
-        sActivityTestRule.getActivity().onUserInteraction();
+        mActivityTestRule.getActivity().onUserInteraction();
         // Expand the bar which should trigger the quick action.
         expandPanel();
 
@@ -710,7 +708,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
                 () -> {
                     Criteria.checkThat(
                             ChromeTabUtils.getUrlStringOnUiThread(
-                                    sActivityTestRule.getActivity().getActivityTab()),
+                                    mActivityTestRule.getActivity().getActivityTab()),
                             Matchers.is(testUrl));
                 });
     }
@@ -750,6 +748,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
     @Test
     @SmallTest
     @Feature({"ContextualSearch"})
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481444937
     public void testContextualDictionaryDefinitions() throws Exception {
         runDictionaryCardTest(CardTag.CT_CONTEXTUAL_DEFINITION);
     }
@@ -906,18 +905,21 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
     @Test
     @SmallTest
     @Feature({"ContextualSearch"})
+    // TODO(crbug.com/473893732): Update the test for lock top control or use restriction.
+    @DisableFeatures(ChromeFeatureList.LOCK_TOP_CONTROLS_ON_LARGE_TABLETS_V2)
     // Previously flaky and disabled 4/2021.  https://crbug.com/1180304
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481444937
     public void testTriggeringContextualSearchHidesFindInPageOverlay() throws Exception {
         MenuUtils.invokeCustomMenuActionSync(
                 InstrumentationRegistry.getInstrumentation(),
-                sActivityTestRule.getActivity(),
+                mActivityTestRule.getActivity(),
                 R.id.find_in_page_id);
 
         CriteriaHelper.pollUiThread(
                 () -> {
                     FindToolbar findToolbar =
                             (FindToolbar)
-                                    sActivityTestRule.getActivity().findViewById(R.id.find_toolbar);
+                                    mActivityTestRule.getActivity().findViewById(R.id.find_toolbar);
                     Criteria.checkThat(findToolbar, Matchers.notNullValue());
                     Criteria.checkThat(findToolbar.isShown(), Matchers.is(true));
                     Criteria.checkThat(findToolbar.isAnimating(), Matchers.is(false));
@@ -926,7 +928,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
         // Don't type anything to Find because that may cause scrolling which makes clicking in the
         // page flaky.
 
-        View findToolbar = sActivityTestRule.getActivity().findViewById(R.id.find_toolbar);
+        View findToolbar = mActivityTestRule.getActivity().findViewById(R.id.find_toolbar);
         Assert.assertTrue(findToolbar.isShown());
 
         simulateResolveSearch("search");
@@ -949,13 +951,13 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
     @MaxAndroidSdkLevel(value = Build.VERSION_CODES.R, reason = "crbug.com/1301017")
     public void testTabReparenting() throws Exception {
         // Move our "tap_test" tab to another activity.
-        final ChromeActivity ca = sActivityTestRule.getActivity();
+        final ChromeActivity ca = mActivityTestRule.getActivity();
 
         // Create a new tab so |ca| isn't destroyed.
         ChromeTabUtils.newTabFromMenu(InstrumentationRegistry.getInstrumentation(), ca);
         ChromeTabUtils.switchTabInCurrentTabModel(ca, 0);
 
-        int testTabId = ca.getActivityTab().getId();
+        int testTabId = mActivityTestRule.getActivityTab().getId();
         MenuUtils.invokeCustomMenuActionSync(
                 InstrumentationRegistry.getInstrumentation(),
                 ca,
@@ -966,7 +968,7 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
         waitForTabs("CTA2", activity2, 1, testTabId);
 
         // Trigger on a word and wait for the selection to be established.
-        triggerNode(activity2.getActivityTab(), "search");
+        triggerNode(ThreadUtils.runOnUiThreadBlocking(() -> activity2.getActivityTab()), "search");
         CriteriaHelper.pollUiThread(
                 () -> {
                     String selection =
@@ -1017,15 +1019,15 @@ public class ContextualSearchManagerTest extends ContextualSearchInstrumentation
     /** Monitor user action UMA recording operations. */
     private static class UserActionMonitor extends UserActionTester {
         // TODO(donnd): merge into UserActionTester. See https://crbug.com/1103757.
-        private Set<String> mUserActionPrefixes;
-        private Map<String, Integer> mUserActionCounts;
+        private final Set<String> mUserActionPrefixes;
+        private final Map<String, Integer> mUserActionCounts;
 
         /**
          * @param userActionPrefixes A set of plain prefix strings for user actions to monitor.
          */
         UserActionMonitor(Set<String> userActionPrefixes) {
             mUserActionPrefixes = userActionPrefixes;
-            mUserActionCounts = new HashMap<String, Integer>();
+            mUserActionCounts = new HashMap<>();
             for (String action : mUserActionPrefixes) {
                 mUserActionCounts.put(action, 0);
             }

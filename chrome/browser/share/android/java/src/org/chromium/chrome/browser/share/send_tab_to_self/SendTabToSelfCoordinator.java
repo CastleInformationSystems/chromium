@@ -4,16 +4,19 @@
 
 package org.chromium.chrome.browser.share.send_tab_to_self;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
 
-import org.chromium.base.Callback;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
-import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
+import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetCoordinator;
-import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetMediator;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetStrings;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerDelegate;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerLaunchMode;
@@ -26,10 +29,12 @@ import org.chromium.components.sync.SyncService;
 import org.chromium.ui.base.WindowAndroid;
 
 import java.util.List;
-import java.util.Optional;
+import java.util.function.Supplier;
 
 /** Coordinator for displaying the send tab to self feature. */
+@NullMarked
 public class SendTabToSelfCoordinator {
+
     /**
      * Waits for Sync to download the list of target devices after sign-in. Aborts if the
      * user dismisses the sign-in bottom sheet ("account picker") before success.
@@ -56,13 +61,15 @@ public class SendTabToSelfCoordinator {
             mGotDeviceListCallback = gotDeviceListCallback;
             mProfile = profile;
 
-            SyncServiceFactory.getForProfile(mProfile).addSyncStateChangedListener(this);
+            assumeNonNull(SyncServiceFactory.getForProfile(mProfile))
+                    .addSyncStateChangedListener(this);
             mBottomSheetController.addObserver(this);
             notifyAndDestroyIfDone();
         }
 
         private void destroy() {
-            SyncServiceFactory.getForProfile(mProfile).removeSyncStateChangedListener(this);
+            assumeNonNull(SyncServiceFactory.getForProfile(mProfile))
+                    .removeSyncStateChangedListener(this);
             mBottomSheetController.removeObserver(this);
         }
 
@@ -78,12 +85,13 @@ public class SendTabToSelfCoordinator {
         }
 
         private void notifyAndDestroyIfDone() {
-            Optional</*@EntryPointDisplayReason*/ Integer> displayReason =
+            @EntryPointDisplayReason
+            Integer displayReason =
                     SendTabToSelfAndroidBridge.getEntryPointDisplayReason(mProfile, mUrl);
             // The model is starting up, keep waiting.
-            if (!displayReason.isPresent()) return;
+            if (displayReason == null) return;
 
-            switch (displayReason.get()) {
+            switch (displayReason) {
                 case EntryPointDisplayReason.OFFER_SIGN_IN:
                     return;
                 case EntryPointDisplayReason.INFORM_NO_TARGET_DEVICE:
@@ -99,12 +107,9 @@ public class SendTabToSelfCoordinator {
     /** Performs sign-in for the promo shown to signed-out users. */
     private static class SendTabToSelfAccountPickerDelegate implements AccountPickerDelegate {
         private final Runnable mOnSignInCompleteCallback;
-        private final SigninManager mSigninManager;
 
-        public SendTabToSelfAccountPickerDelegate(
-                Runnable onSignInCompleteCallback, SigninManager signinManager) {
+        public SendTabToSelfAccountPickerDelegate(Runnable onSignInCompleteCallback) {
             mOnSignInCompleteCallback = onSignInCompleteCallback;
-            mSigninManager = signinManager;
         }
 
         /** Implements {@link AccountPickerDelegate}. */
@@ -128,74 +133,53 @@ public class SendTabToSelfCoordinator {
 
         /** Implements {@link AccountPickerDelegate}. */
         @Override
-        public void signIn(CoreAccountInfo accountInfo, AccountPickerBottomSheetMediator mediator) {
-            mSigninManager.signin(
-                    accountInfo,
-                    SigninAccessPoint.SEND_TAB_TO_SELF_PROMO,
-                    new SigninManager.SignInCallback() {
-                        @Override
-                        public void onSignInComplete() {
-                            mOnSignInCompleteCallback.run();
-                        }
-
-                        @Override
-                        public void onSignInAborted() {
-                            mediator.switchToTryAgainView();
-                        }
-                    });
-        }
-
-        /** Implements {@link AccountPickerDelegate}. */
-        @Override
-        public void isAccountManaged(CoreAccountInfo accountInfo, Callback<Boolean> callback) {
-            mSigninManager.isAccountManaged(accountInfo, callback);
-        }
-
-        /** Implements {@link AccountPickerDelegate}. */
-        @Override
-        public void setUserAcceptedAccountManagement(boolean confirmed) {
-            mSigninManager.setUserAcceptedAccountManagement(confirmed);
-        }
-
-        /** Implements {@link AccountPickerDelegate}. */
-        @Override
-        public String extractDomainName(String accountEmail) {
-            return mSigninManager.extractDomainName(accountEmail);
+        public void onSignInComplete(
+                CoreAccountInfo accountInfo,
+                AccountPickerDelegate.SigninStateController controller) {
+            controller.onSigninComplete();
+            mOnSignInCompleteCallback.run();
         }
     }
 
     private final Context mContext;
-    private final WindowAndroid mWindowAndroid;
+    private final @Nullable WindowAndroid mWindowAndroid;
     private final String mUrl;
     private final String mTitle;
+    private final @Nullable PageContext mPageContext;
     private final BottomSheetController mController;
     private final Profile mProfile;
     private final DeviceLockActivityLauncher mDeviceLockActivityLauncher;
+    private final Supplier<@Nullable Tab> mTabProvider;
 
     public SendTabToSelfCoordinator(
             Context context,
-            WindowAndroid windowAndroid,
+            @Nullable WindowAndroid windowAndroid,
             String url,
             String title,
+            @Nullable PageContext pageContext,
             BottomSheetController controller,
             Profile profile,
-            DeviceLockActivityLauncher deviceLockActivityLauncher) {
+            DeviceLockActivityLauncher deviceLockActivityLauncher,
+            Supplier<@Nullable Tab> tabProvider) {
         mContext = context;
         mWindowAndroid = windowAndroid;
         mUrl = url;
         mTitle = title;
+        mPageContext = pageContext;
         mController = controller;
         mProfile = profile;
         mDeviceLockActivityLauncher = deviceLockActivityLauncher;
+        mTabProvider = tabProvider;
     }
 
     public void show() {
-        Optional</*@EntryPointDisplayReason*/ Integer> displayReason =
+        @EntryPointDisplayReason
+        Integer displayReason =
                 SendTabToSelfAndroidBridge.getEntryPointDisplayReason(mProfile, mUrl);
-        assert displayReason.isPresent();
+        assert displayReason != null;
 
         MetricsRecorder.recordCrossDeviceTabJourney();
-        switch (displayReason.get()) {
+        switch (displayReason) {
             case EntryPointDisplayReason.INFORM_NO_TARGET_DEVICE:
                 mController.requestShowContent(
                         new NoTargetDeviceBottomSheetContent(mContext, mProfile), true);
@@ -205,26 +189,38 @@ public class SendTabToSelfCoordinator {
                         SendTabToSelfAndroidBridge.getAllTargetDeviceInfos(mProfile);
                 mController.requestShowContent(
                         new DevicePickerBottomSheetContent(
-                                mContext, mUrl, mTitle, mController, targetDevices, mProfile),
+                                mContext,
+                                mUrl,
+                                mTitle,
+                                mPageContext,
+                                mController,
+                                targetDevices,
+                                mProfile,
+                                mTabProvider),
                         true);
                 return;
             case EntryPointDisplayReason.OFFER_SIGN_IN:
                 {
                     AccountPickerBottomSheetStrings strings =
                             new AccountPickerBottomSheetStrings.Builder(
-                                            R.string
-                                                    .signin_account_picker_bottom_sheet_title_for_send_tab_to_self)
-                                    .setSubtitleStringId(
-                                            R.string
-                                                    .signin_account_picker_bottom_sheet_subtitle_for_send_tab_to_self)
-                                    .setDismissButtonStringId(R.string.cancel)
+                                            mContext.getString(
+                                                    R.string
+                                                            .signin_account_picker_bottom_sheet_title_for_send_tab_to_self))
+                                    .setSubtitleString(
+                                            mContext.getString(
+                                                    R.string
+                                                            .signin_account_picker_bottom_sheet_subtitle_for_send_tab_to_self))
+                                    .setDismissButtonString(mContext.getString(R.string.cancel))
                                     .build();
+                    var identityManager =
+                            IdentityServicesProvider.get().getIdentityManager(mProfile);
+                    var signinManager = IdentityServicesProvider.get().getSigninManager(mProfile);
                     new AccountPickerBottomSheetCoordinator(
-                            mWindowAndroid,
+                            assertNonNull(mWindowAndroid),
+                            assertNonNull(identityManager),
+                            assertNonNull(signinManager),
                             mController,
-                            new SendTabToSelfAccountPickerDelegate(
-                                    this::onSignInComplete,
-                                    IdentityServicesProvider.get().getSigninManager(mProfile)),
+                            new SendTabToSelfAccountPickerDelegate(this::onSignInComplete),
                             strings,
                             mDeviceLockActivityLauncher,
                             AccountPickerLaunchMode.DEFAULT,

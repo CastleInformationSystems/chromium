@@ -145,6 +145,24 @@ id<GREYMatcher> BottomToolbar() {
       performAction:grey_tap()];
 }
 
+// Asserts that the toolbar is visible. On iOS26 assert that buttons in the
+// toolbar are visible.
+- (void)assertToolbarIsVisible {
+  if (!iOS26_OR_ABOVE()) {
+    [[EarlGrey selectElementWithMatcher:BottomToolbar()]
+        assertWithMatcher:grey_sufficientlyVisible()];
+  } else {
+    // accessibilityIdentifier of toolbars is not working on iOS26, check
+    // instead that buttons in the toolbar are visible.
+    [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                            kSettingsToolbarEditDoneButtonId)]
+        assertWithMatcher:grey_sufficientlyVisible()];
+    [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                            kSettingsToolbarDeleteButtonId)]
+        assertWithMatcher:grey_sufficientlyVisible()];
+  }
+}
+
 // Close the settings.
 - (void)exitSettingsMenu {
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
@@ -204,6 +222,7 @@ id<GREYMatcher> BottomToolbar() {
 
 // Test that the page for viewing Autofill credit card details is as expected
 // when Mandatory Reauth is disabled.
+// TODO(crbug.com/395854842): Deflake test.
 - (void)FLAKY_testCreditCardViewPageMandatoryReauthDisabled {
   [AutofillAppInterface setMandatoryReauthEnabled:FALSE];
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
@@ -281,7 +300,15 @@ id<GREYMatcher> BottomToolbar() {
 
 // Test that reaching the credit card details page for a server card does not
 // require reauthentication.
-- (void)testServerCardViewSkipsMandatoryReauth {
+// TODO(crbug.com/485239638): Test is flaky on device.
+#if !TARGET_OS_SIMULATOR
+#define MAYBE_testServerCardViewSkipsMandatoryReauth \
+  FLAKY_testServerCardViewSkipsMandatoryReauth
+#else
+#define MAYBE_testServerCardViewSkipsMandatoryReauth \
+  testServerCardViewSkipsMandatoryReauth
+#endif
+- (void)MAYBE_testServerCardViewSkipsMandatoryReauth {
   [AutofillAppInterface saveMaskedCreditCard];
   [self openEditCreditCard:kServerCardHolderName];
 
@@ -321,7 +348,8 @@ id<GREYMatcher> BottomToolbar() {
 }
 
 // Test that the page for editing Autofill credit card details is accessible.
-- (void)testAccessibilityOnCreditCardEditPage {
+// TODO(crbug.com/379736649): Re-enable this test.
+- (void)FLAKY_testAccessibilityOnCreditCardEditPage {
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
   [AutofillAppInterface mockReauthenticationModuleExpectedResult:
                             ReauthenticationResult::kSuccess];
@@ -367,9 +395,10 @@ id<GREYMatcher> BottomToolbar() {
     // Check the Autofill credit card switch is enabled if the reauthentication
     // result is a failure.
     bool enabled = (result == ReauthenticationResult::kFailure);
-    [[EarlGrey selectElementWithMatcher:chrome_test_util::TableViewSwitchCell(
-                                            kAutofillCreditCardSwitchViewId,
-                                            YES, enabled)]
+    id<GREYMatcher> autofillCardSwitch = chrome_test_util::TableViewSwitchCell(
+        kAutofillCreditCardSwitchViewId, YES, enabled);
+    [ChromeEarlGrey waitForUIElementToAppearWithMatcher:autofillCardSwitch];
+    [[EarlGrey selectElementWithMatcher:autofillCardSwitch]
         assertWithMatcher:grey_notNil()];
 
     // Check the Autofill mandatory reauth switch is enabled if the
@@ -508,19 +537,17 @@ id<GREYMatcher> BottomToolbar() {
   [AutofillAppInterface mockReauthenticationModuleExpectedResult:
                             ReauthenticationResult::kSuccess];
   [self openCreditCardListInEditMode];
+  [self assertToolbarIsVisible];
 
-  [[EarlGrey selectElementWithMatcher:BottomToolbar()]
-      assertWithMatcher:grey_sufficientlyVisible()];
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(
                                           [self creditCardLabel:lastDigits])]
       performAction:grey_tap()];
-  [[EarlGrey selectElementWithMatcher:BottomToolbar()]
-      assertWithMatcher:grey_sufficientlyVisible()];
+  [self assertToolbarIsVisible];
+
   [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(
                                           [self creditCardLabel:lastDigits])]
       performAction:grey_tap()];
-  [[EarlGrey selectElementWithMatcher:BottomToolbar()]
-      assertWithMatcher:grey_sufficientlyVisible()];
+  [self assertToolbarIsVisible];
 }
 
 // Checks the 'Delete' button is always visible.
@@ -549,8 +576,9 @@ id<GREYMatcher> BottomToolbar() {
       assertWithMatcher:grey_not(grey_enabled())];
 }
 
-// Checks that deleting a card exits from edit mode.
-- (void)testDeletingCreditCard {
+// Checks that deleting a card from the secondary edit card table works
+// correctly.
+- (void)testDeletingCreditCardInEditMode {
   NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
   [AutofillAppInterface mockReauthenticationModuleExpectedResult:
                             ReauthenticationResult::kSuccess];
@@ -569,6 +597,44 @@ id<GREYMatcher> BottomToolbar() {
   // mode.
   [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
       assertWithMatcher:grey_sufficientlyVisible()];
+}
+
+// Checks that deleting a local card via table row editing (swiping left) does
+// not delete the card eventually if the reauth attempt failed.
+- (void)testDeletingCreditCardViaTableRowEditingReauthFailed {
+  NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
+  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
+                            ReauthenticationResult::kFailure];
+
+  [self openCreditCardsSettings];
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(
+                                          [self creditCardLabel:lastDigits])]
+      performAction:grey_swipeSlowInDirectionWithStartPoint(kGREYDirectionLeft,
+                                                            0.9, 0.5)];
+
+  // Reauth failed, then the local card should still exist.
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(
+                                          [self creditCardLabel:lastDigits])]
+      assertWithMatcher:grey_sufficientlyVisible()];
+}
+
+// Checks that deleting a local card via table row editing (swiping left)
+// succeeded if the reauth attempt succeeded.
+- (void)testDeletingCreditCardViaTableRowEditingReauthSucceeded {
+  NSString* lastDigits = [AutofillAppInterface saveLocalCreditCard];
+  [AutofillAppInterface mockReauthenticationModuleExpectedResult:
+                            ReauthenticationResult::kSuccess];
+
+  [self openCreditCardsSettings];
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityLabel(
+                                          [self creditCardLabel:lastDigits])]
+      performAction:grey_swipeSlowInDirectionWithStartPoint(kGREYDirectionLeft,
+                                                            0.9, 0.5)];
+
+  // Reauth succeeded, then the local card should be removed.
+  [ChromeEarlGrey
+      waitForNotSufficientlyVisibleElementWithMatcher:
+          grey_accessibilityLabel([self creditCardLabel:lastDigits])];
 }
 
 // Checks that switching the mandatory reauth toggle triggers the reauth. If

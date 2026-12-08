@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <limits>
 #include <string>
 #include <string_view>
@@ -20,10 +15,8 @@
 #include "base/memory/raw_ptr.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
+#include "base/test/test_future.h"
 #include "base/threading/thread_restrictions.h"
-#include "chrome/browser/apps/app_service/app_service_proxy.h"
-#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
-#include "chrome/browser/apps/app_service/browser_app_launcher.h"
 #include "chrome/browser/apps/app_service/intent_util.h"
 #include "chrome/browser/apps/app_service/launch_utils.h"
 #include "chrome/browser/apps/link_capturing/link_capturing_feature_test_support.h"
@@ -38,6 +31,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
+#include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -95,12 +89,15 @@ content::WebContents* LaunchWebAppWithIntent(Profile* profile,
       display::kDefaultDisplayId, apps::LaunchContainer::kLaunchContainerWindow,
       std::move(intent), profile);
 
-  content::WebContents* const web_contents =
-      apps::AppServiceProxyFactory::GetForProfile(profile)
-          ->BrowserAppLauncher()
-          ->LaunchAppWithParamsForTesting(std::move(params));
-  DCHECK(web_contents);
-  return web_contents;
+  web_app::WebAppProvider* provider =
+      web_app::WebAppProvider::GetForLocalAppsUnchecked(profile);
+  base::test::TestFuture<base::WeakPtr<Browser>,
+                         base::WeakPtr<content::WebContents>,
+                         apps::LaunchContainer>
+      future;
+  provider->scheduler().LaunchAppWithCustomParams(std::move(params),
+                                                  future.GetCallback());
+  return future.template Get<1>().get();
 }
 
 content::EvalJsResult ReadTextContent(content::WebContents* web_contents,
@@ -176,6 +173,9 @@ IN_PROC_BROWSER_TEST_P(WebShareTargetBrowserTest, ShareUsingFileURL) {
       embedded_test_server()->GetURL("/web_share_target/charts.html");
   const webapps::AppId app_id =
       web_app::InstallWebAppFromManifest(browser(), app_url);
+  // Enabling link capturing to ensure it doesn't interfere.
+  ASSERT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
+            base::ok());
 
   base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir scoped_temp_dir;
@@ -214,6 +214,9 @@ IN_PROC_BROWSER_TEST_P(WebShareTargetBrowserTest, ShareImageWithText) {
       embedded_test_server()->GetURL("/web_share_target/charts.html");
   const webapps::AppId app_id =
       web_app::InstallWebAppFromManifest(browser(), app_url);
+  // Enabling link capturing to ensure it doesn't interfere.
+  ASSERT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
+            base::ok());
   const base::FilePath directory = PrepareWebShareDirectory(profile());
 
   apps::IntentPtr intent;
@@ -247,6 +250,9 @@ IN_PROC_BROWSER_TEST_P(WebShareTargetBrowserTest, ShareAudio) {
       embedded_test_server()->GetURL("/web_share_target/charts.html");
   const webapps::AppId app_id =
       web_app::InstallWebAppFromManifest(browser(), app_url);
+  // Enabling link capturing to ensure it doesn't interfere.
+  ASSERT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
+            base::ok());
   const base::FilePath directory = PrepareWebShareDirectory(profile());
 
   apps::IntentPtr intent;
@@ -300,6 +306,9 @@ IN_PROC_BROWSER_TEST_P(WebShareTargetBrowserTest, PostLink) {
       embedded_test_server()->GetURL("/web_share_target/poster.html");
   const webapps::AppId app_id =
       web_app::InstallWebAppFromManifest(browser(), app_url);
+  // Enabling link capturing to ensure it doesn't interfere.
+  ASSERT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
+            base::ok());
   const apps::ShareTarget* share_target =
       WebAppProvider::GetForTest(browser()->profile())
           ->registrar_unsafe()
@@ -332,6 +341,9 @@ IN_PROC_BROWSER_TEST_P(WebShareTargetBrowserTest, GetLink) {
       embedded_test_server()->GetURL("/web_share_target/gatherer.html");
   const webapps::AppId app_id =
       web_app::InstallWebAppFromManifest(browser(), app_url);
+  // Enabling link capturing to ensure it doesn't interfere.
+  ASSERT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
+            base::ok());
   const apps::ShareTarget* share_target =
       WebAppProvider::GetForTest(browser()->profile())
           ->registrar_unsafe()
@@ -362,8 +374,11 @@ IN_PROC_BROWSER_TEST_P(WebShareTargetBrowserTest, GetLink) {
 INSTANTIATE_TEST_SUITE_P(
     All,
     WebShareTargetBrowserTest,
+    // Ensure share target still works with navigation capturing v2.
     testing::Values(apps::test::LinkCapturingFeatureVersion::kV1DefaultOff,
-                    apps::test::LinkCapturingFeatureVersion::kV2DefaultOff),
+                    apps::test::LinkCapturingFeatureVersion::kV2DefaultOff,
+                    apps::test::LinkCapturingFeatureVersion::
+                        kV2DefaultOffCaptureExistingFrames),
     apps::test::LinkCapturingVersionToString);
 
 }  // namespace web_app

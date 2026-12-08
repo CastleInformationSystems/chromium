@@ -6,10 +6,8 @@
 
 #include <stddef.h>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
-#include "base/not_fatal_until.h"
 #include "base/strings/stringprintf.h"
 #include "base/values.h"
 #include "chrome/browser/extensions/api/declarative_content/content_predicate_evaluator.h"
@@ -17,8 +15,11 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_process_host.h"
 #include "extensions/browser/renderer_startup_helper.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/api/declarative/declarative_constants.h"
 #include "extensions/common/mojom/renderer.mojom.h"
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 
@@ -154,14 +155,16 @@ void DeclarativeContentCssConditionTracker::TrackPredicates(
       tracked_predicates_[group_predicates_pair.first].push_back(
           typed_predicate);
       for (const std::string& selector : typed_predicate->css_selectors()) {
-        if (watched_css_selector_predicate_count_[selector]++ == 0)
+        if (watched_css_selector_predicate_count_[selector]++ == 0) {
           watched_selectors_updated = true;
+        }
       }
     }
   }
 
-  if (watched_selectors_updated)
+  if (watched_selectors_updated) {
     UpdateRenderersWatchedCssSelectors(GetWatchedCssSelectors());
+  }
 }
 
 void DeclarativeContentCssConditionTracker::StopTrackingPredicates(
@@ -169,13 +172,13 @@ void DeclarativeContentCssConditionTracker::StopTrackingPredicates(
   bool watched_selectors_updated = false;
   for (const void* group : predicate_groups) {
     auto it = tracked_predicates_.find(group);
-    if (it == tracked_predicates_.end())
+    if (it == tracked_predicates_.end()) {
       continue;
+    }
     for (const DeclarativeContentCssPredicate* predicate : it->second) {
       for (const std::string& selector : predicate->css_selectors()) {
         auto loc = watched_css_selector_predicate_count_.find(selector);
-        CHECK(loc != watched_css_selector_predicate_count_.end(),
-              base::NotFatalUntil::M130);
+        CHECK(loc != watched_css_selector_predicate_count_.end());
         if (--loc->second == 0) {
           watched_css_selector_predicate_count_.erase(loc);
           watched_selectors_updated = true;
@@ -185,15 +188,16 @@ void DeclarativeContentCssConditionTracker::StopTrackingPredicates(
     tracked_predicates_.erase(group);
   }
 
-  if (watched_selectors_updated)
+  if (watched_selectors_updated) {
     UpdateRenderersWatchedCssSelectors(GetWatchedCssSelectors());
+  }
 }
 
 void DeclarativeContentCssConditionTracker::TrackForWebContents(
     content::WebContents* contents) {
   per_web_contents_tracker_[contents] = std::make_unique<PerWebContentsTracker>(
       contents,
-      base::BindRepeating(&Delegate::RequestEvaluation,
+      base::BindRepeating(&Delegate::NotifyPredicateStateUpdated,
                           base::Unretained(delegate_)),
       base::BindOnce(
           &DeclarativeContentCssConditionTracker::DeletePerWebContentsTracker,
@@ -205,7 +209,7 @@ void DeclarativeContentCssConditionTracker::TrackForWebContents(
 void DeclarativeContentCssConditionTracker::OnWebContentsNavigation(
     content::WebContents* contents,
     content::NavigationHandle* navigation_handle) {
-  DCHECK(base::Contains(per_web_contents_tracker_, contents));
+  DCHECK(per_web_contents_tracker_.contains(contents));
   per_web_contents_tracker_[contents]->OnWebContentsNavigation(
       navigation_handle);
 }
@@ -213,7 +217,7 @@ void DeclarativeContentCssConditionTracker::OnWebContentsNavigation(
 void DeclarativeContentCssConditionTracker::OnWatchedPageChanged(
     content::WebContents* contents,
     const std::vector<std::string>& css_selectors) {
-  DCHECK(base::Contains(per_web_contents_tracker_, contents));
+  DCHECK(per_web_contents_tracker_.contains(contents));
   per_web_contents_tracker_[contents]->OnWatchedPageChanged(css_selectors);
 }
 
@@ -224,13 +228,14 @@ bool DeclarativeContentCssConditionTracker::EvaluatePredicate(
   const DeclarativeContentCssPredicate* typed_predicate =
       static_cast<const DeclarativeContentCssPredicate*>(predicate);
   auto loc = per_web_contents_tracker_.find(tab);
-  CHECK(loc != per_web_contents_tracker_.end(), base::NotFatalUntil::M130);
+  CHECK(loc != per_web_contents_tracker_.end());
   const std::unordered_set<std::string>& matching_css_selectors =
       loc->second->matching_css_selectors();
   for (const std::string& predicate_css_selector :
            typed_predicate->css_selectors()) {
-    if (!base::Contains(matching_css_selectors, predicate_css_selector))
+    if (!matching_css_selectors.contains(predicate_css_selector)) {
       return false;
+    }
   }
 
   return true;
@@ -269,18 +274,19 @@ InstructRenderProcessIfManagingBrowserContext(
     content::RenderProcessHost* process,
     std::vector<std::string> watched_css_selectors) {
   content::BrowserContext* browser_context = process->GetBrowserContext();
-  if (delegate_->ShouldManageConditionsForBrowserContext(browser_context)) {
+  if (delegate_->ShouldManagePredicatesForBrowserContext(browser_context)) {
     mojom::Renderer* renderer =
         RendererStartupHelperFactory::GetForBrowserContext(browser_context)
             ->GetRenderer(process);
-    if (renderer)
+    if (renderer) {
       renderer->WatchPages(watched_css_selectors);
+    }
   }
 }
 
 void DeclarativeContentCssConditionTracker::DeletePerWebContentsTracker(
     content::WebContents* contents) {
-  DCHECK(base::Contains(per_web_contents_tracker_, contents));
+  DCHECK(per_web_contents_tracker_.contains(contents));
   per_web_contents_tracker_.erase(contents);
 }
 

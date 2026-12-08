@@ -13,7 +13,7 @@ import android.view.View;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
-import androidx.recyclerview.widget.RecyclerView.ViewHolder;
+import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.junit.Before;
@@ -24,9 +24,9 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
@@ -34,6 +34,7 @@ import org.chromium.components.omnibox.OmniboxFeatureList;
 import org.chromium.components.omnibox.OmniboxFeatures;
 import org.chromium.components.omnibox.suggestions.OmniboxSuggestionUiType;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
+import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
 
 import java.util.Arrays;
 
@@ -59,9 +60,9 @@ public class PreWarmingRecycledViewPoolTest {
                             }
 
                             @Override
-                            public @NonNull ViewHolder onCreateViewHolder(
+                            public @NonNull SimpleRecyclerViewAdapter.ViewHolder onCreateViewHolder(
                                     @NonNull ViewGroup parent, int viewType) {
-                                return new ViewHolder(mView, null);
+                                return new SimpleRecyclerViewAdapter.ViewHolder(mView, null);
                             }
                         });
         mPool = new PreWarmingRecycledViewPool(mAdapter, mContext);
@@ -96,7 +97,7 @@ public class PreWarmingRecycledViewPoolTest {
                         OmniboxSuggestionUiType.CLIPBOARD_SUGGESTION,
                         OmniboxSuggestionUiType.DEFAULT,
                         OmniboxSuggestionUiType.ENTITY_SUGGESTION)) {
-            ViewHolder viewHolder = mPool.getRecycledView(uiType);
+            RecyclerView.ViewHolder viewHolder = mPool.getRecycledView(uiType);
             assertNotNull(viewHolder);
             assertEquals(expectedView, viewHolder.itemView);
         }
@@ -110,7 +111,7 @@ public class PreWarmingRecycledViewPoolTest {
         ensureNoViewsCreated();
 
         // Run first, then cancel.
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         mPool.stopCreatingViews();
         ensureAllViewsCreated();
     }
@@ -123,7 +124,7 @@ public class PreWarmingRecycledViewPoolTest {
 
         // Cancel, then run.
         mPool.stopCreatingViews();
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         ensureNoViewsCreated();
     }
 
@@ -135,7 +136,7 @@ public class PreWarmingRecycledViewPoolTest {
 
         // Destroy, then run.
         mPool.destroy();
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         ensureNoViewsCreated();
     }
 

@@ -13,10 +13,10 @@
 
 #include "base/base_paths.h"
 #include "base/command_line.h"
-#include "base/files/file_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "build/build_config.h"
@@ -28,7 +28,6 @@
 #include "content/public/renderer/render_frame.h"
 #include "content/public/test/mock_render_thread.h"
 #include "content/public/test/render_view_test.h"
-#include "ipc/ipc_listener.h"
 #include "printing/buildflags/buildflags.h"
 #include "printing/image.h"
 #include "printing/mojom/print.mojom.h"
@@ -359,7 +358,7 @@ class TestPrintManagerHost
     std::move(callback).Run(std::move(settings));
   }
 #if BUILDFLAG(ENABLE_PRINT_PREVIEW)
-  void UpdatePrintSettings(base::Value::Dict job_settings,
+  void UpdatePrintSettings(base::DictValue job_settings,
                            UpdatePrintSettingsCallback callback) override {
     // Check and make sure the required settings are all there.
     std::optional<int> margins_type = job_settings.FindInt(kSettingMarginsType);
@@ -1874,12 +1873,12 @@ class PrintRenderFrameHelperPreviewTest
               preview_ui()->all_pages_have_custom_orientation());
   }
 
-  base::Value::Dict& print_settings() { return print_settings_; }
+  base::DictValue& print_settings() { return print_settings_; }
 
  private:
   void CreatePrintSettingsDictionary() {
     print_settings_ =
-        base::Value::Dict()
+        base::DictValue()
             .Set(kSettingLandscape, false)
             .Set(kSettingCollate, false)
             .Set(kSettingColor, static_cast<int>(mojom::ColorModel::kGray))
@@ -1900,13 +1899,15 @@ class PrintRenderFrameHelperPreviewTest
                  static_cast<int>(mojom::MarginType::kDefaultMargins))
             .Set(kSettingPagesPerSheet, 1)
             .Set(kSettingPreviewModifiable, true)
+#if BUILDFLAG(IS_CHROMEOS)
             .Set(kSettingPreviewIsFromArc, false)
+#endif
             .Set(kSettingHeaderFooterEnabled, false)
             .Set(kSettingShouldPrintBackgrounds, false)
             .Set(kSettingShouldPrintSelectionOnly, false);
 
     // Using a media size with realistic dimensions for a Letter paper.
-    auto media_size = base::Value::Dict()
+    auto media_size = base::DictValue()
                           .Set(kSettingMediaSizeWidthMicrons, 215900)
                           .Set(kSettingMediaSizeHeightMicrons, 279400)
                           .Set(kSettingsImageableAreaLeftMicrons, 12700)
@@ -1916,7 +1917,7 @@ class PrintRenderFrameHelperPreviewTest
     print_settings_.Set(kSettingMediaSize, std::move(media_size));
   }
 
-  base::Value::Dict print_settings_;
+  base::DictValue print_settings_;
 };
 
 TEST_F(PrintRenderFrameHelperPreviewTest, BlockScriptInitiatedPrinting) {
@@ -2335,7 +2336,7 @@ TEST_F(PrintRenderFrameHelperPreviewTest, ShrinkToFitPageMatchOrientation) {
 
   print_settings().Set(kSettingPrinterType,
                        static_cast<int>(mojom::PrinterType::kLocal));
-  base::Value::Dict custom_margins;
+  base::DictValue custom_margins;
   custom_margins.Set(kSettingMarginTop, 10);
   custom_margins.Set(kSettingMarginRight, 20);
   custom_margins.Set(kSettingMarginBottom, 30);
@@ -2934,7 +2935,7 @@ TEST_F(PrintRenderFrameHelperPreviewTest,
        PrintToPDFSelectedHonorOrientationCss) {
   LoadHTML(kHTMLWithLandscapePageCss);
 
-  base::Value::Dict custom_margins;
+  base::DictValue custom_margins;
   custom_margins.Set(kSettingMarginTop, 21);
   custom_margins.Set(kSettingMarginBottom, 23);
   custom_margins.Set(kSettingMarginLeft, 21);
@@ -3005,10 +3006,10 @@ TEST_F(PrintRenderFrameHelperPreviewTest, PrintPreviewForSelectedPages) {
   // Set a page range and update the dictionary to generate only the complete
   // metafile with the selected pages. Page numbers used in the dictionary
   // are 1-based.
-  base::Value::Dict page_range;
+  base::DictValue page_range;
   page_range.Set(kSettingPageRangeFrom, base::Value(2));
   page_range.Set(kSettingPageRangeTo, base::Value(3));
-  base::Value::List page_range_array;
+  base::ListValue page_range_array;
   page_range_array.Append(std::move(page_range));
   print_settings().Set(kSettingPageRange, std::move(page_range_array));
 
@@ -3037,10 +3038,10 @@ TEST_F(PrintRenderFrameHelperPreviewTest, PrintPreviewInvalidPageRange) {
 
   // Request a page beyond the end of document and assure we get the entire
   // document back.
-  base::Value::Dict page_range;
+  base::DictValue page_range;
   page_range.Set(kSettingPageRangeFrom, 2);
   page_range.Set(kSettingPageRangeTo, 2);
-  base::Value::List page_range_array;
+  base::ListValue page_range_array;
   page_range_array.Append(std::move(page_range));
   print_settings().Set(kSettingPageRange, std::move(page_range_array));
 
@@ -3218,6 +3219,66 @@ TEST_F(PrintRenderFrameHelperPreviewTest, TextSelectionPageRules) {
   OnClosePrintPreviewDialog();
 }
 
+TEST_F(PrintRenderFrameHelperPreviewTest, TextSelectionPageMediaStyles) {
+  LoadHTML(R"HTML(
+    <style>
+      .showForPrint { display: none; }
+      .hideForPrint { display: block; }
+      @media print {
+        .hideForPrint { display: none; }
+        .showForPrint { display: block; }
+      }
+    </style>
+    <div id="startSelect">x</div>
+    <div style="width:100px; background: #ff0000;">
+      <div class="showForPrint" style="height:100px; background:#00ff00;"></div>
+      <div class="hideForPrint" style="height:200px; background:#ff0000;"></div>
+    </div>
+    <div id="endSelect">x</div>
+    <div style="height:100px; background:#ff0000;"></div>
+    <script>
+      var range = document.createRange();
+      range.setStart(document.getElementById("startSelect"), 0);
+      range.setEnd(document.getElementById("endSelect"), 0)
+      window.getSelection().addRange(range);
+    </script>
+  )HTML");
+  print_settings().Set(kSettingShouldPrintSelectionOnly, true);
+  print_settings().Set(kSettingShouldPrintBackgrounds, true);
+  printer()->set_should_generate_page_images(true);
+
+  OnPrintPreview();
+
+  VerifyPreviewPageCount(1);
+
+  const MockPrinterPage* page = printer()->GetPrinterPage(0);
+  ASSERT_TRUE(page);
+  const Image& image = page->image();
+  EXPECT_EQ(image.size(), gfx::Size(612, 792));
+
+  // PrintRenderFrameHelperPreviewTest has some default margins. In addition,
+  // the default BODY margin of 8px is inserted when printing a selection.
+  // Although the page margins could be removed in this test, the BODY margins
+  // cannot be overridden. 8px doesn't even translate cleanly to points. So just
+  // look for some green at all, and verify that there's no red at all.
+
+  bool found_green = false;
+  for (int y = 0; y < 792; y++) {
+    for (int x = 0; x < 612; x++) {
+      auto pixel = image.pixel_at(x, y);
+      if (pixel == 0x00ff00) {
+        found_green = true;
+      } else {
+        // No red should be seen.
+        ASSERT_TRUE(pixel != 0xff0000);
+      }
+    }
+  }
+  EXPECT_TRUE(found_green);
+
+  OnClosePrintPreviewDialog();
+}
+
 #endif  // MOCK_PRINTER_SUPPORTS_PAGE_IMAGES
 
 // Tests that cancelling print preview works.
@@ -3266,7 +3327,7 @@ TEST_F(PrintRenderFrameHelperPreviewTest,
 TEST_F(PrintRenderFrameHelperPreviewTest, OnPrintPreviewUsingInvalidMediaSize) {
   LoadHTML(kPrintPreviewHTML);
 
-  print_settings().Set(kSettingMediaSize, base::Value::Dict());
+  print_settings().Set(kSettingMediaSize, base::DictValue());
 
   OnPrintPreview();
 
@@ -3465,7 +3526,7 @@ TEST_F(PrintRenderFrameHelperPreviewTest, IgnorePageSizeAndMargin) {
                        static_cast<int>(mojom::PrinterType::kLocal));
   print_settings().Set(kSettingShouldPrintBackgrounds, true);
 
-  base::Value::Dict custom_margins;
+  base::DictValue custom_margins;
   custom_margins.Set(kSettingMarginTop, 12);
   custom_margins.Set(kSettingMarginRight, 6);
   custom_margins.Set(kSettingMarginBottom, 12);
@@ -3522,7 +3583,7 @@ TEST_F(PrintRenderFrameHelperPreviewTest, LandscapeIgnorePageSizeAndMargin) {
                        static_cast<int>(mojom::PrinterType::kLocal));
   print_settings().Set(kSettingShouldPrintBackgrounds, true);
 
-  base::Value::Dict custom_margins;
+  base::DictValue custom_margins;
   // TODO(crbug.com/40280219): Would be neat to test with different vertical and
   // horizontal margins here.
   custom_margins.Set(kSettingMarginTop, 12);

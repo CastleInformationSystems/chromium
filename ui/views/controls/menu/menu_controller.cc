@@ -9,7 +9,9 @@
 #include <utility>
 
 #include "base/callback_list.h"
+#include "base/check.h"
 #include "base/containers/flat_set.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/functional/bind.h"
 #include "base/i18n/case_conversion.h"
 #include "base/i18n/rtl.h"
@@ -35,7 +37,7 @@
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/menu_button.h"
@@ -79,6 +81,10 @@
 #include "ui/ozone/public/ozone_platform.h"
 #endif
 
+#if BUILDFLAG(IS_MAC)
+#include "ui/base/cocoa/appkit_utils.h"
+#endif
+
 using ui::OSExchangeData;
 
 DEFINE_UI_CLASS_PROPERTY_TYPE(std::vector<views::ViewTracker>*)
@@ -98,6 +104,13 @@ DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(std::vector<views::ViewTracker>,
 
 #if BUILDFLAG(IS_MAC)
 bool AcceleratorShouldCancelMenu(const ui::Accelerator& accelerator) {
+  // Only trigger menu cancellation on key press, not on key release.
+  // This prevents menus from closing when users release modifier keys after
+  // opening the menu with a keyboard shortcut.
+  if (accelerator.key_state() == ui::Accelerator::KeyState::RELEASED) {
+    return false;
+  }
+
   // Since AcceleratorShouldCancelMenu() is called quite early in key
   // event handling, it is actually invoked for modifier keys themselves
   // changing. In that case, the key code reflects that the modifier key is
@@ -113,6 +126,7 @@ bool AcceleratorShouldCancelMenu(const ui::Accelerator& accelerator) {
   if (accelerator.key_code() == ui::VKEY_CONTROL ||
       accelerator.key_code() == ui::VKEY_MENU ||  // aka Alt
       accelerator.key_code() == ui::VKEY_COMMAND ||
+      accelerator.key_code() == ui::VKEY_RIGHT_COMMAND ||
       accelerator.key_code() == ui::VKEY_SHIFT) {
     return false;
   }
@@ -136,6 +150,16 @@ bool ShouldIgnoreScreenBoundsForMenus() {
   return !ui::OzonePlatform::GetInstance()
               ->GetPlatformProperties()
               .supports_global_screen_coordinates;
+#else
+  return false;
+#endif
+}
+
+bool PlatformSetsParentForNonTopLevelWindows() {
+#if BUILDFLAG(IS_OZONE)
+  return ui::OzonePlatform::GetInstance()
+      ->GetPlatformProperties()
+      .set_parent_for_non_top_level_windows;
 #else
   return false;
 #endif
@@ -338,7 +362,7 @@ static void RepostEventImpl(const ui::LocatedEvent* event,
   }
 
   gfx::Point screen_loc_pixels =
-      display::win::ScreenWin::DIPToScreenPoint(screen_loc);
+      display::win::GetScreenWin()->DIPToScreenPoint(screen_loc);
   HWND target_window = ::WindowFromPoint(screen_loc_pixels.ToPOINT());
   // If we don't find a native window for the HWND at the current location,
   // then attempt to find a native window from its parent if one exists.
@@ -586,7 +610,7 @@ void MenuController::Run(Widget* parent,
                          const gfx::Rect& anchor_bounds,
                          MenuAnchorPosition position,
                          ui::mojom::MenuSourceType source_type,
-                         bool context_menu,
+                         MenuType menu_type,
                          bool is_nested_drag,
                          gfx::NativeView native_view_for_gestures) {
   exit_type_ = ExitType::kNone;
@@ -671,7 +695,7 @@ void MenuController::Run(Widget* parent,
   // Reset current state.
   pending_state_ = State();
   state_ = State();
-  UpdateInitialLocation(anchor_bounds, position, context_menu);
+  UpdateInitialLocation(anchor_bounds, position, menu_type);
 
   if (views::PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard && to_select) {
     // If menu is opened via keyboard, set focus on first selectable menu item,
@@ -694,7 +718,7 @@ void MenuController::Run(Widget* parent,
     //  for more details.
     menu_open_mouse_loc_ =
         ConvertFromScreen(*to_select->GetRootMenuItem()->GetSubmenu(),
-                          display::Screen::GetScreen()->GetCursorScreenPoint());
+                          display::Screen::Get()->GetCursorScreenPoint());
   } else {
     // Set the selection, which opens the initial menu.
     SetSelection(root, SELECTION_OPEN_SUBMENU | SELECTION_UPDATE_IMMEDIATELY);
@@ -794,7 +818,8 @@ bool MenuController::IsReadonlyCombobox() const {
 }
 
 bool MenuController::IsContextMenu() const {
-  return state_.context_menu;
+  return state_.menu_type == MenuType::kContextMenu ||
+         state_.menu_type == MenuType::kMenuItemContextMenu;
 }
 
 void MenuController::SelectItemAndOpenSubmenu(MenuItemView* item) {
@@ -814,6 +839,17 @@ bool MenuController::OnMousePressed(SubmenuView* source,
   // We should either have no current_mouse_event_target_, or should have a
   // pressed state stored.
   DCHECK(!current_mouse_event_target_ || current_mouse_pressed_state_);
+
+#if BUILDFLAG(IS_MAC)
+  // Mac: If the app is inactive, the first click activates the app and keys a
+  // window (NSWindowDidBecomeKey). Our watcher closes menus on that focus
+  // change, which would dismiss the menu before mouse-release can execute the
+  // item. Fix: when inactive, ignore exactly one upcoming "become key"
+  // notification for this press.
+  if (!ui::IsActiveApplication() && menu_cocoa_watcher_) {
+    menu_cocoa_watcher_->SetIgnoreWindowKeyNotificationOnce();
+  }
+#endif
 
   // Find the root view to check. If any buttons were previously pressed, this
   // is the same root view we've been forwarding to. Otherwise, it's the root
@@ -934,11 +970,10 @@ void MenuController::OnMouseReleased(SubmenuView* source,
     return;
   }
 
-  // Mouse releases during DnD are handled differently by platforms. Most will
-  // consume the mouse release to end the DnD, which would subsequently trigger
-  // OnDragComplete. However, Wayland will send a spurious mouse release event
-  // before ending the DnD, which should be ignored by this menu.
-  if (drag_in_progress_) {
+  // The menu should ignore mouse release events and refrain from closing if a
+  // drag operation is in progress or has been recently canceled without
+  // immediate notification.
+  if (drag_in_progress_ || for_drop_) {
     return;
   }
 
@@ -1292,7 +1327,7 @@ int MenuController::OnDragUpdated(SubmenuView* source,
 void MenuController::OnDragExited(SubmenuView* source) {
   StartCancelAllTimer();
 
-  if (drop_target_) {
+  if (drop_target_tracker_.view()) {
     StopShowTimer();
     SetDropMenuItem(nullptr, MenuDelegate::DropPosition::kNone);
   }
@@ -1301,17 +1336,18 @@ void MenuController::OnDragExited(SubmenuView* source) {
 views::View::DropCallback MenuController::GetDropCallback(
     SubmenuView* source,
     const ui::DropTargetEvent& event) {
-  DCHECK(drop_target_);
+  MenuItemView* drop_target =
+      static_cast<MenuItemView*>(drop_target_tracker_.view());
+  DCHECK(drop_target);
 
   MenuItemView* item = state_.item;
   DCHECK(item);
 
   // If over an empty menu item, drop occurs on the parent.
-  if (IsViewClass<EmptyMenuMenuItem>(drop_target_)) {
-    drop_target_ = drop_target_->GetParentMenuItem();
+  if (IsViewClass<EmptyMenuMenuItem>(drop_target)) {
+    drop_target = drop_target->GetParentMenuItem();
+    drop_target_tracker_.SetView(drop_target);
   }
-
-  MenuItemView* drop_target = drop_target_;
   MenuDelegate::DropPosition drop_position = drop_position_;
 
   if (for_drop_) {
@@ -1372,7 +1408,7 @@ void MenuController::OnDragComplete(bool should_close) {
   // is not updated when the mouse button is released to end a drag. Therefore,
   // all subsequent mouse movements will be delivered as "MouseDragged" events.
   // Until this is fixed, the menu should be closed.
-#if BUILDFLAG(IS_OZONE_X11)
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
   should_close = true;
 #endif
 
@@ -1504,9 +1540,9 @@ ui::PostDispatchAction MenuController::OnWillDispatchKeyEvent(
 void MenuController::UpdateSubmenuSelection(SubmenuView* submenu) {
   if (submenu->IsShowing()) {
     HandleMouseLocation(
-        submenu, ConvertFromScreen(
-                     GetRootMenu(*submenu),
-                     display::Screen::GetScreen()->GetCursorScreenPoint()));
+        submenu,
+        ConvertFromScreen(GetRootMenu(*submenu),
+                          display::Screen::Get()->GetCursorScreenPoint()));
   }
 }
 
@@ -1514,7 +1550,12 @@ void MenuController::OnWidgetDestroying(Widget* widget) {
   DCHECK_EQ(owner_, widget);
   owner_->RemoveObserver(this);
   owner_ = nullptr;
-  native_view_for_gestures_ = nullptr;
+  native_view_for_gestures_ = gfx::NativeView();
+
+#if BUILDFLAG(IS_MAC)
+  menu_closure_animation_.reset();
+#endif
+
   // Exit menu to ensure that we are not holding on to resources when the
   // widget has been destroyed.
   ExitMenu();
@@ -1550,6 +1591,34 @@ void MenuController::OnMenuItemDestroying(MenuItemView* menu_item) {
   }
 #endif
   UnregisterAlertedItem(menu_item);
+
+  bool found_in_pending_state = false;
+  bool found_in_current_state = false;
+  int menu_stack_matches = 0;
+
+  if (pending_state_.item == menu_item) {
+    pending_state_.item = nullptr;
+    found_in_pending_state = true;
+  }
+  if (state_.item == menu_item) {
+    state_.item = nullptr;
+    found_in_current_state = true;
+  }
+
+  for (auto& menu_state_pair : menu_stack_) {
+    if (menu_state_pair.first.item == menu_item) {
+      menu_state_pair.first.item = nullptr;
+      menu_stack_matches++;
+    }
+  }
+
+  if (found_in_pending_state || found_in_current_state ||
+      menu_stack_matches > 0) {
+    // This indicates a lifecycle management issue - MenuItemView destroyed
+    // while still referenced by MenuController.
+    // Remove this DumpWithoutCrashing once we get enough information.
+    base::debug::DumpWithoutCrashing();
+  }
 }
 
 void MenuController::AnimationProgressed(const gfx::Animation* animation) {
@@ -1583,18 +1652,36 @@ void MenuController::SetSelection(MenuItemView* menu_item,
       pending_state_.submenu_open !=
           !!(selection_types & SELECTION_OPEN_SUBMENU);
 
+  auto this_ref = AsWeakPtr();
+
   if (pending_item_changed && pending_state_.item) {
     SetHotTrackedButton(nullptr);
   }
 
+  // SetHotTrackedButton does some accessibility stuff that could conceivably
+  // cause `this` to be deleted, so protect against that.
+  if (!this_ref) {
+    return;
+  }
+
   // Notify an accessibility focus event on all menu items except for the root.
-  bool ensure_focus_within_popup =
+  bool should_notify_selected_child_changed =
       menu_item && pending_item_changed &&
       (MenuDepth(menu_item) != 1 ||
        menu_item->GetType() != MenuItemView::Type::kSubMenu ||
        (menu_item->GetType() == MenuItemView::Type::kActionableSubMenu &&
         (selection_types & SELECTION_OPEN_SUBMENU) == 0));
-  if (ensure_focus_within_popup) {
+  bool should_set_popup_focus_override = should_notify_selected_child_changed;
+#if BUILDFLAG(IS_MAC)
+  // On macOS, avoid setting popup focus when the app is inactive.
+  // Selecting a menu item sets popup_focus (see
+  // ui/accessibility/platform/ax_platform_node.cc). If popup_focus remains set
+  // while NSApp is inactive, clicking a menu item can activate a node in the
+  // browser window that doesn't match popup_focus and trigger a DCHECK in
+  // ui/views/accessibility/view_ax_platform_node_delegate.cc.
+  should_set_popup_focus_override &= ui::IsActiveApplication();
+#endif
+  if (should_set_popup_focus_override) {
     // The selection event is now fired when the selected state is set on the
     // accessibility cache when the MenuItem is selected. Before firing the
     // selection event, ensure that focus appears to be within the popup. This
@@ -1603,7 +1690,13 @@ void MenuController::SetSelection(MenuItemView* menu_item,
     // the focus appears to be elsewhere.
     menu_item->GetViewAccessibility().SetPopupFocusOverride();
   }
-
+  // Possible fix for https:://crbug.com/443019015, in case menu_controller is
+  // getting deleted as a side effect of accessibility code above. The crash
+  // happens when accessibility has been turned on around the same time as
+  // opening the menu.
+  if (!this_ref) {
+    return;
+  }
   // Notify the old path it isn't selected.
   MenuDelegate* current_delegate =
       current_path.empty() ? nullptr : current_path.front()->GetDelegate();
@@ -1637,6 +1730,12 @@ void MenuController::SetSelection(MenuItemView* menu_item,
   pending_state_.item = menu_item;
   pending_state_.submenu_open = (selection_types & SELECTION_OPEN_SUBMENU) != 0;
 
+  // Possible fix for https:://crbug.com/443019015, in case `this` is getting
+  // deleted as a side effect of code above. From the crash dumps, it's pretty
+  // clear that both `cancel_all_timer_` and `this` have been deleted.
+  if (!this_ref) {
+    return;
+  }
   // Stop timers.
   StopCancelAllTimer();
   // Resets show timer only when pending menu item is changed.
@@ -1650,16 +1749,22 @@ void MenuController::SetSelection(MenuItemView* menu_item,
     StartShowTimer();
   }
 
-  if (ensure_focus_within_popup) {
+  if (should_notify_selected_child_changed) {
     // Notify an accessibility selected children changed event on the parent
     // submenu.
     if (menu_item->GetParentMenuItem() &&
         menu_item->GetParentMenuItem()->GetSubmenu()) {
-      menu_item->GetParentMenuItem()
-          ->GetSubmenu()
-          ->NotifyAccessibilityEventDeprecated(
-              ax::mojom::Event::kSelectedChildrenChanged,
-              /*send_native_event=*/true);
+      SubmenuView* submenu = menu_item->GetParentMenuItem()->GetSubmenu();
+      submenu->NotifyAccessibilityEventDeprecated(
+          ax::mojom::Event::kSelectedChildrenChanged,
+          /*send_native_event=*/true);
+
+      // Update the active descendant on the containing SubmenuView to point to
+      // the selected menu item, unless a hot button has focus (in which case
+      // the hot button is the active descendant).
+      if (!hot_button_) {
+        submenu->GetViewAccessibility().SetActiveDescendant(*menu_item);
+      }
     }
   }
 }
@@ -1886,33 +1991,26 @@ bool MenuController::OnKeyPressed(const ui::KeyEvent& event) {
       break;
 
 #if !BUILDFLAG(IS_MAC)
-    case ui::VKEY_APPS: {
-      Button* hot_view = GetFirstHotTrackedView(pending_state_.item);
-      if (hot_view) {
-        hot_view->ShowContextMenu(hot_view->GetKeyboardContextMenuLocation(),
-                                  ui::mojom::MenuSourceType::kKeyboard);
-      } else if (pending_state_.item->GetEnabled() &&
-                 pending_state_.item->GetRootMenuItem() !=
-                     pending_state_.item) {
-        // Show the context menu for the given menu item. We don't try to show
-        // the menu for the (boundless) root menu item. This can happen, e.g.,
-        // when the user hits the APPS key after opening the menu, when no item
-        // is selected, but showing a context menu for an implicitly-selected
-        // and invisible item doesn't make sense.
-        ShowContextMenu(pending_state_.item,
-                        pending_state_.item->GetKeyboardContextMenuLocation(),
-                        ui::mojom::MenuSourceType::kKeyboard);
-      }
+    case ui::VKEY_APPS:
+      ShowContextMenu();
       break;
-    }
 #endif
 
 #if BUILDFLAG(IS_WIN)
     // On Windows, pressing Alt and F10 keys should hide the menu to match the
     // OS behavior.
     case ui::VKEY_MENU:
-    case ui::VKEY_F10:
       Cancel(ExitType::kAll);
+      break;
+    // On Windows, the Shift+F10 shortcut is equivalent to ui::VKEY_APPS,
+    // and will open the context menu for the selected item or the focused
+    // control.
+    case ui::VKEY_F10:
+      if (event.IsShiftDown()) {
+        ShowContextMenu();
+      } else {
+        Cancel(ExitType::kAll);
+      }
       break;
 #endif
 
@@ -1922,11 +2020,28 @@ bool MenuController::OnKeyPressed(const ui::KeyEvent& event) {
   return handled_key_code;
 }
 
+void MenuController::ShowContextMenu() {
+  Button* hot_view = GetFirstHotTrackedView(pending_state_.item);
+  if (hot_view) {
+    hot_view->ShowContextMenu(hot_view->GetKeyboardContextMenuLocation(),
+                              ui::mojom::MenuSourceType::kKeyboard);
+  } else if (pending_state_.item->GetEnabled() &&
+             pending_state_.item->GetRootMenuItem() != pending_state_.item) {
+    // Show the context menu for the given menu item. We don't try to show
+    // the menu for the (boundless) root menu item. This can happen, e.g.,
+    // when the user hits the APPS key after opening the menu, when no item
+    // is selected, but showing a context menu for an implicitly-selected
+    // and invisible item doesn't make sense.
+    ShowContextMenu(pending_state_.item,
+                    pending_state_.item->GetKeyboardContextMenuLocation(),
+                    ui::mojom::MenuSourceType::kKeyboard);
+  }
+}
+
 MenuController::MenuController(bool for_drop,
                                internal::MenuControllerDelegate* delegate)
     : for_drop_(for_drop),
       result_(nullptr),
-      drop_target_(nullptr),
       active_mouse_view_tracker_(std::make_unique<ViewTracker>()),
       delegate_(delegate),
       alert_animation_(this) {
@@ -1966,16 +2081,15 @@ bool MenuController::SendAcceleratorToHotTrackedView(int event_flags) {
 
 void MenuController::UpdateInitialLocation(const gfx::Rect& anchor_bounds,
                                            MenuAnchorPosition position,
-                                           bool context_menu) {
-  pending_state_.context_menu = context_menu;
+                                           MenuType menu_type) {
+  pending_state_.menu_type = menu_type;
   pending_state_.initial_bounds = anchor_bounds;
   pending_state_.anchor = AdjustAnchorPositionForRtl(position);
 
   // Calculate the bounds of the monitor we'll show menus on. Do this once to
   // avoid repeated system queries for the info.
   const display::Display display =
-      display::Screen::GetScreen()->GetDisplayNearestPoint(
-          anchor_bounds.origin());
+      display::Screen::Get()->GetDisplayNearestPoint(anchor_bounds.origin());
   pending_state_.monitor_bounds = display.work_area();
 
   if (!pending_state_.monitor_bounds.Contains(anchor_bounds)) {
@@ -2081,8 +2195,8 @@ bool MenuController::ShowSiblingMenu(SubmenuView* source,
   }
 
   // TODO(oshima): Replace with views only API.
-  if (!owner_ || !display::Screen::GetScreen()->IsWindowUnderCursor(
-                     owner_->GetNativeWindow())) {
+  if (!owner_ ||
+      !display::Screen::Get()->IsWindowUnderCursor(owner_->GetNativeWindow())) {
     return false;
   }
 
@@ -2114,8 +2228,7 @@ bool MenuController::ShowSiblingMenu(SubmenuView* source,
 
   // It is currently not possible to show a submenu recursively in a bubble.
   DCHECK(!MenuItemView::IsBubble(anchor));
-  UpdateInitialLocation(button->GetBoundsInScreen(), anchor,
-                        state_.context_menu);
+  UpdateInitialLocation(button->GetBoundsInScreen(), anchor, state_.menu_type);
   alt_menu->PrepareForRun(
       has_mnemonics, source->GetMenuItem()->GetRootMenuItem()->show_mnemonics_);
   alt_menu->controller_ = AsWeakPtr();
@@ -2351,9 +2464,9 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
   // Anchor for calculated bounds. Can be alternatively used by a system
   // compositor for better positioning.
   ui::OwnedWindowAnchor anchor;
-  bool calculate_as_bubble_menu =
+  const bool calculate_as_bubble_menu =
       MenuItemView::IsBubble(state_.anchor) ||
-      (menu_config.use_bubble_border && menu_config.CornerRadiusForMenu(this));
+      menu_config.ShouldUseBubbleBorderForMenu(this);
   gfx::Rect bounds =
       calculate_as_bubble_menu
           ? CalculateBubbleMenuBounds(item, preferred_open_direction,
@@ -2385,12 +2498,27 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
       // (crbug.com/1414232) The item to be open is a submenu. Make sure
       // params.context is set.
       DCHECK(params.context);
-    } else if (state_.context_menu) {
+    } else if (IsContextMenu()) {
       if (!menu_stack_.empty()) {
         auto* last_menu_item = menu_stack_.back().first.item.get();
-        if (last_menu_item->SubmenuIsShowing()) {
+        if (state_.menu_type == MenuType::kContextMenu &&
+            last_menu_item->SubmenuIsShowing()) {
           params.context = last_menu_item->GetSubmenu()->GetWidget();
         } else {
+          // Do not hide submenus where the parent is the top-level menu; this
+          // fixes a case where context menus from empty bookmark folders can't
+          // be dismissed. See crbug.com/446647004. This issue will eventually
+          // cause a crash. See crbug.com/446633193.
+          if (state_.menu_type == MenuType::kMenuItemContextMenu &&
+              PlatformSetsParentForNonTopLevelWindows() &&
+              last_menu_item->SubmenuIsShowing() &&
+              last_menu_item->GetParentMenuItem()) {
+            // Before showing the new menu, ensure submenu of the last menu item
+            // is hidden on platforms like Linux Wayland where destroyed popup
+            // needs to be topmost. Without this, clicking on an item in the new
+            // menu leads to a crash.
+            last_menu_item->GetSubmenu()->Hide();
+          }
           params.context = last_menu_item->GetWidget();
         }
       } else {
@@ -2407,8 +2535,7 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
     // work correctly if the widget isn't shown.
     if (item->GetSubmenu()->GetWidget()) {
       const gfx::Point mouse_pos = ConvertFromScreen(
-          *item->submenu_,
-          display::Screen::GetScreen()->GetCursorScreenPoint());
+          *item->submenu_, display::Screen::Get()->GetCursorScreenPoint());
       MenuPart part_under_mouse = GetMenuPart(item->submenu_.get(), mouse_pos);
       if (part_under_mouse.type != MenuPartType::kNone) {
         menu_open_mouse_loc_ =
@@ -2465,7 +2592,9 @@ void MenuController::BuildPathsAndCalculateDiff(
     std::vector<MenuItemView*>* old_path,
     std::vector<MenuItemView*>* new_path,
     size_t* first_diff_at) {
-  DCHECK(old_path && new_path && first_diff_at);
+  DCHECK(old_path);
+  DCHECK(new_path);
+  DCHECK(first_diff_at);
   BuildMenuItemPath(old_item, old_path);
   BuildMenuItemPath(new_item, new_path);
 
@@ -2731,7 +2860,6 @@ gfx::Rect MenuController::CalculateBubbleMenuBounds(
   int y = 0;
   const gfx::Rect& monitor_bounds = state_.monitor_bounds;
   const MenuConfig& menu_config = MenuConfig::instance();
-  const int corner_radius = menu_config.CornerRadiusForMenu(this);
 
   if (!is_child_menu) {
     // This is a top-level menu, position it relative to the anchor bounds.
@@ -2742,20 +2870,25 @@ gfx::Rect MenuController::CalculateBubbleMenuBounds(
     if (!monitor_bounds.IsEmpty()) {
       int max_width = monitor_bounds.width() + border_insets.width();
       int max_height = monitor_bounds.height() + border_insets.height();
-      if (!state_.context_menu) {
+      if (!IsContextMenu()) {
         // In case of bubbles, the maximum width is limited by the space
         // between the display corner and the target area + the tip size.
         const bool is_bubble_menu =
-            menu_config.use_bubble_border && corner_radius;
+            menu_config.ShouldUseBubbleBorderForMenu(this);
         if (is_anchored_bubble || is_bubble_menu ||
             item->actual_menu_position() == MenuPosition::kAboveBounds) {
           // menu_size is expected to include not just the content size
           // but also the (border and shadow) insets, which can go offscreen.
-          max_height =
+          // When anchor_bounds is above or below monitor_bounds, max_height
+          // calculation will be larger than monitor+insets. To prevent
+          // std::clamp crashing due to y_max < y_min, std::min with current
+          // max_height.
+          max_height = std::min(
+              max_height,
               std::max(anchor_bounds.y() - monitor_bounds.y(),
                        monitor_bounds.bottom() - anchor_bounds.bottom()) -
-              (is_bubble_menu ? 0 : menu_config.touchable_anchor_offset) +
-              border_insets.height();
+                  (is_bubble_menu ? 0 : menu_config.touchable_anchor_offset) +
+                  border_insets.height());
         }
       }
       // The menu should always have a non-empty available area.
@@ -2892,8 +3025,6 @@ gfx::Rect MenuController::CalculateBubbleMenuBounds(
     const int y_min = monitor_bounds.y() - border_insets.top();
     const int y_max =
         monitor_bounds.bottom() - menu_size.height() + border_insets.bottom();
-    DCHECK_LE(x_min, x_max);
-    DCHECK_LE(y_min, y_max);
     x = std::clamp(x, x_min, x_max);
     y = std::clamp(y, y_min, y_max);
   } else {
@@ -2946,6 +3077,8 @@ gfx::Rect MenuController::CalculateBubbleMenuBounds(
     // out the border and shadow at the top and bottom.
     menu_size.set_height(std::min(
         menu_size.height(), monitor_bounds.height() + border_insets.height()));
+
+    const int corner_radius = menu_config.CornerRadiusForMenu(this);
     y = anchor_bounds.y() - border_insets.top() -
         (use_ash_system_ui_layout_
              ? menu_config.vertical_touchable_menu_item_padding
@@ -3193,12 +3326,19 @@ void MenuController::SelectByChar(char16_t character) {
   char16_t char_array[] = {character, 0};
   char16_t key = base::i18n::ToLower(char_array)[0];
   MenuItemView* item = pending_state_.item;
+  if (!item) {
+    return;
+  }
   if (!item->SubmenuIsShowing()) {
     item = item->GetParentMenuItem();
   }
   DCHECK(item);
   DCHECK(item->HasSubmenu());
   DCHECK(item->GetSubmenu());
+
+  if (!item) {
+    return;
+  }
   if (item->GetSubmenu()->GetMenuItems().empty()) {
     return;
   }
@@ -3238,7 +3378,7 @@ void MenuController::RepostEventAndCancel(SubmenuView* source,
       gfx::NativeView native_view = source->GetWidget()->GetNativeView();
       gfx::NativeWindow window =
           native_view
-              ? display::Screen::GetScreen()->GetWindowAtScreenPoint(screen_loc)
+              ? display::Screen::Get()->GetWindowAtScreenPoint(screen_loc)
               : nullptr;
 
       state_.item->GetRootMenuItem()->GetSubmenu()->ReleaseCapture();
@@ -3289,19 +3429,21 @@ void MenuController::RepostEventAndCancel(SubmenuView* source,
 
 void MenuController::SetDropMenuItem(MenuItemView* new_target,
                                      MenuDelegate::DropPosition new_position) {
-  if (new_target == drop_target_ && new_position == drop_position_) {
+  MenuItemView* drop_target =
+      static_cast<MenuItemView*>(drop_target_tracker_.view());
+  if (new_target == drop_target && new_position == drop_position_) {
     return;
   }
 
-  if (drop_target_) {
-    drop_target_->GetParentMenuItem()->GetSubmenu()->SetDropMenuItem(
+  if (drop_target) {
+    drop_target->GetParentMenuItem()->GetSubmenu()->SetDropMenuItem(
         nullptr, MenuDelegate::DropPosition::kNone);
   }
-  drop_target_ = new_target;
+  drop_target_tracker_.SetView(new_target);
   drop_position_ = new_position;
-  if (drop_target_) {
-    drop_target_->GetParentMenuItem()->GetSubmenu()->SetDropMenuItem(
-        drop_target_, drop_position_);
+  if (new_target) {
+    new_target->GetParentMenuItem()->GetSubmenu()->SetDropMenuItem(
+        new_target, drop_position_);
   }
 }
 
@@ -3606,8 +3748,26 @@ void MenuController::SetHotTrackedButton(Button* new_hot_button) {
   if (hot_button_) {
     hot_button_->GetViewAccessibility().SetPopupFocusOverride();
     hot_button_->SetHotTracked(true);
-    hot_button_->NotifyAccessibilityEventDeprecated(
-        ax::mojom::Event::kSelection, true);
+
+    // Update the active descendant on the containing SubmenuView to point to
+    // the hot button. This informs assistive technologies which element is
+    // currently active within the menu.
+    if (pending_state_.item && pending_state_.item->GetParentMenuItem()) {
+      if (SubmenuView* submenu =
+              pending_state_.item->GetParentMenuItem()->GetSubmenu()) {
+        submenu->GetViewAccessibility().SetActiveDescendant(*hot_button_);
+      }
+    }
+  } else {
+    // When clearing the hot button, restore active descendant to the selected
+    // menu item if one exists.
+    if (pending_state_.item && pending_state_.item->GetParentMenuItem()) {
+      if (SubmenuView* submenu =
+              pending_state_.item->GetParentMenuItem()->GetSubmenu()) {
+        submenu->GetViewAccessibility().SetActiveDescendant(
+            *pending_state_.item);
+      }
+    }
   }
 }
 
@@ -3665,7 +3825,7 @@ void MenuController::SetAnchorParametersForItem(MenuItemView* item,
         ui::OwnedWindowConstraintAdjustment::kAdjustmentResizeX |
         ui::OwnedWindowConstraintAdjustment::kAdjustmentRezizeY;
   } else {
-    if (state_.context_menu) {
+    if (IsContextMenu()) {
       anchor->anchor_position = ui::OwnedWindowAnchorPosition::kBottomLeft;
       anchor->anchor_gravity = ui::OwnedWindowAnchorGravity::kBottomRight;
       anchor->constraint_adjustment =

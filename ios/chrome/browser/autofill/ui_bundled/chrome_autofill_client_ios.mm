@@ -19,15 +19,19 @@
 #import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
+#import "components/application_locale_storage/application_locale_storage.h"
+#import "components/autofill/core/browser/autofill_server_prediction.h"
 #import "components/autofill/core/browser/crowdsourcing/votes_uploader.h"
+#import "components/autofill/core/browser/data_manager/valuables/valuables_data_manager.h"
 #import "components/autofill/core/browser/form_import/addresses/autofill_save_update_address_profile_delegate_ios.h"
 #import "components/autofill/core/browser/form_import/form_data_importer.h"
-#import "components/autofill/core/browser/integrators/autofill_plus_address_delegate.h"
+#import "components/autofill/core/browser/integrators/plus_addresses/autofill_plus_address_delegate.h"
 #import "components/autofill/core/browser/logging/log_manager.h"
 #import "components/autofill/core/browser/logging/log_router.h"
 #import "components/autofill/core/browser/payments/payments_network_interface.h"
 #import "components/autofill/core/browser/single_field_fillers/single_field_fill_router.h"
 #import "components/autofill/core/browser/suggestions/suggestion_type.h"
+#import "components/autofill/core/browser/webdata/account_settings/account_setting_service.h"
 #import "components/autofill/core/common/autofill_features.h"
 #import "components/autofill/core/common/autofill_prefs.h"
 #import "components/autofill/ios/browser/autofill_client_ios.h"
@@ -36,29 +40,38 @@
 #import "components/infobars/core/infobar.h"
 #import "components/infobars/core/infobar_manager.h"
 #import "components/keyed_service/core/service_access_type.h"
+#import "components/optimization_guide/core/model_execution/remote_model_executor.h"
 #import "components/optimization_guide/machine_learning_tflite_buildflags.h"
-#import "components/password_manager/core/browser/features/password_features.h"
+#import "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #import "components/password_manager/core/browser/form_parsing/form_data_parser.h"
 #import "components/password_manager/core/browser/password_form.h"
 #import "components/password_manager/core/common/password_manager_pref_names.h"
-#import "components/plus_addresses/plus_address_service.h"
+#import "components/plus_addresses/core/browser/plus_address_service.h"
 #import "components/security_state/ios/security_state_utils.h"
 #import "components/sync/service/sync_service.h"
 #import "components/translate/core/browser/translate_manager.h"
 #import "components/ukm/ios/ukm_url_recorder.h"
-#import "components/variations/service/variations_service.h"
+#import "ios/chrome/browser/autofill/autofill_ai/public/save_entity_params.h"
 #import "ios/chrome/browser/autofill/model/address_normalizer_factory.h"
 #import "ios/chrome/browser/autofill/model/autocomplete_history_manager_factory.h"
+#import "ios/chrome/browser/autofill/model/autofill_ai_save_entity_infobar_delegate_ios.h"
+#import "ios/chrome/browser/autofill/model/autofill_ai_util.h"
 #import "ios/chrome/browser/autofill/model/autofill_log_router_factory.h"
 #import "ios/chrome/browser/autofill/model/bottom_sheet/autofill_bottom_sheet_tab_helper.h"
+#import "ios/chrome/browser/autofill/model/ios_autofill_ai_model_cache_factory.h"
+#import "ios/chrome/browser/autofill/model/ios_autofill_ai_model_executor_factory.h"
+#import "ios/chrome/browser/autofill/model/ios_autofill_entity_data_manager_factory.h"
 #import "ios/chrome/browser/autofill/model/personal_data_manager_factory.h"
 #import "ios/chrome/browser/autofill/model/strike_database_factory.h"
 #import "ios/chrome/browser/autofill/ui_bundled/scoped_autofill_payment_reauth_module_override.h"
-#import "ios/chrome/browser/device_reauth/ios_device_authenticator.h"
-#import "ios/chrome/browser/device_reauth/ios_device_authenticator_factory.h"
+#import "ios/chrome/browser/device_reauth/model/ios_device_authenticator.h"
+#import "ios/chrome/browser/device_reauth/model/ios_device_authenticator_factory.h"
 #import "ios/chrome/browser/history/model/history_service_factory.h"
 #import "ios/chrome/browser/infobars/model/infobar_ios.h"
 #import "ios/chrome/browser/infobars/model/infobar_utils.h"
+#import "ios/chrome/browser/metrics/model/google_groups_manager_factory.h"
+#import "ios/chrome/browser/optimization_guide/model/optimization_guide_service.h"
+#import "ios/chrome/browser/optimization_guide/model/optimization_guide_service_factory.h"
 #import "ios/chrome/browser/passwords/model/password_tab_helper.h"
 #import "ios/chrome/browser/plus_addresses/model/plus_address_service_factory.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
@@ -76,18 +89,18 @@
 #import "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 
 #if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+#import "ios/chrome/browser/autofill/model/ios_autofill_field_classification_model_handler_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_password_field_classification_model_handler_factory.h"
 #endif
 
 namespace autofill {
 
 ChromeAutofillClientIOS::ChromeAutofillClientIOS(
-    FromWebStateImpl from_web_state_impl,
     ProfileIOS* profile,
     web::WebState* web_state,
     infobars::InfoBarManager* infobar_manager,
     id<AutofillClientIOSBridge, AutofillDriverIOSBridge> bridge)
-    : AutofillClientIOS(from_web_state_impl, web_state, bridge),
+    : AutofillClientIOS(web_state, bridge),
       pref_service_(profile->GetPrefs()),
       sync_service_(SyncServiceFactory::GetForProfile(profile)),
       personal_data_manager_(PersonalDataManagerFactory::GetForProfile(
@@ -98,9 +111,37 @@ ChromeAutofillClientIOS::ChromeAutofillClientIOS(
       bridge_(bridge),
       identity_manager_(
           IdentityManagerFactory::GetForProfile(profile->GetOriginalProfile())),
+      form_data_importer_(std::make_unique<FormDataImporter>(
+          this,
+          ios::HistoryServiceFactory::GetForProfile(
+              profile_,
+              ServiceAccessType::EXPLICIT_ACCESS))),
       infobar_manager_(infobar_manager),
       log_router_(AutofillLogRouterFactory::GetForProfile(profile_)),
-      ablation_study_(GetApplicationContext()->GetLocalState()) {}
+      ablation_study_(GetApplicationContext()->GetLocalState()) {
+  if (base::FeatureList::IsEnabled(features::kAutofillAiWithDataSchema)) {
+    autofill_ai_manager_ = std::make_unique<AutofillAiManager>(
+        this, autofill::StrikeDatabaseFactory::GetForProfile(profile));
+  }
+  // TODO(crbug.com/449708427): Remove once `AccountInfo` supports full_name on
+  // IOS.
+  if (personal_data_manager_) {
+    AuthenticationService* authenticationService =
+        AuthenticationServiceFactory::GetForProfile(profile);
+    if (authenticationService) {
+      id<SystemIdentity> identity = authenticationService->GetPrimaryIdentity(
+          signin::ConsentLevel::kSignin);
+      // Tries to create kAccountNameEmail profile using the current primary
+      // account data.
+      if (identity) {
+        personal_data_manager_->address_data_manager()
+            .MaybeCreateAccountNameEmailProfile(
+                base::SysNSStringToUTF8(identity.userFullName),
+                base::SysNSStringToUTF8(identity.userEmail));
+      }
+    }
+  }
+}
 
 ChromeAutofillClientIOS::~ChromeAutofillClientIOS() {
   HideAutofillSuggestions(SuggestionHidingReason::kTabGone);
@@ -116,7 +157,7 @@ base::WeakPtr<autofill::AutofillClient> ChromeAutofillClientIOS::GetWeakPtr() {
 }
 
 const std::string& ChromeAutofillClientIOS::GetAppLocale() const {
-  return GetApplicationContext()->GetApplicationLocale();
+  return GetApplicationContext()->GetApplicationLocaleStorage()->Get();
 }
 
 version_info::Channel ChromeAutofillClientIOS::GetChannel() const {
@@ -151,20 +192,33 @@ PersonalDataManager& ChromeAutofillClientIOS::GetPersonalDataManager() {
   return CHECK_DEREF(personal_data_manager_.get());
 }
 
+ValuablesDataManager* ChromeAutofillClientIOS::GetValuablesDataManager() {
+  return nullptr;
+}
+
 EntityDataManager* ChromeAutofillClientIOS::GetEntityDataManager() {
+  return IOSAutofillEntityDataManagerFactory::GetForProfile(profile_);
+}
+
+FieldClassificationModelHandler*
+ChromeAutofillClientIOS::GetAutofillFieldClassificationModelHandler() {
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+  if (base::FeatureList::IsEnabled(features::kAutofillModelPredictions)) {
+    return IOSAutofillFieldClassificationModelHandlerFactory::GetForProfile(
+        profile_);
+  }
+#endif
   return nullptr;
 }
 
 FieldClassificationModelHandler*
 ChromeAutofillClientIOS::GetPasswordManagerFieldClassificationModelHandler() {
 #if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
-  if (base::FeatureList::IsEnabled(
-          password_manager::features::kPasswordFormClientsideClassifier)) {
-    return IOSPasswordFieldClassificationModelHandlerFactory::GetForProfile(
-        profile_);
-  }
-#endif
+  return IOSPasswordFieldClassificationModelHandlerFactory::GetForProfile(
+      profile_);
+#else
   return nullptr;
+#endif
 }
 
 SingleFieldFillRouter& ChromeAutofillClientIOS::GetSingleFieldFillRouter() {
@@ -174,6 +228,54 @@ SingleFieldFillRouter& ChromeAutofillClientIOS::GetSingleFieldFillRouter() {
 AutocompleteHistoryManager*
 ChromeAutofillClientIOS::GetAutocompleteHistoryManager() {
   return autocomplete_history_manager_;
+}
+
+void ChromeAutofillClientIOS::GetAiPageContent(
+    GetAiPageContentCallback callback) {
+  // Cancel any ongoing page context operation.
+  if (page_context_wrapper_) {
+    page_context_wrapper_ = nil;
+  }
+
+  base::OnceCallback<void(PageContextWrapperCallbackResponse)>
+      page_context_completion_callback = base::BindOnce(
+          [](GetAiPageContentCallback inner_callback,
+             PageContextWrapperCallbackResponse response) {
+            if (!response.has_value()) {
+              std::move(inner_callback).Run(std::nullopt);
+              return;
+            }
+
+            std::move(inner_callback)
+                .Run((*response)->annotated_page_content());
+          },
+          std::move(callback));
+
+  // Populate the PageContext proto and then execute the query.
+  page_context_wrapper_ = [[PageContextWrapper alloc]
+        initWithWebState:web_state()
+      completionCallback:std::move(page_context_completion_callback)];
+  [page_context_wrapper_ setShouldGetAnnotatedPageContent:YES];
+  [page_context_wrapper_ setShouldGetSnapshot:NO];
+  [page_context_wrapper_ setShouldGetFullPagePDF:NO];
+  [page_context_wrapper_ populatePageContextFieldsAsync];
+}
+
+AutofillAiManager* ChromeAutofillClientIOS::GetAutofillAiManager() {
+  return autofill_ai_manager_.get();
+}
+
+AutofillAiModelCache* ChromeAutofillClientIOS::GetAutofillAiModelCache() {
+  return IOSAutofillAiModelCacheFactory::GetForProfile(profile_);
+}
+
+AutofillAiModelExecutor* ChromeAutofillClientIOS::GetAutofillAiModelExecutor() {
+  return IOSAutofillAiModelExecutorFactory::GetForProfile(profile_);
+}
+
+optimization_guide::RemoteModelExecutor*
+ChromeAutofillClientIOS::GetRemoteModelExecutor() {
+  return OptimizationGuideServiceFactory::GetForProfile(profile_);
 }
 
 PrefService* ChromeAutofillClientIOS::GetPrefs() {
@@ -199,13 +301,13 @@ const signin::IdentityManager* ChromeAutofillClientIOS::GetIdentityManager()
 }
 
 FormDataImporter* ChromeAutofillClientIOS::GetFormDataImporter() {
-  if (!form_data_importer_) {
-    form_data_importer_ = std::make_unique<FormDataImporter>(
-        this, ios::HistoryServiceFactory::GetForProfile(
-                  profile_, ServiceAccessType::EXPLICIT_ACCESS));
-  }
-
   return form_data_importer_.get();
+}
+
+const GoogleGroupsManager* ChromeAutofillClientIOS::GetGoogleGroupsManager()
+    const {
+  return GoogleGroupsManagerFactory::GetForProfile(
+      profile_->GetOriginalProfile());
 }
 
 payments::IOSChromePaymentsAutofillClient*
@@ -213,7 +315,7 @@ ChromeAutofillClientIOS::GetPaymentsAutofillClient() {
   return &payments_autofill_client_;
 }
 
-StrikeDatabase* ChromeAutofillClientIOS::GetStrikeDatabase() {
+strike_database::StrikeDatabase* ChromeAutofillClientIOS::GetStrikeDatabase() {
   return StrikeDatabaseFactory::GetForProfile(profile_->GetOriginalProfile());
 }
 
@@ -263,14 +365,7 @@ translate::TranslateDriver* ChromeAutofillClientIOS::GetTranslateDriver() {
 
 GeoIpCountryCode ChromeAutofillClientIOS::GetVariationConfigCountryCode()
     const {
-  variations::VariationsService* variation_service =
-      GetApplicationContext()->GetVariationsService();
-  // Retrieves the country code from variation service and converts it to upper
-  // case.
-  return GeoIpCountryCode(
-      variation_service
-          ? base::ToUpperASCII(variation_service->GetLatestCountry())
-          : std::string());
+  return GeoIpCountryCode(autofill::GetCountryCodeFromVariations());
 }
 
 void ChromeAutofillClientIOS::ShowAutofillSettings(
@@ -281,7 +376,7 @@ void ChromeAutofillClientIOS::ShowAutofillSettings(
 void ChromeAutofillClientIOS::ConfirmSaveAddressProfile(
     const AutofillProfile& profile,
     const AutofillProfile* original_profile,
-    bool is_migration_to_account,
+    SaveAddressBubbleType save_address_bubble_type,
     AddressProfileSavePromptCallback callback) {
   for (infobars::InfoBar* infobar : infobar_manager_->infobars()) {
     AutofillSaveUpdateAddressProfileDelegateIOS* existing_delegate =
@@ -311,7 +406,8 @@ void ChromeAutofillClientIOS::ConfirmSaveAddressProfile(
 
   auto delegate = std::make_unique<AutofillSaveUpdateAddressProfileDelegateIOS>(
       profile, original_profile, GetUserEmail(), GetAppLocale(),
-      is_migration_to_account, std::move(callback));
+      save_address_bubble_type == SaveAddressBubbleType::kMigrateToAccount,
+      std::move(callback));
 
   infobar_manager_->AddInfoBar(std::make_unique<InfoBarIOS>(
       InfobarType::kInfobarTypeSaveAutofillAddressProfile,
@@ -337,15 +433,6 @@ AutofillPlusAddressDelegate* ChromeAutofillClientIOS::GetPlusAddressDelegate() {
   return PlusAddressServiceFactory::GetForProfile(profile_);
 }
 
-void ChromeAutofillClientIOS::OfferPlusAddressCreation(
-    const url::Origin& main_frame_origin,
-    bool is_manual_fallback,
-    PlusAddressCallback callback) {
-  AutofillBottomSheetTabHelper* bottomSheetTabHelper =
-      AutofillBottomSheetTabHelper::FromWebState(web_state());
-  bottomSheetTabHelper->ShowPlusAddressesBottomSheet(std::move(callback));
-}
-
 void ChromeAutofillClientIOS::UpdateAutofillDataListValues(
     base::span<const autofill::SelectOption> datalist) {
   // No op. ios/web_view does not support display datalist.
@@ -357,15 +444,17 @@ void ChromeAutofillClientIOS::HideAutofillSuggestions(
 }
 
 bool ChromeAutofillClientIOS::IsAutofillEnabled() const {
-  return IsAutofillProfileEnabled() || IsAutofillPaymentMethodsEnabled();
+  return IsAutofillProfileEnabled() ||
+         AutofillClient::GetPaymentsAutofillClient()
+             ->IsAutofillPaymentMethodsEnabled();
 }
 
 bool ChromeAutofillClientIOS::IsAutofillProfileEnabled() const {
   return prefs::IsAutofillProfileEnabled(GetPrefs());
 }
 
-bool ChromeAutofillClientIOS::IsAutofillPaymentMethodsEnabled() const {
-  return prefs::IsAutofillPaymentMethodsEnabled(GetPrefs());
+bool ChromeAutofillClientIOS::IsWalletPublicPassStorageEnabled() const {
+  return autofill::IsWalletPublicPassStorageEnabled(profile_);
 }
 
 bool ChromeAutofillClientIOS::IsAutocompleteEnabled() const {
@@ -377,18 +466,9 @@ bool ChromeAutofillClientIOS::IsPasswordManagerEnabled() const {
       password_manager::prefs::kCredentialsEnableService);
 }
 
-void ChromeAutofillClientIOS::DidFillForm(AutofillTriggerSource trigger_source,
-                                          bool is_refill) {}
-
 bool ChromeAutofillClientIOS::IsContextSecure() const {
-  return IsContextSecureForWebState(web_state());
-}
-
-FormInteractionsFlowId
-ChromeAutofillClientIOS::GetCurrentFormInteractionsFlowId() {
-  // Currently not in use here. See `ChromeAutofillClient` for a proper
-  // implementation.
-  return {};
+  return consider_as_secure_for_testing_ ||
+         IsContextSecureForWebState(web_state());
 }
 
 LogManager* ChromeAutofillClientIOS::GetCurrentLogManager() {
@@ -415,13 +495,13 @@ bool ChromeAutofillClientIOS::IsLastQueriedField(FieldGlobalId field_id) {
 }
 
 bool ChromeAutofillClientIOS::ShouldFormatForLargeKeyboardAccessory() const {
-  return IsKeyboardAccessoryUpgradeEnabled();
+  return YES;
 }
 
 std::unique_ptr<device_reauth::DeviceAuthenticator>
-ChromeAutofillClientIOS::GetDeviceAuthenticator() {
+ChromeAutofillClientIOS::GetDeviceAuthenticator(std::string histogram) {
   device_reauth::DeviceAuthParams params(
-      base::Seconds(60), device_reauth::DeviceAuthSource::kAutofill);
+      base::Seconds(60), device_reauth::DeviceAuthSource::kAutofill, std::move(histogram));
   id<ReauthenticationProtocol> reauthModule =
       ScopedAutofillPaymentReauthModuleOverride::Get();
   if (!reauthModule) {
@@ -446,7 +526,7 @@ PasswordFormClassification ChromeAutofillClientIOS::ClassifyAsPasswordForm(
     AutofillManager& manager,
     FormGlobalId form_id,
     FieldGlobalId field_id) const {
-  FormStructure* form_structure = manager.FindCachedFormById(form_id);
+  const FormStructure* form_structure = manager.FindCachedFormById(form_id);
   if (!form_structure) {
     return {};
   }
@@ -516,6 +596,71 @@ void ChromeAutofillClientIOS::RemoveAutofillSaveCardInfoBar() {
   if (save_card_infobar != infobar_manager_->infobars().cend()) {
     infobar_manager_->RemoveInfoBar(*save_card_infobar);
   }
+}
+
+void ChromeAutofillClientIOS::ShowEntityImportBubble(
+    EntityInstance new_entity,
+    std::optional<EntityInstance> old_entity,
+    bool save_is_synchronous,
+    EntityImportPromptResultCallback prompt_result_callback) {
+  // Enhanced Autofill is only available to signed-in users.
+  std::optional<std::u16string> user_email = GetUserEmail();
+  if (!user_email.has_value()) {
+    std::move(prompt_result_callback).Run(AutofillAiBubbleResult::kUnknown);
+    return;
+  }
+
+  // Remove any existing infobars of the same type.
+  CloseEntityImportBubble();
+
+  SaveEntityParams params(std::move(new_entity), std::move(old_entity),
+                          std::move(user_email.value()),
+                          std::move(prompt_result_callback));
+
+  auto delegate = std::make_unique<AutofillAiSaveEntityInfoBarDelegateIOS>(
+      std::move(params),
+      base::BindOnce(&ChromeAutofillClientIOS::ShowAutofillAiSaveUpdateUI,
+                     weak_ptr_factory_.GetWeakPtr()));
+
+  infobar_manager_->AddInfoBar(std::make_unique<InfoBarIOS>(
+      InfobarType::kInfobarTypeAutofillAiSaveEntity, std::move(delegate)));
+}
+
+void ChromeAutofillClientIOS::CloseEntityImportBubble() {
+  const auto existing_infobar = std::ranges::find(
+      infobar_manager_->infobars(),
+      infobars::InfoBarDelegate::AUTOFILL_AI_SAVE_ENTITY_INFOBAR_DELEGATE_IOS,
+      &infobars::InfoBar::GetIdentifier);
+
+  if (existing_infobar != infobar_manager_->infobars().cend()) {
+    infobar_manager_->RemoveInfoBar(*existing_infobar);
+  }
+}
+
+AutofillAiSaveEntityInfoBarDelegateIOS*
+ChromeAutofillClientIOS::GetAutofillAiSaveEntityInfoBarDelegateIOS() {
+  const auto existing_infobar = std::ranges::find(
+      infobar_manager_->infobars(),
+      infobars::InfoBarDelegate::AUTOFILL_AI_SAVE_ENTITY_INFOBAR_DELEGATE_IOS,
+      &infobars::InfoBar::GetIdentifier);
+
+  if (existing_infobar != infobar_manager_->infobars().cend()) {
+    return static_cast<AutofillAiSaveEntityInfoBarDelegateIOS*>(
+        (*existing_infobar)->delegate());
+  } else {
+    return nullptr;
+  }
+}
+
+void ChromeAutofillClientIOS::ShowAutofillAiSaveUpdateUI() {
+  AutofillAiSaveEntityInfoBarDelegateIOS* delegate =
+      GetAutofillAiSaveEntityInfoBarDelegateIOS();
+  if (!delegate) {
+    return;
+  }
+
+  autofill::SaveEntityParams params = delegate->ExtractParams();
+  [commands_handler_ showSaveEntityDialog:std::move(params)];
 }
 
 }  // namespace autofill

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/byte_count.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
@@ -104,7 +105,7 @@ enum class LinkFollowingPolicy {
 };
 
 GURL AppendUrlSeparator(const GURL& url) {
-  std::string new_path = url.path() + '/';
+  std::string new_path = url.GetPath() + '/';
   GURL::Replacements replacements;
   replacements.SetPathStr(new_path);
   return url.ReplaceComponents(replacements);
@@ -282,7 +283,8 @@ class FileURLDirectoryLoader
 #endif
       pending_data_.append(net::GetDirectoryListingEntry(
           filename.LossyDisplayName(), raw_bytes, data.info.IsDirectory(),
-          data.info.GetSize(), data.info.GetLastModifiedTime()));
+          base::ByteCount(data.info.GetSize()),
+          data.info.GetLastModifiedTime()));
     }
 
     MaybeTransferPendingData();
@@ -616,7 +618,8 @@ class FileURLLoader : public network::mojom::URLLoader {
     }
 
     auto file_data_source = std::make_unique<mojo::FileDataSource>(
-        base::File(path, base::File::FLAG_OPEN | base::File::FLAG_READ));
+        base::File(path, base::File::FLAG_OPEN | base::File::FLAG_READ |
+                             base::File::FLAG_WIN_SHARE_DELETE));
 
     std::vector<char> initial_read_buffer(net::kMaxBytesToSniff);
     auto read_result =
@@ -702,24 +705,30 @@ class FileURLLoader : public network::mojom::URLLoader {
       total_bytes_to_send -= actually_written_bytes;
     }
 
-    if (!net::GetMimeTypeFromFile(full_path, &head->mime_type)) {
-      std::string new_type;
-      net::SniffMimeType(
-          std::string_view(initial_read_buffer.data(), read_result.bytes_read),
-          request.url, head->mime_type,
-          GetContentClient()->browser()->ForceSniffingFileUrlsForHtml()
-              ? net::ForceSniffFileUrlsForHtml::kEnabled
-              : net::ForceSniffFileUrlsForHtml::kDisabled,
-          &new_type);
-      head->mime_type.assign(new_type);
-      head->did_mime_sniff = true;
-    }
-    if (!head->headers) {
+    if (head->headers) {
+      head->headers->GetMimeTypeAndCharset(&head->mime_type, &head->charset);
+    } else {
       head->headers =
           base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
     }
-    head->headers->AddHeader(net::HttpRequestHeaders::kContentType,
-                             head->mime_type);
+
+    // If the mime type is still empty, try to sniff it from the file contents.
+    if (head->mime_type.empty()) {
+      if (!net::GetMimeTypeFromFile(full_path, &head->mime_type)) {
+        net::SniffMimeType(
+            std::string_view(initial_read_buffer.data(),
+                             read_result.bytes_read),
+            request.url, /*type_hint=*/std::string(),
+            GetContentClient()->browser()->ForceSniffingFileUrlsForHtml()
+                ? net::ForceSniffFileUrlsForHtml::kEnabled
+                : net::ForceSniffFileUrlsForHtml::kDisabled,
+            &head->mime_type);
+        head->did_mime_sniff = true;
+      }
+      head->headers->AddHeader(net::HttpRequestHeaders::kContentType,
+                               head->mime_type);
+    }
+
     // We add a Last-Modified header to file responses so that our
     // implementation of document.lastModified can access it (crbug.com/875299).
     head->headers->AddHeader(net::HttpResponseHeaders::kLastModified,

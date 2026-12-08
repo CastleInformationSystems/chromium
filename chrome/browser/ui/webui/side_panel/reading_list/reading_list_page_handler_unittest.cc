@@ -19,6 +19,7 @@
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/browser_with_test_window_test.h"
 #include "chrome/test/base/test_browser_window.h"
+#include "chrome/test/base/ui_test_utils.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/reading_list/core/reading_list_model.h"
 #include "components/reading_list/core/reading_list_test_utils.h"
@@ -90,7 +91,7 @@ class TestReadingListPageHandlerTest : public BrowserWithTestWindowTest {
  public:
   void SetUp() override {
     BrowserWithTestWindowTest::SetUp();
-    BrowserList::SetLastActive(browser());
+    ui_test_utils::DeprecatedFakeActivateBrowser(browser());
 
     incognito_browser_ =
         CreateBrowserWithTestWindowForParams(Browser::CreateParams(
@@ -115,10 +116,12 @@ class TestReadingListPageHandlerTest : public BrowserWithTestWindowTest {
 
     model()->AddOrReplaceEntry(GURL(kTabUrl1), kTabName1,
                                reading_list::EntrySource::ADDED_VIA_CURRENT_APP,
-                               /*estimated_read_time=*/base::TimeDelta());
+                               /*estimated_read_time=*/std::nullopt,
+                               /*creation_time=*/std::nullopt);
     model()->AddOrReplaceEntry(GURL(kTabUrl3), kTabName3,
                                reading_list::EntrySource::ADDED_VIA_CURRENT_APP,
-                               /*estimated_read_time=*/base::TimeDelta());
+                               /*estimated_read_time=*/std::nullopt,
+                               /*creation_time=*/std::nullopt);
   }
 
   void TearDown() override {
@@ -377,7 +380,8 @@ TEST_F(TestReadingListPageHandlerTest, OpenURLAndReadd) {
             reading_list::mojom::CurrentPageActionButtonState::kAdd);
   model()->AddOrReplaceEntry(GURL(kTabUrl3), kTabName3,
                              reading_list::EntrySource::ADDED_VIA_CURRENT_APP,
-                             /*estimated_read_time=*/base::TimeDelta());
+                             /*estimated_read_time=*/std::nullopt,
+                             /*creation_time=*/std::nullopt);
 
   // Expect CurrentPageActionButtonState to be mark as read, due to the current
   // tab being unread on the reading list.

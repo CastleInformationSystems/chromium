@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "base/base64.h"
+#include "base/containers/to_vector.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
@@ -25,10 +26,9 @@
 #include "components/password_manager/core/browser/webauthn_credentials_delegate.h"
 #include "content/public/test/web_contents_tester.h"
 #include "device/fido/discoverable_credential_metadata.h"
-#include "device/fido/fido_constants.h"
-#include "device/fido/fido_parsing_utils.h"
-#include "device/fido/fido_types.h"
-#include "device/fido/public_key_credential_user_entity.h"
+#include "device/fido/public/fido_constants.h"
+#include "device/fido/public/fido_types.h"
+#include "device/fido/public/public_key_credential_user_entity.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
@@ -46,6 +46,7 @@
 #if BUILDFLAG(IS_ANDROID)
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/webauthn/android/webauthn_request_delegate_android.h"
+#include "components/webauthn/android/webauthn_client_android.h"
 #endif
 
 namespace {
@@ -64,50 +65,40 @@ constexpr uint8_t kCredId2[] = {'e', 'f', 'g', 'h'};
 constexpr uint8_t kCredIdGpm[] = {'a', 'd', 'e', 'm'};
 constexpr char kRpId[] = "example.com";
 const device::DiscoverableCredentialMetadata user1{
-    device::AuthenticatorType::kOther, kRpId,
-    device::fido_parsing_utils::Materialize(kCredId1),
-    device::PublicKeyCredentialUserEntity(
-        device::fido_parsing_utils::Materialize(kUserId),
-        kUserName1,
-        /*display_name=*/std::nullopt),
+    device::AuthenticatorType::kOther, kRpId, base::ToVector(kCredId1),
+    device::PublicKeyCredentialUserEntity(base::ToVector(kUserId),
+                                          kUserName1,
+                                          /*display_name=*/std::nullopt),
     /*provider_name=*/std::nullopt};
 const device::DiscoverableCredentialMetadata user2{
-    device::AuthenticatorType::kOther, kRpId,
-    device::fido_parsing_utils::Materialize(kCredId2),
-    device::PublicKeyCredentialUserEntity(
-        device::fido_parsing_utils::Materialize(kUserId),
-        kUserName2,
-        /*display_name=*/std::nullopt),
+    device::AuthenticatorType::kOther, kRpId, base::ToVector(kCredId2),
+    device::PublicKeyCredentialUserEntity(base::ToVector(kUserId),
+                                          kUserName2,
+                                          /*display_name=*/std::nullopt),
     /*provider_name=*/std::nullopt};
 const device::DiscoverableCredentialMetadata userGpm{
-    device::AuthenticatorType::kEnclave, kRpId,
-    device::fido_parsing_utils::Materialize(kCredIdGpm),
-    device::PublicKeyCredentialUserEntity(
-        device::fido_parsing_utils::Materialize(kUserId),
-        kUserName1,
-        /*display_name=*/std::nullopt),
+    device::AuthenticatorType::kEnclave, kRpId, base::ToVector(kCredIdGpm),
+    device::PublicKeyCredentialUserEntity(base::ToVector(kUserId),
+                                          kUserName1,
+                                          /*display_name=*/std::nullopt),
     /*provider_name=*/std::nullopt};
 
 PasskeyCredential CreatePasskey(std::vector<uint8_t> cred_id,
                                 std::string username,
                                 PasskeyCredential::Source source =
                                     PasskeyCredential::Source::kAndroidPhone) {
-  return PasskeyCredential(
-      source, PasskeyCredential::RpId(std::string(kRpId)),
-      PasskeyCredential::CredentialId(std::move(cred_id)),
-      PasskeyCredential::UserId(
-          device::fido_parsing_utils::Materialize(kUserId)),
-      PasskeyCredential::Username(std::move(username)));
+  return PasskeyCredential(source, PasskeyCredential::RpId(std::string(kRpId)),
+                           PasskeyCredential::CredentialId(std::move(cred_id)),
+                           PasskeyCredential::UserId(base::ToVector(kUserId)),
+                           PasskeyCredential::Username(std::move(username)));
 }
 
 const PasskeyCredential passkey1 =
-    CreatePasskey(device::fido_parsing_utils::Materialize(kCredId1),
-                  kUserName1);
+    CreatePasskey(base::ToVector(kCredId1), kUserName1);
 const PasskeyCredential passkey2 =
-    CreatePasskey(device::fido_parsing_utils::Materialize(kCredId2),
-                  kUserName2);
+    CreatePasskey(base::ToVector(kCredId2), kUserName2);
 const PasskeyCredential passkeyGpm =
-    CreatePasskey(device::fido_parsing_utils::Materialize(kCredIdGpm),
+    CreatePasskey(base::ToVector(kCredIdGpm),
                   kUserName1,
                   PasskeyCredential::Source::kGooglePasswordManager);
 
@@ -133,7 +124,7 @@ class ChromeWebAuthnCredentialsDelegateTest
     authenticator_request_delegate_->RegisterActionCallbacks(
         base::DoNothing(), base::DoNothing(), base::DoNothing(),
         base::DoNothing(), base::DoNothing(), base::DoNothing(),
-        base::DoNothing(), base::DoNothing());
+        base::DoNothing(), base::DoNothing(), base::DoNothing());
 #else
     delegate_ =
         WebAuthnRequestDelegateAndroid::GetRequestDelegate(web_contents());
@@ -156,7 +147,7 @@ class ChromeWebAuthnCredentialsDelegateTest
     device::FidoRequestHandlerBase::TransportAvailabilityInfo tai;
     tai.request_type = device::FidoRequestType::kGetAssertion;
     tai.recognized_credentials = std::move(creds);
-    dialog_controller()->set_ui_presentation(
+    dialog_controller()->SetUIPresentation(
         content::AuthenticatorRequestClientDelegate::UIPresentation::kAutofill);
     // `passwords` are not required for this test suite as
     // `ChromeWebAuthnCredentialsDelegate` is supposed to get only passkeys from
@@ -164,11 +155,13 @@ class ChromeWebAuthnCredentialsDelegateTest
     dialog_controller()->StartFlow(std::move(tai), /*passwords=*/{});
 #else
     delegate_->OnWebAuthnRequestPending(
-        main_rfh(), creds, /*is_conditional_request=*/true,
+        main_rfh(), creds, webauthn::AssertionMediationType::kConditional,
         base::BindRepeating(
             &ChromeWebAuthnCredentialsDelegateTest::OnAccountSelected,
             base::Unretained(this)),
-        /*hybrid_callback=*/base::RepeatingClosure());
+        /*password_callback=*/base::DoNothing(),
+        /*hybrid_callback=*/base::RepeatingClosure(),
+        /*reject_immediate_callback=*/base::DoNothing());
 #endif
   }
 

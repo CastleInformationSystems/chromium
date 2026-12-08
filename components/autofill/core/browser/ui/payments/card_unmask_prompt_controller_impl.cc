@@ -56,8 +56,16 @@ CardUnmaskPromptControllerImpl::CardUnmaskPromptControllerImpl(
       delegate_(delegate) {}
 
 CardUnmaskPromptControllerImpl::~CardUnmaskPromptControllerImpl() {
-  if (card_unmask_view_)
-    card_unmask_view_->ControllerGone();
+  if (card_unmask_view_) {
+    // The order of operations below is critical to prevent a use-after-free
+    // crash. If card_unmask_view_ is not nulled out before the call to
+    // ControllerGone(), the raw_ptr's safety checks will trigger a crash when
+    // card_unmask_view_ is later destructed (at the end of this destructor) or
+    // even reassigned, as it would be pointing to deallocated memory.
+    CardUnmaskPromptView* temp_view = card_unmask_view_.get();
+    card_unmask_view_ = nullptr;
+    temp_view->ControllerGone();
+  }
 }
 
 void CardUnmaskPromptControllerImpl::ShowPrompt(
@@ -169,7 +177,8 @@ void CardUnmaskPromptControllerImpl::OnUnmaskPromptAccepted(
   card_unmask_view_->DisableAndWaitForVerification();
 
   DCHECK(InputCvcIsValid(cvc));
-  base::TrimWhitespace(cvc, base::TRIM_ALL, &pending_details_.cvc);
+  pending_details_.cvc =
+      std::u16string(base::TrimWhitespace(cvc, base::TRIM_ALL));
   if (ShouldRequestExpirationDate()) {
     DCHECK(InputExpirationIsValid(exp_month, exp_year));
     pending_details_.exp_month = exp_month;
@@ -336,8 +345,8 @@ std::u16string CardUnmaskPromptControllerImpl::GetCvcImageAnnouncement() const {
 
 bool CardUnmaskPromptControllerImpl::InputCvcIsValid(
     std::u16string_view input_text) const {
-  std::u16string trimmed_text;
-  base::TrimWhitespace(input_text, base::TRIM_ALL, &trimmed_text);
+  const std::u16string_view trimmed_text =
+      base::TrimWhitespace(input_text, base::TRIM_ALL);
 
   // Allow three digit American Express Cvc value when it is a back of card cvc
   // challenge option.

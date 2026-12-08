@@ -17,11 +17,12 @@
 #include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/hats/hats_service.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/url_constants.h"
 #include "components/history_clusters/core/history_clusters_util.h"
-#include "components/history_embeddings/history_embeddings_features.h"
-#include "components/history_embeddings/history_embeddings_service.h"
+#include "components/history_embeddings/content/history_embeddings_service.h"
+#include "components/history_embeddings/core/history_embeddings_features.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/url_formatter/url_formatter.h"
 #include "history_embeddings_handler.h"
@@ -270,7 +271,7 @@ void HistoryEmbeddingsHandler::SetUserFeedback(
         l10n_util::GetStringUTF8(IDS_HISTORY_EMBEDDINGS_FEEDBACK_PLACEHOLDER),
         /*category_tag=*/"genai_history",
         /*extra_diagnostics=*/std::string(),
-        /*autofill_metadata=*/base::Value::Dict(), base::Value::Dict());
+        /*autofill_metadata=*/base::DictValue(), base::DictValue());
   }
 }
 
@@ -278,16 +279,16 @@ void HistoryEmbeddingsHandler::OpenSettingsPage() {
   NavigateParams navigate_params(profile_.get(),
                                  GURL(chrome::kHistorySearchSettingURL),
                                  ui::PAGE_TRANSITION_LINK);
-  navigate_params.window_action = NavigateParams::WindowAction::SHOW_WINDOW;
+  navigate_params.window_action = NavigateParams::WindowAction::kShowWindow;
   navigate_params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
   Navigate(&navigate_params);
 }
 
 void HistoryEmbeddingsHandler::MaybeShowFeaturePromo() {
-  Browser* browser = chrome::FindBrowserWithTab(web_ui_->GetWebContents());
-  if (!browser) {
-    return;
+  if (auto* user_education =
+          BrowserUserEducationInterface::MaybeGetForWebContentsInTab(
+              web_ui_->GetWebContents())) {
+    user_education->MaybeShowFeaturePromo(
+        feature_engagement::kIPHHistorySearchFeature);
   }
-  browser->window()->MaybeShowFeaturePromo(
-      feature_engagement::kIPHHistorySearchFeature);
 }

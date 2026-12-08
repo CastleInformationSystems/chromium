@@ -8,101 +8,94 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_set_html_unsafe_options.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_sanitizer_sanitizerconfig_sanitizerpresets.h"
 #include "third_party/blink/renderer/core/dom/container_node.h"
+#include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
+#include "third_party/blink/renderer/core/html/parser/fragment_parser_options.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/sanitizer/sanitizer.h"
 #include "third_party/blink/renderer/core/sanitizer/sanitizer_builtins.h"
+#include "third_party/blink/renderer/core/sanitizer/streaming_sanitizer.h"
 #include "third_party/blink/renderer/core/svg_names.h"
 
 namespace blink {
 
-// Note: SanitizerSafeInternal and SanitizerUnsafeInternal are mostly identical.
-//   But because SetHTMLOptions and SetHTMLUnsafeOptions are unrelated types (as
-//   far as C++ is concerned) they cannot easily be merged.
+namespace {
 
-void SanitizerAPI::SanitizeSafeInternal(ContainerNode* element,
-                                        SetHTMLOptions* options,
-                                        ExceptionState& exception_state) {
+const Sanitizer* SanitizerFromOptions(const FragmentParserOptions& options,
+                                      Sanitizer::Mode mode,
+                                      ExceptionState& exception_state) {
+  if (!options.sanitizer_init()) {
+    return Sanitizer::Create(nullptr, mode, exception_state);
+  }
+
+  switch (options.sanitizer_init()->GetContentType()) {
+    case V8UnionSanitizerOrSanitizerConfigOrSanitizerPresets::ContentType::
+        kSanitizer:
+      return options.sanitizer_init()->GetAsSanitizer();
+    case V8UnionSanitizerOrSanitizerConfigOrSanitizerPresets::ContentType::
+        kSanitizerConfig:
+      return Sanitizer::Create(options.sanitizer_init()->GetAsSanitizerConfig(),
+                               mode, exception_state);
+    case V8UnionSanitizerOrSanitizerConfigOrSanitizerPresets::ContentType::
+        kSanitizerPresets:
+      return Sanitizer::Create(
+          options.sanitizer_init()->GetAsSanitizerPresets().AsEnum(),
+          exception_state);
+  }
+}
+}  // namespace
+
+void SanitizerAPI::SanitizeInternal(Sanitizer::Mode mode,
+                                    const ContainerNode* context_element,
+                                    ContainerNode* root_element,
+                                    FragmentParserOptions options,
+                                    ExceptionState& exception_state) {
+  // Per spec, we need to parse & sanitize into an inert (non-active) document.
+  CHECK(!root_element->GetDocument().IsActive());
+
   if (exception_state.HadException()) {
-    element->setTextContent("");
+    root_element->setTextContent("");
     return;
   }
 
-  if (element->IsElementNode()) {
-    const Element* real_element = To<Element>(element);
+  if (mode == Sanitizer::Mode::kSafe && context_element->IsElementNode()) {
+    const Element* real_element = To<Element>(context_element);
     if (real_element->TagQName() == html_names::kScriptTag ||
         real_element->TagQName() == svg_names::kScriptTag) {
-      element->setTextContent("");
+      root_element->setTextContent("");
       return;
     }
   }
 
-  const Sanitizer* sanitizer = nullptr;
-  if (!options || !options->hasSanitizer()) {
-    // Default case: No dictionary, or dictionary without 'sanitizer' member.
-    sanitizer = Sanitizer::Create(nullptr, /*safe*/ true, exception_state);
-  } else {
-    if (options->sanitizer()->IsSanitizer()) {
-      // We already got a sanitizer.
-      sanitizer = options->sanitizer()->GetAsSanitizer();
-    } else if (options->sanitizer()->IsSanitizerConfig()) {
-      // We need to create a Sanitizer from a given config.
-      sanitizer =
-          Sanitizer::Create(options->sanitizer()->GetAsSanitizerConfig(),
-                            /*safe*/ true, exception_state);
-    } else if (options->sanitizer()->IsSanitizerPresets()) {
-      // Create a Sanitizer from a "preset" string.
-      sanitizer = Sanitizer::Create(
-          options->sanitizer()->GetAsSanitizerPresets().AsEnum(),
-          exception_state);
-    } else {
-      // Default case: Dictionary with 'sanitizer' member but no (valid) value.
-      sanitizer = Sanitizer::Create(nullptr, /*safe*/ true, exception_state);
-    }
-  }
+  const Sanitizer* sanitizer =
+      SanitizerFromOptions(options, mode, exception_state);
 
-  // TODO(vogelheim): Currently, no exceptions are being thrown.
-  CHECK(!exception_state.HadException());
-  CHECK(sanitizer);
-  sanitizer->SanitizeSafe(element);
-}
-
-void SanitizerAPI::SanitizeUnsafeInternal(ContainerNode* element,
-                                          SetHTMLUnsafeOptions* options,
-                                          ExceptionState& exception_state) {
   if (exception_state.HadException()) {
-    element->setTextContent("");
     return;
   }
 
-  const Sanitizer* sanitizer = nullptr;
-  if (!options || !options->hasSanitizer()) {
-    // Default case: No dictionary, or dictionary without 'sanitizer' member.
-    sanitizer = Sanitizer::Create(nullptr, /*safe*/ false, exception_state);
-  } else {
-    if (options->sanitizer()->IsSanitizer()) {
-      // We already got a sanitizer.
-      sanitizer = options->sanitizer()->GetAsSanitizer();
-    } else if (options->sanitizer()->IsSanitizerConfig()) {
-      // We need to create a Sanitizer from a given config.
-      sanitizer =
-          Sanitizer::Create(options->sanitizer()->GetAsSanitizerConfig(),
-                            /*safe*/ false, exception_state);
-    } else if (options->sanitizer()->IsSanitizerPresets()) {
-      // Create a Sanitizer from a "preset" string.
-      sanitizer = Sanitizer::Create(
-          options->sanitizer()->GetAsSanitizerPresets().AsEnum(),
-          exception_state);
-    } else {
-      // Default case: Dictionary with 'sanitizer' member but not (valid) value.
-      sanitizer = Sanitizer::Create(nullptr, /*safe*/ false, exception_state);
-    }
-  }
-
-  // TODO(vogelheim): Currently, no exceptions are being thrown.
-  CHECK(!exception_state.HadException());
   CHECK(sanitizer);
-  sanitizer->SanitizeUnsafe(element);
+  switch (mode) {
+    case Sanitizer::Mode::kSafe:
+      sanitizer->SanitizeSafe(root_element);
+      break;
+    case Sanitizer::Mode::kUnsafe:
+      sanitizer->SanitizeUnsafe(root_element);
+      break;
+  }
+}
+
+StreamingSanitizer* SanitizerAPI::CreateStreamingSanitizerInternal(
+    FragmentParserOptions options,
+    const ContainerNode* context,
+    ExceptionState& exception_state) {
+  const Sanitizer* sanitizer =
+      SanitizerFromOptions(options, Sanitizer::Mode::kUnsafe, exception_state);
+  if (exception_state.HadException()) {
+    return nullptr;
+  }
+  CHECK(sanitizer);
+  return StreamingSanitizer::CreateUnsafe(sanitizer, context);
 }
 
 }  // namespace blink

@@ -13,11 +13,12 @@
 #include <vector>
 
 #include "base/check_is_test.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/weak_ptr.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -28,12 +29,19 @@
 #include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/device_api/managed_configuration_api.h"
 #include "chrome/browser/device_api/managed_configuration_api_factory.h"
+#include "chrome/browser/enterprise/browser_management/management_identity.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
+#include "chrome/browser/enterprise/identifiers/profile_id_service_factory.h"
 #include "chrome/browser/enterprise/reporting/prefs.h"
+#include "chrome/browser/media/webrtc/multi_capture/multi_capture_data_service.h"
+#include "chrome/browser/media/webrtc/multi_capture/multi_capture_data_service_factory.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
+#include "chrome/browser/policy/policy_ui_utils.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/managed_ui.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/management/management_ui_constants.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
@@ -41,12 +49,16 @@
 #include "chrome/browser/web_applications/web_app_utils.h"
 #include "chrome/common/pref_names.h"
 #include "components/content_settings/core/common/content_settings_pattern.h"
+#include "components/enterprise/browser/identifiers/profile_id_service.h"
 #include "components/enterprise/browser/reporting/common_pref_names.h"
 #include "components/enterprise/buildflags/buildflags.h"
+#include "components/policy/core/common/cloud/enterprise_metrics.h"
 #include "components/policy/core/common/cloud/user_cloud_policy_manager.h"
 #include "components/policy/core/common/management/management_service.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/supervised_user/core/common/pref_names.h"
 #include "content/public/browser/web_contents.h"
@@ -103,9 +115,9 @@ bool IsBrowserManaged() {
 
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
-base::Value::List GetPermissionsForExtension(
+base::ListValue GetPermissionsForExtension(
     scoped_refptr<const extensions::Extension> extension) {
-  base::Value::List permission_messages;
+  base::ListValue permission_messages;
   // Only consider force installed extensions
   if (!extensions::Manifest::IsPolicyLocation(extension->location())) {
     return permission_messages;
@@ -128,18 +140,17 @@ base::Value::List GetPermissionsForExtension(
   return permission_messages;
 }
 
-base::Value::List GetPowerfulExtensions(
+base::ListValue GetPowerfulExtensions(
     const extensions::ExtensionSet& extensions) {
-  base::Value::List powerful_extensions;
+  base::ListValue powerful_extensions;
 
   for (const auto& extension : extensions) {
-    base::Value::List permission_messages =
-        GetPermissionsForExtension(extension);
+    base::ListValue permission_messages = GetPermissionsForExtension(extension);
 
     // Only show extension on page if there is at least one permission
     // message to show.
     if (!permission_messages.empty()) {
-      base::Value::Dict extension_to_add =
+      base::DictValue extension_to_add =
           extensions::util::GetExtensionInfo(extension.get());
       extension_to_add.Set("permissions", std::move(permission_messages));
       powerful_extensions.Append(std::move(extension_to_add));
@@ -173,8 +184,8 @@ const char* GetReportingTypeValue(ReportingType reportingType) {
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 void AddThreatProtectionPermission(const char* title,
                                    const char* permission,
-                                   base::Value::List* info) {
-  base::Value::Dict value;
+                                   base::ListValue* info) {
+  base::DictValue value;
   value.Set("title", title);
   value.Set("permission", permission);
   info->Append(std::move(value));
@@ -232,6 +243,18 @@ void ManagementUIHandler::RegisterMessages() {
       "initProfileReportingInfo",
       base::BindRepeating(&ManagementUIHandler::HandleInitProfileReportingInfo,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "shouldShowPromotion",
+      base::BindRepeating(&ManagementUIHandler::HandleShouldShowPromotion,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "setBannerDismissed",
+      base::BindRepeating(&ManagementUIHandler::HandleSetBannerDismissed,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "recordBannerRedirected",
+      base::BindRepeating(&ManagementUIHandler::HandleRecordBannerRedirected,
+                          base::Unretained(this)));
 }
 
 void ManagementUIHandler::OnJavascriptAllowed() {
@@ -242,7 +265,7 @@ void ManagementUIHandler::OnJavascriptDisallowed() {
   RemoveObservers();
 }
 
-void ManagementUIHandler::AddReportingInfo(base::Value::List* report_sources,
+void ManagementUIHandler::AddReportingInfo(base::ListValue* report_sources,
                                            bool is_browser) {
   const policy::PolicyService* policy_service = GetPolicyService();
 
@@ -352,7 +375,7 @@ void ManagementUIHandler::AddReportingInfo(base::Value::List* report_sources,
         continue;
       }
 
-      base::Value::Dict data;
+      base::DictValue data;
       data.Set("messageId", report_definition.message);
       data.Set("reportingType",
                GetReportingTypeValue(report_definition.reporting_type));
@@ -376,7 +399,7 @@ void ManagementUIHandler::AddReportingInfo(base::Value::List* report_sources,
         kProfileReportingBrowser, kProfileReportingExtension,
         kProfileReportingPolicy};
     for (const auto& message : messages) {
-      base::Value::Dict data;
+      base::DictValue data;
       data.Set("messageId", message);
       report_sources->Append(std::move(data));
     }
@@ -387,15 +410,15 @@ void ManagementUIHandler::AddReportingInfo(base::Value::List* report_sources,
       report_sources->Append(std::move(device_signal_data));
     }
 #endif
-    base::Value::Dict learn_more_data;
+    base::DictValue learn_more_data;
     learn_more_data.Set("messageId", kProfileReportingLearnMore);
     report_sources->Append(std::move(learn_more_data));
   }
 }
 
-base::Value::Dict ManagementUIHandler::GetContextualManagedData(
+base::DictValue ManagementUIHandler::GetContextualManagedData(
     Profile* profile) {
-  base::Value::Dict response;
+  base::DictValue response;
 #if !BUILDFLAG(IS_CHROMEOS)
   int message_id = IDS_MANAGEMENT_NOT_MANAGED_NOTICE;
   if (browser_managed_) {
@@ -426,9 +449,8 @@ base::Value::Dict ManagementUIHandler::GetContextualManagedData(
   return response;
 }
 
-base::Value::Dict ManagementUIHandler::GetThreatProtectionInfo(
-    Profile* profile) {
-  base::Value::List info;
+base::DictValue ManagementUIHandler::GetThreatProtectionInfo(Profile* profile) {
+  base::ListValue info;
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   constexpr struct {
@@ -480,7 +502,11 @@ base::Value::Dict ManagementUIHandler::GetThreatProtectionInfo(
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
-  if (is_get_all_screens_media_allowed_for_any_origin_) {
+  const auto* multi_capture_data_service =
+      multi_capture::MultiCaptureDataServiceFactory::GetForBrowserContext(
+          profile);
+  if (multi_capture_data_service &&
+      multi_capture_data_service->IsMultiCaptureAllowedForAnyApp()) {
     AddThreatProtectionPermission(kManagementScreenCaptureEvent,
                                   kManagementScreenCaptureData, &info);
   }
@@ -489,7 +515,7 @@ base::Value::Dict ManagementUIHandler::GetThreatProtectionInfo(
   const std::string enterprise_manager =
       connectors_service->GetManagementDomain();
 
-  base::Value::Dict result;
+  base::DictValue result;
   result.Set("description",
              enterprise_manager.empty()
                  ? l10n_util::GetStringUTF16(
@@ -498,7 +524,7 @@ base::Value::Dict ManagementUIHandler::GetThreatProtectionInfo(
                        IDS_MANAGEMENT_THREAT_PROTECTION_DESCRIPTION_BY,
                        base::UTF8ToUTF16(enterprise_manager)));
 #else
-  base::Value::Dict result;
+  base::DictValue result;
   result.Set("description", l10n_util::GetStringUTF16(
                                 IDS_MANAGEMENT_THREAT_PROTECTION_DESCRIPTION));
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
@@ -506,9 +532,9 @@ base::Value::Dict ManagementUIHandler::GetThreatProtectionInfo(
   return result;
 }
 
-base::Value::List ManagementUIHandler::GetManagedWebsitesInfo(
+base::ListValue ManagementUIHandler::GetManagedWebsitesInfo(
     Profile* profile) const {
-  base::Value::List managed_websites;
+  base::ListValue managed_websites;
   auto* managed_configuration =
       ManagedConfigurationAPIFactory::GetForProfile(profile);
 
@@ -523,20 +549,20 @@ base::Value::List ManagementUIHandler::GetManagedWebsitesInfo(
   return managed_websites;
 }
 
-base::Value::List ManagementUIHandler::GetApplicationsInfo(
+base::ListValue ManagementUIHandler::GetApplicationsInfo(
     Profile* profile) const {
-  base::Value::List applications;
+  base::ListValue applications;
 
   auto* provider = web_app::WebAppProvider::GetForWebApps(profile);
   // Only display web apps for the profile that contains them.
-  if (provider == nullptr) {
+  if (provider == nullptr || !provider->is_registry_ready()) {
     return applications;
   }
 
   auto& registrar = provider->registrar_unsafe();
 
   for (const webapps::AppId& app_id : registrar.GetAppIds()) {
-    base::Value::List permission_messages;
+    base::ListValue permission_messages;
     // Display RunOnOsLogin if it is set to autostart by admin policy.
     web_app::ValueWithPolicy<web_app::RunOnOsLoginMode> policy =
         registrar.GetAppRunOnOsLoginMode(app_id);
@@ -547,7 +573,7 @@ base::Value::List ManagementUIHandler::GetApplicationsInfo(
     }
 
     if (!permission_messages.empty()) {
-      base::Value::Dict app_info;
+      base::DictValue app_info;
       app_info.Set("name", registrar.GetAppShortName(app_id));
       // We try to match the same icon size as used for the extensions
       GURL icon = apps::AppIconSource::GetIconURL(
@@ -574,18 +600,18 @@ ManagementUIHandler::GetUserPermissionService() {
       Profile::FromWebUI(web_ui()));
 }
 
-base::Value::Dict ManagementUIHandler::GetDeviceSignalGrantedMessage() {
+base::DictValue ManagementUIHandler::GetDeviceSignalGrantedMessage() {
   // Insert the device signals consent disclosure at the end of browser
   // reporting section.
   auto* user_permission_service = GetUserPermissionService();
   if (user_permission_service && user_permission_service->CanCollectSignals() ==
                                      device_signals::UserPermission::kGranted) {
-    base::Value::Dict data;
+    base::DictValue data;
     data.Set("messageId", kManagementDeviceSignalsDisclosure);
     data.Set("reportingType", GetReportingTypeValue(ReportingType::kDevice));
     return data;
   }
-  return base::Value::Dict();
+  return base::DictValue();
 }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
@@ -646,7 +672,17 @@ bool ManagementUIHandler::IsProfileManaged(Profile* profile) const {
   return profile->GetProfilePolicyConnector()->IsManaged();
 }
 
-void ManagementUIHandler::HandleGetExtensions(const base::Value::List& args) {
+void ManagementUIHandler::AddManagementPromotionObserver(
+    ManagementPromotionObserver* observer) {
+  promotion_eligibility_observers_.AddObserver(observer);
+}
+
+void ManagementUIHandler::RemoveManagementPromotionObserver(
+    ManagementPromotionObserver* observer) {
+  promotion_eligibility_observers_.RemoveObserver(observer);
+}
+
+void ManagementUIHandler::HandleGetExtensions(const base::ListValue& args) {
   AllowJavascript();
   // List of all enabled extensions
   const extensions::ExtensionSet& extensions =
@@ -658,14 +694,14 @@ void ManagementUIHandler::HandleGetExtensions(const base::Value::List& args) {
 }
 
 void ManagementUIHandler::HandleGetContextualManagedData(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   AllowJavascript();
   auto result = GetContextualManagedData(Profile::FromWebUI(web_ui()));
   ResolveJavascriptCallback(args[0] /* callback_id */, result);
 }
 
 void ManagementUIHandler::HandleGetThreatProtectionInfo(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   AllowJavascript();
   ResolveJavascriptCallback(
       args[0] /* callback_id */,
@@ -673,7 +709,7 @@ void ManagementUIHandler::HandleGetThreatProtectionInfo(
 }
 
 void ManagementUIHandler::HandleGetManagedWebsites(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   AllowJavascript();
 
   ResolveJavascriptCallback(
@@ -681,7 +717,7 @@ void ManagementUIHandler::HandleGetManagedWebsites(
       GetManagedWebsitesInfo(Profile::FromWebUI(web_ui())));
 }
 
-void ManagementUIHandler::HandleGetApplications(const base::Value::List& args) {
+void ManagementUIHandler::HandleGetApplications(const base::ListValue& args) {
   AllowJavascript();
 
   ResolveJavascriptCallback(args[0] /* callback_id */,
@@ -689,29 +725,91 @@ void ManagementUIHandler::HandleGetApplications(const base::Value::List& args) {
 }
 
 void ManagementUIHandler::HandleInitBrowserReportingInfo(
-    const base::Value::List& args) {
-  base::Value::List report_sources;
+    const base::ListValue& args) {
+  base::ListValue report_sources;
   AllowJavascript();
   AddReportingInfo(&report_sources, /*is_browser=*/true);
   ResolveJavascriptCallback(args[0] /* callback_id */, report_sources);
 }
 
 void ManagementUIHandler::HandleInitProfileReportingInfo(
-    const base::Value::List& args) {
-  base::Value::List report_sources;
+    const base::ListValue& args) {
+  base::ListValue report_sources;
   AllowJavascript();
   AddReportingInfo(&report_sources, /*is_browser=*/false);
   ResolveJavascriptCallback(args[0] /* callback_id */, report_sources);
 }
 
+void ManagementUIHandler::HandleShouldShowPromotion(
+    const base::ListValue& args) {
+  AllowJavascript();
+  Profile* profile = Profile::FromWebUI(web_ui());
+  std::string callback_id = args[0].GetString();
+
+  bool dismissed_banner_pref = profile->GetPrefs()->GetBoolean(
+      policy::policy_prefs::kHasDismissedManagementPagePromotionBanner);
+
+  bool feature_enabled =
+      base::FeatureList::IsEnabled(features::kEnableManagementPromotionBanner);
+
+  promotion_eligibility_checker_ = policy::CreatePromotionEligibilityChecker(
+      profile, dismissed_banner_pref, feature_enabled);
+  if (!promotion_eligibility_checker_) {
+    OnPromotionEligibilityFetched(
+        callback_id,
+        enterprise_management::GetUserEligiblePromotionsResponse());
+    return;
+  }
+  promotion_eligibility_checker_->MaybeCheckPromotionEligibility(
+      base::BindOnce(&ManagementUIHandler::OnPromotionEligibilityFetched,
+                     weak_factory_.GetWeakPtr(), callback_id));
+  return;
+}
+
+void ManagementUIHandler::HandleSetBannerDismissed(
+    const base::ListValue& args) {
+  base::UmaHistogramEnumeration(
+      "Enterprise.ManagementPromotionBannerAction",
+      policy::ManagementPromotionBannerAction::kManagementBannerDismissed);
+  Profile::FromWebUI(web_ui())->GetPrefs()->SetBoolean(
+      policy::policy_prefs::kHasDismissedManagementPagePromotionBanner, true);
+}
+
+void ManagementUIHandler::HandleRecordBannerRedirected(
+    const base::ListValue& args) {
+  base::UmaHistogramEnumeration(
+      "Enterprise.ManagementPromotionBannerAction",
+      policy::ManagementPromotionBannerAction::kManagementRedirected);
+}
+
+void ManagementUIHandler::OnPromotionEligibilityFetched(
+    const std::string& callback_id,
+    enterprise_management::GetUserEligiblePromotionsResponse response) {
+  AllowJavascript();
+
+  bool should_show_promotion = response.promotions().policy_page_promotion() ==
+                               enterprise_management::CHROME_ENTERPRISE_CORE;
+  // Log the UMA metric of whether the promotion should be shown.
+  base::UmaHistogramBoolean("Enterprise.ManagementPromotionBannerDisplayed",
+                            should_show_promotion);
+  ResolveJavascriptCallback(base::Value(callback_id), should_show_promotion);
+
+  for (ManagementPromotionObserver& observer :
+       promotion_eligibility_observers_) {
+    observer.OnPromotionEligibilityFetched(callback_id, response);
+  }
+
+  has_checked_promotion_eligibility_ = true;
+}
+
 void ManagementUIHandler::NotifyBrowserReportingInfoUpdated() {
-  base::Value::List report_sources;
+  base::ListValue report_sources;
   AddReportingInfo(&report_sources, /*is_browser=*/true);
   FireWebUIListener("browser-reporting-info-updated", report_sources);
 }
 
 void ManagementUIHandler::NotifyProfileReportingInfoUpdated() {
-  base::Value::List report_sources;
+  base::ListValue report_sources;
   AddReportingInfo(&report_sources, /*is_browser=*/false);
   FireWebUIListener("profile-reporting-info-updated", report_sources);
 }

@@ -4,9 +4,10 @@
 
 /** @fileoverview Test implementation of PasswordManagerProxy. */
 
-import type {AccountStorageEnabledStateChangedListener, BlockedSite, BlockedSitesListChangedListener, CredentialsChangedListener, PasswordCheckInteraction, PasswordCheckStatusChangedListener, PasswordManagerAuthTimeoutListener, PasswordManagerProxy, PasswordsFileExportProgressListener, PasswordViewPageInteractions} from 'chrome://password-manager/password_manager.js';
+import type {AccountStorageActiveStateChangedListener, BlockedSite, BlockedSitesListChangedListener, CredentialsChangedListener, PasswordCheckInteraction, PasswordCheckStatusChangedListener, PasswordManagerAuthTimeoutListener, PasswordManagerProxy, PasswordsFileExportProgressListener, PasswordViewPageInteractions, ShouldShowAccountStorageToggleChangedListener} from 'chrome://password-manager/password_manager.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 
+import type {ActorLoginPermission} from './password_manager.mojom-webui.js';
 import {makeFamilyFetchResults, makePasswordCheckStatus} from './test_util.js';
 
 /**
@@ -16,12 +17,14 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
     PasswordManagerProxy {
   data: {
     blockedSites: BlockedSite[],
+    actorLoginPermissions: ActorLoginPermission[],
     checkStatus: chrome.passwordsPrivate.PasswordCheckStatus,
     credentialWithReusedPassword: chrome.passwordsPrivate.PasswordUiEntryList[],
     familyFetchResults: chrome.passwordsPrivate.FamilyFetchResults,
     groups: chrome.passwordsPrivate.CredentialGroup[],
     insecureCredentials: chrome.passwordsPrivate.PasswordUiEntry[],
-    isAccountStorageEnabled: boolean,
+    isAccountStorageActive: boolean,
+    shouldShowAccountStorageSettingToggle: boolean,
     passwords: chrome.passwordsPrivate.PasswordUiEntry[],
     isPasswordManagerPinAvailable: boolean,
     isCloudAuthenticatorConnected: boolean,
@@ -32,8 +35,10 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
   };
 
   listeners: {
-    accountStorageEnabledStateListener:
-        AccountStorageEnabledStateChangedListener|null,
+    accountStorageActiveStateListener: AccountStorageActiveStateChangedListener|
+    null,
+    shouldShowAccountStorageToggleListener:
+        ShouldShowAccountStorageToggleChangedListener|null,
     blockedSitesListChangedListener: BlockedSitesListChangedListener|null,
     savedPasswordListChangedListener: CredentialsChangedListener|null,
     passwordCheckStatusListener: PasswordCheckStatusChangedListener|null,
@@ -62,12 +67,14 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
       'changeCredential',
       'changePasswordManagerPin',
       'continueImport',
+      'copyPlaintextBackupPassword',
       'deleteAllPasswordManagerData',
       'disconnectCloudAuthenticator',
       'dismissSafetyHubPasswordMenuNotification',
       'exportPasswords',
       'extendAuthValidity',
       'fetchFamilyMembers',
+      'getActorLoginPermissions',
       'getBlockedSitesList',
       'getCredentialGroups',
       'getCredentialsWithReusedPassword',
@@ -77,7 +84,8 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
       'getUrlCollection',
       'importPasswords',
       'isConnectedToCloudAuthenticator',
-      'isAccountStorageEnabled',
+      'isAccountStorageActive',
+      'shouldShowAccountStorageSettingToggle',
       'isPasswordManagerPinAvailable',
       'movePasswordsToAccount',
       'muteInsecureCredential',
@@ -86,10 +94,13 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
       'recordPasswordViewInteraction',
       'removeBlockedSite',
       'removeCredential',
+      'removeBackupPassword',
       'requestCredentialsDetails',
       'requestExportProgressStatus',
       'requestPlaintextPassword',
       'resetImporter',
+      'revokeActorLoginPermission',
+      'requestChangePassword',
       'sharePassword',
       'showAddShortcutDialog',
       'showExportedFileInShell',
@@ -102,12 +113,14 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
     // Set these to have non-empty data.
     this.data = {
       blockedSites: [],
+      actorLoginPermissions: [],
       checkStatus: makePasswordCheckStatus({}),
       credentialWithReusedPassword: [],
       familyFetchResults: makeFamilyFetchResults(),
       groups: [],
       insecureCredentials: [],
-      isAccountStorageEnabled: false,
+      isAccountStorageActive: false,
+      shouldShowAccountStorageSettingToggle: false,
       passwords: [],
       isPasswordManagerPinAvailable: false,
       isCloudAuthenticatorConnected: false,
@@ -119,7 +132,8 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
 
     // Holds listeners so they can be called when needed.
     this.listeners = {
-      accountStorageEnabledStateListener: null,
+      accountStorageActiveStateListener: null,
+      shouldShowAccountStorageToggleListener: null,
       blockedSitesListChangedListener: null,
       insecureCredentialsListener: null,
       passwordCheckStatusListener: null,
@@ -245,6 +259,11 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
     return Promise.resolve('plainTextPassword');
   }
 
+  copyPlaintextBackupPassword(id: number) {
+    this.methodCalled('copyPlaintextBackupPassword', {id});
+    return Promise.resolve(true);
+  }
+
   addPassword(options: chrome.passwordsPrivate.AddPasswordOptions) {
     this.methodCalled('addPassword', options);
     return Promise.resolve();
@@ -258,6 +277,10 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
   removeCredential(
       id: number, fromStores: chrome.passwordsPrivate.PasswordStoreSet) {
     this.methodCalled('removeCredential', {id, fromStores});
+  }
+
+  removeBackupPassword(id: number) {
+    this.methodCalled('removeBackupPassword', {id});
   }
 
   removeBlockedSite(id: number) {
@@ -334,13 +357,23 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
   }
 
   addAccountStorageEnabledStateListener(
-      listener: AccountStorageEnabledStateChangedListener) {
-    this.listeners.accountStorageEnabledStateListener = listener;
+      listener: AccountStorageActiveStateChangedListener) {
+    this.listeners.accountStorageActiveStateListener = listener;
   }
 
   removeAccountStorageEnabledStateListener(
-      _listener: AccountStorageEnabledStateChangedListener) {
-    this.listeners.accountStorageEnabledStateListener = null;
+      _listener: AccountStorageActiveStateChangedListener) {
+    this.listeners.accountStorageActiveStateListener = null;
+  }
+
+  addShouldShowAccountStorageSettingToggleListener(
+      listener: ShouldShowAccountStorageToggleChangedListener) {
+    this.listeners.shouldShowAccountStorageToggleListener = listener;
+  }
+
+  removeShouldShowAccountStorageSettingToggleListener(
+      _listener: ShouldShowAccountStorageToggleChangedListener) {
+    this.listeners.shouldShowAccountStorageToggleListener = null;
   }
 
   fetchFamilyMembers() {
@@ -375,15 +408,21 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
     return Promise.resolve();
   }
 
-  isAccountStorageEnabled() {
-    this.methodCalled('isAccountStorageEnabled');
-    return Promise.resolve(this.data.isAccountStorageEnabled);
+  isAccountStorageActive() {
+    this.methodCalled('isAccountStorageActive');
+    return Promise.resolve(this.data.isAccountStorageActive);
   }
 
   setAccountStorageEnabled(enabled: boolean) {
     this.methodCalled('setAccountStorageEnabled');
-    this.data.isAccountStorageEnabled = enabled;
+    this.data.isAccountStorageActive = enabled;
   }
+
+  shouldShowAccountStorageSettingToggle() {
+    this.methodCalled('shouldShowAccountStorageSettingToggle');
+    return Promise.resolve(this.data.shouldShowAccountStorageSettingToggle);
+  }
+
 
   movePasswordsToAccount(ids: number[]) {
     this.methodCalled('movePasswordsToAccount', ids);
@@ -431,5 +470,22 @@ export class TestPasswordManagerProxy extends TestBrowserProxy implements
     }
 
     return Promise.reject(new Error());
+  }
+
+  getActorLoginPermissions() {
+    this.methodCalled('getActorLoginPermissions');
+    return Promise.resolve(this.data.actorLoginPermissions.slice());
+  }
+
+  revokeActorLoginPermission(site: ActorLoginPermission) {
+    this.methodCalled('revokeActorLoginPermission', site);
+    this.data.actorLoginPermissions = this.data.actorLoginPermissions.filter(
+        s =>
+            !(s.domainInfo.signonRealm === site.domainInfo.signonRealm &&
+              s.username === site.username));
+  }
+
+  requestChangePassword(id: number): void {
+    this.methodCalled('requestChangePassword', [id]);
   }
 }

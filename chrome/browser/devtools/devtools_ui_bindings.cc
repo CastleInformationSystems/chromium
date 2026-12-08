@@ -10,6 +10,7 @@
 #include <memory>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include "aida_client.h"
 #include "base/base64.h"
@@ -24,7 +25,7 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
 #include "base/no_destructor.h"
-#include "base/not_fatal_until.h"
+#include "base/notimplemented.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -32,48 +33,55 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
+#include "base/unguessable_token.h"
 #include "base/uuid.h"
 #include "base/values.h"
+#include "base/version_info/channel.h"
+#include "build/branding_buildflags.h"
 #include "build/build_config.h"
+#include "chrome/browser/about_flags.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/devtools/aida_service_handler.h"
 #include "chrome/browser/devtools/devtools_file_watcher.h"
+#include "chrome/browser/devtools/devtools_http_service_registry.h"
 #include "chrome/browser/devtools/devtools_select_file_dialog.h"
-#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/devtools/features.h"
 #include "chrome/browser/devtools/url_constants.h"
-#include "chrome/browser/extensions/extension_management.h"
-#include "chrome/browser/extensions/extension_service.h"
+#include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
-#include "chrome/browser/privacy_sandbox/tracking_protection_settings_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/search/search.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/hats/hats_service.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
+#include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_switches.h"
-#include "chrome/common/extensions/chrome_manifest_url_handlers.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
+#include "chrome/grit/generated_resources.h"
 #include "components/content_settings/core/common/features.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/metrics/structured/structured_events.h"
 #include "components/metrics/structured/structured_metrics_client.h"
+#include "components/permissions/permission_util.h"
 #include "components/policy/core/common/policy_map.h"
 #include "components/policy/core/common/policy_service.h"
 #include "components/policy/policy_constants.h"
 #include "components/prefs/scoped_user_pref_update.h"
-#include "components/privacy_sandbox/tracking_protection_settings.h"
 #include "components/search_engines/util.h"
+#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync_preferences/pref_service_syncable.h"
+#include "components/webui/flags/pref_service_flags_storage.h"
 #include "components/zoom/page_zoom.h"
+#include "content/common/features.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/child_process_security_policy.h"
@@ -90,18 +98,14 @@
 #include "content/public/browser/shared_cors_origin_access_list.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_ui_url_loader_factory.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/url_constants.h"
 #include "content/public/common/url_utils.h"
-#include "extensions/browser/extension_registry.h"
-#include "extensions/browser/extension_system.h"
-#include "extensions/browser/extension_util.h"
-#include "extensions/common/constants.h"
-#include "extensions/common/permissions/permissions_data.h"
 #include "google_apis/google_api_keys.h"
-#include "ipc/ipc_channel.h"
+#include "ipc/constants.mojom.h"
 #include "net/base/features.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
@@ -109,15 +113,39 @@
 #include "net/http/http_response_headers.h"
 #include "net/http/http_status_code.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/cpp/simple_url_loader_stream_consumer.h"
 #include "services/network/public/cpp/wrapper_shared_url_loader_factory.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/public_buildflags.h"
+#include "ui/base/l10n/l10n_util.h"
+#include "ui/base/models/dialog_model.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/themes/theme_service.h"
+#include "chrome/browser/themes/theme_service_factory.h"
+#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+#include "chrome/browser/user_education/user_education_service.h"
+#include "chrome/browser/user_education/user_education_service_factory.h"
+#endif
+
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+#include "chrome/browser/extensions/extension_management.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_system.h"
+#include "extensions/browser/extension_util.h"
+#include "extensions/common/constants.h"
+#include "extensions/common/manifest_handlers/devtools_page_handler.h"
+#include "extensions/common/permissions/permissions_data.h"
+#endif
 
 using content::BrowserThread;
 
@@ -145,11 +173,11 @@ const char kConfigNetworkDiscoveryConfig[] = "networkDiscoveryConfig";
 // and
 // kLayoutTestMaxMessageChunkSize in
 // content/shell/browser/layout_test/devtools_protocol_test_bindings.cc.
-const size_t kMaxMessageChunkSize = IPC::Channel::kMaximumMessageSize / 4;
+const size_t kMaxMessageChunkSize = IPC::mojom::kChannelMaximumMessageSize / 4;
 
-base::Value::Dict CreateFileSystemValue(
+base::DictValue CreateFileSystemValue(
     DevToolsFileHelper::FileSystem file_system) {
-  base::Value::Dict file_system_value;
+  base::DictValue file_system_value;
   file_system_value.Set("type", file_system.type);
   file_system_value.Set("fileSystemName", file_system.file_system_name);
   file_system_value.Set("rootURL", file_system.root_url);
@@ -170,6 +198,7 @@ class DefaultBindingsDelegate : public DevToolsUIBindings::Delegate {
  private:
   ~DefaultBindingsDelegate() override = default;
 
+  content::WebContents* GetInspectedWebContents() override { return nullptr; }
   void ActivateWindow() override;
   void CloseWindow() override {}
   void Inspect(scoped_refptr<content::DevToolsAgentHost> host) override {}
@@ -208,12 +237,25 @@ void DefaultBindingsDelegate::OpenInNewTab(const std::string& url) {
   content::OpenURLParams params(GURL(url), content::Referrer(),
                                 WindowOpenDisposition::NEW_FOREGROUND_TAB,
                                 ui::PAGE_TRANSITION_LINK, false);
+#if BUILDFLAG(IS_ANDROID)
+  NOTIMPLEMENTED();
+#else
   Browser* browser = chrome::FindBrowserWithTab(web_contents_);
-  browser->OpenURL(params, /*navigation_handle_callback=*/{});
+  // Check if the browser is still alive, as it might have been closed in the
+  // meantime.
+  // TODO(https://crbug.com/403946437): We should definitely understand why this
+  // happens.
+  if (browser) {
+    browser->OpenURL(params, /*navigation_handle_callback=*/{});
+  }
+#endif
 }
 
 void DefaultBindingsDelegate::OpenSearchResultsInNewTab(
     const std::string& query) {
+#if BUILDFLAG(IS_ANDROID)
+  NOTIMPLEMENTED();
+#else
   Browser* browser = chrome::FindBrowserWithTab(web_contents_);
   TemplateURLService* url_service =
       TemplateURLServiceFactory::GetForProfile(browser->profile());
@@ -224,6 +266,7 @@ void DefaultBindingsDelegate::OpenSearchResultsInNewTab(
                                 WindowOpenDisposition::NEW_FOREGROUND_TAB,
                                 ui::PAGE_TRANSITION_LINK, false);
   browser->OpenURL(params, /*navigation_handle_callback=*/{});
+#endif
 }
 
 void DefaultBindingsDelegate::InspectedContentsClosing() {
@@ -234,10 +277,10 @@ infobars::ContentInfoBarManager* DefaultBindingsDelegate::GetInfoBarManager() {
   return infobars::ContentInfoBarManager::FromWebContents(web_contents_);
 }
 
-base::Value::Dict BuildObjectForResponse(const net::HttpResponseHeaders* rh,
-                                         bool success,
-                                         int net_error) {
-  base::Value::Dict response;
+base::DictValue BuildObjectForResponse(const net::HttpResponseHeaders* rh,
+                                       bool success,
+                                       int net_error) {
+  base::DictValue response;
   int responseCode = 200;
   if (rh) {
     responseCode = rh->response_code();
@@ -249,7 +292,7 @@ base::Value::Dict BuildObjectForResponse(const net::HttpResponseHeaders* rh,
   response.Set("netError", net_error);
   response.Set("netErrorName", net::ErrorToString(net_error));
 
-  base::Value::Dict headers;
+  base::DictValue headers;
   size_t iterator = 0;
   std::string name;
   std::string value;
@@ -313,7 +356,7 @@ std::string SanitizeEndpoint(const std::string& value) {
 
 std::string SanitizeRemoteBase(const std::string& value) {
   GURL url(value);
-  std::string path = url.path();
+  std::string path = url.GetPath();
   std::vector<std::string> parts =
       base::SplitString(path, "/", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
   std::string revision = parts.size() > 2 ? parts[2] : "";
@@ -327,7 +370,7 @@ std::string SanitizeRemoteBase(const std::string& value) {
 std::string SanitizeRemoteFrontendURL(const std::string& value) {
   GURL url(base::UnescapeBinaryURLComponent(
       value, base::UnescapeRule::REPLACE_PLUS_WITH_SPACE));
-  std::string path = url.path();
+  std::string path = url.GetPath();
   std::vector<std::string> parts =
       base::SplitString(path, "/", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
   std::string revision = parts.size() > 2 ? parts[2] : "";
@@ -352,6 +395,15 @@ std::string SanitizeEnabledExperiments(const std::string& value) {
   return std::ranges::all_of(value, is_legal) ? value : std::string();
 }
 
+std::string SanitizeTraceURL(const std::string& value) {
+  if (base::StartsWith(value, "http") &&
+      (base::EndsWith(value, ".json") || base::EndsWith(value, ".json.gz"))) {
+    return value;
+  }
+
+  return std::string();
+}
+
 std::string SanitizeFrontendQueryParam(const std::string& key,
                                        const std::string& value) {
   // Convert boolean flags to true.
@@ -368,7 +420,8 @@ std::string SanitizeFrontendQueryParam(const std::string& key,
   }
 
   if (key == "panel" &&
-      (value == "elements" || value == "console" || value == "sources")) {
+      (value == "elements" || value == "console" || value == "sources" ||
+       value == "network" || value == "resources" || value == "performance")) {
     return value;
   }
 
@@ -386,6 +439,10 @@ std::string SanitizeFrontendQueryParam(const std::string& key,
 
   if (key == "enabledExperiments") {
     return SanitizeEnabledExperiments(value);
+  }
+
+  if (key == "traceURL") {
+    return SanitizeTraceURL(value);
   }
 
   if (key == "targetType" && value == "tab") {
@@ -428,8 +485,8 @@ GURL SanitizeFrontendURL(const GURL& url,
             base::StringPrintf("%s=%s", key.c_str(), value.c_str()));
       }
     }
-    if (url.has_ref() && url.ref_piece().find('\'') == std::string_view::npos) {
-      fragment = '#' + url.ref();
+    if (url.has_ref() && url.ref().find('\'') == std::string_view::npos) {
+      fragment = '#' + url.GetRef();
     }
   }
   std::string query =
@@ -446,6 +503,30 @@ GURL SanitizeFrontendURL(const GURL& url,
 
 constexpr base::TimeDelta kInitialBackoffDelay = base::Milliseconds(250);
 constexpr base::TimeDelta kMaxBackoffDelay = base::Seconds(10);
+
+void StreamWrite(DevToolsUIBindings* bindings,
+                 int stream_id,
+                 std::string_view chunk) {
+  base::Value chunkValue;
+  // Chunks are individually inspected for UTF-8 validity. The DevTools
+  // protocol requires all string data to be valid UTF-8 for transport.
+  // Non-UTF-8 chunks are Base64-encoded to prevent data corruption or
+  // serialization errors. The frontend compatibility layer
+  // (devtools_compatibility.js) uses the `encoded` flag to transparently
+  // decode these chunks. This ensures downstream consumers receive the
+  // original byte stream as a string, allowing handling of mixed
+  // content (e.g. binary resources) even within a single response.
+  bool encoded = !base::IsStringUTF8AllowingNoncharacters(chunk);
+  if (encoded) {
+    chunkValue = base::Value(base::Base64Encode(chunk));
+  } else {
+    chunkValue = base::Value(chunk);
+  }
+
+  bindings->CallClientMethod("DevToolsAPI", "streamWrite",
+                             base::Value(stream_id), std::move(chunkValue),
+                             base::Value(encoded));
+}
 
 }  // namespace
 
@@ -543,18 +624,7 @@ class DevToolsUIBindings::NetworkResourceLoader
 
   void OnDataReceived(std::string_view chunk,
                       base::OnceClosure resume) override {
-    base::Value chunkValue;
-
-    bool encoded = !base::IsStringUTF8AllowingNoncharacters(chunk);
-    if (encoded) {
-      chunkValue = base::Value(base::Base64Encode(chunk));
-    } else {
-      chunkValue = base::Value(chunk);
-    }
-
-    bindings_->CallClientMethod("DevToolsAPI", "streamWrite",
-                                base::Value(stream_id_), std::move(chunkValue),
-                                base::Value(encoded));
+    StreamWrite(bindings_, stream_id_, chunk);
     std::move(resume).Run();
   }
 
@@ -629,13 +699,13 @@ DevToolsUIBindings::FrontendWebContentsObserver::
 GURL DevToolsUIBindings::SanitizeFrontendURL(const GURL& url) {
   return ::SanitizeFrontendURL(url, content::kChromeDevToolsScheme,
                                chrome::kChromeUIDevToolsHost,
-                               SanitizeFrontendPath(url.path()), true);
+                               SanitizeFrontendPath(url.GetPath()), true);
 }
 
 // static
 bool DevToolsUIBindings::IsValidFrontendURL(const GURL& url) {
   if (url.SchemeIs(content::kChromeUIScheme) &&
-      url.host() == content::kChromeUITracingHost && !url.has_query() &&
+      url.GetHost() == content::kChromeUITracingHost && !url.has_query() &&
       !url.has_ref()) {
     return true;
   }
@@ -645,7 +715,7 @@ bool DevToolsUIBindings::IsValidFrontendURL(const GURL& url) {
 
 bool DevToolsUIBindings::IsValidRemoteFrontendURL(const GURL& url) {
   return ::SanitizeFrontendURL(url, url::kHttpsScheme, kRemoteFrontendDomain,
-                               url.path(), true)
+                               url.GetPath(), true)
              .spec() == url.spec();
 }
 
@@ -661,6 +731,7 @@ void DevToolsUIBindings::FrontendWebContentsObserver::
     case base::TERMINATION_STATUS_PROCESS_CRASHED:
     case base::TERMINATION_STATUS_LAUNCH_FAILED:
     case base::TERMINATION_STATUS_OOM:
+    case base::TERMINATION_STATUS_EVICTED_FOR_MEMORY:
 #if BUILDFLAG(IS_WIN)
     case base::TERMINATION_STATUS_INTEGRITY_FAILURE:
 #endif
@@ -720,20 +791,24 @@ bool IsAnyAidaPoweredFeatureEnabled() {
          base::FeatureList::IsEnabled(
              ::features::kDevToolsAiAssistanceNetworkAgent) ||
          base::FeatureList::IsEnabled(
-             ::features::kDevToolsAiAssistancePerformanceAgent);
+             ::features::kDevToolsAiAssistancePerformanceAgent) ||
+         base::FeatureList::IsEnabled(
+             ::features::kDevToolsAiCodeCompletion) ||
+         base::FeatureList::IsEnabled(::features::kDevToolsAiCodeGeneration) ||
+         base::FeatureList::IsEnabled(::features::kDevToolsAiCodeCompletionStyles);
 }
 }  // namespace
 
 DevToolsUIBindings::DevToolsUIBindings(content::WebContents* web_contents)
     : profile_(Profile::FromBrowserContext(web_contents->GetBrowserContext())),
-      android_bridge_(DevToolsAndroidBridge::Factory::GetForProfile(profile_)),
       web_contents_(web_contents),
       delegate_(new DefaultBindingsDelegate(web_contents_)),
       file_storage_(web_contents),
       file_helper_(profile_, this, &file_storage_),
       devices_updates_enabled_(false),
       frontend_loaded_(false),
-      settings_(profile_) {
+      settings_(profile_),
+      http_service_registry_(std::make_unique<DevToolsHttpServiceRegistry>()) {
   DevToolsUIBindings::GetDevToolsUIBindings().push_back(this);
   frontend_contents_observer_ =
       std::make_unique<FrontendWebContentsObserver>(this);
@@ -743,14 +818,15 @@ DevToolsUIBindings::DevToolsUIBindings(content::WebContents* web_contents)
   // Register on-load actions.
   embedder_message_dispatcher_ =
       DevToolsEmbedderMessageDispatcher::CreateForDevToolsFrontend(this);
+#if !BUILDFLAG(IS_ANDROID)
   ThemeServiceFactory::GetForProfile(profile_->GetOriginalProfile())
       ->AddObserver(this);
+#endif
   can_access_aida_ = IsAnyAidaPoweredFeatureEnabled();
 }
 
 DevToolsUIBindings::~DevToolsUIBindings() {
-  if (base::FeatureList::IsEnabled(::features::kDevToolsVeLogging) &&
-      !session_id_for_logging_.is_empty()) {
+  if (!session_id_for_logging_.is_empty()) {
     metrics::structured::StructuredMetricsClient::Record(
         metrics::structured::events::v2::dev_tools::SessionEnd()
             .SetTrigger(delegate_->GetClosedByForLogging())
@@ -758,9 +834,10 @@ DevToolsUIBindings::~DevToolsUIBindings() {
                 GetTimeSinceSessionStart().InMilliseconds())
             .SetSessionId(session_id_for_logging_.GetLowForSerialization()));
   }
-
+#if !BUILDFLAG(IS_ANDROID)
   ThemeServiceFactory::GetForProfile(profile_->GetOriginalProfile())
       ->RemoveObserver(this);
+#endif
 
   if (agent_host_.get()) {
     agent_host_->DetachClient(this);
@@ -777,13 +854,13 @@ DevToolsUIBindings::~DevToolsUIBindings() {
   DevToolsUIBindingsList& instances =
       DevToolsUIBindings::GetDevToolsUIBindings();
   auto it = std::ranges::find(instances, this);
-  CHECK(it != instances.end(), base::NotFatalUntil::M130);
+  CHECK(it != instances.end());
   instances.erase(it);
 }
 
 // content::DevToolsFrontendHost::Delegate implementation ---------------------
 void DevToolsUIBindings::HandleMessageFromDevToolsFrontend(
-    base::Value::Dict message) {
+    base::DictValue message) {
   if (!frontend_host_) {
     return;
   }
@@ -794,7 +871,7 @@ void DevToolsUIBindings::HandleMessageFromDevToolsFrontend(
     return;
   }
   int id = message.FindInt(kFrontendHostId).value_or(0);
-  base::Value::List params_list;
+  base::ListValue params_list;
   if (params) {
     params_list = std::move(*params).TakeList();
   }
@@ -885,6 +962,12 @@ void DevToolsUIBindings::CloseWindow() {
 
 void DevToolsUIBindings::LoadCompleted() {
   FrontendLoaded();
+
+#if BUILDFLAG(IS_ANDROID)
+  // On Android we don't support showing menus with custom menu info provided
+  // by blink::ContextMenuProvider. Use the soft menu to work around it.
+  CallClientMethod("DevToolsAPI", "setUseSoftMenu", base::Value(true));
+#endif  // BUILDFLAG(IS_ANDROID)
 }
 
 void DevToolsUIBindings::SetInspectedPageBounds(const gfx::Rect& rect) {
@@ -897,59 +980,27 @@ void DevToolsUIBindings::SetIsDocked(DispatchCallback callback,
   std::move(callback).Run(nullptr);
 }
 
-namespace {
-constexpr net::NetworkTrafficAnnotationTag kAidaTrafficAnnotation =
-    net::DefineNetworkTrafficAnnotation("devtools_cdp_console_insights", R"(
-        semantics {
-          sender: "Developer Tools via CDP"
-          description:
-            "In Chrome DevTools, the user can ask for additional insights "
-            "regarding an error message. A prompt message for AIDA containing "
-            "the error message and sometimes more context such as stack trace, "
-            "surrounding code, or network headers is sent to the Chrome "
-            "backend via DevTools UI bindings, which in turn queries an AIDA "
-            "endpoint."
-          trigger: "User asks for more insights on a DevTools error message."
-          data: "Prompt for AIDA endpoint, containing instructions, error and "
-            "sometimes some additional context information."
-          destination: GOOGLE_OWNED_SERVICE
-          internal {
-            contacts {
-              email: "chrome-devtools@google.com"
-            }
-          }
-          user_data {
-            type: WEB_CONTENT
-          }
-          last_reviewed: "2023-11-09"
-        }
-        policy {
-          cookies_allowed: YES
-          cookies_store: "user"
-          setting:
-            "It's not possible to disable this feature from settings."
-          chrome_policy {
-            DeveloperToolsAvailability {
-              policy_options {mode: MANDATORY}
-              DeveloperToolsAvailability: 2
-            }
-          }
-        })");
-}  // namespace
+void DevToolsUIBindings::HandleAidaRequestError(
+    DispatchCallback callback,
+    std::variant<network::ResourceRequest, std::string>
+        resource_request_or_error) {
+  base::DictValue response_dict;
+  response_dict.Set("response",
+                    std::get<std::string>(resource_request_or_error));
+  auto response_value = base::Value(std::move(response_dict));
+  std::move(callback).Run(&response_value);
+}
 
 void DevToolsUIBindings::OnAidaConversationRequest(
-    DevToolsEmbedderMessageDispatcher::Delegate::DispatchCallback callback,
+    DispatchCallback callback,
     int stream_id,
     const std::string& request,
     base::TimeDelta delay,
-    absl::variant<network::ResourceRequest, std::string>
+    std::variant<network::ResourceRequest, std::string>
         resource_request_or_error) {
-  if (absl::holds_alternative<std::string>(resource_request_or_error)) {
-    base::Value::Dict response_dict;
-    response_dict.Set("response",
-                      absl::get<std::string>(resource_request_or_error));
-    auto response_value = base::Value(std::move(response_dict));
-    std::move(callback).Run(&response_value);
+  if (std::holds_alternative<std::string>(resource_request_or_error)) {
+    HandleAidaRequestError(std::move(callback),
+                           std::move(resource_request_or_error));
     return;
   }
   DevToolsUIBindings::NetworkResourceLoader::URLLoaderFactoryHolder
@@ -957,59 +1008,58 @@ void DevToolsUIBindings::OnAidaConversationRequest(
   url_loader_factory = profile_->GetDefaultStoragePartition()
                            ->GetURLLoaderFactoryForBrowserProcess();
   auto resource_request =
-      absl::get<network::ResourceRequest>(resource_request_or_error);
-  resource_request.url =
-      resource_request.url.Resolve(AidaClient::kDoConversationUrlPath);
+      std::get<network::ResourceRequest>(resource_request_or_error);
+  resource_request.url = GURL(AidaClient::kDoConversationUrl);
   // Set a maximum timeout value, individual features may send a shorter timeout
   // in the DevTools repo.
   base::TimeDelta timeout = base::Seconds(120);
-  NetworkResourceLoader::Create(
-      stream_id, this, resource_request, kAidaTrafficAnnotation,
-      std::move(url_loader_factory),
+  auto response_handler_callback =
       base::BindOnce(&DevToolsUIBindings::OnAidaConversationResponse,
                      base::Unretained(this), std::move(callback), stream_id,
-                     request, delay, resource_request, base::TimeTicks::Now()),
-      delay, std::move(request), timeout);
+                     request, delay, resource_request, base::TimeTicks::Now());
+  NetworkResourceLoader::Create(
+      stream_id, this, resource_request,
+      AidaServiceHandler::TrafficAnnotation(), std::move(url_loader_factory),
+      std::move(response_handler_callback), delay, std::move(request), timeout);
 }
 
-void DevToolsUIBindings::OnRegisterAidaClientEventRequest(
-    DevToolsEmbedderMessageDispatcher::Delegate::DispatchCallback callback,
+void DevToolsUIBindings::OnAidaRequest(
+    const GURL& url,
+    const std::string& response_histogram_name,
+    DispatchCallback callback,
     const std::string& request,
-    absl::variant<network::ResourceRequest, std::string>
+    std::variant<network::ResourceRequest, std::string>
         resource_request_or_error) {
-  if (absl::holds_alternative<std::string>(resource_request_or_error)) {
-    base::Value::Dict response_dict;
-    response_dict.Set("response",
-                      absl::get<std::string>(resource_request_or_error));
-    auto response_value = base::Value(std::move(response_dict));
-    std::move(callback).Run(&response_value);
+  if (std::holds_alternative<std::string>(resource_request_or_error)) {
+    HandleAidaRequestError(std::move(callback),
+                           std::move(resource_request_or_error));
     return;
   }
   auto url_loader_factory = profile_->GetDefaultStoragePartition()
                                 ->GetURLLoaderFactoryForBrowserProcess();
   auto resource_request = std::make_unique<network::ResourceRequest>(
-      absl::get<network::ResourceRequest>(resource_request_or_error));
-  resource_request->url =
-      resource_request->url.Resolve(AidaClient::kRegisterClientEventUrlPath);
+      std::get<network::ResourceRequest>(resource_request_or_error));
+  resource_request->url = url;
   auto simple_url_loader = network::SimpleURLLoader::Create(
-      std::move(resource_request), kAidaTrafficAnnotation);
+      std::move(resource_request), AidaServiceHandler::TrafficAnnotation());
   simple_url_loader->AttachStringForUpload(request);
 
   network::SimpleURLLoader* simple_url_loader_ptr = simple_url_loader.get();
   simple_url_loader_ptr->DownloadToString(
       url_loader_factory.get(),
-      base::BindOnce(&DevToolsUIBindings::OnAidaClientResponse,
-                     base::Unretained(this), std::move(callback),
-                     std::move(simple_url_loader)),
+      base::BindOnce(&DevToolsUIBindings::OnAidaResponse,
+                     base::Unretained(this), response_histogram_name,
+                     std::move(callback), std::move(simple_url_loader),
+                     base::TimeTicks::Now()),
       network::SimpleURLLoader::kMaxBoundedStringDownloadSize);
 }
 
 void DevToolsUIBindings::OnAidaConversationResponse(
-    DevToolsEmbedderMessageDispatcher::Delegate::DispatchCallback callback,
+    DispatchCallback callback,
     int stream_id,
     const std::string request,
     base::TimeDelta delay,
-    absl::variant<network::ResourceRequest, std::string>
+    std::variant<network::ResourceRequest, std::string>
         resource_request_or_error,
     base::TimeTicks start_time,
     const base::Value* response) {
@@ -1036,9 +1086,11 @@ void DevToolsUIBindings::OnAidaConversationResponse(
   }
 }
 
-void DevToolsUIBindings::OnAidaClientResponse(
-    DevToolsEmbedderMessageDispatcher::Delegate::DispatchCallback callback,
+void DevToolsUIBindings::OnAidaResponse(
+    const std::string& histogram_name,
+    DispatchCallback callback,
     std::unique_ptr<network::SimpleURLLoader> simple_url_loader,
+    base::TimeTicks start_time,
     std::optional<std::string> response_body) {
   int response_code = -1;
   if (simple_url_loader->ResponseInfo() &&
@@ -1046,7 +1098,7 @@ void DevToolsUIBindings::OnAidaClientResponse(
     response_code = simple_url_loader->ResponseInfo()->headers->response_code();
   }
   if (response_code != net::HTTP_OK) {
-    base::Value::Dict error_dict;
+    base::DictValue error_dict;
     error_dict.Set("error", "Got error response from AIDA");
     error_dict.Set("detail", response_body.value_or(""));
     auto error = base::Value(std::move(error_dict));
@@ -1054,8 +1106,73 @@ void DevToolsUIBindings::OnAidaClientResponse(
     return;
   }
 
-  base::Value::Dict response_dict;
+  base::DictValue response_dict;
   response_dict.Set("response", response_body.value_or(""));
+  auto response = base::Value(std::move(response_dict));
+  base::UmaHistogramTimes(histogram_name, base::TimeTicks::Now() - start_time);
+  std::move(callback).Run(&response);
+}
+
+void DevToolsUIBindings::DispatchHttpRequest(
+    DispatchCallback callback,
+    const DevToolsDispatchHttpRequestParams& params) {
+  if (params.stream_id.has_value()) {
+    int stream_id = *params.stream_id;
+    auto stream_writer = base::BindRepeating(
+        [](base::WeakPtr<DevToolsUIBindings> bindings, int stream_id,
+           std::string_view chunk) {
+          if (!bindings) {
+            return;
+          }
+          StreamWrite(bindings.get(), stream_id, chunk);
+        },
+        weak_factory_.GetWeakPtr(), stream_id);
+
+    http_service_registry_->RequestAsStream(
+        profile_, params, std::move(stream_writer),
+        base::BindOnce(&DevToolsUIBindings::OnHttpRequestPerformed,
+                       weak_factory_.GetWeakPtr(), std::move(callback)));
+    return;
+  }
+
+  http_service_registry_->Request(
+      profile_, params,
+      base::BindOnce(&DevToolsUIBindings::OnHttpRequestPerformed,
+                     weak_factory_.GetWeakPtr(), std::move(callback)));
+}
+
+void DevToolsUIBindings::OnHttpRequestPerformed(
+    DispatchCallback callback,
+    std::unique_ptr<DevToolsHttpServiceHandler::Result> result) {
+  base::DictValue response_dict;
+  using Error = DevToolsHttpServiceHandler::Result::Error;
+  switch (result->error) {
+    case Error::kNone:
+      response_dict.Set("response", result->response_body.value_or(""));
+      response_dict.Set("statusCode", result->http_status);
+      break;
+    case Error::kServiceNotFound:
+      response_dict.Set("error", "Service not found");
+      break;
+    case Error::kAccessDenied:
+      response_dict.Set("error", "Disallowed path or method");
+      break;
+    case Error::kValidationFailed:
+      response_dict.Set("error", "Request validation failed");
+      break;
+    case Error::kTokenFetchFailed:
+      response_dict.Set("error", "Token fetch error");
+      response_dict.Set("detail", result->error_detail);
+      break;
+    case Error::kNetworkError:
+    case Error::kHttpError:
+      response_dict.Set("error", "Request failed");
+      response_dict.Set("detail", result->response_body.value_or(""));
+      response_dict.Set("netError", result->net_error);
+      response_dict.Set("netErrorName", net::ErrorToString(result->net_error));
+      response_dict.Set("statusCode", result->http_status);
+      break;
+  }
   auto response = base::Value(std::move(response_dict));
   std::move(callback).Run(&response);
 }
@@ -1088,7 +1205,7 @@ void DevToolsUIBindings::LoadNetworkResource(DispatchCallback callback,
                                              int stream_id) {
   GURL gurl(url);
   if (!gurl.is_valid()) {
-    base::Value::Dict response_dict;
+    base::DictValue response_dict;
     response_dict.Set("statusCode", 404);
     response_dict.Set("urlValid", false);
     auto response = base::Value(std::move(response_dict));
@@ -1147,9 +1264,7 @@ void DevToolsUIBindings::LoadNetworkResource(DispatchCallback callback,
         std::make_unique<network::WrapperPendingSharedURLLoaderFactory>(
             std::move(pending_remote)));
   } else if (content::HasWebUIScheme(gurl)) {
-    content::WebContents* target_tab =
-        DevToolsWindow::AsDevToolsWindow(web_contents_)
-            ->GetInspectedWebContents();
+    content::WebContents* target_tab = delegate_->GetInspectedWebContents();
 #if defined(NDEBUG)
     // In release builds, allow files from the chrome://, devtools:// and
     // chrome-untrusted:// schemes if a custom devtools front-end was specified.
@@ -1167,20 +1282,20 @@ void DevToolsUIBindings::LoadNetworkResource(DispatchCallback callback,
     // committed URL of that frame, and use the loader associated with that
     // frame to allow nested frames with different schemes to load files.
     if (allow_web_ui_scheme && target_tab &&
-        target_tab->GetLastCommittedURL().scheme() == gurl.scheme()) {
+        target_tab->GetLastCommittedURL().GetScheme() == gurl.GetScheme()) {
       std::vector<std::string> allowed_webui_hosts;
       content::RenderFrameHost* frame_host =
           web_contents()->GetPrimaryMainFrame();
 
       mojo::PendingRemote<network::mojom::URLLoaderFactory> pending_remote =
           content::CreateWebUIURLLoaderFactory(
-              frame_host, target_tab->GetLastCommittedURL().scheme(),
+              frame_host, target_tab->GetLastCommittedURL().GetScheme(),
               std::move(allowed_webui_hosts));
       url_loader_factory = network::SharedURLLoaderFactory::Create(
           std::make_unique<network::WrapperPendingSharedURLLoaderFactory>(
               std::move(pending_remote)));
     } else {
-      base::Value::Dict response_dict;
+      base::DictValue response_dict;
       response_dict.Set("schemeSupported", false);
       response_dict.Set("statusCode", 403);
       auto response = base::Value(std::move(response_dict));
@@ -1188,15 +1303,13 @@ void DevToolsUIBindings::LoadNetworkResource(DispatchCallback callback,
       return;
     }
   } else {
-    content::WebContents* target_tab =
-        DevToolsWindow::AsDevToolsWindow(web_contents_)
-            ->GetInspectedWebContents();
+    content::WebContents* target_tab = delegate_->GetInspectedWebContents();
     if (target_tab) {
       auto* partition =
           target_tab->GetPrimaryMainFrame()->GetStoragePartition();
       url_loader_factory = partition->GetURLLoaderFactoryForBrowserProcess();
     } else {
-      base::Value::Dict response_dict;
+      base::DictValue response_dict;
       response_dict.Set("statusCode", 409);
       auto response = base::Value(std::move(response_dict));
       std::move(callback).Run(&response);
@@ -1247,7 +1360,7 @@ void DevToolsUIBindings::AppendToFile(const std::string& url,
 void DevToolsUIBindings::RequestFileSystems() {
   CHECK(IsValidFrontendURL(web_contents_->GetLastCommittedURL()) &&
         frontend_host_);
-  base::Value::List file_systems_value;
+  base::ListValue file_systems_value;
   for (auto const& file_system : file_helper_.GetFileSystems()) {
     file_systems_value.Append(CreateFileSystemValue(file_system));
   }
@@ -1262,7 +1375,7 @@ void DevToolsUIBindings::AddFileSystem(const std::string& type) {
       type,
       base::BindOnce(&DevToolsSelectFileDialog::SelectFile, web_contents_,
                      ui::SelectFileDialog::SELECT_FOLDER),
-      base::BindRepeating(&DevToolsUIBindings::ShowDevToolsInfoBar,
+      base::BindRepeating(&DevToolsUIBindings::HandleDirectoryPermissions,
                           weak_factory_.GetWeakPtr()));
 }
 
@@ -1278,7 +1391,7 @@ void DevToolsUIBindings::UpgradeDraggedFileSystemPermissions(
         frontend_host_);
   file_helper_.UpgradeDraggedFileSystemPermissions(
       file_system_url,
-      base::BindRepeating(&DevToolsUIBindings::ShowDevToolsInfoBar,
+      base::BindRepeating(&DevToolsUIBindings::HandleDirectoryPermissions,
                           weak_factory_.GetWeakPtr()));
 }
 
@@ -1290,15 +1403,6 @@ void DevToolsUIBindings::ConnectAutomaticFileSystem(
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   CHECK(IsValidFrontendURL(web_contents_->GetLastCommittedURL()) &&
         frontend_host_);
-  // This is a no-op if the DevToolsAutomaticFileSystems feature is turned off.
-  if (!base::FeatureList::IsEnabled(features::kDevToolsAutomaticFileSystems)) {
-    VLOG(1) << "Ignoring attempt to connect automatic file system "
-            << file_system_path << " with UUID " << file_system_uuid
-            << " because the DevToolsAutomaticFileSystems feature is disabled";
-    ConnectAutomaticFileSystemDone(std::move(callback), false);
-    return;
-  }
-
   // Ensure that the |file_system_uuid| is indeed a valid UUID.
   base::Uuid uuid = base::Uuid::ParseCaseInsensitive(file_system_uuid);
   if (!uuid.is_valid()) {
@@ -1310,7 +1414,7 @@ void DevToolsUIBindings::ConnectAutomaticFileSystem(
 
   file_helper_.ConnectAutomaticFileSystem(
       file_system_path, uuid, add_if_missing,
-      BindRepeating(&DevToolsUIBindings::ShowDevToolsInfoBar,
+      BindRepeating(&DevToolsUIBindings::HandleDirectoryPermissions,
                     weak_factory_.GetWeakPtr()),
       BindOnce(&DevToolsUIBindings::ConnectAutomaticFileSystemDone,
                weak_factory_.GetWeakPtr(), std::move(callback)));
@@ -1319,7 +1423,7 @@ void DevToolsUIBindings::ConnectAutomaticFileSystem(
 void DevToolsUIBindings::ConnectAutomaticFileSystemDone(
     DispatchCallback callback,
     bool success) {
-  base::Value::Dict result_dict;
+  base::DictValue result_dict;
   result_dict.Set("success", success);
   base::Value result(std::move(result_dict));
   std::move(callback).Run(&result);
@@ -1348,8 +1452,8 @@ void DevToolsUIBindings::IndexPath(
     return;
   }
   std::vector<std::string> excluded_folders;
-  std::optional<base::Value> parsed_excluded_folders =
-      base::JSONReader::Read(excluded_folders_message);
+  std::optional<base::Value> parsed_excluded_folders = base::JSONReader::Read(
+      excluded_folders_message, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (parsed_excluded_folders && parsed_excluded_folders->is_list()) {
     for (const base::Value& folder_path : parsed_excluded_folders->GetList()) {
       if (folder_path.is_string()) {
@@ -1430,13 +1534,14 @@ void DevToolsUIBindings::SetDevicesDiscoveryConfig(
     const std::string& port_forwarding_config,
     bool network_discovery_enabled,
     const std::string& network_discovery_config) {
-  std::optional<base::Value::Dict> parsed_port_forwarding =
-      base::JSONReader::ReadDict(port_forwarding_config);
+  std::optional<base::DictValue> parsed_port_forwarding =
+      base::JSONReader::ReadDict(port_forwarding_config,
+                                 base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (!parsed_port_forwarding) {
     return;
   }
-  std::optional<base::Value> parsed_network =
-      base::JSONReader::Read(network_discovery_config);
+  std::optional<base::Value> parsed_network = base::JSONReader::Read(
+      network_discovery_config, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (!parsed_network || !parsed_network->is_list()) {
     return;
   }
@@ -1453,7 +1558,7 @@ void DevToolsUIBindings::SetDevicesDiscoveryConfig(
 }
 
 void DevToolsUIBindings::DevicesDiscoveryConfigUpdated() {
-  base::Value::Dict config;
+  base::DictValue config;
   config.Set(kConfigDiscoverUsbDevices,
              profile_->GetPrefs()
                  ->FindPreference(prefs::kDevToolsDiscoverUsbDevicesEnabled)
@@ -1489,6 +1594,9 @@ void DevToolsUIBindings::SendPortForwardingStatus(base::Value status) {
 }
 
 void DevToolsUIBindings::SetDevicesUpdatesEnabled(bool enabled) {
+#if BUILDFLAG(IS_ANDROID)
+  NOTIMPLEMENTED();
+#else
   if (devices_updates_enabled_ == enabled) {
     return;
   }
@@ -1530,6 +1638,7 @@ void DevToolsUIBindings::SetDevicesUpdatesEnabled(bool enabled) {
     pref_change_registrar_.RemoveAll();
     SendPortForwardingStatus(base::Value());
   }
+#endif
 }
 
 void DevToolsUIBindings::OpenRemotePage(const std::string& browser_id,
@@ -1579,9 +1688,9 @@ void DevToolsUIBindings::GetSyncInformation(DispatchCallback callback) {
   std::move(callback).Run(&result);
 }
 
-base::Value::Dict DevToolsUIBindings::GetSyncInformationForProfile(
+base::DictValue DevToolsUIBindings::GetSyncInformationForProfile(
     Profile* profile) {
-  base::Value::Dict result;
+  base::DictValue result;
   syncer::SyncService* sync_service =
       SyncServiceFactory::GetForProfile(profile);
   if (!sync_service) {
@@ -1589,7 +1698,9 @@ base::Value::Dict DevToolsUIBindings::GetSyncInformationForProfile(
     return result;
   }
 
-  result.Set("isSyncActive", sync_service->IsSyncFeatureActive());
+  result.Set("isSyncActive", base::FeatureList::IsEnabled(
+                                 switches::kEnablePreferencesAccountStorage) ||
+                                 sync_service->IsSyncFeatureActive());
   result.Set("arePreferencesSynced", sync_service->GetActiveDataTypes().Has(
                                          syncer::DataType::PREFERENCES));
   result.Set("isSyncPaused", sync_service->GetTransportState() ==
@@ -1606,32 +1717,65 @@ base::Value::Dict DevToolsUIBindings::GetSyncInformationForProfile(
       IdentityManagerFactory::GetForProfile(profile);
   AccountInfo extended_info =
       identity_manager->FindExtendedAccountInfo(account_info);
-  gfx::Image account_image;
-  if (extended_info.IsEmpty() || extended_info.account_image.IsEmpty()) {
-    account_image = ui::ResourceBundle::GetSharedInstance().GetImageNamed(
-        profiles::GetPlaceholderAvatarIconResourceID());
-  } else {
-    account_image = extended_info.account_image;
-  }
+  gfx::Image account_image = extended_info.GetAvatarImage().value_or(
+      ui::ResourceBundle::GetSharedInstance().GetImageNamed(
+          profiles::GetPlaceholderAvatarIconResourceID()));
   scoped_refptr<base::RefCountedMemory> png_bytes =
       account_image.As1xPNGBytes();
   if (png_bytes->size() > 0) {
     result.Set("accountImage", base::Base64Encode(*png_bytes));
   }
 
-  if (!extended_info.IsEmpty()) {
-    result.Set("accountFullName", extended_info.full_name);
+  if (extended_info.GetFullName().has_value()) {
+    result.Set("accountFullName", *extended_info.GetFullName());
+  }
+  if (extended_info.GetGivenName().has_value()) {
+    result.Set("accountGivenName", *extended_info.GetGivenName());
   }
 
   return result;
 }
 
-void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
-  base::Value::Dict response_dict;
+bool DevToolsUIBindings::GetFeatureStateForDevTools(
+    const base::Feature& feature,
+    std::string enabled_by_flags,
+    std::string disabled_by_flags) {
+  bool enabled = base::FeatureList::IsEnabled(feature);
+  if (enabled_by_flags.find(feature.name) != std::string::npos) {
+    enabled = true;
+  }
+  if (disabled_by_flags.find(feature.name) != std::string::npos) {
+    enabled = false;
+  }
+  return enabled;
+}
 
-  AidaClient::Availability availability = AidaClient::CanUseAida(profile_);
+// static
+base::DictValue DevToolsUIBindings::GetHostConfigDictionary(Profile* profile) {
+  base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
+#if BUILDFLAG(IS_CHROMEOS)
+  PrefService* prefs = profile->GetPrefs();
+#else
+  PrefService* prefs = g_browser_process->local_state();
+#endif
+  auto flags_storage =
+      std::make_unique<flags_ui::PrefServiceFlagsStorage>(prefs);
 
-  base::Value::Dict aida_availability;
+  // Read from flags storage and create strings which list enabled and disabled
+  // features.
+  about_flags::GetCurrentFlagsState()->ConvertFlagsToSwitches(
+      flags_storage.get(), &command_line, flags_ui::kAddSentinels,
+      "enable-features", "disable-features");
+  std::string enabled_by_flags =
+      command_line.GetSwitchValueASCII("enable-features");
+  std::string disabled_by_flags =
+      command_line.GetSwitchValueASCII("disable-features");
+
+  base::DictValue response_dict;
+
+  AidaClient::Availability availability = AidaClient::CanUseAida(profile);
+
+  base::DictValue aida_availability;
   aida_availability.Set("enabled", availability.available);
   aida_availability.Set("blockedByAge", availability.blocked_by_age);
   aida_availability.Set("blockedByEnterprisePolicy",
@@ -1642,7 +1786,12 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
                         static_cast<int>(availability.enterprise_policy_value));
   response_dict.Set("aidaAvailability", std::move(aida_availability));
 
-  base::Value::Dict console_insights_dict;
+  version_info::Channel channel = chrome::GetChannel();
+  if (channel != version_info::Channel::UNKNOWN) {
+    response_dict.Set("channel", version_info::GetChannelString(channel));
+  }
+
+  base::DictValue console_insights_dict;
   console_insights_dict.Set(
       "enabled",
       base::FeatureList::IsEnabled(::features::kDevToolsConsoleInsights));
@@ -1654,7 +1803,7 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
                     std::move(console_insights_dict));
 
   if (base::FeatureList::IsEnabled(::features::kDevToolsFreestyler)) {
-    base::Value::Dict freestyler_dict;
+    base::DictValue freestyler_dict;
     freestyler_dict.Set("enabled", base::FeatureList::IsEnabled(
                                        ::features::kDevToolsFreestyler));
     freestyler_dict.Set("modelId", features::kDevToolsFreestylerModelId.Get());
@@ -1670,6 +1819,9 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
                         features::kDevToolsFreestylerPatching.Get());
     freestyler_dict.Set("multimodal",
                         features::kDevToolsFreestylerMultimodal.Get());
+    freestyler_dict.Set(
+        "multimodalUploadInput",
+        features::kDevToolsFreestylerMultimodalUploadInput.Get());
     freestyler_dict.Set("functionCalling",
                         features::kDevToolsFreestylerFunctionCalling.Get());
     response_dict.Set("devToolsFreestyler", std::move(freestyler_dict));
@@ -1677,7 +1829,7 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
 
   if (base::FeatureList::IsEnabled(
           ::features::kDevToolsAiAssistanceNetworkAgent)) {
-    base::Value::Dict network_agent_dict;
+    base::DictValue network_agent_dict;
     network_agent_dict.Set("enabled",
                            base::FeatureList::IsEnabled(
                                ::features::kDevToolsAiAssistanceNetworkAgent));
@@ -1696,7 +1848,7 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
 
   if (base::FeatureList::IsEnabled(
           ::features::kDevToolsAiAssistancePerformanceAgent)) {
-    base::Value::Dict ai_assistance_performance_agent_dict;
+    base::DictValue ai_assistance_performance_agent_dict;
     ai_assistance_performance_agent_dict.Set(
         "enabled", base::FeatureList::IsEnabled(
                        ::features::kDevToolsAiAssistancePerformanceAgent));
@@ -1719,7 +1871,7 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
 
   if (base::FeatureList::IsEnabled(
           ::features::kDevToolsAiAssistanceFileAgent)) {
-    base::Value::Dict ai_assistance_file_agent_dict;
+    base::DictValue ai_assistance_file_agent_dict;
     ai_assistance_file_agent_dict.Set(
         "enabled", base::FeatureList::IsEnabled(
                        ::features::kDevToolsAiAssistanceFileAgent));
@@ -1736,44 +1888,92 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
                       std::move(ai_assistance_file_agent_dict));
   }
 
-  base::Value::Dict devtools_automatic_file_systems_dict;
-  devtools_automatic_file_systems_dict.Set(
-      "enabled",
-      base::FeatureList::IsEnabled(::features::kDevToolsAutomaticFileSystems));
-  response_dict.Set("devToolsAutomaticFileSystems",
-                    std::move(devtools_automatic_file_systems_dict));
+  response_dict.Set("devToolsAiAssistanceV2",
+                    base::DictValue().Set(
+                        "enabled", base::FeatureList::IsEnabled(
+                                       ::features::kDevToolsAiAssistanceV2)));
 
-  base::Value::Dict devtools_improved_workspaces_dict;
-  devtools_improved_workspaces_dict.Set(
-      "enabled",
-      base::FeatureList::IsEnabled(::features::kDevToolsImprovedWorkspaces));
-  response_dict.Set("devToolsImprovedWorkspaces",
-                    std::move(devtools_improved_workspaces_dict));
+  if (base::FeatureList::IsEnabled(::features::kDevToolsAiCodeCompletion)) {
+    base::DictValue ai_code_completion_dict;
+    ai_code_completion_dict.Set(
+        "enabled",
+        base::FeatureList::IsEnabled(::features::kDevToolsAiCodeCompletion));
+    ai_code_completion_dict.Set(
+        "modelId", features::kDevToolsAiCodeCompletionModelId.Get());
+    ai_code_completion_dict.Set(
+        "temperature", features::kDevToolsAiCodeCompletionTemperature.Get());
+    ai_code_completion_dict.Set(
+        "userTier",
+        features::kDevToolsAiCodeCompletionUserTier.GetName(
+            features::kDevToolsAiCodeCompletionUserTier.Get()));
+    response_dict.Set("devToolsAiCodeCompletion",
+                      std::move(ai_code_completion_dict));
+  }
 
-  base::Value::Dict devtools_well_known_dict;
+  if (base::FeatureList::IsEnabled(::features::kDevToolsAiCodeGeneration)) {
+    base::DictValue ai_code_generation_dict;
+    ai_code_generation_dict.Set(
+        "enabled",
+        base::FeatureList::IsEnabled(::features::kDevToolsAiCodeGeneration));
+    ai_code_generation_dict.Set(
+        "modelId", features::kDevToolsAiCodeGenerationModelId.Get());
+    ai_code_generation_dict.Set(
+        "temperature", features::kDevToolsAiCodeGenerationTemperature.Get());
+    ai_code_generation_dict.Set(
+        "userTier",
+        features::kDevToolsAiCodeGenerationUserTier.GetName(
+            features::kDevToolsAiCodeGenerationUserTier.Get()));
+    response_dict.Set("devToolsAiCodeGeneration",
+                      std::move(ai_code_generation_dict));
+  }
+
+  if (base::FeatureList::IsEnabled(::features::kDevToolsAiCodeCompletionStyles)) {
+    base::DictValue ai_code_completion_styles_dict;
+    ai_code_completion_styles_dict.Set(
+        "enabled", base::FeatureList::IsEnabled(
+                       ::features::kDevToolsAiCodeCompletionStyles));
+    ai_code_completion_styles_dict.Set(
+        "modelId", features::kDevToolsAiCodeCompletionStylesModelId.Get());
+    ai_code_completion_styles_dict.Set(
+        "temperature", features::kDevToolsAiCodeCompletionStylesTemperature.Get());
+    ai_code_completion_styles_dict.Set(
+        "userTier",
+        features::kDevToolsAiCodeCompletionStylesUserTier.GetName(
+            features::kDevToolsAiCodeCompletionStylesUserTier.Get()));
+    response_dict.Set("devToolsAiCodeCompletionStyles",
+                      std::move(ai_code_completion_styles_dict));
+  }
+
+  response_dict.Set(
+      "devToolsEnableDurableMessages",
+      base::DictValue().Set(
+          "enabled",
+          GetFeatureStateForDevTools(::features::kDevToolsEnableDurableMessages,
+                                     enabled_by_flags, disabled_by_flags)));
+
+  base::DictValue devtools_well_known_dict;
   devtools_well_known_dict.Set(
       "enabled", base::FeatureList::IsEnabled(::features::kDevToolsWellKnown));
   response_dict.Set("devToolsWellKnown", std::move(devtools_well_known_dict));
 
-  base::Value::Dict ve_logging_dict;
-  ve_logging_dict.Set(
-      "enabled", base::FeatureList::IsEnabled(::features::kDevToolsVeLogging));
-  ve_logging_dict.Set("testing", ::features::kDevToolsVeLoggingTesting.Get());
+  base::DictValue ve_logging_dict;
+  ve_logging_dict.Set("enabled", true);
+  ve_logging_dict.Set("testing", false);
   response_dict.Set("devToolsVeLogging", std::move(ve_logging_dict));
 
-  response_dict.Set("isOffTheRecord", profile_->IsOffTheRecord());
+  response_dict.Set("isOffTheRecord", profile->IsOffTheRecord());
 
-  base::Value::Dict devtools_privacy_ui_dict;
+  base::DictValue devtools_privacy_ui_dict;
   devtools_privacy_ui_dict.Set(
       "enabled", base::FeatureList::IsEnabled(::features::kDevToolsPrivacyUI));
   response_dict.Set("devToolsPrivacyUI", std::move(devtools_privacy_ui_dict));
 
   if (base::FeatureList::IsEnabled(features::kDevToolsPrivacyUI)) {
-    base::Value::Dict third_party_cookie_controls_dict;
+    base::DictValue third_party_cookie_controls_dict;
     third_party_cookie_controls_dict.Set(
         "thirdPartyCookieRestrictionEnabled",
-        TrackingProtectionSettingsFactory::GetForProfile(profile())
-            ->IsTrackingProtection3pcdEnabled());
+        base::FeatureList::IsEnabled(
+            content_settings::features::kTrackingProtection3pcd));
 
     third_party_cookie_controls_dict.Set(
         "thirdPartyCookieMetadataEnabled",
@@ -1784,7 +1984,7 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
             content_settings::features::kTpcdHeuristicsGrants));
 
     policy::PolicyService* policy_service =
-        profile()->GetProfilePolicyConnector()->policy_service();
+        profile->GetProfilePolicyConnector()->policy_service();
     CHECK(policy_service);
     const policy::PolicyMap& policies = policy_service->GetPolicies(
         policy::PolicyNamespace(policy::POLICY_DOMAIN_CHROME, std::string()));
@@ -1803,7 +2003,7 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
     response_dict.Set("thirdPartyCookieControls",
                       std::move(third_party_cookie_controls_dict));
   }
-  base::Value::Dict origin_bound_cookies_dict;
+  base::DictValue origin_bound_cookies_dict;
   origin_bound_cookies_dict.Set(
       "portBindingEnabled",
       base::FeatureList::IsEnabled(net::features::kEnablePortBoundCookies));
@@ -1813,9 +2013,14 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
   response_dict.Set("devToolsEnableOriginBoundCookies",
                     std::move(origin_bound_cookies_dict));
 
+  if (base::FeatureList::IsEnabled(features::kDevToolsGreenDevUi)) {
+    response_dict.Set("devToolsGreenDevUi",
+                      base::DictValue().Set("enabled", true));
+  }
+
   if (base::FeatureList::IsEnabled(
           ::features::kDevToolsAnimationStylesInStylesTab)) {
-    base::Value::Dict devtools_animation_styles_in_styles_tab_dict;
+    base::DictValue devtools_animation_styles_in_styles_tab_dict;
     devtools_animation_styles_in_styles_tab_dict.Set(
         "enabled", base::FeatureList::IsEnabled(
                        ::features::kDevToolsAnimationStylesInStylesTab));
@@ -1823,14 +2028,142 @@ void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
                       std::move(devtools_animation_styles_in_styles_tab_dict));
   }
 
-  base::Value::Dict css_value_tracing_dict;
-  css_value_tracing_dict.Set(
-      "enabled",
-      base::FeatureList::IsEnabled(::features::kDevToolsCssValueTracing));
-  response_dict.Set("devToolsCssValueTracing",
-                    std::move(css_value_tracing_dict));
+#if BUILDFLAG(ENABLE_JXL_DECODER)
+  const bool jpeg_xl_image_format_enabled =
+      base::FeatureList::IsEnabled(blink::features::kJXLImageFormat);
+#else
+  const bool jpeg_xl_image_format_enabled = false;
+#endif
+  response_dict.Set(
+      "devToolsJpegXlImageFormat",
+      base::DictValue().Set("enabled", jpeg_xl_image_format_enabled));
 
-  base::Value response = base::Value(std::move(response_dict));
+  base::DictValue deep_links_via_extensibility_api_dict;
+  deep_links_via_extensibility_api_dict.Set(
+      "enabled",
+      base::FeatureList::IsEnabled(
+          ::blink::features::kEnableDevtoolsDeepLinkViaExtensibilityApi));
+  response_dict.Set("devToolsDeepLinksViaExtensibilityApi",
+                    std::move(deep_links_via_extensibility_api_dict));
+
+  base::DictValue ai_generated_timeline_labels_dict;
+  ai_generated_timeline_labels_dict.Set(
+      "enabled", base::FeatureList::IsEnabled(
+                     ::features::kDevToolsAiGeneratedTimelineLabels));
+  response_dict.Set("devToolsAiGeneratedTimelineLabels",
+                    std::move(ai_generated_timeline_labels_dict));
+
+  base::DictValue devtools_force_popover_dict;
+  devtools_force_popover_dict.Set(
+      "enabled", base::FeatureList::IsEnabled(
+                     blink::features::kDevToolsAllowPopoverForcing));
+  response_dict.Set("devToolsAllowPopoverForcing",
+                    std::move(devtools_force_popover_dict));
+
+  base::DictValue flexible_layout_dict;
+  flexible_layout_dict.Set(
+      "verticalDrawerEnabled",
+      base::FeatureList::IsEnabled(::features::kDevToolsVerticalDrawer));
+  response_dict.Set("devToolsFlexibleLayout", std::move(flexible_layout_dict));
+
+  if (base::FeatureList::IsEnabled(::features::kDevToolsGlobalAiButton)) {
+    base::DictValue global_ai_button_dict;
+    global_ai_button_dict.Set(
+        "enabled",
+        base::FeatureList::IsEnabled(::features::kDevToolsGlobalAiButton));
+    global_ai_button_dict.Set(
+        "promotionEnabled",
+        features::kDevToolsGlobalAiButtonPromotionEnabled.Get());
+    response_dict.Set("devToolsGlobalAiButton",
+                      std::move(global_ai_button_dict));
+  }
+
+  // Once the feature is fully launched and the base::Features are enabled by
+  // default, this dict can be removed.
+  if (base::FeatureList::IsEnabled(::features::kDevToolsGdpProfiles)) {
+    base::DictValue gdp_profiles_dict;
+    gdp_profiles_dict.Set("enabled", base::FeatureList::IsEnabled(
+                                         ::features::kDevToolsGdpProfiles));
+    gdp_profiles_dict.Set("badgesEnabled",
+                          features::kDevToolsGdpProfilesBadgesEnabled.Get());
+    gdp_profiles_dict.Set(
+        "starterBadgeEnabled",
+        features::kDevToolsGdpProfilesStarterBadgeEnabled.Get());
+    response_dict.Set("devToolsGdpProfiles", std::move(gdp_profiles_dict));
+  }
+
+  response_dict.Set(
+      "devToolsUseGcaApi",
+      base::DictValue().Set("enabled", base::FeatureList::IsEnabled(
+                                           ::features::kDevToolsUseGcaApi)));
+
+  base::DictValue gdp_profiles_availability_dict;
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  gdp_profiles_availability_dict.Set("enabled", true);
+#else
+  gdp_profiles_availability_dict.Set("enabled", false);
+#endif
+  gdp_profiles_availability_dict.Set(
+      "enterprisePolicyValue",
+      profile->GetPrefs()->GetInteger(
+          prefs::kDevToolsGoogleDeveloperProgramProfileAvailability));
+  response_dict.Set("devToolsGdpProfilesAvailability",
+                    std::move(gdp_profiles_availability_dict));
+
+  response_dict.Set(
+      "devToolsLiveEdit",
+      base::DictValue().Set("enabled", base::FeatureList::IsEnabled(
+                                           ::features::kDevToolsLiveEdit)));
+
+  base::DictValue device_bound_sessions_debugging;
+  device_bound_sessions_debugging.Set(
+      "enabled",
+      base::FeatureList::IsEnabled(features::kDeviceBoundSessionsDevTools));
+  response_dict.Set("deviceBoundSessionsDebugging",
+                    std::move(device_bound_sessions_debugging));
+
+  if (base::FeatureList::IsEnabled(
+          ::features::kDevToolsAiAssistanceContextSelectionAgent)) {
+    base::DictValue devtools_context_selection_agent;
+    devtools_context_selection_agent.Set(
+        "enabled", base::FeatureList::IsEnabled(
+                       ::features::kDevToolsAiAssistanceContextSelectionAgent));
+    response_dict.Set("devToolsAiAssistanceContextSelectionAgent",
+                      std::move(devtools_context_selection_agent));
+  }
+
+  base::DictValue console_insights_teasers_dict;
+  console_insights_teasers_dict.Set(
+      "enabled", base::FeatureList::IsEnabled(
+                     ::features::kDevToolsConsoleInsightsTeasers));
+  console_insights_teasers_dict.Set(
+      "allowWithoutGpu",
+      features::kDevToolsConsoleInsightsTeasersAllowWithoutGpu.Get());
+  response_dict.Set("devToolsConsoleInsightsTeasers",
+                    std::move(console_insights_teasers_dict));
+
+  response_dict.Set("devToolsProtocolMonitor",
+                    base::DictValue().Set(
+                        "enabled", GetFeatureStateForDevTools(
+                                       ::features::kDevToolsProtocolMonitor,
+                                       enabled_by_flags, disabled_by_flags)));
+
+  response_dict.Set("devToolsGeminiRebranding",
+                    base::DictValue().Set(
+                        "enabled", base::FeatureList::IsEnabled(
+                                       ::features::kDevToolsGeminiRebranding)));
+
+  response_dict.Set(
+      "devToolsWebMCPSupport",
+      base::DictValue().Set("enabled",
+                            base::FeatureList::IsEnabled(
+                                blink::features::kDevToolsWebMCPSupport)));
+
+  return response_dict;
+}
+
+void DevToolsUIBindings::GetHostConfig(DispatchCallback callback) {
+  base::Value response(GetHostConfigDictionary(profile_));
   std::move(callback).Run(&response);
 }
 
@@ -1860,6 +2193,11 @@ void DevToolsUIBindings::DispatchProtocolMessageFromDevToolsFrontend(
     return;
   }
   agent_host_->DispatchProtocolMessage(this, base::as_byte_span(message));
+}
+
+void DevToolsUIBindings::SetHttpServiceRegistryForTesting(
+    std::unique_ptr<DevToolsHttpServiceRegistry> service_registry) {
+  http_service_registry_ = std::move(service_registry);
 }
 
 void DevToolsUIBindings::RecordCountHistogram(const std::string& name,
@@ -1950,24 +2288,107 @@ void DevToolsUIBindings::RecordUserMetricsAction(const std::string& name) {
   base::RecordComputedAction(name);
 }
 
-bool DevToolsUIBindings::MaybeStartLogging() {
-  if (!base::FeatureList::IsEnabled(::features::kDevToolsVeLogging)) {
-    return false;
+void DevToolsUIBindings::RecordNewBadgeUsage(const std::string& feature_name) {
+#if BUILDFLAG(IS_ANDROID)
+  NOTIMPLEMENTED();
+#else
+
+  auto* user_education_service =
+      UserEducationServiceFactory::GetForBrowserContext(profile_);
+  if (!user_education_service ||
+      !user_education_service->new_badge_registry()) {
+    return;
   }
+
+  const base::Feature* feature_to_register = nullptr;
+  for (const auto& [feature, spec] :
+       user_education_service->new_badge_registry()->feature_data()) {
+    if (feature_name == feature->name) {
+      feature_to_register = feature;
+      break;
+    }
+  }
+
+  if (feature_to_register) {
+    UserEducationService::MaybeNotifyNewBadgeFeatureUsed(
+        web_contents()->GetBrowserContext(), *feature_to_register);
+  }
+#endif
+}
+
+// static
+void DevToolsUIBindings::SetChromeFlagInternal(Profile* profile,
+                                               const std::string& flag_name,
+                                               bool value) {
+#if BUILDFLAG(IS_CHROMEOS)
+  PrefService* prefs = profile->GetPrefs();
+#else
+  PrefService* prefs = g_browser_process->local_state();
+#endif
+  auto flags_storage =
+      std::make_unique<flags_ui::PrefServiceFlagsStorage>(prefs);
+
+  if (!about_flags::GetCurrentFlagsState()->FindFeatureEntryByName(flag_name)) {
+    return;
+  }
+
+  // The feature entry for a base::Feature has 3 states:
+  // Default (0), Enabled (1), and Disabled (2).
+  // Its internal name is constructed as:
+  // name-of-experiment + kMultiSeparator + state.
+  // See also the documentation in components/webui/flags/feature_entry.h.
+  const std::string internal_flag_name =
+      flag_name + flags_ui::kMultiSeparatorChar + (value ? "1" : "2");
+  about_flags::SetFeatureEntryEnabled(flags_storage.get(), internal_flag_name,
+                                      true);
+}
+
+void DevToolsUIBindings::SetChromeFlag(const std::string& flag_name,
+                                       bool value) {
+  SetChromeFlagInternal(profile_, flag_name, value);
+}
+
+void DevToolsUIBindings::RequestRestart() {
+  chrome::AttemptRestart();
+}
+
+void DevToolsUIBindings::MaybeStartLogging() {
   if (session_id_for_logging_.is_empty()) {
     session_id_for_logging_ = base::UnguessableToken::Create();
     session_start_time_ = base::TimeTicks::Now();
-    base::Value::Dict sync_info = GetSyncInformationForProfile(profile_);
-    bool is_signed_in = sync_info.FindBool("isSyncActive").value_or(false) &&
+    base::DictValue sync_info = GetSyncInformationForProfile(profile_);
+    int64_t session_tags = 0;
+    bool is_signed_in = sync_info.FindBool("accountEmail").has_value() &&
                         !sync_info.FindBool("isSyncPaused").value_or(false);
+    if (is_signed_in) {
+      session_tags |= SessionTags::kUserSignedIn;
+    }
+    int gen_ai_settings =
+        profile_->GetPrefs()->GetInteger(prefs::kDevToolsGenAiSettings);
+    if (gen_ai_settings ==
+        static_cast<int>(DevToolsGenAiEnterprisePolicyValue::kDisable)) {
+      session_tags |= SessionTags::kDevToolsGetAiEnterprisePolicyDisabled;
+    }
+    if (gen_ai_settings ==
+        static_cast<int>(
+            DevToolsGenAiEnterprisePolicyValue::kAllowWithoutLogging)) {
+      session_tags |=
+          SessionTags::kDevToolsGetAiEnterprisePolicyAllowWithoutLogging;
+    }
+    bool remote_debugging_enabled =
+        g_browser_process->local_state()->GetBoolean(
+            prefs::kDevToolsRemoteDebuggingAllowed);
+    if (!remote_debugging_enabled) {
+      session_tags |= SessionTags::kDevToolsRemoteDebuggingDisabled;
+    }
     metrics::structured::StructuredMetricsClient::Record(
         metrics::structured::events::v2::dev_tools::SessionStart()
+            .SetTags(session_tags)
             .SetTrigger(delegate_->GetOpenedByForLogging())
             .SetDockSide(delegate_->GetDockStateForLogging())
             .SetSessionId(session_id_for_logging_.GetLowForSerialization())
             .SetIsSignedIn(is_signed_in));
   }
-  return true;
 }
 
 base::TimeDelta DevToolsUIBindings::GetTimeSinceSessionStart() {
@@ -1975,9 +2396,7 @@ base::TimeDelta DevToolsUIBindings::GetTimeSinceSessionStart() {
 }
 
 void DevToolsUIBindings::RecordImpression(const ImpressionEvent& event) {
-  if (!MaybeStartLogging()) {
-    return;
-  }
+  MaybeStartLogging();
   for (const auto& ve : event.impressions) {
     metrics::structured::StructuredMetricsClient::Record(
         metrics::structured::events::v2::dev_tools::Impression()
@@ -1994,9 +2413,7 @@ void DevToolsUIBindings::RecordImpression(const ImpressionEvent& event) {
 }
 
 void DevToolsUIBindings::RecordResize(const ResizeEvent& event) {
-  if (!MaybeStartLogging()) {
-    return;
-  }
+  MaybeStartLogging();
   metrics::structured::StructuredMetricsClient::Record(
       metrics::structured::events::v2::dev_tools::Resize()
           .SetVeId(event.veid)
@@ -2007,9 +2424,7 @@ void DevToolsUIBindings::RecordResize(const ResizeEvent& event) {
 }
 
 void DevToolsUIBindings::RecordClick(const ClickEvent& event) {
-  if (!MaybeStartLogging()) {
-    return;
-  }
+  MaybeStartLogging();
   metrics::structured::StructuredMetricsClient::Record(
       metrics::structured::events::v2::dev_tools::Click()
           .SetVeId(event.veid)
@@ -2021,9 +2436,7 @@ void DevToolsUIBindings::RecordClick(const ClickEvent& event) {
 }
 
 void DevToolsUIBindings::RecordHover(const HoverEvent& event) {
-  if (!MaybeStartLogging()) {
-    return;
-  }
+  MaybeStartLogging();
   metrics::structured::StructuredMetricsClient::Record(
       metrics::structured::events::v2::dev_tools::Hover()
           .SetVeId(event.veid)
@@ -2034,9 +2447,7 @@ void DevToolsUIBindings::RecordHover(const HoverEvent& event) {
 }
 
 void DevToolsUIBindings::RecordDrag(const DragEvent& event) {
-  if (!MaybeStartLogging()) {
-    return;
-  }
+  MaybeStartLogging();
   metrics::structured::StructuredMetricsClient::Record(
       metrics::structured::events::v2::dev_tools::Drag()
           .SetVeId(event.veid)
@@ -2047,9 +2458,7 @@ void DevToolsUIBindings::RecordDrag(const DragEvent& event) {
 }
 
 void DevToolsUIBindings::RecordChange(const ChangeEvent& event) {
-  if (!MaybeStartLogging()) {
-    return;
-  }
+  MaybeStartLogging();
   metrics::structured::StructuredMetricsClient::Record(
       metrics::structured::events::v2::dev_tools::Change()
           .SetVeId(event.veid)
@@ -2059,9 +2468,7 @@ void DevToolsUIBindings::RecordChange(const ChangeEvent& event) {
 }
 
 void DevToolsUIBindings::RecordKeyDown(const KeyDownEvent& event) {
-  if (!MaybeStartLogging()) {
-    return;
-  }
+  MaybeStartLogging();
   metrics::structured::StructuredMetricsClient::Record(
       metrics::structured::events::v2::dev_tools::KeyDown()
           .SetVeId(event.veid)
@@ -2070,28 +2477,25 @@ void DevToolsUIBindings::RecordKeyDown(const KeyDownEvent& event) {
           .SetSessionId(session_id_for_logging_.GetLowForSerialization()));
 }
 
-void DevToolsUIBindings::SendJsonRequest(DispatchCallback callback,
-                                         const std::string& browser_id,
-                                         const std::string& url) {
-  if (!android_bridge_) {
-    std::move(callback).Run(nullptr);
-    return;
-  }
-  android_bridge_->SendJsonRequest(
-      browser_id, url,
-      base::BindOnce(&DevToolsUIBindings::JsonReceived,
-                     weak_factory_.GetWeakPtr(), std::move(callback)));
+void DevToolsUIBindings::RecordSettingAccess(const SettingAccessEvent& event) {
+  MaybeStartLogging();
+  metrics::structured::StructuredMetricsClient::Record(
+      metrics::structured::events::v2::dev_tools::SettingAccess()
+          .SetName(event.name)
+          .SetNumericValue(event.numeric_value)
+          .SetStringValue(event.string_value)
+          .SetTimeSinceSessionStart(GetTimeSinceSessionStart().InMilliseconds())
+          .SetSessionId(session_id_for_logging_.GetLowForSerialization()));
 }
 
-void DevToolsUIBindings::JsonReceived(DispatchCallback callback,
-                                      int result,
-                                      const std::string& message) {
-  if (result != net::OK) {
-    std::move(callback).Run(nullptr);
-    return;
-  }
-  base::Value message_value(message);
-  std::move(callback).Run(&message_value);
+void DevToolsUIBindings::RecordFunctionCall(const FunctionCallEvent& event) {
+  MaybeStartLogging();
+  metrics::structured::StructuredMetricsClient::Record(
+      metrics::structured::events::v2::dev_tools::FunctionCall()
+          .SetName(event.name)
+          .SetContext(event.context)
+          .SetTimeSinceSessionStart(GetTimeSinceSessionStart().InMilliseconds())
+          .SetSessionId(session_id_for_logging_.GetLowForSerialization()));
 }
 
 void DevToolsUIBindings::DeviceCountChanged(int count) {
@@ -2143,12 +2547,12 @@ void DevToolsUIBindings::FilePathsChanged(
   size_t added_index = 0;
   size_t removed_index = 0;
   // Dispatch limited amount of file paths in a time to avoid
-  // IPC max message size limit. See https://crbug.com/797817.
+  // IPC max message size limit. See https://crbug.com/41362454.
   while (changed_index < changed_paths.size() ||
          added_index < added_paths.size() ||
          removed_index < removed_paths.size()) {
     int budget = kMaxPathsPerMessage;
-    base::Value::List changed, added, removed;
+    base::ListValue changed, added, removed;
     while (budget > 0 && changed_index < changed_paths.size()) {
       changed.Append(changed_paths[changed_index++]);
       --budget;
@@ -2199,7 +2603,7 @@ void DevToolsUIBindings::SearchCompleted(
     const std::string& file_system_path,
     const std::vector<std::string>& file_paths) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  base::Value::List file_paths_value;
+  base::ListValue file_paths_value;
   for (auto const& file_path : file_paths) {
     file_paths_value.Append(file_path);
   }
@@ -2208,29 +2612,86 @@ void DevToolsUIBindings::SearchCompleted(
                    base::Value(std::move(file_paths_value)));
 }
 
+void DevToolsUIBindings::HandleDirectoryPermissions(
+    const std::string& directory_path,
+    const std::u16string& message,
+    DevToolsInfoBarDelegate::Callback callback) {
+  if (base::FeatureList::IsEnabled(::features::kDevToolsNewPermissionDialog)) {
+    ShowDirectoryPermissionDialog(directory_path, std::move(callback));
+  } else {
+    ShowDevToolsInfoBar(message, std::move(callback));
+  }
+}
+
 void DevToolsUIBindings::ShowDevToolsInfoBar(
     const std::u16string& message,
     DevToolsInfoBarDelegate::Callback callback) {
+#if BUILDFLAG(IS_ANDROID)
+  NOTIMPLEMENTED();
+#else
   if (!delegate_->GetInfoBarManager()) {
     std::move(callback).Run(false);
     return;
   }
   DevToolsInfoBarDelegate::Create(message, std::move(callback));
+#endif
+}
+
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kCancelButtonId);
+
+void DevToolsUIBindings::ShowDirectoryPermissionDialog(
+    const std::string& directory_path,
+    DevToolsInfoBarDelegate::Callback callback) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+
+  auto split_callback = base::SplitOnceCallback(std::move(callback));
+  auto accept_callback = base::BindOnce(std::move(split_callback.first), true);
+  auto cancel_callbacks = base::SplitOnceCallback(
+      base::BindOnce(std::move(split_callback.second), false));
+  std::u16string origin_identity_name = u"DevTools";
+  chrome::ShowTabModal(
+      ui::DialogModel::Builder()
+          .SetTitle(l10n_util::GetStringUTF16(
+              IDS_DEV_TOOLS_EDIT_DIRECTORY_PERMISSION_TITLE))
+          .AddParagraph(ui::DialogModelLabel::CreateWithReplacements(
+              IDS_FILE_SYSTEM_ACCESS_WRITE_PERMISSION_DIRECTORY_TEXT,
+              {ui::DialogModelLabel::CreateEmphasizedText(origin_identity_name),
+               ui::DialogModelLabel::CreateEmphasizedText(
+                   base::FilePath::FromUTF8Unsafe(directory_path)
+                       .LossyDisplayName())}))
+          .AddOkButton(
+              std::move(accept_callback),
+              ui::DialogModel::Button::Params().SetLabel(l10n_util::GetStringUTF16(
+                  IDS_FILE_SYSTEM_ACCESS_EDIT_DIRECTORY_PERMISSION_ALLOW_TEXT)))
+          .AddCancelButton(
+              std::move(cancel_callbacks.first),
+              ui::DialogModel::Button::Params().SetId(kCancelButtonId))
+          .SetCloseActionCallback(std::move(cancel_callbacks.second))
+          .SetInitiallyFocusedField(kCancelButtonId)
+          .Build(),
+      web_contents_);
+}
+
+void DevToolsUIBindings::OnPermissionDialogResult(
+    DevToolsInfoBarDelegate::Callback callback,
+    permissions::PermissionAction result) {
+  std::move(callback).Run(result == permissions::PermissionAction::GRANTED);
 }
 
 void DevToolsUIBindings::AddDevToolsExtensionsToClient() {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
   const extensions::ExtensionRegistry* registry =
       extensions::ExtensionRegistry::Get(profile_->GetOriginalProfile());
   if (!registry) {
     return;
   }
 
-  base::Value::List results;
-  base::Value::List forbidden_origins;
-  bool have_user_installed_devtools_extensions = false;
+  base::ListValue results;
+  base::ListValue forbidden_origins;
   extensions::ExtensionManagement* management =
       extensions::ExtensionManagementFactory::GetForBrowserContext(
           web_contents_->GetBrowserContext());
+
   forbidden_origins.Append(
       url::Origin::Create(search::GetNewTabPageURL(profile_)).Serialize());
   for (const scoped_refptr<const extensions::Extension>& extension :
@@ -2245,7 +2706,7 @@ void DevToolsUIBindings::AddDevToolsExtensionsToClient() {
     GURL url =
         extensions::chrome_manifest_urls::GetDevToolsPage(extension.get());
     const bool is_extension_url = url.SchemeIs(extensions::kExtensionScheme) &&
-                                  url.host_piece() == extension->id();
+                                  url.host() == extension->id();
     CHECK(is_extension_url || url.SchemeIsHTTPOrHTTPS());
 
     // Each devtools extension will need to be able to run in the devtools
@@ -2255,20 +2716,20 @@ void DevToolsUIBindings::AddDevToolsExtensionsToClient() {
         web_contents_->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID(),
         url::Origin::Create(extension->url()));
 
-    base::Value::List runtime_allowed_hosts;
+    base::ListValue runtime_allowed_hosts;
     std::vector<std::string> allowed_hosts =
         management->GetPolicyAllowedHosts(extension.get()).ToStringVector();
     for (auto& host : allowed_hosts) {
       runtime_allowed_hosts.Append(std::move(host));
     }
-    base::Value::List runtime_blocked_hosts;
+    base::ListValue runtime_blocked_hosts;
     std::vector<std::string> blocked_hosts =
         management->GetPolicyBlockedHosts(extension.get()).ToStringVector();
     for (auto& host : blocked_hosts) {
       runtime_blocked_hosts.Append(std::move(host));
     }
 
-    base::Value::Dict extension_info;
+    base::DictValue extension_info;
     extension_info.Set("startPage", url.spec());
     extension_info.Set("name", extension->name());
     extension_info.Set("exposeExperimentalAPIs",
@@ -2278,28 +2739,17 @@ void DevToolsUIBindings::AddDevToolsExtensionsToClient() {
                                               extension->id(), profile_));
     extension_info.Set(
         "hostsPolicy",
-        base::Value::Dict()
+        base::DictValue()
             .Set("runtimeAllowedHosts", std::move(runtime_allowed_hosts))
             .Set("runtimeBlockedHosts", std::move(runtime_blocked_hosts)));
     results.Append(std::move(extension_info));
-
-    if (!(extensions::Manifest::IsPolicyLocation(extension->location()) ||
-          extensions::Manifest::IsComponentLocation(extension->location()))) {
-      have_user_installed_devtools_extensions = true;
-    }
-  }
-
-  if (have_user_installed_devtools_extensions) {
-    bool is_developer_mode =
-        profile_->GetPrefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode);
-    base::UmaHistogramBoolean("Extensions.DevTools.UserIsInDeveloperMode",
-                              is_developer_mode);
   }
 
   CallClientMethod("DevToolsAPI", "setOriginsForbiddenForExtensions",
                    base::Value(std::move(forbidden_origins)));
   CallClientMethod("DevToolsAPI", "addExtensions",
                    base::Value(std::move(results)));
+#endif
 }
 
 void DevToolsUIBindings::RegisterExtensionsAPI(const std::string& origin,
@@ -2311,7 +2761,7 @@ namespace {
 
 void ShowSurveyCallback(DevToolsUIBindings::DispatchCallback callback,
                         bool survey_shown) {
-  base::Value::Dict response_dict;
+  base::DictValue response_dict;
   response_dict.Set("surveyShown", survey_shown);
   base::Value response = base::Value(std::move(response_dict));
   std::move(callback).Run(&response);
@@ -2340,8 +2790,26 @@ void DevToolsUIBindings::CanShowSurvey(DispatchCallback callback,
   HatsService* hats_service =
       HatsServiceFactory::GetForProfile(profile_->GetOriginalProfile(), true);
   bool can_show = hats_service ? hats_service->CanShowSurvey(trigger) : false;
-  base::Value::Dict response_dict;
+  base::DictValue response_dict;
   response_dict.Set("canShowSurvey", can_show);
+  base::Value response = base::Value(std::move(response_dict));
+  std::move(callback).Run(&response);
+}
+
+bool DevToolsUIBindings::EnsureAidaClientAvailable() {
+  if (!can_access_aida_ || AidaClient::CanUseAida(profile_).blocked) {
+    return false;
+  }
+  if (!aida_client_) {
+    aida_client_ = std::make_unique<AidaClient>(profile_);
+  }
+  return true;
+}
+
+void DevToolsUIBindings::HandleAidaClientUnavailable(
+    DispatchCallback callback) {
+  base::DictValue response_dict;
+  response_dict.Set("error", "AIDA request was blocked");
   base::Value response = base::Value(std::move(response_dict));
   std::move(callback).Run(&response);
 }
@@ -2349,40 +2817,43 @@ void DevToolsUIBindings::CanShowSurvey(DispatchCallback callback,
 void DevToolsUIBindings::DoAidaConversation(DispatchCallback callback,
                                             const std::string& request,
                                             int stream_id) {
-  if (!can_access_aida_ || AidaClient::CanUseAida(profile_).blocked) {
-    base::Value::Dict response_dict;
-    response_dict.Set("error", "AIDA request was blocked");
-    base::Value response = base::Value(std::move(response_dict));
-    std::move(callback).Run(&response);
+  if (!EnsureAidaClientAvailable()) {
+    HandleAidaClientUnavailable(std::move(callback));
     return;
-  }
-  if (!aida_client_) {
-    aida_client_ = std::make_unique<AidaClient>(profile_);
   }
   aida_client_->PrepareRequestOrFail(base::BindOnce(
       &DevToolsUIBindings::OnAidaConversationRequest, base::Unretained(this),
       std::move(callback), stream_id, request, base::TimeDelta()));
 }
 
-void DevToolsUIBindings::RegisterAidaClientEvent(DispatchCallback callback,
-                                                 const std::string& request) {
-  if (!can_access_aida_ || AidaClient::CanUseAida(profile_).blocked) {
-    base::Value::Dict response_dict;
-    response_dict.Set("error", "AIDA request was blocked");
-    base::Value response = base::Value(std::move(response_dict));
-    std::move(callback).Run(&response);
+void DevToolsUIBindings::AidaCodeComplete(DispatchCallback callback,
+                                          const std::string& request) {
+  if (!EnsureAidaClientAvailable()) {
+    HandleAidaClientUnavailable(std::move(callback));
     return;
   }
-  if (!aida_client_) {
-    aida_client_ = std::make_unique<AidaClient>(profile_);
+  aida_client_->PrepareRequestOrFail(base::BindOnce(
+      &DevToolsUIBindings::OnAidaRequest, base::Unretained(this),
+      GURL(AidaClient::kCompleteCodeUrl),
+      "DevTools.AidaCodeCompleteResponseTime", std::move(callback), request));
+}
+
+void DevToolsUIBindings::RegisterAidaClientEvent(DispatchCallback callback,
+                                                 const std::string& request) {
+  if (!EnsureAidaClientAvailable()) {
+    HandleAidaClientUnavailable(std::move(callback));
+    return;
   }
   aida_client_->PrepareRequestOrFail(
-      base::BindOnce(&DevToolsUIBindings::OnRegisterAidaClientEventRequest,
-                     base::Unretained(this), std::move(callback), request));
+      base::BindOnce(&DevToolsUIBindings::OnAidaRequest, base::Unretained(this),
+                     GURL(AidaClient::kRegisterClientEventUrl),
+                     "DevTools.RegisterAidaClientEventResponseTime",
+                     std::move(callback), request));
 }
 
 void DevToolsUIBindings::SetDelegate(Delegate* delegate) {
   delegate_.reset(delegate);
+  MaybeStartLogging();
 }
 
 void DevToolsUIBindings::TransferDelegate(DevToolsUIBindings& other) {
@@ -2428,11 +2899,25 @@ bool DevToolsUIBindings::IsAttachedTo(content::DevToolsAgentHost* agent_host) {
                                     : initial_target_id_ == agent_host->GetId();
 }
 
+#if !BUILDFLAG(IS_ANDROID)
 void DevToolsUIBindings::OnThemeChanged() {
   CallClientMethod("DevToolsAPI", "colorThemeChanged");
 }
+#endif
 
 void DevToolsUIBindings::CallClientMethod(
+    const std::string& object_name,
+    const std::string& method_name,
+    base::Value arg1,
+    base::Value arg2,
+    base::Value arg3,
+    base::OnceCallback<void(base::Value)> completion_callback) {
+  CallClientMethodImpl(object_name, method_name, std::move(arg1),
+                       std::move(arg2), std::move(arg3),
+                       std::move(completion_callback));
+}
+
+void DevToolsUIBindings::CallClientMethodImpl(
     const std::string& object_name,
     const std::string& method_name,
     base::Value arg1,
@@ -2448,7 +2933,7 @@ void DevToolsUIBindings::CallClientMethod(
   if (!web_contents_->GetPrimaryMainFrame()->IsRenderFrameLive()) {
     return;
   }
-  base::Value::List arguments;
+  base::ListValue arguments;
   if (!arg1.is_none()) {
     arguments.Append(std::move(arg1));
     if (!arg2.is_none()) {

@@ -11,51 +11,53 @@
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_add_credit_card_mediator.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_add_credit_card_mediator_delegate.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_add_credit_card_view_controller.h"
-#import "ios/chrome/browser/shared/coordinator/alert/action_sheet_coordinator.h"
+#import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_add_credit_card_view_controller_presentation_delegate.h"
+#import "ios/chrome/browser/settings/ui_bundled/credit_card_scanner/credit_card_scanner_coordinator.h"
 #import "ios/chrome/browser/shared/coordinator/alert/alert_coordinator.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/l10n/l10n_util_mac.h"
+#import "ui/strings/grit/ui_strings.h"
 
 @interface AutofillAddCreditCardCoordinator () <
     AddCreditCardMediatorDelegate,
+    AddCreditCardViewControllerPresentationDelegate,
     UIAdaptivePresentationControllerDelegate>
-
-// Displays message for invalid credit card data.
-@property(nonatomic, strong) AlertCoordinator* alertCoordinator;
-
-// The view controller attached to this coordinator.
-@property(nonatomic, strong)
-    AutofillAddCreditCardViewController* addCreditCardViewController;
-
-// The mediator for the view controller attatched to this coordinator.
-@property(nonatomic, strong) AutofillAddCreditCardMediator* mediator;
-
-// The action sheet coordinator, if one is currently being shown.
-@property(nonatomic, strong) ActionSheetCoordinator* actionSheetCoordinator;
 
 @end
 
-@implementation AutofillAddCreditCardCoordinator
+@implementation AutofillAddCreditCardCoordinator {
+  // Display alerts.
+  UIAlertController* _alertController;
+
+  // The Credit Card Scanner Coordinator.
+  CreditCardScannerCoordinator* _creditCardScannerCoordinator;
+
+  // The view controller attached to this coordinator.
+  AutofillAddCreditCardViewController* _addCreditCardViewController;
+
+  // The mediator for the view controller attatched to this coordinator.
+  AutofillAddCreditCardMediator* _mediator;
+}
 
 - (void)start {
   // There is no personal data manager in OTR (incognito). Get the original
   // one so the user can add credit cards.
   autofill::PersonalDataManager* personalDataManager =
       autofill::PersonalDataManagerFactory::GetForProfile(
-          self.browser->GetProfile()->GetOriginalProfile());
+          self.profile->GetOriginalProfile());
 
-  self.mediator = [[AutofillAddCreditCardMediator alloc]
+  _mediator = [[AutofillAddCreditCardMediator alloc]
          initWithDelegate:self
       personalDataManager:personalDataManager];
 
-  self.addCreditCardViewController =
-      [[AutofillAddCreditCardViewController alloc]
-          initWithDelegate:self.mediator];
+  _addCreditCardViewController =
+      [[AutofillAddCreditCardViewController alloc] initWithDelegate:_mediator];
+  _addCreditCardViewController.presentationDelegate = self;
 
   UINavigationController* navigationController = [[UINavigationController alloc]
-      initWithRootViewController:self.addCreditCardViewController];
+      initWithRootViewController:_addCreditCardViewController];
   navigationController.modalPresentationStyle = UIModalPresentationFormSheet;
   navigationController.presentationController.delegate = self;
 
@@ -65,12 +67,13 @@
 }
 
 - (void)stop {
-  [self.addCreditCardViewController.navigationController
+  [_addCreditCardViewController.navigationController
       dismissViewControllerAnimated:YES
                          completion:nil];
-  self.addCreditCardViewController = nil;
-  [self dismissActionSheetCoordinator];
-  self.mediator = nil;
+  _addCreditCardViewController = nil;
+  [_alertController.presentingViewController dismissViewControllerAnimated:YES
+                                                                completion:nil];
+  _mediator = nil;
 }
 
 #pragma mark - AddCreditCardMediatorDelegate
@@ -100,11 +103,23 @@
                                IDS_IOS_ADD_CREDIT_CARD_INVALID_NICKNAME_ALERT)];
 }
 
+#pragma mark - AddCreditCardViewControllerPresentationDelegate
+
+- (void)addCreditCardViewControllerRequestedCameraScan:
+    (AutofillAddCreditCardViewController*)viewController {
+  _creditCardScannerCoordinator = [[CreditCardScannerCoordinator alloc]
+      initWithBaseViewController:_addCreditCardViewController
+                         browser:self.browser
+                        consumer:_addCreditCardViewController];
+
+  [_creditCardScannerCoordinator start];
+}
+
 #pragma mark - UIAdaptivePresentationControllerDelegate
 
 - (BOOL)presentationControllerShouldDismiss:
     (UIPresentationController*)presentationController {
-  return !self.addCreditCardViewController.tableViewHasUserInput;
+  return !_addCreditCardViewController.tableViewHasUserInput;
 }
 
 - (void)presentationControllerDidAttemptToDismiss:
@@ -114,59 +129,58 @@
 
 #pragma mark - Helper Methods
 
-// Shows action sheet alert with a discard changes and a cancel action.
 - (void)showActionSheetAlert {
-  self.actionSheetCoordinator = [[ActionSheetCoordinator alloc]
-      initWithBaseViewController:self.addCreditCardViewController
-                         browser:self.browser
-                           title:
-                               l10n_util::GetNSString(
-                                   IDS_IOS_ADD_CREDIT_CARD_VIEW_CONTROLLER_DISMISS_ALERT_TITLE)
-                         message:nil
-                   barButtonItem:self.addCreditCardViewController.navigationItem
-                                     .leftBarButtonItem];
+  _alertController = [UIAlertController
+      alertControllerWithTitle:
+          l10n_util::GetNSString(
+              IDS_IOS_ADD_CREDIT_CARD_VIEW_CONTROLLER_DISMISS_ALERT_TITLE)
+                       message:nil
+                preferredStyle:UIAlertControllerStyleActionSheet];
 
-  self.actionSheetCoordinator.popoverArrowDirection = UIPopoverArrowDirectionUp;
+  _alertController.popoverPresentationController.barButtonItem =
+      _addCreditCardViewController.navigationItem.leftBarButtonItem;
+  _alertController.popoverPresentationController.permittedArrowDirections =
+      UIPopoverArrowDirectionUp;
+
   __weak __typeof(self) weakSelf = self;
+  UIAlertAction* dismissalAction = [UIAlertAction
+      actionWithTitle:l10n_util::GetNSString(
+                          IDS_IOS_VIEW_CONTROLLER_DISMISS_DISCARD_CHANGES)
+                style:UIAlertActionStyleDestructive
+              handler:^(UIAlertAction* action) {
+                [weakSelf.delegate
+                    autofillAddCreditCardCoordinatorWantsToBeStopped:weakSelf];
+              }];
+  [_alertController addAction:dismissalAction];
 
-  [self.actionSheetCoordinator
-      addItemWithTitle:l10n_util::GetNSString(
-                           IDS_IOS_VIEW_CONTROLLER_DISMISS_DISCARD_CHANGES)
-                action:^{
-                  [weakSelf.delegate
-                      autofillAddCreditCardCoordinatorWantsToBeStopped:
-                          weakSelf];
-                  [weakSelf dismissActionSheetCoordinator];
-                }
-                 style:UIAlertActionStyleDestructive];
+  [_alertController
+      addAction:[UIAlertAction
+                    actionWithTitle:
+                        l10n_util::GetNSString(
+                            IDS_IOS_VIEW_CONTROLLER_DISMISS_CANCEL_CHANGES)
+                              style:UIAlertActionStyleCancel
+                            handler:nil]];
 
-  [self.actionSheetCoordinator
-      addItemWithTitle:l10n_util::GetNSString(
-                           IDS_IOS_VIEW_CONTROLLER_DISMISS_CANCEL_CHANGES)
-                action:^{
-                  [weakSelf dismissActionSheetCoordinator];
-                }
-                 style:UIAlertActionStyleCancel];
-
-  [self.actionSheetCoordinator start];
+  [_addCreditCardViewController presentViewController:_alertController
+                                             animated:YES
+                                           completion:nil];
 }
 
 // Shows alert with received message by `AlertCoordinator`.
 - (void)showAlertWithMessage:(NSString*)message {
-  self.alertCoordinator = [[AlertCoordinator alloc]
-      initWithBaseViewController:self.addCreditCardViewController
-                         browser:self.browser
-                           title:message
-                         message:nil];
+  _alertController =
+      [UIAlertController alertControllerWithTitle:message
+                                          message:nil
+                                   preferredStyle:UIAlertControllerStyleAlert];
+  [_alertController
+      addAction:[UIAlertAction
+                    actionWithTitle:l10n_util::GetNSString(IDS_APP_OK)
+                              style:UIAlertActionStyleDefault
+                            handler:nil]];
 
-  [self.alertCoordinator start];
-}
-
-#pragma mark - Private
-
-- (void)dismissActionSheetCoordinator {
-  [self.actionSheetCoordinator stop];
-  self.actionSheetCoordinator = nil;
+  [_addCreditCardViewController presentViewController:_alertController
+                                             animated:YES
+                                           completion:nil];
 }
 
 @end

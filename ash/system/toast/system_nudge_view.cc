@@ -37,6 +37,7 @@
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/layout/flex_layout_view.h"
+#include "ui/views/metadata/view_factory.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_tracker.h"
@@ -199,8 +200,8 @@ SystemNudgeView::SystemNudgeView(
   const ui::ColorId default_background_color_id =
       chromeos::features::IsSystemBlurEnabled()
           ? static_cast<ui::ColorId>(kColorAshShieldAndBase80)
-          : cros_tokens::kCrosSysSystemBaseElevatedOpaque;
-  SetBackground(views::CreateThemedSolidBackground(
+          : cros_tokens::kCrosSysSystemOnBaseOpaque;
+  SetBackground(views::CreateSolidBackground(
       nudge_data.background_color_id.value_or(default_background_color_id)));
   SetNotifyEnterExitOnChild(true);
   SetProperty(views::kElementIdentifierKey, kBubbleIdForTesting);
@@ -299,8 +300,8 @@ SystemNudgeView::SystemNudgeView(
         gfx::RoundedCornersF(kImageViewCornerRadius));
 
     if (nudge_data.image_background_color_id) {
-      image_view->SetBackground(views::CreateThemedSolidBackground(
-          *nudge_data.image_background_color_id));
+      image_view->SetBackground(
+          views::CreateSolidBackground(*nudge_data.image_background_color_id));
     }
 
     AddPaddingView(image_and_text_container, kImageViewTrailingPadding,
@@ -360,8 +361,6 @@ SystemNudgeView::SystemNudgeView(
           .SizeToFit(label_width)
           .Build());
 
-  // TODO(b/302368860): Add support for a view to display keyboard shortcuts in
-  // the same style as the launcher and the new keyboard shortcut app.
   if (!nudge_data.keyboard_codes.empty()) {
     AddPaddingView(text_container, image_and_text_container->width(),
                    kTitleBottomPadding);
@@ -449,11 +448,11 @@ SystemNudgeView::~SystemNudgeView() {
 void SystemNudgeView::AddedToWidget() {
   GetWidget()->AddObserver(this);
 
-  // Attach the shadow at the bottom of the widget layer.
+  // Attach the shadow at the bottom of the parent layer.
   auto* shadow_layer = shadow_->GetLayer();
-  auto* widget_layer = GetWidget()->GetLayer();
-  widget_layer->Add(shadow_layer);
-  widget_layer->StackAtBottom(shadow_layer);
+  auto* parent_layer = layer()->parent();
+  parent_layer->Add(shadow_layer);
+  parent_layer->StackAtBottom(shadow_layer);
 }
 
 void SystemNudgeView::RemovedFromWidget() {

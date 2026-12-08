@@ -67,6 +67,8 @@ class UI_ANDROID_EXPORT ViewAndroid {
   using CopyViewCallback =
       base::RepeatingCallback<void(std::unique_ptr<viz::CopyOutputRequest>)>;
 
+  using HitTestCallback = base::RepeatingCallback<bool()>;
+
   // Stores an anchored view to delete itself at the end of its lifetime
   // automatically. This helps manage the lifecyle without the dependency
   // on |ViewAndroid|.
@@ -162,10 +164,10 @@ class UI_ANDROID_EXPORT ViewAndroid {
   // |drag_obj_rect_height| is the height of the drag object.
   bool StartDragAndDrop(const base::android::JavaRef<jobject>& jshadow_image,
                         const base::android::JavaRef<jobject>& jdrop_data,
-                        jint cursor_offset_x,
-                        jint cursor_offset_y,
-                        jint drag_obj_rect_width,
-                        jint drag_obj_rect_height);
+                        int32_t cursor_offset_x,
+                        int32_t cursor_offset_y,
+                        int32_t drag_obj_rect_width,
+                        int32_t drag_obj_rect_height);
 
   gfx::Size GetPhysicalBackingSize() const;
   gfx::Size GetSizeDIPs() const;
@@ -193,6 +195,7 @@ class UI_ANDROID_EXPORT ViewAndroid {
   void OnVerticalScrollDirectionChanged(bool direction_up,
                                         float current_scroll_ratio);
   void OnControlsResizeViewChanged(bool controls_resize_view);
+  void DispatchWindowPositionChange();
 
   // Gets the Visual Viewport inset to apply in physical pixels.
   int GetViewportInsetBottom();
@@ -217,10 +220,14 @@ class UI_ANDROID_EXPORT ViewAndroid {
   void RequestDisallowInterceptTouchEvent();
   void RequestUnbufferedDispatch(const MotionEventAndroid& event);
 
+  void SetTooltip(const std::u16string& text);
+
   void SetCopyOutputCallback(CopyViewCallback callback);
   // Return the CopyOutputRequest back if view cannot perform readback.
   std::unique_ptr<viz::CopyOutputRequest> MaybeRequestCopyOfView(
       std::unique_ptr<viz::CopyOutputRequest> request);
+
+  void SetHitTestCallback(HitTestCallback callback);
 
   void set_event_handler(EventHandlerAndroid* handler) {
     event_handler_ = handler;
@@ -234,6 +241,8 @@ class UI_ANDROID_EXPORT ViewAndroid {
 
   void NotifyVirtualKeyboardOverlayRect(const gfx::Rect& keyboard_rect);
 
+  void ShowInterestInElement(int);
+
   void SetLayoutForTesting(int x, int y, int width, int height);
 
   EventForwarder* event_forwarder() { return event_forwarder_.get(); }
@@ -242,8 +251,19 @@ class UI_ANDROID_EXPORT ViewAndroid {
 
   const ViewAndroid* GetTopMostChildForTesting() const;
 
+  void SetIsHitTestEligible(bool is_hit_test_eligible) {
+    is_hit_test_eligible_ = is_hit_test_eligible;
+  }
+
+  // Checks whether the view is eligible for a Check Hit. This checks the
+  // visibility of the view so that we make sure that we do not send a touch
+  // event to a prerendered (and hidden) view.
+  bool IsCheckHitEligible() const;
+
  protected:
   void RemoveAllChildren(bool attached_to_window);
+
+  void OnPointerLockRelease();
 
   raw_ptr<ViewAndroid> parent_;
 
@@ -257,6 +277,7 @@ class UI_ANDROID_EXPORT ViewAndroid {
   FRIEND_TEST_ALL_PREFIXES(ViewAndroidBoundsTest, OnSizeChanged);
   friend class EventForwarder;
   friend class ViewAndroidBoundsTest;
+  friend class WindowAndroid;
 
   bool OnDragEvent(const DragEventAndroid& event);
   bool OnTouchEvent(const MotionEventAndroid& event);
@@ -339,7 +360,17 @@ class UI_ANDROID_EXPORT ViewAndroid {
   // Copy output of View rather than window.
   CopyViewCallback copy_view_callback_;
 
+  // Conducts additional HitTest check to determine if a HitTest can actually
+  // be sent to the view.
+  HitTestCallback hit_test_callback_;
+
   bool controls_resize_view_ = false;
+
+  // Whether the view is showing. This is used to check if the view is eligible
+  // for a Check Hit.
+  // TODO(crbug.com/442832509): Replace this temporary fix in favor of
+  // a more clean solution by checking the existence of the parent for the view.
+  bool is_hit_test_eligible_ = false;
 };
 
 }  // namespace ui

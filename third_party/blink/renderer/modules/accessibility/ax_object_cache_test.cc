@@ -15,6 +15,7 @@
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
+#include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/testing/mock_function_scope.h"
 #include "third_party/blink/renderer/core/view_transition/dom_view_transition.h"
 #include "third_party/blink/renderer/core/view_transition/view_transition.h"
@@ -27,6 +28,7 @@
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "ui/accessibility/ax_action_data.h"
+#include "ui/gfx/geometry/rect.h"
 
 namespace blink {
 
@@ -97,9 +99,14 @@ TEST_F(AccessibilityTest, HistogramTest) {
 
   {
     ui::AXTreeUpdate response;
-    ScopedFreezeAXCache freeze(cache);
-    cache.SerializeEntireTree(/* max_node_count */ 1000,
-                              base::TimeDelta::FiniteMax(), &response);
+    // Create a secondary AXObjectCache for a snapshot.
+    Member<blink::AXObjectCache> snapshot_cache =
+        blink::AXObjectCache::CreateSnapshotter(GetDocument(),
+                                                ui::kAXModeBasic);
+    std::set<ui::AXSerializationErrorFlag> out_error;
+    snapshot_cache->SerializeEntireTreeAndDispose(/* max_node_count */ 1000,
+                                                  base::TimeDelta::FiniteMax(),
+                                                  &response, &out_error);
     histogram_tester.ExpectTotalCount(
         "Accessibility.Performance.AXObjectCacheImpl.Snapshot", 1);
     histogram_tester.ExpectTotalCount(
@@ -246,6 +253,41 @@ TEST_F(AccessibilityTest, AccessibilityFocus) {
   EXPECT_EQ(ul, cache.GetAccessibilityFocus());
 }
 
+TEST_F(AccessibilityTest, SetMenuListOptionsBoundsBasePickerClearsState) {
+  SetBodyInnerHTML(R"HTML(
+      <style>
+        #sel, #sel::picker(select) {
+          appearance: base-select;
+        }
+      </style>
+      <select id="sel" autofocus>
+        <option>one</option>
+        <option>two</option>
+      </select>)HTML");
+
+  auto* select = To<HTMLSelectElement>(GetElementById("sel"));
+  ASSERT_NE(select, nullptr);
+  select->ShowPopup();
+  EXPECT_TRUE(select->PopupIsVisible());
+
+  auto& cache = GetAXObjectCache();
+  cache.current_menu_list_axid_ = 123;
+  Vector<gfx::Rect> stale_bounds;
+  stale_bounds.push_back(gfx::Rect(1, 2, 3, 4));
+  cache.options_bounds_ = stale_bounds;
+
+  Vector<gfx::Rect> new_bounds;
+  new_bounds.push_back(gfx::Rect(5, 6, 7, 8));
+  cache.SetMenuListOptionsBounds(select, new_bounds);
+
+  EXPECT_EQ(cache.current_menu_list_axid_, 0);
+  EXPECT_TRUE(cache.options_bounds_.empty());
+
+  AXObject* ax_select = GetAXObjectByElementId("sel");
+  ASSERT_NE(ax_select, nullptr);
+  EXPECT_EQ(cache.GetOptionsBounds(*ax_select), nullptr);
+}
+
 #if AX_FAIL_FAST_BUILD()
 TEST_F(AccessibilityTest, NodesRequiringCacheUpdate) {
   String test_content =
@@ -284,13 +326,13 @@ TEST_F(AccessibilityTest, NodesRequiringCacheUpdate) {
 
   // Calling DeferTreeUpdate() on a second node should result in two entries in
   // GetNodesRequiringCacheUpdate().
-  cache.DeferTreeUpdate(TreeUpdateReason::kAriaOwnsChanged, bar);
+  cache.DeferTreeUpdate(TreeUpdateReason::kUpdateAriaOwns, bar);
   ASSERT_TRUE(nodes_requiring_cache_update.Contains(bar_id));
   ASSERT_TRUE(nodes_requiring_cache_update.Contains(foo_id));
   ASSERT_EQ(nodes_requiring_cache_update.size(), 2U);
 
   entry = nodes_requiring_cache_update.find(bar_id);
-  ASSERT_EQ(entry->value, TreeUpdateReason::kAriaOwnsChanged);
+  ASSERT_EQ(entry->value, TreeUpdateReason::kUpdateAriaOwns);
 
   // Calling DeferTreeUpdate() on a node already in
   // GetNodesRequiringCacheUpdate() should replace the existing entry.
@@ -369,7 +411,7 @@ class AXViewTransitionTest : public testing::Test {
   }
 
   void SetHtmlInnerHTML(const String& content) {
-    GetDocument().body()->setInnerHTML(content);
+    GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(content);
     UpdateAllLifecyclePhasesForTest();
   }
 
@@ -438,6 +480,9 @@ TEST_F(AXViewTransitionTest, TransitionPseudoNotRelevant) {
   auto* image_wrapper_pseudo = container_pseudo->GetPseudoElement(
       kPseudoIdViewTransitionImagePair, AtomicString("shared"));
   ASSERT_TRUE(image_wrapper_pseudo);
+  auto* nested_groups_pseudo = container_pseudo->GetPseudoElement(
+      kPseudoIdViewTransitionGroupChildren, AtomicString("shared"));
+  ASSERT_FALSE(nested_groups_pseudo);
   auto* incoming_image_pseudo = image_wrapper_pseudo->GetPseudoElement(
       kPseudoIdViewTransitionNew, AtomicString("shared"));
   ASSERT_TRUE(incoming_image_pseudo);
@@ -477,6 +522,10 @@ class AccessibilityEnabledLaterTest : public AccessibilityTest {
 };
 
 TEST_F(AccessibilityEnabledLaterTest, CSSAnchorPositioning) {
+  if (RuntimeEnabledFeatures::NoAriaDetailsForAnchorPosEnabled()) {
+    // This test can be removed when this flag is removed.
+    return;
+  }
   SetHtmlInnerHTML(R"HTML(
     <style>
       .anchor {
@@ -507,8 +556,11 @@ TEST_F(AccessibilityEnabledLaterTest, CSSAnchorPositioning) {
              ->AnchorName()
              ->GetNames()[0]
              ->GetName() == "--anchor-el");
-  DCHECK(GetElementById("2")->GetComputedStyle()->PositionAnchor()->GetName() ==
-         "--anchor-el");
+  DCHECK(GetElementById("2")
+             ->GetComputedStyle()
+             ->PositionAnchor()
+             .GetName()
+             .GetName() == "--anchor-el");
 
   EnableAccessibility();
   AXObject* anchor = GetAXObjectByElementId("1");
@@ -517,6 +569,16 @@ TEST_F(AccessibilityEnabledLaterTest, CSSAnchorPositioning) {
             positioned_object);
   EXPECT_EQ(GetAXObjectCache().GetAnchorForPositionedObject(positioned_object),
             anchor);
+}
+
+TEST_F(AccessibilityTest, CanvasWithContentVisibilityAutoShouldNotCrash) {
+  // Test that canvas fallback content with content-visibility: auto
+  // doesn't cause display lock crashes when accessibility is enabled.
+  SetBodyInnerHTML(R"HTML(
+    <canvas style="content-visibility: auto;">
+      <div>Canvas fallback content</div>
+    </canvas>
+  )HTML");
 }
 
 }  // namespace blink

@@ -23,7 +23,7 @@ namespace mojo {
 //
 template <typename MojomType, typename T>
 struct EnumTraits {
-  static_assert(internal::AlwaysFalse<T>::value,
+  static_assert(false,
                 "Cannot find the mojo::EnumTraits specialization. Did you "
                 "forget to include the corresponding header file?");
 };
@@ -33,10 +33,7 @@ struct EnumTraits {
 template <typename T>
 struct EnumTraits<T, T> {
   static T ToMojom(T input) { return input; }
-  static bool FromMojom(T input, T* output) {
-    *output = input;
-    return true;
-  }
+  static T FromMojom(T input) { return input; }
 };
 
 }  // namespace mojo

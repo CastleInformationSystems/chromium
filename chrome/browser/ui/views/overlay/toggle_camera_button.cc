@@ -36,10 +36,13 @@ void ToggleCameraButton::UpdateImageAndTooltipText() {
     return;
   }
 
-  const auto& icon = is_turned_on_ ? vector_icons::kVideocamIcon
-                                   : vector_icons::kVideocamOffIcon;
+  const auto& icon = is_turned_on_
+                         ? vector_icons::kVideocamChromeRefreshIcon
+                         : vector_icons::kVideocamOffChromeRefreshIcon;
+
   auto text = is_turned_on_ ? IDS_PICTURE_IN_PICTURE_TURN_OFF_CAMERA_TEXT
                             : IDS_PICTURE_IN_PICTURE_TURN_ON_CAMERA_TEXT;
+
   const int icon_size = std::max(0, width() - (2 * kPipWindowIconPadding));
 
   SetImageModel(views::Button::STATE_NORMAL,

@@ -9,12 +9,12 @@
 #include <memory>
 #include <utility>
 
-#include "base/debug/dump_without_crashing.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "base/win/windows_version.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 
 namespace gl {
@@ -161,11 +161,10 @@ void DelegatedInkPointRendererGpu::ReportPointsDrawn() {
 
 void DelegatedInkPointRendererGpu::SetDelegatedInkTrailStartPoint(
     std::unique_ptr<gfx::DelegatedInkMetadata> metadata) {
-  TRACE_EVENT_WITH_FLOW1(
-      "delegated_ink_trails",
-      "DelegatedInkPointRendererGpu::SetDelegatedInkTrailStartPoint",
-      TRACE_ID_GLOBAL(metadata->trace_id()), TRACE_EVENT_FLAG_FLOW_IN,
-      "metadata", metadata->ToString());
+  TRACE_EVENT("delegated_ink_trails",
+              "DelegatedInkPointRendererGpu::SetDelegatedInkTrailStartPoint",
+              perfetto::TerminatingFlow::Global(metadata->trace_id()),
+              "metadata", metadata->ToString());
 
   DCHECK(delegated_ink_trail_);
 
@@ -221,13 +220,10 @@ void DelegatedInkPointRendererGpu::SetDelegatedInkTrailStartPoint(
                           std::next(point_matching_metadata_it));
           // Ensure that points that are being removed from the trail are not
           // being reported as painted in `ReportPointsDrawn()`.
-          points_to_be_drawn_.erase(
-              std::remove_if(points_to_be_drawn_.begin(),
-                             points_to_be_drawn_.end(),
-                             [&](const gfx::DelegatedInkPoint& x) {
-                               return metadata->timestamp() > x.timestamp();
-                             }),
-              points_to_be_drawn_.end());
+          std::erase_if(points_to_be_drawn_,
+                        [&](const gfx::DelegatedInkPoint& x) {
+                          return metadata->timestamp() > x.timestamp();
+                        });
           metadata_ = std::move(metadata);
           return;
         }
@@ -257,11 +253,10 @@ void DelegatedInkPointRendererGpu::SetDelegatedInkTrailStartPoint(
 
 void DelegatedInkPointRendererGpu::StoreDelegatedInkPoint(
     const gfx::DelegatedInkPoint& point) {
-  TRACE_EVENT_WITH_FLOW1("delegated_ink_trails",
-                         "DelegatedInkPointRendererGpu::StoreDelegatedInkPoint",
-                         TRACE_ID_GLOBAL(point.trace_id()),
-                         TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT,
-                         "point", point.ToString());
+  TRACE_EVENT("delegated_ink_trails",
+              "DelegatedInkPointRendererGpu::StoreDelegatedInkPoint",
+              perfetto::Flow::Global(point.trace_id()), "point",
+              point.ToString());
 
   const int32_t pointer_id = point.pointer_id();
 
@@ -481,6 +476,8 @@ DelegatedInkPointRendererGpu::MakeDelegatedInkOverlay(
       metadata->presentation_area().OffsetFromOrigin());
   ink_layer.overlay_image = DCLayerOverlayImage(presentation_area_enclosed_size,
                                                 delegated_ink_trail_);
+  ink_layer.layer_id = gfx::OverlayLayerId::MakeVizInternal(
+      gfx::OverlayLayerId::VizInternalId::kDelegatedInkTrail);
   SetDelegatedInkTrailStartPoint(std::move(metadata));
   return ink_layer;
 }
@@ -523,11 +520,12 @@ bool DelegatedInkPointRendererGpu::DrawDelegatedInkPoint(
     return false;
   }
 
-  TRACE_EVENT_WITH_FLOW1("delegated_ink_trails",
-                         "DelegatedInkPointRendererGpu::DrawDelegatedInkPoint "
-                         "- Point added to trail",
-                         TRACE_ID_GLOBAL(point.trace_id()),
-                         TRACE_EVENT_FLAG_FLOW_IN, "point", point.ToString());
+  TRACE_EVENT(
+      "delegated_ink_trails",
+      "DelegatedInkPointRendererGpu::DrawDelegatedInkPoint - Point added to "
+      "trail",
+      perfetto::TerminatingFlow::Global(point.trace_id()), "point",
+      point.ToString());
 
   if (point.timestamp().IsHighResolution() &&
       point.timestamp().IsConsistentAcrossProcesses()) {

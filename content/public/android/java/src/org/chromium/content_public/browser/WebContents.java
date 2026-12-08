@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Parcelable;
 
 import org.chromium.base.Callback;
+import org.chromium.base.UserData;
 import org.chromium.blink_public.input.SelectionGranularity;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -57,15 +58,14 @@ public interface WebContents extends Parcelable {
         void set(@Nullable WebContentsInternals internals);
 
         /** Returns {@link WebContentsInternals} object. Can be {@code null}. */
-        @Nullable
-        WebContentsInternals get();
+        @Nullable WebContentsInternals get();
     }
 
     /**
-     * @return a default implementation of {@link InternalsHolder} that holds a reference to
-     * {@link WebContentsInternals} object owned by {@link WebContents} instance.
+     * @return a default implementation of {@link InternalsHolder} that holds a reference to {@link
+     *     WebContentsInternals} object owned by {@link WebContents} instance.
      */
-    public static InternalsHolder createDefaultInternalsHolder() {
+    static InternalsHolder createDefaultInternalsHolder() {
         return new InternalsHolder() {
             private @Nullable WebContentsInternals mInternals;
 
@@ -82,10 +82,9 @@ public interface WebContents extends Parcelable {
     }
 
     /**
-     *
      * Initialize various content objects of {@link WebContents} lifetime.
      *
-     * Note: This method is more of to set the {@link ViewAndroidDelegate} and {@link
+     * <p>Note: This method is more of to set the {@link ViewAndroidDelegate} and {@link
      * ViewEventSink.InternalAccessDelegate}, most of the embedder should only call this once during
      * the whole lifecycle of the {@link WebContents}, but it is safe to call it multiple times.
      *
@@ -98,8 +97,8 @@ public interface WebContents extends Parcelable {
     void setDelegates(
             String productVersion,
             ViewAndroidDelegate viewDelegate,
-            ViewEventSink.InternalAccessDelegate accessDelegate,
-            WindowAndroid windowAndroid,
+            ViewEventSink.@Nullable InternalAccessDelegate accessDelegate,
+            @Nullable WindowAndroid windowAndroid,
             InternalsHolder internalsHolder);
 
     /**
@@ -115,13 +114,13 @@ public interface WebContents extends Parcelable {
     /**
      * @return The top level WindowAndroid associated with this WebContents. This can be null.
      */
-    @Nullable
-    WindowAndroid getTopLevelNativeWindow();
+    @Nullable WindowAndroid getTopLevelNativeWindow();
 
-    /*
+    /**
      * Updates the native {@link WebContents} with a new window. This moves the NativeView and
      * attached it to the new NativeWindow linked with the given {@link WindowAndroid}.
      * TODO(jinsukkim): This should happen through view android tree instead.
+     *
      * @param windowAndroid The new {@link WindowAndroid} for this {@link WebContents}.
      */
     void setTopLevelNativeWindow(@Nullable WindowAndroid windowAndroid);
@@ -134,8 +133,7 @@ public interface WebContents extends Parcelable {
      * @return The {@link ViewAndroidDelegate} from which to get the container view. This can be
      *     null.
      */
-    @Nullable
-    ViewAndroidDelegate getViewAndroidDelegate();
+    @Nullable ViewAndroidDelegate getViewAndroidDelegate();
 
     /** Deletes the Web Contents object. */
     void destroy();
@@ -155,7 +153,6 @@ public interface WebContents extends Parcelable {
     /**
      * @return The navigation controller associated with this WebContents.
      */
-    @Nullable
     NavigationController getNavigationController();
 
     /**
@@ -167,8 +164,7 @@ public interface WebContents extends Parcelable {
      * @return The focused frame associated with this WebContents. Will be null if the WebContents
      * does not have focus.
      */
-    @Nullable
-    RenderFrameHost getFocusedFrame();
+    @Nullable RenderFrameHost getFocusedFrame();
 
     /**
      * @return Whether the focused frame element in this WebContents is editable. Will be false if
@@ -180,15 +176,13 @@ public interface WebContents extends Parcelable {
      * @return The frame associated with the id. Will be null if the ID does not correspond to a
      *         live RenderFrameHost.
      */
-    @Nullable
-    RenderFrameHost getRenderFrameHostFromId(GlobalRenderFrameHostId id);
+    @Nullable RenderFrameHost getRenderFrameHostFromId(GlobalRenderFrameHostId id);
 
     /**
      * @return The root level view from the renderer, or {@code null} in some cases where there is
      *     none.
      */
-    @Nullable
-    RenderWidgetHostView getRenderWidgetHostView();
+    @Nullable RenderWidgetHostView getRenderWidgetHostView();
 
     /**
      * @return The WebContents Visibility. See native WebContents::GetVisibility.
@@ -224,6 +218,15 @@ public interface WebContents extends Parcelable {
     String getEncoding();
 
     /**
+     * Discards the RenderFrameHost associated with this WebContents.
+     *
+     * @param onDiscarded a callback to be called when the RenderFrameHost is discarded. May never
+     *     be called if the operation fails.
+     *     <p>TODO(crbug.com/441841249): Change the runnable to a callback.
+     */
+    void discard(Runnable onDiscarded);
+
+    /**
      * @return Whether this WebContents is loading a resource.
      */
     boolean isLoading();
@@ -252,17 +255,22 @@ public interface WebContents extends Parcelable {
 
     /**
      * ChildProcessImportance on Android allows controls of the renderer process bindings
-     * independent of visibility. Note this does not affect importance of subframe processes or main
-     * frames processeses for non-primary pages.
+     * independent of visibility. Note this does not affect importance of processes for non-primary
+     * pages.
      *
-     * @param primaryMainFrameImportance importance of the primary page's main frame process.
+     * <p>The subframeImportance must be less than or equal to the mainFrameImportance.
+     *
+     * @param mainFrameImportance importance of the primary page's main frame process.
+     * @param subframeImportance importance of the primary page's subframes process.
      */
-    void setImportance(@ChildProcessImportance int primaryMainFrameImportance);
+    void setPrimaryPageImportance(
+            @ChildProcessImportance int mainFrameImportance,
+            @ChildProcessImportance int subframeImportance);
 
     /**
-     * Suspends all media players for this WebContents.  Note: There may still
-     * be activities generating audio, so setAudioMuted() should also be called
-     * to ensure all audible activity is silenced.
+     * Suspends all media players for this WebContents. Note: There may still be activities
+     * generating audio, so setAudioMuted() should also be called to ensure all audible activity is
+     * silenced.
      */
     void suspendAllMediaPlayers();
 
@@ -554,12 +562,20 @@ public interface WebContents extends Parcelable {
     int getHeight();
 
     /**
-     * Sets the Display Cutout safe area of the WebContents. These are insets from each edge
-     * in physical pixels
+     * Sets the Display Cutout safe area of the WebContents. These are insets from each edge in
+     * physical pixels
      *
      * @param insets The insets stored in a Rect.
      */
     void setDisplayCutoutSafeArea(Rect insets);
+
+    /**
+     * Instructs the web contents to "show interest" in the Element corresponding to the provided
+     * nodeID.
+     *
+     * @param nodeID The DOMNodeID of the element that should receive interest.
+     */
+    void showInterestInElement(int nodeID);
 
     /** Notify that web preferences needs update for various properties. */
     void notifyRendererPreferenceUpdate();
@@ -610,6 +626,15 @@ public interface WebContents extends Parcelable {
     void setLongPressLinkSelectText(boolean enabled);
 
     /**
+     * Allow drag-drop of files such as an image to load and replace contents.
+     *
+     * @param enabled whether the behavior should be enabled.
+     */
+    void setCanAcceptLoadDrops(boolean enabled);
+
+    boolean getCanAcceptLoadDropsForTesting();
+
+    /**
      * Update the OffsetTagDefinitions. This could be because the controls' visibility constraints
      * have changed, which requires adding/removing the OffsetTags, or because the
      * OffsetTagConstraints have changed due to a change in the controls' scrollable height.
@@ -619,4 +644,85 @@ public interface WebContents extends Parcelable {
     void captureContentAsBitmapForTesting(Callback<Bitmap> callback);
 
     void setSupportsForwardTransitionAnimation(boolean supports);
+
+    /**
+     * @return whether this WebContents has an opener (corresponding to window.opener in JavaScript)
+     *     associated with it.
+     */
+    boolean hasOpener();
+
+    /**
+     * @return The opener WebContents if this WebContents is in Document Picture-in-Picture mode, or
+     *     {@code null} otherwise.
+     */
+    @Nullable WebContents getDocumentPictureInPictureOpener();
+
+    /**
+     * Returns the window open disposition that was originally requested when this WebContents was
+     * created or navigated to. This method provides the disposition specified by the opener of this
+     * WebContents, indicating how the content was initially intended to be displayed (e.g., as a
+     * new foreground tab, a background tab, a new window, a popup, etc.). This value is determined
+     * at the point of creation, such as during a navigation that results in a new WebContents
+     * (e.g., from a link click with `target="_blank"`, `window.open()`, or a browser-initiated
+     * action).
+     *
+     * @return an integer constant representing the original window open disposition.
+     */
+    int getOriginalWindowOpenDisposition();
+
+    /**
+     * Updates the Window Controls Overlay rect for a PWA.
+     *
+     * @param rect The rect of the overlay.
+     */
+    void updateWindowControlsOverlay(Rect rect);
+
+    /** Enables draggable region calculation in this WebContents' primary main frame. */
+    void setSupportsDraggableRegions(boolean supportsDraggableRegions);
+
+    /**
+     * Factory interface passed to {@link #getOrSetUserData()} for instantiation of class as user
+     * data.
+     *
+     * <p>Constructor method reference comes handy for class Foo to provide the factory. Use lazy
+     * initialization to avoid having to generate too many anonymous references. <code>
+     * public class Foo {
+     *     static final class FoofactoryLazyHolder {
+     *         private static final UserDataFactory<Foo> INSTANCE = Foo::new;
+     *     }
+     *     ....
+     *
+     *     webContents.getOrsetUserData(Foo.class, FooFactoryLazyHolder.INSTANCE);
+     *
+     *     ....
+     * }
+     * </code>
+     *
+     * @param <T> Class to instantiate.
+     */
+    interface UserDataFactory<T> {
+        T create(WebContents webContents);
+    }
+
+    /**
+     * Retrieves or stores a user data object for this WebContents.
+     *
+     * @param key Class instance of the object used as the key.
+     * @param userDataFactory Factory that creates an object of the generic class. A new object is
+     *     created if it hasn't been created and non-null factory is given.
+     * @return The created or retrieved user data object. Can be null if the object was not created
+     *     yet, or {@code userDataFactory} is null, or the internal data storage is already
+     *     garbage-collected.
+     */
+    <T extends UserData> @Nullable T getOrSetUserData(
+            Class<T> key, @Nullable UserDataFactory<T> userDataFactory);
+
+    /**
+     * Removes the UserData object associated with the given key for this WebContents.
+     *
+     * @param <T> The type of the user data object to remove.
+     * @param key The class object representing the type of user data to remove. If no user data
+     *     object of this type exists, this method has no effect.
+     */
+    <T extends UserData> void removeUserData(Class<T> key);
 }

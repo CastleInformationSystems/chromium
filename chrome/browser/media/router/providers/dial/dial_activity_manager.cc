@@ -8,9 +8,7 @@
 #include <optional>
 #include <string_view>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
-#include "base/not_fatal_until.h"
 #include "base/strings/string_split.h"
 #include "chrome/browser/media/router/discovery/dial/dial_app_discovery_service.h"
 #include "chrome/browser/media/router/providers/dial/dial_internal_message_util.h"
@@ -144,7 +142,7 @@ void DialActivityManager::AddActivity(const DialActivity& activity) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   MediaRoute::Id route_id = activity.route.media_route_id();
-  DCHECK(!base::Contains(records_, route_id));
+  DCHECK(!records_.contains(route_id));
   // TODO(crbug.com/40090609): Consider adding a timeout for transitioning
   // to kLaunched state to clean up unresponsive launches.
   records_.emplace(route_id,
@@ -241,7 +239,7 @@ void DialActivityManager::StopApp(
     mojom::MediaRouteProvider::TerminateRouteCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   auto record_it = records_.find(route_id);
-  CHECK(record_it != records_.end(), base::NotFatalUntil::M130);
+  CHECK(record_it != records_.end());
   std::unique_ptr<Record>& record = record_it->second;
   DCHECK(!record->pending_stop_request);
 

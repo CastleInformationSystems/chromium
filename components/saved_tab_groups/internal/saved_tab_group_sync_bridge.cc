@@ -13,7 +13,6 @@
 
 #include "base/check.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
@@ -48,6 +47,8 @@
 
 namespace tab_groups {
 namespace {
+
+BASE_FEATURE(kUpdatePostionsOnTabClose, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Time period for orphaned tabs/groups to live till. once this threshold is
 // passed, on the next merge, they will be deleted.
@@ -289,7 +290,7 @@ syncer::ConflictResolution SavedTabGroupSyncBridge::ResolveConflict(
   base::Time local_timestamp;
   if (remote_specifics.has_group()) {
     if (const SavedTabGroup* group = model_wrapper_->GetGroup(guid)) {
-      local_timestamp = group->update_time_windows_epoch_micros();
+      local_timestamp = group->update_time();
     }
   } else {
     CHECK(remote_specifics.has_tab());
@@ -297,7 +298,7 @@ syncer::ConflictResolution SavedTabGroupSyncBridge::ResolveConflict(
         base::Uuid::ParseLowercase(remote_specifics.tab().group_guid());
     const SavedTabGroup* group = model_wrapper_->GetGroup(group_guid);
     if (const SavedTabGroupTab* tab = group ? group->GetTab(guid) : nullptr) {
-      local_timestamp = tab->update_time_windows_epoch_micros();
+      local_timestamp = tab->update_time();
     }
   }
 
@@ -357,12 +358,12 @@ void SavedTabGroupSyncBridge::ApplyDisableSyncChanges(
 }
 
 std::string SavedTabGroupSyncBridge::GetStorageKey(
-    const syncer::EntityData& entity_data) {
+    const syncer::EntityData& entity_data) const {
   return entity_data.specifics.saved_tab_group().guid();
 }
 
 std::string SavedTabGroupSyncBridge::GetClientTag(
-    const syncer::EntityData& entity_data) {
+    const syncer::EntityData& entity_data) const {
   return GetStorageKey(entity_data);
 }
 
@@ -406,6 +407,115 @@ bool SavedTabGroupSyncBridge::IsEntityDataValid(
   const sync_pb::SavedTabGroupSpecifics& specifics =
       entity_data.specifics.saved_tab_group();
   return specifics.has_group() || specifics.has_tab();
+}
+
+sync_pb::EntitySpecifics
+SavedTabGroupSyncBridge::TrimAllSupportedFieldsFromRemoteSpecifics(
+    const sync_pb::EntitySpecifics& entity_specifics) const {
+  // LINT.IfChange(TrimAllSupportedFieldsFromRemoteSpecifics)
+  sync_pb::SavedTabGroupSpecifics trimmed_specifics =
+      entity_specifics.saved_tab_group();
+  trimmed_specifics.clear_guid();
+  trimmed_specifics.clear_creation_time_windows_epoch_micros();
+  trimmed_specifics.clear_update_time_windows_epoch_micros();
+  trimmed_specifics.clear_version();
+
+  if (trimmed_specifics.has_tab()) {
+    sync_pb::SavedTabGroupTab* tab = trimmed_specifics.mutable_tab();
+    tab->clear_group_guid();
+    tab->clear_position();
+    tab->clear_url();
+    tab->clear_title();
+
+    if (tab->ByteSizeLong() == 0) {
+      trimmed_specifics.clear_tab();
+    }
+  }
+
+  if (trimmed_specifics.has_group()) {
+    sync_pb::SavedTabGroup* tab_group = trimmed_specifics.mutable_group();
+    tab_group->clear_position();
+    tab_group->clear_title();
+    tab_group->clear_color();
+    tab_group->clear_pinned_position();
+    tab_group->clear_bookmark_node_id();
+    tab_group->clear_projects_position();
+
+    if (tab_group->ByteSizeLong() == 0) {
+      trimmed_specifics.clear_group();
+    }
+  }
+
+  if (trimmed_specifics.has_attribution_metadata()) {
+    sync_pb::AttributionMetadata* attribution_metadata =
+        trimmed_specifics.mutable_attribution_metadata();
+    if (attribution_metadata->has_created()) {
+      sync_pb::AttributionMetadata::Attribution* created =
+          attribution_metadata->mutable_created();
+      if (created->has_device_info()) {
+        created->mutable_device_info()->clear_cache_guid();
+        if (created->mutable_device_info()->ByteSizeLong() == 0) {
+          created->clear_device_info();
+        }
+      }
+      if (created->ByteSizeLong() == 0) {
+        attribution_metadata->clear_created();
+      }
+    }
+
+    if (attribution_metadata->has_updated()) {
+      sync_pb::AttributionMetadata::Attribution* updated =
+          attribution_metadata->mutable_updated();
+      if (updated->has_device_info()) {
+        updated->mutable_device_info()->clear_cache_guid();
+        if (updated->mutable_device_info()->ByteSizeLong() == 0) {
+          updated->clear_device_info();
+        }
+      }
+      if (updated->ByteSizeLong() == 0) {
+        attribution_metadata->clear_updated();
+      }
+    }
+
+    if (attribution_metadata->ByteSizeLong() == 0) {
+      trimmed_specifics.clear_attribution_metadata();
+    }
+  }
+
+  // LINT.ThenChange(//components/sync/protocol/saved_tab_group_specifics.proto:SavedTabGroupSpecifics)
+
+  sync_pb::EntitySpecifics trimmed_entity_specifics;
+  if (trimmed_specifics.ByteSizeLong() > 0) {
+    *trimmed_entity_specifics.mutable_saved_tab_group() =
+        std::move(trimmed_specifics);
+  }
+  return trimmed_entity_specifics;
+}
+
+proto::SavedTabGroupData SavedTabGroupSyncBridge::SavedTabGroupToData(
+    const SavedTabGroup& group) const {
+  sync_pb::SavedTabGroupSpecifics trimmed_specifics;
+  if (change_processor()->IsTrackingMetadata()) {
+    trimmed_specifics = change_processor()
+                            ->GetPossiblyTrimmedRemoteSpecifics(
+                                group.saved_guid().AsLowercaseString())
+                            .saved_tab_group();
+  }
+
+  return tab_groups::SavedTabGroupToData(group, trimmed_specifics);
+}
+
+proto::SavedTabGroupData SavedTabGroupSyncBridge::SavedTabGroupTabToData(
+    const SavedTabGroupTab& tab) const {
+  sync_pb::SavedTabGroupSpecifics trimmed_specifics;
+  if (change_processor()->IsTrackingMetadata()) {
+    trimmed_specifics = change_processor()
+                            ->GetPossiblyTrimmedRemoteSpecifics(
+                                tab.saved_tab_guid().AsLowercaseString())
+                            .saved_tab_group();
+  }
+
+  return tab_groups::SavedTabGroupTabToData(tab, trimmed_specifics);
 }
 
 // SavedTabGroupModelObserver
@@ -469,12 +579,19 @@ void SavedTabGroupSyncBridge::SavedTabGroupUpdatedLocally(
   if (tab_guid.has_value()) {
     if (!group->ContainsTab(tab_guid.value())) {
       RemoveEntitySpecific(tab_guid.value(), ongoing_write_batch_.get());
+      if (base::FeatureList::IsEnabled(kUpdatePostionsOnTabClose)) {
+        // Remaining tabs in the group have their positions updated.
+        SavedTabGroupTabsReorderedLocally(group_guid);
+      }
     } else {
       int tab_index = group->GetIndexOfTab(tab_guid.value()).value();
       const SavedTabGroupTab& tab = group->saved_tabs()[tab_index];
       UpsertEntitySpecific(
           SavedTabGroupTabToData(group->saved_tabs()[tab_index]),
           ongoing_write_batch_.get(), /*send_to_sync=*/!tab.is_pending_ntp());
+      // TODO(https://crbug.com/437033786): If a new tab is inserted in the
+      // middle of the group we need to update the positions of the existing
+      // tabs.
     }
 
     // There might be an updated user interaction time for the group. Hence
@@ -551,11 +668,11 @@ std::optional<std::string> SavedTabGroupSyncBridge::GetLocalCacheGuid() const {
   return change_processor()->TrackedCacheGuid();
 }
 
-std::optional<GaiaId> SavedTabGroupSyncBridge::GetTrackedAccountId() const {
+std::optional<GaiaId> SavedTabGroupSyncBridge::GetTrackedGaiaId() const {
   if (!change_processor()->IsTrackingMetadata()) {
     return std::nullopt;
   }
-  return GaiaId(change_processor()->TrackedAccountId());
+  return change_processor()->TrackedGaiaId();
 }
 
 bool SavedTabGroupSyncBridge::IsSyncing() const {
@@ -574,7 +691,9 @@ SavedTabGroup SavedTabGroupSyncBridge::SpecificsToSavedTabGroupForTest(
 sync_pb::SavedTabGroupSpecifics
 SavedTabGroupSyncBridge::SavedTabGroupToSpecificsForTest(
     const SavedTabGroup& group) {
-  return SavedTabGroupToData(group).specifics();
+  return tab_groups::SavedTabGroupToData(group,
+                                         sync_pb::SavedTabGroupSpecifics())
+      .specifics();
 }
 
 // static
@@ -589,7 +708,9 @@ SavedTabGroupTab SavedTabGroupSyncBridge::SpecificsToSavedTabGroupTabForTest(
 sync_pb::SavedTabGroupSpecifics
 SavedTabGroupSyncBridge::SavedTabGroupTabToSpecificsForTest(
     const SavedTabGroupTab& tab) {
-  return SavedTabGroupTabToData(tab).specifics();
+  return tab_groups::SavedTabGroupTabToData(tab,
+                                            sync_pb::SavedTabGroupSpecifics())
+      .specifics();
 }
 
 // static
@@ -601,7 +722,8 @@ SavedTabGroup SavedTabGroupSyncBridge::DataToSavedTabGroupForTest(
 // static
 proto::SavedTabGroupData SavedTabGroupSyncBridge::SavedTabGroupToDataForTest(
     const SavedTabGroup& group) {
-  return SavedTabGroupToData(group);
+  return tab_groups::SavedTabGroupToData(group,
+                                         sync_pb::SavedTabGroupSpecifics());
 }
 
 // static
@@ -613,7 +735,8 @@ SavedTabGroupTab SavedTabGroupSyncBridge::DataToSavedTabGroupTabForTest(
 // static
 proto::SavedTabGroupData SavedTabGroupSyncBridge::SavedTabGroupTabToDataForTest(
     const SavedTabGroupTab& tab) {
-  return SavedTabGroupTabToData(tab);
+  return tab_groups::SavedTabGroupTabToData(tab,
+                                            sync_pb::SavedTabGroupSpecifics());
 }
 
 void SavedTabGroupSyncBridge::UpsertEntitySpecific(
@@ -674,6 +797,16 @@ void SavedTabGroupSyncBridge::AddDataToLocalStorage(
           TimeFromWindowsEpochMicros(
               specifics.update_time_windows_epoch_micros()),
           /*updated_by=*/GaiaId());
+      // Copy over the pinned_position to avoid overwriting it when performing
+      // a sync update.
+      if (tab_groups::IsProjectsPanelFeatureEnabled()) {
+        std::optional<size_t> pinned_position = std::nullopt;
+        if (specifics.group().has_pinned_position()) {
+          pinned_position = specifics.group().pinned_position();
+        }
+        model_wrapper_->UpdateGroupPinnedPositionForMigration(group_guid,
+                                                              pinned_position);
+      }
       proto::SavedTabGroupData updated_data =
           SavedTabGroupToData(*existing_group);
 
@@ -793,7 +926,7 @@ void SavedTabGroupSyncBridge::ResolveGroupsMissingTabs(
       continue;
     }
 
-    if ((base::Time::Now() - group->update_time_windows_epoch_micros()) <
+    if ((base::Time::Now() - group->update_time()) <
         kOrphanedObjectDiscardThreshold) {
       continue;
     }
@@ -960,7 +1093,7 @@ void SavedTabGroupSyncBridge::OnReadAllMetadata(
   if (error) {
     stats::RecordMigrationResult(
         stats::MigrationResult::kReadAllMetadataFailed);
-    change_processor()->ReportError({FROM_HERE, "Failed to read metadata."});
+    change_processor()->ReportError(*error);
     return;
   }
 
@@ -993,7 +1126,7 @@ void SavedTabGroupSyncBridge::OnReadAllMetadata(
 void SavedTabGroupSyncBridge::OnDatabaseSave(
     const std::optional<syncer::ModelError>& error) {
   if (error) {
-    change_processor()->ReportError({FROM_HERE, "Failed to save metadata."});
+    change_processor()->ReportError(*error);
     return;
   }
 

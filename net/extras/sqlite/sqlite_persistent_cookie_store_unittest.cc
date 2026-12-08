@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -34,6 +35,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "crypto/aes_cbc.h"
 #include "net/base/features.h"
 #include "net/base/test_completion_callback.h"
@@ -280,6 +282,25 @@ class SQLitePersistentCookieStoreTest : public TestWithTaskEnvironment {
     EXPECT_EQ(0U, CreateAndLoad(crypt, restore_old_session_cookies).size());
   }
 
+  void WaitForHistogramTotalCount(base::HistogramTester& tester,
+                                  std::string_view histogram_name,
+                                  base::HistogramBase::Count32 expected_count) {
+    base::RunLoop run_loop;
+    base::RepeatingTimer repeating_timer;
+    repeating_timer.Start(
+        FROM_HERE, base::Milliseconds(10), base::BindLambdaForTesting([&]() {
+          base::HistogramBase::Count32 total_count = 0;
+          for (const auto& bucket : tester.GetAllSamples(histogram_name)) {
+            total_count += bucket.count;
+          }
+          if (total_count >= expected_count) {
+            repeating_timer.Stop();
+            run_loop.Quit();
+          }
+        }));
+    run_loop.Run();
+  }
+
   void WaitOnDBEvent() {
     base::ScopedAllowBaseSyncPrimitivesForTesting allow_base_sync_primitives;
     db_thread_event_.Wait();
@@ -290,7 +311,7 @@ class SQLitePersistentCookieStoreTest : public TestWithTaskEnvironment {
                  const std::string& value,
                  const std::string& domain,
                  const std::string& path,
-                 const base::Time& creation) {
+                 base::Time creation) {
     store_->AddCookie(*CanonicalCookie::CreateUnsafeCookieForTesting(
         name, value, domain, path, creation, /*expiration=*/creation,
         /*last_access=*/base::Time(), /*last_update=*/base::Time(),
@@ -303,8 +324,8 @@ class SQLitePersistentCookieStoreTest : public TestWithTaskEnvironment {
                                const std::string& value,
                                const std::string& domain,
                                const std::string& path,
-                               const base::Time& creation,
-                               const base::Time& expiration) {
+                               base::Time creation,
+                               base::Time expiration) {
     store_->AddCookie(*CanonicalCookie::CreateUnsafeCookieForTesting(
         name, value, domain, path, creation, expiration,
         /*last_access=*/base::Time(), /*last_update=*/base::Time(),
@@ -316,8 +337,9 @@ class SQLitePersistentCookieStoreTest : public TestWithTaskEnvironment {
   std::string ReadRawDBContents() {
     std::string contents;
     if (!base::ReadFileToString(temp_dir_.GetPath().Append(kCookieFilename),
-                                &contents))
+                                &contents)) {
       return std::string();
+    }
     return contents;
   }
 
@@ -369,7 +391,7 @@ TEST_F(SQLitePersistentCookieStoreTest, TestInvalidVersionRecovery) {
     ASSERT_TRUE(meta_table.Init(&db, 1, 1));
     // Keep in sync with latest unsupported version from:
     // net/extras/sqlite/sqlite_persistent_cookie_store.cc
-    ASSERT_TRUE(meta_table.SetVersionNumber(17));
+    ASSERT_TRUE(meta_table.SetVersionNumber(21));
   }
 
   // Upon loading, the database should be reset to a good, blank state.
@@ -874,8 +896,9 @@ TEST_F(SQLitePersistentCookieStoreTest, PersistIsPersistent) {
   ASSERT_EQ(2U, cookies.size());
 
   std::map<std::string, CanonicalCookie*> cookie_map;
-  for (const auto& cookie : cookies)
+  for (const auto& cookie : cookies) {
     cookie_map[cookie->Name()] = cookie.get();
+  }
 
   auto it = cookie_map.find(kSessionName);
   ASSERT_TRUE(it != cookie_map.end());
@@ -934,8 +957,9 @@ TEST_F(SQLitePersistentCookieStoreTest, PriorityIsPersistent) {
 
   // Put the cookies into a map, by name, so we can easily find them.
   std::map<std::string, CanonicalCookie*> cookie_map;
-  for (const auto& cookie : cookies)
+  for (const auto& cookie : cookies) {
     cookie_map[cookie->Name()] = cookie.get();
+  }
 
   // Validate that each cookie has the correct priority.
   auto it = cookie_map.find(kLowName);
@@ -999,8 +1023,9 @@ TEST_F(SQLitePersistentCookieStoreTest, SameSiteIsPersistent) {
 
   // Put the cookies into a map, by name, for comparison below.
   std::map<std::string, CanonicalCookie*> cookie_map;
-  for (const auto& cookie : cookies)
+  for (const auto& cookie : cookies) {
     cookie_map[cookie->Name()] = cookie.get();
+  }
 
   // Validate that each cookie has the correct SameSite.
   ASSERT_EQ(1u, cookie_map.count(kNoneName));
@@ -1100,8 +1125,9 @@ TEST_F(SQLitePersistentCookieStoreTest, SourcePortIsPersistent) {
 
   // Put the cookies into a map, by name, for comparison below.
   std::map<std::string, CanonicalCookie*> cookie_map;
-  for (const auto& cookie : cookies)
+  for (const auto& cookie : cookies) {
     cookie_map[cookie->Name()] = cookie.get();
+  }
 
   for (const auto& expected : kTestCookies) {
     ASSERT_EQ(1u, cookie_map.count(expected.name));
@@ -1110,7 +1136,6 @@ TEST_F(SQLitePersistentCookieStoreTest, SourcePortIsPersistent) {
 }
 
 TEST_F(SQLitePersistentCookieStoreTest, UpdateToEncryption) {
-
   // Create unencrypted cookie store and write something to it.
   InitializeStore(/*crypt=*/false, /*restore_old_session_cookies=*/false);
   AddCookie("name", "value123XYZ", "foo.bar", "/", base::Time::Now());
@@ -1554,120 +1579,6 @@ TEST_F(SQLitePersistentCookieStoreTest, CorruptStore) {
                                 sql::SqliteLoggedResultCode::kNotADatabase, 1);
 }
 
-bool CreateV18Schema(sql::Database* db) {
-  sql::MetaTable meta_table;
-  if (!meta_table.Init(db, 18, 18)) {
-    return false;
-  }
-
-  // Version 18 schema
-  static constexpr char kCreateSql[] =
-      "CREATE TABLE cookies("
-      "creation_utc INTEGER NOT NULL,"
-      "host_key TEXT NOT NULL,"
-      "top_frame_site_key TEXT NOT NULL,"
-      "name TEXT NOT NULL,"
-      "value TEXT NOT NULL,"
-      "encrypted_value BLOB NOT NULL,"
-      "path TEXT NOT NULL,"
-      "expires_utc INTEGER NOT NULL,"
-      "is_secure INTEGER NOT NULL,"
-      "is_httponly INTEGER NOT NULL,"
-      "last_access_utc INTEGER NOT NULL,"
-      "has_expires INTEGER NOT NULL,"
-      "is_persistent INTEGER NOT NULL,"
-      "priority INTEGER NOT NULL,"
-      "samesite INTEGER NOT NULL,"
-      "source_scheme INTEGER NOT NULL,"
-      "source_port INTEGER NOT NULL,"
-      "is_same_party INTEGER NOT NULL,"
-      "last_update_utc INTEGER NOT NULL,"
-      "UNIQUE (host_key, top_frame_site_key, name, path))";
-
-  static constexpr char kCreateIndexSql[] =
-      "CREATE UNIQUE INDEX cookies_unique_index "
-      "ON cookies(host_key, top_frame_site_key, name, path)";
-
-  return db->Execute(kCreateSql) && db->Execute(kCreateIndexSql);
-}
-
-bool CreateV20Schema(sql::Database* db) {
-  sql::MetaTable meta_table;
-  if (!meta_table.Init(db, 20, 20)) {
-    return false;
-  }
-
-  // Version 20 schema
-  static constexpr char kCreateSql[] =
-      "CREATE TABLE cookies("
-      "creation_utc INTEGER NOT NULL,"
-      "host_key TEXT NOT NULL,"
-      "top_frame_site_key TEXT NOT NULL,"
-      "name TEXT NOT NULL,"
-      "value TEXT NOT NULL,"
-      "encrypted_value BLOB NOT NULL,"
-      "path TEXT NOT NULL,"
-      "expires_utc INTEGER NOT NULL,"
-      "is_secure INTEGER NOT NULL,"
-      "is_httponly INTEGER NOT NULL,"
-      "last_access_utc INTEGER NOT NULL,"
-      "has_expires INTEGER NOT NULL,"
-      "is_persistent INTEGER NOT NULL,"
-      "priority INTEGER NOT NULL,"
-      "samesite INTEGER NOT NULL,"
-      "source_scheme INTEGER NOT NULL,"
-      "source_port INTEGER NOT NULL,"
-      "is_same_party INTEGER NOT NULL,"
-      "last_update_utc INTEGER NOT NULL,"
-      "UNIQUE (host_key, top_frame_site_key, name, path, source_scheme, "
-      "source_port))";
-
-  static constexpr char kCreateIndexSql[] =
-      "CREATE UNIQUE INDEX cookies_unique_index "
-      "ON cookies(host_key, top_frame_site_key, name, path, source_scheme, "
-      "source_port)";
-
-  return db->Execute(kCreateSql) && db->Execute(kCreateIndexSql);
-}
-
-bool CreateV21Schema(sql::Database* db) {
-  sql::MetaTable meta_table;
-  if (!meta_table.Init(db, 21, 21)) {
-    return false;
-  }
-
-  // Version 21 schema
-  static constexpr char kCreateSql[] =
-      "CREATE TABLE cookies("
-      "creation_utc INTEGER NOT NULL,"
-      "host_key TEXT NOT NULL,"
-      "top_frame_site_key TEXT NOT NULL,"
-      "name TEXT NOT NULL,"
-      "value TEXT NOT NULL,"
-      "encrypted_value BLOB NOT NULL,"
-      "path TEXT NOT NULL,"
-      "expires_utc INTEGER NOT NULL,"
-      "is_secure INTEGER NOT NULL,"
-      "is_httponly INTEGER NOT NULL,"
-      "last_access_utc INTEGER NOT NULL,"
-      "has_expires INTEGER NOT NULL,"
-      "is_persistent INTEGER NOT NULL,"
-      "priority INTEGER NOT NULL,"
-      "samesite INTEGER NOT NULL,"
-      "source_scheme INTEGER NOT NULL,"
-      "source_port INTEGER NOT NULL,"
-      "last_update_utc INTEGER NOT NULL,"
-      "UNIQUE (host_key, top_frame_site_key, name, path, source_scheme, "
-      "source_port))";
-
-  static constexpr char kCreateIndexSql[] =
-      "CREATE UNIQUE INDEX cookies_unique_index "
-      "ON cookies(host_key, top_frame_site_key, name, path, source_scheme, "
-      "source_port)";
-
-  return db->Execute(kCreateSql) && db->Execute(kCreateIndexSql);
-}
-
 bool CreateV22Schema(sql::Database* db) {
   sql::MetaTable meta_table;
   if (!meta_table.Init(db, 22, 22)) {
@@ -1798,131 +1709,6 @@ std::vector<CanonicalCookie> CookiesForMigrationTest() {
   return cookies;
 }
 
-// Versions 18, 19, and 20 use the same schema so they can reuse this function.
-// AddV20CookiesToDB (and future versions) need to set max_expiration_delta to
-// base::Days(400) to simulate expiration limits introduced in version 19.
-bool AddV18CookiesToDB(sql::Database* db,
-                       base::TimeDelta max_expiration_delta) {
-  std::vector<CanonicalCookie> cookies = CookiesForMigrationTest();
-  sql::Statement statement(db->GetCachedStatement(
-      SQL_FROM_HERE,
-      "INSERT INTO cookies (creation_utc, top_frame_site_key, host_key, name, "
-      "value, encrypted_value, path, expires_utc, is_secure, is_httponly, "
-      "samesite, last_access_utc, has_expires, is_persistent, priority, "
-      "source_scheme, source_port, is_same_party, last_update_utc) "
-      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
-  if (!statement.is_valid()) {
-    return false;
-  }
-  sql::Transaction transaction(db);
-  if (!transaction.Begin()) {
-    return false;
-  }
-  for (const CanonicalCookie& cookie : cookies) {
-    base::Time max_expiration(cookie.CreationDate() + max_expiration_delta);
-
-    statement.Reset(true);
-    statement.BindTime(0, cookie.CreationDate());
-    // TODO (crbug.com/326605834) Once ancestor chain bit changes are
-    // implemented update this method utilize the ancestor bit.
-    base::expected<CookiePartitionKey::SerializedCookiePartitionKey,
-                   std::string>
-        serialized_partition_key =
-            CookiePartitionKey::Serialize(cookie.PartitionKey());
-    EXPECT_TRUE(serialized_partition_key.has_value());
-
-    statement.BindString(1, serialized_partition_key->TopLevelSite());
-    statement.BindString(2, cookie.Domain());
-    statement.BindString(3, cookie.Name());
-    statement.BindString(4, cookie.Value());
-    statement.BindBlob(5, base::span<uint8_t>());  // encrypted_value
-    statement.BindString(6, cookie.Path());
-    statement.BindTime(7, std::min(cookie.ExpiryDate(), max_expiration));
-    statement.BindInt(8, cookie.SecureAttribute());
-    statement.BindInt(9, cookie.IsHttpOnly());
-    // Note that this, Priority(), and SourceScheme() below nominally rely on
-    // the enums in sqlite_persistent_cookie_store.cc having the same values as
-    // the ones in ../../cookies/cookie_constants.h.  But nothing in this test
-    // relies on that equivalence, so it's not worth the hassle to guarantee
-    // that.
-    statement.BindInt(10, static_cast<int>(cookie.SameSite()));
-    statement.BindTime(11, cookie.LastAccessDate());
-    statement.BindInt(12, cookie.IsPersistent());
-    statement.BindInt(13, cookie.IsPersistent());
-    statement.BindInt(14, static_cast<int>(cookie.Priority()));
-    statement.BindInt(15, static_cast<int>(cookie.SourceScheme()));
-    statement.BindInt(16, cookie.SourcePort());
-    statement.BindInt(17, /*is_same_party=*/false);
-    statement.BindTime(18, cookie.LastUpdateDate());
-    if (!statement.Run()) {
-      return false;
-    }
-  }
-  return transaction.Commit();
-}
-
-bool AddV20CookiesToDB(sql::Database* db) {
-  return AddV18CookiesToDB(db, base::Days(400));
-}
-
-bool AddV21CookiesToDB(sql::Database* db) {
-  std::vector<CanonicalCookie> cookies = CookiesForMigrationTest();
-  sql::Statement statement(db->GetCachedStatement(
-      SQL_FROM_HERE,
-      "INSERT INTO cookies (creation_utc, top_frame_site_key, host_key, name, "
-      "value, encrypted_value, path, expires_utc, is_secure, is_httponly, "
-      "samesite, last_access_utc, has_expires, is_persistent, priority, "
-      "source_scheme, source_port, last_update_utc) "
-      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
-  if (!statement.is_valid()) {
-    return false;
-  }
-  sql::Transaction transaction(db);
-  if (!transaction.Begin()) {
-    return false;
-  }
-  for (const CanonicalCookie& cookie : cookies) {
-    base::Time max_expiration(cookie.CreationDate() + base::Days(400));
-
-    statement.Reset(true);
-    statement.BindTime(0, cookie.CreationDate());
-    // TODO (crbug.com/326605834) Once ancestor chain bit changes are
-    // implemented update this method utilize the ancestor bit.
-    base::expected<CookiePartitionKey::SerializedCookiePartitionKey,
-                   std::string>
-        serialized_partition_key =
-            CookiePartitionKey::Serialize(cookie.PartitionKey());
-    EXPECT_TRUE(serialized_partition_key.has_value());
-
-    statement.BindString(1, serialized_partition_key->TopLevelSite());
-    statement.BindString(2, cookie.Domain());
-    statement.BindString(3, cookie.Name());
-    statement.BindString(4, cookie.Value());
-    statement.BindBlob(5, base::span<uint8_t>());  // encrypted_value
-    statement.BindString(6, cookie.Path());
-    statement.BindTime(7, std::min(cookie.ExpiryDate(), max_expiration));
-    statement.BindInt(8, cookie.SecureAttribute());
-    statement.BindInt(9, cookie.IsHttpOnly());
-    // Note that this, Priority(), and SourceScheme() below nominally rely on
-    // the enums in sqlite_persistent_cookie_store.cc having the same values as
-    // the ones in ../../cookies/cookie_constants.h.  But nothing in this test
-    // relies on that equivalence, so it's not worth the hassle to guarantee
-    // that.
-    statement.BindInt(10, static_cast<int>(cookie.SameSite()));
-    statement.BindTime(11, cookie.LastAccessDate());
-    statement.BindInt(12, cookie.IsPersistent());
-    statement.BindInt(13, cookie.IsPersistent());
-    statement.BindInt(14, static_cast<int>(cookie.Priority()));
-    statement.BindInt(15, static_cast<int>(cookie.SourceScheme()));
-    statement.BindInt(16, cookie.SourcePort());
-    statement.BindTime(17, cookie.LastUpdateDate());
-    if (!statement.Run()) {
-      return false;
-    }
-  }
-  return transaction.Commit();
-}
-
 bool AddV22CookiesToDB(sql::Database* db,
                        const std::vector<CanonicalCookie>& cookies) {
   sql::Statement statement(db->GetCachedStatement(
@@ -1944,8 +1730,7 @@ bool AddV22CookiesToDB(sql::Database* db,
 
     statement.Reset(true);
     statement.BindTime(0, cookie.CreationDate());
-    // TODO (crbug.com/326605834) Once ancestor chain bit changes are
-    // implemented update this method utilize the ancestor bit.
+
     base::expected<CookiePartitionKey::SerializedCookiePartitionKey,
                    std::string>
         serialized_partition_key =
@@ -2006,8 +1791,7 @@ bool AddV23CookiesToDB(sql::Database* db,
 
     statement.Reset(true);
     statement.BindTime(0, cookie.CreationDate());
-    // TODO (crbug.com/326605834) Once ancestor chain bit changes are
-    // implemented update this method utilize the ancestor bit.
+
     base::expected<CookiePartitionKey::SerializedCookiePartitionKey,
                    std::string>
         serialized_partition_key =
@@ -2184,99 +1968,6 @@ void ConfirmDatabaseVersionAfterMigration(const base::FilePath path,
   ASSERT_GE(GetDBCurrentVersionNumber(&connection), version);
 }
 
-TEST_F(SQLitePersistentCookieStoreTest, UpgradeToSchemaVersion19) {
-  // Open db.
-  const base::FilePath database_path =
-      temp_dir_.GetPath().Append(kCookieFilename);
-  {
-    sql::Database connection(sql::test::kTestTag);
-    ASSERT_TRUE(connection.Open(database_path));
-    ASSERT_TRUE(CreateV18Schema(&connection));
-    ASSERT_EQ(GetDBCurrentVersionNumber(&connection), 18);
-    ASSERT_TRUE(AddV18CookiesToDB(&connection, base::TimeDelta::Max()));
-  }
-
-  CanonicalCookieVector read_in_cookies = CreateAndLoad(
-      /*crypt_cookies=*/false, /*restore_old_session_cookies=*/false);
-  ASSERT_NO_FATAL_FAILURE(
-      ConfirmCookiesAfterMigrationTest(std::move(read_in_cookies),
-                                       /*expect_last_update_date=*/true));
-  DestroyStore();
-
-  ASSERT_NO_FATAL_FAILURE(
-      ConfirmDatabaseVersionAfterMigration(database_path, 19));
-}
-
-TEST_F(SQLitePersistentCookieStoreTest, UpgradeToSchemaVersion20) {
-  // Open db.
-  const base::FilePath database_path =
-      temp_dir_.GetPath().Append(kCookieFilename);
-  {
-    sql::Database connection(sql::test::kTestTag);
-    ASSERT_TRUE(connection.Open(database_path));
-    // V19's schema is the same as V18, so we can reuse the creation function.
-    ASSERT_TRUE(CreateV18Schema(&connection));
-    ASSERT_EQ(GetDBCurrentVersionNumber(&connection), 18);
-    ASSERT_TRUE(AddV18CookiesToDB(&connection, base::TimeDelta::Max()));
-  }
-
-  CanonicalCookieVector read_in_cookies = CreateAndLoad(
-      /*crypt_cookies=*/false, /*restore_old_session_cookies=*/false);
-  ASSERT_NO_FATAL_FAILURE(
-      ConfirmCookiesAfterMigrationTest(std::move(read_in_cookies),
-                                       /*expect_last_update_date=*/true));
-  DestroyStore();
-
-  ASSERT_NO_FATAL_FAILURE(
-      ConfirmDatabaseVersionAfterMigration(database_path, 20));
-}
-
-TEST_F(SQLitePersistentCookieStoreTest, UpgradeToSchemaVersion21) {
-  // Open db.
-  const base::FilePath database_path =
-      temp_dir_.GetPath().Append(kCookieFilename);
-  {
-    sql::Database connection(sql::test::kTestTag);
-    ASSERT_TRUE(connection.Open(database_path));
-    ASSERT_TRUE(CreateV20Schema(&connection));
-    ASSERT_EQ(GetDBCurrentVersionNumber(&connection), 20);
-    ASSERT_TRUE(AddV20CookiesToDB(&connection));
-  }
-
-  CanonicalCookieVector read_in_cookies = CreateAndLoad(
-      /*crypt_cookies=*/false, /*restore_old_session_cookies=*/false);
-  ASSERT_NO_FATAL_FAILURE(
-      ConfirmCookiesAfterMigrationTest(std::move(read_in_cookies),
-                                       /*expect_last_update_date=*/true));
-  DestroyStore();
-
-  ASSERT_NO_FATAL_FAILURE(
-      ConfirmDatabaseVersionAfterMigration(database_path, 21));
-}
-
-TEST_F(SQLitePersistentCookieStoreTest, UpgradeToSchemaVersion22) {
-  // Open db.
-  const base::FilePath database_path =
-      temp_dir_.GetPath().Append(kCookieFilename);
-  {
-    sql::Database connection(sql::test::kTestTag);
-    ASSERT_TRUE(connection.Open(database_path));
-    ASSERT_TRUE(CreateV21Schema(&connection));
-    ASSERT_EQ(GetDBCurrentVersionNumber(&connection), 21);
-    ASSERT_TRUE(AddV21CookiesToDB(&connection));
-  }
-
-  CanonicalCookieVector read_in_cookies = CreateAndLoad(
-      /*crypt_cookies=*/false, /*restore_old_session_cookies=*/false);
-  ASSERT_NO_FATAL_FAILURE(
-      ConfirmCookiesAfterMigrationTest(std::move(read_in_cookies),
-                                       /*expect_last_update_date=*/true));
-  DestroyStore();
-
-  ASSERT_NO_FATAL_FAILURE(
-      ConfirmDatabaseVersionAfterMigration(database_path, 22));
-}
-
 TEST_F(SQLitePersistentCookieStoreTest, UpgradeToSchemaVersion23) {
   // Open db.
   const base::FilePath database_path =
@@ -2305,25 +1996,12 @@ class SQLitePersistentCookieStorev24UpgradeTest
       public ::testing::WithParamInterface<
           std::tuple</*crypto_for_encrypt*/ bool,
                      /*crypto_for_decrypt*/ bool,
-                     /*place_unencrypted_too*/ bool,
-                     /*kEncryptedAndPlaintextValuesAreInvalid*/ bool>> {
- protected:
-  void SetUp() override {
-    features_.InitWithFeatureState(
-        features::kEncryptedAndPlaintextValuesAreInvalid,
-        std::get<3>(GetParam()));
-    SQLitePersistentCookieStoreTest::SetUp();
-  }
-
- private:
-  base::test::ScopedFeatureList features_;
-};
+                     /*place_unencrypted_too*/ bool>> {};
 
 TEST_P(SQLitePersistentCookieStorev24UpgradeTest, UpgradeToSchemaVersion24) {
   const bool crypto_for_encrypt = std::get<0>(GetParam());
   const bool crypto_for_decrypt = std::get<1>(GetParam());
   const bool place_unencrypted_too = std::get<2>(GetParam());
-  const bool drop_dup_values = std::get<3>(GetParam());
 
   const base::FilePath database_path =
       temp_dir_.GetPath().Append(kCookieFilename);
@@ -2367,7 +2045,7 @@ TEST_P(SQLitePersistentCookieStorev24UpgradeTest, UpgradeToSchemaVersion24) {
       // and above) with both plaintext and encrypted values is tested in the
       // `OverridePlaintextValue` test below.
       const base::Histogram::Sample32 expected_bucket =
-          drop_dup_values && place_unencrypted_too
+          place_unencrypted_too
               ? /*CookieLoadProblem::kValuesExistInBothEncryptedAndPlaintext*/ 8
               : /*CookieLoadProblem::kNoCrypto*/ 7;
       histogram_tester.ExpectBucketCount("Cookie.LoadProblem", expected_bucket,
@@ -2388,7 +2066,6 @@ TEST_P(SQLitePersistentCookieStorev24UpgradeTest, UpgradeToSchemaVersion24) {
 INSTANTIATE_TEST_SUITE_P(,
                          SQLitePersistentCookieStorev24UpgradeTest,
                          ::testing::Combine(::testing::Bool(),
-                                            ::testing::Bool(),
                                             ::testing::Bool(),
                                             ::testing::Bool()));
 
@@ -2690,7 +2367,7 @@ TEST_F(SQLitePersistentCookieStoreTest, SavingPartitionedCookies) {
   InitializeStore(/*crypt=*/false, /*restore_old_session_cookies=*/false);
 
   store_->AddCookie(*CanonicalCookie::CreateUnsafeCookieForTesting(
-      "__Host-foo", "bar", GURL("https://example.com/").host(), "/",
+      "__Host-foo", "bar", GURL("https://example.com/").GetHost(), "/",
       /*creation=*/base::Time::Now(),
       /*expiration=*/base::Time::Now() + base::Days(1),
       /*last_access=*/base::Time::Now(),
@@ -2730,7 +2407,7 @@ TEST_F(SQLitePersistentCookieStoreTest, LoadingPartitionedCookies) {
   base::Time last_update(base::Time::Now());
 
   stmt.BindTime(0, creation);
-  stmt.BindString(1, GURL("https://www.example.com/").host());
+  stmt.BindString(1, GURL("https://www.example.com/").GetHost());
   stmt.BindString(2, "https://toplevelsite.com");
   stmt.BindString(3, "__Host-foo");
   stmt.BindString(4, "bar");
@@ -2751,7 +2428,7 @@ TEST_F(SQLitePersistentCookieStoreTest, LoadingPartitionedCookies) {
   auto cc = std::move(cookies[0]);
   EXPECT_EQ("__Host-foo", cc->Name());
   EXPECT_EQ("bar", cc->Value());
-  EXPECT_EQ(GURL("https://www.example.com/").host(), cc->Domain());
+  EXPECT_EQ(GURL("https://www.example.com/").GetHost(), cc->Domain());
   EXPECT_TRUE(cc->IsPartitioned());
   EXPECT_EQ(
       CookiePartitionKey::FromURLForTesting(GURL("https://toplevelsite.com")),
@@ -2781,45 +2458,37 @@ std::unique_ptr<CanonicalCookie> CreatePartitionedCookie(
       scheme);
 }
 
-// Pairs contain a cookie, and hard coded value for has_cross_site_ancestor
-// value.
-//
 // During migration we have no way of knowing if a cross site ancestor was
 // present. When the existing domain and the top_level_site of the partition key
 // are the same. The default behavior is to set the cross site value to
 // kSameSite, so ignore the kCrossSite cookie when testing migration.
-std::vector<std::pair<CanonicalCookie, std::string>>
-GenerateHasCrossSiteAncestorCookiesAndVals(bool migrating = false) {
-  std::vector<std::pair<CanonicalCookie, std::string>> results;
+std::vector<CanonicalCookie> GenerateCookiesForCrossSiteAncestorTest(
+    bool migrating = false) {
+  std::vector<CanonicalCookie> results;
   const std::string default_domain = "example.com";
 
   // Key and domain are the same site
-  results.emplace_back(
-      *CreatePartitionedCookie("A", default_domain, "https://www.example.com",
-                               CookiePartitionKey::AncestorChainBit::kSameSite),
-      "0");
+  results.emplace_back(*CreatePartitionedCookie(
+      "A", default_domain, "https://www.example.com",
+      CookiePartitionKey::AncestorChainBit::kSameSite));
   if (!migrating) {
     // Key and domain are the same site but with kCrossSite
     results.emplace_back(*CreatePartitionedCookie(
-                             "B", default_domain, "https://www.example.com",
-                             CookiePartitionKey::AncestorChainBit::kCrossSite),
-                         "1");
+        "B", default_domain, "https://www.example.com",
+        CookiePartitionKey::AncestorChainBit::kCrossSite));
   }
   // Key and domain are different
   results.emplace_back(*CreatePartitionedCookie(
-                           "C", default_domain, "https://www.toplevelsite.com",
-                           CookiePartitionKey::AncestorChainBit::kCrossSite),
-                       "1");
+      "C", default_domain, "https://www.toplevelsite.com",
+      CookiePartitionKey::AncestorChainBit::kCrossSite));
   // Domain is a substring
   results.emplace_back(*CreatePartitionedCookie(
-                           "D", "ample.com", "https://www.example.com",
-                           CookiePartitionKey::AncestorChainBit::kCrossSite),
-                       "1");
+      "D", "ample.com", "https://www.example.com",
+      CookiePartitionKey::AncestorChainBit::kCrossSite));
   // http check kNonSecure scheme match.
-  results.emplace_back(
-      *CreatePartitionedCookie("E", default_domain, "http://www.example.com",
-                               CookiePartitionKey::AncestorChainBit::kSameSite),
-      "0");
+  results.emplace_back(*CreatePartitionedCookie(
+      "E", default_domain, "http://www.example.com",
+      CookiePartitionKey::AncestorChainBit::kSameSite));
 
   return results;
 }
@@ -2829,13 +2498,12 @@ TEST_F(SQLitePersistentCookieStoreTest,
   const base::FilePath database_path =
       temp_dir_.GetPath().Append(kCookieFilename);
 
-  std::vector<std::pair<CanonicalCookie, std::string>>
-      cookies_and_expected_values =
-          GenerateHasCrossSiteAncestorCookiesAndVals(true);
+  std::vector<CanonicalCookie> exected_cookies =
+      GenerateCookiesForCrossSiteAncestorTest(/*migrating=*/true);
 
   std::vector<CanonicalCookie> cookies;
-  for (auto cookie_pair : cookies_and_expected_values) {
-    cookies.push_back(cookie_pair.first);
+  for (auto cookie : exected_cookies) {
+    cookies.push_back(cookie);
   }
   // Open database, populate and close db.
   {
@@ -2856,13 +2524,11 @@ TEST_F(SQLitePersistentCookieStoreTest,
   ASSERT_TRUE(connection.Open(database_path));
   ASSERT_GE(GetDBCurrentVersionNumber(&connection), 23);
 
-  for (const auto& cookie_pair : cookies_and_expected_values) {
-    // TODO (crbug.com/326605834) Once ancestor chain bit changes are
-    // implemented update this method utilize the ancestor bit.
+  for (const auto& cookie : exected_cookies) {
     base::expected<CookiePartitionKey::SerializedCookiePartitionKey,
                    std::string>
         serialized_partition_key =
-            CookiePartitionKey::Serialize(cookie_pair.first.PartitionKey());
+            CookiePartitionKey::Serialize(cookie.PartitionKey());
     ASSERT_TRUE(serialized_partition_key.has_value());
 
     sql::Statement verify_stmt(connection.GetUniqueStatement(
@@ -2870,13 +2536,14 @@ TEST_F(SQLitePersistentCookieStoreTest,
         " AND top_frame_site_key=?"
         " AND has_cross_site_ancestor=?"));
 
-    verify_stmt.BindString(0, cookie_pair.first.Domain());
+    verify_stmt.BindString(0, cookie.Domain());
     verify_stmt.BindString(1, serialized_partition_key->TopLevelSite());
-    verify_stmt.BindString(2, cookie_pair.second);
+    verify_stmt.BindBool(2,
+                         serialized_partition_key->has_cross_site_ancestor());
 
     ASSERT_TRUE(verify_stmt.is_valid());
     EXPECT_TRUE(verify_stmt.Step());
-    EXPECT_EQ(cookie_pair.first.Name(), verify_stmt.ColumnString(0));
+    EXPECT_EQ(cookie.Name(), verify_stmt.ColumnString(0));
     // Confirm that exactly one cookie matches the SQL query
     EXPECT_FALSE(verify_stmt.Step());
   }
@@ -2886,11 +2553,10 @@ TEST_F(SQLitePersistentCookieStoreTest,
        TestValueOfHasCrossSiteAncestorOnDoCommit) {
   InitializeStore(/*crypt=*/false, /*restore_old_session_cookies=*/false);
 
-  std::vector<std::pair<CanonicalCookie, std::string>>
-      cookies_and_expected_values =
-          GenerateHasCrossSiteAncestorCookiesAndVals();
-  for (const auto& cookie_pair : cookies_and_expected_values) {
-    store_->AddCookie(cookie_pair.first);
+  std::vector<CanonicalCookie> exected_cookies =
+      GenerateCookiesForCrossSiteAncestorTest();
+  for (const auto& cookie : exected_cookies) {
+    store_->AddCookie(cookie);
   }
 
   // Force the store to write its data to the disk.
@@ -2898,19 +2564,17 @@ TEST_F(SQLitePersistentCookieStoreTest,
 
   cookies_ = CreateAndLoad(/*crypt_cookies=*/false,
                            /*restore_old_session_cookies=*/false);
-  EXPECT_EQ(cookies_.size(), cookies_and_expected_values.size());
+  EXPECT_EQ(cookies_.size(), exected_cookies.size());
 
   sql::Database connection(sql::test::kTestTag);
   ASSERT_TRUE(connection.Open(temp_dir_.GetPath().Append(kCookieFilename)));
   ASSERT_GT(GetDBCurrentVersionNumber(&connection), 23);
 
-  for (const auto& cookie_pair : cookies_and_expected_values) {
-    // TODO (crbug.com/326605834) Once ancestor chain bit changes are
-    // implemented update this method utilize the ancestor bit.
+  for (const auto& cookie : exected_cookies) {
     base::expected<CookiePartitionKey::SerializedCookiePartitionKey,
                    std::string>
         serialized_partition_key =
-            CookiePartitionKey::Serialize(cookie_pair.first.PartitionKey());
+            CookiePartitionKey::Serialize(cookie.PartitionKey());
     ASSERT_TRUE(serialized_partition_key.has_value());
 
     sql::Statement verify_stmt(connection.GetUniqueStatement(
@@ -2918,13 +2582,14 @@ TEST_F(SQLitePersistentCookieStoreTest,
         " AND top_frame_site_key=?"
         " AND has_cross_site_ancestor=?"));
 
-    verify_stmt.BindString(0, cookie_pair.first.Domain());
+    verify_stmt.BindString(0, cookie.Domain());
     verify_stmt.BindString(1, serialized_partition_key->TopLevelSite());
-    verify_stmt.BindString(2, cookie_pair.second);
+    verify_stmt.BindBool(2,
+                         serialized_partition_key->has_cross_site_ancestor());
     ASSERT_TRUE(verify_stmt.is_valid());
 
     EXPECT_TRUE(verify_stmt.Step());
-    EXPECT_EQ(cookie_pair.first.Name(), verify_stmt.ColumnString(0));
+    EXPECT_EQ(cookie.Name(), verify_stmt.ColumnString(0));
     // Confirm that exactly one cookie matches the SQL query
     EXPECT_FALSE(verify_stmt.Step());
   }
@@ -2945,34 +2610,12 @@ TEST_F(SQLitePersistentCookieStoreTest, NoCryptoForDecryption) {
   }
 }
 
-class SQLitePersistentCookieStoreTestWithDropDupDataFeature
-    : public ::testing::WithParamInterface<
-          /*features::kEncryptedAndPlaintextValuesAreInvalid*/ bool>,
-      public SQLitePersistentCookieStoreTest {
- public:
-  void SetUp() override {
-    features_.InitWithFeatureState(
-        features::kEncryptedAndPlaintextValuesAreInvalid,
-        IsDroppingCookiesEnabled());
-    SQLitePersistentCookieStoreTest::SetUp();
-  }
-
- protected:
-  bool IsDroppingCookiesEnabled() const { return GetParam(); }
-
- private:
-  base::test::ScopedFeatureList features_;
-};
-
 // This test verifies that if a plaintext value is in the store (e.g. written in
 // manually, or crypto was at some point not available in the past) and crypto
 // is now available, it can still be read fine, including if the value is empty.
 // It also tests the case where both a plaintext and encrypted value exist,
-// where the encrypted value should always take precedence except if
-// kEncryptedAndPlaintextValuesAreInvalid is enabled, in which case the cookie
-// is dropped.
-TEST_P(SQLitePersistentCookieStoreTestWithDropDupDataFeature,
-       OverridePlaintextValue) {
+// in which case the cookie should be dropped.
+TEST_F(SQLitePersistentCookieStoreTest, OverridePlaintextValue) {
   {
     CreateAndLoad(/*crypt_cookies=*/true,
                   /*restore_old_session_cookies=*/false);
@@ -3025,9 +2668,8 @@ TEST_P(SQLitePersistentCookieStoreTestWithDropDupDataFeature,
     histogram_tester.ExpectBucketCount("Cookie.EncryptedAndPlaintextValues",
                                        true, 1);
 
-    // Third cookie (example3.com) should be dropped if
-    // kEncryptedAndPlaintextValuesAreInvalid is enabled.
-    ASSERT_EQ(cookies.size(), IsDroppingCookiesEnabled() ? 2u : 3u);
+    // Third cookie (example3.com) should be dropped.
+    ASSERT_EQ(cookies.size(), 2u);
     // Cookie should load fine since it's been modified by writing plaintext and
     // clearing ciphertext.
     EXPECT_EQ(cookies[0]->Domain(), "example.com");
@@ -3037,29 +2679,45 @@ TEST_P(SQLitePersistentCookieStoreTestWithDropDupDataFeature,
     EXPECT_EQ(cookies[1]->Name(), "C");
     EXPECT_TRUE(cookies[1]->Value().empty());
 
-    if (IsDroppingCookiesEnabled()) {
-      // Cookie should be dropped and a metric recorded.
-      histogram_tester.ExpectBucketCount(
-          "Cookie.LoadProblem",
-          /*CookieLoadProblem::kValuesExistInBothEncryptedAndPlaintext*/ 8, 1u);
-    } else {
-      // If the kEncryptedAndPlaintextValuesAreInvalid feature is disabled (and
-      // the cookie was not dropped) then the final cookie should always use the
-      // encrypted value and not the plaintext value.
-      EXPECT_EQ(cookies[2]->Domain(), "example3.com");
-      EXPECT_EQ(cookies[2]->Name(), "E");
-      EXPECT_EQ(cookies[2]->Value(), "F");
-      histogram_tester.ExpectTotalCount("Cookie.LoadProblem", 0);
-    }
+    // Cookie should be dropped and a metric recorded.
+    histogram_tester.ExpectBucketCount(
+        "Cookie.LoadProblem",
+        /*CookieLoadProblem::kValuesExistInBothEncryptedAndPlaintext*/ 8, 1u);
     DestroyStore();
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(,
-                         SQLitePersistentCookieStoreTestWithDropDupDataFeature,
-                         ::testing::Bool(),
-                         [](auto& info) {
-                           return info.param ? "Enabled" : "Disabled";
-                         });
+TEST_F(SQLitePersistentCookieStoreTest, LoadAndNotifyInBackgroundMetrics) {
+  InitializeStore(/*crypt=*/false, /*restore_old_session_cookies=*/false);
+  AddCookie("A", "B", "example.com", "/", base::Time::Now());
+  DestroyStore();
+
+  base::HistogramTester histogram_tester;
+
+  CreateAndLoad(/*crypt_cookies=*/false,
+                /*restore_old_session_cookies=*/false);
+
+  static constexpr std::string_view kLoadAndNotifyInBackground =
+      "Cookie.SQLitePersistentCookieStore.Backend.LoadAndNotifyInBackground2";
+  static constexpr std::string_view kLoadAndNotifyInBackgroundFirst =
+      "Cookie.SQLitePersistentCookieStore.Backend.LoadAndNotifyInBackground."
+      "First";
+
+  WaitForHistogramTotalCount(histogram_tester, kLoadAndNotifyInBackground, 1);
+  histogram_tester.ExpectTotalCount(kLoadAndNotifyInBackground, 1);
+  histogram_tester.ExpectTotalCount(
+      std::string(kLoadAndNotifyInBackgroundFirst), 1);
+
+  // Second load (Keyed load on the same store).
+  Load();
+
+  WaitForHistogramTotalCount(histogram_tester, kLoadAndNotifyInBackground, 2);
+  histogram_tester.ExpectTotalCount(kLoadAndNotifyInBackground, 2);
+  // Should still be 1.
+  histogram_tester.ExpectTotalCount(
+      std::string(kLoadAndNotifyInBackgroundFirst), 1);
+
+  DestroyStore();
+}
 
 }  // namespace net

@@ -4,6 +4,7 @@
 
 #include "chrome/updater/test/request_matcher.h"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <string>
@@ -11,17 +12,17 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/values.h"
 #include "base/version.h"
-#include "chrome/updater/constants.h"
+#include "chrome/updater/branded_constants.h"
 #include "chrome/updater/test/http_request.h"
 #include "chrome/updater/update_service.h"
 #include "chrome/updater/updater_scope.h"
@@ -82,7 +83,11 @@ Matcher GetHeaderMatcher(
 
 Matcher GetUpdaterUserAgentMatcher(const base::Version& updater_version) {
   return GetHeaderMatcher(
-      {{"User-Agent", GetUpdaterUserAgent(updater_version)}});
+      {{"User-Agent",
+        base::StrCat({GetUpdaterUserAgent(updater_version), "|",
+                      PRODUCT_FULLNAME_STRING, "_test/",
+                      base::NumberToString(updater_version.components()[2]),
+                      ".*"})}});
 }
 
 Matcher GetTargetURLMatcher(GURL target_url) {
@@ -95,7 +100,7 @@ Matcher GetTargetURLMatcher(GURL target_url) {
                     << "]";
       return false;
     }
-    return GetHeaderMatcher({{"Host", target_url.host()}}).Run(request);
+    return GetHeaderMatcher({{"Host", target_url.GetHost()}}).Run(request);
   });
 }
 
@@ -123,12 +128,12 @@ Matcher GetContentMatcher(
 Matcher GetScopeMatcher(UpdaterScope scope) {
   return base::BindLambdaForTesting([scope](const HttpRequest& request) {
     const bool is_match = [&scope, &request] {
-      const std::optional<base::Value::Dict> doc =
-          base::JSONReader::ReadDict(request.decoded_content);
+      const std::optional<base::DictValue> doc = base::JSONReader::ReadDict(
+          request.decoded_content, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
       if (!doc) {
         return false;
       }
-      const base::Value::Dict* object_request = doc->FindDict("request");
+      const base::DictValue* object_request = doc->FindDict("request");
       if (!object_request) {
         return false;
       }
@@ -156,15 +161,18 @@ Matcher GetAppPriorityMatcher(const std::string& app_id,
   return base::BindLambdaForTesting([app_id,
                                      priority](const HttpRequest& request) {
     const bool is_match = [&app_id, priority, &request] {
-      const std::optional<base::Value::Dict> doc =
-          base::JSONReader::ReadDict(request.decoded_content);
+      const std::optional<base::DictValue> doc = base::JSONReader::ReadDict(
+          request.decoded_content, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
       if (!doc) {
         return false;
       }
-      const base::Value::List* app_list =
-          doc->FindListByDottedPath("request.app");
+      const base::ListValue* app_list =
+          doc->FindListByDottedPath("request.apps");
       if (!app_list) {
-        return false;
+        app_list = doc->FindListByDottedPath("request.app");  // V3 fallback.
+        if (!app_list) {
+          return false;
+        }
       }
       for (const base::Value& app : *app_list) {
         if (const auto* dict = app.GetIfDict()) {
@@ -173,7 +181,7 @@ Matcher GetAppPriorityMatcher(const std::string& app_id,
                     dict->FindString("installsource")) {
               static constexpr auto kInstallSources =
                   std::array{"ondemand", "taggedmi", "policy"};
-              return base::Contains(kInstallSources, *install_source) ==
+              return std::ranges::contains(kInstallSources, *install_source) ==
                      (priority == UpdateService::Priority::kForeground);
             }
           }
@@ -192,13 +200,13 @@ Matcher GetAppPriorityMatcher(const std::string& app_id,
 Matcher GetUpdaterEnableUpdatesMatcher() {
   return base::BindLambdaForTesting([](const HttpRequest& request) {
     const bool update_disabled = [&request] {
-      const std::optional<base::Value::Dict> doc =
-          base::JSONReader::ReadDict(request.decoded_content);
+      const std::optional<base::DictValue> doc = base::JSONReader::ReadDict(
+          request.decoded_content, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
       if (!doc) {
         return false;
       }
-      const base::Value::List* app_list =
-          doc->FindListByDottedPath("request.app");
+      const base::ListValue* app_list =
+          doc->FindListByDottedPath("request.apps");
       if (!app_list) {
         return false;
       }
@@ -226,7 +234,7 @@ Matcher GetMultipartContentMatcher(
     const std::vector<FormExpectations>& form_expections) {
   return base::BindLambdaForTesting([form_expections](
                                         const HttpRequest& request) {
-    constexpr char kMultifpartBoundaryPrefix[] =
+    static constexpr char kMultifpartBoundaryPrefix[] =
         "multipart/form-data; boundary=";
     if (!request.headers.contains("Content-Type")) {
       ADD_FAILURE() << "Content-Type header not found, which is expected "

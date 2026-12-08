@@ -6,12 +6,15 @@
 
 #include <tuple>
 
+#include "base/notreached.h"
 #include "base/strings/stringprintf.h"
 #include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_format_service_utils.h"
+#include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
 #include "gpu/command_buffer/service/texture_manager.h"
+#include "gpu/config/gpu_finch_features.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/gpu/MutableTextureState.h"
@@ -25,6 +28,10 @@
 
 #if BUILDFLAG(ENABLE_VULKAN)
 #include "gpu/vulkan/vulkan_fence_helper.h"
+#endif
+
+#if BUILDFLAG(IS_WIN)
+#include "ui/gfx/win/d3d_shared_fence.h"
 #endif
 
 namespace gpu {
@@ -70,6 +77,13 @@ CreateGraphiteSkImageReleaseProc(
   return {wrapped_release_proc, wrapped_release_context};
 }
 }  // namespace
+
+SkiaImageRepresentation::GraphiteTextureHolder::GraphiteTextureHolder(
+    skgpu::graphite::BackendTexture texture)
+    : texture_(std::move(texture)) {}
+
+SkiaImageRepresentation::GraphiteTextureHolder::~GraphiteTextureHolder() =
+    default;
 
 ///////////////////////////////////////////////////////////////////////////////
 // SharedImageRepresentation
@@ -213,6 +227,21 @@ bool SkiaImageRepresentation::SupportsMultipleConcurrentReadAccess() {
   return false;
 }
 
+bool SkiaImageRepresentation::SupportsDeferredGraphiteSubmit() {
+  return false;
+}
+
+bool SkiaImageRepresentation::NeedGraphiteContextSubmitBeforeEndAccess() {
+  if (!features::kSkiaGraphiteEnableDeferredSubmit.Get()) {
+    // If deferred submit is disabled, then a submit is always required.
+    return true;
+  }
+
+  //  If the backing can support deferred submissions, then we don't need to
+  //  submit before EndAccess().
+  return !SupportsDeferredGraphiteSubmit();
+}
+
 SkiaImageRepresentation::ScopedWriteAccess::ScopedWriteAccess(
     SkiaImageRepresentation* representation,
     std::vector<sk_sp<SkSurface>> surfaces)
@@ -286,11 +315,6 @@ SkiaGaneshImageRepresentation::SkiaGaneshImageRepresentation(
     MemoryTypeTracker* tracker)
     : SkiaImageRepresentation(manager, backing, tracker),
       gr_context_(gr_context) {}
-
-bool SkiaGaneshImageRepresentation::NeedGraphiteContextSubmitBeforeEndAccess() {
-  // Ganesh shouldn't need a Graphite context submit.
-  return false;
-}
 
 SkiaGaneshImageRepresentation::ScopedGaneshWriteAccess::ScopedGaneshWriteAccess(
     base::PassKey<SkiaGaneshImageRepresentation> /* pass_key */,
@@ -566,12 +590,6 @@ SkiaGraphiteImageRepresentation::SkiaGraphiteImageRepresentation(
     MemoryTypeTracker* tracker)
     : SkiaImageRepresentation(manager, backing, tracker) {}
 
-bool SkiaGraphiteImageRepresentation::
-    NeedGraphiteContextSubmitBeforeEndAccess() {
-  // As default, assume Graphite context submit is needed.
-  return true;
-}
-
 SkiaGraphiteImageRepresentation::ScopedGraphiteWriteAccess::
     ScopedGraphiteWriteAccess(
         base::PassKey<SkiaGraphiteImageRepresentation> /* pass_key */,
@@ -728,7 +746,7 @@ SkiaGraphiteImageRepresentation::ScopedGraphiteReadAccess::CreateSkImage(
       backend_textures[i] = graphite_texture_holders_[i]->texture();
     }
     skgpu::graphite::YUVABackendTextures yuva_backend_textures(
-        recorder, yuva_info, backend_textures);
+        yuva_info, backend_textures);
     return SkImages::TextureFromYUVATextures(
         recorder, yuva_backend_textures, sk_color_space, wrapped_release_proc,
         wrapped_release_context);
@@ -805,6 +823,56 @@ std::string SkiaGraphiteImageRepresentation::WrappedTextureDebugLabel(
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// WebNNTensorRepresentation
+
+WebNNTensorRepresentation::ScopedAccess::ScopedAccess(
+    base::PassKey<WebNNTensorRepresentation> /* pass_key */,
+    WebNNTensorRepresentation* representation,
+    AccessMode access_mode)
+    : ScopedAccessBase(representation, access_mode) {}
+
+WebNNTensorRepresentation::ScopedAccess::~ScopedAccess() {
+  representation()->EndAccess();
+}
+
+#if BUILDFLAG(IS_WIN)
+scoped_refptr<gfx::D3DSharedFence>
+WebNNTensorRepresentation::ScopedAccess::GetAcquireFence() const {
+  return representation()->GetAcquireFence();
+}
+void WebNNTensorRepresentation::ScopedAccess::SetReleaseFence(
+    scoped_refptr<gfx::D3DSharedFence> release_fence) {
+  representation()->SetReleaseFence(std::move(release_fence));
+}
+#endif
+
+std::unique_ptr<WebNNTensorRepresentation::ScopedAccess>
+WebNNTensorRepresentation::BeginScopedAccess() {
+  if (!BeginAccess()) {
+    return nullptr;
+  }
+  return std::make_unique<ScopedAccess>(
+      base::PassKey<WebNNTensorRepresentation>(), this, AccessMode::kWrite);
+}
+
+bool WebNNTensorRepresentation::is_thread_safe() const {
+  return backing()->is_thread_safe();
+}
+
+#if BUILDFLAG(IS_WIN)
+Microsoft::WRL::ComPtr<ID3D12Resource>
+WebNNTensorRepresentation::GetD3D12Buffer() const {
+  NOTREACHED();
+}
+#endif
+
+#if BUILDFLAG(IS_APPLE)
+IOSurfaceRef WebNNTensorRepresentation::GetIOSurface() const {
+  NOTREACHED();
+}
+#endif  // BUILDFLAG(IS_APPLE)
+
+///////////////////////////////////////////////////////////////////////////////
 // OverlayImageRepresentation
 
 #if BUILDFLAG(IS_ANDROID)
@@ -827,6 +895,10 @@ OverlayImageRepresentation::GetDCLayerOverlayImage() {
 #elif BUILDFLAG(IS_APPLE)
 gfx::ScopedIOSurface OverlayImageRepresentation::GetIOSurface() const {
   return gfx::ScopedIOSurface();
+}
+std::vector<gfx::MTLSharedEventFence>
+OverlayImageRepresentation::GetBackpressureFences() const {
+  return {};
 }
 bool OverlayImageRepresentation::IsInUseByWindowServer() const {
   return false;
@@ -989,7 +1061,6 @@ SharedImageRepresentationFactoryRef::SharedImageRepresentationFactoryRef(
 SharedImageRepresentationFactoryRef::~SharedImageRepresentationFactoryRef() {
   // Only primary refs provide link to the owning SharedImageFactory.
   if (is_primary_) {
-    backing()->UnregisterImageFactory();
     backing()->MarkForDestruction();
   }
 }
@@ -1065,6 +1136,21 @@ RasterImageRepresentation::BeginScopedWriteAccess(
 
 ///////////////////////////////////////////////////////////////////////////////
 // VideoImageRepresentation
+
+#if BUILDFLAG(IS_WIN)
+D3D11TextureAndArrayIndex::D3D11TextureAndArrayIndex(
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture,
+    size_t array_index)
+    : texture(std::move(texture)), array_index(array_index) {}
+
+D3D11TextureAndArrayIndex::D3D11TextureAndArrayIndex(
+    const D3D11TextureAndArrayIndex& other) = default;
+
+D3D11TextureAndArrayIndex::D3D11TextureAndArrayIndex(
+    D3D11TextureAndArrayIndex&& other) = default;
+
+D3D11TextureAndArrayIndex::~D3D11TextureAndArrayIndex() = default;
+#endif  // BUILDFLAG(IS_WIN)
 
 VideoImageRepresentation::VideoImageRepresentation(SharedImageManager* manager,
                                                    SharedImageBacking* backing,
@@ -1143,7 +1229,7 @@ VulkanImageRepresentation::ScopedAccess::ScopedAccess(
       end_semaphore_(end_semaphore) {}
 
 VulkanImageRepresentation::ScopedAccess::~ScopedAccess() {
-  representation()->EndScopedAccess(is_read_only_, end_semaphore_);
+  representation()->EndAccess(is_read_only_, end_semaphore_);
 
   auto* fence_helper = representation()->vulkan_device_queue_->GetFenceHelper();
   fence_helper->EnqueueSemaphoresCleanupForSubmittedWork(
@@ -1151,8 +1237,30 @@ VulkanImageRepresentation::ScopedAccess::~ScopedAccess() {
   fence_helper->EnqueueSemaphoreCleanupForSubmittedWork(end_semaphore_);
 }
 
+gpu::VulkanImage& VulkanImageRepresentation::GetVulkanImage() {
+  return *vulkan_image_;
+}
+
 gpu::VulkanImage& VulkanImageRepresentation::ScopedAccess::GetVulkanImage() {
-  return *representation()->vulkan_image_;
+  return representation()->GetVulkanImage();
+}
+
+std::unique_ptr<VulkanImageRepresentation::ScopedAccess>
+VulkanImageRepresentation::BeginScopedAccess(
+    AccessMode access_mode,
+    std::vector<VkSemaphore>& begin_semaphores,
+    std::vector<VkSemaphore>& end_semaphores) {
+  if (!BeginAccess(access_mode, begin_semaphores, end_semaphores)) {
+    return nullptr;
+  }
+
+  VkSemaphore end_semaphore = VK_NULL_HANDLE;
+  if (!end_semaphores.empty()) {
+    end_semaphore = end_semaphores.back();
+  }
+
+  return std::make_unique<ScopedAccess>(this, access_mode, begin_semaphores,
+                                        end_semaphore);
 }
 #endif
 

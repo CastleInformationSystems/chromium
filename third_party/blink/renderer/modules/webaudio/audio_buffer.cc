@@ -26,15 +26,11 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "third_party/blink/renderer/modules/webaudio/audio_buffer.h"
 
 #include <memory>
 
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_buffer_options.h"
 #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
@@ -42,6 +38,7 @@
 #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
 #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
 namespace blink {
 
@@ -105,9 +102,9 @@ AudioBuffer* AudioBuffer::Create(unsigned number_of_channels,
   if (!audio_buffer) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kNotSupportedError,
-        "createBuffer(" + String::Number(number_of_channels) + ", " +
-            String::Number(number_of_frames) + ", " +
-            String::Number(sample_rate) + ") failed.");
+        StrCat({"createBuffer(", String::Number(number_of_channels), ", ",
+                String::Number(number_of_frames), ", ",
+                String::Number(sample_rate), ") failed."}));
   }
 
   return audio_buffer;
@@ -129,7 +126,8 @@ AudioBuffer* AudioBuffer::CreateUninitialized(unsigned number_of_channels,
   }
 
   AudioBuffer* buffer = MakeGarbageCollected<AudioBuffer>(
-      number_of_channels, number_of_frames, sample_rate, kDontInitialize);
+      number_of_channels, number_of_frames, sample_rate,
+      InitializationPolicy::kDontInitialize);
 
   if (!buffer->CreatedSuccessfully(number_of_channels)) {
     return nullptr;
@@ -156,7 +154,7 @@ bool AudioBuffer::CreatedSuccessfully(
 DOMFloat32Array* AudioBuffer::CreateFloat32ArrayOrNull(
     uint32_t length,
     InitializationPolicy policy) {
-  return policy == kZeroInitialize
+  return policy == InitializationPolicy::kZeroInitialize
              ? DOMFloat32Array::CreateOrNull(length)
              : DOMFloat32Array::CreateUninitializedOrNull(length);
 }
@@ -187,17 +185,14 @@ AudioBuffer::AudioBuffer(AudioBus* bus)
   unsigned number_of_channels = bus->NumberOfChannels();
   channels_.reserve(number_of_channels);
   for (unsigned i = 0; i < number_of_channels; ++i) {
-    DOMFloat32Array* channel_data_array =
-        CreateFloat32ArrayOrNull(length_, kDontInitialize);
+    DOMFloat32Array* channel_data_array = CreateFloat32ArrayOrNull(
+        length_, InitializationPolicy::kDontInitialize);
     // If the channel data array could not be created, just return. The caller
     // will need to check that the desired number of channels were created.
     if (!channel_data_array) {
       return;
     }
-
-    const float* src = bus->Channel(i)->Data();
-    float* dst = channel_data_array->Data();
-    memmove(dst, src, length_ * sizeof(*dst));
+    channel_data_array->AsSpan().copy_from(bus->Channel(i)->Span());
     channels_.push_back(channel_data_array);
   }
 }
@@ -208,9 +203,9 @@ NotShared<DOMFloat32Array> AudioBuffer::getChannelData(
   if (channel_index >= channels_.size()) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kIndexSizeError,
-        "channel index (" + String::Number(channel_index) +
-            ") exceeds number of channels (" +
-            String::Number(channels_.size()) + ")");
+        StrCat({"channel index (", String::Number(channel_index),
+                ") exceeds number of channels (",
+                String::Number(channels_.size()), ")"}));
     return NotShared<DOMFloat32Array>(nullptr);
   }
 
@@ -235,6 +230,10 @@ void AudioBuffer::copyFromChannel(NotShared<DOMFloat32Array> destination,
                                   int32_t channel_number,
                                   size_t buffer_offset,
                                   ExceptionState& exception_state) {
+  if (!destination->length()) {
+    return;
+  }
+
   if (channel_number < 0 ||
       static_cast<uint32_t>(channel_number) >= channels_.size()) {
     exception_state.ThrowDOMException(
@@ -276,6 +275,10 @@ void AudioBuffer::copyToChannel(NotShared<DOMFloat32Array> source,
                                 int32_t channel_number,
                                 size_t buffer_offset,
                                 ExceptionState& exception_state) {
+  if (!source->length()) {
+    return;
+  }
+
   if (channel_number < 0 ||
       static_cast<uint32_t>(channel_number) >= channels_.size()) {
     exception_state.ThrowDOMException(
@@ -309,8 +312,7 @@ void AudioBuffer::copyToChannel(NotShared<DOMFloat32Array> source,
 void AudioBuffer::Zero() {
   for (unsigned i = 0; i < channels_.size(); ++i) {
     if (NotShared<DOMFloat32Array> array = getChannelData(i)) {
-      float* data = array->Data();
-      memset(data, 0, length() * sizeof(*data));
+      std::ranges::fill(array->AsSpan(), 0.0f);
     }
   }
 }
@@ -330,8 +332,7 @@ SharedAudioBuffer::SharedAudioBuffer(AudioBuffer* buffer)
 
 void SharedAudioBuffer::Zero() {
   for (auto& channel : channels_) {
-    float* data = static_cast<float*>(channel.Data());
-    memset(data, 0, length() * sizeof(*data));
+    std::ranges::fill(channel.ByteSpan(), 0);
   }
 }
 

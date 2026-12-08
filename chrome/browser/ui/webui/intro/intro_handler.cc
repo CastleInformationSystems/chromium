@@ -12,6 +12,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/browser_management/management_identity.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
@@ -29,6 +30,7 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/signin_constants.h"
 #include "content/public/browser/web_ui.h"
+#include "content/public/browser/web_ui_data_source.h"
 #include "google_apis/gaia/core_account_id.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -166,10 +168,12 @@ class PolicyStoreObserver : public policy::CloudPolicyStore::Observer {
 IntroHandler::IntroHandler(
     base::RepeatingCallback<void(IntroChoice)> intro_callback,
     base::OnceCallback<void(DefaultBrowserChoice)> default_browser_callback,
-    bool is_device_managed)
+    bool is_device_managed,
+    std::string_view source_name)
     : intro_callback_(std::move(intro_callback)),
       default_browser_callback_(std::move(default_browser_callback)),
-      is_device_managed_(is_device_managed) {
+      is_device_managed_(is_device_managed),
+      source_name_(source_name) {
   DCHECK(intro_callback_);
   DCHECK(default_browser_callback_);
 }
@@ -207,12 +211,12 @@ void IntroHandler::OnJavascriptAllowed() {
       &IntroHandler::FireManagedDisclaimerUpdate, base::Unretained(this)));
 }
 
-void IntroHandler::HandleContinueWithAccount(const base::Value::List& args) {
+void IntroHandler::HandleContinueWithAccount(const base::ListValue& args) {
   CHECK(args.empty());
   intro_callback_.Run(IntroChoice::kContinueWithAccount);
 }
 
-void IntroHandler::HandleContinueWithoutAccount(const base::Value::List& args) {
+void IntroHandler::HandleContinueWithoutAccount(const base::ListValue& args) {
   CHECK(args.empty());
   intro_callback_.Run(IntroChoice::kContinueWithoutAccount);
 }
@@ -223,12 +227,12 @@ void IntroHandler::ResetIntroButtons() {
   }
 }
 
-void IntroHandler::HandleInitializeMainView(const base::Value::List& args) {
+void IntroHandler::HandleInitializeMainView(const base::ListValue& args) {
   CHECK(args.empty());
   AllowJavascript();
 }
 
-void IntroHandler::HandleSetAsDefaultBrowser(const base::Value::List& args) {
+void IntroHandler::HandleSetAsDefaultBrowser(const base::ListValue& args) {
   CHECK(args.empty());
   if (default_browser_callback_) {
     std::move(default_browser_callback_)
@@ -236,7 +240,7 @@ void IntroHandler::HandleSetAsDefaultBrowser(const base::Value::List& args) {
   }
 }
 
-void IntroHandler::HandleSkipDefaultBrowser(const base::Value::List& args) {
+void IntroHandler::HandleSkipDefaultBrowser(const base::ListValue& args) {
   CHECK(args.empty());
   if (default_browser_callback_) {
     std::move(default_browser_callback_).Run(DefaultBrowserChoice::kSkip);
@@ -246,6 +250,20 @@ void IntroHandler::HandleSkipDefaultBrowser(const base::Value::List& args) {
 void IntroHandler::ResetDefaultBrowserButtons() {
   if (IsJavascriptAllowed()) {
     FireWebUIListener("reset-default-browser-buttons");
+  }
+}
+
+void IntroHandler::SetCanPinToTaskbar(bool can_pin) {
+  if (can_pin) {
+    base::DictValue update;
+    update.Set(
+        "defaultBrowserTitle",
+        l10n_util::GetStringUTF16(IDS_FRE_DEFAULT_BROWSER_AND_PINNING_TITLE));
+    update.Set("defaultBrowserSubtitle",
+               l10n_util::GetStringUTF16(
+                   IDS_FRE_DEFAULT_BROWSER_AND_PINNING_SUBTITLE));
+    content::WebUIDataSource::Update(Profile::FromWebUI(web_ui()), source_name_,
+                                     std::move(update));
   }
 }
 

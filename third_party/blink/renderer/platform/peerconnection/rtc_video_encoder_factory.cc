@@ -4,9 +4,9 @@
 
 #include "third_party/blink/renderer/platform/peerconnection/rtc_video_encoder_factory.h"
 
+#include <algorithm>
 #include <memory>
 
-#include "base/containers/contains.h"
 #include "base/logging.h"
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
@@ -35,18 +35,6 @@
 namespace blink {
 
 namespace {
-
-#if BUILDFLAG(IS_WIN)
-// Enables AV1 encode acceleration for Windows.
-BASE_FEATURE(kMediaFoundationAV1Encoding,
-             "MediaFoundationAV1Encoding",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enables H.264 CBP encode acceleration for Windows.
-BASE_FEATURE(kMediaFoundationH264CbpEncoding,
-             "MediaFoundationH264CbpEncoding",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
 
 // Convert media::SVCScalabilityMode to webrtc::ScalabilityMode and fill
 // format.scalability_modes.
@@ -99,37 +87,14 @@ std::optional<webrtc::SdpVideoFormat> VEAToWebRTCFormat(
   }
   if (profile.profile >= media::H264PROFILE_MIN &&
       profile.profile <= media::H264PROFILE_MAX) {
-#if !BUILDFLAG(IS_ANDROID)
-    // Enable H264 HW encode for WebRTC when SW fallback is available, which is
-    // checked by kWebRtcH264WithOpenH264FFmpeg flag. This check should be
-    // removed when SW implementation is fully enabled.
-    bool webrtc_h264_sw_enabled = false;
-// TODO(crbug.com/355256378): OpenH264 for encoding and FFmpeg for H264 decoding
-// should be detangled such that software decoding can be enabled without
-// software encoding.
-#if BUILDFLAG(RTC_USE_H264) && BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS) && \
-    BUILDFLAG(ENABLE_OPENH264)
-    webrtc_h264_sw_enabled = base::FeatureList::IsEnabled(
-        blink::features::kWebRtcH264WithOpenH264FFmpeg);
-#endif  // BUILDFLAG(RTC_USE_H264) && BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS) &&
-        // BUILDFLAG(ENABLE_OPENH264)
-    if (!webrtc_h264_sw_enabled) {
+    if (!UseH264AcceleratedEncoderForWebRTC()) {
       return std::nullopt;
     }
-#endif
 
     webrtc::H264Profile h264_profile;
     switch (profile.profile) {
       case media::H264PROFILE_BASELINE:
-#if BUILDFLAG(IS_ANDROID)
-        // Force HW H264 on Android to be CBP for most compatibility, since:
-        // - Only HW H264 is available on Android at present.
-        // - MediaCodec only advise BP, which works same as CBP in most cases.
-        // - Some peers only expect CBP in negotiation.
-        h264_profile = webrtc::H264Profile::kProfileConstrainedBaseline;
-#else
         h264_profile = webrtc::H264Profile::kProfileBaseline;
-#endif  // BUILDFLAG(IS_ANDROID)
         break;
       case media::H264PROFILE_MAIN:
         h264_profile = webrtc::H264Profile::kProfileMain;
@@ -155,9 +120,9 @@ std::optional<webrtc::SdpVideoFormat> VEAToWebRTCFormat(
 
     webrtc::SdpVideoFormat format("H264");
     format.parameters = {
-        {cricket::kH264FmtpProfileLevelId, *h264_profile_level_string},
-        {cricket::kH264FmtpLevelAsymmetryAllowed, "1"},
-        {cricket::kH264FmtpPacketizationMode, "1"}};
+        {webrtc::kH264FmtpProfileLevelId, *h264_profile_level_string},
+        {webrtc::kH264FmtpLevelAsymmetryAllowed, "1"},
+        {webrtc::kH264FmtpPacketizationMode, "1"}};
     FillScalabilityModes(format, profile);
     return format;
   }
@@ -220,13 +185,13 @@ std::optional<webrtc::SdpVideoFormat> VEAToWebRTCFormat(
         h265_level.value_or(webrtc::H265Level::kLevel1));
     webrtc::SdpVideoFormat format("H265");
     format.parameters = {
-        {cricket::kH265FmtpProfileId,
+        {webrtc::kH265FmtpProfileId,
          webrtc::H265ProfileToString(profile_tier_level.profile)},
-        {cricket::kH265FmtpTierFlag,
+        {webrtc::kH265FmtpTierFlag,
          webrtc::H265TierToString(profile_tier_level.tier)},
-        {cricket::kH265FmtpLevelId,
+        {webrtc::kH265FmtpLevelId,
          webrtc::H265LevelToString(profile_tier_level.level)},
-        {cricket::kH265FmtpTxMode, "SRST"}};
+        {webrtc::kH265FmtpTxMode, "SRST"}};
     FillScalabilityModes(format, profile);
     return format;
 #else
@@ -306,7 +271,7 @@ SupportedFormats GetSupportedFormatsInternal(
       continue;
     }
 
-    if (base::Contains(disabled_profiles, profile.profile)) {
+    if (std::ranges::contains(disabled_profiles, profile.profile)) {
       continue;
     }
 
@@ -317,7 +282,7 @@ SupportedFormats GetSupportedFormatsInternal(
       }
       // Supported H.265 formats must be added to the end of supported codecs.
 #if BUILDFLAG(RTC_USE_H265)
-      if (format->name == cricket::kH265CodecName) {
+      if (format->name == webrtc::kH265CodecName) {
         // Avoid having duplicated formats reported via GetSupportedFormats().
         // Also ensure only the highest level format is reported for the same
         // H.265 profile.
@@ -329,21 +294,15 @@ SupportedFormats GetSupportedFormatsInternal(
       supported_formats.profiles.push_back(profile.profile);
       supported_formats.sdp_formats.push_back(std::move(*format));
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-#if BUILDFLAG(IS_WIN)
       const bool kShouldAddH264Cbp =
-          base::FeatureList::IsEnabled(kMediaFoundationH264CbpEncoding) &&
+          IsH264ConstrainedBaselineProfileAvailableForAcceleratedEncoder() &&
           profile.profile == media::VideoCodecProfile::H264PROFILE_BASELINE;
-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-      const bool kShouldAddH264Cbp =
-          profile.profile == media::VideoCodecProfile::H264PROFILE_BASELINE;
-#endif
+
       if (kShouldAddH264Cbp) {
         supported_formats.profiles.push_back(profile.profile);
-        cricket::AddH264ConstrainedBaselineProfileToSupportedFormats(
+        webrtc::AddH264ConstrainedBaselineProfileToSupportedFormats(
             &supported_formats.sdp_formats);
       }
-#endif
     }
   }
 
@@ -363,7 +322,7 @@ SupportedFormats GetSupportedFormatsInternal(
 bool IsConstrainedH264(const webrtc::SdpVideoFormat& format) {
   bool is_constrained_h264 = false;
 
-  if (format.name == cricket::kH264CodecName) {
+  if (format.name == webrtc::kH264CodecName) {
     const std::optional<webrtc::H264ProfileLevelId> profile_level_id =
         webrtc::ParseSdpForH264ProfileLevelId(format.parameters);
     if (profile_level_id &&
@@ -398,13 +357,11 @@ RTCVideoEncoderFactory::RTCVideoEncoderFactory(
       encoder_metrics_provider_factory_(
           std::move(encoder_metrics_provider_factory)),
       gpu_codec_support_waiter_(gpu_factories) {
-#if BUILDFLAG(IS_WIN)
-  if (!base::FeatureList::IsEnabled(kMediaFoundationAV1Encoding)) {
+  if (!base::FeatureList::IsEnabled(::features::kWebRtcAV1HWEncode)) {
     disabled_profiles_.emplace_back(media::AV1PROFILE_PROFILE_MAIN);
     disabled_profiles_.emplace_back(media::AV1PROFILE_PROFILE_HIGH);
     disabled_profiles_.emplace_back(media::AV1PROFILE_PROFILE_PRO);
   }
-#endif  // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(RTC_USE_H265)
   // We may not need to add check for media::kPlatformHEVCEncoderSupport here
@@ -499,7 +456,7 @@ RTCVideoEncoderFactory::QueryCodecSupport(
 #if BUILDFLAG(RTC_USE_H265)
       // For H.265 we further check that the level-id supported is no smaller
       // than that being queried.
-      if (format.name == cricket::kH265CodecName) {
+      if (format.name == webrtc::kH265CodecName) {
         const std::optional<webrtc::H265ProfileTierLevel> profile_tier_level =
             webrtc::ParseSdpForH265ProfileTierLevel(format.parameters);
         if (profile_tier_level) {
@@ -522,8 +479,9 @@ RTCVideoEncoderFactory::QueryCodecSupport(
               : std::nullopt;
       if (!scalability_mode ||
           (mode.has_value() &&
-           base::Contains(supported_formats.sdp_formats[i].scalability_modes,
-                          mode.value()))) {
+           std::ranges::contains(
+               supported_formats.sdp_formats[i].scalability_modes,
+               mode.value()))) {
         return {/*is_supported=*/true, /*is_power_efficient=*/true};
       }
       break;

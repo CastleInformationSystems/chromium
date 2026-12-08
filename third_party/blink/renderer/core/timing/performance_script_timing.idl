@@ -24,12 +24,14 @@ interface PerformanceScriptTiming : PerformanceEntry {
     readonly attribute ScriptWindowAttribution windowAttribution;
     readonly attribute DOMHighResTimeStamp executionStart;
     readonly attribute DOMHighResTimeStamp forcedStyleAndLayoutDuration;
+    [RuntimeEnabled=LongAnimationFrameStyleDuration, MeasureAs=PerformanceScriptTimingForcedStyleDuration] readonly attribute DOMHighResTimeStamp forcedStyleDuration;
+    [RuntimeEnabled=LongAnimationFrameStyleDuration, MeasureAs=PerformanceScriptTimingForcedLayoutDuration] readonly attribute DOMHighResTimeStamp forcedLayoutDuration;
     readonly attribute DOMHighResTimeStamp pauseDuration;
     readonly attribute Window? window;
     readonly attribute DOMString sourceURL;
     readonly attribute DOMString sourceFunctionName;
     readonly attribute long long sourceCharPosition;
-    [RuntimeEnabled=LongAnimationFrameSourceLineColumn] readonly attribute long long sourceLine;
-    [RuntimeEnabled=LongAnimationFrameSourceLineColumn] readonly attribute long long sourceColumn;
+    [RuntimeEnabled=LongAnimationFrameSourceLineColumnInterface] readonly attribute long long sourceLine;
+    [RuntimeEnabled=LongAnimationFrameSourceLineColumnInterface] readonly attribute long long sourceColumn;
     [CallWith=ScriptState, ImplementedAs=toJSONForBinding] object toJSON();
 };

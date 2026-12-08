@@ -6,10 +6,16 @@
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/commerce/shopping_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_source.h"
+#include "chrome/browser/resource_coordinator/tab_manager.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/commerce/commerce_ui_tab_helper.h"
 #include "chrome/browser/ui/commerce/mock_commerce_ui_tab_helper.h"
-#include "chrome/browser/ui/views/commerce/price_insights_icon_view.h"
+#include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/views/location_bar/icon_label_bubble_view.h"
+#include "chrome/browser/ui/views/page_action/test_support/page_action_interactive_test_mixin.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -20,6 +26,7 @@
 #include "components/commerce/core/mock_shopping_service.h"
 #include "components/commerce/core/test_utils.h"
 #include "components/feature_engagement/public/feature_constants.h"
+#include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/search/ntp_features.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/test/browser_test.h"
@@ -27,6 +34,8 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "ui/base/interaction/interactive_test.h"
+#include "ui/views/animation/ink_drop.h"
+#include "url/gurl.h"
 
 namespace {
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kShoppingTab);
@@ -44,17 +53,19 @@ std::unique_ptr<net::test_server::HttpResponse> BasicResponse(
 }
 }  // namespace
 
-class PriceInsightsIconViewInteractiveTest
-    : public InteractiveFeaturePromoTest {
+class PriceInsightsIconViewBaseInteractiveTest
+    : public PageActionInteractiveTestMixin<InteractiveFeaturePromoTest> {
  public:
-  explicit PriceInsightsIconViewInteractiveTest(
+  explicit PriceInsightsIconViewBaseInteractiveTest(
       std::vector<base::test::FeatureRef> iph_features = {})
-      : InteractiveFeaturePromoTest(
+      : PageActionInteractiveTestMixin(
             UseDefaultTrackerAllowingPromos(std::move(iph_features))) {
-    test_features_.InitWithFeatures(
-        /*enabled_features=*/{commerce::kPriceInsights},
-        /*disabled_features*/ {commerce::kEnableDiscountInfoApi,
-                               commerce::kProductSpecifications});
+    test_features_.InitWithFeaturesAndParameters(
+        /*enabled_features=*/
+        {
+            {commerce::kPriceInsights, {{}}},
+        },
+        /*disabled_features*/ {commerce::kEnableDiscountInfoApi});
   }
 
   void SetUp() override {
@@ -78,7 +89,7 @@ class PriceInsightsIconViewInteractiveTest
     create_services_subscription_ =
         BrowserContextDependencyManager::GetInstance()
             ->RegisterCreateServicesCallbackForTesting(
-                base::BindRepeating(&PriceInsightsIconViewInteractiveTest::
+                base::BindRepeating(&PriceInsightsIconViewBaseInteractiveTest::
                                         OnWillCreateBrowserContextServices,
                                     weak_ptr_factory_.GetWeakPtr()));
   }
@@ -148,9 +159,12 @@ class PriceInsightsIconViewInteractiveTest
         price_insights_info);
   }
 
-  base::WeakPtrFactory<PriceInsightsIconViewInteractiveTest> weak_ptr_factory_{
-      this};
+  base::WeakPtrFactory<PriceInsightsIconViewBaseInteractiveTest>
+      weak_ptr_factory_{this};
 };
+
+using PriceInsightsIconViewInteractiveTest =
+    PriceInsightsIconViewBaseInteractiveTest;
 
 IN_PROC_BROWSER_TEST_F(PriceInsightsIconViewInteractiveTest,
                        SidePanelShownOnPress) {
@@ -201,22 +215,91 @@ IN_PROC_BROWSER_TEST_F(PriceInsightsIconViewInteractiveTest,
       PressButton(kPriceInsightsChipElementId),
       CheckView(
           kPriceInsightsChipElementId,
-          [](PriceInsightsIconView* icon) {
-            return icon->IsIconHighlightedForTesting();
+          [](IconLabelBubbleView* icon) {
+            return views::InkDrop::Get(icon)
+                       ->GetInkDrop()
+                       ->GetTargetInkDropState() ==
+                   views::InkDropState::ACTIVATED;
           },
           expected_to_highlight));
 }
 
+// TODO(crbug.com/429709568): Disabled due to flakiness.
+IN_PROC_BROWSER_TEST_F(PriceInsightsIconViewInteractiveTest,
+                       DISABLED_TabDiscardDuringNavigationNoCrash) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondTab);
+  DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(
+      ui::test::PollingStateObserver<mojom::LifecycleUnitState>,
+      kShoppingTabState);
+
+  constexpr char kEmptyDocumentURL[] = "/empty.html";
+
+  // Get the LifecycleUnit for the first tab (kShoppingTab).
+  auto* lifecycle_unit =
+      resource_coordinator::TabLifecycleUnitSource::GetTabLifecycleUnitExternal(
+          browser()->tab_strip_model()->GetWebContentsAt(0));
+
+  RunTestSequence(
+      InstrumentTab(kShoppingTab),
+
+      // Open a second tab with a blank page.
+      AddInstrumentedTab(kSecondTab,
+                         embedded_test_server()->GetURL(kEmptyDocumentURL)),
+
+      SelectTab(kTabStripElementId, 0),
+
+      // Navigate the shopping tab to a shopping-related URL and wait for the
+      // chip to appear.
+      NavigateWebContents(kShoppingTab,
+                          embedded_test_server()->GetURL(kShoppingURL)),
+      WaitForShow(kPriceInsightsChipElementId),
+
+      // Start a navigation to a non-shopping page but do not wait for it to
+      // complete.
+      Do(base::BindLambdaForTesting([&]() {
+        ui_test_utils::NavigateToURLWithDisposition(
+            browser(), embedded_test_server()->GetURL(kEmptyDocumentURL),
+            WindowOpenDisposition::CURRENT_TAB,
+            ui_test_utils::BROWSER_TEST_NO_WAIT);
+      })),
+
+      // Immediately switch to the second tab.
+      SelectTab(kTabStripElementId, 1),
+
+      // Discard the shopping tab while it is navigating.
+      Do(base::BindLambdaForTesting([&]() {
+        lifecycle_unit->DiscardTab(mojom::LifecycleUnitDiscardReason::EXTERNAL);
+      })),
+
+      // Ensure that the discard is completed.
+      PollState(kShoppingTabState,
+                [&]() { return lifecycle_unit->GetTabState(); }),
+      WaitForState(kShoppingTabState, mojom::LifecycleUnitState::DISCARDED),
+      StopObservingState(kShoppingTabState),
+
+      // Switch back to the shopping tab. This causes it to reload.
+      SelectTab(kTabStripElementId, 0),
+
+      WaitForWebContentsReady(kShoppingTab),
+
+      // After reload, the tab restores its last committed URL `shopping_url`,
+      // so the Price Insights chip should be visible.
+      WaitForShow(kPriceInsightsChipElementId));
+
+  // There should not be a crash and the feature should continue working as
+  // expected.
+}
+
 class PriceInsightsIconViewEngagementTest
-    : public PriceInsightsIconViewInteractiveTest {
+    : public PriceInsightsIconViewBaseInteractiveTest {
  public:
   PriceInsightsIconViewEngagementTest()
-      : PriceInsightsIconViewInteractiveTest(
+      : PriceInsightsIconViewBaseInteractiveTest(
             {feature_engagement::kIPHPriceInsightsPageActionIconLabelFeature}) {
   }
 
   void SetUpOnMainThread() override {
-    PriceInsightsIconViewInteractiveTest::SetUpOnMainThread();
+    PriceInsightsIconViewBaseInteractiveTest::SetUpOnMainThread();
     RunTestSequence(InstrumentTab(kShoppingTab));
   }
 
@@ -230,6 +313,14 @@ class PriceInsightsIconViewEngagementTest
         WaitForHide(kPriceInsightsChipElementId));
   }
 
+  using PageActionInteractiveTestMixin::WaitForPageActionChipVisible;
+
+  auto WaitForPageActionChipVisible() {
+    MultiStep steps;
+    steps += WaitForPageActionChipVisible(kActionCommercePriceInsights);
+    return steps;
+  }
+
   void NavigateToAShoppingPage(bool expected_to_show_label) {
     mock_shopping_service_->SetResponseForGetProductInfoForUrl(product_info_);
     mock_shopping_service_->SetResponseForGetPriceInsightsInfoForUrl(
@@ -237,9 +328,9 @@ class PriceInsightsIconViewEngagementTest
     RunTestSequence(
         NavigateWebContents(kShoppingTab,
                             embedded_test_server()->GetURL(kShoppingURL)),
-        WaitForShow(kPriceInsightsChipElementId),
+        WaitForPageActionChipVisible(),
         CheckViewProperty(kPriceInsightsChipElementId,
-                          &PriceInsightsIconView::ShouldShowLabel,
+                          &IconLabelBubbleView::ShouldShowLabel,
                           expected_to_show_label));
   }
 

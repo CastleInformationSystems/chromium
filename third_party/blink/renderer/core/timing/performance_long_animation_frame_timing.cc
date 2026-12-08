@@ -16,6 +16,7 @@
 #include "third_party/blink/renderer/core/timing/task_attribution_timing.h"
 #include "third_party/blink/renderer/core/timing/window_performance.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -25,7 +26,8 @@ PerformanceLongAnimationFrameTiming::Create(
     base::TimeTicks time_origin,
     bool cross_origin_isolated_capability,
     DOMWindow* source,
-    const std::optional<DOMPaintTimingInfo>& paint_timing_info) {
+    const std::optional<DOMPaintTimingInfo>& paint_timing_info,
+    uint32_t navigation_id) {
   Performance* performance =
       DOMWindowPerformance::performance(*source->ToLocalDOMWindow());
   DOMHighResTimeStamp startTime =
@@ -36,7 +38,7 @@ PerformanceLongAnimationFrameTiming::Create(
   PerformanceLongAnimationFrameTiming* entry =
       MakeGarbageCollected<PerformanceLongAnimationFrameTiming>(
           duration, startTime, info, time_origin,
-          cross_origin_isolated_capability, source);
+          cross_origin_isolated_capability, source, navigation_id);
   if (paint_timing_info.has_value()) {
     entry->SetPaintTimingInfo(*paint_timing_info);
   }
@@ -49,11 +51,13 @@ PerformanceLongAnimationFrameTiming::PerformanceLongAnimationFrameTiming(
     AnimationFrameTimingInfo* info,
     base::TimeTicks time_origin,
     bool cross_origin_isolated_capability,
-    DOMWindow* source)
+    DOMWindow* source,
+    uint32_t navigation_id)
     : PerformanceEntry(duration,
                        AtomicString("long-animation-frame"),
                        startTime,
-                       source),
+                       source,
+                       navigation_id),
       render_start_(Performance::MonotonicTimeToDOMHighResTimeStamp(
           time_origin,
           info->RenderStartTime(),
@@ -69,7 +73,9 @@ PerformanceLongAnimationFrameTiming::PerformanceLongAnimationFrameTiming(
           info->FirstUIEventTime(),
           /*allow_negative_value=*/false,
           cross_origin_isolated_capability)),
-      blocking_duration_(info->TotalBlockingDuration().InMillisecondsF()) {
+      blocking_duration_(info->TotalBlockingDuration().InMillisecondsF()),
+      style_duration_(info->StyleDuration().InMillisecondsF()),
+      layout_duration_(info->LayoutDuration().InMillisecondsF()) {
   CHECK(source->ToLocalDOMWindow());
   const SecurityOrigin* security_origin =
       source->ToLocalDOMWindow()->GetSecurityOrigin();
@@ -78,7 +84,8 @@ PerformanceLongAnimationFrameTiming::PerformanceLongAnimationFrameTiming(
   for (ScriptTimingInfo* script : info->Scripts()) {
     if (security_origin->CanAccess(script->GetSecurityOrigin())) {
       scripts_.push_back(MakeGarbageCollected<PerformanceScriptTiming>(
-          script, time_origin, cross_origin_isolated_capability, source));
+          script, time_origin, cross_origin_isolated_capability, source,
+          navigation_id));
     }
   }
 }
@@ -102,6 +109,10 @@ void PerformanceLongAnimationFrameTiming::BuildJSONValue(
   builder.AddNumber("styleAndLayoutStart", style_and_layout_start_);
   builder.AddNumber("firstUIEventTimestamp", first_ui_event_timestamp_);
   builder.AddNumber("blockingDuration", blocking_duration_);
+  if (RuntimeEnabledFeatures::LongAnimationFrameStyleDurationEnabled()) {
+    builder.AddNumber("styleDuration", style_duration_);
+    builder.AddNumber("layoutDuration", layout_duration_);
+  }
   builder.AddV8Value("scripts",
                      ToV8Traits<IDLArray<PerformanceScriptTiming>>::ToV8(
                          builder.GetScriptState(), scripts_));

@@ -27,7 +27,8 @@ class PerformanceLongAnimationFrameTiming final : public PerformanceEntry {
       base::TimeTicks time_origin,
       bool cross_origin_isolated_capability,
       DOMWindow*,
-      const std::optional<DOMPaintTimingInfo>&);
+      const std::optional<DOMPaintTimingInfo>&,
+      uint32_t navigation_id);
   ~PerformanceLongAnimationFrameTiming() override;
 
   PerformanceLongAnimationFrameTiming(double duration,
@@ -35,7 +36,8 @@ class PerformanceLongAnimationFrameTiming final : public PerformanceEntry {
                                       AnimationFrameTimingInfo* info,
                                       base::TimeTicks time_origin,
                                       bool cross_origin_isolated_capability,
-                                      DOMWindow*);
+                                      DOMWindow*,
+                                      uint32_t navigation_id);
 
   const AtomicString& entryType() const override;
   PerformanceEntryType EntryTypeEnum() const override;
@@ -48,6 +50,8 @@ class PerformanceLongAnimationFrameTiming final : public PerformanceEntry {
     return first_ui_event_timestamp_;
   }
   DOMHighResTimeStamp blockingDuration() const { return blocking_duration_; }
+  DOMHighResTimeStamp styleDuration() const { return style_duration_; }
+  DOMHighResTimeStamp layoutDuration() const { return layout_duration_; }
 
   const PerformanceScriptVector& scripts() const { return scripts_; }
 
@@ -58,6 +62,8 @@ class PerformanceLongAnimationFrameTiming final : public PerformanceEntry {
   DOMHighResTimeStamp style_and_layout_start_;
   DOMHighResTimeStamp first_ui_event_timestamp_;
   double blocking_duration_;
+  double style_duration_;
+  double layout_duration_;
   PerformanceScriptVector scripts_;
 };
 

@@ -6,22 +6,28 @@
 #define CONTENT_PUBLIC_TEST_MOCK_NAVIGATION_HANDLE_H_
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
+#include "base/notimplemented.h"
 #include "base/types/optional_util.h"
+#include "base/unguessable_token.h"
 #include "content/public/browser/child_process_host.h"
+#include "content/public/browser/error_navigation_trigger.h"
 #include "content/public/browser/global_request_id.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/process_selection_user_data.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/isolation_info.h"
 #include "net/http/http_connection_info.h"
 #include "net/http/http_request_headers.h"
+#include "net/http/http_response_headers.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/mojom/loader/referrer.mojom.h"
@@ -63,17 +69,15 @@ class MockNavigationHandle : public NavigationHandle {
     return is_prerendered_page_activation_;
   }
   bool IsInFencedFrameTree() const override { return is_in_fenced_frame_tree_; }
+  bool IsGuestViewMainFrame() const override {
+    return GetNavigatingFrameType() == FrameType::kGuestMainFrame;
+  }
   FrameType GetNavigatingFrameType() const override {
     NOTIMPLEMENTED();
     return FrameType::kPrimaryMainFrame;
   }
   // By default, MockNavigationHandles are renderer-initiated navigations.
   bool IsRendererInitiated() override { return is_renderer_initiated_; }
-  blink::mojom::NavigationInitiatorActivationAndAdStatus
-  GetNavigationInitiatorActivationAndAdStatus() override {
-    return blink::mojom::NavigationInitiatorActivationAndAdStatus::
-        kDidNotStartWithTransientActivation;
-  }
   bool IsSameOrigin() override {
     NOTIMPLEMENTED();
     return false;
@@ -81,8 +85,8 @@ class MockNavigationHandle : public NavigationHandle {
   bool IsInPrimaryMainFrame() const override {
     return is_in_primary_main_frame_;
   }
-  bool IsInOutermostMainFrame() override {
-    return !GetParentFrameOrOuterDocument();
+  bool IsInOutermostMainFrame() const override {
+    return !GetConstParentFrameOrOuterDocument();
   }
   content::FrameTreeNodeId GetFrameTreeNodeId() override {
     if (IsInPrimaryMainFrame()) {
@@ -94,7 +98,7 @@ class MockNavigationHandle : public NavigationHandle {
   }
   MOCK_METHOD0(GetPreviousRenderFrameHostId, GlobalRenderFrameHostId());
   MOCK_METHOD(ChildProcessId, GetExpectedRenderProcessHostId, ());
-  bool IsServedFromBackForwardCache() override {
+  bool IsServedFromBackForwardCache() const override {
     return is_served_from_bfcache_;
   }
   bool IsPageActivation() const override {
@@ -106,8 +110,7 @@ class MockNavigationHandle : public NavigationHandle {
     return render_frame_host_ ? render_frame_host_->GetParent() : nullptr;
   }
   RenderFrameHost* GetParentFrameOrOuterDocument() override {
-    return render_frame_host_ ? render_frame_host_->GetParentOrOuterDocument()
-                              : nullptr;
+    return const_cast<RenderFrameHost*>(GetConstParentFrameOrOuterDocument());
   }
   WebContents* GetWebContents() override { return web_contents_; }
   MOCK_METHOD0(NavigationStart, base::TimeTicks());
@@ -130,14 +133,27 @@ class MockNavigationHandle : public NavigationHandle {
     referrer_ = *referrer;
   }
   MOCK_METHOD0(HasUserGesture, bool());
+  bool StartedWithTransientActivation() override { return false; }
+  bool StartedByAd() override { return false; }
   ui::PageTransition GetPageTransition() override { return page_transition_; }
   MOCK_METHOD0(GetNavigationUIData, NavigationUIData*());
   MOCK_METHOD0(IsExternalProtocol, bool());
   net::Error GetNetErrorCode() override { return net_error_code_; }
+  int GetNetExtendedErrorCode() override { return net_extended_error_code_; }
+  std::optional<ErrorNavigationTrigger> GetErrorNavigationTrigger() override {
+    return error_navigation_trigger_;
+  }
   RenderFrameHost* GetRenderFrameHost() const override {
     return render_frame_host_;
   }
   bool IsSameDocument() const override { return is_same_document_; }
+  std::optional<base::UnguessableToken> GetSameDocumentMetricsToken()
+      const override {
+    return same_document_metrics_token_;
+  }
+  void set_same_document_metrics_token(base::UnguessableToken token) {
+    same_document_metrics_token_ = token;
+  }
   bool IsHistory() const override {
     NOTIMPLEMENTED();
     return false;
@@ -155,10 +171,8 @@ class MockNavigationHandle : public NavigationHandle {
   const net::HttpRequestHeaders& GetRequestHeaders() override {
     return request_headers_;
   }
-  MOCK_METHOD1(RemoveRequestHeader, void(const std::string&));
-  MOCK_METHOD2(SetRequestHeader, void(const std::string&, const std::string&));
-  MOCK_METHOD2(SetCorsExemptRequestHeader,
-               void(const std::string&, const std::string&));
+  MOCK_METHOD1(RemoveRequestHeader, void(std::string_view));
+  MOCK_METHOD2(SetRequestHeader, void(std::string_view, std::string_view));
   const net::HttpResponseHeaders* GetResponseHeaders() override {
     return response_headers_.get();
   }
@@ -187,6 +201,7 @@ class MockNavigationHandle : public NavigationHandle {
   MOCK_METHOD0(IsSignedExchangeInnerResponse, bool());
   MOCK_METHOD0(HasPrefetchedAlternativeSubresourceSignedExchange, bool());
   bool WasResponseCached() override { return was_response_cached_; }
+  bool NetworkAccessed() override { return network_accessed_; }
   const std::string& GetHrefTranslate() override { return href_translate_; }
   const std::optional<blink::Impression>& GetImpression() override {
     return impression_;
@@ -235,11 +250,15 @@ class MockNavigationHandle : public NavigationHandle {
   MOCK_METHOD(void, CancelNavigationTimeout, ());
   MOCK_METHOD(PreloadingTriggerType, GetPrerenderTriggerType, ());
   MOCK_METHOD(std::string, GetPrerenderEmbedderHistogramSuffix, ());
+  MOCK_METHOD(bool, IsPrerenderHostReused, ());
   MOCK_METHOD(void, SetAllowCookiesFromBrowser, (bool));
   MOCK_METHOD(void, GetResponseBody, (ResponseBodyCallback));
   MOCK_METHOD(std::optional<NavigationDiscardReason>,
               GetNavigationDiscardReason,
               ());
+  MOCK_METHOD(bool, NeedsUrlLoader, ());
+  MOCK_METHOD(bool, IsInitialWebUISyncNavigation, ());
+  MOCK_METHOD(bool, IsInitialWebUINavigation, ());
 
 #if BUILDFLAG(IS_ANDROID)
   MOCK_METHOD(const base::android::JavaRef<jobject>&,
@@ -262,6 +281,11 @@ class MockNavigationHandle : public NavigationHandle {
       override {
     return nullptr;
   }
+
+  ProcessSelectionUserData& GetProcessSelectionUserData() override {
+    return process_selection_user_data_;
+  }
+
   MOCK_METHOD(void, SetIsAdTagged, ());
 
   blink::RuntimeFeatureStateContext& GetMutableRuntimeFeatureStateContext()
@@ -287,6 +311,13 @@ class MockNavigationHandle : public NavigationHandle {
   }
   void set_net_error_code(net::Error error_code) {
     net_error_code_ = error_code;
+  }
+  void set_net_extended_error_code(int net_extended_error_code) {
+    net_extended_error_code_ = net_extended_error_code;
+  }
+  void set_error_navigation_trigger(
+      std::optional<ErrorNavigationTrigger> error_navigation_trigger) {
+    error_navigation_trigger_ = error_navigation_trigger;
   }
   void set_render_frame_host(RenderFrameHost* render_frame_host) {
     render_frame_host_ = render_frame_host;
@@ -350,6 +381,11 @@ class MockNavigationHandle : public NavigationHandle {
   }
 
  private:
+  const RenderFrameHost* GetConstParentFrameOrOuterDocument() const {
+    return render_frame_host_ ? render_frame_host_->GetParentOrOuterDocument()
+                              : nullptr;
+  }
+
   int64_t navigation_id_;
   GURL url_;
   GURL previous_primary_main_frame_url_;
@@ -360,6 +396,8 @@ class MockNavigationHandle : public NavigationHandle {
   blink::mojom::Referrer referrer_;
   ui::PageTransition page_transition_ = ui::PAGE_TRANSITION_LINK;
   net::Error net_error_code_ = net::OK;
+  int net_extended_error_code_ = 0;
+  std::optional<ErrorNavigationTrigger> error_navigation_trigger_;
   raw_ptr<RenderFrameHost, DanglingUntriaged> render_frame_host_ = nullptr;
   bool is_same_document_ = false;
   bool is_served_from_bfcache_ = false;
@@ -378,6 +416,7 @@ class MockNavigationHandle : public NavigationHandle {
   content::GlobalRequestID global_request_id_;
   bool is_form_submission_ = false;
   bool was_response_cached_ = false;
+  bool network_accessed_ = false;
   std::optional<url::Origin> initiator_origin_;
   std::optional<GURL> initiator_base_url_;
   ReloadType reload_type_ = content::ReloadType::NONE;
@@ -387,6 +426,8 @@ class MockNavigationHandle : public NavigationHandle {
   int initiator_process_id_ = ChildProcessHost::kInvalidUniqueID;
   bool was_started_from_context_menu_ = false;
   blink::RuntimeFeatureStateContext runtime_feature_state_context_;
+  ProcessSelectionUserData process_selection_user_data_;
+  std::optional<base::UnguessableToken> same_document_metrics_token_;
 
   base::WeakPtrFactory<MockNavigationHandle> weak_factory_{this};
 };

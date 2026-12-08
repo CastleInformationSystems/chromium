@@ -9,19 +9,21 @@
 #include <vector>
 
 #include "apps/test/app_window_waiter.h"
+#include "ash/constants/ash_pref_names.h"
 #include "base/auto_reset.h"
 #include "base/callback_list.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "base/test/gtest_tags.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/ash/app_mode/app_launch_utils.h"
 #include "chrome/browser/ash/app_mode/fake_cws.h"
 #include "chrome/browser/ash/app_mode/kiosk_app_launch_error.h"
 #include "chrome/browser/ash/app_mode/kiosk_chrome_app_manager.h"
 #include "chrome/browser/ash/app_mode/kiosk_test_helper.h"
 #include "chrome/browser/ash/login/app_mode/test/kiosk_apps_mixin.h"
-#include "chrome/browser/ash/login/app_mode/test/kiosk_base_test.h"
 #include "chrome/browser/ash/login/test/device_state_mixin.h"
 #include "chrome/browser/ash/login/test/local_state_mixin.h"
 #include "chrome/browser/ash/login/test/login_manager_mixin.h"
@@ -30,16 +32,17 @@
 #include "chrome/browser/ash/login/test/scoped_policy_update.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/browsertest_util.h"
+#include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/webui/ash/login/reset_screen_handler.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
 #include "chromeos/ash/components/dbus/session_manager/fake_session_manager_client.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
+#include "chromeos/ash/components/policy/device_local_account/device_local_account_type.h"
 #include "components/crx_file/crx_verifier.h"
-#include "components/policy/core/common/device_local_account_type.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_utils.h"
 #include "extensions/browser/app_window/app_window.h"
@@ -86,6 +89,10 @@ class AutoLaunchedKioskTest : public OobeBaseTest {
   AutoLaunchedKioskTest()
       : verifier_format_override_(crx_file::VerifierFormat::CRX3) {
     device_state_.set_domain("domain.com");
+    // Force allow Chrome Apps in Kiosk, since they are default disabled since
+    // M138.
+    scoped_feature_list_.InitFromCommandLine("AllowChromeAppsInKioskSessions",
+                                             "");
   }
 
   AutoLaunchedKioskTest(const AutoLaunchedKioskTest&) = delete;
@@ -205,12 +212,12 @@ class AutoLaunchedKioskTest : public OobeBaseTest {
   }
 
   bool IsKioskAppAutoLaunched(const std::string& app_id) {
-    KioskChromeAppManager::App app;
-    if (!KioskChromeAppManager::Get()->GetApp(app_id, &app)) {
+    auto app = KioskChromeAppManager::Get()->GetApp(app_id);
+    if (!app.has_value()) {
       ADD_FAILURE() << "App " << app_id << " not found.";
       return false;
     }
-    return app.was_auto_launched_with_zero_delay;
+    return app->was_auto_launched_with_zero_delay;
   }
 
   void ExpectCommandLineHasDefaultPolicySwitches(
@@ -232,6 +239,8 @@ class AutoLaunchedKioskTest : public OobeBaseTest {
   FakeCWS fake_cws_;
 
  private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+
   extensions::SandboxedUnpacker::ScopedVerifierFormatOverrideForTest
       verifier_format_override_;
   base::AutoReset<bool> skip_splash_wait_override_ =
@@ -282,8 +291,8 @@ class AutoLaunchedKioskPowerWashRequestedTest
   ~AutoLaunchedKioskPowerWashRequestedTest() override = default;
 
   void SetUpLocalState() override {
-    g_browser_process->local_state()->SetBoolean(prefs::kFactoryResetRequested,
-                                                 true);
+    g_browser_process->local_state()->SetBoolean(
+        ash::prefs::kFactoryResetRequested, true);
   }
 
   LocalStateMixin local_state_mixin_{&mixin_host_, this};
@@ -331,7 +340,13 @@ class AutoLaunchedNonKioskEnabledAppTest : public AutoLaunchedKioskTest {
 
   ~AutoLaunchedNonKioskEnabledAppTest() override = default;
 
-  std::string GetTestAppId() const override { return kTestNonKioskEnabledApp; }
+  std::string GetTestAppId() const override {
+    // Chrome app without the `kiosk_enabled` field in the manifest. The source
+    // code is in:
+    //   //chrome/test/data/chromeos/app_mode/apps_and_extensions/
+    //     non_kiosk_enabled_app/src/
+    return "gbcgichpbeeimejckkpgnaighpndpped";
+  }
 };
 
 IN_PROC_BROWSER_TEST_F(AutoLaunchedNonKioskEnabledAppTest, NotLaunched) {
@@ -339,7 +354,7 @@ IN_PROC_BROWSER_TEST_F(AutoLaunchedNonKioskEnabledAppTest, NotLaunched) {
   // session flags.
   ASSERT_TRUE(termination_subscription_);
 
-  EXPECT_TRUE(IsKioskAppAutoLaunched(kTestNonKioskEnabledApp));
+  EXPECT_TRUE(IsKioskAppAutoLaunched(GetTestAppId()));
 
   ExtensionTestMessageListener listener("launchRequested");
 
@@ -350,8 +365,9 @@ IN_PROC_BROWSER_TEST_F(AutoLaunchedNonKioskEnabledAppTest, NotLaunched) {
   run_loop.Run();
 
   EXPECT_FALSE(listener.was_satisfied());
-  EXPECT_EQ(KioskAppLaunchError::Error::kNotKioskEnabled,
-            KioskAppLaunchError::Get());
+  EXPECT_EQ(
+      KioskAppLaunchError::Error::kNotKioskEnabled,
+      KioskAppLaunchError::Get(CHECK_DEREF(g_browser_process->local_state())));
 }
 
 // Used to test management API availability in kiosk sessions.
@@ -374,6 +390,9 @@ class ManagementApiKioskTest : public AutoLaunchedKioskTest {
 };
 
 IN_PROC_BROWSER_TEST_F(ManagementApiKioskTest, ManagementApi) {
+  // TODO(https://crbug.com/40804030): Remove this when updated to use MV3.
+  extensions::ScopedTestMV2Enabler mv2_enabler;
+
   // The tests expects to recieve two test result messages:
   //  * result for tests run by the secondary kiosk app.
   //  * result for tests run by the primary kiosk app.

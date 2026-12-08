@@ -83,27 +83,50 @@ suite('ExtensionDetailViewTest', function() {
     return updateItemData({disableReasons});
   }
 
+  test('BackButton', () => {
+    assertTrue(testIsVisible('#closeButton'));
+    const closeButton = item.shadowRoot.querySelector('#closeButton')!;
+    assertTrue(closeButton.classList.contains('icon-arrow-back'));
+
+    const computedStyle = getComputedStyle(closeButton);
+    const iconImage = computedStyle.getPropertyValue('--cr-icon-image');
+    assertTrue(iconImage.includes('icon_arrow_back.svg'));
+  });
+
   test('Layout', async () => {
     assertTrue(testIsVisible('#closeButton'));
     assertTrue(testIsVisible('#icon'));
     assertFalse(testIsVisible('#extensionsOptions'));
     assertTrue(
-        item.$.description.textContent!.indexOf('This is an extension') !== -1);
+        item.$.description.textContent.indexOf('This is an extension') !== -1);
     assertTrue(testIsVisible('#siteSettings'));
 
     assertTrue(isChildVisible(item, '#allow-incognito'));
     assertFalse(isChecked('#allow-incognito'), '#allow-incognito');
-    await updateItemData(
-        {incognitoAccess: {isEnabled: false, isActive: false}});
+    assertFalse(isChildVisible(item, '#allow-incognito-warning'));
+    await updateItemData({incognitoAccessPendingChange: true});
+    assertTrue(isChildVisible(item, '#allow-incognito-warning'));
+    await updateItemData({
+      incognitoAccess: {isEnabled: false, isActive: false},
+      incognitoAccessPendingChange: false,
+    });
     assertFalse(isChildVisible(item, '#allow-incognito'));
+    assertFalse(isChildVisible(item, '#allow-incognito-warning'));
     await updateItemData({incognitoAccess: {isEnabled: true, isActive: true}});
     assertTrue(isChildVisible(item, '#allow-incognito'));
     assertTrue(isChecked('#allow-incognito'));
 
     assertTrue(isChildVisible(item, '#allow-on-file-urls'));
     assertFalse(isChecked('#allow-on-file-urls'), '#allow-on-file-urls');
-    await updateItemData({fileAccess: {isEnabled: false, isActive: false}});
+    assertFalse(isChildVisible(item, '#allow-on-file-urls-warning'));
+    await updateItemData({fileAccessPendingChange: true});
+    assertTrue(isChildVisible(item, '#allow-on-file-urls-warning'));
+    await updateItemData({
+      fileAccess: {isEnabled: false, isActive: false},
+      fileAccessPendingChange: false,
+    });
     assertFalse(isChildVisible(item, '#allow-on-file-urls'));
+    assertFalse(isChildVisible(item, '#allow-on-file-urls-warning'));
     await updateItemData({fileAccess: {isEnabled: true, isActive: true}});
     assertTrue(isChildVisible(item, '#allow-on-file-urls'));
     assertTrue(isChecked('#allow-on-file-urls'));
@@ -140,7 +163,6 @@ suite('ExtensionDetailViewTest', function() {
           {message: 'Permission 1', submessages: []},
           {message: 'Permission 2', submessages: []},
         ],
-        canAccessSiteData: false,
       },
     });
     assertTrue(testIsVisible('#permissions-list'));
@@ -155,7 +177,7 @@ suite('ExtensionDetailViewTest', function() {
     // Reset state.
     await updateItemData({
       dependentExtensions: [],
-      permissions: {simplePermissions: [], canAccessSiteData: false},
+      permissions: {simplePermissions: []},
     });
 
     const optionsUrl =
@@ -241,7 +263,6 @@ suite('ExtensionDetailViewTest', function() {
         hasAllHosts: true,
         hostAccess: chrome.developerPrivate.HostAccess.ON_CLICK,
       },
-      canAccessSiteData: true,
     };
     await updateItemData({permissions: allSitesPermissions});
     assertFalse(testIsVisible('#no-site-access'));
@@ -258,7 +279,6 @@ suite('ExtensionDetailViewTest', function() {
         hasAllHosts: false,
         hostAccess: chrome.developerPrivate.HostAccess.ON_SPECIFIC_SITES,
       },
-      canAccessSiteData: true,
     };
     await updateItemData({permissions: someSitesPermissions});
     assertFalse(testIsVisible('#no-site-access'));
@@ -269,24 +289,24 @@ suite('ExtensionDetailViewTest', function() {
   test('LayoutSource', async () => {
     await updateItemData(
         {location: chrome.developerPrivate.Location.FROM_STORE});
-    assertEquals('Chrome Web Store', item.$.source.textContent!.trim());
+    assertEquals('Chrome Web Store', item.$.source.textContent.trim());
     assertFalse(isChildVisible(item, '#load-path'));
 
     await updateItemData(
         {location: chrome.developerPrivate.Location.THIRD_PARTY});
-    assertEquals('Added by a third-party', item.$.source.textContent!.trim());
+    assertEquals('Added by a third-party', item.$.source.textContent.trim());
     assertFalse(isChildVisible(item, '#load-path'));
 
     await updateItemData(
         {location: chrome.developerPrivate.Location.INSTALLED_BY_DEFAULT});
-    assertEquals('Installed by default', item.$.source.textContent!.trim());
+    assertEquals('Installed by default', item.$.source.textContent.trim());
     assertFalse(isChildVisible(item, '#load-path'));
 
     await updateItemData({
       location: chrome.developerPrivate.Location.UNPACKED,
       prettifiedPath: 'foo/bar/baz/',
     });
-    assertEquals('Unpacked extension', item.$.source.textContent!.trim());
+    assertEquals('Unpacked extension', item.$.source.textContent.trim());
     // Test whether the load path is displayed for unpacked extensions.
     assertTrue(isChildVisible(item, '#load-path'));
 
@@ -296,7 +316,7 @@ suite('ExtensionDetailViewTest', function() {
       prettifiedPath: '',
       locationText: 'Foo',
     });
-    assertEquals('Foo', item.$.source.textContent!.trim());
+    assertEquals('Foo', item.$.source.textContent.trim());
     assertFalse(isChildVisible(item, '#load-path'));
   });
 
@@ -637,14 +657,14 @@ suite('ExtensionDetailViewTest', function() {
     // the site access section.
     await updateItemData({
       dependentExtensions: [],
-      permissions: {simplePermissions: [], canAccessSiteData: false},
+      permissions: {simplePermissions: []},
     });
     item.enableEnhancedSiteControls = true;
     await microtasksFinished();
 
     assertTrue(testIsVisible('#no-permissions'));
     assertTrue(item.shadowRoot.querySelector<HTMLElement>('#no-permissions')!
-                   .textContent!.includes(loadTimeData.getString(
+                   .textContent.includes(loadTimeData.getString(
                        'itemPermissionsAndSiteAccessEmpty')));
     assertFalse(testIsVisible('#no-site-access'));
 
@@ -654,7 +674,6 @@ suite('ExtensionDetailViewTest', function() {
           {message: 'Permission 1', submessages: []},
           {message: 'Permission 2', submessages: []},
         ],
-        canAccessSiteData: false,
       },
     });
 
@@ -710,7 +729,7 @@ suite('ExtensionDetailViewTest', function() {
         Array
             .from(item.shadowRoot.querySelectorAll<HTMLElement>(
                 '.inspectable-view'))
-            .map(e => e.textContent!.trim());
+            .map(e => e.textContent.trim());
 
     assertDeepEquals(
         ['service worker', 'background page', 'popup.html'], orderedListItems);
@@ -726,7 +745,6 @@ suite('ExtensionDetailViewTest', function() {
         hasAllHosts: true,
         hostAccess: chrome.developerPrivate.HostAccess.ON_CLICK,
       },
-      canAccessSiteData: true,
     };
     await updateItemData({
       permissions: allSitesPermissions,
@@ -767,7 +785,7 @@ suite('ExtensionDetailViewTest', function() {
         item.shadowRoot.querySelector('#safetyCheckWarningContainer');
     assertTrue(!!safetyWarningText);
     assertTrue(isVisible(safetyWarningText));
-    assertTrue(safetyWarningText.textContent!.includes('Test Message'));
+    assertTrue(safetyWarningText.textContent.includes('Test Message'));
   });
 
   test('Mv2DeprecationMessage_None', () => {

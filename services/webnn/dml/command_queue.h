@@ -11,7 +11,6 @@
 #include "base/component_export.h"
 #include "base/containers/span.h"
 #include "base/functional/callback_forward.h"
-#include "base/gtest_prod_util.h"
 #include "base/memory/ref_counted.h"
 #include "base/sequence_checker.h"
 #include "base/win/object_watcher.h"
@@ -58,9 +57,15 @@ class COMPONENT_EXPORT(WEBNN_SERVICE) CommandQueue
   uint64_t GetCompletedValue() const;
   uint64_t GetLastFenceValue() const;
 
- private:
-  FRIEND_TEST_ALL_PREFIXES(WebNNCommandQueueTest, ReferenceAndRelease);
+  ID3D12Fence* submission_fence() const { return fence_.Get(); }
 
+  // Pause further execution from WebNN until the fence value is reached.
+  // This method returns immediately and does not wait for outstanding
+  // work to complete.
+  HRESULT WaitForFence(Microsoft::WRL::ComPtr<ID3D12Fence> wait_fence,
+                       uint64_t wait_fence_value);
+
+ private:
   friend class base::RefCountedThreadSafe<CommandQueue>;
   CommandQueue(Microsoft::WRL::ComPtr<ID3D12CommandQueue> command_queue,
                Microsoft::WRL::ComPtr<ID3D12Fence> fence);
@@ -80,8 +85,6 @@ class COMPONENT_EXPORT(WEBNN_SERVICE) CommandQueue
   };
   std::deque<QueuedObject> queued_objects_
       GUARDED_BY_CONTEXT(sequence_checker_);
-
-  const std::deque<QueuedObject>& GetQueuedObjectsForTesting() const;
 
   struct QueuedCallback {
     QueuedCallback() = delete;

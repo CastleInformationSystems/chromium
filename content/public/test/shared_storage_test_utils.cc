@@ -8,8 +8,8 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <variant>
 
-#include "base/functional/overloaded.h"
 #include "base/memory/weak_ptr.h"
 #include "base/notreached.h"
 #include "base/strings/string_split.h"
@@ -29,6 +29,7 @@
 #include "content/test/fenced_frame_test_utils.h"
 #include "services/network/public/mojom/shared_storage.mojom.h"
 #include "services/network/public/mojom/url_loader_network_service_observer.mojom.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "url/gurl.h"
 
 namespace content {
@@ -84,6 +85,62 @@ std::vector<MethodWithOptionsPtr> CloneSharedStorageMethods(
     cloned_methods_with_options.push_back(method_with_options.Clone());
   }
   return cloned_methods_with_options;
+}
+
+std::string SerializeSharedStorageMethods(
+    const std::vector<MethodWithOptionsPtr>& methods_with_options) {
+  std::stringstream ss;
+
+  ss << "{";
+
+  for (size_t i = 0; i < methods_with_options.size(); ++i) {
+    const MethodWithOptionsPtr& method_with_options = methods_with_options[i];
+
+    ss << "{";
+
+    switch (method_with_options->method->which()) {
+      case network::mojom::SharedStorageModifierMethod::Tag::kSetMethod: {
+        network::mojom::SharedStorageSetMethodPtr& set_method =
+            method_with_options->method->get_set_method();
+        ss << "Set(" << set_method->key << "," << set_method->value << ","
+           << base::ToString(set_method->ignore_if_present) << ")";
+        break;
+      }
+      case network::mojom::SharedStorageModifierMethod::Tag::kAppendMethod: {
+        network::mojom::SharedStorageAppendMethodPtr& append_method =
+            method_with_options->method->get_append_method();
+        ss << "Append(" << append_method->key << "," << append_method->value
+           << ")";
+        break;
+      }
+      case network::mojom::SharedStorageModifierMethod::Tag::kDeleteMethod: {
+        network::mojom::SharedStorageDeleteMethodPtr& delete_method =
+            method_with_options->method->get_delete_method();
+        ss << "Delete(" << delete_method->key << ")";
+        break;
+      }
+      case network::mojom::SharedStorageModifierMethod::Tag::kClearMethod: {
+        ss << "Clear()";
+        break;
+      }
+    }
+
+    const std::optional<std::string>& with_lock =
+        method_with_options->with_lock;
+    if (with_lock) {
+      ss << "; WithLock: " << with_lock.value();
+    }
+
+    ss << "}";
+
+    if (i != methods_with_options.size() - 1) {
+      ss << "; ";
+    }
+  }
+
+  ss << "}";
+
+  return ss.str();
 }
 
 SharedStorageRuntimeManager* GetSharedStorageRuntimeManagerForStoragePartition(
@@ -152,8 +209,9 @@ RenderFrameHost* CreateFencedFrame(RenderFrameHost* root,
   TestFrameNavigationObserver observer(
       fenced_frame_root_node->current_frame_host());
 
-  EvalJsResult result = EvalJs(
-      root, absl::visit(base::Overloaded{
+  EvalJsResult result =
+      EvalJs(root,
+             std::visit(absl::Overload{
                             [](const GURL& url) {
                               return JsReplace(
                                   "f.config = new FencedFrameConfig($1);", url);
@@ -167,7 +225,7 @@ RenderFrameHost* CreateFencedFrame(RenderFrameHost* root,
 
   observer.Wait();
 
-  EXPECT_TRUE(result.error.empty());
+  EXPECT_TRUE(result.is_ok());
 
   return fenced_frame_root_node->current_frame_host();
 }
@@ -195,41 +253,7 @@ SharedStorageWriteOperationAndResult::~SharedStorageWriteOperationAndResult() =
 std::ostream& operator<<(std::ostream& os,
                          const SharedStorageWriteOperationAndResult& op) {
   os << "Request Origin: " << op.request_origin;
-
-  for (auto& method_with_options : op.methods_with_options) {
-    switch (method_with_options->method->which()) {
-      case network::mojom::SharedStorageModifierMethod::Tag::kSetMethod: {
-        network::mojom::SharedStorageSetMethodPtr& set_method =
-            method_with_options->method->get_set_method();
-        os << "; Method: Set(" << set_method->key << "," << set_method->value
-           << "," << base::ToString(set_method->ignore_if_present) << ")";
-        break;
-      }
-      case network::mojom::SharedStorageModifierMethod::Tag::kAppendMethod: {
-        network::mojom::SharedStorageAppendMethodPtr& append_method =
-            method_with_options->method->get_append_method();
-        os << "; Method: Append(" << append_method->key << ","
-           << append_method->value << ")";
-        break;
-      }
-      case network::mojom::SharedStorageModifierMethod::Tag::kDeleteMethod: {
-        network::mojom::SharedStorageDeleteMethodPtr& delete_method =
-            method_with_options->method->get_delete_method();
-        os << "; Method: Delete(" << delete_method->key << ")";
-        break;
-      }
-      case network::mojom::SharedStorageModifierMethod::Tag::kClearMethod: {
-        os << "; Method: Clear()";
-        break;
-      }
-    }
-
-    const std::optional<std::string>& with_lock =
-        method_with_options->with_lock;
-    if (with_lock) {
-      os << "; WithLock: " << with_lock.value();
-    }
-  }
+  os << "; Methods: " << SerializeSharedStorageMethods(op.methods_with_options);
 
   const std::optional<std::string>& with_lock = op.with_lock;
   if (with_lock) {

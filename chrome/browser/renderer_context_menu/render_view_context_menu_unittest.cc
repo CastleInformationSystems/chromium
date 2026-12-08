@@ -16,7 +16,6 @@
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/download/chrome_download_manager_delegate.h"
@@ -25,7 +24,6 @@
 #include "chrome/browser/extensions/menu_manager.h"
 #include "chrome/browser/extensions/menu_manager_factory.h"
 #include "chrome/browser/extensions/test_extension_environment.h"
-#include "chrome/browser/extensions/test_extension_prefs.h"
 #include "chrome/browser/feed/web_feed_tab_helper.h"
 #include "chrome/browser/navigation_predictor/navigation_predictor_keyed_service.h"
 #include "chrome/browser/navigation_predictor/navigation_predictor_keyed_service_factory.h"
@@ -35,19 +33,21 @@
 #include "chrome/browser/password_manager/profile_password_store_factory.h"
 #include "chrome/browser/predictors/loading_predictor.h"
 #include "chrome/browser/predictors/loading_predictor_factory.h"
-#include "chrome/browser/predictors/preconnect_manager.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
-#include "chrome/browser/ui/autofill/chrome_autofill_client.h"
+#include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
 #include "chrome/browser/ui/passwords/ui_utils.h"
+#include "chrome/browser/user_education/user_education_service.h"
+#include "chrome/browser/user_education/user_education_service_factory.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
-#include "chrome/test/base/scoped_testing_local_state.h"
 #include "chrome/test/base/search_test_utils.h"
 #include "chrome/test/base/test_browser_window.h"
 #include "chrome/test/base/testing_browser_process.h"
@@ -75,7 +75,11 @@
 #include "components/proxy_config/proxy_config_pref_names.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/sync/test/test_sync_service.h"
+#include "components/translate/core/browser/language_state.h"
+#include "components/translate/core/browser/translate_manager.h"
+#include "components/user_education/common/user_education_features.h"
 #include "content/public/browser/global_routing_id.h"
+#include "content/public/browser/preconnect_manager.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
@@ -87,11 +91,14 @@
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/test_extension_prefs.h"
 #include "extensions/common/url_pattern.h"
 #include "services/network/test/test_shared_url_loader_factory.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/context_menu_data/edit_flags.h"
 #include "third_party/blink/public/common/navigation/impression.h"
 #include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
+#include "ui/accessibility/accessibility_features.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "url/gurl.h"
 
@@ -222,15 +229,6 @@ class RenderViewContextMenuTest : public testing::Test {
   RenderViewContextMenuTest& operator=(const RenderViewContextMenuTest&) =
       delete;
 
-  // Proxy defined here to minimize friend classes in RenderViewContextMenu
-  static bool ExtensionContextAndPatternMatch(
-      const content::ContextMenuParams& params,
-      MenuItem::ContextList contexts,
-      const URLPatternSet& patterns) {
-    return RenderViewContextMenu::ExtensionContextAndPatternMatch(
-        params, contexts, patterns);
-  }
-
   // Returns a test item.
   std::unique_ptr<MenuItem> CreateTestItem(const Extension* extension,
                                            int uid) {
@@ -250,174 +248,6 @@ class RenderViewContextMenuTest : public testing::Test {
  private:
   content::RenderViewHostTestEnabler rvh_test_enabler_;
 };
-
-// Generates a URLPatternSet with a single pattern
-static URLPatternSet CreatePatternSet(const std::string& pattern) {
-  URLPattern target(URLPattern::SCHEME_HTTP);
-  target.Parse(pattern);
-
-  URLPatternSet rv;
-  rv.AddPattern(target);
-
-  return rv;
-}
-
-TEST_F(RenderViewContextMenuTest, TargetIgnoredForPage) {
-  content::ContextMenuParams params = CreateParams(0);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::PAGE);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_TRUE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, TargetCheckedForLink) {
-  content::ContextMenuParams params = CreateParams(MenuItem::LINK);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::PAGE);
-  contexts.Add(MenuItem::LINK);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_FALSE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, TargetCheckedForImage) {
-  content::ContextMenuParams params = CreateParams(MenuItem::IMAGE);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::PAGE);
-  contexts.Add(MenuItem::IMAGE);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_FALSE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, TargetCheckedForVideo) {
-  content::ContextMenuParams params = CreateParams(MenuItem::VIDEO);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::PAGE);
-  contexts.Add(MenuItem::VIDEO);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_FALSE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, TargetCheckedForAudio) {
-  content::ContextMenuParams params = CreateParams(MenuItem::AUDIO);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::PAGE);
-  contexts.Add(MenuItem::AUDIO);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_FALSE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, MatchWhenLinkedImageMatchesTarget) {
-  content::ContextMenuParams params =
-      CreateParams(MenuItem::IMAGE | MenuItem::LINK);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::LINK);
-  contexts.Add(MenuItem::IMAGE);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.link/*");
-
-  EXPECT_TRUE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, MatchWhenLinkedImageMatchesSource) {
-  content::ContextMenuParams params =
-      CreateParams(MenuItem::IMAGE | MenuItem::LINK);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::LINK);
-  contexts.Add(MenuItem::IMAGE);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.image/*");
-
-  EXPECT_TRUE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, NoMatchWhenLinkedImageMatchesNeither) {
-  content::ContextMenuParams params =
-      CreateParams(MenuItem::IMAGE | MenuItem::LINK);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::LINK);
-  contexts.Add(MenuItem::IMAGE);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_FALSE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, TargetIgnoredForFrame) {
-  content::ContextMenuParams params = CreateParams(MenuItem::FRAME);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::FRAME);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_TRUE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, TargetIgnoredForEditable) {
-  content::ContextMenuParams params = CreateParams(MenuItem::EDITABLE);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::EDITABLE);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_TRUE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, TargetIgnoredForSelection) {
-  content::ContextMenuParams params = CreateParams(MenuItem::SELECTION);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::SELECTION);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_TRUE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, TargetIgnoredForSelectionOnLink) {
-  content::ContextMenuParams params =
-      CreateParams(MenuItem::SELECTION | MenuItem::LINK);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::SELECTION);
-  contexts.Add(MenuItem::LINK);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_TRUE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
-
-TEST_F(RenderViewContextMenuTest, TargetIgnoredForSelectionOnImage) {
-  content::ContextMenuParams params =
-      CreateParams(MenuItem::SELECTION | MenuItem::IMAGE);
-
-  MenuItem::ContextList contexts;
-  contexts.Add(MenuItem::SELECTION);
-  contexts.Add(MenuItem::IMAGE);
-
-  URLPatternSet patterns = CreatePatternSet("*://test.none/*");
-
-  EXPECT_TRUE(ExtensionContextAndPatternMatch(params, contexts, patterns));
-}
 
 // Check that the fenced frame untrusted network status gated command ids are
 // within the valid command id range.
@@ -474,9 +304,9 @@ TEST_F(RenderViewContextMenuExtensionsTest,
                   &MenuManagerFactory::BuildServiceInstanceForTesting))));
 
   const Extension* extension1 = environment().MakeExtension(
-      base::Value::Dict(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+      base::DictValue(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
   const Extension* extension2 = environment().MakeExtension(
-      base::Value::Dict(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+      base::DictValue(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
 
   // Create two items in two extensions with same title.
   ASSERT_TRUE(
@@ -503,7 +333,7 @@ TEST_F(RenderViewContextMenuExtensionsTest,
 
 class RenderViewContextMenuPrefsTest
     : public ChromeRenderViewHostTestHarness,
-      public predictors::PreconnectManager::Observer {
+      public content::PreconnectManager::Observer {
  public:
   RenderViewContextMenuPrefsTest() = default;
 
@@ -525,9 +355,8 @@ class RenderViewContextMenuPrefsTest
     search_test_utils::WaitForTemplateURLServiceToLoad(template_url_service_);
 
     // Set up policies.
-    testing_local_state_ = std::make_unique<ScopedTestingLocalState>(
-        TestingBrowserProcess::GetGlobal());
-    local_state()->SetBoolean(prefs::kAllowFileSelectionDialogs, true);
+    TestingBrowserProcess::GetGlobal()->local_state()->SetBoolean(
+        prefs::kAllowFileSelectionDialogs, true);
     DownloadCoreServiceFactory::GetForBrowserContext(profile())
         ->SetDownloadManagerDelegateForTesting(
             std::make_unique<ChromeDownloadManagerDelegate>(profile()));
@@ -558,6 +387,8 @@ class RenderViewContextMenuPrefsTest
   void OnPreresolveFinished(
       const GURL& url,
       const net::NetworkAnonymizationKey& network_anonymization_key,
+      mojo::PendingRemote<network::mojom::ConnectionChangeObserverClient>&
+          observer,
       bool success) override {
     last_preresolved_url_ = url;
     if (!preresolved_finished_closure_.is_null()) {
@@ -576,7 +407,6 @@ class RenderViewContextMenuPrefsTest
     content::RenderProcessHost::SetMaxRendererProcessCount(0);
 
     ChromeRenderViewHostTestHarness::TearDown();
-    testing_local_state_.reset();
   }
 
   std::unique_ptr<TestRenderViewContextMenu> CreateContextMenu() {
@@ -613,17 +443,12 @@ class RenderViewContextMenuPrefsTest
     template_url_service_->SetUserSelectedDefaultSearchProvider(template_url);
   }
 
-  PrefService* local_state() { return testing_local_state_->Get(); }
-  ScopedTestingLocalState* testing_local_state() {
-    return testing_local_state_.get();
-  }
-
   Browser* GetBrowser() {
     if (!browser_) {
       Browser::CreateParams create_params(profile(), true);
-      auto test_window = std::make_unique<TestBrowserWindow>();
-      create_params.window = test_window.get();
-      browser_.reset(Browser::Create(create_params));
+      auto browser_window = std::make_unique<TestBrowserWindow>();
+      create_params.window = browser_window.release();
+      browser_ = Browser::DeprecatedCreateOwnedForTesting(create_params);
     }
     return browser_.get();
   }
@@ -632,9 +457,9 @@ class RenderViewContextMenuPrefsTest
     if (!browser_) {
       Browser::CreateParams create_params(Browser::Type::TYPE_APP, profile(),
                                           true);
-      auto test_window = std::make_unique<TestBrowserWindow>();
-      create_params.window = test_window.get();
-      browser_.reset(Browser::Create(create_params));
+      auto browser_window = std::make_unique<TestBrowserWindow>();
+      create_params.window = browser_window.release();
+      browser_ = Browser::DeprecatedCreateOwnedForTesting(create_params);
     }
     return browser_.get();
   }
@@ -650,7 +475,6 @@ class RenderViewContextMenuPrefsTest
 
  private:
   std::unique_ptr<custom_handlers::ProtocolHandlerRegistry> registry_;
-  std::unique_ptr<ScopedTestingLocalState> testing_local_state_;
   raw_ptr<TemplateURLService> template_url_service_;
   std::unique_ptr<Browser> browser_;
   GURL last_preresolved_url_;
@@ -680,6 +504,41 @@ TEST_F(RenderViewContextMenuPrefsTest,
       menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD));
 }
 
+#if BUILDFLAG(ENABLE_PRINT_PREVIEW)
+// Ensure PrintPreviewContextMenuObserver does not intercept "Search the web
+// for…" even when the observer is attached via Init() (i.e., the print preview
+// group is supported). The command should remain unknown to observers and be
+// enabled via the default RenderViewContextMenu path.
+TEST_F(RenderViewContextMenuPrefsTest,
+       SearchWebForNotInterceptedByPrintPreviewObserver) {
+  content::ContextMenuParams params = CreateParams(MenuItem::SELECTION);
+  params.page_url = GURL("https://example.com/");
+  // Avoid triggering AppendSearchProvider in Init() by simulating a
+  // misspelled word; this skips the search provider menu item construction
+  // while still attaching observers (including
+  // PrintPreviewContextMenuObserver).
+  params.misspelled_word = u"x";
+  auto menu = std::make_unique<TestRenderViewContextMenu>(
+      *web_contents()->GetPrimaryMainFrame(), params);
+
+  // Ensure a default search provider exists to avoid null deref in
+  // AppendSearchProvider during Init().
+  SetUserSelectedDefaultSearchProvider("https://search.example/",
+                                       /*supports_image_search=*/true);
+
+  // Attach all standard observers, including PrintPreviewContextMenuObserver.
+  menu->Init();
+
+  bool enabled_by_observer = true;
+  EXPECT_FALSE(menu->IsCommandIdKnown(IDC_CONTENT_CONTEXT_SEARCHWEBFOR,
+                                      &enabled_by_observer));
+
+  // Default path should still enable the command when navigation is allowed.
+  menu->set_selection_navigation_url(GURL("https://search.example/"));
+  EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_SEARCHWEBFOR));
+}
+#endif  // BUILDFLAG(ENABLE_PRINT_PREVIEW)
+
 #if BUILDFLAG(IS_CHROMEOS)
 class RenderViewContextMenuDlpPrefsTest
     : public RenderViewContextMenuPrefsTest {
@@ -698,10 +557,10 @@ class RenderViewContextMenuDlpPrefsTest
         .AddRestriction(data_controls::kRestrictionClipboard,
                         data_controls::kLevelBlock);
 
-    base::Value::List rules;
+    base::ListValue rules;
     rules.Append(rule.Create());
-    local_state()->SetList(policy::policy_prefs::kDlpRulesList,
-                           std::move(rules));
+    TestingBrowserProcess::GetGlobal()->local_state()->SetList(
+        policy::policy_prefs::kDlpRulesList, std::move(rules));
   }
 
   static constexpr char PAGE_URL[] = "http://www.foo.com/";
@@ -722,7 +581,8 @@ TEST_F(RenderViewContextMenuDlpPrefsTest,
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_OPENLINKNEWTAB));
 
   TestingProfile profile;
-  MockDlpRulesManager mock_dlp_rules_manager(local_state(), &profile);
+  MockDlpRulesManager mock_dlp_rules_manager(
+      TestingBrowserProcess::GetGlobal()->local_state(), &profile);
   menu->set_dlp_rules_manager(&mock_dlp_rules_manager);
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_OPENLINKNEWTAB));
 
@@ -750,7 +610,8 @@ TEST_F(RenderViewContextMenuDlpPrefsTest,
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_OPENLINKNEWWINDOW));
 
   TestingProfile profile;
-  MockDlpRulesManager mock_dlp_rules_manager(local_state(), &profile);
+  MockDlpRulesManager mock_dlp_rules_manager(
+      TestingBrowserProcess::GetGlobal()->local_state(), &profile);
   menu->set_dlp_rules_manager(&mock_dlp_rules_manager);
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_OPENLINKNEWWINDOW));
 
@@ -778,7 +639,8 @@ TEST_F(RenderViewContextMenuDlpPrefsTest,
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_OPENLINKINPROFILE));
 
   TestingProfile profile;
-  MockDlpRulesManager mock_dlp_rules_manager(local_state(), &profile);
+  MockDlpRulesManager mock_dlp_rules_manager(
+      TestingBrowserProcess::GetGlobal()->local_state(), &profile);
   menu->set_dlp_rules_manager(&mock_dlp_rules_manager);
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_OPENLINKINPROFILE));
 
@@ -806,7 +668,8 @@ TEST_F(RenderViewContextMenuDlpPrefsTest,
       menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_OPENLINKBOOKMARKAPP));
 
   TestingProfile profile;
-  MockDlpRulesManager mock_dlp_rules_manager(local_state(), &profile);
+  MockDlpRulesManager mock_dlp_rules_manager(
+      TestingBrowserProcess::GetGlobal()->local_state(), &profile);
   menu->set_dlp_rules_manager(&mock_dlp_rules_manager);
   EXPECT_TRUE(
       menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_OPENLINKBOOKMARKAPP));
@@ -836,7 +699,8 @@ TEST_F(RenderViewContextMenuDlpPrefsTest,
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_GOTOURL));
 
   TestingProfile profile;
-  MockDlpRulesManager mock_dlp_rules_manager(local_state(), &profile);
+  MockDlpRulesManager mock_dlp_rules_manager(
+      TestingBrowserProcess::GetGlobal()->local_state(), &profile);
   menu->set_dlp_rules_manager(&mock_dlp_rules_manager);
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_GOTOURL));
 
@@ -860,7 +724,8 @@ TEST_F(RenderViewContextMenuDlpPrefsTest,
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_SEARCHWEBFOR));
 
   TestingProfile profile;
-  MockDlpRulesManager mock_dlp_rules_manager(local_state(), &profile);
+  MockDlpRulesManager mock_dlp_rules_manager(
+      TestingBrowserProcess::GetGlobal()->local_state(), &profile);
   menu->set_dlp_rules_manager(&mock_dlp_rules_manager);
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_SEARCHWEBFOR));
 
@@ -885,7 +750,8 @@ TEST_F(RenderViewContextMenuDlpPrefsTest,
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_SEARCHWEBFORNEWTAB));
 
   TestingProfile profile;
-  MockDlpRulesManager mock_dlp_rules_manager(local_state(), &profile);
+  MockDlpRulesManager mock_dlp_rules_manager(
+      TestingBrowserProcess::GetGlobal()->local_state(), &profile);
   menu->set_dlp_rules_manager(&mock_dlp_rules_manager);
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_SEARCHWEBFORNEWTAB));
 
@@ -1007,46 +873,6 @@ TEST_F(RenderViewContextMenuPrefsTest, OpenLinkNavigationInitiatorSet) {
             params.page_url.DeprecatedGetOriginAsURL());
 }
 
-// Verify that "Show all passwords" is displayed on a password field.
-TEST_F(RenderViewContextMenuPrefsTest, ShowAllPasswords) {
-  // Set up password manager stuff.
-  autofill::ChromeAutofillClient::CreateForWebContents(web_contents());
-  ChromePasswordManagerClient::CreateForWebContents(web_contents());
-
-  NavigateAndCommit(GURL("http://www.foo.com/"));
-  content::ContextMenuParams params = CreateParams(MenuItem::EDITABLE);
-  params.form_control_type = blink::mojom::FormControlType::kInputPassword;
-  auto menu = std::make_unique<TestRenderViewContextMenu>(
-      *web_contents()->GetPrimaryMainFrame(), params);
-  menu->Init();
-
-  EXPECT_TRUE(menu->IsItemPresent(IDC_CONTENT_CONTEXT_SHOWALLSAVEDPASSWORDS));
-}
-
-// Verify that "Show all passwords" is displayed on a password field in
-// Incognito.
-TEST_F(RenderViewContextMenuPrefsTest, ShowAllPasswordsIncognito) {
-  std::unique_ptr<content::WebContents> incognito_web_contents(
-      content::WebContentsTester::CreateTestWebContents(
-          profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true), nullptr));
-
-  // Set up password manager stuff.
-  autofill::ChromeAutofillClient::CreateForWebContents(
-      incognito_web_contents.get());
-  ChromePasswordManagerClient::CreateForWebContents(
-      incognito_web_contents.get());
-
-  content::WebContentsTester::For(incognito_web_contents.get())
-      ->NavigateAndCommit(GURL("http://www.foo.com/"));
-  content::ContextMenuParams params = CreateParams(MenuItem::EDITABLE);
-  params.form_control_type = blink::mojom::FormControlType::kInputPassword;
-  auto menu = std::make_unique<TestRenderViewContextMenu>(
-      *incognito_web_contents->GetPrimaryMainFrame(), params);
-  menu->Init();
-
-  EXPECT_TRUE(menu->IsItemPresent(IDC_CONTENT_CONTEXT_SHOWALLSAVEDPASSWORDS));
-}
-
 TEST_F(RenderViewContextMenuPrefsTest,
        SaveAsDisabledByDownloadRestrictionsPolicy) {
   std::unique_ptr<TestRenderViewContextMenu> menu(CreateContextMenu());
@@ -1065,7 +891,8 @@ TEST_F(RenderViewContextMenuPrefsTest,
 
   EXPECT_TRUE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_SAVELINKAS));
 
-  local_state()->SetBoolean(prefs::kAllowFileSelectionDialogs, false);
+  TestingBrowserProcess::GetGlobal()->local_state()->SetBoolean(
+      prefs::kAllowFileSelectionDialogs, false);
 
   EXPECT_FALSE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_SAVELINKAS));
 }
@@ -1119,15 +946,6 @@ TEST_F(RenderViewContextMenuPrefsTest,
 class RenderViewContextMenuUsePasskeyFromAnotherDeviceTest
     : public RenderViewContextMenuPrefsTest {
  public:
-  class MockBrowserAutofillManager
-      : public autofill::TestBrowserAutofillManager {
-   public:
-    using autofill::TestBrowserAutofillManager::TestBrowserAutofillManager;
-    MOCK_METHOD(autofill::FormStructure*,
-                FindCachedFormById,
-                (autofill::FormGlobalId),
-                (const override));
-  };
   void SetUp() override { RenderViewContextMenuPrefsTest::SetUp(); }
 
   const GURL get_url() { return GURL("https://foo.com"); }
@@ -1191,7 +1009,7 @@ class RenderViewContextMenuUsePasskeyFromAnotherDeviceTest
       af_client_injector;
   autofill::TestAutofillDriverInjector<autofill::TestContentAutofillDriver>
       af_driver_injector_;
-  autofill::TestAutofillManagerInjector<MockBrowserAutofillManager>
+  autofill::TestAutofillManagerInjector<autofill::TestBrowserAutofillManager>
       af_manager_injector_;
 };
 
@@ -1211,24 +1029,6 @@ TEST_F(RenderViewContextMenuUsePasskeyFromAnotherDeviceTest,
       menu->IsItemPresent(IDC_CONTENT_CONTEXT_USE_PASSKEY_FROM_ANOTHER_DEVICE));
 }
 
-// Verify that "Use passkey from another device" is displayed on a WebAuthn
-// field when the feature is enabled.
-TEST_F(RenderViewContextMenuUsePasskeyFromAnotherDeviceTest,
-       UsePasskeyFromAnotherDeviceInContextMenu) {
-  base::test::ScopedFeatureList features(
-      password_manager::features::
-          kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu);
-  NavigateAndCommit(get_url());
-  webauthn_delegate()->OnCredentialsReceived(
-      {}, ChromeWebAuthnCredentialsDelegate::SecurityKeyOrHybridFlowAvailable(
-              true));
-
-  auto menu = CreateFormAndDisplayMenu(/*is_webauthn_form=*/true);
-
-  EXPECT_TRUE(
-      menu->IsItemPresent(IDC_CONTENT_CONTEXT_USE_PASSKEY_FROM_ANOTHER_DEVICE));
-}
-
 // Verify that "Use passkey from another device" is not displayed on
 // non-WebAuthn fields when the feature is enabled.
 TEST_F(RenderViewContextMenuUsePasskeyFromAnotherDeviceTest,
@@ -1242,27 +1042,6 @@ TEST_F(RenderViewContextMenuUsePasskeyFromAnotherDeviceTest,
               true));
 
   auto menu = CreateFormAndDisplayMenu(/*is_webauthn_form=*/false);
-
-  EXPECT_FALSE(
-      menu->IsItemPresent(IDC_CONTENT_CONTEXT_USE_PASSKEY_FROM_ANOTHER_DEVICE));
-}
-
-// Verify that "Use passkey from another device" is not displayed when the
-// PasswordManualFallback feature is enabled.
-TEST_F(RenderViewContextMenuUsePasskeyFromAnotherDeviceTest,
-       UsePasskeyFromAnotherDeviceNotInContextMenuWhenPasswordsManualFallback) {
-  base::test::ScopedFeatureList features;
-  features.InitWithFeatures(
-      {password_manager::features::
-           kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu,
-       password_manager::features::kPasswordManualFallbackAvailable},
-      {});
-  NavigateAndCommit(get_url());
-  webauthn_delegate()->OnCredentialsReceived(
-      {}, ChromeWebAuthnCredentialsDelegate::SecurityKeyOrHybridFlowAvailable(
-              true));
-
-  auto menu = CreateFormAndDisplayMenu(/*is_webauthn_form=*/true);
 
   EXPECT_FALSE(
       menu->IsItemPresent(IDC_CONTENT_CONTEXT_USE_PASSKEY_FROM_ANOTHER_DEVICE));
@@ -1569,6 +1348,40 @@ TEST_F(RenderViewContextMenuPrefsTest, LensRegionSearchChromeUIScheme) {
 
   EXPECT_FALSE(menu.IsItemPresent(IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH));
 }
+
+// Test that the context menu item for translate is shown, and has an icon on
+// relevant platforms.
+TEST_F(RenderViewContextMenuPrefsTest, TranslateContextMenuHasIcon) {
+  NavigateAndCommit(GURL("https://www.example.com"));
+
+  ChromeTranslateClient::CreateForWebContents(web_contents());
+  ChromeTranslateClient* chrome_translate_client =
+      ChromeTranslateClient::FromWebContents(web_contents());
+  ASSERT_TRUE(chrome_translate_client);
+  translate::TranslateManager* translate_manager =
+      chrome_translate_client->GetTranslateManager();
+  translate_manager->GetLanguageState()->LanguageDetermined("fr", true);
+
+  content::ContextMenuParams params = CreateParams(0);
+  params.edit_flags = blink::ContextMenuDataEditFlags::kCanTranslate;
+  TestRenderViewContextMenu menu(*web_contents()->GetPrimaryMainFrame(),
+                                 params);
+  menu.SetBrowser(GetBrowser());
+  menu.Init();
+  EXPECT_TRUE(menu.IsItemPresent(IDC_CONTENT_CONTEXT_TRANSLATE));
+  std::optional<std::pair<ui::MenuModel*, size_t>> model_and_index =
+      menu.GetMenuModelAndItemIndex(IDC_CONTENT_CONTEXT_TRANSLATE);
+  ASSERT_TRUE(model_and_index);
+  ui::MenuModel* model = model_and_index->first;
+  size_t index = model_and_index->second;
+// Context menu items typically do not have icons on Mac.
+#if BUILDFLAG(IS_MAC)
+  EXPECT_TRUE(model->GetIconAt(index).IsEmpty());
+#else
+  EXPECT_FALSE(model->GetIconAt(index).IsEmpty());
+#endif
+}
+
 // Verify that the adding the Lens image search option to the menu
 // issues a preconnection request to lens.google.com.
 TEST_F(RenderViewContextMenuPrefsTest,
@@ -1586,11 +1399,9 @@ TEST_F(RenderViewContextMenuPrefsTest,
   menu.SetBrowser(GetBrowser());
   menu.Init();
 
-  size_t index = 0;
-  raw_ptr<ui::MenuModel> model = nullptr;
-
-  ASSERT_TRUE(menu.GetMenuModelAndItemIndex(
-      IDC_CONTENT_CONTEXT_SEARCHLENSFORIMAGE, &model, &index));
+  std::optional<std::pair<ui::MenuModel*, size_t>> model_and_index =
+      menu.GetMenuModelAndItemIndex(IDC_CONTENT_CONTEXT_SEARCHLENSFORIMAGE);
+  ASSERT_TRUE(model_and_index);
 
   base::RunLoop run_loop;
   preresolved_finished_closure() = run_loop.QuitClosure();
@@ -1615,11 +1426,9 @@ TEST_F(RenderViewContextMenuPrefsTest,
   menu.SetBrowser(GetBrowser());
   menu.Init();
 
-  size_t index = 0;
-  raw_ptr<ui::MenuModel> model = nullptr;
-
-  ASSERT_TRUE(menu.GetMenuModelAndItemIndex(
-      IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH, &model, &index));
+  std::optional<std::pair<ui::MenuModel*, size_t>> model_and_index =
+      menu.GetMenuModelAndItemIndex(IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH);
+  ASSERT_TRUE(model_and_index);
   EXPECT_TRUE(menu.IsItemPresent(IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH));
 
   base::RunLoop run_loop;
@@ -1645,10 +1454,9 @@ TEST_F(RenderViewContextMenuPrefsTest, LensImageSearchIssuesProcessPrewarming) {
   menu.SetBrowser(GetBrowser());
   menu.Init();
 
-  size_t index = 0;
-  raw_ptr<ui::MenuModel> model = nullptr;
-  ASSERT_TRUE(menu.GetMenuModelAndItemIndex(
-      IDC_CONTENT_CONTEXT_SEARCHLENSFORIMAGE, &model, &index));
+  std::optional<std::pair<ui::MenuModel*, size_t>> model_and_index =
+      menu.GetMenuModelAndItemIndex(IDC_CONTENT_CONTEXT_SEARCHLENSFORIMAGE);
+  ASSERT_TRUE(model_and_index);
 
   ASSERT_EQ(initial_num_processes + 1,
             mock_rph_factory().GetProcesses()->size());
@@ -1671,10 +1479,9 @@ TEST_F(RenderViewContextMenuPrefsTest,
   menu.SetBrowser(GetBrowser());
   menu.Init();
 
-  size_t index = 0;
-  raw_ptr<ui::MenuModel> model = nullptr;
-  ASSERT_TRUE(menu.GetMenuModelAndItemIndex(
-      IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH, &model, &index));
+  std::optional<std::pair<ui::MenuModel*, size_t>> model_and_index =
+      menu.GetMenuModelAndItemIndex(IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH);
+  ASSERT_TRUE(model_and_index);
 
   ASSERT_EQ(initial_num_processes + 1,
             mock_rph_factory().GetProcesses()->size());
@@ -1717,12 +1524,92 @@ TEST_F(RenderViewContextMenuPrefsTest,
   menu.SetBrowser(GetBrowser());
   menu.Init();
 
-  size_t index = 0;
-  raw_ptr<ui::MenuModel> model = nullptr;
-  ASSERT_TRUE(menu.GetMenuModelAndItemIndex(
-      IDC_CONTENT_CONTEXT_SEARCHLENSFORIMAGE, &model, &index));
+  std::optional<std::pair<ui::MenuModel*, size_t>> model_and_index =
+      menu.GetMenuModelAndItemIndex(IDC_CONTENT_CONTEXT_SEARCHLENSFORIMAGE);
+  ASSERT_TRUE(model_and_index);
 
   ASSERT_EQ(initial_num_processes, mock_rph_factory().GetProcesses()->size());
+}
+
+BASE_FEATURE(kTestUnregisteredFeature,
+             "TestUnregisteredFeature",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+TEST_F(RenderViewContextMenuPrefsTest, GetIsNewFeatureAtValue) {
+  // Set the profile creation time to be 100 days ago, to ensure that the
+  // feature is considered new.
+  UserEducationServiceFactory::GetForBrowserContext(profile())
+      ->user_education_storage_service()
+      .set_profile_creation_time_for_testing(base::Time::Now() -
+                                             base::Days(100));
+
+  base::test::ScopedFeatureList features;
+  features.InitWithFeatures({user_education::features::kNewBadgeTestFeature,
+                             kTestUnregisteredFeature},
+                            {});
+
+  UserEducationServiceFactory::GetForBrowserContext(profile())
+      ->new_badge_registry()
+      ->RegisterFeature({user_education::features::kNewBadgeTestFeature,
+                         user_education::Metadata()});
+
+  // Initialize the New Badge controller, so that the new badge data for this
+  // profile is set.
+  auto* const controller =
+      UserEducationServiceFactory::GetForBrowserContext(profile())
+          ->new_badge_controller();
+  controller->InitData();
+
+  // Create a context menu with a registered feature.
+  content::ContextMenuParams params;
+  TestRenderViewContextMenu menu(*web_contents()->GetPrimaryMainFrame(),
+                                 params);
+
+  // A registered feature should be considered new.
+  ASSERT_TRUE(menu.GetIsNewFeatureAtValue(
+      user_education::features::kNewBadgeTestFeature.name));
+
+  // An unregistered feature should not be considered new.
+  ASSERT_FALSE(menu.GetIsNewFeatureAtValue(kTestUnregisteredFeature.name));
+
+  const char* const kUnregisteredFeatureName = "UnregisteredFeature";
+  // An unknown feature name should not be considered new.
+  ASSERT_FALSE(menu.GetIsNewFeatureAtValue(kUnregisteredFeatureName));
+}
+
+TEST_F(RenderViewContextMenuPrefsTest, GetIsNewFeatureAtValue_GuestProfile) {
+  profile_metrics::SetBrowserProfileType(
+      profile(), profile_metrics::BrowserProfileType::kGuest);
+
+  // The profile should be a guest profile.
+  ASSERT_TRUE(profile()->IsGuestSession());
+
+  content::ContextMenuParams params;
+  TestRenderViewContextMenu menu(*web_contents()->GetPrimaryMainFrame(),
+                                 params);
+
+  // If it is not a regular profile, we don't have user education tracking and
+  // the feature should not be considered new.
+  ASSERT_FALSE(menu.GetIsNewFeatureAtValue(
+      user_education::features::kNewBadgeTestFeature.name));
+}
+
+TEST_F(RenderViewContextMenuPrefsTest,
+       GetIsNewFeatureAtValue_IncognitoProfile) {
+  profile_metrics::SetBrowserProfileType(
+      profile(), profile_metrics::BrowserProfileType::kIncognito);
+
+  // The profile should be an incognito profile.
+  ASSERT_TRUE(profile()->IsIncognitoProfile());
+
+  content::ContextMenuParams params;
+  TestRenderViewContextMenu menu(*web_contents()->GetPrimaryMainFrame(),
+                                 params);
+
+  // If it is not a regular profile, we don't have user education tracking and
+  // the feature should not be considered new.
+  ASSERT_FALSE(menu.GetIsNewFeatureAtValue(
+      user_education::features::kNewBadgeTestFeature.name));
 }
 
 // Verify that the Lens Region Search menu item is enabled for Progressive Web
@@ -1950,3 +1837,100 @@ TEST_F(FencedFrameRenderViewContextMenuTest,
   content::test::RevokeFencedFrameUntrustedNetwork(fenced_frame_rfh);
   EXPECT_FALSE(menu->IsCommandIdEnabled(IDC_CONTENT_CONTEXT_GOTOURL));
 }
+
+class RenderViewContextMenuReadAnythingTest
+    : public RenderViewContextMenuPrefsTest,
+      public ::testing::WithParamInterface<std::tuple<std::string>> {
+ public:
+  RenderViewContextMenuReadAnythingTest() {
+    const auto& params = GetParam();
+    const std::string& group = std::get<0>(params);
+
+    std::vector<base::test::FeatureRefAndParams> enabled_features;
+
+    enabled_features.push_back(
+        {features::kReadAnythingMenuShuffleExperiment,
+         {{"read_anything_menu_shuffle_group_name", group}}});
+
+    feature_list_.InitWithFeaturesAndParameters(enabled_features, {});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+TEST_P(RenderViewContextMenuReadAnythingTest, AppendPageItems) {
+  const auto& params = GetParam();
+  const std::string& group = std::get<0>(params);
+
+  content::ContextMenuParams menu_params = CreateParams(MenuItem::PAGE);
+  TestRenderViewContextMenu menu(*web_contents()->GetPrimaryMainFrame(),
+                                 menu_params);
+
+  ASSERT_TRUE(GetBrowser());
+  const bool enable_region_search = GetBrowser()
+                                        ->GetFeatures()
+                                        .lens_overlay_entry_point_controller()
+                                        ->IsEnabled();
+  if (enable_region_search) {
+    SetUserSelectedDefaultSearchProvider("https://www.google.com",
+                                         /*supports_image_search=*/true);
+  }
+  menu.SetBrowser(GetBrowser());
+  menu.Init();
+
+  const ui::MenuModel& model = menu.menu_model();
+
+  std::optional<size_t> read_anything_index;
+  std::optional<size_t> region_search_index;
+
+  for (size_t i = 0; i < model.GetItemCount(); ++i) {
+    int command_id = model.GetCommandIdAt(i);
+
+    if (command_id == IDC_CONTENT_CONTEXT_OPEN_IN_READING_MODE) {
+      read_anything_index = i;
+    } else if (command_id == IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH) {
+      region_search_index = i;
+    }
+  }
+
+  ASSERT_TRUE(read_anything_index.has_value());
+  if (enable_region_search) {
+    ASSERT_TRUE(region_search_index.has_value());
+  } else {
+    ASSERT_FALSE(region_search_index.has_value());
+  }
+
+  if (group == "MenuShuffleDefault") {
+    if (enable_region_search) {
+      // Read anything is after region search, without a separator in between.
+      EXPECT_LT(region_search_index.value(), read_anything_index.value());
+      EXPECT_EQ(model.GetCommandIdAt(read_anything_index.value() - 1),
+                IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH);
+    } else {
+      // No separator before read anything if region search is not present.
+      EXPECT_NE(model.GetTypeAt(read_anything_index.value() - 1),
+                ui::MenuModel::TYPE_SEPARATOR);
+      EXPECT_NE(model.GetItemCount() - 1, read_anything_index.value());
+    }
+  } else if (group == "MenuShuffleSeparation") {
+    // Separator is right before read anything.
+    EXPECT_EQ(model.GetTypeAt(read_anything_index.value() - 1),
+              ui::MenuModel::TYPE_SEPARATOR);
+    if (enable_region_search) {
+      // And region search is right before that separator.
+      EXPECT_EQ(model.GetCommandIdAt(read_anything_index.value() - 2),
+                IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH);
+    }
+    EXPECT_NE(model.GetItemCount() - 1, read_anything_index.value());
+  } else if (group == "MenuShufflePlaceAtBottom") {
+    // Read anything is after translate.
+    EXPECT_EQ(model.GetItemCount() - 1, read_anything_index.value());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         RenderViewContextMenuReadAnythingTest,
+                         testing::Values("MenuShuffleDefault",
+                                         "MenuShuffleSeparation",
+                                         "MenuShufflePlaceAtBottom"));

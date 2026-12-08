@@ -10,6 +10,9 @@
 #include "base/base_export.h"
 #include "base/compiler_specific.h"
 #include "base/containers/circular_deque.h"
+#include "base/containers/span.h"
+#include "base/functional/callback.h"
+#include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "build/blink_buildflags.h"
 #include "build/build_config.h"
@@ -22,7 +25,6 @@
 #include <memory>
 
 #include "base/apple/scoped_mach_port.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/ref_counted.h"
 #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
 #include <utility>
@@ -97,7 +99,7 @@ class BASE_EXPORT WaitableEvent {
   //   SendToOtherThread(e);
   //   e->Wait();
   //   delete e;
-  NOT_TAIL_CALLED void Wait();
+  NOT_TAIL_CALLED void Wait(const Location& location = Location::Current());
 
   // Wait up until wait_delta has passed for the event to be signaled
   // (real-time; ignores time overrides).  Returns true if the event was
@@ -105,7 +107,9 @@ class BASE_EXPORT WaitableEvent {
   // have elapsed if this returns false.
   //
   // TimedWait can synchronise its own destruction like |Wait|.
-  NOT_TAIL_CALLED bool TimedWait(TimeDelta wait_delta);
+  NOT_TAIL_CALLED bool TimedWait(
+      TimeDelta wait_delta,
+      const Location& location = Location::Current());
 
 #if BUILDFLAG(IS_WIN)
   HANDLE handle() const { return handle_.get(); }
@@ -122,10 +126,10 @@ class BASE_EXPORT WaitableEvent {
   void declare_only_used_while_idle() { only_used_while_idle_ = true; }
 
   // Wait, synchronously, on multiple events.
-  //   waitables: an array of WaitableEvent pointers
-  //   count: the number of elements in @waitables
+  //   waitables: a span of WaitableEvent pointers
   //
-  // returns: the index of a WaitableEvent which has been signaled.
+  // returns: the index of a WaitableEvent within the span which has been
+  //          signaled.
   //
   // You MUST NOT delete any of the WaitableEvent objects while this wait is
   // happening, however WaitMany's return "happens after" the |Signal| call
@@ -133,8 +137,11 @@ class BASE_EXPORT WaitableEvent {
   //
   // If more than one WaitableEvent is signaled to unblock WaitMany, the lowest
   // index among them is returned.
-  NOT_TAIL_CALLED static size_t WaitMany(WaitableEvent** waitables,
-                                         size_t count);
+  NOT_TAIL_CALLED static size_t WaitMany(base::span<WaitableEvent*> waitables);
+
+  // Convenience method which returns a callback which calls Wait() on this
+  // object. The callback must *not* outlive this object.
+  OnceClosure GetWaitCallbackForTesting();
 
   // For asynchronous waiting, see WaitableEventWatcher
 
@@ -175,7 +182,7 @@ class BASE_EXPORT WaitableEvent {
   // the actual signaling and waiting).
   void SignalImpl();
   bool TimedWaitImpl(TimeDelta wait_delta);
-  static size_t WaitManyImpl(WaitableEvent** waitables, size_t count);
+  static size_t WaitManyImpl(base::span<WaitableEvent*> waitables);
 
 #if BUILDFLAG(IS_WIN)
   win::ScopedHandle handle_;
@@ -249,15 +256,14 @@ class BASE_EXPORT WaitableEvent {
     ~WaitableEventKernel();
   };
 
-  typedef std::pair<WaitableEvent*, size_t> WaiterAndIndex;
+  using WaiterAndIndex = std::pair<WaitableEvent*, size_t>;
 
   // When dealing with arrays of WaitableEvent*, we want to sort by the address
   // of the WaitableEvent in order to have a globally consistent locking order.
   // In that case we keep them, in sorted order, in an array of pairs where the
   // second element is the index of the WaitableEvent in the original,
   // unsorted, array.
-  static size_t EnqueueMany(WaiterAndIndex* waitables,
-                            size_t count,
+  static size_t EnqueueMany(base::span<WaiterAndIndex> waitables,
                             Waiter* waiter);
 
   bool SignalAll();

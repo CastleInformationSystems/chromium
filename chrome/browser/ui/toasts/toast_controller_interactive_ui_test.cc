@@ -11,7 +11,6 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/app/chrome_command_ids.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -19,23 +18,22 @@
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/omnibox/omnibox_controller.h"
+#include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 #include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_dismiss_menu_model.h"
 #include "chrome/browser/ui/toasts/toast_features.h"
-#include "chrome/browser/ui/toasts/toast_metrics.h"
 #include "chrome/browser/ui/toasts/toast_view.h"
 #include "chrome/browser/ui/views/frame/app_menu_button.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/star_view.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
-#include "components/omnibox/browser/omnibox_edit_model.h"
-#include "components/omnibox/browser/omnibox_view.h"
-#include "components/plus_addresses/features.h"
+#include "components/omnibox/common/omnibox_features.h"
+#include "components/plus_addresses/core/common/features.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "net/dns/mock_host_resolver.h"
@@ -122,12 +120,13 @@ class ToastControllerInteractiveTest : public InteractiveBrowserTest {
  public:
   void SetUp() override {
     feature_list_.InitWithFeatures(
-        {toast_features::kToastFramework, toast_features::kToastRefinements,
-         toast_features::kLinkCopiedToast, toast_features::kImageCopiedToast,
+        {toast_features::kLinkCopiedToast, toast_features::kImageCopiedToast,
          toast_features::kReadingListToast,
-         plus_addresses::features::kPlusAddressesEnabled,
-         plus_addresses::features::kPlusAddressFullFormFill},
-        {});
+         plus_addresses::features::kPlusAddressesEnabled},
+        // Disable `kAiModeOmniboxEntryPoint` as it changes the focus and popup
+        // opening order of the omnibox. If it launches, updates the tests to
+        // match the new expectations.
+        {omnibox::kAiModeOmniboxEntryPoint});
     InteractiveBrowserTest::SetUp();
   }
 
@@ -229,8 +228,7 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest, FocusNextPane) {
                   return !toast->GetFocusManager()->GetFocusedView();
                 }),
       SendAccelerator(kBrowserViewElementId, next_pane),
-      WaitForState(views::test::kCurrentWidgetFocus,
-                   [&]() { return toast_widget->GetNativeView(); }),
+      WaitForState(views::test::kCurrentWidgetFocus, std::ref(toast_widget)),
       CheckView(toasts::ToastView::kToastViewId, [](toasts::ToastView* toast) {
         return toast->GetFocusManager()->GetFocusedView() ==
                toast->action_button_for_testing();
@@ -242,7 +240,6 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest, ReverseFocusTraversal) {
   ASSERT_TRUE(BrowserView::GetBrowserViewForBrowser(browser())->GetAccelerator(
       IDC_FOCUS_NEXT_PANE, &next_pane));
   RunTestSequence(
-      ObserveState(views::test::kCurrentWidgetFocus),
       ShowToast(ToastParams(ToastId::kAddedToReadingList)),
       WaitForShow(toasts::ToastView::kToastViewId),
       ActivateSurface(toasts::ToastView::kToastViewId),
@@ -258,8 +255,8 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest, ReverseFocusTraversal) {
       CheckView(kToolbarAppMenuButtonElementId,
                 [](AppMenuButton* button) { return button->HasFocus(); })
 #else
-        CheckView(kBookmarkStarViewElementId,
-                [](StarView* star_view) { return star_view->HasFocus(); })
+      CheckView(kBookmarkStarViewElementId,
+                [](views::View* star_view) { return star_view->HasFocus(); })
 #endif
   );
 }
@@ -269,7 +266,6 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest, ForwardFocusTraversal) {
   ASSERT_TRUE(BrowserView::GetBrowserViewForBrowser(browser())->GetAccelerator(
       IDC_FOCUS_NEXT_PANE, &next_pane));
   RunTestSequence(
-      ObserveState(views::test::kCurrentWidgetFocus),
       ShowToast(ToastParams(ToastId::kAddedToReadingList)),
       WaitForShow(toasts::ToastView::kToastViewId),
       ActivateSurface(toasts::ToastView::kToastViewId),
@@ -287,7 +283,7 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest, ForwardFocusTraversal) {
                   return !toast->close_button_for_testing()->HasFocus();
                 }),
       CheckView(kBrowserViewElementId, [](BrowserView* browser_view) {
-        return browser_view->GetContentsWebView()->HasFocus();
+        return browser_view->GetActiveContentsWebView()->HasFocus();
       }));
 }
 
@@ -363,7 +359,7 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
 IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
                        MAYBE_ToastDoesNotCloseWhileMenuIsOpen) {
 #if BUILDFLAG(IS_OZONE)
-  if (ui::OzonePlatform::GetPlatformNameForTest() == "wayland") {
+  if (ui::OzonePlatform::RunningOnWaylandForTest()) {
     GTEST_SKIP() << "Flaky in Wayland due to way events are routed and bounds "
                     "are reported";
   }
@@ -382,58 +378,6 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
                   ClickMouse(), WaitForHide(toasts::ToastView::kToastViewId));
 }
 
-// Tests that clicking the menu button twice closes the menu, but not the toast.
-IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest, TwoClicksOnMenuButton) {
-#if BUILDFLAG(IS_OZONE)
-  if (ui::OzonePlatform::GetPlatformNameForTest() == "wayland") {
-    GTEST_SKIP() << "Flaky in Wayland due to way events are routed and bounds "
-                    "are reported";
-  }
-#endif
-  RunTestSequence(
-      ShowToast(ToastParams(ToastId::kLinkCopied)),
-      WaitForShow(toasts::ToastView::kToastViewId),
-      EnsurePresent(toasts::ToastView::kToastMenuButton),
-      PressButton(toasts::ToastView::kToastMenuButton),
-      WaitForShow(ToastDismissMenuModel::kToastDontShowAgainMenuItem),
-      CheckViewProperty(toasts::ToastView::kToastMenuButton,
-                        &views::Button::GetState,
-                        views::Button::ButtonState::STATE_PRESSED),
-      MoveMouseTo(toasts::ToastView::kToastMenuButton), ClickMouse(),
-      WaitForHide(ToastDismissMenuModel::kToastDontShowAgainMenuItem),
-      CheckViewProperty(toasts::ToastView::kToastMenuButton,
-                        &views::Button::GetState,
-                        testing::Ne(views::Button::ButtonState::STATE_PRESSED)),
-      EnsurePresent(toasts::ToastView::kToastMenuButton));
-}
-
-IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
-                       DismissingToastPermanently) {
-  RunTestSequence(
-      ShowToast(ToastParams(ToastId::kLinkCopied)),
-      WaitForShow(toasts::ToastView::kToastViewId),
-      EnsurePresent(toasts::ToastView::kToastMenuButton),
-      PressButton(toasts::ToastView::kToastMenuButton),
-      WaitForShow(ToastDismissMenuModel::kToastDontShowAgainMenuItem),
-      SelectMenuItem(ToastDismissMenuModel::kToastDontShowAgainMenuItem),
-      WaitForHide(toasts::ToastView::kToastViewId),
-      ShowToast(ToastParams(ToastId::kLinkCopied)),
-      EnsureNotPresent(toasts::ToastView::kToastViewId));
-}
-
-IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
-                       DismissingToastTemporarily) {
-  RunTestSequence(ShowToast(ToastParams(ToastId::kLinkCopied)),
-                  WaitForShow(toasts::ToastView::kToastViewId),
-                  EnsurePresent(toasts::ToastView::kToastMenuButton),
-                  PressButton(toasts::ToastView::kToastMenuButton),
-                  WaitForShow(ToastDismissMenuModel::kToastDismissMenuItem),
-                  SelectMenuItem(ToastDismissMenuModel::kToastDismissMenuItem),
-                  WaitForHide(toasts::ToastView::kToastViewId),
-                  ShowToast(ToastParams(ToastId::kLinkCopied)),
-                  WaitForShow(toasts::ToastView::kToastViewId));
-}
-
 IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
                        ToastReactToOmniboxFocus) {
   LocationBar* const location_bar = browser()->window()->GetLocationBar();
@@ -441,7 +385,7 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
   OmniboxView* const omnibox_view = location_bar->GetOmniboxView();
   ASSERT_TRUE(omnibox_view);
   browser()->window()->SetFocusToLocationBar(true);
-  ASSERT_FALSE(omnibox_view->model()->PopupIsOpen());
+  ASSERT_FALSE(location_bar->GetOmniboxController()->IsPopupOpen());
 
   // Even though the omnibox is focused, the toast should still show because
   // the omnibox doesn't have a popup and the user isn't interacting with the
@@ -464,8 +408,14 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
   EXPECT_FALSE(toast_controller->GetToastWidgetForTesting()->IsVisible());
 }
 
+// TODO(crbug.com/427355902): Flaky on Linux.
+#if BUILDFLAG(IS_LINUX)
+#define MAYBE_HidesWhenOmniboxPopupShows DISABLED_HidesWhenOmniboxPopupShows
+#else
+#define MAYBE_HidesWhenOmniboxPopupShows HidesWhenOmniboxPopupShows
+#endif
 IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
-                       HidesWhenOmniboxPopupShows) {
+                       MAYBE_HidesWhenOmniboxPopupShows) {
   // Even though the omnibox is focused, the toast should still show because
   // the omnibox doesn't have a popup and the user isn't interacting with the
   // omnibox.
@@ -480,12 +430,12 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
   ASSERT_TRUE(location_bar);
   OmniboxView* const omnibox_view = location_bar->GetOmniboxView();
   ASSERT_TRUE(omnibox_view);
-  ASSERT_FALSE(omnibox_view->model()->PopupIsOpen());
+  ASSERT_FALSE(location_bar->GetOmniboxController()->IsPopupOpen());
   omnibox_view->OnBeforePossibleChange();
   omnibox_view->SetUserText(u"hello world");
   omnibox_view->OnAfterPossibleChange(true);
 
-  ASSERT_TRUE(omnibox_view->model()->PopupIsOpen());
+  ASSERT_TRUE(location_bar->GetOmniboxController()->IsPopupOpen());
 
   // The toast widget should no longer be visible because there is a popup.
   EXPECT_TRUE(toast_controller->IsShowingToast());
@@ -493,7 +443,7 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
 
   // Toast widget is visible again after the omnibox is no longer focused.
   RemoveOmniboxFocus();
-  ASSERT_FALSE(omnibox_view->model()->PopupIsOpen());
+  ASSERT_FALSE(location_bar->GetOmniboxController()->IsPopupOpen());
   EXPECT_TRUE(toast_controller->IsShowingToast());
   EXPECT_TRUE(toast_controller->GetToastWidgetForTesting()->IsVisible());
 }
@@ -565,7 +515,10 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
                        ToastRendersOverWebContents) {
 #if BUILDFLAG(IS_MAC)
   FullscreenController* const fullscreen_controller =
-      browser()->exclusive_access_manager()->fullscreen_controller();
+      browser()
+          ->GetFeatures()
+          .exclusive_access_manager()
+          ->fullscreen_controller();
   fullscreen_controller->set_is_tab_fullscreen_for_testing(true);
 #else
   ui_test_utils::FullscreenWaiter waiter(browser(), {.tab_fullscreen = true});
@@ -583,7 +536,7 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
       toast_controller->GetToastViewForTesting()->GetBoundsInScreen();
   const gfx::Rect web_view_bounds =
       BrowserView::GetBrowserViewForBrowser(browser())
-          ->GetContentsWebView()
+          ->GetActiveContentsWebView()
           ->GetBoundsInScreen();
   EXPECT_TRUE(web_view_bounds.Contains(toast_bounds));
 }
@@ -610,4 +563,26 @@ IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
     EXPECT_TRUE(
         toast_controller->MaybeShowToast(ToastParams(ToastId::kLinkCopied)));
   }
+}
+
+IN_PROC_BROWSER_TEST_F(ToastControllerInteractiveTest,
+                       ShowPinnedTabToastOnTabCloseViaKeyboardShortcut) {
+  ui::Accelerator close_tab_accelerator;
+  ASSERT_TRUE(BrowserView::GetBrowserViewForBrowser(browser())->GetAccelerator(
+      IDC_CLOSE_TAB, &close_tab_accelerator));
+
+  RunTestSequence(
+      // Add a pinned tab.
+      InstrumentTab(kFirstTab), WaitForShow(kFirstTab),
+      AddInstrumentedTab(kSecondTab, GetURL()),
+      SelectTab(kTabStripElementId, 0),
+      Do([&]() { browser()->tab_strip_model()->SetTabPinned(0, true); }),
+      // Expect that closing the tab with an accelerator will show a toast.
+      SendAccelerator(kBrowserViewElementId, close_tab_accelerator),
+      WaitForShow(toasts::ToastView::kToastViewId),
+      CheckResult([&]() { return browser()->tab_strip_model()->count(); }, 2),
+      // Expect that we can close the tab by pressing the accelerator again.
+      SendAccelerator(kBrowserViewElementId, close_tab_accelerator),
+      WaitForHide(toasts::ToastView::kToastViewId),
+      CheckResult([&]() { return browser()->tab_strip_model()->count(); }, 1));
 }

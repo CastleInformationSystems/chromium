@@ -9,7 +9,9 @@
 #include <ostream>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_switches.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/string_util.h"
 #include "base/test/bind.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/ash/account_manager/account_apps_availability.h"
@@ -24,7 +26,6 @@
 #include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "components/account_manager_core/account_manager_facade.h"
 #include "components/account_manager_core/chromeos/account_manager.h"
-#include "components/account_manager_core/chromeos/account_manager_facade_factory.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
@@ -144,13 +145,18 @@ class AccountManagerUIHandlerTest
   AccountManagerUIHandlerTest& operator=(const AccountManagerUIHandlerTest&) =
       delete;
 
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    command_line->AppendSwitch(switches::kLoginManager);
+  }
+
   void SetUpOnMainThread() override {
     ash::ProfileHelper::SetProfileToUserForTestingEnabled(true);
     // Split the setup so it can be called from the inherited classes.
     SetUpEnvironment();
 
     auto* account_manager_facade =
-        ::GetAccountManagerFacade(profile_->GetPath().value());
+        AccountManagerFactory::Get()->GetAccountManagerFacade(
+            profile_->GetPath().value());
     account_apps_availability_ =
         AccountAppsAvailabilityFactory::GetForProfile(profile());
 
@@ -179,7 +185,7 @@ class AccountManagerUIHandlerTest
         GetDeviceAccountInfo().email, GaiaId(GetDeviceAccountInfo().id));
     const user_manager::User* user;
     {
-      user_manager::TestHelper test_helper(*user_manager::UserManager::Get());
+      user_manager::TestHelper test_helper(user_manager::UserManager::Get());
       if (GetDeviceAccountInfo().user_type == user_manager::UserType::kChild) {
         user = test_helper.AddChildUser(account_id);
       } else {
@@ -262,7 +268,7 @@ IN_PROC_BROWSER_TEST_P(AccountManagerUIHandlerTest,
   ASSERT_EQ(1UL, account_manager_accounts.size());
 
   // Call "getAccounts".
-  base::Value::List args;
+  base::ListValue args;
   args.Append(kHandleFunctionName);
   web_ui()->HandleReceivedMessage(kGetAccountsMessage, args);
 
@@ -275,11 +281,11 @@ IN_PROC_BROWSER_TEST_P(AccountManagerUIHandlerTest,
   ASSERT_TRUE(call_data.arg2()->GetBool());
 
   // Get results from JS callback.
-  const base::Value::List& result = call_data.arg3()->GetList();
+  const base::ListValue& result = call_data.arg3()->GetList();
   ASSERT_EQ(account_manager_accounts.size(), result.size());
 
   // Check first (device) account.
-  const base::Value::Dict& device_account = result[0].GetDict();
+  const base::DictValue& device_account = result[0].GetDict();
   EXPECT_TRUE(device_account.FindBool("isDeviceAccount").value());
   EXPECT_TRUE(device_account.FindBool("isSignedIn").value());
   EXPECT_FALSE(device_account.FindBool("unmigrated").value());
@@ -312,7 +318,7 @@ IN_PROC_BROWSER_TEST_P(AccountManagerUIHandlerTest,
   base::RunLoop().RunUntilIdle();
 
   // Call "getAccounts".
-  base::Value::List args;
+  base::ListValue args;
   args.Append(kHandleFunctionName);
   web_ui()->HandleReceivedMessage(kGetAccountsMessage, args);
 
@@ -325,11 +331,11 @@ IN_PROC_BROWSER_TEST_P(AccountManagerUIHandlerTest,
   ASSERT_TRUE(call_data.arg2()->GetBool());
 
   // Get results from JS callback.
-  const base::Value::List& result = call_data.arg3()->GetList();
+  const base::ListValue& result = call_data.arg3()->GetList();
   ASSERT_EQ(account_manager_accounts.size(), result.size());
 
   // Check first (device) account.
-  const base::Value::Dict& device_account = result[0].GetDict();
+  const base::DictValue& device_account = result[0].GetDict();
   EXPECT_TRUE(device_account.FindBool("isDeviceAccount").value());
   EXPECT_TRUE(device_account.FindBool("isSignedIn").value());
   EXPECT_FALSE(device_account.FindBool("unmigrated").value());
@@ -351,7 +357,7 @@ IN_PROC_BROWSER_TEST_P(AccountManagerUIHandlerTest,
 
   // Check secondary accounts.
   for (const base::Value& account_value : result) {
-    const base::Value::Dict& account = account_value.GetDict();
+    const base::DictValue& account = account_value.GetDict();
     if (ValueOrEmpty(account.FindString("id")) == GetDeviceAccountInfo().id) {
       continue;
     }
@@ -377,11 +383,11 @@ IN_PROC_BROWSER_TEST_P(AccountManagerUIHandlerTest,
         identity_manager()->FindExtendedAccountInfoByGaiaId(
             GaiaId(expected_account.key.id()));
     EXPECT_FALSE(expected_account_info.IsEmpty());
-    EXPECT_EQ(expected_account_info.full_name,
+    EXPECT_EQ(expected_account_info.GetFullName().value_or(""),
               ValueOrEmpty(account.FindString("fullName")));
     EXPECT_EQ(
         !identity_manager()->HasAccountWithRefreshTokenInPersistentErrorState(
-            expected_account_info.account_id),
+            expected_account_info.GetAccountId()),
         account.FindBool("isSignedIn").value());
   }
 }
@@ -400,7 +406,8 @@ class AccountManagerUIHandlerTestWithManagedArcAccountRestriction
     SetUpEnvironment();
 
     auto* account_manager_facade =
-        ::GetAccountManagerFacade(profile()->GetPath().value());
+        AccountManagerFactory::Get()->GetAccountManagerFacade(
+            profile()->GetPath().value());
 
     account_apps_availability_ =
         AccountAppsAvailabilityFactory::GetForProfile(profile());
@@ -439,7 +446,7 @@ class AccountManagerUIHandlerTestWithManagedArcAccountRestriction
   }
 
   std::optional<const base::Value> FindAccountDictByEmail(
-      const base::Value::List& accounts,
+      const base::ListValue& accounts,
       const std::string& email) {
     for (const base::Value& account : accounts) {
       if (ValueOrEmpty(account.GetDict().FindString("email")) == email) {
@@ -483,7 +490,7 @@ IN_PROC_BROWSER_TEST_P(
                                                           false);
 
   // Call "getAccounts".
-  base::Value::List args;
+  base::ListValue args;
   args.Append(kHandleFunctionName);
   web_ui()->HandleReceivedMessage(kGetAccountsMessage, args);
 
@@ -496,11 +503,11 @@ IN_PROC_BROWSER_TEST_P(
   ASSERT_TRUE(call_data.arg2()->GetBool());
 
   // Get results from JS callback.
-  const base::Value::List& result = call_data.arg3()->GetList();
+  const base::ListValue& result = call_data.arg3()->GetList();
   ASSERT_EQ(account_manager_accounts.size(), result.size());
 
   // The value for the device account should be always `true`.
-  const base::Value::Dict& device_account = result[0].GetDict();
+  const base::DictValue& device_account = result[0].GetDict();
   EXPECT_TRUE(device_account.FindBool("isAvailableInArc").value());
 
   // Check secondary accounts.

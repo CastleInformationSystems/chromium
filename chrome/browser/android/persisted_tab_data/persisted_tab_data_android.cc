@@ -6,6 +6,7 @@
 
 #include "base/check_deref.h"
 #include "base/no_destructor.h"
+#include "base/strings/stringprintf.h"
 #include "chrome/browser/android/persisted_tab_data/persisted_tab_data_config_android.h"
 #include "chrome/browser/android/persisted_tab_data/persisted_tab_data_storage_android.h"
 #include "chrome/browser/android/tab_android.h"
@@ -142,7 +143,7 @@ void PersistedTabDataAndroid::From(base::WeakPtr<TabAndroid> tab_android,
                 persisted_tab_data_android->RunCallbackOnUIThread(
                     tab_android.get(), user_data_key);
               },
-              tab_android->GetWeakPtr(), std::move(supplier_callback),
+              tab_android->GetTabAndroidWeakPtr(), std::move(supplier_callback),
               user_data_key));
 }
 
@@ -259,11 +260,18 @@ PersistedTabDataAndroid::GetDeferredRequests() {
 
 bool PersistedTabDataAndroid::deferred_startup_complete_ = false;
 
+// Forward declarations
+static void JNI_PersistedTabData_OnTabClose(
+    JNIEnv* env,
+    const base::android::JavaRef<jobject>& j_tab);
+
+static void JNI_PersistedTabData_OnDeferredStartup(JNIEnv* env);
+
 class PersistedTabDataAndroidHelper {
  private:
   friend void ::JNI_PersistedTabData_OnTabClose(
       JNIEnv* env,
-      const base::android::JavaParamRef<jobject>& j_tab);
+      const base::android::JavaRef<jobject>& j_tab);
   friend void ::JNI_PersistedTabData_OnDeferredStartup(JNIEnv* env);
 
   static void OnTabClose(TabAndroid* tab_android) {
@@ -277,7 +285,7 @@ class PersistedTabDataAndroidHelper {
 
 static void JNI_PersistedTabData_OnTabClose(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_tab) {
+    const base::android::JavaRef<jobject>& j_tab) {
   TabAndroid* tab_android = TabAndroid::GetNativeTab(env, j_tab);
   PersistedTabDataAndroidHelper::OnTabClose(tab_android);
 }
@@ -287,3 +295,5 @@ static void JNI_PersistedTabData_OnDeferredStartup(JNIEnv* env) {
 }
 
 TAB_ANDROID_USER_DATA_KEY_IMPL(PersistedTabDataAndroid)
+
+DEFINE_JNI(PersistedTabData)

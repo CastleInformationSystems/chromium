@@ -1,4 +1,4 @@
-// Copyright 2024 The Chromium Authors
+// Copyright 2026 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
@@ -6,16 +6,8 @@
 
 namespace storage {
 
-BASE_FEATURE(kCoalesceStorageAreaCommits,
-             "CoalesceStorageAreaCommits",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kDomStorageSqlite, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kDeleteOrphanLocalStorageOnStartup,
-             "DeleteOrphanLocalStorageOnStartup",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kDeleteStaleLocalStorageOnStartup,
-             "DeleteStaleLocalStorageOnStartup",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kDomStorageSqliteInMemory, base::FEATURE_DISABLED_BY_DEFAULT);
 
 }  // namespace storage

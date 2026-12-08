@@ -14,7 +14,7 @@
 #include "base/run_loop.h"
 #include "base/task/current_thread.h"
 #include "build/build_config.h"
-#include "chrome/browser/ui/browser_dialogs.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/simple_message_box.h"
 #include "chrome/browser/ui/simple_message_box_internal.h"
 #include "chrome/grit/generated_resources.h"
@@ -26,7 +26,7 @@
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/display/screen.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/controls/message_box_view.h"
 #include "ui/views/views_delegate.h"
 #include "ui/views/widget/widget.h"
@@ -48,6 +48,8 @@
 
 namespace {
 
+static bool g_message_box_is_showing_sync = false;
+
 #if BUILDFLAG(IS_WIN)
 UINT GetMessageBoxFlagsFromType(chrome::MessageBoxType type) {
   UINT flags = MB_SETFOREGROUND;
@@ -68,7 +70,6 @@ chrome::MessageBoxResult ShowSync(gfx::NativeWindow parent,
                                   std::u16string_view yes_text,
                                   std::u16string_view no_text,
                                   std::u16string_view checkbox_text) {
-  static bool g_message_box_is_showing_sync = false;
   // To avoid showing another MessageBoxDialog when one is already pending.
   // Otherwise, this might lead to a stack overflow due to infinite runloops.
   if (g_message_box_is_showing_sync) {
@@ -91,9 +92,16 @@ chrome::MessageBoxResult ShowSync(gfx::NativeWindow parent,
   return result;
 }
 
-bool CanUseNativeMessageBox() {
+bool CanUseNativeMessageBox(bool has_checkbox) {
   // Only Windows and macOS have native message box.
-  return BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN);
+#if BUILDFLAG(IS_MAC)
+  return true;
+#elif BUILDFLAG(IS_WIN)
+  // Windows message box cannot display checkbox.
+  return !has_checkbox;
+#else
+  return false;
+#endif
 }
 
 bool CanUseViewsMessageBox() {
@@ -114,7 +122,7 @@ bool CanUseViewsMessageBox() {
   }
 
   // aura::WindowTreeHost observes display::Screen for device scale change.
-  if (!display::Screen::GetScreen()) {
+  if (!display::Screen::Get()) {
     return false;
   }
 
@@ -129,11 +137,9 @@ void ShowNativeMessageBox(gfx::NativeWindow parent,
                           std::u16string_view no_text,
                           std::u16string_view checkbox_text,
                           MessageBoxDialog::MessageBoxResultCallback callback) {
-  CHECK(CanUseNativeMessageBox());
+  const bool has_checkbox = !checkbox_text.empty();
+  CHECK(CanUseNativeMessageBox(has_checkbox));
 #if BUILDFLAG(IS_WIN)
-  LOG_IF(ERROR, !checkbox_text.empty())
-      << "Dialog checkbox won't be shown, checkbox text: " << checkbox_text;
-
   int result = ui::MessageBox(views::HWNDForNativeWindow(parent),
                               base::AsWString(message), base::AsWString(title),
                               GetMessageBoxFlagsFromType(type));
@@ -177,17 +183,19 @@ chrome::MessageBoxResult MessageBoxDialog::Show(
     return chrome::MESSAGE_BOX_RESULT_DEFERRED;
   }
 
+  const bool has_checkbox = !checkbox_text.empty();
   // Use a native message box if views is not available or no parent is given.
   // This typically is used during browser startup and shutdown when there is
   // no browser window to be used as a parent window.
-  if (CanUseNativeMessageBox() && (!CanUseViewsMessageBox() || !parent)) {
+  if (CanUseNativeMessageBox(has_checkbox) &&
+      (!CanUseViewsMessageBox() || !parent)) {
     ShowNativeMessageBox(parent, title, message, type, yes_text, no_text,
                          checkbox_text, std::move(callback));
     return chrome::MESSAGE_BOX_RESULT_DEFERRED;
   }
 
   if (!CanUseViewsMessageBox()) {
-    CHECK(!CanUseNativeMessageBox());
+    CHECK(!CanUseNativeMessageBox(has_checkbox));
     LOG(ERROR) << "Unable to show message box: " << title << " - " << message;
     std::move(callback).Run(chrome::MESSAGE_BOX_RESULT_NO);
     return chrome::MESSAGE_BOX_RESULT_DEFERRED;
@@ -195,6 +203,8 @@ chrome::MessageBoxResult MessageBoxDialog::Show(
 
   MessageBoxDialog* dialog = new MessageBoxDialog(
       title, message, type, yes_text, no_text, checkbox_text);
+  // Auto‑dismiss only for synchronous boxes.
+  dialog->set_close_on_deactivate(g_message_box_is_showing_sync);
 
   // System modals have no parent and are only supported on ChromeOS Ash.
   const bool is_modal = parent || BUILDFLAG(IS_CHROMEOS);
@@ -204,8 +214,8 @@ chrome::MessageBoxResult MessageBoxDialog::Show(
                                 : ui::mojom::ModalType::kSystem);
     widget = constrained_window::CreateBrowserModalDialogViews(dialog, parent);
   } else {
-    widget =
-        views::DialogDelegate::CreateDialogWidget(dialog, nullptr, nullptr);
+    widget = views::DialogDelegate::CreateDialogWidget(
+        dialog, gfx::NativeWindow(), gfx::NativeView());
     // Move the dialog's widget on top so other windows do not obscure it.
     widget->SetZOrderLevel(ui::ZOrderLevel::kFloatingWindow);
   }
@@ -245,7 +255,7 @@ void MessageBoxDialog::OnWidgetActivationChanged(views::Widget* widget,
   }
 #endif
 
-  if (!active) {
+  if (!active && close_on_deactivate_) {
     GetWidget()->Close();
   }
 }
@@ -284,7 +294,7 @@ MessageBoxDialog::MessageBoxDialog(std::u16string_view title,
   SetCloseCallback(base::BindOnce(&MessageBoxDialog::Done,
                                   base::Unretained(this),
                                   chrome::MESSAGE_BOX_RESULT_NO));
-  SetOwnedByWidget(true);
+  SetOwnedByWidget(OwnedByWidgetPassKey());
 
   std::u16string ok_text(yes_text);
   if (ok_text.empty()) {
@@ -334,15 +344,29 @@ const views::Widget* MessageBoxDialog::GetWidget() const {
 
 namespace chrome {
 
-MessageBoxResult ShowWarningMessageBox(gfx::NativeWindow parent,
-                                       const std::u16string& title,
-                                       const std::u16string& message) {
-  return MessageBoxDialog::Show(
+void ShowWarningMessageBoxAsync(
+    gfx::NativeWindow parent,
+    const std::u16string& title,
+    const std::u16string& message,
+    base::OnceCallback<void(MessageBoxResult)> callback) {
+  MessageBoxDialog::Show(
       parent, title, message, chrome::MESSAGE_BOX_TYPE_WARNING,
-      std::u16string(), std::u16string(), std::u16string());
+      /*yes_text=*/std::u16string(),
+      /*no_text=*/std::u16string(),
+      /*checkbox_text=*/std::u16string(), std::move(callback));
 }
 
-void ShowWarningMessageBoxWithCheckbox(
+MessageBoxResult ShowWarningMessageBoxSync(gfx::NativeWindow parent,
+                                           const std::u16string& title,
+                                           const std::u16string& message) {
+  return MessageBoxDialog::Show(parent, title, message,
+                                chrome::MESSAGE_BOX_TYPE_WARNING,
+                                /*yes_text=*/std::u16string(),
+                                /*no_text=*/std::u16string(),
+                                /*checkbox_text=*/std::u16string());
+}
+
+void ShowWarningMessageBoxWithCheckboxAsync(
     gfx::NativeWindow parent,
     const std::u16string& title,
     const std::u16string& message,
@@ -368,7 +392,7 @@ MessageBoxResult ShowQuestionMessageBoxSync(gfx::NativeWindow parent,
       std::u16string(), std::u16string(), std::u16string());
 }
 
-void ShowQuestionMessageBox(
+void ShowQuestionMessageBoxAsync(
     gfx::NativeWindow parent,
     const std::u16string& title,
     const std::u16string& message,
@@ -379,11 +403,12 @@ void ShowQuestionMessageBox(
                          std::move(callback));
 }
 
-MessageBoxResult ShowMessageBoxWithButtonText(gfx::NativeWindow parent,
-                                              const std::u16string& title,
-                                              const std::u16string& message,
-                                              const std::u16string& yes_text,
-                                              const std::u16string& no_text) {
+MessageBoxResult ShowMessageBoxWithButtonTextSync(
+    gfx::NativeWindow parent,
+    const std::u16string& title,
+    const std::u16string& message,
+    const std::u16string& yes_text,
+    const std::u16string& no_text) {
   return MessageBoxDialog::Show(parent, title, message,
                                 chrome::MESSAGE_BOX_TYPE_QUESTION, yes_text,
                                 no_text, std::u16string());

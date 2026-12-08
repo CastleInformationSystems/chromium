@@ -5,25 +5,22 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_BUBBLE_ANCHOR_UTIL_VIEWS_H_
 #define CHROME_BROWSER_UI_VIEWS_BUBBLE_ANCHOR_UTIL_VIEWS_H_
 
-#include "base/memory/raw_ptr.h"
+#include <optional>
+
 #include "chrome/browser/ui/bubble_anchor_util.h"
 #include "ui/views/bubble/bubble_border.h"
-
-namespace views {
-class Button;
-class View;
-}  // namespace views
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
 
 class Browser;
 
 namespace bubble_anchor_util {
 
 struct AnchorConfiguration {
-  // The bubble anchor view.
-  raw_ptr<views::View, DanglingUntriaged> anchor_view = nullptr;
+  // The bubble anchor.
+  views::BubbleAnchor anchor = nullptr;
 
-  // The view to be highlighted, or null if it should not be used.
-  raw_ptr<views::Button, DanglingUntriaged> highlighted_button = nullptr;
+  // The element to be highlighted, or nullopt if it should not be used.
+  std::optional<ui::ElementIdentifier> highlighted_element;
 
   // The arrow position for the bubble.
   views::BubbleBorder::Arrow bubble_arrow = views::BubbleBorder::TOP_LEFT;
@@ -42,6 +39,9 @@ AnchorConfiguration GetPermissionPromptBubbleAnchorConfiguration(
 // Returns the anchor configuration for bubbles that are aligned to the app menu
 // button.
 AnchorConfiguration GetAppMenuAnchorConfiguration(Browser* browser);
+
+// Returns true if the given anchor can be used as a highlight.
+bool IsHighlightable(views::BubbleAnchor anchor);
 
 }  // namespace bubble_anchor_util
 

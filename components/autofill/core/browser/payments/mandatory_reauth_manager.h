@@ -5,6 +5,8 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_PAYMENTS_MANDATORY_REAUTH_MANAGER_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_PAYMENTS_MANDATORY_REAUTH_MANAGER_H_
 
+#include <variant>
+
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/data_model/payments/iban.h"
 #include "components/autofill/core/browser/form_import/form_data_importer.h"
@@ -49,7 +51,7 @@ class MandatoryReauthManager {
   virtual ~MandatoryReauthManager();
 
   static NonInteractivePaymentMethodType GetNonInteractivePaymentMethodType(
-      absl::variant<CreditCard::RecordType, Iban::RecordType> record_type);
+      std::variant<CreditCard::RecordType, Iban::RecordType> record_type);
 
   // Helper method to get all NonInteractivePaymentMethodType for testing
   // purpose.
@@ -88,12 +90,6 @@ class MandatoryReauthManager {
   virtual void StartDeviceAuthentication(
       NonInteractivePaymentMethodType non_interactive_payment_method_type,
       base::OnceCallback<void(bool)> authentication_complete_callback);
-
-  // This method is triggered once an authentication flow is completed. It will
-  // reset `device_authenticator_` before triggering `callback` with `success`.
-  void OnAuthenticationCompleted(
-      device_reauth::DeviceAuthenticator::AuthenticateCallback callback,
-      bool success);
 
   // Returns true if the user conditions denote that we should offer opt-in for
   // this user, false otherwise.

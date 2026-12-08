@@ -7,13 +7,18 @@ package org.chromium.base;
 import static android.content.Context.UI_MODE_SERVICE;
 
 import android.app.UiModeManager;
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.FeatureInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Build.VERSION_CODES;
+import android.os.Process;
+import android.provider.Settings;
+import android.util.DisplayMetrics;
 
 import androidx.annotation.GuardedBy;
 
@@ -24,42 +29,38 @@ import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.BuildConfig;
+import org.chromium.build.NativeLibraries;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 
-/** DeviceInfo is a utility class to access the device-related information. */
+/**
+ * Caches device info during app start-up. For values that might change during the lifetime of the
+ * app, refer to @see org.chromium.ui.base.DeviceFormFactor.java
+ */
 @JNINamespace("base::android::device_info")
 @NullMarked
 public final class DeviceInfo {
     private static final String TAG = "DeviceInfo";
 
     private static @Nullable String sGmsVersionCodeForTesting;
+    private static @Nullable Boolean sIsAutomotiveForTesting;
     private static boolean sInitialized;
+    private static @Nullable Boolean sIsXrForTesting;
+    private static @Nullable Boolean sIsRetailDemoModeForTesting;
+    private static @Nullable Boolean sIsDesktopForTesting;
+    private final IDeviceInfo mIDeviceInfo;
+    private @Nullable Boolean mIsRetailDemoMode;
+    private @Nullable ApplicationInfo mGmsAppInfo;
 
-    /** The versionCode of Play Services. Can be overridden in tests. */
-    private String mGmsVersionCode;
-
-    /** Whether we're running on Android TV or not */
-    private final boolean mIsTv;
-
-    /** Whether we're running on an Android Automotive OS device or not. */
-    private final boolean mIsAutomotive;
-
-    /** Whether we're running on an Android Foldable OS device or not. */
-    private final boolean mIsFoldable;
-
-    /** Whether we're running on an Android Desktop OS device or not. */
-    private final boolean mIsDesktop;
-
-    /**
-     * version of the FEATURE_VULKAN_DEQP_LEVEL, if available. Queried only on Android T or above
-     */
-    private final int mVulkanDeqpLevel;
+    // This is the minimum width in DP that defines a large display device
+    public static final int LARGE_DISPLAY_MIN_SCREEN_WIDTH_600_DP = 600;
 
     @GuardedBy("CREATION_LOCK")
     private static @Nullable DeviceInfo sInstance;
 
     private static final Object CREATION_LOCK = new Object();
+
+    private static boolean sIsNativeLoaded;
 
     // Called by the native code to retrieve field values. There is no easy way to
     // return several fields from Java to native, so instead this calls back into
@@ -68,53 +69,152 @@ public final class DeviceInfo {
     // function.
     @CalledByNative
     private static void nativeReadyForFields() {
+        sendToNative(getInstance().mIDeviceInfo);
+        sIsNativeLoaded = true;
+    }
+
+    public static void sendToNative(IDeviceInfo info) {
         DeviceInfoJni.get()
                 .fillFields(
-                        /* gmsVersionCode= */ getGmsVersionCode(),
-                        /* isTV= */ isTV(),
-                        /* isAutomotive= */ isAutomotive(),
-                        /* isFoldable= */ isFoldable(),
-                        /* isDesktop= */ isDesktop(),
-                        /* vulkanDeqpLevel= */ getVulkanDeqpLevel());
+                        /* gmsVersionCode= */ info.gmsVersionCode,
+                        /* isTV= */ info.isTv,
+                        /* isAutomotive= */ info.isAutomotive,
+                        /* isFoldable= */ info.isFoldable,
+                        /* isDesktop= */ info.isDesktop,
+                        /* vulkanDeqpLevel= */ info.vulkanDeqpLevel,
+                        /* isXr= */ (sIsXrForTesting != null) ? sIsXrForTesting : info.isXr,
+                        /* wasLaunchedOnLargeDisplay= */ info.wasLaunchedOnLargeDisplay);
+    }
+
+    public static IDeviceInfo getAidlInfo() {
+        return getInstance().mIDeviceInfo;
     }
 
     public static String getGmsVersionCode() {
-        return sGmsVersionCodeForTesting == null
-                ? getInstance().mGmsVersionCode
-                : sGmsVersionCodeForTesting;
+        return getInstance().mIDeviceInfo.gmsVersionCode;
+    }
+
+    public static @Nullable ApplicationInfo getGmsAppInfo() {
+        return getInstance().mGmsAppInfo;
     }
 
     @CalledByNativeForTesting
     public static void setGmsVersionCodeForTest(@JniType("std::string") String gmsVersionCode) {
         sGmsVersionCodeForTesting = gmsVersionCode;
+        // Every time we call getInstance in a test we reconstruct the mIDeviceInfo object, so we
+        // don't need to set mIDeviceInfo's copy here as it'll just get reconstructed.
+        ResettersForTesting.register(() -> sGmsVersionCodeForTesting = null);
+        if (sIsNativeLoaded) {
+            sendToNative(getInstance().mIDeviceInfo);
+        }
+    }
+
+    public static void setIsAutomotiveForTesting(boolean isAutomotive) {
+        sIsAutomotiveForTesting = isAutomotive;
+        ResettersForTesting.register(() -> sIsAutomotiveForTesting = null);
+        if (sIsNativeLoaded) {
+            sendToNative(getInstance().mIDeviceInfo);
+        }
     }
 
     public static boolean isTV() {
-        return getInstance().mIsTv;
+        return getInstance().mIDeviceInfo.isTv;
     }
 
     public static boolean isAutomotive() {
-        return getInstance().mIsAutomotive;
+        return getInstance().mIDeviceInfo.isAutomotive;
     }
 
+    /**
+     * Checks whether the current device is a foldable device.
+     *
+     * <p><b>Limitation:</b> This implementation relies entirely on the presence of the {@code
+     * PackageManager.FEATURE_SENSOR_HINGE_ANGLE} system feature to identify foldables. Because this
+     * feature was officially introduced in Android 11 (API level 30), early foldable devices that
+     * launched on Android 9 or 10 (such as the original Samsung Galaxy Fold, Z Fold2, and Z Flip)
+     * use proprietary implementations instead of the standard AOSP hinge sensor feature.
+     * Consequently, this method will incorrectly return {@code false} for those specific legacy
+     * devices.
+     *
+     * @return {@code true} if the device is recognized by the OS as having a hinge angle sensor,
+     *     {@code false} otherwise (including on legacy Samsung foldables).
+     */
     public static boolean isFoldable() {
-        return getInstance().mIsFoldable;
+        return getInstance().mIDeviceInfo.isFoldable;
     }
 
     public static boolean isDesktop() {
-        return getInstance().mIsDesktop;
+        return getInstance().mIDeviceInfo.isDesktop;
     }
 
     public static int getVulkanDeqpLevel() {
-        return getInstance().mVulkanDeqpLevel;
+        return getInstance().mIDeviceInfo.vulkanDeqpLevel;
+    }
+
+    public static boolean isXr() {
+        return (sIsXrForTesting != null) ? sIsXrForTesting : getInstance().mIDeviceInfo.isXr;
+    }
+
+    public static boolean isRetailDemoMode() {
+        if (sIsRetailDemoModeForTesting != null) {
+            return sIsRetailDemoModeForTesting;
+        }
+        // Always assume false for tests, unless specifically overridden by a test.
+        if (BuildConfig.IS_FOR_TEST) {
+            return false;
+        }
+        DeviceInfo instance = getInstance();
+        boolean ret;
+        if (instance.mIsRetailDemoMode != null) {
+            ret = instance.mIsRetailDemoMode;
+        } else {
+            ContentResolver resolver = ContextUtils.getApplicationContext().getContentResolver();
+            // Android demo mode (Settings.Global.DEVICE_DEMO_MODE is @hide).
+            ret = Settings.Global.getInt(resolver, "device_demo_mode", 0) != 0;
+            instance.mIsRetailDemoMode = ret;
+        }
+        return ret;
+    }
+
+    @CalledByNative
+    public static String getDeviceName() {
+        return Settings.Global.getString(
+                ContextUtils.getApplicationContext().getContentResolver(), "device_name");
     }
 
     public static boolean isInitializedForTesting() {
         return sInitialized;
     }
 
+    @CalledByNativeForTesting
+    public static void setIsXrForTesting(boolean value) {
+        sIsXrForTesting = value;
+        ResettersForTesting.register(() -> sIsXrForTesting = null);
+        if (sIsNativeLoaded) {
+            sendToNative(getInstance().mIDeviceInfo);
+        }
+    }
+
+    @CalledByNativeForTesting
+    public static void resetIsXrForTesting() {
+        sIsXrForTesting = null;
+    }
+
+    public static void setIsRetailDemoModeForTesting(boolean value) {
+        sIsRetailDemoModeForTesting = value;
+        ResettersForTesting.register(() -> sIsRetailDemoModeForTesting = null);
+    }
+
+    public static void setIsDesktopForTesting(boolean isDesktop) {
+        sIsDesktopForTesting = isDesktop;
+        ResettersForTesting.register(() -> sIsDesktopForTesting = null);
+        if (sIsNativeLoaded) {
+            sendToNative(getInstance().mIDeviceInfo);
+        }
+    }
+
     private static DeviceInfo getInstance() {
-        // Some tests mock out things BuildInfo is based on, so disable caching in tests to ensure
+        // Some tests mock out things DeviceInfo is based on, so disable caching in tests to ensure
         // such mocking is not defeated by caching.
         if (BuildConfig.IS_FOR_TEST) {
             return new DeviceInfo();
@@ -140,19 +240,50 @@ public final class DeviceInfo {
         }
     }
 
+    /**
+     * @return CPU architecture name, see "arch:" in:
+     *     https://chromium.googlesource.com/chromium/src.git/+/master/docs/updater/protocol_3_1.md
+     */
+    public static String getArch() {
+        boolean is64Bit = Process.is64Bit();
+        if (NativeLibraries.sCpuFamily == NativeLibraries.CPU_FAMILY_ARM) {
+            return is64Bit ? "arm64" : "arm";
+        } else if (NativeLibraries.sCpuFamily == NativeLibraries.CPU_FAMILY_X86) {
+            return is64Bit ? "x86_64" : "x86";
+        }
+        return "";
+    }
+
+    /**
+     * @return The device's screen width in density-independent pixels (dp).
+     */
+    private static int getDeviceWidthInDp() {
+        DisplayMetrics displayMetrics =
+                ContextUtils.getApplicationContext().getResources().getDisplayMetrics();
+        return (int) (displayMetrics.widthPixels / displayMetrics.density);
+    }
+
     private DeviceInfo() {
+        mIDeviceInfo = new IDeviceInfo();
         sInitialized = true;
         PackageInfo gmsPackageInfo = PackageUtils.getPackageInfo("com.google.android.gms", 0);
-        mGmsVersionCode =
-                gmsPackageInfo != null
-                        ? String.valueOf(packageVersionCode(gmsPackageInfo))
-                        : "gms versionCode not available.";
+        String gmsVersionCode;
+        if (gmsPackageInfo != null) {
+            mGmsAppInfo = gmsPackageInfo.applicationInfo;
+            gmsVersionCode = String.valueOf(packageVersionCode(gmsPackageInfo));
+        } else {
+            gmsVersionCode = "gms versionCode not available.";
+        }
+        if (sGmsVersionCodeForTesting != null) {
+            gmsVersionCode = sGmsVersionCodeForTesting;
+        }
+        mIDeviceInfo.gmsVersionCode = gmsVersionCode;
 
         Context appContext = ContextUtils.getApplicationContext();
         PackageManager pm = appContext.getPackageManager();
         // See https://developer.android.com/training/tv/start/hardware.html#runtime-check.
         UiModeManager uiModeManager = (UiModeManager) appContext.getSystemService(UI_MODE_SERVICE);
-        mIsTv =
+        mIDeviceInfo.isTv =
                 uiModeManager != null
                         && uiModeManager.getCurrentModeType()
                                 == Configuration.UI_MODE_TYPE_TELEVISION;
@@ -168,14 +299,25 @@ public final class DeviceInfo {
             // should not have such a modification.
             isAutomotive = false;
         }
-        mIsAutomotive = isAutomotive;
+        mIDeviceInfo.isAutomotive = isAutomotive;
+
+        if (sIsAutomotiveForTesting != null) {
+            mIDeviceInfo.isAutomotive = sIsAutomotiveForTesting;
+        }
+
+        mIDeviceInfo.isDesktop =
+                (sIsDesktopForTesting != null)
+                        ? sIsDesktopForTesting
+                        : (BuildConfig.IS_DESKTOP_ANDROID
+                                        && pm.hasSystemFeature(PackageManager.FEATURE_PC))
+                                || CommandLine.getInstance()
+                                        .hasSwitch(BaseSwitches.FORCE_DESKTOP_ANDROID);
 
         // Detect whether device is foldable.
-        mIsFoldable =
-                Build.VERSION.SDK_INT >= VERSION_CODES.R
+        mIDeviceInfo.isFoldable =
+                !mIDeviceInfo.isDesktop
+                        && Build.VERSION.SDK_INT >= VERSION_CODES.R
                         && pm.hasSystemFeature(PackageManager.FEATURE_SENSOR_HINGE_ANGLE);
-
-        mIsDesktop = pm.hasSystemFeature(PackageManager.FEATURE_PC);
 
         int vulkanLevel = 0;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -189,17 +331,24 @@ public final class DeviceInfo {
                 }
             }
         }
-        mVulkanDeqpLevel = vulkanLevel;
+        mIDeviceInfo.vulkanDeqpLevel = vulkanLevel;
+
+        mIDeviceInfo.wasLaunchedOnLargeDisplay =
+                getDeviceWidthInDp() >= LARGE_DISPLAY_MIN_SCREEN_WIDTH_600_DP;
+
+        mIDeviceInfo.isXr = pm.hasSystemFeature("android.software.xr.api.openxr");
     }
 
     @NativeMethods
     interface Natives {
         void fillFields(
-                String gmsVersionCode,
+                @JniType("std::string") String gmsVersionCode,
                 boolean isTV,
                 boolean isAutomotive,
                 boolean isFoldable,
                 boolean isDesktop,
-                int vulkanDeqpLevel);
+                int vulkanDeqpLevel,
+                boolean isXr,
+                boolean wasLaunchedOnLargeDisplay);
     }
 }

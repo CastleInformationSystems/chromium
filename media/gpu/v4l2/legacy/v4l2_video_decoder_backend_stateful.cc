@@ -9,13 +9,13 @@
 
 #include "media/gpu/v4l2/legacy/v4l2_video_decoder_backend_stateful.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <optional>
 #include <tuple>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
@@ -45,8 +45,7 @@ bool IsVp9KSVCStream(VideoCodecProfile profile,
 }
 
 bool IsVp9KSVCSupportedDriver(const std::string& driver_name) {
-  const std::string kVP9KSVCSupportedDrivers[] = {"qcom-venus"};
-  return base::Contains(kVP9KSVCSupportedDrivers, driver_name);
+  return driver_name == "qcom-venus";
 }
 
 std::optional<uint8_t> V4L2PixelFormatToBitDepth(uint32_t v4l2_pixelformat) {
@@ -232,12 +231,12 @@ void V4L2StatefulVideoDecoderBackend::DoDecodeWork() {
   DCHECK(current_decode_request_.has_value());
   DCHECK(current_input_buffer_.has_value());
 
-  const DecoderBuffer* current_buffer = current_decode_request_->buffer.get();
-  DCHECK_LT(current_decode_request_->bytes_used, current_buffer->size());
-  const uint8_t* const data =
-      current_buffer->data() + current_decode_request_->bytes_used;
-  const size_t data_size =
-      current_buffer->size() - current_decode_request_->bytes_used;
+  DCHECK_LT(current_decode_request_->bytes_used,
+            current_decode_request_->buffer.get()->size());
+  auto current_buffer_span = base::span(*current_decode_request_->buffer.get())
+                                 .subspan(current_decode_request_->bytes_used);
+  const uint8_t* const data = current_buffer_span.data();
+  const size_t data_size = current_buffer_span.size();
   size_t bytes_to_copy = 0;
 
   if (!frame_splitter_->AdvanceFrameFragment(data, data_size, &bytes_to_copy)) {
@@ -454,7 +453,7 @@ void V4L2StatefulVideoDecoderBackend::OnOutputBufferDequeued(
         base::TimeDelta::FromTimeSpec(timespec).InMilliseconds();
     // TODO(b/190615065) |flat_timespec| might be repeated with H.264
     // bitstreams, investigate why, and change the if() to DCHECK().
-    if (base::Contains(encoding_timestamps_, flat_timespec)) {
+    if (encoding_timestamps_.contains(flat_timespec)) {
       UMA_HISTOGRAM_TIMES(
           "Media.PlatformVideoDecoding.Decode",
           base::TimeTicks::Now() - encoding_timestamps_[flat_timespec]);
@@ -769,7 +768,7 @@ bool V4L2StatefulVideoDecoderBackend::IsSupportedProfile(
     for (const auto& entry : profiles)
       supported_profiles_.push_back(entry.profile);
   }
-  return base::Contains(supported_profiles_, profile);
+  return std::ranges::contains(supported_profiles_, profile);
 }
 
 bool V4L2StatefulVideoDecoderBackend::StopInputQueueOnResChange() const {

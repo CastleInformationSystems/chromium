@@ -18,6 +18,7 @@
 #include "services/network/public/cpp/http_request_headers_mojom_traits.h"
 #include "services/network/public/cpp/isolation_info_mojom_traits.h"
 #include "services/network/public/cpp/network_ipc_param_traits.h"
+#include "services/network/public/cpp/permissions_policy/permissions_policy_mojom_traits.h"
 #include "services/network/public/cpp/resource_request_body.h"
 #include "services/network/public/cpp/storage_access_api_mojom_traits.h"
 #include "services/network/public/cpp/url_request_param_mojom_traits.h"
@@ -25,6 +26,7 @@
 #include "services/network/public/mojom/data_pipe_getter.mojom.h"
 #include "services/network/public/mojom/device_bound_sessions.mojom.h"
 #include "services/network/public/mojom/devtools_observer.mojom.h"
+#include "services/network/public/mojom/fetch_retry_options.mojom.h"
 #include "services/network/public/mojom/ip_address_space.mojom.h"
 #include "services/network/public/mojom/trust_token_access_observer.mojom.h"
 #include "services/network/public/mojom/trust_tokens.mojom.h"
@@ -35,6 +37,23 @@
 #include "url/mojom/url_gurl_mojom_traits.h"
 
 namespace mojo {
+
+bool StructTraits<network::mojom::EnabledClientHintsDataView,
+                  network::ResourceRequest::TrustedParams::EnabledClientHints>::
+    Read(network::mojom::EnabledClientHintsDataView data,
+         network::ResourceRequest::TrustedParams::EnabledClientHints* out) {
+  if (!data.ReadOrigin(&out->origin)) {
+    return false;
+  }
+  out->is_outermost_main_frame = data.is_outermost_main_frame();
+  if (!data.ReadHints(&out->hints)) {
+    return false;
+  }
+  if (!data.ReadNotAllowedHints(&out->not_allowed_hints)) {
+    return false;
+  }
+  return true;
+}
 
 bool StructTraits<network::mojom::TrustedUrlRequestParamsDataView,
                   network::ResourceRequest::TrustedParams>::
@@ -48,6 +67,9 @@ bool StructTraits<network::mojom::TrustedUrlRequestParamsDataView,
   out->allow_cookies_from_browser = data.allow_cookies_from_browser();
   out->include_request_cookies_with_response =
       data.include_request_cookies_with_response();
+  if (!data.ReadEnabledClientHints(&out->enabled_client_hints)) {
+    return false;
+  }
   out->cookie_observer = data.TakeCookieObserver<
       mojo::PendingRemote<network::mojom::CookieAccessObserver>>();
   out->trust_token_observer = data.TakeTrustTokenObserver<
@@ -65,6 +87,17 @@ bool StructTraits<network::mojom::TrustedUrlRequestParamsDataView,
       mojo::PendingRemote<network::mojom::AcceptCHFrameObserver>>();
   out->shared_dictionary_observer = data.TakeSharedDictionaryObserver<
       mojo::PendingRemote<network::mojom::SharedDictionaryAccessObserver>>();
+  mojo::ScopedDataPipeProducerHandle response_body_stream =
+      data.TakeResponseBodyStream();
+  if (response_body_stream.is_valid()) {
+    out->response_body_stream =
+        base::MakeRefCounted<network::SharedDataPipeProducerHandle>(
+            std::move(response_body_stream));
+  }
+  if (!data.ReadExpectedResponseHeadersForSyntheticResponse(
+          &out->expected_response_headers_for_synthetic_response)) {
+    return false;
+  }
   return true;
 }
 
@@ -120,7 +153,7 @@ bool StructTraits<
       !data.ReadCredentialsMode(&out->credentials_mode) ||
       !data.ReadRedirectMode(&out->redirect_mode) ||
       !data.ReadFetchIntegrity(&out->fetch_integrity) ||
-      !data.ReadExpectedSignatures(&out->expected_signatures) ||
+      !data.ReadExpectedPublicKeys(&out->expected_public_keys) ||
       !data.ReadRequestBody(&out->request_body) ||
       !data.ReadThrottlingProfileId(&out->throttling_profile_id) ||
       !data.ReadFetchWindowId(&out->fetch_window_id) ||
@@ -137,7 +170,9 @@ bool StructTraits<
           &out->attribution_reporting_src_token) ||
       !data.ReadKeepaliveToken(&out->keepalive_token) ||
       !data.ReadStorageAccessApiStatus(&out->storage_access_api_status) ||
-      !data.ReadSocketTag(&out->socket_tag)) {
+      !data.ReadSocketTag(&out->socket_tag) ||
+      !data.ReadPermissionsPolicy(&out->permissions_policy) ||
+      !data.ReadFetchRetryOptions(&out->fetch_retry_options)) {
     // Note that data.ReadTrustTokenParams is temporarily handled below.
     return false;
   }
@@ -169,6 +204,7 @@ bool StructTraits<
   out->do_not_prompt_for_login = data.do_not_prompt_for_login();
   out->is_outermost_main_frame = data.is_outermost_main_frame();
   out->transition_type = data.transition_type();
+  out->is_reload_navigation = data.is_reload_navigation();
   out->previews_state = data.previews_state();
   out->upgrade_if_insecure = data.upgrade_if_insecure();
   out->is_revalidating = data.is_revalidating();
@@ -176,14 +212,17 @@ bool StructTraits<
   out->is_fetch_later_api = data.is_fetch_later_api();
   out->is_favicon = data.is_favicon();
   out->original_destination = data.original_destination();
-  out->target_ip_address_space = data.target_ip_address_space();
   out->attribution_reporting_support = data.attribution_reporting_support();
   out->attribution_reporting_eligibility =
       data.attribution_reporting_eligibility();
   out->is_ad_tagged = data.is_ad_tagged();
   out->shared_dictionary_writer_enabled =
       data.shared_dictionary_writer_enabled();
+  out->client_side_content_decoding_enabled =
+      data.client_side_content_decoding_enabled();
   out->required_ip_address_space = data.required_ip_address_space();
+  out->allows_device_bound_session_registration =
+      data.allows_device_bound_session_registration();
   return true;
 }
 
@@ -305,6 +344,22 @@ bool StructTraits<network::mojom::SocketTagDataView, net::SocketTag>::Read(
 #else
   *out = net::SocketTag();
 #endif  // BUILDFLAG(IS_ANDROID)
+  return true;
+}
+
+bool StructTraits<network::mojom::FetchRetryOptionsDataView,
+                  network::FetchRetryOptions>::
+    Read(network::mojom::FetchRetryOptionsDataView data,
+         FetchRetryOptions* out) {
+  out->max_attempts = data.max_attempts();
+  if (!data.ReadInitialDelay(&out->initial_delay) ||
+      !data.ReadMaxAge(&out->max_age)) {
+    return false;
+  }
+  out->backoff_factor = data.backoff_factor();
+  out->retry_after_unload = data.retry_after_unload();
+  out->retry_non_idempotent = data.retry_non_idempotent();
+  out->retry_only_if_server_unreached = data.retry_only_if_server_unreached();
   return true;
 }
 

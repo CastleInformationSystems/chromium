@@ -5,10 +5,12 @@
 package org.chromium.chrome.browser;
 
 import android.annotation.SuppressLint;
-import android.provider.Settings;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
+import android.os.SystemClock;
 import android.text.TextUtils;
-
-import androidx.annotation.Nullable;
 
 import org.chromium.base.ApplicationState;
 import org.chromium.base.ApplicationStatus;
@@ -21,10 +23,14 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.supplier.OneshotSupplier;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browsing_data.BrowsingDataBridge;
 import org.chromium.chrome.browser.browsing_data.BrowsingDataType;
 import org.chromium.chrome.browser.browsing_data.TimePeriod;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
+import org.chromium.chrome.browser.jatter.analytics.JatterAnalyticsServiceBridge;
 import org.chromium.chrome.browser.metrics.UmaUtils;
 import org.chromium.chrome.browser.metrics.VariationsSession;
 import org.chromium.chrome.browser.notifications.NotificationPlatformBridge;
@@ -33,25 +39,27 @@ import org.chromium.chrome.browser.partnercustomizations.PartnerBrowserCustomiza
 import org.chromium.chrome.browser.password_manager.PasswordManagerLifecycleHelper;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
-import org.chromium.chrome.browser.preferences.Pref;
+import org.chromium.chrome.browser.privacy.settings.PasswordEchoSettingHandlerFactory;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileKeyedMap;
+import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.profiles.ProfileManagerUtils;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.safety_hub.SafetyHubFetchServiceFactory;
 import org.chromium.chrome.browser.translate.TranslateBridge;
+import org.chromium.chrome.browser.util.DefaultBrowserInfo;
 import org.chromium.components.browser_ui.accessibility.DeviceAccessibilitySettingsHandler;
 import org.chromium.components.browser_ui.accessibility.FontSizePrefs;
 import org.chromium.components.browser_ui.share.ShareImageFileUtils;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
-import org.chromium.components.user_prefs.UserPrefs;
 
 /** Tracks the foreground session state for the Chrome activities. */
+@NullMarked
 public class ChromeActivitySessionTracker {
 
     @SuppressLint("StaticFieldLeak")
-    private static ChromeActivitySessionTracker sInstance;
+    private static @MonotonicNonNull ChromeActivitySessionTracker sInstance;
 
     private final OmahaServiceStartDelayer mOmahaServiceStartDelayer =
             new OmahaServiceStartDelayer();
@@ -66,6 +74,8 @@ public class ChromeActivitySessionTracker {
 
     private boolean mIsInitialized;
     private boolean mIsStarted;
+
+    private long mJatterSessionStartTimeMs;
 
     /**
      * @return The activity session tracker for Chrome.
@@ -160,6 +170,35 @@ public class ChromeActivitySessionTracker {
         try (TraceEvent te =
                 TraceEvent.scoped(
                         "ChromeActivitySessionTracker.handlePerAppForegroundSessionStart")) {
+            // Jatter: Mark session start
+            mJatterSessionStartTimeMs = SystemClock.elapsedRealtime();
+
+            // --- Jatter Default Browser Check ---
+            // 1. Check if we are currently the default browser via Android PackageManager
+            Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("http://"));
+            ResolveInfo resolveInfo = ContextUtils.getApplicationContext()
+                    .getPackageManager()
+                    .resolveActivity(browserIntent, PackageManager.MATCH_DEFAULT_ONLY);
+            
+            boolean isDefault = resolveInfo != null && 
+                    resolveInfo.activityInfo.packageName.equals(
+                            ContextUtils.getApplicationContext().getPackageName());
+            
+            // 2. Check if we have already logged this success event previously
+            boolean hasLoggedDefault = ChromeSharedPreferences.getInstance()
+                    .readBoolean(ChromePreferenceKeys.JATTER_DEFAULT_BROWSER_LOGGED, false);
+
+            if (isDefault && !hasLoggedDefault) {
+                // We are the default, and we haven't told the backend yet!
+                JatterAnalyticsServiceBridge.recordDefaultBrowserSet(
+                        ProfileManager.getLastUsedRegularProfile());
+                
+                // Save state so we don't spam the backend on every app resume
+                ChromeSharedPreferences.getInstance()
+                        .writeBoolean(ChromePreferenceKeys.JATTER_DEFAULT_BROWSER_LOGGED, true);
+            }
+            // ----------------------------------
+
             UmaUtils.recordForegroundStartTimeWithNative();
             ChromeLocalizationUtils.recordUiLanguageStatus();
             mVariationsSession.start();
@@ -183,11 +222,15 @@ public class ChromeActivitySessionTracker {
         try (TraceEvent te =
                 TraceEvent.scoped(
                         "ChromeActivitySessionTracker.handlePerProfileForegroundSessionStart")) {
-            updatePasswordEchoState(profile);
+            PasswordEchoSettingHandlerFactory.getForProfile(profile).updatePasswordEchoState();
             FontSizePrefs.getInstance(profile).setFontScaleFactor();
             DeviceAccessibilitySettingsHandler.getInstance(profile).updateFontWeightAdjustment();
             updateAcceptLanguages(profile);
             SafetyHubFetchServiceFactory.getForProfile(profile).onForegroundSessionStart();
+
+            // Jatter: Start the analytics session this foreground session ends with
+            // (onForegroundSessionEnd), so its events carry session_id and engagement time.
+            JatterAnalyticsServiceBridge.recordSessionStarted(profile);
         }
         return true; // Return a non-null value to ensure ProfileKeyedMap tracks this was completed.
     }
@@ -200,6 +243,14 @@ public class ChromeActivitySessionTracker {
      */
     private void onForegroundSessionEnd() {
         if (!mIsStarted) return;
+
+        // Jatter: Calculate total session duration
+        long sessionLengthMs = 0;
+        if (mJatterSessionStartTimeMs > 0) {
+            sessionLengthMs = SystemClock.elapsedRealtime() - mJatterSessionStartTimeMs;
+            mJatterSessionStartTimeMs = 0;
+        }
+
         UmaUtils.recordBackgroundTimeWithNative();
         ProfileManagerUtils.flushPersistentDataForAllProfiles();
         mIsStarted = false;
@@ -207,10 +258,16 @@ public class ChromeActivitySessionTracker {
 
         IntentHandler.clearPendingReferrer();
         IntentHandler.clearPendingIncognitoUrl();
+        DefaultBrowserInfo.resetDefaultInfoTask();
 
         for (Profile profile : mStartupProfileTasksCompleted.getTrackedProfiles()) {
             Tracker tracker = TrackerFactory.getTrackerForProfile(profile);
             tracker.notifyEvent(EventConstants.FOREGROUND_SESSION_DESTROYED);
+
+            // Jatter: Send duration to C++ backend (ignore flickers under 1s)
+            if (sessionLengthMs >= 1000) {
+                JatterAnalyticsServiceBridge.recordSessionEnded(profile, sessionLengthMs);
+            }
         }
         mStartupProfileTasksCompleted.destroy();
     }
@@ -259,25 +316,6 @@ public class ChromeActivitySessionTracker {
                                 null, new int[] {BrowsingDataType.CACHE}, TimePeriod.ALL_TIME);
             }
         }
-    }
-
-    /**
-     * Honor the Android system setting about showing the last character of a password for a short
-     * period of time.
-     */
-    private void updatePasswordEchoState(Profile profile) {
-        boolean systemEnabled =
-                Settings.System.getInt(
-                                ContextUtils.getApplicationContext().getContentResolver(),
-                                Settings.System.TEXT_SHOW_PASSWORD,
-                                1)
-                        == 1;
-        if (UserPrefs.get(profile).getBoolean(Pref.WEB_KIT_PASSWORD_ECHO_ENABLED)
-                == systemEnabled) {
-            return;
-        }
-
-        UserPrefs.get(profile).setBoolean(Pref.WEB_KIT_PASSWORD_ECHO_ENABLED, systemEnabled);
     }
 
     /**

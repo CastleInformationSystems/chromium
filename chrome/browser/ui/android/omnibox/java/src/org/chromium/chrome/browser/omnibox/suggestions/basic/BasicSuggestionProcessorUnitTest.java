@@ -6,7 +6,6 @@ package org.chromium.chrome.browser.omnibox.suggestions.basic;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
@@ -31,20 +30,26 @@ import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.chrome.browser.omnibox.ShadowUrlBarData;
-import org.chromium.chrome.browser.omnibox.UrlBarEditingTextStateProvider;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
+import org.chromium.chrome.browser.omnibox.UrlBarData;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxDrawableState;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxImageSupplier;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
+import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteUIContext;
 import org.chromium.chrome.browser.omnibox.suggestions.SuggestionHost;
+import org.chromium.chrome.browser.omnibox.suggestions.action.OmniboxActionInSuggest;
 import org.chromium.chrome.browser.omnibox.suggestions.base.BaseSuggestionViewProperties;
 import org.chromium.chrome.browser.omnibox.test.R;
+import org.chromium.chrome.browser.share.ShareDelegate;
+import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.components.metrics.OmniboxEventProtos.OmniboxEventProto.PageClassification;
 import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.AutocompleteMatch;
 import org.chromium.components.omnibox.AutocompleteMatchBuilder;
 import org.chromium.components.omnibox.OmniboxSuggestionType;
+import org.chromium.components.omnibox.SuggestTemplateInfoProto.SuggestTemplateInfo;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
@@ -52,17 +57,15 @@ import org.chromium.url.JUnitTestGURLs;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.function.Supplier;
 
 /** Tests for {@link BasicSuggestionProcessor}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {ShadowUrlBarData.class})
+@Config(manifest = Config.NONE)
 public class BasicSuggestionProcessorUnitTest {
-    private static final @DrawableRes int ICON_BOOKMARK = R.drawable.star_outline_24dp;
+    private static final @DrawableRes int ICON_BOOKMARK = R.drawable.ic_star_24dp;
     private static final @DrawableRes int ICON_GLOBE = R.drawable.ic_globe_24dp;
-    private static final @DrawableRes int ICON_HISTORY = R.drawable.ic_history_googblue_24dp;
+    private static final @DrawableRes int ICON_HISTORY = R.drawable.ic_history_24dp;
     private static final @DrawableRes int ICON_MAGNIFIER = R.drawable.ic_suggestion_magnifier;
     private static final @DrawableRes int ICON_TRENDS = R.drawable.trending_up_black_24dp;
     private static final @DrawableRes int ICON_VOICE = R.drawable.ic_mic_white_24dp;
@@ -89,6 +92,7 @@ public class BasicSuggestionProcessorUnitTest {
         map.put(OmniboxSuggestionType.HISTORY_URL, "HISTORY_URL");
         map.put(OmniboxSuggestionType.HISTORY_TITLE, "HISTORY_TITLE");
         map.put(OmniboxSuggestionType.HISTORY_BODY, "HISTORY_BODY");
+        map.put(OmniboxSuggestionType.HISTORY_KEYWORD, "HISTORY_KEYWORD");
         map.put(OmniboxSuggestionType.NAVSUGGEST, "NAVSUGGEST");
         map.put(OmniboxSuggestionType.SEARCH_WHAT_YOU_TYPED, "SEARCH_WHAT_YOU_TYPED");
         map.put(OmniboxSuggestionType.SEARCH_HISTORY, "SEARCH_HISTORY");
@@ -109,9 +113,10 @@ public class BasicSuggestionProcessorUnitTest {
     public @Rule MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     private @Mock SuggestionHost mSuggestionHost;
-    private @Mock UrlBarEditingTextStateProvider mUrlBarText;
     private @Mock Bitmap mBitmap;
     private @Mock OmniboxImageSupplier mImageSupplier;
+    private @Mock Supplier<Tab> mTabSupplier;
+    private @Mock Supplier<ShareDelegate> mShareDelegateSupplier;
 
     private BasicSuggestionProcessor mProcessor;
     private AutocompleteMatch mSuggestion;
@@ -131,14 +136,17 @@ public class BasicSuggestionProcessorUnitTest {
 
     @Before
     public void setUp() {
-        doReturn("").when(mUrlBarText).getTextWithoutAutocomplete();
-        mProcessor =
-                new BasicSuggestionProcessor(
+        AutocompleteUIContext uiContext =
+                new AutocompleteUIContext(
                         ContextUtils.getApplicationContext(),
                         mSuggestionHost,
-                        mUrlBarText,
-                        Optional.of(mImageSupplier),
-                        mIsBookmarked);
+                        null,
+                        mImageSupplier,
+                        mIsBookmarked,
+                        mTabSupplier,
+                        mShareDelegateSupplier,
+                        ObservableSuppliers.createNonNull(ControlsPosition.TOP));
+        mProcessor = new BasicSuggestionProcessor(uiContext);
         mInput = new AutocompleteInput();
         OmniboxResourceProvider.disableCachesForTesting();
     }
@@ -177,8 +185,25 @@ public class BasicSuggestionProcessorUnitTest {
     }
 
     /** Create switch to tab suggestion for test. */
-    private void createSwitchToTabSuggestion(int type, String title) {
-        mSuggestion = createSuggestionBuilder(type, title).setHasTabMatch(true).build();
+    private void createSwitchToTabSuggestion(int type) {
+        mSuggestion =
+                new AutocompleteMatchBuilder(type)
+                        .setIsSearch(true)
+                        .setHasTabMatch(true)
+                        .setUrl(JUnitTestGURLs.URL_1)
+                        .setDisplayText("tab switch")
+                        .setActions(
+                                List.of(
+                                        new OmniboxActionInSuggest(
+                                                0,
+                                                "tab switch",
+                                                "tab switch",
+                                                SuggestTemplateInfo.TemplateAction.ActionType
+                                                        .CHROME_TAB_SWITCH_VALUE,
+                                                "https://google.com",
+                                                /* tabId= */ 0,
+                                                /* showAsActionButton= */ true)))
+                        .build();
         mModel = mProcessor.createModel();
         mProcessor.populateModel(mInput, mSuggestion, mModel, 0);
     }
@@ -205,6 +230,7 @@ public class BasicSuggestionProcessorUnitTest {
             {OmniboxSuggestionType.HISTORY_URL, ICON_MAGNIFIER},
             {OmniboxSuggestionType.HISTORY_TITLE, ICON_MAGNIFIER},
             {OmniboxSuggestionType.HISTORY_BODY, ICON_MAGNIFIER},
+            {OmniboxSuggestionType.HISTORY_KEYWORD, ICON_MAGNIFIER},
             {OmniboxSuggestionType.NAVSUGGEST, ICON_MAGNIFIER},
             {OmniboxSuggestionType.SEARCH_WHAT_YOU_TYPED, ICON_MAGNIFIER},
             {OmniboxSuggestionType.SEARCH_HISTORY, ICON_HISTORY},
@@ -235,6 +261,7 @@ public class BasicSuggestionProcessorUnitTest {
             {OmniboxSuggestionType.HISTORY_URL, ICON_GLOBE},
             {OmniboxSuggestionType.HISTORY_TITLE, ICON_GLOBE},
             {OmniboxSuggestionType.HISTORY_BODY, ICON_GLOBE},
+            {OmniboxSuggestionType.HISTORY_KEYWORD, ICON_GLOBE},
             {OmniboxSuggestionType.NAVSUGGEST, ICON_GLOBE},
             {OmniboxSuggestionType.SEARCH_WHAT_YOU_TYPED, ICON_GLOBE},
             {OmniboxSuggestionType.SEARCH_HISTORY, ICON_GLOBE},
@@ -265,6 +292,7 @@ public class BasicSuggestionProcessorUnitTest {
             {OmniboxSuggestionType.HISTORY_URL, ICON_BOOKMARK},
             {OmniboxSuggestionType.HISTORY_TITLE, ICON_BOOKMARK},
             {OmniboxSuggestionType.HISTORY_BODY, ICON_BOOKMARK},
+            {OmniboxSuggestionType.HISTORY_KEYWORD, ICON_BOOKMARK},
             {OmniboxSuggestionType.NAVSUGGEST, ICON_BOOKMARK},
             {OmniboxSuggestionType.SEARCH_WHAT_YOU_TYPED, ICON_BOOKMARK},
             {OmniboxSuggestionType.SEARCH_HISTORY, ICON_BOOKMARK},
@@ -312,10 +340,22 @@ public class BasicSuggestionProcessorUnitTest {
     }
 
     @Test
+    public void getFallbackIconFromIconType_validIconForEachType() {
+        for (var iconType : SuggestTemplateInfo.IconType.values()) {
+            if (iconType == SuggestTemplateInfo.IconType.ICON_TYPE_UNSPECIFIED) {
+                Assert.assertEquals(
+                        0, mProcessor.getFallbackIconFromIconType(iconType.getNumber()));
+            } else {
+                Assert.assertNotEquals(
+                        0, mProcessor.getFallbackIconFromIconType(iconType.getNumber()));
+            }
+        }
+    }
+
+    @Test
     @SmallTest
     public void refineIconNotShownForWhatYouTypedSuggestions() {
         final String typed = "Typed content";
-        doReturn(typed).when(mUrlBarText).getTextWithoutAutocomplete();
         createSearchSuggestion(OmniboxSuggestionType.URL_WHAT_YOU_TYPED, typed);
         PropertyModel model = mProcessor.createModel();
         mProcessor.populateModel(mInput, mSuggestion, model, 0);
@@ -329,15 +369,13 @@ public class BasicSuggestionProcessorUnitTest {
     @Test
     @SmallTest
     public void refineIconShownForRefineSuggestions() {
-        final String typed = "Typed conte";
-        final String refined = "Typed content";
-        doReturn(typed).when(mUrlBarText).getTextWithoutAutocomplete();
-        createSearchSuggestion(OmniboxSuggestionType.URL_WHAT_YOU_TYPED, refined);
+        final String typed = "Typed content";
+        createSearchSuggestion(OmniboxSuggestionType.SEARCH_SUGGEST, typed);
         PropertyModel model = mProcessor.createModel();
         mProcessor.populateModel(mInput, mSuggestion, model, 0);
         Assert.assertNotNull(mModel.get(BaseSuggestionViewProperties.ACTION_BUTTONS));
 
-        createUrlSuggestion(OmniboxSuggestionType.URL_WHAT_YOU_TYPED, refined);
+        createUrlSuggestion(OmniboxSuggestionType.HISTORY_URL, typed);
         mProcessor.populateModel(mInput, mSuggestion, model, 0);
         Assert.assertNotNull(mModel.get(BaseSuggestionViewProperties.ACTION_BUTTONS));
 
@@ -346,7 +384,7 @@ public class BasicSuggestionProcessorUnitTest {
         Assert.assertEquals(1, actions.size());
         final OmniboxDrawableState iconState = actions.get(0).icon;
         Assert.assertEquals(
-                R.drawable.btn_suggestion_refine,
+                R.drawable.btn_suggestion_refine_up,
                 shadowOf(iconState.drawable).getCreatedFromResId());
     }
 
@@ -362,11 +400,10 @@ public class BasicSuggestionProcessorUnitTest {
     @Test
     @SmallTest
     public void switchTabIconShownForSwitchToTabSuggestions() {
-        final String tabMatch = "tab match";
         mInput.setPageClassification(
                 PageClassification.INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS_VALUE);
 
-        createSwitchToTabSuggestion(OmniboxSuggestionType.URL_WHAT_YOU_TYPED, tabMatch);
+        createSwitchToTabSuggestion(OmniboxSuggestionType.URL_WHAT_YOU_TYPED);
         PropertyModel model = mProcessor.createModel();
 
         mProcessor.populateModel(mInput, mSuggestion, model, 0);
@@ -450,7 +487,7 @@ public class BasicSuggestionProcessorUnitTest {
     public void internalUrlSuggestions_doNotPresentInternalScheme() {
         mProcessor.onNativeInitialized();
         // URLs that are rejected by UrlBarData should not be presented to the User.
-        ShadowUrlBarData.sShouldShowNextUrl = false;
+        UrlBarData.setShouldShowUrlForTesting(false);
         createUrlSuggestion(OmniboxSuggestionType.URL_WHAT_YOU_TYPED, "", JUnitTestGURLs.URL_1);
         Assert.assertNull(mModel.get(SuggestionViewProperties.TEXT_LINE_2_TEXT));
     }

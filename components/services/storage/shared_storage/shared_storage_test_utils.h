@@ -36,10 +36,10 @@ using StorageKeyPolicyMatcherFunction =
 using InitStatus = SharedStorageDatabase::InitStatus;
 using SetBehavior = SharedStorageDatabase::SetBehavior;
 using OperationResult = SharedStorageDatabase::OperationResult;
+using BatchUpdateResult = SharedStorageDatabase::BatchUpdateResult;
 using GetResult = SharedStorageDatabase::GetResult;
 using BudgetResult = SharedStorageDatabase::BudgetResult;
 using TimeResult = SharedStorageDatabase::TimeResult;
-using MemoryPressureLevel = base::MemoryPressureListener::MemoryPressureLevel;
 
 // For categorizing test databases.
 enum class SharedStorageTestDBType {
@@ -55,31 +55,34 @@ class TestDatabaseOperationReceiver {
   struct DBOperation {
     enum class Type {
       DB_DESTROY = 0,
-      DB_TRIM_MEMORY = 1,
-      DB_ON_MEMORY_PRESSURE = 2,
-      DB_GET = 3,
-      DB_SET = 4,
-      DB_APPEND = 5,
-      DB_DELETE = 6,
-      DB_CLEAR = 7,
-      DB_LENGTH = 8,
-      DB_KEYS = 9,
-      DB_ENTRIES = 10,
-      DB_PURGE_MATCHING = 11,
-      DB_PURGE_STALE = 12,
-      DB_FETCH_ORIGINS = 13,
-      DB_MAKE_BUDGET_WITHDRAWAL = 14,
-      DB_GET_REMAINING_BUDGET = 15,
-      DB_IS_OPEN = 16,
-      DB_STATUS = 17,
-      DB_OVERRIDE_TIME_ORIGIN = 18,
-      DB_OVERRIDE_TIME_ENTRY = 19,
-      DB_GET_NUM_BUDGET = 20,
-      DB_GET_TOTAL_NUM_BUDGET = 21,
-      DB_GET_CREATION_TIME = 22,
+      DB_ON_MEMORY_PRESSURE = 1,
+      DB_GET = 2,
+      DB_SET = 3,
+      DB_APPEND = 4,
+      DB_DELETE = 5,
+      DB_CLEAR = 6,
+      DB_LENGTH = 7,
+      DB_KEYS = 8,
+      DB_ENTRIES = 9,
+      DB_PURGE_MATCHING = 10,
+      DB_PURGE_STALE = 11,
+      DB_FETCH_ORIGINS = 12,
+      DB_MAKE_BUDGET_WITHDRAWAL = 13,
+      DB_GET_REMAINING_BUDGET = 14,
+      DB_IS_OPEN = 15,
+      DB_STATUS = 16,
+      DB_OVERRIDE_TIME_ORIGIN = 17,
+      DB_OVERRIDE_TIME_ENTRY = 18,
+      DB_GET_NUM_BUDGET = 19,
+      DB_GET_TOTAL_NUM_BUDGET = 20,
+      DB_GET_CREATION_TIME = 21,
+      DB_BATCH_UPDATE = 22,
     } type;
     url::Origin origin;
     std::vector<std::u16string> params;
+    std::vector<network::mojom::SharedStorageModifierMethodWithOptionsPtr>
+        batch_update_methods;
+
     explicit DBOperation(Type type);
     DBOperation(Type type, url::Origin origin);
     DBOperation(Type type, net::SchemefulSite site);
@@ -90,6 +93,11 @@ class TestDatabaseOperationReceiver {
                 net::SchemefulSite site,
                 std::vector<std::u16string> params);
     DBOperation(Type type, std::vector<std::u16string> params);
+    DBOperation(
+        Type type,
+        url::Origin origin,
+        std::vector<network::mojom::SharedStorageModifierMethodWithOptionsPtr>
+            batch_update_methods);
     DBOperation(const DBOperation&);
     ~DBOperation();
     bool operator==(const DBOperation& operation) const;
@@ -107,7 +115,8 @@ class TestDatabaseOperationReceiver {
   static std::u16string SerializeTimeDelta(base::TimeDelta delta);
   static std::u16string SerializeBool(bool b);
   static std::u16string SerializeSetBehavior(SetBehavior behavior);
-  static std::u16string SerializeMemoryPressureLevel(MemoryPressureLevel level);
+  static std::u16string SerializeMemoryPressureLevel(
+      base::MemoryPressureLevel level);
 
   bool is_finished() const { return finished_; }
 
@@ -144,6 +153,13 @@ class TestDatabaseOperationReceiver {
   base::OnceCallback<void(OperationResult)> MakeOperationResultCallback(
       const DBOperation& current_operation,
       OperationResult* out_result);
+
+  void BatchUpdateResultCallbackBase(const DBOperation& current_operation,
+                                     BatchUpdateResult* out_result,
+                                     BatchUpdateResult result);
+  base::OnceCallback<void(BatchUpdateResult)> MakeBatchUpdateResultCallback(
+      const DBOperation& current_operation,
+      BatchUpdateResult* out_result);
 
   void IntCallbackBase(const DBOperation& current_operation,
                        int* out_length,

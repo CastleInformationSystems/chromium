@@ -15,21 +15,20 @@
 
 #include "base/files/file_path.h"
 #include "base/functional/callback_forward.h"
-#include "base/memory/ref_counted.h"
-#include "base/task/sequenced_task_runner.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/threading/sequence_bound.h"
 #include "base/trace_event/memory_allocator_dump.h"
 #include "base/trace_event/memory_dump_provider.h"
 #include "components/services/storage/dom_storage/async_dom_storage_database.h"
+#include "components/services/storage/dom_storage/db_status.h"
 #include "components/services/storage/dom_storage/dom_storage_database.h"
 #include "components/services/storage/public/mojom/local_storage_control.mojom.h"
 #include "components/services/storage/public/mojom/storage_policy_update.mojom.h"
 #include "components/services/storage/public/mojom/storage_usage_info.mojom.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
-#include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/mojom/dom_storage/storage_area.mojom.h"
-#include "third_party/leveldatabase/src/include/leveldb/status.h"
 
 namespace blink {
 class StorageKey;
@@ -37,20 +36,22 @@ class StorageKey;
 
 namespace storage {
 
+class StorageServiceImpl;
 // The Local Storage implementation. An instance of this class exists for each
-// storage partition using Local Storage, managing storage for all StorageKeys
-// within the partition.
+// profile directory (within the user data directory) that is using Local
+// Storage. It manages storage for all StorageKeys and namespaces within that
+// partition.
 class LocalStorageImpl : public base::trace_event::MemoryDumpProvider,
                          public mojom::LocalStorageControl {
  public:
+  using DestructLocalStorageCallback =
+      base::OnceCallback<void(LocalStorageImpl*)>;
   // Constructs a Local Storage implementation which will create its root
-  // "Local Storage" directory in |storage_root| if non-empty. |task_runner|
-  // run tasks on the same sequence as the one which constructs this object.
-  // |legacy_task_runner| must support blocking operations and its tasks must
-  // be able to block shutdown. If valid, |receiver| will be bound to this
-  // object to allow for remote control via the LocalStorageControl interface.
-  LocalStorageImpl(const base::FilePath& storage_root,
-                   scoped_refptr<base::SequencedTaskRunner> task_runner,
+  // "Local Storage" directory in `storage_partition_directory` if non-empty.If
+  // valid, |receiver| will be bound to this object to allow for remote control
+  // via the LocalStorageControl interface.
+  LocalStorageImpl(const base::FilePath& storage_partition_directory,
+                   DestructLocalStorageCallback destruct_callback,
                    mojo::PendingReceiver<mojom::LocalStorageControl> receiver);
   ~LocalStorageImpl() override;
 
@@ -61,13 +62,6 @@ class LocalStorageImpl : public base::trace_event::MemoryDumpProvider,
   // The policy is not so straight forward to describe, see
   // the implementation for details.
   void SetForceKeepSessionState() { force_keep_session_state_ = true; }
-
-  // Called when the owning BrowserContext is ending.
-  // Schedules the commit of any unsaved changes and will delete or keep data on
-  // disk per the content settings and special storage policies.  `callback` is
-  // invoked when shutdown is complete, which may happen even before ShutDown
-  // returns.
-  void ShutDown(base::OnceClosure callback);
 
   // Clears unused storage areas, when thresholds are reached.
   void PurgeUnusedAreasIfNeeded();
@@ -81,7 +75,6 @@ class LocalStorageImpl : public base::trace_event::MemoryDumpProvider,
                      DeleteStorageCallback callback) override;
   void CleanUpStorage(CleanUpStorageCallback callback) override;
   void Flush() override;
-  void NeedsFlushForTesting(NeedsFlushForTestingCallback callback) override;
   void PurgeMemory() override;
   void ApplyPolicyUpdates(
       std::vector<mojom::StoragePolicyUpdatePtr> policy_updates) override;
@@ -91,11 +84,11 @@ class LocalStorageImpl : public base::trace_event::MemoryDumpProvider,
   bool OnMemoryDump(const base::trace_event::MemoryDumpArgs& args,
                     base::trace_event::ProcessMemoryDump* pmd) override;
 
-  // Access the underlying DomStorageDatabase. May be null if the database is
-  // not yet open.
-  const base::SequenceBound<DomStorageDatabase>& GetDatabaseForTesting() const {
-    return database_->database();
-  }
+  const base::FilePath& GetStoragePartitionDirectory() const;
+
+  // Access the underlying AsyncDomStorageDatabase. May be null if the database
+  // is not yet open.
+  AsyncDomStorageDatabase* GetDatabaseForTesting() { return database_.get(); }
 
   // Wait for the database to be opened, or for opening to fail. If the database
   // is already opened, |callback| is invoked immediately.
@@ -111,23 +104,30 @@ class LocalStorageImpl : public base::trace_event::MemoryDumpProvider,
 
   class StorageAreaHolder;
 
+  // Constructs an absolute path to the database using
+  // `storage_partition_directory_`.
+  base::FilePath GetDatabasePath() const;
+
+  // Does dtor work. This is a distinct function mainly to retain git history.
+  void ShutDown();
+
   // Runs |callback| immediately if already connected to a database, otherwise
   // delays running |callback| untill after a connection has been established.
-  // Initiates connecting to the database if no connection is in progres yet.
+  // Initiates connecting to the database if no connection is in progress yet.
   void RunWhenConnected(base::OnceClosure callback);
 
   // StorageAreas held by this LocalStorageImpl retain an unmanaged reference to
   // `database_`. This deletes them and is used any time `database_` is reset.
   void PurgeAllStorageAreas();
 
-  // Part of our asynchronous directory opening called from RunWhenConnected().
+  // Part of asynchronous database opening called from `RunWhenConnected()`. If
+  // opening the database on disk fails twice, falls back to in memory. If
+  // opening the database in memory fails, runs without a database.
   void InitiateConnection(bool in_memory_only = false);
-  void OnDatabaseOpened(leveldb::Status status);
-  void OnGotDatabaseVersion(leveldb::Status status,
-                            DomStorageDatabase::Value value);
+  void OnDatabaseOpened(DbStatus status);
   void OnConnectionFinished();
   void DeleteAndRecreateDatabase();
-  void OnDBDestroyed(bool recreate_in_memory, leveldb::Status status);
+  void OnDBDestroyed(bool recreate_in_memory, DbStatus status);
 
   StorageAreaHolder* GetOrCreateStorageArea(
       const blink::StorageKey& storage_key);
@@ -136,48 +136,50 @@ class LocalStorageImpl : public base::trace_event::MemoryDumpProvider,
   // from that function, or through |on_database_open_callbacks_|.
   void RetrieveStorageUsage(GetUsageCallback callback);
   void OnGotWriteMetaData(GetUsageCallback callback,
-                          std::vector<DomStorageDatabase::KeyValuePair> data);
-
-  void OnGotStorageUsageForShutdown(
-      std::vector<mojom::StorageUsageInfoPtr> usage);
-  void OnStorageKeysDeleted(leveldb::Status status);
-  void OnShutdownComplete();
+                          StatusOr<DomStorageDatabase::Metadata> all_metadata);
 
   void GetStatistics(size_t* total_cache_size, size_t* unused_area_count);
-  void OnCommitResult(leveldb::Status status);
+  void OnCommitResult(DbStatus status);
 
   // These clear stale storage areas (not read/written to within 400 days) from
   // the database. See crbug.com/40281870 for more info.
   void DeleteStaleStorageAreas();
   void OnGotMetaDataToDeleteStaleStorageAreas(
-      std::vector<DomStorageDatabase::KeyValuePair> data);
+      StatusOr<DomStorageDatabase::Metadata> all_metadata);
+  void OnReceiverDisconnected();
 
-  const base::FilePath directory_;
+  // Passed in by the StorageServiceImpl that owns this object. Used to signal
+  // that this LocalStorageImpl can be destructed when the Receiver is
+  // disconnected.
+  DestructLocalStorageCallback destruct_callback_;
+
+  // The profile data directory, which is an ancestor of the database path.
+  // Empty for in-memory databases. When not empty, the owner of
+  // `LocalStorageImpl` uses this path as an ID for the `LocalStorageImpl`
+  // instance.
+  const base::FilePath storage_partition_directory_;
 
   enum ConnectionState {
     NO_CONNECTION,
     CONNECTION_IN_PROGRESS,
-    CONNECTION_FINISHED,
-    CONNECTION_SHUTDOWN
+    CONNECTION_FINISHED
   } connection_state_ = NO_CONNECTION;
-  bool database_initialized_ = false;
 
   bool force_keep_session_state_ = false;
 
-  const scoped_refptr<base::SequencedTaskRunner> database_task_runner_;
-
   base::trace_event::MemoryAllocatorDumpGuid memory_dump_id_;
 
+  // `database_` is null after failing to open repeatedly.
   std::unique_ptr<AsyncDomStorageDatabase> database_;
   bool tried_to_recreate_during_open_ = false;
   bool in_memory_ = false;
 
   std::vector<base::OnceClosure> on_database_opened_callbacks_;
 
-  // Maps between a StorageKey and its prefixed LevelDB view.
+  // Maps between a StorageKey and its view of the map's key/value pairs in the
+  // database.
   std::map<blink::StorageKey, std::unique_ptr<StorageAreaHolder>> areas_;
 
-  bool is_low_end_device_;
   // Counts consecutive commit errors. If this number reaches a threshold, the
   // whole database is thrown away.
   int commit_error_count_ = 0;
@@ -189,8 +191,6 @@ class LocalStorageImpl : public base::trace_event::MemoryDumpProvider,
   std::set<url::Origin> origins_to_purge_on_shutdown_;
 
   mojo::Receiver<mojom::LocalStorageControl> control_receiver_{this};
-
-  base::OnceClosure shutdown_complete_callback_;
 
   // We need to delay deleting stale storage areas until after any session
   // restore has taken place, otherwise we might fail to record current usage.

@@ -51,8 +51,9 @@ BASE_EXPORT bool WasLaunchedAsLoginItemRestoreState();
 // 'Login Item' with 'hide on startup' flag. Used to suppress opening windows.
 BASE_EXPORT bool WasLaunchedAsHiddenLoginItem();
 
-// Remove the quarantine xattr from the given file. Returns false if there was
-// an error, or true otherwise.
+// Remove the quarantine attribute from the given file, and returns true if
+// successful. It is not an error to attempt to remove a quarantine attribute
+// from a file if that file exists but does not have a quarantine attribute.
 BASE_EXPORT bool RemoveQuarantineAttribute(const FilePath& file_path);
 
 // Sets the tags on a given file or folder.
@@ -70,6 +71,9 @@ BASE_EXPORT __attribute__((const)) int MacOSVersion();
 inline __attribute__((const)) int MacOSMajorVersion() {
   return MacOSVersion() / 1'00'00;
 }
+
+// Returns true if Mac is running in a virtual machine.
+BASE_EXPORT bool IsVirtualMachine();
 
 enum class CPUType {
   kIntel,
@@ -134,6 +138,9 @@ enum class SystemSettingsPane {
 
   // Privacy & Security > Screen Recording
   kPrivacySecurity_ScreenRecording,
+
+  // Privacy & Security > Pasteboard
+  kPrivacySecurity_Pasteboard,
 
   // Trackpad
   kTrackpad,

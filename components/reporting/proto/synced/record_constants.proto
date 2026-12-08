@@ -131,6 +131,24 @@ enum Destination {
   // active/idle states during the session.
   USER_SESSION_ACTIVITY = 34;
 
+  // |DESKTOP_STATUS_REPORT| is for collecting status report from the Android
+  // desktop devices.
+  DESKTOP_STATUS_REPORT = 35;
+
+  // |DESKTOP_USAGE_LOGS| is for usage logs events from the Android desktop
+  // devices.
+  DESKTOP_USAGE_LOGS = 36;
+
+  // |DESKTOP_INTERMEDIATE_STATUS_REPORT| is for holding a intermediate state of
+  // the desktop status report.
+  DESKTOP_INTERMEDIATE_STATUS_REPORT = 37;
+
+  // |DATA_LOST_ACTIVITY| is for reporting data lost activity.
+  DATA_LOST_ACTIVITY = 38;
+
+  // |SAAS_USAGE| is for reporting SaaS domain usage.
+  SAAS_USAGE = 39;
+
   reserved 8;
 }
 

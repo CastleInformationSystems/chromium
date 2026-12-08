@@ -7,7 +7,6 @@
 #include <memory>
 #include <vector>
 
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/strcat.h"
@@ -21,8 +20,6 @@
 #include "chrome/browser/password_manager/android/fake_password_manager_lifecycle_helper.h"
 #include "chrome/browser/password_manager/android/mock_password_store_android_backend_bridge_helper.h"
 #include "chrome/browser/password_manager/android/mock_password_sync_controller_delegate_bridge.h"
-#include "chrome/browser/password_manager/android/password_manager_android_util.h"
-#include "chrome/browser/password_manager/android/password_manager_eviction_util.h"
 #include "chrome/browser/password_manager/android/password_manager_lifecycle_helper.h"
 #include "chrome/browser/password_manager/android/password_store_android_backend_api_error_codes.h"
 #include "chrome/browser/password_manager/android/password_store_android_backend_dispatcher_bridge.h"
@@ -36,9 +33,7 @@
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_store/android_backend_error.h"
-#include "components/password_manager/core/common/password_manager_pref_names.h"
-#include "components/prefs/pref_registry_simple.h"
-#include "components/prefs/testing_pref_service.h"
+#include "components/password_manager/core/browser/password_store/password_store_util.h"
 #include "components/sync/test/test_sync_service.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -76,8 +71,6 @@ constexpr char kBackendErrorCodeMetric[] =
     "PasswordManager.PasswordStoreAndroidBackend.ErrorCode";
 constexpr char kBackendApiErrorMetric[] =
     "PasswordManager.PasswordStoreAndroidBackend.APIError";
-constexpr char kUPMActiveHistogram[] =
-    "PasswordManager.UnifiedPasswordManager.ActiveStatus2";
 constexpr char kRetryHistogramBase[] =
     "PasswordManager.PasswordStoreAndroidBackend.Retry";
 constexpr AndroidBackendErrorType kExternalErrorType =
@@ -167,22 +160,10 @@ class PasswordStoreAndroidAccountBackendTest : public testing::Test {
     mock_affiliation_service_ =
         std::make_unique<testing::NiceMock<MockAffiliationService>>();
 
-    prefs_.registry()->RegisterBooleanPref(
-        prefs::kUnenrolledFromGoogleMobileServicesDueToErrors, false);
-    prefs_.registry()->RegisterIntegerPref(
-        prefs::kCurrentMigrationVersionToGoogleMobileServices, 1);
-    prefs_.registry()->RegisterDoublePref(prefs::kTimeOfLastMigrationAttempt,
-                                          20.22);
-    prefs_.registry()->RegisterIntegerPref(
-        prefs::kPasswordsUseUPMLocalAndSeparateStores,
-        static_cast<int>(prefs::UseUpmLocalAndSeparateStoresState::kOff));
-    prefs_.registry()->RegisterBooleanPref(
-        prefs::kEmptyProfileStoreLoginDatabase, false);
-
     backend_ = std::make_unique<PasswordStoreAndroidAccountBackend>(
         base::PassKey<class PasswordStoreAndroidAccountBackendTest>(),
         CreateMockBridgeHelper(), CreateFakeLifecycleHelper(),
-        CreatePasswordSyncControllerDelegate(), &prefs_);
+        CreatePasswordSyncControllerDelegate());
   }
 
   ~PasswordStoreAndroidAccountBackendTest() override {
@@ -205,7 +186,6 @@ class PasswordStoreAndroidAccountBackendTest : public testing::Test {
   PasswordSyncControllerDelegateAndroid* sync_controller_delegate() {
     return sync_controller_delegate_;
   }
-  PrefService* prefs() { return &prefs_; }
   MockAffiliationService* mock_affiliation_service() {
     return mock_affiliation_service_.get();
   }
@@ -263,18 +243,16 @@ class PasswordStoreAndroidAccountBackendTest : public testing::Test {
   raw_ptr<FakePasswordManagerLifecycleHelper> lifecycle_helper_;
   raw_ptr<PasswordSyncControllerDelegateAndroid> sync_controller_delegate_;
   syncer::TestSyncService sync_service_;
-  TestingPrefServiceSimple prefs_;
 };
 
-TEST_F(PasswordStoreAndroidAccountBackendTest,
-       IsAbleToSavePasswordsDependsOnSyncInit) {
+TEST_F(PasswordStoreAndroidAccountBackendTest, GetErrorDependsOnSyncInit) {
   backend().InitBackend(
       /*affiliated_match_helper=*/nullptr,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), ActionableError::kInactionable);
   backend().OnSyncServiceInitialized(sync_service());
-  EXPECT_TRUE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), ActionableError::kNoError);
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest, CallsBridgeForLogins) {
@@ -650,45 +628,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
-       OnExternalIgnoredErrorNotCausingExperimentUnenrollment) {
-  base::HistogramTester histogram_tester;
-
-  backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
-      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
-      base::NullCallback(), base::DoNothing());
-  backend().OnSyncServiceInitialized(sync_service());
-
-  base::MockCallback<LoginsOrErrorReply> mock_reply;
-  EXPECT_CALL(*bridge_helper(), GetAllLogins).WillOnce(Return(kJobId));
-  backend().GetAllLoginsAsync(mock_reply.Get());
-  int kAuthErrorResolvableCode =
-      static_cast<int>(AndroidBackendAPIErrorCode::kAuthErrorResolvable);
-  PasswordStoreBackendError expected_error{
-      PasswordStoreBackendErrorType::kAuthErrorResolvable};
-  expected_error.android_backend_api_error = kAuthErrorResolvableCode;
-  EXPECT_CALL(mock_reply,
-              Run(VariantWith<PasswordStoreBackendError>(expected_error)));
-  AndroidBackendError error{AndroidBackendErrorType::kExternalError};
-  // Simulate receiving AUTH_ERROR_RESOLVABLE code.
-
-  error.api_error_code = std::optional<int>(kAuthErrorResolvableCode);
-  consumer().OnError(kJobId, std::move(error));
-  RunUntilIdle();
-
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_NE(prefs()->GetInteger(
-                prefs::kCurrentMigrationVersionToGoogleMobileServices),
-            0);
-  EXPECT_NE(prefs()->GetDouble(prefs::kTimeOfLastMigrationAttempt), 0.0);
-
-  histogram_tester.ExpectBucketCount(kBackendErrorCodeMetric, 7, 1);
-  histogram_tester.ExpectBucketCount(kBackendApiErrorMetric,
-                                     kAuthErrorResolvableCode, 1);
-}
-
-TEST_F(PasswordStoreAndroidAccountBackendTest,
        OnNetworkErrorRetriableStopsRetryingAfterTimeout) {
   base::HistogramTester histogram_tester;
 
@@ -722,15 +661,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   consumer().OnError(kJobId, CreateNetworkError());
 
   RunUntilIdle();
-
-  // User should not be unenrolled even if retries failed as only operations
-  // performed at Chrome startup are retried.
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_NE(prefs()->GetInteger(
-                prefs::kCurrentMigrationVersionToGoogleMobileServices),
-            0);
-  EXPECT_NE(prefs()->GetDouble(prefs::kTimeOfLastMigrationAttempt), 0.0);
 
   histogram_tester.ExpectBucketCount(kBackendErrorCodeMetric, 7, 1);
   histogram_tester.ExpectBucketCount(
@@ -1019,9 +949,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
       PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
-  ASSERT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_TRUE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), ActionableError::kNoError);
 
   base::MockCallback<LoginsOrErrorReply> mock_reply;
   EXPECT_CALL(*bridge_helper(), GetAllLogins).WillOnce(Return(kJobId));
@@ -1039,9 +967,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   consumer().OnError(kJobId, std::move(error));
   RunUntilIdle();
 
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), ActionableError::kSignInNeeded);
   histogram_tester.ExpectBucketCount(
       "PasswordManager.PasswordSavingDisabledDueToGMSCoreError", 0, 1);
 }
@@ -1054,7 +980,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
       base::NullCallback(), base::DoNothing());
   backend().OnSyncServiceInitialized(sync_service());
 
-  EXPECT_TRUE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), ActionableError::kNoError);
 
   EXPECT_CALL(*bridge_helper(), GetAllLogins).WillOnce(Return(kJobId));
   backend().GetAllLoginsAsync(base::DoNothing());
@@ -1063,7 +989,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
       static_cast<int>(AndroidBackendAPIErrorCode::kAuthErrorUnresolvable);
   consumer().OnError(kJobId, std::move(error));
 
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), ActionableError::kSignInNeeded);
 
   // Simulate a successful logins call.
   base::MockCallback<LoginsOrErrorReply> mock_reply;
@@ -1074,7 +1000,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   consumer().OnCompleteWithLogins(kJobId, {});
   RunUntilIdle();
 
-  EXPECT_TRUE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), ActionableError::kNoError);
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
@@ -1105,13 +1031,7 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
                               .api_error_code = kPassphraseRequiredErrorCode});
   RunUntilIdle();
 
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_NE(prefs()->GetInteger(
-                prefs::kCurrentMigrationVersionToGoogleMobileServices),
-            0);
-  EXPECT_NE(prefs()->GetDouble(prefs::kTimeOfLastMigrationAttempt), 0.0);
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), ActionableError::kInactionable);
   histogram_tester.ExpectBucketCount(kBackendErrorCodeMetric, 7, 1);
   histogram_tester.ExpectBucketCount(kBackendApiErrorMetric,
                                      kPassphraseRequiredErrorCode, 1);
@@ -1212,11 +1132,13 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EXPECT_CALL(store_notification_trigger, Run(_)).Times(0);
   lifecycle_helper()->OnForegroundSessionStart();
 
-  EXPECT_CALL(store_notification_trigger, Run(Eq(std::nullopt)));
+  EXPECT_CALL(store_notification_trigger,
+              Run(VariantWith<PasswordChanges>(Eq(std::nullopt))));
   task_environment_.FastForwardBy(base::Seconds(5));
 
   // Subsequent foregroundings should issue immediate notifications.
-  EXPECT_CALL(store_notification_trigger, Run(Eq(std::nullopt)));
+  EXPECT_CALL(store_notification_trigger,
+              Run(VariantWith<PasswordChanges>(Eq(std::nullopt))));
   lifecycle_helper()->OnForegroundSessionStart();
 }
 
@@ -1376,49 +1298,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   EXPECT_THAT(histogram_tester.GetAllSamples(kStartedMetric),
               ElementsAre(base::Bucket(/* Requested */ 0, 1),
                           base::Bucket(/* Completed */ 2, 1)));
-}
-
-TEST_F(PasswordStoreAndroidAccountBackendTest,
-       RecordActiveStatusOnSyncServiceInitialized) {
-  backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
-      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
-      base::NullCallback(), base::DoNothing());
-  base::HistogramTester histogram_tester;
-  sync_service()->GetUserSettings()->SetSelectedTypes(
-      false, {syncer::UserSelectableType::kPasswords});
-  backend().OnSyncServiceInitialized(sync_service());
-  histogram_tester.ExpectUniqueSample(
-      kUPMActiveHistogram, UnifiedPasswordManagerActiveStatus::kActive, 1);
-}
-
-TEST_F(PasswordStoreAndroidAccountBackendTest, RecordInactiveStatusSyncOff) {
-  base::HistogramTester histogram_tester;
-  backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
-      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
-      base::NullCallback(), base::DoNothing());
-  sync_service()->GetUserSettings()->SetSelectedTypes(false, {});
-  backend().OnSyncServiceInitialized(sync_service());
-  histogram_tester.ExpectUniqueSample(
-      kUPMActiveHistogram, UnifiedPasswordManagerActiveStatus::kInactiveSyncOff,
-      1);
-}
-
-TEST_F(PasswordStoreAndroidAccountBackendTest, RecordInactiveStatusUnenrolled) {
-  backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
-      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
-      base::NullCallback(), base::DoNothing());
-  base::HistogramTester histogram_tester;
-  sync_service()->GetUserSettings()->SetSelectedTypes(
-      false, {syncer::UserSelectableType::kPasswords});
-  prefs()->SetBoolean(prefs::kUnenrolledFromGoogleMobileServicesDueToErrors,
-                      true);
-  backend().OnSyncServiceInitialized(sync_service());
-  histogram_tester.ExpectUniqueSample(
-      kUPMActiveHistogram,
-      UnifiedPasswordManagerActiveStatus::kInactiveUnenrolledDueToErrors, 1);
 }
 
 TEST_F(PasswordStoreAndroidAccountBackendTest,
@@ -1790,49 +1669,6 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   RunUntilIdle();
 }
 
-TEST_F(PasswordStoreAndroidAccountBackendTest, RecordPasswordStoreMetrics) {
-  base::HistogramTester histogram_tester;
-  backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
-      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
-      base::NullCallback(), base::DoNothing());
-
-  backend().RecordAddLoginAsyncCalledFromTheStore();
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.PasswordStore.AccountBackend.AddLoginCalledOnStore",
-      true, 1);
-
-  backend().RecordUpdateLoginAsyncCalledFromTheStore();
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.PasswordStore.AccountBackend.UpdateLoginCalledOnStore",
-      true, 1);
-}
-
-// Checks that unenrollment is disabled post M4.
-TEST_F(PasswordStoreAndroidAccountBackendTest, NoEvictIfM4FlagEnabled) {
-  base::MockCallback<LoginsOrErrorReply> mock_reply;
-  backend().InitBackend(
-      /*affiliated_match_helper=*/nullptr,
-      PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
-      base::NullCallback(), base::DoNothing());
-  backend().OnSyncServiceInitialized(sync_service());
-
-  EXPECT_CALL(*bridge_helper(), GetAllLogins).WillRepeatedly(Return(kJobId));
-  backend().GetAllLoginsAsync(mock_reply.Get());
-  RunUntilIdle();
-
-  AndroidBackendError error(AndroidBackendErrorType::kExternalError);
-  error.api_error_code =
-      static_cast<int>(AndroidBackendAPIErrorCode::kAccessDenied);
-
-  consumer().OnError(kJobId, error);
-  RunUntilIdle();
-
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
-}
-
 TEST_F(PasswordStoreAndroidAccountBackendTest,
        CallOnSyncEnabledDisabledCallbackOnSyncChanges) {
   EnableSyncForTestAccount();
@@ -1850,30 +1686,32 @@ TEST_F(PasswordStoreAndroidAccountBackendTest,
   RunUntilIdle();
 }
 
-// Test suite to verify there is no unenrollment for most of the errors except
-// Passphrase. Each backend operation is checked by a separate test.
-class PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest
+// Test suite to verify what pairs of (error, operation) cause saving to be
+// disabled.
+class PasswordStoreAndroidAccountBackendAbleToSaveTest
     : public PasswordStoreAndroidAccountBackendTest,
       public testing::WithParamInterface<
-          std::pair<AndroidBackendAPIErrorCode,
-                    PasswordStoreBackendErrorType>> {
+          std::tuple<AndroidBackendAPIErrorCode,
+                     PasswordStoreBackendErrorType,
+                     ActionableError>> {
  protected:
-  PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest() {
+  PasswordStoreAndroidAccountBackendAbleToSaveTest() {
     backend().InitBackend(
         /*affiliated_match_helper=*/nullptr,
         PasswordStoreAndroidAccountBackend::RemoteChangesReceived(),
         base::NullCallback(), base::DoNothing());
     backend().OnSyncServiceInitialized(sync_service());
-    prefs()->SetInteger(
-        prefs::kPasswordsUseUPMLocalAndSeparateStores,
-        static_cast<int>(prefs::UseUpmLocalAndSeparateStoresState::kOn));
   }
 
-  AndroidBackendAPIErrorCode GetAPIErrorCode() { return GetParam().first; }
+  AndroidBackendAPIErrorCode GetAPIErrorCode() {
+    return std::get<0>(GetParam());
+  }
 
   PasswordStoreBackendErrorType GetBackendErrorType() {
-    return GetParam().second;
+    return std::get<1>(GetParam());
   }
+
+  ActionableError GetActionableError() { return std::get<2>(GetParam()); }
 
   AndroidBackendError GetError() {
     AndroidBackendError error(AndroidBackendErrorType::kExternalError);
@@ -1895,8 +1733,7 @@ class PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
-TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
-       NoEvictionOnGetAllLogins) {
+TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest, GetAllLogins) {
   base::MockCallback<LoginsOrErrorReply> mock_reply;
 
   EXPECT_CALL(*bridge_helper(), GetAllLogins).WillRepeatedly(Return(kJobId));
@@ -1922,17 +1759,16 @@ TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
     RunUntilIdle();
   }
 
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
   if (IsRetriableError()) {
-    EXPECT_TRUE(backend().IsAbleToSavePasswords());
+    EXPECT_EQ(backend().GetError(),
+              ActionableError::kInactionableTemporaryError);
   } else {
-    EXPECT_FALSE(backend().IsAbleToSavePasswords());
+    EXPECT_EQ(backend().GetError(), GetActionableError());
   }
 }
 
-TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
-       NoEvictionOnGetAutofillableLogins) {
+TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
+       GetAutofillableLogins) {
   base::MockCallback<LoginsOrErrorReply> mock_reply;
 
   EXPECT_CALL(*bridge_helper(), GetAutofillableLogins)
@@ -1959,17 +1795,16 @@ TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
     RunUntilIdle();
   }
 
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
   if (IsRetriableError()) {
-    EXPECT_TRUE(backend().IsAbleToSavePasswords());
+    EXPECT_EQ(backend().GetError(),
+              ActionableError::kInactionableTemporaryError);
   } else {
-    EXPECT_FALSE(backend().IsAbleToSavePasswords());
+    EXPECT_EQ(backend().GetError(), GetActionableError());
   }
 }
 
-TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
-       NoEvictionOnGetAllLoginsWithAffiliationAndBrandingAsync) {
+TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
+       GetAllLoginsWithAffiliationAndBrandingAsync) {
   base::MockCallback<LoginsOrErrorReply> mock_reply;
   ON_CALL(*bridge_helper(), CanUseGetAllLoginsWithBrandingInfoAPI)
       .WillByDefault(Return(true));
@@ -1986,13 +1821,11 @@ TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), GetActionableError());
 }
 
-TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
-       NoEvictionOnFillMatchingLoginsAsync) {
+TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
+       FillMatchingLoginsAsync) {
   base::MockCallback<LoginsOrErrorReply> mock_reply;
 
   EXPECT_CALL(*bridge_helper(), GetLoginsForSignonRealm)
@@ -2013,13 +1846,11 @@ TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), GetActionableError());
 }
 
-TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
-       NoEvictionOnGetGroupedMatchingLoginsAsync) {
+TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest,
+       GetGroupedMatchingLoginsAsync) {
   EXPECT_CALL(*bridge_helper(), CanUseGetAffiliatedPasswordsAPI)
       .WillOnce(Return(true));
   base::MockCallback<LoginsOrErrorReply> mock_reply;
@@ -2040,13 +1871,10 @@ TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), GetActionableError());
 }
 
-TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
-       NoEvictionOnAddLogin) {
+TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest, AddLogin) {
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
@@ -2060,13 +1888,10 @@ TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), GetActionableError());
 }
 
-TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
-       NoEvictionOnUpdateLogin) {
+TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest, UpdateLogin) {
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
@@ -2080,13 +1905,10 @@ TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), GetActionableError());
 }
 
-TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
-       NoEvictionOnRemoveLogin) {
+TEST_P(PasswordStoreAndroidAccountBackendAbleToSaveTest, RemoveLogin) {
   base::MockCallback<PasswordChangesOrErrorReply> mock_reply;
   PasswordForm form =
       CreateTestLogin(kTestUsername, kTestPassword, kTestUrl, kTestDateCreated);
@@ -2099,61 +1921,78 @@ TEST_P(PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
   consumer().OnError(kJobId, GetError());
   RunUntilIdle();
 
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kUnenrolledFromGoogleMobileServicesDueToErrors));
-  EXPECT_FALSE(backend().IsAbleToSavePasswords());
+  EXPECT_EQ(backend().GetError(), GetActionableError());
 }
 
 INSTANTIATE_TEST_SUITE_P(
     ,
-    PasswordStoreAndroidAccountBackendWithoutUnenrollmentTest,
+    PasswordStoreAndroidAccountBackendAbleToSaveTest,
     testing::ValuesIn(
-        {std::make_pair(AndroidBackendAPIErrorCode::kBackendGeneric,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kNetworkError,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kInternalError,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kDeveloperError,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(
+        {std::make_tuple(AndroidBackendAPIErrorCode::kBackendGeneric,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kNetworkError,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kInternalError,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kDeveloperError,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(
              AndroidBackendAPIErrorCode::kConnectionSuspendedDuringCall,
-             PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kReconnectionTimedOut,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kAccessDenied,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kBadRequest,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kBackendResourceExhausted,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kInvalidData,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kUnmappedErrorCode,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kUnexpectedError,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kApiNotConnected,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kPassphraseRequired,
-                        PasswordStoreBackendErrorType::kUncategorized),
-         std::make_pair(AndroidBackendAPIErrorCode::kAuthErrorResolvable,
-                        PasswordStoreBackendErrorType::kAuthErrorResolvable),
-         std::make_pair(AndroidBackendAPIErrorCode::kAuthErrorUnresolvable,
-                        PasswordStoreBackendErrorType::kAuthErrorUnresolvable),
-         std::make_pair(AndroidBackendAPIErrorCode::kKeyRetrievalRequired,
-                        PasswordStoreBackendErrorType::kKeyRetrievalRequired),
-         std::make_pair(AndroidBackendAPIErrorCode::kEmptySecurityDomain,
-                        PasswordStoreBackendErrorType::kEmptySecurityDomain),
-         std::make_pair(
+             PasswordStoreBackendErrorType::kUncategorized,
+             ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kReconnectionTimedOut,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kAccessDenied,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kBadRequest,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kBackendResourceExhausted,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kInvalidData,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kUnmappedErrorCode,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kUnexpectedError,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kApiNotConnected,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kPassphraseRequired,
+                         PasswordStoreBackendErrorType::kUncategorized,
+                         ActionableError::kInactionable),
+         std::make_tuple(AndroidBackendAPIErrorCode::kAuthErrorResolvable,
+                         PasswordStoreBackendErrorType::kAuthErrorResolvable,
+                         ActionableError::kSignInNeeded),
+         std::make_tuple(AndroidBackendAPIErrorCode::kAuthErrorUnresolvable,
+                         PasswordStoreBackendErrorType::kAuthErrorUnresolvable,
+                         ActionableError::kSignInNeeded),
+         std::make_tuple(AndroidBackendAPIErrorCode::kKeyRetrievalRequired,
+                         PasswordStoreBackendErrorType::kKeyRetrievalRequired,
+                         ActionableError::kTrustedVaultKeyNeeded),
+         std::make_tuple(AndroidBackendAPIErrorCode::kEmptySecurityDomain,
+                         PasswordStoreBackendErrorType::kEmptySecurityDomain,
+                         ActionableError::kTrustedVaultKeyNeeded),
+         std::make_tuple(
              AndroidBackendAPIErrorCode::kIrretrievableSecurityDomain,
-             PasswordStoreBackendErrorType::kIrretrievableSecurityDomain)}),
+             PasswordStoreBackendErrorType::kIrretrievableSecurityDomain,
+             ActionableError::kTrustedVaultKeyNeeded)}),
 
-    [](const ::testing::TestParamInfo<
-        std::pair<AndroidBackendAPIErrorCode, PasswordStoreBackendErrorType>>&
-           info) {
+    [](const ::testing::TestParamInfo<std::tuple<AndroidBackendAPIErrorCode,
+                                                 PasswordStoreBackendErrorType,
+                                                 ActionableError>>& info) {
       return "APIErrorCode_" +
-             base::ToString(static_cast<int>(info.param.first));
+             base::ToString(static_cast<int>(std::get<0>(info.param)));
     });
 
 class PasswordStoreAndroidAccountBackendTestForMetrics

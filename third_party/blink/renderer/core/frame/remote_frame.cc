@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/frame/remote_frame.h"
 
+#include "base/timer/elapsed_timer.h"
 #include "base/types/optional_util.h"
 #include "cc/layers/surface_layer.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
@@ -61,12 +62,14 @@
 #include "third_party/blink/renderer/platform/exported/wrapped_resource_request.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_client_settings_object.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher_properties.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
 #include "third_party/blink/renderer/platform/weborigin/security_policy.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -77,11 +80,13 @@ namespace {
 
 // Maintain a global (statically-allocated) hash map indexed by the the result
 // of hashing the |frame_token| passed on creation of a RemoteFrame object.
-typedef HeapHashMap<uint64_t, WeakMember<RemoteFrame>> RemoteFramesByTokenMap;
+using RemoteFramesByTokenMap = HeapHashMap<uint64_t, WeakMember<RemoteFrame>>;
 static RemoteFramesByTokenMap& GetRemoteFramesMap() {
-  DEFINE_STATIC_LOCAL(Persistent<RemoteFramesByTokenMap>, map,
-                      (MakeGarbageCollected<RemoteFramesByTokenMap>()));
-  return *map;
+  using RemoteFramesByTokenMapHolder =
+      DisallowNewWrapper<RemoteFramesByTokenMap>;
+  DEFINE_STATIC_LOCAL(Persistent<RemoteFramesByTokenMapHolder>, holder,
+                      (MakeGarbageCollected<RemoteFramesByTokenMapHolder>()));
+  return holder->Value();
 }
 
 }  // namespace
@@ -196,7 +201,7 @@ void RemoteFrame::Navigate(FrameLoadRequest& frame_request,
     window->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         mojom::blink::ConsoleMessageSource::kSecurity,
         mojom::blink::ConsoleMessageLevel::kError,
-        "Not allowed to load local resource: " + url.ElidedString()));
+        StrCat({"Not allowed to load local resource: ", url.ElidedString()})));
     return;
   }
 
@@ -209,7 +214,8 @@ void RemoteFrame::Navigate(FrameLoadRequest& frame_request,
       frame_request.GetResourceRequest(), fetch_client_settings_object, window,
       frame_request.GetFrameType(),
       window->GetFrame() ? window->GetFrame()->GetContentSettingsClient()
-                         : nullptr);
+                         : nullptr,
+      window->GetFrame());
 
   if (NavigationShouldReplaceCurrentHistoryEntry(frame_load_type))
     frame_load_type = WebFrameLoadType::kReplaceCurrentItem;
@@ -257,17 +263,18 @@ void RemoteFrame::Navigate(FrameLoadRequest& frame_request,
   auto params = mojom::blink::OpenURLParams::New();
   params->url = url;
   params->initiator_origin = request.RequestorOrigin();
-  if ((url.IsAboutBlankURL() || url.IsAboutSrcdocURL()) &&
+  if ((url.IsAboutBlankUrl() || url.IsAboutSrcdocUrl()) &&
       !frame_request.GetRequestorBaseURL().IsEmpty()) {
     params->initiator_base_url = frame_request.GetRequestorBaseURL();
   }
+  params->actual_navigation_start = frame_request.GetCreationTime();
   params->post_body =
       blink::GetRequestBodyForWebURLRequest(WrappedResourceRequest(request));
   DCHECK_EQ(!!params->post_body, request.HttpMethod().Utf8() == "POST");
   params->extra_headers =
       blink::GetWebURLRequestHeadersAsString(WrappedResourceRequest(request));
   params->referrer = mojom::blink::Referrer::New(
-      KURL(NullURL(), request.ReferrerString()), request.GetReferrerPolicy());
+      KURL(NullUrl(), request.ReferrerString()), request.GetReferrerPolicy());
   params->is_form_submission = !!frame_request.Form();
   params->disposition = ui::mojom::blink::WindowOpenDisposition::CURRENT_TAB;
   params->should_replace_current_entry =
@@ -283,8 +290,7 @@ void RemoteFrame::Navigate(FrameLoadRequest& frame_request,
       base::OptionalFromPtr(base::OptionalToPtr(initiator_frame_token));
   params->source_location = network::mojom::blink::SourceLocation::New();
 
-  std::unique_ptr<SourceLocation> source_location =
-      frame_request.TakeSourceLocation();
+  SourceLocation* source_location = frame_request.GetSourceLocation();
   if (!source_location->IsUnknown()) {
     params->source_location->url =
         source_location->Url() ? source_location->Url() : "";
@@ -306,11 +312,7 @@ void RemoteFrame::Navigate(FrameLoadRequest& frame_request,
       initiator_frame_has_download_sandbox_flag,
       initiator_frame_is_ad);
 
-  params->initiator_activation_and_ad_status =
-      GetNavigationInitiatorActivationAndAdStatus(request.HasUserGesture(),
-                                                  initiator_frame_is_ad,
-                                                  is_ad_script_in_stack);
-
+  params->started_by_ad = initiator_frame_is_ad || is_ad_script_in_stack;
   params->is_container_initiated = frame_request.IsContainerInitiated();
   params->has_rel_opener = frame_request.GetWindowFeatures().explicit_opener;
 
@@ -485,13 +487,9 @@ void RemoteFrame::ForwardPostMessage(
   if (source_frame)
     source_token = source_frame->GetLocalFrameToken();
 
-  String target_origin = target_security_origin
-                             ? target_security_origin->ToString()
-                             : g_empty_string;
-
   GetRemoteFrameHostRemote().RouteMessageEvent(
-      source_token, source_security_origin, target_origin,
-      std::move(transferable_message));
+      source_token, std::move(source_security_origin),
+      std::move(target_security_origin), std::move(transferable_message));
 }
 
 bool RemoteFrame::IsRemoteFrameHostRemoteBound() {
@@ -570,8 +568,7 @@ void RemoteFrame::WillEnterFullscreen(
                                 request_type);
 }
 
-void RemoteFrame::EnforceInsecureNavigationsSet(
-    const WTF::Vector<uint32_t>& set) {
+void RemoteFrame::EnforceInsecureNavigationsSet(const Vector<uint32_t>& set) {
   TRACE_EVENT("navigation", "RemoteFrame::EnforceInsecureNavigationsSet");
   security_context_.SetInsecureNavigationsSet(set);
 }
@@ -621,6 +618,14 @@ bool RemoteFrame::IsAdFrame() const {
 void RemoteFrame::SetReplicatedIsAdFrame(bool is_ad_frame) {
   TRACE_EVENT("navigation", "RemoteFrame::SetReplicatedIsAdFrame");
   is_ad_frame_ = is_ad_frame;
+
+  FrameOwner* owner = Owner();
+  HTMLFrameOwnerElement* owner_element =
+      DynamicTo<HTMLFrameOwnerElement>(owner);
+
+  if (owner_element) {
+    owner_element->DidSetAdStatus();
+  }
 }
 
 void RemoteFrame::SetReplicatedName(const String& name,
@@ -737,8 +742,10 @@ void RemoteFrame::IntrinsicSizingInfoOfChildChanged(
   FrameOwner* owner = Owner();
   // Only communication from HTMLPluginElement-owned subframes is allowed
   // at present. This includes <embed> and <object> tags.
-  if (!owner || !owner->IsPlugin())
+  if (!owner || (!owner->IsPlugin() &&
+                 !RuntimeEnabledFeatures::ResponsiveIframesEnabled())) {
     return;
+  }
 
   // TODO(https://crbug.com/1044304): Should either remove the native
   // C++ Blink type and use the Mojo type everywhere or typemap the
@@ -763,12 +770,12 @@ void RemoteFrame::IntrinsicSizingInfoOfChildChanged(
 // this proxy ever parents a local frame.
 void RemoteFrame::DidSetFramePolicyHeaders(
     network::mojom::blink::WebSandboxFlags sandbox_flags,
-    const WTF::Vector<network::ParsedPermissionsPolicyDeclaration>&
+    const Vector<network::ParsedPermissionsPolicyDeclaration>&
         parsed_permissions_policy) {
   TRACE_EVENT("navigation", "RemoteFrame::DidSetFramePolicyHeaders");
 
   SetReplicatedSandboxFlags(sandbox_flags);
-  // Convert from WTF::Vector<network::ParsedPermissionsPolicyDeclaration>
+  // Convert from blink::Vector<network::ParsedPermissionsPolicyDeclaration>
   // to std::vector<network::ParsedPermissionsPolicyDeclaration>, since
   // network::ParsedPermissionsPolicy is an alias for the later.
   //
@@ -1026,13 +1033,12 @@ bool RemoteFrame::SynchronizeVisualProperties(
 
 void RemoteFrame::RecordSentVisualProperties() {
   sent_visual_properties_ = pending_visual_properties_;
-  TRACE_EVENT_WITH_FLOW2(
+  TRACE_EVENT(
       TRACE_DISABLED_BY_DEFAULT("viz.surface_id_flow"),
       "RemoteFrame::SynchronizeVisualProperties Send Message",
-      TRACE_ID_GLOBAL(
+      perfetto::Flow::Global(
           pending_visual_properties_.local_surface_id.submission_trace_id()),
-      TRACE_EVENT_FLAG_FLOW_OUT, "message",
-      "FrameHostMsg_SynchronizeVisualProperties", "local_surface_id",
+      "message", "FrameHostMsg_SynchronizeVisualProperties", "local_surface_id",
       pending_visual_properties_.local_surface_id.ToString());
 }
 
@@ -1160,12 +1166,16 @@ void RemoteFrame::CreateRemoteChild(
 }
 
 void RemoteFrame::CreateRemoteChildren(
-    Vector<mojom::blink::CreateRemoteChildParamsPtr> params) {
+    Vector<mojom::blink::CreateRemoteChildParamsPtr> params,
+    const std::optional<base::UnguessableToken>& navigation_metrics_token) {
+  base::ElapsedTimer timer;
   Client()->CreateRemoteChildren(params);
+  Platform::Current()->AddCreateRemoteChildrenEvent(
+      navigation_metrics_token, timer.start_time(), timer.Elapsed());
+  // Add any new code above the AddCreateRemoteChildrenEvent call.
 }
 
-void RemoteFrame::ForwardFencedFrameEventToEmbedder(
-    const WTF::String& event_type) {
+void RemoteFrame::ForwardFencedFrameEventToEmbedder(const String& event_type) {
   // This will also CHECK if the conversion to HTMLFrameOwnerElement fails.
   CHECK(To<HTMLFrameOwnerElement>(Owner())->IsHTMLFencedFrameElement());
   static_cast<HTMLFencedFrameElement*>(Owner())->DispatchFencedEvent(

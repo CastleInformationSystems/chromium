@@ -4,18 +4,31 @@
 
 package org.chromium.android_webview;
 
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.content_public.browser.NavigationHandle;
+import org.chromium.net.NetError;
 
-/** Represents a navigation and is exposed to embedders. See also AwNavigationClient */
+/** Represents a navigation and is exposed to embedders. See also AwNavigationListener */
+@NullMarked
 public class AwNavigation extends AwSupportLibIsomorphic {
     private final NavigationHandle mNavigationHandle;
     // The Page that the navigation commits into. Set to null if the navigation doesn't commit or
     // result in a Page (e.g. 204/download)
-    private final @Nullable AwPage mPage;
+    private @Nullable AwPage mPage;
 
     public AwNavigation(NavigationHandle navigationHandle, @Nullable AwPage page) {
         mNavigationHandle = navigationHandle;
+        mPage = page;
+    }
+
+    void setPage(@Nullable AwPage page) {
+        if (mPage != page) {
+            // We can only change the page associated with the navigation if it was null before
+            // (e.g. the AwNavigation was constructed when the navigation just started, then
+            // the navigation eventually committed a page).
+            assert mPage == null;
+        }
         mPage = page;
     }
 
@@ -27,7 +40,7 @@ public class AwNavigation extends AwSupportLibIsomorphic {
         return mNavigationHandle.getUrl().getValidSpecOrEmpty();
     }
 
-    public boolean isPageInitiated() {
+    public boolean wasInitiatedByPage() {
         return mNavigationHandle.isRendererInitiated();
     }
 
@@ -55,7 +68,7 @@ public class AwNavigation extends AwSupportLibIsomorphic {
         return mNavigationHandle.isForward();
     }
 
-    public boolean hasCommitted() {
+    public boolean didCommit() {
         return mNavigationHandle.hasCommitted();
     }
 
@@ -65,5 +78,11 @@ public class AwNavigation extends AwSupportLibIsomorphic {
 
     public int getStatusCode() {
         return mNavigationHandle.httpStatusCode();
+    }
+
+    public @Nullable AwWebResourceError getWebResourceError() {
+        if (mNavigationHandle.errorCode() == NetError.OK) return null;
+        return AwWebResourceError.createFromNetError(
+                    mNavigationHandle.errorCode(), mNavigationHandle.errorDescription());
     }
 }

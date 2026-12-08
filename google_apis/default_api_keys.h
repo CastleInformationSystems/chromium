@@ -19,6 +19,7 @@ struct DefaultApiKeys {
 
   bool allow_unset_values;
   bool allow_override_via_environment;
+  bool is_using_google_chrome_keys;
 
   const char* google_api_key;
   const char* google_metrics_signing_key;
@@ -34,6 +35,8 @@ struct DefaultApiKeys {
   const char* google_api_key_read_aloud;
   const char* google_api_key_fresnel;
   const char* google_api_key_boca;
+  const char* google_api_key_cros_system_geo_;
+  const char* google_api_key_cros_chrome_geo_;
 #endif
 
   const char* google_client_id_main;

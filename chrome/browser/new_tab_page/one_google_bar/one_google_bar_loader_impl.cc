@@ -2,14 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "chrome/browser/new_tab_page/one_google_bar/one_google_bar_loader_impl.h"
 
-#include <numeric>
+#include <map>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -56,11 +52,11 @@ const char kResponsePreamble[] = ")]}'";
 // instead of these custom functions.
 namespace safe_html {
 
-bool GetImpl(const base::Value::Dict& dict,
+bool GetImpl(const base::DictValue& dict,
              const std::string& name,
              const std::string& wrapped_field_name,
              std::string* out) {
-  const base::Value::Dict* value = dict.FindDict(name);
+  const base::DictValue* value = dict.FindDict(name);
   if (!value) {
     out->clear();
     return false;
@@ -76,14 +72,14 @@ bool GetImpl(const base::Value::Dict& dict,
   return true;
 }
 
-bool GetHtml(const base::Value::Dict& dict,
+bool GetHtml(const base::DictValue& dict,
              const std::string& name,
              std::string* out) {
   return GetImpl(dict, name,
                  "private_do_not_access_or_else_safe_html_wrapped_value", out);
 }
 
-bool GetScript(const base::Value::Dict& dict,
+bool GetScript(const base::DictValue& dict,
                const std::string& name,
                std::string* out) {
   return GetImpl(dict, name,
@@ -91,7 +87,7 @@ bool GetScript(const base::Value::Dict& dict,
                  out);
 }
 
-bool GetStyleSheet(const base::Value::Dict& dict,
+bool GetStyleSheet(const base::DictValue& dict,
                    const std::string& name,
                    std::string* out) {
   return GetImpl(dict, name,
@@ -101,31 +97,15 @@ bool GetStyleSheet(const base::Value::Dict& dict,
 
 }  // namespace safe_html
 
-std::string AsyncParamDataAsCSV(
-    const std::set<std::pair<std::string, std::string>>& param_data) {
-  if (param_data.empty()) {
-    return "";
-  }
-
-  std::string csv = std::accumulate(
-      param_data.cbegin(), param_data.cend(), std::string(),
-      [&](std::string acc, const std::pair<std::string, std::string>& param) {
-        return acc + "," + param.first + ":" + param.second;
-      });
-
-  // Strip preceding comma and return value.
-  return csv.substr(1);
-}
-
 std::optional<OneGoogleBarData> JsonToOGBData(const base::Value& value,
                                               bool expect_async_bar_parts) {
   if (!value.is_dict()) {
     DVLOG(1) << "Parse error: top-level dictionary not found";
     return std::nullopt;
   }
-  const base::Value::Dict& dict = value.GetDict();
+  const base::DictValue& dict = value.GetDict();
 
-  const base::Value::Dict* update = dict.FindDict("update");
+  const base::DictValue* update = dict.FindDict("update");
   if (!update) {
     DVLOG(1) << "Parse error: no update";
     return std::nullopt;
@@ -140,7 +120,7 @@ std::optional<OneGoogleBarData> JsonToOGBData(const base::Value& value,
   OneGoogleBarData result;
   result.language_code = language_code;
 
-  const base::Value::Dict* one_google_bar =
+  const base::DictValue* one_google_bar =
       update->FindDict(expect_async_bar_parts ? "ogb_parts" : "ogb");
   if (!one_google_bar) {
     DVLOG(1) << "Parse error: no ogb";
@@ -154,7 +134,7 @@ std::optional<OneGoogleBarData> JsonToOGBData(const base::Value& value,
     return std::nullopt;
   }
 
-  const base::Value::Dict* page_hooks = one_google_bar->FindDict("page_hooks");
+  const base::DictValue* page_hooks = one_google_bar->FindDict("page_hooks");
   if (!page_hooks) {
     DVLOG(1) << "Parse error: no page_hooks";
     return std::nullopt;
@@ -177,7 +157,7 @@ class OneGoogleBarLoaderImpl::AuthenticatedURLLoader {
  public:
   using LoadDoneCallback =
       base::OnceCallback<void(const network::SimpleURLLoader* simple_loader,
-                              std::unique_ptr<std::string> response_body)>;
+                              std::optional<std::string> response_body)>;
 
   AuthenticatedURLLoader(
       scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
@@ -191,7 +171,7 @@ class OneGoogleBarLoaderImpl::AuthenticatedURLLoader {
  private:
   void SetRequestHeaders(network::ResourceRequest* request) const;
 
-  void OnURLLoaderComplete(std::unique_ptr<std::string> response_body);
+  void OnURLLoaderComplete(std::optional<std::string> response_body);
 
   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
   const GURL api_url_;
@@ -236,9 +216,6 @@ void OneGoogleBarLoaderImpl::AuthenticatedURLLoader::SetRequestHeaders(
                    signin::PROFILE_MODE_ADD_ACCOUNT_DISABLED;
   }
 
-  // TODO(crbug.com/40151268): Check whether the child account status should
-  // also be sent in the Mirror request header when loading the local version of
-  // OneGoogleBar.
   std::string chrome_connected_header_value =
       chrome_connected_header_helper.BuildRequestHeader(
           /*is_header_request=*/true, api_url_,
@@ -301,7 +278,7 @@ void OneGoogleBarLoaderImpl::AuthenticatedURLLoader::Start() {
 }
 
 void OneGoogleBarLoaderImpl::AuthenticatedURLLoader::OnURLLoaderComplete(
-    std::unique_ptr<std::string> response_body) {
+    std::optional<std::string> response_body) {
   std::move(callback_).Run(simple_loader_.get(), std::move(response_body));
 }
 
@@ -313,7 +290,12 @@ OneGoogleBarLoaderImpl::OneGoogleBarLoaderImpl(
       application_locale_(application_locale),
       account_consistency_mirror_required_(account_consistency_mirror_required),
       async_bar_parts_(base::FeatureList::IsEnabled(
-          ntp_features::kNtpOneGoogleBarAsyncBarParts)) {}
+          ntp_features::kNtpOneGoogleBarAsyncBarParts)),
+      additional_query_params_(
+          {{"async", base::FeatureList::IsEnabled(
+                         ntp_features::kNtpOneGoogleBarAsyncBarParts)
+                         ? "fixed:0,abp:1"
+                         : "fixed:0"}}) {}
 
 OneGoogleBarLoaderImpl::~OneGoogleBarLoaderImpl() = default;
 
@@ -334,13 +316,9 @@ GURL OneGoogleBarLoaderImpl::GetLoadURLForTesting() const {
   return GetApiUrl();
 }
 
-bool OneGoogleBarLoaderImpl::SetAdditionalQueryParams(
-    const std::string& value) {
-  if (additional_query_params_ == value) {
-    return false;
-  }
-  additional_query_params_ = value;
-  return true;
+void OneGoogleBarLoaderImpl::SetAdditionalQueryParams(
+    const std::map<std::string, std::string>& params) {
+  additional_query_params_ = params;
 }
 
 GURL OneGoogleBarLoaderImpl::GetApiUrl() const {
@@ -353,39 +331,35 @@ GURL OneGoogleBarLoaderImpl::GetApiUrl() const {
   api_url = google_base_url.Resolve(kNewTabOgbApiPath);
 
   // Add the "hl=" parameter.
-  if (additional_query_params_.find("&hl=") == std::string::npos) {
+  if (additional_query_params_.find("hl") == additional_query_params_.end()) {
     api_url = net::AppendQueryParameter(api_url, "hl", application_locale_);
   }
 
-  std::string query = api_url.query();
-  query += additional_query_params_;
-
-  if (additional_query_params_.find("&async=") == std::string::npos) {
+  for (const auto& param_pair : additional_query_params_) {
     // Add the "async=" parameter. We can't use net::AppendQueryParameter for
     // this because we need the ":" to remain unescaped.
-    std::set<std::pair<std::string, std::string>> async_param_data;
-    async_param_data.emplace("fixed", "0");
-    if (async_bar_parts_) {
-      async_param_data.emplace("abp", "1");
+    if (param_pair.first == "async") {
+      std::string query = api_url.GetQuery() + "&async=" + param_pair.second;
+      if (query.at(0) == '&') {
+        query = query.substr(1);
+      }
+      GURL::Replacements replacements;
+      replacements.SetQueryStr(query);
+      api_url = api_url.ReplaceComponents(replacements);
+
+      continue;
     }
-    if (!async_param_data.empty()) {
-      query += "&async=";
-      query += AsyncParamDataAsCSV(async_param_data);
-    }
+
+    api_url =
+        net::AppendQueryParameter(api_url, param_pair.first, param_pair.second);
   }
 
-  if (query.at(0) == '&') {
-    query = query.substr(1);
-  }
-
-  GURL::Replacements replacements;
-  replacements.SetQueryStr(query);
-  return api_url.ReplaceComponents(replacements);
+  return api_url;
 }
 
 void OneGoogleBarLoaderImpl::LoadDone(
     const network::SimpleURLLoader* simple_loader,
-    std::unique_ptr<std::string> response_body) {
+    std::optional<std::string> response_body) {
   // The loader will be deleted when the request is handled.
   std::unique_ptr<AuthenticatedURLLoader> deleter(std::move(pending_request_));
 
@@ -397,15 +371,13 @@ void OneGoogleBarLoaderImpl::LoadDone(
     return;
   }
 
-  std::string response;
-  response.swap(*response_body);
+  std::string response = std::move(response_body).value();
 
   // The response may start with )]}'. Ignore this.
-  if (base::StartsWith(response, kResponsePreamble,
-                       base::CompareCase::SENSITIVE)) {
-    response = response.substr(strlen(kResponsePreamble));
+  auto remainder = base::RemovePrefix(response, kResponsePreamble);
+  if (remainder) {
+    response = std::string(*remainder);
   }
-
   data_decoder::DataDecoder::ParseJsonIsolated(
       response, base::BindOnce(&OneGoogleBarLoaderImpl::JsonParsed,
                                weak_ptr_factory_.GetWeakPtr()));

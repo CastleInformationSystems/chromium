@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #ifndef REMOTING_HOST_MOJOM_REMOTING_MOJOM_TRAITS_H_
 #define REMOTING_HOST_MOJOM_REMOTING_MOJOM_TRAITS_H_
 
@@ -15,7 +10,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/numerics/safe_conversions.h"
@@ -29,14 +26,15 @@
 #include "mojo/public/cpp/bindings/map_traits_protobuf.h"
 #include "mojo/public/cpp/bindings/struct_traits.h"
 #include "remoting/base/result.h"
+#include "remoting/base/source_location.h"
 #include "remoting/host/base/desktop_environment_options.h"
 #include "remoting/host/base/screen_resolution.h"
 #include "remoting/host/mojom/desktop_session.mojom-shared.h"
 #include "remoting/host/mojom/remoting_host.mojom-shared.h"
 #include "remoting/host/mojom/webrtc_types.mojom-shared.h"
-#include "remoting/host/mojom/wrapped_primitives.mojom-shared.h"
 #include "remoting/proto/audio.pb.h"
 #include "remoting/proto/control.pb.h"
+#include "remoting/proto/coordinates.pb.h"
 #include "remoting/proto/event.pb.h"
 #include "remoting/proto/file_transfer.pb.h"
 #include "remoting/protocol/file_transfer_helpers.h"
@@ -47,52 +45,6 @@
 #include "ui/gfx/geometry/mojom/geometry_mojom_traits.h"
 
 namespace mojo {
-
-template <>
-class StructTraits<remoting::mojom::BoolDataView, bool> {
- public:
-  static bool value(bool value) { return value; }
-
-  static bool Read(remoting::mojom::BoolDataView data_view, bool* out_value) {
-    *out_value = data_view.value();
-    return true;
-  }
-};
-
-template <>
-class StructTraits<remoting::mojom::FloatDataView, float> {
- public:
-  static float value(float value) { return value; }
-
-  static bool Read(remoting::mojom::FloatDataView data_view, float* out_value) {
-    *out_value = data_view.value();
-    return true;
-  }
-};
-
-template <>
-class StructTraits<remoting::mojom::Int32DataView, int32_t> {
- public:
-  static int32_t value(int32_t value) { return value; }
-
-  static bool Read(remoting::mojom::Int32DataView data_view,
-                   int32_t* out_value) {
-    *out_value = data_view.value();
-    return true;
-  }
-};
-
-template <>
-class StructTraits<remoting::mojom::UInt32DataView, uint32_t> {
- public:
-  static uint32_t value(uint32_t value) { return value; }
-
-  static bool Read(remoting::mojom::UInt32DataView data_view,
-                   uint32_t* out_value) {
-    *out_value = data_view.value();
-    return true;
-  }
-};
 
 template <>
 class StructTraits<remoting::mojom::DesktopCaptureOptionsDataView,
@@ -256,8 +208,9 @@ class StructTraits<remoting::mojom::MouseCursorDataView,
         ::webrtc::DesktopFrame::kBytesPerPixel);
     buffer_size *= image_size.width();
     buffer_size *= image_size.height();
-    return base::span<const uint8_t>(cursor.image()->data(),
-                                     buffer_size.ValueOrDie());
+    CHECK_EQ(cursor.image()->pixel_format(), webrtc::FOURCC_ARGB);
+    return UNSAFE_TODO(base::span<const uint8_t>(cursor.image()->data(),
+                                                 buffer_size.ValueOrDie()));
   }
 
   static const webrtc::DesktopVector& hotspot(
@@ -1237,6 +1190,14 @@ class StructTraits<remoting::mojom::MouseEventDataView,
     return std::nullopt;
   }
 
+  static std::optional<::remoting::protocol::FractionalCoordinate>
+  fractional_coordinate(const ::remoting::protocol::MouseEvent& event) {
+    if (event.has_fractional_coordinate()) {
+      return event.fractional_coordinate();
+    }
+    return std::nullopt;
+  }
+
   static bool Read(remoting::mojom::MouseEventDataView data_view,
                    ::remoting::protocol::MouseEvent* out_event);
 };
@@ -1484,6 +1445,17 @@ struct EnumTraits<remoting::mojom::ProtocolErrorCode,
         return remoting::mojom::ProtocolErrorCode::kLoginScreenNotSupported;
       case ::remoting::protocol::ErrorCode::SESSION_POLICIES_CHANGED:
         return remoting::mojom::ProtocolErrorCode::kSessionPoliciesChanged;
+      case ::remoting::protocol::ErrorCode::UNEXPECTED_AUTHENTICATOR_ERROR:
+        return remoting::mojom::ProtocolErrorCode::
+            kUnexpectedAuthenticatorError;
+      case ::remoting::protocol::ErrorCode::INVALID_STATE:
+        return remoting::mojom::ProtocolErrorCode::kInvalidState;
+      case ::remoting::protocol::ErrorCode::INVALID_ARGUMENT:
+        return remoting::mojom::ProtocolErrorCode::kInvalidArgument;
+      case ::remoting::protocol::ErrorCode::NETWORK_FAILURE:
+        return remoting::mojom::ProtocolErrorCode::kNetworkFailure;
+      case ::remoting::protocol::ErrorCode::OPERATION_TIMEOUT:
+        return remoting::mojom::ProtocolErrorCode::kOperationTimeout;
     }
 
     NOTREACHED();
@@ -1568,6 +1540,21 @@ struct EnumTraits<remoting::mojom::ProtocolErrorCode,
       case remoting::mojom::ProtocolErrorCode::kSessionPoliciesChanged:
         *out = ::remoting::protocol::ErrorCode::SESSION_POLICIES_CHANGED;
         return true;
+      case remoting::mojom::ProtocolErrorCode::kUnexpectedAuthenticatorError:
+        *out = ::remoting::protocol::ErrorCode::UNEXPECTED_AUTHENTICATOR_ERROR;
+        return true;
+      case remoting::mojom::ProtocolErrorCode::kInvalidState:
+        *out = ::remoting::protocol::ErrorCode::INVALID_STATE;
+        return true;
+      case remoting::mojom::ProtocolErrorCode::kInvalidArgument:
+        *out = ::remoting::protocol::ErrorCode::INVALID_ARGUMENT;
+        return true;
+      case remoting::mojom::ProtocolErrorCode::kNetworkFailure:
+        *out = ::remoting::protocol::ErrorCode::NETWORK_FAILURE;
+        return true;
+      case remoting::mojom::ProtocolErrorCode::kOperationTimeout:
+        *out = ::remoting::protocol::ErrorCode::OPERATION_TIMEOUT;
+        return true;
     }
 
     NOTREACHED();
@@ -1634,6 +1621,53 @@ class StructTraits<remoting::mojom::VideoTrackLayoutDataView,
 
   static bool Read(remoting::mojom::VideoTrackLayoutDataView data_view,
                    ::remoting::protocol::VideoTrackLayout* out_track);
+};
+
+template <>
+class StructTraits<remoting::mojom::SourceLocationDataView,
+                   ::remoting::SourceLocation> {
+ public:
+  static std::optional<std::string_view> function_name(
+      const ::remoting::SourceLocation& source_info) {
+    return source_info.function_name()
+               ? std::optional<std::string_view>(source_info.function_name())
+               : std::nullopt;
+  }
+
+  static std::optional<std::string_view> file_name(
+      const ::remoting::SourceLocation& source_info) {
+    return source_info.file_name()
+               ? std::optional<std::string_view>(source_info.file_name())
+               : std::nullopt;
+  }
+
+  static int32_t line_number(const ::remoting::SourceLocation& source_info) {
+    return source_info.line_number();
+  }
+
+  static bool Read(remoting::mojom::SourceLocationDataView data_view,
+                   ::remoting::SourceLocation* out_source_info);
+};
+
+template <>
+class StructTraits<remoting::mojom::FractionalCoordinateDataView,
+                   ::remoting::protocol::FractionalCoordinate> {
+ public:
+  static int64_t screen_id(
+      const ::remoting::protocol::FractionalCoordinate& coordinate) {
+    return coordinate.screen_id();
+  }
+
+  static float x(const ::remoting::protocol::FractionalCoordinate& coordinate) {
+    return coordinate.x();
+  }
+
+  static float y(const ::remoting::protocol::FractionalCoordinate& coordinate) {
+    return coordinate.y();
+  }
+
+  static bool Read(remoting::mojom::FractionalCoordinateDataView data_view,
+                   ::remoting::protocol::FractionalCoordinate* out_coordinate);
 };
 
 }  // namespace mojo

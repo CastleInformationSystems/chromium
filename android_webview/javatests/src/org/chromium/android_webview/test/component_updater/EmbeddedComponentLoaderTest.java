@@ -49,12 +49,12 @@ import java.util.concurrent.TimeUnit;
  * <p>Some test assertion are made in test/browser/embedded_component_loader_test_helper.cc
  */
 @RunWith(Parameterized.class)
-@OnlyRunIn(EITHER_PROCESS) // These tests don't use the renderer process
 @UseParametersRunnerFactory(AwJUnit4ClassRunnerWithParameters.Factory.class)
+@OnlyRunIn(EITHER_PROCESS) // These tests don't use the renderer process
 @JNINamespace("component_updater")
 public class EmbeddedComponentLoaderTest extends AwParameterizedTest {
-    private static CallbackHelper sOnComponentLoadedHelper = new CallbackHelper();
-    private static CallbackHelper sOnComponentLoadFailedHelper = new CallbackHelper();
+    private static final CallbackHelper sOnComponentLoadedHelper = new CallbackHelper();
+    private static final CallbackHelper sOnComponentLoadFailedHelper = new CallbackHelper();
     private static List<String> sNativeErrors;
 
     private static final String TEST_COMPONENT_ID = "jebgalgnebhfojomionfpkfelancnnkf";
@@ -103,16 +103,22 @@ public class EmbeddedComponentLoaderTest extends AwParameterizedTest {
     @Test
     @MediumTest
     public void testLoadComponentsFromMockComponentsProviderService() throws Exception {
-        loadComponents(MockComponentsProviderService.class);
+        loadComponents(MockComponentsProviderService.class, false);
     }
 
     @Test
     @MediumTest
     public void testLoadComponents() throws Exception {
-        loadComponents(ComponentsProviderService.class);
+        loadComponents(ComponentsProviderService.class, false);
     }
 
-    private void loadComponents(Class serviceClass) throws Exception {
+    @Test
+    @MediumTest
+    public void testLoadComponentsBackground() throws Exception {
+        loadComponents(ComponentsProviderService.class, true);
+    }
+
+    private void loadComponents(Class serviceClass, boolean background) throws Exception {
         int onComponentLoadedCallCount = sOnComponentLoadedHelper.getCallCount();
         int onComponentLoadFailedCallCount = sOnComponentLoadFailedHelper.getCallCount();
 
@@ -132,7 +138,7 @@ public class EmbeddedComponentLoaderTest extends AwParameterizedTest {
                 () -> {
                     EmbeddedComponentLoader mLoader =
                             EmbeddedComponentLoaderFactory.makeEmbeddedComponentLoader();
-                    mLoader.connect(intent);
+                    mLoader.connect(intent, background);
                 });
 
         // Should be called once for AvailableComponentLoaderPolicy.

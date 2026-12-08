@@ -7,24 +7,28 @@
 #include <iterator>
 #include <map>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_set.h"
-#include "base/not_fatal_until.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/tab_group_action_context_desktop.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/saved_tab_groups/internal/stats.h"
+#include "components/saved_tab_groups/internal/tab_group_sync_service_impl.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/saved_tab_groups/public/types.h"
+#include "components/tabs/public/tab_interface.h"
 #include "ui/gfx/range/range.h"
 
 namespace tab_groups {
 namespace {
+
+constexpr base::TimeDelta kDelayBeforeMetricsLogged = base::Hours(1);
 
 class ScopedLocalObservationPauserImpl : public ScopedLocalObservationPauser {
  public:
@@ -131,13 +135,17 @@ tabs::TabInterface* MaybeOpenTabFromSavedTab(const SavedTabGroupTab& saved_tab,
 TabGroupSyncDelegateDesktop::TabGroupSyncDelegateDesktop(
     TabGroupSyncService* service,
     Profile* profile)
-    : service_(service),
+    : profile_(profile),
+      service_(service),
       listener_(
-          std::make_unique<SavedTabGroupModelListener>(service_, profile)) {}
+          std::make_unique<SavedTabGroupModelListener>(service_, profile)) {
+  service_observation_.Observe(service_);
+}
 
 TabGroupSyncDelegateDesktop::~TabGroupSyncDelegateDesktop() = default;
 
-void TabGroupSyncDelegateDesktop::HandleOpenTabGroupRequest(
+std::optional<LocalTabGroupID>
+TabGroupSyncDelegateDesktop::HandleOpenTabGroupRequest(
     const base::Uuid& sync_tab_group_id,
     std::unique_ptr<TabGroupActionContext> context) {
   const std::optional<SavedTabGroup> group =
@@ -147,14 +155,14 @@ void TabGroupSyncDelegateDesktop::HandleOpenTabGroupRequest(
   // interstitial, the saved_group could be null, so protect against this by
   // early returning.
   if (!group.has_value()) {
-    return;
+    return std::nullopt;
   }
 
   // Activate the first tab in a group if it is already open.
   if (group->local_group_id().has_value()) {
     SavedTabGroupUtils::FocusFirstTabOrWindowInOpenGroup(
         group->local_group_id().value());
-    return;
+    return group->local_group_id().value();
   }
 
   TabGroupActionContextDesktop* desktop_context =
@@ -166,13 +174,15 @@ void TabGroupSyncDelegateDesktop::HandleOpenTabGroupRequest(
       OpenTabsAndMapToUuids(browser, group.value());
 
   if (tab_guid_mapping.empty()) {
-    // If not tabs were opened, do nothing.
-    return;
+    // If no tabs were opened, do nothing.
+    return std::nullopt;
   }
 
   // Add the tabs to a new group in the tabstrip and link it to `group`.
-  AddOpenedTabsToGroup(browser->tab_strip_model(), std::move(tab_guid_mapping),
-                       group.value());
+  return AddOpenedTabsToGroup(
+      browser->tab_strip_model(), std::move(tab_guid_mapping), group.value(),
+      desktop_context->opening_source !=
+          tab_groups::OpeningSource::kOpenedFromTabRestore);
 }
 
 void TabGroupSyncDelegateDesktop::CreateLocalTabGroup(
@@ -241,8 +251,7 @@ void TabGroupSyncDelegateDesktop::UpdateLocalTabGroup(
   }
 
   const LocalTabGroupID& group_id = group.local_group_id().value();
-  CHECK(listener_->IsTrackingLocalTabGroup(group_id),
-        base::NotFatalUntil::M135);
+  CHECK(listener_->IsTrackingLocalTabGroup(group_id));
 
   // Update the local group with the new data. This will open new tabs, close
   // tabs, and navigate tabs to match the saved group.
@@ -252,14 +261,21 @@ void TabGroupSyncDelegateDesktop::UpdateLocalTabGroup(
 std::vector<LocalTabGroupID>
 TabGroupSyncDelegateDesktop::GetLocalTabGroupIds() {
   std::vector<LocalTabGroupID> local_group_ids;
-  for (Browser* browser : *BrowserList::GetInstance()) {
-    if (browser->tab_strip_model() &&
-        browser->tab_strip_model()->SupportsTabGroups()) {
-      std::vector<LocalTabGroupID> local_groups =
-          browser->tab_strip_model()->group_model()->ListTabGroups();
-      std::ranges::copy(local_groups, std::back_inserter(local_group_ids));
-    }
-  }
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [this, &local_group_ids](BrowserWindowInterface* browser) {
+        if (browser->GetProfile() != profile_) {
+          return true;
+        }
+
+        if (const TabStripModel* const tab_strip_model =
+                browser->GetTabStripModel();
+            tab_strip_model && tab_strip_model->SupportsTabGroups()) {
+          std::vector<LocalTabGroupID> local_groups =
+              tab_strip_model->group_model()->ListTabGroups();
+          std::ranges::copy(local_groups, std::back_inserter(local_group_ids));
+        }
+        return true;
+      });
 
   return local_group_ids;
 }
@@ -272,35 +288,48 @@ std::vector<LocalTabID> TabGroupSyncDelegateDesktop::GetLocalTabIdsForTabGroup(
 
 std::set<LocalTabID> TabGroupSyncDelegateDesktop::GetSelectedTabs() {
   std::set<LocalTabID> selected_tab_ids;
-  for (Browser* browser : *BrowserList::GetInstance()) {
-    if (browser->tab_strip_model()) {
-      tabs::TabInterface* active_tab =
-          browser->tab_strip_model()->GetActiveTab();
-      if (active_tab) {
-        selected_tab_ids.insert(active_tab->GetHandle().raw_value());
-      }
-    }
-  }
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [this, &selected_tab_ids](BrowserWindowInterface* browser) {
+        if (browser->GetProfile() != profile_) {
+          return true;
+        }
+
+        if (const TabStripModel* const tab_strip_model =
+                browser->GetTabStripModel()) {
+          tabs::TabInterface* active_tab = tab_strip_model->GetActiveTab();
+          if (active_tab) {
+            selected_tab_ids.insert(active_tab->GetHandle().raw_value());
+          }
+        }
+        return true;
+      });
 
   return selected_tab_ids;
 }
 
 std::u16string TabGroupSyncDelegateDesktop::GetTabTitle(
     const LocalTabID& local_tab_id) {
-  for (Browser* browser : *BrowserList::GetInstance()) {
-    TabStripModel* tab_strip_model = browser->tab_strip_model();
-    if (tab_strip_model) {
-      for (int i = 0; i < tab_strip_model->count(); ++i) {
-        tabs::TabInterface* tab = tab_strip_model->GetTabAtIndex(i);
-        if (tab->GetHandle().raw_value() == local_tab_id) {
-          return tab->GetContents() ? tab->GetContents()->GetTitle()
-                                    : std::u16string();
+  std::u16string result;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [this, local_tab_id, &result](BrowserWindowInterface* browser) {
+        if (browser->GetProfile() != profile_) {
+          return true;
         }
-      }
-    }
-  }
 
-  return std::u16string();
+        if (const TabStripModel* const tab_strip_model =
+                browser->GetTabStripModel()) {
+          for (tabs::TabInterface* tab : *tab_strip_model) {
+            if (tab->GetHandle().raw_value() == local_tab_id) {
+              result = tab->GetContents() ? tab->GetContents()->GetTitle()
+                                          : std::u16string();
+              return false;
+            }
+          }
+        }
+        return true;
+      });
+
+  return result;
 }
 
 std::unique_ptr<SavedTabGroup>
@@ -334,13 +363,14 @@ TabGroupSyncDelegateDesktop::OpenTabsAndMapToUuids(
 TabGroupId TabGroupSyncDelegateDesktop::AddOpenedTabsToGroup(
     TabStripModel* tab_strip_model,
     const std::map<tabs::TabInterface*, base::Uuid>& tab_guid_mapping,
-    const SavedTabGroup& saved_group) {
+    const SavedTabGroup& saved_group,
+    bool switch_focus) {
   std::vector<int> tab_indices;
-  for (int i = 0; i < tab_strip_model->count(); ++i) {
-    if (base::Contains(tab_guid_mapping, tab_strip_model->GetTabAtIndex(i)) &&
-        !tab_strip_model->GetTabGroupForTab(i).has_value()) {
+  for (int i = 0; tabs::TabInterface* tab : *tab_strip_model) {
+    if (tab_guid_mapping.contains(tab) && !tab->GetGroup().has_value()) {
       tab_indices.push_back(i);
     }
+    ++i;
   }
 
   TabGroupId tab_group_id = TabGroupId::GenerateNew();
@@ -349,18 +379,20 @@ TabGroupId TabGroupSyncDelegateDesktop::AddOpenedTabsToGroup(
   service_->UpdateLocalTabGroupMapping(saved_group.saved_guid(), tab_group_id,
                                        OpeningSource::kOpenedFromRevisitUi);
 
-  TabGroup* const tab_group =
-      tab_strip_model->group_model()->GetTabGroup(tab_group_id);
+  if (switch_focus) {
+    TabGroup* const tab_group =
+        tab_strip_model->group_model()->GetTabGroup(tab_group_id);
 
-  // Activate the first tab in the group.
-  std::optional<int> first_tab = tab_group->GetFirstTab();
-  DCHECK(first_tab.has_value());
-  tab_strip_model->ActivateTabAt(first_tab.value());
+    // Activate the first tab in the group.
+    tabs::TabInterface* first_tab = tab_group->GetFirstTab();
+    DCHECK(first_tab);
+    tab_strip_model->ActivateTabAt(tab_strip_model->GetIndexOfTab(first_tab));
+  }
 
   // Update the group to use the saved title and color.
   TabGroupVisualData visual_data(saved_group.title(), saved_group.color(),
                                  /*is_collapsed=*/false);
-  tab_group->SetVisualData(visual_data, /*is_customized=*/true);
+  tab_strip_model->ChangeTabGroupVisuals(tab_group_id, visual_data);
 
   const std::optional<SavedTabGroup> saved_group2 =
       service_->GetGroup(saved_group.saved_guid());
@@ -368,4 +400,26 @@ TabGroupId TabGroupSyncDelegateDesktop::AddOpenedTabsToGroup(
   listener_->ConnectToLocalTabGroup(*saved_group2, tab_guid_mapping);
   return tab_group_id;
 }
+
+void TabGroupSyncDelegateDesktop::OnInitialized() {
+  StartRecordingHourlyMetrics();
+}
+
+void TabGroupSyncDelegateDesktop::OnWillBeDestroyed() {
+  service_observation_.Reset();
+}
+
+void TabGroupSyncDelegateDesktop::StartRecordingHourlyMetrics() {
+  hourly_metrics_timer_.Start(
+      FROM_HERE, kDelayBeforeMetricsLogged,
+      base::BindRepeating(&TabGroupSyncDelegateDesktop::RecordHourlyMetrics,
+                          base::Unretained(this)));
+}
+
+void TabGroupSyncDelegateDesktop::RecordHourlyMetrics() {
+  auto* model = static_cast<TabGroupSyncServiceImpl*>(service_)->GetModel();
+  stats::RecordSavedTabGroupMetrics(model);
+  hourly_metrics_timer_.Reset();
+}
+
 }  // namespace tab_groups

@@ -5,22 +5,32 @@
 #ifndef IOS_CHROME_BROWSER_LOCATION_BAR_UI_BUNDLED_LOCATION_BAR_COORDINATOR_H_
 #define IOS_CHROME_BROWSER_LOCATION_BAR_UI_BUNDLED_LOCATION_BAR_COORDINATOR_H_
 
+#import "ios/chrome/browser/jatter/rag_commands.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_url_loader.h"
+#import "ios/chrome/browser/omnibox/model/omnibox_position/omnibox_state_provider.h"
 #import "ios/chrome/browser/shared/coordinator/chrome_coordinator/chrome_coordinator.h"
+#import "ios/chrome/browser/shared/public/commands/contextual_panel_entrypoint_commands.h"
+#import "ios/chrome/browser/shared/public/commands/location_bar_badge_commands.h"
 #import "ios/chrome/browser/shared/public/commands/omnibox_commands.h"
 
-@class BubblePresenter;
 @protocol BrowserCoordinatorCommands;
 @protocol EditViewAnimatee;
 @protocol FakeboxButtonsSnapshotProvider;
 @protocol LocationBarAnimatee;
+@class LocationBarCoordinator;
 @protocol OmniboxPopupPresenterDelegate;
 @protocol OmniboxFocusDelegate;
 @protocol ToolbarOmniboxConsumer;
+@protocol RagLocationBarCommands;
 
 // Location bar coordinator.
 @interface LocationBarCoordinator
-    : ChromeCoordinator <LocationBarURLLoader, OmniboxCommands>
+    : ChromeCoordinator <ContextualPanelEntrypointCommands,
+                         LocationBarBadgeCommands,
+                         LocationBarURLLoader,
+                         OmniboxCommands,
+                         OmniboxStateProvider,
+                         RagLocationBarCommands>
 
 // View controller containing the omnibox.
 @property(nonatomic, strong, readonly)
@@ -31,9 +41,6 @@
 
 @property(nonatomic, weak) id<OmniboxPopupPresenterDelegate>
     popupPresenterDelegate;
-
-// Bubble presenter for displaying IPH bubbles relating to the toolbars.
-@property(nonatomic, strong) BubblePresenter* bubblePresenter;
 
 // Initializes this Coordinator with its `browser` and a nil base view
 // controller.
@@ -67,6 +74,18 @@
 // focus and defocus transitions.
 - (void)setFakeboxButtonsSnapshotProvider:
     (id<FakeboxButtonsSnapshotProvider>)provider;
+
+// Sets whether Lens overlay is currently visible.
+- (void)setLensOverlayVisible:(BOOL)lensOverlayVisible;
+
+// Sets command dispatcher for page action menu entry point.
+- (void)setPageActionMenuEntryPointDispatcher;
+
+// Highlights or un-highlights the entry point for page action menu.
+- (void)togglePageActionMenuEntryPointHighlight:(BOOL)highlight;
+
+// Creates a visual copy of the location bar steady view.
+- (UIView*)locationBarSteadyViewVisualCopy;
 
 @end
 

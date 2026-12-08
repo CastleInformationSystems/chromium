@@ -12,14 +12,20 @@
 #include <vector>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/sequence_checker.h"
+#include "base/strings/strcat.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/task/thread_pool.h"
+#include "base/time/time.h"
+#include "build/build_config.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/update_client/configurator.h"
 #include "components/update_client/crx_update_item.h"
@@ -29,6 +35,7 @@
 #include "components/update_client/protocol_parser.h"
 #include "components/update_client/task_check_for_update.h"
 #include "components/update_client/task_send_ping.h"
+#include "components/update_client/task_traits.h"
 #include "components/update_client/task_update.h"
 #include "components/update_client/update_checker.h"
 #include "components/update_client/update_client_errors.h"
@@ -67,20 +74,23 @@ UpdateClientImpl::UpdateClientImpl(
     scoped_refptr<Configurator> config,
     scoped_refptr<PingManager> ping_manager,
     UpdateChecker::Factory update_checker_factory)
-    : config_(config),
-      ping_manager_(ping_manager),
-      update_engine_(base::MakeRefCounted<UpdateEngine>(
-          config,
-          update_checker_factory,
-          ping_manager_.get(),
-          base::BindRepeating(&UpdateClientImpl::NotifyObservers,
-                              base::Unretained(this)))) {}
+    : config_(config), ping_manager_(ping_manager) {
+  update_engine_ = base::MakeRefCounted<UpdateEngine>(
+      config, update_checker_factory, ping_manager_.get(),
+      base::BindRepeating(&UpdateClientImpl::NotifyObservers,
+                          weak_ptr_factory_.GetWeakPtr()));
+}
 
 UpdateClientImpl::~UpdateClientImpl() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   CHECK(task_queue_.empty());
+
+#if BUILDFLAG(IS_MAC)
+  // TODO(crbug.com/438803980): keep investigating why the CHECK fails on
+  // browser tests and interactive UI tests on Linux and Windows.
   CHECK(tasks_.empty());
+#endif
 
   config_ = nullptr;
 }
@@ -141,6 +151,8 @@ void UpdateClientImpl::CheckForUpdate(
 
 void UpdateClientImpl::RunTask(scoped_refptr<Task> task) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  VLOG(2) << __func__;
+
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(&Task::Run, task));
   tasks_.insert(task);
@@ -165,6 +177,9 @@ void UpdateClientImpl::OnTaskComplete(Callback callback,
       FROM_HERE, base::BindOnce(std::move(callback), error));
 
   tasks_.erase(task);
+  VLOG(2) << __func__ << ": tasks_.empty(): " << tasks_.empty()
+          << ", task_queue_.empty(): " << task_queue_.empty()
+          << ", error: " << static_cast<int>(error);
 
   if (is_stopped_) {
     return;
@@ -206,14 +221,14 @@ bool UpdateClientImpl::IsUpdating(const std::string& id) const {
 
   for (const auto& task : tasks_) {
     const auto ids = task->GetIds();
-    if (base::Contains(ids, id)) {
+    if (std::ranges::contains(ids, id)) {
       return true;
     }
   }
 
   for (const auto& task : task_queue_) {
     const auto ids = task->GetIds();
-    if (base::Contains(ids, id)) {
+    if (std::ranges::contains(ids, id)) {
       return true;
     }
   }
@@ -226,16 +241,6 @@ void UpdateClientImpl::Stop() {
 
   is_stopped_ = true;
 
-  // In the current implementation it is sufficient to cancel the pending
-  // tasks only. The tasks that are run by the update engine will stop
-  // making progress naturally, as the main task runner stops running task
-  // actions. Upon the browser shutdown, the resources employed by the active
-  // tasks will leak, as the operating system kills the thread associated with
-  // the update engine task runner. Further refactoring may be needed in this
-  // area, to cancel the running tasks by canceling the current action update.
-  // This behavior would be expected, correct, and result in no resource leaks
-  // in all cases, in shutdown or not.
-  //
   // Cancel the pending tasks. These tasks are safe to cancel and delete since
   // they have not picked up by the update engine, and not shared with any
   // task runner yet.
@@ -244,12 +249,59 @@ void UpdateClientImpl::Stop() {
     task_queue_.pop_front();
     task->Cancel();
   }
+
+  // Also cancel active tasks to trigger downloader cleanup. Otherwise, upon the
+  // browser shutdown, the resources employed by the active tasks will leak, as
+  // the operating system kills the thread associated with the update engine
+  // task runner.
+  for (auto& task : tasks_) {
+    task->Cancel();
+  }
+}
+
+void UpdateClientImpl::CleanupStaleDownloads(base::Time older_than,
+                                             base::OnceClosure callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  if (!task_queue_.empty() || !tasks_.empty()) {
+    VLOG(2) << __func__ << ": skipping cleanup, tasks_: " << tasks_.size()
+            << ", task_queue_: " << task_queue_.size();
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(callback));
+    return;
+  }
+
+  // Clean up stale downloads in the temp directory.
+  base::ThreadPool::PostTaskAndReply(
+      FROM_HERE, kTaskTraits,
+      base::BindOnce(
+          [](const base::FilePath::StringType& prod_id, base::Time older_than) {
+            base::FilePath temp_dir;
+#if BUILDFLAG(IS_WIN)
+            if (!base::GetSecureTempDirectory(&temp_dir)) {
+              return;
+            }
+#else   // BUILDFLAG(IS_WIN)
+            if (!base::GetTempDir(&temp_dir)) {
+              return;
+            }
+#endif  // BUILDFLAG(IS_WIN)
+
+            CleanupDirectoriesOlderThan(
+                temp_dir,
+                base::StrCat(
+                    {prod_id, FILE_PATH_LITERAL("_chrome_url_fetcher_*")}),
+                base::Time::Now() - older_than);
+          },
+          update_client::UTF8ToStringType(config_->GetProdId()), older_than),
+      std::move(callback));
 }
 
 void UpdateClientImpl::SendPing(const CrxComponent& crx_component,
                                 PingParams ping_params,
                                 Callback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  VLOG(2) << __func__;
 
   RunTask(base::MakeRefCounted<TaskSendPing>(
       update_engine_.get(), crx_component, ping_params,

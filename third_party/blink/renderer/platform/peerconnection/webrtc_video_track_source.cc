@@ -20,15 +20,14 @@
 #include "third_party/blink/renderer/platform/webrtc/convert_to_webrtc_video_frame_buffer.h"
 #include "third_party/blink/renderer/platform/webrtc/webrtc_video_utils.h"
 #include "third_party/webrtc/rtc_base/ref_counted_object.h"
+#include "third_party/webrtc/rtc_base/time_utils.h"
 
 namespace {
 
 // Enables premapping of GMBs if the consumer wants mapped frames.
 // This helps with webrtc encode time measurements reducing unnecessary
 // adaptations.
-BASE_FEATURE(kWebrtcVideoTrackSourcePremap,
-             "WebrtcVideoTrackSourcePremap",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kWebrtcVideoTrackSourcePremap, base::FEATURE_ENABLED_BY_DEFAULT);
 
 constexpr int kMaxPendingFrames = 5;
 
@@ -124,11 +123,10 @@ WebRtcVideoTrackSource::WebRtcVideoTrackSource(
     media::GpuVideoAcceleratorFactories* gpu_factories,
     scoped_refptr<WebRtcVideoFrameAdapter::SharedResources> shared_resources)
     : AdaptedVideoTrackSource(/*required_alignment=*/1),
-      adapter_resources_(
-          shared_resources
-              ? shared_resources
-              : base::MakeRefCounted<WebRtcVideoFrameAdapter::SharedResources>(
-                    gpu_factories)),
+      adapter_resources_(shared_resources
+                             ? shared_resources
+                             : WebRtcVideoFrameAdapter::SharedResources::Create(
+                                   gpu_factories)),
       is_screencast_(is_screencast),
       needs_denoising_(needs_denoising),
       feedback_callback_(std::move(feedback_callback)),
@@ -146,7 +144,7 @@ void WebRtcVideoTrackSource::SetCustomFrameAdaptationParamsForTesting(
 }
 
 void WebRtcVideoTrackSource::SetSinkWantsForTesting(
-    const rtc::VideoSinkWants& sink_wants) {
+    const webrtc::VideoSinkWants& sink_wants) {
   video_adapter()->OnSinkWants(sink_wants);
 }
 
@@ -205,7 +203,7 @@ void WebRtcVideoTrackSource::OnFrameCaptured(
     return;
   }
   pending_frames_.push_back(PendingFrame{.frame = std::move(frame),
-                                         .time_posted_us = rtc::TimeMicros(),
+                                         .time_posted_us = webrtc::TimeMicros(),
                                          .id = next_frame_id_++,
                                          .can_be_delivered = false});
   auto& current_frame = pending_frames_.back().frame;
@@ -213,9 +211,9 @@ void WebRtcVideoTrackSource::OnFrameCaptured(
   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("webrtc"), "MappingParams",
               "require_mapped_frame",
               adapter_resources_->GetFeedback().require_mapped_frame,
-              "HasMappableGmb", current_frame->HasMappableGpuBuffer(),
+              "HasMappableGmb", current_frame->HasMappableSharedImage(),
               "AsyncMappingIsNonBlocking",
-              current_frame->HasMappableGpuBuffer() &&
+              current_frame->HasMappableSharedImage() &&
                   current_frame->AsyncMappingIsNonBlocking());
   // Map the GMB here if we know that the mapped image is required downstream.
   // If the feedback has reached the capturer, this is a no-op as the frame is
@@ -223,7 +221,7 @@ void WebRtcVideoTrackSource::OnFrameCaptured(
   // thus not inflating the encode time metrics.
   if (base::FeatureList::IsEnabled(kWebrtcVideoTrackSourcePremap) &&
       adapter_resources_->GetFeedback().require_mapped_frame &&
-      current_frame->HasMappableGpuBuffer() &&
+      current_frame->HasMappableSharedImage() &&
       current_frame->AsyncMappingIsNonBlocking()) {
     using CallbackWithFrame =
         base::OnceCallback<void(scoped_refptr<media::VideoFrame>)>;
@@ -248,7 +246,7 @@ void WebRtcVideoTrackSource::ComputeMetadataAndDeliverFrame(
     int64_t time_posted_us) {
   // Compute what rectangular region has changed since the last frame
   // that we successfully delivered to the base class method
-  // rtc::AdaptedVideoTrackSource::OnFrame(). This region is going to be
+  // webrtc::AdaptedVideoTrackSource::OnFrame(). This region is going to be
   // relative to the coded frame data, i.e.
   // [0, 0, frame->coded_size().width(), frame->coded_size().height()].
   std::optional<int> capture_counter = frame->metadata().capture_counter;
@@ -317,17 +315,17 @@ void WebRtcVideoTrackSource::ComputeMetadataAndDeliverFrame(
     }
   }
 
-  std::optional<webrtc::Timestamp> capture_time_identifier;
-  // Set |capture_time_identifier| to capture_begin_time if available, else use
+  std::optional<webrtc::Timestamp> presentation_timestamp;
+  // Set |presentation_timestamp| to capture_begin_time if available, else use
   // frame->timestamp().
   if (base::FeatureList::IsEnabled(features::kWebRtcUseCaptureBeginTimestamp) &&
       frame->metadata().capture_begin_time) {
-    capture_time_identifier = webrtc::Timestamp::Micros(
+    presentation_timestamp = webrtc::Timestamp::Micros(
         frame->metadata().capture_begin_time->ToInternalValue());
   } else if (!frame->timestamp().is_inf()) {
     // Use only when frame->timestamp() is a valid value (infinite values are
     // invalid).
-    capture_time_identifier =
+    presentation_timestamp =
         webrtc::Timestamp::Micros(frame->timestamp().InMicroseconds());
   }
 
@@ -382,7 +380,7 @@ void WebRtcVideoTrackSource::ComputeMetadataAndDeliverFrame(
   // of the pipeline.
   if (video_frame->natural_size() == video_frame->visible_rect().size()) {
     DeliverFrame(std::move(video_frame), accumulated_update_rect_, timestamp_us,
-                 capture_time_identifier, reference_time);
+                 presentation_timestamp, reference_time);
     return;
   }
 
@@ -393,7 +391,7 @@ void WebRtcVideoTrackSource::ComputeMetadataAndDeliverFrame(
   }
 
   DeliverFrame(std::move(video_frame), accumulated_update_rect_, timestamp_us,
-               capture_time_identifier, reference_time);
+               presentation_timestamp, reference_time);
 }
 
 void WebRtcVideoTrackSource::OnNotifyFrameDropped() {
@@ -421,7 +419,7 @@ void WebRtcVideoTrackSource::ProcessMappedFrame(
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   TRACE_EVENT("webrtc", "WebRtcVideoTrackSource::ProcessMappedFrame");
 
-  WTF::Deque<PendingFrame>::iterator it;
+  Deque<PendingFrame>::iterator it;
   for (it = pending_frames_.begin(); it != pending_frames_.end(); ++it) {
     if (it->id == id) {
       break;
@@ -460,7 +458,7 @@ void WebRtcVideoTrackSource::DeliverFrame(
     scoped_refptr<media::VideoFrame> frame,
     std::optional<gfx::Rect> update_rect,
     int64_t timestamp_us,
-    std::optional<webrtc::Timestamp> capture_time_identifier,
+    std::optional<webrtc::Timestamp> presentation_timestamp,
     std::optional<webrtc::Timestamp> reference_time) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   TRACE_EVENT("webrtc", "WebRtcVideoTrackSource::DeliverFrame");
@@ -481,7 +479,7 @@ void WebRtcVideoTrackSource::DeliverFrame(
     update_rect = std::nullopt;
   }
 
-  rtc::scoped_refptr<webrtc::VideoFrameBuffer> frame_adapter(
+  webrtc::scoped_refptr<webrtc::VideoFrameBuffer> frame_adapter(
       new webrtc::RefCountedObject<WebRtcVideoFrameAdapter>(
           frame, adapter_resources_));
 
@@ -490,7 +488,7 @@ void WebRtcVideoTrackSource::DeliverFrame(
           .set_video_frame_buffer(frame_adapter)
           .set_rotation(GetFrameRotation(frame.get()))
           .set_timestamp_us(timestamp_us)
-          .set_capture_time_identifier(capture_time_identifier)
+          .set_presentation_timestamp(presentation_timestamp)
           .set_reference_time(reference_time);
   if (update_rect) {
     frame_builder.set_update_rect(webrtc::VideoFrame::UpdateRect{
@@ -498,8 +496,19 @@ void WebRtcVideoTrackSource::DeliverFrame(
         update_rect->height()});
   }
 
-  if (ShouldSetColorSpace(frame->ColorSpace())) {
-    frame_builder.set_color_space(GfxToWebRtcColorSpace(frame->ColorSpace()));
+  if (frame->ColorSpace().IsValid() &&
+      base::FeatureList::IsEnabled(media::kWebRTCColorAccuracy)) {
+    if (frame->format() == media::PIXEL_FORMAT_ARGB ||
+        frame->format() == media::PIXEL_FORMAT_ABGR ||
+        frame->format() == media::PIXEL_FORMAT_XRGB ||
+        frame->format() == media::PIXEL_FORMAT_XBGR) {
+      // RGB frames can't be encoded directly, there will be conversion in the
+      // encoder, which will produce Rec601.
+      frame_builder.set_color_space(
+          GfxToWebRtcColorSpace(gfx::ColorSpace::CreateREC601()));
+    } else {
+      frame_builder.set_color_space(GfxToWebRtcColorSpace(frame->ColorSpace()));
+    }
   }
   OnFrame(frame_builder.build());
 
@@ -507,17 +516,6 @@ void WebRtcVideoTrackSource::DeliverFrame(
   accumulated_update_rect_ = gfx::Rect();
 }
 
-bool WebRtcVideoTrackSource::ShouldSetColorSpace(
-    const gfx::ColorSpace& color_space) {
-  if (!base::FeatureList::IsEnabled(media::kWebRTCColorAccuracy)) {
-    return false;
-  }
-
-  // The remote end will assume REC709 if not instructed otherwise, so there's
-  // no need to pass this information on the wire.
-  return color_space.IsValid() &&
-         color_space != gfx::ColorSpace::CreateREC709();
-}
 
 void WebRtcVideoTrackSource::Dispose() {
   callback_proxy_->Reset();

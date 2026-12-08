@@ -36,17 +36,19 @@ struct TestCase {
 
 using MessagingUtilTest = APIBindingTest;
 
-TEST_F(MessagingUtilTest, TestMaximumMessageSize) {
+// The Structure Cloned version of this test is at
+// StructuredCloneMessageSerializationApiTest.TestMaximumStructuredMessageSize.
+TEST_F(MessagingUtilTest, TestMaximumJSONMessageSize) {
   v8::HandleScope handle_scope(isolate());
   v8::Local<v8::Context> context = MainContext();
 
   constexpr char kMessageTooLongError[] =
-      "Message length exceeded maximum allowed length.";
+      "Message exceeded maximum allowed size of 64MiB.";
 
   v8::Local<v8::Value> long_message =
       V8ValueFromScriptSource(context, "'a'.repeat(1024 *1024 * 65)");
   std::string error;
-  std::unique_ptr<Message> message = messaging_util::MessageFromV8(
+  std::optional<Message> message = messaging_util::MessageFromV8(
       context, long_message, mojom::SerializationFormat::kJson, &error);
   EXPECT_FALSE(message);
   EXPECT_EQ(kMessageTooLongError, error);
@@ -85,8 +87,8 @@ TEST_F(MessagingUtilTest, TestParseMessageOptionsFrameId) {
 
 // Tests the result of GetEventForChannel().
 TEST_F(MessagingUtilTest, TestGetEventForChannel) {
-  ExtensionId id1('a', 32);
-  ExtensionId id2('b', 32);
+  ExtensionId id1(32, 'a');
+  ExtensionId id2(32, 'b');
 
   // Exercise a bunch of possible channel endpoints -> extensions.
   // This technically isn't exhaustive, but should give us pretty reasonable
@@ -217,7 +219,7 @@ TEST_F(MessagingUtilWithSystemTest, TestGetTargetIdFromExtensionContext) {
       {v8::Null(isolate()), extension->id(), true},
       // We treat the empty string to be the same as null, even though it's
       // somewhat unfortunate.
-      // See https://crbug.com/823577.
+      // See https://crbug.com/41377567.
       {gin::StringToV8(isolate(), ""), extension->id(), true},
       {gin::StringToV8(isolate(), extension->id()), extension->id(), true},
       {gin::StringToV8(isolate(), other_id), other_id, true},
@@ -287,7 +289,7 @@ TEST_F(MessagingUtilWithSystemTest, TestGetTargetIdFromUserScriptContext) {
       {v8::Null(isolate()), extension->id(), true},
       // We treat the empty string to be the same as null, even though it's
       // somewhat unfortunate.
-      // See https://crbug.com/823577.
+      // See https://crbug.com/41377567.
       {gin::StringToV8(isolate(), ""), extension->id(), true},
       {gin::StringToV8(isolate(), extension->id()), extension->id(), true},
       // User scripts may not target other extensions.

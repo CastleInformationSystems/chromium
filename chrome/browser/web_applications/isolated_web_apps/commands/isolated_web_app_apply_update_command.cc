@@ -12,35 +12,37 @@
 #include <string_view>
 #include <utility>
 
+#include "base/base64.h"
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
 #include "base/sequence_checker.h"
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/to_string.h"
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
+#include "base/types/optional_util.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/web_applications/callback_utils.h"
 #include "chrome/browser/web_applications/commands/web_app_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/commands/isolated_web_app_install_command_helper.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_storage_location.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_version.h"
+#include "chrome/browser/web_applications/isolated_web_apps/install/non_installed_bundle_inspection_context.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolation_data.h"
 #include "chrome/browser/web_applications/isolated_web_apps/jobs/prepare_install_info_job.h"
-#include "chrome/browser/web_applications/isolated_web_apps/pending_install_info.h"
 #include "chrome/browser/web_applications/isolated_web_apps/remove_isolated_web_app_data.h"
+#include "chrome/browser/web_applications/jobs/finalize_update_job.h"
 #include "chrome/browser/web_applications/locks/app_lock.h"
 #include "chrome/browser/web_applications/web_app.h"
 #include "chrome/browser/web_applications/web_app_command_manager.h"
 #include "chrome/browser/web_applications/web_app_install_finalizer.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_install_utils.h"
+#include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registry_update.h"
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
@@ -48,6 +50,8 @@
 #include "components/webapps/browser/install_result_code.h"
 #include "components/webapps/browser/web_contents/web_app_url_loader.h"
 #include "components/webapps/common/web_app_id.h"
+#include "components/webapps/isolated_web_apps/types/iwa_version.h"
+#include "components/webapps/isolated_web_apps/types/storage_location.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/web_contents.h"
 
@@ -65,12 +69,9 @@ IsolatedWebAppApplyUpdateCommand::IsolatedWebAppApplyUpdateCommand(
     std::unique_ptr<content::WebContents> web_contents,
     std::unique_ptr<ScopedKeepAlive> optional_keep_alive,
     std::unique_ptr<ScopedProfileKeepAlive> optional_profile_keep_alive,
-    base::OnceCallback<void(
-        base::expected<void, IsolatedWebAppApplyUpdateCommandError>)> callback,
+    base::OnceCallback<void(IsolatedWebAppApplyUpdateCommandResult)> callback,
     std::unique_ptr<IsolatedWebAppInstallCommandHelper> command_helper)
-    : WebAppCommand<
-          AppLock,
-          base::expected<void, IsolatedWebAppApplyUpdateCommandError>>(
+    : WebAppCommand<AppLock, IsolatedWebAppApplyUpdateCommandResult>(
           "IsolatedWebAppApplyUpdateCommand",
           AppLockDescription(url_info.app_id()),
           std::move(callback), /*args_for_shutdown=*/
@@ -112,17 +113,19 @@ void IsolatedWebAppApplyUpdateCommand::StartWithLock(
 
 void IsolatedWebAppApplyUpdateCommand::CheckIfUpdateIsStillPending(
     base::OnceClosure next_step_callback) {
-  ASSIGN_OR_RETURN(
-      const WebApp& iwa,
-      GetIsolatedWebAppById(lock_->registrar(), url_info_.app_id()),
-      [&](const std::string& error) { ReportFailure(error); });
+  const WebApp* iwa = lock_->registrar().GetAppById(
+      url_info_.app_id(), WebAppFilter::IsIsolatedApp());
+  if (!iwa) {
+    ReportFailure("App is not installed.");
+    return;
+  }
 
-  if (!iwa.isolation_data()->pending_update_info().has_value()) {
+  if (!iwa->isolation_data()->pending_update_info().has_value()) {
     ReportFailure("Installed app does not have a pending update.");
     return;
   }
 
-  isolation_data_ = *iwa.isolation_data();
+  isolation_data_ = *iwa->isolation_data();
 
   GetMutableDebugValue().Set("pending_update_info",
                              pending_update_info().AsDebugValue());
@@ -138,7 +141,7 @@ void IsolatedWebAppApplyUpdateCommand::CheckTrustAndSignatures(
   command_helper_->CheckTrustAndSignatures(
       IwaSourceWithMode::FromStorageLocation(profile().GetPath(),
                                              pending_update_info().location),
-      &profile(),
+      IwaUpdateOperation{}, &profile(),
       base::BindOnce(
           &IsolatedWebAppApplyUpdateCommand::OnTrustAndSignaturesChecked,
           weak_factory_.GetWeakPtr(), std::move(next_step_callback)));
@@ -154,8 +157,8 @@ void IsolatedWebAppApplyUpdateCommand::OnTrustAndSignaturesChecked(
 
 void IsolatedWebAppApplyUpdateCommand::HandleKeyRotationOrDowngradeIfNecessary(
     base::OnceClosure next_step_callback) {
-  const base::Version& pending_version = pending_update_info().version;
-  const base::Version& current_version = isolation_data().version();
+  const IwaVersion& pending_version = pending_update_info().version;
+  const IwaVersion& current_version = isolation_data().version();
 
   if (pending_version > current_version) {
     std::move(next_step_callback).Run();
@@ -166,11 +169,12 @@ void IsolatedWebAppApplyUpdateCommand::HandleKeyRotationOrDowngradeIfNecessary(
                                               std::move(next_step_callback));
   } else {
     // Handle key rotation for same-version updates.
-    if (LookupRotatedKey(url_info_.web_bundle_id(), GetMutableDebugValue()) ==
-        KeyRotationLookupResult::kKeyFound) {
-      KeyRotationData data =
-          GetKeyRotationData(url_info_.web_bundle_id(), isolation_data());
-      if (!data.current_installation_has_rk && data.pending_update_has_rk) {
+    if (auto kr_data =
+            GetKeyRotationData(url_info_.web_bundle_id(), isolation_data())) {
+      GetMutableDebugValue().Set("rotated_key",
+                                 base::Base64Encode(kr_data->rotated_key));
+      if (!kr_data->current_installation_has_rk &&
+          kr_data->pending_update_has_rk) {
         std::move(next_step_callback).Run();
         return;
       }
@@ -194,8 +198,8 @@ void IsolatedWebAppApplyUpdateCommand::PrepareInstallInfo(
       profile(),
       IwaSourceWithMode::FromStorageLocation(profile().GetPath(),
                                              pending_update_info().location),
-      pending_update_info().version, *web_contents_, *command_helper_,
-      lock_->web_contents_manager().CreateUrlLoader(),
+      IwaUpdateOperation{}, pending_update_info().version, *web_contents_,
+      *command_helper_, lock_->web_contents_manager().CreateUrlLoader(),
       std::move(next_step_callback));
 }
 
@@ -207,12 +211,22 @@ void IsolatedWebAppApplyUpdateCommand::FinalizeUpdate(
       WebAppInstallInfo install_info, std::move(result),
       [&](const auto& failure) { ReportFailure(failure.message); });
 
-  GetMutableDebugValue().Set("actual_version",
-                             install_info.isolated_web_app_version.GetString());
-  GetMutableDebugValue().Set("app_title", install_info.title);
+  GetMutableDebugValue().Set(
+      "actual_version", install_info.isolated_web_app_version().GetString());
+  GetMutableDebugValue().Set("app_title", install_info.title.AsDebugValue());
 
-  lock_->install_finalizer().FinalizeUpdate(
-      install_info,
+  WebAppProvider* provider = WebAppProvider::GetForWebApps(&profile());
+
+  if (on_finalize_before_job_callback_for_testing_) {
+    auto [app_id, result_code] =
+        std::move(on_finalize_before_job_callback_for_testing_).Run();
+    OnFinalized(app_id, result_code);
+    return;
+  }
+
+  install_update_job_ = std::make_unique<FinalizeUpdateJob>(
+      lock_.get(), lock_.get(), *provider, install_info);
+  install_update_job_->Start(
       base::BindOnce(&IsolatedWebAppApplyUpdateCommand::OnFinalized,
                      weak_factory_.GetWeakPtr()));
 }
@@ -220,8 +234,8 @@ void IsolatedWebAppApplyUpdateCommand::FinalizeUpdate(
 void IsolatedWebAppApplyUpdateCommand::OnFinalized(
     const webapps::AppId& app_id,
     webapps::InstallResultCode update_result_code) {
+  install_update_job_.reset();
   CHECK_EQ(app_id, url_info_.app_id());
-
   if (update_result_code ==
       webapps::InstallResultCode::kSuccessAlreadyInstalled) {
     ReportSuccess();

@@ -4,11 +4,11 @@
 
 package org.chromium.chrome.browser.compositor.layouts.phone;
 
-import static org.hamcrest.Matchers.instanceOf;
+import static com.google.common.truth.Truth.assertThat;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertThat;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -24,6 +24,7 @@ import static org.mockito.Mockito.when;
 import static org.chromium.ui.test.util.MockitoHelper.doCallback;
 
 import android.app.Activity;
+import android.graphics.Point;
 import android.view.View;
 import android.widget.FrameLayout;
 
@@ -38,11 +39,18 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLooper;
 
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.MathUtils;
+import org.chromium.base.UserDataHost;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.cc.input.BrowserControlsState;
+import org.chromium.chrome.R;
+import org.chromium.chrome.browser.browser_controls.BrowserStateBrowserControlsVisibilityDelegate;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.compositor.layouts.Layout.ViewportMode;
 import org.chromium.chrome.browser.compositor.layouts.LayoutRenderHost;
@@ -52,16 +60,28 @@ import org.chromium.chrome.browser.compositor.layouts.eventfilter.BlackHoleEvent
 import org.chromium.chrome.browser.compositor.scene_layer.StaticTabSceneLayer;
 import org.chromium.chrome.browser.compositor.scene_layer.StaticTabSceneLayerJni;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.fullscreen.BrowserControlsManager;
+import org.chromium.chrome.browser.layouts.LayoutStateProvider;
 import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.layouts.scene_layer.SceneLayer;
 import org.chromium.chrome.browser.layouts.scene_layer.SceneLayerJni;
+import org.chromium.chrome.browser.ntp.NewTabPage;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.toolbar.CustomTabCount;
+import org.chromium.chrome.browser.toolbar.ToolbarManager;
+import org.chromium.chrome.browser.toolbar.top.ToggleTabStackButton;
+import org.chromium.chrome.browser.ui.edge_to_edge.TopInsetProvider;
+import org.chromium.chrome.browser.ui.edge_to_edge.TransitiveTopInsetProvider;
 import org.chromium.ui.base.TestActivity;
+import org.chromium.url.GURL;
+
+import java.util.List;
 
 /** Unit tests for {@link NewTabAnimationLayout}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -72,10 +92,11 @@ import org.chromium.ui.base.TestActivity;
 })
 public class NewTabAnimationLayoutUnitTest {
     private static final long FAKE_TIME = 0;
-    private static final int CURRENT_TAB_ID = 321;
-    private static final int NEW_TAB_ID = 123;
+    private static final @TabId int CURRENT_TAB_ID = 321;
+    private static final @TabId int NEW_TAB_ID = 123;
     private static final long FAKE_NATIVE_ADDRESS_1 = 498723734L;
     private static final long FAKE_NATIVE_ADDRESS_2 = 123210L;
+    private static final Point sPoint = new Point(-1, -1);
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -83,21 +104,40 @@ public class NewTabAnimationLayoutUnitTest {
     public ActivityScenarioRule<TestActivity> mActivityScenarioRule =
             new ActivityScenarioRule<>(TestActivity.class);
 
-    @Mock private ObservableSupplier<CompositorViewHolder> mCompositorViewHolderSupplier;
     @Mock private CompositorViewHolder mCompositorViewHolder;
+    @Mock private ToolbarManager mToolbarManager;
+    @Mock private CustomTabCount mCustomTabCount;
+    @Mock private BrowserControlsManager mBrowserControlsManager;
     @Mock private SceneLayer.Natives mSceneLayerJni;
     @Mock private StaticTabSceneLayer.Natives mStaticTabSceneLayerJni;
     @Mock private LayoutUpdateHost mUpdateHost;
     @Mock private LayoutRenderHost mRenderHost;
+    @Mock private LayoutStateProvider mLayoutStateProvider;
     @Mock private TabContentManager mTabContentManager;
     @Mock private TabModelSelector mTabModelSelector;
     @Mock private TabModel mTabModel;
     @Mock private Tab mCurrentTab;
     @Mock private Tab mNewTab;
-    @Mock private LayoutTab mLayoutTab;
+    @Mock private ToggleTabStackButton mTabSwitcherButton;
+    @Mock private View mToolbar;
+    @Mock private NewTabPage mNtp;
+    @Mock private TopInsetProvider mTopInsetProvider;
+    private SceneLayer mSceneLayer;
 
+    private final SettableNullableObservableSupplier<Tab> mCurrentTabSupplier =
+            ObservableSuppliers.createNullable();
+    private final SettableNonNullObservableSupplier<Boolean> mScrimVisibilitySupplier =
+            ObservableSuppliers.createNonNull(false);
+    private final TransitiveTopInsetProvider mTransitiveTopInsetProvider =
+            new TransitiveTopInsetProvider();
+    private final SettableNonNullObservableSupplier<Float>
+            mNtpSearchBoxTransitionPercentageSupplier = ObservableSuppliers.createNonNull(0f);
+    private final BrowserStateBrowserControlsVisibilityDelegate mBrowserVisibilityDelegate =
+            new BrowserStateBrowserControlsVisibilityDelegate(ObservableSuppliers.alwaysFalse());
     private NewTabAnimationLayout mNewTabAnimationLayout;
+    private FrameLayout mContentContainer;
     private FrameLayout mAnimationHostView;
+    private UserDataHost mUserDataHost;
 
     @Before
     public void setUp() {
@@ -106,36 +146,46 @@ public class NewTabAnimationLayoutUnitTest {
         when(mSceneLayerJni.init(any()))
                 .thenReturn(FAKE_NATIVE_ADDRESS_1)
                 .thenReturn(FAKE_NATIVE_ADDRESS_2);
-        doCallback(
-                        /* index= */ 1,
-                        (SceneLayer sceneLayer) -> {
-                            sceneLayer.setNativePtr(0L);
-                        })
-                .when(mSceneLayerJni)
-                .destroy(anyLong(), any());
         doAnswer(
                         invocation -> {
-                            ((SceneLayer) invocation.getArguments()[0])
-                                    .setNativePtr(FAKE_NATIVE_ADDRESS_1);
+                            mSceneLayer = (SceneLayer) invocation.getArguments()[0];
+                            mSceneLayer.setNativePtr(FAKE_NATIVE_ADDRESS_1);
                             return FAKE_NATIVE_ADDRESS_1;
                         })
                 .when(mStaticTabSceneLayerJni)
                 .init(any());
+        doCallback(
+                        /* index= */ 0,
+                        (Long nativePointer) -> {
+                            mSceneLayer.setNativePtr(0L);
+                        })
+                .when(mSceneLayerJni)
+                .destroy(anyLong());
 
+        when(mTabModelSelector.getCurrentTabSupplier()).thenReturn(mCurrentTabSupplier);
         when(mTabModelSelector.getModelForTabId(anyInt())).thenReturn(mTabModel);
         when(mTabModelSelector.getModel(false)).thenReturn(mTabModel);
         when(mTabModelSelector.getTabById(CURRENT_TAB_ID)).thenReturn(mCurrentTab);
         when(mTabModelSelector.getTabById(NEW_TAB_ID)).thenReturn(mNewTab);
+        when(mTabModel.iterator())
+                .thenAnswer(invocation -> List.of(mCurrentTab, mNewTab).iterator());
         when(mTabModel.getCount()).thenReturn(2);
         when(mTabModel.getTabAt(0)).thenReturn(mCurrentTab);
         when(mTabModel.getTabAt(1)).thenReturn(mNewTab);
         when(mTabModel.getTabById(CURRENT_TAB_ID)).thenReturn(mCurrentTab);
         when(mTabModel.getTabById(NEW_TAB_ID)).thenReturn(mNewTab);
         when(mCurrentTab.getId()).thenReturn(CURRENT_TAB_ID);
+        mUserDataHost = new UserDataHost();
+        when(mCurrentTab.getUserDataHost()).thenReturn(mUserDataHost);
         when(mNewTab.getId()).thenReturn(NEW_TAB_ID);
-        when(mCompositorViewHolderSupplier.get()).thenReturn(mCompositorViewHolder);
-
-        when(mLayoutTab.isInitFromHostNeeded()).thenReturn(true);
+        when(mNtp.getLastTouchPosition()).thenReturn(sPoint);
+        when(mBrowserControlsManager.getBrowserVisibilityDelegate())
+                .thenReturn(mBrowserVisibilityDelegate);
+        when(mToolbarManager.getCustomTabCount()).thenReturn(mCustomTabCount);
+        when(mToolbarManager.getNtpSearchBoxTransitionPercentageSupplier())
+                .thenReturn(mNtpSearchBoxTransitionPercentageSupplier);
+        mTransitiveTopInsetProvider.set(mTopInsetProvider);
+        mScrimVisibilitySupplier.set(false);
         doAnswer(
                         invocation -> {
                             var args = invocation.getArguments();
@@ -143,11 +193,23 @@ public class NewTabAnimationLayoutUnitTest {
                         })
                 .when(mUpdateHost)
                 .createLayoutTab(anyInt(), anyBoolean());
+        // Mock TopInsetProvider to trigger observer callback when addObserver is called
+        doAnswer(
+                        invocation -> {
+                            TopInsetProvider.Observer observer =
+                                    (TopInsetProvider.Observer) invocation.getArgument(0);
+                            // Trigger the callback immediately with systemTopInset=100
+                            observer.onToEdgeChange(100, true, LayoutType.BROWSING);
+                            return null;
+                        })
+                .when(mTopInsetProvider)
+                .addObserver(any(TopInsetProvider.Observer.class));
 
         mActivityScenarioRule.getScenario().onActivity(this::onActivity);
     }
 
     public void onActivity(Activity activity) {
+        mContentContainer = new FrameLayout(activity);
         mAnimationHostView = spy(new FrameLayout(activity));
         activity.setContentView(mAnimationHostView);
         mNewTabAnimationLayout =
@@ -156,11 +218,23 @@ public class NewTabAnimationLayoutUnitTest {
                                 activity,
                                 mUpdateHost,
                                 mRenderHost,
+                                mLayoutStateProvider,
+                                mContentContainer,
+                                mCompositorViewHolder,
                                 mAnimationHostView,
-                                mCompositorViewHolderSupplier));
+                                mToolbarManager,
+                                mBrowserControlsManager,
+                                mScrimVisibilitySupplier,
+                                mTransitiveTopInsetProvider));
         mNewTabAnimationLayout.setTabModelSelector(mTabModelSelector);
         mNewTabAnimationLayout.setTabContentManager(mTabContentManager);
+        when(mAnimationHostView.findViewById(R.id.tab_switcher_button))
+                .thenReturn(mTabSwitcherButton);
+        when(mAnimationHostView.findViewById(R.id.toolbar)).thenReturn(mToolbar);
+        when(mAnimationHostView.getWidth()).thenReturn(40);
+        when(mAnimationHostView.getHeight()).thenReturn(40);
         mNewTabAnimationLayout.onFinishNativeInitialization();
+        mNewTabAnimationLayout.setRunOnNextLayoutImmediatelyForTesting(true);
     }
 
     @After
@@ -175,8 +249,9 @@ public class NewTabAnimationLayoutUnitTest {
                 mNewTabAnimationLayout.getViewportMode());
         assertTrue(mNewTabAnimationLayout.handlesTabCreating());
         assertFalse(mNewTabAnimationLayout.handlesTabClosing());
-        assertThat(mNewTabAnimationLayout.getEventFilter(), instanceOf(BlackHoleEventFilter.class));
-        assertThat(mNewTabAnimationLayout.getSceneLayer(), instanceOf(StaticTabSceneLayer.class));
+        assertThat(mNewTabAnimationLayout.getEventFilter())
+                .isInstanceOf(BlackHoleEventFilter.class);
+        assertThat(mNewTabAnimationLayout.getSceneLayer()).isInstanceOf(StaticTabSceneLayer.class);
         assertEquals(LayoutType.SIMPLE_ANIMATION, mNewTabAnimationLayout.getLayoutType());
     }
 
@@ -203,14 +278,14 @@ public class NewTabAnimationLayoutUnitTest {
 
     @Test
     public void testDoneHiding() {
-        mAnimationHostView.setContentSensitivity(View.CONTENT_SENSITIVITY_SENSITIVE);
+        mContentContainer.setContentSensitivity(View.CONTENT_SENSITIVITY_SENSITIVE);
         mNewTabAnimationLayout.setNextTabIdForTesting(NEW_TAB_ID);
 
         mNewTabAnimationLayout.doneHiding();
         verify(mTabModel).setIndex(1, TabSelectionType.FROM_USER);
 
         assertEquals(
-                View.CONTENT_SENSITIVITY_NOT_SENSITIVE, mAnimationHostView.getContentSensitivity());
+                View.CONTENT_SENSITIVITY_NOT_SENSITIVE, mContentContainer.getContentSensitivity());
     }
 
     @Test
@@ -218,8 +293,7 @@ public class NewTabAnimationLayoutUnitTest {
         when(mCurrentTab.getTabHasSensitiveContent()).thenReturn(true);
 
         mNewTabAnimationLayout.onTabCreating(CURRENT_TAB_ID);
-        assertEquals(
-                View.CONTENT_SENSITIVITY_SENSITIVE, mAnimationHostView.getContentSensitivity());
+        assertEquals(View.CONTENT_SENSITIVITY_SENSITIVE, mContentContainer.getContentSensitivity());
     }
 
     @Test
@@ -235,8 +309,7 @@ public class NewTabAnimationLayoutUnitTest {
                 /* background= */ false,
                 /* originX= */ 0f,
                 /* originY= */ 0f);
-        assertEquals(
-                View.CONTENT_SENSITIVITY_SENSITIVE, mAnimationHostView.getContentSensitivity());
+        assertEquals(View.CONTENT_SENSITIVITY_SENSITIVE, mContentContainer.getContentSensitivity());
         assertFalse(mNewTabAnimationLayout.isStartingToHide());
     }
 
@@ -280,20 +353,160 @@ public class NewTabAnimationLayoutUnitTest {
         assertEquals(2, layoutTabs.length);
         assertEquals(CURRENT_TAB_ID, layoutTabs[0].getId());
         assertEquals(NEW_TAB_ID, layoutTabs[1].getId());
-
-        verify(mNewTabAnimationLayout, times(1)).forceNewTabAnimationToFinish();
-        verify(mAnimationHostView, times(1)).addView(any());
-
-        mNewTabAnimationLayout.getForegroundAnimatorSet().start();
+        verify(mNewTabAnimationLayout, times(1)).forceAnimationToFinish();
         assertTrue(mNewTabAnimationLayout.isRunningAnimations());
+        verify(mAnimationHostView, times(1)).addView(any(NewForegroundTabAnimationHostView.class));
 
-        ShadowLooper.runUiThreadTasks();
+        RobolectricUtil.runAllBackgroundAndUi();
+
         assertFalse(mNewTabAnimationLayout.isRunningAnimations());
-        verify(mAnimationHostView, times(1)).removeView(any());
+        verify(mAnimationHostView, times(1))
+                .removeView(any(NewForegroundTabAnimationHostView.class));
         verify(mTabModelSelector).selectModel(false);
         assertTrue(mNewTabAnimationLayout.isStartingToHide());
     }
-    // TODO(crbug.com/40282469): Tests for forceAnimationToFinish, updateLayout, and
-    // updateSceneLayer depend on the implementation of onTabCreated being finished so that
-    // mLayoutTabs gets populated.
+
+    @Test
+    public void testOnTabCreated_tabCreatedInForeground_topPadding() {
+        when(mNewTab.isNativePage()).thenReturn(true);
+        when(mNewTab.getNativePage()).thenReturn(mNtp);
+        when(mNtp.supportsEdgeToEdgeOnTop()).thenReturn(true);
+        when(mBrowserControlsManager.getContentOffset()).thenReturn(50);
+
+        mNewTabAnimationLayout.onTabCreated(
+                FAKE_TIME,
+                NEW_TAB_ID,
+                /* index= */ 1,
+                CURRENT_TAB_ID,
+                /* newIsIncognito= */ false,
+                /* background= */ false,
+                /* originX= */ 0f,
+                /* originY= */ 0f);
+
+        mNewTabAnimationLayout.updateSceneLayer(null, null, null, null, mBrowserControlsManager);
+
+        LayoutTab layoutTab = mNewTabAnimationLayout.getLayoutTabsToRender()[0];
+        assertEquals(
+                "Top padding should be applied.",
+                150,
+                layoutTab.get(LayoutTab.CONTENT_OFFSET_Y),
+                MathUtils.EPSILON);
+    }
+
+    @Test
+    public void testOnTabCreated_tabCreatedInBackground() {
+        LayoutTab[] layoutTabs = mNewTabAnimationLayout.getLayoutTabsToRender();
+        assertNull(layoutTabs);
+        verify(mAnimationHostView, never()).addView(any());
+
+        mNewTabAnimationLayout.onTabCreated(
+                FAKE_TIME,
+                NEW_TAB_ID,
+                /* index= */ 1,
+                CURRENT_TAB_ID,
+                /* newIsIncognito= */ false,
+                /* background= */ true,
+                /* originX= */ 0f,
+                /* originY= */ 0f);
+
+        layoutTabs = mNewTabAnimationLayout.getLayoutTabsToRender();
+        assertEquals(1, layoutTabs.length);
+        assertEquals(CURRENT_TAB_ID, layoutTabs[0].getId());
+        verify(mNewTabAnimationLayout, times(1)).forceAnimationToFinish();
+        assertTrue(mNewTabAnimationLayout.isStartingToHide());
+        assertThat(mBrowserVisibilityDelegate.get()).isEqualTo(BrowserControlsState.SHOWN);
+        verify(mAnimationHostView, times(1)).addView(any(NewBackgroundTabAnimationHostView.class));
+
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mAnimationHostView, times(1))
+                .removeView(any(NewBackgroundTabAnimationHostView.class));
+        verify(mTabModelSelector, never()).selectModel(false);
+        assertThat(mBrowserVisibilityDelegate.get()).isEqualTo(BrowserControlsState.BOTH);
+    }
+
+    @Test
+    public void testOnTabCreated_tabCreatedInBackground_forceHidingImmediatelyIfNeeded() {
+        mNewTabAnimationLayout.onTabCreated(
+                FAKE_TIME,
+                NEW_TAB_ID,
+                /* index= */ 1,
+                CURRENT_TAB_ID,
+                /* newIsIncognito= */ false,
+                /* background= */ true,
+                /* originX= */ 0f,
+                /* originY= */ 0f);
+        assertTrue(
+                "Layout should be starting to hide, but not hidden.",
+                mNewTabAnimationLayout.isStartingToHide());
+
+        setNtp();
+        mNewTabAnimationLayout.onTabCreated(
+                FAKE_TIME,
+                NEW_TAB_ID,
+                /* index= */ 1,
+                CURRENT_TAB_ID,
+                /* newIsIncognito= */ false,
+                /* background= */ true,
+                /* originX= */ 0f,
+                /* originY= */ 0f);
+        assertFalse(
+                "Layout should have immediately hidden.",
+                mNewTabAnimationLayout.isStartingToHide());
+    }
+
+    @Test
+    public void testOnTabCreated_tabCreatedInBackground_ntpToken() {
+        setNtp();
+        mNewTabAnimationLayout.onTabCreated(
+                FAKE_TIME,
+                NEW_TAB_ID,
+                /* index= */ 1,
+                CURRENT_TAB_ID,
+                /* newIsIncognito= */ false,
+                /* background= */ true,
+                /* originX= */ 0f,
+                /* originY= */ 0f);
+
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        assertThat(mBrowserVisibilityDelegate.get()).isEqualTo(BrowserControlsState.BOTH);
+    }
+
+    @Test
+    public void testOnTabCreated_tabCreatedInBackground_animationHaltToken() {
+        mNewTabAnimationLayout.onTabCreated(
+                FAKE_TIME,
+                NEW_TAB_ID,
+                /* index= */ 1,
+                CURRENT_TAB_ID,
+                /* newIsIncognito= */ false,
+                /* background= */ true,
+                /* originX= */ 0f,
+                /* originY= */ 0f);
+
+        assertThat(mBrowserVisibilityDelegate.get()).isEqualTo(BrowserControlsState.SHOWN);
+
+        // Halt animation with second animation
+        mNewTabAnimationLayout.onTabCreated(
+                FAKE_TIME,
+                NEW_TAB_ID,
+                /* index= */ 1,
+                CURRENT_TAB_ID,
+                /* newIsIncognito= */ false,
+                /* background= */ true,
+                /* originX= */ 0f,
+                /* originY= */ 0f);
+
+        assertThat(mBrowserVisibilityDelegate.get()).isEqualTo(BrowserControlsState.SHOWN);
+
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        assertThat(mBrowserVisibilityDelegate.get()).isEqualTo(BrowserControlsState.BOTH);
+    }
+
+    private void setNtp() {
+        when(mCurrentTab.getUrl()).thenReturn(new GURL("chrome://newtab"));
+        when(mCurrentTab.getNativePage()).thenReturn(mNtp);
+    }
 }

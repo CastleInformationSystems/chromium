@@ -4,35 +4,55 @@
 
 syntax = "proto3";
 
-option optimize_for = LITE_RUNTIME;
-option java_package = "org.chromium.components.optimization_guide.proto";
-
-option java_outer_classname = "ModelQualityServiceProto";
-
 package optimization_guide.proto;
 
-import "components/optimization_guide/proto/model_quality_metadata.proto";
+import "components/optimization_guide/proto/features/actor_login.proto";
+import "components/optimization_guide/proto/features/amount_extraction.proto";
+import "components/optimization_guide/proto/features/annotation_reducer_one_p_resolver.proto";
+import "components/optimization_guide/proto/features/bling_prototyping.proto";
+import "components/optimization_guide/proto/features/classify_api.proto";
 import "components/optimization_guide/proto/features/compose.proto";
+import "components/optimization_guide/proto/features/content_annotation.proto";
+import "components/optimization_guide/proto/features/contextual_tasks_context.proto";
 import "components/optimization_guide/proto/features/default.proto";
-import "components/optimization_guide/proto/features/forms_annotations.proto";
+import "components/optimization_guide/proto/features/enhanced_calendar.proto";
+import "components/optimization_guide/proto/features/finds.proto";
 import "components/optimization_guide/proto/features/forms_classifications.proto";
-import "components/optimization_guide/proto/features/forms_predictions.proto";
+import "components/optimization_guide/proto/features/gemini_antiscam_protection.proto";
 import "components/optimization_guide/proto/features/history_answer.proto";
 import "components/optimization_guide/proto/features/history_query.proto";
 import "components/optimization_guide/proto/features/history_query_intent.proto";
+import "components/optimization_guide/proto/features/ios_smart_tab_grouping.proto";
 import "components/optimization_guide/proto/features/model_prototyping.proto";
 import "components/optimization_guide/proto/features/notification_content_detection.proto";
 import "components/optimization_guide/proto/features/password_change_submission.proto";
-import "components/optimization_guide/proto/features/permissions_ai.proto";
 import "components/optimization_guide/proto/features/product_specifications.proto";
+import "components/optimization_guide/proto/features/prompt_api.proto";
+import "components/optimization_guide/proto/features/proofreader_api.proto";
 import "components/optimization_guide/proto/features/scam_detection.proto";
+import "components/optimization_guide/proto/features/skills.proto";
+import "components/optimization_guide/proto/features/summarize.proto";
 import "components/optimization_guide/proto/features/tab_organization.proto";
+import "components/optimization_guide/proto/features/walletable_pass_extraction.proto";
 import "components/optimization_guide/proto/features/wallpaper_search.proto";
-import "components/optimization_guide/proto/features/bling_prototyping.proto";
+import "components/optimization_guide/proto/features/writing_assistance_api.proto";
+import "components/optimization_guide/proto/features/zero_state_suggestions.proto";
+import "components/optimization_guide/proto/model_quality_metadata.proto";
+
+option optimize_for = LITE_RUNTIME;
+option java_package = "org.chromium.components.optimization_guide.proto";
+option java_outer_classname = "ModelQualityServiceProto";
 
 // A request to send AI data logs to the model quality server. Data logging for
 // an AI feature with metadata specific to the logging.
 message LogAiDataRequest {
+  reserved 10, 11, 18;
+
+  // For the use of MQLS client ID in glic API.
+  // LINT.IfChange(MQLSClientIdReservation)
+  reserved 1002;
+  // LINT.ThenChange(//components/optimization_guide/core/model_quality/model_quality_util.cc:MQLSClientIdReservation)
+
   // Information about a feature's AiLoggingData, such as training opt-outs.
   LoggingMetadata logging_metadata = 1;
 
@@ -55,10 +75,6 @@ message LogAiDataRequest {
 
     ProductSpecificationsLoggingData product_specifications = 9;
 
-    FormsAnnotationsLoggingData forms_annotations = 10;
-
-    FormsPredictionsLoggingData forms_predictions = 11;
-
     ModelPrototypingLoggingData model_prototyping = 12;
 
     BlingPrototypingLoggingData bling_prototyping = 14;
@@ -67,11 +83,44 @@ message LogAiDataRequest {
 
     ScamDetectionLoggingData scam_detection = 17;
 
-    PermissionsAILoggingData permissions_ai = 18;
-
     FormsClassificationsLoggingData forms_classifications = 19;
 
     NotificationContentDetectionLoggingData notification_content_detection = 20;
+
+    EnhancedCalendarLoggingData enhanced_calendar = 21;
+
+    ZeroStateSuggestionsLoggingData zero_state_suggestions = 22;
+
+    WritingAssistanceApiLoggingData writing_assistance_api = 23;
+
+    ProofreaderApiLoggingData proofreader_api = 25;
+
+    PromptApiLoggingData prompt_api = 26;
+
+    SummarizeLoggingData summarize = 27;
+
+    WalletablePassExtractionLoggingData walletable_pass_extraction = 28;
+
+    AmountExtractionLoggingData amount_extraction = 29;
+
+    IosSmartTabGroupingLoggingData ios_smart_tab_grouping = 30;
+
+    ActorLoginLoggingData actor_login = 31;
+
+    ContextualTasksContextLoggingData contextual_tasks_context = 32;
+
+    SkillsLoggingData skills = 33;
+
+    GeminiAntiscamProtectionLoggingData gemini_antiscam_protection = 34;
+
+    ClassifyApiLoggingData classify_api = 35;
+
+    FindsLoggingData finds = 36;
+
+    ContentAnnotationLoggingData content_annotation = 37;
+
+    AnnotationReducerOnePResolverLoggingData annotation_reducer_one_p_resolver =
+        38;
 
     DefaultLoggingData default = 1000;
   }

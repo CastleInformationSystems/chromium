@@ -12,6 +12,7 @@
 #include "ash/resources/vector_icons/vector_icons.h"
 #include "base/containers/flat_set.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chromeos/ash/components/multidevice/logging/logging.h"
 #include "chromeos/ash/components/phonehub/app_stream_manager.h"
@@ -235,7 +236,6 @@ PhoneStatusProcessor::PhoneStatusProcessor(
     PhoneHubStructuredMetricsLogger* phone_hub_structured_metrics_logger)
     : do_not_disturb_controller_(do_not_disturb_controller),
       feature_status_provider_(feature_status_provider),
-      message_receiver_(message_receiver),
       find_my_device_controller_(find_my_device_controller),
       multidevice_feature_access_manager_(multidevice_feature_access_manager),
       screen_lock_manager_(screen_lock_manager),
@@ -252,7 +252,7 @@ PhoneStatusProcessor::PhoneStatusProcessor(
           phone_hub_structured_metrics_logger) {
   DCHECK(do_not_disturb_controller_);
   DCHECK(feature_status_provider_);
-  DCHECK(message_receiver_);
+  DCHECK(message_receiver);
   DCHECK(find_my_device_controller_);
   DCHECK(multidevice_feature_access_manager_);
   DCHECK(notification_processor_);
@@ -264,18 +264,14 @@ PhoneStatusProcessor::PhoneStatusProcessor(
   DCHECK(phone_hub_ui_readiness_recorder_);
   DCHECK(phone_hub_structured_metrics_logger_);
 
-  message_receiver_->AddObserver(this);
-  feature_status_provider_->AddObserver(this);
-  multidevice_setup_client_->AddObserver(this);
+  message_receiver_observation_.Observe(message_receiver);
+  feature_status_provider_observation_.Observe(feature_status_provider_);
+  multidevice_setup_client_observation_.Observe(multidevice_setup_client_);
 
   MaybeSetPhoneModelName(multidevice_setup_client_->GetHostStatus().second);
 }
 
-PhoneStatusProcessor::~PhoneStatusProcessor() {
-  message_receiver_->RemoveObserver(this);
-  feature_status_provider_->RemoveObserver(this);
-  multidevice_setup_client_->RemoveObserver(this);
-}
+PhoneStatusProcessor::~PhoneStatusProcessor() = default;
 
 void PhoneStatusProcessor::ProcessReceivedNotifications(
     const RepeatedPtrField<proto::Notification>& notification_protos) {
@@ -405,8 +401,7 @@ void PhoneStatusProcessor::OnPhoneStatusSnapshotReceived(
 
   phone_hub_ui_readiness_recorder_->RecordPhoneStatusSnapShotReceived();
 
-  if (features::IsEcheLauncherEnabled() && features::IsEcheSWAEnabled() &&
-      !has_received_first_app_list_update_ &&
+  if (features::IsEcheSWAEnabled() && !has_received_first_app_list_update_ &&
       connection_initialized_timestamp_ == base::TimeTicks()) {
     connection_initialized_timestamp_ = base::TimeTicks::Now();
   }
@@ -427,10 +422,8 @@ void PhoneStatusProcessor::OnPhoneStatusUpdateReceived(
   SetReceivedPhoneStatusModelStates(phone_status_update.properties());
 
   if (!phone_status_update.removed_notification_ids().empty()) {
-    base::flat_set<int64_t> removed_notification_ids;
-    for (auto& id : phone_status_update.removed_notification_ids()) {
-      removed_notification_ids.emplace(id);
-    }
+    base::flat_set<int64_t> removed_notification_ids(
+        std::from_range, phone_status_update.removed_notification_ids());
 
     notification_processor_->RemoveNotifications(removed_notification_ids);
   }
@@ -457,7 +450,7 @@ void PhoneStatusProcessor::OnAppListUpdateReceived(
   if (!features::IsEcheSWAEnabled()) {
     return;
   }
-  if (app_list_update.has_all_apps() && features::IsEcheLauncherEnabled()) {
+  if (app_list_update.has_all_apps()) {
     GenerateAppListWithIcons(app_list_update.all_apps(),
                              AppListUpdateType::kOnlyLauncherApps);
   }
@@ -469,10 +462,6 @@ void PhoneStatusProcessor::OnAppListUpdateReceived(
 
 void PhoneStatusProcessor::OnAppListIncrementalUpdateReceived(
     const proto::AppListIncrementalUpdate app_incremental_update) {
-  if (!features::IsEcheLauncherEnabled()) {
-    return;
-  }
-
   if (app_incremental_update.has_removed_apps()) {
     for (const auto& app : app_incremental_update.removed_apps().apps()) {
       if (app_stream_launcher_data_model_) {
@@ -550,7 +539,7 @@ void PhoneStatusProcessor::IconsDecoded(
     recent_apps_interaction_handler_->SetStreamableApps(apps_list);
   }
 
-  if (features::IsEcheLauncherEnabled() && app_stream_launcher_data_model_ &&
+  if (app_stream_launcher_data_model_ &&
       ShouldUpdateLauncher(app_list_update_type)) {
     app_stream_launcher_data_model_->SetAppList(apps_list);
   }
@@ -563,11 +552,9 @@ void PhoneStatusProcessor::IconsDecoded(
     has_received_first_app_list_update_ = true;
   }
 
-  if (features::IsEcheLauncherEnabled() &&
-      IsIncrementalAppUpdate(app_list_update_type)) {
-    if (app_stream_launcher_data_model_) {
-      app_stream_launcher_data_model_->AddAppToList(apps_list.at(0));
-    }
+  if (IsIncrementalAppUpdate(app_list_update_type) &&
+      app_stream_launcher_data_model_) {
+    app_stream_launcher_data_model_->AddAppToList(apps_list.at(0));
   }
 }
 

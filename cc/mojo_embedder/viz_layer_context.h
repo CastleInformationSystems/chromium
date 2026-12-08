@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <map>
 #include <set>
+#include <string>
+#include <vector>
 
 #include "base/memory/raw_ref.h"
 #include "cc/mojo_embedder/mojo_embedder_export.h"
@@ -19,6 +21,7 @@
 #include "services/viz/public/mojom/compositing/animation.mojom.h"
 #include "services/viz/public/mojom/compositing/compositor_frame_sink.mojom.h"
 #include "services/viz/public/mojom/compositing/layer_context.mojom.h"
+#include "ui/latency/latency_info.h"
 
 namespace cc {
 
@@ -40,17 +43,25 @@ class CC_MOJO_EMBEDDER_EXPORT VizLayerContext
 
   // LayerContext:
   void SetVisible(bool visible) override;
-  void UpdateDisplayTreeFrom(
+  base::TimeTicks UpdateDisplayTreeFrom(
       LayerTreeImpl& tree,
       viz::ClientResourceProvider& resource_provider,
-      viz::RasterContextProvider& context_provider) override;
+      gpu::SharedImageInterface* shared_image_interface,
+      const gfx::Rect& viewport_damage_rect,
+      const viz::LocalSurfaceId& target_local_surface_id,
+      bool frame_has_damage,
+      std::vector<ui::LatencyInfo> latency_info) override;
   void UpdateDisplayTile(PictureLayerImpl& layer,
                          const Tile& tile,
                          viz::ClientResourceProvider& resource_provider,
-                         viz::RasterContextProvider& context_provider) override;
+                         gpu::SharedImageInterface* shared_image_interface,
+                         bool update_damage) override;
 
   // viz::mojom::LayerContextClient:
   void OnRequestCommitForFrame(const viz::BeginFrameArgs& args) override;
+  void OnTilingsReadyForCleanup(
+      int32_t layer_id,
+      const std::vector<float>& tiling_scales_to_clean_up) override;
 
  private:
   // Serializes any changes to animation state on `tree` since the last push to
@@ -63,6 +74,9 @@ class CC_MOJO_EMBEDDER_EXPORT VizLayerContext
   viz::mojom::AnimationTimelinePtr MaybeSerializeAnimationTimeline(
       AnimationTimeline& timeline);
 
+  void OnMojoConnectionError(uint32_t custom_reason,
+                             const std::string& description);
+
   const raw_ref<LayerTreeHostImpl> host_impl_;
 
   mojo::AssociatedReceiver<viz::mojom::LayerContextClient> client_receiver_{
@@ -74,7 +88,13 @@ class CC_MOJO_EMBEDDER_EXPORT VizLayerContext
   // animation IDs.
   std::map<int32_t, std::set<int32_t>> pushed_animation_timelines_;
 
+  // A newly created layer context requires a full sync. This is required
+  // to handle context loss and recreation of the layer context.
+  bool needs_full_sync_ = true;
+
   PropertyTrees last_committed_property_trees_{*host_impl_};
+
+  base::WeakPtrFactory<VizLayerContext> weak_factory_{this};
 };
 
 }  // namespace mojo_embedder

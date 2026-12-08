@@ -10,15 +10,17 @@
 #include <limits>
 #include <optional>
 #include <utility>
+#include <variant>
 
+#include "base/functional/callback_helpers.h"
 #include "base/i18n/rtl.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_util.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
+#include "ui/events/event.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/text_constants.h"
 #include "ui/gfx/text_elider.h"
@@ -27,6 +29,7 @@
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/link.h"
 #include "ui/views/controls/link_fragment.h"
+#include "ui/views/property_effects.h"
 #include "ui/views/style/typography.h"
 #include "ui/views/style/typography_provider.h"
 #include "ui/views/view_class_properties.h"
@@ -46,9 +49,7 @@ StyledLabel::RangeStyleInfo::~RangeStyleInfo() = default;
 StyledLabel::RangeStyleInfo StyledLabel::RangeStyleInfo::CreateForLink(
     base::RepeatingClosure callback) {
   // Adapt this closure to a Link::ClickedCallback by discarding the extra arg.
-  return CreateForLink(base::BindRepeating(
-      [](base::RepeatingClosure closure, const ui::Event&) { closure.Run(); },
-      std::move(callback)));
+  return CreateForLink(base::IgnoreArgs<const ui::Event&>(std::move(callback)));
 }
 
 // static
@@ -107,7 +108,7 @@ void StyledLabel::SetText(std::u16string text) {
   GetViewAccessibility().SetName(text_);
   style_ranges_.clear();
   RemoveOrDeleteAllChildViews();
-  OnPropertyChanged(&text_, kPropertyEffectsPreferredSizeChanged);
+  OnPropertyChanged(&text_, PropertyEffects::kPreferredSizeChanged);
 }
 
 gfx::FontList StyledLabel::GetFontList(const RangeStyleInfo& style_info) const {
@@ -148,7 +149,7 @@ void StyledLabel::SetTextContext(int text_context) {
   GetViewAccessibility().SetRole(text_context_ == style::CONTEXT_DIALOG_TITLE
                                      ? ax::mojom::Role::kTitleBar
                                      : ax::mojom::Role::kStaticText);
-  OnPropertyChanged(&text_context_, kPropertyEffectsPreferredSizeChanged);
+  OnPropertyChanged(&text_context_, PropertyEffects::kPreferredSizeChanged);
 }
 
 int StyledLabel::GetDefaultTextStyle() const {
@@ -161,7 +162,8 @@ void StyledLabel::SetDefaultTextStyle(int text_style) {
   }
 
   default_text_style_ = text_style;
-  OnPropertyChanged(&default_text_style_, kPropertyEffectsPreferredSizeChanged);
+  OnPropertyChanged(&default_text_style_,
+                    PropertyEffects::kPreferredSizeChanged);
 }
 
 std::optional<ui::ColorId> StyledLabel::GetDefaultEnabledColorId() const {
@@ -175,7 +177,7 @@ void StyledLabel::SetDefaultEnabledColorId(
   }
 
   default_enabled_color_id_ = enabled_color_id;
-  OnPropertyChanged(&default_enabled_color_id_, kPropertyEffectsPaint);
+  OnPropertyChanged(&default_enabled_color_id_, PropertyEffects::kPaint);
 }
 
 int StyledLabel::GetLineHeight() const {
@@ -189,7 +191,7 @@ void StyledLabel::SetLineHeight(int line_height) {
   }
 
   line_height_ = line_height;
-  OnPropertyChanged(&line_height_, kPropertyEffectsPreferredSizeChanged);
+  OnPropertyChanged(&line_height_, PropertyEffects::kPreferredSizeChanged);
 }
 
 std::optional<ui::ColorVariant> StyledLabel::GetDisplayedOnBackgroundColor()
@@ -208,7 +210,7 @@ void StyledLabel::SetDisplayedOnBackgroundColor(ui::ColorVariant color) {
     UpdateLabelBackgroundColor();
   }
 
-  OnPropertyChanged(&displayed_on_background_color_, kPropertyEffectsPaint);
+  OnPropertyChanged(&displayed_on_background_color_, PropertyEffects::kPaint);
 }
 
 bool StyledLabel::GetAutoColorReadabilityEnabled() const {
@@ -221,7 +223,7 @@ void StyledLabel::SetAutoColorReadabilityEnabled(bool auto_color_readability) {
   }
 
   auto_color_readability_enabled_ = auto_color_readability;
-  OnPropertyChanged(&auto_color_readability_enabled_, kPropertyEffectsPaint);
+  OnPropertyChanged(&auto_color_readability_enabled_, PropertyEffects::kPaint);
 }
 
 bool StyledLabel::GetSubpixelRenderingEnabled() const {
@@ -234,7 +236,7 @@ void StyledLabel::SetSubpixelRenderingEnabled(bool subpixel_rendering_enabled) {
   }
 
   subpixel_rendering_enabled_ = subpixel_rendering_enabled;
-  OnPropertyChanged(&subpixel_rendering_enabled_, kPropertyEffectsPaint);
+  OnPropertyChanged(&subpixel_rendering_enabled_, PropertyEffects::kPaint);
 }
 
 const StyledLabel::LayoutSizeInfo& StyledLabel::GetLayoutSizeInfoForWidth(
@@ -561,6 +563,7 @@ std::unique_ptr<Label> StyledLabel::CreateLabel(
     LinkFragment** previous_link_fragment) const {
   std::unique_ptr<Label> result;
   if (style_info.text_style == style::STYLE_LINK ||
+      style_info.text_style == style::STYLE_LINK_2 ||
       style_info.text_style == style::STYLE_LINK_3 ||
       style_info.text_style == style::STYLE_LINK_4 ||
       style_info.text_style == style::STYLE_LINK_5) {
@@ -707,8 +710,8 @@ ADD_PROPERTY_METADATA(int, TextContext)
 ADD_PROPERTY_METADATA(int, DefaultTextStyle)
 ADD_PROPERTY_METADATA(int, LineHeight)
 ADD_PROPERTY_METADATA(bool, AutoColorReadabilityEnabled)
-ADD_PROPERTY_METADATA(std::optional<ui::ColorVariant>,
-                      DisplayedOnBackgroundColor)
+ADD_READONLY_PROPERTY_METADATA(std::optional<ui::ColorVariant>,
+                               DisplayedOnBackgroundColor)
 ADD_PROPERTY_METADATA(std::optional<ui::ColorId>, DefaultEnabledColorId)
 END_METADATA
 

@@ -7,19 +7,26 @@
 #include <algorithm>
 #include <memory>
 #include <numeric>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/big_endian.h"
 #include "base/check_is_test.h"
-#include "base/containers/contains.h"
 #include "base/containers/span.h"
 #include "base/containers/span_reader.h"
 #include "base/containers/span_writer.h"
+#include "base/json/json_reader.h"
+#include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/types/optional_util.h"
+#include "base/values.h"
+#include "net/base/features.h"
 #include "net/dns/public/dns_protocol.h"
 
 namespace net {
@@ -35,6 +42,50 @@ std::vector<uint8_t> SerializeEdeOpt(uint16_t info_code,
   CHECK_EQ(writer.remaining(), 0u);
   return buf;
 }
+
+std::optional<std::string> GetFilteringDetailsString(
+    const base::DictValue& dict,
+    std::string_view key) {
+  const std::string* val = dict.FindString(key);
+  if (!val) {
+    return std::nullopt;
+  }
+  if (!base::IsStringUTF8(*val)) {
+    return std::nullopt;
+  }
+  return *val;
+}
+
+// Parses the Filtering Details (db and id from fdbs) from the EDE extra text.
+std::vector<OptRecordRdata::EdeOpt::FilteringDetails> ParseFilteringDetails(
+    std::string_view json) {
+  std::optional<base::Value> value =
+      base::JSONReader::Read(json, base::JSON_PARSE_RFC);
+  if (!value || !value->is_dict()) {
+    return {};
+  }
+  const base::DictValue& dict = value->GetDict();
+  const base::ListValue* dbs = dict.FindList("fdbs");
+  if (!dbs) {
+    return {};
+  }
+  std::vector<OptRecordRdata::EdeOpt::FilteringDetails> filtering_details;
+  for (const auto& fdb : *dbs) {
+    if (!fdb.is_dict()) {
+      continue;
+    }
+    const base::DictValue& entry = fdb.GetDict();
+    auto db = GetFilteringDetailsString(entry, "db");
+    auto id = GetFilteringDetailsString(entry, "id");
+    if (db && id) {
+      OptRecordRdata::EdeOpt::FilteringDetails meta;
+      meta.database_operator_id = std::move(*db);
+      meta.incident_id = std::move(*id);
+      filtering_details.push_back(std::move(meta));
+    }
+  }
+  return filtering_details;
+}
 }  // namespace
 
 OptRecordRdata::Opt::~Opt() = default;
@@ -48,10 +99,6 @@ bool OptRecordRdata::Opt::operator==(const OptRecordRdata::Opt& other) const {
   return IsEqual(other);
 }
 
-bool OptRecordRdata::Opt::operator!=(const OptRecordRdata::Opt& other) const {
-  return !IsEqual(other);
-}
-
 bool OptRecordRdata::Opt::IsEqual(const OptRecordRdata::Opt& other) const {
   return GetCode() == other.GetCode() && data() == other.data();
 }
@@ -62,13 +109,25 @@ OptRecordRdata::EdeOpt::EdeOpt(uint16_t info_code, std::string extra_text)
       extra_text_(std::move(extra_text)) {
   CHECK(base::IsStringUTF8(extra_text_));
 }
+OptRecordRdata::EdeOpt::FilteringDetails::FilteringDetails() = default;
+OptRecordRdata::EdeOpt::FilteringDetails::~FilteringDetails() = default;
+OptRecordRdata::EdeOpt::FilteringDetails::FilteringDetails(
+    const FilteringDetails&) = default;
+OptRecordRdata::EdeOpt::FilteringDetails&
+OptRecordRdata::EdeOpt::FilteringDetails::operator=(const FilteringDetails&) =
+    default;
+OptRecordRdata::EdeOpt::FilteringDetails::FilteringDetails(
+    FilteringDetails&&) noexcept = default;
+OptRecordRdata::EdeOpt::FilteringDetails&
+OptRecordRdata::EdeOpt::FilteringDetails::operator=(
+    FilteringDetails&&) noexcept = default;
 
 OptRecordRdata::EdeOpt::~EdeOpt() = default;
 
 std::unique_ptr<OptRecordRdata::EdeOpt> OptRecordRdata::EdeOpt::Create(
     base::span<const uint8_t> data) {
   uint16_t info_code;
-  auto edeReader = base::SpanReader(base::as_byte_span(data));
+  auto edeReader = base::SpanReader(data);
 
   // size must be at least 2: info_code + optional extra_text
   base::span<const uint8_t> extra_text;
@@ -81,9 +140,17 @@ std::unique_ptr<OptRecordRdata::EdeOpt> OptRecordRdata::EdeOpt::Create(
   if (!base::IsStringUTF8(base::as_string_view(extra_text))) {
     return nullptr;
   }
-
-  return std::make_unique<EdeOpt>(
+  auto ede = std::make_unique<EdeOpt>(
       info_code, std::string(base::as_string_view(extra_text)));
+  if (base::FeatureList::IsEnabled(net::features::kUseStructuredDnsErrors)) {
+    ede->filtering_details_ = ParseFilteringDetails(ede->extra_text());
+  }
+  return ede;
+}
+
+std::unique_ptr<OptRecordRdata::EdeOpt>
+OptRecordRdata::EdeOpt::CreateStructuredErrorsRequest() {
+  return std::make_unique<EdeOpt>(EdeInfoCode::kOtherError, /*extra_text=*/"");
 }
 
 uint16_t OptRecordRdata::EdeOpt::GetCode() const {
@@ -185,7 +252,7 @@ OptRecordRdata::UnknownOpt::CreateForTesting(uint16_t code,
 OptRecordRdata::UnknownOpt::UnknownOpt(uint16_t code,
                                        base::span<const uint8_t> data)
     : Opt(data), code_(code) {
-  CHECK(!base::Contains(kOptsWithDedicatedClasses, code));
+  CHECK(!std::ranges::contains(kOptsWithDedicatedClasses, code));
 }
 
 uint16_t OptRecordRdata::UnknownOpt::GetCode() const {
@@ -200,17 +267,13 @@ bool OptRecordRdata::operator==(const OptRecordRdata& other) const {
   return IsEqual(&other);
 }
 
-bool OptRecordRdata::operator!=(const OptRecordRdata& other) const {
-  return !IsEqual(&other);
-}
-
 // static
 std::unique_ptr<OptRecordRdata> OptRecordRdata::Create(
     base::span<const uint8_t> data) {
   auto rdata = std::make_unique<OptRecordRdata>();
   rdata->buf_.assign(data.begin(), data.end());
 
-  auto reader = base::SpanReader(base::as_byte_span(data));
+  auto reader = base::SpanReader(data);
   while (reader.remaining() > 0u) {
     uint16_t opt_code, opt_data_size;
     base::span<const uint8_t> opt_data;
@@ -284,7 +347,7 @@ void OptRecordRdata::AddOpt(std::unique_ptr<Opt> opt) {
 }
 
 bool OptRecordRdata::ContainsOptCode(uint16_t opt_code) const {
-  return base::Contains(opts_, opt_code);
+  return opts_.contains(opt_code);
 }
 
 std::vector<const OptRecordRdata::Opt*> OptRecordRdata::GetOpts() const {

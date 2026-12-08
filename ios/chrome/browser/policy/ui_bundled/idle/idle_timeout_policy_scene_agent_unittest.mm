@@ -4,9 +4,6 @@
 
 #import "ios/chrome/browser/policy/ui_bundled/idle/idle_timeout_policy_scene_agent.h"
 
-#import <MaterialComponents/MaterialSnackbar.h>
-
-#import "base/test/task_environment.h"
 #import "components/enterprise/idle/idle_pref_names.h"
 #import "ios/chrome/app/application_delegate/app_state.h"
 #import "ios/chrome/app/profile/profile_init_stage.h"
@@ -22,10 +19,11 @@
 #import "ios/chrome/browser/shared/model/browser/browser_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
+#import "ios/web/public/test/web_task_environment.h"
 #import "testing/gmock/include/gmock/gmock.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/platform_test.h"
@@ -69,12 +67,13 @@ class IdleTimeoutPolicySceneAgentTest : public PlatformTest {
   IdleTimeoutPolicySceneAgentTest() = default;
 
   void SetUp() override {
+    PlatformTest::SetUp();
     profile_ = TestProfileIOS::Builder().Build();
 
     // Setyp idle timeout policies.
     PrefService* prefs = profile_->GetPrefs();
     prefs->SetTimeDelta(enterprise_idle::prefs::kIdleTimeout, base::Minutes(1));
-    base::Value::List actions;
+    base::ListValue actions;
     actions.Append(
         static_cast<int>(enterprise_idle::ActionType::kClearBrowsingHistory));
     // Set the `IdleTimeoutActions` policy. This is needed for the snackbar
@@ -94,9 +93,15 @@ class IdleTimeoutPolicySceneAgentTest : public PlatformTest {
     InitSceneWithAgent();
   }
 
-  void TearDown() override { [agent_ sceneStateDidDisableUI:scene_state_]; }
+  void TearDown() override {
+    scene_state_.UIEnabled = NO;
+    [scene_state_ shutdown];
+    scene_state_ = nil;
+    PlatformTest::TearDown();
+  }
 
   void InitSceneWithAgent() {
+    CHECK(!scene_state_);
     scene_state_ = [[FakeSceneState alloc] initWithAppState:app_state_
                                                     profile:profile_.get()];
     scene_state_.scene = static_cast<UIWindowScene*>(
@@ -112,7 +117,7 @@ class IdleTimeoutPolicySceneAgentTest : public PlatformTest {
     // Create mock command handlers. These are just for initializing the view
     // controller; because the handlers are local to this methdd, they will not
     // exist during tests, so if the tests call any commands they will fail.
-    mock_application_handler_ = OCMProtocolMock(@protocol(ApplicationCommands));
+    mock_application_handler_ = OCMProtocolMock(@protocol(SceneCommands));
     mock_settings_handler_ = OCMProtocolMock(@protocol(SettingsCommands));
     mock_snackbar_handler_ = OCMProtocolMock(@protocol(SnackbarCommands));
 
@@ -120,25 +125,23 @@ class IdleTimeoutPolicySceneAgentTest : public PlatformTest {
     [dispatcher startDispatchingToTarget:mock_snackbar_handler_
                              forProtocol:@protocol(SnackbarCommands)];
     [dispatcher startDispatchingToTarget:mock_application_handler_
-                             forProtocol:@protocol(ApplicationCommands)];
+                             forProtocol:@protocol(SceneCommands)];
     [dispatcher startDispatchingToTarget:mock_settings_handler_
                              forProtocol:@protocol(SettingsCommands)];
 
     agent_ = [[IdleTimeoutPolicySceneAgent alloc]
-           initWithSceneUIProvider:fake_provider
-        applicationCommandsHandler:HandlerForProtocol(dispatcher,
-                                                      ApplicationCommands)
-           snackbarCommandsHandler:HandlerForProtocol(dispatcher,
-                                                      SnackbarCommands)
-                       idleService:idle_service_.get()
-                       mainBrowser:browser];
+        initWithSceneUIProvider:fake_provider
+                   sceneHandler:HandlerForProtocol(dispatcher, SceneCommands)
+        snackbarCommandsHandler:HandlerForProtocol(dispatcher, SnackbarCommands)
+                    idleService:idle_service_.get()
+                    mainBrowser:browser];
 
     agent_.sceneState = scene_state_;
-    [agent_ sceneStateDidEnableUI:scene_state_];
+    scene_state_.UIEnabled = YES;
   }
 
  protected:
-  base::test::TaskEnvironment task_environment_;
+  web::WebTaskEnvironment task_environment_;
   std::unique_ptr<TestProfileIOS> profile_;
   std::unique_ptr<enterprise_idle::IdleService> idle_service_;
   AppState* app_state_;

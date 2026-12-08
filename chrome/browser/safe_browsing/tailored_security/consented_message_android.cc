@@ -27,6 +27,22 @@ namespace safe_browsing {
 
 namespace {
 
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(SyncedEsbOutcome)
+enum class SyncedEsbOutcome {
+  kShown = 0,
+  // The user clicked the OK button on the enable dialog.
+  kAcceptedOk = 1,
+  // The user clicked the Turn On button on the disable dialog.
+  kAcceptedTurnOn = 2,
+  kDismissed = 3,
+  kAcceptedFailed = 4,
+  kMaxValue = kAcceptedFailed,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/safe_browsing/enums.xml:SyncedEsbOutcome)
+
 const char kSyncedEsbDialogOkButtonClicked[] =
     "SafeBrowsing.SyncedEsbDialog.OkButtonClicked";
 const char kSyncedEsbDialogTurnOnButtonClicked[] =
@@ -41,16 +57,26 @@ void LogOutcome(TailoredSecurityOutcome outcome, bool enable) {
       base::UserMetricsAction(GetUserActionString(outcome, enable)));
 }
 
+void LogSyncedEsbDialogOutcome(bool enable, SyncedEsbOutcome outcome) {
+  std::string histogram =
+      enable ? "SafeBrowsing.SyncedEsbDialogEnabledMessageOutcome"
+             : "SafeBrowsing.SyncedEsbDialogDisabledMessageOutcome";
+  base::UmaHistogramEnumeration(histogram, outcome);
+}
+
 }  // namespace
 
 TailoredSecurityConsentedModalAndroid::TailoredSecurityConsentedModalAndroid(
     content::WebContents* web_contents,
     bool enable,
-    base::OnceClosure dismiss_callback)
-    : web_contents_(web_contents),
+    base::OnceClosure dismiss_callback,
+    bool is_requested_by_synced_esb)
+    : content::WebContentsObserver(web_contents),
+      web_contents_(web_contents),
       window_android_(web_contents->GetTopLevelNativeWindow()),
       dismiss_callback_(std::move(dismiss_callback)),
-      is_enable_message_(enable) {
+      is_enable_message_(enable),
+      is_requested_by_synced_esb_(is_requested_by_synced_esb) {
   message_ = std::make_unique<messages::MessageWrapper>(
       is_enable_message_
           ? messages::MessageIdentifier::TAILORED_SECURITY_ENABLED
@@ -105,7 +131,7 @@ TailoredSecurityConsentedModalAndroid::TailoredSecurityConsentedModalAndroid(
     icon_resource_id =
         base::FeatureList::IsEnabled(safe_browsing::kEsbAsASyncedSetting)
             ? ResourceMapper::MapToJavaDrawableId(
-                  IDR_ANDROID_ABOUT_THIS_SITE_LOGO_24DP)
+                  IDR_ANDROID_INFO_OUTLINE_LOGO_24DP)
             : ResourceMapper::MapToJavaDrawableId(
                   IDR_ANDROID_MESSAGE_SHIELD_GRAY);
     message_->DisableIconTint();
@@ -132,12 +158,22 @@ TailoredSecurityConsentedModalAndroid::TailoredSecurityConsentedModalAndroid(
 
   messages::MessageDispatcherBridge::Get()->EnqueueWindowScopedMessage(
       message_.get(), window_android_, messages::MessagePriority::kNormal);
-  LogOutcome(TailoredSecurityOutcome::kShown, is_enable_message_);
+  if (is_requested_by_synced_esb_) {
+    LogSyncedEsbDialogOutcome(is_enable_message_, SyncedEsbOutcome::kShown);
+  } else {
+    LogOutcome(TailoredSecurityOutcome::kShown, is_enable_message_);
+  }
 }
 
 TailoredSecurityConsentedModalAndroid::
     ~TailoredSecurityConsentedModalAndroid() {
   DismissMessageInternal(messages::DismissReason::UNKNOWN);
+}
+
+void TailoredSecurityConsentedModalAndroid::WebContentsDestroyed() {
+  // Prevents crash by clearing the pointer before the WebContents is fully
+  // destroyed.
+  web_contents_ = nullptr;
 }
 
 void TailoredSecurityConsentedModalAndroid::DismissMessageInternal(
@@ -158,9 +194,17 @@ void TailoredSecurityConsentedModalAndroid::HandleSettingsClicked() {
 void TailoredSecurityConsentedModalAndroid::HandleMessageDismissed(
     messages::DismissReason dismiss_reason) {
   LogOutcome(TailoredSecurityOutcome::kDismissed, is_enable_message_);
+  if (is_requested_by_synced_esb_) {
+    LogSyncedEsbDialogOutcome(is_enable_message_, SyncedEsbOutcome::kDismissed);
+    base::UmaHistogramEnumeration(
+        "SafeBrowsing.SyncedEsbDialogEnabledMessageDismissReason",
+        dismiss_reason);
+  }
   message_.reset();
-  if (dismiss_callback_)
+  if (dismiss_callback_) {
+    // The callback may delete `this`. Do not add code after running it.
     std::move(dismiss_callback_).Run();
+  }
 }
 
 void TailoredSecurityConsentedModalAndroid::HandleMessageAccepted() {
@@ -168,12 +212,21 @@ void TailoredSecurityConsentedModalAndroid::HandleMessageAccepted() {
   // LogOutcome to record ChAI actions.
   LogOutcome(TailoredSecurityOutcome::kAccepted, is_enable_message_);
   if (base::FeatureList::IsEnabled(safe_browsing::kEsbAsASyncedSetting)) {
+    if (!web_contents_) {
+      // WebContents has been destroyed. The handler failed to finish running.
+      // Log this situation.
+      LogSyncedEsbDialogOutcome(is_enable_message_,
+                                SyncedEsbOutcome::kAcceptedFailed);
+      return;
+    }
     Profile* profile =
         Profile::FromBrowserContext(web_contents_->GetBrowserContext());
     SetSafeBrowsingState(profile->GetPrefs(),
                          SafeBrowsingState::ENHANCED_PROTECTION);
-    // TODO(crbug.com/392612935): Log histogram for the dialog.
-    // Log user actions if the action came from synced ESB setting.
+    LogSyncedEsbDialogOutcome(is_enable_message_,
+                              is_enable_message_
+                                  ? SyncedEsbOutcome::kAcceptedOk
+                                  : SyncedEsbOutcome::kAcceptedTurnOn);
     base::RecordAction(base::UserMetricsAction(
         is_enable_message_ ? kSyncedEsbDialogOkButtonClicked
                            : kSyncedEsbDialogTurnOnButtonClicked));

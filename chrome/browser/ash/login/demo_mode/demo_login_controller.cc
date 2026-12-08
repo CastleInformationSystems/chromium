@@ -5,6 +5,7 @@
 #include "chrome/browser/ash/login/demo_mode/demo_login_controller.h"
 
 #include <optional>
+#include <string>
 #include <utility>
 
 #include "ash/constants/ash_features.h"
@@ -16,8 +17,14 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
+#include "base/strings/stringprintf.h"
+#include "base/syslog_logging.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
+#include "base/types/optional_ref.h"
 #include "base/uuid.h"
 #include "base/values.h"
+#include "chrome/browser/ash/login/demo_mode/demo_mode_dimensions.h"
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
@@ -70,12 +77,38 @@ const char kObfuscatedGaiaId[] = "obfuscated_gaia_id";
 const char kDMToken[] = "dm_token";
 const char kClientID[] = "client_id";
 
+const char kDeviceInfo[] = "device_info";
+const char kBuildVersion[] = "build_version";
+const char kCountry[] = "country";
+const char kRetailer[] = "retailer";
+const char kStoreId[] = "store_id";
+const char kBoard[] = "board";
+const char kModel[] = "model";
+const char kLocale[] = "locale";
+
 // Maximum accepted size of an ItemSuggest response. 1MB.
 constexpr int kMaxResponseSize = 1024 * 1024;
 
 const char kErrorCodePath[] = "error.code";
 const char kErrorMessagePath[] = "error.message";
 const char kErrorStatusPath[] = "error.status";
+
+constexpr base::TimeDelta kConnectPolicyManagerTimeout = base::Seconds(5);
+
+// Server may return a 200 for setup demo account request with Quota exhuasted
+// error. Sample response:
+//  {
+//    "status": {
+//      "code": 8
+//    }
+//    "retryDetails": {}
+//  }
+constexpr char kStatusCodePath[] = "status.code";
+constexpr char kRetryDetailsPath[] = "retryDetails";
+
+// TODO(crbugs.com/355727308): Consider using
+// components/enterprise/common/proto/google3_protos.proto.
+constexpr int kServerResourceExhuastedCode = 8;
 
 constexpr char kDemoModeSignInEnabledPath[] = "forceEnabled";
 
@@ -220,9 +253,9 @@ std::unique_ptr<network::SimpleURLLoader> CreateDemoAccountURLLoader(
 // Send demo account related http requests to server. i.e. setup request,
 // cleanup request.
 void SendDemoAccountRequest(
-    const base::Value::Dict& post_data,
+    const base::DictValue& post_data,
     network::SimpleURLLoader* url_loader,
-    base::OnceCallback<void(std::unique_ptr<std::string> response_body)>
+    base::OnceCallback<void(std::optional<std::string> response_body)>
         callback) {
   url_loader->SetAllowHttpErrorResults(true);
   url_loader->SetRetryOptions(
@@ -236,13 +269,13 @@ void SendDemoAccountRequest(
                                kMaxResponseSize);
 }
 
-void LogServerResponseError(std::string error_response, bool is_setup) {
+void LogServerResponseError(const std::string& error_response, bool is_setup) {
   if (error_response.empty()) {
     return;
   }
 
-  std::optional<base::Value::Dict> error(
-      base::JSONReader::ReadDict(error_response));
+  std::optional<base::DictValue> error(base::JSONReader::ReadDict(
+      error_response, base::JSON_PARSE_CHROMIUM_EXTENSIONS));
   const std::string response_name =
       base::StringPrintf("%s response error:", is_setup ? "Setup" : "Clean up");
   if (!error) {
@@ -253,7 +286,6 @@ void LogServerResponseError(std::string error_response, bool is_setup) {
   const std::optional<int> code = error->FindIntByDottedPath(kErrorCodePath);
   const auto* msg = error->FindStringByDottedPath(kErrorMessagePath);
   const auto* status = error->FindStringByDottedPath(kErrorStatusPath);
-
   LOG(ERROR) << base::StringPrintf(
       "%s error code: %d; message: %s; status: %s.", response_name,
       code ? *code : -1, msg ? *msg : "", status ? *status : "");
@@ -261,7 +293,7 @@ void LogServerResponseError(std::string error_response, bool is_setup) {
 
 DemoLoginController::ResultCode GetDemoAccountRequestResult(
     network::SimpleURLLoader* url_loader,
-    const std::string& response_body) {
+    base::optional_ref<std::string> response_body) {
   if (url_loader->NetError() != net::OK) {
     // TODO(crbug.com/364214790):  Handle any errors (maybe earlier for net
     // connection error) and fallback to MGS.
@@ -274,8 +306,8 @@ DemoLoginController::ResultCode GetDemoAccountRequestResult(
     response_code = url_loader->ResponseInfo()->headers->response_code();
   }
 
-  if (response_body.empty()) {
-    return DemoLoginController::ResultCode::kEmptyReponse;
+  if (!response_body || response_body->empty()) {
+    return DemoLoginController::ResultCode::kEmptyResponse;
   }
 
   // A request was successful if there is response body and the response code is
@@ -326,6 +358,33 @@ policy::DeviceCloudPolicyManagerAsh* GetDeviceCloudPolicyManager() {
   return policy_connector_ash->GetDeviceCloudPolicyManager();
 }
 
+base::DictValue GetDeviceInfo() {
+  // Full ChromeOS version, for example: R127-15919.0.0_stable-channel.
+  const std::string version = demo_mode::GetChromeOSVersionString();
+
+  // This field "country" is intended to be used to control region specific
+  // behaviors, including TOS agreement, focus backend services and etc.
+  const std::string country = demo_mode::Country();
+
+  const std::string retailer = demo_mode::RetailerName();
+  const std::string store_id = demo_mode::StoreNumber();
+
+  const std::string board = demo_mode::Board();
+  const std::string_view model = demo_mode::Model();
+
+  // This field "locale" is used to set the language of the demo account.
+  const std::string locale = demo_mode::Locale();
+
+  return base::DictValue()
+      .Set(kBuildVersion, version)
+      .Set(kCountry, country)
+      .Set(kRetailer, retailer)
+      .Set(kStoreId, store_id)
+      .Set(kBoard, board)
+      .Set(kModel, model)
+      .Set(kLocale, locale);
+}
+
 }  // namespace
 
 DemoLoginController::DemoLoginController(
@@ -347,6 +406,14 @@ DemoLoginController::DemoLoginController(
   // connected.
   if (!is_policy_manager_connected_) {
     observation_.Observe(cloud_policy_manager);
+
+    // `DemoLoginController::OnDeviceCloudPolicyManagerConnected` might not be
+    // triggered if there is a network issue.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&DemoLoginController::OnPolicyManagerConnectionTimeOut,
+                       weak_ptr_factory_.GetWeakPtr()),
+        kConnectPolicyManagerTimeout);
   }
 
   is_feature_eligiblity_loaded_ = features::IsDemoModeSignInEnabled();
@@ -373,21 +440,20 @@ void DemoLoginController::TriggerDemoAccountLoginFlow() {
   // Try demo account login first by disable auto-login to managed guest
   // session.
   state_ = State::kSetupDemoAccountInProgress;
-  // TODO(crbug.com/387572263): figure out whether should ignore the power idle
-  // policy when fallback to MGS when sign in is enable.
-  demo_mode::SetDoNothingWhenPowerIdle();
 
   MaybeCleanupPreviousDemoAccount();
 }
 
-void DemoLoginController::SetSetupFailedCallbackForTest(
-    FailedRequestCallback callback) {
-  setup_failed_callback_for_testing_ = std::move(callback);
+void DemoLoginController::SetSetupRequestCallbackForTesting(
+    RequestCallback callback) {
+  CHECK_IS_TEST();
+  setup_request_callback_for_testing_ = std::move(callback);
 }
 
-void DemoLoginController::SetCleanUpFailedCallbackForTest(
-    FailedRequestCallback callback) {
-  clean_up_failed_callback_for_testing_ = std::move(callback);
+void DemoLoginController::SetCleanupRequestCallbackForTesting(
+    RequestCallback callback) {
+  CHECK_IS_TEST();
+  cleanup_request_callback_for_testing_ = std::move(callback);
 }
 
 void DemoLoginController::SetDeviceCloudPolicyManagerForTesting(
@@ -398,10 +464,8 @@ void DemoLoginController::SetDeviceCloudPolicyManagerForTesting(
 void DemoLoginController::SendSetupDemoAccountRequest() {
   CHECK(!url_loader_);
 
-  // TODO(crbug.com/372333479): Demo server use auth the request with device
-  // integrity check. Attach credential to the request once it is ready.
   const auto sign_in_scoped_device_id = GenerateSigninScopedDeviceId();
-  std::optional<base::Value::Dict> device_identifier =
+  std::optional<base::DictValue> device_identifier =
       GetDeviceIdentifier(sign_in_scoped_device_id);
   if (!device_identifier) {
     OnSetupDemoAccountError(ResultCode::kCloudPolicyNotConnected);
@@ -418,8 +482,14 @@ void DemoLoginController::SendSetupDemoAccountRequest() {
     return;
   }
 
-  auto post_data = base::Value::Dict().Set(
-      kDeviceIdentifier, std::move(device_identifier.value()));
+  auto post_data = base::DictValue().Set(kDeviceIdentifier,
+                                         std::move(device_identifier.value()));
+
+  if (features::IsSendDeviceInfoToDemoServerEnabled()) {
+    base::DictValue device_info = GetDeviceInfo();
+    post_data.Set(kDeviceInfo, std::move(device_info));
+  }
+
   url_loader_ =
       CreateDemoAccountURLLoader(GetDemoAccountUrl(kSetupDemoAccountEndpoint),
                                  kSetupAccountTrafficAnnotation);
@@ -432,32 +502,51 @@ void DemoLoginController::SendSetupDemoAccountRequest() {
 
 void DemoLoginController::OnSetupDemoAccountComplete(
     const std::string& sign_in_scoped_device_id,
-    std::unique_ptr<std::string> response_body) {
-  auto result = GetDemoAccountRequestResult(url_loader_.get(), *response_body);
+    std::optional<std::string> response_body) {
+  auto result = GetDemoAccountRequestResult(url_loader_.get(), response_body);
   url_loader_.reset();
 
   if (result == ResultCode::kSuccess) {
-    HandleSetupDemoAcountResponse(sign_in_scoped_device_id,
-                                  std::move(response_body));
+    CHECK(response_body);
+    HandleSetupDemoAcountResponse(sign_in_scoped_device_id, *response_body);
   } else {
     OnSetupDemoAccountError(result);
-    LogServerResponseError(*response_body, /*is_setup*/ true);
+    // `response_body` could be nullptr when network is not connected.
+    if (response_body) {
+      LogServerResponseError(*response_body, /*is_setup*/ true);
+    }
   }
 }
 
 void DemoLoginController::HandleSetupDemoAcountResponse(
     const std::string& sign_in_scoped_device_id,
-    const std::unique_ptr<std::string> response_body) {
-  std::optional<base::Value::Dict> gaia_creds(
-      base::JSONReader::ReadDict(*response_body));
-  if (!gaia_creds) {
+    const std::string& response_body) {
+  std::optional<base::DictValue> response_json(base::JSONReader::ReadDict(
+      response_body, base::JSON_PARSE_CHROMIUM_EXTENSIONS));
+  if (!response_json) {
     OnSetupDemoAccountError(ResultCode::kResponseParsingError);
     return;
   }
 
-  const auto* email = gaia_creds->FindString(kDemoAccountEmail);
-  const auto* gaia_id = gaia_creds->FindString(kDemoAccountGaiaId);
-  const auto* auth_code = gaia_creds->FindString(kDemoAccountAuthCode);
+  const std::optional<int> code =
+      response_json->FindIntByDottedPath(kStatusCodePath);
+  if (code && *code == kServerResourceExhuastedCode) {
+    // TODO(crbugs.com/355727308): Right now, we retry with a random delay if
+    // `retry_details` exists. In later version we will decide the retry delay
+    // from `retry_details`.
+    base::DictValue* retry_details = response_json->FindDict(kRetryDetailsPath);
+    if (retry_details) {
+      demo_mode::TurnOnScheduleLogoutForMGS();
+      OnSetupDemoAccountError(ResultCode::kQuotaExhaustedRetriable);
+    } else {
+      OnSetupDemoAccountError(ResultCode::kQuotaExhaustedNotRetriable);
+    }
+    return;
+  }
+
+  const auto* email = response_json->FindString(kDemoAccountEmail);
+  const auto* gaia_id = response_json->FindString(kDemoAccountGaiaId);
+  const auto* auth_code = response_json->FindString(kDemoAccountAuthCode);
   if (!email || !gaia_id || !auth_code) {
     OnSetupDemoAccountError(ResultCode::kInvalidCreds);
     return;
@@ -467,10 +556,17 @@ void DemoLoginController::HandleSetupDemoAcountResponse(
   DemoSessionMetricsRecorder::ReportDemoAccountSetupResult(
       ResultCode::kSuccess);
 
+  if (setup_request_callback_for_testing_) {
+    std::move(setup_request_callback_for_testing_).Run();
+  }
+
   UserLoginPermissionTracker::Get()->SetDemoUser(
       gaia::CanonicalizeEmail(*email));
   DCHECK_EQ(State::kSetupDemoAccountInProgress, state_);
   state_ = State::kLoginDemoAccount;
+
+  // Enable 24 hour session by overriding power policy.
+  demo_mode::SetDoNothingWhenPowerIdle();
   DemoSessionMetricsRecorder::SetCurrentSessionType(
       DemoSessionMetricsRecorder::SessionType::kSignedInDemoSession);
 
@@ -503,8 +599,8 @@ void DemoLoginController::OnSetupDemoAccountError(
       DemoSessionMetricsRecorder::SessionType::kFallbackMGS);
   configure_auto_login_callback_.Run();
 
-  if (setup_failed_callback_for_testing_) {
-    std::move(setup_failed_callback_for_testing_).Run();
+  if (setup_request_callback_for_testing_) {
+    std::move(setup_request_callback_for_testing_).Run();
   }
 }
 
@@ -548,9 +644,9 @@ void DemoLoginController::MaybeCleanupPreviousDemoAccount() {
     return;
   }
 
-  auto post_data = base::Value::Dict();
+  auto post_data = base::DictValue();
 
-  std::optional<base::Value::Dict> device_identifier =
+  std::optional<base::DictValue> device_identifier =
       GetDeviceIdentifier(login_scope_device_id);
   if (!device_identifier) {
     OnCleanUpDemoAccountError(ResultCode::kCloudPolicyNotConnected);
@@ -587,14 +683,27 @@ void DemoLoginController::MaybeCleanupPreviousDemoAccount() {
 }
 
 void DemoLoginController::OnCleanUpDemoAccountComplete(
-    std::unique_ptr<std::string> response_body) {
-  auto result = GetDemoAccountRequestResult(url_loader_.get(), *response_body);
+    std::optional<std::string> response_body) {
+  auto result = GetDemoAccountRequestResult(url_loader_.get(), response_body);
 
   if (result == ResultCode::kSuccess) {
     // Report success to the metrics.
     DemoSessionMetricsRecorder::ReportDemoAccountCleanupResult(result);
+
+    // Clear the the gaia_id and sign_in_scoped_device_id in pref to prevent
+    // repeating cleanups.
+    auto* local_state = g_browser_process->local_state();
+    local_state->ClearPref(prefs::kDemoAccountGaiaId);
+    local_state->ClearPref(prefs::kDemoModeSessionIdentifier);
+
+    if (cleanup_request_callback_for_testing_) {
+      std::move(cleanup_request_callback_for_testing_).Run();
+    }
   } else {
-    LogServerResponseError(*response_body, /*is_setup*/ false);
+    // `response_body` could be nullptr when network is not connected.
+    if (response_body) {
+      LogServerResponseError(*response_body, /*is_setup*/ false);
+    }
     OnCleanUpDemoAccountError(result);
   }
   url_loader_.reset();
@@ -610,12 +719,12 @@ void DemoLoginController::OnCleanUpDemoAccountError(
   LOG(ERROR) << "Failed to clean up demo account. Result code: "
              << static_cast<int>(result_code);
 
-  if (clean_up_failed_callback_for_testing_) {
-    std::move(clean_up_failed_callback_for_testing_).Run();
+  if (cleanup_request_callback_for_testing_) {
+    std::move(cleanup_request_callback_for_testing_).Run();
   }
 }
 
-std::optional<base::Value::Dict> DemoLoginController::GetDeviceIdentifier(
+std::optional<base::DictValue> DemoLoginController::GetDeviceIdentifier(
     const std::string& login_scope_device_id) {
   // The class member `policy_manager_for_testing_` is set during testing.
   // If it's not set, it means we're not in the testing environment, so we
@@ -641,7 +750,7 @@ std::optional<base::Value::Dict> DemoLoginController::GetDeviceIdentifier(
   }
   std::string dm_token = client->dm_token();
   std::string client_id = client->client_id();
-  return base::Value::Dict()
+  return base::DictValue()
       .Set(kDMToken, dm_token)
       .Set(kClientID, client_id)
       .Set(kDeviceMachineId, GetMachineID())
@@ -685,16 +794,36 @@ void DemoLoginController::OnCampaignsLoaded() {
 
 void DemoLoginController::MaybeTriggerAutoLogin() {
   CHECK_EQ(State::kLoadingAvailibility, state_);
+
+  bool is_policy_manager_loading_finished =
+      is_policy_manager_connected_ || is_loading_policy_manager_timeout_;
   bool is_loading_finished =
-      is_policy_manager_connected_ && is_feature_eligiblity_loaded_;
+      is_policy_manager_loading_finished && is_feature_eligiblity_loaded_;
+
   if (!is_loading_finished) {
     return;
   }
+
   bool is_sign_in_enable = demo_mode::IsDemoAccountSignInEnabled();
-  state_ = is_sign_in_enable ? State::kReadyForLoginWithDemoAccount
-                             : State::kLoginToMGS;
+  state_ = is_sign_in_enable && is_policy_manager_connected_
+               ? State::kReadyForLoginWithDemoAccount
+               : State::kLoginToMGS;
 
   configure_auto_login_callback_.Run();
+}
+
+void DemoLoginController::OnPolicyManagerConnectionTimeOut() {
+  if (is_policy_manager_connected_) {
+    return;
+  }
+
+  is_loading_policy_manager_timeout_ = true;
+  observation_.Reset();
+
+  DemoSessionMetricsRecorder::RecordCloudPolicyConnectionTimeout();
+  SYSLOG(INFO) << "Timeout for waiting cloud policy manager connected. Login "
+                  "to managed guest session.";
+  MaybeTriggerAutoLogin();
 }
 
 }  // namespace ash

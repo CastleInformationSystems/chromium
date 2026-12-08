@@ -52,20 +52,6 @@ class PLATFORM_EXPORT WidgetInputHandlerManager final
     : public ThreadSafeRefCounted<WidgetInputHandlerManager>,
       public InputHandlerProxyClient,
       public MainThreadEventQueueClient {
-  // Used in UMA metrics reporting. Do not re-order, and rename the metric if
-  // additional states are required.
-  enum class InitialInputTiming {
-    // Input comes before lifecycle update
-    kBeforeLifecycle = 0,
-    // Input is before commit
-    kBeforeCommit = 1,
-    // Input comes before first paint
-    kBeforeFirstPaint = 2,
-    // Input comes only after first paint
-    kAfterFirstPaint = 3,
-    kMaxValue = kAfterFirstPaint
-  };
-
  public:
   // For use in bitfields to keep track of why we should keep suppressing input
   // events. Maybe the rendering pipeline is currently deferring something, or
@@ -113,6 +99,8 @@ class PLATFORM_EXPORT WidgetInputHandlerManager final
       delete;
 
   void SetHost(mojo::PendingRemote<mojom::blink::WidgetInputHandlerHost> host);
+  void SetVizHost(
+      mojo::PendingRemote<mojom::blink::WidgetInputHandlerHost> viz_host);
 
   void AddInterface(
       mojo::PendingReceiver<mojom::blink::WidgetInputHandler> receiver);
@@ -122,10 +110,10 @@ class PLATFORM_EXPORT WidgetInputHandlerManager final
                         std::unique_ptr<cc::EventMetrics> metrics,
                         HandledEventCallback handled_callback) override;
   void InputEventsDispatched(bool raf_aligned) override;
-  void SetNeedsMainFrame() override;
+  void SetNeedsMainFrame(bool urgent) override;
   bool RequestedMainFramePending() override;
 
-  void DidFirstVisuallyNonEmptyPaint(const base::TimeTicks& first_paint_time);
+  void OnFirstContentfulPaint(const base::TimeTicks& first_paint_time);
   void SetHidden(bool hidden);
   void OnDevToolsSessionConnectionChanged(bool attached);
 
@@ -148,6 +136,7 @@ class PLATFORM_EXPORT WidgetInputHandlerManager final
   void ProcessTouchAction(cc::TouchAction touch_action);
 
   mojom::blink::WidgetInputHandlerHost* GetWidgetInputHandlerHost();
+  mojom::blink::WidgetInputHandlerHost* GetVizWidgetInputHandlerHost();
 
 #if BUILDFLAG(IS_ANDROID)
   void AttachSynchronousCompositor(
@@ -224,6 +213,11 @@ class PLATFORM_EXPORT WidgetInputHandlerManager final
 
   uint16_t suppressing_input_events_state() const {
     return suppressing_input_events_state_;
+  }
+
+  void PostHandwritingRadiusToInputThread(int handwriting_radius);
+  int HandwritingRadiusOnInputThread() const {
+    return input_handler_proxy_->HandwritingRadiusOnInputThread();
   }
 
  private:
@@ -314,8 +308,6 @@ class PLATFORM_EXPORT WidgetInputHandlerManager final
   const scoped_refptr<base::SingleThreadTaskRunner>& InputThreadTaskRunner(
       TaskRunnerType type = TaskRunnerType::kDefault) const;
 
-  void LogInputTimingUMA();
-
   // Records event UMA using the given `first_paint_time`.  If no paint occurred
   // before this method is called, `first_paint_time` must be passed as
   // `TimeTicks` zero.
@@ -329,6 +321,8 @@ class PLATFORM_EXPORT WidgetInputHandlerManager final
   // Helpers for FlushEventQueuesForTesting.
   void FlushCompositorQueueForTesting();
   void FlushMainThreadQueueForTesting(base::OnceClosure done);
+
+  void OnVizHostDisconnected() { viz_host_.reset(); }
 
   // Only valid to be called on the main thread.
   base::WeakPtr<WidgetBase> widget_;
@@ -347,6 +341,7 @@ class PLATFORM_EXPORT WidgetInputHandlerManager final
   // The WidgetInputHandlerHost is bound on the compositor task runner
   // but class can be called on the compositor and main thread.
   mojo::SharedRemote<mojom::blink::WidgetInputHandlerHost> host_;
+  mojo::SharedRemote<mojom::blink::WidgetInputHandlerHost> viz_host_;
 
   // Any thread can access these variables.
   scoped_refptr<base::SingleThreadTaskRunner> main_thread_task_runner_;
@@ -451,6 +446,9 @@ class PLATFORM_EXPORT WidgetInputHandlerManager final
 
   std::atomic<bool> dev_tools_session_attached_ = false;
   const bool ignore_hidden_input_;
+  // The timestamp when the widget was hidden. Used to track the duration of
+  // hidden state.
+  base::TimeTicks hidden_received_;
 
   base::WeakPtrFactory<WidgetInputHandlerManager> weak_ptr_factory_{this};
 };

@@ -13,7 +13,6 @@
 #include <vector>
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/debug/alias.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
@@ -26,6 +25,8 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/strings/span_printf.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
@@ -64,6 +65,7 @@
 #include "extensions/common/permissions/permission_set.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/switches.h"
+#include "extensions/common/user_scripts_allowed_state.h"
 #include "extensions/common/utils/extension_utils.h"
 #include "extensions/grit/extensions_renderer_resources.h"
 #include "extensions/renderer/api/messaging/native_renderer_messaging_service.h"
@@ -123,16 +125,20 @@ namespace extensions {
 
 namespace {
 
+// A feature flag for the crash issue in crbug.com/389971360.
 BASE_FEATURE(kSpeculativeFixForServiceWorkerDataInDidStartServiceWorkerContext,
-             "SpeculativeFixForServiceWorkerDataInDidStartServiceWorkerContext",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
+// A feature flag for the crash issue in crbug.com/424476776.
+BASE_FEATURE(kSpeculativeFixForNoExtensionInDidStartServiceWorkerContext,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 static const char kOnSuspendEvent[] = "runtime.onSuspend";
 static const char kOnSuspendCanceledEvent[] = "runtime.onSuspendCanceled";
 
-// TODO(crbug.com/389971360) Remove this enum class and
+// TODO(crbug.com/389971360, crbug.com/424476776) Remove this enum class and
 // `service_worker_context_state` once the issue is fixed. This is completely
-// for the debugging purpose.
+// for debugging purpose in crbug.com/389971360. If crbug.com/424476776 relies
+// on this enum, see if it can be simplified if the fix is proven.
 enum class ServiceWorkerContextState {
   kDefault = 0,
   kInitializing = 1,
@@ -142,7 +148,9 @@ enum class ServiceWorkerContextState {
   kExtensionAPIIsNotEnabledForServiceWorkerScript = 5,
   kDestroying = 6,
   kDestroyed = 7,
-  kMaxValue = kDestroyed,
+  kUnloadedExtension = 8,
+  kDestroyedWithoutWorkerData = 9,
+  kMaxValue = kDestroyedWithoutWorkerData,
 };
 
 constinit thread_local ServiceWorkerContextState service_worker_context_state =
@@ -168,10 +176,13 @@ bool ExtensionAPIEnabledForServiceWorkerScript(const GURL& scope,
     return false;
   }
 
-  const Extension* extension =
-      RendererExtensionRegistry::Get()->GetExtensionOrAppByURL(script_url);
+  // This code runs on the service worker thread, so it needs to use the
+  // thread-safe refcounted version of GetExtensionOrAppByURL.
+  scoped_refptr<const Extension> extension =
+      RendererExtensionRegistry::Get()->GetRefCountedExtensionOrAppByURL(
+          script_url);
 
-  if (!extension || !BackgroundInfo::IsServiceWorkerBased(extension)) {
+  if (!extension || !BackgroundInfo::IsServiceWorkerBased(extension.get())) {
     return false;
   }
 
@@ -179,10 +190,8 @@ bool ExtensionAPIEnabledForServiceWorkerScript(const GURL& scope,
     return false;
   }
 
-  const std::string& sw_script =
-      BackgroundInfo::GetBackgroundServiceWorkerScript(extension);
-
-  return extension->GetResourceURL(sw_script) == script_url;
+  return BackgroundInfo::GetBackgroundServiceWorkerScriptURL(extension.get()) ==
+         script_url;
 }
 
 // Calls a method |method_name| in a module |module_name| belonging to the
@@ -190,7 +199,7 @@ bool ExtensionAPIEnabledForServiceWorkerScript(const GURL& scope,
 // ScriptContextSet::ForEach.
 void CallModuleMethod(const std::string& module_name,
                       const std::string& method_name,
-                      const base::Value::List* args,
+                      const base::ListValue* args,
                       ScriptContext* context) {
   v8::HandleScope handle_scope(context->isolate());
   v8::Context::Scope context_scope(context->v8_context());
@@ -231,7 +240,7 @@ base::LazyInstance<WorkerScriptContextSet>::DestructorAtExit
 scoped_refptr<Extension> ConvertToExtension(
     mojom::ExtensionLoadedParamsPtr params,
     int context_id,
-    std::string* error) {
+    std::u16string* error) {
   // We pass in the |id| to the create call because it will save work in the
   // normal case, and because in tests, extensions may not have paths or keys,
   // but it's important to retain the same id.
@@ -266,91 +275,7 @@ scoped_refptr<Extension> ConvertToExtension(
   return extension;
 }
 
-using IncognitoManifestKeys = api::incognito::ManifestKeys;
-
-base::debug::CrashKeyString* GetCrashKey(const char* key) {
-  static auto* crash_key = base::debug::AllocateCrashKeyString(
-      key, base::debug::CrashKeySize::Size32);
-  return crash_key;
-}
-
-const ExtensionId& GetExtensionIdValue(const Extension& extension) {
-  return extension.id();
-}
-
-std::string GetManifestVersionValue(const Extension& extension) {
-  return base::NumberToString(extension.manifest_version());
-}
-
-const char* GetServiceWorkerBasedValue(const Extension& extension) {
-  return BackgroundInfo::IsServiceWorkerBased(&extension) ? "yes" : "no";
-}
-
-const char* GetIncognitoModeValue(const Extension& extension) {
-  IncognitoInfo* info = static_cast<IncognitoInfo*>(
-      extension.GetManifestData(IncognitoManifestKeys::kIncognito));
-  if (!info) {
-    return "no_incognito_info";
-  }
-  return api::incognito::ToString(info->mode);
-}
-
-const char* GetIncognitoProcessValue(
-    const ExtensionsRendererClient* renderer_client) {
-  if (!renderer_client) {
-    return "no_renderer_client";
-  }
-  return renderer_client->IsIncognitoProcess() ? "yes" : "no";
-}
-
 }  // namespace
-
-namespace debug {
-
-// Helper for adding a set of missing activation token related crash keys.
-//
-// It is created when being notified that an extension worker will evaluate (is
-// in the process of starting) and we might detect that there isn't an
-// activation token recorded for the extension worker.
-//
-// All keys are logged every time this class is instantiated.
-class ScopedActivationTokenMissingCrashKeys {
- public:
-  explicit ScopedActivationTokenMissingCrashKeys(
-      const Extension& extension,
-      const ExtensionsRendererClient* renderer_client)
-      : extension_id_crash_key_(GetCrashKey("ext_token_id"),
-                                GetExtensionIdValue(extension)),
-        manifest_version_crash_key_(GetCrashKey("ext_token_manifest_version"),
-                                    GetManifestVersionValue(extension)),
-        sw_based_crash_key_(GetCrashKey("ext_token_sw_based"),
-                            GetServiceWorkerBasedValue(extension)),
-        incognito_mode_crash_key_(GetCrashKey("ext_token_incog_mode"),
-                                  GetIncognitoModeValue(extension)),
-        incognito_process_crash_key_(
-            GetCrashKey("ext_token_incog_process"),
-            GetIncognitoProcessValue(renderer_client)) {}
-  ~ScopedActivationTokenMissingCrashKeys() = default;
-
- private:
-  // ExtensionId of the extension.
-  base::debug::ScopedCrashKeyString extension_id_crash_key_;
-
-  // The manifest version of the extension.
-  base::debug::ScopedCrashKeyString manifest_version_crash_key_;
-
-  // Whether the extension has a service worker background script registered in
-  // the manifest.
-  base::debug::ScopedCrashKeyString sw_based_crash_key_;
-
-  // What the api::incognito::IncognitoMode is for the extension.
-  base::debug::ScopedCrashKeyString incognito_mode_crash_key_;
-
-  // Whether the renderer process for the extension was launched incognito.
-  base::debug::ScopedCrashKeyString incognito_process_crash_key_;
-};
-
-}  // namespace debug
 
 Dispatcher::PendingServiceWorker::PendingServiceWorker(
     blink::WebServiceWorkerContextProxy* context_proxy)
@@ -475,7 +400,7 @@ void Dispatcher::OnRenderFrameCreated(content::RenderFrame* render_frame) {
 }
 
 bool Dispatcher::IsExtensionActive(const ExtensionId& extension_id) const {
-  const bool is_active = base::Contains(active_extension_ids_, extension_id);
+  const bool is_active = active_extension_ids_.contains(extension_id);
   if (is_active)
     CHECK(RendererExtensionRegistry::Get()->Contains(extension_id));
   return is_active;
@@ -510,12 +435,16 @@ void Dispatcher::DidCreateScriptContext(
 
   bindings_system_->DidCreateScriptContext(context);
 
+#if BUILDFLAG(ENABLE_PLATFORM_APPS)
   // Inject custom JS into the platform app context.
   if (IsWithinPlatformApp()) {
     module_system->Require("platformApp");
   }
+#endif
 
+#if BUILDFLAG(ENABLE_GUEST_VIEW)
   RequireGuestViewModules(context);
+#endif
 
   const base::TimeDelta elapsed = base::TimeTicks::Now() - start_time;
   switch (context->context_type()) {
@@ -578,6 +507,9 @@ void Dispatcher::DidInitializeServiceWorkerContextOnWorkerThread(
   if (!script_url.SchemeIs(kExtensionScheme))
     return;
 
+  // Defer `PrepareForEvaluation` until `ModuleSystem` is created.
+  context_proxy->DeferPrepareForEvaluation();
+
   {
     base::AutoLock lock(service_workers_paused_for_on_loaded_message_lock_);
     ExtensionId extension_id =
@@ -603,7 +535,6 @@ void Dispatcher::WillEvaluateServiceWorkerOnWorkerThread(
     const GURL& service_worker_scope,
     const GURL& script_url,
     const blink::ServiceWorkerToken& service_worker_token) {
-  const base::TimeTicks start_time = base::TimeTicks::Now();
   service_worker_context_state = ServiceWorkerContextState::kInitializing;
 
   // TODO(crbug.com/40626913): We may want to give service workers not
@@ -619,14 +550,24 @@ void Dispatcher::WillEvaluateServiceWorkerOnWorkerThread(
     return;
   }
 
-  const Extension* extension =
-      RendererExtensionRegistry::Get()->GetExtensionOrAppByURL(script_url);
+  // Runs the deferred `PrepareForEvaluation` before this returns.
+  base::ScopedClosureRunner run_at_return(base::BindOnce(
+      [](blink::WebServiceWorkerContextProxy* context_proxy) {
+        context_proxy->RunDeferredPrepareForEvaluation();
+      },
+      context_proxy));
+
+  // This function is called from a service worker thread, so we use the
+  // thread-safe refcounted version of GetExtensionOrAppByURL.
+  scoped_refptr<const Extension> extension =
+      RendererExtensionRegistry::Get()->GetRefCountedExtensionOrAppByURL(
+          script_url);
 
   ExtensionRendererLoadStatus load_status =
       ExtensionRendererLoadStatus::kUnknownExtension;
   if (extension) {
     load_status = ExtensionRendererLoadStatus::kExtensionLoaded;
-  } else if (base::Contains(unloaded_extensions_, script_url.host())) {
+  } else if (unloaded_extensions_.contains(script_url.GetHost())) {
     // script_url.host() is the extension's ID.
     load_status = ExtensionRendererLoadStatus::kExtensionUnloaded;
   }
@@ -636,6 +577,14 @@ void Dispatcher::WillEvaluateServiceWorkerOnWorkerThread(
       load_status);
 
   if (!extension) {
+    // Set the context state based on the extension load status.
+    if (load_status == ExtensionRendererLoadStatus::kExtensionUnloaded) {
+      service_worker_context_state =
+          ServiceWorkerContextState::kUnloadedExtension;
+    } else {
+      service_worker_context_state = ServiceWorkerContextState::kNoExtension;
+    }
+
     // TODO(kalman): This is no good. Instead we need to either:
     //
     // - Hold onto the v8::Context and create the ScriptContext and install
@@ -655,7 +604,6 @@ void Dispatcher::WillEvaluateServiceWorkerOnWorkerThread(
     // Perhaps this could be solved with our own event on the service worker
     // saying that an extension is ready, and documenting that extension APIs
     // won't work before that event has fired?
-    service_worker_context_state = ServiceWorkerContextState::kNoExtension;
     return;
   }
 
@@ -676,8 +624,8 @@ void Dispatcher::WillEvaluateServiceWorkerOnWorkerThread(
   // them to service workers that aren't registered by extensions.
   ScriptContext* context = new ScriptContext(
       v8_context, nullptr, GenerateHostIdFromExtensionId(extension->id()),
-      extension, /*blink_isolated_world_id=*/std::nullopt,
-      mojom::ContextType::kPrivilegedExtension, extension,
+      extension.get(), /*blink_isolated_world_id=*/std::nullopt,
+      mojom::ContextType::kPrivilegedExtension, extension.get(),
       mojom::ContextType::kPrivilegedExtension);
   context->set_url(script_url);
   context->set_service_worker_scope(service_worker_scope);
@@ -691,13 +639,10 @@ void Dispatcher::WillEvaluateServiceWorkerOnWorkerThread(
   std::unique_ptr<IPCMessageSender> ipc_sender =
       IPCMessageSender::CreateWorkerThreadIPCMessageSender(
           worker_dispatcher, context_proxy, service_worker_version_id);
-  {
-    CHECK(extension);
-    // TODO(crbug.com/357889496): Remove these crash keys once bug is resolved.
-    debug::ScopedActivationTokenMissingCrashKeys activation_token_missing_keys(
-        *extension, ExtensionsRendererClient::Get());
-    CHECK(worker_activation_token.has_value());
-  }
+
+  CHECK(extension);
+  CHECK(worker_activation_token.has_value());
+
   worker_dispatcher->AddWorkerData(
       context_proxy, service_worker_version_id, worker_activation_token,
       service_worker_token, context,
@@ -718,16 +663,15 @@ void Dispatcher::WillEvaluateServiceWorkerOnWorkerThread(
 
   worker_bindings_system->DidCreateScriptContext(context);
 
+#if BUILDFLAG(ENABLE_GUEST_VIEW)
   // TODO(lazyboy): Get rid of RequireGuestViewModules() as this doesn't seem
   // necessary for Extension SW.
   RequireGuestViewModules(context);
+#endif
 
   WorkerThreadDispatcher::GetServiceWorkerData()->Init();
   g_worker_script_context_set.Get().Insert(base::WrapUnique(context));
 
-  const base::TimeDelta elapsed = base::TimeTicks::Now() - start_time;
-  UMA_HISTOGRAM_TIMES(
-      "Extensions.DidInitializeServiceWorkerContextOnWorkerThread2", elapsed);
   service_worker_context_state = ServiceWorkerContextState::kInitialized;
 }
 
@@ -747,9 +691,27 @@ void Dispatcher::WillReleaseScriptContext(
 void Dispatcher::DidStartServiceWorkerContextOnWorkerThread(
     int64_t service_worker_version_id,
     const GURL& service_worker_scope,
-    const GURL& script_url) {
+    const GURL& script_url,
+    const blink::ServiceWorkerToken& service_worker_token) {
   if (!ExtensionAPIEnabledForServiceWorkerScript(service_worker_scope,
                                                  script_url)) {
+    return;
+  }
+
+  // Even if the extension appears in the registry there's a timing issue where
+  // an extension that is reloaded could race with this (stale) async task being
+  // posted for a previously evaluated worker script.
+  // In that case we'd see this start notification for the previous worker
+  // instance that was quickly terminated (for example: a JS syntax error on
+  // script evaluation, but not limited to that) and we wouldn't have a
+  // ServiceWorkerData/ScriptContext to use later in this function.
+  // We'll get another DidStartServiceWorkerContextOnWorkerThread() when the
+  // next worker instance starts so returning early here shouldn't cause any
+  // issues.
+  if (base::FeatureList::IsEnabled(
+          kSpeculativeFixForNoExtensionInDidStartServiceWorkerContext) &&
+      service_worker_context_state ==
+          ServiceWorkerContextState::kUnloadedExtension) {
     return;
   }
 
@@ -769,17 +731,23 @@ void Dispatcher::DidStartServiceWorkerContextOnWorkerThread(
     // `thread_state_` or `requested_to_terminate_` to confirm we're in
     // termination when `service_worker_data` is false here.
     if (service_worker_data) {
+      const ExtensionId& extension_id =
+          service_worker_data->context()->GetExtensionID();
+      CHECK(!extension_id.empty());
       service_worker_data->GetServiceWorkerHost()->DidStartServiceWorkerContext(
-          service_worker_data->context()->GetExtensionID(),
-          *service_worker_data->activation_sequence(), service_worker_scope,
-          service_worker_version_id, thread_id);
+          extension_id, *service_worker_data->activation_sequence(),
+          service_worker_scope, service_worker_version_id, thread_id,
+          service_worker_token);
     }
   } else {
     CHECK(service_worker_data);
+    const ExtensionId& extension_id =
+        service_worker_data->context()->GetExtensionID();
+    CHECK(!extension_id.empty());
     service_worker_data->GetServiceWorkerHost()->DidStartServiceWorkerContext(
-        service_worker_data->context()->GetExtensionID(),
-        *service_worker_data->activation_sequence(), service_worker_scope,
-        service_worker_version_id, thread_id);
+        extension_id, *service_worker_data->activation_sequence(),
+        service_worker_scope, service_worker_version_id, thread_id,
+        service_worker_token);
   }
 }
 
@@ -787,7 +755,8 @@ void Dispatcher::WillDestroyServiceWorkerContextOnWorkerThread(
     v8::Local<v8::Context> v8_context,
     int64_t service_worker_version_id,
     const GURL& service_worker_scope,
-    const GURL& script_url) {
+    const GURL& script_url,
+    const blink::ServiceWorkerToken& service_worker_token) {
   // Note that using ExtensionAPIEnabledForServiceWorkerScript() won't work here
   // as RendererExtensionRegistry might have already unloaded this extension.
   // Use the existence of ServiceWorkerData as the source of truth instead.
@@ -800,14 +769,19 @@ void Dispatcher::WillDestroyServiceWorkerContextOnWorkerThread(
     // TODO(lazyboy/devlin): Should this cleanup happen in a worker class, like
     // WorkerThreadDispatcher? If so, we should move the initialization as well.
     ScriptContext* script_context = service_worker_data->context();
+    const ExtensionId& extension_id =
+        service_worker_data->context()->GetExtensionID();
+    CHECK(!extension_id.empty());
     NativeExtensionBindingsSystem* worker_bindings_system =
         service_worker_data->bindings_system();
     if (worker_bindings_system) {
       worker_bindings_system->WillReleaseScriptContext(script_context);
+      worker_bindings_system->messaging_service()->InvalidatePorts(
+          script_context);
       service_worker_data->GetServiceWorkerHost()->DidStopServiceWorkerContext(
-          script_context->GetExtensionID(),
-          *service_worker_data->activation_sequence(), service_worker_scope,
-          service_worker_version_id, thread_id);
+          extension_id, *service_worker_data->activation_sequence(),
+          service_worker_scope, service_worker_version_id, thread_id,
+          service_worker_token);
     }
     // Note: we have to remove the context (and thus perform invalidation on
     // the native handlers) prior to removing the worker data, which destroys
@@ -824,6 +798,9 @@ void Dispatcher::WillDestroyServiceWorkerContextOnWorkerThread(
     // If extension APIs in service workers aren't enabled, we just need to
     // remove the context.
     g_worker_script_context_set.Get().Remove(v8_context, script_url);
+    // TODO(crbug.com/424476776) Remove this after the fix.
+    service_worker_context_state =
+        ServiceWorkerContextState::kDestroyedWithoutWorkerData;
   }
 
   ExtensionId extension_id =
@@ -910,7 +887,7 @@ void Dispatcher::RunScriptsAtDocumentIdle(content::RenderFrame* render_frame) {
 void Dispatcher::DispatchEventHelper(
     const mojom::HostID& host_id,
     const std::string& event_name,
-    const base::Value::List& event_args,
+    const base::ListValue& event_args,
     mojom::EventFilteringInfoPtr filtering_info) const {
   script_context_set_->ForEach(
       host_id, nullptr,
@@ -924,7 +901,7 @@ void Dispatcher::InvokeModuleSystemMethod(content::RenderFrame* render_frame,
                                           const ExtensionId& extension_id,
                                           const std::string& module_name,
                                           const std::string& function_name,
-                                          const base::Value::List& args) {
+                                          const base::ListValue& args) {
   script_context_set_->ForEach(
       GenerateHostIdFromExtensionId(extension_id), render_frame,
       base::BindRepeating(&CallModuleMethod, module_name, function_name,
@@ -986,6 +963,7 @@ void Dispatcher::OnEventDispatcherRequest(
 void Dispatcher::ActivateExtension(const ExtensionId& extension_id) {
   TRACE_RENDERER_EXTENSION_EVENT("Dispatcher::ActivateExtension", extension_id);
 
+  CHECK(!extension_id.empty());
   const Extension* extension =
       RendererExtensionRegistry::Get()->GetByID(extension_id);
   if (!extension) {
@@ -1012,10 +990,8 @@ void Dispatcher::ActivateExtension(const ExtensionId& extension_id) {
 
   active_extension_ids_.insert(extension_id);
 
-  if (activity_logging_enabled_) {
-    DOMActivityLogger::AttachToWorld(DOMActivityLogger::kMainWorldId,
-                                     extension_id);
-  }
+  DOMActivityLogger::AttachToWorldIfEnabled(DOMActivityLogger::kMainWorldId,
+                                            extension_id);
 
   InitOriginPermissions(extension);
 
@@ -1025,10 +1001,12 @@ void Dispatcher::ActivateExtension(const ExtensionId& extension_id) {
 void Dispatcher::LoadExtensions(
     std::vector<mojom::ExtensionLoadedParamsPtr> loaded_extensions) {
   for (auto& param : loaded_extensions) {
-    std::string error;
+    std::u16string error;
     ExtensionId id = param->id;
     std::optional<base::UnguessableToken> worker_activation_token =
         param->worker_activation_token;
+    SetCurrentUserScriptAllowedState(kRendererProfileId, id,
+                                     param->user_scripts_allowed);
 
     scoped_refptr<const Extension> extension =
         ConvertToExtension(std::move(param), kRendererProfileId, &error);
@@ -1067,13 +1045,20 @@ void Dispatcher::LoadExtensions(
       auto it =
           service_workers_paused_for_on_loaded_message_.find(extension->id());
       if (it != service_workers_paused_for_on_loaded_message_.end()) {
-        scoped_refptr<base::SingleThreadTaskRunner> task_runner =
-            std::move(it->second->task_runner);
-        // Using base::Unretained() should be fine as this won't get destructed.
-        task_runner->PostTask(
-            FROM_HERE,
-            base::BindOnce(&Dispatcher::ResumeEvaluationOnWorkerThread,
-                           base::Unretained(this), extension->id()));
+        // It's possible that LoadExtensions is called multiple times for the
+        // same extension before the worker thread has a chance to run the
+        // ResumeEvaluationOnWorkerThread task. In that case, the task_runner
+        // will have already been moved, so we need to check if it's valid.
+        if (it->second->task_runner) {
+          scoped_refptr<base::SingleThreadTaskRunner> task_runner =
+              std::move(it->second->task_runner);
+          // Using base::Unretained() should be fine as this won't get
+          // destructed.
+          task_runner->PostTask(
+              FROM_HERE,
+              base::BindOnce(&Dispatcher::ResumeEvaluationOnWorkerThread,
+                             base::Unretained(this), extension->id()));
+        }
       }
     }
   }
@@ -1087,6 +1072,7 @@ void Dispatcher::LoadExtensions(
 void Dispatcher::UnloadExtension(const ExtensionId& extension_id) {
   TRACE_RENDERER_EXTENSION_EVENT("Dispatcher::UnloadExtension", extension_id);
 
+  CHECK(!extension_id.empty());
   // An extension should be in the registry if we are unloading it. Otherwise we
   // might be doing something out of the expected order.
   CHECK(RendererExtensionRegistry::Get()->Remove(extension_id));
@@ -1142,19 +1128,21 @@ void Dispatcher::SuspendExtension(
     mojom::Renderer::SuspendExtensionCallback callback) {
   TRACE_RENDERER_EXTENSION_EVENT("Dispatcher::SuspendExtension", extension_id);
 
+  CHECK(!extension_id.empty());
   // Dispatch the suspend event. This doesn't go through the standard event
   // dispatch machinery because it requires special handling. We need to let
   // the browser know when we are starting and stopping the event dispatch, so
   // that it still considers the extension idle despite any activity the suspend
   // event creates.
   DispatchEventHelper(GenerateHostIdFromExtensionId(extension_id),
-                      kOnSuspendEvent, base::Value::List(), nullptr);
+                      kOnSuspendEvent, base::ListValue(), nullptr);
   std::move(callback).Run();
 }
 
 void Dispatcher::CancelSuspendExtension(const ExtensionId& extension_id) {
+  CHECK(!extension_id.empty());
   DispatchEventHelper(GenerateHostIdFromExtensionId(extension_id),
-                      kOnSuspendCanceledEvent, base::Value::List(), nullptr);
+                      kOnSuspendCanceledEvent, base::ListValue(), nullptr);
 }
 
 void Dispatcher::SetSystemFont(const std::string& font_family,
@@ -1171,6 +1159,9 @@ void Dispatcher::SetWebViewPartitionID(const std::string& partition_id) {
 
 void Dispatcher::SetScriptingAllowlist(
     const std::vector<ExtensionId>& extension_ids) {
+  CHECK(std::all_of(
+      extension_ids.begin(), extension_ids.end(),
+      [](const ExtensionId& extension_id) { return !extension_id.empty(); }));
   ExtensionsClient::Get()->SetScriptingAllowlist(extension_ids);
 }
 
@@ -1204,6 +1195,7 @@ void Dispatcher::UpdateUserScriptWorlds(
 void Dispatcher::ClearUserScriptWorldConfig(
     const ExtensionId& extension_id,
     const std::optional<std::string>& world_id) {
+  CHECK(!extension_id.empty());
   IsolatedWorldManager::GetInstance().ClearUserScriptWorldProperties(
       extension_id, world_id);
 }
@@ -1224,6 +1216,7 @@ void Dispatcher::UpdateTabSpecificPermissions(const ExtensionId& extension_id,
                                               URLPatternSet new_hosts,
                                               int tab_id,
                                               bool update_origin_allowlist) {
+  CHECK(!extension_id.empty());
   const Extension* extension =
       RendererExtensionRegistry::Get()->GetByID(extension_id);
   if (!extension)
@@ -1250,6 +1243,7 @@ void Dispatcher::ClearTabSpecificPermissions(
     int tab_id,
     bool update_origin_allowlist) {
   for (const ExtensionId& id : extension_ids) {
+    CHECK(!id.empty());
     const Extension* extension = RendererExtensionRegistry::Get()->GetByID(id);
     if (extension) {
       extension->permissions_data()->ClearTabSpecificPermissions(tab_id);
@@ -1265,7 +1259,7 @@ void Dispatcher::WatchPages(const std::vector<std::string>& css_selectors) {
 }
 
 void Dispatcher::DispatchEvent(mojom::DispatchEventParamsPtr params,
-                               base::Value::List event_args,
+                               base::ListValue event_args,
                                DispatchEventCallback callback) {
   CHECK_EQ(params->worker_thread_id, kMainThreadId);
   CHECK(params->host_id);
@@ -1310,6 +1304,18 @@ void Dispatcher::SetDeveloperMode(bool current_developer_mode) {
   UpdateAllBindings(/*api_permissions_changed=*/true);
 }
 
+void Dispatcher::SetUserScriptsAllowed(const ExtensionId& extension_id,
+                                       bool enabled) {
+  CHECK(!extension_id.empty());
+  SetCurrentUserScriptAllowedState(kRendererProfileId, extension_id, enabled);
+  const Extension* extension =
+      RendererExtensionRegistry::Get()->GetByID(extension_id);
+  if (!extension) {
+    return;
+  }
+  UpdateBindingsForExtension(*extension);
+}
+
 void Dispatcher::SetSessionInfo(version_info::Channel channel,
                                 mojom::FeatureSessionType session_type) {
   SetCurrentChannel(channel);
@@ -1330,6 +1336,7 @@ void Dispatcher::UpdatePermissions(const ExtensionId& extension_id,
                                    URLPatternSet policy_blocked_hosts,
                                    URLPatternSet policy_allowed_hosts,
                                    bool uses_default_policy_host_restrictions) {
+  CHECK(!extension_id.empty());
   const Extension* extension =
       RendererExtensionRegistry::Get()->GetByID(extension_id);
   if (!extension)
@@ -1355,7 +1362,8 @@ void Dispatcher::SetActivityLoggingEnabled(bool enabled) {
   activity_logging_enabled_ = enabled;
   if (enabled) {
     for (const ExtensionId& id : active_extension_ids_) {
-      DOMActivityLogger::AttachToWorld(DOMActivityLogger::kMainWorldId, id);
+      DOMActivityLogger::AttachToWorldIfEnabled(DOMActivityLogger::kMainWorldId,
+                                                id);
     }
   }
   script_injection_manager_->set_activity_logging_enabled(enabled);
@@ -1472,6 +1480,7 @@ bool Dispatcher::IsWithinPlatformApp() {
   return false;
 }
 
+#if BUILDFLAG(ENABLE_GUEST_VIEW)
 void Dispatcher::RequireGuestViewModules(ScriptContext* context) {
   ModuleSystem* module_system = context->module_system();
   bool requires_guest_view_module = false;
@@ -1488,7 +1497,6 @@ void Dispatcher::RequireGuestViewModules(ScriptContext* context) {
       context->context_type() == mojom::ContextType::kPrivilegedExtension &&
       !context->IsForServiceWorker() && context->extension() &&
       context->extension()->is_platform_app();
-  const bool app_view_permission_exists = is_platform_app;
   // The webview permission is also available to internal allowlisted
   // extensions, but not to extensions in general.
   const bool web_view_permission_exists = is_platform_app;
@@ -1497,6 +1505,8 @@ void Dispatcher::RequireGuestViewModules(ScriptContext* context) {
   // It would be better if there were a light way of detecting when a webview
   // or appview is created and only then set up the infrastructure.
 
+#if BUILDFLAG(ENABLE_PLATFORM_APPS)
+  const bool app_view_permission_exists = is_platform_app;
   // Require AppView.
   if (context->GetAvailability("appViewEmbedderInternal").is_available()) {
     requires_guest_view_module = true;
@@ -1504,14 +1514,13 @@ void Dispatcher::RequireGuestViewModules(ScriptContext* context) {
   } else if (app_view_permission_exists) {
     module_system->Require("appViewDeny");
   }
+#endif
 
-#if BUILDFLAG(ENABLE_GUEST_VIEW)
   // Require ExtensionOptions.
   if (context->GetAvailability("extensionOptionsInternal").is_available()) {
     requires_guest_view_module = true;
     module_system->Require("extensionOptionsElement");
   }
-#endif
 
   // Require WebView.
   if (context->GetAvailability("webViewInternal").is_available()) {
@@ -1535,6 +1544,7 @@ void Dispatcher::RequireGuestViewModules(ScriptContext* context) {
         ->SetForceMainWorldInitialization(true);
   }
 }
+#endif  // BUILDFLAG(ENABLE_GUEST_VIEW)
 
 std::unique_ptr<NativeExtensionBindingsSystem> Dispatcher::CreateBindingsSystem(
     NativeExtensionBindingsSystem::Delegate* delegate,

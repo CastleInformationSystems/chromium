@@ -2,32 +2,42 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/strings/string_util.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_bubble_type.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
 #include "chrome/browser/ui/tab_modal_confirm_dialog.h"
+#include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/page_action/page_action_view.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/branded_strings.h"
+#include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/ozone/public/ozone_platform.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/bubble/bubble_dialog_model_host.h"
 #include "ui/views/buildflags.h"
 #include "ui/views/test/ax_event_counter.h"
+#include "ui/views/test/widget_activation_waiter.h"
 #include "ui/views/widget/widget_interactive_uitest_utils.h"
 
 #if BUILDFLAG(IS_MAC)
@@ -38,6 +48,7 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/wm/window_pin_util.h"
+#include "chrome/browser/ash/boca/on_task/on_task_locked_controller.h"
 #endif
 
 using views::FocusManager;
@@ -93,10 +104,43 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, FullscreenClearsFocus) {
   EXPECT_FALSE(location_bar_view->Contains(focus_manager->GetFocusedView()));
 }
 
+// Test that the view tree order is preserved after entering and exiting
+// immersive fullscreen. Immersive fullscreen is only supported on ChromeOS and
+// MacOS at this point in time.
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC)
+IN_PROC_BROWSER_TEST_F(BrowserViewTest, ImmersiveFullscreenViewTreeOrder) {
+  auto* const immersive_mode_controller =
+      ImmersiveModeController::From(browser());
+  ASSERT_TRUE(immersive_mode_controller);
+
+  BrowserView* view = browser_view();
+  std::vector<views::View*> children_before;
+  for (const auto& child : view->children()) {
+    children_before.push_back(child);
+  }
+
+  // Enter immersive fullscreen.
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  EXPECT_TRUE(immersive_mode_controller->IsEnabled());
+
+  // Exit immersive fullscreen.
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  EXPECT_FALSE(immersive_mode_controller->IsEnabled());
+
+  std::vector<views::View*> children_after;
+  for (const auto& child : view->children()) {
+    children_after.push_back(child);
+  }
+
+  EXPECT_EQ(children_before, children_after);
+}
+#endif
+
 // Test whether the top view including toolbar and tab strip shows up or hides
 // correctly in browser fullscreen mode.
 IN_PROC_BROWSER_TEST_F(BrowserViewTest, BrowserFullscreenShowTopView) {
-  BrowserView* browser_view = static_cast<BrowserView*>(browser()->window());
+  BrowserView* const browser_view =
+      static_cast<BrowserView*>(browser()->window());
 
   // The top view should always show up in regular mode.
   EXPECT_FALSE(browser_view->IsFullscreen());
@@ -127,15 +171,13 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, BrowserFullscreenShowTopView) {
   // In non-immersive mode, the bookmark visibility cannot be changed because
   // the toolbar is invisible. In immersive mode, the bookmark visibility should
   // be able to change because the toolbar cannot be permanently hidden.
-  EXPECT_EQ(chrome::IsCommandEnabled(browser(), IDC_SHOW_BOOKMARK_BAR),
-            base::FeatureList::IsEnabled(features::kImmersiveFullscreen));
+  EXPECT_TRUE(chrome::IsCommandEnabled(browser(), IDC_SHOW_BOOKMARK_BAR));
 
-  if (browser_view->immersive_mode_controller()->IsEnabled()) {
+  if (ImmersiveModeController::From(browser())->IsEnabled()) {
     // Move mouse to the upper border of the browser window and the toolbar
     // should become visible.
     ASSERT_TRUE(ui_test_utils::SendMouseMoveSync(
-        browser_view->GetBoundsInScreen().top_center(),
-        browser_view->GetWidget()->GetNativeWindow()));
+        browser_view->GetBoundsInScreen().top_center()));
     views::test::PropertyWaiter(
         base::BindRepeating(&BrowserView::GetTabStripVisible,
                             base::Unretained(browser_view)),
@@ -151,7 +193,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, BrowserFullscreenShowTopView) {
 #else
   // In immersive fullscreen mode, the top view should show up; otherwise, it
   // always hides.
-  if (browser_view->immersive_mode_controller()->IsEnabled()) {
+  if (ImmersiveModeController::From(browser())->IsEnabled()) {
     top_view_in_browser_fullscreen = true;
   }
 #endif
@@ -161,14 +203,16 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, BrowserFullscreenShowTopView) {
             chrome::IsCommandEnabled(browser(), IDC_SHOW_BOOKMARK_BAR));
 
   // Enter into tab fullscreen mode from browser fullscreen mode.
-  FullscreenController* controller =
-      browser()->exclusive_access_manager()->fullscreen_controller();
+  FullscreenController* controller = browser()
+                                         ->GetFeatures()
+                                         .exclusive_access_manager()
+                                         ->fullscreen_controller();
   content::WebContents* web_contents =
       browser()->tab_strip_model()->GetActiveWebContents();
   controller->EnterFullscreenModeForTab(web_contents->GetPrimaryMainFrame());
   EXPECT_TRUE(browser_view->IsFullscreen());
   bool top_view_in_tab_fullscreen =
-      browser_view->immersive_mode_controller()->IsEnabled();
+      ImmersiveModeController::From(browser())->IsEnabled();
   EXPECT_EQ(top_view_in_tab_fullscreen, browser_view->GetTabStripVisible());
   // The 'Always Show Bookmarks Bar' should be disabled in tab fullscreen mode.
   EXPECT_EQ(top_view_in_tab_fullscreen,
@@ -179,12 +223,13 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, BrowserFullscreenShowTopView) {
       blink::WebInputEvent::Type::kKeyDown, blink::WebInputEvent::kNoModifiers,
       blink::WebInputEvent::GetStaticTimeStampForTests());
   event.windows_key_code = ui::VKEY_ESCAPE;
-  browser()->exclusive_access_manager()->HandleUserKeyEvent(event);
+  browser()->GetFeatures().exclusive_access_manager()->HandleUserKeyEvent(
+      event);
   EXPECT_TRUE(browser_view->IsFullscreen());
   EXPECT_EQ(top_view_in_browser_fullscreen, browser_view->GetTabStripVisible());
   // This makes sure that the layout was updated accordingly.
   EXPECT_EQ(top_view_in_browser_fullscreen,
-            browser_view->tabstrip()->GetVisible());
+            browser_view->horizontal_tab_strip_for_testing()->GetVisible());
   EXPECT_EQ(top_view_in_browser_fullscreen,
             chrome::IsCommandEnabled(browser(), IDC_SHOW_BOOKMARK_BAR));
 
@@ -204,8 +249,10 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, TabFullscreenShowTopView) {
   EXPECT_TRUE(browser_view->GetTabStripVisible());
 
   // Enter into tab fullscreen mode.
-  FullscreenController* controller =
-      browser()->exclusive_access_manager()->fullscreen_controller();
+  FullscreenController* controller = browser()
+                                         ->GetFeatures()
+                                         .exclusive_access_manager()
+                                         ->fullscreen_controller();
   content::WebContents* web_contents =
       browser()->tab_strip_model()->GetActiveWebContents();
   controller->EnterFullscreenModeForTab(web_contents->GetPrimaryMainFrame());
@@ -222,6 +269,45 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, TabFullscreenShowTopView) {
   controller->ExitFullscreenModeForTab(web_contents);
   EXPECT_FALSE(browser_view->IsFullscreen());
   EXPECT_TRUE(browser_view->GetTabStripVisible());
+}
+
+// Test whether the split view is hidden when a tab is fullscreened.
+IN_PROC_BROWSER_TEST_F(BrowserViewTest, TabFullscreenHideSplitView) {
+  // Add a second tab and create a split
+  chrome::AddTabAt(browser(), GURL(), -1, true);
+  browser()->tab_strip_model()->ActivateTabAt(0);
+  browser()->tab_strip_model()->AddToNewSplit(
+      {1}, split_tabs::SplitTabVisualData(),
+      split_tabs::SplitTabCreatedSource::kToolbarButton);
+
+  BrowserView* browser_view = static_cast<BrowserView*>(browser()->window());
+
+  // Split view should be open
+  EXPECT_FALSE(browser_view->IsFullscreen());
+  EXPECT_TRUE(browser_view->IsInSplitView());
+
+  // Enter into tab fullscreen mode.
+  FullscreenController* controller = browser()
+                                         ->GetFeatures()
+                                         .exclusive_access_manager()
+                                         ->fullscreen_controller();
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  controller->EnterFullscreenModeForTab(web_contents->GetPrimaryMainFrame());
+  EXPECT_TRUE(browser_view->IsFullscreen());
+
+  // The split view should be closed.
+  EXPECT_FALSE(browser_view->IsInSplitView());
+  EXPECT_TRUE(views::test::PropertyWaiter(
+                  base::BindRepeating(&BrowserView::GetTabStripVisible,
+                                      base::Unretained(browser_view)),
+                  false)
+                  .Wait());
+
+  // After exiting the fullscreen mode, the top view should show up again.
+  controller->ExitFullscreenModeForTab(web_contents);
+  EXPECT_FALSE(browser_view->IsFullscreen());
+  EXPECT_TRUE(browser_view->IsInSplitView());
 }
 
 // Test whether bookmark bar shows up or hides correctly for fullscreen modes.
@@ -251,8 +337,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, FullscreenShowBookmarkBar) {
   // Move to the center of the window so that the toolbar becomes hidden in
   // immersive mode.
   ASSERT_TRUE(ui_test_utils::SendMouseMoveSync(
-      browser_view->GetBoundsInScreen().CenterPoint(),
-      browser_view->GetWidget()->GetNativeWindow()));
+      browser_view->GetBoundsInScreen().CenterPoint()));
   views::test::PropertyWaiter(
       base::BindRepeating(&BrowserView::IsBookmarkBarVisible,
                           base::Unretained(browser_view)),
@@ -304,6 +389,46 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, WindowActivatedAccessibleEvent) {
   ASSERT_EQ(2, ax_observer_.GetCount(ax::mojom::Event::kWindowActivated));
 }
 #endif
+
+#if BUILDFLAG(IS_MAC)
+// TODO(crbug.com/40568702) NativeWidgetMac::Deactivate is not implemented on
+// Mac.
+#define MAYBE_FocusInactivePopupForAccessibility \
+  DISABLED_FocusInactivePopupForAccessibility
+#else
+#define MAYBE_FocusInactivePopupForAccessibility \
+  FocusInactivePopupForAccessibility
+#endif
+IN_PROC_BROWSER_TEST_F(BrowserViewTest,
+                       MAYBE_FocusInactivePopupForAccessibility) {
+  std::unique_ptr<ui::DialogModel> dialog_model =
+      ui::DialogModel::Builder()
+          .SetTitle(u"test")
+          .SetIsAlertDialog()
+          .AddOkButton(base::DoNothing())
+          .Build();
+  views::View* anchor = browser_view()->GetLocationBarView();
+  auto bubble = std::make_unique<views::BubbleDialogModelHost>(
+      std::move(dialog_model), anchor, views::BubbleBorder::TOP_RIGHT);
+  bubble->set_close_on_deactivate(false);
+  views::Widget* widget =
+      views::BubbleDialogDelegate::CreateBubble(std::move(bubble));
+
+  widget->Show();
+  views::test::WaitForWidgetActive(widget, true);
+
+  widget->Deactivate();
+  widget->ShowInactive();
+  EXPECT_TRUE(widget->IsVisible());
+  EXPECT_FALSE(widget->IsActive());
+
+  browser_view()->FocusInactivePopupForAccessibility();
+  views::test::WaitForWidgetActive(widget, true);
+
+  // Ensure the bubble's widget refreshed appropriately.
+  EXPECT_TRUE(widget->IsVisible());
+  EXPECT_TRUE(widget->IsActive());
+}
 
 class BrowserViewFullscreenTest : public BrowserViewTest {
  public:
@@ -375,7 +500,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest,
       contents, 1, content::MessageLoopRunner::QuitMode::DEFERRED);
 
   // Navigate without blocking.
-  const GURL test_url = ui_test_utils::GetTestUrl(
+  const GURL test_url = chrome_test_utils::GetTestUrl(
       base::FilePath(base::FilePath::kCurrentDirectory),
       base::FilePath(FILE_PATH_LITERAL("title2.html")));
   contents->GetController().LoadURL(test_url, content::Referrer(),
@@ -460,49 +585,65 @@ using BrowserViewLockedFullscreenTestChromeOS = BrowserViewTest;
 
 IN_PROC_BROWSER_TEST_F(BrowserViewLockedFullscreenTestChromeOS,
                        ShowExclusiveAccessBubbleWhenNotLocked) {
-  PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/false);
-  browser()->exclusive_access_manager()->context()->UpdateExclusiveAccessBubble(
-      {
-          .url = GURL(
-              "http://www.example.com"),  // Should be non-empty to show bubble
-          .type = ExclusiveAccessBubbleType::
-              EXCLUSIVE_ACCESS_BUBBLE_TYPE_BROWSER_FULLSCREEN_EXIT_INSTRUCTION,
-          .force_update = true,
-      },
-      base::NullCallback());
-  EXPECT_TRUE(browser_view()->IsExclusiveAccessBubbleDisplayed());
+  ash::PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/false);
+  browser()
+      ->GetFeatures()
+      .exclusive_access_manager()
+      ->context()
+      ->UpdateExclusiveAccessBubble(
+          {
+              .origin = url::Origin::Create(
+                  GURL("http://www.example.com")),  // Should be non-empty to
+                                                    // show bubble
+              .type = ExclusiveAccessBubbleType::
+                  EXCLUSIVE_ACCESS_BUBBLE_TYPE_FULLSCREEN_EXIT_INSTRUCTION,
+              .force_update = true,
+          },
+          base::NullCallback());
+  EXPECT_TRUE(browser_view()
+                  ->GetExclusiveAccessContext()
+                  ->IsExclusiveAccessBubbleDisplayed());
 }
 
 IN_PROC_BROWSER_TEST_F(BrowserViewLockedFullscreenTestChromeOS,
                        HideExclusiveAccessBubbleWhenLocked) {
-  PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/true);
-  browser()->exclusive_access_manager()->context()->UpdateExclusiveAccessBubble(
-      {.url = GURL(
-           "http://www.example.com"),  // Should be non-empty to show bubble
-       .type = ExclusiveAccessBubbleType::
-           EXCLUSIVE_ACCESS_BUBBLE_TYPE_BROWSER_FULLSCREEN_EXIT_INSTRUCTION,
-       .force_update = true},
-      base::NullCallback());
-  EXPECT_FALSE(browser_view()->IsExclusiveAccessBubbleDisplayed());
+  ash::PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/true);
+  browser()
+      ->GetFeatures()
+      .exclusive_access_manager()
+      ->context()
+      ->UpdateExclusiveAccessBubble(
+          {.origin = url::Origin::Create(
+               GURL("http://www.example.com")),  // Should be non-empty to show
+                                                 // bubble
+           .type = ExclusiveAccessBubbleType::
+               EXCLUSIVE_ACCESS_BUBBLE_TYPE_FULLSCREEN_EXIT_INSTRUCTION,
+           .force_update = true},
+          base::NullCallback());
+  EXPECT_FALSE(browser_view()
+                   ->GetExclusiveAccessContext()
+                   ->IsExclusiveAccessBubbleDisplayed());
 }
 
 IN_PROC_BROWSER_TEST_F(BrowserViewLockedFullscreenTestChromeOS,
                        EnableImmersiveModeWhenNotTrustedPinned) {
-  PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/false);
-  EXPECT_TRUE(browser_view()->immersive_mode_controller()->IsEnabled());
+  ash::PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/false);
+  EXPECT_TRUE(ImmersiveModeController::From(browser())->IsEnabled());
 }
 
 IN_PROC_BROWSER_TEST_F(BrowserViewLockedFullscreenTestChromeOS,
                        DisableImmersiveModeWhenNotLockedForOnTask) {
-  browser()->SetLockedForOnTask(false);
-  PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/true);
-  EXPECT_FALSE(browser_view()->immersive_mode_controller()->IsEnabled());
+  ash::boca::OnTaskLockedController::From(browser())->set_locked_for_on_task(
+      false);
+  ash::PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/true);
+  EXPECT_FALSE(ImmersiveModeController::From(browser())->IsEnabled());
 }
 
 IN_PROC_BROWSER_TEST_F(BrowserViewLockedFullscreenTestChromeOS,
                        EnableImmersiveModeWhenLockedForOnTask) {
-  browser()->SetLockedForOnTask(true);
-  PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/true);
-  EXPECT_TRUE(browser_view()->immersive_mode_controller()->IsEnabled());
+  ash::boca::OnTaskLockedController::From(browser())->set_locked_for_on_task(
+      true);
+  ash::PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/true);
+  EXPECT_TRUE(ImmersiveModeController::From(browser())->IsEnabled());
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)

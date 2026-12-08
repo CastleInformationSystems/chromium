@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
 
 #include <type_traits>
@@ -18,7 +13,7 @@
 #include "third_party/blink/renderer/platform/wtf/text/string_view.h"
 #include "third_party/blink/renderer/platform/wtf/text/unicode.h"
 
-namespace WTF {
+namespace blink {
 
 template <int base>
 bool IsCharacterAllowedInBase(UChar);
@@ -47,40 +42,43 @@ static inline IntegralType ToIntegralType(base::span<const CharType> chars,
       std::numeric_limits<IntegralType>::is_signed;
   DCHECK(parsing_result);
 
-  const CharType* data = chars.data();
-  size_t length = chars.size();
+  auto data = chars;
+  size_t index = 0;
+  size_t length = data.size();
   IntegralType value = 0;
   NumberParsingResult result = NumberParsingResult::kError;
   bool is_negative = false;
   bool overflow = false;
   const bool accept_minus = kIsSigned || options.AcceptMinusZeroForUnsigned();
 
-  if (!data)
+  if (!data.data()) {
     goto bye;
+  }
 
   if (options.AcceptWhitespace()) {
-    while (length && IsSpaceOrNewline(*data)) {
+    while (length && blink::unicode::IsSpaceOrNewline(data[index])) {
       --length;
-      ++data;
+      ++index;
     }
   }
 
-  if (accept_minus && length && *data == '-') {
+  if (accept_minus && length && data[index] == '-') {
     --length;
-    ++data;
+    ++index;
     is_negative = true;
-  } else if (length && options.AcceptLeadingPlus() && *data == '+') {
+  } else if (length && options.AcceptLeadingPlus() && data[index] == '+') {
     --length;
-    ++data;
+    ++index;
   }
 
-  if (!length || !IsCharacterAllowedInBase<base>(*data))
+  if (!length || !IsCharacterAllowedInBase<base>(data[index])) {
     goto bye;
+  }
 
-  while (length && IsCharacterAllowedInBase<base>(*data)) {
+  while (length && IsCharacterAllowedInBase<base>(data[index])) {
     --length;
     IntegralType digit_value;
-    CharType c = *data;
+    CharType c = data[index];
     if (IsASCIIDigit(c))
       digit_value = c - '0';
     else if (c >= 'a')
@@ -122,13 +120,13 @@ static inline IntegralType ToIntegralType(base::span<const CharType> chars,
       else
         value = base * value + digit_value;
     }
-    ++data;
+    ++index;
   }
 
   if (options.AcceptWhitespace()) {
-    while (length && IsSpaceOrNewline(*data)) {
+    while (length && blink::unicode::IsSpaceOrNewline(data[index])) {
       --length;
-      ++data;
+      ++index;
     }
   }
 
@@ -204,13 +202,6 @@ int CharactersToInt(base::span<const UChar> data,
   return ToIntegralType<int, UChar, 10>(data, options, ok);
 }
 
-int CharactersToInt(const StringView& string,
-                    NumberParsingOptions options,
-                    bool* ok) {
-  return WTF::VisitCharacters(
-      string, [&](auto chars) { return CharactersToInt(chars, options, ok); });
-}
-
 unsigned CharactersToUInt(base::span<const LChar> data,
                           NumberParsingOptions options,
                           bool* ok) {
@@ -259,8 +250,8 @@ static inline double ToDoubleType(base::span<const CharType> data,
          IsASCIISpace(data[leading_spaces_length]))
     ++leading_spaces_length;
 
-  double number = ParseDouble(data.data() + leading_spaces_length,
-                              length - leading_spaces_length, parsed_length);
+  double number =
+      ParseDouble(data.subspan(leading_spaces_length), parsed_length);
   if (!parsed_length) {
     if (ok)
       *ok = false;
@@ -321,4 +312,96 @@ float CharactersToFloat(base::span<const UChar> data, size_t& parsed_length) {
       ToDoubleType<UChar, kAllowTrailingJunk>(data, nullptr, parsed_length));
 }
 
-}  // namespace WTF
+std::optional<int32_t> StringToInt(const StringView& input,
+                                   NumberParsingOptions options) {
+  bool ok = false;
+  int32_t value = VisitCharacters(
+      input, [&](auto chars) { return CharactersToInt(chars, options, &ok); });
+  return ok ? std::optional<int32_t>(value) : std::nullopt;
+}
+
+std::optional<uint32_t> StringToUint(const StringView& input,
+                                     NumberParsingOptions options) {
+  bool ok = false;
+  uint32_t value = VisitCharacters(
+      input, [&](auto chars) { return CharactersToUInt(chars, options, &ok); });
+  return ok ? std::optional<uint32_t>(value) : std::nullopt;
+}
+
+std::optional<int64_t> StringToInt64(const StringView& input,
+                                     NumberParsingOptions options) {
+  bool ok = false;
+  int64_t value = input.Is8Bit()
+                      ? CharactersToInt64(input.Span8(), options, &ok)
+                      : CharactersToInt64(input.Span16(), options, &ok);
+  return ok ? std::optional<int64_t>(value) : std::nullopt;
+}
+
+std::optional<uint64_t> StringToUint64(const StringView& input,
+                                       NumberParsingOptions options) {
+  bool ok = false;
+  uint64_t value = input.Is8Bit()
+                       ? CharactersToUInt64(input.Span8(), options, &ok)
+                       : CharactersToUInt64(input.Span16(), options, &ok);
+  return ok ? std::optional<uint64_t>(value) : std::nullopt;
+}
+
+std::optional<uint32_t> HexStringToUint(const StringView& input,
+                                        NumberParsingOptions options) {
+  bool ok = false;
+  uint32_t value = input.Is8Bit()
+                       ? HexCharactersToUInt(input.Span8(), options, &ok)
+                       : HexCharactersToUInt(input.Span16(), options, &ok);
+  return ok ? std::optional<uint32_t>(value) : std::nullopt;
+}
+
+std::optional<uint64_t> HexStringToUint64(const StringView& input,
+                                          NumberParsingOptions options) {
+  bool ok = false;
+  uint64_t value = input.Is8Bit()
+                       ? HexCharactersToUInt64(input.Span8(), options, &ok)
+                       : HexCharactersToUInt64(input.Span16(), options, &ok);
+  return ok ? std::optional<uint64_t>(value) : std::nullopt;
+}
+
+std::optional<int32_t> StringToIntStrict(const StringView& input) {
+  bool ok = false;
+  constexpr NumberParsingOptions kOption = NumberParsingOptions::Strict();
+  int32_t value = input.Is8Bit()
+                      ? CharactersToInt(input.Span8(), kOption, &ok)
+                      : CharactersToInt(input.Span16(), kOption, &ok);
+  return ok ? std::optional<int32_t>(value) : std::nullopt;
+}
+
+std::optional<uint32_t> StringToUintStrict(const StringView& input) {
+  bool ok = false;
+  constexpr NumberParsingOptions kOption = NumberParsingOptions::Strict();
+  uint32_t value = input.Is8Bit()
+                       ? CharactersToUInt(input.Span8(), kOption, &ok)
+                       : CharactersToUInt(input.Span16(), kOption, &ok);
+  return ok ? std::optional<uint32_t>(value) : std::nullopt;
+}
+
+std::optional<int32_t> StringToIntLoose(const StringView& input) {
+  return StringToInt(input, NumberParsingOptions::Loose());
+}
+
+std::optional<uint32_t> StringToUintLoose(const StringView& input) {
+  return StringToUint(input, NumberParsingOptions::Loose());
+}
+
+std::optional<double> StringToDouble(const StringView& input) {
+  bool ok = false;
+  double value = input.Is8Bit() ? CharactersToDouble(input.Span8(), &ok)
+                                : CharactersToDouble(input.Span16(), &ok);
+  return ok ? std::optional<double>(value) : std::nullopt;
+}
+
+std::optional<float> StringToFloat(const StringView& input) {
+  bool ok = false;
+  float value = input.Is8Bit() ? CharactersToFloat(input.Span8(), &ok)
+                               : CharactersToFloat(input.Span16(), &ok);
+  return ok ? std::optional<float>(value) : std::nullopt;
+}
+
+}  // namespace blink

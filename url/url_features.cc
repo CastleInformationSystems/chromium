@@ -7,49 +7,52 @@
 
 namespace url {
 
-BASE_FEATURE(kUseIDNA2008NonTransitional,
-             "UseIDNA2008NonTransitional",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Kill switch for crbug.com/1416006.
-BASE_FEATURE(kStandardCompliantNonSpecialSchemeURLParsing,
-             "StandardCompliantNonSpecialSchemeURLParsing",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kDisallowSpaceCharacterInURLHostParsing,
-             "DisallowSpaceCharacterInURLHostParsing",
              base::FEATURE_DISABLED_BY_DEFAULT);
-
-bool IsUsingIDNA2008NonTransitional() {
-  // If the FeatureList isn't available yet, fall back to the feature's default
-  // state. This may happen during early startup, see crbug.com/1441956.
-  if (!base::FeatureList::GetInstance()) {
-    return kUseIDNA2008NonTransitional.default_state ==
-           base::FEATURE_ENABLED_BY_DEFAULT;
-  }
-
-  return base::FeatureList::IsEnabled(kUseIDNA2008NonTransitional);
-}
-
-bool IsUsingStandardCompliantNonSpecialSchemeURLParsing() {
-  // If the FeatureList isn't available yet, fall back to the feature's default
-  // state. This may happen during early startup, see crbug.com/1441956.
-  if (!base::FeatureList::GetInstance()) {
-    return kStandardCompliantNonSpecialSchemeURLParsing.default_state ==
-           base::FEATURE_ENABLED_BY_DEFAULT;
-  }
-  return base::FeatureList::IsEnabled(
-      kStandardCompliantNonSpecialSchemeURLParsing);
-}
 
 bool IsDisallowingSpaceCharacterInURLHostParsing() {
   // If the FeatureList isn't available yet, fall back to the feature's default
   // state. This may happen during early startup, see crbug.com/1441956.
   if (!base::FeatureList::GetInstance()) {
     return kDisallowSpaceCharacterInURLHostParsing.default_state ==
-           base::FEATURE_DISABLED_BY_DEFAULT;
+           base::FEATURE_ENABLED_BY_DEFAULT;
   }
   return base::FeatureList::IsEnabled(kDisallowSpaceCharacterInURLHostParsing);
+}
+
+BASE_FEATURE(kUseIDNAContextJRules, base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool IsUsingIDNAContextJRules() {
+  // If the FeatureList isn't available yet, fall back to the feature's default
+  // state. This may happen during early startup, see crbug.com/1441956.
+  if (!base::FeatureList::GetInstance()) {
+    return kUseIDNAContextJRules.default_state ==
+           base::FEATURE_ENABLED_BY_DEFAULT;
+  }
+  return base::FeatureList::IsEnabled(kUseIDNAContextJRules);
+}
+
+BASE_FEATURE(kNonSpecialLeadingSlashHandling, base::FEATURE_ENABLED_BY_DEFAULT);
+
+bool IsNonSpecialLeadingSlashHandlingEnabled() {
+  if (!base::FeatureList::GetInstance()) {
+    return kNonSpecialLeadingSlashHandling.default_state ==
+           base::FEATURE_ENABLED_BY_DEFAULT;
+  }
+  return base::FeatureList::IsEnabled(kNonSpecialLeadingSlashHandling);
+}
+
+BASE_FEATURE(kPreservePercentEncodedDotInPath,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+bool IsPreservingPercentEncodedDotInPath() {
+  // If the FeatureList isn't available yet, fall back to the feature's default
+  // state. This may happen during early startup, see crbug.com/1441956.
+  if (!base::FeatureList::GetInstance()) {
+    return kPreservePercentEncodedDotInPath.default_state ==
+           base::FEATURE_ENABLED_BY_DEFAULT;
+  }
+  return base::FeatureList::IsEnabled(kPreservePercentEncodedDotInPath);
 }
 
 }  // namespace url

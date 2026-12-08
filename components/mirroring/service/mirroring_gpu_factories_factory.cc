@@ -5,6 +5,8 @@
 #include "components/mirroring/service/mirroring_gpu_factories_factory.h"
 
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "gpu/ipc/client/command_buffer_proxy_impl.h"
 #include "media/mojo/mojom/video_encode_accelerator.mojom.h"
 #include "services/viz/public/cpp/gpu/command_buffer_metrics.h"
 #include "services/viz/public/cpp/gpu/context_provider_command_buffer.h"
@@ -18,26 +20,37 @@ using media::cast::CastEnvironment;
 
 }
 
+MirroringGpuFactoriesFactory::UniquePtr MirroringGpuFactoriesFactory::Create(
+    scoped_refptr<CastEnvironment> cast_environment,
+    viz::Gpu& gpu,
+    base::OnceClosure context_lost_cb,
+    ContextConfiguredCallback context_configured_cb) {
+  return UniquePtr(new MirroringGpuFactoriesFactory(
+                       cast_environment, gpu, std::move(context_lost_cb),
+                       std::move(context_configured_cb)),
+                   base::OnTaskRunnerDeleter(cast_environment->GetTaskRunner(
+                       CastEnvironment::ThreadId::kVideo)));
+}
+
 MirroringGpuFactoriesFactory::MirroringGpuFactoriesFactory(
     scoped_refptr<CastEnvironment> cast_environment,
     viz::Gpu& gpu,
-    base::RepeatingClosure context_lost_cb)
+    base::OnceClosure context_lost_cb,
+    ContextConfiguredCallback context_configured_cb)
     : cast_environment_(std::move(cast_environment)),
       gpu_(gpu),
-      context_lost_cb_(std::move(context_lost_cb)) {}
+      context_lost_cb_(std::move(context_lost_cb)),
+      context_configured_cb_(std::move(context_configured_cb)) {}
 
-MirroringGpuFactoriesFactory::MirroringGpuFactoriesFactory(
-    MirroringGpuFactoriesFactory&&) = default;
-MirroringGpuFactoriesFactory& MirroringGpuFactoriesFactory::operator=(
-    MirroringGpuFactoriesFactory&&) = default;
 MirroringGpuFactoriesFactory::~MirroringGpuFactoriesFactory() {
-  if (instance_) {
-    DestroyInstance();
-  }
+  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kVideo));
+  ResetGpuFactories();
 }
 
 media::GpuVideoAcceleratorFactories&
 MirroringGpuFactoriesFactory::GetInstance() {
+  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
+
   // If we have a valid context, return the current instance as it is still
   // valid.
   if (instance_) {
@@ -47,27 +60,16 @@ MirroringGpuFactoriesFactory::GetInstance() {
   // Finally, create and return a new instance.
   static constexpr int32_t kStreamId = 0;
 
-  // TODO(crbug.com/282984511): experiment with creation attributes.
-  gpu::ContextCreationAttribs creation_attribs;
-  creation_attribs.gpu_preference = gl::GpuPreference::kHighPerformance,
-  creation_attribs.bind_generates_resource = false,
-  creation_attribs.enable_gles2_interface = true,
-  creation_attribs.context_type = gpu::CONTEXT_TYPE_OPENGLES3;
-
   auto gpu_channel_host = gpu_->EstablishGpuChannelSync();
-  context_provider_ = base::MakeRefCounted<viz::ContextProviderCommandBuffer>(
+  context_provider_ = viz::ContextProviderCommandBuffer::CreateForGL(
       gpu_channel_host, kStreamId, gpu::SchedulingPriority::kHigh,
       GURL(std::string("chrome://gpu/CastStreaming")),
-      /* automatic_flushes = */ false, /* support_locking = */ false,
-      gpu::SharedMemoryLimits::ForMailboxContext(), creation_attribs,
       viz::command_buffer_metrics::ContextType::VIDEO_CAPTURE);
 
-  // NOTE: this Unretained is safe because `this` is deleted on the VIDEO
-  // thread.
   cast_environment_->PostTask(
       CastEnvironment::ThreadId::kVideo, FROM_HERE,
       base::BindOnce(&MirroringGpuFactoriesFactory::BindOnVideoThread,
-                     base::Unretained(this)));
+                     weak_factory_.GetWeakPtr()));
 
   mojo::PendingRemote<media::mojom::VideoEncodeAcceleratorProvider>
       vea_provider;
@@ -102,24 +104,46 @@ void MirroringGpuFactoriesFactory::BindOnVideoThread() {
     return;
   }
   context_provider_->AddObserver(this);
+
+  auto* command_buffer_proxy = context_provider_->GetCommandBufferProxy();
+  if (command_buffer_proxy) {
+    command_buffer_proxy->GetGpuChannel().GetChannelToken(base::BindOnce(
+        &MirroringGpuFactoriesFactory::OnChannelTokenReady,
+        weak_factory_.GetWeakPtr(), command_buffer_proxy->route_id()));
+  }
+}
+
+void MirroringGpuFactoriesFactory::OnChannelTokenReady(
+    int32_t route_id,
+    const base::UnguessableToken& channel_token) {
+  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kVideo));
+  if (context_configured_cb_) {
+    cast_environment_->PostTask(
+        CastEnvironment::ThreadId::kMain, FROM_HERE,
+        base::BindOnce(std::move(context_configured_cb_), channel_token,
+                       route_id));
+  }
 }
 
 void MirroringGpuFactoriesFactory::OnContextLost() {
-  cast_environment_->PostTask(
-      CastEnvironment::ThreadId::kVideo, FROM_HERE,
-      base::BindOnce(&media::MojoGpuVideoAcceleratorFactories::DestroyContext,
-                     base::Unretained(instance_.get())));
-
-  std::move(context_lost_cb_).Run();
-  DestroyInstance();
+  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kVideo));
+  ResetGpuFactories();
+  if (context_lost_cb_) {
+    // `context_lost_cb_` may destroy `this`, so it is important that it is
+    // called last in this method.
+    std::move(context_lost_cb_).Run();
+  }
 }
 
-void MirroringGpuFactoriesFactory::DestroyInstance() {
-  CHECK(instance_);
+void MirroringGpuFactoriesFactory::ResetGpuFactories() {
   // The GPU factories object, after construction, must only be accessed on the
   // video encoding thread (including for deletion).
-  cast_environment_->GetTaskRunner(CastEnvironment::ThreadId::kVideo)
-      ->DeleteSoon(FROM_HERE, std::move(instance_));
+  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kVideo));
+  instance_.reset();
+  if (context_provider_) {
+    context_provider_->RemoveObserver(this);
+    context_provider_ = nullptr;
+  }
 }
 
 }  // namespace mirroring

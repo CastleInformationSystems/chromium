@@ -13,6 +13,7 @@
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
 #include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/enterprise/data_protection/data_protection_clipboard_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/themes/theme_properties.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
@@ -32,8 +33,10 @@
 #include "components/find_in_page/find_types.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
+#include "content/public/browser/clipboard_types.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/accessibility/ax_node_data.h"
+#include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_flags.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -55,6 +58,7 @@
 #include "ui/views/controls/separator.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/layout_provider.h"
+#include "ui/views/metadata/view_factory.h"
 #include "ui/views/painter.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/views_features.h"
@@ -270,15 +274,41 @@ FindBarView::FindBarView(FindBarHost* host) {
   main_container->SetFlexForView(find_text_, 1, true);
 
   // Theme-aware image models.
-  views::SetImageFromVectorIconWithColorId(
+  views::SetImageFromVectorIconWithColor(
       find_previous_button_, kKeyboardArrowUpChromeRefreshIcon,
-      kColorFindBarButtonIcon, kColorFindBarButtonIconDisabled);
-  views::SetImageFromVectorIconWithColorId(
+      {kColorFindBarButtonIcon, kColorFindBarButtonIconDisabled});
+  find_previous_button_->SetImageModel(
+      views::Button::STATE_HOVERED,
+      ui::ImageModel::FromVectorIcon(kKeyboardArrowUpChromeRefreshIcon,
+                                     kColorFindBarButtonIconHovered));
+  find_previous_button_->SetImageModel(
+      views::Button::STATE_PRESSED,
+      ui::ImageModel::FromVectorIcon(kKeyboardArrowUpChromeRefreshIcon,
+                                     kColorFindBarButtonIconHovered));
+
+  views::SetImageFromVectorIconWithColor(
       find_next_button_, kKeyboardArrowDownChromeRefreshIcon,
-      kColorFindBarButtonIcon, kColorFindBarButtonIconDisabled);
-  views::SetImageFromVectorIconWithColorId(
-      close_button_, kCloseChromeRefreshIcon, kColorFindBarButtonIcon,
-      kColorFindBarButtonIconDisabled);
+      {kColorFindBarButtonIcon, kColorFindBarButtonIconDisabled});
+  find_next_button_->SetImageModel(
+      views::Button::STATE_HOVERED,
+      ui::ImageModel::FromVectorIcon(kKeyboardArrowDownChromeRefreshIcon,
+                                     kColorFindBarButtonIconHovered));
+  find_next_button_->SetImageModel(
+      views::Button::STATE_PRESSED,
+      ui::ImageModel::FromVectorIcon(kKeyboardArrowDownChromeRefreshIcon,
+                                     kColorFindBarButtonIconHovered));
+
+  views::SetImageFromVectorIconWithColor(
+      close_button_, kCloseChromeRefreshIcon,
+      {kColorFindBarButtonIcon, kColorFindBarButtonIconDisabled});
+  close_button_->SetImageModel(
+      views::Button::STATE_HOVERED,
+      ui::ImageModel::FromVectorIcon(kCloseChromeRefreshIcon,
+                                     kColorFindBarButtonIconHovered));
+  close_button_->SetImageModel(
+      views::Button::STATE_PRESSED,
+      ui::ImageModel::FromVectorIcon(kCloseChromeRefreshIcon,
+                                     kColorFindBarButtonIconHovered));
 
   SetOrientation(views::BoxLayout::Orientation::kVertical);
   SetHost(host);
@@ -294,7 +324,7 @@ FindBarView::FindBarView(FindBarHost* host) {
     border->SetColor(kColorFindBarBackground);
     border->set_md_shadow_elevation(
         layout_provider->GetCornerRadiusMetric(views::Emphasis::kHigh));
-    border->SetCornerRadius(corner_radius);
+    border->set_rounded_corners(gfx::RoundedCornersF(corner_radius));
 
     SetBackground(std::make_unique<views::BubbleBackground>(border.get()));
     SetBorder(std::move(border));
@@ -312,8 +342,8 @@ FindBarView::~FindBarView() = default;
 
 void FindBarView::SetHost(FindBarHost* host) {
   find_bar_host_ = host;
-  find_text_->SetShouldDoLearning(
-      host && !host->browser_view()->GetProfile()->IsOffTheRecord());
+  find_text_->SetShouldDoLearning(host &&
+                                  !host->find_bar_owner()->IsOffTheRecord());
 }
 
 void FindBarView::SetFindTextAndSelectedRange(
@@ -473,6 +503,21 @@ bool FindBarView::HandleKeyEvent(views::Textfield* sender,
   return false;
 }
 
+bool FindBarView::HandleMouseEvent(views::Textfield* sender,
+                                   const ui::MouseEvent& key_event) {
+#if BUILDFLAG(IS_MAC)
+  if (key_event.type() == ui::EventType::kMousePressed) {
+    // On macOS, clicking on the find text field should also activate the owner
+    // widget (if it isn't already), so that the user can interact with the text
+    // field.
+    DCHECK(find_bar_host_);
+    find_bar_host_->ActivateOwnerWidgetIfNecessary();
+  }
+#endif  // BUILDFLAG(IS_MAC)
+
+  return false;
+}
+
 void FindBarView::OnAfterUserAction(views::Textfield* sender) {
   // The composition text wouldn't be what the user is really looking for.
   // We delay the search until the user commits the composition text.
@@ -486,6 +531,45 @@ void FindBarView::OnAfterPaste() {
   // a paste operation, even if the pasted text is the same as before.
   // See http://crbug.com/79002
   last_searched_text_.clear();
+}
+
+bool FindBarView::OnBeforeCutOrCopy(views::Textfield* sender,
+                                    std::u16string* copy_contents) {
+  CHECK(copy_contents);
+  CHECK(copy_contents->empty());
+
+  return enterprise_data_protection::ReplaceCopyFromFindBar(
+      sender->GetSelectedText(),
+      find_bar_host_->GetFindBarController()->web_contents(), copy_contents);
+}
+
+void FindBarView::OnBeforePaste(
+    views::Textfield* sender,
+    base::OnceCallback<void(std::optional<std::u16string>)> callback) {
+  enterprise_data_protection::ReplacePasteToFindBar(
+      find_bar_host_->GetFindBarController()->web_contents(),
+      std::move(callback));
+}
+
+std::unique_ptr<ui::ScopedClipboardWriter>
+FindBarView::CreateClipboardWriter() {
+  content::WebContents* web_contents =
+      find_bar_host_->GetFindBarController()->web_contents();
+  std::unique_ptr<ui::DataTransferEndpoint> dte;
+  if (web_contents->GetLastCommittedURL().is_valid()) {
+    dte = std::make_unique<ui::DataTransferEndpoint>(
+        web_contents->GetLastCommittedURL(),
+        ui::DataTransferEndpointOptions{
+            .off_the_record =
+                web_contents->GetBrowserContext()->IsOffTheRecord(),
+        });
+  }
+  auto clipboard_writer = std::make_unique<ui::ScopedClipboardWriter>(
+      ui::ClipboardBuffer::kCopyPaste, std::move(dte));
+  content::AddSourceDataToClipboardWriter(*clipboard_writer,
+                                          *web_contents->GetPrimaryMainFrame());
+
+  return clipboard_writer;
 }
 
 void FindBarView::Find(std::u16string_view search_text) {

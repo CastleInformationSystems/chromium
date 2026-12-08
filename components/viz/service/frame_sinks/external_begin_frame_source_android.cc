@@ -8,7 +8,7 @@
 
 #include <utility>
 
-#include "base/android/build_info.h"
+#include "base/android/android_info.h"
 #include "base/android/jni_android.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
@@ -82,8 +82,8 @@ class ExternalBeginFrameSourceAndroid::AChoreographerImpl {
 std::unique_ptr<ExternalBeginFrameSourceAndroid::AChoreographerImpl>
 ExternalBeginFrameSourceAndroid::AChoreographerImpl::Create(
     ExternalBeginFrameSourceAndroid* client) {
-  if (base::android::BuildInfo::GetInstance()->sdk_int() <
-      base::android::SDK_VERSION_R) {
+  if (base::android::android_info::sdk_int() <
+      base::android::android_info::SDK_VERSION_R) {
     return nullptr;
   }
   if (!gfx::AChoreographerCompat::Get().supported)
@@ -257,7 +257,7 @@ ExternalBeginFrameSourceAndroid::ExternalBeginFrameSourceAndroid(
   }
   if (!achoreographer_) {
     j_object_ = Java_ExternalBeginFrameSourceAndroid_Constructor(
-        base::android::AttachCurrentThread(), reinterpret_cast<jlong>(this),
+        base::android::AttachCurrentThread(), reinterpret_cast<int64_t>(this),
         refresh_rate);
   }
 }
@@ -266,11 +266,9 @@ ExternalBeginFrameSourceAndroid::~ExternalBeginFrameSourceAndroid() {
   SetEnabled(false);
 }
 
-void ExternalBeginFrameSourceAndroid::OnVSync(
-    JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& obj,
-    jlong time_micros,
-    jlong period_micros) {
+void ExternalBeginFrameSourceAndroid::OnVSync(JNIEnv* env,
+                                              int64_t time_micros,
+                                              int64_t period_micros) {
   OnVSyncImpl(time_micros * 1000, base::Microseconds(period_micros),
               /*possible_deadlines=*/std::nullopt);
 }
@@ -288,7 +286,8 @@ void ExternalBeginFrameSourceAndroid::OnVSyncImpl(
   base::TimeTicks deadline = frame_time + vsync_period;
 
   auto begin_frame_args = begin_frame_args_generator_.GenerateBeginFrameArgs(
-      source_id(), frame_time, deadline, vsync_period);
+      source_id(), frame_time, deadline, vsync_period,
+      GetMinimumFrameInterval());
   if (features::IsAndroidFrameDeadlineEnabled()) {
     begin_frame_args.possible_deadlines = std::move(possible_deadlines);
   }
@@ -318,3 +317,5 @@ void ExternalBeginFrameSourceAndroid::SetEnabled(bool enabled) {
 }
 
 }  // namespace viz
+
+DEFINE_JNI(ExternalBeginFrameSourceAndroid)

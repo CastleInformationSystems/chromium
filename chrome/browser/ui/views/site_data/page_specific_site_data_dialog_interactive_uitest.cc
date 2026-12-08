@@ -11,12 +11,14 @@
 #include "base/test/metrics/user_action_tester.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/privacy_sandbox/privacy_sandbox_settings_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/app_menu_button.h"
 #include "chrome/browser/ui/views/page_info/page_info_cookies_content_view.h"
@@ -33,6 +35,7 @@
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
 #include "chrome/browser/web_applications/test/os_integration_test_override_impl.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
+#include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/common/chrome_features.h"
@@ -40,10 +43,12 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/content_settings/core/common/pref_names.h"
+#include "components/prefs/pref_service.h"
 #include "components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.h"
 #include "components/privacy_sandbox/privacy_sandbox_attestations/scoped_privacy_sandbox_attestations.h"
 #include "components/privacy_sandbox/privacy_sandbox_settings.h"
 #include "components/webapps/common/web_app_id.h"
+#include "content/public/browser/cookie_access_details.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
@@ -175,12 +180,18 @@ class PageSpecificSiteDataDialogInteractiveUiTest
       CookieChangeObserver* cookie_observer = nullptr) {
     const GURL third_party_cookie_page_url =
         https_server()->GetURL("a.test", GetTestPageRelativeURL());
+    auto navigate_and_maybe_wait_cookies_accessed =
+        cookie_observer
+            ? Steps(InParallel(
+                  RunSubsequence(WaitForEvent(kBrowserViewElementId,
+                                              kCookieAccessedEvent)),
+                  RunSubsequence(NavigateWebContents(
+                      kWebContentsElementId, third_party_cookie_page_url))))
+            : NavigateWebContents(kWebContentsElementId,
+                                  third_party_cookie_page_url);
     return Steps(
         InstrumentTab(kWebContentsElementId),
-        NavigateWebContents(kWebContentsElementId, third_party_cookie_page_url),
-        cookie_observer
-            ? Steps(WaitForEvent(kBrowserViewElementId, kCookieAccessedEvent))
-            : MultiStep(),
+        std::move(navigate_and_maybe_wait_cookies_accessed),
         PressButton(kLocationIconElementId),
         PressButton(PageInfoMainView::kCookieButtonElementId),
         PressButton(PageInfoCookiesContentView::kCookieDialogButton),
@@ -216,9 +227,6 @@ class PageSpecificSiteDataDialogInteractiveUiTest
   }
 
   const base::UserActionTester& user_actions() const { return *user_actions_; }
-  ui::ElementContext context() const {
-    return browser()->window()->GetElementContext();
-  }
 
  protected:
   virtual void SetUpFeatureList() { feature_list_.InitWithFeatures({}, {}); }
@@ -241,18 +249,11 @@ class PageSpecificSiteDataDialogInteractiveUiTest
   std::unique_ptr<net::EmbeddedTestServer> https_server_;
 };
 
-// Flaky on ChromeOS: crbug.com/1429381
-#if BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_FirstPartyAllowed DISABLED_FirstPartyAllowed
-#else
-#define MAYBE_FirstPartyAllowed FirstPartyAllowed
-#endif
 IN_PROC_BROWSER_TEST_F(PageSpecificSiteDataDialogInteractiveUiTest,
-                       MAYBE_FirstPartyAllowed) {
+                       FirstPartyAllowed) {
   CookieChangeObserver observer(
       browser()->tab_strip_model()->GetActiveWebContents(), 6);
-  RunTestSequenceInContext(
-      context(),
+  RunTestSequence(
       NavigateAndOpenDialog(kPageSpecificSiteDataDialogFirstPartySection,
                             &observer),
       // Name the first row in the first-party section.
@@ -285,18 +286,11 @@ IN_PROC_BROWSER_TEST_F(PageSpecificSiteDataDialogInteractiveUiTest,
               IDS_PAGE_SPECIFIC_SITE_DATA_DIALOG_EMPTY_STATE_LABEL))));
 }
 
-// Flaky on ChromeOS: crbug.com/1429381
-#if BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_ThirdPartyBlocked DISABLED_ThirdPartyBlocked
-#else
-#define MAYBE_ThirdPartyBlocked ThirdPartyBlocked
-#endif
 IN_PROC_BROWSER_TEST_F(PageSpecificSiteDataDialogInteractiveUiTest,
-                       MAYBE_ThirdPartyBlocked) {
+                       ThirdPartyBlocked) {
   CookieChangeObserver observer(
       browser()->tab_strip_model()->GetActiveWebContents(), 6);
-  RunTestSequenceInContext(
-      context(),
+  RunTestSequence(
       NavigateAndOpenDialog(kPageSpecificSiteDataDialogThirdPartySection,
                             &observer),
       // Name the third-party cookies row.
@@ -327,20 +321,11 @@ IN_PROC_BROWSER_TEST_F(PageSpecificSiteDataDialogInteractiveUiTest,
           ExpectActionCount(kCookiesDialogRemoveButtonClickedActionName, 1)));
 }
 
-// Flaky on ChromeOS: crbug.com/1429381
-#if BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_OnlyPartitionedBlockedThirdPartyCookies \
-  DISABLED_OnlyPartitionedBlockedThirdPartyCookies
-#else
-#define MAYBE_OnlyPartitionedBlockedThirdPartyCookies \
-  OnlyPartitionedBlockedThirdPartyCookies
-#endif
 IN_PROC_BROWSER_TEST_F(PageSpecificSiteDataDialogInteractiveUiTest,
-                       MAYBE_OnlyPartitionedBlockedThirdPartyCookies) {
+                       OnlyPartitionedBlockedThirdPartyCookies) {
   CookieChangeObserver observer(
       browser()->tab_strip_model()->GetActiveWebContents(), 6);
-  RunTestSequenceInContext(
-      context(),
+  RunTestSequence(
       NavigateAndOpenDialog(kPageSpecificSiteDataDialogThirdPartySection,
                             &observer),
       // Find the third party section and name the row with partitioned only
@@ -366,20 +351,12 @@ IN_PROC_BROWSER_TEST_F(PageSpecificSiteDataDialogInteractiveUiTest,
       CheckRowLabel(kOnlyPartitionedRow,
                     IDS_PAGE_SPECIFIC_SITE_DATA_DIALOG_BLOCKED_STATE_SUBTITLE));
 }
-// Flaky on ChromeOS: crbug.com/1429381
-#if BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_MixedPartitionedBlockedThirdPartyCookies \
-  DISABLED_MixedPartitionedBlockedThirdPartyCookies
-#else
-#define MAYBE_MixedPartitionedBlockedThirdPartyCookies \
-  MixedPartitionedBlockedThirdPartyCookies
-#endif
+
 IN_PROC_BROWSER_TEST_F(PageSpecificSiteDataDialogInteractiveUiTest,
-                       MAYBE_MixedPartitionedBlockedThirdPartyCookies) {
+                       MixedPartitionedBlockedThirdPartyCookies) {
   CookieChangeObserver observer(
       browser()->tab_strip_model()->GetActiveWebContents(), 6);
-  RunTestSequenceInContext(
-      context(),
+  RunTestSequence(
       NavigateAndOpenDialog(kPageSpecificSiteDataDialogThirdPartySection,
                             &observer),
       // Find the third party section and name the row with mixed storage
@@ -434,8 +411,16 @@ class PageSpecificSiteDataDialogWithRelatedWebAppsInteractiveUiTest
                 .SetStartCallback(base::BindOnce(
                     [](Profile* profile, webapps::AppId app_id,
                        ui::InteractionSequence* seq, ui::TrackedElement* el) {
-                      web_app::LaunchBrowserForWebAppInTab(
-                          profile, app_id, WindowOpenDisposition::CURRENT_TAB);
+                      web_app::WebAppProvider* provider =
+                          web_app::WebAppProvider::GetForLocalAppsUnchecked(
+                              profile);
+                      provider->scheduler().LaunchAppWithCustomParams(
+                          apps::AppLaunchParams(
+                              app_id,
+                              apps::LaunchContainer::kLaunchContainerTab,
+                              WindowOpenDisposition::CURRENT_TAB,
+                              apps::LaunchSource::kFromTest),
+                          base::DoNothing());
                     },
                     browser()->profile(), app_id))),
         WaitForWebContentsNavigation(section_id, target_app_url));
@@ -449,8 +434,10 @@ class PageSpecificSiteDataDialogWithRelatedWebAppsInteractiveUiTest
       ui::ElementIdentifier section_id) {
     return Steps(
         InstrumentTab(section_id),
-        LaunchBrowserForWebAppInTab(app_id, section_id),
-        WaitForEvent(kBrowserViewElementId, kCookieAccessedEvent),
+        InParallel(
+            RunSubsequence(
+                WaitForEvent(kBrowserViewElementId, kCookieAccessedEvent)),
+            RunSubsequence(LaunchBrowserForWebAppInTab(app_id, section_id))),
         PressButton(kLocationIconElementId),
         PressButton(PageInfoMainView::kCookieButtonElementId),
         PressButton(PageInfoCookiesContentView::kCookieDialogButton),
@@ -501,8 +488,7 @@ IN_PROC_BROWSER_TEST_F(
   auto app_id = web_app::test::InstallDummyWebApp(
       browser()->profile(), GetDummyAppName(), GetDummyAppUrl());
 
-  RunTestSequenceInContext(
-      context(),
+  RunTestSequence(
       LaunchBrowserForWebAppInTabAndOpenDialog(app_id, kWebContentsElementId),
       // Name the first row in the Related Apps section.
       InAnyContext(NameChildView(kPageSpecificSiteDataDialogRelatedAppsSection,
@@ -549,7 +535,8 @@ IN_PROC_BROWSER_TEST_F(
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kAppWindowId);
 
   RunTestSequenceInContext(
-      app_browser->window()->GetElementContext(), InstrumentTab(kAppWindowId),
+      BrowserElements::From(app_browser)->GetContext(),
+      InstrumentTab(kAppWindowId),
       // Open the ... menu, web app info, cookies & site data, etc.
       PressButton(kToolbarAppMenuButtonElementId),
       WithView(kToolbarAppMenuButtonElementId,
@@ -594,6 +581,13 @@ class PageSpecificSiteDataDialogIsolatedWebAppInteractiveUiTest
  protected:
   void SetUpFeatureList() override {
     feature_list_.InitAndEnableFeature(features::kIsolatedWebApps);
+
+    // Initialize `prewarm_feature_list_` after `feature_list_` as they need to
+    // be destroyed in the reverse order, and `prewarm_feature_list_` owned by
+    // this class will be destroyed before `feature_list_` owned by the base
+    // class.
+    prewarm_feature_list_ = std::make_unique<test::ScopedPrewarmFeatureList>(
+        test::ScopedPrewarmFeatureList::PrewarmState::kDisabled);
   }
 
   Browser* InstallAndLaunchIsolatedWebApp() {
@@ -644,6 +638,9 @@ class PageSpecificSiteDataDialogIsolatedWebAppInteractiveUiTest
   }
 
  private:
+  // TODO(https://crbug.com/423465927): Explore a better approach to make the
+  // existing tests run with the prewarm feature enabled.
+  std::unique_ptr<test::ScopedPrewarmFeatureList> prewarm_feature_list_;
   webapps::AppId app_id_;
   web_app::OsIntegrationTestOverrideImpl::BlockingRegistration
       override_registration_;
@@ -663,7 +660,7 @@ IN_PROC_BROWSER_TEST_F(
     MAYBE_AppNameIsDisplayedInsteadOfHostname) {
   Browser* iwa_browser = InstallAndLaunchIsolatedWebApp();
   RunTestSequenceInContext(
-      iwa_browser->window()->GetElementContext(),
+      BrowserElements::From(iwa_browser)->GetContext(),
       NavigateAndOpenDialog(iwa_browser,
                             kPageSpecificSiteDataDialogFirstPartySection),
       // Name the first row in the first-party section.
@@ -713,8 +710,7 @@ IN_PROC_BROWSER_TEST_F(
   privacy_sandbox::PrivacySandboxAttestations::GetInstance()
       ->SetAllPrivacySandboxAttestedForTesting(true);
 
-  RunTestSequenceInContext(
-      context(),
+  RunTestSequence(
       NavigateAndOpenDialog(kPageSpecificSiteDataDialogFirstPartySection),
       // Name the first row in the first-party section.
       InAnyContext(NameChildView(kPageSpecificSiteDataDialogFirstPartySection,

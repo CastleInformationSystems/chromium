@@ -23,8 +23,6 @@ export interface SettingsRoutes {
   AUTOFILL_AI: Route;
   BASIC: Route;
   CAPTIONS: Route;
-  CERTIFICATES: Route;
-  CHROME_CLEANUP: Route;
   CLEAR_BROWSER_DATA: Route;
   COMPARE: Route;
   COOKIES: Route;
@@ -35,7 +33,6 @@ export interface SettingsRoutes {
   GEMINI: Route;
   GLIC_SECTION: Route;
   HISTORY_SEARCH: Route;
-  INCOMPATIBLE_APPLICATIONS: Route;
   LANGUAGES: Route;
   MANAGE_PROFILE: Route;
   OFFER_WRITING_HELP: Route;
@@ -59,7 +56,6 @@ export interface SettingsRoutes {
   SEARCH_ENGINES: Route;
   SECURITY: Route;
   SECURITY_KEYS: Route;
-  SECURITY_KEYS_PHONES: Route;
   SITE_SETTINGS: Route;
   SITE_SETTINGS_ADS: Route;
   SITE_SETTINGS_ALL: Route;
@@ -83,6 +79,9 @@ export interface SettingsRoutes {
   SITE_SETTINGS_IMAGES: Route;
   SITE_SETTINGS_KEYBOARD_LOCK: Route;
   SITE_SETTINGS_LOCAL_FONTS: Route;
+  SITE_SETTINGS_LOCAL_NETWORK: Route;
+  SITE_SETTINGS_LOCAL_NETWORK_ACCESS: Route;
+  SITE_SETTINGS_LOOPBACK_NETWORK: Route;
   SITE_SETTINGS_MIXEDSCRIPT: Route;
   SITE_SETTINGS_JAVASCRIPT: Route;
   SITE_SETTINGS_JAVASCRIPT_OPTIMIZER: Route;
@@ -114,10 +113,15 @@ export interface SettingsRoutes {
   SYNC: Route;
   SYNC_ADVANCED: Route;
   SYSTEM: Route;
-  TRACKING_PROTECTION: Route;
   TRIGGERED_RESET_DIALOG: Route;
+  YOUR_SAVED_INFO: Route;
+  YOUR_SAVED_INFO_CONTACT_INFO: Route;
+  YOUR_SAVED_INFO_IDENTITY_DOCS: Route;
+  YOUR_SAVED_INFO_TRAVEL: Route;
 
-  // <if expr="not chromeos_ash">
+  // <if expr="not is_chromeos">
+  ACCOUNT: Route;
+  GOOGLE_SERVICES: Route;
   IMPORT_DATA: Route;
   SIGN_OUT: Route;
   // </if>

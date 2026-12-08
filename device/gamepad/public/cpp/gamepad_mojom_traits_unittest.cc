@@ -2,15 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "device/gamepad/public/cpp/gamepad_mojom_traits.h"
 
 #include <array>
 
+#include "base/compiler_specific.h"
 #include "base/test/task_environment.h"
 #include "device/gamepad/public/cpp/gamepad.h"
 #include "device/gamepad/public/mojom/gamepad.mojom.h"
@@ -32,20 +28,20 @@ Gamepad GetWebGamepadInstance(GamepadTestDataType type) {
   GamepadButton wgb(true, false, 1.0f);
 
   GamepadVector wgv;
-  memset(&wgv, 0, sizeof(GamepadVector));
+  UNSAFE_TODO(memset(&wgv, 0, sizeof(GamepadVector)));
   wgv.not_null = true;
   wgv.x = wgv.y = wgv.z = 1.0f;
 
   GamepadQuaternion wgq;
-  memset(&wgq, 0, sizeof(GamepadQuaternion));
+  UNSAFE_TODO(memset(&wgq, 0, sizeof(GamepadQuaternion)));
   wgq.not_null = true;
   wgq.x = wgq.y = wgq.z = wgq.w = 2.0f;
 
   GamepadPose wgp;
-  memset(&wgp, 0, sizeof(GamepadPose));
+  UNSAFE_TODO(memset(&wgp, 0, sizeof(GamepadPose)));
 
   GamepadTouch wgt;
-  memset(&wgt, 0, sizeof(GamepadTouch));
+  UNSAFE_TODO(memset(&wgt, 0, sizeof(GamepadTouch)));
 
   if (type == GamepadPose_Null) {
     wgp.not_null = false;
@@ -86,7 +82,7 @@ Gamepad GetWebGamepadInstance(GamepadTestDataType type) {
   constexpr size_t kTestIdStringLength = std::size(kTestIdString);
 
   Gamepad send;
-  memset(&send, 0, sizeof(Gamepad));
+  UNSAFE_TODO(memset(&send, 0, sizeof(Gamepad)));
 
   send.connected = true;
   for (size_t i = 0; i < kTestIdStringLength; i++) {

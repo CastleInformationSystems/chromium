@@ -5,9 +5,7 @@
 #include "chrome/browser/ui/views/autofill/autofill_bubble_utils.h"
 
 #include <memory>
-#include <utility>
 
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -18,11 +16,13 @@
 #include "ui/views/controls/highlight_path_generator.h"
 
 namespace autofill {
+
 namespace {
 
 constexpr int kIconSize = 16;
 
-}
+}  // namespace
+
 std::unique_ptr<views::ImageButton> CreateEditButton(
     views::Button::PressedCallback callback) {
   std::unique_ptr<views::ImageButton> button =
@@ -35,4 +35,5 @@ std::unique_ptr<views::ImageButton> CreateEditButton(
   InstallCircleHighlightPathGenerator(button.get());
   return button;
 }
+
 }  // namespace autofill

@@ -10,6 +10,7 @@ class Value;
 }
 
 namespace sync_pb {
+class AccountSettingSpecifics;
 class AppListSpecifics;
 class AppSettingSpecifics;
 class AppSpecifics;
@@ -17,6 +18,7 @@ class ArcPackageSpecifics;
 class AutofillProfileSpecifics;
 class AutofillSpecifics;
 class AutofillOfferSpecifics;
+class AutofillValuableMetadataSpecifics;
 class AutofillWalletCredentialSpecifics;
 class AutofillWalletSpecifics;
 class AutofillWalletUsageSpecifics;
@@ -31,6 +33,7 @@ class CookieSpecifics;
 class CrossUserSharingPublicKey;
 class DebugEventInfo;
 class DebugInfo;
+class DesktopToMobilePromoMessage;
 class DeviceDetails;
 class DeviceInfoSpecifics;
 class DictionarySpecifics;
@@ -40,6 +43,7 @@ class EntitySpecifics;
 class EwalletDetails;
 class ExtensionSettingSpecifics;
 class ExtensionSpecifics;
+class GeminiThreadSpecifics;
 class HistoryDeleteDirectiveSpecifics;
 class HistorySpecifics;
 class IncomingPasswordSharingInvitationSpecifics;
@@ -63,6 +67,7 @@ class PrinterSpecifics;
 class PrintersAuthorizationServerSpecifics;
 class PriorityPreferenceSpecifics;
 class ProductComparisonSpecifics;
+class PushNotificationMessage;
 class ReadingListSpecifics;
 class SavedTabGroupSpecifics;
 class SearchEngineSpecifics;
@@ -77,6 +82,7 @@ class SharingMessageSpecifics;
 class SyncCycleCompletedEventInfo;
 class SyncEntity;
 class TabNavigation;
+class ThemeIosSpecifics;
 class ThemeSpecifics;
 class TimeRangeDirective;
 class TypedUrlSpecifics;
@@ -104,6 +110,9 @@ class WorkspaceDeskSpecifics;
 
 namespace syncer {
 
+base::Value AccountSettingSpecificsToValue(
+    const sync_pb::AccountSettingSpecifics& proto);
+
 base::Value AppListSpecificsToValue(const sync_pb::AppListSpecifics& proto);
 
 base::Value AppSettingSpecificsToValue(
@@ -122,6 +131,9 @@ base::Value AutofillProfileSpecificsToValue(
 
 base::Value AutofillSpecificsToValue(
     const sync_pb::AutofillSpecifics& autofill_specifics);
+
+base::Value AccountValuableMetadataSpecificsToValue(
+    const sync_pb::AutofillValuableMetadataSpecifics& proto);
 
 base::Value AutofillWalletCredentialSpecificsToValue(
     const sync_pb::AutofillWalletCredentialSpecifics&
@@ -154,6 +166,10 @@ base::Value DebugEventInfoToValue(const sync_pb::DebugEventInfo& proto);
 
 base::Value DebugInfoToValue(const sync_pb::DebugInfo& proto);
 
+base::Value DesktopToMobilePromoMessageToValue(
+    const sync_pb::DesktopToMobilePromoMessage&
+        desktop_to_mobile_promo_message);
+
 base::Value DeviceDetailsToValue(const sync_pb::DeviceDetails& device_details);
 
 base::Value DeviceInfoSpecificsToValue(
@@ -176,6 +192,9 @@ base::Value ExtensionSettingSpecificsToValue(
 
 base::Value ExtensionSpecificsToValue(
     const sync_pb::ExtensionSpecifics& extension_specifics);
+
+base::Value GeminiThreadSpecificsToValue(
+    const sync_pb::GeminiThreadSpecifics& gemini_specifics);
 
 base::Value HistoryDeleteDirectiveSpecificsToValue(
     const sync_pb::HistoryDeleteDirectiveSpecifics&
@@ -248,6 +267,9 @@ base::Value PriorityPreferenceSpecificsToValue(
 base::Value ProductComparisonSpecificsToValue(
     const sync_pb::ProductComparisonSpecifics& product_comparison_specifics);
 
+base::Value PushNotificationMessageToValue(
+    const sync_pb::PushNotificationMessage& push_notification_message);
+
 base::Value CrossUserSharingPublicKeyToValue(
     const sync_pb::CrossUserSharingPublicKey& proto);
 
@@ -285,6 +307,9 @@ base::Value SyncCycleCompletedEventInfoToValue(
     const sync_pb::SyncCycleCompletedEventInfo& proto);
 
 base::Value TabNavigationToValue(const sync_pb::TabNavigation& tab_navigation);
+
+base::Value ThemeIosSpecificsToValue(
+    const sync_pb::ThemeIosSpecifics& theme_ios_specifics);
 
 base::Value ThemeSpecificsToValue(
     const sync_pb::ThemeSpecifics& theme_specifics);

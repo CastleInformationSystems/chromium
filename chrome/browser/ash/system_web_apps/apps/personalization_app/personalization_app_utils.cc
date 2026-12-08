@@ -5,12 +5,16 @@
 #include "chrome/browser/ash/system_web_apps/apps/personalization_app/personalization_app_utils.h"
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
+#include "ash/constants/generative_ai_country_restrictions.h"
 #include "ash/webui/personalization_app/personalization_app_ui.h"
 #include "base/base64.h"
+#include "base/containers/fixed_flat_set.h"
 #include "base/logging.h"
 #include "base/strings/strcat.h"
 #include "chrome/browser/ash/login/demo_mode/demo_session.h"
@@ -27,12 +31,14 @@
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
 #include "components/account_id/account_id.h"
 #include "components/language/core/common/locale_util.h"
 #include "components/manta/manta_service.h"
 #include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
 #include "components/user_manager/user_type.h"
+#include "components/variations/service/variations_service.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "url/gurl.h"
 
@@ -49,6 +55,22 @@ bool CanAccessMantaFeaturesWithoutMinorRestrictions(Profile* profile) {
           manta::FeatureSupportStatus::kSupported;
   return canAccessMantaFeaturesWithoutMinorRestrictions;
 }
+
+constexpr auto kSeaPenTextInputSupportedLanguages =
+    base::MakeFixedFlatSet<std::string_view>({"en", "fr", "de", "ja", "es",
+                                              "nl", "it", "sv", "nb", "da",
+                                              "fi", "pt"});
+
+// Returns country code in the format of lowercase ISO 3166-1 alpha-2.
+// Example: us, br, in.
+std::optional<std::string> GetCountryCode() {
+  if (g_browser_process == nullptr ||
+      g_browser_process->variations_service() == nullptr) {
+    return std::nullopt;
+  }
+  return g_browser_process->variations_service()->GetLatestCountry();
+}
+
 }  // namespace
 
 std::unique_ptr<content::WebUIController> CreatePersonalizationAppUI(
@@ -100,9 +122,10 @@ bool CanSeeWallpaperOrPersonalizationApp(const Profile* profile) {
     return false;
   }
   switch (user->GetType()) {
-    case user_manager::UserType::kKioskApp:
-    case user_manager::UserType::kWebKioskApp:
+    case user_manager::UserType::kKioskChromeApp:
+    case user_manager::UserType::kKioskWebApp:
     case user_manager::UserType::kKioskIWA:
+    case user_manager::UserType::kKioskArcvmApp:
       return false;
     case user_manager::UserType::kRegular:
     case user_manager::UserType::kChild:
@@ -114,14 +137,27 @@ bool CanSeeWallpaperOrPersonalizationApp(const Profile* profile) {
   }
 }
 
-bool IsSystemInEnglishLanguage() {
-  return g_browser_process != nullptr &&
-         language::ExtractBaseLanguage(
-             g_browser_process->GetApplicationLocale()) == "en";
+bool IsSystemInSupportedLanguage() {
+  if (!g_browser_process) {
+    LOG(WARNING) << __func__ << " no browser process";
+    return false;
+  }
+  const std::string_view language =
+      language::ExtractBaseLanguage(g_browser_process->GetApplicationLocale());
+  if (ash::features::IsSeaPenTextInputTranslationEnabled()) {
+    return kSeaPenTextInputSupportedLanguages.contains(language);
+  }
+  return language == "en";
 }
 
 bool IsEligibleForSeaPen(Profile* profile) {
   if (!IsAllowedToInstallSeaPen(profile)) {
+    return false;
+  }
+
+  std::optional<std::string> country_code = GetCountryCode();
+  if (!country_code.has_value() ||
+      !ash::IsGenerativeAiAllowedForCountry(country_code.value())) {
     return false;
   }
 
@@ -145,7 +181,7 @@ bool IsAllowedToInstallSeaPen(Profile* profile) {
   }
 
   if (features::IsSeaPenDemoModeEnabled() &&
-      DemoSession::IsDeviceInDemoMode()) {
+      ash::demo_mode::IsDeviceInDemoMode()) {
     DVLOG(1) << __func__ << " demo mode";
     const auto* user = GetUser(profile);
     return DemoSession::Get() && user &&
@@ -159,9 +195,10 @@ bool IsAllowedToInstallSeaPen(Profile* profile) {
   }
   DVLOG(1) << __func__ << " user_type=" << user->GetType();
   switch (user->GetType()) {
-    case user_manager::UserType::kKioskApp:
-    case user_manager::UserType::kWebKioskApp:
+    case user_manager::UserType::kKioskChromeApp:
+    case user_manager::UserType::kKioskWebApp:
     case user_manager::UserType::kKioskIWA:
+    case user_manager::UserType::kKioskArcvmApp:
     case user_manager::UserType::kChild:
     // Demo mode retail devices are type kPublicAccount and may have been
     // handled earlier in this function. But not all kPublicAccount users are in
@@ -217,9 +254,9 @@ bool IsEligibleForSeaPenTextInput(Profile* profile) {
     DVLOG(1) << __func__ << " SeaPenTextInput disabled";
     return false;
   }
-  if (!IsSystemInEnglishLanguage()) {
-    // The feature only supports English users.
-    DVLOG(1) << __func__ << " system not in English language";
+  if (!IsSystemInSupportedLanguage()) {
+    // The feature only supports a limited number of languages.
+    DVLOG(1) << __func__ << " system not in supported language";
     return false;
   }
   return IsEligibleForSeaPen(profile) &&

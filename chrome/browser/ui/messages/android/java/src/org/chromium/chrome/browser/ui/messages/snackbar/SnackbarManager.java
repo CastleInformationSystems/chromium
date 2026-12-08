@@ -4,6 +4,9 @@
 
 package org.chromium.chrome.browser.ui.messages.snackbar;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.app.Activity;
 import android.os.Handler;
 import android.util.Pair;
@@ -11,27 +14,32 @@ import android.view.View;
 import android.view.View.OnClickListener;
 import android.view.ViewGroup;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
+import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.ActivityState;
 import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ApplicationStatus.ActivityStateListener;
-import org.chromium.base.ObserverList;
-import org.chromium.base.UnownedUserData;
+import org.chromium.base.ResettersForTesting;
 import org.chromium.base.metrics.RecordHistogram;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.components.browser_ui.edge_to_edge.EdgeToEdgeSupplier;
-import org.chromium.ui.InsetObserver;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.ui.accessibility.AccessibilityState;
-import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.insets.InsetObserver;
+import org.chromium.ui.modaldialog.ModalDialogManager;
+import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogManagerObserver;
 import org.chromium.ui.util.TokenHolder;
 
-import java.util.Stack;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.util.ArrayDeque;
+import java.util.Deque;
 
 /**
  * Manager for the snackbar showing at the bottom of activity. There should be only one
@@ -42,13 +50,37 @@ import java.util.Stack;
  * Otherwise if no action is taken by user during {@link #DEFAULT_SNACKBAR_DURATION_MS}
  * milliseconds, it will call {@link SnackbarController#onDismissNoAction(Object)}. Note, snackbars
  * of {@link Snackbar#TYPE_PERSISTENT} do not get automatically dismissed after a timeout.
+ *
+ * <p>If a modal dialog is shown, any snackbars that are already showing or that begin to show will
+ * wait until all modal dialogs are dismissed and then will begin their timeout countdowns.
  */
+@NullMarked
 public class SnackbarManager
         implements OnClickListener,
                 ActivityStateListener,
-                UnownedUserData,
                 InsetObserver.WindowInsetObserver,
-                SnackbarStateProvider {
+                ModalDialogManagerObserver {
+    @IntDef({
+        DismissalReason.UNKNOWN,
+        DismissalReason.ACTION_BUTTON,
+        DismissalReason.TIMEOUT,
+        DismissalReason.SWIPE,
+        DismissalReason.DISMISSED_BY_CALLER,
+        DismissalReason.REPLACED_BY_ACTION_SNACKBAR,
+        DismissalReason.OTHERS
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface DismissalReason {
+        int UNKNOWN = 0;
+        int ACTION_BUTTON = 1;
+        int TIMEOUT = 2;
+        int SWIPE = 3;
+        int DISMISSED_BY_CALLER = 4;
+        int REPLACED_BY_ACTION_SNACKBAR = 5;
+        int OTHERS = 6;
+        int NUM_ENTRIES = 7;
+    }
+
     /** Interface that shows the ability to provide a snackbar manager. */
     public interface SnackbarManageable {
         /**
@@ -64,15 +96,19 @@ public class SnackbarManager
     public interface SnackbarController {
         /**
          * Called when the user clicks the action button on the snackbar.
-         * @param actionData Data object passed when showing this specific snackbar.
+         *
+         * @param actionData Data object passed when showing this specific snackbar. Will be null if
+         *     action data was not set on the snackbar.
          */
-        default void onAction(Object actionData) {}
+        default void onAction(@Nullable Object actionData) {}
 
         /**
          * Called when the snackbar is dismissed by timeout or UI environment change.
-         * @param actionData Data object associated with the dismissed snackbar entry.
+         *
+         * @param actionData Data object associated with the dismissed snackbar entry. Will be null
+         *     if action data was not set on the snackbar.
          */
-        default void onDismissNoAction(Object actionData) {}
+        default void onDismissNoAction(@Nullable Object actionData) {}
     }
 
     public static final int DEFAULT_SNACKBAR_DURATION_MS = 3000;
@@ -87,8 +123,8 @@ public class SnackbarManager
     private static int sTypeActionSnackbarDurationsMs = DEFAULT_TYPE_ACTION_SNACKBAR_DURATION_MS;
 
     private final Activity mActivity;
-    private final @NonNull WindowAndroid mWindowAndroid;
-    private final @NonNull Handler mUiThreadHandler;
+    private final @Nullable WindowAndroid mWindowAndroid;
+    private final Handler mUiThreadHandler;
     private final Runnable mHideRunnable =
             new Runnable() {
                 @Override
@@ -97,18 +133,19 @@ public class SnackbarManager
                     updateView();
                 }
             };
-    private final ObservableSupplierImpl<Boolean> mIsShowingSupplier =
-            new ObservableSupplierImpl<>();
-    private final @NonNull ViewGroup mOriginalParentView;
-    private final Stack<Pair<Integer, ViewGroup>> mParentViewOverrideStack = new Stack<>();
-    protected final ObserverList<SnackbarStateProvider.Observer> mObservers = new ObserverList<>();
+    private final SettableNonNullObservableSupplier<Boolean> mIsShowingSupplier;
+    private final ViewGroup mOriginalParentView;
+    private final Deque<Pair<Integer, ViewGroup>> mParentViewOverrideStack = new ArrayDeque<>();
     private final TokenHolder mTokenHolder = new TokenHolder(this::onTokenHolderChanged);
+    private final SnackbarCollection mSnackbars = new SnackbarCollection();
 
-    private SnackbarView mView;
-    private SnackbarCollection mSnackbars = new SnackbarCollection();
+    private final @Nullable MonotonicObservableSupplier<EdgeToEdgeController>
+            mEdgeToEdgeControllerSupplier;
+    private final @Nullable ModalDialogManager mModalDialogManager;
+    private @Nullable SnackbarView mView;
     private boolean mActivityInForeground;
     private boolean mIsDisabledForTesting;
-    private @Nullable EdgeToEdgeSupplier mEdgeToEdgeSupplier;
+    private boolean mIsModalDialogShowing;
 
     /**
      * Constructs a SnackbarManager to show snackbars in the given window.
@@ -118,10 +155,52 @@ public class SnackbarManager
      * @param windowAndroid The WindowAndroid used for starting animation. If it is null,
      *     Animator#start is called instead.
      */
+    // TODO: Clean up this ctor.
+    @Deprecated
     public SnackbarManager(
-            @NonNull Activity activity,
-            @NonNull ViewGroup snackbarParentView,
+            Activity activity,
+            ViewGroup snackbarParentView,
             @Nullable WindowAndroid windowAndroid) {
+        this(activity, snackbarParentView, windowAndroid, null, null);
+    }
+
+    /**
+     * Constructs a SnackbarManager to show snackbars in the given window.
+     *
+     * @param activity The embedding activity.
+     * @param snackbarParentView The ViewGroup used to display this snackbar.
+     * @param windowAndroid The WindowAndroid used for starting animation. If it is null,
+     *     Animator#start is called instead.
+     * @param edgeToEdgeControllerSupplier The supplier publishes the changes of the edge-to-edge
+     *     state and the expected bottom paddings when edge-to-edge is on.
+     */
+    public SnackbarManager(
+            Activity activity,
+            ViewGroup snackbarParentView,
+            @Nullable WindowAndroid windowAndroid,
+            @Nullable MonotonicObservableSupplier<EdgeToEdgeController>
+                    edgeToEdgeControllerSupplier) {
+        this(activity, snackbarParentView, windowAndroid, edgeToEdgeControllerSupplier, null);
+    }
+
+    /**
+     * Constructs a SnackbarManager to show snackbars in the given window.
+     *
+     * @param activity The embedding activity.
+     * @param snackbarParentView The ViewGroup used to display this snackbar.
+     * @param windowAndroid The WindowAndroid used for starting animation. If it is null,
+     *     Animator#start is called instead.
+     * @param edgeToEdgeControllerSupplier The supplier publishes the changes of the edge-to-edge
+     *     state and the expected bottom paddings when edge-to-edge is on.
+     * @param modalDialogManager The ModalDialogManager to observe for dialog visibility.
+     */
+    public SnackbarManager(
+            Activity activity,
+            ViewGroup snackbarParentView,
+            @Nullable WindowAndroid windowAndroid,
+            @Nullable MonotonicObservableSupplier<EdgeToEdgeController>
+                    edgeToEdgeControllerSupplier,
+            @Nullable ModalDialogManager modalDialogManager) {
         mActivity = activity;
         mUiThreadHandler = new Handler();
         mOriginalParentView = snackbarParentView;
@@ -132,8 +211,13 @@ public class SnackbarManager
                 || ApplicationStatus.getStateForActivity(mActivity) == ActivityState.RESUMED) {
             onStart();
         }
-
-        mIsShowingSupplier.set(isShowing());
+        mIsShowingSupplier = ObservableSuppliers.createNonNull(isShowing());
+        mEdgeToEdgeControllerSupplier = edgeToEdgeControllerSupplier;
+        mModalDialogManager = modalDialogManager;
+        if (mModalDialogManager != null) {
+            mModalDialogManager.addObserver(this);
+            mIsModalDialogShowing = mModalDialogManager.isShowing();
+        }
     }
 
     @Override
@@ -172,7 +256,23 @@ public class SnackbarManager
 
         mSnackbars.add(snackbar);
         updateView();
+        assumeNonNull(mView);
         mView.updateAccessibilityPaneTitle();
+    }
+
+    /** Dismisses the currently showing snackbar after user swipe. */
+    void dismissCurrentSnackbarDueToSwipe() {
+        if (mSnackbars.isEmpty()) return;
+        mSnackbars.removeCurrentDueToSwipe();
+        updateView();
+    }
+
+    /** Dismisses the currently showing snackbar. */
+    void dismissCurrentSnackbar() {
+        if (mSnackbars.isEmpty()) return;
+        SnackbarController currentSnackbarController = mSnackbars.getCurrent().getController();
+        assertNonNull(currentSnackbarController);
+        dismissSnackbars(currentSnackbarController);
     }
 
     /** Dismisses all snackbars. */
@@ -208,11 +308,35 @@ public class SnackbarManager
         }
     }
 
+    /** Resets the timeout to hide the snackbar. */
+    public void resetSnackbarTimeout() {
+        mUiThreadHandler.removeCallbacks(mHideRunnable);
+        Snackbar currentSnackbar = mSnackbars.getCurrent();
+        if (currentSnackbar != null
+                && !currentSnackbar.isTypePersistent()
+                && !mIsModalDialogShowing) {
+            int durationMs = getDuration(currentSnackbar);
+            mUiThreadHandler.postDelayed(mHideRunnable, durationMs);
+        }
+    }
+
     /** Handles click event for action button at end of snackbar. */
     @Override
     public void onClick(View v) {
         mSnackbars.removeCurrentDueToAction();
         updateView();
+    }
+
+    @Override
+    public void onDialogShown(View dialogView) {
+        mIsModalDialogShowing = true;
+        mUiThreadHandler.removeCallbacks(mHideRunnable);
+    }
+
+    @Override
+    public void onLastDialogDismissed() {
+        mIsModalDialogShowing = false;
+        resetSnackbarTimeout();
     }
 
     /**
@@ -223,7 +347,7 @@ public class SnackbarManager
     public void onAddInfoBar() {
         // Bring Snackbars to the foreground so that it's not blocked by infobars.
         if (isShowing()) {
-            mView.bringToFront();
+            assumeNonNull(mView).bringToFront();
         }
     }
 
@@ -234,10 +358,10 @@ public class SnackbarManager
      * @param parentView The new parent for snackbars, must be non-null.
      * @return A token to be used when calling a corresponding pop.
      */
-    public int pushParentViewToOverrideStack(@NonNull ViewGroup parentView) {
+    public int pushParentViewToOverrideStack(ViewGroup parentView) {
         assert parentView != null;
         int overrideToken = mTokenHolder.acquireToken();
-        mParentViewOverrideStack.push(new Pair<Integer, ViewGroup>(overrideToken, parentView));
+        mParentViewOverrideStack.addFirst(new Pair<>(overrideToken, parentView));
         overrideParent(parentView);
         return overrideToken;
     }
@@ -253,19 +377,19 @@ public class SnackbarManager
      */
     public void popParentViewFromOverrideStack(int token) {
         assert token != TokenHolder.INVALID_TOKEN;
-        Pair<Integer, ViewGroup> parentViewPair = mParentViewOverrideStack.pop();
+        Pair<Integer, ViewGroup> parentViewPair = mParentViewOverrideStack.removeFirst();
         assert parentViewPair.first.equals(token);
         mTokenHolder.releaseToken(token);
         overrideParent(
-                mParentViewOverrideStack.empty()
+                mParentViewOverrideStack.isEmpty()
                         ? mOriginalParentView
-                        : mParentViewOverrideStack.peek().second);
+                        : mParentViewOverrideStack.peekFirst().second);
     }
 
     /**
      * @return Supplier of whether the snackbar is showing
      */
-    public ObservableSupplier<Boolean> isShowingSupplier() {
+    public NonNullObservableSupplier<Boolean> isShowingSupplier() {
         return mIsShowingSupplier;
     }
 
@@ -274,14 +398,6 @@ public class SnackbarManager
      */
     public boolean isShowing() {
         return mView != null && mView.isShowing();
-    }
-
-    /**
-     * @param supplier The supplier publishes the changes of the edge-to-edge state and the expected
-     *     bottom paddings when edge-to-edge is on.
-     */
-    public void setEdgeToEdgeSupplier(@Nullable EdgeToEdgeSupplier supplier) {
-        mEdgeToEdgeSupplier = supplier;
     }
 
     /**
@@ -321,15 +437,16 @@ public class SnackbarManager
                                 currentSnackbar,
                                 mOriginalParentView,
                                 mWindowAndroid,
-                                mEdgeToEdgeSupplier,
-                                isTablet());
+                                mEdgeToEdgeControllerSupplier != null
+                                        ? mEdgeToEdgeControllerSupplier.get()
+                                        : null);
                 mView.show();
 
                 // If there is a temporary parent set, reparent accordingly. We override here
                 // instead of instantiating the new SnackbarView with the temporary parent, so
                 // that overriding with <code>null</code> will reparent to mSnackbarParentView.
-                if (!mParentViewOverrideStack.empty()) {
-                    mView.overrideParent(mParentViewOverrideStack.peek().second);
+                if (!mParentViewOverrideStack.isEmpty()) {
+                    mView.overrideParent(mParentViewOverrideStack.peekFirst().second);
                 }
             } else {
                 viewChanged = mView.update(currentSnackbar);
@@ -337,7 +454,7 @@ public class SnackbarManager
 
             if (viewChanged) {
                 mUiThreadHandler.removeCallbacks(mHideRunnable);
-                if (!currentSnackbar.isTypePersistent()) {
+                if (!currentSnackbar.isTypePersistent() && !mIsModalDialogShowing) {
                     int durationMs = getDuration(currentSnackbar);
                     mUiThreadHandler.postDelayed(mHideRunnable, durationMs);
                 }
@@ -345,41 +462,11 @@ public class SnackbarManager
             }
         }
 
-        for (Observer observer : mObservers) {
-            if (isShowing()) {
-                observer.onSnackbarStateChanged(true, mView.getBackgroundColor());
-            } else {
-                observer.onSnackbarStateChanged(false, null);
-            }
-        }
         mIsShowingSupplier.set(isShowing());
-    }
-
-    private boolean isTablet() {
-        return DeviceFormFactor.isNonMultiDisplayContextOnTablet(mActivity);
     }
 
     private void onTokenHolderChanged() {
         // Intentional no-op.
-    }
-
-    // ============================================================================================
-    // SnackbarStateProvider
-    // ============================================================================================
-
-    @Override
-    public void addObserver(Observer observer) {
-        mObservers.addObserver(observer);
-    }
-
-    @Override
-    public void removeObserver(Observer observer) {
-        mObservers.removeObserver(observer);
-    }
-
-    @Override
-    public boolean isFullWidth() {
-        return !isTablet();
     }
 
     // ============================================================================================
@@ -416,6 +503,7 @@ public class SnackbarManager
         sSnackbarDurationMs = durationMs;
         sAccessibilitySnackbarDurationMs = durationMs;
         sTypeActionSnackbarDurationsMs = durationMs;
+        ResettersForTesting.register(SnackbarManager::resetDurationForTesting);
     }
 
     /** Clears any overrides set for testing. */
@@ -444,22 +532,8 @@ public class SnackbarManager
         return mSnackbars.getCurrent();
     }
 
-    /**
-     * @return The currently showing snackbar view. For testing only.
-     */
-    public SnackbarView getCurrentSnackbarViewForTesting() {
+    /** Returns the currently showing snackbar view. For testing only. */
+    public @Nullable SnackbarView getCurrentSnackbarViewForTesting() {
         return mView;
-    }
-
-    // ============================================================================================
-    // Flags
-    // ============================================================================================
-
-    /**
-     * Whether floating snackbar is enabled. When enabled, the snackbar will float on top of the web
-     * content.
-     */
-    public static boolean isFloatingSnackbarEnabled() {
-        return ChromeFeatureList.sFloatingSnackbar.isEnabled();
     }
 }

@@ -4,12 +4,13 @@
 
 module blink.mojom;
 
+import "services/on_device_model/public/mojom/download_observer.mojom";
 import "third_party/blink/public/mojom/ai/ai_common.mojom";
 import "third_party/blink/public/mojom/ai/ai_language_model.mojom";
+import "third_party/blink/public/mojom/ai/ai_proofreader.mojom";
 import "third_party/blink/public/mojom/ai/ai_rewriter.mojom";
 import "third_party/blink/public/mojom/ai/ai_summarizer.mojom";
 import "third_party/blink/public/mojom/ai/ai_writer.mojom";
-import "third_party/blink/public/mojom/ai/model_download_progress_observer.mojom";
 
 // LINT.IfChange(ModelAvailabilityCheckResult)
 enum ModelAvailabilityCheckResult {
@@ -66,6 +67,11 @@ enum ModelAvailabilityCheckResult {
   kUnavailableInsufficientDiskSpace = 18,
   // The on-device translation is not available for the given pair of languages.
   kUnavailableTranslationNotEligible = 19,
+  // The on-device model is not available because the enterprise policy
+  // disables the feature.
+  kUnavailableEnterprisePolicyDisabled = 20,
+  // The model cannot be created because the preference is not supported.
+  kUnavailableUnsupportedPerformancePreference = 21,
 
   // Append new line here
 };
@@ -78,7 +84,8 @@ interface AIManagerCreateWriterClient {
   OnResult(pending_remote<blink.mojom.AIWriter> writer);
 
   // Called when the manager cannot create an AIWriter.
-  OnError(AIManagerCreateClientError error);
+  // `quota_error_info` may provide additional info for kInitialInputTooLarge.
+  OnError(AIManagerCreateClientError error, QuotaErrorInfo? quota_error_info);
 };
 
 // The client interface that receives an AIRewriter from an AIManager.
@@ -88,7 +95,8 @@ interface AIManagerCreateRewriterClient {
   OnResult(pending_remote<blink.mojom.AIRewriter> rewriter);
 
   // Called when the manager cannot create an AIRewriter.
-  OnError(AIManagerCreateClientError error);
+  // `quota_error_info` may provide additional info for kInitialInputTooLarge.
+  OnError(AIManagerCreateClientError error, QuotaErrorInfo? quota_error_info);
 };
 
 // The client interface that receives an AISummarizer from an AIManager.
@@ -98,21 +106,28 @@ interface AIManagerCreateSummarizerClient {
   OnResult(pending_remote<blink.mojom.AISummarizer> summarizer);
 
   // Called when the manager cannot create an AISummarizer.
-  OnError(AIManagerCreateClientError error);
+  // `quota_error_info` may provide additional info for kInitialInputTooLarge.
+  OnError(AIManagerCreateClientError error, QuotaErrorInfo? quota_error_info);
+};
+
+// The client interface that receives an AIProofreader from an AIManager.
+interface AIManagerCreateProofreaderClient {
+  // Called with a created proofreader's mojo interface as a result for the
+  // CreateProofreader() method of the AIManager.
+  OnResult(pending_remote<blink.mojom.AIProofreader> proofreader);
+
+  // Called when the manager cannot create an AIProofreader.
+  // `quota_error_info` may provide additional info for kInitialInputTooLarge.
+  OnError(AIManagerCreateClientError error, QuotaErrorInfo? quota_error_info);
 };
 
 // The manager that could create a new session for the model.
 interface AIManager {
   // Returns language model availability info from the underlying service.
-  CanCreateLanguageModel(
-    array<AILanguageCode>? expected_input_languages
-  ) => (ModelAvailabilityCheckResult result);
-  // Creates a new language model.
-  // Note that this could return nullptr even if the previous
-  // `CanCreateLanguageModel()` returns `kReadily`, because some errors can only
-  // occur when we actually create the language model.
-  // See the explainer (https://github.com/explainers-by-googlers/prompt-api)
-  // for more information about the meaning of each parameter.
+  CanCreateLanguageModel(AILanguageModelCreateOptions options) =>
+      (ModelAvailabilityCheckResult result);
+  // Creates a language model, passing the result or error to the client.
+  // Creation will be aborted if the client is disconnected.
   CreateLanguageModel(
     pending_remote<AIManagerCreateLanguageModelClient> client,
     AILanguageModelCreateOptions options
@@ -123,7 +138,8 @@ interface AIManager {
   // `capabilities()` is removed.
   CanCreateSummarizer(AISummarizerCreateOptions? options) =>
     (ModelAvailabilityCheckResult result);
-  // Creates a summarizer.
+  // Creates a summarizer, passing the result or error to the client.
+  // Creation will be aborted if the client is disconnected.
   CreateSummarizer(
     pending_remote<AIManagerCreateSummarizerClient> client,
     AISummarizerCreateOptions options);
@@ -134,8 +150,8 @@ interface AIManager {
   // Returns writer model availability info from the underlying service.
   CanCreateWriter(AIWriterCreateOptions options) =>
       (ModelAvailabilityCheckResult result);
-  // Creates a new AIWriter, and returns it through the passed client. When
-  // the passed client is disconnected, the creation process will be aborted.
+  // Creates a new writer, passing the result or error to the client.
+  // Creation will be aborted if the client is disconnected.
   // `shared_context` in `options` is a string that is set in the
   // AIWriterCreateOptions when the JS API `ai.writer.create()` is called.
   CreateWriter(pending_remote<AIManagerCreateWriterClient> client,
@@ -143,16 +159,24 @@ interface AIManager {
   // Returns rewriter model availability info from the underlying service.
   CanCreateRewriter(AIRewriterCreateOptions options) =>
       (ModelAvailabilityCheckResult result);
-  // Creates a new AIRewriter, and returns it through the passed client.
-  // When the passed client is disconnected, the creation process will be
-  // aborted.
+  // Creates a new rewriter, passing the result or error to the client.
+  // Creation will be aborted if the client is disconnected.
   // `shared_context`, `tone` and `length` in `options` are set in the
   // AIRewriterCreateOptions when the JS API `ai.rewriter.create()` is called.
   CreateRewriter(pending_remote<AIManagerCreateRewriterClient> client,
                  AIRewriterCreateOptions options);
+  // Returns proofreader model availability info from the underlying service.
+  CanCreateProofreader(AIProofreaderCreateOptions options) =>
+      (ModelAvailabilityCheckResult result);
+  // Creates a new proofreader, passing the result or error to the client.
+  // Creation will be aborted if the client is disconnected.
+  CreateProofreader(pending_remote<AIManagerCreateProofreaderClient> client,
+                    AIProofreaderCreateOptions options);
   // Registers the observer that will be notified when the on device model
-  // download progress is updated.
+  // download progress is updated. The registration of the observer won't
+  // trigger the model download and the completion of the model download
+  // won't remove the observer or close the connection.
   AddModelDownloadProgressObserver(
-    pending_remote<ModelDownloadProgressObserver> observer_remote
+    pending_remote<on_device_model.mojom.DownloadObserver> observer_remote
   );
 };

@@ -4,16 +4,19 @@
 
 #include "components/signin/internal/identity_manager/profile_oauth2_token_service_delegate_android.h"
 
+#include <algorithm>
+
 #include "base/android/jni_android.h"
 #include "base/android/jni_array.h"
 #include "base/android/jni_string.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/not_fatal_until.h"
+#include "base/notreached.h"
 #include "components/signin/public/base/account_consistency_method.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_info.h"
@@ -27,7 +30,6 @@
 using base::android::AttachCurrentThread;
 using base::android::ConvertJavaStringToUTF8;
 using base::android::ConvertUTF8ToJavaString;
-using base::android::JavaParamRef;
 using base::android::JavaRef;
 using base::android::ScopedJavaLocalRef;
 
@@ -50,7 +52,7 @@ class AndroidAccessTokenFetcher : public OAuth2AccessTokenFetcher {
   AndroidAccessTokenFetcher(
       ProfileOAuth2TokenServiceDelegateAndroid* oauth2_token_service_delegate,
       OAuth2AccessTokenConsumer* consumer,
-      const std::string& account_id);
+      const CoreAccountInfo& account_info);
 
   AndroidAccessTokenFetcher(const AndroidAccessTokenFetcher&) = delete;
   AndroidAccessTokenFetcher& operator=(const AndroidAccessTokenFetcher&) =
@@ -74,7 +76,7 @@ class AndroidAccessTokenFetcher : public OAuth2AccessTokenFetcher {
 
   raw_ptr<ProfileOAuth2TokenServiceDelegateAndroid>
       oauth2_token_service_delegate_;
-  std::string account_id_;
+  CoreAccountInfo account_info_;
   bool request_was_cancelled_;
   base::WeakPtrFactory<AndroidAccessTokenFetcher> weak_factory_;
 };
@@ -82,10 +84,10 @@ class AndroidAccessTokenFetcher : public OAuth2AccessTokenFetcher {
 AndroidAccessTokenFetcher::AndroidAccessTokenFetcher(
     ProfileOAuth2TokenServiceDelegateAndroid* oauth2_token_service_delegate,
     OAuth2AccessTokenConsumer* consumer,
-    const std::string& account_id)
+    const CoreAccountInfo& account_info)
     : OAuth2AccessTokenFetcher(consumer),
       oauth2_token_service_delegate_(oauth2_token_service_delegate),
-      account_id_(account_id),
+      account_info_(account_info),
       request_was_cancelled_(false),
       weak_factory_(this) {}
 
@@ -96,8 +98,6 @@ void AndroidAccessTokenFetcher::Start(const std::string& client_id,
                                       const std::vector<std::string>& scopes) {
   JNIEnv* env = AttachCurrentThread();
   std::string scope = CombineScopes(scopes);
-  ScopedJavaLocalRef<jstring> j_email =
-      ConvertUTF8ToJavaString(env, account_id_);
   ScopedJavaLocalRef<jstring> j_scope = ConvertUTF8ToJavaString(env, scope);
   std::unique_ptr<FetchOAuth2TokenCallback> heap_callback(
       new FetchOAuth2TokenCallback(
@@ -106,8 +106,8 @@ void AndroidAccessTokenFetcher::Start(const std::string& client_id,
 
   // Call into Java to get a new token.
   signin::Java_ProfileOAuth2TokenServiceDelegate_getAccessTokenFromNative(
-      env, oauth2_token_service_delegate_->GetJavaObject(), j_email, j_scope,
-      reinterpret_cast<intptr_t>(heap_callback.release()));
+      env, oauth2_token_service_delegate_->GetJavaObject(), account_info_,
+      j_scope, reinterpret_cast<intptr_t>(heap_callback.release()));
 }
 
 void AndroidAccessTokenFetcher::CancelRequest() {
@@ -163,7 +163,7 @@ ProfileOAuth2TokenServiceDelegateAndroid::
   base::android::ScopedJavaLocalRef<jobject> local_java_ref =
       signin::Java_ProfileOAuth2TokenServiceDelegate_Constructor(
           env, reinterpret_cast<intptr_t>(this));
-  java_ref_.Reset(env, local_java_ref.obj());
+  java_ref_.Reset(env, local_java_ref);
 }
 
 ProfileOAuth2TokenServiceDelegateAndroid::
@@ -179,22 +179,8 @@ bool ProfileOAuth2TokenServiceDelegateAndroid::RefreshTokenIsAvailable(
   DVLOG(1)
       << "ProfileOAuth2TokenServiceDelegateAndroid::RefreshTokenIsAvailable"
       << " account= " << account_id;
-  std::string account_name = MapAccountIdToAccountName(account_id);
-  if (account_name.empty()) {
-    // This corresponds to the case when the account with id |account_id| is not
-    // present on the device and thus was not seeded.
-    DVLOG(1)
-        << "ProfileOAuth2TokenServiceDelegateAndroid::RefreshTokenIsAvailable"
-        << " cannot find account name for account id " << account_id;
-    return false;
-  }
-  JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jstring> j_account_name =
-      ConvertUTF8ToJavaString(env, account_name);
-  jboolean refresh_token_is_available =
-      signin::Java_ProfileOAuth2TokenServiceDelegate_hasOAuth2RefreshToken(
-          env, java_ref_, j_account_name);
-  return refresh_token_is_available == JNI_TRUE;
+  std::vector<CoreAccountId> accounts = GetValidAccounts();
+  return std::ranges::contains(accounts, account_id);
 }
 
 std::vector<CoreAccountId>
@@ -203,7 +189,7 @@ ProfileOAuth2TokenServiceDelegateAndroid::GetAccounts() const {
 }
 
 std::vector<CoreAccountId>
-ProfileOAuth2TokenServiceDelegateAndroid::GetValidAccounts() {
+ProfileOAuth2TokenServiceDelegateAndroid::GetValidAccounts() const {
   std::vector<CoreAccountId> ids;
   for (const CoreAccountId& id : GetAccounts()) {
     if (ValidateAccountId(id)) {
@@ -228,11 +214,12 @@ ProfileOAuth2TokenServiceDelegateAndroid::CreateAccessTokenFetcher(
       << "ProfileOAuth2TokenServiceDelegateAndroid::CreateAccessTokenFetcher"
       << " account= " << account_id;
   ValidateAccountId(account_id);
-  std::string account_name = MapAccountIdToAccountName(account_id);
-  DCHECK(!account_name.empty())
-      << "Cannot find account name for account id " << account_id;
+  CoreAccountInfo account_info =
+      account_tracker_service_->GetAccountInfo(account_id);
+  DCHECK(!account_info.IsEmpty())
+      << "Cannot find account info for account id " << account_id;
   return std::make_unique<AndroidAccessTokenFetcher>(this, consumer,
-                                                     account_name);
+                                                     account_info);
 }
 
 void ProfileOAuth2TokenServiceDelegateAndroid::OnAccessTokenInvalidated(
@@ -244,6 +231,11 @@ void ProfileOAuth2TokenServiceDelegateAndroid::OnAccessTokenInvalidated(
   JNIEnv* env = AttachCurrentThread();
   ScopedJavaLocalRef<jstring> j_access_token =
       ConvertUTF8ToJavaString(env, access_token);
+  // CHECK added to investigate crbug.com/366403142.
+  // Sometimes access_token is unexpectedly empty (for example,
+  // when visiting corp sites), and a previous attempt to throw an exception
+  // still causing crashes (see crbug.com/443111285).
+  CHECK(!access_token.empty(), base::NotFatalUntil::M145);
   signin::Java_ProfileOAuth2TokenServiceDelegate_invalidateAccessToken(
       env, java_ref_, j_access_token);
 }
@@ -291,14 +283,14 @@ void ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList(
 
   std::vector<CoreAccountId> refreshed_ids;
   std::vector<CoreAccountId> revoked_ids;
-  bool keep_accounts = UpdateAccountList(
-      signed_in_account_id, prev_ids, curr_ids, &refreshed_ids, &revoked_ids);
+  UpdateAccountList(signed_in_account_id, prev_ids, curr_ids, &refreshed_ids,
+                    &revoked_ids);
 
   ScopedBatchChange batch(this);
 
   // Save the current accounts in the token service before calling
   // FireRefreshToken* methods.
-  SetAccounts(keep_accounts ? curr_ids : std::vector<CoreAccountId>());
+  SetAccounts(curr_ids);
 
   for (const CoreAccountId& refreshed_id : refreshed_ids) {
     FireRefreshTokenAvailable(refreshed_id);
@@ -310,63 +302,51 @@ void ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList(
     fire_refresh_token_loaded_ = RT_LOADED;
     FireRefreshTokensLoaded();
   } else if (fire_refresh_token_loaded_ == RT_LOAD_NOT_START) {
+    // `LoadCredentials` should be invoked before SigninManagerImpl is created.
+    // Otherwise, it might create a weird situation when a sign-out needs to be
+    // triggered before `LoadCredentials` is invoked. In reality, this invariant
+    // should always be true, as `SigninManagerImpl depends on IdentityManager,
+    // which in turn triggers loading tokens in its creation process. This check
+    // ensures that this invariant doesn't change in the future.
+    //
+    // TODO(crbug.com/455610913): Remove `RT_HAS_BEEN_VALIDATED` after M147.
+    NOTREACHED(base::NotFatalUntil::M147);
     fire_refresh_token_loaded_ = RT_HAS_BEEN_VALIDATED;
   }
 }
 
-bool ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList(
+void ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList(
     const std::optional<CoreAccountId>& signed_in_id,
     const std::vector<CoreAccountId>& prev_ids,
     const std::vector<CoreAccountId>& curr_ids,
     std::vector<CoreAccountId>* refreshed_ids,
     std::vector<CoreAccountId>* revoked_ids) {
-  bool keep_accounts =
-      signed_in_id.has_value() && base::Contains(curr_ids, *signed_in_id);
-  if (keep_accounts) {
-    // Revoke token for ids that have been removed from the device.
-    for (const CoreAccountId& prev_id : prev_ids) {
-      if (signed_in_id.has_value() && prev_id == *signed_in_id) {
-        continue;
-      }
-      if (!base::Contains(curr_ids, prev_id)) {
-        DVLOG(1)
-            << "ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList:"
-            << "revoked=" << prev_id;
-        revoked_ids->push_back(prev_id);
-      }
+  // Revoke token for ids that have been removed from the device.
+  for (const CoreAccountId& prev_id : prev_ids) {
+    if (signed_in_id.has_value() && prev_id == *signed_in_id) {
+      continue;
     }
-
-    if (signed_in_id.has_value()) {
-      // Always fire the primary signed in account first.
-      DVLOG(1) << "ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList:"
-               << "refreshed=" << *signed_in_id;
-      refreshed_ids->push_back(*signed_in_id);
-    }
-    for (const CoreAccountId& curr_id : curr_ids) {
-      if (signed_in_id.has_value() && curr_id == *signed_in_id) {
-        continue;
-      }
-      DVLOG(1) << "ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList:"
-               << "refreshed=" << curr_id;
-      refreshed_ids->push_back(curr_id);
-    }
-  } else {
-    // Revoke all ids with signed in account first.
-    if (signed_in_id.has_value() && base::Contains(prev_ids, *signed_in_id)) {
-      DVLOG(1) << "ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList:"
-               << "revoked=" << *signed_in_id;
-      revoked_ids->push_back(*signed_in_id);
-    }
-    for (const CoreAccountId& prev_id : prev_ids) {
-      if (signed_in_id.has_value() && prev_id == *signed_in_id) {
-        continue;
-      }
+    if (!std::ranges::contains(curr_ids, prev_id)) {
       DVLOG(1) << "ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList:"
                << "revoked=" << prev_id;
       revoked_ids->push_back(prev_id);
     }
   }
-  return keep_accounts;
+
+  if (signed_in_id.has_value()) {
+    // Always fire the primary signed in account first.
+    DVLOG(1) << "ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList:"
+             << "refreshed=" << *signed_in_id;
+    refreshed_ids->push_back(*signed_in_id);
+  }
+  for (const CoreAccountId& curr_id : curr_ids) {
+    if (signed_in_id.has_value() && curr_id == *signed_in_id) {
+      continue;
+    }
+    DVLOG(1) << "ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList:"
+             << "refreshed=" << curr_id;
+    refreshed_ids->push_back(curr_id);
+  }
 }
 
 void ProfileOAuth2TokenServiceDelegateAndroid::FireRefreshTokensLoaded() {
@@ -404,37 +384,17 @@ void ProfileOAuth2TokenServiceDelegateAndroid::RevokeAllCredentialsInternal(
 }
 
 void ProfileOAuth2TokenServiceDelegateAndroid::LoadCredentialsInternal(
-    const CoreAccountId& primary_account_id,
-    bool is_syncing) {
+    const CoreAccountId& primary_account_id) {
   DCHECK_EQ(signin::LoadCredentialsState::LOAD_CREDENTIALS_NOT_STARTED,
             load_credentials_state());
   set_load_credentials_state(
       signin::LoadCredentialsState::LOAD_CREDENTIALS_IN_PROGRESS);
-  if (primary_account_id.empty()) {
-    FireRefreshTokensLoaded();
-    return;
-  }
   if (fire_refresh_token_loaded_ == RT_HAS_BEEN_VALIDATED) {
     fire_refresh_token_loaded_ = RT_LOADED;
     FireRefreshTokensLoaded();
   } else if (fire_refresh_token_loaded_ == RT_LOAD_NOT_START) {
     fire_refresh_token_loaded_ = RT_WAIT_FOR_VALIDATION;
   }
-}
-
-std::string ProfileOAuth2TokenServiceDelegateAndroid::MapAccountIdToAccountName(
-    const CoreAccountId& account_id) const {
-  return account_tracker_service_->GetAccountInfo(account_id).email;
-}
-
-CoreAccountId
-ProfileOAuth2TokenServiceDelegateAndroid::MapAccountNameToAccountId(
-    const std::string& account_name) const {
-  CoreAccountId account_id =
-      account_tracker_service_->FindAccountInfoByEmail(account_name).account_id;
-  DCHECK(!account_id.empty() || account_name.empty())
-      << "Can't find account id, account_name=" << account_name;
-  return account_id;
 }
 
 namespace signin {
@@ -444,30 +404,23 @@ namespace signin {
 // |expiration_time_secs| param is the number of seconds (NOT milliseconds)
 // after the Unix epoch when the token is scheduled to expire.
 // It is set to 0 if there's no known expiration time.
-void JNI_ProfileOAuth2TokenServiceDelegate_OnOAuth2TokenFetched(
+static void JNI_ProfileOAuth2TokenServiceDelegate_OnOAuth2TokenFetched(
     JNIEnv* env,
-    const JavaParamRef<jstring>& authToken,
-    const jlong expiration_time_secs,
-    jboolean isTransientError,
-    jlong nativeCallback) {
+    const JavaRef<jstring>& authToken,
+    const int64_t expiration_time_secs,
+    const GoogleServiceAuthError& authError,
+    int64_t nativeCallback) {
   std::string token;
   if (authToken) {
     token = ConvertJavaStringToUTF8(env, authToken);
   }
   std::unique_ptr<FetchOAuth2TokenCallback> heap_callback(
       reinterpret_cast<FetchOAuth2TokenCallback*>(nativeCallback));
-  GoogleServiceAuthError err = GoogleServiceAuthError::AuthErrorNone();
-  if (!authToken) {
-    err =
-        isTransientError
-            ? GoogleServiceAuthError(GoogleServiceAuthError::CONNECTION_FAILED)
-            : GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
-                  GoogleServiceAuthError::InvalidGaiaCredentialsReason::
-                      CREDENTIALS_REJECTED_BY_SERVER);
-  }
 
   std::move(*heap_callback)
-      .Run(err, token,
+      .Run(authError, token,
            base::Time::FromSecondsSinceUnixEpoch(expiration_time_secs));
 }
 }  // namespace signin
+
+DEFINE_JNI(ProfileOAuth2TokenServiceDelegate)

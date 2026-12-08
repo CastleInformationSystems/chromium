@@ -10,19 +10,24 @@
 #import "base/strings/sys_string_conversions.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/omnibox/browser/location_bar_model_impl.h"
-#import "components/omnibox/browser/omnibox_edit_model.h"
-#import "components/omnibox/browser/omnibox_view.h"
+#import "components/omnibox/browser/omnibox_text_util.h"
+#import "components/omnibox/common/omnibox_features.h"
 #import "components/open_from_clipboard/clipboard_recent_content.h"
 #import "components/prefs/pref_service.h"
 #import "components/profile_metrics/browser_profile_type.h"
 #import "components/search_engines/util.h"
 #import "components/strings/grit/components_strings.h"
+#import "ios/chrome/browser/autocomplete/model/autocomplete_browser_agent.h"
 #import "ios/chrome/browser/autocomplete/model/autocomplete_scheme_classifier_impl.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_button_factory.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_delegate.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_mediator.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_view_controller.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_view_visibility_delegate.h"
+#import "ios/chrome/browser/badges/ui_bundled/incognito_badge_mediator.h"
+#import "ios/chrome/browser/badges/ui_bundled/incognito_badge_view_controller.h"
+#import "ios/chrome/browser/badges/ui_bundled/incognito_badge_view_visibility_delegate.h"
+#import "ios/chrome/browser/composebox/coordinator/composebox_availability.h"
 #import "ios/chrome/browser/contextual_panel/entrypoint/coordinator/contextual_panel_entrypoint_coordinator.h"
 #import "ios/chrome/browser/contextual_panel/entrypoint/coordinator/contextual_panel_entrypoint_coordinator_delegate.h"
 #import "ios/chrome/browser/contextual_panel/entrypoint/ui/contextual_panel_entrypoint_visibility_delegate.h"
@@ -33,8 +38,18 @@
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_ui_updater.h"
 #import "ios/chrome/browser/infobars/model/infobar_metrics_recorder.h"
+#import "ios/chrome/browser/intelligence/bwg/model/bwg_service.h"
+#import "ios/chrome/browser/intelligence/bwg/model/bwg_service_factory.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
+#import "ios/chrome/browser/jatter/rag_ingestion_tab_helper.h"
 #import "ios/chrome/browser/lens/ui_bundled/lens_entrypoint.h"
 #import "ios/chrome/browser/lens_overlay/coordinator/lens_overlay_availability.h"
+#import "ios/chrome/browser/location_bar/badge/coordinator/location_bar_badge_coordinator.h"
+#import "ios/chrome/browser/location_bar/badge/coordinator/location_bar_badge_coordinator_delegate.h"
+#import "ios/chrome/browser/location_bar/badge/coordinator/location_bar_badge_mediator.h"
+#import "ios/chrome/browser/location_bar/badge/ui/location_bar_badge_view_controller.h"
+#import "ios/chrome/browser/location_bar/model/web_location_bar_delegate.h"
+#import "ios/chrome/browser/location_bar/model/web_location_bar_impl.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_constants.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_consumer.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_mediator.h"
@@ -45,32 +60,39 @@
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_view_controller.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_tab_helper.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_util.h"
-#import "ios/chrome/browser/omnibox/model/omnibox_position/omnibox_position_browser_agent.h"
-#import "ios/chrome/browser/omnibox/model/omnibox_position/omnibox_state_provider.h"
-#import "ios/chrome/browser/omnibox/ui_bundled/chrome_omnibox_client_ios.h"
-#import "ios/chrome/browser/omnibox/ui_bundled/omnibox_controller_delegate.h"
-#import "ios/chrome/browser/omnibox/ui_bundled/omnibox_coordinator.h"
-#import "ios/chrome/browser/omnibox/ui_bundled/omnibox_focus_delegate.h"
-#import "ios/chrome/browser/omnibox/ui_bundled/omnibox_text_field_ios.h"
-#import "ios/chrome/browser/omnibox/ui_bundled/popup/omnibox_popup_coordinator.h"
-#import "ios/chrome/browser/omnibox/ui_bundled/web_location_bar_impl.h"
+#import "ios/chrome/browser/omnibox/coordinator/omnibox_coordinator.h"
+#import "ios/chrome/browser/omnibox/coordinator/popup/omnibox_popup_coordinator.h"
+#import "ios/chrome/browser/omnibox/model/chrome_omnibox_client_ios.h"
+#import "ios/chrome/browser/omnibox/model/placeholder_service/placeholder_service.h"
+#import "ios/chrome/browser/omnibox/model/placeholder_service/placeholder_service_factory.h"
+#import "ios/chrome/browser/omnibox/public/omnibox_presentation_context.h"
+#import "ios/chrome/browser/omnibox/ui/omnibox_focus_delegate.h"
+#import "ios/chrome/browser/omnibox/ui/omnibox_text_field_ios.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_presenter.h"
+#import "ios/chrome/browser/reader_mode/coordinator/reader_mode_chip_coordinator.h"
+#import "ios/chrome/browser/reader_mode/model/features.h"
+#import "ios/chrome/browser/reader_mode/model/reader_mode_web_state_utils.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/shared/coordinator/layout_guide/layout_guide_util.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
+#import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
+#import "ios/chrome/browser/shared/public/commands/bwg_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/help_commands.h"
 #import "ios/chrome/browser/shared/public/commands/lens_commands.h"
 #import "ios/chrome/browser/shared/public/commands/lens_overlay_commands.h"
-#import "ios/chrome/browser/shared/public/commands/load_query_commands.h"
+#import "ios/chrome/browser/shared/public/commands/page_action_menu_commands.h"
+#import "ios/chrome/browser/shared/public/commands/page_action_menu_entry_point_commands.h"
 #import "ios/chrome/browser/shared/public/commands/search_image_with_lens_command.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/pasteboard_util.h"
 #import "ios/chrome/browser/shared/ui/util/util_swift.h"
+#import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator.h"
+#import "ios/chrome/browser/sharing/ui_bundled/sharing_params.h"
 #import "ios/chrome/browser/url_loading/model/image_search_param_generator.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_browser_agent.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
@@ -91,11 +113,11 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
 
 @interface LocationBarCoordinator () <
     ContextualPanelEntrypointCoordinatorDelegate,
-    LoadQueryCommands,
-    LocationBarViewControllerDelegate,
+    LocationBarBadgeCoordinatorDelegate,
+    LocationBarModelDelegateWebStateProvider,
     LocationBarSteadyViewConsumer,
-    OmniboxControllerDelegate,
-    OmniboxStateProvider,
+    LocationBarViewControllerDelegate,
+    WebLocationBarDelegate,
     URLDragDataSource> {
   // API endpoint for omnibox.
   std::unique_ptr<WebLocationBarImpl> _locationBar;
@@ -103,11 +125,18 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
   std::unique_ptr<FullscreenUIUpdater> _omniboxFullscreenUIUpdater;
   // Observer that updates BadgeViewController for fullscreen events.
   std::unique_ptr<FullscreenUIUpdater> _badgeFullscreenUIUpdater;
+  // Observer that updates IncognitoBadgeViewController for fullscreen events.
+  std::unique_ptr<FullscreenUIUpdater> _incognitoBadgeFullscreenUIUpdater;
 
   // Facade objects used by `_toolbarCoordinator`.
   // Must outlive `_toolbarCoordinator`.
   std::unique_ptr<LocationBarModelDelegateIOS> _locationBarModelDelegate;
   std::unique_ptr<LocationBarModel> _locationBarModel;
+
+  // Service for local and profile preferences.
+  raw_ptr<PrefService> _prefService;
+  // Tracker for feature events.
+  raw_ptr<feature_engagement::Tracker> _tracker;
 }
 // Whether the coordinator is started.
 @property(nonatomic, assign, getter=isStarted) BOOL started;
@@ -115,15 +144,25 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
 @property(nonatomic, strong) BadgeMediator* badgeMediator;
 // ViewController for the badges displayed in the LocationBar.
 @property(nonatomic, strong) BadgeViewController* badgeViewController;
+// Mediator for the incognito badge displayed in the LocationBar.
+@property(nonatomic, strong) IncognitoBadgeMediator* incognitoBadgeMediator;
+// ViewController for the incognito badge displayed in the LocationBar.
+@property(nonatomic, strong)
+    IncognitoBadgeViewController* incognitoBadgeViewController;
 // Coordinator for the contextual panel entrypoint.
 @property(nonatomic, strong)
     ContextualPanelEntrypointCoordinator* contextualPanelEntrypointCoordinator;
+// Coordinator for the reader mode chip.
+@property(nonatomic, strong)
+    ReaderModeChipCoordinator* readerModeChipCoordinator;
+// Coordinator for the location bar badge view.
+@property(nonatomic, strong)
+    LocationBarBadgeCoordinator* locationBarBadgeCoordinator;
 // Coordinator for the omnibox.
 @property(nonatomic, strong) OmniboxCoordinator* omniboxCoordinator;
 @property(nonatomic, strong) LocationBarMediator* mediator;
 @property(nonatomic, strong) LocationBarSteadyViewMediator* steadyViewMediator;
 @property(nonatomic, strong) LocationBarViewController* viewController;
-@property(nonatomic, readonly) ProfileIOS* profile;
 @property(nonatomic, readonly) WebStateList* webStateList;
 
 // Tracks calls in progress to -cancelOmniboxEdit to avoid calling it from
@@ -138,10 +177,6 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
 @implementation LocationBarCoordinator
 
 #pragma mark - Accessors
-
-- (ProfileIOS*)profile {
-  return self.browser ? self.browser->GetProfile() : nullptr;
-}
 
 - (WebStateList*)webStateList {
   return self.browser ? self.browser->GetWebStateList() : nullptr;
@@ -165,28 +200,37 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
     return;
   }
 
-  [self.browser->GetCommandDispatcher()
-      startDispatchingToTarget:self
-                   forProtocol:@protocol(OmniboxCommands)];
-  [self.browser->GetCommandDispatcher()
-      startDispatchingToTarget:self
-                   forProtocol:@protocol(LoadQueryCommands)];
+  if (!IsChromeNextIaEnabled()) {
+    [self.browser->GetCommandDispatcher()
+        startDispatchingToTarget:self
+                     forProtocol:@protocol(OmniboxCommands)];
+  }
 
-  BOOL isIncognito = self.profile->IsOffTheRecord();
+  [self.browser->GetCommandDispatcher()
+      startDispatchingToTarget:self
+                   forProtocol:@protocol(RagLocationBarCommands)];
+
+  BOOL isIncognito = self.isOffTheRecord;
 
   self.viewController = [[LocationBarViewController alloc] init];
   self.viewController.incognito = isIncognito;
-  self.viewController.profilePrefs = self.browser->GetProfile()->GetPrefs();
+  self.viewController.ragLocationBarHandler = HandlerForProtocol(
+      self.browser->GetCommandDispatcher(), RagLocationBarCommands);
+  _prefService = self.profile->GetPrefs();
+  self.viewController.profilePrefs = _prefService;
   self.viewController.delegate = self;
-  // TODO(crbug.com/40670043): Use HandlerForProtocol after commands protocol
-  // clean up.
+  // TODO(crbug.com/40670043): Use HandlerForProtocol after commands
+  // protocol clean up.
   self.viewController.dispatcher = static_cast<
-      id<ActivityServiceCommands, ApplicationCommands, LoadQueryCommands,
+      id<ActivityServiceCommands, SceneCommands, BrowserCoordinatorCommands,
          LensCommands, LensOverlayCommands, OmniboxCommands>>(
       self.browser->GetCommandDispatcher());
-  self.viewController.tracker =
-      feature_engagement::TrackerFactory::GetForProfile(
-          self.browser->GetProfile());
+  self.viewController.pageActionMenuHandler = HandlerForProtocol(
+      self.browser->GetCommandDispatcher(), PageActionMenuCommands);
+  self.viewController.geminiHandler =
+      HandlerForProtocol(self.browser->GetCommandDispatcher(), BWGCommands);
+  _tracker = feature_engagement::TrackerFactory::GetForProfile(self.profile);
+  self.viewController.tracker = _tracker;
   self.viewController.voiceSearchEnabled =
       ios::provider::IsVoiceSearchEnabled();
   self.viewController.layoutGuideCenter =
@@ -197,34 +241,58 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
 
   _locationBar = std::make_unique<WebLocationBarImpl>(self);
   _locationBar->SetURLLoader(self);
-  _locationBarModelDelegate.reset(new LocationBarModelDelegateIOS(
-      self.browser->GetWebStateList(), self.profile));
+  _locationBarModelDelegate.reset(
+      new LocationBarModelDelegateIOS(self, self.profile));
   _locationBarModel = std::make_unique<LocationBarModelImpl>(
       _locationBarModelDelegate.get(), kMaxURLDisplayChars);
 
-  self.omniboxCoordinator = [[OmniboxCoordinator alloc]
-      initWithBaseViewController:nil
-                         browser:self.browser
-                   omniboxClient:std::make_unique<ChromeOmniboxClientIOS>(
-                                     _locationBar.get(), self.profile,
-                                     feature_engagement::TrackerFactory::
-                                         GetForProfile(self.profile))
-                   isLensOverlay:NO];
-  self.omniboxCoordinator.focusDelegate = self.delegate;
+  if (!IsComposeboxIOSEnabled()) {
+    self.omniboxCoordinator = [[OmniboxCoordinator alloc]
+        initWithBaseViewController:nil
+                           browser:self.browser
+                     omniboxClient:std::make_unique<ChromeOmniboxClientIOS>(
+                                       _locationBar.get(), self.browser,
+                                       feature_engagement::TrackerFactory::
+                                           GetForProfile(self.profile))
+               presentationContext:OmniboxPresentationContext::kLocationBar];
+    self.omniboxCoordinator.focusDelegate = self.delegate;
 
-  self.omniboxCoordinator.presenterDelegate = self.popupPresenterDelegate;
-  [self.omniboxCoordinator start];
+    self.omniboxCoordinator.presenterDelegate = self.popupPresenterDelegate;
+    [self.omniboxCoordinator start];
 
-  [self.omniboxCoordinator.managedViewController
-      willMoveToParentViewController:self.viewController];
-  [self.viewController
-      addChildViewController:self.omniboxCoordinator.managedViewController];
-  [self.viewController setEditView:self.omniboxCoordinator.editView];
-  [self.omniboxCoordinator.managedViewController
-      didMoveToParentViewController:self.viewController];
-  self.viewController.offsetProvider = [self.omniboxCoordinator offsetProvider];
+    [self.omniboxCoordinator.managedViewController
+        willMoveToParentViewController:self.viewController];
+    [self.viewController
+        addChildViewController:self.omniboxCoordinator.managedViewController];
+    [self.viewController setEditView:self.omniboxCoordinator.editView];
+    [self.omniboxCoordinator.managedViewController
+        didMoveToParentViewController:self.viewController];
+    self.viewController.offsetProvider =
+        [self.omniboxCoordinator offsetProvider];
+  }
 
-  if (!isIncognito && IsContextualPanelEnabled()) {
+  if (IsAskGeminiChipEnabled() || IsProactiveSuggestionsFrameworkEnabled() ||
+      IsLocationBarBadgeMigrationEnabled()) {
+    self.locationBarBadgeCoordinator = [[LocationBarBadgeCoordinator alloc]
+        initWithBaseViewController:self.viewController
+                           browser:self.browser];
+    self.locationBarBadgeCoordinator.delegate = self;
+    [self.locationBarBadgeCoordinator start];
+    // TODO (crbug.com/429140788): Remove after migration when this view is
+    // permanently shown.
+    self.locationBarBadgeCoordinator.viewController.visibilityDelegate =
+        self.viewController.contextualEntrypointVisibilityDelegate;
+
+    [self.viewController
+        addChildViewController:self.locationBarBadgeCoordinator.viewController];
+    // TODO(crbug.com/469528076): After migration, refactor to
+    // setLocationBarBadgeView and set it in LocationBarSteadyView.
+    [self.viewController
+        setContextualPanelEntrypointView:self.locationBarBadgeCoordinator
+                                             .viewController.view];
+    [self.locationBarBadgeCoordinator.viewController
+        didMoveToParentViewController:self.viewController];
+  } else {
     self.contextualPanelEntrypointCoordinator =
         [[ContextualPanelEntrypointCoordinator alloc]
             initWithBaseViewController:self.viewController
@@ -243,15 +311,31 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
         didMoveToParentViewController:self.viewController];
   }
 
+  if (IsReaderModeAvailable() && !IsChromeNextIaEnabled()) {
+    self.readerModeChipCoordinator = [[ReaderModeChipCoordinator alloc]
+        initWithBaseViewController:self.viewController
+                           browser:self.browser];
+    if (!IsLocationBarBadgeMigrationEnabled()) {
+      self.readerModeChipCoordinator.visibilityDelegate =
+          self.viewController.readerModeChipVisibilityDelegate;
+    }
+    [self.readerModeChipCoordinator start];
+    [self.viewController setReaderModeChipView:self.readerModeChipCoordinator
+                                                   .viewController.view];
+  }
+
   // Create button factory that wil be used by the ViewController to get
   // BadgeButtons for a BadgeType.
   BadgeButtonFactory* buttonFactory = [[BadgeButtonFactory alloc] init];
+  buttonFactory.incognito = isIncognito;
   self.badgeViewController =
       [[BadgeViewController alloc] initWithButtonFactory:buttonFactory];
   self.badgeViewController.layoutGuideCenter =
       LayoutGuideCenterForBrowser(self.browser);
-  self.badgeViewController.visibilityDelegate =
-      [self.viewController badgeViewVisibilityDelegate];
+  if (!IsLocationBarBadgeMigrationEnabled()) {
+    self.badgeViewController.visibilityDelegate =
+        [self.viewController badgeViewVisibilityDelegate];
+  }
   [self.viewController addChildViewController:self.badgeViewController];
   [self.viewController setBadgeView:self.badgeViewController.view];
   [self.badgeViewController didMoveToParentViewController:self.viewController];
@@ -260,24 +344,62 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
       self.browser, OverlayModality::kInfobarBanner);
   self.badgeMediator =
       [[BadgeMediator alloc] initWithWebStateList:self.webStateList
-                                 overlayPresenter:overlayPresenter
-                                      isIncognito:isIncognito];
+                                 overlayPresenter:overlayPresenter];
   self.badgeMediator.consumer = self.badgeViewController;
   // TODO(crbug.com/40670043): Use HandlerForProtocol after commands protocol
   // clean up.
-  self.badgeMediator.dispatcher = static_cast<id<BrowserCoordinatorCommands>>(
-      self.browser->GetCommandDispatcher());
+  self.badgeMediator.dispatcher =
+      static_cast<id<BrowserCoordinatorCommands, LocationBarBadgeCommands>>(
+          self.browser->GetCommandDispatcher());
   buttonFactory.delegate = self.badgeMediator;
   FullscreenController* fullscreenController =
       FullscreenController::FromBrowser(self.browser);
   _badgeFullscreenUIUpdater = std::make_unique<FullscreenUIUpdater>(
       fullscreenController, self.badgeViewController);
 
-  self.mediator = [[LocationBarMediator alloc] initWithIsIncognito:isIncognito];
+  // Create incognito badge view controller and mediator for an incognito
+  // profile.
+  if (isIncognito) {
+    self.incognitoBadgeViewController = [[IncognitoBadgeViewController alloc]
+        initWithButtonFactory:buttonFactory];
+    if (!IsLocationBarBadgeMigrationEnabled()) {
+      self.incognitoBadgeViewController.visibilityDelegate =
+          [self.viewController incognitoBadgeViewVisibilityDelegate];
+      [self.viewController
+          addChildViewController:self.incognitoBadgeViewController];
+      [self.viewController
+          setIncognitoBadgeView:self.incognitoBadgeViewController.view];
+      [self.incognitoBadgeViewController
+          didMoveToParentViewController:self.viewController];
+    } else {
+      [self.locationBarBadgeCoordinator
+          addIncognitoBadgeViewController:self.incognitoBadgeViewController];
+    }
+
+    self.incognitoBadgeMediator =
+        [[IncognitoBadgeMediator alloc] initWithWebStateList:self.webStateList];
+    self.incognitoBadgeMediator.consumer = self.incognitoBadgeViewController;
+    _incognitoBadgeFullscreenUIUpdater = std::make_unique<FullscreenUIUpdater>(
+        fullscreenController, self.incognitoBadgeViewController);
+  }
+
+  UrlLoadingBrowserAgent* URLLoading =
+      UrlLoadingBrowserAgent::FromBrowser(self.browser);
+  self.mediator =
+      [[LocationBarMediator alloc] initWithURLLoadingBrowsingAgent:URLLoading
+                                                       isIncognito:isIncognito];
   self.mediator.templateURLService =
       ios::TemplateURLServiceFactory::GetForProfile(self.profile);
   self.mediator.consumer = self.viewController;
   self.mediator.webStateList = self.webStateList;
+  if (base::FeatureList::IsEnabled(omnibox::kOmniboxMobileParityUpdate) ||
+      base::FeatureList::IsEnabled(omnibox::kOmniboxMobileParityUpdateV2)) {
+    PlaceholderService* placeholderService =
+        ios::PlaceholderServiceFactory::GetForProfile(self.profile);
+    self.mediator.placeholderService = placeholderService;
+  }
+
+  self.viewController.mutator = self.mediator;
 
   self.steadyViewMediator = [[LocationBarSteadyViewMediator alloc]
       initWithLocationBarModel:[self locationBarModel]];
@@ -286,21 +408,23 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
       OverlayPresenter::FromBrowser(self.browser,
                                     OverlayModality::kWebContentArea);
   self.steadyViewMediator.consumer = self;
-  self.steadyViewMediator.tracker =
-      feature_engagement::TrackerFactory::GetForProfile(
-          self.browser->GetProfile());
+  self.steadyViewMediator.tracker = _tracker;
 
   _omniboxFullscreenUIUpdater = std::make_unique<FullscreenUIUpdater>(
       fullscreenController, self.viewController);
 
-  OmniboxPositionBrowserAgent* omniboxPositionBrowserAgent =
-      OmniboxPositionBrowserAgent::FromBrowser(self.browser);
-  /// The location bar is the OmniboxStateProvider because omnibox is used both
-  /// in browser and lens overlay.
-  if (omniboxPositionBrowserAgent) {
-    omniboxPositionBrowserAgent->SetOmniboxStateProvider(self);
+  AutocompleteBrowserAgent* autocompleteBrowserAgent =
+      AutocompleteBrowserAgent::FromBrowser(self.browser);
+  if (autocompleteBrowserAgent) {
+    __weak __typeof__(self) weakSelf = self;
+    autocompleteBrowserAgent->RegisterWebStateListForPrefetching(
+        IsComposeboxIOSEnabled() ? OmniboxPresentationContext::kComposebox
+                                 : OmniboxPresentationContext::kLocationBar,
+        self.webStateList,
+        base::BindRepeating(^metrics::OmniboxEventProto::PageClassification() {
+          return [weakSelf getPageClassification:YES];
+        }));
   }
-
   self.started = YES;
 
   [self setUpDragAndDrop];
@@ -311,17 +435,40 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
     return;
   }
   [self.browser->GetCommandDispatcher() stopDispatchingToTarget:self];
+  [self.browser->GetCommandDispatcher()
+      stopDispatchingToTarget:self.viewController
+                                  .pageActionMenuEntryPointHandler];
+
+  if (IsAskGeminiChipEnabled() || IsProactiveSuggestionsFrameworkEnabled() ||
+      IsLocationBarBadgeMigrationEnabled()) {
+    [self.locationBarBadgeCoordinator stop];
+    self.locationBarBadgeCoordinator = nil;
+  }
 
   [self.contextualPanelEntrypointCoordinator stop];
   self.contextualPanelEntrypointCoordinator.delegate = nil;
   self.contextualPanelEntrypointCoordinator = nil;
 
+  [self.readerModeChipCoordinator stop];
+  self.readerModeChipCoordinator = nil;
+
   // The popup has to be destroyed before the location bar.
   [self.omniboxCoordinator stop];
+  AutocompleteBrowserAgent* autocompleteBrowserAgent =
+      AutocompleteBrowserAgent::FromBrowser(self.browser);
+  if (autocompleteBrowserAgent) {
+    autocompleteBrowserAgent->UnregisterWebStateListForPrefetching(
+        self.webStateList);
+  }
   [self.badgeMediator disconnect];
   self.badgeMediator = nil;
   _locationBar.reset();
 
+  [self.incognitoBadgeMediator disconnect];
+  self.incognitoBadgeMediator = nil;
+  self.incognitoBadgeViewController = nil;
+
+  self.viewController.geminiHandler = nil;
   self.viewController = nil;
   [self.mediator disconnect];
   self.mediator.templateURLService = nil;
@@ -335,10 +482,15 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
 
   _locationBarModel = nullptr;
   _locationBarModelDelegate = nullptr;
+  _prefService = nullptr;
+  _tracker = nullptr;
 
   _badgeFullscreenUIUpdater = nullptr;
+  _incognitoBadgeFullscreenUIUpdater = nullptr;
   _omniboxFullscreenUIUpdater = nullptr;
   self.started = NO;
+
+  [self.browser->GetCommandDispatcher() stopDispatchingForProtocol:@protocol(RagLocationBarCommands)];
 }
 
 - (BOOL)omniboxPopupHasAutocompleteResults {
@@ -375,20 +527,17 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
   self.viewController.fakeboxButtonsSnapshotProvider = provider;
 }
 
-#pragma mark - LoadQueryCommands
+- (void)setLensOverlayVisible:(BOOL)lensOverlayVisible {
+  self.badgeViewController.forceDisabled = lensOverlayVisible;
+  [self.viewController setLensOverlayVisible:lensOverlayVisible];
+}
 
-- (void)loadQuery:(NSString*)query immediately:(BOOL)immediately {
-  DCHECK(query);
-  // Since the query is not user typed, sanitize it to make sure it's safe.
-  std::u16string sanitizedQuery =
-      OmniboxView::SanitizeTextForPaste(base::SysNSStringToUTF16(query));
-  if (immediately) {
-    [self loadURLForQuery:sanitizedQuery];
-  } else {
-    [self focusOmnibox];
-    [self.omniboxCoordinator
-        insertTextToOmnibox:base::SysUTF16ToNSString(sanitizedQuery)];
-  }
+- (void)setPageActionMenuEntryPointDispatcher {
+  CHECK(!IsChromeNextIaEnabled());
+  [self.browser->GetCommandDispatcher()
+      startDispatchingToTarget:self.viewController
+                                   .pageActionMenuEntryPointHandler
+                   forProtocol:@protocol(PageActionMenuEntryPointCommands)];
 }
 
 #pragma mark - LocationBarURLLoader
@@ -401,61 +550,82 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
     destination_url_entered_without_scheme:
         (bool)destination_url_entered_without_scheme {
   if (url.SchemeIs(url::kJavaScriptScheme)) {
-    LoadJavaScriptURL(url, self.profile,
+    LoadJavaScriptURL(url, self.browser,
                       self.webStateList->GetActiveWebState());
   } else {
     // TODO(crbug.com/40550038): Is it ok to call `cancelOmniboxEdit` after
     // `loadURL|?  It doesn't seem to be causing major problems.  If we call
     // cancel before load, then any prerendered pages get destroyed before the
     // call to load.
-    web::NavigationManager::WebLoadParams web_params =
-        web_navigation_util::CreateWebLoadParams(url, transition, postContent);
-    if (destination_url_entered_without_scheme) {
-      web_params.https_upgrade_type = web::HttpsUpgradeType::kOmnibox;
-    }
-    NSMutableDictionary<NSString*, NSString*>* combinedExtraHeaders =
-        [web_navigation_util::VariationHeadersForURL(
-            url, self.profile->IsOffTheRecord()) mutableCopy];
-    [combinedExtraHeaders addEntriesFromDictionary:web_params.extra_headers];
-    web_params.extra_headers = [combinedExtraHeaders copy];
-    UrlLoadParams params = UrlLoadParams::InCurrentTab(web_params);
-    params.disposition = disposition;
+    UrlLoadParams params = CreateOmniboxUrlLoadParams(
+        url, postContent, disposition, transition,
+        destination_url_entered_without_scheme, self.isOffTheRecord);
     UrlLoadingBrowserAgent::FromBrowser(self.browser)->Load(params);
   }
-  [self cancelOmniboxEdit];
+  id<BrowserCoordinatorCommands> browserCoordinatorHandler = HandlerForProtocol(
+      self.browser->GetCommandDispatcher(), BrowserCoordinatorCommands);
+  [browserCoordinatorHandler hideComposebox];
 }
 
 #pragma mark - OmniboxCommands
 
 - (void)focusOmniboxFromFakebox {
+  if (MaybeShowComposebox(self.browser, ComposeboxEntrypoint::kNTPFakebox)) {
+    return;
+  }
   [self.omniboxCoordinator focusOmnibox];
 }
 
 - (void)focusOmnibox {
+  CHECK(!IsComposeboxIOSEnabled());
   // When the NTP and fakebox are visible, make the fakebox animates into place
   // before focusing the omnibox.
-  if (IsVisibleURLNewTabPage([self webState]) &&
-      !self.profile->IsOffTheRecord()) {
-    id<BrowserCoordinatorCommands> browserCoordinatorCommandsHandler =
+  if (IsVisibleURLNewTabPage([self webState]) && !self.isOffTheRecord) {
+    id<BrowserCoordinatorCommands> browserCoordinatorHandler =
         HandlerForProtocol(self.browser->GetCommandDispatcher(),
                            BrowserCoordinatorCommands);
-    [browserCoordinatorCommandsHandler focusFakebox];
+    [browserCoordinatorHandler focusFakebox];
   } else {
     [self setFakeboxButtonsSnapshotProvider:nil];
     [self.omniboxCoordinator focusOmnibox];
   }
 }
 
+- (void)insertTextToOmnibox:(NSString*)string {
+  CHECK(!IsComposeboxIOSEnabled());
+  [self.omniboxCoordinator insertTextToOmnibox:string];
+}
+
+- (void)focusOmniboxForVoiceOver {
+  [self.viewController focusSteadyViewForVoiceOver];
+}
+
 - (void)cancelOmniboxEdit {
+  CHECK(!IsComposeboxIOSEnabled());
+  [self cancelOmniboxEditWithCompletion:nil];
+}
+
+- (void)cancelOmniboxEditWithCompletion:(ProceduralBlock)completion {
+  CHECK(!IsComposeboxIOSEnabled());
   if (self.isCancellingOmniboxEdit) {
     return;
   }
   self.isCancellingOmniboxEdit = YES;
   [self.omniboxCoordinator endEditing];
   self.isCancellingOmniboxEdit = NO;
+  if (completion) {
+    completion();
+  }
 }
 
-#pragma mark - OmniboxControllerDelegate
+#pragma mark - LocationBarModelDelegateWebStateProvider
+
+- (web::WebState*)webStateForLocationBarModelDelegate:
+    (const LocationBarModelDelegateIOS*)locationBarModelDelegate {
+  return self.webStateList->GetActiveWebState();
+}
+
+#pragma mark - WebLocationBarDelegate
 
 - (web::WebState*)webState {
   return self.webStateList->GetActiveWebState();
@@ -474,7 +644,9 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
 #pragma mark - LocationBarViewControllerDelegate
 
 - (void)locationBarSteadyViewTapped {
-  [self focusOmnibox];
+  id<BrowserCoordinatorCommands> browserCoordinatorHandler = HandlerForProtocol(
+      self.browser->GetCommandDispatcher(), BrowserCoordinatorCommands);
+  [browserCoordinatorHandler showComposebox];
 }
 
 - (void)locationBarCopyTapped {
@@ -497,7 +669,7 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
 
 - (void)locationBarVisitCopyLinkTapped {
   default_browser::NotifyOmniboxURLCopyPasteAndNavigate(
-      self.profile->IsOffTheRecord(),
+      self.isOffTheRecord,
       feature_engagement::TrackerFactory::GetForProfile(self.profile),
       self.browser->GetSceneState());
 }
@@ -528,6 +700,59 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
       displayEntrypointView:display];
 }
 
+- (void)locationBarDidTapAIHubNewBadge {
+  _tracker->Dismissed(feature_engagement::kIPHiOSAIHubNewBadge);
+  _tracker->NotifyUsedEvent(feature_engagement::kIPHiOSAIHubNewBadge);
+}
+
+- (BOOL)shouldShowAIHubNewFeatureBadge {
+  if (!IsAIHubNewBadgeEnabled()) {
+    return NO;
+  }
+  return _tracker->ShouldTriggerHelpUI(
+      feature_engagement::kIPHiOSAIHubNewBadge);
+}
+
+- (void)locationBarHideToolbarTapped {
+  FullscreenController* fullscreenController =
+      FullscreenController::FromBrowser(self.browser);
+  fullscreenController->EnterForceFullscreenMode(
+      /* insets_update_enabled */ true);
+}
+
+#pragma mark - LocationBarBadgeCommands
+
+- (void)updateBadgeConfig:(LocationBarBadgeConfiguration*)config {
+  CHECK(IsChromeNextIaEnabled());
+  [self.locationBarBadgeCoordinator updateBadgeConfig:config];
+}
+
+- (void)updateColorForIPH {
+  CHECK(IsChromeNextIaEnabled());
+  [self.locationBarBadgeCoordinator updateColorForIPH];
+}
+
+- (void)markDisplayedBadgeAsUnread:(BOOL)read {
+  CHECK(IsChromeNextIaEnabled());
+  [self.locationBarBadgeCoordinator markDisplayedBadgeAsUnread:read];
+}
+
+- (void)togglePageActionMenuEntryPointHighlight:(BOOL)highlight {
+  [self.viewController.pageActionMenuEntryPointHandler
+      toggleEntryPointHighlight:highlight];
+}
+
+#pragma mark - ContextualPanelEntrypointCommands
+
+- (void)notifyContextualPanelEntrypointIPHDismissed {
+  [self.locationBarBadgeCoordinator
+          notifyContextualPanelEntrypointIPHDismissed];
+}
+
+- (void)cancelContextualPanelEntrypointLoudMoment {
+  [self.locationBarBadgeCoordinator cancelContextualPanelEntrypointLoudMoment];
+}
+
 #pragma mark - ContextualPanelEntrypointCoordinatorDelegate
 
 - (BOOL)canShowLargeContextualPanelEntrypoint:
@@ -544,7 +769,9 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
 #pragma mark - LocationBarSteadyViewConsumer
 
 - (void)updateLocationText:(NSString*)text clipTail:(BOOL)clipTail {
-  [self.omniboxCoordinator updateOmniboxState];
+  if (IsOmniboxCrashFixKillSwitchEnabled()) {
+    [self.omniboxCoordinator updateOmniboxState];
+  }
   [self.viewController updateLocationText:text clipTail:clipTail];
   [self.viewController updateForNTP:NO];
   [self.mediator locationUpdated];
@@ -592,27 +819,51 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
                                     cornerRadius:view.bounds.size.height / 2];
 }
 
+#pragma mark - RagLocationBarCommands
+
+- (void)updateRagLocationBarIcon {
+  web::WebState* activeWebState = self.browser->GetWebStateList()->GetActiveWebState();
+  
+  // Explicitly cast to the specific subclass so the compiler knows our custom method exists
+  LocationBarViewController* locationBarVC = 
+      (LocationBarViewController*)self.locationBarViewController;
+
+  if (!activeWebState) {
+    [locationBarVC updateJatterIconWithState:0]; // 0 = Hidden
+    return;
+  }
+
+  RagIngestionTabHelper* tabHelper = RagIngestionTabHelper::FromWebState(activeWebState);
+  if (!tabHelper) {
+    [locationBarVC updateJatterIconWithState:0]; // 0 = Hidden
+    return;
+  }
+
+  int state = static_cast<int>(tabHelper->GetIconState());
+  [locationBarVC updateJatterIconWithState:state];
+}
+
+- (void)jatterIconTapped {
+  web::WebState* activeWebState = self.browser->GetWebStateList()->GetActiveWebState();
+  if (!activeWebState) return;
+
+  RagIngestionTabHelper* tabHelper = RagIngestionTabHelper::FromWebState(activeWebState);
+  if (tabHelper) {
+    // Re-trigger the exact same UI flow! Since the tab helper handles 
+    // the decision callback, it will automatically update the backend 
+    // and refresh the icon color if they change their mind.
+    tabHelper->ShowPermissionUI();
+  }
+}
+
 #pragma mark - Private
 
-// Navigate to `query` from omnibox.
-- (void)loadURLForQuery:(const std::u16string&)query {
-  GURL searchURL;
-  metrics::OmniboxInputType type = AutocompleteInput::Parse(
-      query, std::string(), AutocompleteSchemeClassifierImpl(), nullptr,
-      nullptr, &searchURL);
-  if (type != metrics::OmniboxInputType::URL || !searchURL.is_valid()) {
-    searchURL = GetDefaultSearchURLForSearchTerms(
-        ios::TemplateURLServiceFactory::GetForProfile(self.profile), query);
+- (metrics::OmniboxEventProto::PageClassification)getPageClassification:
+    (BOOL)isPrefetch {
+  if (_locationBarModel) {
+    return _locationBarModel->GetPageClassification(isPrefetch);
   }
-  if (searchURL.is_valid()) {
-    // It is necessary to include PAGE_TRANSITION_FROM_ADDRESS_BAR in the
-    // transition type is so that query-in-the-omnibox is triggered for the
-    // URL.
-    UrlLoadParams params = UrlLoadParams::InCurrentTab(searchURL);
-    params.web_params.transition_type = ui::PageTransitionFromInt(
-        ui::PAGE_TRANSITION_LINK | ui::PAGE_TRANSITION_FROM_ADDRESS_BAR);
-    UrlLoadingBrowserAgent::FromBrowser(self.browser)->Load(params);
-  }
+  return metrics::OmniboxEventProto::INVALID_SPEC;
 }
 
 - (void)setUpDragAndDrop {
@@ -664,7 +915,13 @@ const size_t kMaxURLDisplayChars = 32 * 1024;
     UrlLoadingBrowserAgent::FromBrowser(browser)->Load(params);
   }
 
-  [self cancelOmniboxEdit];
+  id<BrowserCoordinatorCommands> browserCoordinatorHandler = HandlerForProtocol(
+      self.browser->GetCommandDispatcher(), BrowserCoordinatorCommands);
+  [browserCoordinatorHandler hideComposebox];
+}
+
+- (UIView*)locationBarSteadyViewVisualCopy {
+  return self.viewController.locationBarSteadyViewVisualCopy;
 }
 
 @end

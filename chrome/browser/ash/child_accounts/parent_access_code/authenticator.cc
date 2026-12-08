@@ -33,7 +33,7 @@ constexpr char kClockDriftDictKey[] = "clock_drift_tolerance";
 
 // static
 std::optional<AccessCodeConfig> AccessCodeConfig::FromDictionary(
-    const base::Value::Dict& dict) {
+    const base::DictValue& dict) {
   const std::string* secret = dict.FindString(kSharedSecretDictKey);
   if (!secret || secret->empty())
     return std::nullopt;
@@ -74,8 +74,8 @@ AccessCodeConfig& AccessCodeConfig::operator=(AccessCodeConfig&&) = default;
 
 AccessCodeConfig::~AccessCodeConfig() = default;
 
-base::Value::Dict AccessCodeConfig::ToDictionary() const {
-  base::Value::Dict config;
+base::DictValue AccessCodeConfig::ToDictionary() const {
+  base::DictValue config;
   config.Set(kSharedSecretDictKey, base::Value(shared_secret_));
   config.Set(kCodeValidityDictKey,
              base::Value(static_cast<int>(code_validity_.InSeconds())));
@@ -97,16 +97,6 @@ AccessCode::AccessCode(const AccessCode&) = default;
 AccessCode& AccessCode::operator=(const AccessCode&) = default;
 
 AccessCode::~AccessCode() = default;
-
-bool AccessCode::operator==(const AccessCode& rhs) const {
-  return code_ == rhs.code() && valid_from_ == rhs.valid_from() &&
-         valid_to_ == rhs.valid_to();
-}
-
-bool AccessCode::operator!=(const AccessCode& rhs) const {
-  return code_ != rhs.code() || valid_from_ != rhs.valid_from() ||
-         valid_to_ != rhs.valid_to();
-}
 
 std::ostream& operator<<(std::ostream& out, const AccessCode& code) {
   return out << code.code() << " [" << code.valid_from() << " - "

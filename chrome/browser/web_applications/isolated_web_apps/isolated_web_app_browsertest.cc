@@ -15,6 +15,7 @@
 #include "base/strings/string_util.h"
 #include "base/test/gmock_expected_support.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/threading/thread_restrictions.h"
@@ -25,13 +26,11 @@
 #include "chrome/browser/notifications/notification_display_service_tester.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/push_messaging/push_messaging_app_identifier.h"
-#include "chrome/browser/push_messaging/push_messaging_constants.h"
-#include "chrome/browser/push_messaging/push_messaging_features.h"
 #include "chrome/browser/push_messaging/push_messaging_service_factory.h"
 #include "chrome/browser/push_messaging/push_messaging_service_impl.h"
-#include "chrome/browser/push_messaging/push_messaging_utils.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_command_controller.h"
+#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
@@ -42,6 +41,7 @@
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/test/web_app_test_utils.h"
+#include "chrome/browser/web_applications/web_app_constants.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
@@ -53,6 +53,9 @@
 #include "components/gcm_driver/fake_gcm_profile_service.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/permission_uma_util.h"
+#include "components/push_messaging/push_messaging_constants.h"
+#include "components/push_messaging/push_messaging_features.h"
+#include "components/push_messaging/push_messaging_utils.h"
 #include "components/site_engagement/content/site_engagement_service.h"
 #include "components/webapps/browser/test/service_worker_registration_waiter.h"
 #include "content/public/browser/push_messaging_service.h"
@@ -65,6 +68,7 @@
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/service_worker_test_helpers.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "extensions/test/result_catcher.h"
 #include "net/base/net_errors.h"
@@ -72,6 +76,7 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/features_generated.h"
+#include "third_party/blink/public/common/notifications/platform_notification_data.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_database.mojom-forward.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
 
@@ -287,14 +292,15 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest,
   ASSERT_OK_AND_ASSIGN(IsolatedWebAppUrlInfo url_info, app->Install(profile()));
 
   GURL app_url = url_info.origin().GetURL().Resolve("/index.html");
-  auto* app_frame =
-      NavigateToURLInNewTab(browser(), app_url, WindowOpenDisposition::UNKNOWN);
 
-  // The browser shouldn't have opened the app's page.
-  EXPECT_EQ(GetPrimaryMainFrame(browser())->GetLastCommittedURL(), GURL());
+  ui_test_utils::UrlLoadObserver observer(app_url);
+  ui_test_utils::SendToOmniboxAndSubmit(browser(), app_url.spec());
+
+  observer.Wait();
+  auto* app_browser = chrome::FindBrowserWithTab(observer.web_contents());
+  auto* app_frame = observer.web_contents()->GetPrimaryMainFrame();
 
   // The app's frame should belong to an isolated PWA browser window.
-  Browser* app_browser = GetBrowserFromFrame(app_frame);
   EXPECT_NE(app_browser, browser());
   EXPECT_TRUE(
       AppBrowserController::IsForWebApp(app_browser, url_info.app_id()));
@@ -388,14 +394,15 @@ IN_PROC_BROWSER_TEST_F(
                                        mojom::UserDisplayMode::kBrowser);
 
   GURL app_url = url_info.origin().GetURL();
-  auto* app_frame =
-      NavigateToURLInNewTab(browser(), app_url, WindowOpenDisposition::UNKNOWN);
 
-  // The browser shouldn't have opened the app's page.
-  EXPECT_EQ(GetPrimaryMainFrame(browser())->GetLastCommittedURL(), GURL());
+  ui_test_utils::UrlLoadObserver observer(app_url);
+  ui_test_utils::SendToOmniboxAndSubmit(browser(), app_url.spec());
+
+  observer.Wait();
+  auto* app_browser = chrome::FindBrowserWithTab(observer.web_contents());
+  auto* app_frame = observer.web_contents()->GetPrimaryMainFrame();
 
   // The app's frame should belong to an IWA window.
-  Browser* app_browser = GetBrowserFromFrame(app_frame);
   EXPECT_NE(app_browser, browser());
   EXPECT_TRUE(
       AppBrowserController::IsForWebApp(app_browser, url_info.app_id()));
@@ -414,14 +421,15 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_OK_AND_ASSIGN(IsolatedWebAppUrlInfo url_info, app->Install(profile()));
 
   GURL app_url = url_info.origin().GetURL();
-  auto* app_frame =
-      NavigateToURLInNewTab(browser(), app_url, WindowOpenDisposition::UNKNOWN);
 
-  // The browser shouldn't have opened the app's page.
-  EXPECT_EQ(GetPrimaryMainFrame(browser())->GetLastCommittedURL(), GURL());
+  ui_test_utils::UrlLoadObserver observer(app_url);
+  ui_test_utils::SendToOmniboxAndSubmit(browser(), app_url.spec());
+
+  observer.Wait();
+  auto* app_browser = chrome::FindBrowserWithTab(observer.web_contents());
+  auto* app_frame = observer.web_contents()->GetPrimaryMainFrame();
 
   // The app's frame should belong to an IWA window.
-  Browser* app_browser = GetBrowserFromFrame(app_frame);
   EXPECT_NE(app_browser, browser());
   EXPECT_TRUE(
       AppBrowserController::IsForWebApp(app_browser, url_info.app_id()));
@@ -437,13 +445,14 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest,
   ASSERT_OK_AND_ASSIGN(IsolatedWebAppUrlInfo url_info, app->Install(profile()));
 
   const GURL app_url = url_info.origin().GetURL().Resolve("/non-existing");
-  auto* app_frame =
-      NavigateToURLInNewTab(browser(), app_url, WindowOpenDisposition::UNKNOWN);
 
-  // The browser shouldn't have opened the app's page.
-  EXPECT_EQ(GetPrimaryMainFrame(browser())->GetLastCommittedURL(), GURL());
+  ui_test_utils::UrlLoadObserver observer(app_url);
+  ui_test_utils::SendToOmniboxAndSubmit(browser(), app_url.spec());
 
-  Browser* app_browser = GetBrowserFromFrame(app_frame);
+  observer.Wait();
+  auto* app_browser = chrome::FindBrowserWithTab(observer.web_contents());
+  auto* app_frame = observer.web_contents()->GetPrimaryMainFrame();
+
   EXPECT_NE(app_browser, browser());
   EXPECT_TRUE(
       AppBrowserController::IsForWebApp(app_browser, url_info.app_id()));
@@ -476,8 +485,7 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest, NoOpenInChrome) {
   size_t index = 0;
   const bool found = app_menu_model->GetModelAndIndexForCommandId(
       IDC_OPEN_IN_CHROME, &model, &index);
-  EXPECT_TRUE(found);
-  EXPECT_FALSE(model->IsVisibleAt(index));
+  EXPECT_FALSE(found);
 }
 
 IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest, WasmLoadableFromFile) {
@@ -554,9 +562,8 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest, WebCannotLoadIwaResources) {
       return response.ok;
     })();
   )",
-                                              url_info.origin().Serialize()))
-          .error,
-      HasSubstr("Failed to fetch"));
+                                              url_info.origin().Serialize())),
+      content::EvalJsResult::ErrorIs(HasSubstr("Failed to fetch")));
 }
 
 IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest,
@@ -593,9 +600,8 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest,
       return response.ok;
     })();
   )",
-                                            url_info2.origin().Serialize()))
-          .error,
-      HasSubstr("Failed to fetch"));
+                                            url_info2.origin().Serialize())),
+      content::EvalJsResult::ErrorIs(HasSubstr("Failed to fetch")));
 }
 
 IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest,
@@ -640,7 +646,14 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest,
 IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest, UseCounters) {
   base::HistogramTester histogram_tester;
   std::unique_ptr<ScopedBundledIsolatedWebApp> app =
-      IsolatedWebAppBuilder(ManifestBuilder()).BuildBundle();
+      IsolatedWebAppBuilder(
+          ManifestBuilder()
+              .AddPermissionsPolicyWildcard(
+                  network::mojom::PermissionsPolicyFeature::kDirectSockets)
+              .AddPermissionsPolicyWildcard(
+                  network::mojom::PermissionsPolicyFeature::
+                      kDirectSocketsPrivate))
+          .BuildBundle();
   ASSERT_OK_AND_ASSIGN(IsolatedWebAppUrlInfo url_info, app->Install(profile()));
 
   histogram_tester.ExpectBucketCount("Blink.UseCounter.Features",
@@ -651,6 +664,22 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest, UseCounters) {
 
   histogram_tester.ExpectBucketCount("Blink.UseCounter.Features",
                                      blink::mojom::WebFeature::kPageVisits, 1);
+
+  EXPECT_THAT(
+      content::EvalJs(app_frame,
+                      "(new UDPSocket({ localAddress: '127.0.0.1' })).opened"),
+      content::EvalJsResult::IsOk());
+
+  // Wait for all the socket histograms to propagate.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return std::ranges::all_of(
+        std::to_array({blink::mojom::WebFeature::kUDPSocketConstructor,
+                       blink::mojom::WebFeature::kUDPSocketOpenedAttribute}),
+        [&](blink::mojom::WebFeature feature) {
+          return histogram_tester.GetBucketCount("Blink.UseCounter.Features",
+                                                 feature) > 0;
+        });
+  }));
 }
 
 IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest,
@@ -672,8 +701,9 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserTest,
       await socket.opened;
     })();
   )";
-  EXPECT_THAT(EvalJs(app_frame, openSocketJs).error,
-              HasSubstr("Permissions-Policy: direct-sockets are disabled."));
+  EXPECT_THAT(EvalJs(app_frame, openSocketJs),
+              content::EvalJsResult::ErrorIs(HasSubstr(
+                  "Permissions-Policy: direct-sockets are disabled.")));
 }
 
 class IsolatedWebAppApiAccessBrowserTest : public IsolatedWebAppBrowserTest {
@@ -936,7 +966,7 @@ class IsolatedWebAppBrowserCookieTest : public IsolatedWebAppBrowserTest {
   void MonitorRequest(const net::test_server::HttpRequest& request) {
     // Replace the host in |request.GetURL()| with the value from the Host
     // header, as GetURL()'s host will be 127.0.0.1.
-    std::string host = GURL("https://" + GetHeader(request, "Host")).host();
+    std::string host = GURL("https://" + GetHeader(request, "Host")).GetHost();
     GURL::Replacements replace_host;
     replace_host.SetHostStr(host);
     GURL url = request.GetURL().ReplaceComponents(replace_host);
@@ -1018,7 +1048,8 @@ IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserCookieTest, Cookies) {
 class IsolatedWebAppBrowserServiceWorkerTest
     : public IsolatedWebAppBrowserTest {
  protected:
-  int64_t InstallIsolatedWebAppAndWaitForServiceWorker() {
+  int64_t InstallIsolatedWebAppAndWaitForServiceWorker(
+      const std::string& service_worker_path) {
     std::unique_ptr<ScopedBundledIsolatedWebApp> app =
         IsolatedWebAppBuilder(ManifestBuilder())
             .AddHtml("/register_service_worker.html", "ABA")
@@ -1028,8 +1059,7 @@ class IsolatedWebAppBrowserServiceWorkerTest
             .AddFileFromDisk(
                 "/register_service_worker.js",
                 "web_apps/simple_isolated_app/register_service_worker.js")
-            .AddFileFromDisk("/service_worker.js",
-                             "web_apps/simple_isolated_app/service_worker.js")
+            .AddFileFromDisk("/service_worker.js", service_worker_path)
             .BuildBundle();
     app->TrustSigningKey();
     IsolatedWebAppUrlInfo url_info = app->InstallChecked(profile());
@@ -1071,10 +1101,20 @@ class IsolatedWebAppBrowserServiceWorkerTest
 
 IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserServiceWorkerTest,
                        ServiceWorkerPartitioned) {
-  InstallIsolatedWebAppAndWaitForServiceWorker();
+  InstallIsolatedWebAppAndWaitForServiceWorker(
+      /*service_worker_path=*/"web_apps/simple_isolated_app/service_worker.js");
   test::CheckServiceWorkerStatus(
       app_url(), storage_partition_,
       content::ServiceWorkerCapability::SERVICE_WORKER_WITH_FETCH_HANDLER);
+}
+
+IN_PROC_BROWSER_TEST_F(IsolatedWebAppBrowserServiceWorkerTest, CacheTest) {
+  InstallIsolatedWebAppAndWaitForServiceWorker(
+      /*service_worker_path=*/
+      "web_apps/simple_isolated_app/cached_service_worker.js");
+  test::CheckServiceWorkerStatus(
+      app_url(), storage_partition_,
+      content::ServiceWorkerCapability::SERVICE_WORKER_NO_FETCH_HANDLER);
 }
 
 class IsolatedWebAppBrowserServiceWorkerPushTest
@@ -1094,7 +1134,7 @@ class IsolatedWebAppBrowserServiceWorkerPushTest
 
   void SendMessageAndWaitUntilHandled(
       content::BrowserContext* context,
-      const PushMessagingAppIdentifier& app_identifier,
+      const push_messaging::AppIdentifier& app_identifier,
       const gcm::IncomingMessage& message) {
     PushMessagingServiceImpl* push_service =
         PushMessagingServiceFactory::GetForProfile(context);
@@ -1119,11 +1159,12 @@ class IsolatedWebAppBrowserServiceWorkerPushTest
     notification_tester_->SetNotificationAddedClosure(quit_barrier);
     push_service->OnMessage(app_identifier.app_id(), message);
     run_loop.Run();
+    notification_tester_->SetNotificationAddedClosure(base::DoNothing());
   }
 
-  PushMessagingAppIdentifier GetAppIdentifierForServiceWorkerRegistration(
+  push_messaging::AppIdentifier GetAppIdentifierForServiceWorkerRegistration(
       int64_t service_worker_registration_id) {
-    PushMessagingAppIdentifier app_identifier =
+    push_messaging::AppIdentifier app_identifier =
         PushMessagingAppIdentifier::FindByServiceWorker(
             browser()->profile(), app_url(), service_worker_registration_id);
     return app_identifier;
@@ -1140,7 +1181,9 @@ IN_PROC_BROWSER_TEST_F(
     IsolatedWebAppBrowserServiceWorkerPushTest,
     ServiceWorkerPartitionedWhenWakingUpDueToPushNotification) {
   int64_t service_worker_version_id =
-      InstallIsolatedWebAppAndWaitForServiceWorker();
+      InstallIsolatedWebAppAndWaitForServiceWorker(
+          /*service_worker_path=*/
+          "web_apps/simple_isolated_app/service_worker.js");
 
   // Request and confirm permission to show notifications.
   auto* permission_request_manager =
@@ -1179,12 +1222,20 @@ var kApplicationServerKey = new Uint8Array([
 
   size_t last_slash = push_messaging_endpoint.rfind('/');
   ASSERT_NE(last_slash, std::string::npos);
-  ASSERT_EQ(base::FeatureList::IsEnabled(
-                features::kPushMessagingGcmEndpointEnvironment)
-                ? push_messaging::GetGcmEndpointForChannel(chrome::GetChannel())
-                : kPushMessagingGcmEndpoint,
-            push_messaging_endpoint.substr(0, last_slash + 1));
-  PushMessagingAppIdentifier app_identifier =
+
+  std::string push_messaging_endpoint_substr = push_messaging_endpoint.substr(0, last_slash + 1);
+  ASSERT_EQ(push_messaging::GetGcmEndpointForChannel(chrome::GetChannel()),
+            push_messaging_endpoint_substr);
+
+  if (base::FeatureList::IsEnabled(features::kPushMessagingGcmEndpointWebpushPath)) {
+    ASSERT_TRUE(push_messaging_endpoint_substr == kPushMessagingWebpushEndpoint ||
+                push_messaging_endpoint_substr == kPushMessagingStagingWebpushEndpoint);
+  } else {
+    ASSERT_TRUE(push_messaging_endpoint_substr == kPushMessagingGcmEndpoint ||
+                push_messaging_endpoint_substr == kPushMessagingStagingGcmEndpoint);
+  }
+
+  push_messaging::AppIdentifier app_identifier =
       GetAppIdentifierForServiceWorkerRegistration(0LL);
   EXPECT_FALSE(app_identifier.is_null());
 
@@ -1489,6 +1540,222 @@ INSTANTIATE_TEST_SUITE_P(
             .externally_connectable_match = {"https://example.com/"}}),
     [](const ::testing::TestParamInfo<ExtensionTestParam>& info) {
       return info.param.test_name;
+    });
+
+using LaunchHandler = blink::Manifest::LaunchHandler;
+using ClientMode = LaunchHandler::ClientMode;
+
+class IsolatedWebAppLaunchHandlingBrowserTest
+    : public IsolatedWebAppBrowserTestHarness,
+      public testing::WithParamInterface<ClientMode> {
+ public:
+  void WaitForLaunchQueueEntryWithURL(content::WebContents* web_contents,
+                                      const std::string& target_url) {
+    static constexpr std::string_view kLaunchQueueScriptWithURL = R"(
+      new Promise(resolve => {
+        window.launchQueue.setConsumer(params => {
+          if (params.targetURL == "%s") {
+            resolve();
+          }
+        });
+      });
+    )";
+    ASSERT_THAT(content::EvalJs(
+                    web_contents,
+                    base::StringPrintf(kLaunchQueueScriptWithURL, target_url)),
+                content::EvalJsResult::IsOk());
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(IsolatedWebAppLaunchHandlingBrowserTest,
+                       SameOriginWindowOpen) {
+  std::unique_ptr<ScopedBundledIsolatedWebApp> app =
+      IsolatedWebAppBuilder(
+          ManifestBuilder().SetLaunchHandlerClientMode(GetParam()))
+          .BuildBundle();
+  ASSERT_OK_AND_ASSIGN(IsolatedWebAppUrlInfo url_info, app->Install(profile()));
+
+  content::WebContents* web_contents =
+      content::WebContents::FromRenderFrameHost(
+          OpenIsolatedWebApp(profile(), url_info.app_id()));
+
+  ui_test_utils::UrlLoadObserver observer(url_info.origin().GetURL());
+  ASSERT_THAT(content::EvalJs(web_contents, "window.open('/')"),
+              content::EvalJsResult::IsOk());
+  observer.Wait();
+  auto* new_browser = chrome::FindBrowserWithTab(observer.web_contents());
+  EXPECT_NE(chrome::FindBrowserWithTab(web_contents), new_browser);
+}
+
+IN_PROC_BROWSER_TEST_P(IsolatedWebAppLaunchHandlingBrowserTest,
+                       SameOriginWindowOpenNoopener) {
+  std::unique_ptr<ScopedBundledIsolatedWebApp> app =
+      IsolatedWebAppBuilder(
+          ManifestBuilder().SetLaunchHandlerClientMode(GetParam()))
+          .BuildBundle();
+  ASSERT_OK_AND_ASSIGN(IsolatedWebAppUrlInfo url_info, app->Install(profile()));
+
+  content::WebContents* web_contents =
+      content::WebContents::FromRenderFrameHost(
+          OpenIsolatedWebApp(profile(), url_info.app_id()));
+
+  ui_test_utils::UrlLoadObserver observer(url_info.origin().GetURL());
+  static constexpr std::string_view kWindowOpen = R"(
+    window.open('/', '_blank', 'noopener');
+  )";
+  ASSERT_THAT(content::EvalJs(web_contents, kWindowOpen),
+              content::EvalJsResult::IsOk());
+  observer.Wait();
+
+  auto* new_browser = chrome::FindBrowserWithTab(observer.web_contents());
+  EXPECT_NE(chrome::FindBrowserWithTab(web_contents), new_browser);
+
+  WaitForLaunchQueueEntryWithURL(web_contents,
+                                 url_info.origin().GetURL().spec());
+}
+
+IN_PROC_BROWSER_TEST_P(IsolatedWebAppLaunchHandlingBrowserTest, Omnibox) {
+  std::unique_ptr<ScopedBundledIsolatedWebApp> app =
+      IsolatedWebAppBuilder(
+          ManifestBuilder().SetLaunchHandlerClientMode(GetParam()))
+          .AddHtml("/something/weird.html", "meow")
+          .BuildBundle();
+  ASSERT_OK_AND_ASSIGN(IsolatedWebAppUrlInfo url_info, app->Install(profile()));
+
+  content::WebContents* web_contents =
+      content::WebContents::FromRenderFrameHost(
+          OpenIsolatedWebApp(profile(), url_info.app_id()));
+
+  const GURL url = url_info.origin().GetURL().Resolve("/something/weird.html");
+  content::WebContents* target_contents = [&]() -> content::WebContents* {
+    if (LaunchHandler(GetParam()).TargetsExistingClients()) {
+      ui_test_utils::SendToOmniboxAndSubmit(browser(), url.spec());
+      return web_contents;
+    } else {
+      ui_test_utils::UrlLoadObserver observer(url);
+      ui_test_utils::SendToOmniboxAndSubmit(browser(), url.spec());
+      observer.Wait();
+      return observer.web_contents();
+    }
+  }();
+
+  EXPECT_EQ(chrome::FindBrowserWithTab(web_contents) ==
+                chrome::FindBrowserWithTab(target_contents),
+            LaunchHandler(GetParam()).TargetsExistingClients());
+
+  WaitForLaunchQueueEntryWithURL(target_contents, url.spec());
+}
+
+IN_PROC_BROWSER_TEST_P(IsolatedWebAppLaunchHandlingBrowserTest, ServiceWorker) {
+  std::unique_ptr<ScopedBundledIsolatedWebApp> app =
+      IsolatedWebAppBuilder(
+          ManifestBuilder().SetLaunchHandlerClientMode(GetParam()))
+          .AddHtml("/something/weird.html", "meow")
+          .AddJs("/service_worker.js", R"(
+            self.addEventListener('notificationclick', event => {
+              console.log(event.notification.body);
+              clients.openWindow(event.notification.body);
+            });
+            self.addEventListener('message', event => {
+              event.source.postMessage('meow')
+            });
+          )")
+          .BuildBundle();
+  ASSERT_OK_AND_ASSIGN(IsolatedWebAppUrlInfo url_info, app->Install(profile()));
+
+  content::WebContents* web_contents =
+      content::WebContents::FromRenderFrameHost(
+          OpenIsolatedWebApp(profile(), url_info.app_id()));
+
+  static constexpr std::string_view kServiceWorkerRegister = R"(
+    new Promise(async (resolve) => {
+      const policy = trustedTypes.createPolicy("default", {
+        createScriptURL: (url) => url,
+      });
+      await navigator.serviceWorker.register(
+        policy.createScriptURL('/service_worker.js')
+      );
+      navigator.serviceWorker.addEventListener('message', e => {
+        resolve();
+      });
+      (await navigator.serviceWorker.ready).active.postMessage('meow');
+    });
+  )";
+
+  ASSERT_THAT(content::EvalJs(web_contents, kServiceWorkerRegister),
+              content::EvalJsResult::IsOk());
+
+  const GURL url = url_info.origin().GetURL().Resolve("/something/weird.html");
+  auto dispatch_notification_click = [&] {
+    blink::PlatformNotificationData notification_data;
+    notification_data.body = base::UTF8ToUTF16(url.spec());
+
+    content::DispatchServiceWorkerNotificationClick(
+        profile()
+            ->GetStoragePartition(url_info.storage_partition_config(profile()))
+            ->GetServiceWorkerContext(),
+        url_info.origin().GetURL(), notification_data);
+  };
+
+  auto* target_contents = [&]() -> content::WebContents* {
+    if (LaunchHandler(GetParam()).TargetsExistingClients()) {
+      dispatch_notification_click();
+      return web_contents;
+    } else {
+      ui_test_utils::UrlLoadObserver observer(url);
+      dispatch_notification_click();
+      observer.Wait();
+      return observer.web_contents();
+    }
+  }();
+
+  EXPECT_EQ(chrome::FindBrowserWithTab(web_contents) ==
+                chrome::FindBrowserWithTab(target_contents),
+            LaunchHandler(GetParam()).TargetsExistingClients());
+  WaitForLaunchQueueEntryWithURL(target_contents, url.spec());
+}
+
+IN_PROC_BROWSER_TEST_P(IsolatedWebAppLaunchHandlingBrowserTest, PlainLaunch) {
+  std::unique_ptr<ScopedBundledIsolatedWebApp> app =
+      IsolatedWebAppBuilder(
+          ManifestBuilder().SetLaunchHandlerClientMode(GetParam()))
+          .AddHtml("/something/weird.html", "meow")
+          .BuildBundle();
+  ASSERT_OK_AND_ASSIGN(IsolatedWebAppUrlInfo url_info, app->Install(profile()));
+
+  content::WebContents* web_contents =
+      content::WebContents::FromRenderFrameHost(
+          OpenIsolatedWebApp(profile(), url_info.app_id()));
+
+  content::WebContents* new_web_contents =
+      content::WebContents::FromRenderFrameHost(OpenIsolatedWebApp(
+          profile(), url_info.app_id(), "/something/weird.html"));
+
+  EXPECT_EQ(chrome::FindBrowserWithTab(web_contents) ==
+                chrome::FindBrowserWithTab(new_web_contents),
+            LaunchHandler(GetParam()).TargetsExistingClients());
+  WaitForLaunchQueueEntryWithURL(
+      new_web_contents,
+      url_info.origin().GetURL().Resolve("/something/weird.html").spec());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    /* no prefix*/,
+    IsolatedWebAppLaunchHandlingBrowserTest,
+    ::testing::Values(ClientMode::kNavigateNew,
+                      ClientMode::kNavigateExisting,
+                      ClientMode::kFocusExisting),
+    [](const auto& info) {
+      switch (info.param) {
+        case ClientMode::kAuto:
+          NOTREACHED();
+        case ClientMode::kNavigateNew:
+          return "navigate_new";
+        case ClientMode::kNavigateExisting:
+          return "navigate_existing";
+        case ClientMode::kFocusExisting:
+          return "focus_existing";
+      }
     });
 
 }  // namespace web_app

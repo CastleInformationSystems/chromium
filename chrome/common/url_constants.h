@@ -21,95 +21,77 @@
 #include "build/build_config.h"
 #include "chrome/common/buildflags.h"
 #include "chrome/common/webui_url_constants.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/url_constants.h"
 #include "net/net_buildflags.h"
-#include "ppapi/buildflags/buildflags.h"
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/chrome_url_constants.h"
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 namespace chrome {
 
 // "Learn more" URL linked in the dialog to cast using a code.
 inline constexpr char kAccessCodeCastLearnMoreURL[] =
-    "https://support.google.com/chrome/a/?p=cast_to_class_teacher";
+    "https://jatter.ai/help";
 
 // "Learn more" URL for accessibility image labels, linked from the permissions
 // dialog shown when a user enables the feature.
 inline constexpr char kAccessibilityLabelsLearnMoreURL[] =
-    "https://support.google.com/chrome?p=image_descriptions";
+    "https://jatter.ai/help";
 
 // "Learn more" URL for Ad Privacy.
 inline constexpr char kAdPrivacyLearnMoreURL[] =
-    "https://support.google.com/chrome?p=ad_privacy";
+    "https://jatter.ai/help";
 
 // "Learn more" URL for when profile settings are automatically reset.
 inline constexpr char kAutomaticSettingsResetLearnMoreURL[] =
-    "https://support.google.com/chrome?p=ui_automatic_settings_reset";
+    "https://jatter.ai/help";
 
 // "Learn more" URL for Advanced Protection download warnings.
 inline constexpr char kAdvancedProtectionDownloadLearnMoreURL[] =
-    "https://support.google.com/accounts/accounts?p=safe-browsing";
-
-// "Chrome Settings" URL for website notifications linked out from OSSettings.
-inline constexpr char kAppNotificationsBrowserSettingsURL[] =
-    "chrome://settings/content/notifications";
+    "https://jatter.ai/help";
 
 // "Chrome Settings" URL for the appearance page.
 inline constexpr char kBrowserSettingsSearchEngineURL[] =
     "chrome://settings/search";
 
-// "Learn more" URL for App Parental Controls.
-// char16_t is used here because this constant may be used to set the src
-// attribute of iframe elements.
-inline constexpr char16_t kAppParentalControlsLearnMoreUrl[] =
-    u"https://support.google.com/chromebook?p=local_app_controls";
-
 // "Learn more" URL for Battery Saver Mode.
 inline constexpr const char16_t kBatterySaverModeLearnMoreUrl[] =
-    u"https://support.google.com/chrome?p=chrome_battery_saver";
+    u"https://jatter.ai/help";
 
 // The URL for providing help when the Bluetooth adapter is off.
 inline constexpr char kBluetoothAdapterOffHelpURL[] =
-    "https://support.google.com/chrome?p=bluetooth";
-
-// "Chrome Settings" URL for website camera access permissions.
-inline constexpr char kBrowserCameraPermissionsSettingsURL[] =
-    "chrome://settings/content/camera";
-
-// "Chrome Settings" URL for website location access permissions.
-inline constexpr char kBrowserLocationPermissionsSettingsURL[] =
-    "chrome://settings/content/location";
-
-// "Chrome Settings" URL for website microphone access permissions.
-inline constexpr char kBrowserMicrophonePermissionsSettingsURL[] =
-    "chrome://settings/content/microphone";
+    "https://jatter.ai/help";
 
 // "Learn more" URL shown in the dialog to enable cloud services for Cast.
 inline constexpr char kCastCloudServicesHelpURL[] =
-    "https://support.google.com/chromecast/?p=casting_cloud_services";
+    "https://jatter.ai/help";
 
 // The URL for the help center article to show when no Cast destination has been
 // found.
 inline constexpr char kCastNoDestinationFoundURL[] =
-    "https://support.google.com/chromecast/?p=no_cast_destination";
+    "https://jatter.ai/help";
 
 // The URL for the WebHID API help center article.
 inline constexpr char kChooserHidOverviewUrl[] =
-    "https://support.google.com/chrome?p=webhid";
+    "https://jatter.ai/help";
 
 // The URL for the Web Serial API help center article.
 inline constexpr char kChooserSerialOverviewUrl[] =
-    "https://support.google.com/chrome?p=webserial";
+    "https://jatter.ai/help";
 
 // The URL for the WebUsb help center article.
 inline constexpr char kChooserUsbOverviewURL[] =
-    "https://support.google.com/chrome?p=webusb";
+    "https://jatter.ai/help";
 
 // Link to the forum for Chrome Beta.
 inline constexpr char kChromeBetaForumURL[] =
-    "https://support.google.com/chrome?p=beta_forum";
+    "https://jatter.ai/help";
 
 // The URL for the help center article to fix Chrome update problems.
 inline constexpr char16_t kChromeFixUpdateProblems[] =
-    u"https://support.google.com/chrome?p=fix_chrome_updates";
+    u"https://jatter.ai/help";
 
 // General help links for Chrome, opened using various actions.
 inline constexpr char kChromeHelpViaKeyboardURL[] =
@@ -117,10 +99,10 @@ inline constexpr char kChromeHelpViaKeyboardURL[] =
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
     "chrome-extension://honijodknafkokifofgiaalefdiedpko/main.html";
 #else
-    "https://support.google.com/chromebook?p=help&ctx=keyboard";
+    "https://jatter.ai/help";
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 #else
-    "https://support.google.com/chrome?p=help&ctx=keyboard";
+    "https://jatter.ai/help";
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 inline constexpr char kChromeHelpViaMenuURL[] =
@@ -128,27 +110,22 @@ inline constexpr char kChromeHelpViaMenuURL[] =
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
     "chrome-extension://honijodknafkokifofgiaalefdiedpko/main.html";
 #else
-    "https://support.google.com/chromebook?p=help&ctx=menu";
+    "https://jatter.ai/help";
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 #else
-    "https://support.google.com/chrome?p=help&ctx=menu";
+    "https://jatter.ai/help";
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 inline constexpr char kChromeHelpViaWebUIURL[] =
-    "https://support.google.com/chrome?p=help&ctx=settings";
+    "https://www.jatter.ai/help/";
 #if BUILDFLAG(IS_CHROMEOS)
 inline constexpr char kChromeOsHelpViaWebUIURL[] =
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
     "chrome-extension://honijodknafkokifofgiaalefdiedpko/main.html";
 #else
-    "https://support.google.com/chromebook?p=help&ctx=settings";
+    "https://jatter.ai/help";
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 #endif  // BUILDFLAG(IS_CHROMEOS)
-
-// The isolated-app: scheme is used for Isolated Web Apps. A public explainer
-// can be found here: https://github.com/reillyeon/isolated-web-apps
-inline constexpr char kIsolatedAppScheme[] = "isolated-app";
-inline constexpr char16_t kIsolatedAppSchemeUtf16[] = u"isolated-app";
 
 // The chrome-native: scheme is used show pages rendered with platform specific
 // widgets instead of using HTML.
@@ -199,66 +176,70 @@ inline constexpr char kChromeUIUntrustedNewTabPageUrl[] =
 
 // The URL for the Chromium project used in the About dialog.
 inline constexpr char16_t kChromiumProjectURL[] = u"https://www.chromium.org/";
+#if BUILDFLAG(IS_CHROMEOS)
+static_assert(std::u16string_view(kChromiumProjectURL) ==
+              ash::chrome_external_urls::kChromiumProjectURL);
+#endif
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
 // The URL for the "Clear browsing data in Chrome" help center article.
 inline constexpr char16_t kClearBrowsingDataHelpCenterURL[] =
-    u"https://support.google.com/chrome?p=delete_browsing_data";
+    u"https://jatter.ai/help";
 #endif
 
 inline constexpr char16_t kContentSettingsExceptionsLearnMoreURL[] =
-    u"https://support.google.com/chrome?p=settings_manage_exceptions";
+    u"https://jatter.ai/help";
 
 // "Learn more" URL for cookies.
 inline constexpr char kCookiesSettingsHelpCenterURL[] =
-    "https://support.google.com/chrome?p=cpn_cookies";
+    "https://jatter.ai/help";
 
 // "Learn more" URL for "Aw snap" page when showing "Reload" button.
 inline constexpr char kCrashReasonURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    "https://support.google.com/chromebook?p=e_awsnap";
+    "https://jatter.ai/help";
 #else
-    "https://support.google.com/chrome?p=e_awsnap";
+    "https://jatter.ai/help";
 #endif
 
 // "Learn more" URL for "Aw snap" page when showing "Send feedback" button.
 inline constexpr char kCrashReasonFeedbackDisplayedURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    "https://support.google.com/chromebook?p=e_awsnap_rl";
+    "https://jatter.ai/help";
 #else
-    "https://support.google.com/chrome?p=e_awsnap_rl";
+    "https://jatter.ai/help";
 #endif
 
 // "Learn more" URL for the inactive tabs appearance setting.
 inline constexpr const char16_t kDiscardRingTreatmentLearnMoreUrl[] =
-    u"https://support.google.com/chrome?p=performance_personalization";
+    u"https://jatter.ai/help";
 
 // "Learn more" URL for the "Do not track" setting in the privacy section.
 inline constexpr char16_t kDoNotTrackLearnMoreURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    u"https://support.google.com/chromebook?p=settings_do_not_track";
+    u"https://jatter.ai/help";
 #else
-    u"https://support.google.com/chrome?p=settings_do_not_track";
+    u"https://jatter.ai/help";
 #endif
 
 // The URL for the "Learn more" page for interrupted downloads.
 inline constexpr char kDownloadInterruptedLearnMoreURL[] =
-    "https://support.google.com/chrome?p=ui_download_errors";
+    "https://jatter.ai/help";
 
 // The URL for the "Learn more" page for download scanning.
 inline constexpr char kDownloadScanningLearnMoreURL[] =
-    "https://support.google.com/chrome?p=ib_download_blocked";
+    "https://jatter.ai/help";
 
 // The URL for the "Learn more" page for blocked downloads.
 // Note: This is the same as the above URL. This is done to decouple the URLs,
 // in case the support page is split apart into separate pages in the future.
 inline constexpr char kDownloadBlockedLearnMoreURL[] =
-    "https://support.google.com/chrome?p=ib_download_blocked";
+    "https://jatter.ai/help";
 
 // "Learn more" URL for the Settings API, NTP bubble and other settings bubbles
 // showing which extension is controlling them.
 inline constexpr char kExtensionControlledSettingLearnMoreURL[] =
-    "https://support.google.com/chrome?p=ui_settings_api_extension";
+    "https://jatter.ai/help";
 
 // Link for creating family group with Google Families.
 inline constexpr char16_t kFamilyGroupCreateURL[] =
@@ -270,16 +251,14 @@ inline constexpr char16_t kFamilyGroupViewURL[] =
 
 // "Learn more" URL for related website sets.
 inline constexpr char kRelatedWebsiteSetsLearnMoreURL[] =
-    "https://support.google.com/chrome?p=cpn_cookies"
-    "#zippy=%2Callow-related-sites-to-access-your-activity";
+    ""
+    "chrome?p=cpn_cookies&rd=1#allow_block_cookies&zippy=%2Callow-or-block-"
+    "third-party-cookies%2Callow-related-sites-to-access-your-activity%2Cabout-"
+    "embedded-content";
 
 // Url to a blogpost about Flash deprecation.
 inline constexpr char kFlashDeprecationLearnMoreURL[] =
     "https://blog.chromium.org/2017/07/so-long-and-thanks-for-all-flash.html";
-
-// URL of the Google account language selection page.
-inline constexpr char kGoogleAccountLanguagesURL[] =
-    "https://myaccount.google.com/language";
 
 // URL of the 'Activity controls' section of the privacy settings page.
 inline constexpr char kGoogleAccountActivityControlsURL[] =
@@ -306,6 +285,21 @@ inline constexpr char kGoogleAccountChooserURL[] =
 inline constexpr char kGoogleAccountDeviceActivityURL[] =
     "https://myaccount.google.com/device-activity?utm_source=chrome";
 
+// URL of the Google Account home address page.
+inline constexpr char kGoogleAccountHomeAddressURL[] =
+    "https://myaccount.google.com/address/"
+    "home?utm_source=chrome&utm_campaign=manage_addresses";
+
+// URL of the Google Account work address page.
+inline constexpr char kGoogleAccountWorkAddressURL[] =
+    "https://myaccount.google.com/address/"
+    "work?utm_source=chrome&utm_campaign=manage_addresses";
+
+// URL of the change Google Account name page.
+inline constexpr char kGoogleAccountNameEmailAddressEditURL[] =
+    "https://myaccount.google.com/"
+    "personal-info?utm_source=chrome-settings&utm_medium=autofill";
+
 // URL of the two factor authentication setup required intersitial.
 inline constexpr char kGoogleTwoFactorIntersitialURL[] =
     "https://myaccount.google.com/interstitials/twosvrequired";
@@ -319,140 +313,159 @@ inline constexpr char kGooglePhotosURL[] = "https://photos.google.com";
 
 // The URL for the "Learn more" link for the Memory Saver Mode.
 inline constexpr const char16_t kMemorySaverModeLearnMoreUrl[] =
-    u"https://support.google.com/chrome?p=chrome_memory_saver";
+    u"https://jatter.ai/help";
 
 // The URL in the help text for the Memory Saver Mode tab discarding
 // exceptions add dialog.
 inline constexpr char16_t kMemorySaverModeTabDiscardingHelpUrl[] =
-    u"https://support.google.com/chrome?p=performance_site_exclusion";
+    u"https://jatter.ai/help";
 
 // The URL to the help center article of Incognito mode.
 inline constexpr char16_t kIncognitoHelpCenterURL[] =
-    u"https://support.google.com/chrome?p=incognito";
-
-// The URL for the Help Center page about IP Protection.
-inline constexpr char kIpProtectionHelpCenterURL[] =
-    "https://support.google.com/chrome?p=ip_protection";
-
-// The URL for "Learn more" page for Isolated Web Apps.
-// TODO(crbug.com/40281470): Update this URL with proper user-facing explainer.
-inline constexpr char16_t kIsolatedWebAppsLearnMoreUrl[] =
-    u"https://github.com/WICG/isolated-web-apps/blob/main/README.md";
+    u"https://jatter.ai/help";
 
 // The URL for the "Learn more" page for the usage/crash reporting option in the
 // first run dialog.
 inline constexpr char kLearnMoreReportingURL[] =
-    "https://support.google.com/chrome?p=ui_usagestat";
-
-// The URL for the Help Center page about managing third-party cookies.
-inline constexpr char kManage3pcHelpCenterURL[] =
-    "https://support.google.com/chrome?p=manage_tp_cookies";
+    "https://jatter.ai/help";
 
 // The URL for the tab group sync help center page.
 inline constexpr char kTabGroupsLearnMoreURL[] =
-    "https://support.google.com/chrome?p=desktop_tab_groups";
+    "https://jatter.ai/help";
 
 // The URL for the Learn More page about policies and enterprise enrollment.
 inline constexpr char16_t kManagedUiLearnMoreUrl[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    u"https://support.google.com/chromebook?p=is_chrome_managed";
+    u"https://jatter.ai/help";
 #else
-    u"https://support.google.com/chrome?p=is_chrome_managed";
+    u"https://jatter.ai/help";
 #endif
 
 // The URL for the "Learn more" page for insecure download blocking.
 inline constexpr char kInsecureDownloadBlockingLearnMoreUrl[] =
-    "https://support.google.com/chrome?p=mixed_content_downloads";
+    "https://jatter.ai/help";
 
-// "myactivity.google.com" URL for the history checkbox in ClearBrowsingData.
+// "myactivity.google.com" URLs with their respective UTM sources.
+// - In the Clear Browsing Data footer.
+// - In the Clear Browsing Data "notice about other forms of history".
+// - On the history page.
 inline constexpr char16_t kMyActivityUrlInClearBrowsingData[] =
     u"https://myactivity.google.com/myactivity?utm_source=chrome_cbd";
+inline constexpr char16_t kMyActivityUrlInClearBrowsingDataNotice[] =
+    u"https://myactivity.google.com/myactivity/?utm_source=chrome_n";
+inline constexpr char16_t kMyActivityUrlInHistory[] =
+    u"https://myactivity.google.com/myactivity/?utm_source=chrome_h";
+
+// The URL for the Gemini Personal Context page.
+inline constexpr char16_t kGeminiPersonalContextUrl[] =
+    u"https://gemini.google.com/saved-info";
+
+// The URL for "Your Gemini Apps Activity" page.
+inline constexpr char16_t kMyActivityGeminiAppsUrl[] =
+    u"https://myactivity.google.com/product/gemini";
+
+// The URL for the AI Mode activity page.
+inline constexpr char16_t kMyActivityAiModeUrl[] =
+    u"https://myactivity.google.com/myactivity?product=83";
+
+#if !BUILDFLAG(IS_CHROMEOS) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
+// "Learn more" URL for On-Device AI.
+inline constexpr char16_t kOnDeviceAiLearnMoreUrl[] =
+    u"https://support.google.com/chrome?p=on_device_genAI";
+#endif
 
 // Help URL for the Omnibox setting.
 inline constexpr char16_t kOmniboxLearnMoreURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    u"https://support.google.com/chromebook?p=settings_omnibox";
+    u"https://jatter.ai/help";
 #else
-    u"https://support.google.com/chrome?p=settings_omnibox";
+    u"https://jatter.ai/help";
 #endif
 
 // "What do these mean?" URL for the Page Info bubble.
 inline constexpr char kPageInfoHelpCenterURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    "https://support.google.com/chromebook?p=ui_security_indicator";
+    "https://jatter.ai/help";
 #else
-    "https://support.google.com/chrome?p=ui_security_indicator";
+    "https://jatter.ai/help";
 #endif
+
+// Help center article URL for automated password change.
+inline constexpr char16_t kPasswordChangeLearnMoreURL[] =
+    u"https://jatter.ai/help";
 
 // Help URL for the bulk password check.
 inline constexpr char kPasswordCheckLearnMoreURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    "https://support.google.com/chromebook/"
+    ""
     "?p=settings_password#leak_detection_privacy";
 #else
-    "https://support.google.com/chrome/"
+    ""
     "?p=settings_password#leak_detection_privacy";
 #endif
 
 // Help URL for password generation.
 inline constexpr char kPasswordGenerationLearnMoreURL[] =
-    "https://support.google.com/chrome?p=generate_password";
+    "https://jatter.ai/help";
 
 inline constexpr char16_t kPasswordManagerLearnMoreURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    u"https://support.google.com/chromebook?p=settings_password";
+    u"https://jatter.ai/help";
 #else
-    u"https://support.google.com/chrome?p=settings_password";
+    u"https://jatter.ai/help";
 #endif
 
 // Help URL for passwords import.
 inline constexpr char kPasswordManagerImportLearnMoreURL[] =
-    "https://support.google.com/chrome?p=import-passwords-desktop";
+    "https://jatter.ai/help";
 
 // Help URL for password sharing.
 inline constexpr char kPasswordSharingLearnMoreURL[] =
-    "https://support.google.com/chrome?p=password_sharing";
+    "https://jatter.ai/help";
 
 // Help URL for troubleshooting password sharing.
 inline constexpr char kPasswordSharingTroubleshootURL[] =
-    "https://support.google.com/chrome?p=password_sharing_troubleshoot";
+    "https://jatter.ai/help";
 
 // The URL for the "Fill out forms automatically" support page.
 inline constexpr char kAddressesAndPaymentMethodsLearnMoreURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    "https://support.google.com/chromebook?p=settings_autofill";
+    "https://jatter.ai/help";
 #else
-    "https://support.google.com/chrome?p=settings_autofill";
+    "https://jatter.ai/help";
 #endif
 
 // The URL for the "Pay over time" support page.
 // TODO(crbug.com/395027230): Change URL once official support page is
 // finalized.
 inline constexpr char16_t kPayOverTimeLearnMoreUrl[] =
-    u"https://support.google.com/googlepay?p=bnpl_autofill_chrome";
+    u"https://jatter.ai/help";
+
+// The URL for the Wallet website.
+inline constexpr char16_t kWalletUrl[] = u"https://wallet.google.com";
 
 // Help URL for Autofill AI.
 inline constexpr char16_t kAutofillAiLearnMoreURL[] =
-    u"https://support.google.com/chrome?p=autofill_ai";
+    u"https://jatter.ai/help";
 
 // "Learn more" URL for the autofill show card benefits setting.
 inline constexpr char16_t kCardBenefitsLearnMoreURL[] =
-    u"https://support.google.com/googlepay?p=card_benefits_chrome";
+    u"https://jatter.ai/help";
 
 // "Learn more" URL for the performance intervention notification setting.
 inline constexpr const char16_t kPerformanceInterventionLearnMoreUrl[] =
-    u"https://support.google.com/chrome?p=performance_personalization";
+    u"https://jatter.ai/help";
 
 // "Learn more" URL for the preloading section in Performance settings.
 inline constexpr const char16_t kPreloadingLearnMoreUrl[] =
-    u"https://support.google.com/chrome/?p=performance_preload_pages";
+    u"https://jatter.ai/help";
 
 // "Learn more" URL for the Privacy section under Options.
 inline constexpr char kPrivacyLearnMoreURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    "https://support.google.com/chromebook?p=settings_privacy";
+    "https://jatter.ai/help";
 #else
-    "https://support.google.com/chrome?p=settings_privacy";
+    "https://jatter.ai/help";
 #endif
 
 // "Chrome Settings" URL for Ad Topics page
@@ -471,35 +484,35 @@ inline constexpr char16_t kPrivacySandboxURL[] =
 
 // The URL for the Learn More link of the non-CWS bubble.
 inline constexpr char kRemoveNonCWSExtensionURL[] =
-    "https://support.google.com/chrome?p=ui_remove_non_cws_extensions";
+    "https://jatter.ai/help";
 
 // "Learn more" URL for resetting profile preferences.
 inline constexpr char kResetProfileSettingsLearnMoreURL[] =
-    "https://support.google.com/chrome?p=ui_reset_settings";
+    "https://jatter.ai/help";
 
 // "Learn more" URL for Safebrowsing
 inline constexpr char kSafeBrowsingHelpCenterURL[] =
-    "https://support.google.com/chrome?p=cpn_safe_browsing";
+    "https://jatter.ai/help";
 
 // Updated "Info icon" URL for Safebrowsing
 inline constexpr char kSafeBrowsingHelpCenterUpdatedURL[] =
-    "https://support.google.com/chrome?p=safe_browsing_preferences";
+    "https://jatter.ai/help";
 
 // "Learn more" URL for Enhanced Protection
 inline constexpr char16_t kSafeBrowsingInChromeHelpCenterURL[] =
-    u"https://support.google.com/chrome?p=safebrowsing_in_chrome";
+    u"https://jatter.ai/help";
 
 // The URL for Safe Browsing link in Safety Check page.
 inline constexpr char16_t kSafeBrowsingUseInChromeURL[] =
-    u"https://support.google.com/chrome/answer/9890866";
+    u"https://jatter.ai/help";
 
 // "Learn more" URL for Safety Check page.
 inline constexpr char16_t kSafetyHubHelpCenterURL[] =
-    u"https://support.google.com/chrome?p=safety_check";
+    u"https://jatter.ai/help";
 
 // "Learn more" URL for safety tip bubble.
 inline constexpr char kSafetyTipHelpCenterURL[] =
-    "https://support.google.com/chrome?p=safety_tip";
+    "https://jatter.ai/help";
 
 // Google search history URL that leads users of the CBD dialog to their search
 // history in their Google account.
@@ -509,87 +522,107 @@ inline constexpr char16_t kSearchHistoryUrlInClearBrowsingData[] =
 // The URL for the "See more security tips" with advices how to create a strong
 // password.
 inline constexpr char kSeeMoreSecurityTipsURL[] =
-    "https://support.google.com/accounts/answer/32040";
+    "https://jatter.ai/help";
 
 // Help URL for the settings page's search feature.
 inline constexpr char16_t kSettingsSearchHelpURL[] =
-    u"https://support.google.com/chrome?p=settings_search_help";
+    u"https://jatter.ai/help";
 
 // The URL for the Learn More page about Sync and Google services.
 inline constexpr char kSyncAndGoogleServicesLearnMoreURL[] =
-    "https://support.google.com/chrome?p=syncgoogleservices";
+    "https://jatter.ai/help";
+#if BUILDFLAG(IS_CHROMEOS)
+static_assert(std::string_view(kSyncAndGoogleServicesLearnMoreURL) ==
+              ash::chrome_external_urls::kSyncAndGoogleServicesLearnMoreURL);
+#endif
 
 // The URL for the "Learn more" page on sync encryption.
 inline constexpr char16_t kSyncEncryptionHelpURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    u"https://support.google.com/chromebook?p=settings_encryption";
+    u"https://jatter.ai/help";
 #else
-    u"https://support.google.com/chrome?p=settings_encryption";
+    u"https://jatter.ai/help";
 #endif
 
 // The URL for the "Learn more" link when there is a sync error.
 inline constexpr char kSyncErrorsHelpURL[] =
-    "https://support.google.com/chrome?p=settings_sync_error";
+    "https://jatter.ai/help";
 
-inline constexpr char kSyncGoogleDashboardURL[] =
+// Legacy URL to the sync google dashboard.
+inline constexpr char kLegacySyncGoogleDashboardURL[] =
     "https://www.google.com/settings/chrome/sync";
+#if BUILDFLAG(IS_CHROMEOS)
+static_assert(std::string_view(kLegacySyncGoogleDashboardURL) ==
+              ash::chrome_external_urls::kLegacySyncGoogleDashboardURL);
+#endif
+
+// New URL to the sync google dashboard.
+inline constexpr char kNewSyncGoogleDashboardURL[] =
+    "https://chrome.google.com/data";
+#if BUILDFLAG(IS_CHROMEOS)
+static_assert(std::string_view(kNewSyncGoogleDashboardURL) ==
+              ash::chrome_external_urls::kNewSyncGoogleDashboardURL);
+#endif
 
 // The URL for the "Learn more" page for sync setup on the personal stuff page.
 inline constexpr char16_t kSyncLearnMoreURL[] =
-    u"https://support.google.com/chrome?p=settings_sign_in";
+    u"https://jatter.ai/help";
 
 // The URL for the "Learn more" page for signing in to chrome with expanded
 // section on "Sign in and turn on sync" in the Computer/Desktop tab.
 inline constexpr char kSigninOnDesktopLearnMoreURL[] =
-    "https://support.google.com/"
+    ""
     "chrome?p=settings_sign_in#zippy=sign-in-turn-on-sync";
+
+// The URL for the "Learn more" page for adding a new profile to Chrome.
+inline constexpr char kAddNewProfileOnDesktopLearnMoreURL[] =
+    "https://jatter.ai/help";
 
 // The URL for the "Learn more" page for AI settings for managed users.
 inline constexpr char16_t kAiSettingsLearnMorePageManagedUrl[] =
-    u"https://support.google.com/chrome/a?p=generative_ai_settings";
+    u"https://jatter.ai/help";
 
 // The URL for the "Learn more" page for Help me Write.
 inline constexpr char kComposeLearnMorePageURL[] =
-    "https://support.google.com/chrome?p=help_me_write";
+    "https://jatter.ai/help";
 
 // The URL for the "Learn more" page for Help me Write for managed users.
 inline constexpr char kComposeLearnMorePageManagedURL[] =
-    "https://support.google.com/chrome/a?p=help_me_write_settings";
+    "https://jatter.ai/help";
 
 // The URL for the "Learn more" links for pages related to History search.
 inline constexpr char kHistorySearchLearnMorePageURL[] =
-    "https://support.google.com/chrome?p=ai_history_search";
+    "https://jatter.ai/help";
 
 // The URL for the "Learn more" links for pages related to History search for
 // managed users.
 inline constexpr char kHistorySearchLearnMorePageManagedURL[] =
-    "https://support.google.com/chrome/a?p=search_history";
+    "https://jatter.ai/help";
 
 // The URL for the Settings page to enable history search.
 inline constexpr char16_t kHistorySearchSettingURL[] =
-    u"chrome://settings/historySearch";
-
-// The URL for the Settings page to enable history search when
-// AiSettingsPageRefresh flag is enabled.
-inline constexpr char16_t kHistorySearchV2SettingURL[] =
     u"chrome://settings/ai/historySearch";
 
 // The URL for the "Learn more" page for Wallpaper Search.
 inline constexpr char kWallpaperSearchLearnMorePageURL[] =
-    "https://support.google.com/chrome?p=create_themes_with_ai";
+    "https://jatter.ai/help";
+
+// The URL for the passed in Google Wallet.
+inline constexpr char kWalletPassesPageURL[] =
+    "https://wallet.google.com/wallet/passes";
 
 // The URL for the "Learn more" page for Tab Organization.
 inline constexpr char kTabOrganizationLearnMorePageURL[] =
-    "https://support.google.com/chrome?p=auto_tab_group";
+    "https://jatter.ai/help";
 
 // The URL for the "Learn more" page for Tab Organization for managed users.
 inline constexpr char kTabOrganizationLearnMorePageManagedURL[] =
-    "https://support.google.com/chrome/a?p=tab_organizer_settings";
+    "https://jatter.ai/help";
 
 // The URL for the "Learn more" link in the enterprise disclaimer for managed
 // profile in the Signin Intercept bubble.
 inline constexpr char kSigninInterceptManagedDisclaimerLearnMoreURL[] =
-    "https://support.google.com/chrome/a/?p=profile_separation";
+    "https://jatter.ai/help";
 
 #if !BUILDFLAG(IS_ANDROID)
 // The URL for the trusted vault sync passphrase opt in.
@@ -600,31 +633,31 @@ inline constexpr char kSyncTrustedVaultOptInURL[] =
 
 // The URL for the "Learn more" link for the trusted vault sync passphrase.
 inline constexpr char kSyncTrustedVaultLearnMoreURL[] =
-    "https://support.google.com/accounts?p=settings_password_ode";
+    "https://jatter.ai/help";
 
 // The URL for the Help Center page about User Bypass.
 inline constexpr char16_t kUserBypassHelpCenterURL[] =
-    u"https://support.google.com/chrome?p=pause_protections";
+    u"https://jatter.ai/help";
 
 inline constexpr char kUpgradeHelpCenterBaseURL[] =
-    "https://support.google.com/installer/?product="
+    ""
     "{8A69D345-D564-463c-AFF1-A69D9E530F96}&error=";
 
 // The URL for the "Learn more" link for nearby share.
 inline constexpr char16_t kNearbyShareLearnMoreURL[] =
-    u"https://support.google.com/chromebook?p=nearby_share";
+    u"https://jatter.ai/help";
 
 // Help center URL for who the account administrator is.
 inline constexpr char16_t kWhoIsMyAdministratorHelpURL[] =
-    u"https://support.google.com/chrome?p=your_administrator";
+    u"https://jatter.ai/help";
 
 // The URL for the "Learn more" link about CWS Enhanced Safe Browsing.
 inline constexpr char16_t kCwsEnhancedSafeBrowsingLearnMoreURL[] =
-    u"https://support.google.com/chrome?p=cws_enhanced_safe_browsing";
+    u"https://jatter.ai/help";
 
 // The URL path to Google's Privacy Policy page.
 inline constexpr char kPrivacyPolicyURL[] =
-    "https://policies.google.com/privacy";
+    "https://jatter.ai/help";
 
 // The URL path to Google's Privacy Policy page for users in China.
 inline constexpr char kPrivacyPolicyURLChina[] =
@@ -632,7 +665,7 @@ inline constexpr char kPrivacyPolicyURLChina[] =
 
 // The URL path to Google's Embedded Privacy Policy page.
 inline constexpr char kPrivacyPolicyOnlineURLPath[] =
-    "https://policies.google.com/privacy/embedded";
+    "https://jatter.ai/help";
 
 // The URL path to Google's Embedded Privacy Policy page for users in China.
 inline constexpr char kPrivacyPolicyEmbeddedURLPathChina[] =
@@ -642,11 +675,11 @@ inline constexpr char kPrivacyPolicyEmbeddedURLPathChina[] =
 // "Learn more" URL for the enhanced playback notification dialog.
 inline constexpr char kEnhancedPlaybackNotificationLearnMoreURL[] =
 #if BUILDFLAG(IS_CHROMEOS)
-    "https://support.google.com/chromebook?p=enhanced_playback";
+    "https://jatter.ai/help";
 #else
     // Keep in sync with
     // chrome/browser/ui/android/strings/android_chrome_strings.grd
-    "https://support.google.com/chrome?p=mobile_protected_content";
+    "https://jatter.ai/help";
 #endif
 #endif
 
@@ -657,10 +690,6 @@ inline constexpr char kChromeOSDefaultMailtoHandler[] =
 inline constexpr char kChromeOSDefaultWebcalHandler[] =
     "https://www.google.com/calendar/render?cid=%s";
 
-// Help center URL for Chrome OS Account Manager.
-inline constexpr char kAccountManagerLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=google_accounts";
-
 // The URL for the "Account recovery" page.
 inline constexpr char kAccountRecoveryURL[] =
     "https://accounts.google.com/signin/recovery";
@@ -669,18 +698,9 @@ inline constexpr char kAccountRecoveryURL[] =
 inline constexpr char16_t kAddNewUserURL[] =
     u"https://www.google.com/chromebook/howto/add-another-account";
 
-// The URL for the "learn more" link for Google Play Store (ARC) settings.
-inline constexpr char kAndroidAppsLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=playapps";
-
 // Help center URL for ARC ADB sideloading.
 inline constexpr char16_t kArcAdbSideloadingLearnMoreURL[] =
-    u"https://support.google.com/chromebook?p=develop_android_apps";
-
-// The URL for the "Learn more" link in the External storage preferences
-// settings.
-inline constexpr char16_t kArcExternalStorageLearnMoreURL[] =
-    u"https://support.google.com/chromebook?p=open_files";
+    u"https://jatter.ai/help";
 
 // The path format to the localized offline ARC++ Privacy Policy.
 // Relative to |kChromeOSAssetPath|.
@@ -691,23 +711,6 @@ inline constexpr char kArcPrivacyPolicyPathFormat[] =
 // Relative to |kChromeOSAssetPath|.
 inline constexpr char kArcTermsPathFormat[] = "arc_tos/%s/terms.html";
 
-// Help center URL for ChromeOS Battery Saver.
-inline constexpr char kCrosBatterySaverLearnMoreURL[] =
-    "https://support.google.com/chromebook/?p=battery_saver";
-
-// The URL for the "Learn more" link during Bluetooth pairing.
-// TODO(crbug.com/1010321): Remove 'm100' prefix from link once Bluetooth Revamp
-// has shipped.
-inline constexpr char16_t kBluetoothPairingLearnMoreUrl[] =
-    u"https://support.google.com/chromebook?p=bluetooth_revamp_m100";
-
-// Accessibility help link for Chrome.
-inline constexpr char kChromeAccessibilityHelpURL[] =
-    "https://support.google.com/chromebook/topic/6323347";
-
-inline constexpr char kChromeOSAssetHost[] = "chromeos-asset";
-inline constexpr char kChromeOSAssetPath[] = "/usr/share/chromeos-assets/";
-
 // Source for chrome://os-credits. On some devices, this will be compressed.
 // Check both.
 inline constexpr char kChromeOSCreditsPath[] =
@@ -716,117 +719,23 @@ inline constexpr char kChromeOSCreditsPath[] =
 inline constexpr char kChromeOSCreditsCompressedPath[] =
     "/opt/google/chrome/resources/about_os_credits.html.gz";
 
-// Chrome OS tablet gestures education help link for Chrome.
-// TODO(carpenterr): Have a solution for plink mapping in Help App.
-// The magic numbers in this url are the topic and article ids currently
-// required to navigate directly to a help article in the Help App.
-inline constexpr char kChromeOSGestureEducationHelpURL[] =
-    "chrome://help-app/help/sub/3399710/id/9739838";
-
-// Palette help link for Chrome.
-inline constexpr char kChromePaletteHelpURL[] =
-    "https://support.google.com/chromebook?p=stylus_help";
-
-inline constexpr char kCupsPrintLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=chromebook_printing";
-
-inline constexpr char kCupsPrintPPDLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=printing_advancedconfigurations";
-
-// The URL for the "Learn more" link the the Easy Unlock settings.
-inline constexpr char kEasyUnlockLearnMoreUrl[] =
-    "https://support.google.com/chromebook?p=smart_lock";
-
 // The URL for the help center article about redeeming Chromebook offers.
 inline constexpr char kEchoLearnMoreURL[] =
     "chrome://help-app/help/sub/3399709/id/2703646";
 
-// The URL for EOL notification
-inline constexpr char16_t kEolNotificationURL[] =
-    u"https://www.google.com/chromebook/older/";
-
-// The URL for the EOL incentive with offer.
-inline constexpr char kEolIncentiveNotificationOfferURL[] =
-    "https://www.google.com/chromebook/renew-chromebook-offer";
-
-// The URL for the EOL incentive with no offer.
-inline constexpr char kEolIncentiveNotificationNoOfferURL[] =
-    "https://www.google.com/chromebook/renew-chromebook";
-
-// The URL for Auto Update Policy.
-inline constexpr char16_t kAutoUpdatePolicyURL[] =
-    u"https://support.google.com/chrome/a?p=auto-update-policy";
-
-// The URL for providing more information about Google nameservers.
-inline constexpr char kGoogleNameserversLearnMoreURL[] =
-    "https://developers.google.com/speed/public-dns";
-
-// The URL for the "learn more" link for Instant Tethering.
-inline constexpr char kInstantTetheringLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=instant_tethering";
-
-// The URL for the "learn more" link for Chromebook hotspot.
-inline constexpr char kChromebookHotspotLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=chromebook_hotspot";
-
-// The URL for the "learn more" link for cellular carrier lock.
-// TODO(b/293463820): Replace the link with carrier lock link once ready.
-inline constexpr char kCellularCarrierLockLearnMoreURL[] =
-    "https://support.google.com/chromebook";
-
-// The URL for the "Learn more" link for Kerberos accounts.
-inline constexpr char kKerberosAccountsLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=kerberos_accounts";
-
-// The URL for the "Learn more" link in the language settings.
-inline constexpr char16_t kLanguageSettingsLearnMoreUrl[] =
-    u"https://support.google.com/chromebook?p=order_languages";
-
-// The URL for the "Learn more" link in language settings regarding language
-// packs.
-inline constexpr char16_t kLanguagePacksLearnMoreURL[] =
-    u"https://support.google.com/chromebook?p=language_packs";
-
 // The URL for the Learn More page about enterprise enrolled devices.
 inline constexpr char kLearnMoreEnterpriseURL[] =
-    "https://support.google.com/chromebook?p=managed";
-
-// The URL for the Learn More page about Linux for Chromebooks.
-inline constexpr char kLinuxAppsLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=chromebook_linuxapps";
-
-// The URL for the "Learn more" link for natural scrolling on ChromeOS.
-inline constexpr char kNaturalScrollHelpURL[] =
-    "https://support.google.com/chromebook?p=simple_scrolling";
-
-// The URL for the "Learn more" link for scrolling acceleration on ChromeOS.
-// TODO(zhangwenyu): Update link once confirmed.
-inline constexpr char kControlledScrollingHelpURL[] =
-    "https://support.google.com/chromebook?p=simple_scrolling";
-
-// The URL for the "Learn more" link for touchpad haptic feedback on Chrome OS.
-inline constexpr char kHapticFeedbackHelpURL[] =
-    "https://support.google.com/chromebook?p=haptic_feedback_m100";
+    "https://jatter.ai/help";
 
 // The URL path to offline OEM EULA.
 inline constexpr char kOemEulaURLPath[] = "oem";
 
 inline constexpr char kOrcaSuggestionLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=copyeditor";
+    "https://jatter.ai/help";
 
 // Help URL for the OS settings page's search feature.
 inline constexpr char kOsSettingsSearchHelpURL[] =
-    "https://support.google.com/chromebook?p=settings_search_help";
-
-// The URL for the "Learn more" link in the peripheral data access protection
-// settings.
-inline constexpr char kPeripheralDataAccessHelpURL[] =
-    "https://support.google.com/chromebook?p=connect_thblt_usb4_accy";
-
-// The URL for the "Learn more" link for Enhanced network voices in Chrome OS
-// settings for Select-to-speak.
-inline constexpr char kSelectToSpeakLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=select_to_speak";
+    "https://jatter.ai/help";
 
 // The URL path to offline ARC++ Terms of Service.
 inline constexpr char kArcTermsURLPath[] = "arc/terms";
@@ -834,125 +743,20 @@ inline constexpr char kArcTermsURLPath[] = "arc/terms";
 // The URL path to offline ARC++ Privacy Policy.
 inline constexpr char kArcPrivacyPolicyURLPath[] = "arc/privacy_policy";
 
-// The URL path to Online Google EULA.
-inline constexpr char kGoogleEulaOnlineURLPath[] =
-    "https://policies.google.com/terms/embedded?hl=%s";
-
-// The URL path to Online Chrome and Chrome OS terms of service.
-inline constexpr char kCrosEulaOnlineURLPath[] =
-    "https://www.google.com/intl/%s/chrome/terms/";
-
-// The URL path to online ARC++ terms of service.
-inline constexpr char kArcTosOnlineURLPath[] =
-    "https://play.google/play-terms/embedded/";
-
-// The URL for the "learn more" link for TPM firmware update.
-inline constexpr char kTPMFirmwareUpdateLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=tpm_update";
-
-// The URL for the "Learn more" page for the time zone settings page.
-inline constexpr char kTimeZoneSettingsLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=chromebook_timezone&hl=%s";
-
-// The URL for the "Learn more" page for screen privacy protections.
-inline constexpr char kSmartPrivacySettingsLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=screen_privacy_m100";
-
-// The URL for the "Learn more" page for the network file shares settings page.
-inline constexpr char kSmbSharesLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=network_file_shares";
-
-// The URL for the "Learn more" page when the user tries to clean up their
-// Google Drive offline storage in the OS settings page.
-inline constexpr char kGoogleDriveCleanUpStorageLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=cleanup_offline_files";
-
-inline constexpr char kGoogleDriveOfflineLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=my_drive_cbx";
-
-// The URL for the "Learn more" page for Speak-on-mute Detection in the privacy
-// hub page.
-inline constexpr char kSpeakOnMuteDetectionLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=mic-mute";
-
-// The URL for the "Learn more" page for the geolocation area in the privacy
-// hub page.
-inline constexpr char kPrivacyHubGeolocationLearnMoreURL[] =
-    "https://support.google.com/chromebook/?p=manage_your_location";
-
-// The URL for the "Learn more" page for the Location Accuracy setting under the
-// privacy hub location subpage.
-inline constexpr char16_t kPrivacyHubGeolocationAccuracyLearnMoreURL[] =
-    u"https://support.google.com/android/?p=location_accuracy";
-
-// The URL for the "Learn more" page for Suggested Content in the privacy page.
-inline constexpr char kSuggestedContentLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=explorecontent";
-
-// The URL to a support article with more information about gestures available
-// in tablet mode on Chrome OS (gesture to go to home screen, overview, or to go
-// back). Used as a "Learn more" link URL for the accessibility option to shelf
-// navigation buttons in tablet mode (the buttons are hidden by default in
-// favour of the gestures in question).
-inline constexpr char kTabletModeGesturesLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=tablet_mode_gestures";
-
-// The URL for the help center article about video chat enhanced features.
-inline constexpr char kVcLearnMoreURL[] =
-    "https://support.google.com/chromebook/answer/10264237"
-    "#zippy=enhanced-features-available-on-chromebook-plus";
-
-// The URL for the help center article about Wi-Fi sync.
-inline constexpr char kWifiSyncLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=wifisync";
-
-// The URL for the help center article about hidden Wi-Fi networks.
-inline constexpr char kWifiHiddenNetworkURL[] =
-    "https://support.google.com/chromebook?p=hidden_networks";
-
-// The URL for the help center article about Passpoint.
-inline constexpr char kWifiPasspointURL[] =
-    "https://support.google.com/chromebook?p=wifi_passpoint";
-
 // The URL for contacts management in Nearby Share feature.
 inline constexpr char16_t kNearbyShareManageContactsURL[] =
     u"https://contacts.google.com";
 
-// The URL for the help center article about fingerprint on Chrome OS devices.
-inline constexpr char kFingerprintLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=chromebook_fingerprint";
-
-// The URL for the help center article about local data recovery on Chrome OS
-// devices.
-inline constexpr char kRecoveryLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=local_data_recovery";
-
-// The URL for the learn more link about extended automatic updates for
-// ChromeOS devices.
-inline constexpr char16_t kDeviceExtendedUpdatesLearnMoreURL[] =
-    u"https://www.google.com/chromebook/autoupdates-opt-in/";
-
-// The URL for the YoutTube Music Premium signup page.
-inline constexpr char kYoutubeMusicPremiumURL[] =
-    "https://music.youtube.com/music_premium";
-
-// The URL for the Chromebook Perks page for YouTube.
-inline constexpr char kChromebookPerksYouTubePage[] =
-    "https://www.google.com/chromebook/perks/?id=youtube.2020";
-
-// The URL for the "Learn more" page for the Face control feature on Chrome OS.
-inline constexpr char kFaceGazeLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=face_control";
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_MAC)
 // "Learn more" URL for the enterprise sign-in confirmation dialog.
 inline constexpr char kChromeEnterpriseSignInLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=is_chrome_managed";
+    "https://jatter.ai/help";
 
 // The URL for the "learn more" link on the macOS version obsolescence infobar.
 inline constexpr char kMacOsObsoleteURL[] =
-    "https://support.google.com/chrome?p=unsupported_mac";
+    "https://jatter.ai/help";
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -963,33 +767,30 @@ inline constexpr char kWindowsXPVistaDeprecationURL[] =
 
 // The URL for the Windows 7/8.1 deprecation help center article.
 inline constexpr char kWindows78DeprecationURL[] =
-    "https://support.google.com/chrome?p=unsupported_windows";
+    "https://jatter.ai/help";
 #endif
-
-// "Learn more" URL for the one click signin infobar.
-inline constexpr char kChromeSyncLearnMoreURL[] =
-    "https://support.google.com/chrome?p=chrome_sync";
 
 #if BUILDFLAG(ENABLE_PLUGINS)
 // The URL for the "Learn more" page for the outdated plugin infobar.
 inline constexpr char kOutdatedPluginLearnMoreURL[] =
-    "https://support.google.com/chrome?p=ib_outdated_plugin";
+    "https://jatter.ai/help";
 #endif
-
-// "Learn more" URL for the phone hub notifications and apps access setup.
-// TODO (b/184137843): Use real link to phone hub notifications and apps access.
-inline constexpr char kPhoneHubPermissionLearnMoreURL[] =
-    "https://support.google.com/chromebook?p=multidevice";
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 // "Learn more" URL for the chrome apps deprecation dialog.
 inline constexpr char kChromeAppsDeprecationLearnMoreURL[] =
-    "https://support.google.com/chrome?p=chrome_app_deprecation";
+    "https://jatter.ai/help";
 #endif
 
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
 inline constexpr char kChromeRootStoreSettingsHelpCenterURL[] =
-    "https://support.google.com/chrome?p=root_store";
+    "https://jatter.ai/help";
+#endif
+
+#if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
+// "Learn more" URL for how to save PDF to Google Drive from the PDF viewer.
+inline constexpr char kPdfViewerSaveToDriveHelpCenterURL[] =
+    "https://jatter.ai/help";
 #endif
 
 // Please do not append entries here. See the comments at the top of the file.

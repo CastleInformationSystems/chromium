@@ -21,11 +21,11 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/extensions/api/tabs.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "chrome/test/base/ui_test_utils.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "extensions/browser/event_router.h"
+#include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/common/manifest_handlers/background_info.h"
@@ -49,7 +49,7 @@ using ContextType = extensions::browser_test_util::ContextType;
 class ExtensionLoadingTest : public ExtensionBrowserTest {
 };
 
-// Check the fix for http://crbug.com/178542.
+// Check the fix for http://crbug.com/40303200.
 IN_PROC_BROWSER_TEST_F(ExtensionLoadingTest,
                        UpgradeAfterNavigatingFromOverriddenNewTabPage) {
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -79,17 +79,14 @@ IN_PROC_BROWSER_TEST_F(ExtensionLoadingTest,
   ASSERT_TRUE(new_tab_extension);
 
   // Visit the New Tab Page to get a renderer using the extension into history.
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("chrome://newtab")));
+  ASSERT_TRUE(NavigateToURL(GetActiveWebContents(), GURL("chrome://newtab")));
 
   // Navigate that tab to a non-extension URL to swap out the extension's
   // renderer.
-  const GURL test_link_from_NTP =
-      embedded_test_server()->GetURL("/README.chromium");
-  EXPECT_THAT(test_link_from_NTP.spec(), testing::EndsWith("/README.chromium"))
+  const GURL test_link_from_NTP = embedded_test_server()->GetURL("/README.md");
+  EXPECT_THAT(test_link_from_NTP.spec(), testing::EndsWith("/README.md"))
       << "Check that the test server started.";
-  EXPECT_TRUE(
-      NavigateInRenderer(browser()->tab_strip_model()->GetActiveWebContents(),
-                         test_link_from_NTP));
+  EXPECT_TRUE(NavigateInRenderer(GetActiveWebContents(), test_link_from_NTP));
 
   // Increase the extension's version.
   extension_dir.WriteManifest(base::StringPrintf(kManifestTemplate, 2));
@@ -139,13 +136,10 @@ IN_PROC_BROWSER_TEST_F(ExtensionLoadingTest,
 
   // Navigate that tab to a non-extension URL to swap out the extension's
   // renderer.
-  const GURL test_link_from_ntp =
-      embedded_test_server()->GetURL("/README.chromium");
-  EXPECT_THAT(test_link_from_ntp.spec(), testing::EndsWith("/README.chromium"))
+  const GURL test_link_from_ntp = embedded_test_server()->GetURL("/README.md");
+  EXPECT_THAT(test_link_from_ntp.spec(), testing::EndsWith("/README.md"))
       << "Check that the test server started.";
-  EXPECT_TRUE(
-      NavigateInRenderer(browser()->tab_strip_model()->GetActiveWebContents(),
-                         test_link_from_ntp));
+  EXPECT_TRUE(NavigateInRenderer(GetActiveWebContents(), test_link_from_ntp));
 
   // Increase the extension's version and add the NTP url override which will
   // add the kNewTabPageOverride permission.
@@ -171,7 +165,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionLoadingTest,
               testing::ElementsAre(2));
 }
 
-// Tests the behavior described in http://crbug.com/532088.
+// Tests the behavior described in http://crbug.com/41201916.
 IN_PROC_BROWSER_TEST_F(ExtensionLoadingTest,
                        KeepAliveWithDevToolsOpenOnReload) {
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -254,7 +248,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionLoadingTest,
 
 // Tests whether the extension runtime stays valid when an extension reloads
 // while a devtools extension is hammering the frame with eval requests.
-// Regression test for https://crbug.com/544182
+// Regression test for https://crbug.com/41209887
 // TODO(crbug.com/40893499): Flaky with dbg and sanitizers.
 #if !defined(NDEBUG) || defined(ADDRESS_SANITIZER) || defined(MEMORY_SANITIZER)
 #define MAYBE_RuntimeValidWhileDevToolsOpen \

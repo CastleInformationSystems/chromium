@@ -4,33 +4,34 @@
 
 package org.chromium.chrome.browser.omnibox.suggestions.basic;
 
-import android.content.Context;
 import android.text.TextUtils;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
+import androidx.annotation.DrawableRes;
+import androidx.annotation.VisibleForTesting;
 
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.omnibox.MatchClassificationStyle;
 import org.chromium.chrome.browser.omnibox.R;
 import org.chromium.chrome.browser.omnibox.UrlBarData;
-import org.chromium.chrome.browser.omnibox.UrlBarEditingTextStateProvider;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxDrawableState;
-import org.chromium.chrome.browser.omnibox.styles.OmniboxImageSupplier;
 import org.chromium.chrome.browser.omnibox.styles.SuggestionSpannable;
-import org.chromium.chrome.browser.omnibox.suggestions.SuggestionHost;
+import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteUIContext;
 import org.chromium.chrome.browser.omnibox.suggestions.base.BaseSuggestionViewProcessor;
 import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.AutocompleteMatch;
 import org.chromium.components.omnibox.OmniboxSuggestionType;
+import org.chromium.components.omnibox.SuggestTemplateInfoProto.SuggestTemplateInfo;
 import org.chromium.components.omnibox.suggestions.OmniboxSuggestionUiType;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
+import java.util.Set;
 
 /** A class that handles model and view creation for the basic omnibox suggestions. */
+@NullMarked
 public class BasicSuggestionProcessor extends BaseSuggestionViewProcessor {
     /** Bookmarked state of a URL */
     public interface BookmarkState {
@@ -41,30 +42,18 @@ public class BasicSuggestionProcessor extends BaseSuggestionViewProcessor {
         boolean isBookmarked(GURL url);
     }
 
-    private final @NonNull UrlBarEditingTextStateProvider mUrlBarEditingTextProvider;
-    private final @NonNull BookmarkState mBookmarkState;
+    private final BookmarkState mBookmarkState;
 
     /**
-     * @param context An Android context.
-     * @param suggestionHost A handle to the object using the suggestions.
-     * @param editingTextProvider A means of accessing the text in the omnibox.
-     * @param imageSupplier Supplier of suggestion images.
-     * @param bookmarkState Provider of information about whether a given url is bookmarked.
+     * @param uiContext Context object containing common UI dependencies.
      */
-    public BasicSuggestionProcessor(
-            @NonNull Context context,
-            @NonNull SuggestionHost suggestionHost,
-            @NonNull UrlBarEditingTextStateProvider editingTextProvider,
-            @NonNull Optional<OmniboxImageSupplier> imageSupplier,
-            @NonNull BookmarkState bookmarkState) {
-        super(context, suggestionHost, imageSupplier);
-
-        mUrlBarEditingTextProvider = editingTextProvider;
-        mBookmarkState = bookmarkState;
+    public BasicSuggestionProcessor(AutocompleteUIContext uiContext) {
+        super(uiContext);
+        mBookmarkState = uiContext.bookmarkState;
     }
 
     @Override
-    public boolean doesProcessSuggestion(@NonNull AutocompleteMatch suggestion, int position) {
+    public boolean doesProcessSuggestion(AutocompleteMatch suggestion, int position) {
         return true;
     }
 
@@ -74,34 +63,89 @@ public class BasicSuggestionProcessor extends BaseSuggestionViewProcessor {
     }
 
     @Override
-    public @NonNull PropertyModel createModel() {
+    public PropertyModel createModel() {
         return new PropertyModel(SuggestionViewProperties.ALL_KEYS);
     }
 
+    @VisibleForTesting
+    @DrawableRes
+    int getFallbackIconFromIconType(/* SuggestTemplateInfo.IconType */ int iconType) {
+        switch (iconType) {
+            case SuggestTemplateInfo.IconType.ICON_TYPE_UNSPECIFIED_VALUE:
+                return 0;
+
+            case SuggestTemplateInfo.IconType.HISTORY_VALUE:
+                return R.drawable.ic_history_24dp;
+
+            case SuggestTemplateInfo.IconType.SEARCH_LOOP_VALUE:
+                return R.drawable.ic_suggestion_magnifier;
+
+            case SuggestTemplateInfo.IconType.SEARCH_LOOP_WITH_SPARKLE_VALUE:
+                return R.drawable.search_spark_black_24dp;
+
+            case SuggestTemplateInfo.IconType.TRENDING_VALUE:
+                return R.drawable.trending_up_black_24dp;
+
+            case SuggestTemplateInfo.IconType.SUB_ARROW_RIGHT_VALUE:
+                // TODO(crbug.com/437177158): Replace with the correct symbol when it's available.
+                return R.drawable.ic_suggestion_magnifier;
+
+            case SuggestTemplateInfo.IconType.GLOBE_WITH_SEARCH_LOOP_VALUE:
+                // TODO(crbug.com/479890202): Replace with the correct symbol when it's available.
+                return R.drawable.ic_suggestion_magnifier;
+
+            case SuggestTemplateInfo.IconType.BANANA_VALUE:
+                // TODO(crbug.com/479890202): Replace with the correct symbol when it's available.
+                return R.drawable.ic_suggestion_magnifier;
+
+            case SuggestTemplateInfo.IconType.FAVICON_VALUE:
+                // TODO(crbug.com/479890202): Replace with the correct symbol when it's available.
+                return R.drawable.ic_suggestion_magnifier;
+
+            case SuggestTemplateInfo.IconType.NOTES_SPARK_VALUE:
+                return R.drawable.notes_spark;
+
+            case SuggestTemplateInfo.IconType.DRAFT_SPARK_VALUE:
+                // TODO(crbug.com/479890202): Replace with the correct symbol when it's available.
+                return R.drawable.ic_suggestion_magnifier;
+
+            default: // Icon type is specified, but not recognized
+                assert false : "Unrecognized IconType: " + iconType;
+                return 0;
+        }
+    }
+
+    private @DrawableRes int getFallbackIconFromMatchTypeAndSubtypes(
+            @OmniboxSuggestionType int suggestionType, Set<Integer> suggestionSubtypes) {
+        switch (suggestionType) {
+            case OmniboxSuggestionType.VOICE_SUGGEST:
+                return R.drawable.ic_mic_white_24dp;
+
+            case OmniboxSuggestionType.SEARCH_SUGGEST_PERSONALIZED:
+            case OmniboxSuggestionType.SEARCH_HISTORY:
+                return R.drawable.ic_history_24dp;
+
+            default:
+                if (suggestionSubtypes.contains(/* SUBTYPE_TRENDS= */ 143)) {
+                    return R.drawable.trending_up_black_24dp;
+                }
+        }
+        return 0;
+    }
+
     @Override
-    protected @NonNull OmniboxDrawableState getFallbackIcon(@NonNull AutocompleteMatch suggestion) {
-        int icon = 0;
-
+    protected OmniboxDrawableState getFallbackIcon(AutocompleteMatch suggestion) {
+        @DrawableRes int icon = 0;
         if (suggestion.isSearchSuggestion()) {
-            switch (suggestion.getType()) {
-                case OmniboxSuggestionType.VOICE_SUGGEST:
-                    icon = R.drawable.ic_mic_white_24dp;
-                    break;
-
-                case OmniboxSuggestionType.SEARCH_SUGGEST_PERSONALIZED:
-                case OmniboxSuggestionType.SEARCH_HISTORY:
-                    icon = R.drawable.ic_history_googblue_24dp;
-                    break;
-
-                default:
-                    if (suggestion.getSubtypes().contains(/* SUBTYPE_TRENDS= */ 143)) {
-                        icon = R.drawable.trending_up_black_24dp;
-                    }
-                    break;
+            icon = getFallbackIconFromIconType(suggestion.getIconType());
+            if (icon == 0) {
+                icon =
+                        getFallbackIconFromMatchTypeAndSubtypes(
+                                suggestion.getType(), suggestion.getSubtypes());
             }
         } else if (
         /* !isSearchSuggestion && */ mBookmarkState.isBookmarked(suggestion.getUrl())) {
-            icon = R.drawable.star_outline_24dp;
+            icon = R.drawable.ic_star_24dp;
         }
 
         return icon == 0
@@ -111,9 +155,9 @@ public class BasicSuggestionProcessor extends BaseSuggestionViewProcessor {
 
     @Override
     public void populateModel(
-            @NonNull AutocompleteInput input,
-            @NonNull AutocompleteMatch suggestion,
-            @NonNull PropertyModel model,
+            AutocompleteInput input,
+            AutocompleteMatch suggestion,
+            PropertyModel model,
             int position) {
         super.populateModel(input, suggestion, model, position);
         final boolean isSearchSuggestion = suggestion.isSearchSuggestion();
@@ -144,16 +188,13 @@ public class BasicSuggestionProcessor extends BaseSuggestionViewProcessor {
             fetchSuggestionFavicon(model, suggestion.getUrl());
         }
 
-        if (suggestion.getType() != OmniboxSuggestionType.TILE_SUGGESTION
-                && !mUrlBarEditingTextProvider
-                        .getTextWithoutAutocomplete()
-                        .trim()
-                        .equalsIgnoreCase(suggestion.getDisplayText())) {
-            setTabSwitchOrRefineAction(model, input, suggestion, position);
-        }
+        setRemoveOrRefineAction(model, input, suggestion, position);
     }
 
     protected @Nullable SuggestionSpannable getSuggestionDescription(AutocompleteMatch match) {
+        if (match.getDescription() != null) {
+            return new SuggestionSpannable(match.getDescription());
+        }
         return null;
     }
 

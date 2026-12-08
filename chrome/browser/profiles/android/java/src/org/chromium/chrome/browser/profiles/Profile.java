@@ -9,6 +9,8 @@ import androidx.annotation.VisibleForTesting;
 import org.jni_zero.CalledByNative;
 import org.jni_zero.NativeMethods;
 
+import org.chromium.base.ResettersForTesting;
+import org.chromium.build.annotations.Contract;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.profile_metrics.BrowserProfileType;
@@ -18,6 +20,8 @@ import org.chromium.content_public.browser.WebContents;
 /** Wrapper that allows passing a Profile reference around in the Java layer. */
 @NullMarked
 public class Profile implements BrowserContextHandle {
+    private static @Nullable Profile sFromWebContentsForTesting;
+
     private final @Nullable OtrProfileId mOtrProfileId;
 
     /** Pointer to the Native-side Profile. */
@@ -35,8 +39,18 @@ public class Profile implements BrowserContextHandle {
      * @param webContents {@link WebContents} object.
      * @return {@link Profile} object associated with the given WebContents.
      */
+    @Contract("!null -> !null")
     public static @Nullable Profile fromWebContents(@Nullable WebContents webContents) {
+        if (sFromWebContentsForTesting != null) {
+            return sFromWebContentsForTesting;
+        }
         return ProfileJni.get().fromWebContents(webContents);
+    }
+
+    /** Sets for testing the profile to be returned by {@link #fromWebContents(WebContents)}. */
+    public static void setProfileFromWebContentsForTesting(Profile profile) {
+        sFromWebContentsForTesting = profile;
+        ResettersForTesting.register(() -> sFromWebContentsForTesting = null);
     }
 
     /**
@@ -73,7 +87,7 @@ public class Profile implements BrowserContextHandle {
     }
 
     /**
-     * Returns the OffTheRecord profile with given OtrProfileiD. If the profile does not exist and
+     * Returns the OffTheRecord profile with given OtrProfileId. If the profile does not exist and
      * createIfNeeded is true, a new profile is created, otherwise returns null.
      *
      * @param profileId {@link OtrProfileId} object.
@@ -86,6 +100,16 @@ public class Profile implements BrowserContextHandle {
     }
 
     /**
+     * Returns the OffTheRecord profile with given OtrProfileId, creating a new profile if
+     * necessary.
+     */
+    public Profile getOrCreateOffTheRecordProfile(OtrProfileId profileId) {
+        Profile profile = getOffTheRecordProfile(profileId, /* createIfNeeded= */ true);
+        assert profile != null : "OTR Profile should have been created";
+        return profile;
+    }
+
+    /**
      * Returns the OffTheRecord profile for incognito tabs. If the profile does not exist and
      * createIfNeeded is true, a new profile is created, otherwise returns null.
      *
@@ -93,6 +117,13 @@ public class Profile implements BrowserContextHandle {
      */
     public @Nullable Profile getPrimaryOtrProfile(boolean createIfNeeded) {
         return ProfileJni.get().getPrimaryOtrProfile(mNativeProfile, createIfNeeded);
+    }
+
+    /** Returns the OffTheRecord profile for incognito tabs, creating a new profile if necessary. */
+    public Profile getOrCreatePrimaryOtrProfile() {
+        Profile profile = getPrimaryOtrProfile(/* createIfNeeded= */ true);
+        assert profile != null : "Primary OTR Profile should have been created";
+        return profile;
     }
 
     /**

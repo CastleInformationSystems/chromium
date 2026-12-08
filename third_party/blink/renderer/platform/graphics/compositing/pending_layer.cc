@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/platform/graphics/compositing/pending_layer.h"
 
 #include "base/containers/adapters.h"
+#include "cc/base/features.h"
 #include "cc/layers/scrollbar_layer_base.h"
 #include "cc/layers/solid_color_layer.h"
 #include "third_party/blink/renderer/platform/geometry/geometry_as_json.h"
@@ -43,18 +44,18 @@ void PreserveNearIntegralBounds(gfx::RectF& bounds) {
 PendingLayer::PendingLayer(const PaintArtifact& artifact,
                            const PaintChunk& first_chunk,
                            CompositingType compositing_type)
-    : bounds_(first_chunk.bounds),
+    : chunks_(artifact, first_chunk),
+      property_tree_state_(first_chunk.properties.Unalias()),
+      bounds_(first_chunk.bounds),
       rect_known_to_be_opaque_(first_chunk.rect_known_to_be_opaque),
+      solid_color_chunk_index_(
+          first_chunk.background_color.is_solid_color ? 0 : kNotFound),
+      compositing_type_(compositing_type),
+      hit_test_opaqueness_(first_chunk.hit_test_opaqueness),
       has_text_(first_chunk.has_text),
       draws_content_(first_chunk.DrawsContent()),
       text_known_to_be_on_opaque_background_(
-          first_chunk.text_known_to_be_on_opaque_background),
-      solid_color_chunk_index_(
-          first_chunk.background_color.is_solid_color ? 0 : kNotFound),
-      chunks_(artifact, first_chunk),
-      property_tree_state_(first_chunk.properties.Unalias()),
-      compositing_type_(compositing_type),
-      hit_test_opaqueness_(first_chunk.hit_test_opaqueness) {
+          first_chunk.text_known_to_be_on_opaque_background) {
   DCHECK(!ChunkRequiresOwnLayer() || first_chunk.size() <= 1u);
   // Though text_known_to_be_on_opaque_background is only meaningful when
   // has_text is true, we expect text_known_to_be_on_opaque_background to be
@@ -82,28 +83,30 @@ void PendingLayer::Trace(Visitor* visitor) const {
   visitor->Trace(content_layer_client_);
 }
 
-gfx::Vector2dF PendingLayer::LayerOffset() const {
+std::pair<gfx::Vector2dF, gfx::Size> PendingLayer::Bounds() const {
+  gfx::Size ceiled_size = gfx::ToCeiledSize(bounds_.size());
   // The solid color layer optimization is important for performance. Snapping
   // the location could make the solid color drawings not cover the entire
   // cc::Layer which would make the layer non-solid-color.
   if (IsSolidColor()) {
-    return bounds_.OffsetFromOrigin();
+    return {bounds_.OffsetFromOrigin(), ceiled_size};
   }
-  // Otherwise return integral offset to reduce chance of additional blurriness.
-  // TODO(crbug.com/1414915): This expansion may harm performance because
-  // opaque layers becomes non-opaque. We can avoid this when we support
-  // subpixel raster translation for render surfaces. We have already supported
-  // that for cc::PictureLayerImpls.
-  return gfx::Vector2dF(gfx::ToFlooredVector2d(bounds_.OffsetFromOrigin()));
-}
 
-gfx::Size PendingLayer::LayerBounds() const {
-  // Because solid color layers do not adjust their location (see:
-  // |PendingLayer::LayerOffset()|), we only expand their size here.
-  if (IsSolidColor()) {
-    return gfx::ToCeiledSize(bounds_.size());
+  // Though raster translation in cc can avoid bluriness under subpixel
+  // translations in most cases, a rounded layer offset can still reduce the
+  // chance of additional blurriness. However, if the rounding would make an
+  // opaque layer non-opaque, we prefer opaqueness which is beneficial to
+  // performance (with better occlusion optimization) and render quality (by
+  // eliminating seams between adjacent layers under non-integral scale even
+  // if scale rounding on the render surface doesn't apply).
+  gfx::RectF bounds_with_ceiled_size(bounds_.origin(), gfx::SizeF(ceiled_size));
+  gfx::Rect enclosing_bounds = gfx::ToEnclosingRect(bounds_);
+  if (rect_known_to_be_opaque_.Contains(bounds_with_ceiled_size) &&
+      !rect_known_to_be_opaque_.Contains(gfx::RectF(enclosing_bounds))) {
+    return {bounds_.OffsetFromOrigin(), ceiled_size};
   }
-  return gfx::ToEnclosingRect(bounds_).size();
+
+  return {enclosing_bounds.OffsetFromOrigin(), enclosing_bounds.size()};
 }
 
 gfx::RectF PendingLayer::MapRectKnownToBeOpaque(
@@ -203,6 +206,7 @@ static constexpr float kMergeSparsityAreaTolerance = 10000;
 bool PendingLayer::CanMerge(
     const PendingLayer& guest,
     LCDTextPreference lcd_text_preference,
+    float device_pixel_ratio,
     IsCompositedScrollFunction is_composited_scroll,
     gfx::RectF& merged_bounds,
     PropertyTreeState& merged_state,
@@ -268,8 +272,9 @@ bool PendingLayer::CanMerge(
   if (!guest.has_decomposited_blend_mode_) {
     float sum_area = new_home_bounds.Rect().size().GetArea() +
                      new_guest_bounds.Rect().size().GetArea();
-    if (merged_bounds.size().GetArea() - sum_area >
-        kMergeSparsityAreaTolerance) {
+    float tolerance =
+        kMergeSparsityAreaTolerance * device_pixel_ratio * device_pixel_ratio;
+    if (merged_bounds.size().GetArea() - sum_area > tolerance) {
       return false;
     }
 
@@ -340,6 +345,7 @@ bool PendingLayer::CanMerge(
 
 bool PendingLayer::Merge(const PendingLayer& guest,
                          LCDTextPreference lcd_text_preference,
+                         float device_pixel_ratio,
                          IsCompositedScrollFunction is_composited_scroll) {
   gfx::RectF merged_bounds;
   PropertyTreeState merged_state(PropertyTreeState::kUninitialized);
@@ -349,8 +355,9 @@ bool PendingLayer::Merge(const PendingLayer& guest,
   cc::HitTestOpaqueness merged_hit_test_opaqueness =
       cc::HitTestOpaqueness::kMixed;
 
-  if (!CanMerge(guest, lcd_text_preference, is_composited_scroll, merged_bounds,
-                merged_state, merged_rect_known_to_be_opaque,
+  if (!CanMerge(guest, lcd_text_preference, device_pixel_ratio,
+                is_composited_scroll, merged_bounds, merged_state,
+                merged_rect_known_to_be_opaque,
                 merged_text_known_to_be_on_opaque_background,
                 merged_solid_color_chunk_index, merged_hit_test_opaqueness)) {
     return false;
@@ -370,7 +377,7 @@ bool PendingLayer::Merge(const PendingLayer& guest,
   change_of_decomposited_transforms_ = std::max(
       ChangeOfDecompositedTransforms(), guest.ChangeOfDecompositedTransforms());
   hit_test_opaqueness_ = merged_hit_test_opaqueness;
-  non_composited_scroll_translations_.AppendVector(
+  non_composited_scroll_translations_.append_range(
       guest.non_composited_scroll_translations_);
   return true;
 }
@@ -439,7 +446,7 @@ bool PendingLayer::PropertyTreeStateChanged(
       old_pending_layer->property_tree_state_ != property_tree_state_)
     return true;
 
-  auto change = PaintPropertyChangeType::kChangedOnlyNonRerasterValues;
+  auto change = PaintPropertyChangeType::kChangedOnlySimpleValues;
   if (change_of_decomposited_transforms_ >= change)
     return true;
 
@@ -630,8 +637,10 @@ void PendingLayer::UpdateScrollbarLayer(PendingLayer* old_pending_layer) {
   cc_layer_ = std::move(scrollbar_layer);
 }
 
-void PendingLayer::UpdateContentLayer(PendingLayer* old_pending_layer,
-                                      bool tracks_raster_invalidations) {
+void PendingLayer::UpdateContentLayer(
+    PendingLayer* old_pending_layer,
+    PropertyTreeState property_state_for_paint,
+    bool tracks_raster_invalidations) {
   DCHECK(!ChunkRequiresOwnLayer());
   DCHECK(!cc_layer_);
   DCHECK(!content_layer_client_);
@@ -644,7 +653,7 @@ void PendingLayer::UpdateContentLayer(PendingLayer* old_pending_layer,
     content_layer_client_->GetRasterInvalidator().SetTracksRasterInvalidations(
         tracks_raster_invalidations);
   }
-  content_layer_client_->UpdateCcPictureLayer(*this);
+  content_layer_client_->UpdateCcPictureLayer(*this, property_state_for_paint);
 }
 
 void PendingLayer::UpdateSolidColorLayer(PendingLayer* old_pending_layer) {
@@ -658,8 +667,9 @@ void PendingLayer::UpdateSolidColorLayer(PendingLayer* old_pending_layer) {
   if (!cc_layer_) {
     cc_layer_ = cc::SolidColorLayer::Create();
   }
-  cc_layer_->SetOffsetToTransformParent(LayerOffset());
-  cc_layer_->SetBounds(LayerBounds());
+  auto [layer_offset, layer_bounds] = Bounds();
+  cc_layer_->SetOffsetToTransformParent(layer_offset);
+  cc_layer_->SetBounds(layer_bounds);
   cc_layer_->SetHitTestOpaqueness(GetHitTestOpaqueness());
   cc_layer_->SetBackgroundColor(GetSolidColor());
   cc_layer_->SetIsDrawable(draws_content_);
@@ -672,6 +682,10 @@ bool PendingLayer::UsesSolidColorLayer() const {
   // We need a PictureLayer for the backdrop filter mask.
   if (property_tree_state_.Effect()
           .RequiresCompositingForBackdropFilterMask()) {
+    return false;
+  }
+  // We need a PictureLayer to draw canvas children with DrawElementImage.
+  if (property_tree_state_.Effect().RequiresCompositingForCanvasChild()) {
     return false;
   }
 #if BUILDFLAG(IS_MAC)
@@ -690,10 +704,12 @@ SkColor4f PendingLayer::GetSolidColor() const {
   return chunks_[solid_color_chunk_index_].background_color.color;
 }
 
-void PendingLayer::UpdateCompositedLayer(PendingLayer* old_pending_layer,
-                                         cc::LayerSelection& layer_selection,
-                                         bool tracks_raster_invalidations,
-                                         cc::LayerTreeHost* layer_tree_host) {
+void PendingLayer::UpdateCompositedLayer(
+    PendingLayer* old_pending_layer,
+    PropertyTreeState property_state_for_paint,
+    cc::LayerSelection& layer_selection,
+    bool tracks_raster_invalidations,
+    cc::LayerTreeHost* layer_tree_host) {
   // This is used during PaintArifactCompositor::CollectPendingLayers() only.
   non_composited_scroll_translations_.clear();
 
@@ -712,7 +728,8 @@ void PendingLayer::UpdateCompositedLayer(PendingLayer* old_pending_layer,
       if (UsesSolidColorLayer()) {
         UpdateSolidColorLayer(old_pending_layer);
       } else {
-        UpdateContentLayer(old_pending_layer, tracks_raster_invalidations);
+        UpdateContentLayer(old_pending_layer, property_state_for_paint,
+                           tracks_raster_invalidations);
       }
       break;
   }
@@ -730,6 +747,7 @@ void PendingLayer::UpdateCompositedLayer(PendingLayer* old_pending_layer,
 
 void PendingLayer::UpdateCompositedLayerForRepaint(
     const PaintArtifact& repainted_artifact,
+    PropertyTreeState property_state_for_paint,
     cc::LayerSelection& layer_selection) {
   // Essentially replace the paint chunks of the pending layer with the
   // repainted chunks in |repainted_artifact|. The pending layer's paint
@@ -766,7 +784,8 @@ void PendingLayer::UpdateCompositedLayerForRepaint(
         content_layer_client_->GetRasterInvalidator().SetOldPaintArtifact(
             Chunks().GetPaintArtifact());
       } else {
-        content_layer_client_->UpdateCcPictureLayer(*this);
+        content_layer_client_->UpdateCcPictureLayer(*this,
+                                                    property_state_for_paint);
       }
     }
   }
@@ -840,6 +859,19 @@ SkColor4f PendingLayer::ComputeBackgroundColor() const {
         color.toSkColor(), background_color.toSkColor()));
   }
   return background_color;
+}
+
+std::optional<CanvasChildPaintRecord> PendingLayer::GetCanvasChildPaintRecord()
+    const {
+  if (!content_layer_client_) {
+    return std::nullopt;
+  }
+  return content_layer_client_->GetCanvasChildPaintRecord();
+}
+
+bool PendingLayer::HasVideo() const {
+  return Chunks().size() == 1 && FirstPaintChunk().size() == 1 &&
+         FirstDisplayItem().GetType() == DisplayItem::kForeignLayerVideo;
 }
 
 }  // namespace blink

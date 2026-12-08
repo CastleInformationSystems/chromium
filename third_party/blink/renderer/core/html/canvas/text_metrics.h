@@ -34,10 +34,9 @@
 #include "third_party/blink/renderer/core/html/canvas/text_cluster.h"
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
 #include "third_party/blink/renderer/platform/fonts/font.h"
-#include "third_party/blink/renderer/platform/graphics/graphics_types.h"
+#include "third_party/blink/renderer/platform/fonts/shaping/shape_result.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/text/text_direction.h"
-#include "third_party/blink/renderer/platform/text/text_run.h"
 
 namespace blink {
 
@@ -51,13 +50,12 @@ class CORE_EXPORT TextMetrics final : public ScriptWrappable {
 
  public:
   TextMetrics();
-  // `text_painter` must be non-null if `CanvasTextNg` flag is enabled.
   TextMetrics(const Font* font,
               const TextDirection& direction,
               V8CanvasTextBaseline::Enum baseline,
               V8CanvasTextAlign::Enum align,
               const String& text,
-              PlainTextPainter* text_painter);
+              PlainTextPainter& text_painter);
 
   double width() const { return width_; }
   double actualBoundingBoxLeft() const { return actual_bounding_box_left_; }
@@ -118,12 +116,11 @@ class CORE_EXPORT TextMetrics final : public ScriptWrappable {
               V8CanvasTextBaseline::Enum baseline,
               V8CanvasTextAlign::Enum align,
               const String&,
-              PlainTextPainter* text_painter);
+              PlainTextPainter& text_painter);
   // A helper for Update().  This function updates `runs_with_offset_`, and
   // returns a pair of the total width and the glyph bounding rectangle.
-  std::pair<float, gfx::RectF> MeasureRuns(PlainTextPainter* text_painter);
+  std::pair<float, gfx::RectF> MeasureRuns(PlainTextPainter& text_painter);
 
-  void ShapeTextIfNeeded();
   unsigned CorrectForMixedBidi(HeapVector<RunWithOffset>::reverse_iterator&,
                                unsigned);
 
@@ -159,22 +156,16 @@ class CORE_EXPORT TextMetrics final : public ScriptWrappable {
   V8CanvasTextBaseline::Enum ctx_text_baseline_ =
       V8CanvasTextBaseline::Enum::kAlphabetic;
 
-  // Cache of ShapeResults that is lazily created the first time it's needed.
   HeapVector<RunWithOffset> runs_with_offset_;
-  bool shaping_needed_ = false;
 };
 
-}  // namespace blink
-
-namespace WTF {
-
 template <>
-struct VectorTraits<blink::TextMetrics::RunWithOffset>
-    : VectorTraitsBase<blink::TextMetrics::RunWithOffset> {
+struct VectorTraits<TextMetrics::RunWithOffset>
+    : VectorTraitsBase<TextMetrics::RunWithOffset> {
   static constexpr bool kCanClearUnusedSlotsWithMemset = true;
   static constexpr bool kCanTraceConcurrently = true;
 };
 
-}  // namespace WTF
+}  // namespace blink
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_CORE_HTML_CANVAS_TEXT_METRICS_H_

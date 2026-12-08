@@ -8,7 +8,6 @@ import contextlib
 import json
 import os
 import logging
-import platform
 import subprocess
 import sys
 import tempfile
@@ -61,8 +60,10 @@ CORRECT_ACL_VARIANTS = [
 
 
 def set_lpac_acls(acl_dir, is_test_script=False):
-  """Sets LPAC ACLs on a directory. Windows 10 only."""
-  if platform.release() != '10':
+  """Sets LPAC ACLs on a directory.
+  Needed on versions greater than Windows 10 19H2.
+  """
+  if sys.getwindowsversion().build < 19041:
     return
   try:
     existing_acls = subprocess.check_output(['icacls', acl_dir],
@@ -197,7 +198,20 @@ def record_local_script_results(name, output_fd, failures, valid):
   elif failures:
     status = result_types.FAIL
   test_log = '\n'.join(failures)
-  result_sink_client.Post(name, status, None, test_log, None)
+
+  # Source comes from:
+  # infra/go/src/go.chromium.org/luci/resultdb/sink/proto/v1/test_result.proto
+  struct_test_dict = {
+      'coarseName': None,  # Not used for single tests.
+      'fineName': None,  # Not used for single tests.
+      'caseNameComponents': ['*fixture'],
+  }
+  result_sink_client.Post(name,
+                          status,
+                          None,
+                          test_log,
+                          None,
+                          test_id_structured=struct_test_dict)
 
 
 def parse_common_test_results(json_results, test_separator='/'):

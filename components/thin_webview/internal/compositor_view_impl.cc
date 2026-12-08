@@ -9,6 +9,7 @@
 #include "base/android/jni_android.h"
 #include "cc/slim/layer.h"
 #include "cc/slim/solid_color_layer.h"
+#include "components/thin_webview/features.h"
 #include "content/public/browser/android/compositor.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/android/color_utils_android.h"
@@ -17,7 +18,6 @@
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "components/thin_webview/internal/jni_headers/CompositorViewImpl_jni.h"
 
-using base::android::JavaParamRef;
 using base::android::JavaRef;
 
 namespace thin_webview {
@@ -26,15 +26,21 @@ namespace {
 const int kPixelFormatUnknown = 0;
 }  // namespace
 
-jlong JNI_CompositorViewImpl_Init(JNIEnv* env,
-                                  const JavaParamRef<jobject>& obj,
-                                  const JavaParamRef<jobject>& jwindow_android,
-                                  jint java_background_color) {
+static int64_t JNI_CompositorViewImpl_Init(
+    JNIEnv* env,
+    const JavaRef<jobject>& obj,
+    const JavaRef<jobject>& jwindow_android,
+    int32_t java_background_color) {
   ui::WindowAndroid* window_android =
       ui::WindowAndroid::FromJavaWindowAndroid(jwindow_android);
   auto compositor_view = std::make_unique<CompositorViewImpl>(
       env, obj, window_android, java_background_color);
   return reinterpret_cast<intptr_t>(compositor_view.release());
+}
+
+static bool JNI_CompositorViewImpl_ShouldUseSurfaceView(JNIEnv* env) {
+  return base::FeatureList::IsEnabled(
+      thin_webview::android::kUseSurfaceViewForThinWebView);
 }
 
 // static
@@ -48,10 +54,11 @@ CompositorView* CompositorView::FromJavaObject(
                                            jcompositor_view));
 }
 
-CompositorViewImpl::CompositorViewImpl(JNIEnv* env,
-                                       jobject obj,
-                                       ui::WindowAndroid* window_android,
-                                       int64_t java_background_color)
+CompositorViewImpl::CompositorViewImpl(
+    JNIEnv* env,
+    const base::android::JavaRef<jobject>& obj,
+    ui::WindowAndroid* window_android,
+    int64_t java_background_color)
     : obj_(env, obj),
       root_layer_(cc::slim::SolidColorLayer::Create()),
       current_surface_format_(kPixelFormatUnknown) {
@@ -66,19 +73,16 @@ CompositorViewImpl::CompositorViewImpl(JNIEnv* env,
 
 CompositorViewImpl::~CompositorViewImpl() = default;
 
-void CompositorViewImpl::Destroy(JNIEnv* env,
-                                 const JavaParamRef<jobject>& object) {
+void CompositorViewImpl::Destroy(JNIEnv* env) {
   delete this;
 }
 
-void CompositorViewImpl::SurfaceCreated(JNIEnv* env,
-                                        const JavaParamRef<jobject>& object) {
+void CompositorViewImpl::SurfaceCreated(JNIEnv* env) {
   compositor_->SetRootLayer(root_layer_);
   current_surface_format_ = kPixelFormatUnknown;
 }
 
-void CompositorViewImpl::SurfaceDestroyed(JNIEnv* env,
-                                          const JavaParamRef<jobject>& object) {
+void CompositorViewImpl::SurfaceDestroyed(JNIEnv* env) {
   // When we switch from Chrome to other app we can't detach child surface
   // controls because it leads to a visible hole: b/157439199. To avoid this we
   // don't detach surfaces if the surface is going to be destroyed, they will be
@@ -90,12 +94,11 @@ void CompositorViewImpl::SurfaceDestroyed(JNIEnv* env,
 }
 
 void CompositorViewImpl::SurfaceChanged(JNIEnv* env,
-                                        const JavaParamRef<jobject>& object,
-                                        jint format,
-                                        jint width,
-                                        jint height,
+                                        int32_t format,
+                                        int32_t width,
+                                        int32_t height,
                                         bool can_be_used_with_surface_control,
-                                        const JavaParamRef<jobject>& surface) {
+                                        const JavaRef<jobject>& surface) {
   DCHECK(surface);
   if (current_surface_format_ != format) {
     current_surface_format_ = format;
@@ -107,9 +110,7 @@ void CompositorViewImpl::SurfaceChanged(JNIEnv* env,
   root_layer_->SetBounds(content_size);
 }
 
-void CompositorViewImpl::SetNeedsComposite(
-    JNIEnv* env,
-    const JavaParamRef<jobject>& object) {
+void CompositorViewImpl::SetNeedsComposite(JNIEnv* env) {
   compositor_->SetNeedsComposite();
 }
 
@@ -136,3 +137,5 @@ void CompositorViewImpl::UpdateLayerTreeHost() {
 
 }  // namespace android
 }  // namespace thin_webview
+
+DEFINE_JNI(CompositorViewImpl)

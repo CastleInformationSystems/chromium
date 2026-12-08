@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "storage/browser/blob/blob_reader.h"
 
 #include <stddef.h>
@@ -17,12 +12,14 @@
 #include <memory>
 #include <utility>
 
+#include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
 #include "base/task/thread_pool.h"
 #include "base/trace_event/trace_event.h"
-#include "components/file_access/scoped_file_access_delegate.h"
+#include "base/types/expected.h"
+#include "components/file_access/scoped_file_access.h"
 #include "net/base/io_buffer.h"
 #include "net/base/net_errors.h"
 #include "storage/browser/blob/blob_data_handle.h"
@@ -32,6 +29,7 @@
 #include "storage/browser/file_system/file_system_context.h"
 #include "storage/browser/file_system/file_system_url.h"
 #include "third_party/blink/public/common/blob/blob_utils.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace storage {
 namespace {
@@ -49,19 +47,19 @@ bool IsFileType(BlobDataItem::Type type) {
 int ConvertBlobErrorToNetError(BlobStatus reason) {
   switch (reason) {
     case BlobStatus::ERR_INVALID_CONSTRUCTION_ARGUMENTS:
-      return net::ERR_FAILED;
+      return net::ERR_BLOB_INVALID_CONSTRUCTION_ARGUMENTS;
     case BlobStatus::ERR_OUT_OF_MEMORY:
-      return net::ERR_OUT_OF_MEMORY;
+      return net::ERR_BLOB_OUT_OF_MEMORY;
     case BlobStatus::ERR_FILE_WRITE_FAILED:
-      return net::ERR_FILE_NO_SPACE;
+      return net::ERR_BLOB_FILE_WRITE_FAILED;
     case BlobStatus::ERR_SOURCE_DIED_IN_TRANSIT:
-      return net::ERR_UNEXPECTED;
+      return net::ERR_BLOB_SOURCE_DIED_IN_TRANSIT;
     case BlobStatus::ERR_BLOB_DEREFERENCED_WHILE_BUILDING:
-      return net::ERR_UNEXPECTED;
+      return net::ERR_BLOB_DEREFERENCED_WHILE_BUILDING;
     case BlobStatus::ERR_REFERENCED_BLOB_BROKEN:
-      return net::ERR_INVALID_HANDLE;
+      return net::ERR_BLOB_REFERENCED_BLOB_BROKEN;
     case BlobStatus::ERR_REFERENCED_FILE_UNAVAILABLE:
-      return net::ERR_INVALID_HANDLE;
+      return net::ERR_BLOB_REFERENCED_FILE_UNAVAILABLE;
     case BlobStatus::DONE:
     case BlobStatus::PENDING_QUOTA:
     case BlobStatus::PENDING_TRANSPORT:
@@ -427,15 +425,17 @@ bool BlobReader::ResolveFileItemLength(const BlobDataItem& item,
   return true;
 }
 
-void BlobReader::DidGetFileItemLength(size_t index, int64_t result) {
+void BlobReader::DidGetFileItemLength(
+    size_t index,
+    base::expected<int64_t, net::Error> result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   // Do nothing if we have encountered an error.
   if (net_error_)
     return;
 
-  if (result < 0) {
-    InvalidateCallbacksAndDone(result, std::move(size_callback_));
+  if (!result.has_value()) {
+    InvalidateCallbacksAndDone(result.error(), std::move(size_callback_));
     return;
   }
 
@@ -443,7 +443,7 @@ void BlobReader::DidGetFileItemLength(size_t index, int64_t result) {
   DCHECK_LT(index, items.size());
   const BlobDataItem& item = *items.at(index);
   uint64_t length;
-  if (!ResolveFileItemLength(item, result, &length)) {
+  if (!ResolveFileItemLength(item, result.value(), &length)) {
     InvalidateCallbacksAndDone(net::ERR_FAILED, std::move(size_callback_));
     return;
   }
@@ -519,7 +519,7 @@ BlobReader::Status BlobReader::ReadItem() {
       GetOrCreateFileReaderAtIndex(current_item_index_);
   if (!reader)
     return ReportError(net::ERR_FILE_NOT_FOUND);
-  return ReadFileItem(reader, bytes_to_read, item.file_access());
+  return ReadFileItem(reader, bytes_to_read);
 }
 
 void BlobReader::AdvanceItem() {
@@ -556,18 +556,17 @@ void BlobReader::ReadBytesItem(const BlobDataItem& item, int bytes_to_read) {
   TRACE_EVENT1("Blob", "BlobReader::ReadBytesItem", "uuid", blob_data_->uuid());
   DCHECK_GE(read_buf_->BytesRemaining(), bytes_to_read);
 
-  memcpy(read_buf_->data(),
-         item.bytes().data() + item.offset() + current_item_offset_,
-         bytes_to_read);
+  const size_t begin =
+      base::checked_cast<size_t>(item.offset() + current_item_offset_);
+  const size_t count = base::checked_cast<size_t>(bytes_to_read);
+
+  read_buf_->first(count).copy_from(item.bytes().subspan(begin, count));
 
   AdvanceBytesRead(bytes_to_read);
 }
 
-BlobReader::Status BlobReader::ReadFileItem(
-    FileStreamReader* reader,
-    int bytes_to_read,
-    file_access::ScopedFileAccessDelegate::RequestFilesAccessIOCallback
-        file_access) {
+BlobReader::Status BlobReader::ReadFileItem(FileStreamReader* reader,
+                                            int bytes_to_read) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(!io_pending_)
       << "Can't begin IO while another IO operation is pending.";
@@ -581,9 +580,9 @@ BlobReader::Status BlobReader::ReadFileItem(
     return Status::DONE;
   }
   if (result == net::ERR_IO_PENDING) {
-    TRACE_EVENT_NESTABLE_ASYNC_BEGIN1("Blob", "BlobReader::ReadFileItem",
-                                      TRACE_ID_LOCAL(this), "uuid",
-                                      blob_data_->uuid());
+    TRACE_EVENT_BEGIN("Blob", "BlobReader::ReadFileItem",
+                      perfetto::Track::FromPointer(this), "uuid",
+                      blob_data_->uuid());
     io_pending_ = true;
     return Status::IO_PENDING;
   }
@@ -592,9 +591,9 @@ BlobReader::Status BlobReader::ReadFileItem(
 
 void BlobReader::DidReadFile(int result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  TRACE_EVENT_NESTABLE_ASYNC_END1("Blob", "BlobReader::ReadFileItem",
-                                  TRACE_ID_LOCAL(this), "uuid",
-                                  blob_data_->uuid());
+  TRACE_EVENT_END("Blob", /*"BlobReader::ReadFileItem"*/
+                  perfetto::Track::FromPointer(this), "uuid",
+                  blob_data_->uuid());
   DidReadItem(result);
 }
 
@@ -643,9 +642,9 @@ BlobReader::Status BlobReader::ReadReadableDataHandle(const BlobDataItem& item,
     return Status::DONE;
   }
   if (result == net::ERR_IO_PENDING) {
-    TRACE_EVENT_NESTABLE_ASYNC_BEGIN1(
-        "Blob", "BlobReader::ReadReadableDataHandle", TRACE_ID_LOCAL(this),
-        "uuid", blob_data_->uuid());
+    TRACE_EVENT_BEGIN("Blob", "BlobReader::ReadReadableDataHandle",
+                      perfetto::Track::FromPointer(this), "uuid",
+                      blob_data_->uuid());
     io_pending_ = true;
     return Status::IO_PENDING;
   }
@@ -654,9 +653,9 @@ BlobReader::Status BlobReader::ReadReadableDataHandle(const BlobDataItem& item,
 
 void BlobReader::DidReadReadableDataHandle(int result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  TRACE_EVENT_NESTABLE_ASYNC_END1("Blob", "BlobReader::ReadReadableDataHandle",
-                                  TRACE_ID_LOCAL(this), "uuid",
-                                  blob_data_->uuid());
+  TRACE_EVENT_END("Blob", /*"BlobReader::ReadReadableDataHandle"*/
+                  perfetto::Track::FromPointer(this), "uuid",
+                  blob_data_->uuid());
   RecordBytesReadFromDataHandle(current_item_index_, result);
   DidReadItem(result);
 }

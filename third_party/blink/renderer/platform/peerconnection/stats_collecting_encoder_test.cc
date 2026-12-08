@@ -6,6 +6,7 @@
 #include <optional>
 #include <vector>
 
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/notreached.h"
 #include "base/test/task_environment.h"
@@ -44,8 +45,8 @@ class FakeVideoFrameBuffer : public webrtc::VideoFrameBuffer {
   int width() const override { return width_; }
   int height() const override { return height_; }
 
-  rtc::scoped_refptr<webrtc::I420BufferInterface> ToI420() override {
-    rtc::scoped_refptr<webrtc::I420Buffer> buffer =
+  webrtc::scoped_refptr<webrtc::I420BufferInterface> ToI420() override {
+    webrtc::scoped_refptr<webrtc::I420Buffer> buffer =
         webrtc::I420Buffer::Create(width_, height_);
     webrtc::I420Buffer::SetBlack(buffer.get());
     return buffer;
@@ -59,7 +60,7 @@ class FakeVideoFrameBuffer : public webrtc::VideoFrameBuffer {
 webrtc::VideoFrame CreateMockFrame(int width, int height, uint32_t timestamp) {
   return webrtc::VideoFrame::Builder()
       .set_video_frame_buffer(
-          rtc::make_ref_counted<FakeVideoFrameBuffer>(width, height))
+          webrtc::make_ref_counted<FakeVideoFrameBuffer>(width, height))
       .set_rtp_timestamp(timestamp)
       .build();
 }
@@ -84,9 +85,10 @@ class MockEncoder : public webrtc::VideoEncoder {
       const std::vector<webrtc::VideoFrameType>* frame_types) override {
     webrtc::EncodedImage encoded_frame;
     encoded_frame.SetRtpTimestamp(frame.rtp_timestamp());
-    encoded_frame._frameType = frame_types && !frame_types->empty()
-                                   ? frame_types->at(0)
-                                   : webrtc::VideoFrameType::kVideoFrameDelta;
+    encoded_frame.set_frame_type(
+        frame_types && !frame_types->empty()
+            ? frame_types->at(0)
+            : webrtc::VideoFrameType::kVideoFrameDelta);
 
     base::TimeDelta encode_time = base::Milliseconds(
         frame_counter_++ % 100 < 90 ? kMinEncodingTimeMs
@@ -137,7 +139,10 @@ class FakeEncodedImageCallback : public webrtc::EncodedImageCallback {
     ++frame_counter_;
     return {Result::OK, encoded_image.RtpTimestamp()};
   }
-  void OnDroppedFrame(DropReason reason) override { ; }
+  void OnDroppedFrame(DropReason reason) override {}
+  void OnFrameDropped(uint32_t rtp_timestamp,
+                      int spatial_id,
+                      bool is_end_of_temporal_unit) override {}
   int get_frame_counter() const { return frame_counter_; }
 
  private:

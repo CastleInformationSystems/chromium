@@ -4,6 +4,7 @@
 
 package org.chromium.chrome.browser.tasks.tab_management;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.browser.tasks.tab_management.TabGroupUiProperties.BACKGROUND_COLOR;
 import static org.chromium.chrome.browser.tasks.tab_management.TabGroupUiProperties.IMAGE_TILES_CONTAINER_VISIBLE;
 import static org.chromium.chrome.browser.tasks.tab_management.TabGroupUiProperties.INITIAL_SCROLL_INDEX;
@@ -17,8 +18,6 @@ import android.os.Handler;
 import android.view.View;
 
 import androidx.annotation.ColorInt;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
@@ -26,12 +25,16 @@ import org.chromium.base.Token;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.supplier.LazyOneshotSupplier;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplier;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.collaboration.CollaborationServiceFactory;
 import org.chromium.chrome.browser.data_sharing.DataSharingServiceFactory;
+import org.chromium.chrome.browser.data_sharing.ui.shared_image_tiles.SharedImageTilesConfig;
 import org.chromium.chrome.browser.data_sharing.ui.shared_image_tiles.SharedImageTilesCoordinator;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider.LayoutStateObserver;
@@ -58,12 +61,13 @@ import org.chromium.chrome.browser.theme.ThemeColorProvider.TintObserver;
 import org.chromium.chrome.browser.toolbar.bottom.BottomControlsCoordinator;
 import org.chromium.chrome.browser.toolbar.bottom.BottomControlsCoordinator.BottomControlsVisibilityController;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
+import org.chromium.chrome.browser.url_constants.UrlConstantResolver;
+import org.chromium.chrome.browser.url_constants.UrlConstantResolverFactory;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.collaboration.CollaborationService;
 import org.chromium.components.collaboration.ServiceStatus;
 import org.chromium.components.data_sharing.DataSharingService;
 import org.chromium.components.data_sharing.GroupMember;
-import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.base.WindowAndroid;
@@ -72,9 +76,11 @@ import org.chromium.url.GURL;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /** A mediator for the TabGroupUi. Responsible for managing the internal state of the component. */
-public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver, TintObserver {
+@NullMarked
+public class TabGroupUiMediator implements BackPressHandler {
 
     /** Defines an interface for a {@link TabGroupUiMediator} reset event handler. */
     interface ResetHandler {
@@ -82,27 +88,27 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
          * Handles a reset event originated from {@link TabGroupUiMediator} when the bottom sheet is
          * collapsed or the dialog is hidden.
          *
-         * @param tabs List of Tabs to reset.
+         * @param tabs List of Tabs to reset or null to clear.
          */
-        void resetStripWithListOfTabs(List<Tab> tabs);
+        void resetStripWithListOfTabs(@Nullable List<Tab> tabs);
 
         /**
-         * Handles a reset event originated from {@link TabGroupUiMediator}
-         * when the bottom sheet is expanded or the dialog is shown.
+         * Handles a reset event originated from {@link TabGroupUiMediator} when the bottom sheet is
+         * expanded or the dialog is shown.
          *
-         * @param tabs List of Tabs to reset.
+         * @param tabs List of Tabs to reset or null to clear.
          */
-        void resetGridWithListOfTabs(List<Tab> tabs);
+        void resetGridWithListOfTabs(@Nullable List<Tab> tabs);
     }
 
     /** Wraps a child component's token with information from this component. */
     private static class NestedSnapshot {
-        private final Object mChildSnapshot;
+        private final @Nullable Object mChildSnapshot;
         private final @ColorInt int mBackgroundColor;
         private final int mWidthPx;
 
         /* package */ NestedSnapshot(
-                Object childSnapshot, @ColorInt int backgroundColor, int widthPx) {
+                @Nullable Object childSnapshot, @ColorInt int backgroundColor, int widthPx) {
             mChildSnapshot = childSnapshot;
             mBackgroundColor = backgroundColor;
             mWidthPx = widthPx;
@@ -122,11 +128,15 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
         }
     }
 
-    private final Callback<Integer> mOnGroupSharedStateChanged = this::onGroupSharedStateChanged;
-    private final Callback<List<GroupMember>> mOnGroupMembersChanged = this::onGroupMembersChanged;
+    private final Callback<@Nullable Integer> mOnGroupSharedStateChanged =
+            this::onGroupSharedStateChanged;
+    private final Callback<@Nullable List<GroupMember>> mOnGroupMembersChanged =
+            this::onGroupMembersChanged;
     private final Callback mOnTokenComponentChange = this::onTokenComponentChange;
-    private final ObservableSupplierImpl<Integer> mWidthPxSupplier =
-            new ObservableSupplierImpl<>(0);
+    private final SettableNonNullObservableSupplier<Integer> mWidthPxSupplier =
+            ObservableSuppliers.createNonNull(0);
+    private final ThemeColorObserver mThemeColorObserver = this::onThemeColorChanged;
+    private final TintObserver mTintObserver = this::onTintChanged;
     private final PropertyModel mModel;
     private final TabModelObserver mTabModelObserver;
     private final ResetHandler mResetHandler;
@@ -135,16 +145,17 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
     private final TabCreatorManager mTabCreatorManager;
     private final BottomControlsCoordinator.BottomControlsVisibilityController
             mVisibilityController;
-    private final LazyOneshotSupplier<DialogController> mTabGridDialogControllerSupplier;
+    private final @Nullable LazyOneshotSupplier<DialogController> mTabGridDialogControllerSupplier;
     private final Callback<TabModel> mCurrentTabModelObserver;
-    private final ObservableSupplier<Boolean> mOmniboxFocusStateSupplier;
-    private final ObservableSupplierImpl<Boolean> mHandleBackPressChangedSupplier;
+    private final NonNullObservableSupplier<Boolean> mOmniboxFocusStateSupplier;
+    private final SettableNonNullObservableSupplier<Boolean> mHandleBackPressChangedSupplier;
     private final ThemeColorProvider mThemeColorProvider;
     private final Callback<Object> mOnSnapshotTokenChange;
-    private final ObservableSupplier<Object> mChildTokenSupplier;
+    private final MonotonicObservableSupplier<Object> mChildTokenSupplier;
 
     // These should only be used when regular (non-incognito) tabs are set in the model.
     private final @Nullable SharedImageTilesCoordinator mSharedImageTilesCoordinator;
+    private final SharedImageTilesConfig.@Nullable Builder mSharedImageTilesConfigBuilder;
     private final @Nullable TransitiveSharedGroupObserver mTransitiveSharedGroupObserver;
 
     private final LayoutStateObserver mLayoutStateObserver;
@@ -152,28 +163,27 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
     private final Callback<Boolean> mOmniboxFocusObserver;
 
     private CallbackController mCallbackController = new CallbackController();
-    private LayoutStateProvider mLayoutStateProvider;
-    private TabModelSelectorTabObserver mTabModelSelectorTabObserver;
+    private @Nullable LayoutStateProvider mLayoutStateProvider;
+    private @Nullable TabModelSelectorTabObserver mTabModelSelectorTabObserver;
     private @Nullable Token mCurrentTabGroupId;
     private boolean mIsShowingHub;
 
     TabGroupUiMediator(
             BottomControlsVisibilityController visibilityController,
-            ObservableSupplierImpl<Boolean> handleBackPressChangedSupplier,
+            SettableNonNullObservableSupplier<Boolean> handleBackPressChangedSupplier,
             ResetHandler resetHandler,
             PropertyModel model,
             TabModelSelector tabModelSelector,
             TabContentManager tabContentManager,
             TabCreatorManager tabCreatorManager,
             OneshotSupplier<LayoutStateProvider> layoutStateProviderSupplier,
-            @Nullable
-                    LazyOneshotSupplier<TabGridDialogMediator.DialogController>
-                            dialogControllerSupplier,
-            ObservableSupplier<Boolean> omniboxFocusStateSupplier,
-            SharedImageTilesCoordinator sharedImageTilesCoordinator,
+            @Nullable LazyOneshotSupplier<DialogController> dialogControllerSupplier,
+            NonNullObservableSupplier<Boolean> omniboxFocusStateSupplier,
+            @Nullable SharedImageTilesCoordinator sharedImageTilesCoordinator,
+            SharedImageTilesConfig.@Nullable Builder sharedImageTilesConfigBuilder,
             ThemeColorProvider themeColorProvider,
             Callback<Object> onSnapshotTokenChange,
-            ObservableSupplierImpl<Object> childTokenSupplier) {
+            MonotonicObservableSupplier<Object> childTokenSupplier) {
         mResetHandler = resetHandler;
         mModel = model;
         mTabModelSelector = tabModelSelector;
@@ -183,28 +193,29 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
         mTabGridDialogControllerSupplier = dialogControllerSupplier;
         mOmniboxFocusStateSupplier = omniboxFocusStateSupplier;
         mSharedImageTilesCoordinator = sharedImageTilesCoordinator;
+        mSharedImageTilesConfigBuilder = sharedImageTilesConfigBuilder;
         mThemeColorProvider = themeColorProvider;
 
-        mThemeColorProvider.addThemeColorObserver(this);
-        mThemeColorProvider.addTintObserver(this);
+        mThemeColorProvider.addThemeColorObserver(mThemeColorObserver);
+        mThemeColorProvider.addTintObserver(mTintObserver);
         mOnSnapshotTokenChange = onSnapshotTokenChange;
         mChildTokenSupplier = childTokenSupplier;
-        mChildTokenSupplier.addObserver(mOnTokenComponentChange);
-        mWidthPxSupplier.addObserver(mOnTokenComponentChange);
+        mChildTokenSupplier.addSyncObserverAndPostIfNonNull(mOnTokenComponentChange);
+        mWidthPxSupplier.addSyncObserverAndPostIfNonNull(mOnTokenComponentChange);
 
         onThemeColorChanged(mThemeColorProvider.getThemeColor(), false);
-        onTintChanged(
-                mThemeColorProvider.getTint(),
-                mThemeColorProvider.getTint(),
-                BrandedColorScheme.APP_DEFAULT);
+        ColorStateList tintList = mThemeColorProvider.getTint();
+        onTintChanged(tintList, tintList, BrandedColorScheme.APP_DEFAULT);
         Profile originalProfile = mTabModelSelector.getModel(/* incognito= */ false).getProfile();
+        assumeNonNull(originalProfile);
         CollaborationService collaborationService =
                 CollaborationServiceFactory.getForProfile(originalProfile);
-        @NonNull ServiceStatus serviceStatus = collaborationService.getServiceStatus();
+        ServiceStatus serviceStatus = collaborationService.getServiceStatus();
         if (TabGroupSyncFeatures.isTabGroupSyncEnabled(originalProfile)
                 && serviceStatus.isAllowedToJoin()) {
             TabGroupSyncService tabGroupSyncService =
                     TabGroupSyncServiceFactory.getForProfile(originalProfile);
+            assumeNonNull(tabGroupSyncService);
             DataSharingService dataSharingService =
                     DataSharingServiceFactory.getForProfile(originalProfile);
             mTransitiveSharedGroupObserver =
@@ -212,10 +223,10 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
                             tabGroupSyncService, dataSharingService, collaborationService);
             mTransitiveSharedGroupObserver
                     .getGroupSharedStateSupplier()
-                    .addObserver(mOnGroupSharedStateChanged);
+                    .addSyncObserverAndPostIfNonNull(mOnGroupSharedStateChanged);
             mTransitiveSharedGroupObserver
                     .getGroupMembersSupplier()
-                    .addObserver(mOnGroupMembersChanged);
+                    .addSyncObserverAndPostIfNonNull(mOnGroupMembersChanged);
         } else {
             mTransitiveSharedGroupObserver = null;
         }
@@ -237,7 +248,7 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
                     @Override
                     public void didAddTab(
                             Tab tab,
-                            int type,
+                            @TabLaunchType int type,
                             @TabCreationState int creationState,
                             boolean markedForSelection) {
                         resetTabStrip();
@@ -265,6 +276,7 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
                     public void onStartedShowing(@LayoutType int layoutType) {
                         if (layoutType == LayoutType.TAB_SWITCHER) {
                             mIsShowingHub = true;
+                            hideTabGridDialog();
                             resetTabStrip();
                         }
                     }
@@ -290,7 +302,7 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
                         int numTabs = 0;
                         TabGroupModelFilter filter = getCurrentTabGroupModelFilter();
                         if (mCurrentTabGroupId != null && filter.isTabInTabGroup(tab)) {
-                            numTabs = filter.getRelatedTabCountForRootId(tab.getRootId());
+                            numTabs = filter.getTabCountForGroup(tab.getTabGroupId());
                         }
 
                         RecordHistogram.recordCount1MHistogram(
@@ -298,7 +310,8 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
                     }
 
                     @Override
-                    public void onActivityAttachmentChanged(Tab tab, WindowAndroid window) {
+                    public void onActivityAttachmentChanged(
+                            Tab tab, @Nullable WindowAndroid window) {
                         // Remove this when tab is detached since the TabModelSelectorTabObserver is
                         // not properly destroyed when there is a normal/night mode switch.
                         if (window == null) {
@@ -316,21 +329,25 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
                     public void didMoveTabOutOfGroup(Tab movedTab, int prevFilterIndex) {
                         resetTabStrip();
                     }
+
+                    @Override
+                    public void didMergeTabToGroup(Tab movedTab, boolean isDestinationTab) {
+                        resetTabStrip();
+                    }
                 };
 
-        var filterProvider = mTabModelSelector.getTabGroupModelFilterProvider();
-        filterProvider
-                .getTabGroupModelFilter(false)
+        assumeNonNull(tabModelSelector.getTabGroupModelFilter(false))
                 .addTabGroupObserver(mTabGroupModelFilterObserver);
-        filterProvider
-                .getTabGroupModelFilter(true)
+        assumeNonNull(tabModelSelector.getTabGroupModelFilter(true))
                 .addTabGroupObserver(mTabGroupModelFilterObserver);
 
         mOmniboxFocusObserver = isFocus -> resetTabStrip();
-        mOmniboxFocusStateSupplier.addObserver(mOmniboxFocusObserver);
+        mOmniboxFocusStateSupplier.addSyncObserverAndPostIfNonNull(mOmniboxFocusObserver);
 
-        filterProvider.addTabGroupModelFilterObserver(mTabModelObserver);
-        mTabModelSelector.getCurrentTabModelSupplier().addObserver(mCurrentTabModelObserver);
+        tabModelSelector.addTabGroupModelFilterObserver(mTabModelObserver);
+        mTabModelSelector
+                .getCurrentTabModelSupplier()
+                .addSyncObserverAndPostIfNonNull(mCurrentTabModelObserver);
 
         if (layoutStateProvider != null) {
             setLayoutStateProvider(layoutStateProvider);
@@ -351,7 +368,8 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
                     controller -> {
                         controller
                                 .getHandleBackPressChangedSupplier()
-                                .addObserver(mHandleBackPressChangedSupplier::set);
+                                .addSyncObserverAndPostIfNonNull(
+                                        mHandleBackPressChangedSupplier::set);
                     });
         }
     }
@@ -361,15 +379,19 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
         layoutStateProvider.addObserver(mLayoutStateObserver);
     }
 
-    @Override
-    public void onThemeColorChanged(@ColorInt int color, boolean shouldAnimate) {
+    private void onThemeColorChanged(@ColorInt int color, boolean shouldAnimate) {
         mModel.set(BACKGROUND_COLOR, color);
+        if (mSharedImageTilesCoordinator != null && mSharedImageTilesConfigBuilder != null) {
+            mSharedImageTilesConfigBuilder.setBorderColor(color);
+            mSharedImageTilesCoordinator.updateConfig(mSharedImageTilesConfigBuilder.build());
+        }
         publishSnapshotToken();
     }
 
-    @Override
-    public void onTintChanged(
-            ColorStateList tint, ColorStateList activityFocusTint, int brandedColorScheme) {
+    private void onTintChanged(
+            @Nullable ColorStateList tint,
+            @Nullable ColorStateList activityFocusTint,
+            int brandedColorScheme) {
         mModel.set(TINT, mThemeColorProvider.getTint());
     }
 
@@ -396,15 +418,20 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
         View.OnClickListener newTabButtonOnClickListener =
                 view -> {
                     Tab currentTab = mTabModelSelector.getCurrentTab();
+                    assumeNonNull(currentTab);
                     List<Tab> relatedTabs = getTabsToShowForId(currentTab.getId());
 
                     assert relatedTabs.size() > 0;
+
+                    Profile currentTabProfile = currentTab.getProfile();
+                    UrlConstantResolver urlConstantResolver =
+                            UrlConstantResolverFactory.getForProfile(currentTabProfile);
 
                     Tab parentTabToAttach = relatedTabs.get(relatedTabs.size() - 1);
                     mTabCreatorManager
                             .getTabCreator(currentTab.isIncognito())
                             .createNewTab(
-                                    new LoadUrlParams(UrlConstants.NTP_URL),
+                                    new LoadUrlParams(urlConstantResolver.getNtpUrl()),
                                     TabLaunchType.FROM_TAB_GROUP_UI,
                                     parentTabToAttach);
                     RecordUserAction.record(
@@ -416,6 +443,7 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
     private void hideTabStrip() {
         if (mCurrentTabGroupId == null) return;
 
+        hideTabGridDialog();
         updateTabGroupIdForShareByTab(null);
         mResetHandler.resetStripWithListOfTabs(null);
         mCurrentTabGroupId = null;
@@ -425,6 +453,7 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
     private void showTabStrip(Tab tab) {
         if (Objects.equals(mCurrentTabGroupId, tab.getTabGroupId())) return;
 
+        hideTabGridDialog();
         updateTabGroupIdForShareByTab(tab);
         assert tab.getTabGroupId() != null;
         List<Tab> listOfTabs = getTabsToShowForId(tab.getId());
@@ -449,15 +478,10 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
         handler.post(() -> mModel.set(INITIAL_SCROLL_INDEX, indexSupplier.get()));
     }
 
-    private boolean isOmniboxFocused() {
-        @Nullable Boolean focused = mOmniboxFocusStateSupplier.get();
-        return Boolean.TRUE.equals(focused);
-    }
-
     private void resetTabStrip() {
         if (!mTabModelSelector.isTabStateInitialized()) return;
 
-        if (mIsShowingHub || isOmniboxFocused()) {
+        if (mIsShowingHub || mOmniboxFocusStateSupplier.get()) {
             hideTabStrip();
             return;
         }
@@ -484,7 +508,7 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
     private void onGroupMembersChanged(@Nullable List<GroupMember> members) {
         if (mSharedImageTilesCoordinator == null) return;
 
-        @Nullable
+        assumeNonNull(mTransitiveSharedGroupObserver);
         String collaborationId = mTransitiveSharedGroupObserver.getCollaborationIdSupplier().get();
         if (members != null && TabShareUtils.isCollaborationIdValid(collaborationId)) {
             mSharedImageTilesCoordinator.onGroupMembersChanged(collaborationId, members);
@@ -495,9 +519,7 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
     }
 
     private void onGroupSharedStateChanged(@Nullable @GroupSharedState Integer groupSharedState) {
-        if (groupSharedState == null
-                || groupSharedState == GroupSharedState.NOT_SHARED
-                || groupSharedState == GroupSharedState.COLLABORATION_ONLY) {
+        if (groupSharedState == null || groupSharedState == GroupSharedState.NOT_SHARED) {
             mModel.set(SHOW_GROUP_DIALOG_BUTTON_VISIBLE, true);
             mModel.set(IMAGE_TILES_CONTAINER_VISIBLE, false);
         } else {
@@ -517,7 +539,7 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
     }
 
     private TabGroupModelFilter getCurrentTabGroupModelFilter() {
-        return mTabModelSelector.getTabGroupModelFilterProvider().getCurrentTabGroupModelFilter();
+        return assumeNonNull(mTabModelSelector.getCurrentTabGroupModelFilter());
     }
 
     private void onTokenComponentChange(Object ignored) {
@@ -534,8 +556,6 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
     }
 
     public boolean onBackPressed() {
-        // TODO(crbug.com/40099884): add a regression test to make sure that the back button closes
-        // the dialog when the dialog is showing.
         @Nullable DialogController controller = getTabGridDialogControllerIfExists();
         return controller != null ? controller.handleBackPressed() : false;
     }
@@ -550,22 +570,19 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
     }
 
     @Override
-    public ObservableSupplier<Boolean> getHandleBackPressChangedSupplier() {
+    public NonNullObservableSupplier<Boolean> getHandleBackPressChangedSupplier() {
         return mHandleBackPressChangedSupplier;
     }
 
+    @SuppressWarnings("NullAway")
     public void destroy() {
         if (mTabModelSelector != null) {
-            var filterProvider = mTabModelSelector.getTabGroupModelFilterProvider();
-
-            filterProvider.removeTabGroupModelFilterObserver(mTabModelObserver);
+            mTabModelSelector.removeTabGroupModelFilterObserver(mTabModelObserver);
             mTabModelSelector.getCurrentTabModelSupplier().removeObserver(mCurrentTabModelObserver);
             if (mTabGroupModelFilterObserver != null) {
-                filterProvider
-                        .getTabGroupModelFilter(false)
+                assumeNonNull(mTabModelSelector.getTabGroupModelFilter(false))
                         .removeTabGroupObserver(mTabGroupModelFilterObserver);
-                filterProvider
-                        .getTabGroupModelFilter(true)
+                assumeNonNull(mTabModelSelector.getTabGroupModelFilter(true))
                         .removeTabGroupObserver(mTabGroupModelFilterObserver);
             }
         }
@@ -594,11 +611,18 @@ public class TabGroupUiMediator implements BackPressHandler, ThemeColorObserver,
         }
         mChildTokenSupplier.removeObserver(mOnTokenComponentChange);
         mWidthPxSupplier.removeObserver(mOnTokenComponentChange);
+        mThemeColorProvider.removeThemeColorObserver(mThemeColorObserver);
+        mThemeColorProvider.removeTintObserver(mTintObserver);
     }
 
     private @Nullable DialogController getTabGridDialogControllerIfExists() {
         if (mTabGridDialogControllerSupplier == null) return null;
         if (!mTabGridDialogControllerSupplier.hasValue()) return null;
         return mTabGridDialogControllerSupplier.get();
+    }
+
+    private void hideTabGridDialog() {
+        DialogController controller = getTabGridDialogControllerIfExists();
+        if (controller != null) controller.hideDialog(/* showAnimation= */ false);
     }
 }

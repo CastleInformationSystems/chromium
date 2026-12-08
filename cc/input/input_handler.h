@@ -25,6 +25,7 @@
 #include "cc/metrics/events_metrics_manager.h"
 #include "cc/metrics/frame_sequence_metrics.h"
 #include "cc/paint/element_id.h"
+#include "cc/trees/scroll_source_type.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
 #include "ui/events/types/scroll_input_type.h"
 #include "ui/events/types/scroll_types.h"
@@ -338,8 +339,8 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
   virtual PointerResultType HitTest(const gfx::PointF& mouse_position);
   virtual InputHandlerPointerResult MouseMoveAt(
       const gfx::Point& mouse_position);
-  // TODO(arakeri): Pass in the modifier instead of a bool once the refactor
-  // (crbug.com/1022097) is done. For details, see crbug.com/1016955.
+  // TODO(crbug.com/40106459): Pass in the modifier instead of a bool once the
+  // refactor is done. For details, see crbug.com/1016955.
   virtual InputHandlerPointerResult MouseDown(const gfx::PointF& mouse_position,
                                               bool shift_modifier);
   virtual InputHandlerPointerResult MouseUp(const gfx::PointF& mouse_position);
@@ -380,17 +381,17 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
   virtual bool HasBlockingWheelEventHandlerAt(
       const gfx::Point& viewport_point) const;
 
-  // It returns the type of a touch start or move event listener at
-  // |viewport_point|. Whether the page should be given the opportunity to
-  // suppress scrolling by consuming touch events that started at
-  // |viewport_point|, and whether |viewport_point| is on the currently
-  // scrolling layer.
-  // |out_touch_action| is assigned the allowed touch action for the
-  // |viewport_point|. In the case there are no touch handlers or touch action
-  // regions, |out_touch_action| is assigned TouchAction::kAuto since the
-  // default touch action is auto.
+  // It returns the type of a touch start or move event listener that intersects
+  // with |viewport_touch_rect|. Whether the page should be given the
+  // opportunity to suppress scrolling by consuming touch events that started at
+  // |viewport_touch_rect|, and whether |viewport_touch_rect| is on the
+  // currently scrolling layer.
+  // |out_touch_action| is assigned the allowed touch
+  // action for the |viewport_touch_rect|. In the case there are no touch
+  // handlers or touch action regions, |out_touch_action| is assigned
+  // TouchAction::kAuto since the default touch action is auto.
   virtual TouchStartOrMoveEventListenerType
-  EventListenerTypeForTouchStartOrMoveAt(const gfx::Point& viewport_point,
+  EventListenerTypeForTouchStartOrMoveAt(const gfx::Rect& viewport_touch_rect,
                                          TouchAction* out_touch_action);
 
   // Calling `CreateLatencyInfoSwapPromiseMonitor()` to get a scoped
@@ -441,7 +442,7 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
 
   // Notifies when any input event is received, irrespective of whether it is
   // being handled by the InputHandler or not.
-  virtual void NotifyInputEvent();
+  virtual void NotifyInputEvent(bool is_fling);
 
   // Returns true if ScrollbarController is in the middle of a scroll operation.
   virtual bool ScrollbarScrollIsActive();
@@ -460,18 +461,26 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
 
   virtual void SetIsHandlingTouchSequence(bool is_handling_touch_sequence);
 
+  // Returns the ElementId of the currently latched scroller, or invalid id.
+  virtual ElementId LatchedScrollerElementId() const;
+
   bool CanConsumeDelta(const ScrollState& scroll_state,
                        const ScrollNode& scroll_node);
   // Returns the amount of delta that can be applied to scroll_node, taking
   // page scale into account.
-  gfx::Vector2dF ComputeScrollDelta(const ScrollNode& scroll_node,
-                                    const gfx::Vector2dF& delta);
+  gfx::Vector2dF ComputeScrollDelta(
+      const ScrollNode& scroll_node,
+      const gfx::Vector2dF& delta,
+      const ScrollState* scroll_state = nullptr) const;
 
   gfx::Vector2dF ScrollSingleNode(const ScrollNode& scroll_node,
                                   const gfx::Vector2dF& delta,
                                   const gfx::Point& viewport_point,
                                   bool is_direct_manipulation);
 
+  // Returns the size of one page of the given scroll node in physical pixels
+  // for the purposes of scrolling.
+  gfx::Size PageSize(const ScrollNode& scroll_node) const;
   float LineStep() const;
 
   // Resolves a delta in the given granularity for the |scroll_node| into
@@ -537,6 +546,7 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
   void WillDraw() override;
   void WillBeginImplFrame(const viz::BeginFrameArgs& args) override;
   void DidCommit() override;
+  void DidImplSideInvalidate() override;
   void DidActivatePendingTree() override;
   void DidFinishImplFrame() override;
   void OnBeginImplFrameDeadline() override;
@@ -546,6 +556,7 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
   void DidUnregisterScrollbar(ElementId scroll_element_id,
                               ScrollbarOrientation orientation) override;
   void ScrollOffsetAnimationFinished(ElementId element_id) override;
+  void ElasticOverscrollAnimationFinished(ElementId finished_id) override;
   void SetPrefersReducedMotion(bool prefers_reduced_motion) override;
   bool IsCurrentlyScrolling() const override;
   ActivelyScrollingType GetActivelyScrollingType() const override;
@@ -558,7 +569,8 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
                            AbortAnimatedScrollBeforeStartingAutoscroll);
   FRIEND_TEST_ALL_PREFIXES(LayerTreeHostImplTest, AnimatedScrollYielding);
   FRIEND_TEST_ALL_PREFIXES(LayerTreeHostImplTest, AutoscrollOnDeletedScrollbar);
-  FRIEND_TEST_ALL_PREFIXES(LayerTreeHostImplTest, ThumbDragAfterJumpClick);
+  FRIEND_TEST_ALL_PREFIXES(LayerTreeHostImplTest,
+                           ThumbDragAfterJumpClickOrThumbClick);
   FRIEND_TEST_ALL_PREFIXES(LayerTreeHostImplTest, ScrollOnLargeThumb);
   FRIEND_TEST_ALL_PREFIXES(LayerTreeHostImplTest, AutoscrollTaskAbort);
 
@@ -727,7 +739,7 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
       TargetSnapAreaElementIds target_ids = TargetSnapAreaElementIds());
   void ClearAnimatingSnapTargetsForElement(ElementId element_id);
 
-  void EnsureSnapAnimationData(ElementId element_id);
+  inline void EnsureSnapAnimationData(ElementId element_id);
 
   // Add |element_id| to the set of scroll containers for which an impl scroll
   // has ended between the last commit and the next one. The main thread will
@@ -739,6 +751,12 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
   // scroll has ended. Otherwise, we assume the scroll has ended for
   // |CurrentlyScrollingNode()|.
   void ScrollEnd(ScrollNode* scroll_node, bool should_snap = false);
+
+  void LimitDeltaToScrollerSize(const ScrollState& scroll_state,
+                                const ScrollNode& scroll_node,
+                                gfx::Vector2dF& delta) const;
+
+  void UpdateLastLatchedScrollSourceType();
 
   // The input handler is owned by the delegate so their lifetimes are tied
   // together.
@@ -811,15 +829,10 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
   ElementId last_latched_scroller_;
 
   // Scroll animation can finish either before or after GSE arrival.
-  // deferred_scroll_end_ is set when the GSE has arrvied before scroll
+  // deferred_scroll_ends_ is set when the GSE has arrived before scroll
   // animation completion. ScrollEnd will get called once the animation is
   // over.
-  bool deferred_scroll_end_ = false;
-
-  // Set to true when a scroll gesture being handled on the compositor has
-  // ended. i.e. When a GSE has arrived and any ongoing scroll animation has
-  // ended.
-  bool scroll_gesture_did_end_ = false;
+  base::flat_set<ElementId> deferred_scroll_ends_;
 
   // True iff some of the delta has been consumed for the current scroll
   // sequence on the specific axis.
@@ -880,6 +893,15 @@ class CC_EXPORT InputHandler : public InputDelegateForCompositor {
   // The set of scroll containers for which an impl scroll ended between the
   // last commit and the next one.
   base::flat_set<ElementId> pending_scrollend_containers_;
+
+  base::TimeTicks last_scroll_begin_time_;
+
+  // https://drafts.csswg.org/css-scroll-snap-1/#scroll-types.
+  ScrollSourceType last_latched_scroll_source_type_ = ScrollSourceType::kNone;
+
+  // This tracks if a scroll update event has been received for the current
+  // touch sequence.
+  bool has_received_scroll_update_for_sequence_ = false;
 
   // Must be the last member to ensure this is destroyed first in the
   // destruction order and invalidates all weak pointers.

@@ -32,7 +32,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_HTML_HTML_TEMPLATE_ELEMENT_H_
 
 #include "third_party/blink/renderer/core/core_export.h"
-#include "third_party/blink/renderer/core/dom/shadow_root.h"
+#include "third_party/blink/renderer/core/dom/container_node.h"
 #include "third_party/blink/renderer/core/dom/template_content_document_fragment.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
 
@@ -57,30 +57,39 @@ class CORE_EXPORT HTMLTemplateElement final : public HTMLElement {
   // This just retrieves existing content, and will not construct a content
   // DocumentFragment if one does not exist.
   DocumentFragment* getContent() const {
-    CHECK(!declarative_shadow_root_ || !content_);
+    CHECK(!override_insertion_target_ || !content_);
     return content_;
   }
 
   // This retrieves either a currently-being-parsed declarative shadow root,
-  // or the content fragment for a "regular" template element. This should only
-  // be used by HTMLConstructionSite.
-  DocumentFragment* TemplateContentOrDeclarativeShadowRoot() const {
-    return declarative_shadow_root_ ? declarative_shadow_root_.Get()
-                                    : content();
+  // or the content fragment for a "regular" template
+  // element. This should only be used by HTMLConstructionSite.
+  ContainerNode* InsertionTarget() const;
+  Node* InsertionNextChild() const;
+
+  void SetOverrideInsertionTarget(ContainerNode& target) {
+    CHECK(target.IsShadowRoot() || target.IsDocumentFragment());
+    override_insertion_target_ = &target;
   }
 
-  void SetDeclarativeShadowRoot(ShadowRoot& shadow) {
-    declarative_shadow_root_ = &shadow;
+  bool IsShadowRootModeTemplate() const {
+    return override_insertion_target_ &&
+           override_insertion_target_->IsShadowRoot() &&
+           !insertion_start_marker_;
   }
+
+  bool BeginPatch(ContainerNode&);
 
  private:
   void CloneNonAttributePropertiesFrom(const Element&,
                                        NodeCloningData&) override;
   void DidMoveToNewDocument(Document& old_document) override;
-
+  void FinishParsingChildren() override;
   mutable Member<TemplateContentDocumentFragment> content_;
 
-  Member<ShadowRoot> declarative_shadow_root_;
+  Member<ContainerNode> override_insertion_target_;
+  Member<Node> insertion_start_marker_;
+  Member<Node> insertion_end_marker_;
 };
 
 }  // namespace blink

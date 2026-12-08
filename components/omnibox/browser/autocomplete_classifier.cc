@@ -11,12 +11,13 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
-#include "components/history_embeddings/history_embeddings_features.h"
+#include "components/history_embeddings/core/history_embeddings_features.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/autocomplete_provider.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
+#include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "extensions/buildflags/buildflags.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
@@ -26,7 +27,7 @@
 #include "components/history_clusters/core/config.h"  // nogncheck
 #endif
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "extensions/common/extension_features.h"  // nogncheck
 #endif
 
@@ -53,6 +54,15 @@ int AutocompleteClassifier::DefaultOmniboxProviders(bool is_low_memory_device) {
       // Custom search engines cannot be used on mobile.
       AutocompleteProvider::TYPE_KEYWORD | AutocompleteProvider::TYPE_OPEN_TAB |
       AutocompleteProvider::TYPE_FEATURED_SEARCH |
+      // Most visited sites for desktop.
+      (omnibox_feature_configs::OmniboxUrlSuggestionsOnFocus::Get().enabled
+           ? AutocompleteProvider::TYPE_MOST_VISITED_SITES
+           : 0) |
+      (omnibox_feature_configs::OmniboxUrlSuggestionsOnFocus::Get()
+               .show_recently_closed_tabs
+           ? AutocompleteProvider::TYPE_RECENTLY_CLOSED_TABS
+           : 0) |
+      AutocompleteProvider::TYPE_CONTEXTUAL_SEARCH |
 #else
       AutocompleteProvider::TYPE_CLIPBOARD |
       AutocompleteProvider::TYPE_MOST_VISITED_SITES |
@@ -62,6 +72,14 @@ int AutocompleteClassifier::DefaultOmniboxProviders(bool is_low_memory_device) {
       AutocompleteProvider::TYPE_VOICE_SUGGEST |
       // Only enabled for hub search.
       AutocompleteProvider::TYPE_OPEN_TAB |
+      // Only enabled for hub search.
+      (base::FeatureList::IsEnabled(omnibox::kAndroidHubSearchTabGroups)
+           ? AutocompleteProvider::TYPE_TAB_GROUP
+           : 0) |
+      // Keyword search for Android.
+      (base::FeatureList::IsEnabled(omnibox::kOmniboxSiteSearch)
+           ? AutocompleteProvider::TYPE_KEYWORD
+           : 0) |
 #endif
 #if !BUILDFLAG(IS_IOS)
       (history_clusters::GetConfig().is_journeys_enabled_no_locale_check &&
@@ -84,13 +102,20 @@ int AutocompleteClassifier::DefaultOmniboxProviders(bool is_low_memory_device) {
       AutocompleteProvider::TYPE_HISTORY_FUZZY |
       AutocompleteProvider::TYPE_CALCULATOR |
       AutocompleteProvider::TYPE_ENTERPRISE_SEARCH_AGGREGATOR |
+      // JATTER(omnibox-ask): the Ask Jatter row. Masked out of the
+      // AutocompleteClassifier service; see its factories.
+      AutocompleteProvider::TYPE_JATTER |
+
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
       (history_embeddings::GetFeatureParameters().omnibox_scoped ||
                history_embeddings::GetFeatureParameters().omnibox_unscoped
            ? AutocompleteProvider::TYPE_HISTORY_EMBEDDINGS
            : 0) |
 #endif
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+      // The `chrome.omnibox` extension API uses `TYPE_KEYWORD`, including on
+      // desktop Android.
+      AutocompleteProvider::TYPE_KEYWORD |
       // `UnscopedExtensionProvider` should only be included when extensions are
       // enabled and the `ExperimentalOmniboxLabs` feature is enabled.
       (base::FeatureList::IsEnabled(

@@ -2,55 +2,83 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/views/user_education/browser_user_education_service.h"
+
 #include <algorithm>
 #include <optional>
 #include <vector>
 
 #include "base/functional/bind.h"
 #include "base/metrics/user_metrics.h"
+#include "base/notreached.h"
 #include "base/time/time.h"
+#include "build/branding_buildflags.h"
 #include "build/build_config.h"
+#include "chrome/browser/background/glic/glic_launcher_configuration.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/devtools/features.h"
 #include "chrome/browser/feature_engagement/tracker_factory.h"
+#include "chrome/browser/glic/host/glic.mojom.h"
+#include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h"
+#include "chrome/browser/privacy_sandbox/privacy_sandbox_queue_manager.h"
+#include "chrome/browser/privacy_sandbox/privacy_sandbox_service.h"
+#include "chrome/browser/privacy_sandbox/privacy_sandbox_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/search.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/browser/ui/feature_first_run/autofill_ai_first_run_dialog.h"
+#include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "chrome/browser/ui/performance_controls/performance_controls_metrics.h"
 #include "chrome/browser/ui/singleton_tabs.h"
+#include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/most_recent_shared_tab_update_store.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
+#include "chrome/browser/ui/tabs/split_tab_menu_model.h"
+#include "chrome/browser/ui/tabs/split_view_iph_controller.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/toolbar/bookmark_sub_menu_model.h"
+#include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
 #include "chrome/browser/ui/toolbar/reading_list_sub_menu_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/user_education/show_promo_in_page.h"
+#include "chrome/browser/ui/views/autofill/popup/popup_view_views.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_icon_view.h"
-#include "chrome/browser/ui/views/tabs/glic_button.h"
-#include "chrome/browser/ui/views/tabs/tab_icon.h"
+#include "chrome/browser/ui/views/page_action/page_action_view.h"
+#include "chrome/browser/ui/views/tabs/tab/tab_icon.h"
 #include "chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.h"
 #include "chrome/browser/ui/views/user_education/autofill_help_bubble_factory.h"
 #include "chrome/browser/ui/views/user_education/browser_help_bubble.h"
-#include "chrome/browser/ui/views/user_education/impl/browser_feature_promo_controller_20.h"
-#include "chrome/browser/ui/views/user_education/impl/browser_feature_promo_controller_25.h"
+#include "chrome/browser/ui/views/user_education/browser_ntp_promos.h"
+#include "chrome/browser/ui/views/user_education/custom_webui_help_bubble.h"
+#include "chrome/browser/ui/views/user_education/impl/browser_feature_promo_controller.h"
+#include "chrome/browser/ui/views/user_education/impl/browser_feature_promo_preconditions.h"
+#include "chrome/browser/ui/views/user_education/impl/browser_user_education_context.h"
+#include "chrome/browser/ui/views/user_education/ios_promo_bubble_view.h"
 #include "chrome/browser/ui/views/web_apps/web_app_install_dialog_delegate.h"
+#include "chrome/browser/ui/webui/customize_buttons/customize_buttons_handler.h"
 #include "chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.h"
 #include "chrome/browser/ui/webui/password_manager/password_manager_ui.h"
 #include "chrome/browser/ui/webui/settings/settings_ui.h"
 #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.h"
+#include "chrome/browser/user_education/ntp_promo_identifiers.h"
 #include "chrome/browser/user_education/tutorial_identifiers.h"
 #include "chrome/browser/user_education/user_education_service.h"
 #include "chrome/browser/user_education/user_education_service_factory.h"
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
@@ -59,18 +87,23 @@
 #include "components/compose/buildflags.h"
 #include "components/compose/core/browser/compose_features.h"
 #include "components/data_sharing/public/features.h"
+#include "components/desktop_to_mobile_promos/features.h"
+#include "components/desktop_to_mobile_promos/promos_types.h"
 #include "components/feature_engagement/public/event_constants.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/lens/lens_features.h"
-#include "components/password_manager/core/browser/features/password_features.h"
-#include "components/plus_addresses/features.h"
-#include "components/plus_addresses/grit/plus_addresses_strings.h"
+#include "components/pdf/browser/pdf_document_helper.h"
+#include "components/plus_addresses/core/browser/grit/plus_addresses_strings.h"
+#include "components/plus_addresses/core/common/features.h"
 #include "components/safe_browsing/core/common/safebrowsing_referral_methods.h"
 #include "components/saved_tab_groups/public/features.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/strings/grit/privacy_sandbox_strings.h"
 #include "components/supervised_user/core/common/supervised_user_constants.h"
+#include "components/sync/base/features.h"
+#include "components/user_education/common/feature_promo/feature_promo_controller.h"
 #include "components/user_education/common/feature_promo/feature_promo_handle.h"
+#include "components/user_education/common/feature_promo/feature_promo_precondition.h"
 #include "components/user_education/common/feature_promo/feature_promo_registry.h"
 #include "components/user_education/common/feature_promo/feature_promo_specification.h"
 #include "components/user_education/common/help_bubble/help_bubble_factory_registry.h"
@@ -78,13 +111,18 @@
 #include "components/user_education/common/new_badge/new_badge_specification.h"
 #include "components/user_education/common/tutorial/tutorial_description.h"
 #include "components/user_education/common/tutorial/tutorial_registry.h"
+#include "components/user_education/common/user_education_context.h"
 #include "components/user_education/common/user_education_features.h"
 #include "components/user_education/common/user_education_metadata.h"
+#include "components/user_education/views/custom_help_bubble_view.h"
 #include "components/user_education/views/help_bubble_delegate.h"
 #include "components/user_education/views/help_bubble_factory_views.h"
 #include "components/user_education/webui/help_bubble_handler.h"
 #include "components/user_education/webui/help_bubble_webui.h"
 #include "components/vector_icons/vector_icons.h"
+#include "extensions/common/extension_urls.h"
+#include "pdf/buildflags.h"
+#include "ui/accessibility/accessibility_features.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/element_tracker.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -94,7 +132,7 @@
 #include "ui/views/view_utils.h"
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-#include "components/plus_addresses/resources/vector_icons.h"
+#include "components/plus_addresses/core/browser/resources/vector_icons.h"
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -105,9 +143,13 @@
 #include "components/user_education/views/help_bubble_factory_mac.h"
 #endif  // BUILDFLAG(IS_MAC)
 
-#if BUILDFLAG(ENABLE_GLIC)
-#include "chrome/browser/glic/resources/grit/glic_browser_resources.h"
-#endif  // BUILDFLAG(ENABLE_GLIC)
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+#include "chrome/browser/ui/webui/extensions_zero_state_promo/zero_state_promo_ui.h"
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+
+#if BUILDFLAG(ENABLE_PDF_INK2)
+#include "chrome/browser/pdf/pdf_help_bubble_handler_factory.h"
+#endif
 
 namespace {
 
@@ -117,6 +159,7 @@ constexpr std::initializer_list<Platforms> kComposePlatforms{
 
 constexpr char kTabGroupHeaderElementName[] = "TabGroupHeader";
 constexpr char kChromeThemeBackElementName[] = "ChromeThemeBackElement";
+constexpr char kLastInactiveTabElementName[] = "LastInactiveTab";
 
 class IfView : public user_education::TutorialDescription::If {
  public:
@@ -133,29 +176,6 @@ class IfView : public user_education::TutorialDescription::If {
                std::move(if_condition))) {}
 };
 
-class ScopedSavedTabGroupTutorialState
-    : public user_education::ScopedTutorialState {
- public:
-  explicit ScopedSavedTabGroupTutorialState(ui::ElementContext ctx)
-      : user_education::ScopedTutorialState(ctx) {
-    auto* browser = chrome::FindBrowserWithUiElementContext(ctx);
-    CHECK(browser);
-    browser_ = browser->AsWeakPtr();
-    browser_->SetForceShowBookmarkBarFlag(
-        Browser::ForceShowBookmarkBarFlag::kTabGroupsTutorialActive);
-  }
-
-  ~ScopedSavedTabGroupTutorialState() override {
-    if (browser_ && !browser_->IsBrowserClosing()) {
-      browser_->ClearForceShowBookmarkBarFlag(
-          Browser::ForceShowBookmarkBarFlag::kTabGroupsTutorialActive);
-    }
-  }
-
- private:
-  base::WeakPtr<Browser> browser_;
-};
-
 bool HasTabGroups(const BrowserView* browser_view) {
   return !browser_view->browser()
               ->tab_strip_model()
@@ -164,16 +184,27 @@ bool HasTabGroups(const BrowserView* browser_view) {
               .empty();
 }
 
+using ContextPtr = const user_education::UserEducationContextPtr&;
+
+// Convenience method to get the browser view from the context.
+BrowserView& GetBrowserView(ContextPtr context) {
+  auto* const browser_context = context->AsA<BrowserUserEducationContext>();
+  CHECK(browser_context);
+  return browser_context->GetBrowserView();
+}
+
+// Convenience method to get the browser from the context.
+Browser* GetBrowser(ContextPtr context) {
+  return GetBrowserView(context).browser();
+}
+
 // Returns a `CustomActionCallback` that navigates to `target` in a new tab.
 user_education::FeaturePromoSpecification::CustomActionCallback
 CreateNavigationAction(GURL target) {
   return base::BindRepeating(
-      [](GURL url, ui::ElementContext ctx,
+      [](GURL url, ContextPtr ctx,
          user_education::FeaturePromoHandle promo_handle) {
-        auto* const browser = chrome::FindBrowserWithUiElementContext(ctx);
-        if (!browser) {
-          return;
-        }
+        auto* browser = GetBrowser(ctx);
         NavigateParams params(browser->profile(), url,
                               ui::PAGE_TRANSITION_LINK);
         params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
@@ -219,10 +250,9 @@ void MaybeRegisterChromeFeaturePromos(
   using user_education::FeaturePromoSpecification;
   using user_education::HelpBubbleArrow;
   using user_education::Metadata;
-  using AdditionalCondition = user_education::FeaturePromoSpecification::
-      AdditionalConditions::AdditionalCondition;
-  using AdditionalConditions =
-      user_education::FeaturePromoSpecification::AdditionalConditions;
+  using AdditionalCondition =
+      FeaturePromoSpecification::AdditionalConditions::AdditionalCondition;
+  using AdditionalConditions = FeaturePromoSpecification::AdditionalConditions;
 
   // This icon got updated, so select the 2023 Refresh version.
   // Note that the WebUI refresh state is not taken into account, so
@@ -241,7 +271,7 @@ void MaybeRegisterChromeFeaturePromos(
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForToastPromo(
           feature_engagement::kIPHAutofillCreditCardBenefitFeature,
-          kAutofillCreditCardBenefitElementId,
+          autofill::PopupViewViews::kAutofillCreditCardBenefitElementId,
           IDS_AUTOFILL_CREDIT_CARD_BENEFIT_IPH_BUBBLE_LABEL,
           IDS_AUTOFILL_CREDIT_CARD_BENEFIT_IPH_BUBBLE_LABEL_SCREENREADER,
           FeaturePromoSpecification::AcceleratorInfo())
@@ -256,43 +286,96 @@ void MaybeRegisterChromeFeaturePromos(
       std::move(FeaturePromoSpecification::CreateForLegacyPromo(
                     &feature_engagement::
                         kIPHAutofillExternalAccountProfileSuggestionFeature,
-                    kAutofillSuggestionElementId,
+                    autofill::PopupViewViews::kAutofillSuggestionElementId,
                     IDS_AUTOFILL_IPH_EXTERNAL_ACCOUNT_PROFILE_SUGGESTION)
                     .SetBubbleArrow(HelpBubbleArrow::kLeftCenter)
                     .SetMetadata(115, "vykochko@chromium.org",
                                  "Triggered after autofill popup appears.")));
 
-  // kIPHAutofillPredictionImprovementsFeature:
+  // TODO(crbug.com/397940269): Check if
+  // `IDS_AUTOFILL_IPH_HOME_AND_WORK_ACCOUNT_PROFILE_SUGGESTION_SCREENREADER`
+  // should be same as
+  // `IDS_AUTOFILL_IPH_HOME_AND_WORK_ACCOUNT_PROFILE_SUGGESTION` once the
+  // strings are finalized. kIPHAutofillHomeWorkProfileSuggestionFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHAutofillHomeWorkProfileSuggestionFeature,
+          autofill::PopupViewViews::kAutofillHomeWorkSuggestionElementId,
+          IDS_AUTOFILL_IPH_HOME_AND_WORK_ACCOUNT_PROFILE_SUGGESTION,
+          IDS_AUTOFILL_IPH_HOME_AND_WORK_ACCOUNT_PROFILE_SUGGESTION_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleArrow(HelpBubbleArrow::kLeftCenter)
+          .SetBubbleTitleText(
+              IDS_AUTOFILL_IPH_HOME_AND_WORK_ACCOUNT_PROFILE_SUGGESTION_TITLE)
+          .SetMetadata(136, "vidhanj@google.com",
+                       "Triggered after a home/work suggestion is available to "
+                       "user for filling")));
+
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHAutofillAccountNameEmailSuggestionFeature,
+          autofill::PopupViewViews::
+              kAutofillAccountNameEmailSuggestionElementId,
+          IDS_AUTOFILL_IPH_ACCOUNT_NAME_EMAIL_SUGGESTION,
+          IDS_AUTOFILL_IPH_ACCOUNT_NAME_EMAIL_SUGGESTION_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleArrow(HelpBubbleArrow::kLeftCenter)
+          .SetBubbleTitleText(
+              IDS_AUTOFILL_IPH_ACCOUNT_NAME_EMAIL_SUGGESTION_TITLE)
+          .SetMetadata(
+              143, "sygiet@google.com",
+              "Triggered after a name and email suggestion is available to "
+              "user for filling")));
+
+  // kIPHAutofillAiOptInFeature:
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForCustomAction(
-          feature_engagement::kIPHAutofillPredictionImprovementsFeature,
-          kAutofillPredictionImprovementsIphElementId,
-          IDS_AUTOFILL_PREDICTION_IMPROVEMENTS_IPH_BODY,
-          IDS_AUTOFILL_PREDICTION_IMPROVEMENTS_IPH_GO_TO_SETTINGS,
+          feature_engagement::kIPHAutofillAiOptInFeature,
+          autofill::PopupViewViews::kAutofillAiOptInIphElementId,
+          IDS_AUTOFILL_AI_OPT_IN_IPH_BODY, IDS_AUTOFILL_AI_OPT_IN_IPH_TURN_ON,
           base::BindRepeating(
-              [](ui::ElementContext ctx,
+              [](ContextPtr ctx,
                  user_education::FeaturePromoHandle promo_handle) {
-                auto* browser = chrome::FindBrowserWithUiElementContext(ctx);
-                if (!browser) {
+                Browser* const browser = GetBrowser(ctx);
+                TabStripModel* const tab_strip_model =
+                    browser->tab_strip_model();
+                if (!tab_strip_model) {
                   return;
                 }
-                chrome::ShowSettingsSubPage(browser,
-                                            chrome::kAutofillAiSubPage);
+                content::WebContents* const web_contents =
+                    tab_strip_model->GetActiveWebContents();
+                feature_first_run::ShowAutofillAiFirstRunDialog(web_contents);
               }))
-          .SetBubbleTitleText(IDS_AUTOFILL_PREDICTION_IMPROVEMENTS_IPH_TITLE)
+          .SetCustomActionIsDefault(true)
+          .SetCustomActionDismissText(IDS_AUTOFILL_AI_OPT_IN_IPH_MAYBE_LATER)
+          .SetBubbleTitleText(IDS_AUTOFILL_AI_OPT_IN_IPH_TITLE)
           .SetBubbleArrow(HelpBubbleArrow::kTopRight)
-          .SetMetadata(131, "brunobraga@google.com",
+          .AddPreconditionExemption(kUserNotActivePrecondition)
+          .SetMetadata(136, "brunobraga@google.com",
                        "Displayed on input fields that are eligible for "
-                       "improved predictions. These can be input fields on any "
-                       "website, as long as the page and field supports the "
-                       "feature. The IPH is displayed when the user clicks on "
-                       "such input field and is anchored against it.")));
+                       "AutofillAI. These can be input fields on any website "
+                       "as long as the field has AutofillAI predictions. "
+                       "The IPH is displayed when the user clicks on such an "
+                       "input field and is anchored against it.")));
+
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHAutofillAiValuablesFeature,
+          autofill::PopupViewViews::kAutofillAiValuablesElementId,
+          IDS_AUTOFILL_AI_VALUABLES_IPH_BODY,
+          IDS_AUTOFILL_IPH_LOYALTY_CARD_SUGGESTION_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleTitleText(IDS_AUTOFILL_AI_VALUABLES_IPH_TITLE)
+          .SetBubbleArrow(HelpBubbleArrow::kLeftCenter)
+          .SetMetadata(
+              143, "vizcay@google.com",
+              "Triggered after Wallet autofill suggestions are shown.")));
 
   // kIPHAutofillVirtualCardCVCSuggestionFeature:
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForToastPromo(
           feature_engagement::kIPHAutofillVirtualCardCVCSuggestionFeature,
-          kAutofillStandaloneCvcSuggestionElementId,
+          autofill::PopupViewViews::kAutofillStandaloneCvcSuggestionElementId,
           IDS_AUTOFILL_VIRTUAL_CARD_STANDALONE_CVC_SUGGESTION_IPH_BUBBLE_LABEL,
           IDS_AUTOFILL_VIRTUAL_CARD_STANDALONE_CVC_SUGGESTION_IPH_BUBBLE_LABEL_SCREENREADER,
           FeaturePromoSpecification::AcceleratorInfo())
@@ -304,17 +387,59 @@ void MaybeRegisterChromeFeaturePromos(
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForLegacyPromo(
           &feature_engagement::kIPHAutofillVirtualCardSuggestionFeature,
-          kAutofillCreditCardSuggestionEntryElementId,
+          autofill::PopupViewViews::kAutofillCreditCardSuggestionEntryElementId,
           IDS_AUTOFILL_VIRTUAL_CARD_SUGGESTION_IPH_BUBBLE_LABEL)
           .SetBubbleArrow(HelpBubbleArrow::kLeftCenter)
           .SetMetadata(100, "siyua@chromium.org",
                        "Triggered after autofill popup appears.")));
 
+  bool bnpl_second_line_string_experiment_enabled =
+      base::FeatureList::IsEnabled(
+          autofill::features::
+              kAutofillEnableBuyNowPayLaterUpdatedSuggestionSecondLineString);
+
+  // kIPHAutofillBnplAffirmOrZipSuggestionFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHAutofillBnplAffirmOrZipSuggestionFeature,
+          autofill::PopupViewViews::kAutofillBnplAffirmOrZipSuggestionElementId,
+          bnpl_second_line_string_experiment_enabled
+              ? IDS_AUTOFILL_CARD_BNPL_SUGGESTION_WITH_GOOGLE_PAY_IPH_BUBBLE_LABEL_DESKTOP
+              : IDS_AUTOFILL_CARD_BNPL_AFFIRM_OR_ZIP_SUGGESTION_IPH_BUBBLE_LABEL_DESKTOP,
+          bnpl_second_line_string_experiment_enabled
+              ? IDS_AUTOFILL_CARD_BNPL_SUGGESTION_WITH_GOOGLE_PAY_IPH_BUBBLE_LABEL_DESKTOP_SCREENREADER
+              : IDS_AUTOFILL_CARD_BNPL_AFFIRM_OR_ZIP_SUGGESTION_IPH_BUBBLE_LABEL_DESKTOP_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleArrow(HelpBubbleArrow::kLeftCenter)
+          .SetMetadata(137, "yiwenqian@google.com",
+                       "Triggered when users see the BNPL chip. Used when the "
+                       "possible available BNPL issuers are Affirm and Zip.")));
+
+  // kIPHAutofillBnplAffirmZipOrKlarnaSuggestionFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::
+              kIPHAutofillBnplAffirmZipOrKlarnaSuggestionFeature,
+          autofill::PopupViewViews::
+              kAutofillBnplAffirmZipOrKlarnaSuggestionElementId,
+          bnpl_second_line_string_experiment_enabled
+              ? IDS_AUTOFILL_CARD_BNPL_SUGGESTION_WITH_GOOGLE_PAY_IPH_BUBBLE_LABEL_DESKTOP
+              : IDS_AUTOFILL_CARD_BNPL_AFFIRM_ZIP_OR_KLARNA_SUGGESTION_IPH_BUBBLE_LABEL_DESKTOP,
+          bnpl_second_line_string_experiment_enabled
+              ? IDS_AUTOFILL_CARD_BNPL_SUGGESTION_WITH_GOOGLE_PAY_IPH_BUBBLE_LABEL_DESKTOP_SCREENREADER
+              : IDS_AUTOFILL_CARD_BNPL_AFFIRM_ZIP_OR_KLARNA_SUGGESTION_IPH_BUBBLE_LABEL_DESKTOP_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleArrow(HelpBubbleArrow::kLeftCenter)
+          .SetMetadata(
+              139, "wilsonlow@google.com",
+              "Triggered when users see the BNPL chip. Used when the possible "
+              "available BNPL issuers are Affirm, Zip, and Klarna.")));
+
   // kIPHAutofillCardInfoRetrievalSuggestionFeature:
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForToastPromo(
           feature_engagement::kIPHAutofillCardInfoRetrievalSuggestionFeature,
-          kAutofillCreditCardSuggestionEntryElementId,
+          autofill::PopupViewViews::kAutofillCreditCardSuggestionEntryElementId,
           IDS_AUTOFILL_CARD_INFO_RETRIEVAL_SUGGESTION_IPH_BUBBLE_LABEL,
           IDS_AUTOFILL_CARD_INFO_RETRIEVAL_SUGGESTION_IPH_BUBBLE_LABEL_SCREENREADER,
           FeaturePromoSpecification::AcceleratorInfo())
@@ -327,7 +452,7 @@ void MaybeRegisterChromeFeaturePromos(
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForToastPromo(
           feature_engagement::kIPHAutofillDisabledVirtualCardSuggestionFeature,
-          kAutofillCreditCardSuggestionEntryElementId,
+          autofill::PopupViewViews::kAutofillCreditCardSuggestionEntryElementId,
           IDS_AUTOFILL_DISABLED_VIRTUAL_CARD_SUGGESTION_IPH_BUBBLE_LABEL_DESKTOP,
           IDS_AUTOFILL_DISABLED_VIRTUAL_CARD_SUGGESTION_IPH_BUBBLE_LABEL_DESKTOP_SCREENREADER,
           FeaturePromoSpecification::AcceleratorInfo())
@@ -371,29 +496,41 @@ void MaybeRegisterChromeFeaturePromos(
               131, "jkeitel@google.com",
               "Triggered after first creation of a plus address on Desktop.")));
 
+  // TODO(crbug.com/404437008): Update with final IPH strings.
+  // kIPHAutofillEnableLoyaltyCardsFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHAutofillEnableLoyaltyCardsFeature,
+          autofill::PopupViewViews::kAutofillEnableLoyaltyCardsElementId,
+          IDS_AUTOFILL_IPH_LOYALTY_CARD_SUGGESTION_BODY,
+          IDS_AUTOFILL_IPH_LOYALTY_CARD_SUGGESTION_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleTitleText(IDS_AUTOFILL_IPH_LOYALTY_CARD_SUGGESTION_TITLE)
+          .SetBubbleArrow(HelpBubbleArrow::kLeftCenter)
+          .SetMetadata(
+              137, "vizcay@google.com",
+              "Triggered after loyalty card autofill suggestions are shown.")));
+
   // kIPHDesktopPwaInstallFeature:
   registry.RegisterFeature(
-      std::move(user_education::FeaturePromoSpecification::CreateForLegacyPromo(
+      std::move(FeaturePromoSpecification::CreateForLegacyPromo(
                     &feature_engagement::kIPHDesktopPwaInstallFeature,
                     kInstallPwaElementId, IDS_DESKTOP_PWA_INSTALL_PROMO)
                     .SetMetadata(89, "phillis@chromium.org",
                                  "Triggered after user navigates to a "
                                  "page with a promotable PWA.")));
 
-  // kIPHDesktopCustomizeChromeFeature:
+  // kIPHDesktopCustomizeChromeExperimentFeature:
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForCustomAction(
-          feature_engagement::kIPHDesktopCustomizeChromeFeature,
-          kTopContainerElementId,
+          feature_engagement::kIPHDesktopCustomizeChromeExperimentFeature,
+          kBrowserDialogAnchorElementId,
           IDS_TUTORIAL_CUSTOMIZE_CHROME_START_TUTORIAL_IPH,
           IDS_PROMO_SHOW_TUTORIAL_BUTTON,
           base::BindRepeating(
-              [](ui::ElementContext ctx,
+              [](ContextPtr ctx,
                  user_education::FeaturePromoHandle promo_handle) {
-                auto* browser = chrome::FindBrowserWithUiElementContext(ctx);
-                if (!browser) {
-                  return;
-                }
+                Browser* const browser = GetBrowser(ctx);
                 if (!search::DefaultSearchProviderIsGoogle(
                         browser->profile())) {
                   return;
@@ -423,108 +560,54 @@ void MaybeRegisterChromeFeaturePromos(
                 user_education::TutorialIdentifier tutorial_id =
                     kSidePanelCustomizeChromeTutorialId;
 
-                tutorial_service->StartTutorial(tutorial_id, ctx);
+                tutorial_service->StartTutorial(tutorial_id,
+                                                ctx->GetElementContext());
                 tutorial_service->LogIPHLinkClicked(tutorial_id, true);
               }))
           .SetBubbleArrow(HelpBubbleArrow::kNone)
           .SetBubbleIcon(kLightbulbOutlineIcon)
           .SetCustomActionIsDefault(true)
           .SetCustomActionDismissText(IDS_PROMO_SNOOZE_BUTTON)
-          // This provides backwards-compatibility with legacy conditions used
-          // before feature auto-configuration was enabled.
-          .SetAdditionalConditions(std::move(
-              AdditionalConditions().AddAdditionalCondition(AdditionalCondition{
-                  feature_engagement::events::kCustomizeChromeOpened,
-                  AdditionalConditions::Constraint::kAtMost, 0})))
-          // See: crbug.com/1494923
-          .OverrideFocusOnShow(false)));
-
-  // kIPHDesktopCustomizeChromeRefreshFeature:
-  registry.RegisterFeature(std::move(
-      FeaturePromoSpecification::CreateForCustomAction(
-          feature_engagement::kIPHDesktopCustomizeChromeRefreshFeature,
-          kTopContainerElementId, IDS_IPH_CUSTOMIZE_CHROME_REFRESH_BODY,
-          IDS_IPH_CUSTOMIZE_CHROME_REFRESH_CUSTOM_ACTION,
-          base::BindRepeating(
-              [](ui::ElementContext ctx,
-                 user_education::FeaturePromoHandle promo_handle) {
-                auto* browser = chrome::FindBrowserWithUiElementContext(ctx);
-                if (!browser) {
-                  return;
-                }
-                ShowPromoInPage::Params params;
-                params.bubble_anchor_id =
-                    NewTabPageUI::kCustomizeChromeButtonElementId;
-                params.bubble_arrow =
-                    user_education::HelpBubbleArrow::kBottomRight;
-                params.bubble_text = l10n_util::GetStringUTF16(
-                    IDS_IPH_CUSTOMIZE_CHROME_REFRESH_POINTER_BODY);
-                ShowPromoInPage::Start(browser, std::move(params));
-              }))
-          .SetBubbleArrow(HelpBubbleArrow::kNone)
-          .SetCustomActionIsDefault(false)
-          .SetCustomActionDismissText(IDS_PROMO_DISMISS_BUTTON)
-          // This provides backwards-compatibility with legacy conditions used
-          // before feature auto-configuration was enabled.
-          .SetAdditionalConditions(std::move(
-              AdditionalConditions().AddAdditionalCondition(AdditionalCondition{
-                  feature_engagement::events::kCustomizeChromeOpened,
-                  AdditionalConditions::Constraint::kAtMost, 0})))
           // See: crbug.com/1494923
           .OverrideFocusOnShow(false)
-          .SetMetadata(119, "mickeyburks@chromium.org",
-                       "Triggered after user is updated to "
-                       "the new Chrome Refresh design.")));
+          .SetMetadata(143, "rsult@google.com",
+                       "Intro for the Customize Chrome Tutorial. Triggered "
+                       "upon Chrome Startup for users who have not customized "
+                       "Chrome yet or have not interacted with the 'Customize "
+                       "Chrome' button.")));
 
-  // kIPHDesktopNewTabPageModulesCustomizeFeature:
+  // kIPHDesktopCustomizeChromeAutoPromoFeature:
   registry.RegisterFeature(std::move(
-      FeaturePromoSpecification::CreateForSnoozePromo(
-          feature_engagement::kIPHDesktopNewTabPageModulesCustomizeFeature,
-          NewTabPageUI::kModulesCustomizeIPHAnchorElement,
-          IDS_NTP_MODULES_CUSTOMIZE_IPH)
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHDesktopCustomizeChromeAutoOpenFeature,
+          CustomizeButtonsHandler::kCustomizeChromeButtonElementId,
+          IDS_IPH_CUSTOMIZE_CHROME_AUTO_OPEN_BODY,
+          IDS_IPH_CUSTOMIZE_CHROME_AUTO_OPEN_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo())
           .SetBubbleArrow(HelpBubbleArrow::kBottomRight)
-          .SetBubbleIcon(kLightbulbOutlineIcon)
           .SetInAnyContext(true)
-          // This provides backwards-compatibility with legacy conditions used
-          // before feature auto-configuration was enabled.
-          .SetAdditionalConditions(std::move(
-              AdditionalConditions().AddAdditionalCondition(AdditionalCondition{
-                  feature_engagement::events::kDesktopNTPModuleUsed,
-                  AdditionalConditions::Constraint::kAtMost, 0})))
-          // See: crbug.com/1494923
-          .OverrideFocusOnShow(false)
-          .SetMetadata(122, "romanarora@chromium.org",
-                       "Triggered when there is atleast one "
-                       "new module on the NTP page.")));
+          .SetMetadata(143, "kbajkiewicz@google.com",
+                       "Attempts to trigger when user is on NTP to promote "
+                       "customization.")));
 
-  // kIPHExperimentalAIPromoFeature:
+  // kIPHDesktopRealboxContextualSearchFeature:
   registry.RegisterFeature(std::move(
-      FeaturePromoSpecification::CreateForCustomAction(
-          feature_engagement::kIPHExperimentalAIPromoFeature,
-          kToolbarAppMenuButtonElementId, IDS_IPH_EXPERIMENTAL_AI_PROMO_BODY,
-          IDS_IPH_EXPERIMENTAL_AI_PROMO_BUTTON_CONTINUE,
-          base::BindRepeating(
-              [](ui::ElementContext ctx,
-                 user_education::FeaturePromoHandle promo_handle) {
-                auto* browser = chrome::FindBrowserWithUiElementContext(ctx);
-                if (!browser) {
-                  return;
-                }
-                chrome::ShowSettingsSubPage(
-                    browser, chrome::kExperimentalAISettingsSubPage);
-                base::RecordAction(base::UserMetricsAction(
-                    "ExperimentalAI_IPHPromo_SettingsPageOpened"));
-              }))
-          .SetBubbleTitleText(IDS_IPH_EXPERIMENTAL_AI_PROMO)
-          .SetCustomActionDismissText(IDS_NO_THANKS)
-          .SetBubbleArrow(HelpBubbleArrow::kTopRight)
-          .SetCustomActionIsDefault(true)
-          .OverrideFocusOnShow(false)));
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHDesktopRealboxContextualSearchFeature,
+          NewTabPageUI::kRealboxContextualEntrypointElementId,
+          IDS_IPH_REALBOX_CONTEXTUAL_ENTRYPOINT,
+          IDS_IPH_REALBOX_CONTEXTUAL_ENTRYPOINT_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleArrow(HelpBubbleArrow::kTopLeft)
+          .SetInAnyContext(true)
+          .SetMetadata(144, "romanarora@chromium.org",
+                       "Attempts to trigger when a user is on the NTP and the "
+                       "Realbox contextual entrypoint button is displayed.")));
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   // kIPHExtensionsMenuFeature:
   registry.RegisterFeature(std::move(
-      user_education::FeaturePromoSpecification::CreateForSnoozePromo(
+      FeaturePromoSpecification::CreateForSnoozePromo(
           feature_engagement::kIPHExtensionsMenuFeature,
           kExtensionsMenuButtonElementId,
           IDS_EXTENSIONS_MENU_IPH_ENTRY_POINT_BODY)
@@ -535,7 +618,7 @@ void MaybeRegisterChromeFeaturePromos(
 
   // kIPHExtensionsRequestAccessButtonFeature
   registry.RegisterFeature(std::move(
-      user_education::FeaturePromoSpecification::CreateForSnoozePromo(
+      FeaturePromoSpecification::CreateForSnoozePromo(
           feature_engagement::kIPHExtensionsRequestAccessButtonFeature,
           kExtensionsRequestAccessButtonElementId,
           IDS_EXTENSIONS_REQUEST_ACCESS_BUTTON_IPH_ENTRY_POINT_BODY)
@@ -544,6 +627,51 @@ void MaybeRegisterChromeFeaturePromos(
           .SetMetadata(117, "emiliapaz@chromium.org",
                        "Triggered when an extension "
                        "requests access permission.")));
+
+  // kIPHExtensionsZeroStatePromoFeature
+  Metadata iph_extensions_zero_state_promo_feature_metaData(
+      140, "uwyiming@google.com",
+      "Triggered when a user has no "
+      "extensions installed.");
+  switch (feature_engagement::kIPHExtensionsZeroStatePromoVariantParam.Get()) {
+    case feature_engagement::kCustomActionIph:
+      registry.RegisterFeature(std::move(
+          FeaturePromoSpecification::CreateForCustomAction(
+              feature_engagement::kIPHExtensionsZeroStatePromoFeature,
+              kToolbarAppMenuButtonElementId,
+              IDS_EXTENSIONS_ZERO_STATE_PROMO_CUSTOM_ACTION_IPH_DESCRIPTION,
+              IDS_EXTENSIONS_ZERO_STATE_PROMO_CUSTOM_ACTION_IPH_ACCEPT,
+              CreateNavigationAction(extension_urls::AppendUtmSource(
+                  extension_urls::GetNewWebstoreLaunchURL(),
+                  extension_urls::kCustomActionIphUtmSource)))
+              .SetCustomActionIsDefault(true)
+              .SetBubbleTitleText(IDS_EXTENSIONS_ZERO_STATE_PROMO_IPH_TITLE)
+              .SetMetadata(
+                  std::move(iph_extensions_zero_state_promo_feature_metaData))
+              .SetHighlightedMenuItem(
+                  ExtensionsMenuModel::kVisitChromeWebStoreMenuItem)));
+      break;
+    case feature_engagement::kCustomUiChipIphV1:
+    case feature_engagement::kCustomUiChipIphV2:
+    case feature_engagement::kCustomUiChipIphV3:
+    case feature_engagement::kCustomUIPlainLinkIph:
+      registry.RegisterFeature(std::move(
+          FeaturePromoSpecification::CreateForCustomUi(
+              feature_engagement::kIPHExtensionsZeroStatePromoFeature,
+              kToolbarAppMenuButtonElementId,
+              MakeCustomWebUIHelpBubbleFactoryCallback<
+                  extensions::ZeroStatePromoController>(
+                  GURL(chrome::kChromeUIExtensionsZeroStatePromoURL)),
+              // No op. The individual buttons on the custom UI will perform the
+              // actual actions.
+              base::DoNothing())
+              .SetMetadata(
+                  std::move(iph_extensions_zero_state_promo_feature_metaData))
+              .SetBubbleArrow(HelpBubbleArrow::kTopRight)
+              .SetHighlightedMenuItem(
+                  ExtensionsMenuModel::kVisitChromeWebStoreMenuItem)));
+      break;
+  }
 #endif
 
   // kIPHLiveCaptionFeature:
@@ -561,7 +689,6 @@ void MaybeRegisterChromeFeaturePromos(
           FeaturePromoSpecification::AcceleratorInfo())
           .SetBubbleArrow(HelpBubbleArrow::kTopCenter)));
 
-#if BUILDFLAG(ENABLE_GLIC)
   // kIPHGlicPromoFeature:
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForSnoozePromo(
@@ -569,10 +696,73 @@ void MaybeRegisterChromeFeaturePromos(
           IDS_GLIC_PROMO_BODY)
           .SetBubbleArrow(HelpBubbleArrow::kTopRight)
           .SetBubbleTitleText(IDS_GLIC_PROMO_TITLE)
+          // Since this can appear randomly, we do not want to steal focus from
+          // the user; see https://crbug.com/418579754
+          .OverrideFocusOnShow(false)
           .SetMetadata(
               133, "dfried@chromium.org",
               "Attempts to trigger when the user is on a supported page.")));
-#endif  // BUILDFLAG(ENABLE_GLIC)
+
+  // kIPHGlicTryItFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForCustomAction(
+          feature_engagement::kIPHGlicTryItFeature, kGlicButtonElementId,
+          IDS_GLIC_TRYIT_BODY, IDS_GLIC_PROMO_CONFIRM,
+          base::BindRepeating(
+              [](ContextPtr ctx,
+                 user_education::FeaturePromoHandle promo_handle) {
+                auto* browser = GetBrowser(ctx);
+                if (!browser) {
+                  return;
+                }
+                if (auto* glic_service =
+                        glic::GlicKeyedService::Get(browser->GetProfile())) {
+                  glic_service->ToggleUI(browser, /*prevent_close=*/true,
+                                         glic::mojom::InvocationSource::kIph);
+                }
+              }))
+          .SetBubbleTitleText(IDS_GLIC_TRYIT_TITLE)
+          .SetBubbleArrow(HelpBubbleArrow::kTopRight)
+          .SetCustomActionIsDefault(true)
+          // Since this can appear randomly, we do not want to steal focus from
+          // the user; see https://crbug.com/418579754
+          .OverrideFocusOnShow(false)
+          .SetMetadata(
+              142, "dewittj@chromium.org",
+              "Attempts to trigger when the user is on a supported page.")));
+
+  // kGlicTrustFirstOnboarding shortcut toast IPH:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::
+              kIPHGlicTrustFirstOnboardingShortcutToastPromoFeature,
+          kGlicButtonElementId, IDS_GLIC_SHORTCUT_IPH_TEXT_TEMPLATE,
+          IDS_GLIC_SHORTCUT_IPH_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo(
+              glic::GlicLauncherConfiguration::GetGlobalHotkey()))
+          .SetAdditionalConditions(std::move(
+              AdditionalConditions().AddAdditionalCondition(AdditionalCondition{
+                  feature_engagement::events::kGlicOnboardingCompleted,
+                  AdditionalConditions::Constraint::kAtLeast, 1})))
+          .SetBubbleArrow(HelpBubbleArrow::kTopRight)
+          .SetMetadata(144, "zalmashni@google.com",
+                       "Triggered after the Glic side panel is closed or the "
+                       "user navigates to a new tab.")));
+
+  // kGlicTrustFirstOnboarding shortcut snooze IPH:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForSnoozePromo(
+          feature_engagement::
+              kIPHGlicTrustFirstOnboardingShortcutSnoozePromoFeature,
+          kGlicButtonElementId, IDS_GLIC_SHORTCUT_IPH_TEXT_TEMPLATE)
+          .SetAdditionalConditions(std::move(
+              AdditionalConditions().AddAdditionalCondition(AdditionalCondition{
+                  feature_engagement::events::kGlicOnboardingCompleted,
+                  AdditionalConditions::Constraint::kAtLeast, 1})))
+          .SetBubbleArrow(HelpBubbleArrow::kTopRight)
+          .SetMetadata(144, "zalmashni@google.com",
+                       "Triggered after the Glic side panel is closed or the "
+                       "user navigates to a new tab.")));
 
   // kIPHGMCCastStartStopFeature:
   registry.RegisterFeature(FeaturePromoSpecification::CreateForLegacyPromo(
@@ -586,6 +776,36 @@ void MaybeRegisterChromeFeaturePromos(
       kToolbarMediaButtonElementId, IDS_GMC_LOCAL_MEDIA_CAST_SESSIONS_PROMO,
       IDS_GMC_LOCAL_MEDIA_CAST_START_PROMO,
       FeaturePromoSpecification::AcceleratorInfo()));
+
+  // kIPHPasswordsSavePrimingPromo:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHPasswordsSavePrimingPromoFeature,
+#if BUILDFLAG(IS_CHROMEOS)
+          // No avatar button on ChromeOS, so anchor to app menu instead.
+          kToolbarAppMenuButtonElementId,
+#else
+          kToolbarAvatarButtonElementId,
+#endif
+          IDS_PASSWORDS_SAVE_PRIMING_PROMO_BODY_TEMPLATE,
+          IDS_PASSWORDS_SAVE_PRIMING_PROMO_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetMetadata(
+              137, "dfried@chromium.org",
+              "Triggered when the user navigates a page with an eligible login "
+              "form, and they have no saved passwords.")));
+
+  // kIPHPasswordsSavePrimingPromo:
+  registry.RegisterFeature(
+      std::move(FeaturePromoSpecification::CreateForToastPromo(
+                    feature_engagement::kIPHPasswordsSaveRecoveryPromoFeature,
+                    kPasswordsOmniboxKeyIconElementId,
+                    IDS_PASSWORDS_SAVE_RECOVERY_PROMO_BODY,
+                    IDS_PASSWORDS_SAVE_RECOVERY_PROMO_SCREENREADER,
+                    FeaturePromoSpecification::AcceleratorInfo())
+                    .SetMetadata(137, "dfried@chromium.org",
+                                 "Triggered when the user logs into a page "
+                                 "they have blocklisted")));
 
   // kIPHPasswordsManagementBubbleAfterSaveFeature:
   registry.RegisterFeature(std::move(
@@ -617,25 +837,62 @@ void MaybeRegisterChromeFeaturePromos(
           .SetBubbleIcon(kLightbulbOutlineIcon)
           .SetBubbleTitleText(IDS_PASSWORD_MANAGER_IPH_CREATE_SHORTCUT_TITLE)));
 
+#if BUILDFLAG(ENABLE_PDF_INK2)
+  // kIPHPdfInkSignaturesFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForSnoozePromo(
+          feature_engagement::kIPHPdfInkSignaturesFeature,
+          pdf::PdfHelpBubbleHandlerFactory::kPdfInkSignaturesDrawElementId,
+          IDS_PDF_INK_SIGNATURES_IPH_BODY)
+          .SetBubbleArrow(HelpBubbleArrow::kTopRight)
+          .SetInAnyContext(true)
+          .SetMetadata(138, "thestig@chromium.org",
+                       "Triggered when the PDF Viewer opens.")));
+#endif
+
   // kIPHPdfSearchifyFeature:
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForToastPromo(
-          feature_engagement::kIPHPdfSearchifyFeature, kTopContainerElementId,
-          IDS_PDF_SEARCHIFY_IPH_BODY, IDS_PDF_SEARCHIFY_IPH_BODY_SCREEN_READER,
+          feature_engagement::kIPHPdfSearchifyFeature,
+          kBrowserDialogAnchorElementId, IDS_PDF_SEARCHIFY_IPH_BODY,
+          IDS_PDF_SEARCHIFY_IPH_BODY_SCREEN_READER,
           FeaturePromoSpecification::AcceleratorInfo())
           .SetBubbleArrow(HelpBubbleArrow::kNone)
           .SetBubbleTitleText(IDS_PDF_SEARCHIFY_IPH_TITLE)
           .SetMetadata(132, "rhalavati@chromium.org",
-                       "Triggered once when user opens a PDF with images.")));
+                       "Triggered once when user opens a PDF which gets OCRed.")
+          .SetAnchorElementFilter(base::BindRepeating(
+              [](const ui::ElementTracker::ElementList& elements)
+                  -> ui::TrackedElement* {
+                if (elements.empty()) {
+                  return nullptr;
+                }
+                // Ensure a searchified PDF is visible before showing the IPH.
+                auto* const browser_view =
+                    views::ElementTrackerViews::GetInstance()
+                        ->GetFirstMatchingViewAs<BrowserView>(
+                            kBrowserViewElementId, elements[0]->context());
+                std::vector<ContentsWebView*> contents_web_views =
+                    browser_view->GetAllVisibleContentsWebViews();
+                for (auto* contents_web_view : contents_web_views) {
+                  auto* pdf_doc_helper =
+                      pdf::PDFDocumentHelper::MaybeGetForWebContents(
+                          contents_web_view->GetWebContents());
+                  if (pdf_doc_helper && pdf_doc_helper->SearchifyStarted()) {
+                    return elements[0];
+                  }
+                }
+                return nullptr;
+              }))));
 
   // kIPHLensOverlayFeature:
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForTutorialPromo(
           feature_engagement::kIPHLensOverlayFeature,
-          kToolbarAppMenuButtonElementId, IDS_TUTORIAL_LENS_OVERLAY_INTRO_BODY,
-          kLensOverlayTutorialId)
+          kToolbarAppMenuButtonElementId,
+          IDS_TUTORIAL_LENS_OVERLAY_HOMEWORK_INTRO_BODY, kLensOverlayTutorialId)
           .SetBubbleIcon(kLightbulbOutlineIcon)
-          .SetBubbleTitleText(IDS_TUTORIAL_LENS_OVERLAY_INTRO_HEADER)
+          .SetBubbleTitleText(IDS_TUTORIAL_LENS_OVERLAY_HOMEWORK_INTRO_HEADER)
           .SetMetadata(131, "nguyenbryan@google.com",
                        "Triggered by certain URLs to start the Lens Overlay "
                        "tutorial.")));
@@ -680,17 +937,6 @@ void MaybeRegisterChromeFeaturePromos(
       IDS_PROFILE_SWITCH_PROMO_SCREENREADER,
       FeaturePromoSpecification::AcceleratorInfo()));
 
-  // kIPHSignoutWebInterceptFeature:
-  registry.RegisterFeature(std::move(
-      FeaturePromoSpecification::CreateForToastPromo(
-          feature_engagement::kIPHSignoutWebInterceptFeature,
-          kToolbarAvatarButtonElementId,
-          IDS_SIGNOUT_DICE_WEB_INTERCEPT_BUBBLE_CHROME_SIGNOUT_IPH_TEXT,
-          IDS_SIGNOUT_DICE_WEB_INTERCEPT_BUBBLE_CHROME_SIGNOUT_IPH_TEXT_SCREENREADER,
-          FeaturePromoSpecification::AcceleratorInfo())
-          .SetPromoSubtype(user_education::FeaturePromoSpecification::
-                               PromoSubtype::kKeyedNotice)));
-
   // kIPHExplicitBrowserSigninPreferenceRememberedFeature:
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForToastPromo(
@@ -700,8 +946,8 @@ void MaybeRegisterChromeFeaturePromos(
           IDS_SIGNIN_DICE_WEB_INTERCEPT_BUBBLE_CHROME_SIGNIN_IPH_TEXT_SIGNIN_REMINDER,
           IDS_SIGNIN_DICE_WEB_INTERCEPT_BUBBLE_CHROME_SIGNIN_IPH_TEXT_SIGNIN_REMINDER_SCREENREADER,
           FeaturePromoSpecification::AcceleratorInfo(IDC_SHOW_AVATAR_MENU))
-          .SetPromoSubtype(user_education::FeaturePromoSpecification::
-                               PromoSubtype::kKeyedNotice)
+          .SetPromoSubtype(
+              FeaturePromoSpecification::PromoSubtype::kKeyedNotice)
           .SetBubbleTitleText(
               IDS_SIGNIN_DICE_WEB_INTERCEPT_BUBBLE_CHROME_SIGNIN_IPH_TITLE_SIGNIN_REMINDER)
           .SetBubbleArrow(HelpBubbleArrow::kTopRight)
@@ -716,8 +962,8 @@ void MaybeRegisterChromeFeaturePromos(
           kNotificationContentSettingImageView, IDS_QUIET_NOTIFICATION_IPH_TEXT,
           IDS_QUIET_NOTIFICATION_IPH_TEXT_SCREENREADER,
           FeaturePromoSpecification::AcceleratorInfo())
-          .SetPromoSubtype(user_education::FeaturePromoSpecification::
-                               PromoSubtype::kKeyedNotice)
+          .SetPromoSubtype(
+              FeaturePromoSpecification::PromoSubtype::kKeyedNotice)
           .SetBubbleArrow(HelpBubbleArrow::kTopRight)
           .SetReshowPolicy(base::Days(100), /*max_show_count=*/5)
           .SetMetadata(80, "lyf@chromium.org",
@@ -731,14 +977,23 @@ void MaybeRegisterChromeFeaturePromos(
           kCookieControlsIconElementId, IDS_COOKIE_CONTROLS_PROMO_TEXT,
           IDS_COOKIE_CONTROLS_PROMO_SEE_HOW_BUTTON_TEXT,
           base::BindRepeating(
-              [](ui::ElementContext ctx,
+              [](ContextPtr ctx,
                  user_education::FeaturePromoHandle promo_handle) {
-                auto* cookie_controls_icon_view =
-                    views::ElementTrackerViews::GetInstance()
-                        ->GetFirstMatchingViewAs<CookieControlsIconView>(
-                            kCookieControlsIconElementId, ctx);
-                if (cookie_controls_icon_view != nullptr) {
-                  cookie_controls_icon_view->ShowCookieControlsBubble();
+                if (IsPageActionMigrated(PageActionIconType::kCookieControls)) {
+                  actions::ActionManager::Get()
+                      .FindAction(
+                          kActionShowCookieControls,
+                          GetBrowser(ctx)->GetActions()->root_action_item())
+                      ->InvokeAction();
+                } else {
+                  auto* cookie_controls_icon_view =
+                      views::ElementTrackerViews::GetInstance()
+                          ->GetFirstMatchingViewAs<CookieControlsIconView>(
+                              kCookieControlsIconElementId,
+                              ctx->GetElementContext());
+                  if (cookie_controls_icon_view != nullptr) {
+                    cookie_controls_icon_view->ShowCookieControlsBubble();
+                  }
                 }
               }))
           .SetBubbleTitleText(IDS_COOKIE_CONTROLS_PROMO_TITLE)
@@ -780,6 +1035,57 @@ void MaybeRegisterChromeFeaturePromos(
           .SetMetadata(115, "jocelyntran@chromium.org",
                        "Triggered to encourage users to try out the reading "
                        "mode feature.")));
+
+  // kIPHResumptionRailFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHResumptionRailFeature,
+          kVerticalTabStripProjectsButtonElementId, IDS_WILDCARD,
+          IDS_RESUMPTION_RAIL_IPH_TITLE,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleTitleText(IDS_RESUMPTION_RAIL_IPH_TITLE)
+          .SetBubbleArrow(HelpBubbleArrow::kTopLeft)
+          .SetBubbleIcon(&vector_icons::kLightbulbOutlineIcon)
+          .SetMetadata(147, "gqueen@chromium.org",
+                       "Triggered to educate users about the Resumption Rail "
+                       "feature entrypoint.")));
+
+  // kIPHSideBySidePinnableFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForCustomAction(
+          feature_engagement::kIPHSideBySidePinnableFeature,
+          kToolbarSplitTabsToolbarButtonElementId, IDS_SPLIT_VIEW_BODY_IPH,
+          IDS_SPLIT_VIEW_PIN_ACTION_2_IPH,
+          base::BindRepeating(
+              [](ContextPtr ctx,
+                 user_education::FeaturePromoHandle promo_handle) {
+                GetBrowser(ctx)->GetProfile()->GetPrefs()->SetBoolean(
+                    prefs::kPinSplitTabButton, true);
+              }))
+          .SetAdditionalConditions(std::move(
+              AdditionalConditions().AddAdditionalCondition(AdditionalCondition{
+                  feature_engagement::events::kSplitViewCreated,
+                  AdditionalConditions::Constraint::kAtLeast, 2})))
+          .SetBubbleTitleText(IDS_SPLIT_VIEW_TITLE_IPH)
+          .SetBubbleArrow(HelpBubbleArrow::kTopLeft)
+          .SetCustomActionDismissText(IDS_NO_THANKS)
+          .SetCustomActionIsDefault(true)
+          .SetMetadata(
+              141, "lugli@google.com",
+              "Triggered when user tried to create split view twice.")));
+
+  // kIPHSideBySideTabSwitchFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForTutorialPromo(
+          feature_engagement::kIPHSideBySideTabSwitchFeature,
+          kBrowserDialogAnchorElementId,
+          IDS_SPLIT_VIEW_TAB_SWITCH_ENTRY_IPH_BODY, kSplitViewTutorialId)
+          .SetBubbleArrow(HelpBubbleArrow::kNone)
+          .SetBubbleIcon(kLightbulbOutlineIcon)
+          .SetBubbleTitleText(IDS_SPLIT_VIEW_TAB_SWITCH_ENTRY_IPH_TITLE)
+          .SetMetadata(141, "lugli@google.com",
+                       "Triggered when user swaps between two tabs three times "
+                       "quickly.")));
 
   // kIPHSidePanelGenericPinnableFeature:
   registry.RegisterFeature(std::move(
@@ -835,44 +1141,83 @@ void MaybeRegisterChromeFeaturePromos(
                 return nullptr;
               }))));
 
-  if (tab_groups::IsTabGroupsSaveV2Enabled()) {
+  if (features::IsReadAnythingOmniboxChipEnabled()) {
+    // kIPHReadingModePageActionLabelFeature:
     registry.RegisterFeature(std::move(
         FeaturePromoSpecification::CreateForToastPromo(
-            feature_engagement::kIPHTabGroupsSaveV2CloseGroupFeature,
-            kToolbarAppMenuButtonElementId,
-            IDS_SAVED_TAB_GROUPS_V2_INTRO_IPH_APP_MENU_NOT_SYNCED_BODY,
-            IDS_SAVED_TAB_GROUPS_V2_INTRO_DEFAULT_BODY_A11Y,
+            feature_engagement::kIPHReadingModePageActionLabelFeature,
+            kOmniboxElementId, IDS_READING_MODE_OMNIBOX_ENTRY_POINT_PROMO,
+            IDS_READING_MODE_OMNIBOX_ENTRY_POINT_PROMO_SCREEN_READER,
             FeaturePromoSpecification::AcceleratorInfo())
-            .SetBubbleArrow(HelpBubbleArrow::kTopRight)
-            .SetAnchorElementFilter(
-                base::BindRepeating(&tab_groups::SavedTabGroupUtils::
-                                        GetAnchorElementForTabGroupsV2IPH))
-            .SetMetadata(127, "dpenning@chromium.org",
-                         "triggered on startup when the saved tab groups are "
-                         "defaulted to saved for the first time.")));
-
-    registry.RegisterFeature(std::move(
-        FeaturePromoSpecification::CreateForCustomAction(
-            feature_engagement::kIPHTabGroupsSaveV2IntroFeature,
-            kToolbarAppMenuButtonElementId,
-            IDS_WILDCARD,  // Replaced by caller with the correct IDS string.
-            IDS_LEARN_MORE,
-            CreateNavigationAction(GURL(chrome::kTabGroupsLearnMoreURL)))
-            .SetBubbleArrow(HelpBubbleArrow::kTopRight)
-            .SetAnchorElementFilter(
-                base::BindRepeating(&tab_groups::SavedTabGroupUtils::
-                                        GetAnchorElementForTabGroupsV2IPH))
-            .SetMetadata(127, "dpenning@chromium.org",
-                         "triggered on startup when the saved tab groups are "
-                         "defaulted to saved for the first time.")));
+            .SetBubbleArrow(HelpBubbleArrow::kTopLeft)
+            .SetMetadata(144, "kristislee@google.com, komo-eng@google.com",
+                         "Triggered when the Reading mode page action appears.")
+            .SetAnchorElementFilter(base::BindRepeating(
+                [](const ui::ElementTracker::ElementList& elements)
+                    -> ui::TrackedElement* {
+                  if (elements.empty()) {
+                    return nullptr;
+                  }
+                  BrowserView* const browser_view =
+                      views::ElementTrackerViews::GetInstance()
+                          ->GetFirstMatchingViewAs<BrowserView>(
+                              kBrowserViewElementId, elements[0]->context());
+                  if (!browser_view) {
+                    // The browser_view may be null in tests.
+                    return nullptr;
+                  }
+                  IconLabelBubbleView* page_action_view =
+                      browser_view->toolbar_button_provider()
+                          ->GetPageActionView(kActionSidePanelShowReadAnything);
+                  if (!page_action_view || !page_action_view->GetVisible()) {
+                    return nullptr;
+                  } else {
+                    return views::ElementTrackerViews::GetInstance()
+                        ->GetElementForView(page_action_view, true);
+                  }
+                }))));
   }
+
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHTabGroupsSaveV2CloseGroupFeature,
+          kToolbarAppMenuButtonElementId,
+          IDS_SAVED_TAB_GROUPS_V2_INTRO_IPH_APP_MENU_NOT_SYNCED_BODY,
+          IDS_SAVED_TAB_GROUPS_V2_INTRO_DEFAULT_BODY_A11Y,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleArrow(HelpBubbleArrow::kTopRight)
+          .SetAnchorElementFilter(
+              base::BindRepeating(&tab_groups::SavedTabGroupUtils::
+                                      GetAnchorElementForTabGroupsV2IPH))
+          .SetBubbleArrowCallback(base::BindRepeating(
+              &tab_groups::SavedTabGroupUtils::GetArrowForTabGroupsV2IPH))
+          .SetMetadata(127, "dpenning@chromium.org",
+                       "triggered on startup when the saved tab groups are "
+                       "defaulted to saved for the first time.")));
+
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForCustomAction(
+          feature_engagement::kIPHTabGroupsSaveV2IntroFeature,
+          kToolbarAppMenuButtonElementId,
+          IDS_WILDCARD,  // Replaced by caller with the correct IDS string.
+          IDS_LEARN_MORE,
+          CreateNavigationAction(GURL(chrome::kTabGroupsLearnMoreURL)))
+          .SetBubbleArrow(HelpBubbleArrow::kTopRight)
+          .SetAnchorElementFilter(
+              base::BindRepeating(&tab_groups::SavedTabGroupUtils::
+                                      GetAnchorElementForTabGroupsV2IPH))
+          .SetBubbleArrowCallback(base::BindRepeating(
+              &tab_groups::SavedTabGroupUtils::GetArrowForTabGroupsV2IPH))
+          .SetMetadata(127, "dpenning@chromium.org",
+                       "triggered on startup when the saved tab groups are "
+                       "defaulted to saved for the first time.")));
 
   if (tab_groups::SavedTabGroupUtils::SupportsSharedTabGroups()) {
     registry.RegisterFeature(std::move(
         FeaturePromoSpecification::CreateForCustomAction(
             feature_engagement::kIPHTabGroupsSharedTabChangedFeature,
-            kTopContainerElementId, IDS_DATA_SHARING_USER_ED_FIRST_TAB_CHANGE,
-            IDS_LEARN_MORE,
+            kBrowserDialogAnchorElementId,
+            IDS_DATA_SHARING_USER_ED_FIRST_TAB_CHANGE, IDS_LEARN_MORE,
             CreateNavigationAction(GURL(
                 data_sharing::features::kLearnMoreSharedTabGroupPageURL.Get())))
             .SetBubbleArrow(HelpBubbleArrow::kTopLeft)
@@ -917,8 +1262,8 @@ void MaybeRegisterChromeFeaturePromos(
                 "Triggered when a shared tab becomes the active tab.")));
   }
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-  // kIPHSupervisedUserProfileSigninFeature
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+  // kIPHSupervisedUserProfileSigninFeature:
   registry.RegisterFeature(std::move(
       FeaturePromoSpecification::CreateForCustomAction(
           feature_engagement::kIPHSupervisedUserProfileSigninFeature,
@@ -926,22 +1271,18 @@ void MaybeRegisterChromeFeaturePromos(
           IDS_SUPERVISED_USER_PROFILE_SIGNIN_IPH_TEXT,
           IDS_PROMO_LEARN_MORE_BUTTON,
           base::BindRepeating(
-              [](ui::ElementContext ctx,
+              [](ContextPtr ctx,
                  user_education::FeaturePromoHandle promo_handle) {
-                auto* browser = chrome::FindBrowserWithUiElementContext(ctx);
-                if (!browser) {
-                  return;
-                }
                 // Open parental controls page.
                 ShowSingletonTab(
-                    browser,
+                    GetBrowser(ctx),
                     GURL(supervised_user::kManagedByParentUiMoreInfoUrl));
                 base::RecordAction(base::UserMetricsAction(
                     "SupervisedUserProfileSignIn_IPHPromo_"
                     "ParentalControlsPageOpened"));
               }))
-          .SetPromoSubtype(user_education::FeaturePromoSpecification::
-                               PromoSubtype::kActionableAlert)
+          .SetPromoSubtype(
+              FeaturePromoSpecification::PromoSubtype::kActionableAlert)
           .SetBubbleIcon(&vector_icons::kFamilyLinkIcon)
           .SetBubbleTitleText(IDS_SUPERVISED_USER_PROFILE_SIGNIN_IPH_TITLE)
           .SetBubbleArrow(HelpBubbleArrow::kTopRight)
@@ -949,7 +1290,32 @@ void MaybeRegisterChromeFeaturePromos(
           .SetMetadata(128, "anthie@google.com",
                        "Triggered on signin-in a supervised user to "
                        "a new profile or an existing local profile")));
-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+
+  // kIPHSignInBenefitsFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForCustomAction(
+          feature_engagement::kIPHSignInBenefitsFeature,
+          kToolbarAvatarButtonElementId,
+          (syncer::kExplicitSigninForBookmarks.Get() ||
+           syncer::kExplicitSigninForExtensions.Get())
+              ? IDS_SIGN_IN_BENEFITS_WITHOUT_BOOKMARKS_AND_EXTENSIONS_IPH_TEXT
+              : IDS_SIGN_IN_BENEFITS_IPH_TEXT,
+          IDS_PROMO_MANAGE_BUTTON,
+          base::BindRepeating(
+              [](ContextPtr ctx,
+                 user_education::FeaturePromoHandle promo_handle) {
+                // Open account settings page.
+                ShowSingletonTab(GetBrowser(ctx),
+                                 GURL(chrome::kChromeUIAccountSettingsURL));
+              }))
+          .SetPromoSubtype(
+              FeaturePromoSpecification::PromoSubtype::kActionableAlert)
+          .SetBubbleArrow(HelpBubbleArrow::kTopRight)
+          .SetCustomActionIsDefault(false)
+          .SetMetadata(142, "ddac@google.com",
+                       "Triggered for a signed-in user who hasn't turned on "
+                       "sync yet, after the sync-to-signin migration.")));
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
   // kIPHTabOrganizationSuccessFeature:
   registry.RegisterFeature(std::move(
@@ -962,32 +1328,46 @@ void MaybeRegisterChromeFeaturePromos(
           .SetMetadata(121, "dpenning@chromium.org",
                        "Triggered when tab organization is accepted.")));
 
-  // kIPHTabSearchFeature:
-  registry.RegisterFeature(
-      std::move(FeaturePromoSpecification::CreateForLegacyPromo(
-                    &feature_engagement::kIPHTabSearchFeature,
-                    kTabSearchButtonElementId, IDS_TAB_SEARCH_PROMO)
-                    .SetBubbleArrow(user_education::HelpBubbleArrow::kTopLeft)
-                    .SetMetadata(92, "tluk@chromium.org",
-                                 "Triggered once when there are more than 8 "
-                                 "tabs in the tab strip.")));
-
-#if BUILDFLAG(ENABLE_WEBUI_TAB_STRIP)
-  // kIPHWebUITabStripFeature:
+  // kIPHTabSearchToolbarButtonFeature:
   registry.RegisterFeature(std::move(
-      FeaturePromoSpecification::CreateForLegacyPromo(
-          &feature_engagement::kIPHWebUITabStripFeature,
-          kToolbarTabCounterButtonElementId, IDS_WEBUI_TAB_STRIP_PROMO)
-          .SetMetadata(81, "dpenning@chromium.org",
-                       "Triggered when touch mode changed.")));
-#endif  // BUILDFLAG(ENABLE_WEBUI_TAB_STRIP)
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHTabSearchToolbarButtonFeature,
+          kTabSearchButtonElementId, IDS_TAB_SEARCH_TOOLBAR_BUTTON_PROMO_BODY,
+          IDS_TAB_SEARCH_TOOLBAR_BUTTON_PROMO_BODY,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleArrow(HelpBubbleArrow::kTopRight)
+          .SetBubbleIcon(kLightbulbOutlineIcon)
+          .SetBubbleTitleText(IDS_TAB_SEARCH_TOOLBAR_BUTTON_PROMO_TITLE)
+          .SetMetadata(136, "emshack@chromium.org",
+                       "Triggered when the tab search button has been moved "
+                       "into the toolbar.")));
+
+  // kIPHTabSearchComboButtonFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForToastPromo(
+          feature_engagement::kIPHTabSearchComboButtonFeature,
+          kTabSearchButtonElementId, IDS_TAB_SEARCH_COMBO_BUTTON_PROMO_BODY,
+          IDS_TAB_SEARCH_COMBO_BUTTON_PROMO_SCREENREADER,
+          FeaturePromoSpecification::AcceleratorInfo())
+          .SetBubbleArrow(HelpBubbleArrow::kTopLeft)
+          .SetBubbleTitleText(IDS_TAB_SEARCH_COMBO_BUTTON_PROMO_TITLE)
+          // Overriding due to director-level guidance that we show a more
+          // prominent promo than the move to the tab search toolbar button
+          .OverrideBubbleShouldTimeOut(false)
+          .SetAdditionalConditions(std::move(
+              AdditionalConditions().AddAdditionalCondition(AdditionalCondition{
+                  feature_engagement::events::kTabSearchComboButtonUsed,
+                  AdditionalConditions::Constraint::kExactly, 0})))
+          .SetMetadata(147, "emshack@chromium.org",
+                       "Triggered when the tab search button has been moved "
+                       "into the tab strip combo button.")));
 
   // kIPHDesktopSharedHighlightingFeature:
-  registry.RegisterFeature(
-      std::move(FeaturePromoSpecification::CreateForLegacyPromo(
-                    &feature_engagement::kIPHDesktopSharedHighlightingFeature,
-                    kTopContainerElementId, IDS_SHARED_HIGHLIGHTING_PROMO)
-                    .SetBubbleArrow(HelpBubbleArrow::kNone)));
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForLegacyPromo(
+          &feature_engagement::kIPHDesktopSharedHighlightingFeature,
+          kBrowserDialogAnchorElementId, IDS_SHARED_HIGHLIGHTING_PROMO)
+          .SetBubbleArrow(HelpBubbleArrow::kNone)));
 
   // kIPHWebUiHelpBubbleTestFeature
   registry.RegisterFeature(std::move(
@@ -1016,9 +1396,9 @@ void MaybeRegisterChromeFeaturePromos(
           IDS_BATTERY_SAVER_MODE_PROMO_TEXT,
           IDS_BATTERY_SAVER_MODE_PROMO_ACTION_TEXT,
           base::BindRepeating(
-              [](ui::ElementContext ctx,
+              [](ContextPtr ctx,
                  user_education::FeaturePromoHandle promo_handle) {
-                auto* browser = chrome::FindBrowserWithUiElementContext(ctx);
+                auto* browser = GetBrowser(ctx);
                 if (browser) {
                   chrome::ShowSettingsSubPage(browser,
                                               chrome::kPerformanceSubPage);
@@ -1037,7 +1417,7 @@ void MaybeRegisterChromeFeaturePromos(
           kToolbarAppMenuButtonElementId, IDS_MEMORY_SAVER_MODE_PROMO_TEXT,
           IDS_MEMORY_SAVER_MODE_PROMO_ACTION_TEXT,
           base::BindRepeating(
-              [](ui::ElementContext context,
+              [](ContextPtr context,
                  user_education::FeaturePromoHandle promo_handle) {
                 performance_manager::user_tuning::UserPerformanceTuningManager::
                     GetInstance()
@@ -1059,23 +1439,18 @@ void MaybeRegisterChromeFeaturePromos(
           feature_engagement::kIPHDiscardRingFeature, kTabIconElementId,
           IDS_DISCARD_RING_PROMO_TEXT, IDS_DISCARD_RING_PROMO_ACTION_TEXT,
           base::BindRepeating(
-              [](ui::ElementContext ctx,
+              [](ContextPtr ctx,
                  user_education::FeaturePromoHandle promo_handle) {
-                auto* browser = chrome::FindBrowserWithUiElementContext(ctx);
-                if (!browser) {
-                  return;
-                }
                 ShowPromoInPage::Params params;
                 params.target_url =
                     chrome::GetSettingsUrl(chrome::kPerformanceSubPage);
                 params.bubble_anchor_id = kInactiveTabSettingElementId;
-                params.bubble_arrow =
-                    user_education::HelpBubbleArrow::kBottomRight;
+                params.bubble_arrow = HelpBubbleArrow::kBottomRight;
                 params.bubble_text =
                     l10n_util::GetStringUTF16(IDS_DISCARD_RING_SETTINGS_TOAST);
                 params.close_button_alt_text_id = IDS_CLOSE_PROMO;
 
-                ShowPromoInPage::Start(browser, std::move(params));
+                ShowPromoInPage::Start(GetBrowser(ctx), std::move(params));
               }))
           .SetAnchorElementFilter(base::BindRepeating(
               [](const ui::ElementTracker::ElementList& elements)
@@ -1126,15 +1501,12 @@ void MaybeRegisterChromeFeaturePromos(
           kToolbarDownloadButtonElementId, IDS_DOWNLOAD_BUBBLE_ESB_PROMO,
           IDS_DOWNLOAD_BUBBLE_ESB_PROMO_CUSTOM_ACTION,
           base::BindRepeating(
-              [](ui::ElementContext ctx,
+              [](ContextPtr ctx,
                  user_education::FeaturePromoHandle promo_handle) {
-                auto* browser = chrome::FindBrowserWithUiElementContext(ctx);
-                if (!browser) {
-                  return;
-                }
                 chrome::ShowSafeBrowsingEnhancedProtectionWithIph(
-                    browser, safe_browsing::SafeBrowsingSettingReferralMethod::
-                                 kDownloadButtonIphPromo);
+                    GetBrowser(ctx),
+                    safe_browsing::SafeBrowsingSettingReferralMethod::
+                        kDownloadButtonIphPromo);
               }))
           .SetCustomActionIsDefault(true)
           .SetBubbleArrow(HelpBubbleArrow::kTopRight)
@@ -1179,13 +1551,9 @@ void MaybeRegisterChromeFeaturePromos(
           kToolbarAppMenuButtonElementId, IDS_DESKTOP_PWA_LINK_CAPTURING_TEXT,
           IDS_DESKTOP_PWA_LINK_CAPTURING_SETTINGS,
           base::BindRepeating(
-              [](ui::ElementContext ctx,
+              [](ContextPtr ctx,
                  user_education::FeaturePromoHandle promo_handle) {
-                auto* const browser =
-                    chrome::FindBrowserWithUiElementContext(ctx);
-                if (!browser) {
-                  return;
-                }
+                auto* const browser = GetBrowser(ctx);
                 TabStripModel* const tab_strip_model =
                     browser->tab_strip_model();
                 if (!tab_strip_model) {
@@ -1200,8 +1568,7 @@ void MaybeRegisterChromeFeaturePromos(
                 }
                 const GURL final_url(chrome::kChromeUIWebAppSettingsURL +
                                      *app_id);
-                if (web_contents &&
-                    web_contents->GetURL() != browser->GetNewTabURL()) {
+                if (web_contents) {
                   NavigateParams params(browser->profile(), final_url,
                                         ui::PAGE_TRANSITION_LINK);
                   params.disposition =
@@ -1210,8 +1577,8 @@ void MaybeRegisterChromeFeaturePromos(
                 }
               }))
           .SetBubbleArrow(HelpBubbleArrow::kTopRight)
-          .SetPromoSubtype(user_education::FeaturePromoSpecification::
-                               PromoSubtype::kKeyedNotice)
+          .SetPromoSubtype(
+              FeaturePromoSpecification::PromoSubtype::kKeyedNotice)
           .SetMetadata(122, "dibyapal@chromium.org",
                        "Triggered once per-app when a link is captured and "
                        "opened in a PWA.")));
@@ -1223,13 +1590,9 @@ void MaybeRegisterChromeFeaturePromos(
           kLocationIconElementId, IDS_DESKTOP_PWA_LINK_CAPTURING_TEXT,
           IDS_DESKTOP_PWA_LINK_CAPTURING_SETTINGS,
           base::BindRepeating(
-              [](ui::ElementContext ctx,
+              [](ContextPtr ctx,
                  user_education::FeaturePromoHandle promo_handle) {
-                auto* const browser =
-                    chrome::FindBrowserWithUiElementContext(ctx);
-                if (!browser) {
-                  return;
-                }
+                auto* const browser = GetBrowser(ctx);
                 TabStripModel* const tab_strip_model =
                     browser->tab_strip_model();
                 if (!tab_strip_model) {
@@ -1244,8 +1607,7 @@ void MaybeRegisterChromeFeaturePromos(
                 }
                 const GURL final_url(chrome::kChromeUIWebAppSettingsURL +
                                      *app_id);
-                if (web_contents &&
-                    web_contents->GetURL() != browser->GetNewTabURL()) {
+                if (web_contents) {
                   NavigateParams params(browser->profile(), final_url,
                                         ui::PAGE_TRANSITION_LINK);
                   params.disposition =
@@ -1254,8 +1616,8 @@ void MaybeRegisterChromeFeaturePromos(
                 }
               }))
           .SetBubbleArrow(HelpBubbleArrow::kTopLeft)
-          .SetPromoSubtype(user_education::FeaturePromoSpecification::
-                               PromoSubtype::kKeyedNotice)
+          .SetPromoSubtype(
+              FeaturePromoSpecification::PromoSubtype::kKeyedNotice)
           .SetMetadata(122, "finnur@chromium.org",
                        "Triggered once per-app when a link is captured and "
                        "opened in a browser tab.")));
@@ -1266,14 +1628,9 @@ void MaybeRegisterChromeFeaturePromos(
           kHistorySearchInputElementId, IDS_HISTORY_EMBEDDINGS_IPH_BODY,
           IDS_HISTORY_EMBEDDINGS_IPH_ACTION,
           base::BindRepeating(
-              [](ui::ElementContext ctx,
+              [](ContextPtr ctx,
                  user_education::FeaturePromoHandle promo_handle) {
-                auto* const browser =
-                    chrome::FindBrowserWithUiElementContext(ctx);
-                if (!browser) {
-                  return;
-                }
-                chrome::ShowSettingsSubPage(browser,
+                chrome::ShowSettingsSubPage(GetBrowser(ctx),
                                             chrome::kHistorySearchSubpage);
               }))
           .SetCustomActionIsDefault(true)
@@ -1282,6 +1639,88 @@ void MaybeRegisterChromeFeaturePromos(
           .SetInAnyContext(true)
           .SetMetadata(130, "johntlee@chromium.org",
                        "Triggered after user lands on chrome://history.")));
+
+  // kIPHiOSLensPromoDesktopFeature
+  if (MobilePromoOnDesktopTypeEnabled(
+          MobilePromoOnDesktopPromoType::kLensPromo)) {
+    registry.RegisterFeature(
+        std::move(FeaturePromoSpecification::CreateForCustomUi(
+                      feature_engagement::kIPHiOSLensPromoDesktopFeature,
+                      kIOSLensPromoAnchorElementId,
+                      user_education::CreateCustomHelpBubbleViewFactoryCallback(
+                          base::BindRepeating(
+                              &IOSPromoBubbleView::Create,
+                              desktop_to_mobile_promos::PromoType::kLens)))
+                      .SetMetadata(144, "scottyoder@google.com",
+                                   "Triggered when Lens Overlay is used.")
+                      .SetBubbleArrow(HelpBubbleArrow::kNone)));
+  }
+
+  // kIPHiOSEnhancedBrowsingDesktopFeature
+  if (MobilePromoOnDesktopTypeEnabled(
+          MobilePromoOnDesktopPromoType::kESBPromo)) {
+    registry.RegisterFeature(std::move(
+        FeaturePromoSpecification::CreateForCustomUi(
+            feature_engagement::kIPHiOSEnhancedBrowsingDesktopFeature,
+            kToolbarAppMenuButtonElementId,
+            user_education::CreateCustomHelpBubbleViewFactoryCallback(
+                base::BindRepeating(
+                    &IOSPromoBubbleView::Create,
+                    desktop_to_mobile_promos::PromoType::kEnhancedBrowsing)))
+            .SetPromoSubtype(
+                FeaturePromoSpecification::PromoSubtype::kActionableAlert)
+            .SetMetadata(144, "scottyoder@google.com",
+                         "Triggered when ESB is first enabled.")
+            .SetBubbleArrow(HelpBubbleArrow::kNone)));
+  }
+
+  // kIPHiOSPasswordPromoDesktopFeature
+  if (MobilePromoOnDesktopTypeEnabled(
+          MobilePromoOnDesktopPromoType::kAutofillPromo)) {
+    registry.RegisterFeature(
+        std::move(FeaturePromoSpecification::CreateForCustomUi(
+                      feature_engagement::kIPHiOSPasswordPromoDesktopFeature,
+                      kPasswordsOmniboxKeyIconElementId,
+                      user_education::CreateCustomHelpBubbleViewFactoryCallback(
+                          base::BindRepeating(
+                              &IOSPromoBubbleView::Create,
+                              desktop_to_mobile_promos::PromoType::kPassword)))
+                      .SetMetadata(144, "scottyoder@google.com",
+                                   "Triggered when a password is saved.")
+                      .SetBubbleArrow(HelpBubbleArrow::kNone)));
+  }
+
+  // kIPHiOSTabGroupsDesktopFeature
+  if (MobilePromoOnDesktopTypeEnabled(
+          MobilePromoOnDesktopPromoType::kTabGroups)) {
+    registry.RegisterFeature(std::move(
+        FeaturePromoSpecification::CreateForCustomUi(
+            feature_engagement::kIPHiOSTabGroupsDesktopFeature,
+            kToolbarAvatarButtonElementId,
+            user_education::CreateCustomHelpBubbleViewFactoryCallback(
+                base::BindRepeating(
+                    &IOSPromoBubbleView::Create,
+                    desktop_to_mobile_promos::PromoType::kTabGroups)))
+            .SetMetadata(146, "bmcclure@google.com",
+                         "Triggered when Tab Groups are interacted with.")
+            .SetBubbleArrow(HelpBubbleArrow::kNone)));
+  }
+
+  // kIPHiOSPriceTrackingDesktopFeature
+  if (MobilePromoOnDesktopTypeEnabled(
+          MobilePromoOnDesktopPromoType::kPriceTracking)) {
+    registry.RegisterFeature(std::move(
+        FeaturePromoSpecification::CreateForCustomUi(
+            feature_engagement::kIPHiOSPriceTrackingDesktopFeature,
+            kToolbarAvatarButtonElementId,
+            user_education::CreateCustomHelpBubbleViewFactoryCallback(
+                base::BindRepeating(
+                    &IOSPromoBubbleView::Create,
+                    desktop_to_mobile_promos::PromoType::kPriceTracking)))
+            .SetMetadata(146, "bmcclure@google.com",
+                         "Triggered when Price Tracking alerts are enabled.")));
+  }
+
 #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(ENABLE_COMPOSE)
@@ -1295,6 +1734,21 @@ void MaybeRegisterChromeFeaturePromos(
                     FeaturePromoSpecification::AcceleratorInfo())
                     .SetBubbleArrow(HelpBubbleArrow::kBottomRight)));
 #endif  // BUILDFLAG(ENABLE_COMPOSE)
+
+  // kIPHVerticalTabstripTutorialFeature:
+  registry.RegisterFeature(std::move(
+      FeaturePromoSpecification::CreateForTutorialPromo(
+          feature_engagement::kIPHVerticalTabstripTutorialFeature,
+          kBrowserDialogAnchorElementId, IDS_VERTICAL_TABS_IPH_BODY,
+          kVerticalTabsTutorialId)
+          .SetBubbleArrow(HelpBubbleArrow::kNone)
+          .SetBubbleIcon(kLightbulbOutlineIcon)
+          .SetBubbleTitleText(IDS_VERTICAL_TABS_IPH_TITLE)
+          .SetMetadata(
+              147, "charlesmeng@google.com",
+              "Triggered when there are enough tabs in the tabstrip and"
+              "the size of the tabs are shrunk significantly compared to their "
+              "ideal width.")));
 }
 
 void MaybeRegisterChromeFeaturePromos(
@@ -1369,95 +1823,11 @@ void MaybeRegisterChromeTutorials(
                                   std::move(tab_group_tutorial));
   }
 
-  if (!tab_groups::IsTabGroupsSaveV2Enabled()) {  // Saved Tab Group tutorial.
-    auto saved_tab_group_tutorial =
-        TutorialDescription::Create<kSavedTabGroupTutorialMetricPrefix>(
-            IfView(kBrowserViewElementId, base::BindRepeating(&HasTabGroups))
-                .Then(
-                    // Point at the tab group header and say rick-click on
-                    // group name to open the editor bubble.
-                    BubbleStep(kTabGroupHeaderElementId)
-                        .SetBubbleBodyText(
-                            IDS_TUTORIAL_SAVED_TAB_GROUP_OPEN_EDITOR)
-                        .SetBubbleArrow(HelpBubbleArrow::kTopCenter))
-                .Else(
-                    // Point at the tab strip and say right-click a tab and
-                    // choose "Add tab to new group".
-                    BubbleStep(kTabStripRegionElementId)
-                        .SetBubbleBodyText(
-                            IDS_TUTORIAL_SAVED_TAB_GROUP_ADD_TAB_TO_GROUP),
-
-                    // Wait for the tab group to be created.
-                    HiddenStep::WaitForShowEvent(kTabGroupHeaderElementId)),
-
-            // Wait for the editor bubble to appear.
-            HiddenStep::WaitForShowEvent(kTabGroupEditorBubbleId),
-
-            // Point at editor bubble "Name your group, turn on save".
-            BubbleStep(kTabGroupEditorBubbleSaveToggleId)
-                .SetBubbleBodyText(IDS_TUTORIAL_SAVED_TAB_GROUP_NAME_SAVE_GROUP)
-                .SetBubbleArrow(HelpBubbleArrow::kLeftCenter),
-
-            // Wait for save group sync to be enabled.
-            EventStep(kTabGroupSavedCustomEventId).AbortIfVisibilityLost(true),
-
-            // Point at editor bubble "Hide group" to save it for later in the
-            // bookmarks bar.
-            BubbleStep(kTabGroupEditorBubbleCloseGroupButtonId)
-                .SetBubbleBodyText(IDS_TUTORIAL_SAVED_TAB_GROUP_HIDE_GROUP)
-                .SetBubbleArrow(HelpBubbleArrow::kLeftCenter),
-
-            // Wait for the hide group to be pressed.
-            HiddenStep::WaitForActivated(
-                kTabGroupEditorBubbleCloseGroupButtonId),
-
-            // Wait for the bookmarks bar to show.
-            HiddenStep::WaitForShown(kBookmarkBarElementId),
-
-            // Point at bookmark bar with message to open the previously
-            // closed saved tab group.
-            BubbleStep(kSavedTabGroupButtonElementId)
-                .SetBubbleBodyText(IDS_TUTORIAL_SAVED_TAB_GROUP_REOPEN_GROUP)
-                .SetBubbleArrow(HelpBubbleArrow::kTopLeft),
-
-            // Wait for the saved tab groups button in bookmarks bar to be
-            // activated.
-            HiddenStep::WaitForActivated(kSavedTabGroupButtonElementId),
-
-            // Wait for saved tabs groups to be reopened.
-            HiddenStep::WaitForShowEvent(kTabGroupHeaderElementId)
-                .NameElement(kTabGroupHeaderElementName),
-
-            // Point at tab group header and show the success message for the
-            // tutorial.
-            BubbleStep(kTabGroupHeaderElementName)
-                .SetBubbleTitleText(IDS_TUTORIAL_GENERIC_SUCCESS_TITLE)
-                .SetBubbleBodyText(
-                    IDS_TUTORIAL_SAVED_TAB_GROUP_SUCCESS_DESCRIPTION)
-                .SetBubbleArrow(HelpBubbleArrow::kTopCenter));
-    // Attach a temporary state callback to force show bookmarks bar
-    // during the lifetime of the tutorial.
-    saved_tab_group_tutorial.temporary_state_callback = base::BindRepeating(
-        [](ui::ElementContext context)
-            -> std::unique_ptr<user_education::ScopedTutorialState> {
-          return base::WrapUnique(
-              new ScopedSavedTabGroupTutorialState(context));
-        });
-
-    saved_tab_group_tutorial.metadata.additional_description =
-        "Tutorial for saving tab groups.";
-    saved_tab_group_tutorial.metadata.launch_milestone = 122;
-    saved_tab_group_tutorial.metadata.owners = "dpenning@chromium.org";
-
-    tutorial_registry.AddTutorial(kSavedTabGroupTutorialId,
-                                  std::move(saved_tab_group_tutorial));
-  }
-
   {  // Side panel customize chrome
     auto customize_chrome_tutorial = TutorialDescription::Create<
         kSidePanelCustomizeChromeTutorialMetricPrefix>(
         // Bubble step - customize chrome button
-        BubbleStep(NewTabPageUI::kCustomizeChromeButtonElementId)
+        BubbleStep(CustomizeButtonsHandler::kCustomizeChromeButtonElementId)
             .SetBubbleBodyText(IDS_TUTORIAL_CUSTOMIZE_CHROME_OPEN_SIDE_PANEL)
             .SetBubbleArrow(HelpBubbleArrow::kBottomRight)
             .InAnyContext(),
@@ -1498,7 +1868,7 @@ void MaybeRegisterChromeTutorials(
         HiddenStep::WaitForHidden(kChromeThemeBackElementName),
 
         // Completion of the tutorial.
-        BubbleStep(NewTabPageUI::kCustomizeChromeButtonElementId)
+        BubbleStep(CustomizeButtonsHandler::kCustomizeChromeButtonElementId)
             .SetBubbleTitleText(IDS_TUTORIAL_GENERIC_SUCCESS_TITLE)
             .SetBubbleArrow(HelpBubbleArrow::kBottomRight)
             .SetBubbleBodyText(IDS_TUTORIAL_CUSTOMIZE_CHROME_SUCCESS_BODY)
@@ -1506,8 +1876,8 @@ void MaybeRegisterChromeTutorials(
 
     customize_chrome_tutorial.metadata.additional_description =
         "Tutorial for customizing themes using side panel.";
-    customize_chrome_tutorial.metadata.launch_milestone = 114;
-    customize_chrome_tutorial.metadata.owners = "mickeyburks@chromium.org";
+    customize_chrome_tutorial.metadata.launch_milestone = 143;
+    customize_chrome_tutorial.metadata.owners = "rsult@google.com";
 
     tutorial_registry.AddTutorial(kSidePanelCustomizeChromeTutorialId,
                                   std::move(customize_chrome_tutorial));
@@ -1517,7 +1887,7 @@ void MaybeRegisterChromeTutorials(
     auto password_manager_tutorial =
         TutorialDescription::Create<kPasswordManagerTutorialMetricPrefix>(
             // Bubble step - Browser app menu
-            TutorialDescription::BubbleStep(kToolbarAppMenuButtonElementId)
+            BubbleStep(kToolbarAppMenuButtonElementId)
                 .SetBubbleBodyText(IDS_TUTORIAL_PASSWORD_MANAGER_OPEN_APP_MENU)
                 .SetBubbleArrow(HelpBubbleArrow::kTopRight),
 
@@ -1530,46 +1900,41 @@ void MaybeRegisterChromeTutorials(
             TutorialDescription::If(AppMenuModel::kPasswordAndAutofillMenuItem)
                 .Then(
                     // Bubble step - Passwords and Autofill sub menu item
-                    TutorialDescription::BubbleStep(
-                        AppMenuModel::kPasswordAndAutofillMenuItem)
+                    BubbleStep(AppMenuModel::kPasswordAndAutofillMenuItem)
                         .SetBubbleBodyText(
                             IDS_TUTORIAL_PASSWORD_MANAGER_CLICK_PASSWORDS_MENU)
                         .SetBubbleArrow(HelpBubbleArrow::kRightCenter)),
 
             // Bubble step - "Password Manager" menu item
-            TutorialDescription::BubbleStep(
-                AppMenuModel::kPasswordManagerMenuItem)
+            BubbleStep(AppMenuModel::kPasswordManagerMenuItem)
                 .SetBubbleBodyText(
                     IDS_TUTORIAL_PASSWORD_MANAGER_CLICK_PASSWORD_MANAGER)
                 .SetBubbleArrow(HelpBubbleArrow::kRightCenter)
                 .AbortIfVisibilityLost(false),
 
             // Bubble step - "Add shortcut" row
-            TutorialDescription::BubbleStep(
-                PasswordManagerUI::kAddShortcutElementId)
+            BubbleStep(PasswordManagerUI::kAddShortcutElementId)
                 .SetBubbleBodyText(IDS_TUTORIAL_PASSWORD_MANAGER_ADD_SHORTCUT)
                 .SetBubbleArrow(HelpBubbleArrow::kTopCenter)
                 .InAnyContext(),
 
             // Event step - Click on "Add shortcut"
-            TutorialDescription::EventStep(
-                PasswordManagerUI::kAddShortcutCustomEventId)
+            EventStep(PasswordManagerUI::kAddShortcutCustomEventId)
                 .InSameContext(),
 
             // Bubble step - "Install" row
-            TutorialDescription::BubbleStep(
-                web_app::WebAppInstallDialogDelegate::
-                    kPwaInstallDialogInstallButton)
+            BubbleStep(web_app::WebAppInstallDialogDelegate::
+                           kPwaInstallDialogInstallButton)
                 .SetBubbleBodyText(IDS_TUTORIAL_PASSWORD_MANAGER_CLICK_INSTALL)
                 .SetBubbleArrow(HelpBubbleArrow::kTopRight),
 
             // Event step - Click on "Install"
-            TutorialDescription::EventStep(
+            EventStep(
                 web_app::WebAppInstallDialogDelegate::kInstalledPWAEventId)
                 .InSameContext(),
 
             // Completion of the tutorial.
-            TutorialDescription::BubbleStep(kTopContainerElementId)
+            BubbleStep(kTopContainerElementId)
                 .SetBubbleTitleText(IDS_TUTORIAL_GENERIC_SUCCESS_TITLE)
                 .SetBubbleBodyText(IDS_TUTORIAL_PASSWORD_MANAGER_SUCCESS_BODY)
                 .SetBubbleArrow(HelpBubbleArrow::kNone));
@@ -1588,50 +1953,25 @@ void MaybeRegisterChromeTutorials(
         TutorialDescription::Create<kLensOverlayTutorialMetricPrefix>(
 
             // Bubble step - Address bar
-            TutorialDescription::BubbleStep(kOmniboxElementId)
+            BubbleStep(kOmniboxElementId)
                 .SetBubbleBodyText(IDS_TUTORIAL_LENS_OVERLAY_CLICK_ADDRESS_BAR)
-                .SetBubbleArrow(HelpBubbleArrow::kTopRight),
+                .SetBubbleArrow(HelpBubbleArrow::kTopCenter),
 
             // Bubble step - Lens button
-            TutorialDescription::BubbleStep(kLensOverlayPageActionIconElementId)
-                .SetBubbleBodyText(IDS_TUTORIAL_LENS_OVERLAY_CLICK_LENS)
+            BubbleStep(kLensOverlayPageActionIconElementId)
+                .SetBubbleBodyText(
+                    IDS_TUTORIAL_LENS_OVERLAY_HOMEWORK_CLICK_LENS)
                 .SetBubbleArrow(HelpBubbleArrow::kTopRight),
 
             // Lens button hides when clicked
             HiddenStep::WaitForHidden(kLensOverlayPageActionIconElementId),
 
-            // Bubble step - coachmark
-            TutorialDescription::BubbleStep(kLensPreselectionBubbleElementId)
-                .SetBubbleBodyText(IDS_TUTORIAL_LENS_OVERLAY_SELECT)
-                .SetBubbleArrow(HelpBubbleArrow::kNone),
-
-            // Coachmark hides when user starts selecting
-            HiddenStep::WaitForHidden(kLensPreselectionBubbleElementId),
-
-            // Bubble step - Search box (WebUI context)
-            TutorialDescription::BubbleStep(kLensSidePanelSearchBoxElementId)
-                .SetBubbleBodyText(IDS_TUTORIAL_LENS_OVERLAY_CLICK_SEARCH_BOX)
-                .SetBubbleArrow(HelpBubbleArrow::kTopCenter)
-                .InAnyContext(),
-
-            // Event step - Click the search box
-            TutorialDescription::EventStep(
-                kLensSidePanelSearchBoxFocusedEventId)
-                .InAnyContext(),
-
-            // Bubble step - Pin icon
-            TutorialDescription::BubbleStep(kSidePanelPinButtonElementId)
-                .SetBubbleBodyText(IDS_TUTORIAL_LENS_OVERLAY_CLICK_PIN_ICON)
-                .SetBubbleArrow(HelpBubbleArrow::kRightBottom),
-
-            // Wait for pin icon click
-            HiddenStep::WaitForActivated(kSidePanelPinButtonElementId),
-
-            // Completion of the tutorial.
-            TutorialDescription::BubbleStep(kPinnedActionToolbarButtonElementId)
+            // Completion of the tutorial after side panel appears.
+            BubbleStep(kLensSidePanelSearchBoxElementId)
                 .SetBubbleTitleText(IDS_TUTORIAL_GENERIC_SUCCESS_TITLE)
-                .SetBubbleBodyText(IDS_TUTORIAL_LENS_OVERLAY_SUCCESS_BODY)
-                .SetBubbleArrow(HelpBubbleArrow::kTopRight));
+                .SetBubbleBodyText(IDS_TUTORIAL_LENS_OVERLAY_CLICK_SEARCH_BOX)
+                .SetBubbleArrow(HelpBubbleArrow::kLeftTop)
+                .InAnyContext());
 
     lens_overlay_tutorial.metadata.additional_description =
         "Tutorial for the Lens Overlay.";
@@ -1640,6 +1980,96 @@ void MaybeRegisterChromeTutorials(
 
     tutorial_registry.AddTutorial(kLensOverlayTutorialId,
                                   std::move(lens_overlay_tutorial));
+  }
+
+  {  // Split view tutorial
+    auto split_view_tutorial =
+        TutorialDescription::Create<kSplitViewTutorialMetricPrefix>(
+            // Hidden step - name the last inactive tab
+            HiddenStep::WaitForShown(kBrowserViewElementId)
+                .NameElements(
+                    base::BindRepeating([](ui::InteractionSequence* sequence,
+                                           ui::TrackedElement* element) {
+                      BrowserView* const browser_view =
+                          views::AsViewClass<BrowserView>(
+                              element->AsA<views::TrackedElementViews>()
+                                  ->view());
+
+                      SplitViewIphController* split_view_iph_controller =
+                          SplitViewIphController::From(browser_view->browser());
+
+                      ui::TrackedElement* last_inactive_tab_element =
+                          split_view_iph_controller->GetTabSwitchIPHAnchor(
+                              browser_view);
+
+                      sequence->NameElement(
+                          last_inactive_tab_element,
+                          std::string_view(kLastInactiveTabElementName));
+                      return true;
+                    })),
+
+            // Bubble step - inactive tab to right click.
+            BubbleStep(kLastInactiveTabElementName)
+                .SetBubbleBodyText(IDS_SPLIT_VIEW_TAB_SWITCH_STEP_IPH_BODY)
+                .SetBubbleArrow(HelpBubbleArrow::kTopLeft)
+                .SetBubbleFocusOnShow(
+                    true),  // This bubble can be safely focused.
+
+            HiddenStep::WaitForShown(kToolbarSplitTabsToolbarButtonElementId),
+
+            // Bubble step - highlight the toolbar button.
+            BubbleStep(kToolbarSplitTabsToolbarButtonElementId)
+                .SetBubbleBodyText(IDS_SPLIT_VIEW_TOOLBAR_BUTTON_STEP_IPH_BODY)
+                .SetBubbleArrow(HelpBubbleArrow::kTopLeft)
+                .SetBubbleFocusOnShow(
+                    true),  // This bubble can be safely focused.
+
+            HiddenStep::WaitForShown(
+                SplitTabMenuModel::kReversePositionMenuItem),
+
+            // Completion of the tutorial after split view appears.
+            BubbleStep(SplitTabMenuModel::kExitSplitMenuItem)
+                .SetBubbleTitleText(IDS_TUTORIAL_GENERIC_SUCCESS_TITLE)
+                .SetBubbleBodyText(
+                    IDS_SPLIT_VIEW_TAB_SWITCH_COMPLETION_IPH_BODY)
+                .SetBubbleArrow(HelpBubbleArrow::kLeftTop)
+                .InAnyContext());
+
+    split_view_tutorial.metadata.additional_description =
+        "Tutorial for the Split View.";
+    split_view_tutorial.metadata.launch_milestone = 141;
+    split_view_tutorial.metadata.owners = "lugli@google.com";
+
+    tutorial_registry.AddTutorial(kSplitViewTutorialId,
+                                  std::move(split_view_tutorial));
+  }
+
+  {  // Vertical tabs tutorial
+    auto vertical_tabs_tutorial =
+        TutorialDescription::Create<kVerticalTabsTutorialMetricPrefix>(
+            BubbleStep(kTabStripFrameDialogAnchorId)
+                .SetBubbleBodyText(
+                    IDS_VERTICAL_TABS_TUTORIAL_STEP_SHOW_VERTICAL)
+                .SetBubbleArrow(HelpBubbleArrow::kTopCenter)
+                .AbortIfVisibilityLost(false),
+
+            BubbleStep(kVerticalTabStripCollapseButtonElementId)
+                .SetBubbleBodyText(IDS_VERTICAL_TABS_TUTORIAL_STEP_COLLAPSE)
+                .SetBubbleArrow(HelpBubbleArrow::kLeftTop),
+            EventStep(kVerticalTabStripCollapsedCustomEventId),
+
+            BubbleStep(kBrowserDialogAnchorElementId)
+                .SetBubbleTitleText(IDS_TUTORIAL_GENERIC_SUCCESS_TITLE)
+                .SetBubbleBodyText(IDS_VERTICAL_TABS_TUTORIAL_STEP_END)
+                .SetBubbleArrow(HelpBubbleArrow::kNone));
+
+    vertical_tabs_tutorial.metadata.additional_description =
+        "Tutorial for Vertical Tabs.";
+    vertical_tabs_tutorial.metadata.launch_milestone = 147;
+    vertical_tabs_tutorial.metadata.owners = "charlesmeng@google.com";
+
+    tutorial_registry.AddTutorial(kVerticalTabsTutorialId,
+                                  std::move(vertical_tabs_tutorial));
   }
 }
 
@@ -1701,24 +2131,12 @@ void MaybeRegisterChromeNewBadges(user_education::NewBadgeRegistry& registry) {
                                "Shown in the autofill popup for suggestions to "
                                "create a new plus address.")));
 
-  registry.RegisterFeature(user_education::NewBadgeSpecification(
-      password_manager::features::kPasswordManualFallbackAvailable,
-      user_education::Metadata(
-          128, "theocristea@google.com",
-          "For passwords manual fallback; shown in the context menu.")));
-
-  registry.RegisterFeature(user_education::NewBadgeSpecification(
-      features::kTabstripDeclutter,
-      user_education::Metadata(
-          132, "emshack@chromium.org",
-          "Shown in app menu when Tab Declutter menu item is enabled.")));
-
   // This is a custom UI new badge that uses a small help bubble to annotate the
   // element instead of a badge.
   registry.RegisterFeature(user_education::NewBadgeSpecification(
       features::kGlic,
       // TODO(crbug.com/391699323): fill in launch milestone
-      user_education::Metadata(132, "agale@chromium.org",
+      user_education::Metadata(136, "agale@chromium.org",
                                "Shown in the glic settings page when the user "
                                "wants to change the toggle value.")));
 
@@ -1727,57 +2145,89 @@ void MaybeRegisterChromeNewBadges(user_education::NewBadgeRegistry& registry) {
   registry.RegisterFeature(user_education::NewBadgeSpecification(
       features::kGlicKeyboardShortcutNewBadge,
       // TODO(crbug.com/391699323): fill in launch milestone
-      user_education::Metadata(132, "agale@chromium.org",
+      user_education::Metadata(136, "agale@chromium.org",
                                "Shown in the glic settings page when the user "
                                "wants to change the keyboard shortcut.")));
+
+  registry.RegisterFeature(user_education::NewBadgeSpecification(
+      features::kGlicAppMenuNewBadge,
+      user_education::Metadata(136, "sophey@chromium.org",
+                               "Shown in the three dot menu.")));
+
+  registry.RegisterFeature(user_education::NewBadgeSpecification(
+      features::kSideBySide,
+      user_education::Metadata(
+          141, "emshack@chromium.org",
+          "Shown in the tab context menu when the user enters or exits split "
+          "view.")));
+
+  registry.RegisterFeature(user_education::NewBadgeSpecification(
+      features::kSideBySideLinkMenuNewBadge,
+      user_education::Metadata(141, "emshack@chromium.org",
+                               "Shown in the link context menu to open the "
+                               "link in a new split tab.")));
+
+  registry.RegisterFeature(user_education::NewBadgeSpecification(
+      tabs::kVerticalTabsPreviewBadge,
+      user_education::Metadata(146, "stluong@chromium.org",
+                               "Show the preview badge in the system context "
+                               "menu to toggle the horizontal tab strip "
+                               "to be a vertical tab strip")));
+
+  registry.RegisterFeature(user_education::NewBadgeSpecification(
+      tabs::kVerticalTabsNewBadge,
+      user_education::Metadata(147, "stluong@chromium.org",
+                               "Show the new badge in the system context menu "
+                               "to toggle the horizontal tab strip "
+                               "to be a vertical tab strip")));
 }
 
-std::unique_ptr<user_education::FeaturePromoControllerCommon>
-CreateUserEducationResources(BrowserView* browser_view) {
-  Profile* const profile = browser_view->GetProfile();
-
-  // Get the user education service.
-  if (!UserEducationServiceFactory::ProfileAllowsUserEducation(profile)) {
-    return nullptr;
-  }
-  UserEducationService* const user_education_service =
-      UserEducationServiceFactory::GetForBrowserContext(profile);
-  if (!user_education_service) {
-    return nullptr;
-  }
+std::unique_ptr<user_education::FeaturePromoControllerImpl>
+CreateUserEducationResources(UserEducationService& user_education_service) {
+  Profile* const profile = &user_education_service.profile();
+  CHECK(UserEducationServiceFactory::ProfileAllowsUserEducation(profile));
 
   // Consider registering factories, etc.
   RegisterChromeHelpBubbleFactories(
-      user_education_service->help_bubble_factory_registry());
+      user_education_service.help_bubble_factory_registry());
   MaybeRegisterChromeFeaturePromos(
-      user_education_service->feature_promo_registry(), profile);
-  MaybeRegisterChromeTutorials(user_education_service->tutorial_registry());
-  CHECK(user_education_service->new_badge_registry());
+      user_education_service.feature_promo_registry(), profile);
+  MaybeRegisterChromeTutorials(user_education_service.tutorial_registry());
+  CHECK(user_education_service.new_badge_registry());
 
-  MaybeRegisterChromeNewBadges(*user_education_service->new_badge_registry());
-  user_education_service->new_badge_controller()->InitData();
+  MaybeRegisterChromeNewBadges(*user_education_service.new_badge_registry());
+  user_education_service.new_badge_controller()->InitData();
 
-  if (user_education::features::IsUserEducationV25()) {
-    auto result = std::make_unique<BrowserFeaturePromoController25>(
-        browser_view,
-        feature_engagement::TrackerFactory::GetForBrowserContext(profile),
-        &user_education_service->feature_promo_registry(),
-        &user_education_service->help_bubble_factory_registry(),
-        &user_education_service->user_education_storage_service(),
-        &user_education_service->feature_promo_session_policy(),
-        &user_education_service->tutorial_service(),
-        &user_education_service->product_messaging_controller());
-    result->Init();
-    return result;
-  } else {
-    return std::make_unique<BrowserFeaturePromoController20>(
-        browser_view,
-        feature_engagement::TrackerFactory::GetForBrowserContext(profile),
-        &user_education_service->feature_promo_registry(),
-        &user_education_service->help_bubble_factory_registry(),
-        &user_education_service->user_education_storage_service(),
-        &user_education_service->feature_promo_session_policy(),
-        &user_education_service->tutorial_service(),
-        &user_education_service->product_messaging_controller());
+  // Registry is valid if the NTP promo feature is enabled.
+  if (user_education_service.ntp_promo_registry()) {
+    MaybeRegisterNtpPromos(*user_education_service.ntp_promo_registry());
   }
+
+  auto result = std::make_unique<BrowserFeaturePromoController>(
+      feature_engagement::TrackerFactory::GetForBrowserContext(profile),
+      &user_education_service.feature_promo_registry(),
+      &user_education_service.help_bubble_factory_registry(),
+      &user_education_service.user_education_storage_service(),
+      &user_education_service.feature_promo_session_policy(),
+      &user_education_service.tutorial_service(),
+      &user_education_service.product_messaging_controller());
+  result->Init();
+  return result;
+}
+
+void QueueLegalAndPrivacyNotices(Profile* profile) {
+  // Privacy Sandbox Notice
+  if (auto* privacy_sandbox_service =
+          PrivacySandboxServiceFactory::GetForProfile(profile)) {
+    privacy_sandbox_service->GetPrivacySandboxNoticeQueueManager()
+        .MaybeQueueNotice();
+  }
+}
+
+bool DoesEnterprisePolicyBlockPromotions() {
+  PrefService* local_state = g_browser_process->local_state();
+  if (local_state && !local_state->GetBoolean(prefs::kPromotionsEnabled)) {
+    return true;
+  }
+  return false;
 }

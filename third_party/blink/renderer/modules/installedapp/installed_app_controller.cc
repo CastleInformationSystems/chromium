@@ -32,8 +32,8 @@ void InstalledAppController::GetInstalledRelatedApps(
   // Upon returning, filter the result list to those apps that are installed.
   ManifestManager::From(*GetSupplementable())
       ->RequestManifest(
-          WTF::BindOnce(&InstalledAppController::OnGetManifestForRelatedApps,
-                        WrapPersistent(this), WrapPersistent(resolver)));
+          BindOnce(&InstalledAppController::OnGetManifestForRelatedApps,
+                   WrapPersistent(this), WrapPersistent(resolver)));
 }
 
 InstalledAppController* InstalledAppController::From(LocalDOMWindow& window) {
@@ -83,10 +83,13 @@ void InstalledAppController::OnGetManifestForRelatedApps(
     DCHECK(provider_.is_bound());
   }
 
+  bool add_saved_related_applications =
+      (result != mojom::blink::ManifestRequestResult::kSuccess);
+
   provider_->FilterInstalledApps(
-      std::move(mojo_related_apps), url,
-      WTF::BindOnce(&InstalledAppController::OnFilterInstalledApps,
-                    WrapPersistent(this), WrapPersistent(resolver)));
+      std::move(mojo_related_apps), url, add_saved_related_applications,
+      BindOnce(&InstalledAppController::OnFilterInstalledApps,
+               WrapPersistent(this), WrapPersistent(resolver)));
 }
 
 void InstalledAppController::OnFilterInstalledApps(

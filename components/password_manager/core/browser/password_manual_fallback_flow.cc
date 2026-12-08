@@ -6,11 +6,12 @@
 
 #include <algorithm>
 #include <optional>
+#include <variant>
 
 #include "base/check.h"
 #include "base/check_deref.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
@@ -61,9 +62,9 @@ std::optional<password_manager::PasswordForm> GetCorrespondingPasswordForm(
       credential_ui_entries, [&payload](const CredentialUIEntry& ui_entry) {
         return ui_entry.username == payload.username &&
                ui_entry.password == payload.password &&
-               base::Contains(ui_entry.GetAffiliatedDomains(),
-                              payload.signon_realm,
-                              &CredentialUIEntry::DomainInfo::signon_realm);
+               std::ranges::contains(
+                   ui_entry.GetAffiliatedDomains(), payload.signon_realm,
+                   &CredentialUIEntry::DomainInfo::signon_realm);
       });
 
   if (found_credential_it == credential_ui_entries.end()) {
@@ -91,7 +92,9 @@ PasswordManualFallbackFlow::PasswordManualFallbackFlow(
     PasswordManualFallbackMetricsRecorder* manual_fallback_metrics_recorder,
     const PasswordFormCache* password_form_cache,
     std::unique_ptr<SavedPasswordsPresenter> passwords_presenter)
-    : suggestion_generator_(password_manager_driver, password_client),
+    : suggestion_generator_(password_manager_driver,
+                            password_client,
+                            autofill_client),
       password_manager_driver_(password_manager_driver),
       autofill_client_(autofill_client),
       password_client_(password_client),
@@ -180,7 +183,7 @@ void PasswordManualFallbackFlow::RunFlow(
   RunFlowImpl(bounds, text_direction);
 }
 
-absl::variant<autofill::AutofillDriver*, PasswordManagerDriver*>
+std::variant<autofill::AutofillDriver*, PasswordManagerDriver*>
 PasswordManualFallbackFlow::GetDriver() {
   return password_manager_driver_.get();
 }
@@ -270,13 +273,16 @@ void PasswordManualFallbackFlow::DidAcceptSuggestion(
                   GetUsernameFromLabel(suggestion.labels[0][0].value),
                   payload.password,
                   autofill::AutofillSuggestionTriggerSource::
-                      kManualFallbackPasswords)));
+                      kManualFallbackPasswords),
+              /*is_password_filled_in_non_password_field=*/false));
       break;
     }
     case autofill::SuggestionType::kPasswordFieldByFieldFilling:
       password_manager_driver_->FillField(
-          suggestion.main_text.value,
-          autofill::AutofillSuggestionTriggerSource::kManualFallbackPasswords);
+          field_id_, suggestion.main_text.value,
+          autofill::FieldPropertiesFlags::
+              kAutofilledPasswordFormFilledViaManualFallback,
+          base::DoNothing());
       break;
     case autofill::SuggestionType::kFillPassword: {
       Suggestion::PasswordSuggestionDetails payload =
@@ -287,9 +293,13 @@ void PasswordManualFallbackFlow::DidAcceptSuggestion(
               weak_ptr_factory_.GetWeakPtr(),
               base::BindOnce(&PasswordManagerDriver::FillField,
                              base::Unretained(password_manager_driver_),
-                             payload.password,
-                             autofill::AutofillSuggestionTriggerSource::
-                                 kManualFallbackPasswords)));
+                             field_id_, payload.password,
+                             autofill::FieldPropertiesFlags::
+                                 kAutofilledPasswordFormFilledViaManualFallback,
+                             base::DoNothing()),
+
+              // Request reauth if filling the password on a non password field.
+              form ? field_id_ != form->password_element_renderer_id : true));
       break;
     }
     case autofill::SuggestionType::kViewPasswordDetails: {
@@ -309,7 +319,7 @@ void PasswordManualFallbackFlow::DidAcceptSuggestion(
     case autofill::SuggestionType::kAllSavedPasswordsEntry:
       password_client_->NavigateToManagePasswordsPage(
           ManagePasswordsReferrer::kPasswordDropdown);
-      metrics_util::LogPasswordDropdownItemSelected(
+      metrics_util::LogPasswordSuggestionSelected(
           metrics_util::PasswordDropdownSelectedOption::kShowAll,
           password_client_->IsOffTheRecord());
       break;
@@ -371,13 +381,19 @@ void PasswordManualFallbackFlow::RunFlowImpl(
 }
 
 void PasswordManualFallbackFlow::MaybeAuthenticateBeforeFilling(
-    base::OnceClosure fill_fields) {
+    base::OnceClosure fill_fields,
+    bool is_password_filled_in_non_password_field) {
   CancelBiometricReauthIfOngoing();
   std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator =
       password_client_->GetDeviceAuthenticator();
   // Note: this is currently only implemented on Android, Mac and Windows.
   // For other platforms, the `authenticator` will be null.
-  if (!password_client_->IsReauthBeforeFillingRequired(authenticator.get())) {
+  // Authentication is always required if the user is entering their password on
+  // a non password field.
+  bool authentication_required =
+      password_client_->IsReauthBeforeFillingRequired(authenticator.get()) ||
+      is_password_filled_in_non_password_field;
+  if (!authenticator || !authentication_required) {
     std::move(fill_fields).Run();
   } else {
     authenticator_ = std::move(authenticator);
@@ -390,14 +406,9 @@ void PasswordManualFallbackFlow::MaybeAuthenticateBeforeFilling(
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
     const std::u16string origin = base::UTF8ToUTF16(GetShownOrigin(
         url::Origin::Create(password_manager_driver_->GetLastCommittedURL())));
-#endif
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
     message =
         l10n_util::GetStringFUTF16(IDS_PASSWORD_MANAGER_FILLING_REAUTH, origin);
-#elif BUILDFLAG(IS_CHROMEOS)
-    message = l10n_util::GetStringFUTF16(
-        IDS_PASSWORD_MANAGER_FILLING_REAUTH_CHROMEOS, origin);
-#endif
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
     authenticator_->AuthenticateWithMessage(
         message, metrics_util::TimeCallbackMediumTimes(
                      std::move(on_reath_complete),
@@ -431,11 +442,12 @@ void PasswordManualFallbackFlow::EnsureCrossDomainPasswordUsageGetsConsent(
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
     BUILDFLAG(IS_CHROMEOS)
   if (payload.is_cross_domain) {
+    CHECK(payload.display_signon_realm);
     cross_domain_confirmation_popup_controller_ =
         password_client_->ShowCrossDomainConfirmationPopup(
             bounds_, text_direction_,
             password_manager_driver_->GetLastCommittedURL(),
-            payload.display_signon_realm, /*show_warning_text=*/false,
+            payload.display_signon_realm.value(), /*show_warning_text=*/false,
             std::move(on_allowed));
     return;
   }

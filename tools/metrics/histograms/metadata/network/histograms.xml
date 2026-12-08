@@ -49,23 +49,24 @@ chromium-metrics-reviews@google.com.
   <variant name="WiFi.SecurityPasswordProtected"/>
 </variants>
 
-<variants name="HTTPRequestConnectionProtocol">
-  <variant name="Multiplexed"/>
-  <variant name="Simple"/>
+<!-- LINT.IfChange(ContentDecodingInterceptorClientType) -->
+
+<variants name="ContentDecodingInterceptorClientType">
+  <variant name="CommitNavigation"/>
+  <variant name="DevTools"/>
+  <variant name="Download"/>
+  <variant name="NavigationPreload"/>
+  <variant name="SignedExchange"/>
+  <variant name="URLLoaderThrottle"/>
 </variants>
 
-<variants name="HTTPRequestMethod">
-  <variant name="Get"/>
-</variants>
+<!-- LINT.ThenChange(/services/network/public/cpp/content_decoding_interceptor.h:ContentDecodingInterceptorClientType) -->
 
-<variants name="HTTPRequestResult">
-  <variant name="ClientError"/>
-  <variant name="ServerError"/>
-  <variant name="Success"/>
-</variants>
-
-<variants name="HTTPRequestType">
-  <variant name="MainFrame"/>
+<variants name="DHCPProvisionReason">
+  <variant name="Connect"/>
+  <variant name="LeaseExpiration"/>
+  <variant name="Roaming"/>
+  <variant name="SuspendResume"/>
 </variants>
 
 <variants name="IPsecVPNType">
@@ -77,6 +78,76 @@ chromium-metrics-reviews@google.com.
   <variant name="Cellular" summary="Cellular"/>
   <variant name="Ethernet" summary="Ethernet"/>
   <variant name="Wifi" summary="Wifi"/>
+</variants>
+
+<variants name="ProgressiveScan">
+  <variant name="_33Percent_4MinMax"
+      summary="Progressive scan @ 33%, 4 frequency bins."/>
+  <variant name="_50Percent_4MinMax"
+      summary="Progressive scan @ 50%, 4 frequency bins."/>
+  <variant name="_50Percent_8MinMax"
+      summary="Progressive scan @ 50%, 8 frequency bins."/>
+  <variant name="_100Percent_1Min_4Max"
+      summary="Progressive scan @ 100%, minimum 1/maximum 4 frequencies."/>
+  <variant name="_100Percent_1MinSeen_A"
+      summary="Progressive scan @ all previously seen frequencies (A)."/>
+  <variant name="_100Percent_1MinSeen_B"
+      summary="Progressive scan @ all previously seen frequencies (B)."/>
+  <variant name="_100Percent_8MinMax"
+      summary="Progressive scan @ 100%, 8 frequency bins."/>
+  <variant name="_FullScan" summary="Using WPA_supplicant to scan."/>
+</variants>
+
+<!-- LINT.IfChange(QueueName) -->
+
+<variants name="QueueName">
+  <variant name="Default" summary="Deprecated on 2025-10-15."/>
+  <variant name="High" summary="Deprecated on 2025-10-15."/>
+  <variant name="Highest"/>
+  <variant name="Idle"/>
+  <variant name="Low"/>
+  <variant name="Lowest"/>
+  <variant name="Medium"/>
+  <variant name="Throttled"/>
+</variants>
+
+<!-- LINT.ThenChange(//services/network/scheduler/network_service_task_queues.cc:PriorityToString) -->
+
+<!-- LINT.IfChange(RequestPriority) -->
+
+<variants name="RequestPriority">
+  <variant name="HIGHEST"/>
+  <variant name="IDLE"/>
+  <variant name="LOW"/>
+  <variant name="LOWEST"/>
+  <variant name="MEDIUM"/>
+  <variant name="THROTTLED"/>
+</variants>
+
+<!-- LINT.ThenChange(//net/base/request_priority.cc:RequestPriorityToString) -->
+
+<variants name="RoamSecurityType">
+  <variant name=".EAP"
+      summary="Records roams in a network using 802.1X authentication without
+               Fast Transition"/>
+  <variant name=".FTEAP"
+      summary="Records roams in a network using 802.1X authentication with
+               Fast Transition"/>
+  <variant name=".FTPSK"
+      summary="Records roams in a network using PSK authentication with Fast
+               Transition"/>
+  <variant name=".PSK"
+      summary="Records roams in a network using PSK authentication without
+               Fast Transition"/>
+</variants>
+
+<variants name="ShillWiFiRememberedNetworkSecurityMode">
+  <variant name=".802_1x" summary="Network is secured with 802.1x"/>
+  <variant name=".none" summary="Network is not secured"/>
+  <variant name=".psk"
+      summary="Network is security with WPA or WPA-2 (aka RSN)"/>
+  <variant name=".wep"
+      summary="Network employs WEP (Wired Equivalent Privacy)"/>
 </variants>
 
 <variants name="SmdsType">
@@ -96,7 +167,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.AllowTextMessages.Policy.SuppressionState"
-    enum="PolicyTextMessageSuppressionState" expires_after="2026-01-14">
+    enum="PolicyTextMessageSuppressionState" expires_after="2026-12-01">
   <owner>chadduffin@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -107,7 +178,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.AllowTextMessages.TextMessageNotificationSuppressionState"
-    enum="NotificationSuppressionState" expires_after="2026-01-14">
+    enum="NotificationSuppressionState" expires_after="2026-12-01">
   <owner>chadduffin@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -117,7 +188,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.AllowTextMessages.User.SuppressionState"
-    enum="UserTextMessageSuppressionState" expires_after="2026-01-14">
+    enum="UserTextMessageSuppressionState" expires_after="2026-12-01">
   <owner>chadduffin@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -127,7 +198,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.CreateCustomApn.AllowApnModification"
-    enum="BooleanEnabled" expires_after="2026-01-14">
+    enum="BooleanEnabled" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -137,7 +208,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.CreateCustomApn.ApnTypes"
-    enum="ApnTypes" expires_after="2026-01-14">
+    enum="ApnTypes" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -147,7 +218,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.CreateCustomApn.AuthenticationType"
-    enum="ApnAuthenticationType" expires_after="2026-01-14">
+    enum="ApnAuthenticationType" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -157,7 +228,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.CreateCustomApn.IpType"
-    enum="ApnIpType" expires_after="2026-01-14">
+    enum="ApnIpType" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -167,7 +238,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.CreateCustomApn.Result"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -176,14 +247,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.CreateCustomApn.Result2"
-    enum="CreateCustomApnResult" expires_after="2026-01-14">
+    enum="CreateCustomApnResult" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>Records the result of an attempt to create a custom APN.</summary>
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.CreateCustomApn.ShillError"
-    enum="ShillConnectResult" expires_after="2026-01-14">
+    enum="ShillConnectResult" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>Records shill errors of an attempt to create a custom APN.</summary>
@@ -191,7 +262,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.Apn.CreateExclusivelyEnabledCustomApn.ApnTypes"
-    enum="ApnTypes" expires_after="2026-01-14">
+    enum="ApnTypes" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -202,7 +273,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.Apn.CreateExclusivelyEnabledCustomApn.AuthenticationType"
-    enum="ApnAuthenticationType" expires_after="2026-01-14">
+    enum="ApnAuthenticationType" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -213,7 +284,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.Apn.CreateExclusivelyEnabledCustomApn.IpType"
-    enum="ApnIpType" expires_after="2026-01-14">
+    enum="ApnIpType" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -224,7 +295,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.Apn.CreateExclusivelyEnabledCustomApn.Result"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -234,7 +305,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.CustomApns.Count" units="count"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -244,7 +315,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.CustomApns.{CustomApnState}.Count"
-    units="count" expires_after="2026-01-14">
+    units="count" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -258,7 +329,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.DisableCustomApn.ApnTypes"
-    enum="ApnTypes" expires_after="2026-01-14">
+    enum="ApnTypes" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -268,14 +339,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.DisableCustomApn.Result"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>Records the result of an attempt to disable a custom APN.</summary>
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.EnableCustomApn.ApnTypes"
-    enum="ApnTypes" expires_after="2025-08-10">
+    enum="ApnTypes" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -285,21 +356,21 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.EnableCustomApn.Result"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>Records the result of an attempt to enable a custom APN.</summary>
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.Login.AllowApnModification"
-    enum="BooleanEnabled" expires_after="2026-01-14">
+    enum="BooleanEnabled" expires_after="2026-12-01">
   <owner>nikhilcn@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>Tracks the state of AllowApnModification policy at login.</summary>
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.Managed.MigrationType"
-    enum="ManagedApnMigrationType" expires_after="2026-01-14">
+    enum="ManagedApnMigrationType" expires_after="2026-12-01">
   <owner>hsuregan@google.com</owner>
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
@@ -311,7 +382,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.ModifyCustomApn.AllowApnModification"
-    enum="BooleanEnabled" expires_after="2026-01-14">
+    enum="BooleanEnabled" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -321,7 +392,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.ModifyCustomApn.ApnTypes"
-    enum="ApnTypes" expires_after="2026-01-14">
+    enum="ApnTypes" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -331,14 +402,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.ModifyCustomApn.Result"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>Records the result of an attempt to modify a custom APN.</summary>
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.Policy.AllowApnModification"
-    enum="BooleanEnabled" expires_after="2026-01-14">
+    enum="BooleanEnabled" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -348,7 +419,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.RemoveCustomApn.AllowApnModification"
-    enum="BooleanEnabled" expires_after="2026-01-14">
+    enum="BooleanEnabled" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -358,7 +429,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.RemoveCustomApn.ApnTypes"
-    enum="ApnTypes" expires_after="2026-01-14">
+    enum="ApnTypes" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -368,14 +439,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.RemoveCustomApn.Result"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>Records the result of an attempt to remove a custom APN.</summary>
 </histogram>
 
 <histogram name="Network.Ash.Cellular.Apn.Unmanaged.MigrationType"
-    enum="UnmanagedApnMigrationType" expires_after="2026-01-14">
+    enum="UnmanagedApnMigrationType" expires_after="2026-12-01">
   <owner>hsuregan@google.com</owner>
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
@@ -387,7 +458,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.ConfigurationFailure.Type"
-    enum="CellularConfigurationFailureType" expires_after="2026-01-14">
+    enum="CellularConfigurationFailureType" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -397,7 +468,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.ConnectionResult.{CustomApnsStatus}.All"
-    enum="ShillConnectResult" expires_after="2026-01-14">
+    enum="ShillConnectResult" expires_after="2026-12-01">
   <owner>nikhilcn@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -415,7 +486,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.ESim.HermesInstallationAttempt.Step"
-    enum="InstallationAttemptStep" expires_after="2026-01-14">
+    enum="InstallationAttemptStep" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -427,7 +498,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.ESim.PolicyInstall.Method"
-    enum="ESimPolicyInstallMethod" expires_after="2026-01-14">
+    enum="ESimPolicyInstallMethod" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -438,7 +509,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.ESim.PolicyInstall.NoAvailableProfiles"
-    enum="ESimPolicyInstallMethod" expires_after="2026-01-14">
+    enum="ESimPolicyInstallMethod" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -452,7 +523,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.ESim.PolicyInstall.{UserErrorHandling}.{Method}"
-    enum="ESimOperationResult" expires_after="2026-01-14">
+    enum="ESimOperationResult" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -478,7 +549,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.ESim.SmdsScan.{SmdsScanMethod}.ProfileCount"
-    units="units" expires_after="2026-01-14">
+    units="units" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -495,7 +566,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.ESim.SmdsScan.{SmdsType}.{UserErrorHandling}"
-    enum="ESimOperationResult" expires_after="2026-01-14">
+    enum="ESimOperationResult" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -516,7 +587,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.ESim.SmdsScanDuration2.{SmdsType}.{DurationType}"
-    units="ms" expires_after="2026-01-14">
+    units="ms" expires_after="2026-12-01">
   <owner>chadduffin@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -536,7 +607,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.ESim.UserInstall.Method"
-    enum="ESimUserInstallMethod" expires_after="2026-01-14">
+    enum="ESimUserInstallMethod" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -548,7 +619,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.ESim.UserInstall.{UserErrorHandling}.{Method}"
-    enum="ESimOperationResult" expires_after="2026-01-14">
+    enum="ESimOperationResult" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -574,7 +645,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.SimLock.Policy.Notification.Event"
-    enum="SimLockNotificationEvent" expires_after="2026-01-14">
+    enum="SimLockNotificationEvent" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>nikhilcn@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
@@ -586,7 +657,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Cellular.SimLock.Policy.Notification.LockType"
-    enum="SimPinLockType" expires_after="2026-01-14">
+    enum="SimPinLockType" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>nikhilcn@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
@@ -598,7 +669,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Cellular.SimLock.Policy.{PinLockPolicy}.ActiveSIMLockStatus"
-    enum="SimPinLockType" expires_after="2026-01-14">
+    enum="SimPinLockType" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>nikhilcn@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
@@ -616,7 +687,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.DefaultNetwork.MeterSubtype"
-    enum="NetworkTechnologyMeterSubtype" expires_after="2026-01-14">
+    enum="NetworkTechnologyMeterSubtype" expires_after="2026-12-01">
   <owner>hsuregan@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -630,7 +701,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Hotspot.SetConfig.OperationResult"
-    enum="HotspotSetConfigResult" expires_after="2026-01-14">
+    enum="HotspotSetConfigResult" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -640,7 +711,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Hotspot.Upstream.Cellular.Capability.AllowStatus"
-    enum="HotspotAllowStatus" expires_after="2026-01-14">
+    enum="HotspotAllowStatus" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -653,7 +724,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Hotspot.Upstream.Cellular.Capability.AllowStatusAtLogin"
-    enum="HotspotAllowStatus" expires_after="2026-01-14">
+    enum="HotspotAllowStatus" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -666,7 +737,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Hotspot.Upstream.Cellular.CheckReadiness.OperationResult"
-    enum="HotspotCheckReadinessResult" expires_after="2026-01-14">
+    enum="HotspotCheckReadinessResult" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -677,7 +748,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Hotspot.Upstream.Cellular.Disabled.Reason"
-    enum="HotspotDisableReason" expires_after="2026-01-14">
+    enum="HotspotDisableReason" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -687,7 +758,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Hotspot.Upstream.Cellular.Enabled.UpstreamStatus"
-    enum="HotspotUpstreamStatus" expires_after="2026-01-14">
+    enum="HotspotUpstreamStatus" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -697,7 +768,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Hotspot.Upstream.Cellular.EnableHotspot.Latency"
-    units="ms" expires_after="2026-01-14">
+    units="ms" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -708,7 +779,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Hotspot.Upstream.Cellular.Usage.Config.AutoDisable"
-    enum="BooleanEnabled" expires_after="2026-01-14">
+    enum="BooleanEnabled" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -720,7 +791,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Hotspot.Upstream.Cellular.Usage.Config.CompatibilityMode"
-    enum="BooleanEnabled" expires_after="2025-11-20">
+    enum="BooleanEnabled" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -730,7 +801,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Hotspot.Upstream.Cellular.Usage.Config.MAR"
-    enum="BooleanEnabled" expires_after="2026-01-14">
+    enum="BooleanEnabled" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -741,7 +812,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.Hotspot.Upstream.Cellular.Usage.Duration"
-    units="ms" expires_after="2026-01-14">
+    units="ms" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -752,7 +823,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Hotspot.Upstream.Cellular.Usage.ManagedStateWhenHotspotEnabled"
-    enum="BooleanManaged" expires_after="2026-01-14">
+    enum="BooleanManaged" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -763,7 +834,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Hotspot.Upstream.Cellular.Usage.MaxConnectedDeviceCount"
-    units="count" expires_after="2026-01-14">
+    units="count" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -774,7 +845,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.Hotspot.Upstream.Cellular.{Operation}.OperationResult"
-    enum="HotspotSetEnabledResult" expires_after="2026-01-14">
+    enum="HotspotSetEnabledResult" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -788,7 +859,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.VPN.{VPNProviderType}.ConfigurationSource"
-    enum="VPNConfigurationSource" expires_after="2026-01-14">
+    enum="VPNConfigurationSource" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -805,7 +876,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.WiFi.Hidden.RemovalAttempt"
-    units="network removal attempts" expires_after="2026-01-14">
+    units="network removal attempts" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -817,7 +888,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.WiFi.Hidden.RemovalAttempt.Result"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -832,7 +903,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.WiFi.Hidden.{LoginStatus}" enum="Boolean"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -849,20 +920,8 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
-<histogram name="Network.Ash.WiFi.WeakestLoginConnectionAvailability"
-    enum="WiFiSecurityType" expires_after="2025-07-01">
-  <owner>skuhne@chromium.org</owner>
-  <owner>rbock@google.com</owner>
-  <summary>
-    Logs the weakest security type for a connectable, configured and available
-    wireless network while the user logs in.
-
-    Note: This histogram is needed for managed migration related research.
-  </summary>
-</histogram>
-
 <histogram name="Network.Ash.WiFiDirect.CapabilitiesWhenUpgrade"
-    enum="WifiP2PCapabilities" expires_after="2026-01-14">
+    enum="WifiP2PCapabilities" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -871,7 +930,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.WiFiDirect.Connection.Duration" units="ms"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -881,7 +940,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.WiFiDirect.TagSocket.OperationResult"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -891,7 +950,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.WiFiDirect.{GroupType}.DisconnectReason"
-    enum="WifiP2PDisconnectReason" expires_after="2026-01-14">
+    enum="WifiP2PDisconnectReason" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -905,7 +964,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.WiFiDirect.{Operation}.OperationResult"
-    enum="WifiP2POperationResult" expires_after="2026-01-14">
+    enum="WifiP2POperationResult" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -921,7 +980,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.{NetworkType}.ConnectionResult.NonUserInitiated"
-    enum="ShillConnectResult" expires_after="2026-01-14">
+    enum="ShillConnectResult" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -933,7 +992,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.{NetworkType}.ConnectionResult.UserInitiated"
-    enum="UserInitiatedNetworkConnectResult" expires_after="2026-01-14">
+    enum="UserInitiatedNetworkConnectResult" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -944,7 +1003,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.{NetworkType}.ConnectionResult.{Filtering}"
-    enum="ShillConnectResult" expires_after="2026-01-14">
+    enum="ShillConnectResult" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -964,7 +1023,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.{NetworkType}.DisconnectionsWithoutUserAction"
-    enum="NetworkConnectionState" expires_after="2026-01-14">
+    enum="NetworkConnectionState" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -976,7 +1035,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.{NetworkType}.DisconnectionsWithoutUserAction.ShillError"
-    enum="ShillConnectResult" expires_after="2026-01-14">
+    enum="ShillConnectResult" expires_after="2026-12-01">
   <owner>chadduffin@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -987,7 +1046,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Ash.{TechnologyType}.EnabledState.{Operation}.Result"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1008,7 +1067,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Ash.{TechnologyType}.EnabledState.{Operation}.ResultCode"
-    enum="ShillConnectResult" expires_after="2026-01-14">
+    enum="ShillConnectResult" expires_after="2026-12-01">
   <owner>nikhilcn@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1028,8 +1087,36 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
+<histogram name="Network.BrokeredTcpClientSocket.SocketCreationTime"
+    units="microseconds" expires_after="2026-03-30">
+  <owner>ricea@chromium.org</owner>
+  <owner>src/net/OWNERS</owner>
+  <summary>
+    The time elapsed between the start of a brokered TCP socket creation request
+    and when the socket is received by the network service. This is recorded
+    once for every brokered TCP socket that is created.
+
+    The histogram is not reported on Windows machines without high resolution
+    clocks.
+  </summary>
+</histogram>
+
+<histogram name="Network.BrokeredUdpClientSocket.SocketCreationTime"
+    units="microseconds" expires_after="2026-03-30">
+  <owner>ricea@chromium.org</owner>
+  <owner>src/net/OWNERS</owner>
+  <summary>
+    The time elapsed between the start of a brokered UDP socket creation request
+    and when the socket is received by the network service. This is recorded
+    once for every brokered UDP socket that is created.
+
+    The histogram is not reported on Windows machines without high resolution
+    clocks.
+  </summary>
+</histogram>
+
 <histogram name="Network.CaptivePortalResult" enum="CaptivePortalNetworkState"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>stevenjb@chromium.org</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -1039,7 +1126,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.Apn.UseAttachApnOnSave" enum="Boolean"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1051,7 +1138,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Cellular.CarrierLock.ConfigurationStateAfterInitialization"
-    enum="CellularCarrierLockInitialState" expires_after="2025-07-27">
+    enum="CellularCarrierLockInitialState" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>
@@ -1062,7 +1149,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.CarrierLock.Error.{ErrorType}"
-    enum="CellularCarrierLockError" expires_after="2025-07-27">
+    enum="CellularCarrierLockError" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>
@@ -1079,7 +1166,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.CarrierLock.FcmCommunicationResult"
-    enum="CellularCarrierLockFcmResult" expires_after="2025-05-15">
+    enum="CellularCarrierLockFcmResult" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>
@@ -1088,14 +1175,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.CarrierLock.FcmNotificationType"
-    enum="CellularCarrierLockFcmNotification" expires_after="2025-05-15">
+    enum="CellularCarrierLockFcmNotification" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>Emitted on every notification received from FCM service.</summary>
 </histogram>
 
 <histogram name="Network.Cellular.CarrierLock.Initialization.{Trigger}"
-    units="count" expires_after="2025-07-27">
+    units="count" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>
@@ -1111,7 +1198,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.CarrierLock.LockState"
-    enum="CellularCarrierLockLockState" expires_after="2025-07-27">
+    enum="CellularCarrierLockLockState" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>
@@ -1123,7 +1210,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.CarrierLock.ModemConfigurationResult"
-    enum="CellularCarrierLockConfigurationResult" expires_after="2025-05-15">
+    enum="CellularCarrierLockConfigurationResult" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>Emitted each time the modem was successfully configured.</summary>
@@ -1131,7 +1218,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Cellular.CarrierLock.NumConsecutiveConfigurationFailures"
-    units="count" expires_after="2025-05-15">
+    units="count" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>
@@ -1143,7 +1230,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.CarrierLock.ProvisioningServerResponse"
-    enum="CellularCarrierLockProvisioningResult" expires_after="2025-05-15">
+    enum="CellularCarrierLockProvisioningResult" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>
@@ -1153,7 +1240,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.CarrierLock.PsmClaimResponse"
-    enum="CellularCarrierLockPsmResult" expires_after="2025-07-27">
+    enum="CellularCarrierLockPsmResult" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>
@@ -1162,7 +1249,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.CarrierLock.{ConsecutiveFailuresType}"
-    units="count" expires_after="2025-05-15">
+    units="count" expires_after="2026-05-15">
   <owner>michamazur@google.com</owner>
   <owner>cros-cellular-core@google.com</owner>
   <summary>
@@ -1176,7 +1263,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.DisableProfile.Result"
-    enum="HermesResponseStatus" expires_after="2026-01-14">
+    enum="HermesResponseStatus" expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1188,7 +1275,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.EnableProfile.Result"
-    enum="HermesResponseStatus" expires_after="2026-01-14">
+    enum="HermesResponseStatus" expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1200,7 +1287,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Installation.NonUserErrorSuccessRate"
-    enum="HermesResponseStatus" expires_after="2026-01-14">
+    enum="HermesResponseStatus" expires_after="2026-12-01">
   <owner>nikhilcn@chromium.org</owner>
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
@@ -1217,7 +1304,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.InstallPendingProfile.Result"
-    enum="HermesResponseStatus" expires_after="2026-01-14">
+    enum="HermesResponseStatus" expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1233,7 +1320,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.InstallViaQrCode.DBusResult"
-    enum="DBusResult" expires_after="2026-01-14">
+    enum="DBusResult" expires_after="2026-12-01">
   <owner>nikhilcn@chromium.org</owner>
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
@@ -1246,7 +1333,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.InstallViaQrCode.Result{OperationType}"
-    enum="HermesResponseStatus" expires_after="2026-01-14">
+    enum="HermesResponseStatus" expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1266,7 +1353,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Policy.BlockNonManagedCellularBehavior"
-    enum="NetworkBlockNonManagedCellularBehavior" expires_after="2026-01-14">
+    enum="NetworkBlockNonManagedCellularBehavior" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1278,7 +1365,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Policy.ConnectionResult.All"
-    enum="ShillCellularConnectResult" expires_after="2026-01-14">
+    enum="ShillCellularConnectResult" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
@@ -1291,7 +1378,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Policy.Disconnections"
-    enum="NetworkCellularConnectionState" expires_after="2026-01-14">
+    enum="NetworkCellularConnectionState" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1301,7 +1388,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Policy.EuiccStatusUploadResult"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1314,7 +1401,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Policy.ResetEuicc.Duration" units="ms"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1323,7 +1410,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Policy.ResetEuicc.Result"
-    enum="NetworkCellularResetEuiccResult" expires_after="2026-01-14">
+    enum="NetworkCellularResetEuiccResult" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1335,7 +1422,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Policy.ServiceAtLogin.Count"
-    units="units" expires_after="2026-01-14">
+    units="units" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1345,7 +1432,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Policy.StatusAtLogin"
-    enum="NetworkESimPolicyStatusAtLogin" expires_after="2026-01-14">
+    enum="NetworkESimPolicyStatusAtLogin" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1358,7 +1445,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Policy.Usage.Count"
-    enum="NetworkCellularUsage" expires_after="2026-01-14">
+    enum="NetworkCellularUsage" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1368,7 +1455,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Policy.Usage.Duration" units="seconds"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
@@ -1379,7 +1466,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.ProfileDownload.ActivationCode.Latency"
-    units="ms" expires_after="2026-01-14">
+    units="ms" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1392,7 +1479,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.ProfileDownload.PendingProfile.Latency"
-    units="ms" expires_after="2026-01-14">
+    units="ms" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1401,21 +1488,21 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.ProfileRenameResult"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>Tracks the rate of success of setting a profile nickname.</summary>
 </histogram>
 
 <histogram name="Network.Cellular.ESim.ProfileUninstallationResult"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>Tracks the rate of success of uninstalling a profile.</summary>
 </histogram>
 
 <histogram name="Network.Cellular.ESim.RefreshInstalledProfilesLatency"
-    units="ms" expires_after="2026-01-14">
+    units="ms" expires_after="2026-12-01">
   <owner>nikhilcn@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1427,7 +1514,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="Network.Cellular.ESim.RequestPendingProfiles.OperationResult"
     enum="NetworkCellularESimRequestPendingProfilesResult"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1441,7 +1528,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.SetupFlowResult"
-    enum="ESimSetupFlowResult" expires_after="2026-01-14">
+    enum="ESimSetupFlowResult" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1450,7 +1537,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.StatusAtLogin"
-    enum="NetworkCellularESimProfileStatus" expires_after="2026-01-14">
+    enum="NetworkCellularESimProfileStatus" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1461,7 +1548,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="Network.Cellular.ESim.UninstallProfile.OperationResult"
     enum="NetworkCellularESimUninstallOperationResult"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1474,7 +1561,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.UninstallProfile.Result"
-    enum="HermesResponseStatus" expires_after="2026-01-14">
+    enum="HermesResponseStatus" expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1484,7 +1571,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.ESim.Usage.Count" enum="NetworkCellularUsage"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1494,7 +1581,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.InhibitResult"
-    enum="NetworkCellularInhibitResult" expires_after="2026-01-14">
+    enum="NetworkCellularInhibitResult" expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1505,7 +1592,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.Pin.{SimPinOperation}"
-    enum="SimPinOperationResult" expires_after="2026-01-14">
+    enum="SimPinOperationResult" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1531,7 +1618,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.PrepareCellularConnection.OperationResult"
-    enum="NetworkCellularPrepareForConnectionResult" expires_after="2026-01-14">
+    enum="NetworkCellularPrepareForConnectionResult" expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1544,7 +1631,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.PSim.OtaActivationResult"
-    enum="NetworkCellularPSimActivationResult" expires_after="2026-01-14">
+    enum="NetworkCellularPSimActivationResult" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1554,7 +1641,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.PSim.SetupFlowResult"
-    enum="PSimSetupFlowResult" expires_after="2026-01-14">
+    enum="PSimSetupFlowResult" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1564,7 +1651,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.PSim.StatusAtLogin"
-    enum="NetworkCellularPSimActivationState" expires_after="2026-01-14">
+    enum="NetworkCellularPSimActivationState" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1574,7 +1661,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.PSim.Usage.Count" enum="NetworkCellularUsage"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1584,7 +1671,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.{SimPinOperation}.SimPINLockPolicy"
-    enum="BooleanEnabled" expires_after="2026-01-14">
+    enum="BooleanEnabled" expires_after="2026-12-01">
   <owner>nikhilcn@chromium.org</owner>
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
@@ -1601,7 +1688,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.{SimType}.CellularSetup.{Result}.Duration"
-    units="ms" expires_after="2026-01-14">
+    units="ms" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1619,7 +1706,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.{SimType}.ConnectionResult.All"
-    enum="ShillCellularConnectResult" expires_after="2026-01-14">
+    enum="ShillCellularConnectResult" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1638,7 +1725,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.{SimType}.ConnectionResult.UserInitiated"
-    enum="UserInitiatedCellularConnectResult" expires_after="2026-01-14">
+    enum="UserInitiatedCellularConnectResult" expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1653,7 +1740,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.{SimType}.DisconnectByPolicy.Result"
-    enum="BooleanSuccess" expires_after="2026-01-14">
+    enum="BooleanSuccess" expires_after="2026-12-01">
   <owner>jiajunz@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1667,7 +1754,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.{SimType}.Disconnections"
-    enum="NetworkCellularConnectionState" expires_after="2026-01-14">
+    enum="NetworkCellularConnectionState" expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1682,7 +1769,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.{SimType}.ServiceAtLoginCount{PolicyState}"
-    units="units" expires_after="2026-01-14">
+    units="units" expires_after="2026-12-01">
   <owner>khorimoto@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1703,7 +1790,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.{SimType}.TimeToConnected" units="ms"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1717,7 +1804,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Cellular.{SimType}.Usage.Duration" units="seconds"
-    expires_after="2026-01-14">
+    expires_after="2026-12-01">
   <owner>hsuregan@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <summary>
@@ -1730,8 +1817,45 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
+<histogram
+    name="Network.ContentDecodingInterceptor.CreateDataPipeSuccess.{ContentDecodingInterceptorClientType}"
+    enum="Boolean" expires_after="2026-07-19">
+  <owner>horo@chromium.org</owner>
+  <owner>blink-network-stack@google.com</owner>
+  <summary>
+    Result of creating the Mojo data pipe used between the decoding thread and
+    the data receiving thread for the RendererSideContentDecoding feature.
+    Recorded whenever the renderer process receives a resource that needs to be
+    decoded, or content decoding is intercepted for downloads initiated via
+    navigation or for Signed Exchange (SXG) responses and when
+    RendererSideContentDecoding feature is enabled.
+  </summary>
+  <token key="ContentDecodingInterceptorClientType"
+      variants="ContentDecodingInterceptorClientType"/>
+</histogram>
+
+<histogram
+    name="Network.ContentDecodingInterceptor.CreateDataPipeSuccessTime.{ContentDecodingInterceptorClientType}"
+    units="microseconds" expires_after="2026-07-26">
+  <owner>horo@chromium.org</owner>
+  <owner>blink-network-stack@google.com</owner>
+  <summary>
+    The time taken to create the Mojo data pipe used between the decoding thread
+    and the data receiving thread for the RendererSideContentDecoding feature.
+    Recorded whenever the renderer process successfully creates the data pipe
+    for a resource that needs to be decoded, or content decoding is intercepted
+    for downloads initiated via navigation or for Signed Exchange (SXG)
+    responses and when RendererSideContentDecoding feature is enabled.
+
+    The histogram is not reported on Windows machines without high resolution
+    clocks.
+  </summary>
+  <token key="ContentDecodingInterceptorClientType"
+      variants="ContentDecodingInterceptorClientType"/>
+</histogram>
+
 <histogram name="Network.DnsProxy.DnsOverHttpsMode"
-    enum="DnsProxy.DnsOverHttpsMode" expires_after="2025-12-31">
+    enum="DnsProxy.DnsOverHttpsMode" expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1741,7 +1865,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.DnsOverHttpsQuery.HttpErrors"
-    enum="DnsProxy.HttpError" expires_after="2025-12-31">
+    enum="DnsProxy.HttpError" expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1751,7 +1875,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.NameserverTypes"
-    enum="DnsProxy.NameserverType" expires_after="2025-12-31">
+    enum="DnsProxy.NameserverType" expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1761,7 +1885,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.PlainTextProbe.{Family}.Errors"
-    enum="DnsProxy.QueryError" expires_after="2025-12-31">
+    enum="DnsProxy.QueryError" expires_after="2026-12-31">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1776,7 +1900,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.PlainTextProbe.{Family}.FailedRetries"
-    units="count" expires_after="2025-12-31">
+    units="count" expires_after="2026-12-31">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1791,7 +1915,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.PlainTextProbe.{Family}.Results"
-    enum="DnsProxy.QueryResult" expires_after="2025-12-31">
+    enum="DnsProxy.QueryResult" expires_after="2026-12-31">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1806,7 +1930,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.PlainTextProbe.{Family}.ResultsWithRetries"
-    enum="DnsProxy.QueryResult" expires_after="2025-12-31">
+    enum="DnsProxy.QueryResult" expires_after="2026-12-31">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1822,7 +1946,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.PlainTextProbe.{Family}.RetriesUntilSuccess"
-    units="count" expires_after="2025-12-31">
+    units="count" expires_after="2026-12-31">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1837,7 +1961,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.Query.Failed{Stage}Duration" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1873,7 +1997,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.Query.{Stage}Duration" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1909,7 +2033,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.{Family}Nameservers" units="units"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1924,7 +2048,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.{ProcessType}.Event"
-    enum="DnsProxy.ProcessEvent" expires_after="2025-12-31">
+    enum="DnsProxy.ProcessEvent" expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1942,7 +2066,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.{Type}Query.Errors"
-    enum="DnsProxy.QueryError" expires_after="2025-12-31">
+    enum="DnsProxy.QueryError" expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1957,7 +2081,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.{Type}Query.FailedResolveDuration" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1978,7 +2102,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.{Type}Query.ResolveDuration" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -1999,7 +2123,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.{Type}Query.Results"
-    enum="DnsProxy.QueryResult" expires_after="2025-12-31">
+    enum="DnsProxy.QueryResult" expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2014,7 +2138,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.{Type}Query.ResultsWithRetries"
-    enum="DnsProxy.QueryResult" expires_after="2025-12-31">
+    enum="DnsProxy.QueryResult" expires_after="2026-12-31">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2029,7 +2153,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Mdns.{ServiceType}" enum="MdnsQueryType"
-    expires_after="2025-08-24">
+    expires_after="2026-12-31">
   <owner>nmuggli@google.com</owner>
   <owner>project-bolton@google.com</owner>
   <summary>
@@ -2041,11 +2165,12 @@ chromium-metrics-reviews@google.com.
     <variant name="Googlecast"/>
     <variant name="Other"/>
     <variant name="PrintScan"/>
+    <variant name="UUID"/>
   </token>
 </histogram>
 
 <histogram name="Network.Multicast.ARC.ActiveTime" units="%"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>chuweih@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2057,7 +2182,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.ARC.WiFi.{Protocol}.ActiveCount"
-    units="packets" expires_after="2025-12-31">
+    units="packets" expires_after="2026-12-31">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2073,7 +2198,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.ARC.WiFi.{Protocol}.InactiveCount"
-    units="packets" expires_after="2025-12-31">
+    units="packets" expires_after="2026-12-31">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2089,7 +2214,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.TotalCount" units="packets"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2100,7 +2225,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.{Technology}.ConnectedCount" units="packets"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2117,7 +2242,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.{Technology}.{Protocol}.ConnectedCount"
-    units="packets" expires_after="2025-12-31">
+    units="packets" expires_after="2026-12-31">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2138,7 +2263,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.NetworkPortalDetectorRunCount" units="attempts"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>stevenjb@chromium.org</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -2148,7 +2273,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.NetworkPortalDetectorState" enum="NetworkPortalState"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>stevenjb@chromium.org</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -2157,7 +2282,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.NetworkPortalDetectorType" enum="NetworkTechnology"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>stevenjb@chromium.org</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -2169,7 +2294,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.NetworkPortalNotificationState"
-    enum="CaptivePortalNetworkState" expires_after="2025-12-31">
+    enum="CaptivePortalNetworkState" expires_after="2026-12-31">
   <owner>stevenjb@chromium.org</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -2180,7 +2305,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.NetworkPortalSigninMode"
-    enum="NetworkPortalSigninMode" expires_after="2025-12-31">
+    enum="NetworkPortalSigninMode" expires_after="2026-12-31">
   <owner>stevenjb@chromium.org</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -2190,7 +2315,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.NetworkPortalSigninSource"
-    enum="NetworkPortalSigninSource" expires_after="2025-12-31">
+    enum="NetworkPortalSigninSource" expires_after="2026-12-31">
   <owner>stevenjb@chromium.org</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -2200,7 +2325,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.NetworkPortalSigninTime" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>stevenjb@chromium.org</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -2210,7 +2335,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Patchpanel.ArcService"
-    enum="NetworkPatchpanelArcEvent" expires_after="2025-12-31">
+    enum="NetworkPatchpanelArcEvent" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -2225,7 +2350,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Patchpanel.Dbus" enum="NetworkPatchpanelDbusEvent"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -2239,7 +2364,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Patchpanel.Tethering.CreateTetheredNetwork"
-    enum="NetworkPatchpanelDownstreamNetworkResult" expires_after="2025-12-31">
+    enum="NetworkPatchpanelDownstreamNetworkResult" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2249,7 +2374,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Patchpanel.Tethering.DHCPServer"
-    enum="NetworkPatchpanelDHCPServerEvent" expires_after="2025-12-31">
+    enum="NetworkPatchpanelDHCPServerEvent" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2259,7 +2384,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.PortalSuspectedToOnlineTime" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>stevenjb@chromium.org</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -2269,8 +2394,35 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Network.PrefetchMatches.FirstHeaderMissingFromPrefetch"
+    enum="RequestHeader" expires_after="2026-07-19">
+  <owner>ricea@chromium.org</owner>
+  <owner>blink-network-stack@google.com</owner>
+  <summary>
+    For every failed match in network::PrefetchMatches() caused by a header in
+    the `headers` field sent by the render process that was not in the prefetch,
+    logs the name of the first header that was missing. Logged once per request
+    that matched NIK and URL but failed to match due to an unexpected header.
+    Not logged if a header value mismatch was seen first.
+  </summary>
+</histogram>
+
+<histogram name="Network.PrefetchMatches.FirstHeaderValueMismatch"
+    enum="RequestHeader" expires_after="2026-07-19">
+  <owner>ricea@chromium.org</owner>
+  <owner>blink-network-stack@google.com</owner>
+  <summary>
+    For every failed match in network::PrefetchMatches() caused by a header in
+    the `headers` field sent by the render process that had a different value
+    from the same header in the prefetch, logs the name of the first header that
+    failed to match. Logged once per request that matched NIK and URL but failed
+    to match due to a header value mismatch. Not logged in a header missing from
+    the prefetch was seen first.
+  </summary>
+</histogram>
+
 <histogram name="Network.PrefetchMatches.FirstMismatch"
-    enum="PrefetchMatchesResourceRequestField" expires_after="2025-05-18">
+    enum="PrefetchMatchesResourceRequestField" expires_after="2026-07-19">
   <owner>ricea@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
@@ -2280,8 +2432,23 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Network.PrefetchMatches.HeaderOnlyInPrefetch"
+    enum="RequestHeader" expires_after="2026-07-19">
+  <owner>ricea@chromium.org</owner>
+  <owner>blink-network-stack@google.com</owner>
+  <summary>
+    For every failed match in network::PrefetchMatches() caused by a header in
+    the `headers` field of the prefetch that wasn't in the `headers` field sent
+    by the render process, logs the name of a header that was missing. Logged
+    for every missing header for every request that matched NIK and URL but
+    failed to match due to a header value mismatch. Not logged if there were
+    headers from the render process that were unexpected or had differing
+    values.
+  </summary>
+</histogram>
+
 <histogram name="Network.PrefetchMatches.Result" enum="Boolean"
-    expires_after="2025-05-18">
+    expires_after="2026-07-19">
   <owner>ricea@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
@@ -2292,7 +2459,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.RedirectFoundToOnlineTime" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>stevenjb@chromium.org</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -2304,8 +2471,8 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.SharedDictionary.CreateBrotliSourceStreamWithDictionary"
-    units="microseconds" expires_after="2025-08-24">
-  <owner>horo@chromium.org</owner>
+    units="microseconds" expires_after="2026-08-30">
+  <owner>pmeenan@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
     The time spent creating a brotli source stream with a dictionary. Logged
@@ -2318,8 +2485,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.SharedDictionary.CreateZstdSourceStreamWithDictionary"
-    units="microseconds" expires_after="2025-06-08">
-  <owner>horo@chromium.org</owner>
+    units="microseconds" expires_after="2026-08-30">
+  <owner>pmeenan@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
     The time spent creating a zstd source stream with a dictionary. Logged when
@@ -2328,11 +2495,47 @@ chromium-metrics-reviews@google.com.
 
     Note that clients without high-resolution clocks will report 0 for very
     short times.
+
+    Warning: this histogram was expired from 2025-06-08 to 2024-08-27; data may
+    be missing.
+  </summary>
+</histogram>
+
+<histogram name="Network.SharedDictionary.DocumentRequestCacheResult"
+    enum="SharedDictionaryDocumentRequestCacheResult"
+    expires_after="2026-07-05">
+  <owner>pmeenan@chromium.org</owner>
+  <owner>blink-network-stack@google.com</owner>
+  <summary>
+    For each request that is for a document destination that has a shared
+    compression dictionary available and is using the disk-based dictionary
+    storage, records if the dictionary was available in one of the memory
+    caches.
+
+    Logged at the time a request is sent and only for those requests that were
+    for a document destination and had a compression dictionary available.
+  </summary>
+</histogram>
+
+<histogram name="Network.SharedDictionary.DocumentRequestMetadataResult"
+    enum="SharedDictionaryDocumentRequestMetadataResult"
+    expires_after="2026-11-28">
+  <owner>wbjacksonjr@chromium.org</owner>
+  <owner>blink-network-stack@google.com</owner>
+  <summary>
+    For each request that is for a document destination that has a shared
+    compression dictionary available and is using the disk-based dictionary
+    storage, records if the dictionary's metadata was ready in memory at request
+    initiation time, or if the request had to wait for the metadata to load from
+    disk.
+
+    This metric is logged only for those requests that were for a document
+    destination and had a compression dictionary available.
   </summary>
 </histogram>
 
 <histogram name="Network.SharedDictionary.EncodingType"
-    enum="SharedDictionaryEncodingType" expires_after="2025-08-03">
+    enum="SharedDictionaryEncodingType" expires_after="2026-08-23">
   <owner>nidhijaju@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
@@ -2341,7 +2544,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.CAPPORT.ContainsBytesRemaining"
-    enum="BooleanSuccess" expires_after="2025-12-31">
+    enum="BooleanSuccess" expires_after="2026-12-31">
   <owner>akahuang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2353,7 +2556,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.CAPPORT.ContainsSecondsRemaining"
-    enum="BooleanSuccess" expires_after="2025-12-31">
+    enum="BooleanSuccess" expires_after="2026-12-31">
   <owner>akahuang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2365,7 +2568,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.CAPPORT.ContainsVenueInfoURL"
-    enum="BooleanSuccess" expires_after="2025-12-31">
+    enum="BooleanSuccess" expires_after="2026-12-31">
   <owner>akahuang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2377,7 +2580,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.CAPPORT.MaxSecondsRemaining" units="seconds"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>akahuang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2389,7 +2592,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.CAPPORT.QueryResult" enum="CAPPORTQueryResult"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>akahuang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2400,7 +2603,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="Network.Shill.Cellular.3GPPRegistrationDelayedDrop"
     enum="NetworkCellular3GPPRegistrationDelayedDrop"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2411,7 +2614,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.AutoConnectTotalTime" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2424,7 +2627,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.AutoConnectTries" units="units"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2437,7 +2640,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.ConnectResult"
-    enum="PlatformCellularConnectResult" expires_after="2025-12-31">
+    enum="PlatformCellularConnectResult" expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2451,7 +2654,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.ConnectResult.{ApnType}"
-    enum="PlatformCellularConnectResult" expires_after="2025-12-31">
+    enum="PlatformCellularConnectResult" expires_after="2026-12-31">
   <owner>danielwinkler@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2465,7 +2668,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.DevicePresenceStatus"
-    enum="BooleanPresent" expires_after="2025-12-31">
+    enum="BooleanPresent" expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2475,7 +2678,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.Drop" enum="NetworkCellularTechnology"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2485,7 +2688,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.EntitlementCheck"
-    enum="NetworkCellularEntitlementCheck" expires_after="2025-12-31">
+    enum="NetworkCellularEntitlementCheck" expires_after="2026-12-31">
   <owner>andrewlassalle@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2496,7 +2699,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.ExpiredLeaseLengthSeconds2"
-    units="seconds" expires_after="2025-12-31">
+    units="seconds" expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2509,7 +2712,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.NetworkConnectionIPType"
-    enum="NetworkConnectionIPType" expires_after="2025-12-31">
+    enum="NetworkConnectionIPType" expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2519,7 +2722,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.PortalResult"
-    enum="NetworkPortalResult" expires_after="2025-12-31">
+    enum="NetworkPortalResult" expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2529,7 +2732,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.ServiceErrors"
-    enum="NetworkServiceError" expires_after="2025-12-31">
+    enum="NetworkServiceError" expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2539,7 +2742,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.SignalStrengthBeforeDrop" units="units"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2549,7 +2752,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.TechnologyEnabled"
-    enum="BooleanEnabled" expires_after="2025-12-31">
+    enum="BooleanEnabled" expires_after="2026-12-31">
   <owner>rmao@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2559,7 +2762,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.TimeToConfig" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2569,7 +2772,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.TimeToConnect" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2579,7 +2782,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.TimeToDisable" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2589,7 +2792,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.TimeToEnable" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2599,7 +2802,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.TimeToInitialize" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2609,7 +2812,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.TimeToOnline" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2619,7 +2822,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.TimeToPortal" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2629,8 +2832,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.TimeToRedirectFound" units="ms"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2641,7 +2843,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Cellular.TimeToScan" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>ejcaruso@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2653,7 +2855,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.ConnectionDiagnosticsIssue"
-    enum="ConnectionDiagnosticsIssue" expires_after="2025-12-31">
+    enum="ConnectionDiagnosticsIssue" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2665,8 +2867,50 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Network.Shill.Eap.Event" enum="NetworkEapConnectionEvent"
+    expires_after="2026-12-31">
+  <owner>olsa@google.com</owner>
+  <owner>chromeos-commercial-networking@google.com</owner>
+  <summary>
+    ChromeOS network metric that tracks the EAP TLS connection events.
+  </summary>
+</histogram>
+
+<histogram name="Network.Shill.Eap.EventCaCertExperiment1"
+    enum="NetworkEapConnectionEvent" expires_after="2026-12-31">
+  <owner>olsa@google.com</owner>
+  <owner>chromeos-commercial-networking@google.com</owner>
+  <summary>
+    ChromeOS network metric that tracks the EAP TLS connection events under the
+    experiment SingleCaCertVerificationPhase1 if system CA certs are in use and
+    custom cert is in use for the server authentication.
+  </summary>
+</histogram>
+
+<histogram name="Network.Shill.Eap.EventCaCertExperiment2"
+    enum="NetworkEapConnectionEvent" expires_after="2026-12-31">
+  <owner>olsa@google.com</owner>
+  <owner>chromeos-commercial-networking@google.com</owner>
+  <summary>
+    ChromeOS network metric that tracks the EAP TLS connection events under the
+    experiment SingleCaCertVerificationPhase2 if system CA certs are in use and
+    custom cert is in use for the server authentication.
+  </summary>
+</histogram>
+
+<histogram name="Network.Shill.Eap.EventCaCertExpValidCondition"
+    enum="NetworkEapConnectionEvent" expires_after="2026-12-31">
+  <owner>olsa@google.com</owner>
+  <owner>chromeos-commercial-networking@google.com</owner>
+  <summary>
+    ChromeOS network metric that tracks the EAP TLS connection events without
+    experiments if system CA certs are in use and custom cert is in use for
+    server authentication.
+  </summary>
+</histogram>
+
 <histogram name="Network.Shill.Ethernet.DevicePresenceStatus"
-    enum="BooleanPresent" expires_after="2025-12-31">
+    enum="BooleanPresent" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2676,7 +2920,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Ethernet.Driver" enum="EthernetDriver"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>chuweih@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2686,7 +2930,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Ethernet.ExpiredLeaseLengthSeconds2"
-    units="seconds" expires_after="2025-12-31">
+    units="seconds" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2699,7 +2943,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Ethernet.PortalResult"
-    enum="NetworkPortalResult" expires_after="2025-12-31">
+    enum="NetworkPortalResult" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2711,7 +2955,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Ethernet.ServiceErrors"
-    enum="NetworkServiceError" expires_after="2025-12-31">
+    enum="NetworkServiceError" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2721,7 +2965,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Ethernet.TimeToConfig" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2734,7 +2978,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Ethernet.TimeToInitialize" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2746,7 +2990,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Ethernet.TimeToOnline" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2758,7 +3002,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Ethernet.TimeToPortal" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2770,8 +3014,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Ethernet.TimeToRedirectFound" units="ms"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2784,7 +3027,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDector.CAPPORTAdvertised"
-    enum="NetworkCAPPORTSupport" expires_after="2025-12-31">
+    enum="NetworkCAPPORTSupport" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2803,7 +3046,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDector.CAPPORTSupported"
-    enum="NetworkCAPPORTSupport" expires_after="2025-12-31">
+    enum="NetworkCAPPORTSupport" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2822,7 +3065,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Shill.PortalDetector.AggregateCAPPORTResult.{Technology}"
-    enum="PortalDetectorAggregateCAPPORTResult" expires_after="2025-12-31">
+    enum="PortalDetectorAggregateCAPPORTResult" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2834,7 +3077,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.AggregateResult.{Technology}"
-    enum="PortalDetectorAggregateResult" expires_after="2025-12-31">
+    enum="PortalDetectorAggregateResult" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2846,7 +3089,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Shill.PortalDetector.AttemptsToDisconnect.{Technology}"
-    units="attempts" expires_after="2025-12-31">
+    units="attempts" expires_after="2026-12-31">
   <owner>hugobenichi@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2859,7 +3102,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.AttemptsToOnline.{Technology}"
-    units="attempts" expires_after="2025-12-31">
+    units="attempts" expires_after="2026-12-31">
   <owner>hugobenichi@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2872,7 +3115,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Shill.PortalDetector.AttemptsToRedirectFound.{Technology}"
-    units="attempts" expires_after="2025-12-31">
+    units="attempts" expires_after="2026-12-31">
   <owner>hugobenichi@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2884,7 +3127,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.CAPPORTAdvertised.{Technology}"
-    enum="NetworkCAPPORTSupport" expires_after="2025-12-31">
+    enum="NetworkCAPPORTSupport" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2897,7 +3140,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.CAPPORTSupported.{Technology}"
-    enum="NetworkCAPPORTSupport" expires_after="2025-12-31">
+    enum="NetworkCAPPORTSupport" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2909,7 +3152,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.HTTPReponseCode.{Technology}"
-    units="response code" expires_after="2025-12-31">
+    units="response code" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2936,7 +3179,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Shill.PortalDetector.HTTPReponseContentLength.{Technology}"
-    units="bytes" expires_after="2025-12-31">
+    units="bytes" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2959,7 +3202,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.HTTPResponseCode.{Technology}"
-    units="response code" expires_after="2025-12-31">
+    units="response code" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2980,7 +3223,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Shill.PortalDetector.HTTPResponseContentLength.{Technology}"
-    units="bytes" expires_after="2025-12-31">
+    units="bytes" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2997,7 +3240,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.InitialResult.{Technology}"
-    enum="PortalDetectorResult" expires_after="2025-12-31">
+    enum="PortalDetectorResult" expires_after="2026-12-31">
   <owner>hugobenichi@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3008,7 +3251,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.RepeatResult.{Technology}"
-    enum="PortalDetectorResult" expires_after="2025-12-31">
+    enum="PortalDetectorResult" expires_after="2026-12-31">
   <owner>hugobenichi@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3021,7 +3264,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Shill.PortalDetector.TermsAndConditionsAggregateResult"
-    enum="TermsAndConditionsAggregateResult" expires_after="2025-12-31">
+    enum="TermsAndConditionsAggregateResult" expires_after="2026-12-31">
   <owner>damiendejean@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3032,7 +3275,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Shill.PortalDetector.{AttemptResult}Duration.{Technology}"
-    units="ms" expires_after="2025-12-31">
+    units="ms" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3048,7 +3291,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.{ProbeType}Duration.{Technology}"
-    units="ms" expires_after="2025-12-31">
+    units="ms" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3063,7 +3306,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.{Transition}.{Technology}"
-    units="ms" expires_after="2025-12-31">
+    units="ms" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3087,7 +3330,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PPPMTUValue" units="bytes"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3098,7 +3341,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.Driver" enum="VPNDriver"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3108,7 +3351,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.Ikev2.AuthenticationType"
-    enum="VPNIPsecAuthenticationType" expires_after="2025-12-31">
+    enum="VPNIPsecAuthenticationType" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3118,7 +3361,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.L2tpIpsecTunnelGroupUsage"
-    enum="VPNL2TPIPsecTunnelGroupUsage" expires_after="2025-12-31">
+    enum="VPNL2TPIPsecTunnelGroupUsage" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3129,7 +3372,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.OpenVPNCipher" enum="VPNOpenVPNCipher"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>taoyl@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3139,7 +3382,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.RemoteAuthenticationType"
-    enum="VPNRemoteAuthenticationType" expires_after="2025-12-31">
+    enum="VPNRemoteAuthenticationType" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3149,7 +3392,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.ServicesNumber" units="units"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3160,7 +3403,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.TimeToConfig" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3170,7 +3413,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.TimeToOnline" units="ms"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3180,7 +3423,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.UserAuthenticationType"
-    enum="VPNUserAuthenticationType" expires_after="2025-12-31">
+    enum="VPNUserAuthenticationType" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3190,7 +3433,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.WireGuardAllowedIPsType"
-    enum="VPNWireGuardAllowedIPsType" expires_after="2025-12-31">
+    enum="VPNWireGuardAllowedIPsType" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3200,7 +3443,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.WireGuardKeyPairSource"
-    enum="VPNWireGuardKeyPairSource" expires_after="2025-12-31">
+    enum="VPNWireGuardKeyPairSource" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3210,7 +3453,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.WireGuardPeersNum" units="WireGuard peers"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3220,7 +3463,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.ConnectFailureReason"
-    enum="VPNConnectFailureReason" expires_after="2025-12-31">
+    enum="VPNConnectFailureReason" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3232,7 +3475,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.ConnectionLostReason"
-    enum="VPNConnectionLostReason" expires_after="2025-12-31">
+    enum="VPNConnectionLostReason" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3245,7 +3488,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.EspEncryptionAlgorithm"
-    enum="VPNIPsecEncryptionAlgorithm" expires_after="2025-12-31">
+    enum="VPNIPsecEncryptionAlgorithm" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3258,7 +3501,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.EspIntegrityAlgorithm"
-    enum="VPNIPsecIntegrirtyAlgorithm" expires_after="2025-12-31">
+    enum="VPNIPsecIntegrirtyAlgorithm" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3271,7 +3514,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IkeDHGroup" enum="VPNIPsecDHGroup"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3284,7 +3527,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IkeEncryptionAlgorithm"
-    enum="VPNIPsecEncryptionAlgorithm" expires_after="2025-12-31">
+    enum="VPNIPsecEncryptionAlgorithm" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3297,7 +3540,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IkeIntegrityAlgorithm"
-    enum="VPNIPsecIntegrirtyAlgorithm" expires_after="2025-12-31">
+    enum="VPNIPsecIntegrirtyAlgorithm" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3310,7 +3553,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPType" enum="NetworkIPType"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3322,7 +3565,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPv4ExcludedRoutesLargestPrefix"
-    units="units" expires_after="2025-12-31">
+    units="units" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3335,7 +3578,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPv4ExcludedRoutesNumber"
-    units="units" expires_after="2025-12-31">
+    units="units" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3347,7 +3590,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPv4IncludedRoutesLargestPrefix"
-    units="units" expires_after="2025-12-31">
+    units="units" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3360,7 +3603,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPv4IncludedRoutesNumber"
-    units="units" expires_after="2025-12-31">
+    units="units" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3374,7 +3617,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPv4RoutingType"
-    enum="VPNRoutingType" expires_after="2025-12-31">
+    enum="VPNRoutingType" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3390,7 +3633,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPv6ExcludedRoutesLargestPrefix"
-    units="units" expires_after="2025-12-31">
+    units="units" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3403,7 +3646,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPv6ExcludedRoutesNumber"
-    units="units" expires_after="2025-12-31">
+    units="units" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3415,7 +3658,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPv6IncludedRoutesLargestPrefix"
-    units="units" expires_after="2025-12-31">
+    units="units" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3428,7 +3671,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPv6IncludedRoutesNumber"
-    units="units" expires_after="2025-12-31">
+    units="units" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3442,7 +3685,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.IPv6RoutingType"
-    enum="VPNRoutingType" expires_after="2025-12-31">
+    enum="VPNRoutingType" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3458,7 +3701,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.MTU" units="units"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3470,7 +3713,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.NameServers" enum="VPNNameServers"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3483,7 +3726,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Shill.Vpn.{VPNType}.TimeConnectedToDisconnectedSeconds"
-    units="seconds" expires_after="2025-12-31">
+    units="seconds" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3497,7 +3740,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.TimeConnectToConnectedMillis"
-    units="ms" expires_after="2025-12-31">
+    units="ms" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3511,7 +3754,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.TimeConnectToIdleMillis"
-    units="ms" expires_after="2025-12-31">
+    units="ms" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3526,7 +3769,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.TimeReconnectToConnectedMillis"
-    units="ms" expires_after="2025-12-31">
+    units="ms" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3541,7 +3784,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.{VPNType}.TimeReconnectToIdleMillis"
-    units="ms" expires_after="2025-12-31">
+    units="ms" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3557,8 +3800,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.AdapterAllowlisted"
-    enum="WiFiAdapterInAllowlist" expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    enum="WiFiAdapterInAllowlist" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS WiFi usage metric emitted every time the WiFi adapter is enabled.
@@ -3568,7 +3811,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ANQP.AddressTypeAvailabilitySupport"
-    enum="WiFiANQPAddressTypeAvailabilitySupport" expires_after="2025-12-31">
+    enum="WiFiANQPAddressTypeAvailabilitySupport" expires_after="2026-12-31">
   <owner>damiendejean@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3579,7 +3822,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ANQP.NetworkAuthTypeSupport"
-    enum="WiFiANQPNetworkAuthTypeSupport" expires_after="2025-12-31">
+    enum="WiFiANQPNetworkAuthTypeSupport" expires_after="2026-12-31">
   <owner>damiendejean@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3590,7 +3833,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ANQP.QueryResult"
-    enum="WiFiANQPQueryResult" expires_after="2025-12-31">
+    enum="WiFiANQPQueryResult" expires_after="2026-12-31">
   <owner>damiendejean@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3600,7 +3843,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ANQP.VenueNameSupport"
-    enum="WiFiANQPVenueNameSupport" expires_after="2025-12-31">
+    enum="WiFiANQPVenueNameSupport" expires_after="2026-12-31">
   <owner>damiendejean@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3610,7 +3853,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ANQP.VenueURLSupport"
-    enum="WiFiANQPVenueURLSupport" expires_after="2025-12-31">
+    enum="WiFiANQPVenueURLSupport" expires_after="2026-12-31">
   <owner>damiendejean@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3620,8 +3863,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Ap80211kSupport" enum="WiFiAp80211kSupport"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the number of Wireless Access Points that
@@ -3630,8 +3873,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Ap80211rSupport" enum="WiFiAp80211rSupport"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the number of Wireless Access Points that
@@ -3640,7 +3883,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Ap80211uANQPSupport"
-    enum="WiFiAp80211uANQPSupport" expires_after="2025-12-31">
+    enum="WiFiAp80211uANQPSupport" expires_after="2026-12-31">
   <owner>damiendejean@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3650,8 +3893,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Ap80211vBSSMaxIdlePeriodSupport"
-    enum="WiFiAp80211vBSSMaxIdlePeriodSupport" expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    enum="WiFiAp80211vBSSMaxIdlePeriodSupport" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the number of Wireless Access Points that
@@ -3661,8 +3904,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Ap80211vBSSTransitionSupport"
-    enum="WiFiAp80211vBSSTransitionSupport" expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    enum="WiFiAp80211vBSSTransitionSupport" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the number of Wireless Access Points that
@@ -3672,8 +3915,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Ap80211vDMSSupport"
-    enum="WiFiAp80211vDMSSupport" expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    enum="WiFiAp80211vDMSSupport" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the number of Wireless Access Points that
@@ -3682,7 +3925,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ApAlternateEDCASupport"
-    enum="WiFiApAlternateEDCASupport" expires_after="2025-12-31">
+    enum="WiFiApAlternateEDCASupport" expires_after="2026-12-31">
   <owner>damiendejean@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3693,8 +3936,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ApChannelSwitch" enum="WiFiApChannelSwitch"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric sampled when an AP switches channels. Shows
@@ -3703,8 +3946,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ApDisconnectReason" enum="WiFiReasonCode"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric. Reason code reported when the AP disconnects
@@ -3713,8 +3956,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ApDisconnectType" enum="WiFiStatusType"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric. Broad category of reason AP disconnected a
@@ -3723,7 +3966,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ApSCSupport" enum="WiFiApSCSupport"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>damiendejean@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3733,8 +3976,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.AssocFailureType" enum="WiFiStatusCode"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric. Status code reported when an 802.11
@@ -3745,8 +3988,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.AuthFailureType" enum="WiFiStatusCode"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric. Status code reported when an 802.11
@@ -3757,8 +4000,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.AutoConnectableServices" units="units"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the number of wifi services available for
@@ -3767,8 +4010,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.AvailableBSSesAtConnect" units="units"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the number of BSSes (endpoints) available
@@ -3777,7 +4020,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.BadPassphraseServiceType"
-    enum="WiFiBadPassphraseServiceType" expires_after="2025-12-31">
+    enum="WiFiBadPassphraseServiceType" expires_after="2026-12-31">
   <owner>yichenyu@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3788,7 +4031,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Band6GHzSupport" enum="Band6GHzSupport"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>rmekonnen@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3799,8 +4042,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.BSSTransitionManagementSupport"
-    enum="WiFiBSSTransitionManagementSupport" expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    enum="WiFiBSSTransitionManagementSupport" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric recording BSS Transition Management statuses. This
@@ -3810,8 +4053,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.Channel" enum="NetworkChannelType"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric. The channel used for each successful WiFi
@@ -3820,8 +4063,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.CiscoAdaptiveFTSupport"
-    enum="WiFiCiscoAdaptiveFTSupport" expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    enum="WiFiCiscoAdaptiveFTSupport" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the number of Wireless Access Points that
@@ -3831,8 +4074,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ClientDisconnectReason"
-    enum="WiFiReasonCode" expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    enum="WiFiReasonCode" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric. Reason code reported when the client
@@ -3841,8 +4084,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ClientDisconnectType" enum="WiFiStatusType"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric. Broad category of reason client disconnected
@@ -3851,8 +4094,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.CQMNotification"
-    enum="WiFiCQMNotificationType" expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    enum="WiFiCQMNotificationType" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS Wifi Connection Quality Monitor(CQM) Notifications metric. This is
@@ -3863,8 +4106,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.DevicePresenceStatus" enum="BooleanPresent"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric that tracks the presence of a WiFi device in the
@@ -3873,8 +4116,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.Disconnect"
-    enum="NetworkWiFiDisconnectType" expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    enum="NetworkWiFiDisconnectType" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric that tracks the cause of an 802.11 wireless
@@ -3884,8 +4127,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.EapInnerProtocol" enum="EAPInnerProtocol"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric sampled on each successful 802.1x wireless
@@ -3894,8 +4137,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.EapOuterProtocol" enum="EAPOuterProtocol"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric sampled on each successful 802.1x wireless
@@ -3904,8 +4147,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.ExpiredLeaseLengthSeconds2" units="seconds"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric that tracks the length of a lease for a
@@ -3915,8 +4158,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.FallbackDNSTestResult"
-    enum="FallbackDNSTestResult" expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    enum="FallbackDNSTestResult" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric that tracks the result of the fallback
@@ -3926,7 +4169,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Hidden.EverConnected"
-    enum="BooleanConnected" expires_after="2025-12-31">
+    enum="BooleanConnected" expires_after="2026-12-31">
   <owner>jonmann@chromium.org</owner>
   <owner>tnagel@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3941,7 +4184,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Hidden.LastConnected" units="days"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jonmann@chromium.org</owner>
   <owner>tnagel@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -3955,7 +4198,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.HiddenSSIDEverConnected"
-    enum="BooleanEverConnected" expires_after="2025-12-31">
+    enum="BooleanEverConnected" expires_after="2026-12-31">
   <owner>tnagel@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <owner>cros-privacy-core@google.com</owner>
@@ -3968,7 +4211,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.HiddenSSIDNetworkCount" units="units"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>tnagel@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <owner>cros-privacy-core@google.com</owner>
@@ -3983,7 +4226,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.HS20Support" enum="HotspotSupport"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3995,8 +4238,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.MBOSupport" enum="MBOSupport"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@google.com</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric that tracks the Multi-Band Operation (MBO) support
@@ -4006,7 +4249,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.NeighborLinkMonitorFailure"
-    enum="NeighborLinkMonitorFailureType" expires_after="2025-12-31">
+    enum="NeighborLinkMonitorFailureType" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -4017,8 +4260,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.NetworkConnectionIPType"
-    enum="NetworkConnectionIPType" expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    enum="NetworkConnectionIPType" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric that tracks the types of IP configuration used for
@@ -4027,8 +4270,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.NetworkProblemDetected"
-    enum="NetworkProblemType" expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    enum="NetworkProblemType" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric that tracks the network problems
@@ -4037,7 +4280,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.ConnectionResult"
-    enum="NetworkServiceError" expires_after="2025-12-31">
+    enum="NetworkServiceError" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4048,7 +4291,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.Domains" units="count"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4059,7 +4302,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.HomeOis" units="count"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4070,7 +4313,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.InterworkingDurationMillis"
-    units="ms" expires_after="2025-12-31">
+    units="ms" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4081,7 +4324,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.InterworkingMatches"
-    units="count" expires_after="2025-12-31">
+    units="count" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4092,7 +4335,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.Match" enum="PasspointMatch"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4103,7 +4346,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.Meteredness"
-    enum="PasspointMeteredness" expires_after="2025-12-31">
+    enum="PasspointMeteredness" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4114,7 +4357,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.Origin" enum="PasspointOrigin"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4124,7 +4367,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.ProvisioningResult"
-    enum="PasspointProvisioningResult" expires_after="2025-12-31">
+    enum="PasspointProvisioningResult" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4134,7 +4377,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.RemovalResult"
-    enum="PasspointRemovalResult" expires_after="2025-12-31">
+    enum="PasspointRemovalResult" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4142,7 +4385,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.RequiredHomeOis" units="count"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4154,7 +4397,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.RoamingOis" units="count"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4165,7 +4408,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.SavedCredentials" units="count"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4176,7 +4419,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.Security"
-    enum="PasspointSecurity" expires_after="2025-12-31">
+    enum="PasspointSecurity" expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4187,7 +4430,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.Passpoint.TermsAndConditions"
-    enum="PasspointTermsAndConditions" expires_after="2025-12-31">
+    enum="PasspointTermsAndConditions" expires_after="2026-12-31">
   <owner>damiendejean@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -4197,7 +4440,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.PasspointNetworkCount" units="count"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-networking@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4208,8 +4451,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.PhyMode" enum="NetworkPhyModeType"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric. The standard advertised by the AP for each
@@ -4222,8 +4465,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.PortalResult" enum="NetworkPortalResult"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
   <owner>hugobenichi@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -4233,8 +4475,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.RegulatoryDomain" enum="RegulatoryDomain"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric that tracks which country the WiFi regulatory
@@ -4244,8 +4486,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.RememberedNetworkCount" units="units"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network diagnostic metric sampling the number of 802.11 wireless
@@ -4255,9 +4497,10 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Network.Shill.WiFi.RememberedSystemNetworkCount" units="units"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+<histogram
+    name="Network.Shill.WiFi.RememberedSystemNetworkCount{ShillWiFiRememberedNetworkSecurityMode}"
+    units="units" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the number of 802.11 wireless networks
@@ -4268,59 +4511,69 @@ chromium-metrics-reviews@google.com.
     It might be surprising to have a system configuration profile metric sampled
     when a user configuration profile is loaded. But this ensures that we have
     equal numbers of samples for system and user configuration profiles.
+    {ShillWiFiRememberedNetworkSecurityMode}
   </summary>
+  <token key="ShillWiFiRememberedNetworkSecurityMode"
+      variants="ShillWiFiRememberedNetworkSecurityMode">
+    <variant name=""/>
+  </token>
 </histogram>
 
-<histogram name="Network.Shill.WiFi.RememberedUserNetworkCount" units="units"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+<histogram
+    name="Network.Shill.WiFi.RememberedUserNetworkCount{ShillWiFiRememberedNetworkSecurityMode}"
+    units="units" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the number of 802.11 wireless networks
     configured from a user configuration profile. This metric is sampled each
     time a user configuration profile is loaded, such as when a user logs in.
+    {ShillWiFiRememberedNetworkSecurityMode}
   </summary>
+  <token key="ShillWiFiRememberedNetworkSecurityMode"
+      variants="ShillWiFiRememberedNetworkSecurityMode">
+    <variant name=""/>
+  </token>
 </histogram>
 
-<histogram base="true" name="Network.Shill.WiFi.RoamComplete"
-    enum="WiFiRoamComplete" expires_after="2025-12-31">
-<!-- Name completed by histogram_suffixes name="RoamSecurityType" -->
-
-  <owner>matthewmwang@chromium.org</owner>
+<histogram name="Network.Shill.WiFi.RoamComplete{RoamSecurityType}"
+    enum="WiFiRoamComplete" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric recording roam successes or failures. This is
     recorded every time a client succeeds or fails to roam from one wireless
-    access point to another.
+    access point to another. {RoamSecurityType}
   </summary>
 </histogram>
 
-<histogram base="true" name="Network.Shill.WiFi.RoamTime" units="ms"
-    expires_after="2025-12-31">
-<!-- Name completed by histogram_suffixes name="RoamSecurityType" -->
-
-  <owner>matthewmwang@chromium.org</owner>
+<histogram name="Network.Shill.WiFi.RoamTime{RoamSecurityType}" units="ms"
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric recording roam time in milliseconds. This is
     recorded every time a successful roam from one wireless access point to
-    another occurs.
+    another occurs. {RoamSecurityType}
   </summary>
 </histogram>
 
-<histogram name="Network.Shill.WiFi.ScanResult" enum="WiFiScanResult"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+<histogram name="Network.Shill.WiFi.ScanResult{ProgressiveScan}"
+    enum="WiFiScanResult" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric describing, for a WiFi scan attempt, what scan
-    method is used and whether it ends in a connection.
+    method is used and whether it ends in a connection. {ProgressiveScan}
   </summary>
+  <token key="ProgressiveScan" variants="ProgressiveScan">
+    <variant name=""/>
+  </token>
 </histogram>
 
 <histogram name="Network.Shill.WiFi.ScanTimeInEbusy" units="ms"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric describing, for a WiFi scan attempt, how many
@@ -4329,8 +4582,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.Security" enum="NetworkSecurityType"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network usage metric. The security setting for each successful WiFi
@@ -4339,7 +4592,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.SecurityChange"
-    enum="NetworkSecurityChange" expires_after="2025-12-31">
+    enum="NetworkSecurityChange" expires_after="2026-12-31">
   <owner>andrzejo@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -4352,30 +4605,28 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.ServiceErrors" enum="NetworkServiceError"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS connection manager service errors for wifi interface.
   </summary>
 </histogram>
 
-<histogram base="true" name="Network.Shill.WiFi.SessionLength" units="ms"
-    expires_after="2025-12-31">
-<!-- Name completed by histogram_suffixes name="RoamSecurityType" -->
-
-  <owner>matthewmwang@chromium.org</owner>
+<histogram name="Network.Shill.WiFi.SessionLength{RoamSecurityType}" units="ms"
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric recording session length in milliseconds. This is
     recorded every time an uninterrupted session with a wireless access point is
-    terminated.
+    terminated. {RoamSecurityType}
   </summary>
 </histogram>
 
 <histogram name="Network.Shill.WiFi.SessionTagState.{Event}"
-    enum="WiFiSessionTagState" expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    enum="WiFiSessionTagState" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>druth@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -4393,8 +4644,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.SignalAtDisconnect" units="negative dBm"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric indicating the negative of the dBm received signal
@@ -4403,8 +4654,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.SignalStrength" units="negative dBm"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric indicating the negative of the dBm received signal
@@ -4413,8 +4664,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.SupplicantAttempts" units="attempts"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     Number of attempts required for a WiFi device to be established with WPA
@@ -4430,7 +4681,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.TimeFromRekeyToFailureSeconds"
-    units="seconds" expires_after="2025-12-31">
+    units="seconds" expires_after="2026-12-31">
   <owner>billyzhao@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -4442,8 +4693,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.TimeResumeToReady" units="ms"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric sampling the time from the resume event
@@ -4453,8 +4704,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.TimeResumeToReadyHB" units="ms"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric sampling the time from the resume event
@@ -4465,8 +4716,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.TimeResumeToReadyLB" units="ms"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric sampling the time from the resume event
@@ -4477,8 +4728,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.TimeResumeToReadyUHB" units="ms"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric sampling the time from the resume event
@@ -4489,8 +4740,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.TimeToConfig" units="ms"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric sampling the time to configure Layer 3
@@ -4498,20 +4749,24 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Network.Shill.Wifi.TimeToConnect" units="ms"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+<histogram name="Network.Shill.Wifi.TimeToConnect{ProgressiveScan}" units="ms"
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric sampling the time to connect to a WiFi
     Basic Service Set (which consists of the access point and associated
     stations on a particular WiFi channel for a specific network).
+    {ProgressiveScan}
   </summary>
+  <token key="ProgressiveScan" variants="ProgressiveScan">
+    <variant name=""/>
+  </token>
 </histogram>
 
 <histogram name="Network.Shill.Wifi.TimeToInitialize" units="ms"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric sampling the time to initialize an
@@ -4519,19 +4774,22 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Network.Shill.Wifi.TimeToJoin" units="ms"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+<histogram name="Network.Shill.Wifi.TimeToJoin{ProgressiveScan}" units="ms"
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric sampling the time to join (associate
-    plus authenticate) an 802.11 wireless network.
+    plus authenticate) an 802.11 wireless network. {ProgressiveScan}
   </summary>
+  <token key="ProgressiveScan" variants="ProgressiveScan">
+    <variant name=""/>
+  </token>
 </histogram>
 
 <histogram name="Network.Shill.Wifi.TimeToOnline" units="ms"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric sampling the time to determine that an
@@ -4540,8 +4798,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.TimeToPortal" units="ms"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -4552,8 +4809,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.TimeToRedirectFound" units="ms"
-    expires_after="2025-12-31">
-  <owner>matthewmwang@chromium.org</owner>
+    expires_after="2026-12-31">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -4563,31 +4819,37 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Network.Shill.Wifi.TimeToScan" units="ms"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
-  <owner>cros-network-metrics@google.com</owner>
-  <summary>
-    ChromeOS network performance metric sampling the time to scan WiFi until a
-    connection is found.
-  </summary>
-</histogram>
-
-<histogram name="Network.Shill.Wifi.TimeToScanAndConnect" units="ms"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+<histogram name="Network.Shill.Wifi.TimeToScanAndConnect{ProgressiveScan}"
+    units="ms" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric sampling the time between the beginning
     of a WiFi scan (if the scan includes both a progressive scan and a full
     scan, the TimeToScanAndConnect starts with the first scan of the series) and
-    the completion of a successful connection.
+    the completion of a successful connection. {ProgressiveScan}
   </summary>
+  <token key="ProgressiveScan" variants="ProgressiveScan">
+    <variant name=""/>
+  </token>
+</histogram>
+
+<histogram name="Network.Shill.Wifi.TimeToScan{ProgressiveScan}" units="ms"
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
+  <owner>cros-network-metrics@google.com</owner>
+  <summary>
+    ChromeOS network performance metric sampling the time to scan WiFi until a
+    connection is found. {ProgressiveScan}
+  </summary>
+  <token key="ProgressiveScan" variants="ProgressiveScan">
+    <variant name=""/>
+  </token>
 </histogram>
 
 <histogram name="Network.Shill.WiFi.TransmitBitrateMbps" units="Mbps"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric that tracks the transmit bitrate in Mbps
@@ -4597,8 +4859,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Wifi.UnreliableLinkSignalStrength" units="units"
-    expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network metric sampling the signal strength (0-100) of the wifi
@@ -4608,8 +4870,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.UserInitiatedConnectionFailureReason"
-    enum="ConnectionFailureReason" expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    enum="ConnectionFailureReason" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric that tracks the reasons of failed
@@ -4620,8 +4882,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.WiFi.UserInitiatedConnectionResult"
-    enum="ConnectionResult" expires_after="2025-12-31">
-  <owner>norvez@chromium.org</owner>
+    enum="ConnectionResult" expires_after="2026-12-31">
+  <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
     ChromeOS network performance metric that tracks the result of user-initiated
@@ -4630,7 +4892,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.{Technology}.DHCPv4ProvisionDurationMillis"
-    units="ms" expires_after="2025-12-31">
+    units="ms" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4643,8 +4905,20 @@ chromium-metrics-reviews@google.com.
   <token key="Technology" variants="PhysicalTechnology"/>
 </histogram>
 
+<histogram name="Network.Shill.{Technology}.DHCPv4RenewRebind"
+    enum="DHCPv4RenewRebind" expires_after="2026-12-31">
+  <owner>chenzikai@google.com</owner>
+  <owner>cros-network-metrics@google.com</owner>
+  <summary>
+    ChromeOS network performance metric that tracks the number of successful
+    DHCPv4 Renew/Rebind events for {Technology}. The metric will be emitted once
+    per DHCPv4 Renew/Rebind event in shill.
+  </summary>
+  <token key="Technology" variants="PhysicalTechnology"/>
+</histogram>
+
 <histogram name="Network.Shill.{Technology}.IPType" enum="NetworkIPType"
-    expires_after="2025-12-31">
+    expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4659,7 +4933,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.{Technology}.SLAACProvisionDurationMillis"
-    units="ms" expires_after="2025-12-31">
+    units="ms" expires_after="2026-12-31">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4672,8 +4946,35 @@ chromium-metrics-reviews@google.com.
   <token key="Technology" variants="PhysicalTechnology"/>
 </histogram>
 
+<histogram
+    name="Network.Shill.{Technology}.{DHCPProvisionReason}.DHCPv4ProvisionResult"
+    enum="DHCPv4ProvisionResult" expires_after="2026-12-31">
+  <owner>chenzikai@google.com</owner>
+  <owner>cros-network-metrics@google.com</owner>
+  <summary>
+    ChromeOS network performance metric that tracks the DHCPv4 provision result
+    for {Technology} due to {DHCPProvisionReason}. The metric is emitted once
+    the provisioning is done (either succeeded or failed).
+  </summary>
+  <token key="Technology" variants="PhysicalTechnology"/>
+  <token key="DHCPProvisionReason" variants="DHCPProvisionReason"/>
+</histogram>
+
+<histogram name="Network.SyntheticResponse.IsHeaderConsistent" enum="Boolean"
+    expires_after="2026-07-19">
+  <owner>sisidovski@chromium.org</owner>
+  <owner>chrome-worker@google.com</owner>
+  <summary>
+    Records whether the committed response headers are consistent with the
+    headers from the network when the service worker synthetic response is used.
+
+    This is recorded in navigation, when the browser receives the response from
+    the network, while committed the navigation with locally stored headers.
+  </summary>
+</histogram>
+
 <histogram name="Network.TrafficCounters.{Technology}.AverageDailyDataUsage"
-    units="MB" expires_after="2025-12-31">
+    units="MB" expires_after="2026-12-31">
   <owner>khegde@google.com</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -4689,7 +4990,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.TrafficCounters.{Technology}.DataUsageNoLastResetTime"
-    units="MB" expires_after="2025-12-31">
+    units="MB" expires_after="2026-12-31">
   <owner>khegde@google.com</owner>
   <owner>cros-network-health-team@google.com</owner>
   <summary>
@@ -4706,7 +5007,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Wifi.Synced.Connection.FailureReason"
-    enum="ConnectionFailureReason" expires_after="2025-06-01">
+    enum="ConnectionFailureReason" expires_after="2026-06-01">
   <owner>jonmann@chromium.org</owner>
   <owner>crisrael@google.com</owner>
   <owner>chromeos-cross-device-eng@google.com</owner>
@@ -4717,7 +5018,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Wifi.Synced.Connection.Result" enum="BooleanSuccess"
-    expires_after="2025-08-03">
+    expires_after="2026-08-02">
   <owner>jonmann@chromium.org</owner>
   <owner>crisrael@google.com</owner>
   <owner>chromeos-cross-device-eng@google.com</owner>
@@ -4728,7 +5029,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Wifi.Synced.Hidden.Fixed" units="networks"
-    expires_after="2025-12-31">
+    expires_after="2026-06-01">
   <owner>jonmann@chromium.org</owner>
   <owner>tnagel@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4741,7 +5042,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Wifi.Synced.ManualConnection.FailureReason"
-    enum="ConnectionFailureReason" expires_after="2025-06-01">
+    enum="ConnectionFailureReason" expires_after="2026-06-01">
   <owner>jonmann@chromium.org</owner>
   <owner>crisrael@google.com</owner>
   <owner>chromeos-cross-device-eng@google.com</owner>
@@ -4752,7 +5053,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Wifi.Synced.ManualConnection.Result"
-    enum="BooleanSuccess" expires_after="2025-06-01">
+    enum="BooleanSuccess" expires_after="2026-06-01">
   <owner>jonmann@chromium.org</owner>
   <owner>crisrael@google.com</owner>
   <owner>chromeos-cross-device-eng@google.com</owner>
@@ -4763,7 +5064,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Wifi.Synced.TotalCount" units="units"
-    expires_after="2025-06-01">
+    expires_after="2026-06-01">
   <owner>jonmann@chromium.org</owner>
   <owner>crisrael@google.com</owner>
   <owner>chromeos-cross-device-eng@google.com</owner>
@@ -4774,7 +5075,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Wifi.Synced.UpdateOperation.FailureReason"
-    enum="ConnectionFailureReason" expires_after="2025-06-01">
+    enum="ConnectionFailureReason" expires_after="2026-06-01">
   <owner>jonmann@chromium.org</owner>
   <owner>crisrael@google.com</owner>
   <owner>chromeos-cross-device-eng@google.com</owner>
@@ -4787,7 +5088,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Wifi.Synced.UpdateOperation.GenerateLocalNetworkConfig.Result"
-    enum="BooleanSuccess" expires_after="2025-06-01">
+    enum="BooleanSuccess" expires_after="2026-06-01">
   <owner>jonmann@chromium.org</owner>
   <owner>crisrael@google.com</owner>
   <owner>chromeos-cross-device-eng@google.com</owner>
@@ -4798,7 +5099,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Wifi.Synced.UpdateOperation.Result"
-    enum="BooleanSuccess" expires_after="2025-06-01">
+    enum="BooleanSuccess" expires_after="2026-06-01">
   <owner>jonmann@chromium.org</owner>
   <owner>crisrael@google.com</owner>
   <owner>chromeos-cross-device-eng@google.com</owner>
@@ -4810,7 +5111,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Wifi.Synced.ZeroNetworksEligibleForSync.Reason"
-    enum="NetworkEligibilityStatus" expires_after="2025-06-01">
+    enum="NetworkEligibilityStatus" expires_after="2026-06-01">
   <owner>jonmann@chromium.org</owner>
   <owner>crisrael@google.com</owner>
   <owner>chromeos-cross-device-eng@google.com</owner>
@@ -4818,36 +5119,6 @@ chromium-metrics-reviews@google.com.
     ChromeOS metric logged for users who have the feature enabled but have zero
     networks eligible for sync. Tracks the reasons why none of the networks are
     eligible.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.AwIpProtection.TokenBatchRequestTime"
-    units="ms" expires_after="2025-07-02">
-  <owner>ciaramcmullin@google.com</owner>
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the elapsed time for successful requests by IpProtectionConfigGetter
-    for blind-signed tokens from BSA.
-
-    This metric only measures part of the Android WebView specific blind-signing
-    implementation and does not encompass the full token batch generation
-    process.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.AwIpProtection.TryGetAuthTokensResult"
-    enum="AwIpProtectionTokenBatchRequestResult" expires_after="2025-07-02">
-  <owner>ciaramcmullin@google.com</owner>
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    The result of handling a request by the network service to the Android
-    WebView's browser logic for a batch of blind-signed auth tokens. This is
-    recorded per request attempt. Retries may result in multiple logs for the
-    same request.
   </summary>
 </histogram>
 
@@ -4867,9 +5138,10 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="NetworkService.CorsURLLoaderFactory.CreateLoaderAndStart2.Duration"
-    units="microseconds" expires_after="2025-09-10">
+    units="microseconds" expires_after="2026-07-19">
   <owner>olivier@chromium.org</owner>
   <owner>cduvall@chromium.org</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
   <summary>
     Logs the time spent in CorsURLLoaderFactory::CreateLoaderAndStart.
 
@@ -4897,23 +5169,42 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="NetworkService.DeletedOldCacheData" enum="Boolean"
-    expires_after="2024-12-30">
-  <owner>wfh@chromium.org</owner>
-  <owner>mmenke@chromium.org</owner>
+<histogram name="NetworkService.GrantAccessToDataPathError.{Directory}.Posix"
+    enum="PopularOSErrno" expires_after="2026-01-22">
+  <owner>ricea@chromium.org</owner>
+  <owner>src/net/OWNERS</owner>
   <summary>
-    Reports whether or not any old cache data was found and deleted from the
-    http_cache_path when creating a network context within the network service.
-    This is reported each time a network context is created in the network
-    service with a valid http_cache_path and http_cache_enabled is set to true.
+    The system error code after a call to MaybeGrantAccessToDataPath() failed
+    for directory '{Directory}'. Logged during instantiation of a new
+    NetworkContext only on failure to grant access.
 
-    Warning: this histogram was expired from 2023-11-12 to 2024-01-02; data may
-    be missing.
+    Only logged for non-Windows platforms.
   </summary>
+  <token key="Directory">
+    <variant name="NoVarySearch" summary="No_Vary_Search"/>
+    <variant name="SharedDictionary" summary="Shared Dictionary"/>
+  </token>
+</histogram>
+
+<histogram name="NetworkService.GrantAccessToDataPathError.{Directory}.Windows"
+    enum="WinGetLastError" expires_after="2026-08-23">
+  <owner>ricea@chromium.org</owner>
+  <owner>src/net/OWNERS</owner>
+  <summary>
+    The system error code after a call to MaybeGrantAccessToDataPath() failed
+    for directory '{Directory}'. Logged during instantiation of a new
+    NetworkContext only on failure to grant access.
+
+    Only logged on Windows.
+  </summary>
+  <token key="Directory">
+    <variant name="NoVarySearch" summary="No_Vary_Search"/>
+    <variant name="SharedDictionary" summary="Shared Dictionary"/>
+  </token>
 </histogram>
 
 <histogram name="NetworkService.GrantSandboxResult"
-    enum="NetworkServiceSandboxGrantResult" expires_after="2024-09-01">
+    enum="NetworkServiceSandboxGrantResult" expires_after="2026-03-01">
   <owner>wfh@chromium.org</owner>
   <owner>mmenke@chromium.org</owner>
   <summary>
@@ -4924,507 +5215,9 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="NetworkService.IpProtection.AndroidAuthClient.AuthAndSignTime"
-    units="ms" expires_after="2026-01-22">
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the time taken to perform a successful AuthAndSign request via the
-    Android auth client/service. The timer begins when the request is passed
-    onto the auth client, and thus does not include any time for which requests
-    are queued waiting for an auth client to be created.
-
-    This histogram applies only to WebView and will only be emitted if the
-    MaskedDomainList and EnableIpPrivacyProxy features are enabled. The
-    system-provided auth service must also be accessible and able to service
-    requests successfully. The histogram is emitted during auth token
-    generation, which may happen multiple times during a session.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.AndroidAuthClient.CreationTime"
-    units="ms" expires_after="2026-01-22">
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the time taken to create an Android IP Protection auth client,
-    including binding to the system-provided auth service. Measured between
-    BlindSignMessageAndroidImpl::CreateIpProtectionAuthClient and
-    BlindSignMessageAndroidImpl::OnCreateIpProtectionAuthClientComplete.
-
-    This histogram applies only to WebView and will only be emitted if the
-    MaskedDomainList and EnableIpPrivacyProxy features are enabled. The
-    system-provided auth service must also be accessible, but not necessarily
-    able to service requests successfully. The histogram is typically emitted
-    only once for the first auth token generation workflow, but may happen
-    multiple times in the case of serious service-related errors.
-  </summary>
-</histogram>
-
-<histogram
-    name="NetworkService.IpProtection.AndroidAuthClient.GetInitialDataTime"
-    units="ms" expires_after="2026-01-22">
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the time taken to perform a successful GetInitialData request via
-    the Android auth client/service. The timer begins when the request is passed
-    onto the auth client, and thus does not include any time for which requests
-    are queued waiting for an auth client to be created.
-
-    This histogram applies only to WebView and will only be emitted if the
-    MaskedDomainList and EnableIpPrivacyProxy features are enabled. The
-    system-provided auth service must also be accessible and able to service
-    requests successfully. The histogram is emitted during auth token
-    generation, which may happen multiple times during a session.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.AreAuthTokensAvailable"
-    enum="BooleanSuccess" expires_after="2025-06-29">
-  <owner>djmitche@chromium.org</owner>
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    The result of a call to `IpProtectionConfigCache::AreAuthTokensAvailable()`
-    when `NetworkServiceProxyDelegate::OnResolveProxy()` is determining if the
-    request is eligible for IP Protection. If this fails, tokens were not
-    available in all token caches and the request will bypass the IP Protection
-    proxy.
-
-    Note: This metric can be emitted as boolean failure even if there are tokens
-    available in the cache. Without an available proxy list, it cannot be
-    assumed that tokens within the caches are available for the current geo.
-    Thus, this metric can only be emitted as a success when there is a proxy
-    list available.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.EmptyTokenCache"
-    enum="IpProtectionProxyLayer" expires_after="2025-07-06">
-  <owner>djmitche@chromium.org</owner>
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records which token cache (if any) was empty when calling
-    `IpProtectionConfigCache::AreAuthTokensAvailable()`.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.GeoChangeTokenPresence"
-    enum="BooleanAvailable" expires_after="2025-08-10">
-  <owner>abhipatel@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    This histogram is emitted to when changing to a new geo, and tracks whether
-    the token cache already contains tokens for the new geo.
-
-    `IpProtectionConfigCache::SetCurrentGeo(geo_id)` is called when a geo is
-    observed in the `IpProtectionProxyListManager` or
-    `IpProtectionTokenCacheManager`. This metric is useful to help understand if
-    token caching by geo is useful in providing tokens for when a geo shifts
-    back to a previous geo that is contained within the cache.
-
-    If the value is `Available`, it means that when the geo change was observed,
-    the token cache contained some number of tokens for the new geo from a
-    previous refill.
-
-    If the value is `Not Available`, it means that the a new geo was observed,
-    but there was no tokens already in the cache that matched this new geo.
-
-    This histogram will only be emitted to if the MaskedDomainList and
-    EnableIpPrivacyProxy features are enabled, the IpPrivacyCacheTokensByGeo
-    feature parameter is enabled, and a platform-dependent sign-in is complete.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.GetAuthTokenResult"
-    enum="BooleanSuccess" expires_after="2025-08-10">
-  <owner>djmitche@chromium.org</owner>
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    The result of a call to `IpProtectionConfigCache::GetAuthToken()`, which
-    will not happen unless `IpProtectionConfigCache::AreAuthTokensAvailable()`
-    is true. If this fails, it is because the cache was empty when a new
-    connection to a proxy was initiated.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.GetAuthTokenResultForGeo"
-    enum="IpProtectionGetAuthTokenResultForGeo" expires_after="2025-08-10">
-  <owner>abhipatel@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    This metric tracks the effectiveness of token caching in IpProtection,
-    especially during network transitions or non-ideal conditions. It records
-    the outcome of `IpProtectionConfigCache::GetAuthToken()` requests, focusing
-    on token availability and its alignment with the current or a previously
-    cached geographical location. The four possible outcomes indicate successful
-    token retrieval (for current or other geo), or unavailability with or
-    without other cached tokens. This metric is only measured when geo caching
-    is enabled.
-
-    This histogram will only be emitted if the MaskedDomainList and
-    EnableIpPrivacyProxy features are enabled as well as the feature parameter,
-    IpPrivacyCacheTokensByGeo. Some kind of platform-dependent signin is also
-    required.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.GetProxyListResult"
-    enum="IpProtectionGetProxyListResult" expires_after="2025-08-24">
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Whether a call to `IpProtectionConfigCache::GetProxyList()` resulted in
-    obtaining a proxy list. This is measured in
-    `IpProtectionProxyListManagerImpl::OnGotProxyList`.
-
-    If a proxy list was obtained, this histogram also records whether it had at
-    least one valid entry. (It is possible to obtain an empty list from the
-    server, or the list from the server could contain only invalid entries that
-    are rejected by the client.)
-
-    This histogram will only be emitted if the MaskedDomainList and
-    EnableIpPrivacyProxy features are enabled. Some kind of platform-dependent
-    signin is also required.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.IsProxyListAvailable"
-    enum="BooleanAvailable" expires_after="2025-08-24">
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    The result of a call to `IpProtectionConfigCache::IsProxyListAvailable()`
-    when `NetworkServiceProxyDelegate::OnResolveProxy()` is determining if the
-    request is eligible for IP Protection. If this fails, the proxy list was not
-    available and the request will not be routed via any IP Protection proxy.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.OAuthTokenFetchTime" units="ms"
-    expires_after="2025-07-27">
-  <owner>djmitche@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the elapsed time for successful requests by IpProtectionConfigGetter
-    for an OAuth token.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.ProtectionIsAvailableForRequest"
-    enum="BooleanAvailable" expires_after="2025-08-24">
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Whether IP Protection was considered available at the time
-    IpProtectionProxyDelegate::OnResolveProxy identified an IP
-    Protection-eligible request.
-
-    The reasons for why protection is unavailable are not captured by this
-    histogram and are instead each measured in independent histograms.
-
-    This histogram can only be emitted if both the MaskedDomainList and
-    EnableIpPrivacyProxy features are enabled.
-  </summary>
-</histogram>
-
-<histogram
-    name="NetworkService.IpProtection.ProxyAllowList.FlatbufferBuildTime"
-    units="ms" expires_after="2025-06-08">
-  <owner>djmitche@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the time it takes to build the MaskedDomainList flatbuffer data
-    structure. This is recorded once for each successful call to
-    `BuildFromProto`.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.ProxyAllowList.UpdateProcessTime"
-    units="ms" expires_after="2025-08-10">
-  <owner>aakallam@chromium.org</owner>
-  <owner>abhijithnair@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the time it takes to update the MaskedDomainListManager with the
-    contents of the Masked Domain List after the Network Service receives an
-    update from Component Updater. This is only measured for the
-    UrlMatcherWithBypass implementation.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.ProxyAllowList.UpdateSuccess"
-    enum="BooleanSuccess" expires_after="2025-08-10">
-  <owner>aakallam@chromium.org</owner>
-  <owner>abhijithnair@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the result of an attempt to update the MaskedDomainListManager with
-    the contents of the Masked Domain List when it is received from Component
-    Updater.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.ProxyChainFallback"
-    enum="IpProtectionProxyChainId" expires_after="2025-08-10">
-  <owner>djmitche@chromium.org</owner>
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Logged when a proxy chain failure is detected in the proxy delegate's
-    `OnFallback` method, with values defined by the `chain_id` value given in
-    the GetProxyInfo RPC response.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.ProxyListRefreshTime" units="ms"
-    expires_after="2025-07-02">
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Time taken to successfully refresh the IP Protection proxy list, measured
-    from IpProtectionProxyListManagerImpl::RefreshProxyList to
-    IpProtectionProxyListManagerImpl::OnGotProxyList.
-
-    A successful refresh is anything where OnGotProxyList receives a non-nullopt
-    proxy_list, which may include cases where an empty proxy list or a proxy
-    list with only unsuitable entries was fetched over the network. Outright
-    failures and refreshes which were inhibited due to client-side rate limiting
-    will not be measured.
-
-    This histogram will only be emitted if the MaskedDomainList and
-    EnableIpPrivacyProxy features are enabled. Some kind of platform-dependent
-    signin is also required.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.ProxyResolution"
-    enum="IpProtectionProxyResolutionResult" expires_after="never">
-<!-- expires-never: This is used for dashboard metrics (internal: go/ipp-e2e-slos) -->
-
-  <owner>djmitche@chromium.org</owner>
-  <owner>src/components/ip_protection/OWNERS</owner>
-  <summary>
-    The result of IpProtectionProxyDelegate::OnResolveProxy's analysis of a
-    request. The enum values are in the order the checks occur, so for example
-    if the request does not match the MDL and the feature is not enabled,
-    `kNoMdlMatch` will be recorded, as that is checked first.
-
-    When the `MaskedDomainList` feature is disabled, this will always be
-    `kMdlNotPopulated`. Otherwise, when `EnableIpPrivacyProxy` is disabled, this
-    will be `kNoMdlMatch` or `kFeatureDisabled`, depending on whether the
-    request matches the MDL.
-
-    This histogram is emitted for every request that undergoes proxy resolution.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.RequestIsEligibleForProtection"
-    enum="IpProtectionEligibility" expires_after="2025-08-24">
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Whether IpProtectionProxyDelegate::OnResolveProxy determined that a request
-    is eligible for IP Protection, meaning it has matched the network service
-    proxy allowlist (Masked Domain List) and doesn't have an exemption. This
-    histogram also records when the allowlist isn't sufficiently set up to
-    determine eligibility, and the eligibility is therefore unknown.
-
-    The reasons for why the network service proxy allowlist may not be ready are
-    not captured by this histogram. The lack of a Masked Domain List is only one
-    possible reason, whilst an inconclusive bypass policy could be another. Such
-    failure cases should probably be measured via separate histograms as
-    necessary.
-
-    The code path which emits this histogram is only reached if the
-    MaskedDomainList feature is enabled.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.TokenBatchGenerationTime"
-    units="ms" expires_after="2025-07-06">
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the time taken for a successful attempt to generate auth tokens.
-    This only measures the time across a single attempt (not across retries,
-    which may be delayed by a variable backoff).
-
-    This measures the whole token batch generation process, from an
-    IpProtectionTokenCacheManagerImpl's perspective, from just before calling
-    IpProtectionConfigGetter::TryGetAuthTokens until OnGotAuthTokens. Note that
-    if OnGotAuthTokens receives a non-nullopt but empty vector of tokens this is
-    considered a success by this metric.
-
-    Note that if multiple token caches exist (one for each proxy layer), the
-    attempts in each token cache are timed independently, but they will all feed
-    into the same histogram.
-
-    This histogram will only be emitted if the MaskedDomainList and
-    EnableIpPrivacyProxy features are enabled. Some kind of platform-dependent
-    signin is also required.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.TokenBatchRequestTime" units="ms"
-    expires_after="2025-08-10">
-  <owner>djmitche@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the elapsed time for successful requests by IpProtectionConfigGetter
-    for blind-signed tokens from BSA.
-
-    This metric only measures part of the Chrome-specific blind-signing
-    implementation and does not encompass the full token batch generation
-    process. See NetworkService.IpProtection.TokenBatchGenerationTime for a
-    generic measurement of the full token batch generation process.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.TryGetAuthTokensErrors"
-    enum="IpProtectionTokenBatchRequestError" expires_after="2025-08-03">
-  <owner>linxinan@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    This histogram is emitted when any error returned by GetTokens call into the
-    BSA library. The error message is hashed into unsigned 32 bit integer. For
-    more information on the possible errors from BSA see
-    https://docs.google.com/document/d/1zv3AqLkALZGsvCKYd1M3UytNpyY0ecK55LdsioubmC4.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.TryGetAuthTokensResult"
-    enum="IpProtectionTokenBatchRequestResult" expires_after="2025-07-27">
-  <owner>djmitche@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    The result of handling a request by the network process to the browser
-    process for a batch of blind-signed auth tokens.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.{ProxyLayer}.TokenExpirationRate"
-    units="tokens" expires_after="2025-08-24">
-  <owner>djmitche@chromium.org</owner>
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Number of auth tokens for {ProxyLayer} that expired before they were used,
-    as a rate per hour, up to 100,000. This value is measured approximately
-    every 5 minutes.
-  </summary>
-  <token key="ProxyLayer">
-    <variant name="ProxyA"/>
-    <variant name="ProxyB"/>
-  </token>
-</histogram>
-
-<histogram name="NetworkService.IpProtection.{ProxyLayer}.TokenSpendRate"
-    units="tokens" expires_after="2025-08-24">
-  <owner>djmitche@chromium.org</owner>
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Number of auth tokens spent for {ProxyLayer}, as a rate per hour, up to
-    1000. This value is measured approximately every 5 minutes.
-  </summary>
-  <token key="ProxyLayer">
-    <variant name="ProxyA"/>
-    <variant name="ProxyB"/>
-  </token>
-</histogram>
-
-<histogram name="NetworkService.MaskedDomainList.DiskUsage" units="KB"
-    expires_after="2025-06-08">
-  <owner>djmitche@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the on-disk size of each MDL, when stored on disk (in the flatbuffer
-    format). A single execution of the browser may generate multiple MDLs, such
-    as for multiple experiments; each of these will be a distinct record. This
-    record is emitted when the flatbuffer MDL is generated. The generated
-    flatbuffer MDL may be cached and reused for multiple network service
-    instances, or may be re-generated for each one.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.MaskedDomainList.EstimatedMemoryUsage"
-    units="KB" expires_after="2025-08-10">
-  <owner>aakallam@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the estimated memory usage of the MaskedDomainListManager every time
-    the Masked Domain List is updated.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.MaskedDomainList.FirstUpdateTime" units="ms"
-    expires_after="2025-03-10">
-  <owner>ashleynewson@chromium.org</owner>
-  <owner>src/android_webview/browser/ip_protection/OWNERS</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Delay between a MaskedDomainListManager being constructed and its
-    UpdateMaskedDomainList method first being called (measured on entry).
-
-    This effectively measures the duration for which the MDL is not populated
-    and thus requests' eligibilities for IP Protection remain unknown.
-
-    This histogram is only emitted when the MaskedDomainList feature is enabled.
-    The histogram will not be emitted if the MDL never becomes available. It is
-    emitted at most once per Network Service startup.
-
-    This histogram can easily overflow its maximum (10 second) bucket if the
-    component that stores the MDL data is not already available on disk. This
-    histogram is primarily focused on the (more typical) case where such data is
-    already available.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.MaskedDomainList.MatchesTime"
-    units="microseconds" expires_after="2025-06-08">
-  <owner>djmitche@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Records the time required to call the `Matches` method on the MDL. This is a
-    sync call that accesses a large data structure so it may require additional
-    optimization.
-
-    Note that clients without high-resolution clocks will report 0 for very
-    short times.
-  </summary>
-</histogram>
-
-<histogram name="NetworkService.MaskedDomainList.Size" units="KB"
-    expires_after="2025-08-10">
-  <owner>aakallam@chromium.org</owner>
-  <owner>src/chrome/browser/ip_protection/OWNERS</owner>
-  <summary>
-    Record the size of the Masked Domain List proto in KB. Emitted when the raw
-    proto bytes are received from Component Updater and parsed.
-  </summary>
-</histogram>
-
 <histogram name="NetworkService.NetworkLoaderCompletionTime2.{Source}"
-    units="ms" expires_after="2025-08-24">
-  <owner>bashi@chromium.org</owner>
+    units="ms" expires_after="2026-07-05">
+  <owner>hayato@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
     The time taken to finish a network URLLoader to complete. A network
@@ -5440,8 +5233,29 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
+<histogram
+    name="NetworkService.NetworkLoaderCompletionTime2.{Source}.{Priority}"
+    units="ms" expires_after="2026-07-19">
+  <owner>hayato@chromium.org</owner>
+  <owner>blink-network-stack@google.com</owner>
+  <summary>
+    The time taken to finish a network URLLoader to complete. A network
+    URLLoader is a URLLoader that a CorsURLLoader used internally to load an
+    HTTP response from the underlying layer. The underlying layer serves the
+    response from either the disk cache backend or the network.
+
+    This histogram is recorded for requests of {Priority} priority served from
+    {Source}.
+  </summary>
+  <token key="Source">
+    <variant name="DiskCache"/>
+    <variant name="Network"/>
+  </token>
+  <token key="Priority" variants="RequestPriority"/>
+</histogram>
+
 <histogram name="NetworkService.ParsedHeaders.IPCHandleTime"
-    units="microseconds" expires_after="2025-09-25">
+    units="microseconds" expires_after="2026-08-09">
   <owner>yyanagisawa@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <summary>
@@ -5454,80 +5268,107 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram
-    name="NetworkService.Requests.{Multiplexed}.{RequestType}.{Method}.{Result}.TotalHeadersSize"
-    units="bytes" expires_after="2025-08-01">
-  <owner>ortuno@chromium.org</owner>
-  <owner>navtracking-team@google.com</owner>
+    name="NetworkService.Scheduler.IOThread.NumberOfPendingTasks.{QueueName}Queue"
+    units="count" expires_after="2026-07-05">
+  <owner>hayato@chromium.org</owner>
+  <owner>net-dev@chromium.org</owner>
   <summary>
-    The total size of request headers. Many servers reject requests where
-    headers exceed a certain size, which can cause cross-site leaks. This
-    metrics helps us understand what those header sizes are. Recorded at the
-    start of a request's response.
+    Records the number of pending tasks in {QueueName}Queue of
+    NetworkServiceScheduler. Recorded with 0.001 probability when a task
+    scheduled on the IO thread starts.
   </summary>
-  <token key="Multiplexed" variants="HTTPRequestConnectionProtocol"/>
-  <token key="RequestType" variants="HTTPRequestType"/>
-  <token key="Method" variants="HTTPRequestMethod"/>
-  <token key="Result" variants="HTTPRequestResult"/>
+  <token key="QueueName" variants="QueueName"/>
 </histogram>
 
 <histogram
-    name="NetworkService.Requests.{Multiplexed}.{RequestType}.{Method}.{Result}.TotalRequestSize"
-    units="bytes" expires_after="2025-08-01">
-  <owner>ortuno@chromium.org</owner>
-  <owner>navtracking-team@google.com</owner>
+    name="NetworkService.Scheduler.IOThread.QueuingTime.{QueueName}Queue"
+    units="ms" expires_after="2026-07-05">
+  <owner>hayato@chromium.org</owner>
+  <owner>net-dev@chromium.org</owner>
   <summary>
-    The total size of network requests. Many servers reject requests that exceed
-    a certain size, which can cause cross-site leaks. This metrics helps us
-    understand what those sizes are. Recorded at the start of a request's
-    response.
+    Records the queuing time (from post to start processing) of a task posted to
+    {QueueName}Queue of NetworkServiceScheduler. Recorded with 0.001 probability
+    when a task scheduled on the IO thread starts.
   </summary>
-  <token key="Multiplexed" variants="HTTPRequestConnectionProtocol"/>
-  <token key="RequestType" variants="HTTPRequestType"/>
-  <token key="Method" variants="HTTPRequestMethod"/>
-  <token key="Result" variants="HTTPRequestResult"/>
+  <token key="QueueName" variants="QueueName"/>
 </histogram>
 
-<histogram
-    name="NetworkService.Requests.{Multiplexed}.{RequestType}.{Method}.{Result}.TotalUrlSize"
-    units="bytes" expires_after="2025-08-01">
-  <owner>ortuno@chromium.org</owner>
-  <owner>navtracking-team@google.com</owner>
+<histogram name="NetworkService.Scheduler.IOThread.TaskOffCpuDuration"
+    units="ms" expires_after="2026-07-01">
+  <owner>hayato@chromium.org</owner>
+  <owner>net-dev@chromium.org</owner>
   <summary>
-    The total size of the requested URL. Many servers reject requests that
-    exceed a certain size, which can cause cross-site leaks. This metrics helps
-    us understand how much URLs contribute to that size. Recorded at the start
-    of a request's response.
+    Records the duration spent off-CPU by tasks running on the Network Service
+    IO thread. Recorded with 0.001 probability when a task scheduled on the IO
+    thread finishes running.
   </summary>
-  <token key="Multiplexed" variants="HTTPRequestConnectionProtocol"/>
-  <token key="RequestType" variants="HTTPRequestType"/>
-  <token key="Method" variants="HTTPRequestMethod"/>
-  <token key="Result" variants="HTTPRequestResult"/>
+</histogram>
+
+<histogram name="NetworkService.Scheduler.IOThread.TaskOnCpuDuration"
+    units="ms" expires_after="2026-07-01">
+  <owner>hayato@chromium.org</owner>
+  <owner>net-dev@chromium.org</owner>
+  <summary>
+    Records the duration spent on-CPU by tasks running on the Network Service IO
+    Thread. Recorded with 0.001 probability when a task scheduled on the IO
+    thread finishes running.
+  </summary>
+</histogram>
+
+<histogram name="NetworkService.Scheduler.IOThread.TaskOnCpuPercentage"
+    units="%" expires_after="2026-07-01">
+  <owner>hayato@chromium.org</owner>
+  <owner>net-dev@chromium.org</owner>
+  <summary>
+    Records the percentage of wall time spent on-CPU by tasks running on the
+    Network Service IO Thread. Recorded with 0.001 probability when a task
+    scheduled on the IO thread finishes running.
+  </summary>
+</histogram>
+
+<histogram name="NetworkService.SlopBucket.ChunkAllocationFailedReason"
+    enum="SlopBucketChunkAllocationFailedReason" expires_after="2026-07-05">
+  <owner>ricea@chromium.org</owner>
+  <owner>yoichio@chromium.org</owner>
+  <owner>blink-network-stack@google.com</owner>
+  <summary>
+    The first reason why the chunk allocation for a request was blocked.
+    Recorded once per request that made use of SlopBucket, when it is completed.
+  </summary>
 </histogram>
 
 <histogram name="NetworkService.SlopBucket.DisabledReason"
-    enum="SlopBucketDisabledReason" expires_after="2024-10-23">
+    enum="SlopBucketDisabledReason" expires_after="2026-07-05">
   <owner>ricea@chromium.org</owner>
+  <owner>yoichio@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
     The reason why slop bucket is disabled, if it has been disabled. Is not
     recorded when SlopBucket is disabled by feature setting. Recorded when
     SlopBucket is first needed, and at most once every 24 hours afterwards. Also
     recorded immediately if SlopBucket is disabled due to memory pressure.
+
+    Warning: this histogram was expired from 2024-10-23 to 2025-06-24; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="NetworkService.SlopBucket.PeakChunksAllocated" units="chunks"
-    expires_after="2024-10-23">
+    expires_after="2026-07-05">
   <owner>ricea@chromium.org</owner>
+  <owner>yoichio@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
     The peak number of chunks allocated for a request. Recorded once per request
     that made use of SlopBucket, when it is completed.
+
+    Warning: this histogram was expired from 2024-10-23 to 2025-06-24; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="NetworkService.SlopBucket.RequestedPriority"
-    enum="NetRequestPriority" expires_after="2024-10-23">
+    enum="NetRequestPriority" expires_after="2026-07-05">
   <owner>ricea@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
@@ -5536,11 +5377,14 @@ chromium-metrics-reviews@google.com.
     not receive a SlopBucket, but they are still recorded here. Recorded once
     per request that attempts to make use of SlopBucket, ie. it filled up its
     mojo pipe and SlopBucket was enabled.
+
+    Warning: this histogram was expired from 2024-10-23 to 2025-06-24; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="NetworkService.TimeToGrantCacheAccess" units="ms"
-    expires_after="2025-01-05">
+    expires_after="2026-07-05">
   <owner>wfh@chromium.org</owner>
   <owner>mmenke@chromium.org</owner>
   <summary>
@@ -5554,7 +5398,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="NetworkService.TimeToGrantDataAccess" units="ms"
-    expires_after="2024-12-30">
+    expires_after="2026-07-05">
   <owner>wfh@chromium.org</owner>
   <owner>mmenke@chromium.org</owner>
   <summary>
@@ -5571,9 +5415,24 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="NetworkService.TimeToGrantNoVarySearchAccess" units="ms"
+    expires_after="2026-07-05">
+  <owner>ricea@chromium.org</owner>
+  <owner>src/net/OWNERS</owner>
+  <summary>
+    The time taken to permit the sandbox access to the no vary search
+    persistence directory during network context initialization. This is
+    recorded each time a network context is created with a no vary search
+    directory specified. This histogram is platform dependent so values from
+    different platforms cannot be directly compared. On Windows, this records
+    the amount of time taken to set the filesystem ACLs to allow the sandbox
+    access to the cache directory.
+  </summary>
+</histogram>
+
 <histogram name="NetworkService.TimeToGrantSharedDictionaryAccess" units="ms"
-    expires_after="2025-08-10">
-  <owner>horo@chromium.org</owner>
+    expires_after="2026-08-30">
+  <owner>pmeenan@chromium.org</owner>
   <owner>src/net/extras/shared_dictionary/OWNERS</owner>
   <summary>
     The time taken to permit the sandbox access to the shared dictionary
@@ -5587,7 +5446,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="NetworkService.TimeToMigrateData" units="ms"
-    expires_after="2024-03-17">
+    expires_after="2026-03-01">
   <owner>wfh@chromium.org</owner>
   <owner>mmenke@chromium.org</owner>
   <summary>

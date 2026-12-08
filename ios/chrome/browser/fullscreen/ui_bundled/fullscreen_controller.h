@@ -8,38 +8,26 @@
 #import <UIKit/UIKit.h>
 
 #include "base/supports_user_data.h"
+#include "ios/chrome/browser/shared/model/browser/browser_user_data.h"
 
-class Browser;
 @class ChromeBroadcaster;
 class FullscreenControllerObserver;
-@class ToolbarUIState;
 @class ToolbarsSize;
+enum class FullscreenExitReason;
 
 // An object that observes scrolling events in the main content area and
 // calculates how much of the toolbar should be visible as a result.  When the
 // user scrolls down the screen, the toolbar should be hidden to allow more of
 // the page's content to be visible.
-class FullscreenController : public base::SupportsUserData::Data {
+class FullscreenController : public BrowserUserData<FullscreenController> {
  public:
-  explicit FullscreenController() = default;
-
-  // Retrieves the FullscreenController for `browser`. This should only be
-  // called with the kFullscreenControllerBrowserScoped turned on.
-  static FullscreenController* FromBrowser(Browser* browser);
-
   // The ChromeBroadcaster through the FullscreenController receives UI
   // information necessary to calculate fullscreen progress.
-  // TODO(crbug.com/41358770): Once FullscreenController is a BrowserUserData,
-  // remove this ad-hoc broadcaster and drive the animations via the Browser's
-  // ChromeBroadcaster.
   virtual ChromeBroadcaster* broadcaster() = 0;
 
   // Getter and setter for the ToolbarsSize.
   virtual ToolbarsSize* GetToolbarsSize() const = 0;
   virtual void SetToolbarsSize(ToolbarsSize* toolbars_size) = 0;
-
-  // Needs to be cleanup after internal test changes.
-  virtual void SetToolbarUIState(ToolbarUIState* toolbar_ui_state) = 0;
 
   // Adds and removes FullscreenControllerObservers.
   virtual void AddObserver(FullscreenControllerObserver* observer) = 0;
@@ -84,9 +72,12 @@ class FullscreenController : public base::SupportsUserData::Data {
   // to 0.0.  Calling this function while fullscreen is disabled has no effect.
   virtual void EnterFullscreen() = 0;
 
+  // Needs to be cleanup.
+  virtual void ExitFullscreen() = 0;
+
   // Exits fullscreen mode, animating in toolbars and resetting the progress to
   // 1.0.
-  virtual void ExitFullscreen() = 0;
+  virtual void ExitFullscreen(FullscreenExitReason fullscreen_exit_reason) = 0;
 
   // Exits fullscreen without animation, resetting the progress to 1.0.
   virtual void ExitFullscreenWithoutAnimation() = 0;
@@ -105,9 +96,15 @@ class FullscreenController : public base::SupportsUserData::Data {
   virtual void ResizeHorizontalViewport() = 0;
 
  protected:
-  // Returns the key used to store the UserData. Protected so it can be used in
-  // tests.
-  static const void* UserDataKey();
+  FullscreenController(Browser* browser) : BrowserUserData(browser) {}
+
+ private:
+  friend class BrowserUserData<FullscreenController>;
+
+  // Overload BrowserUserData<FullscreenController>::Create() since
+  // FullscreenController is an abstract class and the factory needs
+  // to create an instance of a sub-class.
+  static std::unique_ptr<FullscreenController> Create(Browser* browser);
 };
 
 #endif  // IOS_CHROME_BROWSER_FULLSCREEN_UI_BUNDLED_FULLSCREEN_CONTROLLER_H_

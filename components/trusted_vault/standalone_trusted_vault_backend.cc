@@ -12,60 +12,40 @@
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/ptr_util.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/sequence_checker.h"
 #include "base/stl_util.h"
+#include "base/strings/strcat.h"
 #include "base/task/sequenced_task_runner.h"
-#include "base/time/clock.h"
-#include "base/time/default_clock.h"
-#include "base/time/time.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/accounts_in_cookie_jar_info.h"
 #include "components/trusted_vault/features.h"
+#include "components/trusted_vault/local_recovery_factor.h"
+#include "components/trusted_vault/physical_device_recovery_factor.h"
 #include "components/trusted_vault/proto/local_trusted_vault.pb.h"
 #include "components/trusted_vault/proto_string_bytes_conversion.h"
 #include "components/trusted_vault/proto_time_conversion.h"
 #include "components/trusted_vault/securebox.h"
+#include "components/trusted_vault/standalone_trusted_vault_server_constants.h"
 #include "components/trusted_vault/standalone_trusted_vault_storage.h"
 #include "components/trusted_vault/trusted_vault_connection.h"
 #include "components/trusted_vault/trusted_vault_histograms.h"
 #include "components/trusted_vault/trusted_vault_server_constants.h"
+#include "components/trusted_vault/trusted_vault_throttling_connection_impl.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 
+#if BUILDFLAG(IS_MAC)
+#include "components/trusted_vault/icloud_keychain_recovery_factor.h"
+#endif
+
 namespace trusted_vault {
 
 namespace {
-
-constexpr int kCurrentDeviceRegistrationVersion = 1;
-
-bool HasNonConstantKey(
-    const trusted_vault_pb::LocalTrustedVaultPerUser& per_user_vault) {
-  std::string constant_key_as_proto_string;
-  AssignBytesToProtoString(GetConstantTrustedVaultKey(),
-                           &constant_key_as_proto_string);
-  for (const trusted_vault_pb::LocalTrustedVaultKey& key :
-       per_user_vault.vault_key()) {
-    if (key.key_material() != constant_key_as_proto_string) {
-      return true;
-    }
-  }
-  return false;
-}
-
-std::vector<std::vector<uint8_t>> GetAllVaultKeys(
-    const trusted_vault_pb::LocalTrustedVaultPerUser& per_user_vault) {
-  std::vector<std::vector<uint8_t>> vault_keys;
-  for (const trusted_vault_pb::LocalTrustedVaultKey& key :
-       per_user_vault.vault_key()) {
-    vault_keys.emplace_back(ProtoStringToBytes(key.key_material()));
-  }
-  return vault_keys;
-}
 
 base::flat_set<GaiaId> GetGaiaIDs(
     const std::vector<gaia::ListedAccount>& listed_accounts) {
@@ -91,33 +71,99 @@ bool PersistentAuthErrorWasResolved(
                  kNoPersistentAuthErrors;
 }
 
-TrustedVaultDeviceRegistrationOutcomeForUMA
-GetDeviceRegistrationOutcomeForUMAFromResponse(
+TrustedVaultRecoverKeysOutcomeForUMA
+GetRecoverKeysOutcomeForUMAFromRecoveryStatus(
+    LocalRecoveryFactor::RecoveryStatus recovery_status) {
+  switch (recovery_status) {
+    case LocalRecoveryFactor::RecoveryStatus::kSuccess:
+      return TrustedVaultRecoverKeysOutcomeForUMA::kSuccess;
+    case LocalRecoveryFactor::RecoveryStatus::kNoNewKeys:
+      return TrustedVaultRecoverKeysOutcomeForUMA::kNoNewKeys;
+    case LocalRecoveryFactor::RecoveryStatus::kFailure:
+      return TrustedVaultRecoverKeysOutcomeForUMA::kFailure;
+  }
+
+  NOTREACHED();
+}
+
+TrustedVaultRecoveryFactorRegistrationOutcomeForUMA
+GetRecoveryFactorRegistrationOutcomeForUMAFromResponse(
     TrustedVaultRegistrationStatus response_status) {
   switch (response_status) {
     case TrustedVaultRegistrationStatus::kSuccess:
-      return TrustedVaultDeviceRegistrationOutcomeForUMA::kSuccess;
+      return TrustedVaultRecoveryFactorRegistrationOutcomeForUMA::kSuccess;
     case TrustedVaultRegistrationStatus::kAlreadyRegistered:
-      return TrustedVaultDeviceRegistrationOutcomeForUMA::kAlreadyRegistered;
+      return TrustedVaultRecoveryFactorRegistrationOutcomeForUMA::
+          kAlreadyRegistered;
     case TrustedVaultRegistrationStatus::kLocalDataObsolete:
-      return TrustedVaultDeviceRegistrationOutcomeForUMA::kLocalDataObsolete;
+      return TrustedVaultRecoveryFactorRegistrationOutcomeForUMA::
+          kLocalDataObsolete;
     case TrustedVaultRegistrationStatus::kTransientAccessTokenFetchError:
-      return TrustedVaultDeviceRegistrationOutcomeForUMA::
+      return TrustedVaultRecoveryFactorRegistrationOutcomeForUMA::
           kTransientAccessTokenFetchError;
     case TrustedVaultRegistrationStatus::kPersistentAccessTokenFetchError:
-      return TrustedVaultDeviceRegistrationOutcomeForUMA::
+      return TrustedVaultRecoveryFactorRegistrationOutcomeForUMA::
           kPersistentAccessTokenFetchError;
     case TrustedVaultRegistrationStatus::
         kPrimaryAccountChangeAccessTokenFetchError:
-      return TrustedVaultDeviceRegistrationOutcomeForUMA::
+      return TrustedVaultRecoveryFactorRegistrationOutcomeForUMA::
           kPrimaryAccountChangeAccessTokenFetchError;
     case TrustedVaultRegistrationStatus::kNetworkError:
-      return TrustedVaultDeviceRegistrationOutcomeForUMA::kNetworkError;
+      return TrustedVaultRecoveryFactorRegistrationOutcomeForUMA::kNetworkError;
     case TrustedVaultRegistrationStatus::kOtherError:
-      return TrustedVaultDeviceRegistrationOutcomeForUMA::kOtherError;
+      return TrustedVaultRecoveryFactorRegistrationOutcomeForUMA::kOtherError;
   }
   NOTREACHED();
 }
+
+class LocalRecoveryFactorsFactoryImpl
+    : public StandaloneTrustedVaultBackend::LocalRecoveryFactorsFactory {
+ public:
+#if BUILDFLAG(IS_MAC)
+  explicit LocalRecoveryFactorsFactoryImpl(
+      const std::string& icloud_keychain_access_group_prefix)
+      : icloud_keychain_access_group_prefix_(
+            icloud_keychain_access_group_prefix) {}
+#else
+  LocalRecoveryFactorsFactoryImpl() = default;
+#endif
+  LocalRecoveryFactorsFactoryImpl(const LocalRecoveryFactorsFactoryImpl&) =
+      delete;
+  ~LocalRecoveryFactorsFactoryImpl() override = default;
+
+  LocalRecoveryFactorsFactoryImpl& operator=(
+      const LocalRecoveryFactorsFactoryImpl&) = delete;
+
+  std::vector<std::unique_ptr<LocalRecoveryFactor>> CreateLocalRecoveryFactors(
+      SecurityDomainId security_domain_id,
+      StandaloneTrustedVaultStorage* storage,
+      TrustedVaultThrottlingConnection* connection,
+      const CoreAccountInfo& primary_account) override {
+    std::vector<std::unique_ptr<LocalRecoveryFactor>> local_recovery_factors;
+    local_recovery_factors.emplace_back(
+        std::make_unique<PhysicalDeviceRecoveryFactor>(
+            security_domain_id, storage, connection, primary_account));
+#if BUILDFLAG(IS_MAC)
+    // Note: The iCloud Keychain recovery factor needs to come after the
+    // physical device recovery factor.
+    // Retrieval attempts are performed in order, and since retrieving using the
+    // iCloud Keychain is significantly more heavy weight than from the physical
+    // device recovery factor, we want to make sure that the latter is attempted
+    // first.
+    local_recovery_factors.emplace_back(
+        std::make_unique<ICloudKeychainRecoveryFactor>(
+            icloud_keychain_access_group_prefix_, security_domain_id, storage,
+            connection, primary_account));
+#endif
+
+    return local_recovery_factors;
+  }
+
+ private:
+#if BUILDFLAG(IS_MAC)
+  const std::string icloud_keychain_access_group_prefix_;
+#endif
+};
 
 }  // namespace
 
@@ -159,37 +205,10 @@ StandaloneTrustedVaultBackend::OngoingFetchKeys::operator=(OngoingFetchKeys&&) =
 
 StandaloneTrustedVaultBackend::OngoingFetchKeys::~OngoingFetchKeys() = default;
 
-// static
-TrustedVaultDownloadKeysStatusForUMA
-StandaloneTrustedVaultBackend::GetDownloadKeysStatusForUMAFromResponse(
-    TrustedVaultDownloadKeysStatus response_status) {
-  switch (response_status) {
-    case TrustedVaultDownloadKeysStatus::kSuccess:
-      return TrustedVaultDownloadKeysStatusForUMA::kSuccess;
-    case TrustedVaultDownloadKeysStatus::kMemberNotFound:
-      return TrustedVaultDownloadKeysStatusForUMA::kMemberNotFound;
-    case TrustedVaultDownloadKeysStatus::kMembershipNotFound:
-      return TrustedVaultDownloadKeysStatusForUMA::kMembershipNotFound;
-    case TrustedVaultDownloadKeysStatus::kMembershipCorrupted:
-      return TrustedVaultDownloadKeysStatusForUMA::kMembershipCorrupted;
-    case TrustedVaultDownloadKeysStatus::kMembershipEmpty:
-      return TrustedVaultDownloadKeysStatusForUMA::kMembershipEmpty;
-    case TrustedVaultDownloadKeysStatus::kNoNewKeys:
-      return TrustedVaultDownloadKeysStatusForUMA::kNoNewKeys;
-    case TrustedVaultDownloadKeysStatus::kKeyProofsVerificationFailed:
-      return TrustedVaultDownloadKeysStatusForUMA::kKeyProofsVerificationFailed;
-    case TrustedVaultDownloadKeysStatus::kAccessTokenFetchingFailure:
-      return TrustedVaultDownloadKeysStatusForUMA::kAccessTokenFetchingFailure;
-    case TrustedVaultDownloadKeysStatus::kNetworkError:
-      return TrustedVaultDownloadKeysStatusForUMA::kNetworkError;
-    case TrustedVaultDownloadKeysStatus::kOtherError:
-      return TrustedVaultDownloadKeysStatusForUMA::kOtherError;
-  }
-
-  NOTREACHED();
-}
-
 StandaloneTrustedVaultBackend::StandaloneTrustedVaultBackend(
+#if BUILDFLAG(IS_MAC)
+    const std::string& icloud_keychain_access_group_prefix,
+#endif
     SecurityDomainId security_domain_id,
     std::unique_ptr<StandaloneTrustedVaultStorage> storage,
     std::unique_ptr<Delegate> delegate,
@@ -197,10 +216,50 @@ StandaloneTrustedVaultBackend::StandaloneTrustedVaultBackend(
     : security_domain_id_(security_domain_id),
       storage_(std::move(storage)),
       delegate_(std::move(delegate)),
+      connection_(connection
+                      ? std::make_unique<TrustedVaultThrottlingConnectionImpl>(
+                            std::move(connection),
+                            storage_.get())
+                      : nullptr),
+#if BUILDFLAG(IS_MAC)
+      local_recovery_factors_factory_(
+          std::make_unique<LocalRecoveryFactorsFactoryImpl>(
+              icloud_keychain_access_group_prefix))
+#else
+      local_recovery_factors_factory_(
+          std::make_unique<LocalRecoveryFactorsFactoryImpl>())
+#endif
+{
+}
+
+StandaloneTrustedVaultBackend::StandaloneTrustedVaultBackend(
+    SecurityDomainId security_domain_id,
+    std::unique_ptr<StandaloneTrustedVaultStorage> storage,
+    std::unique_ptr<Delegate> delegate,
+    std::unique_ptr<TrustedVaultThrottlingConnection> connection,
+    std::unique_ptr<LocalRecoveryFactorsFactory> local_recovery_factors_factory)
+    : security_domain_id_(security_domain_id),
+      storage_(std::move(storage)),
+      delegate_(std::move(delegate)),
       connection_(std::move(connection)),
-      clock_(base::DefaultClock::GetInstance()) {}
+      local_recovery_factors_factory_(
+          std::move(local_recovery_factors_factory)) {}
 
 StandaloneTrustedVaultBackend::~StandaloneTrustedVaultBackend() = default;
+
+// static
+scoped_refptr<StandaloneTrustedVaultBackend>
+StandaloneTrustedVaultBackend::CreateForTesting(
+    SecurityDomainId security_domain_id,
+    std::unique_ptr<StandaloneTrustedVaultStorage> storage,
+    std::unique_ptr<StandaloneTrustedVaultBackend::Delegate> delegate,
+    std::unique_ptr<TrustedVaultThrottlingConnection> connection,
+    std::unique_ptr<LocalRecoveryFactorsFactory>
+        local_recovery_factors_factory) {
+  return base::WrapRefCounted(new StandaloneTrustedVaultBackend(
+      security_domain_id, std::move(storage), std::move(delegate),
+      std::move(connection), std::move(local_recovery_factors_factory)));
+}
 
 void StandaloneTrustedVaultBackend::WriteDegradedRecoverabilityState(
     const trusted_vault_pb::LocalTrustedVaultDegradedRecoverabilityState&
@@ -210,7 +269,7 @@ void StandaloneTrustedVaultBackend::WriteDegradedRecoverabilityState(
       storage_->FindUserVault(primary_account_->gaia);
   *per_user_vault->mutable_degraded_recoverability_state() =
       degraded_recoverability_state;
-  WriteDataToDiskAndNotify();
+  storage_->WriteDataToDisk();
 }
 
 void StandaloneTrustedVaultBackend::OnDegradedRecoverabilityChanged() {
@@ -229,7 +288,8 @@ void StandaloneTrustedVaultBackend::FetchKeys(
   const trusted_vault_pb::LocalTrustedVaultPerUser* per_user_vault =
       storage_->FindUserVault(account_info.gaia);
 
-  if (per_user_vault && HasNonConstantKey(*per_user_vault) &&
+  if (per_user_vault &&
+      StandaloneTrustedVaultStorage::HasNonConstantKey(*per_user_vault) &&
       !per_user_vault->keys_marked_as_stale_by_consumer()) {
     // There are locally available keys, which weren't marked as stale. Keys
     // download attempt is not needed.
@@ -248,7 +308,7 @@ void StandaloneTrustedVaultBackend::FetchKeys(
     // Keys download attempt is not possible because there is no primary
     // account.
     FulfillFetchKeys(account_info.gaia, std::move(callback),
-                     TrustedVaultDownloadKeysStatusForUMA::kNoPrimaryAccount);
+                     TrustedVaultRecoverKeysOutcomeForUMA::kNoPrimaryAccount);
     return;
   }
   if (ongoing_fetch_keys_.has_value()) {
@@ -261,54 +321,27 @@ void StandaloneTrustedVaultBackend::FetchKeys(
     ongoing_fetch_keys_->callbacks.emplace_back(std::move(callback));
     return;
   }
-  DCHECK(per_user_vault);
-  if (!per_user_vault->local_device_registration_info().device_registered()) {
-    // Keys download attempt is not possible because the device is not
-    // registered.
-    FulfillFetchKeys(
-        account_info.gaia, std::move(callback),
-        TrustedVaultDownloadKeysStatusForUMA::kDeviceNotRegistered);
-    return;
-  }
-  if (AreConnectionRequestsThrottled()) {
-    // Keys download attempt is not possible.
-    FulfillFetchKeys(
-        account_info.gaia, std::move(callback),
-        TrustedVaultDownloadKeysStatusForUMA::kThrottledClientSide);
-    return;
-  }
-
-  std::unique_ptr<SecureBoxKeyPair> key_pair =
-      SecureBoxKeyPair::CreateByPrivateKeyImport(
-          ProtoStringToBytes(per_user_vault->local_device_registration_info()
-                                 .private_key_material()));
-  if (!key_pair) {
-    // Corrupted state: device is registered, but |key_pair| can't be imported.
-    // TODO(crbug.com/40699425): restore from this state (throw away the key and
-    // trigger device registration again).
-    FulfillFetchKeys(account_info.gaia, std::move(callback),
-                     TrustedVaultDownloadKeysStatusForUMA::
-                         kCorruptedLocalDeviceRegistration);
-    return;
-  }
+  CHECK(per_user_vault);
 
   ongoing_fetch_keys_ = OngoingFetchKeys();
   ongoing_fetch_keys_->gaia_id = account_info.gaia;
   ongoing_fetch_keys_->callbacks.emplace_back(std::move(callback));
-  // Guaranteed by |device_registered| check above.
-  DCHECK(!per_user_vault->vault_key().empty());
-  // |this| outlives |connection_| and |ongoing_keys_downloading_request_|, so
-  // it's safe to use base::Unretained() here.
-  ongoing_fetch_keys_->request = connection_->DownloadNewKeys(
-      *primary_account_,
-      TrustedVaultKeyAndVersion(
-          ProtoStringToBytes(
-              per_user_vault->vault_key().rbegin()->key_material()),
-          per_user_vault->last_vault_key_version()),
-      std::move(key_pair),
-      base::BindOnce(&StandaloneTrustedVaultBackend::OnKeysDownloaded,
-                     base::Unretained(this)));
-  DCHECK(ongoing_fetch_keys_->request);
+
+  // |connection_| and |primary_account_| are checked to be present above, so
+  // |local_recovery_factors| can't be empty.
+  CHECK(!local_recovery_factors_.empty());
+  AttemptRecoveryFactor(0);
+}
+
+void StandaloneTrustedVaultBackend::AttemptRecoveryFactor(
+    size_t local_recovery_factor) {
+  CHECK(local_recovery_factor >= 0 &&
+        local_recovery_factor < local_recovery_factors_.size());
+  local_recovery_factors_[local_recovery_factor]->AttemptRecovery(
+      // |this| outlives |local_recovery_factors_|, and destroying
+      // |local_recovery_factors_| guarantees cancellation of all callbacks.
+      base::BindOnce(&StandaloneTrustedVaultBackend::OnKeysRecovered,
+                     base::Unretained(this), local_recovery_factor));
 }
 
 void StandaloneTrustedVaultBackend::StoreKeys(
@@ -322,10 +355,10 @@ void StandaloneTrustedVaultBackend::StoreKeys(
     per_user_vault = storage_->AddUserVault(gaia_id);
   }
 
-  // Having retrieved (or downloaded) new keys indicates that past failures may
-  // no longer be relevant.
-  per_user_vault->mutable_local_device_registration_info()
-      ->set_last_registration_returned_local_data_obsolete(false);
+  // Having retrieved (or downloaded) new keys indicates that information about
+  // past registration attempts (and probably failures) may no longer be
+  // relevant.
+  per_user_vault->set_last_registration_returned_local_data_obsolete(false);
 
   // Replace all keys.
   per_user_vault->set_last_vault_key_version(last_key_version);
@@ -336,8 +369,8 @@ void StandaloneTrustedVaultBackend::StoreKeys(
         key, per_user_vault->add_vault_key()->mutable_key_material());
   }
 
-  WriteDataToDiskAndNotify();
-  MaybeRegisterDevice();
+  storage_->WriteDataToDisk();
+  MaybeRegisterLocalRecoveryFactors();
 }
 
 void StandaloneTrustedVaultBackend::SetPrimaryAccount(
@@ -356,7 +389,7 @@ void StandaloneTrustedVaultBackend::SetPrimaryAccount(
     if (PersistentAuthErrorWasResolved(previous_refresh_token_error_state,
                                        refresh_token_error_state_)) {
       MaybeProcessPendingTrustedRecoveryMethod();
-      MaybeRegisterDevice();
+      MaybeRegisterLocalRecoveryFactors();
 
       CHECK(degraded_recoverability_handler_);
       degraded_recoverability_handler_->HintDegradedRecoverabilityChanged(
@@ -368,11 +401,14 @@ void StandaloneTrustedVaultBackend::SetPrimaryAccount(
   }
 
   primary_account_ = primary_account;
-  ongoing_device_registration_request_ = nullptr;
   degraded_recoverability_handler_ = nullptr;
   ongoing_add_recovery_method_request_.reset();
+  // This aborts all ongoing recoveries / registrations.
+  local_recovery_factors_.clear();
   RemoveNonPrimaryAccountKeysIfMarkedForDeletion();
-  FulfillOngoingFetchKeys(TrustedVaultDownloadKeysStatusForUMA::kAborted);
+  // Make sure to call pending callbacks, now that ongoing recoveries were
+  // aborted.
+  FulfillOngoingFetchKeys(TrustedVaultRecoverKeysOutcomeForUMA::kAborted);
 
   if (!primary_account_.has_value()) {
     return;
@@ -382,6 +418,15 @@ void StandaloneTrustedVaultBackend::SetPrimaryAccount(
       storage_->FindUserVault(primary_account->gaia);
   if (!per_user_vault) {
     per_user_vault = storage_->AddUserVault(primary_account->gaia);
+  }
+
+  if (connection_) {
+    // |storage_| and |connection_| outlive |local_recovery_factors_|, so
+    // passing raw pointers is ok.
+    local_recovery_factors_ =
+        local_recovery_factors_factory_->CreateLocalRecoveryFactors(
+            security_domain_id_, storage_.get(), connection_.get(),
+            *primary_account_);
   }
 
   degraded_recoverability_handler_ =
@@ -403,20 +448,7 @@ void StandaloneTrustedVaultBackend::SetPrimaryAccount(
   }
   pending_get_is_recoverability_degraded_.reset();
 
-  const std::optional<TrustedVaultDeviceRegistrationStateForUMA>
-      registration_state = MaybeRegisterDevice();
-
-  if (registration_state.has_value() &&
-      !device_registration_state_recorded_to_uma_) {
-    device_registration_state_recorded_to_uma_ = true;
-    base::UmaHistogramBoolean(
-        "TrustedVault.DeviceRegistered." +
-            GetSecurityDomainNameForUma(security_domain_id_),
-        per_user_vault->local_device_registration_info().device_registered());
-    RecordTrustedVaultDeviceRegistrationState(security_domain_id_,
-                                              *registration_state);
-  }
-
+  MaybeRegisterLocalRecoveryFactors();
   MaybeProcessPendingTrustedRecoveryMethod();
 }
 
@@ -451,7 +483,7 @@ void StandaloneTrustedVaultBackend::UpdateAccountsInCookieJarInfo(
       };
 
   storage_->RemoveUserVaults(should_remove_user_data);
-  WriteDataToDiskAndNotify();
+  storage_->WriteDataToDisk();
 }
 
 bool StandaloneTrustedVaultBackend::MarkLocalKeysAsStale(
@@ -464,7 +496,7 @@ bool StandaloneTrustedVaultBackend::MarkLocalKeysAsStale(
   }
 
   per_user_vault->set_keys_marked_as_stale_by_consumer(true);
-  WriteDataToDiskAndNotify();
+  storage_->WriteDataToDisk();
   return true;
 }
 
@@ -547,7 +579,7 @@ void StandaloneTrustedVaultBackend::AddTrustedRecoveryMethod(
       connection_->RegisterAuthenticationFactor(
           *primary_account_,
           GetTrustedVaultKeysWithVersions(
-              GetAllVaultKeys(*per_user_vault),
+              StandaloneTrustedVaultStorage::GetAllVaultKeys(*per_user_vault),
               per_user_vault->last_vault_key_version()),
           *imported_public_key,
           UnspecifiedAuthenticationFactorType(method_type_hint),
@@ -566,13 +598,13 @@ void StandaloneTrustedVaultBackend::ClearLocalDataForAccount(
 
   *per_user_vault = trusted_vault_pb::LocalTrustedVaultPerUser();
   per_user_vault->set_gaia_id(account_info.gaia.ToString());
-  WriteDataToDiskAndNotify();
+  storage_->WriteDataToDisk();
 
   // This codepath invoked as part of sync reset. While sync reset can cause
   // resetting primary account, this is not the case for Chrome OS and Butter
-  // mode. Trigger device registration attempt immediately as it can succeed in
-  // these cases.
-  MaybeRegisterDevice();
+  // mode. Trigger recovery factor registration attempt immediately as it can
+  // succeed in these cases.
+  MaybeRegisterLocalRecoveryFactors();
 }
 
 std::optional<CoreAccountInfo>
@@ -607,116 +639,38 @@ int StandaloneTrustedVaultBackend::GetLastKeyVersionForTesting(
   return per_user_vault->last_vault_key_version();
 }
 
-void StandaloneTrustedVaultBackend::
-    SetLastRegistrationReturnedLocalDataObsoleteForTesting(
-        const GaiaId& gaia_id) {
-  trusted_vault_pb::LocalTrustedVaultPerUser* per_user_vault =
-      storage_->FindUserVault(gaia_id);
-  DCHECK(per_user_vault);
-  per_user_vault->mutable_local_device_registration_info()
-      ->set_last_registration_returned_local_data_obsolete(true);
-  WriteDataToDiskAndNotify();
-}
-
-void StandaloneTrustedVaultBackend::SetClockForTesting(base::Clock* clock) {
-  clock_ = clock;
-}
-
 bool StandaloneTrustedVaultBackend::HasPendingTrustedRecoveryMethodForTesting()
     const {
   return pending_trusted_recovery_method_.has_value();
 }
 
-bool StandaloneTrustedVaultBackend::AreConnectionRequestsThrottledForTesting() {
-  return AreConnectionRequestsThrottled();
-}
-
-std::optional<TrustedVaultDeviceRegistrationStateForUMA>
-StandaloneTrustedVaultBackend::MaybeRegisterDevice() {
+void StandaloneTrustedVaultBackend::MaybeRegisterLocalRecoveryFactors() {
   // TODO(crbug.com/40255601): in case of transient failure this function is
   // likely to be not called until the browser restart; implement retry logic.
-  if (!connection_) {
-    // Feature disabled.
-    return std::nullopt;
+
+  const bool should_record_metrics =
+      !recovery_factor_registration_state_recorded_to_uma_;
+  for (auto& factor : local_recovery_factors_) {
+    // Unretained because |this| outlives |local_recovery_factors_| (and
+    // destroying |local_recovery_factors_| cancels all callbacks).
+    const std::optional<TrustedVaultRecoveryFactorRegistrationStateForUMA>
+        registration_state = factor->MaybeRegister(base::BindOnce(
+            &StandaloneTrustedVaultBackend::OnRecoveryFactorRegistered,
+            base::Unretained(this), factor->GetRecoveryFactorType()));
+
+    if (registration_state.has_value() && should_record_metrics) {
+      recovery_factor_registration_state_recorded_to_uma_ = true;
+      base::UmaHistogramBoolean(
+          base::StrCat({"TrustedVault.RecoveryFactorRegistered.",
+                        GetLocalRecoveryFactorNameForUma(
+                            factor->GetRecoveryFactorType()),
+                        ".", GetSecurityDomainNameForUma(security_domain_id_)}),
+          factor->IsRegistered());
+      RecordTrustedVaultRecoveryFactorRegistrationState(
+          factor->GetRecoveryFactorType(), security_domain_id_,
+          *registration_state);
+    }
   }
-
-  if (!primary_account_.has_value()) {
-    // Device registration is supported only for |primary_account_|.
-    return std::nullopt;
-  }
-
-  // |per_user_vault| must be created before calling this function.
-  trusted_vault_pb::LocalTrustedVaultPerUser* per_user_vault =
-      storage_->FindUserVault(primary_account_->gaia);
-  DCHECK(per_user_vault);
-
-  if (per_user_vault->local_device_registration_info().device_registered()) {
-    static_assert(kCurrentDeviceRegistrationVersion == 1);
-    return TrustedVaultDeviceRegistrationStateForUMA::kAlreadyRegisteredV1;
-  }
-
-  if (per_user_vault->local_device_registration_info()
-          .last_registration_returned_local_data_obsolete()) {
-    // Client already knows that existing vault keys (or their absence) isn't
-    // sufficient for device registration. Fresh keys should be obtained first.
-    return TrustedVaultDeviceRegistrationStateForUMA::kLocalKeysAreStale;
-  }
-
-  if (AreConnectionRequestsThrottled()) {
-    return TrustedVaultDeviceRegistrationStateForUMA::kThrottledClientSide;
-  }
-
-  std::unique_ptr<SecureBoxKeyPair> key_pair;
-  if (per_user_vault->has_local_device_registration_info()) {
-    key_pair = SecureBoxKeyPair::CreateByPrivateKeyImport(
-        /*private_key_bytes=*/ProtoStringToBytes(
-            per_user_vault->local_device_registration_info()
-                .private_key_material()));
-  }
-
-  const bool had_generated_key_pair = key_pair != nullptr;
-
-  if (!key_pair) {
-    key_pair = SecureBoxKeyPair::GenerateRandom();
-    // It's possible that device will be successfully registered, but the client
-    // won't persist this state (for example response doesn't reach the client
-    // or registration callback is cancelled). To avoid duplicated registrations
-    // device key is stored before sending the registration request, so the same
-    // key will be used for future registration attempts.
-    AssignBytesToProtoString(
-        key_pair->private_key().ExportToBytes(),
-        per_user_vault->mutable_local_device_registration_info()
-            ->mutable_private_key_material());
-    WriteDataToDiskAndNotify();
-  }
-
-  // |this| outlives |connection_| and |ongoing_device_registration_request_|,
-  // so it's safe to use base::Unretained() here.
-  if (HasNonConstantKey(*per_user_vault)) {
-    ongoing_device_registration_request_ =
-        connection_->RegisterAuthenticationFactor(
-            *primary_account_,
-            GetTrustedVaultKeysWithVersions(
-                GetAllVaultKeys(*per_user_vault),
-                per_user_vault->last_vault_key_version()),
-            key_pair->public_key(), LocalPhysicalDevice(),
-            base::BindOnce(&StandaloneTrustedVaultBackend::OnDeviceRegistered,
-                           base::Unretained(this)));
-  } else {
-    ongoing_device_registration_request_ =
-        connection_->RegisterLocalDeviceWithoutKeys(
-            *primary_account_, key_pair->public_key(),
-            base::BindOnce(
-                &StandaloneTrustedVaultBackend::OnDeviceRegisteredWithoutKeys,
-                base::Unretained(this)));
-  }
-
-  DCHECK(ongoing_device_registration_request_);
-
-  return had_generated_key_pair ? TrustedVaultDeviceRegistrationStateForUMA::
-                                      kAttemptingRegistrationWithExistingKeyPair
-                                : TrustedVaultDeviceRegistrationStateForUMA::
-                                      kAttemptingRegistrationWithNewKeyPair;
 }
 
 void StandaloneTrustedVaultBackend::MaybeProcessPendingTrustedRecoveryMethod() {
@@ -739,53 +693,43 @@ void StandaloneTrustedVaultBackend::MaybeProcessPendingTrustedRecoveryMethod() {
   DCHECK(!pending_trusted_recovery_method_.has_value());
 }
 
-void StandaloneTrustedVaultBackend::OnDeviceRegistered(
+void StandaloneTrustedVaultBackend::OnRecoveryFactorRegistered(
+    LocalRecoveryFactorType local_recovery_factor_type,
     TrustedVaultRegistrationStatus status,
-    int key_version_unused) {
-  // |key_version_unused| is unused because this callback is invoked when
-  // adding a member to an existing security domain. In this case the key
-  // version is already known.
-
+    int key_version,
+    bool had_local_keys) {
   // If |primary_account_| was changed meanwhile, this callback must be
   // cancelled.
   DCHECK(primary_account_.has_value());
-
-  // This method should be called only as a result of
-  // |ongoing_device_registration_request_| completion/failure, verify this
-  // condition and destroy |ongoing_device_registration_request_| as it's not
-  // needed anymore.
-  DCHECK(ongoing_device_registration_request_);
-  ongoing_device_registration_request_ = nullptr;
 
   trusted_vault_pb::LocalTrustedVaultPerUser* per_user_vault =
       storage_->FindUserVault(primary_account_->gaia);
   DCHECK(per_user_vault);
 
-  // Registration is only attempted if the was no previous failure with
-  // |kLocalDataObsolete|. If this precondition wasn't guaranteed here, the
-  // field would need to be reset for some cases below such as `kSuccess` and
-  // `kAlreadyRegistered`.
-  DCHECK(!per_user_vault->local_device_registration_info()
-              .last_registration_returned_local_data_obsolete());
-  RecordTrustedVaultDeviceRegistrationOutcome(
-      security_domain_id_,
-      GetDeviceRegistrationOutcomeForUMAFromResponse(status));
+  RecordTrustedVaultRecoveryFactorRegistrationOutcome(
+      local_recovery_factor_type, security_domain_id_,
+      GetRecoveryFactorRegistrationOutcomeForUMAFromResponse(status));
+
   switch (status) {
     case TrustedVaultRegistrationStatus::kSuccess:
     case TrustedVaultRegistrationStatus::kAlreadyRegistered:
-      // kAlreadyRegistered handled as success, because it only means that
-      // client doesn't fully handled successful device registration before.
-      per_user_vault->mutable_local_device_registration_info()
-          ->set_device_registered(true);
-      per_user_vault->mutable_local_device_registration_info()
-          ->set_device_registered_version(kCurrentDeviceRegistrationVersion);
-      WriteDataToDiskAndNotify();
-      return;
+      if (!had_local_keys) {
+        // Recover factor registration was triggered while no local non-constant
+        // keys were available. Detected server-side key should be stored upon
+        // successful completion (or if recovery factor was already registered,
+        // e.g. previous response wasn't handled properly), but absence of
+        // keys (non-constant or constant) still needs to be checked before that
+        // - there might be StoreKeys() call during handling the request.
+        if (per_user_vault->vault_key_size() == 0) {
+          AssignBytesToProtoString(
+              GetConstantTrustedVaultKey(),
+              per_user_vault->add_vault_key()->mutable_key_material());
+          per_user_vault->set_last_vault_key_version(key_version);
+          storage_->WriteDataToDisk();
+        }
+      }
+      break;
     case TrustedVaultRegistrationStatus::kLocalDataObsolete:
-      per_user_vault->mutable_local_device_registration_info()
-          ->set_last_registration_returned_local_data_obsolete(true);
-      WriteDataToDiskAndNotify();
-      return;
     case TrustedVaultRegistrationStatus::kTransientAccessTokenFetchError:
     case TrustedVaultRegistrationStatus::kPersistentAccessTokenFetchError:
     case TrustedVaultRegistrationStatus::
@@ -794,72 +738,25 @@ void StandaloneTrustedVaultBackend::OnDeviceRegistered(
       // Request wasn't sent to the server, so there is no need for throttling.
       return;
     case TrustedVaultRegistrationStatus::kOtherError:
-      RecordFailedConnectionRequestForThrottling();
+      connection_->RecordFailedRequestForThrottling(*primary_account_);
       return;
   }
 }
 
-void StandaloneTrustedVaultBackend::OnDeviceRegisteredWithoutKeys(
-    TrustedVaultRegistrationStatus status,
-    int key_version) {
-  // If |primary_account_| was changed meanwhile, this callback must be
-  // cancelled.
-  DCHECK(primary_account_.has_value());
-
-  // This method should be called only as a result of
-  // |ongoing_device_registration_request_| completion/failure, verify this
-  // condition, |ongoing_device_registration_request_| will be destroyed later
-  // by OnDeviceRegistered() call.
-  DCHECK(ongoing_device_registration_request_);
-
-  trusted_vault_pb::LocalTrustedVaultPerUser* per_user_vault =
-      storage_->FindUserVault(primary_account_->gaia);
-  DCHECK(per_user_vault);
-
-  // This method can be called only if device registration was triggered while
-  // no local keys available. Detected server-side key should be stored upon
-  // successful completion, but |vault_key| emptiness still needs to be checked
-  // before that - there might be StoreKeys() call during handling the request.
-  switch (status) {
-    case TrustedVaultRegistrationStatus::kSuccess:
-    case TrustedVaultRegistrationStatus::kAlreadyRegistered:
-      // This method can be called only if device registration was triggered
-      // while no local non-constant keys available. Detected server-side key
-      // should be stored upon successful completion (or if device was already
-      // registered, e.g. previous response wasn't handled properly), but
-      // absence of non-constant keys still needs to be checked before that -
-      // there might be StoreKeys() call during handling the request.
-      if (!HasNonConstantKey(*per_user_vault)) {
-        AssignBytesToProtoString(
-            GetConstantTrustedVaultKey(),
-            per_user_vault->add_vault_key()->mutable_key_material());
-        per_user_vault->set_last_vault_key_version(key_version);
-        // WriteToDisk() will be called by OnDeviceRegistered().
-      }
-      break;
-    case TrustedVaultRegistrationStatus::kTransientAccessTokenFetchError:
-    case TrustedVaultRegistrationStatus::kPersistentAccessTokenFetchError:
-    case TrustedVaultRegistrationStatus::
-        kPrimaryAccountChangeAccessTokenFetchError:
-    case TrustedVaultRegistrationStatus::kLocalDataObsolete:
-    case TrustedVaultRegistrationStatus::kNetworkError:
-    case TrustedVaultRegistrationStatus::kOtherError:
-      break;
-  }
-  OnDeviceRegistered(status, key_version);
-}
-
-void StandaloneTrustedVaultBackend::OnKeysDownloaded(
-    TrustedVaultDownloadKeysStatus status,
+void StandaloneTrustedVaultBackend::OnKeysRecovered(
+    size_t current_local_recovery_factor,
+    LocalRecoveryFactor::RecoveryStatus recovery_status,
     const std::vector<std::vector<uint8_t>>& downloaded_vault_keys,
     int last_vault_key_version) {
-  DCHECK(primary_account_.has_value());
+  CHECK(primary_account_.has_value());
+  // This method should be called only as a result of fetching keys attributed
+  // to current |ongoing_fetch_keys_|.
+  CHECK(ongoing_fetch_keys_);
+  CHECK_EQ(ongoing_fetch_keys_->gaia_id, primary_account_->gaia);
 
-  trusted_vault_pb::LocalTrustedVaultPerUser* per_user_vault =
-      storage_->FindUserVault(primary_account_->gaia);
-  DCHECK(per_user_vault);
-  switch (status) {
-    case TrustedVaultDownloadKeysStatus::kSuccess: {
+  bool should_attempt_next_recovery_factor = true;
+  switch (recovery_status) {
+    case LocalRecoveryFactor::RecoveryStatus::kSuccess: {
       // |downloaded_vault_keys| doesn't necessary have all keys known to the
       // backend, because some old keys may have been deleted from the server
       // already. Not preserving old keys is acceptable and desired here, since
@@ -867,52 +764,37 @@ void StandaloneTrustedVaultBackend::OnKeysDownloaded(
       // authentication factors) impossible.
       StoreKeys(primary_account_->gaia, downloaded_vault_keys,
                 last_vault_key_version);
+      should_attempt_next_recovery_factor = false;
       break;
     }
-    case TrustedVaultDownloadKeysStatus::kMemberNotFound:
-    case TrustedVaultDownloadKeysStatus::kMembershipNotFound:
-    case TrustedVaultDownloadKeysStatus::kMembershipCorrupted:
-    case TrustedVaultDownloadKeysStatus::kMembershipEmpty:
-    case TrustedVaultDownloadKeysStatus::kKeyProofsVerificationFailed: {
-      // Unable to download new keys due to known protocol errors. The only way
-      // to go out of these states is to receive new vault keys through external
-      // StoreKeys() call. It's safe to mark device as not registered regardless
-      // of the cause (device registration will be triggered once new vault keys
-      // are available).
-      per_user_vault->mutable_local_device_registration_info()
-          ->set_device_registered(false);
-      per_user_vault->mutable_local_device_registration_info()
-          ->clear_device_registered_version();
-      WriteDataToDiskAndNotify();
-      break;
-    }
-    case TrustedVaultDownloadKeysStatus::kNoNewKeys: {
-      // The registration itself exists, but there's no additional keys to
-      // download. This is bad because key download attempts are triggered for
-      // the case where local keys have been marked as stale, which means the
-      // user is likely in an unrecoverable state.
-      RecordFailedConnectionRequestForThrottling();
-      // Persist the keys anyway, since some old keys could be removed from the
-      // server.
+    case LocalRecoveryFactor::RecoveryStatus::kNoNewKeys: {
+      // Persist the keys even though there are no new ones, since some old keys
+      // could be removed from the server.
       StoreKeys(primary_account_->gaia, downloaded_vault_keys,
                 last_vault_key_version);
+      // The server state for different recovery factors is guaranteed to be the
+      // same (i.e. they'd return the same keys). So there's no point in trying
+      // other recovery factors in this case.
+      should_attempt_next_recovery_factor = false;
       break;
     }
-    case TrustedVaultDownloadKeysStatus::kAccessTokenFetchingFailure:
-    case TrustedVaultDownloadKeysStatus::kNetworkError:
-      // Request wasn't sent to the server, so there is no need for throttling.
-      break;
-    case TrustedVaultDownloadKeysStatus::kOtherError:
-      RecordFailedConnectionRequestForThrottling();
+    case LocalRecoveryFactor::RecoveryStatus::kFailure:
       break;
   }
 
-  // This method should be called only as a result of keys downloading
-  // attributed to current |ongoing_fetch_keys_|.
-  DCHECK(ongoing_fetch_keys_);
-  DCHECK_EQ(ongoing_fetch_keys_->gaia_id, primary_account_->gaia);
+  if (should_attempt_next_recovery_factor) {
+    const size_t next_local_recovery_factor = current_local_recovery_factor + 1;
+    if (next_local_recovery_factor < local_recovery_factors_.size()) {
+      AttemptRecoveryFactor(next_local_recovery_factor);
+      return;
+    }
+  }
 
-  FulfillOngoingFetchKeys(GetDownloadKeysStatusForUMAFromResponse(status));
+  // We don't want to attempt the next recovery factor, or we ran out of local
+  // recovery factors to try. Give up with the status from the last recovery
+  // factor.
+  FulfillOngoingFetchKeys(
+      GetRecoverKeysOutcomeForUMAFromRecoveryStatus(recovery_status));
 }
 
 void StandaloneTrustedVaultBackend::OnTrustedRecoveryMethodAdded(
@@ -928,7 +810,7 @@ void StandaloneTrustedVaultBackend::OnTrustedRecoveryMethodAdded(
 }
 
 void StandaloneTrustedVaultBackend::FulfillOngoingFetchKeys(
-    std::optional<TrustedVaultDownloadKeysStatusForUMA> status_for_uma) {
+    std::optional<TrustedVaultRecoverKeysOutcomeForUMA> status_for_uma) {
   if (!ongoing_fetch_keys_.has_value()) {
     return;
   }
@@ -947,55 +829,24 @@ void StandaloneTrustedVaultBackend::FulfillOngoingFetchKeys(
 void StandaloneTrustedVaultBackend::FulfillFetchKeys(
     const GaiaId& gaia_id,
     FetchKeysCallback callback,
-    std::optional<TrustedVaultDownloadKeysStatusForUMA> status_for_uma) {
+    std::optional<TrustedVaultRecoverKeysOutcomeForUMA> status_for_uma) {
   const trusted_vault_pb::LocalTrustedVaultPerUser* per_user_vault =
       storage_->FindUserVault(gaia_id);
 
   if (status_for_uma.has_value()) {
-    RecordTrustedVaultDownloadKeysStatus(security_domain_id_, *status_for_uma);
+    RecordTrustedVaultRecoverKeysOutcome(security_domain_id_, *status_for_uma);
   }
 
   std::vector<std::vector<uint8_t>> vault_keys;
   if (per_user_vault) {
-    vault_keys = GetAllVaultKeys(*per_user_vault);
+    vault_keys =
+        StandaloneTrustedVaultStorage::GetAllVaultKeys(*per_user_vault);
     std::erase_if(vault_keys, [](const std::vector<uint8_t>& key) {
       return key == GetConstantTrustedVaultKey();
     });
   }
 
   std::move(callback).Run(vault_keys);
-}
-
-bool StandaloneTrustedVaultBackend::AreConnectionRequestsThrottled() {
-  DCHECK(clock_);
-  DCHECK(primary_account_.has_value());
-
-  trusted_vault_pb::LocalTrustedVaultPerUser* per_user_vault =
-      storage_->FindUserVault(primary_account_->gaia);
-  DCHECK(per_user_vault);
-
-  const base::Time current_time = clock_->Now();
-  base::Time last_failed_request_time = ProtoTimeToTime(
-      per_user_vault->last_failed_request_millis_since_unix_epoch());
-
-  // Fix |last_failed_request_time| if it's set to the future.
-  if (last_failed_request_time > current_time) {
-    // Immediately unthrottle, but don't write new state to the file.
-    last_failed_request_time = base::Time();
-  }
-
-  return last_failed_request_time + kThrottlingDuration > current_time;
-}
-
-void StandaloneTrustedVaultBackend::
-    RecordFailedConnectionRequestForThrottling() {
-  DCHECK(clock_);
-  DCHECK(primary_account_.has_value());
-
-  storage_->FindUserVault(primary_account_->gaia)
-      ->set_last_failed_request_millis_since_unix_epoch(
-          TimeToProtoTime(clock_->Now()));
-  WriteDataToDiskAndNotify();
 }
 
 void StandaloneTrustedVaultBackend::
@@ -1009,12 +860,7 @@ void StandaloneTrustedVaultBackend::
       };
 
   storage_->RemoveUserVaults(should_remove_user_data);
-  WriteDataToDiskAndNotify();
-}
-
-void StandaloneTrustedVaultBackend::WriteDataToDiskAndNotify() {
   storage_->WriteDataToDisk();
-  delegate_->NotifyStateChanged();
 }
 
 }  // namespace trusted_vault

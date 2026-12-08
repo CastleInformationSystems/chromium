@@ -27,8 +27,10 @@ import zipfile
 
 _SCRIPT_DIR = os.path.normpath(os.path.dirname(__file__))
 _GOLDENS_DIR = os.path.join(_SCRIPT_DIR, 'golden')
-_EXTRA_INCLUDES = 'third_party/jni_zero/jni_zero_helper.h'
+_EXTRA_INCLUDES = 'extra_include.h'
 _JAVA_SRC_DIR = os.path.join(_SCRIPT_DIR, 'java', 'src', 'org', 'jni_zero')
+_JAVA_BIN_DIR = os.path.join(_SCRIPT_DIR, os.pardir, os.pardir, 'jdk',
+                             'current', 'bin')
 
 # Set this environment variable in order to regenerate the golden text
 # files.
@@ -49,7 +51,8 @@ class CliOptions:
     self.input_files = []
     self.jar_file = None
     self.output_dir = None
-    self.output_files = None if is_final else []
+    self.shared_header_files = None if is_final else []
+    self.unshared_header_files = None if is_final else []
     self.header_path = None
     self.enable_jni_multiplexing = False
     self.enable_definition_macros = False
@@ -65,7 +68,12 @@ class CliOptions:
     self.__dict__.update(kwargs)
 
   def to_args(self):
-    ret = [os.path.join(_SCRIPT_DIR, os.pardir, 'jni_zero.py'), self.action]
+    ret = [
+        os.path.join(_SCRIPT_DIR, os.pardir, 'jni_zero.py'),
+        self.action,
+        '--include-path-prefix=overridden/',
+        '--enable-legacy-natives',
+    ]
     if self.enable_jni_multiplexing:
       ret.append('--enable-jni-multiplexing')
     if self.enable_definition_macros:
@@ -81,9 +89,12 @@ class CliOptions:
     if self.input_files:
       for f in self.input_files:
         ret += ['--input-file', f]
-    if self.output_files:
-      for f in self.output_files:
-        ret += ['--output-name', f]
+    if self.shared_header_files:
+      for f in self.shared_header_files:
+        ret += ['--shared-header-name', f]
+    if self.unshared_header_files:
+      for f in self.unshared_header_files:
+        ret += ['--unshared-header-name', f]
     if self.jar_file:
       ret += ['--jar-file', self.jar_file]
     if self.extra_include:
@@ -160,7 +171,8 @@ class BaseTest(unittest.TestCase):
       for i in input_files:
         basename_and_folder = os.path.splitext(i)[0]
         basename = os.path.basename(basename_and_folder)
-        options.output_files.append(f'{basename}_jni.h')
+        options.shared_header_files.append(f'{basename}_shared_jni.h')
+        options.unshared_header_files.append(f'{basename}_jni.h')
         if srcjar:
           name_to_goldens.update({
               f'org/jni_zero/{basename_and_folder}Jni.java':
@@ -179,6 +191,7 @@ class BaseTest(unittest.TestCase):
 
       options.output_dir = tdir
       cmd = options.to_args()
+      cmd += ['--allow-private-called-by-natives']
 
       if srcjar:
         srcjar_path = os.path.join(tdir, 'srcjar.jar')
@@ -191,10 +204,13 @@ class BaseTest(unittest.TestCase):
       if per_file_natives:
         cmd += ['--per-file-natives']
 
-      logging.info('Running: %s', shlex.join(cmd))
-      subprocess.check_call(cmd)
+      env = os.environ.copy()
+      if _JAVA_BIN_DIR not in env['PATH']:
+        env['PATH'] = os.pathsep.join([_JAVA_BIN_DIR, env['PATH']])
 
-      for o in options.output_files:
+      logging.info('Running: %s', shlex.join(cmd))
+      subprocess.check_call(cmd, env=env)
+      for o in (options.shared_header_files + options.unshared_header_files):
         output_path = os.path.join(tdir, o)
         with open(output_path, 'r') as f:
           contents = f.read()
@@ -287,7 +303,8 @@ class BaseTest(unittest.TestCase):
       pathlib.Path(input_file).write_text(input_data)
       options = CliOptions()
       options.input_files = [input_file]
-      options.output_files = [f'{input_file}_jni.h']
+      options.shared_header_files = [f'{input_file}_shared_jni.h']
+      options.unshared_header_files = [f'{input_file}_jni.h']
       options.output_dir = tdir
       cmd = options.to_args()
 
@@ -482,7 +499,8 @@ class Tests(BaseTest):
   def testPackagePrefixGenerator(self):
     self._TestEndToEndGeneration(['SampleForTests.java'],
                                  srcjar=True,
-                                 package_prefix='this.is.a.package.prefix')
+                                 package_prefix='this.is.a.package.prefix',
+                                 generate_placeholders=True)
 
   def testPackagePrefixWithFilter(self):
     self._TestEndToEndGeneration(['SampleForTests.java'],

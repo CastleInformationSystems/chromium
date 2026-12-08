@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "components/signin/internal/identity_manager/mutable_profile_oauth2_token_service_delegate.h"
 
 #include <stddef.h>
@@ -16,15 +11,26 @@
 #include <optional>
 #include <string>
 
+#include "base/check_deref.h"
+#include "base/check_is_test.h"
+#include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/notreached.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/internal/identity_manager/profile_oauth2_token_service.h"
+#include "components/signin/internal/identity_manager/token_binding_helper.h"
+#include "components/signin/internal/identity_manager/token_binding_oauth2_access_token_fetcher.h"
+#include "components/signin/public/base/account_consistency_method.h"
+#include "components/signin/public/base/device_id_helper.h"
+#include "components/signin/public/base/hybrid_encryption_key.h"
 #include "components/signin/public/base/signin_client.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_pref_names.h"
@@ -32,52 +38,61 @@
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/webdata/token_service_table.h"
 #include "components/signin/public/webdata/token_web_data.h"
+#include "components/unexportable_keys/features.h"
+#include "components/version_info/version_info.h"
 #include "components/webdata/common/web_data_service_base.h"
 #include "crypto/process_bound_string.h"
 #include "google_apis/gaia/core_account_id.h"
 #include "google_apis/gaia/gaia_access_token_fetcher.h"
 #include "google_apis/gaia/gaia_auth_fetcher.h"
 #include "google_apis/gaia/gaia_auth_util.h"
+#include "google_apis/gaia/gaia_config.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_id.h"
+#include "google_apis/gaia/gaia_urls.h"
 #include "google_apis/gaia/oauth2_access_token_fetcher.h"
 #include "google_apis/gaia/oauth2_access_token_fetcher_immediate_error.h"
-#include "services/network/public/cpp/shared_url_loader_factory.h"
-
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-#include "components/signin/internal/identity_manager/token_binding_helper.h"
-#include "components/signin/internal/identity_manager/token_binding_oauth2_access_token_fetcher.h"
-#include "components/signin/public/base/device_id_helper.h"
-#include "components/signin/public/base/hybrid_encryption_key.h"
-#include "components/version_info/version_info.h"
-#include "google_apis/gaia/gaia_urls.h"
 #include "google_apis/gaia/oauth2_mint_access_token_fetcher_adapter.h"
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
+#include "google_apis/google_api_keys.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 
 namespace {
 
+constexpr base::TimeDelta kWebWrappedKeyFetchDelay = base::Minutes(2);
+
+bool g_ignore_non_official_api_keys_for_testing = false;
+
 const char kAccountIdPrefix[] = "AccountId-";
 
-// Enum for the Signin.LoadTokenFromDB histogram.
-// Do not modify, or add or delete other than directly before
-// NUM_LOAD_TOKEN_FROM_DB_STATUS.
-enum class LoadTokenFromDBStatus {
-  // Token was loaded.
-  TOKEN_LOADED = 0,
+// Temporary kill-switch in case the unreadable tokens clearing logic needs to
+// be disabled.
+BASE_FEATURE(kClearUnreadableTokensUponAddingNewCredential,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
-  // DEPRECATED
-  // Token was revoked as part of Dice migration.
-  // TOKEN_REVOKED_DICE_MIGRATION = 1,
+// Kill-switch for revoking tokens containing invalid characters on load.
+BASE_FEATURE(kRevokeTokensWithInvalidCharactersOnLoad,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
-  // Token was revoked because it is a secondary account and account consistency
-  // is disabled.
-  TOKEN_REVOKED_SECONDARY_ACCOUNT = 2,
+// Returns true if `token` contains invalid characters and thus it cannot
+// be a valid refresh or access token. Most likely this happens due to a failed
+// OSCrypt decryption.
+// This check is performed on database load to prevent a crash when the token is
+// later used in an Authorization header.
+// See https://crbug.com/485885766#comment2.
+bool HasInvalidCharacters(std::string_view token) {
+  if (!base::FeatureList::IsEnabled(kRevokeTokensWithInvalidCharactersOnLoad)) {
+    return false;
+  }
 
-  // Token was revoked on load due to cookie settings.
-  TOKEN_REVOKED_ON_LOAD = 3,
-
-  NUM_LOAD_TOKEN_FROM_DB_STATUS
-};
+  return !std::ranges::all_of(token, [](char c) {
+    // The token must consist of printable ASCII characters.
+    // https://www.rfc-editor.org/rfc/rfc6749.html#appendix-A.17
+    // refresh-token = 1*VSCHAR
+    // VSCHAR = %x20-7E
+    return c >= 0x20 && c <= 0x7E;
+  });
+}
 
 std::string ApplyAccountIdPrefix(const std::string& account_id) {
   return kAccountIdPrefix + account_id;
@@ -112,7 +127,6 @@ signin::LoadCredentialsState LoadCredentialsStateFromTokenResult(
   NOTREACHED();
 }
 
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
 constexpr std::string_view kTokenBindingAssertionDestinationUrl =
     "https://accounts.google.com/accountmanager";
 
@@ -182,7 +196,25 @@ bool CanMoveAccountToService(
   }
   return true;
 }
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
+
+bool ShouldUseIssueTokenForUnboundTokens() {
+  if (GaiaConfig* gaia_config = GaiaConfig::GetInstance()) {
+    std::optional<bool> enable_issue_token_fetch =
+        gaia_config->GetFlagIfExists("enable_issue_token_fetch");
+    if (enable_issue_token_fetch.has_value()) {
+      return *enable_issue_token_fetch;
+    }
+  }
+
+  // IssueToken can be used only with official Google API keys.
+  if (!google_apis::IsGoogleChromeAPIKeyUsed() &&
+      !g_ignore_non_official_api_keys_for_testing) {
+    return false;
+  }
+
+  return base::FeatureList::IsEnabled(
+      switches::kUseIssueTokenToFetchAccessTokens);
+}
 
 }  // namespace
 
@@ -291,9 +323,7 @@ MutableProfileOAuth2TokenServiceDelegate::
         scoped_refptr<TokenWebData> token_web_data,
         signin::AccountConsistencyMethod account_consistency,
         RevokeAllTokensOnLoad revoke_all_tokens_on_load,
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
         std::unique_ptr<TokenBindingHelper> token_binding_helper,
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
         FixRequestErrorCallback fix_request_error_callback)
     : ProfileOAuth2TokenServiceDelegate(/*use_backoff=*/true),
       web_data_service_request_(0),
@@ -303,9 +333,7 @@ MutableProfileOAuth2TokenServiceDelegate::
       token_web_data_(token_web_data),
       account_consistency_(account_consistency),
       revoke_all_tokens_on_load_(revoke_all_tokens_on_load),
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
       token_binding_helper_(std::move(token_binding_helper)),
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
       fix_request_error_callback_(fix_request_error_callback) {
   VLOG(1) << "MutablePO2TS::MutablePO2TS";
   DCHECK(client);
@@ -345,9 +373,8 @@ MutableProfileOAuth2TokenServiceDelegate::CreateAccessTokenFetcher(
   }
   std::string refresh_token = GetRefreshToken(account_id);
   DCHECK(!refresh_token.empty());
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-  if (token_binding_helper_ &&
-      token_binding_helper_->HasBindingKey(account_id)) {
+  bool is_refresh_token_bound = IsRefreshTokenBound(account_id);
+  if (is_refresh_token_bound || ShouldUseIssueTokenForUnboundTokens()) {
     // `CoreAccountId` is always equal to Gaia ID on DICE platforms.
     // We cannot get Gaia ID from `account_tracker_service_` as it's sometimes
     // unknown and the only way of getting it requires an access token, which
@@ -356,11 +383,12 @@ MutableProfileOAuth2TokenServiceDelegate::CreateAccessTokenFetcher(
     // `GaiaAccessTokenFetcher` doesn't support bound refresh tokens.
     auto fetcher = std::make_unique<OAuth2MintAccessTokenFetcherAdapter>(
         consumer, url_loader_factory, gaia_id, refresh_token,
+        is_refresh_token_bound,
         signin::GetSigninScopedDeviceId(client_->GetPrefs()),
         std::string(version_info::GetVersionNumber()),
         std::string(
             version_info::GetChannelString(client_->GetClientChannel())));
-    if (token_binding_challenge.empty()) {
+    if (token_binding_challenge.empty() || !is_refresh_token_bound) {
       return fetcher;
     }
     // `fetcher_wrapper` makes `fetcher` wait until a binding key assertion is
@@ -378,7 +406,6 @@ MutableProfileOAuth2TokenServiceDelegate::CreateAccessTokenFetcher(
             fetcher_wrapper->GetWeakPtr(), std::move(ephemeral_key)));
     return fetcher_wrapper;
   }
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
   return GaiaAccessTokenFetcher::
       CreateExchangeRefreshTokenForAccessTokenInstance(
           consumer, url_loader_factory, refresh_token);
@@ -413,7 +440,6 @@ std::string MutableProfileOAuth2TokenServiceDelegate::GetRefreshToken(
   return std::string();
 }
 
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
 bool MutableProfileOAuth2TokenServiceDelegate::IsRefreshTokenBound(
     const CoreAccountId& account_id) const {
   return token_binding_helper_ &&
@@ -430,6 +456,14 @@ MutableProfileOAuth2TokenServiceDelegate::GetWrappedBindingKey(
   return token_binding_helper_->GetWrappedBindingKey(account_id);
 }
 
+bool MutableProfileOAuth2TokenServiceDelegate::
+    AllBoundTokensShareSameBindingKey() const {
+  if (!token_binding_helper_) {
+    return true;
+  }
+  return token_binding_helper_->AreAllBindingKeysSame();
+}
+
 void MutableProfileOAuth2TokenServiceDelegate::
     GenerateRefreshTokenBindingKeyAssertionForMultilogin(
         const CoreAccountId& account_id,
@@ -444,11 +478,24 @@ void MutableProfileOAuth2TokenServiceDelegate::
       account_id, challenge, ephemeral_public_key,
       GURL(kTokenBindingAssertionDestinationUrl), std::move(callback));
 }
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
 
 std::string MutableProfileOAuth2TokenServiceDelegate::GetRefreshTokenForTest(
     const CoreAccountId& account_id) const {
   return GetRefreshToken(account_id);
+}
+
+void MutableProfileOAuth2TokenServiceDelegate::
+    SetIgnoreNonOfficialApiKeysForTesting() {
+  CHECK_IS_TEST();
+  g_ignore_non_official_api_keys_for_testing = true;
+}
+
+void MutableProfileOAuth2TokenServiceDelegate::AddBindingKeyToService(
+    base::span<const uint8_t> wrapped_binding_key) {
+  if (token_binding_helper_ && !wrapped_binding_key.empty()) {
+    token_binding_helper_->CopyBindingKeyFromAnotherTokenService(
+        wrapped_binding_key);
+  }
 }
 
 std::vector<CoreAccountId>
@@ -474,8 +521,7 @@ void MutableProfileOAuth2TokenServiceDelegate::InvalidateTokenForMultilogin(
 }
 
 void MutableProfileOAuth2TokenServiceDelegate::LoadCredentialsInternal(
-    const CoreAccountId& primary_account_id,
-    bool is_syncing) {
+    const CoreAccountId& primary_account_id) {
   if (load_credentials_state() ==
       signin::LoadCredentialsState::LOAD_CREDENTIALS_IN_PROGRESS) {
     VLOG(1) << "Load credentials operation already in progress";
@@ -493,11 +539,9 @@ void MutableProfileOAuth2TokenServiceDelegate::LoadCredentialsInternal(
 
   refresh_tokens_.clear();
   ClearAuthError(std::nullopt);
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
   if (token_binding_helper_) {
     token_binding_helper_->ClearAllKeys();
   }
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
 
   if (!token_web_data_) {
     // This case only exists in unit tests that do not care about loading
@@ -510,8 +554,19 @@ void MutableProfileOAuth2TokenServiceDelegate::LoadCredentialsInternal(
   }
 
   loading_primary_account_id_ = primary_account_id;
-  loading_is_syncing_ = is_syncing;
   web_data_service_request_ = token_web_data_->GetAllTokens(this);
+
+  if (!base::FeatureList::IsEnabled(
+          unexportable_keys::kUnexportableKeyDeletion)) {
+    return;
+  }
+
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(
+          &MutableProfileOAuth2TokenServiceDelegate::StartWebWrappedKeyFetch,
+          weak_ptr_factory_.GetWeakPtr()),
+      kWebWrappedKeyFetchDelay);
 }
 
 void MutableProfileOAuth2TokenServiceDelegate::OnWebDataServiceRequestDone(
@@ -520,6 +575,11 @@ void MutableProfileOAuth2TokenServiceDelegate::OnWebDataServiceRequestDone(
   VLOG(1) << "MutablePO2TS::OnWebDataServiceRequestDone. Result type: "
           << (result.get() == nullptr ? -1
                                       : static_cast<int>(result->GetType()));
+
+  if (handle == web_data_service_request_for_gc_) {
+    OnWebWrappedKeyFetchDone(std::move(result));
+    return;
+  }
 
   DCHECK_EQ(web_data_service_request_, handle);
   web_data_service_request_ = 0;
@@ -550,14 +610,12 @@ void MutableProfileOAuth2TokenServiceDelegate::OnWebDataServiceRequestDone(
           signin::LoadCredentialsState::
               LOAD_CREDENTIALS_FINISHED_WITH_NO_TOKEN_FOR_PRIMARY_ACCOUNT);
     }
-    AddAccountStatus(loading_primary_account_id_,
-                     GaiaConstants::kInvalidRefreshToken,
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-                     /*wrapped_binding_key=*/std::vector<uint8_t>(),
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-                     GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
-                         GoogleServiceAuthError::InvalidGaiaCredentialsReason::
-                             CREDENTIALS_MISSING));
+    UpdateCredentialsInMemory(
+        loading_primary_account_id_, GaiaConstants::kInvalidRefreshToken,
+        /*wrapped_binding_key=*/std::vector<uint8_t>(),
+        GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+            GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+                CREDENTIALS_MISSING));
     FireRefreshTokenAvailable(loading_primary_account_id_);
   }
 
@@ -569,7 +627,6 @@ void MutableProfileOAuth2TokenServiceDelegate::OnWebDataServiceRequestDone(
 #endif
 
   loading_primary_account_id_ = CoreAccountId();
-  loading_is_syncing_ = false;
   FinishLoadingCredentials();
 }
 
@@ -582,12 +639,20 @@ void MutableProfileOAuth2TokenServiceDelegate::LoadAllCredentialsIntoMemory(
   bool did_reencrypt = false;
   ScopedBatchChange batch(this);
   for (const auto& [prefixed_account_id, token_with_key] : db_tokens) {
+    LoadTokenFromDBStatus load_token_status =
+        LoadTokenFromDBStatus::kTokenLoaded;
+    absl::Cleanup record_histogram = [&load_token_status] {
+      base::UmaHistogramEnumeration("Signin.LoadTokenFromDB",
+                                    load_token_status);
+    };
+
     std::string refresh_token = token_with_key.token;
     std::vector<uint8_t> wrapped_binding_key =
         token_with_key.wrapped_binding_key;
 
     CoreAccountId account_id = RemoveAccountIdPrefix(prefixed_account_id);
     if (account_id.empty()) {
+      load_token_status = LoadTokenFromDBStatus::kTokenRevokedInvalidAccountId;
       if (token_web_data_) {
         VLOG(1) << "MutablePO2TS remove refresh token for invalid account id ["
                 << prefixed_account_id << "]";
@@ -597,142 +662,125 @@ void MutableProfileOAuth2TokenServiceDelegate::LoadAllCredentialsIntoMemory(
     }
 
     DCHECK(!account_id.IsEmail())
-        << "Acount id should be a Gaia id [account_id = " << account_id << "]";
+        << "Account id should be a Gaia id [account_id = " << account_id << "]";
     DCHECK(!refresh_token.empty());
 
-    // Only load secondary accounts when account consistency is enabled.
-    bool load_account =
-        account_id == loading_primary_account_id_ ||
-        account_consistency_ == signin::AccountConsistencyMethod::kDice;
-    LoadTokenFromDBStatus load_token_status =
-        load_account ? LoadTokenFromDBStatus::TOKEN_LOADED
-                     : LoadTokenFromDBStatus::TOKEN_REVOKED_SECONDARY_ACCOUNT;
+    const bool is_primary_account = account_id == loading_primary_account_id_;
+    const bool has_invalid_characters = HasInvalidCharacters(refresh_token);
 
-    bool revoke_token = false;
-    switch (revoke_all_tokens_on_load_) {
-      case RevokeAllTokensOnLoad::kNo:
-        break;
-      case RevokeAllTokensOnLoad::kDeleteSiteDataOnExit:
-        if (switches::IsExplicitBrowserSigninUIOnDesktopEnabled()) {
-          // With Uno, tokens are not revoked when clearing cookies if the user
-          // is signed in non-syncing.
-          revoke_token =
-              loading_primary_account_id_.empty() || loading_is_syncing_;
-        } else {
-          revoke_token = true;
-        }
-        break;
-      case RevokeAllTokensOnLoad::kExplicitRevoke:
-        revoke_token = true;
-        break;
-    }
+    const bool revoke_token_on_load = [&] {
+      switch (revoke_all_tokens_on_load_) {
+        case RevokeAllTokensOnLoad::kNo:
+          return false;
+        case RevokeAllTokensOnLoad::kDeleteSiteDataOnExit:
+          // Tokens are not revoked when clearing cookies if the user
+          // is signed in.
+          return loading_primary_account_id_.empty();
+        case RevokeAllTokensOnLoad::kExplicitRevoke:
+          return true;
+      }
+      NOTREACHED();
+    }();
 
-    if (load_account && revoke_token) {
-      if (account_id == loading_primary_account_id_) {
-        RevokeCredentialsOnServer(refresh_token);
+    const bool revoke_token = [&] {
+      // Revoke all secondary accounts when account consistency is disabled.
+      if (!is_primary_account &&
+          account_consistency_ != signin::AccountConsistencyMethod::kDice) {
+        load_token_status =
+            LoadTokenFromDBStatus::kTokenRevokedSecondaryAccount;
+        return true;
+      }
+      if (revoke_token_on_load) {
+        load_token_status = LoadTokenFromDBStatus::kTokenRevokedOnLoad;
+        return true;
+      }
+      if (has_invalid_characters) {
+        load_token_status =
+            LoadTokenFromDBStatus::kTokenRevokedInvalidTokenCharacters;
+        return true;
+      }
+
+      return false;
+    }();
+
+    if (revoke_token) {
+      RevokeCredentialsOnServer(refresh_token);
+      if (is_primary_account) {
+        // If the primary token needs to be revoked, replace it with
+        // `GaiaConstants::kInvalidRefreshToken`.
         refresh_token = GaiaConstants::kInvalidRefreshToken;
         wrapped_binding_key = std::vector<uint8_t>();
-        PersistCredentials(account_id, refresh_token
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-                           ,
-                           wrapped_binding_key
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-        );
+        PersistCredentials(account_id, refresh_token, wrapped_binding_key);
       } else {
-        load_account = false;
+        ClearPersistedCredentials(account_id);
+        FireRefreshTokenRevoked(account_id);
+        continue;
       }
-      load_token_status = LoadTokenFromDBStatus::TOKEN_REVOKED_ON_LOAD;
     }
 
-    UMA_HISTOGRAM_ENUMERATION(
-        "Signin.LoadTokenFromDB", load_token_status,
-        LoadTokenFromDBStatus::NUM_LOAD_TOKEN_FROM_DB_STATUS);
-
-    if (load_account) {
-      if (!revoke_token && should_reencrypt) {
-          did_reencrypt = true;
-          PersistCredentials(account_id, refresh_token
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-                             ,
-                             wrapped_binding_key
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-          );
-      }
-      RecordAccountAvailabilityStartup(account_id, refresh_token);
-
-      UpdateCredentialsInMemory(account_id, refresh_token
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-                                ,
-                                wrapped_binding_key
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-      );
-      FireRefreshTokenAvailable(account_id);
-    } else {
-      RevokeCredentialsOnServer(refresh_token);
-      ClearPersistedCredentials(account_id);
-      FireRefreshTokenRevoked(account_id);
+    if (!revoke_token && should_reencrypt) {
+      did_reencrypt = true;
+      PersistCredentials(account_id, refresh_token, wrapped_binding_key);
     }
+
+    RecordAccountAvailabilityStartup(account_id, refresh_token);
+    UpdateCredentialsInMemory(account_id, refresh_token, wrapped_binding_key);
+    FireRefreshTokenAvailable(account_id);
   }
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
   RecordTokenBindingHistogramsOnCredentialsLoaded(
       token_binding_helper_.get(),
       std::ranges::count_if(refresh_tokens_, [](const auto& kv_pair) {
         return kv_pair.second.value() != GaiaConstants::kInvalidRefreshToken;
       }));
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
   base::UmaHistogramBoolean("Signin.ReencryptTokensInDb", did_reencrypt);
 }
 
 void MutableProfileOAuth2TokenServiceDelegate::UpdateCredentialsInternal(
     const CoreAccountId& account_id,
-    const std::string& refresh_token
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    ,
-    const std::vector<uint8_t>& wrapped_binding_key
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-) {
+    const std::string& refresh_token,
+    const std::vector<uint8_t>& wrapped_binding_key) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   DCHECK(!account_id.empty());
   DCHECK(!refresh_token.empty());
 
   ValidateAccountId(account_id);
   if (GetRefreshToken(account_id) != refresh_token) {
-    UpdateCredentialsInMemory(account_id, refresh_token
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-                              ,
-                              wrapped_binding_key
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    );
-    PersistCredentials(account_id, refresh_token
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-                       ,
-                       wrapped_binding_key
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    );
+    UpdateCredentialsInMemory(account_id, refresh_token, wrapped_binding_key);
+    PersistCredentials(account_id, refresh_token, wrapped_binding_key);
+    if (base::FeatureList::IsEnabled(
+            kClearUnreadableTokensUponAddingNewCredential)) {
+      // If any tokens failed to read from the DB, discard them now to avoid
+      // mixing them with the new token in the next session.
+      ClearUnreadableCredentials();
+    }
     FireRefreshTokenAvailable(account_id);
   }
 }
 
 void MutableProfileOAuth2TokenServiceDelegate::UpdateCredentialsInMemory(
     const CoreAccountId& account_id,
-    const std::string& refresh_token
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    ,
-    const std::vector<uint8_t>& wrapped_binding_key
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-) {
+    const std::string& refresh_token,
+    const std::vector<uint8_t>& wrapped_binding_key,
+    base::optional_ref<const GoogleServiceAuthError> error_for_invalid_token) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   DCHECK(!account_id.empty());
   DCHECK(!refresh_token.empty());
 
   bool is_refresh_token_invalidated =
       refresh_token == GaiaConstants::kInvalidRefreshToken;
-  GoogleServiceAuthError error =
-      is_refresh_token_invalidated
-          ? GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
-                GoogleServiceAuthError::InvalidGaiaCredentialsReason::
-                    CREDENTIALS_REJECTED_BY_CLIENT)
-          : GoogleServiceAuthError::AuthErrorNone();
+  GoogleServiceAuthError error = [&] {
+    if (!is_refresh_token_invalidated) {
+      return GoogleServiceAuthError::AuthErrorNone();
+    }
+
+    if (error_for_invalid_token.has_value()) {
+      return *error_for_invalid_token;
+    }
+
+    return GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+        GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+            CREDENTIALS_REJECTED_BY_CLIENT);
+  }();
 
   bool refresh_token_present = refresh_tokens_.count(account_id) > 0;
   // If token present, and different from the new one, cancel its requests,
@@ -756,47 +804,58 @@ void MutableProfileOAuth2TokenServiceDelegate::UpdateCredentialsInMemory(
     if (is_refresh_token_invalidated) {
       RevokeCredentialsOnServer(refresh_tokens_.at(account_id).value());
     }
-
-    refresh_tokens_.insert_or_assign(account_id,
-                                     crypto::ProcessBoundString(refresh_token));
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    if (token_binding_helper_) {
-      token_binding_helper_->SetBindingKey(account_id, wrapped_binding_key);
-    }
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    UpdateAuthError(account_id, error);
   } else {
     VLOG(1) << "MutablePO2TS::UpdateCredentials; Refresh Token was absent. "
             << "account_id=" << account_id;
-    AddAccountStatus(account_id, refresh_token,
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-                     wrapped_binding_key,
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-                     error);
   }
+
+  refresh_tokens_.insert_or_assign(account_id,
+                                   crypto::ProcessBoundString(refresh_token));
+  if (token_binding_helper_) {
+    token_binding_helper_->SetBindingKey(account_id, wrapped_binding_key);
+  }
+  UpdateAuthError(account_id, error, /*fire_auth_error_changed=*/false);
 }
 
 void MutableProfileOAuth2TokenServiceDelegate::PersistCredentials(
     const CoreAccountId& account_id,
-    const std::string& refresh_token
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    ,
-    const std::vector<uint8_t>& wrapped_binding_key
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-) {
+    const std::string& refresh_token,
+    const std::vector<uint8_t>& wrapped_binding_key) {
   DCHECK(!account_id.empty());
   DCHECK(!refresh_token.empty());
   if (token_web_data_) {
     VLOG(1) << "MutablePO2TS::PersistCredentials for account_id=" << account_id;
     token_web_data_->SetTokenForService(
         ApplyAccountIdPrefix(account_id.ToString()), refresh_token,
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-        wrapped_binding_key
-#else
-        /*wrapped_binding_key=*/{}
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    );
+        wrapped_binding_key);
   }
+}
+
+void MutableProfileOAuth2TokenServiceDelegate::ClearUnreadableCredentials() {
+  if (!token_web_data_) {
+    return;
+  }
+
+  // No need to clear the DB if credentials hasn't finished loading yet or there
+  // were no credential loading errors.
+  using enum signin::LoadCredentialsState;
+  if (load_credentials_state() != LOAD_CREDENTIALS_FINISHED_WITH_DB_ERRORS &&
+      load_credentials_state() !=
+          LOAD_CREDENTIALS_FINISHED_WITH_DECRYPT_ERRORS) {
+    return;
+  }
+
+  // No need to clear credentials more than once.
+  if (has_cleared_unreadable_credentials_) {
+    return;
+  }
+  has_cleared_unreadable_credentials_ = true;
+
+  std::vector<std::string> accounts_to_keep;
+  for (const auto& [account_id, refresh_token] : refresh_tokens_) {
+    accounts_to_keep.push_back(ApplyAccountIdPrefix(account_id.ToString()));
+  }
+  token_web_data_->RemoveOtherTokens(accounts_to_keep);
 }
 
 void MutableProfileOAuth2TokenServiceDelegate::RevokeAllCredentialsInternal(
@@ -813,7 +872,6 @@ void MutableProfileOAuth2TokenServiceDelegate::RevokeAllCredentialsInternal(
     // then the tokens should be revoked on load.
     revoke_all_tokens_on_load_ = RevokeAllTokensOnLoad::kExplicitRevoke;
     loading_primary_account_id_ = CoreAccountId();
-    loading_is_syncing_ = false;
   }
 
   // Make a temporary copy of the account ids.
@@ -853,7 +911,8 @@ void MutableProfileOAuth2TokenServiceDelegate::RevokeCredentialsOnServer(
     const std::string& refresh_token) {
   DCHECK(!refresh_token.empty());
 
-  if (refresh_token == GaiaConstants::kInvalidRefreshToken) {
+  if (refresh_token == GaiaConstants::kInvalidRefreshToken ||
+      HasInvalidCharacters(refresh_token)) {
     return;
   }
 
@@ -863,11 +922,41 @@ void MutableProfileOAuth2TokenServiceDelegate::RevokeCredentialsOnServer(
       this, client_, refresh_token, 0));
 }
 
-void MutableProfileOAuth2TokenServiceDelegate::CancelWebTokenFetch() {
+void MutableProfileOAuth2TokenServiceDelegate::StartWebWrappedKeyFetch() {
+  if (!token_web_data_) {
+    return;
+  }
+
+  web_data_service_request_for_gc_ =
+      token_web_data_->GetAllWrappedBindingKeys(this);
+}
+
+void MutableProfileOAuth2TokenServiceDelegate::OnWebWrappedKeyFetchDone(
+    std::unique_ptr<WDTypedResult> result) {
+  web_data_service_request_for_gc_.reset();
+  if (!result) {
+    return;
+  }
+
+  CHECK_EQ(result->GetType(), WRAPPED_BINDING_KEYS_RESULT);
+  if (token_binding_helper_) {
+    token_binding_helper_->StartGarbageCollection(
+        static_cast<WDResult<absl::flat_hash_set<std::vector<uint8_t>>>&>(
+            *result)
+            .GetValue());
+  }
+}
+
+void MutableProfileOAuth2TokenServiceDelegate::CancelWebFetches() {
   if (web_data_service_request_ != 0) {
     DCHECK(token_web_data_);
     token_web_data_->CancelRequest(web_data_service_request_);
     web_data_service_request_ = 0;
+  }
+
+  if (web_data_service_request_for_gc_.has_value()) {
+    CHECK_DEREF(token_web_data_)
+        .CancelRequest(*std::exchange(web_data_service_request_for_gc_, {}));
   }
 }
 
@@ -876,78 +965,59 @@ void MutableProfileOAuth2TokenServiceDelegate::ExtractCredentialsInternal(
     const CoreAccountId& account_id) {
   bool should_update_credentials = true;
   std::string refresh_token = GetRefreshToken(account_id);
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
+  AccountMoveDecision move_decision =
+      AccountMoveDecision::kCanMoveWithRefreshToken;
   std::vector<uint8_t> wrapped_binding_key = GetWrappedBindingKey(account_id);
   if (!CanMoveAccountToService(*to_service, account_id, wrapped_binding_key)) {
     if (to_service->HasRefreshToken(account_id)) {
       // `to_service` already has this account. Do not override the existing,
       // potentially valid token.
       should_update_credentials = false;
+      move_decision = AccountMoveDecision::kCannotMoveAlreadyExists;
     } else {
       // Insert an account without a token.
       refresh_token = GaiaConstants::kInvalidRefreshToken;
       wrapped_binding_key = std::vector<uint8_t>();
+      move_decision = AccountMoveDecision::kCannotMoveInsertWithoutRefreshToken;
     }
   }
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
+  base::UmaHistogramEnumeration("Signin.MoveAccount.CanMoveToService",
+                                move_decision);
 
   if (should_update_credentials) {
     to_service->UpdateCredentials(
         account_id, refresh_token,
         signin_metrics::SourceForRefreshTokenOperation::
-            kTokenService_ExtractCredentials
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-        ,
-        wrapped_binding_key
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    );
+            kTokenService_ExtractCredentials,
+        wrapped_binding_key);
+
+    to_service->GetDelegate()->AddBindingKeyToService(wrapped_binding_key);
   }
+
   RevokeCredentialsImpl(account_id, /*revoke_on_server=*/false);
 }
 
 void MutableProfileOAuth2TokenServiceDelegate::Shutdown() {
   VLOG(1) << "MutablePO2TS::Shutdown";
   server_revokes_.clear();
-  CancelWebTokenFetch();
+  CancelWebFetches();
   refresh_tokens_.clear();
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
   if (token_binding_helper_) {
     token_binding_helper_->ClearAllKeys();
   }
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
   ProfileOAuth2TokenServiceDelegate::Shutdown();
 }
 
 void MutableProfileOAuth2TokenServiceDelegate::OnConnectionChanged(
-    network::mojom::ConnectionType type) {
+    net::NetworkChangeNotifier::ConnectionType type) {
   // If our network has changed, reset the backoff timer so that errors caused
   // by a previous lack of network connectivity don't prevent new requests.
   ResetBackOffEntry();
 }
 
 bool MutableProfileOAuth2TokenServiceDelegate::FixAccountErrorIfPossible() {
-  return !fix_request_error_callback_.is_null()
-             ? fix_request_error_callback_.Run()
-             : false;
-}
-
-void MutableProfileOAuth2TokenServiceDelegate::AddAccountStatus(
-    const CoreAccountId& account_id,
-    const std::string& refresh_token,
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    const std::vector<uint8_t>& wrapped_binding_key,
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-    const GoogleServiceAuthError& error) {
-  DCHECK_EQ(0u, refresh_tokens_.count(account_id));
-  refresh_tokens_.insert_or_assign(account_id,
-                                   crypto::ProcessBoundString(refresh_token));
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-  if (token_binding_helper_) {
-    token_binding_helper_->SetBindingKey(account_id, wrapped_binding_key);
-  }
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-  UpdateAuthError(account_id, error, /*fire_auth_error_changed=*/false);
-  FireAuthErrorChanged(account_id, error);
+  return !fix_request_error_callback_.is_null() &&
+         fix_request_error_callback_.Run();
 }
 
 void MutableProfileOAuth2TokenServiceDelegate::FinishLoadingCredentials() {
@@ -967,11 +1037,9 @@ void MutableProfileOAuth2TokenServiceDelegate::RevokeCredentialsImpl(
     }
     refresh_tokens_.erase(account_id);
     ClearAuthError(account_id);
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
     if (token_binding_helper_) {
       token_binding_helper_->SetBindingKey(account_id, {});
     }
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
     ClearPersistedCredentials(account_id);
     FireRefreshTokenRevoked(account_id);
   }

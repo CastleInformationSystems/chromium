@@ -8,7 +8,7 @@
 
 #include "base/auto_reset.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/not_fatal_until.h"
+#include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/time/time.h"
 #include "third_party/blink/public/common/features.h"
@@ -27,6 +27,7 @@
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "ui/gfx/geometry/size.h"
 #include "v8/include/v8.h"
@@ -57,7 +58,6 @@ class NullImageResourceInfo final
       DoesCurrentFrameHaveSingleSecurityOrigin) const override {
     return true;
   }
-  bool HasCacheControlNoStoreHeader() const override { return false; }
   std::optional<ResourceError> GetResourceError() const override {
     return std::nullopt;
   }
@@ -71,7 +71,11 @@ class NullImageResourceInfo final
 
   void LoadDeferredImage(ResourceFetcher* fetcher) override {}
 
-  bool IsAdResource() const override { return false; }
+  const std::optional<AdProvenance>& GetAdProvenance() const override {
+    static const base::NoDestructor<std::optional<AdProvenance>>
+        kNullProvenance;
+    return *kNullProvenance;
+  }
 
   const HashSet<String>* GetUnsupportedImageMimeTypes() const override {
     return nullptr;
@@ -101,6 +105,16 @@ ImageResourceContent* ImageResourceContent::CreateLoaded(
       MakeGarbageCollected<ImageResourceContent>(std::move(image));
   content->content_status_ = ResourceStatus::kCached;
   content->size_available_ = Image::kSizeAvailable;
+  return content;
+}
+
+ImageResourceContent* ImageResourceContent::CreatePendingForTest(
+    scoped_refptr<blink::Image> image) {
+  DCHECK(image);
+  ImageResourceContent* content =
+      MakeGarbageCollected<ImageResourceContent>(std::move(image));
+  content->content_status_ = ResourceStatus::kPending;
+  content->size_available_ = Image::kSizeUnavailable;
   return content;
 }
 
@@ -151,6 +165,12 @@ void ImageResourceContent::AddObserver(ImageResourceObserver* observer) {
     ProhibitAddRemoveObserverInScope prohibit_add_remove_observer_in_scope(
         this);
     observers_.insert(observer);
+    if (observer->CachedResourcePriority().has_value()) {
+      ApplyPriorityAndSpeculativeDecodeParams(
+          observer->CachedResourcePriority().value(),
+          observer->CachedSpeculativeDecodeSize(),
+          observer->CachedSpeculativeDecodeQuality());
+    }
   }
 
   if (info_->IsCacheValidator())
@@ -176,7 +196,7 @@ void ImageResourceContent::RemoveObserver(ImageResourceObserver* observer) {
                                                finished_observers_.end();
   } else {
     it = finished_observers_.find(observer);
-    CHECK(it != finished_observers_.end(), base::NotFatalUntil::M130);
+    CHECK(it != finished_observers_.end());
     fully_erased = finished_observers_.erase(it);
   }
   DidRemoveObserver();
@@ -188,45 +208,19 @@ void ImageResourceContent::DidRemoveObserver() {
   info_->DidRemoveClientOrObserver();
 }
 
-static void PriorityFromObserver(
-    const ImageResourceObserver* observer,
-    ResourcePriority& priority,
-    ResourcePriority& priority_excluding_image_loader) {
-  ResourcePriority next_priority = observer->ComputeResourcePriority();
-  if (next_priority.is_lcp_resource) {
-    // Mark the resource as predicted LCP despite its visibility.
-    priority.is_lcp_resource = true;
-    priority_excluding_image_loader.is_lcp_resource = true;
-  }
-
-  if (next_priority.visibility == ResourcePriority::kNotVisible)
-    return;
-
-  priority.visibility = ResourcePriority::kVisible;
-  priority.intra_priority_value += next_priority.intra_priority_value;
-
-  if (next_priority.source != ResourcePriority::Source::kImageLoader) {
-    priority_excluding_image_loader.visibility = ResourcePriority::kVisible;
-    priority_excluding_image_loader.intra_priority_value +=
-        next_priority.intra_priority_value;
-  }
-}
-
 void ImageResourceContent::UpdateResourceInfoFromObservers() {
   ProhibitAddRemoveObserverInScope prohibit_add_remove_observer_in_scope(this);
 
-  cached_info_.priority_ = ResourcePriority();
-  cached_info_.priority_excluding_image_loader_ = ResourcePriority();
+  cached_info_.priority_.emplace();
+  cached_info_.priority_excluding_image_loader_.emplace();
   cached_info_.max_size_ = gfx::Size();
   cached_info_.max_interpolation_quality_ = kInterpolationNone;
 
   auto update = [this](const ImageResourceObserver* observer) -> void {
-    PriorityFromObserver(observer, cached_info_.priority_,
-                         cached_info_.priority_excluding_image_loader_);
-    cached_info_.max_size_.SetToMax(observer->GetSpeculativeDecodeSize());
-    cached_info_.max_interpolation_quality_ =
-        std::max(cached_info_.max_interpolation_quality_,
-                 observer->GetSpeculativeDecodeQuality());
+    ApplyPriorityAndSpeculativeDecodeParams(
+        observer->ComputeResourcePriority(),
+        observer->ComputeSpeculativeDecodeSize(),
+        observer->ComputeSpeculativeDecodeQuality());
   };
 
   for (const auto& it : finished_observers_) {
@@ -235,6 +229,42 @@ void ImageResourceContent::UpdateResourceInfoFromObservers() {
   for (const auto& it : observers_) {
     update(it.key);
   }
+}
+
+void ImageResourceContent::ApplyPriorityAndSpeculativeDecodeParams(
+    const ResourcePriority& new_priority,
+    const gfx::Size& new_size,
+    InterpolationQuality new_quality) {
+  if (!cached_info_.priority_.has_value()) {
+    cached_info_.priority_.emplace();
+  }
+  if (!cached_info_.priority_excluding_image_loader_.has_value()) {
+    cached_info_.priority_excluding_image_loader_.emplace();
+  }
+
+  if (new_priority.is_lcp_resource) {
+    // Mark the resource as predicted LCP despite its visibility.
+    cached_info_.priority_->is_lcp_resource = true;
+    cached_info_.priority_excluding_image_loader_->is_lcp_resource = true;
+  }
+
+  if (new_priority.visibility == ResourcePriority::kNotVisible) {
+    return;
+  }
+
+  cached_info_.priority_->visibility = ResourcePriority::kVisible;
+  cached_info_.priority_->intra_priority_value +=
+      new_priority.intra_priority_value;
+
+  if (new_priority.source != ResourcePriority::Source::kImageLoader) {
+    cached_info_.priority_excluding_image_loader_->visibility =
+        ResourcePriority::kVisible;
+    cached_info_.priority_excluding_image_loader_->intra_priority_value +=
+        new_priority.intra_priority_value;
+  }
+  cached_info_.max_size_.SetToMax(new_size);
+  cached_info_.max_interpolation_quality_ =
+      std::max(cached_info_.max_interpolation_quality_, new_quality);
 }
 
 bool ImageResourceContent::CanBeSpeculativelyDecoded() const {
@@ -251,7 +281,7 @@ bool ImageResourceContent::CanBeSpeculativelyDecoded() const {
   return true;
 }
 
-std::pair<ResourcePriority, ResourcePriority>
+std::pair<std::optional<ResourcePriority>, std::optional<ResourcePriority>>
 ImageResourceContent::PriorityFromObservers() const {
   return std::make_pair(cached_info_.priority_,
                         cached_info_.priority_excluding_image_loader_);
@@ -349,21 +379,25 @@ void ImageResourceContent::NotifyObservers(
 }
 
 scoped_refptr<Image> ImageResourceContent::CreateImage(bool is_multipart) {
-  String content_dpr_value =
-      info_->GetResponse().HttpHeaderField(http_names::kContentDPR);
-  wtf_size_t comma = content_dpr_value.ReverseFind(',');
+  const ResourceResponse& response = info_->GetResponse();
+  const AtomicString& content_dpr_header_value =
+      response.HttpHeaderField(http_names::kContentDPR);
+  StringView content_dpr_value = content_dpr_header_value;
+  wtf_size_t comma = content_dpr_value.rfind(',');
   if (comma != kNotFound && comma < content_dpr_value.length() - 1) {
-    content_dpr_value = content_dpr_value.Substring(comma + 1);
+    content_dpr_value = content_dpr_value.substr(comma + 1);
   }
-  device_pixel_ratio_header_value_ =
-      content_dpr_value.ToFloat(&has_device_pixel_ratio_header_value_);
+  auto optional_header_value = StringToFloat(content_dpr_value);
+  has_device_pixel_ratio_header_value_ = optional_header_value.has_value();
+  device_pixel_ratio_header_value_ = optional_header_value.value_or(0);
   if (!has_device_pixel_ratio_header_value_ ||
       device_pixel_ratio_header_value_ <= 0.0) {
     device_pixel_ratio_header_value_ = 1.0;
     has_device_pixel_ratio_header_value_ = false;
   }
-  if (info_->GetResponse().MimeType() == "image/svg+xml")
+  if (response.MimeType() == "image/svg+xml") {
     return SVGImage::Create(this, is_multipart);
+  }
   return BitmapImage::Create(this, is_multipart);
 }
 
@@ -616,7 +650,7 @@ void ImageResourceContent::Changed(const blink::Image* image) {
 
 bool ImageResourceContent::IsAccessAllowed() const {
   return info_->IsAccessAllowed(
-      GetImage()->CurrentFrameHasSingleSecurityOrigin()
+      GetImage()->HasSingleSecurityOrigin()
           ? ImageResourceInfo::kHasSingleSecurityOrigin
           : ImageResourceInfo::kHasMultipleSecurityOrigin);
 }
@@ -661,11 +695,7 @@ bool ImageResourceContent::IsAnimatedImage() const {
 }
 
 bool ImageResourceContent::IsPaintedFirstFrame() const {
-  return IsAnimatedImage() && image_->CurrentFrameIsComplete();
-}
-
-bool ImageResourceContent::TimingAllowPassed() const {
-  return GetResponse().TimingAllowPassed();
+  return IsAnimatedImage() && image_->FirstFrameIsComplete();
 }
 
 // TODO(hiroshige): Consider removing the following methods, or stopping
@@ -708,10 +738,6 @@ base::TimeTicks ImageResourceContent::LoadResponseEnd() const {
   return info_->LoadResponseEnd();
 }
 
-bool ImageResourceContent::HasCacheControlNoStoreHeader() const {
-  return info_->HasCacheControlNoStoreHeader();
-}
-
 float ImageResourceContent::DevicePixelRatioHeaderValue() const {
   return device_pixel_ratio_header_value_;
 }
@@ -728,21 +754,24 @@ std::optional<ResourceError> ImageResourceContent::GetResourceError() const {
   return info_->GetResourceError();
 }
 
-bool ImageResourceContent::IsCacheValidator() const {
-  return info_->IsCacheValidator();
-}
-
 void ImageResourceContent::LoadDeferredImage(ResourceFetcher* fetcher) {
   info_->LoadDeferredImage(fetcher);
 }
 
-bool ImageResourceContent::IsAdResource() const {
-  return info_->IsAdResource();
+const std::optional<AdProvenance>& ImageResourceContent::GetAdProvenance()
+    const {
+  return info_->GetAdProvenance();
 }
 
 void ImageResourceContent::RecordDecodedImageType(UseCounter* use_counter) {
   if (auto* bitmap_image = DynamicTo<BitmapImage>(image_.get()))
     bitmap_image->RecordDecodedImageType(use_counter);
+}
+
+void ImageResourceContent::RecordDecodedImageC2PA(UseCounter* use_counter) {
+  if (auto* bitmap_image = DynamicTo<BitmapImage>(image_.get())) {
+    bitmap_image->RecordDecodedImageC2PA(use_counter);
+  }
 }
 
 }  // namespace blink

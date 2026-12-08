@@ -2,7 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/chromeos/ui_mode.gni")
 import("//third_party/node/node.gni")
 
 template("ts_library") {
@@ -11,7 +10,6 @@ template("ts_library") {
 
     forward_variables_from(invoker,
                            [
-                             "deps",
                              "extra_deps",
                              "in_files",
                              "tsconfig_base",
@@ -22,6 +20,7 @@ template("ts_library") {
                            ])
 
     inputs = [
+      "//package.json",
       "//tools/typescript/path_utils.py",
       "//tools/typescript/tsconfig_base.json",
       "//tools/typescript/validate_tsconfig.py",
@@ -102,9 +101,12 @@ template("ts_library") {
       args += [ "--definitions" ] + definitions
     }
 
-    if (defined(deps)) {
+    deps = [ "//tools/typescript:copy_package_json" ]
+
+    if (defined(invoker.deps)) {
+      deps += invoker.deps
       args += [ "--deps" ]
-      foreach(dep, deps) {
+      foreach(dep, invoker.deps) {
         name = get_label_info(dep, "name")
         tsconfig_dep =
             get_label_info(dep, "target_gen_dir") + "/tsconfig_$name.json"
@@ -139,9 +141,6 @@ template("ts_library") {
                    "extra_deps? extra_deps should not hold any ts_library() " +
                    "targets.")
       }
-      if (!defined(deps)) {
-        deps = []
-      }
       deps += extra_deps
     }
 
@@ -162,7 +161,7 @@ template("ts_library") {
         "--platform",
         platform,
       ]
-    } else if (is_chromeos_ash) {
+    } else if (is_chromeos) {
       platform = "chromeos_ash"
       args += [
         "--platform",

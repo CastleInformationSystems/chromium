@@ -6,21 +6,22 @@
 
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "chrome/browser/download/bubble/download_bubble_prefs.h"
 #include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_content_setting_bubble_model_delegate.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/view_ids.h"
 #include "chrome/browser/ui/views/extensions/extensions_toolbar_button.h"
-#include "chrome/browser/ui/views/extensions/extensions_toolbar_container.h"
 #include "chrome/browser/ui/views/extensions/extensions_toolbar_coordinator.h"
+#include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/page_action/action_ids.h"
 #include "chrome/browser/ui/views/page_action/page_action_icon_controller.h"
 #include "chrome/browser/ui/views/page_action/page_action_icon_params.h"
+#include "chrome/browser/ui/views/page_action/page_action_properties_provider.h"
 #include "chrome/browser/ui/views/page_action/page_action_view_params.h"
 #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/system_app_accessible_name.h"
@@ -100,7 +101,7 @@ WebAppToolbarButtonContainer::WebAppToolbarButtonContainer(
   // App's origin will not be shown in the borderless mode, it will only be
   // visible in App Settings UI.
   if (app_controller->HasTitlebarAppOriginText() &&
-      !browser_view_->IsBorderlessModeEnabled()) {
+      !browser_view_->IsUnframedModeEnabled()) {
     web_app_origin_text_ = AddChildView(
         std::make_unique<WebAppOriginText>(browser_view_->browser()));
   }
@@ -148,7 +149,7 @@ WebAppToolbarButtonContainer::WebAppToolbarButtonContainer(
     }
 
     const int page_action_icon_size =
-        GetLayoutConstant(WEB_APP_PAGE_ACTION_ICON_SIZE);
+        GetLayoutConstant(LayoutConstant::kWebAppPageActionIconSize);
     const page_actions::PageActionViewParams page_action_params{
         .icon_size = page_action_icon_size,
         .icon_insets = PageActionIconInsetsFromSize(page_action_icon_size),
@@ -157,10 +158,13 @@ WebAppToolbarButtonContainer::WebAppToolbarButtonContainer(
         // The toolbar button container already sets spacing between child
         // views.
         .should_bridge_containers = false,
+        // On space constraint, the page action should get hidden.
+        .hide_icon_on_space_constraint = true,
     };
     page_action_container_ =
         AddChildView(std::make_unique<page_actions::PageActionContainerView>(
-            page_action_items, page_action_params));
+            page_action_items, page_actions::PageActionPropertiesProvider(),
+            page_action_params));
     views::SetHitTestComponent(page_action_container_,
                                static_cast<int>(HTCLIENT));
   }
@@ -186,8 +190,8 @@ WebAppToolbarButtonContainer::WebAppToolbarButtonContainer(
                            features::kDesktopPWAsElidedExtensionsMenu) ||
                        // Extensions are not supported inside Isolated Web Apps.
                        app_controller->IsIsolatedWebApp())
-                          ? ExtensionsToolbarContainer::DisplayMode::kAutoHide
-                          : ExtensionsToolbarContainer::DisplayMode::kCompact;
+                          ? ExtensionsToolbarDesktop::DisplayMode::kAutoHide
+                          : ExtensionsToolbarDesktop::DisplayMode::kCompact;
 #if BUILDFLAG(IS_CHROMEOS)
   // Let the system web app decide if it needs to show the extensions container.
   // Use compact display mode because we do not render the app menu for system
@@ -195,7 +199,7 @@ WebAppToolbarButtonContainer::WebAppToolbarButtonContainer(
   if (app_controller->system_app()) {
     create_extensions_container =
         app_controller->system_app()->ShouldHaveExtensionsContainerInToolbar();
-    display_mode = ExtensionsToolbarContainer::DisplayMode::kCompact;
+    display_mode = ExtensionsToolbarDesktop::DisplayMode::kCompact;
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -205,7 +209,7 @@ WebAppToolbarButtonContainer::WebAppToolbarButtonContainer(
     // extensions should hide before other toolbar buttons.
     constexpr int kLowPriorityFlexOrder = 2;
     extensions_container_ =
-        AddChildView(std::make_unique<ExtensionsToolbarContainer>(
+        AddChildView(std::make_unique<ExtensionsToolbarDesktop>(
             browser_view_->browser(), display_mode));
     extensions_toolbar_coordinator_ =
         std::make_unique<ExtensionsToolbarCoordinator>(browser_view_->browser(),
@@ -226,18 +230,11 @@ WebAppToolbarButtonContainer::WebAppToolbarButtonContainer(
   // Pinned buttons are not shown in web apps but buttons can be shown
   // ephemerally in this container and should have the same flex behavior as
   // other toolbar buttons.
-  pinned_toolbar_actions_container_ = AddChildView(
-      std::make_unique<PinnedToolbarActionsContainer>(browser_view_));
+  pinned_toolbar_actions_container_ =
+      AddChildView(std::make_unique<PinnedToolbarActionsContainer>(
+          browser_view_, toolbar_button_provider));
   views::SetHitTestComponent(pinned_toolbar_actions_container_,
                              static_cast<int>(HTCLIENT));
-
-  if (download::IsDownloadBubbleEnabled() &&
-      !base::FeatureList::IsEnabled(features::kPinnableDownloadsButton)) {
-    download_button_ = AddChildView(
-        std::make_unique<DownloadToolbarButtonView>(browser_view_));
-    views::SetHitTestComponent(download_button_, static_cast<int>(HTCLIENT));
-    ConfigureWebAppToolbarButton(download_button_, toolbar_button_provider_);
-  }
 
 #if !BUILDFLAG(IS_CHROMEOS)
   if (app_controller->HasProfileMenuButton()) {
@@ -254,19 +251,18 @@ WebAppToolbarButtonContainer::WebAppToolbarButtonContainer(
     web_app_menu_button_ =
         AddChildView(std::make_unique<WebAppMenuButton>(browser_view_));
     web_app_menu_button_->SetID(VIEW_ID_APP_MENU);
-    ConfigureWebAppToolbarButton(web_app_menu_button_,
-                                 toolbar_button_provider_);
+    web_app_menu_button_->SetMinSize(
+        toolbar_button_provider_->GetToolbarButtonSize());
     web_app_menu_button_->SetProperty(views::kFlexBehaviorKey,
                                       views::FlexSpecification());
   }
 
-  browser_view_->immersive_mode_controller()->AddObserver(this);
+  ImmersiveModeController::From(browser_view_->browser())->AddObserver(this);
 }
 
 WebAppToolbarButtonContainer::~WebAppToolbarButtonContainer() {
-  ImmersiveModeController* immersive_controller =
-      browser_view_->immersive_mode_controller();
-  if (immersive_controller) {
+  if (auto* const immersive_controller =
+          ImmersiveModeController::From(browser_view_->browser())) {
     immersive_controller->RemoveObserver(this);
   }
 }
@@ -324,11 +320,8 @@ views::FlexRule WebAppToolbarButtonContainer::GetFlexRule() const {
 }
 
 ToolbarButton* WebAppToolbarButtonContainer::GetDownloadButton() {
-  if (base::FeatureList::IsEnabled(features::kPinnableDownloadsButton)) {
     return pinned_toolbar_actions_container_->GetButtonFor(
         kActionShowDownloads);
-  }
-  return download_button_.get();
 }
 
 void WebAppToolbarButtonContainer::DisableAnimationForTesting(bool disable) {
@@ -343,7 +336,7 @@ void WebAppToolbarButtonContainer::AddPageActionIcon(
 }
 
 int WebAppToolbarButtonContainer::GetPageActionIconSize() const {
-  return GetLayoutConstant(WEB_APP_PAGE_ACTION_ICON_SIZE);
+  return GetLayoutConstant(LayoutConstant::kWebAppPageActionIconSize);
 }
 
 gfx::Insets WebAppToolbarButtonContainer::GetPageActionIconInsets(
@@ -368,7 +361,7 @@ gfx::Insets WebAppToolbarButtonContainer::PageActionIconInsetsFromSize(
 // highlight and icon fade in).
 bool WebAppToolbarButtonContainer::GetAnimate() const {
   return !g_animation_disabled_for_testing &&
-         !browser_view_->immersive_mode_controller()->IsEnabled();
+         !ImmersiveModeController::From(browser_view_->browser())->IsEnabled();
 }
 
 void WebAppToolbarButtonContainer::StartTitlebarAnimation() {
@@ -425,7 +418,9 @@ WebAppToolbarButtonContainer::GetContentSettingWebContents() {
 
 ContentSettingBubbleModelDelegate*
 WebAppToolbarButtonContainer::GetContentSettingBubbleModelDelegate() {
-  return browser_view_->browser()->content_setting_bubble_model_delegate();
+  return browser_view_->browser()
+      ->GetFeatures()
+      .content_setting_bubble_model_delegate();
 }
 
 // ImmersiveModeController::Observer:

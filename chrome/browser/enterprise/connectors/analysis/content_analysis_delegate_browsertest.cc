@@ -2,37 +2,29 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <algorithm>
 #include <memory>
 #include <set>
 
-#include "base/containers/contains.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
-#include "base/files/file_util.h"
 #include "base/path_service.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/to_string.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/enterprise/connectors/analysis/content_analysis_dialog.h"
-#include "chrome/browser/enterprise/connectors/analysis/content_analysis_features.h"
+#include "chrome/browser/enterprise/connectors/analysis/content_analysis_dialog_controller.h"
 #include "chrome/browser/enterprise/connectors/common.h"
 #include "chrome/browser/enterprise/connectors/connectors_service.h"
+#include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client.h"
 #include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client_factory.h"
 #include "chrome/browser/enterprise/connectors/test/deep_scanning_browsertest_base.h"
 #include "chrome/browser/enterprise/connectors/test/deep_scanning_test_utils.h"
 #include "chrome/browser/enterprise/data_protection/data_protection_clipboard_utils.h"
 #include "chrome/browser/enterprise/identifiers/profile_id_service_factory.h"
-#include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router.h"
-#include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router_factory.h"
 #include "chrome/browser/policy/dm_token_utils.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/cloud_binary_upload_service.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/deep_scanning_utils.h"
@@ -40,6 +32,10 @@
 #include "chrome/common/chrome_paths.h"
 #include "components/enterprise/browser/identifiers/profile_id_service.h"
 #include "components/enterprise/buildflags/buildflags.h"
+#include "components/enterprise/common/proto/synced/browser_events.pb.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/common.h"
+#include "components/enterprise/connectors/core/features.h"
+#include "components/enterprise/connectors/core/reporting_constants.h"
 #include "components/policy/core/common/cloud/mock_cloud_policy_client.h"
 #include "components/policy/core/common/cloud/realtime_reporting_job_configuration.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -50,8 +46,6 @@
 #include "chrome/browser/enterprise/connectors/test/fake_content_analysis_sdk_manager.h"  // nogncheck
 #endif
 
-using extensions::SafeBrowsingPrivateEventRouter;
-using safe_browsing::BinaryUploadService;
 using safe_browsing::CloudBinaryUploadService;
 using ::testing::_;
 using ::testing::Mock;
@@ -77,13 +71,13 @@ std::string image() {
 class FakeBinaryUploadService : public CloudBinaryUploadService {
  public:
   FakeBinaryUploadService()
-      : CloudBinaryUploadService(nullptr, nullptr, nullptr) {}
+      : CloudBinaryUploadService(/*url_loader_factory=*/nullptr,
+                                 /*profile=*/nullptr) {}
 
   // Sets whether the user is authorized to upload data for Deep Scanning.
   void SetAuthorized(bool authorized) {
-    authorization_result_ = authorized
-                                ? BinaryUploadService::Result::SUCCESS
-                                : BinaryUploadService::Result::UNAUTHORIZED;
+    authorization_result_ = authorized ? ScanRequestUploadResult::kSuccess
+                                       : ScanRequestUploadResult::kUnauthorized;
   }
 
   // Finish the authentication request. Called after CreateForWebContents to
@@ -93,13 +87,13 @@ class FakeBinaryUploadService : public CloudBinaryUploadService {
                             ContentAnalysisResponse());
   }
 
-  void SetResponseForText(BinaryUploadService::Result result,
+  void SetResponseForText(ScanRequestUploadResult result,
                           const ContentAnalysisResponse& response) {
     prepared_text_result_ = result;
     prepared_text_response_ = response;
   }
 
-  void SetResponseForImage(BinaryUploadService::Result result,
+  void SetResponseForImage(ScanRequestUploadResult result,
                            const ContentAnalysisResponse& response,
                            int image_size) {
     prepared_image_result_ = result;
@@ -108,7 +102,7 @@ class FakeBinaryUploadService : public CloudBinaryUploadService {
   }
 
   void SetResponseForFile(const std::string& path,
-                          BinaryUploadService::Result result,
+                          ScanRequestUploadResult result,
                           const ContentAnalysisResponse& response) {
     prepared_file_results_[path] = result;
     prepared_file_responses_[path] = response;
@@ -129,17 +123,18 @@ class FakeBinaryUploadService : public CloudBinaryUploadService {
   bool blocking() { return blocking_; }
 
  private:
-  void MaybeAcknowledge(std::unique_ptr<Ack> ack) override {
+  void MaybeAcknowledge(std::unique_ptr<BinaryUploadAck> ack) override {
     EXPECT_TRUE(ack);
 
     ++ack_count_;
-    ASSERT_TRUE(base::Contains(request_tokens_to_final_actions_,
-                               ack->ack().request_token()));
+    ASSERT_TRUE(
+        request_tokens_to_final_actions_.contains(ack->ack().request_token()));
     ASSERT_EQ(ack->ack().final_action(),
               request_tokens_to_final_actions_.at(ack->ack().request_token()));
   }
 
-  void UploadForDeepScanning(std::unique_ptr<Request> request) override {
+  void UploadForDeepScanning(
+      std::unique_ptr<BinaryUploadRequest> request) override {
     ++requests_count_;
     // A request without tags indicates that it's used for authentication
     if (request->content_analysis_request().tags().empty()) {
@@ -149,7 +144,7 @@ class FakeBinaryUploadService : public CloudBinaryUploadService {
       }
     } else {
       blocking_ = request->blocking();
-      Request* request_raw = request.get();
+      auto* request_raw = request.get();
       std::string file = request->filename();
       switch (request->analysis_connector()) {
         case AnalysisConnector::FILE_ATTACHED:
@@ -160,10 +155,10 @@ class FakeBinaryUploadService : public CloudBinaryUploadService {
                                  prepared_file_responses_[file]);
           break;
         case AnalysisConnector::BULK_DATA_ENTRY:
-          request_raw->GetRequestData(base::BindLambdaForTesting(
-              [this, request = std::move(request)](
-                  BinaryUploadService::Result result,
-                  BinaryUploadService::Request::Data data) {
+          request_raw->GetRequestData(
+              base::BindLambdaForTesting([this, request = std::move(request)](
+                                             ScanRequestUploadResult result,
+                                             BinaryUploadRequest::Data data) {
                 if (data.size == prepared_image_data_size_) {
                   request->FinishRequest(prepared_image_result_,
                                          prepared_image_response_);
@@ -177,10 +172,10 @@ class FakeBinaryUploadService : public CloudBinaryUploadService {
           // Since this path is only used for prints that are too large, calling
           // GetRequestData should then call FinishRequest with FILE_TOO_LARGE.
           request_raw->GetRequestData(base::BindOnce(
-              [](std::unique_ptr<BinaryUploadService::Request> request,
-                 BinaryUploadService::Result result,
-                 BinaryUploadService::Request::Data data) {
-                ASSERT_EQ(result, BinaryUploadService::Result::FILE_TOO_LARGE);
+              [](std::unique_ptr<BinaryUploadRequest> request,
+                 ScanRequestUploadResult result,
+                 BinaryUploadRequest::Data data) {
+                ASSERT_EQ(result, ScanRequestUploadResult::kFileTooLarge);
                 request->FinishRequest(result, ContentAnalysisResponse());
               },
               std::move(request)));
@@ -193,17 +188,17 @@ class FakeBinaryUploadService : public CloudBinaryUploadService {
     }
   }
 
-  BinaryUploadService::Result authorization_result_;
-  std::unique_ptr<Request> authorization_request_;
+  ScanRequestUploadResult authorization_result_;
+  std::unique_ptr<BinaryUploadRequest> authorization_request_;
 
-  BinaryUploadService::Result prepared_text_result_;
+  ScanRequestUploadResult prepared_text_result_;
   ContentAnalysisResponse prepared_text_response_;
 
   uint64_t prepared_image_data_size_;
-  BinaryUploadService::Result prepared_image_result_;
+  ScanRequestUploadResult prepared_image_result_;
   ContentAnalysisResponse prepared_image_response_;
 
-  std::map<std::string, BinaryUploadService::Result> prepared_file_results_;
+  std::map<std::string, ScanRequestUploadResult> prepared_file_results_;
   std::map<std::string, ContentAnalysisResponse> prepared_file_responses_;
 
   int requests_count_ = 0;
@@ -245,13 +240,6 @@ const std::set<std::string>* TextMimeTypes() {
   return &set;
 }
 
-const std::set<std::string>* ImageMimeTypes() {
-  // TODO(b/311679168): Update this set to be non-empty when image paste
-  // scanning has better support.
-  static std::set<std::string> set = {""};
-  return &set;
-}
-
 ContentMetaData::CopiedTextSource MakeClipboardSource(std::string url) {
   ContentMetaData::CopiedTextSource source;
   source.set_url(std::move(url));
@@ -270,7 +258,7 @@ class MinimalFakeContentAnalysisDelegate : public ContentAnalysisDelegate {
       : ContentAnalysisDelegate(web_contents,
                                 std::move(data),
                                 std::move(callback),
-                                safe_browsing::DeepScanAccessPoint::UPLOAD),
+                                DeepScanAccessPoint::UPLOAD),
         quit_closure_(quit_closure) {}
 
   ~MinimalFakeContentAnalysisDelegate() override { quit_closure_.Run(); }
@@ -303,11 +291,11 @@ constexpr char kTestUrl[] = "https://google.com";
 // Only responses obtained via the BinaryUploadService are faked.
 class ContentAnalysisDelegateBrowserTestBase
     : public test::DeepScanningBrowserTestBase,
-      public ContentAnalysisDialog::TestObserver {
+      public ContentAnalysisDialogController::TestObserver {
  public:
   explicit ContentAnalysisDelegateBrowserTestBase(bool machine_scope)
       : machine_scope_(machine_scope) {
-    ContentAnalysisDialog::SetObserverForTesting(this);
+    ContentAnalysisDialogController::SetObserverForTesting(this);
   }
 
   void EnableUploadsScanningAndReporting() {
@@ -368,13 +356,13 @@ class ContentAnalysisDelegateBrowserTestBase
     identity_test_environment_ =
         std::make_unique<signin::IdentityTestEnvironment>();
     identity_test_environment_->MakePrimaryAccountAvailable(
-        kUserName, signin::ConsentLevel::kSync);
+        kUserName, signin::ConsentLevel::kSignin);
     RealtimeReportingClientFactory::GetForProfile(browser()->profile())
         ->SetIdentityManagerForTesting(
             identity_test_environment_->identity_manager());
   }
 
-  void DestructorCalled(ContentAnalysisDialog* dialog) override {
+  void DestructorCalled(ContentAnalysisDialogDelegate* dialog) override {
     // The test is over once the views are destroyed.
     CallQuitClosure();
   }
@@ -415,10 +403,21 @@ class ContentAnalysisDelegateBrowserTestBase
 
 class ContentAnalysisDelegateBrowserTest
     : public ContentAnalysisDelegateBrowserTestBase,
-      public testing::WithParamInterface<bool> {
+      public testing::WithParamInterface<std::tuple<bool, bool>> {
  public:
   ContentAnalysisDelegateBrowserTest()
-      : ContentAnalysisDelegateBrowserTestBase(GetParam()) {}
+      : ContentAnalysisDelegateBrowserTestBase(std::get<0>(GetParam())) {
+    use_proto_format()
+        ? scoped_feature_list_.InitWithFeatures(
+              /*enabled_features=*/
+              {policy::kUploadRealtimeReportingEventsUsingProto,
+               kDlpScanPastedImages},
+              /*disabled_features=*/{})
+        : scoped_feature_list_.InitWithFeatures(
+              /*enabled_features=*/{kDlpScanPastedImages},
+              /*disabled_features=*/{
+                  policy::kUploadRealtimeReportingEventsUsingProto});
+  }
 
   content::ClipboardEndpoint SourceEndpoint() {
     return content::ClipboardEndpoint(
@@ -445,9 +444,13 @@ class ContentAnalysisDelegateBrowserTest
              ->GetActiveWebContents()
              ->GetPrimaryMainFrame());
   }
+
+  bool use_proto_format() const { return std::get<1>(GetParam()); }
 };
 
-INSTANTIATE_TEST_SUITE_P(, ContentAnalysisDelegateBrowserTest, testing::Bool());
+INSTANTIATE_TEST_SUITE_P(,
+                         ContentAnalysisDelegateBrowserTest,
+                         testing::Combine(testing::Bool(), testing::Bool()));
 
 IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Unauthorized) {
   // The reading of the browser DM token is blocking and happens in this test
@@ -492,7 +495,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Unauthorized) {
             called = true;
             quit_closure.Run();
           }),
-      safe_browsing::DeepScanAccessPoint::UPLOAD);
+      DeepScanAccessPoint::UPLOAD);
 
   FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
 
@@ -502,235 +505,6 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Unauthorized) {
   // 1 request to authenticate for upload.
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 1);
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 0);
-
-  // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
-  content_analysis_run_loop.Run();
-}
-
-IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Files) {
-  base::ScopedAllowBlockingForTesting allow_blocking;
-
-  // Set up delegate and upload service.
-  EnableUploadsScanningAndReporting();
-
-  base::RunLoop content_analysis_run_loop;
-  ContentAnalysisDelegate::SetFactoryForTesting(
-      base::BindRepeating(&MinimalFakeContentAnalysisDelegate::Create,
-                          content_analysis_run_loop.QuitClosure()));
-
-  FakeBinaryUploadServiceStorage()->SetAuthorized(true);
-  FakeBinaryUploadServiceStorage()->SetShouldAutomaticallyAuthorize(true);
-
-  // Create the files to be opened and scanned.
-  ContentAnalysisDelegate::Data data;
-  CreateFilesForTest({"ok.doc", "bad.exe"},
-                     {"ok file content", "bad file content"}, &data);
-  ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
-      browser()->profile(), GURL(kTestUrl), &data, FILE_ATTACHED));
-
-  // The malware verdict means an event should be reported.
-  test::EventReportValidator validator(client());
-  validator.ExpectDangerousDeepScanningResult(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "",
-      /*destination*/ "",
-      /*filename*/
-      machine_scope() ? created_file_paths()[1].AsUTF8Unsafe() : "bad.exe",
-      // printf "bad file content" | sha256sum |  tr '[:lower:]' '[:upper:]'
-      /*sha*/
-      "77AE96C38386429D28E53F5005C46C7B4D8D39BE73D757CE61E0AE65CC1A5A5D",
-      /*threat_type*/ "DANGEROUS",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerFileUpload,
-      /*mimetypes*/ ExeMimeTypes(),
-      /*size*/ std::string("bad file content").size(),
-      /*result*/
-      EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*scan_id*/ kScanId2);
-
-  ContentAnalysisResponse ok_response;
-  ok_response.set_request_token(kScanId1);
-  auto* ok_result = ok_response.add_results();
-  ok_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
-  ok_result->set_tag("malware");
-
-  ContentAnalysisResponse bad_response;
-  bad_response.set_request_token(kScanId2);
-  auto* bad_result = bad_response.add_results();
-  bad_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
-  bad_result->set_tag("malware");
-  auto* bad_rule = bad_result->add_triggered_rules();
-  bad_rule->set_action(TriggeredRule::BLOCK);
-  bad_rule->set_rule_name("malware");
-
-  FakeBinaryUploadServiceStorage()->SetResponseForFile(
-      created_file_paths()[0].AsUTF8Unsafe(),
-      BinaryUploadService::Result::SUCCESS, ok_response);
-  FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
-      kScanId1, ContentAnalysisAcknowledgement::ALLOW);
-  FakeBinaryUploadServiceStorage()->SetResponseForFile(
-      created_file_paths()[1].AsUTF8Unsafe(),
-      BinaryUploadService::Result::SUCCESS, bad_response);
-  FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
-      kScanId2, ContentAnalysisAcknowledgement::BLOCK);
-
-  bool called = false;
-  base::RunLoop run_loop;
-  SetQuitClosure(run_loop.QuitClosure());
-
-  // Start test.
-  ContentAnalysisDelegate::CreateForWebContents(
-      browser()->tab_strip_model()->GetActiveWebContents(), std::move(data),
-      base::BindLambdaForTesting(
-          [&called](const ContentAnalysisDelegate::Data& data,
-                    ContentAnalysisDelegate::Result& result) {
-            ASSERT_TRUE(result.text_results.empty());
-            ASSERT_EQ(result.paths_results.size(), 2u);
-            ASSERT_TRUE(result.paths_results[0]);
-            ASSERT_FALSE(result.paths_results[1]);
-            called = true;
-          }),
-      safe_browsing::DeepScanAccessPoint::UPLOAD);
-
-  run_loop.Run();
-
-  EXPECT_TRUE(called);
-
-  // There should have been 1 request per file (2 files) and 1 for
-  // authentication.
-  ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 3);
-  ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 2);
-
-  // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
-  content_analysis_run_loop.Run();
-}
-
-IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, ForFiles) {
-  base::ScopedAllowBlockingForTesting allow_blocking;
-
-  // Set up delegate and upload service.
-  EnableUploadsScanningAndReporting();
-
-  base::RunLoop content_analysis_run_loop;
-  ContentAnalysisDelegate::SetFactoryForTesting(
-      base::BindRepeating(&MinimalFakeContentAnalysisDelegate::Create,
-                          content_analysis_run_loop.QuitClosure()));
-
-  FakeBinaryUploadServiceStorage()->SetAuthorized(true);
-  FakeBinaryUploadServiceStorage()->SetShouldAutomaticallyAuthorize(true);
-
-  // Create the files to be opened and scanned.
-  ContentAnalysisDelegate::Data data;
-  CreateFilesForTest({"ok.doc", "bad.exe"},
-                     {"ok file content", "bad file content"}, &data);
-  // Create a subdirectory with a file to be expanded.
-  CreateFilesForTest({"fine.exe"}, {"fine file content"}, &data, "sub");
-
-  ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
-      browser()->profile(), GURL(kTestUrl), &data, FILE_ATTACHED));
-
-  // The malware verdict means an event should be reported.
-  test::EventReportValidator validator(client());
-  validator.ExpectDangerousDeepScanningResult(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "",
-      /*destination*/ "",
-      /*filename*/
-      machine_scope() ? created_file_paths()[1].AsUTF8Unsafe() : "bad.exe",
-      // printf "bad file content" | sha256sum |  tr '[:lower:]' '[:upper:]'
-      /*sha*/
-      "77AE96C38386429D28E53F5005C46C7B4D8D39BE73D757CE61E0AE65CC1A5A5D",
-      /*threat_type*/ "DANGEROUS",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerFileUpload,
-      /*mimetypes*/ ExeMimeTypes(),
-      /*size*/ std::string("bad file content").size(),
-      /*result*/
-      EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*scan_id*/ kScanId2);
-
-  {
-    ContentAnalysisResponse ok_response;
-    ok_response.set_request_token(kScanId1);
-    auto* ok_result = ok_response.add_results();
-    ok_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
-    ok_result->set_tag("malware");
-
-    FakeBinaryUploadServiceStorage()->SetResponseForFile(
-        created_file_paths()[0].AsUTF8Unsafe(),
-        BinaryUploadService::Result::SUCCESS, ok_response);
-    FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
-        kScanId1, ContentAnalysisAcknowledgement::ALLOW);
-  }
-
-  {
-    ContentAnalysisResponse bad_response;
-    bad_response.set_request_token(kScanId2);
-    auto* bad_result = bad_response.add_results();
-    bad_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
-    bad_result->set_tag("malware");
-    auto* bad_rule = bad_result->add_triggered_rules();
-    bad_rule->set_action(TriggeredRule::BLOCK);
-    bad_rule->set_rule_name("malware");
-
-    FakeBinaryUploadServiceStorage()->SetResponseForFile(
-        created_file_paths()[1].AsUTF8Unsafe(),
-        BinaryUploadService::Result::SUCCESS, bad_response);
-    FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
-        kScanId2, ContentAnalysisAcknowledgement::BLOCK);
-  }
-
-  {
-    ContentAnalysisResponse ok_response;
-    ok_response.set_request_token(kScanId3);
-    auto* ok_result = ok_response.add_results();
-    ok_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
-    ok_result->set_tag("malware");
-
-    FakeBinaryUploadServiceStorage()->SetResponseForFile(
-        created_file_paths()[2].AsUTF8Unsafe(),
-        BinaryUploadService::Result::SUCCESS, ok_response);
-    FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
-        kScanId3, ContentAnalysisAcknowledgement::ALLOW);
-  }
-
-  bool called = false;
-  base::RunLoop run_loop;
-  SetQuitClosure(run_loop.QuitClosure());
-
-  // Start test.
-  ContentAnalysisDelegate::CreateForFilesInWebContents(
-      browser()->tab_strip_model()->GetActiveWebContents(), std::move(data),
-      base::BindLambdaForTesting([&called](std::vector<base::FilePath> paths,
-                                           std::vector<bool> result) {
-        ASSERT_EQ(paths.size(), 3u);
-        ASSERT_EQ(paths[0].BaseName(),
-                  base::FilePath(FILE_PATH_LITERAL("ok.doc")));
-        ASSERT_EQ(paths[1].BaseName(),
-                  base::FilePath(FILE_PATH_LITERAL("bad.exe")));
-        ASSERT_EQ(paths[2].BaseName(),
-                  base::FilePath(FILE_PATH_LITERAL("sub")));
-
-        ASSERT_EQ(result.size(), 3u);
-        ASSERT_TRUE(result[0]);
-        ASSERT_FALSE(result[1]);
-        ASSERT_TRUE(result[2]);
-
-        called = true;
-      }),
-      safe_browsing::DeepScanAccessPoint::UPLOAD);
-
-  run_loop.Run();
-  EXPECT_TRUE(called);
-
-  // There should have been 1 request per file (3 files) and 1 for
-  // authentication.
-  ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 4);
-  ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 3);
 
   // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
   content_analysis_run_loop.Run();
@@ -771,35 +545,76 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Texts) {
   rule2->set_rule_name("resource rule 2");
 
   FakeBinaryUploadServiceStorage()->SetResponseForText(
-      BinaryUploadService::Result::SUCCESS, response);
+      ScanRequestUploadResult::kSuccess, response);
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
       kScanId1, ContentAnalysisAcknowledgement::BLOCK);
 
   // The DLP verdict means an event should be reported. The content size is
   // equal to the length of the concatenated texts (2 * 100 * 'a').
-  validator.ExpectSensitiveDataEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "https://source.com/",
-      /*destination*/ "about:blank",
-      /*filename*/ "Text data",
-      // The hash should not be included for string requests.
-      /*sha*/ "",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-      /*dlp_verdict*/ *result,
-      /*mimetype*/ TextMimeTypes(),
-      /*size*/ 200,
-      /*result*/
-      EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*scan_id*/ kScanId1,
-      /*content_transfer_method*/ std::nullopt,
-      /*user_justification*/ std::nullopt);
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::DlpSensitiveDataEvent expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    expected_event.set_source("https://source.com/");
+    expected_event.set_destination("about:blank");
+    expected_event.set_download_digest_sha_256("");
+    expected_event.set_file_name("Text data");
+    expected_event.set_content_type("text/plain");
+    expected_event.set_content_size(200);
+    expected_event.set_scan_id(kScanId1);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::
+            WEB_CONTENT_UPLOAD);
+    expected_event.set_event_result(
+        chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BLOCKED);
+    expected_event.set_clicked_through(false);
+
+    chrome::cros::reporting::proto::TriggeredRuleInfo triggered_rule_1;
+    triggered_rule_1.set_rule_id(1);
+    triggered_rule_1.set_rule_name("resource rule 1");
+    triggered_rule_1.set_action(
+        chrome::cros::reporting::proto::TriggeredRuleInfo::REPORT_ONLY);
+    *expected_event.add_triggered_rule_info() = triggered_rule_1;
+    chrome::cros::reporting::proto::TriggeredRuleInfo triggered_rule_2;
+    triggered_rule_2.set_rule_id(3);
+    triggered_rule_2.set_rule_name("resource rule 2");
+    triggered_rule_2.set_action(
+        chrome::cros::reporting::proto::TriggeredRuleInfo::BLOCK);
+    *expected_event.add_triggered_rule_info() = triggered_rule_2;
+
+    ::chrome::cros::reporting::proto::UrlInfo referrers;
+    referrers.set_url("about:blank");
+    *expected_event.add_referrers() = referrers;
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    validator.ExpectSensitiveDataEvent(std::move(expected_event));
+  } else {
+    validator.ExpectSensitiveDataEvent(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "https://source.com/",
+        /*destination*/ "about:blank",
+        /*filename*/ "Text data",
+        // The hash should not be included for string requests.
+        /*sha*/ "",
+        /*trigger*/ kWebContentUploadDataTransferEventTrigger,
+        /*dlp_verdict*/ *result,
+        /*mimetype*/ TextMimeTypes(),
+        /*size*/ 200,
+        /*result*/
+        EventResultToString(EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*scan_id*/ kScanId1,
+        /*content_transfer_method*/ std::nullopt,
+        /*user_justification*/ std::nullopt);
+  }
 
   bool called = false;
   base::RunLoop run_loop;
-  SetQuitClosure(run_loop.QuitClosure());
+  validator.SetDoneClosure(run_loop.QuitClosure());
 
   ContentAnalysisDelegate::Data data;
   data.text.emplace_back(text());
@@ -821,7 +636,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Texts) {
             ASSERT_FALSE(result.text_results[1]);
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::PASTE);
+      DeepScanAccessPoint::PASTE);
 
   FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
 
@@ -873,36 +688,78 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
   rule2->set_rule_name("resource rule 2");
 
   FakeBinaryUploadServiceStorage()->SetResponseForText(
-      BinaryUploadService::Result::SUCCESS, response);
+      ScanRequestUploadResult::kSuccess, response);
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
       kScanId1, ContentAnalysisAcknowledgement::BLOCK);
 
   // The DLP verdict means an event should be reported. The content size is
   // equal to the length of the concatenated texts (2 * 100 * 'a').
-  validator.ExpectSensitiveDataEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "",  // The source is omitted intentionally when it's
-                      // incognito.
-      /*destination*/ "about:blank",
-      /*filename*/ "Text data",
-      // The hash should not be included for string requests.
-      /*sha*/ "",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-      /*dlp_verdict*/ *result,
-      /*mimetype*/ TextMimeTypes(),
-      /*size*/ 200,
-      /*result*/
-      EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*scan_id*/ kScanId1,
-      /*content_transfer_method*/ std::nullopt,
-      /*user_justification*/ std::nullopt);
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::DlpSensitiveDataEvent expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    // The source is omitted intentionally when it's incognito.
+    expected_event.set_source("");
+    expected_event.set_destination("about:blank");
+    expected_event.set_download_digest_sha_256("");
+    expected_event.set_file_name("Text data");
+    expected_event.set_content_type("text/plain");
+    expected_event.set_content_size(200);
+    expected_event.set_scan_id(kScanId1);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::
+            WEB_CONTENT_UPLOAD);
+    expected_event.set_event_result(
+        chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BLOCKED);
+    expected_event.set_clicked_through(false);
+
+    chrome::cros::reporting::proto::TriggeredRuleInfo triggered_rule_1;
+    triggered_rule_1.set_rule_id(1);
+    triggered_rule_1.set_rule_name("resource rule 1");
+    triggered_rule_1.set_action(
+        chrome::cros::reporting::proto::TriggeredRuleInfo::REPORT_ONLY);
+    *expected_event.add_triggered_rule_info() = triggered_rule_1;
+    chrome::cros::reporting::proto::TriggeredRuleInfo triggered_rule_2;
+    triggered_rule_2.set_rule_id(3);
+    triggered_rule_2.set_rule_name("resource rule 2");
+    triggered_rule_2.set_action(
+        chrome::cros::reporting::proto::TriggeredRuleInfo::BLOCK);
+    *expected_event.add_triggered_rule_info() = triggered_rule_2;
+
+    ::chrome::cros::reporting::proto::UrlInfo referrers;
+    referrers.set_url("about:blank");
+    *expected_event.add_referrers() = referrers;
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    validator.ExpectSensitiveDataEvent(std::move(expected_event));
+  } else {
+    validator.ExpectSensitiveDataEvent(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "",  // The source is omitted intentionally when it's
+                        // incognito.
+        /*destination*/ "about:blank",
+        /*filename*/ "Text data",
+        // The hash should not be included for string requests.
+        /*sha*/ "",
+        /*trigger*/ kWebContentUploadDataTransferEventTrigger,
+        /*dlp_verdict*/ *result,
+        /*mimetype*/ TextMimeTypes(),
+        /*size*/ 200,
+        /*result*/
+        EventResultToString(EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*scan_id*/ kScanId1,
+        /*content_transfer_method*/ std::nullopt,
+        /*user_justification*/ std::nullopt);
+  }
 
   bool called = false;
   base::RunLoop run_loop;
-  SetQuitClosure(run_loop.QuitClosure());
+  validator.SetDoneClosure(run_loop.QuitClosure());
 
   ContentAnalysisDelegate::Data data;
   data.text.emplace_back(text());
@@ -923,7 +780,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
             ASSERT_FALSE(result.text_results[1]);
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::PASTE);
+      DeepScanAccessPoint::PASTE);
 
   FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
 
@@ -959,7 +816,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, AllowTextAndImage) {
   text_result->set_tag("dlp");
 
   FakeBinaryUploadServiceStorage()->SetResponseForText(
-      BinaryUploadService::Result::SUCCESS, text_response);
+      ScanRequestUploadResult::kSuccess, text_response);
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
       kScanId1, ContentAnalysisAcknowledgement::ALLOW);
 
@@ -970,7 +827,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, AllowTextAndImage) {
   image_result->set_tag("dlp");
 
   FakeBinaryUploadServiceStorage()->SetResponseForImage(
-      BinaryUploadService::Result::SUCCESS, image_response, image().size());
+      ScanRequestUploadResult::kSuccess, image_response, image().size());
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
       kScanId2, ContentAnalysisAcknowledgement::ALLOW);
 
@@ -998,15 +855,15 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, AllowTextAndImage) {
             ASSERT_TRUE(result.image_result);
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::PASTE);
+      DeepScanAccessPoint::PASTE);
 
   FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
 
   run_loop.Run();
   EXPECT_TRUE(called);
 
-  // There should have been 1 request for text, 1 request for image,
-  // 1 for authentication of the scanning request.
+  // There should have been 1 request for authentication, 1 for the text, and 1
+  // for the image.
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 3);
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 2);
 
@@ -1040,7 +897,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
   rule->set_rule_id("1");
   rule->set_rule_name("resource rule 1");
   FakeBinaryUploadServiceStorage()->SetResponseForText(
-      BinaryUploadService::Result::SUCCESS, text_response);
+      ScanRequestUploadResult::kSuccess, text_response);
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
       kScanId1, ContentAnalysisAcknowledgement::BLOCK);
 
@@ -1051,36 +908,71 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
   image_result->set_tag("dlp");
 
   FakeBinaryUploadServiceStorage()->SetResponseForImage(
-      BinaryUploadService::Result::SUCCESS, image_response, image().size());
+      ScanRequestUploadResult::kSuccess, image_response, image().size());
   // Final action for image ack should be blocked, even though we are only
   // blocking text.
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
       kScanId2, ContentAnalysisAcknowledgement::BLOCK);
 
   test::EventReportValidator validator(client());
-  validator.ExpectSensitiveDataEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "https://source.com/",
-      /*destination*/ "about:blank",
-      /*filename*/ "Text data",
-      // The hash should not be included for string requests.
-      /*sha*/ "",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-      /*dlp_verdict*/ *text_result,
-      /*mimetype*/ TextMimeTypes(),
-      /*size*/ 100,
-      /*result*/
-      EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*scan_id*/ kScanId1,
-      /*content_transfer_method*/ std::nullopt,
-      /*user_justification*/ std::nullopt);
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::DlpSensitiveDataEvent expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    expected_event.set_source("https://source.com/");
+    expected_event.set_destination("about:blank");
+    expected_event.set_download_digest_sha_256("");
+    expected_event.set_file_name("Text data");
+    expected_event.set_content_type("text/plain");
+    expected_event.set_content_size(100);
+    expected_event.set_scan_id(kScanId1);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::
+            WEB_CONTENT_UPLOAD);
+    expected_event.set_event_result(
+        chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BLOCKED);
+    expected_event.set_clicked_through(false);
+
+    chrome::cros::reporting::proto::TriggeredRuleInfo triggered_rule;
+    triggered_rule.set_rule_id(1);
+    triggered_rule.set_rule_name("resource rule 1");
+    triggered_rule.set_action(
+        chrome::cros::reporting::proto::TriggeredRuleInfo::BLOCK);
+    *expected_event.add_triggered_rule_info() = triggered_rule;
+
+    ::chrome::cros::reporting::proto::UrlInfo referrers;
+    referrers.set_url("about:blank");
+    *expected_event.add_referrers() = referrers;
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    validator.ExpectSensitiveDataEvent(std::move(expected_event));
+  } else {
+    validator.ExpectSensitiveDataEvent(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "https://source.com/",
+        /*destination*/ "about:blank",
+        /*filename*/ "Text data",
+        // The hash should not be included for string requests.
+        /*sha*/ "",
+        /*trigger*/ kWebContentUploadDataTransferEventTrigger,
+        /*dlp_verdict*/ *text_result,
+        /*mimetype*/ TextMimeTypes(),
+        /*size*/ 100,
+        /*result*/
+        EventResultToString(EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*scan_id*/ kScanId1,
+        /*content_transfer_method*/ std::nullopt,
+        /*user_justification*/ std::nullopt);
+  }
 
   bool called = false;
   base::RunLoop run_loop;
-  SetQuitClosure(run_loop.QuitClosure());
+  validator.SetDoneClosure(run_loop.QuitClosure());
 
   ContentAnalysisDelegate::Data data;
   data.image = image();
@@ -1104,15 +996,15 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
             ASSERT_FALSE(result.text_results[0]);
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::PASTE);
+      DeepScanAccessPoint::PASTE);
 
   FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
 
   run_loop.Run();
   EXPECT_TRUE(called);
 
-  // There should have been 1 request for text, 1 request for image,
-  // 1 for authentication of the scanning request.
+  // There should have been 1 request for authentication, 1 for the text, and 1
+  // for the image.
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 3);
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 2);
 
@@ -1146,7 +1038,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
   rule->set_rule_id("1");
   rule->set_rule_name("resource rule 1");
   FakeBinaryUploadServiceStorage()->SetResponseForText(
-      BinaryUploadService::Result::SUCCESS, text_response);
+      ScanRequestUploadResult::kSuccess, text_response);
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
       kScanId1, ContentAnalysisAcknowledgement::BLOCK);
 
@@ -1157,37 +1049,73 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
   image_result->set_tag("dlp");
 
   FakeBinaryUploadServiceStorage()->SetResponseForImage(
-      BinaryUploadService::Result::SUCCESS, image_response, image().size());
+      ScanRequestUploadResult::kSuccess, image_response, image().size());
   // Final action for image ack should be blocked, even though we are only
   // blocking text.
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
       kScanId2, ContentAnalysisAcknowledgement::BLOCK);
 
   test::EventReportValidator validator(client());
-  validator.ExpectSensitiveDataEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "",  // The source is omitted intentionally when it's
-                      // incognito.
-      /*destination*/ "about:blank",
-      /*filename*/ "Text data",
-      // The hash should not be included for string requests.
-      /*sha*/ "",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-      /*dlp_verdict*/ *text_result,
-      /*mimetype*/ TextMimeTypes(),
-      /*size*/ 100,
-      /*result*/
-      EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*scan_id*/ kScanId1,
-      /*content_transfer_method*/ std::nullopt,
-      /*user_justification*/ std::nullopt);
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::DlpSensitiveDataEvent expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    // The source is omitted intentionally when it's incognito.
+    expected_event.set_source("");
+    expected_event.set_destination("about:blank");
+    expected_event.set_download_digest_sha_256("");
+    expected_event.set_file_name("Text data");
+    expected_event.set_content_type("text/plain");
+    expected_event.set_content_size(100);
+    expected_event.set_scan_id(kScanId1);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::
+            WEB_CONTENT_UPLOAD);
+    expected_event.set_event_result(
+        chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BLOCKED);
+    expected_event.set_clicked_through(false);
+
+    chrome::cros::reporting::proto::TriggeredRuleInfo triggered_rule;
+    triggered_rule.set_rule_id(1);
+    triggered_rule.set_rule_name("resource rule 1");
+    triggered_rule.set_action(
+        chrome::cros::reporting::proto::TriggeredRuleInfo::BLOCK);
+    *expected_event.add_triggered_rule_info() = triggered_rule;
+
+    ::chrome::cros::reporting::proto::UrlInfo referrers;
+    referrers.set_url("about:blank");
+    *expected_event.add_referrers() = referrers;
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    validator.ExpectSensitiveDataEvent(std::move(expected_event));
+  } else {
+    validator.ExpectSensitiveDataEvent(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "",  // The source is omitted intentionally when it's
+                        // incognito.
+        /*destination*/ "about:blank",
+        /*filename*/ "Text data",
+        // The hash should not be included for string requests.
+        /*sha*/ "",
+        /*trigger*/ kWebContentUploadDataTransferEventTrigger,
+        /*dlp_verdict*/ *text_result,
+        /*mimetype*/ TextMimeTypes(),
+        /*size*/ 100,
+        /*result*/
+        EventResultToString(EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*scan_id*/ kScanId1,
+        /*content_transfer_method*/ std::nullopt,
+        /*user_justification*/ std::nullopt);
+  }
 
   bool called = false;
   base::RunLoop run_loop;
-  SetQuitClosure(run_loop.QuitClosure());
+  validator.SetDoneClosure(run_loop.QuitClosure());
 
   ContentAnalysisDelegate::Data data;
   data.image = image();
@@ -1210,229 +1138,17 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
             ASSERT_FALSE(result.text_results[0]);
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::PASTE);
+      DeepScanAccessPoint::PASTE);
 
   FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
 
   run_loop.Run();
   EXPECT_TRUE(called);
 
-  // There should have been 1 request for text, 1 request for image,
-  // 1 for authentication of the scanning request.
+  // There should have been 1 request for authentication, 1 for the text, and 1
+  // for the image.
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 3);
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 2);
-
-  // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
-  content_analysis_run_loop.Run();
-}
-
-IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
-                       AllowTextAndBlockImage) {
-  base::ScopedAllowBlockingForTesting allow_blocking;
-
-  // Set up delegate and upload service.
-  EnableUploadsScanningAndReporting();
-
-  base::RunLoop content_analysis_run_loop;
-  ContentAnalysisDelegate::SetFactoryForTesting(
-      base::BindRepeating(&MinimalFakeContentAnalysisDelegate::Create,
-                          content_analysis_run_loop.QuitClosure()));
-
-  FakeBinaryUploadServiceStorage()->SetAuthorized(true);
-
-  ContentAnalysisResponse text_response;
-  text_response.set_request_token(kScanId1);
-  auto* text_result = text_response.add_results();
-  text_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
-  text_result->set_tag("dlp");
-
-  FakeBinaryUploadServiceStorage()->SetResponseForText(
-      BinaryUploadService::Result::SUCCESS, text_response);
-  // Final action for text ack should be blocked, even though we are only
-  // blocking image.
-  FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
-      kScanId1, ContentAnalysisAcknowledgement::BLOCK);
-
-  ContentAnalysisResponse image_response;
-  image_response.set_request_token(kScanId2);
-  auto* image_result = image_response.add_results();
-  image_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
-  image_result->set_tag("dlp");
-
-  // Block image.
-  auto* rule = image_result->add_triggered_rules();
-  rule->set_action(TriggeredRule::BLOCK);
-  rule->set_rule_id("1");
-  rule->set_rule_name("resource rule 1");
-  FakeBinaryUploadServiceStorage()->SetResponseForImage(
-      BinaryUploadService::Result::SUCCESS, image_response, image().size());
-  FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
-      kScanId2, ContentAnalysisAcknowledgement::BLOCK);
-
-  bool called = false;
-  base::RunLoop run_loop;
-  SetQuitClosure(run_loop.QuitClosure());
-
-  test::EventReportValidator validator(client());
-  validator.ExpectSensitiveDataEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "https://source.com/",
-      /*destination*/ "about:blank",
-      /*filename*/ "Image data",
-      // The hash should not be included for image requests.
-      /*sha*/ "",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-      /*dlp_verdict*/ *image_result,
-      /*mimetype*/ ImageMimeTypes(),
-      /*size*/ 50,
-      /*result*/
-      EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*scan_id*/ kScanId2,
-      /*content_transfer_method*/ std::nullopt,
-      /*user_justification*/ std::nullopt);
-
-  ContentAnalysisDelegate::Data data;
-  data.image = image();
-  data.text.emplace_back(text());
-  data.clipboard_source = MakeClipboardSource("https://source.com/");
-  ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
-      browser()->profile(), GURL(kTestUrl), &data, BULK_DATA_ENTRY));
-
-  // Start test.
-  ContentAnalysisDelegate::CreateForWebContents(
-      browser()->tab_strip_model()->GetActiveWebContents(), std::move(data),
-      base::BindLambdaForTesting(
-          [&called](const ContentAnalysisDelegate::Data& data,
-                    ContentAnalysisDelegate::Result& result) {
-            ASSERT_TRUE(result.paths_results.empty());
-            ASSERT_EQ(result.text_results.size(), 1u);
-            ASSERT_FALSE(result.image_result);
-            // Delegate does not handle result syncing across different types of
-            // requests, so text_result should be true.
-            ASSERT_TRUE(result.text_results[0]);
-            called = true;
-          }),
-      safe_browsing::DeepScanAccessPoint::PASTE);
-
-  FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
-
-  run_loop.Run();
-  EXPECT_TRUE(called);
-
-  // There should have been 1 request for text, 1 request for image,
-  // 1 for authentication of the scanning request.
-  ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 3);
-  ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 2);
-
-  // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
-  content_analysis_run_loop.Run();
-}
-
-IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest,
-                       AllowTextAndBlockImage_IncognitoSource) {
-  base::ScopedAllowBlockingForTesting allow_blocking;
-
-  // Set up delegate and upload service.
-  EnableUploadsScanningAndReporting();
-
-  base::RunLoop content_analysis_run_loop;
-  ContentAnalysisDelegate::SetFactoryForTesting(
-      base::BindRepeating(&MinimalFakeContentAnalysisDelegate::Create,
-                          content_analysis_run_loop.QuitClosure()));
-
-  FakeBinaryUploadServiceStorage()->SetAuthorized(true);
-
-  ContentAnalysisResponse text_response;
-  text_response.set_request_token(kScanId1);
-  auto* text_result = text_response.add_results();
-  text_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
-  text_result->set_tag("dlp");
-
-  FakeBinaryUploadServiceStorage()->SetResponseForText(
-      BinaryUploadService::Result::SUCCESS, text_response);
-  // Final action for text ack should be blocked, even though we are only
-  // blocking image.
-  FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
-      kScanId1, ContentAnalysisAcknowledgement::BLOCK);
-
-  ContentAnalysisResponse image_response;
-  image_response.set_request_token(kScanId2);
-  auto* image_result = image_response.add_results();
-  image_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
-  image_result->set_tag("dlp");
-
-  // Block image.
-  auto* rule = image_result->add_triggered_rules();
-  rule->set_action(TriggeredRule::BLOCK);
-  rule->set_rule_id("1");
-  rule->set_rule_name("resource rule 1");
-  FakeBinaryUploadServiceStorage()->SetResponseForImage(
-      BinaryUploadService::Result::SUCCESS, image_response, image().size());
-  FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
-      kScanId2, ContentAnalysisAcknowledgement::BLOCK);
-
-  bool called = false;
-  base::RunLoop run_loop;
-  SetQuitClosure(run_loop.QuitClosure());
-
-  test::EventReportValidator validator(client());
-  validator.ExpectSensitiveDataEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "",  // The source is omitted intentionally when it's
-                      // incognito.
-      /*destination*/ "about:blank",
-      /*filename*/ "Image data",
-      // The hash should not be included for image requests.
-      /*sha*/ "",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-      /*dlp_verdict*/ *image_result,
-      /*mimetype*/ ImageMimeTypes(),
-      /*size*/ 50,
-      /*result*/
-      EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*scan_id*/ kScanId2,
-      /*content_transfer_method*/ std::nullopt,
-      /*user_justification*/ std::nullopt);
-
-  ContentAnalysisDelegate::Data data;
-  data.image = image();
-  data.text.emplace_back(text());
-  ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
-      browser()->profile(), GURL(kTestUrl), &data, BULK_DATA_ENTRY));
-  EXPECT_TRUE(data.settings.block_until_verdict != BlockUntilVerdict::kNoBlock);
-
-  // Start test.
-  ContentAnalysisDelegate::CreateForWebContents(
-      browser()->tab_strip_model()->GetActiveWebContents(), std::move(data),
-      base::BindLambdaForTesting(
-          [&called](const ContentAnalysisDelegate::Data& data,
-                    ContentAnalysisDelegate::Result& result) {
-            ASSERT_TRUE(result.paths_results.empty());
-            ASSERT_EQ(result.text_results.size(), 1u);
-            ASSERT_FALSE(result.image_result);
-            // Delegate does not handle result syncing across different types of
-            // requests, so text_result should be true.
-            ASSERT_TRUE(result.text_results[0]);
-            called = true;
-          }),
-      safe_browsing::DeepScanAccessPoint::PASTE);
-
-  FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
-
-  run_loop.Run();
-  EXPECT_TRUE(called);
-
-  // There should have been 1 request for text, 1 request for image,
-  // 1 for authentication of the scanning request.
-  ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 3);
-  ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 2);
-  EXPECT_TRUE(FakeBinaryUploadServiceStorage()->blocking());
 
   // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
   content_analysis_run_loop.Run();
@@ -1462,33 +1178,79 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Throttled) {
 
   // The malware verdict means an event should be reported.
   test::EventReportValidator validator(client());
-  validator.ExpectUnscannedFileEvents(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "",
-      /*destination*/ "",
-      {
-          machine_scope() ? created_file_paths()[0].AsUTF8Unsafe() : "a.exe",
-          machine_scope() ? created_file_paths()[1].AsUTF8Unsafe() : "b.exe",
-          machine_scope() ? created_file_paths()[2].AsUTF8Unsafe() : "c.exe",
-      },
-      {
-          // printf "a content" | sha256sum | tr '[:lower:]' '[:upper:]'
-          "D2D2ACF640179223BF9E1EB43C5FBF854C4E50FFB6733BC3A9279D3FF7DE9BE1",
-          // printf "b content" | sha256sum | tr '[:lower:]' '[:upper:]'
-          "93CB3641ADD6A9A6619D7E2F304EBCF5160B2DB016B27C6E3D641C5306897224",
-          // printf "c content" | sha256sum | tr '[:lower:]' '[:upper:]'
-          "2E6D1C4A1F39A02562BF1505AD775C0323D7A04C0C37C9B29D25F532B9972080",
-      },
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerFileUpload,
-      /*reason*/ "TOO_MANY_REQUESTS",
-      /*mimetypes*/ ExeMimeTypes(),
-      /*size*/ 9,
-      /*result*/
-      EventResultToString(EventResult::ALLOWED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*content_transfer_reason*/ "CONTENT_TRANSFER_METHOD_FILE_PICKER");
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::UnscannedFileEvent expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    expected_event.set_source("");
+    expected_event.set_destination("");
+    expected_event.set_content_size(9);
+
+    expected_event.set_unscanned_reason(
+        chrome::cros::reporting::proto::UnscannedFileEvent::TOO_MANY_REQUESTS);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::FILE_UPLOAD);
+    expected_event.set_event_result(
+        chrome::cros::reporting::proto::EventResult::EVENT_RESULT_ALLOWED);
+
+    expected_event.set_clicked_through(false);
+    expected_event.set_content_transfer_method(
+        chrome::cros::reporting::proto::CONTENT_TRANSFER_METHOD_FILE_PICKER);
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    std::vector<std::string> expected_file_names =
+#if BUILDFLAG(IS_CHROMEOS)
+        {"a.exe", "b.exe", "c.exe"};
+#else
+        {
+            machine_scope() ? created_file_paths()[0].AsUTF8Unsafe() : "a.exe",
+            machine_scope() ? created_file_paths()[1].AsUTF8Unsafe() : "b.exe",
+            machine_scope() ? created_file_paths()[2].AsUTF8Unsafe() : "c.exe",
+        };
+#endif
+
+    validator.ExpectUnscannedFileEvents(
+        std::move(expected_event), expected_file_names,
+        {
+            // printf "a content" | sha256sum | tr '[:lower:]' '[:upper:]'
+            "D2D2ACF640179223BF9E1EB43C5FBF854C4E50FFB6733BC3A9279D3FF7DE9BE1",
+            // printf "b content" | sha256sum | tr '[:lower:]' '[:upper:]'
+            "93CB3641ADD6A9A6619D7E2F304EBCF5160B2DB016B27C6E3D641C5306897224",
+            // printf "c content" | sha256sum | tr '[:lower:]' '[:upper:]'
+            "2E6D1C4A1F39A02562BF1505AD775C0323D7A04C0C37C9B29D25F532B9972080",
+        },
+        ExeMimeTypes());
+  } else {
+    validator.ExpectUnscannedFileEvents(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "",
+        /*destination*/ "",
+        {
+            machine_scope() ? created_file_paths()[0].AsUTF8Unsafe() : "a.exe",
+            machine_scope() ? created_file_paths()[1].AsUTF8Unsafe() : "b.exe",
+            machine_scope() ? created_file_paths()[2].AsUTF8Unsafe() : "c.exe",
+        },
+        {
+            // printf "a content" | sha256sum | tr '[:lower:]' '[:upper:]'
+            "D2D2ACF640179223BF9E1EB43C5FBF854C4E50FFB6733BC3A9279D3FF7DE9BE1",
+            // printf "b content" | sha256sum | tr '[:lower:]' '[:upper:]'
+            "93CB3641ADD6A9A6619D7E2F304EBCF5160B2DB016B27C6E3D641C5306897224",
+            // printf "c content" | sha256sum | tr '[:lower:]' '[:upper:]'
+            "2E6D1C4A1F39A02562BF1505AD775C0323D7A04C0C37C9B29D25F532B9972080",
+        },
+        /*trigger*/ kFileUploadDataTransferEventTrigger,
+        /*reason*/ "TOO_MANY_REQUESTS",
+        /*mimetypes*/ ExeMimeTypes(),
+        /*size*/ 9,
+        /*result*/
+        EventResultToString(EventResult::ALLOWED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*content_transfer_reason*/ "CONTENT_TRANSFER_METHOD_FILE_PICKER");
+  }
 
   // While only one file should reach the upload part and get a
   // TOO_MANY_REQUEST result, it can be any of them depending on how quickly
@@ -1497,8 +1259,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Throttled) {
   for (size_t i = 0; i < 3; ++i) {
     FakeBinaryUploadServiceStorage()->SetResponseForFile(
         created_file_paths()[i].AsUTF8Unsafe(),
-        BinaryUploadService::Result::TOO_MANY_REQUESTS,
-        ContentAnalysisResponse());
+        ScanRequestUploadResult::kTooManyRequests, ContentAnalysisResponse());
   }
 
   bool called = false;
@@ -1518,7 +1279,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Throttled) {
             }
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::UPLOAD);
+      DeepScanAccessPoint::UPLOAD);
 
   run_loop.Run();
 
@@ -1539,20 +1300,28 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBrowserTest, Throttled) {
 // - block_large_files
 class ContentAnalysisDelegateBlockingSettingBrowserTest
     : public ContentAnalysisDelegateBrowserTestBase,
-      public testing::WithParamInterface<std::tuple<bool, bool>> {
+      public testing::WithParamInterface<std::tuple<bool, bool, bool>> {
  public:
   ContentAnalysisDelegateBlockingSettingBrowserTest()
       : ContentAnalysisDelegateBrowserTestBase(machine_scope()) {
+    use_proto_format()
+        ? scoped_feature_list_.InitWithFeatures(
+              /*enabled_features=*/
+              {policy::kUploadRealtimeReportingEventsUsingProto,
+               kDlpScanPastedImages},
+              /*disabled_features=*/{})
+        : scoped_feature_list_.InitWithFeatures(
+              /*enabled_features=*/{kDlpScanPastedImages},
+              /*disabled_features=*/{
+                  policy::kUploadRealtimeReportingEventsUsingProto});
   }
 
   bool machine_scope() const { return std::get<0>(GetParam()); }
 
   bool setting_param() const { return std::get<1>(GetParam()); }
 
-  // Use a string since the setting value is inserted into a JSON policy.
-  const char* bool_setting_value() const {
-    return setting_param() ? "true" : "false";
-  }
+  bool use_proto_format() const { return std::get<2>(GetParam()); }
+
   const char* int_setting_value() const { return setting_param() ? "1" : "0"; }
 
   bool expected_result() const { return !setting_param(); }
@@ -1561,6 +1330,7 @@ class ContentAnalysisDelegateBlockingSettingBrowserTest
 INSTANTIATE_TEST_SUITE_P(,
                          ContentAnalysisDelegateBlockingSettingBrowserTest,
                          testing::Combine(testing::Bool(),
+                                          testing::Bool(),
                                           testing::Bool()));
 
 IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
@@ -1597,7 +1367,8 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
   })";
   enterprise_connectors::test::SetAnalysisConnector(
       browser()->profile()->GetPrefs(), FILE_ATTACHED,
-      base::StringPrintf(kPasswordProtectedPref, bool_setting_value()),
+      base::StringPrintf(kPasswordProtectedPref,
+                         base::ToString(setting_param())),
       machine_scope());
 
   base::RunLoop content_analysis_run_loop;
@@ -1620,27 +1391,70 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
 
   // The file should be reported as unscanned.
   test::EventReportValidator validator(client());
-  validator.ExpectUnscannedFileEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "",
-      /*destination*/ "",
-      /*filename*/ machine_scope() ? test_zip.AsUTF8Unsafe() : "encrypted.zip",
-      // sha256sum < chrome/test/data/safe_browsing/download_protection/\
+  base::RunLoop validator_run_loop;
+  validator.SetDoneClosure(validator_run_loop.QuitClosure());
+
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::UnscannedFileEvent expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    expected_event.set_source("");
+    expected_event.set_destination("");
+#if BUILDFLAG(IS_CHROMEOS)
+    expected_event.set_file_name("encrypted.zip");
+#else
+    machine_scope() ? expected_event.set_file_name(test_zip.AsUTF8Unsafe())
+                    : expected_event.set_file_name("encrypted.zip");
+#endif
+    expected_event.set_download_digest_sha_256(
+        "701FCEA8B2112FFAB257A8A8DFD3382ABCF047689AB028D42903E3B3AA488D9A");
+    expected_event.set_content_type("application/zip");
+    expected_event.set_content_size(20015);
+
+    expected_event.set_unscanned_reason(
+        chrome::cros::reporting::proto::UnscannedFileEvent::
+            FILE_PASSWORD_PROTECTED);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::FILE_UPLOAD);
+    expected_result()
+        ? expected_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::EVENT_RESULT_ALLOWED)
+        : expected_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::
+                  EVENT_RESULT_BLOCKED);
+    expected_event.set_clicked_through(false);
+    expected_event.set_content_transfer_method(
+        chrome::cros::reporting::proto::CONTENT_TRANSFER_METHOD_DRAG_AND_DROP);
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    validator.ExpectUnscannedFileEvent(std::move(expected_event));
+  } else {
+    validator.ExpectUnscannedFileEvent(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "",
+        /*destination*/ "",
+        /*filename*/
+        machine_scope() ? test_zip.AsUTF8Unsafe() : "encrypted.zip",
+        // sha256sum < chrome/test/data/safe_browsing/download_protection/\
       // encrypted.zip |  tr '[:lower:]' '[:upper:]'
-      /*sha*/
-      "701FCEA8B2112FFAB257A8A8DFD3382ABCF047689AB028D42903E3B3AA488D9A",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerFileUpload,
-      /*reason*/ "FILE_PASSWORD_PROTECTED",
-      /*mimetypes*/ ZipMimeTypes(),
-      // du chrome/test/data/safe_browsing/download_protection/encrypted.zip -b
-      /*size*/ 20015,
-      /*result*/
-      expected_result() ? EventResultToString(EventResult::ALLOWED)
-                        : EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*content_transfer_reason*/ "CONTENT_TRANSFER_METHOD_DRAG_AND_DROP");
+        /*sha*/
+        "701FCEA8B2112FFAB257A8A8DFD3382ABCF047689AB028D42903E3B3AA488D9A",
+        /*trigger*/ kFileUploadDataTransferEventTrigger,
+        /*reason*/ "FILE_PASSWORD_PROTECTED",
+        /*mimetypes*/ ZipMimeTypes(),
+        // du chrome/test/data/safe_browsing/download_protection/encrypted.zip
+        // -b
+        /*size*/ 20015,
+        /*result*/
+        expected_result() ? EventResultToString(EventResult::ALLOWED)
+                          : EventResultToString(EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*content_transfer_reason*/ "CONTENT_TRANSFER_METHOD_DRAG_AND_DROP");
+  }
 
   // Start test.
   ContentAnalysisDelegate::CreateForWebContents(
@@ -1653,8 +1467,9 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
             ASSERT_EQ(result.paths_results[0], expected_result());
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::DRAG_AND_DROP);
+      DeepScanAccessPoint::DRAG_AND_DROP);
 
+  validator_run_loop.Run();
   run_loop.Run();
   EXPECT_TRUE(called);
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 0);
@@ -1664,11 +1479,12 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
   content_analysis_run_loop.Run();
 }
 
+// TODO(crbug.com/417992384) re-enable after the experiment is launched.
 IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
-                       BlockLargeFiles) {
+                       DISABLED_BlockLargeFiles) {
   // When the resumable protocol is in use and the `blocked_large_files` setting
   // is off, the final verdict is determined by the server, not by the policy
-  // value. So this specific testcase only applies to multi-part upload.
+  // value. So this specific test case only applies to multi-part upload.
   //
   // TODO(b/341264970): Add test support when setting_param is on.
   if (!setting_param()) {
@@ -1692,7 +1508,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
   })";
   enterprise_connectors::test::SetAnalysisConnector(
       browser()->profile()->GetPrefs(), FILE_ATTACHED,
-      base::StringPrintf(kBlockLargeFilesPref, bool_setting_value()),
+      base::StringPrintf(kBlockLargeFilesPref, base::ToString(setting_param())),
       machine_scope());
 
   base::RunLoop content_analysis_run_loop;
@@ -1719,28 +1535,69 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
       browser()->profile(), GURL(kTestUrl), &data, FILE_ATTACHED));
 
   // The file should be reported as unscanned.
+  base::RunLoop reporting_run_loop;
   test::EventReportValidator validator(client());
-  validator.ExpectUnscannedFileEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "",
-      /*destination*/ "",
-      /*filename*/
-      machine_scope() ? created_file_paths()[0].AsUTF8Unsafe() : "large.doc",
-      // python3 -c "print('a' * (51 * 1024 * 1024), end='')" |\
+  validator.SetDoneClosure(reporting_run_loop.QuitClosure());
+
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::UnscannedFileEvent expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    expected_event.set_source("");
+    expected_event.set_destination("");
+#if BUILDFLAG(IS_CHROMEOS)
+    expected_event.set_file_name("large.doc");
+#else
+    machine_scope()
+        ? expected_event.set_file_name(created_file_paths()[0].AsUTF8Unsafe())
+        : expected_event.set_file_name("large.doc");
+#endif
+    expected_event.set_download_digest_sha_256(
+        "6F040FFDD67004CA3074BFB39936F553A49669427C477CC60DBE064C355EE1B1");
+    expected_event.set_content_type("text/plain");
+    expected_event.set_content_size(kLargeSize);
+
+    expected_event.set_unscanned_reason(
+        chrome::cros::reporting::proto::UnscannedFileEvent::FILE_TOO_LARGE);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::FILE_UPLOAD);
+    expected_result()
+        ? expected_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::EVENT_RESULT_ALLOWED)
+        : expected_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::
+                  EVENT_RESULT_BLOCKED);
+    expected_event.set_clicked_through(false);
+    expected_event.set_content_transfer_method(
+        chrome::cros::reporting::proto::CONTENT_TRANSFER_METHOD_FILE_PICKER);
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    validator.ExpectUnscannedFileEvent(std::move(expected_event));
+  } else {
+    validator.ExpectUnscannedFileEvent(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "",
+        /*destination*/ "",
+        /*filename*/
+        machine_scope() ? created_file_paths()[0].AsUTF8Unsafe() : "large.doc",
+        // python3 -c "print('a' * (51 * 1024 * 1024), end='')" |\
       // sha256sum |  tr '[:lower:]' '[:upper:]'
-      /*sha*/
-      "6F040FFDD67004CA3074BFB39936F553A49669427C477CC60DBE064C355EE1B1",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerFileUpload,
-      /*reason*/ "FILE_TOO_LARGE",
-      /*mimetypes*/ DocMimeTypes(),
-      /*size*/ kLargeSize,
-      /*result*/
-      expected_result() ? EventResultToString(EventResult::ALLOWED)
-                        : EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*content_transfer_method*/ "CONTENT_TRANSFER_METHOD_FILE_PICKER");
+        /*sha*/
+        "6F040FFDD67004CA3074BFB39936F553A49669427C477CC60DBE064C355EE1B1",
+        /*trigger*/ kFileUploadDataTransferEventTrigger,
+        /*reason*/ "FILE_TOO_LARGE",
+        /*mimetypes*/ DocMimeTypes(),
+        /*size*/ kLargeSize,
+        /*result*/
+        expected_result() ? EventResultToString(EventResult::ALLOWED)
+                          : EventResultToString(EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*content_transfer_method*/ "CONTENT_TRANSFER_METHOD_FILE_PICKER");
+  }
 
   bool called = false;
   base::RunLoop run_loop;
@@ -1758,20 +1615,23 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
 
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::UPLOAD);
+      DeepScanAccessPoint::UPLOAD);
 
   run_loop.Run();
   EXPECT_TRUE(called);
 
   // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
   content_analysis_run_loop.Run();
+
+  reporting_run_loop.Run();
 }
 
+// TODO(crbug.com/417992384) re-enable after the experiment is launched.
 IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
-                       BlockLargePages) {
+                       DISABLED_BlockLargePages) {
   // When the resumable protocol is in use and the `blocked_large_files` setting
   // is off, the final verdict is determined by the server, not by the policy
-  // value. So this specific testcase only applies to multi-part upload.
+  // value. So this specific test case only applies to multi-part upload.
   //
   // TODO(b/341264970): Add test support when setting_param is on.
   if (!setting_param()) {
@@ -1795,7 +1655,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
   })";
   enterprise_connectors::test::SetAnalysisConnector(
       browser()->profile()->GetPrefs(), PRINT,
-      base::StringPrintf(kBlockLargePagesPref, bool_setting_value()),
+      base::StringPrintf(kBlockLargePagesPref, base::ToString(setting_param())),
       machine_scope());
 
   base::RunLoop content_analysis_run_loop;
@@ -1818,25 +1678,52 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
 
   // The page should be reported as unscanned.
   test::EventReportValidator validator(client());
-  validator.ExpectUnscannedFileEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "",
-      /*destination*/ "",
-      /*filename*/ "about:blank",
-      // python3 -c "print('a' * (51 * 1024 * 1024), end='')" |\
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::UnscannedFileEvent expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    expected_event.set_source("");
+    expected_event.set_destination("");
+    expected_event.set_file_name("about:blank");
+    expected_event.set_download_digest_sha_256("");
+
+    expected_event.set_unscanned_reason(
+        chrome::cros::reporting::proto::UnscannedFileEvent::FILE_TOO_LARGE);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::PAGE_PRINT);
+    expected_result()
+        ? expected_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::EVENT_RESULT_ALLOWED)
+        : expected_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::
+                  EVENT_RESULT_BLOCKED);
+    expected_event.set_clicked_through(false);
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    validator.ExpectUnscannedFileEvent(std::move(expected_event));
+  } else {
+    validator.ExpectUnscannedFileEvent(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "",
+        /*destination*/ "",
+        /*filename*/ "about:blank",
+        // python3 -c "print('a' * (51 * 1024 * 1024), end='')" |\
       // sha256sum |  tr '[:lower:]' '[:upper:]'
-      /*sha*/ "",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerPagePrint,
-      /*reason*/ "FILE_TOO_LARGE",
-      /*mimetypes*/ DocMimeTypes(),
-      /*size*/ std::nullopt,
-      /*result*/
-      expected_result() ? EventResultToString(EventResult::ALLOWED)
-                        : EventResultToString(EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*content_transfer_method*/ std::nullopt);
+        /*sha*/ "",
+        /*trigger*/ kPagePrintDataTransferEventTrigger,
+        /*reason*/ "FILE_TOO_LARGE",
+        /*mimetypes*/ DocMimeTypes(),
+        /*size*/ std::nullopt,
+        /*result*/
+        expected_result() ? EventResultToString(EventResult::ALLOWED)
+                          : EventResultToString(EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*content_transfer_method*/ std::nullopt);
+  }
 
   bool called = false;
   base::RunLoop run_loop;
@@ -1854,7 +1741,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
 
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::PRINT);
+      DeepScanAccessPoint::PRINT);
 
   // If the block setting is on, the large page content won't be sent for deep
   // scanning, so no authorization is needed.
@@ -1870,8 +1757,9 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
   content_analysis_run_loop.Run();
 }
 
+// TODO(crbug.com/413427796): Fix flaky test.
 IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
-                       BlockUntilVerdict) {
+                       DISABLED_BlockUntilVerdict) {
   base::ScopedAllowBlockingForTesting allow_blocking;
 
   // Set up delegate and upload service.
@@ -1908,9 +1796,21 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
       browser()->profile(), GURL(kTestUrl), &data, FILE_ATTACHED));
 
   // The file should be reported as malware and sensitive content.
+  bool called = false;
+  base::RunLoop delayed_delivery_run_loop;
+  base::RunLoop run_loop;
   test::EventReportValidator validator(client());
   ContentAnalysisResponse response;
   response.set_request_token(kScanId1);
+
+  // If the delivery is not delayed, put the quit closure right after the events
+  // are reported instead of when the dialog closes.
+  if (expected_result()) {
+    validator.SetDoneClosure(run_loop.QuitClosure());
+  } else {
+    SetQuitClosure(run_loop.QuitClosure());
+    validator.SetDoneClosure(delayed_delivery_run_loop.QuitClosure());
+  }
 
   auto* malware_result = response.add_results();
   malware_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
@@ -1928,45 +1828,119 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
   dlp_rule->set_rule_name("some_dlp_rule");
 
   FakeBinaryUploadServiceStorage()->SetResponseForFile(
-      created_file_paths()[0].AsUTF8Unsafe(),
-      BinaryUploadService::Result::SUCCESS, response);
+      created_file_paths()[0].AsUTF8Unsafe(), ScanRequestUploadResult::kSuccess,
+      response);
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
       kScanId1, ContentAnalysisAcknowledgement::BLOCK);
-  validator.ExpectDangerousDeepScanningResultAndSensitiveDataEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "",
-      /*destination*/ "",
-      /*filename*/
-      machine_scope() ? created_file_paths()[0].AsUTF8Unsafe() : "foo.doc",
-      // printf "foo content" | sha256sum  |  tr '[:lower:]' '[:upper:]'
-      /*sha*/
-      "B3A2E2EDBAA3C798B4FC267792B1641B94793DE02D870124E5CBE663750B4CFC",
-      /*threat_type*/ "DANGEROUS",
-      /*trigger*/
-      extensions::SafeBrowsingPrivateEventRouter::kTriggerFileUpload,
-      /*dlp_verdict*/ *dlp_result,
-      /*mimetypes*/ DocMimeTypes(),
-      /*size*/ std::string("foo content").size(),
-      // If the policy allows immediate delivery of the file, then the result is
-      // ALLOWED even if the verdict obtained afterwards is BLOCKED.
-      /*result*/
-      EventResultToString(expected_result() ? EventResult::ALLOWED
-                                            : EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*scan_id*/ kScanId1,
-      /*content_transfer_method*/ "CONTENT_TRANSFER_METHOD_DRAG_AND_DROP");
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent
+        expected_download_event;
+    expected_download_event.set_url("about:blank");
+    expected_download_event.set_tab_url("about:blank");
+    expected_download_event.set_source("");
+    expected_download_event.set_destination("");
+#if BUILDFLAG(IS_CHROMEOS)
+    expected_download_event.set_file_name("foo.doc");
+#else
+    machine_scope() ? expected_download_event.set_file_name(
+                          created_file_paths()[0].AsUTF8Unsafe())
+                    : expected_download_event.set_file_name("foo.doc");
+#endif
+    expected_download_event.set_content_size(11);
+    expected_download_event.set_download_digest_sha256(
+        "B3A2E2EDBAA3C798B4FC267792B1641B94793DE02D870124E5CBE663750B4CFC");
+    expected_download_event.set_threat_type(
+        chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent::
+            DANGEROUS);
 
-  bool called = false;
-  base::RunLoop run_loop;
+    expected_download_event.set_scan_id(kScanId1);
+    expected_download_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::FILE_UPLOAD);
+    expected_result()
+        ? expected_download_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::EVENT_RESULT_ALLOWED)
+        : expected_download_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::
+                  EVENT_RESULT_BLOCKED);
+    expected_download_event.set_clicked_through(false);
+    expected_download_event.set_content_transfer_method(
+        chrome::cros::reporting::proto::CONTENT_TRANSFER_METHOD_DRAG_AND_DROP);
 
-  // If the delivery is not delayed, put the quit closure right after the events
-  // are reported instead of when the dialog closes.
-  if (expected_result()) {
-    validator.SetDoneClosure(run_loop.QuitClosure());
+    ::chrome::cros::reporting::proto::UrlInfo referrers;
+    referrers.set_url("about:blank");
+    *expected_download_event.add_referrers() = referrers;
+
+    expected_download_event.set_profile_identifier(GetProfileIdentifier());
+    expected_download_event.set_profile_user_name(kUserName);
+
+    chrome::cros::reporting::proto::DlpSensitiveDataEvent expected_data_event;
+    expected_data_event.set_url("about:blank");
+    expected_data_event.set_tab_url("about:blank");
+    expected_data_event.set_source("");
+    expected_data_event.set_destination("");
+    expected_data_event.set_download_digest_sha_256(
+        "B3A2E2EDBAA3C798B4FC267792B1641B94793DE02D870124E5CBE663750B4CFC");
+#if BUILDFLAG(IS_CHROMEOS)
+    expected_data_event.set_file_name("foo.doc");
+#else
+    machine_scope() ? expected_data_event.set_file_name(
+                          created_file_paths()[0].AsUTF8Unsafe())
+                    : expected_data_event.set_file_name("foo.doc");
+#endif
+    expected_data_event.set_content_size(11);
+    expected_data_event.set_scan_id(kScanId1);
+    expected_data_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::FILE_UPLOAD);
+    expected_result()
+        ? expected_data_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::EVENT_RESULT_ALLOWED)
+        : expected_data_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::
+                  EVENT_RESULT_BLOCKED);
+    expected_data_event.set_clicked_through(false);
+    expected_data_event.set_content_transfer_method(
+        chrome::cros::reporting::proto::CONTENT_TRANSFER_METHOD_DRAG_AND_DROP);
+
+    chrome::cros::reporting::proto::TriggeredRuleInfo triggered_rule;
+    triggered_rule.set_rule_name("some_dlp_rule");
+    triggered_rule.set_action(
+        chrome::cros::reporting::proto::TriggeredRuleInfo::BLOCK);
+    *expected_data_event.add_triggered_rule_info() = triggered_rule;
+
+    *expected_data_event.add_referrers() = referrers;
+
+    expected_data_event.set_profile_identifier(GetProfileIdentifier());
+    expected_data_event.set_profile_user_name(kUserName);
+
+    validator.ExpectDangerousDeepScanningResultAndSensitiveDataEvent(
+        std::move(expected_download_event), std::move(expected_data_event),
+        DocMimeTypes());
   } else {
-    SetQuitClosure(run_loop.QuitClosure());
+    validator.ExpectDangerousDeepScanningResultAndSensitiveDataEvent(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "",
+        /*destination*/ "",
+        /*filename*/
+        machine_scope() ? created_file_paths()[0].AsUTF8Unsafe() : "foo.doc",
+        // printf "foo content" | sha256sum  |  tr '[:lower:]' '[:upper:]'
+        /*sha*/
+        "B3A2E2EDBAA3C798B4FC267792B1641B94793DE02D870124E5CBE663750B4CFC",
+        /*threat_type*/ "DANGEROUS",
+        /*trigger*/
+        kFileUploadDataTransferEventTrigger,
+        /*dlp_verdict*/ *dlp_result,
+        /*mimetypes*/ DocMimeTypes(),
+        /*size*/ std::string("foo content").size(),
+        // If the policy allows immediate delivery of the file, then the result
+        // is ALLOWED even if the verdict obtained afterwards is BLOCKED.
+        /*result*/
+        EventResultToString(expected_result() ? EventResult::ALLOWED
+                                              : EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*scan_id*/ kScanId1,
+        /*content_transfer_method*/ "CONTENT_TRANSFER_METHOD_DRAG_AND_DROP");
   }
 
   // Start test.
@@ -1981,8 +1955,11 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
 
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::DRAG_AND_DROP);
+      DeepScanAccessPoint::DRAG_AND_DROP);
 
+  if (!expected_result()) {
+    delayed_delivery_run_loop.Run();
+  }
   run_loop.Run();
   EXPECT_TRUE(called);
 
@@ -2049,42 +2026,78 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
   dlp_rule->set_rule_name("resource rule 1");
 
   FakeBinaryUploadServiceStorage()->SetResponseForText(
-      BinaryUploadService::Result::SUCCESS, response);
+      ScanRequestUploadResult::kSuccess, response);
   FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
       kScanId1, ContentAnalysisAcknowledgement::BLOCK);
-  validator.ExpectSensitiveDataEvent(
-      /*url*/ "about:blank",
-      /*tab_url*/ "about:blank",
-      /*source*/ "about:blank",
-      /*destination*/ "about:blank",
-      /*filename*/ "Text data",
-      // The hash should not be included for string requests.
-      /*sha*/ "",
-      /*trigger*/ SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-      /*dlp_verdict*/ *dlp_result,
-      /*mimetypes*/ TextMimeTypes(),
-      /*size*/ 100,
-      // If the policy allows immediate delivery of the file, then the result is
-      // ALLOWED even if the verdict obtained afterwards is BLOCKED.
-      /*result*/
-      EventResultToString(expected_result() ? EventResult::ALLOWED
-                                            : EventResult::BLOCKED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ GetProfileIdentifier(),
-      /*scan_id*/ kScanId1,
-      /*content_transfer_method*/ std::nullopt,
-      /*user_justification*/ std::nullopt);
+
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::DlpSensitiveDataEvent expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    expected_event.set_source("about:blank");
+    expected_event.set_destination("about:blank");
+    expected_event.set_download_digest_sha_256("");
+    expected_event.set_file_name("Text data");
+    expected_event.set_content_type("text/plain");
+    expected_event.set_content_size(100);
+    expected_event.set_scan_id(kScanId1);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::
+            WEB_CONTENT_UPLOAD);
+    expected_result()
+        ? expected_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::EVENT_RESULT_ALLOWED)
+        : expected_event.set_event_result(
+              chrome::cros::reporting::proto::EventResult::
+                  EVENT_RESULT_BLOCKED);
+    expected_event.set_clicked_through(false);
+
+    chrome::cros::reporting::proto::TriggeredRuleInfo triggered_rule;
+    triggered_rule.set_rule_id(1);
+    triggered_rule.set_rule_name("resource rule 1");
+    triggered_rule.set_action(
+        chrome::cros::reporting::proto::TriggeredRuleInfo::BLOCK);
+    *expected_event.add_triggered_rule_info() = triggered_rule;
+
+    ::chrome::cros::reporting::proto::UrlInfo referrers;
+    referrers.set_url("about:blank");
+    *expected_event.add_referrers() = referrers;
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    validator.ExpectSensitiveDataEvent(std::move(expected_event));
+  } else {
+    validator.ExpectSensitiveDataEvent(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "about:blank",
+        /*destination*/ "about:blank",
+        /*filename*/ "Text data",
+        // The hash should not be included for string requests.
+        /*sha*/ "",
+        /*trigger*/ kWebContentUploadDataTransferEventTrigger,
+        /*dlp_verdict*/ *dlp_result,
+        /*mimetypes*/ TextMimeTypes(),
+        /*size*/ 100,
+        // If the policy allows immediate delivery of the file, then the result
+        // is ALLOWED even if the verdict obtained afterwards is BLOCKED.
+        /*result*/
+        EventResultToString(expected_result() ? EventResult::ALLOWED
+                                              : EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*scan_id*/ kScanId1,
+        /*content_transfer_method*/ std::nullopt,
+        /*user_justification*/ std::nullopt);
+  }
 
   bool called = false;
   base::RunLoop run_loop;
 
   // If the delivery is not delayed, put the quit closure right after the events
   // are reported instead of when the dialog closes.
-  if (expected_result()) {
-    validator.SetDoneClosure(run_loop.QuitClosure());
-  } else {
-    SetQuitClosure(run_loop.QuitClosure());
-  }
+  validator.SetDoneClosure(run_loop.QuitClosure());
 
   // Start test.
   ContentAnalysisDelegate::CreateForWebContents(
@@ -2097,7 +2110,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
             ASSERT_EQ(result.text_results[0], expected_result());
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::PASTE);
+      DeepScanAccessPoint::PASTE);
 
   FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
   run_loop.Run();
@@ -2119,12 +2132,12 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateBlockingSettingBrowserTest,
 class ContentAnalysisDelegateDefaultActionSettingBrowserTest
     : public ContentAnalysisDelegateBrowserTestBase,
       public testing::WithParamInterface<
-          std::tuple<safe_browsing::BinaryUploadService::Result, bool>> {
+          std::tuple<ScanRequestUploadResult, bool>> {
  public:
   ContentAnalysisDelegateDefaultActionSettingBrowserTest()
       : ContentAnalysisDelegateBrowserTestBase(/*machine_scope=*/true) {}
 
-  safe_browsing::BinaryUploadService::Result upload_result() const {
+  ScanRequestUploadResult upload_result() const {
     return std::get<0>(GetParam());
   }
 
@@ -2142,13 +2155,12 @@ INSTANTIATE_TEST_SUITE_P(
     ,
     ContentAnalysisDelegateDefaultActionSettingBrowserTest,
     testing::Combine(
-        testing::Values(
-            safe_browsing::BinaryUploadService::Result::UPLOAD_FAILURE,
-            safe_browsing::BinaryUploadService::Result::TIMEOUT,
-            safe_browsing::BinaryUploadService::Result::FAILED_TO_GET_TOKEN,
-            safe_browsing::BinaryUploadService::Result::TOO_MANY_REQUESTS,
-            safe_browsing::BinaryUploadService::Result::UNKNOWN,
-            safe_browsing::BinaryUploadService::Result::INCOMPLETE_RESPONSE),
+        testing::Values(ScanRequestUploadResult::kUploadFailure,
+                        ScanRequestUploadResult::kTimeout,
+                        ScanRequestUploadResult::kFailedToGetToken,
+                        ScanRequestUploadResult::kTooManyRequests,
+                        ScanRequestUploadResult::kUnknown,
+                        ScanRequestUploadResult::kIncompleteResponse),
         testing::Bool()));
 
 IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateDefaultActionSettingBrowserTest,
@@ -2202,7 +2214,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateDefaultActionSettingBrowserTest,
             ASSERT_EQ(result.text_results[0], expected_result());
             called = true;
           }),
-      safe_browsing::DeepScanAccessPoint::PASTE);
+      DeepScanAccessPoint::PASTE);
 
   FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
 
@@ -2263,22 +2275,22 @@ class ContentAnalysisDelegateUnauthorizedBrowserTest
   // The dialog should appear on blocking scans for both paste and files upload,
   // because CBUS retries authorizarion check first and then update the scan
   // result.
-  void ConstructorCalled(ContentAnalysisDialog* dialog,
+  void ConstructorCalled(ContentAnalysisDialogDelegate* dialog,
                          base::TimeTicks timestamp) override {
     ASSERT_TRUE(blocking_scan());
   }
 
-  void ViewsFirstShown(ContentAnalysisDialog* dialog,
+  void ViewsFirstShown(ContentAnalysisDialogDelegate* dialog,
                        base::TimeTicks timestamp) override {
     ASSERT_TRUE(blocking_scan());
   }
 
-  void DialogUpdated(ContentAnalysisDialog* dialog,
+  void DialogUpdated(ContentAnalysisDialogDelegate* dialog,
                      FinalContentAnalysisResult result) override {
     ASSERT_TRUE(blocking_scan());
   }
 
-  void DestructorCalled(ContentAnalysisDialog* dialog) override {
+  void DestructorCalled(ContentAnalysisDialogDelegate* dialog) override {
     ASSERT_TRUE(blocking_scan());
     CallQuitClosure();
   }
@@ -2304,7 +2316,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateUnauthorizedBrowserTest, Paste) {
                           content_analysis_run_loop.QuitClosure()));
 
   FakeBinaryUploadServiceStorage()->SetAuthForTesting(
-      dm_token(), BinaryUploadService::Result::UNAUTHORIZED);
+      dm_token(), ScanRequestUploadResult::kUnauthorized);
   FakeBinaryUploadServiceStorage()->SetAuthorized(false);
 
   bool called = false;
@@ -2328,7 +2340,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateUnauthorizedBrowserTest, Paste) {
             called = true;
             quit_closure.Run();
           }),
-      safe_browsing::DeepScanAccessPoint::PASTE);
+      DeepScanAccessPoint::PASTE);
 
   // Make sure auth retry fails.
   FakeBinaryUploadServiceStorage()->ReturnAuthorizedResponse();
@@ -2355,7 +2367,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateUnauthorizedBrowserTest, Files) {
                           content_analysis_run_loop.QuitClosure()));
 
   FakeBinaryUploadServiceStorage()->SetAuthForTesting(
-      dm_token(), BinaryUploadService::Result::UNAUTHORIZED);
+      dm_token(), ScanRequestUploadResult::kUnauthorized);
   // Make sure all auth retries fail.
   FakeBinaryUploadServiceStorage()->SetAuthorized(false);
   FakeBinaryUploadServiceStorage()->SetShouldAutomaticallyAuthorize(true);
@@ -2392,7 +2404,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateUnauthorizedBrowserTest, Files) {
               quit_closure.value().Run();
             }
           }),
-      safe_browsing::DeepScanAccessPoint::UPLOAD);
+      DeepScanAccessPoint::UPLOAD);
 
   run_loop.Run();
   EXPECT_TRUE(called);
@@ -2404,6 +2416,341 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateUnauthorizedBrowserTest, Files) {
   // 2 request to retry authentication for each file.
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 2);
   ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 0);
+}
+
+// This class tests if ContentAnalysisDelegate handles file uploads correctly.
+class ContentAnalysisDelegateFilesBrowserTest
+    : public ContentAnalysisDelegateBrowserTestBase,
+      public testing::WithParamInterface<std::tuple<bool, bool>> {
+ public:
+  ContentAnalysisDelegateFilesBrowserTest()
+      : ContentAnalysisDelegateBrowserTestBase(std::get<0>(GetParam())) {
+    use_proto_format()
+        ? scoped_feature_list_.InitWithFeatures(
+              /*enabled_features=*/
+              {policy::kUploadRealtimeReportingEventsUsingProto},
+              /*disabled_features=*/{})
+        : scoped_feature_list_.InitWithFeatures(
+              /*enabled_features=*/{},
+              /*disabled_features=*/{
+                  policy::kUploadRealtimeReportingEventsUsingProto});
+  }
+  bool use_proto_format() const { return std::get<1>(GetParam()); }
+};
+
+INSTANTIATE_TEST_SUITE_P(,
+                         ContentAnalysisDelegateFilesBrowserTest,
+                         testing::Combine(testing::Bool(), testing::Bool()));
+
+IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateFilesBrowserTest, FilesUpload) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+
+  // Set up delegate and upload service.
+  EnableUploadsScanningAndReporting();
+
+  base::RunLoop content_analysis_run_loop;
+  ContentAnalysisDelegate::SetFactoryForTesting(
+      base::BindRepeating(&MinimalFakeContentAnalysisDelegate::Create,
+                          content_analysis_run_loop.QuitClosure()));
+
+  FakeBinaryUploadServiceStorage()->SetAuthorized(true);
+  FakeBinaryUploadServiceStorage()->SetShouldAutomaticallyAuthorize(true);
+
+  // Create the files to be opened and scanned.
+  ContentAnalysisDelegate::Data data;
+  CreateFilesForTest({"ok.doc", "bad.exe"},
+                     {"ok file content", "bad file content"}, &data);
+  ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
+      browser()->profile(), GURL(kTestUrl), &data, FILE_ATTACHED));
+
+  // The malware verdict means an event should be reported.
+  test::EventReportValidator validator(client());
+
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent
+        expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    expected_event.set_source("");
+    expected_event.set_destination("");
+#if BUILDFLAG(IS_CHROMEOS)
+    expected_event.set_file_name("bad.exe");
+#else
+    machine_scope()
+        ? expected_event.set_file_name(created_file_paths()[1].AsUTF8Unsafe())
+        : expected_event.set_file_name("bad.exe");
+#endif
+    expected_event.set_content_size(16);
+    expected_event.set_download_digest_sha256(
+        "77AE96C38386429D28E53F5005C46C7B4D8D39BE73D757CE61E0AE65CC1A5A5D");
+    expected_event.set_threat_type(
+        chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent::
+            DANGEROUS);
+
+    expected_event.set_scan_id(kScanId2);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::FILE_UPLOAD);
+
+    expected_event.set_event_result(
+        chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BLOCKED);
+    expected_event.set_clicked_through(false);
+
+    ::chrome::cros::reporting::proto::UrlInfo referrers;
+    referrers.set_url("about:blank");
+    *expected_event.add_referrers() = referrers;
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    validator.ExpectDangerousDownloadEvent(std::move(expected_event),
+                                           ExeMimeTypes());
+  } else {
+    validator.ExpectDangerousDeepScanningResult(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "",
+        /*destination*/ "",
+        /*filename*/
+        machine_scope() ? created_file_paths()[1].AsUTF8Unsafe() : "bad.exe",
+        // printf "bad file content" | sha256sum |  tr '[:lower:]' '[:upper:]'
+        /*sha*/
+        "77AE96C38386429D28E53F5005C46C7B4D8D39BE73D757CE61E0AE65CC1A5A5D",
+        /*threat_type*/ "DANGEROUS",
+        /*trigger*/ kFileUploadDataTransferEventTrigger,
+        /*mimetypes*/ ExeMimeTypes(),
+        /*size*/ std::string("bad file content").size(),
+        /*result*/
+        EventResultToString(EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*scan_id*/ kScanId2);
+  }
+
+  ContentAnalysisResponse ok_response;
+  ok_response.set_request_token(kScanId1);
+  auto* ok_result = ok_response.add_results();
+  ok_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
+  ok_result->set_tag("malware");
+
+  ContentAnalysisResponse bad_response;
+  bad_response.set_request_token(kScanId2);
+  auto* bad_result = bad_response.add_results();
+  bad_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
+  bad_result->set_tag("malware");
+  auto* bad_rule = bad_result->add_triggered_rules();
+  bad_rule->set_action(TriggeredRule::BLOCK);
+  bad_rule->set_rule_name("malware");
+
+  FakeBinaryUploadServiceStorage()->SetResponseForFile(
+      created_file_paths()[0].AsUTF8Unsafe(), ScanRequestUploadResult::kSuccess,
+      ok_response);
+  FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
+      kScanId1, ContentAnalysisAcknowledgement::ALLOW);
+  FakeBinaryUploadServiceStorage()->SetResponseForFile(
+      created_file_paths()[1].AsUTF8Unsafe(), ScanRequestUploadResult::kSuccess,
+      bad_response);
+  FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
+      kScanId2, ContentAnalysisAcknowledgement::BLOCK);
+
+  bool called = false;
+  base::RunLoop run_loop;
+  validator.SetDoneClosure(run_loop.QuitClosure());
+
+  // Start test.
+  ContentAnalysisDelegate::CreateForWebContents(
+      browser()->tab_strip_model()->GetActiveWebContents(), std::move(data),
+      base::BindLambdaForTesting(
+          [&called](const ContentAnalysisDelegate::Data& data,
+                    ContentAnalysisDelegate::Result& result) {
+            ASSERT_TRUE(result.text_results.empty());
+            ASSERT_EQ(result.paths_results.size(), 2u);
+            ASSERT_TRUE(result.paths_results[0]);
+            ASSERT_FALSE(result.paths_results[1]);
+            called = true;
+          }),
+      DeepScanAccessPoint::UPLOAD);
+
+  run_loop.Run();
+
+  EXPECT_TRUE(called);
+
+  // There should have been 1 request per file (2 files) and 1 for
+  // authentication.
+  ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 3);
+  ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 2);
+
+  // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
+  content_analysis_run_loop.Run();
+}
+
+IN_PROC_BROWSER_TEST_P(ContentAnalysisDelegateFilesBrowserTest,
+                       FilesAndDirUpload) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+
+  // Set up delegate and upload service.
+  EnableUploadsScanningAndReporting();
+
+  base::RunLoop content_analysis_run_loop;
+  ContentAnalysisDelegate::SetFactoryForTesting(
+      base::BindRepeating(&MinimalFakeContentAnalysisDelegate::Create,
+                          content_analysis_run_loop.QuitClosure()));
+
+  FakeBinaryUploadServiceStorage()->SetAuthorized(true);
+  FakeBinaryUploadServiceStorage()->SetShouldAutomaticallyAuthorize(true);
+
+  // Create the files to be opened and scanned.
+  ContentAnalysisDelegate::Data data;
+  CreateFilesForTest({"ok.doc", "bad.exe"},
+                     {"ok file content", "bad file content"}, &data);
+  // Create a subdirectory with a file to be expanded.
+  CreateFilesForTest({"fine.exe"}, {"fine file content"}, &data, "sub");
+
+  ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
+      browser()->profile(), GURL(kTestUrl), &data, FILE_ATTACHED));
+
+  // The malware verdict means an event should be reported.
+  test::EventReportValidator validator(client());
+  if (use_proto_format()) {
+    chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent
+        expected_event;
+    expected_event.set_url("about:blank");
+    expected_event.set_tab_url("about:blank");
+    expected_event.set_source("");
+    expected_event.set_destination("");
+#if BUILDFLAG(IS_CHROMEOS)
+    expected_event.set_file_name("bad.exe");
+#else
+    machine_scope()
+        ? expected_event.set_file_name(created_file_paths()[1].AsUTF8Unsafe())
+        : expected_event.set_file_name("bad.exe");
+#endif
+    expected_event.set_content_size(16);
+    expected_event.set_download_digest_sha256(
+        "77AE96C38386429D28E53F5005C46C7B4D8D39BE73D757CE61E0AE65CC1A5A5D");
+    expected_event.set_threat_type(
+        chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent::
+            DANGEROUS);
+
+    expected_event.set_scan_id(kScanId2);
+    expected_event.set_trigger(
+        chrome::cros::reporting::proto::DataTransferEventTrigger::FILE_UPLOAD);
+
+    expected_event.set_event_result(
+        chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BLOCKED);
+    expected_event.set_clicked_through(false);
+
+    ::chrome::cros::reporting::proto::UrlInfo referrers;
+    referrers.set_url("about:blank");
+    *expected_event.add_referrers() = referrers;
+
+    expected_event.set_profile_identifier(GetProfileIdentifier());
+    expected_event.set_profile_user_name(kUserName);
+
+    validator.ExpectDangerousDownloadEvent(std::move(expected_event),
+                                           ExeMimeTypes());
+  } else {
+    validator.ExpectDangerousDeepScanningResult(
+        /*url*/ "about:blank",
+        /*tab_url*/ "about:blank",
+        /*source*/ "",
+        /*destination*/ "",
+        /*filename*/
+        machine_scope() ? created_file_paths()[1].AsUTF8Unsafe() : "bad.exe",
+        // printf "bad file content" | sha256sum |  tr '[:lower:]' '[:upper:]'
+        /*sha*/
+        "77AE96C38386429D28E53F5005C46C7B4D8D39BE73D757CE61E0AE65CC1A5A5D",
+        /*threat_type*/ "DANGEROUS",
+        /*trigger*/ kFileUploadDataTransferEventTrigger,
+        /*mimetypes*/ ExeMimeTypes(),
+        /*size*/ std::string("bad file content").size(),
+        /*result*/
+        EventResultToString(EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ GetProfileIdentifier(),
+        /*scan_id*/ kScanId2);
+  }
+
+  {
+    ContentAnalysisResponse ok_response;
+    ok_response.set_request_token(kScanId1);
+    auto* ok_result = ok_response.add_results();
+    ok_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
+    ok_result->set_tag("malware");
+
+    FakeBinaryUploadServiceStorage()->SetResponseForFile(
+        created_file_paths()[0].AsUTF8Unsafe(),
+        ScanRequestUploadResult::kSuccess, ok_response);
+    FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
+        kScanId1, ContentAnalysisAcknowledgement::ALLOW);
+  }
+
+  {
+    ContentAnalysisResponse bad_response;
+    bad_response.set_request_token(kScanId2);
+    auto* bad_result = bad_response.add_results();
+    bad_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
+    bad_result->set_tag("malware");
+    auto* bad_rule = bad_result->add_triggered_rules();
+    bad_rule->set_action(TriggeredRule::BLOCK);
+    bad_rule->set_rule_name("malware");
+
+    FakeBinaryUploadServiceStorage()->SetResponseForFile(
+        created_file_paths()[1].AsUTF8Unsafe(),
+        ScanRequestUploadResult::kSuccess, bad_response);
+    FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
+        kScanId2, ContentAnalysisAcknowledgement::BLOCK);
+  }
+
+  {
+    ContentAnalysisResponse ok_response;
+    ok_response.set_request_token(kScanId3);
+    auto* ok_result = ok_response.add_results();
+    ok_result->set_status(ContentAnalysisResponse::Result::SUCCESS);
+    ok_result->set_tag("malware");
+
+    FakeBinaryUploadServiceStorage()->SetResponseForFile(
+        created_file_paths()[2].AsUTF8Unsafe(),
+        ScanRequestUploadResult::kSuccess, ok_response);
+    FakeBinaryUploadServiceStorage()->SetExpectedFinalAction(
+        kScanId3, ContentAnalysisAcknowledgement::ALLOW);
+  }
+
+  bool called = false;
+  base::RunLoop run_loop;
+  validator.SetDoneClosure(run_loop.QuitClosure());
+
+  // Start test.
+  ContentAnalysisDelegate::CreateForFilesInWebContents(
+      browser()->tab_strip_model()->GetActiveWebContents(), std::move(data),
+      base::BindLambdaForTesting([&called](std::vector<base::FilePath> paths,
+                                           std::vector<bool> result) {
+        ASSERT_EQ(paths.size(), 3u);
+        ASSERT_EQ(paths[0].BaseName(),
+                  base::FilePath(FILE_PATH_LITERAL("ok.doc")));
+        ASSERT_EQ(paths[1].BaseName(),
+                  base::FilePath(FILE_PATH_LITERAL("bad.exe")));
+        ASSERT_EQ(paths[2].BaseName(),
+                  base::FilePath(FILE_PATH_LITERAL("sub")));
+
+        ASSERT_EQ(result.size(), 3u);
+        ASSERT_TRUE(result[0]);
+        ASSERT_FALSE(result[1]);
+        ASSERT_TRUE(result[2]);
+
+        called = true;
+      }),
+      DeepScanAccessPoint::UPLOAD);
+
+  run_loop.Run();
+  EXPECT_TRUE(called);
+
+  // There should have been 1 request per file (3 files) and 1 for
+  // authentication.
+  ASSERT_EQ(FakeBinaryUploadServiceStorage()->requests_count(), 4);
+  ASSERT_EQ(FakeBinaryUploadServiceStorage()->ack_count(), 3);
+
+  // Ensure the ContentAnalysisDelegate is destroyed before the end of the test.
+  content_analysis_run_loop.Run();
 }
 
 }  // namespace enterprise_connectors

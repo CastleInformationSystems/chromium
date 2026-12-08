@@ -46,8 +46,8 @@ String TextIgnoringCSSTextTransforms(const LayoutText& layout_text,
   // Non-preserved newline or tab characters should be converted into a space
   // to reflect what the user sees on the screen
   if (!layout_text.StyleRef().ShouldPreserveBreaks()) {
-    text.Replace(kNewlineCharacter, kSpaceCharacter);
-    text.Replace(kTabulationCharacter, kSpaceCharacter);
+    text.Replace(uchar::kLineFeed, uchar::kSpace);
+    text.Replace(uchar::kTab, uchar::kSpace);
   }
   return text;
 }
@@ -90,7 +90,7 @@ StringAndOffsetRange ComputeTextAndOffsetsForEmission(
   if (behavior.EmitsSpaceForNbsp()) {
     result.string =
         result.string.Substring(result.start, result.end - result.start);
-    result.string.Replace(kNoBreakSpaceCharacter, kSpaceCharacter);
+    result.string.Replace(uchar::kNoBreakSpace, uchar::kSpace);
     result.start = 0;
     result.end = result.string.length();
   }
@@ -184,9 +184,10 @@ void TextIteratorTextNodeHandler::HandleTextNodeInRange(const Text* node,
 
   const OffsetMapping* const mapping =
       OffsetMapping::ForceGetFor(Position(node, offset_));
+  DCHECK(mapping) << "We have a Text node outside LayoutBlockFlow or inside an "
+                     "unlayouted LayoutBlockFlow. node="
+                  << text_node_;
   if (!mapping) [[unlikely]] {
-    DUMP_WILL_BE_NOTREACHED()
-        << "We have LayoutText outside LayoutBlockFlow " << text_node_;
     return;
   }
 

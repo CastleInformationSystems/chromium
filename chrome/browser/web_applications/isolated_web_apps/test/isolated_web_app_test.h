@@ -7,8 +7,6 @@
 
 #include <memory>
 
-#include "base/test/scoped_feature_list.h"
-#include "base/test/scoped_path_override.h"
 #include "base/test/task_environment.h"
 #include "base/traits_bag.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/iwa_test_server_configurator.h"
@@ -17,8 +15,6 @@
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
-#include "components/component_updater/component_updater_paths.h"
-#include "content/public/browser/browser_context.h"
 #include "content/public/test/browser_task_environment.h"
 #include "services/data_decoder/public/cpp/test_support/in_process_data_decoder.h"
 #include "services/network/test/test_url_loader_factory.h"
@@ -28,16 +24,9 @@ namespace web_app {
 
 class IsolatedWebAppTest : public ::testing::Test {
  public:
-  enum KeyDistributionComponentType {
-    // IwaKeyDistributionInfoProvider will run with downloaded component data.
-    kDownloaded,
-
-    kNone,
-  };
   struct WithDevMode {};
   struct ValidTraits {
     ValidTraits(base::test::TaskEnvironment::ValidTraits);
-    ValidTraits(KeyDistributionComponentType);
     ValidTraits(WithDevMode);
   };
 
@@ -47,15 +36,10 @@ class IsolatedWebAppTest : public ::testing::Test {
   explicit IsolatedWebAppTest(IsolatedWebAppTestTraits&&... traits)
       : IsolatedWebAppTest(
             std::make_unique<content::BrowserTaskEnvironment>(
-                base::trait_helpers::Exclude<KeyDistributionComponentType,
-                                             WithDevMode>::Filter(traits)...),
+                base::trait_helpers::Exclude<WithDevMode>::Filter(traits)...),
             /*dev_mode=*/
             base::trait_helpers::HasTrait<WithDevMode,
-                                          IsolatedWebAppTestTraits...>(),
-            /*krc_data=*/
-            base::trait_helpers::GetEnum<
-                KeyDistributionComponentType,
-                KeyDistributionComponentType::kDownloaded>(traits...)) {}
+                                          IsolatedWebAppTestTraits...>()) {}
 
   ~IsolatedWebAppTest() override;
 
@@ -71,8 +55,7 @@ class IsolatedWebAppTest : public ::testing::Test {
 
  private:
   IsolatedWebAppTest(std::unique_ptr<content::BrowserTaskEnvironment> env,
-                     bool dev_mode,
-                     KeyDistributionComponentType kdc_type);
+                     bool dev_mode);
 
   base::test::ScopedFeatureList features_;
   std::unique_ptr<content::BrowserTaskEnvironment> env_;
@@ -91,13 +74,6 @@ class IsolatedWebAppTest : public ::testing::Test {
 
   network::TestURLLoaderFactory url_loader_factory_;
   IwaTestServerConfigurator test_update_server_{url_loader_factory()};
-
-  // Default is kDownloaded.
-  KeyDistributionComponentType kdc_type_;
-  base::ScopedPathOverride preinstalled_dir_override_{
-      component_updater::DIR_COMPONENT_PREINSTALLED};
-  base::ScopedPathOverride preinstalled_alt_dir_override_{
-      component_updater::DIR_COMPONENT_PREINSTALLED_ALT};
 };
 
 }  // namespace web_app

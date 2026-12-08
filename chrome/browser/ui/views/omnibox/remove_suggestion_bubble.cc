@@ -21,8 +21,6 @@
 #include "ui/views/controls/label.h"
 #include "ui/views/layout/box_layout.h"
 
-namespace {
-
 class RemoveSuggestionBubbleDialogDelegateView
     : public views::BubbleDialogDelegateView {
   METADATA_HEADER(RemoveSuggestionBubbleDialogDelegateView,
@@ -57,7 +55,7 @@ class RemoveSuggestionBubbleDialogDelegateView
     // Get the Search Provider name associated with this match.
     std::u16string search_provider_short_name;
     const TemplateURL* template_url =
-        match.GetTemplateURL(template_url_service, false);
+        match.GetTemplateURL(template_url_service);
     // If the match has no associated Search Provider, get the default one,
     // although this may still fail if it's forbidden by policy.
     if (!template_url) {
@@ -111,8 +109,6 @@ class RemoveSuggestionBubbleDialogDelegateView
 
 BEGIN_METADATA(RemoveSuggestionBubbleDialogDelegateView)
 END_METADATA
-
-}  // namespace
 
 void ShowRemoveSuggestion(TemplateURLService* template_url_service,
                           views::View* anchor_view,

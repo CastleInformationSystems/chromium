@@ -16,8 +16,10 @@ import("//tools/typescript/webui_path_mappings.gni")
 import("//ui/webui/resources/tools/bundle_js.gni")
 import("//ui/webui/resources/tools/bundle_js_excludes.gni")
 import("//ui/webui/resources/tools/eslint_ts.gni")
+import("//ui/webui/resources/tools/generate_code_cache.gni")
 import("//ui/webui/resources/tools/generate_grd.gni")
 import("//ui/webui/resources/tools/minify_js.gni")
+import("//ui/webui/resources/tools/stylelint.gni")
 import("//ui/webui/webui_features.gni")
 
 if (use_blink) {
@@ -34,7 +36,6 @@ if (is_chromeos) {
     "//chrome/browser/resources/ash",
     "//chrome/browser/resources/chromeos",
     "//chrome/browser/resources/dlp_internals",
-    "//chromeos/ash/components/kiosk/vision/webui",
     "//ui/file_manager",
 
     # Test folders
@@ -43,7 +44,7 @@ if (is_chromeos) {
   ]
 }
 
-# See documentation at https://chromium.googlesource.com/chromium/src/+/HEAD/docs/webui_build_configuration.md#build_webui
+# See documentation at https://chromium.googlesource.com/chromium/src/+/HEAD/docs/webui/webui_build_configuration.md#build_webui
 template("build_webui") {
   not_needed([ "target_name" ])
 
@@ -64,8 +65,8 @@ template("build_webui") {
   minify = optimize
   bundle = optimize && defined(invoker.optimize_webui_in_files)
 
-  has_ts_in_files = defined(invoker.web_component_files) ||
-                    defined(invoker.non_web_component_files)
+  has_ts_in_files =
+      defined(invoker.web_component_files) || defined(invoker.ts_files)
   enable_source_maps = enable_webui_inline_sourcemaps && has_ts_in_files
   if (defined(invoker.enable_source_maps) && has_ts_in_files) {
     assert(!invoker.enable_source_maps || !optimize)
@@ -80,20 +81,26 @@ template("build_webui") {
     generate_grd_target_name = "build_grdp"
   }
 
+  generate_code_cache = false
+  if (defined(invoker.generate_code_cache)) {
+    generate_code_cache = invoker.generate_code_cache
+  }
+
   ### Compute the lists of files that are used across multiple targets.
 
   # At least one of `web_component_files`, `css_files`, `mojo_files`, or
-  # 'non_web_component_files` must be defined. Otherwise, the build rule
-  # does not actually generate any input for TS compiler.
+  # 'ts_files` must be defined. Otherwise, the build rule does not actually
+  # generate any input for TS compiler.
   assert(has_ts_in_files || defined(invoker.css_files) ||
          defined(invoker.mojo_files))
 
-  ts_files = []
+  all_ts_files = []
   if (defined(invoker.web_component_files)) {
-    ts_files += invoker.web_component_files
+    all_ts_files += invoker.web_component_files
   }
-  if (defined(invoker.non_web_component_files)) {
-    ts_files += invoker.non_web_component_files
+
+  if (defined(invoker.ts_files)) {
+    all_ts_files += invoker.ts_files
   }
 
   if (defined(invoker.web_component_files) ||
@@ -184,7 +191,10 @@ template("build_webui") {
 
   if (defined(invoker.static_files)) {
     preprocess_if_expr("preprocess_static_files") {
-      visibility = [ ":$generate_grd_target_name" ]
+      visibility = [
+        ":$generate_grd_target_name",
+        ":lint_css",
+      ]
 
       defines = preprocessor_defines
 
@@ -200,7 +210,7 @@ template("build_webui") {
       visibility = [
         ":build_ts",
         ":html_wrapper_files",
-        ":lint",
+        ":lint_ts",
       ]
       if (enable_source_maps) {
         visibility += [ ":create_source_maps" ]
@@ -214,7 +224,7 @@ template("build_webui") {
         out_folder = "${preprocess_dir}/_tmp"
         enable_removal_comments = enable_source_maps
       }
-      in_files = ts_files
+      in_files = all_ts_files
     }
   }
 
@@ -250,6 +260,7 @@ template("build_webui") {
       visibility = [
         ":css_wrapper_files",
         ":html_wrapper_files",
+        ":lint_css",
       ]
 
       defines = preprocessor_defines
@@ -268,9 +279,40 @@ template("build_webui") {
     }
   }
 
+  # Determine whether the current invocation corresponds to an Ash WebUI.
+  is_ash_webui = false
+  if (is_chromeos) {
+    target_dir = get_label_info(":build_ts", "dir")
+
+    foreach(prefix, ash_folders) {
+      if (!is_ash_webui) {
+        is_ash_webui = string_replace(target_dir, prefix, "") != target_dir
+      }
+    }
+  }
+
+  # Determine if there is a Lit and/or Polymer dependency. This information is
+  # used for determining the default template for html_to_wrapper() as well as
+  # the default tsconfig file for ts_library().
+  if ((defined(html_files) && !defined(invoker.html_to_wrapper_template)) ||
+      (defined(invoker.ts_deps) && !defined(invoker.ts_tsconfig_base))) {
+    has_polymer = false
+    has_lit = false
+    if (defined(invoker.ts_deps)) {
+      has_polymer =
+          filter_include(invoker.ts_deps,
+                         [ "//third_party/polymer/v3_0:library" ]) != []
+      has_lit = filter_include(invoker.ts_deps,
+                               [ "//third_party/lit/v3_0:build_ts" ]) != []
+    }
+  }
+
   if (defined(html_files)) {
     html_to_wrapper("html_wrapper_files") {
-      visibility = [ ":build_ts" ]
+      visibility = [
+        ":build_ts",
+        ":lint_ts",
+      ]
       deps = [ ":preprocess_html_css_files" ]
       in_folder = preprocess_dir
       out_folder = preprocess_dir
@@ -283,12 +325,29 @@ template("build_webui") {
 
       if (defined(invoker.html_to_wrapper_template)) {
         template = invoker.html_to_wrapper_template
-        if (invoker.html_to_wrapper_template == "detect") {
-          if (enable_source_maps) {
-            deps += [ ":create_source_maps" ]
-          } else {
-            deps += [ ":preprocess_ts_files" ]
+      } else {
+        template = "native"
+        if (has_lit) {
+          template = "lit"
+          if (has_polymer) {
+            template = "detect"
           }
+        } else if (has_polymer) {
+          template = "polymer"
+          if (defined(invoker.icons_html_files) &&
+              (!is_chromeos || !is_ash_webui)) {
+            # Need to use detect for non-Ash Polymer UIs using icons files,
+            # because only cr-iconset is supported for non-Ash WebUIs.
+            template = "detect"
+          }
+        }
+      }
+
+      if (template == "detect") {
+        if (enable_source_maps) {
+          deps += [ ":create_source_maps" ]
+        } else {
+          deps += [ ":preprocess_ts_files" ]
         }
       }
     }
@@ -303,6 +362,33 @@ template("build_webui") {
       in_files = invoker.css_files
       minify = optimize
     }
+  }
+
+  # Detect whether there are any CSS files to be checked via stylelint. Define
+  # the ":lint_css" target only if such files exist.
+  stylelint_in_files = []
+  stylelint_deps = []
+  if (defined(invoker.css_files)) {
+    stylelint_in_files += invoker.css_files
+    stylelint_deps += [ ":preprocess_html_css_files" ]
+  }
+  if (defined(invoker.static_files)) {
+    static_css_files = filter_include(invoker.static_files, [ "*.css" ])
+    if (static_css_files != []) {
+      stylelint_in_files += static_css_files
+      stylelint_deps += [ ":preprocess_static_files" ]
+    }
+  }
+
+  if (stylelint_in_files != []) {
+    stylelint("lint_css") {
+      deps = stylelint_deps
+      in_folder = preprocess_dir
+      in_files = stylelint_in_files
+    }
+  } else {
+    # Prevent GN from throwing an error.
+    not_needed([ "stylelint_deps" ])
   }
 
   if (defined(invoker.mojo_files_deps)) {
@@ -345,7 +431,7 @@ template("build_webui") {
         ":$generate_grd_target_name",
         ":build_bundle",
         ":build_min_js",
-        ":lint",
+        ":lint_ts",
       ]
 
       if (enable_source_maps) {
@@ -361,39 +447,25 @@ template("build_webui") {
       # targets with a Lit dependency and no Polymer dependency, and left
       # unset (defaults to //tools/typescript/tsconfig_base.json) for other
       # non-Polymer, non-Lit targets.
-      has_polymer =
-          filter_include(invoker.ts_deps,
-                         [ "//third_party/polymer/v3_0:library" ]) != []
       if (has_polymer) {
-        tsconfig_base = "//tools/typescript/tsconfig_base_polymer.json"
+        if (has_lit) {
+          # Config with Lit parameters also for migrating UIs.
+          tsconfig_base = "//tools/typescript/tsconfig_base_mixed.json"
+        } else {
+          tsconfig_base = "//tools/typescript/tsconfig_base_polymer.json"
+        }
 
         # Detect whether the target corresponds to an Ash-only WebUI and use
         # tsconfig_base_polymer_cros.json instead in such cases.
-        if (is_chromeos) {
-          is_ash_webui = false
-          target_dir = get_label_info(":build_ts", "dir")
-
-          foreach(prefix, ash_folders) {
-            if (!is_ash_webui) {
-              is_ash_webui =
-                  string_replace(target_dir, prefix, "") != target_dir
-            }
-          }
-
-          if (is_ash_webui) {
-            tsconfig_base = "//tools/typescript/tsconfig_base_polymer_cros.json"
-          }
+        if (is_chromeos && is_ash_webui) {
+          tsconfig_base = "//tools/typescript/tsconfig_base_polymer_cros.json"
         }
-      } else {
-        has_lit = filter_include(invoker.ts_deps,
-                                 [ "//third_party/lit/v3_0:build_ts" ]) != []
-        if (has_lit) {
-          tsconfig_base = "//tools/typescript/tsconfig_base_lit.json"
-        }
+      } else if (has_lit) {
+        tsconfig_base = "//tools/typescript/tsconfig_base_lit.json"
       }
     }
 
-    in_files = ts_files
+    in_files = all_ts_files
     if (defined(invoker.ts_deps)) {
       path_mappings_file = "$target_gen_dir/path_mappings_build_path_map.json"
       extra_deps = [ ":build_path_map" ]
@@ -454,15 +526,29 @@ template("build_webui") {
       invoker.enable_type_aware_eslint_checks
 
   if (enable_type_aware_eslint_checks) {
-    eslint_ts("lint") {
+    eslint_ts("lint_ts") {
       in_folder = preprocess_dir
-      in_files = filter_exclude(ts_files, [ "*.js" ])
+      in_files = filter_exclude(all_ts_files, [ "*.js" ])
       tsconfig = "$target_gen_dir/tsconfig_build_ts.json"
       deps = [ ":build_ts" ]
+      if (defined(html_wrapper_files)) {
+        deps += [ ":html_wrapper_files" ]
+        in_files += html_wrapper_files
+      }
       if (enable_source_maps) {
         deps += [ ":create_source_maps" ]
       } else {
         deps += [ ":preprocess_ts_files" ]
+      }
+
+      # Enable by default on non-Ash WebUIs.
+      enable_web_component_missing_deps = true
+      if (is_ash_webui) {
+        enable_web_component_missing_deps = false
+      }
+      if (defined(invoker.eslint_enable_web_component_missing_deps)) {
+        enable_web_component_missing_deps =
+            invoker.eslint_enable_web_component_missing_deps
       }
     }
   }
@@ -507,7 +593,10 @@ template("build_webui") {
 
   if (minify) {
     minify_js("build_min_js") {
-      visibility = [ ":$generate_grd_target_name" ]
+      visibility = [
+        ":$generate_grd_target_name",
+        ":build_code_cache",
+      ]
       in_folder = ts_out_dir
       in_target = ":build_ts"
       if (bundle) {
@@ -526,6 +615,70 @@ template("build_webui") {
     }
   }
 
+  if (generate_code_cache) {
+    generate_code_cache_grd_prefix = grd_prefix + "_code_cache"
+    generate_code_cache_grd_target_name = "build_code_cache_grd"
+    if (generate_grdp) {
+      generate_code_cache_grd_target_name = "build_code_cache_grdp"
+    }
+
+    generate_code_cache("build_code_cache") {
+      visibility = [ ":$generate_code_cache_grd_target_name" ]
+
+      # Rebase the minified file paths under the minified directory.
+      minified_outputs =
+          filter_include(get_target_outputs(":build_min_js"), [ "*.js" ])
+      in_files = []
+      foreach(minified_output, minified_outputs) {
+        in_files += [ rebase_path(minified_output, "$target_gen_dir/minified") ]
+      }
+
+      in_folder = "$target_gen_dir/minified"
+      out_folder = "$target_gen_dir/code_cache"
+      out_manifest = "$target_gen_dir/build_code_cache_manifest.json"
+
+      deps = [ ":build_min_js" ]
+    }
+
+    generate_grd(generate_code_cache_grd_target_name) {
+      if (!generate_grdp) {
+        visibility = [ ":code_cache_resources_grit" ]
+      }
+      if (defined(invoker.grd_resource_path_prefix)) {
+        resource_path_prefix = invoker.grd_resource_path_prefix
+      }
+      grd_prefix = generate_code_cache_grd_prefix
+      out_grd = "$target_gen_dir/code_cache_resources.grd"
+      if (generate_grdp) {
+        out_grd = "$target_gen_dir/code_cache_resources.grdp"
+      }
+      manifest_files = [ "$target_gen_dir/build_code_cache_manifest.json" ]
+      deps = [ ":build_code_cache" ]
+    }
+
+    if (!generate_grdp) {
+      grit("code_cache_resources") {
+        enable_input_discovery_for_gn_analyze = false
+        source = "$target_gen_dir/code_cache_resources.grd"
+
+        outputs = [
+          "grit/${generate_code_cache_grd_prefix}_resources.h",
+          "grit/${generate_code_cache_grd_prefix}_resources_map.cc",
+          "grit/${generate_code_cache_grd_prefix}_resources_map.h",
+          "${generate_code_cache_grd_prefix}_resources.pak",
+        ]
+
+        grit_output_dir = "$root_gen_dir/chrome"
+        if (defined(invoker.grit_output_dir)) {
+          grit_output_dir = invoker.grit_output_dir
+        }
+        output_dir = grit_output_dir
+
+        deps = [ ":$generate_code_cache_grd_target_name" ]
+      }
+    }
+  }
+
   generate_grd(generate_grd_target_name) {
     if (!generate_grdp) {
       visibility = [ ":resources_grit" ]
@@ -537,7 +690,11 @@ template("build_webui") {
       out_grd = "$target_gen_dir/resources.grdp"
     }
 
-    deps = []
+    # Adding ":lint" as a dependency so that the lint checks run as part of the
+    # build, even though this `generate_grd()` target does not need any outputs
+    # from it.
+    deps = [ ":lint" ]
+
     manifest_files = []
 
     if (defined(invoker.static_files)) {
@@ -579,11 +736,17 @@ template("build_webui") {
     if (defined(invoker.grd_resource_path_prefix)) {
       resource_path_prefix = invoker.grd_resource_path_prefix
     }
+  }
 
+  # Groups together targets that run additional build time checks.
+  group("lint") {
+    deps = []
     if (enable_type_aware_eslint_checks) {
-      # Adding as a dependency so that it runs as part of the build, even though
-      # this `generate_grd()` target does not use any outputs from it.
-      deps += [ ":lint" ]
+      deps += [ ":lint_ts" ]
+    }
+
+    if (stylelint_in_files != []) {
+      deps += [ ":lint_css" ]
     }
   }
 

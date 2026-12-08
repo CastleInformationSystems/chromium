@@ -10,6 +10,8 @@ import static androidx.browser.customtabs.CustomTabsCallback.ACTIVITY_LAYOUT_STA
 import static androidx.browser.customtabs.CustomTabsCallback.ACTIVITY_LAYOUT_STATE_BOTTOM_SHEET_MAXIMIZED;
 import static androidx.browser.customtabs.CustomTabsCallback.ACTIVITY_LAYOUT_STATE_FULL_SCREEN;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.animation.Animator;
 import android.animation.Animator.AnimatorListener;
 import android.animation.AnimatorListenerAdapter;
@@ -44,17 +46,24 @@ import androidx.swiperefreshlayout.widget.CircularProgressDrawable;
 import org.chromium.base.MathUtils;
 import org.chromium.base.SysUtils;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.EnsuresNonNullIf;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
 import org.chromium.chrome.browser.customtabs.features.partialcustomtab.ContentGestureListener.GestureState;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbar;
+import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsCoordinator;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.flags.CustomTabProfileType;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.ConfigurationChangedObserver;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.browser_ui.widget.TouchEventObserver;
 import org.chromium.components.browser_ui.widget.TouchEventProvider;
 import org.chromium.ui.accessibility.AccessibilityState;
@@ -62,6 +71,7 @@ import org.chromium.ui.util.ColorUtils;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.function.Supplier;
 
 /**
  * CustomTabHeightStrategy for Partial Custom Tab. An instance of this class should be owned by the
@@ -69,6 +79,7 @@ import java.lang.annotation.RetentionPolicy;
  * https://docs.google.com/document/d/1YuFXHai2JECqAPE_HgamcKid3VTR05GAvJcyb4jaL6o/edit?usp=sharing}
  * for detailed inner workings and issues addressed along the way.
  */
+@NullMarked
 public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStrategy
         implements ConfigurationChangedObserver,
                 ValueAnimator.AnimatorUpdateListener,
@@ -80,6 +91,7 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
     /** Minimal height the bottom sheet CCT should show is half of the display height. */
     private static final float MINIMAL_HEIGHT_RATIO = 0.5f;
 
+    private static final int MINIMAL_ALLOWED_HEIGHT_DP = 220;
     private static final int SPINNER_FADEIN_DURATION_MS = 100;
     private static final int SPINNER_FADEOUT_DURATION_MS = 400;
     private static final int NAVBAR_BUTTON_HIDE_SHOW_DELAY_MS = 150;
@@ -102,22 +114,23 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
     private final @Px int mUnclampedInitialHeight;
     private final boolean mIsFixedHeight;
     private final Supplier<TouchEventProvider> mTouchEventProvider;
-    private final Supplier<Tab> mTab;
+    private final Supplier<@Nullable Tab> mTab;
 
     private CustomTabToolbar.HandleStrategy mHandleStrategy;
-    private GestureDetector mGestureDetector;
-    private ContentGestureListener mGestureHandler;
+    private @Nullable GestureDetector mGestureDetector;
+    private @Nullable ContentGestureListener mGestureHandler;
 
-    private TabAnimator mTabAnimator;
+    private final TabAnimator mTabAnimator;
 
     private @HeightStatus int mStatus = HeightStatus.INITIAL_HEIGHT;
 
-    private ImageView mSpinnerView;
-    private CircularProgressDrawable mSpinner;
-    private Runnable mSoftKeyboardRunnable;
+    private @Nullable ImageView mSpinnerView;
+    private @Nullable CircularProgressDrawable mSpinner;
+    private @Nullable Runnable mSoftKeyboardRunnable;
     private boolean mStopShowingSpinner;
     private boolean mRestoreAfterFindPage;
-    private boolean mContentScrollMayResizeTab;
+    private final boolean mContentScrollMayResizeTab;
+    private final boolean mIsEphemeral;
 
     // Y offset when a dragging gesture/animation starts.
     private int mMoveStartY;
@@ -131,7 +144,7 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
             Activity activity,
             BrowserServicesIntentDataProvider intentData,
             Supplier<TouchEventProvider> touchEventProvider,
-            Supplier<Tab> tab,
+            Supplier<@Nullable Tab> tab,
             OnResizedCallback onResizedCallback,
             OnActivityLayoutCallback onActivityLayoutCallback,
             ActivityLifecycleDispatcher lifecycleDispatcher,
@@ -155,6 +168,7 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
         mTabAnimator = new TabAnimator(this, animTime, this::onMoveEnd);
         lifecycleDispatcher.register(this);
         if (startMaximized) mStatus = HeightStatus.TOP;
+        mIsEphemeral = intentData.getCustomTabMode() == CustomTabProfileType.EPHEMERAL;
 
         mSpinnerFadeoutAnimatorListener =
                 new AnimatorListener() {
@@ -166,8 +180,8 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
 
                     @Override
                     public void onAnimationEnd(Animator animator) {
-                        mSpinner.stop();
-                        mSpinnerView.setVisibility(View.GONE);
+                        assumeNonNull(mSpinner).stop();
+                        assumeNonNull(mSpinnerView).setVisibility(View.GONE);
                     }
 
                     @Override
@@ -199,16 +213,21 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
 
     @Override
     public boolean onInterceptTouchEvent(MotionEvent e) {
-        assert mContentScrollMayResizeTab;
+        assert mContentScrollMayResizeTab && mGestureHandler != null && mGestureDetector != null;
         mGestureDetector.onTouchEvent(e);
         return mGestureHandler.getState() == GestureState.DRAG_TAB;
     }
 
     @Override
+    public boolean mayInterceptTouchSequenceInWebContents() {
+        return true;
+    }
+
+    @Override
     public boolean onTouchEvent(MotionEvent e) {
-        assert mContentScrollMayResizeTab;
+        assert mContentScrollMayResizeTab && mGestureHandler != null && mGestureDetector != null;
         if (mGestureHandler.getState() == GestureState.SCROLL_CONTENT) {
-            mTab.get().getContentView().onTouchEvent(e);
+            assumeNonNull(assumeNonNull(mTab.get()).getContentView()).onTouchEvent(e);
             // Do not return here even if motion events are targeted to the content view.
             // We keep feeding the gesture detector so it can monitor the state changes
             // and can switch the target to PCCT when necessary.
@@ -222,7 +241,9 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
 
         // If the user is scrolling and the event is a cancel or up action, update scroll state and
         // return. Fling should have already cleared the gesture state. The following is for
-        // the non-fling release.
+        // the non-fling release. But user gesture intended as a fling action is often recognized
+        // as non-fling release. We compute the velocity in the GestureHandler to determine which
+        // action to take.
         if (mGestureHandler.getState() != GestureState.NONE
                 && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
             mGestureHandler.doNonFlingRelease();
@@ -323,22 +344,39 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
 
     private int initialHeightInPortraitMode() {
         assert !isFullHeight() : "initialHeightInPortraitMode() is used in portrait mode only";
+        int minInitialHeight = (int) (mDisplayHeight * MINIMAL_HEIGHT_RATIO);
+
+        if (ChromeFeatureList.sPCctMinimumHeight.isEnabled() && mIsEphemeral) {
+            minInitialHeight =
+                    (int) (mDisplayHeight * ChromeFeatureList.sPCctMinimumHeightRatio.getValue());
+            float density = mActivity.getResources().getDisplayMetrics().density;
+            int minAllowedHeightPx = (int) (MINIMAL_ALLOWED_HEIGHT_DP * density);
+            minInitialHeight = Math.max(minAllowedHeightPx, minInitialHeight);
+        }
+
         return MathUtils.clamp(
-                mUnclampedInitialHeight,
-                mDisplayHeight - mStatusBarHeight,
-                (int) (mDisplayHeight * MINIMAL_HEIGHT_RATIO));
+                mUnclampedInitialHeight, mDisplayHeight - mStatusBarHeight, minInitialHeight);
     }
 
     @Override
+    @Initializer
     public void onToolbarInitialized(
-            View coordinatorView, CustomTabToolbar toolbar, @Px int toolbarCornerRadius) {
-        super.onToolbarInitialized(coordinatorView, toolbar, toolbarCornerRadius);
+            View coordinatorView,
+            CustomTabToolbar toolbar,
+            @Px int toolbarCornerRadius,
+            CustomTabToolbarButtonsCoordinator toolbarButtonsCoordinator) {
+        super.onToolbarInitialized(
+                coordinatorView, toolbar, toolbarCornerRadius, toolbarButtonsCoordinator);
 
         mHandleStrategy =
                 new PartialCustomTabHandleStrategy(
                         mActivity, this::isFullHeight, () -> mStatus, this);
         toolbar.setHandleStrategy(mHandleStrategy);
-        toolbar.setMinimizeButtonEnabled(false);
+        if (ChromeFeatureList.sCctToolbarRefactor.isEnabled()) {
+            toolbarButtonsCoordinator.setMinimizeButtonEnabled(false);
+        } else {
+            toolbar.setMinimizeButtonEnabled(false);
+        }
         CustomTabDragBar dragBar = mActivity.findViewById(R.id.drag_bar);
         dragBar.setHandleStrategy(mHandleStrategy);
         View dragHandle = mActivity.findViewById(R.id.drag_handle);
@@ -418,7 +456,7 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
 
         ImageView handle = mActivity.findViewById(R.id.drag_handle);
         if (Color.alpha(scrimColor) != 0) {
-            @ColorInt int handleColor = mActivity.getColor(R.color.drag_handlebar_color_baseline);
+            @ColorInt int handleColor = SemanticColorUtils.getDragHandleColor(mActivity);
             handle.setColorFilter(ColorUtils.overlayColor(handleColor, scrimColor));
         } else {
             handle.clearColorFilter();
@@ -534,7 +572,9 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
         boolean isMaxWidthLandscapeBottomSheet = isMaxWidthLandscapeBottomSheet();
 
         float maxWidthBottomSheetEv =
-                mActivity.getResources().getDimensionPixelSize(R.dimen.default_elevation_2);
+                mActivity
+                        .getResources()
+                        .getDimensionPixelSize(R.dimen.custom_tabs_max_width_bottom_sheet_elev);
         float regBottomSheetEv =
                 mActivity.getResources().getDimensionPixelSize(R.dimen.custom_tabs_elevation);
         float elevation = isMaxWidthLandscapeBottomSheet ? maxWidthBottomSheetEv : regBottomSheetEv;
@@ -642,6 +682,7 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
         }
     }
 
+    @EnsuresNonNullIf("mSpinnerView")
     private boolean isSpinnerVisible() {
         return mSpinnerView != null && mSpinnerView.getVisibility() == View.VISIBLE;
     }
@@ -673,13 +714,14 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
             mVersionCompat.setImeStateCallback(this::onImeStateChanged);
         }
 
-        if (AccessibilityState.isScreenReaderEnabled()) {
+        if (AccessibilityState.isComplexUserInteractionServiceEnabled()) {
             int textId =
                     mStatus == HeightStatus.TOP
                             ? R.string.accessibility_custom_tab_expanded
                             : R.string.accessibility_custom_tab_collapsed;
-            getCoordinatorLayout()
-                    .announceForAccessibility(mActivity.getResources().getString(textId));
+            String tabState = mActivity.getResources().getString(textId);
+            getCoordinatorLayout().setAccessibilityPaneTitle(tabState);
+            mActivity.getWindow().setTitle(tabState);
         }
     }
 
@@ -747,14 +789,14 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
         mSpinnerView.setAlpha(0.f);
         mSpinnerView.setVisibility(View.VISIBLE);
         mSpinnerView.animate().alpha(1.f).setDuration(SPINNER_FADEIN_DURATION_MS).setListener(null);
-        mSpinner.start();
+        assumeNonNull(mSpinner).start();
     }
 
     private void centerSpinnerVertically(ViewGroup.LayoutParams lp) {
         int toolbarHeight = mToolbarView.getHeight();
         int cctHeight = mDisplayHeight - mActivity.getWindow().getAttributes().y - toolbarHeight;
         lp.height = cctHeight;
-        mSpinnerView.setLayoutParams(lp);
+        assumeNonNull(mSpinnerView).setLayoutParams(lp);
     }
 
     private void changeVisibilityNavbarButtons(boolean show) {
@@ -903,8 +945,7 @@ public class PartialCustomTabBottomSheetStrategy extends PartialCustomTabBaseStr
 
     @Override
     protected boolean shouldDrawDividerLine() {
-        // Elevation shadows are only rendered properly on devices >= Android Q
-        return SysUtils.isLowEndDevice() || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q;
+        return SysUtils.isLowEndDevice();
     }
 
     // Restore the window upon exiting fullscreen.

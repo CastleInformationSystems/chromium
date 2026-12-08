@@ -11,6 +11,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "build/buildflag.h"
@@ -54,6 +55,13 @@ class WebAppUninstallCommandTest : public WebAppTest {
 
     file_utils_wrapper_ =
         base::MakeRefCounted<testing::StrictMock<MockFileUtilsWrapper>>();
+    // The log directory may or may not be attempted to be deleted during the
+    // test run.
+    EXPECT_CALL(*file_utils_wrapper_,
+                DeleteFileRecursively(
+                    GetWebAppsRootDirectory(profile()).AppendASCII("Logs")))
+        .Times(testing::AnyNumber())
+        .WillRepeatedly(testing::Return(true));
     fake_provider().SetFileUtils(file_utils_wrapper_);
     test::AwaitStartWebAppProviderAndSubsystems(profile());
   }
@@ -65,7 +73,7 @@ class WebAppUninstallCommandTest : public WebAppTest {
 
   WebAppProvider* provider() { return WebAppProvider::GetForTest(profile()); }
 
-  scoped_refptr<testing::StrictMock<MockFileUtilsWrapper>> file_utils_wrapper_;
+  scoped_refptr<MockFileUtilsWrapper> file_utils_wrapper_;
 };
 
 TEST_F(WebAppUninstallCommandTest, SimpleUninstallInternal) {
@@ -320,6 +328,7 @@ class WebAppUninstallCommandSourceTest
 // Verify an app can be uninstalled with non-external uninstall_sources and
 // Sync.
 TEST_P(WebAppUninstallCommandSourceTest, RunTestForUninstallSource) {
+  base::HistogramTester tester;
   auto web_app = test::CreateWebApp(GURL("https://www.example.com"),
                                     WebAppManagement::kSync);
   webapps::AppId app_id = web_app->app_id();
@@ -341,6 +350,8 @@ TEST_P(WebAppUninstallCommandSourceTest, RunTestForUninstallSource) {
   ASSERT_TRUE(result_future.Wait());
   EXPECT_EQ(webapps::UninstallResultCode::kAppRemoved, result_future.Get());
   EXPECT_EQ(provider()->registrar_unsafe().GetAppById(app_id), nullptr);
+  EXPECT_THAT(tester.GetAllSamples("Webapp.Install.UninstallEvent"),
+              base::BucketsAre(base::Bucket(GetParam().source, /*count=*/1)));
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -351,7 +362,8 @@ INSTANTIATE_TEST_SUITE_P(
         UninstallSources({webapps::WebappUninstallSource::kAppsPage}),
         UninstallSources({webapps::WebappUninstallSource::kOsSettings}),
         UninstallSources({webapps::WebappUninstallSource::kAppManagement}),
-        UninstallSources({webapps::WebappUninstallSource::kMigration}),
+        UninstallSources(
+            {webapps::WebappUninstallSource::kUninstallAndReplaceMigration}),
         UninstallSources({webapps::WebappUninstallSource::kAppList}),
         UninstallSources({webapps::WebappUninstallSource::kShelf}),
         UninstallSources({webapps::WebappUninstallSource::kSync}),

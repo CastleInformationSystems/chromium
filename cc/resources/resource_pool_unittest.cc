@@ -16,7 +16,6 @@
 #include "base/test/test_mock_time_task_runner.h"
 #include "base/time/time.h"
 #include "components/viz/client/client_resource_provider.h"
-#include "components/viz/common/resources/resource_sizes.h"
 #include "components/viz/common/resources/returned_resource.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "components/viz/test/test_context_provider.h"
@@ -55,8 +54,9 @@ class ResourcePoolTest : public testing::Test {
   };
 
   void SetBackingOnResource(const ResourcePool::InUsePoolResource& resource) {
-    auto backing = std::make_unique<ResourcePool::Backing>();
-    backing->set_shared_image(gpu::ClientSharedImage::CreateForTesting());
+    auto backing = std::make_unique<ResourcePool::Backing>(
+        resource.size(), resource.format(), resource.color_space());
+    backing->CreateSharedImageForTesting();
     backing->mailbox_sync_token.Set(
         gpu::GPU_IO, gpu::CommandBufferId::FromUnsafeValue(1), 1);
     resource.set_backing(std::move(backing));
@@ -209,7 +209,7 @@ TEST_F(ResourcePoolTest, SimpleResourceReuse) {
 
   // Different size/format should allocate new resource.
   resource = resource_pool_->AcquireResource(
-      gfx::Size(50, 50), viz::SinglePlaneFormat::kLUMINANCE_8, color_space1);
+      gfx::Size(50, 50), viz::SinglePlaneFormat::kR_8, color_space1);
   EXPECT_EQ(2u, resource_pool_->GetTotalResourceCountForTesting());
   CheckAndReturnResource(std::move(resource));
   EXPECT_EQ(2u, resource_pool_->GetTotalResourceCountForTesting());
@@ -242,9 +242,11 @@ TEST_F(ResourcePoolTest, LostResource) {
 
   std::vector<viz::ResourceId> export_ids = {resource.resource_id_for_export()};
   std::vector<viz::TransferableResource> transferable_resources;
+
+  CHECK(context_provider_);
   resource_provider_->PrepareSendToParent(
       export_ids, &transferable_resources,
-      static_cast<viz::RasterContextProvider*>(context_provider_.get()));
+      context_provider_->SharedImageInterface());
   auto returned_resources =
       viz::TransferableResource::ReturnResources(transferable_resources);
   ASSERT_EQ(1u, returned_resources.size());
@@ -277,9 +279,11 @@ TEST_F(ResourcePoolTest, BusyResourcesNotFreed) {
       resource, viz::TransferableResource::ResourceSource::kTest));
 
   std::vector<viz::TransferableResource> transfers;
+
+  CHECK(context_provider_);
   resource_provider_->PrepareSendToParent(
       {resource.resource_id_for_export()}, &transfers,
-      static_cast<viz::RasterContextProvider*>(context_provider_.get()));
+      context_provider_->SharedImageInterface());
 
   resource_pool_->ReleaseResource(std::move(resource));
   EXPECT_EQ(40000u, resource_pool_->GetTotalMemoryUsageForTesting());
@@ -325,9 +329,11 @@ TEST_F(ResourcePoolTest, UnusedResourcesEventuallyFreed) {
   EXPECT_TRUE(resource_pool_->PrepareForExport(
       resource, viz::TransferableResource::ResourceSource::kTest));
   std::vector<viz::TransferableResource> transfers;
+
+  CHECK(context_provider_);
   resource_provider_->PrepareSendToParent(
       {resource.resource_id_for_export()}, &transfers,
-      static_cast<viz::RasterContextProvider*>(context_provider_.get()));
+      context_provider_->SharedImageInterface());
 
   resource_pool_->ReleaseResource(std::move(resource));
   EXPECT_EQ(40000u, resource_pool_->GetTotalMemoryUsageForTesting());
@@ -520,61 +526,6 @@ TEST_F(ResourcePoolTest, ReuseResource) {
   CheckAndReturnResource(std::move(resource));
 }
 
-TEST_F(ResourcePoolTest, PurgedMemory) {
-  // Limits high enough to not be hit by this test.
-  size_t bytes_limit = 10 * 1024 * 1024;
-  size_t count_limit = 100;
-  resource_pool_->SetResourceUsageLimits(bytes_limit, count_limit);
-
-  gfx::Size size(100, 100);
-  viz::SharedImageFormat format = viz::SinglePlaneFormat::kRGBA_8888;
-  gfx::ColorSpace color_space = gfx::ColorSpace::CreateSRGB();
-  ResourcePool::InUsePoolResource resource =
-      resource_pool_->AcquireResource(size, format, color_space);
-  SetBackingOnResource(resource);
-  EXPECT_TRUE(resource_pool_->PrepareForExport(
-      resource, viz::TransferableResource::ResourceSource::kTest));
-
-  EXPECT_EQ(1u, resource_pool_->GetTotalResourceCountForTesting());
-  EXPECT_EQ(0u, resource_pool_->GetBusyResourceCountForTesting());
-
-  // Purging and suspending should not impact an in-use resource.
-  resource_pool_->OnMemoryPressure(
-      base::MemoryPressureListener::MEMORY_PRESSURE_LEVEL_CRITICAL);
-  EXPECT_EQ(1u, resource_pool_->GetTotalResourceCountForTesting());
-  EXPECT_EQ(0u, resource_pool_->GetBusyResourceCountForTesting());
-
-  // Export the resource to the display compositor, so it will be busy once
-  // released.
-  std::vector<viz::TransferableResource> transfers;
-  resource_provider_->PrepareSendToParent(
-      {resource.resource_id_for_export()}, &transfers,
-      static_cast<viz::RasterContextProvider*>(context_provider_.get()));
-
-  // Release the resource making it busy.
-  resource_pool_->ReleaseResource(std::move(resource));
-  EXPECT_EQ(1u, resource_pool_->GetTotalResourceCountForTesting());
-  EXPECT_EQ(1u, resource_pool_->GetBusyResourceCountForTesting());
-
-  // Purging and suspending should not impact a busy resource either.
-  resource_pool_->OnMemoryPressure(
-      base::MemoryPressureListener::MEMORY_PRESSURE_LEVEL_CRITICAL);
-  EXPECT_EQ(1u, resource_pool_->GetTotalResourceCountForTesting());
-  EXPECT_EQ(1u, resource_pool_->GetBusyResourceCountForTesting());
-
-  // The resource moves from busy to available.
-  resource_provider_->ReceiveReturnsFromParent(
-      viz::TransferableResource::ReturnResources(transfers));
-  EXPECT_EQ(1u, resource_pool_->GetTotalResourceCountForTesting());
-  EXPECT_EQ(0u, resource_pool_->GetBusyResourceCountForTesting());
-
-  // Purging and suspending should drop unused resources.
-  resource_pool_->OnMemoryPressure(
-      base::MemoryPressureListener::MEMORY_PRESSURE_LEVEL_CRITICAL);
-  EXPECT_EQ(0u, resource_pool_->GetTotalResourceCountForTesting());
-  EXPECT_EQ(0u, resource_pool_->GetBusyResourceCountForTesting());
-}
-
 TEST_F(ResourcePoolTest, InvalidateResources) {
   // Limits high enough to not be hit by this test.
   size_t bytes_limit = 10 * 1024 * 1024;
@@ -616,9 +567,11 @@ TEST_F(ResourcePoolTest, InvalidateResources) {
   // Export the first resource to the display compositor, so it will be busy
   // once released.
   std::vector<viz::TransferableResource> transfers;
+
+  CHECK(context_provider_);
   resource_provider_->PrepareSendToParent(
       {busy_resource.resource_id_for_export()}, &transfers,
-      static_cast<viz::RasterContextProvider*>(context_provider_.get()));
+      context_provider_->SharedImageInterface());
 
   // Release the resource making it busy.
   resource_pool_->ReleaseResource(std::move(busy_resource));
@@ -685,23 +638,16 @@ TEST_F(ResourcePoolTest, MetadataSentToDisplayCompositor) {
   size_t count_limit = 100;
   resource_pool_->SetResourceUsageLimits(bytes_limit, count_limit);
 
-  // These values are all non-default values so we can tell they are propagated.
-  gpu::SharedImageMetadata metadata;
-  metadata.size = gfx::Size(100, 101);
-  metadata.format = viz::SinglePlaneFormat::kRGBA_4444;
-  EXPECT_NE(gfx::BufferFormat::RGBA_8888,
-            viz::SinglePlaneSharedImageFormatToBufferFormat(metadata.format));
-  metadata.color_space = gfx::ColorSpace::CreateSRGB();
   gpu::SyncToken sync_token(gpu::CommandBufferNamespace::GPU_IO,
                             gpu::CommandBufferId::FromUnsafeValue(0x123), 7);
-  metadata.usage = gpu::SharedImageUsage::SHARED_IMAGE_USAGE_SCANOUT;
 
+  // These values are all non-default values so we can tell they are propagated.
   ResourcePool::InUsePoolResource resource = resource_pool_->AcquireResource(
-      metadata.size, metadata.format, metadata.color_space);
+      gfx::Size(100, 101), viz::SinglePlaneFormat::kRGBA_4444,
+      gfx::ColorSpace::CreateSRGB());
   SetBackingOnResource(resource);
 
-  resource.backing()->set_shared_image(gpu::ClientSharedImage::CreateForTesting(
-      metadata, GL_TEXTURE_RECTANGLE_ARB));
+  resource.backing()->CreateSharedImageForTesting(GL_TEXTURE_RECTANGLE_ARB);
 
   // More non-default values.
   resource.backing()->mailbox_sync_token = sync_token;
@@ -711,9 +657,11 @@ TEST_F(ResourcePoolTest, MetadataSentToDisplayCompositor) {
       resource, viz::TransferableResource::ResourceSource::kTest));
 
   std::vector<viz::TransferableResource> transfer;
+
+  CHECK(context_provider_);
   resource_provider_->PrepareSendToParent(
       {resource.resource_id_for_export()}, &transfer,
-      static_cast<viz::RasterContextProvider*>(context_provider_.get()));
+      context_provider_->SharedImageInterface());
 
   // The verified_flush flag will be set by the ResourceProvider when it exports
   // the resource.
@@ -726,12 +674,13 @@ TEST_F(ResourcePoolTest, MetadataSentToDisplayCompositor) {
   EXPECT_EQ(transfer[0].sync_token(), sync_token);
   EXPECT_EQ(transfer[0].texture_target(),
             resource.backing()->shared_image()->GetTextureTarget());
-  EXPECT_EQ(transfer[0].size, metadata.size);
-  EXPECT_EQ(transfer[0].format, metadata.format);
+  EXPECT_EQ(transfer[0].GetSize(), resource.backing()->shared_image()->size());
+  EXPECT_EQ(transfer[0].GetFormat(),
+            resource.backing()->shared_image()->format());
   EXPECT_EQ(
       transfer[0].synchronization_type,
       viz::TransferableResource::SynchronizationType::kGpuCommandsCompleted);
-  EXPECT_TRUE(transfer[0].is_overlay_candidate);
+  EXPECT_TRUE(transfer[0].GetIsOverlayCandidate());
 
   resource_pool_->ReleaseResource(std::move(resource));
 }
@@ -745,15 +694,14 @@ TEST_F(ResourcePoolTest, InvalidResource) {
   // These values are all non-default values so we can tell they are propagated.
   gfx::Size size(100, 101);
   viz::SharedImageFormat format = viz::SinglePlaneFormat::kRGBA_4444;
-  EXPECT_NE(gfx::BufferFormat::RGBA_8888,
-            viz::SinglePlaneSharedImageFormatToBufferFormat(format));
   gfx::ColorSpace color_space = gfx::ColorSpace::CreateSRGB();
 
   ResourcePool::InUsePoolResource resource =
       resource_pool_->AcquireResource(size, format, color_space);
 
   // Keep a zero mailbox
-  auto backing = std::make_unique<ResourcePool::Backing>();
+  auto backing = std::make_unique<ResourcePool::Backing>(
+      resource.size(), resource.format(), resource.color_space());
   backing->wait_on_fence_required = true;
   resource.set_backing(std::move(backing));
 

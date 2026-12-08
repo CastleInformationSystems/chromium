@@ -2,29 +2,25 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/gpu/windows/mf_video_processor_accelerator.h"
 
 #include <d3d11.h>
 #include <mfapi.h>
 
+#include "base/compiler_specific.h"
+#include "base/functional/callback_helpers.h"
 #include "base/test/task_environment.h"
 #include "base/win/scoped_handle.h"
 #include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "gpu/command_buffer/client/test_shared_image_interface.h"
-#include "gpu/ipc/common/gpu_memory_buffer_impl_dxgi.h"
 #include "media/base/bitstream_buffer.h"
 #include "media/base/media_util.h"
 #include "media/base/win/mf_helpers.h"
 #include "media/base/win/mf_initializer.h"
 #include "media/gpu/windows/media_foundation_video_encode_accelerator_win.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/gfx/gpu_memory_buffer.h"
+#include "ui/gfx/gpu_memory_buffer_handle.h"
 
 namespace media {
 
@@ -117,10 +113,8 @@ class MFVideoProcessorAcceleratorTest : public ::testing::Test {
       return nullptr;
     }
 
-    gfx::GpuMemoryBufferHandle gmb_handle;
-    gmb_handle.type = gfx::DXGI_SHARED_HANDLE;
-    gmb_handle.set_dxgi_handle(
-        gfx::DXGIHandle(base::win::ScopedHandle(shared_handle)));
+    gfx::GpuMemoryBufferHandle gmb_handle{
+        gfx::DXGIHandle(base::win::ScopedHandle(shared_handle))};
     const auto si_usage = gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY |
                           gpu::SHARED_IMAGE_USAGE_DISPLAY_READ;
 
@@ -171,8 +165,8 @@ class MFVideoProcessorAcceleratorTest : public ::testing::Test {
   template <typename F>
   void ValidateResult(IMFMediaBuffer* buffer, UINT size, F validation_func) {
     MediaBufferScopedPointer scoped_buffer(buffer);
-    ASSERT_EQ(scoped_buffer.current_length(), size);
-    validation_func(scoped_buffer.get());
+    ASSERT_EQ(scoped_buffer.as_span().size(), size);
+    validation_func(scoped_buffer.as_span().data());
   }
 
   scoped_refptr<DXGIDeviceManager> dxgi_device_man_;
@@ -244,7 +238,7 @@ TEST_F(MFVideoProcessorAcceleratorTest, RGBToNV12) {
       dxgi_buffer->GetResource(IID_PPV_ARGS(&output_texture)));
   ValidateResult(output_texture.Get(), kWidth, kHeight, [](BYTE* image) {
     EXPECT_NEAR(image[0], kLumaGreen, 1);
-    EXPECT_NEAR(image[2], kLumaMagenta, 1);
+    EXPECT_NEAR(UNSAFE_TODO(image[2]), kLumaMagenta, 1);
   });
 }
 
@@ -294,11 +288,11 @@ TEST_F(MFVideoProcessorAcceleratorTest, RGBResize) {
   ValidateResult(output_texture.Get(), kWidth / 2, kHeight / 2,
                  [](BYTE* image) {
                    EXPECT_EQ(image[0], 0);
-                   EXPECT_EQ(image[1], 255);
-                   EXPECT_EQ(image[2], 0);
-                   EXPECT_EQ(image[4], 255);
-                   EXPECT_EQ(image[5], 0);
-                   EXPECT_EQ(image[6], 255);
+                   EXPECT_EQ(UNSAFE_TODO(image[1]), 255);
+                   EXPECT_EQ(UNSAFE_TODO(image[2]), 0);
+                   EXPECT_EQ(UNSAFE_TODO(image[4]), 255);
+                   EXPECT_EQ(UNSAFE_TODO(image[5]), 0);
+                   EXPECT_EQ(UNSAFE_TODO(image[6]), 255);
                  });
 }
 
@@ -359,7 +353,7 @@ TEST_F(MFVideoProcessorAcceleratorTest, RGBToNV12Resize) {
                    // RGBToNV12 -- have a low tolerance and will catch if the
                    // wrong nominal range is used.
                    EXPECT_NEAR(image[0], kLumaGreen, 16);
-                   EXPECT_NE(image[1], kLumaGreen);
+                   EXPECT_NE(UNSAFE_TODO(image[1]), kLumaGreen);
                  });
 }
 
@@ -428,7 +422,7 @@ TEST_F(MFVideoProcessorAcceleratorTest, RGBToNV12SizeChange) {
   ValidateResult(output_texture.Get(), kWidth, kHeight, [](BYTE* image) {
     // This test is affected by the same tolerance issues as RGBToNV12Resize.
     EXPECT_NEAR(image[0], kLumaGreen, 16);
-    EXPECT_NEAR(image[1], kLumaMagenta, 16);
+    EXPECT_NEAR(UNSAFE_TODO(image[1]), kLumaMagenta, 16);
   });
 }
 
@@ -477,7 +471,7 @@ TEST_F(MFVideoProcessorAcceleratorTest, VideoPixelFormatChange) {
       dxgi_buffer->GetResource(IID_PPV_ARGS(&output_texture)));
   ValidateResult(output_texture.Get(), kWidth, kHeight, [](BYTE* image) {
     EXPECT_NEAR(image[0], kLumaGreen, 1);
-    EXPECT_NEAR(image[2], kLumaMagenta, 1);
+    EXPECT_NEAR(UNSAFE_TODO(image[2]), kLumaMagenta, 1);
   });
 
   std::vector<BYTE> imageYuy2 = CreateYUY2Checkerboard(kWidth, kHeight);
@@ -501,7 +495,7 @@ TEST_F(MFVideoProcessorAcceleratorTest, VideoPixelFormatChange) {
       dxgi_buffer1->GetResource(IID_PPV_ARGS(&output_texture1)));
   ValidateResult(output_texture1.Get(), kWidth, kHeight, [](BYTE* image) {
     EXPECT_NEAR(image[0], kLumaGreen, 10);
-    EXPECT_NEAR(image[2], kLumaMagenta, 10);
+    EXPECT_NEAR(UNSAFE_TODO(image[2]), kLumaMagenta, 10);
   });
 }
 
@@ -527,8 +521,7 @@ TEST_F(MFVideoProcessorAcceleratorTest, RGBToNV12CPU) {
   auto timestamp = base::Milliseconds(0);
   auto frame = VideoFrame::WrapExternalData(
       VideoPixelFormat::PIXEL_FORMAT_XRGB, {kWidth, kHeight},
-      gfx::Rect(0, 0, kWidth, kHeight), {kWidth, kHeight}, image.data(),
-      image.size(), timestamp);
+      gfx::Rect(0, 0, kWidth, kHeight), {kWidth, kHeight}, image, timestamp);
 
   Microsoft::WRL::ComPtr<IMFSample> sample;
   ASSERT_HRESULT_SUCCEEDED(video_processor->Convert(frame, &sample));
@@ -537,8 +530,78 @@ TEST_F(MFVideoProcessorAcceleratorTest, RGBToNV12CPU) {
   ASSERT_HRESULT_SUCCEEDED(sample->GetBufferByIndex(0, &media_buffer));
   ValidateResult(media_buffer.Get(), kWidth * kHeight * 3 / 2, [](BYTE* image) {
     EXPECT_NEAR(image[0], kLumaGreen, 1);
-    EXPECT_NEAR(image[2], kLumaMagenta, 1);
+    EXPECT_NEAR(UNSAFE_TODO(image[2]), kLumaMagenta, 1);
   });
+}
+
+TEST_F(MFVideoProcessorAcceleratorTest, UpdateOutputSize) {
+  CheckForVideoDevice();
+
+  const UINT kWidth = 128;
+  const UINT kHeight = 128;
+  const UINT kUpdatedWidth = 256;
+  const UINT kUpdatedHeight = 256;
+
+  std::unique_ptr<MediaFoundationVideoProcessorAccelerator> video_processor;
+  video_processor = std::make_unique<MediaFoundationVideoProcessorAccelerator>(
+      gpu::GpuPreferences(), gpu::GpuDriverBugWorkarounds());
+  MediaFoundationVideoProcessorAccelerator::Config config;
+  config.input_format = VideoPixelFormat::PIXEL_FORMAT_XRGB;
+  config.input_visible_size = {kWidth, kHeight};
+  config.input_color_space = gfx::ColorSpace::CreateREC709();
+  config.output_format = VideoPixelFormat::PIXEL_FORMAT_NV12;
+  config.output_visible_size = {kWidth, kHeight};
+  config.output_color_space = gfx::ColorSpace::CreateREC709();
+  ASSERT_TRUE(video_processor->Initialize(config, dxgi_device_man_,
+                                          std::make_unique<NullMediaLog>()));
+
+  std::vector<BYTE> image =
+      CreateRGBCheckerboard(kWidth, kHeight, kGreen, kMagenta);
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+  ASSERT_HRESULT_SUCCEEDED(CreateTexture(
+      kWidth, kHeight, 4, DXGI_FORMAT_B8G8R8A8_UNORM, image.data(), &texture));
+
+  // Flush graphics pipeline so initial texture data is available when
+  // texture is accessed through shared handle.
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3d11_context;
+  d3d11_device_->GetImmediateContext(&d3d11_context);
+  d3d11_context->Flush();
+
+  auto frame = TextureToMappableVideoFrame(texture.Get(), kWidth, kHeight);
+
+  Microsoft::WRL::ComPtr<IMFSample> sample;
+  ASSERT_HRESULT_SUCCEEDED(video_processor->Convert(frame, &sample));
+
+  Microsoft::WRL::ComPtr<IMFMediaBuffer> media_buffer;
+  ASSERT_HRESULT_SUCCEEDED(sample->GetBufferByIndex(0, &media_buffer));
+  Microsoft::WRL::ComPtr<IMFDXGIBuffer> dxgi_buffer;
+  ASSERT_HRESULT_SUCCEEDED(media_buffer.As(&dxgi_buffer));
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> output_texture;
+  ASSERT_HRESULT_SUCCEEDED(
+      dxgi_buffer->GetResource(IID_PPV_ARGS(&output_texture)));
+  ValidateResult(output_texture.Get(), kWidth, kHeight, [](BYTE* image) {
+    EXPECT_NEAR(image[0], kLumaGreen, 1);
+    EXPECT_NEAR(UNSAFE_TODO(image[2]), kLumaMagenta, 1);
+  });
+
+  ASSERT_HRESULT_SUCCEEDED(
+      video_processor->UpdateOutputSize({kUpdatedWidth, kUpdatedHeight}));
+
+  Microsoft::WRL::ComPtr<IMFSample> sample1;
+  ASSERT_HRESULT_SUCCEEDED(video_processor->Convert(frame, &sample1));
+
+  Microsoft::WRL::ComPtr<IMFMediaBuffer> media_buffer1;
+  ASSERT_HRESULT_SUCCEEDED(sample1->GetBufferByIndex(0, &media_buffer1));
+  Microsoft::WRL::ComPtr<IMFDXGIBuffer> dxgi_buffer1;
+  ASSERT_HRESULT_SUCCEEDED(media_buffer1.As(&dxgi_buffer1));
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> output_texture1;
+  ASSERT_HRESULT_SUCCEEDED(
+      dxgi_buffer1->GetResource(IID_PPV_ARGS(&output_texture1)));
+  ValidateResult(output_texture1.Get(), kUpdatedWidth, kUpdatedHeight,
+                 [](BYTE* image) {
+                   EXPECT_NEAR(image[0], kLumaGreen, 1);
+                   EXPECT_NEAR(UNSAFE_TODO(image[5]), kLumaMagenta, 1);
+                 });
 }
 
 class MockEncoderClient : public VideoEncodeAccelerator::Client {

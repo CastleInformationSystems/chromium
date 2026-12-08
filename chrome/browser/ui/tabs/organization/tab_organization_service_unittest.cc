@@ -6,12 +6,15 @@
 
 #include <memory>
 
+#include "base/strings/string_number_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/organization/tab_organization_observer.h"
 #include "chrome/browser/ui/tabs/organization/tab_organization_session.h"
 #include "chrome/browser/ui/tabs/organization/tab_organization_utils.h"
+#include "chrome/browser/ui/tabs/saved_tab_groups/tab_group_sync_service_initialized_observer.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/ui_features.h"
@@ -27,6 +30,10 @@
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/ui_base_features.h"
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+#include "chrome/browser/enterprise/util/managed_browser_utils.h"
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 namespace {
 
@@ -76,6 +83,13 @@ class TabOrganizationServiceTest : public BrowserWithTestWindowTest {
     return browser->tab_strip_model()->GetTabAtIndex(index);
   }
 
+  void WaitForTabGroupSyncServiceInitialized() {
+    auto observer =
+        std::make_unique<tab_groups::TabGroupSyncServiceInitializedObserver>(
+            tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile()));
+    observer->Wait();
+  }
+
   TestingProfile* profile() { return profile_.get(); }
   TabOrganizationService* service() { return service_.get(); }
 
@@ -93,6 +107,10 @@ class TabOrganizationServiceTest : public BrowserWithTestWindowTest {
     signin::SetPrimaryAccount(identity_manager, "test@example.com",
                               signin::ConsentLevel::kSignin);
 #endif  // !BUILDFLAG(IS_CHROMEOS)
+
+    // Wait for the TabGroupSyncService to properly initialize before making any
+    // changes to tab groups.
+    WaitForTabGroupSyncServiceInitialized();
   }
   void TearDown() override {
     for (auto& browser : browsers_) {
@@ -144,24 +162,22 @@ TEST_F(TabOrganizationServiceTest, DoesntAddSessionOnTriggerIfExists) {
   Browser* browser = AddBrowser();
   AddValidTabToBrowser(browser, 0);
   service()->OnTriggerOccured(browser);
-  service()->CreateSessionForBrowser(browser, TabOrganizationEntryPoint::kNone);
-  EXPECT_TRUE(base::Contains(service()->browser_session_map(), browser));
+  service()->CreateSessionForBrowser(browser);
+  EXPECT_TRUE(service()->browser_session_map().contains(browser));
   const TabOrganizationSession* session =
       service()->GetSessionForBrowser(browser);
   EXPECT_NE(session, nullptr);
 
   service()->OnTriggerOccured(browser);
-  EXPECT_TRUE(base::Contains(service()->browser_session_map(), browser));
+  EXPECT_TRUE(service()->browser_session_map().contains(browser));
   EXPECT_EQ(session, service()->GetSessionForBrowser(browser));
 }
 
 TEST_F(TabOrganizationServiceTest, EachBrowserHasADistinctSession) {
   Browser* browser1 = AddBrowser();
   Browser* browser2 = AddBrowser();
-  service()->CreateSessionForBrowser(browser1,
-                                     TabOrganizationEntryPoint::kNone);
-  service()->CreateSessionForBrowser(browser2,
-                                     TabOrganizationEntryPoint::kNone);
+  service()->CreateSessionForBrowser(browser1);
+  service()->CreateSessionForBrowser(browser2);
   EXPECT_NE(service()->GetSessionForBrowser(browser1),
             service()->GetSessionForBrowser(browser2));
 }
@@ -184,8 +200,7 @@ TEST_F(TabOrganizationServiceTest, SessionFromBrowserPopulatesRequest) {
     AddValidTabToBrowser(browser1, 0);
   }
   std::unique_ptr<TabOrganizationSession> session =
-      TabOrganizationSession::CreateSessionForBrowser(
-          browser1, TabOrganizationEntryPoint::kNone);
+      TabOrganizationSession::CreateSessionForBrowser(browser1);
   EXPECT_EQ(session->request()->tab_datas().size(), 4u);
 
   session->StartRequest();
@@ -214,8 +229,7 @@ TEST_F(TabOrganizationServiceTest,
       ->NavigateAndCommit(GURL(kInvalidURL));
 
   std::unique_ptr<TabOrganizationSession> session =
-      TabOrganizationSession::CreateSessionForBrowser(
-          browser1, TabOrganizationEntryPoint::kNone);
+      TabOrganizationSession::CreateSessionForBrowser(browser1);
   EXPECT_EQ(static_cast<int>(session->request()->tab_datas().size()),
             valid_tab_count);
 
@@ -240,13 +254,9 @@ TEST_F(TabOrganizationServiceTest,
   }
 
   TabOrganizationSession::ID session_id_1 =
-      service()
-          ->CreateSessionForBrowser(browser1, TabOrganizationEntryPoint::kNone)
-          ->session_id();
+      service()->CreateSessionForBrowser(browser1)->session_id();
   TabOrganizationSession::ID session_id_2 =
-      service()
-          ->ResetSessionForBrowser(browser1, TabOrganizationEntryPoint::kNone)
-          ->session_id();
+      service()->ResetSessionForBrowser(browser1)->session_id();
   EXPECT_NE(session_id_1, session_id_2);
 }
 
@@ -256,13 +266,13 @@ TEST_F(TabOrganizationServiceTest, SecondRequestAfterCompletionDoesntCrash) {
     AddValidTabToBrowser(browser1, 0);
   }
 
-  service()->StartRequest(browser1, TabOrganizationEntryPoint::kNone);
+  service()->StartRequest(browser1);
   auto* const session = service()->GetSessionForBrowser(browser1);
   ASSERT_EQ(session->tab_organizations().size(), 1u);
   session->GetNextTabOrganization()->Accept();
   ASSERT_TRUE(session->IsComplete());
 
-  service()->StartRequest(browser1, TabOrganizationEntryPoint::kNone);
+  service()->StartRequest(browser1);
 }
 
 TEST_F(TabOrganizationServiceTest, SecondRequestAfterStartingDoesntCrash) {
@@ -271,12 +281,12 @@ TEST_F(TabOrganizationServiceTest, SecondRequestAfterStartingDoesntCrash) {
     AddValidTabToBrowser(browser1, 0);
   }
 
-  service()->StartRequest(browser1, TabOrganizationEntryPoint::kNone);
+  service()->StartRequest(browser1);
   auto* const session = service()->GetSessionForBrowser(browser1);
   ASSERT_EQ(session->tab_organizations().size(), 1u);
   ASSERT_FALSE(session->IsComplete());
 
-  service()->StartRequest(browser1, TabOrganizationEntryPoint::kNone);
+  service()->StartRequest(browser1);
 }
 
 // Session Creation Tests
@@ -289,14 +299,17 @@ TEST_F(TabOrganizationServiceTest, CreateSessionForBrowserOnTab) {
   }
 
   std::unique_ptr<TabOrganizationSession> session =
-      TabOrganizationSession::CreateSessionForBrowser(
-          browser1, TabOrganizationEntryPoint::kNone, base_tab);
+      TabOrganizationSession::CreateSessionForBrowser(browser1, base_tab);
   EXPECT_NE(session->request()->base_tab_id(), std::nullopt);
 }
 
 // The signin flow is not used on ChromeOS.
 #if !BUILDFLAG(IS_CHROMEOS)
 TEST_F(TabOrganizationServiceTest, CanStartRequest) {
+  auto enable_disclaimer_on_primary_account_change_resetter =
+      enterprise_util::DisableAutomaticManagementDisclaimerUntilReset(
+          profile());
+  // Not signed in
   // Not signed in
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(profile());
@@ -318,13 +331,11 @@ TEST_F(TabOrganizationServiceTest, TabStripAddRemoveDestroysSession) {
     AddValidTabToBrowser(browser1, 0);
   }
 
-  service()->CreateSessionForBrowser(browser1,
-                                     TabOrganizationEntryPoint::kNone);
+  service()->CreateSessionForBrowser(browser1);
   tabs::TabInterface* tab = AddValidTabToBrowser(browser1, 0);
   EXPECT_EQ(service()->GetSessionForBrowser(browser1), nullptr);
 
-  service()->CreateSessionForBrowser(browser1,
-                                     TabOrganizationEntryPoint::kNone);
+  service()->CreateSessionForBrowser(browser1);
   browser1->tab_strip_model()->CloseWebContentsAt(
       browser1->tab_strip_model()->GetIndexOfTab(tab),
       TabCloseTypes::CLOSE_NONE);
@@ -337,8 +348,7 @@ TEST_F(TabOrganizationServiceTest, TabGroupAddDestroysSession) {
     AddValidTabToBrowser(browser1, 0);
   }
 
-  service()->CreateSessionForBrowser(browser1,
-                                     TabOrganizationEntryPoint::kNone);
+  service()->CreateSessionForBrowser(browser1);
 
   browser1->tab_strip_model()->AddToNewGroup({1});
 

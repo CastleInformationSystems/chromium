@@ -52,14 +52,14 @@ ValueWrapperSyntheticModuleScript::CreateCSSWrapperSyntheticModuleScript(
   style_sheet->SetIsForCSSModuleScript();
   if (try_catch.HasCaught()) {
     return ValueWrapperSyntheticModuleScript::CreateWithError(
-        v8::Local<v8::Value>(), settings_object, params.SourceURL(), KURL(),
+        v8::Local<v8::Value>(), settings_object, params.SourceURL(), NullUrl(),
         ScriptFetchOptions(), try_catch.Exception());
   }
   style_sheet->replaceSync(params.GetSourceText().ToString(),
                            PassThroughException(isolate));
   if (try_catch.HasCaught()) {
     return ValueWrapperSyntheticModuleScript::CreateWithError(
-        v8::Local<v8::Value>(), settings_object, params.SourceURL(), KURL(),
+        v8::Local<v8::Value>(), settings_object, params.SourceURL(), NullUrl(),
         ScriptFetchOptions(), try_catch.Exception());
   }
 
@@ -67,7 +67,7 @@ ValueWrapperSyntheticModuleScript::CreateCSSWrapperSyntheticModuleScript(
       ToV8Traits<CSSStyleSheet>::ToV8(script_state, style_sheet);
 
   return ValueWrapperSyntheticModuleScript::CreateWithDefaultExport(
-      v8_value_stylesheet, settings_object, params.SourceURL(), KURL(),
+      v8_value_stylesheet, settings_object, params.SourceURL(), NullUrl(),
       ScriptFetchOptions());
 }
 
@@ -93,16 +93,33 @@ ValueWrapperSyntheticModuleScript::CreateJSONWrapperSyntheticModuleScript(
   // and return script."
   // [spec text]
   ScriptState::Scope scope(script_state);
-  v8::TryCatch try_catch(script_state->GetIsolate());
+  v8::Isolate* isolate = script_state->GetIsolate();
+  v8::TryCatch try_catch(isolate);
+
+  // |resource_is_shared_cross_origin| is always true and |resource_is_opaque|
+  // is always false because CORS is enforced to module scripts.
+  const TextPosition start_position = TextPosition::MinimumPosition();
+  v8::ScriptOrigin origin(
+      V8String(isolate, params.SourceURL()),
+      start_position.line_.ZeroBasedInt(),    // line_offset
+      start_position.column_.ZeroBasedInt(),  // column_offset
+      true,                                   // resource_is_shared_cross_origin
+      -1,                                     // script_id
+      V8String(isolate, params.SourceMapURL()),  // source_map_url
+      false,                                     // resource_is_opaque
+      false,                                     // is_wasm
+      true                                       // is_module
+  );
+
   v8::Local<v8::Value> parsed_json =
-      FromJSONString(script_state, params.GetSourceText().ToString());
+      FromJSONString(script_state, params.GetSourceText().ToString(), origin);
   if (try_catch.HasCaught()) {
     return ValueWrapperSyntheticModuleScript::CreateWithError(
-        parsed_json, settings_object, params.SourceURL(), KURL(),
+        parsed_json, settings_object, params.SourceURL(), NullUrl(),
         ScriptFetchOptions(), try_catch.Exception());
   } else {
     return ValueWrapperSyntheticModuleScript::CreateWithDefaultExport(
-        parsed_json, settings_object, params.SourceURL(), KURL(),
+        parsed_json, settings_object, params.SourceURL(), NullUrl(),
         ScriptFetchOptions());
   }
 }
@@ -180,7 +197,7 @@ ValueWrapperSyntheticModuleScript::ValueWrapperSyntheticModuleScript(
 v8::MaybeLocal<v8::Value> ValueWrapperSyntheticModuleScript::EvaluationSteps(
     v8::Local<v8::Context> context,
     v8::Local<v8::Module> module) {
-  v8::Isolate* isolate = context->GetIsolate();
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
   ScriptState* script_state = ScriptState::From(isolate, context);
   Modulator* modulator = Modulator::From(script_state);
   ModuleRecordResolver* module_record_resolver =
@@ -189,9 +206,7 @@ v8::MaybeLocal<v8::Value> ValueWrapperSyntheticModuleScript::EvaluationSteps(
       value_wrapper_synthetic_module_script =
           static_cast<const ValueWrapperSyntheticModuleScript*>(
               module_record_resolver->GetModuleScriptFromModuleRecord(module));
-  v8::MicrotasksScope microtasks_scope(
-      isolate, context->GetMicrotaskQueue(),
-      v8::MicrotasksScope::kDoNotRunMicrotasks);
+  V8DoNotRunMicrotasksScope microtasks_scope(script_state);
   v8::TryCatch try_catch(isolate);
   v8::Maybe<bool> result = module->SetSyntheticModuleExport(
       isolate, V8String(isolate, "default"),

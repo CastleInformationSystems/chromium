@@ -15,6 +15,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
+#include "base/strings/string_view_util.h"
 #include "base/test/mock_callback.h"
 #include "base/test/task_environment.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -240,6 +241,18 @@ TEST_F(PluginResponseWriterTest, StartWithJavaScriptDisabled) {
   std::string response = GenerateResponse(stream);
 
   EXPECT_THAT(response, HasSubstr("javascript=\"block\""));
+}
+
+TEST_F(PluginResponseWriterTest, EscapesOriginalUrl) {
+  PdfStreamDelegate::StreamInfo stream;
+  stream.stream_url = GURL("chrome-extension://id/stream-url");
+  stream.original_url = GURL("http://example.com/foo&quot;bar.pdf");
+  std::string response = GenerateResponse(stream);
+
+  EXPECT_THAT(response, HasSubstr("src=\"chrome-extension://id/stream-url\""));
+  EXPECT_THAT(
+      response,
+      HasSubstr("original-url=\"http://example.com/foo&amp;quot;bar.pdf\""));
 }
 
 }  // namespace pdf

@@ -24,7 +24,6 @@ android_library("java") {
     "java/src/org/chromium/components/browser_ui/modaldialog/ModalDialogFeatureMap.java",
     "java/src/org/chromium/components/browser_ui/modaldialog/ModalDialogView.java",
     "java/src/org/chromium/components/browser_ui/modaldialog/ModalDialogViewBinder.java",
-    "java/src/org/chromium/components/browser_ui/modaldialog/ModalDialogViewUtils.java",
     "java/src/org/chromium/components/browser_ui/modaldialog/TabModalPresenter.java",
   ]
 
@@ -59,6 +58,8 @@ generate_jni("modaldialog_jni_headers") {
 android_resources("java_resources") {
   sources = [
     "java/res/layout/modal_dialog_container.xml",
+    "java/res/layout/modal_dialog_menu_item_view.xml",
+    "java/res/layout/modal_dialog_paragraph_view.xml",
     "java/res/layout/modal_dialog_title.xml",
     "java/res/layout/modal_dialog_view.xml",
     "java/res/values-large/themes.xml",
@@ -73,6 +74,7 @@ android_resources("java_resources") {
   deps = [
     "//components/browser_ui/styles/android:java_resources",
     "//components/browser_ui/widget/android:java_resources",
+    "//third_party/android_deps:material_design_java",
     "//ui/android:ui_java_resources",
   ]
 }
@@ -86,11 +88,12 @@ android_library("test_support_java") {
     ":java",
     ":java_test_resources",
     "//base:tasks_java",
+    "//base/test:public_transit_java",
     "//content/public/test/android:content_java_test_support",
     "//third_party/android_deps:espresso_java",
     "//third_party/androidx:androidx_annotation_annotation_java",
     "//third_party/hamcrest:hamcrest_java",
-    "//third_party/junit:junit",
+    "//third_party/junit",
     "//ui/android:ui_java_test_support",
     "//ui/android:ui_no_recycler_view_java",
   ]
@@ -119,13 +122,14 @@ android_library("unit_device_javatests") {
     "//components/browser_ui/widget/android:java",
     "//content/public/test/android:content_java_test_support",
     "//third_party/android_deps:espresso_java",
+    "//third_party/android_deps:org_mockito_mockito_core_java",
     "//third_party/androidx:androidx_activity_activity_java",
     "//third_party/androidx:androidx_annotation_annotation_java",
     "//third_party/androidx:androidx_core_core_java",
     "//third_party/androidx:androidx_swiperefreshlayout_swiperefreshlayout_java",
     "//third_party/androidx:androidx_test_runner_java",
     "//third_party/hamcrest:hamcrest_java",
-    "//third_party/junit:junit",
+    "//third_party/junit",
     "//ui/android:ui_java",
     "//ui/android:ui_java_test_support",
   ]
@@ -147,7 +151,8 @@ robolectric_library("junit") {
     "//base:supplier_java",
     "//third_party/android_deps:org_mockito_mockito_core_java",
     "//third_party/androidx:androidx_core_core_java",
-    "//third_party/junit:junit",
+    "//third_party/junit",
+    "//ui/android:ui_java_test_support",
     "//ui/android:ui_no_recycler_view_java",
   ]
 }

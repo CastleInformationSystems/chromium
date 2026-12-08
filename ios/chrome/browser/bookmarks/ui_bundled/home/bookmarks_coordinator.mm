@@ -4,47 +4,51 @@
 
 #import "ios/chrome/browser/bookmarks/ui_bundled/home/bookmarks_coordinator.h"
 
-#import <MaterialComponents/MaterialSnackbar.h>
 #import <stdint.h>
 
 #import "base/apple/foundation_util.h"
 #import "base/check_op.h"
+#import "base/functional/callback_helpers.h"
 #import "base/metrics/user_metrics.h"
 #import "base/metrics/user_metrics_action.h"
+#import "base/not_fatal_until.h"
 #import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/time/time.h"
 #import "components/bookmarks/browser/bookmark_model.h"
 #import "components/bookmarks/browser/bookmark_utils.h"
+#import "components/send_tab_to_self/features.h"
 #import "components/signin/public/identity_manager/account_info.h"
 #import "components/sync/service/sync_service.h"
 #import "components/sync/service/sync_service_utils.h"
+#import "ios/chrome/browser/authentication/signin/non_modal_promo/coordinator/non_modal_signin_promo_types.h"
+#import "ios/chrome/browser/bookmarks/editor/coordinator/bookmarks_editor_coordinator.h"
+#import "ios/chrome/browser/bookmarks/editor/coordinator/bookmarks_editor_coordinator_delegate.h"
+#import "ios/chrome/browser/bookmarks/folder_chooser/coordinator/bookmarks_folder_chooser_coordinator.h"
+#import "ios/chrome/browser/bookmarks/folder_chooser/coordinator/bookmarks_folder_chooser_coordinator_delegate.h"
 #import "ios/chrome/browser/bookmarks/model/bookmark_model_factory.h"
 #import "ios/chrome/browser/bookmarks/model/bookmarks_utils.h"
 #import "ios/chrome/browser/bookmarks/ui_bundled/bookmark_mediator.h"
 #import "ios/chrome/browser/bookmarks/ui_bundled/bookmark_navigation_controller.h"
 #import "ios/chrome/browser/bookmarks/ui_bundled/bookmark_path_cache.h"
 #import "ios/chrome/browser/bookmarks/ui_bundled/bookmark_utils_ios.h"
-#import "ios/chrome/browser/bookmarks/ui_bundled/editor/bookmarks_editor_coordinator.h"
-#import "ios/chrome/browser/bookmarks/ui_bundled/editor/bookmarks_editor_coordinator_delegate.h"
-#import "ios/chrome/browser/bookmarks/ui_bundled/folder_chooser/bookmarks_folder_chooser_coordinator.h"
-#import "ios/chrome/browser/bookmarks/ui_bundled/folder_chooser/bookmarks_folder_chooser_coordinator_delegate.h"
-#import "ios/chrome/browser/bookmarks/ui_bundled/folder_editor/bookmarks_folder_editor_coordinator.h"
-#import "ios/chrome/browser/bookmarks/ui_bundled/folder_editor/bookmarks_folder_editor_coordinator_delegate.h"
 #import "ios/chrome/browser/bookmarks/ui_bundled/home/bookmarks_coordinator_delegate.h"
 #import "ios/chrome/browser/bookmarks/ui_bundled/home/bookmarks_home_view_controller.h"
 #import "ios/chrome/browser/default_browser/model/default_browser_interest_signals.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/metrics/model/new_tab_page_uma.h"
+#import "ios/chrome/browser/reminder_notifications/coordinator/reminder_notifications_coordinator.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/non_modal_signin_promo_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/table_view/table_view_navigation_controller.h"
 #import "ios/chrome/browser/shared/ui/util/top_view_controller.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
@@ -68,14 +72,12 @@ enum class PresentedState {
   NONE,
   BOOKMARK_BROWSER,
   BOOKMARK_EDITOR,
-  FOLDER_EDITOR,
   FOLDER_SELECTION,
 };
 
 }  // namespace
 
 @interface BookmarksCoordinator () <BookmarksEditorCoordinatorDelegate,
-                                    BookmarksFolderEditorCoordinatorDelegate,
                                     BookmarksFolderChooserCoordinatorDelegate,
                                     BookmarksHomeViewControllerDelegate,
                                     UIAdaptivePresentationControllerDelegate,
@@ -98,11 +100,6 @@ enum class PresentedState {
 // non-nil when `currentPresentedState` is BOOKMARK_BROWSER.
 @property(nonatomic, strong) BookmarksHomeViewController* bookmarkBrowser;
 
-// A reference to the potentially presented folder editor. This will be non-nil
-// when `currentPresentedState` is FOLDER_EDITOR.
-@property(nonatomic, strong)
-    BookmarksFolderEditorCoordinator* folderEditorCoordinator;
-
 // A reference to the potentially presented folder chooser. This will be
 // non-nil when `currentPresentedState` is FOLDER_SELECTION.
 @property(nonatomic, strong)
@@ -113,9 +110,8 @@ enum class PresentedState {
 
 @property(nonatomic, strong) BookmarkMediator* mediator;
 
-// Handler for Application Commands.
-@property(nonatomic, readonly, weak) id<ApplicationCommands>
-    applicationCommandsHandler;
+// Handler for Scene Commands.
+@property(nonatomic, readonly, weak) id<SceneCommands> sceneHandler;
 
 // Handler for Snackbar Commands.
 @property(nonatomic, readonly, weak) id<SnackbarCommands>
@@ -131,9 +127,13 @@ enum class PresentedState {
   base::WeakPtr<ProfileIOS> _profile;
 
   base::WeakPtr<bookmarks::BookmarkModel> _bookmarkModel;
+
+  // Coordinator to display the "Set a reminder" UI for the user's selected
+  // bookmark.
+  ReminderNotificationsCoordinator* _reminderNotificationsCoordinator;
 }
 
-@synthesize applicationCommandsHandler = _applicationCommandsHandler;
+@synthesize sceneHandler = _sceneHandler;
 @synthesize baseViewController = _baseViewController;
 @synthesize snackbarCommandsHandler = _snackbarCommandsHandler;
 
@@ -154,27 +154,28 @@ enum class PresentedState {
                   syncService:SyncServiceFactory::GetForProfile(
                                   _profile.get())];
     _currentPresentedState = PresentedState::NONE;
-    DCHECK(_bookmarkModel) << [self description];
+    CHECK(_bookmarkModel, base::NotFatalUntil::M152) << [self description];
   }
   return self;
 }
 
 - (void)dealloc {
-  DCHECK(!_profile);
+  CHECK(!_profile, base::NotFatalUntil::M152);
 }
 
 - (void)stop {
   [_mediator disconnect];
   _mediator = nil;
+  // TODO(crbug.com/431224365): Create ReminderNotificationsCoordinatorDelegate
+  // for more complete coordinator lifecycle management.
+  [_reminderNotificationsCoordinator stop];
+  _reminderNotificationsCoordinator = nil;
   switch (self.currentPresentedState) {
     case PresentedState::BOOKMARK_BROWSER:
       [self bookmarkBrowserDismissed];
       break;
     case PresentedState::BOOKMARK_EDITOR:
       [self stopBookmarksEditorCoordinator];
-      break;
-    case PresentedState::FOLDER_EDITOR:
-      [self stopBookmarksFolderEditorCoordinator];
       break;
     case PresentedState::FOLDER_SELECTION:
       [self stopBookmarksFolderChooserCoordinator];
@@ -186,22 +187,25 @@ enum class PresentedState {
   _currentBrowserState = nullptr;
   _bookmarkModel = nullptr;
   _mediator = nil;
-  DCHECK_EQ(PresentedState::NONE, self.currentPresentedState);
-  DCHECK(!self.bookmarkEditorCoordinator) << [self description];
-  DCHECK(!self.folderEditorCoordinator) << [self description];
-  DCHECK(!self.folderChooserCoordinator) << [self description];
-  DCHECK(!self.bookmarkNavigationController) << [self description];
+  CHECK_EQ(PresentedState::NONE, self.currentPresentedState,
+           base::NotFatalUntil::M152);
+  CHECK(!self.bookmarkEditorCoordinator, base::NotFatalUntil::M152)
+      << [self description];
+  CHECK(!self.folderChooserCoordinator, base::NotFatalUntil::M152)
+      << [self description];
+  CHECK(!self.bookmarkNavigationController, base::NotFatalUntil::M152)
+      << [self description];
   [super stop];
 }
 
-- (id<ApplicationCommands>)applicationCommandsHandler {
-  // Using lazy loading here to avoid potential crashes with ApplicationCommands
+- (id<SceneCommands>)sceneHandler {
+  // Using lazy loading here to avoid potential crashes with SceneCommands
   // not being yet dispatched.
-  if (!_applicationCommandsHandler) {
-    _applicationCommandsHandler = HandlerForProtocol(
-        self.browser->GetCommandDispatcher(), ApplicationCommands);
+  if (!_sceneHandler) {
+    _sceneHandler =
+        HandlerForProtocol(self.browser->GetCommandDispatcher(), SceneCommands);
   }
-  return _applicationCommandsHandler;
+  return _sceneHandler;
 }
 
 - (id<SnackbarCommands>)snackbarCommandsHandler {
@@ -232,6 +236,14 @@ enum class PresentedState {
       showSnackbarMessage:[self.mediator addBookmarkWithTitle:title
                                                           URL:bookmarkedURL
                                                    editAction:editAction]];
+
+  // Show non-modal sign-in promo for bookmarks.
+  id<NonModalSignInPromoCommands> nonModalSignInPromoHandler =
+      HandlerForProtocol(self.browser->GetCommandDispatcher(),
+                         NonModalSignInPromoCommands);
+  [nonModalSignInPromoHandler
+      showNonModalSignInPromoWithType:NonModalSignInPromoType::kBookmark];
+
   default_browser::NotifyBookmarkAddOrEdit(
       feature_engagement::TrackerFactory::GetForProfile(
           _currentBrowserState.get()));
@@ -264,9 +276,11 @@ enum class PresentedState {
 }
 
 - (void)presentFolderChooser {
-  DCHECK_EQ(PresentedState::NONE, self.currentPresentedState)
+  CHECK_EQ(PresentedState::NONE, self.currentPresentedState,
+           base::NotFatalUntil::M152)
       << [self description];
-  DCHECK(!self.bookmarkNavigationController) << [self description];
+  CHECK(!self.bookmarkNavigationController, base::NotFatalUntil::M152)
+      << [self description];
   [self dismissSnackbar];
   self.currentPresentedState = PresentedState::FOLDER_SELECTION;
   self.folderChooserCoordinator = [[BookmarksFolderChooserCoordinator alloc]
@@ -277,12 +291,15 @@ enum class PresentedState {
   [self.folderChooserCoordinator start];
 }
 
+// Presents the bookmark editor for the given URL `node`.
 - (void)presentEditorForURLNode:(const bookmarks::BookmarkNode*)node {
-  DCHECK_EQ(PresentedState::NONE, self.currentPresentedState)
+  CHECK_EQ(PresentedState::NONE, self.currentPresentedState,
+           base::NotFatalUntil::M152)
       << [self description];
-  DCHECK(!self.bookmarkNavigationController) << [self description];
-  DCHECK(node) << [self description];
-  DCHECK_EQ(node->type(), BookmarkNode::URL);
+  CHECK(!self.bookmarkNavigationController, base::NotFatalUntil::M152)
+      << [self description];
+  CHECK(node, base::NotFatalUntil::M152) << [self description];
+  CHECK_EQ(node->type(), BookmarkNode::URL, base::NotFatalUntil::M152);
   [self dismissSnackbar];
   self.currentPresentedState = PresentedState::BOOKMARK_EDITOR;
   UIViewController* baseViewController =
@@ -297,25 +314,6 @@ enum class PresentedState {
   [self.bookmarkEditorCoordinator start];
 }
 
-- (void)presentEditorForFolderNode:(const bookmarks::BookmarkNode*)node {
-  DCHECK_EQ(PresentedState::NONE, self.currentPresentedState)
-      << [self description];
-  DCHECK(!self.bookmarkNavigationController) << [self description];
-  DCHECK(node) << [self description];
-  DCHECK_EQ(node->type(), BookmarkNode::FOLDER) << [self description];
-  [self dismissSnackbar];
-  self.currentPresentedState = PresentedState::FOLDER_EDITOR;
-  // `self.baseViewController` is part of a navigation view controller.
-  // Therefore, the bookmark folder view needs to be presented by
-  // `self.baseViewController.navigationController`.
-  self.folderEditorCoordinator = [[BookmarksFolderEditorCoordinator alloc]
-      initWithBaseViewController:self.baseViewController.navigationController
-                         browser:self.browser
-                      folderNode:node];
-  self.folderEditorCoordinator.delegate = self;
-  [self.folderEditorCoordinator start];
-}
-
 - (void)dismissBookmarkBrowserAnimated:(BOOL)animated
                             urlsToOpen:(const std::vector<GURL>&)urlsToOpen
                            inIncognito:(BOOL)inIncognito
@@ -323,7 +321,7 @@ enum class PresentedState {
   if (self.currentPresentedState != PresentedState::BOOKMARK_BROWSER) {
     return;
   }
-  DCHECK(self.bookmarkNavigationController);
+  CHECK(self.bookmarkNavigationController, base::NotFatalUntil::M152);
   for (UIViewController* controller in self.bookmarkNavigationController
            .viewControllers) {
     BookmarksHomeViewController* bookmarksHomeViewController =
@@ -340,46 +338,37 @@ enum class PresentedState {
         feature_engagement::TrackerFactory::GetForProfile(
             _currentBrowserState.get()));
   }
-  // If trying to open urls with tab mode changed, we need to postpone openUrls
-  // until the dismissal of Bookmarks is done.  This is to prevent the race
-  // condition between the dismissal of bookmarks and switch of BVC.
-  const BOOL openUrlsAfterDismissal =
-      !urlsToOpen.empty() &&
-      ((!!inIncognito) != _currentBrowserState->IsOffTheRecord());
 
-  // A copy of the urls vector for the completion block.
-  std::vector<GURL> urlsToOpenAfterDismissal;
-  if (openUrlsAfterDismissal) {
-    // open urls in the completion block after dismissal.
-    urlsToOpenAfterDismissal = urlsToOpen;
-  } else if (!urlsToOpen.empty()) {
-    // open urls now.
-    [self openUrls:urlsToOpen inIncognito:inIncognito newTab:newTab];
-  }
-
-  __weak __typeof(self) weakSelf = self;
-  ProceduralBlock completion = ^{
-    [weakSelf bookmarkBrowserDismissed];
-    if (!openUrlsAfterDismissal) {
-      return;
-    }
-    [weakSelf openUrls:urlsToOpenAfterDismissal
-           inIncognito:inIncognito
-                newTab:newTab];
-  };
+  // First the bookmark view should be dismissed to have the animation, and
+  // the URLs should be opened.
+  // Otherwise, opening directly the URLs would automatically dismiss the
+  // bookmark view without animation.
+  ProceduralBlock dismissCompletion = base::CallbackToBlock(base::BindOnce(
+      [](__weak __typeof(self) weakSelf, std::vector<GURL> urls_to_open,
+         BOOL in_incognito, BOOL new_tab) {
+        [weakSelf openUrls:urls_to_open
+               inIncognito:in_incognito
+                    newTab:new_tab];
+      },
+      self, urlsToOpen, inIncognito, newTab));
 
   if (self.baseViewController.presentedViewController) {
     [self.baseViewController dismissViewControllerAnimated:animated
-                                                completion:completion];
+                                                completion:dismissCompletion];
   } else {
-    completion();
+    // TODO(crbug.com/428694164): This should probably not be possible.
+    // This case should probably be changed in to:
+    // CHECK(self.baseViewController.presentedViewController);
+    dismissCompletion();
   }
+  [self bookmarkBrowserDismissed];
 }
 
 - (void)bookmarkBrowserDismissed {
-  DCHECK_EQ(PresentedState::BOOKMARK_BROWSER, self.currentPresentedState)
+  CHECK_EQ(PresentedState::BOOKMARK_BROWSER, self.currentPresentedState,
+           base::NotFatalUntil::M144);
+  CHECK(self.bookmarkNavigationController, base::NotFatalUntil::M152)
       << [self description];
-  DCHECK(self.bookmarkNavigationController) << [self description];
   for (UIViewController* controller in self.bookmarkNavigationController
            .viewControllers) {
     BookmarksHomeViewController* bookmarksHomeViewController =
@@ -400,10 +389,8 @@ enum class PresentedState {
 }
 
 - (void)dismissBookmarksEditorAnimated:(BOOL)animated {
-  if (self.currentPresentedState != PresentedState::BOOKMARK_EDITOR) {
-    // TODO(crbug.com/40062447): This test should be turned into a DCHECK().
-    return;
-  }
+  CHECK_EQ(PresentedState::BOOKMARK_EDITOR, self.currentPresentedState,
+           base::NotFatalUntil::M154);
   self.bookmarkEditorCoordinator.animatedDismissal = animated;
   [self stopBookmarksEditorCoordinator];
 }
@@ -414,14 +401,14 @@ enum class PresentedState {
                             urlsToOpen:std::vector<GURL>()
                            inIncognito:NO
                                 newTab:NO];
-  [self dismissBookmarksEditorAnimated:animated];
+  if (self.currentPresentedState == PresentedState::BOOKMARK_EDITOR) {
+    [self dismissBookmarksEditorAnimated:animated];
+  }
 }
 
 - (void)dismissSnackbar {
   // Dismiss any bookmark related snackbar this controller could have presented.
-  [MDCSnackbarManager.defaultManager
-      dismissAndCallCompletionBlocksWithCategory:
-          bookmark_utils_ios::kBookmarksSnackbarCategory];
+  [self.snackbarCommandsHandler dismissAllSnackbars];
 }
 
 - (BOOL)canDismiss {
@@ -434,8 +421,6 @@ enum class PresentedState {
       return [self.bookmarkEditorCoordinator canDismiss];
     case PresentedState::FOLDER_SELECTION:
       return [self.folderChooserCoordinator canDismiss];
-    case PresentedState::FOLDER_EDITOR:
-      return [self.folderEditorCoordinator canDismiss];
   }
 }
 
@@ -457,34 +442,14 @@ enum class PresentedState {
   [self.delegate bookmarksCoordinatorWillCommitTitleOrURLChange:self];
 }
 
-#pragma mark - BookmarksFolderEditorCoordinatorDelegate
-
-- (void)bookmarksFolderEditorCoordinator:
-            (BookmarksFolderEditorCoordinator*)folderEditor
-              didFinishEditingFolderNode:
-                  (const bookmarks::BookmarkNode*)folder {
-  DCHECK(folder) << [self description];
-  [self stopBookmarksFolderEditorCoordinator];
-}
-
-- (void)bookmarksFolderEditorCoordinatorShouldStop:
-    (BookmarksFolderEditorCoordinator*)coordinator {
-  [self stopBookmarksFolderEditorCoordinator];
-}
-
-- (void)bookmarksFolderEditorWillCommitTitleChange:
-    (BookmarksFolderEditorCoordinator*)coordinator {
-  [self.delegate bookmarksCoordinatorWillCommitTitleOrURLChange:self];
-}
-
 #pragma mark - BookmarksFolderChooserCoordinatorDelegate
 
 - (void)bookmarksFolderChooserCoordinatorDidConfirm:
             (BookmarksFolderChooserCoordinator*)coordinator
                                  withSelectedFolder:
                                      (const bookmarks::BookmarkNode*)folder {
-  DCHECK(folder) << [self description];
-  DCHECK(_URLs) << [self description];
+  CHECK(folder, base::NotFatalUntil::M152) << [self description];
+  CHECK(_URLs, base::NotFatalUntil::M152) << [self description];
 
   [self stopBookmarksFolderChooserCoordinator];
 
@@ -535,7 +500,7 @@ enum class PresentedState {
   BOOL openInForegroundTab = YES;
   WebStateList* webStateList = self.browser->GetWebStateList();
   for (const GURL& url : urls) {
-    DCHECK(url.is_valid()) << [self description];
+    CHECK(url.is_valid(), base::NotFatalUntil::M152) << [self description];
     // TODO(crbug.com/40508042): Force url to open in non-incognito mode. if
     // !IsURLAllowedInIncognito(url).
 
@@ -572,6 +537,19 @@ enum class PresentedState {
   }  // end for
 }
 
+- (void)bookmarkHomeViewController:(BookmarksHomeViewController*)controller
+    wantsToShowSetTabReminderUIForNode:(const bookmarks::BookmarkNode*)node {
+  CHECK(send_tab_to_self::AreIOSTabRemindersEnabled());
+  CHECK(node && node->is_url());
+  CHECK(self.bookmarkNavigationController);
+
+  _reminderNotificationsCoordinator = [[ReminderNotificationsCoordinator alloc]
+      initWithBaseViewController:self.bookmarkNavigationController
+                         browser:self.browser];
+
+  [_reminderNotificationsCoordinator start];
+}
+
 #pragma mark - BookmarksCommands
 
 - (void)addBookmarkForWebState:(web::WebState*)webState {
@@ -598,7 +576,7 @@ enum class PresentedState {
 }
 
 - (void)addOrEditBookmark:(URLWithTitle*)URLWithTitle {
-  DCHECK(URLWithTitle) << [self description];
+  CHECK(URLWithTitle, base::NotFatalUntil::M152) << [self description];
   NSString* title = URLWithTitle.title;
   GURL URL = URLWithTitle.URL;
   if (!_bookmarkModel->loaded()) {
@@ -615,7 +593,8 @@ enum class PresentedState {
 }
 
 - (void)addBookmarksAndShowFolderChooser:(NSArray<URLWithTitle*>*)URLs {
-  DCHECK(URLs.count > 0) << "URLs are missing " << [self description];
+  CHECK(URLs.count > 0, base::NotFatalUntil::M152)
+      << "URLs are missing " << [self description];
 
   if (!_bookmarkModel->loaded()) {
     return;
@@ -648,36 +627,29 @@ enum class PresentedState {
 // Stops `self.folderChooserCoordinator` and sets `currentPresentedState` to
 // `NONE.
 - (void)stopBookmarksFolderChooserCoordinator {
-  DCHECK_EQ(PresentedState::FOLDER_SELECTION, self.currentPresentedState)
+  CHECK_EQ(PresentedState::FOLDER_SELECTION, self.currentPresentedState,
+           base::NotFatalUntil::M152)
       << [self description];
-  DCHECK(!self.bookmarkNavigationController) << [self description];
-  DCHECK(self.folderChooserCoordinator) << [self description];
+  CHECK(!self.bookmarkNavigationController, base::NotFatalUntil::M152)
+      << [self description];
+  CHECK(self.folderChooserCoordinator, base::NotFatalUntil::M152)
+      << [self description];
   [self.folderChooserCoordinator stop];
   self.folderChooserCoordinator.delegate = nil;
   self.folderChooserCoordinator = nil;
   self.currentPresentedState = PresentedState::NONE;
 }
 
-// Stops `self.folderEditorCoordinator` and sets `currentPresentedState` to
-// `NONE.
-- (void)stopBookmarksFolderEditorCoordinator {
-  DCHECK_EQ(PresentedState::FOLDER_EDITOR, self.currentPresentedState)
-      << [self description];
-  DCHECK(!self.bookmarkNavigationController) << [self description];
-  DCHECK(self.folderEditorCoordinator) << [self description];
-  [self.folderEditorCoordinator stop];
-  self.folderEditorCoordinator.delegate = nil;
-  self.folderEditorCoordinator = nil;
-  self.currentPresentedState = PresentedState::NONE;
-}
-
 // Stops `self.bookmarkEditorCoordinator` and sets `currentPresentedState` to
 // `NONE.
 - (void)stopBookmarksEditorCoordinator {
-  DCHECK_EQ(PresentedState::BOOKMARK_EDITOR, self.currentPresentedState)
+  CHECK_EQ(PresentedState::BOOKMARK_EDITOR, self.currentPresentedState,
+           base::NotFatalUntil::M152)
       << [self description];
-  DCHECK(self.bookmarkEditorCoordinator) << [self description];
-  DCHECK(!self.bookmarkNavigationController) << [self description];
+  CHECK(self.bookmarkEditorCoordinator, base::NotFatalUntil::M152)
+      << [self description];
+  CHECK(!self.bookmarkNavigationController, base::NotFatalUntil::M152)
+      << [self description];
   self.bookmarkEditorCoordinator.delegate = nil;
   [self.bookmarkEditorCoordinator stop];
   self.bookmarkEditorCoordinator = nil;
@@ -711,14 +683,15 @@ enum class PresentedState {
 }
 
 - (void)openURLInCurrentTab:(const GURL&)url {
-  WebStateList* webStateList = self.browser->GetWebStateList();
+  Browser* browser = self.browser;
+  WebStateList* webStateList = browser->GetWebStateList();
   if (url.SchemeIs(url::kJavaScriptScheme) && webStateList) {  // bookmarklet
-    LoadJavaScriptURL(url, _profile.get(), webStateList->GetActiveWebState());
+    LoadJavaScriptURL(url, browser, webStateList->GetActiveWebState());
     return;
   }
   UrlLoadParams params = UrlLoadParams::InCurrentTab(url);
   params.web_params.transition_type = ui::PAGE_TRANSITION_AUTO_BOOKMARK;
-  UrlLoadingBrowserAgent::FromBrowser(self.browser)->Load(params);
+  UrlLoadingBrowserAgent::FromBrowser(browser)->Load(params);
 }
 
 - (void)openURLInNewTab:(const GURL&)url
@@ -744,18 +717,20 @@ enum class PresentedState {
     // `-presentationControllerDidDismiss:`, it is possible for this method to
     // be called before `self.bookmarkNavigationController` is reset. In that
     // case reset `self.bookmarkNavigationController` and continue.
-    DCHECK_EQ(PresentedState::BOOKMARK_BROWSER, self.currentPresentedState)
+    CHECK_EQ(PresentedState::BOOKMARK_BROWSER, self.currentPresentedState,
+             base::NotFatalUntil::M152)
         << [self description];
     [self bookmarkBrowserDismissed];
   }
-  DCHECK_EQ(PresentedState::NONE, self.currentPresentedState);
-  DCHECK(!self.bookmarkNavigationController) << [self description];
+  CHECK_EQ(PresentedState::NONE, self.currentPresentedState,
+           base::NotFatalUntil::M152);
+  CHECK(!self.bookmarkNavigationController, base::NotFatalUntil::M152)
+      << [self description];
 
   self.bookmarkBrowser =
       [[BookmarksHomeViewController alloc] initWithBrowser:self.browser];
   self.bookmarkBrowser.homeDelegate = self;
-  self.bookmarkBrowser.applicationCommandsHandler =
-      self.applicationCommandsHandler;
+  self.bookmarkBrowser.sceneHandler = self.sceneHandler;
   self.bookmarkBrowser.snackbarCommandsHandler = self.snackbarCommandsHandler;
 
   NSArray<BookmarksHomeViewController*>* replacementViewControllers = nil;
@@ -780,9 +755,11 @@ enum class PresentedState {
 
 - (void)presentationControllerWillDismiss:
     (UIPresentationController*)presentationController {
-  DCHECK_EQ(PresentedState::BOOKMARK_BROWSER, self.currentPresentedState)
+  CHECK_EQ(PresentedState::BOOKMARK_BROWSER, self.currentPresentedState,
+           base::NotFatalUntil::M152)
       << [self description];
-  DCHECK(self.bookmarkNavigationController) << [self description];
+  CHECK(self.bookmarkNavigationController, base::NotFatalUntil::M152)
+      << [self description];
   for (UIViewController* controller in self.bookmarkNavigationController
            .viewControllers) {
     BookmarksHomeViewController* bookmarksHomeViewController =
@@ -827,17 +804,16 @@ enum class PresentedState {
 
 - (NSString*)description {
   return [NSString
-      stringWithFormat:
-          @"<%@: %p, state=%d bookmarkEditorCoordinator=%p, "
-          @"bookmarkNavigationController=%p (presented: %@), "
-          @"folderEditorCoordinator=%p, folderChooserCoordinator=%p "
-          @"bookmarkModel=%p",
-          NSStringFromClass([self class]), self,
-          static_cast<int>(self.currentPresentedState),
-          self.bookmarkEditorCoordinator, self.bookmarkNavigationController,
-          self.bookmarkNavigationController ? @"YES" : @"NO",
-          self.folderEditorCoordinator, self.folderChooserCoordinator,
-          _bookmarkModel.get()];
+      stringWithFormat:@"<%@: %p, state=%d bookmarkEditorCoordinator=%p, "
+                       @"bookmarkNavigationController=%p (presented: %@), "
+                       @"folderChooserCoordinator=%p "
+                       @"bookmarkModel=%p",
+                       NSStringFromClass([self class]), self,
+                       static_cast<int>(self.currentPresentedState),
+                       self.bookmarkEditorCoordinator,
+                       self.bookmarkNavigationController,
+                       self.bookmarkNavigationController ? @"YES" : @"NO",
+                       self.folderChooserCoordinator, _bookmarkModel.get()];
 }
 
 @end

@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_VIZ_SERVICE_INPUT_ANDROID_STATE_TRANSFER_HANDLER_H_
 #define COMPONENTS_VIZ_SERVICE_INPUT_ANDROID_STATE_TRANSFER_HANDLER_H_
 
+#include <deque>
 #include <optional>
 
 #include "base/containers/queue.h"
@@ -14,6 +15,7 @@
 #include "components/input/render_input_router.mojom.h"
 #include "components/viz/common/surfaces/frame_sink_id.h"
 #include "components/viz/service/input/render_input_router_support_android.h"
+#include "components/viz/service/input/viz_touch_state_handler.h"
 #include "components/viz/service/viz_service_export.h"
 
 namespace viz {
@@ -31,11 +33,14 @@ class AndroidStateTransferHandlerClient {
 class VIZ_SERVICE_EXPORT AndroidStateTransferHandler
     : public input::AndroidInputCallbackClient {
  public:
-  explicit AndroidStateTransferHandler(
-      AndroidStateTransferHandlerClient& client);
-  ~AndroidStateTransferHandler();
+  AndroidStateTransferHandler(AndroidStateTransferHandlerClient& client,
+                              VizTouchStateHandler* viz_touch_state_handler);
+  virtual ~AndroidStateTransferHandler();
 
-  // AndroidInputCallbackClient implementation.
+  // `root_frame_sink_id` could be invalid. In cases when root frame sink is
+  // destroyed and there was an ongoing touch sequence, OS may send a few events
+  // before a touch cancel is sent for the ongoing touch sequence -
+  // https://crbug.com/388478270#comment2 for more context.
   bool OnMotionEvent(base::android::ScopedInputEvent input_event,
                      const FrameSinkId& root_frame_sink_id) override;
 
@@ -56,7 +61,12 @@ class VIZ_SERVICE_EXPORT AndroidStateTransferHandler
   static constexpr const char* kPendingTransfersHistogramNull =
       "Android.InputOnViz.Viz.PendingStateTransfers.NullCurrentState";
 
+  static constexpr const char* kDroppedNonTouchActions =
+      "Android.InputOnViz.Viz.DroppedNonTouchActions";
+
  private:
+  bool IsExpectedMotionEventAction(int action);
+
   bool CanStartProcessingVizEvents(
       const base::android::ScopedInputEvent& event);
 
@@ -64,10 +74,7 @@ class VIZ_SERVICE_EXPORT AndroidStateTransferHandler
   void MaybeDropEventsFromEarlierSequences(
       const input::mojom::TouchTransferStatePtr& state);
   void EmitPendingTransfersHistogram();
-  void ValidateRootFrameSinkId(const FrameSinkId& root_frame_sink_id);
-
-  // We currently only support a single active root frame sink.
-  FrameSinkId active_root_frame_sink_id_;
+  void HandleFirstDownEvent();
 
   bool ignore_remaining_touch_sequence_ = false;
 
@@ -87,14 +94,15 @@ class VIZ_SERVICE_EXPORT AndroidStateTransferHandler
 
   // The list maintains sorted order by key `TouchTransferState.down_time_ms`.
   // Any state transfer received out of order is dropped.
-  base::queue<TransferState> pending_transferred_states_;
-  static constexpr int kMaxPendingTransferredStates = 3;
+  std::deque<TransferState> pending_transferred_states_;
+  static constexpr int kMaxPendingTransferredStates = 10;
 
   // Stores input events until we have received state from Browser for the
   // currently transferred touch sequence.
   base::queue<base::android::ScopedInputEvent> events_buffer_;
 
   const raw_ref<AndroidStateTransferHandlerClient> client_;
+  raw_ptr<VizTouchStateHandler> viz_touch_state_handler_;
 };
 
 }  // namespace viz

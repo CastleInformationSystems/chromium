@@ -37,7 +37,6 @@
 #include "chrome/browser/enterprise/reporting/report_scheduler_desktop.h"
 #include "chrome/browser/enterprise/reporting/reporting_delegate_factory_desktop.h"
 #include "chrome/browser/invalidation/profile_invalidation_provider_factory.h"
-#include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/policy/cloud/user_fm_registration_token_uploader_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -58,7 +57,7 @@
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/policy/core/common/policy_types.h"
 #include "components/policy/core/common/remote_commands/remote_commands_constants.h"
-#include "components/policy/core/common/remote_commands/remote_commands_invalidator_impl.h"
+#include "components/policy/core/common/remote_commands/remote_commands_invalidator.h"
 #include "components/policy/policy_constants.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/user_manager/known_user.h"
@@ -143,6 +142,7 @@ bool IsSkyVaultTTEnabled() {
 UserCloudPolicyManagerAsh::UserCloudPolicyManagerAsh(
     Profile* profile,
     std::unique_ptr<CloudPolicyStore> store,
+    std::unique_ptr<CloudPolicyStore> extension_install_store,
     std::unique_ptr<CloudExternalDataManager> external_data_manager,
     const base::FilePath& component_policy_cache_path,
     PolicyEnforcement enforcement_type,
@@ -152,9 +152,10 @@ UserCloudPolicyManagerAsh::UserCloudPolicyManagerAsh(
     const AccountId& account_id,
     const scoped_refptr<base::SequencedTaskRunner>& task_runner)
     : CloudPolicyManager(
-          dm_protocol::kChromeUserPolicyType,
+          dm_protocol::GetChromeUserPolicyType(),
           std::string(),
           std::move(store),
+          std::move(extension_install_store),
           task_runner,
           base::BindRepeating(content::GetNetworkConnectionTracker)),
       profile_(profile),
@@ -184,7 +185,7 @@ UserCloudPolicyManagerAsh::UserCloudPolicyManagerAsh(
   // for creating the invalidator for user remote commands. The invalidator must
   // not be initialized before then because the invalidation service cannot be
   // started because it depends on components initialized at the end of profile
-  // creation. https://crbug.com/171406
+  // creation. https://crbug.com/40299450
   observed_profile_.Observe(profile_.get());
 }
 
@@ -807,14 +808,11 @@ void UserCloudPolicyManagerAsh::OnProfileInitializationComplete(
   core()->StartRemoteCommandsService(
       std::make_unique<UserCommandsFactoryAsh>(profile_),
       PolicyInvalidationScope::kUser);
-  invalidator_ = std::make_unique<RemoteCommandsInvalidatorImpl>(
+  invalidator_ = std::make_unique<RemoteCommandsInvalidator>(
+      invalidation_provider->GetInvalidationListener(
+          kRemoteCommandsInvalidationsProjectNumber),
       core(), base::DefaultClock::GetInstance(),
       PolicyInvalidationScope::kUser);
-
-  invalidator_->Initialize(
-      invalidation_provider->GetInvalidationServiceOrListener(
-          GetRemoteCommandsInvalidationProjectNumber(
-              PolicyInvalidationScope::kUser)));
 
   shutdown_subscription_ =
       UserCloudPolicyManagerAshNotifierFactory::GetInstance()
@@ -825,8 +823,6 @@ void UserCloudPolicyManagerAsh::OnProfileInitializationComplete(
 }
 
 void UserCloudPolicyManagerAsh::ShutdownRemoteCommands() {
-  // Unregister the RemoteCommandsInvalidatorImpl from the InvalidatorRegistrar.
-  invalidator_->Shutdown();
   invalidator_.reset();
   shutdown_subscription_ = {};
 }

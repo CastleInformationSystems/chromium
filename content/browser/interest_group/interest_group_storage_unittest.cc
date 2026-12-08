@@ -11,6 +11,7 @@
 #include <optional>
 
 #include "base/base64.h"
+#include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
@@ -18,6 +19,7 @@
 #include "base/run_loop.h"
 #include "base/strings/escape.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -28,6 +30,7 @@
 #include "content/browser/interest_group/bidding_and_auction_server_key_fetcher.h"
 #include "content/browser/interest_group/for_debugging_only_report_util.h"
 #include "content/browser/interest_group/interest_group_features.h"
+#include "content/browser/interest_group/interest_group_storage.pb.h"
 #include "content/browser/interest_group/interest_group_update.h"
 #include "content/browser/interest_group/storage_interest_group.h"
 #include "content/public/browser/browser_thread.h"
@@ -37,9 +40,11 @@
 #include "content/services/auction_worklet/public/mojom/bidder_worklet.mojom.h"
 #include "crypto/sha2.h"
 #include "services/network/network_service.h"
+#include "services/network/public/cpp/ad_auction/event_record.h"
 #include "services/network/public/cpp/features.h"
 #include "sql/database.h"
 #include "sql/meta_table.h"
+#include "sql/statement.h"
 #include "sql/test/scoped_error_expecter.h"
 #include "sql/test/test_helpers.h"
 #include "third_party/blink/public/common/features.h"
@@ -50,12 +55,17 @@
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "url/origin.h"
 
+#if BUILDFLAG(IS_MAC)
+#include "base/mac/mac_util.h"
+#endif
+
 namespace content {
 namespace {
 
 using ::blink::IgExpectEqualsForTesting;
 using ::blink::IgExpectNotEqualsForTesting;
 using ::blink::InterestGroup;
+using ::network::AdAuctionEventRecord;
 using ::testing::Field;
 using ::testing::Property;
 using ::testing::UnorderedElementsAre;
@@ -66,7 +76,46 @@ using SellerCapabilitiesType = blink::SellerCapabilitiesType;
 constexpr char kFullOriginStr[] = "https://full.example.com";
 constexpr char kPartialOriginStr[] = "https://partial.example.com";
 
+constexpr char kViewClickEligibleOrigin1Str[] =
+    "https://view-click.eligible1.test";
+constexpr char kViewClickEligibleOrigin2Str[] =
+    "https://view-click.eligible2.test";
+constexpr char kViewClickProviderOrigin1Str[] =
+    "https://view-click.provider1.test";
+constexpr char kViewClickProviderOrigin2Str[] =
+    "https://view-click.provider2.test";
+
 constexpr int kOldestAllFieldsVersion = 28;
+
+struct ClickinessCompactionEvents {
+  ListOfTimestamps uncompacted_events;
+  ListOfTimestampAndCounts compacted_events;
+};
+
+// A convenience wrapper to
+// InterestGroupStorage::ComputeCompactClickinessForTesting that operates on
+// protos rather than their serializations.
+std::optional<ClickinessCompactionEvents> ComputeCompactClickiness(
+    base::Time now,
+    const ClickinessCompactionEvents& events) {
+  InterestGroupStorage::ClickinessCompactionRawEvents raw;
+  EXPECT_TRUE(
+      events.uncompacted_events.SerializeToString(&raw.uncompacted_events));
+  EXPECT_TRUE(events.compacted_events.SerializeToString(&raw.compacted_events));
+  std::optional<InterestGroupStorage::ClickinessCompactionRawEvents>
+      compact_raw =
+          InterestGroupStorage::ComputeCompactClickinessForTesting(now, raw);
+  if (!compact_raw) {
+    return std::nullopt;
+  }
+  std::optional<ClickinessCompactionEvents> result;
+  result.emplace();
+  EXPECT_TRUE(result->uncompacted_events.ParseFromString(
+      compact_raw->uncompacted_events));
+  EXPECT_TRUE(
+      result->compacted_events.ParseFromString(compact_raw->compacted_events));
+  return result;
+}
 
 class InterestGroupStorageTest : public testing::Test {
  public:
@@ -182,6 +231,8 @@ class InterestGroupStorageTest : public testing::Test {
         case 27:
         case 30:
         case 32:
+        case 34:
+        case 35:
           *version_changed_ig_fields = false;
           break;
         default:
@@ -214,6 +265,14 @@ class InterestGroupStorageTest : public testing::Test {
     // instance.
 
     switch (version_number) {
+      case 35:
+        // Added `cached_k_anonymity_hashes` table, but introduced no new
+        // `interest_group` table fields.
+        [[fallthrough]];
+      case 34:
+        // Added `view_and_click_events` table, but introduced no new
+        // `interest_group` table fields.
+        [[fallthrough]];
       case 33:
         result.view_and_click_counts_providers = {{url::Origin::Create(
             GURL("https://view-and-click-counts-provider.test"))}};
@@ -402,6 +461,15 @@ class InterestGroupStorageTest : public testing::Test {
   const url::Origin kPartialOrigin =
       url::Origin::Create(GURL(kPartialOriginStr));
 
+  const url::Origin kViewClickEligibleOrigin1 =
+      url::Origin::Create(GURL(kViewClickEligibleOrigin1Str));
+  const url::Origin kViewClickEligibleOrigin2 =
+      url::Origin::Create(GURL(kViewClickEligibleOrigin2Str));
+  const url::Origin kViewClickProviderOrigin1 =
+      url::Origin::Create(GURL(kViewClickProviderOrigin1Str));
+  const url::Origin kViewClickProviderOrigin2 =
+      url::Origin::Create(GURL(kViewClickProviderOrigin2Str));
+
   base::ScopedTempDir temp_directory_;
 
  private:
@@ -435,8 +503,9 @@ TEST_F(InterestGroupStorageTest, DatabaseInitialized_CreateDatabase) {
 
     // [interest_groups], [join_history], [bid_history], [win_history],
     // [joined_k_anon], [meta], [lockout_debugging_only_report],
-    // [cooldown_debugging_only_report], [bidding_and_auction_server_keys].
-    EXPECT_EQ(9u, sql::test::CountSQLTables(&raw_db)) << raw_db.GetSchema();
+    // [cooldown_debugging_only_report], [bidding_and_auction_server_keys],
+    // [view_and_click_events], [cached_k_anonymity_hashes].
+    EXPECT_EQ(11u, sql::test::CountSQLTables(&raw_db)) << raw_db.GetSchema();
   }
 }
 
@@ -472,8 +541,9 @@ TEST_F(InterestGroupStorageTest, DatabaseRazesOldVersion) {
 
     // [interest_groups], [join_history], [bid_history], [win_history],
     // [joined_k_anon], [meta], [lockout_debugging_only_report],
-    // [cooldown_debugging_only_report], [bidding_and_auction_server_keys].
-    EXPECT_EQ(9u, sql::test::CountSQLTables(&raw_db)) << raw_db.GetSchema();
+    // [cooldown_debugging_only_report], [bidding_and_auction_server_keys],
+    // [view_and_click_events], [cached_k_anonymity_hashes].
+    EXPECT_EQ(11u, sql::test::CountSQLTables(&raw_db)) << raw_db.GetSchema();
   }
 }
 
@@ -509,8 +579,9 @@ TEST_F(InterestGroupStorageTest, DatabaseRazesNewVersion) {
 
     // [interest_groups], [join_history], [bid_history], [win_history],
     // [joined_k_anon], [meta], [lockout_debugging_only_report],
-    // [cooldown_debugging_only_report], [bidding_and_auction_server_keys].
-    EXPECT_EQ(9u, sql::test::CountSQLTables(&raw_db)) << raw_db.GetSchema();
+    // [cooldown_debugging_only_report], [bidding_and_auction_server_keys],
+    // [view_and_click_events], [cached_k_anonymity_hashes].
+    EXPECT_EQ(11u, sql::test::CountSQLTables(&raw_db)) << raw_db.GetSchema();
   }
 }
 
@@ -898,7 +969,7 @@ TEST_F(InterestGroupStorageTest,
   {
     base::test::ScopedFeatureList scoped_feature_to_enforce_limit;
     scoped_feature_to_enforce_limit.InitAndEnableFeatureWithParameters(
-        features::
+        blink::features::
             kFledgeLimitSelectableBuyerAndSellerReportingIdsFetchedFromKAnon,
         {{"SelectableBuyerAndSellerReportingIdsFetchedFromKAnonLimit", "1"}});
 
@@ -921,7 +992,7 @@ TEST_F(InterestGroupStorageTest,
   {
     base::test::ScopedFeatureList scoped_feature_to_enforce_limit;
     scoped_feature_to_enforce_limit.InitAndEnableFeatureWithParameters(
-        features::
+        blink::features::
             kFledgeLimitSelectableBuyerAndSellerReportingIdsFetchedFromKAnon,
         {{"SelectableBuyerAndSellerReportingIdsFetchedFromKAnonLimit", "-1"}});
 
@@ -1405,10 +1476,12 @@ TEST_F(InterestGroupStorageTest, RecordsWins) {
             interest_groups[0].bidding_browser_signals->prev_wins[1]->ad_json);
 
   // Try delete
-  storage->DeleteInterestGroupData(base::BindLambdaForTesting(
-      [&test_origin](const blink::StorageKey& candidate) {
+  storage->DeleteInterestGroupData(
+      base::BindLambdaForTesting([&test_origin](
+                                     const blink::StorageKey& candidate) {
         return candidate == blink::StorageKey::CreateFirstParty(test_origin);
-      }));
+      }),
+      /*user_initiated_deletion=*/true);
 
   origins = storage->GetAllInterestGroupOwners();
   EXPECT_EQ(0u, origins.size());
@@ -1428,9 +1501,6 @@ TEST_F(InterestGroupStorageTest, RecordsDebugReportLockoutAndCooldown) {
   EXPECT_FALSE(cooldowns->lockout.has_value());
   EXPECT_TRUE(cooldowns->debug_report_cooldown_map.empty());
 
-  std::optional<DebugReportLockout> lockout = storage->GetDebugReportLockout();
-  ASSERT_FALSE(lockout.has_value());
-
   base::Time time = base::Time::Now();
   base::Time expected_time = base::Time::FromDeltaSinceWindowsEpoch(
       time.ToDeltaSinceWindowsEpoch().CeilToMultiple(base::Hours(1)));
@@ -1443,11 +1513,6 @@ TEST_F(InterestGroupStorageTest, RecordsDebugReportLockoutAndCooldown) {
   EXPECT_EQ(blink::features::kFledgeDebugReportLockout.Get(),
             cooldowns->lockout->duration);
   EXPECT_TRUE(cooldowns->debug_report_cooldown_map.empty());
-  lockout = storage->GetDebugReportLockout();
-  ASSERT_TRUE(lockout.has_value());
-  EXPECT_EQ(expected_time, lockout->starting_time);
-  EXPECT_EQ(blink::features::kFledgeDebugReportLockout.Get(),
-            lockout->duration);
 
   storage->RecordDebugReportCooldown(test_origin, time,
                                      DebugReportCooldownType::kShortCooldown);
@@ -1513,22 +1578,28 @@ TEST_F(InterestGroupStorageTest, SetDebugReportLockoutUntilIGExpires) {
                                  .Build(),
                              kOrigin.GetURL());
 
-  std::optional<DebugReportLockout> lockout = storage->GetDebugReportLockout();
-  ASSERT_FALSE(lockout.has_value());
+  std::optional<DebugReportLockoutAndCooldowns> lockout_and_cooldowns =
+      storage->GetDebugReportLockoutAndAllCooldowns();
+  ASSERT_TRUE(lockout_and_cooldowns.has_value());
+  ASSERT_FALSE(lockout_and_cooldowns->lockout.has_value());
 
   storage->SetDebugReportLockoutUntilIGExpires();
-  lockout = storage->GetDebugReportLockout();
-  ASSERT_TRUE(lockout.has_value());
+  lockout_and_cooldowns = storage->GetDebugReportLockoutAndAllCooldowns();
+  ASSERT_TRUE(lockout_and_cooldowns.has_value());
+  ASSERT_TRUE(lockout_and_cooldowns->lockout.has_value());
   base::Time expected_starting_time = base::Time::FromDeltaSinceWindowsEpoch(
       start.ToDeltaSinceWindowsEpoch().CeilToMultiple(base::Hours(1)));
-  EXPECT_EQ(expected_starting_time, lockout->starting_time);
-  EXPECT_EQ(even_later - expected_starting_time, lockout->duration);
+  EXPECT_EQ(expected_starting_time,
+            lockout_and_cooldowns->lockout->starting_time);
+  EXPECT_EQ(even_later - expected_starting_time,
+            lockout_and_cooldowns->lockout->duration);
 
   // All IGs joined before has already expired.
   task_environment().FastForwardBy(base::Days(3));
   storage->SetDebugReportLockoutUntilIGExpires();
-  lockout = storage->GetDebugReportLockout();
-  ASSERT_FALSE(lockout.has_value());
+  lockout_and_cooldowns = storage->GetDebugReportLockoutAndAllCooldowns();
+  ASSERT_TRUE(lockout_and_cooldowns.has_value());
+  ASSERT_FALSE(lockout_and_cooldowns->lockout.has_value());
 }
 
 TEST_F(InterestGroupStorageTest, DeleteExpiredDebugReportCooldown) {
@@ -2033,6 +2104,1247 @@ TEST_F(InterestGroupStorageTest, KAnonDataExpires) {
   EXPECT_TRUE(groups[0].hashed_kanon_keys.empty());
 }
 
+TEST_F(InterestGroupStorageTest, ClickinessDelete) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  const url::Origin kViewClickEligibleOrigin3 =
+      url::Origin::Create(GURL("https://view-click.eligible3.test"));
+  const url::Origin kViewClickProviderOrigin3 =
+      url::Origin::Create(GURL("https://view-click.provider3.test"));
+
+  {
+    AdAuctionEventRecord record;
+    record.type = AdAuctionEventRecord::Type::kView;
+    record.providing_origin = kViewClickProviderOrigin1;
+    record.eligible_origins = {kViewClickEligibleOrigin1};
+    ASSERT_TRUE(record.IsValid());
+    storage->RecordViewClick(record);
+  }
+  {
+    AdAuctionEventRecord record;
+    record.type = AdAuctionEventRecord::Type::kView;
+    record.providing_origin = kViewClickProviderOrigin2;
+    record.eligible_origins = {kViewClickEligibleOrigin2};
+    ASSERT_TRUE(record.IsValid());
+    storage->RecordViewClick(record);
+  }
+  {
+    AdAuctionEventRecord record;
+    record.type = AdAuctionEventRecord::Type::kView;
+    record.providing_origin = kViewClickProviderOrigin3;
+    record.eligible_origins = {kViewClickEligibleOrigin3};
+    ASSERT_TRUE(record.IsValid());
+    storage->RecordViewClick(record);
+  }
+
+  EXPECT_EQ(true,
+            storage->CheckViewClickCountsForProviderAndEligibleInDbForTesting(
+                kViewClickProviderOrigin1, kViewClickEligibleOrigin1));
+  EXPECT_EQ(true,
+            storage->CheckViewClickCountsForProviderAndEligibleInDbForTesting(
+                kViewClickProviderOrigin2, kViewClickEligibleOrigin2));
+  EXPECT_EQ(true,
+            storage->CheckViewClickCountsForProviderAndEligibleInDbForTesting(
+                kViewClickProviderOrigin3, kViewClickEligibleOrigin3));
+
+  // Try delete for provider origins 1 and 2, eligible origin 3, as
+  // non-user-initiated. Provider origins 1 and 2 should be deleted.
+  auto predicate =
+      base::BindLambdaForTesting([&](const blink::StorageKey& candidate) {
+        return candidate == blink::StorageKey::CreateFirstParty(
+                                kViewClickProviderOrigin1) ||
+               candidate == blink::StorageKey::CreateFirstParty(
+                                kViewClickProviderOrigin2) ||
+               candidate == blink::StorageKey::CreateFirstParty(
+                                kViewClickEligibleOrigin3);
+      });
+  storage->DeleteInterestGroupData(predicate,
+                                   /*user_initiated_deletion=*/false);
+  EXPECT_EQ(false,
+            storage->CheckViewClickCountsForProviderAndEligibleInDbForTesting(
+                kViewClickProviderOrigin1, kViewClickEligibleOrigin1));
+  EXPECT_EQ(false,
+            storage->CheckViewClickCountsForProviderAndEligibleInDbForTesting(
+                kViewClickProviderOrigin2, kViewClickEligibleOrigin2));
+  EXPECT_EQ(true,
+            storage->CheckViewClickCountsForProviderAndEligibleInDbForTesting(
+                kViewClickProviderOrigin3, kViewClickEligibleOrigin3));
+
+  // Try the same predicate with `user_initiated_deletion` set to true; this
+  // should delete everything.
+  storage->DeleteInterestGroupData(predicate, /*user_initiated_deletion=*/true);
+  EXPECT_EQ(false,
+            storage->CheckViewClickCountsForProviderAndEligibleInDbForTesting(
+                kViewClickProviderOrigin3, kViewClickEligibleOrigin3));
+}
+
+// Null callback in non-user-initiated mode doesn't crash.
+TEST_F(InterestGroupStorageTest, ClickinessDelete2) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  {
+    AdAuctionEventRecord record;
+    record.type = AdAuctionEventRecord::Type::kView;
+    record.providing_origin = kViewClickProviderOrigin1;
+    record.eligible_origins = {kViewClickEligibleOrigin1};
+    ASSERT_TRUE(record.IsValid());
+    storage->RecordViewClick(record);
+  }
+
+  storage->DeleteInterestGroupData(base::NullCallback(),
+                                   /*user_initiated_deletion=*/false);
+  EXPECT_EQ(false,
+            storage->CheckViewClickCountsForProviderAndEligibleInDbForTesting(
+                kViewClickProviderOrigin1, kViewClickEligibleOrigin1));
+}
+
+enum class GroupLifetime {
+  k30Day,
+  k90Day,
+};
+
+class InterestGroupStorageDualLifetimeTest
+    : public InterestGroupStorageTest,
+      public ::testing::WithParamInterface<GroupLifetime> {
+ public:
+  void SetUp() override {
+    InterestGroupStorageTest::SetUp();
+    switch (GetParam()) {
+      case GroupLifetime::k30Day:
+        scoped_feature_list_.InitAndEnableFeatureWithParameters(
+            blink::features::kFledgeMaxGroupLifetimeFeature,
+            {{"fledge_max_group_lifetime", "30d"}});
+        break;
+      case GroupLifetime::k90Day:
+        scoped_feature_list_.InitAndEnableFeatureWithParameters(
+            blink::features::kFledgeMaxGroupLifetimeFeature,
+            {{"fledge_max_group_lifetime", "90d"}});
+        break;
+    }
+  }
+
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_P(InterestGroupStorageDualLifetimeTest, ViewClickStoreRetrieve_Basic) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record;
+  record.type = AdAuctionEventRecord::Type::kView;
+  record.providing_origin = kViewClickProviderOrigin1;
+  record.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record.IsValid());
+  storage->RecordViewClick(record);
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+// No counts for negative groups.
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_NegativeGroup) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record;
+  record.type = AdAuctionEventRecord::Type::kView;
+  record.providing_origin = kViewClickProviderOrigin1;
+  record.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record.IsValid());
+  storage->RecordViewClick(record);
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  g.update_url = std::nullopt;
+  g.additional_bid_key.emplace();
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+// No providers defaults to IG origin.
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_NullProviders) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  {
+    AdAuctionEventRecord record;
+    record.type = AdAuctionEventRecord::Type::kClick;
+    record.providing_origin = kViewClickProviderOrigin1;
+    record.eligible_origins = {kViewClickEligibleOrigin1};
+    ASSERT_TRUE(record.IsValid());
+    storage->RecordViewClick(record);
+  }
+  {
+    AdAuctionEventRecord record;
+    record.type = AdAuctionEventRecord::Type::kClick;
+    record.providing_origin = kViewClickProviderOrigin2;
+    record.eligible_origins = {kViewClickEligibleOrigin1};
+    ASSERT_TRUE(record.IsValid());
+    storage->RecordViewClick(record);
+  }
+  {
+    AdAuctionEventRecord record;
+    record.type = AdAuctionEventRecord::Type::kView;
+    record.providing_origin = kViewClickEligibleOrigin1;
+    record.eligible_origins = {kViewClickEligibleOrigin1};
+    ASSERT_TRUE(record.IsValid());
+    storage->RecordViewClick(record);
+  }
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = std::nullopt;
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  // These are view, not clicks.
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+// Empty providers defaults to IG origin.
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_EmptyProviders) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  {
+    AdAuctionEventRecord record;
+    record.type = AdAuctionEventRecord::Type::kClick;
+    record.providing_origin = kViewClickProviderOrigin1;
+    record.eligible_origins = {kViewClickEligibleOrigin1};
+    ASSERT_TRUE(record.IsValid());
+    storage->RecordViewClick(record);
+  }
+  {
+    AdAuctionEventRecord record;
+    record.type = AdAuctionEventRecord::Type::kClick;
+    record.providing_origin = kViewClickProviderOrigin2;
+    record.eligible_origins = {kViewClickEligibleOrigin1};
+    ASSERT_TRUE(record.IsValid());
+    storage->RecordViewClick(record);
+  }
+  {
+    AdAuctionEventRecord record;
+    record.type = AdAuctionEventRecord::Type::kView;
+    record.providing_origin = kViewClickEligibleOrigin1;
+    record.eligible_origins = {kViewClickEligibleOrigin1};
+    ASSERT_TRUE(record.IsValid());
+    storage->RecordViewClick(record);
+  }
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  // These are view, not clicks.
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_BasicByGroupKey) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record;
+  record.type = AdAuctionEventRecord::Type::kView;
+  record.providing_origin = kViewClickProviderOrigin1;
+  record.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record.IsValid());
+  storage->RecordViewClick(record);
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::optional<StorageInterestGroup> group = storage->GetInterestGroup(
+      blink::InterestGroupKey(kViewClickEligibleOrigin1, "cars"));
+  ASSERT_TRUE(group);
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      group->bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest, ViewClickStoreRetrieve_NoEvents) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_NoEventsNoProvider) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_EligibleDefaultsToProvider) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record;
+  record.type = AdAuctionEventRecord::Type::kView;
+  record.providing_origin = kViewClickProviderOrigin1;
+  record.eligible_origins = {};
+  ASSERT_TRUE(record.IsValid());
+  storage->RecordViewClick(record);
+
+  InterestGroup g = NewInterestGroup(kViewClickProviderOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickProviderOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_ProviderNotInEligibleOrigins) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record;
+  record.type = AdAuctionEventRecord::Type::kView;
+  record.providing_origin = kViewClickProviderOrigin1;
+  record.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record.IsValid());
+  storage->RecordViewClick(record);
+
+  InterestGroup g = NewInterestGroup(kViewClickProviderOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickProviderOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_BasicWithTwoEvents) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record;
+  record.type = AdAuctionEventRecord::Type::kView;
+  record.providing_origin = kViewClickProviderOrigin1;
+  record.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record.IsValid());
+  storage->RecordViewClick(record);
+  storage->RecordViewClick(record);
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(2, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(2, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(2, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(2, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(2, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_BucketsTime) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record_view;
+  record_view.type = AdAuctionEventRecord::Type::kView;
+  record_view.providing_origin = kViewClickProviderOrigin1;
+  record_view.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_view.IsValid());
+
+  AdAuctionEventRecord record_click;
+  record_click.type = AdAuctionEventRecord::Type::kClick;
+  record_click.providing_origin = kViewClickProviderOrigin1;
+  record_click.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_click.IsValid());
+
+  // Timeline as follows, in time before final time
+  // (d: day, w: week, h: hour, V: view, C: click, F: final time):
+  //
+  //           90d           30d           1w          1d           1h         F
+  //   1V,1C    |    2V,1C    |    0V,2C   |   1V,0C   |   2V,2C    |   1V,2C  |
+
+  base::Time original_maintenance_time =
+      storage->GetLastMaintenanceTimeForTesting();
+
+  storage->RecordViewClick(record_view);
+  storage->RecordViewClick(record_click);
+
+  task_environment().FastForwardBy(base::Days(90) - base::Days(30));
+
+  storage->RecordViewClick(record_view);
+  storage->RecordViewClick(record_view);
+
+  storage->RecordViewClick(record_click);
+
+  task_environment().FastForwardBy(base::Days(30) - base::Days(7));
+
+  storage->RecordViewClick(record_click);
+  storage->RecordViewClick(record_click);
+
+  task_environment().FastForwardBy(base::Days(7) - base::Days(1));
+
+  storage->RecordViewClick(record_view);
+
+  task_environment().FastForwardBy(base::Days(1) - base::Hours(1));
+
+  storage->RecordViewClick(record_view);
+  storage->RecordViewClick(record_view);
+
+  storage->RecordViewClick(record_click);
+  storage->RecordViewClick(record_click);
+
+  task_environment().FastForwardBy(base::Hours(1));
+
+  storage->RecordViewClick(record_view);
+
+  storage->RecordViewClick(record_click);
+  storage->RecordViewClick(record_click);
+
+  // Check that maintenance (and therefore compaction) has occurred.
+  // (The ViewClickStoreRetrieve_BucketsTimeNoMaintenance test case below checks
+  // that reading non-compacted past events also works).
+  EXPECT_NE(original_maintenance_time,
+            storage->GetLastMaintenanceTimeForTesting());
+
+  // Fast forward one more second so that events aren't on the exact boundaries
+  // between time buckets. Each event will go to the next older time bucket,
+  // and the oldest events fall out of reporting.
+  task_environment().FastForwardBy(base::Seconds(1));
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(3, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(4, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(4, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(GetParam() == GroupLifetime::k90Day ? 6 : 4,
+            view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(2, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(4, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(4, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(6, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(GetParam() == GroupLifetime::k90Day ? 7 : 6,
+            view_and_click_counts->click_counts->past_90_days);
+}
+
+// Like ViewClickStoreRetrieve_BucketsTime, but destroys and recreates the
+// storage between fast forwards such that maintenance never runs.
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_BucketsTimeNoMaintenance) {
+  AdAuctionEventRecord record_view;
+  record_view.type = AdAuctionEventRecord::Type::kView;
+  record_view.providing_origin = kViewClickProviderOrigin1;
+  record_view.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_view.IsValid());
+
+  AdAuctionEventRecord record_click;
+  record_click.type = AdAuctionEventRecord::Type::kClick;
+  record_click.providing_origin = kViewClickProviderOrigin1;
+  record_click.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_click.IsValid());
+
+  // Timeline as follows, in time before final time
+  // (d: day, w: week, h: hour, V: view, C: click, F: final time):
+  //
+  //           90d           30d           1w          1d           1h         F
+  //   1V,1C    |    2V,1C    |    0V,2C   |   1V,0C   |   2V,2C    |   1V,2C  |
+
+  {
+    std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+    storage->RecordViewClick(record_view);
+    storage->RecordViewClick(record_click);
+
+    // No maintenance run.
+    EXPECT_EQ(base::Time::Min(), storage->GetLastMaintenanceTimeForTesting());
+  }
+
+  task_environment().FastForwardBy(base::Days(90) - base::Days(30));
+
+  {
+    std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+    storage->RecordViewClick(record_view);
+    storage->RecordViewClick(record_view);
+
+    storage->RecordViewClick(record_click);
+
+    // No maintenance run.
+    EXPECT_EQ(base::Time::Min(), storage->GetLastMaintenanceTimeForTesting());
+  }
+
+  task_environment().FastForwardBy(base::Days(30) - base::Days(7));
+
+  {
+    std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+    storage->RecordViewClick(record_click);
+    storage->RecordViewClick(record_click);
+
+    // No maintenance run.
+    EXPECT_EQ(base::Time::Min(), storage->GetLastMaintenanceTimeForTesting());
+  }
+
+  task_environment().FastForwardBy(base::Days(7) - base::Days(1));
+
+  {
+    std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+    storage->RecordViewClick(record_view);
+
+    // No maintenance run.
+    EXPECT_EQ(base::Time::Min(), storage->GetLastMaintenanceTimeForTesting());
+  }
+
+  task_environment().FastForwardBy(base::Days(1) - base::Hours(1));
+
+  {
+    std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+    storage->RecordViewClick(record_view);
+    storage->RecordViewClick(record_view);
+
+    storage->RecordViewClick(record_click);
+    storage->RecordViewClick(record_click);
+
+    // No maintenance run.
+    EXPECT_EQ(base::Time::Min(), storage->GetLastMaintenanceTimeForTesting());
+  }
+
+  task_environment().FastForwardBy(base::Hours(1));
+
+  {
+    std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+    storage->RecordViewClick(record_view);
+
+    storage->RecordViewClick(record_click);
+    storage->RecordViewClick(record_click);
+
+    // No maintenance run.
+    EXPECT_EQ(base::Time::Min(), storage->GetLastMaintenanceTimeForTesting());
+  }
+
+  // Fast forward one more second so that events aren't on the exact boundaries
+  // between time buckets. Each event will go to the next older time bucket,
+  // and the oldest events fall out of reporting.
+  task_environment().FastForwardBy(base::Seconds(1));
+
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(1, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(3, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(4, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(4, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(GetParam() == GroupLifetime::k90Day ? 6 : 4,
+            view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(2, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(4, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(4, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(6, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(GetParam() == GroupLifetime::k90Day ? 7 : 6,
+            view_and_click_counts->click_counts->past_90_days);
+
+  // No maintenance run.
+  EXPECT_EQ(base::Time::Min(), storage->GetLastMaintenanceTimeForTesting());
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_NotEligibleOrigin) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record;
+  record.type = AdAuctionEventRecord::Type::kView;
+  record.providing_origin = kViewClickProviderOrigin1;
+  record.eligible_origins = {kViewClickEligibleOrigin2};
+  ASSERT_TRUE(record.IsValid());
+  storage->RecordViewClick(record);
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_ProviderMismatch) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record;
+  record.type = AdAuctionEventRecord::Type::kView;
+  record.providing_origin = kViewClickProviderOrigin1;
+  record.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record.IsValid());
+  storage->RecordViewClick(record);
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin2}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_MultipleProviders) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record_provider_1;
+  record_provider_1.type = AdAuctionEventRecord::Type::kView;
+  record_provider_1.providing_origin = kViewClickProviderOrigin1;
+  record_provider_1.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_provider_1.IsValid());
+
+  storage->RecordViewClick(record_provider_1);
+
+  AdAuctionEventRecord record_view_provider_2;
+  record_view_provider_2.type = AdAuctionEventRecord::Type::kView;
+  record_view_provider_2.providing_origin = kViewClickProviderOrigin1;
+  record_view_provider_2.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_view_provider_2.IsValid());
+
+  AdAuctionEventRecord record_click_provider_2;
+  record_click_provider_2.type = AdAuctionEventRecord::Type::kClick;
+  record_click_provider_2.providing_origin = kViewClickProviderOrigin1;
+  record_click_provider_2.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_click_provider_2.IsValid());
+
+  storage->RecordViewClick(record_view_provider_2);
+  storage->RecordViewClick(record_click_provider_2);
+
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {
+      {kViewClickProviderOrigin1, kViewClickProviderOrigin2}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(2, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(2, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(2, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(2, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(2, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(1, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(1, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(1, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(1, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(1, view_and_click_counts->click_counts->past_90_days);
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_RateLimited) {
+  // Max of 10 views, 10 clicks, every 20 seconds, per (providing origin,
+  // eligible origin).
+  constexpr int kMaxEvents = 10;
+  constexpr base::TimeDelta kMaxEventsDelta = base::Seconds(20);
+
+  AdAuctionEventRecord record_view;
+  record_view.type = AdAuctionEventRecord::Type::kView;
+  record_view.providing_origin = kViewClickProviderOrigin1;
+  record_view.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_view.IsValid());
+
+  AdAuctionEventRecord record_click;
+  record_click.type = AdAuctionEventRecord::Type::kClick;
+  record_click.providing_origin = kViewClickProviderOrigin1;
+  record_click.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_click.IsValid());
+
+  AdAuctionEventRecord record_view_other_provider;
+  record_view_other_provider.type = AdAuctionEventRecord::Type::kView;
+  record_view_other_provider.providing_origin = kViewClickProviderOrigin2;
+  record_view_other_provider.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_view_other_provider.IsValid());
+
+  AdAuctionEventRecord record_click_other_eligible_origin;
+  record_click_other_eligible_origin.type = AdAuctionEventRecord::Type::kClick;
+  record_click_other_eligible_origin.providing_origin =
+      kViewClickProviderOrigin1;
+  record_click_other_eligible_origin.eligible_origins = {
+      kViewClickEligibleOrigin2};
+  ASSERT_TRUE(record_click_other_eligible_origin.IsValid());
+
+  // Which gets rate limited first, views, or clicks. Checking what happens in
+  // each scenario ensures that one of views and clicks getting rate limited
+  // doesn't mean the other one will be rate limited.
+  enum class Scenario {
+    kViewFirst = 0,
+    kClickFirst,
+  };
+  for (Scenario scenario : {Scenario::kViewFirst, Scenario::kClickFirst}) {
+    SCOPED_TRACE(static_cast<int>(scenario));
+
+    // First, create the storage, and join an interest group.
+    std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+    InterestGroup g1 = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+    g1.view_and_click_counts_providers = {
+        {kViewClickProviderOrigin1, kViewClickProviderOrigin2}};
+    g1.expiry = base::Time::Now() + base::Days(90);
+    storage->JoinInterestGroup(g1, GURL("https://joining-site.test"));
+
+    InterestGroup g2 = NewInterestGroup(kViewClickEligibleOrigin2, "shoes");
+    g2.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+    g2.expiry = base::Time::Now() + base::Days(90);
+    storage->JoinInterestGroup(g2, GURL("https://joining-site.test"));
+
+    // Now record kMaxEvents + 1 events of the first type. Only kMaxEvents get
+    // recorded.
+    for (int i = 0; i < kMaxEvents + 1; i++) {
+      switch (scenario) {
+        case Scenario::kViewFirst:
+          storage->RecordViewClick(record_view);
+          break;
+        case Scenario::kClickFirst:
+          storage->RecordViewClick(record_click);
+          break;
+      }
+    }
+
+    {
+      std::vector<StorageInterestGroup> groups =
+          storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+      ASSERT_EQ(1u, groups.size());
+
+      blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+          groups[0].bidding_browser_signals->view_and_click_counts;
+
+      int view_count = 0;
+      int click_count = 0;
+      switch (scenario) {
+        case Scenario::kViewFirst:
+          view_count = kMaxEvents;
+          break;
+        case Scenario::kClickFirst:
+          click_count = kMaxEvents;
+          break;
+      }
+
+      EXPECT_EQ(view_count, view_and_click_counts->view_counts->past_hour);
+      EXPECT_EQ(view_count, view_and_click_counts->view_counts->past_day);
+      EXPECT_EQ(view_count, view_and_click_counts->view_counts->past_week);
+      EXPECT_EQ(view_count, view_and_click_counts->view_counts->past_30_days);
+      EXPECT_EQ(view_count, view_and_click_counts->view_counts->past_90_days);
+      EXPECT_EQ(click_count, view_and_click_counts->click_counts->past_hour);
+      EXPECT_EQ(click_count, view_and_click_counts->click_counts->past_day);
+      EXPECT_EQ(click_count, view_and_click_counts->click_counts->past_week);
+      EXPECT_EQ(click_count, view_and_click_counts->click_counts->past_30_days);
+      EXPECT_EQ(click_count, view_and_click_counts->click_counts->past_90_days);
+    }
+
+    // Now record kMaxEvents + 1 events of the second type. Only kMaxEvents get
+    // recorded.
+    for (int i = 0; i < kMaxEvents + 1; i++) {
+      switch (scenario) {
+        case Scenario::kViewFirst:
+          storage->RecordViewClick(record_click);
+          break;
+        case Scenario::kClickFirst:
+          storage->RecordViewClick(record_view);
+          break;
+      }
+    }
+
+    {
+      std::vector<StorageInterestGroup> groups =
+          storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+      ASSERT_EQ(1u, groups.size());
+
+      blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+          groups[0].bidding_browser_signals->view_and_click_counts;
+
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->view_counts->past_hour);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->view_counts->past_day);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->view_counts->past_week);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->view_counts->past_30_days);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->view_counts->past_90_days);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->click_counts->past_hour);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->click_counts->past_day);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->click_counts->past_week);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->click_counts->past_30_days);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->click_counts->past_90_days);
+    }
+
+    // (kViewClickEligibleOrigin1, kViewClickProviderOrigin1)'s currently rate
+    // limited, but events for other eligible origins and providers should
+    // be counted.
+    storage->RecordViewClick(record_view_other_provider);
+    storage->RecordViewClick(record_click_other_eligible_origin);
+
+    {
+      std::vector<StorageInterestGroup> groups =
+          storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+      ASSERT_EQ(1u, groups.size());
+
+      blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+          groups[0].bidding_browser_signals->view_and_click_counts;
+
+      EXPECT_EQ(kMaxEvents + 1, view_and_click_counts->view_counts->past_hour);
+      EXPECT_EQ(kMaxEvents + 1, view_and_click_counts->view_counts->past_day);
+      EXPECT_EQ(kMaxEvents + 1, view_and_click_counts->view_counts->past_week);
+      EXPECT_EQ(kMaxEvents + 1,
+                view_and_click_counts->view_counts->past_30_days);
+      EXPECT_EQ(kMaxEvents + 1,
+                view_and_click_counts->view_counts->past_90_days);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->click_counts->past_hour);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->click_counts->past_day);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->click_counts->past_week);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->click_counts->past_30_days);
+      EXPECT_EQ(kMaxEvents, view_and_click_counts->click_counts->past_90_days);
+    }
+
+    {
+      std::vector<StorageInterestGroup> groups =
+          storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin2);
+      ASSERT_EQ(1u, groups.size());
+
+      blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+          groups[0].bidding_browser_signals->view_and_click_counts;
+
+      EXPECT_EQ(0, view_and_click_counts->view_counts->past_hour);
+      EXPECT_EQ(0, view_and_click_counts->view_counts->past_day);
+      EXPECT_EQ(0, view_and_click_counts->view_counts->past_week);
+      EXPECT_EQ(0, view_and_click_counts->view_counts->past_30_days);
+      EXPECT_EQ(0, view_and_click_counts->view_counts->past_90_days);
+      EXPECT_EQ(1, view_and_click_counts->click_counts->past_hour);
+      EXPECT_EQ(1, view_and_click_counts->click_counts->past_day);
+      EXPECT_EQ(1, view_and_click_counts->click_counts->past_week);
+      EXPECT_EQ(1, view_and_click_counts->click_counts->past_30_days);
+      EXPECT_EQ(1, view_and_click_counts->click_counts->past_90_days);
+    }
+
+    // Finally advance time. (kViewClickProviderOrigin1,
+    // kViewClickEligibleOrigin1) should no longer be rate-limited.
+    task_environment().FastForwardBy(kMaxEventsDelta + base::Microseconds(1));
+
+    storage->RecordViewClick(record_view);
+    storage->RecordViewClick(record_click);
+
+    {
+      std::vector<StorageInterestGroup> groups =
+          storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+      ASSERT_EQ(1u, groups.size());
+
+      blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+          groups[0].bidding_browser_signals->view_and_click_counts;
+
+      EXPECT_EQ(kMaxEvents + 2, view_and_click_counts->view_counts->past_hour);
+      EXPECT_EQ(kMaxEvents + 2, view_and_click_counts->view_counts->past_day);
+      EXPECT_EQ(kMaxEvents + 2, view_and_click_counts->view_counts->past_week);
+      EXPECT_EQ(kMaxEvents + 2,
+                view_and_click_counts->view_counts->past_30_days);
+      EXPECT_EQ(kMaxEvents + 2,
+                view_and_click_counts->view_counts->past_90_days);
+      EXPECT_EQ(kMaxEvents + 1, view_and_click_counts->click_counts->past_hour);
+      EXPECT_EQ(kMaxEvents + 1, view_and_click_counts->click_counts->past_day);
+      EXPECT_EQ(kMaxEvents + 1, view_and_click_counts->click_counts->past_week);
+      EXPECT_EQ(kMaxEvents + 1,
+                view_and_click_counts->click_counts->past_30_days);
+      EXPECT_EQ(kMaxEvents + 1,
+                view_and_click_counts->click_counts->past_90_days);
+    }
+
+    // Delete the database in case we loop again, creating the database from
+    // another .sql file.
+    storage.reset();
+    base::DeleteFile(db_path());
+  }
+}
+
+TEST_P(InterestGroupStorageDualLifetimeTest,
+       ViewClickStoreRetrieve_TwoEligibleOrigins) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record;
+  record.type = AdAuctionEventRecord::Type::kView;
+  record.providing_origin = kViewClickProviderOrigin1;
+  record.eligible_origins = {kViewClickEligibleOrigin1,
+                             kViewClickEligibleOrigin2};
+  ASSERT_TRUE(record.IsValid());
+  storage->RecordViewClick(record);
+
+  InterestGroup g_cars = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g_cars.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g_cars.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g_cars, GURL("https://joining-site.test"));
+
+  InterestGroup g_shoes = NewInterestGroup(kViewClickEligibleOrigin2, "shoes");
+  g_shoes.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g_shoes.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g_shoes, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups_cars =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups_cars.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts_cars =
+      groups_cars[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(1, view_and_click_counts_cars->view_counts->past_hour);
+  EXPECT_EQ(1, view_and_click_counts_cars->view_counts->past_day);
+  EXPECT_EQ(1, view_and_click_counts_cars->view_counts->past_week);
+  EXPECT_EQ(1, view_and_click_counts_cars->view_counts->past_30_days);
+  EXPECT_EQ(1, view_and_click_counts_cars->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts_cars->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts_cars->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts_cars->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts_cars->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts_cars->click_counts->past_90_days);
+
+  std::vector<StorageInterestGroup> groups_shoes =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups_shoes.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts_shoes =
+      groups_shoes[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(1, view_and_click_counts_shoes->view_counts->past_hour);
+  EXPECT_EQ(1, view_and_click_counts_shoes->view_counts->past_day);
+  EXPECT_EQ(1, view_and_click_counts_shoes->view_counts->past_week);
+  EXPECT_EQ(1, view_and_click_counts_shoes->view_counts->past_30_days);
+  EXPECT_EQ(1, view_and_click_counts_shoes->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts_shoes->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts_shoes->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts_shoes->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts_shoes->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts_shoes->click_counts->past_90_days);
+}
+
+// Make sure that nothing goes wrong when the clock is rolled back, making
+// previously compacted events look fresh again.
+TEST_P(InterestGroupStorageDualLifetimeTest, ClickinessCompactTimeRevert) {
+  base::Time epoch = base::Time::FromDeltaSinceWindowsEpoch(base::TimeDelta());
+
+  // Compact a couple of events that were more than an hour ago, but less than
+  // two.
+  base::Time first_run = epoch + base::Hours(3);
+  ClickinessCompactionEvents events;
+  events.uncompacted_events.add_timestamps(
+      sql::Statement::TimeToSqlValue(first_run - base::Minutes(65)));
+  events.uncompacted_events.add_timestamps(
+      sql::Statement::TimeToSqlValue(first_run - base::Minutes(70)));
+  std::optional<ClickinessCompactionEvents> events2 =
+      ComputeCompactClickiness(first_run, events);
+  ASSERT_TRUE(events2);
+  EXPECT_EQ(0, events2->uncompacted_events.timestamps_size());
+  ASSERT_EQ(1, events2->compacted_events.timestamp_and_counts_size());
+  EXPECT_EQ(2, events2->compacted_events.timestamp_and_counts(0).count());
+  // These get rounded all the way back to base + 1h.
+  EXPECT_EQ(base::Hours(1).InMicroseconds(),
+            events2->compacted_events.timestamp_and_counts(0).timestamp());
+
+  // Now roll back the clock by two hours so they're under one hour old, even
+  // in their post-rounding form.
+  base::Time second_run = epoch + base::Hours(1);
+  std::optional<ClickinessCompactionEvents> events3 =
+      ComputeCompactClickiness(second_run, *events2);
+
+  // There should be two uncompacted events, with same timestamp. Also this
+  // shouldn't DCHECK-fail.
+  ASSERT_EQ(2, events3->uncompacted_events.timestamps_size());
+  EXPECT_EQ(base::Hours(1).InMicroseconds(),
+            events3->uncompacted_events.timestamps(0));
+  EXPECT_EQ(base::Hours(1).InMicroseconds(),
+            events3->uncompacted_events.timestamps(1));
+  EXPECT_EQ(0, events3->compacted_events.timestamp_and_counts_size());
+}
+
+// Try to compact a couple of events that have timestamps in the future; they
+// should be unchanged.
+TEST_P(InterestGroupStorageDualLifetimeTest, ClickinessCompactTimeFuture) {
+  base::Time epoch = base::Time::FromDeltaSinceWindowsEpoch(base::TimeDelta());
+
+  base::Time first_run = epoch + base::Hours(3);
+  ClickinessCompactionEvents events;
+  events.uncompacted_events.add_timestamps(
+      sql::Statement::TimeToSqlValue(first_run + base::Minutes(65)));
+  events.uncompacted_events.add_timestamps(
+      sql::Statement::TimeToSqlValue(first_run + base::Minutes(70)));
+
+  std::optional<ClickinessCompactionEvents> events2 =
+      ComputeCompactClickiness(first_run, events);
+  ASSERT_TRUE(events2);
+  ASSERT_EQ(2, events2->uncompacted_events.timestamps_size());
+  EXPECT_EQ(0, events2->compacted_events.timestamp_and_counts_size());
+  EXPECT_EQ(events.uncompacted_events.timestamps(0),
+            events2->uncompacted_events.timestamps(0));
+  EXPECT_EQ(events.uncompacted_events.timestamps(1),
+            events2->uncompacted_events.timestamps(1));
+}
+
+// Test some entries being compacted into an existing category.
+TEST_P(InterestGroupStorageDualLifetimeTest, ClickinessCompactMerge) {
+  base::Time epoch = base::Time::FromDeltaSinceWindowsEpoch(base::TimeDelta());
+
+  base::Time first_run = epoch + base::Hours(3);
+  ClickinessCompactionEvents events;
+  // These get rounded all the way back to base + 1h, which we already have
+  // entries for.
+  events.uncompacted_events.add_timestamps(
+      sql::Statement::TimeToSqlValue(first_run - base::Minutes(65)));
+  events.uncompacted_events.add_timestamps(
+      sql::Statement::TimeToSqlValue(first_run - base::Minutes(70)));
+  auto* entry = events.compacted_events.add_timestamp_and_counts();
+  entry->set_timestamp(base::Hours(1).InMicroseconds());
+  entry->set_count(3);
+
+  std::optional<ClickinessCompactionEvents> events2 =
+      ComputeCompactClickiness(first_run, events);
+  ASSERT_TRUE(events2);
+  EXPECT_EQ(0, events2->uncompacted_events.timestamps_size());
+  ASSERT_EQ(1, events2->compacted_events.timestamp_and_counts_size());
+  EXPECT_EQ(base::Hours(1).InMicroseconds(),
+            events2->compacted_events.timestamp_and_counts(0).timestamp());
+  EXPECT_EQ(5, events2->compacted_events.timestamp_and_counts(0).count());
+
+  // Add a few more requests afterwards.
+  events2->uncompacted_events.add_timestamps(
+      sql::Statement::TimeToSqlValue(first_run + base::Minutes(5)));
+  events2->uncompacted_events.add_timestamps(
+      sql::Statement::TimeToSqlValue(first_run + base::Minutes(10)));
+
+  // Now make everything more than a day old.
+  base::Time second_run = first_run + base::Hours(25);
+  std::optional<ClickinessCompactionEvents> events3 =
+      ComputeCompactClickiness(second_run, *events2);
+  ASSERT_TRUE(events3);
+  EXPECT_EQ(0, events3->uncompacted_events.timestamps_size());
+  ASSERT_EQ(1, events3->compacted_events.timestamp_and_counts_size());
+  // Here we get rounded to day base.
+  EXPECT_EQ(base::Hours(0).InMicroseconds(),
+            events3->compacted_events.timestamp_and_counts(0).timestamp());
+  EXPECT_EQ(7, events3->compacted_events.timestamp_and_counts(0).count());
+}
+
+INSTANTIATE_TEST_SUITE_P(DualLifetime,
+                         InterestGroupStorageDualLifetimeTest,
+                         ::testing::Values(GroupLifetime::k30Day,
+                                           GroupLifetime::k90Day));
+
 TEST_F(InterestGroupStorageTest, StoresAllFields) {
   StoresAllFieldsTest();
 }
@@ -2115,11 +3427,13 @@ TEST_F(InterestGroupStorageTest, DeleteOriginDeleteAll) {
   EXPECT_THAT(joining_origins,
               UnorderedElementsAre(joining_originA, joining_originB));
 
-  storage->DeleteInterestGroupData(base::BindLambdaForTesting(
-      [&owner_originA](const blink::StorageKey& storage_key) {
+  storage->DeleteInterestGroupData(
+      base::BindLambdaForTesting([&owner_originA](
+                                     const blink::StorageKey& storage_key) {
         return storage_key ==
                blink::StorageKey::CreateFirstParty(owner_originA);
-      }));
+      }),
+      /*user_initiated_deletion=*/true);
 
   origins = storage->GetAllInterestGroupOwners();
   EXPECT_THAT(origins, UnorderedElementsAre(owner_originB, owner_originC));
@@ -2129,18 +3443,21 @@ TEST_F(InterestGroupStorageTest, DeleteOriginDeleteAll) {
 
   // Delete all interest groups that joined on joining_origin A. We expect that
   // we will be left with the one that joined on joining_origin B.
-  storage->DeleteInterestGroupData(base::BindLambdaForTesting(
-      [&joining_originA](const blink::StorageKey& storage_key) {
+  storage->DeleteInterestGroupData(
+      base::BindLambdaForTesting([&joining_originA](
+                                     const blink::StorageKey& storage_key) {
         return storage_key ==
                blink::StorageKey::CreateFirstParty(joining_originA);
-      }));
+      }),
+      /*user_initiated_deletion=*/true);
 
   origins = storage->GetAllInterestGroupOwners();
   EXPECT_THAT(origins, UnorderedElementsAre(owner_originB));
   joining_origins = storage->GetAllInterestGroupJoiningOrigins();
   EXPECT_THAT(joining_origins, UnorderedElementsAre(joining_originB));
 
-  storage->DeleteInterestGroupData(base::NullCallback());
+  storage->DeleteInterestGroupData(base::NullCallback(),
+                                   /*user_initiated_deletion=*/false);
 
   origins = storage->GetAllInterestGroupOwners();
   EXPECT_EQ(0u, origins.size());
@@ -2792,6 +4109,108 @@ class InterestGroupStorageWithNoIdleFastForwardTest
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
+TEST_F(InterestGroupStorageWithNoIdleFastForwardTest, ViewClickExpire) {
+#if BUILDFLAG(IS_MAC)
+  // TODO(crbug.com/434660312): Re-enable on macOS 26 once issues with
+  // unexpected test timeout failures are resolved.
+  if (base::mac::MacOSMajorVersion() == 26) {
+    GTEST_SKIP() << "Disabled on macOS Tahoe.";
+  }
+#endif
+
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record_view;
+  record_view.type = AdAuctionEventRecord::Type::kView;
+  record_view.providing_origin = kViewClickProviderOrigin1;
+  record_view.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_view.IsValid());
+
+  AdAuctionEventRecord record_click;
+  record_click.type = AdAuctionEventRecord::Type::kClick;
+  record_click.providing_origin = kViewClickProviderOrigin1;
+  record_click.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_click.IsValid());
+
+  base::Time start_time = base::Time::Now();
+
+  storage->RecordViewClick(record_view);
+  storage->RecordViewClick(record_view);
+  storage->RecordViewClick(record_click);
+  EXPECT_EQ(true,
+            storage->CheckViewClickCountsForProviderAndEligibleInDbForTesting(
+                kViewClickProviderOrigin1, kViewClickEligibleOrigin1));
+
+  // Quickly fast forward by 91 days (not 90 to account for rounding),
+  // then a bit more to get maintenance to happen with that much time elapsed.
+  FastForwardWithoutIdlingBy(task_environment(), *storage, base::Days(91));
+  task_environment().FastForwardBy(kIdlePeriod);
+
+  // Check that maintenance (and therefore compaction) has occurred.
+  EXPECT_LE(start_time + base::Days(91),
+            storage->GetLastMaintenanceTimeForTesting());
+
+  EXPECT_EQ(false,
+            storage->CheckViewClickCountsForProviderAndEligibleInDbForTesting(
+                kViewClickProviderOrigin1, kViewClickEligibleOrigin1));
+
+  // Doing a fancy high-level read via an IG just gives 0 for all counters.
+  InterestGroup g = NewInterestGroup(kViewClickEligibleOrigin1, "cars");
+  g.view_and_click_counts_providers = {{kViewClickProviderOrigin1}};
+  g.expiry = base::Time::Now() + base::Days(90);
+  storage->JoinInterestGroup(g, GURL("https://joining-site.test"));
+
+  std::vector<StorageInterestGroup> groups =
+      storage->GetInterestGroupsForOwner(kViewClickEligibleOrigin1);
+  ASSERT_EQ(1u, groups.size());
+
+  blink::mojom::ViewAndClickCountsPtr& view_and_click_counts =
+      groups[0].bidding_browser_signals->view_and_click_counts;
+
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->view_counts->past_90_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_hour);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_day);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_week);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_30_days);
+  EXPECT_EQ(0, view_and_click_counts->click_counts->past_90_days);
+}
+
+// Regression check for no failures if compaction has to remove multiple rows.
+TEST_F(InterestGroupStorageWithNoIdleFastForwardTest, ViewClickExpire2) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  AdAuctionEventRecord record_view;
+  record_view.type = AdAuctionEventRecord::Type::kView;
+  record_view.providing_origin = kViewClickProviderOrigin1;
+  record_view.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_view.IsValid());
+
+  // View from another provider.
+  AdAuctionEventRecord record_view2;
+  record_view2.type = AdAuctionEventRecord::Type::kView;
+  record_view2.providing_origin = kViewClickProviderOrigin2;
+  record_view2.eligible_origins = {kViewClickEligibleOrigin1};
+  ASSERT_TRUE(record_view2.IsValid());
+
+  base::Time start_time = base::Time::Now();
+
+  storage->RecordViewClick(record_view);
+  storage->RecordViewClick(record_view2);
+
+  // Quickly fast forward by 91 days (not 90 to account for rounding),
+  // then a bit more to get maintenance to happen with that much time elapsed.
+  FastForwardWithoutIdlingBy(task_environment(), *storage, base::Days(91));
+  task_environment().FastForwardBy(kIdlePeriod);
+
+  // Check that maintenance (and therefore compaction) has occurred.
+  EXPECT_LE(start_time + base::Days(91),
+            storage->GetLastMaintenanceTimeForTesting());
+}
+
 // Like InterestGroupStorage.ExpirationDeletesMetadata, but it also checks edge
 // cases near the expiration point.
 //
@@ -2806,6 +4225,14 @@ class InterestGroupStorageWithNoIdleFastForwardTest
 // enforced by maintenance, and when re-joining without maintenance.
 TEST_F(InterestGroupStorageWithNoIdleFastForwardTest,
        ExpirationDeletesMetadata_LargeLifetimes) {
+#if BUILDFLAG(IS_MAC)
+  // TODO(crbug.com/434660312): Re-enable on macOS 26 once issues with
+  // unexpected test timeout failures are resolved.
+  if (base::mac::MacOSMajorVersion() == 26) {
+    GTEST_SKIP() << "Disabled on macOS Tahoe.";
+  }
+#endif
+
   base::HistogramTester histograms;
 
   // NOTE: These must be large enough for the fast forwards and maintenance
@@ -3560,22 +4987,26 @@ TEST_F(InterestGroupStorageTest, UpgradeFromV31) {
       base::Time::Now().ToDeltaSinceWindowsEpoch().CeilToMultiple(
           base::Hours(1)));
   storage->RecordDebugReportLockout(now_nearest_next_hour, base::Days(90));
-  std::optional<DebugReportLockout> lockout = storage->GetDebugReportLockout();
-  ASSERT_TRUE(lockout.has_value());
-  EXPECT_EQ(now_nearest_next_hour, lockout->starting_time);
-  EXPECT_EQ(base::Days(90), lockout->duration);
+  std::optional<DebugReportLockoutAndCooldowns> lockout_and_cooldowns =
+      storage->GetDebugReportLockoutAndAllCooldowns();
+  ASSERT_TRUE(lockout_and_cooldowns.has_value());
+  ASSERT_TRUE(lockout_and_cooldowns->lockout.has_value());
+  EXPECT_EQ(now_nearest_next_hour,
+            lockout_and_cooldowns->lockout->starting_time);
+  EXPECT_EQ(base::Days(90), lockout_and_cooldowns->lockout->duration);
 }
 
 TEST_F(InterestGroupStorageTest, MultiVersionUpgradeTest) {
   constexpr char kMisssingFileError[] =
       "You can generate the missing .sql file for the current database "
-      "version by running: "
-      "`out/Default/content_unittests "
+      "version by running: \n\n"
+      "out/Default/content_unittests "
       "--gtest_filter=\"*InterestGroupStorage*Test*DumpAllIgFields\" "
-      "--dump-all-ig-fields` after installing sqlite3 from your package "
-      "manager -- you can also build the Chromium `sqlite_shell` GN "
-      "target and rename / symlink it on your path as sqlite3. \n\n***Make "
-      "sure to add the generated file to source control***.\n\n";
+      "--dump-all-ig-fields\n\n"
+      "after installing sqlite3 from your package manager -- you can also "
+      "build the Chromium `sqlite_shell` GN target and rename / symlink it on "
+      "your path as sqlite3. \n\n"
+      "***Make sure to add the generated file to source control***.\n\n";
   for (int i = kOldestAllFieldsVersion;
        i <= InterestGroupStorage::GetCurrentVersionNumberForTesting() - 1;
        i++) {
@@ -4243,6 +5674,199 @@ TEST_F(InterestGroupStorageTest, SetGetBiddingAndAuctionKeys) {
   EXPECT_EQ(a_loaded_keys, a_keys);
   EXPECT_EQ(expiration, a_expiration);
   EXPECT_TRUE(b_loaded_keys.empty());
+}
+
+TEST_F(InterestGroupStorageTest, WriteAndLoadCachedKAnonKeys) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  constexpr std::string kKey1 = "key1";
+  constexpr std::string kKey2 = "key2";
+  constexpr std::string kKey3 = "key3";
+  constexpr std::string kKey4 = "key4";
+
+  base::test::ScopedFeatureList scoped_feature_to_enforce_limit;
+  scoped_feature_to_enforce_limit.InitAndEnableFeatureWithParameters(
+      features::kFledgeCacheKAnonHashedKeys,
+      {{"CacheKAnonHashedKeysTtl", "1h"}});
+
+  base::Time now = base::Time::Now();
+
+  // No keys are cached before any are written.
+  {
+    base::HistogramTester histograms;
+    InterestGroupStorage::KAnonymityCacheResponse cache_repsonse =
+        storage->LoadPositiveHashedKAnonymityKeysFromCache(
+            {kKey1, kKey2, kKey3, kKey4}, /*check_time=*/now);
+    EXPECT_THAT(cache_repsonse.positive_hashed_keys_from_cache,
+                testing::IsEmpty());
+    EXPECT_THAT(cache_repsonse.ids_to_query_from_server,
+                testing::ElementsAre(kKey1, kKey2, kKey3, kKey4));
+    histograms.ExpectUniqueSample(
+        "Storage.InterestGroup.KAnonymityKeysCacheHitRate", 0, 1);
+  }
+
+  // Cached values should be reused.
+  EXPECT_TRUE(storage->WriteHashedKAnonymityKeysToCache(
+      /*positive_hashed_keys=*/{kKey1},
+      /*negative_hashed_keys=*/{kKey2},
+      /*fetch_time=*/now));
+  {
+    base::HistogramTester histograms;
+    InterestGroupStorage::KAnonymityCacheResponse cache_repsonse =
+        storage->LoadPositiveHashedKAnonymityKeysFromCache(
+            {kKey1, kKey2, kKey3, kKey4}, /*check_time=*/now);
+    EXPECT_THAT(cache_repsonse.positive_hashed_keys_from_cache,
+                testing::ElementsAre(kKey1));
+    EXPECT_THAT(cache_repsonse.ids_to_query_from_server,
+                testing::ElementsAre(kKey3, kKey4));
+    histograms.ExpectUniqueSample(
+        "Storage.InterestGroup.KAnonymityKeysCacheHitRate", 50, 1);
+  }
+
+  // Move forward by 30 minutes (half of the TTL); everything's still valid.
+  now += base::Minutes(30);
+  {
+    base::HistogramTester histograms;
+    InterestGroupStorage::KAnonymityCacheResponse cache_repsonse =
+        storage->LoadPositiveHashedKAnonymityKeysFromCache(
+            {kKey1, kKey2, kKey3, kKey4}, /*check_time=*/now);
+    EXPECT_THAT(cache_repsonse.positive_hashed_keys_from_cache,
+                testing::ElementsAre(kKey1));
+    EXPECT_THAT(cache_repsonse.ids_to_query_from_server,
+                testing::ElementsAre(kKey3, kKey4));
+    histograms.ExpectUniqueSample(
+        "Storage.InterestGroup.KAnonymityKeysCacheHitRate", 50, 1);
+  }
+
+  // Cached entries can be overwritten. We make key2 k-anon now. (This wouldn't
+  // happen in production, because we wouldn't fetch keys from the k-anonymity
+  // server if they're found in the cache.) We also add key3 to the cache as not
+  // k-anonymous.
+  EXPECT_TRUE(storage->WriteHashedKAnonymityKeysToCache(
+      /*positive_hashed_keys=*/{kKey2},
+      /*negative_hashed_keys=*/{kKey3},
+      /*fetch_time=*/now));
+  {
+    base::HistogramTester histograms;
+    InterestGroupStorage::KAnonymityCacheResponse cache_repsonse =
+        storage->LoadPositiveHashedKAnonymityKeysFromCache(
+            {kKey1, kKey2, kKey3, kKey4}, /*check_time=*/now);
+    EXPECT_THAT(cache_repsonse.positive_hashed_keys_from_cache,
+                testing::ElementsAre(kKey1, kKey2));
+    EXPECT_THAT(cache_repsonse.ids_to_query_from_server,
+                testing::ElementsAre(kKey4));
+    histograms.ExpectUniqueSample(
+        "Storage.InterestGroup.KAnonymityKeysCacheHitRate", 75, 1);
+  }
+
+  // Move forward by 30 minutes (half of the TTL); everything's still valid
+  // because cache entries are still valid right at the TTL.
+  now += base::Minutes(30);
+  {
+    base::HistogramTester histograms;
+    InterestGroupStorage::KAnonymityCacheResponse cache_repsonse =
+        storage->LoadPositiveHashedKAnonymityKeysFromCache(
+            {kKey1, kKey2, kKey3, kKey4}, /*check_time=*/now);
+    EXPECT_THAT(cache_repsonse.positive_hashed_keys_from_cache,
+                testing::ElementsAre(kKey1, kKey2));
+    EXPECT_THAT(cache_repsonse.ids_to_query_from_server,
+                testing::ElementsAre(kKey4));
+    histograms.ExpectUniqueSample(
+        "Storage.InterestGroup.KAnonymityKeysCacheHitRate", 75, 1);
+  }
+
+  // One minute later, key1, which was written 61 minutes ago (> than the TTL),
+  // is no longer in the cache.
+  now += base::Minutes(1);
+  {
+    base::HistogramTester histograms;
+    InterestGroupStorage::KAnonymityCacheResponse cache_repsonse =
+        storage->LoadPositiveHashedKAnonymityKeysFromCache(
+            {kKey1, kKey2, kKey3, kKey4}, /*check_time=*/now);
+    EXPECT_THAT(cache_repsonse.positive_hashed_keys_from_cache,
+                testing::ElementsAre(kKey2));
+    EXPECT_THAT(cache_repsonse.ids_to_query_from_server,
+                testing::ElementsAre(kKey1, kKey4));
+    histograms.ExpectUniqueSample(
+        "Storage.InterestGroup.KAnonymityKeysCacheHitRate", 50, 1);
+  }
+
+  // And finally, 60 minutes after that, all keys are expired.
+  now += base::Hours(1);
+  {
+    base::HistogramTester histograms;
+    InterestGroupStorage::KAnonymityCacheResponse cache_repsonse =
+        storage->LoadPositiveHashedKAnonymityKeysFromCache(
+            {kKey1, kKey2, kKey3, kKey4}, /*check_time=*/now);
+    EXPECT_THAT(cache_repsonse.positive_hashed_keys_from_cache,
+                testing::IsEmpty());
+    EXPECT_THAT(cache_repsonse.ids_to_query_from_server,
+                testing::ElementsAre(kKey1, kKey2, kKey3, kKey4));
+    histograms.ExpectUniqueSample(
+        "Storage.InterestGroup.KAnonymityKeysCacheHitRate", 0, 1);
+  }
+}
+
+// Loads a large number of keys to ensure that the batched lookups work.
+TEST_F(InterestGroupStorageTest, WriteAndLoadCachedKAnonKeys_BatchedLookups) {
+  std::unique_ptr<InterestGroupStorage> storage = CreateStorage();
+
+  std::vector<std::string> all_keys;
+  for (size_t i = 0; i < 234; ++i) {
+    all_keys.push_back(base::NumberToString(i));
+  }
+
+  base::test::ScopedFeatureList scoped_feature_to_enforce_limit;
+  scoped_feature_to_enforce_limit.InitAndEnableFeatureWithParameters(
+      features::kFledgeCacheKAnonHashedKeys,
+      {{"CacheKAnonHashedKeysTtl", "1h"}});
+
+  base::Time now = base::Time::Now();
+
+  // No keys are cached before any are written.
+  {
+    base::HistogramTester histograms;
+    InterestGroupStorage::KAnonymityCacheResponse cache_repsonse =
+        storage->LoadPositiveHashedKAnonymityKeysFromCache(all_keys,
+                                                           /*check_time=*/now);
+    EXPECT_THAT(cache_repsonse.positive_hashed_keys_from_cache,
+                testing::IsEmpty());
+    EXPECT_THAT(cache_repsonse.ids_to_query_from_server,
+                testing::ElementsAreArray(all_keys));
+    histograms.ExpectUniqueSample(
+        "Storage.InterestGroup.KAnonymityKeysCacheHitRate", 0, 1);
+  }
+
+  std::vector<std::string> positive_keys;
+  std::vector<std::string> negative_keys;
+  std::vector<std::string> other_keys;
+  for (size_t i = 0; i < 234; ++i) {
+    if (i % 4 == 0) {
+      positive_keys.push_back(base::NumberToString(i));
+    } else if (i % 2 == 0) {
+      negative_keys.push_back(base::NumberToString(i));
+    } else {
+      other_keys.push_back(base::NumberToString(i));
+    }
+  }
+
+  // Cached values should be reused.
+  EXPECT_TRUE(storage->WriteHashedKAnonymityKeysToCache(
+      /*positive_hashed_keys=*/positive_keys,
+      /*negative_hashed_keys=*/negative_keys,
+      /*fetch_time=*/now));
+  {
+    base::HistogramTester histograms;
+    InterestGroupStorage::KAnonymityCacheResponse cache_repsonse =
+        storage->LoadPositiveHashedKAnonymityKeysFromCache(all_keys,
+                                                           /*check_time=*/now);
+    EXPECT_THAT(cache_repsonse.positive_hashed_keys_from_cache,
+                testing::ElementsAreArray(positive_keys));
+    EXPECT_THAT(cache_repsonse.ids_to_query_from_server,
+                testing::ElementsAreArray(other_keys));
+    histograms.ExpectUniqueSample(
+        "Storage.InterestGroup.KAnonymityKeysCacheHitRate", 50, 1);
+  }
 }
 
 }  // namespace

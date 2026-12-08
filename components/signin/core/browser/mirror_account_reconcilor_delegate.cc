@@ -4,7 +4,6 @@
 
 #include "components/signin/core/browser/mirror_account_reconcilor_delegate.h"
 
-#include "base/containers/contains.h"
 #include "base/logging.h"
 #include "build/build_config.h"
 #include "components/signin/core/browser/account_reconcilor.h"
@@ -15,7 +14,7 @@ MirrorAccountReconcilorDelegate::MirrorAccountReconcilorDelegate(
     IdentityManager* identity_manager)
     : identity_manager_(identity_manager) {
   DCHECK(identity_manager_);
-  identity_manager_->AddObserver(this);
+  identity_manager_observation_.Observe(identity_manager_);
   reconcile_enabled_ =
       identity_manager_->HasPrimaryAccount(GetConsentLevelForPrimaryAccount());
 }
@@ -44,11 +43,7 @@ ConsentLevel MirrorAccountReconcilorDelegate::GetConsentLevelForPrimaryAccount()
   // Ash.
   return ConsentLevel::kSync;
 #else
-  // For mobile (iOS, Android) and Lacros.
-  //
-  // Whenever Mirror is enabled on a Lacros Profile, the Primary Account may or
-  // may not have consented to Chrome Sync. But we want to enable
-  // `AccountReconcilor` regardless - for minting Gaia cookies.
+  // For mobile (iOS, Android).
   return ConsentLevel::kSignin;
 #endif
 }
@@ -83,6 +78,12 @@ void MirrorAccountReconcilorDelegate::OnPrimaryAccountChanged(
   } else {
     reconcilor()->DisableReconcile(true /* logout_all_gaia_accounts */);
   }
+}
+
+void MirrorAccountReconcilorDelegate::OnIdentityManagerShutdown(
+    signin::IdentityManager* identity_manager) {
+  identity_manager_observation_.Reset();
+  identity_manager_ = nullptr;
 }
 
 }  // namespace signin

@@ -4,14 +4,15 @@
 
 package org.chromium.components.page_info;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.components.content_settings.PrefNames.IN_CONTEXT_COOKIE_CONTROLS_OPENED;
 
 import android.view.View;
 import android.view.ViewGroup;
 
-import androidx.annotation.VisibleForTesting;
-
 import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.components.browser_ui.site_settings.SingleWebsiteSettings;
 import org.chromium.components.browser_ui.site_settings.SiteDataCleaner;
 import org.chromium.components.browser_ui.site_settings.SiteSettingsCategory;
@@ -23,33 +24,30 @@ import org.chromium.components.browsing_data.DeleteBrowsingDataAction;
 import org.chromium.components.content_settings.CookieControlsBridge;
 import org.chromium.components.content_settings.CookieControlsEnforcement;
 import org.chromium.components.content_settings.CookieControlsObserver;
+import org.chromium.components.content_settings.CookieControlsState;
 import org.chromium.components.embedder_support.util.Origin;
 import org.chromium.components.user_prefs.UserPrefs;
 
 import java.util.Collection;
 
 /** Class for controlling the page info cookies section. */
+@NullMarked
 public class PageInfoCookiesController extends PageInfoPreferenceSubpageController
         implements CookieControlsObserver {
     private final PageInfoMainController mMainController;
     private final PageInfoRowView mRowView;
     private final String mFullUrl;
-    private final String mTitle;
-    private CookieControlsBridge mBridge;
-    private PageInfoCookiesSettings mSubPage;
-
-    private boolean mCookieControlsVisible;
-    private boolean mThirdPartyCookiesBlocked;
+    private String mTitle;
+    private @Nullable CookieControlsBridge mBridge;
+    private @Nullable PageInfoCookiesSettings mSubPage;
+    private int mControlsState;
     private int mEnforcement;
     private long mExpiration;
     private boolean mShouldDisplaySiteBreakageString;
-    private Website mWebsite;
-    private boolean mBlockAll3pc;
-    private boolean mIsIncognito;
-    private boolean mIsModeBUi;
-    private int mDaysUntilExpirationForTesting;
-    private boolean mFixedExpirationForTesting;
-    private Collection<Website> mRwsInfoForTesting;
+    private @Nullable Website mWebsite;
+    private final boolean mIsSiteSettingsAvailable;
+    private @Nullable Integer mDaysUntilExpirationForTesting;
+    private @Nullable Collection<Website> mRwsInfoForTesting;
 
     public PageInfoCookiesController(
             PageInfoMainController mainController,
@@ -57,26 +55,15 @@ public class PageInfoCookiesController extends PageInfoPreferenceSubpageControll
             PageInfoControllerDelegate delegate) {
         super(delegate);
 
-        mBlockAll3pc = delegate.allThirdPartyCookiesBlockedTrackingProtection();
-        mIsIncognito = delegate.isIncognito();
-
-        mIsModeBUi = delegate.showTrackingProtectionUi();
-
         mMainController = mainController;
         mRowView = rowView;
         mFullUrl = mainController.getURL().getSpec();
-        mTitle = mRowView.getContext().getString(R.string.page_info_cookies_title);
+        mIsSiteSettingsAvailable = delegate.isSiteSettingsAvailable();
         mBridge = delegate.createCookieControlsBridge(this);
 
-        PageInfoRowView.ViewParams rowParams = new PageInfoRowView.ViewParams();
-        rowParams.visible = delegate.isSiteSettingsAvailable();
-        rowParams.title = mTitle;
-        rowParams.iconResId = R.drawable.permission_cookie;
-        rowParams.decreaseIconSize = true;
-        rowParams.clickCallback = this::launchSubpage;
-        mRowView.setParams(rowParams);
         mShouldDisplaySiteBreakageString = false;
-        updateRowViewSubtitle();
+
+        updateRowParams();
     }
 
     private void launchSubpage() {
@@ -95,35 +82,30 @@ public class PageInfoCookiesController extends PageInfoPreferenceSubpageControll
     }
 
     @Override
-    public View createViewForSubpage(ViewGroup parent) {
+    public @Nullable View createViewForSubpage(ViewGroup parent) {
         assert mSubPage == null;
         if (!canCreateSubpageFragment()) return null;
 
         mSubPage = new PageInfoCookiesSettings();
         View view = addSubpageFragment(mSubPage);
+        var delegate = getDelegate();
         PageInfoCookiesSettings.PageInfoCookiesViewParams params =
-                new PageInfoCookiesSettings.PageInfoCookiesViewParams();
-        params.thirdPartyCookieBlockingEnabled = getDelegate().cookieControlsShown();
-        params.onThirdPartyCookieToggleChanged = this::onThirdPartyCookieToggleChanged;
-        params.onClearCallback = this::onClearCookiesClicked;
-        params.onCookieSettingsLinkClicked = getDelegate()::showCookieSettings;
-        params.onFeedbackLinkClicked = getDelegate()::showCookieFeedback;
-        params.disableCookieDeletion = isDeletionDisabled();
-        params.hostName = mMainController.getURL().getHost();
-        params.blockAll3pc = mBlockAll3pc;
-        params.isIncognito = mIsIncognito;
-        params.fixedExpirationForTesting = mFixedExpirationForTesting;
-        params.daysUntilExpirationForTesting = mDaysUntilExpirationForTesting;
-        params.isModeBUi = mIsModeBUi;
-        mSubPage.setParams(params);
-        mSubPage.setCookieStatus(
-                mCookieControlsVisible, mThirdPartyCookiesBlocked, mEnforcement, mExpiration);
-        mSubPage.setPageInfoDelegate(getDelegate());
+                new PageInfoCookiesSettings.PageInfoCookiesViewParams(
+                        /* onThirdPartyCookieToggleChanged= */ this
+                                ::onThirdPartyCookieToggleChanged,
+                        /* onClearCallback= */ this::onClearCookiesClicked,
+                        /* onCookieSettingsLinkClicked= */ delegate::showCookieSettings,
+                        /* onFeedbackLinkClicked= */ delegate::showCookieFeedback,
+                        /* disableCookieDeletion= */ isDeletionDisabled(),
+                        /* hostName= */ mMainController.getURL().getHost(),
+                        /* daysUntilExpirationForTesting= */ mDaysUntilExpirationForTesting);
+        mSubPage.setParams(params, delegate);
+        mSubPage.updateState(mControlsState, mEnforcement, mExpiration);
 
         SiteSettingsCategory storageCategory =
                 SiteSettingsCategory.createFromType(
                         mMainController.getBrowserContext(), SiteSettingsCategory.Type.USE_STORAGE);
-        new WebsitePermissionsFetcher(getDelegate().getSiteSettingsDelegate())
+        new WebsitePermissionsFetcher(delegate.getSiteSettingsDelegate())
                 .fetchPreferencesForCategoryAndPopulateRwsInfo(
                         storageCategory, this::onStorageFetched);
         if (mRwsInfoForTesting != null) {
@@ -136,6 +118,7 @@ public class PageInfoCookiesController extends PageInfoPreferenceSubpageControll
     private void onStorageFetched(Collection<Website> result) {
         String origin = Origin.createOrThrow(mFullUrl).toString();
         WebsiteAddress address = WebsiteAddress.create(origin);
+        assert address != null;
 
         mWebsite =
                 SingleWebsiteSettings.mergePermissionAndStorageInfoForTopLevelOrigin(
@@ -184,37 +167,30 @@ public class PageInfoCookiesController extends PageInfoPreferenceSubpageControll
     public void updateRowIfNeeded() {}
 
     @Override
+    public void updateSubpageIfNeeded() {}
+
+    @Override
     public void onSubpageRemoved() {
         mSubPage = null;
         removeSubpageFragment();
     }
 
     @Override
-    public void onStatusChanged(
-            boolean controlsVisible,
-            boolean protectionsOn,
-            int enforcement,
-            int blockingStatus,
-            long expiration) {
-        mCookieControlsVisible = controlsVisible;
-        mThirdPartyCookiesBlocked = protectionsOn;
+    public void onStatusChanged(int controlsState, int enforcement, long expiration) {
+        mControlsState = controlsState;
         mEnforcement = enforcement;
         mExpiration = expiration;
-
-        updateRowViewSubtitle();
+        updateRowParams();
 
         if (mSubPage != null) {
-            mSubPage.setCookieStatus(
-                    mCookieControlsVisible, mThirdPartyCookiesBlocked, mEnforcement, expiration);
+            mSubPage.updateState(mControlsState, mEnforcement, mExpiration);
         }
     }
 
     @Override
     public void onHighlightCookieControl(boolean shouldHighlight) {
-        if (!mIsModeBUi) {
-            mShouldDisplaySiteBreakageString = shouldHighlight;
-        }
-        updateRowViewSubtitle();
+        mShouldDisplaySiteBreakageString = shouldHighlight;
+        mRowView.updateSubtitle(getRowViewSubtitle());
     }
 
     private boolean isDeletionDisabled() {
@@ -222,63 +198,52 @@ public class PageInfoCookiesController extends PageInfoPreferenceSubpageControll
                 mMainController.getBrowserContext(), mFullUrl);
     }
 
-    private void updateRowViewSubtitle() {
-        if (mEnforcement == CookieControlsEnforcement.ENFORCED_BY_TPCD_GRANT) {
-            mRowView.updateSubtitle(
-                    mRowView.getContext().getString(R.string.page_info_cookies_subtitle_allowed));
-            return;
-        }
-        if (!mCookieControlsVisible) return;
-        if (!mThirdPartyCookiesBlocked) {
-            mRowView.updateSubtitle(
-                    mRowView.getContext().getString(R.string.page_info_cookies_subtitle_allowed));
-            return;
-        }
-        if (!mIsModeBUi) {
-            mRowView.updateSubtitle(
-                    mRowView.getContext()
-                            .getString(
-                                    mShouldDisplaySiteBreakageString
-                                            ? R.string
-                                                    .page_info_cookies_subtitle_blocked_high_confidence
-                                            : R.string.page_info_cookies_subtitle_blocked));
-        } else {
-            mRowView.updateSubtitle(
-                    mRowView.getContext()
-                            .getString(
-                                    mBlockAll3pc
-                                            ? R.string.page_info_cookies_subtitle_blocked
-                                            : R.string
-                                                    .page_info_tracking_protection_subtitle_cookies_limited));
-        }
+    private void updateRowParams() {
+        PageInfoRowView.ViewParams rowParams = new PageInfoRowView.ViewParams();
+        rowParams.visible = mIsSiteSettingsAvailable;
+
+        mTitle = mRowView.getContext().getString(R.string.page_info_cookies_title);
+        rowParams.title = mTitle;
+        rowParams.iconResId = R.drawable.permission_cookie;
+        rowParams.decreaseIconSize = true;
+        rowParams.clickCallback = this::launchSubpage;
+        rowParams.subtitle = getRowViewSubtitle();
+        mRowView.setParams(rowParams);
     }
 
-    public void setDaysUntilExpirationForTesting(int days) {
+    private @Nullable CharSequence getRowViewSubtitle() {
+        var context = mRowView.getContext();
+        if (mControlsState == CookieControlsState.ALLOWED3PC) {
+            return context.getString(R.string.page_info_cookies_subtitle_allowed);
+        } else if (mControlsState == CookieControlsState.BLOCKED3PC) {
+            if (mShouldDisplaySiteBreakageString) {
+                return context.getString(
+                        R.string.page_info_cookies_subtitle_blocked_high_confidence);
+            }
+            return context.getString(R.string.page_info_cookies_subtitle_blocked);
+        }
+        // 3PC controls hidden UI have no subtitle.
+        return null;
+    }
+
+    public void setDaysUntilExpirationForTesting(Integer days) {
         mDaysUntilExpirationForTesting = days;
-    }
-
-    public void setFixedExceptionExpirationForTesting(boolean fixed) {
-        mFixedExpirationForTesting = fixed;
     }
 
     public void setEnforcementForTesting(@CookieControlsEnforcement int enforcement) {
         mEnforcement = enforcement;
     }
 
-    public void setIsIncognitoForTesting(boolean isIncognito) {
-        mIsIncognito = isIncognito;
+    public void setControlsStateForTesting(@CookieControlsState int controlsState) {
+        mControlsState = controlsState;
     }
 
-    public void setIsModeBUiForTesting(boolean isModeBUi) {
-        mIsModeBUi = isModeBUi;
-    }
-
-    @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
     public void setRwsInfoForTesting(Collection<Website> rwsInfoForTesting) {
         mRwsInfoForTesting = rwsInfoForTesting;
     }
 
     void destroy() {
+        assumeNonNull(mBridge);
         mBridge.onUiClosing();
         mBridge.destroy();
         mBridge = null;

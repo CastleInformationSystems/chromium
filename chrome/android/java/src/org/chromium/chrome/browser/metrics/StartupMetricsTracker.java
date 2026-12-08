@@ -4,15 +4,27 @@
 
 package org.chromium.chrome.browser.metrics;
 
+import android.app.ActivityManager;
+import android.app.ApplicationStartInfo;
+import android.content.Context;
+import android.os.Build;
+import android.os.Process;
 import android.os.SystemClock;
 import android.view.View;
 
-import androidx.annotation.NonNull;
+import androidx.annotation.IntDef;
+import androidx.annotation.RequiresApi;
 
+import org.chromium.base.BinderCallsListener;
+import org.chromium.base.ContextUtils;
+import org.chromium.base.ThreadUtils;
+import org.chromium.base.TimeUtils;
 import org.chromium.base.metrics.RecordHistogram;
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.base.ColdStartTracker;
 import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.page_load_metrics.PageLoadMetrics;
@@ -29,19 +41,76 @@ import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.url.GURL;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.util.List;
+import java.util.function.Supplier;
+
 /**
  * Records UMA page load metrics for the first navigation on a cold start.
  *
  * <p>Uses different cold start heuristics from {@link LegacyTabStartupMetricsTracker}. These
  * heuristics aim to replace a few metrics from Startup.Android.Cold.*.
  */
+@NullMarked
 public class StartupMetricsTracker {
-
     private static final long TIME_TO_DRAW_METRIC_RECORDING_DELAY_MS = 2500;
+    private static final String NTP_COLD_START_HISTOGRAM =
+            "Startup.Android.Cold.NewTabPage.TimeToFirstDraw";
+    private static final String TIME_TO_STARTUP_FCP_OR_PAINT_PREVIEW_HISTOGRAM =
+            "Startup.Android.Cold.TimeToStartupFcpOrPaintPreview";
+    private static final String COLD_START_TIME_TO_FIRST_FRAME =
+            "Startup.Android.Cold.TimeToFirstFrame";
+    private static final String COLD_START_MISMATCH_HISTOGRAM =
+            "Startup.Android.Cold.TemperatureMismatch";
+    private static final String COLD_START_EXPERIMENTAL_FCP_TABBED_HISTOGRAM =
+            "Startup.Android.Cold.ExperimentalProcessStart.TimeToFirstContentfulPaint.Tabbed";
+    private static final String COLD_START_EXPERIMENTAL_FIRST_VISIBLE_CONTENT_HISTOGRAM =
+            "Startup.Android.Cold.ExperimentalProcessStart.TimeToFirstVisibleContent";
     private boolean mFirstNavigationCommitted;
 
-    private class TabObserver extends TabModelSelectorTabObserver {
+    // These values are persisted to logs. Entries should not be renumbered and
+    // numeric values should never be reused.
+    //
+    // LINT.IfChange(AndroidStartupTemperature)
+    @IntDef({
+        AndroidStartupTemperature.UNSET,
+        AndroidStartupTemperature.COLD,
+        AndroidStartupTemperature.WARM,
+        AndroidStartupTemperature.HOT,
+        AndroidStartupTemperature.NUM_ENTRIES
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface AndroidStartupTemperature {
+        int UNSET = 0;
+        int COLD = 1;
+        int WARM = 2;
+        int HOT = 3;
+        int NUM_ENTRIES = 4;
+    }
 
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/startup/enums.xml:AndroidStartupTemperature)
+
+    // LINT.IfChange(AndroidColdStartMismatchLocation)
+    @IntDef({
+        AndroidColdStartMismatchLocation.TRACKER_COLD_SYSTEM_NOT_COLD_ACTIVITY,
+        AndroidColdStartMismatchLocation.TRACKER_COLD_SYSTEM_NOT_COLD_OTHER,
+        AndroidColdStartMismatchLocation.TRACKER_NOT_COLD_SYSTEM_COLD_ACTIVITY,
+        AndroidColdStartMismatchLocation.TRACKER_NOT_COLD_SYSTEM_COLD_OTHER,
+        AndroidColdStartMismatchLocation.NUM_ENTRIES
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface AndroidColdStartMismatchLocation {
+        int TRACKER_COLD_SYSTEM_NOT_COLD_ACTIVITY = 0;
+        int TRACKER_COLD_SYSTEM_NOT_COLD_OTHER = 1;
+        int TRACKER_NOT_COLD_SYSTEM_COLD_ACTIVITY = 2;
+        int TRACKER_NOT_COLD_SYSTEM_COLD_OTHER = 3;
+        int NUM_ENTRIES = 4;
+    }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/startup/enums.xml:AndroidColdStartMismatchLocation)
+
+    private class TabObserver extends TabModelSelectorTabObserver {
         private boolean mFirstLoadStarted;
 
         public TabObserver(TabModelSelector selector) {
@@ -51,7 +120,6 @@ public class StartupMetricsTracker {
         @Override
         public void onShown(Tab tab, @TabSelectionType int type) {
             if (tab == null) return;
-
             if (tab.isNativePage()) destroy();
             if (!UrlUtilities.isNtpUrl(tab.getUrl())) mShouldTrackTimeToFirstDraw = false;
         }
@@ -67,8 +135,7 @@ public class StartupMetricsTracker {
         }
 
         @Override
-        public void onDidFinishNavigationInPrimaryMainFrame(
-                Tab tab, @NonNull NavigationHandle navigation) {
+        public void onDidFinishNavigationInPrimaryMainFrame(Tab tab, NavigationHandle navigation) {
             if (!mShouldTrack || mFirstNavigationCommitted) return;
             boolean shouldTrack =
                     navigation.hasCommitted()
@@ -85,7 +152,7 @@ public class StartupMetricsTracker {
                 destroy();
             } else {
                 mFirstNavigationCommitted = true;
-                recordNavigationCommitMetrics(SystemClock.uptimeMillis() - mActivityStartTimeMs);
+                recordNavigationCommitMetrics();
             }
         }
     }
@@ -126,14 +193,18 @@ public class StartupMetricsTracker {
     // The time of the activity onCreate(). All metrics (such as time to first visible content) are
     // reported in uptimeMillis relative to this value.
     private final long mActivityStartTimeMs;
+    // The {@link SystemClock#uptimeMillis()} at which this process was started, but before any of
+    // the application was executed.
+    private final long mProcessStartTimeMs;
+    private Supplier<Boolean> mIsRestoringPersistentStateSupplier;
     private boolean mFirstVisibleContentRecorded;
-
-    private TabModelSelectorTabObserver mTabObserver;
-    private PageObserver mPageObserver;
+    private boolean mTimeToStartupFcpOrPaintPreviewRecorded;
+    private @Nullable TabModelSelectorTabObserver mTabObserver;
+    private @Nullable PageObserver mPageObserver;
     private boolean mShouldTrack = true;
     private boolean mShouldTrackTimeToFirstDraw = true;
+    private boolean mActivityStartInfoMetricsRecorded;
     private @ActivityType int mHistogramSuffix;
-
     // The time it took for SafeBrowsing API to return a Safe Browsing response for the first time.
     // The SB request is on the critical path to navigation commit, and the response may be severely
     // delayed by GmsCore (see http://crbug.com/1296097). The value is recorded only when the
@@ -143,11 +214,48 @@ public class StartupMetricsTracker {
     private volatile long mFirstSafeBrowsingResponseTimeMicros;
     private boolean mFirstSafeBrowsingResponseTimeRecorded;
 
-    public StartupMetricsTracker(ObservableSupplier<TabModelSelector> tabModelSelectorSupplier) {
+    public StartupMetricsTracker(
+            MonotonicObservableSupplier<TabModelSelector> tabModelSelectorSupplier,
+            Supplier<Boolean> isRestoringPersistentStateSupplier) {
         mActivityStartTimeMs = SystemClock.uptimeMillis();
-        tabModelSelectorSupplier.addObserver(this::registerObservers);
+        mProcessStartTimeMs = Process.getStartUptimeMillis();
+        mIsRestoringPersistentStateSupplier = isRestoringPersistentStateSupplier;
+        tabModelSelectorSupplier.addSyncObserverAndPostIfNonNull(this::registerObservers);
         SafeBrowsingApiBridge.setOneTimeSafeBrowsingApiUrlCheckObserver(
                 this::updateSafeBrowsingCheckTime);
+    }
+
+    /**
+     * Sets up a listener for ApplicationStartInfo that will eventually report TimeToFirstFrame once
+     * per application lifecycle.
+     */
+    @RequiresApi(35)
+    public void registerApplicationStartInfoListener() {
+        ActivityManager activityManager =
+                (ActivityManager)
+                        ContextUtils.getApplicationContext()
+                                .getSystemService(Context.ACTIVITY_SERVICE);
+        activityManager.addApplicationStartInfoCompletionListener(
+                PostTask.getUiBestEffortExecutor(), this::recordTimeToFirstFrame);
+    }
+
+    /**
+     * Returns the most recent ApplicationStartInfo at the time the request is made. May or may not
+     * contain certain bits of information at the time of the request - see the API for more
+     * details. Makes a Binder transaction so call on a background thread.
+     *
+     * @return Returns an ApplicationStartInfo if available for the current start or null.
+     */
+    @RequiresApi(35)
+    public static @Nullable ApplicationStartInfo getCurrentApplicationStartInfo() {
+        ThreadUtils.assertOnBackgroundThread();
+        ActivityManager activityManager =
+                (ActivityManager)
+                        ContextUtils.getApplicationContext()
+                                .getSystemService(Context.ACTIVITY_SERVICE);
+        List<ApplicationStartInfo> startInfos = activityManager.getHistoricalProcessStartReasons(1);
+        if (startInfos == null || startInfos.isEmpty()) return null;
+        return startInfos.get(0);
     }
 
     private void updateSafeBrowsingCheckTime(long urlCheckTimeDeltaMicros) {
@@ -182,6 +290,7 @@ public class StartupMetricsTracker {
                     @Override
                     public void onFirstPaint(long durationMs) {
                         recordTimeToFirstVisibleContent(durationMs);
+                        recordTimeToStartupFcpOrPaintPreview(durationMs);
                     }
 
                     @Override
@@ -196,9 +305,9 @@ public class StartupMetricsTracker {
      * @param ntpRootView Root view containing the search provider logo (if available), search box,
      *     MV tiles etc.
      */
-    public void registerNtpViewObserver(@NonNull View ntpRootView) {
+    public void registerNtpViewObserver(View ntpRootView) {
         if (!mShouldTrackTimeToFirstDraw) return;
-        trackTimeToFirstDraw(ntpRootView, "Startup.Android.Cold.NewTabPage.TimeToFirstDraw");
+        trackTimeToFirstDraw(ntpRootView, NTP_COLD_START_HISTOGRAM);
     }
 
     /**
@@ -208,7 +317,7 @@ public class StartupMetricsTracker {
      *
      * @param searchActivityRootView SearchActivity's root view.
      */
-    public void registerSearchActivityViewObserver(@NonNull View searchActivityRootView) {
+    public void registerSearchActivityViewObserver(View searchActivityRootView) {
         if (!mShouldTrackTimeToFirstDraw) return;
         trackTimeToFirstDraw(
                 searchActivityRootView, "Startup.Android.Cold.SearchActivity.TimeToFirstDraw");
@@ -217,11 +326,13 @@ public class StartupMetricsTracker {
     private void trackTimeToFirstDraw(View view, String histogram) {
         if (!SimpleStartupForegroundSessionDetector.runningCleanForegroundSession()
                 || !ColdStartTracker.wasColdOnFirstActivityCreationOrNow()) return;
-
         FirstDrawDetector.waitForFirstDrawStrict(
                 view,
                 () -> {
                     long timeToFirstDrawMs = SystemClock.uptimeMillis() - mActivityStartTimeMs;
+                    if (NTP_COLD_START_HISTOGRAM.equals(histogram)) {
+                        recordBinderMetricsCold("NewTabPage");
+                    }
                     // During a cold start, first draw can be triggered while Chrome is in
                     // the background, leading to ablated draw times. This early in the startup
                     // process, events that indicate Chrome has been backgrounded do not run until
@@ -236,6 +347,7 @@ public class StartupMetricsTracker {
                 });
     }
 
+    @SuppressWarnings("NullAway")
     public void destroy() {
         mShouldTrack = false;
         mShouldTrackTimeToFirstDraw = false;
@@ -247,6 +359,9 @@ public class StartupMetricsTracker {
             PageLoadMetrics.removeObserver(mPageObserver);
             mPageObserver = null;
         }
+        if (mIsRestoringPersistentStateSupplier != null) {
+            mIsRestoringPersistentStateSupplier = null;
+        }
     }
 
     private String activityTypeToSuffix(@ActivityType int type) {
@@ -255,22 +370,36 @@ public class StartupMetricsTracker {
         return ".WebApk";
     }
 
-    private void recordExperimentalHistogram(String name, long ms) {
-        RecordHistogram.deprecatedRecordMediumTimesHistogram(
-                "Startup.Android.Experimental." + name + ".Tabbed.ColdStartTracker", ms);
+    private void recordBinderMetricsCold(String variant) {
+        BinderCallsListener binderListener = BinderCallsListener.getInstance();
+        if (!binderListener.isInstalled()) {
+            return;
+        }
+        long binderTimeMs = binderListener.getTimeSpentInBinderCalls();
+        RecordHistogram.recordMediumTimesHistogram(
+                "Startup.Android.Cold." + variant + ".TimeSpentInBinder", binderTimeMs);
+        int binderCallCount = binderListener.getTotalBinderTransactionsCount();
+        RecordHistogram.recordCount1000Histogram(
+                "Startup.Android.Cold." + variant + ".TotalBinderTransactions", binderCallCount);
     }
 
-    private void recordNavigationCommitMetrics(long firstCommitMs) {
+    private void recordNavigationCommitMetrics() {
+        long currentTimeMs = SystemClock.uptimeMillis();
         if (!SimpleStartupForegroundSessionDetector.runningCleanForegroundSession()) return;
         if (ColdStartTracker.wasColdOnFirstActivityCreationOrNow()) {
+            long activityDurationMs = currentTimeMs - mActivityStartTimeMs;
             RecordHistogram.deprecatedRecordMediumTimesHistogram(
                     "Startup.Android.Cold.TimeToFirstNavigationCommit3"
                             + activityTypeToSuffix(mHistogramSuffix),
-                    firstCommitMs);
+                    activityDurationMs);
+            long processDurationMs = currentTimeMs - mProcessStartTimeMs;
+            RecordHistogram.recordMediumTimesHistogram(
+                    "Startup.Android.Cold.ExperimentalProcessStart.TimeToFirstNavigationCommit"
+                            + activityTypeToSuffix(mHistogramSuffix),
+                    processDurationMs);
             if (mHistogramSuffix == ActivityType.TABBED) {
-                recordExperimentalHistogram("FirstNavigationCommit", firstCommitMs);
                 recordFirstSafeBrowsingResponseTime();
-                recordTimeToFirstVisibleContent(firstCommitMs);
+                recordTimeToFirstVisibleContent(activityDurationMs);
             }
         }
     }
@@ -278,9 +407,20 @@ public class StartupMetricsTracker {
     private void recordFcpMetrics(long firstFcpMs) {
         if (!SimpleStartupForegroundSessionDetector.runningCleanForegroundSession()) return;
         if (ColdStartTracker.wasColdOnFirstActivityCreationOrNow()) {
-            recordExperimentalHistogram("FirstContentfulPaint", firstFcpMs);
-            RecordHistogram.deprecatedRecordMediumTimesHistogram(
-                    "Startup.Android.Cold.TimeToFirstContentfulPaint3.Tabbed", firstFcpMs);
+            if (mIsRestoringPersistentStateSupplier != null
+                    && mIsRestoringPersistentStateSupplier.get()) {
+                RecordHistogram.deprecatedRecordMediumTimesHistogram(
+                        "Startup.Android.Cold.WithPersistentState."
+                                + "TimeToFirstContentfulPaint3.Tabbed",
+                        firstFcpMs);
+            } else {
+                RecordHistogram.deprecatedRecordMediumTimesHistogram(
+                        "Startup.Android.Cold.TimeToFirstContentfulPaint3.Tabbed", firstFcpMs);
+                RecordHistogram.recordMediumTimesHistogram(
+                        COLD_START_EXPERIMENTAL_FCP_TABBED_HISTOGRAM,
+                        firstFcpMs + (mActivityStartTimeMs - mProcessStartTimeMs));
+            }
+            recordTimeToStartupFcpOrPaintPreview(firstFcpMs);
         }
     }
 
@@ -288,14 +428,23 @@ public class StartupMetricsTracker {
         if (mFirstVisibleContentRecorded) return;
 
         mFirstVisibleContentRecorded = true;
-        RecordHistogram.deprecatedRecordMediumTimesHistogram(
-                "Startup.Android.Cold.TimeToFirstVisibleContent4", durationMs);
+        if (mIsRestoringPersistentStateSupplier != null
+                && mIsRestoringPersistentStateSupplier.get()) {
+            RecordHistogram.deprecatedRecordMediumTimesHistogram(
+                    "Startup.Android.Cold.WithPersistentState.TimeToFirstVisibleContent4",
+                    durationMs);
+        } else {
+            RecordHistogram.deprecatedRecordMediumTimesHistogram(
+                    "Startup.Android.Cold.TimeToFirstVisibleContent4", durationMs);
+            RecordHistogram.recordMediumTimesHistogram(
+                    COLD_START_EXPERIMENTAL_FIRST_VISIBLE_CONTENT_HISTOGRAM,
+                    durationMs + (mActivityStartTimeMs - mProcessStartTimeMs));
+        }
     }
 
     private void recordFirstSafeBrowsingResponseTime() {
         if (mFirstSafeBrowsingResponseTimeRecorded) return;
         mFirstSafeBrowsingResponseTimeRecorded = true;
-
         if (mFirstSafeBrowsingResponseTimeMicros != 0) {
             RecordHistogram.deprecatedRecordMediumTimesHistogram(
                     "Startup.Android.Cold.FirstSafeBrowsingApiResponseTime2.Tabbed",
@@ -317,5 +466,93 @@ public class StartupMetricsTracker {
         if (!SimpleStartupForegroundSessionDetector.runningCleanForegroundSession()
                 || !ColdStartTracker.wasColdOnFirstActivityCreationOrNow()) return;
         RecordHistogram.recordMediumTimesHistogram(histogramName, timeToFirstDrawMs);
+    }
+
+    /**
+     * Records a histogram capturing TimeToStartupFcpOrPaintPreview.
+     *
+     * <p>This metric reports the minimum value of
+     * Startup.Android.Cold.TimeToFirstContentfulPaint3.Tabbed and
+     * Browser.PaintPreview.TabbedPlayer.TimeToFirstBitmap.
+     *
+     * @param durationMs duration in millis.
+     */
+    private void recordTimeToStartupFcpOrPaintPreview(long durationMs) {
+        if (mTimeToStartupFcpOrPaintPreviewRecorded) return;
+        mTimeToStartupFcpOrPaintPreviewRecorded = true;
+        RecordHistogram.recordMediumTimesHistogram(
+                TIME_TO_STARTUP_FCP_OR_PAINT_PREVIEW_HISTOGRAM, durationMs);
+    }
+
+    /**
+     * Records a histogram capturing TimeToFirstFrame.
+     *
+     * <p>This metric reports the the time it takes from activity start until Android determines the
+     * first frame of the app has been drawn.
+     *
+     * @param applicationStartInfo contains various bits of information regarding app startup.
+     */
+    @RequiresApi(35)
+    private void recordTimeToFirstFrame(ApplicationStartInfo applicationStartInfo) {
+        if (!SimpleStartupForegroundSessionDetector.runningCleanForegroundSession()
+                || mActivityStartInfoMetricsRecorded) return;
+
+        boolean isTrackerCold = ColdStartTracker.wasColdOnFirstActivityCreationOrNow();
+        boolean isSystemCold =
+                applicationStartInfo.getStartType() == ApplicationStartInfo.START_TYPE_COLD;
+        if (isTrackerCold != isSystemCold && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            recordMismatchHistogram(applicationStartInfo, isTrackerCold);
+        }
+
+        // TODO(crbug.com/463329742): Replace ColdStartTracker with ApplicationStartInfo when
+        // test-related cold-start tracking issues are mitigated.
+        if (!isTrackerCold) return;
+        mActivityStartInfoMetricsRecorded = true;
+        final long firstFrameTimeMs =
+                applicationStartInfo
+                                .getStartupTimestamps()
+                                .getOrDefault(ApplicationStartInfo.START_TIMESTAMP_FIRST_FRAME, 0L)
+                        / TimeUtils.NANOSECONDS_PER_MILLISECOND;
+        if (firstFrameTimeMs != 0L && mActivityStartTimeMs < firstFrameTimeMs) {
+            RecordHistogram.recordMediumTimesHistogram(
+                    COLD_START_TIME_TO_FIRST_FRAME, firstFrameTimeMs - mActivityStartTimeMs);
+        }
+    }
+
+    /**
+     * Records a histogram capturing TemperatureMismatch context.
+     *
+     * <p>This metric records context around how a cold start detection mismatch occurred using
+     * ColdStartTracker (Clank's solution) and ApplicationStartInfo (Android API). If there is a
+     * mismatch, see if Clank and Android agree on what component caused this launch.
+     *
+     * @param applicationStartInfo contains various bits of information regarding app startup.
+     * @param isTrackerCold boolean that determines whether Clank had a cold start based on whether
+     *     the start was caused by an Activity launch.
+     */
+    @RequiresApi(36)
+    private void recordMismatchHistogram(
+            ApplicationStartInfo applicationStartInfo, boolean isTrackerCold) {
+        boolean isSystemActivity =
+                applicationStartInfo.getStartComponent()
+                        == ApplicationStartInfo.START_COMPONENT_ACTIVITY;
+
+        @AndroidColdStartMismatchLocation int sample;
+        if (isTrackerCold) {
+            sample =
+                    isSystemActivity
+                            ? AndroidColdStartMismatchLocation.TRACKER_COLD_SYSTEM_NOT_COLD_ACTIVITY
+                            : AndroidColdStartMismatchLocation.TRACKER_COLD_SYSTEM_NOT_COLD_OTHER;
+        } else {
+            sample =
+                    isSystemActivity
+                            ? AndroidColdStartMismatchLocation.TRACKER_NOT_COLD_SYSTEM_COLD_ACTIVITY
+                            : AndroidColdStartMismatchLocation.TRACKER_NOT_COLD_SYSTEM_COLD_OTHER;
+        }
+
+        RecordHistogram.recordEnumeratedHistogram(
+                COLD_START_MISMATCH_HISTOGRAM,
+                sample,
+                AndroidColdStartMismatchLocation.NUM_ENTRIES);
     }
 }

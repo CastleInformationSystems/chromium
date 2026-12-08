@@ -10,6 +10,7 @@
 #include "base/files/file_path.h"
 #include "base/functional/callback_helpers.h"
 #include "base/rand_util.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
@@ -46,7 +47,7 @@ namespace {
 std::u16string GenerateText(size_t length) {
   std::u16string random_string;
   for (size_t index = 0; index < length; ++index) {
-    random_string += static_cast<char16_t>(base::RandInt('A', 'Z'));
+    random_string += static_cast<char16_t>(base::RandIntInclusive('A', 'Z'));
   }
   return random_string;
 }

@@ -14,20 +14,22 @@ import static org.hamcrest.CoreMatchers.allOf;
 import static org.hamcrest.Matchers.not;
 import static org.junit.Assert.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doReturn;
 
-import android.content.Intent;
+import static org.chromium.base.test.transit.ViewFinder.waitForNoView;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
+
 import android.content.res.Configuration;
 import android.view.View;
-import android.widget.LinearLayout;
+import android.view.ViewGroup;
 
+import androidx.collection.ArraySet;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.espresso.matcher.ViewMatchers;
 import androidx.test.filters.MediumTest;
 import androidx.test.filters.SmallTest;
 
-import org.hamcrest.Matchers;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -38,43 +40,43 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
-import org.chromium.base.CommandLine;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.CommandLineFlags;
-import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.DoNotBatch;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.base.ui.KeyboardUtils;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.lens.LensController;
-import org.chromium.chrome.browser.lifecycle.InflationObserver;
 import org.chromium.chrome.browser.locale.LocaleManager;
 import org.chromium.chrome.browser.locale.LocaleManagerDelegate;
-import org.chromium.chrome.browser.omnibox.status.StatusProperties.StatusIconResource;
 import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionHandler;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
 import org.chromium.chrome.test.R;
-import org.chromium.chrome.test.util.ChromeTabUtils;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.OmniboxTestUtils;
 import org.chromium.components.embedder_support.util.UrlConstants;
+import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.OmniboxFeatures;
+import org.chromium.components.omnibox.OmniboxFocusReason;
 import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.content_public.common.ContentSwitches;
-import org.chromium.ui.KeyboardUtils;
 import org.chromium.ui.base.ActivityKeyboardVisibilityDelegate;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.ViewUtils;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Map;
+import java.util.Set;
 
 /** Instrumentation tests for the LocationBar component. */
 @RunWith(ChromeJUnit4ClassRunner.class)
@@ -92,7 +94,8 @@ public class LocationBarTest {
     private static final String NON_GOOGLE_URL = "https://www.notgoogle.com";
 
     @Rule
-    public ChromeTabbedActivityTestRule mActivityTestRule = new ChromeTabbedActivityTestRule();
+    public FreshCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -102,7 +105,6 @@ public class LocationBarTest {
     @Mock private LensController mLensController;
     @Mock private LocaleManagerDelegate mLocaleManagerDelegate;
     @Mock private VoiceRecognitionHandler mVoiceRecognitionHandler;
-    @Mock private SearchEngineUtils mSearchEngineUtils;
 
     private ChromeTabbedActivity mActivity;
     private UrlBar mUrlBar;
@@ -118,51 +120,19 @@ public class LocationBarTest {
                 () -> {
                     TemplateUrlServiceFactory.setInstanceForTesting(mTemplateUrlService);
                     LocaleManager.getInstance().setDelegateForTest(mLocaleManagerDelegate);
-                    doReturn(new StatusIconResource(null))
-                            .when(mSearchEngineUtils)
-                            .getSearchEngineLogo(anyInt());
                 });
     }
 
-    private void startActivityNormally() {
-        mActivityTestRule.startMainActivityOnBlankPage();
-        mActivity = mActivityTestRule.getActivity();
-        doPostActivitySetup(mActivity);
+    @After
+    public void tearDown() {
+        mActivityTestRule.skipWindowAndTabStateCleanup();
     }
 
-    private void startActivityWithDeferredNativeInitialization() {
-        CommandLine.getInstance().appendSwitch(ChromeSwitches.DISABLE_NATIVE_INITIALIZATION);
-        Intent intent = new Intent("about:blank");
-        intent.addCategory(Intent.CATEGORY_LAUNCHER);
-        mActivityTestRule.prepareUrlIntent(intent, "about:blank");
-        mActivityTestRule.launchActivity(intent);
+    private WebPageStation startActivityNormally() {
+        WebPageStation webPageStation = mActivityTestRule.startOnBlankPage();
         mActivity = mActivityTestRule.getActivity();
-        if (!mActivity.isInitialLayoutInflationComplete()) {
-            AtomicBoolean isInflated = new AtomicBoolean();
-            mActivity
-                    .getLifecycleDispatcher()
-                    .register(
-                            new InflationObserver() {
-                                @Override
-                                public void onPreInflationStartup() {}
-
-                                @Override
-                                public void onPostInflationStartup() {
-                                    isInflated.set(true);
-                                }
-                            });
-            CriteriaHelper.pollUiThread(isInflated::get);
-        }
         doPostActivitySetup(mActivity);
-    }
-
-    private void triggerAndWaitForDeferredNativeInitialization() {
-        CommandLine.getInstance().removeSwitch(ChromeSwitches.DISABLE_NATIVE_INITIALIZATION);
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    mActivityTestRule.getActivity().startDelayedNativeInitializationForTests();
-                });
-        mActivityTestRule.waitForActivityNativeInitializationComplete();
+        return webPageStation;
     }
 
     private void doPostActivitySetup(ChromeActivity activity) {
@@ -189,29 +159,53 @@ public class LocationBarTest {
                     doReturn(isGoogle ? mGoogleSearchEngine : mNonGoogleSearchEngine)
                             .when(mTemplateUrlService)
                             .getDefaultSearchEngineTemplateUrl();
-
-                    StatusIconResource logo =
-                            new StatusIconResource(
-                                    isGoogle
-                                            ? R.drawable.ic_logo_googleg_20dp
-                                            : R.drawable.ic_search,
-                                    0);
-
-                    doReturn(logo).when(mSearchEngineUtils).getSearchEngineLogo(anyInt());
                 });
     }
 
-    private void assertTheLastVisibleButtonInSearchBoxById(int id) {
-        LinearLayout urlActionContainer =
-                mActivityTestRule.getActivity().findViewById(R.id.url_action_container);
+    private void assertLocationBarButtonsAre(Integer... expectedIdsArray) {
+        Set<Integer> expectedIds = Set.of(expectedIdsArray);
+        Set<Integer> actualIds = new ArraySet();
 
-        for (int i = urlActionContainer.getChildCount() - 1; i >= 0; i--) {
-            if (urlActionContainer.getChildAt(i).getVisibility() != View.VISIBLE) {
-                continue;
+        Map<Integer, String> knownIds =
+                Map.ofEntries(
+                        Map.entry(R.id.mic_button, "R.id.mic_button"),
+                        Map.entry(R.id.lens_camera_button, "R.id.lens_camera_button"),
+                        Map.entry(R.id.zoom_button, "R.id.zoom_button"),
+                        Map.entry(R.id.install_button, "R.id.install_button"),
+                        Map.entry(R.id.composeplate_button, "R.id.composeplate_button"),
+                        Map.entry(R.id.bookmark_button, "R.id.bookmark_button"),
+                        Map.entry(R.id.delete_button, "R.id.delete_button"));
+
+        ViewGroup locationBar = mActivityTestRule.getActivity().findViewById(R.id.location_bar);
+
+        for (int id : knownIds.keySet()) {
+            var button = locationBar.findViewById(id);
+            if (button.getVisibility() == View.VISIBLE) {
+                actualIds.add(id);
             }
-            Assert.assertEquals(urlActionContainer.getChildAt(i).getId(), id);
-            break;
         }
+
+        if (expectedIds.equals(actualIds)) return;
+
+        Set<Integer> excessIds = new ArraySet(actualIds);
+        excessIds.removeAll(expectedIds);
+
+        Set<Integer> missingIds = new ArraySet(expectedIds);
+        missingIds.removeAll(actualIds);
+
+        var errorMsg = new StringBuilder();
+        errorMsg.append("Unexpected IDs: [ ");
+        for (int id : excessIds) {
+            errorMsg.append(knownIds.get(id));
+            errorMsg.append(' ');
+        }
+        errorMsg.append("], Missing IDs: [ ");
+        for (int id : missingIds) {
+            errorMsg.append(knownIds.get(id));
+            errorMsg.append(' ');
+        }
+        errorMsg.append(']');
+        Assert.assertEquals(errorMsg.toString(), expectedIds, actualIds);
     }
 
     private void updateLocationBar() {
@@ -222,7 +216,7 @@ public class LocationBarTest {
                     mediator.onPrimaryColorChanged();
                     mediator.onSecurityStateChanged();
                     mediator.onTemplateURLServiceChanged();
-                    mediator.onUrlChanged();
+                    mediator.onUrlChanged(false);
                 });
     }
 
@@ -231,60 +225,20 @@ public class LocationBarTest {
     public void testSetSearchQueryFocusesUrlBar() {
         startActivityNormally();
         final String query = "testing query";
-
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mLocationBarMediator.setSearchQuery(query);
+                    AutocompleteInput input =
+                            new AutocompleteInput()
+                                    .setUserText(query)
+                                    .setFocusReason(OmniboxFocusReason.SEARCH_QUERY);
+                    mLocationBarMediator.beginInput(input);
+                });
+        // Query cannot be applied right away because the UrlBar needs to acquire focus first.
+        CriteriaHelper.pollUiThread(
+                () -> {
                     Assert.assertEquals(query, mUrlBar.getTextWithoutAutocomplete());
                     Assert.assertTrue(mLocationBarMediator.isUrlBarFocused());
-                });
-
-        CriteriaHelper.pollUiThread(
-                () -> mKeyboardDelegate.isKeyboardShowing(mUrlBar.getContext(), mUrlBar));
-    }
-
-    @Test
-    @MediumTest
-    @DisabledTest(message = "crbug.com/1470145")
-    public void testSetSearchQueryFocusesUrlBar_preNative() {
-        startActivityWithDeferredNativeInitialization();
-        final String query = "testing query";
-
-        ThreadUtils.runOnUiThreadBlocking(() -> mLocationBarMediator.setSearchQuery(query));
-
-        triggerAndWaitForDeferredNativeInitialization();
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    Criteria.checkThat(mUrlBar.getTextWithoutAutocomplete(), Matchers.is(query));
-                    Criteria.checkThat(mLocationBarMediator.isUrlBarFocused(), Matchers.is(true));
-                });
-    }
-
-    @Test
-    @MediumTest
-    public void testPerformSearchQuery() {
-        startActivityNormally();
-        doReturn(mSearchUrl)
-                .when(mTemplateUrlService)
-                .getUrlForSearchQuery(TEST_QUERY, TEST_PARAMS);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> mLocationBarMediator.performSearchQuery(TEST_QUERY, TEST_PARAMS));
-
-        ChromeTabUtils.waitForTabPageLoaded(
-                mActivityTestRule.getActivity().getActivityTab(), mSearchUrl);
-    }
-
-    @Test
-    @MediumTest
-    public void testPerformSearchQuery_emptyUrl() {
-        startActivityNormally();
-        doReturn("").when(mTemplateUrlService).getUrlForSearchQuery(TEST_QUERY, TEST_PARAMS);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    mLocationBarMediator.performSearchQuery(TEST_QUERY, TEST_PARAMS);
-                    Assert.assertEquals(TEST_QUERY, mUrlBar.getTextWithoutAutocomplete());
+                    mKeyboardDelegate.isKeyboardShowing(mUrlBar);
                 });
     }
 
@@ -344,14 +298,14 @@ public class LocationBarTest {
     @Test
     @MediumTest
     public void testEditingText_withRetainOmniboxOnFocusDisabled() {
-        OmniboxFeatures.setShouldRetainOmniboxOnFocusForTesting(Boolean.FALSE);
+        OmniboxFeatures.setShouldRetainOmniboxOnFocusForTesting(false);
         testEditingText(/* expectRetainOmniboxOnFocus= */ false);
     }
 
     @Test
     @MediumTest
     public void testEditingText_withRetainOmniboxOnFocusEnabled() {
-        OmniboxFeatures.setShouldRetainOmniboxOnFocusForTesting(Boolean.TRUE);
+        OmniboxFeatures.setShouldRetainOmniboxOnFocusForTesting(true);
         testEditingText(/* expectRetainOmniboxOnFocus= */ true);
     }
 
@@ -393,8 +347,6 @@ public class LocationBarTest {
                         .getURLWithHostName(HOSTNAME, "/");
         mActivityTestRule.loadUrl(url);
 
-        onView(withId(R.id.url_action_container))
-                .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.GONE)));
         onView(withId(R.id.mic_button))
                 .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.GONE)));
         onView(withId(R.id.delete_button))
@@ -405,7 +357,8 @@ public class LocationBarTest {
                     mUrlBar.requestFocus();
                 });
 
-        ViewUtils.waitForVisibleView(allOf(withId(R.id.url_action_container)));
+        ViewUtils.waitForVisibleView(allOf(withId(R.id.mic_button)));
+
         onView(withId(R.id.mic_button))
                 .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.VISIBLE)));
         onView(withId(R.id.delete_button))
@@ -426,7 +379,10 @@ public class LocationBarTest {
                     mUrlBar.clearFocus();
                 });
 
-        ViewUtils.waitForViewCheckingState(withId(R.id.url_action_container), ViewUtils.VIEW_GONE);
+        onView(withId(R.id.mic_button))
+                .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.GONE)));
+        onView(withId(R.id.delete_button))
+                .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.GONE)));
     }
 
     @Test
@@ -443,7 +399,6 @@ public class LocationBarTest {
                         .getURLWithHostName(HOSTNAME, "/");
         mActivityTestRule.loadUrl(url);
 
-        onView(withId(R.id.url_action_container)).check(matches(not(isDisplayed())));
         onView(withId(R.id.lens_camera_button)).check(matches(not(isDisplayed())));
         onView(withId(R.id.delete_button)).check(matches(not(isDisplayed())));
 
@@ -452,10 +407,10 @@ public class LocationBarTest {
                     mUrlBar.requestFocus();
                 });
 
-        ViewUtils.waitForVisibleView(withId(R.id.url_action_container));
+        ViewUtils.waitForVisibleView(withId(R.id.mic_button));
         onView(withId(R.id.lens_camera_button)).check(matches(not(isDisplayed())));
         onView(withId(R.id.delete_button)).check(matches(not(isDisplayed())));
-        assertTheLastVisibleButtonInSearchBoxById(R.id.mic_button);
+        assertLocationBarButtonsAre(R.id.mic_button);
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -470,7 +425,7 @@ public class LocationBarTest {
                     mUrlBar.clearFocus();
                 });
 
-        ViewUtils.waitForViewCheckingState(withId(R.id.url_action_container), ViewUtils.VIEW_GONE);
+        waitForNoView(withId(R.id.delete_button));
     }
 
     @Test
@@ -487,7 +442,6 @@ public class LocationBarTest {
                         .getURLWithHostName(HOSTNAME, "/");
         mActivityTestRule.loadUrl(url);
 
-        onView(withId(R.id.url_action_container)).check(matches(not(isDisplayed())));
         onView(withId(R.id.lens_camera_button)).check(matches(not(isDisplayed())));
         onView(withId(R.id.delete_button)).check(matches(not(isDisplayed())));
 
@@ -496,10 +450,10 @@ public class LocationBarTest {
                     mUrlBar.requestFocus();
                 });
 
-        ViewUtils.waitForVisibleView(withId(R.id.url_action_container));
+        ViewUtils.waitForVisibleView(withId(R.id.lens_camera_button));
         onView(withId(R.id.lens_camera_button)).check(matches(isDisplayed()));
         onView(withId(R.id.delete_button)).check(matches(not(isDisplayed())));
-        assertTheLastVisibleButtonInSearchBoxById(R.id.lens_camera_button);
+        assertLocationBarButtonsAre(R.id.lens_camera_button, R.id.mic_button);
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -514,7 +468,7 @@ public class LocationBarTest {
                     mUrlBar.clearFocus();
                 });
 
-        ViewUtils.waitForViewCheckingState(withId(R.id.url_action_container), ViewUtils.VIEW_GONE);
+        waitForNoView(withId(R.id.delete_button));
     }
 
     @Test
@@ -525,22 +479,27 @@ public class LocationBarTest {
         startActivityNormally();
         doReturn(true).when(mVoiceRecognitionHandler).isVoiceSearchEnabled();
 
-        mActivityTestRule.loadUrl(UrlConstants.NTP_URL);
+        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
 
-        ViewUtils.waitForVisibleView(withId(R.id.voice_search_button));
+        Mockito.reset(mVoiceRecognitionHandler);
+
+        // Proabably never worked. crbug.com/446200399
+        // onView(
+        //                 allOf(
+        //                         withId(R.id.voice_search_button),
+        //                         withParent(withId(R.layout.new_tab_page_layout))))
+        //         .check(matches(isDisplayed()));
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    Mockito.reset(mVoiceRecognitionHandler);
                     doReturn(true).when(mVoiceRecognitionHandler).isVoiceSearchEnabled();
 
                     // Updating the fraction once should query voice search visibility.
                     mLocationBarMediator.setUrlFocusChangeFraction(.5f, .5f);
-                    Mockito.verify(mVoiceRecognitionHandler).isVoiceSearchEnabled();
 
                     // Further updates to the fraction shouldn't trigger a button visibility update.
                     mLocationBarMediator.setUrlFocusChangeFraction(.6f, .6f);
-                    Mockito.verify(mVoiceRecognitionHandler, Mockito.times(1))
+                    Mockito.verify(mVoiceRecognitionHandler, Mockito.atMost(1))
                             .isVoiceSearchEnabled();
                 });
     }
@@ -548,6 +507,9 @@ public class LocationBarTest {
     @Test
     @MediumTest
     @Restriction(DeviceFormFactor.PHONE)
+    // TODO(crbug.com/423465927): Explore a better approach to make the
+    // existing tests run with the prewarm feature enabled.
+    @DisableFeatures({"Prewarm"})
     public void testFocusLogic_lenButtonVisibilityOnLocationBarOnIncognitoStateChange() {
         startActivityNormally();
         doReturn(true).when(mVoiceRecognitionHandler).isVoiceSearchEnabled();
@@ -565,9 +527,9 @@ public class LocationBarTest {
                 () -> {
                     mUrlBar.requestFocus();
                 });
-        ViewUtils.waitForViewCheckingState(withId(R.id.lens_camera_button), ViewUtils.VIEW_GONE);
+        waitForNoView(withId(R.id.lens_camera_button));
         ViewUtils.waitForVisibleView(withId(R.id.mic_button));
-        assertTheLastVisibleButtonInSearchBoxById(R.id.mic_button);
+        assertLocationBarButtonsAre(R.id.mic_button);
 
         // Test when incognito is false.
         doReturn(true).when(mLensController).isLensEnabled(any());
@@ -579,7 +541,7 @@ public class LocationBarTest {
                     mUrlBar.requestFocus();
                 });
         ViewUtils.waitForVisibleView(withId(R.id.lens_camera_button));
-        assertTheLastVisibleButtonInSearchBoxById(R.id.lens_camera_button);
+        assertLocationBarButtonsAre(R.id.lens_camera_button, R.id.mic_button);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mUrlBar.clearFocus();
@@ -606,22 +568,22 @@ public class LocationBarTest {
                 () -> {
                     mUrlBar.requestFocus();
                 });
-        ViewUtils.waitForViewCheckingState(withId(R.id.lens_camera_button), ViewUtils.VIEW_GONE);
+        waitForNoView(withId(R.id.lens_camera_button));
         ViewUtils.waitForVisibleView(withId(R.id.mic_button));
-        assertTheLastVisibleButtonInSearchBoxById(R.id.mic_button);
+        assertLocationBarButtonsAre(R.id.mic_button);
 
         // Test when search engine is Google.
         doReturn(true).when(mLensController).isLensEnabled(any());
         doReturn(true).when(mTemplateUrlService).isDefaultSearchEngineGoogle();
         mActivityTestRule.loadUrlInNewTab(url, /* incognito= */ false);
-        updateLocationBar();
         onView(withId(R.id.lens_camera_button)).check(matches(not(isDisplayed())));
+        updateLocationBar();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mUrlBar.requestFocus();
                 });
         ViewUtils.waitForVisibleView(withId(R.id.lens_camera_button));
-        assertTheLastVisibleButtonInSearchBoxById(R.id.lens_camera_button);
+        assertLocationBarButtonsAre(R.id.lens_camera_button, R.id.mic_button);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mUrlBar.clearFocus();
@@ -633,7 +595,7 @@ public class LocationBarTest {
     @CommandLineFlags.Add({
         "disable-features=" + ChromeFeatureList.ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_CUSTOMIZATION_V2
     })
-    @Restriction(DeviceFormFactor.TABLET)
+    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
     public void testFocusLogic_buttonVisibilityTablet() {
         testFocusLogic_buttonVisibilityTablet(
                 /* expectRetainOmniboxOnFocus= */ ThreadUtils.runOnUiThreadBlocking(
@@ -645,9 +607,9 @@ public class LocationBarTest {
     @CommandLineFlags.Add({
         "disable-features=" + ChromeFeatureList.ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_CUSTOMIZATION_V2
     })
-    @Restriction(DeviceFormFactor.TABLET)
+    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
     public void testFocusLogic_buttonVisibilityTabletWithRetainOmniboxOnFocusDisabled() {
-        OmniboxFeatures.setShouldRetainOmniboxOnFocusForTesting(Boolean.FALSE);
+        OmniboxFeatures.setShouldRetainOmniboxOnFocusForTesting(false);
         testFocusLogic_buttonVisibilityTablet(/* expectRetainOmniboxOnFocus= */ false);
     }
 
@@ -656,9 +618,9 @@ public class LocationBarTest {
     @CommandLineFlags.Add({
         "disable-features=" + ChromeFeatureList.ADAPTIVE_BUTTON_IN_TOP_TOOLBAR_CUSTOMIZATION_V2
     })
-    @Restriction(DeviceFormFactor.TABLET)
+    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
     public void testFocusLogic_buttonVisibilityTabletWithRetainOmniboxOnFocusEnabled() {
-        OmniboxFeatures.setShouldRetainOmniboxOnFocusForTesting(Boolean.TRUE);
+        OmniboxFeatures.setShouldRetainOmniboxOnFocusForTesting(true);
         testFocusLogic_buttonVisibilityTablet(/* expectRetainOmniboxOnFocus= */ true);
     }
 
@@ -672,23 +634,12 @@ public class LocationBarTest {
                         .getURLWithHostName(HOSTNAME, "/");
         mActivityTestRule.loadUrl(url);
 
-        onView(withId(R.id.url_action_container))
-                .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.VISIBLE)));
         onView(withId(R.id.mic_button))
                 .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.GONE)));
         onView(withId(R.id.delete_button))
                 .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.GONE)));
         onView(withId(R.id.bookmark_button))
                 .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.VISIBLE)));
-
-        // TODO(crbug.com/393394998): Remove all instances of this view after launching the feature.
-        if (ChromeFeatureList.sHideTabletToolbarDownloadButton.isEnabled()) {
-            onView(withId(R.id.save_offline_button))
-                    .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.GONE)));
-        } else {
-            onView(withId(R.id.save_offline_button))
-                    .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.VISIBLE)));
-        }
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -725,15 +676,13 @@ public class LocationBarTest {
 
         onView(withId(R.id.bookmark_button))
                 .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.GONE)));
-        onView(withId(R.id.save_offline_button))
-                .check(matches(withEffectiveVisibility(ViewMatchers.Visibility.GONE)));
     }
 
     @Test
     @MediumTest
     public void testFocusLogic_keyboardVisibility() {
         startActivityNormally();
-        assertFalse(mKeyboardDelegate.isKeyboardShowing(mUrlBar.getContext(), mUrlBar));
+        assertFalse(mKeyboardDelegate.isKeyboardShowing(mUrlBar));
 
         mOmnibox.requestFocus();
         mOmnibox.checkFocus(true);
@@ -764,18 +713,7 @@ public class LocationBarTest {
         setupSearchEngineLogo(GOOGLE_URL);
         startActivityNormally();
 
-        mActivityTestRule.loadUrl(UrlConstants.NTP_URL);
-        onView(withId(R.id.location_bar_status_icon)).check(matches(not(isDisplayed())));
-    }
-
-    @Test
-    @SmallTest
-    @Restriction(DeviceFormFactor.PHONE)
-    public void testOmniboxSearchEngineLogo_unfocusedOnSRP_nonGoogleSearchEngine() {
-        setupSearchEngineLogo(NON_GOOGLE_URL);
-        startActivityNormally();
-
-        mActivityTestRule.loadUrl(UrlConstants.NTP_URL);
+        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
         onView(withId(R.id.location_bar_status_icon)).check(matches(not(isDisplayed())));
     }
 
@@ -786,8 +724,8 @@ public class LocationBarTest {
         setupSearchEngineLogo(GOOGLE_URL);
         startActivityNormally();
 
-        mActivityTestRule.loadUrlInNewTab(UrlConstants.NTP_URL, /* incognito= */ true);
-        onView(withId(R.id.location_bar_status_icon)).check(matches(not(isDisplayed())));
+        mActivityTestRule.loadUrlInNewTab(getOriginalNativeNtpUrl(), /* incognito= */ true);
+        onView(withId(R.id.location_bar_status_icon)).check(matches(isDisplayed()));
     }
 
     @Test
@@ -796,7 +734,7 @@ public class LocationBarTest {
         setupSearchEngineLogo(GOOGLE_URL);
         startActivityNormally();
 
-        mActivityTestRule.loadUrl(UrlConstants.NTP_URL);
+        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
         mOmnibox.requestFocus();
         onView(withId(R.id.location_bar_status_icon)).check(matches(isDisplayed()));
     }
@@ -808,7 +746,7 @@ public class LocationBarTest {
         setupSearchEngineLogo(GOOGLE_URL);
         startActivityNormally();
 
-        mActivityTestRule.loadUrl(UrlConstants.NTP_URL);
+        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
         onView(withId(R.id.location_bar_status_icon)).check(matches(not(isDisplayed())));
 
         mActivityTestRule.loadUrl(UrlConstants.ABOUT_URL);

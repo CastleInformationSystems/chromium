@@ -11,6 +11,7 @@
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/test/test_future.h"
+#include "net/http/http_response_headers.h"
 #include "net/http/http_status_code.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/resource_request_body.h"
@@ -260,8 +261,10 @@ TestURLLoaderFactory::FindPendingRequest(const GURL& url,
   }
 }
 
-void TestURLLoaderFactory::WaitForRequest(const GURL& url) {
-  FindPendingRequest(url, ResponseMatchFlags::kWaitForRequest,
+void TestURLLoaderFactory::WaitForRequest(const GURL& url,
+                                          ResponseMatchFlags flags) {
+  FindPendingRequest(url,
+                     static_cast<ResponseMatchFlags>(flags | kWaitForRequest),
                      /*keep_request=*/true);
 }
 

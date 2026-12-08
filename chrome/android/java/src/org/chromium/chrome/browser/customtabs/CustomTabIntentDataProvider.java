@@ -21,10 +21,19 @@ import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_ACTIVITY_SIDE_S
 import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_ACTIVITY_SIDE_SHEET_ENABLE_MAXIMIZATION;
 import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_ACTIVITY_SIDE_SHEET_POSITION;
 import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_ACTIVITY_SIDE_SHEET_ROUNDED_CORNERS_POSITION;
+import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_CLOSE_BUTTON_ENABLED;
 import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_CLOSE_BUTTON_POSITION;
 import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_HEIGHT_PX;
 import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_WIDTH_PX;
+import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_NETWORK;
+import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_TITLE_VISIBILITY_STATE;
 import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_TOOLBAR_CORNER_RADIUS_DP;
+import static androidx.browser.trusted.LaunchHandlerClientMode.FOCUS_EXISTING;
+import static androidx.browser.trusted.LaunchHandlerClientMode.NAVIGATE_EXISTING;
+import static androidx.browser.trusted.LaunchHandlerClientMode.NAVIGATE_NEW;
+
+import static org.chromium.build.NullUtil.assumeNonNull;
+import static org.chromium.chrome.browser.app.tab_activity_glue.PopupCreator.EXTRA_REQUESTED_WINDOW_FEATURES;
 
 import android.app.Activity;
 import android.app.ActivityOptions;
@@ -42,17 +51,20 @@ import android.util.Pair;
 import android.widget.RemoteViews;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.Px;
 import androidx.annotation.VisibleForTesting;
+import androidx.browser.customtabs.CustomContentAction;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.browser.customtabs.CustomTabsIntent.ActivityHeightResizeBehavior;
 import androidx.browser.customtabs.CustomTabsIntent.ActivitySideSheetDecorationType;
 import androidx.browser.customtabs.CustomTabsIntent.ActivitySideSheetRoundedCornersPosition;
 import androidx.browser.customtabs.CustomTabsIntent.CloseButtonPosition;
+import androidx.browser.customtabs.CustomTabsIntent.OpenInBrowserState;
 import androidx.browser.customtabs.CustomTabsSessionToken;
+import androidx.browser.customtabs.ExperimentalCustomContentAction;
 import androidx.browser.customtabs.TrustedWebUtils;
+import androidx.browser.trusted.FileHandlingData;
+import androidx.browser.trusted.LaunchHandlerClientMode;
 import androidx.browser.trusted.ScreenOrientation;
 import androidx.browser.trusted.TrustedWebActivityDisplayMode;
 import androidx.browser.trusted.TrustedWebActivityIntentBuilder;
@@ -60,7 +72,7 @@ import androidx.browser.trusted.sharing.ShareData;
 import androidx.browser.trusted.sharing.ShareTarget;
 
 import org.chromium.base.ApiCompatibilityUtils;
-import org.chromium.base.BuildInfo;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.LocaleUtils;
 import org.chromium.base.Log;
@@ -68,6 +80,9 @@ import org.chromium.base.ResettersForTesting;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.version_info.VersionInfo;
+import org.chromium.blink.mojom.DisplayMode;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
@@ -75,11 +90,16 @@ import org.chromium.chrome.browser.browserservices.intents.ColorProvider;
 import org.chromium.chrome.browser.browserservices.intents.CustomButtonParams;
 import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
 import org.chromium.chrome.browser.customtabs.CustomTabsFeatureUsage.CustomTabsFeature;
+import org.chromium.chrome.browser.firstrun.FirstRunStatus;
 import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.flags.CustomTabProfileType;
 import org.chromium.chrome.browser.share.ShareUtils;
+import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
 import org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarCoordinator;
 import org.chromium.chrome.browser.ui.google_bottom_bar.proto.IntentParams.GoogleBottomBarIntentParams;
+import org.chromium.chrome.browser.ui.web_app_header.WebAppHeaderUtils;
+import org.chromium.chrome.browser.util.WindowFeatures;
 import org.chromium.components.browser_ui.widget.TintedDrawable;
 import org.chromium.components.embedder_support.util.Origin;
 import org.chromium.components.embedder_support.util.UrlConstants;
@@ -89,6 +109,7 @@ import org.chromium.net.NetId;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -101,6 +122,7 @@ import java.util.Set;
  * re-created when color scheme changes, which happens automatically since color scheme change leads
  * to activity re-creation.
  */
+@NullMarked
 public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvider {
     private static final String TAG = "CustomTabIntentData";
 
@@ -183,6 +205,9 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     static final String EXTRA_OPEN_IN_BROWSER_BUTTON_ALLOWED =
             "androidx.browser.customtabs.extra.OPEN_IN_BROWSER_BUTTON_ALLOWED";
 
+    static final String EXTRA_CUSTOM_CONTENT_ACTIONS =
+            "androidx.browser.customtabs.extra.CUSTOM_CONTENT_ACTIONS";
+
     @IntDef({
         CustomTabsButtonState.BUTTON_STATE_OFF,
         CustomTabsButtonState.BUTTON_STATE_ON,
@@ -231,6 +256,17 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
             "androidx.browser.customtabs.extra.INITIAL_ACTIVITY_HEIGHT_IN_PIXEL";
 
     /**
+     * Extra that, if set, corresponds to the timestamp (in SystemClock.uptimeMillis()) when the TWA
+     * launcher Activity was created. Used to measure the full startup duration.
+     */
+    public static final String EXTRA_TWA_STARTUP_UPTIME_MS =
+            "org.chromium.chrome.browser.customtabs.trusted.STARTUP_UPTIME_MILLIS";
+
+    /** Extra that, if set, corresponds to the integer version of android_browser_helper. */
+    public static final String EXTRA_ANDROID_BROWSER_HELPER_VERSION =
+            "org.chromium.chrome.browser.ANDROID_BROWSER_HELPER_VERSION";
+
+    /**
      * Extra that, if set, allows you to interact with the background app when a PCCT is launched.
      * Note: Deprecated. Use {@link CustomTabsIntent#isBackgroundInteractionEnabled(Intent)}.
      */
@@ -267,62 +303,73 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     public static final String EXTRA_ACTIVITY_SCROLL_CONTENT_RESIZE =
             "androidx.browser.customtabs.extra.ACTIVITY_SCROLL_CONTENT_RESIZE";
 
-    /**
-     * Extra that specifies the {@link Network} to be bound when launching a custom tab or tabs that
-     * have been pre-created.
-     */
-    public static final String EXTRA_NETWORK = "androidx.browser.customtabs.extra.NETWORK";
+    @IntDef({
+        OpenInBrowserButtonState.OPEN_IN_BROWSER_STATE_OFF,
+        OpenInBrowserButtonState.OPEN_IN_BROWSER_STATE_ON,
+        OpenInBrowserButtonState.OPEN_IN_BROWSER_STATE_DEFAULT
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface OpenInBrowserButtonState {
+        int OPEN_IN_BROWSER_STATE_OFF = CustomTabsIntent.OPEN_IN_BROWSER_STATE_OFF;
+        int OPEN_IN_BROWSER_STATE_ON = CustomTabsIntent.OPEN_IN_BROWSER_STATE_ON;
+        int OPEN_IN_BROWSER_STATE_DEFAULT = CustomTabsIntent.OPEN_IN_BROWSER_STATE_DEFAULT;
+    }
 
     private final Intent mIntent;
-    private final SessionHolder<CustomTabsSessionToken> mSession;
+    private final @Nullable SessionHolder<CustomTabsSessionToken> mSession;
     private final boolean mIsTrustedIntent;
-    private final Intent mKeepAliveServiceIntent;
-    private Bundle mAnimationBundle;
+    private final @Nullable Intent mKeepAliveServiceIntent;
+    private final @Nullable Bundle mAnimationBundle;
 
-    private final int mUiType;
+    private int mUiType;
     private final int mTitleVisibilityState;
-    private final String mMediaViewerUrl;
+    private final @Nullable String mMediaViewerUrl;
     private final boolean mEnableEmbeddedMediaExperience;
     private final boolean mIsFromMediaLauncherActivity;
     private final boolean mDisableStar;
     private final boolean mDisableDownload;
     private final @ActivityType int mActivityType;
-    @Nullable private final List<String> mTrustedWebActivityAdditionalOrigins;
-    @Nullable private Set<Origin> mAllTrustedWebActivityOrigins;
-    @Nullable private final TrustedWebActivityDisplayMode mTrustedWebActivityDisplayMode;
-    @Nullable private String mUrlToLoad;
+    private final @Nullable List<String> mTrustedWebActivityAdditionalOrigins;
+    private @Nullable Set<Origin> mAllTrustedWebActivityOrigins;
+    private final @Nullable TrustedWebActivityDisplayMode mTrustedWebActivityDisplayMode;
+    private final List<TrustedWebActivityDisplayMode> mTrustedWebActivityDisplayOverrideMode;
+    private @Nullable String mUrlToLoad;
 
-    private boolean mEnableUrlBarHiding;
+    private final boolean mEnableUrlBarHiding;
     private boolean mInteractWithBackground;
     private List<CustomButtonParams> mCustomButtonParams;
-    private Drawable mCloseButtonIcon;
-    private List<Pair<String, PendingIntent>> mMenuEntries = new ArrayList<>();
+    private @Nullable Drawable mCloseButtonIcon;
+    private final boolean mIsCloseButtonEnabled;
+    private final List<Pair<String, PendingIntent>> mMenuEntries = new ArrayList<>();
     private boolean mShowShareItemInMenu;
-    private List<CustomButtonParams> mToolbarButtons = new ArrayList<>(1);
-    private List<CustomButtonParams> mBottombarButtons = new ArrayList<>(2);
-    private List<CustomButtonParams> mGoogleBottomBarButtons = new ArrayList<>();
-    private RemoteViews mRemoteViews;
-    @ActivitySideSheetDecorationType private int mSideSheetDecorationType;
-    @ActivitySideSheetRoundedCornersPosition private int mSideSheetRoundedCornersPosition;
-    private int[] mClickableViewIds;
-    private PendingIntent mRemoteViewsPendingIntent;
-    private PendingIntent mSecondaryToolbarSwipeUpPendingIntent;
-    private PendingIntent.OnFinished mOnFinishedForTesting;
+    private final List<CustomButtonParams> mToolbarButtons = new ArrayList<>(1);
+    private final List<CustomButtonParams> mBottombarButtons = new ArrayList<>(2);
+    private final List<CustomButtonParams> mGoogleBottomBarButtons = new ArrayList<>();
+    private final @Nullable RemoteViews mRemoteViews;
+    @ActivitySideSheetDecorationType private final int mSideSheetDecorationType;
+    @ActivitySideSheetRoundedCornersPosition private final int mSideSheetRoundedCornersPosition;
+    private final int @Nullable [] mClickableViewIds;
+    private final @Nullable PendingIntent mRemoteViewsPendingIntent;
+    private final @Nullable PendingIntent mSecondaryToolbarSwipeUpPendingIntent;
+    private PendingIntent.@Nullable OnFinished mOnFinishedForTesting;
+    private @DisplayMode.EnumType int mResolvedDisplayMode = DisplayMode.UNDEFINED;
+    private final @OpenInBrowserState int mOpenInBrowserState;
+    private final int mShareState;
 
     /** Whether this CustomTabActivity was explicitly started by another Chrome Activity. */
     private final boolean mIsOpenedByChrome;
 
     /** ISO 639 language code */
-    @Nullable private final String mTranslateLanguage;
+    private final @Nullable String mTranslateLanguage;
 
     /** ISO 639 language code, overrides {@link mTranslateLanguage} if non-null. */
-    @Nullable private final String mAutoTranslateLanguage;
+    private final @Nullable String mAutoTranslateLanguage;
 
     private final int mDefaultOrientation;
 
-    @Nullable private final int[] mGsaExperimentIds;
+    private final int @Nullable [] mGsaExperimentIds;
 
-    @NonNull private final ColorProvider mColorProvider;
+    private final ColorProvider mColorProvider;
 
     private final int mBreakPointDp;
     private final @Px int mInitialActivityHeight;
@@ -335,7 +382,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     /**
      * {@link Network} to be bound when launching a custom tab or tabs that have been pre-created.
      */
-    @Nullable private final Network mNetwork;
+    private final @Nullable Network mNetwork;
 
     /** Add extras to customize menu items for opening Reader Mode UI custom tab from Chrome. */
     public static void addReaderModeUiExtras(Intent intent) {
@@ -351,14 +398,14 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
      * @param session The connected session for the custom tabs activity, or null.
      * @return True if the intent or session are trusted.
      */
-    public static boolean isTrustedCustomTab(Intent intent, SessionHolder<?> session) {
+    public static boolean isTrustedCustomTab(Intent intent, @Nullable SessionHolder<?> session) {
         if (IntentHandler.wasIntentSenderChrome(intent)) return true;
         String packageName = getClientPackageNameFromSessionOrCallingActivity(intent, session);
         return CustomTabsConnection.getInstance().isFirstParty(packageName);
     }
 
     static @Nullable String getClientPackageNameFromSessionOrCallingActivity(
-            Intent intent, SessionHolder<?> session) {
+            Intent intent, @Nullable SessionHolder<?> session) {
         String packageNameFromSession =
                 CustomTabsConnection.getInstance().getClientPackageNameForSession(session);
         if (!TextUtils.isEmpty(packageNameFromSession)) return packageNameFromSession;
@@ -395,7 +442,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     }
 
     private static @Px int getInitialActivityHeight(
-            boolean isTrustedIntent, @Px int initialActivityHeight, String packageName) {
+            boolean isTrustedIntent, @Px int initialActivityHeight, @Nullable String packageName) {
         boolean enabledDueToThirdParty =
                 ChromeFeatureList.sCctResizableForThirdParties.isEnabled()
                         && isAllowedThirdParty(packageName);
@@ -403,7 +450,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     }
 
     private static @Px int getInitialActivityWidth(
-            boolean isTrustedIntent, @Px int initialActivityWidth, String packageName) {
+            boolean isTrustedIntent, @Px int initialActivityWidth, @Nullable String packageName) {
         boolean enabledDueToThirdParty = isAllowedThirdParty(packageName);
         return (isTrustedIntent || enabledDueToThirdParty) ? initialActivityWidth : 0;
     }
@@ -451,6 +498,11 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
                 : roundedCornersPosition;
     }
 
+    private static boolean getIsCloseButtonEnabled(Intent intent, int uiType) {
+        return IntentUtils.safeGetBooleanExtra(intent, EXTRA_CLOSE_BUTTON_ENABLED, true)
+                && uiType != CustomTabsUiType.POPUP;
+    }
+
     /**
      * Extracts the name that identifies the embedding app from the referrer.
      *
@@ -460,7 +512,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
      */
     static String getAppIdFromReferrer(Activity activity) {
         String referrer =
-                CustomTabActivityLifecycleUmaTracker.getReferrerUriString(activity)
+                assumeNonNull(CustomTabActivityLifecycleUmaTracker.getReferrerUriString(activity))
                         .toLowerCase(Locale.US);
         if (TextUtils.isEmpty(referrer)) return "";
 
@@ -518,31 +570,57 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
                 IntentUtils.safeGetBooleanExtra(
                         intent, EXTRA_ACTIVITY_SCROLL_CONTENT_RESIZE, false);
 
-        // TODO(crbug.com/393437143): Potentially reuse the close button code from Auth Tab.
-        Bitmap bitmap =
-                IntentUtils.safeGetParcelableExtra(
-                        intent, CustomTabsIntent.EXTRA_CLOSE_BUTTON_ICON);
-        if (bitmap != null && !checkCloseButtonSize(context, bitmap)) {
-            IntentUtils.safeRemoveExtra(intent, CustomTabsIntent.EXTRA_CLOSE_BUTTON_ICON);
-            bitmap.recycle();
-            bitmap = null;
+        mIsCloseButtonEnabled = getIsCloseButtonEnabled(intent, mUiType);
+        if (mIsCloseButtonEnabled) {
+            // TODO(crbug.com/393437143): Potentially reuse the close button code from Auth Tab.
+            Bitmap bitmap =
+                    IntentUtils.safeGetParcelableExtra(
+                            intent, CustomTabsIntent.EXTRA_CLOSE_BUTTON_ICON);
+            if (bitmap != null && !checkCloseButtonSize(context, bitmap)) {
+                IntentUtils.safeRemoveExtra(intent, CustomTabsIntent.EXTRA_CLOSE_BUTTON_ICON);
+                bitmap.recycle();
+                bitmap = null;
+            }
+            if (bitmap == null) {
+                mCloseButtonIcon =
+                        TintedDrawable.constructTintedDrawable(context, R.drawable.btn_close);
+            } else {
+                mCloseButtonIcon = new TintedDrawable(context, bitmap);
+            }
         }
-        if (bitmap == null) {
-            mCloseButtonIcon =
-                    TintedDrawable.constructTintedDrawable(context, R.drawable.btn_close);
+
+        if (mUiType == CustomTabsUiType.POPUP) {
+            mShareState = CustomTabsIntent.SHARE_STATE_OFF;
         } else {
-            mCloseButtonIcon = new TintedDrawable(context, bitmap);
+            boolean usingInteractiveOmnibox =
+                    CustomTabsConnection.getInstance().shouldEnableOmniboxForIntent(this);
+            int defState =
+                    usingInteractiveOmnibox
+                            ? CustomTabsIntent.SHARE_STATE_OFF
+                            : CustomTabsIntent.SHARE_STATE_DEFAULT;
+            mShareState =
+                    IntentUtils.safeGetIntExtra(
+                            intent, CustomTabsIntent.EXTRA_SHARE_STATE, defState);
         }
 
         List<Bundle> menuItems =
                 IntentUtils.getParcelableArrayListExtra(intent, CustomTabsIntent.EXTRA_MENU_ITEMS);
 
-        addOpenInBrowserOption(intent, context);
-        updateExtraMenuItems(menuItems);
-        // Disable CCT share options for automotive. See b/300292495.
-        if (ShareUtils.enableShareForAutomotive(true)) {
-            addShareOption(intent, context);
+        int openInBrowserState =
+                IntentUtils.safeGetIntExtra(
+                        intent,
+                        EXTRA_OPEN_IN_BROWSER_STATE,
+                        OpenInBrowserButtonState.OPEN_IN_BROWSER_STATE_DEFAULT);
+        if (isOpenInBrowserDisallowed(
+                getUiType(), getCustomTabMode() == CustomTabProfileType.INCOGNITO)) {
+            openInBrowserState = CustomTabsButtonState.BUTTON_STATE_OFF;
         }
+        mOpenInBrowserState = openInBrowserState;
+
+        int oibState = adjustOpenInBrowserOption(intent);
+        maybeAddOpenInBrowserOption(context, oibState);
+        updateExtraMenuItems(menuItems);
+        maybeAddShareOption(intent, context);
 
         boolean isTwa =
                 mSession != null
@@ -563,11 +641,20 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         // until native is loaded.
 
         mTrustedWebActivityDisplayMode = resolveTwaDisplayMode();
-        mTitleVisibilityState =
+        mTrustedWebActivityDisplayOverrideMode = resolveTwaDisplayOverrideMode();
+
+        // After TWA checks, update custom tabs ui types. Order seems to matter
+        // here.
+        mUiType = getCustomTabsUiType(requestedUiType);
+        int intentVisibilityState =
                 IntentUtils.safeGetIntExtra(
                         intent,
                         CustomTabsIntent.EXTRA_TITLE_VISIBILITY_STATE,
                         CustomTabsIntent.NO_TITLE);
+        mTitleVisibilityState =
+                BrowserServicesIntentDataProvider.customTabIntentTitleBarVisibility(
+                        intentVisibilityState, isTwa);
+
         mRemoteViews =
                 IntentUtils.safeGetParcelableExtra(intent, CustomTabsIntent.EXTRA_REMOTEVIEWS);
         mClickableViewIds =
@@ -607,8 +694,6 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
                                 ScreenOrientation.DEFAULT));
 
         mGsaExperimentIds = IntentUtils.safeGetIntArrayExtra(intent, EXPERIMENT_IDS);
-        boolean usingDynamicFeatures =
-                CustomTabsConnection.getInstance().setupDynamicFeatures(intent);
 
         mBreakPointDp = getActivityBreakPointFromIntent(intent);
         mInitialActivityHeight = getInitialActivityHeightFromIntent(intent);
@@ -635,7 +720,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         mSideSheetRoundedCornersPosition =
                 getActivitySideSheetRoundedCornersPositionFromIntent(intent);
 
-        logCustomTabFeatures(intent, colorScheme, usingDynamicFeatures);
+        logCustomTabFeatures(intent, colorScheme);
         String packageName = getClientPackageNameFromSessionOrCallingActivity(mIntent, mSession);
         RecordHistogram.recordBooleanHistogram(
                 "CustomTabs.HasNonSpoofablePackageName", !TextUtils.isEmpty(packageName));
@@ -659,7 +744,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         return defaultRadius;
     }
 
-    private static PendingIntent getSecondaryToolbarSwipeUpGesture(Intent intent) {
+    private static @Nullable PendingIntent getSecondaryToolbarSwipeUpGesture(Intent intent) {
         PendingIntent pendingIntent = CustomTabsIntent.getSecondaryToolbarSwipeUpGesture(intent);
         if (pendingIntent == null) {
             pendingIntent =
@@ -670,7 +755,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         return pendingIntent;
     }
 
-    private static String getTranslateLanguage(Intent intent) {
+    private static @Nullable String getTranslateLanguage(Intent intent) {
         String translateLanguage = null;
         Locale locale = CustomTabsIntent.getTranslateLocale(intent);
         if (locale != null) translateLanguage = LocaleUtils.toLanguageTag(locale);
@@ -680,7 +765,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         return translateLanguage;
     }
 
-    private void updateExtraMenuItems(List<Bundle> menuItems) {
+    private void updateExtraMenuItems(@Nullable List<Bundle> menuItems) {
         if (menuItems == null) return;
         for (int i = 0; i < Math.min(MAX_CUSTOM_MENU_ITEMS, menuItems.size()); i++) {
             Bundle bundle = menuItems.get(i);
@@ -690,7 +775,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
             if (TextUtils.isEmpty(title) || pendingIntent == null) {
                 continue;
             }
-            mMenuEntries.add(new Pair<String, PendingIntent>(title, pendingIntent));
+            mMenuEntries.add(new Pair<>(title, pendingIntent));
         }
     }
 
@@ -740,12 +825,12 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     }
 
     /**
-     * Get the verified custom tabs UI type, according to the intent extras, and whether
-     * the intent is trusted.
+     * Get the verified custom tabs UI type, according to the intent extras, and whether the intent
+     * is trusted.
      *
-     * If the intent extras include a valid EXTRA_NETWORK, consider that the custom tab is
-     * used for captive portal scenarios especially and the UI hides the "Open in Chrome browser"
-     * menu item accordingly.
+     * <p>If the intent extras include a valid EXTRA_NETWORK, consider that the custom tab is used
+     * for captive portal scenarios especially and the UI hides the "Open in Chrome browser" menu
+     * item accordingly.
      *
      * @param requestedUiType requested UI type in the intent, unqualified
      * @return verified UI type
@@ -753,6 +838,9 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     @BrowserServicesIntentDataProvider.CustomTabsUiType
     private int getCustomTabsUiType(int requestedUiType) {
         if (mNetwork != null) return CustomTabsUiType.NETWORK_BOUND_TAB;
+        if (isTrustedWebActivity()) {
+            return CustomTabsUiType.TRUSTED_WEB_ACTIVITY;
+        }
         if (!isTrustedIntent()) {
             if (VersionInfo.isLocalBuild()) Log.w(TAG, FIRST_PARTY_PITFALL_MSG);
             return CustomTabsUiType.DEFAULT;
@@ -776,7 +864,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
                 params.updateShowOnToolbar(false);
             } else if (!params.showOnToolbar()) {
                 mBottombarButtons.add(params);
-            } else if (mToolbarButtons.size() < getMaxCustomToolbarItems()) {
+            } else if (canAddMoreToolbarItems()) {
                 mToolbarButtons.add(params);
             } else {
                 Log.w(TAG, "Only %d items are allowed in the toolbar", getMaxCustomToolbarItems());
@@ -789,6 +877,10 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
             mCustomButtonParams.add(params);
             mGoogleBottomBarButtons.add(params);
         }
+    }
+
+    private boolean canAddMoreToolbarItems() {
+        return mToolbarButtons.size() < getMaxCustomToolbarItems();
     }
 
     /**
@@ -860,26 +952,20 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
      *       {@link CustomTabsIntent#EXTRA_DEFAULT_SHARE_MENU_ITEM}.
      * </ul>
      */
-    private void addShareOption(Intent intent, Context context) {
-        boolean usingInteractiveOmnibox =
-                CustomTabsConnection.getInstance().shouldEnableOmniboxForIntent(this);
-        int shareState =
-                IntentUtils.safeGetIntExtra(
-                        intent,
-                        CustomTabsIntent.EXTRA_SHARE_STATE,
-                        usingInteractiveOmnibox
-                                ? CustomTabsIntent.SHARE_STATE_OFF
-                                : CustomTabsIntent.SHARE_STATE_DEFAULT);
-        if (shareState == CustomTabsIntent.SHARE_STATE_DEFAULT) {
-            if (mToolbarButtons.isEmpty()) {
+    private void maybeAddShareOption(Intent intent, Context context) {
+        // Disable CCT share options for automotive. See crbug.com/300292495.
+        if (!ShareUtils.enableShareForAutomotive(true)) return;
+
+        if (mShareState == CustomTabsIntent.SHARE_STATE_DEFAULT) {
+            if (canAddShareAction()) {
                 mToolbarButtons.add(
                         CustomButtonParamsImpl.createShareButton(
                                 context, getColorProvider().getToolbarColor()));
             } else if (mMenuEntries.isEmpty()) {
                 mShowShareItemInMenu = true;
             }
-        } else if (shareState == CustomTabsIntent.SHARE_STATE_ON) {
-            if (mToolbarButtons.isEmpty()) {
+        } else if (mShareState == CustomTabsIntent.SHARE_STATE_ON) {
+            if (canAddShareAction()) {
                 mToolbarButtons.add(
                         CustomButtonParamsImpl.createShareButton(
                                 context, getColorProvider().getToolbarColor()));
@@ -895,15 +981,25 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         }
     }
 
-    private void addOpenInBrowserOption(Intent intent, Context context) {
+    private boolean canAddShareAction() {
+        if (!ChromeFeatureList.sCctAdaptiveButton.isEnabled()) return mToolbarButtons.isEmpty();
+
+        if (!canAddMoreToolbarItems()) return false;
+
+        if (mShareState == CustomTabsIntent.SHARE_STATE_OFF) {
+            return false;
+        } else if (mShareState == CustomTabsIntent.SHARE_STATE_ON) {
+            return true;
+        } else { // mShareState == CustomTabsIntent.SHARE_STATE_DEFAULT
+            return mToolbarButtons.isEmpty();
+        }
+    }
+
+    private int adjustOpenInBrowserOption(Intent intent) {
         boolean usingInteractiveOmnibox =
                 CustomTabsConnection.getInstance().shouldEnableOmniboxForIntent(this);
 
-        int openInBrowserState =
-                IntentUtils.safeGetIntExtra(
-                        intent,
-                        EXTRA_OPEN_IN_BROWSER_STATE,
-                        CustomTabsButtonState.BUTTON_STATE_DEFAULT);
+        int openInBrowserState = mOpenInBrowserState;
 
         if (openInBrowserState == CustomTabsButtonState.BUTTON_STATE_ON
                 && !ChromeFeatureList.sCctOpenInBrowserButtonIfEnabledByEmbedder.isEnabled()) {
@@ -917,21 +1013,74 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
                     && IntentUtils.safeGetBooleanExtra(
                             intent, EXTRA_OPEN_IN_BROWSER_BUTTON_ALLOWED, false)) {
                 openInBrowserState = CustomTabsButtonState.BUTTON_STATE_ON;
-            } else {
+            } else if (!isCpaOnlyOpenInBrowserDefault()) {
                 openInBrowserState = CustomTabsButtonState.BUTTON_STATE_OFF;
             }
         }
 
-        if (openInBrowserState == CustomTabsButtonState.BUTTON_STATE_ON) {
-            if (mToolbarButtons.isEmpty()) {
-                mToolbarButtons.add(
-                        CustomButtonParamsImpl.createOpenInBrowserButton(
-                                context, getColorProvider().getToolbarColor()));
-            }
+        return openInBrowserState;
+    }
+
+    private void maybeAddOpenInBrowserOption(Context context, int oibState) {
+        if (canAddOpenInBrowserAction(oibState)) {
+            mToolbarButtons.add(
+                    CustomButtonParamsImpl.createOpenInBrowserButton(
+                            context, getColorProvider().getToolbarColor()));
         }
     }
 
-    private String resolveUrlToLoad(Intent intent) {
+    private boolean canAddOpenInBrowserAction(int oibState) {
+        if (!ChromeFeatureList.sCctAdaptiveButton.isEnabled()
+                && oibState == CustomTabsButtonState.BUTTON_STATE_ON) {
+            return mToolbarButtons.isEmpty();
+        }
+
+        if (!canAddMoreToolbarItems()) return false;
+
+        if (oibState == CustomTabsButtonState.BUTTON_STATE_OFF) {
+            return false;
+        } else if (oibState == CustomTabsButtonState.BUTTON_STATE_ON) {
+            return mToolbarButtons.isEmpty() || mShareState != CustomTabsIntent.SHARE_STATE_ON;
+        } else { // oibState == CustomTabsButtonState.BUTTON_STATE_DEFAULT
+            // Give SHARE a higher precedence than OIB. OIB is visible only in CPA+OIB
+            // experiment arm where SHARE is explicitly off.
+            return mToolbarButtons.isEmpty()
+                    && isCpaOnlyOpenInBrowserDefault()
+                    && mShareState == CustomTabsIntent.SHARE_STATE_OFF;
+        }
+    }
+
+    /**
+     * Returns {@code true} if open-in-browser (action button/menu item) should not be presented on
+     * the UI surface.
+     *
+     * @param type {@link CustomTabsUiType} value.
+     * @param incognito Whether the {@link CustomTabProfileType} is incognito.
+     */
+    public static boolean isOpenInBrowserDisallowed(int type, boolean incognito) {
+        return !isOpenInBrowserAllowedForType(type)
+                || incognito
+                || !FirstRunStatus.getFirstRunFlowComplete();
+    }
+
+    private static boolean isOpenInBrowserAllowedForType(int type) {
+        switch (type) {
+            case CustomTabsUiType.MEDIA_VIEWER:
+            case CustomTabsUiType.READER_MODE:
+            case CustomTabsUiType.OFFLINE_PAGE:
+            case CustomTabsUiType.AUTH_TAB:
+            case CustomTabsUiType.NETWORK_BOUND_TAB:
+            case CustomTabsUiType.TRUSTED_WEB_ACTIVITY:
+            case CustomTabsUiType.POPUP:
+                return false;
+            case CustomTabsUiType.MINIMAL_UI_WEBAPP:
+            case CustomTabsUiType.DEFAULT:
+            default:
+                return true;
+        }
+    }
+
+    private @Nullable String resolveUrlToLoad(Intent intent) {
         String url = IntentHandler.getUrlFromIntent(intent);
 
         // Intents fired for media viewers have an additional file:// URI passed along so that the
@@ -962,11 +1111,31 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         }
     }
 
+    private List<TrustedWebActivityDisplayMode> resolveTwaDisplayOverrideMode() {
+        // display-override, if present and containing a supported mode, takes precedence over
+        // display-mode.
+        List<Bundle> displayOverrideBundle =
+                IntentUtils.getParcelableArrayListExtra(
+                        mIntent, TrustedWebActivityIntentBuilder.EXTRA_DISPLAY_OVERRIDE);
+        List<TrustedWebActivityDisplayMode> displayOverride = new ArrayList<>();
+        if (displayOverrideBundle != null) {
+            for (Bundle b : displayOverrideBundle) {
+                try {
+                    displayOverride.add(TrustedWebActivityDisplayMode.fromBundle(b));
+                } catch (Throwable e) {
+                    // If the given value isn't a valid display mode, skip it.
+                }
+            }
+        }
+        return displayOverride;
+    }
+
     /**
      * Returns the {@link ScreenOrientationLockType} which matches {@link ScreenOrientation}.
+     *
      * @param orientation {@link ScreenOrientation}
      * @return The matching ScreenOrientationLockType. {@link ScreenOrientationLockType#DEFAULT} if
-     *         there is no match.
+     *     there is no match.
      */
     private static int convertOrientationType(@ScreenOrientation.LockType int orientation) {
         switch (orientation) {
@@ -1003,11 +1172,8 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
      *
      * @param intent The intent used to launch the CCT.
      * @param colorScheme The requested color scheme to use with the CCT.
-     * @param isUsingDynamicFeatures Whether the intent specified Features to dynamically enable or
-     *     disable.
      */
-    private void logCustomTabFeatures(
-            Intent intent, int colorScheme, boolean isUsingDynamicFeatures) {
+    private void logCustomTabFeatures(Intent intent, int colorScheme) {
         CustomTabsFeatureUsage featureUsage = new CustomTabsFeatureUsage();
 
         // Ordering: Log all the features ordered by CustomTabsFeature enum, when they apply.
@@ -1103,7 +1269,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         if (IntentUtils.safeHasExtra(intent, CustomTabsIntent.EXTRA_SHARE_STATE)) {
             featureUsage.log(CustomTabsFeature.EXTRA_SHARE_STATE);
         }
-        if (mTitleVisibilityState != CustomTabsIntent.NO_TITLE) {
+        if (IntentUtils.safeHasExtra(intent, EXTRA_TITLE_VISIBILITY_STATE)) {
             featureUsage.log(CustomTabsFeature.EXTRA_TITLE_VISIBILITY_STATE);
         }
         if (IntentUtils.safeHasExtra(intent, CustomTabsIntent.EXTRA_TOOLBAR_ITEMS)) {
@@ -1125,9 +1291,6 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
             featureUsage.log(CustomTabsFeature.EXTRA_ADDITIONAL_TRUSTED_ORIGINS);
         }
         if (mEnableUrlBarHiding) featureUsage.log(CustomTabsFeature.EXTRA_ENABLE_URLBAR_HIDING);
-        if (isUsingDynamicFeatures) {
-            featureUsage.log(CustomTabsFeature.EXTRA_INTENT_FEATURE_OVERRIDES);
-        }
         if (showSideSheetMaximizeButton()) {
             featureUsage.log(CustomTabsFeature.EXTRA_ACTIVITY_SIDE_SHEET_ENABLE_MAXIMIZATION);
         }
@@ -1144,6 +1307,32 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
             featureUsage.log(CustomTabsFeature.EXTRA_GOOGLE_BOTTOM_BAR_BUTTONS);
         }
         if (mNetwork != null) featureUsage.log(CustomTabsFeature.EXTRA_NETWORK);
+        if (IntentUtils.safeHasExtra(intent, EXTRA_OPEN_IN_BROWSER_STATE)) {
+            featureUsage.log(CustomTabsFeature.EXTRA_OPEN_IN_BROWSER_STATE);
+        }
+        if (IntentUtils.safeHasExtra(
+                intent, TrustedWebActivityIntentBuilder.EXTRA_LAUNCH_HANDLER_CLIENT_MODE)) {
+            featureUsage.log(CustomTabsFeature.EXTRA_LAUNCH_HANDLER);
+        }
+        if (IntentUtils.safeHasExtra(
+                intent, TrustedWebActivityIntentBuilder.EXTRA_FILE_HANDLING_DATA)) {
+            featureUsage.log(CustomTabsFeature.EXTRA_FILE_HANDLERS);
+        }
+        if (IntentUtils.safeHasExtra(intent, EXTRA_CUSTOM_CONTENT_ACTIONS)) {
+            featureUsage.log(CustomTabsFeature.EXTRA_CUSTOM_CONTENT_ACTIONS);
+        }
+        if (IntentUtils.safeHasExtra(
+                intent, CustomTabActivityTimeoutHandler.EXTRA_TIMEOUT_MINUTES)) {
+            featureUsage.log(CustomTabsFeature.EXTRA_TIMEOUT_MINUTES);
+        }
+        if (IntentUtils.safeHasExtra(
+                intent, CustomTabActivityTimeoutHandler.EXTRA_TIMEOUT_MINUTES_ALLOWED)) {
+            featureUsage.log(CustomTabsFeature.EXTRA_TIMEOUT_MINUTES_ALLOWED);
+        }
+        if (IntentUtils.safeHasExtra(
+                intent, CustomTabActivityTimeoutHandler.EXTRA_TIMEOUT_PENDING_INTENT)) {
+            featureUsage.log(CustomTabsFeature.EXTRA_TIMEOUT_PENDING_INTENT);
+        }
     }
 
     @Override
@@ -1173,13 +1362,13 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
 
     @Override
     public boolean isPartialHeightCustomTab() {
-        if (BuildInfo.getInstance().isAutomotive) return false;
+        if (DeviceInfo.isAutomotive()) return false;
         return getInitialActivityHeight() > 0;
     }
 
     @Override
     public boolean isPartialWidthCustomTab() {
-        if (BuildInfo.getInstance().isAutomotive) return false;
+        if (DeviceInfo.isAutomotive()) return false;
         return getInitialActivityWidth() > 0;
     }
 
@@ -1194,7 +1383,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     }
 
     /** Returns client package name for finishing animation. */
-    public String getInsecureClientPackageNameForOnFinishAnimation() {
+    public @Nullable String getInsecureClientPackageNameForOnFinishAnimation() {
         // The package name may come from the insecure info contained in the animation
         // bundle which won't do any harm in the operation.
         if (mAnimationBundle == null) return null;
@@ -1214,14 +1403,14 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     @Override
     public int getAnimationEnterRes() {
         return shouldAnimateOnFinish()
-                ? mAnimationBundle.getInt(BUNDLE_ENTER_ANIMATION_RESOURCE)
+                ? assumeNonNull(mAnimationBundle).getInt(BUNDLE_ENTER_ANIMATION_RESOURCE)
                 : 0;
     }
 
     @Override
     public int getAnimationExitRes() {
         return shouldAnimateOnFinish() && !isPartialCustomTab()
-                ? mAnimationBundle.getInt(BUNDLE_EXIT_ANIMATION_RESOURCE)
+                ? assumeNonNull(mAnimationBundle).getInt(BUNDLE_EXIT_ANIMATION_RESOURCE)
                 : 0;
     }
 
@@ -1259,7 +1448,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     }
 
     @Override
-    public int getTitleVisibilityState() {
+    public @TitleVisibility int getTitleVisibilityState() {
         return mTitleVisibilityState;
     }
 
@@ -1289,8 +1478,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     }
 
     @Override
-    @Nullable
-    public int[] getClickableViewIDs() {
+    public int @Nullable [] getClickableViewIDs() {
         if (mClickableViewIds == null) return null;
         return mClickableViewIds.clone();
     }
@@ -1300,9 +1488,8 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         return mRemoteViewsPendingIntent;
     }
 
-    @Nullable
     @Override
-    public PendingIntent getSecondaryToolbarSwipeUpPendingIntent() {
+    public @Nullable PendingIntent getSecondaryToolbarSwipeUpPendingIntent() {
         return mSecondaryToolbarSwipeUpPendingIntent;
     }
 
@@ -1368,28 +1555,30 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         return !mDisableDownload;
     }
 
-    @Nullable
     @Override
-    public TrustedWebActivityDisplayMode getTwaDisplayMode() {
+    public @Nullable TrustedWebActivityDisplayMode getProvidedTwaDisplayMode() {
         return mTrustedWebActivityDisplayMode;
     }
 
+    public List<TrustedWebActivityDisplayMode> getProvidedTwaDisplayOverrideMode() {
+        return mTrustedWebActivityDisplayOverrideMode;
+    }
+
     @Override
-    @Nullable
-    public List<String> getTrustedWebActivityAdditionalOrigins() {
+    public @Nullable List<String> getTrustedWebActivityAdditionalOrigins() {
         return mTrustedWebActivityAdditionalOrigins;
     }
 
     @Override
-    @Nullable
-    public Set<Origin> getAllTrustedWebActivityOrigins() {
+    public @Nullable Set<Origin> getAllTrustedWebActivityOrigins() {
         // Lazily compute this, since `getUrlToLoad()` requires native to be loaded.
         if (mAllTrustedWebActivityOrigins != null) {
             return mAllTrustedWebActivityOrigins;
         }
 
-        mAllTrustedWebActivityOrigins = new HashSet<Origin>();
-        Origin initialOrigin = Origin.create(getUrlToLoad());
+        mAllTrustedWebActivityOrigins = new HashSet<>();
+        String url = getUrlToLoad();
+        Origin initialOrigin = Origin.create(url == null ? "" : url);
         if (initialOrigin != null) mAllTrustedWebActivityOrigins.add(initialOrigin);
         if (mTrustedWebActivityAdditionalOrigins != null) {
             for (String originAsString : mTrustedWebActivityAdditionalOrigins) {
@@ -1413,7 +1602,8 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         return mAutoTranslateLanguage != null && isAllowedToAutoTranslate();
     }
 
-    private static boolean isPackageNameInList(String packageName, String pipeDelimitedList) {
+    private static boolean isPackageNameInList(
+            @Nullable String packageName, String pipeDelimitedList) {
         if (packageName == null || TextUtils.isEmpty(pipeDelimitedList)) return false;
         for (String p : pipeDelimitedList.split("\\|")) {
             if (packageName.equals(p)) return true;
@@ -1488,8 +1678,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     }
 
     @Override
-    @Nullable
-    public int[] getGsaExperimentIds() {
+    public int @Nullable [] getGsaExperimentIds() {
         return mGsaExperimentIds;
     }
 
@@ -1510,7 +1699,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
         return mBreakPointDp;
     }
 
-    static boolean isAllowedThirdParty(String packageName) {
+    static boolean isAllowedThirdParty(@Nullable String packageName) {
         if (packageName == null) return false;
         String defaultPolicy =
                 ChromeFeatureList.sCctResizableForThirdPartiesDefaultPolicy.getValue();
@@ -1529,6 +1718,7 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
 
     @Override
     public @CloseButtonPosition int getCloseButtonPosition() {
+        if (!mIsCloseButtonEnabled) return CLOSE_BUTTON_POSITION_DEFAULT;
         return IntentUtils.safeGetIntExtra(
                 mIntent, EXTRA_CLOSE_BUTTON_POSITION, CLOSE_BUTTON_POSITION_DEFAULT);
     }
@@ -1576,14 +1766,16 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
 
     @Override
     public boolean isInteractiveOmniboxAllowed() {
-        if (!ChromeFeatureList.sSearchInCCT.isEnabled()) return false;
         if (isOffTheRecord()) return false;
         if (isPartialCustomTab()) return false;
-        if (BuildInfo.getInstance().isAutomotive) return false;
+        if (DeviceInfo.isAutomotive()) return false;
 
-        return isPackageNameInList(
-                getClientPackageName(),
-                ChromeFeatureList.sSearchinCctOmniboxAllowedPackageNames.getValue());
+        return true;
+    }
+
+    @Override
+    public boolean isInteractiveOmniboxEnabled() {
+        return ChromeFeatureList.sSearchInCCT.isEnabled();
     }
 
     @Override
@@ -1592,10 +1784,176 @@ public class CustomTabIntentDataProvider extends BrowserServicesIntentDataProvid
     }
 
     @Override
-    public boolean isAuthTab() {
-        // TODO(crbug.com/345627627): Remove this and set this to return true in a new
-        //     intent data provider.
-        boolean isAuthTab = false;
-        return ChromeFeatureList.sCctAuthTab.isEnabled() && isAuthTab;
+    public boolean isCloseButtonEnabled() {
+        return mIsCloseButtonEnabled;
+    }
+
+    @Override
+    public @LaunchHandlerClientMode.ClientMode int getLaunchHandlerClientMode() {
+        @LaunchHandlerClientMode.ClientMode
+        int clientMode =
+                IntentUtils.safeGetIntExtra(
+                        mIntent,
+                        TrustedWebActivityIntentBuilder.EXTRA_LAUNCH_HANDLER_CLIENT_MODE,
+                        LaunchHandlerClientMode.AUTO);
+
+        if (Arrays.asList(NAVIGATE_EXISTING, FOCUS_EXISTING, NAVIGATE_NEW).contains(clientMode)) {
+            return clientMode;
+        } else {
+            return LaunchHandlerClientMode.AUTO;
+        }
+    }
+
+    @Override
+    public @Nullable FileHandlingData getFileHandlingData() {
+        Bundle bundle =
+                IntentUtils.safeGetBundleExtra(
+                        getIntent(), TrustedWebActivityIntentBuilder.EXTRA_FILE_HANDLING_DATA);
+        if (bundle == null) return null;
+        try {
+            return FileHandlingData.fromBundle(bundle);
+        } catch (Throwable e) {
+            // Catch unparcelling errors potentially thrown by AndroidX bundle parsing code
+            return null;
+        }
+    }
+
+    @Override
+    public int getResolvedDisplayMode() {
+        if (!isTrustedWebActivity()) {
+            return DisplayMode.UNDEFINED;
+        }
+
+        if (mResolvedDisplayMode != DisplayMode.UNDEFINED) {
+            return mResolvedDisplayMode;
+        }
+
+        mResolvedDisplayMode = resolveDisplayMode();
+        return mResolvedDisplayMode;
+    }
+
+    @Override
+    public @OpenInBrowserState int getOpenInBrowserButtonState() {
+        return mOpenInBrowserState;
+    }
+
+    @Override
+    public int getShareButtonState() {
+        return mShareState;
+    }
+
+    @ExperimentalCustomContentAction
+    @Override
+    public List<CustomContentAction> getCustomContentActions() {
+        if (ChromeFeatureList.sCctContextualMenuItems.isEnabled()) {
+            return CustomTabsIntent.getCustomContentActions(mIntent);
+        }
+        return List.of();
+    }
+
+    @Override
+    public boolean isOptionalButtonSupported() {
+        return ChromeFeatureList.sCctAdaptiveButton.isEnabled()
+                && !isTrustedWebActivity()
+                && mUiType == CustomTabsUiType.DEFAULT;
+    }
+
+    private static boolean isDisplayModeSupported(
+            @Nullable TrustedWebActivityDisplayMode displayMode, boolean isDisplayOverride) {
+        if (displayMode == null) {
+            return false;
+        }
+        if (displayMode instanceof TrustedWebActivityDisplayMode.ImmersiveMode) {
+            return true;
+        }
+        if (displayMode instanceof TrustedWebActivityDisplayMode.BrowserMode) {
+            return !isDisplayOverride;
+        }
+        if (WebAppHeaderUtils.isMinimalUiEnabled()
+                && displayMode instanceof TrustedWebActivityDisplayMode.MinimalUiMode) {
+            return true;
+        }
+
+        if (WebAppHeaderUtils.isWindowControlsOverlayFlagEnabled()
+                && displayMode instanceof TrustedWebActivityDisplayMode.WindowControlsOverlayMode) {
+            return isDisplayOverride;
+        }
+
+        return false;
+    }
+
+    private @DisplayMode.EnumType int resolveDisplayMode() {
+        TrustedWebActivityDisplayMode displayMode = null;
+
+        List<TrustedWebActivityDisplayMode> displayOverride = getProvidedTwaDisplayOverrideMode();
+        for (TrustedWebActivityDisplayMode override : displayOverride) {
+            if (isDisplayModeSupported(override, /* isDisplayOverride= */ true)) {
+                displayMode = override;
+                break;
+            }
+        }
+
+        if (displayMode == null
+                && isDisplayModeSupported(
+                        getProvidedTwaDisplayMode(), /* isDisplayOverride= */ false)) {
+            displayMode = getProvidedTwaDisplayMode();
+        }
+
+        if (displayMode == null) {
+            return DisplayMode.STANDALONE;
+        }
+
+        if (displayMode instanceof TrustedWebActivityDisplayMode.ImmersiveMode) {
+            return DisplayMode.FULLSCREEN;
+        }
+
+        // `browser` display mode web apps are not installable by default, because by the spec they
+        // should be opened in a new tab or browser window, but in Chrome they can be forcefully
+        // installed via app menu. In this case display mode should resolve to the first supported
+        // display mode in the "fullscreen -> standalone -> minimal-ui -> browser" fallback chain.
+        boolean shouldUseMinimalUi =
+                displayMode instanceof TrustedWebActivityDisplayMode.MinimalUiMode
+                        || displayMode instanceof TrustedWebActivityDisplayMode.BrowserMode;
+        if (WebAppHeaderUtils.isMinimalUiEnabled() && shouldUseMinimalUi) {
+            return DisplayMode.MINIMAL_UI;
+        }
+
+        if (WebAppHeaderUtils.isWindowControlsOverlayFlagEnabled()
+                && displayMode instanceof TrustedWebActivityDisplayMode.WindowControlsOverlayMode) {
+            return DisplayMode.WINDOW_CONTROLS_OVERLAY;
+        }
+
+        return DisplayMode.STANDALONE;
+    }
+
+    @Override
+    public long getTwaStartupUptimeMillis() {
+        if (!isTrustedWebActivity()) return 0;
+        return IntentUtils.safeGetLongExtra(getIntent(), EXTRA_TWA_STARTUP_UPTIME_MS, 0);
+    }
+
+    @Override
+    public int getAndroidBrowserHelperVersion() {
+        return IntentUtils.safeGetIntExtra(getIntent(), EXTRA_ANDROID_BROWSER_HELPER_VERSION, 0);
+    }
+
+    private boolean isCpaOnlyOpenInBrowserDefault() {
+        return ChromeFeatureList.sCctAdaptiveButton.isEnabled()
+                && ChromeFeatureList.sCctAdaptiveButtonContextualOnly.getValue()
+                && ChromeFeatureList.sCctAdaptiveButtonDefaultVariant.getValue()
+                        == AdaptiveToolbarButtonVariant.OPEN_IN_BROWSER;
+    }
+
+    @Override
+    public @Nullable WindowFeatures getRequestedWindowFeatures() {
+        if (mUiType != CustomTabsUiType.POPUP) {
+            return null;
+        }
+        final Bundle bundle =
+                IntentUtils.safeGetBundleExtra(getIntent(), EXTRA_REQUESTED_WINDOW_FEATURES);
+        if (bundle == null) {
+            return new WindowFeatures();
+        }
+        return new WindowFeatures(bundle);
     }
 }

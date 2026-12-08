@@ -6,8 +6,8 @@
 
 #import "base/feature_list.h"
 #import "base/metrics/user_metrics.h"
-#import "components/plus_addresses/features.h"
-#import "components/plus_addresses/plus_address_service.h"
+#import "components/plus_addresses/core/browser/plus_address_service.h"
+#import "components/plus_addresses/core/common/features.h"
 #import "ios/chrome/browser/autofill/ui_bundled/manual_fill/address_coordinator.h"
 #import "ios/chrome/browser/autofill/ui_bundled/manual_fill/card_coordinator.h"
 #import "ios/chrome/browser/autofill/ui_bundled/manual_fill/expanded_manual_fill_view_controller.h"
@@ -20,7 +20,6 @@
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/common/ui/reauthentication/reauthentication_module.h"
 #import "ios/public/provider/chrome/browser/keyboard/keyboard_api.h"
@@ -31,7 +30,8 @@
 using manual_fill::ManualFillDataType;
 
 @interface ExpandedManualFillCoordinator () <
-    ExpandedManualFillViewControllerDelegate>
+    ExpandedManualFillViewControllerDelegate,
+    ManualFillPasswordCoordinatorConsumer>
 
 // Main view controller for this coordinator.
 @property(nonatomic, strong)
@@ -51,6 +51,9 @@ using manual_fill::ManualFillDataType;
 
   // Used to fetch the plus addresses.
   ManualFillPlusAddressMediator* _manualFillPlusAddressMediator;
+
+  // Used to show the manual fill passwords menu.
+  ManualFillPasswordCoordinator* _manualFillPasswordCoordinator;
 }
 
 - (instancetype)
@@ -82,8 +85,7 @@ using manual_fill::ManualFillDataType;
   [super stop];
 
   // On iPad, dismiss the popover.
-  if (IsKeyboardAccessoryUpgradeEnabled() &&
-      ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET &&
+  if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET &&
       self.viewController.presentingViewController) {
     [self.viewController dismissViewControllerAnimated:true completion:nil];
   }
@@ -165,6 +167,23 @@ using manual_fill::ManualFillDataType;
   }
 }
 
+#pragma mark - ManualFillPasswordCoordinatorConsumer
+
+- (void)passwordsFetched {
+  // If a user has already switched to another menu while the passwords were
+  // being fetched, resulting in a different child coordinator being added here,
+  // no need to add the manual fill password coordinator as a child here
+  // anymore.
+  if ([self.childCoordinators count] != 0) {
+    return;
+  }
+
+  self.expandedManualFillViewController.childViewController =
+      _manualFillPasswordCoordinator.viewController;
+
+  [self.childCoordinators addObject:_manualFillPasswordCoordinator];
+}
+
 #pragma mark - UIPopoverPresentationControllerDelegate
 
 - (void)popoverPresentationControllerDidDismissPopover:
@@ -208,23 +227,25 @@ using manual_fill::ManualFillDataType;
   CHECK(webStateList->GetActiveWebState());
   const GURL& URL = webStateList->GetActiveWebState()->GetLastCommittedURL();
 
-  ManualFillPasswordCoordinator* passwordCoordinator =
-      [[ManualFillPasswordCoordinator alloc]
-             initWithBaseViewController:self.baseViewController
-                                browser:self.browser
-          manualFillPlusAddressMediator:
-              [self manualFillPlusAddressMediatorForFallback:NO]
-                                    URL:URL
-                       injectionHandler:self.injectionHandler
-               invokedOnObfuscatedField:self.invokedOnObfuscatedField
-                 showAutofillFormButton:(_focusedFieldDataType ==
-                                         ManualFillDataType::kPassword)];
-  passwordCoordinator.delegate = self.delegate;
+  _manualFillPasswordCoordinator = [[ManualFillPasswordCoordinator alloc]
+         initWithBaseViewController:self.baseViewController
+                            browser:self.browser
+      manualFillPlusAddressMediator:
+          [self manualFillPlusAddressMediatorForFallback:NO]
+                                URL:URL
+                   injectionHandler:self.injectionHandler
+           invokedOnObfuscatedField:self.invokedOnObfuscatedField
+             showAutofillFormButton:(_focusedFieldDataType ==
+                                     ManualFillDataType::kPassword)];
+  _manualFillPasswordCoordinator.delegate = self.delegate;
+  _manualFillPasswordCoordinator.consumer = self;
 
-  self.expandedManualFillViewController.childViewController =
-      passwordCoordinator.viewController;
-
-  [self.childCoordinators addObject:passwordCoordinator];
+  // Note: The ManualFillPasswordCoordinator object will be added as a child
+  // coordinator to this coordinator in the `passwordsFetched` function,
+  // which will be called only once passwords are fetched, to avoid showing a
+  // visible flicker where an empty passwords list appears briefly between the
+  // previous menu and the final passwords menu, where all available passwords
+  // are shown.
 }
 
 // Shows the payment method manual filling options.
@@ -278,23 +299,22 @@ using manual_fill::ManualFillDataType;
     return _manualFillPlusAddressMediator;
   }
 
-  ProfileIOS* profile = self.browser->GetProfile();
   FaviconLoader* faviconLoader =
-      IOSChromeFaviconLoaderFactory::GetForProfile(profile);
+      IOSChromeFaviconLoaderFactory::GetForProfile(self.profile);
 
   WebStateList* webStateList = self.browser->GetWebStateList();
   CHECK(webStateList->GetActiveWebState());
   const GURL& URL = webStateList->GetActiveWebState()->GetLastCommittedURL();
 
   plus_addresses::PlusAddressService* plusAddressService =
-      PlusAddressServiceFactory::GetForProfile(profile);
+      PlusAddressServiceFactory::GetForProfile(self.profile);
   CHECK(plusAddressService);
 
   _manualFillPlusAddressMediator = [[ManualFillPlusAddressMediator alloc]
         initWithFaviconLoader:faviconLoader
            plusAddressService:plusAddressService
                           URL:URL
-               isOffTheRecord:profile->IsOffTheRecord()
+               isOffTheRecord:self.isOffTheRecord
       isAddressManualFallback:isAddressManualFallback];
 
   return _manualFillPlusAddressMediator;

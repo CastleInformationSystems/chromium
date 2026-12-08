@@ -6,16 +6,24 @@
 
 #import "base/compiler_specific.h"
 #import "base/debug/dump_without_crashing.h"
+#import "base/functional/callback_helpers.h"
 #import "base/immediate_crash.h"
 #import "base/strings/string_number_conversions.h"
+#import "base/strings/sys_string_conversions.h"
 #import "base/task/bind_post_task.h"
 #import "base/task/thread_pool.h"
+#import "components/omnibox/browser/autocomplete_input.h"
+#import "components/omnibox/browser/autocomplete_scheme_classifier.h"
+#import "components/omnibox/browser/omnibox_text_util.h"
+#import "components/search_engines/util.h"
+#import "ios/chrome/browser/autocomplete/model/autocomplete_scheme_classifier_impl.h"
 #import "ios/chrome/browser/crash_report/model/crash_reporter_url_observer.h"
 #import "ios/chrome/browser/incognito_reauth/ui_bundled/incognito_reauth_scene_agent.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_util.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
-#import "ios/chrome/browser/prerender/model/prerender_service.h"
-#import "ios/chrome/browser/prerender/model/prerender_service_factory.h"
+#import "ios/chrome/browser/prerender/model/prerender_browser_agent.h"
+#import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/incognito_state.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
@@ -29,8 +37,6 @@
 #import "ios/chrome/browser/url_loading/model/url_loading_util.h"
 #import "ios/chrome/browser/web/model/load_timing_tab_helper.h"
 #import "net/base/url_util.h"
-
-BROWSER_USER_DATA_KEY_IMPL(UrlLoadingBrowserAgent)
 
 namespace {
 
@@ -73,7 +79,7 @@ NOINLINE void InduceBrowserCrash(const GURL& url) {
     return;
   }
 
-#if !TARGET_IPHONE_SIMULATOR  // Leaking memory does not cause UTE on simulator.
+#if !TARGET_OS_SIMULATOR  // Leaking memory does not cause UTE on simulator.
   std::string leak_string;
   if (net::GetValueForKeyInQuery(url, "leak", &leak_string) &&
       (leak_string == "" || leak_string == "true")) {
@@ -100,6 +106,23 @@ NOINLINE void InduceBrowserCrash(const GURL& url) {
     return;
   }
 
+#if DCHECK_IS_ON()
+  std::string use_after_free_string;
+  if (net::GetValueForKeyInQuery(url, "uaf", &use_after_free_string) &&
+      (use_after_free_string == "" || use_after_free_string == "true")) {
+    for (int i = 0; i < 1000000000; ++i) {
+      auto allocation = std::make_unique<int>();
+      volatile int* allocation_ptr = allocation.get();
+      allocation.reset();
+      // Cause a UAF.
+      [[maybe_unused]] int load = *allocation_ptr;
+    }
+
+    // If no one (gwp, asan, etc) catches the UAF, crash regardless.
+    base::ImmediateCrash();
+  }
+#endif
+
   std::string crash_string;
   if (!net::GetValueForKeyInQuery(url, "crash", &crash_string) ||
       (crash_string == "" || crash_string == "true")) {
@@ -110,7 +133,7 @@ NOINLINE void InduceBrowserCrash(const GURL& url) {
 }  // namespace
 
 UrlLoadingBrowserAgent::UrlLoadingBrowserAgent(Browser* browser)
-    : browser_(browser),
+    : BrowserUserData(browser),
       notifier_(UrlLoadingNotifierBrowserAgent::FromBrowser(browser_)) {
   DCHECK(notifier_);
 }
@@ -147,6 +170,36 @@ void UrlLoadingBrowserAgent::Load(const UrlLoadParams& params) {
   }
 }
 
+void UrlLoadingBrowserAgent::LoadURLForQuery(NSString* query) {
+  // Since the query is not user typed, sanitize it to make sure it's safe.
+  std::u16string sanitized_query =
+      omnibox::SanitizeTextForPaste(base::SysNSStringToUTF16(query));
+
+  GURL search_url;
+  metrics::OmniboxInputType type = AutocompleteInput::Parse(
+      sanitized_query, std::string(), AutocompleteSchemeClassifierImpl(),
+      nullptr, nullptr, &search_url);
+  ProfileIOS* profile = browser_->GetProfile();
+  if (type != metrics::OmniboxInputType::URL || !search_url.is_valid()) {
+    search_url = GetDefaultSearchURLForSearchTerms(
+        ios::TemplateURLServiceFactory::GetForProfile(profile),
+        sanitized_query);
+  }
+  if (search_url.is_valid()) {
+    // It is necessary to include PAGE_TRANSITION_FROM_ADDRESS_BAR in the
+    // transition type is so that query-in-the-omnibox is triggered for the
+    // URL.
+    UrlLoadParams params = UrlLoadParams::InCurrentTab(search_url);
+    params.web_params.transition_type = ui::PageTransitionFromInt(
+        ui::PAGE_TRANSITION_LINK | ui::PAGE_TRANSITION_FROM_ADDRESS_BAR);
+    Load(params);
+  }
+}
+
+void UrlLoadingBrowserAgent::LoadUrlInCurrentTab(const UrlLoadParams& params) {
+  LoadUrlInTab(params, browser_->GetWebStateList()->GetActiveWebState());
+}
+
 void UrlLoadingBrowserAgent::Dispatch(const UrlLoadParams& params) {
   // Then dispatch.
   switch (params.disposition) {
@@ -166,44 +219,55 @@ void UrlLoadingBrowserAgent::Dispatch(const UrlLoadParams& params) {
   }
 }
 
-void UrlLoadingBrowserAgent::LoadUrlInCurrentTab(const UrlLoadParams& params) {
+void UrlLoadingBrowserAgent::LoadUrlInTab(const UrlLoadParams& params,
+                                          web::WebState* target_web_state) {
+  CHECK(!target_web_state || target_web_state->IsRealized());
+  if (target_web_state) {
+    CHECK_NE(browser_->GetWebStateList()->GetIndexOfWebState(target_web_state),
+             WebStateList::kInvalidIndex);
+  }
+  bool is_current_web_state =
+      target_web_state == browser_->GetWebStateList()->GetActiveWebState();
+  base::WeakPtr<web::WebState> web_state =
+      target_web_state ? target_web_state->GetWeakPtr() : nullptr;
+
   web::NavigationManager::WebLoadParams web_params = params.web_params;
 
   ProfileIOS* profile = browser_->GetProfile();
 
-  notifier_->TabWillLoadUrl(web_params.url, web_params.transition_type);
-
-  WebStateList* web_state_list = browser_->GetWebStateList();
-  web::WebState* current_web_state = web_state_list->GetActiveWebState();
+  notifier_->TabWillLoadUrl(web_params.url, web_params.transition_type,
+                            web_state);
 
   // NOTE: This check for the Crash Host URL is here to avoid the URL from
   // ending up in the history causing the app to crash at every subsequent
   // restart.
-  if (web_params.url.host() == kChromeUIBrowserCrashHost) {
+  if (web_params.url.GetHost() == kChromeUIBrowserCrashHost) {
     CrashReporterURLObserver::GetSharedInstance()->RecordURL(
-        web_params.url, current_web_state, /*pending=*/true);
+        web_params.url, target_web_state, /*pending=*/true);
     InduceBrowserCrash(web_params.url);
     // Under a debugger, the app can continue working even after the CHECK.
     // Adding a return avoids adding the crash url to history.
-    notifier_->TabFailedToLoadUrl(web_params.url, web_params.transition_type);
+    notifier_->TabFailedToLoadUrl(web_params.url, web_params.transition_type,
+                                  web_state);
     return;
   }
 
-  PrerenderService* prerender_service =
-      PrerenderServiceFactory::GetForProfile(profile);
+  PrerenderBrowserAgent* prerender_browser_agent =
+      PrerenderBrowserAgent::FromBrowser(browser_);
 
   // Some URLs are not allowed while in incognito.  If we are in incognito and
   // load a disallowed URL, instead create a new tab not in the incognito state.
   // Also if there's no current web state, that means there is no current tab
   // to open in, so this also redirects to a new tab.
-  if (!current_web_state ||
+  if (!target_web_state ||
       (profile->IsOffTheRecord() && !IsURLAllowedInIncognito(web_params.url))) {
-    if (prerender_service) {
-      prerender_service->CancelPrerender();
+    if (prerender_browser_agent) {
+      prerender_browser_agent->CancelPrerender();
     }
-    notifier_->TabFailedToLoadUrl(web_params.url, web_params.transition_type);
+    notifier_->TabFailedToLoadUrl(web_params.url, web_params.transition_type,
+                                  web_state);
 
-    if (!current_web_state) {
+    if (!target_web_state) {
       UrlLoadParams fixed_params = params;
       fixed_params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
       fixed_params.in_incognito = profile->IsOffTheRecord();
@@ -217,13 +281,18 @@ void UrlLoadingBrowserAgent::LoadUrlInCurrentTab(const UrlLoadParams& params) {
     return;
   }
 
-  // Ask the prerender service to load this URL if it can, and return if it does
-  // so.
-  if (prerender_service &&
-      prerender_service->MaybeLoadPrerenderedURL(
-          web_params.url, web_params.transition_type, browser_)) {
-    notifier_->TabDidPrerenderUrl(web_params.url, web_params.transition_type);
-    return;
+  // ValidatePrerender assumes that the URL is being loaded in the current tab.
+  // We currently don't support pre-rendering for background tabs.
+  if (is_current_web_state) {
+    // Ask the prerender service to load this URL if it can, and return if it
+    // does so.
+    if (prerender_browser_agent &&
+        prerender_browser_agent->ValidatePrerender(
+            web_params.url, web_params.transition_type)) {
+      notifier_->TabDidPrerenderUrl(web_params.url, web_params.transition_type,
+                                    web_state);
+      return;
+    }
   }
 
   const bool typed_or_generated_transition =
@@ -232,7 +301,11 @@ void UrlLoadingBrowserAgent::LoadUrlInCurrentTab(const UrlLoadParams& params) {
       PageTransitionCoreTypeIs(web_params.transition_type,
                                ui::PAGE_TRANSITION_GENERATED);
   if (typed_or_generated_transition) {
-    LoadTimingTabHelper::FromWebState(current_web_state)->DidInitiatePageLoad();
+    // Only record load timing if the tab is in the foreground.
+    if (is_current_web_state) {
+      LoadTimingTabHelper::FromWebState(target_web_state)
+          ->DidInitiatePageLoad();
+    }
   }
 
   // If this is a reload initiated from the omnibox.
@@ -240,15 +313,17 @@ void UrlLoadingBrowserAgent::LoadUrlInCurrentTab(const UrlLoadParams& params) {
   // the same as the old url, the transition type is ui::PAGE_TRANSITION_RELOAD.
   if (PageTransitionCoreTypeIs(web_params.transition_type,
                                ui::PAGE_TRANSITION_RELOAD)) {
-    current_web_state->GetNavigationManager()->Reload(
+    target_web_state->GetNavigationManager()->Reload(
         web::ReloadType::NORMAL, true /* check_for_repost */);
-    notifier_->TabDidReloadUrl(web_params.url, web_params.transition_type);
+    notifier_->TabDidReloadUrl(web_params.url, web_params.transition_type,
+                               web_state);
     return;
   }
 
-  current_web_state->GetNavigationManager()->LoadURLWithParams(web_params);
+  target_web_state->GetNavigationManager()->LoadURLWithParams(web_params);
 
-  notifier_->TabDidLoadUrl(web_params.url, web_params.transition_type);
+  notifier_->TabDidLoadUrl(web_params.url, web_params.transition_type,
+                           web_state);
 }
 
 void UrlLoadingBrowserAgent::SwitchToTab(const UrlLoadParams& params) {
@@ -289,7 +364,7 @@ void UrlLoadingBrowserAgent::SwitchToTab(const UrlLoadParams& params) {
   // empty tabs.
   if (old_tab_is_ntp_without_history) {
     web_state_list->CloseWebStateAt(old_web_state_index,
-                                    WebStateList::CLOSE_USER_ACTION);
+                                    WebStateList::ClosingReason::kUserAction);
   }
 
   notifier_->DidSwitchToTabWithUrl(web_params.url, new_web_state_index);
@@ -306,9 +381,9 @@ void UrlLoadingBrowserAgent::LoadUrlInNewTab(const UrlLoadParams& params) {
   }
 
   // Only open tab in incognito if re-authentication is not needed.
-  IncognitoReauthSceneAgent* reauth_agent =
-      [IncognitoReauthSceneAgent agentFromScene:browser_->GetSceneState()];
-  if (params.in_incognito && reauth_agent.authenticationRequired) {
+
+  SceneState* scene = browser_->GetSceneState();
+  if (params.in_incognito && scene.incognitoState.authenticationRequired) {
     base::OnceCallback<void(BOOL)> load_url_on_auth_success = base::BindOnce(
         [](base::OnceClosure closure, BOOL success) {
           if (success) {
@@ -317,6 +392,8 @@ void UrlLoadingBrowserAgent::LoadUrlInNewTab(const UrlLoadParams& params) {
         },
         base::BindOnce(&UrlLoadingBrowserAgent::LoadUrlInNewTab,
                        weak_ptr_factory_.GetWeakPtr(), params));
+    IncognitoReauthSceneAgent* reauth_agent =
+        [IncognitoReauthSceneAgent agentFromScene:scene];
     [reauth_agent
         authenticateIncognitoContentWithCompletionBlock:
             base::CallbackToBlock(std::move(load_url_on_auth_success))];
@@ -356,12 +433,14 @@ void UrlLoadingBrowserAgent::LoadUrlInNewTab(const UrlLoadParams& params) {
   }
 
   if (!params.in_background()) {
-    LoadUrlInNewTabImpl(params, std::nullopt);
+    LoadUrlInNewTabImpl(params, web::WebStateID());
   } else {
-    void* hint = nullptr;
-
+    web::WebStateID active_tab_id;
     if (params.append_to == OpenPosition::kCurrentTab) {
-      hint = browser_->GetWebStateList()->GetActiveWebState();
+      if (web::WebState* active_web_state =
+              browser_->GetWebStateList()->GetActiveWebState()) {
+        active_tab_id = active_web_state->GetUniqueIdentifier();
+      }
     }
 
     // If the tab should open in background in a different mode, dispatch the
@@ -371,7 +450,7 @@ void UrlLoadingBrowserAgent::LoadUrlInNewTab(const UrlLoadParams& params) {
         params.in_incognito != active_profile->IsOffTheRecord();
     base::OnceClosure load_url_closure =
         base::BindOnce(&UrlLoadingBrowserAgent::LoadUrlInNewTabImpl,
-                       weak_ptr_factory_.GetWeakPtr(), params, hint);
+                       weak_ptr_factory_.GetWeakPtr(), params, active_tab_id);
     if (should_dispatch_load) {
       load_url_closure =
           base::BindPostTask(base::SequencedTaskRunner::GetCurrentDefault(),
@@ -384,24 +463,19 @@ void UrlLoadingBrowserAgent::LoadUrlInNewTab(const UrlLoadParams& params) {
   }
 }
 
-void UrlLoadingBrowserAgent::LoadUrlInNewTabImpl(const UrlLoadParams& params,
-                                                 std::optional<void*> hint) {
+void UrlLoadingBrowserAgent::LoadUrlInNewTabImpl(
+    const UrlLoadParams& params,
+    web::WebStateID active_tab_id) {
   web::WebState* parent_web_state = nullptr;
   if (params.append_to == OpenPosition::kCurrentTab) {
     parent_web_state = browser_->GetWebStateList()->GetActiveWebState();
 
-    // Detect whether the active tab changed during the animation of opening
-    // a tab in the background. This is only needed when opening in background
-    // (thus the use of optional).
-    //
-    // This compare the value read before vs after the animation (as `void*`
-    // to prevent trying to dereference a potentially dangling pointer). This
-    // is not 100% fool proof as the WebState could have been destroyed, then
-    // a new one allocated at the same address and inserted as the active tab.
-    // However, this is highly likely to happen. Even if it were to happen, it
-    // would be benign as the only drawback is that the wrong tab would be
-    // selected upon closing the newly opened tab.
-    if (hint && hint.value() != parent_web_state) {
+    // Detecting whether the active tab change is done by comparing the
+    // WebStateID. This is cheap, does not require passing a pointer that could
+    // become dangling, nor creating a WeakPtr which is expensive, when the only
+    // thing we are interested is detecting a change.
+    if (active_tab_id.valid() && parent_web_state &&
+        parent_web_state->GetUniqueIdentifier() != active_tab_id) {
       parent_web_state = nullptr;
     }
   }

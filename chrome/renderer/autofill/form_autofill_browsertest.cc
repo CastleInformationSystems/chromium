@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <stddef.h>
 
 #include <algorithm>
@@ -15,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/format_macros.h"
 #include "base/run_loop.h"
@@ -114,6 +110,7 @@ const char kFormHtml[] =
          <input style='display: none' id=displaynone>
          <input type=month id=month>
          <input type=month id='month-nonempty' value='2011-12'>
+         <input type=date id='date'>
          <select id=select>
            <option></option>
            <option value=CA>California</option>
@@ -151,6 +148,7 @@ const char kUnownedFormHtml[] =
        <input style='display: none' id=displaynone>
        <input type=month id=month>
        <input type=month id='month-nonempty' value='2011-12'>
+       <input type=date id='date'>
        <select id=select>
          <option></option>
          <option value=CA>California</option>
@@ -186,6 +184,7 @@ const char kUnownedUntitledFormHtml[] =
        <input style='display: none' id=displaynone>
        <input type=month id=month>
        <input type=month id='month-nonempty' value='2011-12'>
+       <input type=date id='date'>
        <select id=select>
          <option></option>
          <option value=CA>California</option>
@@ -222,6 +221,7 @@ const char kUnownedNonEnglishFormHtml[] =
          <input style='display: none' id=displaynone>
          <input type=month id=month>
          <input type=month id='month-nonempty' value='2011-12'>
+         <input type=date id='date'>
          <select id=select>
            <option></option>
            <option value=CA>California</option>
@@ -316,14 +316,15 @@ static constexpr CallTimerState kUpdateFormCacheCallTimerStateDummy = {
 FormData FindForm(const blink::WebFormControlElement& element) {
   if (auto p = FindFormAndFieldForFormControlElement(
           element, *base::MakeRefCounted<FieldDataManager>(),
-          kExtractFormDataCallTimerStateDummy, /*extract_options=*/{},
+          kExtractFormDataCallTimerStateDummy, /*button_titles_cache=*/nullptr,
           /*form_cache=*/{})) {
     return p->first;
   }
   return FormData();
 }
 
-// TODO(crbug.com/40765988): Replace this with FormData::DeepEqual().
+// TODO(crbug.com/40765988): Replace this with
+// FormData::IdenticalAndEquivalentDomElements().
 #define EXPECT_FORM_FIELD_DATA_EQUALS(expected, actual)                      \
   do {                                                                       \
     EXPECT_EQ(expected.label(), actual.label());                             \
@@ -336,9 +337,8 @@ FormData FindForm(const blink::WebFormControlElement& element) {
     EXPECT_EQ(expected.placeholder(), actual.placeholder());                 \
     EXPECT_EQ(expected.max_length(), actual.max_length());                   \
     EXPECT_EQ(expected.css_classes(), actual.css_classes());                 \
-    EXPECT_EQ(expected.is_autofilled(), actual.is_autofilled());             \
-    EXPECT_EQ(expected.is_user_edited(), actual.is_user_edited());           \
-    EXPECT_EQ(expected.section(), actual.section());                         \
+    EXPECT_EQ(expected.is_autofilled_according_to_renderer(),                \
+              actual.is_autofilled_according_to_renderer());                 \
     EXPECT_EQ(expected.check_status(), actual.check_status());               \
     EXPECT_EQ(expected.properties_mask(), actual.properties_mask());         \
     EXPECT_EQ(expected.id_attribute(), actual.id_attribute());               \
@@ -371,21 +371,17 @@ class FormAutofillTest : public test::AutofillRendererTest {
     test::AutofillRendererTest::TearDown();
   }
 
-  std::optional<FormData> ExtractFormData(
-      WebFormElement form,
-      DenseSet<ExtractOption> extract_options = {}) {
+  std::optional<FormData> ExtractFormData(WebFormElement form) {
     return form_util::ExtractFormData(
         GetDocument(), form, *base::MakeRefCounted<FieldDataManager>(),
-        kExtractFormDataCallTimerStateDummy, extract_options);
+        kExtractFormDataCallTimerStateDummy, /*button_titles_cache=*/nullptr);
   }
 
   std::optional<std::pair<FormData, raw_ref<const FormFieldData>>>
-  FindFormAndFieldForFormControlElement(
-      WebFormControlElement control,
-      DenseSet<ExtractOption> extract_options = {}) {
+  FindFormAndFieldForFormControlElement(WebFormControlElement control) {
     return form_util::FindFormAndFieldForFormControlElement(
         control, *base::MakeRefCounted<FieldDataManager>(),
-        kExtractFormDataCallTimerStateDummy, extract_options,
+        kExtractFormDataCallTimerStateDummy, /*button_titles_cache=*/nullptr,
         /*form_cache=*/{});
   }
 
@@ -499,8 +495,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
   void TestFormFillFunctions(const char* html,
                              bool unowned,
                              const char* url_override,
-                             const AutofillFieldCase* field_cases,
-                             size_t number_of_field_cases,
+                             base::span<const AutofillFieldCase> field_cases,
                              mojom::ActionPersistence action_persistence,
                              GetValueFunction get_value_function) {
     if (url_override) {
@@ -513,10 +508,10 @@ class FormAutofillTest : public test::AutofillRendererTest {
     WebInputElement input_element = GetInputElementById("firstname");
     FormData form = FindForm(input_element);
     const std::vector<FormFieldData>& fields = form.fields();
-    ASSERT_EQ(number_of_field_cases, fields.size());
+    ASSERT_EQ(field_cases.size(), fields.size());
 
     // Verify the initial state of the form and setup filling data.
-    for (size_t i = 0; i < number_of_field_cases; ++i) {
+    for (size_t i = 0; i < field_cases.size(); ++i) {
       SCOPED_TRACE(base::StringPrintf("Verify initial value for field %s",
                                       field_cases[i].id_attribute));
       EXPECT_EQ(field_cases[i].form_control_type,
@@ -527,14 +522,14 @@ class FormAutofillTest : public test::AutofillRendererTest {
                 fields[i].value());
       test_api(form).field(i).set_value(
           ASCIIToUTF16(field_cases[i].autofill_value));
-      test_api(form).field(i).set_is_autofilled(true);
+      test_api(form).field(i).set_is_autofilled_according_to_renderer(true);
     }
 
     // Fill and validate.
     ExecuteJavaScriptForTests("document.getElementById('firstname').focus();");
     ApplyFieldsAction(input_element.GetDocument(), form.fields(),
                       action_persistence);
-    for (size_t i = 0; i < number_of_field_cases; ++i) {
+    for (size_t i = 0; i < field_cases.size(); ++i) {
       ValidateFilledField(field_cases[i], get_value_function,
                           action_persistence);
     }
@@ -585,6 +580,9 @@ class FormAutofillTest : public test::AutofillRendererTest {
         {FormControlType::kInputMonth, "month", "", true, "2017-11", "2017-11"},
         {FormControlType::kInputMonth, "month-nonempty", "2011-12", true,
          "2017-11", "2017-11"},
+        // Regular <input type=date> should be be autofilled.
+        {FormControlType::kInputDate, "date", "", true, "2017-11-12",
+         "2017-11-12"},
         // Regular select fields should be autofilled.
         {FormControlType::kSelectOne, "select", "", true, "TX", "TX"},
         // Select fields should be autofilled even if they already have a
@@ -603,7 +601,6 @@ class FormAutofillTest : public test::AutofillRendererTest {
          "some multi-\nline value", "some multi-\nline value"},
     };
     TestFormFillFunctions(html, unowned, url_override, field_cases,
-                          std::size(field_cases),
                           mojom::ActionPersistence::kFill, &GetValueWrapper);
     WebInputElement firstname = GetInputElementById("firstname");
     EXPECT_EQ(16u, firstname.SelectionStart());
@@ -638,6 +635,9 @@ class FormAutofillTest : public test::AutofillRendererTest {
         {FormControlType::kInputMonth, "month", "", true, "2017-11", "2017-11"},
         {FormControlType::kInputMonth, "month-nonempty", "2011-12", true,
          "2017-11", "2017-11"},
+        // Regular <input type=date> should be previewed.
+        {FormControlType::kInputDate, "date", "", true, "2017-11-12",
+         "2017-11-12"},
         // Regular select fields should be previewed.
         {FormControlType::kSelectOne, "select", "", true, "TX", "TX"},
         // Select fields should be previewed even if they already have a
@@ -656,9 +656,9 @@ class FormAutofillTest : public test::AutofillRendererTest {
         {FormControlType::kTextArea, "textarea-nonempty", "Go\naway!", true,
          "suggested multi-\nline value", "suggested multi-\nline value"},
     };
-    TestFormFillFunctions(
-        html, unowned, url_override, field_cases, std::size(field_cases),
-        mojom::ActionPersistence::kPreview, &GetSuggestedValueWrapper);
+    TestFormFillFunctions(html, unowned, url_override, field_cases,
+                          mojom::ActionPersistence::kPreview,
+                          &GetSuggestedValueWrapper);
 
     // Verify preview selection.
     WebInputElement firstname = GetInputElementById("firstname");
@@ -801,28 +801,28 @@ class FormAutofillTest : public test::AutofillRendererTest {
     expected.set_id_attribute(u"firstname");
     expected.set_name(expected.id_attribute());
     expected.set_max_length(5);
-    expected.set_is_autofilled(false);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields[0]);
 
     expected.set_id_attribute(u"lastname");
     expected.set_name(expected.id_attribute());
     expected.set_max_length(7);
-    expected.set_is_autofilled(false);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields[1]);
 
     expected.set_id_attribute(u"email");
     expected.set_name(expected.id_attribute());
     expected.set_max_length(9);
-    expected.set_is_autofilled(false);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields[2]);
 
     // Fill the form.
     test_api(form).field(0).set_value(u"Brother");
     test_api(form).field(1).set_value(u"Jonathan");
     test_api(form).field(2).set_value(u"brotherj@example.com");
-    test_api(form).field(0).set_is_autofilled(true);
-    test_api(form).field(1).set_is_autofilled(true);
-    test_api(form).field(2).set_is_autofilled(true);
+    test_api(form).field(0).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(1).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(2).set_is_autofilled_according_to_renderer(true);
     ExecuteJavaScriptForTests("document.getElementById('firstname').focus();");
     ApplyFieldsAction(input_element.GetDocument(), form.fields(),
                       mojom::ActionPersistence::kFill);
@@ -843,21 +843,21 @@ class FormAutofillTest : public test::AutofillRendererTest {
     expected.set_name(expected.id_attribute());
     expected.set_value(u"Broth");
     expected.set_max_length(5);
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[0]);
 
     expected.set_id_attribute(u"lastname");
     expected.set_name(expected.id_attribute());
     expected.set_value(u"Jonatha");
     expected.set_max_length(7);
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[1]);
 
     expected.set_id_attribute(u"email");
     expected.set_name(expected.id_attribute());
     expected.set_value(u"brotherj@");
     expected.set_max_length(9);
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[2]);
   }
 
@@ -1029,26 +1029,32 @@ class FormAutofillTest : public test::AutofillRendererTest {
 
     expected.set_id_attribute(u"apple");
     expected.set_name(expected.id_attribute());
-    expected.set_is_autofilled(false);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields[unowned_offset]);
 
     expected.set_id_attribute(u"banana");
     expected.set_name(expected.id_attribute());
-    expected.set_is_autofilled(false);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields[unowned_offset + 1]);
 
     expected.set_id_attribute(u"cantelope");
     expected.set_name(expected.id_attribute());
-    expected.set_is_autofilled(false);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields[unowned_offset + 2]);
 
     // Fill the form.
     test_api(form).field(unowned_offset + 0).set_value(u"Red");
     test_api(form).field(unowned_offset + 1).set_value(u"Yellow");
     test_api(form).field(unowned_offset + 2).set_value(u"Also Yellow");
-    test_api(form).field(unowned_offset + 0).set_is_autofilled(true);
-    test_api(form).field(unowned_offset + 1).set_is_autofilled(true);
-    test_api(form).field(unowned_offset + 2).set_is_autofilled(true);
+    test_api(form)
+        .field(unowned_offset + 0)
+        .set_is_autofilled_according_to_renderer(true);
+    test_api(form)
+        .field(unowned_offset + 1)
+        .set_is_autofilled_according_to_renderer(true);
+    test_api(form)
+        .field(unowned_offset + 2)
+        .set_is_autofilled_according_to_renderer(true);
     ExecuteJavaScriptForTests("document.getElementById('apple').focus();");
     ApplyFieldsAction(input_element.GetDocument(), form.fields(),
                       mojom::ActionPersistence::kFill);
@@ -1066,19 +1072,19 @@ class FormAutofillTest : public test::AutofillRendererTest {
     expected.set_id_attribute(u"apple");
     expected.set_name(expected.id_attribute());
     expected.set_value(u"Red");
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[unowned_offset + 0]);
 
     expected.set_id_attribute(u"banana");
     expected.set_name(expected.id_attribute());
     expected.set_value(u"Yellow");
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[unowned_offset + 1]);
 
     expected.set_id_attribute(u"cantelope");
     expected.set_name(expected.id_attribute());
     expected.set_value(u"Also Yellow");
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[unowned_offset + 2]);
   }
 
@@ -1121,7 +1127,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label(ASCIIToUTF16(placeholder_firstname));
       expected.set_placeholder(ASCIIToUTF16(placeholder_firstname));
     }
-    expected.set_is_autofilled(false);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields[0]);
 
     expected.set_id_attribute(u"lastname");
@@ -1137,7 +1143,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_value({});
     }
-    expected.set_is_autofilled(false);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields[1]);
 
     expected.set_id_attribute(u"email");
@@ -1153,16 +1159,16 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_value({});
     }
-    expected.set_is_autofilled(false);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields[2]);
 
     // Preview the form and verify that the cursor position has been updated.
     test_api(form).field(0).set_value(u"Wyatt");
     test_api(form).field(1).set_value(u"Earp");
     test_api(form).field(2).set_value(u"wyatt@example.com");
-    test_api(form).field(0).set_is_autofilled(true);
-    test_api(form).field(1).set_is_autofilled(true);
-    test_api(form).field(2).set_is_autofilled(true);
+    test_api(form).field(0).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(1).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(2).set_is_autofilled_according_to_renderer(true);
     ExecuteJavaScriptForTests("document.getElementById('firstname').focus();");
     ApplyFieldsAction(input_element.GetDocument(), form.fields(),
                       mojom::ActionPersistence::kPreview);
@@ -1194,7 +1200,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[0]);
 
     expected.set_id_attribute(u"lastname");
@@ -1207,7 +1213,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[1]);
 
     expected.set_id_attribute(u"email");
@@ -1220,7 +1226,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[2]);
 
     // Verify that the cursor position has been updated.
@@ -1298,12 +1304,12 @@ class FormAutofillTest : public test::AutofillRendererTest {
     test_api(form).field(3).set_value(u"1111-2222-3333-4444");
     test_api(form).field(4).set_value(u"Montreal");
     test_api(form).field(5).set_value(u"AA");
-    test_api(form).field(0).set_is_autofilled(true);
-    test_api(form).field(1).set_is_autofilled(true);
-    test_api(form).field(2).set_is_autofilled(true);
-    test_api(form).field(3).set_is_autofilled(true);
-    test_api(form).field(4).set_is_autofilled(true);
-    test_api(form).field(5).set_is_autofilled(true);
+    test_api(form).field(0).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(1).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(2).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(3).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(4).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(5).set_is_autofilled_according_to_renderer(true);
     ExecuteJavaScriptForTests("document.getElementById('firstname').focus();");
     ApplyFieldsAction(input_element.GetDocument(), form.fields(),
                       mojom::ActionPersistence::kPreview);
@@ -1334,8 +1340,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
-    expected.set_is_user_edited(false);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[0]);
 
     // The last name field is not filled, because there is a value in it.
@@ -1349,8 +1354,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(false);
-    expected.set_is_user_edited(true);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[1]);
 
     expected.set_id_attribute(u"phone");
@@ -1363,8 +1367,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
-    expected.set_is_user_edited(false);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[2]);
 
     expected.set_id_attribute(u"cc");
@@ -1377,8 +1380,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
-    expected.set_is_user_edited(false);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[3]);
 
     expected.set_id_attribute(u"city");
@@ -1391,8 +1393,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
-    expected.set_is_user_edited(false);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[4]);
 
     expected.set_form_control_type(FormControlType::kSelectOne);
@@ -1407,8 +1408,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
-    expected.set_is_user_edited(false);
+    expected.set_is_autofilled_according_to_renderer(true);
     expected.set_max_length(0);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[5]);
   }
@@ -1453,9 +1453,9 @@ class FormAutofillTest : public test::AutofillRendererTest {
     test_api(form).field(0).set_value(u"1111-2222-3333-4444");
     test_api(form).field(1).set_value(u"03/2030");
     test_api(form).field(2).set_value(u"Susan Smith");
-    test_api(form).field(0).set_is_autofilled(true);
-    test_api(form).field(1).set_is_autofilled(true);
-    test_api(form).field(2).set_is_autofilled(true);
+    test_api(form).field(0).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(1).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(2).set_is_autofilled_according_to_renderer(true);
     ExecuteJavaScriptForTests("document.getElementById('cc').focus();");
     ApplyFieldsAction(input_element.GetDocument(), form.fields(),
                       mojom::ActionPersistence::kPreview);
@@ -1489,7 +1489,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[0]);
 
     expected.set_id_attribute(u"expiration_date");
@@ -1502,7 +1502,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[1]);
 
     expected.set_id_attribute(u"name");
@@ -1515,8 +1515,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(false);
-    expected.set_is_user_edited(true);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[2]);
 
     // Verify that the cursor position has been updated.
@@ -1568,9 +1567,9 @@ class FormAutofillTest : public test::AutofillRendererTest {
     test_api(form).field(0).set_value(u"1111-2222-3333-4444");
     test_api(form).field(1).set_value(u"03/2030");
     test_api(form).field(2).set_value(u"Susan Smith");
-    test_api(form).field(0).set_is_autofilled(true);
-    test_api(form).field(1).set_is_autofilled(true);
-    test_api(form).field(2).set_is_autofilled(true);
+    test_api(form).field(0).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(1).set_is_autofilled_according_to_renderer(true);
+    test_api(form).field(2).set_is_autofilled_according_to_renderer(true);
     ExecuteJavaScriptForTests("document.getElementById('cc').focus();");
     ApplyFieldsAction(input_element.GetDocument(), form.fields(),
                       mojom::ActionPersistence::kPreview);
@@ -1604,7 +1603,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[0]);
 
     expected.set_id_attribute(u"expiration_date");
@@ -1617,7 +1616,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(true);
+    expected.set_is_autofilled_according_to_renderer(true);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[1]);
 
     expected.set_id_attribute(u"name");
@@ -1630,8 +1629,7 @@ class FormAutofillTest : public test::AutofillRendererTest {
       expected.set_label({});
       expected.set_placeholder({});
     }
-    expected.set_is_autofilled(false);
-    expected.set_is_user_edited(true);
+    expected.set_is_autofilled_according_to_renderer(false);
     EXPECT_FORM_FIELD_DATA_EQUALS(expected, fields2[2]);
 
     // Verify that the cursor position has been updated.
@@ -1834,7 +1832,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormField) {
 
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             /*extract_options=*/{}, &result);
+                                             &result);
 
   FormFieldData expected;
   expected.set_form_control_type(FormControlType::kInputText);
@@ -1855,7 +1853,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormFieldAutocompleteOff) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
+                                             &result);
 
   FormFieldData expected;
   expected.set_id_attribute(u"element");
@@ -1877,7 +1875,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormFieldMaxLength) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
+                                             &result);
 
   FormFieldData expected;
   expected.set_id_attribute(u"element");
@@ -1899,7 +1897,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormFieldAutofilled) {
   element.SetAutofillState(WebAutofillState::kAutofilled);
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
+                                             &result);
 
   FormFieldData expected;
   expected.set_id_attribute(u"element");
@@ -1907,46 +1905,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormFieldAutofilled) {
   expected.set_value(u"value");
   expected.set_form_control_type(FormControlType::kInputText);
   expected.set_max_length(FormFieldData::kDefaultMaxLength);
-  expected.set_is_autofilled(true);
-  EXPECT_FORM_FIELD_DATA_EQUALS(expected, result);
-}
-
-// We should be able to extract a radio or a checkbox field that has been
-// autofilled.
-TEST_F(FormAutofillTest, WebFormControlElementToClickableFormField) {
-  LoadHTML(R"(<input type=checkbox id=checkbox value=mail checked>
-              <input type=radio id=radio value=male>)");
-
-  WebLocalFrame* frame = GetMainFrame();
-  ASSERT_NE(nullptr, frame);
-
-  WebInputElement element = GetInputElementById("checkbox");
-  element.SetAutofillState(WebAutofillState::kAutofilled);
-  FormFieldData result;
-  WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
-
-  FormFieldData expected;
-  expected.set_id_attribute(u"checkbox");
-  expected.set_name(expected.id_attribute());
-  expected.set_value(u"mail");
-  expected.set_form_control_type(FormControlType::kInputCheckbox);
-  expected.set_max_length(0);
-  expected.set_is_autofilled(true);
-  expected.set_check_status(FormFieldData::CheckStatus::kChecked);
-  EXPECT_FORM_FIELD_DATA_EQUALS(expected, result);
-
-  element = GetInputElementById("radio");
-  element.SetAutofillState(WebAutofillState::kAutofilled);
-  WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
-  expected.set_id_attribute(u"radio");
-  expected.set_name(expected.id_attribute());
-  expected.set_value(u"male");
-  expected.set_form_control_type(FormControlType::kInputRadio);
-  expected.set_max_length(0);
-  expected.set_is_autofilled(true);
-  expected.set_check_status(FormFieldData::CheckStatus::kCheckableButUnchecked);
+  expected.set_is_autofilled_according_to_renderer(true);
   EXPECT_FORM_FIELD_DATA_EQUALS(expected, result);
 }
 
@@ -1963,7 +1922,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormFieldSelect) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
+                                             &result);
 
   FormFieldData expected;
   expected.set_id_attribute(u"element");
@@ -1998,7 +1957,7 @@ TEST_F(FormAutofillTest,
 
   FormFieldData result1;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result1);
+                                             &result1);
 
   FormFieldData expected;
   expected.set_id_attribute(u"element");
@@ -2006,7 +1965,7 @@ TEST_F(FormAutofillTest,
   expected.set_max_length(0);
   expected.set_form_control_type(FormControlType::kSelectOne);
   // We check that the extra attributes have been copied to `result1`.
-  expected.set_is_autofilled(true);
+  expected.set_is_autofilled_according_to_renderer(true);
   expected.set_autocomplete_attribute("off");
   expected.set_should_autocomplete(false);
   expected.set_is_focusable(true);
@@ -2036,7 +1995,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormFieldLongSelect) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
+                                             &result);
 
   EXPECT_TRUE(result.options().empty());
 }
@@ -2055,7 +2014,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormFieldSelectAriaLabel) {
 
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   ASSERT_EQ(2u, result.options().size());
   EXPECT_EQ(u"usa", result.options()[0].text);
   EXPECT_EQ(u"uk", result.options()[1].text);
@@ -2075,7 +2034,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormFieldSelectNestedNodes) {
 
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   ASSERT_EQ(1u, result.options().size());
   EXPECT_EQ(u"+1 (Canada)", result.options()[0].text);
 }
@@ -2091,7 +2050,7 @@ spans multiple lines.</textarea>)");
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
+                                             &result);
 
   FormFieldData expected;
   expected.set_id_attribute(u"element");
@@ -2115,7 +2074,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormFieldMonthInput) {
   FormFieldData result_sans_value;
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(WebFormElement(), element, nullptr,
-                                             {}, &result);
+                                             &result);
 
   FormFieldData expected;
   expected.set_id_attribute(u"element");
@@ -2138,7 +2097,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToPasswordFormField) {
   WebFormControlElement element = GetFormControlElementById("password");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(element.Form(), element, nullptr,
-                                             {}, &result);
+                                             &result);
 
   FormFieldData expected;
   expected.set_max_length(FormFieldData::kDefaultMaxLength);
@@ -2214,8 +2173,7 @@ TEST_F(FormAutofillTest, WebFormControlElementToFormFieldAutocompletetype) {
         GetFormControlElementById(test_case.element_id);
     FormFieldData result;
     WebFormControlElementToFormFieldForTesting(WebFormElement(), element,
-                                               nullptr,
-                                               /*extract_options=*/{}, &result);
+                                               nullptr, &result);
 
     FormFieldData expected;
     expected.set_id_attribute(ASCIIToUTF16(test_case.element_id));
@@ -2248,7 +2206,7 @@ TEST_F(FormAutofillTest, DetectTextDirectionFromDirectStyle) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(element.Form(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   EXPECT_EQ(base::i18n::RIGHT_TO_LEFT, result.text_direction());
 }
 
@@ -2263,7 +2221,7 @@ TEST_F(FormAutofillTest, DetectTextDirectionFromDirectDIRAttribute) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(element.Form(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   EXPECT_EQ(base::i18n::RIGHT_TO_LEFT, result.text_direction());
 }
 
@@ -2279,7 +2237,7 @@ TEST_F(FormAutofillTest, DetectTextDirectionFromParentStyle) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(element.Form(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   EXPECT_EQ(base::i18n::RIGHT_TO_LEFT, result.text_direction());
 }
 
@@ -2294,7 +2252,7 @@ TEST_F(FormAutofillTest, DetectTextDirectionFromParentDIRAttribute) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(element.Form(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   EXPECT_EQ(base::i18n::RIGHT_TO_LEFT, result.text_direction());
 }
 
@@ -2310,7 +2268,7 @@ TEST_F(FormAutofillTest, DetectTextDirectionWhenStyleAndDIRAttributeMixed) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(element.Form(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   EXPECT_EQ(base::i18n::LEFT_TO_RIGHT, result.text_direction());
 }
 
@@ -2327,7 +2285,7 @@ TEST_F(FormAutofillTest, TextAlignOverridesDirection) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(element.Form(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   EXPECT_EQ(base::i18n::RIGHT_TO_LEFT, result.text_direction());
 
   // text-align: left
@@ -2341,7 +2299,7 @@ TEST_F(FormAutofillTest, TextAlignOverridesDirection) {
 
   element = GetFormControlElementById("element");
   WebFormControlElementToFormFieldForTesting(element.Form(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   EXPECT_EQ(base::i18n::LEFT_TO_RIGHT, result.text_direction());
 }
 
@@ -2358,7 +2316,7 @@ TEST_F(FormAutofillTest,
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(element.Form(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   EXPECT_EQ(base::i18n::LEFT_TO_RIGHT, result.text_direction());
 }
 
@@ -2375,7 +2333,7 @@ TEST_F(FormAutofillTest, DetectTextDirectionWhenAncestorHasInlineStyle) {
   WebFormControlElement element = GetFormControlElementById("element");
   FormFieldData result;
   WebFormControlElementToFormFieldForTesting(element.Form(), element, nullptr,
-                                             {}, &result);
+                                             &result);
   EXPECT_EQ(base::i18n::RIGHT_TO_LEFT, result.text_direction());
 }
 
@@ -4436,7 +4394,7 @@ TEST_F(FormAutofillTest, UndoAutofill) {
   for (size_t i = 0; i < 4; i += 2) {
     std::u16string type = i == 0 ? u"text" : u"select_option";
     test_api(form).field(i).set_value(u"undo_" + type + u"_1");
-    test_api(form).field(i).set_is_autofilled(false);
+    test_api(form).field(i).set_is_autofilled_according_to_renderer(false);
     undo_fields.push_back(form.fields()[i]);
   }
 

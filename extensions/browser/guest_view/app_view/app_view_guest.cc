@@ -26,7 +26,6 @@
 #include "extensions/browser/view_type_utils.h"
 #include "extensions/common/api/app_runtime.h"
 #include "extensions/strings/grit/extensions_strings.h"
-#include "ipc/ipc_message_macros.h"
 
 namespace app_runtime = extensions::api::app_runtime;
 
@@ -115,8 +114,8 @@ std::unique_ptr<GuestViewBase> AppViewGuest::Create(
 
 AppViewGuest::AppViewGuest(content::RenderFrameHost* owner_rfh)
     : GuestView<AppViewGuest>(owner_rfh),
-      app_view_guest_delegate_(base::WrapUnique(
-          ExtensionsAPIClient::Get()->CreateAppViewGuestDelegate())) {
+      app_view_guest_delegate_(
+          ExtensionsAPIClient::Get()->CreateAppViewGuestDelegate()) {
   if (app_view_guest_delegate_) {
     app_delegate_ =
         base::WrapUnique(app_view_guest_delegate_->CreateAppDelegate(
@@ -150,6 +149,7 @@ bool AppViewGuest::HandleContextMenu(
 }
 
 bool AppViewGuest::IsWebContentsCreationOverridden(
+    content::RenderFrameHost* opener,
     content::SiteInstance* source_site_instance,
     content::mojom::WindowContainerType window_container_type,
     const GURL& opener_url,
@@ -167,6 +167,8 @@ content::WebContents* AppViewGuest::CreateCustomWebContents(
     const GURL& opener_url,
     const std::string& frame_name,
     const GURL& target_url,
+    WindowOpenDisposition disposition,
+    const blink::mojom::WindowFeatures& window_features,
     const content::StoragePartitionConfig& partition_config,
     content::SessionStorageNamespace* session_storage_namespace) {
   CHECK(!base::FeatureList::IsEnabled(features::kGuestViewMPArch));
@@ -217,7 +219,7 @@ bool AppViewGuest::CheckMediaAccessPermission(
 void AppViewGuest::CreateInnerPage(
     std::unique_ptr<GuestViewBase> owned_this,
     scoped_refptr<content::SiteInstance> site_instance,
-    const base::Value::Dict& create_params,
+    const base::DictValue& create_params,
     GuestPageCreatedCallback callback) {
   const std::string* app_id = create_params.FindString(appview::kAppID);
   if (!app_id) {
@@ -230,7 +232,7 @@ void AppViewGuest::CreateInnerPage(
     return;
   }
 
-  const base::Value::Dict* data = create_params.FindDict(appview::kData);
+  const base::DictValue* data = create_params.FindDict(appview::kData);
   if (!data) {
     RejectGuestCreation(std::move(owned_this), std::move(callback));
     return;
@@ -240,7 +242,7 @@ void AppViewGuest::CreateInnerPage(
       ExtensionRegistry::Get(browser_context())->enabled_extensions();
   const Extension* guest_extension = enabled_extensions.GetByID(*app_id);
   const Extension* embedder_extension =
-      enabled_extensions.GetByID(GetOwnerSiteURL().host());
+      enabled_extensions.GetByID(GetOwnerSiteURL().GetHost());
 
   if (!guest_extension || !guest_extension->is_platform_app() ||
       !embedder_extension || !embedder_extension->is_platform_app()) {
@@ -269,7 +271,7 @@ void AppViewGuest::CreateInnerPage(
       std::make_unique<LazyContextTaskQueue::ContextInfo>(host));
 }
 
-void AppViewGuest::DidInitialize(const base::Value::Dict& create_params) {
+void AppViewGuest::DidInitialize(const base::DictValue& create_params) {
   if (base::FeatureList::IsEnabled(features::kGuestViewMPArch)) {
     return;
   }
@@ -336,7 +338,7 @@ void AppViewGuest::CompleteCreateInnerPage(
 
 void AppViewGuest::LaunchAppAndFireEvent(
     std::unique_ptr<GuestViewBase> owned_this,
-    base::Value::Dict data,
+    base::DictValue data,
     GuestPageCreatedCallback callback,
     std::unique_ptr<LazyContextTaskQueue::ContextInfo> context_info) {
   bool has_event_listener = EventRouter::Get(browser_context())
@@ -358,7 +360,7 @@ void AppViewGuest::LaunchAppAndFireEvent(
       std::make_unique<ResponseInfo>(extension, std::move(owned_this),
                                      std::move(callback))));
 
-  base::Value::Dict embed_request;
+  base::DictValue embed_request;
   embed_request.Set(appview::kGuestInstanceID, guest_instance_id());
   embed_request.Set(appview::kEmbedderID, owner_host());
   embed_request.Set(appview::kData, std::move(data));

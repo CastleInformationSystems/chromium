@@ -11,13 +11,15 @@
 #include "build/branding_buildflags.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/lens/lens_help_menu_utils.h"
 #include "chrome/browser/ui/lens/lens_overlay_controller.h"
+#include "chrome/browser/ui/lens/lens_search_feature_flag_utils.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/lens/lens_features.h"
 #include "components/vector_icons/vector_icons.h"
-#include "lens_preselection_bubble.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
@@ -50,7 +52,7 @@ const int kPreselectionBubbleMinY = 8;
 }  // namespace
 
 LensPreselectionBubble::LensPreselectionBubble(
-    base::WeakPtr<LensOverlayController> lens_overlay_controller,
+    tabs::TabHandle tab_handle,
     views::View* anchor_view,
     bool offline,
     ExitClickedCallback exit_clicked_callback,
@@ -58,14 +60,14 @@ LensPreselectionBubble::LensPreselectionBubble(
     : BubbleDialogDelegateView(anchor_view,
                                views::BubbleBorder::NONE,
                                views::BubbleBorder::NO_SHADOW),
-      lens_overlay_controller_(lens_overlay_controller),
+      tab_handle_(tab_handle),
       offline_(offline),
       exit_clicked_callback_(std::move(exit_clicked_callback)) {
   SetShowCloseButton(false);
   set_close_on_deactivate(false);
   DialogDelegate::SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   set_corner_radius(48);
-  set_background_color(kColorLensOverlayToastBackground);
+  SetBackgroundColor(kColorLensOverlayToastBackground);
   SetProperty(views::kElementIdentifierKey, kLensPreselectionBubbleElementId);
   SetAccessibleWindowRole(ax::mojom::Role::kAlertDialog);
   SetCancelCallback(std::move(on_cancel_callback));
@@ -81,11 +83,8 @@ void LensPreselectionBubble::Init() {
            : set_margins(gfx::Insets::TLBR(12, 16, 12, 16));
 
   // Set bubble icon and text
-  const std::u16string online_toast_text =
-      lens::features::IsSimplifiedSelectionEnabled()
-          ? l10n_util::GetStringUTF16(
-                IDS_LENS_OVERLAY_INITIAL_TOAST_MESSAGE_SIMPLIFIED)
-          : l10n_util::GetStringUTF16(IDS_LENS_OVERLAY_INITIAL_TOAST_MESSAGE);
+  const std::u16string online_toast_text = l10n_util::GetStringUTF16(
+      IDS_LENS_OVERLAY_INITIAL_TOAST_MESSAGE_SIMPLIFIED);
   const std::u16string toast_text =
       offline_ ? l10n_util::GetStringUTF16(
                      IDS_LENS_OVERLAY_INITIAL_TOAST_ERROR_MESSAGE)
@@ -96,10 +95,12 @@ void LensPreselectionBubble::Init() {
   label_->SetMultiLine(false);
   label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   label_->SetAllowCharacterBreak(false);
-  if (lens::features::IsLensOverlayContextualSearchboxEnabled()) {
+  if (lens::IsLensOverlayContextualSearchboxEnabled(
+          tab_handle_.Get()->GetBrowserWindowInterface()->GetProfile())) {
     auto button = views::CreateVectorImageButtonWithNativeTheme(
         base::RepeatingClosure(), kHelpMenuIcon, 20,
-        kColorLensOverlayToastForeground, kColorLensOverlayToastForeground);
+        kColorLensOverlayToastForeground, kColorLensOverlayToastForeground,
+        kColorLensOverlayToastForeground);
     views::HighlightPathGenerator::Install(
         button.get(),
         std::make_unique<views::CircleHighlightPathGenerator>(gfx::Insets()));
@@ -152,9 +153,8 @@ gfx::Rect LensPreselectionBubble::GetBubbleBounds() {
     return gfx::Rect();
   }
 
-  const bool is_tab_strip_visible = lens_overlay_controller_->GetTabInterface()
-                                        ->GetBrowserWindowInterface()
-                                        ->IsTabStripVisible();
+  const bool is_tab_strip_visible =
+      tab_handle_.Get()->GetBrowserWindowInterface()->IsTabStripVisible();
   const gfx::Size bubble_size =
       GetWidget()->GetContentsView()->GetPreferredSize();
   const gfx::Rect anchor_bounds = anchor_view->GetBoundsInScreen();
@@ -219,18 +219,18 @@ void LensPreselectionBubble::OpenMoreInfoMenu() {
 }
 
 void LensPreselectionBubble::ExecuteCommand(int command_id, int event_flags) {
-  CHECK(lens_overlay_controller_);
+  CHECK(tab_handle_.Get());
   switch (command_id) {
     case COMMAND_MY_ACTIVITY: {
-      lens_overlay_controller_->ActivityRequestedByEvent(event_flags);
+      ActivityRequestedByEvent(tab_handle_.Get(), event_flags);
       break;
     }
     case COMMAND_LEARN_MORE: {
-      lens_overlay_controller_->InfoRequestedByEvent(event_flags);
+      InfoRequestedByEvent(tab_handle_.Get(), event_flags);
       break;
     }
     case COMMAND_SEND_FEEDBACK: {
-      lens_overlay_controller_->FeedbackRequestedByEvent(event_flags);
+      FeedbackRequestedByEvent(tab_handle_.Get(), event_flags);
       break;
     }
     default: {

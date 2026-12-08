@@ -132,8 +132,6 @@ TEST(AggregatableAttributionUtilsTest, CreateAggregatableHistogram) {
   histograms.ExpectUniqueSample(
       "Conversions.AggregatableReport.DroppedKeysPercentage", 33, 1);
   histograms.ExpectUniqueSample(
-      "Conversions.AggregatableReport.NumContributionsPerReport2", 2, 1);
-  histograms.ExpectUniqueSample(
       "Conversions.AggregatableReport.TotalBudgetPerReport", 34432, 1);
 }
 
@@ -289,8 +287,6 @@ TEST(AggregatableAttributionUtilsTest,
   histograms.ExpectUniqueSample(
       "Conversions.AggregatableReport.DroppedKeysPercentage", 100, 1);
   histograms.ExpectUniqueSample(
-      "Conversions.AggregatableReport.NumContributionsPerReport2", 0, 1);
-  histograms.ExpectUniqueSample(
       "Conversions.AggregatableReport.TotalBudgetPerReport", 0, 1);
 }
 
@@ -324,7 +320,7 @@ TEST(AggregatableAttributionUtilsTest, RoundsSourceRegistrationTime) {
     std::optional<AggregatableReportRequest> request =
         CreateAggregatableReportRequest(report);
     ASSERT_TRUE(request.has_value());
-    const base::Value::Dict& additional_fields =
+    const base::DictValue& additional_fields =
         request->shared_info().additional_fields;
     const std::string* actual_serialized_time =
         additional_fields.FindString("source_registration_time");

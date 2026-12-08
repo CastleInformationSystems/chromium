@@ -8,14 +8,17 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "build/build_config.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "ui/gfx/image/image_skia.h"
-#include "url/gurl.h"
+
+namespace gfx {
+class ImageSkia;
+}
 
 namespace web_app {
 
@@ -68,12 +71,12 @@ SizeToBitmap ConstrainBitmapsToSizes(const std::vector<SkBitmap>& bitmaps,
 SizeToBitmap ResizeIconsAndGenerateMissing(
     const std::vector<SkBitmap>& icons,
     const std::set<SquareSizePx>& sizes_to_generate,
-    char32_t icon_letter,
+    std::u16string_view icon_letter,
     bool* is_generated_icon);
 
 // Generate icons for default sizes, using the first letter of the application
-// name. |app_name| is encoded as UTF8.
-SizeToBitmap GenerateIcons(const std::string& app_name);
+// name.
+SizeToBitmap GenerateIcons(std::u16string_view app_name);
 
 // Converts any image with arbitrary RGB channels to a monochrome image
 // according to the spec.

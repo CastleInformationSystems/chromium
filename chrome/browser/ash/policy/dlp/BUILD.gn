@@ -42,10 +42,12 @@ static_library("dlp") {
     "//ash/webui/system_apps/public:system_web_app_type",
     "//base",
     "//chrome/app:generated_resources",
+    "//chrome/browser/ash/browser_delegate",
     "//chrome/browser/ash/drive",
     "//chrome/browser/ash/policy/dlp/dialogs",
     "//chrome/browser/chromeos/policy/dlp",
     "//chrome/browser/chromeos/policy/dlp/dialogs",
+    "//chrome/browser/notifications",
     "//chrome/browser/profiles:profile",
     "//chrome/common",
     "//chrome/common:chrome_features",
@@ -79,10 +81,10 @@ static_library("dlp") {
     # TODO(b/354095042): Use targets having headers directly included from
     # chrome/browser/ash/policy/dlp/files_policy_notification_manager.cc
     # instead after fixing cyclic dependency.
-    "//chrome/app/vector_icons:vector_icons",
+    "//chrome/app/vector_icons",
     "//chromeos/ash/components/dbus:vm_applications_apps_proto",
     "//chromeos/ash/components/drivefs",
-    "//chromeos/ash/experiences/arc/mojom:mojom",
+    "//chromeos/ash/experiences/arc/mojom",
     "//components/paint_preview/buildflags",
 
     # TODO(b/354095042): Use targets having headers directly included from
@@ -120,6 +122,7 @@ source_set("unit_tests") {
     "//chrome/browser",
     "//chrome/browser/apps/app_service",
     "//chrome/browser/apps/app_service:test_support",
+    "//chrome/browser/ash/browser_delegate:impl",
     "//chrome/browser/ash/file_manager",
     "//chrome/browser/ash/fileapi",
     "//chrome/browser/ash/login/users:test_support",
@@ -160,6 +163,10 @@ source_set("unit_tests") {
     "//ui/base",
     "//url",
   ]
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 source_set("browser_tests") {
@@ -200,6 +207,7 @@ source_set("browser_tests") {
     "//chrome/browser/enterprise/data_controls",
     "//chrome/browser/enterprise/data_controls:test_support",
     "//chrome/browser/extensions",
+    "//chrome/browser/media:access_handler",
     "//chrome/browser/media/webrtc",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui",
@@ -230,6 +238,7 @@ source_set("browser_tests") {
     "//ui/aura",
     "//ui/base",
     "//ui/base/clipboard",
+    "//ui/base/clipboard:clipboard_test_support",
     "//ui/base/clipboard:clipboard_types",
     "//ui/base/data_transfer_policy",
     "//ui/gfx/geometry",
@@ -238,4 +247,8 @@ source_set("browser_tests") {
     "//ui/views",
     "//url",
   ]
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }

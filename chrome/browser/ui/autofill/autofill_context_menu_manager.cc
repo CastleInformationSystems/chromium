@@ -7,17 +7,21 @@
 #include <algorithm>
 #include <string>
 
+#include "base/containers/fixed_flat_set.h"
 #include "base/feature_list.h"
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
 #include "base/notreached.h"
 #include "base/values.h"
+#include "build/branding_buildflags.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/feedback/show_feedback_page.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+#include "chrome/browser/password_manager/factories/password_counter_factory.h"
 #include "chrome/browser/plus_addresses/plus_address_service_factory.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/passwords/ui_utils.h"
@@ -29,18 +33,19 @@
 #include "components/autofill/core/browser/autofill_feedback_data.h"
 #include "components/autofill/core/browser/foundations/autofill_driver.h"
 #include "components/autofill/core/browser/foundations/autofill_manager.h"
-#include "components/autofill/core/browser/integrators/autofill_ai_delegate.h"
+#include "components/autofill/core/browser/integrators/autofill_ai/autofill_ai_manager.h"
 #include "components/autofill/core/common/aliases.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "components/password_manager/content/browser/content_password_manager_driver.h"
-#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_autofill_manager.h"
+#include "components/password_manager/core/browser/password_counter.h"
 #include "components/password_manager/core/browser/password_manager_client.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
 #include "components/password_manager/core/browser/password_manual_fallback_metrics_recorder.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
-#include "components/plus_addresses/features.h"
-#include "components/plus_addresses/grit/plus_addresses_strings.h"
-#include "components/plus_addresses/plus_address_service.h"
+#include "components/plus_addresses/core/browser/grit/plus_addresses_strings.h"
+#include "components/plus_addresses/core/browser/plus_address_service.h"
+#include "components/plus_addresses/core/common/features.h"
 #include "components/prefs/pref_service.h"
 #include "components/renderer_context_menu/render_view_context_menu_base.h"
 #include "components/variations/service/variations_service.h"
@@ -50,7 +55,7 @@
 #include "ui/base/models/image_model.h"
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-#include "components/plus_addresses/resources/vector_icons.h"
+#include "components/plus_addresses/core/browser/resources/vector_icons.h"
 #endif
 
 namespace autofill {
@@ -134,11 +139,11 @@ bool IsAutofillCustomCommandId(
     AutofillContextMenuManager::CommandId command_id) {
   static constexpr auto kAutofillCommands = base::MakeFixedFlatSet<int>({
       IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_PLUS_ADDRESS,
+      IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY,
       IDC_CONTENT_CONTEXT_AUTOFILL_FEEDBACK,
       IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_PASSWORDS_SELECT_PASSWORD,
       IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_PASSWORDS_IMPORT_PASSWORDS,
       IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_PASSWORDS_SUGGEST_PASSWORD,
-      IDC_CONTENT_CONTEXT_AUTOFILL_PREDICTION_IMPROVEMENTS,
       IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_PASSWORDS_USE_PASSKEY_FROM_ANOTHER_DEVICE,
   });
   return kAutofillCommands.contains(command_id.value());
@@ -162,44 +167,27 @@ bool IsPasswordFormField(ContentPasswordManagerDriver& password_manager_driver,
       ->GetPasswordForm(&password_manager_driver, current_field_renderer_id);
 }
 
-// Returns true if the user has autofillable passwords saved.
-bool UserHasPasswordsSaved(
-    ContentPasswordManagerDriver& password_manager_driver) {
-  password_manager::PasswordManagerClient* client =
-      password_manager_driver.GetPasswordManager()->GetClient();
-  return client->GetPrefs()->GetBoolean(
-             password_manager::prefs::
-                 kAutofillableCredentialsProfileStoreLoginDatabase) ||
-         client->GetPrefs()->GetBoolean(
-             password_manager::prefs::
-                 kAutofillableCredentialsAccountStoreLoginDatabase);
-}
-
-base::Value::Dict LoadTriggerFormAndFieldLogs(
+base::DictValue LoadTriggerFormAndFieldLogs(
     AutofillManager& manager,
     const LocalFrameToken& frame_token,
     const content::ContextMenuParams& params) {
   if (!ShouldShowAutofillContextMenu(params)) {
-    return base::Value::Dict();
+    return base::DictValue();
   }
 
   FormGlobalId form_global_id = {frame_token,
                                  FormRendererId(params.form_renderer_id)};
 
-  base::Value::Dict trigger_form_logs;
-  if (FormStructure* form = manager.FindCachedFormById(form_global_id)) {
+  base::DictValue trigger_form_logs;
+  if (const FormStructure* form = manager.FindCachedFormById(form_global_id)) {
     trigger_form_logs.Set("triggerFormSignature", form->FormSignatureAsStr());
 
     if (params.form_control_type) {
       FieldGlobalId field_global_id = {
           frame_token, FieldRendererId(params.field_renderer_id)};
-      auto field =
-          std::ranges::find_if(*form, [&field_global_id](const auto& field) {
-            return field->global_id() == field_global_id;
-          });
-      if (field != form->end()) {
+      if (const AutofillField* field = form->GetFieldById(field_global_id)) {
         trigger_form_logs.Set("triggerFieldSignature",
-                              (*field)->FieldSignatureAsStr());
+                              field->FieldSignatureAsStr());
       }
     }
   }
@@ -219,14 +207,9 @@ AutofillContextMenuManager::AutofillContextMenuManager(
 AutofillContextMenuManager::~AutofillContextMenuManager() = default;
 
 void AutofillContextMenuManager::AppendItems() {
-  if (base::FeatureList::IsEnabled(
-          password_manager::features::kPasswordManualFallbackAvailable)) {
-    MaybeAddAutofillManualFallbackItems();
-    MaybeAddAutofillFeedbackItem();
-  } else {
-    MaybeAddAutofillFeedbackItem();
-    MaybeAddAutofillManualFallbackItems();
-  }
+  MaybeAddAutofillManualFallbackItems();
+  MaybeAddAutofillAtMemoryItem();
+  MaybeAddAutofillFeedbackItem();
 }
 
 bool AutofillContextMenuManager::IsCommandIdSupported(int command_id) {
@@ -254,15 +237,14 @@ void AutofillContextMenuManager::ExecuteCommand(int command_id) {
   }
   CHECK(IsAutofillCustomCommandId(CommandId(command_id)));
 
-  if (command_id == IDC_CONTENT_CONTEXT_AUTOFILL_PREDICTION_IMPROVEMENTS) {
-    ExecuteAutofillAiCommand(autofill_driver->GetFrameToken(),
-                             *autofill_driver);
-    return;
-  }
-
   if (command_id == IDC_CONTENT_CONTEXT_AUTOFILL_FEEDBACK) {
     ExecuteAutofillFeedbackCommand(autofill_driver->GetFrameToken(),
                                    autofill_driver->GetAutofillManager());
+    return;
+  }
+
+  if (command_id == IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY) {
+    ExecuteFallbackForAtMemoryCommand(*autofill_driver);
     return;
   }
 
@@ -324,6 +306,34 @@ void AutofillContextMenuManager::MaybeAddAutofillFeedbackItem() {
   }
 }
 
+void AutofillContextMenuManager::MaybeAddAutofillAtMemoryItem() {
+  if (!base::FeatureList::IsEnabled(features::kAutofillAtMemory)) {
+    return;
+  }
+
+  if (!ShouldShowAutofillContextMenu(params_)) {
+    return;
+  }
+
+  content::RenderFrameHost* rfh = delegate_->GetRenderFrameHost();
+  if (!rfh) {
+    return;
+  }
+
+  ContentAutofillDriver* autofill_driver =
+      ContentAutofillDriver::GetForRenderFrameHost(rfh);
+  if (!autofill_driver || !autofill_driver->CanShowAutofillUi()) {
+    return;
+  }
+
+  menu_model_->AddItemWithStringIdAndIcon(
+      IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY,
+      IDS_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY,
+      ui::ImageModel::FromVectorIcon(vector_icons::kSearchIcon, ui::kColorIcon,
+                                     kContextMenuIconSize));
+  menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
+}
+
 void AutofillContextMenuManager::MaybeAddAutofillManualFallbackItems() {
   if (!ShouldShowAutofillContextMenu(params_)) {
     // Autofill entries are only available in input or text area fields
@@ -342,16 +352,10 @@ void AutofillContextMenuManager::MaybeAddAutofillManualFallbackItems() {
 
   bool add_plus_address_fallback = false;
   bool add_passwords_fallback = false;
-  bool add_autofill_ai = false;
 
   // Do not show autofill context menu options for input fields that cannot be
   // filled by the driver. See crbug.com/1367547.
   if (autofill_driver && autofill_driver->CanShowAutofillUi()) {
-    auto* web_contents = content::WebContents::FromRenderFrameHost(
-        autofill_driver->render_frame_host());
-    add_autofill_ai = ShouldAddAutofillAiItem(
-        autofill_driver->GetAutofillClient().GetAutofillAiDelegate(),
-        web_contents->GetPrimaryMainFrame()->GetLastCommittedURL());
     add_plus_address_fallback =
         ShouldAddPlusAddressManualFallbackItem(*autofill_driver);
   }
@@ -363,28 +367,23 @@ void AutofillContextMenuManager::MaybeAddAutofillManualFallbackItems() {
         ShouldAddPasswordsManualFallbackItem(*password_manager_driver);
   }
 
-  if (!add_plus_address_fallback && !add_passwords_fallback &&
-      !add_autofill_ai) {
+  if (!add_plus_address_fallback && !add_passwords_fallback) {
     return;
   }
 
   if (add_passwords_fallback) {
-    AddPasswordsManualFallbackItems(*password_manager_driver);
-
+    Profile* profile = Profile::FromBrowserContext(rfh->GetBrowserContext());
+    password_manager::PasswordCounter* counter =
+        PasswordCounterFactory::GetForProfile(profile);
     const bool select_passwords_option_shown =
-        UserHasPasswordsSaved(*password_manager_driver);
+        counter && counter->autofillable_passwords() > 0;
+    AddPasswordsManualFallbackItems(*password_manager_driver,
+                                    select_passwords_option_shown);
+
     if (select_passwords_option_shown) {
       LogSelectPasswordManualFallbackContextMenuEntryShown(
           CHECK_DEREF(password_manager_driver));
     }
-  }
-  if (add_autofill_ai) {
-    menu_model_->AddItemWithStringIdAndIcon(
-        IDC_CONTENT_CONTEXT_AUTOFILL_PREDICTION_IMPROVEMENTS,
-        IDS_CONTENT_CONTEXT_AUTOFILL_PREDICTION_IMPROVEMENTS,
-        ui::ImageModel::FromVectorIcon(
-            vector_icons::kLocationOnChromeRefreshIcon, ui::kColorIcon,
-            kContextMenuIconSize));
   }
   if (add_plus_address_fallback) {
     menu_model_->AddItemWithStringIdAndIcon(
@@ -421,13 +420,6 @@ bool AutofillContextMenuManager::ShouldAddPlusAddressManualFallbackItem(
              plus_addresses::features::kPlusAddressFallbackFromContextMenu);
 }
 
-bool AutofillContextMenuManager::ShouldAddAutofillAiItem(
-    AutofillAiDelegate* delegate,
-    const GURL& url) {
-  // TODO(crbug.com/372158654): Implement suitable criteria or remove the entry.
-  return false;
-}
-
 bool AutofillContextMenuManager::ShouldAddPasswordsManualFallbackItem(
     ContentPasswordManagerDriver& password_manager_driver) {
   // Password suggestions should not be triggered on text areas.
@@ -436,17 +428,13 @@ bool AutofillContextMenuManager::ShouldAddPasswordsManualFallbackItem(
   }
 
   return password_manager_driver.GetPasswordManager()
-             ->GetClient()
-             ->IsFillingEnabled(
-                 password_manager_driver.GetLastCommittedURL()) &&
-         base::FeatureList::IsEnabled(
-             password_manager::features::kPasswordManualFallbackAvailable);
+      ->GetClient()
+      ->IsFillingEnabled(password_manager_driver.GetLastCommittedURL());
 }
 
 void AutofillContextMenuManager::AddPasswordsManualFallbackItems(
-    ContentPasswordManagerDriver& password_manager_driver) {
-  const bool add_select_password_option =
-      UserHasPasswordsSaved(password_manager_driver);
+    ContentPasswordManagerDriver& password_manager_driver,
+    bool add_select_password_option) {
   const bool add_password_generation_option =
       password_manager_util::ManualPasswordGenerationEnabled(
           &password_manager_driver) &&
@@ -466,8 +454,6 @@ void AutofillContextMenuManager::AddPasswordsManualFallbackItems(
     menu_model_->AddItemWithStringId(
         IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_PASSWORDS_SELECT_PASSWORD,
         IDS_CONTENT_CONTEXT_AUTOFILL_FALLBACK_PASSWORDS_SELECT_PASSWORD);
-    MaybeMarkLastItemAsNewFeature(
-        password_manager::features::kPasswordManualFallbackAvailable);
   }
   if (add_password_generation_option) {
     menu_model_->AddItemWithStringId(
@@ -511,12 +497,11 @@ void AutofillContextMenuManager::
   }
 }
 
-void AutofillContextMenuManager::ExecuteAutofillAiCommand(
-    const LocalFrameToken& frame_token,
-    ContentAutofillDriver& autofill_driver) {
-  autofill_driver.browser_events().RendererShouldTriggerSuggestions(
-      FieldGlobalId(frame_token, FieldRendererId(params_.field_renderer_id)),
-      AutofillSuggestionTriggerSource::kAutofillAi);
+void AutofillContextMenuManager::ExecuteFallbackForAtMemoryCommand(
+    AutofillDriver& driver) {
+  driver.RendererShouldTriggerSuggestions(
+      {driver.GetFrameToken(), FieldRendererId(params_.field_renderer_id)},
+      AutofillSuggestionTriggerSource::kAtMemory);
 }
 
 void AutofillContextMenuManager::ExecuteAutofillFeedbackCommand(
@@ -559,9 +544,6 @@ void AutofillContextMenuManager::ExecuteFallbackForSelectPasswordCommand(
       AutofillSuggestionTriggerSource::kManualFallbackPasswords);
 
   LogSelectPasswordManualFallbackContextMenuEntryAccepted();
-  UserEducationService::MaybeNotifyNewBadgeFeatureUsed(
-      delegate_->GetBrowserContext(),
-      password_manager::features::kPasswordManualFallbackAvailable);
 }
 
 void AutofillContextMenuManager::MaybeMarkLastItemAsNewFeature(

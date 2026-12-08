@@ -18,7 +18,6 @@
 #include "net/cookies/cookie_options.h"
 #include "net/cookies/cookie_partition_key_collection.h"
 #include "services/network/public/cpp/cookie_manager_shared_mojom_traits.h"
-#include "services/network/public/mojom/cookie_manager.mojom-forward.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/public/mojom/cookie_partition_key.mojom.h"
 
@@ -220,9 +219,6 @@ struct StructTraits<network::mojom::CookiePartitionKeyDataView,
                     net::CookiePartitionKey> {
   static const net::SchemefulSite& site(const net::CookiePartitionKey& cpk) {
     return cpk.site();
-  }
-  static bool from_script(const net::CookiePartitionKey& cpk) {
-    return cpk.from_script();
   }
 
   static const std::optional<base::UnguessableToken>& nonce(

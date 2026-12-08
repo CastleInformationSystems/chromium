@@ -7,12 +7,11 @@
 #include <optional>
 #include <tuple>
 
-#include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/mojom/ai/ai_common.mojom-blink.h"
 #include "third_party/blink/public/mojom/ai/model_streaming_responder.mojom-blink.h"
 #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
 #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
@@ -24,6 +23,7 @@
 #include "third_party/blink/renderer/core/dom/abort_controller.h"
 #include "third_party/blink/renderer/core/fetch/readable_stream_bytes_consumer.h"
 #include "third_party/blink/renderer/modules/ai/ai_metrics.h"
+#include "third_party/blink/renderer/modules/ai/ai_utils.h"
 #include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
@@ -65,27 +65,34 @@ TEST(CreateModelExecutionResponder, Simple) {
   base::RunLoop complete_runloop;
   base::RunLoop overflow_runloop;
   auto pending_remote = CreateModelExecutionResponder(
-      script_state, /*signal=*/nullptr, resolver,
+      script_state, /*signal=*/nullptr,
       blink::scheduler::GetSequencedTaskRunnerForTesting(),
       AIMetrics::AISessionType::kLanguageModel,
       /*complete_callback=*/
-      base::BindOnce(
+      blink::BindOnce(
           [](uint64_t expected_tokens, base::RunLoop* runloop,
+             ScriptPromiseResolver<IDLString>* resolver, const String& response,
              mojom::blink::ModelExecutionContextInfoPtr context_info) {
             EXPECT_TRUE(context_info);
             EXPECT_EQ(context_info->current_tokens, expected_tokens);
+            ResolvePromiseOnCompletion(resolver, response,
+                                       std::move(context_info));
             runloop->Quit();
           },
-          kTestTokenNumber, &complete_runloop),
-      /*overflow_callback=*/overflow_runloop.QuitClosure());
+          kTestTokenNumber, blink::Unretained(&complete_runloop),
+          WrapPersistent(resolver)),
+      /*tool_call_callback=*/base::NullCallback(),
+      /*overflow_callback=*/overflow_runloop.QuitClosure(),
+      base::BindOnce(&RejectPromiseOnError<IDLString>,
+                     WrapPersistent(resolver)),
+      base::BindOnce(&RejectPromiseOnAbort<IDLString>, WrapPersistent(resolver),
+                     nullptr, WrapPersistent(script_state)));
 
   mojo::Remote<blink::mojom::blink::ModelStreamingResponder> responder(
       std::move(pending_remote));
   responder.set_disconnect_handler(disconnect_runloop.QuitClosure());
-  responder->OnStreaming("a",
-                         mojom::blink::ModelStreamingResponderAction::kReplace);
-  responder->OnStreaming("ab",
-                         mojom::blink::ModelStreamingResponderAction::kReplace);
+  responder->OnStreaming("a");
+  responder->OnStreaming("b");
   responder->OnContextOverflow();
   responder->OnCompletion(
       mojom::blink::ModelExecutionContextInfo::New(kTestTokenNumber));
@@ -95,57 +102,6 @@ TEST(CreateModelExecutionResponder, Simple) {
   EXPECT_TRUE(tester.IsFulfilled());
   EXPECT_TRUE(tester.Value().V8Value()->IsString());
   EXPECT_EQ("ab", ToCoreString(scope.GetIsolate(),
-                               tester.Value().V8Value().As<v8::String>()));
-
-  // Check that the complete and overflow callback is run.
-  complete_runloop.Run();
-  overflow_runloop.Run();
-  // Check that the Mojo handle will be disconnected.
-  disconnect_runloop.Run();
-}
-
-TEST(CreateModelExecutionResponder, ChunkByChunk) {
-  uint64_t kTestTokenNumber = 1u;
-  test::TaskEnvironment task_environment;
-  V8TestingScope scope;
-  ScriptState* script_state = scope.GetScriptState();
-  auto* resolver =
-      MakeGarbageCollected<ScriptPromiseResolver<IDLString>>(script_state);
-  auto promise = resolver->Promise();
-  base::RunLoop disconnect_runloop;
-  base::RunLoop complete_runloop;
-  base::RunLoop overflow_runloop;
-  auto pending_remote = CreateModelExecutionResponder(
-      script_state, /*signal=*/nullptr, resolver,
-      blink::scheduler::GetSequencedTaskRunnerForTesting(),
-      AIMetrics::AISessionType::kLanguageModel,
-      /*complete_callback=*/
-      base::BindOnce(
-          [](uint64_t expected_tokens, base::RunLoop* runloop,
-             mojom::blink::ModelExecutionContextInfoPtr context_info) {
-            EXPECT_TRUE(context_info);
-            EXPECT_EQ(context_info->current_tokens, expected_tokens);
-            runloop->Quit();
-          },
-          kTestTokenNumber, &complete_runloop),
-      /*overflow_callback=*/overflow_runloop.QuitClosure());
-
-  mojo::Remote<blink::mojom::blink::ModelStreamingResponder> responder(
-      std::move(pending_remote));
-  responder.set_disconnect_handler(disconnect_runloop.QuitClosure());
-  responder->OnStreaming("a",
-                         mojom::blink::ModelStreamingResponderAction::kAppend);
-  responder->OnStreaming("ab",
-                         mojom::blink::ModelStreamingResponderAction::kAppend);
-  responder->OnContextOverflow();
-  responder->OnCompletion(
-      mojom::blink::ModelExecutionContextInfo::New(kTestTokenNumber));
-  // Check that the promise will be resolved with the "result" string.
-  ScriptPromiseTester tester(scope.GetScriptState(), promise);
-  tester.WaitUntilSettled();
-  EXPECT_TRUE(tester.IsFulfilled());
-  EXPECT_TRUE(tester.Value().V8Value()->IsString());
-  EXPECT_EQ("aab", ToCoreString(scope.GetIsolate(),
                                 tester.Value().V8Value().As<v8::String>()));
 
   // Check that the complete and overflow callback is run.
@@ -163,18 +119,25 @@ TEST(CreateModelExecutionResponder, ErrorPermissionDenied) {
       MakeGarbageCollected<ScriptPromiseResolver<IDLString>>(script_state);
   auto promise = resolver->Promise();
   auto pending_remote = CreateModelExecutionResponder(
-      script_state, /*signal=*/nullptr, resolver,
+      script_state, /*signal=*/nullptr,
       blink::scheduler::GetSequencedTaskRunnerForTesting(),
       AIMetrics::AISessionType::kLanguageModel,
-      /*complete_callback=*/base::DoNothing(),
-      /*overflow_callback=*/base::DoNothing());
+      base::BindOnce(&ResolvePromiseOnCompletion<IDLString>,
+                     WrapPersistent(resolver)),
+      /*tool_call_callback=*/base::NullCallback(),
+      /*overflow_callback=*/base::DoNothing(),
+      base::BindOnce(&RejectPromiseOnError<IDLString>,
+                     WrapPersistent(resolver)),
+      base::BindOnce(&RejectPromiseOnAbort<IDLString>, WrapPersistent(resolver),
+                     nullptr, WrapPersistent(script_state)));
 
   mojo::Remote<blink::mojom::blink::ModelStreamingResponder> responder(
       std::move(pending_remote));
   base::RunLoop runloop;
   responder.set_disconnect_handler(runloop.QuitClosure());
   responder->OnError(
-      blink::mojom::ModelStreamingResponseStatus::kErrorPermissionDenied);
+      blink::mojom::ModelStreamingResponseStatus::kErrorPermissionDenied,
+      blink::mojom::blink::QuotaErrorInfo::New(0u, 0u));
 
   // Check that the promise will be rejected with an ErrorInvalidRequest.
   ScriptPromiseTester tester(scope.GetScriptState(), promise);
@@ -199,11 +162,18 @@ TEST(CreateModelExecutionResponder, AbortWithoutResponse) {
       MakeGarbageCollected<ScriptPromiseResolver<IDLString>>(script_state);
   auto promise = resolver->Promise();
   auto pending_remote = CreateModelExecutionResponder(
-      script_state, controller->signal(), resolver,
+      script_state, controller->signal(),
       blink::scheduler::GetSequencedTaskRunnerForTesting(),
       AIMetrics::AISessionType::kLanguageModel,
-      /*complete_callback=*/base::DoNothing(),
-      /*overflow_callback=*/base::DoNothing());
+      base::BindOnce(&ResolvePromiseOnCompletion<IDLString>,
+                     WrapPersistent(resolver)),
+      /*tool_call_callback=*/base::NullCallback(),
+      /*overflow_callback=*/base::DoNothing(),
+      base::BindOnce(&RejectPromiseOnError<IDLString>,
+                     WrapPersistent(resolver)),
+      base::BindOnce(&RejectPromiseOnAbort<IDLString>, WrapPersistent(resolver),
+                     WrapPersistent(controller->signal()),
+                     WrapPersistent(script_state)));
 
   controller->abort(scope.GetScriptState());
 
@@ -235,18 +205,24 @@ TEST(CreateModelExecutionResponder, AbortAfterResponse) {
       MakeGarbageCollected<ScriptPromiseResolver<IDLString>>(script_state);
   auto promise = resolver->Promise();
   auto pending_remote = CreateModelExecutionResponder(
-      script_state, controller->signal(), resolver,
+      script_state, controller->signal(),
       blink::scheduler::GetSequencedTaskRunnerForTesting(),
       AIMetrics::AISessionType::kLanguageModel,
-      /*complete_callback=*/base::DoNothing(),
-      /*overflow_callback=*/base::DoNothing());
+      base::BindOnce(&ResolvePromiseOnCompletion<IDLString>,
+                     WrapPersistent(resolver)),
+      /*tool_call_callback=*/base::NullCallback(),
+      /*overflow_callback=*/base::DoNothing(),
+      base::BindOnce(&RejectPromiseOnError<IDLString>,
+                     WrapPersistent(resolver)),
+      base::BindOnce(&RejectPromiseOnAbort<IDLString>, WrapPersistent(resolver),
+                     WrapPersistent(controller->signal()),
+                     WrapPersistent(script_state)));
 
   mojo::Remote<blink::mojom::blink::ModelStreamingResponder> responder(
       std::move(pending_remote));
   base::RunLoop runloop;
   responder.set_disconnect_handler(runloop.QuitClosure());
-  responder->OnStreaming("result",
-                         mojom::blink::ModelStreamingResponderAction::kReplace);
+  responder->OnStreaming("result");
   responder->OnCompletion(mojom::blink::ModelExecutionContextInfo::New(
       /*current_tokens=*/1u));
 
@@ -281,8 +257,7 @@ TEST(CreateModelExecutionStreamingResponder, Simple) {
       std::move(pending_remote));
   base::RunLoop runloop;
   responder.set_disconnect_handler(runloop.QuitClosure());
-  responder->OnStreaming("result",
-                         mojom::blink::ModelStreamingResponderAction::kReplace);
+  responder->OnStreaming("result");
   responder->OnCompletion(mojom::blink::ModelExecutionContextInfo::New(
       /*current_tokens=*/1u));
 
@@ -318,7 +293,8 @@ TEST(CreateModelExecutionStreamingResponder, ErrorPermissionDenied) {
   base::RunLoop runloop;
   responder.set_disconnect_handler(runloop.QuitClosure());
   responder->OnError(
-      blink::mojom::ModelStreamingResponseStatus::kErrorPermissionDenied);
+      blink::mojom::ModelStreamingResponseStatus::kErrorPermissionDenied,
+      blink::mojom::blink::QuotaErrorInfo::New(0u, 0u));
 
   // Check that the NotAllowedError is passed to the stream.
   auto* reader =
@@ -391,8 +367,7 @@ TEST(CreateModelExecutionStreamingResponder, AbortAfterResponse) {
       std::move(pending_remote));
   base::RunLoop runloop;
   responder.set_disconnect_handler(runloop.QuitClosure());
-  responder->OnStreaming("result",
-                         mojom::blink::ModelStreamingResponderAction::kReplace);
+  responder->OnStreaming("result");
   responder->OnCompletion(mojom::blink::ModelExecutionContextInfo::New(1u));
 
   // Check that the AbortError is passed to the stream.

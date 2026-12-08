@@ -17,12 +17,12 @@
 
 #include "base/auto_reset.h"
 #include "base/check_deref.h"
-#include "base/containers/contains.h"
 #include "base/json/json_reader.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util_win.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/values.h"
 #include "base/win/atl.h"
@@ -299,7 +299,6 @@ void AXPlatformNodeWinTest::TearDown() {
   // Destroy the tree and make sure we're not leaking any objects.
   ax_fragment_root_.reset(nullptr);
   DestroyTree();
-  ASSERT_EQ(0U, AXPlatformNodeBase::GetInstanceCountForTesting());
 }
 
 void AXPlatformNodeWinTest::DestroyTree() {
@@ -556,10 +555,6 @@ void AXPlatformNodeWinTest::TestGetColumnHeadersForRole(ax::mojom::Role role) {
       root_itableprovider->GetColumnHeaders(safearray.Receive()));
   EXPECT_EQ(nullptr, safearray.Get());
 }
-
-TestFragmentRootDelegate::TestFragmentRootDelegate() = default;
-
-TestFragmentRootDelegate::~TestFragmentRootDelegate() = default;
 
 gfx::NativeViewAccessible TestFragmentRootDelegate::GetChildOfAXFragmentRoot() {
   return child_;
@@ -3036,8 +3031,8 @@ TEST_F(AXPlatformNodeWinTest, UnlabeledImageAttributes) {
 
     std::vector<std::wstring> attribute_vector = base::SplitString(
         attributes, L";", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
-    EXPECT_TRUE(
-        base::Contains(attribute_vector, L"roledescription:Unlabeled image"));
+    EXPECT_TRUE(std::ranges::contains(attribute_vector,
+                                      L"roledescription:Unlabeled image"));
   }
 }
 
@@ -3196,7 +3191,7 @@ TEST_F(AXPlatformNodeWinTest, IAccessibleTextGetNCharacters) {
 
   AXNodeData node;
   node.id = 2;
-  node.role = ax::mojom::Role::kParagraph;
+  node.role = ax::mojom::Role::kStaticText;
   node.SetName("Name");
   root.child_ids.push_back(node.id);
 
@@ -3220,20 +3215,19 @@ TEST_F(AXPlatformNodeWinTest, IAccessibleTextGetOffsetAtPoint) {
   root.id = 1;
   root.role = ax::mojom::Role::kRootWebArea;
   root.relative_bounds.bounds = gfx::RectF(0, 0, 300, 200);
-  root.child_ids = {2};
+  root.child_ids = {2, 3};
 
   AXNodeData button;
   button.id = 2;
   button.role = ax::mojom::Role::kButton;
   button.SetName("button");
-  button.relative_bounds.bounds = gfx::RectF(0, 0, 30, 30);
-  button.child_ids = {3};
+  button.relative_bounds.bounds = gfx::RectF(20, 0, 10, 10);
 
   AXNodeData static_text1;
   static_text1.id = 3;
   static_text1.role = ax::mojom::Role::kStaticText;
   static_text1.SetName("line 1");
-  static_text1.relative_bounds.bounds = gfx::RectF(0, 0, 30, 30);
+  static_text1.relative_bounds.bounds = gfx::RectF(0, 20, 30, 10);
   static_text1.child_ids = {4};
 
   AXNodeData inline_box1;
@@ -3274,11 +3268,18 @@ TEST_F(AXPlatformNodeWinTest, IAccessibleTextGetOffsetAtPoint) {
                          &offset_result));
   EXPECT_EQ(-1, offset_result);
 
-  // Test point(225, 5) retrieved from IAccessibleText of the root web area is
+  // Test point(0, 0) retrieved from IAccessibleText of the root web area is
+  // outside of any text. Expected result: S_FALSE.
+  EXPECT_EQ(S_FALSE, root_text->get_offsetAtPoint(
+                         0, 0, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE,
+                         &offset_result));
+  EXPECT_EQ(-1, offset_result);
+
+  // Test point(25, 5) retrieved from IAccessibleText of the root web area is
   // on button, and outside of any text. Expected result: S_FALSE.
   EXPECT_EQ(S_FALSE,
             root_text->get_offsetAtPoint(
-                225, 5, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE,
+                25, 5, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE,
                 &offset_result));
   EXPECT_EQ(-1, offset_result);
 
@@ -3289,13 +3290,13 @@ TEST_F(AXPlatformNodeWinTest, IAccessibleTextGetOffsetAtPoint) {
                       &offset_result));
   EXPECT_EQ(0, offset_result);
 
-  AXNode* button_node = GetRoot()->children()[0];
-  ComPtr<IAccessible> button1_iaccessible(IAccessibleFromNode(button_node));
-  ASSERT_NE(nullptr, button1_iaccessible.Get());
+  AXNode* static_text1_node = GetRoot()->children()[1];
+  ComPtr<IAccessible> text1_iaccessible(IAccessibleFromNode(static_text1_node));
+  ASSERT_NE(nullptr, text1_iaccessible.Get());
 
-  ComPtr<IAccessibleText> button_text;
-  button1_iaccessible.As(&button_text);
-  ASSERT_NE(nullptr, button_text.Get());
+  ComPtr<IAccessibleText> text1;
+  text1_iaccessible.As(&text1);
+  ASSERT_NE(nullptr, text1.Get());
 
   // "l" 4 points of bounds {(0, 20), (5, 20), (0, 30), (5, 30)}
   // "i" 4 points of bounds {(5, 20), (10, 20), (5, 30), (10, 30)}
@@ -3305,53 +3306,53 @@ TEST_F(AXPlatformNodeWinTest, IAccessibleTextGetOffsetAtPoint) {
   // "1" 4 points of bounds {(25, 20), (30, 20), (25, 30), (30, 30)}
 
   // Test point(0, 0) outside of any character bounds and text.
-  EXPECT_EQ(S_OK, button_text->get_offsetAtPoint(
-                      0, 0, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE,
-                      &offset_result));
+  EXPECT_EQ(S_FALSE, text1->get_offsetAtPoint(
+                         0, 0, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE,
+                         &offset_result));
   EXPECT_EQ(-1, offset_result);
 
   // Test point(30, 30) outside of any character bounds but on the text.
-  EXPECT_EQ(S_OK, button_text->get_offsetAtPoint(
+  EXPECT_EQ(S_OK, text1->get_offsetAtPoint(
                       30, 30, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE,
                       &offset_result));
   EXPECT_EQ(-1, offset_result);
 
   // Test point(0, 20) inside bounds of "l", text offset=0
   // character bounds={(0, 20), (5, 20), (0, 30), (5, 30)}
-  EXPECT_HRESULT_SUCCEEDED(button_text->get_offsetAtPoint(
+  EXPECT_HRESULT_SUCCEEDED(text1->get_offsetAtPoint(
       0, 20, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE, &offset_result));
   EXPECT_EQ(0, offset_result);
 
   // Test point(9, 20) inside bounds of "i", text offset=1
   // character bounds={(5, 20), (10, 20), (5, 30), (10, 30)}
-  EXPECT_HRESULT_SUCCEEDED(button_text->get_offsetAtPoint(
+  EXPECT_HRESULT_SUCCEEDED(text1->get_offsetAtPoint(
       9, 20, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE, &offset_result));
   EXPECT_EQ(1, offset_result);
 
   // Test point(10, 30) inside bounds of "n", text offset=2
   // character bounds={(10, 20), (15, 20), (10, 30), (15, 30)}
-  EXPECT_HRESULT_SUCCEEDED(button_text->get_offsetAtPoint(
+  EXPECT_HRESULT_SUCCEEDED(text1->get_offsetAtPoint(
       10, 29, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE,
       &offset_result));
   EXPECT_EQ(2, offset_result);
 
   // Test point(19, 29) inside bounds of "e", text offset=3
   // character bounds={(15, 20), (20, 20), (15, 30), (20, 30)
-  EXPECT_HRESULT_SUCCEEDED(button_text->get_offsetAtPoint(
+  EXPECT_HRESULT_SUCCEEDED(text1->get_offsetAtPoint(
       19, 29, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE,
       &offset_result));
   EXPECT_EQ(3, offset_result);
 
   // Test point(23, 25) inside bounds of " ", text offset=4
   // character bounds={(20, 20), (25, 20), (20, 30), (25, 30)}
-  EXPECT_HRESULT_SUCCEEDED(button_text->get_offsetAtPoint(
+  EXPECT_HRESULT_SUCCEEDED(text1->get_offsetAtPoint(
       23, 25, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE,
       &offset_result));
   EXPECT_EQ(4, offset_result);
 
   // Test point(25, 20) inside bounds of "1", text offset=5
   // character bounds={(25, 20), (30, 20), (25, 30), (30, 30)}
-  EXPECT_HRESULT_SUCCEEDED(button_text->get_offsetAtPoint(
+  EXPECT_HRESULT_SUCCEEDED(text1->get_offsetAtPoint(
       25, 20, IA2CoordinateType::IA2_COORDTYPE_SCREEN_RELATIVE,
       &offset_result));
   EXPECT_EQ(5, offset_result);
@@ -5881,8 +5882,13 @@ TEST_F(AXPlatformNodeWinTest, ComputeUIAControlType) {
   child10.role = ax::mojom::Role::kLineBreak;
   root.child_ids.push_back(child10.id);
 
+  AXNodeData child11;
+  child11.id = 12;
+  child11.role = ax::mojom::Role::kMenuItemSeparator;
+  root.child_ids.push_back(child11.id);
+
   Init(root, child1, child2, child3, child4, child5, child6, child7, child8,
-       child9, child10);
+       child9, child10, child11);
 
   EXPECT_UIA_INT_EQ(
       QueryInterfaceFromNodeId<IRawElementProviderSimple>(child1.id),
@@ -5914,6 +5920,9 @@ TEST_F(AXPlatformNodeWinTest, ComputeUIAControlType) {
   EXPECT_UIA_INT_EQ(
       QueryInterfaceFromNodeId<IRawElementProviderSimple>(child10.id),
       UIA_ControlTypePropertyId, int{UIA_TextControlTypeId});
+  EXPECT_UIA_INT_EQ(
+      QueryInterfaceFromNodeId<IRawElementProviderSimple>(child11.id),
+      UIA_ControlTypePropertyId, int{UIA_SeparatorControlTypeId});
 }
 
 TEST_F(AXPlatformNodeWinTest, IsUIAControlForStatusRole) {
@@ -8044,7 +8053,7 @@ TEST_F(AXPlatformNodeWinTest, DISABLED_BulkFetch) {
   std::optional<base::Value> result_val =
       base::JSONReader::Read(response, base::JSON_ALLOW_TRAILING_COMMAS);
   ASSERT_TRUE(result_val);
-  const base::Value::Dict& result = result_val->GetDict();
+  const base::DictValue& result = result_val->GetDict();
   ASSERT_TRUE(result.contains("role"));
   ASSERT_EQ("scrollBar", CHECK_DEREF(result.FindString("role")));
 }
@@ -8095,20 +8104,20 @@ TEST_F(AXPlatformNodeWinTest, DormantDestroyed) {
   AXPlatformNodeDelegate test_delegate;
 
   // All zeros to start with.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(0U, 0U, 0U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{0U, 0U, 0U, 0U}));
 
-  AXPlatformNode::Pointer node = AXPlatformNode::Create(&test_delegate);
+  AXPlatformNode::Pointer node = AXPlatformNode::Create(test_delegate);
 
   // One instance and one dormant node.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(1U, 1U, 0U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{1U, 1U, 0U, 0U}));
 
   node.reset();
 
   // Zero instances and no ghost nodes.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(0U, 0U, 0U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{0U, 0U, 0U, 0U}));
 }
 
 // Tests lifecycle accounting for dormant -> live -> dormant -> destroyed.
@@ -8116,14 +8125,14 @@ TEST_F(AXPlatformNodeWinTest, DormantLiveDormantDestroyed) {
   AXPlatformNodeDelegate test_delegate;
 
   // All zeros to start with.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(0U, 0U, 0U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{0U, 0U, 0U, 0U}));
 
-  AXPlatformNode::Pointer node = AXPlatformNode::Create(&test_delegate);
+  AXPlatformNode::Pointer node = AXPlatformNode::Create(test_delegate);
 
   // One instance and one dormant node.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(1U, 1U, 0U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{1U, 1U, 0U, 0U}));
 
   Microsoft::WRL::ComPtr<IAccessible> a_ref;
   ASSERT_HRESULT_SUCCEEDED(
@@ -8131,20 +8140,20 @@ TEST_F(AXPlatformNodeWinTest, DormantLiveDormantDestroyed) {
           IID_PPV_ARGS(&a_ref)));
 
   // One instance and one live node.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(1U, 0U, 1U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{1U, 0U, 1U, 0U}));
 
   a_ref.Reset();
 
   // One instance and one dormant node.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(1U, 1U, 0U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{1U, 1U, 0U, 0U}));
 
   node.reset();
 
   // Zero instances and no ghost nodes.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(0U, 0U, 0U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{0U, 0U, 0U, 0U}));
 }
 
 // Tests lifecycle accounting for dormant -> live -> ghost -> destroyed.
@@ -8152,14 +8161,14 @@ TEST_F(AXPlatformNodeWinTest, DormantLiveGhostDestroyed) {
   AXPlatformNodeDelegate test_delegate;
 
   // All zeros to start with.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(0U, 0U, 0U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{0U, 0U, 0U, 0U}));
 
-  AXPlatformNode::Pointer node = AXPlatformNode::Create(&test_delegate);
+  AXPlatformNode::Pointer node = AXPlatformNode::Create(test_delegate);
 
   // One instance and one dormant node.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(1U, 1U, 0U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{1U, 1U, 0U, 0U}));
 
   Microsoft::WRL::ComPtr<IAccessible> a_ref;
   ASSERT_HRESULT_SUCCEEDED(
@@ -8167,33 +8176,53 @@ TEST_F(AXPlatformNodeWinTest, DormantLiveGhostDestroyed) {
           IID_PPV_ARGS(&a_ref)));
 
   // One instance and one live node.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(1U, 0U, 1U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{1U, 0U, 1U, 0U}));
 
   Microsoft::WRL::ComPtr<IAccessible> a_second_ref;
   ASSERT_HRESULT_SUCCEEDED(a_ref.CopyTo(&a_second_ref));
 
   // Still one instance and one live node.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(1U, 0U, 1U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{1U, 0U, 1U, 0U}));
 
   node.reset();
 
   // Zero instances and one ghost node.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(0U, 0U, 0U, 1U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{0U, 0U, 0U, 1U}));
 
   a_ref.Reset();
 
   // Still zero instances and one ghost node.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(0U, 0U, 0U, 1U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{0U, 0U, 0U, 1U}));
 
   a_second_ref.Reset();
 
   // Zero instances and no ghost nodes.
-  ASSERT_EQ(AXPlatformNodeWin::GetCountsForTesting(),
-            std::tuple(0U, 0U, 0U, 0U));
+  ASSERT_EQ(AXPlatformNodeWin::GetCounts(),
+            (AXPlatformNodeWin::Counts{0U, 0U, 0U, 0U}));
+}
+
+// Test for UIA's MathML Implementation.
+TEST_F(AXPlatformNodeWinTest, UiaMathMlFeatureFlag) {
+  // Verify flag is disabled by default.
+  EXPECT_FALSE(base::FeatureList::IsEnabled(features::kUiaMathMlSupport));
+
+  // Verify flag can be enabled.
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeature(features::kUiaMathMlSupport);
+    EXPECT_TRUE(base::FeatureList::IsEnabled(features::kUiaMathMlSupport));
+  }
+
+  // Verify flag can be explicitly disabled.
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndDisableFeature(features::kUiaMathMlSupport);
+    EXPECT_FALSE(base::FeatureList::IsEnabled(features::kUiaMathMlSupport));
+  }
 }
 
 }  // namespace ui

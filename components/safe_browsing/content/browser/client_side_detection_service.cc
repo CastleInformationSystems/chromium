@@ -8,11 +8,10 @@
 #include <memory>
 
 #include "base/callback_list.h"
-#include "base/containers/contains.h"
+#include "base/compiler_specific.h"
 #include "base/containers/queue.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
@@ -25,13 +24,11 @@
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
-#include "components/optimization_guide/core/optimization_guide_model_provider.h"
-#include "components/optimization_guide/core/optimization_guide_util.h"
-#include "components/optimization_guide/proto/common_types.pb.h"
+#include "components/optimization_guide/core/delivery/optimization_guide_model_provider.h"
 #include "components/optimization_guide/proto/models.pb.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/content/browser/client_side_phishing_model.h"
-#include "components/safe_browsing/content/browser/web_ui/safe_browsing_ui.h"
+#include "components/safe_browsing/content/browser/web_ui/web_ui_content_info_singleton.h"
 #include "components/safe_browsing/content/common/safe_browsing.mojom.h"
 #include "components/safe_browsing/core/common/fbs/client_model_generated.h"
 #include "components/safe_browsing/core/common/features.h"
@@ -60,6 +57,11 @@
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "url/gurl.h"
 
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+#include "tensorflow_lite_support/cc/port/statusor.h"
+#include "third_party/tflite_support/src/tensorflow_lite_support/cc/task/vision/image_embedder.h"
+#endif
+
 using content::BrowserThread;
 
 namespace safe_browsing {
@@ -77,26 +79,6 @@ struct ClientSideDetectionService::ClientPhishingReportInfo {
   ClientReportPhishingRequestCallback callback;
   GURL phishing_url;
 };
-
-void LogOnDeviceModelSessionCreationSuccess(bool success) {
-  base::UmaHistogramBoolean(
-      "SBClientPhishing.OnDeviceModelSessionCreationSuccess", success);
-}
-
-void LogOnDeviceModelExecutionSuccessAndTime(
-    bool success,
-    base::TimeTicks session_execution_start_time) {
-  base::UmaHistogramBoolean("SBClientPhishing.OnDeviceModelExecutionSuccess",
-                            success);
-  base::UmaHistogramMediumTimes(
-      "SBClientPhishing.OnDeviceModelExecutionDuration",
-      base::TimeTicks::Now() - session_execution_start_time);
-}
-
-void LogOnDeviceModelExecutionParse(bool success) {
-  base::UmaHistogramBoolean(
-      "SBClientPhishing.OnDeviceModelResponseParseSuccess", success);
-}
 
 ClientSideDetectionService::CacheState::CacheState(bool phish, base::Time time)
     : is_phishing(phish), timestamp(time) {}
@@ -148,10 +130,6 @@ void ClientSideDetectionService::Shutdown() {
   delegate_.reset();
   enabled_ = false;
   client_side_phishing_model_.reset();
-  on_device_model_available_ = false;
-  if (session_) {
-    session_.reset();
-  }
 }
 
 void ClientSideDetectionService::OnPrefsUpdated() {
@@ -166,29 +144,14 @@ void ClientSideDetectionService::OnPrefsUpdated() {
 
   enabled_ = enabled;
   extended_reporting_ = extended_reporting;
-
   if (enabled_ && client_side_phishing_model_) {
     update_model_subscription_ = client_side_phishing_model_->RegisterCallback(
         base::BindRepeating(&ClientSideDetectionService::SendModelToRenderers,
                             weak_factory_.GetWeakPtr()));
     if (IsEnhancedProtectionEnabled(*delegate_->GetPrefs())) {
       client_side_phishing_model_->SubscribeToImageEmbedderOptimizationGuide();
-      if (base::FeatureList::IsEnabled(
-              kClientSideDetectionBrandAndIntentForScamDetection) ||
-          base::FeatureList::IsEnabled(
-              kClientSideDetectionLlamaForcedTriggerInfoForScamDetection)) {
-        delegate_->StartListeningToOnDeviceModelUpdate();
-      }
     } else {
-      if (base::FeatureList::IsEnabled(
-              kClientSideDetectionBrandAndIntentForScamDetection) ||
-          base::FeatureList::IsEnabled(
-              kClientSideDetectionLlamaForcedTriggerInfoForScamDetection)) {
-        delegate_->StopListeningToOnDeviceModelUpdate();
-        on_device_model_available_ = false;
-      }
-      client_side_phishing_model_
-          ->UnsubscribeToImageEmbedderOptimizationGuide();
+      UnsubscribeToModelSubscription();
     }
   } else {
     // Invoke pending callbacks with a false verdict.
@@ -199,6 +162,12 @@ void ClientSideDetectionService::OnPrefsUpdated() {
             .Run(info->phishing_url, false, std::nullopt, std::nullopt);
       }
     }
+
+    // Unsubscribe to any SafeBrowsing preference related subscriptions if the
+    // SafeBrowsing enabled state is false entirely or
+    // client_side_phishing_model_ is unavailable.
+    UnsubscribeToModelSubscription();
+
     client_phishing_reports_.clear();
     cache_.clear();
   }
@@ -206,12 +175,12 @@ void ClientSideDetectionService::OnPrefsUpdated() {
   SendModelToRenderers();  // always refresh the renderer state
 }
 
-void ClientSideDetectionService::NotifyOnDeviceModelAvailable() {
-  on_device_model_available_ = true;
-}
-
-bool ClientSideDetectionService::IsOnDeviceModelAvailable() {
-  return on_device_model_available_;
+void ClientSideDetectionService::UnsubscribeToModelSubscription() {
+  // We will check for the model object below because we also call this function
+  // when the model object is not available.
+  if (client_side_phishing_model_) {
+    client_side_phishing_model_->UnsubscribeToImageEmbedderOptimizationGuide();
+  }
 }
 
 void ClientSideDetectionService::SendClientReportPhishingRequest(
@@ -240,14 +209,10 @@ bool ClientSideDetectionService::IsLocalResource(
 void ClientSideDetectionService::OnURLLoaderComplete(
     network::SimpleURLLoader* url_loader,
     base::Time start_time,
-    std::unique_ptr<std::string> response_body) {
+    std::optional<std::string> response_body) {
   base::UmaHistogramTimes("SBClientPhishing.NetworkRequestDuration",
                           base::Time::Now() - start_time);
 
-  std::string data;
-  if (response_body) {
-    data = std::move(*response_body.get());
-  }
   std::optional<net::HttpStatusCode> response_code = std::nullopt;
   if (url_loader->ResponseInfo() && url_loader->ResponseInfo()->headers) {
     response_code = static_cast<net::HttpStatusCode>(
@@ -257,9 +222,10 @@ void ClientSideDetectionService::OnURLLoaderComplete(
       "SBClientPhishing.NetworkResult2", url_loader->NetError(),
       response_code.has_value() ? response_code.value() : 0);
 
-  DCHECK(base::Contains(client_phishing_reports_, url_loader));
+  DCHECK(client_phishing_reports_.contains(url_loader));
   HandlePhishingVerdict(url_loader, url_loader->GetFinalURL(),
-                        url_loader->NetError(), response_code, data);
+                        url_loader->NetError(), response_code,
+                        std::move(response_body).value_or(""));
 }
 
 void ClientSideDetectionService::SendModelToRenderers() {
@@ -305,10 +271,13 @@ void ClientSideDetectionService::StartClientReportPhishingRequest(
     return;
   }
 
-  // Record that we made a request. Logged before the request is made
-  // to ensure it gets recorded. If this returns false due to being at ping cap
-  // or prefs are null, abandon the request.
-  if (!AddPhishingReport(base::Time::Now())) {
+  // If the report was not requested by the user, record that we made a request.
+  // Logged before the request is made to ensure it gets recorded. If this
+  // returns false due to being at ping cap or prefs are null, abandon the
+  // request.
+  if (request->client_side_detection_type() !=
+          ClientSideDetectionType::USER_REPORT &&
+      !AddPhishingReport(base::Time::Now())) {
     if (!callback.is_null()) {
       std::move(callback).Run(GURL(request->url()), false, std::nullopt,
                               std::nullopt);
@@ -363,11 +332,7 @@ void ClientSideDetectionService::StartClientReportPhishingRequest(
           })");
   auto resource_request = std::make_unique<network::ResourceRequest>();
   if (!access_token.empty()) {
-    LogAuthenticatedCookieResets(
-        *resource_request,
-        SafeBrowsingAuthenticatedEndpoint::kClientSideDetection);
-    SetAccessTokenAndClearCookieInResourceRequest(resource_request.get(),
-                                                  access_token);
+    SetAccessToken(resource_request.get(), access_token);
   }
 
   resource_request->url = GetClientReportUrl(kClientReportPhishingUrl);
@@ -395,9 +360,10 @@ void ClientSideDetectionService::StartClientReportPhishingRequest(
   // dropped and the |request| object deleted.
   content::GetUIThreadTaskRunner({})->PostTask(
       FROM_HERE,
-      base::BindOnce(&WebUIInfoSingleton::AddToClientPhishingRequestsSent,
-                     base::Unretained(WebUIInfoSingleton::GetInstance()),
-                     std::move(request), access_token));
+      base::BindOnce(
+          &WebUIContentInfoSingleton::AddToClientPhishingRequestsSent,
+          base::Unretained(WebUIContentInfoSingleton::GetInstance()),
+          std::move(request), access_token));
 }
 
 void ClientSideDetectionService::HandlePhishingVerdict(
@@ -426,9 +392,10 @@ void ClientSideDetectionService::HandlePhishingVerdict(
 
   content::GetUIThreadTaskRunner({})->PostTask(
       FROM_HERE,
-      base::BindOnce(&WebUIInfoSingleton::AddToClientPhishingResponsesReceived,
-                     base::Unretained(WebUIInfoSingleton::GetInstance()),
-                     std::make_unique<ClientPhishingResponse>(response)));
+      base::BindOnce(
+          &WebUIContentInfoSingleton::AddToClientPhishingResponsesReceived,
+          base::Unretained(WebUIContentInfoSingleton::GetInstance()),
+          std::make_unique<ClientPhishingResponse>(response)));
 
   if (!info->callback.is_null()) {
     if (response_code.has_value() && response_code.value() == 0) {
@@ -534,7 +501,7 @@ bool ClientSideDetectionService::AddPhishingReport(base::Time timestamp) {
 
   phishing_report_times_.push_back(timestamp);
 
-  base::Value::List time_list;
+  base::ListValue time_list;
   for (const base::Time& report_time : phishing_report_times_) {
     time_list.Append(base::Value(report_time.InSecondsFSinceUnixEpoch()));
   }
@@ -594,6 +561,22 @@ const base::File& ClientSideDetectionService::GetImageEmbeddingModel() {
   // At launch, we will only deploy the Image Embedding Model through
   // OptimizationGuide
   return client_side_phishing_model_->GetImageEmbeddingModel();
+}
+
+int ClientSideDetectionService::GetClassificationInputWidth() {
+  return client_side_phishing_model_->GetClassificationInputWidth();
+}
+
+int ClientSideDetectionService::GetClassificationInputHeight() {
+  return client_side_phishing_model_->GetClassificationInputHeight();
+}
+
+int ClientSideDetectionService::GetImageEmbeddingInputWidth() {
+  return client_side_phishing_model_->GetImageEmbeddingInputWidth();
+}
+
+int ClientSideDetectionService::GetImageEmbeddingInputHeight() {
+  return client_side_phishing_model_->GetImageEmbeddingInputHeight();
 }
 
 bool ClientSideDetectionService::
@@ -657,29 +640,42 @@ void ClientSideDetectionService::SetPhishingModel(
     return;
   }
 
-  switch (GetModelType()) {
-    case CSDModelType::kNone:
-      return;
-    case CSDModelType::kFlatbuffer:
-      if (delegate_ && delegate_->GetPrefs() &&
-          IsEnhancedProtectionEnabled(*delegate_->GetPrefs())) {
-        // The check for image embedding model is important because the
-        // OptimizationGuide server can send a null image embedding model to
-        // signal there is a bad model in disk. If the image embedding model
-        // isn't available because of this, the scorer will be created without
-        // the image embedder model, temporarily halting the image embedding
-        // process on the renderer.
-        if (IsModelMetadataImageEmbeddingVersionMatching() &&
-            HasImageEmbeddingModel()) {
-          base::UmaHistogramBoolean(
-              "SBClientPhishing.ImageEmbeddingModelVersionMatch", true);
-          if (!new_renderer_process_host &&
-              trigger_model_version_ ==
-                  client_side_phishing_model_->GetTriggerModelVersion()) {
-            // If the trigger model version remains the same in the same
-            // renderer process host, we can just attach the complementary image
-            // embedding model to the current scorer.
+  bool deprecate_dom_model =
+      base::FeatureList::IsEnabled(kClientSideDetectionDeprecateDOMModel);
+
+  if (deprecate_dom_model || GetModelType() == CSDModelType::kFlatbuffer) {
+    if (delegate_ && delegate_->GetPrefs() &&
+        IsEnhancedProtectionEnabled(*delegate_->GetPrefs())) {
+      // The check for image embedding model is important because the
+      // OptimizationGuide server can send a null image embedding model to
+      // signal there is a bad model in disk. If the image embedding model
+      // isn't available because of this, the scorer will be created without
+      // the image embedder model, temporarily halting the image embedding
+      // process on the renderer.
+      if (IsModelMetadataImageEmbeddingVersionMatching() &&
+          HasImageEmbeddingModel()) {
+        base::UmaHistogramBoolean(
+            "SBClientPhishing.ImageEmbeddingModelVersionMatch", true);
+        if (!new_renderer_process_host &&
+            trigger_model_version_ ==
+                client_side_phishing_model_->GetTriggerModelVersion()) {
+          // If the trigger model version remains the same in the same
+          // renderer process host, we can just attach the complementary
+          // image embedding model to the current scorer.
+          if (deprecate_dom_model) {
+            model_setter->AttachImageEmbeddingModelAndDimensions(
+                GetImageEmbeddingInputWidth(), GetImageEmbeddingInputHeight(),
+                GetImageEmbeddingModel().Duplicate());
+          } else {
             model_setter->AttachImageEmbeddingModel(
+                GetImageEmbeddingModel().Duplicate());
+          }
+        } else {
+          if (deprecate_dom_model) {
+            model_setter->SetImageEmbeddingAndPhishingTfLiteModel(
+                GetClassificationInputWidth(), GetClassificationInputHeight(),
+                GetVisualTfLiteModel().Duplicate(),
+                GetImageEmbeddingInputWidth(), GetImageEmbeddingInputHeight(),
                 GetImageEmbeddingModel().Duplicate());
           } else {
             model_setter->SetImageEmbeddingAndPhishingFlatBufferModel(
@@ -687,25 +683,52 @@ void ClientSideDetectionService::SetPhishingModel(
                 GetVisualTfLiteModel().Duplicate(),
                 GetImageEmbeddingModel().Duplicate());
           }
+        }
+      } else {
+        base::UmaHistogramBoolean(
+            "SBClientPhishing.ImageEmbeddingModelVersionMatch", false);
+        if (deprecate_dom_model) {
+          model_setter->SetPhishingTfLiteModel(
+              GetClassificationInputWidth(), GetClassificationInputHeight(),
+              GetVisualTfLiteModel().Duplicate());
         } else {
-          base::UmaHistogramBoolean(
-              "SBClientPhishing.ImageEmbeddingModelVersionMatch", false);
           model_setter->SetPhishingFlatBufferModel(
               GetModelSharedMemoryRegion(), GetVisualTfLiteModel().Duplicate());
         }
+      }
+    } else {
+      if (deprecate_dom_model) {
+        model_setter->SetPhishingTfLiteModel(
+            GetClassificationInputWidth(), GetClassificationInputHeight(),
+            GetVisualTfLiteModel().Duplicate());
       } else {
         model_setter->SetPhishingFlatBufferModel(
             GetModelSharedMemoryRegion(), GetVisualTfLiteModel().Duplicate());
       }
-      sent_trigger_models_ = true;
-      return;
+    }
+    sent_trigger_models_ = true;
   }
 }
 
-const base::flat_map<std::string, TfLiteModelMetadata::Threshold>&
+const std::vector<TfLiteModelMetadata::Threshold>&
 ClientSideDetectionService::GetVisualTfLiteModelThresholds() {
   return client_side_phishing_model_->GetVisualTfLiteModelThresholds();
 }
+
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+const std::vector<TargetEmbedding>&
+ClientSideDetectionService::GetTargetImageEmbeddings() {
+  return client_side_phishing_model_->GetTargetImageEmbeddings();
+}
+
+void ClientSideDetectionService::SetTargetImageEmbeddingsForTesting(
+    std::vector<TargetEmbedding> target_embeddings) {
+  if (client_side_phishing_model_) {
+    client_side_phishing_model_->SetTargetImageEmbeddingsForTesting(  // IN-TEST
+        std::move(target_embeddings));
+  }
+}
+#endif
 
 void ClientSideDetectionService::ClassifyPhishingThroughThresholds(
     ClientPhishingRequest* verdict) {
@@ -716,11 +739,11 @@ void ClientSideDetectionService::ClassifyPhishingThroughThresholds(
     return;
   }
 
-  const base::flat_map<std::string, TfLiteModelMetadata::Threshold>&
-      label_to_thresholds_map = GetVisualTfLiteModelThresholds();
+  const std::vector<TfLiteModelMetadata::Threshold>& thresholds =
+      GetVisualTfLiteModelThresholds();
 
-  if (static_cast<int>(verdict->tflite_model_scores().size()) >
-      static_cast<int>(label_to_thresholds_map.size())) {
+  if (static_cast<int>(verdict->tflite_model_scores().size()) !=
+      static_cast<int>(thresholds.size())) {
     // Model is misconfigured, so bail out.
     base::UmaHistogramEnumeration(
         "SBClientPhishing.ClassifyThresholdsResult",
@@ -729,47 +752,80 @@ void ClientSideDetectionService::ClassifyPhishingThroughThresholds(
                "size is "
             << static_cast<int>(verdict->tflite_model_scores().size())
             << " and model thresholds size is "
-            << static_cast<int>(label_to_thresholds_map.size());
+            << static_cast<int>(thresholds.size());
     verdict->set_is_phishing(false);
     verdict->set_is_tflite_match(false);
     return;
   }
 
   for (int i = 0; i < verdict->tflite_model_scores().size(); i++) {
-    // Users can have older models that do not have the esb thresholds in their
-    // fields, so ESB subscribed users will use the standard thresholds instead
-    auto result = label_to_thresholds_map.find(
-        verdict->tflite_model_scores().at(i).label());
+    const TfLiteModelMetadata::Threshold& threshold = thresholds.at(i);
 
-    if (result == label_to_thresholds_map.end()) {
-      // Model is misconfigured, so bail out.
-      base::UmaHistogramEnumeration(
-          "SBClientPhishing.ClassifyThresholdsResult",
-          SBClientDetectionClassifyThresholdsResult::kModelLabelNotFound);
-      VLOG(0) << "Model is misconfigured. Unable to match label string to "
-                 "threshold map";
-      verdict->set_is_phishing(false);
-      verdict->set_is_tflite_match(false);
-      return;
+    ClientPhishingRequest::CategoryScore* category =
+        verdict->mutable_tflite_model_scores(i);
+
+    if (base::FeatureList::IsEnabled(kClientSideDetectionDeprecateDOMModel)) {
+      category->set_label(threshold.label());
     }
-
-    const TfLiteModelMetadata::Threshold& thresholds = result->second;
 
     if (delegate_ && delegate_->GetPrefs() &&
         IsEnhancedProtectionEnabled(*delegate_->GetPrefs())) {
-      if (verdict->tflite_model_scores().at(i).value() >=
-          thresholds.esb_threshold()) {
+      if (category->value() >= threshold.esb_threshold()) {
         verdict->set_is_phishing(true);
         verdict->set_is_tflite_match(true);
       }
     } else {
-      if (verdict->tflite_model_scores().at(i).value() >=
-          thresholds.threshold()) {
+      if (category->value() >= threshold.threshold()) {
         verdict->set_is_phishing(true);
         verdict->set_is_tflite_match(true);
       }
     }
   }
+
+  if (base::FeatureList::IsEnabled(kClientSideDetectionDeprecateDOMModel)) {
+    verdict->set_tflite_model_version(
+        client_side_phishing_model_->GetTriggerModelVersion());
+  }
+
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+  auto target_image_embeddings =
+      client_side_phishing_model_->GetTargetImageEmbeddings();
+  if (!target_image_embeddings.empty() && !verdict->is_phishing() &&
+      verdict->has_image_feature_embedding()) {
+    if (base::FeatureList::IsEnabled(kClientSideDetectionDeprecateDOMModel)) {
+      verdict->mutable_image_feature_embedding()->set_embedding_model_version(
+          client_side_phishing_model_->GetImageEmbeddingModelVersion());
+    }
+
+    // Create a FeatureVector from the ImageFeatureEmbedding.
+    tflite::task::vision::FeatureVector feature_vector;
+    for (float image_embedding_value :
+         verdict->image_feature_embedding().embedding_value()) {
+      feature_vector.add_value_float(image_embedding_value);
+    }
+    // Compare newly made FeatureVector to target image embeddings.
+    for (const TargetEmbedding& target_image_embedding :
+         target_image_embeddings) {
+      tflite::support::StatusOr<double> similarity =
+          tflite::task::vision::ImageEmbedder::CosineSimilarity(
+              target_image_embedding.embedding, feature_vector);
+      if (similarity.ok() &&
+          similarity.value() >= target_image_embedding.threshold) {
+        verdict->set_is_phishing(true);
+        ClientPhishingRequest::EmbeddingMatchMetadata embedding_match_metadata;
+        const auto& value_floats =
+            target_image_embedding.embedding.value_float();
+        embedding_match_metadata.set_id(
+            ClientSidePhishingModel::GetHashFromEmbedding(
+                std::vector<float>(value_floats.begin(), value_floats.end())));
+        embedding_match_metadata.set_score(similarity.value());
+        *verdict->mutable_target_image_embedding_score() =
+            embedding_match_metadata;
+        break;
+      }
+    }
+  }
+#endif
 
   base::UmaHistogramEnumeration(
       "SBClientPhishing.ClassifyThresholdsResult",
@@ -794,6 +850,11 @@ int ClientSideDetectionService::GetTriggerModelVersion() {
   return trigger_model_version_;
 }
 
+int ClientSideDetectionService::GetImageEmbeddingModelVersion() {
+  return client_side_phishing_model_ &&
+         client_side_phishing_model_->GetImageEmbeddingModelVersion();
+}
+
 bool ClientSideDetectionService::HasImageEmbeddingModel() {
   return client_side_phishing_model_ &&
          client_side_phishing_model_->HasImageEmbeddingModel();
@@ -811,123 +872,12 @@ ClientSideDetectionService::RegisterCallbackForModelUpdates(
   return client_side_phishing_model_->RegisterCallback(callback);
 }
 
-void ClientSideDetectionService::ResetOnDeviceSession() {
-  // Because of the use of DeleteSoon below, we can't guarantee that session_
-  // is still available when the callback is invoked.
-  if (session_) {
-    // Reset session immediately so that future inference is not affected by the
-    // old context.
-    // TODO(crbug.com/380928557): Call session_.reset() directly once
-    // crbug.com/384774788 is fixed.
-    content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE,
-                                                   std::move(session_));
-  }
-}
-
-void ClientSideDetectionService::InquireOnDeviceModel(
-    ClientPhishingRequest* verdict,
-    std::string rendered_texts,
-    base::OnceCallback<
-        void(std::optional<optimization_guide::proto::ScamDetectionResponse>)>
-        callback) {
-  base::UmaHistogramBoolean(
-      "SBClientPhishing.IsOnDeviceModelAvailableAtInquiryTime",
-      IsOnDeviceModelAvailable());
-
-  if (!IsOnDeviceModelAvailable()) {
-    // When the model is not available at the time of inquiry, we want to log
-    // the current status of the model fetch.
-    delegate_->LogOnDeviceModelEligibilityReason();
-    std::move(callback).Run(std::nullopt);
-    return;
-  }
-
-  // Close off the previous session if session's model execution from a previous
-  // call into InquireOnDeviceModel is still happening.
-  if (session_) {
-    session_.reset();
-  }
-
-  base::TimeTicks session_creation_start_time = base::TimeTicks::Now();
-
-  session_ = delegate_->GetModelExecutorSession();
-
-  if (!session_) {
-    LogOnDeviceModelSessionCreationSuccess(false);
-    std::move(callback).Run(std::nullopt);
-    return;
-  }
-
-  base::UmaHistogramMediumTimes(
-      "SBClientPhishing.OnDeviceModelSessionCreationTime",
-      base::TimeTicks::Now() - session_creation_start_time);
-  LogOnDeviceModelSessionCreationSuccess(true);
-
-  ScamDetectionRequest request;
-  request.set_rendered_text(rendered_texts);
-
-  inquire_on_device_model_callback_ = std::move(callback);
-  session_execution_start_time_ = base::TimeTicks::Now();
-  session_->ExecuteModel(
-      *std::make_unique<ScamDetectionRequest>(request),
-      base::BindRepeating(&ClientSideDetectionService::ModelExecutionCallback,
-                          weak_factory_.GetWeakPtr(), verdict));
-}
-
-void ClientSideDetectionService::ModelExecutionCallback(
-    ClientPhishingRequest* verdict,
-    optimization_guide::OptimizationGuideModelStreamingExecutionResult result) {
-  if (!result.response.has_value()) {
-    LogOnDeviceModelExecutionSuccessAndTime(/*success=*/false,
-                                            session_execution_start_time_);
-    if (inquire_on_device_model_callback_) {
-      std::move(inquire_on_device_model_callback_).Run(std::nullopt);
-    }
-    return;
-  }
-
-  // This is a non-error response, but it's not completed, yet so we wait till
-  // it's complete. We will not respond to the callback yet because of this.
-  if (!result.response->is_complete) {
-    return;
-  }
-
-  LogOnDeviceModelExecutionSuccessAndTime(/*success=*/true,
-                                          session_execution_start_time_);
-
-  auto scam_detection_response = optimization_guide::ParsedAnyMetadata<
-      optimization_guide::proto::ScamDetectionResponse>(
-      result.response->response);
-
-  if (!scam_detection_response) {
-    LogOnDeviceModelExecutionParse(false);
-    if (inquire_on_device_model_callback_) {
-      std::move(inquire_on_device_model_callback_).Run(std::nullopt);
-    }
-    return;
-  }
-
-  LogOnDeviceModelExecutionParse(true);
-
-  ResetOnDeviceSession();
-
-  if (inquire_on_device_model_callback_) {
-    std::move(inquire_on_device_model_callback_).Run(scam_detection_response);
-  }
-}
-
 // IN-TEST
 void ClientSideDetectionService::SetModelAndVisualTfLiteForTesting(
     const base::FilePath& model,
     const base::FilePath& visual_tf_lite) {
   client_side_phishing_model_->SetModelAndVisualTfLiteForTesting(  // IN-TEST
       model, visual_tf_lite);
-}
-
-// IN-TEST
-void ClientSideDetectionService::SetOnDeviceAvailabilityForTesting(
-    bool available) {
-  on_device_model_available_ = available;
 }
 
 }  // namespace safe_browsing

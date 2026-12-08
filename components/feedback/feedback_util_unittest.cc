@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "components/feedback/feedback_util.h"
 
@@ -126,7 +122,7 @@ TEST_F(FeedbackUtilTest, LogsToStringShouldSkipFeedbackUserCtlConsentKey) {
 }
 
 TEST_F(FeedbackUtilTest, RemoveUrlsFromAutofillData) {
-  base::Value::Dict autofill_data = base::test::ParseJsonDict(
+  base::DictValue autofill_data = base::test::ParseJsonDict(
       R"({
         "formStructures": [
           {
@@ -140,10 +136,9 @@ TEST_F(FeedbackUtilTest, RemoveUrlsFromAutofillData) {
             "mainFrameUrl": "https://www.another-example.com"
           }
         ]})");
-  std::string autofill_data_str;
-  base::JSONWriter::Write(autofill_data, &autofill_data_str);
+  std::string autofill_data_str = base::WriteJson(autofill_data).value_or("");
 
-  base::Value::List* form_structures = autofill_data.FindList("formStructures");
+  base::ListValue* form_structures = autofill_data.FindList("formStructures");
   ASSERT_TRUE(form_structures);
   for (base::Value& item : *form_structures) {
     auto& dict = item.GetDict();
@@ -151,8 +146,8 @@ TEST_F(FeedbackUtilTest, RemoveUrlsFromAutofillData) {
     dict.Remove("mainFrameUrl");
   }
 
-  std::string expected_autofill_data_str;
-  base::JSONWriter::Write(autofill_data, &expected_autofill_data_str);
+  std::string expected_autofill_data_str =
+      base::WriteJson(autofill_data).value_or("");
 
   feedback_util::RemoveUrlsFromAutofillData(autofill_data_str);
   EXPECT_EQ(autofill_data_str, expected_autofill_data_str);

@@ -9,8 +9,10 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <optional>
 #include <ostream>
 #include <string_view>
+#include <utility>
 
 #include "base/check_op.h"
 #include "base/i18n/rtl.h"
@@ -36,7 +38,6 @@
 #include "components/autofill/core/common/autofill_clock.h"
 #include "components/autofill/core/common/autofill_constants.h"
 #include "components/autofill/core/common/autofill_features.h"
-#include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/autofill/core/common/autofill_regexes.h"
 #include "components/autofill/core/common/credit_card_network_identifiers.h"
 #include "components/autofill/core/common/credit_card_number_validation.h"
@@ -51,16 +52,19 @@ namespace {
 
 constexpr char16_t kCreditCardObfuscationSymbol = '*';
 
-constexpr char16_t kWhiteSpaceSeparator = ' ';
-
 constexpr int kMaxNicknameLength = 25;
-
-constexpr auto k15DigitAmexNumberSegmentations = std::to_array({4, 6, 5});
-constexpr auto k16DigitNumberSegmentations = std::to_array({4, 4, 4, 4});
 
 // Suffix for GUID of a virtual card to differentiate it from it's corresponding
 // masked server card.
 constexpr char kVirtualCardIdentifierSuffix[] = "_vcn";
+
+bool ShouldUseNewFopDisplay() {
+#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
+  return false;
+#else
+  return true;
+#endif
+}
 
 std::u16string NetworkForFill(const std::string& network) {
   if (network == kAmericanExpressCard) {
@@ -103,10 +107,10 @@ std::u16string NetworkForFill(const std::string& network) {
   return std::u16string();
 }
 
-// Returns the last four digits of the credit card |number| (fewer if there are
-// not enough characters in |number|).
-std::u16string GetLastFourDigits(const std::u16string& number) {
-  static const size_t kNumLastDigits = 4;
+// Returns the last four digits of the credit card `number` (fewer if there are
+// not enough characters in `number`).
+std::u16string GetLastFourDigits(std::u16string_view number) {
+  static constexpr size_t kNumLastDigits = 4;
 
   std::u16string stripped = StripCardNumberSeparators(number);
   if (stripped.size() <= kNumLastDigits) {
@@ -114,25 +118,6 @@ std::u16string GetLastFourDigits(const std::u16string& number) {
   }
 
   return stripped.substr(stripped.size() - kNumLastDigits, kNumLastDigits);
-}
-
-// Returns a new string based on the input `number` by adding a white space
-// between `segments`. The provided `segments` denotes the length of each
-// segment, and we don't need to add whitespace to the last segmentation. For
-// example, if you would like to format 15-digit card number into "XXXX XXXXXX
-// XXXXX", you need to provide [4, 6, 5] as the `segments`.
-std::u16string AddWhiteSpaceSeparatorForNumber(const std::u16string& number,
-                                               base::span<const int> segments) {
-  std::u16string formatted;
-  int pos = 0;
-  // We don't need to add white space to the last segmentation.
-  for (size_t i = 0; i < segments.size() - 1; i++) {
-    formatted += number.substr(pos, segments[i]) + kWhiteSpaceSeparator;
-    pos += segments[i];
-  }
-  // Add the remaining digits.
-  formatted += number.substr(pos);
-  return formatted;
 }
 
 Suggestion::Icon ConvertCardNetworkIntoIcon(std::string_view network) {
@@ -163,8 +148,7 @@ Suggestion::Icon ConvertCardNetworkIntoIcon(std::string_view network) {
   if (network == kUnionPay) {
     return Suggestion::Icon::kCardUnionPay;
   }
-  if (network == kVerveCard &&
-      base::FeatureList::IsEnabled(features::kAutofillEnableVerveCardSupport)) {
+  if (network == kVerveCard) {
     return Suggestion::Icon::kCardVerve;
   }
   if (network == kVisaCard) {
@@ -212,6 +196,37 @@ std::u16string CreditCard::GetObfuscatedStringForCardDigits(
   obfuscated_string.append(digits);
   base::i18n::WrapStringWithLTRFormatting(&obfuscated_string);
   return obfuscated_string;
+}
+
+// static
+std::string_view CreditCard::GetBenefitSourceStringFromEnum(
+    BenefitSource benefit_source_enum) {
+  switch (benefit_source_enum) {
+    case BenefitSource::kSourceUnknown:
+      return "";
+    case BenefitSource::kSourceAmex:
+      return kAmexCardBenefitSource;
+    case BenefitSource::kSourceBmo:
+      return kBmoCardBenefitSource;
+    case BenefitSource::kSourceCurinos:
+      return kCurinosCardBenefitSource;
+  }
+  NOTREACHED();
+}
+
+// static
+CreditCard::BenefitSource CreditCard::GetEnumFromBenefitSourceString(
+    std::string_view benefit_source_string) {
+  if (benefit_source_string == kAmexCardBenefitSource) {
+    return BenefitSource::kSourceAmex;
+  }
+  if (benefit_source_string == kBmoCardBenefitSource) {
+    return BenefitSource::kSourceBmo;
+  }
+  if (benefit_source_string == kCurinosCardBenefitSource) {
+    return BenefitSource::kSourceCurinos;
+  }
+  return BenefitSource::kSourceUnknown;
 }
 
 CreditCard::CreditCard(const std::string& guid, const std::string& origin)
@@ -271,36 +286,51 @@ std::u16string CreditCard::NetworkForDisplay(const std::string& network) {
 int CreditCard::IconResourceId(Suggestion::Icon icon) {
   switch (icon) {
     case Suggestion::Icon::kCardAmericanExpress:
-      return IDR_AUTOFILL_METADATA_CC_AMEX;
+      return base::FeatureList::IsEnabled(
+                 features::kAutofillEnableNewAmexNetworkArt)
+                 ? IDR_AUTOFILL_METADATA_CC_AMEX_NEW
+             : ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_AMEX
+                                        : IDR_AUTOFILL_METADATA_CC_AMEX_OLD;
     case Suggestion::Icon::kCardDiners:
-      return IDR_AUTOFILL_METADATA_CC_DINERS;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_DINERS
+                                      : IDR_AUTOFILL_METADATA_CC_DINERS_OLD;
     case Suggestion::Icon::kCardDiscover:
-      return IDR_AUTOFILL_METADATA_CC_DISCOVER;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_DISCOVER
+                                      : IDR_AUTOFILL_METADATA_CC_DISCOVER_OLD;
     case Suggestion::Icon::kCardElo:
-      return IDR_AUTOFILL_METADATA_CC_ELO;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_ELO
+                                      : IDR_AUTOFILL_METADATA_CC_ELO_OLD;
     case Suggestion::Icon::kCardJCB:
-      return IDR_AUTOFILL_METADATA_CC_JCB;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_JCB
+                                      : IDR_AUTOFILL_METADATA_CC_JCB_OLD;
     case Suggestion::Icon::kCardMasterCard:
-      return IDR_AUTOFILL_METADATA_CC_MASTERCARD;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_MASTERCARD
+                                      : IDR_AUTOFILL_METADATA_CC_MASTERCARD_OLD;
     case Suggestion::Icon::kCardMir:
-      return IDR_AUTOFILL_METADATA_CC_MIR;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_MIR
+                                      : IDR_AUTOFILL_METADATA_CC_MIR_OLD;
     case Suggestion::Icon::kCardTroy:
-      return IDR_AUTOFILL_METADATA_CC_TROY;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_TROY
+                                      : IDR_AUTOFILL_METADATA_CC_TROY_OLD;
     case Suggestion::Icon::kCardUnionPay:
-      return IDR_AUTOFILL_METADATA_CC_UNIONPAY;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_UNIONPAY
+                                      : IDR_AUTOFILL_METADATA_CC_UNIONPAY_OLD;
     case Suggestion::Icon::kCardVerve:
-      return IDR_AUTOFILL_METADATA_CC_VERVE;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_VERVE
+                                      : IDR_AUTOFILL_METADATA_CC_VERVE_OLD;
     case Suggestion::Icon::kCardVisa:
-      return IDR_AUTOFILL_METADATA_CC_VISA;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_VISA
+                                      : IDR_AUTOFILL_METADATA_CC_VISA_OLD;
     case Suggestion::Icon::kCardGeneric:
-      return IDR_AUTOFILL_METADATA_CC_GENERIC;
+      return ShouldUseNewFopDisplay() ? IDR_AUTOFILL_METADATA_CC_GENERIC
+                                      : IDR_AUTOFILL_METADATA_CC_GENERIC_OLD;
     case Suggestion::Icon::kAccount:
     case Suggestion::Icon::kClear:
     case Suggestion::Icon::kCode:
-    case Suggestion::Icon::kCreate:
     case Suggestion::Icon::kDelete:
     case Suggestion::Icon::kDevice:
     case Suggestion::Icon::kVehicle:
+    case Suggestion::Icon::kWork:
     case Suggestion::Icon::kEdit:
     case Suggestion::Icon::kEmail:
     case Suggestion::Icon::kError:
@@ -309,9 +339,7 @@ int CreditCard::IconResourceId(Suggestion::Icon icon) {
     case Suggestion::Icon::kGoogleMonochrome:
     case Suggestion::Icon::kGooglePasswordManager:
     case Suggestion::Icon::kGooglePay:
-    case Suggestion::Icon::kGooglePayDark:
-    case Suggestion::Icon::kHttpsInvalid:
-    case Suggestion::Icon::kHttpWarning:
+    case Suggestion::Icon::kHome:
     case Suggestion::Icon::kIdCard:
     case Suggestion::Icon::kIban:
     case Suggestion::Icon::kKey:
@@ -321,13 +349,27 @@ int CreditCard::IconResourceId(Suggestion::Icon icon) {
     case Suggestion::Icon::kNoIcon:
     case Suggestion::Icon::kOfferTag:
     case Suggestion::Icon::kPenSpark:
+    case Suggestion::Icon::kPersonCheck:
     case Suggestion::Icon::kPlusAddress:
+    case Suggestion::Icon::kQuestionMark:
+    case Suggestion::Icon::kRecoveryPassword:
     case Suggestion::Icon::kSaveAndFill:
     case Suggestion::Icon::kScanCreditCard:
     case Suggestion::Icon::kSettings:
-    case Suggestion::Icon::kSettingsAndroid:
     case Suggestion::Icon::kUndo:
-    case Suggestion::Icon::kBnpl:
+    case Suggestion::Icon::kBnplGeneric:
+    case Suggestion::Icon::kBnplAffirmUnlinked:
+    case Suggestion::Icon::kBnplAffirmLinked:
+    case Suggestion::Icon::kBnplAfterpayLinked:
+    case Suggestion::Icon::kBnplAfterpayUnlinked:
+    case Suggestion::Icon::kBnplZipUnlinked:
+    case Suggestion::Icon::kBnplZipLinked:
+    case Suggestion::Icon::kBnplKlarnaUnlinked:
+    case Suggestion::Icon::kBnplKlarnaLinked:
+    case Suggestion::Icon::kGoogleWallet:
+    case Suggestion::Icon::kGoogleWalletMonochrome:
+    case Suggestion::Icon::kAndroidMessages:
+    case Suggestion::Icon::kFlight:
       NOTREACHED();
   }
   NOTREACHED();
@@ -367,7 +409,7 @@ std::u16string CreditCard::GetMidlineEllipsisDots(size_t num_dots) {
   std::u16string dots;
   dots.reserve(sizeof(kMidlineEllipsisDot) * num_dots);
 
-  for (size_t i = 0; i < num_dots; i++) {
+  for (size_t i = 0; i < num_dots; ++i) {
     dots.append(kMidlineEllipsisDot);
   }
   return dots;
@@ -395,42 +437,14 @@ PaymentsMetadata CreditCard::GetMetadata() const {
   return metadata;
 }
 
-double CreditCard::GetRankingScore(base::Time current_time,
-                                   bool use_frecency) const {
-  if (use_frecency || !base::FeatureList::IsEnabled(
-                          features::kAutofillEnableRankingFormulaCreditCards)) {
-    // Default to legacy frecency scoring.
-    return usage_history_information_.GetRankingScore(current_time);
-  }
-
-  // Calculate score with new ranking algorithm. The new algorithm is only used
-  // when `use_frecency` is false and the new ranking experiment is enabled.
-  const int virtual_card_boost =
-      virtual_card_enrollment_state_ != VirtualCardEnrollmentState::kEnrolled
-          ? 0
-          : features::kAutofillRankingFormulaVirtualCardBoost.Get() *
-                exp(-usage_history_information_.GetDaysSinceLastUse(
-                        current_time) /
-                    features::kAutofillRankingFormulaVirtualCardBoostHalfLife
-                        .Get());
-
-  // Exponentially decay the use count by the days since the data model was
-  // last used. Add a virtual card boost if the model is a virtual card.
-  return (log10(usage_history_information_.use_count() + 1) *
-          exp(-usage_history_information_.GetDaysSinceLastUse(current_time) /
-              features::kAutofillRankingFormulaCreditCardsUsageHalfLife
-                  .Get())) +
-         virtual_card_boost;
+double CreditCard::GetRankingScore(base::Time current_time) const {
+  return usage_history_information_.GetRankingScore(current_time);
 }
 
 bool CreditCard::HasGreaterRankingThan(const CreditCard& other,
-                                       base::Time comparison_time,
-                                       bool use_frecency) const {
-  const double score = GetRankingScore(comparison_time, use_frecency);
-  const double other_score =
-      other.GetRankingScore(comparison_time, use_frecency);
-  return usage_history_information_.CompareRankingScores(
-      score, other_score, other.usage_history_information_.use_date());
+                                       base::Time comparison_time) const {
+  return usage_history_information_.HasGreaterRankingThan(
+      other.usage_history_information_, comparison_time);
 }
 
 bool CreditCard::SetMetadata(const PaymentsMetadata& metadata) {
@@ -512,7 +526,7 @@ std::u16string CreditCard::GetRawInfo(FieldType type) const {
 }
 
 void CreditCard::SetRawInfoWithVerificationStatus(FieldType type,
-                                                  const std::u16string& value,
+                                                  std::u16string_view value,
                                                   VerificationStatus status) {
   DCHECK(FieldTypeGroupSet(
              {FieldTypeGroup::kCreditCard, FieldTypeGroup::kStandaloneCvcField})
@@ -539,7 +553,7 @@ void CreditCard::SetRawInfoWithVerificationStatus(FieldType type,
       break;
 
     case CREDIT_CARD_EXP_MONTH:
-      SetExpirationMonthFromString(value, std::string());
+      SetExpirationMonthFromString(value, {});
       break;
 
     case CREDIT_CARD_EXP_2_DIGIT_YEAR:
@@ -565,7 +579,7 @@ void CreditCard::SetRawInfoWithVerificationStatus(FieldType type,
     case CREDIT_CARD_NUMBER: {
       // Don't change the real value if the input is an obfuscated string.
       if (value.size() > 0 && value[0] != kCreditCardObfuscationSymbol) {
-        SetNumber(value);
+        SetNumber(std::u16string(value));
       }
       break;
     }
@@ -580,8 +594,8 @@ void CreditCard::SetRawInfoWithVerificationStatus(FieldType type,
   }
 }
 
-void CreditCard::GetMatchingTypes(const std::u16string& text,
-                                  const std::string& app_locale,
+void CreditCard::GetMatchingTypes(std::u16string_view text,
+                                  std::string_view app_locale,
                                   FieldTypeSet* matching_types) const {
   FormGroup::GetMatchingTypes(text, app_locale, matching_types);
 
@@ -597,10 +611,11 @@ void CreditCard::GetMatchingTypes(const std::u16string& text,
     }
   }
 
-  int month = 0;
-  if (data_util::ParseExpirationMonth(text, app_locale, &month) &&
-      month == expiration_month_) {
-    matching_types->insert(CREDIT_CARD_EXP_MONTH);
+  if (std::optional<int> parsed_month =
+          data_util::ParseMonthFromString(text, app_locale)) {
+    if (*parsed_month == expiration_month_) {
+      matching_types->insert(CREDIT_CARD_EXP_MONTH);
+    }
   }
 }
 
@@ -625,11 +640,17 @@ void CreditCard::SetInfoForMonthInputType(const std::u16string& value) {
 }
 
 void CreditCard::SetExpirationMonth(int expiration_month) {
-  data_util::SetExpirationMonth(expiration_month, &expiration_month_);
+  if (std::optional<int> parsed_month =
+          data_util::GetExpirationMonth(expiration_month)) {
+    expiration_month_ = *parsed_month;
+  }
 }
 
 void CreditCard::SetExpirationYear(int expiration_year) {
-  data_util::SetExpirationYear(expiration_year, &expiration_year_);
+  if (std::optional<int> parsed_year =
+          data_util::GetExpirationYear(expiration_year)) {
+    expiration_year_ = *parsed_year;
+  }
 }
 
 void CreditCard::SetNickname(const std::u16string& nickname) {
@@ -769,6 +790,11 @@ int CreditCard::Compare(const CreditCard& credit_card) const {
     return comparison;
   }
 
+  comparison = benefit_source_.compare(credit_card.benefit_source_);
+  if (comparison != 0) {
+    return comparison;
+  }
+
   // Do not distinguish masked server cards from full server cards as this is
   // not needed and not desired - we want to identify masked server card from
   // sync with the (potential) full server card stored locally.
@@ -787,6 +813,15 @@ int CreditCard::Compare(const CreditCard& credit_card) const {
   }
   if (static_cast<int>(card_info_retrieval_enrollment_state_) >
       static_cast<int>(credit_card.card_info_retrieval_enrollment_state_)) {
+    return 1;
+  }
+
+  if (static_cast<int>(card_creation_source_) <
+      static_cast<int>(credit_card.card_creation_source_)) {
+    return -1;
+  }
+  if (static_cast<int>(card_creation_source_) >
+      static_cast<int>(credit_card.card_creation_source_)) {
     return 1;
   }
   return 0;
@@ -899,19 +934,28 @@ bool CreditCard::HasValidExpirationDate() const {
                                          AutofillClock::Now());
 }
 
-bool CreditCard::SetExpirationMonthFromString(const std::u16string& text,
-                                              const std::string& app_locale) {
-  return data_util::ParseExpirationMonth(text, app_locale, &expiration_month_);
+bool CreditCard::SetExpirationMonthFromString(std::u16string_view text,
+                                              std::string_view app_locale) {
+  if (std::optional<int> parsed_month =
+          data_util::ParseMonthFromString(text, app_locale)) {
+    expiration_month_ = *parsed_month;
+    return true;
+  }
+  return false;
 }
 
-bool CreditCard::SetExpirationYearFromString(const std::u16string& text) {
-  return data_util::ParseExpirationYear(text, &expiration_year_);
+bool CreditCard::SetExpirationYearFromString(std::u16string_view text) {
+  if (std::optional<int> parsed_year = data_util::ParseYearFromString(text)) {
+    expiration_year_ = *parsed_year;
+    return true;
+  }
+  return false;
 }
 
-void CreditCard::SetExpirationDateFromString(const std::u16string& text) {
+void CreditCard::SetExpirationDateFromString(std::u16string_view text) {
   static constexpr char16_t kDateRegex[] =
       uR"(^\s*[0-9]{1,2}\s*[-/|]?\s*[0-9]{2,4}\s*$)";
-  // Check that |text| fits the supported patterns: mmyy, mmyyyy, m-yy,
+  // Check that `text` fits the supported patterns: mmyy, mmyyyy, m-yy,
   // mm-yy, m-yyyy and mm-yyyy. Note that myy and myyyy matched by this pattern
   // but are not supported (ambiguous). Separators: -, / and |.
   if (!MatchesRegex<kDateRegex>(text)) {
@@ -967,6 +1011,15 @@ std::pair<std::u16string, std::u16string> CreditCard::LabelPieces() const {
     return std::make_pair(name_on_card_, std::u16string());
   }
 
+  if (ShouldUseNewFopDisplay()) {
+    if (CardIdentifierForAutofillDisplay().has_value()) {
+      return std::make_pair(CardIdentifierForAutofillDisplay().value(),
+                            NetworkAndLastFourDigits(/*obfuscation_length=*/2));
+    }
+    return std::make_pair(NetworkAndLastFourDigits(/*obfuscation_length=*/2),
+                          std::u16string());
+  }
+
   return std::make_pair(CardNameAndLastFourDigits(), name_on_card_);
 }
 
@@ -984,17 +1037,7 @@ std::u16string CreditCard::LastFourDigits() const {
 }
 
 std::u16string CreditCard::FullDigitsForDisplay() const {
-  std::u16string stripped = StripCardNumberSeparators(number_);
-  if (stripped.size() == 16) {
-    return AddWhiteSpaceSeparatorForNumber(stripped,
-                                           k16DigitNumberSegmentations);
-  }
-  if (stripped.size() == 15 && network_ == kAmericanExpressCard) {
-    return AddWhiteSpaceSeparatorForNumber(stripped,
-                                           k15DigitAmexNumberSegmentations);
-  }
-
-  return number_;
+  return GetFormattedCardNumberForDisplay(number_);
 }
 
 std::u16string CreditCard::NetworkForDisplay() const {
@@ -1046,8 +1089,7 @@ std::u16string CreditCard::CardNameForAutofillDisplay(
   if (HasNonEmptyValidNickname() || !customized_nickname.empty()) {
     return customized_nickname.empty() ? nickname_ : customized_nickname;
   }
-  if (base::FeatureList::IsEnabled(features::kAutofillEnableCardProductName) &&
-      !product_description_.empty()) {
+  if (!product_description_.empty()) {
     return product_description_;
   }
   return NetworkForDisplay();
@@ -1073,6 +1115,20 @@ std::u16string CreditCard::CardIdentifierStringAndDescriptiveExpiration(
       IDS_AUTOFILL_CREDIT_CARD_TWO_LINE_LABEL_FROM_NAME,
       CardNameAndLastFourDigits(customized_nickname),
       GetInfo(CREDIT_CARD_EXP_DATE_2_DIGIT_YEAR, app_locale));
+}
+
+std::optional<std::u16string> CreditCard::CardIdentifierForAutofillDisplay(
+    const std::u16string& customized_nickname) const {
+  if (!customized_nickname.empty()) {
+    return customized_nickname;
+  }
+  if (HasNonEmptyValidNickname()) {
+    return nickname_;
+  }
+  if (!product_description_.empty()) {
+    return product_description_;
+  }
+  return std::nullopt;
 }
 
 std::u16string CreditCard::DescriptiveExpiration(
@@ -1154,8 +1210,8 @@ FieldTypeSet CreditCard::GetSupportedTypes() const {
 }
 
 std::u16string CreditCard::GetInfo(const AutofillType& autofill_type,
-                                   const std::string& app_locale) const {
-  FieldType type = autofill_type.GetStorableType();
+                                   std::string_view app_locale) const {
+  const FieldType type = autofill_type.GetCreditCardType();
   if (type == CREDIT_CARD_NUMBER) {
     // Web pages should never actually be filled by a masked server card,
     // but this function is used at the preview stage.
@@ -1168,10 +1224,10 @@ std::u16string CreditCard::GetInfo(const AutofillType& autofill_type,
 }
 
 bool CreditCard::SetInfoWithVerificationStatus(const AutofillType& type,
-                                               const std::u16string& value,
-                                               const std::string& app_locale,
+                                               std::u16string_view value,
+                                               std::string_view app_locale,
                                                VerificationStatus status) {
-  FieldType storable_type = type.GetStorableType();
+  const FieldType storable_type = type.GetCreditCardType();
   if (storable_type == CREDIT_CARD_EXP_MONTH) {
     return SetExpirationMonthFromString(value, app_locale);
   }
@@ -1208,8 +1264,8 @@ std::u16string CreditCard::NicknameAndLastFourDigits(
              : base::StrCat({nickname, u"  ", obfuscated_last_four});
 }
 
-void CreditCard::SetNumber(const std::u16string& number) {
-  number_ = number;
+void CreditCard::SetNumber(std::u16string number) {
+  number_ = std::move(number);
 
   // Set the type based on the card number, but only for full numbers, not
   // when we have masked cards from the server (last 4 digits).
@@ -1264,7 +1320,7 @@ std::ostream& operator<<(std::ostream& os, const CreditCard& credit_card) {
             << base::UTF16ToUTF8(
                    credit_card.GetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR))
             << " " << credit_card.bank_name() << " "
-            << base::to_underlying(credit_card.record_type()) << " "
+            << std::to_underlying(credit_card.record_type()) << " "
             << credit_card.usage_history().use_count() << " "
             << credit_card.usage_history().use_date() << " "
             << credit_card.billing_address_id() << " " << credit_card.nickname()
@@ -1274,13 +1330,14 @@ std::ostream& operator<<(std::ostream& os, const CreditCard& credit_card) {
                    credit_card.card_issuer())
             << " " << credit_card.issuer_id() << " "
             << credit_card.instrument_id() << " "
-            << base::to_underlying(credit_card.virtual_card_enrollment_state())
+            << std::to_underlying(credit_card.virtual_card_enrollment_state())
             << " " << credit_card.card_art_url().spec() << " "
             << base::UTF16ToUTF8(credit_card.product_description()) << " "
             << credit_card.product_terms_url().spec() << " "
-            << credit_card.cvc() << " "
-            << base::to_underlying(
-                   credit_card.card_info_retrieval_enrollment_state());
+            << credit_card.benefit_source() << " " << credit_card.cvc() << " "
+            << std::to_underlying(
+                   credit_card.card_info_retrieval_enrollment_state())
+            << " " << std::to_underlying(credit_card.card_creation_source());
 }
 
 void CreditCard::SetNameOnCardFromSeparateParts() {

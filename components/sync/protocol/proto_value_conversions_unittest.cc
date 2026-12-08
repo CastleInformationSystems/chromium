@@ -26,6 +26,7 @@
 #include "components/sync/protocol/entity_specifics.pb.h"
 #include "components/sync/protocol/extension_setting_specifics.pb.h"
 #include "components/sync/protocol/extension_specifics.pb.h"
+#include "components/sync/protocol/gemini_thread_specifics.pb.h"
 #include "components/sync/protocol/managed_user_setting_specifics.pb.h"
 #include "components/sync/protocol/nigori_specifics.pb.h"
 #include "components/sync/protocol/os_preference_specifics.pb.h"
@@ -47,7 +48,9 @@
 namespace syncer {
 namespace {
 
-using testing::Not;
+using ::testing::Eq;
+using ::testing::Not;
+using ::testing::Pointee;
 
 // Keep this file in sync with the .proto files in this directory.
 
@@ -68,11 +71,12 @@ using testing::Not;
 
 DEFINE_SPECIFICS_TO_VALUE_TEST(encrypted)
 
-static_assert(54 == syncer::GetNumDataTypes(),
+static_assert(63 == syncer::GetNumDataTypes(),
               "When adding a new field, add a DEFINE_SPECIFICS_TO_VALUE_TEST "
               "for your field below, and optionally a test for the specific "
               "conversions.");
 
+DEFINE_SPECIFICS_TO_VALUE_TEST(account_setting)
 DEFINE_SPECIFICS_TO_VALUE_TEST(app)
 DEFINE_SPECIFICS_TO_VALUE_TEST(app_list)
 DEFINE_SPECIFICS_TO_VALUE_TEST(app_setting)
@@ -102,7 +106,6 @@ DEFINE_SPECIFICS_TO_VALUE_TEST(outgoing_password_sharing_invitation)
 DEFINE_SPECIFICS_TO_VALUE_TEST(password)
 DEFINE_SPECIFICS_TO_VALUE_TEST(plus_address)
 DEFINE_SPECIFICS_TO_VALUE_TEST(plus_address_setting)
-DEFINE_SPECIFICS_TO_VALUE_TEST(power_bookmark)
 DEFINE_SPECIFICS_TO_VALUE_TEST(preference)
 DEFINE_SPECIFICS_TO_VALUE_TEST(printer)
 DEFINE_SPECIFICS_TO_VALUE_TEST(printers_authorization_server)
@@ -117,6 +120,7 @@ DEFINE_SPECIFICS_TO_VALUE_TEST(session)
 DEFINE_SPECIFICS_TO_VALUE_TEST(shared_tab_group_data)
 DEFINE_SPECIFICS_TO_VALUE_TEST(sharing_message)
 DEFINE_SPECIFICS_TO_VALUE_TEST(theme)
+DEFINE_SPECIFICS_TO_VALUE_TEST(theme_ios)
 DEFINE_SPECIFICS_TO_VALUE_TEST(typed_url)
 DEFINE_SPECIFICS_TO_VALUE_TEST(user_consent)
 DEFINE_SPECIFICS_TO_VALUE_TEST(user_event)
@@ -126,7 +130,15 @@ DEFINE_SPECIFICS_TO_VALUE_TEST(web_app)
 DEFINE_SPECIFICS_TO_VALUE_TEST(webauthn_credential)
 DEFINE_SPECIFICS_TO_VALUE_TEST(wifi_configuration)
 DEFINE_SPECIFICS_TO_VALUE_TEST(workspace_desk)
-DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_loyalty_card)
+DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_valuable)
+DEFINE_SPECIFICS_TO_VALUE_TEST(autofill_valuable_metadata)
+DEFINE_SPECIFICS_TO_VALUE_TEST(shared_tab_group_account_data)
+DEFINE_SPECIFICS_TO_VALUE_TEST(shared_comment)
+DEFINE_SPECIFICS_TO_VALUE_TEST(ai_thread)
+DEFINE_SPECIFICS_TO_VALUE_TEST(contextual_task)
+DEFINE_SPECIFICS_TO_VALUE_TEST(skill)
+DEFINE_SPECIFICS_TO_VALUE_TEST(gemini_thread)
+DEFINE_SPECIFICS_TO_VALUE_TEST(accessibility_annotation)
 
 TEST(ProtoValueConversionsTest, AutofillWalletSpecificsToValue) {
   sync_pb::AutofillWalletSpecifics specifics;
@@ -136,8 +148,7 @@ TEST(ProtoValueConversionsTest, AutofillWalletSpecificsToValue) {
   specifics.mutable_cloud_token_data()->set_masked_card_id("1111");
 
   specifics.set_type(sync_pb::AutofillWalletSpecifics::UNKNOWN);
-  base::Value::Dict value =
-      AutofillWalletSpecificsToValue(specifics).TakeDict();
+  base::DictValue value = AutofillWalletSpecificsToValue(specifics).TakeDict();
   EXPECT_FALSE(value.contains("masked_card"));
   EXPECT_FALSE(value.contains("address"));
   EXPECT_FALSE(value.contains("customer_data"));
@@ -186,7 +197,7 @@ TEST(ProtoValueConversionsTest, BookmarkSpecificsData) {
   meta_2->set_key("key2");
   meta_2->set_value("value2");
 
-  base::Value::Dict value = BookmarkSpecificsToValue(specifics).TakeDict();
+  base::DictValue value = BookmarkSpecificsToValue(specifics).TakeDict();
   EXPECT_FALSE(value.empty());
   const std::string* encoded_time = value.FindString("creation_time_us");
   EXPECT_TRUE(encoded_time);
@@ -196,7 +207,7 @@ TEST(ProtoValueConversionsTest, BookmarkSpecificsData) {
   EXPECT_TRUE(encoded_icon_url);
   EXPECT_EQ(icon_url, *encoded_icon_url);
 
-  const base::Value::List* meta_info_list = value.FindList("meta_info");
+  const base::ListValue* meta_info_list = value.FindList("meta_info");
 
   EXPECT_EQ(2u, meta_info_list->size());
   std::string meta_key;
@@ -215,7 +226,7 @@ TEST(ProtoValueConversionsTest, UniquePositionToValue) {
   sync_pb::SyncEntity entity;
   entity.mutable_unique_position()->set_custom_compressed_v1("test");
 
-  base::Value::Dict value =
+  base::DictValue value =
       SyncEntityToValue(entity, {.include_specifics = false}).TakeDict();
   const std::string* unique_position = value.FindString("unique_position");
   EXPECT_TRUE(unique_position);
@@ -229,7 +240,7 @@ TEST(ProtoValueConversionsTest, SyncEntityToValueIncludeSpecifics) {
   sync_pb::SyncEntity entity;
   entity.mutable_specifics();
 
-  base::Value::Dict value =
+  base::DictValue value =
       SyncEntityToValue(entity, {.include_specifics = true}).TakeDict();
   EXPECT_TRUE(value.FindDict("specifics"));
 
@@ -240,9 +251,8 @@ TEST(ProtoValueConversionsTest, SyncEntityToValueIncludeSpecifics) {
 namespace {
 // Returns whether the given value has specifics under the entries in the given
 // path.
-bool ValueHasSpecifics(const base::Value::Dict& value,
-                       const std::string& path) {
-  const base::Value::List* entities_list = value.FindListByDottedPath(path);
+bool ValueHasSpecifics(const base::DictValue& value, const std::string& path) {
+  const base::ListValue* entities_list = value.FindListByDottedPath(path);
   if (!entities_list) {
     return false;
   }
@@ -252,14 +262,14 @@ bool ValueHasSpecifics(const base::Value::Dict& value,
     return false;
   }
 
-  const base::Value::Dict& entry_dictionary = entry_dictionary_value.GetDict();
+  const base::DictValue& entry_dictionary = entry_dictionary_value.GetDict();
   return entry_dictionary.FindDict("specifics") != nullptr;
 }
 
 MATCHER(ValueHasNonEmptyGetUpdateTriggers, "") {
-  const base::Value::Dict& value_dict = arg;
+  const base::DictValue& value_dict = arg;
 
-  const base::Value::List* entities_list =
+  const base::ListValue* entities_list =
       value_dict.FindListByDottedPath("get_updates.from_progress_marker");
   if (!entities_list) {
     *result_listener << "no from_progress_marker list";
@@ -272,8 +282,8 @@ MATCHER(ValueHasNonEmptyGetUpdateTriggers, "") {
     return false;
   }
 
-  const base::Value::Dict& entry_dictionary = entry_dictionary_value.GetDict();
-  const base::Value::Dict* get_update_triggers_dictionary =
+  const base::DictValue& entry_dictionary = entry_dictionary_value.GetDict();
+  const base::DictValue* get_update_triggers_dictionary =
       entry_dictionary.FindDict("get_update_triggers");
   if (!get_update_triggers_dictionary) {
     *result_listener << "no get_update_triggers dictionary";
@@ -292,13 +302,13 @@ TEST(ProtoValueConversionsTest, ClientToServerMessageToValue) {
   sync_pb::SyncEntity* entity = commit_message->add_entries();
   entity->mutable_specifics();
 
-  base::Value::Dict value_with_specifics =
+  base::DictValue value_with_specifics =
       ClientToServerMessageToValue(message, {.include_specifics = true})
           .TakeDict();
   EXPECT_FALSE(value_with_specifics.empty());
   EXPECT_TRUE(ValueHasSpecifics(value_with_specifics, "commit.entries"));
 
-  base::Value::Dict value_without_specifics =
+  base::DictValue value_without_specifics =
       ClientToServerMessageToValue(message, {.include_specifics = false})
           .TakeDict();
   EXPECT_FALSE(value_without_specifics.empty());
@@ -318,14 +328,14 @@ TEST(ProtoValueConversionsTest, ClientToServerMessageToValueGUTriggers) {
   get_update_triggers->set_initial_sync_in_progress(false);
   get_update_triggers->set_sync_for_resolve_conflict_in_progress(false);
 
-  base::Value::Dict value_with_full_gu_triggers =
+  base::DictValue value_with_full_gu_triggers =
       ClientToServerMessageToValue(message,
                                    {.include_full_get_update_triggers = true})
           .TakeDict();
   EXPECT_FALSE(value_with_full_gu_triggers.empty());
   EXPECT_THAT(value_with_full_gu_triggers, ValueHasNonEmptyGetUpdateTriggers());
 
-  base::Value::Dict value_without_full_gu_triggers =
+  base::DictValue value_without_full_gu_triggers =
       ClientToServerMessageToValue(message,
                                    {.include_full_get_update_triggers = false})
           .TakeDict();
@@ -342,13 +352,13 @@ TEST(ProtoValueConversionsTest, ClientToServerResponseToValue) {
   sync_pb::SyncEntity* entity = response->add_entries();
   entity->mutable_specifics();
 
-  base::Value::Dict value_with_specifics =
+  base::DictValue value_with_specifics =
       ClientToServerResponseToValue(message, {.include_specifics = true})
           .TakeDict();
   EXPECT_FALSE(value_with_specifics.empty());
   EXPECT_TRUE(ValueHasSpecifics(value_with_specifics, "get_updates.entries"));
 
-  base::Value::Dict value_without_specifics =
+  base::DictValue value_without_specifics =
       ClientToServerResponseToValue(message, {.include_specifics = false})
           .TakeDict();
   EXPECT_FALSE(value_without_specifics.empty());
@@ -367,28 +377,75 @@ TEST(ProtoValueConversionsTest, CompareSpecificsData) {
   specifics.add_data();
   specifics.mutable_data(1)->set_url("https://www.bar.com");
 
-  base::Value::Dict value =
+  base::DictValue value =
       ProductComparisonSpecificsToValue(specifics).TakeDict();
   EXPECT_FALSE(value.empty());
-  EXPECT_TRUE(value.FindString("uuid"));
-  EXPECT_STREQ("my_uuid", value.FindString("uuid")->c_str());
-  EXPECT_TRUE(value.FindString("creation_time_unix_epoch_millis"));
-  EXPECT_STREQ("1708532099",
-               value.FindString("creation_time_unix_epoch_millis")->c_str());
-  EXPECT_TRUE(value.FindString("update_time_unix_epoch_millis"));
-  EXPECT_STREQ("1708642103",
-               value.FindString("update_time_unix_epoch_millis")->c_str());
-  EXPECT_TRUE(value.FindString("name"));
-  EXPECT_STREQ("my_name", value.FindString("name")->c_str());
-  const base::Value::List* data_list = value.FindList("data");
-  EXPECT_TRUE(data_list);
+
+  EXPECT_THAT(value.FindString("uuid"), Pointee(Eq("my_uuid")));
+  EXPECT_THAT(value.FindString("creation_time_unix_epoch_millis"),
+              Pointee(Eq("1708532099")));
+  EXPECT_THAT(value.FindString("update_time_unix_epoch_millis"),
+              Pointee(Eq("1708642103")));
+  EXPECT_THAT(value.FindString("name"), Pointee(Eq("my_name")));
+
+  const base::ListValue* data_list = value.FindList("data");
+  ASSERT_TRUE(data_list);
   EXPECT_EQ(2u, data_list->size());
-  EXPECT_TRUE((*data_list)[0].GetDict().FindString("url"));
-  EXPECT_STREQ("https://www.foo.com",
-               (*data_list)[0].GetDict().FindString("url")->c_str());
-  EXPECT_TRUE((*data_list)[1].GetDict().FindString("url"));
-  EXPECT_STREQ("https://www.bar.com",
-               (*data_list)[1].GetDict().FindString("url")->c_str());
+
+  EXPECT_THAT((*data_list)[0].GetDict().FindString("url"),
+              Pointee(Eq("https://www.foo.com")));
+  EXPECT_THAT((*data_list)[1].GetDict().FindString("url"),
+              Pointee(Eq("https://www.bar.com")));
+}
+
+TEST(ProtoValueConversionsTest, GeminiThreadSpecificsToValue) {
+  sync_pb::GeminiThreadSpecifics gemini_specifics;
+  gemini_specifics.set_conversation_id("my_id");
+  gemini_specifics.set_title("my_title");
+  gemini_specifics.set_last_turn_time_unix_epoch_millis(1770989828);
+
+  base::DictValue value =
+      GeminiThreadSpecificsToValue(gemini_specifics).TakeDict();
+  EXPECT_FALSE(value.empty());
+  EXPECT_THAT(value.FindString("conversation_id"), Pointee(Eq("my_id")));
+  EXPECT_THAT(value.FindString("title"), Pointee(Eq("my_title")));
+  EXPECT_THAT(value.FindString("last_turn_time_unix_epoch_millis"),
+              Pointee(Eq("1770989828")));
+}
+
+TEST(ProtoValueConversionsTest, ThemeIosSpecificsToValue) {
+  sync_pb::ThemeIosSpecifics specifics;
+
+  // Populate `UserColorTheme`.
+  auto* color_theme = specifics.mutable_user_color_theme();
+  color_theme->set_color(4278190080);
+  color_theme->set_browser_color_variant(sync_pb::UserColorTheme::TONAL_SPOT);
+
+  // Populate `NtpCustomBackground`.
+  auto* background = specifics.mutable_ntp_background();
+  background->set_url("https://example.com/image.png");
+  background->set_attribution_line_1("Photographer Name");
+  background->set_collection_id("nature_collection");
+  background->set_main_color(4278190080);
+
+  base::DictValue value = ThemeIosSpecificsToValue(specifics).TakeDict();
+  EXPECT_FALSE(value.empty());
+
+  const base::DictValue* color_dict = value.FindDict("user_color_theme");
+  ASSERT_TRUE(color_dict);
+  EXPECT_THAT(color_dict->FindString("color"), Pointee(Eq("4278190080")));
+  EXPECT_THAT(color_dict->FindString("browser_color_variant"),
+              Pointee(Eq("TONAL_SPOT")));
+
+  const base::DictValue* bg_dict = value.FindDict("ntp_background");
+  ASSERT_TRUE(bg_dict);
+  EXPECT_THAT(bg_dict->FindString("url"),
+              Pointee(Eq("https://example.com/image.png")));
+  EXPECT_THAT(bg_dict->FindString("attribution_line_1"),
+              Pointee(Eq("Photographer Name")));
+  EXPECT_THAT(bg_dict->FindString("collection_id"),
+              Pointee(Eq("nature_collection")));
+  EXPECT_THAT(bg_dict->FindString("main_color"), Pointee(Eq("4278190080")));
 }
 
 }  // namespace

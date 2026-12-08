@@ -84,12 +84,15 @@ export function createEmptyCreditCardEntry():
 /**
  * Creates a new random credit card entry for testing.
  */
-export function createCreditCardEntry():
-    chrome.autofillPrivate.CreditCardEntry {
+export function createCreditCardEntry(
+    isNewFopDisplay: boolean = true,
+    hasIdentifier: boolean = false): chrome.autofillPrivate.CreditCardEntry {
   const cards = ['Visa', 'Mastercard', 'Discover', 'Card'];
   const card = cards[Math.floor(Math.random() * cards.length)];
   const cardNumber = appendLuhnCheckBit(patternMaker('xxxxxxxxxxxxxxx', 10));
   const now = new Date();
+  const networkAndLastFour = card + ' ' +
+      '****' + cardNumber.substr(-4);
   return {
     guid: makeGuid(),
     name: 'Jane Doe',
@@ -101,9 +104,10 @@ export function createCreditCardEntry():
     imageSrc: 'chrome://theme/IDR_AUTOFILL_CC_GENERIC',
     metadata: {
       isLocal: true,
-      summaryLabel: card + ' ' +
-          '****' + cardNumber.substr(-4),
-      summarySublabel: 'Jane Doe',
+      summaryLabel: hasIdentifier ? `My Credit Card` : networkAndLastFour,
+      summarySublabel: isNewFopDisplay ?
+          (hasIdentifier ? networkAndLastFour : '') :
+          'Jane Doe',
     },
   };
 }
@@ -137,6 +141,7 @@ export function createPayOverTimeIssuerEntry():
     instrumentId: '123456',
     displayName: 'Issuer1',
     imageSrc: 'chrome://theme/IDR_AUTOFILL_METADATA_BNPL_GENERIC',
+    imageSrcDark: 'chrome://theme/IDR_AUTOFILL_METADATA_BNPL_GENERIC',
   };
 }
 
@@ -321,7 +326,7 @@ export class TestPaymentsManager extends TestBrowserProxy implements
     PaymentsManagerProxy {
   private isValidIbanResult_: boolean = true;
   private isUserVerifyingPlatformAuthenticatorAvailable_: boolean|null = null;
-  // <if expr="is_win or is_macosx">
+  // <if expr="is_win or is_macosx or is_chromeos">
   private isDeviceAuthAvailable_: boolean = false;
   // </if>
 
@@ -380,8 +385,6 @@ export class TestPaymentsManager extends TestBrowserProxy implements
   logServerCardLinkClicked() {}
 
   logServerIbanLinkClicked() {}
-
-  migrateCreditCards() {}
 
   removeCreditCard(_guid: string) {
     this.methodCalled('removeCreditCard');
@@ -442,14 +445,13 @@ export class TestPaymentsManager extends TestBrowserProxy implements
     return Promise.resolve(null);
   }
 
-  // <if expr="is_win or is_macosx">
+  // <if expr="is_win or is_macosx or is_chromeos">
   setIsDeviceAuthAvailable(available: boolean) {
     this.isDeviceAuthAvailable_ = available;
   }
 
-  checkIfDeviceAuthAvailable() {
-    return Promise.resolve(this.isDeviceAuthAvailable_);
-  }
+  checkIfDeviceAuthAvailable: () => Promise<boolean> = () =>
+      Promise.resolve(this.isDeviceAuthAvailable_);
   // </if>
 
   bulkDeleteAllCvcs() {

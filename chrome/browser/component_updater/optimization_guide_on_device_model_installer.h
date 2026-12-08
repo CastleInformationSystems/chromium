@@ -5,8 +5,16 @@
 #ifndef CHROME_BROWSER_COMPONENT_UPDATER_OPTIMIZATION_GUIDE_ON_DEVICE_MODEL_INSTALLER_H_
 #define CHROME_BROWSER_COMPONENT_UPDATER_OPTIMIZATION_GUIDE_ON_DEVICE_MODEL_INSTALLER_H_
 
+#include <memory>
+#include <string>
+
+#include "base/files/file_path.h"
 #include "base/memory/weak_ptr.h"
+#include "base/values.h"
+#include "base/version.h"
 #include "components/component_updater/component_installer.h"
+#include "components/component_updater/component_updater_service.h"
+#include "components/optimization_guide/core/model_execution/on_device_model_component.h"
 
 namespace optimization_guide {
 class OnDeviceModelComponentStateManager;
@@ -14,6 +22,7 @@ class OnDeviceModelComponentStateManager;
 
 namespace component_updater {
 
+// Base class for on-device model installer policies.
 class OptimizationGuideOnDeviceModelInstallerPolicy
     : public ComponentInstallerPolicy {
  public:
@@ -26,41 +35,42 @@ class OptimizationGuideOnDeviceModelInstallerPolicy
   ~OptimizationGuideOnDeviceModelInstallerPolicy() override;
 
   // Overrides for ComponentInstallerPolicy.
-  bool VerifyInstallation(const base::Value::Dict& manifest,
+  bool VerifyInstallation(const base::DictValue& manifest,
                           const base::FilePath& install_dir) const override;
   bool SupportsGroupPolicyEnabledComponentUpdates() const override;
   bool RequiresNetworkEncryption() const override;
   update_client::CrxInstaller::Result OnCustomInstall(
-      const base::Value::Dict& manifest,
+      const base::DictValue& manifest,
       const base::FilePath& install_dir) override;
   void OnCustomUninstall() override;
   void ComponentReady(const base::Version& version,
                       const base::FilePath& install_dir,
-                      base::Value::Dict manifest) override;
-  base::FilePath GetRelativeInstallDir() const override;
-  void GetHash(std::vector<uint8_t>* hash) const override;
-  std::string GetName() const override;
-  update_client::InstallerAttributes GetInstallerAttributes() const override;
+                      base::DictValue manifest) override;
   bool AllowCachedCopies() const override;
   bool AllowUpdatesOnMeteredConnections() const override;
-  static const std::string GetOnDeviceModelExtensionId();
-  static void UpdateOnDemand();
+  update_client::InstallerAttributes GetInstallerAttributes() const override;
 
- private:
+  static void UpdateOnDemand(const std::string& id,
+                             OnDemandUpdater::Priority priority);
+
+ protected:
   // The on-device state manager should be accessed in the UI thread.
   base::WeakPtr<optimization_guide::OnDeviceModelComponentStateManager>
       state_manager_;
 };
 
-void RegisterOptimizationGuideOnDeviceModelComponent(
-    ComponentUpdateService* cus,
-    base::WeakPtr<optimization_guide::OnDeviceModelComponentStateManager>
-        state_manager,
-    bool is_already_installing);
+enum class OnDeviceModelType {
+  kBaseModel,
+  kClassifierModel,
+};
 
-void UninstallOptimizationGuideOnDeviceModelComponent(
-    base::WeakPtr<optimization_guide::OnDeviceModelComponentStateManager>
-        state_manager);
+// Returns the extension ID for the optimization guide on-device models.
+std::string GetOptimizationGuideOnDeviceModelExtensionId(
+    OnDeviceModelType type);
+
+std::unique_ptr<
+    optimization_guide::OnDeviceModelComponentStateManager::Delegate>
+CreateOptimizationGuideOnDeviceModelComponentDelegate(OnDeviceModelType type);
 
 }  // namespace component_updater
 

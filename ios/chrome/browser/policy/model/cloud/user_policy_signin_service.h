@@ -12,7 +12,9 @@
 #import "components/policy/core/browser/cloud/user_policy_signin_service_base.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 
-class ProfileIOS;
+namespace enterprise {
+class ProfileIdService;
+}  // namespace enterprise
 
 namespace policy {
 
@@ -26,6 +28,7 @@ class UserPolicySigninService : public UserPolicySigninServiceBase,
   UserPolicySigninService(
       PrefService* pref_service,
       PrefService* local_state,
+      enterprise::ProfileIdService* profile_id_service,
       DeviceManagementService* device_management_service,
       UserCloudPolicyManager* policy_manager,
       signin::IdentityManager* identity_manager,
@@ -38,6 +41,9 @@ class UserPolicySigninService : public UserPolicySigninServiceBase,
   void OnPrimaryAccountChanged(
       const signin::PrimaryAccountChangeEvent& event) override;
 
+  // CloudPolicyClient::Observer implementation:
+  void OnPolicyFetched(CloudPolicyClient* client) override;
+
   // KeyedService implementation:
   void Shutdown() override;
 
@@ -47,9 +53,7 @@ class UserPolicySigninService : public UserPolicySigninServiceBase,
  private:
   // UserPolicySigninServiceBase implementation:
   base::TimeDelta GetTryRegistrationDelay() override;
-  void ProhibitSignoutIfNeeded() override;
   void UpdateLastPolicyCheckTime() override;
-  signin::ConsentLevel GetConsentLevelForRegistration() override;
   bool CanApplyPolicies(bool check_for_refresh_token) override;
   std::string GetProfileId() override;
 
@@ -60,8 +64,9 @@ class UserPolicySigninService : public UserPolicySigninServiceBase,
   // Helper used to register for user policy.
   std::unique_ptr<CloudPolicyClientRegistrationHelper> registration_helper_;
 
-  // The PrefService associated with the Profile.
+  // The PrefService and ProfileIdService associated with the Profile.
   raw_ptr<PrefService> pref_service_;
+  raw_ptr<enterprise::ProfileIdService> profile_id_service_;
 
   base::ScopedObservation<signin::IdentityManager,
                           signin::IdentityManager::Observer>

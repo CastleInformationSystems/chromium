@@ -16,6 +16,7 @@
 #include "components/autofill/core/browser/foundations/browser_autofill_manager_test_api.h"
 #include "components/autofill/core/browser/foundations/test_autofill_driver.h"
 #include "components/autofill/core/browser/foundations/test_autofill_manager_waiter.h"
+#include "components/autofill/core/browser/payments/test/mock_bnpl_manager.h"
 #include "components/autofill/core/browser/single_field_fillers/mock_single_field_fill_router.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
@@ -31,6 +32,11 @@ TestBrowserAutofillManager::TestBrowserAutofillManager(AutofillDriver* driver)
 }
 
 TestBrowserAutofillManager::~TestBrowserAutofillManager() = default;
+
+testing::NiceMock<MockBnplManager>*
+TestBrowserAutofillManager::GetPaymentsBnplManager() {
+  return &mock_bnpl_manager_;
+}
 
 void TestBrowserAutofillManager::OnLanguageDetermined(
     const translate::LanguageDetectionDetails& details) {
@@ -61,6 +67,11 @@ void TestBrowserAutofillManager::OnTextFieldValueChanged(
   ASSERT_TRUE(waiter_.Wait(0));
 }
 
+void TestBrowserAutofillManager::OnDidEndTextFieldEditing() {
+  AutofillManager::OnDidEndTextFieldEditing();
+  ASSERT_TRUE(waiter_.Wait(0));
+}
+
 void TestBrowserAutofillManager::OnTextFieldDidScroll(
     const FormData& form,
     const FieldGlobalId& field_id) {
@@ -75,13 +86,22 @@ void TestBrowserAutofillManager::OnSelectControlSelectionChanged(
   ASSERT_TRUE(waiter_.Wait(0));
 }
 
+void TestBrowserAutofillManager::OnSelectFieldOptionsDidChange(
+    const FormData& form,
+    const FieldGlobalId& field_id) {
+  AutofillManager::OnSelectFieldOptionsDidChange(form, field_id);
+  ASSERT_TRUE(waiter_.Wait(0));
+}
+
 void TestBrowserAutofillManager::OnAskForValuesToFill(
     const FormData& form,
     const FieldGlobalId& field_id,
     const gfx::Rect& caret_bounds,
-    AutofillSuggestionTriggerSource trigger_source) {
+    AutofillSuggestionTriggerSource trigger_source,
+    std::optional<PasswordSuggestionRequest> password_request) {
   AutofillManager::OnAskForValuesToFill(form, field_id, caret_bounds,
-                                        trigger_source);
+                                        trigger_source,
+                                        std::move(password_request));
   ASSERT_TRUE(waiter_.Wait(0));
 }
 
@@ -92,10 +112,8 @@ void TestBrowserAutofillManager::OnFocusOnFormField(
   ASSERT_TRUE(waiter_.Wait(0));
 }
 
-void TestBrowserAutofillManager::OnDidFillAutofillFormData(
-    const FormData& form,
-    const base::TimeTicks timestamp) {
-  AutofillManager::OnDidFillAutofillFormData(form, timestamp);
+void TestBrowserAutofillManager::OnDidAutofillForm(const FormData& form) {
+  AutofillManager::OnDidAutofillForm(form);
   ASSERT_TRUE(waiter_.Wait(0));
 }
 
@@ -123,28 +141,24 @@ const gfx::Image& TestBrowserAutofillManager::GetCardImage(
 void TestBrowserAutofillManager::AddSeenForm(
     const FormData& form,
     const std::vector<FieldType>& heuristic_types,
-    const std::vector<FieldType>& server_types,
-    bool preserve_values_in_form_structure) {
+    const std::vector<FieldType>& server_types) {
   std::vector<std::vector<std::pair<HeuristicSource, FieldType>>>
       all_heuristic_types;
   for (FieldType type : heuristic_types) {
     all_heuristic_types.push_back({{GetActiveHeuristicSource(), type}});
   }
-  AddSeenForm(form, all_heuristic_types, server_types,
-              preserve_values_in_form_structure);
+  AddSeenForm(form, all_heuristic_types, server_types);
 }
 
 void TestBrowserAutofillManager::AddSeenForm(
     const FormData& form,
     const std::vector<std::vector<std::pair<HeuristicSource, FieldType>>>&
         heuristic_types,
-    const std::vector<FieldType>& server_types,
-    bool preserve_values_in_form_structure) {
-  auto form_structure = std::make_unique<FormStructure>(
-      preserve_values_in_form_structure ? form : test::WithoutValues(form));
+    const std::vector<FieldType>& server_types) {
+  auto form_structure = std::make_unique<FormStructure>(form);
   test_api(*form_structure).SetFieldTypes(heuristic_types, server_types);
   test_api(*form_structure).AssignSections();
-  AddSeenFormStructure(std::move(form_structure));
+  test_api(*this).AddSeenFormStructure(std::move(form_structure));
   test_api(*this).OnFormsParsed({form});
   // Awaits the CrowdsourcingManager's response if OnFormsParsed() started a
   // request. This is necessary because TestAutofillManagerWaiter fails if there
@@ -155,25 +169,17 @@ void TestBrowserAutofillManager::AddSeenForm(
   ASSERT_TRUE(waiter_.Wait(0));
 }
 
-void TestBrowserAutofillManager::AddSeenFormStructure(
-    std::unique_ptr<FormStructure> form_structure) {
-  const auto id = form_structure->global_id();
-  (*mutable_form_structures())[id] = std::move(form_structure);
-}
-
-void TestBrowserAutofillManager::ClearFormStructures() {
-  mutable_form_structures()->clear();
-}
-
 void TestBrowserAutofillManager::OnAskForValuesToFillTest(
     const FormData& form,
     const FieldGlobalId& field_id,
-    AutofillSuggestionTriggerSource trigger_source) {
+    AutofillSuggestionTriggerSource trigger_source,
+    std::optional<PasswordSuggestionRequest> password_request) {
   gfx::PointF p =
       CHECK_DEREF(form.FindFieldByGlobalId(field_id)).bounds().origin();
   gfx::Rect caret_bounds(gfx::Point(p.x(), p.y()), gfx::Size(0, 10));
   BrowserAutofillManager::OnAskForValuesToFill(form, field_id, caret_bounds,
-                                               trigger_source);
+                                               trigger_source,
+                                               std::move(password_request));
   ASSERT_TRUE(waiter_.Wait(0));
 }
 

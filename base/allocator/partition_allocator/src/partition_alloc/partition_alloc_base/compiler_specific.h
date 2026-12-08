@@ -8,6 +8,10 @@
 #include "partition_alloc/build_config.h"
 #include "partition_alloc/buildflags.h"
 
+#if defined(MEMORY_SANITIZER)
+#include <sanitizer/msan_interface.h>
+#endif
+
 // A wrapper around `__has_cpp_attribute()`, which is in C++20 and thus not yet
 // available for all targets PA supports (since PA's minimum C++ version is 17).
 // This works similarly to `PA_HAS_ATTRIBUTE()` below, in that where it's
@@ -238,10 +242,27 @@
 //   PA_MSAN_UNPOISON(ptr, sizeof(T));
 // ```
 #if defined(MEMORY_SANITIZER)
-#include <sanitizer/msan_interface.h>
 #define PA_MSAN_UNPOISON(p, size) __msan_unpoison(p, size)
 #else
 #define PA_MSAN_UNPOISON(p, size)
+#endif
+
+// Checks if the pointer `p` and the `size` bytes after it are initialized or
+// not.
+//
+// See also:
+//   https://github.com/google/sanitizers/wiki/MemorySanitizer
+//
+// Usage:
+//   Currently used in raw_ptr destructor to catch use-after-destruct
+// ```
+//   PA_MSAN_CHECK_MEM_IS_INITIALIZED(&ptr, sizeof(ptr));
+// ```
+#if defined(MEMORY_SANITIZER)
+#define PA_MSAN_CHECK_MEM_IS_INITIALIZED(p, size) \
+  __msan_check_mem_is_initialized(p, size)
+#else
+#define PA_MSAN_CHECK_MEM_IS_INITIALIZED(p, size)
 #endif
 
 // Annotates a codepath suppressing static analysis along that path. Useful when
@@ -479,5 +500,33 @@ inline constexpr bool AnalyzerAssumeTrue(bool arg) {
 #else
 #define PA_NOPROFILE
 #endif
+
+// Annotates a function or class data member indicating it can lead to
+// out-of-bounds accesses (OOB) if given incorrect inputs.
+#if PA_HAS_CPP_ATTRIBUTE(clang::unsafe_buffer_usage)
+#define PA_UNSAFE_BUFFER_USAGE [[clang::unsafe_buffer_usage]]
+#else
+#define PA_UNSAFE_BUFFER_USAGE
+#endif
+
+// Annotates code indicating that it should be permanently exempted from
+// `-Wunsafe-buffer-usage`. For temporary cases such as migrating callers to
+// safer patterns, use `PA_UNSAFE_TODO()` instead;
+#if defined(__clang__)
+// Disabling `clang-format` allows each `_Pragma` to be on its own line, as
+// recommended by https://gcc.gnu.org/onlinedocs/cpp/Pragmas.html.
+// clang-format off
+#define PA_UNSAFE_BUFFERS(...)                  \
+  _Pragma("clang unsafe_buffer_usage begin") \
+  __VA_ARGS__                                \
+  _Pragma("clang unsafe_buffer_usage end")
+// clang-format on
+#else
+#define PA_UNSAFE_BUFFERS(...) __VA_ARGS__
+#endif
+
+// Annotates code indicating that it should be temporarily exempted from
+// `-Wunsafe-buffer-usage`.
+#define PA_UNSAFE_TODO(...) PA_UNSAFE_BUFFERS(__VA_ARGS__)
 
 #endif  // PARTITION_ALLOC_PARTITION_ALLOC_BASE_COMPILER_SPECIFIC_H_

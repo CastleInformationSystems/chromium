@@ -14,8 +14,8 @@
 #include "build/build_config.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
 #include "chrome/browser/password_manager/password_manager_interactive_test_base.h"
+#include "chrome/browser/password_manager/password_manager_test_util.h"
 #include "chrome/browser/password_manager/passwords_navigation_observer.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
 #include "chrome/browser/ui/autofill/autofill_suggestion_controller.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
 #include "chrome/browser/ui/browser.h"
@@ -69,10 +69,7 @@ class PasswordManagerInteractiveTest
 IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest, UsernameChanged) {
   // At first let us save a credential to the password store.
   scoped_refptr<password_manager::TestPasswordStore> password_store =
-      static_cast<password_manager::TestPasswordStore*>(
-          ProfilePasswordStoreFactory::GetForProfile(
-              browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS)
-              .get());
+      GetDefaultPasswordStore(browser()->profile());
   password_manager::PasswordForm signin_form;
   signin_form.signon_realm = embedded_test_server()->base_url().spec();
   signin_form.url = embedded_test_server()->base_url();
@@ -101,7 +98,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest, UsernameChanged) {
       "document.getElementById('input_submit_button').click();";
   ASSERT_TRUE(content::ExecJs(WebContents(), submit));
   ASSERT_TRUE(navigation_observer.Wait());
-  EXPECT_TRUE(prompt_observer.IsSavePromptShownAutomatically());
+  prompt_observer.WaitForAutomaticSavePrompt();
   prompt_observer.AcceptSavePrompt();
 
   // Spin the message loop to make sure the password store had a chance to save
@@ -177,10 +174,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
                        ManualFallbackForSaving_GoToManagedState) {
   // At first let us save a credential to the password store.
   scoped_refptr<password_manager::TestPasswordStore> password_store =
-      static_cast<password_manager::TestPasswordStore*>(
-          ProfilePasswordStoreFactory::GetForProfile(
-              browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS)
-              .get());
+      GetDefaultPasswordStore(browser()->profile());
   password_manager::PasswordForm signin_form;
   signin_form.signon_realm = embedded_test_server()->base_url().spec();
   signin_form.url = embedded_test_server()->base_url();
@@ -211,7 +205,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
   PasswordsNavigationObserver observer(WebContents());
   ASSERT_TRUE(content::ExecJs(WebContents(), "send_xhr()"));
   ASSERT_TRUE(observer.Wait());
-  EXPECT_TRUE(BubbleObserver(WebContents()).IsSavePromptShownAutomatically());
+  BubbleObserver(WebContents()).WaitForAutomaticSavePrompt();
 }
 
 IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
@@ -228,7 +222,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
   PasswordsNavigationObserver observer(WebContents());
   ASSERT_TRUE(content::ExecJs(WebContents(), "send_xhr()"));
   ASSERT_TRUE(observer.Wait());
-  EXPECT_TRUE(BubbleObserver(WebContents()).IsSavePromptShownAutomatically());
+  BubbleObserver(WebContents()).WaitForAutomaticSavePrompt();
 }
 
 IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
@@ -243,7 +237,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
   PasswordsNavigationObserver observer(WebContents());
   ASSERT_TRUE(content::ExecJs(WebContents(), "send_fetch()"));
   ASSERT_TRUE(observer.Wait());
-  EXPECT_TRUE(BubbleObserver(WebContents()).IsSavePromptShownAutomatically());
+  BubbleObserver(WebContents()).WaitForAutomaticSavePrompt();
 }
 
 IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
@@ -260,7 +254,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
   PasswordsNavigationObserver observer(WebContents());
   ASSERT_TRUE(content::ExecJs(WebContents(), "send_fetch()"));
   ASSERT_TRUE(observer.Wait());
-  EXPECT_TRUE(BubbleObserver(WebContents()).IsSavePromptShownAutomatically());
+  BubbleObserver(WebContents()).WaitForAutomaticSavePrompt();
 }
 
 IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
@@ -297,7 +291,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
 }
 
 // Check that we can fill in cases where <base href> is set and the action of
-// the form is not set. Regression test for https://crbug.com/360230.
+// the form is not set. Regression test for https://crbug.com/40359430.
 IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
                        AutofillBaseTagWithNoActionTest) {
   std::string submit = "document.getElementById('submit_button').click();";
@@ -305,12 +299,18 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
                                  "username_field", "password_field", submit);
 }
 
+// TODO(https://crbug.com/455605090): Very flaky on
+// linux-blink-web-tests-force-accessibility-rel builder.
+#if BUILDFLAG(IS_LINUX)
+#define MAYBE_DeleteCredentialsUpdateDropdown \
+  DISABLED_DeleteCredentialsUpdateDropdown
+#else
+#define MAYBE_DeleteCredentialsUpdateDropdown DeleteCredentialsUpdateDropdown
+#endif
 IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
-                       DeleteCredentialsUpdateDropdown) {
-  password_manager::PasswordStoreInterface* password_store =
-      ProfilePasswordStoreFactory::GetForProfile(
-          browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS)
-          .get();
+                       MAYBE_DeleteCredentialsUpdateDropdown) {
+  scoped_refptr<password_manager::TestPasswordStore> password_store =
+      GetDefaultPasswordStore(browser()->profile());
 
   // Start with two logins in the password store.
   password_manager::PasswordForm admin_form;
@@ -358,9 +358,13 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
   // Instruct Chrome to show the password dropdown.
   autofill::FormData form;
   driver->ShowPasswordSuggestions(autofill::PasswordSuggestionRequest(
-      kElementId, form,
-      autofill::AutofillSuggestionTriggerSource::kFormControlElementClicked, 0,
-      0, base::i18n::LEFT_TO_RIGHT, std::u16string(), false, element_bounds));
+      autofill::TriggeringField(
+          kElementId,
+          autofill::AutofillSuggestionTriggerSource::kFormControlElementClicked,
+          base::i18n::LEFT_TO_RIGHT, std::u16string(),
+          /*show_webauthn_credentials=*/false,
+          /*show_identity_credentials=*/false, element_bounds),
+      form, 0, 0));
   autofill::AutofillSuggestionController* controller = nullptr;
   // Showing the Autofill Popup is an asynchronous task.
   EXPECT_TRUE(base::test::RunUntil([&]() {
@@ -385,9 +389,13 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
   WaitForPasswordStore();
   // Reshow the dropdown.
   driver->ShowPasswordSuggestions(autofill::PasswordSuggestionRequest(
-      kElementId, form,
-      autofill::AutofillSuggestionTriggerSource::kFormControlElementClicked, 0,
-      0, base::i18n::LEFT_TO_RIGHT, std::u16string(), false, element_bounds));
+      autofill::TriggeringField(
+          kElementId,
+          autofill::AutofillSuggestionTriggerSource::kFormControlElementClicked,
+          base::i18n::LEFT_TO_RIGHT, std::u16string(),
+          /*show_webauthn_credentials=*/false,
+          /*show_identity_credentials=*/false, element_bounds),
+      form, 0, 0));
   // Showing the Autofill Popup is an asynchronous task.
   EXPECT_TRUE(base::test::RunUntil([&]() {
     return controller =
@@ -409,9 +417,13 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
   WaitForPasswordStore();
   // Reshow the dropdown won't work because there is nothing to suggest.
   driver->ShowPasswordSuggestions(autofill::PasswordSuggestionRequest(
-      kElementId, form,
-      autofill::AutofillSuggestionTriggerSource::kFormControlElementClicked, 0,
-      0, base::i18n::LEFT_TO_RIGHT, std::u16string(), false, element_bounds));
+      autofill::TriggeringField(
+          kElementId,
+          autofill::AutofillSuggestionTriggerSource::kFormControlElementClicked,
+          base::i18n::LEFT_TO_RIGHT, std::u16string(),
+          /*show_webauthn_credentials=*/false,
+          /*show_identity_credentials=*/false, element_bounds),
+      form, 0, 0));
   // Showing the Autofill Popup is an asynchronous task.
   base::RunLoop().RunUntilIdle();
   EXPECT_FALSE(autofill_client->suggestion_controller_for_testing());
@@ -424,10 +436,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest, ChangePwdFormCleared) {
   base::HistogramTester histogram_tester;
   // At first let us save credentials to the PasswordManager.
   scoped_refptr<password_manager::TestPasswordStore> password_store =
-      static_cast<password_manager::TestPasswordStore*>(
-          ProfilePasswordStoreFactory::GetForProfile(
-              browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS)
-              .get());
+      GetDefaultPasswordStore(browser()->profile());
   password_manager::PasswordForm signin_form;
   signin_form.signon_realm = embedded_test_server()->base_url().spec();
   signin_form.username_value = u"temp";
@@ -446,7 +455,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest, ChangePwdFormCleared) {
   std::string submit = "document.getElementById('chg_clear_button').click();";
   ASSERT_TRUE(content::ExecJs(WebContents(), submit));
 
-  EXPECT_TRUE(prompt_observer->IsUpdatePromptShownAutomatically());
+  prompt_observer->WaitForAutomaticUpdatePrompt();
 
   // We emulate that the user clicks "Update" button.
   prompt_observer->AcceptUpdatePrompt();
@@ -467,10 +476,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
                        ChangePwdFormFieldsCleared) {
   // At first let us save credentials to the PasswordManager.
   scoped_refptr<password_manager::TestPasswordStore> password_store =
-      static_cast<password_manager::TestPasswordStore*>(
-          ProfilePasswordStoreFactory::GetForProfile(
-              browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS)
-              .get());
+      GetDefaultPasswordStore(browser()->profile());
   password_manager::PasswordForm signin_form;
   signin_form.signon_realm = embedded_test_server()->base_url().spec();
   signin_form.username_value = u"temp";
@@ -498,7 +504,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
     ASSERT_TRUE(content::ExecJs(WebContents(), submit));
 
     if (all_fields_cleared) {
-      EXPECT_TRUE(prompt_observer->IsUpdatePromptShownAutomatically());
+      prompt_observer->WaitForAutomaticUpdatePrompt();
     } else {
       EXPECT_FALSE(prompt_observer->IsUpdatePromptShownAutomatically());
     }
@@ -526,10 +532,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
   base::HistogramTester histogram_tester;
   // At first let us save credentials to the PasswordManager.
   scoped_refptr<password_manager::TestPasswordStore> password_store =
-      static_cast<password_manager::TestPasswordStore*>(
-          ProfilePasswordStoreFactory::GetForProfile(
-              browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS)
-              .get());
+      GetDefaultPasswordStore(browser()->profile());
   password_manager::PasswordForm signin_form;
   signin_form.signon_realm = embedded_test_server()->base_url().spec();
   signin_form.username_value = u"temp";
@@ -611,7 +614,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTest,
       "document.getElementById('input_submit_button').click();";
   ASSERT_TRUE(content::ExecJs(WebContents(), submit));
   ASSERT_TRUE(navigation_observer.Wait());
-  EXPECT_TRUE(prompt_observer.IsSavePromptShownAutomatically());
+  prompt_observer.WaitForAutomaticSavePrompt();
   prompt_observer.AcceptSavePrompt();
 
   WaitForPasswordStore();
@@ -648,10 +651,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTestWithSigninInterception,
   helper_.SetupProfilesForInterception(profile);
   // Prepopulate Gaia credentials to trigger an update bubble.
   scoped_refptr<password_manager::TestPasswordStore> password_store =
-      static_cast<password_manager::TestPasswordStore*>(
-          ProfilePasswordStoreFactory::GetForProfile(
-              profile, ServiceAccessType::IMPLICIT_ACCESS)
-              .get());
+      GetDefaultPasswordStore(browser()->profile());
   helper_.StoreGaiaCredentials(password_store);
 
   helper_.NavigateToGaiaSigninPage(WebContents());
@@ -689,7 +689,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTestWithSigninInterception,
   DiceWebSigninInterceptor* signin_interceptor =
       helper_.GetSigninInterceptor(profile);
   signin_interceptor->MaybeInterceptWebSignin(
-      WebContents(), account_id, signin_metrics::AccessPoint::kUnknown,
+      WebContents(), account_id, signin_metrics::AccessPoint::kStartPage,
       /*is_new_account=*/true,
       /*is_sync_signin=*/false);
   EXPECT_FALSE(signin_interceptor->is_interception_in_progress());
@@ -701,7 +701,7 @@ IN_PROC_BROWSER_TEST_F(PasswordManagerInteractiveTestWithSigninInterception,
   // "pwnew", so update prompt is expected.
   BubbleObserver prompt_observer(WebContents());
   ASSERT_TRUE(navigation_observer.Wait());
-  EXPECT_TRUE(prompt_observer.IsUpdatePromptShownAutomatically());
+  prompt_observer.WaitForAutomaticUpdatePrompt();
 }
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 

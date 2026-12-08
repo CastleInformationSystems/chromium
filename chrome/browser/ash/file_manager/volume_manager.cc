@@ -20,6 +20,7 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/pickle.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/system/sys_info.h"
 #include "base/task/thread_pool.h"
@@ -222,9 +223,8 @@ void RecordDownloadsDiskUsageStats(base::FilePath downloads_path) {
       k512GiBInMiB, 100);
 
   int64_t total_disk_space_in_bytes =
-      base::SysInfo::AmountOfTotalDiskSpace(downloads_path);
+      base::SysInfo::AmountOfTotalDiskSpace(downloads_path).value_or(-1);
 
-  // total_disk_space_in_bytes can be -1 on error.
   if (total_disk_space_in_bytes > 0) {
     int percentage_space_used = std::lround(
         (download_directory_size_in_bytes * 100.0) / total_disk_space_in_bytes);
@@ -1091,7 +1091,7 @@ void VolumeManager::OnExternalStorageDisabledChangedUnmountCallback(
   while (!remaining_mount_paths.empty()) {
     std::string mount_path = remaining_mount_paths.back();
     remaining_mount_paths.pop_back();
-    if (!base::Contains(disk_mount_manager_->mount_points(), mount_path)) {
+    if (!disk_mount_manager_->mount_points().contains(mount_path)) {
       // The mount point could have already been removed for another reason
       // (i.e. the disk was removed by the user).
       continue;
@@ -1459,8 +1459,8 @@ void VolumeManager::OnClipboardDataChanged() {
     return;
   }
 
-  base::Pickle pickle =
-      base::Pickle::WithUnownedBuffer(base::as_byte_span(web_custom_data));
+  const base::Pickle pickle =
+      base::Pickle::WithData(base::as_byte_span(web_custom_data));
   std::vector<ui::FileInfo> file_info =
       file_manager::util::ParseFileSystemSources(
           base::OptionalToPtr(data->source()), pickle);
@@ -1665,7 +1665,6 @@ void VolumeManager::DoUnmountEvent(std::string_view volume_id,
     LOG(WARNING) << "Cannot find volume '" << volume_id << "' to unmount it";
     return;
   }
-
   DoUnmountEvent(std::move(it), error);
 }
 

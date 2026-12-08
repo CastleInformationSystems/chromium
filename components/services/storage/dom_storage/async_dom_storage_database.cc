@@ -4,88 +4,164 @@
 
 #include "components/services/storage/dom_storage/async_dom_storage_database.h"
 
-#include <inttypes.h>
-
-#include <algorithm>
-#include <map>
-#include <optional>
-#include <string>
-#include <utility>
-
-#include "base/feature_list.h"
-#include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
-#include "base/rand_util.h"
-#include "base/strings/string_number_conversions.h"
-#include "base/task/sequenced_task_runner.h"
-#include "third_party/leveldatabase/env_chromium.h"
-#include "third_party/leveldatabase/src/include/leveldb/db.h"
-#include "third_party/leveldatabase/src/include/leveldb/write_batch.h"
+#include "base/files/file_path.h"
+#include "base/functional/callback_helpers.h"
 
 namespace storage {
 
-// static
-std::unique_ptr<AsyncDomStorageDatabase> AsyncDomStorageDatabase::OpenDirectory(
-    const base::FilePath& directory,
-    const std::string& dbname,
-    const std::optional<base::trace_event::MemoryAllocatorDumpGuid>&
-        memory_dump_id,
-    scoped_refptr<base::SequencedTaskRunner> blocking_task_runner,
-    StatusCallback callback) {
-  std::unique_ptr<AsyncDomStorageDatabase> db(new AsyncDomStorageDatabase);
-  DomStorageDatabase::OpenDirectory(
-      directory, dbname, memory_dump_id, std::move(blocking_task_runner),
-      base::BindOnce(&AsyncDomStorageDatabase::OnDatabaseOpened,
-                     db->weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
-  return db;
+namespace {
+
+// Logs the status of a `StatusOr<T>` result to a histogram and returns the
+// result unchanged.
+template <typename T>
+StatusOr<T> RecordExpected(std::string histogram_name,
+                           bool in_memory,
+                           StatusOr<T> result) {
+  if (result.has_value()) {
+    DbStatus::OK().Log(histogram_name, in_memory);
+  } else {
+    result.error().Log(histogram_name, in_memory);
+  }
+  return result;
 }
 
-// static
-std::unique_ptr<AsyncDomStorageDatabase> AsyncDomStorageDatabase::OpenInMemory(
-    const std::optional<base::trace_event::MemoryAllocatorDumpGuid>&
-        memory_dump_id,
-    const std::string& tracking_name,
-    scoped_refptr<base::SequencedTaskRunner> blocking_task_runner,
-    StatusCallback callback) {
-  std::unique_ptr<AsyncDomStorageDatabase> db(new AsyncDomStorageDatabase);
-  DomStorageDatabase::OpenInMemory(
-      tracking_name, memory_dump_id, std::move(blocking_task_runner),
-      base::BindOnce(&AsyncDomStorageDatabase::OnDatabaseOpened,
-                     db->weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
-  return db;
+// Logs a `DbStatus` to a histogram and returns it unchanged.
+DbStatus RecordStatus(std::string histogram_name,
+                      bool in_memory,
+                      DbStatus status) {
+  status.Log(histogram_name, in_memory);
+  return status;
 }
 
-AsyncDomStorageDatabase::AsyncDomStorageDatabase() = default;
+}  // namespace
+
+// static
+std::unique_ptr<AsyncDomStorageDatabase> AsyncDomStorageDatabase::Open(
+    StorageType storage_type,
+    const base::FilePath& database_path,
+    const std::optional<base::trace_event::MemoryAllocatorDumpGuid>&
+        memory_dump_id,
+    StatusCallback callback) {
+  bool is_in_memory = database_path.empty();
+  std::unique_ptr<AsyncDomStorageDatabase> instance(
+      new AsyncDomStorageDatabase(storage_type, is_in_memory));
+
+  instance->database_ = DomStorageDatabaseFactory::Create(
+      storage_type, is_in_memory, GetTaskRunnerForDb(database_path));
+
+  instance->database_.AsyncCall(&DomStorageDatabase::Open)
+      .WithArgs(database_path, memory_dump_id)
+      .Then(base::BindOnce(&AsyncDomStorageDatabase::OnDatabaseOpened,
+                           instance->weak_ptr_factory_.GetWeakPtr(),
+                           std::move(callback)));
+  return instance;
+}
+
+AsyncDomStorageDatabase::AsyncDomStorageDatabase(StorageType storage_type,
+                                                 bool in_memory)
+    : storage_type_(storage_type), in_memory_(in_memory) {}
 
 AsyncDomStorageDatabase::~AsyncDomStorageDatabase() {
   DCHECK(committers_.empty());
 }
 
-void AsyncDomStorageDatabase::RewriteDB(StatusCallback callback) {
-  DCHECK(database_);
-  database_.PostTaskWithThisObject(base::BindOnce(
-      [](StatusCallback callback,
-         scoped_refptr<base::SequencedTaskRunner> callback_task_runner,
-         DomStorageDatabase* db) {
-        callback_task_runner->PostTask(
-            FROM_HERE, base::BindOnce(std::move(callback), db->RewriteDB()));
-      },
-      std::move(callback), base::SequencedTaskRunner::GetCurrentDefault()));
+void AsyncDomStorageDatabase::ReadMapKeyValues(
+    DomStorageDatabase::MapLocator map_locator,
+    ReadMapKeyValuesCallback callback) {
+  CHECK(is_database_opened_);
+
+  database_.AsyncCall(&DomStorageDatabase::ReadMapKeyValues)
+      .WithArgs(std::move(map_locator))
+      .Then(base::BindOnce(&RecordExpected<std::map<DomStorageDatabase::Key,
+                                                    DomStorageDatabase::Value>>,
+                           GetHistogram("ReadMapKeyValues"), in_memory_)
+                .Then(std::move(callback)));
 }
 
-void AsyncDomStorageDatabase::RunBatchDatabaseTasks(
-    std::vector<BatchDatabaseTask> tasks,
-    base::OnceCallback<void(leveldb::Status)> callback) {
-  RunDatabaseTask(base::BindOnce(
-                      [](std::vector<BatchDatabaseTask> tasks,
-                         const DomStorageDatabase& db) {
-                        leveldb::WriteBatch batch;
-                        for (auto& task : tasks)
-                          std::move(task).Run(&batch, db);
-                        return db.Commit(&batch);
-                      },
-                      std::move(tasks)),
-                  std::move(callback));
+void AsyncDomStorageDatabase::CloneMap(
+    DomStorageDatabase::MapLocator source_map,
+    DomStorageDatabase::MapLocator target_map,
+    StatusCallback callback) {
+  CHECK(is_database_opened_);
+
+  database_.AsyncCall(&DomStorageDatabase::CloneMap)
+      .WithArgs(std::move(source_map), std::move(target_map))
+      .Then(base::BindOnce(&RecordStatus, GetHistogram("CloneMap"), in_memory_)
+                .Then(std::move(callback)));
+}
+
+void AsyncDomStorageDatabase::ReadAllMetadata(
+    ReadAllMetadataCallback callback) {
+  CHECK(is_database_opened_);
+
+  database_.AsyncCall(&DomStorageDatabase::ReadAllMetadata)
+      .Then(base::BindOnce(&RecordExpected<DomStorageDatabase::Metadata>,
+                           GetHistogram("ReadAllMetadata"), in_memory_)
+                .Then(std::move(callback)));
+}
+
+void AsyncDomStorageDatabase::PutMetadata(DomStorageDatabase::Metadata metadata,
+                                          StatusCallback callback) {
+  CHECK(is_database_opened_);
+
+  database_.AsyncCall(&DomStorageDatabase::PutMetadata)
+      .WithArgs(std::move(metadata))
+      .Then(
+          base::BindOnce(&RecordStatus, GetHistogram("PutMetadata"), in_memory_)
+              .Then(std::move(callback)));
+}
+
+void AsyncDomStorageDatabase::DeleteStorageKeysFromSession(
+    std::string session_id,
+    std::vector<blink::StorageKey> metadata_to_delete,
+    std::vector<DomStorageDatabase::MapLocator> maps_to_delete,
+    StatusCallback callback) {
+  CHECK(is_database_opened_);
+
+  database_.AsyncCall(&DomStorageDatabase::DeleteStorageKeysFromSession)
+      .WithArgs(std::move(session_id), std::move(metadata_to_delete),
+                std::move(maps_to_delete))
+      .Then(base::BindOnce(&RecordStatus,
+                           GetHistogram("DeleteStorageKeysFromSession"),
+                           in_memory_)
+                .Then(std::move(callback)));
+}
+
+void AsyncDomStorageDatabase::DeleteSessions(
+    std::vector<std::string> session_ids,
+    std::vector<DomStorageDatabase::MapLocator> maps_to_delete,
+    StatusCallback callback) {
+  CHECK(is_database_opened_);
+
+  database_.AsyncCall(&DomStorageDatabase::DeleteSessions)
+      .WithArgs(std::move(session_ids), std::move(maps_to_delete))
+      .Then(base::BindOnce(&RecordStatus, GetHistogram("DeleteSessions"),
+                           in_memory_)
+                .Then(std::move(callback)));
+}
+
+void AsyncDomStorageDatabase::PurgeOriginsForShutdown(
+    std::set<url::Origin> origins) {
+  CHECK(is_database_opened_);
+
+  database_.PostTaskWithThisObject(base::BindOnce(
+      [](std::set<url::Origin> origins, bool in_memory,
+         std::string histogram_name, DomStorageDatabase* database) {
+        DbStatus status = database->PurgeOrigins(std::move(origins));
+        // We're logging here instead of a future task that might not run
+        // because PurgeOrigins() runs at shutdown.
+        status.Log(histogram_name, in_memory);
+      },
+      std::move(origins), in_memory_, GetHistogram("PurgeOrigins")));
+}
+
+void AsyncDomStorageDatabase::CleanUpStaleData(StatusCallback callback) {
+  CHECK(is_database_opened_);
+
+  database_.AsyncCall(&DomStorageDatabase::CleanUpStaleData)
+      .Then(base::BindOnce(&RecordStatus, GetHistogram("CleanUpStaleData"),
+                           in_memory_)
+                .Then(std::move(callback)));
 }
 
 void AsyncDomStorageDatabase::AddCommitter(Committer* source) {
@@ -98,91 +174,58 @@ void AsyncDomStorageDatabase::RemoveCommitter(Committer* source) {
   DCHECK(erased);
 }
 
-void AsyncDomStorageDatabase::InitiateCommit(Committer* source) {
-  std::vector<Commit> commits;
-  std::vector<base::OnceCallback<void(leveldb::Status)>> commit_dones;
-  size_t total_data_size = 0u;
-  if (base::FeatureList::IsEnabled(kCoalesceStorageAreaCommits)) {
-    commits.reserve(committers_.size());
-    commit_dones.reserve(committers_.size());
-    for (Committer* committer : committers_) {
-      std::optional<Commit> commit = committer->CollectCommit();
-      if (commit) {
-        total_data_size += commit->data_size;
-        commits.emplace_back(std::move(*commit));
-        commit_dones.emplace_back(committer->GetCommitCompleteCallback());
-      }
+void AsyncDomStorageDatabase::InitiateCommit() {
+  CHECK(is_database_opened_);
+
+  std::vector<DomStorageDatabase::MapBatchUpdate> commits;
+  std::vector<base::OnceCallback<void(DbStatus)>> commit_dones;
+  commit_dones.reserve(committers_.size());
+  for (Committer* committer : committers_) {
+    std::optional<DomStorageDatabase::MapBatchUpdate> commit =
+        committer->CollectCommit();
+    if (commit) {
+      commits.push_back(*std::move(commit));
+      commit_dones.emplace_back(committer->GetCommitCompleteCallback());
     }
-  } else {
-    commits.emplace_back(*source->CollectCommit());
-    total_data_size += commits.back().data_size;
-    commit_dones.emplace_back(source->GetCommitCompleteCallback());
   }
 
-  base::UmaHistogramCustomCounts("DOMStorage.CommitSizeBytesAggregated",
-                                 total_data_size,
-                                 /*min=*/100,
-                                 /*exclusive_max=*/12 * 1024 * 1024,
-                                 /*buckets=*/100);
-
   auto run_all = base::BindOnce(
-      [](std::vector<base::OnceCallback<void(leveldb::Status)>> callbacks,
-         leveldb::Status status) {
+      [](std::vector<base::OnceCallback<void(DbStatus)>> callbacks,
+         DbStatus status) {
         for (auto& callback : callbacks) {
           std::move(callback).Run(status);
         }
       },
       std::move(commit_dones));
 
-  RunDatabaseTask(
-      base::BindOnce(
-          [](std::vector<Commit> commits, const DomStorageDatabase& db) {
-            leveldb::WriteBatch batch;
-            for (const Commit& commit : commits) {
-              const auto now = base::TimeTicks::Now();
-              for (const base::TimeTicks& put_time : commit.timestamps) {
-                UMA_HISTOGRAM_LONG_TIMES_100("DOMStorage.CommitMeasuredDelay",
-                                             now - put_time);
-              }
-
-              if (commit.clear_all_first) {
-                db.DeletePrefixed(commit.prefix, &batch);
-              }
-              for (const auto& entry : commit.entries_to_add) {
-                batch.Put(leveldb_env::MakeSlice(entry.key),
-                          leveldb_env::MakeSlice(entry.value));
-              }
-              for (const auto& key : commit.keys_to_delete) {
-                batch.Delete(leveldb_env::MakeSlice(key));
-              }
-              if (commit.copy_to_prefix) {
-                db.CopyPrefixed(commit.prefix, commit.copy_to_prefix.value(),
-                                &batch);
-              }
-            }
-            return db.Commit(&batch);
-          },
-          std::move(commits)),
-      std::move(run_all));
+  database_.AsyncCall(&DomStorageDatabase::UpdateMaps)
+      .WithArgs(std::move(commits))
+      .Then(
+          base::BindOnce(&RecordStatus, GetHistogram("UpdateMaps"), in_memory_)
+              .Then(std::move(run_all)));
 }
 
-void AsyncDomStorageDatabase::OnDatabaseOpened(
-    StatusCallback callback,
-    base::SequenceBound<DomStorageDatabase> database,
-    leveldb::Status status) {
-  database_ = std::move(database);
-  std::vector<BoundDatabaseTask> tasks;
-  std::swap(tasks, tasks_to_run_on_open_);
-  if (status.ok()) {
-    for (auto& task : tasks)
-      database_.PostTaskWithThisObject(std::move(task));
+void AsyncDomStorageDatabase::OnDatabaseOpened(StatusCallback callback,
+                                               DbStatus open_status) {
+  CHECK(!is_database_opened_);
+  is_database_opened_ = open_status.ok();
+
+  RecordStatus(GetHistogram("OpenDatabase"), in_memory_, open_status);
+  std::move(callback).Run(open_status);
+}
+
+std::string_view AsyncDomStorageDatabase::StorageTypeForHistograms() const {
+  switch (storage_type_) {
+    case StorageType::kLocalStorage:
+      return "Storage.LocalStorage";
+    case StorageType::kSessionStorage:
+      return "Storage.SessionStorage";
   }
-  std::move(callback).Run(status);
 }
 
-AsyncDomStorageDatabase::Commit::Commit() = default;
-AsyncDomStorageDatabase::Commit::~Commit() = default;
-AsyncDomStorageDatabase::Commit::Commit(AsyncDomStorageDatabase::Commit&&) =
-    default;
+std::string AsyncDomStorageDatabase::GetHistogram(
+    std::string_view operation) const {
+  return base::StrCat({StorageTypeForHistograms(), ".", operation});
+}
 
 }  // namespace storage

@@ -9,11 +9,17 @@ import "gpu/ipc/common/shared_image_metadata.mojom";
 import "gpu/ipc/common/sync_token.mojom";
 import "ui/gfx/mojom/buffer_types.mojom";
 
+// gpu::SharedImageExportResult
+struct SharedImageExportResult {
+  gpu.mojom.SyncToken sync_token;
+};
+
 // gpu::ExportedSharedImage
 struct ExportedSharedImage {
   gpu.mojom.Mailbox mailbox;
   gpu.mojom.SharedImageMetadata metadata;
   gpu.mojom.SyncToken creation_sync_token;
+  string debug_label;
 
   // Optional params as they are only needed when passed over VideoFrame
   // GpuMemoryBuffers for exporting/importing mappable shared images.
@@ -25,4 +31,6 @@ struct ExportedSharedImage {
   // Necessary to allow the ClientSharedImage that is created from this
   // ExportedSharedImage to use the correct GL texture target.
   uint32 texture_target;
+
+  bool is_software;
 };

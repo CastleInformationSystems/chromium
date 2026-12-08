@@ -3,24 +3,24 @@
 // found in the LICENSE file.
 
 import './trace_report.js';
-import 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
-import 'chrome://resources/cr_elements/cr_button/cr_button.js';
-import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
-import 'chrome://resources/cr_elements/icons.html.js';
+import '//resources/cr_elements/cr_toast/cr_toast.js';
+import '//resources/cr_elements/cr_button/cr_button.js';
+import '//resources/cr_elements/cr_icon/cr_icon.js';
+import '//resources/cr_elements/icons.html.js';
 // <if expr="is_win">
-import 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
+import '//resources/cr_elements/cr_toggle/cr_toggle.js';
 
 // </if>
 
-import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
-import {assert} from 'chrome://resources/js/assert.js';
-import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import type {CrToastElement} from '//resources/cr_elements/cr_toast/cr_toast.js';
+import {assert} from '//resources/js/assert.js';
+import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
-import type {ClientTraceReport} from './trace_report.mojom-webui.js';
-import {TraceReportBrowserProxy} from './trace_report_browser_proxy.js';
 import {getCss} from './trace_report_list.css.js';
 import {getHtml} from './trace_report_list.html.js';
 // clang-format on
+import {TracesBrowserProxy} from './traces_browser_proxy.js';
+import type {ClientTraceReport} from './traces_internals.mojom-webui.js';
 
 export enum NotificationType {
   UPDATE = 'Update',
@@ -61,14 +61,14 @@ export class TraceReportListElement extends CrLitElement {
     return {
       traces_: {type: Array},
       isLoading_: {type: Boolean},
-      notification: {type: Notification},
+      notification: {type: Object},
     };
   }
 
-  private traceReportProxy_: TraceReportBrowserProxy =
-      TraceReportBrowserProxy.getInstance();
-  protected traces_: ClientTraceReport[] = [];
-  protected isLoading_: boolean = false;
+  private traceReportProxy_: TracesBrowserProxy =
+      TracesBrowserProxy.getInstance();
+  protected accessor traces_: ClientTraceReport[] = [];
+  protected accessor isLoading_: boolean = false;
   protected notification_?: Readonly<Notification>;
 
   override connectedCallback(): void {
@@ -95,7 +95,7 @@ export class TraceReportListElement extends CrLitElement {
     return this.traces_.length > 0;
   }
 
-  protected showToastHandler_(e: CustomEvent<Notification>): void {
+  protected onShowToast_(e: CustomEvent<Notification>): void {
     assert(e.detail);
     this.notification_ = e.detail;
     this.$.toast.show();
@@ -135,8 +135,12 @@ export class TraceReportListElement extends CrLitElement {
     return this.notification_?.type || '';
   }
 
-  protected onRefreshTracesClick_(): Promise<void> {
-    return this.initializeList();
+  protected onRefreshTracesClick_(): void {
+    this.initializeList();
+  }
+
+  protected onRefreshTracesRequest_(): void {
+    this.onRefreshTracesClick_();
   }
 
   protected async onDeleteAllTracesClick_(): Promise<void> {
@@ -148,11 +152,7 @@ export class TraceReportListElement extends CrLitElement {
   }
 
   private dispatchToast_(message: string): void {
-    this.dispatchEvent(new CustomEvent('show-toast', {
-      bubbles: true,
-      composed: true,
-      detail: new Notification(NotificationType.ERROR, message),
-    }));
+    this.fire('show-toast', new Notification(NotificationType.ERROR, message));
   }
 }
 

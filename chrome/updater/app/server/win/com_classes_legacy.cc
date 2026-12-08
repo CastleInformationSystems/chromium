@@ -34,6 +34,7 @@
 #include "base/time/time.h"
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
+#include "base/version.h"
 #include "base/win/registry.h"
 #include "base/win/scoped_bstr.h"
 #include "base/win/scoped_handle.h"
@@ -48,9 +49,9 @@
 #include "chrome/updater/prefs.h"
 #include "chrome/updater/registration_data.h"
 #include "chrome/updater/update_service.h"
-#include "chrome/updater/update_usage_stats_task.h"
 #include "chrome/updater/updater_scope.h"
 #include "chrome/updater/updater_version.h"
+#include "chrome/updater/usage_stats_permissions.h"
 #include "chrome/updater/util/progress_sampler.h"
 #include "chrome/updater/util/util.h"
 #include "chrome/updater/util/win_util.h"
@@ -69,7 +70,7 @@ namespace {
 HRESULT OpenCallerProcessHandle(DWORD proc_id,
                                 base::win::ScopedHandle& proc_handle) {
   proc_handle.Set(::OpenProcess(PROCESS_DUP_HANDLE, false, proc_id));
-  return proc_handle.IsValid() ? S_OK : updater::HRESULTFromLastError();
+  return proc_handle.is_valid() ? S_OK : updater::HRESULTFromLastError();
 }
 
 // Extracts a string from a VARIANT if the VARIANT is VT_BSTR or VT_BSTR |
@@ -86,27 +87,6 @@ std::optional<std::wstring> StringFromVariant(const VARIANT& source) {
   return {};
 }
 
-std::string GetStringFromValue(const std::string& value) {
-  return value;
-}
-
-std::string GetStringFromValue(int value) {
-  return base::NumberToString(value);
-}
-
-std::string GetStringFromValue(bool value) {
-  return base::ToString(value);
-}
-
-std::string GetStringFromValue(const updater::UpdatesSuppressedTimes& value) {
-  return base::StringPrintf("%d, %d, %d", value.start_hour_,
-                            value.start_minute_, value.duration_minute_);
-}
-
-std::string GetStringFromValue(const std::vector<std::string>& value) {
-  return base::JoinString(value, ";");
-}
-
 }  // namespace
 
 namespace updater {
@@ -120,6 +100,7 @@ class AppVersionWebImpl : public IDispatchImpl<IAppVersionWeb> {
   AppVersionWebImpl& operator=(const AppVersionWebImpl&) = delete;
 
   HRESULT RuntimeClassInitialize(const std::wstring& version) {
+    VLOG(2) << __func__;
     version_ = version;
 
     return S_OK;
@@ -178,6 +159,7 @@ class CurrentStateImpl : public IDispatchImpl<ICurrentState> {
       const std::wstring& post_install_launch_command_line,
       const std::wstring& post_install_url,
       LONG post_install_action) {
+    VLOG(2) << __func__;
     state_value_ = state_value;
     available_version_ = available_version;
     bytes_downloaded_ = bytes_downloaded;
@@ -402,9 +384,15 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
       const std::wstring& ap,
       const std::wstring& language,
       UpdateService::PolicySameVersionUpdate policy_same_version_update) {
+    VLOG(2) << __func__;
     if (is_install && FAILED(IsCOMCallerAllowed())) {
       VLOG(1) << __func__ << ": admin rights required for installs";
       return E_ACCESSDENIED;
+    }
+
+    if (app_id.empty()) {
+      VLOG(1) << __func__ << ": refusing to handle an empty app_id.";
+      return E_INVALIDARG;
     }
 
     is_install_ = is_install;
@@ -465,7 +453,7 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
           if (!persisted_data->GetProductVersion(obj->app_id_).IsValid()) {
             result->new_install = true;
             request.brand_code = obj->brand_code_;
-            request.version = base::Version(kNullVersion);
+            request.version = kNullVersion;
           }
 
           persisted_data->RegisterApp(request);
@@ -493,17 +481,30 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
         state_change_callback = base::BindRepeating(
             [](AppWebImplPtr obj,
                const UpdateService::UpdateState& state_update) {
-              obj->task_runner_->PostTask(
-                  FROM_HERE, base::BindOnce(&AppWebImpl::UpdateStateCallback,
-                                            obj, state_update));
+              AppServerWin::PostOnTaskRunner(
+                  obj->task_runner_,
+                  base::BindOnce(
+                      [](AppWebImplPtr obj,
+                         const UpdateService::UpdateState& state_update,
+                         base::OnceClosure done) {
+                        obj->UpdateStateCallback(state_update);
+                        std::move(done).Run();
+                      },
+                      obj, state_update));
             },
             obj);
     base::OnceCallback<void(UpdateService::Result)> complete_callback =
         base::BindOnce(
             [](AppWebImplPtr obj, UpdateService::Result result) {
-              obj->task_runner_->PostTask(
-                  FROM_HERE, base::BindOnce(&AppWebImpl::UpdateResultCallback,
-                                            obj, result));
+              AppServerWin::PostOnTaskRunner(
+                  obj->task_runner_,
+                  base::BindOnce(
+                      [](AppWebImplPtr obj, UpdateService::Result result,
+                         base::OnceClosure done) {
+                        obj->UpdateResultCallback(result);
+                        std::move(done).Run();
+                      },
+                      obj, result));
             },
             obj);
 
@@ -537,6 +538,7 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
   // For backward-compatibility purposes, the `CheckForUpdate` call assumes
   // foreground priority and disallows same version updates.
   HRESULT CheckForUpdate() {
+    VLOG(2) << __func__;
     current_operation_ = CurrentOperation::kCheckingForUpdates;
     return DoOperation(
         base::BindOnce(&AppWebImpl::CheckForUpdateImpl, AppWebImplPtr(this)));
@@ -547,6 +549,7 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
           state_change_callback,
       base::OnceCallback<void(UpdateService::Result)> complete_callback,
       scoped_refptr<UpdateService> update_service) {
+    VLOG(2) << __func__;
     CHECK(update_service);
 
     update_service->CheckForUpdate(
@@ -556,6 +559,7 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
   }
 
   HRESULT UpdateOrInstall() {
+    VLOG(2) << __func__;
     current_operation_ = CurrentOperation::kUpdatingOrInstalling;
     return DoOperation(base::BindOnce(
         is_install_ ? &AppWebImpl::InstallImpl : &AppWebImpl::UpdateImpl,
@@ -571,7 +575,7 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
 
     RegistrationRequest request;
     request.app_id = app_id_;
-    request.version = base::Version(kNullVersion);
+    request.version = kNullVersion;
     request.brand_code = brand_code_;
     request.ap = ap_;
 
@@ -660,12 +664,13 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
 
     base::AutoLock lock{lock_};
 
-    if (!state_update_ || !state_update_->next_version.IsValid()) {
+    if (!state_update_ ||
+        !base::Version(state_update_->next_version).IsValid()) {
       return E_FAIL;
     }
 
     return MakeAndInitializeComObject<AppVersionWebImpl>(
-        next, base::UTF8ToWide(state_update_->next_version.GetString()));
+        next, base::UTF8ToWide(state_update_->next_version));
   }
 
   IFACEMETHODIMP get_command(BSTR command_id, IDispatch** command) override {
@@ -678,6 +683,7 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
   }
 
   IFACEMETHODIMP cancel() override {
+    VLOG(2) << __func__;
     AppServerWin::PostRpcTask(base::BindOnce(
         [](const std::string& app_id) {
           scoped_refptr<UpdateService> update_service =
@@ -700,8 +706,8 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
 
     LONG state_value = STATE_INIT;
     std::wstring available_version;
-    ULONG bytes_downloaded = -1;
-    ULONG total_bytes_to_download = -1;
+    ULONG bytes_downloaded = 0;
+    ULONG total_bytes_to_download = 0;
     std::optional<base::TimeDelta> remaining_download_time;
     LONG install_progress_percentage = -1;
     std::optional<base::TimeDelta> remaining_install_time;
@@ -740,6 +746,12 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
         case UpdateService::UpdateState::State::kDownloading:
           state_value = STATE_DOWNLOADING;
           break;
+        case UpdateService::UpdateState::State::kDecompressing:
+          state_value = STATE_EXTRACTING;
+          break;
+        case UpdateService::UpdateState::State::kPatching:
+          state_value = STATE_APPLYING_DIFFERENTIAL_PATCH;
+          break;
         case UpdateService::UpdateState::State::kInstalling:
           state_value = STATE_INSTALLING;
           break;
@@ -754,8 +766,7 @@ class AppWebImpl : public IDispatchImpl<IAppWeb> {
           break;
       }
 
-      available_version =
-          base::UTF8ToWide(state_update_->next_version.GetString());
+      available_version = base::UTF8ToWide(state_update_->next_version);
       bytes_downloaded = state_update_->downloaded_bytes;
       total_bytes_to_download = state_update_->total_bytes;
       install_progress_percentage = state_update_->install_progress;
@@ -923,13 +934,17 @@ class AppBundleWebImpl : public IDispatchImpl<IAppBundleWeb> {
   AppBundleWebImpl(const AppBundleWebImpl&) = delete;
   AppBundleWebImpl& operator=(const AppBundleWebImpl&) = delete;
 
-  HRESULT RuntimeClassInitialize() { return S_OK; }
+  HRESULT RuntimeClassInitialize() {
+    LogComCaller(__FUNCTION__);
+    return S_OK;
+  }
 
   // Overrides for IAppBundleWeb.
   IFACEMETHODIMP createApp(BSTR app_id,
                            BSTR brand_code,
                            BSTR language,
                            BSTR ap) override {
+    VLOG(2) << __func__;
     if (!ValidateAppId(app_id) || !ValidateBrandCode(brand_code) ||
         !ValidateLanguage(language) || !ValidateAP(ap)) {
       return E_INVALIDARG;
@@ -947,6 +962,7 @@ class AppBundleWebImpl : public IDispatchImpl<IAppBundleWeb> {
   }
 
   IFACEMETHODIMP createInstalledApp(BSTR app_id) override {
+    VLOG(2) << __func__;
     if (!ValidateAppId(app_id)) {
       return E_INVALIDARG;
     }
@@ -998,6 +1014,7 @@ class AppBundleWebImpl : public IDispatchImpl<IAppBundleWeb> {
   IFACEMETHODIMP initialize() override { return S_OK; }
 
   IFACEMETHODIMP checkForUpdate() override {
+    VLOG(2) << __func__;
     base::AutoLock lock{lock_};
     if (!app_web_) {
       return E_UNEXPECTED;
@@ -1018,6 +1035,7 @@ class AppBundleWebImpl : public IDispatchImpl<IAppBundleWeb> {
   }
 
   IFACEMETHODIMP install() override {
+    VLOG(2) << __func__;
     base::AutoLock lock{lock_};
 
     if (!app_web_) {
@@ -1038,6 +1056,7 @@ class AppBundleWebImpl : public IDispatchImpl<IAppBundleWeb> {
   }
 
   IFACEMETHODIMP cancel() override {
+    VLOG(2) << __func__;
     base::AutoLock lock{lock_};
     return app_web_ ? app_web_->cancel() : E_UNEXPECTED;
   }
@@ -1070,6 +1089,7 @@ LegacyOnDemandImpl::~LegacyOnDemandImpl() = default;
 
 STDMETHODIMP LegacyOnDemandImpl::createAppBundleWeb(
     IDispatch** app_bundle_web) {
+  VLOG(2) << __func__;
   if (!app_bundle_web) {
     return E_INVALIDARG;
   }
@@ -1096,6 +1116,7 @@ STDMETHODIMP LegacyProcessLauncherImpl::LaunchCmdElevated(
     const WCHAR* command_id,
     DWORD caller_proc_id,
     ULONG_PTR* proc_handle) {
+  VLOG(2) << __func__;
   if (!ValidateAppId(app_id) || !ValidateCommandId(command_id) ||
       !proc_handle) {
     return E_INVALIDARG;
@@ -1163,6 +1184,7 @@ HRESULT LegacyAppCommandWebImpl::RuntimeClassInitialize(
     const std::wstring& app_id,
     const std::wstring& command_id,
     PingSender ping_sender) {
+  VLOG(2) << __func__;
   app_command_runner_ =
       AppCommandRunner::LoadAppCommand(scope, app_id, command_id);
   scope_ = scope;
@@ -1177,12 +1199,15 @@ STDMETHODIMP LegacyAppCommandWebImpl::get_status(UINT* status) {
     return E_INVALIDARG;
   }
 
+  if (!app_command_runner_.has_value()) {
+    return E_UNEXPECTED;
+  }
+
   if (!process_.IsValid()) {
     *status = COMMAND_STATUS_INIT;
-  } else if (process_.IsRunning()) {
-    *status = COMMAND_STATUS_RUNNING;
   } else {
-    *status = COMMAND_STATUS_COMPLETE;
+    *status = app_command_runner_.value()->TimedWait() ? COMMAND_STATUS_COMPLETE
+                                                       : COMMAND_STATUS_RUNNING;
   }
 
   return S_OK;
@@ -1204,8 +1229,14 @@ STDMETHODIMP LegacyAppCommandWebImpl::get_exitCode(DWORD* exit_code) {
 }
 
 STDMETHODIMP LegacyAppCommandWebImpl::get_output(BSTR* output) {
-  LOG(ERROR) << "Reached unimplemented COM method: " << __func__;
-  return E_NOTIMPL;
+  if (!app_command_runner_.has_value()) {
+    return E_UNEXPECTED;
+  }
+
+  *output = base::win::ScopedBstr(
+                base::UTF8ToWide(app_command_runner_.value()->output()))
+                .Release();
+  return S_OK;
 }
 
 STDMETHODIMP LegacyAppCommandWebImpl::execute(VARIANT substitution1,
@@ -1237,59 +1268,83 @@ STDMETHODIMP LegacyAppCommandWebImpl::execute(VARIANT substitution1,
     substitutions.push_back(substitution_string.value());
   }
 
-  const HRESULT hr = app_command_runner_->Run(substitutions, process_);
-  if (FAILED(hr)) {
-    VLOG(2) << __func__ << ": AppCommand failed to launch: " << hr;
-    ping_sender_.Run(scope_, app_id_, command_id_,
-                     {
-                         .error_code = hr,
-                         .extra_code1 = kErrorAppCommandLaunchFailed,
-                     });
-    return hr;
-  }
+  const HRESULT hr = app_command_runner_.value()->Run(substitutions, process_);
+  using LegacyAppCommandWebImplPtr =
+      Microsoft::WRL::ComPtr<LegacyAppCommandWebImpl>;
+  AppServerWin::PostOnTaskRunner(
+      base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::WithBaseSyncPrimitives()}),
+      base::BindOnce(
+          [](PingSender ping_sender, UpdaterScope scope,
+             const std::string& app_id, const std::string& command_id,
+             update_client::Callback callback, base::Process process,
+             HRESULT hr, base::OnceClosure done) {
+            auto error_params = [&]() -> ErrorParams {
+              if (FAILED(hr)) {
+                VLOG(2) << __func__ << ": AppCommand failed to launch: " << hr;
+                return {
+                    .error_code = hr,
+                    .extra_code1 = kErrorAppCommandLaunchFailed,
+                };
+              }
 
-  base::ThreadPool::CreateSequencedTaskRunner(
-      {base::MayBlock(), base::WithBaseSyncPrimitives()})
-      ->PostTask(FROM_HERE,
-                 base::BindOnce(
-                     [](base::Process process) -> ErrorParams {
-                       int exit_code = -1;
-                       if (process.WaitForExitWithTimeout(kWaitForAppInstaller,
-                                                          &exit_code)) {
-                         VLOG(2) << "AppCommand completed: " << exit_code;
-                         return {
-                             .error_code = exit_code,
-                             .extra_code1 = 0,
-                         };
-                       }
-                       VLOG(2) << "AppCommand timed out.";
-                       return {
-                           .error_code = HRESULT_FROM_WIN32(ERROR_TIMEOUT),
-                           .extra_code1 = kErrorAppCommandTimedOut,
-                       };
-                     },
-                     process_.Duplicate())
-                     .Then(base::BindOnce(ping_sender_, scope_, app_id_,
-                                          command_id_)));
+              int exit_code = -1;
+              if (process.WaitForExitWithTimeout(kWaitForAppInstaller,
+                                                 &exit_code)) {
+                VLOG(2) << "AppCommand completed: " << exit_code;
+                return {
+                    .error_code = exit_code,
+                    .extra_code1 = 0,
+                };
+              }
+              VLOG(2) << "AppCommand timed out.";
+              return {
+                  .error_code = HRESULT_FROM_WIN32(ERROR_TIMEOUT),
+                  .extra_code1 = kErrorAppCommandTimedOut,
+              };
+            }();
+
+            ping_sender.Run(
+                scope, app_id, command_id, error_params,
+                base::BindOnce(
+                    [](update_client::Callback callback, base::OnceClosure done,
+                       update_client::Error error) {
+                      std::move(callback).Run(error);
+                      std::move(done).Run();
+                    },
+                    std::move(callback), std::move(done)));
+          },
+          ping_sender_, scope_, app_id_, command_id_,
+          base::BindOnce(
+              [](LegacyAppCommandWebImplPtr obj, update_client::Error error) {
+                VLOG(1) << "App command ping for appid: " << obj->app_id_
+                        << " completed or was skipped: " << error;
+              },
+              LegacyAppCommandWebImplPtr(this)),
+          process_.Duplicate(), hr));
   return hr;
 }
 
 void LegacyAppCommandWebImpl::SendPing(UpdaterScope scope,
                                        const std::string& app_id,
                                        const std::string& command_id,
-                                       ErrorParams error_params) {
+                                       ErrorParams error_params,
+                                       update_client::Callback callback) {
+  VLOG(2) << __func__;
+  if (!AnyAppEnablesUsageStats(scope)) {
+    AppServerWin::PostRpcTask(
+        base::BindOnce(std::move(callback), update_client::Error::NONE));
+    return;
+  }
+
   AppServerWin::PostRpcTask(base::BindOnce(
       [](UpdaterScope scope, const std::string& app_id,
-         const std::string& command_id, ErrorParams error_params) {
+         const std::string& command_id, ErrorParams error_params,
+         update_client::Callback callback) {
         scoped_refptr<Configurator> config =
             GetAppServerWinInstance()->config();
         scoped_refptr<PersistedData> persisted_data =
             config->GetUpdaterPersistedData();
-        if (!persisted_data->GetUsageStatsEnabled() &&
-            !AnyAppUsageStatsAllowed(scope)) {
-          return;
-        }
-
         update_client::CrxComponent app_command_data;
         app_command_data.ap = persisted_data->GetAP(app_id);
         app_command_data.app_id = app_id;
@@ -1310,11 +1365,9 @@ void LegacyAppCommandWebImpl::SendPing(UpdaterScope scope,
                 .extra_code1 = error_params.extra_code1,
                 .app_command_id = command_id,
             },
-            base::BindOnce([](update_client::Error error) {
-              VLOG(1) << "App command ping completed: " << error;
-            }));
+            std::move(callback));
       },
-      scope, app_id, command_id, error_params));
+      scope, app_id, command_id, error_params, std::move(callback)));
 }
 
 PolicyStatusImpl::PolicyStatusImpl()
@@ -1334,6 +1387,8 @@ PolicyStatusImpl::PolicyStatusImpl()
 PolicyStatusImpl::~PolicyStatusImpl() = default;
 
 HRESULT PolicyStatusImpl::RuntimeClassInitialize() {
+  VLOG(2) << __func__;
+  LogComCaller(__FUNCTION__);
   return S_OK;
 }
 
@@ -1603,6 +1658,7 @@ STDMETHODIMP PolicyStatusImpl::get_lastCheckedTime(DATE* last_checked) {
 }
 
 STDMETHODIMP PolicyStatusImpl::refreshPolicies() {
+  VLOG(2) << __func__;
   // Capture `this` object throughout the policy fetch to have an outstanding
   // self reference of the COM object, otherwise the server could shutdown if
   // the caller releases its interface pointer when this function returns.
@@ -1852,14 +1908,10 @@ template <typename T>
   return MakeAndInitializeComObject<PolicyStatusValueImpl>(
       policy_status_value,
       value.effective_policy() ? value.effective_policy()->source : "",
-      value.effective_policy()
-          ? GetStringFromValue(value.effective_policy()->policy)
-          : "",
+      value.effective_policy() ? value.effective_policy()->ToString() : "",
       value.conflict_policy() != std::nullopt,
       value.conflict_policy() ? value.conflict_policy()->source : "",
-      value.conflict_policy()
-          ? GetStringFromValue(value.conflict_policy()->policy)
-          : "");
+      value.conflict_policy() ? value.conflict_policy()->ToString() : "");
 }
 
 HRESULT PolicyStatusValueImpl::RuntimeClassInitialize(
@@ -1868,6 +1920,7 @@ HRESULT PolicyStatusValueImpl::RuntimeClassInitialize(
     bool has_conflict,
     const std::string& conflict_source,
     const std::string& conflict_value) {
+  VLOG(2) << __func__;
   source_ = base::UTF8ToWide(source);
   value_ = base::UTF8ToWide(value);
   has_conflict_ = has_conflict ? VARIANT_TRUE : VARIANT_FALSE;

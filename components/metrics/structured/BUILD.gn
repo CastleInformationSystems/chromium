@@ -53,6 +53,7 @@ source_set("structured") {
     ":structured_events",
     ":structured_metrics_validator",
     "//base",
+    "//components/background_task_scheduler",
     "//components/metrics",
     "//components/metrics/structured/lib",
     "//components/metrics/structured/lib:proto",
@@ -107,8 +108,7 @@ proto_library("proto") {
   # which means protos can't be referred to by absolute paths from within other
   # protos.
   import_dirs = [ "//third_party/metrics_proto" ]
-  proto_deps = [ "//third_party/metrics_proto" ]
-  link_deps = [ "//third_party/metrics_proto" ]
+  deps = [ "//third_party/metrics_proto" ]
 }
 
 # Sources used by all source sets in this BUILD file.
@@ -295,7 +295,7 @@ source_set("test_support") {
     ":structured_metrics_validator",
     "//base",
     "//base/test:test_support",
-    "//components/metrics:metrics",
+    "//components/metrics",
     "//components/metrics/structured/lib",
   ]
 }

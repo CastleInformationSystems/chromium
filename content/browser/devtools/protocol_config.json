@@ -19,7 +19,9 @@
             },
             {
                 "domain": "Browser",
-                "include": ["getVersion", "getHistograms", "getHistogram", "getBrowserCommandLine", "grantPermissions", "setDownloadBehavior", "cancelDownload", "resetPermissions", "crash", "crashGpuProcess", "setPermission"]
+                "include": ["getVersion", "getHistograms", "getHistogram", "getBrowserCommandLine", "grantPermissions", "setDownloadBehavior", "cancelDownload", "resetPermissions", "crash", "crashGpuProcess", "setPermission",
+                "addPrivacySandboxCoordinatorKeyConfig"],
+                "async": ["addPrivacySandboxCoordinatorKeyConfig", "grantPermissions", "resetPermissions", "setPermission"]
             },
             {
                 "domain": "DOM",
@@ -42,8 +44,12 @@
                   "setDevicePostureOverride",
                   "clearDevicePostureOverride",
 
+                  "setDisplayFeaturesOverride",
+                  "clearDisplayFeaturesOverride",
+
                   "setPressureSourceOverrideEnabled",
                   "setPressureStateOverride",
+                  "setPressureDataOverride",
 
                   "setIdleOverride",
                   "clearIdleOverride",
@@ -61,7 +67,8 @@
                 "async": [
                   "getOverriddenSensorInformation",
                   "setSensorOverrideReadings",
-                  "setPressureStateOverride"
+                  "setPressureStateOverride",
+                  "setPressureDataOverride"
                 ]
             },
             {
@@ -95,9 +102,53 @@
             },
             {
                 "domain": "Network",
-                "include": ["enable", "disable", "clearBrowserCache", "clearBrowserCookies", "getCookies", "getAllCookies", "deleteCookies", "setCookie", "setCookies", "setExtraHTTPHeaders", "canEmulateNetworkConditions", "emulateNetworkConditions", "setBypassServiceWorker", "setRequestInterception", "continueInterceptedRequest", "getResponseBody", "getResponseBodyForInterception", "setCacheDisabled", "takeResponseBodyForInterceptionAsStream", "getSecurityIsolationStatus", "loadNetworkResource", "setAcceptedEncodings", "clearAcceptedEncodingsOverride", "enableReportingApi", "setCookieControls"],
-                "include_events": ["requestWillBeSent", "responseReceived", "loadingFinished", "loadingFailed", "requestIntercepted", "signedExchangeReceived", "requestWillBeSentExtraInfo", "responseReceivedExtraInfo", "responseReceivedEarlyHints", "trustTokenOperationDone", "subresourceWebBundleMetadataReceived", "subresourceWebBundleMetadataError", "subresourceWebBundleInnerResponseParsed", "subresourceWebBundleInnerResponseError", "policyUpdated", "reportingApiReportAdded", "reportingApiReportUpdated", "reportingApiEndpointsChangedForOrigin"],
-                "async": ["clearBrowserCookies", "clearBrowserCache", "getCookies", "getAllCookies", "deleteCookies", "setCookie", "setCookies", "continueInterceptedRequest", "getResponseBody", "getResponseBodyForInterception", "takeResponseBodyForInterceptionAsStream", "loadNetworkResource"]
+                "include": [
+                  "enable",
+                  "disable",
+                  "clearBrowserCache",
+                  "clearBrowserCookies",
+                  "getCookies",
+                  "getAllCookies",
+                  "deleteCookies",
+                  "setCookie",
+                  "setCookies",
+                  "setExtraHTTPHeaders",
+                  "canEmulateNetworkConditions",
+                  "emulateNetworkConditions",
+                  "emulateNetworkConditionsByRule",
+                  "setBypassServiceWorker",
+                  "setRequestInterception",
+                  "continueInterceptedRequest",
+                  "getResponseBody",
+                  "getResponseBodyForInterception",
+                  "setCacheDisabled",
+                  "takeResponseBodyForInterceptionAsStream",
+                  "getSecurityIsolationStatus",
+                  "loadNetworkResource",
+                  "setAcceptedEncodings",
+                  "clearAcceptedEncodingsOverride",
+                  "enableReportingApi",
+                  "enableDeviceBoundSessions",
+                  "fetchSchemefulSite",
+                  "setCookieControls",
+                  "configureDurableMessages"
+                ],
+                "include_events": ["requestWillBeSent", "responseReceived", "loadingFinished", "loadingFailed", "requestIntercepted", "signedExchangeReceived", "requestWillBeSentExtraInfo", "responseReceivedExtraInfo", "responseReceivedEarlyHints", "trustTokenOperationDone", "policyUpdated", "reportingApiReportAdded", "reportingApiReportUpdated", "reportingApiEndpointsChangedForOrigin", "deviceBoundSessionsAdded", "deviceBoundSessionEventOccurred"],
+                "async": [
+                  "configureDurableMessages",
+                  "clearBrowserCookies",
+                  "clearBrowserCache",
+                  "getCookies",
+                  "getAllCookies",
+                  "deleteCookies",
+                  "setCookie",
+                  "setCookies",
+                  "continueInterceptedRequest",
+                  "getResponseBody",
+                  "getResponseBodyForInterception",
+                  "takeResponseBodyForInterceptionAsStream",
+                  "loadNetworkResource"
+                ]
             },
             {
                 "domain": "Overlay",
@@ -107,11 +158,11 @@
                 "domain": "Page",
                 "include": ["enable", "disable", "reload", "navigate", "stopLoading", "getNavigationHistory", "navigateToHistoryEntry", "resetNavigationHistory", "captureScreenshot",
                     "startScreencast", "stopScreencast", "screencastFrameAck", "handleJavaScriptDialog", "setColorPickerEnabled",
-                    "bringToFront", "setDownloadBehavior", "getAppManifest", "crash", "close", "setWebLifecycleState", "captureSnapshot", "getInstallabilityErrors", "getManifestIcons", "setBypassCSP", "getAppId", "addCompilationCache", "setPrerenderingAllowed"],
+                    "bringToFront", "setDownloadBehavior", "getAppManifest", "crash", "close", "setWebLifecycleState", "captureSnapshot", "getInstallabilityErrors", "getManifestIcons", "setBypassCSP", "getAppId", "addCompilationCache", "setPrerenderingAllowed", "getAnnotatedPageContent"],
                 "include_events": ["frameDetached", "colorPicked", "interstitialShown", "interstitialHidden", "javascriptDialogOpening",
                      "javascriptDialogClosed", "downloadWillBegin", "downloadProgress", "screencastVisibilityChanged", "screencastFrame",
                      "backForwardCacheNotUsed", "frameStartedLoading", "frameStoppedLoading", "frameStartedNavigating"],
-                "async": ["captureScreenshot", "navigate", "getAppManifest", "reload", "captureSnapshot", "getInstallabilityErrors", "getManifestIcons", "getAppId"]
+                "async": ["captureScreenshot", "navigate", "getAppManifest", "reload", "captureSnapshot", "getInstallabilityErrors", "getManifestIcons", "getAppId", "getAnnotatedPageContent"]
             },
             {
                 "domain": "Preload",
@@ -145,7 +196,7 @@
             },
             {
                 "domain": "Target",
-                "async": ["createBrowserContext", "disposeBrowserContext", "setAutoAttach", "autoAttachRelated" ]
+                "async": ["createBrowserContext", "disposeBrowserContext", "setAutoAttach", "autoAttachRelated", "exposeDevToolsProtocol" ]
             },
             {
                 "domain": "Tethering",
@@ -176,9 +227,23 @@
             {
                 "domain": "BluetoothEmulation",
                 "async": [
+                    "setSimulatedCentralState",
                     "simulatePreconnectedPeripheral",
-                    "simulateAdvertisement"
+                    "simulateAdvertisement",
+                    "simulateGATTOperationResponse",
+                    "simulateCharacteristicOperationResponse",
+                    "simulateDescriptorOperationResponse",
+                    "addService",
+                    "removeService",
+                    "addCharacteristic",
+                    "removeCharacteristic",
+                    "addDescriptor",
+                    "removeDescriptor",
+                    "simulateGATTDisconnection"
                 ]
+            },
+            {
+                "domain": "SmartCardEmulation"
             }
         ]
     },

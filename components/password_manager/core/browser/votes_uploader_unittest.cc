@@ -84,8 +84,7 @@ FormPredictions MakeSimpleSingleUsernamePredictions() {
   form_predictions.form_signature = kSingleUsernameFormSignature;
   form_predictions.fields.emplace_back(
       kSingleUsernameRendererId, kSingleUsernameFieldSignature,
-      autofill::NO_SERVER_DATA, /*may_use_prefilled_placeholder=*/false,
-      /*is_override=*/false);
+      autofill::NO_SERVER_DATA, /*is_override=*/false);
   return form_predictions;
 }
 
@@ -158,7 +157,7 @@ class VotesUploaderTest : public testing::Test {
   PasswordForm form_to_upload_;
   PasswordForm submitted_form_;
 
-  std::string login_form_signature_ = "123";
+  FormSignature login_form_signature_ = FormSignature(123);
 };
 
 TEST_F(VotesUploaderTest, UploadPasswordVoteUpdate) {
@@ -418,8 +417,10 @@ TEST_F(VotesUploaderTest, InitialValueDetection) {
   PasswordForm password_form;
   password_form.username_element_renderer_id = username_field_renderer_id;
 
+  autofill::EncodeUploadRequestOptions options;
+
   votes_uploader.SetInitialHashValueOfUsernameField(username_field_renderer_id,
-                                                    &form_structure);
+                                                    form_structure, options);
 
   const uint32_t expected_hash = 1377800651 % kNumberOfHashValues;
 
@@ -427,8 +428,8 @@ TEST_F(VotesUploaderTest, InitialValueDetection) {
   for (auto& f : form_structure) {
     if (f->renderer_id() == username_field_renderer_id) {
       found_fields++;
-      ASSERT_TRUE(f->initial_value_hash());
-      EXPECT_EQ(f->initial_value_hash().value(), expected_hash);
+      EXPECT_EQ(options.fields[f->global_id()].initial_value_hash,
+                expected_hash);
     }
   }
   EXPECT_EQ(found_fields, 1);
@@ -616,21 +617,6 @@ TEST_F(VotesUploaderTest, GeneratePasswordAttributesMetadata_NonAsciiPassword) {
   }
 }
 
-TEST_F(VotesUploaderTest, NoSingleUsernameDataNoUpload) {
-  VotesUploader votes_uploader(&client_, false);
-  EXPECT_CALL(mock_autofill_crowdsourcing_manager_, StartUploadRequest)
-      .Times(0);
-  base::HistogramTester histogram_tester;
-  votes_uploader.set_should_send_username_first_flow_votes(true);
-  votes_uploader.MaybeSendSingleUsernameVotes();
-
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.SingleUsername.VoteDataAvailability",
-      static_cast<int>(
-          VotesUploader::SingleUsernameVoteDataAvailability::kNone),
-      1);
-}
-
 TEST_F(VotesUploaderTest, UploadSingleUsernameMultipleFieldsInUsernameForm) {
   VotesUploader votes_uploader(&client_, false);
 
@@ -641,15 +627,12 @@ TEST_F(VotesUploaderTest, UploadSingleUsernameMultipleFieldsInUsernameForm) {
   form_predictions.fields.emplace_back(
       FieldRendererId(kSingleUsernameRendererId.value() - 1),
       FieldSignature(kSingleUsernameFieldSignature.value() - 1),
-      autofill::NO_SERVER_DATA,
-      /*may_use_prefilled_placeholder=*/false,
-      /*is_override=*/false);
+      autofill::NO_SERVER_DATA, /*is_override=*/false);
 
   // Add the username field.
   form_predictions.fields.emplace_back(
       kSingleUsernameRendererId, kSingleUsernameFieldSignature,
-      autofill::NO_SERVER_DATA, /*may_use_prefilled_placeholder=*/false,
-      /*is_override=*/false);
+      autofill::NO_SERVER_DATA, /*is_override=*/false);
 
   std::u16string single_username_candidate_value = u"username_candidate_value";
   votes_uploader.add_single_username_vote_data(SingleUsernameVoteData(
@@ -676,14 +659,7 @@ TEST_F(VotesUploaderTest, UploadSingleUsernameMultipleFieldsInUsernameForm) {
         .Times(0);
   }
 
-  base::HistogramTester histogram_tester;
   votes_uploader.MaybeSendSingleUsernameVotes();
-
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.SingleUsername.VoteDataAvailability",
-      static_cast<int>(VotesUploader::SingleUsernameVoteDataAvailability::
-                           kUsernameFirstOnly),
-      1);
 }
 
 // Tests that a negative vote is sent if the username candidate field
@@ -895,67 +871,6 @@ TEST_F(VotesUploaderTest, NotSingleUsernameValueDeletedInPrompt) {
   votes_uploader.MaybeSendSingleUsernameVotes();
 }
 
-// Tests FieldNameCollisionInVotes metric doesn't report "true" when multiple
-// fields in the form to be uploaded have the same name.
-TEST_F(VotesUploaderTest, FieldNameCollisionInVotes) {
-  VotesUploader votes_uploader(&client_, false);
-  std::u16string password_element = GetFieldNameByIndex(5);
-  form_to_upload_.password_element = password_element;
-  form_to_upload_.password_element_renderer_id = FieldRendererId(5);
-  submitted_form_.password_element = password_element;
-  submitted_form_.password_element_renderer_id = FieldRendererId(5);
-  form_to_upload_.confirmation_password_element = password_element;
-  form_to_upload_.confirmation_password_element_renderer_id =
-      FieldRendererId(11);
-  submitted_form_.confirmation_password_element = password_element;
-  submitted_form_.confirmation_password_element_renderer_id =
-      FieldRendererId(11);
-
-  auto upload_contents_matcher = IsPasswordUpload(
-      FormSignatureIs(CalculateFormSignature(form_to_upload_.form_data)),
-      LoginFormSignatureIs(login_form_signature_),
-      FieldsContain(UploadField(5, FieldType::PASSWORD),
-                    UploadField(11, FieldType::CONFIRMATION_PASSWORD)));
-  EXPECT_CALL(mock_autofill_crowdsourcing_manager_,
-              StartUploadRequest(upload_contents_matcher, _,
-                                 /*is_password_manager_upload=*/true));
-  base::HistogramTester histogram_tester;
-  EXPECT_TRUE(votes_uploader.UploadPasswordVote(
-      form_to_upload_, submitted_form_, FieldType::PASSWORD,
-      login_form_signature_));
-
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.FieldNameCollisionInVotes", false, 1);
-}
-
-// Tests FieldNameCollisionInVotes metric reports "false" when all fields in the
-// form to be uploaded have different names.
-TEST_F(VotesUploaderTest, NoFieldNameCollisionInVotes) {
-  VotesUploader votes_uploader(&client_, false);
-  form_to_upload_.password_element_renderer_id = FieldRendererId(5);
-  submitted_form_.password_element_renderer_id = FieldRendererId(5);
-  form_to_upload_.confirmation_password_element_renderer_id =
-      FieldRendererId(12);
-  submitted_form_.confirmation_password_element_renderer_id =
-      FieldRendererId(12);
-
-  auto upload_contents_matcher = IsPasswordUpload(
-      FormSignatureIs(CalculateFormSignature(form_to_upload_.form_data)),
-      LoginFormSignatureIs(login_form_signature_),
-      FieldsContain(UploadField(5, FieldType::PASSWORD),
-                    UploadField(12, FieldType::CONFIRMATION_PASSWORD)));
-  EXPECT_CALL(mock_autofill_crowdsourcing_manager_,
-              StartUploadRequest(upload_contents_matcher, _,
-                                 /*is_password_manager_upload=*/true));
-  base::HistogramTester histogram_tester;
-  EXPECT_TRUE(votes_uploader.UploadPasswordVote(
-      form_to_upload_, submitted_form_, FieldType::PASSWORD,
-      login_form_signature_));
-
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.FieldNameCollisionInVotes", false, 1);
-}
-
 TEST_F(VotesUploaderTest, ForgotPasswordFormVote) {
   VotesUploader votes_uploader(&client_, false);
   std::u16string single_username_candidate_value = u"username_candidate_value";
@@ -978,64 +893,9 @@ TEST_F(VotesUploaderTest, ForgotPasswordFormVote) {
               StartUploadRequest(upload_contents_matcher, _,
                                  /*is_password_manager_upload=*/true));
 
-  base::HistogramTester histogram_tester;
   votes_uploader.MaybeSendSingleUsernameVotes();
-
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.SingleUsername.VoteDataAvailability",
-      static_cast<int>(VotesUploader::SingleUsernameVoteDataAvailability::
-                           kForgotPasswordOnly),
-      1);
 }
 
-// Tests "PasswordManager.SingleUsername.VoteDataAvailability" UMA recording
-// when both UFF and FPF data is available and has info about the same form.
-TEST_F(VotesUploaderTest, SingleUsernameVoteDataUffOverlapsWithFpf) {
-  VotesUploader votes_uploader(&client_, false);
 
-  SingleUsernameVoteData data(kSingleUsernameRendererId, u"possible_username",
-                              MakeSimpleSingleUsernamePredictions(),
-                              /*stored_credentials=*/{},
-                              PasswordFormHadMatchingUsername(false));
-
-  votes_uploader.add_single_username_vote_data(data);
-  votes_uploader.AddForgotPasswordVoteData(data);
-
-  base::HistogramTester histogram_tester;
-  votes_uploader.MaybeSendSingleUsernameVotes();
-
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.SingleUsername.VoteDataAvailability",
-      static_cast<int>(
-          VotesUploader::SingleUsernameVoteDataAvailability::kBothWithOverlap),
-      1);
-}
-
-// Tests "PasswordManager.SingleUsername.VoteDataAvailability" UMA recording
-// when both UFF and FPF data is available and has info about different forms.
-TEST_F(VotesUploaderTest, SingleUsernameVoteDataUffNoOverlapWithFpf) {
-  VotesUploader votes_uploader(&client_, false);
-
-  SingleUsernameVoteData data1(FieldRendererId(100), u"maybe_username",
-                               MakeSimpleSingleUsernamePredictions(),
-                               /*stored_credentials=*/{},
-                               PasswordFormHadMatchingUsername(false));
-  votes_uploader.add_single_username_vote_data(data1);
-
-  SingleUsernameVoteData data2(FieldRendererId(200), u"also_maybe_username",
-                               MakeSimpleSingleUsernamePredictions(),
-                               /*stored_credentials=*/{},
-                               PasswordFormHadMatchingUsername(false));
-  votes_uploader.AddForgotPasswordVoteData(data2);
-
-  base::HistogramTester histogram_tester;
-  votes_uploader.MaybeSendSingleUsernameVotes();
-
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.SingleUsername.VoteDataAvailability",
-      static_cast<int>(
-          VotesUploader::SingleUsernameVoteDataAvailability::kBothNoOverlap),
-      1);
-}
 
 }  // namespace password_manager

@@ -12,7 +12,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -33,10 +33,10 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.LooperMode;
-import org.robolectric.shadows.ShadowLooper;
 
+import org.chromium.base.ChildBindingState;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Feature;
 
 import java.util.HashSet;
@@ -45,7 +45,6 @@ import java.util.Set;
 /** Unit tests for the ChildConnectionAllocator class. */
 @Config(manifest = Config.NONE)
 @RunWith(BaseRobolectricTestRunner.class)
-@LooperMode(LooperMode.Mode.LEGACY)
 public class ChildConnectionAllocatorTest {
     private static final String TEST_PACKAGE_NAME = "org.chromium.allocator_test";
 
@@ -93,7 +92,7 @@ public class ChildConnectionAllocatorTest {
                                     }
                                 })
                         .when(mConnection)
-                        .start(anyBoolean(), any(ChildProcessConnection.ServiceCallback.class));
+                        .start(anyInt(), any(ChildProcessConnection.ServiceCallback.class));
             }
             return mConnection;
         }
@@ -144,7 +143,7 @@ public class ChildConnectionAllocatorTest {
                                 }
                             })
                     .when(mConnection)
-                    .start(anyBoolean(), any(ChildProcessConnection.ServiceCallback.class));
+                    .start(anyInt(), any(ChildProcessConnection.ServiceCallback.class));
         }
 
         public void simulateServiceStartFailed() {
@@ -174,7 +173,6 @@ public class ChildConnectionAllocatorTest {
                         MAX_CONNECTION_NUMBER,
                         /* bindToCaller= */ true,
                         /* bindAsExternalService= */ false,
-                        /* useStrongBinding= */ false,
                         /* fallbackToNextSlot= */ false,
                         /* isSandboxedForHistograms= */ false);
         mAllocator.setConnectionFactoryForTesting(mTestConnectionFactory);
@@ -187,7 +185,6 @@ public class ChildConnectionAllocatorTest {
                         "AllocatorTest",
                         /* bindToCaller= */ true,
                         /* bindAsExternalService= */ false,
-                        /* useStrongBinding= */ false,
                         10);
         mVariableSizeAllocator.setConnectionFactoryForTesting(mTestConnectionFactory);
 
@@ -199,7 +196,6 @@ public class ChildConnectionAllocatorTest {
                         "AllocatorTest",
                         /* bindToCaller= */ true,
                         /* bindAsExternalService= */ false,
-                        /* useStrongBinding= */ false,
                         10);
         mWorkaroundAllocator.setConnectionFactoryForTesting(mTestConnectionFactory);
     }
@@ -212,12 +208,15 @@ public class ChildConnectionAllocatorTest {
 
         ChildProcessConnection connection =
                 mAllocator.allocate(
-                        /* context= */ null, /* serviceBundle= */ null, mServiceCallback);
+                        /* context= */ null,
+                        /* serviceBundle= */ null,
+                        mServiceCallback,
+                        ChildBindingState.VISIBLE);
         assertNotNull(connection);
 
         verify(connection, times(1))
                 .start(
-                        eq(false)
+                        eq(ChildBindingState.VISIBLE)
                         /* useStrongBinding= */ ,
                         any(ChildProcessConnection.ServiceCallback.class));
         assertTrue(mAllocator.anyConnectionAllocated());
@@ -232,7 +231,10 @@ public class ChildConnectionAllocatorTest {
         for (int i = 0; i < MAX_CONNECTION_NUMBER; i++) {
             ChildProcessConnection connection =
                     mAllocator.allocate(
-                            /* context= */ null, /* serviceBundle= */ null, mServiceCallback);
+                            /* context= */ null,
+                            /* serviceBundle= */ null,
+                            mServiceCallback,
+                            ChildBindingState.VISIBLE);
             assertNotNull(connection);
             ComponentName serviceName = mTestConnectionFactory.getAndResetLastServiceName();
             assertFalse(serviceNames.contains(serviceName));
@@ -241,7 +243,10 @@ public class ChildConnectionAllocatorTest {
         assertFalse(mAllocator.isFreeConnectionAvailable());
         assertNull(
                 mAllocator.allocate(
-                        /* context= */ null, /* serviceBundle= */ null, mServiceCallback));
+                        /* context= */ null,
+                        /* serviceBundle= */ null,
+                        mServiceCallback,
+                        ChildBindingState.VISIBLE));
     }
 
     @Test
@@ -256,7 +261,6 @@ public class ChildConnectionAllocatorTest {
                         1,
                         /* bindToCaller= */ true,
                         /* bindAsExternalService= */ false,
-                        /* useStrongBinding= */ false,
                         /* fallbackToNextSlot= */ false,
                         /* isSandboxedForHistograms= */ false);
         doTestQueueAllocation(mAllocator, freeConnectionCallback);
@@ -274,7 +278,6 @@ public class ChildConnectionAllocatorTest {
                         "AllocatorTest",
                         /* bindToCaller= */ true,
                         /* bindAsExternalService= */ false,
-                        /* useStrongBinding= */ false,
                         1);
         doTestQueueAllocation(mVariableSizeAllocator, freeConnectionCallback);
     }
@@ -291,7 +294,6 @@ public class ChildConnectionAllocatorTest {
                         "AllocatorTest",
                         /* bindToCaller= */ true,
                         /* bindAsExternalService= */ false,
-                        /* useStrongBinding= */ false,
                         1);
         doTestQueueAllocation(mWorkaroundAllocator, freeConnectionCallback);
     }
@@ -302,7 +304,10 @@ public class ChildConnectionAllocatorTest {
         // Occupy all slots.
         ChildProcessConnection connection =
                 allocator.allocate(
-                        /* context= */ null, /* serviceBundle= */ null, mServiceCallback);
+                        /* context= */ null,
+                        /* serviceBundle= */ null,
+                        mServiceCallback,
+                        ChildBindingState.VISIBLE);
         assertNotNull(connection);
         assertEquals(1, allocator.allocatedConnectionsCountForTesting());
 
@@ -313,7 +318,8 @@ public class ChildConnectionAllocatorTest {
                             allocator.allocate(
                                     /* context= */ null,
                                     /* serviceBundle= */ null,
-                                    mServiceCallback);
+                                    mServiceCallback,
+                                    ChildBindingState.VISIBLE);
                 };
         Runnable allocate2 =
                 () -> {
@@ -321,7 +327,8 @@ public class ChildConnectionAllocatorTest {
                             allocator.allocate(
                                     /* context= */ null,
                                     /* serviceBundle= */ null,
-                                    mServiceCallback);
+                                    mServiceCallback,
+                                    ChildBindingState.VISIBLE);
                 };
         allocator.queueAllocation(allocate1);
         allocator.queueAllocation(allocate2);
@@ -329,12 +336,12 @@ public class ChildConnectionAllocatorTest {
         assertNull(newConnection[0]);
 
         mTestConnectionFactory.simulateServiceProcessDying();
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         assertNotNull(newConnection[0]);
         assertNull(newConnection[1]);
 
         mTestConnectionFactory.simulateServiceProcessDying();
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         assertNotNull(newConnection[1]);
     }
 
@@ -354,14 +361,21 @@ public class ChildConnectionAllocatorTest {
                             MAX_CONNECTION_NUMBER,
                             /* bindToCaller= */ true,
                             /* bindAsExternalService= */ false,
-                            useStrongBinding,
                             /* fallbackToNextSlot= */ false,
                             /* isSandboxedForHistograms= */ false);
             allocator.setConnectionFactoryForTesting(mTestConnectionFactory);
             ChildProcessConnection connection =
                     allocator.allocate(
-                            /* context= */ null, /* serviceBundle= */ null, mServiceCallback);
-            verify(connection, times(0)).start(useStrongBinding, mServiceCallback);
+                            /* context= */ null,
+                            /* serviceBundle= */ null,
+                            mServiceCallback,
+                            useStrongBinding
+                                    ? ChildBindingState.STRONG
+                                    : ChildBindingState.VISIBLE);
+            verify(connection, times(0))
+                    .start(
+                            useStrongBinding ? ChildBindingState.STRONG : ChildBindingState.VISIBLE,
+                            mServiceCallback);
         }
     }
 
@@ -376,7 +390,6 @@ public class ChildConnectionAllocatorTest {
                         /* serviceCount= */ 4,
                         /* bindToCaller= */ true,
                         /* bindAsExternalService= */ false,
-                        /* useStrongBinding= */ true,
                         /* fallbackToNextSlot= */ true,
                         /* isSandboxedForHistograms= */ false);
 
@@ -389,7 +402,10 @@ public class ChildConnectionAllocatorTest {
         allocator.setConnectionFactoryForTesting(connection1Factory);
         ChildProcessConnection connection1 =
                 allocator.allocate(
-                        /* context= */ null, /* serviceBundle= */ null, mServiceCallback);
+                        /* context= */ null,
+                        /* serviceBundle= */ null,
+                        mServiceCallback,
+                        ChildBindingState.STRONG);
         assertEquals(1, allocator.allocatedConnectionsCountForTesting());
         assertEquals(true, allocator.isFreeConnectionAvailable());
         assertEquals(true, allocator.anyConnectionAllocated());
@@ -400,7 +416,10 @@ public class ChildConnectionAllocatorTest {
         allocator.setConnectionFactoryForTesting(connection2Factory);
         ChildProcessConnection connection2 =
                 allocator.allocate(
-                        /* context= */ null, /* serviceBundle= */ null, mServiceCallback);
+                        /* context= */ null,
+                        /* serviceBundle= */ null,
+                        mServiceCallback,
+                        ChildBindingState.VISIBLE);
         assertEquals(2, allocator.allocatedConnectionsCountForTesting());
         assertEquals(false, allocator.isFreeConnectionAvailable());
         assertEquals(true, allocator.anyConnectionAllocated());
@@ -408,13 +427,13 @@ public class ChildConnectionAllocatorTest {
         assertNotNull(connection2Factory.getAndResetLastFallbackServiceName());
 
         connection2Factory.simulateServiceProcessDying();
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         assertEquals(1, allocator.allocatedConnectionsCountForTesting());
         assertEquals(true, allocator.isFreeConnectionAvailable());
         assertEquals(true, allocator.anyConnectionAllocated());
 
         connection1Factory.simulateServiceProcessDying();
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         assertEquals(2, allocator.getMaxNumberOfAllocations());
         assertEquals(0, allocator.allocatedConnectionsCountForTesting());
         assertEquals(true, allocator.isFreeConnectionAvailable());
@@ -430,21 +449,21 @@ public class ChildConnectionAllocatorTest {
             boolean onChildStarted,
             boolean onChildStartFailed,
             boolean onChildProcessDied) {
-        // We have to pause the Roboletric looper or it'll execute the posted tasks synchronoulsy.
-        ShadowLooper.pauseMainLooper();
         mTestConnectionFactory.invokeCallbackOnConnectionStart(
                 onChildStarted, onChildStartFailed, onChildProcessDied);
         ChildProcessConnection connection =
                 allocator.allocate(
-                        /* context= */ null, /* serviceBundle= */ null, mServiceCallback);
+                        /* context= */ null,
+                        /* serviceBundle= */ null,
+                        mServiceCallback,
+                        ChildBindingState.VISIBLE);
         assertNotNull(connection);
 
         // Callbacks are posted.
         verify(mServiceCallback, never()).onChildStarted();
         verify(mServiceCallback, never()).onChildStartFailed(any());
         verify(mServiceCallback, never()).onChildProcessDied(any());
-        ShadowLooper.unPauseMainLooper();
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         verify(mServiceCallback, times(onChildStarted ? 1 : 0)).onChildStarted();
         verify(mServiceCallback, times(onChildStartFailed ? 1 : 0)).onChildStartFailed(any());
         verify(mServiceCallback, times(onChildProcessDied ? 1 : 0)).onChildProcessDied(any());
@@ -544,14 +563,17 @@ public class ChildConnectionAllocatorTest {
     private void testFreeConnection(ChildConnectionAllocator allocator, int callbackType) {
         ChildProcessConnection connection =
                 allocator.allocate(
-                        /* context= */ null, /* serviceBundle= */ null, mServiceCallback);
+                        /* context= */ null,
+                        /* serviceBundle= */ null,
+                        mServiceCallback,
+                        ChildBindingState.VISIBLE);
 
         assertNotNull(connection);
         ComponentName serviceName = mTestConnectionFactory.getAndResetLastServiceName();
         String instanceName = mTestConnectionFactory.getAndResetLastInstanceName();
         verify(connection, times(1))
                 .start(
-                        eq(false)
+                        eq(ChildBindingState.VISIBLE)
                         /* useStrongBinding= */ ,
                         any(ChildProcessConnection.ServiceCallback.class));
         assertTrue(allocator.anyConnectionAllocated());
@@ -570,7 +592,7 @@ public class ChildConnectionAllocatorTest {
                 fail();
                 break;
         }
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         assertFalse(allocator.anyConnectionAllocated());
         verify(mServiceCallback, never()).onChildStarted();
         verify(mServiceCallback, times(onChildStartFailedExpectedCount))
@@ -581,7 +603,10 @@ public class ChildConnectionAllocatorTest {
         // Allocate a new connection to make sure we are not getting the same connection.
         connection =
                 allocator.allocate(
-                        /* context= */ null, /* serviceBundle= */ null, mServiceCallback);
+                        /* context= */ null,
+                        /* serviceBundle= */ null,
+                        mServiceCallback,
+                        ChildBindingState.VISIBLE);
         assertNotNull(connection);
         if (instanceName == null) {
             assertNotEquals(mTestConnectionFactory.getAndResetLastServiceName(), serviceName);

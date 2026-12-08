@@ -56,13 +56,12 @@ import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.chrome.browser.toolbar.ButtonData;
-import org.chromium.chrome.browser.toolbar.ButtonData.ButtonSpec;
-import org.chromium.chrome.browser.toolbar.ButtonDataImpl;
 import org.chromium.chrome.browser.toolbar.R;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarFeatures;
+import org.chromium.chrome.browser.toolbar.optional_button.ButtonData.ButtonSpec;
 import org.chromium.chrome.browser.toolbar.optional_button.OptionalButtonConstants.TransitionType;
+import org.chromium.components.browser_ui.widget.textbubble.TextBubble;
 import org.chromium.ui.listmenu.ListMenuButton;
 
 import java.util.function.BooleanSupplier;
@@ -146,7 +145,7 @@ public class OptionalButtonViewTest {
                         /* buttonVariant= */ AdaptiveToolbarButtonVariant.NEW_TAB,
                         /* actionChipLabelResId= */ Resources.ID_NULL,
                         /* tooltipTextResId= */ R.string.new_tab_title,
-                        /* showHoverHighlight= */ true);
+                        /* hasErrorBadge= */ false);
         ButtonDataImpl buttonData = new ButtonDataImpl();
         buttonData.setButtonSpec(buttonSpec);
         buttonData.setCanShow(true);
@@ -160,7 +159,7 @@ public class OptionalButtonViewTest {
                 AppCompatResources.getDrawable(mActivity, R.drawable.ic_mic_white_24dp);
         OnClickListener clickListener = mock(OnClickListener.class);
         OnLongClickListener longClickListener = mock(OnLongClickListener.class);
-        String contentDescription = mActivity.getString(R.string.reader_view_text_alt);
+        String contentDescription = mActivity.getString(R.string.show_reading_mode_text);
 
         // Whether a button is static or dynamic is determined by the button variant.
         ButtonSpec buttonSpec =
@@ -174,7 +173,7 @@ public class OptionalButtonViewTest {
                         /* buttonVariant= */ AdaptiveToolbarButtonVariant.READER_MODE,
                         /* actionChipLabelResId= */ Resources.ID_NULL,
                         /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverHighlight= */ false);
+                        /* hasErrorBadge= */ false);
         ButtonDataImpl buttonData = new ButtonDataImpl();
         buttonData.setButtonSpec(buttonSpec);
         buttonData.setCanShow(true);
@@ -201,7 +200,7 @@ public class OptionalButtonViewTest {
                         /* buttonVariant= */ AdaptiveToolbarButtonVariant.READER_MODE,
                         /* actionChipLabelResId= */ actionChipLabelResId,
                         /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverHighlight= */ false);
+                        /* hasErrorBadge= */ false);
         ButtonDataImpl buttonData = new ButtonDataImpl();
         buttonData.setButtonSpec(buttonSpec);
         buttonData.setCanShow(true);
@@ -227,7 +226,7 @@ public class OptionalButtonViewTest {
                         /* buttonVariant= */ buttonVariant,
                         0,
                         tooltipTextIdRes,
-                        true);
+                        /* hasErrorBadge= */ false);
         ButtonDataImpl buttonData = new ButtonDataImpl();
         buttonData.setButtonSpec(buttonSpec);
         buttonData.setCanShow(true);
@@ -252,7 +251,7 @@ public class OptionalButtonViewTest {
                         /* buttonVariant= */ AdaptiveToolbarButtonVariant.UNKNOWN,
                         /* actionChipLabelResId= */ Resources.ID_NULL,
                         /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverHighlight= */ false);
+                        /* hasErrorBadge= */ false);
         ButtonDataImpl buttonData = new ButtonDataImpl();
         buttonData.setButtonSpec(buttonSpec);
         buttonData.setCanShow(true);
@@ -317,6 +316,20 @@ public class OptionalButtonViewTest {
 
         // The enabled property should be reflected immediately.
         assertFalse(mOptionalButtonView.getButtonView().isEnabled());
+        assertFalse(mActionChipLabel.isEnabled());
+    }
+
+    @Test
+    public void testSetEnabledMethod() {
+        ButtonDataImpl buttonData = getDataForReaderModeActionChip();
+
+        mOptionalButtonView.updateButtonWithAnimation(buttonData);
+
+        // setEnabled updates the button's enabled status without requiring a new ButtonData.
+        mOptionalButtonView.setEnabled(false);
+
+        assertFalse(mOptionalButtonView.getButtonView().isEnabled());
+        assertFalse(mActionChipLabel.isEnabled());
     }
 
     @Test
@@ -405,12 +418,12 @@ public class OptionalButtonViewTest {
 
         // First button has an icon that supports tinting (e.g. new tab).
         Drawable firstButtonIcon =
-                AppCompatResources.getDrawable(mActivity, R.drawable.star_outline_24dp);
+                AppCompatResources.getDrawable(mActivity, R.drawable.ic_star_24dp);
         ButtonData firstButtonDataWithTint = getDataForStaticNewTabIconButton(firstButtonIcon);
 
         // Second button has an icon that doesn't support tinting (e.g. user profile pic).
         Drawable secondButtonIcon =
-                AppCompatResources.getDrawable(mActivity, R.drawable.btn_star_filled);
+                AppCompatResources.getDrawable(mActivity, R.drawable.ic_star_filled_24dp);
         ButtonData secondButtonDataWithoutTint = getDataForButtonWithoutTint(secondButtonIcon);
 
         // This tint color comes from the current dynamic color or set by a website.
@@ -518,7 +531,7 @@ public class OptionalButtonViewTest {
         mOptionalButtonView.onTransitionEnd(null);
 
         // Advance looper to begin collapse transition.
-        mShadowLooper.runOneTask();
+        mShadowLooper.runToEndOfTasks();
 
         // Normally called by TransitionManager.
         mOptionalButtonView.onTransitionStart(null);
@@ -586,7 +599,7 @@ public class OptionalButtonViewTest {
         ColorFilter filterAfterExpansion = mButtonBackground.getColorFilter();
 
         // Advance looper to begin collapse transition.
-        mShadowLooper.runOneTask();
+        mShadowLooper.runToEndOfTasks();
         // Normally called by TransitionManager.
         mOptionalButtonView.onTransitionStart(null);
         mOptionalButtonView.onTransitionEnd(null);
@@ -631,16 +644,22 @@ public class OptionalButtonViewTest {
         ButtonData secondButton = getDataForReaderModeIconButton();
         ButtonData actionChipButton = getDataForReaderModeActionChip();
 
+        Runnable beforeDelayedTransitionCallback = mock(Runnable.class);
+        Runnable beforeShowTransitionCallback = mock(Runnable.class);
         Runnable beforeHideTransitionCallback = mock(Runnable.class);
         Callback<Integer> transitionStartedCallback = mock(Callback.class);
         Callback<Integer> transitionFinishedCallback = mock(Callback.class);
 
         mOptionalButtonView.setTransitionStartedCallback(transitionStartedCallback);
         mOptionalButtonView.setTransitionFinishedCallback(transitionFinishedCallback);
+        mOptionalButtonView.setOnBeforeDelayedTransitionCallback(beforeDelayedTransitionCallback);
+        mOptionalButtonView.setOnBeforeShowTransitionCallback(beforeShowTransitionCallback);
         mOptionalButtonView.setOnBeforeHideTransitionCallback(beforeHideTransitionCallback);
 
         InOrder inOrder =
                 Mockito.inOrder(
+                        beforeDelayedTransitionCallback,
+                        beforeShowTransitionCallback,
                         beforeHideTransitionCallback,
                         transitionStartedCallback,
                         transitionFinishedCallback);
@@ -667,7 +686,7 @@ public class OptionalButtonViewTest {
         mOptionalButtonView.onTransitionEnd(null);
 
         // Advance looper to begin collapse transition.
-        mShadowLooper.runOneTask();
+        mShadowLooper.runToEndOfTasks();
         // Run callbacks for collapse transition.
         mOptionalButtonView.onTransitionStart(null);
         mOptionalButtonView.onTransitionEnd(null);
@@ -678,16 +697,23 @@ public class OptionalButtonViewTest {
         mOptionalButtonView.onTransitionEnd(null);
 
         // Verify that callbacks are called in the expected order with the right arguments.
+        inOrder.verify(beforeDelayedTransitionCallback).run();
+        inOrder.verify(beforeShowTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.SHOWING);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.SHOWING);
+        inOrder.verify(beforeDelayedTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.SWAPPING);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.SWAPPING);
+        inOrder.verify(beforeDelayedTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.SWAPPING);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.SWAPPING);
+        inOrder.verify(beforeDelayedTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.EXPANDING_ACTION_CHIP);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.EXPANDING_ACTION_CHIP);
+        inOrder.verify(beforeDelayedTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.COLLAPSING_ACTION_CHIP);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.COLLAPSING_ACTION_CHIP);
+        inOrder.verify(beforeDelayedTransitionCallback).run();
         inOrder.verify(beforeHideTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.HIDING);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.HIDING);
@@ -700,16 +726,22 @@ public class OptionalButtonViewTest {
         ButtonData actionChipButton = getDataForReaderModeActionChip();
         when(mMockAnimationChecker.getAsBoolean()).thenReturn(false);
 
+        Runnable beforeDelayedTransitionCallback = mock(Runnable.class);
+        Runnable beforeShowTransitionCallback = mock(Runnable.class);
         Runnable beforeHideTransitionCallback = mock(Runnable.class);
         Callback<Integer> transitionStartedCallback = mock(Callback.class);
         Callback<Integer> transitionFinishedCallback = mock(Callback.class);
 
         mOptionalButtonView.setTransitionStartedCallback(transitionStartedCallback);
         mOptionalButtonView.setTransitionFinishedCallback(transitionFinishedCallback);
+        mOptionalButtonView.setOnBeforeDelayedTransitionCallback(beforeDelayedTransitionCallback);
+        mOptionalButtonView.setOnBeforeShowTransitionCallback(beforeShowTransitionCallback);
         mOptionalButtonView.setOnBeforeHideTransitionCallback(beforeHideTransitionCallback);
 
         InOrder inOrder =
                 Mockito.inOrder(
+                        beforeDelayedTransitionCallback,
+                        beforeShowTransitionCallback,
                         beforeHideTransitionCallback,
                         transitionStartedCallback,
                         transitionFinishedCallback);
@@ -744,14 +776,23 @@ public class OptionalButtonViewTest {
 
         // Verify that callbacks are called in the expected order with the right arguments,
         // non-animated updates use either SHOWING or HIDING.
+        inOrder.verify(beforeDelayedTransitionCallback).run();
+        inOrder.verify(beforeShowTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.SHOWING);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.SHOWING);
+        inOrder.verify(beforeDelayedTransitionCallback).run();
+        inOrder.verify(beforeShowTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.SHOWING);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.SHOWING);
+        inOrder.verify(beforeDelayedTransitionCallback).run();
+        inOrder.verify(beforeShowTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.SHOWING);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.SHOWING);
+        inOrder.verify(beforeDelayedTransitionCallback).run();
+        inOrder.verify(beforeShowTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.SHOWING);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.SHOWING);
+        inOrder.verify(beforeDelayedTransitionCallback).run();
         inOrder.verify(beforeHideTransitionCallback).run();
         inOrder.verify(transitionStartedCallback).onResult(TransitionType.HIDING);
         inOrder.verify(transitionFinishedCallback).onResult(TransitionType.HIDING);
@@ -810,7 +851,7 @@ public class OptionalButtonViewTest {
                         originalButtonSpec.getButtonVariant(),
                         originalButtonSpec.getActionChipLabelResId(),
                         originalButtonSpec.getHoverTooltipTextId(),
-                        originalButtonSpec.getShouldShowHoverHighlight()));
+                        originalButtonSpec.hasErrorBadge()));
 
         mOptionalButtonView.updateButtonWithAnimation(readerModeButtonData);
         mOptionalButtonView.onTransitionStart(null);
@@ -879,6 +920,40 @@ public class OptionalButtonViewTest {
         assertThat(
                 mOptionalButtonView.getLayoutParams().width,
                 Matchers.lessThanOrEqualTo(maxActionChipWidth));
+    }
+
+    @Test
+    public void testUpdateButtonWithAnimation_showIconWithTextBubble() {
+        TextBubble.setSkipShowCheckForTesting(true);
+
+        // Test that an action chip displays a text bubble instead of expansion/collapse
+        // animation when |setShowTextBubble()| passes a predicate returning |true|.
+        ButtonDataImpl buttonData = getDataForReaderModeActionChip();
+        buttonData.setShouldShowTextBubble(true);
+
+        mOptionalButtonView.updateButtonWithAnimation(buttonData);
+
+        // Get past the delay to show the text bubble.
+        mShadowLooper.runToEndOfTasks();
+
+        // Icon is visible without animation.
+        assertEquals(View.VISIBLE, mOptionalButtonView.getVisibility());
+        assertEquals(View.VISIBLE, mInnerButton.getVisibility());
+        assertEquals(View.GONE, mActionChipLabel.getVisibility());
+
+        // Text bubble is showing.
+        assertThat(TextBubble.getTextBubbleSetForTesting().size(), Matchers.greaterThan(0));
+    }
+
+    @Test
+    public void testUpdateButton_canChangeOwnVisibility() {
+        ButtonDataImpl buttonData = getDataForReaderModeActionChip();
+        mOptionalButtonView.setVisibility(View.GONE);
+        mOptionalButtonView.setCanChangeVisibility(false);
+        mOptionalButtonView.updateButtonWithAnimation(buttonData);
+
+        // OptionalButtonView stays invisible after going through the animation.
+        assertEquals(View.GONE, mOptionalButtonView.getVisibility());
     }
 
     @Test
@@ -965,10 +1040,10 @@ public class OptionalButtonViewTest {
         // Create two ButtonData objects for the same variant (NEW_TAB) with different icons.
         ButtonDataImpl newTabButtonData =
                 getDataForStaticNewTabIconButton(
-                        AppCompatResources.getDrawable(mActivity, R.drawable.star_outline_24dp));
+                        AppCompatResources.getDrawable(mActivity, R.drawable.ic_star_24dp));
         ButtonDataImpl updatedNewTabButtonData =
                 getDataForStaticNewTabIconButton(
-                        AppCompatResources.getDrawable(mActivity, R.drawable.btn_star_filled));
+                        AppCompatResources.getDrawable(mActivity, R.drawable.ic_star_filled_24dp));
 
         // First show the first icon.
         mOptionalButtonView.updateButtonWithAnimation(newTabButtonData);

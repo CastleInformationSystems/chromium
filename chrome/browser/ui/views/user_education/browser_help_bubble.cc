@@ -7,14 +7,20 @@
 #include <string>
 
 #include "base/types/pass_key.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/views/chrome_typography.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/user_education/impl/browser_feature_promo_controller.h"
+#include "chrome/browser/user_education/user_education_service.h"
+#include "chrome/browser/user_education/user_education_service_factory.h"
 #include "chrome/grit/generated_resources.h"
+#include "components/user_education/common/feature_promo/feature_promo_controller.h"
+#include "components/user_education/common/tutorial/tutorial_service.h"
 #include "components/user_education/webui/help_bubble_handler.h"
 #include "components/user_education/webui/help_bubble_webui.h"
-#include "components/user_education/webui/tracked_element_webui.h"
+#include "components/user_education/webui/tracked_element_help_bubble_webui_anchor.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/interaction/framework_specific_implementation.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -127,14 +133,15 @@ FloatingWebUIHelpBubbleFactoryBrowser::
 
 bool FloatingWebUIHelpBubbleFactoryBrowser::CanBuildBubbleForTrackedElement(
     const ui::TrackedElement* element) const {
-  if (!element->IsA<user_education::TrackedElementWebUI>()) {
+  if (!element->IsA<user_education::TrackedElementHelpBubbleWebUIAnchor>()) {
     return false;
   }
 
   // If this is a WebUI in a tab, then don't use this factory.
-  const auto* contents = element->AsA<user_education::TrackedElementWebUI>()
-                             ->handler()
-                             ->GetWebContents();
+  const auto* contents =
+      element->AsA<user_education::TrackedElementHelpBubbleWebUIAnchor>()
+          ->handler()
+          ->GetWebContents();
   // Note: this checks all tabs for their WebContents.
   if (chrome::FindBrowserWithTab(contents)) {
     return false;
@@ -149,26 +156,26 @@ bool FloatingWebUIHelpBubbleFactoryBrowser::CanBuildBubbleForTrackedElement(
 // static
 void BrowserHelpBubble::MaybeCloseOverlappingHelpBubbles(
     const views::View* view) {
-  if (!view) {
-    return;
-  }
-  const views::Widget* widget = view->GetWidget();
-  if (!widget) {
+  auto* const browser = BrowserFeaturePromoController::GetBrowserForView(view);
+  if (!browser) {
     return;
   }
 
-  BrowserView* browser_view = BrowserView::GetBrowserViewForNativeWindow(
-      widget->GetPrimaryWindowWidget()->GetNativeWindow());
-  if (!browser_view) {
+  auto* const service =
+      UserEducationServiceFactory::GetForBrowserContext(browser->GetProfile());
+  if (!service) {
     return;
   }
 
-  if (auto* const controller =
-          static_cast<user_education::FeaturePromoControllerCommon*>(
-              browser_view->GetFeaturePromoController(
-                  base::PassKey<BrowserHelpBubble>()))) {
-    controller->DismissNonCriticalBubbleInRegion(view->GetBoundsInScreen());
+  const gfx::Rect bounds = view->GetBoundsInScreen();
+
+  if (auto* const controller = service->GetFeaturePromoController(
+          base::PassKey<BrowserHelpBubble>())) {
+    static_cast<user_education::FeaturePromoControllerImpl*>(controller)
+        ->DismissNonCriticalBubbleInRegion(bounds);
   }
+
+  service->tutorial_service().DismissBubbleInRegion(bounds);
 }
 
 // static

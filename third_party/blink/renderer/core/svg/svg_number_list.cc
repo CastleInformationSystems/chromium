@@ -18,15 +18,11 @@
  * Boston, MA 02110-1301, USA.
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/core/svg/svg_number_list.h"
 
 #include "third_party/blink/renderer/core/svg/svg_parser_utilities.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
@@ -37,13 +33,14 @@ SVGNumberList::SVGNumberList() = default;
 SVGNumberList::~SVGNumberList() = default;
 
 template <typename CharType>
-SVGParsingError SVGNumberList::Parse(const CharType*& ptr,
-                                     const CharType* end) {
-  const CharType* list_start = ptr;
-  while (ptr < end) {
+SVGParsingError SVGNumberList::Parse(base::span<const CharType> span) {
+  const size_t list_start_size = span.size();
+  while (!span.empty()) {
     float number = 0;
-    if (!ParseNumber(ptr, end, number))
-      return SVGParsingError(SVGParseStatus::kExpectedNumber, ptr - list_start);
+    if (!ParseNumber(span, number)) {
+      return SVGParsingError(SVGParseStatus::kExpectedNumber,
+                             list_start_size - span.size());
+    }
     Append(MakeGarbageCollected<SVGNumber>(number));
   }
   return SVGParseStatus::kNoError;
@@ -55,13 +52,19 @@ SVGParsingError SVGNumberList::SetValueAsString(const String& value) {
   if (value.empty())
     return SVGParseStatus::kNoError;
 
-  // Don't call |clear()| if an error is encountered. SVG policy is to use
-  // valid items before error.
-  // Spec: http://www.w3.org/TR/SVG/single-page.html#implnote-ErrorProcessing
-  return WTF::VisitCharacters(value, [&](auto chars) {
-    const auto* start = chars.data();
-    return Parse(start, start + chars.size());
-  });
+  SVGParsingError status =
+      VisitCharacters(value, [&](auto chars) { return Parse(chars); });
+  if (status != SVGParseStatus::kNoError) {
+    if (RuntimeEnabledFeatures::SvgNumberListClearOnParsingFailureEnabled()) {
+      Clear();
+    } else {
+      // Don't call |clear()| if an error is encountered. SVG policy is to use
+      // valid items before error.
+      // Spec:
+      // http://www.w3.org/TR/SVG/single-page.html#implnote-ErrorProcessing
+    }
+  }
+  return status;
 }
 
 void SVGNumberList::Add(const SVGPropertyBase* other,

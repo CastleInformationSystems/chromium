@@ -35,21 +35,21 @@ import androidx.test.filters.SmallTest;
 import com.google.protobuf.ByteString;
 
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.LooperMode;
-import org.robolectric.shadows.ShadowLog;
 
 import org.chromium.base.Callback;
-import org.chromium.base.supplier.Supplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
@@ -78,17 +78,17 @@ import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.feed.proto.FeedUiProto;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.url.JUnitTestGURLs;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 /** Unit tests for {@link FeedStream}. */
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
-// TODO(crbug.com/40182398): Rewrite using paused loop. See crbug for details.
-@LooperMode(LooperMode.Mode.LEGACY)
 @EnableFeatures(ChromeFeatureList.FEED_LOADING_PLACEHOLDER)
 @DisableFeatures(ChromeFeatureList.FEED_CONTAINMENT)
 public class FeedStreamTest {
@@ -99,6 +99,7 @@ public class FeedStreamTest {
     private static final String HEADER_PREFIX = "header";
     private static final OpenUrlOptions DEFAULT_OPEN_URL_OPTIONS = new OpenUrlOptions() {};
 
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     private ActivityController<Activity> mActivityController;
     private Activity mActivity;
     private RecyclerView mRecyclerView;
@@ -115,8 +116,9 @@ public class FeedStreamTest {
     @Captor private ArgumentCaptor<Snackbar> mSnackbarCaptor;
     @Mock private BottomSheetController mBottomSheetController;
     @Mock private WindowAndroid mWindowAndroid;
+    @Mock private ModalDialogManager mModalDialogManager;
     @Mock private Supplier<ShareDelegate> mShareDelegateSupplier;
-    private StubSnackbarController mSnackbarController = new StubSnackbarController();
+    private final StubSnackbarController mSnackbarController = new StubSnackbarController();
     @Mock private Runnable mMockRunnable;
     @Mock private Callback<Boolean> mMockRefreshCallback;
     @Mock private FeedStream.ShareHelperWrapper mShareHelper;
@@ -164,7 +166,6 @@ public class FeedStreamTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
         mActivityController = Robolectric.buildActivity(Activity.class);
         mActivity = mActivityController.get();
 
@@ -178,6 +179,7 @@ public class FeedStreamTest {
                 .thenReturn(LOAD_MORE_TRIGGER_LOOKAHEAD);
         when(mFeedServiceBridgeJniMock.getLoadMoreTriggerScrollDistanceDp())
                 .thenReturn(LOAD_MORE_TRIGGER_SCROLL_DISTANCE_DP);
+        when(mWindowAndroid.getModalDialogManager()).thenReturn(mModalDialogManager);
         mFeedStream =
                 new FeedStream(
                         mActivity,
@@ -201,7 +203,6 @@ public class FeedStreamTest {
         when(mRenderer.getAdapter()).thenReturn(mAdapter);
 
         // Print logs to stdout.
-        ShadowLog.stream = System.out;
     }
 
     @Test
@@ -469,6 +470,7 @@ public class FeedStreamTest {
         mLayoutManager.setLastVisiblePosition(lookAheadRange + 1);
         mLayoutManager.setItemCount(itemCount);
         mFeedStream.checkScrollingForLoadMore(triggerDistance / 2);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mFeedSurfaceRendererBridgeMock).loadMore(any(Callback.class));
         histogramWatcher.assertExpected();
     }
@@ -487,6 +489,7 @@ public class FeedStreamTest {
         mLayoutManager.setLastVisiblePosition(lookAheadRange + 1);
         mLayoutManager.setItemCount(itemCount);
         mFeedStream.checkScrollingForLoadMore(triggerDistance);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mFeedSurfaceRendererBridgeMock).loadMore(any(Callback.class));
 
         // loadMore triggered again after hide&show.
@@ -497,6 +500,7 @@ public class FeedStreamTest {
         mLayoutManager.setLastVisiblePosition(lookAheadRange + 1);
         mLayoutManager.setItemCount(itemCount);
         mFeedStream.checkScrollingForLoadMore(triggerDistance);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mFeedSurfaceRendererBridgeMock).loadMore(any(Callback.class));
         histogramWatcher.assertExpected();
     }
@@ -509,6 +513,7 @@ public class FeedStreamTest {
                 (FeedStream.FeedSurfaceActionsHandler)
                         mContentManager.getContextValues(0).get(SurfaceActionsHandler.KEY);
         handler.openUrl(OpenMode.SAME_TAB, TEST_URL, DEFAULT_OPEN_URL_OPTIONS);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.CURRENT_TAB),
@@ -540,6 +545,7 @@ public class FeedStreamTest {
                         return "someWebFeedName";
                     }
                 });
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.CURRENT_TAB),
@@ -578,6 +584,7 @@ public class FeedStreamTest {
                         return "someWebFeedName";
                     }
                 });
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.CURRENT_TAB),
@@ -649,6 +656,7 @@ public class FeedStreamTest {
                         mContentManager.getContextValues(0).get(SurfaceActionsHandler.KEY);
 
         handler.openUrl(OpenMode.NEW_TAB, TEST_URL, DEFAULT_OPEN_URL_OPTIONS);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.NEW_BACKGROUND_TAB),
@@ -668,6 +676,7 @@ public class FeedStreamTest {
                         mContentManager.getContextValues(0).get(SurfaceActionsHandler.KEY);
 
         handler.openUrl(OpenMode.NEW_TAB_IN_GROUP, TEST_URL, DEFAULT_OPEN_URL_OPTIONS);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.NEW_BACKGROUND_TAB),
@@ -686,6 +695,7 @@ public class FeedStreamTest {
                 (FeedStream.FeedSurfaceActionsHandler)
                         mContentManager.getContextValues(0).get(SurfaceActionsHandler.KEY);
         handler.openUrl(OpenMode.INCOGNITO_TAB, TEST_URL, DEFAULT_OPEN_URL_OPTIONS);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.OFF_THE_RECORD),
@@ -750,7 +760,7 @@ public class FeedStreamTest {
 
         verify(mWebFeedBridgeJni)
                 .followWebFeedById(
-                        eq("webFeed1".getBytes("UTF8")),
+                        eq("webFeed1".getBytes(StandardCharsets.UTF_8)),
                         eq(false),
                         eq(WebFeedBridge.CHANGE_REASON_WEB_PAGE_MENU),
                         mFollowResultsCallbackCaptor.capture());
@@ -818,7 +828,7 @@ public class FeedStreamTest {
 
         verify(mWebFeedBridgeJni)
                 .followWebFeedById(
-                        eq("webFeed1".getBytes("UTF8")),
+                        eq("webFeed1".getBytes(StandardCharsets.UTF_8)),
                         eq(true),
                         eq(WebFeedBridge.CHANGE_REASON_WEB_PAGE_MENU),
                         mFollowResultsCallbackCaptor.capture());
@@ -867,7 +877,7 @@ public class FeedStreamTest {
 
         verify(mWebFeedBridgeJni)
                 .unfollowWebFeed(
-                        eq("webFeed1".getBytes("UTF8")),
+                        eq("webFeed1".getBytes(StandardCharsets.UTF_8)),
                         eq(true),
                         eq(WebFeedBridge.CHANGE_REASON_WEB_PAGE_MENU),
                         mUnfollowResultsCallbackCaptor.capture());
@@ -954,7 +964,7 @@ public class FeedStreamTest {
 
         verify(mWebFeedBridgeJni)
                 .unfollowWebFeed(
-                        eq("webFeed1".getBytes("UTF8")),
+                        eq("webFeed1".getBytes(StandardCharsets.UTF_8)),
                         eq(true),
                         eq(WebFeedBridge.CHANGE_REASON_WEB_PAGE_MENU),
                         mUnfollowResultsCallbackCaptor.capture());
@@ -981,6 +991,7 @@ public class FeedStreamTest {
                         return title;
                     }
                 });
+        RobolectricUtil.runAllBackgroundAndUi();
 
         verify(mFeedSurfaceRendererBridgeMock)
                 .reportOtherUserAction(eq(FeedUserActionType.TAPPED_ADD_TO_READING_LIST));
@@ -1020,6 +1031,7 @@ public class FeedStreamTest {
         verify(mMockRunnable, times(0)).run();
 
         mSnackbarController.mOnActionFinished.run();
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mMockRunnable, times(1)).run();
     }
 
@@ -1043,6 +1055,7 @@ public class FeedStreamTest {
         verify(mMockRunnable, times(0)).run();
 
         mSnackbarController.mOnDismissNoActionFinished.run();
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mMockRunnable, times(1)).run();
     }
 
@@ -1059,6 +1072,7 @@ public class FeedStreamTest {
         verify(mSnackbarManager).showSnackbar(mSnackbarCaptor.capture());
 
         mFeedStream.triggerRefresh(mMockRefreshCallback);
+        RobolectricUtil.runAllBackgroundAndUi();
 
         verify(mSnackbarManager, times(1)).dismissSnackbars(any());
         verify(mFeedSurfaceRendererBridgeMock).manualRefresh(any());
@@ -1100,6 +1114,7 @@ public class FeedStreamTest {
         mLayoutManager.setLastVisiblePosition(itemCount - LOAD_MORE_TRIGGER_LOOKAHEAD + 1);
         mLayoutManager.setItemCount(itemCount);
         handler.commitDismissal(0);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mFeedSurfaceRendererBridgeMock).loadMore(any(Callback.class));
     }
 

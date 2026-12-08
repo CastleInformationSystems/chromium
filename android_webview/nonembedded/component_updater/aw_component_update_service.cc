@@ -5,6 +5,7 @@
 #include "android_webview/nonembedded/component_updater/aw_component_update_service.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,14 +21,13 @@
 #include "base/android/scoped_java_ref.h"
 #include "base/check.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/important_file_writer.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
-#include "base/json/json_string_value_serializer.h"
+#include "base/json/json_writer.h"
 #include "base/json/values_util.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
@@ -59,10 +59,10 @@ AwComponentUpdateService* AwComponentUpdateService::GetInstance() {
 }
 
 // static
-void JNI_AwComponentUpdateService_StartComponentUpdateService(
+static void JNI_AwComponentUpdateService_StartComponentUpdateService(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_finished_callback,
-    jboolean j_on_demand_update) {
+    const base::android::JavaRef<jobject>& j_finished_callback,
+    bool j_on_demand_update) {
   AwComponentUpdateService::GetInstance()->StartComponentUpdateService(
       base::BindOnce(
           &base::android::RunIntCallbackAndroid,
@@ -134,7 +134,7 @@ void AwComponentUpdateService::CheckForUpdates(UpdateCallback on_finished,
   std::vector<std::string> secure_ids;    // Require HTTPS for update checks.
   std::vector<std::string> unsecure_ids;  // Can fallback to HTTP.
   for (const auto& id : components_order_) {
-    DCHECK(base::Contains(components_, id));
+    DCHECK(components_.contains(id));
 
     const auto component = component_updater::GetComponent(components_, id);
     if (!component || component->requires_network_encryption)
@@ -289,12 +289,12 @@ void AwComponentUpdateService::UpdateMetadataFiles(
     base::FilePath dest_path =
         cps_component_base_path.AppendASCII(highest_sequence_number_dir);
 
-    base::Value::Dict metadata_file_contents;
+    base::DictValue metadata_file_contents;
     metadata_file_contents.Set(component_updater::kMetadataFileCohortIdKey,
                                GetCohortId(component_id));
-    std::string metadata_file_contents_json;
-    JSONStringValueSerializer serializer(&metadata_file_contents_json);
-    if (!serializer.Serialize(metadata_file_contents)) {
+    std::optional<std::string> metadata_file_contents_json =
+        base::WriteJson(metadata_file_contents);
+    if (!metadata_file_contents_json.has_value()) {
       LOG(ERROR) << "Failed to serialize metadata for component "
                  << component_id;
       continue;
@@ -304,7 +304,7 @@ void AwComponentUpdateService::UpdateMetadataFiles(
     base::FilePath metadata_file_path =
         dest_path.Append("aw_extra_component_metadata.json");
     if (!base::ImportantFileWriter::WriteFileAtomically(
-            metadata_file_path, metadata_file_contents_json)) {
+            metadata_file_path, metadata_file_contents_json.value())) {
       LOG(ERROR) << "Failed to write metadata file for component "
                  << component_id << " at " << metadata_file_path;
     }
@@ -341,3 +341,6 @@ base::FilePath AwComponentUpdateService::GetComponentsProviderServiceDirectory(
 }
 
 }  // namespace android_webview
+
+DEFINE_JNI(AwComponentUpdateService)
+DEFINE_JNI(ComponentsProviderPathUtil)

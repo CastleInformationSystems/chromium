@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/views/desktop_capture/desktop_media_tab_list.h"
 
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
@@ -59,7 +60,7 @@ class DesktopMediaTabListTest : public testing::Test {
                                          "DesktopMediaPickerDialogView");
 
     picker_views_->Show(picker_params, std::move(source_lists),
-                        base::BindOnce([](content::DesktopMediaID id) {}));
+                        base::DoNothing());
     test_api_.set_picker(picker_views_.get());
 
     tab_list_ =

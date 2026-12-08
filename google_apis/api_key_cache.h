@@ -5,6 +5,7 @@
 #ifndef GOOGLE_APIS_API_KEY_CACHE_H_
 #define GOOGLE_APIS_API_KEY_CACHE_H_
 
+#include <array>
 #include <string>
 
 #include "base/feature_list.h"
@@ -15,6 +16,8 @@
 namespace google_apis {
 
 struct DefaultApiKeys;
+
+COMPONENT_EXPORT(GOOGLE_APIS) BASE_DECLARE_FEATURE(kOverrideAPIKeyFeature);
 
 // This is used as a lazy instance to determine keys once and cache them.
 class COMPONENT_EXPORT(GOOGLE_APIS) ApiKeyCache {
@@ -38,6 +41,12 @@ class COMPONENT_EXPORT(GOOGLE_APIS) ApiKeyCache {
   const std::string& api_key_read_aloud() const { return api_key_read_aloud_; }
   const std::string& api_key_fresnel() const { return api_key_fresnel_; }
   const std::string& api_key_boca() const { return api_key_boca_; }
+  const std::string& api_key_cros_system_geo() const {
+    return api_key_cros_system_geo_;
+  }
+  const std::string& api_key_cros_chrome_geo() const {
+    return api_key_cros_chrome_geo_;
+  }
 #endif
 
   const std::string& metrics_key() const { return metrics_key_; }
@@ -47,6 +56,7 @@ class COMPONENT_EXPORT(GOOGLE_APIS) ApiKeyCache {
 
   bool HasAPIKeyConfigured() const;
   bool HasOAuthClientConfigured() const;
+  bool IsGoogleChromeAPIKeyUsed() const;
 
 #if BUILDFLAG(SUPPORT_EXTERNAL_GOOGLE_API_KEY)
   void set_api_key(const std::string& api_key) { api_key_ = api_key; }
@@ -67,11 +77,15 @@ class COMPONENT_EXPORT(GOOGLE_APIS) ApiKeyCache {
   std::string api_key_read_aloud_;
   std::string api_key_fresnel_;
   std::string api_key_boca_;
+  std::string api_key_cros_system_geo_;
+  std::string api_key_cros_chrome_geo_;
 #endif
 
   std::string metrics_key_;
   std::array<std::string, CLIENT_NUM_ITEMS> client_ids_;
   std::array<std::string, CLIENT_NUM_ITEMS> client_secrets_;
+
+  const bool is_initialized_using_google_chrome_keys_;
 };
 
 }  // namespace google_apis

@@ -27,7 +27,7 @@ class TestElement extends CrLitElement {
     `;
   }
 }
-customElements.define('test-element', TestElement);
+customElements.define(TestElement.is, TestElement);
 
 suite('cr-scrollable', () => {
   let testElement: TestElement;
@@ -36,6 +36,7 @@ suite('cr-scrollable', () => {
   let childBlockElement: HTMLElement;
 
   setup(() => {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
     testElement = document.createElement('test-element') as TestElement;
     document.body.appendChild(testElement);
 

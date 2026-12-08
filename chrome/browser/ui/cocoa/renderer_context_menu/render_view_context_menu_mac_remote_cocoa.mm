@@ -7,13 +7,15 @@
 #include "chrome/browser/headless/headless_mode_util.h"
 #include "components/remote_cocoa/common/menu.mojom.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/web_contents.h"
 #include "ui/views/widget/widget.h"
 
 RenderViewContextMenuMacRemoteCocoa::RenderViewContextMenuMacRemoteCocoa(
     content::RenderFrameHost& render_frame_host,
     const content::ContextMenuParams& params,
+    bool is_paste_enabled,
     content::RenderWidgetHostView* parent_view)
-    : RenderViewContextMenuMac(render_frame_host, params),
+    : RenderViewContextMenuMac(render_frame_host, params, is_paste_enabled),
       target_view_id_(parent_view->GetNSViewId()),
       target_view_bounds_(parent_view->GetViewBounds()) {}
 

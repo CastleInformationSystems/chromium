@@ -39,16 +39,12 @@ class PageActionIconController : public PageActionIconViewObserver,
             PageActionIconContainer* icon_container);
 
   PageActionIconView* GetIconView(PageActionIconType type);
-  PageActionIconType GetIconType(PageActionIconView* view);
+  PageActionIconType GetIconType(const PageActionIconView* view) const;
 
   // Updates the visual state of all enabled page action icons.
   void UpdateAll();
 
   bool IsAnyIconVisible() const;
-
-  // Activates the first visible but inactive icon for accessibility. Returns
-  // whether any icons were activated.
-  bool ActivateFirstInactiveBubbleForAccessibility();
 
   // Update the icons' color.
   void SetIconColor(SkColor icon_color);

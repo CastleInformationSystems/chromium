@@ -9,12 +9,9 @@
 
 #include "base/component_export.h"
 #include "base/feature_list.h"
-#include "base/metrics/field_trial_params.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/signin/public/base/consent_level.h"
-
-// TODO(crbug.com/40741748): Clean up feedv1 features.
 
 namespace feed {
 
@@ -22,6 +19,13 @@ namespace switches {
 // Specifies whether RssLinkReader is enabled.
 inline constexpr char kEnableRssLinkReader[] = "enable-rss-link-reader";
 }
+
+COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
+extern const char kFeedHeaderRemovalTreatmentParam[];
+COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
+extern const char kFeedHeaderRemovalTreatmentValue1[];
+COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
+extern const char kFeedHeaderRemovalTreatmentValue2[];
 
 COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
 BASE_DECLARE_FEATURE(kInterestFeedV2);
@@ -44,10 +48,6 @@ BASE_DECLARE_FEATURE(kFeedLoadingPlaceholder);
 // percentage of the maximum size calculated for the device.
 COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
 BASE_DECLARE_FEATURE(kFeedImageMemoryCacheSizePercentage);
-
-// Feature that enables StAMP cards in the feed.
-COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
-BASE_DECLARE_FEATURE(kFeedStamp);
 
 // Feature that provides the user assistance in discovering the web feed.
 COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
@@ -76,10 +76,6 @@ signin::ConsentLevel GetConsentLevelNeededForPersonalizedFeed();
 COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
 BASE_DECLARE_FEATURE(kFeedNoViewCache);
 
-// When enabled, allow show sign in command to request a user signs in / syncs.
-COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
-BASE_DECLARE_FEATURE(kFeedShowSignInCommand);
-
 // When enabled, depending on params selected, enable different
 // performance-oriented features in Feed.
 COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
@@ -93,10 +89,6 @@ BASE_DECLARE_FEATURE(kSyntheticCapabilities);
 // Feature that enables signed-out view demotion.
 COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
 BASE_DECLARE_FEATURE(kFeedSignedOutViewDemotion);
-
-// Feature that enables dynamic colors in the feed.
-COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
-BASE_DECLARE_FEATURE(kFeedDynamicColors);
 
 // Feature that enables UI update for Follow.
 COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
@@ -121,6 +113,18 @@ BASE_DECLARE_FEATURE(kFeedRecyclerBinderUnmountOnDetach);
 // Feature that enables feed streaming.
 COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
 BASE_DECLARE_FEATURE(kFeedStreaming);
+
+// Feature that removes feed header.
+COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
+BASE_DECLARE_FEATURE(kFeedHeaderRemoval);
+
+// Feature that enables feed audio overviews.
+COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
+BASE_DECLARE_FEATURE(kFeedAudioOverviews);
+
+// Feature that enables opening Incognito windows.
+COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
+BASE_DECLARE_FEATURE(kAndroidOpenIncognitoAsWindow);
 
 COMPONENT_EXPORT(COMPONENTS_FEED_FEATURE_LIST)
 bool IsWebFeedEnabledForLocale(const std::string& country);

@@ -5,17 +5,19 @@
 #include "chrome/browser/ui/views/page_info/about_this_site_side_panel_coordinator.h"
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "chrome/browser/page_info/page_info_features.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/page_info/about_this_site_side_panel.h"
+#include "chrome/browser/ui/side_panel/side_panel_entry.h"
+#include "chrome/browser/ui/side_panel/side_panel_entry_key.h"
+#include "chrome/browser/ui/side_panel/side_panel_registry.h"
+#include "chrome/browser/ui/side_panel/side_panel_ui.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/page_info/page_info_view_factory.h"
 #include "chrome/browser/ui/views/page_info/web_view_side_panel_view.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_entry.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_registry.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_ui.h"
 #include "components/page_info/core/about_this_site_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/navigation_handle.h"
@@ -81,13 +83,15 @@ void AboutThisSideSidePanelCoordinator::RegisterEntry(
   if (!registry->GetEntryForKey(
           SidePanelEntry::Key(SidePanelEntry::Id::kAboutThisSite))) {
     auto entry = std::make_unique<SidePanelEntry>(
-        SidePanelEntry::Id::kAboutThisSite,
+        SidePanelEntry::Key(SidePanelEntry::Id::kAboutThisSite),
         base::BindRepeating(
             &AboutThisSideSidePanelCoordinator::CreateAboutThisSiteWebView,
             base::Unretained(this)),
         base::BindRepeating(
             &AboutThisSideSidePanelCoordinator::GetOpenInNewTabUrl,
-            base::Unretained(this)));
+            base::Unretained(this)),
+        /*more_info_callback=*/base::NullCallback(),
+        /*default_content_width_callback=*/base::NullCallback());
     registry->Register(std::move(entry));
   }
 }
@@ -107,8 +111,8 @@ void AboutThisSideSidePanelCoordinator::RegisterEntryAndShow(
     about_this_site_side_panel_view_->OpenUrl(last_url_info_->url_params);
   }
 
-  if (side_panel_ui->GetCurrentEntryId() !=
-      SidePanelEntry::Id::kAboutThisSite) {
+  if (!side_panel_ui->IsSidePanelEntryShowing(
+          SidePanelEntryKey(SidePanelEntry::Id::kAboutThisSite))) {
     side_panel_ui->Show(SidePanelEntry::Id::kAboutThisSite);
   }
 }
@@ -137,8 +141,8 @@ void AboutThisSideSidePanelCoordinator::DidFinishNavigation(
   // Update the SidePanel when a user navigates to another url with the
   // correct Diner URL.
   if (about_this_site_side_panel_view_ &&
-      side_panel_ui->GetCurrentEntryId() ==
-          SidePanelEntry::Id::kAboutThisSite) {
+      side_panel_ui->IsSidePanelEntryShowing(
+          SidePanelEntryKey(SidePanelEntry::Id::kAboutThisSite))) {
     page_info::AboutThisSiteService::OnSameTabNavigation();
     RegisterEntryAndShow(
         page_info::AboutThisSiteService::CreateMoreAboutUrlForNavigation(
@@ -147,8 +151,8 @@ void AboutThisSideSidePanelCoordinator::DidFinishNavigation(
 
   // If the about this site side panel is no longer being shown and the view is
   // cached, then we will remove the cached view since it shows the wrong page.
-  if (side_panel_ui->GetCurrentEntryId() !=
-          SidePanelEntry::Id::kAboutThisSite &&
+  if (!side_panel_ui->IsSidePanelEntryShowing(
+          SidePanelEntryKey(SidePanelEntry::Id::kAboutThisSite)) &&
       about_this_site_side_panel_view_) {
     auto* entry = registry->GetEntryForKey(
         SidePanelEntry::Key(SidePanelEntry::Id::kAboutThisSite));
@@ -187,8 +191,8 @@ SidePanelUI* AboutThisSideSidePanelCoordinator::GetSidePanelUI() {
 
 GURL AboutThisSideSidePanelCoordinator::GetOpenInNewTabUrl() {
   DCHECK(last_url_info_.has_value());
-  DCHECK(!base::Contains(last_url_info_.value().new_tab_url.query_piece(),
-                         page_info::AboutThisSiteRenderModeParameterName));
+  DCHECK(!last_url_info_.value().new_tab_url.query().contains(
+      page_info::AboutThisSiteRenderModeParameterName));
   return last_url_info_.value().new_tab_url;
 }
 

@@ -7,11 +7,13 @@ package org.chromium.chrome.browser.app.feed;
 import android.app.Activity;
 import android.content.Intent;
 
-import androidx.annotation.Nullable;
-
 import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.supplier.OneshotSupplierImpl;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.app.creator.CreatorActivity;
+import org.chromium.chrome.browser.bookmarks.BookmarkManagerOpenerImpl;
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 import org.chromium.chrome.browser.bookmarks.BookmarkUtils;
 import org.chromium.chrome.browser.feed.FeedActionDelegate;
@@ -19,11 +21,11 @@ import org.chromium.chrome.browser.feed.R;
 import org.chromium.chrome.browser.feed.SingleWebFeedEntryPoint;
 import org.chromium.chrome.browser.feed.webfeed.CreatorIntentConstants;
 import org.chromium.chrome.browser.feed.webfeed.WebFeedBridge;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.native_page.NativePageNavigationDelegate;
 import org.chromium.chrome.browser.ntp.NewTabPageUma;
 import org.chromium.chrome.browser.offlinepages.OfflinePageBridge;
 import org.chromium.chrome.browser.offlinepages.RequestCoordinatorBridge;
+import org.chromium.chrome.browser.price_tracking.PriceDropNotificationManagerFactory;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
 import org.chromium.chrome.browser.suggestions.SuggestionsConfig;
@@ -34,21 +36,33 @@ import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig.NoAccountSigninMode;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig.WithAccountSigninMode;
+import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoordinator;
+import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncActivityLauncher;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetStrings;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
 import org.chromium.chrome.browser.util.BrowserUiUtils;
 import org.chromium.chrome.browser.util.BrowserUiUtils.ModuleTypeOnStartAndNtp;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
+import org.chromium.components.signin.SigninFeatureMap;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.common.Referrer;
 import org.chromium.net.NetError;
+import org.chromium.ui.base.ActivityResultTracker;
 import org.chromium.ui.base.PageTransition;
+import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.mojom.WindowOpenDisposition;
 import org.chromium.url.GURL;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /** Implements some actions for the Feed */
-public class FeedActionDelegateImpl implements FeedActionDelegate {
+@NullMarked
+public class FeedActionDelegateImpl
+        implements FeedActionDelegate, BottomSheetSigninAndHistorySyncCoordinator.Delegate {
     private static final String NEW_TAB_URL_HELP = "https://support.google.com/chrome/?p=new_tab";
     private final NativePageNavigationDelegate mNavigationDelegate;
     private final BookmarkModel mBookmarkModel;
@@ -58,9 +72,21 @@ public class FeedActionDelegateImpl implements FeedActionDelegate {
     private final Profile mProfile;
     private final BottomSheetController mBottomSheetController;
 
+    private static final @SigninAccessPoint int[] FEED_ACTION_ACCESS_POINTS =
+            new int[] {
+                SigninAccessPoint.NTP_FEED_BOTTOM_PROMO, SigninAccessPoint.NTP_FEED_CARD_MENU_PROMO
+            };
+    private final Map<@SigninAccessPoint Integer, BottomSheetSigninAndHistorySyncCoordinator>
+            mSigninCoordinators = new HashMap<>();
+
     public FeedActionDelegateImpl(
             Activity activity,
+            WindowAndroid windowAndroid,
+            ActivityResultTracker activityResultTracker,
+            SigninAndHistorySyncActivityLauncher signinLauncher,
+            DeviceLockActivityLauncher deviceLockActivityLauncher,
             SnackbarManager snackbarManager,
+            ModalDialogManager modalDialogManager,
             NativePageNavigationDelegate navigationDelegate,
             BookmarkModel bookmarkModel,
             TabModelSelector tabModelSelector,
@@ -73,13 +99,43 @@ public class FeedActionDelegateImpl implements FeedActionDelegate {
         mTabModelSelector = tabModelSelector;
         mProfile = profile;
         mBottomSheetController = bottomSheetController;
+
+        if (SigninFeatureMap.getInstance().isActivitylessSigninAllEntryPointEnabled()) {
+            for (@SigninAccessPoint int accessPoint : FEED_ACTION_ACCESS_POINTS) {
+                OneshotSupplierImpl<Profile> profileSupplier = new OneshotSupplierImpl<>();
+                profileSupplier.set(profile);
+                mSigninCoordinators.put(
+                        accessPoint,
+                        signinLauncher.createBottomSheetSigninCoordinatorAndObserveAddAccountResult(
+                                windowAndroid,
+                                activity,
+                                activityResultTracker,
+                                this,
+                                deviceLockActivityLauncher,
+                                profileSupplier,
+                                () -> bottomSheetController,
+                                modalDialogManager,
+                                snackbarManager,
+                                accessPoint));
+            }
+        }
+    }
+
+    @Override
+    public void destroy() {
+        for (BottomSheetSigninAndHistorySyncCoordinator coordinator :
+                mSigninCoordinators.values()) {
+            coordinator.destroy();
+        }
     }
 
     @Override
     public void downloadPage(String url) {
-        RequestCoordinatorBridge.getForProfile(mProfile)
-                .savePageLater(
-                        url, OfflinePageBridge.NTP_SUGGESTIONS_NAMESPACE, true /* user requested*/);
+        RequestCoordinatorBridge requestCoordinatorBridge =
+                RequestCoordinatorBridge.getForProfile(mProfile);
+        assert requestCoordinatorBridge != null;
+        requestCoordinatorBridge.savePageLater(
+                url, OfflinePageBridge.NTP_SUGGESTIONS_NAMESPACE, true /* user requested*/);
     }
 
     @Override
@@ -149,7 +205,9 @@ public class FeedActionDelegateImpl implements FeedActionDelegate {
                             new GURL(url),
                             mSnackbarManager,
                             mProfile,
-                            mBottomSheetController);
+                            mBottomSheetController,
+                            new BookmarkManagerOpenerImpl(),
+                            PriceDropNotificationManagerFactory.create(mProfile));
                 });
     }
 
@@ -170,27 +228,34 @@ public class FeedActionDelegateImpl implements FeedActionDelegate {
 
     @Override
     public void startSigninFlow(@SigninAccessPoint int signinAccessPoint) {
-        if (!ChromeFeatureList.isEnabled(ChromeFeatureList.FEED_SHOW_SIGN_IN_COMMAND)) {
-            return;
-        }
         AccountPickerBottomSheetStrings bottomSheetStrings =
                 new AccountPickerBottomSheetStrings.Builder(
-                                R.string.signin_account_picker_bottom_sheet_title)
+                                mActivity.getString(
+                                        R.string.signin_account_picker_bottom_sheet_title))
                         .build();
         BottomSheetSigninAndHistorySyncConfig config =
                 new BottomSheetSigninAndHistorySyncConfig.Builder(
                                 bottomSheetStrings,
                                 NoAccountSigninMode.BOTTOM_SHEET,
                                 WithAccountSigninMode.DEFAULT_ACCOUNT_BOTTOM_SHEET,
-                                HistorySyncConfig.OptInMode.NONE)
+                                HistorySyncConfig.OptInMode.NONE,
+                                mActivity.getString(R.string.history_sync_title),
+                                mActivity.getString(R.string.history_sync_subtitle))
                         .build();
-        @Nullable
-        Intent intent =
-                SigninAndHistorySyncActivityLauncherImpl.get()
-                        .createBottomSheetSigninIntentOrShowError(
-                                mActivity, mProfile, config, signinAccessPoint);
-        if (intent != null) {
-            mActivity.startActivity(intent);
+
+        if (SigninFeatureMap.getInstance().isActivitylessSigninAllEntryPointEnabled()) {
+            BottomSheetSigninAndHistorySyncCoordinator coordinator =
+                    mSigninCoordinators.get(signinAccessPoint);
+            assert coordinator != null : "Unexpected SigninAccessPoint: " + signinAccessPoint;
+            coordinator.startSigninFlow(config);
+        } else {
+            @Nullable Intent intent =
+                    SigninAndHistorySyncActivityLauncherImpl.get()
+                            .createBottomSheetSigninIntentOrShowError(
+                                    mActivity, mProfile, config, signinAccessPoint);
+            if (intent != null) {
+                mActivity.startActivity(intent);
+            }
         }
     }
 
@@ -199,27 +264,38 @@ public class FeedActionDelegateImpl implements FeedActionDelegate {
             @SigninAccessPoint int signinAccessPoint, BottomSheetController bottomSheetController) {
         AccountPickerBottomSheetStrings bottomSheetStrings =
                 new AccountPickerBottomSheetStrings.Builder(
-                                R.string
-                                        .signin_account_picker_bottom_sheet_title_for_back_of_card_menu_signin)
-                        .setSubtitleStringId(
-                                R.string
-                                        .signin_account_picker_bottom_sheet_subtitle_for_back_of_card_menu_signin)
-                        .setDismissButtonStringId(R.string.cancel)
+                                mActivity.getString(
+                                        R.string
+                                                .signin_account_picker_bottom_sheet_title_for_back_of_card_menu_signin))
+                        .setSubtitleString(
+                                mActivity.getString(
+                                        R.string
+                                                .signin_account_picker_bottom_sheet_subtitle_for_back_of_card_menu_signin))
+                        .setDismissButtonString(mActivity.getString(R.string.cancel))
                         .build();
         BottomSheetSigninAndHistorySyncConfig config =
                 new BottomSheetSigninAndHistorySyncConfig.Builder(
                                 bottomSheetStrings,
                                 NoAccountSigninMode.BOTTOM_SHEET,
                                 WithAccountSigninMode.DEFAULT_ACCOUNT_BOTTOM_SHEET,
-                                HistorySyncConfig.OptInMode.NONE)
+                                HistorySyncConfig.OptInMode.NONE,
+                                mActivity.getString(R.string.history_sync_title),
+                                mActivity.getString(R.string.history_sync_subtitle))
                         .build();
-        @Nullable
-        Intent intent =
-                SigninAndHistorySyncActivityLauncherImpl.get()
-                        .createBottomSheetSigninIntentOrShowError(
-                                mActivity, mProfile, config, signinAccessPoint);
-        if (intent != null) {
-            mActivity.startActivity(intent);
+
+        if (SigninFeatureMap.getInstance().isActivitylessSigninAllEntryPointEnabled()) {
+            BottomSheetSigninAndHistorySyncCoordinator coordinator =
+                    mSigninCoordinators.get(signinAccessPoint);
+            assert coordinator != null : "Unexpected SigninAccessPoint: " + signinAccessPoint;
+            coordinator.startSigninFlow(config);
+        } else {
+            @Nullable Intent intent =
+                    SigninAndHistorySyncActivityLauncherImpl.get()
+                            .createBottomSheetSigninIntentOrShowError(
+                                    mActivity, mProfile, config, signinAccessPoint);
+            if (intent != null) {
+                mActivity.startActivity(intent);
+            }
         }
     }
 

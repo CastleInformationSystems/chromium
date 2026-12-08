@@ -42,8 +42,8 @@ export class IframeElement extends CrLitElement {
     };
   }
 
-  allow: string;
-  src: string;
+  accessor allow: string = '';
+  accessor src: string = '';
 
   // Sends message to iframe.
   postMessage(message: any) {
@@ -55,6 +55,12 @@ export class IframeElement extends CrLitElement {
 
   protected getSrc_(): string {
     return WindowProxy.getInstance().createIframeSrc(this.src);
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'ntp-iframe': IframeElement;
   }
 }
 

@@ -66,7 +66,7 @@ public class PermissionNavigationTest {
         mPermissionRule.runJavaScriptCodeInCurrentTab("requestGeolocationPermission()");
         mPermissionRule.waitForDialogShownState(true);
 
-        Tab tab = mPermissionRule.getActivity().getActivityTab();
+        Tab tab = mPermissionRule.getActivityTab();
         final CallbackHelper callbackHelper = new CallbackHelper();
         EmptyTabObserver navigationWaiter =
                 new EmptyTabObserver() {
@@ -120,14 +120,14 @@ public class PermissionNavigationTest {
                         .build();
         PermissionTestRule.waitForDialog(mPermissionRule.getActivity());
 
-        ChromeTabModalPresenter mTabModalPresenter =
+        ChromeTabModalPresenter tabModalPresenter =
                 (ChromeTabModalPresenter)
                         mPermissionRule
                                 .getActivity()
                                 .getModalDialogManager()
                                 .getPresenterForTest(ModalDialogType.TAB);
 
-        View dialogContainerForTest = mTabModalPresenter.getDialogContainerForTest();
+        View dialogContainerForTest = tabModalPresenter.getDialogContainerForTest();
         ThreadUtils.runOnUiThreadBlocking(dialogContainerForTest::performClick);
         histogramExpectation.assertExpected(
                 "Should record tapping outside the scrim to dismiss permission prompt in UMA");

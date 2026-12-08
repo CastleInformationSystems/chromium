@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/audio/mac/audio_manager_mac.h"
 
 #include <algorithm>
@@ -20,13 +15,18 @@
 #include "base/apple/osstatus_logging.h"
 #include "base/apple/scoped_cftyperef.h"
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/containers/flat_set.h"
 #include "base/containers/heap_array.h"
 #include "base/functional/bind.h"
 #include "base/mac/mac_util.h"
 #include "base/memory/free_deleter.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/notreached.h"
 #include "base/power_monitor/power_monitor.h"
 #include "base/power_monitor/power_observer.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
@@ -34,25 +34,39 @@
 #include "base/threading/thread_checker.h"
 #include "base/time/time.h"
 #include "media/audio/apple/audio_auhal.h"
-#include "media/audio/apple/audio_input.h"
 #include "media/audio/apple/audio_low_latency_input.h"
 #include "media/audio/apple/scoped_audio_unit.h"
 #include "media/audio/audio_device_description.h"
+#include "media/audio/audio_features.h"
 #include "media/audio/mac/audio_loopback_input_mac.h"
+#include "media/audio/mac/avfoundation_output_stream.h"
 #include "media/audio/mac/core_audio_util_mac.h"
 #include "media/audio/mac/screen_capture_kit_swizzler.h"
 #include "media/base/audio_parameters.h"
 #include "media/base/audio_timestamp_helper.h"
 #include "media/base/channel_layout.h"
 #include "media/base/limits.h"
-#include "media/base/mac/audio_latency_mac.h"
 #include "media/base/media_switches.h"
 
 namespace media {
+namespace {
+bool IsCatapLoopbackAudioEnabledForDevice(const std::string& device_id) {
+  // TODO(https://crbug.com/425902990): Remove check of
+  // `kLoopbackWithMuteDeviceIdCast` once CatapAudioInputStream is launched
+  // for both Cast and getDisplayMedia.
+  if (!IsMacCatapSystemLoopbackCaptureSupported()) {
+    return false;
+  }
 
-BASE_FEATURE(kMonitorOutputSampleRateChangesMac,
-             "MonitorOutputSampleRateChangesMac",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+  if (device_id == AudioDeviceDescription::kLoopbackWithMuteDeviceIdCast) {
+    return base::FeatureList::IsEnabled(kMacCatapLoopbackAudioForCast);
+  }
+  if (device_id == AudioDeviceDescription::kLoopbackAllDevicesId) {
+    return base::FeatureList::IsEnabled(kSystemLoopbackAsAecReference);
+  }
+  return base::FeatureList::IsEnabled(kMacCatapLoopbackAudioForScreenShare);
+}
+}  // namespace
 
 // Maximum number of output streams that can be open simultaneously.
 static const int kMaxOutputStreams = 50;
@@ -141,34 +155,35 @@ static std::string GetAudioDeviceNameFromDeviceId(AudioDeviceID device_id,
 // Retrieves information on audio devices, and prepends the default
 // device to the list if the list is non-empty.
 static void GetAudioDeviceInfo(bool is_input,
-                               media::AudioDeviceNames* device_names) {
+                               media::AudioDeviceNames* device_names,
+                               const AudioManager::LogCallback& log_callback) {
   DCHECK(AudioManager::Get()->GetTaskRunner()->BelongsToCurrentThread());
-  std::vector<AudioObjectID> device_ids =
-      core_audio_mac::GetAllAudioDeviceIDs();
+  CoreAudioUtilMac core_audio_mac(log_callback);
+  std::vector<AudioObjectID> device_ids = core_audio_mac.GetAllAudioDeviceIDs();
   for (AudioObjectID device_id : device_ids) {
     const bool is_valid_for_direction =
-        (is_input ? core_audio_mac::IsInputDevice(device_id)
-                  : core_audio_mac::IsOutputDevice(device_id));
+        (is_input ? core_audio_mac.IsInputDevice(device_id)
+                  : core_audio_mac.IsOutputDevice(device_id));
 
     if (!is_valid_for_direction) {
       continue;
     }
 
     std::optional<std::string> unique_id =
-        core_audio_mac::GetDeviceUniqueID(device_id);
+        core_audio_mac.GetDeviceUniqueID(device_id);
     if (!unique_id) {
       continue;
     }
 
     std::optional<std::string> label =
-        core_audio_mac::GetDeviceLabel(device_id, is_input);
+        core_audio_mac.GetDeviceLabel(device_id, is_input);
     if (!label) {
       continue;
     }
 
     // Filter out aggregate devices, e.g. those that get created by using
     // kAudioUnitSubType_VoiceProcessingIO.
-    if (core_audio_mac::IsPrivateAggregateDevice(device_id)) {
+    if (core_audio_mac.IsPrivateAggregateDevice(device_id)) {
       continue;
     }
 
@@ -228,33 +243,31 @@ AudioDeviceID AudioManagerMac::GetAudioDeviceIdByUId(
   return audio_device_id;
 }
 
-static bool GetDefaultDevice(AudioDeviceID* device, bool input) {
+// static
+bool AudioManagerMac::GetDefaultInputDevice(AudioDeviceID* input_device) {
   DCHECK(AudioManager::Get()->GetTaskRunner()->BelongsToCurrentThread());
-  CHECK(device);
-
-  // Obtain the AudioDeviceID of the default input or output AudioDevice.
-  AudioObjectPropertyAddress pa;
-  pa.mSelector = input ? kAudioHardwarePropertyDefaultInputDevice
-                       : kAudioHardwarePropertyDefaultOutputDevice;
-  pa.mScope = kAudioObjectPropertyScopeGlobal;
-  pa.mElement = kAudioObjectPropertyElementMain;
-
-  UInt32 size = sizeof(*device);
-  OSStatus result = AudioObjectGetPropertyData(kAudioObjectSystemObject, &pa, 0,
-                                               0, &size, device);
-  if ((result != kAudioHardwareNoError) || (*device == kAudioDeviceUnknown)) {
-    DLOG(ERROR) << "Error getting default AudioDevice.";
+  CHECK(input_device);
+  std::optional<AudioDeviceID> device =
+      CoreAudioUtilMac().GetDefaultDevice(/*input=*/true);
+  if (!device) {
     return false;
   }
+  *input_device = *device;
   return true;
 }
 
-bool AudioManagerMac::GetDefaultInputDevice(AudioDeviceID* input_device) {
-  return GetDefaultDevice(input_device, true);
-}
-
-bool AudioManagerMac::GetDefaultOutputDevice(AudioDeviceID* output_device) {
-  return GetDefaultDevice(output_device, false);
+// static
+bool AudioManagerMac::GetDefaultOutputDevice(AudioDeviceID* output_device,
+                                             const LogCallback& log_callback) {
+  DCHECK(AudioManager::Get()->GetTaskRunner()->BelongsToCurrentThread());
+  CHECK(output_device);
+  std::optional<AudioDeviceID> device =
+      CoreAudioUtilMac(log_callback).GetDefaultDevice(/*input=*/false);
+  if (!device) {
+    return false;
+  }
+  *output_device = *device;
+  return true;
 }
 
 // Returns the total number of channels on a device; regardless of what the
@@ -292,7 +305,7 @@ static bool GetDeviceTotalChannelCount(AudioDeviceID device,
   // If the number is 1, the buffer is noninterleaved.
   *channels = 0;
   for (UInt32 i = 0; i < buffer_list->mNumberBuffers; ++i) {
-    *channels += buffer_list->mBuffers[i].mNumberChannels;
+    *channels += UNSAFE_TODO(buffer_list->mBuffers[i]).mNumberChannels;
   }
 
   DVLOG(1) << __FUNCTION__
@@ -416,7 +429,7 @@ static bool GetOutputDeviceChannelsAndLayout(AudioUnit audio_unit,
   std::vector<Channels> channels_to_match;
   for (UInt32 i = 0; i < device_layout->mNumberChannelDescriptions; i++) {
     AudioChannelLabel label =
-        device_layout->mChannelDescriptions[i].mChannelLabel;
+        UNSAFE_TODO(device_layout->mChannelDescriptions[i]).mChannelLabel;
     if (label == kAudioChannelLabel_Unknown) {
       continue;
     }
@@ -516,7 +529,8 @@ class AudioManagerMac::AudioPowerObserver : public base::PowerSuspendObserver {
     ++num_resume_notifications_;
     is_suspending_ = false;
     earliest_start_time_ =
-        base::TimeTicks::Now() + base::Seconds(kStartDelayInSecsForPowerEvents);
+        base::TimeTicks::Now() +
+        base::Seconds(std::to_underlying(kStartDelayInSecsForPowerEvents));
   }
 
   bool is_suspending_;
@@ -562,19 +576,20 @@ void AudioManagerMac::ShutdownOnAudioThread() {
   // InitializeOnAudioThread/ShutdownOnAudioThread are all run on the main
   // thread, but this might not be true in testing.
   power_observer_.reset();
+  core_audio_mac_.reset();
 
   AudioManagerBase::ShutdownOnAudioThread();
 }
 
 std::vector<AudioObjectID> AudioManagerMac::GetAllAudioDeviceIDs() {
   DCHECK(AudioManager::Get()->GetTaskRunner()->BelongsToCurrentThread());
-  return core_audio_mac::GetAllAudioDeviceIDs();
+  return core_audio_mac_->GetAllAudioDeviceIDs();
 }
 
 std::vector<AudioObjectID> AudioManagerMac::GetRelatedNonBluetoothDeviceIDs(
     AudioObjectID device_id) {
   DCHECK(AudioManager::Get()->GetTaskRunner()->BelongsToCurrentThread());
-  return core_audio_mac::GetRelatedDeviceIDs(device_id);
+  return core_audio_mac_->GetRelatedDeviceIDs(device_id);
 }
 
 std::vector<AudioObjectID> AudioManagerMac::GetRelatedBluetoothDeviceIDs(
@@ -637,13 +652,13 @@ std::vector<AudioObjectID> AudioManagerMac::GetRelatedDeviceIDs(
 std::optional<std::string> AudioManagerMac::GetDeviceUniqueID(
     AudioObjectID device_id) {
   DCHECK(AudioManager::Get()->GetTaskRunner()->BelongsToCurrentThread());
-  return core_audio_mac::GetDeviceUniqueID(device_id);
+  return core_audio_mac_->GetDeviceUniqueID(device_id);
 }
 
 std::optional<uint32_t> AudioManagerMac::GetDeviceTransportType(
     AudioObjectID device_id) {
   DCHECK(AudioManager::Get()->GetTaskRunner()->BelongsToCurrentThread());
-  return core_audio_mac::GetDeviceTransportType(device_id);
+  return core_audio_mac_->GetDeviceTransportType(device_id);
 }
 
 bool AudioManagerMac::HasAudioOutputDevices() {
@@ -654,26 +669,32 @@ bool AudioManagerMac::HasAudioInputDevices() {
   return HasAudioHardware(kAudioHardwarePropertyDefaultInputDevice);
 }
 
-// static
 void AudioManagerMac::GetAudioInputDeviceNames(
     media::AudioDeviceNames* device_names) {
   DCHECK(device_names->empty());
-  GetAudioDeviceInfo(true, device_names);
+  GetAudioDeviceInfo(true, device_names, GetEnumerationLogCallback());
 }
 
 void AudioManagerMac::GetAudioOutputDeviceNames(
     media::AudioDeviceNames* device_names) {
   DCHECK(device_names->empty());
-  GetAudioDeviceInfo(false, device_names);
+  GetAudioDeviceInfo(false, device_names, GetEnumerationLogCallback());
 }
 
 AudioParameters AudioManagerMac::GetInputStreamParameters(
     const std::string& device_id) {
   DCHECK(GetTaskRunner()->BelongsToCurrentThread());
   if (AudioDeviceDescription::IsLoopbackDevice(device_id)) {
-    return AudioParameters(AudioParameters::AUDIO_PCM_LOW_LATENCY,
-                           ChannelLayoutConfig::Stereo(), kLoopbackSampleRate,
-                           ChooseBufferSize(true, kLoopbackSampleRate));
+    if (IsCatapLoopbackAudioEnabledForDevice(device_id)) {
+      return AudioParameters(AudioParameters::AUDIO_PCM_LOW_LATENCY,
+                             ChannelLayoutConfig::Stereo(), kLoopbackSampleRate,
+                             kCatapLoopbackDefaultFramesPerBuffer);
+
+    } else {
+      return AudioParameters(AudioParameters::AUDIO_PCM_LOW_LATENCY,
+                             ChannelLayoutConfig::Stereo(), kLoopbackSampleRate,
+                             kSckLoopbackFramesPerBuffer);
+    }
   }
 
   AudioDeviceID device = GetAudioDeviceIdByUId(true, device_id);
@@ -715,8 +736,14 @@ AudioParameters AudioManagerMac::GetInputStreamParameters(
     params.set_effects(AudioParameters::NOISE_SUPPRESSION);
   }
 
+  base::UmaHistogramBoolean(
+      "Media.Audio.Mac.NoiseSuppressionAvailable",
+      params.effects() & AudioParameters::NOISE_SUPPRESSION);
+
   if (AUAudioInputStream::IsEchoCancellationSupported(device, params)) {
     params.set_effects(params.effects() | AudioParameters::ECHO_CANCELLER);
+    params.set_effects(params.effects() |
+                       AudioParameters::AUTOMATIC_GAIN_CONTROL);
   }
 
   return params;
@@ -738,7 +765,7 @@ std::string AudioManagerMac::GetAssociatedOutputDeviceID(
   // GetRelatedDeviceIDs().
   base::flat_set<AudioObjectID> related_output_device_ids;
   for (AudioObjectID device_id : related_device_ids) {
-    if (core_audio_mac::GetNumStreams(device_id, false /* is_input */) > 0) {
+    if (core_audio_mac_->GetNumStreams(device_id, /*is_input=*/false) > 0) {
       related_output_device_ids.insert(device_id);
     }
   }
@@ -758,7 +785,7 @@ std::string AudioManagerMac::GetAssociatedOutputDeviceID(
   return std::string();
 }
 
-const char* AudioManagerMac::GetName() {
+const std::string_view AudioManagerMac::GetName() {
   return "Mac";
 }
 
@@ -788,8 +815,7 @@ AudioOutputStream* AudioManagerMac::MakeLowLatencyOutputStream(
         base::BindPostTaskToCurrentDefault(
             base::BindRepeating(&AudioManagerMac::HandleDeviceChanges,
                                 weak_ptr_factory_.GetWeakPtr())),
-        /*monitor_sample_rate_changes=*/
-        base::FeatureList::IsEnabled(kMonitorOutputSampleRateChangesMac),
+        /*monitor_sample_rate_changes=*/true,
         /*monitor_default_input=*/false,
         /*monitor_addition_removal=*/false,
         /*monitor_sources=*/false);
@@ -814,6 +840,16 @@ AudioOutputStream* AudioManagerMac::MakeLowLatencyOutputStream(
     current_sample_rate_ = params.sample_rate();
   }
 
+  // Use AVFoundationOutputStream for kPlayback audio output streams as it is
+  // able to tell the OS to use Spatial Audio.
+  if (base::FeatureList::IsEnabled(features::kMacAVFoundationPlayback) &&
+      params.latency_tag() == AudioLatency::Type::kPlayback) {
+    DVLOG(1) << __func__ << ": Creating AVFoundationOutputStream for "
+             << ChannelLayoutToString(params.channel_layout()) << " layout.";
+    auto* stream = new AVFoundationOutputStream(this, params, device_id);
+    return stream;
+  }
+
   AUHALStream* stream = new AUHALStream(this, params, device, log_callback);
   output_streams_.insert(stream);
   return stream;
@@ -831,37 +867,20 @@ std::string AudioManagerMac::GetDefaultInputDeviceID() {
 
 std::string AudioManagerMac::GetDefaultDeviceID(bool is_input) {
   DCHECK(GetTaskRunner()->BelongsToCurrentThread());
-  AudioDeviceID device_id = kAudioObjectUnknown;
-  if (!GetDefaultDevice(&device_id, is_input)) {
+  std::optional<AudioDeviceID> device_id =
+      core_audio_mac_->GetDefaultDevice(is_input);
+  if (!device_id) {
     return std::string();
   }
-
-  const AudioObjectPropertyAddress property_address = {
-      kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
-      kAudioObjectPropertyElementMain};
-  CFStringRef device_uid = NULL;
-  UInt32 size = sizeof(device_uid);
-  OSStatus status = AudioObjectGetPropertyData(device_id, &property_address, 0,
-                                               NULL, &size, &device_uid);
-  if (status != kAudioHardwareNoError || !device_uid) {
-    return std::string();
-  }
-
-  std::string ret(base::SysCFStringRefToUTF8(device_uid));
-  CFRelease(device_uid);
-
-  return ret;
+  return core_audio_mac_->GetDeviceUniqueID(*device_id).value_or(std::string());
 }
 
 AudioInputStream* AudioManagerMac::MakeLinearInputStream(
     const AudioParameters& params,
     const std::string& device_id,
     const LogCallback& log_callback) {
-  DCHECK(GetTaskRunner()->BelongsToCurrentThread());
-  DCHECK_EQ(AudioParameters::AUDIO_PCM_LINEAR, params.format());
-  AudioInputStream* stream = new PCMQueueInAudioInputStream(this, params);
-  basic_input_streams_.insert(stream);
-  return stream;
+  DUMP_WILL_BE_NOTREACHED();
+  return nullptr;
 }
 
 AudioInputStream* AudioManagerMac::MakeLowLatencyInputStream(
@@ -872,8 +891,14 @@ AudioInputStream* AudioManagerMac::MakeLowLatencyInputStream(
   DCHECK_EQ(AudioParameters::AUDIO_PCM_LOW_LATENCY, params.format());
 
   if (AudioDeviceDescription::IsLoopbackDevice(device_id)) {
-    screen_capture_kit_swizzler_ = SwizzleScreenCaptureKit();
+    if (IsCatapLoopbackAudioEnabledForDevice(device_id)) {
+      return CreateCatapAudioInputStream(
+          params, device_id, log_callback,
+          base::BindOnce(&AudioManagerBase::ReleaseInputStream,
+                         base::Unretained(this)));
+    }
 
+    screen_capture_kit_swizzler_ = SwizzleScreenCaptureKit();
     return CreateSCKAudioInputStream(
         params, device_id, log_callback,
         base::BindRepeating(&AudioManagerBase::ReleaseInputStream,
@@ -945,7 +970,15 @@ AudioParameters AudioManagerMac::GetPreferredOutputStreamParameters(
   // work correctly.
   int output_channels = input_params.channels();
   ChannelLayout output_channel_layout = input_params.channel_layout();
-  if (!has_valid_input_params || output_channels > hardware_channels) {
+  // The AVFoundation backend can handle multichannel audio and perform mixing
+  // itself. In this case, we can pass the original layout to the OS instead of
+  // downmixing. This is only done for playback streams.
+  const bool use_avf_streams =
+      base::FeatureList::IsEnabled(features::kMacAVFoundationPlayback) &&
+      input_params.latency_tag() == AudioLatency::Type::kPlayback;
+
+  if (!has_valid_input_params ||
+      (output_channels > hardware_channels && !use_avf_streams)) {
     output_channels = hardware_channels;
     output_channel_layout = hardware_channel_layout;
   }
@@ -964,12 +997,14 @@ AudioParameters AudioManagerMac::GetPreferredOutputStreamParameters(
 void AudioManagerMac::InitializeOnAudioThread() {
   DCHECK(GetTaskRunner()->BelongsToCurrentThread());
   power_observer_ = std::make_unique<AudioPowerObserver>();
+  core_audio_mac_ =
+      std::make_unique<CoreAudioUtilMac>(GetEnumerationLogCallback());
 }
 
 void AudioManagerMac::HandleDeviceChanges() {
   DCHECK(GetTaskRunner()->BelongsToCurrentThread());
   AudioDeviceID new_output_device;
-  GetDefaultOutputDevice(&new_output_device);
+  GetDefaultOutputDevice(&new_output_device, GetEnumerationLogCallback());
   const int new_sample_rate = HardwareSampleRateForDevice(new_output_device);
 
   if (current_sample_rate_ == new_sample_rate &&
@@ -977,10 +1012,13 @@ void AudioManagerMac::HandleDeviceChanges() {
     return;
   }
 
-  DVLOG(1) << __func__
-           << " device changed: " << (current_sample_rate_ != new_sample_rate)
-           << " current sample rate: " << current_sample_rate_
-           << " new sample rate: " << new_sample_rate;
+  std::string log_message = base::StrCat(
+      {__func__, " device changed: ",
+       (current_sample_rate_ != new_sample_rate ? "true" : "false"),
+       " current sample rate: ", base::NumberToString(current_sample_rate_),
+       " new sample rate: ", base::NumberToString(new_sample_rate)});
+  GetEnumerationLogCallback().Run(log_message);
+  DVLOG(1) << log_message;
   current_sample_rate_ = new_sample_rate;
   current_output_device_ = new_output_device;
   NotifyAllOutputDeviceChangeListeners();
@@ -1015,7 +1053,8 @@ bool AudioManagerMac::ShouldDeferStreamStart() const {
 }
 base::TimeDelta AudioManagerMac::GetDeferStreamStartTimeout() const {
   if (ShouldDeferStreamStart()) {
-    return base::Seconds(AudioManagerMac::kStartDelayInSecsForPowerEvents);
+    return base::Seconds(
+        std::to_underlying(AudioManagerMac::kStartDelayInSecsForPowerEvents));
   }
   return base::TimeDelta();
 }
@@ -1444,13 +1483,30 @@ AudioDeviceID AudioManagerMac::FindFirstOutputSubdevice(
       std::string uid = base::SysCFStringRefToUTF8(value);
       output_subdevice_id = AudioManagerMac::GetAudioDeviceIdByUId(false, uid);
       if (output_subdevice_id != kAudioObjectUnknown &&
-          core_audio_mac::GetNumStreams(output_subdevice_id, false) > 0) {
+          CoreAudioUtilMac().GetNumStreams(output_subdevice_id, false) > 0) {
         return output_subdevice_id;
       }
     }
   }
 
   return kAudioObjectUnknown;
+}
+
+// static
+int AudioManagerMac::GetMinAudioBufferSizeMacOS(int min_buffer_size,
+                                                int sample_rate) {
+  int buffer_size = min_buffer_size;
+  if (sample_rate > 48000) {
+    // The default buffer size is too small for higher sample rates and may lead
+    // to glitching.  Adjust upwards by multiples of the default size.
+    if (sample_rate <= 96000) {
+      buffer_size = 2 * limits::kMinAudioBufferSize;
+    } else if (sample_rate <= 192000) {
+      buffer_size = 4 * limits::kMinAudioBufferSize;
+    }
+  }
+  DCHECK_EQ(limits::kMaxWebAudioBufferSize % buffer_size, 0);
+  return buffer_size;
 }
 
 OSStatus AudioManagerMac::GetInputDeviceStreamFormat(

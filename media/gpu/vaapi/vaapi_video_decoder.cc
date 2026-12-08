@@ -6,22 +6,27 @@
 
 #include <vulkan/vulkan.h>
 
+// vulkan.h includes <X11/Xlib.h> when VK_USE_PLATFORM_XLIB_KHR is defined
+// after https://github.com/KhronosGroup/Vulkan-Headers/pull/534.
+// This defines some macros which break build, so undefine them here.
+#undef Status
+
 #include <limits>
 #include <vector>
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/not_fatal_until.h"
+#include "base/strings/stringprintf.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
-#include "gpu/ipc/common/gpu_memory_buffer_support.h"
+#include "components/viz/common/resources/shared_image_format.h"
 #include "media/base/format_utils.h"
 #include "media/base/media_log.h"
 #include "media/base/media_switches.h"
@@ -40,7 +45,6 @@
 #include "media/gpu/vaapi/vp8_vaapi_video_decoder_delegate.h"
 #include "media/gpu/vaapi/vp9_vaapi_video_decoder_delegate.h"
 #include "media/media_buildflags.h"
-#include "ui/gfx/buffer_format_util.h"
 
 #if BUILDFLAG(ENABLE_HEVC_PARSER_AND_HW_DECODER)
 #include "media/gpu/vaapi/h265_vaapi_video_decoder_delegate.h"
@@ -62,16 +66,17 @@ namespace {
 constexpr size_t kTimestampCacheSize = 128;
 
 std::optional<VideoPixelFormat> GetPixelFormatForBitDepth(uint8_t bit_depth) {
-  constexpr auto kSupportedBitDepthAndGfxFormats = base::MakeFixedFlatMap<
-      uint8_t, gfx::BufferFormat>({
-    {8u, gfx::BufferFormat::YUV_420_BIPLANAR}, {10u, gfx::BufferFormat::P010},
-  });
-  if (!base::Contains(kSupportedBitDepthAndGfxFormats, bit_depth)) {
+  constexpr auto kSupportedBitDepthAndVizFormats =
+      base::MakeFixedFlatMap<uint8_t, viz::SharedImageFormat>({
+          {8u, viz::MultiPlaneFormat::kNV12},
+          {10u, viz::MultiPlaneFormat::kP010},
+      });
+  if (!kSupportedBitDepthAndVizFormats.contains(bit_depth)) {
     VLOGF(1) << "Unsupported bit depth: " << base::strict_cast<int>(bit_depth);
     return std::nullopt;
   }
-  return GfxBufferFormatToVideoPixelFormat(
-      kSupportedBitDepthAndGfxFormats.at(bit_depth));
+  return SharedImageFormatToVideoPixelFormat(
+      kSupportedBitDepthAndVizFormats.at(bit_depth));
 }
 
 inline int RoundDownToEven(int x) {
@@ -366,7 +371,7 @@ void VaapiVideoDecoder::ScheduleNextDecodeTask() {
   decode_task_queue_.pop();
   if (!current_decode_task_->buffer_->end_of_stream()) {
     decoder_->SetStream(current_decode_task_->buffer_id_,
-                        *current_decode_task_->buffer_);
+                        current_decode_task_->buffer_);
   }
 
   decoder_task_runner_->PostTask(
@@ -553,7 +558,7 @@ void VaapiVideoDecoder::SurfaceReady(VASurfaceID va_surface_id,
   // produces multiple surfaces with the same |buffer_id|, so we shouldn't
   // remove the timestamp from the cache.
   const auto it = buffer_id_to_timestamp_.Peek(buffer_id);
-  CHECK(it != buffer_id_to_timestamp_.end(), base::NotFatalUntil::M130);
+  CHECK(it != buffer_id_to_timestamp_.end());
   base::TimeDelta timestamp = it->second;
 
   // Find the frame associated with the surface. We won't erase it from
@@ -893,7 +898,7 @@ VaapiVideoDecoder::AllocateCustomFrame(VideoPixelFormat format,
     case PIXEL_FORMAT_ARGB: {
       surface = vaapi_wrapper_->CreateVASurfaceWithUsageHints(
           VA_RT_FORMAT_RGB32, coded_size,
-          {VaapiWrapper::SurfaceUsageHint::kVideoProcessWrite});
+          {VaapiWrapper::SurfaceUsageHint::kGeneric});
       break;
     }
     default: {

@@ -21,6 +21,7 @@
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/image/image.h"
+#include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/skia_util.h"
 
 namespace {
@@ -115,11 +116,9 @@ IconGridParameters GetIconGridParameters(int base_size) {
 
 SkPath CreateMaskingIconGridBoundingBoxPath(int base_size,
                                             const IconGridParameters& params) {
-  SkPath path;
   SkRect rect = SkRect::MakeIWH(base_size, base_size)
                     .makeInset(params.inset, params.inset);
-  path.addRoundRect(rect, params.corner_radius, params.corner_radius);
-  return path;
+  return SkPath::RRect(rect, params.corner_radius, params.corner_radius);
 }
 
 // Scales the given icon down to fit appropriately within the masked area.
@@ -251,6 +250,16 @@ gfx::Image CreateAppleMaskedAppIconWithPath(
 
 namespace web_app {
 
+namespace testing {
+namespace {
+bool g_disable_icon_masking_for_testing = false;
+}  // namespace
+
+base::AutoReset<bool> SetDisableIconMaskingForTesting(bool disabled) {
+  return base::AutoReset<bool>(&g_disable_icon_masking_for_testing, disabled);
+}
+}  // namespace testing
+
 gfx::Image CreateAppleMaskedAppIcon(const gfx::Image& base_icon) {
   int base_size = base_icon.Width();
   IconGridParameters params = GetIconGridParameters(base_size);
@@ -303,6 +312,10 @@ NSImageRep* OverlayImageRep(NSImage* background, NSImageRep* overlay) {
 }
 
 gfx::Image MaskDiyAppIcon(const gfx::Image& icon) {
+  if (testing::g_disable_icon_masking_for_testing) {
+    return icon;
+  }
+
   // If the alpha value of the color is less than this value then it is ignored
   constexpr uint8_t kMinAlpha = 1;
   // Maximum allowed deviation between RGB components of colors outside the mask

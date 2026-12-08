@@ -13,13 +13,13 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/renderer_configuration.mojom.h"
 #include "components/google/core/common/google_util.h"
 #include "components/safe_search_api/safe_search_util.h"
 #include "net/base/url_util.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/fetch_api.mojom.h"
+#include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "services/network/public/mojom/x_frame_options.mojom.h"
 #include "url/origin.h"
@@ -57,7 +57,8 @@ RequestBoundSessionStatus GetRequestSingleBoundSessionStatus(
   }
 
   if (!throttler_params->path.empty() &&
-      !net::cookie_util::IsOnPath(throttler_params->path, request_url.path())) {
+      !net::cookie_util::IsOnPath(throttler_params->path,
+                                  request_url.GetPath())) {
     return RequestBoundSessionStatus::kNotCovered;
   }
 

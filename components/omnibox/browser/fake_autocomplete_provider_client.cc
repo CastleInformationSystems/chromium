@@ -13,6 +13,7 @@
 #include "components/bookmarks/test/test_bookmark_client.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/test/history_service_test_util.h"
+#include "components/jatter/core/jatter_prefs.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/in_memory_url_index.h"
 #include "components/omnibox/browser/shortcuts_backend.h"
 
@@ -30,6 +31,21 @@ FakeAutocompleteProviderClient::FakeAutocompleteProviderClient() {
   scoring_model_service_ =
       std::make_unique<FakeAutocompleteScoringModelService>();
 #endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+
+  fake_tab_group_sync_service_ =
+      std::make_unique<tab_groups::FakeTabGroupSyncService>();
+
+  AimEligibilityService::RegisterProfilePrefs(
+      search_engines_test_enviroment_.pref_service().registry());
+  // JATTER(omnibox-ask): registered in every production profile.
+  jatter::RegisterProfilePrefs(
+      search_engines_test_enviroment_.pref_service().registry());
+  mock_aim_eligibility_service_ = std::make_unique<MockAimEligibilityService>(
+      search_engines_test_enviroment_.pref_service(),
+      search_engines_test_enviroment_.template_url_service(),
+      /*url_loader_factory=*/nullptr,
+      /*identity_manager=*/nullptr,
+      AimEligibilityService::Configuration{.is_off_the_record = false});
 }
 
 FakeAutocompleteProviderClient::~FakeAutocompleteProviderClient() {
@@ -72,9 +88,9 @@ FakeAutocompleteProviderClient::GetHistoryClustersService() {
   return history_clusters_service_;
 }
 
-history_embeddings::HistoryEmbeddingsService*
-FakeAutocompleteProviderClient::GetHistoryEmbeddingsService() {
-  return history_embeddings_service_.get();
+history_embeddings::HistoryEmbeddingsSearch*
+FakeAutocompleteProviderClient::GetHistoryEmbeddingsSearch() {
+  return history_embeddings_search_.get();
 }
 
 bookmarks::BookmarkModel* FakeAutocompleteProviderClient::GetBookmarkModel() {
@@ -100,6 +116,11 @@ FakeAutocompleteProviderClient::GetShortcutsBackendIfExists() {
   return shortcuts_backend_;
 }
 
+tab_groups::TabGroupSyncService*
+FakeAutocompleteProviderClient::GetTabGroupSyncService() const {
+  return fake_tab_group_sync_service_.get();
+}
+
 const TabMatcher& FakeAutocompleteProviderClient::GetTabMatcher() const {
   return fake_tab_matcher_;
 }
@@ -121,6 +142,11 @@ FakeAutocompleteProviderClient::GetOnDeviceTailModelService() const {
 FakeAutocompleteScoringModelService*
 FakeAutocompleteProviderClient::GetAutocompleteScoringModelService() const {
   return scoring_model_service_.get();
+}
+
+AimEligibilityService*
+FakeAutocompleteProviderClient::GetAimEligibilityService() const {
+  return mock_aim_eligibility_service_.get();
 }
 
 #endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)

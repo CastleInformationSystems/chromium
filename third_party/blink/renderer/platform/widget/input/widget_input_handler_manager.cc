@@ -16,8 +16,11 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
+#include "base/rand_util.h"
+#include "base/task/common/task_annotator.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/trace_event/traced_value.h"
@@ -38,6 +41,7 @@
 #include "third_party/blink/public/common/input/web_input_event_attribution.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "third_party/blink/public/platform/platform.h"
+#include "third_party/blink/renderer/platform/scheduler/main_thread/pending_user_input.h"
 #include "third_party/blink/renderer/platform/scheduler/public/agent_group_scheduler.h"
 #include "third_party/blink/renderer/platform/scheduler/public/compositor_thread_scheduler.h"
 #include "third_party/blink/renderer/platform/scheduler/public/widget_scheduler.h"
@@ -71,6 +75,10 @@ const base::TimeDelta kEventCountsTimerDelay = base::Milliseconds(500);
 // 1.5x to avoid false positives on slow devices.
 const base::TimeDelta kFirstPaintMaxAcceptableDelay = base::Seconds(15);
 
+// If enabled, restrict continuous events from setting input event as pending to
+// the compositor.
+BASE_FEATURE(kRestrictPendingInputEventType, base::FEATURE_DISABLED_BY_DEFAULT);
+
 mojom::blink::DidOverscrollParamsPtr ToDidOverscrollParams(
     const InputHandlerProxy::DidOverscrollParams* overscroll_params) {
   if (!overscroll_params)
@@ -80,7 +88,7 @@ mojom::blink::DidOverscrollParamsPtr ToDidOverscrollParams(
       overscroll_params->latest_overscroll_delta,
       overscroll_params->current_fling_velocity,
       overscroll_params->causal_event_viewport_point,
-      overscroll_params->overscroll_behavior);
+      overscroll_params->overscroll_behavior, overscroll_params->source_device);
 }
 
 void CallCallback(
@@ -214,12 +222,6 @@ class SynchronousCompositorProxyRegistry
         renderer_threads.push_back(
             viz::Thread{io_thread_id_, viz::Thread::Type::kIO});
       }
-      if (main_thread_id_ != base::kInvalidThreadId &&
-          base::FeatureList::IsEnabled(
-              ::features::kWebViewEnableADPFRendererMain)) {
-        renderer_threads.push_back(
-            viz::Thread{main_thread_id_, viz::Thread::Type::kMain});
-      }
       proxy_->SetThreads(renderer_threads);
     }
 
@@ -336,7 +338,7 @@ WidgetInputHandlerManager::WidgetInputHandlerManager(
 #endif
 }
 
-void WidgetInputHandlerManager::DidFirstVisuallyNonEmptyPaint(
+void WidgetInputHandlerManager::OnFirstContentfulPaint(
     const base::TimeTicks& first_paint_time) {
   suppressing_input_events_state_ &=
       ~static_cast<uint16_t>(SuppressingInputEventsBits::kHasNotPainted);
@@ -356,8 +358,35 @@ void WidgetInputHandlerManager::SetHost(
   }
 }
 
+void WidgetInputHandlerManager::SetVizHost(
+    mojo::PendingRemote<mojom::blink::WidgetInputHandlerHost> viz_host) {
+  if (viz_host_) {
+    DLOG(WARNING) << "Resetting an existing viz_host. This may indicate a "
+                  << "missed disconnect notification during GPU restart.";
+    viz_host_.reset();
+  }
+
+  CHECK(viz_host);
+  if (compositor_thread_default_task_runner_) {
+    viz_host_ = mojo::SharedRemote<mojom::blink::WidgetInputHandlerHost>(
+        std::move(viz_host), compositor_thread_default_task_runner_);
+    viz_host_.set_disconnect_handler(
+        base::BindOnce(&WidgetInputHandlerManager::OnVizHostDisconnected,
+                       AsWeakPtr()),
+        compositor_thread_default_task_runner_);
+  } else {
+    viz_host_ = mojo::SharedRemote<mojom::blink::WidgetInputHandlerHost>(
+        std::move(viz_host));
+    viz_host_.set_disconnect_handler(
+        base::BindOnce(&WidgetInputHandlerManager::OnVizHostDisconnected,
+                       AsWeakPtr()),
+        base::SequencedTaskRunner::GetCurrentDefault());
+  }
+}
+
 void WidgetInputHandlerManager::SetHidden(bool hidden) {
   if (hidden) {
+    hidden_received_ = base::TimeTicks::Now();
     suppressing_input_events_state_ |=
         static_cast<uint16_t>(SuppressingInputEventsBits::kHidden);
   } else {
@@ -427,8 +456,15 @@ bool WidgetInputHandlerManager::HandleInputEvent(
     // `widget_`.
     return true;
   }
-  // TODO(szager): Should this be limited to discrete input events by
-  // conditioning on (!scheduler::PendingUserInput::IsContinuousEventType())?
+
+  if (base::FeatureList::IsEnabled(kRestrictPendingInputEventType) &&
+      scheduler::PendingUserInput::IsContinuousEventType(
+          event.Event().GetType())) {
+    // Restrict continuous events from setting input event as pending, since
+    // this blocks the main thread in `ProxyMain::BeginMainFrame()`.
+    return true;
+  }
+
   widget_->LayerTreeHost()->proxy()->SetInputResponsePending();
 
   return true;
@@ -455,8 +491,8 @@ void WidgetInputHandlerManager::InputEventsDispatched(bool raf_aligned) {
   }
 }
 
-void WidgetInputHandlerManager::SetNeedsMainFrame() {
-  widget_->RequestAnimationAfterDelay(base::TimeDelta());
+void WidgetInputHandlerManager::SetNeedsMainFrame(bool urgent) {
+  widget_->RequestAnimationAfterDelay(base::TimeDelta(), urgent);
 }
 
 bool WidgetInputHandlerManager::RequestedMainFramePending() {
@@ -491,10 +527,15 @@ void WidgetInputHandlerManager::FindScrollTargetOnMainThread(
 }
 
 void WidgetInputHandlerManager::DidStartScrollingViewport() {
-  mojom::blink::WidgetInputHandlerHost* host = GetWidgetInputHandlerHost();
-  if (!host)
-    return;
-  host->DidStartScrollingViewport();
+  if (mojom::blink::WidgetInputHandlerHost* host =
+          GetWidgetInputHandlerHost()) {
+    host->DidStartScrollingViewport();
+  }
+
+  if (mojom::blink::WidgetInputHandlerHost* viz_host =
+          GetVizWidgetInputHandlerHost()) {
+    viz_host->DidStartScrollingViewport();
+  }
 }
 
 void WidgetInputHandlerManager::SetAllowedTouchAction(
@@ -504,14 +545,29 @@ void WidgetInputHandlerManager::SetAllowedTouchAction(
 
 void WidgetInputHandlerManager::ProcessTouchAction(
     cc::TouchAction touch_action) {
-  if (mojom::blink::WidgetInputHandlerHost* host = GetWidgetInputHandlerHost())
+  if (mojom::blink::WidgetInputHandlerHost* host =
+          GetWidgetInputHandlerHost()) {
     host->SetTouchActionFromMain(touch_action);
+  }
+
+  if (mojom::blink::WidgetInputHandlerHost* viz_host =
+          GetVizWidgetInputHandlerHost()) {
+    viz_host->SetTouchActionFromMain(touch_action);
+  }
 }
 
 mojom::blink::WidgetInputHandlerHost*
 WidgetInputHandlerManager::GetWidgetInputHandlerHost() {
   if (host_)
     return host_.get();
+  return nullptr;
+}
+
+mojom::blink::WidgetInputHandlerHost*
+WidgetInputHandlerManager::GetVizWidgetInputHandlerHost() {
+  if (viz_host_) {
+    return viz_host_.get();
+  }
   return nullptr;
 }
 
@@ -541,32 +597,17 @@ void WidgetInputHandlerManager::ObserveGestureEventOnMainThread(
                                     std::move(observe_gesture_event_closure));
 }
 
-void WidgetInputHandlerManager::LogInputTimingUMA() {
-  bool should_emit_uma;
-  {
-    base::AutoLock lock(uma_data_lock_);
-    should_emit_uma = !uma_data_.have_emitted_uma;
-    uma_data_.have_emitted_uma = true;
-  }
-
-  if (!should_emit_uma)
-    return;
-
-  InitialInputTiming lifecycle_state = InitialInputTiming::kBeforeLifecycle;
-  if (!(suppressing_input_events_state_ &
-        (unsigned)SuppressingInputEventsBits::kDeferMainFrameUpdates)) {
-    if (suppressing_input_events_state_ &
-        (unsigned)SuppressingInputEventsBits::kDeferCommits) {
-      lifecycle_state = InitialInputTiming::kBeforeCommit;
-    } else if (suppressing_input_events_state_ &
-               (unsigned)SuppressingInputEventsBits::kHasNotPainted) {
-      lifecycle_state = InitialInputTiming::kBeforeFirstPaint;
-    } else {
-      lifecycle_state = InitialInputTiming::kAfterFirstPaint;
-    }
-  }
-
-  UMA_HISTOGRAM_ENUMERATION("PaintHolding.InputTiming4", lifecycle_state);
+void WidgetInputHandlerManager::PostHandwritingRadiusToInputThread(
+    int handwriting_radius) {
+  base::OnceClosure init_closure = base::BindOnce(
+      [](base::WeakPtr<WidgetInputHandlerManager> weak_ptr, int radius) {
+        if (weak_ptr && weak_ptr->input_handler_proxy_) {
+          weak_ptr->input_handler_proxy_->SetHandwritingRadiusOnInputThread(
+              radius);
+        }
+      },
+      weak_ptr_factory_.GetWeakPtr(), handwriting_radius);
+  InputThreadTaskRunner()->PostTask(FROM_HERE, std::move(init_closure));
 }
 
 void WidgetInputHandlerManager::RecordEventMetricsForPaintTiming(
@@ -667,13 +708,14 @@ void WidgetInputHandlerManager::DispatchEvent(
     std::unique_ptr<WebCoalescedInputEvent> event,
     mojom::blink::WidgetInputHandler::DispatchEventCallback callback) {
   WebInputEvent::Type event_type = event->Event().GetType();
+  if (base::ShouldRecordSubsampledMetric(0.1)) {
+    UMA_HISTOGRAM_ENUMERATION("Input.Blink.DispatchEvent.Type", event_type);
+  }
   bool event_is_mouse_or_pointer_move =
       event_type == WebInputEvent::Type::kMouseMove ||
       event_type == WebInputEvent::Type::kPointerMove;
   if (!event_is_mouse_or_pointer_move &&
       event_type != WebInputEvent::Type::kTouchMove) {
-    LogInputTimingUMA();
-
     // We only count it if the only reason we are suppressing is because we
     // haven't painted yet.
     if (suppressing_input_events_state_ ==
@@ -724,7 +766,18 @@ void WidgetInputHandlerManager::DispatchEvent(
   suppress_input &=
       ~static_cast<uint16_t>(SuppressingInputEventsBits::kHasNotPainted);
 
-  if (dev_tools_session_attached_ || !ignore_hidden_input_) {
+  bool remove_hidden_suppression = false;
+  if (dev_tools_session_attached_) {
+    remove_hidden_suppression = true;
+  } else {
+    remove_hidden_suppression = !ignore_hidden_input_;
+    if (suppress_input &
+        static_cast<uint16_t>(SuppressingInputEventsBits::kHidden)) {
+      base::UmaHistogramTimes("Event.ReceivedAfterHidden",
+                              base::TimeTicks::Now() - hidden_received_);
+    }
+  }
+  if (remove_hidden_suppression) {
     suppress_input &=
         ~static_cast<uint16_t>(SuppressingInputEventsBits::kHidden);
   }
@@ -1150,6 +1203,11 @@ void WidgetInputHandlerManager::DidHandleInputEventSentToCompositor(
 
   mojom::blink::InputEventResultState ack_state =
       InputEventDispositionToAck(event_disposition);
+  if (event->Event().IsGestureScroll()) {
+    input_event_queue_->OnGestureScrollEventAck(event->Event().GetType(),
+                                                ack_state);
+  }
+
   if (ack_state == mojom::blink::InputEventResultState::kConsumed) {
     widget_scheduler_->DidHandleInputEventOnCompositorThread(
         event->Event(), scheduler::WidgetScheduler::InputEventState::
@@ -1269,8 +1327,11 @@ void WidgetInputHandlerManager::ObserveGestureEventOnInputHandlingThread(
   // observe the event.
   if (!input_handler_proxy_->elastic_overscroll_controller())
     return;
+  const cc::ElementId latched_element_id =
+      input_handler_proxy_->LatchedScrollerElementId();
   input_handler_proxy_->elastic_overscroll_controller()
-      ->ObserveGestureEventAndResult(gesture_event, scroll_result);
+      ->ObserveGestureEventAndResult(latched_element_id, gesture_event,
+                                     scroll_result);
 }
 
 const scoped_refptr<base::SingleThreadTaskRunner>&

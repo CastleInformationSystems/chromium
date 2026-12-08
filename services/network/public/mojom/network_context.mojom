@@ -4,22 +4,28 @@
 
 module network.mojom;
 
-import "components/ip_protection/mojom/core.mojom";
+import "components/content_settings/core/common/content_settings.mojom";
+import "components/unexportable_keys/mojom/unexportable_key_service.mojom";
+import "mojo/public/mojom/base/big_buffer.mojom";
 import "mojo/public/mojom/base/file_path.mojom";
 import "mojo/public/mojom/base/time.mojom";
 import "mojo/public/mojom/base/unguessable_token.mojom";
 import "mojo/public/mojom/base/values.mojom";
 import "sandbox/policy/mojom/context.mojom";
 import "services/network/public/mojom/address_list.mojom";
+import "services/network/public/mojom/cache_encryption_provider.mojom";
 import "services/network/public/mojom/cert_verifier_service.mojom";
 import "services/network/public/mojom/clear_data_filter.mojom";
 import "services/network/public/mojom/client_security_state.mojom";
+import "services/network/public/mojom/connection_change_observer_client.mojom";
 import "services/network/public/mojom/cookie_access_observer.mojom";
 import "services/network/public/mojom/cookie_encryption_provider.mojom";
 import "services/network/public/mojom/cookie_manager.mojom";
 import "services/network/public/mojom/cookie_setting_overrides.mojom";
 import "services/network/public/mojom/cors_origin_pattern.mojom";
 import "services/network/public/mojom/cross_origin_embedder_policy.mojom";
+import "services/network/public/mojom/ct_policy.mojom";
+import "services/network/public/mojom/originating_process_id.mojom";
 import "services/network/public/mojom/default_credentials.mojom";
 import "services/network/public/mojom/device_bound_sessions.mojom";
 import "services/network/public/mojom/devtools_observer.mojom";
@@ -50,6 +56,7 @@ import "services/network/public/mojom/proxy_resolving_socket.mojom";
 import "services/network/public/mojom/reporting_service.mojom";
 import "services/network/public/mojom/restricted_cookie_manager.mojom";
 import "services/network/public/mojom/restricted_udp_socket.mojom";
+import "services/network/public/mojom/schemeful_site.mojom";
 import "services/network/public/mojom/shared_dictionary_access_observer.mojom";
 import "services/network/public/mojom/shared_dictionary_isolation_key.mojom";
 import "services/network/public/mojom/shared_dictionary_usage_info.mojom";
@@ -71,6 +78,7 @@ import "services/network/public/mojom/web_transport.mojom";
 import "services/network/public/mojom/websocket.mojom";
 import "services/proxy_resolver/public/mojom/proxy_resolver.mojom";
 import "url/mojom/origin.mojom";
+import "url/mojom/scheme_host_port.mojom";
 import "url/mojom/url.mojom";
 
 [EnableIf=is_chromeos]
@@ -81,9 +89,6 @@ import "services/network/public/mojom/p2p.mojom";
 
 [EnableIf=is_p2p_enabled]
 import "services/network/public/mojom/p2p_trusted.mojom";
-
-[EnableIf=is_win]
-import "services/proxy_resolver_win/public/mojom/proxy_resolver_win.mojom";
 
 const uint32 kWebSocketOptionNone = 0;
 
@@ -147,6 +152,17 @@ struct CertVerifierServiceRemoteParams {
       cert_verifier_service_client_receiver;
 };
 
+// Callback interface for signaling that the provisional cookie store has
+// been closed and it's safe to open the cookie database file. Used by Android
+// WebView to synchronize cookie store handoff from the provisional store
+// to the Network Service's store.
+[EnableIf=is_android]
+interface CookieStoreReadyCallback {
+  // Called when the provisional cookie store has been fully closed and the
+  // cookie database file is available for the Network Service to open.
+  OnCookieStoreReady();
+};
+
 // Client to update the custom proxy config.
 interface CustomProxyConfigClient {
   OnCustomProxyConfigUpdated(CustomProxyConfig proxy_config) => ();
@@ -167,7 +183,8 @@ interface TrustedHeaderClient {
   // used. If |preserve_fragment_on_redirect_url| is populated, and the
   // request is redirected to exactly that URL, then the fragment of the
   // original URL will not be copied to the redirect target URL.
-  OnHeadersReceived(string headers, IPEndPoint remote_endpoint)
+  OnHeadersReceived(
+      string headers, IPEndPoint remote_endpoint, SSLInfo? ssl_info)
       => (int32 result,
           string? headers,
           url.mojom.Url? preserve_fragment_on_redirect_url);
@@ -196,12 +213,6 @@ struct HttpAuthStaticNetworkContextParams {
       DefaultCredentials.ALLOW_DEFAULT_CREDENTIALS;
 };
 
-[EnableIf=is_ct_supported]
-struct CTPolicy {
-  array<string> excluded_hosts;
-  array<string> excluded_spkis;
-};
-
 struct NetworkContextFilePaths {
   // Points to the shared dictionary directory containing the sqlite database
   // file named "db" for metadata and the disk cache directory named "cache".
@@ -213,6 +224,12 @@ struct NetworkContextFilePaths {
   // Points to the HTTP cache directory. Ignored if the cache is disabled.
   // If null and the cache is enabled, an in-memory database is used.
   TransferableDirectory? http_cache_directory;
+
+  // Points to the directory used for persisting the No-Vary-Search cache for
+  // the HTTP cache. Ignored if the cache is disabled or `http_cache_directory`
+  // is null. If left null, will be set to a subdirectory of
+  // `http_cache_directory` automatically by the network service.
+  TransferableDirectory? no_vary_search_directory;
 
   // Points to a path that contains all the network service files and databases
   // as listed below. If this network context is running inside a sandboxed
@@ -340,8 +357,8 @@ struct NetworkContextParams {
   // the operating system. Otherwise, or if this is not populated, proxy
   // resolution is handled by Chrome as normal.
   [EnableIf=is_win]
-  pending_remote<proxy_resolver_win.mojom.WindowsSystemProxyResolver>?
-      windows_system_proxy_resolver;
+  pending_remote<proxy_resolver.mojom.SystemProxyResolver>?
+      system_proxy_resolver;
 
   // Retrieves the PAC script URL set via DHCP from the browser process. Only
   // used if |proxy_resolver_factory| is set. Note: optional because some tests
@@ -371,6 +388,10 @@ struct NetworkContextParams {
   pending_remote<HttpCacheBackendFileOperationsFactory>?
       http_cache_file_operations_factory;
 
+  // An optional provider for encrypting/decrypting cache data. If this is
+  // provided, the disk cache will use it to get an encryptor instance.
+  pending_remote<CacheEncryptionProvider>? encryption_provider;
+
   // Enabled protocols. Note that these apply to all fetches, including those
   // used to fetch PAC scripts. Note that currently data URLs are always enabled
   // and file URLs are always disabled.
@@ -380,9 +401,6 @@ struct NetworkContextParams {
   // traffic.
   [EnableIf=is_android]
   bool check_clear_text_permitted = false;
-
-  // If true, idle sockets won't be closed when memory pressure happens.
-  bool disable_idle_sockets_close_on_memory_pressure = false;
 
   // SSL configuration. |initial_proxy_config| is the initial SSL configuration
   // to use. If nullptr, uses the default configuration. Updated SSL
@@ -432,25 +450,6 @@ struct NetworkContextParams {
   [EnableIf=is_win]
   SocketBrokerRemotes? socket_brokers;
 
-  // A service to fetch blind-signed auth tokens and proxy configuration info
-  // for IP protection. If this is not set, then either this NetworkContext
-  // doesn't have its traffic proxied by IP Protection or the feature has been
-  // disabled (and can't be re-enabled until the browser is restarted).
-  pending_remote<ip_protection.mojom.CoreHost>? ip_protection_core_host;
-
-  // A receiver for sending notifications from the browser process to the IP
-  // Protection business logic in the network service. This is set in the same
-  // cases as `ip_protection_core_host`.
-  pending_receiver<ip_protection.mojom.CoreControl>? ip_protection_control;
-
-  // Whether the IP Protection feature is enabled at the time the NetworkContext
-  // is created. This setting can change via the
-  // `SetIpProtectionEnabled` method of the `IpProtectionControl` interface.
-  bool enable_ip_protection = false;
-
-  // Signals to IP Protection if this is an incognito network context.
-  bool ip_protection_incognito = false;
-
   // When PAC quick checking is enabled, DNS lookups for PAC script's host are
   // timed out aggressively. This prevents hanging all network request on DNS
   // lookups that are slow or are blockholed, at the cost of making it more
@@ -492,6 +491,13 @@ struct NetworkContextParams {
   [EnableIf=is_android]
   pending_receiver<CookieManager>? cookie_manager;
 
+  // Callback interface for signaling that the provisional cookie store has
+  // been closed and it's safe to open the cookie database. Used by Android
+  // WebView to synchronize cookie store handoff from the provisional store
+  // to the Network Service's store.
+  [EnableIf=is_android]
+  pending_receiver<CookieStoreReadyCallback>? cookie_store_ready_callback;
+
   // Whether to enable Domain Reliability.
   bool enable_domain_reliability = false;
 
@@ -517,11 +523,6 @@ struct NetworkContextParams {
   // Specifies header keys that are allowed to be used in
   // network::url_request.cors_exempt_headers.
   array<string> cors_exempt_header_list;
-
-  // If true, no checking of cors exempt headers (from the browser) are done.
-  // If false, cors_exempt_headers are checked against
-  // |cors_exempt_header_list|.
-  bool allow_any_cors_exempt_header_for_browser = false;
 
   // List of single-label hostnames that are exempted from the HSTS upgrade
   // policy.
@@ -581,29 +582,20 @@ struct NetworkContextParams {
   // removed (always enabled) in the future.
   bool acam_preflight_spec_conformant = true;
 
-  // To support 3PCD experimentation, a per-partition `cookie_deprecation_label`
-  // will be sent to developers who opt-in to receiving it. This enables server
-  // side opt-in to testing without cookies. See:
-  // https://developer.chrome.com/en/docs/privacy-sandbox/chrome-testing/#mode-a
-  // A non defined value indicates that the 3PCD experimentation feature is
-  // disabled for this client or that the profile is guest or incognito.
-  // A defined and non-empty value indicates that the 3PCD experiment feature is
-  // enabled, the client is eligible to it and the profile is not guest or
-  // incognito.
-  // A defined but empty value indicates that the 3PCD experimentation feature
-  // is enabled for the client but the client is not eligible for it or the
-  // label value defined by the experiment is empty.
-  string? cookie_deprecation_label;
-
   // Sets the cookie encryption provider to be used by this network context if
-  // `enable_encrypted_cookies` is also enabled.
-  // If both are set then the `GetEncryptor` method on the supplied
-  // `cookie_encryption_provider` is called to obtain a valid set of keys for
-  // cookie encryption.
+  // `enable_encrypted_cookies` is enabled.
+  // The `GetEncryptor` method on the supplied `cookie_encryption_provider` is
+  // called to obtain a valid set of keys for cookie encryption.
   pending_remote<CookieEncryptionProvider>? cookie_encryption_provider;
 
   // Enables Device Bound Session Credential for this network context.
   bool device_bound_sessions_enabled = false;
+
+  // List of sites that are restricted from starting Device Bound
+  // Session Credential sessions unless
+  // `kDeviceBoundSessionsForRestrictedSites` is enabled. This is temporary
+  // while DBSC is still being rolled out.
+  array<SchemefulSite> device_bound_sessions_restricted_sites;
 
   // Represents a net::handles::NetworkHandle.
   // If != net::handles::kInvalidNetworkHandle (== -1), then the NetworkContext
@@ -614,9 +606,25 @@ struct NetworkContextParams {
   // |bound_network|.
   int64 bound_network = -1;
 
-  // Stores mapping of endpoint name to endpoint url from initial reporting
-  // endpoints set by the ReportingEndpoints enterprise policy.
-  map<string, url.mojom.Url>? enterprise_reporting_endpoints;
+  // Enables usage of net::dns::StaleHostResolver. This is only available
+  // as opt-in in Android. This will be used during constructing
+  // the URLRequestContextOwner object in the NetworkContext.
+  [EnableIf=is_android]
+  bool stale_dns_enabled = false;
+
+  // Modifies the default value of the QUIC connection timeout, this value
+  // gets applied while constructing NetworkContext by updating the quic_params.
+  int64? quic_idle_connection_timeout_seconds;
+
+  // If true, the HTTP cache will be encrypted on disk.
+  bool enable_encrypted_http_cache = false;
+
+  // If set, the network process will use the remote to reach the unexportable
+  // key service in the browser process, and delegate all unexportable keys
+  // operations to it. This remote should only be used for Device Bound
+  // Sessions and nothing else.
+  pending_remote<unexportable_keys.mojom.UnexportableKeyService>?
+      bound_sessions_unexportable_key_service;
 };
 
 struct NetworkConditions {
@@ -645,6 +653,16 @@ struct NetworkConditions {
 
   // Allow packet reordering for WebRTC connections.
   bool packet_reordering;
+
+  // Used to tag requests that were affected by these conditions.
+  mojo_base.mojom.UnguessableToken? rule_id;
+};
+
+struct MatchedNetworkConditions {
+  // A URLPattern matching the conditions. An empty pattern matches all
+  // requests.
+  string pattern;
+  NetworkConditions conditions;
 };
 
 // Represents a shared dictionary.
@@ -673,7 +691,7 @@ struct SharedDictionaryInfo {
   SHA256HashValue hash;
 };
 
-// An opaque handle that keeps preloaded the preloaded shared dictionaries.
+// An opaque handle that keeps the preloaded shared dictionaries.
 interface PreloadedSharedDictionaryInfoHandle {};
 
 // Represents a signed exchange report.
@@ -765,16 +783,16 @@ struct URLLoaderFactoryParams {
   // since only the Browser process should be able to call
   // NetworkContext::CreateURLLoaderFactory.)
   //
-  // Set to kBrowserProcessId to indicate the browser process.
-  // SECURITY NOTE: Factories with kBrowserProcessId should not be sent
-  // to untrustworthy processes.
+  // Set to `network.mojom.BrowserProcess` to indicate the browser process.
+  // SECURITY NOTE: Factories with `network.mojom.BrowserProcess` should not be
+  // sent to untrustworthy processes.
   //
-  // Set to RenderProcessHost::GetDeprecatedID() to indicate a renderer
-  // process.
+  // Set to `network.mojom.RendererProcessId` with `process_id` set to
+  // RenderProcessHost::GetID() to indicate a renderer process.
   // SECURITY NOTE: Factories should not be shared among multiple renderer
   // processes (e.g. |request_initiator_origin_lock| is specific to a single
   // renderer process).
-  int32 process_id = kInvalidProcessId;
+  network.mojom.OriginatingProcessId process_id;
 
   // If specified, then |request_initiator_origin_lock| locks
   // |ResourceRequest::request_initiator| to the specified origin.
@@ -911,6 +929,30 @@ struct URLLoaderFactoryParams {
   // For context on usage see:
   // https://privacycg.github.io/saa-non-cookie-storage/shared-workers.html
   bool require_cross_site_request_for_cookies = false;
+
+  // If this is true, this URLLoaderFactory should not be reset when
+  // calling `ResetURLLoaderFactories()`.
+  bool ignore_factory_reset = false;
+
+  // If this is true, the request's main frame origin is recently accessed.
+  bool is_main_frame_origin_recently_accessed = false;
+
+  // An unguessable token used to apply network restrictions to outgoing
+  // requests using this factory. The token is matched against the tokens in
+  // `NetworkContext::network_revocation_nonces_`.
+  // If no value is present, network restrictions will not be checked.
+  mojo_base.mojom.UnguessableToken? network_restrictions_id;
+};
+
+// If allowlisted_patterns is empty then it falls back to the earlier use case
+// of all network revoked (only applicable to fenced frames).
+struct NonceAndAllowlistedPatterns {
+  mojo_base.mojom.UnguessableToken nonce;
+  // TODO(crbug.com/447954811): It would be ideal for us to have a URLPattern
+  // representation in mojo rather than using a string here. Moving
+  // `blink::SafeUrlPattern` somewhere usable by both the network service
+  // and Blink might be a reasonable approach in the future.
+  array<string> allowlisted_patterns;
 };
 
 // Represents a distinct context for making network requests, with its own
@@ -944,8 +986,6 @@ interface NetworkContext {
       URLLoaderFactoryParams params);
 
   // Destroys all URLLoaderFactory bindings, which should then be regenerated.
-  // This should be called if there is a change to the proxies which should be
-  // used on URLLoaders.
   ResetURLLoaderFactories();
 
   // Uses Oblivious HTTP to indirectly perform the request. Specification at
@@ -1064,6 +1104,11 @@ interface NetworkContext {
       mojo_base.mojom.Time start_time, mojo_base.mojom.Time end_time)
       => (bool is_upper_bound, int64 size_or_error);
 
+  // Notifies the network context that the browser is idle. This can be used
+  // by underlying services to perform deferred tasks, such as checkpointing
+  // the disk cache's database.
+  NotifyBrowserIdle();
+
   // Notifies the HttpCache of a renderer-level cache hit with `url`
   // and `http_method`, with the network isolation key `key` and
   // `include_credentials` used when calculating the corresponding cache
@@ -1173,12 +1218,6 @@ interface NetworkContext {
       IsolationInfo isolation_info,
       map<string, string> endpoints);
 
-  // Configures reporting endpoints set by the ReportingEndpoints enterprise
-  // policy.
-  // `endpoints` is a mapping of endpoint name to URL (URLs will be rejected if
-  // they fail to parse or are not secure).
-  SetEnterpriseReportingEndpoints(map<string, url.mojom.Url> endpoints);
-
   // Queues any outstanding reports for a single |reporting_source| (which
   // must not be empty), and removes the reporting endpoint configuration for
   // that source. This is called when the reporting source (document or worker)
@@ -1238,9 +1277,8 @@ interface NetworkContext {
   // Configures network conditions for the specified throttling profile.
   // The throttling will be applied only to requests that have matching
   // throttling_profile_id.
-  // Passing null NetworkConditions disables the throttling.
   SetNetworkConditions(mojo_base.mojom.UnguessableToken throttling_profile_id,
-                       NetworkConditions? conditions);
+                       array<MatchedNetworkConditions> conditions);
 
   // Updates the Accept-Language header to be used for requests.
   SetAcceptLanguage(string new_accept_language);
@@ -1266,6 +1304,9 @@ interface NetworkContext {
   // Creates a Restricted UDP socket that wraps an internal UDP Socket connected
   // or bound to |addr| with |params| depending on the provided |mode|.
   //
+  // if |allow_multicast| is false, then using joinGroup or leaveGroup
+  // on RestrictedUDPSocket will report mojo bad message.
+  //
   // The socket created can only be used for the purpose specified in
   // |traffic_annotation|, and cannot be re-used for other purposes.
   //
@@ -1284,8 +1325,8 @@ interface NetworkContext {
       MutableNetworkTrafficAnnotationTag traffic_annotation,
       RestrictedUDPSocketParams? params,
       pending_receiver<RestrictedUDPSocket> receiver,
-      pending_remote<UDPSocketListener>? listener)
-      => (int32 result, IPEndPoint? local_addr_out);
+      pending_remote<UDPSocketListener>? listener,
+      bool allow_multicast) => (int32 result, IPEndPoint? local_addr_out);
 
   // Creates a TCP server socket that listens on |local_addr|. The socket
   // created can only be used for the purpose specified in |traffic_annotation|,
@@ -1377,15 +1418,12 @@ interface NetworkContext {
   // request. Headers semantically relevant to the WebSocket handshake such
   // as "sec-websocket-protocol" and "origin" are handled separately, (e.g.,
   // "sec-websocket-protocol" is constructed from  |requested_protocols| in this
-  // message). |site_for_cookies| represents the first-party origin for the
-  // request. |storage_access_api_status| is used to opt into using a
+  // message). |storage_access_api_status| is used to opt into using a
   // "storage-access" permission grant. |options| may be a combination of the
   // kWebSocketOption* flags.  |isolation_info| includes SiteForCookies, top
   // frame origin, and current frame origin, and is used to isolate shared
   // network stack resources based on the context. It must have
-  // RediredMode::kUpdateNothing. Currently, |isolation_info|'s SiteForCookies
-  // field is ignored, but it will eventually replace the |site_for_cookies|
-  // parameter.
+  // RediredMode::kUpdateNothing.
   //
   // If |header_client| is set, requests with the kURLLoadOptionUseHeaderClient
   // option will callback to the |header_client|, allowing the Cookie/Referrer
@@ -1412,12 +1450,12 @@ interface NetworkContext {
   CreateWebSocket(
       url.mojom.Url url,
       array<string> requested_protocols,
-      SiteForCookies site_for_cookies,
       StorageAccessApiStatus storage_access_api_status,
       IsolationInfo isolation_info,
       array<HttpHeader> additional_headers,
-      int32 process_id,
+      network.mojom.OriginatingProcessId process_id,
       url.mojom.Origin origin,
+      ClientSecurityState client_security_state,
       uint32 options,
       MutableNetworkTrafficAnnotationTag traffic_annotation,
       pending_remote<WebSocketHandshakeClient> handshake_client,
@@ -1439,7 +1477,11 @@ interface NetworkContext {
       url.mojom.Origin origin,
       NetworkAnonymizationKey network_anonymization_key,
       array<WebTransportCertificateFingerprint> fingerprints,
-      pending_remote<WebTransportHandshakeClient> handshake_client);
+      array<string> application_protocols,
+      pending_remote<WebTransportHandshakeClient> handshake_client,
+      pending_remote<URLLoaderNetworkServiceObserver>?
+          url_loader_network_observer,
+      ClientSecurityState client_security_state);
 
   // Create a NetLogExporter, which helps export NetLog to an existing file.
   // Note that the log is generally global, including all NetworkContexts
@@ -1454,13 +1496,24 @@ interface NetworkContext {
   // `credentials_mode` and `network_anonymization_key`.
   // `traffic_annotation` will be used to distinguish where the preconnect was
   // initiated from.
-  // The preconnect is aborted if network access is disabled for
-  // `network_anonymization_key->GetNonce()`.
-  PreconnectSockets(uint32 num_streams,
-                    url.mojom.Url url,
-                    network.mojom.CredentialsMode credentials_mode,
-                    NetworkAnonymizationKey network_anonymization_key,
-                    MutableNetworkTrafficAnnotationTag traffic_annotation);
+  // `keepalive_config` specifies keep-alive behavior such as periodic ping or
+  // reconnect notifier.
+  // The preconnect is aborted if
+  // 1. network access is disabled for `network_anonymization_key->GetNonce()`.
+  // 2. or the url is blocked by the connection-allowlist associated with the
+  // `network_restrictions_id`. Please see: crbug.com/447954811.
+  // More context on network revocation and connection-allowlist is in the
+  // comment for `RevokeNetworkForNonces()`. If `network_restrictions_id` is
+  // nullopt, connection-allowlist is not enforced on the preconnect.
+  PreconnectSockets(
+      uint32 num_streams,
+      url.mojom.Url url,
+      network.mojom.CredentialsMode credentials_mode,
+      NetworkAnonymizationKey network_anonymization_key,
+      mojo_base.mojom.UnguessableToken? network_restrictions_id,
+      MutableNetworkTrafficAnnotationTag traffic_annotation,
+      ConnectionKeepAliveConfig? keepalive_config,
+      pending_remote<ConnectionChangeObserverClient>? observer_client);
 
   // Creates a P2PSocketManager instance, used for WebRTC.
   // `network_anonymization_key` is the network cache shard to associate with
@@ -1522,6 +1575,21 @@ interface NetworkContext {
              string ocsp_response,
              string sct_list)
       => (int32 error_code, CertVerifyResult cv_result, bool pkp_bypassed);
+
+  // Checks the given certificate against the CertVerifier and CTVerifier.
+  // This implementation is specific for use by Signed Exchange.
+  VerifyCertForSignedExchange(X509Certificate certificate,
+                              HostPortPair host_port,
+                              string ocsp_response,
+                              string sct_list)
+      => (int32 error_code, CertVerifyResult cv_result, bool pkp_bypassed);
+
+  // Performs 2-QWAC verification. Returns the verified 2-QWAC certificate
+  // chain if `binding` is a valid 2-QWAC binding for `hostname` which binds
+  // `tls_certificate`.
+  Verify2QwacCertBinding(
+      string binding, string hostname, X509Certificate tls_certificate)
+      => (X509Certificate verified_cert);
 
   // Adds explicitly-specified data as if it was processed from an
   // HSTS header. Used by tests and implementation of chrome://net-internals.
@@ -1596,14 +1664,6 @@ interface NetworkContext {
   // supported in this network context.
   SetCorsNonWildcardRequestHeadersSupport(bool value);
 
-  // Looks up credentials in the HttpAuthCache using the origin and path from
-  // |url|. Only supports basic auth scheme. Only looks up server (not proxy)
-  // auth credentials, and only those that are usable in the scope of
-  // |network_anonymization_key|.
-  LookupServerBasicAuthCredentials(
-      url.mojom.Url url, NetworkAnonymizationKey network_anonymization_key)
-      => (AuthCredentials? credentials);
-
   // Looks up the proxy authentication credentials associated with
   // |proxy_server|, |auth_scheme| and |realm| in the HttpAuthCache.
   // |auth_scheme| is the authentication scheme of the challenge and it's
@@ -1615,7 +1675,6 @@ interface NetworkContext {
       => (AuthCredentials? credentials);
 
   // Enables the checking of static PKP records.
-  [Sync]
   EnableStaticKeyPinningForTesting() => ();
 
   // Verifies the given certificate using the context's CertVerifier.
@@ -1624,14 +1683,14 @@ interface NetworkContext {
                               string ocsp_response,
                               string sct_list) => (int32 error_code);
 
+  GetTrustAnchorIDsForTesting() => (array<array<uint8>> trust_anchor_ids);
+
   // Adds a Domain Reliability Context.
-  [Sync]
   AddDomainReliabilityContextForTesting(
       url.mojom.Origin origin, url.mojom.Url upload_url) => ();
 
   // Forces all pending Domain Reliability uploads to run now, even if their
   // minimum delay has not yet passed.
-  [Sync]
   ForceDomainReliabilityUploadsForTesting() => ();
 
   // Set the SCT auditing mode for this NetworkContext.
@@ -1668,11 +1727,6 @@ interface NetworkContext {
   // Check if there is a preloaded shared dictionary info.
   HasPreloadedSharedDictionaryInfoForTesting() => (bool value);
 
-  // Called when visibility of ResourceSchedulerClient has changed.
-  // `client_token` identifies which client has changed its visibility.
-  ResourceSchedulerClientVisibilityChanged(
-      mojo_base.mojom.UnguessableToken client_token, bool visible);
-
   // Will flush cached client certificate for `host` if `certificate`
   // doesn't match the corresponding cached certificate.
   FlushCachedClientCertIfNeeded(
@@ -1682,23 +1736,36 @@ interface NetworkContext {
   // the cached certificate.
   FlushMatchingCachedClientCert(X509Certificate certificate);
 
-  // Sets cookie deprecation label.
-  SetCookieDeprecationLabel(string? label);
+  // Flushes all cached client certificate decisions. Used when client cert
+  // selection policy changes (e.g., AutoSelectCertificateForUrls).
+  FlushClientCertCache();
 
   // Clients should revoke network access for nonces using
   // `StoragePartitionImpl::RevokeNetworkForNoncesInNetworkContext` instead of
   // this function. This is because `RevokeNetworkForNoncesInNetworkContext`
   // replicates the nonces so that they can be restored in case of a
   // `NetworkService` crash.
-  // Register that all network requests with nonces in `nonces` as their
-  // partition nonce should be blocked. Used for fenced frames network
+  // TODO(crbug.com/447954811): Rename this function when connection-allowlist
+  // feature is beyond the prototype phase. Initially this name made sense
+  // since it was intended to revoke network access for fenced frames. But with
+  // the connection-allowlist feature it is extended to also add allowlisted
+  // URLs for iframes and top-level frames. Also rename the corresponding
+  // NetworkContext::network_revocation_nonces_ to network_restriction_nonces_.
+  // Used for the following scenarios:
+  // 1. Used for fenced frames network
   // revocation:
   // https://github.com/WICG/fenced-frame/blob/master/explainer/fenced_frames_with_local_unpartitioned_data_access.md#revoking-network-access
   // Each fenced frame tree primarily uses one "fenced frame nonce" for
   // requests that originate from it, but requests from credentialless iframes
   // within the fenced frame tree use a different "credentialless iframes
   // nonce". Currently these are the two nonces passed in `nonces`.
-  RevokeNetworkForNonces(array<mojo_base.mojom.UnguessableToken> nonces) => ();
+  //
+  // 2. Used for connection-allowlist (see
+  // https://github.com/WICG/connection-allowlists). Network from the
+  // URLLoaderfactory whose `network_restriction_id` matches `nonces` will only
+  // be allowed to `allowlisted_patterns` and blocked otherwise.
+  RevokeNetworkForNonces(
+      array<NonceAndAllowlistedPatterns> nonces_to_patterns) => ();
 
   // Clients should clear nonces tagged for network revocation using
   // `StoragePartitionImpl::ClearNoncesInNetworkContextAfterDelay` instead of
@@ -1741,4 +1808,9 @@ interface NetworkContext {
   [AllowedContext=sandbox.mojom.Context.kBrowser]
   GetDeviceBoundSessionManager(
       pending_receiver<DeviceBoundSessionManager> device_bound_session_manager);
+
+  // Request that the network service prioritizes QUIC connections to the given
+  // origins.
+  AddQuicHints(array<url.mojom.SchemeHostPort> origins,
+               NetworkAnonymizationKey network_anonymization_key);
 };

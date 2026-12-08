@@ -4,6 +4,12 @@
 
 package org.chromium.chrome.browser.app.tabmodel;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+import static org.chromium.chrome.browser.app.tabmodel.PersistentStoreCleaner.cleanWindowForUnavailableStores;
+import static org.chromium.chrome.browser.app.tabmodel.ShadowTabStoreValidator.TABBED_TAG;
+import static org.chromium.chrome.browser.app.tabmodel.TabPersistentStoreFactory.buildAuthoritativeStore;
+import static org.chromium.chrome.browser.app.tabmodel.TabPersistentStoreFactory.buildShadowStore;
+
 import android.app.Activity;
 import android.util.Pair;
 
@@ -11,40 +17,64 @@ import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.supplier.OneshotSupplier;
+import org.chromium.build.annotations.EnsuresNonNull;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.DeferredStartupHandler;
+import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.crypto.CipherFactory;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
+import org.chromium.chrome.browser.tabmodel.AccumulatingTabCreator;
 import org.chromium.chrome.browser.tabmodel.MismatchedIndicesHandler;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorBase;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorImpl;
+import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.tabmodel.TabPersistentStore;
+import org.chromium.chrome.browser.tabmodel.TabPersistentStoreImpl;
 import org.chromium.chrome.browser.tabmodel.TabbedModeTabPersistencePolicy;
+import org.chromium.chrome.browser.tabwindow.TabWindowManager;
+import org.chromium.chrome.browser.tabwindow.WindowId;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.widget.Toast;
+
+import java.util.function.Supplier;
 
 /**
  * Glue-level class that manages lifetime of root .tabmodel objects: {@link TabPersistentStore} and
  * {@link TabModelSelectorImpl} for tabbed mode.
  */
+@NullMarked
 public class TabbedModeTabModelOrchestrator extends TabModelOrchestrator {
+    private static final String TAG = "TMTMOrchestrator";
+
     private final boolean mTabMergingEnabled;
     private final ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
     private final CipherFactory mCipherFactory;
+    // Effectively final after createTabModels().
+
+    private @MonotonicNonNull OneshotSupplier<ProfileProvider> mProfileProviderSupplier;
 
     // This class is driven by TabbedModeTabModelOrchestrator to prevent duplicate glue code in
-    //  ChromeTabbedActivity.
-    private ArchivedTabModelOrchestrator mArchivedTabModelOrchestrator;
-    private OneshotSupplier<ProfileProvider> mProfileProviderSupplier;
+    // ChromeTabbedActivity.
+    private @MonotonicNonNull ArchivedTabModelOrchestrator mArchivedTabModelOrchestrator;
+    private @Nullable Supplier<TabModel> mArchivedHistoricalObserverSupplier;
+
+    private @WindowId int mWindowId;
+    private final AccumulatingTabCreator mRegularShadowTabCreator = new AccumulatingTabCreator();
+    private final AccumulatingTabCreator mIncognitoShadowTabCreator = new AccumulatingTabCreator();
 
     /**
      * Constructor.
@@ -66,9 +96,25 @@ public class TabbedModeTabModelOrchestrator extends TabModelOrchestrator {
     @Override
     public void destroy() {
         if (mArchivedTabModelOrchestrator != null) {
+            mArchivedTabModelOrchestrator.removeHistoricalTabModelObserver(
+                    assumeNonNull(mArchivedHistoricalObserverSupplier));
             mArchivedTabModelOrchestrator.unregisterTabModelOrchestrator(this);
         }
         super.destroy();
+    }
+
+    @EnsuresNonNull({
+        "mTabPersistentStore",
+        "mTabPersistencePolicy",
+        "mTabModelSelector",
+        "mProfileProviderSupplier",
+    })
+    private void assertCreated() {
+        assert mTabPersistentStore != null;
+        assert mTabPersistencePolicy != null;
+        assert mWindowId != TabWindowManager.INVALID_WINDOW_ID;
+        assert mTabModelSelector != null;
+        assert mProfileProviderSupplier != null;
     }
 
     /**
@@ -90,6 +136,7 @@ public class TabbedModeTabModelOrchestrator extends TabModelOrchestrator {
             OneshotSupplier<ProfileProvider> profileProviderSupplier,
             TabCreatorManager tabCreatorManager,
             NextTabPolicySupplier nextTabPolicySupplier,
+            MultiInstanceManager multiInstanceManager,
             MismatchedIndicesHandler mismatchedIndicesHandler,
             int selectorIndex) {
         mProfileProviderSupplier = profileProviderSupplier;
@@ -99,18 +146,20 @@ public class TabbedModeTabModelOrchestrator extends TabModelOrchestrator {
         }
 
         // Instantiate TabModelSelectorImpl
+        TabWindowManager tabWindowManager = TabWindowManagerSingleton.getInstance();
         Pair<Integer, TabModelSelector> selectorAssignment =
-                TabWindowManagerSingleton.getInstance()
-                        .requestSelector(
-                                activity,
-                                modalDialogManager,
-                                profileProviderSupplier,
-                                tabCreatorManager,
-                                nextTabPolicySupplier,
-                                mismatchedIndicesHandler,
-                                selectorIndex);
+                tabWindowManager.requestSelector(
+                        activity,
+                        modalDialogManager,
+                        profileProviderSupplier,
+                        tabCreatorManager,
+                        nextTabPolicySupplier,
+                        multiInstanceManager,
+                        mismatchedIndicesHandler,
+                        selectorIndex);
         if (selectorAssignment == null) {
-            mTabModelSelector = null;
+            // We will early out and handle this case below.
+            mTabModelSelector = assumeNonNull(null);
         } else {
             mTabModelSelector = (TabModelSelectorBase) selectorAssignment.second;
         }
@@ -119,27 +168,35 @@ public class TabbedModeTabModelOrchestrator extends TabModelOrchestrator {
             markTabModelsInitialized();
             Toast.makeText(
                             activity,
-                            activity.getString(
-                                    org.chromium.chrome.R.string.unsupported_number_of_windows),
+                            activity.getString(R.string.unsupported_number_of_windows),
                             Toast.LENGTH_LONG)
                     .show();
+            mWindowId = TabWindowManager.INVALID_WINDOW_ID;
             return false;
         }
 
-        int assignedIndex = selectorAssignment.first;
+        int assignedIndex = assumeNonNull(selectorAssignment).first;
+        assert assignedIndex != TabWindowManager.INVALID_WINDOW_ID;
+        mWindowId = assignedIndex;
+        String windowTag = Integer.toString(assignedIndex);
+
+        mMigrationManager = new PersistentStoreMigrationManagerImpl(windowTag);
 
         // Instantiate TabPersistentStore
         mTabPersistencePolicy =
                 new TabbedModeTabPersistencePolicy(
                         assignedIndex, mergeTabsOnStartup, mTabMergingEnabled);
         mTabPersistentStore =
-                new TabPersistentStore(
-                        TabPersistentStore.CLIENT_TAG_REGULAR,
+                buildAuthoritativeStore(
+                        TabPersistentStoreImpl.CLIENT_TAG_REGULAR,
+                        mMigrationManager,
                         mTabPersistencePolicy,
                         mTabModelSelector,
                         tabCreatorManager,
-                        TabWindowManagerSingleton.getInstance(),
-                        mCipherFactory);
+                        tabWindowManager,
+                        windowTag,
+                        mCipherFactory,
+                        /* recordLegacyTabCountMetrics= */ true);
 
         wireSelectorAndStore();
         markTabModelsInitialized();
@@ -151,7 +208,7 @@ public class TabbedModeTabModelOrchestrator extends TabModelOrchestrator {
             // For multi-instance on Android S, this is a restart after the upgrade or fresh
             // installation. Allow merging tabs from CTA/CTA2 used by the previous version
             // if present.
-            return MultiWindowUtils.getInstanceCount() == 0;
+            return MultiWindowUtils.getInstanceCountWithFallback(PersistedInstanceType.ANY) == 0;
         }
 
         // Merge tabs if this TabModelSelector is for a ChromeTabbedActivity created in
@@ -175,26 +232,55 @@ public class TabbedModeTabModelOrchestrator extends TabModelOrchestrator {
         return mergeTabs;
     }
 
-    @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+    @VisibleForTesting
     protected boolean isMultiInstanceApi31Enabled() {
         return MultiWindowUtils.isMultiInstanceApi31Enabled();
     }
 
     @Override
     public void cleanupInstance(int instanceId) {
+        assertCreated();
         mTabPersistentStore.cleanupStateFile(instanceId);
+        if (mShadowTabPersistentStore != null) {
+            mShadowTabPersistentStore.cleanupStateFile(instanceId);
+        }
+        cleanWindowForUnavailableStores(instanceId, this);
     }
 
     @Override
     public void onNativeLibraryReady(TabContentManager tabContentManager) {
+        assertCreated();
         super.onNativeLibraryReady(tabContentManager);
 
-        if (ChromeFeatureList.sAndroidTabDeclutterRescueKillSwitch.isEnabled()) {
-            DeferredStartupHandler.getInstance()
-                    .addDeferredTask(
-                            () -> createAndInitArchivedTabModelOrchestrator(tabContentManager));
-            DeferredStartupHandler.getInstance().queueDeferredTasksOnIdleHandler();
+        if (!mTabPersistentStoreDestroyedEarly) {
+            String windowTag = Integer.toString(mWindowId);
+            mShadowTabPersistentStore =
+                    buildShadowStore(
+                            mMigrationManager,
+                            mRegularShadowTabCreator,
+                            mIncognitoShadowTabCreator,
+                            mTabModelSelector,
+                            mTabPersistencePolicy,
+                            mTabPersistentStore,
+                            windowTag,
+                            mCipherFactory,
+                            TABBED_TAG);
+            if (mShadowTabPersistentStore != null) {
+                mShadowTabPersistentStore.onNativeLibraryReady();
+            }
+            markStoresInitialized();
         }
+
+        TabModelUtils.runOnTabStateInitialized(
+                mTabModelSelector,
+                (selector) -> createArchivedTabModelInDeferredTask(tabContentManager));
+    }
+
+    private void createArchivedTabModelInDeferredTask(TabContentManager tabContentManager) {
+        DeferredStartupHandler.getInstance()
+                .addDeferredTask(
+                        () -> createAndInitArchivedTabModelOrchestrator(tabContentManager));
+        DeferredStartupHandler.getInstance().queueDeferredTasksOnIdleHandler();
     }
 
     @Override
@@ -209,8 +295,9 @@ public class TabbedModeTabModelOrchestrator extends TabModelOrchestrator {
     private void createAndInitArchivedTabModelOrchestrator(TabContentManager tabContentManager) {
         if (mActivityLifecycleDispatcher.isActivityFinishingOrDestroyed()) return;
         ThreadUtils.assertOnUiThread();
+        assertCreated();
         // The profile will be available because native is initialized.
-        assert mProfileProviderSupplier.hasValue();
+        assert mProfileProviderSupplier.get() != null;
         assert tabContentManager != null;
 
         Profile profile = mProfileProviderSupplier.get().getOriginalProfile();
@@ -219,14 +306,17 @@ public class TabbedModeTabModelOrchestrator extends TabModelOrchestrator {
         mArchivedTabModelOrchestrator = ArchivedTabModelOrchestrator.getForProfile(profile);
         mArchivedTabModelOrchestrator.maybeCreateAndInitTabModels(
                 tabContentManager, mCipherFactory);
+        mArchivedHistoricalObserverSupplier =
+                () -> mTabModelSelector.getModel(/* incognito= */ false);
         mArchivedTabModelOrchestrator.initializeHistoricalTabModelObserver(
-                () -> getTabModelSelector().getModel(/* incognito= */ false));
-        // Registering will automatically do an archive pass, and schedule recrurring passes for
+                mArchivedHistoricalObserverSupplier);
+        // Registering will automatically do an archive pass, and schedule recurring passes for
         // long-running instances of Chrome.
         mArchivedTabModelOrchestrator.registerTabModelOrchestrator(this);
     }
 
-    public TabPersistentStore getTabPersistentStoreForTesting() {
-        return mTabPersistentStore;
+    public TabPersistentStoreImpl getTabPersistentStoreForTesting() {
+        assertCreated();
+        return (TabPersistentStoreImpl) mTabPersistentStore;
     }
 }

@@ -6,8 +6,13 @@
 import 'chrome://resources/cr_elements/cr_input/cr_input.js';
 
 import type {CrInputElement} from 'chrome://resources/cr_elements/cr_input/cr_input.js';
+// <if expr="not is_android">
 import {html, PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
-import {assertDeepEquals, assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
+// </if>
+import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
+// <if expr="not is_android">
+import {assertDeepEquals} from 'chrome://webui-test/chai_assert.js';
+// </if>
 import {eventToPromise, isChildVisible} from 'chrome://webui-test/test_util.js';
 import {getTrustedHTML} from 'chrome://resources/js/static_types.js';
 // clang-format on
@@ -109,7 +114,7 @@ suite('cr-input', function() {
     crInput.label = 'foobar';
     await crInput.updateComplete;
     assertEquals('block', getComputedStyle(crInput.$.label).display);
-    assertEquals('foobar', label.textContent!.trim());
+    assertEquals('foobar', label.textContent.trim());
   });
 
   test('valueSetCorrectly', async () => {
@@ -361,6 +366,7 @@ suite('cr-input', function() {
     assertTrue(isChildVisible(crInput, '#inline-suffix', true));
   });
 
+  // <if expr="not is_android">
   // Test that 2-way bindings with Polymer parent elements are updated
   // when validate() is called and before the change event fires
   test('TwoWayBindingWithPolymerParent', async () => {
@@ -380,13 +386,19 @@ suite('cr-input', function() {
 
       static get properties() {
         return {
-          parentValue: String,
-          parentInvalid: Boolean,
+          parentValue: {
+            type: String,
+            value: 'hello',
+          },
+          parentInvalid: {
+            type: Boolean,
+            value: false,
+          },
         };
       }
 
-      parentValue: string = 'hello';
-      parentInvalid: boolean = false;
+      declare parentValue: string;
+      declare parentInvalid: boolean;
       private events_: string[] = [];
       private expectedValue_: string = 'hello';
 
@@ -427,7 +439,7 @@ suite('cr-input', function() {
     assertTrue(!!input);
     await input.updateComplete;
     // Initialization events
-    element.validateEvents(['invalid-changed', 'value-changed']);
+    element.validateEvents(['value-changed', 'invalid-changed']);
 
     function simulateUserInput(inputValue: string): Promise<void> {
       element.setExpectedValue(inputValue);
@@ -456,4 +468,5 @@ suite('cr-input', function() {
     assertFalse(element.parentInvalid);
     element.validateEvents(['value-changed', 'change', 'invalid-changed']);
   });
+  // </if>
 });

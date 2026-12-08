@@ -23,15 +23,11 @@
  * Boston, MA 02110-1301, USA.
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "third_party/blink/renderer/platform/network/form_data_encoder.h"
 
 #include <array>
 #include <limits>
+#include <string_view>
 
 #include "base/rand_util.h"
 #include "third_party/blink/renderer/platform/wtf/text/text_encoding.h"
@@ -42,13 +38,13 @@ namespace {
 
 // Helper functions
 inline void Append(Vector<char>& buffer, std::string_view string) {
-  buffer.AppendSpan(base::span(string));
+  buffer.append_range(string);
 }
 
 inline void AppendPercentEncoded(Vector<char>& buffer, unsigned char c) {
   constexpr auto kHexChars = base::span_from_cstring("0123456789ABCDEF");
   const char tmp[] = {'%', kHexChars[c / 16], kHexChars[c % 16]};
-  buffer.AppendSpan(base::span(tmp));
+  buffer.append_range(tmp);
 }
 
 void AppendQuotedString(Vector<char>& buffer,
@@ -101,19 +97,18 @@ inline void AppendNormalized(Vector<char>& buffer, const std::string& string) {
 
 }  // namespace
 
-WTF::TextEncoding FormDataEncoder::EncodingFromAcceptCharset(
+TextEncoding FormDataEncoder::EncodingFromAcceptCharset(
     const String& accept_charset,
-    const WTF::TextEncoding& fallback_encoding) {
+    const TextEncoding& fallback_encoding) {
   DCHECK(fallback_encoding.IsValid());
 
   String normalized_accept_charset = accept_charset;
   normalized_accept_charset.Replace(',', ' ');
 
-  Vector<String> charsets;
-  normalized_accept_charset.Split(' ', charsets);
-
-  for (const String& name : charsets) {
-    WTF::TextEncoding encoding(name);
+  Vector<StringView> charsets =
+      StringView(normalized_accept_charset).SplitSkippingEmpty(' ');
+  for (const StringView& name : charsets) {
+    TextEncoding encoding(name);
     if (encoding.IsValid())
       return encoding;
   }
@@ -149,7 +144,7 @@ Vector<char> FormDataEncoder::GenerateUniqueBoundaryString() {
   base::RandBytes(base::as_writable_byte_span(random_bytes));
   for (char& c : random_bytes)
     c = kAlphaNumericEncodingMap[c & 0x3F];
-  boundary.AppendSpan(base::span(random_bytes));
+  boundary.append_range(random_bytes);
 
   boundary.push_back(
       0);  // Add a 0 at the end so we can use this as a C-style string.
@@ -180,10 +175,9 @@ void FormDataEncoder::AddBoundaryToMultiPartHeader(Vector<char>& buffer,
   Append(buffer, "\r\n");
 }
 
-void FormDataEncoder::AddFilenameToMultiPartHeader(
-    Vector<char>& buffer,
-    const WTF::TextEncoding& encoding,
-    const String& filename) {
+void FormDataEncoder::AddFilenameToMultiPartHeader(Vector<char>& buffer,
+                                                   const TextEncoding& encoding,
+                                                   const String& filename) {
   // Characters that cannot be encoded using the form's encoding will
   // be escaped using numeric character references, e.g. &#128514; for
   // 😂.
@@ -212,9 +206,10 @@ void FormDataEncoder::AddFilenameToMultiPartHeader(
   // https://tools.ietf.org/html/rfc7578#section-4.2
   // https://tools.ietf.org/html/rfc5987#section-3.2
   Append(buffer, "; filename=\"");
-  AppendQuotedString(buffer,
-                     encoding.Encode(filename, WTF::kEntitiesForUnencodables),
-                     kDoNotNormalizeCRLF);
+  AppendQuotedString(
+      buffer,
+      encoding.Encode(filename, UnencodableHandling::kEntitiesForUnencodables),
+      kDoNotNormalizeCRLF);
   buffer.push_back('"');
 }
 
@@ -253,7 +248,7 @@ void FormDataEncoder::EncodeStringAsFormData(Vector<char>& buffer,
                                              const std::string& string,
                                              Mode mode) {
   // Same safe characters as Netscape for compatibility.
-  static const char kSafeCharacters[] = "-._*";
+  static constexpr std::string_view kSafeCharacters = "-._*";
 
   // http://www.w3.org/TR/html4/interact/forms.html#h-17.13.4.1
   const size_t length = string.length();
@@ -261,7 +256,8 @@ void FormDataEncoder::EncodeStringAsFormData(Vector<char>& buffer,
     const unsigned char c = string[i];
 
     if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-        (c >= '0' && c <= '9') || (c != '\0' && strchr(kSafeCharacters, c))) {
+        (c >= '0' && c <= '9') ||
+        (c != '\0' && kSafeCharacters.find(c) != std::string_view::npos)) {
       buffer.push_back(c);
     } else if (c == ' ') {
       buffer.push_back('+');

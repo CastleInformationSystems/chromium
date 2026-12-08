@@ -24,6 +24,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_GEOMETRY_LENGTH_FUNCTIONS_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_GEOMETRY_LENGTH_FUNCTIONS_H_
 
+#include "third_party/blink/renderer/platform/geometry/evaluation_input.h"
 #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
 #include "third_party/blink/renderer/platform/geometry/length.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
@@ -53,7 +54,7 @@ inline LayoutUnit MinimumValueForLength(const Length& length,
                                         LayoutUnit maximum_value,
                                         const EvaluationInput& input = {}) {
   if (length.IsFixed()) [[likely]] {
-    return LayoutUnit(length.Value());
+    return LayoutUnit(length.Pixels());
   }
 
   return MinimumValueForLengthInternal(length, maximum_value, input);

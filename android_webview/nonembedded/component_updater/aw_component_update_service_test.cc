@@ -15,7 +15,6 @@
 #include "android_webview/nonembedded/component_updater/aw_component_updater_configurator.h"
 #include "base/android/path_utils.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
@@ -69,11 +68,12 @@ void CreateTestFiles(const base::FilePath& install_dir) {
 }
 
 void AssertOnDemandRequest(bool on_demand, std::string post_data) {
-  const auto root = base::JSONReader::Read(post_data);
+  const auto root =
+      base::JSONReader::Read(post_data, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   ASSERT_TRUE(root);
   const auto* request = root->GetDict().FindDict("request");
   ASSERT_TRUE(request);
-  const auto& app = (*request->FindList("app"))[0].GetDict();
+  const auto& app = (*request->FindList("apps"))[0].GetDict();
   if (on_demand) {
     EXPECT_EQ("ondemand", *app.FindString("installsource"));
   } else {
@@ -99,10 +99,11 @@ class FailingNetworkFetcher : public update_client::NetworkFetcher {
       PostRequestCompleteCallback post_request_complete_callback) override {
     AssertOnDemandRequest(false, post_data);
     std::move(post_request_complete_callback)
-        .Run(/* response_body= */ std::make_unique<std::string>(""),
+        .Run(/* response_body= */ std::string(""),
              /* network_error= */ -2,
              /* header_etag= */ "",
              /* header_x_cup_server_proof= */ "",
+             /* header_set_cookie= */ "",
              /* x_header_retry_after_sec= */ 0ll);
   }
 
@@ -140,10 +141,11 @@ class OnDemandNetworkFetcher : public update_client::NetworkFetcher {
       PostRequestCompleteCallback post_request_complete_callback) override {
     AssertOnDemandRequest(true, post_data);
     std::move(post_request_complete_callback)
-        .Run(/* response_body= */ std::make_unique<std::string>(""),
+        .Run(/* response_body= */ std::string(),
              /* network_error= */ -2,
              /* header_etag= */ "",
              /* header_x_cup_server_proof= */ "",
+             /* header_set_cookie= */ "",
              /* x_header_retry_after_sec= */ 0ll);
   }
 
@@ -186,20 +188,21 @@ class FakeCrxNetworkFetcher : public update_client::NetworkFetcher {
         .Run(/* responseCode= */ 200, /* content_size= */ 0);
     std::string response_body;
     int network_error = 0;
-    if (base::Contains(post_data, "updatecheck")) {
+    if (post_data.contains("updatecheck")) {
       ASSERT_TRUE(base::ReadFileToString(
           GetTestFile("fake_component_update_response.json"), &response_body));
-    } else if (base::Contains(post_data, "eventtype")) {
+    } else if (post_data.contains("eventtype")) {
       ASSERT_TRUE(base::ReadFileToString(
           GetTestFile("fake_component_ping_response.json"), &response_body));
     } else {  // error post request not a ping nor update.
       network_error = -2;
     }
     std::move(post_request_complete_callback)
-        .Run(/* response_body= */ std::make_unique<std::string>(response_body),
+        .Run(/* response_body= */ std::move(response_body),
              /* network_error= */ network_error,
              /* header_etag= */ "",
              /* header_x_cup_server_proof= */ "",
+             /* header_set_cookie= */ "",
              /* x_header_retry_after_sec= */ 0ll);
   }
 
@@ -276,7 +279,7 @@ class MockInstallerPolicy : public component_updater::ComponentInstallerPolicy {
   bool RequiresNetworkEncryption() const override { return false; }
 
   update_client::CrxInstaller::Result OnCustomInstall(
-      const base::Value::Dict& manifest,
+      const base::DictValue& manifest,
       const base::FilePath& install_dir) override {
     return update_client::CrxInstaller::Result(0);
   }
@@ -285,13 +288,13 @@ class MockInstallerPolicy : public component_updater::ComponentInstallerPolicy {
 
   void ComponentReady(const base::Version& version,
                       const base::FilePath& install_dir,
-                      base::Value::Dict manifest) override {
+                      base::DictValue manifest) override {
     version_ = version;
     install_dir_ = install_dir;
     manifest_ = std::move(manifest);
   }
 
-  bool VerifyInstallation(const base::Value::Dict& manifest,
+  bool VerifyInstallation(const base::DictValue& manifest,
                           const base::FilePath& install_dir) const override {
     return true;
   }
@@ -311,12 +314,12 @@ class MockInstallerPolicy : public component_updater::ComponentInstallerPolicy {
   }
 
   bool IsComponentReadyInvoked() { return !!manifest_; }
-  base::Value::Dict& GetManifest() { return *manifest_; }
+  base::DictValue& GetManifest() { return *manifest_; }
   base::FilePath GetInstallDir() const { return install_dir_; }
   base::Version GetVersion() const { return version_; }
 
  private:
-  std::optional<base::Value::Dict> manifest_;
+  std::optional<base::DictValue> manifest_;
   base::FilePath install_dir_;
   base::Version version_;
 };
@@ -387,8 +390,9 @@ class AwComponentUpdateServiceTest : public testing::Test {
   }
 
   void TearDown() override {
-    if (base::PathExists(component_install_dir_))
+    if (base::PathExists(component_install_dir_)) {
       ASSERT_TRUE(base::DeletePathRecursively(component_install_dir_));
+    }
 
     if (base::PathExists(component_provider_dir_)) {
       ASSERT_TRUE(base::DeletePathRecursively(component_provider_dir_));

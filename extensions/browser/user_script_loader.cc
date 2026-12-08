@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "extensions/browser/user_script_loader.h"
 
 #include <stddef.h>
@@ -35,6 +30,10 @@
 #include "extensions/common/mojom/run_location.mojom-shared.h"
 #include "extensions/common/permissions/permissions_data.h"
 
+#if DCHECK_IS_ON()
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+#endif
+
 #if BUILDFLAG(ENABLE_GUEST_VIEW)
 #include "extensions/browser/guest_view/web_view/web_view_renderer_state.h"
 #endif
@@ -58,12 +57,11 @@ const char kNoScriptChangesErrorMsg[] =
 
 #if DCHECK_IS_ON()
 bool AreScriptsUnique(const UserScriptList& scripts) {
-  std::set<std::string> script_ids;
+  absl::flat_hash_set<std::string> script_ids;
   for (const std::unique_ptr<UserScript>& script : scripts) {
-    if (script_ids.count(script->id())) {
+    if (!script_ids.insert(script->id()).second) {
       return false;
     }
-    script_ids.insert(script->id());
   }
   return true;
 }
@@ -247,9 +245,7 @@ void UserScriptLoader::AddScripts(UserScriptList scripts,
   for (std::unique_ptr<UserScript>& user_script : scripts) {
     const std::string& id = user_script->id();
     removed_script_ids_.erase(id);
-    if (added_scripts_map_.count(id) == 0) {
-      added_scripts_map_[id] = std::move(user_script);
-    }
+    added_scripts_map_.try_emplace(id, std::move(user_script));
   }
 
   AttemptLoad(std::move(callback));
@@ -277,9 +273,31 @@ void UserScriptLoader::RemoveScripts(const std::set<std::string>& script_ids,
 
 void UserScriptLoader::OnRenderProcessHostCreated(
     content::RenderProcessHost* process_host) {
-  if (!ExtensionsBrowserClient::Get()->IsSameContext(
-          browser_context_, process_host->GetBrowserContext()))
+  if (process_host->IsForGuestsOnly()) {
+    // GuestView script updates are done from `OnRenderProcessLaunched()`
+    // instead, because WebViewRendererState setup is not yet done at this
+    // point.
     return;
+  }
+  SendUpdateIfNeeded(process_host);
+}
+
+void UserScriptLoader::OnRenderProcessLaunched(
+    content::RenderProcessHost* process_host) {
+  if (!process_host->IsForGuestsOnly()) {
+    // Non-GuestView script updates are done from
+    // `OnRenderProcessHostCreated()`.
+    return;
+  }
+  SendUpdateIfNeeded(process_host);
+}
+
+void UserScriptLoader::SendUpdateIfNeeded(
+    content::RenderProcessHost* process_host) {
+  if (!ExtensionsBrowserClient::Get()->IsSameContext(
+          browser_context_, process_host->GetBrowserContext())) {
+    return;
+  }
   if (initial_load_complete()) {
     SendUpdateResult update_result = SendUpdate(process_host, shared_memory_);
     if (update_result == SendUpdateResult::kRendererHasBeenNotified) {
@@ -385,12 +403,12 @@ base::ReadOnlySharedMemoryRegion UserScriptLoader::Serialize(
     for (const std::unique_ptr<UserScript::Content>& js_file :
          script->js_scripts()) {
       std::string_view contents = js_file->GetContent();
-      pickle.WriteData(contents.data(), contents.length());
+      pickle.WriteData(contents);
     }
     for (const std::unique_ptr<UserScript::Content>& css_file :
          script->css_scripts()) {
       std::string_view contents = css_file->GetContent();
-      pickle.WriteData(contents.data(), contents.length());
+      pickle.WriteData(contents);
     }
   }
 
@@ -402,7 +420,7 @@ base::ReadOnlySharedMemoryRegion UserScriptLoader::Serialize(
   }
 
   // Copy the pickle to shared memory.
-  memcpy(shared_memory.mapping.memory(), pickle.data(), pickle.size());
+  shared_memory.mapping.GetMemoryAsSpan<uint8_t>().copy_prefix_from(pickle);
   return std::move(shared_memory.region);
 }
 
@@ -507,10 +525,12 @@ UserScriptLoader::SendUpdateResult UserScriptLoader::SendUpdate(
     return SendUpdateResult::kNoActionTaken;
   }
 
-  // If the process is being started asynchronously, early return.  We'll end up
-  // calling InitUserScripts when it's created which will call this again.
-  base::ProcessHandle handle = process->GetProcess().Handle();
-  if (!handle) {
+  mojom::Renderer* renderer =
+      RendererStartupHelperFactory::GetForBrowserContext(browser_context())
+          ->GetRenderer(process);
+  if (!renderer) {
+    // If the renderer connection hasn't been set up yet, early return.  We'll
+    // end up here again when it's ready.
     return SendUpdateResult::kNoActionTaken;
   }
 
@@ -570,9 +590,6 @@ UserScriptLoader::SendUpdateResult UserScriptLoader::SendUpdate(
   }
 #endif
 
-  mojom::Renderer* renderer =
-      RendererStartupHelperFactory::GetForBrowserContext(browser_context())
-          ->GetRenderer(process);
   renderer->UpdateUserScripts(std::move(region_for_process),
                               mojom::HostID::New(host_id().type, host_id().id));
   return SendUpdateResult::kRendererHasBeenNotified;

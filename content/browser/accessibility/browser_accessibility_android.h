@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,8 @@
 #include "ui/accessibility/platform/browser_accessibility.h"
 
 namespace content {
+
+struct AXStyleData;
 
 class CONTENT_EXPORT BrowserAccessibilityAndroid
     : public ui::BrowserAccessibility {
@@ -56,6 +59,7 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   bool IsContentInvalid() const;
   bool IsDisabledDescendant() const;
   bool IsEnabled() const;
+  bool IsEditable() const;
   bool IsExpanded() const;
   bool IsFocusable() const override;
   bool IsFormDescendant() const;
@@ -70,6 +74,8 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   bool IsSeekControl() const;
   bool IsSelected() const;
   bool IsSlider() const;
+  bool IsSubscript() const;
+  bool IsSuperscript() const;
   bool IsTableHeader() const;
   bool IsVisibleToUser() const;
   bool ShouldUsePaneTitle() const;
@@ -79,8 +85,9 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   // focusable or clickable aren't interesting.
   bool IsInterestingOnAndroid() const;
 
-  // Is a heading whose only child is a link.
-  bool IsHeadingLink() const;
+  // If it's a heading whose only child is a link, or a heading that is inside
+  // a link, returns the link node if it exists; otherwise nullptr.
+  BrowserAccessibilityAndroid* GetHeadingLinkOrLinkHeading() const;
 
   // If this node is interesting (IsInterestingOnAndroid() returns true),
   // returns |this|. If not, it recursively checks all of the
@@ -96,6 +103,8 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   // Returns a relative score of how likely a node is to be clickable.
   int ClickableScore() const;
 
+  int ExpandedState() const;
+
   bool CanOpenPopup() const;
 
   bool HasAriaCurrent() const;
@@ -104,6 +113,7 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
 
   bool HasCharacterLocations() const;
   bool HasImage() const;
+  bool HasLayoutBasedActions() const;
 
   const char* GetClassName() const;
   bool IsChildOfLeaf() const override;
@@ -121,46 +131,83 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   std::u16string GetValueForControl() const override;
   int GetTextContentLengthUTF16() const override;
 
+  // --- Android Property Mappings ---
+  // These methods map directly to properties in the Android
+  // AccessibilityNodeInfo API. They represent the different "slots" where text
+  // content can be placed.
+
+  // Returns the text content that should be placed in the Android "text"
+  // property. This is often the "deep" text content from the node and its
+  // subtree.
+  std::u16string GetAndroidText() const;
+
+  // Returns the text content for the Android "contentDescription" property.
+  std::u16string GetAndroidContentDescription() const;
+
+  // Returns the text content for the Android "hintText" property.
+  std::u16string GetAndroidHint() const;
+
+  // Returns the text content for the Android "stateDescription" property.
+  std::u16string GetAndroidStateDescription() const;
+
+  // Returns the text content for the Android "containerTitle" property.
+  std::u16string GetAndroidContainerTitle() const;
+
+  // Returns the text content for the Android "supplementalDescription"
+  // property.
+  std::u16string GetAndroidSupplementalDescription() const;
+
+  // Returns the text content for the Android "paneTitle" property.
+  std::u16string GetAndroidPaneTitle() const;
+
+  // Returns the text content for the Android "tooltipText" property.
+  std::u16string GetAndroidTooltipText() const;
+
+  // Returns the localized role description (e.g. "heading level 1").
+  std::u16string GetAndroidRoleDescription() const;
+
+  // Returns the error message for invalid content.
+  std::u16string GetAndroidContentInvalidErrorMessage() const;
+
+  // --- End of Android Property Mappings ---
+
   typedef base::RepeatingCallback<bool(const std::u16string& partial)>
       EarlyExitPredicate;
+  // Gets the text content of this node, up to at least `min_length` if given.
+  // If `style_data` is provided, it's populated with styling information.
   std::u16string GetSubstringTextContentUTF16(
-      std::optional<size_t> min_length) const;
+      std::optional<size_t> min_length,
+      AXStyleData* style_data = nullptr) const;
   static EarlyExitPredicate NonEmptyPredicate();
   static EarlyExitPredicate LengthAtLeast(size_t length);
 
-  // This method maps to the Android API's "hint" attribute. For nodes that have
-  // chosen to expose their value in the name ("text") attribute, the hint must
-  // contain the text that would otherwise have been present. The hint includes
-  // the placeholder and describedby values for all nodes regardless of where
-  // the value is placed. These pieces of content are concatenated for Android.
-  std::u16string GetHint() const;
-
   std::string GetRoleString() const;
 
-  std::u16string GetPaneTitle() const;
+  std::u16string GetComboboxExpandedText() const;
+  std::u16string GetComboboxExpandedTextFallback() const;
 
-  std::u16string GetDialogModalMessageText() const;
-
-  std::u16string GetContentInvalidErrorMessage() const;
-
-  std::u16string GetStateDescription() const;
   std::u16string GetMultiselectableStateDescription() const;
   std::u16string GetToggleStateDescription() const;
   std::u16string GetCheckboxStateDescription() const;
   std::u16string GetAriaCurrentStateDescription() const;
   std::u16string GetRadioButtonStateDescription() const;
 
-  std::u16string GetComboboxExpandedText() const;
-  std::u16string GetComboboxExpandedTextFallback() const;
-
-  std::u16string GetRoleDescription() const;
-
   std::string GetCSSDisplay() const;
+
+  // --- Styling Methods ---
+  float GetTextSize() const;
+  int GetTextStyle() const;
+  int GetTextPosition() const;
+  int GetTextColor() const;
+  int GetTextBackgroundColor() const;
+  std::string GetFontFamily() const;
 
   int GetItemIndex() const;
   int GetItemCount() const;
   int GetSelectedItemCount() const;
+  int GetSelectionMode() const;
 
+  // --- Scrolling Methods ---
   bool CanScrollForward() const;
   bool CanScrollBackward() const;
   bool CanScrollUp() const;
@@ -174,6 +221,8 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   int GetMaxScrollX() const;
   int GetMaxScrollY() const;
   bool Scroll(int direction, bool is_page_scroll) const;
+
+  int GetChecked() const;
 
   int GetTextChangeFromIndex() const;
   int GetTextChangeAddedCount() const;
@@ -196,6 +245,22 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   int ColumnIndex() const;
   int ColumnSpan() const;
 
+  // These are enums from
+  // android.view.accessibility.AccessibilityNodeInfo.CollectionItemInfo in
+  // Java:
+  enum AndroidSortDirection {
+    ANDROID_SORT_DIRECTION_NONE = 0,
+    ANDROID_SORT_DIRECTION_ASCENDING = 1,
+    ANDROID_SORT_DIRECTION_DESCENDING = 2,
+    ANDROID_SORT_DIRECTION_OTHER = 3
+  };
+
+  // This method converts from ax::mojom::IntAttribute::kSortDirection to
+  // android values. If this node is not a table header, it will return
+  // ANDROID_SORT_DIRECTION_NONE as Android only can set the sort direction on
+  // this kind of node.
+  AndroidSortDirection GetSortDirection() const;
+
   float RangeMin() const;
   float RangeMax() const;
   float RangeCurrentValue() const;
@@ -206,6 +271,17 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
                                 std::vector<int32_t>* starts,
                                 std::vector<int32_t>* ends,
                                 int offset);
+
+  // Enumerates all possible mappings of ax::mojom::StringAttribute::kName to
+  // Android accessibility properties.
+  enum class AndroidNameTo {
+    kUnset = 0,
+    kContainerTitle,
+    kContentDescription,
+    kLabeledBy,
+    kSupplementalDescription,
+    kText,
+  };
 
   // Append line start and end indices for the text of this node
   // (as returned by GetTextContentUTF16()), adding |offset| to each one.
@@ -234,6 +310,14 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   // manager to the web_contents_accessibility_android JNI.
   std::u16string GenerateAccessibilityNodeInfoString() const;
 
+  // Used to determine paint order to see in what order nodes are drawn.
+  // Used by Android XR.
+  int GetPaintOrder() const;
+
+  // Returns a list of Android IDs that were set on the node using
+  // aria-labelledby.
+  const std::vector<int> GetLabelledByAndroidIds() const;
+
  protected:
   BrowserAccessibilityAndroid(ui::BrowserAccessibilityManager* manager,
                               ui::AXNode* node);
@@ -257,22 +341,47 @@ class CONTENT_EXPORT BrowserAccessibilityAndroid
   bool HasOnlyTextAndImageChildren() const;
   bool HasListMarkerChild() const;
 
-  // This method determines if a node should expose its value as a name, which
-  // is placed in the Android API's "text" attribute. For controls that can take
-  // on a value (e.g. a date time, or combobox), we wish to expose the value
-  // that the user has chosen. When the value is exposed as the name, then the
-  // accessible name is added to the Android API's "hint" attribute instead.
-  bool ShouldExposeValueAsName(const std::u16string& value) const;
+  // Central dispatcher that returns the accessible name if it is mapped to the
+  // given target, otherwise returns an empty string.
+  std::u16string GetAccessibleNameForTarget(AndroidNameTo target) const;
+
+  // This method determines if a node should promote its value to the "text"
+  // property. When the value is promoted, the accessible name is demoted to
+  // the "hint" property instead.
+  bool ShouldPromoteValueToTextProperty(const std::u16string& value) const;
 
   int CountChildrenWithRole(ax::mojom::Role role) const;
 
   void AppendTextToString(std::u16string extra_text,
                           std::u16string* string) const;
 
-  std::u16string cached_text_;
+  // Returns true if the node has int attribute of kDefaultActionVerb and the
+  // default action verb is kSelect.
+  bool HasSelectActionVerb() const;
+
+  // Returns tree if any child has kSelect action verb.
+  bool HasSelectActionVerbChildren() const;
+
+  // Helper function that accumulates the text content for the node by
+  // recursively appending text from its subtree.
+  void AppendSubtreeTextRecursive(std::u16string* accumulated_text,
+                                  std::optional<size_t> min_length,
+                                  AXStyleData* style_data) const;
+
+  // This method determines if a node should expose its editable value.
+  bool ShouldExposeEditableValue() const;
+
+  // Computes the name-to-property mapping on Android.
+  AndroidNameTo ComputeAndroidNameTo() const;
+
+  // Get image description string.
+  std::u16string GetImageAnnotationText() const;
+
   std::u16string old_value_;
   std::u16string new_value_;
-  int32_t unique_id_;
+
+  // A cached value for the result of `ComputeAndroidNameTo`.
+  mutable std::optional<AndroidNameTo> name_to_cache_;
 };
 
 }  // namespace content

@@ -8,27 +8,54 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/strings/string_split.h"
 #include "base/system/sys_info.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "components/omnibox/browser/autocomplete_match.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
+#include "content/public/browser/browser_context.h"
 #include "net/base/features.h"
+#include "net/base/url_util.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 namespace {
 size_t g_cache_size_for_testing = 0;
+
+GURL GetDefaultSearchEngineUrl(content::BrowserContext* browser_context) {
+  auto* template_url_service = TemplateURLServiceFactory::GetForProfile(
+      Profile::FromBrowserContext(browser_context));
+  if (!template_url_service) {
+    return GURL();
+  }
+
+  const TemplateURL* default_search_engine =
+      template_url_service->GetDefaultSearchProvider();
+  return default_search_engine ? default_search_engine->GenerateSearchURL(
+                                     template_url_service->search_terms_data())
+                               : GURL();
+}
 }  // namespace
 
 BASE_FEATURE(kSearchPrefetchServicePrefetching,
-             "SearchPrefetchServicePrefetching",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kSearchPrefetchWithNoVarySearchDiskCache,
-             "SearchPrefetchWithNoVarySearchDiskCache",
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Kill-switch for debugging CacheAliasLoader and NVS's cache hit rate.
+// TODO(https://crbug.com/413557424): Remove the DryRun mode once the
+// investigation is done.
+BASE_FEATURE(kCacheAliasLoaderDryRunMode, base::FEATURE_ENABLED_BY_DEFAULT);
 
 bool SearchPrefetchServicePrefetchingIsEnabled() {
   if (!base::FeatureList::IsEnabled(kSearchPrefetchServicePrefetching)) {
     return false;
   }
 
-  return base::SysInfo::AmountOfPhysicalMemoryMB() >
+  return base::SysInfo::AmountOfPhysicalMemory().InMiB() >
          base::GetFieldTrialParamByFeatureAsInt(
              kSearchPrefetchServicePrefetching, "device_memory_threshold_MB",
              3000);
@@ -63,7 +90,6 @@ void SetSearchPrefetchMaxCacheEntriesForTesting(size_t cache_size) {
 }
 
 BASE_FEATURE(kSearchNavigationPrefetch,
-             "SearchNavigationPrefetch",
 #if BUILDFLAG(IS_ANDROID)
              base::FEATURE_ENABLED_BY_DEFAULT
 #else
@@ -107,7 +133,6 @@ bool PrefetchSearchHistorySuggestions() {
 }
 
 BASE_FEATURE(kSearchPrefetchOnlyAllowDefaultMatchPreloading,
-             "SearchPrefetchOnlyAllowDefaultMatchPreloading",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 bool OnlyAllowDefaultMatchPreloading() {
@@ -120,16 +145,50 @@ bool IsNoVarySearchDiskCacheEnabled() {
          base::FeatureList::IsEnabled(kSearchPrefetchWithNoVarySearchDiskCache);
 }
 
+bool CacheAliasLoaderDryRunModeEnabled() {
+  return base::FeatureList::IsEnabled(kCacheAliasLoaderDryRunMode);
+}
+
+// Debugging feature flag to verify the keep alive request's success rate.
+BASE_FEATURE(kSearchPrefetchBeaconLogging, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// This parameter is supposed to be empty, and UA will use the default search
+// engine's URL. It will be set in case that search engine provider uses a
+// different host to classify activated traffic, or for testing.
+const base::FeatureParam<std::string> kSearchPrefetchBeaconHost{
+    &kSearchPrefetchBeaconLogging, "search_prefetch_beacon_host", ""};
+
+bool IsSearchPrefetchBeaconLoggingEnabled(
+    const GURL& url,
+    content::BrowserContext* browser_context) {
+  if (!base::FeatureList::IsEnabled(kSearchPrefetchBeaconLogging)) {
+    return false;
+  }
+  const std::string& host = kSearchPrefetchBeaconHost.Get();
+  if (!host.empty()) {
+    if (url.GetHost() != host) {
+      return false;
+    }
+  } else if (!url::IsSameOriginWith(
+                 url, GetDefaultSearchEngineUrl(browser_context))) {
+    return false;
+  }
+  std::string value;
+  if (!net::GetValueForKeyInQuery(url, "pf", &value)) {
+    return false;
+  }
+  return value == kNavigationPrefetchParam.Get() ||
+         value == kSuggestPrefetchParam.Get();
+}
+
 bool IsPrefetchIncognitoEnabled() {
   return SearchPrefetchServicePrefetchingIsEnabled() &&
          IsSearchNavigationPrefetchEnabled() &&
          base::GetFieldTrialParamByFeatureAsBool(kSearchNavigationPrefetch,
-                                                 "allow_incognito", false);
+                                                 "allow_incognito", true);
 }
 
-BASE_FEATURE(kAutocompleteDictionaryPreload,
-             "AutocompleteDictionaryPreload",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kAutocompleteDictionaryPreload, base::FEATURE_ENABLED_BY_DEFAULT);
 
 const base::FeatureParam<base::TimeDelta>
     kAutocompletePreloadedDictionaryTimeout{
@@ -137,7 +196,6 @@ const base::FeatureParam<base::TimeDelta>
         "autocomplete_preloaded_dictionary_timeout", base::Milliseconds(60000)};
 
 BASE_FEATURE(kSuppressesSearchPrefetchOnSlowNetwork,
-             "SuppressesSearchPrefetchOnSlowNetwork",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Regarding how this number was chosen, see the design doc linked from
@@ -146,3 +204,54 @@ const base::FeatureParam<base::TimeDelta>
     kSuppressesSearchPrefetchOnSlowNetworkThreshold{
         &kSuppressesSearchPrefetchOnSlowNetwork,
         "slow_network_threshold_for_search_prefetch", base::Milliseconds(208)};
+
+BASE_FEATURE(kSuppressPrefetchForUnsupportedSearchMode,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+// Allows to specify a comma-separated list of unsupported parameters, e.g.
+// "udm=50,param2=value1=value2", in which case both "udm=50" and
+// "param2=value1" and "param2=value2" will be considered as unsupported.
+const base::FeatureParam<std::string> kUnsupportedSearchPrefetchModes{
+    &kSuppressPrefetchForUnsupportedSearchMode,
+    "unsupported_search_prefetch_modes", "udm=50"};
+
+bool ShouldSuppressPrefetchForUnsupportedMode(const GURL& url) {
+  if (!base::FeatureList::IsEnabled(
+          kSuppressPrefetchForUnsupportedSearchMode)) {
+    return false;
+  }
+  std::vector<std::string> unsupported_modes =
+      base::SplitString(base::GetFieldTrialParamValueByFeature(
+                            kSuppressPrefetchForUnsupportedSearchMode,
+                            "unsupported_search_prefetch_modes"),
+                        ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  for (std::string_view unsupported_mode : unsupported_modes) {
+    std::vector<std::string_view> key_values =
+        base::SplitStringPiece(unsupported_mode, "=", base::TRIM_WHITESPACE,
+                               base::SPLIT_WANT_NONEMPTY);
+    CHECK(!key_values.empty());
+    std::string_view key = key_values[0];
+    std::string value;
+    if (!net::GetValueForKeyInQuery(url, key, &value)) {
+      continue;
+    }
+    base::span<std::string_view> unsupported_values =
+        base::span(key_values).subspan(1u);
+    if (std::ranges::contains(unsupported_values, value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ShouldSuppressPrefetchForUnsupportedMode(const AutocompleteMatch& match) {
+  if (!base::FeatureList::IsEnabled(
+          kSuppressPrefetchForUnsupportedSearchMode)) {
+    return false;
+  }
+  // TODO(crbug.com/479054738): AIM suggestions should not be prefetched for
+  // now. Revisit this decision later.
+  if (match.IsSearchAimSuggestion()) {
+    return true;
+  }
+  return ShouldSuppressPrefetchForUnsupportedMode(match.destination_url);
+}

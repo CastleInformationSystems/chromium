@@ -5,16 +5,19 @@
 #import "ios/chrome/browser/settings/ui_bundled/safety_check/safety_check_mediator.h"
 
 #import "base/apple/foundation_util.h"
+#import "base/functional/bind.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/histogram_macros.h"
 #import "base/metrics/user_metrics.h"
 #import "base/numerics/safe_conversions.h"
+#import "base/strings/string_number_conversions.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
+#import "base/task/sequenced_task_runner.h"
 #import "base/time/time.h"
 #import "base/version.h"
+#import "components/password_manager/core/browser/features/password_manager_features_util.h"
 #import "components/password_manager/core/browser/leak_detection_dialog_utils.h"
-#import "components/password_manager/core/browser/password_sync_util.h"
 #import "components/password_manager/core/browser/ui/password_check_referrer.h"
 #import "components/prefs/pref_service.h"
 #import "components/safe_browsing/core/common/features.h"
@@ -287,6 +290,9 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
         kInfoCircleSymbol, kLeadingSymbolImagePointSize);
     _updateCheckItem.leadingIcon = updateCheckIcon;
     _updateCheckItem.leadingIconTintColor = [UIColor colorNamed:kGrey400Color];
+    _updateCheckItem.infoButtonTarget = self;
+    _updateCheckItem.infoButtonSelector = @selector(infoButtonWasTapped:);
+    _updateCheckItem.infoButtonTag = UpdateItemType;
     ResetSettingsCheckItem(_updateCheckItem);
 
     // Show unsafe state if the app is out of date and safety check already
@@ -302,6 +308,9 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
         [[SettingsCheckItem alloc] initWithType:PasswordItemType];
     _passwordCheckItem.text =
         l10n_util::GetNSString(IDS_IOS_SETTINGS_SAFETY_CHECK_PASSWORDS_TITLE);
+    _passwordCheckItem.infoButtonTarget = self;
+    _passwordCheckItem.infoButtonSelector = @selector(infoButtonWasTapped:);
+    _passwordCheckItem.infoButtonTag = PasswordItemType;
 
     UIImage* passwordCheckIcon = CustomSymbolTemplateWithPointSize(
         kPasswordSymbol, kLeadingSymbolImagePointSize);
@@ -334,6 +343,9 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
     _safeBrowsingCheckItem.leadingIcon = safeBrowsingCheckIcon;
     _safeBrowsingCheckItem.leadingIconTintColor =
         [UIColor colorNamed:kGrey400Color];
+    _safeBrowsingCheckItem.infoButtonTarget = self;
+    _safeBrowsingCheckItem.infoButtonSelector = @selector(infoButtonWasTapped:);
+    _safeBrowsingCheckItem.infoButtonTag = SafeBrowsingItemType;
     ResetSettingsCheckItem(_safeBrowsingCheckItem);
 
     _checkStartState = CheckStartStateDefault;
@@ -345,28 +357,41 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
     _checkStartItem.textColor = [UIColor colorNamed:kBlueColor];
     _checkStartItem.accessibilityTraits |= UIAccessibilityTraitButton;
 
-    if (IsSafetyCheckNotificationsEnabled()) {
-      TableViewTextItem* notificationsOptInItem =
-          [[TableViewTextItem alloc] initWithType:NotificationsOptInItemType];
+    TableViewTextItem* notificationsOptInItem =
+        [[TableViewTextItem alloc] initWithType:NotificationsOptInItemType];
+    notificationsOptInItem.accessibilityIdentifier =
+        kSafetyCheckNotificationsOptInButtonAccessibilityID;
+    notificationsOptInItem.text =
+        push_notification_settings::
+                GetMobileNotificationPermissionStatusForClient(
+                    PushNotificationClientId::kSafetyCheck, GaiaId())
+            ? GetNSString(
+                  IDS_IOS_SAFETY_CHECK_NOTIFICATIONS_TURN_OFF_NOTIFICATIONS_ELLIPSIS)
+            : GetNSString(
+                  IDS_IOS_SAFETY_CHECK_NOTIFICATIONS_TURN_ON_NOTIFICATIONS_ELLIPSIS);
+    notificationsOptInItem.textColor = [UIColor colorNamed:kBlueColor];
+    notificationsOptInItem.accessibilityTraits |= UIAccessibilityTraitButton;
 
-      notificationsOptInItem.accessibilityIdentifier =
-          kSafetyCheckNotificationsOptInButtonAccessibilityID;
-      notificationsOptInItem.text =
-          push_notification_settings::
-                  GetMobileNotificationPermissionStatusForClient(
-                      PushNotificationClientId::kSafetyCheck, GaiaId())
-              ? GetNSString(
-                    IDS_IOS_SAFETY_CHECK_NOTIFICATIONS_TURN_OFF_NOTIFICATIONS_ELLIPSIS)
-              : GetNSString(
-                    IDS_IOS_SAFETY_CHECK_NOTIFICATIONS_TURN_ON_NOTIFICATIONS_ELLIPSIS);
-      notificationsOptInItem.textColor = [UIColor colorNamed:kBlueColor];
-      notificationsOptInItem.accessibilityTraits |= UIAccessibilityTraitButton;
-
-      self.notificationsOptInItem = notificationsOptInItem;
-    }
+    self.notificationsOptInItem = notificationsOptInItem;
   }
 
   return self;
+}
+
+- (void)disconnect {
+  [_safeBrowsingPreference stop];
+  _safeBrowsingPreference = nil;
+
+  [_enhancedSafeBrowsingPreference stop];
+  _enhancedSafeBrowsingPreference = nil;
+
+  _passwordCheckObserver.reset();
+
+  _passwordCheckManager = nullptr;
+  _authService = nullptr;
+  _syncService = nullptr;
+  _userPrefService = nullptr;
+  _localPrefService = nullptr;
 }
 
 - (void)setConsumer:(id<SafetyCheckConsumer>)consumer {
@@ -399,8 +424,6 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
 }
 
 - (void)reconfigureNotificationsSection:(BOOL)enabled {
-  CHECK(IsSafetyCheckNotificationsEnabled());
-
   // If notifications are `enabled`, the button should prompt users to disable
   // them.
   self.notificationsOptInItem.text =
@@ -555,13 +578,18 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
   }
 }
 
-- (BOOL)isItemWithErrorInfo:(TableViewItem*)item {
-  SafetyCheckItemType type = static_cast<SafetyCheckItemType>(item.type);
-  return (type != CheckStartItemType && type != NotificationsOptInItemType);
+#pragma mark - BooleanObserver
+
+- (void)booleanDidChange:(id<ObservableBoolean>)observableBoolean {
+  [self checkAndReconfigureSafeBrowsingState];
 }
 
-- (void)infoButtonWasTapped:(UIButton*)buttonView
-              usingItemType:(NSInteger)itemType {
+#pragma mark - Private methods
+
+// Called when user tapped on the information button of an item. Shows popover
+// with detailed description of an error if needed.
+- (void)infoButtonWasTapped:(UIButton*)buttonView {
+  NSInteger itemType = buttonView.tag;
   // Show the managed popover if needed.
   if (itemType == SafeBrowsingItemType &&
       self.safeBrowsingCheckRowState == SafeBrowsingCheckRowStateManaged) {
@@ -593,14 +621,6 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
   [self.handler showErrorInfoFrom:buttonView withText:info];
 }
 
-#pragma mark - BooleanObserver
-
-- (void)booleanDidChange:(id<ObservableBoolean>)observableBoolean {
-  [self checkAndReconfigureSafeBrowsingState];
-}
-
-#pragma mark - Private methods
-
 // Computes the text needed for a popover on `itemType` if available.
 - (NSAttributedString*)popoverInfoForType:(NSInteger)itemType {
   SafetyCheckItemType type = static_cast<SafetyCheckItemType>(itemType);
@@ -627,7 +647,7 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
   self.currentPasswordCheckState = newState;
 
   std::vector<password_manager::CredentialUIEntry> insecureCredentials =
-      _passwordCheckManager->GetInsecureCredentials();
+      self.passwordCheckManager->GetInsecureCredentials();
   BOOL noInsecurePasswords = insecureCredentials.empty();
 
   switch (self.currentPasswordCheckState) {
@@ -775,8 +795,8 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
 
 // Computes whether user is capable to run password check in Google Account.
 - (BOOL)canUseAccountPasswordCheckup {
-  return password_manager::sync_util::GetAccountForSaving(self.userPrefService,
-                                                          self.syncService) &&
+  return password_manager::features_util::IsAccountStorageActive(
+             self.syncService) &&
          !self.syncService->GetUserSettings()->IsEncryptEverythingEnabled();
 }
 
@@ -834,9 +854,7 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
   // Otherwise start a check.
   self.checkStartTime = base::Time::Now();
 
-  if (IsSafetyCheckMagicStackEnabled()) {
-    [self updateTimestampOfLastRun];
-  }
+  [self updateTimestampOfLastRun];
 
   // Record the current state of the checks.
   self.previousUpdateCheckRowState = self.updateCheckRowState;
@@ -899,45 +917,21 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
     // state after check now is pressed.
     if (self.currentPasswordCheckState == PasswordCheckState::kNoPasswords) {
       // Want to show the loading wheel momentarily.
-      dispatch_after(
-          dispatch_time(DISPATCH_TIME_NOW,
-                        (int64_t)(kPasswordRowMinDelay * NSEC_PER_SEC)),
-          dispatch_get_main_queue(), ^{
-            // Check if the check was cancelled while waiting, we do not want to
-            // push a completed state to the UI if the check was cancelled.
-            if (weakSelf.checksRemaining) {
-              weakSelf.passwordCheckRowState = PasswordCheckRowStateDisabled;
-              [weakSelf reconfigurePasswordCheckItem];
-
-              base::UmaHistogramEnumeration(
-                  kSafetyCheckMetricsPasswords,
-                  safety_check::PasswordsStatus::kNoPasswords);
-            }
-          });
+      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, base::BindOnce(^{
+            [weakSelf handleDelayedPasswordCheck];
+          }),
+          base::Seconds(kPasswordRowMinDelay));
     } else {
       self.passwordCheckManager->StartPasswordCheck(
           password_manager::LeakDetectionInitiator::kBulkSyncedPasswordsCheck);
     }
     // Want to show the loading wheel momentarily.
-    dispatch_after(
-        dispatch_time(DISPATCH_TIME_NOW,
-                      (int64_t)(kSafeBrowsingRowMinDelay * NSEC_PER_SEC)),
-        dispatch_get_main_queue(), ^{
-          // Check if the check was cancelled while waiting, we do not want to
-          // push a completed state to the UI if the check was cancelled.
-          if (weakSelf.checksRemaining) {
-            [weakSelf checkAndReconfigureSafeBrowsingState];
-          }
-
-          NSString* announcement = weakSelf.updateCheckItem.detailText;
-          announcement = [announcement
-              stringByAppendingString:weakSelf.passwordCheckItem.detailText];
-          announcement = [announcement
-              stringByAppendingString:weakSelf.safeBrowsingCheckItem
-                                          .detailText];
-          UIAccessibilityPostNotification(
-              UIAccessibilityScreenChangedNotification, announcement);
-        });
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(^{
+          [weakSelf handleDelayedSafeBrowsingCheckWithAnnouncement];
+        }),
+        base::Seconds(kSafeBrowsingRowMinDelay));
   }
 }
 
@@ -955,9 +949,7 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
   if (self.checkDidRun && issuesFound) {
     [self updateTimestampOfLastCheck];
 
-    if (IsSafetyCheckMagicStackEnabled()) {
-      [self updateTimestampOfLastRun];
-    }
+    [self updateTimestampOfLastRun];
 
     self.checkDidRun = NO;
   } else if (self.checkDidRun && !issuesFound) {
@@ -967,9 +959,7 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
            forKey:kTimestampOfLastIssueFoundKey];
     self.checkDidRun = NO;
 
-    if (IsSafetyCheckMagicStackEnabled()) {
-      [self updateTimestampOfLastRun];
-    }
+    [self updateTimestampOfLastRun];
   }
   // If no checks are still running, reset `checkStartItem`.
   self.checkStartState = CheckStartStateDefault;
@@ -1025,17 +1015,11 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
   if (secondsSinceStart < minDelay) {
     // Want to show the loading wheel for minimum time.
     __weak __typeof__(self) weakSelf = self;
-    dispatch_after(
-        dispatch_time(DISPATCH_TIME_NOW,
-                      (int64_t)((minDelay - secondsSinceStart) * NSEC_PER_SEC)),
-        dispatch_get_main_queue(), ^{
-          // Check if the check was cancelled while waiting, we do not want to
-          // push a completed state to the UI if the check was cancelled.
-          if (weakSelf.checksRemaining) {
-            weakSelf.updateCheckRowState = newRowState;
-            [weakSelf reconfigureUpdateCheckItem];
-          }
-        });
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(^{
+          [weakSelf handleDelayedUpdateCheckRowState:newRowState];
+        }),
+        base::Seconds(minDelay - secondsSinceStart));
   } else {
     self.updateCheckRowState = newRowState;
     [self reconfigureUpdateCheckItem];
@@ -1106,10 +1090,11 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
   }
 
   // If after 30 seconds the Omaha server has not responded, assume Omaha error.
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)),
-                 dispatch_get_main_queue(), ^{
-                   [weakSelf verifyUpdateCheckComplete];
-                 });
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, base::BindOnce(^{
+        [weakSelf verifyUpdateCheckComplete];
+      }),
+      base::Seconds(30));
 }
 
 // Performs the Safe Browsing check and triggers the display update/
@@ -1387,6 +1372,10 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
 // TODO(crbug.com/40930653): Remove this method once Settings Safety Check is
 // refactored to use the new Safety Check Manager.
 - (void)updateTimestampOfLastRun {
+  if (!_localPrefService) {
+    return;
+  }
+
   _localPrefService->SetTime(prefs::kIosSettingsSafetyCheckLastRunTime,
                              base::Time::Now());
 }
@@ -1438,6 +1427,44 @@ void ResetSettingsCheckItem(SettingsCheckItem* item) {
         [weakSelf.consumer reconfigureCellsForItems:@[ item ]];
       }
                         completion:nil];
+}
+
+// Handles the delayed update check row state change.
+- (void)handleDelayedUpdateCheckRowState:(UpdateCheckRowStates)state {
+  if (!self.checksRemaining) {
+    return;
+  }
+
+  self.updateCheckRowState = state;
+  [self reconfigureUpdateCheckItem];
+}
+
+// Handles the delayed disabled password check state push.
+- (void)handleDelayedPasswordCheck {
+  if (!self.checksRemaining) {
+    return;
+  }
+
+  self.passwordCheckRowState = PasswordCheckRowStateDisabled;
+  [self reconfigurePasswordCheckItem];
+
+  base::UmaHistogramEnumeration(kSafetyCheckMetricsPasswords,
+                                safety_check::PasswordsStatus::kNoPasswords);
+}
+
+// Handles the delayed safe browsing check and accessibility announcement.
+- (void)handleDelayedSafeBrowsingCheckWithAnnouncement {
+  if (self.checksRemaining) {
+    [self checkAndReconfigureSafeBrowsingState];
+  }
+
+  NSString* announcement = self.updateCheckItem.detailText;
+  announcement =
+      [announcement stringByAppendingString:self.passwordCheckItem.detailText];
+  announcement = [announcement
+      stringByAppendingString:self.safeBrowsingCheckItem.detailText];
+  UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification,
+                                  announcement);
 }
 
 @end

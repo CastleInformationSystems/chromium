@@ -10,6 +10,7 @@
 
 #import "base/strings/stringprintf.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/test/ios/wait_util.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
@@ -18,6 +19,7 @@
 #import "ios/chrome/test/earl_grey/web_http_server_chrome_test_case.h"
 #import "ios/net/url_test_util.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
+#import "ios/web/common/features.h"
 #import "ios/web/public/test/http_server/data_response_provider.h"
 #import "ios/web/public/test/http_server/http_server.h"
 #import "ios/web/public/test/http_server/http_server_util.h"
@@ -75,8 +77,11 @@ class ReloadResponseProvider : public web::DataResponseProvider {
 @implementation BrowsingTestCase
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
-  AppLaunchConfiguration config;
-  config.features_enabled.push_back(kModernTabStrip);
+  AppLaunchConfiguration config = [super appConfigurationForTestCase];
+  if ([self isRunningTest:@selector(testLoad)] ||
+      [self isRunningTest:@selector(testDocumentWrite)]) {
+    config.features_enabled.push_back(web::features::kAssertOnJavaScriptErrors);
+  }
   return config;
 }
 
@@ -88,6 +93,31 @@ id<GREYMatcher> TabWithTitle(const std::string& tab_title) {
       grey_ancestor(grey_kindOfClassName(@"TabStripTabCell")),
       grey_not(grey_accessibilityTrait(UIAccessibilityTraitStaticText)),
       grey_sufficientlyVisible(), nil);
+}
+
+// Tests that page successfully loads.
+- (void)testLoad {
+  GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
+
+  const GURL URL = self.testServer->GetURL("/echo");
+  [ChromeEarlGrey loadURL:URL];
+  [ChromeEarlGrey waitForWebStateContainingText:"Echo"];
+}
+
+// Tests that page successfully loads when using `document.write`.
+- (void)testDocumentWrite {
+  GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
+
+  const GURL URL = self.testServer->GetURL("/echo");
+  [ChromeEarlGrey loadURL:URL];
+  [ChromeEarlGrey waitForWebStateContainingText:"Echo"];
+
+  base::Value result = [ChromeEarlGrey
+      evaluateJavaScript:
+          @"document.open(); document.write('<p>Rewritten</p>'); "
+          @"document.close(); true;"];
+  GREYAssertTrue(result.is_bool() && result.GetBool(), @"JS execution failed.");
+  [ChromeEarlGrey waitForWebStateContainingText:"Rewritten"];
 }
 
 // Tests that page successfully reloads.
@@ -122,7 +152,7 @@ id<GREYMatcher> TabWithTitle(const std::string& tab_title) {
 
   // Add 3 for the "://" which is not considered part of the scheme
   std::string URLWithoutScheme =
-      destinationURL.spec().substr(destinationURL.scheme().length() + 3);
+      destinationURL.spec().substr(destinationURL.GetScheme().length() + 3);
 
   [[EarlGrey selectElementWithMatcher:TabWithTitle(URLWithoutScheme)]
       assertWithMatcher:grey_notNil()];
@@ -140,7 +170,7 @@ id<GREYMatcher> TabWithTitle(const std::string& tab_title) {
 
   // Add 3 for the "://" which is not considered part of the scheme
   std::string URLWithoutScheme =
-      destinationURL.spec().substr(destinationURL.scheme().length() + 3);
+      destinationURL.spec().substr(destinationURL.GetScheme().length() + 3);
 
   [[EarlGrey selectElementWithMatcher:TabWithTitle(URLWithoutScheme)]
       assertWithMatcher:grey_notNil()];
@@ -258,22 +288,15 @@ id<GREYMatcher> TabWithTitle(const std::string& tab_title) {
 
   [ChromeEarlGrey loadURL:URL];
   [ChromeEarlGrey tapWebStateElementWithID:@"link"];
-
-  [[EarlGrey selectElementWithMatcher:OmniboxText(destURL.GetContent())]
-      assertWithMatcher:grey_notNil()];
+  [ChromeEarlGrey waitForWebStateVisibleURL:destURL];
 
   [ChromeEarlGrey goBack];
   [ChromeEarlGrey waitForWebStateContainingText:"Link"];
+  const GURL newOriginURL = web::test::HttpServer::MakeUrl("http://origin/#");
 
-  // Using partial match for Omnibox text because the displayed URL is now
-  // "http://origin/#" due to the link click. This is consistent with all
-  // other browsers.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::Omnibox()]
-      assertWithMatcher:chrome_test_util::OmniboxContainingText(
-                            URL.GetContent())];
-  GREYAssertEqual(web::test::HttpServer::MakeUrl("http://origin/#"),
-                  [ChromeEarlGrey webStateVisibleURL],
-                  @"Unexpected URL after going back");
+  // The displayed URL is now "http://origin/#" due to the link click. This is
+  // consistent with all other browsers.
+  [ChromeEarlGrey waitForWebStateVisibleURL:newOriginURL];
 }
 
 // Tests that a link with WebUI URL does not trigger a load. WebUI pages may
@@ -286,7 +309,10 @@ id<GREYMatcher> TabWithTitle(const std::string& tab_title) {
   const char kPageHTML[] =
       "<script>"
       "  function printMsg() {"
-      "    document.body.appendChild(document.createTextNode('Hello world!'));"
+      "    window.setTimeout(function() {"
+      "      document.body.appendChild("
+      "          document.createTextNode('Hello world!'));"
+      "      }, 1000);"
       "  }"
       "</script>"
       "<a href='chrome://version' id='link' onclick='printMsg()'>Version</a>";
@@ -310,6 +336,33 @@ id<GREYMatcher> TabWithTitle(const std::string& tab_title) {
 
   // Verify that no new tabs were open which could load chrome://version.
   [ChromeEarlGrey waitForMainTabCount:1];
+}
+
+// Tests that loading WebUI URL via an iframe on a http:// page blocks loading
+// the content.
+- (void)testLoadWebUIURLWithIFrame {
+  // Set up the test HTML server.
+  std::map<GURL, std::string> responses;
+  const GURL URL(web::test::HttpServer::MakeUrl("http://pageWithWebUILink"));
+  const char kPageHTML[] =
+      "<p>Hello world!</p>"
+      "<iframe src='chrome://chrome-urls' width='400' height='300'>";
+  responses[URL] = kPageHTML;
+  web::test::SetUpSimpleHttpServer(responses);
+
+  // Assert that test is starting with one tab.
+  [ChromeEarlGrey waitForMainTabCount:1];
+  [ChromeEarlGrey waitForIncognitoTabCount:0];
+
+  // Load the page.
+  [ChromeEarlGrey loadURL:URL];
+  [ChromeEarlGrey waitForPageToFinishLoading];
+
+  // Wait until the page content is rendered.
+  [ChromeEarlGrey waitForWebStateContainingText:"Hello world!"];
+
+  // Verify that the page does not show the content of the chrome:// page.
+  [ChromeEarlGrey waitForWebStateNotContainingText:"List of Chrome URLs"];
 }
 
 // Tests that evaluating user JavaScript that causes navigation correctly
@@ -340,7 +393,7 @@ id<GREYMatcher> TabWithTitle(const std::string& tab_title) {
 
   [ChromeEarlGreyUI focusOmniboxAndReplaceText:script];
 
-  // TODO(crbug.com/40227513): Move this logic into EG.
+  // There's currently no EG API to tap 'go' on the keyboard.
   XCUIApplication* app = [[XCUIApplication alloc] init];
   [[[app keyboards] buttons][@"go"] tap];
 

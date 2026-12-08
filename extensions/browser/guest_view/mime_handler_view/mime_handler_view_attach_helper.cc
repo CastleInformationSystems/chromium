@@ -9,7 +9,6 @@
 #include <string>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
@@ -21,19 +20,18 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/webplugininfo.h"
 #include "extensions/browser/guest_view/mime_handler_view/mime_handler_view_embedder.h"
 #include "extensions/browser/guest_view/mime_handler_view/mime_handler_view_guest.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "pdf/buildflags.h"
-#include "ppapi/buildflags/buildflags.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/skia/include/core/SkColor.h"
 
 #if BUILDFLAG(ENABLE_PDF)
-#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
-#include "components/grit/components_resources.h"
+#include "components/grit/components_resources.h"  // nogncheck
 #include "components/pdf/common/constants.h"
 #include "pdf/pdf_features.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -65,7 +63,7 @@ SkColor GetBackgroundColorStringForMimeType(const GURL& url,
   std::vector<content::WebPluginInfo> web_plugin_info_array;
   std::vector<std::string> unused_actual_mime_types;
   content::PluginService::GetInstance()->GetPluginInfoArray(
-      url, mime_type, true, &web_plugin_info_array, &unused_actual_mime_types);
+      url, mime_type, &web_plugin_info_array, &unused_actual_mime_types);
   if (!web_plugin_info_array.empty()) {
     return web_plugin_info_array.front().background_color;
   }
@@ -82,13 +80,12 @@ ProcessIdToHelperMap* GetProcessIdToHelperMap() {
 
 }  // namespace
 
-
 // static
 MimeHandlerViewAttachHelper* MimeHandlerViewAttachHelper::Get(
     int32_t render_process_id) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   auto& map = *GetProcessIdToHelperMap();
-  if (!base::Contains(map, render_process_id)) {
+  if (!map.contains(render_process_id)) {
     auto* process_host = content::RenderProcessHost::FromID(render_process_id);
     if (!process_host) {
       return nullptr;
@@ -104,7 +101,6 @@ std::string MimeHandlerViewAttachHelper::CreateTemplateMimeHandlerPage(
     const GURL& resource_url,
     const std::string& mime_type,
     const std::string& internal_id) {
-  auto color = GetBackgroundColorStringForMimeType(resource_url, mime_type);
 #if BUILDFLAG(ENABLE_PDF)
   if (chrome_pdf::features::IsOopifPdfEnabled() &&
       mime_type == pdf::kPDFMimeType) {
@@ -112,14 +108,11 @@ std::string MimeHandlerViewAttachHelper::CreateTemplateMimeHandlerPage(
         ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
             IDR_PDF_EMBEDDER_HTML);
     return base::ReplaceStringPlaceholders(
-        pdf_embedder_html,
-        {base::NumberToString(SkColorGetR(color)),
-         base::NumberToString(SkColorGetG(color)),
-         base::NumberToString(SkColorGetB(color)), internal_id, mime_type,
-         internal_id},
+        pdf_embedder_html, {internal_id, mime_type, internal_id},
         /*offsets=*/nullptr);
   }
 #endif
+  auto color = GetBackgroundColorStringForMimeType(resource_url, mime_type);
   return base::StringPrintf(kFullPageMimeHandlerViewHTML, SkColorGetR(color),
                             SkColorGetG(color), SkColorGetB(color),
                             internal_id.c_str(), mime_type.c_str(),

@@ -59,9 +59,10 @@ gfx::Transform Translation(SkScalar x, SkScalar y) {
 
 class MockScrollCallbacks : public CompositorScrollCallbacks {
  public:
-  MOCK_METHOD3(DidCompositorScroll,
+  MOCK_METHOD4(DidCompositorScroll,
                void(CompositorElementId,
                     const gfx::PointF&,
+                    cc::ScrollSourceType type,
                     const std::optional<cc::TargetSnapAreaElementIds>&));
   MOCK_METHOD2(DidChangeScrollbarsHidden, void(CompositorElementId, bool));
 
@@ -148,12 +149,12 @@ class PaintArtifactCompositorTest : public testing::Test,
   void Update(
       const PaintArtifact& artifact,
       const ViewportProperties& viewport_properties = ViewportProperties(),
-      const PaintArtifactCompositor::StackScrollTranslationVector&
-          scroll_translation_nodes = {}) {
+      const StackScrollTranslationVector& scroll_translation_nodes = {}) {
     paint_artifact_compositor_->SetNeedsUpdate();
     paint_artifact_compositor_->Update(artifact, viewport_properties,
                                        scroll_translation_nodes, {});
-    layer_tree_->layer_tree_host()->LayoutAndUpdateLayers();
+    layer_tree_->layer_tree_host()->RequestMainFrameUpdate(false);
+    layer_tree_->layer_tree_host()->UpdateLayers();
   }
 
   void WillBeRemovedFromFrame() {
@@ -267,7 +268,7 @@ TEST_P(PaintArtifactCompositorTest, OneChunkWithAnOffset) {
       Pointee(DrawsRectangle(gfx::RectF(0, 0, 100, 100), Color::kWhite)));
   EXPECT_EQ(Translation(50, -50), child->ScreenSpaceTransform());
   EXPECT_EQ(gfx::Size(100, 100), child->bounds());
-  EXPECT_FALSE(GetTransformNode(child).transform_changed);
+  EXPECT_FALSE(GetTransformNode(child).transform_changed());
 }
 
 TEST_P(PaintArtifactCompositorTest, MergeDistanceLimit0) {
@@ -357,7 +358,7 @@ TEST_P(PaintArtifactCompositorTest, OneTransform) {
   ASSERT_EQ(2u, LayerCount());
   {
     const cc::Layer* layer = LayerAt(0);
-    EXPECT_TRUE(GetTransformNode(layer).transform_changed);
+    EXPECT_TRUE(GetTransformNode(layer).transform_changed());
 
     Vector<RectWithColor> rects_with_color;
     rects_with_color.push_back(
@@ -373,7 +374,7 @@ TEST_P(PaintArtifactCompositorTest, OneTransform) {
   }
   {
     const cc::Layer* layer = LayerAt(1);
-    EXPECT_FALSE(GetTransformNode(layer).transform_changed);
+    EXPECT_FALSE(GetTransformNode(layer).transform_changed());
     EXPECT_THAT(
         layer->GetPicture(),
         Pointee(DrawsRectangle(gfx::RectF(0, 0, 100, 100), Color::kGray)));
@@ -399,7 +400,7 @@ TEST_P(PaintArtifactCompositorTest, OneTransformWithAlias) {
   ASSERT_EQ(2u, LayerCount());
   {
     const cc::Layer* layer = LayerAt(0);
-    EXPECT_TRUE(GetTransformNode(layer).transform_changed);
+    EXPECT_TRUE(GetTransformNode(layer).transform_changed());
 
     Vector<RectWithColor> rects_with_color;
     rects_with_color.push_back(
@@ -415,7 +416,7 @@ TEST_P(PaintArtifactCompositorTest, OneTransformWithAlias) {
   }
   {
     const cc::Layer* layer = LayerAt(1);
-    EXPECT_FALSE(GetTransformNode(layer).transform_changed);
+    EXPECT_FALSE(GetTransformNode(layer).transform_changed());
     EXPECT_THAT(
         layer->GetPicture(),
         Pointee(DrawsRectangle(gfx::RectF(0, 0, 100, 100), Color::kGray)));
@@ -442,7 +443,7 @@ TEST_P(PaintArtifactCompositorTest, TransformCombining) {
   ASSERT_EQ(2u, LayerCount());
   {
     const cc::Layer* layer = LayerAt(0);
-    EXPECT_TRUE(GetTransformNode(layer).transform_changed);
+    EXPECT_TRUE(GetTransformNode(layer).transform_changed());
     EXPECT_THAT(
         layer->GetPicture(),
         Pointee(DrawsRectangle(gfx::RectF(0, 0, 300, 200), Color::kWhite)));
@@ -452,7 +453,7 @@ TEST_P(PaintArtifactCompositorTest, TransformCombining) {
   }
   {
     const cc::Layer* layer = LayerAt(1);
-    EXPECT_TRUE(GetTransformNode(layer).transform_changed);
+    EXPECT_TRUE(GetTransformNode(layer).transform_changed());
     EXPECT_THAT(
         layer->GetPicture(),
         Pointee(DrawsRectangle(gfx::RectF(0, 0, 300, 200), Color::kBlack)));
@@ -1135,7 +1136,7 @@ TEST_P(PaintArtifactCompositorTest, OneScrollNodeComposited) {
   const cc::TransformNode& transform_node =
       *transform_tree.Node(scroll_node.transform_id);
   EXPECT_TRUE(transform_node.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-7, -9), transform_node.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-7, -9), transform_node.scroll_offset());
   EXPECT_EQ(kNotScrollingOnMain, scroll_node.main_thread_repaint_reasons);
 
   auto* layer = NonScrollHitTestLayerAt(0);
@@ -1159,11 +1160,12 @@ TEST_P(PaintArtifactCompositorTest, OneScrollNodeComposited) {
   EXPECT_EQ(scroll_layer->scroll_tree_index(), scroll_node.id);
 
   std::optional<cc::TargetSnapAreaElementIds> targets;
-  EXPECT_CALL(
-      ScrollCallbacks(),
-      DidCompositorScroll(scroll_node.element_id, gfx::PointF(1, 2), targets));
+  EXPECT_CALL(ScrollCallbacks(),
+              DidCompositorScroll(scroll_node.element_id, gfx::PointF(1, 2),
+                                  cc::ScrollSourceType::kNone, targets));
   GetPropertyTrees().scroll_tree_mutable().NotifyDidCompositorScroll(
-      scroll_node.element_id, gfx::PointF(1, 2), targets);
+      scroll_node.element_id, gfx::PointF(1, 2), cc::ScrollSourceType::kNone,
+      targets);
 
   EXPECT_CALL(ScrollCallbacks(),
               DidChangeScrollbarsHidden(scroll_node.element_id, true));
@@ -1254,7 +1256,7 @@ TEST_P(PaintArtifactCompositorTest, NestedScrollNodes) {
   const cc::TransformNode& transform_node_a =
       *transform_tree.Node(scroll_node_a.transform_id);
   EXPECT_TRUE(transform_node_a.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset());
 
   const cc::ScrollNode& scroll_node_b = *scroll_tree.Node(3);
   CheckCcScrollNode(scroll_b, scroll_node_b);
@@ -1266,7 +1268,7 @@ TEST_P(PaintArtifactCompositorTest, NestedScrollNodes) {
   const cc::TransformNode& transform_node_b =
       *transform_tree.Node(scroll_node_b.transform_id);
   EXPECT_TRUE(transform_node_b.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset());
 }
 
 TEST_P(PaintArtifactCompositorTest, ScrollHitTestLayerOrder) {
@@ -1386,7 +1388,7 @@ TEST_P(PaintArtifactCompositorTest, AncestorScrollNodes) {
   const cc::TransformNode& transform_node_a =
       *transform_tree.Node(scroll_node_a.transform_id);
   EXPECT_TRUE(transform_node_a.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset());
   EXPECT_EQ(gfx::PointF(-7, -9),
             scroll_tree.current_scroll_offset(scroll_node_a.element_id));
 
@@ -1400,7 +1402,7 @@ TEST_P(PaintArtifactCompositorTest, AncestorScrollNodes) {
   const cc::TransformNode& transform_node_b =
       *transform_tree.Node(scroll_node_b.transform_id);
   EXPECT_TRUE(transform_node_b.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset());
   EXPECT_EQ(gfx::PointF(-39, -31),
             scroll_tree.current_scroll_offset(scroll_node_b.element_id));
 }
@@ -1435,7 +1437,7 @@ TEST_P(PaintArtifactCompositorTest, AncestorNonCompositedScrollNode) {
   const cc::TransformNode& transform_node_a =
       *transform_tree.Node(scroll_node_a.transform_id);
   EXPECT_TRUE(transform_node_a.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset());
   EXPECT_EQ(gfx::PointF(-7, -9),
             scroll_tree.current_scroll_offset(scroll_node_a.element_id));
 
@@ -1451,7 +1453,7 @@ TEST_P(PaintArtifactCompositorTest, AncestorNonCompositedScrollNode) {
   const cc::TransformNode& transform_node_b =
       *transform_tree.Node(scroll_node_b.transform_id);
   EXPECT_TRUE(transform_node_b.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset());
   EXPECT_EQ(gfx::PointF(-39, -31),
             scroll_tree.current_scroll_offset(scroll_node_b.element_id));
 }
@@ -1488,7 +1490,7 @@ TEST_P(PaintArtifactCompositorTest, AncestorScrollNodesInversedOrder) {
   const cc::TransformNode& transform_node_a =
       *transform_tree.Node(scroll_node_a.transform_id);
   EXPECT_TRUE(transform_node_a.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset());
   EXPECT_EQ(gfx::PointF(-7, -9),
             scroll_tree.current_scroll_offset(scroll_node_a.element_id));
 
@@ -1504,7 +1506,7 @@ TEST_P(PaintArtifactCompositorTest, AncestorScrollNodesInversedOrder) {
   const cc::TransformNode& transform_node_b =
       *transform_tree.Node(scroll_node_b.transform_id);
   EXPECT_TRUE(transform_node_b.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset());
   EXPECT_EQ(gfx::PointF(-39, -31),
             scroll_tree.current_scroll_offset(scroll_node_b.element_id));
 }
@@ -1545,7 +1547,7 @@ TEST_P(PaintArtifactCompositorTest,
   const cc::TransformNode& transform_node_a =
       *transform_tree.Node(scroll_node_a.transform_id);
   EXPECT_TRUE(transform_node_a.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset());
   EXPECT_EQ(gfx::PointF(-7, -9),
             scroll_tree.current_scroll_offset(scroll_node_a.element_id));
 
@@ -1559,7 +1561,7 @@ TEST_P(PaintArtifactCompositorTest,
   const cc::TransformNode& transform_node_b =
       *transform_tree.Node(scroll_node_b.transform_id);
   EXPECT_TRUE(transform_node_b.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset());
   EXPECT_EQ(gfx::PointF(-39, -31),
             scroll_tree.current_scroll_offset(scroll_node_b.element_id));
 
@@ -1574,7 +1576,7 @@ TEST_P(PaintArtifactCompositorTest,
       *transform_tree.Node(scroll_node_c.transform_id);
   EXPECT_EQ(1, transform_node_c.parent_id);
   EXPECT_TRUE(transform_node_c.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-11, -22), transform_node_c.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-11, -22), transform_node_c.scroll_offset());
   EXPECT_EQ(gfx::PointF(-11, -22),
             scroll_tree.current_scroll_offset(scroll_node_c.element_id));
 }
@@ -1615,7 +1617,7 @@ TEST_P(PaintArtifactCompositorTest,
   const cc::TransformNode& transform_node_a =
       *transform_tree.Node(scroll_node_a.transform_id);
   EXPECT_TRUE(transform_node_a.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-7, -9), transform_node_a.scroll_offset());
   EXPECT_EQ(gfx::PointF(-7, -9),
             scroll_tree.current_scroll_offset(scroll_node_a.element_id));
 
@@ -1629,7 +1631,7 @@ TEST_P(PaintArtifactCompositorTest,
   const cc::TransformNode& transform_node_b =
       *transform_tree.Node(scroll_node_b.transform_id);
   EXPECT_TRUE(transform_node_b.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-39, -31), transform_node_b.scroll_offset());
   EXPECT_EQ(gfx::PointF(-39, -31),
             scroll_tree.current_scroll_offset(scroll_node_b.element_id));
 
@@ -1644,7 +1646,7 @@ TEST_P(PaintArtifactCompositorTest,
       *transform_tree.Node(scroll_node_c.transform_id);
   EXPECT_EQ(1, transform_node_c.parent_id);
   EXPECT_TRUE(transform_node_c.local.IsIdentity());
-  EXPECT_EQ(gfx::PointF(-11, -22), transform_node_c.scroll_offset);
+  EXPECT_EQ(gfx::PointF(-11, -22), transform_node_c.scroll_offset());
   EXPECT_EQ(gfx::PointF(-11, -22),
             scroll_tree.current_scroll_offset(scroll_node_c.element_id));
 }
@@ -3867,7 +3869,12 @@ TEST_P(PaintArtifactCompositorTest, SynthesizedClipDelegateBackdropFilter) {
   EXPECT_TRUE(mask_isolation_1.is_fast_rounded_corner);
   // Opacity should also be moved to mask_isolation_1.
   EXPECT_EQ(0.5f, mask_isolation_1.opacity);
-  EXPECT_EQ(gfx::RRectF(40, 30, 300, 200, 5),
+  // Retain the original clip's transform space.
+  std::optional<int> filter_info_clip_id =
+      mask_isolation_1.mask_filter_info.clip_id();
+  ASSERT_TRUE(filter_info_clip_id.has_value());
+  EXPECT_EQ(c1_id, filter_info_clip_id.value());
+  EXPECT_EQ(gfx::RRectF(50, 50, 300, 200, 5),
             mask_isolation_1.mask_filter_info.rounded_corner_bounds());
 
   EXPECT_EQ(t1_id, content2->transform_tree_index());
@@ -3883,6 +3890,9 @@ TEST_P(PaintArtifactCompositorTest, SynthesizedClipDelegateBackdropFilter) {
   EXPECT_TRUE(mask_isolation_2.backdrop_filters.IsEmpty());
   EXPECT_TRUE(mask_isolation_2.is_fast_rounded_corner);
   EXPECT_EQ(1.0f, mask_isolation_2.opacity);
+  filter_info_clip_id = mask_isolation_2.mask_filter_info.clip_id();
+  ASSERT_TRUE(filter_info_clip_id.has_value());
+  EXPECT_EQ(c1_id, filter_info_clip_id.value());
   EXPECT_EQ(gfx::RRectF(50, 50, 300, 200, 5),
             mask_isolation_2.mask_filter_info.rounded_corner_bounds());
 }
@@ -4000,6 +4010,19 @@ TEST_P(PaintArtifactCompositorTest, ContentsOpaque) {
       .RectKnownToBeOpaque(gfx::Rect(100, 100, 200, 200));
   Update(artifact.Build());
   ASSERT_EQ(1u, LayerCount());
+  EXPECT_TRUE(LayerAt(0)->contents_opaque());
+}
+
+TEST_P(PaintArtifactCompositorTest, ContentsOpaqueNonIntegralOffset) {
+  TestPaintArtifact artifact;
+  auto* transform = Create2DTranslation(t0(), 1.25, 2.75);
+  artifact.Chunk(*transform, c0(), e0())
+      .RectDrawing(gfx::Rect(100, 100, 200, 200), Color::kBlack)
+      .RectKnownToBeOpaque(gfx::Rect(100, 100, 200, 200));
+  Update(artifact.Build());
+  ASSERT_EQ(1u, LayerCount());
+  EXPECT_EQ(gfx::Vector2dF(101.25, 102.75),
+            LayerAt(0)->offset_to_transform_parent());
   EXPECT_TRUE(LayerAt(0)->contents_opaque());
 }
 
@@ -4309,7 +4332,7 @@ TEST_P(PaintArtifactCompositorTest, ViewportPageScale) {
   // 27x32.
   ScrollPaintPropertyNode::State scroll_state;
   scroll_state.container_rect = gfx::Rect(5, 5, 20, 10);
-  scroll_state.contents_size = gfx::Size(27, 32);
+  scroll_state.contents_rect = gfx::Rect(gfx::Size(27, 32));
   scroll_state.user_scrollable_vertical = true;
   scroll_state.max_scroll_offset_affected_by_page_scale = true;
   auto scroll_element_id = CompositorElementIdFromUniqueObjectId(
@@ -4881,12 +4904,12 @@ TEST_P(PaintArtifactCompositorTest, TransformChange) {
             layer->client()->PaintContentsToDisplayList().get());
   EXPECT_TRUE(layer->subtree_property_changed());
   // This is set by cc when propagating ancestor change flag to descendants.
-  EXPECT_TRUE(GetTransformNode(layer).transform_changed);
+  EXPECT_TRUE(GetTransformNode(layer).transform_changed());
   // This is set by PropertyTreeManager.
   EXPECT_TRUE(GetPropertyTrees()
                   .transform_tree()
                   .Node(GetTransformNode(layer).parent_id)
-                  ->transform_changed);
+                  ->transform_changed());
 
   // Change t2 but not t1.
   layer->ClearSubtreePropertyChangedForTesting();
@@ -4905,11 +4928,11 @@ TEST_P(PaintArtifactCompositorTest, TransformChange) {
   EXPECT_EQ(display_item_list.get(),
             layer->client()->PaintContentsToDisplayList().get());
   EXPECT_TRUE(layer->subtree_property_changed());
-  EXPECT_TRUE(GetTransformNode(layer).transform_changed);
+  EXPECT_TRUE(GetTransformNode(layer).transform_changed());
   EXPECT_FALSE(GetPropertyTrees()
                    .transform_tree()
                    .Node(GetTransformNode(layer).parent_id)
-                   ->transform_changed);
+                   ->transform_changed());
 
   // Change t2 to be 2d translation which will be decomposited.
   layer->ClearSubtreePropertyChangedForTesting();
@@ -4930,7 +4953,7 @@ TEST_P(PaintArtifactCompositorTest, TransformChange) {
   // we set subtree_property_changed because offset_from_transform_parent
   // (calculated from the decomposited transforms) changed.
   EXPECT_TRUE(layer->subtree_property_changed());
-  EXPECT_FALSE(GetTransformNode(layer).transform_changed);
+  EXPECT_FALSE(GetTransformNode(layer).transform_changed());
 
   // Change no transform nodes, but invalidate client.
   layer->ClearSubtreePropertyChangedForTesting();
@@ -5032,7 +5055,7 @@ TEST_P(PaintArtifactCompositorTest, DirectlySetScrollOffset) {
   EXPECT_EQ(scroll_node->id, scroll_layer->scroll_tree_index());
   EXPECT_EQ(gfx::PointF(-7, -9),
             scroll_tree.current_scroll_offset(scroll_element_id));
-  EXPECT_EQ(gfx::PointF(-7, -9), transform_node->scroll_offset);
+  EXPECT_EQ(gfx::PointF(-7, -9), transform_node->scroll_offset());
 
   auto& host = GetLayerTreeHost();
   host.CompositeForTest(base::TimeTicks::Now(), true, base::OnceClosure());
@@ -5051,7 +5074,7 @@ TEST_P(PaintArtifactCompositorTest, DirectlySetScrollOffset) {
   EXPECT_EQ(gfx::PointF(-10, -20),
             scroll_tree.current_scroll_offset(scroll_element_id));
   // DirectlySetScrollOffset doesn't update transform node.
-  EXPECT_EQ(gfx::PointF(-7, -9), transform_node->scroll_offset);
+  EXPECT_EQ(gfx::PointF(-7, -9), transform_node->scroll_offset());
   EXPECT_FALSE(transform_tree.needs_update());
 }
 
@@ -5080,8 +5103,8 @@ TEST_P(PaintArtifactCompositorTest, AddIndirectlyCompositedScrollNodes) {
   auto scroll_state =
       ScrollState1(PropertyTreeState::Root(), CompositingReason::kNone,
                    cc::MainThreadScrollingReason::kNotScrollingOnMain);
-  PaintArtifactCompositor::StackScrollTranslationVector
-      scroll_translation_nodes = {&scroll_state.Transform()};
+  StackScrollTranslationVector scroll_translation_nodes = {
+      &scroll_state.Transform()};
 
   Update(TestPaintArtifact()
              // Opaque contents make the scroll composited.
@@ -5105,8 +5128,8 @@ TEST_P(PaintArtifactCompositorTest, AddNonCompositedScrollNodes) {
   auto scroll_state =
       ScrollState1(PropertyTreeState::Root(), CompositingReason::kNone,
                    cc::MainThreadScrollingReason::kNotScrollingOnMain);
-  PaintArtifactCompositor::StackScrollTranslationVector
-      scroll_translation_nodes = {&scroll_state.Transform()};
+  StackScrollTranslationVector scroll_translation_nodes = {
+      &scroll_state.Transform()};
 
   Update(TestPaintArtifact().ScrollChunks(scroll_state).Build(),
          ViewportProperties(), scroll_translation_nodes);
@@ -5134,8 +5157,8 @@ TEST_P(PaintArtifactCompositorTest, AddNonCompositedMainThreadScrollNodes) {
   auto scroll_state = ScrollState1(
       PropertyTreeState::Root(), CompositingReason::kNone,
       cc::MainThreadScrollingReason::kHasBackgroundAttachmentFixedObjects);
-  PaintArtifactCompositor::StackScrollTranslationVector
-      scroll_translation_nodes = {&scroll_state.Transform()};
+  StackScrollTranslationVector scroll_translation_nodes = {
+      &scroll_state.Transform()};
 
   Update(TestPaintArtifact().ScrollChunks(scroll_state).Build(),
          ViewportProperties(), scroll_translation_nodes);
@@ -5165,8 +5188,8 @@ TEST_P(PaintArtifactCompositorTest,
   auto scroll_state = ScrollState1(
       PropertyTreeState::Root(), CompositingReason::kNone,
       cc::MainThreadScrollingReason::kHasBackgroundAttachmentFixedObjects);
-  PaintArtifactCompositor::StackScrollTranslationVector
-      scroll_translation_nodes = {&scroll_state.Transform()};
+  StackScrollTranslationVector scroll_translation_nodes = {
+      &scroll_state.Transform()};
 
   Update(TestPaintArtifact()
              // Opaque contents make the scroll composited.
@@ -5193,8 +5216,8 @@ TEST_P(PaintArtifactCompositorTest, AddUnpaintedNonCompositedScrollNodes) {
   auto scroll_state =
       ScrollState1(PropertyTreeState::Root(), CompositingReason::kNone,
                    main_thread_scrolling_reason);
-  PaintArtifactCompositor::StackScrollTranslationVector
-      scroll_translation_nodes = {&scroll_state.Transform()};
+  StackScrollTranslationVector scroll_translation_nodes = {
+      &scroll_state.Transform()};
 
   Update(TestPaintArtifact().Build(), ViewportProperties(),
          scroll_translation_nodes);
@@ -5325,6 +5348,67 @@ TEST_P(PaintArtifactCompositorTest,
              .Build());
   ASSERT_EQ(2u, LayerCount());
   EXPECT_FALSE(LayerAt(1)->IsSolidColorLayerForTesting());
+}
+
+TEST_P(PaintArtifactCompositorTest,
+       VideoForeignLayerPrevent2DScaleTransformWithCompositedDescendants) {
+  // Setup effect with `needs_effect_for_2d_scale_transform`.
+  EffectPaintPropertyNode::State state;
+  state.local_transform_space = e0().LocalTransformSpace();
+  state.needs_effect_for_2d_scale_transform = true;
+  state.compositor_element_id = CompositorElementIdFromUniqueObjectId(
+      NewUniqueObjectId(), CompositorElementIdNamespace::kPrimary);
+  auto* effect = EffectPaintPropertyNode::Create(e0(), std::move(state));
+
+  auto* transform1 = CreateTransform(t0(), gfx::Transform(), gfx::Point3F(),
+                                     CompositingReason::kWillChangeTransform);
+  auto* transform2 = CreateTransform(t0(), gfx::Transform(), gfx::Point3F(),
+                                     CompositingReason::kWillChangeTransform);
+
+  auto create_paint_artifact = [&](bool with_video) {
+    TestPaintArtifact artifact;
+    artifact.Chunk(*transform1, c0(), *effect)
+        .RectDrawing(gfx::Rect(0, 0, 1, 1), Color::kWhite);
+    artifact.Chunk(*transform2, c0(), *effect)
+        .RectDrawing(gfx::Rect(0, 0, 1, 1), Color::kWhite);
+
+    if (with_video) {
+      auto layer = cc::Layer::Create();
+      layer->SetIsDrawable(true);
+      artifact
+          .ForeignLayerChunk(std::move(layer), gfx::Point(),
+                             DisplayItem::kForeignLayerVideo)
+          .Properties(*transform2, c0(), *effect);
+    }
+    return artifact;
+  };
+
+  Update(create_paint_artifact(/*with_video=*/false).Build());
+
+  // Expect to have two layers that were embedded in the render surface for
+  // `needs_effect_for_2d_scale_transform`.
+  ASSERT_EQ(2u, LayerCount());
+  for (auto& layer : RootLayer()->children()) {
+    EXPECT_EQ(
+        GetPropertyTrees()
+            .effect_tree()
+            .Node(layer->effect_tree_index())
+            ->render_surface_reason,
+        cc::RenderSurfaceReason::k2DScaleTransformWithCompositedDescendants);
+  }
+
+  Update(create_paint_artifact(/*with_video=*/true).Build());
+
+  // Expect to have two layers + video, and no RenderSurface because we want to
+  // keep video inside root.
+  ASSERT_EQ(3u, LayerCount());
+  for (auto& layer : RootLayer()->children()) {
+    EXPECT_EQ(GetPropertyTrees()
+                  .effect_tree()
+                  .Node(layer->effect_tree_index())
+                  ->render_surface_reason,
+              cc::RenderSurfaceReason::kNone);
+  }
 }
 
 }  // namespace

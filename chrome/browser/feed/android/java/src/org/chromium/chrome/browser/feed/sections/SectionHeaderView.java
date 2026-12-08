@@ -4,6 +4,9 @@
 
 package org.chromium.chrome.browser.feed.sections;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
@@ -16,7 +19,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import androidx.annotation.Nullable;
 import androidx.annotation.Px;
 import androidx.core.content.res.ResourcesCompat;
 import androidx.core.view.ViewCompat;
@@ -25,24 +27,20 @@ import androidx.core.widget.ImageViewCompat;
 
 import com.google.android.material.tabs.TabLayout;
 
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.feed.FeedFeatures;
-import org.chromium.chrome.browser.feed.FeedUma;
 import org.chromium.chrome.browser.feed.R;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.user_education.IphCommandBuilder;
 import org.chromium.chrome.browser.user_education.UserEducationHelper;
-import org.chromium.components.browser_ui.widget.BrowserUiListMenuUtils;
 import org.chromium.components.browser_ui.widget.highlight.PulseDrawable;
 import org.chromium.components.browser_ui.widget.highlight.ViewHighlighter.HighlightParams;
 import org.chromium.components.browser_ui.widget.highlight.ViewHighlighter.HighlightShape;
 import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.ui.base.DeviceFormFactor;
-import org.chromium.ui.listmenu.BasicListMenu;
-import org.chromium.ui.listmenu.ListMenu;
 import org.chromium.ui.listmenu.ListMenuButton;
-import org.chromium.ui.listmenu.ListMenuDelegate;
-import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
-import org.chromium.ui.widget.RectProvider;
 import org.chromium.ui.widget.ViewRectProvider;
 
 /**
@@ -50,6 +48,7 @@ import org.chromium.ui.widget.ViewRectProvider;
  *
  * <p>This view can be inflated from one of two layouts, hence many @Nullables.
  */
+@NullMarked
 public class SectionHeaderView extends LinearLayout {
     /** OnTabSelectedListener that delegates calls to the SectionHeadSelectedListener. */
     private static class SectionHeaderTabListener implements TabLayout.OnTabSelectedListener {
@@ -78,8 +77,8 @@ public class SectionHeaderView extends LinearLayout {
     }
 
     private class UnreadIndicator implements ViewTreeObserver.OnGlobalLayoutListener {
-        private View mAnchor;
-        private SectionHeaderBadgeDrawable mNewBadge;
+        private final View mAnchor;
+        private final SectionHeaderBadgeDrawable mNewBadge;
 
         UnreadIndicator(View anchor) {
             mAnchor = anchor;
@@ -107,9 +106,9 @@ public class SectionHeaderView extends LinearLayout {
         // Whether the tab has unread content.
         public boolean hasUnreadContent;
         // Null when unread indicator isn't shown.
-        @Nullable public UnreadIndicator unreadIndicator;
+        public @Nullable UnreadIndicator unreadIndicator;
         // The text to show on the unreadIndicator, if any.
-        public String unreadIndicatorText;
+        public @Nullable String unreadIndicatorText;
         // The tab's displayed text.
         public String text = "";
         public boolean shouldAnimateIndicator;
@@ -119,7 +118,7 @@ public class SectionHeaderView extends LinearLayout {
     private @Nullable ImageView mLeadingStatusIndicator;
     private @Nullable TabLayout mTabLayout;
     private TextView mTitleView;
-    private ListMenuButton mMenuView;
+    private @MonotonicNonNull ListMenuButton mMenuView;
 
     private @Nullable SectionHeaderTabListener mTabListener;
     private ViewGroup mContent;
@@ -127,8 +126,8 @@ public class SectionHeaderView extends LinearLayout {
 
     private boolean mTextsEnabled;
     private @Px int mToolbarHeight;
-    private @Px int mTouchSize;
-    private boolean mIsTablet;
+    private final @Px int mTouchSize;
+    private final boolean mIsTablet;
 
     public SectionHeaderView(Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
@@ -145,7 +144,8 @@ public class SectionHeaderView extends LinearLayout {
 
         TabLayout.Tab tab = mTabLayout.getTabAt(index);
 
-        ImageView optionsIndicatorView = tab.view.findViewById(R.id.options_indicator);
+        ImageView optionsIndicatorView =
+                assumeNonNull(tab).view.findViewById(R.id.options_indicator);
         // Skip setting visibility if indicator isn't visible.
         if (optionsIndicatorView == null || optionsIndicatorView.getVisibility() != View.VISIBLE) {
             return;
@@ -171,7 +171,7 @@ public class SectionHeaderView extends LinearLayout {
 
         tab.view.setOnLongClickListener(
                 v -> {
-                    mTabListener.onTabReselected(tab);
+                    assumeNonNull(mTabListener).onTabReselected(tab);
                     return true;
                 });
 
@@ -180,7 +180,7 @@ public class SectionHeaderView extends LinearLayout {
                 AccessibilityActionCompat.ACTION_LONG_CLICK,
                 getResources().getString(actionTitleId),
                 (view, arguments) -> {
-                    mTabListener.onTabReselected(tab);
+                    assumeNonNull(mTabListener).onTabReselected(tab);
                     return true;
                 });
     }
@@ -190,7 +190,12 @@ public class SectionHeaderView extends LinearLayout {
         super.onFinishInflate();
 
         mTitleView = findViewById(R.id.header_title);
-        mMenuView = findViewById(R.id.header_menu);
+
+        ListMenuButton menuView = findViewById(R.id.header_menu);
+        // When NTP Customization is turned on, the section header menu is no longer visible.
+        // It's relocated to the NTP Customization Discover Feed bottom sheet.
+        menuView.setVisibility(View.INVISIBLE);
+
         mLeadingStatusIndicator = findViewById(R.id.section_status_indicator);
         mTabLayout = findViewById(R.id.tab_list_view);
         mContent = findViewById(R.id.main_content);
@@ -224,21 +229,6 @@ public class SectionHeaderView extends LinearLayout {
             indicatorViewMarginLayoutParams.setMarginEnd(
                     indicatorViewMarginLayoutParams.getMarginEnd() + tabLayoutLateralMargin);
         }
-
-        // #getHitRect() will not be valid until the first layout pass completes. Additionally, if
-        // the header's enabled state changes, |mMenuView| will move slightly sideways, and the
-        // touch target needs to be adjusted. This is a bit chatty during animations, but it should
-        // also be fairly cheap.
-        mMenuView.addOnLayoutChangeListener(
-                (View v,
-                        int left,
-                        int top,
-                        int right,
-                        int bottom,
-                        int oldLeft,
-                        int oldTop,
-                        int oldRight,
-                        int oldBottom) -> adjustTouchDelegate(mMenuView));
 
         // Ensures that the whole header doesn't get focused for a11y.
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -358,8 +348,7 @@ public class SectionHeaderView extends LinearLayout {
         }
     }
 
-    @Nullable
-    private TabLayout.Tab getTabAt(int index) {
+    private TabLayout.@Nullable Tab getTabAt(int index) {
         return mTabLayout != null ? mTabLayout.getTabAt(index) : null;
     }
 
@@ -369,7 +358,7 @@ public class SectionHeaderView extends LinearLayout {
      */
     void setActiveTab(int index) {
         TabLayout.Tab tab = getTabAt(index);
-        if (tab != null && mTabLayout.getSelectedTabPosition() != index) {
+        if (tab != null && assumeNonNull(mTabLayout).getSelectedTabPosition() != index) {
             mTabLayout.selectTab(tab);
         }
     }
@@ -381,18 +370,10 @@ public class SectionHeaderView extends LinearLayout {
         }
     }
 
-    /** Sets the delegate for the gear/settings icon. */
-    void setMenuDelegate(ModelList listItems, ListMenu.Delegate listMenuDelegate) {
-        mMenuView.setOnClickListener(
-                (v) -> {
-                    displayMenu(listItems, listMenuDelegate);
-                });
-    }
-
     /**
      * Sets whether to show tabs or normal title view.
      *
-     * Only works if there is both a tab and title view.
+     * <p>Only works if there is both a tab and title view.
      */
     void setTabMode(boolean isTabMode) {
         if (mTabLayout != null) {
@@ -441,7 +422,7 @@ public class SectionHeaderView extends LinearLayout {
         mTextsEnabled = enabled;
         if (mTabLayout != null) {
             for (int i = 0; i < mTabLayout.getTabCount(); i++) {
-                applyTabState(mTabLayout.getTabAt(i));
+                applyTabState(assertNonNull(mTabLayout.getTabAt(i)));
             }
             mTabLayout.setEnabled(enabled);
         }
@@ -471,6 +452,7 @@ public class SectionHeaderView extends LinearLayout {
 
     /** Shows an IPH on the feed header menu button. */
     public void showMenuIph(UserEducationHelper helper) {
+        assert mMenuView != null;
         final ViewRectProvider rectProvider =
                 new ViewRectProvider(mMenuView) {
                     // ViewTreeObserver.OnPreDrawListener implementation.
@@ -543,7 +525,7 @@ public class SectionHeaderView extends LinearLayout {
                                 FeatureConstants.WEB_FEED_AWARENESS_FEATURE,
                                 R.string.web_feed_awareness,
                                 R.string.web_feed_awareness)
-                        .setAnchorView(getTabAt(tabIndex).view)
+                        .setAnchorView(assumeNonNull(getTabAt(tabIndex)).view)
                         .setOnShowCallback(scroller)
                         .build());
     }
@@ -563,46 +545,10 @@ public class SectionHeaderView extends LinearLayout {
         setTouchDelegate(new TouchDelegate(rect, view));
     }
 
-    private void displayMenu(ModelList listItems, ListMenu.Delegate listMenuDelegate) {
-        FeedUma.recordFeedControlsAction(FeedUma.CONTROLS_ACTION_CLICKED_FEED_HEADER_MENU);
-
-        if (listItems == null) {
-            assert false : "No list items model to display the menu";
-            return;
-        }
-
-        if (listMenuDelegate == null) {
-            assert false : "No list menu delegate for the menu";
-            return;
-        }
-
-        BasicListMenu listMenu =
-                BrowserUiListMenuUtils.getBasicListMenu(
-                        mMenuView.getContext(), listItems, listMenuDelegate);
-
-        ListMenuDelegate delegate =
-                new ListMenuDelegate() {
-                    @Override
-                    public ListMenu getListMenu() {
-                        return listMenu;
-                    }
-
-                    @Override
-                    public RectProvider getRectProvider(View listMenuButton) {
-                        ViewRectProvider rectProvider = new ViewRectProvider(listMenuButton);
-                        rectProvider.setIncludePadding(true);
-                        rectProvider.setInsetPx(0, 0, 0, 0);
-                        return rectProvider;
-                    }
-                };
-
-        mMenuView.setDelegate(delegate);
-        mMenuView.tryToFitLargestItem(true);
-        mMenuView.showMenu();
-    }
-
     private TabState getTabState(TabLayout.Tab tab) {
-        return (TabState) tab.getTag();
+        TabState tabState = (TabState) tab.getTag();
+        assert tabState != null;
+        return tabState;
     }
 
     /** Updates the view for changes made to TabState or mTextsEnabled. */
@@ -637,7 +583,7 @@ public class SectionHeaderView extends LinearLayout {
                 state.unreadIndicator =
                         new UnreadIndicator(tab.view.findViewById(android.R.id.text1));
             }
-            state.unreadIndicator.mNewBadge.setText(state.unreadIndicatorText);
+            assumeNonNull(state.unreadIndicator).mNewBadge.setText(state.unreadIndicatorText);
             if (state.shouldAnimateIndicator) {
                 state.unreadIndicator.mNewBadge.startAnimation();
             }

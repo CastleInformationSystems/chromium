@@ -10,6 +10,7 @@
 #include "third_party/blink/renderer/core/layout/inline/fragment_items.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
 #include "third_party/blink/renderer/core/layout/layout_block_flow.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
@@ -674,7 +675,7 @@ TEST_F(FragmentItemTest, MarkLineBoxesDirtyOnEndSpaceCollapsed) {
   Element* target = GetElementById("target");
   target->remove();
   // TODO(kojii): This can be optimized more.
-  TestFirstDirtyLineIndex("container", 1);
+  TestFirstDirtyLineIndex("container", 0);
 
   ForceLayout();  // Ensure running layout does not crash.
 }

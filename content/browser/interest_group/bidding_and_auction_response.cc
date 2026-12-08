@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/containers/adapters.h"
@@ -18,6 +19,9 @@
 #include "content/services/auction_worklet/public/cpp/private_aggregation_reporting.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/features_generated.h"
+#include "third_party/blink/public/mojom/aggregation_service/aggregatable_report.mojom.h"
+#include "third_party/blink/public/mojom/private_aggregation/private_aggregation_host.mojom.h"
 #include "url/origin.h"
 
 namespace content {
@@ -101,7 +105,7 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
     const base::flat_map<blink::InterestGroupKey, url::Origin>&
         group_pagg_coordinators) {
   BiddingAndAuctionResponse output;
-  base::Value::Dict* input_dict = input.GetIfDict();
+  base::DictValue* input_dict = input.GetIfDict();
   if (!input_dict) {
     return std::nullopt;
   }
@@ -117,7 +121,7 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
     }
   }
 
-  base::Value::Dict* error_struct = input_dict->FindDict("error");
+  base::DictValue* error_struct = input_dict->FindDict("error");
   if (error_struct) {
     std::string* message = error_struct->FindString("message");
     if (message) {
@@ -129,13 +133,20 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
     return std::move(output);
   }
 
-  std::optional<bool> maybe_is_chaff = input_dict->FindBool("isChaff");
-  if (maybe_is_chaff && maybe_is_chaff.value()) {
-    output.is_chaff = true;
-    return std::move(output);
+  base::Value* is_chaff_value = input_dict->Find("isChaff");
+  if (is_chaff_value) {
+    if (!is_chaff_value->is_bool()) {
+      return std::nullopt;
+    }
+    bool is_chaff = is_chaff_value->GetBool();
+    if (is_chaff) {
+      output.is_chaff = true;
+      return std::move(output);
+    }
   }
   output.is_chaff = false;
 
+  // By design, missing "adRenderURL" field means there is no winner.
   base::Value* maybe_render_url_value = input_dict->Find("adRenderURL");
   if (maybe_render_url_value) {
     std::string* maybe_render_url = maybe_render_url_value->GetIfString();
@@ -150,7 +161,7 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
   }
   base::Value* components_value = input_dict->Find("components");
   if (components_value) {
-    base::Value::List* components = components_value->GetIfList();
+    base::ListValue* components = components_value->GetIfList();
     if (!components) {
       return std::nullopt;
     }
@@ -187,43 +198,51 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
       return std::nullopt;
     }
   }
-
-  base::Value::Dict* bidding_groups = input_dict->FindDict("biddingGroups");
-  if (!bidding_groups) {
-    return std::nullopt;
-  }
-  for (const auto owner_groups : *bidding_groups) {
-    url::Origin owner = url::Origin::Create(GURL(owner_groups.first));
-    if (!network::IsOriginPotentiallyTrustworthy(owner)) {
+  base::Value* bidding_groups_value = input_dict->Find("biddingGroups");
+  if (bidding_groups_value) {
+    if (!bidding_groups_value->is_dict()) {
       return std::nullopt;
     }
-
-    auto it = group_names.find(owner);
-    if (it == group_names.end()) {
-      return std::nullopt;
-    }
-    const std::vector<std::string>& names = it->second;
-
-    const base::Value::List* groups = owner_groups.second.GetIfList();
-    if (!groups) {
-      return std::nullopt;
-    }
-
-    for (const auto& group : *groups) {
-      std::optional<int> maybe_group_idx = group.GetIfInt();
-      if (!maybe_group_idx) {
+    base::DictValue& bidding_groups = bidding_groups_value->GetDict();
+    for (const auto owner_groups : bidding_groups) {
+      url::Origin owner = url::Origin::Create(GURL(owner_groups.first));
+      if (!network::IsOriginPotentiallyTrustworthy(owner)) {
         return std::nullopt;
       }
-      if (*maybe_group_idx < 0 ||
-          static_cast<size_t>(*maybe_group_idx) >= names.size()) {
+
+      auto it = group_names.find(owner);
+      if (it == group_names.end()) {
         return std::nullopt;
       }
-      output.bidding_groups.emplace_back(owner, names[*maybe_group_idx]);
+      const std::vector<std::string>& names = it->second;
+
+      const base::ListValue* groups = owner_groups.second.GetIfList();
+      if (!groups) {
+        return std::nullopt;
+      }
+
+      for (const auto& group : *groups) {
+        std::optional<int> maybe_group_idx = group.GetIfInt();
+        if (!maybe_group_idx) {
+          return std::nullopt;
+        }
+        if (*maybe_group_idx < 0 ||
+            static_cast<size_t>(*maybe_group_idx) >= names.size()) {
+          return std::nullopt;
+        }
+        output.bidding_groups.emplace_back(owner, names[*maybe_group_idx]);
+      }
     }
   }
 
   output.score = input_dict->FindDouble("score");
-  output.bid = input_dict->FindDouble("bid");
+  base::Value* bid_value = input_dict->Find("bid");
+  if (bid_value) {
+    if (!bid_value->is_double() && !bid_value->is_int()) {
+      return std::nullopt;
+    }
+    output.bid = bid_value->GetDouble();
+  }
 
   std::string* maybe_currency = input_dict->FindString("bidCurrency");
   if (maybe_currency) {
@@ -233,32 +252,35 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
     output.bid_currency = blink::AdCurrency::From(*maybe_currency);
   }
 
-  base::Value::Dict* win_reporting_urls =
+  base::DictValue* win_reporting_urls =
       input_dict->FindDict("winReportingURLs");
   if (win_reporting_urls) {
-    base::Value::Dict* buyer_reporting =
+    base::DictValue* buyer_reporting =
         win_reporting_urls->FindDict("buyerReportingURLs");
     if (buyer_reporting) {
       output.buyer_reporting = ReportingURLs::TryParse(buyer_reporting);
     }
-    base::Value::Dict* top_level_seller_reporting =
+    base::DictValue* top_level_seller_reporting =
         win_reporting_urls->FindDict("topLevelSellerReportingURLs");
     if (top_level_seller_reporting) {
       output.top_level_seller_reporting =
           ReportingURLs::TryParse(top_level_seller_reporting);
     }
-    base::Value::Dict* component_seller_reporting =
+    base::DictValue* component_seller_reporting =
         win_reporting_urls->FindDict("componentSellerReportingURLs");
     if (component_seller_reporting) {
       output.component_seller_reporting =
           ReportingURLs::TryParse(component_seller_reporting);
     }
   }
-  std::string* maybe_top_level_seller =
-      input_dict->FindString("topLevelSeller");
-  if (maybe_top_level_seller) {
+  base::Value* maybe_top_level_seller_value =
+      input_dict->Find("topLevelSeller");
+  if (maybe_top_level_seller_value) {
+    if (!maybe_top_level_seller_value->is_string()) {
+      return std::nullopt;
+    }
     url::Origin top_level_seller =
-        url::Origin::Create(GURL(*maybe_top_level_seller));
+        url::Origin::Create(GURL(maybe_top_level_seller_value->GetString()));
     if (!network::IsOriginPotentiallyTrustworthy(top_level_seller)) {
       return std::nullopt;
     }
@@ -290,14 +312,14 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
   }
 
   if (base::FeatureList::IsEnabled(features::kEnableBandAKAnonEnforcement)) {
-    base::Value::Dict* k_anon_winner_join_candidate =
+    base::DictValue* k_anon_winner_join_candidate =
         input_dict->FindDict("kAnonWinnerJoinCandidates");
     if (k_anon_winner_join_candidate) {
       output.k_anon_join_candidate =
           TryParseKAnonWinnerJoinCandidate(*k_anon_winner_join_candidate);
     }
 
-    base::Value::List* k_anon_ghost_winners =
+    base::ListValue* k_anon_ghost_winners =
         input_dict->FindList("kAnonGhostWinners");
     if (k_anon_ghost_winners) {
       output.k_anon_ghost_winner =
@@ -308,8 +330,7 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
   if (base::FeatureList::IsEnabled(blink::features::kPrivateAggregationApi) &&
       blink::features::kPrivateAggregationApiEnabledInProtectedAudience.Get() &&
       base::FeatureList::IsEnabled(features::kEnableBandAPrivateAggregation)) {
-    const base::Value::List* pagg_response =
-        input_dict->FindList("paggResponse");
+    const base::ListValue* pagg_response = input_dict->FindList("paggResponse");
     if (pagg_response) {
       TryParsePAggResponse(*pagg_response, group_names, group_pagg_coordinators,
                            output);
@@ -317,14 +338,14 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
   }
 
   if (base::FeatureList::IsEnabled(features::kEnableBandASampleDebugReports)) {
-    base::Value::List* for_debugging_only_reports =
+    base::ListValue* for_debugging_only_reports =
         input_dict->FindList("debugReports");
     if (for_debugging_only_reports) {
       TryParseForDebuggingOnlyReports(*for_debugging_only_reports, output);
     }
   }
 
-  base::Value::Dict* triggered_updates = input_dict->FindDict("updateGroups");
+  base::DictValue* triggered_updates = input_dict->FindDict("updateGroups");
   if (base::FeatureList::IsEnabled(features::kEnableBandATriggeredUpdates) &&
       triggered_updates) {
     for (const auto owner_groups : *triggered_updates) {
@@ -335,12 +356,12 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
       }
       const std::vector<std::string>& names = it->second;
 
-      const base::Value::List* groups = owner_groups.second.GetIfList();
+      const base::ListValue* groups = owner_groups.second.GetIfList();
       if (!groups) {
         continue;
       }
       for (const auto& group : *groups) {
-        const base::Value::Dict* group_dict = group.GetIfDict();
+        const base::DictValue* group_dict = group.GetIfDict();
         if (!group_dict) {
           continue;
         }
@@ -371,7 +392,7 @@ std::optional<BiddingAndAuctionResponse> BiddingAndAuctionResponse::TryParse(
 
 std::optional<BiddingAndAuctionResponse::KAnonJoinCandidate>
 BiddingAndAuctionResponse::TryParseKAnonWinnerJoinCandidate(
-    base::Value::Dict& k_anon_join_candidate) {
+    base::DictValue& k_anon_join_candidate) {
   KAnonJoinCandidate candidate;
   std::vector<uint8_t>* ad_render_url_hash =
       k_anon_join_candidate.FindBlob("adRenderURLHash");
@@ -383,7 +404,7 @@ BiddingAndAuctionResponse::TryParseKAnonWinnerJoinCandidate(
   base::Value* ad_component_render_urls_hash_value =
       k_anon_join_candidate.Find("adComponentRenderURLsHash");
   if (ad_component_render_urls_hash_value) {
-    base::Value::List* ad_component_render_urls_hash =
+    base::ListValue* ad_component_render_urls_hash =
         ad_component_render_urls_hash_value->GetIfList();
     if (!ad_component_render_urls_hash) {
       return std::nullopt;
@@ -409,19 +430,19 @@ BiddingAndAuctionResponse::TryParseKAnonWinnerJoinCandidate(
 
 std::optional<BiddingAndAuctionResponse::KAnonGhostWinner>
 BiddingAndAuctionResponse::TryParseKAnonGhostWinner(
-    base::Value::List& k_anon_ghost_winners,
+    base::ListValue& k_anon_ghost_winners,
     const base::flat_map<url::Origin, std::vector<std::string>>& group_names) {
   KAnonGhostWinner result;
   if (k_anon_ghost_winners.empty()) {
     return std::nullopt;
   }
-  base::Value::Dict* k_anon_ghost_winner =
+  base::DictValue* k_anon_ghost_winner =
       k_anon_ghost_winners.front().GetIfDict();
   if (!k_anon_ghost_winner) {
     return std::nullopt;
   }
 
-  base::Value::Dict* k_anon_join_candidate =
+  base::DictValue* k_anon_join_candidate =
       k_anon_ghost_winner->FindDict("kAnonJoinCandidates");
   if (!k_anon_join_candidate) {
     return std::nullopt;
@@ -461,14 +482,14 @@ BiddingAndAuctionResponse::TryParseKAnonGhostWinner(
   base::Value* ghost_winner_private_aggregation_signals_value =
       k_anon_ghost_winner->Find("ghostWinnerPrivateAggregationSignals");
   if (ghost_winner_private_aggregation_signals_value) {
-    base::Value::List* ghost_winner_private_aggregation_signals_list =
+    base::ListValue* ghost_winner_private_aggregation_signals_list =
         ghost_winner_private_aggregation_signals_value->GetIfList();
     if (!ghost_winner_private_aggregation_signals_list) {
       return std::nullopt;
     }
     for (const auto& ghost_winner_private_aggregation_signals :
          *ghost_winner_private_aggregation_signals_list) {
-      const base::Value::Dict* ghost_winner_private_aggregation_signals_dict =
+      const base::DictValue* ghost_winner_private_aggregation_signals_dict =
           ghost_winner_private_aggregation_signals.GetIfDict();
       if (!ghost_winner_private_aggregation_signals_dict) {
         return std::nullopt;
@@ -493,7 +514,6 @@ BiddingAndAuctionResponse::TryParseKAnonGhostWinner(
                               /*bucket=*/U128FromBigEndian(*bucket),
                               /*value=*/*value,
                               /*filtering_id=*/std::nullopt)),
-              blink::mojom::AggregationServiceMode::kDefault,
               blink::mojom::DebugModeDetails::New()));
     }
   }
@@ -501,7 +521,7 @@ BiddingAndAuctionResponse::TryParseKAnonGhostWinner(
   base::Value* ghost_winner_for_top_level_auction_value =
       k_anon_ghost_winner->Find("ghostWinnerForTopLevelAuction");
   if (ghost_winner_for_top_level_auction_value) {
-    base::Value::Dict* ghost_winner_for_top_level_auction =
+    base::DictValue* ghost_winner_for_top_level_auction =
         ghost_winner_for_top_level_auction_value->GetIfDict();
     if (!ghost_winner_for_top_level_auction) {
       return std::nullopt;
@@ -520,7 +540,7 @@ BiddingAndAuctionResponse::TryParseKAnonGhostWinner(
 
 std::optional<BiddingAndAuctionResponse::GhostWinnerForTopLevelAuction>
 BiddingAndAuctionResponse::TryParseGhostWinnerForTopLevelAuction(
-    base::Value::Dict& ghost_winner_for_top_level_auction) {
+    base::DictValue& ghost_winner_for_top_level_auction) {
   GhostWinnerForTopLevelAuction result;
 
   std::string* maybe_ad_render_url =
@@ -537,7 +557,7 @@ BiddingAndAuctionResponse::TryParseGhostWinnerForTopLevelAuction(
   base::Value* ad_components_value =
       ghost_winner_for_top_level_auction.Find("adComponentRenderURLs");
   if (ad_components_value) {
-    base::Value::List* ad_components = ad_components_value->GetIfList();
+    base::ListValue* ad_components = ad_components_value->GetIfList();
     if (!ad_components) {
       return std::nullopt;
     }
@@ -621,13 +641,13 @@ BiddingAndAuctionResponse::TryParseGhostWinnerForTopLevelAuction(
 
 // static
 void BiddingAndAuctionResponse::TryParsePAggResponse(
-    const base::Value::List& pagg_response,
+    const base::ListValue& pagg_response,
     const base::flat_map<url::Origin, std::vector<std::string>>& group_names,
     const base::flat_map<blink::InterestGroupKey, url::Origin>&
         group_pagg_coordinators,
     BiddingAndAuctionResponse& output) {
   for (const auto& per_origin_response : pagg_response) {
-    const base::Value::Dict* per_origin_response_dict =
+    const base::DictValue* per_origin_response_dict =
         per_origin_response.GetIfDict();
     if (!per_origin_response_dict) {
       continue;
@@ -644,7 +664,7 @@ void BiddingAndAuctionResponse::TryParsePAggResponse(
       continue;
     }
 
-    const base::Value::List* ig_contributions =
+    const base::ListValue* ig_contributions =
         per_origin_response_dict->FindList("igContributions");
     if (ig_contributions) {
       TryParsePAggIgContributions(*ig_contributions, reporting_origin,
@@ -655,7 +675,7 @@ void BiddingAndAuctionResponse::TryParsePAggResponse(
 
 // static
 void BiddingAndAuctionResponse::TryParsePAggIgContributions(
-    const base::Value::List& ig_contributions,
+    const base::ListValue& ig_contributions,
     const url::Origin& reporting_origin,
     const base::flat_map<blink::InterestGroupKey, url::Origin>&
         group_pagg_coordinators,
@@ -663,7 +683,7 @@ void BiddingAndAuctionResponse::TryParsePAggIgContributions(
     BiddingAndAuctionResponse& output) {
   auto single_origin_group_names_it = group_names.find(reporting_origin);
   for (const auto& ig_contribution : ig_contributions) {
-    const base::Value::Dict* ig_contribution_dict = ig_contribution.GetIfDict();
+    const base::DictValue* ig_contribution_dict = ig_contribution.GetIfDict();
     if (!ig_contribution_dict) {
       continue;
     }
@@ -697,7 +717,7 @@ void BiddingAndAuctionResponse::TryParsePAggIgContributions(
     }
     std::optional<bool> maybe_component_win =
         ig_contribution_dict->FindBool("componentWin");
-    const base::Value::List* event_contributions =
+    const base::ListValue* event_contributions =
         ig_contribution_dict->FindList("eventContributions");
     if (event_contributions) {
       TryParsePAggEventContributions(
@@ -710,7 +730,7 @@ void BiddingAndAuctionResponse::TryParsePAggIgContributions(
 
 // static
 void BiddingAndAuctionResponse::TryParsePAggEventContributions(
-    const base::Value::List& event_contributions,
+    const base::ListValue& event_contributions,
     const url::Origin& reporting_origin,
     const std::optional<url::Origin>& aggregation_coordinator_origin,
     bool component_win,
@@ -723,7 +743,7 @@ void BiddingAndAuctionResponse::TryParsePAggEventContributions(
       reporting_origin, PrivateAggregationPhase::kNonTopLevelSeller,
       aggregation_coordinator_origin};
   for (const auto& event_contribution : event_contributions) {
-    const base::Value::Dict* event_contribution_dict =
+    const base::DictValue* event_contribution_dict =
         event_contribution.GetIfDict();
     if (!event_contribution_dict) {
       continue;
@@ -734,7 +754,7 @@ void BiddingAndAuctionResponse::TryParsePAggEventContributions(
       continue;
     }
 
-    const base::Value::List* contributions =
+    const base::ListValue* contributions =
         event_contribution_dict->FindList("contributions");
     if (contributions) {
       TryParsePAggContributions(*contributions, component_win, *event_type_str,
@@ -745,7 +765,7 @@ void BiddingAndAuctionResponse::TryParsePAggEventContributions(
 
 // static
 void BiddingAndAuctionResponse::TryParsePAggContributions(
-    const base::Value::List& contributions,
+    const base::ListValue& contributions,
     bool component_win,
     const std::string& event_type_str,
     const PrivateAggregationPhaseKey& agg_phase_key,
@@ -756,7 +776,9 @@ void BiddingAndAuctionResponse::TryParsePAggContributions(
           event_type_str,
           base::FeatureList::IsEnabled(
               blink::features::
-                  kPrivateAggregationApiProtectedAudienceAdditionalExtensions));
+                  kPrivateAggregationApiProtectedAudienceAdditionalExtensions),
+          base::FeatureList::IsEnabled(
+              blink::features::kPrivateAggregationApiErrorReporting));
   if (!event_type) {
     // Don't throw an error if an invalid reserved event type is provided, to
     // provide forward compatibility with new reserved event types added
@@ -764,7 +786,7 @@ void BiddingAndAuctionResponse::TryParsePAggContributions(
     return;
   }
   for (const auto& contribution : contributions) {
-    const base::Value::Dict* contribution_dict = contribution.GetIfDict();
+    const base::DictValue* contribution_dict = contribution.GetIfDict();
     if (!contribution_dict) {
       continue;
     }
@@ -778,9 +800,9 @@ void BiddingAndAuctionResponse::TryParsePAggContributions(
     }
     if (component_win) {
       // Response contains all event types for a component winner, since it may
-      // win or lose the top level auction. `request` needs to contain event
-      // type because it's needed to decide whether it needs to be filtered out
-      // based on the top level auction result.
+      // win or lose the top-level auction. `request` needs to contain any
+      // non-error event type because it's needed to decide whether it needs to
+      // be filtered out based on the top-level auction result.
       auction_worklet::mojom::PrivateAggregationRequestPtr request =
           auction_worklet::mojom::PrivateAggregationRequest::New(
               auction_worklet::mojom::AggregatableReportContribution::
@@ -792,32 +814,32 @@ void BiddingAndAuctionResponse::TryParsePAggContributions(
                               auction_worklet::mojom::ForEventSignalValue::
                                   NewIntValue(*value),
                               filtering_id, event_type->Clone())),
-              // TODO(qingxinwu): consider allowing this to be set
-              blink::mojom::AggregationServiceMode::kDefault,
               blink::mojom::DebugModeDetails::New());
       output.component_win_pagg_requests[agg_phase_key].emplace_back(
           std::move(request));
     } else {
+      std::optional<blink::mojom::PrivateAggregationErrorEvent> error_event;
+      if (event_type->is_reserved_error()) {
+        error_event =
+            ConvertErrorEventToPAggType(event_type->get_reserved_error());
+      }
+
       // Server already filtered out not needed contributions based on final
       // auction result.
-      auction_worklet::mojom::PrivateAggregationRequestPtr request =
-          auction_worklet::mojom::PrivateAggregationRequest::New(
-              auction_worklet::mojom::AggregatableReportContribution::
-                  NewHistogramContribution(
-                      blink::mojom::AggregatableReportHistogramContribution::
-                          New(
-                              /*bucket=*/U128FromBigEndian(*bucket),
-                              /*value=*/*value,
-                              /*filtering_id=*/filtering_id)),
-              // TODO(qingxinwu): consider allowing this to be set
-              blink::mojom::AggregationServiceMode::kDefault,
-              blink::mojom::DebugModeDetails::New());
-      if (event_type->is_reserved()) {
-        output.server_filtered_pagg_requests_reserved[agg_key].emplace_back(
-            std::move(request));
-      } else {
+      auction_worklet::mojom::FinalizedPrivateAggregationRequestPtr request =
+          auction_worklet::mojom::FinalizedPrivateAggregationRequest::New(
+              blink::mojom::AggregatableReportHistogramContribution::New(
+                  /*bucket=*/U128FromBigEndian(*bucket),
+                  /*value=*/*value,
+                  /*filtering_id=*/filtering_id),
+              blink::mojom::DebugModeDetails::New(), error_event);
+
+      if (event_type->is_non_reserved()) {
         output.server_filtered_pagg_requests_non_reserved[event_type_str]
             .emplace_back(std::move(request));
+      } else {
+        output.server_filtered_pagg_requests_reserved[agg_key].emplace_back(
+            std::move(request));
       }
     }
   }
@@ -825,10 +847,10 @@ void BiddingAndAuctionResponse::TryParsePAggContributions(
 
 // static
 void BiddingAndAuctionResponse::TryParseForDebuggingOnlyReports(
-    const base::Value::List& for_debugging_only_reports,
+    const base::ListValue& for_debugging_only_reports,
     BiddingAndAuctionResponse& output) {
   for (const auto& per_origin_debug_reports : for_debugging_only_reports) {
-    const base::Value::Dict* per_origin_debug_reports_dict =
+    const base::DictValue* per_origin_debug_reports_dict =
         per_origin_debug_reports.GetIfDict();
     if (!per_origin_debug_reports_dict) {
       continue;
@@ -843,11 +865,11 @@ void BiddingAndAuctionResponse::TryParseForDebuggingOnlyReports(
     if (!network::IsOriginPotentiallyTrustworthy(ad_tech_origin)) {
       continue;
     }
-    const base::Value::List* reports =
+    const base::ListValue* reports =
         per_origin_debug_reports_dict->FindList("reports");
     if (reports) {
       for (const auto& report : *reports) {
-        const base::Value::Dict* report_dict = report.GetIfDict();
+        const base::DictValue* report_dict = report.GetIfDict();
         if (!report_dict) {
           continue;
         }
@@ -861,7 +883,7 @@ void BiddingAndAuctionResponse::TryParseForDebuggingOnlyReports(
 // static
 void BiddingAndAuctionResponse::TryParseSingleDebugReport(
     const url::Origin& ad_tech_origin,
-    const base::Value::Dict& report_dict,
+    const base::DictValue& report_dict,
     BiddingAndAuctionResponse& output) {
   std::optional<bool> maybe_component_win =
       report_dict.FindBool("componentWin");
@@ -915,7 +937,7 @@ BiddingAndAuctionResponse::ReportingURLs::operator=(ReportingURLs&&) = default;
 // static
 std::optional<BiddingAndAuctionResponse::ReportingURLs>
 BiddingAndAuctionResponse::ReportingURLs::TryParse(
-    base::Value::Dict* input_dict) {
+    base::DictValue* input_dict) {
   ReportingURLs output;
   std::string* maybe_reporting_url = input_dict->FindString("reportingURL");
   if (maybe_reporting_url) {
@@ -925,7 +947,7 @@ BiddingAndAuctionResponse::ReportingURLs::TryParse(
       output.reporting_url = std::move(reporting_url);
     }
   }
-  base::Value::Dict* interaction_reporting =
+  base::DictValue* interaction_reporting =
       input_dict->FindDict("interactionReportingURLs");
   if (interaction_reporting) {
     std::vector<std::pair<std::string, GURL>> beacon_urls;

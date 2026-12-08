@@ -53,7 +53,6 @@ using testing::_;
 using testing::AnyNumber;
 using testing::ByRef;
 using testing::ElementsAre;
-using testing::Invoke;
 using testing::IsEmpty;
 using testing::NiceMock;
 using testing::Not;
@@ -96,8 +95,8 @@ std::string MakeSourceId(const std::string& app_id = kAppId1,
       {"cast:", app_id, "?clientId=", client_id, "&appParams=", app_params});
 }
 
-base::Value::Dict MakeReceiverStatus(const std::string& app_id,
-                                     bool update_display_name = false) {
+base::DictValue MakeReceiverStatus(const std::string& app_id,
+                                   bool update_display_name = false) {
   return ParseJsonDict(R"({
         "applications": [{
           "appId": ")" +
@@ -242,7 +241,8 @@ class CastActivityManagerTest : public testing::Test,
       mojom::MediaRouteProvider::CreateRouteCallback callback) {
     ExpectSingleRouteUpdate();
     // A launch session request is sent to the sink.
-    const std::optional<base::Value> json = base::JSONReader::Read(app_params);
+    const std::optional<base::Value> json = base::JSONReader::Read(
+        app_params, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
     EXPECT_CALL(message_handler_,
                 LaunchSession(kChannelId, app_id, kDefaultLaunchTimeout,
                               testing::ElementsAre("WEB"),
@@ -844,7 +844,7 @@ TEST_F(CastActivityManagerTest, AppMessageFromReceiver) {
   // Destination ID matches client ID.
   openscreen::cast::proto::CastMessage message =
       cast_channel::CreateCastMessage("urn:x-cast:com.google.foo",
-                                      base::Value(base::Value::Dict()),
+                                      base::Value(base::DictValue()),
                                       "sourceId", "theClientId");
 
   EXPECT_CALL(*app_activity_, OnAppMessage(IsCastChannelMessage(message)));

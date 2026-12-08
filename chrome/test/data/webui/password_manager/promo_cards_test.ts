@@ -6,7 +6,6 @@ import 'chrome://password-manager/password_manager.js';
 
 import type {PasswordsSectionElement} from 'chrome://password-manager/password_manager.js';
 import {Page, PasswordManagerImpl, PromoCardsProxyImpl, Router, SyncBrowserProxyImpl, UrlParam} from 'chrome://password-manager/password_manager.js';
-import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {BatchUploadPasswordsEntryPoint} from 'chrome://password-manager/password_manager.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
@@ -58,10 +57,10 @@ suite('PasswordsSectionTest', function() {
     assertTrue(!!promoCardElement);
     assertEquals(
         promoCardsProxy.promo.title,
-        promoCardElement.$.title.textContent!.trim());
+        promoCardElement.$.title.textContent.trim());
     assertEquals(
         promoCardsProxy.promo.description,
-        promoCardElement.$.description.textContent!.trim());
+        promoCardElement.$.description.textContent.trim());
     assertFalse(isVisible(promoCardElement.$.actionButton));
     const shownImage = promoCardElement.shadowRoot!.querySelector('img');
     assertTrue(!!shownImage);
@@ -143,7 +142,7 @@ suite('PasswordsSectionTest', function() {
       description: 'Move passwords description.',
       actionButtonText: 'Move passwords',
     };
-    passwordManager.data.isAccountStorageEnabled = true;
+    passwordManager.data.isAccountStorageActive = true;
     passwordManager.data.groups = [createCredentialGroup({
       name: 'test.com',
       credentials: [createPasswordEntry({
@@ -154,7 +153,6 @@ suite('PasswordsSectionTest', function() {
       })],
     })];
     syncProxy.syncInfo = {
-      isEligibleForAccountStorage: true,
       isSyncingPasswords: false,
     };
 
@@ -170,99 +168,29 @@ suite('PasswordsSectionTest', function() {
       description: 'Move passwords description.',
       actionButtonText: 'Move passwords',
     };
-    passwordManager.data.isAccountStorageEnabled = false;
+    passwordManager.data.isAccountStorageActive = false;
     passwordManager.data.groups = [createCredentialGroup({
       name: 'test.com',
       credentials: [createPasswordEntry(
           {username: 'user', id: 0, inProfileStore: true})],
     })];
     syncProxy.syncInfo = {
-      isEligibleForAccountStorage: true,
       isSyncingPasswords: false,
     };
 
     const section = await createPasswordsSection();
     const promoCardElement = section.shadowRoot!.querySelector('promo-card');
     assertFalse(!!promoCardElement);
-  });
-
-  test('move passwords promo hidden if sync issues', async function() {
-    promoCardsProxy.promo = {
-      id: 'move_passwords_promo',
-      title: 'Move passwords promo',
-      description: 'Move passwords description.',
-      actionButtonText: 'Move passwords',
-    };
-    passwordManager.data.isAccountStorageEnabled = true;
-    passwordManager.data.groups = [createCredentialGroup({
-      name: 'test.com',
-      credentials: [createPasswordEntry(
-          {username: 'user', id: 0, inProfileStore: true})],
-    })];
-    syncProxy.syncInfo = {
-      isEligibleForAccountStorage: false,
-      isSyncingPasswords: false,
-    };
-
-    const section = await createPasswordsSection();
-    const promoCardElement = section.shadowRoot!.querySelector('promo-card');
-    assertFalse(!!promoCardElement);
-  });
-
-  test('move passwords promo visible is requirements met', async function() {
-    promoCardsProxy.promo = {
-      id: 'move_passwords_promo',
-      title: 'Move passwords promo',
-      description: 'Move passwords description.',
-      actionButtonText: 'Move passwords',
-    };
-    passwordManager.data.isAccountStorageEnabled = true;
-
-    const password = createPasswordEntry({
-      id: 1234,
-      username: 'user1',
-      password: 'sTr0nGp@@s',
-      affiliatedDomains: [createAffiliatedDomain('test.com')],
-      inProfileStore: true,
-    });
-
-    passwordManager.data.groups = [createCredentialGroup({
-      name: 'test.com',
-      credentials: [password],
-    })];
-    syncProxy.syncInfo = {
-      isEligibleForAccountStorage: true,
-      isSyncingPasswords: false,
-    };
-
-    passwordManager.setRequestCredentialsDetailsResponse([password]);
-
-    const section = await createPasswordsSection();
-    const promoCardElement = section.shadowRoot!.querySelector('promo-card');
-    assertTrue(!!promoCardElement);
-    assertTrue(isVisible(promoCardElement.$.actionButton));
-
-    promoCardElement.$.actionButton.click();
-    await flushTasks();
-
-    const moveDialog =
-        section.shadowRoot!.querySelector('move-passwords-dialog');
-    assertTrue(!!moveDialog);
-    assertTrue(isVisible(moveDialog.$.move));
   });
 
   test('move passwords promo visible opens batch upload', async function() {
-    loadTimeData.overrideValues({
-      isBatchUploadDesktopEnabled: true,
-    });
-
     promoCardsProxy.promo = {
       id: 'move_passwords_promo',
       title: 'Move passwords promo',
       description: 'Move passwords description.',
       actionButtonText: 'Move passwords',
     };
-    passwordManager.data.isAccountStorageEnabled = true;
+    passwordManager.data.isAccountStorageActive = true;
 
     const password = createPasswordEntry({
       id: 1234,
@@ -277,7 +205,6 @@ suite('PasswordsSectionTest', function() {
       credentials: [password],
     })];
     syncProxy.syncInfo = {
-      isEligibleForAccountStorage: true,
       isSyncingPasswords: false,
     };
 

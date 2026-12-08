@@ -20,16 +20,6 @@ suite('cr-lazy-render', function() {
       return 'test-element';
     }
 
-    static override get properties() {
-      return {
-        name: {type: String},
-        checked: {type: Boolean},
-      };
-    }
-
-    name: string = '';
-    checked: boolean = false;
-
     override render() {
       return html`
         <cr-lazy-render-lit .template=${() => html`
@@ -40,6 +30,16 @@ suite('cr-lazy-render', function() {
           </h1>
         `}></cr-lazy-render-lit>`;
     }
+
+    static override get properties() {
+      return {
+        name: {type: String},
+        checked: {type: Boolean},
+      };
+    }
+
+    accessor name: string = '';
+    accessor checked: boolean = false;
 
     private onCheckedChanged_(e: CustomEvent<{value: boolean}>) {
       this.checked = e.detail.value;
@@ -78,11 +78,11 @@ suite('cr-lazy-render', function() {
     const checkbox = parent.shadowRoot.querySelector('cr-checkbox');
     assertTrue(!!checkbox);
     assertFalse(checkbox.checked);
-    assertNotEquals(-1, inner.textContent!.indexOf('Wings'));
+    assertNotEquals(-1, inner.textContent.indexOf('Wings'));
 
     parent.name = 'DC';
     await microtasksFinished();
-    assertNotEquals(-1, inner.textContent!.indexOf('DC'));
+    assertNotEquals(-1, inner.textContent.indexOf('DC'));
   });
 
   test('events work', async function() {

@@ -13,11 +13,12 @@
 #include <string>
 #include <vector>
 
+#include "ash/public/cpp/token_handle_store.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/singleton.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
@@ -27,7 +28,6 @@
 #include "chrome/browser/ash/child_accounts/child_policy_observer.h"
 #include "chrome/browser/ash/hats/hats_notification_controller.h"
 #include "chrome/browser/ash/login/signin/oauth2_login_manager.h"
-#include "chrome/browser/ash/login/signin/token_handle_util.h"
 #include "chrome/browser/ash/net/xdr_manager.h"
 #include "chrome/browser/ash/release_notes/release_notes_notification.h"
 #include "chrome/browser/ash/system_web_apps/apps/help_app/help_app_notification_controller.h"
@@ -58,10 +58,10 @@ namespace ash {
 class AuthStatusConsumer;
 class OnboardingUserActivityCounter;
 class AuthenticatorBuilder;
-class TokenHandleFetcher;
+class LegacyTokenHandleFetcher;
 class EolNotification;
 class InputEventsBlocker;
-class U2FNotification;
+class TokenHandleService;
 
 namespace test {
 class UserSessionManagerTestApi;
@@ -77,16 +77,16 @@ class UserSessionManagerDelegate {
   virtual base::WeakPtr<UserSessionManagerDelegate> AsWeakPtr() = 0;
 
  protected:
-  virtual ~UserSessionManagerDelegate();
+  virtual ~UserSessionManagerDelegate() = default;
 };
 
-class UserSessionStateObserver {
+class UserSessionStateObserver : public base::CheckedObserver {
  public:
   // Called when UserManager finishes restoring user sessions after crash.
-  virtual void PendingUserSessionsRestoreFinished();
+  virtual void PendingUserSessionsRestoreFinished() {}
 
  protected:
-  virtual ~UserSessionStateObserver();
+  ~UserSessionStateObserver() override = default;
 };
 
 class UserAuthenticatorObserver : public base::CheckedObserver {
@@ -136,7 +136,7 @@ class UserSessionManager
     // TODO(pmarko): Split this into multiple categories, such as kPolicy,
     // kKioskControl. Consider also adding sentinels automatically and
     // pre-filling these switches from the command-line if the chrome has been
-    // started with the --login-user flag (https://crbug.com/832857).
+    // started with the --login-user flag (https://crbug.com/276837931).
     kPolicyAndKioskControl
   };
 
@@ -192,6 +192,11 @@ class UserSessionManager
 
   // Restores authentication session after crash.
   void RestoreAuthenticationSession(Profile* profile);
+
+  // Initializes classes which are responsible for enforcing online sign-in
+  // based on various policies.
+  void EnsureTrackingOfOnlineSignInConditions(Profile* profile,
+                                              UserContext::AuthFlow auth_flow);
 
   // Usually is called when Chrome is restarted after a crash and there's an
   // active session. First user (one that is passed with --login-user) Chrome
@@ -288,7 +293,7 @@ class UserSessionManager
   // passed account id. For each type, only the last-set switches will be
   // honored.
   // TODO(pmarko): Introduce a CHECK making sure that `account_id` is the
-  // primary user (https://crbug.com/832857).
+  // primary user (https://crbug.com/276837931).
   void SetSwitchesForUser(const AccountId& account_id,
                           CommandLineSwitchesType switches_type,
                           const std::vector<std::string>& switches);
@@ -317,9 +322,6 @@ class UserSessionManager
   bool token_handle_backfill_tried_for_testing() {
     return token_handle_backfill_tried_for_testing_;
   }
-
-  // Shows U2F notification if necessary.
-  void MaybeShowU2FNotification();
 
   // Shows Help App release notes notification, if a notification for the help
   // app has not yet been shown in the current milestone.
@@ -355,7 +357,8 @@ class UserSessionManager
       OAuth2LoginManager::SessionRestoreState state) override;
 
   // network::NetworkConnectionTracker::NetworkConnectionObserver overrides:
-  void OnConnectionChanged(network::mojom::ConnectionType type) override;
+  void OnConnectionChanged(
+      net::NetworkChangeNotifier::ConnectionType type) override;
 
   // UserSessionManagerDelegate overrides:
   // Used when restoring user sessions after crash.
@@ -390,9 +393,6 @@ class UserSessionManager
 
   void StartCrosSession();
   void PrepareProfile(const base::FilePath& profile_path);
-
-  // Check if the ARCVM DLC image was installed on the device.
-  void CheckArcVmDlcImageExist();
 
   // Callback for Profile::CREATE_STATUS_CREATED profile state.
   // Initializes basic preferences for newly created profile. Any other
@@ -478,7 +478,7 @@ class UserSessionManager
   // Returns `true` if token handles should be used on this device.
   bool TokenHandlesEnabled();
 
-  void CreateTokenUtilIfMissing();
+  void CreateTokenHandleStoreIfMissing();
 
   // Update token handle if the existing token handle is missing/invalid.
   void UpdateTokenHandleIfRequired(Profile* const profile,
@@ -517,6 +517,16 @@ class UserSessionManager
   HelpAppNotificationController* GetHelpAppNotificationController(
       Profile* profile);
 
+  void MaybeFetchTokenHandleForExistingUser(
+      TokenHandleService* token_handle_service);
+
+  void MaybeFetchTokenHandleForExistingUserIfInvalidOrEmpty(
+      const user_manager::User* user,
+      TokenHandleService* token_handle_service);
+
+  void FetchTokenHandleLegacy(Profile* profile, const user_manager::User* user);
+  void FetchTokenHandle(Profile* profile, const user_manager::User* user);
+
   base::WeakPtr<UserSessionManagerDelegate> delegate_;
 
   // Used to listen to network changes.
@@ -546,7 +556,7 @@ class UserSessionManager
 
   PendingUserSessions pending_user_sessions_;
 
-  base::ObserverList<ash::UserSessionStateObserver>::Unchecked
+  base::ObserverList<ash::UserSessionStateObserver>
       session_state_observer_list_;
 
   base::ObserverList<UserAuthenticatorObserver> authenticator_observer_list_;
@@ -582,8 +592,8 @@ class UserSessionManager
   // Whether should fetch token handles, tests may override this value.
   bool should_obtain_handles_;
 
-  std::unique_ptr<TokenHandleUtil> token_handle_util_;
-  std::unique_ptr<TokenHandleFetcher> token_handle_fetcher_;
+  raw_ptr<TokenHandleStore> token_handle_store_;
+  std::unique_ptr<LegacyTokenHandleFetcher> token_handle_fetcher_;
   std::map<Profile*, std::unique_ptr<DeviceAccountGaiaTokenObserver>>
       token_observers_;
 
@@ -598,7 +608,10 @@ class UserSessionManager
 
   scoped_refptr<HatsNotificationController> hats_notification_controller_;
 
-  // Mapped to `chrome::AttemptRestart`, except in tests.
+  // Mapped to `session_manager::SessionManager::Get()->RequestRestart()`,
+  // except in tests.
+  // TODO(crbug.com/479113713): Now we should be able to inject the behavior
+  // at SessionManager.
   base::RepeatingClosure attempt_restart_closure_;
 
   base::flat_set<raw_ptr<Profile, CtnExperimental>>
@@ -609,8 +622,6 @@ class UserSessionManager
   std::unique_ptr<XdrManager> xdr_manager_;
 
   std::unique_ptr<ChildPolicyObserver> child_policy_observer_;
-
-  std::unique_ptr<U2FNotification> u2f_notification_;
 
   std::unique_ptr<HelpAppNotificationController>
       help_app_notification_controller_;

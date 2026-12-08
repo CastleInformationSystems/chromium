@@ -9,7 +9,6 @@
 #include "cc/layers/view_transition_content_layer.h"
 #include "third_party/blink/renderer/core/frame/embedded_content_view.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
-#include "third_party/blink/renderer/core/layout/geometry/physical_offset.h"
 #include "third_party/blink/renderer/core/layout/layout_embedded_content.h"
 #include "third_party/blink/renderer/core/paint/box_painter.h"
 #include "third_party/blink/renderer/core/paint/object_painter.h"
@@ -18,6 +17,7 @@
 #include "third_party/blink/renderer/core/paint/replaced_painter.h"
 #include "third_party/blink/renderer/core/paint/scrollable_area_painter.h"
 #include "third_party/blink/renderer/core/view_transition/view_transition.h"
+#include "third_party/blink/renderer/platform/geometry/physical_offset.h"
 #include "third_party/blink/renderer/platform/graphics/paint/display_item_cache_skipper.h"
 #include "third_party/blink/renderer/platform/graphics/paint/drawing_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/paint/foreign_layer_display_item.h"
@@ -43,7 +43,7 @@ scoped_refptr<cc::ViewTransitionContentLayer> GetSubframeSnapshotLayer(
     return nullptr;
   }
 
-  return transition->GetSubframeSnapshotLayer();
+  return transition->GetScopeSnapshotLayer();
 }
 
 }  // namespace
@@ -68,8 +68,8 @@ void EmbeddedContentPainter::PaintReplaced(const PaintInfo& paint_info,
       paint_location - embedded_content_view->FrameRect().origin();
   CullRect adjusted_cull_rect = paint_info.GetCullRect();
   adjusted_cull_rect.Move(-view_paint_offset);
-  embedded_content_view->Paint(paint_info.context, paint_info.GetPaintFlags(),
-                               adjusted_cull_rect, view_paint_offset);
+  embedded_content_view->Paint(paint_info, adjusted_cull_rect,
+                               view_paint_offset);
 
   // During a ViewTransition in a LocalFrame sub-frame, we need to keep painting
   // the old Document's last frame until the new Document is ready to start

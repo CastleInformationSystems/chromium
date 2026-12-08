@@ -6,12 +6,13 @@
 
 namespace data_controls {
 
-BASE_FEATURE(kEnableScreenshotProtection,
-             "EnableScreenshotProtection",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
+#if BUILDFLAG(IS_ANDROID)
 BASE_FEATURE(kEnableClipboardDataControlsAndroid,
-             "EnableClipboardDataControlsAndroid",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif
+
+BASE_FEATURE(kEnableDownloadDataControls, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kDataControlsDragEnforcement, base::FEATURE_DISABLED_BY_DEFAULT);
 
 }  // namespace data_controls

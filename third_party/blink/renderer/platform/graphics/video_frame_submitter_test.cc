@@ -45,7 +45,9 @@
 
 using testing::_;
 using testing::AnyNumber;
-using testing::Invoke;
+using testing::ElementsAre;
+using testing::InSequence;
+using testing::Optional;
 using testing::Return;
 using testing::StrictMock;
 
@@ -66,6 +68,10 @@ class MockVideoFrameProvider : public cc::VideoFrameProvider {
   MOCK_METHOD0(GetCurrentFrame, scoped_refptr<media::VideoFrame>());
   MOCK_METHOD0(PutCurrentFrame, void());
   MOCK_METHOD0(OnContextLost, void());
+  MOCK_METHOD3(OnFramePresented,
+               void(base::TimeTicks,
+                    std::optional<base::TimeTicks>,
+                    std::optional<uint32_t>));
 
   base::TimeDelta GetPreferredRenderInterval() override {
     return preferred_interval;
@@ -91,9 +97,9 @@ class VideoMockCompositorFrameSink
   }
 
   MOCK_METHOD1(SetNeedsBeginFrame, void(bool));
-  MOCK_METHOD0(SetWantsAnimateOnlyBeginFrames, void());
-  MOCK_METHOD0(SetWantsBeginFrameAcks, void());
-  MOCK_METHOD0(SetAutoNeedsBeginFrame, void());
+  MOCK_METHOD1(SetParams,
+               void(viz::mojom::blink::CompositorFrameSinkParamsPtr));
+  MOCK_METHOD0(NotifyNewLocalSurfaceIdExpectedWhilePaused, void());
 
   MOCK_METHOD2(DoSubmitCompositorFrame,
                void(const viz::LocalSurfaceId&, viz::CompositorFrame*));
@@ -105,22 +111,12 @@ class VideoMockCompositorFrameSink
     last_submitted_compositor_frame_ = std::move(frame);
     DoSubmitCompositorFrame(id, &last_submitted_compositor_frame_);
   }
-  void SubmitCompositorFrameSync(
-      const viz::LocalSurfaceId& id,
-      viz::CompositorFrame frame,
-      std::optional<viz::HitTestRegionList> hit_test_region_list,
-      uint64_t submit_time,
-      const SubmitCompositorFrameSyncCallback callback) override {
-    last_submitted_compositor_frame_ = std::move(frame);
-    DoSubmitCompositorFrame(id, &last_submitted_compositor_frame_);
-  }
 
   MOCK_METHOD1(DidNotProduceFrame, void(const viz::BeginFrameAck&));
-  MOCK_METHOD1(InitializeCompositorFrameSinkType,
-               void(viz::mojom::CompositorFrameSinkType));
-  MOCK_METHOD1(BindLayerContext,
-               void(viz::mojom::blink::PendingLayerContextPtr));
-  MOCK_METHOD1(SetThreads, void(const WTF::Vector<viz::Thread>&));
+  MOCK_METHOD2(BindLayerContext,
+               void(viz::mojom::blink::PendingLayerContextPtr,
+                    viz::mojom::blink::LayerContextSettingsPtr));
+  MOCK_METHOD1(SetThreads, void(const Vector<viz::Thread>&));
 
  private:
   mojo::Receiver<viz::mojom::blink::CompositorFrameSink> receiver_{this};
@@ -146,7 +142,7 @@ class MockVideoFrameResourceProvider
 
   MOCK_METHOD2(Initialize,
                void(viz::RasterContextProvider*,
-                    scoped_refptr<gpu::ClientSharedImageInterface>));
+                    scoped_refptr<gpu::SharedImageInterface>));
   MOCK_METHOD4(AppendQuads,
                void(viz::CompositorRenderPass*,
                     scoped_refptr<media::VideoFrame>,
@@ -188,27 +184,28 @@ class TestClientSharedImageInterface : public gpu::ClientSharedImageInterface {
 // of what IPCs are sent to the CompositorFrameSinkClient. When enabled
 // OnBeginFrame also handles ReturnResources as well as
 // DidReceiveCompositorFrameAck.
-class VideoFrameSubmitterTest : public testing::Test,
-                                public testing::WithParamInterface<bool> {
+class VideoFrameSubmitterTest : public testing::Test {
  public:
   VideoFrameSubmitterTest()
       : now_src_(new base::SimpleTestTickClock()),
         begin_frame_source_(new viz::FakeExternalBeginFrameSource(0.f, false)),
         video_frame_provider_(new StrictMock<MockVideoFrameProvider>()),
-        context_provider_(viz::TestContextProvider::Create()),
+        context_provider_(viz::TestContextProvider::CreateRaster()),
         client_shared_image_interface_(
             base::MakeRefCounted<TestClientSharedImageInterface>()) {
-    if (HasBeginFrameAcks()) {
-      scoped_feature_list_.InitAndEnableFeature(features::kOnBeginFrameAcks);
-    } else {
-      scoped_feature_list_.InitAndDisableFeature(features::kOnBeginFrameAcks);
-    }
     context_provider_->BindToCurrentSequence();
     MakeSubmitter();
     task_environment_.RunUntilIdle();
   }
 
-  bool HasBeginFrameAcks() const { return GetParam(); }
+  void TearDown() override {
+    // Make sure GpuChannelHost is completely destroyed to avoid ASAN memory
+    // leak errors.
+    resource_provider_ = nullptr;
+    client_shared_image_interface_.reset();
+    submitter_.reset();
+    task_environment_.RunUntilIdle();
+  }
 
   void MakeSubmitter() { MakeSubmitter(base::DoNothing()); }
 
@@ -280,21 +277,16 @@ class VideoFrameSubmitterTest : public testing::Test,
   }
 
   void AckSubmittedFrame() {
-    WTF::Vector<viz::ReturnedResource> resources;
+    Vector<viz::ReturnedResource> resources;
     EXPECT_CALL(*resource_provider_, ReceiveReturnsFromParent(_));
     submitter_->DidReceiveCompositorFrameAck(std::move(resources));
   }
 
   void OnBeginFrame(
       const viz::BeginFrameArgs& args,
-      const WTF::HashMap<uint32_t, viz::FrameTimingDetails>& timing_details,
-      bool frame_ack,
-      WTF::Vector<viz::ReturnedResource> resources) {
-    if (HasBeginFrameAcks() && frame_ack) {
-      EXPECT_CALL(*resource_provider_, ReceiveReturnsFromParent(_));
-    }
-    submitter_->OnBeginFrame(args, timing_details, frame_ack,
-                             std::move(resources));
+      const HashMap<uint32_t, viz::FrameTimingDetails>& timing_details,
+      Vector<viz::ReturnedResource> resources) {
+    submitter_->OnBeginFrame(args, timing_details, std::move(resources));
   }
 
  protected:
@@ -343,7 +335,7 @@ enum class SubmissionType {
     EXPECT_CALL(*resource_provider_, ReleaseFrameResources());      \
   } while (0)
 
-TEST_P(VideoFrameSubmitterTest, StatRenderingFlipsBits) {
+TEST_F(VideoFrameSubmitterTest, StatRenderingFlipsBits) {
   EXPECT_FALSE(IsRendering());
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
 
@@ -354,7 +346,7 @@ TEST_P(VideoFrameSubmitterTest, StatRenderingFlipsBits) {
   EXPECT_TRUE(IsRendering());
 }
 
-TEST_P(VideoFrameSubmitterTest, StopRenderingSkipsUpdateCurrentFrame) {
+TEST_F(VideoFrameSubmitterTest, StopRenderingSkipsUpdateCurrentFrame) {
   EXPECT_FALSE(IsRendering());
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
 
@@ -368,7 +360,7 @@ TEST_P(VideoFrameSubmitterTest, StopRenderingSkipsUpdateCurrentFrame) {
   EXPECT_SUBMISSION(SubmissionType::kBeginFrame);
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
   AckSubmittedFrame();
 
@@ -383,11 +375,11 @@ TEST_P(VideoFrameSubmitterTest, StopRenderingSkipsUpdateCurrentFrame) {
   EXPECT_CALL(*sink_, DidNotProduceFrame(_));
   args = begin_frame_source_->CreateBeginFrameArgs(BEGINFRAME_FROM_HERE,
                                                    now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, StopUsingProviderNullsProvider) {
+TEST_F(VideoFrameSubmitterTest, StopUsingProviderNullsProvider) {
   EXPECT_FALSE(IsRendering());
   EXPECT_EQ(video_frame_provider_.get(), GetProvider());
 
@@ -396,7 +388,7 @@ TEST_P(VideoFrameSubmitterTest, StopUsingProviderNullsProvider) {
   EXPECT_EQ(nullptr, GetProvider());
 }
 
-TEST_P(VideoFrameSubmitterTest,
+TEST_F(VideoFrameSubmitterTest,
        StopUsingProviderSubmitsFrameAndStopsRendering) {
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
   submitter_->StartRendering();
@@ -413,7 +405,7 @@ TEST_P(VideoFrameSubmitterTest,
   EXPECT_FALSE(IsRendering());
 }
 
-TEST_P(VideoFrameSubmitterTest, DidReceiveFrameStillSubmitsIfRendering) {
+TEST_F(VideoFrameSubmitterTest, DidReceiveFrameStillSubmitsIfRendering) {
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
 
   submitter_->StartRendering();
@@ -426,7 +418,7 @@ TEST_P(VideoFrameSubmitterTest, DidReceiveFrameStillSubmitsIfRendering) {
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, DidReceiveFrameSubmitsFrame) {
+TEST_F(VideoFrameSubmitterTest, DidReceiveFrameSubmitsFrame) {
   EXPECT_FALSE(IsRendering());
 
   EXPECT_SUBMISSION(SubmissionType::kManual);
@@ -434,7 +426,7 @@ TEST_P(VideoFrameSubmitterTest, DidReceiveFrameSubmitsFrame) {
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, ShouldSubmitPreventsSubmission) {
+TEST_F(VideoFrameSubmitterTest, ShouldSubmitPreventsSubmission) {
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(false));
   submitter_->SetIsSurfaceVisible(false);
   task_environment_.RunUntilIdle();
@@ -472,7 +464,7 @@ TEST_P(VideoFrameSubmitterTest, ShouldSubmitPreventsSubmission) {
 
 // Tests that when set to true SetForceSubmit forces frame submissions.
 // regardless of the internal submit state.
-TEST_P(VideoFrameSubmitterTest, SetForceSubmitForcesSubmission) {
+TEST_F(VideoFrameSubmitterTest, SetForceSubmitForcesSubmission) {
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(false));
   submitter_->SetIsSurfaceVisible(false);
   task_environment_.RunUntilIdle();
@@ -507,7 +499,7 @@ TEST_P(VideoFrameSubmitterTest, SetForceSubmitForcesSubmission) {
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, RotationInformationPassedToResourceProvider) {
+TEST_F(VideoFrameSubmitterTest, RotationInformationPassedToResourceProvider) {
   // Check to see if rotation is communicated pre-rendering.
   EXPECT_FALSE(IsRendering());
 
@@ -557,7 +549,7 @@ TEST_P(VideoFrameSubmitterTest, RotationInformationPassedToResourceProvider) {
 
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
   AckSubmittedFrame();
 
@@ -582,11 +574,11 @@ TEST_P(VideoFrameSubmitterTest, RotationInformationPassedToResourceProvider) {
 
   args = begin_frame_source_->CreateBeginFrameArgs(BEGINFRAME_FROM_HERE,
                                                    now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, FrameTransformTakesPrecedent) {
+TEST_F(VideoFrameSubmitterTest, FrameTransformTakesPrecedent) {
   EXPECT_FALSE(IsRendering());
 
   submitter_->SetTransform(media::VideoRotation::VIDEO_ROTATION_90);
@@ -632,12 +624,12 @@ TEST_P(VideoFrameSubmitterTest, FrameTransformTakesPrecedent) {
 
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
   AckSubmittedFrame();
 }
 
-TEST_P(VideoFrameSubmitterTest, OnBeginFrameSubmitsFrame) {
+TEST_F(VideoFrameSubmitterTest, OnBeginFrameSubmitsFrame) {
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
 
   submitter_->StartRendering();
@@ -646,32 +638,32 @@ TEST_P(VideoFrameSubmitterTest, OnBeginFrameSubmitsFrame) {
   EXPECT_SUBMISSION(SubmissionType::kBeginFrame);
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, MissedFrameArgDoesNotProduceFrame) {
+TEST_F(VideoFrameSubmitterTest, MissedFrameArgDoesNotProduceFrame) {
   EXPECT_CALL(*sink_, DidNotProduceFrame(_));
 
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
   args.type = viz::BeginFrameArgs::MISSED;
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, MissingProviderDoesNotProduceFrame) {
+TEST_F(VideoFrameSubmitterTest, MissingProviderDoesNotProduceFrame) {
   submitter_->StopUsingProvider();
 
   EXPECT_CALL(*sink_, DidNotProduceFrame(_));
 
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, NoUpdateOnFrameDoesNotProduceFrame) {
+TEST_F(VideoFrameSubmitterTest, NoUpdateOnFrameDoesNotProduceFrame) {
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
   submitter_->StartRendering();
 
@@ -681,11 +673,11 @@ TEST_P(VideoFrameSubmitterTest, NoUpdateOnFrameDoesNotProduceFrame) {
 
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, NotRenderingDoesNotProduceFrame) {
+TEST_F(VideoFrameSubmitterTest, NotRenderingDoesNotProduceFrame) {
   // We don't care if UpdateCurrentFrame is called or not; it doesn't matter
   // if we're not rendering.
   EXPECT_CALL(*video_frame_provider_, UpdateCurrentFrame(_, _))
@@ -694,18 +686,18 @@ TEST_P(VideoFrameSubmitterTest, NotRenderingDoesNotProduceFrame) {
 
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, ReturnsResourceOnCompositorAck) {
+TEST_F(VideoFrameSubmitterTest, ReturnsResourceOnCompositorAck) {
   AckSubmittedFrame();
   task_environment_.RunUntilIdle();
 }
 
 // Tests that after submitting a frame, no frame will be submitted until an ACK
 // was received. This is tested by simulating another BeginFrame message.
-TEST_P(VideoFrameSubmitterTest, WaitingForAckPreventsNewFrame) {
+TEST_F(VideoFrameSubmitterTest, WaitingForAckPreventsNewFrame) {
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
 
   submitter_->StartRendering();
@@ -714,7 +706,7 @@ TEST_P(VideoFrameSubmitterTest, WaitingForAckPreventsNewFrame) {
   EXPECT_SUBMISSION(SubmissionType::kBeginFrame);
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 
   // DidNotProduceFrame should be called because no frame will be submitted
@@ -729,12 +721,12 @@ TEST_P(VideoFrameSubmitterTest, WaitingForAckPreventsNewFrame) {
       std::make_unique<base::SimpleTestTickClock>();
   args = begin_frame_source_->CreateBeginFrameArgs(BEGINFRAME_FROM_HERE,
                                                    new_time.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 }
 
 // Similar to above but verifies the single-frame paint path.
-TEST_P(VideoFrameSubmitterTest, WaitingForAckPreventsSubmitSingleFrame) {
+TEST_F(VideoFrameSubmitterTest, WaitingForAckPreventsSubmitSingleFrame) {
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
 
   submitter_->StartRendering();
@@ -757,7 +749,7 @@ TEST_P(VideoFrameSubmitterTest, WaitingForAckPreventsSubmitSingleFrame) {
 
 // Test that after context is lost, the CompositorFrameSink is recreated but the
 // SurfaceEmbedder isn't.
-TEST_P(VideoFrameSubmitterTest, RecreateCompositorFrameSinkAfterContextLost) {
+TEST_F(VideoFrameSubmitterTest, RecreateCompositorFrameSinkAfterContextLost) {
   MockEmbeddedFrameSinkProvider mock_embedded_frame_sink_provider;
   mojo::ReceiverSet<mojom::blink::EmbeddedFrameSinkProvider>
       embedded_frame_sink_provider_receivers;
@@ -778,7 +770,7 @@ TEST_P(VideoFrameSubmitterTest, RecreateCompositorFrameSinkAfterContextLost) {
 
 // Test software compositing after GpuChannel is lost, and the GpuChannel has
 // be established.
-TEST_P(VideoFrameSubmitterTest,
+TEST_F(VideoFrameSubmitterTest,
        RecreateCompositorFrameSinkAfterContextLostSoftwareCompositing) {
   MockEmbeddedFrameSinkProvider mock_embedded_frame_sink_provider;
   mojo::ReceiverSet<mojom::blink::EmbeddedFrameSinkProvider>
@@ -800,7 +792,7 @@ TEST_P(VideoFrameSubmitterTest,
 
 // Test software compositing after GpuChannel is lost, and the GpuChannel is not
 // yet reestablished.
-TEST_P(VideoFrameSubmitterTest,
+TEST_F(VideoFrameSubmitterTest,
        GpuChannelNotReadyAfterContextLostSoftwareCompositing) {
   MockEmbeddedFrameSinkProvider mock_embedded_frame_sink_provider;
   mojo::ReceiverSet<mojom::blink::EmbeddedFrameSinkProvider>
@@ -817,12 +809,35 @@ TEST_P(VideoFrameSubmitterTest,
   EXPECT_CALL(*video_frame_provider_, OnContextLost()).Times(1);
   submitter_->OnContextLost();
   OnReceivedContextProvider(false, nullptr, nullptr);
-  task_environment_.QuitClosure();
+  task_environment_.RunUntilIdle();
+}
+
+// Test software compositing after GpuChannel is lost, but the new GpuChannel is
+// initially lost too.
+TEST_F(VideoFrameSubmitterTest,
+       GpuChannelArrivesAlreadyLostAfterContextLostSoftwareCompositing) {
+  MockEmbeddedFrameSinkProvider mock_embedded_frame_sink_provider;
+  mojo::ReceiverSet<mojom::blink::EmbeddedFrameSinkProvider>
+      embedded_frame_sink_provider_receivers;
+  auto override =
+      mock_embedded_frame_sink_provider.CreateScopedOverrideMojoInterface(
+          embedded_frame_sink_provider_receivers);
+
+  EXPECT_CALL(*resource_provider_, Initialize(_, _)).Times(0);
+  EXPECT_CALL(mock_embedded_frame_sink_provider, ConnectToEmbedder(_, _))
+      .Times(0);
+  EXPECT_CALL(mock_embedded_frame_sink_provider, CreateCompositorFrameSink_(_))
+      .Times(0);
+  EXPECT_CALL(*video_frame_provider_, OnContextLost()).Times(1);
+  submitter_->OnContextLost();
+  client_shared_image_interface_->gpu_channel()->DestroyChannel();
+  OnReceivedContextProvider(false, nullptr, client_shared_image_interface_);
+  task_environment_.RunUntilIdle();
 }
 
 // This test simulates a race condition in which the |video_frame_provider_| is
 // destroyed before OnReceivedContextProvider returns.
-TEST_P(VideoFrameSubmitterTest, StopUsingProviderDuringContextLost) {
+TEST_F(VideoFrameSubmitterTest, StopUsingProviderDuringContextLost) {
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
 
   submitter_->StartRendering();
@@ -844,7 +859,7 @@ TEST_P(VideoFrameSubmitterTest, StopUsingProviderDuringContextLost) {
 // Test the behaviour of the ChildLocalSurfaceIdAllocator instance. It checks
 // that the LocalSurfaceId is properly set at creation and updated when the
 // video frames change.
-TEST_P(VideoFrameSubmitterTest, FrameSizeChangeUpdatesLocalSurfaceId) {
+TEST_F(VideoFrameSubmitterTest, FrameSizeChangeUpdatesLocalSurfaceId) {
   {
     viz::LocalSurfaceId local_surface_id =
         child_local_surface_id_allocator().GetCurrentLocalSurfaceId();
@@ -899,7 +914,7 @@ TEST_P(VideoFrameSubmitterTest, FrameSizeChangeUpdatesLocalSurfaceId) {
   }
 }
 
-TEST_P(VideoFrameSubmitterTest, VideoRotationOutputRect) {
+TEST_F(VideoFrameSubmitterTest, VideoRotationOutputRect) {
   MakeSubmitter();
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
   submitter_->StartRendering();
@@ -930,7 +945,7 @@ TEST_P(VideoFrameSubmitterTest, VideoRotationOutputRect) {
 
     viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
         BEGINFRAME_FROM_HERE, now_src_.get());
-    OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+    OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
     task_environment_.RunUntilIdle();
 
     EXPECT_EQ(sink_->last_submitted_compositor_frame().size_in_pixels(),
@@ -960,7 +975,7 @@ TEST_P(VideoFrameSubmitterTest, VideoRotationOutputRect) {
 
     viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
         BEGINFRAME_FROM_HERE, now_src_.get());
-    OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+    OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
     task_environment_.RunUntilIdle();
 
     // 180 deg rotation has same size.
@@ -991,7 +1006,7 @@ TEST_P(VideoFrameSubmitterTest, VideoRotationOutputRect) {
 
     viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
         BEGINFRAME_FROM_HERE, now_src_.get());
-    OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+    OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
     task_environment_.RunUntilIdle();
 
     EXPECT_EQ(sink_->last_submitted_compositor_frame().size_in_pixels(),
@@ -1001,7 +1016,7 @@ TEST_P(VideoFrameSubmitterTest, VideoRotationOutputRect) {
   }
 }
 
-TEST_P(VideoFrameSubmitterTest, PageVisibilityControlsSubmission) {
+TEST_F(VideoFrameSubmitterTest, PageVisibilityControlsSubmission) {
   // Hide the page and ensure no begin frames are issued.
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(false));
   submitter_->SetIsPageVisible(false);
@@ -1027,7 +1042,7 @@ TEST_P(VideoFrameSubmitterTest, PageVisibilityControlsSubmission) {
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, PreferredInterval) {
+TEST_F(VideoFrameSubmitterTest, PreferredInterval) {
   video_frame_provider_->preferred_interval = base::Seconds(1);
 
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
@@ -1038,12 +1053,9 @@ TEST_P(VideoFrameSubmitterTest, PreferredInterval) {
   EXPECT_SUBMISSION(SubmissionType::kBeginFrame);
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 
-  EXPECT_EQ(sink_->last_submitted_compositor_frame()
-                .metadata.begin_frame_ack.preferred_frame_interval,
-            video_frame_provider_->preferred_interval);
   const auto& frame_interval_inputs =
       sink_->last_submitted_compositor_frame().metadata.frame_interval_inputs;
   ASSERT_EQ(frame_interval_inputs.content_interval_info.size(), 1u);
@@ -1056,7 +1068,7 @@ TEST_P(VideoFrameSubmitterTest, PreferredInterval) {
   EXPECT_EQ(args.frame_time, frame_interval_inputs.frame_time);
 }
 
-TEST_P(VideoFrameSubmitterTest, NoDuplicateFramesOnBeginFrame) {
+TEST_F(VideoFrameSubmitterTest, NoDuplicateFramesOnBeginFrame) {
   EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
   submitter_->StartRendering();
   task_environment_.RunUntilIdle();
@@ -1076,7 +1088,7 @@ TEST_P(VideoFrameSubmitterTest, NoDuplicateFramesOnBeginFrame) {
   EXPECT_CALL(*resource_provider_, ReleaseFrameResources());
   viz::BeginFrameArgs args = begin_frame_source_->CreateBeginFrameArgs(
       BEGINFRAME_FROM_HERE, now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
   AckSubmittedFrame();
 
@@ -1088,11 +1100,11 @@ TEST_P(VideoFrameSubmitterTest, NoDuplicateFramesOnBeginFrame) {
   EXPECT_CALL(*sink_, DidNotProduceFrame(_));
   args = begin_frame_source_->CreateBeginFrameArgs(BEGINFRAME_FROM_HERE,
                                                    now_src_.get());
-  OnBeginFrame(args, {}, false, WTF::Vector<viz::ReturnedResource>());
+  OnBeginFrame(args, {}, Vector<viz::ReturnedResource>());
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, NoDuplicateFramesDidReceiveFrame) {
+TEST_F(VideoFrameSubmitterTest, NoDuplicateFramesDidReceiveFrame) {
   auto vf = media::VideoFrame::CreateFrame(
       media::PIXEL_FORMAT_YV12, gfx::Size(8, 8), gfx::Rect(gfx::Size(8, 8)),
       gfx::Size(8, 8), base::TimeDelta());
@@ -1113,7 +1125,7 @@ TEST_P(VideoFrameSubmitterTest, NoDuplicateFramesDidReceiveFrame) {
   task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, ZeroSizedFramesAreNotSubmitted) {
+TEST_F(VideoFrameSubmitterTest, ZeroSizedFramesAreNotSubmitted) {
   auto vf = media::VideoFrame::CreateEOSFrame();
   ASSERT_TRUE(vf->natural_size().IsEmpty());
 
@@ -1126,13 +1138,13 @@ TEST_P(VideoFrameSubmitterTest, ZeroSizedFramesAreNotSubmitted) {
 // Check that given enough frames with wallclock duration and enough
 // presentation feedback data, VideoFrameSubmitter will call the video roughness
 // reporting callback.
-TEST_P(VideoFrameSubmitterTest, ProcessTimingDetails) {
+TEST_F(VideoFrameSubmitterTest, ProcessTimingDetails) {
   int fps = 24;
   int reports = 0;
   base::TimeDelta frame_duration = base::Seconds(1.0 / fps);
   int frames_to_run =
       fps * (cc::VideoPlaybackRoughnessReporter::kMinWindowsBeforeSubmit + 1);
-  WTF::HashMap<uint32_t, viz::FrameTimingDetails> timing_details;
+  HashMap<uint32_t, viz::FrameTimingDetails> timing_details;
 
   MakeSubmitter(base::BindLambdaForTesting(
       [&](const cc::VideoPlaybackRoughnessReporter::Measurement& measurement) {
@@ -1160,8 +1172,8 @@ TEST_P(VideoFrameSubmitterTest, ProcessTimingDetails) {
   EXPECT_CALL(*video_frame_provider_, UpdateCurrentFrame)
       .WillRepeatedly(Return(true));
   EXPECT_CALL(*video_frame_provider_, PutCurrentFrame).Times(AnyNumber());
-  EXPECT_CALL(*sink_, DoSubmitCompositorFrame)
-      .WillRepeatedly(Invoke(sink_submit));
+  EXPECT_CALL(*video_frame_provider_, OnFramePresented).Times(AnyNumber());
+  EXPECT_CALL(*sink_, DoSubmitCompositorFrame).WillRepeatedly(sink_submit);
   EXPECT_CALL(*resource_provider_, AppendQuads).Times(AnyNumber());
   EXPECT_CALL(*resource_provider_, PrepareSendToParent).Times(AnyNumber());
   EXPECT_CALL(*resource_provider_, ReleaseFrameResources).Times(AnyNumber());
@@ -1176,16 +1188,103 @@ TEST_P(VideoFrameSubmitterTest, ProcessTimingDetails) {
 
     auto args = begin_frame_source_->CreateBeginFrameArgs(BEGINFRAME_FROM_HERE,
                                                           now_src_.get());
-    OnBeginFrame(args, timing_details, false,
-                 WTF::Vector<viz::ReturnedResource>());
+    OnBeginFrame(args, timing_details, Vector<viz::ReturnedResource>());
     task_environment_.RunUntilIdle();
     AckSubmittedFrame();
   }
+  EXPECT_CALL(*sink_, SetNeedsBeginFrame(false));
   submitter_->StopRendering();
   EXPECT_EQ(reports, 1);
+  task_environment_.RunUntilIdle();
 }
 
-TEST_P(VideoFrameSubmitterTest, OpaqueFramesNotifyEmbedder) {
+TEST_F(VideoFrameSubmitterTest, CallsFramePresentedCallback) {
+  constexpr int kFps = 30;
+  constexpr base::TimeDelta kFrameDuration = base::Seconds(1.0 / kFps);
+  constexpr int kFramesToRun = 3;
+  HashMap<uint32_t, viz::FrameTimingDetails> timing_details;
+  HashMap<uint32_t, viz::FrameTimingDetails> all_timing_details;
+  struct Timestamps {
+    bool operator==(const Timestamps& other) const = default;
+    base::TimeTicks display_time;
+    std::optional<base::TimeTicks> capture_begin_time;
+    std::optional<uint32_t> rtp_timestamp;
+  };
+  Vector<Timestamps> timestamps;
+
+  MakeSubmitter(base::BindLambdaForTesting(
+      [&](const cc::VideoPlaybackRoughnessReporter::Measurement& measurement) {
+      }));
+  EXPECT_CALL(*sink_, SetNeedsBeginFrame(true));
+  submitter_->StartRendering();
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(IsRendering());
+
+  auto sink_submit = [&](const viz::LocalSurfaceId&,
+                         viz::CompositorFrame* frame) {
+    auto token = frame->metadata.frame_token;
+    viz::FrameTimingDetails details;
+    details.presentation_feedback.timestamp =
+        base::TimeTicks() + kFrameDuration * token;
+    details.presentation_feedback.flags =
+        gfx::PresentationFeedback::kHWCompletion;
+    timing_details.clear();
+    timing_details.Set(token, details);
+    all_timing_details.Set(token, details);
+  };
+
+  EXPECT_CALL(*video_frame_provider_, UpdateCurrentFrame)
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*video_frame_provider_, PutCurrentFrame).Times(AnyNumber());
+  EXPECT_CALL(*video_frame_provider_, OnFramePresented)
+      .WillRepeatedly([&](base::TimeTicks display_time,
+                          std::optional<base::TimeTicks> capture_begin_time,
+                          std::optional<uint32_t> rtp_timestamp) {
+        timestamps.push_back(
+            Timestamps{display_time, capture_begin_time, rtp_timestamp});
+      });
+  EXPECT_CALL(*sink_, DoSubmitCompositorFrame).WillRepeatedly(sink_submit);
+  EXPECT_CALL(*resource_provider_, AppendQuads).Times(AnyNumber());
+  EXPECT_CALL(*resource_provider_, PrepareSendToParent).Times(AnyNumber());
+  EXPECT_CALL(*resource_provider_, ReleaseFrameResources).Times(AnyNumber());
+
+  for (int i = 0; i < kFramesToRun; i++) {
+    auto frame = media::VideoFrame::CreateFrame(
+        media::PIXEL_FORMAT_YV12, gfx::Size(8, 8), gfx::Rect(gfx::Size(8, 8)),
+        gfx::Size(8, 8), i * kFrameDuration);
+    frame->metadata().capture_begin_time =
+        base::TimeTicks() + i * kFrameDuration;
+    frame->metadata().rtp_timestamp = i * kFrameDuration.InMilliseconds() * 90;
+    EXPECT_CALL(*video_frame_provider_, GetCurrentFrame())
+        .WillRepeatedly(Return(frame));
+
+    auto args = begin_frame_source_->CreateBeginFrameArgs(BEGINFRAME_FROM_HERE,
+                                                          now_src_.get());
+    OnBeginFrame(args, timing_details, Vector<viz::ReturnedResource>());
+    task_environment_.RunUntilIdle();
+    AckSubmittedFrame();
+  }
+  EXPECT_CALL(*sink_, SetNeedsBeginFrame(false));
+  submitter_->StopRendering();
+  task_environment_.RunUntilIdle();
+
+  Vector<uint32_t> frame_tokens;
+  for (auto entry : all_timing_details.Keys()) {
+    frame_tokens.push_back(entry);
+  }
+  std::sort(frame_tokens.begin(), frame_tokens.end());
+  EXPECT_EQ(all_timing_details.size(), 3u);
+  EXPECT_THAT(timestamps,
+              ElementsAre(Timestamps{all_timing_details.at(frame_tokens[0])
+                                         .presentation_feedback.timestamp,
+                                     base::TimeTicks(), 0},
+                          Timestamps{all_timing_details.at(frame_tokens[1])
+                                         .presentation_feedback.timestamp,
+                                     base::TimeTicks() + kFrameDuration,
+                                     kFrameDuration.InMilliseconds() * 90}));
+}
+
+TEST_F(VideoFrameSubmitterTest, OpaqueFramesNotifyEmbedder) {
   // Verify that the submitter notifies the embedder about opacity changes in
   // the video frames.
 
@@ -1227,13 +1326,5 @@ TEST_P(VideoFrameSubmitterTest, OpaqueFramesNotifyEmbedder) {
   submitter_->DidReceiveFrame();
   DrainMainThread();
 }
-
-INSTANTIATE_TEST_SUITE_P(,
-                         VideoFrameSubmitterTest,
-                         testing::Bool(),
-                         [](auto& info) {
-                           return info.param ? "BeginFrameAcks"
-                                             : "CompositorFrameAcks";
-                         });
 
 }  // namespace blink

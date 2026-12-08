@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "ui/events/android/motion_event_android.h"
 
 #include <android/input.h>
@@ -17,7 +12,11 @@
 #include "base/feature_list.h"
 #include "base/notreached.h"
 #include "base/numerics/angle_conversions.h"
+#include "event_flags_android.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/events/android/event_flags_android.h"
+#include "ui/events/android/events_android_utils.h"
+#include "ui/events/android/motion_event_android_source.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/event_utils.h"
@@ -30,9 +29,37 @@ using base::android::ScopedJavaLocalRef;
 namespace ui {
 namespace {
 
-#define ACTION_CASE(x)              \
-  case JNI_MotionEvent::ACTION_##x: \
-    return MotionEventAndroid::Action::x
+base::TimeTicks FromAndroidTime(base::TimeTicks time) {
+  ValidateEventTimeClock(&time);
+  return time;
+}
+
+float ToValidFloat(float x) {
+  if (std::isnan(x)) {
+    return 0.f;
+  }
+
+  // Wildly large orientation values have been observed in the wild after device
+  // rotation. There's not much we can do in that case other than simply
+  // sanitize results beyond an absurd and arbitrary threshold.
+  if (std::abs(x) > 1e5f) {
+    return 0.f;
+  }
+
+  return x;
+}
+
+// Convert tilt and orientation to tilt_x and tilt_y. Tilt_x and tilt_y will lie
+// in [-90, 90].
+void ConvertTiltOrientationToTiltXY(float tilt_rad,
+                                    float orientation_rad,
+                                    float* tilt_x,
+                                    float* tilt_y) {
+  float r = sinf(tilt_rad);
+  float z = cosf(tilt_rad);
+  *tilt_x = base::RadToDeg(atan2f(sinf(-orientation_rad) * r, z));
+  *tilt_y = base::RadToDeg(atan2f(cosf(-orientation_rad) * r, z));
+}
 
 #define ACTION_REVERSE_CASE(x)        \
   case MotionEventAndroid::Action::x: \
@@ -41,24 +68,6 @@ namespace {
 #define TOOL_TYPE_REVERSE_CASE(x)       \
   case MotionEventAndroid::ToolType::x: \
     return JNI_MotionEvent::TOOL_TYPE_##x
-
-MotionEventAndroid::Action FromAndroidAction(int android_action) {
-  switch (android_action) {
-    ACTION_CASE(DOWN);
-    ACTION_CASE(UP);
-    ACTION_CASE(MOVE);
-    ACTION_CASE(CANCEL);
-    ACTION_CASE(POINTER_DOWN);
-    ACTION_CASE(POINTER_UP);
-    ACTION_CASE(HOVER_ENTER);
-    ACTION_CASE(HOVER_EXIT);
-    ACTION_CASE(HOVER_MOVE);
-    ACTION_CASE(BUTTON_PRESS);
-    ACTION_CASE(BUTTON_RELEASE);
-    default:
-      NOTREACHED() << "Invalid Android MotionEvent action: " << android_action;
-  }
-}
 
 int ToAndroidAction(MotionEventAndroid::Action action) {
   switch (action) {
@@ -90,9 +99,7 @@ int ToAndroidToolType(MotionEventAndroid::ToolType tool_type) {
   }
 }
 
-#undef ACTION_CASE
 #undef ACTION_REVERSE_CASE
-#undef TOOL_TYPE_CASE
 #undef TOOL_TYPE_REVERSE_CASE
 
 int FromAndroidButtonState(int button_state) {
@@ -115,38 +122,12 @@ int FromAndroidButtonState(int button_state) {
 }
 
 int ToEventFlags(int meta_state, int button_state) {
-  int flags = ui::EF_NONE;
-
-  if ((meta_state & AMETA_SHIFT_ON) != 0)
-    flags |= ui::EF_SHIFT_DOWN;
-  if ((meta_state & AMETA_CTRL_ON) != 0)
-    flags |= ui::EF_CONTROL_DOWN;
-  if ((meta_state & AMETA_ALT_ON) != 0)
-    flags |= ui::EF_ALT_DOWN;
-  if ((meta_state & AMETA_META_ON) != 0)
-    flags |= ui::EF_COMMAND_DOWN;
-  if ((meta_state & AMETA_CAPS_LOCK_ON) != 0)
-    flags |= ui::EF_CAPS_LOCK_ON;
-
-  if ((button_state & JNI_MotionEvent::BUTTON_BACK) != 0)
-    flags |= ui::EF_BACK_MOUSE_BUTTON;
-  if ((button_state & JNI_MotionEvent::BUTTON_FORWARD) != 0)
-    flags |= ui::EF_FORWARD_MOUSE_BUTTON;
-  if ((button_state & JNI_MotionEvent::BUTTON_PRIMARY) != 0)
-    flags |= ui::EF_LEFT_MOUSE_BUTTON;
-  if ((button_state & JNI_MotionEvent::BUTTON_SECONDARY) != 0)
-    flags |= ui::EF_RIGHT_MOUSE_BUTTON;
-  if ((button_state & JNI_MotionEvent::BUTTON_TERTIARY) != 0)
-    flags |= ui::EF_MIDDLE_MOUSE_BUTTON;
-  if ((button_state & JNI_MotionEvent::BUTTON_STYLUS_PRIMARY) != 0)
-    flags |= ui::EF_LEFT_MOUSE_BUTTON;
-  if ((button_state & JNI_MotionEvent::BUTTON_STYLUS_SECONDARY) != 0)
-    flags |= ui::EF_RIGHT_MOUSE_BUTTON;
-
-  return flags;
+  return EventFlagsFromAndroidMetaState(meta_state) |
+         EventFlagsFromAndroidButtonState(button_state);
 }
 
-size_t ToValidHistorySize(jint history_size, ui::MotionEvent::Action action) {
+size_t ToValidHistorySize(int32_t history_size,
+                          ui::MotionEvent::Action action) {
   DCHECK_GE(history_size, 0);
   // While the spec states that only Action::MOVE events should contain
   // historical entries, it's possible that an embedder could repurpose an
@@ -159,56 +140,60 @@ size_t ToValidHistorySize(jint history_size, ui::MotionEvent::Action action) {
 
 }  // namespace
 
-MotionEventAndroid::Pointer::Pointer(jint id,
-                                     jfloat pos_x_pixels,
-                                     jfloat pos_y_pixels,
-                                     jfloat touch_major_pixels,
-                                     jfloat touch_minor_pixels,
-                                     jfloat orientation_rad,
-                                     jfloat tilt_rad,
-                                     jint tool_type)
+MotionEventAndroid::Pointer::Pointer(int32_t id,
+                                     float pos_x_pixels,
+                                     float pos_y_pixels,
+                                     float touch_major_pixels,
+                                     float touch_minor_pixels,
+                                     float pressure,
+                                     float orientation_rad,
+                                     float tilt_rad,
+                                     int32_t tool_type)
     : id(id),
       pos_x_pixels(pos_x_pixels),
       pos_y_pixels(pos_y_pixels),
       touch_major_pixels(touch_major_pixels),
       touch_minor_pixels(touch_minor_pixels),
+      pressure(pressure),
       orientation_rad(orientation_rad),
       tilt_rad(tilt_rad),
-      tool_type(tool_type) {
-}
+      tool_type(tool_type) {}
 
 MotionEventAndroid::CachedPointer::CachedPointer() = default;
 
-MotionEventAndroid::MotionEventAndroid(float pix_to_dip,
-                                       float ticks_x,
-                                       float ticks_y,
-                                       float tick_multiplier,
-                                       base::TimeTicks oldest_event_time,
-                                       base::TimeTicks latest_event_time,
-                                       base::TimeTicks down_time_ms,
-                                       int android_action,
-                                       int pointer_count,
-                                       int history_size,
-                                       int action_index,
-                                       int android_action_button,
-                                       int android_gesture_classification,
-                                       int android_button_state,
-                                       int android_meta_state,
-                                       int source,
-                                       float raw_offset_x_pixels,
-                                       float raw_offset_y_pixels,
-                                       bool for_touch_handle,
-                                       const Pointer* const pointer0,
-                                       const Pointer* const pointer1)
+MotionEventAndroid::MotionEventAndroid()
+    : unique_event_id_(ui::GetNextTouchEventId()) {}
+
+MotionEventAndroid::MotionEventAndroid(
+    float pix_to_dip,
+    float ticks_x,
+    float ticks_y,
+    float tick_multiplier,
+    base::TimeTicks oldest_event_time,
+    base::TimeTicks latest_event_time,
+    base::TimeTicks down_time_ms,
+    int android_action,
+    int pointer_count,
+    int history_size,
+    int action_index,
+    int android_action_button,
+    int android_gesture_classification,
+    int android_button_state,
+    int android_meta_state,
+    float raw_offset_x_pixels,
+    float raw_offset_y_pixels,
+    bool for_touch_handle,
+    const Pointer* const pointer0,
+    const Pointer* const pointer1,
+    std::unique_ptr<MotionEventAndroidSource> source)
     : pix_to_dip_(pix_to_dip),
       ticks_x_(ticks_x),
       ticks_y_(ticks_y),
       tick_multiplier_(tick_multiplier),
-      source_(source),
       for_touch_handle_(for_touch_handle),
       cached_oldest_event_time_(FromAndroidTime(oldest_event_time)),
       cached_latest_event_time_(FromAndroidTime(latest_event_time)),
-      cached_down_time_ms_(FromAndroidTime(down_time_ms)),
+      cached_down_time_ms_(down_time_ms),
       cached_action_(FromAndroidAction(android_action)),
       cached_pointer_count_(pointer_count),
       cached_history_size_(ToValidHistorySize(history_size, cached_action_)),
@@ -219,13 +204,15 @@ MotionEventAndroid::MotionEventAndroid(float pix_to_dip,
       cached_flags_(ToEventFlags(android_meta_state, android_button_state)),
       cached_raw_position_offset_(ToDips(raw_offset_x_pixels),
                                   ToDips(raw_offset_y_pixels)),
-      unique_event_id_(ui::GetNextTouchEventId()) {
+      unique_event_id_(ui::GetNextTouchEventId()),
+      source_(std::move(source)) {
   DCHECK_GT(cached_pointer_count_, 0U);
   DCHECK(cached_pointer_count_ == 1 || pointer1);
 
-  cached_pointers_[0] = FromAndroidPointer(*pointer0);
-  if (cached_pointer_count_ > 1)
-    cached_pointers_[1] = FromAndroidPointer(*pointer1);
+  cached_pointers_.push_back(FromAndroidPointer(*pointer0));
+  if (cached_pointer_count_ > 1) {
+    cached_pointers_.push_back(FromAndroidPointer(*pointer1));
+  }
 }
 
 MotionEventAndroid::MotionEventAndroid(const MotionEventAndroid& e,
@@ -234,10 +221,10 @@ MotionEventAndroid::MotionEventAndroid(const MotionEventAndroid& e,
       ticks_x_(e.ticks_x_),
       ticks_y_(e.ticks_y_),
       tick_multiplier_(e.tick_multiplier_),
-      source_(e.source_),
       for_touch_handle_(e.for_touch_handle_),
       cached_oldest_event_time_(e.cached_oldest_event_time_),
       cached_latest_event_time_(e.cached_latest_event_time_),
+      cached_down_time_ms_(e.cached_down_time_ms_),
       cached_action_(e.cached_action_),
       cached_pointer_count_(e.cached_pointer_count_),
       cached_history_size_(e.cached_history_size_),
@@ -247,14 +234,15 @@ MotionEventAndroid::MotionEventAndroid(const MotionEventAndroid& e,
       cached_button_state_(e.cached_button_state_),
       cached_flags_(e.cached_flags_),
       cached_raw_position_offset_(e.cached_raw_position_offset_),
-      unique_event_id_(ui::GetNextTouchEventId()) {
+      unique_event_id_(ui::GetNextTouchEventId()),
+      source_(e.source_->Clone()) {
+  cached_pointers_.push_back(CreateCachedPointer(e.cached_pointers_[0], point));
   if (cached_pointer_count_ > 1) {
-    gfx::Vector2dF diff =
-        e.cached_pointers_[1].position - e.cached_pointers_[0].position;
-    cached_pointers_[1] =
-        CreateCachedPointer(e.cached_pointers_[1], point + diff);
+    gfx::Vector2dF diff = e.cached_pointers_[1].pointer_data.position -
+                          e.cached_pointers_[0].pointer_data.position;
+    cached_pointers_.push_back(
+        CreateCachedPointer(e.cached_pointers_[1], point + diff));
   }
-  cached_pointers_[0] = CreateCachedPointer(e.cached_pointers_[0], point);
 }
 
 //  static
@@ -286,10 +274,6 @@ int MotionEventAndroid::GetActionButton() const {
   return cached_action_button_;
 }
 
-int MotionEventAndroid::GetSource() const {
-  return source_;
-}
-
 MotionEvent::Classification MotionEventAndroid::GetClassification() const {
   return static_cast<MotionEvent::Classification>(
       cached_gesture_classification_);
@@ -301,6 +285,22 @@ float MotionEventAndroid::GetTickMultiplier() const {
 
 float MotionEventAndroid::GetRawXPix(size_t pointer_index) const {
   return GetRawX(pointer_index) / pix_to_dip();
+}
+
+float MotionEventAndroid::GetXPix(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerPosition(pointer_index).x() / pix_to_dip();
+  }
+  return source()->GetXPix(pointer_index);
+}
+
+float MotionEventAndroid::GetYPix(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerPosition(pointer_index).y() / pix_to_dip();
+  }
+  return source()->GetYPix(pointer_index);
 }
 
 ScopedJavaLocalRef<jobject> MotionEventAndroid::GetJavaObject() const {
@@ -321,6 +321,30 @@ size_t MotionEventAndroid::GetPointerCount() const {
   return cached_pointer_count_;
 }
 
+int MotionEventAndroid::GetPointerId(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerId(pointer_index);
+  }
+  return source()->GetPointerId(pointer_index);
+}
+
+float MotionEventAndroid::GetX(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerPosition(pointer_index).x();
+  }
+  return ToDips(source()->GetXPix(pointer_index));
+}
+
+float MotionEventAndroid::GetY(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerPosition(pointer_index).y();
+  }
+  return ToDips(source()->GetYPix(pointer_index));
+}
+
 float MotionEventAndroid::GetRawX(size_t pointer_index) const {
   return GetX(pointer_index) + cached_raw_position_offset_.x();
 }
@@ -329,14 +353,77 @@ float MotionEventAndroid::GetRawY(size_t pointer_index) const {
   return GetY(pointer_index) + cached_raw_position_offset_.y();
 }
 
+float MotionEventAndroid::GetTouchMajor(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerTouchMajor(pointer_index);
+  }
+  return ToDips(source()->GetTouchMajorPix(pointer_index));
+}
+
+float MotionEventAndroid::GetTouchMinor(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerTouchMinor(pointer_index);
+  }
+  return ToDips(source()->GetTouchMinorPix(pointer_index));
+}
+
+bool MotionEventAndroid::HasNativeTouchMajor(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  return true;
+}
+
+float MotionEventAndroid::GetOrientation(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerOrientation(pointer_index);
+  }
+  return ToValidFloat(source()->GetRawOrientation(pointer_index));
+}
+
 float MotionEventAndroid::GetTwist(size_t pointer_index) const {
   DCHECK_LT(pointer_index, cached_pointer_count_);
   return 0.f;
 }
 
-base::TimeTicks MotionEventAndroid::GetDownTime() const {
-  DCHECK(!cached_down_time_ms_.is_null());
+float MotionEventAndroid::GetTiltX(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerTiltX(pointer_index);
+  }
+  float tilt_x, tilt_y;
+  float tilt_rad = ToValidFloat(source()->GetRawTilt(pointer_index));
+  float orientation_rad =
+      ToValidFloat(source()->GetRawOrientation(pointer_index));
+  ConvertTiltOrientationToTiltXY(tilt_rad, orientation_rad, &tilt_x, &tilt_y);
+  return tilt_x;
+}
+
+float MotionEventAndroid::GetTiltY(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerTiltY(pointer_index);
+  }
+  float tilt_x, tilt_y;
+  float tilt_rad = ToValidFloat(source()->GetRawTilt(pointer_index));
+  float orientation_rad =
+      ToValidFloat(source()->GetRawOrientation(pointer_index));
+  ConvertTiltOrientationToTiltXY(tilt_rad, orientation_rad, &tilt_x, &tilt_y);
+  return tilt_y;
+}
+
+base::TimeTicks MotionEventAndroid::GetRawDownTime() const {
+  CHECK(!cached_down_time_ms_.is_null());
   return cached_down_time_ms_;
+}
+
+float MotionEventAndroid::GetPressure(size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerPressure(pointer_index);
+  }
+  return source()->GetPressure(pointer_index);
 }
 
 float MotionEventAndroid::GetTangentialPressure(size_t pointer_index) const {
@@ -356,9 +443,40 @@ size_t MotionEventAndroid::GetHistorySize() const {
   return cached_history_size_;
 }
 
+base::TimeTicks MotionEventAndroid::GetHistoricalEventTime(
+    size_t historical_index) const {
+  return FromAndroidTime(source()->GetHistoricalEventTime(historical_index));
+}
+
+float MotionEventAndroid::GetHistoricalTouchMajor(
+    size_t pointer_index,
+    size_t historical_index) const {
+  return ToDips(
+      source()->GetHistoricalTouchMajorPix(pointer_index, historical_index));
+}
+
+float MotionEventAndroid::GetHistoricalX(size_t pointer_index,
+                                         size_t historical_index) const {
+  return ToDips(source()->GetHistoricalXPix(pointer_index, historical_index));
+}
+
+float MotionEventAndroid::GetHistoricalY(size_t pointer_index,
+                                         size_t historical_index) const {
+  return ToDips(source()->GetHistoricalYPix(pointer_index, historical_index));
+}
+
 int MotionEventAndroid::GetSourceDeviceId(size_t pointer_index) const {
   // Source device id is not supported.
   return -1;
+}
+
+ui::MotionEvent::ToolType MotionEventAndroid::GetToolType(
+    size_t pointer_index) const {
+  DCHECK_LT(pointer_index, GetPointerCount());
+  if (pointer_index < cached_pointers_.size()) {
+    return GetCachedPointerToolType(pointer_index);
+  }
+  return source()->GetToolType(pointer_index);
 }
 
 int MotionEventAndroid::GetButtonState() const {
@@ -369,70 +487,66 @@ int MotionEventAndroid::GetFlags() const {
   return cached_flags_;
 }
 
+int MotionEventAndroid::GetSource() const {
+  return source()->GetSource();
+}
+
 float MotionEventAndroid::ToDips(float pixels) const {
   return pixels * pix_to_dip_;
 }
 
-#define TOOL_TYPE_CASE(x)              \
-  case JNI_MotionEvent::TOOL_TYPE_##x: \
-    return MotionEventAndroid::ToolType::x
-
-MotionEventAndroid::ToolType MotionEventAndroid::FromAndroidToolType(
-    int android_tool_type) {
-  switch (android_tool_type) {
-    TOOL_TYPE_CASE(UNKNOWN);
-    TOOL_TYPE_CASE(FINGER);
-    TOOL_TYPE_CASE(STYLUS);
-    TOOL_TYPE_CASE(MOUSE);
-    TOOL_TYPE_CASE(ERASER);
-    default:
-      NOTREACHED() << "Invalid Android MotionEvent tool type: "
-                   << android_tool_type;
-  }
+int MotionEventAndroid::GetCachedPointerId(size_t pointer_index) const {
+  return cached_pointers_[pointer_index].id;
 }
 
-#undef TOOL_TYPE_CASE
-
-base::TimeTicks MotionEventAndroid::FromAndroidTime(base::TimeTicks time) {
-  ValidateEventTimeClock(&time);
-  return time;
+const gfx::PointF& MotionEventAndroid::GetCachedPointerPosition(
+    size_t pointer_index) const {
+  return cached_pointers_[pointer_index].pointer_data.position;
 }
 
-float MotionEventAndroid::ToValidFloat(float x) {
-  if (std::isnan(x)) {
-    return 0.f;
-  }
-
-  // Wildly large orientation values have been observed in the wild after device
-  // rotation. There's not much we can do in that case other than simply
-  // sanitize results beyond an absurd and arbitrary threshold.
-  if (std::abs(x) > 1e5f) {
-    return 0.f;
-  }
-
-  return x;
+float MotionEventAndroid::GetCachedPointerTouchMajor(
+    size_t pointer_index) const {
+  return cached_pointers_[pointer_index].pointer_data.touch_major;
 }
 
-// Convert tilt and orientation to tilt_x and tilt_y. Tilt_x and tilt_y will lie
-// in [-90, 90].
-void MotionEventAndroid::ConvertTiltOrientationToTiltXY(float tilt_rad,
-                                                        float orientation_rad,
-                                                        float* tilt_x,
-                                                        float* tilt_y) {
-  float r = sinf(tilt_rad);
-  float z = cosf(tilt_rad);
-  *tilt_x = base::RadToDeg(atan2f(sinf(-orientation_rad) * r, z));
-  *tilt_y = base::RadToDeg(atan2f(cosf(-orientation_rad) * r, z));
+float MotionEventAndroid::GetCachedPointerTouchMinor(
+    size_t pointer_index) const {
+  return cached_pointers_[pointer_index].touch_minor;
+}
+
+float MotionEventAndroid::GetCachedPointerPressure(size_t pointer_index) const {
+  return cached_pointers_[pointer_index].pressure;
+}
+
+float MotionEventAndroid::GetCachedPointerOrientation(
+    size_t pointer_index) const {
+  return cached_pointers_[pointer_index].orientation;
+}
+
+float MotionEventAndroid::GetCachedPointerTiltX(size_t pointer_index) const {
+  return cached_pointers_[pointer_index].tilt_x;
+}
+
+float MotionEventAndroid::GetCachedPointerTiltY(size_t pointer_index) const {
+  return cached_pointers_[pointer_index].tilt_y;
+}
+
+MotionEvent::ToolType MotionEventAndroid::GetCachedPointerToolType(
+    size_t pointer_index) const {
+  return cached_pointers_[pointer_index].tool_type;
 }
 
 MotionEventAndroid::CachedPointer MotionEventAndroid::FromAndroidPointer(
     const Pointer& pointer) const {
   CachedPointer result;
   result.id = pointer.id;
-  result.position =
+  result.pointer_data.position =
       gfx::PointF(ToDips(pointer.pos_x_pixels), ToDips(pointer.pos_y_pixels));
-  result.touch_major = ToDips(pointer.touch_major_pixels);
+  result.pointer_data.touch_major = ToDips(pointer.touch_major_pixels);
   result.touch_minor = ToDips(pointer.touch_minor_pixels);
+  if (cached_action_ != Action::UP) {
+    result.pressure = pointer.pressure;
+  }
   result.orientation = ToValidFloat(pointer.orientation_rad);
   float tilt_rad = ToValidFloat(pointer.tilt_rad);
   ConvertTiltOrientationToTiltXY(tilt_rad, result.orientation, &result.tilt_x,
@@ -444,15 +558,8 @@ MotionEventAndroid::CachedPointer MotionEventAndroid::FromAndroidPointer(
 MotionEventAndroid::CachedPointer MotionEventAndroid::CreateCachedPointer(
     const CachedPointer& pointer,
     const gfx::PointF& point) const {
-  CachedPointer result;
-  result.id = pointer.id;
-  result.position = point;
-  result.touch_major = pointer.touch_major;
-  result.touch_minor = pointer.touch_minor;
-  result.orientation = pointer.orientation;
-  result.tilt_x = pointer.tilt_x;
-  result.tilt_y = pointer.tilt_y;
-  result.tool_type = pointer.tool_type;
+  CachedPointer result = pointer;
+  result.pointer_data.position = point;
   return result;
 }
 

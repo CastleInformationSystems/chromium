@@ -4,13 +4,20 @@
 
 package org.chromium.chrome.browser.tabmodel;
 
+import static org.chromium.chrome.browser.tab.TabStateStorageServiceFactory.createBatch;
+
+import org.chromium.base.Holder;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ActivityType;
+import org.chromium.chrome.browser.flags.CustomTabProfileType;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabModelImpl.IncognitoTabModelDelegate;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
 
 /** Stores all the variables needed to create an Incognito TabModelImpl when it is needed. */
+@NullMarked
 class IncognitoTabModelImplCreator implements IncognitoTabModelDelegate {
     private final ProfileProvider mProfileProvider;
     private final TabCreator mRegularTabCreator;
@@ -21,8 +28,10 @@ class IncognitoTabModelImplCreator implements IncognitoTabModelDelegate {
     private final AsyncTabParamsManager mAsyncTabParamsManager;
     private final TabModelDelegate mModelDelegate;
     private final TabRemover mTabRemover;
+    private final TabUngrouperFactory mTabUngrouperFactory;
 
     private final @ActivityType int mActivityType;
+    private final @Nullable @CustomTabProfileType Integer mCustomTabProfileType;
 
     /**
      * Constructor for an IncognitoTabModelImplCreator, used by {@link IncognitoTabModelImpl}.
@@ -39,8 +48,10 @@ class IncognitoTabModelImplCreator implements IncognitoTabModelDelegate {
      * @param nextTabPolicySupplier Supplies the policy to pick a next tab if the current is closed
      * @param asyncTabParamsManager An {@link AsyncTabParamsManager} instance.
      * @param activityType Type of the activity for the tab model.
+     * @param customTabProfileType Profile type of the custom tab, or null if not a custom tab.
      * @param modelDelegate Delegate to handle external dependencies and interactions.
      * @param tabRemover Delegate to handle removing tabs tabs.
+     * @param tabUngrouperFactory Factory to create a {@link TabUngrouper}.
      */
     IncognitoTabModelImplCreator(
             ProfileProvider profileProvider,
@@ -51,8 +62,10 @@ class IncognitoTabModelImplCreator implements IncognitoTabModelDelegate {
             NextTabPolicySupplier nextTabPolicySupplier,
             AsyncTabParamsManager asyncTabParamsManager,
             @ActivityType int activityType,
+            @Nullable @CustomTabProfileType Integer customTabProfileType,
             TabModelDelegate modelDelegate,
-            TabRemover tabRemover) {
+            TabRemover tabRemover,
+            TabUngrouperFactory tabUngrouperFactory) {
         mProfileProvider = profileProvider;
         mRegularTabCreator = regularTabCreator;
         mIncognitoTabCreator = incognitoTabCreator;
@@ -61,25 +74,36 @@ class IncognitoTabModelImplCreator implements IncognitoTabModelDelegate {
         mNextTabPolicySupplier = nextTabPolicySupplier;
         mAsyncTabParamsManager = asyncTabParamsManager;
         mActivityType = activityType;
+        mCustomTabProfileType = customTabProfileType;
         mModelDelegate = modelDelegate;
         mTabRemover = tabRemover;
+        mTabUngrouperFactory = tabUngrouperFactory;
     }
 
     @Override
     public TabModelInternal createTabModel() {
-        return new TabModelImpl(
-                mProfileProvider.getOffTheRecordProfile(true),
-                mActivityType,
-                mRegularTabCreator,
-                mIncognitoTabCreator,
-                mOrderController,
-                mTabContentManager,
-                mNextTabPolicySupplier,
-                mAsyncTabParamsManager,
-                mModelDelegate,
-                mTabRemover,
-                /* supportUndo= */ false,
-                /* isArchivedTabModel= */ false);
+        Holder<@Nullable TabGroupModelFilter> filterHolder = new Holder<>(null);
+        TabUngrouper tabUngrouper =
+                mTabUngrouperFactory.create(/* isIncognitoBranded= */ true, filterHolder);
+        TabCollectionTabModelImpl model =
+                new TabCollectionTabModelImpl(
+                        mProfileProvider.getOrCreateOffTheRecordProfile(),
+                        mActivityType,
+                        mCustomTabProfileType,
+                        TabModelType.STANDARD,
+                        mRegularTabCreator,
+                        mIncognitoTabCreator,
+                        mOrderController,
+                        mTabContentManager,
+                        mNextTabPolicySupplier,
+                        mModelDelegate,
+                        mAsyncTabParamsManager,
+                        mTabRemover,
+                        tabUngrouper,
+                        () -> createBatch(mProfileProvider.getOriginalProfile()),
+                        /* supportUndo= */ false);
+        filterHolder.value = model;
+        return model;
     }
 
     @Override

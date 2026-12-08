@@ -4,13 +4,14 @@
 
 #include "chrome/browser/ui/views/toolbar/app_menu.h"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "base/auto_reset.h"
-#include "base/containers/contains.h"
+#include "base/check_deref.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -18,6 +19,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
+#include "base/strings/string_util.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "base/time/time_override.h"
@@ -48,24 +50,42 @@
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/upgrade_detector/upgrade_detector.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/password_manager/core/common/password_manager_features.h"
+#include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/menu/menu_scroll_view_container.h"
 #include "ui/views/controls/menu/submenu_view.h"
+#include "ui/views/view.h"
 
 namespace {
+using testing::AllOf;
+using testing::Contains;
+using testing::Eq;
+using testing::Pointee;
+using testing::Property;
 
 class AppMenuBrowserTest : public UiBrowserTest {
  public:
+  AppMenuBrowserTest() {
+    // Disable the comparison tables submenu.
+    // TODO(crbug.com/429347589): Clean up and update test to work by triggering
+    // disruptive notification revocation (or other SH feature).
+    scoped_feature_list_.InitWithFeatures(
+        {}, /*disabled_features=*/{
+            features::kSafetyHubDisruptiveNotificationRevocation});
+  }
+
   // UiBrowserTest:
   void ShowUi(const std::string& name) override;
   bool VerifyUi() override;
@@ -92,6 +112,7 @@ class AppMenuBrowserTest : public UiBrowserTest {
  private:
   raw_ptr<Browser> browser_ = nullptr;
   std::optional<int> command_id_;
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 void AppMenuBrowserTest::ShowUi(const std::string& name) {
@@ -106,6 +127,7 @@ void AppMenuBrowserTest::ShowUi(const std::string& name) {
       // Submenus present in all versions.
       {"history", IDC_RECENT_TABS_MENU},
       {"bookmarks", IDC_BOOKMARKS_MENU},
+      {"bookmarks_comparison_tables", IDC_BOOKMARKS_MENU},
       {"more_tools", IDC_MORE_TOOLS_MENU},
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
       {"help", IDC_HELP_MENU},
@@ -175,25 +197,6 @@ void AppMenuBrowserTest::WaitForUserDismissal() {
   run_loop.Run();
 }
 
-// Test case for menus that only appear after Chrome Refresh.
-class AppMenuBrowserTestRefreshOnly : public AppMenuBrowserTest {
- public:
-  AppMenuBrowserTestRefreshOnly() {
-    // TODO(pkasting): It would be better if the tests below merely
-    // GTEST_SKIP()ed if the appropriate features weren't set, but in local
-    // testing that seemed to result in them always being skipped when the
-    // default feature state wasn't correct, even when setting the correct state
-    // via command-line flags. Probably I was doing something wrong...
-    scoped_feature_list_.InitWithFeatures(
-        {// Needed for the "extensions" test
-         features::kExtensionsMenuInAppMenu},
-        {});
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
 // This test shows the app-menu with a closed window added to the
 // TabRestoreService. This is a regression test to ensure menu code handles this
 // properly (this was triggering a crash in AppMenu where it was trying to make
@@ -210,15 +213,16 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, ShowWithRecentlyClosedWindow) {
   Browser* second_browser = CreateBrowser(browser()->profile());
   content::WebContents* new_contents = chrome::AddSelectedTabWithURL(
       second_browser,
-      ui_test_utils::GetTestUrl(base::FilePath(),
-                                base::FilePath().AppendASCII("simple.html")),
+      chrome_test_utils::GetTestUrl(
+          base::FilePath(), base::FilePath().AppendASCII("simple.html")),
       ui::PAGE_TRANSITION_TYPED);
   EXPECT_TRUE(content::WaitForLoadStop(new_contents));
+  ui_test_utils::BrowserDestroyedObserver observer(second_browser);
   chrome::CloseWindow(second_browser);
-  ui_test_utils::WaitForBrowserToClose(second_browser);
-  EXPECT_TRUE(base::Contains(tab_restore_service->entries(),
-                             sessions::tab_restore::Type::WINDOW,
-                             &sessions::tab_restore::Entry::type));
+  observer.Wait();
+  EXPECT_TRUE(std::ranges::contains(tab_restore_service->entries(),
+                                    sessions::tab_restore::Type::WINDOW,
+                                    &sessions::tab_restore::Entry::type));
 
   // Show the AppMenu.
   menu_button()->ShowMenu(views::MenuRunner::NO_FLAGS);
@@ -245,10 +249,6 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, InvokeUi_main) {
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly, InvokeUi_main) {
-  ShowAndVerifyUi();
-}
-
 // TODO(crbug.com/343368219): Flaky on Windows 10 x64 builds.
 #if BUILDFLAG(IS_WIN) && defined(ARCH_CPU_X86_64)
 #define MAYBE_InvokeUi_main_upgrade_available \
@@ -256,7 +256,7 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly, InvokeUi_main) {
 #else
 #define MAYBE_InvokeUi_main_upgrade_available InvokeUi_main_upgrade_available
 #endif
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
                        MAYBE_InvokeUi_main_upgrade_available) {
   UpgradeDetector::GetInstance()->set_upgrade_notification_stage_for_testing(
       UpgradeDetector::UPGRADE_ANNOYANCE_CRITICAL);
@@ -264,7 +264,13 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly, InvokeUi_main_guest) {
+// TODO(crbug.com/484789570): Flaky on Windows 10 x64 builds.
+#if BUILDFLAG(IS_WIN) && defined(ARCH_CPU_X86_64)
+#define MAYBE_InvokeUi_main_guest DISABLED_InvokeUi_main_guest
+#else
+#define MAYBE_InvokeUi_main_guest InvokeUi_main_guest
+#endif
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, MAYBE_InvokeUi_main_guest) {
 // TODO(crbug.com/40899974): ChromeOS specific profile logic still needs to be
 // updated, setup this test for a Guest user session with appropriate command
 // line switches afterwards.
@@ -274,7 +280,7 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly, InvokeUi_main_guest) {
 #endif
 }
 
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly, InvokeUi_main_incognito) {
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, DISABLED_InvokeUi_main_incognito) {
   auto browser_resetter = SetBrowser(CreateIncognitoBrowser());
   ShowAndVerifyUi();
 }
@@ -301,6 +307,70 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, AppMenuViewAccessibleProperties) {
   EXPECT_EQ(data.role, ax::mojom::Role::kMenu);
 }
 
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, FullscreenButtonState) {
+  menu_button()->ShowMenu(views::MenuRunner::NO_FLAGS);
+  views::View& zoom_view =
+      CHECK_DEREF(menu_button()->app_menu()->GetZoomAppMenuViewForTest());
+
+  EXPECT_THAT(
+      zoom_view.GetChildrenInZOrder(),
+      Contains(Pointee(AllOf(
+          Property(&views::View::GetTooltipText, Eq(u"Full screen")),
+          Property(&views::View::GetViewAccessibility,
+                   Property(&views::ViewAccessibility::GetCachedName,
+                            ::testing::Truly([](std::u16string_view value) {
+                              return value.starts_with(u"Full screen");
+                            }))),
+          Property(&views::View::GetEnabled, Eq(true))))));
+
+  browser()->GetBrowserView().SetCanFullscreen(false);
+
+  EXPECT_THAT(
+      zoom_view.GetChildrenInZOrder(),
+      Contains(Pointee(AllOf(
+          Property(&views::View::GetTooltipText, Eq(u"Full screen disabled")),
+          Property(&views::View::GetViewAccessibility,
+                   Property(&views::ViewAccessibility::GetCachedName,
+                            ::testing::Truly([](std::u16string_view value) {
+                              return value.starts_with(u"Full screen disabled");
+                            }))),
+          Property(&views::View::GetEnabled, Eq(false))))));
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, FullscreenButtonStateInFullscreen) {
+  chrome::ToggleFullscreenMode(browser());
+  ASSERT_TRUE(browser()->GetBrowserView().IsFullscreen());
+
+  menu_button()->ShowMenu(views::MenuRunner::NO_FLAGS);
+  views::View& zoom_view =
+      CHECK_DEREF(menu_button()->app_menu()->GetZoomAppMenuViewForTest());
+
+  EXPECT_THAT(
+      zoom_view.GetChildrenInZOrder(),
+      Contains(Pointee(AllOf(
+          Property(&views::View::GetTooltipText, Eq(u"Exit full screen")),
+          Property(&views::View::GetViewAccessibility,
+                   Property(&views::ViewAccessibility::GetCachedName,
+                            ::testing::Truly([](std::u16string_view value) {
+                              return value.starts_with(u"Exit full screen");
+                            }))),
+          Property(&views::View::GetEnabled, Eq(true))))));
+
+  // User should not be trapped in fullscreen mode so button is still enabled
+  browser()->GetBrowserView().SetCanFullscreen(false);
+
+  EXPECT_THAT(
+      zoom_view.GetChildrenInZOrder(),
+      Contains(Pointee(AllOf(
+          Property(&views::View::GetTooltipText, Eq(u"Exit full screen")),
+          Property(&views::View::GetViewAccessibility,
+                   Property(&views::ViewAccessibility::GetCachedName,
+                            ::testing::Truly([](std::u16string_view value) {
+                              return value.starts_with(u"Exit full screen");
+                            }))),
+          Property(&views::View::GetEnabled, Eq(true))))));
+}
+
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
 IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, InvokeUi_help) {
   ShowAndVerifyUi();
@@ -308,37 +378,33 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, InvokeUi_help) {
 #endif
 
 // TODO(crbug.com/375132024): Re-enable test.
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
                        DISABLED_InvokeUi_passwords_and_autofill) {
   ShowAndVerifyUi();
 }
 
 // TODO(crbug.com/375132024): Re-enable test.
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
-                       DISABLED_InvokeUi_reading_list) {
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, DISABLED_InvokeUi_reading_list) {
   ShowAndVerifyUi();
 }
 
 // TODO(crbug.com/375132024): Re-enable test.
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
-                       DISABLED_InvokeUi_extensions) {
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, DISABLED_InvokeUi_extensions) {
   ShowAndVerifyUi();
 }
 
 // TODO(crbug.com/375132024): Re-enable test.
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
-                       DISABLED_InvokeUi_find_and_edit) {
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, DISABLED_InvokeUi_find_and_edit) {
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly, InvokeUi_save_and_share) {
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, InvokeUi_save_and_share) {
   ShowAndVerifyUi();
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
 
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
-                       InvokeUi_main_profile_signed_in) {
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest, InvokeUi_main_profile_signed_in) {
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(browser()->profile());
   signin::MakePrimaryAccountAvailable(identity_manager, "user@example.com",
@@ -347,7 +413,7 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
 }
 
 // TODO(crbug.com/375132024): Re-enable test.
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
                        DISABLED_InvokeUi_profile_menu_in_app_menu_signed_out) {
   ProfileManager* profile_manager = g_browser_process->profile_manager();
   base::FilePath new_path = profile_manager->GenerateNextProfileDirectoryPath();
@@ -355,7 +421,7 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
                        InvokeUi_profile_menu_in_app_menu_signed_in) {
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(browser()->profile());
@@ -364,7 +430,7 @@ IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_F(AppMenuBrowserTestRefreshOnly,
+IN_PROC_BROWSER_TEST_F(AppMenuBrowserTest,
                        InvokeUi_profile_menu_in_app_menu_signin_not_allowed) {
   browser()->profile()->GetPrefs()->SetBoolean(prefs::kSigninAllowed, false);
   ShowAndVerifyUi();

@@ -33,7 +33,7 @@ using base::win::RegKey;
 using installer::InstallationState;
 
 const wchar_t GoogleUpdateSettings::kPoliciesKey[] =
-    L"SOFTWARE\\Policies\\Google\\Update";
+    L"SOFTWARE\\Policies\\Jatter\\Update";
 const wchar_t GoogleUpdateSettings::kUpdatePolicyValue[] = L"UpdateDefault";
 const wchar_t GoogleUpdateSettings::kDownloadPreferencePolicyValue[] =
     L"DownloadPreference";
@@ -50,7 +50,7 @@ const GoogleUpdateSettings::UpdatePolicy
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
         GoogleUpdateSettings::AUTOMATIC_UPDATES;
 #else
-        GoogleUpdateSettings::UPDATES_DISABLED;
+        GoogleUpdateSettings::AUTOMATIC_UPDATES;
 #endif
 
 namespace {
@@ -168,7 +168,6 @@ bool RemoveUserGoogleUpdateStrKey(const wchar_t* const name) {
          key.DeleteValue(name) == ERROR_SUCCESS;
 }
 
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
 // Populates |update_policy| with the UpdatePolicy enum value corresponding to a
 // DWORD read from the registry and returns true if |value| is within range.
 // If |value| is out of range, returns false without modifying |update_policy|.
@@ -187,7 +186,6 @@ bool GetUpdatePolicyFromDword(
   }
   return false;
 }
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 
 // Returns the stats consent tristate held in the registry keys given by the two
 // functions |state_key_fn_ptr| and |state_medium_key_fn_ptr|. The state is read
@@ -237,7 +235,7 @@ bool GoogleUpdateSettings::IsSystemInstall() {
 base::SequencedTaskRunner*
 GoogleUpdateSettings::CollectStatsConsentTaskRunner() {
   // TODO(fdoray): Use LazyThreadPoolSequencedTaskRunner::GetRaw() here instead
-  // of .Get().get() when it's added to the API, http://crbug.com/730170.
+  // of .Get().get() when it's added to the API, http://crbug.com/40524407.
   return g_collect_stats_consent_task_runner.Get().get();
 }
 
@@ -429,16 +427,9 @@ bool GoogleUpdateSettings::ClearReferral() {
   return ClearGoogleUpdateStrKey(google_update::kRegReferralField);
 }
 
-void GoogleUpdateSettings::UpdateInstallStatus(
-    bool system_install,
-    installer::ArchiveType archive_type,
-    int install_return_code) {
-  DCHECK(archive_type != installer::UNKNOWN_ARCHIVE_TYPE ||
-         install_return_code != 0);
-
+void GoogleUpdateSettings::UpdateInstallStatus() {
   installer::AdditionalParameters additional_parameters;
-  if (UpdateGoogleUpdateApKey(archive_type, install_return_code,
-                              &additional_parameters) &&
+  if (UpdateGoogleUpdateApKey(additional_parameters) &&
       !additional_parameters.Commit()) {
     PLOG(ERROR) << "Failed to write to application's ClientState key "
                 << google_update::kRegApField << " = "
@@ -460,36 +451,14 @@ void GoogleUpdateSettings::SetProgress(bool system_install,
 }
 
 bool GoogleUpdateSettings::UpdateGoogleUpdateApKey(
-    installer::ArchiveType archive_type,
-    int install_return_code,
-    installer::AdditionalParameters* additional_parameters) {
-  DCHECK(archive_type != installer::UNKNOWN_ARCHIVE_TYPE ||
-         install_return_code != 0);
-  bool modified = false;
-
-  if (archive_type == installer::FULL_ARCHIVE_TYPE || !install_return_code) {
-    if (additional_parameters->SetFullSuffix(false)) {
-      VLOG(1) << "Removed incremental installer failure key; "
-                 "switching to channel: "
-              << additional_parameters->value();
-      modified = true;
-    }
-  } else if (archive_type == installer::INCREMENTAL_ARCHIVE_TYPE) {
-    if (additional_parameters->SetFullSuffix(true)) {
-      VLOG(1) << "Incremental installer failed; switching to channel: "
-              << additional_parameters->value();
-      modified = true;
-    } else {
-      VLOG(1) << "Incremental installer failure; already on channel: "
-              << additional_parameters->value();
-    }
-  } else {
-    // It's okay if we don't know the archive type.  In this case, leave the
-    // "-full" suffix as we found it.
-    DCHECK_EQ(installer::UNKNOWN_ARCHIVE_TYPE, archive_type);
+    installer::AdditionalParameters& additional_parameters) {
+  if (additional_parameters.SetFullSuffix(false)) {
+    VLOG(1) << "Removed incremental installer failure key; "
+               "switching to channel: "
+            << additional_parameters.value();
+    return true;
   }
-
-  return modified;
+  return false;
 }
 
 GoogleUpdateSettings::UpdatePolicy GoogleUpdateSettings::GetAppUpdatePolicy(
@@ -498,7 +467,6 @@ GoogleUpdateSettings::UpdatePolicy GoogleUpdateSettings::GetAppUpdatePolicy(
   bool found_override = false;
   UpdatePolicy update_policy = kDefaultUpdatePolicy;
 
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   DCHECK(!app_guid.empty());
   RegKey policy_key;
 
@@ -520,7 +488,6 @@ GoogleUpdateSettings::UpdatePolicy GoogleUpdateSettings::GetAppUpdatePolicy(
       GetUpdatePolicyFromDword(value, &update_policy);
     }
   }
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 
   if (is_overridden != nullptr)
     *is_overridden = found_override;
@@ -530,7 +497,6 @@ GoogleUpdateSettings::UpdatePolicy GoogleUpdateSettings::GetAppUpdatePolicy(
 
 // static
 bool GoogleUpdateSettings::AreAutoupdatesEnabled() {
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   // Check the auto-update check period override. If it is 0 or exceeds the
   // maximum timeout, then for all intents and purposes auto updates are
   // disabled.
@@ -547,15 +513,10 @@ bool GoogleUpdateSettings::AreAutoupdatesEnabled() {
   UpdatePolicy app_policy =
       GetAppUpdatePolicy(install_static::GetAppGuid(), nullptr);
   return app_policy == AUTOMATIC_UPDATES || app_policy == AUTO_UPDATES_ONLY;
-#else   // BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  // Chromium does not auto update.
-  return false;
-#endif  // !BUILDFLAG(GOOGLE_CHROME_BRANDING)
 }
 
 // static
 bool GoogleUpdateSettings::ReenableAutoupdates() {
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   int needs_reset_count = 0;
   int did_reset_count = 0;
 
@@ -621,10 +582,6 @@ bool GoogleUpdateSettings::ReenableAutoupdates() {
     // policy set). Simply return whether or not we think updates are enabled.
     return AreAutoupdatesEnabled();
   }
-#else
-  // Non Google Chrome isn't going to autoupdate.
-  return true;
-#endif
 }
 
 // Reads and sanitizes the value of

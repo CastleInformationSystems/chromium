@@ -5,14 +5,15 @@
 #ifndef CC_PAINT_PAINT_IMAGE_H_
 #define CC_PAINT_PAINT_IMAGE_H_
 
+#include <array>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "base/gtest_prod_util.h"
 #include "base/memory/scoped_refptr.h"
 #include "cc/paint/deferred_paint_record.h"
-#include "cc/paint/frame_metadata.h"
 #include "cc/paint/image_animation_count.h"
 #include "cc/paint/paint_export.h"
 #include "cc/paint/paint_record.h"
@@ -37,11 +38,22 @@ class VideoFrame;
 
 namespace cc {
 
+struct FrameMetadata;
 class PaintImageGenerator;
 class PaintWorkletInput;
 class TextureBacking;
 
-enum class ImageType { kPNG, kJPEG, kWEBP, kGIF, kICO, kBMP, kAVIF, kInvalid };
+enum class ImageType {
+  kPNG,
+  kJPEG,
+  kWEBP,
+  kGIF,
+  kICO,
+  kBMP,
+  kAVIF,
+  kJXL,
+  kInvalid
+};
 
 // An encoded image may include several auxiliary images within it. This enum
 // is used to index those images. Auxiliary images can have different sizes and
@@ -93,8 +105,8 @@ struct CC_PAINT_EXPORT ImageHeaderMetadata {
   // The subsampling format used for the chroma planes, e.g., YUV 4:2:0.
   YUVSubsampling yuv_subsampling = YUVSubsampling::kUnknown;
 
-  // The HDR metadata included with the image, if present.
-  std::optional<gfx::HDRMetadata> hdr_metadata;
+  // Any HDR metadata included with the image.
+  gfx::HDRMetadata hdr_metadata;
 
   // The visible size of the image (i.e., the area that contains meaningful
   // pixels).
@@ -174,6 +186,10 @@ class CC_PAINT_EXPORT PaintImage {
     FrameKey(ContentId content_id, size_t frame_index);
     bool operator==(const FrameKey& other) const;
     bool operator!=(const FrameKey& other) const;
+    auto operator<=>(const FrameKey& other) const {
+      return std::tie(content_id_, frame_index_) <=>
+             std::tie(other.content_id_, other.frame_index_);
+    }
 
     size_t hash() const { return hash_; }
     std::string ToString() const;
@@ -309,9 +325,6 @@ class CC_PAINT_EXPORT PaintImage {
   }
   bool NeedsLayer() const;
   bool IsTextureBacked() const;
-  // Skia internally buffers commands and flushes them as necessary but there
-  // are some cases where we need to force a flush.
-  void FlushPendingSkiaOps();
   int width() const { return GetSkImageInfo().width(); }
   int height() const { return GetSkImageInfo().height(); }
   SkColorSpace* color_space() const {
@@ -323,7 +336,7 @@ class CC_PAINT_EXPORT PaintImage {
   }
   bool GetReinterpretAsSRGB() const { return reinterpret_as_srgb_; }
 
-  gfx::ContentColorUsage GetContentColorUsage(bool* is_hlg = nullptr) const;
+  gfx::ContentColorUsage GetContentColorUsage() const;
 
   // Returns whether this image will be decoded and rendered from YUV data
   // and fills out |info|. |supported_data_types| indicates the bit depths and
@@ -365,22 +378,22 @@ class CC_PAINT_EXPORT PaintImage {
   }
 
   bool IsOpaque() const;
-  bool HasGainmap() const {
+  bool HasGainmapInfo() const {
     DCHECK_EQ(gainmap_paint_image_generator_ != nullptr ||
                   gainmap_sk_image_ != nullptr,
               gainmap_info_.has_value());
     return gainmap_info_.has_value();
   }
   const SkGainmapInfo& GetGainmapInfo() const {
-    DCHECK(HasGainmap());
+    DCHECK(HasGainmapInfo());
     return gainmap_info_.value();
   }
 
-  std::optional<gfx::HDRMetadata> GetHDRMetadata() const {
+  gfx::HDRMetadata GetHDRMetadata() const {
     if (const auto* image_metadata = GetImageHeaderMetadata()) {
       return image_metadata->hdr_metadata;
     }
-    return std::nullopt;
+    return gfx::HDRMetadata();
   }
 
   std::string ToString() const;
@@ -430,9 +443,6 @@ class CC_PAINT_EXPORT PaintImage {
   // This is used by createImageBitmap's colorSpaceConversion:"none".
   bool reinterpret_as_srgb_ = false;
 
-  // The target HDR headroom for gainmap and global tone map application.
-  float target_hdr_headroom_ = 1.f;
-
   // Gainmap HDR metadata.
   sk_sp<SkImage> gainmap_sk_image_;
   sk_sp<PaintImageGenerator> gainmap_paint_image_generator_;
@@ -440,7 +450,7 @@ class CC_PAINT_EXPORT PaintImage {
 
   // HDR metadata used by global tone map application and (potentially but not
   // yet) gain map application.
-  std::optional<gfx::HDRMetadata> hdr_metadata_;
+  gfx::HDRMetadata hdr_metadata_;
 
   sk_sp<TextureBacking> texture_backing_;
 

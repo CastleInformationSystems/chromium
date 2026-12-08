@@ -5,9 +5,14 @@
 #ifndef CHROME_BROWSER_CONTEXTUAL_CUEING_CONTEXTUAL_CUEING_HELPER_H_
 #define CHROME_BROWSER_CONTEXTUAL_CUEING_CONTEXTUAL_CUEING_HELPER_H_
 
+#include <optional>
+
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
-#include "components/optimization_guide/core/optimization_guide_decision.h"
+#include "base/time/time.h"
+#include "base/types/expected.h"
+#include "chrome/browser/contextual_cueing/contextual_cueing_enums.h"
+#include "components/optimization_guide/core/hints/optimization_guide_decision.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 
@@ -21,6 +26,7 @@ namespace contextual_cueing {
 
 class ContextualCueingService;
 class ScopedNudgeDecisionRecorder;
+struct CueingResult;
 
 class ContextualCueingHelper
     : public content::WebContentsObserver,
@@ -35,9 +41,24 @@ class ContextualCueingHelper
   ~ContextualCueingHelper() override;
 
   // content::WebContentsObserver:
+  void PrimaryPageChanged(content::Page& page) override;
   void DidFinishNavigation(
       content::NavigationHandle* navigation_handle) override;
   void PrimaryMainDocumentElementAvailable() override;
+  void OnFirstContentfulPaintInPrimaryMainFrame() override;
+  void DocumentOnLoadCompletedInPrimaryMainFrame() override;
+
+  // Returns when the last primary main frame navigation was committed if the
+  // navigation was a same document navigation.
+  std::optional<base::TimeTicks> last_same_doc_navigation_committed() const {
+    return last_same_doc_navigation_committed_;
+  }
+
+  // Returns whether the last primary main frame navigation that was committed
+  // has already past FCP.
+  bool has_first_contentful_paint() const {
+    return has_first_contentful_paint_;
+  }
 
   tabs::GlicNudgeController* GetGlicNudgeController();
 
@@ -55,9 +76,14 @@ class ContextualCueingHelper
   void OnCueingDecision(
       std::unique_ptr<ScopedNudgeDecisionRecorder> decision_recorder,
       base::TimeTicks document_available_time,
-      std::string cue_label);
+      base::expected<CueingResult, NudgeDecision> decision_result);
 
   bool IsBrowserBlockingNudges(ScopedNudgeDecisionRecorder* recorder);
+
+  // When the last same doc navigation was committed.
+  std::optional<base::TimeTicks> last_same_doc_navigation_committed_;
+
+  bool has_first_contentful_paint_ = false;
 
   // Not owned and guaranteed to outlive `this`.
   raw_ptr<OptimizationGuideKeyedService> optimization_guide_keyed_service_ =

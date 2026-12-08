@@ -8,42 +8,65 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
-
 import org.chromium.base.IntentUtils;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tabwindow.TabWindowInfo;
+import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 import org.chromium.components.browser_ui.settings.SettingsNavigation.SettingsFragment;
+import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.action.OmniboxAction;
 import org.chromium.components.omnibox.action.OmniboxActionDelegate;
 import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.url.GURL;
 
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** Handle the events related to {@link OmniboxAction}. */
+@NullMarked
 public class OmniboxActionDelegateImpl implements OmniboxActionDelegate {
-    private final @NonNull Context mContext;
-    private final @NonNull Consumer<String> mOpenUrlInExistingTabElseNewTabCb;
-    private final @NonNull Runnable mOpenIncognitoTabCb;
-    private final @NonNull Runnable mOpenPasswordSettingsCb;
-    private final @NonNull Supplier<Tab> mTabSupplier;
+    /** Callback to bring the tab window to foreground and switch to the tab. */
+    @NullMarked
+    public interface BringTabToFrontCallback {
+        /**
+         * Invoked to bring the tab window to foreground and switch to the tab.
+         *
+         * @param tabWindowInfo The info of the {@link Tab}.
+         * @param url The page url of the {@link Tab}.
+         */
+        void onResult(TabWindowInfo tabWindowInfo, GURL url);
+    }
+
+    private final Context mContext;
+    private final Consumer<String> mOpenUrlInExistingTabElseNewTabCb;
+    private final Runnable mOpenIncognitoTabCb;
+    private final Runnable mOpenPasswordSettingsCb;
+    private final Supplier<@Nullable Tab> mTabSupplier;
     private final @Nullable Runnable mOpenQuickDeleteCb;
+    private final Supplier<@Nullable TabWindowManager> mTabWindowManagerSupplier;
+    private final BringTabToFrontCallback mBringTabToFrontCallback;
+    private @Nullable AutocompleteInput mAutocompleteInput;
 
     public OmniboxActionDelegateImpl(
-            @NonNull Context context,
-            @NonNull Supplier<Tab> tabSupplier,
-            @NonNull Consumer<String> openUrlInExistingTabElseNewTabCb,
-            @NonNull Runnable openIncognitoTabCb,
-            @NonNull Runnable openPasswordSettingsCb,
-            @Nullable Runnable openQuickDeleteCb) {
+            Context context,
+            Supplier<@Nullable Tab> tabSupplier,
+            Consumer<String> openUrlInExistingTabElseNewTabCb,
+            Runnable openIncognitoTabCb,
+            Runnable openPasswordSettingsCb,
+            @Nullable Runnable openQuickDeleteCb,
+            Supplier<@Nullable TabWindowManager> tabWindowManagerSupplier,
+            BringTabToFrontCallback bringTabToFrontCallback) {
         mContext = context;
         mTabSupplier = tabSupplier;
         mOpenUrlInExistingTabElseNewTabCb = openUrlInExistingTabElseNewTabCb;
         mOpenIncognitoTabCb = openIncognitoTabCb;
         mOpenPasswordSettingsCb = openPasswordSettingsCb;
         mOpenQuickDeleteCb = openQuickDeleteCb;
+        mTabWindowManagerSupplier = tabWindowManagerSupplier;
+        mBringTabToFrontCallback = bringTabToFrontCallback;
     }
 
     @Override
@@ -87,7 +110,7 @@ public class OmniboxActionDelegateImpl implements OmniboxActionDelegate {
     }
 
     @Override
-    public boolean startActivity(@NonNull Intent intent) {
+    public boolean startActivity(Intent intent) {
         try {
             if (IntentUtils.intentTargetsSelf(intent)) {
                 IntentUtils.addTrustedIntentExtras(intent);
@@ -97,5 +120,28 @@ public class OmniboxActionDelegateImpl implements OmniboxActionDelegate {
         } catch (ActivityNotFoundException e) {
         }
         return false;
+    }
+
+    @Override
+    public boolean switchToTab(int tabId, GURL url) {
+        TabWindowManager tabWindowManager = mTabWindowManagerSupplier.get();
+        if (tabWindowManager == null) return false;
+
+        TabWindowInfo tabWindowInfo = tabWindowManager.getTabWindowInfoById(tabId);
+        if (tabWindowInfo == null || tabWindowInfo.windowId == TabWindowManager.INVALID_WINDOW_ID) {
+            return false;
+        }
+
+        mBringTabToFrontCallback.onResult(tabWindowInfo, url);
+        return true;
+    }
+
+    public void setAutocompleteInput(@Nullable AutocompleteInput input) {
+        mAutocompleteInput = input;
+    }
+
+    @Override
+    public @Nullable AutocompleteInput getAutocompleteInput() {
+        return mAutocompleteInput;
     }
 }

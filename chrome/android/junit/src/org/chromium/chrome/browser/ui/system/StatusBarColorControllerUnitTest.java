@@ -5,17 +5,19 @@
 package org.chromium.chrome.browser.ui.system;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import android.content.Context;
+import android.app.Activity;
 import android.graphics.Color;
-import android.view.ContextThemeWrapper;
-import android.view.Window;
 
-import androidx.test.core.app.ApplicationProvider;
+import androidx.annotation.ColorInt;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
 
 import org.junit.Before;
@@ -26,24 +28,31 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLooper;
 
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.OneshotSupplierImpl;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Features;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ActivityTabProvider;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.layouts.LayoutManager;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
+import org.chromium.chrome.browser.ntp.NewTabPage;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
+import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo;
+import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo.NtpThemeColorId;
+import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorUtils;
+import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiThemeUtil;
 import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
 import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
 import org.chromium.chrome.browser.ui.system.StatusBarColorController.StatusBarColorProvider;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
-import org.chromium.components.browser_ui.edge_to_edge.EdgeToEdgeSystemBarColorHelper;
 import org.chromium.ui.base.TestActivity;
+import org.chromium.ui.edge_to_edge.EdgeToEdgeSystemBarColorHelper;
+import org.chromium.ui.util.ColorUtils;
 
 /* Unit tests for StatusBarColorController behavior. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -55,80 +64,92 @@ public class StatusBarColorControllerUnitTest {
             new ActivityScenarioRule<>(TestActivity.class);
 
     @Mock private StatusBarColorProvider mStatusBarColorProvider;
-    @Mock private ObservableSupplier<LayoutManager> mLayoutManagerSupplier;
     @Mock private ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
-    @Mock private ActivityTabProvider mActivityTabProvider;
     @Mock private TopUiThemeColorProvider mTopUiThemeColorProvider;
     @Mock private EdgeToEdgeSystemBarColorHelper mSystemBarColorHelper;
     @Mock private DesktopWindowStateManager mDesktopWindowStateManager;
+    @Mock private Tab mNtpTab;
+    @Mock private NewTabPage mNewTabPage;
 
+    private final MonotonicObservableSupplier<LayoutManager> mLayoutManagerSupplier =
+            ObservableSuppliers.alwaysNull();
+
+    private final ActivityTabProvider mActivityTabProvider = new ActivityTabProvider();
+    private final SettableNonNullObservableSupplier<Integer> mOverviewColorSupplier =
+            ObservableSuppliers.createNonNull(Color.TRANSPARENT);
     private StatusBarColorController mStatusBarColorController;
-    private Window mWindow;
-    private Context mContext;
+    private Activity mActivity;
 
     @Before
     public void setup() {
         mActivityScenarioRule.getScenario().onActivity(this::onActivity);
-        mContext =
-                new ContextThemeWrapper(
-                        ApplicationProvider.getApplicationContext(),
-                        R.style.Theme_BrowserUI_DayNight);
     }
 
     private void onActivity(TestActivity activity) {
-        mWindow = activity.getWindow();
+        mActivity = activity;
     }
 
     @Test
-    @Features.EnableFeatures({ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE})
     @Config(sdk = 30) // Min version needed for e2e everywhere
     public void testSetStatusBarColor_EdgeToEdgeEnabled() {
-        StatusBarColorController.setStatusBarColor(mSystemBarColorHelper, mWindow, Color.BLUE);
-        verify(mSystemBarColorHelper).setStatusBarColor(Color.BLUE);
+        StatusBarColorController.setStatusBarColor(mSystemBarColorHelper, mActivity, Color.BLUE);
+        verify(mSystemBarColorHelper).setStatusBarColor(Color.BLUE, false);
 
-        StatusBarColorController.setStatusBarColor(mSystemBarColorHelper, mWindow, Color.RED);
-        verify(mSystemBarColorHelper).setStatusBarColor(Color.RED);
+        StatusBarColorController.setStatusBarColor(mSystemBarColorHelper, mActivity, Color.RED);
+        verify(mSystemBarColorHelper).setStatusBarColor(Color.RED, false);
+    }
+
+    @Test
+    @Config(sdk = 30) // Min version needed for e2e everywhere
+    public void testSetStatusBarColor_EdgeToEdgeEnabled_UseLightIconColor() {
+        StatusBarColorController.setStatusBarColor(
+                mSystemBarColorHelper, mActivity, Color.BLUE, /* forceLightIconColor= */ true);
+        verify(mSystemBarColorHelper).setStatusBarColor(Color.BLUE, true);
+
+        StatusBarColorController.setStatusBarColor(
+                mSystemBarColorHelper, mActivity, Color.RED, /* forceLightIconColor= */ true);
+        verify(mSystemBarColorHelper).setStatusBarColor(Color.RED, true);
     }
 
     @Test
     public void testSetStatusBarColor_EdgeToEdgeDisabled() {
-        StatusBarColorController.setStatusBarColor(mSystemBarColorHelper, mWindow, Color.BLUE);
+        StatusBarColorController.setStatusBarColor(mSystemBarColorHelper, mActivity, Color.BLUE);
         verify(mSystemBarColorHelper, times(0)).setStatusBarColor(anyInt());
 
-        StatusBarColorController.setStatusBarColor(null, mWindow, Color.BLUE);
+        StatusBarColorController.setStatusBarColor(null, mActivity, Color.BLUE);
         verify(mSystemBarColorHelper, times(0)).setStatusBarColor(anyInt());
     }
 
     @Test
     public void testInitialStatusBarColorOnTablet_NotInDesktopWindow() {
-        initialize(/* isTablet */ true, /* isInDesktopWindow= */ false);
+        initialize(/* isTablet= */ true, /* isInDesktopWindow= */ false);
         mStatusBarColorController.updateStatusBarColor();
         assertEquals(
                 "Status bar color is incorrect.",
-                TabUiThemeUtil.getTabStripBackgroundColor(mContext, /* isIncognito= */ false),
+                TabUiThemeUtil.getTabStripBackgroundColor(mActivity, /* isIncognito= */ false),
                 mStatusBarColorController.getStatusBarColorWithoutStatusIndicator());
     }
 
     @Test
     public void testInitialStatusBarColorOnTablet_InFocusedDesktopWindow() {
         when(mDesktopWindowStateManager.isInUnfocusedDesktopWindow()).thenReturn(false);
-        initialize(/* isTablet */ true, /* isInDesktopWindow= */ true);
+        initialize(/* isTablet= */ true, /* isInDesktopWindow= */ true);
         mStatusBarColorController.updateStatusBarColor();
         assertEquals(
                 "Status bar color is incorrect.",
-                TabUiThemeUtil.getTabStripBackgroundColor(mContext, /* isIncognito= */ false),
+                TabUiThemeUtil.getTabStripBackgroundColor(mActivity, /* isIncognito= */ false),
                 mStatusBarColorController.getStatusBarColorWithoutStatusIndicator());
     }
 
     @Test
     public void testInitialStatusBarColorOnTablet_InUnfocusedDesktopWindow() {
         when(mDesktopWindowStateManager.isInUnfocusedDesktopWindow()).thenReturn(true);
-        initialize(/* isTablet */ true, /* isInDesktopWindow= */ true);
+        initialize(/* isTablet= */ true, /* isInDesktopWindow= */ true);
         mStatusBarColorController.updateStatusBarColor();
         assertEquals(
                 "Status bar color is incorrect.",
                 TabUiThemeUtil.getTabStripBackgroundColor(
-                        mContext,
+                        mActivity,
                         /* isIncognito= */ false,
                         /* isInDesktopWindow= */ true,
                         /* isActivityFocused= */ false),
@@ -136,13 +157,41 @@ public class StatusBarColorControllerUnitTest {
     }
 
     @Test
+    public void testOverviewMode() {
+        initialize(/* isTablet= */ false, /* isInDesktopWindow= */ false);
+        mOverviewColorSupplier.set(Color.RED);
+        assertEquals(
+                "Status bar color is incorrect.",
+                Color.RED,
+                mStatusBarColorController.calculateFinalStatusBarColor());
+    }
+
+    @Test
+    public void testOverviewModeOverlay() {
+        initialize(/* isTablet= */ false, /* isInDesktopWindow= */ false);
+        mStatusBarColorController.updateStatusBarColor();
+        mStatusBarColorController.onScrimColorChanged(Color.TRANSPARENT);
+
+        @ColorInt int expectedColor = ColorUtils.setAlphaComponentWithFloat(Color.RED, 0.5f);
+        mOverviewColorSupplier.set(expectedColor);
+        expectedColor =
+                ColorUtils.overlayColor(
+                        mStatusBarColorController.getStatusBarColorWithoutStatusIndicator(),
+                        expectedColor);
+        assertEquals(
+                "Status bar color is incorrect.",
+                expectedColor,
+                mStatusBarColorController.calculateFinalStatusBarColor());
+    }
+
+    @Test
     public void testOnTopResumedActivityChanged() {
         initialize(/* isTablet= */ true, /* isInDesktopWindow= */ true);
         int focusedStripColor =
-                TabUiThemeUtil.getTabStripBackgroundColor(mContext, /* isIncognito= */ false);
+                TabUiThemeUtil.getTabStripBackgroundColor(mActivity, /* isIncognito= */ false);
         int unfocusedStripColor =
                 TabUiThemeUtil.getTabStripBackgroundColor(
-                        mContext,
+                        mActivity,
                         /* isIncognito= */ false,
                         /* isInDesktopWindow= */ true,
                         /* isActivityFocused= */ false);
@@ -162,23 +211,141 @@ public class StatusBarColorControllerUnitTest {
                 mStatusBarColorController.getStatusBarColorWithoutStatusIndicator());
     }
 
+    @Test
+    public void testAddHomepageStateListener() {
+        NtpCustomizationConfigManager configManager = new NtpCustomizationConfigManager();
+        NtpCustomizationConfigManager.setInstanceForTesting(configManager);
+        int size = configManager.getListenersSizeForTesting();
+
+        initialize(
+                /* isTablet= */ false,
+                /* isInDesktopWindow= */ false,
+                /* supportEdgeToEdge= */ true);
+        assertEquals(size + 1, configManager.getListenersSizeForTesting());
+
+        mStatusBarColorController.onDestroy();
+        assertEquals(size, configManager.getListenersSizeForTesting());
+    }
+
+    @Test
+    public void testBackgroundColorForNtp() {
+        @ColorInt
+        int defaultNtpBackground = mActivity.getColor(R.color.home_surface_background_color);
+        NtpThemeColorInfo colorInfo =
+                NtpThemeColorUtils.createNtpThemeColorInfo(
+                        mActivity, NtpThemeColorId.NTP_COLORS_AQUA);
+        @ColorInt
+        int currentNtpBackground =
+                NtpThemeColorUtils.getBackgroundColorFromColorInfo(mActivity, colorInfo);
+
+        NtpCustomizationConfigManager ntpCustomizationConfigManager =
+                new NtpCustomizationConfigManager();
+        NtpCustomizationConfigManager.setInstanceForTesting(ntpCustomizationConfigManager);
+
+        ntpCustomizationConfigManager.setBackgroundTypeForTesting(NtpBackgroundType.CHROME_COLOR);
+        ntpCustomizationConfigManager.setNtpThemeColorInfoForTesting(colorInfo);
+
+        // Verifies when customized NTP background isn't supported, the status bar color is set to
+        // the default NTP background color.
+        initialize(
+                /* isTablet= */ false,
+                /* isInDesktopWindow= */ false,
+                /* supportEdgeToEdge= */ false);
+        assertEquals(
+                defaultNtpBackground,
+                mStatusBarColorController.getBackgroundColorForNtpForTesting());
+
+        // Verifies when customized NTP background is supported, the status bar color is set to
+        // the customized NTP background color.
+        initialize(
+                /* isTablet= */ false,
+                /* isInDesktopWindow= */ false,
+                /* supportEdgeToEdge= */ true);
+        assertEquals(
+                currentNtpBackground,
+                mStatusBarColorController.getBackgroundColorForNtpForTesting());
+        ntpCustomizationConfigManager.resetForTesting();
+    }
+
+    @Test
+    public void testOnToolbarExpandingOnNtp() {
+        initialize(
+                /* isTablet= */ false,
+                /* isInDesktopWindow= */ false,
+                /* supportEdgeToEdge= */ true);
+        @ColorInt
+        int defaultNtpBackground = mActivity.getColor(R.color.home_surface_background_color);
+        assertEquals(
+                defaultNtpBackground,
+                mStatusBarColorController.getBackgroundColorForNtpForTesting());
+
+        mStatusBarColorController.onToolbarExpandingOnNtp(true);
+        assertFalse(mStatusBarColorController.getForceLightIconColorForNtpForTesting());
+
+        mStatusBarColorController.onToolbarExpandingOnNtp(false);
+        assertTrue(mStatusBarColorController.getForceLightIconColorForNtpForTesting());
+    }
+
+    @Test
+    public void testOnBackgroundImageChanged() {
+        initialize(
+                /* isTablet= */ false,
+                /* isInDesktopWindow= */ false,
+                /* supportEdgeToEdge= */ true);
+        @ColorInt
+        int defaultNtpBackground = mActivity.getColor(R.color.home_surface_background_color);
+        assertEquals(
+                defaultNtpBackground,
+                mStatusBarColorController.getBackgroundColorForNtpForTesting());
+
+        mStatusBarColorController.updateForceLightIconColorForNtp();
+        assertTrue(mStatusBarColorController.getForceLightIconColorForNtpForTesting());
+    }
+
+    @Test
+    @Config(sdk = 30) // Min version needed for e2e everywhere
+    public void testForceLightIconColorForNtp_DisabledWhenOmniboxFocused() {
+        // Set up a mock NTP tab.
+        when(mNtpTab.getNativePage()).thenReturn(mNewTabPage);
+
+        initialize(
+                /* isTablet= */ false,
+                /* isInDesktopWindow= */ false,
+                /* supportEdgeToEdge= */ true);
+
+        // Set the NTP tab after initialization so the tab observer can pick it up.
+        mActivityTabProvider.setForTesting(mNtpTab);
+        mStatusBarColorController.updateForceLightIconColorForNtp();
+
+        // When omnibox not gains focus, should force light icon color.
+        mStatusBarColorController.onUrlFocusChange(/* hasFocus= */ false);
+        verify(mSystemBarColorHelper, atLeastOnce()).setStatusBarColor(anyInt(), eq(true));
+
+        // When omnibox gains focus, should NOT force light icon color.
+        mStatusBarColorController.onUrlFocusChange(/* hasFocus= */ true);
+        verify(mSystemBarColorHelper, atLeastOnce()).setStatusBarColor(anyInt(), eq(false));
+    }
+
     private void initialize(boolean isTablet, boolean isInDesktopWindow) {
-        OneshotSupplierImpl<DesktopWindowStateManager> desktopWindowStateManagerSupplier =
-                new OneshotSupplierImpl<>();
-        desktopWindowStateManagerSupplier.set(mDesktopWindowStateManager);
+        initialize(isTablet, isInDesktopWindow, /* supportEdgeToEdge= */ false);
+    }
+
+    private void initialize(
+            boolean isTablet, boolean isInDesktopWindow, boolean supportEdgeToEdge) {
         AppHeaderUtils.setAppInDesktopWindowForTesting(isInDesktopWindow);
         mStatusBarColorController =
                 new StatusBarColorController(
-                        mWindow,
+                        mActivity,
                         isTablet,
-                        mContext,
                         mStatusBarColorProvider,
                         mLayoutManagerSupplier,
                         mActivityLifecycleDispatcher,
                         mActivityTabProvider,
                         mTopUiThemeColorProvider,
                         mSystemBarColorHelper,
-                        desktopWindowStateManagerSupplier);
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+                        mDesktopWindowStateManager,
+                        mOverviewColorSupplier);
+        mStatusBarColorController.maybeInitializeForCustomizedNtp(mActivity, supportEdgeToEdge);
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
     }
 }

@@ -12,7 +12,6 @@
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part_ash.h"
-#include "chrome/browser/enterprise/signals/signals_common.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
@@ -22,6 +21,7 @@
 #include "chromeos/ash/components/network/network_state_handler.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #include "components/device_signals/core/browser/signals_types.h"
+#include "components/device_signals/core/common/common_types.h"
 #include "components/device_signals/core/common/signals_constants.h"
 #include "components/policy/proto/device_management_backend.pb.h"
 #include "components/prefs/pref_registry_simple.h"
@@ -52,8 +52,8 @@ constexpr char kWifiServicePath[] = "/service/stub_wifi";
 constexpr char kFakeSerialNumber[] = "fake_serial_number";
 constexpr char kFakeDeviceHostName[] = "fake_device_host_name";
 
-base::Value::List GetExpectedMacAddresses() {
-  base::Value::List mac_addresses;
+base::ListValue GetExpectedMacAddresses() {
+  base::ListValue mac_addresses;
   mac_addresses.Append(kMacAddress);
   return mac_addresses;
 }
@@ -148,7 +148,7 @@ IN_PROC_BROWSER_TEST_F(AshSignalsDecoratorBrowserTest,
 
   base::RunLoop run_loop;
   AshSignalsDecorator decorator(connector_, testing_profile());
-  base::Value::Dict signals;
+  base::DictValue signals;
   decorator.Decorate(signals, run_loop.QuitClosure());
 
   run_loop.Run();
@@ -169,13 +169,13 @@ IN_PROC_BROWSER_TEST_F(AshSignalsDecoratorBrowserTest,
   auto disk_encrypted = signals.FindInt(device_signals::names::kDiskEncrypted);
   ASSERT_TRUE(disk_encrypted);
   EXPECT_EQ(disk_encrypted.value(),
-            static_cast<int32_t>(enterprise_signals::SettingValue::ENABLED));
+            static_cast<int32_t>(device_signals::SettingValue::ENABLED));
 
   auto screen_lock_secured =
       signals.FindInt(device_signals::names::kScreenLockSecured);
   ASSERT_TRUE(screen_lock_secured);
   EXPECT_EQ(screen_lock_secured.value(),
-            static_cast<int32_t>(enterprise_signals::SettingValue::ENABLED));
+            static_cast<int32_t>(device_signals::SettingValue::ENABLED));
 }
 
 IN_PROC_BROWSER_TEST_F(AshSignalsDecoratorBrowserTest, TestNetworkSignals) {
@@ -195,18 +195,16 @@ IN_PROC_BROWSER_TEST_F(AshSignalsDecoratorBrowserTest, TestNetworkSignals) {
   // Test for no network
   {
     base::RunLoop run_loop;
-    base::Value::Dict signals;
+    base::DictValue signals;
     decorator.Decorate(signals, run_loop.QuitClosure());
 
     run_loop.Run();
 
-    base::Value::List* imei_list =
-        signals.FindList(device_signals::names::kImei);
+    base::ListValue* imei_list = signals.FindList(device_signals::names::kImei);
     ASSERT_TRUE(imei_list);
     EXPECT_TRUE(imei_list->empty());
 
-    base::Value::List* meid_list =
-        signals.FindList(device_signals::names::kMeid);
+    base::ListValue* meid_list = signals.FindList(device_signals::names::kMeid);
     ASSERT_TRUE(meid_list);
     EXPECT_TRUE(meid_list->empty());
   }
@@ -216,7 +214,7 @@ IN_PROC_BROWSER_TEST_F(AshSignalsDecoratorBrowserTest, TestNetworkSignals) {
     SetupFakeNetwork();
 
     base::RunLoop run_loop;
-    base::Value::Dict signals;
+    base::DictValue signals;
     decorator.Decorate(signals, run_loop.QuitClosure());
 
     run_loop.Run();
@@ -226,13 +224,11 @@ IN_PROC_BROWSER_TEST_F(AshSignalsDecoratorBrowserTest, TestNetworkSignals) {
     ASSERT_TRUE(mac_addresses);
     EXPECT_EQ(*mac_addresses, GetExpectedMacAddresses());
 
-    base::Value::List* imei_list =
-        signals.FindList(device_signals::names::kImei);
+    base::ListValue* imei_list = signals.FindList(device_signals::names::kImei);
     EXPECT_EQ(imei_list->size(), 1u);
     EXPECT_EQ(imei_list->front(), kFakeImei);
 
-    base::Value::List* meid_list =
-        signals.FindList(device_signals::names::kMeid);
+    base::ListValue* meid_list = signals.FindList(device_signals::names::kMeid);
     EXPECT_EQ(meid_list->size(), 1u);
     EXPECT_EQ(meid_list->front(), kFakeMeid);
   }
@@ -243,7 +239,7 @@ IN_PROC_BROWSER_TEST_F(AshSignalsDecoratorBrowserTest, TestSignalTrigger) {
   {
     base::RunLoop run_loop;
     AshSignalsDecorator decorator(connector_, testing_profile());
-    base::Value::Dict signals;
+    base::DictValue signals;
     decorator.Decorate(signals, run_loop.QuitClosure());
 
     run_loop.Run();
@@ -262,7 +258,7 @@ IN_PROC_BROWSER_TEST_F(AshSignalsDecoratorBrowserTest, TestSignalTrigger) {
     AshSignalsDecorator decorator(
         connector_,
         ash::ProfileHelper::GetSigninProfile()->GetOriginalProfile());
-    base::Value::Dict signals;
+    base::DictValue signals;
     decorator.Decorate(signals, run_loop.QuitClosure());
 
     run_loop.Run();

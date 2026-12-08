@@ -39,9 +39,9 @@ AutofillSaveCardInfoBar::AutofillSaveCardInfoBar(
 
 AutofillSaveCardInfoBar::~AutofillSaveCardInfoBar() = default;
 
-void AutofillSaveCardInfoBar::OnLegalMessageLinkClicked(JNIEnv* env,
-                                                        jobject obj,
-                                                        jstring url) {
+void AutofillSaveCardInfoBar::OnLegalMessageLinkClicked(
+    JNIEnv* env,
+    const base::android::JavaRef<jstring>& url) {
   GetSaveCardDelegate()->OnLegalMessageLinkClicked(
       GURL(base::android::ConvertJavaStringToUTF16(env, url)));
 }
@@ -65,7 +65,7 @@ AutofillSaveCardInfoBar::CreateRenderInfoBar(
               env, GetTextFor(ConfirmInfoBarDelegate::BUTTON_OK)),
           base::android::ConvertUTF16ToJavaString(
               env, GetTextFor(ConfirmInfoBarDelegate::BUTTON_CANCEL)),
-          delegate->IsGooglePayBrandingEnabled(),
+          delegate->IsChromeBrandingEnabled(),
           delegate->displayed_target_account_email().empty()
               ? nullptr
               : base::android::ConvertUTF16ToJavaString(
@@ -107,3 +107,5 @@ AutofillSaveCardInfoBar::GetSaveCardDelegate() {
   return static_cast<autofill::AutofillSaveCardInfoBarDelegateMobile*>(
       GetDelegate());
 }
+
+DEFINE_JNI(AutofillSaveCardInfoBar)

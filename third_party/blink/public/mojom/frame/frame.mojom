@@ -9,7 +9,6 @@ import "cc/mojom/browser_controls_offset_tag_modifications.mojom";
 import "mojo/public/mojom/base/byte_string.mojom";
 import "mojo/public/mojom/base/shared_memory.mojom";
 import "mojo/public/mojom/base/string16.mojom";
-import "mojo/public/mojom/base/text_direction.mojom";
 import "mojo/public/mojom/base/time.mojom";
 import "mojo/public/mojom/base/unguessable_token.mojom";
 import "mojo/public/mojom/base/values.mojom";
@@ -19,6 +18,7 @@ import "services/network/public/mojom/fetch_api.mojom";
 import "services/network/public/mojom/load_timing_info.mojom";
 import "services/network/public/mojom/network_types.mojom";
 import "services/network/public/mojom/source_location.mojom";
+import "services/network/public/mojom/storage_access_api.mojom";
 import "services/network/public/mojom/url_loader_completion_status.mojom";
 import "services/network/public/mojom/attribution.mojom";
 import "services/viz/public/mojom/compositing/offset_tag.mojom";
@@ -36,6 +36,7 @@ import "third_party/blink/public/mojom/css/preferred_color_scheme.mojom";
 import "third_party/blink/public/mojom/devtools/console_message.mojom";
 import "third_party/blink/public/mojom/devtools/devtools_agent.mojom";
 import "third_party/blink/public/mojom/devtools/inspector_issue.mojom";
+import "third_party/blink/public/mojom/dom_storage/storage_area.mojom";
 import "third_party/blink/public/mojom/drag/drag.mojom";
 import "third_party/blink/public/mojom/favicon/favicon_url.mojom";
 import "third_party/blink/public/mojom/fenced_frame/fenced_frame.mojom";
@@ -188,7 +189,6 @@ enum NavigationApiEntryRestoreReason {
 };
 
 enum StorageTypeAccessed {
-    kDatabase,
     kCacheStorage,
     kIndexedDB,
     kFileSystem,
@@ -255,6 +255,11 @@ struct LegacyTechEventCodeLocation {
   uint64 line;
   uint64 column;
 };
+
+// The maximum allowed size of a crash report storage shared memory buffer. This
+// is used when the renderer requests a shared memory buffer for crash report
+// data; see `CreateCrashReportContext()`.
+const uint64 kMaxCrashReportContextSize = 65536;
 
 // Implemented in Browser, this interface defines frame-specific methods that
 // will be invoked from the render process (e.g. content::RenderFrameHostImpl).
@@ -398,11 +403,13 @@ interface LocalFrameHost {
   // Tells the browser to navigate back or forward in session history by
   // the given offset (relative to the current position in session
   // history). |has_user_gesture| tells whether or not this is the consequence
-  // of a user action. |soft_navigation_heuristics_task_id| is the task ID of
-  // the initiator of the navigation, if any. It is restricted to same-document
-  // main-frame navigation initiated by the top-level document.
+  // of a user action. |actual_navigation_start| is the time the navigation
+  // began in the renderer process. |soft_navigation_heuristics_task_id| is the
+  // task ID of the initiator of the navigation, if any. It is restricted to
+  // same-document main-frame navigation initiated by the top-level document.
   GoToEntryAtOffset(int32 offset,
                     bool has_user_gesture,
+                    mojo_base.mojom.TimeTicks actual_navigation_start,
                     TaskAttributionId? soft_navigation_heuristics_task_id);
 
   // Tells the browser to navigate back or forward in session history to the
@@ -416,11 +423,13 @@ interface LocalFrameHost {
   // this frame, and that the target FNE is contiguously same-origin and
   // same-site-instance with the current FNE, so navigating via this
   // function is more restrictive than GoToEntryAtOffset().
-  // |soft_navigation_heuristics_task_id| is the task ID of
-  // the initiator of the navigation, if any. It is sent back to the renderer
-  // when the navigation commits, and is limited to same-document
-  // main-frame navigations initiated by the top-level document.
+  // |actual_navigation_start| is the time the navigation began in the renderer
+  // process. |soft_navigation_heuristics_task_id| is the task ID of the
+  // initiator of the navigation, if any. It is sent back to the renderer when
+  // the navigation commits, and is limited to same-document main-frame
+  // navigations initiated by the top-level document.
   NavigateToNavigationApiKey(string key, bool has_user_gesture,
+                    mojo_base.mojom.TimeTicks actual_navigation_start,
                     TaskAttributionId? soft_navigation_heuristics_task_id);
 
   // Called with |true| when the first navigate event handler is added, and with
@@ -430,8 +439,7 @@ interface LocalFrameHost {
   // Changes the title for the page in the UI when the page is navigated or the
   // title changes. Sent for top-level frames. This can be null when loading an
   // initial empty document (and in some tests).
-  UpdateTitle(mojo_base.mojom.String16? title,
-              mojo_base.mojom.TextDirection title_direction);
+  UpdateTitle(mojo_base.mojom.String16? title);
 
   // Updates the application title for a document. If non-empty, a web app
   // displayed in an app window may use this string instead of the regular
@@ -622,8 +630,8 @@ interface LocalFrameHost {
   // |untrusted_stack_trace| should only be printed or sent to other services;
   // it's untrusted and should not be parsed to get a structured stack trace.
   // The stack trace is only present if
-  // FrameNavigationControl.SetWantErrorMessageStackTrace has been called for
-  // this frame and the log_level is kError.
+  // content.mojom.Frame.SetWantErrorMessageStackTrace has been called for this
+  // frame and the log_level is kError.
   DidAddMessageToConsole(
       ConsoleMessageLevel log_level,
       mojo_base.mojom.BigString16 msg,
@@ -806,6 +814,19 @@ interface LocalFrameHost {
   // Notify the browser the document readystate has changed to 'interactive'.
   // Sent for top-level frames.
   NotifyDocumentInteractive();
+
+  // Sets the StorageAccessApiStatus for the given frame.
+  SetStorageAccessApiStatus(network.mojom.StorageAccessApiStatus status);
+
+  // This IPC lets the browser initialize memory reserved for crash reporting
+  // API of size `length`. Note that the maximum allowed size is
+  // `kMaxCrashReportContextSize`. In the future, if we decide that shared
+  // memory is to be the backing storage mechanism for this feature, then this
+  // method's async callback will contain an `UnsafeSharedMemoryRegion` that the
+  // renderer can use to write crash report data that the browser will read,
+  // instead of using the two synchronous IPCs below.
+  InitializeCrashReportContext(uint64 length)
+      => (mojo_base.mojom.UnsafeSharedMemoryRegion region);
 };
 
 // Implemented in Browser, this interface defines frame-specific methods
@@ -849,11 +870,23 @@ interface LocalFrame {
       => (mojo_base.mojom.String16 content, uint32 start_offset,
           uint32 end_offset);
 
-  // Creates an intervention report in the frame with contents |id| and
-  // |message|, returns once the report has been queued. |id| identifies the
-  // intervention that occurred. |message| is a human-readable string that
-  // can provide additional context to the cause of the intervention.
-  SendInterventionReport(string id, string message);
+  // Queues an intervention report for this frame or a specific child frame.
+  //
+  // This report is always sent via the context of *this* frame.
+  //
+  // Args:
+  //   `id`: Identifies the intervention type (e.g., "HeavyAdIntervention").
+  //   `message`: A human-readable string providing additional context about
+  //       why the intervention occurred.
+  //   `child_frame_token`:
+  //       - If null, the intervention report pertains directly to *this* frame.
+  //       - If provided, the intervention report pertains to the specified
+  //         child frame (which could be a LocalFrame or RemoteFrame proxy).
+  //         `message` may be augmented with additional info about the child
+  //         frame. The report is still sent from this frame, which contains
+  //         the child frame's owner element.
+  SendInterventionReport(string id, string message,
+                         blink.mojom.FrameToken? child_frame_token);
 
   // Updates this frame's FrameOwner properties, such as scrolling, margin,
   // or allowfullscreen.  This is used when this frame's parent is in
@@ -867,9 +900,13 @@ interface LocalFrame {
   // is used for histograms only.
   NotifyUserActivation(UserActivationNotificationType notification_type);
 
-  // Notifies the |LocalFrame| about the Virtual keyboard rectangle that is occluding the web
-  // content.
+  // Notifies the |LocalFrame| about the Virtual keyboard rectangle that is
+  // occluding the web content.
   NotifyVirtualKeyboardOverlayRect(gfx.mojom.Rect keyboard_rect);
+
+  // This call will "show interest" in the Element with the provided DOMNodeID,
+  // which is presumed to have an `interestfor` attribute.
+  ShowInterestInElement(int32 nodeID);
 
   // Add message to the frame console.
   AddMessageToConsole(ConsoleMessageLevel level, string message,
@@ -940,7 +977,9 @@ interface LocalFrame {
   [SupportsUrgent]
   BeforeUnload(bool is_reload)
       => (bool proceed, mojo_base.mojom.TimeTicks before_unload_start_time,
-          mojo_base.mojom.TimeTicks before_unload_end_time);
+          mojo_base.mojom.TimeTicks before_unload_end_time,
+          mojo_base.mojom.TimeTicks before_unload_dialog_opened_time,
+          mojo_base.mojom.TimeTicks before_unload_dialog_closed_time);
 
   // Tells the renderer to perform the given action on the media player location
   // at the given point in the view coordinate space.
@@ -996,17 +1035,30 @@ interface LocalFrame {
   // e.g. if the frame gets set a "display: none" or "visibility: hidden" style.
   OnFrameVisibilityChanged(blink.mojom.FrameVisibility visibility);
 
-  // Posts a message from a frame in another process to the current renderer.
+  // Posts a message from a frame in another process to the current renderer:
+  //
   // |source_frame_token| is the frame token of the RemoteFrame in the current
   // renderer representing the frame (from a different renderer) where this
-  // message is coming from. |source_origin| is the origin of the source frame
-  // when the message was sent, and |target_origin| specifies what the origin of
-  // the target frame must be for the message to be dispatched. An empty string
-  // allows the message to be dispatched to any origin. |message| is the encoded
-  // data, and any extra properties such as transferred ports or blobs.
+  // message is coming from.
+  //
+  // |source_origin| is the origin of the source from which the message was
+  // sent. This will usually be the origin of the execution context that posted
+  // a message but can be null in a few cases. Most notably, messages posted
+  // via a `MessagePort` (which includes those posted from Dedicated Workers)
+  // do not set an origin. Certain embedders, like WebView, also provide APIs
+  // which result in messages being posted without an associated origin.
+  //
+  // |target_origin| specifies the origin of the message's intended target. If
+  // the intended origin does not match the destination frame's origin, the
+  // message will be discarded. If |target_origin| is null, then the caller
+  // has specified a wildcard, allowing the message to be delivered regardless
+  // of the destination frame's origin.
+  //
+  // |message| is the encoded data, and any extra properties such as
+  // transferred ports or blobs.
   PostMessageEvent(blink.mojom.RemoteFrameToken? source_frame_token,
-                   mojo_base.mojom.String16 source_origin,
-                   mojo_base.mojom.String16 target_origin,
+                   url.mojom.Origin? source_origin,
+                   url.mojom.Origin? target_origin,
                    blink.mojom.TransferableMessage message);
 
   // Request for the renderer to execute a given JavaScript method on a given
@@ -1070,14 +1122,18 @@ interface LocalFrame {
 
   // Requests the index of a character in the frame's text stream at the given
   // point. The point is in the viewport coordinate space. Replies using
-  // TextInputHost.
+  // TextInputHost. `request_token` is a caller-defined request identifier which
+  // allows matching the request with the TextInputHost response.
   [EnableIf=is_mac]
-  GetCharacterIndexAtPoint(gfx.mojom.Point location);
+  GetCharacterIndexAtPoint(mojo_base.mojom.UnguessableToken request_token,
+                           gfx.mojom.Point location);
 
   // Requests the rectangle for a given character range. Replies using
-  // TextInputHost.
+  // TextInputHost. `request_token` is a caller-defined request identifier which
+  // allows matching the request with the TextInputHost response.
   [EnableIf=is_mac]
-  GetFirstRectForRange(gfx.mojom.Range range);
+  GetFirstRectForRange(mojo_base.mojom.UnguessableToken request_token,
+                       gfx.mojom.Range range);
 
   // Requests the text fragment in a given range.
   [EnableIf=is_mac]
@@ -1211,6 +1267,13 @@ interface LocalFrame {
     string normalized_server_timing,
     network.mojom.URLLoaderCompletionStatus completion_status
   );
+
+  // Retrieves the scroll position of the frame.
+  GetScrollPosition() => (gfx.mojom.Point scroll_position);
+
+  // Request to perform spell check for full text content.
+  [EnableIf=is_android]
+  PerformFullContentSpellCheck();
 };
 
 // Implemented in Blink, this interface defines main-frame-specific methods that
@@ -1253,8 +1316,7 @@ interface LocalMainFrame {
   //
   InstallCoopAccessMonitor(
       blink.mojom.FrameToken accessed_window,
-      network.mojom.CrossOriginOpenerPolicyReporterParams coop_reporter_info,
-      bool is_in_same_virtual_coop_related_group);
+      network.mojom.CrossOriginOpenerPolicyReporterParams coop_reporter_info);
 
   // Notifies the renderer whether hiding/showing the browser controls is
   // enabled, what the current state should be, and whether or not to
@@ -1288,7 +1350,7 @@ interface LocalMainFrame {
 
   // Replaces the active document with an empty document to free resources,
   // e.g. for supporting tab discard.
-  Discard();
+  Discard() => ();
 
   // Updates the frame's finalized locally differentially private
   // navigation confidence.
@@ -1333,14 +1395,6 @@ interface LocalMainFrameHost {
   // Frame unload handlers should have already been called before this method is called.
   RequestClose();
 
-  // Causes a window previously opened via content.mojom.FrameHost::CreateNewWindow
-  // to be shown on the screen. This message contains the opener_frame_token
-  // which is always set. This is called on the main frame of the window to be shown.
-  ShowCreatedWindow(blink.mojom.LocalFrameToken opener_frame_token,
-                    ui.mojom.WindowOpenDisposition disposition,
-                    blink.mojom.WindowFeatures window_features,
-                    bool opened_by_user_gesture) => ();
-
   // Request that the browser change the bounds of the window.
   // This corresponds to the window.resizeTo() and window.moveTo() APIs, and the browser
   // may ignore this message.
@@ -1357,18 +1411,22 @@ interface LocalMainFrameHost {
 
   // Request browser to maximize window. Link to I2P:
   // https://groups.google.com/a/chromium.org/g/blink-dev/c/oCxWg8q_OQY/m/LUTw0T5cCQAJ
+  [EnableIfNot=is_android|is_ios]
   Maximize();
 
   // Request browser to minimize window. Link to I2P:
   // https://groups.google.com/a/chromium.org/g/blink-dev/c/oCxWg8q_OQY/m/LUTw0T5cCQAJ
+  [EnableIfNot=is_android|is_ios]
   Minimize();
 
   // Request browser to restore window. Link to I2P:
   // https://groups.google.com/a/chromium.org/g/blink-dev/c/oCxWg8q_OQY/m/LUTw0T5cCQAJ
+  [EnableIfNot=is_android|is_ios]
   Restore();
 
   // Set the browser window to resizable or not. Link to I2P:
   // https://groups.google.com/a/chromium.org/g/blink-dev/c/oCxWg8q_OQY/m/LUTw0T5cCQAJ
+  [EnableIfNot=is_android|is_ios]
   SetResizable(bool resizable);
 
   // Notify the browser that the draggable regions defined by the app-region
@@ -1376,5 +1434,5 @@ interface LocalMainFrameHost {
   DraggableRegionsChanged(array<DraggableRegion> regions);
 
   // Called when the main frame did a first contentful paint.
-  OnFirstContentfulPaint();
+  OnFirstContentfulPaint(mojo_base.mojom.TimeDelta duration);
 };

@@ -28,6 +28,7 @@
 #include "third_party/blink/renderer/core/layout/hit_test_location.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/layout/layout_image_resource.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/layout/layout_replaced.h"
 #include "third_party/blink/renderer/core/layout/natural_sizing_info.h"
 #include "third_party/blink/renderer/core/layout/pointer_events_hit_rules.h"
@@ -59,15 +60,28 @@ void LayoutSVGImage::Trace(Visitor* visitor) const {
   LayoutSVGModelObject::Trace(visitor);
 }
 
-void LayoutSVGImage::StyleDidChange(StyleDifference diff,
-                                    const ComputedStyle* old_style) {
+void LayoutSVGImage::StyleDidChange(
+    StyleDifference diff,
+    const ComputedStyle* old_style,
+    const StyleChangeContext& style_change_context) {
   NOT_DESTROYED();
   TransformHelper::UpdateOffsetPath(*GetElement(), old_style);
   transform_uses_reference_box_ =
-      RuntimeEnabledFeatures::SvgViewportOptimizationEnabled()
-          ? TransformHelper::DependsOnReferenceBox(StyleRef())
-          : TransformHelper::UpdateReferenceBoxDependency(*this);
-  LayoutSVGModelObject::StyleDidChange(diff, old_style);
+      TransformHelper::DependsOnReferenceBox(StyleRef());
+
+  if (old_style && EverHadLayout()) {
+    const ComputedStyle& style = StyleRef();
+    bool length_attribute_changed = old_style->X() != style.X() ||
+                                    old_style->Y() != style.Y() ||
+                                    old_style->Width() != style.Width() ||
+                                    old_style->Height() != style.Height();
+    if (length_attribute_changed) {
+      LayoutSVGResourceContainer::MarkForLayoutAndParentResourceInvalidation(
+          *this);
+    }
+  }
+
+  LayoutSVGModelObject::StyleDidChange(diff, old_style, style_change_context);
 }
 
 void LayoutSVGImage::WillBeDestroyed() {
@@ -146,9 +160,10 @@ SVGLayoutResult LayoutSVGImage::UpdateSVGLayout(
   }
 
   const bool has_viewport_dependence =
-      To<SVGImageElement>(GetElement())->SelfHasRelativeLengths() ||
       (transform_uses_reference_box_ &&
-       StyleRef().TransformBox() == ETransformBox::kViewBox);
+       StyleRef().TransformBox() == ETransformBox::kViewBox) ||
+      StyleRef().Width().HasPercent() || StyleRef().Height().HasPercent() ||
+      StyleRef().X().HasPercent() || StyleRef().Y().HasPercent();
 
   DCHECK(!needs_transform_update_);
   ClearNeedsLayout();

@@ -2,15 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <memory>
 #include <numbers>
 #include <utility>
 
+#include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
@@ -28,6 +24,7 @@
 #include "remoting/protocol/audio_stream.h"
 #include "remoting/protocol/audio_stub.h"
 #include "remoting/protocol/desktop_capturer.h"
+#include "remoting/protocol/desktop_capturer_wrapper.h"
 #include "remoting/protocol/fake_session.h"
 #include "remoting/protocol/fake_video_renderer.h"
 #include "remoting/protocol/ice_connection_to_client.h"
@@ -97,10 +94,10 @@ class TestScreenCapturer : public DesktopCapturer {
     }
 
     // Return black 100x100 frame.
-    std::unique_ptr<webrtc::DesktopFrame> frame(
-        new webrtc::BasicDesktopFrame(webrtc::DesktopSize(100, 100)));
-    memset(frame->data(), frame_index_,
-           frame->stride() * frame->size().height());
+    auto frame = std::make_unique<webrtc::BasicDesktopFrame>(
+        webrtc::DesktopSize(100, 100), webrtc::FOURCC_ARGB);
+    UNSAFE_TODO(memset(frame->data(), frame_index_,
+                       frame->stride() * frame->size().height()));
     frame_index_++;
     frame->mutable_updated_region()->SetRect(
         webrtc::DesktopRect::MakeSize(frame->size()));
@@ -217,7 +214,8 @@ class FakeAudioPlayer : public AudioStub {
   }
 
   void Verify() {
-    const int16_t* data = reinterpret_cast<const int16_t*>(data_.data());
+    const int16_t* data =
+        UNSAFE_TODO(reinterpret_cast<const int16_t*>(data_.data()));
     int num_samples = data_.size() / kAudioChannels / sizeof(int16_t);
 
     // Skip the first 200 ms as these samples are more likely to be affected by
@@ -231,11 +229,12 @@ class FakeAudioPlayer : public AudioStub {
     int left = 0;
     int right = 0;
     for (int i = kSkippedSamples; i < num_samples; ++i) {
-      if (data[(i - 1) * kAudioChannels] < 0 && data[i * kAudioChannels] >= 0) {
+      if (UNSAFE_TODO(data[(i - 1) * kAudioChannels]) < 0 &&
+          UNSAFE_TODO(data[i * kAudioChannels]) >= 0) {
         ++left;
       }
-      if (data[(i - 1) * kAudioChannels + 1] < 0 &&
-          data[i * kAudioChannels + 1] >= 0) {
+      if (UNSAFE_TODO(data[(i - 1) * kAudioChannels + 1]) < 0 &&
+          UNSAFE_TODO(data[i * kAudioChannels + 1]) >= 0) {
         ++right;
       }
     }
@@ -391,6 +390,18 @@ class ConnectionTest : public testing::Test,
     }
   }
 
+  std::unique_ptr<DesktopCapturer> WrapTestCapturer(
+      std::unique_ptr<TestScreenCapturer> capturer) {
+    if (is_using_webrtc()) {
+      return std::make_unique<DesktopCapturerWrapper>(std::move(capturer));
+    }
+    return capturer;
+  }
+
+  std::unique_ptr<DesktopCapturer> CreateTestCapturer() {
+    return WrapTestCapturer(std::make_unique<TestScreenCapturer>());
+  }
+
   void WaitNextVideoFrame() {
     size_t received_frames =
         is_using_webrtc()
@@ -508,7 +519,7 @@ TEST_P(ConnectionTest, MAYBE_Disconnect) {
               OnConnectionState(ConnectionToHost::CLOSED, ErrorCode::OK));
   EXPECT_CALL(host_event_handler_, OnConnectionClosed(ErrorCode::OK));
 
-  client_session_->Close(ErrorCode::OK);
+  client_session_->Close(ErrorCode::OK, /* error_details= */ {}, FROM_HERE);
   base::RunLoop().RunUntilIdle();
 }
 
@@ -570,8 +581,7 @@ TEST_P(ConnectionTest, MAYBE_Video) {
   Connect();
 
   std::unique_ptr<VideoStream> video_stream =
-      host_connection_->StartVideoStream(
-          0, std::make_unique<TestScreenCapturer>());
+      host_connection_->StartVideoStream(0, CreateTestCapturer());
 
   // Receive 5 frames.
   for (int i = 0; i < 5; ++i) {
@@ -595,8 +605,7 @@ TEST_P(ConnectionTest, MAYBE_VideoWithSlowSignaling) {
   Connect();
 
   std::unique_ptr<VideoStream> video_stream =
-      host_connection_->StartVideoStream(
-          0, base::WrapUnique(new TestScreenCapturer()));
+      host_connection_->StartVideoStream(0, CreateTestCapturer());
 
   WaitNextVideoFrame();
 }
@@ -642,14 +651,13 @@ TEST_P(ConnectionTest, DISABLED_VideoStats) {
 
   scoped_refptr<InputEventTimestampsSourceImpl> input_event_timestamps_source =
       new InputEventTimestampsSourceImpl();
+
   input_event_timestamps_source->OnEventReceived(
       InputEventTimestamps{event_timestamp, start_time});
 
   std::unique_ptr<VideoStream> video_stream =
-      host_connection_->StartVideoStream(
-          0, std::make_unique<TestScreenCapturer>());
+      host_connection_->StartVideoStream(0, CreateTestCapturer());
   video_stream->SetEventTimestampsSource(input_event_timestamps_source);
-
   WaitNextVideoFrame();
 
   base::TimeTicks finish_time = base::TimeTicks::Now();
@@ -707,10 +715,10 @@ TEST_P(ConnectionTest, MAYBE_Audio) {
 TEST_P(ConnectionTest, DISABLED_FirstCaptureFailed) {
   Connect();
 
-  auto capturer = std::make_unique<TestScreenCapturer>();
-  capturer->FailNthFrame(0);
-  auto video_stream =
-      host_connection_->StartVideoStream(0, std::move(capturer));
+  auto test_capturer = std::make_unique<TestScreenCapturer>();
+  test_capturer->FailNthFrame(0);
+  auto video_stream = host_connection_->StartVideoStream(
+      0, WrapTestCapturer(std::move(test_capturer)));
 
   WaitNextVideoFrame();
 }
@@ -720,10 +728,10 @@ TEST_P(ConnectionTest, DISABLED_FirstCaptureFailed) {
 TEST_P(ConnectionTest, DISABLED_SecondCaptureFailed) {
   Connect();
 
-  auto capturer = std::make_unique<TestScreenCapturer>();
-  capturer->FailNthFrame(1);
-  auto video_stream =
-      host_connection_->StartVideoStream(0, std::move(capturer));
+  auto test_capturer = std::make_unique<TestScreenCapturer>();
+  test_capturer->FailNthFrame(1);
+  auto video_stream = host_connection_->StartVideoStream(
+      0, WrapTestCapturer(std::move(test_capturer)));
 
   WaitNextVideoFrame();
   WaitNextVideoFrame();

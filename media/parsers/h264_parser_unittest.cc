@@ -2,27 +2,23 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/parsers/h264_parser.h"
 
+#include <array>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <variant>
 #include <vector>
 
 #include "base/command_line.h"
 #include "base/files/memory_mapped_file.h"
-#include "base/functional/overloaded.h"
 #include "base/logging.h"
 #include "base/strings/string_number_conversions.h"
 #include "media/base/subsample_entry.h"
 #include "media/base/test_data_util.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 
@@ -117,7 +113,7 @@ TEST(H264ParserTest, StreamFileParsing) {
       << "Couldn't open stream file: " << file_path.MaybeAsASCII();
 
   H264Parser parser;
-  parser.SetStream(stream.data(), stream.length());
+  parser.SetStream(stream.bytes());
 
   // Parse until the end of stream/unsupported stream/error in stream is found.
   size_t num_parsed_nalus = 0;
@@ -205,7 +201,7 @@ TEST(H264ParserTest, GetCurrentSubsamplesNormal) {
   subsamples.emplace_back(5u, 20u);
   subsamples.emplace_back(10u, 0u);
   H264Parser parser;
-  parser.SetEncryptedStream(kStream, std::size(kStream), subsamples);
+  parser.SetEncryptedStream(kStream, subsamples);
 
   H264NALU nalu;
   ASSERT_EQ(H264Parser::kOk, parser.AdvanceToNextNALU(&nalu));
@@ -253,7 +249,7 @@ TEST(H264ParserTest, GetCurrentSubsamplesSubsampleNotStartingAtNaluBoundary) {
   subsamples.emplace_back(4u, 24u);
   subsamples.emplace_back(18, 0);
   H264Parser parser;
-  parser.SetEncryptedStream(kStream, std::size(kStream), subsamples);
+  parser.SetEncryptedStream(kStream, subsamples);
 
   H264NALU nalu;
   ASSERT_EQ(H264Parser::kOk, parser.AdvanceToNextNALU(&nalu));
@@ -295,7 +291,7 @@ TEST(H264ParserTest, RecoveryPointSEIParsing) {
       // SEI payload size = 1.
       0x01,
       // SEI payload.
-      0x84,
+      0x7c,
       // RBSP trailing bits.
       0x80,
       // Second NALU Start code.
@@ -316,7 +312,7 @@ TEST(H264ParserTest, RecoveryPointSEIParsing) {
   };
 
   H264Parser parser;
-  parser.SetStream(kStream, std::size(kStream));
+  parser.SetStream(kStream);
 
   H264NALU target_nalu;
   ASSERT_EQ(H264Parser::kOk, parser.AdvanceToNextNALU(&target_nalu));
@@ -329,12 +325,12 @@ TEST(H264ParserTest, RecoveryPointSEIParsing) {
   // Recovery point present.
   EXPECT_EQ(recovery_point_sei.msgs.size(), 1u);
   for (const auto& sei_msg : recovery_point_sei.msgs) {
-    const auto* recovery_point = absl::get_if<H264SEIRecoveryPoint>(&sei_msg);
+    const auto* recovery_point = std::get_if<H264SEIRecoveryPoint>(&sei_msg);
     ASSERT_TRUE(recovery_point);
-    EXPECT_EQ(recovery_point->recovery_frame_cnt, 0);
-    EXPECT_EQ(recovery_point->exact_match_flag, false);
-    EXPECT_EQ(recovery_point->broken_link_flag, false);
-    EXPECT_EQ(recovery_point->changing_slice_group_idc, 0);
+    EXPECT_EQ(recovery_point->recovery_frame_cnt, 2);
+    EXPECT_EQ(recovery_point->exact_match_flag, true);
+    EXPECT_EQ(recovery_point->broken_link_flag, true);
+    EXPECT_EQ(recovery_point->changing_slice_group_idc, 2);
   }
 
   ASSERT_EQ(H264Parser::kOk, parser.AdvanceToNextNALU(&target_nalu));
@@ -401,7 +397,7 @@ TEST(H264ParserTest, RecursiveSEIParsing) {
   };
 
   H264Parser parser;
-  parser.SetStream(kStream, std::size(kStream));
+  parser.SetStream(kStream);
 
   H264NALU target_nalu;
   ASSERT_EQ(H264Parser::kOk, parser.AdvanceToNextNALU(&target_nalu));
@@ -413,27 +409,84 @@ TEST(H264ParserTest, RecursiveSEIParsing) {
   EXPECT_EQ(clli_mdcv_sei.msgs.size(), 2u);
 
   for (const auto& sei_msg : clli_mdcv_sei.msgs) {
-    absl::visit(base::Overloaded{
-                    [](const H264SEIContentLightLevelInfo& info) {
-                      EXPECT_EQ(info.max_content_light_level, 1000u);
-                      EXPECT_EQ(info.max_picture_average_light_level, 200u);
-                    },
-                    [](const H264SEIMasteringDisplayInfo& info) {
-                      EXPECT_EQ(info.display_primaries[0][0], 13249u);
-                      EXPECT_EQ(info.display_primaries[0][1], 34499u);
-                      EXPECT_EQ(info.display_primaries[1][0], 7500u);
-                      EXPECT_EQ(info.display_primaries[1][1], 2999u);
-                      EXPECT_EQ(info.display_primaries[2][0], 34000u);
-                      EXPECT_EQ(info.display_primaries[2][1], 15999u);
-                      EXPECT_EQ(info.white_points[0], 15635u);
-                      EXPECT_EQ(info.white_points[1], 16449u);
-                      EXPECT_EQ(info.max_luminance, 10000000u);
-                      EXPECT_EQ(info.min_luminance, 50u);
-                    },
-                    [](const auto&) {
-                      EXPECT_TRUE(false) << "Unexpected message type";
-                    }},
-                sei_msg);
+    std::visit(absl::Overload{[](const H264SEIContentLightLevelInfo& info) {
+                                EXPECT_EQ(info.max_content_light_level, 1000u);
+                                EXPECT_EQ(info.max_picture_average_light_level,
+                                          200u);
+                              },
+                              [](const H264SEIMasteringDisplayInfo& info) {
+                                EXPECT_EQ(info.display_primaries[0][0], 13249u);
+                                EXPECT_EQ(info.display_primaries[0][1], 34499u);
+                                EXPECT_EQ(info.display_primaries[1][0], 7500u);
+                                EXPECT_EQ(info.display_primaries[1][1], 2999u);
+                                EXPECT_EQ(info.display_primaries[2][0], 34000u);
+                                EXPECT_EQ(info.display_primaries[2][1], 15999u);
+                                EXPECT_EQ(info.white_points[0], 15635u);
+                                EXPECT_EQ(info.white_points[1], 16449u);
+                                EXPECT_EQ(info.max_luminance, 10000000u);
+                                EXPECT_EQ(info.min_luminance, 50u);
+                              },
+                              [](const auto&) {
+                                EXPECT_TRUE(false) << "Unexpected message type";
+                              }},
+               sei_msg);
   }
 }
+
+TEST(H264ParserTest, RangeChecks) {
+  H264Parser parser;
+  H264NALU nalu;
+  int id;
+
+  // PPS: pic_parameter_set_id = 0, seq_parameter_set_id = 0.
+  // second_chroma_qp_index_offset = 13 (invalid, range is -12 to 12).
+  // Encoded as se(v) -> ue(25) -> 0000 11010.
+  {
+    // SPS: High Profile (100), Level 1.0 (10), seq_parameter_set_id = 0.
+    // This is required because second_chroma_qp_index_offset is only parsed
+    // for High profile or above.
+    constexpr auto kSPS = std::to_array<uint8_t>({
+        0x00, 0x00, 0x01, 0x67,  // Header
+        0x64, 0x00, 0x0A,        // Profile/Level
+        0xF3, 0xDC, 0x40         // Payload
+    });
+    constexpr auto kPPS = std::to_array<uint8_t>({
+        0x00, 0x00, 0x01, 0x68,  // Header
+        0xCE, 0x38, 0x03, 0x50   // Payload
+    });
+
+    // Parse SPS.
+    parser.SetStream(kSPS);
+    ASSERT_EQ(H264Parser::kOk, parser.AdvanceToNextNALU(&nalu));
+    ASSERT_EQ(H264NALU::kSPS, nalu.nal_unit_type);
+    ASSERT_EQ(H264Parser::kOk, parser.ParseSPS(&id));
+
+    // Parse PPS.
+    parser.SetStream(kPPS);
+    ASSERT_EQ(H264Parser::kOk, parser.AdvanceToNextNALU(&nalu));
+    ASSERT_EQ(H264NALU::kPPS, nalu.nal_unit_type);
+
+    // This should fail because second_chroma_qp_index_offset is out of range.
+    EXPECT_EQ(H264Parser::kInvalidStream, parser.ParsePPS(&id));
+  }
+
+  // SEI: Recovery Point, changing_slice_group_idc = 3 (invalid, range 0-2).
+  {
+    media::H264SEI sei;
+    constexpr auto kSEI = std::to_array<uint8_t>({
+        0x00, 0x00, 0x01, 0x06,  // Header
+        0x06,                    // Payload type 6 (Recovery Point)
+        0x01,                    // Payload size 1
+        0x98,                    // Payload: changing_slice_group_idc = 3
+        0x80                     // RBSP stop bit
+    });
+
+    parser.SetStream(kSEI);
+    ASSERT_EQ(H264Parser::kOk, parser.AdvanceToNextNALU(&nalu));
+    ASSERT_EQ(H264NALU::kSEIMessage, nalu.nal_unit_type);
+
+    EXPECT_EQ(H264Parser::kInvalidStream, parser.ParseSEI(&sei));
+  }
+}
+
 }  // namespace media

@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "base/compiler_specific.h"
+#include "base/notreached.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/css/css_property_name.h"
 #include "third_party/blink/renderer/core/css/css_value.h"
@@ -125,6 +126,13 @@ class CORE_EXPORT CSSProperty : public CSSUnresolvedProperty {
     return false;
   }
 
+  bool PercentagesDependOnUsedValue() const {
+    return flags_ & kPercentagesDependOnUsedValue;
+  }
+  bool PercentagesDoNotDependOnUsedValue() const {
+    return flags_ & kPercentagesDoNotDependOnUsedValue;
+  }
+
   virtual const CSSValue* CSSValueFromComputedStyleInternal(
       const ComputedStyle&,
       const LayoutObject*,
@@ -142,36 +150,51 @@ class CORE_EXPORT CSSProperty : public CSSUnresolvedProperty {
       bool allow_visited_style,
       CSSValuePhase value_phase) const;
 
-  const CSSProperty& ResolveDirectionAwareProperty(
-      WritingDirectionMode writing_direction) const {
+  const CSSProperty& ToPhysical(WritingDirectionMode writing_direction) const {
     if (!IsInLogicalPropertyGroup()) {
       // Avoid the potentially expensive virtual function call.
       return *this;
     } else {
-      return ResolveDirectionAwarePropertyInternal(writing_direction);
+      return ToPhysicalInternal(writing_direction);
     }
   }
 
-  virtual const CSSProperty& ResolveDirectionAwarePropertyInternal(
-      WritingDirectionMode) const {
+  virtual const CSSProperty& ToPhysicalInternal(WritingDirectionMode) const {
     return *this;
   }
+
+  const CSSProperty& ToLogical(WritingDirectionMode writing_direction) const {
+    if (!IsInLogicalPropertyGroup()) {
+      // Avoid the potentially expensive virtual function call.
+      return *this;
+    } else {
+      return ToLogicalInternal(writing_direction);
+    }
+  }
+
+  virtual const CSSProperty& ToLogicalInternal(WritingDirectionMode) const {
+    return *this;
+  }
+
   virtual bool IsInSameLogicalPropertyGroupWithDifferentMappingLogic(
       CSSPropertyID) const {
     return false;
   }
   const CSSProperty* GetVisitedProperty() const {
-    CSSPropertyID visited_id = static_cast<CSSPropertyID>(
-        UNSAFE_TODO(kPropertyVisitedIDs[static_cast<unsigned>(property_id_)]));
+    CSSPropertyID visited_id = static_cast<CSSPropertyID>(UNSAFE_BUFFERS(
+        kPropertyVisitedIDs[static_cast<unsigned>(property_id_)]));
     if (visited_id == CSSPropertyID::kInvalid) {
       return nullptr;
     } else {
       return To<CSSProperty>(GetPropertyInternal(visited_id));
     }
   }
+  static CSSPropertyID UnvisitedID(unsigned id) {
+    return static_cast<CSSPropertyID>(
+        UNSAFE_BUFFERS(kPropertyUnvisitedIDs[id]));
+  }
   const CSSProperty* GetUnvisitedProperty() const {
-    CSSPropertyID unvisited_id = static_cast<CSSPropertyID>(UNSAFE_TODO(
-        kPropertyUnvisitedIDs[static_cast<unsigned>(property_id_)]));
+    CSSPropertyID unvisited_id = UnvisitedID(property_id_);
     if (unvisited_id == CSSPropertyID::kInvalid) {
       return nullptr;
     } else {
@@ -202,10 +225,12 @@ class CORE_EXPORT CSSProperty : public CSSUnresolvedProperty {
     // computed value as seen by painting (as opposed to the computed value
     // seen by CSSOM, which is represented by the unvisited property).
     kVisited = 1 << 7,
+    kNotVisited = 1ull << 33,  // Properties that are not kVisited.
     kInternal = 1 << 8,
     // Animation properties have this flag set. (I.e. longhands of the
     // 'animation' and 'transition' shorthands).
     kAnimation = 1 << 9,
+    kNotAnimation = 1ull << 34,  // Properties that are not kAnimation.
     // https://drafts.csswg.org/css-pseudo-4/#first-letter-styling
     kValidForFirstLetter = 1 << 10,
     // https://w3c.github.io/webvtt/#the-cue-pseudo-element
@@ -244,6 +269,8 @@ class CORE_EXPORT CSSProperty : public CSSUnresolvedProperty {
     kOverlapping = 1 << 25,
     // See legacy_overlapping in css_properties.json5.
     kLegacyOverlapping = 1 << 26,
+    // Properties that are not kLegacyOverlapping.
+    kNotLegacyOverlapping = 1ull << 35,
     // See valid_for_keyframes in css_properties.json5
     kValidForKeyframe = 1 << 27,
     // See valid_for_position_try in css_properties.json5
@@ -255,9 +282,20 @@ class CORE_EXPORT CSSProperty : public CSSUnresolvedProperty {
     // See valid_for_permission_element in css_properties.json5
     kValidForPermissionElement = 1ull << 31,
     // See valid_for_limited_page_context in css_properties.json5
-    kValidForLimitedPageContext = 1ull << 32,
-    // See valid_for_page_context in css_properties.json5
-    kValidForPageContext = 1ull << 33,
+    kValidForPageContext = 1ull << 32,
+    // 1ull << 33 is taken by kNotVisited above.
+    // 1ull << 34 is taken by kNotAnimation above.
+    // 1ull << 35 is taken by kNotLegacyOverlapping above.
+    // Whether this property is valid in a :visited selector.
+    kValidForVisited = 1ull << 36,
+    // See valid_for_permission_icon in css_properties.json5
+    kValidForPermissionIcon = 1ull << 37,
+    // When percentages_depend_on_used_value is explicitly set to true.
+    // See percentages_depend_on_used_value in css_properties.json5
+    kPercentagesDependOnUsedValue = 1ull << 38,
+    // When percentages_depend_on_used_value is explicitly set to false.
+    // See percentages_depend_on_used_value in css_properties.json5
+    kPercentagesDoNotDependOnUsedValue = 1ull << 39,
   };
 
   constexpr CSSProperty(CSSPropertyID property_id,
@@ -265,7 +303,12 @@ class CORE_EXPORT CSSProperty : public CSSUnresolvedProperty {
                         char repetition_separator)
       : property_id_(static_cast<uint16_t>(property_id)),
         repetition_separator_(repetition_separator),
-        flags_(flags) {}
+        flags_(flags) {
+    // Verify that all the kNot* flags are consistent.
+    DCHECK_NE(flags_ & kVisited, flags & kNotVisited);
+    DCHECK_NE(flags_ & kAnimation, flags & kNotAnimation);
+    DCHECK_NE(flags_ & kLegacyOverlapping, flags & kNotLegacyOverlapping);
+  }
 
   enum class ValueMode {
     kNormal,

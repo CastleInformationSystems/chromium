@@ -63,7 +63,7 @@ public class IncognitoCustomTabActivityRenderTest {
     @Rule
     public final RenderTestRule mRenderTestRule =
             RenderTestRule.Builder.withPublicCorpus()
-                    .setRevision(3)
+                    .setRevision(5)
                     .setBugComponent(RenderTestRule.Component.UI_BROWSER_MOBILE_CUSTOM_TABS)
                     .build();
 
@@ -87,9 +87,9 @@ public class IncognitoCustomTabActivityRenderTest {
                         ApplicationProvider.getApplicationContext(), url);
     }
 
-    private void startActivity(String renderTestId, int mScreenOrientation) throws IOException {
+    private void startActivity(String renderTestId, int screenOrientation) throws IOException {
         mCustomTabActivityTestRule.startCustomTabActivityWithIntent(mIntent);
-        mCustomTabActivityTestRule.getActivity().setRequestedOrientation(mScreenOrientation);
+        mCustomTabActivityTestRule.getActivity().setRequestedOrientation(screenOrientation);
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         View toolbarView = mCustomTabActivityTestRule.getActivity().findViewById(R.id.toolbar);
         mRenderTestRule.render(toolbarView, renderTestId);

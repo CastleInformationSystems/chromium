@@ -4,6 +4,7 @@
 
 #include <memory>
 
+#include "base/byte_size.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
@@ -14,22 +15,26 @@
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/performance_controls/memory_saver_utils.h"
 #include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
 #include "chrome/browser/ui/performance_controls/test_support/memory_metrics_refresh_waiter.h"
 #include "chrome/browser/ui/performance_controls/test_support/memory_saver_interactive_test_mixin.h"
+#include "chrome/browser/ui/tabs/alert/tab_alert.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/collaboration_messaging_tab_data.h"
-#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/tabs/fade_footer_view.h"
 #include "chrome/browser/ui/views/tabs/fade_label_view.h"
 #include "chrome/browser/ui/views/tabs/tab.h"
-#include "chrome/browser/ui/views/tabs/tab_close_button.h"
+#include "chrome/browser/ui/views/tabs/tab/tab_close_button.h"
 #include "chrome/browser/ui/views/tabs/tab_hover_card_bubble_view.h"
 #include "chrome/browser/ui/views/tabs/tab_hover_card_controller.h"
 #include "chrome/browser/ui/views/tabs/tab_hover_card_test_util.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
+#include "chrome/browser/ui/views/test/tab_strip_interactive_test_mixin.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
 #include "chrome/common/pref_names.h"
@@ -40,10 +45,12 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/collaboration/public/messaging/message.h"
+#include "components/data_sharing/public/features.h"
 #include "components/data_sharing/public/group_data.h"
 #include "components/lookalikes/core/safety_tip_test_utils.h"
 #include "components/performance_manager/public/decorators/process_metrics_decorator.h"
 #include "components/performance_manager/public/performance_manager.h"
+#include "components/strings/grit/components_strings.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
@@ -76,11 +83,11 @@ constexpr char kTabUrl[] = "http://example.com/path/to/document.html";
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kFirstTabContents);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondTabContents);
 
-TabRendererData MakeTabRendererData() {
-  TabRendererData new_tab_data = TabRendererData();
+tabs::TabData MakeTabData() {
+  tabs::TabData new_tab_data = tabs::TabData();
   new_tab_data.title = kTabTitle;
   new_tab_data.last_committed_url = GURL(kTabUrl);
-  new_tab_data.alert_state = {TabAlertState::AUDIO_PLAYING};
+  new_tab_data.alert_state = {tabs::TabAlert::kAudioPlaying};
   return new_tab_data;
 }
 
@@ -106,14 +113,21 @@ collaboration::messaging::PersistentMessage CreateMessage(
 }  // namespace
 
 class TabHoverCardInteractiveUiTest
-    : public MemorySaverInteractiveTestMixin<InteractiveBrowserTest>,
+    : public TabStripInteractiveTestMixin<
+          MemorySaverInteractiveTestMixin<InteractiveBrowserTest>>,
       public test::TabHoverCardTestUtil {
  public:
+  TabHoverCardInteractiveUiTest() {
+    scoped_feature_list_.InitWithFeatures(
+        {features::kTabHoverCardImages,
+         data_sharing::features::kDataSharingFeature},
+        {});
+  }
+
   ~TabHoverCardInteractiveUiTest() override = default;
 
   void SetUp() override {
     set_open_about_blank_on_browser_launch(true);
-    scoped_feature_list_.InitAndEnableFeature(features::kTabHoverCardImages);
     MemorySaverInteractiveTestMixin::SetUp();
   }
 
@@ -138,42 +152,8 @@ class TabHoverCardInteractiveUiTest
     MemorySaverInteractiveTestMixin::TearDownOnMainThread();
   }
 
-  MultiStep FinishTabstripAnimations() {
-    return Steps(WaitForShow(kTabStripElementId),
-                 WithView(kTabStripElementId, [](TabStrip* tab_strip) {
-                   tab_strip->StopAnimating(true);
-                 }));
-  }
-
-  auto HoverTabAt(int index) {
-#if BUILDFLAG(IS_MAC)
-    // TODO(crbug.com/358199067): Fix for mac
-    return Steps(Do(base::BindLambdaForTesting(
-        [=, this]() { SimulateHoverTab(browser(), index); })));
-#else
-    const char kTabToHover[] = "Tab to hover";
-    return Steps(
-        FinishTabstripAnimations(),
-        NameDescendantViewByType<Tab>(kTabStripElementId, kTabToHover, index),
-        MoveMouseTo(kTabToHover));
-#endif
-  }
-
   auto UnhoverTab() {
-#if BUILDFLAG(IS_MAC)
-    // TODO(crbug.com/358199067): Fix for mac
-    return Steps(Do(base::BindLambdaForTesting([=, this]() {
-      TabStrip* const tab_strip = GetTabStrip(browser());
-      HoverCardDestroyedWaiter waiter(tab_strip);
-      ui::MouseEvent stop_hover_event(ui::EventType::kMouseExited, gfx::Point(),
-                                      gfx::Point(), base::TimeTicks(),
-                                      ui::EF_NONE, 0);
-      static_cast<views::View*>(tab_strip)->OnMouseExited(stop_hover_event);
-      waiter.Wait();
-    })));
-#else
     return Steps(MoveMouseTo(kNewTabButtonElementId));
-#endif
   }
 
   StepBuilder CheckHovercardIsOpen() {
@@ -182,6 +162,11 @@ class TabHoverCardInteractiveUiTest
 
   StepBuilder CheckHovercardIsClosed() {
     return WaitForHide(TabHoverCardBubbleView::kHoverCardBubbleElementId);
+  }
+
+  TabResourceUsageTabHelper* GetResourceUsageAt(int index) {
+    return TabResourceUsageTabHelper::From(
+        browser()->tab_strip_model()->GetTabAtIndex(index));
   }
 
  private:
@@ -214,6 +199,17 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardInteractiveUiTest,
       NavigateWebContents(kFirstTabContents, GURL(chrome::kChromeUINewTabURL)),
       HoverTabAt(0), CheckHovercardIsOpen(), UnhoverTab(),
       CheckHovercardIsClosed());
+}
+
+IN_PROC_BROWSER_TEST_F(TabHoverCardInteractiveUiTest,
+                       HoverCardDomainLabelHiddenWhenEmpty) {
+  RunTestSequence(
+      InstrumentTab(kFirstTabContents, 0),
+      NavigateWebContents(kFirstTabContents, GURL(chrome::kChromeUINewTabURL)),
+      HoverTabAt(0),
+      WaitForShow(TabHoverCardBubbleView::kHoverCardBubbleElementId),
+      WaitForHide(TabHoverCardBubbleView::kHoverCardDomainLabelElementId),
+      UnhoverTab(), CheckHovercardIsClosed());
 }
 
 IN_PROC_BROWSER_TEST_F(TabHoverCardInteractiveUiTest,
@@ -309,23 +305,25 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardInteractiveUiTest,
                        InactiveWindowStaysInactiveOnHover) {
   resource_coordinator::GetTabLifecycleUnitSource()
       ->SetFocusedTabStripModelForTesting(nullptr);
-  const BrowserList* active_browser_list = BrowserList::GetInstance();
 
   // Open a second browser window.
   ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL(url::kAboutBlankURL), WindowOpenDisposition::NEW_WINDOW,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_BROWSER);
-  ASSERT_EQ(2u, active_browser_list->size());
+  ASSERT_EQ(2u, chrome::GetTotalBrowserCount());
 
   // Choose one browser to be active; the other to be inactive.
-  Browser* active_window = active_browser_list->get(0);
-  Browser* inactive_window = active_browser_list->get(1);
+  BrowserWindowInterface* const active_window =
+      GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+  BrowserWindowInterface* const inactive_window =
+      ui_test_utils::GetBrowserNotInSet({active_window});
 
   // Activate the active browser and wait for the inactive browser to be
   // inactive.
   BrowserView::GetBrowserViewForBrowser(active_window)->Activate();
   views::test::WaitForWidgetActive(
-      BrowserView::GetBrowserViewForBrowser(inactive_window)->frame(), false);
+      BrowserView::GetBrowserViewForBrowser(inactive_window)->GetWidget(),
+      false);
   ASSERT_FALSE(
       BrowserView::GetBrowserViewForBrowser(inactive_window)->IsActive());
 
@@ -341,7 +339,7 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardInteractiveUiTest,
   TabStrip* const tab_strip = GetTabStrip(browser());
   ASSERT_TRUE(
       AddTabAtIndex(1, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
-  tab_strip->SetTabData(1, MakeTabRendererData());
+  tab_strip->SetTabData(1, MakeTabData());
 
   SimulateHoverTab(browser(), 0);
 
@@ -356,7 +354,7 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardInteractiveUiTest,
   TabStrip* const tab_strip = GetTabStrip(browser());
   ASSERT_TRUE(
       AddTabAtIndex(1, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
-  TabRendererData tab_data = TabRendererData();
+  tabs::TabData tab_data = tabs::TabData();
   tab_data.title = kTabTitle;
   tab_data.last_committed_url = GURL(kTabUrl);
   tab_strip->SetTabData(1, tab_data);
@@ -521,7 +519,7 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
   TabStrip* const tab_strip = GetTabStrip(browser());
   ASSERT_TRUE(
       AddTabAtIndex(1, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
-  tab_strip->SetTabData(1, MakeTabRendererData());
+  tab_strip->SetTabData(1, MakeTabData());
 
   FadeAlertFooterRow* const alert_row =
       GetPrimaryAlertRowFromHoverCard(SimulateHoverTab(browser(), 1));
@@ -541,8 +539,7 @@ class TabHoverCardFadeFooterWithDiscardInteractiveUiTest
     : public TabHoverCardFadeFooterInteractiveUiTest,
       public ::testing::WithParamInterface<bool> {
  public:
-  void SetUp() override {
-    TabHoverCardFadeFooterInteractiveUiTest::SetUp();
+  TabHoverCardFadeFooterWithDiscardInteractiveUiTest() {
     scoped_feature_list_.InitWithFeatureState(features::kWebContentsDiscard,
                                               GetParam());
   }
@@ -559,9 +556,9 @@ IN_PROC_BROWSER_TEST_P(TabHoverCardFadeFooterWithDiscardInteractiveUiTest,
   TabStrip* const tab_strip = GetTabStrip(browser());
   ASSERT_TRUE(
       AddTabAtIndex(1, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
-  TabRendererData tab_renderer_data = MakeTabRendererData();
-  tab_renderer_data.should_show_discard_status = true;
-  tab_strip->SetTabData(1, tab_renderer_data);
+  tabs::TabData tab_data = MakeTabData();
+  tab_data.should_show_discard_status = true;
+  tab_strip->SetTabData(1, tab_data);
 
   FadeAlertFooterRow* const alert_row =
       GetPrimaryAlertRowFromHoverCard(SimulateHoverTab(browser(), 1));
@@ -571,7 +568,7 @@ IN_PROC_BROWSER_TEST_P(TabHoverCardFadeFooterWithDiscardInteractiveUiTest,
 
   // Clear the memory usage data from tab 0 if it was set, otherwise the
   // performance row won't be empty.
-  TabRendererData tab_0_data = tab_strip->tab_at(0)->data();
+  tabs::TabData tab_0_data = tab_strip->tab_at(0)->data();
   tab_0_data.tab_resource_usage = nullptr;
   tab_strip->SetTabData(0, tab_0_data);
 
@@ -582,14 +579,13 @@ IN_PROC_BROWSER_TEST_P(TabHoverCardFadeFooterWithDiscardInteractiveUiTest,
   EXPECT_TRUE(alert_row->icon()->GetImageModel().IsEmpty());
 
   // Show discard status with memory savings
-  tab_renderer_data.discarded_memory_savings_in_bytes = 1000;
-  tab_strip->SetTabData(1, tab_renderer_data);
+  tab_data.discarded_memory_savings = base::ByteSize(1000);
+  tab_strip->SetTabData(1, tab_data);
   SimulateHoverTab(browser(), 1);
   EXPECT_EQ(
       l10n_util::FormatString(
           l10n_util::GetStringUTF16(IDS_HOVERCARD_INACTIVE_TAB_MEMORY_SAVINGS),
-          {ui::FormatBytes(
-              tab_renderer_data.discarded_memory_savings_in_bytes)},
+          {ui::FormatBytes(tab_data.discarded_memory_savings.value())},
           nullptr),
       alert_row->footer_label()->GetText());
 }
@@ -606,29 +602,29 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
   ASSERT_TRUE(
       AddTabAtIndex(1, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
 
-  uint64_t bytes_used = 1000;
-  auto* const tab_resource_usage_tab_helper =
-      TabResourceUsageTabHelper::FromWebContents(GetWebContentsAt(1));
-  tab_resource_usage_tab_helper->SetMemoryUsageInBytes(bytes_used);
+  base::ByteSize memory_usage = base::ByteSize(1000);
+  auto* const tab_resource_usage_tab_helper = GetResourceUsageAt(1);
+  tab_resource_usage_tab_helper->SetMemoryUsage(memory_usage);
 
   // Show memory usage without savings
   FadePerformanceFooterRow* const performance_row =
       GetPrimaryPerformanceRowFromHoverCard(SimulateHoverTab(browser(), 1));
   EXPECT_EQ(l10n_util::FormatString(
                 l10n_util::GetStringUTF16(IDS_HOVERCARD_TAB_MEMORY_USAGE),
-                {ui::FormatBytes(bytes_used)}, nullptr),
+                {ui::FormatBytes(memory_usage)}, nullptr),
             performance_row->footer_label()->GetText());
   EXPECT_FALSE(performance_row->icon()->GetImageModel().IsEmpty());
 
-  // Hover card updates and shows high memory usage when card is still open
-  bytes_used = TabResourceUsage::kHighMemoryUsageThresholdBytes + 100;
-  tab_resource_usage_tab_helper->SetMemoryUsageInBytes(bytes_used);
+  // Hover card updates and shows high memory usage when card is still open.
+  memory_usage =
+      TabResourceUsage::kHighMemoryUsageThreshold + base::ByteSize(100);
+  tab_resource_usage_tab_helper->SetMemoryUsage(memory_usage);
   GetTabStrip(browser())
       ->hover_card_controller_for_testing()
       ->OnTabResourceMetricsRefreshed();
   EXPECT_EQ(l10n_util::FormatString(
                 l10n_util::GetStringUTF16(IDS_HOVERCARD_TAB_HIGH_MEMORY_USAGE),
-                {ui::FormatBytes(bytes_used)}, nullptr),
+                {ui::FormatBytes(memory_usage)}, nullptr),
             performance_row->footer_label()->GetText());
 }
 
@@ -643,10 +639,9 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
   ASSERT_TRUE(
       AddTabAtIndex(1, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
 
-  uint64_t bytes_used = 1000;
-  auto* const tab_resource_usage_tab_helper =
-      TabResourceUsageTabHelper::FromWebContents(GetWebContentsAt(1));
-  tab_resource_usage_tab_helper->SetMemoryUsageInBytes(bytes_used);
+  base::ByteSize memory_usage = base::ByteSize(1000);
+  auto* const tab_resource_usage_tab_helper = GetResourceUsageAt(1);
+  tab_resource_usage_tab_helper->SetMemoryUsage(memory_usage);
 
   // Don't show memory usage
   FadePerformanceFooterRow* const performance_row =
@@ -655,22 +650,22 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
   EXPECT_TRUE(performance_row->icon()->GetImageModel().IsEmpty());
 
   // Hover card updates and shows high memory usage when card is still open
-  bytes_used = TabResourceUsage::kHighMemoryUsageThresholdBytes + 100;
-  tab_resource_usage_tab_helper->SetMemoryUsageInBytes(bytes_used);
+  memory_usage =
+      TabResourceUsage::kHighMemoryUsageThreshold + base::ByteSize(100);
+  tab_resource_usage_tab_helper->SetMemoryUsage(memory_usage);
   GetTabStrip(browser())
       ->hover_card_controller_for_testing()
       ->OnTabResourceMetricsRefreshed();
   EXPECT_EQ(l10n_util::FormatString(
                 l10n_util::GetStringUTF16(IDS_HOVERCARD_TAB_HIGH_MEMORY_USAGE),
-                {ui::FormatBytes(bytes_used)}, nullptr),
+                {ui::FormatBytes(memory_usage)}, nullptr),
             performance_row->footer_label()->GetText());
 }
 
 IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
                        ActiveMemoryUsageHidesOnDiscard) {
-  const uint64_t bytes_used = 1;
-  TabResourceUsageTabHelper::FromWebContents(GetWebContentsAt(0))
-      ->SetMemoryUsageInBytes(bytes_used);
+  const base::ByteSize memory_usage = base::ByteSize(1);
+  GetResourceUsageAt(0)->SetMemoryUsage(memory_usage);
 
   RunTestSequence(InstrumentTab(kFirstTabContents, 0),
                   NavigateWebContents(kFirstTabContents, GetURL("a.com")),
@@ -720,9 +715,8 @@ IN_PROC_BROWSER_TEST_P(TabHoverCardFadeFooterWithDiscardInteractiveUiTest,
 // another site since the data is now out of date
 IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
                        MemoryUpdatesOnNavigation) {
-  const uint64_t bytes_used = 1;
-  TabResourceUsageTabHelper::FromWebContents(GetWebContentsAt(0))
-      ->SetMemoryUsageInBytes(bytes_used);
+  const base::ByteSize memory_usage = base::ByteSize(1);
+  GetResourceUsageAt(0)->SetMemoryUsage(memory_usage);
 
   RunTestSequence(
       InstrumentTab(kFirstTabContents, 0), UnhoverTab(), HoverTabAt(0),
@@ -738,7 +732,7 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
                 GetPrimaryPerformanceRowFromHoverCard(bubble)->footer_label();
             return performance_label->GetText().find(l10n_util::GetStringFUTF16(
                        IDS_HOVERCARD_TAB_MEMORY_USAGE,
-                       ui::FormatBytes(bytes_used))) != std::string::npos;
+                       ui::FormatBytes(memory_usage))) != std::string::npos;
           },
           false));
 }
@@ -751,8 +745,7 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
   ASSERT_TRUE(
       AddTabAtIndex(1, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
 
-  TabResourceUsageTabHelper::FromWebContents(GetWebContentsAt(0))
-      ->SetMemoryUsageInBytes(1000);
+  GetResourceUsageAt(0)->SetMemoryUsage(base::ByteSize(1000));
 
   // Footer should show when hovering over tab with memory usage
   views::View* const footer_view =
@@ -760,8 +753,7 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
   EXPECT_TRUE(footer_view->GetVisible());
 
   // Hover over a tab without memory usage
-  TabResourceUsageTabHelper::FromWebContents(GetWebContentsAt(1))
-      ->SetMemoryUsageInBytes(0);
+  GetResourceUsageAt(1)->SetMemoryUsage(base::ByteSize(0));
   SimulateHoverTab(browser(), 1);
 
   // Footer should no longer be visible because there is no memory data
@@ -775,8 +767,8 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
       AddTabAtIndex(1, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
   browser()->tab_strip_model()->ActivateTabAt(0);
   Tab* const tab = tab_strip->tab_at(1);
-  TabRendererData data = tab->data();
-  data.alert_state = {TabAlertState::AUDIO_PLAYING};
+  tabs::TabData data = tab->data();
+  data.alert_state = {tabs::TabAlert::kAudioPlaying};
   tab->SetData(data);
   tab_strip->GetFocusManager()->SetFocusedView(tab);
   WaitForHoverCardVisible(tab_strip);
@@ -813,31 +805,33 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
   TabStrip* const tab_strip = GetTabStrip(browser());
   ASSERT_TRUE(
       AddTabAtIndex(1, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
-  TabRendererData tab_renderer_data = MakeTabRendererData();
+  tabs::TabData tab_data = MakeTabData();
 
   // Clear alert state. Alerts take precedence over all other footers.
-  tab_renderer_data.alert_state = {};
-  tab_groups::CollaborationMessagingTabData data(browser()->profile());
-  tab_renderer_data.collaboration_messaging = data.GetWeakPtr();
+  tab_data.alert_state = {};
+
+  tab_groups::CollaborationMessagingTabData* const data =
+      tab_groups::CollaborationMessagingTabData::From(
+          browser()->tab_strip_model()->GetTabAtIndex(1));
+
+  tab_data.collaboration_messaging = data->GetWeakPtr();
 
   // Do not make a network request for the user's avatar.
-  data.set_mocked_avatar_for_testing(gfx::Image());
+  data->set_mocked_avatar_for_testing(gfx::Image());
 
   // Create a mock PersistentMessage
   // Show collaboration messaging status with TAB_ADDED event.
   std::string given_name = "User";
   std::string avatar_url = "https://google.com/chrome/1";
-  data.SetMessage(
+  data->SetMessage(
       CreateMessage(given_name, avatar_url,
                     collaboration::messaging::CollaborationEvent::TAB_ADDED));
 
-  tab_strip->SetTabData(1, tab_renderer_data);
+  tab_strip->SetTabData(1, tab_data);
   FadeCollaborationMessagingFooterRow* const collaboration_messaging_row =
       GetPrimaryCollaborationMessagingRowFromHoverCard(
           SimulateHoverTab(browser(), 1));
-  EXPECT_EQ(l10n_util::GetStringFUTF16(
-                IDS_DATA_SHARING_RECENT_ACTIVITY_MEMBER_ADDED_THIS_TAB,
-                base::UTF8ToUTF16(given_name)),
+  EXPECT_EQ(u"User added this tab",
             collaboration_messaging_row->footer_label()->GetText());
   EXPECT_FALSE(collaboration_messaging_row->icon()->GetImageModel().IsEmpty());
 
@@ -849,21 +843,19 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardFadeFooterInteractiveUiTest,
 
   // Reset tab data by setting intermediate object. Without this, the new
   // tab_data is ignored because it is the same object.
-  tab_strip->SetTabData(1, MakeTabRendererData());
+  tab_strip->SetTabData(1, MakeTabData());
 
   // Change username and action to show collaboration messaging with TAB_UPDATED
   // event.
   std::string given_name2 = "Another User";
   std::string avatar_url2 = "https://google.com/chrome/2";
-  data.SetMessage(
+  data->SetMessage(
       CreateMessage(given_name2, avatar_url2,
                     collaboration::messaging::CollaborationEvent::TAB_UPDATED));
 
-  tab_strip->SetTabData(1, tab_renderer_data);
+  tab_strip->SetTabData(1, tab_data);
   SimulateHoverTab(browser(), 1);
-  EXPECT_EQ(l10n_util::GetStringFUTF16(
-                IDS_DATA_SHARING_RECENT_ACTIVITY_MEMBER_CHANGED_THIS_TAB,
-                base::UTF8ToUTF16(given_name2)),
+  EXPECT_EQ(u"Another User changed this tab",
             collaboration_messaging_row->footer_label()->GetText());
   EXPECT_FALSE(collaboration_messaging_row->icon()->GetImageModel().IsEmpty());
 }
@@ -888,14 +880,14 @@ class TabHoverCardSystemWebAppTest : public InteractiveBrowserTest {
 IN_PROC_BROWSER_TEST_F(TabHoverCardSystemWebAppTest,
                        HideDomainNameFromHoverCard) {
   test_system_web_app_installation_->WaitForAppInstall();
-  const auto* const app_browser = web_app::LaunchWebAppBrowser(
+  auto* const app_browser = web_app::LaunchWebAppBrowser(
       browser()->profile(), test_system_web_app_installation_->GetAppId());
   const char kTabToHover[] = "Tab to hover";
 
   RunTestSequenceInContext(
-      app_browser->window()->GetElementContext(),
+      BrowserElements::From(app_browser)->GetContext(),
       WithView(kTabStripElementId,
-               [](TabStrip* tab_strip) { tab_strip->StopAnimating(true); }),
+               [](TabStrip* tab_strip) { tab_strip->StopAnimating(); }),
       NameDescendantViewByType<Tab>(kBrowserViewElementId, kTabToHover, 0),
       MoveMouseTo(kTabToHover),
       WaitForShow(TabHoverCardBubbleView::kHoverCardBubbleElementId),

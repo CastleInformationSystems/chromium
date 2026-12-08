@@ -15,7 +15,6 @@
 #include "base/format_macros.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/not_fatal_until.h"
 #include "base/numerics/clamped_math.h"
 #include "base/rand_util.h"
 #include "base/sequence_checker.h"
@@ -54,18 +53,18 @@ class LoopbackServerEntity;
 
 namespace {
 
-static const char kHistogramSuffix[] = "LoopBackServer";
+constexpr char kHistogramSuffix[] = "LoopBackServer";
 
-static const int kCurrentLoopbackServerProtoVersion = 1;
-static const int kKeystoreKeyLength = 16;
+constexpr int kCurrentLoopbackServerProtoVersion = 1;
+constexpr int kKeystoreKeyLength = 16;
 
 // Properties of the bookmark bar permanent folders.
-static const char kBookmarkBarFolderServerTag[] = "bookmark_bar";
-static const char kBookmarkBarFolderName[] = "Bookmark Bar";
-static const char kOtherBookmarksFolderServerTag[] = "other_bookmarks";
-static const char kOtherBookmarksFolderName[] = "Other Bookmarks";
-static const char kSyncedBookmarksFolderServerTag[] = "synced_bookmarks";
-static const char kSyncedBookmarksFolderName[] = "Synced Bookmarks";
+constexpr char kBookmarkBarFolderServerTag[] = "bookmark_bar";
+constexpr char kBookmarkBarFolderName[] = "Bookmark Bar";
+constexpr char kOtherBookmarksFolderServerTag[] = "other_bookmarks";
+constexpr char kOtherBookmarksFolderName[] = "Other Bookmarks";
+constexpr char kSyncedBookmarksFolderServerTag[] = "synced_bookmarks";
+constexpr char kSyncedBookmarksFolderName[] = "Synced Bookmarks";
 
 int GetServerMigrationVersion(
     const std::map<DataType, int>& server_migration_versions,
@@ -89,6 +88,7 @@ class ProgressMarkerToken {
     if (splits.size() != 2) {
       ProgressMarkerToken token;
       base::StringToInt64(s, &token.entity_version_);
+      token.is_empty_ = false;
       return token;
     }
     ProgressMarkerToken token;
@@ -96,6 +96,7 @@ class ProgressMarkerToken {
         !base::StringToInt64(splits[1], &token.entity_version_)) {
       return ProgressMarkerToken();
     }
+    token.is_empty_ = false;
     return token;
   }
 
@@ -108,6 +109,7 @@ class ProgressMarkerToken {
     }
   }
 
+  bool is_empty() const { return is_empty_; }
   int migration_version() const { return migration_version_; }
   int64_t entity_version() const { return entity_version_; }
 
@@ -116,6 +118,10 @@ class ProgressMarkerToken {
   }
 
  private:
+  // Whether the token was empty, representing first sync. In that case,
+  // `entity_version_` will be zero (but non-empty tokens can have a version of
+  // zero too).
+  bool is_empty_ = true;
   int migration_version_ = 0;
   int64_t entity_version_ = 0;
 };
@@ -176,6 +182,11 @@ class UpdateSieve {
       return false;
     }
     DCHECK_NE(0U, response_version_map_.count(type));
+    // If this is the initial download for the data type (i.e. there was no
+    // progress token), then don't return tombstones.
+    if (it->second.is_empty() && entity.IsDeleted()) {
+      return false;
+    }
     return it->second.entity_version() < entity.GetVersion();
   }
 
@@ -546,7 +557,7 @@ string LoopbackServer::CommitEntity(
     // NIGORI is the only permanent item type that should be updated by the
     // client.
     EntityMap::const_iterator iter = entities_.find(client_entity.id_string());
-    CHECK(iter != entities_.end(), base::NotFatalUntil::M130);
+    CHECK(iter != entities_.end());
     entity = PersistentPermanentEntity::CreateUpdatedNigoriEntity(
         client_entity, *iter->second);
   } else if (type == syncer::BOOKMARKS) {
@@ -602,7 +613,7 @@ void LoopbackServer::BuildEntryResponseForSuccessfulCommit(
     const std::string& entity_id,
     sync_pb::CommitResponse_EntryResponse* entry_response) {
   EntityMap::const_iterator iter = entities_.find(entity_id);
-  CHECK(iter != entities_.end(), base::NotFatalUntil::M130);
+  CHECK(iter != entities_.end());
   const LoopbackServerEntity& entity = *iter->second;
   entry_response->set_response_type(response_type_override_
                                         ? response_type_override_.Run(entity)
@@ -684,7 +695,7 @@ bool LoopbackServer::HandleCommitRequest(
     }
 
     EntityMap::const_iterator iter = entities_.find(entity_id);
-    CHECK(iter != entities_.end(), base::NotFatalUntil::M130);
+    CHECK(iter != entities_.end());
     committed_data_types.Put(iter->second->GetDataType());
 
     if (observer_for_tests_) {
@@ -754,14 +765,14 @@ LoopbackServer::GetPermanentSyncEntitiesByDataType(DataType data_type) {
   return sync_entities;
 }
 
-base::Value::Dict LoopbackServer::GetEntitiesAsDictForTesting() {
+base::DictValue LoopbackServer::GetEntitiesAsDictForTesting() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  base::Value::Dict dictionary;
+  base::DictValue dictionary;
 
-  // Initialize an empty Value::List for all DataTypes.
+  // Initialize an empty base::ListValue for all DataTypes.
   DataTypeSet all_types = DataTypeSet::All();
   for (DataType type : all_types) {
-    dictionary.Set(DataTypeToDebugString(type), base::Value::List());
+    dictionary.Set(DataTypeToDebugString(type), base::ListValue());
   }
 
   for (const auto& [id, entity] : entities_) {
@@ -772,7 +783,7 @@ base::Value::Dict LoopbackServer::GetEntitiesAsDictForTesting() {
       continue;
     }
 
-    base::Value::List* list_value =
+    base::ListValue* list_value =
         dictionary.FindList(DataTypeToDebugString(entity->GetDataType()));
     DCHECK(list_value);
 
@@ -876,7 +887,7 @@ std::optional<std::string> LoopbackServer::SerializeData() {
   SerializeState(&proto);
   std::string data;
   if (!proto.SerializeToString(&data)) {
-    LOG(ERROR) << "Loopback sync proto could not be serialized";
+    DVLOG(1) << "Loopback sync proto could not be serialized";
     return std::nullopt;
   }
   UMA_HISTOGRAM_MEMORY_KB(
@@ -889,7 +900,7 @@ std::optional<std::string> LoopbackServer::SerializeData() {
 bool LoopbackServer::ScheduleSaveStateToFile() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!base::CreateDirectory(persistent_file_.DirName())) {
-    LOG(ERROR) << "Loopback sync could not create the storage directory.";
+    DVLOG(1) << "Loopback sync could not create the storage directory.";
     return false;
   }
 
@@ -910,9 +921,9 @@ bool LoopbackServer::LoadStateFromFile() {
   if (state_file_error != base::File::FILE_OK) {
     UMA_HISTOGRAM_ENUMERATION("Sync.Local.ReadPlatformFileError",
                               -state_file_error, -base::File::FILE_ERROR_MAX);
-    LOG(ERROR) << "Loopback sync cannot read the persistent state file ("
-               << persistent_file_ << ") with error "
-               << base::File::ErrorToString(state_file_error);
+    DVLOG(1) << "Loopback sync cannot read the persistent state file ("
+             << persistent_file_ << ") with error "
+             << base::File::ErrorToString(state_file_error);
     return false;
   }
 
@@ -922,12 +933,12 @@ bool LoopbackServer::LoadStateFromFile() {
     if (serialized.length() > 0 && proto.ParseFromString(serialized)) {
       return DeSerializeState(proto);
     }
-    LOG(ERROR) << "Loopback sync cannot parse the persistent state file ("
-               << persistent_file_ << ").";
+    DVLOG(1) << "Loopback sync cannot parse the persistent state file ("
+             << persistent_file_ << ").";
     return false;
   }
-  LOG(ERROR) << "Loopback sync cannot read the persistent state file ("
-             << persistent_file_ << ").";
+  DVLOG(1) << "Loopback sync cannot read the persistent state file ("
+           << persistent_file_ << ").";
   return false;
 }
 

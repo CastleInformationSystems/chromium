@@ -23,22 +23,20 @@
 #include "url/gurl.h"
 
 // static
-std::unique_ptr<PreviewNavigationThrottle>
-PreviewNavigationThrottle::MaybeCreateThrottleFor(
-    content::NavigationHandle* navigation_handle) {
+void PreviewNavigationThrottle::MaybeCreateAndAdd(
+    content::NavigationThrottleRegistry& registry) {
   auto* web_contents = content::WebContents::FromFrameTreeNodeId(
-      navigation_handle->GetFrameTreeNodeId());
+      registry.GetNavigationHandle().GetFrameTreeNodeId());
   CHECK(web_contents);
   if (web_contents->IsInPreviewMode()) {
-    return base::WrapUnique(new PreviewNavigationThrottle(navigation_handle));
+    registry.AddThrottle(
+        base::WrapUnique(new PreviewNavigationThrottle(registry)));
   }
-
-  return nullptr;
 }
 
 PreviewNavigationThrottle::PreviewNavigationThrottle(
-    content::NavigationHandle* navigation_handle)
-    : content::NavigationThrottle(navigation_handle) {}
+    content::NavigationThrottleRegistry& registry)
+    : content::NavigationThrottle(registry) {}
 
 PreviewNavigationThrottle::~PreviewNavigationThrottle() = default;
 
@@ -50,7 +48,7 @@ std::string MakeErrorPage(content::NavigationHandle& navigation_handle,
                           error_page::LinkPreviewErrorCode error_code) {
   const auto error = error_page::Error::LinkPreviewError(
       navigation_handle.GetURL(), error_code);
-  base::Value::Dict error_page_params;
+  base::DictValue error_page_params;
   error_page::LocalizedError::PageState page_state =
       error_page::LocalizedError::GetPageState(
           error.reason(), error.domain(), error.url(),

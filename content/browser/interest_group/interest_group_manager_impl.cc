@@ -33,6 +33,8 @@
 #include "base/values.h"
 #include "components/cbor/values.h"
 #include "components/cbor/writer.h"
+#include "components/metrics/dwa/dwa_builders.h"
+#include "components/metrics/dwa/dwa_recorder.h"
 #include "content/browser/devtools/devtools_instrumentation.h"
 #include "content/browser/devtools/network_service_devtools_observer.h"
 #include "content/browser/interest_group/ad_auction_page_data.h"
@@ -42,7 +44,9 @@
 #include "content/browser/interest_group/interest_group_real_time_report_util.h"
 #include "content/browser/interest_group/interest_group_storage.h"
 #include "content/browser/interest_group/interest_group_update.h"
+#include "content/browser/interest_group/protected_audience_network_util.h"
 #include "content/browser/interest_group/trusted_signals_cache_impl.h"
+#include "content/browser/navigation_or_document_handle.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/services/auction_worklet/public/cpp/real_time_reporting.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
@@ -56,6 +60,8 @@
 #include "url/origin.h"
 
 namespace content {
+
+class BrowserContext;
 
 namespace {
 // The maximum number of active report requests at a time.
@@ -267,17 +273,26 @@ void RecordNumberOfSelectableBuyerAndSellerReportingIds(
   }
 }
 
+// Returns true if `origin` is allowed to use interest group operation
+// `operation`, and false otherwise.
+bool IsInterestGroupAPIAllowed(
+    BrowserContext& browser_context,
+    const NavigationOrDocumentHandle* navigation_or_document_handle,
+    ContentBrowserClient::InterestGroupApiOperation operation,
+    const url::Origin& origin,
+    const url::Origin& top_frame_origin) {
+  auto* rfh = navigation_or_document_handle
+                  ? navigation_or_document_handle->GetDocument()
+                  : nullptr;
+
+  return GetContentClient()->browser()->IsInterestGroupAPIAllowed(
+      &browser_context, rfh, operation, top_frame_origin, origin);
+}
+
 }  // namespace
 
 InterestGroupManagerImpl::ReportRequest::ReportRequest() = default;
 InterestGroupManagerImpl::ReportRequest::~ReportRequest() = default;
-
-InterestGroupManagerImpl::AdAuctionDataLoaderState::AdAuctionDataLoaderState()
-    : start_time(base::TimeTicks::Now()) {}
-InterestGroupManagerImpl::AdAuctionDataLoaderState::AdAuctionDataLoaderState(
-    AdAuctionDataLoaderState&& state) = default;
-InterestGroupManagerImpl::AdAuctionDataLoaderState::
-    ~AdAuctionDataLoaderState() = default;
 
 InterestGroupManagerImpl::InterestGroupManagerImpl(
     const base::FilePath& path,
@@ -292,10 +307,11 @@ InterestGroupManagerImpl::InterestGroupManagerImpl(
                   base::FeatureList::IsEnabled(
                       features::kFledgeUseKVv2SignalsCache)
               ? std::make_unique<TrustedSignalsCacheImpl>(
-                    url_loader_factory,
-                    base::BindRepeating(&InterestGroupManagerImpl::
-                                            GetBiddingAndAuctionServerKey,
-                                        base::Unretained(this)))
+                    &data_decoder_manager_,
+                    base::BindRepeating(
+                        &InterestGroupManagerImpl::GetTrustedServerKey,
+                        base::Unretained(this),
+                        TrustedServerAPIType::kTrustedKeyValue))
               : nullptr),
       auction_process_manager_(
           base::WrapUnique(process_mode == ProcessMode::kDedicated
@@ -307,6 +323,7 @@ InterestGroupManagerImpl::InterestGroupManagerImpl(
       update_manager_(this, url_loader_factory),
       k_anonymity_manager_(std::make_unique<InterestGroupKAnonymityManager>(
           this,
+          &caching_storage_,
           std::move(k_anonymity_service_callback))),
       max_active_report_requests_(kMaxActiveReportRequests),
       max_report_queue_length_(kMaxReportQueueLength),
@@ -337,6 +354,15 @@ void InterestGroupManagerImpl::RemoveInterestGroupsByDataKey(
     base::OnceClosure callback) {
   caching_storage_.RemoveInterestGroupsMatchingOwnerAndJoiner(
       data_key.owner, data_key.joining_origin, std::move(callback));
+}
+
+void InterestGroupManagerImpl::AddTrustedServerKeysDebugOverride(
+    TrustedServerAPIType api,
+    const url::Origin& coordinator,
+    std::string serialized_keys,
+    base::OnceCallback<void(std::optional<std::string>)> callback) {
+  ba_key_fetcher_.AddKeysDebugOverride(
+      api, coordinator, std::move(serialized_keys), std::move(callback));
 }
 
 void InterestGroupManagerImpl::CheckPermissionsAndJoinInterestGroup(
@@ -448,16 +474,6 @@ void InterestGroupManagerImpl::OnClearOriginJoinedInterestGroupsComplete(
   }
 }
 
-void InterestGroupManagerImpl::UpdateInterestGroupsOfOwner(
-    const url::Origin& owner,
-    network::mojom::ClientSecurityStatePtr client_security_state,
-    std::optional<std::string> user_agent_override,
-    AreReportingOriginsAttestedCallback callback) {
-  update_manager_.UpdateInterestGroupsOfOwner(
-      owner, std::move(client_security_state), std::move(user_agent_override),
-      std::move(callback));
-}
-
 void InterestGroupManagerImpl::UpdateInterestGroupsOfOwners(
     std::vector<url::Origin> owners,
     network::mojom::ClientSecurityStatePtr client_security_state,
@@ -466,6 +482,10 @@ void InterestGroupManagerImpl::UpdateInterestGroupsOfOwners(
   update_manager_.UpdateInterestGroupsOfOwners(
       owners, std::move(client_security_state), std::move(user_agent_override),
       std::move(callback));
+  if (k_anonymity_manager_ &&
+      base::FeatureList::IsEnabled(features::kAlwaysUpdateKAnon)) {
+    k_anonymity_manager_->QueryKAnonymityOfOwners(owners);
+  }
 }
 
 void InterestGroupManagerImpl::UpdateInterestGroupsOfOwnersWithDelay(
@@ -512,7 +532,7 @@ void InterestGroupManagerImpl::RecordDebugReportLockout(
 
 void InterestGroupManagerImpl::RecordRandomDebugReportLockout(
     base::Time starting_time) {
-  int random = base::RandInt(1, 90);
+  int random = base::RandIntInclusive(1, 90);
   caching_storage_.RecordDebugReportLockout(starting_time, base::Days(random));
 }
 
@@ -522,6 +542,55 @@ void InterestGroupManagerImpl::RecordDebugReportCooldown(
     DebugReportCooldownType cooldown_type) {
   caching_storage_.RecordDebugReportCooldown(origin, cooldown_start,
                                              cooldown_type);
+}
+
+void InterestGroupManagerImpl::RecordViewClick(
+    BrowserContext& browser_context,
+    const NavigationOrDocumentHandle* navigation_or_document_handle,
+    const std::optional<url::Origin>& maybe_top_frame_origin,
+    network::AdAuctionEventRecord event_record) {
+  bool had_top_frame_origin = maybe_top_frame_origin.has_value();
+  url::Origin top_frame_origin =
+      maybe_top_frame_origin ? *maybe_top_frame_origin : url::Origin();
+  base::UmaHistogramBoolean(
+      "Storage.InterestGroup.HeaderObserver.CreatedOpaqueOriginForPrefsCheck",
+      !had_top_frame_origin);
+
+  if (!IsInterestGroupAPIAllowed(browser_context, navigation_or_document_handle,
+                                 InterestGroupApiOperation::kJoin,
+                                 event_record.providing_origin,
+                                 top_frame_origin)) {
+    return;
+  }
+
+  std::vector<url::Origin> allowed_eligible_origins;
+  for (url::Origin& eligible_origin : event_record.eligible_origins) {
+    if (IsInterestGroupAPIAllowed(browser_context,
+                                  navigation_or_document_handle,
+                                  InterestGroupApiOperation::kJoin,
+                                  eligible_origin, top_frame_origin)) {
+      allowed_eligible_origins.push_back(std::move(eligible_origin));
+    }
+  }
+  if (allowed_eligible_origins.empty()) {
+    return;
+  }
+  event_record.eligible_origins = std::move(allowed_eligible_origins);
+  caching_storage_.RecordViewClick(std::move(event_record));
+}
+
+void InterestGroupManagerImpl::RecordViewClickForTesting(
+    network::AdAuctionEventRecord event_record) {
+  caching_storage_.RecordViewClick(std::move(event_record));
+}
+
+void InterestGroupManagerImpl::CheckViewClickInfoInDbForTesting(
+    url::Origin provider_origin,
+    url::Origin eligible_origin,
+    base::OnceCallback<void(std::optional<bool>)> callback) {
+  caching_storage_.CheckViewClickInfoInDbForTesting(std::move(provider_origin),
+                                                    std::move(eligible_origin),
+                                                    std::move(callback));
 }
 
 void InterestGroupManagerImpl::RegisterAdKeysAsJoined(
@@ -573,8 +642,10 @@ void InterestGroupManagerImpl::UpdateCachedOriginsIfEnabled(
 
 void InterestGroupManagerImpl::DeleteInterestGroupData(
     StoragePartition::StorageKeyMatcherFunction storage_key_matcher,
+    bool user_initiated_deletion,
     base::OnceClosure completion_callback) {
-  caching_storage_.DeleteInterestGroupData(storage_key_matcher,
+  caching_storage_.DeleteInterestGroupData(std::move(storage_key_matcher),
+                                           user_initiated_deletion,
                                            std::move(completion_callback));
 }
 
@@ -587,32 +658,6 @@ void InterestGroupManagerImpl::GetLastMaintenanceTimeForTesting(
     base::RepeatingCallback<void(base::Time)> callback) const {
   caching_storage_.GetLastMaintenanceTimeForTesting(  // IN-TEST
       std::move(callback));
-}
-
-std::optional<std::string> InterestGroupManagerImpl::MaybeGetUserAgentOverride(
-    const FrameTreeNodeId& frame_tree_node_id) {
-  if (base::FeatureList::IsEnabled(features::kFledgeEnableUserAgentOverrides)) {
-    FrameTreeNode* frame_tree_node =
-        FrameTreeNode::GloballyFindByID(frame_tree_node_id);
-
-    if (frame_tree_node != nullptr) {
-      const bool override_user_agent =
-          frame_tree_node->navigator()
-              .GetDelegate()
-              ->ShouldOverrideUserAgentForRendererInitiatedNavigation();
-      if (override_user_agent) {
-        std::string maybe_user_agent =
-            frame_tree_node->navigator()
-                .GetDelegate()
-                ->GetUserAgentOverride(frame_tree_node->frame_tree())
-                .ua_string_override;
-        if (!maybe_user_agent.empty()) {
-          return std::move(maybe_user_agent);
-        }
-      }
-    }
-  }
-  return std::nullopt;
 }
 
 void InterestGroupManagerImpl::EnqueueReports(
@@ -657,7 +702,7 @@ void InterestGroupManagerImpl::EnqueueReports(
     report_request->url_loader_factory = url_loader_factory;
     report_request->frame_tree_node_id = frame_tree_node_id;
     report_request->user_agent_override =
-        MaybeGetUserAgentOverride(frame_tree_node_id);
+        GetUserAgentOverrideForProtectedAudience(frame_tree_node_id);
     report_requests_.emplace_back(std::move(report_request));
   }
 
@@ -705,7 +750,7 @@ void InterestGroupManagerImpl::EnqueueRealTimeReports(
                                            flip_probability);
 
   std::optional<std::string> user_agent_override =
-      MaybeGetUserAgentOverride(frame_tree_node_id);
+      GetUserAgentOverrideForProtectedAudience(frame_tree_node_id);
 
   base::TimeTicks now = base::TimeTicks::Now();
   for (auto& [origin, histogram] : histograms) {
@@ -761,6 +806,7 @@ void InterestGroupManagerImpl::SetBiddingAndAuctionServerKeys(
   caching_storage_.SetBiddingAndAuctionServerKeys(
       coordinator, std::move(serialized_keys), expiration);
 }
+
 void InterestGroupManagerImpl::GetBiddingAndAuctionServerKeys(
     const url::Origin& coordinator,
     base::OnceCallback<void(std::pair<base::Time, std::string>)> callback) {
@@ -806,124 +852,13 @@ void InterestGroupManagerImpl::UpdateLastKAnonymityReported(
   caching_storage_.UpdateLastKAnonymityReported(hashed_key);
 }
 
-void InterestGroupManagerImpl::GetInterestGroupAdAuctionData(
-    url::Origin top_level_origin,
-    base::Uuid generation_id,
-    base::Time timestamp,
-    blink::mojom::AuctionDataConfigPtr config,
-    base::OnceCallback<void(BiddingAndAuctionData)> callback) {
-  AdAuctionDataLoaderState state;
-  state.serializer.SetPublisher(top_level_origin.host());
-  state.serializer.SetGenerationId(std::move(generation_id));
-  state.serializer.SetTimestamp(timestamp);
-  state.callback = std::move(callback);
-  if (config->per_buyer_configs.size() == 0) {
-    state.serializer.SetConfig(std::move(config));
-    GetAllInterestGroupOwners(
-        base::BindOnce(&InterestGroupManagerImpl::
-                           ShuffleOwnersThenLoadInterestGroupAdAuctionData,
-                       weak_factory_.GetWeakPtr(), std::move(state)));
-  } else {
-    std::vector<url::Origin> owners;
-    owners.reserve(config->per_buyer_configs.size());
-    std::vector<url::Origin> sized_owners;
-    for (const auto& buyer_config : config->per_buyer_configs) {
-      if (buyer_config.second->target_size) {
-        sized_owners.push_back(buyer_config.first);
-      } else {
-        owners.push_back(buyer_config.first);
-      }
-    }
-    // Shuffle the owners. The algorithm for serializing interest groups is
-    // slightly unfair in that owners that are serialize first can't take
-    // advantage of space left over from when subsequent owners don't use all
-    // their assigned space. Randomizing the order avoids always penalizing the
-    // same owner.
-    base::RandomShuffle(owners.begin(), owners.end());
-    base::RandomShuffle(sized_owners.begin(), sized_owners.end());
-
-    // Move sized owners to the end. We load groups in reverse order and then
-    // serialize them in order, so this means we process the sized owners first.
-    // Unsized owners share the remaining space so we want to process them last.
-    std::move(sized_owners.begin(), sized_owners.end(),
-              std::back_inserter(owners));
-
-    state.serializer.SetConfig(std::move(config));
-    LoadNextInterestGroupAdAuctionData(std::move(state), std::move(owners));
-  }
-}
-
-void InterestGroupManagerImpl::ShuffleOwnersThenLoadInterestGroupAdAuctionData(
-    AdAuctionDataLoaderState state,
-    std::vector<url::Origin> owners) {
-  // Shuffle the owners. The algorithm for serializing interest groups is
-  // slightly unfair in that owners that are serialize first can't take
-  // advantage of space left over from when subsequent owners don't use all
-  // their assigned space. Randomizing the order avoids always penalizing the
-  // same owner.
-  base::RandomShuffle(owners.begin(), owners.end());
-  LoadNextInterestGroupAdAuctionData(std::move(state), std::move(owners));
-}
-
-void InterestGroupManagerImpl::LoadNextInterestGroupAdAuctionData(
-    AdAuctionDataLoaderState state,
-    std::vector<url::Origin> owners) {
-  if (!owners.empty()) {
-    url::Origin next_owner = std::move(owners.back());
-    owners.pop_back();
-    // Since a single B&A blob can be associated with multiple auctions, we
-    // can't link these loads to a specific one.
-    GetInterestGroupsForOwner(
-        /*devtools_auction_id=*/std::nullopt, next_owner,
-        base::BindOnce(
-            &InterestGroupManagerImpl::OnLoadedNextInterestGroupAdAuctionData,
-            weak_factory_.GetWeakPtr(), std::move(state), std::move(owners),
-            next_owner));
-    return;
-  }
-  // Loading is finished.
-  OnInterestGroupAdAuctionDataLoadComplete(std::move(state));
-}
-
-void InterestGroupManagerImpl::OnLoadedNextInterestGroupAdAuctionData(
-    AdAuctionDataLoaderState state,
-    std::vector<url::Origin> owners,
-    url::Origin owner,
-    scoped_refptr<StorageInterestGroups> groups) {
-  state.serializer.AddGroups(std::move(owner), std::move(groups));
-  LoadNextInterestGroupAdAuctionData(std::move(state), std::move(owners));
-}
-
-void InterestGroupManagerImpl::OnInterestGroupAdAuctionDataLoadComplete(
-    AdAuctionDataLoaderState state) {
-  if (blink::features::kFledgeEnableFilteringDebugReportStartingFrom.Get() !=
-      base::Milliseconds(0)) {
-    caching_storage_.GetDebugReportLockout(
-        base::BindOnce(&InterestGroupManagerImpl::OnAdAuctionDataLoadComplete,
-                       weak_factory_.GetWeakPtr(), std::move(state)));
-  } else {
-    OnAdAuctionDataLoadComplete(std::move(state), std::nullopt);
-  }
-}
-
-void InterestGroupManagerImpl::OnAdAuctionDataLoadComplete(
-    AdAuctionDataLoaderState state,
-    std::optional<DebugReportLockout> lockout) {
-  state.serializer.SetDebugReportInLockout(
-      IsInDebugReportLockout(lockout, base::Time::Now()));
-  BiddingAndAuctionData data = state.serializer.Build();
-  base::UmaHistogramTimes(
-      "Ads.InterestGroup.ServerAuction.AdAuctionDataLoadTime",
-      base::TimeTicks::Now() - state.start_time);
-  std::move(state.callback).Run(std::move(data));
-}
-
-void InterestGroupManagerImpl::GetBiddingAndAuctionServerKey(
+void InterestGroupManagerImpl::GetTrustedServerKey(
+    TrustedServerAPIType api,
     const url::Origin& seller,
     const std::optional<url::Origin>& coordinator,
     base::OnceCallback<void(
         base::expected<BiddingAndAuctionServerKey, std::string>)> callback) {
-  ba_key_fetcher_.GetOrFetchKey(seller, coordinator, std::move(callback));
+  ba_key_fetcher_.GetOrFetchKey(api, seller, coordinator, std::move(callback));
 }
 
 void InterestGroupManagerImpl::OnJoinInterestGroupPermissionsChecked(
@@ -941,6 +876,12 @@ void InterestGroupManagerImpl::OnJoinInterestGroupPermissionsChecked(
   // invoking the callback may potentially leak whether the user was previously
   // in the InterestGroup through timing differences.
   std::move(callback).Run(/*failed_well_known_check=*/!can_join);
+
+  dwa::builders::InterestGroupJoin()
+      .SetContent(group.owner.Serialize())
+      .SetResult(can_join ? 0 /* Permission granted */
+                          : 1 /* Permission denied */)
+      .Record(metrics::dwa::DwaRecorder::Get());
 
   if (!report_result_only && can_join) {
     // All ads' allowed reporting origins must be attested. Otherwise don't
@@ -1022,6 +963,12 @@ void InterestGroupManagerImpl::GetDebugReportLockoutAndCooldowns(
         callback) {
   caching_storage_.GetDebugReportLockoutAndCooldowns(std::move(origins),
                                                      std::move(callback));
+}
+
+void InterestGroupManagerImpl::GetDebugReportLockoutAndAllCooldowns(
+    base::OnceCallback<void(std::optional<DebugReportLockoutAndCooldowns>)>
+        callback) {
+  caching_storage_.GetDebugReportLockoutAndAllCooldowns(std::move(callback));
 }
 
 void InterestGroupManagerImpl::UpdateInterestGroup(

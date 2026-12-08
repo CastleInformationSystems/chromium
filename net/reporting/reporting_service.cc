@@ -13,6 +13,7 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/notimplemented.h"
 #include "base/time/tick_clock.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -72,20 +73,15 @@ class ReportingServiceImpl : public ReportingService {
                        origin, std::move(endpoints)));
   }
 
-  void SetEnterpriseReportingEndpoints(
-      const base::flat_map<std::string, GURL>& endpoints) override {
-    if (!base::FeatureList::IsEnabled(
-            net::features::kReportingApiEnableEnterpriseCookieIssues)) {
-      return;
-    }
-    context_->cache()->SetEnterpriseReportingEndpoints(endpoints);
-  }
-
   void SendReportsAndRemoveSource(
       const base::UnguessableToken& reporting_source) override {
     DCHECK(!reporting_source.is_empty());
-    context_->delivery_agent()->SendReportsForSource(reporting_source);
-    context_->cache()->SetExpiredSource(reporting_source);
+    // Queue expiration of the reporting sources as backlog tasks if the
+    // reporting service is not yet initialized, so that reports and expirations
+    // remain well-ordered.
+    DoOrBacklogTask(
+        base::BindOnce(&ReportingServiceImpl::DoSendReportsAndRemoveSource,
+                       base::Unretained(this), reporting_source));
   }
 
   void QueueReport(
@@ -95,7 +91,7 @@ class ReportingServiceImpl : public ReportingService {
       const std::string& user_agent,
       const std::string& group,
       const std::string& type,
-      base::Value::Dict body,
+      base::DictValue body,
       int depth,
       ReportingTargetType target_type) override {
     DCHECK(context_);
@@ -167,7 +163,7 @@ class ReportingServiceImpl : public ReportingService {
   }
 
   base::Value StatusAsValue() const override {
-    base::Value::Dict dict;
+    base::DictValue dict;
     dict.Set("reportingEnabled", true);
     dict.Set("clients", context_->cache()->GetClientsAsValue());
     dict.Set("reports", context_->cache()->GetReportsAsValue());
@@ -200,6 +196,12 @@ class ReportingServiceImpl : public ReportingService {
   }
 
  private:
+  void DoSendReportsAndRemoveSource(
+      const base::UnguessableToken& reporting_source) {
+    context_->delivery_agent()->SendReportsForSource(reporting_source);
+    context_->cache()->SetExpiredSource(reporting_source);
+  }
+
   void DoOrBacklogTask(base::OnceClosure task) {
     if (shut_down_)
       return;
@@ -221,15 +223,14 @@ class ReportingServiceImpl : public ReportingService {
       const std::string& user_agent,
       const std::string& group,
       const std::string& type,
-      base::Value::Dict body,
+      base::DictValue body,
       int depth,
       base::TimeTicks queued_ticks,
       ReportingTargetType target_type) {
     DCHECK(initialized_);
-    context_->cache()->AddReport(reporting_source, network_anonymization_key,
-                                 sanitized_url, user_agent, group, type,
-                                 std::move(body), depth, queued_ticks,
-                                 0 /* attempts */, target_type);
+    context_->cache()->AddReport(
+        reporting_source, network_anonymization_key, sanitized_url, user_agent,
+        group, type, std::move(body), depth, queued_ticks, target_type);
   }
 
   void DoProcessReportToHeader(
@@ -342,10 +343,9 @@ ReportingService::~ReportingService() = default;
 std::unique_ptr<ReportingService> ReportingService::Create(
     const ReportingPolicy& policy,
     URLRequestContext* request_context,
-    ReportingCache::PersistentReportingStore* store,
-    const base::flat_map<std::string, GURL>& enterprise_reporting_endpoints) {
-  return std::make_unique<ReportingServiceImpl>(ReportingContext::Create(
-      policy, request_context, store, enterprise_reporting_endpoints));
+    ReportingCache::PersistentReportingStore* store) {
+  return std::make_unique<ReportingServiceImpl>(
+      ReportingContext::Create(policy, request_context, store));
 }
 
 // static

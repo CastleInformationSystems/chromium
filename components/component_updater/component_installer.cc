@@ -50,8 +50,8 @@ namespace component_updater {
 const char kNullVersion[] = "0.0.0.0";
 
 namespace {
-using Result = update_client::CrxInstaller::Result;
-using InstallError = update_client::InstallError;
+using Result = ::update_client::CrxInstaller::Result;
+using InstallError = ::update_client::InstallError;
 
 #if BUILDFLAG(IS_MAC)
 // Recursively remove quarantine attributes on the path.
@@ -142,15 +142,11 @@ void ComponentInstaller::Register(
                      std::move(callback)));
 }
 
-void ComponentInstaller::OnUpdateError(int error) {
-  VLOG(0) << "Component update error: " << error;
-}
-
 Result ComponentInstaller::InstallHelper(const base::FilePath& unpack_path,
-                                         base::Value::Dict* manifest,
+                                         base::DictValue* manifest,
                                          base::Version* version,
                                          base::FilePath* install_path) {
-  std::optional<base::Value::Dict> local_manifest =
+  std::optional<base::DictValue> local_manifest =
       update_client::ReadManifest(unpack_path);
   if (!local_manifest) {
     return Result(InstallError::BAD_MANIFEST);
@@ -218,7 +214,7 @@ Result ComponentInstaller::InstallHelper(const base::FilePath& unpack_path,
 
   const Result result =
       installer_policy_->OnCustomInstall(*local_manifest, local_install_path);
-  if (result.result.category_ != update_client::ErrorCategory::kNone) {
+  if (result.result.category != update_client::ErrorCategory::kNone) {
     return result;
   }
 
@@ -240,13 +236,13 @@ void ComponentInstaller::Install(
     std::unique_ptr<InstallParams> /*install_params*/,
     ProgressCallback /*progress_callback*/,
     Callback callback) {
-  base::Value::Dict manifest;
+  base::DictValue manifest;
   base::Version version;
   base::FilePath install_path;
   const Result result =
       InstallHelper(unpack_path, &manifest, &version, &install_path);
   base::DeletePathRecursively(unpack_path);
-  if (result.result.category_ != update_client::ErrorCategory::kNone) {
+  if (result.result.category != update_client::ErrorCategory::kNone) {
     main_task_runner_->PostTask(FROM_HERE,
                                 base::BindOnce(std::move(callback), result));
     return;
@@ -290,7 +286,7 @@ bool ComponentInstaller::FindPreinstallation(
     return false;
   }
 
-  std::optional<base::Value::Dict> manifest = update_client::ReadManifest(path);
+  std::optional<base::DictValue> manifest = update_client::ReadManifest(path);
   if (!manifest) {
     DVLOG(1) << "Manifest does not exist: " << path.MaybeAsASCII();
     return false;
@@ -326,9 +322,9 @@ bool ComponentInstaller::FindPreinstallation(
 
 // Checks to see if the installation found in |path| is valid, and returns
 // its manifest if it is.
-std::optional<base::Value::Dict>
-ComponentInstaller::GetValidInstallationManifest(const base::FilePath& path) {
-  std::optional<base::Value::Dict> manifest = update_client::ReadManifest(path);
+std::optional<base::DictValue> ComponentInstaller::GetValidInstallationManifest(
+    const base::FilePath& path) {
+  std::optional<base::DictValue> manifest = update_client::ReadManifest(path);
   if (!manifest) {
     VPLOG(0) << "Failed to read manifest for " << installer_policy_->GetName()
              << " (" << path.MaybeAsASCII() << ").";
@@ -342,10 +338,10 @@ ComponentInstaller::GetValidInstallationManifest(const base::FilePath& path) {
     return std::nullopt;
   }
 
-  const base::Value::List* accept_archs = manifest->FindList("accept_arch");
+  const base::ListValue* accept_archs = manifest->FindList("accept_arch");
   if (accept_archs != nullptr &&
       std::ranges::none_of(*accept_archs, [](const base::Value& v) {
-        static const char* current_arch =
+        static const std::string_view current_arch =
             update_client::UpdateQueryParams::GetArch();
         return v.is_string() && v.GetString() == current_arch;
       })) {
@@ -367,7 +363,7 @@ std::optional<base::Version> ComponentInstaller::SelectComponentVersion(
 
   std::optional<base::Version> selected_version;
   base::FilePath selected_path;
-  std::optional<base::Value::Dict> selected_manifest;
+  std::optional<base::DictValue> selected_manifest;
 
   const base::Version bundled_version = registration_info->version.IsValid()
                                             ? registration_info->version
@@ -391,7 +387,7 @@ std::optional<base::Version> ComponentInstaller::SelectComponentVersion(
 
     if (!selected_version || version > *selected_version ||
         (target_version && version == *target_version)) {
-      std::optional<base::Value::Dict> candidate_manifest =
+      std::optional<base::DictValue> candidate_manifest =
           GetValidInstallationManifest(path);
       if (candidate_manifest) {
         selected_version = version;
@@ -597,7 +593,7 @@ void ComponentInstaller::FinishRegistration(
   }
 }
 
-void ComponentInstaller::ComponentReady(base::Value::Dict manifest) {
+void ComponentInstaller::ComponentReady(base::DictValue manifest) {
   VLOG(1) << "Component ready, version " << current_version_.GetString()
           << " in " << current_install_dir_.value();
   installer_policy_->ComponentReady(current_version_, current_install_dir_,

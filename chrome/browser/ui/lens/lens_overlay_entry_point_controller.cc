@@ -4,21 +4,32 @@
 
 #include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/system/sys_info.h"
+#include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/command_updater.h"
 #include "chrome/browser/lens/region_search/lens_region_search_controller.h"
+#include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
+#include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/search.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser_actions.h"
+#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/lens/lens_overlay_controller.h"
+#include "chrome/browser/ui/lens/lens_overlay_side_panel_coordinator.h"
+#include "chrome/browser/ui/lens/lens_search_controller.h"
+#include "chrome/browser/ui/lens/lens_url_matcher.h"
+#include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
-#include "chrome/browser/ui/tabs/public/tab_interface.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+#include "chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_controller.h"
 #include "chrome/browser/ui/views/page_action/page_action_controller.h"
 #include "chrome/browser/ui/views/page_action/page_action_triggers.h"
 #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
@@ -27,9 +38,14 @@
 #include "chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party_ui.h"
 #include "chrome/browser/ui/webui/ntp/new_tab_ui.h"
 #include "chrome/grit/branded_strings.h"
+#include "components/contextual_search/contextual_search_service.h"
+#include "components/contextual_tasks/public/features.h"
 #include "components/lens/lens_features.h"
 #include "components/lens/lens_overlay_permission_utils.h"
+#include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/browser/omnibox_prefs.h"
+#include "components/omnibox/common/omnibox_features.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_entry.h"
 
 namespace {
@@ -49,7 +65,8 @@ bool IsNewTabPage(content::WebContents* const web_contents) {
   const GURL& url = entry->GetURL();
   return NewTabUI::IsNewTab(url) || NewTabPageUI::IsNewTabPageOrigin(url) ||
          NewTabPageThirdPartyUI::IsNewTabPageOrigin(url) ||
-         search::NavEntryIsInstantNTP(web_contents, entry);
+         search::NavEntryIsInstantNTP(web_contents, entry) ||
+         search::IsSplitViewNewTabPage(url);
 }
 
 }  // namespace
@@ -65,7 +82,7 @@ void LensOverlayEntryPointController::Initialize(
   browser_window_interface_ = browser_window_interface;
   location_bar_ = location_bar;
   if (location_bar_) {
-    location_bar_->GetFocusManager()->AddFocusChangeListener(this);
+    focus_manager_observation_.Observe(location_bar_->GetFocusManager());
     location_bar_->AddObserver(this);
   }
 
@@ -92,6 +109,27 @@ void LensOverlayEntryPointController::Initialize(
 
   // Update all entry points.
   UpdateEntryPointsState(/*hide_if_needed=*/true);
+
+  edu_url_matcher_ = std::make_unique<lens::LensUrlMatcher>(
+      lens::features::GetLensOverlayEduUrlAllowFilters(),
+      lens::features::GetLensOverlayEduUrlBlockFilters(),
+      lens::features::GetLensOverlayEduUrlPathMatchAllowFilters(),
+      lens::features::GetLensOverlayEduUrlPathMatchBlockFilters(),
+      lens::features::GetLensOverlayEduUrlForceAllowedMatchPatterns(),
+      lens::features::GetLensOverlayEduHashedDomainBlockFilters());
+
+  if (lens::features::IsLensOverlayOptimizationFilterEnabled()) {
+    optimization_guide_decider_ =
+        OptimizationGuideKeyedServiceFactory::GetForProfile(
+            browser_window_interface_->GetProfile());
+    if (optimization_guide_decider_) {
+      optimization_guide_decider_->RegisterOptimizationTypes(
+          {optimization_guide::proto::OptimizationType::
+               LENS_OVERLAY_EDU_ACTION_CHIP_BLOCKLIST,
+           optimization_guide::proto::OptimizationType::
+               LENS_OVERLAY_EDU_ACTION_CHIP_ALLOWLIST});
+    }
+  }
 }
 
 LensOverlayEntryPointController::~LensOverlayEntryPointController() {
@@ -121,25 +159,24 @@ bool LensOverlayEntryPointController::IsEnabled() const {
     return false;
   }
 
+  // If Lens in contextual is enabled, the enterprise policy check is done
+  // in the contextual search service for the `SearchContentSharing` policy.
   const PrefService* pref_service =
       browser_window_interface_->GetProfile()->GetPrefs();
-  // Lens Overlay is disabled via the legacy enterprise policy.
-  lens::prefs::LensOverlaySettingsPolicyValue old_policy_value =
-      static_cast<lens::prefs::LensOverlaySettingsPolicyValue>(
-          pref_service->GetInteger(lens::prefs::kLensOverlaySettings));
-  if (old_policy_value ==
-      lens::prefs::LensOverlaySettingsPolicyValue::kDisabled) {
-    return false;
-  }
-
-  // Lens Overlay is disabled via the GenAI enterprise policy.
-  lens::prefs::GenAiLensOverlaySettingsPolicyValue policy_value =
-      static_cast<lens::prefs::GenAiLensOverlaySettingsPolicyValue>(
-          pref_service->GetInteger(lens::prefs::kGenAiLensOverlaySettings));
-  if (policy_value ==
-      lens::prefs::GenAiLensOverlaySettingsPolicyValue::kDisabled) {
-    // Disabled via the enterprise policy.
-    return false;
+  if (contextual_tasks::GetEnableLensInContextualTasks()) {
+    if (!contextual_search::ContextualSearchService::IsContextSharingEnabled(
+            pref_service)) {
+      return false;
+    }
+  } else {
+    // Lens Overlay is disabled via the enterprise policy.
+    lens::prefs::LensOverlaySettingsPolicyValue policy_value =
+        static_cast<lens::prefs::LensOverlaySettingsPolicyValue>(
+            pref_service->GetInteger(lens::prefs::kLensOverlaySettings));
+    if (policy_value ==
+        lens::prefs::LensOverlaySettingsPolicyValue::kDisabled) {
+      return false;
+    }
   }
 
   // Lens Overlay is only enabled if the user's default search engine is Google.
@@ -150,11 +187,11 @@ bool LensOverlayEntryPointController::IsEnabled() const {
   }
 
   // Finally, only enable the overlay if user meets our minimum RAM requirement.
-  static int phys_mem_mb = base::SysInfo::AmountOfPhysicalMemoryMB();
+  static int phys_mem_mb = base::SysInfo::AmountOfPhysicalMemory().InMiB();
   return phys_mem_mb > lens::features::GetLensOverlayMinRamMb();
 }
 
-bool LensOverlayEntryPointController::AreVisible() {
+bool LensOverlayEntryPointController::AreVisible() const {
   return IsEnabled() && !IsOverlayActive();
 }
 
@@ -175,14 +212,57 @@ void LensOverlayEntryPointController::UpdateEntryPointsState(
       toolbar_entry_point->SetVisible(enabled);
     }
   }
+  UpdatePageActionState();
+
+  CHECK(browser_window_interface_);
+
+  if (IsPageActionMigrated(PageActionIconType::kLensOverlayHomework)) {
+    // `tab_interface` can be null early during browser startup.
+    if (auto* tab_interface =
+            browser_window_interface_->GetActiveTabInterface()) {
+      LensOverlayHomeworkPageActionController::From(*tab_interface)
+          ->UpdatePageActionIcon();
+    }
+  } else {
+    // Update the homework action chip.
+    // TODO(crbug.com/433813408): Remove GetBrowserForMigrationOnly after Page
+    // Actions migration.
+    browser_window_interface_->GetBrowserForMigrationOnly()
+        ->window()
+        ->UpdatePageActionIcon(PageActionIconType::kLensOverlayHomework);
+  }
+}
+
+bool LensOverlayEntryPointController::IsUrlEduEligible(const GURL& url) const {
+  if (!IsEnabled()) {
+    return false;
+  }
+
+  if (optimization_guide_decider_) {
+    bool allowed_by_allowlist =
+        optimization_guide_decider_->CanApplyOptimization(
+            url,
+            optimization_guide::proto::LENS_OVERLAY_EDU_ACTION_CHIP_BLOCKLIST,
+            /*optimization_metadata=*/nullptr) ==
+        optimization_guide::OptimizationGuideDecision::kTrue;
+    bool allowed_by_blocklist =
+        optimization_guide_decider_->CanApplyOptimization(
+            url,
+            optimization_guide::proto::LENS_OVERLAY_EDU_ACTION_CHIP_ALLOWLIST,
+            /*optimization_metadata=*/nullptr) ==
+        optimization_guide::OptimizationGuideDecision::kTrue;
+    return allowed_by_allowlist && allowed_by_blocklist;
+  }
+
+  return edu_url_matcher_->IsMatch(url);
 }
 
 // static
 void LensOverlayEntryPointController::InvokeAction(
     tabs::TabInterface* active_tab,
     const actions::ActionInvocationContext& context) {
-  LensOverlayController* controller =
-      active_tab->GetTabFeatures()->lens_overlay_controller();
+  LensSearchController* search_controller =
+      LensSearchController::From(active_tab);
 
   std::underlying_type_t<page_actions::PageActionTrigger> page_action_trigger =
       context.GetProperty(page_actions::kPageActionTriggerKey);
@@ -190,54 +270,72 @@ void LensOverlayEntryPointController::InvokeAction(
   // (e.g., toolbar, page action, etc.). Triggers from a page action will have a
   // valid PageActionTrigger property set.
   if (page_action_trigger != page_actions::kInvalidPageActionTrigger) {
-    switch (static_cast<page_actions::PageActionTrigger>(page_action_trigger)) {
-      case page_actions::PageActionTrigger::kKeyboard:
-        active_tab->GetBrowserWindowInterface()
-            ->GetFeatures()
-            .lens_region_search_controller()
-            ->Start(active_tab->GetContents(), /*use_fullscreen_capture=*/true,
-                    /*is_google_default_search_provider=*/true,
-                    lens::AmbientSearchEntryPoint::
-                        LENS_OVERLAY_LOCATION_BAR_ACCESSIBILITY_FALLBACK);
+    if (static_cast<page_actions::PageActionTrigger>(page_action_trigger) ==
+            page_actions::PageActionTrigger::kKeyboard &&
+        !lens::features::IsLensOverlayKeyboardSelectionEnabled()) {
+      active_tab->GetBrowserWindowInterface()
+          ->GetFeatures()
+          .lens_region_search_controller()
+          ->Start(active_tab->GetContents(), /*use_fullscreen_capture=*/true,
+                  /*is_google_default_search_provider=*/true,
+                  lens::AmbientSearchEntryPoint::
+                      LENS_OVERLAY_LOCATION_BAR_ACCESSIBILITY_FALLBACK);
 
-        break;
-      default:
-        lens::RecordAmbientSearchQuery(
-            lens::AmbientSearchEntryPoint::LENS_OVERLAY_LOCATION_BAR);
-        controller->ShowUI(lens::LensOverlayInvocationSource::kOmnibox);
-        active_tab->GetBrowserWindowInterface()
-            ->GetUserEducationInterface()
-            ->NotifyNewBadgeFeatureUsed(lens::features::kLensOverlay);
+    } else {
+      lens::RecordAmbientSearchQuery(
+          lens::AmbientSearchEntryPoint::LENS_OVERLAY_LOCATION_BAR);
+      search_controller->OpenLensOverlay(
+          lens::LensOverlayInvocationSource::kOmnibox);
+      BrowserUserEducationInterface::From(
+          active_tab->GetBrowserWindowInterface())
+          ->NotifyNewBadgeFeatureUsed(lens::features::kLensOverlay);
     }
     return;
   }
 
   // Toggle the Lens overlay. There's no need to show or hide the side
   // panel as the overlay controller will handle that.
-  if (controller->IsOverlayActive()) {
-    controller->CloseUIAsync(lens::LensOverlayDismissalSource::kToolbar);
+  const auto* entry_point_controller =
+      active_tab->GetBrowserWindowInterface()
+          ->GetFeatures()
+          .lens_overlay_entry_point_controller();
+  if (entry_point_controller->IsOverlayActive()) {
+    search_controller->CloseLensAsync(
+        lens::LensOverlayDismissalSource::kToolbar);
   } else {
-    controller->ShowUI(lens::LensOverlayInvocationSource::kToolbar);
+    search_controller->OpenLensOverlay(
+        lens::LensOverlayInvocationSource::kToolbar);
   }
 }
 
 void LensOverlayEntryPointController::OnViewAddedToWidget(views::View* view) {
   CHECK(location_bar_);
-  location_bar_->GetFocusManager()->AddFocusChangeListener(this);
+  focus_manager_observation_.Observe(location_bar_->GetFocusManager());
 }
 
 void LensOverlayEntryPointController::OnViewRemovedFromWidget(
     views::View* view) {
   CHECK(location_bar_);
-  location_bar_->GetFocusManager()->RemoveFocusChangeListener(this);
+  CHECK(location_bar_->GetFocusManager());
+  focus_manager_observation_.Reset();
 }
-
-void LensOverlayEntryPointController::OnWillChangeFocus(views::View* before,
-                                                        views::View* now) {}
 
 void LensOverlayEntryPointController::OnDidChangeFocus(views::View* before,
                                                        views::View* now) {
   UpdatePageActionState();
+
+  if (IsPageActionMigrated(PageActionIconType::kLensOverlayHomework)) {
+    // `tab_interface` can be null early during browser startup.
+    if (auto* tab_interface =
+            browser_window_interface_->GetActiveTabInterface()) {
+      // The controller may be null during tab destruction, which triggers the
+      // focus change leading to this.
+      if (auto* controller =
+              LensOverlayHomeworkPageActionController::From(*tab_interface)) {
+        controller->UpdatePageActionIcon();
+      }
+    }
+  }
 }
 
 void LensOverlayEntryPointController::OnFullscreenStateChanged() {
@@ -265,9 +363,6 @@ actions::ActionItem* LensOverlayEntryPointController::GetToolbarEntrypoint() {
 }
 
 void LensOverlayEntryPointController::UpdatePageActionState() {
-  if (!base::FeatureList::IsEnabled(::features::kPageActionsMigration)) {
-    return;
-  }
   // This may not have been initialized (e.g. for non-normal browser types).
   if (!location_bar_) {
     return;
@@ -276,11 +371,17 @@ void LensOverlayEntryPointController::UpdatePageActionState() {
 
   tabs::TabInterface* active_tab =
       browser_window_interface_->GetActiveTabInterface();
-  // Possible during browser window initialization or teardown.
-  if (!active_tab) {
+  // Possible during browser window initialization or teardown, or tab
+  // detachment.
+  // TODO(crbug.com/422807364): `UpdatePageActionState` shouldn't be called
+  // during tab destruction in the first place, but there are multiple
+  // TabFeatures that update UI (and therefore focus) during destruction of the
+  // tab. Once these TabFeatures are updated to only modify UI during
+  // `TabWillDetach` instead of the destructor, it should be safe to assume
+  // that TabFeatures exists for the active tab.
+  if (!active_tab || !active_tab->GetTabFeatures()) {
     return;
   }
-  CHECK(active_tab->GetTabFeatures());
 
   page_actions::PageActionController* page_action_controller =
       active_tab->GetTabFeatures()->page_action_controller();
@@ -291,7 +392,6 @@ void LensOverlayEntryPointController::UpdatePageActionState() {
 
   if (!ShouldShowPageAction(active_tab)) {
     page_action_controller->Hide(page_action_id);
-    page_action_controller->HideSuggestionChip(page_action_id);
     return;
   }
 
@@ -301,21 +401,52 @@ void LensOverlayEntryPointController::UpdatePageActionState() {
       l10n_util::GetStringUTF16(IDS_CONTENT_LENS_OVERLAY_ENTRYPOINT_LABEL));
 
   page_action_controller->Show(page_action_id);
-  page_action_controller->ShowSuggestionChip(page_action_id);
+  page_action_controller->ShowSuggestionChip(page_action_id,
+                                             {
+                                                 .should_animate = false,
+                                             });
 }
 
-bool LensOverlayEntryPointController::IsOverlayActive() {
+bool LensOverlayEntryPointController::IsOverlayActive() const {
+  // TODO(crbug.com/404941800): Rename this function to make it clear that it
+  // checks both the overlay and the side panel being active.
   auto* active_tab = browser_window_interface_->GetActiveTabInterface();
   if (!active_tab) {
     return false;
   }
-  auto* controller = active_tab->GetTabFeatures()->lens_overlay_controller();
+
+  LensSearchController* search_controller =
+      LensSearchController::From(active_tab);
+  // The side panel coordinator getter will throw a CHECK error if the
+  // LensSearchController is not initialized. Check if it is active to avoid
+  // crashing.
+  if (!search_controller || search_controller->IsOff()) {
+    return false;
+  }
+
+  LensOverlaySidePanelCoordinator* side_panel_coordinator =
+      search_controller->lens_overlay_side_panel_coordinator();
+  if (side_panel_coordinator && side_panel_coordinator->IsEntryShowing()) {
+    return true;
+  }
+
+  const auto* controller = search_controller->lens_overlay_controller();
   return controller && controller->IsOverlayActive();
 }
 
 bool LensOverlayEntryPointController::ShouldShowPageAction(
     tabs::TabInterface* active_tab) const {
-  if (!IsEnabled()) {
+  if (!AreVisible()) {
+    return false;
+  }
+
+  // When the AIM page action is enabled, the Lens overlay entrypoint
+  // in the Omnibox should be suppressed.
+  const auto* aim_eligibility_service =
+      AimEligibilityServiceFactory::GetForProfile(
+          browser_window_interface_->GetProfile());
+  if (OmniboxFieldTrial::IsAimOmniboxEntrypointEnabled(
+          aim_eligibility_service)) {
     return false;
   }
 
@@ -336,7 +467,7 @@ bool LensOverlayEntryPointController::ShouldShowPageAction(
 
   // The overlay is unavailable on the NTP as it is unlikely to be useful to
   // users on the page. It would also appear immediately when a new tab or
-  // window is created due to focus immediatey jumping into the location bar.
+  // window is created due to focus immediately jumping into the location bar.
   if (IsNewTabPage(active_tab->GetContents())) {
     return false;
   }

@@ -25,14 +25,16 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/lens/lens_overlay_controller.h"
 #include "chrome/browser/ui/lens/lens_overlay_side_panel_coordinator.h"
+#include "chrome/browser/ui/lens/lens_search_controller.h"
+#include "chrome/browser/ui/side_panel/side_panel_enums.h"
+#include "chrome/browser/ui/side_panel/side_panel_ui.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_coordinator.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_enums.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/lens/lens_features.h"
 #include "components/lens/lens_overlay_invocation_source.h"
 #include "components/lens/lens_overlay_permission_utils.h"
+#include "components/prefs/pref_service.h"
 #include "components/signin/core/browser/account_reconcilor.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
@@ -44,7 +46,7 @@
 #include "content/public/test/test_navigation_observer.h"
 #include "net/dns/mock_host_resolver.h"
 #include "ui/compositor/compositor_switches.h"
-#include "ui/compositor/scoped_animation_duration_scale_mode.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 
 namespace lens {
 
@@ -54,7 +56,6 @@ using LensOverlayInvocationSource = lens::LensOverlayInvocationSource;
 
 constexpr char kResultsSearchBaseUrl[] = "https://www.google.com/search";
 
-constexpr char kDivWordClass[] = "word";
 constexpr char kDivObjectClass[] = "object";
 constexpr char kDivTranslatedLineClass[] = "translated-line";
 
@@ -128,7 +129,6 @@ constexpr char kFindAndClickElementWithIDScript[] = R"(
   findAndClickElementWithID(document, $1);
 )";
 
-const char kNpsUrl[] = "https://www.nps.gov/articles/route-66-overview.htm";
 const char kNpsObjectUrl[] =
     "https://www.nps.gov/common/commonspot/templates/images/graphics/404/"
     "04.jpg";
@@ -148,8 +148,8 @@ class LensOverlayLiveTest : public signin::test::LiveTest {
     SetUpFeatureList();
     LiveTest::SetUp();
     // Always disable animation for stability.
-    ui::ScopedAnimationDurationScaleMode disable_animation(
-        ui::ScopedAnimationDurationScaleMode::ZERO_DURATION);
+    gfx::ScopedAnimationDurationScaleMode disable_animation(
+        gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION);
   }
 
   void SetUpOnMainThread() override {
@@ -179,12 +179,13 @@ class LensOverlayLiveTest : public signin::test::LiveTest {
     command_line->AppendSwitch(::switches::kEnablePixelOutputInTests);
   }
 
-  SidePanelCoordinator* side_panel_coordinator() {
-    return browser()->GetFeatures().side_panel_coordinator();
-  }
-
   syncer::SyncService* sync_service() {
     return signin::test::sync_service(browser());
+  }
+
+  bool IsLensOverlaySidePanelShowing() {
+    return browser()->GetFeatures().side_panel_ui()->IsSidePanelEntryShowing(
+        SidePanelEntryKey(SidePanelEntryId::kLensOverlayResults));
   }
 
   signin::test::SignInFunctions sign_in_functions =
@@ -262,11 +263,7 @@ class LensOverlayLiveTest : public signin::test::LiveTest {
 
     // Expect the Lens Overlay results panel to open.
     ASSERT_TRUE(base::test::RunUntil(
-        [&]() { return controller->state() == State::kOverlayAndResults; }));
-    auto* coordinator = browser()->GetFeatures().side_panel_coordinator();
-    ASSERT_TRUE(coordinator->IsSidePanelShowing());
-    ASSERT_EQ(coordinator->GetCurrentEntryId(),
-              SidePanelEntry::Id::kLensOverlayResults);
+        [&]() { return IsLensOverlaySidePanelShowing(); }));
 
     // Wait for the panel to finish loading.
     EXPECT_TRUE(content::WaitForLoadStop(
@@ -299,138 +296,16 @@ class LensOverlayLiveTest : public signin::test::LiveTest {
   base::test::ScopedFeatureList feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest, ClickText_SignedInAndSynced) {
+IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest,
+                       ClickObject_SignedInAndSyncingHistory) {
   std::optional<signin::TestAccountSigninCredentials> test_account =
       GetTestAccounts()->GetAccount("INTELLIGENCE_ACCOUNT");
   // Sign in and sync to opted in test account.
   CHECK(test_account.has_value());
-  sign_in_functions.TurnOnSync(*test_account, 0);
-  EXPECT_TRUE(sync_service()->IsSyncFeatureEnabled());
-
-  // Navigate to a website and wait for paint before starting controller.
-  WaitForPaint(kNpsUrl);
-  EXPECT_TRUE(content::WaitForLoadStop(web_contents()));
-
-  // State should start in off.
-  auto* controller = browser()
-                         ->tab_strip_model()
-                         ->GetActiveTab()
-                         ->GetTabFeatures()
-                         ->lens_overlay_controller();
-  ASSERT_EQ(controller->state(), State::kOff);
-
-  // Showing UI should change the state to screenshot and eventually to overlay.
-  controller->ShowUI(LensOverlayInvocationSource::kAppMenu);
-  ASSERT_EQ(controller->state(), State::kScreenshot);
-  ASSERT_TRUE(base::test::RunUntil(
-      [&]() { return controller->state() == State::kOverlay; }));
-  EXPECT_EQ(side_panel_coordinator()->GetCurrentEntryId(), std::nullopt);
-  ASSERT_TRUE(content::WaitForLoadStop(GetOverlayWebContents()));
-
-  // Confirm that the WebUI has reported that it is ready. This means the local
-  // DOM should be initialized on our WebUI.
-  WaitForHistogram("Lens.Overlay.TimeToWebUIReady");
-
-  // Verify that the page returns text that is selectable on the overlay.
-  ASSERT_TRUE(base::test::RunUntil([&]() {
-    return EvalJs(content::JsReplace(kFindAndClickDivWithClassScript,
-                                     kDivWordClass))
-        .ExtractBool();
-  }));
-
-  // After finding and clicking the div, make sure the side panel opens and
-  // loaded a result.
-  VerifySidePanelLoaded();
-}
-
-IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest, ClickText_SignedInNotSynced) {
-  std::optional<signin::TestAccountSigninCredentials> test_account =
-      GetTestAccounts()->GetAccount("INTELLIGENCE_ACCOUNT");
-  // Sign in but do not sync to opted in test account.
-  CHECK(test_account.has_value());
-  sign_in_functions.SignInFromWeb(*test_account, 0);
-  EXPECT_FALSE(sync_service()->IsSyncFeatureEnabled());
-
-  // Navigate to a website and wait for paint before starting controller.
-  WaitForPaint(kNpsUrl);
-  EXPECT_TRUE(content::WaitForLoadStop(web_contents()));
-
-  // State should start in off.
-  auto* controller = browser()
-                         ->tab_strip_model()
-                         ->GetActiveTab()
-                         ->GetTabFeatures()
-                         ->lens_overlay_controller();
-  ASSERT_EQ(controller->state(), State::kOff);
-
-  // Showing UI should change the state to screenshot and eventually to overlay.
-  controller->ShowUI(LensOverlayInvocationSource::kAppMenu);
-  ASSERT_EQ(controller->state(), State::kScreenshot);
-  ASSERT_TRUE(base::test::RunUntil(
-      [&]() { return controller->state() == State::kOverlay; }));
-  ASSERT_EQ(side_panel_coordinator()->GetCurrentEntryId(), std::nullopt);
-  ASSERT_TRUE(content::WaitForLoadStop(GetOverlayWebContents()));
-
-  // Confirm that the WebUI has reported that it is ready. This means the local
-  // DOM should be initialized on our WebUI.
-  WaitForHistogram("Lens.Overlay.TimeToWebUIReady");
-
-  // Verify that the page returns text that is selectable on the overlay.
-  ASSERT_TRUE(base::test::RunUntil([&]() {
-    return EvalJs(content::JsReplace(kFindAndClickDivWithClassScript,
-                                     kDivWordClass))
-        .ExtractBool();
-  }));
-
-  // After finding and clicking the div, make sure the side panel opens and
-  // loaded a result.
-  VerifySidePanelLoaded();
-}
-
-IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest, ClickText_SignedOut) {
-  // Navigate to a website and wait for paint before starting controller.
-  WaitForPaint(kNpsUrl);
-  EXPECT_TRUE(content::WaitForLoadStop(web_contents()));
-
-  // State should start in off.
-  auto* controller = browser()
-                         ->tab_strip_model()
-                         ->GetActiveTab()
-                         ->GetTabFeatures()
-                         ->lens_overlay_controller();
-  ASSERT_EQ(controller->state(), State::kOff);
-
-  // Showing UI should change the state to screenshot and eventually to overlay.
-  controller->ShowUI(LensOverlayInvocationSource::kAppMenu);
-  ASSERT_EQ(controller->state(), State::kScreenshot);
-  ASSERT_TRUE(base::test::RunUntil(
-      [&]() { return controller->state() == State::kOverlay; }));
-  ASSERT_EQ(side_panel_coordinator()->GetCurrentEntryId(), std::nullopt);
-  ASSERT_TRUE(content::WaitForLoadStop(GetOverlayWebContents()));
-
-  // Confirm that the WebUI has reported that it is ready. This means the local
-  // DOM should be initialized on our WebUI.
-  WaitForHistogram("Lens.Overlay.TimeToWebUIReady");
-
-  // Verify that the page returns text that is selectable on the overlay.
-  ASSERT_TRUE(base::test::RunUntil([&]() {
-    return EvalJs(content::JsReplace(kFindAndClickDivWithClassScript,
-                                     kDivWordClass))
-        .ExtractBool();
-  }));
-
-  // After finding and clicking the div, make sure the side panel opens and
-  // loaded a result.
-  VerifySidePanelLoaded();
-}
-
-IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest, ClickObject_SignedInAndSynced) {
-  std::optional<signin::TestAccountSigninCredentials> test_account =
-      GetTestAccounts()->GetAccount("INTELLIGENCE_ACCOUNT");
-  // Sign in and sync to opted in test account.
-  CHECK(test_account.has_value());
-  sign_in_functions.TurnOnSync(*test_account, 0);
-  EXPECT_TRUE(sync_service()->IsSyncFeatureEnabled());
+  sign_in_functions.SignInFromSettingsWithSyncChoice(
+      *test_account, 0,
+      signin::test::SignInFunctions::SyncChoice::
+          kAcceptAllOptionalDataTypesSync);
 
   // Navigate to a website and wait for paint before starting controller.
   WaitForPaint(kNpsObjectUrl);
@@ -444,12 +319,15 @@ IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest, ClickObject_SignedInAndSynced) {
                          ->lens_overlay_controller();
   ASSERT_EQ(controller->state(), State::kOff);
 
+  auto* search_controller =
+      LensSearchController::From(browser()->GetActiveTabInterface());
+
   // Showing UI should change the state to screenshot and eventually to overlay.
-  controller->ShowUI(LensOverlayInvocationSource::kAppMenu);
+  search_controller->OpenLensOverlay(LensOverlayInvocationSource::kAppMenu);
   ASSERT_EQ(controller->state(), State::kScreenshot);
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return controller->state() == State::kOverlay; }));
-  ASSERT_EQ(side_panel_coordinator()->GetCurrentEntryId(), std::nullopt);
+  ASSERT_FALSE(IsLensOverlaySidePanelShowing());
   ASSERT_TRUE(content::WaitForLoadStop(GetOverlayWebContents()));
 
   // Confirm that the WebUI has reported that it is ready. This means the local
@@ -468,7 +346,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest, ClickObject_SignedInAndSynced) {
   VerifySidePanelLoaded();
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest, ClickObject_SignedInNotSynced) {
+IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest, ClickObject_SignedInOnWebOnly) {
   std::optional<signin::TestAccountSigninCredentials> test_account =
       GetTestAccounts()->GetAccount("INTELLIGENCE_ACCOUNT");
   // Sign in but do not sync to opted in test account.
@@ -488,12 +366,15 @@ IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest, ClickObject_SignedInNotSynced) {
                          ->lens_overlay_controller();
   ASSERT_EQ(controller->state(), State::kOff);
 
+  auto* search_controller =
+      LensSearchController::From(browser()->GetActiveTabInterface());
+
   // Showing UI should change the state to screenshot and eventually to overlay.
-  controller->ShowUI(LensOverlayInvocationSource::kAppMenu);
+  search_controller->OpenLensOverlay(LensOverlayInvocationSource::kAppMenu);
   ASSERT_EQ(controller->state(), State::kScreenshot);
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return controller->state() == State::kOverlay; }));
-  ASSERT_EQ(side_panel_coordinator()->GetCurrentEntryId(), std::nullopt);
+  ASSERT_FALSE(IsLensOverlaySidePanelShowing());
   ASSERT_TRUE(content::WaitForLoadStop(GetOverlayWebContents()));
 
   // Confirm that the WebUI has reported that it is ready. This means the local
@@ -525,12 +406,15 @@ IN_PROC_BROWSER_TEST_F(LensOverlayLiveTest, ClickObject_SignedOut) {
                          ->lens_overlay_controller();
   ASSERT_EQ(controller->state(), State::kOff);
 
+  auto* search_controller =
+      LensSearchController::From(browser()->GetActiveTabInterface());
+
   // Showing UI should change the state to screenshot and eventually to overlay.
-  controller->ShowUI(LensOverlayInvocationSource::kAppMenu);
+  search_controller->OpenLensOverlay(LensOverlayInvocationSource::kAppMenu);
   ASSERT_EQ(controller->state(), State::kScreenshot);
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return controller->state() == State::kOverlay; }));
-  ASSERT_EQ(side_panel_coordinator()->GetCurrentEntryId(), std::nullopt);
+  ASSERT_FALSE(IsLensOverlaySidePanelShowing());
   ASSERT_TRUE(content::WaitForLoadStop(GetOverlayWebContents()));
 
   // Confirm that the WebUI has reported that it is ready. This means the local
@@ -565,15 +449,10 @@ class LensOverlayTranslateLiveTest : public LensOverlayLiveTest {
     // for the overlay to compute their bounding boxes for highlighted lines.
     // For this reason, keep clicking on the line until the side panel actually
     // opens.
-    auto* controller = browser()
-                           ->tab_strip_model()
-                           ->GetActiveTab()
-                           ->GetTabFeatures()
-                           ->lens_overlay_controller();
     ASSERT_TRUE(base::test::RunUntil([&]() {
       EvalJs(content::JsReplace(kFindAndClickDivWithClassScript,
                                 kDivTranslatedLineClass));
-      return controller->state() == State::kOverlayAndResults;
+      return IsLensOverlaySidePanelShowing();
     }));
   }
 
@@ -592,8 +471,10 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTranslateLiveTest,
       GetTestAccounts()->GetAccount("INTELLIGENCE_ACCOUNT");
   // Sign in and sync to opted in test account.
   CHECK(test_account.has_value());
-  sign_in_functions.TurnOnSync(*test_account, 0);
-  EXPECT_TRUE(sync_service()->IsSyncFeatureEnabled());
+  sign_in_functions.SignInFromSettingsWithSyncChoice(
+      *test_account, 0,
+      signin::test::SignInFunctions::SyncChoice::
+          kAcceptAllOptionalDataTypesSync);
 
   // Navigate to a website and wait for paint before starting controller.
   WaitForPaint(kNpsTranslateUrl);
@@ -607,12 +488,15 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTranslateLiveTest,
                          ->lens_overlay_controller();
   ASSERT_EQ(controller->state(), State::kOff);
 
+  auto* search_controller =
+      LensSearchController::From(browser()->GetActiveTabInterface());
+
   // Showing UI should change the state to screenshot and eventually to overlay.
-  controller->ShowUI(LensOverlayInvocationSource::kAppMenu);
+  search_controller->OpenLensOverlay(LensOverlayInvocationSource::kAppMenu);
   ASSERT_EQ(controller->state(), State::kScreenshot);
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return controller->state() == State::kOverlay; }));
-  ASSERT_EQ(side_panel_coordinator()->GetCurrentEntryId(), std::nullopt);
+  ASSERT_FALSE(IsLensOverlaySidePanelShowing());
   ASSERT_TRUE(content::WaitForLoadStop(GetOverlayWebContents()));
 
   // Confirm that the WebUI has reported that it is ready. This means the local
@@ -628,7 +512,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTranslateLiveTest,
 }
 
 IN_PROC_BROWSER_TEST_F(LensOverlayTranslateLiveTest,
-                       TranslateScreen_SignedInNotSynced) {
+                       TranslateScreen_SignedInOnWebOnly) {
   std::optional<signin::TestAccountSigninCredentials> test_account =
       GetTestAccounts()->GetAccount("INTELLIGENCE_ACCOUNT");
   // Sign in but do not sync to opted in test account.
@@ -648,12 +532,15 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTranslateLiveTest,
                          ->lens_overlay_controller();
   ASSERT_EQ(controller->state(), State::kOff);
 
+  auto* search_controller =
+      LensSearchController::From(browser()->GetActiveTabInterface());
+
   // Showing UI should change the state to screenshot and eventually to overlay.
-  controller->ShowUI(LensOverlayInvocationSource::kAppMenu);
+  search_controller->OpenLensOverlay(LensOverlayInvocationSource::kAppMenu);
   ASSERT_EQ(controller->state(), State::kScreenshot);
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return controller->state() == State::kOverlay; }));
-  ASSERT_EQ(side_panel_coordinator()->GetCurrentEntryId(), std::nullopt);
+  ASSERT_FALSE(IsLensOverlaySidePanelShowing());
   ASSERT_TRUE(content::WaitForLoadStop(GetOverlayWebContents()));
 
   // Confirm that the WebUI has reported that it is ready. This means the local
@@ -682,12 +569,15 @@ IN_PROC_BROWSER_TEST_F(LensOverlayTranslateLiveTest,
                          ->lens_overlay_controller();
   ASSERT_EQ(controller->state(), State::kOff);
 
+  auto* search_controller =
+      LensSearchController::From(browser()->GetActiveTabInterface());
+
   // Showing UI should change the state to screenshot and eventually to overlay.
-  controller->ShowUI(LensOverlayInvocationSource::kAppMenu);
+  search_controller->OpenLensOverlay(LensOverlayInvocationSource::kAppMenu);
   ASSERT_EQ(controller->state(), State::kScreenshot);
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return controller->state() == State::kOverlay; }));
-  ASSERT_EQ(side_panel_coordinator()->GetCurrentEntryId(), std::nullopt);
+  ASSERT_FALSE(IsLensOverlaySidePanelShowing());
   ASSERT_TRUE(content::WaitForLoadStop(GetOverlayWebContents()));
 
   // Confirm that the WebUI has reported that i1t is ready. This means the local

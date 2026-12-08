@@ -20,6 +20,9 @@
 struct FormSuggestionMetadata {
   // True if the suggestion is for a single username form.
   bool is_single_username_form = false;
+  // True if the field that triggered the suggestion was (1) obfuscated and (2)
+  // determined to be likely a real password field based on a best guess.
+  bool likely_from_real_password_field = false;
 };
 
 // Enum class used to determine the feature for in-product help for the
@@ -30,7 +33,25 @@ enum class SuggestionFeatureForIPH {
   // Denoting IPH for the external account profile suggestion.
   kAutofillExternalAccountProfile = 1,
   // Denoting IPH for the plus address create suggestion.
-  kPlusAddressCreation = 2
+  kPlusAddressCreation = 2,
+  // Denoting IPH for the home and work address suggestion.
+  kHomeAndWorkAddressSuggestion = 3,
+  // Denoting IPH for the name and email suggestion.
+  kAccountNameEmailSuggestion = 4
+};
+
+// Enum class used to determine the icon for the suggestion.
+enum class SuggestionIconType {
+  // Default value.
+  kNone = 0,
+  // Home address profile icon.
+  kAccountHome = 1,
+  // Work address profile icon.
+  kAccountWork = 2,
+  // Backup password icon.
+  kBackupPassword = 3,
+  // Undo autofill icon
+  kUndoAutofill = 4,
 };
 
 // Represents a user-selectable suggestion for a single field within a form
@@ -46,9 +67,12 @@ enum class SuggestionFeatureForIPH {
 // An optional user-visible description for this suggestion.
 @property(copy, readonly, nonatomic) NSString* displayDescription;
 
-// The credit card icon; either a custom icon if available, or the network icon
+// The suggestion icon; either a custom icon if available, or the network icon
 // otherwise.
 @property(copy, readonly, nonatomic) UIImage* icon;
+
+// Indicates whether the suggestion has a custom card art image.
+@property(assign, readonly, nonatomic) BOOL hasCustomCardArtImage;
 
 // Denotes the suggestion type.
 @property(assign, readonly, nonatomic) autofill::SuggestionType type;
@@ -67,6 +91,9 @@ enum class SuggestionFeatureForIPH {
 // If specified, shows in-product help for the suggestion.
 @property(assign, nonatomic) SuggestionFeatureForIPH featureForIPH;
 
+// If specified, describes the icon type for the suggestion.
+@property(assign, nonatomic) SuggestionIconType suggestionIconType;
+
 // The payload associated with this suggestion.
 @property(assign, readonly, nonatomic) autofill::Suggestion::Payload payload;
 
@@ -82,6 +109,19 @@ enum class SuggestionFeatureForIPH {
 // knowing which provider to use for filling the suggestion. Must be set before
 // the suggestion is filled when kStatelessFormSuggestionController is enabled.
 @property(nonatomic, weak) id<FormSuggestionProvider> provider;
+
+// Returns FormSuggestion (immutable) with given values.
++ (FormSuggestion*)suggestionWithValue:(NSString*)value
+                            minorValue:(NSString*)minorValue
+                    displayDescription:(NSString*)displayDescription
+                                  icon:(UIImage*)icon
+                 hasCustomCardArtImage:(BOOL)hasCustomCardArtImage
+                                  type:(autofill::SuggestionType)type
+                               payload:(autofill::Suggestion::Payload)payload
+           fieldByFieldFillingTypeUsed:
+               (autofill::FieldType)fieldByFieldFillingTypeUsed
+                        requiresReauth:(BOOL)requiresReauth
+            acceptanceA11yAnnouncement:(NSString*)acceptanceA11yAnnouncement;
 
 // Returns FormSuggestion (immutable) with given values.
 + (FormSuggestion*)suggestionWithValue:(NSString*)value

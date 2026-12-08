@@ -4,7 +4,8 @@
 
 #include "chrome/browser/lookalikes/lookalike_url_navigation_throttle.h"
 
-#include "base/containers/contains.h"
+#include <algorithm>
+
 #include "base/functional/bind.h"
 #include "base/path_service.h"
 #include "base/strings/pattern.h"
@@ -20,16 +21,17 @@
 #include "chrome/browser/lookalikes/lookalike_url_blocking_page.h"
 #include "chrome/browser/lookalikes/lookalike_url_service.h"
 #include "chrome/browser/lookalikes/lookalike_url_service_factory.h"
+#include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/lookalikes/core/lookalike_url_util.h"
 #include "components/lookalikes/core/safety_tip_test_utils.h"
 #include "components/lookalikes/core/safety_tips_config.h"
-#include "components/network_session_configurator/common/network_switches.h"
 #include "components/omnibox/browser/location_bar_model.h"
 #include "components/security_interstitials/content/security_interstitial_page.h"
 #include "components/security_interstitials/content/security_interstitial_tab_helper.h"
@@ -118,7 +120,10 @@ void SetEngagementScore(Browser* browser, const GURL& url, double score) {
 }
 
 bool IsUrlShowing(Browser* browser) {
-  return !browser->location_bar_model()->GetFormattedFullURL().empty();
+  return !browser->GetFeatures()
+              .location_bar_model()
+              ->GetFormattedFullURL()
+              .empty();
 }
 
 // Navigate to |url| and wait for the load to complete before returning.
@@ -352,7 +357,7 @@ class LookalikeUrlNavigationThrottleBrowserTest : public InProcessBrowserTest {
     // Clicking the link in the interstitial should also remove the original
     // URL from history.
     ui_test_utils::HistoryEnumerator enumerator(browser->profile());
-    EXPECT_FALSE(base::Contains(enumerator.urls(), navigated_url));
+    EXPECT_FALSE(std::ranges::contains(enumerator.urls(), navigated_url));
 
     bool is_incognito = browser->profile()->IsIncognitoProfile();
     histograms.ExpectUniqueSample(kInterstitialHistogramName, expected_event,
@@ -433,7 +438,7 @@ class LookalikeUrlNavigationThrottleBrowserTest : public InProcessBrowserTest {
 
     // Clicking the link should cause the original URL to appear in history.
     ui_test_utils::HistoryEnumerator enumerator(browser->profile());
-    EXPECT_TRUE(base::Contains(enumerator.urls(), navigated_url));
+    EXPECT_TRUE(std::ranges::contains(enumerator.urls(), navigated_url));
 
     histograms->ExpectTotalCount(kInterstitialHistogramName, 1);
     histograms->ExpectBucketCount(kInterstitialHistogramName, expected_event,
@@ -459,6 +464,10 @@ class LookalikeUrlNavigationThrottleBrowserTest : public InProcessBrowserTest {
   net::EmbeddedTestServer* https_server() const { return https_server_.get(); }
 
  private:
+  // TODO(https://crbug.com/423465927): Explore a better approach to make the
+  // existing tests run with the prewarm feature enabled.
+  test::ScopedPrewarmFeatureList prewarm_feature_list_{
+      test::ScopedPrewarmFeatureList::PrewarmState::kDisabled};
   std::unique_ptr<ukm::TestAutoSetUkmRecorder> test_ukm_recorder_;
   std::unique_ptr<LookalikeTestHelper> test_helper_;
   std::unique_ptr<net::EmbeddedTestServer> https_server_;
@@ -951,16 +960,16 @@ IN_PROC_BROWSER_TEST_F(LookalikeUrlNavigationThrottleBrowserTest,
 IN_PROC_BROWSER_TEST_F(LookalikeUrlNavigationThrottleBrowserTest,
                        EditDistance_TopDomain_NoMatch) {
   // Matches google.com.tr but only differs in registry.
-  ASSERT_TRUE(IsTopDomain(GetDomainInfo("google.com.tr")));
+  ASSERT_TRUE(url_formatter::IsTopDomain(GetURL("google.com.tr")));
   TestInterstitialNotShown(browser(), GetURL("google.com.tw"));
 
   // Matches academia.edu but is a top domain itself.
-  ASSERT_TRUE(IsTopDomain(GetDomainInfo("academia.edu")));
-  ASSERT_TRUE(IsTopDomain(GetDomainInfo("academic.ru")));
+  ASSERT_TRUE(url_formatter::IsTopDomain(GetURL("academia.edu")));
+  ASSERT_TRUE(url_formatter::IsTopDomain(GetURL("academic.ru")));
   TestInterstitialNotShown(browser(), GetURL("academic.ru"));
 
   // Matches ask.com but is too short.
-  ASSERT_TRUE(IsTopDomain(GetDomainInfo("ask.com")));
+  ASSERT_TRUE(url_formatter::IsTopDomain(GetURL("ask.com")));
   TestInterstitialNotShown(browser(), GetURL("bsk.com"));
 
   test_helper()->CheckNoLookalikeUkm();
@@ -1635,9 +1644,6 @@ class LookalikeUrlNavigationThrottleSignedExchangeBrowserTest
   }
 
   void SetUpCommandLine(base::CommandLine* command_line) override {
-    // HTTPS server only serves a valid cert for localhost, so this is needed
-    // to load pages from other hosts without an error.
-    command_line->AppendSwitch(switches::kIgnoreCertificateErrors);
     mock_cert_verifier_.SetUpCommandLine(command_line);
   }
 
@@ -1662,6 +1668,8 @@ class LookalikeUrlNavigationThrottleSignedExchangeBrowserTest
         &LookalikeUrlNavigationThrottleSignedExchangeBrowserTest::
             MonitorRequest,
         base::Unretained(this)));
+    https_server_.SetCertHostnames(
+        {"example.org", "*.example.org", "*.test.com", "*.site.test"});
     ASSERT_TRUE(https_server_.Start());
 
     LookalikeUrlNavigationThrottleBrowserTest::SetUpOnMainThread();

@@ -29,7 +29,6 @@
 
 namespace {
 
-// TODO(crbug.com/40271852): Add unit tests for these GoogleUpdate policies.
 constexpr char kAutoUpdateCheckPeriodMinutes[] = "AutoUpdateCheckPeriodMinutes";
 constexpr char kDownloadPreference[] = "DownloadPreference";
 constexpr char kForceInstallApps[] = "ForceInstallApps";
@@ -226,7 +225,7 @@ GoogleUpdatePoliciesAndState::GoogleUpdatePoliciesAndState() = default;
 GoogleUpdatePoliciesAndState::~GoogleUpdatePoliciesAndState() = default;
 
 base::Value GetGoogleUpdatePolicyNames() {
-  base::Value::List names;
+  base::ListValue names;
   for (const auto& key_value : GetGoogleUpdatePolicySchemas()) {
     names.Append(base::Value(key_value.first));
   }

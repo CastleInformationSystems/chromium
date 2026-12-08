@@ -188,7 +188,7 @@ bool ExpandClipForPixelMovingFilter(const PropertyTrees* property_trees,
   SkMatrix filter_draw_matrix =
       SkMatrix::Scale(filter_node->surface_contents_scale.x(),
                       filter_node->surface_contents_scale.y());
-  gfx::RectF mapped_clip_in_mapping_space(filter_node->filters.MapRect(
+  gfx::RectF mapped_clip_in_mapping_space(filter_node->filters.ExpandRect(
       ToEnclosingClipRect(clip_rect_in_mapping_space), filter_draw_matrix));
 
   // Put the expanded clip back into the original target space.
@@ -510,8 +510,19 @@ bool LayerNeedsUpdate(LayerType* layer,
   if (!layer_is_drawn)
     return false;
 
-  if (!layer->draws_content() || layer->bounds().IsEmpty())
+  if (!layer->draws_content()) {
     return false;
+  }
+
+  if (layer->bounds().IsEmpty()) {
+    // Reference filters can contribute to visual output even if the layer has
+    // no other content.
+    if (!property_trees->effect_tree()
+             .Node(layer->effect_tree_index())
+             ->filters.HasReferenceFilter()) {
+      return false;
+    }
+  }
 
   // The layer should not be drawn if (1) it is not double-sided and (2) the
   // back of the layer is known to be facing the screen.
@@ -663,21 +674,20 @@ void SetSurfaceDrawTransform(const PropertyTrees* property_trees,
   ConcatInverseSurfaceContentsScale(effect_node, &render_surface_transform);
 
   gfx::Vector2dF pixel_alignment_offset;
-  if (base::FeatureList::IsEnabled(features::kRenderSurfacePixelAlignment)) {
-    // Adjust render_surface_transform by applying the render target's pixel
-    // alignment before the transform, and de-applying this render surface's
-    // pixel alignment to align it to screen pixels.
-    render_surface_transform.PostTranslate(
-        render_surface->render_target()->pixel_alignment_offset());
-    if (base::FeatureList::IsEnabled(features::kViewTransitionFloorTransform) ||
-        !render_surface->OwningEffectNode()
-             ->view_transition_element_resource_id.IsValid()) {
-      if (auto offset = draw_property_utils::PixelAlignmentOffset(
-              render_surface->screen_space_transform(),
-              render_surface_transform)) {
-        pixel_alignment_offset = *offset;
-        render_surface_transform.Translate(-pixel_alignment_offset);
-      }
+  // Adjust render_surface_transform by applying the render target's pixel
+  // alignment before the transform, and de-applying this render surface's
+  // pixel alignment to align it to screen pixels.
+  render_surface_transform.PostTranslate(
+      render_surface->render_target()->pixel_alignment_offset());
+  if (effect_node->render_surface_reason !=
+          RenderSurfaceReason::k2DScaleTransformWithCompositedDescendants &&
+      (base::FeatureList::IsEnabled(features::kViewTransitionFloorTransform) ||
+       !effect_node->view_transition_element_resource_id.IsValid())) {
+    if (auto offset = draw_property_utils::PixelAlignmentOffset(
+            render_surface->screen_space_transform(),
+            render_surface_transform)) {
+      pixel_alignment_offset = *offset;
+      render_surface_transform.Translate(-pixel_alignment_offset);
     }
   }
   render_surface->SetDrawTransform(render_surface_transform,
@@ -796,9 +806,18 @@ std::pair<gfx::MaskFilterInfo, bool> GetMaskFilterInfoPair(
   if (!node || !found_mask_filter_info)
     return kEmptyMaskFilterInfoPair;
 
+  int transform_id = node->transform_id;
+  std::optional<int> clip_id = node->mask_filter_info.clip_id();
+  if (clip_id) {
+    const ClipTree* clip_tree = &property_trees->clip_tree();
+    const ClipNode* clip_node = clip_tree->Node(clip_id.value());
+    transform_id = clip_node->transform_id;
+  }
+
   gfx::Transform to_target;
-  if (!property_trees->GetToTarget(node->transform_id, target_id, &to_target))
+  if (!property_trees->GetToTarget(transform_id, target_id, &to_target)) {
     return kEmptyMaskFilterInfoPair;
+  }
 
   auto result =
       std::make_pair(node->mask_filter_info, node->is_fast_rounded_corner);
@@ -938,9 +957,13 @@ void ComputeSurfaceDrawProperties(PropertyTrees* property_trees,
   SetSurfaceClipRect(property_trees, render_surface);
 }
 
-void AddSurfaceToRenderSurfaceList(RenderSurfaceImpl* render_surface,
-                                   RenderSurfaceList* render_surface_list,
-                                   PropertyTrees* property_trees) {
+void AddSurfaceToRenderSurfaceList(
+    RenderSurfaceImpl* render_surface,
+    RenderSurfaceList* render_surface_list,
+    PropertyTrees* property_trees,
+    const base::flat_set<blink::ViewTransitionToken>&
+        capture_view_transition_tokens,
+    std::vector<RenderSurfaceImpl*>& view_transition_capture_surfaces) {
   // |render_surface| must appear after its target, so first make sure its
   // target is in the list.
   RenderSurfaceImpl* target = render_surface->render_target();
@@ -961,8 +984,9 @@ void AddSurfaceToRenderSurfaceList(RenderSurfaceImpl* render_surface,
     CHECK(vt_target);
 
     if (!vt_target->is_render_surface_list_member()) {
-      AddSurfaceToRenderSurfaceList(vt_target, render_surface_list,
-                                    property_trees);
+      AddSurfaceToRenderSurfaceList(
+          vt_target, render_surface_list, property_trees,
+          capture_view_transition_tokens, view_transition_capture_surfaces);
     }
   }
 
@@ -970,11 +994,19 @@ void AddSurfaceToRenderSurfaceList(RenderSurfaceImpl* render_surface,
   // changes the render list in an incorrect way due to CC assumptions about how
   // surfaces and view-transition captures interact.
   if (!is_root && !target->is_render_surface_list_member()) {
-    AddSurfaceToRenderSurfaceList(target, render_surface_list, property_trees);
+    AddSurfaceToRenderSurfaceList(target, render_surface_list, property_trees,
+                                  capture_view_transition_tokens,
+                                  view_transition_capture_surfaces);
   }
   render_surface->ClearAccumulatedContentRect();
   render_surface_list->push_back(render_surface);
   render_surface->set_is_render_surface_list_member(true);
+  if (render_surface->ViewTransitionElementResourceId().MatchesToken(
+          capture_view_transition_tokens)) {
+    // The capture surface itself has contributions.
+    render_surface->set_has_view_transition_capture_contributions(true);
+    view_transition_capture_surfaces.push_back(render_surface);
+  }
   if (is_root) {
     // The root surface does not contribute to any other surface, it has no
     // target.
@@ -1007,9 +1039,9 @@ void AddSurfaceToRenderSurfaceList(RenderSurfaceImpl* render_surface,
   const bool allow_skipping_render_pass = base::FeatureList::IsEnabled(
       features::kAllowUndamagedNonrootRenderPassToSkip);
   const FilterOperations& filters = render_surface->Filters();
-  bool is_occlusion_immune =
-      render_surface->CopyOfOutputRequired() || filters.HasReferenceFilter() ||
-      filters.HasFilterThatMovesPixels() || allow_skipping_render_pass;
+  bool is_occlusion_immune = render_surface->CopyOfOutputRequired() ||
+                             filters.HasFilterThatMovesPixels() ||
+                             allow_skipping_render_pass;
 
   // Setting |is_occlusion_immune| leads to an empty
   // |occlusion_from_outside_target| for a non-root render_surface. It does not
@@ -1107,8 +1139,6 @@ void AdjustLayerDrawPropertiesForPixelAlignmentOffset(
     return;
   }
 
-  DCHECK(base::FeatureList::IsEnabled(features::kRenderSurfacePixelAlignment));
-
   // Apply the pixel alignment offset to all draw properties that are relative
   // to the render target's space.
   layer->draw_properties().target_space_transform.PostTranslate(offset);
@@ -1144,15 +1174,19 @@ void ComputeInitialRenderSurfaceList(
        i < static_cast<int>(effect_tree.size()); ++i) {
     if (RenderSurfaceImpl* render_surface = effect_tree.GetRenderSurface(i)) {
       render_surface->set_is_render_surface_list_member(false);
+      render_surface->set_has_view_transition_capture_contributions(false);
       render_surface->reset_num_contributors();
     }
   }
+
+  std::vector<RenderSurfaceImpl*> view_transition_capture_surfaces;
 
   RenderSurfaceImpl* root_surface =
       effect_tree.GetRenderSurface(kContentsRootPropertyNodeId);
   // The root surface always gets added to the render surface  list.
   AddSurfaceToRenderSurfaceList(root_surface, render_surface_list,
-                                property_trees);
+                                property_trees, capture_view_transition_tokens,
+                                view_transition_capture_surfaces);
 
   // For all non-skipped layers, add their target to the render surface list if
   // it's not already been added, and add their content rect to the target
@@ -1199,8 +1233,9 @@ void ComputeInitialRenderSurfaceList(
 
     RenderSurfaceImpl* render_target = layer->render_target();
     if (!render_target->is_render_surface_list_member()) {
-      AddSurfaceToRenderSurfaceList(render_target, render_surface_list,
-                                    property_trees);
+      AddSurfaceToRenderSurfaceList(
+          render_target, render_surface_list, property_trees,
+          capture_view_transition_tokens, view_transition_capture_surfaces);
     }
 
     AdjustLayerDrawPropertiesForPixelAlignmentOffset(layer, property_trees);
@@ -1221,6 +1256,31 @@ void ComputeInitialRenderSurfaceList(
         gfx::Rect());
     view_transition_content_layers[layer->ViewTransitionResourceId()] =
         view_transition_content_layer;
+  }
+
+  // Mark any intermediate surfaces as having view transition contributions.
+  for (RenderSurfaceImpl* render_surface : view_transition_capture_surfaces) {
+    CHECK(render_surface->IsViewTransitionElement());
+    CHECK(render_surface->has_view_transition_capture_contributions());
+    // Find an ancestor that is also a view transition capture element.
+    RenderSurfaceImpl* view_transition_target = render_surface->render_target();
+    while (
+        view_transition_target != root_surface &&
+        !view_transition_target->has_view_transition_capture_contributions()) {
+      view_transition_target = view_transition_target->render_target();
+    }
+
+    // If we found a `view_transition_target` which has view transition capture
+    // contributions, then mark the chain between render_surface and the
+    // `view_transition_target` as having contributions.
+    if (view_transition_target->has_view_transition_capture_contributions()) {
+      RenderSurfaceImpl* intermediate_target = render_surface->render_target();
+      while (intermediate_target != view_transition_target) {
+        intermediate_target->set_has_view_transition_capture_contributions(
+            true);
+        intermediate_target = intermediate_target->render_target();
+      }
+    }
   }
 }
 
@@ -1303,7 +1363,8 @@ void ComputeListOfNonEmptySurfaces(LayerTreeImpl* layer_tree_impl,
   for (RenderSurfaceImpl* surface : *initial_surface_list) {
     bool is_root = surface->EffectTreeIndex() == kContentsRootPropertyNodeId;
     RenderSurfaceImpl* target_surface = surface->render_target();
-    if (!is_root && (surface->content_rect().IsEmpty() ||
+    if (!is_root && ((surface->content_rect().IsEmpty() &&
+                      !surface->Filters().HasReferenceFilter()) ||
                      (!target_surface->is_render_surface_list_member() &&
                       !surface->CopyOfOutputRequired()))) {
       surface->set_is_render_surface_list_member(false);
@@ -1405,72 +1466,6 @@ void RecordRenderSurfaceReasonsForTracing(
         RenderSurfaceReasonToString(static_cast<RenderSurfaceReason>(i)),
         reason_counts[i]);
   }
-}
-
-void UpdateElasticOverscroll(
-    PropertyTrees* property_trees,
-    TransformNode* overscroll_elasticity_transform_node,
-    const gfx::Vector2dF& elastic_overscroll,
-    const ScrollNode* inner_viewport) {
-  if (!overscroll_elasticity_transform_node) {
-    DCHECK(elastic_overscroll.IsZero());
-    return;
-  }
-#if BUILDFLAG(IS_ANDROID)
-  if (inner_viewport && property_trees->scroll_tree()
-                            .container_bounds(inner_viewport->id)
-                            .IsEmpty()) {
-    // Avoid divide by 0. Animation should not be visible for an empty viewport
-    // anyway.
-    return;
-  }
-
-  // On android, elastic overscroll is implemented by stretching the content
-  // from the overscrolled edge by applying a stretch transform
-  overscroll_elasticity_transform_node->local.MakeIdentity();
-  overscroll_elasticity_transform_node->origin.SetPoint(0.f, 0.f, 0.f);
-  overscroll_elasticity_transform_node->has_potential_animation =
-      !elastic_overscroll.IsZero();
-
-  if (!elastic_overscroll.IsZero() && inner_viewport) {
-    // The inner viewport container size takes into account the size change as a
-    // result of the top controls, see ScrollTree::container_bounds.
-    gfx::Size scroller_size =
-        property_trees->scroll_tree().container_bounds(inner_viewport->id);
-
-    overscroll_elasticity_transform_node->local.Scale(
-        1.f + std::abs(elastic_overscroll.x()) / scroller_size.width(),
-        1.f + std::abs(elastic_overscroll.y()) / scroller_size.height());
-
-    // If overscrolling to the right, stretch from right.
-    if (elastic_overscroll.x() > 0.f) {
-      overscroll_elasticity_transform_node->origin.set_x(scroller_size.width());
-    }
-
-    // If overscrolling off the bottom, stretch from bottom.
-    if (elastic_overscroll.y() > 0.f) {
-      overscroll_elasticity_transform_node->origin.set_y(
-          scroller_size.height());
-    }
-  }
-  overscroll_elasticity_transform_node->needs_local_transform_update = true;
-  property_trees->transform_tree_mutable().set_needs_update(true);
-
-#else  // BUILDFLAG(IS_ANDROID)
-
-  // On other platforms, we modify the translation offset to match the
-  // overscroll amount.
-  gfx::PointF overscroll_offset =
-      gfx::PointAtOffsetFromOrigin(elastic_overscroll);
-  if (overscroll_elasticity_transform_node->scroll_offset == overscroll_offset)
-    return;
-
-  overscroll_elasticity_transform_node->scroll_offset = overscroll_offset;
-
-  overscroll_elasticity_transform_node->needs_local_transform_update = true;
-  property_trees->transform_tree_mutable().set_needs_update(true);
-
-#endif  // BUILDFLAG(IS_ANDROID)
 }
 
 void ComputeDrawPropertiesOfVisibleLayers(const LayerImplList* layer_list,
@@ -1713,10 +1708,6 @@ void CalculateDrawProperties(
   UpdatePageScaleFactor(property_trees,
                         layer_tree_impl->PageScaleTransformNode(),
                         layer_tree_impl->current_page_scale_factor());
-  UpdateElasticOverscroll(property_trees,
-                          layer_tree_impl->OverscrollElasticityTransformNode(),
-                          layer_tree_impl->current_elastic_overscroll(),
-                          layer_tree_impl->InnerViewportScrollNode());
   // Similarly, the device viewport and device transform are shared
   // by both trees.
   property_trees->clip_tree_mutable().SetViewportClip(

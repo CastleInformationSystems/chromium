@@ -11,13 +11,15 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "components/performance_manager/public/features.h"
 #include "components/url_matcher/url_util.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "url/gurl.h"
 
 using content::WebContents;
@@ -62,32 +64,33 @@ void PerformanceHandler::OnDeviceHasBatteryChanged(bool device_has_battery) {
 }
 
 base::Value PerformanceHandler::GetCurrentOpenSites() {
-  base::Value::List hosts;
+  base::ListValue hosts;
   std::set<std::pair<base::TimeTicks, std::string>, std::greater<>>
       last_active_time_host_pairs;
-  const Profile* profile = Profile::FromWebUI(web_ui());
-  for (Browser* browser : *BrowserList::GetInstance()) {
-    // Exclude browsers not signed into the current profile
-    if (browser->profile() != profile) {
-      continue;
-    }
+  const Profile* const profile = Profile::FromWebUI(web_ui());
 
-    TabStripModel* tab_strip_model = browser->tab_strip_model();
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [profile, &last_active_time_host_pairs](BrowserWindowInterface* browser) {
+        if (browser->GetProfile() != profile) {
+          return true;
+        }
 
-    for (int tab_index = 0; tab_index < tab_strip_model->count(); ++tab_index) {
-      WebContents* web_contents = tab_strip_model->GetWebContentsAt(tab_index);
-      const GURL url = web_contents->GetLastCommittedURL();
-      if (url.is_valid() && url.SchemeIsHTTPOrHTTPS()) {
-        last_active_time_host_pairs.insert(
-            std::make_pair(web_contents->GetLastActiveTimeTicks(), url.host()));
-      }
-    }
-  }
+        TabStripModel* const tab_strip_model = browser->GetTabStripModel();
+        for (int i = 0; i < tab_strip_model->count(); ++i) {
+          WebContents* const web_contents =
+              tab_strip_model->GetWebContentsAt(i);
+          const GURL url = web_contents->GetLastCommittedURL();
+          if (url.is_valid() && url.SchemeIsHTTPOrHTTPS()) {
+            last_active_time_host_pairs.insert(std::make_pair(
+                web_contents->GetLastActiveTimeTicks(), url.GetHost()));
+          }
+        }
+        return true;
+      });
 
-  std::unordered_set<std::string> added_hosts;
+  absl::flat_hash_set<std::string> added_hosts;
   for (auto& [last_active_time, host] : last_active_time_host_pairs) {
-    if (!base::Contains(added_hosts, host)) {
-      added_hosts.insert(host);
+    if (bool newly_inserted = added_hosts.insert(host).second; newly_inserted) {
       hosts.Append(host);
     }
   }
@@ -96,7 +99,7 @@ base::Value PerformanceHandler::GetCurrentOpenSites() {
 }
 
 void PerformanceHandler::HandleGetCurrentOpenSites(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const base::Value& callback_id = args[0];
 
@@ -105,7 +108,7 @@ void PerformanceHandler::HandleGetCurrentOpenSites(
 }
 
 void PerformanceHandler::HandleGetDeviceHasBattery(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const base::Value& callback_id = args[0];
   AllowJavascript();
@@ -115,8 +118,7 @@ void PerformanceHandler::HandleGetDeviceHasBattery(
                                        ->DeviceHasBattery()));
 }
 
-void PerformanceHandler::HandleOpenFeedbackDialog(
-    const base::Value::List& args) {
+void PerformanceHandler::HandleOpenFeedbackDialog(const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const std::string category_tag = args[0].GetString();
 
@@ -129,7 +131,7 @@ void PerformanceHandler::HandleOpenFeedbackDialog(
 }
 
 void PerformanceHandler::HandleValidateTabDiscardExceptionRule(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   CHECK_EQ(2U, args.size());
   const base::Value& callback_id = args[0];
   const std::string rule = args[1].GetString();

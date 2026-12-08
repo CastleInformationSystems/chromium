@@ -6,6 +6,7 @@
 
 #include <string_view>
 
+#include "ash/constants/webui_url_constants.h"
 #include "ash/public/cpp/app_menu_constants.h"
 #include "ash/webui/system_apps/public/system_web_app_type.h"
 #include "base/functional/bind.h"
@@ -18,9 +19,9 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "chrome/app/vector_icons/vector_icons.h"
-#include "chrome/browser/apps/app_service/app_launch_params.h"
 #include "chrome/browser/apps/app_service/menu_item_constants.h"
 #include "chrome/browser/apps/app_service/menu_util.h"
+#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
 #include "chrome/browser/ash/bruschetta/bruschetta_util.h"
 #include "chrome/browser/ash/crostini/crostini_features.h"
 #include "chrome/browser/ash/crostini/crostini_installer.h"
@@ -37,12 +38,12 @@
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/extensions/application_launch.h"
-#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/app_restore/app_launch_info.h"
 #include "components/app_restore/full_restore_save_handler.h"
 #include "components/app_restore/full_restore_utils.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/intent_util.h"
 #include "components/services/app_service/public/cpp/menu.h"
 #include "content/public/browser/browser_task_traits.h"
@@ -126,27 +127,27 @@ void LaunchTerminalImpl(Profile* profile,
   // If opening a new tab, first pin home tab.
   full_restore::FullRestoreSaveHandler::GetInstance();
   GURL home(GetTerminalHomeUrl());
-  Browser* browser = ash::LaunchSystemWebAppImpl(
+  ash::BrowserDelegate* browser = ash::LaunchSystemWebAppImpl(
       profile, ash::SystemWebAppType::TERMINAL, home, params);
   if (!browser) {
     return;
   }
   if (url != home) {
-    chrome::AddTabAt(browser, url, /*index=*/1, /*foreground=*/true);
+    browser->AddTab(url, /*index=*/1,
+                    ash::BrowserDelegate::TabDisposition::kForeground);
   }
   auto info = std::make_unique<app_restore::AppLaunchInfo>(
-      kTerminalSystemAppId, browser->session_id().id(), params.container,
+      kTerminalSystemAppId, browser->GetSessionID().id(), params.container,
       params.disposition, params.display_id, std::vector<base::FilePath>{},
       nullptr);
-  full_restore::SaveAppLaunchInfo(browser->profile()->GetPath(),
-                                  std::move(info));
+  full_restore::SaveAppLaunchInfo(profile->GetPath(), std::move(info));
 }
 
 }  // namespace
 
 const std::string& GetTerminalHomeUrl() {
   static const base::NoDestructor<std::string> url(
-      base::StrCat({chrome::kChromeUIUntrustedTerminalURL, kTerminalHomePath}));
+      base::StrCat({ash::kChromeUIUntrustedTerminalURL, kTerminalHomePath}));
   return *url;
 }
 
@@ -163,7 +164,7 @@ GURL GenerateTerminalURL(Profile* profile,
     settings_profile_param = base::StrCat(
         {"&", kSettingsProfileUrlParam, "=", escape(settings_profile)});
   }
-  std::string start = base::StrCat({chrome::kChromeUIUntrustedTerminalURL,
+  std::string start = base::StrCat({ash::kChromeUIUntrustedTerminalURL,
                                     "html/terminal.html?command=vmshell",
                                     settings_profile_param});
   std::string vm_name_param =
@@ -209,7 +210,7 @@ void LaunchTerminalWithUrl(Profile* profile,
                            int64_t display_id,
                            int restore_id,
                            const GURL& url) {
-  if (url.DeprecatedGetOriginAsURL() != chrome::kChromeUIUntrustedTerminalURL) {
+  if (url.DeprecatedGetOriginAsURL() != ash::kChromeUIUntrustedTerminalURL) {
     LOG(ERROR) << "Trying to launch terminal with an invalid url: " << url;
     return;
   }
@@ -324,7 +325,7 @@ void LaunchTerminalSettings(Profile* profile, int64_t display_id) {
       FROM_HERE,
       base::BindOnce(
           LaunchTerminalImpl, profile,
-          GURL(base::StrCat({chrome::kChromeUIUntrustedTerminalURL, path})),
+          GURL(base::StrCat({ash::kChromeUIUntrustedTerminalURL, path})),
           std::move(*params)));
 }
 
@@ -417,7 +418,7 @@ void RecordTerminalSettingsChangesUMAs(Profile* profile) {
       {"line-height", TerminalSetting::kLineHeight},
   });
 
-  const base::Value::Dict& settings =
+  const base::DictValue& settings =
       profile->GetPrefs()->GetDict(guest_os::prefs::kGuestOsTerminalSettings);
   for (const auto item : settings) {
     // Only record settings for /hterm/profiles/default/.
@@ -441,7 +442,7 @@ std::string GetTerminalSettingBackgroundColor(
     return GetSettingsKey(kSettingsPrefixHterm, profile,
                           kSettingsKeyBackgroundColor);
   };
-  const base::Value::Dict& settings =
+  const base::DictValue& settings =
       profile->GetPrefs()->GetDict(guest_os::prefs::kGuestOsTerminalSettings);
   // 1. Use 'settings_profile' url param.
   std::string settings_profile;
@@ -464,29 +465,27 @@ std::string GetTerminalSettingBackgroundColor(
 }
 
 bool GetTerminalSettingPassCtrlW(Profile* profile) {
-  const base::Value::Dict& value =
+  const base::DictValue& value =
       profile->GetPrefs()->GetDict(guest_os::prefs::kGuestOsTerminalSettings);
   return value.FindBool(kSettingPassCtrlW).value_or(kDefaultPassCtrlW);
 }
 
 std::string ShortcutIdForSSH(const std::string& profileId) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set(kShortcutKey, base::Value(kShortcutValueSSH));
   dict.Set(kProfileIdKey, base::Value(profileId));
-  std::string shortcut_id;
-  base::JSONWriter::Write(dict, &shortcut_id);
-  return shortcut_id;
+  return base::WriteJson(dict).value_or("");
 }
 
 std::string ShortcutIdFromContainerId(Profile* profile,
                                       const guest_os::GuestId& id) {
-  base::Value::Dict dict = id.ToDictValue();
+  base::DictValue dict = id.ToDictValue();
   dict.Set(kShortcutKey, base::Value(kShortcutValueTerminal));
 
   // Find terminal profile from prefs.
-  const base::Value::Dict& settings =
+  const base::DictValue& settings =
       profile->GetPrefs()->GetDict(guest_os::prefs::kGuestOsTerminalSettings);
-  const base::Value::List* vsh_ids = settings.FindList("/vsh/profile-ids");
+  const base::ListValue* vsh_ids = settings.FindList("/vsh/profile-ids");
   if (vsh_ids) {
     for (const auto& vsh_id : *vsh_ids) {
       if (!vsh_id.is_string()) {
@@ -505,13 +504,11 @@ std::string ShortcutIdFromContainerId(Profile* profile,
     }
   }
 
-  std::string shortcut_id;
-  base::JSONWriter::Write(dict, &shortcut_id);
-  return shortcut_id;
+  return base::WriteJson(dict).value_or("");
 }
 
 base::flat_map<std::string, std::string> ExtrasFromShortcutId(
-    const base::Value::Dict& shortcut) {
+    const base::DictValue& shortcut) {
   base::flat_map<std::string, std::string> extras;
   for (const auto it : shortcut) {
     if (it.second.is_string()) {
@@ -524,9 +521,9 @@ base::flat_map<std::string, std::string> ExtrasFromShortcutId(
 std::vector<std::pair<std::string, std::string>> GetSSHConnections(
     Profile* profile) {
   std::vector<std::pair<std::string, std::string>> result;
-  const base::Value::Dict& settings =
+  const base::DictValue& settings =
       profile->GetPrefs()->GetDict(guest_os::prefs::kGuestOsTerminalSettings);
-  const base::Value::List* ids = settings.FindList("/nassh/profile-ids");
+  const base::ListValue* ids = settings.FindList("/nassh/profile-ids");
   if (!ids) {
     return result;
   }
@@ -601,8 +598,8 @@ void AddTerminalMenuShortcuts(
 bool ExecuteTerminalMenuShortcutCommand(Profile* profile,
                                         const std::string& shortcut_id,
                                         int64_t display_id) {
-  std::optional<base::Value::Dict> shortcut =
-      base::JSONReader::ReadDict(shortcut_id);
+  std::optional<base::DictValue> shortcut = base::JSONReader::ReadDict(
+      shortcut_id, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (!shortcut) {
     return false;
   }
@@ -612,7 +609,7 @@ bool ExecuteTerminalMenuShortcutCommand(Profile* profile,
     if (!profileId) {
       return false;
     }
-    const base::Value::Dict& settings =
+    const base::DictValue& settings =
         profile->GetPrefs()->GetDict(guest_os::prefs::kGuestOsTerminalSettings);
     const std::string* settings_profile = settings.FindString(GetSettingsKey(
         kSettingsPrefixNassh, *profileId, kSettingsKeyTerminalProfile));
@@ -627,7 +624,7 @@ bool ExecuteTerminalMenuShortcutCommand(Profile* profile,
     }
     LaunchTerminalWithUrl(
         profile, display_id, /*restore_id=*/0,
-        GURL(base::StrCat({chrome::kChromeUIUntrustedTerminalURL,
+        GURL(base::StrCat({ash::kChromeUIUntrustedTerminalURL,
                            "html/terminal_ssh.html", settings_profile_param,
                            "#profile-id:", escape(*profileId)})));
     return true;

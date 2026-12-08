@@ -25,7 +25,6 @@
 #import "ios/chrome/browser/autofill/ui_bundled/manual_fill/manual_fill_credit_card.h"
 #import "ios/chrome/browser/autofill/ui_bundled/manual_fill/manual_fill_labeled_chip.h"
 #import "ios/chrome/browser/net/model/crurl.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/list_model/list_model.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
@@ -62,7 +61,7 @@ using base::SysNSStringToUTF8;
 // The part of the cell's accessibility label that is used to indicate the
 // 1-based index at which the payment method represented by this item is
 // positioned in the list of payment methods to show.
-@property(nonatomic, strong) NSString* cellIndexAccessibilityLabel;
+@property(nonatomic, copy) NSString* cellIndexAccessibilityLabel;
 
 @end
 
@@ -86,7 +85,7 @@ using base::SysNSStringToUTF8;
     _card = card;
     _menuActions = menuActions;
     _cellIndex = cellIndex;
-    _cellIndexAccessibilityLabel = cellIndexAccessibilityLabel;
+    _cellIndexAccessibilityLabel = [cellIndexAccessibilityLabel copy];
     _showAutofillFormButton = showAutofillFormButton;
     self.cellClass = [ManualFillCardCell class];
   }
@@ -141,7 +140,7 @@ bool ShouldShowGPayIcon(autofill::CreditCard::RecordType card_record_type) {
       return false;
     case autofill::CreditCard::RecordType::kMaskedServerCard:
     case autofill::CreditCard::RecordType::kVirtualCard:
-      return IsKeyboardAccessoryUpgradeEnabled();
+      return true;
     case autofill::CreditCard::RecordType::kFullServerCard:
       // Full server cards are a temporary cached state and are not given as
       // suggestions for manual fill.
@@ -181,8 +180,9 @@ CGFloat GPayIconTopAnchorOffset() {
 // The menu button displayed in the cell's header.
 @property(nonatomic, strong) UIButton* overflowMenuButton;
 
-// The text view with instructions for how to use virtual cards.
-@property(nonatomic, strong) UITextView* virtualCardInstructionTextView;
+// The text view with instructions for how to use virtual or cardInfo retrieval
+// enrolled cards.
+@property(nonatomic, strong) UITextView* cardInstructionTextView;
 
 // A labeled chip showing the card number.
 @property(nonatomic, strong) ManualFillLabeledChip* cardNumberLabeledChip;
@@ -213,7 +213,7 @@ CGFloat GPayIconTopAnchorOffset() {
 
 // Separator line. Used to delimit the virtual card instruction text view from
 // the rest of the cell.
-@property(nonatomic, strong) UIView* virtualCardInstructionsSeparator;
+@property(nonatomic, strong) UIView* cardInstructionsSeparator;
 
 // Button to autofill the current form with the card's data.
 @property(nonatomic, strong) UIButton* autofillFormButton;
@@ -242,8 +242,8 @@ CGFloat GPayIconTopAnchorOffset() {
 
   self.cardLabel.text = @"";
 
-  self.virtualCardInstructionTextView.text = @"";
-  self.virtualCardInstructionTextView.hidden = NO;
+  self.cardInstructionTextView.text = @"";
+  self.cardInstructionTextView.hidden = NO;
 
   [self.cardNumberLabeledChip prepareForReuse];
   [self.expirationDateLabeledChip prepareForReuse];
@@ -282,22 +282,20 @@ CGFloat GPayIconTopAnchorOffset() {
   [self populateViewsWithCardData:card menuActions:menuActions];
   [self verticallyArrangeViews:card];
 
-  if (IsKeyboardAccessoryUpgradeEnabled()) {
-    NSString* accessibilityLabel =
-        [NSString stringWithFormat:@"%@, %@", cellIndexAccessibilityLabel,
-                                   self.cardLabel.attributedText.string];
+  NSString* accessibilityLabel =
+      [NSString stringWithFormat:@"%@, %@", cellIndexAccessibilityLabel,
+                                 self.cardLabel.attributedText.string];
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-    if (ShouldShowGPayIcon(self.card.recordType)) {
-      accessibilityLabel =
-          [NSString stringWithFormat:@"%@, %@", accessibilityLabel,
-                                     l10n_util::GetNSString(
-                                         IDS_IOS_AUTOFILL_WALLET_SERVER_NAME)];
-    }
-#endif
-    GiveAccessibilityContextToCellAndButton(
-        self.contentView, self.overflowMenuButton, self.autofillFormButton,
-        accessibilityLabel);
+  if (ShouldShowGPayIcon(self.card.recordType)) {
+    accessibilityLabel =
+        [NSString stringWithFormat:@"%@, %@", accessibilityLabel,
+                                   l10n_util::GetNSString(
+                                       IDS_IOS_AUTOFILL_WALLET_SERVER_NAME)];
   }
+#endif
+  GiveAccessibilityContextToCellAndButton(
+      self.contentView, self.overflowMenuButton, self.autofillFormButton,
+      accessibilityLabel);
 }
 
 #pragma mark - Private
@@ -305,10 +303,8 @@ CGFloat GPayIconTopAnchorOffset() {
 // Creates and sets up the view hierarchy.
 - (void)createViewHierarchy {
   // Holds the views that should be accessible. The ordering in which views are
-  // added to this array will reflect the order followed by VoiceOver. When the
-  // Keyboard Accessory Upgrade feature is enabled, subviews that need to be
-  // read by VoiceOver must be added to this array. Otherwise, they will be
-  // ignored.
+  // added to this array will reflect the order followed by VoiceOver. Subviews
+  // that need to be read by VoiceOver must be added to this array.
   NSMutableArray<UIView*>* accessibilityElements =
       [[NSMutableArray alloc] initWithObjects:self.contentView, nil];
 
@@ -326,23 +322,17 @@ CGFloat GPayIconTopAnchorOffset() {
   [self.contentView addSubview:self.headerView];
   [accessibilityElements addObject:self.overflowMenuButton];
 
-  if (IsKeyboardAccessoryUpgradeEnabled()) {
-    self.headerSeparator = CreateGraySeparatorForContainer(self.contentView);
-  } else {
-    // This separator is used to delimit this cell from the others.
-    CreateGraySeparatorForContainer(self.contentView);
-  }
+  self.headerSeparator = CreateGraySeparatorForContainer(self.contentView);
 
   UILabel* expirationDateSeparatorLabel;
 
-  // Virtual card instruction textview is always created, but hidden for
-  // non-virtual cards.
-  self.virtualCardInstructionTextView =
-      [self createVirtualCardInstructionTextView];
-  [self.contentView addSubview:self.virtualCardInstructionTextView];
-  [accessibilityElements addObject:self.virtualCardInstructionTextView];
+  // Card instruction textview is always created, but is only visible for
+  // virtual and CardInfoRetrieval enrolled cards and hidden for rest.
+  self.cardInstructionTextView = [self createCardInstructionTextView];
+  [self.contentView addSubview:self.cardInstructionTextView];
+  [accessibilityElements addObject:self.cardInstructionTextView];
 
-  self.virtualCardInstructionsSeparator =
+  self.cardInstructionsSeparator =
       CreateGraySeparatorForContainer(self.contentView);
 
   self.cardNumberLabeledChip = [[ManualFillLabeledChip alloc]
@@ -395,24 +385,19 @@ CGFloat GPayIconTopAnchorOffset() {
   self.gPayIcon = [self createGPayIcon];
   [self.contentView addSubview:self.gPayIcon];
 
-  AppendHorizontalConstraintsForViews(staticConstraints,
-                                      @[ self.virtualCardInstructionTextView ],
-                                      self.layoutGuide);
+  AppendHorizontalConstraintsForViews(
+      staticConstraints, @[ self.cardInstructionTextView ], self.layoutGuide);
   AppendHorizontalConstraintsForViews(
       staticConstraints, @[ self.cardNumberLabeledChip ], self.layoutGuide,
-      kChipsHorizontalMargin,
       AppendConstraintsHorizontalEqualOrSmallerThanGuide, self.gPayIcon);
   AppendHorizontalConstraintsForViews(
       staticConstraints, @[ self.expirationDateLabeledChip ], self.layoutGuide,
-      kChipsHorizontalMargin,
       AppendConstraintsHorizontalEqualOrSmallerThanGuide);
   AppendHorizontalConstraintsForViews(
       staticConstraints, @[ self.cardholderLabeledChip ], self.layoutGuide,
-      kChipsHorizontalMargin,
       AppendConstraintsHorizontalEqualOrSmallerThanGuide);
   AppendHorizontalConstraintsForViews(
       staticConstraints, @[ self.CVCLabeledChip ], self.layoutGuide,
-      kChipsHorizontalMargin,
       AppendConstraintsHorizontalEqualOrSmallerThanGuide);
   [staticConstraints
       addObject:[self.gPayIcon.topAnchor
@@ -421,12 +406,6 @@ CGFloat GPayIconTopAnchorOffset() {
 
   AppendHorizontalConstraintsForViews(
       staticConstraints, @[ self.autofillFormButton ], self.layoutGuide);
-
-  if (!IsKeyboardAccessoryUpgradeEnabled()) {
-    // Without this set, Voice Over will read the content vertically instead of
-    // horizontally.
-    self.contentView.shouldGroupAccessibilityChildren = YES;
-  }
 
   [NSLayoutConstraint activateConstraints:staticConstraints];
 }
@@ -454,9 +433,13 @@ CGFloat GPayIconTopAnchorOffset() {
   self.cardLabel.attributedText = attributedString;
   self.cardLabel.accessibilityIdentifier = attributedString.string;
   if (card.recordType == kVirtualCard) {
-    self.virtualCardInstructionTextView.attributedText =
+    self.cardInstructionTextView.attributedText =
         [self createvirtualCardInstructionTextViewAttributedText];
-    self.virtualCardInstructionTextView.backgroundColor = UIColor.clearColor;
+  } else if (card.cardInfoRetrievalEnrollmentState ==
+             autofill::CreditCard::CardInfoRetrievalEnrollmentState::
+                 kRetrievalEnrolled) {
+    self.cardInstructionTextView.text = l10n_util::GetNSString(
+        IDS_AUTOFILL_PAYMENTS_MANUAL_FALLBACK_CARD_INFO_RETRIEVAL_INSTRUCTION_TEXT);
   }
   [self.cardNumberLabeledChip
       setLabelText:
@@ -470,13 +453,22 @@ CGFloat GPayIconTopAnchorOffset() {
       setLabelText:
           l10n_util::GetNSString(
               IDS_AUTOFILL_FILLED_CARD_INFORMATION_BUBBLE_EXP_DATE_LABEL_VIRTUAL_CARD_IOS)
-      buttonTitles:@[ card.expirationMonth, card.expirationYear ]];
+      buttonTitles:@[
+        card.recordType == kVirtualCard
+            ? base::SysUTF16ToNSString(
+                  autofill::CreditCard::GetMidlineEllipsisDots(2))
+            : card.expirationMonth,
+        card.recordType == kVirtualCard
+            ? base::SysUTF16ToNSString(
+                  autofill::CreditCard::GetMidlineEllipsisDots(2))
+            : card.expirationYear
+      ]];
   [self.cardholderLabeledChip
       setLabelText:
           l10n_util::GetNSString(
               IDS_AUTOFILL_FILLED_CARD_INFORMATION_BUBBLE_NAME_ON_CARD_LABEL_VIRTUAL_CARD_IOS)
       buttonTitles:@[ card.cardHolder ]];
-  if (card.recordType == kVirtualCard) {
+  if (card.CVC != nil && [card.CVC length] > 0) {
     [self.CVCLabeledChip
         setLabelText:
             l10n_util::GetNSString(
@@ -484,28 +476,25 @@ CGFloat GPayIconTopAnchorOffset() {
         buttonTitles:@[ card.CVC ]];
   }
 
-  if (IsKeyboardAccessoryUpgradeEnabled()) {
-    self.cardNumberLabeledChip.singleButton.accessibilityLabel =
-        l10n_util::GetNSStringF(
-            IDS_IOS_MANUAL_FALLBACK_CARD_NUMBER_CHIP_ACCESSIBILITY_LABEL,
-            base::SysNSStringToUTF16(
-                CardNumberLastFourDigits(card.obfuscatedNumber)));
-    self.expirationDateLabeledChip.expirationMonthButton.accessibilityLabel =
-        l10n_util::GetNSStringF(
-            IDS_IOS_MANUAL_FALLBACK_EXPIRATION_MONTH_CHIP_ACCESSIBILITY_LABEL,
-            base::SysNSStringToUTF16(card.expirationMonth));
-    self.expirationDateLabeledChip.expirationYearButton.accessibilityLabel =
-        l10n_util::GetNSStringF(
-            IDS_IOS_MANUAL_FALLBACK_EXPIRATION_YEAR_CHIP_ACCESSIBILITY_LABEL,
-            base::SysNSStringToUTF16(card.expirationYear));
-    self.cardholderLabeledChip.singleButton.accessibilityLabel =
-        l10n_util::GetNSStringF(
-            IDS_IOS_MANUAL_FALLBACK_CARDHOLDER_CHIP_ACCESSIBILITY_LABEL,
-            base::SysNSStringToUTF16(card.cardHolder));
-    self.CVCLabeledChip.singleButton.accessibilityLabel =
-        l10n_util::GetNSString(
-            IDS_IOS_MANUAL_FALLBACK_CVC_CHIP_ACCESSIBILITY_LABEL);
-  }
+  self.cardNumberLabeledChip.singleButton.accessibilityLabel =
+      l10n_util::GetNSStringF(
+          IDS_IOS_MANUAL_FALLBACK_CARD_NUMBER_CHIP_ACCESSIBILITY_LABEL,
+          base::SysNSStringToUTF16(
+              CardNumberLastFourDigits(card.obfuscatedNumber)));
+  self.expirationDateLabeledChip.expirationMonthButton.accessibilityLabel =
+      l10n_util::GetNSStringF(
+          IDS_IOS_MANUAL_FALLBACK_EXPIRATION_MONTH_CHIP_ACCESSIBILITY_LABEL,
+          base::SysNSStringToUTF16(card.expirationMonth));
+  self.expirationDateLabeledChip.expirationYearButton.accessibilityLabel =
+      l10n_util::GetNSStringF(
+          IDS_IOS_MANUAL_FALLBACK_EXPIRATION_YEAR_CHIP_ACCESSIBILITY_LABEL,
+          base::SysNSStringToUTF16(card.expirationYear));
+  self.cardholderLabeledChip.singleButton.accessibilityLabel =
+      l10n_util::GetNSStringF(
+          IDS_IOS_MANUAL_FALLBACK_CARDHOLDER_CHIP_ACCESSIBILITY_LABEL,
+          base::SysNSStringToUTF16(card.cardHolder));
+  self.CVCLabeledChip.singleButton.accessibilityLabel = l10n_util::GetNSString(
+      IDS_IOS_MANUAL_FALLBACK_CVC_CHIP_ACCESSIBILITY_LABEL);
 }
 
 // Positions the UIViews vertically.
@@ -517,33 +506,32 @@ CGFloat GPayIconTopAnchorOffset() {
                              ManualFillCellView::ElementType::kOther,
                              verticalLeadViews);
 
-  if (IsKeyboardAccessoryUpgradeEnabled()) {
-    AddViewToVerticalLeadViews(
-        self.headerSeparator, ManualFillCellView::ElementType::kHeaderSeparator,
-        verticalLeadViews);
-  }
+  AddViewToVerticalLeadViews(self.headerSeparator,
+                             ManualFillCellView::ElementType::kHeaderSeparator,
+                             verticalLeadViews);
 
   // Holds the chip buttons related to the card that are vertical leads.
   NSMutableArray<UIView*>* cardInfoGroupVerticalLeadChips =
       [[NSMutableArray alloc] init];
 
-  // Virtual card instruction.
-  if (card.recordType == kVirtualCard) {
+  // Card instruction.
+  if (card.recordType == kVirtualCard ||
+      card.cardInfoRetrievalEnrollmentState ==
+          autofill::CreditCard::CardInfoRetrievalEnrollmentState::
+              kRetrievalEnrolled) {
     AddViewToVerticalLeadViews(
-        self.virtualCardInstructionTextView,
+        self.cardInstructionTextView,
         ManualFillCellView::ElementType::kVirtualCardInstructions,
         verticalLeadViews);
-    if (IsKeyboardAccessoryUpgradeEnabled()) {
-      AddViewToVerticalLeadViews(
-          self.virtualCardInstructionsSeparator,
-          ManualFillCellView::ElementType::kVirtualCardInstructionsSeparator,
-          verticalLeadViews);
-      self.virtualCardInstructionsSeparator.hidden = NO;
-    }
-    self.virtualCardInstructionTextView.hidden = NO;
+    AddViewToVerticalLeadViews(
+        self.cardInstructionsSeparator,
+        ManualFillCellView::ElementType::kCardInstructionsSeparator,
+        verticalLeadViews);
+    self.cardInstructionsSeparator.hidden = NO;
+    self.cardInstructionTextView.hidden = NO;
   } else {
-    self.virtualCardInstructionTextView.hidden = YES;
-    self.virtualCardInstructionsSeparator.hidden = YES;
+    self.cardInstructionTextView.hidden = YES;
+    self.cardInstructionsSeparator.hidden = YES;
   }
 
   // Card number labeled chip button.
@@ -568,7 +556,6 @@ CGFloat GPayIconTopAnchorOffset() {
                                    verticalLeadViews);
 
   if (_showAutofillFormButton) {
-    CHECK(IsKeyboardAccessoryUpgradeEnabled());
     AddViewToVerticalLeadViews(self.autofillFormButton,
                                ManualFillCellView::ElementType::kOther,
                                verticalLeadViews);
@@ -641,12 +628,22 @@ CGFloat GPayIconTopAnchorOffset() {
 }
 
 - (void)userDidTapCVC:(UIButton*)sender {
-  CHECK_EQ(self.card.recordType, kVirtualCard);
   base::RecordAction(
       base::UserMetricsAction([self createMetricsAction:@"SelectCvc"]));
-  [self.navigationDelegate
-      requestFullCreditCard:self.card
-                  fieldType:manual_fill::PaymentFieldType::kCVC];
+  // For local card, insert real CVC stored.
+  if (self.card.recordType == autofill::CreditCard::RecordType::kLocalCard) {
+    if (![self.contentInjector canUserInjectInPasswordField:NO
+                                              requiresHTTPS:YES]) {
+      return;
+    }
+    [self.contentInjector userDidPickContent:self.card.CVC
+                               passwordField:NO
+                               requiresHTTPS:YES];
+  } else {
+    [self.navigationDelegate
+        requestFullCreditCard:self.card
+                    fieldType:manual_fill::PaymentFieldType::kCVC];
+  }
 }
 
 // Called when the "Autofill Form" button is tapped. Fills the current form with
@@ -755,20 +752,20 @@ CGFloat GPayIconTopAnchorOffset() {
   return virtualCardInstructionAttributedString;
 }
 
-- (UITextView*)createVirtualCardInstructionTextView {
-  UITextView* virtualCardInstructionTextView =
+- (UITextView*)createCardInstructionTextView {
+  UITextView* cardInstructionTextView =
       [[UITextView alloc] initWithFrame:self.contentView.frame];
-  virtualCardInstructionTextView.scrollEnabled = NO;
-  virtualCardInstructionTextView.editable = NO;
-  virtualCardInstructionTextView.delegate = self;
-  virtualCardInstructionTextView.translatesAutoresizingMaskIntoConstraints = NO;
-  virtualCardInstructionTextView.textColor =
-      [UIColor colorNamed:kTextSecondaryColor];
-  virtualCardInstructionTextView.backgroundColor = UIColor.clearColor;
-  virtualCardInstructionTextView.textContainerInset =
-      UIEdgeInsetsMake(0, 0, 0, 0);
-  virtualCardInstructionTextView.textContainer.lineFragmentPadding = 0;
-  return virtualCardInstructionTextView;
+  cardInstructionTextView.scrollEnabled = NO;
+  cardInstructionTextView.editable = NO;
+  cardInstructionTextView.delegate = self;
+  cardInstructionTextView.translatesAutoresizingMaskIntoConstraints = NO;
+  cardInstructionTextView.textColor = [UIColor colorNamed:kTextSecondaryColor];
+  cardInstructionTextView.backgroundColor = UIColor.clearColor;
+  cardInstructionTextView.font =
+            [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+  cardInstructionTextView.textContainerInset = UIEdgeInsetsMake(0, 0, 0, 0);
+  cardInstructionTextView.textContainer.lineFragmentPadding = 0;
+  return cardInstructionTextView;
 }
 
 // Creates and configures the card icon image view.
@@ -778,11 +775,8 @@ CGFloat GPayIconTopAnchorOffset() {
   [cardIcon setContentHuggingPriority:UILayoutPriorityDefaultHigh
                               forAxis:UILayoutConstraintAxisHorizontal];
 
-  if (IsKeyboardAccessoryUpgradeEnabled()) {
-    cardIcon.contentMode = UIViewContentModeScaleAspectFill;
-    [cardIcon.widthAnchor constraintEqualToConstant:kCardIconWidth].active =
-        YES;
-  }
+  cardIcon.contentMode = UIViewContentModeScaleAspectFill;
+  [cardIcon.widthAnchor constraintEqualToConstant:kCardIconWidth].active = YES;
 
   return cardIcon;
 }
@@ -799,27 +793,10 @@ CGFloat GPayIconTopAnchorOffset() {
   }
 }
 
-#if __IPHONE_OS_VERSION_MIN_REQUIRED < __IPHONE_17_0
-- (BOOL)textView:(UITextView*)textView
-    shouldInteractWithURL:(NSURL*)URL
-                  inRange:(NSRange)characterRange
-              interaction:(UITextItemInteraction)interaction {
-  if (textView == self.virtualCardInstructionTextView) {
-    // The learn more link was clicked.
-    [self.navigationDelegate
-          openURL:[[CrURL alloc]
-                      initWithGURL:autofill::payments::
-                                       GetVirtualCardEnrollmentSupportUrl()]
-        withTitle:[textView.text substringWithRange:characterRange]];
-  }
-  return NO;
-}
-#endif
-
 - (UIAction*)textView:(UITextView*)textView
     primaryActionForTextItem:(UITextItem*)textItem
-               defaultAction:(UIAction*)defaultAction API_AVAILABLE(ios(17.0)) {
-  if (textView != self.virtualCardInstructionTextView) {
+               defaultAction:(UIAction*)defaultAction {
+  if (textView != self.cardInstructionTextView) {
     return defaultAction;
   }
 

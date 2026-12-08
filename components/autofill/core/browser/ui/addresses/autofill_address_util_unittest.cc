@@ -4,6 +4,7 @@
 
 #include "components/autofill/core/browser/ui/addresses/autofill_address_util.h"
 
+#include "base/i18n/rtl.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/uuid.h"
@@ -13,7 +14,6 @@
 #include "components/autofill/core/common/autofill_features.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/base/resource/resource_bundle.h"
 
 namespace autofill {
 
@@ -21,23 +21,7 @@ using ::testing::ElementsAre;
 
 class AddressFormattingTest : public ::testing::Test {
  public:
-  void SetUp() override {
-    orig_resource_bundle_ =
-        ui::ResourceBundle::SwapSharedInstanceForTesting(nullptr);
-    ui::ResourceBundle::InitSharedInstanceWithLocale(
-        GetLocale(), /*delegate=*/nullptr,
-        ui::ResourceBundle::DO_NOT_LOAD_COMMON_RESOURCES);
-  }
-
-  void TearDown() override {
-    ui::ResourceBundle::CleanupSharedInstance();
-    ui::ResourceBundle::SwapSharedInstanceForTesting(orig_resource_bundle_);
-  }
-
-  std::string GetLocale() { return "en-US"; }
-
- private:
-  raw_ptr<ui::ResourceBundle> orig_resource_bundle_;
+  static std::string GetLocale() { return base::i18n::GetConfiguredLocale(); }
 };
 
 // This is a regression test from crbug.com/1259928. Address formats of
@@ -124,10 +108,17 @@ TEST_F(AddressFormattingTest, GetEnvelopeStyleAddressSanity) {
 
 TEST_F(AddressFormattingTest, GetEnvelopeStyleAddressWhenEmptyFullname) {
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile, /*first_name=*/"", /*middle_name=*/"",
-                       /*last_name=*/"", "johndoe@hades.com", "Underworld",
-                       "666 Erebus St.", "Apt 8", "Elysium", "CA", "91111",
-                       "US", "16502111111");
+  test::SetProfileInfo(&profile, test::SetProfileInfoOptionsBuilder()
+                                     .with_email("johndoe@hades.com")
+                                     .with_company("Underworld")
+                                     .with_address1("666 Erebus St.")
+                                     .with_address2("Apt 8")
+                                     .with_city("Elysium")
+                                     .with_state("CA")
+                                     .with_zipcode("91111")
+                                     .with_country("US")
+                                     .with_phone("16502111111")
+                                     .Build());
 
   std::u16string address =
       GetEnvelopeStyleAddress(profile, GetLocale(), /*include_recipient=*/true,
@@ -141,9 +132,19 @@ TEST_F(AddressFormattingTest, GetEnvelopeStyleAddressWhenEmptyFullname) {
 TEST_F(AddressFormattingTest,
        GetEnvelopeStyleAddressWhenEmptyCompanyShouldHaveNoEmptyLines) {
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile, "FirstName", "MiddleName", "LastName",
-                       "johndoe@hades.com", /*company=*/"", "666 Erebus St.",
-                       "Apt 8", "Elysium", "CA", "91111", "US", "16502111111");
+  test::SetProfileInfo(&profile, test::SetProfileInfoOptionsBuilder()
+                                     .with_first_name("FirstName")
+                                     .with_middle_name("MiddleName")
+                                     .with_last_name("LastName")
+                                     .with_email("johndoe@hades.com")
+                                     .with_address1("666 Erebus St.")
+                                     .with_address2("Apt 8")
+                                     .with_city("Elysium")
+                                     .with_state("CA")
+                                     .with_zipcode("91111")
+                                     .with_country("US")
+                                     .with_phone("16502111111")
+                                     .Build());
 
   std::u16string address =
       GetEnvelopeStyleAddress(profile, GetLocale(), /*include_recipient=*/true,
@@ -158,10 +159,19 @@ TEST_F(
     AddressFormattingTest,
     GetEnvelopeStyleAddressWhenEmptyStateShouldHaveNoConsecutiveWhitespaces) {
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile, "FirstName", "MiddleName", "LastName",
-                       "johndoe@hades.com", "Underworld", "666 Erebus St.",
-                       "Apt 8", "Elysium", /*state=*/"", "91111", "US",
-                       "16502111111");
+  test::SetProfileInfo(&profile, test::SetProfileInfoOptionsBuilder()
+                                     .with_first_name("FirstName")
+                                     .with_middle_name("MiddleName")
+                                     .with_last_name("LastName")
+                                     .with_email("johndoe@hades.com")
+                                     .with_company("Underworld")
+                                     .with_address1("666 Erebus St.")
+                                     .with_address2("Apt 8")
+                                     .with_city("Elysium")
+                                     .with_zipcode("91111")
+                                     .with_country("US")
+                                     .with_phone("16502111111")
+                                     .Build());
 
   std::u16string address =
       GetEnvelopeStyleAddress(profile, GetLocale(), /*include_recipient=*/true,
@@ -175,10 +185,19 @@ TEST_F(
 // is extended by a state field.
 TEST_F(AddressFormattingTest, GetEnvelopeStyleAddressWithExtensions) {
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile, "FirstName", "MiddleName", "LastName",
-                       "johndoe@hades.com", /*company=*/"", "666 Erebus St.",
-                       "Apt 8", "Elysium", /*state=*/"Greater London",
-                       "WC2H 8AG", "GB", "+44 20 7031 3000");
+  test::SetProfileInfo(&profile, test::SetProfileInfoOptionsBuilder()
+                                     .with_first_name("FirstName")
+                                     .with_middle_name("MiddleName")
+                                     .with_last_name("LastName")
+                                     .with_email("johndoe@hades.com")
+                                     .with_address1("666 Erebus St.")
+                                     .with_address2("Apt 8")
+                                     .with_city("Elysium")
+                                     .with_state("Greater London")
+                                     .with_zipcode("WC2H 8AG")
+                                     .with_country("GB")
+                                     .with_phone("+44 20 7031 3000")
+                                     .Build());
 
   std::u16string address =
       GetEnvelopeStyleAddress(profile, GetLocale(), /*include_recipient=*/true,
@@ -213,7 +232,7 @@ TEST_F(AddressFormattingTest,
        GetEnvelopeStyleAddressHasDiffereceInUiWhenAlternativeFullnameDiffers) {
   base::test::ScopedFeatureList feature_list{
       features::kAutofillSupportPhoneticNameForJP};
-  AutofillProfile profile1 = test::GetFullProfile();
+  AutofillProfile profile1 = test::GetFullProfile(AddressCountryCode("JP"));
   profile1.SetInfo(ALTERNATIVE_FULL_NAME, u"", "ja-JP");
 
   AutofillProfile profile2 = profile1;

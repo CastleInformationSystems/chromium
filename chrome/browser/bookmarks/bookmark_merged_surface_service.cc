@@ -6,20 +6,18 @@
 
 #include <cstddef>
 #include <optional>
-#include <variant>
 
 #include "base/auto_reset.h"
 #include "base/check_is_test.h"
-#include "base/containers/to_vector.h"
+#include "base/containers/flat_set.h"
+#include "base/files/file_path.h"
 #include "base/notreached.h"
 #include "base/uuid.h"
 #include "chrome/browser/bookmarks/bookmark_parent_folder_children.h"
 #include "chrome/browser/bookmarks/permanent_folder_ordering_tracker.h"
-#include "chrome/browser/ui/views/bookmarks/bookmark_account_storage_move_dialog.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/browser/bookmark_utils.h"
-#include "components/bookmarks/browser/bookmark_uuids.h"
 #include "components/bookmarks/managed/managed_bookmark_service.h"
 
 namespace {
@@ -28,67 +26,34 @@ using bookmarks::BookmarkNode;
 using bookmarks::ManagedBookmarkService;
 using PermanentFolderType = BookmarkParentFolder::PermanentFolderType;
 
-BookmarkParentFolder GetBookmarkParentFolderFromPermanentType(
-    BookmarkNode::Type type) {
-  switch (type) {
-    case bookmarks::BookmarkNode::URL:
-      NOTREACHED();
-    case bookmarks::BookmarkNode::FOLDER:
-      // TODO(crbug.com/381252292): Consider extending type with a value
-      // `MANAGED_NODE`.
-      // Only other possible permanent node is the managed one.
-      return BookmarkParentFolder::ManagedFolder();
-    case bookmarks::BookmarkNode::BOOKMARK_BAR:
-      return BookmarkParentFolder::BookmarkBarFolder();
-    case bookmarks::BookmarkNode::OTHER_NODE:
-      return BookmarkParentFolder::OtherFolder();
-    case bookmarks::BookmarkNode::MOBILE:
-      return BookmarkParentFolder::MobileFolder();
-  }
-  NOTREACHED();
-}
+const base::FilePath::CharType kMergedSurfaceOrderingFileName[] =
+    FILE_PATH_LITERAL("BookmarkMergedSurfaceOrdering");
 
 std::optional<PermanentFolderType> GetIfPermanentFolderType(
     const BookmarkNode* node) {
   if (!node->is_permanent_node()) {
     return std::nullopt;
   }
-
-  // `node` is a permanent node.
-  switch (node->type()) {
-    case BookmarkNode::Type::BOOKMARK_BAR:
-      return PermanentFolderType::kBookmarkBarNode;
-    case BookmarkNode::Type::OTHER_NODE:
-      return PermanentFolderType::kOtherNode;
-    case BookmarkNode::Type::MOBILE:
-      return PermanentFolderType::kMobileNode;
-    case BookmarkNode::Type::FOLDER:
-      // Only other possible permanent node is the managed one.
-      CHECK_EQ(node->uuid(),
-               base::Uuid::ParseLowercase(bookmarks::kManagedNodeUuid));
-      return PermanentFolderType::kManagedNode;
-
-    case BookmarkNode::Type::URL:
-      NOTREACHED();
-  }
-  NOTREACHED();
+  return BookmarkParentFolder::FromFolderNode(node).as_permanent_folder();
 }
 
 base::flat_map<BookmarkParentFolder::PermanentFolderType,
                std::unique_ptr<PermanentFolderOrderingTracker>>
-CreatePermanentFolderToTrackerMap(bookmarks::BookmarkModel* model) {
+CreatePermanentFolderToTrackerMap(
+    bookmarks::BookmarkModel* model,
+    PermanentFolderOrderingTracker::Delegate* delegate) {
   base::flat_map<BookmarkParentFolder::PermanentFolderType,
                  std::unique_ptr<PermanentFolderOrderingTracker>>
       permanent_folder_to_tracker;
   permanent_folder_to_tracker[PermanentFolderType::kBookmarkBarNode] =
       std::make_unique<PermanentFolderOrderingTracker>(
-          model, BookmarkNode::BOOKMARK_BAR);
+          model, BookmarkNode::BOOKMARK_BAR, delegate);
   permanent_folder_to_tracker[PermanentFolderType::kOtherNode] =
       std::make_unique<PermanentFolderOrderingTracker>(
-          model, BookmarkNode::OTHER_NODE);
+          model, BookmarkNode::OTHER_NODE, delegate);
   permanent_folder_to_tracker[PermanentFolderType::kMobileNode] =
-      std::make_unique<PermanentFolderOrderingTracker>(model,
-                                                       BookmarkNode::MOBILE);
+      std::make_unique<PermanentFolderOrderingTracker>(
+          model, BookmarkNode::MOBILE, delegate);
   return permanent_folder_to_tracker;
 }
 
@@ -98,117 +63,109 @@ bool IsPermanentManagedFolder(const BookmarkParentFolder& folder) {
 
 }  // namespace
 
-// static
-BookmarkParentFolder BookmarkParentFolder::BookmarkBarFolder() {
-  return BookmarkParentFolder(PermanentFolderType::kBookmarkBarNode);
-}
-
-// static
-BookmarkParentFolder BookmarkParentFolder::OtherFolder() {
-  return BookmarkParentFolder(PermanentFolderType::kOtherNode);
-}
-
-// static
-BookmarkParentFolder BookmarkParentFolder::MobileFolder() {
-  return BookmarkParentFolder(PermanentFolderType::kMobileNode);
-}
-
-// static
-BookmarkParentFolder BookmarkParentFolder::ManagedFolder() {
-  return BookmarkParentFolder(PermanentFolderType::kManagedNode);
-}
-
-// static
-BookmarkParentFolder BookmarkParentFolder::FromFolderNode(
-    const bookmarks::BookmarkNode* node) {
-  CHECK(node);
-  CHECK(!node->is_root());
-  CHECK(node->is_folder());
-  if (!node->is_permanent_node()) {
-    return BookmarkParentFolder(node);
-  }
-  return GetBookmarkParentFolderFromPermanentType(node->type());
-}
-
-BookmarkParentFolder::BookmarkParentFolder(
-    std::variant<PermanentFolderType, raw_ptr<const bookmarks::BookmarkNode>>
-        parent)
-    : bookmark_(parent) {}
-
-BookmarkParentFolder::~BookmarkParentFolder() = default;
-
-BookmarkParentFolder::BookmarkParentFolder(const BookmarkParentFolder& other) =
-    default;
-BookmarkParentFolder& BookmarkParentFolder::operator=(
-    const BookmarkParentFolder& other) = default;
-
-bool BookmarkParentFolder::HoldsNonPermanentFolder() const {
-  return bookmark_.index() == 1;
-}
-
-std::optional<PermanentFolderType> BookmarkParentFolder::as_permanent_folder()
-    const {
-  if (HoldsNonPermanentFolder()) {
-    return std::nullopt;
-  }
-  return std::get<0>(bookmark_);
-}
-
-const bookmarks::BookmarkNode* BookmarkParentFolder::as_non_permanent_folder()
-    const {
-  if (HoldsNonPermanentFolder()) {
-    return std::get<1>(bookmark_);
-  }
-  return nullptr;
-}
-
-bool BookmarkParentFolder::HasDirectChildNode(
-    const bookmarks::BookmarkNode* node) const {
-  CHECK(node);
-  if (HoldsNonPermanentFolder()) {
-    return node->parent() == as_non_permanent_folder();
+class BookmarkMergedSurfaceService::BookmarkModelLoadedObserver
+    : public bookmarks::BaseBookmarkModelObserver {
+ public:
+  // `model` must outlive this object.
+  BookmarkModelLoadedObserver(bookmarks::BookmarkModel* model,
+                              base::OnceCallback<void(bool)> on_load_completed)
+      : on_load_completed_(std::move(on_load_completed)) {
+    CHECK(model);
+    CHECK(on_load_completed_);
+    if (model->loaded()) {
+      BookmarkModelLoaded(false);
+      return;
+    }
+    observation_.Observe(model);
   }
 
-  return GetIfPermanentFolderType(node->parent()) == as_permanent_folder();
-}
-
-bool BookmarkParentFolder::HasAncestor(
-    const BookmarkParentFolder& ancestor) const {
-  if (ancestor == *this) {
-    return true;
+  void BookmarkModelLoaded(bool ids_reassigned) override {
+    std::move(on_load_completed_).Run(ids_reassigned);
   }
 
-  if (as_permanent_folder().has_value()) {
-    // `ancestor` can't be the root node.
-    return false;
-  }
+  void BookmarkModelChanged() override {}
 
-  const BookmarkNode* node = as_non_permanent_folder();
-  CHECK(node);
-  BookmarkParentFolder parent(
-      BookmarkParentFolder::FromFolderNode(node->parent()));
-  return parent.HasAncestor(ancestor);
-}
-
-// BookmarkMergedSurfaceService:
+ private:
+  base::OnceCallback<void(bool)> on_load_completed_;
+  base::ScopedObservation<bookmarks::BookmarkModel,
+                          bookmarks::BaseBookmarkModelObserver>
+      observation_{this};
+};
 
 BookmarkMergedSurfaceService::BookmarkMergedSurfaceService(
     bookmarks::BookmarkModel* model,
     bookmarks::ManagedBookmarkService* managed_bookmark_service)
     : model_(model),
       managed_bookmark_service_(managed_bookmark_service),
-      permanent_folder_to_tracker_(CreatePermanentFolderToTrackerMap(model)),
+      permanent_folder_to_tracker_(
+          CreatePermanentFolderToTrackerMap(model, /*delegate=*/this)),
       dummy_empty_node_(/*id=*/0, base::Uuid::GenerateRandomV4(), GURL()) {
   CHECK(model_);
-  // `PermanentFolderOrderingTracker` must precede this class in observing the
-  // `BookmarkModel` to ensure changes are reflected in the tracker before
-  // `this` notifies its observers.
-  model_observation_.Observe(model_);
+
+  model_loaded_observer_ = std::make_unique<BookmarkModelLoadedObserver>(
+      model_, base::BindOnce(&BookmarkMergedSurfaceService::BookmarkModelLoaded,
+                             base::Unretained(this)));
 }
 
 BookmarkMergedSurfaceService::~BookmarkMergedSurfaceService() {
   for (auto& observer : observers_) {
     observer.BookmarkMergedSurfaceServiceBeingDeleted();
+  }
+}
+
+void BookmarkMergedSurfaceService::Load(const base::FilePath& profile_path) {
+  CHECK(!load_ordering_completed_);
+
+  // `base::Unretained` is safe as `this` owns `load_from_disk_`.
+  loader_ = BookmarkMergedSurfaceOrderingStorage::Loader::Create(
+      profile_path.Append(kMergedSurfaceOrderingFileName),
+      base::BindOnce(&BookmarkMergedSurfaceService::OnLoadOrderingComplete,
+                     base::Unretained(this)));
+
+  storage_ = std::make_unique<BookmarkMergedSurfaceOrderingStorage>(
+      /*service=*/this, profile_path.Append(kMergedSurfaceOrderingFileName));
+}
+
+void BookmarkMergedSurfaceService::TrackedOrderingChanged() {
+  CHECK(loaded());
+  if (!storage_) {
+    CHECK_IS_TEST();
+    return;
+  }
+  storage_->ScheduleSave();
+}
+
+void BookmarkMergedSurfaceService::OnLoadOrderingComplete(
+    BookmarkMergedSurfaceOrderingStorage::Loader::LoadResult result) {
+  CHECK(!load_ordering_completed_);
+  load_ordering_completed_ = true;
+  loader_.reset();
+  model_loaded_observer_.reset();
+
+  for (const auto& [type, tracker] : permanent_folder_to_tracker_) {
+    std::vector<int64_t> node_ids;
+    auto loaded_node_ids = result.find(type);
+    if (loaded_node_ids != result.end()) {
+      node_ids = std::move(loaded_node_ids->second);
+    }
+    tracker->Init(std::move(node_ids));
+  }
+
+  // `PermanentFolderOrderingTracker` must precede this class in observing the
+  // `BookmarkModel` to ensure changes are reflected in the tracker before
+  // `this` notifies its observers.
+  CHECK(!model_observation_.IsObserving());
+  model_observation_.Observe(model_);
+
+  if (loaded()) {
+    NotifyLoaded();
+  }
+}
+
+void BookmarkMergedSurfaceService::NotifyLoaded() {
+  CHECK(loaded());
+  for (auto& observer : observers_) {
+    observer.BookmarkMergedSurfaceServiceLoaded();
   }
 }
 
@@ -250,7 +207,7 @@ const bookmarks::BookmarkNode* BookmarkMergedSurfaceService::GetNodeAtIndex(
 }
 
 bool BookmarkMergedSurfaceService::loaded() const {
-  return model_->loaded();
+  return load_ordering_completed_ && model_->loaded();
 }
 
 size_t BookmarkMergedSurfaceService::GetChildrenCount(
@@ -278,8 +235,10 @@ BookmarkParentFolderChildren BookmarkMergedSurfaceService::GetChildren(
 const bookmarks::BookmarkNode*
 BookmarkMergedSurfaceService::GetDefaultParentForNewNodes(
     const BookmarkParentFolder& folder) const {
-  CHECK(model_->loaded());
+  CHECK(loaded());
   if (folder.HoldsNonPermanentFolder()) {
+    const bookmarks::BookmarkNode* node = folder.as_non_permanent_folder();
+    CHECK(!IsNodeManaged(node));
     return folder.as_non_permanent_folder();
   }
 
@@ -289,10 +248,25 @@ BookmarkMergedSurfaceService::GetDefaultParentForNewNodes(
       .GetDefaultParentForNewNodes();
 }
 
+const bookmarks::BookmarkNode*
+BookmarkMergedSurfaceService::GetParentForManagedNode(
+    const BookmarkParentFolder& folder) const {
+  CHECK(loaded());
+  if (folder.HoldsNonPermanentFolder()) {
+    const bookmarks::BookmarkNode* node = folder.as_non_permanent_folder();
+    CHECK(IsNodeManaged(node));
+    return node;
+  }
+
+  CHECK(IsPermanentManagedFolder(folder));
+  return managed_permanent_node();
+}
+
 void BookmarkMergedSurfaceService::Move(const bookmarks::BookmarkNode* node,
                                         const BookmarkParentFolder& new_parent,
                                         size_t index,
                                         Browser* browser) {
+  CHECK(loaded());
   CHECK(!IsParentFolderManaged(new_parent));
 
   if (new_parent.as_permanent_folder()) {
@@ -333,30 +307,29 @@ void BookmarkMergedSurfaceService::Move(const bookmarks::BookmarkNode* node,
     return;
   }
 
-  if (show_move_storage_dialog_for_testing_) {
-    show_move_storage_dialog_for_testing_.Run(
-        browser, node, new_parent.as_non_permanent_folder(), index);
-    return;
-  }
-
   // This will show a dialog which asks the user to confirm whether they would
   // like to move their bookmark to a different storage.
-  CHECK(browser);
-  ShowBookmarkAccountStorageMoveDialog(
+  CHECK(show_move_storage_dialog_callback_);
+  show_move_storage_dialog_callback_.Run(
       browser, node, new_parent.as_non_permanent_folder(), index);
 }
 
-void BookmarkMergedSurfaceService::SetShowMoveStorageDialogCallbackForTesting(
-    ShowMoveStorageDialogCallback show_move_storage_dialog_for_testing) {
+void BookmarkMergedSurfaceService::LoadForTesting(
+    BookmarkMergedSurfaceOrderingStorage::Loader::LoadResult result) {
   CHECK_IS_TEST();
-  show_move_storage_dialog_for_testing_ =
-      std::move(show_move_storage_dialog_for_testing);
+  OnLoadOrderingComplete(std::move(result));
+}
+
+void BookmarkMergedSurfaceService::SetShowMoveStorageDialogCallback(
+    ShowMoveStorageDialogCallback callback) {
+  show_move_storage_dialog_callback_ = std::move(callback);
 }
 
 void BookmarkMergedSurfaceService::AddNodesAsCopiesOfNodeData(
     const std::vector<bookmarks::BookmarkNodeData::Element>& elements,
     const BookmarkParentFolder& new_parent,
     size_t index) {
+  CHECK(loaded());
   CHECK(!IsParentFolderManaged(new_parent));
   if (new_parent.as_permanent_folder()) {
     CHECK(!scoped_add_new_nodes_);
@@ -478,10 +451,17 @@ size_t BookmarkMergedSurfaceService::GetIndexAcrossStorage(
 }
 
 void BookmarkMergedSurfaceService::BookmarkModelLoaded(bool ids_reassigned) {
-  // TODO(crbug.com/393047033): Wait for the custom ordering to be loaded from
-  // disk.
-  for (auto& observer : observers_) {
-    observer.BookmarkMergedSurfaceServiceLoaded();
+  if (load_ordering_completed_) {
+    // Trackers already initialized and observing the model and will handle
+    // `ids_reassigned`.
+    CHECK(model_observation_.IsObserving());
+    NotifyLoaded();
+    return;
+  }
+
+  if (ids_reassigned) {
+    OnLoadOrderingComplete({});
+    return;
   }
 }
 
@@ -568,11 +548,12 @@ void BookmarkMergedSurfaceService::BookmarkNodeRemoved(
       return;
     }
     BookmarkParentFolder parent_folder =
-        GetBookmarkParentFolderFromPermanentType(node->type());
+        BookmarkParentFolder::FromFolderNode(node);
     base::flat_set<const BookmarkNode*> removed_nodes =
-        base::MakeFlatSet<const BookmarkNode*>(base::ToVector(
+        base::MakeFlatSet<const BookmarkNode*>(
             node->children(),
-            [](const auto& bookmark_node) { return bookmark_node.get(); }));
+            /*comp=*/{},
+            [](const auto& bookmark_node) { return bookmark_node.get(); });
     for (auto& observer : observers_) {
       observer.BookmarkNodesRemoved(parent_folder, removed_nodes);
     }
@@ -616,5 +597,17 @@ void BookmarkMergedSurfaceService::BookmarkAllUserNodesRemoved(
     const base::Location& location) {
   for (auto& observer : observers_) {
     observer.BookmarkAllUserNodesRemoved();
+  }
+}
+
+void BookmarkMergedSurfaceService::ExtensiveBookmarkChangesBeginning() {
+  for (auto& observer : observers_) {
+    observer.ExtensiveBookmarkChangesBeginning();
+  }
+}
+
+void BookmarkMergedSurfaceService::ExtensiveBookmarkChangesEnded() {
+  for (auto& observer : observers_) {
+    observer.ExtensiveBookmarkChangesEnded();
   }
 }

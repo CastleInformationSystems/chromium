@@ -2,10 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
@@ -18,7 +18,7 @@
 #include "chrome/browser/ui/blocked_content/framebust_block_tab_helper.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_content_setting_bubble_model_delegate.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
 #include "chrome/browser/ui/content_settings/fake_owner.h"
@@ -148,8 +148,8 @@ class FramebustBlockBrowserTest
     // Return whether the redirect URL itself ended up in the list of blocked
     // URLs, which only happens if the renderer had the ability to navigate to
     // the URL in the first place.
-    return base::Contains(GetFramebustTabHelper()->blocked_urls(),
-                          redirect_url);
+    return std::ranges::contains(GetFramebustTabHelper()->blocked_urls(),
+                                 redirect_url);
   }
 
  protected:
@@ -180,7 +180,8 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, ModelAllowsRedirection) {
 
   // Simulate clicking on the second blocked URL.
   ContentSettingFramebustBlockBubbleModel framebust_block_bubble_model(
-      browser()->content_setting_bubble_model_delegate(), GetWebContents());
+      browser()->GetFeatures().content_setting_bubble_model_delegate(),
+      GetWebContents());
 
   EXPECT_FALSE(clicked_index_.has_value());
   EXPECT_FALSE(clicked_url_.has_value());
@@ -221,7 +222,8 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, AllowRadioButtonSelected) {
   // Create a content bubble and simulate clicking on the first radio button
   // before closing it.
   ContentSettingFramebustBlockBubbleModel framebust_block_bubble_model(
-      browser()->content_setting_bubble_model_delegate(), GetWebContents());
+      browser()->GetFeatures().content_setting_bubble_model_delegate(),
+      GetWebContents());
   std::unique_ptr<FakeOwner> owner = FakeOwner::Create(
       framebust_block_bubble_model, kDisallowRadioButtonIndex);
 
@@ -251,7 +253,8 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, DisallowRadioButtonSelected) {
   // Create a content bubble and simulate clicking on the second radio button
   // before closing it.
   ContentSettingFramebustBlockBubbleModel framebust_block_bubble_model(
-      browser()->content_setting_bubble_model_delegate(), GetWebContents());
+      browser()->GetFeatures().content_setting_bubble_model_delegate(),
+      GetWebContents());
 
   std::unique_ptr<FakeOwner> owner =
       FakeOwner::Create(framebust_block_bubble_model, kAllowRadioButtonIndex);
@@ -286,7 +289,8 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest, MAYBE_ManageButtonClicked) {
   // Create a content bubble and simulate clicking on the second radio button
   // before closing it.
   ContentSettingFramebustBlockBubbleModel framebust_block_bubble_model(
-      browser()->content_setting_bubble_model_delegate(), GetWebContents());
+      browser()->GetFeatures().content_setting_bubble_model_delegate(),
+      GetWebContents());
 
   content::TestNavigationObserver navigation_observer(nullptr);
   navigation_observer.StartWatchingNewWebContents();
@@ -310,8 +314,8 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest,
                        Framebust_WebUI_Blocked_No_Bypass) {
   const GURL chrome_url(chrome::kChromeUISettingsURL);
   EXPECT_FALSE(ExecuteAndCheckBlockedRedirection(chrome_url));
-  EXPECT_TRUE(base::Contains(GetFramebustTabHelper()->blocked_urls(),
-                             GURL(content::kBlockedURL)));
+  EXPECT_TRUE(std::ranges::contains(GetFramebustTabHelper()->blocked_urls(),
+                                    GURL(content::kBlockedURL)));
 }
 
 // Attempts to navigate to file:// URLs should be blocked without allowing the
@@ -322,8 +326,8 @@ IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest,
                        Framebust_File_Blocked_No_Bypass) {
   const GURL file_url("file:///");
   EXPECT_FALSE(ExecuteAndCheckBlockedRedirection(file_url));
-  EXPECT_TRUE(base::Contains(GetFramebustTabHelper()->blocked_urls(),
-                             GURL(content::kBlockedURL)));
+  EXPECT_TRUE(std::ranges::contains(GetFramebustTabHelper()->blocked_urls(),
+                                    GURL(content::kBlockedURL)));
 }
 
 IN_PROC_BROWSER_TEST_F(FramebustBlockBrowserTest,

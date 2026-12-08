@@ -136,7 +136,6 @@ void HeartbeatRegistrationHelper::OnRegisterAttemptComplete(
     const std::string& registration_id,
     gcm::GCMClient::Result result) {
   DVLOG(1) << "Received Register() response: " << result;
-  // TODO(atwilson): Track GCM errors via UMA (http://crbug.com/459238).
   switch (result) {
     case gcm::GCMClient::SUCCESS:
       std::move(callback_).Run(registration_id);
@@ -324,7 +323,7 @@ void HeartbeatScheduler::OnRegistrationComplete(
 
   if (cloud_policy_client_) {
     // TODO(binjin): Avoid sending the same GCM id to the server.
-    // See http://crbug.com/516375
+    // See http://crbug.com/41192031
     cloud_policy_client_->UpdateGcmId(
         registration_id,
         base::BindOnce(&HeartbeatScheduler::OnGcmIdUpdateRequestSent,
@@ -422,7 +421,7 @@ void HeartbeatScheduler::ShutdownHandler() {
 
 void HeartbeatScheduler::OnStoreReset() {
   // TODO(crbug.com/40491756): Tell server that |registration_id_| is no longer
-  // valid. See also crbug.com/516375.
+  // valid. See also crbug.com/41192031.
   if (!registration_helper_) {
     ShutdownGCM();
     RefreshHeartbeatSettings();

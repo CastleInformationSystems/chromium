@@ -68,13 +68,13 @@ export class AppElement extends AppElementBase {
     };
   }
 
-  protected choiceList_: SearchEngineChoice[] =
+  protected accessor choiceList_: SearchEngineChoice[] =
       JSON.parse(loadTimeData.getString('choiceList'));
-  protected selectedChoice_: number = -1;
-  protected isActionButtonDisabled_: boolean = false;
-  protected hasUserScrolledToTheBottom_: boolean = false;
-  protected showInfoDialog_: boolean = false;
-  protected actionButtonText_: string = '';
+  protected accessor selectedChoice_: number = -1;
+  protected accessor isActionButtonDisabled_: boolean = false;
+  protected accessor hasUserScrolledToTheBottom_: boolean = false;
+  protected accessor showInfoDialog_: boolean = false;
+  protected accessor actionButtonText_: string = '';
   protected showGuestCheckbox_: boolean =
       loadTimeData.getBoolean('showGuestCheckbox');
   protected saveGuestModeSearchEngineChoice_: boolean = false;
@@ -178,27 +178,31 @@ export class AppElement extends AppElementBase {
         offset = 30;
       }
 
-      this.$.choiceList.classList.toggle(
-          'overlap-mitigation',
-          buttonAndListOverlap(buttonRect, listRect, offset));
-      this.$.buttonContainer.classList.toggle(
-          'overlap-mitigation',
-          buttonAndListOverlap(buttonRect, listRect, offset));
+      // Defer style changes to after the browser repaints to avoid triggering a
+      // resize loop. See crbug.com/409406185.
+      requestAnimationFrame(() => {
+        this.$.choiceList.classList.toggle(
+            'overlap-mitigation',
+            buttonAndListOverlap(buttonRect, listRect, offset));
+        this.$.buttonContainer.classList.toggle(
+            'overlap-mitigation',
+            buttonAndListOverlap(buttonRect, listRect, offset));
+      });
     });
     this.resizeObserver_.observe(document.body);
   }
 
-  protected onLinkClicked_(e: Event) {
+  protected onInfoLinkClick_(e: Event) {
     e.preventDefault();
     this.showInfoDialog_ = true;
     this.pageHandler_.handleLearnMoreLinkClicked();
   }
 
-  protected onCheckboxStateChange_(e: CustomEvent<{value: boolean}>) {
+  protected onGuestCheckboxCheckedChanged_(e: CustomEvent<{value: boolean}>) {
     this.saveGuestModeSearchEngineChoice_ = e.detail.value;
   }
 
-  protected onActionButtonClicked_() {
+  protected onActionButtonClick_() {
     if (this.hasUserScrolledToTheBottom_) {
       this.pageHandler_.handleSearchEngineChoiceSelected(
           this.selectedChoice_,
@@ -229,7 +233,7 @@ export class AppElement extends AppElementBase {
     return item.showMarketingSnippet ? '' : 'truncate-text';
   }
 
-  protected onInfoDialogButtonClicked_() {
+  protected onInfoDialogButtonClick_() {
     this.showInfoDialog_ = false;
   }
 
@@ -258,7 +262,7 @@ export class AppElement extends AppElementBase {
     this.requestUpdate();
   }
 
-  protected onSelectedChoiceChangedByUser_(e: CustomEvent<{value: string}>) {
+  protected onChoiceListSelectedChanged_(e: CustomEvent<{value: string}>) {
     this.selectedChoice_ = Number.parseInt(e.detail.value);
   }
 

@@ -7,16 +7,19 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "components/sync/base/features.h"
 #include "components/sync/base/progress_marker_map.h"
+#include "components/sync/base/user_selectable_type.h"
 #include "components/sync/engine/cycle/model_neutral_state.h"
-#include "components/sync/model/type_entities_count.h"
 #include "components/sync/protocol/sync_enums.pb.h"
+#include "components/sync/service/sync_error.h"
 #include "components/sync/service/sync_token_status.h"
 #include "google_apis/gaia/gaia_id.h"
+#include "google_apis/gaia/google_service_auth_error.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
 namespace syncer {
 
@@ -46,7 +49,10 @@ CoreAccountInfo GetDefaultAccountInfo() {
 
 TestSyncService::TestSyncService()
     : user_settings_(this), last_cycle_snapshot_(MakeDefaultCycleSnapshot()) {
-  SetSignedIn(signin::ConsentLevel::kSync);
+  SetSignedIn(
+      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
+          ? signin::ConsentLevel::kSignin
+          : signin::ConsentLevel::kSync);
 }
 
 TestSyncService::~TestSyncService() = default;
@@ -81,7 +87,7 @@ void TestSyncService::MimicDashboardClear() {
 #if BUILDFLAG(IS_CHROMEOS)
   // Clearing sync from the dashboard results in
   // IsSyncFeatureDisabledViaDashboard() returning true.
-  user_settings_.SetSyncFeatureDisabledViaDashboard(true);
+  user_settings_.SetSyncFeatureDisabledViaDashboard();
 #else
   SetSignedIn(signin::ConsentLevel::kSignin);
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -130,6 +136,10 @@ void TestSyncService::SetInitialSyncFeatureSetupComplete(
 
 void TestSyncService::SetFailedDataTypes(const DataTypeSet& types) {
   failed_data_types_ = types;
+}
+
+void TestSyncService::SetBookmarksLimitExceeded(bool exceeded) {
+  bookmarks_limit_exceeded_ = exceeded;
 }
 
 void TestSyncService::SetLastCycleSnapshot(const SyncCycleSnapshot& snapshot) {
@@ -196,12 +206,6 @@ base::android::ScopedJavaLocalRef<jobject> TestSyncService::GetJavaObject() {
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 
-void TestSyncService::SetSyncFeatureRequested() {
-#if BUILDFLAG(IS_CHROMEOS)
-  user_settings_.SetSyncFeatureDisabledViaDashboard(false);
-#endif  // BUILDFLAG(IS_CHROMEOS)
-}
-
 TestSyncUserSettings* TestSyncService::GetUserSettings() {
   return &user_settings_;
 }
@@ -230,12 +234,48 @@ SyncService::TransportState TestSyncService::GetTransportState() const {
 
 SyncService::UserActionableError TestSyncService::GetUserActionableError()
     const {
-  if (GetTransportState() == TransportState::PAUSED) {
+#if !BUILDFLAG(IS_IOS)
+  if (HasSyncConsent()) {
+    if (!user_settings_.IsInitialSyncFeatureSetupComplete()) {
+      return UserActionableError::kNeedsSettingsConfirmation;
+    }
+    // RequiresClientUpgrade() is unrecoverable, but is treated separately
+    // below.
+    if (HasUnrecoverableError() &&
+        detailed_sync_status_.sync_protocol_error.action !=
+            syncer::UPGRADE_CLIENT) {
+      return UserActionableError::kUnrecoverableError;
+    }
+  }
+#endif  // !BUILDFLAG(IS_IOS)
+
+  if (GetAuthError().state() != GoogleServiceAuthError::NONE) {
     return UserActionableError::kSignInNeedsUpdate;
+  }
+  if (detailed_sync_status_.sync_protocol_error.action ==
+      syncer::UPGRADE_CLIENT) {
+    return UserActionableError::kNeedsClientUpgrade;
   }
   if (user_settings_.IsPassphraseRequiredForPreferredDataTypes()) {
     return UserActionableError::kNeedsPassphrase;
   }
+  if (user_settings_.IsTrustedVaultKeyRequiredForPreferredDataTypes()) {
+    return user_settings_.IsEncryptEverythingEnabled()
+               ? UserActionableError::kNeedsTrustedVaultKeyForEverything
+               : UserActionableError::kNeedsTrustedVaultKeyForPasswords;
+  }
+  if (user_settings_.IsTrustedVaultRecoverabilityDegraded()) {
+    return user_settings_.IsEncryptEverythingEnabled()
+               ? UserActionableError::
+                     kTrustedVaultRecoverabilityDegradedForEverything
+               : UserActionableError::
+                     kTrustedVaultRecoverabilityDegradedForPasswords;
+  }
+
+  if (bookmarks_limit_exceeded_) {
+    return UserActionableError::kBookmarksLimitExceeded;
+  }
+
   return UserActionableError::kNone;
 }
 
@@ -252,7 +292,11 @@ bool TestSyncService::HasSyncConsent() const {
 }
 
 GoogleServiceAuthError TestSyncService::GetAuthError() const {
-  return GoogleServiceAuthError();
+  return has_persistent_auth_error_
+             ? GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+                   GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+                       CREDENTIALS_REJECTED_BY_SERVER)
+             : GoogleServiceAuthError::AuthErrorNone();
 }
 
 bool TestSyncService::HasCachedPersistentAuthErrorForMetrics() const {
@@ -261,11 +305,6 @@ bool TestSyncService::HasCachedPersistentAuthErrorForMetrics() const {
 
 base::Time TestSyncService::GetAuthErrorTime() const {
   return base::Time();
-}
-
-bool TestSyncService::RequiresClientUpgrade() const {
-  return detailed_sync_status_.sync_protocol_error.action ==
-         syncer::UPGRADE_CLIENT;
 }
 
 std::unique_ptr<SyncSetupInProgressHandle>
@@ -318,9 +357,10 @@ DataTypeSet TestSyncService::GetTypesWithPendingDownloadForInitialSync() const {
 
 void TestSyncService::OnDataTypeRequestsSyncStartup(DataType type) {}
 
-void TestSyncService::TriggerRefresh(const DataTypeSet& types) {
+void TestSyncService::TriggerRefresh(TriggerRefreshSource source,
+                                     const DataTypeSet& types) {
   if (trigger_refresh_cb_) {
-    trigger_refresh_cb_.Run(types);
+    trigger_refresh_cb_.Run(source, types);
   }
 }
 
@@ -384,7 +424,7 @@ void TestSyncService::RemoveProtocolEventObserver(
     ProtocolEventObserver* observer) {}
 
 void TestSyncService::GetAllNodesForDebugging(
-    base::OnceCallback<void(base::Value::List)> callback) {}
+    base::OnceCallback<void(base::ListValue)> callback) {}
 
 SyncService::DataTypeDownloadStatus TestSyncService::GetDownloadStatusFor(
     DataType type) const {
@@ -414,8 +454,12 @@ void TestSyncService::SetTypesWithUnsyncedData(const DataTypeSet& types) {
 
 void TestSyncService::GetTypesWithUnsyncedData(
     DataTypeSet requested_types,
-    base::OnceCallback<void(DataTypeSet)> cb) const {
-  std::move(cb).Run(base::Intersection(requested_types, unsynced_types_));
+    base::OnceCallback<void(absl::flat_hash_map<DataType, size_t>)> cb) const {
+  absl::flat_hash_map<DataType, size_t> unsynced_data_counts;
+  for (auto type : base::Intersection(requested_types, unsynced_types_)) {
+    unsynced_data_counts[type] = 1;
+  }
+  std::move(cb).Run(std::move(unsynced_data_counts));
 }
 
 void TestSyncService::SetLocalDataDescriptions(
@@ -450,11 +494,32 @@ void TestSyncService::TriggerLocalDataMigrationForItems(
 
 void TestSyncService::SelectTypeAndMigrateLocalDataItemsWhenActive(
     DataType data_type,
-    std::vector<LocalDataItemModel::DataId> items) {}
+    std::vector<LocalDataItemModel::DataId> items) {
+  // Using `SyncUserSettings::ResetSelectedType()` to be aligned with the
+  // implementation in
+  // `SyncServiceImpl::SelectTypeAndMigrateLocalDataItemsWhenActive()`.
+  GetUserSettings()->ResetSelectedType(
+      GetUserSelectableTypeFromDataType(data_type).value());
+
+  if (auto it = local_data_descriptions_.find(data_type);
+      it != local_data_descriptions_.end()) {
+    const absl::flat_hash_set<LocalDataItemModel::DataId> items_to_remove(
+        items.begin(), items.end());
+    std::erase_if(it->second.local_data_models,
+                  [&items_to_remove](const LocalDataItemModel& model) {
+                    return items_to_remove.contains(model.id);
+                  });
+  }
+}
+
+void TestSyncService::AcknowledgeBookmarksLimitExceededError(
+    BookmarksLimitExceededHelpClickedSource source) {
+  bookmarks_limit_exceeded_ = false;
+}
 
 void TestSyncService::SetTriggerRefreshCallback(
-    const base::RepeatingCallback<void(syncer::DataTypeSet)>&
-        trigger_refresh_cb) {
+    const base::RepeatingCallback<
+        void(TriggerRefreshSource, const DataTypeSet&)>& trigger_refresh_cb) {
   trigger_refresh_cb_ = trigger_refresh_cb;
 }
 

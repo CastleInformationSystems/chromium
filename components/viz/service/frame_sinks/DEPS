@@ -23,6 +23,8 @@ include_rules = [
   "+mojo/public",
   "+media/video",
   "+media/filters",
+  "+ui/display/mac/vsync_provider_mac.h",
+  "+ui/display/display_features.h",
   "+ui/gl/gl_features.h",
 ]
 
@@ -42,5 +44,6 @@ specific_include_rules = {
   ],
   "video_detector_unittest.cc": [
     "+gpu/command_buffer/service/scheduler.h",
+    "+gpu/command_buffer/service/shared_image/shared_image_manager.h",
   ],
 }

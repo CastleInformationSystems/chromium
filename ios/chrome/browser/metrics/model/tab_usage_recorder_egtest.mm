@@ -382,19 +382,14 @@ void SwitchToNormalMode() {
       });
   (void)unused;
 
-  [ChromeEarlGrey waitForWebStateContainingText:kURL2FirstWord];
-
-  const GURL url1 = web::test::HttpServer::MakeUrl(kTestUrl1);
   const GURL url2 = web::test::HttpServer::MakeUrl(kTestUrl2);
-  [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::OmniboxText(url2.GetContent())]
-      assertWithMatcher:grey_notNil()];
+  [ChromeEarlGrey waitForWebStateContainingText:kURL2FirstWord];
+  [ChromeEarlGrey waitForWebStateVisibleURL:url2];
 
   [ChromeEarlGrey selectTabAtIndex:0];
+  const GURL url1 = web::test::HttpServer::MakeUrl(kTestUrl1);
   [ChromeEarlGrey waitForWebStateContainingText:kURL1FirstWord];
-  [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::OmniboxText(url1.GetContent())]
-      assertWithMatcher:grey_notNil()];
+  [ChromeEarlGrey waitForWebStateVisibleURL:url1];
 }
 
 // Test that USER_DID_NOT_WAIT is reported if the user does not wait for the
@@ -488,15 +483,7 @@ void SwitchToNormalMode() {
 
 // Test that the USER_DID_NOT_WAIT metric is not logged when the user opens
 // and closes the settings UI while the evicted tab is still reloading.
-// TODO(crbug.com/369787152): The test is flaky on simulator.
-#if TARGET_OS_SIMULATOR
-#define MAYBE_testEvictedTabReloadSettingsAndBack \
-  FLAKY_testEvictedTabReloadSettingsAndBack
-#else
-#define MAYBE_testEvictedTabReloadSettingsAndBack \
-  testEvictedTabReloadSettingsAndBack
-#endif
-- (void)MAYBE_testEvictedTabReloadSettingsAndBack {
+- (void)testEvictedTabReloadSettingsAndBack {
   std::map<GURL, std::string> responses;
   const GURL slowURL = web::test::HttpServer::MakeUrl("http://slow");
   responses[slowURL] = "Slow Page";
@@ -599,9 +586,7 @@ void SwitchToNormalMode() {
 
   NewMainTabWithURL(redirectURL, "arrived");
 
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::OmniboxText(
-                                          destinationURL.GetContent())]
-      assertWithMatcher:grey_notNil()];
+  [ChromeEarlGrey waitForWebStateVisibleURL:destinationURL];
 
   NSUInteger tabIndex = [ChromeEarlGrey mainTabCount] - 1;
   [ChromeEarlGrey openNewTab];
@@ -750,7 +735,7 @@ void SwitchToNormalMode() {
   [ChromeEarlGrey openNewTab];
   GURL url(kTestUrl1);
 
-  [ChromeEarlGrey openURLFromExternalApp:url];
+  [ChromeEarlGrey simulateExternalAppURLOpeningAndWaitUntilOpenedWithGURL:url];
 
   // Add a delay to ensure the tab has fully opened.  Because the check below
   // is for zero metrics recorded, it adds no flakiness.  However, this pause

@@ -6,17 +6,16 @@
 
 #include <memory>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "base/containers/circular_deque.h"
-#include "base/containers/contains.h"
 #include "base/functional/callback.h"
 #include "base/hash/hash.h"
 #include "base/lazy_instance.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/trace_event/typed_macros.h"
 #include "base/types/optional_util.h"
@@ -42,15 +41,14 @@
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/referrer_type_converters.h"
-#include "ipc/ipc_message.h"
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/network/public/cpp/web_sandbox_flags.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/frame/frame_owner_properties.mojom.h"
 #include "third_party/blink/public/mojom/messaging/transferable_message.mojom.h"
-#include "third_party/blink/public/mojom/navigation/navigation_initiator_activation_and_ad_status.mojom.h"
 #include "third_party/blink/public/mojom/scroll/scroll_into_view_params.mojom.h"
 #include "ui/gfx/geometry/rect_f.h"
 
@@ -62,24 +60,17 @@ RenderFrameProxyHost::TestObserver* g_observer_for_testing = nullptr;
 
 // The (process id, routing id) pair that identifies one RenderFrameProxy.
 typedef std::pair<int32_t, int32_t> RenderFrameProxyHostID;
-typedef std::unordered_map<RenderFrameProxyHostID,
-                           RenderFrameProxyHost*,
-                           base::IntPairHash<RenderFrameProxyHostID>>
-    RoutingIDFrameProxyMap;
+using RoutingIDFrameProxyMap =
+    absl::flat_hash_map<RenderFrameProxyHostID, RenderFrameProxyHost*>;
 base::LazyInstance<RoutingIDFrameProxyMap>::DestructorAtExit
     g_routing_id_frame_proxy_map = LAZY_INSTANCE_INITIALIZER;
 
-using TokenFrameMap = std::unordered_map<blink::RemoteFrameToken,
-                                         RenderFrameProxyHost*,
-                                         blink::RemoteFrameToken::Hasher>;
-base::LazyInstance<TokenFrameMap>::Leaky g_token_frame_proxy_map =
-    LAZY_INSTANCE_INITIALIZER;
-
-// TODO(https://crbug.com/339512240): Remove this killswitch once the
-// optimization for postMessage proxy creation finishes rolling out.
-BASE_FEATURE(kSkipPostMessageProxyCreationWithinFrameTree,
-             "SkipPostMessageProxyCreationWithinFrameTree",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+using TokenFrameMap =
+    absl::flat_hash_map<blink::RemoteFrameToken, RenderFrameProxyHost*>;
+TokenFrameMap& GetTokenFrameProxyMap() {
+  static base::NoDestructor<TokenFrameMap> token_frame_proxy_map;
+  return *token_frame_proxy_map;
+}
 
 }  // namespace
 
@@ -104,7 +95,7 @@ RenderFrameProxyHost* RenderFrameProxyHost::FromFrameToken(
     int process_id,
     const blink::RemoteFrameToken& frame_token) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  TokenFrameMap* frames = g_token_frame_proxy_map.Pointer();
+  TokenFrameMap* frames = &GetTokenFrameProxyMap();
   auto it = frames->find(frame_token);
   // The check against |process_id| isn't strictly necessary, but represents
   // an extra level of protection against a renderer trying to force a frame
@@ -119,7 +110,7 @@ RenderFrameProxyHost* RenderFrameProxyHost::FromFrameToken(
 bool RenderFrameProxyHost::IsFrameTokenInUse(
     const blink::RemoteFrameToken& frame_token) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  TokenFrameMap* frames = g_token_frame_proxy_map.Pointer();
+  TokenFrameMap* frames = &GetTokenFrameProxyMap();
   return frames->find(frame_token) != frames->end();
 }
 
@@ -135,7 +126,7 @@ RenderFrameProxyHost::RenderFrameProxyHost(
       render_frame_proxy_created_(false),
       render_view_host_(std::move(render_view_host)),
       frame_token_(frame_token) {
-  TRACE_EVENT_BEGIN("navigation", "RenderFrameProxyHost",
+  TRACE_EVENT_BEGIN("navigation.debug", "RenderFrameProxyHost",
                     perfetto::Track::FromPointer(this),
                     "render_frame_proxy_host_when_created", *this);
   GetAgentSchedulingGroup().AddRoute(routing_id_, this);
@@ -145,7 +136,7 @@ RenderFrameProxyHost::RenderFrameProxyHost(
                                        routing_id_),
                 this))
             .second);
-  CHECK(g_token_frame_proxy_map.Get()
+  CHECK(GetTokenFrameProxyMap()
             .insert(std::make_pair(frame_token_, this))
             .second);
   CHECK(render_view_host_ ||
@@ -198,8 +189,8 @@ RenderFrameProxyHost::~RenderFrameProxyHost() {
   GetAgentSchedulingGroup().RemoveRoute(routing_id_);
   g_routing_id_frame_proxy_map.Get().erase(
       RenderFrameProxyHostID(GetProcess()->GetDeprecatedID(), routing_id_));
-  g_token_frame_proxy_map.Get().erase(frame_token_);
-  TRACE_EVENT_END("navigation", perfetto::Track::FromPointer(this));
+  GetTokenFrameProxyMap().erase(frame_token_);
+  TRACE_EVENT_END("navigation.debug", perfetto::Track::FromPointer(this));
 }
 
 void RenderFrameProxyHost::SetChildRWHView(RenderWidgetHostViewChildFrame* view,
@@ -214,19 +205,12 @@ RenderViewHostImpl* RenderFrameProxyHost::GetRenderViewHost() {
   return render_view_host_.get();
 }
 
-bool RenderFrameProxyHost::Send(IPC::Message* msg) {
-  return GetAgentSchedulingGroup().Send(msg);
-}
-
-bool RenderFrameProxyHost::OnMessageReceived(const IPC::Message& msg) {
-  return false;
-}
-
 std::string RenderFrameProxyHost::ToDebugString() {
   return "RFPH:" + frame_tree_node_->current_frame_host()->ToDebugString();
 }
 
 bool RenderFrameProxyHost::InitRenderFrameProxy(
+    const std::optional<base::UnguessableToken>& navigation_metrics_token,
     BatchedProxyIPCSender* batched_proxy_ipc_sender) {
   DCHECK(!render_frame_proxy_created_);
   // We shouldn't be creating proxies for subframes of frames in
@@ -310,6 +294,12 @@ bool RenderFrameProxyHost::InitRenderFrameProxy(
       // `BatchedProxyIPCSender::CreateAllProxies`, after all proxies
       // are created.
     } else {
+      // Note that `navigation_metrics_token` is intentionally *not* passed in
+      // this IPC. This is because in practice, this path is no longer used for
+      // creating proxies during a navigation; this is done via
+      // `batched_proxy_ipc_sender` above instead. This path is still used for
+      // non-navigation proxy creation, such as creating proxies for a newly
+      // created subframe.
       parent_proxy->GetAssociatedRemoteFrame()->CreateRemoteChild(
           frame_token_, opener_frame_token, frame_tree_node_->tree_scope_type(),
           frame_tree_node_->current_replication_state().Clone(),
@@ -323,7 +313,7 @@ bool RenderFrameProxyHost::InitRenderFrameProxy(
         frame_token_, opener_frame_token,
         frame_tree_node_->current_replication_state().Clone(),
         frame_tree_node_->IsLoading(), devtools_frame_token,
-        CreateAndBindRemoteFrameInterfaces(),
+        navigation_metrics_token, CreateAndBindRemoteFrameInterfaces(),
         CreateAndBindRemoteMainFrameInterfaces());
     SetRenderFrameProxyCreated(true);
   }
@@ -377,23 +367,12 @@ void RenderFrameProxyHost::VisibilityChanged(
 void RenderFrameProxyHost::UpdateOpener() {
   // Another frame in this proxy's SiteInstanceGroup may reach the new opener by
   // first reaching this proxy and then referencing its window.opener.  Ensure
-  // the new opener's proxy exists in this case. If this is already a proxy for
-  // a frame in another BrowsingInstance in the same CoopRelatedGroup, we should
-  // not add extra proxies, as these are not discoverable via window.opener
-  // because property access is restricted.
-  SiteInstanceGroup* current_group =
-      frame_tree_node_->current_frame_host()->GetSiteInstance()->group();
-  bool is_coop_rp_proxy =
-      current_group->IsCoopRelatedSiteInstanceGroup(site_instance_group()) &&
-      !current_group->IsRelatedSiteInstanceGroup(site_instance_group());
-  if (is_coop_rp_proxy) {
-    return;
-  }
-
+  // the new opener's proxy exists in this case.
   if (frame_tree_node_->opener()) {
     frame_tree_node_->opener()->render_manager()->CreateOpenerProxies(
         site_instance_group(), frame_tree_node_,
-        frame_tree_node_->current_frame_host()->browsing_context_state());
+        frame_tree_node_->current_frame_host()->browsing_context_state(),
+        /*navigation_metrics_token=*/std::nullopt);
   }
 
   if (!is_render_frame_proxy_live())
@@ -512,44 +491,11 @@ void RenderFrameProxyHost::SetIsInert(bool inert) {
   cross_process_frame_connector_->SetIsInert(inert);
 }
 
-std::u16string RenderFrameProxyHost::SerializePostMessageSourceOrigin(
-    const url::Origin& source_origin) {
-  std::u16string source_origin_string =
-      base::UTF8ToUTF16(source_origin.Serialize());
-
-  // TODO(crbug.com/40554285, crbug.com/40467682): This serialization used to
-  // happen in blink via blink::SecurityOrigin::ToString(), but is now happening
-  // here via url::Origin::Serialize(). The two are the same except for one
-  // unfortunate difference with file URLs. url::Origin always serializes them
-  // as "file://", while blink::SecurityOrigin serializes them to "null" or
-  // "file://" depending on the `allow_file_access_from_file_urls` flag in
-  // WebPreferences. For now, mimic Blink's file: URL serialization here to
-  // minimize compat risks. Eventually, this should be improved to (1) rely on
-  // url::Origin's version and fix url::Origin::Serialize() to honor
-  // `allow_file_access_from_file_urls` if that is important enough to support,
-  // (2) plumb `source_origin` further into blink in the receiving renderer, so
-  // that it can be serialized there (this requires refactoring the other uses
-  // of RenderFrameHostImpl::PostMessageEvent()), or (3) fix file: URLs to
-  // always correspond to opaque origins, so that their serializations are
-  // always "null" in both blink::SecurityOrigin and url::Origin.
-  if (source_origin.scheme() == url::kFileScheme) {
-    auto prefs = frame_tree_node()
-                     ->current_frame_host()
-                     ->delegate()
-                     ->GetOrCreateWebPreferences();
-    if (!prefs.allow_file_access_from_file_urls) {
-      source_origin_string = u"null";
-    }
-  }
-  return source_origin_string;
-}
-
 void RenderFrameProxyHost::RouteMessageEvent(
     const std::optional<blink::LocalFrameToken>& source_frame_token,
     const url::Origin& source_origin,
-    const std::u16string& target_origin,
+    const std::optional<url::Origin>& target_origin,
     blink::TransferableMessage message) {
-  base::ElapsedTimer timer;
   RenderFrameHostImpl* target_rfh = frame_tree_node()->current_frame_host();
   if (!target_rfh->IsRenderFrameLive()) {
     // Check if there is an inner delegate involved; if so target its main
@@ -563,49 +509,24 @@ void RenderFrameProxyHost::RouteMessageEvent(
       return;
   }
 
-  // |target_origin| argument of postMessage is already checked by
+  // |serialized_target_origin| argument of postMessage is already checked by
   // blink::LocalDOMWindow::DispatchMessageEventWithOriginCheck (needed for
   // messages sent within the same process - e.g. same-site, cross-origin),
   // but this check needs to be duplicated below in case the recipient renderer
   // process got compromised (i.e. in case the renderer-side check may be
-  // bypassed).
-  if (!target_origin.empty()) {
-    url::Origin target_url_origin =
-        url::Origin::Create(GURL(base::UTF16ToUTF8(target_origin)));
-
-    // Renderer should send either an empty string (this is how "*" is expressed
-    // in the IPC) or a valid, non-opaque origin.  OTOH, there are no security
-    // implications here - the message payload needs to be protected from an
-    // unintended recipient, not from the sender.
-    DCHECK(!target_url_origin.opaque());
-
-    // While the postMessage was in flight, the target might have navigated away
-    // to another origin.  In this case, the postMessage should be silently
-    // dropped.
-    if (target_url_origin != target_rfh->GetLastCommittedOrigin())
-      return;
+  // bypassed), or navigation has changed the origin of the target frame in the
+  // meantime. In either case, drop the message on the floor rather than
+  // delivering it.
+  if (target_origin &&
+      !target_origin->IsSameOriginWith(target_rfh->GetLastCommittedOrigin())) {
+    return;
   }
 
-  std::u16string source_origin_string =
-      SerializePostMessageSourceOrigin(source_origin);
-
-  // Verify the source origin. Note that this used to skip cases where the
-  // origin serialized to "null", but now that old behavior is behind a kill
-  // switch.
-  //
-  // TODO(crbug.com/40109437): Remove this fallback and always validate opaque
-  // origins once rollout is complete.
-  bool should_verify_source_origin =
-      base::FeatureList::IsEnabled(
-          features::kAdditionalOpaqueOriginEnforcements) ||
-      source_origin_string != u"null";
-  if (should_verify_source_origin) {
-    auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
-    if (!policy->HostsOrigin(GetProcess()->GetDeprecatedID(), source_origin)) {
-      bad_message::ReceivedBadMessage(
-          GetProcess(), bad_message::RFPH_POST_MESSAGE_INVALID_SOURCE_ORIGIN);
-      return;
-    }
+  auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
+  if (!policy->HostsOrigin(GetProcess()->GetDeprecatedID(), source_origin)) {
+    bad_message::ReceivedBadMessage(
+        GetProcess(), bad_message::RFPH_POST_MESSAGE_INVALID_SOURCE_ORIGIN);
+    return;
   }
 
   SiteInstanceGroup* target_group = target_rfh->GetSiteInstance()->group();
@@ -620,7 +541,7 @@ void RenderFrameProxyHost::RouteMessageEvent(
     // but that the source is related to the embedder, allowing frames related
     // to the embedder to also message the guest.
     if (target_embedder_rfh &&
-        site_instance_group()->IsCoopRelatedSiteInstanceGroup(
+        site_instance_group()->IsRelatedSiteInstanceGroup(
             target_embedder_rfh->GetSiteInstance()->group())) {
       is_embedder_to_guest_communication = true;
     }
@@ -638,7 +559,7 @@ void RenderFrameProxyHost::RouteMessageEvent(
       // Note that this is not checking that the source and target are related,
       // but that the target is related to the embedder.
       if (source_embedder_rfh &&
-          target_group->IsCoopRelatedSiteInstanceGroup(
+          target_group->IsRelatedSiteInstanceGroup(
               source_embedder_rfh->GetSiteInstance()->group())) {
         is_guest_to_embedder_communication = true;
       }
@@ -646,9 +567,9 @@ void RenderFrameProxyHost::RouteMessageEvent(
   }
 
   // Only deliver the message if the request came from a RenderFrameHost in the
-  // same CoopRelatedGroup or if this is a message between a guest and its
+  // same BrowsingInstance or if this is a message between a guest and its
   // embedder.
-  if (!target_group->IsCoopRelatedSiteInstanceGroup(site_instance_group()) &&
+  if (!target_group->IsRelatedSiteInstanceGroup(site_instance_group()) &&
       !is_embedder_to_guest_communication &&
       !is_guest_to_embedder_communication) {
     return;
@@ -660,8 +581,6 @@ void RenderFrameProxyHost::RouteMessageEvent(
         GetProcess(), bad_message::RFPH_POST_MESSAGE_PDF_CONTENT_FRAME);
     return;
   }
-
-  bool did_call_create_opener_proxies = false;
 
   // If there is a |source_frame_token|, translate it to the frame token of the
   // equivalent RenderFrameProxyHost in the target process.
@@ -686,16 +605,7 @@ void RenderFrameProxyHost::RouteMessageEvent(
             ->SynchronizeVisualPropertiesIgnoringPendingAck();
       }
 
-      if (!target_group->IsRelatedSiteInstanceGroup(site_instance_group()) &&
-          target_group->IsCoopRelatedSiteInstanceGroup(site_instance_group())) {
-        // If we're getting messaged by a frame in a different BrowsingInstance
-        // in the same CoopRelatedGroup, we should create only the proxies
-        // needed for event.source (and its ancestor chain).
-        source_rfh->frame_tree_node()
-            ->render_manager()
-            ->CreateRenderFrameProxyAndAncestorChainIfNeeded(
-                target_rfh->GetSiteInstance()->group());
-      } else if (is_embedder_to_guest_communication) {
+      if (is_embedder_to_guest_communication) {
         // We create a RenderFrameProxyHost for the embedder in the guest's
         // render process but we intentionally do not expose the embedder's
         // opener chain to it.
@@ -708,7 +618,8 @@ void RenderFrameProxyHost::RouteMessageEvent(
             ->render_manager()
             ->CreateRenderFrameProxy(
                 target_rfh->GetSiteInstance()->group(),
-                source_rfh->GetMainFrame()->browsing_context_state());
+                source_rfh->GetMainFrame()->browsing_context_state(),
+                /*navigation_metrics_token=*/std::nullopt);
       } else if (is_guest_to_embedder_communication) {
         // A RenderFrameProxyHost was already created when the guest was
         // attached.
@@ -730,9 +641,7 @@ void RenderFrameProxyHost::RouteMessageEvent(
         // frame trees, guests are already handled above, and fenced frames
         // disallow postMessage to/from their embedder.
         if (&source_rfh->frame_tree_node()->frame_tree() !=
-                &target_rfh->frame_tree_node()->frame_tree() ||
-            !base::FeatureList::IsEnabled(
-                kSkipPostMessageProxyCreationWithinFrameTree)) {
+            &target_rfh->frame_tree_node()->frame_tree()) {
           // Subtle: postMessages may be sent between frames after their page
           // has entered the back-forward cache (e.g., when dispatched from
           // pagehide events) - see
@@ -760,10 +669,10 @@ void RenderFrameProxyHost::RouteMessageEvent(
                      source_rfh->frame_tree_node()->current_frame_host());
             source_rfh->frame_tree_node()
                 ->render_manager()
-                ->CreateOpenerProxies(target_rfh->GetSiteInstance()->group(),
-                                      nullptr,
-                                      source_rfh->browsing_context_state());
-            did_call_create_opener_proxies = true;
+                ->CreateOpenerProxies(
+                    target_rfh->GetSiteInstance()->group(), nullptr,
+                    source_rfh->browsing_context_state(),
+                    /*navigation_metrics_token=*/std::nullopt);
           }
         }
       }
@@ -785,14 +694,10 @@ void RenderFrameProxyHost::RouteMessageEvent(
     }
   }
 
-  target_rfh->PostMessageEvent(translated_source_token, source_origin_string,
-                               target_origin, std::move(message));
-
-  base::UmaHistogramMicrosecondsTimes(
-      "SiteIsolation.CrossProcessPostMessageTime", timer.Elapsed());
-  base::UmaHistogramBoolean(
-      "SiteIsolation.CrossProcessPostMessage.CreateOpenerProxiesCalled",
-      did_call_create_opener_proxies);
+  target_rfh->PostMessageEvent(
+      translated_source_token, &source_origin,
+      target_origin.has_value() ? &(*target_origin) : nullptr,
+      std::move(message));
 }
 
 void RenderFrameProxyHost::PrintCrossProcessSubframe(const gfx::Rect& rect,
@@ -884,7 +789,7 @@ void RenderFrameProxyHost::OpenURL(blink::mojom::OpenURLParamsPtr params) {
         GetProcess()->GetDeprecatedID(), params->initiator_frame_token.value());
     if (current_rfh->IsOutermostMainFrame()) {
       MaybeRecordAdClickMainFrameNavigationMetrics(
-          initiator_frame, params->initiator_activation_and_ad_status);
+          initiator_frame, params->user_gesture, params->started_by_ad);
     }
   }
 
@@ -931,8 +836,8 @@ void RenderFrameProxyHost::OpenURL(blink::mojom::OpenURLParamsPtr params) {
       params->post_body ? "POST" : "GET", params->post_body,
       params->extra_headers, std::move(blob_url_loader_factory),
       std::move(params->source_location), params->user_gesture,
-      params->is_form_submission, params->impression,
-      params->initiator_activation_and_ad_status, navigation_start_time,
+      params->is_form_submission, params->impression, params->started_by_ad,
+      params->actual_navigation_start, navigation_start_time,
       /*is_embedder_initiated_fenced_frame_navigation=*/false,
       /*is_unfenced_top_navigation=*/false,
       /*force_new_browsing_instance=*/false, params->is_container_initiated,

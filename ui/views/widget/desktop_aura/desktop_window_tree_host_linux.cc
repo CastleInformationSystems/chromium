@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "base/notimplemented.h"
 #include "base/scoped_observation.h"
 #include "ui/aura/null_window_targeter.h"
 #include "ui/aura/scoped_window_targeter.h"
@@ -58,13 +59,13 @@ class SwapWithNewSizeObserverHelper : public ui::CompositorObserver {
 
  private:
   // ui::CompositorObserver:
-#if BUILDFLAG(IS_OZONE_X11)
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
   void OnCompositingCompleteSwapWithNewSize(ui::Compositor* compositor,
                                             const gfx::Size& size) override {
     DCHECK(compositor_observation_.IsObservingSource(compositor));
     callback_.Run(size);
   }
-#endif  // BUILDFLAG(IS_OZONE_X11)
+#endif  // BUILDFLAG(SUPPORTS_OZONE_X11)
 
   void OnCompositingShuttingDown(ui::Compositor* compositor) override {
     DCHECK(compositor_observation_.IsObservingSource(compositor));
@@ -295,7 +296,7 @@ bool DesktopWindowTreeHostLinux::IsOverrideRedirect(
 }
 
 gfx::Rect DesktopWindowTreeHostLinux::GetGuessedFullScreenSizeInPx() const {
-  display::Screen* screen = display::Screen::GetScreen();
+  display::Screen* screen = display::Screen::Get();
   const display::Display display =
       screen->GetDisplayMatching(GetWindowBoundsInScreen());
   return gfx::Rect(gfx::ScaleToFlooredPoint(display.bounds().origin(),
@@ -335,6 +336,8 @@ void DesktopWindowTreeHostLinux::AddAdditionalInitProperties(
 
   DCHECK(!properties->x11_extension_delegate);
   properties->x11_extension_delegate = this;
+
+  properties->prefer_dark_theme = ui::LinuxUiTheme::GetForProfile(nullptr);
 }
 
 base::flat_map<std::string, std::string>
@@ -345,10 +348,39 @@ DesktopWindowTreeHostLinux::GetKeyboardLayoutMap() {
   return WindowTreeHostPlatform::GetKeyboardLayoutMap();
 }
 
+bool DesktopWindowTreeHostLinux::SupportsMouseLock() {
+  auto* wayland_extension = ui::GetWaylandToplevelExtension(*platform_window());
+  if (!wayland_extension) {
+    return false;
+  }
+
+  return wayland_extension->SupportsPointerLock();
+}
+
+void DesktopWindowTreeHostLinux::LockMouse(aura::Window* window) {
+  DesktopWindowTreeHostPlatform::LockMouse(window);
+
+  if (SupportsMouseLock()) {
+    auto* wayland_extension =
+        ui::GetWaylandToplevelExtension(*platform_window());
+    wayland_extension->LockPointer(true /*enabled*/);
+  }
+}
+
+void DesktopWindowTreeHostLinux::UnlockMouse(aura::Window* window) {
+  DesktopWindowTreeHostPlatform::UnlockMouse(window);
+
+  if (SupportsMouseLock()) {
+    auto* wayland_extension =
+        ui::GetWaylandToplevelExtension(*platform_window());
+    wayland_extension->LockPointer(false /*enabled*/);
+  }
+}
+
 void DesktopWindowTreeHostLinux::OnCompleteSwapWithNewSize(
     const gfx::Size& size) {
   if (GetX11Extension()) {
-    GetX11Extension()->OnCompleteSwapAfterResize();
+    GetX11Extension()->OnCompleteSwapAfterResize(size);
   }
 }
 

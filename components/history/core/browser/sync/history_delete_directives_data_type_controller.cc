@@ -60,12 +60,13 @@ HistoryDeleteDirectivesDataTypeController::
     ~HistoryDeleteDirectivesDataTypeController() = default;
 
 syncer::DataTypeController::PreconditionState
-HistoryDeleteDirectivesDataTypeController::GetPreconditionState() const {
+HistoryDeleteDirectivesDataTypeController::GetPreconditionState(
+    const PreconditionContext& context) const {
   DCHECK(CalledOnValidThread());
   if (helper_.sync_service()->GetUserSettings()->IsEncryptEverythingEnabled()) {
     return PreconditionState::kMustStopAndClearData;
   }
-  return helper_.GetPreconditionState();
+  return helper_.GetPreconditionState(context);
 }
 
 void HistoryDeleteDirectivesDataTypeController::LoadModels(
@@ -76,7 +77,7 @@ void HistoryDeleteDirectivesDataTypeController::LoadModels(
 
   sync_service_observation_.Observe(helper_.sync_service());
   SyncableServiceBasedDataTypeController::LoadModels(configure_context,
-                                                      model_load_callback);
+                                                     model_load_callback);
 }
 
 void HistoryDeleteDirectivesDataTypeController::Stop(
@@ -94,6 +95,11 @@ void HistoryDeleteDirectivesDataTypeController::OnStateChanged(
   DCHECK(CalledOnValidThread());
   // Most of these calls will be no-ops but SyncService handles that just fine.
   helper_.sync_service()->DataTypePreconditionChanged(type());
+}
+
+void HistoryDeleteDirectivesDataTypeController::OnSyncShutdown(
+    syncer::SyncService* sync) {
+  // Nothing to be done, `this` will be destructed imminently.
 }
 
 }  // namespace history

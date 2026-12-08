@@ -30,28 +30,35 @@
 #include "third_party/blink/renderer/core/layout/fragmentation_utils.h"
 #include "third_party/blink/renderer/core/layout/geometry/logical_offset.h"
 #include "third_party/blink/renderer/core/layout/geometry/logical_size.h"
-#include "third_party/blink/renderer/core/layout/geometry/physical_offset.h"
 #include "third_party/blink/renderer/core/layout/geometry/physical_rect.h"
-#include "third_party/blink/renderer/core/layout/geometry/physical_size.h"
 #include "third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h"
+#include "third_party/blink/renderer/core/layout/hit_test_location.h"
+#include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
 #include "third_party/blink/renderer/core/layout/layout_block.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
 #include "third_party/blink/renderer/core/layout/layout_image.h"
 #include "third_party/blink/renderer/core/layout/layout_inline.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/layout/layout_video.h"
 #include "third_party/blink/renderer/core/layout/layout_view_transition_content.h"
 #include "third_party/blink/renderer/core/layout/length_utils.h"
 #include "third_party/blink/renderer/core/layout/natural_sizing_info.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
+#include "third_party/blink/renderer/core/paint/border_shape_painter.h"
+#include "third_party/blink/renderer/core/paint/border_shape_utils.h"
+#include "third_party/blink/renderer/core/paint/contoured_border_geometry.h"
 #include "third_party/blink/renderer/core/paint/paint_info.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 #include "third_party/blink/renderer/core/paint/replaced_painter.h"
 #include "third_party/blink/renderer/core/style/basic_shapes.h"
 #include "third_party/blink/renderer/core/style/computed_style_base_constants.h"
-#include "third_party/blink/renderer/platform/geometry/layout_point.h"
+#include "third_party/blink/renderer/platform/geometry/contoured_rect.h"
 #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
 #include "third_party/blink/renderer/platform/geometry/length_functions.h"
+#include "third_party/blink/renderer/platform/geometry/physical_offset.h"
+#include "third_party/blink/renderer/platform/geometry/physical_size.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size_f.h"
 
@@ -60,30 +67,20 @@ namespace blink {
 const int LayoutReplaced::kDefaultWidth = 300;
 const int LayoutReplaced::kDefaultHeight = 150;
 
-LayoutReplaced::LayoutReplaced(Element* element) : LayoutBox(element) {
-  // TODO(jchaffraix): We should not set this boolean for block-level
-  // replaced elements (crbug.com/567964).
-  SetIsAtomicInlineLevel(true);
-}
+LayoutReplaced::LayoutReplaced(Element* element) : LayoutBox(element) {}
 
 LayoutReplaced::~LayoutReplaced() = default;
 
-void LayoutReplaced::WillBeDestroyed() {
+void LayoutReplaced::StyleDidChange(
+    StyleDifference diff,
+    const ComputedStyle* old_style,
+    const StyleChangeContext& style_change_context) {
   NOT_DESTROYED();
-  if (!DocumentBeingDestroyed() && Parent())
-    Parent()->DirtyLinesFromChangedChild(this);
-
-  LayoutBox::WillBeDestroyed();
-}
-
-void LayoutReplaced::StyleDidChange(StyleDifference diff,
-                                    const ComputedStyle* old_style) {
-  NOT_DESTROYED();
-  LayoutBox::StyleDidChange(diff, old_style);
+  LayoutBox::StyleDidChange(diff, old_style, style_change_context);
 
   // Replaced elements can have border-radius clips without clipping overflow;
   // the overflow clipping case is already covered in LayoutBox::StyleDidChange
-  if (old_style && diff.BorderRadiusChanged()) {
+  if (old_style && diff.border_radius_changed) {
     SetNeedsPaintPropertyUpdate();
   }
 
@@ -113,6 +110,120 @@ void LayoutReplaced::NaturalSizeChanged() {
   NOT_DESTROYED();
   SetNeedsLayoutAndIntrinsicWidthsRecalcAndFullPaintInvalidation(
       layout_invalidation_reason::kSizeChanged);
+}
+
+namespace {
+
+bool HitTestClippedOutByBorderShape(const LayoutBox& box,
+                                    const HitTestLocation& hit_test_location,
+                                    const PhysicalOffset& border_box_location) {
+  PhysicalRect border_rect = box.PhysicalBorderBoxRect();
+  border_rect.Move(border_box_location);
+  if (box.ShouldApplyOverflowClipMargin()) {
+    border_rect.Expand(box.BorderOutsetsForClipping());
+  }
+  Path hit_shape =
+      ComputeBorderShapeOuterPath(box.StyleRef(), border_rect, &box);
+  return !hit_test_location.Intersects(hit_shape);
+}
+
+}  // namespace
+
+bool LayoutReplaced::NodeAtPoint(HitTestResult& result,
+                                 const HitTestLocation& hit_test_location,
+                                 const PhysicalOffset& accumulated_offset,
+                                 HitTestPhase phase) {
+  NOT_DESTROYED();
+  if (!MayIntersect(result, hit_test_location, accumulated_offset)) {
+    return false;
+  }
+
+  if (phase == HitTestPhase::kForeground && !HasSelfPaintingLayer() &&
+      HitTestOverflowControl(result, hit_test_location, accumulated_offset)) {
+    return true;
+  }
+
+  bool skip_children = (result.GetHitTestRequest().GetStopNode() == this) ||
+                       ChildPaintBlockedByDisplayLock();
+  if (!skip_children && ShouldClipOverflowAlongEitherAxis()) {
+    // PaintLayer::HitTestFragmentsWithPhase() checked the fragments'
+    // foreground rect for intersection if a layer is self painting,
+    // so only do the overflow clip check here for non-self-painting layers.
+    if (!HasSelfPaintingLayer() &&
+        !hit_test_location.Intersects(OverflowClipRect(
+            accumulated_offset, kExcludeOverlayScrollbarSizeForHitTesting))) {
+      skip_children = true;
+    }
+    if (!skip_children && StyleRef().HasBorderShape()) {
+      skip_children = HitTestClippedOutByBorderShape(*this, hit_test_location,
+                                                     accumulated_offset);
+    } else if (!skip_children && StyleRef().HasBorderRadius()) {
+      PhysicalRect bounds_rect(accumulated_offset, StitchedSize());
+      skip_children = !hit_test_location.Intersects(
+          ContouredBorderGeometry::PixelSnappedContouredInnerBorder(
+              StyleRef(), bounds_rect));
+    }
+  }
+
+  if (!skip_children &&
+      HitTestChildren(result, hit_test_location, accumulated_offset, phase)) {
+    return true;
+  }
+
+  if (StyleRef().HasBorderRadius() &&
+      HitTestClippedOutByBorder(hit_test_location, accumulated_offset)) {
+    return false;
+  }
+
+  // Now hit test ourselves.
+  if (IsInSelfHitTestingPhase(phase) &&
+      VisibleToHitTestRequest(result.GetHitTestRequest())) {
+    PhysicalRect bounds_rect;
+    if (result.GetHitTestRequest().IsHitTestVisualOverflow()) [[unlikely]] {
+      bounds_rect = VisualOverflowRectIncludingFilters();
+    } else {
+      bounds_rect = PhysicalBorderBoxRect();
+    }
+    bounds_rect.Move(accumulated_offset);
+    if (hit_test_location.Intersects(bounds_rect)) {
+      UpdateHitTestResult(result,
+                          hit_test_location.Point() - accumulated_offset);
+      if (result.AddNodeToListBasedTestResult(NodeForHitTest(),
+                                              hit_test_location,
+                                              bounds_rect) == kStopHitTesting) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+bool LayoutReplaced::HitTestChildren(HitTestResult& result,
+                                     const HitTestLocation& hit_test_location,
+                                     const PhysicalOffset& accumulated_offset,
+                                     HitTestPhase phase) const {
+  NOT_DESTROYED();
+
+  for (LayoutObject* child = SlowLastChild(); child;
+       child = child->PreviousSibling()) {
+    if (child->HasLayer() &&
+        To<LayoutBoxModelObject>(child)->Layer()->IsSelfPaintingLayer()) {
+      continue;
+    }
+
+    PhysicalOffset child_accumulated_offset = accumulated_offset;
+    if (auto* box = DynamicTo<LayoutBox>(child)) {
+      child_accumulated_offset += box->PhysicalLocation();
+    }
+
+    if (child->NodeAtPoint(result, hit_test_location, child_accumulated_offset,
+                           phase)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 void LayoutReplaced::Paint(const PaintInfo& paint_info) const {
@@ -156,6 +267,7 @@ void LayoutReplaced::RecalcVisualOverflow() {
 
 std::optional<PhysicalRect> LayoutReplaced::ComputeObjectViewBoxRect(
     const PhysicalNaturalSizingInfo& sizing_info) const {
+  NOT_DESTROYED();
   const BasicShape* object_view_box = StyleRef().ObjectViewBox();
   if (!object_view_box) [[likely]] {
     return std::nullopt;
@@ -175,9 +287,9 @@ std::optional<PhysicalRect> LayoutReplaced::ComputeObjectViewBoxRect(
 
   DCHECK_EQ(object_view_box->GetType(), BasicShape::kBasicShapeInsetType);
 
-  Path path;
   const gfx::RectF bounding_box{gfx::SizeF(sizing_info.size)};
-  object_view_box->GetPath(path, bounding_box, 1.f);
+  const Path path =
+      object_view_box->GetPath(bounding_box, /*zoom=*/1.f, /*path_scale=*/1.f);
 
   const PhysicalRect view_box_rect =
       PhysicalRect::EnclosingRect(path.BoundingRect());
@@ -195,6 +307,7 @@ std::optional<PhysicalRect> LayoutReplaced::ComputeObjectViewBoxRect(
 PhysicalRect LayoutReplaced::ComputeReplacedContentRect(
     const PhysicalRect& base_content_rect,
     const PhysicalNaturalSizingInfo& sizing_info) const {
+  NOT_DESTROYED();
   // |intrinsic_size| provides the size of the embedded content rendered in the
   // replaced element. This is the reference size that object-view-box applies
   // to.
@@ -356,14 +469,15 @@ PhysicalNaturalSizingInfo LayoutReplaced::ComputeNaturalSizingInfo() const {
 }
 
 static std::pair<LayoutUnit, LayoutUnit> SelectionTopAndBottom(
-    const LayoutReplaced& layout_replaced) {
+    const LayoutReplaced& layout_replaced,
+    const LogicalRect& rect) {
   // TODO(layout-dev): This code is buggy if the replaced element is relative
   // positioned.
 
   // The fallback answer when we can't find the containing line box of
   // |layout_replaced|.
-  const std::pair<LayoutUnit, LayoutUnit> fallback(
-      layout_replaced.LogicalTop(), layout_replaced.LogicalBottom());
+  const std::pair<LayoutUnit, LayoutUnit> fallback(rect.BlockStartOffset(),
+                                                   rect.BlockEndOffset());
 
   if (layout_replaced.IsInline() &&
       layout_replaced.IsInLayoutNGInlineFormattingContext()) {
@@ -383,10 +497,7 @@ static std::pair<LayoutUnit, LayoutUnit> SelectionTopAndBottom(
     const auto writing_direction = line_style.GetWritingDirection();
     const WritingModeConverter converter(writing_direction,
                                          line_box.ContainerFragment().Size());
-    PhysicalRect physical_rect = line_box.Current().RectInContainerFragment();
-    // The caller expects it to be in the "stitched" coordinate space.
-    physical_rect.offset +=
-        OffsetInStitchedFragments(line_box.ContainerFragment());
+    PhysicalRect physical_rect = line_box.CurrentRectInFirstContainerFragment();
     const LogicalRect logical_rect = converter.ToLogical(physical_rect);
     return {logical_rect.offset.block_offset, logical_rect.BlockEndOffset()};
   }
@@ -398,7 +509,8 @@ PositionWithAffinity LayoutReplaced::PositionForPoint(
     const PhysicalOffset& point) const {
   NOT_DESTROYED();
 
-  auto [top, bottom] = SelectionTopAndBottom(*this);
+  LogicalRect logical_rect = LogicalRectInContainer();
+  auto [top, bottom] = SelectionTopAndBottom(*this, logical_rect);
 
   LogicalOffset logical_point =
       LocationContainer()->CreateWritingModeConverter().ToLogical(
@@ -409,12 +521,14 @@ PositionWithAffinity LayoutReplaced::PositionForPoint(
   if (block_direction_position < top)
     return PositionBeforeThis();  // coordinates are above
 
-  if (block_direction_position >= bottom)
-    return PositionBeforeThis();  // coordinates are below
+  if (block_direction_position >= bottom) {
+    return PositionAfterThis();  // coordinates are below
+  }
 
   if (GetNode()) {
     const bool is_at_left_side =
-        line_direction_position <= LogicalLeft() + (LogicalWidth() / 2);
+        line_direction_position <=
+        logical_rect.offset.inline_offset + logical_rect.InlineSize() / 2;
     const bool is_at_start = is_at_left_side == IsLtr(ResolvedDirection());
     if (is_at_start)
       return PositionBeforeThis();
@@ -424,7 +538,7 @@ PositionWithAffinity LayoutReplaced::PositionForPoint(
   return LayoutBox::PositionForPoint(point);
 }
 
-gfx::Size LayoutReplaced::GetSpeculativeDecodeSize() const {
+gfx::Size LayoutReplaced::ComputeSpeculativeDecodeSize() const {
   NOT_DESTROYED();
   return ReplacedContentRect().PixelSnappedSize();
 }
@@ -446,15 +560,17 @@ PhysicalRect LayoutReplaced::LocalSelectionVisualRect() const {
   }
 
   // We're a block-level replaced element.  Just return our own dimensions.
-  return PhysicalRect(PhysicalOffset(), Size());
+  return PhysicalRect(PhysicalOffset(), StitchedSize());
 }
 
 bool LayoutReplaced::RespectsCSSOverflow() const {
+  NOT_DESTROYED();
   const Element* element = DynamicTo<Element>(GetNode());
   return element && element->IsReplacedElementRespectingCSSOverflow();
 }
 
 bool LayoutReplaced::ClipsToContentBox() const {
+  NOT_DESTROYED();
   if (!RespectsCSSOverflow()) {
     // If an svg is clipped, it is guaranteed to be clipped to the element's
     // content box.

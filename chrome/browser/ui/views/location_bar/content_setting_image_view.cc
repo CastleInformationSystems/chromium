@@ -48,6 +48,7 @@
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/interaction/element_tracker_views.h"
+#include "ui/views/property_effects.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 
@@ -78,6 +79,12 @@ std::optional<ViewID> GetViewID(
     case ImageType::SENSORS:
     case ImageType::NOTIFICATIONS:
     case ImageType::STORAGE_ACCESS:
+#if BUILDFLAG(IS_CHROMEOS)
+    case ImageType::SMART_CARD:
+#endif
+#if BUILDFLAG(IS_WIN)
+    case ImageType::PROTECTED_MEDIA_IDENTIFIER:
+#endif
       return std::nullopt;
 
     case ImageType::NUM_IMAGE_TYPES:
@@ -96,7 +103,7 @@ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(ContentSettingImageView,
 ContentSettingImageView::ContentSettingImageView(
     std::unique_ptr<ContentSettingImageModel> image_model,
     IconLabelBubbleView::Delegate* parent_delegate,
-    Delegate* delegate,
+    ContentSettingImageViewDelegate* delegate,
     Browser* browser,
     const gfx::FontList& font_list)
     : IconLabelBubbleView(font_list, parent_delegate),
@@ -232,7 +239,7 @@ void ContentSettingImageView::SetIconColor(std::optional<SkColor> color) {
   if (content_setting_image_model_->is_visible()) {
     UpdateImage();
   }
-  OnPropertyChanged(&icon_color_, views::kPropertyEffectsNone);
+  OnPropertyChanged(&icon_color_, views::PropertyEffects::kNone);
 }
 
 std::optional<SkColor> ContentSettingImageView::GetIconColor() const {
@@ -359,7 +366,8 @@ void ContentSettingImageView::AnimationEnded(const gfx::Animation* animation) {
     if (app_id) {
       user_education::FeaturePromoParams params(
           feature_engagement::kIPHPwaQuietNotificationFeature, *app_id);
-      browser_->window()->MaybeShowFeaturePromo(std::move(params));
+      BrowserUserEducationInterface::From(browser_)->MaybeShowFeaturePromo(
+          std::move(params));
     }
   }
 }

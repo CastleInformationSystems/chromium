@@ -4,11 +4,11 @@
 
 package org.chromium.chrome.browser.toolbar.bottom;
 
-import androidx.annotation.Nullable;
-
 import org.chromium.base.CallbackController;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BottomControlsLayer;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker.LayerScrollBehavior;
@@ -17,24 +17,25 @@ import org.chromium.chrome.browser.browser_controls.BottomControlsStacker.LayerV
 import org.chromium.chrome.browser.browser_controls.BrowserControlsOffsetTagsInfo;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browser_controls.BrowserStateBrowserControlsVisibilityDelegate;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider.LayoutStateObserver;
 import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
-import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
-import org.chromium.components.browser_ui.edge_to_edge.EdgeToEdgeSupplier.ChangeObserver;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.edge_to_edge.EdgeToEdgeSupplier.ChangeObserver;
 import org.chromium.ui.modelutil.PropertyModel;
+
+import java.util.function.Supplier;
 
 /**
  * This class is responsible for reacting to events from the outside world, interacting with other
  * coordinators, running most of the business logic associated with the bottom controls component,
  * and updating the model accordingly.
  */
+@NullMarked
 class BottomControlsMediator
         implements BrowserControlsStateProvider.Observer,
                 KeyboardVisibilityDelegate.KeyboardVisibilityListener,
@@ -57,15 +58,15 @@ class BottomControlsMediator
 
     private final CallbackController mCallbackController;
 
-    private final ObservableSupplier<EdgeToEdgeController> mEdgeToEdgeControllerSupplier;
+    private final MonotonicObservableSupplier<EdgeToEdgeController> mEdgeToEdgeControllerSupplier;
 
     private final Supplier<Boolean> mReadAloudRestoringSupplier;
 
     /** The height of the bottom bar in pixels, not including the top shadow. */
-    private int mBottomControlsHeight;
+    private final int mBottomControlsHeight;
 
     /** The height of the top shadow. */
-    private int mBottomControlsShadowHeight;
+    private final int mBottomControlsShadowHeight;
 
     /** A {@link WindowAndroid} for watching keyboard visibility events. */
     private final WindowAndroid mWindowAndroid;
@@ -82,10 +83,9 @@ class BottomControlsMediator
     /** Whether the soft keyboard is visible. */
     private boolean mIsKeyboardVisible;
 
-    private LayoutStateProvider mLayoutStateProvider;
+    private @Nullable LayoutStateProvider mLayoutStateProvider;
 
-    @Nullable private ChangeObserver mEdgeToEdgeChangeObserver;
-    private int mEdgeToEdgePaddingPx;
+    private @Nullable ChangeObserver mEdgeToEdgeChangeObserver;
 
     /**
      * Build a new mediator that handles events from outside the bottom controls component.
@@ -113,8 +113,8 @@ class BottomControlsMediator
             TabObscuringHandler tabObscuringHandler,
             int bottomControlsHeight,
             int bottomControlsShadowHeight,
-            ObservableSupplier<Boolean> overlayPanelVisibilitySupplier,
-            ObservableSupplier<EdgeToEdgeController> edgeToEdgeControllerSupplier,
+            NonNullObservableSupplier<Boolean> overlayPanelVisibilitySupplier,
+            MonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeControllerSupplier,
             Supplier<Boolean> readAloudRestoringSupplier) {
         mModel = model;
 
@@ -128,12 +128,6 @@ class BottomControlsMediator
         mBottomControlsHeight = bottomControlsHeight;
         mBottomControlsShadowHeight = bottomControlsShadowHeight;
         mCallbackController = new CallbackController();
-        overlayPanelVisibilitySupplier.addObserver(
-                mCallbackController.makeCancelable(
-                        (showing) -> {
-                            mIsOverlayPanelShowing = showing;
-                            updateAndroidViewVisibility();
-                        }));
 
         // Watch for keyboard events so we can hide the bottom toolbar when the keyboard is showing.
         mWindowAndroid = windowAndroid;
@@ -146,6 +140,13 @@ class BottomControlsMediator
         }
         mReadAloudRestoringSupplier = readAloudRestoringSupplier;
         mBottomControlsStacker.addLayer(this);
+
+        overlayPanelVisibilitySupplier.addSyncObserverAndCallIfNonNull(
+                mCallbackController.makeCancelable(
+                        (showing) -> {
+                            mIsOverlayPanelShowing = showing;
+                            updateAndroidViewVisibility();
+                        }));
     }
 
     void setLayoutStateProvider(LayoutStateProvider layoutStateProvider) {
@@ -185,22 +186,6 @@ class BottomControlsMediator
     }
 
     @Override
-    public void onControlsOffsetChanged(
-            int topOffset,
-            int topControlsMinHeightOffset,
-            boolean topControlsMinHeightChanged,
-            int bottomOffset,
-            int bottomControlsMinHeightOffset,
-            boolean bottomControlsMinHeightChanged,
-            boolean requestNewFrame,
-            boolean isVisibilityForced) {
-        // Method call routed to onBrowserControlsOffsetUpdate.
-        if (BottomControlsStacker.isDispatchingYOffset()) return;
-
-        setYOffset(bottomOffset - getBrowserControls().getBottomControlsMinHeight());
-    }
-
-    @Override
     public void onBottomControlsHeightChanged(
             int bottomControlsHeight, int bottomControlsMinHeight) {
         // TODO(331829509): Set position in a way that doesn't rely on browser controls size system.
@@ -233,9 +218,7 @@ class BottomControlsMediator
 
     private void onEdgeToEdgeChanged(
             int bottomInset, boolean isDrawingToEdge, boolean isPageOptInToEdge) {
-        mEdgeToEdgePaddingPx = isDrawingToEdge ? bottomInset : 0;
-
-        updateBrowserControlsHeight();
+        mBottomControlsStacker.requestLayerUpdate(false);
 
         int androidViewHeight = getAndroidViewHeight();
         if (androidViewHeight != mModel.get(BottomControlsProperties.ANDROID_VIEW_HEIGHT)) {
@@ -261,40 +244,17 @@ class BottomControlsMediator
      * The composited view is the composited version of the Android View. It is used to be able to
      * scroll the bottom controls off-screen synchronously. Since the bottom controls live below the
      * webcontents we re-size the webcontents through {@link
-     * BottomControlsStacker#setBottomControlsHeight(int, int, boolean)} whenever the composited
-     * view visibility changes.
+     * BottomControlsStacker#requestLayerUpdate(boolean)} whenever the composited view visibility
+     * changes.
      */
     private void updateCompositedViewVisibility() {
         final boolean isCompositedViewVisible = isCompositedViewVisible();
         mModel.set(BottomControlsProperties.COMPOSITED_VIEW_VISIBLE, isCompositedViewVisible);
-        updateBrowserControlsHeight();
-    }
-
-    private int getBrowserControlsHeight() {
-        int minHeight = getBrowserControls().getBottomControlsMinHeight();
-        int androidViewHeight = getAndroidViewHeight();
-
-        return isCompositedViewVisible() ? androidViewHeight + minHeight : minHeight;
+        mBottomControlsStacker.requestLayerUpdate(false);
     }
 
     private int getAndroidViewHeight() {
-        int edgeToEdgePadding = 0;
-
-        if (mEdgeToEdgeControllerSupplier.get() != null
-                && !EdgeToEdgeUtils.isEdgeToEdgeBottomChinEnabled()) {
-            // TODO(https://crbug.com/327274751): Account for presence of Read Aloud when
-            // determining bottom controls height.
-            edgeToEdgePadding = mEdgeToEdgePaddingPx;
-        }
-
-        return mBottomControlsHeight + edgeToEdgePadding;
-    }
-
-    private void updateBrowserControlsHeight() {
-        mBottomControlsStacker.setBottomControlsHeight(
-                getBrowserControlsHeight(),
-                getBrowserControls().getBottomControlsMinHeight(),
-                false);
+        return mBottomControlsHeight;
     }
 
     boolean isCompositedViewVisible() {
@@ -336,9 +296,7 @@ class BottomControlsMediator
 
     @Override
     public int getType() {
-        return ChromeFeatureList.sAndroidBottomToolbar.isEnabled()
-                ? LayerType.TABSTRIP_TOOLBAR_BELOW_READALOUD
-                : LayerType.TABSTRIP_TOOLBAR;
+        return LayerType.TABSTRIP_TOOLBAR;
     }
 
     @Override
@@ -348,9 +306,7 @@ class BottomControlsMediator
 
     @Override
     public @LayerScrollBehavior int getScrollBehavior() {
-        return ChromeFeatureList.sAndroidBottomToolbar.isEnabled()
-                ? LayerScrollBehavior.DEFAULT_SCROLL_OFF
-                : LayerScrollBehavior.ALWAYS_SCROLL_OFF;
+        return LayerScrollBehavior.DEFAULT_SCROLL_OFF;
     }
 
     @Override
@@ -360,7 +316,6 @@ class BottomControlsMediator
 
     @Override
     public void onBrowserControlsOffsetUpdate(int layerYOffset) {
-        assert BottomControlsStacker.isDispatchingYOffset();
         setYOffset(layerYOffset);
     }
 
@@ -371,12 +326,13 @@ class BottomControlsMediator
         return mBottomControlsShadowHeight;
     }
 
-    ChangeObserver getEdgeToEdgeChangeObserverForTesting() {
+    @Nullable ChangeObserver getEdgeToEdgeChangeObserverForTesting() {
         return mEdgeToEdgeChangeObserver;
     }
 
     void simulateEdgeToEdgeChangeForTesting(
             int bottomInset, boolean isDrawingToEdge, boolean isPageOptedIntoEdgeToEdge) {
+        mModel.set(BottomControlsProperties.ANDROID_VIEW_HEIGHT, bottomInset);
         onEdgeToEdgeChanged(bottomInset, isDrawingToEdge, isPageOptedIntoEdgeToEdge);
     }
 }

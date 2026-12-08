@@ -26,6 +26,7 @@
 
 #include "third_party/blink/renderer/core/execution_context/security_context.h"
 
+#include "base/check_deref.h"
 #include "base/metrics/histogram_macros.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy.h"
 #include "services/network/public/cpp/web_sandbox_flags.h"
@@ -36,9 +37,12 @@
 #include "third_party/blink/public/mojom/security_context/insecure_request_policy.mojom-blink.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
 #include "third_party/blink/public/platform/platform.h"
+#include "third_party/blink/renderer/bindings/core/v8/capture_source_location.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/ad_tracker.h"
+#include "third_party/blink/renderer/core/frame/intervention.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/inspector/inspector_audits_issue.h"
 #include "third_party/blink/renderer/core/permissions_policy/policy_helper.h"
 #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
@@ -46,12 +50,26 @@
 
 namespace blink {
 
+namespace {
+
+String GetFeatureName(network::mojom::PermissionsPolicyFeature feature) {
+  for (const auto& entry :
+       GetDefaultFeatureNameMap(/*is_isolated_context=*/false)) {
+    if (entry.value == feature) {
+      return entry.key;
+    }
+  }
+  NOTREACHED();
+}
+
+}  // namespace
+
 // static
-WTF::Vector<unsigned> SecurityContext::SerializeInsecureNavigationSet(
+Vector<unsigned> SecurityContext::SerializeInsecureNavigationSet(
     const InsecureNavigationsSet& set) {
   // The set is serialized as a sorted array. Sorting it makes it easy to know
   // if two serialized sets are equal.
-  WTF::Vector<unsigned> serialized;
+  Vector<unsigned> serialized;
   serialized.reserve(set.size());
   for (unsigned host : set)
     serialized.emplace_back(host);
@@ -179,16 +197,41 @@ SecurityContext::FeatureStatus SecurityContext::IsFeatureEnabled(
       !report_only_permissions_policy_ ||
       report_only_permissions_policy_->IsFeatureEnabled(feature);
 
+  // Selective Permissions Intervention.
+  // https://chromestatus.com/feature/4811835974615040
   if (permissions_policy_result && IsPrivacySensitiveFeature(feature)) {
     if (LocalDOMWindow* window =
             DynamicTo<LocalDOMWindow>(execution_context_.Get())) {
       if (LocalFrame* frame = window->GetFrame()) {
+        AdTracker::AdScriptAncestry ad_ancestry;
         AdTracker* ad_tracker = frame->GetAdTracker();
-        if (ad_tracker && ad_tracker->IsAdScriptInStack(
-                              AdTracker::StackType::kBottomAndTop)) {
+
+        if (ad_tracker &&
+            ad_tracker->IsAdScriptInStack(
+                AdTracker::StackType::kTopOnly,
+                /*ignore_monkey_patch=*/AdTracker::MonkeyPatchableApi::kNone,
+                &ad_ancestry)) {
           window->CountPermissionsPolicyUsage(
               feature, UseCounterImpl::PermissionsPolicyUsageType::
                            kEnabledPrivacySensitive);
+          if (RuntimeEnabledFeatures::
+                  SelectivePermissionsInterventionEnabled()) {
+            permissions_policy_result = false;
+
+            String feature_name = GetFeatureName(feature);
+            String intervention_message = StrCat(
+                {"Blocked call to ", feature_name,
+                 " because ad-script was in the JavaScript stack at the time "
+                 "of the call. See http://crbug.com/435223477 for more "
+                 "information about this intervention."});
+
+            Intervention::GenerateReportWithoutAdditionalConsoleWarning(
+                frame, "SelectivePermissions", intervention_message);
+
+            AuditsIssue::ReportSelectivePermissionsInterventionIssue(
+                execution_context_.Get(), feature_name, ad_ancestry,
+                CHECK_DEREF(SourceLocation::CaptureWithFullStackTrace()));
+          }
         }
       }
     }
@@ -197,15 +240,13 @@ SecurityContext::FeatureStatus SecurityContext::IsFeatureEnabled(
   bool should_report =
       !permissions_policy_result || !report_only_permissions_policy_result;
 
-  std::optional<String> reporting_endpoint;
+  String reporting_endpoint;
   if (!permissions_policy_result) {
-    reporting_endpoint = std::optional<String>(
-        permissions_policy_->GetEndpointForFeature(feature));
+    reporting_endpoint =
+        String::FromUTF8(permissions_policy_->GetEndpointForFeature(feature));
   } else if (!report_only_permissions_policy_result) {
-    reporting_endpoint = std::optional<String>(
+    reporting_endpoint = String::FromUTF8(
         report_only_permissions_policy_->GetEndpointForFeature(feature));
-  } else {
-    reporting_endpoint = std::nullopt;
   }
 
   return {permissions_policy_result, should_report, reporting_endpoint};
@@ -228,7 +269,7 @@ SecurityContext::FeatureStatus SecurityContext::IsFeatureEnabled(
       !report_only_document_policy_ ||
       report_only_document_policy_->IsFeatureEnabled(feature, threshold_value);
   return {policy_result, !policy_result || !report_only_policy_result,
-          std::nullopt};
+          String()};
 }
 
 }  // namespace blink

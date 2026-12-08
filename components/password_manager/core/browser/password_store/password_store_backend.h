@@ -11,6 +11,7 @@
 #include "base/functional/callback_forward.h"
 #include "base/memory/weak_ptr.h"
 #include "components/password_manager/core/browser/password_form_digest.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_change.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
 
@@ -43,7 +44,7 @@ using LoginsOrErrorReply = base::OnceCallback<void(LoginsResultOrError)>;
 class PasswordStoreBackend {
  public:
   using RemoteChangesReceived =
-      base::RepeatingCallback<void(std::optional<PasswordStoreChangeList>)>;
+      base::RepeatingCallback<void(PasswordChangesOrError)>;
 
   PasswordStoreBackend() = default;
   PasswordStoreBackend(const PasswordStoreBackend&) = delete;
@@ -66,8 +67,8 @@ class PasswordStoreBackend {
   // to a crash.
   virtual void Shutdown(base::OnceClosure shutdown_completed) = 0;
 
-  // Necessary condition to offer saving passwords.
-  virtual bool IsAbleToSavePasswords() = 0;
+  // Returns the last known error state.
+  virtual ActionableError GetError() = 0;
 
   // Returns the complete list of PasswordForms (regardless of their blocklist
   // status). Callback is called on the main sequence.
@@ -148,14 +149,6 @@ class PasswordStoreBackend {
 
   // Propagates sync initialization event.
   virtual void OnSyncServiceInitialized(syncer::SyncService* sync_service) = 0;
-
-  // Records calls to the `AddLoginAsync()` from the password store.
-  // TODO: crbug.com/327126704 - Remove this method after UPM is launched.
-  virtual void RecordAddLoginAsyncCalledFromTheStore() = 0;
-
-  // Records calls to the `UpdateLoginAsync()` from the password store.
-  // TODO: crbug.com/327126704 - Remove this method after UPM is launched.
-  virtual void RecordUpdateLoginAsyncCalledFromTheStore() = 0;
 
   // Get a WeakPtr to the instance.
   virtual base::WeakPtr<PasswordStoreBackend> AsWeakPtr() = 0;

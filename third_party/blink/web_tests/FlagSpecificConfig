@@ -17,16 +17,16 @@
     ]
   },
   {
+    "name": "content-extraction",
+    "args": ["--enable-blink-features=AIPageContentBuildOnLoadForTesting"]
+  },
+  {
     "name": "devtools-tab-target",
     "args": ["--content-shell-devtools-tab-target"]
   },
   {
     "name": "disable-site-isolation-trials",
     "args": ["--disable-site-isolation-trials"]
-  },
-  {
-    "name": "disable-third-party-cookie",
-    "args": ["--test-third-party-cookie-phaseout"]
   },
   {
     "name": "enable-blink-heap-concurrent-marking",
@@ -58,6 +58,13 @@
           "--disable-vulkan-fallback-to-gl-for-testing"
     ],
     "smoke_file": "TestLists/skia-vulkan-swiftshader"
+  },
+  {
+    "name": "trees-in-viz",
+    "args": [
+          "--enable-features=TreesInViz"
+    ],
+    "smoke_file": "TestLists/trees-in-viz"
   },
   {
     "name": "webgpu",
@@ -211,6 +218,15 @@
     ],
     "comments": [
       "Used to test Chrome with Skia Ganesh."
+    ]
+  },
+  {
+    "name": "ComputePressureOwnContributionEstimate",
+    "args": [
+      "--enable-features=ComputePressureOwnContributionEstimate"
+    ],
+    "comments": [
+      "Enable experimental attribute onwContributionEstimate."
     ]
   }
 ]

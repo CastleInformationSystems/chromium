@@ -7,6 +7,7 @@
 #include "base/containers/adapters.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/devtools/devtools_window.h"
@@ -28,6 +29,8 @@
 #include "net/dns/mock_host_resolver.h"
 #include "net/http/http_status_code.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/navigation/preloading_headers.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -280,10 +283,10 @@ SearchPrefetchBaseBrowserTest::HandleSearchRequest(
     return nullptr;
 
   bool is_prefetch =
-      request.headers.find("Purpose") != request.headers.end() &&
-      request.headers.find("Purpose")->second == "prefetch" &&
-      request.headers.find("Sec-Purpose") != request.headers.end() &&
-      request.headers.find("Sec-Purpose")->second == "prefetch";
+      request.headers.find(blink::kSecPurposeHeaderName) !=
+          request.headers.end() &&
+      request.headers.find(blink::kSecPurposeHeaderName)->second ==
+          blink::kSecPurposePrefetchHeaderValue;
   base::StringPairs response_headers{{"cache-control", "private, max-age=0"}};
   if (is_prefetch) {
     response_headers.emplace_back("No-Vary-Search",
@@ -295,7 +298,7 @@ SearchPrefetchBaseBrowserTest::HandleSearchRequest(
                                     MonitorSearchResourceRequestOnUIThread,
                                 base::Unretained(this), request, is_prefetch));
 
-  if (base::Contains(static_files_, request.relative_url)) {
+  if (static_files_.contains(request.relative_url)) {
     response_headers.emplace_back("content-type",
                                   static_files_[request.relative_url].second);
     return CreateDeferrableResponse(net::HTTP_OK, response_headers,

@@ -46,7 +46,6 @@ void CheckDrawLayer(HeadsUpDisplayLayerImpl* layer,
   size_t expected_quad_list_size = will_draw ? 1 : 0;
   EXPECT_EQ(expected_quad_list_size, pass_list.back()->quad_list.size());
   EXPECT_EQ(0, data.num_missing_tiles);
-  EXPECT_FALSE(data.checkerboarded_needs_raster);
   EXPECT_FALSE(data.checkerboarded_needs_record);
 }
 
@@ -63,7 +62,7 @@ TEST_F(HeadsUpDisplayLayerImplTest, ResourcelessSoftwareDrawAfterResourceLoss) {
   auto* root = EnsureRootLayerInPendingTree();
   auto* layer = AddLayerInPendingTree<HeadsUpDisplayLayerImpl>(std::string());
   layer->SetBounds(gfx::Size(100, 100));
-  layer->set_visible_layer_rect(gfx::Rect(100, 100));
+  layer->SetVisibleLayerRectForTesting(gfx::Rect(100, 100));
   CopyProperties(root, layer);
 
   UpdatePendingTreeDrawProperties();

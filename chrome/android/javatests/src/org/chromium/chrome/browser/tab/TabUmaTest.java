@@ -8,7 +8,6 @@ import androidx.test.filters.MediumTest;
 
 import org.junit.Assert;
 import org.junit.Before;
-import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -16,28 +15,26 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.CallbackUtils;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.jank_tracker.PlaceholderJankTracker;
 import org.chromium.base.metrics.RecordHistogram;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
+import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.HistogramWatcher;
-import org.chromium.cc.input.BrowserControlsState;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.TabbedModeTabDelegateFactory;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
-import org.chromium.chrome.browser.magic_stack.ModuleRegistry;
-import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.ui.RootUiCoordinator;
+import org.chromium.chrome.browser.ui.edge_to_edge.NoOpTopInsetProvider;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
-import org.chromium.chrome.test.batch.BlankCTATabInitialStateRule;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.components.browser_ui.util.BrowserControlsVisibilityDelegate;
 import org.chromium.content_public.browser.LoadUrlParams;
-import org.chromium.net.test.EmbeddedTestServer;
 
 import java.io.DataOutputStream;
 import java.io.File;
@@ -51,37 +48,33 @@ import java.util.concurrent.ExecutionException;
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(Batch.PER_CLASS)
 public class TabUmaTest {
-    @ClassRule
-    public static ChromeTabbedActivityTestRule sActivityTestRule =
-            new ChromeTabbedActivityTestRule();
-
     @Rule
-    public BlankCTATabInitialStateRule mInitialStateRule =
-            new BlankCTATabInitialStateRule(sActivityTestRule, false);
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.fastAutoResetCtaActivityRule();
 
     @Rule public TemporaryFolder mTemporaryFolder = new TemporaryFolder();
 
     private static final String TEST_PATH = "/chrome/test/data/android/about.html";
 
-    private EmbeddedTestServer mTestServer;
+    private WebPageStation mInitialPage;
     private String mTestUrl;
 
     @Before
     public void setUp() throws Exception {
-        mTestServer = sActivityTestRule.getTestServer();
-        mTestUrl = mTestServer.getURL(TEST_PATH);
+        mInitialPage = mActivityTestRule.startOnBlankPage();
+        mTestUrl = mActivityTestRule.getTestServer().getURL(TEST_PATH);
     }
 
     private TabbedModeTabDelegateFactory createTabDelegateFactory() {
         BrowserControlsVisibilityDelegate visibilityDelegate =
-                new BrowserControlsVisibilityDelegate(BrowserControlsState.BOTH) {};
-        ChromeTabbedActivity cta = sActivityTestRule.getActivity();
+                new BrowserControlsVisibilityDelegate();
+        ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         RootUiCoordinator rootUiCoordinator = cta.getRootUiCoordinatorForTesting();
         return new TabbedModeTabDelegateFactory(
-                sActivityTestRule.getActivity(),
+                mActivityTestRule.getActivity(),
                 visibilityDelegate,
-                new ObservableSupplierImpl<ShareDelegate>(),
-                null,
+                ObservableSuppliers.alwaysNull(),
+                /* ephemeralTabCoordinatorSupplier= */ SupplierUtils.ofNull(),
                 CallbackUtils.emptyRunnable(),
                 rootUiCoordinator.getBottomSheetController(),
                 /* chromeActivityNativeDelegate= */ cta,
@@ -92,18 +85,23 @@ public class TabUmaTest {
                 cta.getCompositorViewHolderSupplier(),
                 cta.getModalDialogManagerSupplier(),
                 cta::getSnackbarManager,
+                cta.getActivityResultTracker(),
                 cta.getBrowserControlsManager(),
                 cta.getActivityTabProvider(),
                 cta.getLifecycleDispatcher(),
                 cta.getWindowAndroid(),
-                new PlaceholderJankTracker(),
                 rootUiCoordinator.getToolbarManager()::getToolbar,
-                null,
-                null,
+                /* homeSurfaceTracker= */ null,
+                /* tabContentManagerSupplier= */ null,
                 rootUiCoordinator.getToolbarManager().getTabStripHeightSupplier(),
-                new OneshotSupplierImpl<ModuleRegistry>(),
-                new ObservableSupplierImpl<>(),
-                cta.getStartupMetricsTracker());
+                new OneshotSupplierImpl<>(),
+                ObservableSuppliers.alwaysNull(),
+                new NoOpTopInsetProvider(),
+                cta.getStartupMetricsTracker(),
+                /* exclusiveAccessManager= */ null,
+                /* backPressManager= */ null,
+                /* multiInstanceManager= */ null,
+                /* recentlyClosedEntriesManager= */ null);
     }
 
     private Tab createLazilyLoadedTab(boolean show) throws ExecutionException {
@@ -111,10 +109,10 @@ public class TabUmaTest {
                 () -> {
                     Tab bgTab =
                             TabBuilder.createForLazyLoad(
-                                            sActivityTestRule.getProfile(false),
+                                            mActivityTestRule.getProfile(false),
                                             new LoadUrlParams(mTestUrl),
                                             /* title= */ null)
-                                    .setWindow(sActivityTestRule.getActivity().getWindowAndroid())
+                                    .setWindow(mActivityTestRule.getActivity().getWindowAndroid())
                                     .setLaunchType(TabLaunchType.FROM_LONGPRESS_BACKGROUND)
                                     .setDelegateFactory(createTabDelegateFactory())
                                     .setInitiallyHidden(true)
@@ -166,8 +164,8 @@ public class TabUmaTest {
         Tab tab =
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> {
-                            return new TabBuilder(sActivityTestRule.getProfile(false))
-                                    .setWindow(sActivityTestRule.getActivity().getWindowAndroid())
+                            return new TabBuilder(mActivityTestRule.getProfile(false))
+                                    .setWindow(mActivityTestRule.getActivity().getWindowAndroid())
                                     .setDelegateFactory(createTabDelegateFactory())
                                     .setLaunchType(TabLaunchType.FROM_LONGPRESS_BACKGROUND)
                                     .setTabState(createTabState())
@@ -203,8 +201,8 @@ public class TabUmaTest {
                                     .map(
                                             FileChannel.MapMode.READ_ONLY,
                                             fileInputStream.getChannel().position(),
-                                            file.length()));
-            state.contentsState.setVersion(2);
+                                            file.length()),
+                            WebContentsState.CONTENTS_STATE_CURRENT_VERSION);
             state.timestampMillis = 10L;
             state.parentId = 1;
             state.themeColor = 4;

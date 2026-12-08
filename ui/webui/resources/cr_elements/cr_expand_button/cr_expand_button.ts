@@ -69,17 +69,13 @@ export class CrExpandButtonElement extends CrLitElement {
     };
   }
 
-  expanded: boolean = false;
-  disabled: boolean = false;
-  expandIcon: string = 'cr:expand-more';
-  collapseIcon: string = 'cr:expand-less';
-  expandTitle?: string;
-  collapseTitle?: string;
-  override tabIndex: number = 0;
-
-  override firstUpdated() {
-    this.addEventListener('click', this.toggleExpand_);
-  }
+  accessor expanded: boolean = false;
+  accessor disabled: boolean = false;
+  accessor expandIcon: string = 'cr:expand-more';
+  accessor collapseIcon: string = 'cr:expand-less';
+  accessor expandTitle: string|undefined;
+  accessor collapseTitle: string|undefined;
+  override accessor tabIndex: number = 0;
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
@@ -90,6 +86,10 @@ export class CrExpandButtonElement extends CrLitElement {
       this.title =
           (this.expanded ? this.collapseTitle : this.expandTitle) || '';
     }
+  }
+
+  override firstUpdated() {
+    this.addEventListener('click', this.toggleExpand_);
   }
 
   override updated(changedProperties: PropertyValues<this>) {

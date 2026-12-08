@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/filters/vpx_video_decoder.h"
 
 #include <stddef.h>
@@ -26,6 +21,7 @@
 #include "base/numerics/byte_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/trace_event/trace_event.h"
+#include "media/base/agtm.h"
 #include "media/base/decoder_buffer.h"
 #include "media/base/limits.h"
 #include "media/base/media_switches.h"
@@ -34,7 +30,6 @@
 #include "third_party/libvpx/source/libvpx/vpx/vp8dx.h"
 #include "third_party/libvpx/source/libvpx/vpx/vpx_decoder.h"
 #include "third_party/libvpx/source/libvpx/vpx/vpx_frame_buffer.h"
-
 #include "third_party/libyuv/include/libyuv/convert.h"
 #include "third_party/libyuv/include/libyuv/planar_functions.h"
 
@@ -250,7 +245,8 @@ bool VpxVideoDecoder::ConfigureDecoder(const VideoDecoderConfig& config) {
            VPX_CODEC_CAP_EXTERNAL_FRAME_BUFFER);
 
     DCHECK(!memory_pool_);
-    memory_pool_ = base::MakeRefCounted<FrameBufferPool>();
+    memory_pool_ =
+        base::MakeRefCounted<FrameBufferPool>(/*zero_initialize_memory=*/true);
 
     if (vpx_codec_set_frame_buffer_functions(
             vpx_codec_.get(), &GetVP9FrameBuffer, &ReleaseVP9FrameBuffer,
@@ -315,9 +311,10 @@ bool VpxVideoDecoder::VpxDecode(const DecoderBuffer* buffer,
   {
     TRACE_EVENT1("media", "vpx_codec_decode", "buffer",
                  buffer->AsHumanReadableString());
-    vpx_codec_err_t status =
-        vpx_codec_decode(vpx_codec_.get(), buffer->data(), buffer->size(),
-                         nullptr /* user_priv */, 0 /* deadline */);
+    auto buffer_span = base::span(*buffer);
+    vpx_codec_err_t status = vpx_codec_decode(
+        vpx_codec_.get(), buffer_span.data(), buffer_span.size(),
+        nullptr /* user_priv */, 0 /* deadline */);
     if (status != VPX_CODEC_OK) {
       if (status == VPX_CODEC_MEM_ERROR) {
         error_status_ = DecoderStatus::Codes::kOutOfMemory;
@@ -329,11 +326,27 @@ bool VpxVideoDecoder::VpxDecode(const DecoderBuffer* buffer,
   }
 
   // Gets pointer to decoded data.
-  vpx_codec_iter_t iter = NULL;
+  vpx_codec_iter_t iter = nullptr;
   const vpx_image_t* vpx_image = vpx_codec_get_frame(vpx_codec_.get(), &iter);
   if (!vpx_image) {
     *video_frame = nullptr;
     return true;
+  }
+
+  static constexpr size_t kItut35HeaderSize = 7;
+  if (buffer->side_data() &&
+      buffer->side_data()->itu_t35_data.size() >= kItut35HeaderSize) {
+    auto side_data = buffer->side_data()->itu_t35_data.as_span();
+    static constexpr uint8_t kItut35CountryCodeExtensionMarker = 0xFF;
+    if (side_data.data()[0] == kItut35CountryCodeExtensionMarker) {
+      side_data = side_data.subspan(1u);
+    }
+    auto [country_code, payload] = side_data.split_at<1u>();
+    if (auto agtm = GetSerializedAgtmItutT35(country_code.data()[0], payload)) {
+      gfx::HDRMetadata hdr_metadata = config_.hdr_metadata();
+      hdr_metadata.setSerializedAgtm(agtm);
+      config_.set_hdr_metadata(hdr_metadata);
+    }
   }
 
   const vpx_image_t* vpx_image_alpha = nullptr;
@@ -425,18 +438,11 @@ VpxVideoDecoder::AlphaDecodeStatus VpxVideoDecoder::DecodeAlphaPlane(
     const DecoderBuffer* buffer) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!vpx_codec_alpha_ || !buffer->side_data() ||
-      buffer->side_data()->alpha_data.size() < 8) {
+      buffer->side_data()->alpha_data.empty()) {
     return kAlphaPlaneProcessed;
   }
 
-  // First 8 bytes of side data is |side_data_id| in big endian.
-  auto [alpha_data_id, alpha_data] =
-      buffer->side_data()->alpha_data.as_span().split_at<8u>();
-  const uint64_t side_data_id = base::U64FromBigEndian(alpha_data_id);
-  if (side_data_id != 1) {
-    return kAlphaPlaneProcessed;
-  }
-
+  auto& alpha_data = buffer->side_data()->alpha_data;
   // Try and decode buffer->raw_side_data() minus the first 8 bytes as a full
   // frame.
   {
@@ -450,12 +456,12 @@ VpxVideoDecoder::AlphaDecodeStatus VpxVideoDecoder::DecodeAlphaPlane(
         error_status_ = DecoderStatus::Codes::kOutOfMemory;
       }
       DLOG(ERROR) << "vpx_codec_decode() failed for the alpha: "
-                  << vpx_codec_error(vpx_codec_.get());
+                  << vpx_codec_error(vpx_codec_alpha_.get());
       return kAlphaPlaneError;
     }
   }
 
-  vpx_codec_iter_t iter_alpha = NULL;
+  vpx_codec_iter_t iter_alpha = nullptr;
   *vpx_image_alpha = vpx_codec_get_frame(vpx_codec_alpha_.get(), &iter_alpha);
   if (!(*vpx_image_alpha)) {
     return kNoAlphaPlaneData;
@@ -485,11 +491,11 @@ bool VpxVideoDecoder::CopyVpxImageToVideoFrame(
       break;
 
     case VPX_IMG_FMT_I422:
-      codec_format = PIXEL_FORMAT_I422;
+      codec_format = vpx_image_alpha ? PIXEL_FORMAT_I422A : PIXEL_FORMAT_I422;
       break;
 
     case VPX_IMG_FMT_I444:
-      codec_format = PIXEL_FORMAT_I444;
+      codec_format = vpx_image_alpha ? PIXEL_FORMAT_I444A : PIXEL_FORMAT_I444;
       break;
 
     case VPX_IMG_FMT_I42016:
@@ -553,6 +559,21 @@ bool VpxVideoDecoder::CopyVpxImageToVideoFrame(
   const gfx::Size natural_size =
       config_.aspect_ratio().GetNaturalSize(gfx::Rect(visible_size));
 
+  size_t luma_rows = coded_size.height();
+  size_t chroma_rows = VideoFrame::PlaneSizeInSamples(
+                           codec_format, VideoFrame::Plane::kU, coded_size)
+                           .height();
+  // SAFETY: libvpx only exposes buffer pointers for each plane, we have to
+  // calculate size from our knowledge of strides and chrome subsampling shift.
+  auto y_plane = UNSAFE_BUFFERS(
+      base::span<uint8_t>(vpx_image->planes[VPX_PLANE_Y],
+                          vpx_image->stride[VPX_PLANE_Y] * luma_rows));
+  auto u_plane = UNSAFE_BUFFERS(
+      base::span<uint8_t>(vpx_image->planes[VPX_PLANE_U],
+                          vpx_image->stride[VPX_PLANE_U] * chroma_rows));
+  auto v_plane = UNSAFE_BUFFERS(
+      base::span<uint8_t>(vpx_image->planes[VPX_PLANE_V],
+                          vpx_image->stride[VPX_PLANE_V] * chroma_rows));
   if (memory_pool_) {
     DCHECK_EQ(VideoCodec::kVP9, config_.codec());
     if (vpx_image_alpha) {
@@ -574,14 +595,12 @@ bool VpxVideoDecoder::CopyVpxImageToVideoFrame(
           codec_format, coded_size, gfx::Rect(visible_size), natural_size,
           vpx_image->stride[VPX_PLANE_Y], vpx_image->stride[VPX_PLANE_U],
           vpx_image->stride[VPX_PLANE_V], vpx_image_alpha->stride[VPX_PLANE_Y],
-          vpx_image->planes[VPX_PLANE_Y], vpx_image->planes[VPX_PLANE_U],
-          vpx_image->planes[VPX_PLANE_V], alpha_plane.data(), kNoTimestamp);
+          y_plane, u_plane, v_plane, alpha_plane, kNoTimestamp);
     } else {
       *video_frame = VideoFrame::WrapExternalYuvData(
           codec_format, coded_size, gfx::Rect(visible_size), natural_size,
           vpx_image->stride[VPX_PLANE_Y], vpx_image->stride[VPX_PLANE_U],
-          vpx_image->stride[VPX_PLANE_V], vpx_image->planes[VPX_PLANE_Y],
-          vpx_image->planes[VPX_PLANE_U], vpx_image->planes[VPX_PLANE_V],
+          vpx_image->stride[VPX_PLANE_V], y_plane, u_plane, v_plane,
           kNoTimestamp);
     }
     if (!(*video_frame))
@@ -605,12 +624,14 @@ bool VpxVideoDecoder::CopyVpxImageToVideoFrame(
     return false;
   }
 
+  auto planes = base::span(vpx_image->planes);
+  auto strides = base::span(vpx_image->stride);
   for (int plane = 0; plane < 3; plane++) {
-    libyuv::CopyPlane(vpx_image->planes[plane], vpx_image->stride[plane],
+    libyuv::CopyPlane(planes[plane], strides[plane],
                       (*video_frame)->GetWritableVisibleData(plane),
                       (*video_frame)->stride(plane),
-                      (*video_frame)->row_bytes(plane),
-                      (*video_frame)->rows(plane));
+                      (*video_frame)->GetVisibleRowBytes(plane),
+                      (*video_frame)->GetVisibleRows(plane));
   }
 
   return true;

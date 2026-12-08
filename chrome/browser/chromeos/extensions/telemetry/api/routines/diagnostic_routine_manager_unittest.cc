@@ -48,8 +48,12 @@ namespace {
 namespace crosapi = ::crosapi::mojom;
 
 constexpr char kExtensionId1[] = "gogonhoemckpdpadfnjnpgbjpbjnodgc";
-constexpr char kPwaPattern1[] = "*://googlechromelabs.github.io/*";
-constexpr char kPwaUrl1[] = "https://googlechromelabs.github.io/";
+constexpr char kPwaPattern1[] =
+    "*://googlechromelabs.github.io/cros-sample-telemetry-extension/test-page/"
+    "*";
+constexpr char kPwaUrl1[] =
+    "https://googlechromelabs.github.io/cros-sample-telemetry-extension/"
+    "test-page";
 
 constexpr char kExtensionId2[] = "alnedpmllcfpgldkagbfbjkloonjlfjb";
 constexpr char kPwaPattern2[] = "https://hpcs-appschr.hpcloud.hp.com/*";
@@ -99,17 +103,16 @@ class TelemetryExtensionDiagnosticRoutinesManagerTest
   scoped_refptr<const extensions::Extension> CreateExtension(
       const std::string& extension_id,
       const std::vector<std::string> external_connectables) {
-    base::Value::List matches;
+    base::ListValue matches;
     for (const auto& match : external_connectables) {
       matches.Append(match);
     }
     auto extension =
         extensions::ExtensionBuilder("Test ChromeOS System Extension")
-            .SetManifestVersion(3)
-            .SetManifestKey("chromeos_system_extension", base::Value::Dict())
+            .SetManifestKey("chromeos_system_extension", base::DictValue())
             .SetManifestKey(
                 "externally_connectable",
-                base::Value::Dict().Set("matches", std::move(matches)))
+                base::DictValue().Set("matches", std::move(matches)))
             .SetID(extension_id)
             .SetLocation(extensions::mojom::ManifestLocation::kInternal)
             .Build();

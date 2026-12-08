@@ -11,11 +11,11 @@
 #include <utility>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/public/cpp/login_screen.h"
 #include "base/check_deref.h"
 #include "base/check_op.h"
-#include "base/containers/contains.h"
 #include "base/containers/flat_set.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
@@ -30,11 +30,15 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/syslog_logging.h"
 #include "base/system/sys_info.h"
 #include "base/task/thread_pool.h"
 #include "base/timer/timer.h"
 #include "base/trace_event/trace_event.h"
 #include "base/values.h"
+#include "chrome/browser/ash/certificate_provider/certificate_provider_service.h"
+#include "chrome/browser/ash/certificate_provider/certificate_provider_service_factory.h"
+#include "chrome/browser/ash/certificate_provider/pin_dialog_manager.h"
 #include "chrome/browser/ash/login/error_screens_histogram_helper.h"
 #include "chrome/browser/ash/login/helper.h"
 #include "chrome/browser/ash/login/login_pref_names.h"
@@ -55,10 +59,6 @@
 #include "chrome/browser/ash/profiles/signin_profile_handler.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
-#include "chrome/browser/certificate_provider/certificate_provider_service.h"
-#include "chrome/browser/certificate_provider/certificate_provider_service_factory.h"
-#include "chrome/browser/certificate_provider/pin_dialog_manager.h"
-#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/net/nss_temp_certs_cache_chromeos.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/policy/networking/device_network_configuration_updater_ash.h"
@@ -85,6 +85,7 @@
 #include "chrome/grit/generated_resources.h"
 #include "chrome/installer/util/google_update_settings.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/components/dbus/userdataauth/userdataauth_client.h"
 #include "chromeos/ash/components/login/auth/auth_events_recorder.h"
 #include "chromeos/ash/components/login/auth/challenge_response/cert_utils.h"
 #include "chromeos/ash/components/login/auth/public/challenge_response_key.h"
@@ -94,6 +95,7 @@
 #include "chromeos/ash/components/login/auth/public/user_context.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
+#include "chromeos/ash/services/auth_factor_config/auth_factor_config_utils.h"
 #include "chromeos/components/onc/certificate_scope.h"
 #include "chromeos/components/security_token_pin/constants.h"
 #include "chromeos/components/security_token_pin/error_generator.h"
@@ -152,7 +154,7 @@ bool HasLeadingOrTrailingWhitespaces(const std::string& str) {
 }
 
 std::optional<SyncTrustedVaultKeys> GetSyncTrustedVaultKeysForUserContext(
-    const base::Value::Dict& js_object,
+    const base::DictValue& js_object,
     const GaiaId& gaia_id) {
   SyncTrustedVaultKeys parsed_keys = SyncTrustedVaultKeys::FromJs(js_object);
   if (parsed_keys.gaia_id() != gaia_id) {
@@ -186,6 +188,8 @@ void RecordAPILogin(bool is_third_party_idp, bool is_api_used) {
 
 // Timeout used to prevent infinite connecting to a flaky network.
 constexpr base::TimeDelta kConnectingTimeout = base::Seconds(60);
+// Delay before showing ErrorScreen after the network state becomes offline.
+constexpr base::TimeDelta kOfflineTimeout = base::Seconds(1);
 
 std::string GetEnterpriseDomainManager() {
   policy::BrowserPolicyConnectorAsh* connector =
@@ -220,7 +224,7 @@ std::string GetChromeType() {
   }
 }
 
-void UpdateAuthParams(base::Value::Dict& params) {
+void UpdateAuthParams(base::DictValue& params) {
   CrosSettings* cros_settings = CrosSettings::Get();
   bool allow_new_user = true;
   cros_settings->GetBoolean(kAccountsPrefAllowNewUser, &allow_new_user);
@@ -251,11 +255,11 @@ chromeos::PinDialogManager* GetLoginScreenPinDialogManager() {
   return certificate_provider_service->pin_dialog_manager();
 }
 
-base::Value::Dict MakeSecurityTokenPinDialogParameters(
+base::DictValue MakeSecurityTokenPinDialogParameters(
     bool enable_user_input,
     chromeos::security_token_pin::ErrorLabel error_label,
     int attempts_left) {
-  base::Value::Dict params;
+  base::DictValue params;
 
   params.Set("enableUserInput", enable_user_input);
   params.Set("hasError",
@@ -284,7 +288,7 @@ bool IsProxyError(NetworkStateInformer::State state,
 
 // Path without the leading slash, as expected by authenticator.js.
 std::string GetPath(const GURL& url) {
-  return url.path().substr(1);
+  return url.GetPath().substr(1);
 }
 
 std::string GenerateDeviceId() {
@@ -318,6 +322,95 @@ std::string GetOrGenerateDeviceId(const user_manager::KnownUser& known_user,
   }
 
   return device_id;
+}
+
+// Returns true when the device owner is a child.
+bool IsDeviceOwnedByChild() {
+  AccountId owner_account_id =
+      user_manager::UserManager::Get()->GetOwnerAccountId();
+  if (owner_account_id.empty()) {
+    LOG(WARNING) << "Device owner account could not be determined";
+    return false;
+  }
+
+  const user_manager::User* device_owner =
+      user_manager::UserManager::Get()->FindUser(owner_account_id);
+  if (!device_owner) {
+    LOG(WARNING) << "Device owner user could not be determined";
+    return false;
+  }
+  return device_owner->IsChild();
+}
+
+// Offline login during reauth flow shouldn't be allowed when child is a device
+// owner. It is possible to return back to the default Gaia flow from the
+// OfflineLoginScreen which can cause issues and lead to unexpected behavior.
+// Example: http://b/459871430.
+bool IsOfflineLoginAllowed() {
+  auto* host = LoginDisplayHost::default_host();
+  if (!host) {
+    return false;
+  }
+  const bool is_gaia_reauth_flow =
+      host->GetWizardContext()->gaia_config.gaia_path ==
+      WizardContext::GaiaPath::kReauth;
+
+  return !(is_gaia_reauth_flow && IsDeviceOwnedByChild());
+}
+// Callback for fetching the auth factors configuration
+
+void OnGetAuthFactorsConfiguration(std::unique_ptr<UserContext> user_context,
+                                   std::optional<AuthenticationError> error) {
+  CHECK(user_context);
+  CHECK(user_context->GetRequiresPasswordConfirmation());
+  bool has_online_password = false;
+  bool has_local_password = false;
+  bool has_pin = false;
+  if (error.has_value()) {
+    // Note: In case of error we will continue and treat this user as though
+    // they don't have an online password. In practice the errors happen when
+    // you try to get auth factors for a non existent or already deleted
+    // cryptohome.
+    LOG(WARNING) << "Failed to get auth factors configuration, "
+                 << error->get_cryptohome_error();
+  } else {
+    const auto& config = user_context->GetAuthFactorsConfiguration();
+    auto* password_factor =
+        config.FindFactorByType(cryptohome::AuthFactorType::kPassword);
+    has_online_password =
+        password_factor && auth::IsGaiaPassword(*password_factor);
+    has_local_password =
+        password_factor && auth::IsLocalPassword(*password_factor);
+    has_pin = config.FindFactorByType(cryptohome::AuthFactorType::kPin);
+  }
+  auto* wizard_context = LoginDisplayHost::default_host()->GetWizardContext();
+  bool has_any_knowledge_factor =
+      has_local_password || has_online_password || has_pin;
+
+  // If we are in the `kInitialSetup` flow, we should change it to Reauth as a
+  // user can only have an existing auth factor if they are reauthenticating.
+  // This can happen if the user tries to go through the Add User flow for an
+  // existing user.
+  if (has_any_knowledge_factor &&
+      wizard_context->knowledge_factor_setup.auth_setup_flow ==
+          WizardContext::AuthChangeFlow::kInitialSetup) {
+    SYSLOG(INFO) << "(LOGIN)AuthChangeFlow::kInitialSetup changing to "
+                 << "kReauthentication during SAML";
+    wizard_context->knowledge_factor_setup.auth_setup_flow =
+        WizardContext::AuthChangeFlow::kReauthentication;
+  }
+  // TODO: b/481345917 - Handle cryptohome deleted edge cases.
+
+  // If this is an existing user with an online password, we can confirm the
+  // password now. Otherwise, if it's an initial setup, password confirmation
+  // might still happen later once we know if the user is expected to set a
+  // local factor or not.
+  if (has_online_password) {
+    LoginDisplayHost::default_host()->GetSigninUI()->ShowSamlConfirmPassword(
+        std::move(user_context));
+    return;
+  }
+  LoginDisplayHost::default_host()->CompleteLogin(*user_context);
 }
 
 }  // namespace
@@ -410,7 +503,7 @@ void GaiaScreenHandler::LoadGaiaWithPartitionAndVersionAndConsent(
     const std::string& partition_name,
     const std::string* platform_version,
     const bool* collect_stats_consent) {
-  base::Value::Dict params;
+  base::DictValue params;
 
   params.Set("gaiaId", context.gaia_id.ToString());
   params.Set("readOnlyEmail", true);
@@ -513,8 +606,7 @@ void GaiaScreenHandler::LoadGaiaWithPartitionAndVersionAndConsent(
   params.Set("webviewPartitionName", partition_name);
   signin_partition_name_ = partition_name;
 
-  params.Set("extractSamlPasswordAttributes",
-             login::ExtractSamlPasswordAttributesEnabled());
+  params.Set("extractSamlPasswordAttributes", true);
 
   params.Set("recordAccountCreation",
              ash::features::IsGaiaRecordAccountCreationEnabled());
@@ -565,8 +657,7 @@ void GaiaScreenHandler::LoadGaiaWithPartitionAndVersionAndConsent(
     params.Set("rart", gaia_reauth_request_token_);
   }
 
-  if (features::IsPasswordlessGaiaEnabledForConsumers() &&
-      !is_gaia_password_required_) {
+  if (!is_gaia_password_required_) {
     params.Set("pwl",
                static_cast<int>(PasswordlessSupportLevel::kConsumersOnly));
   }
@@ -740,12 +831,12 @@ void GaiaScreenHandler::HandleCompleteAuthenticationEvent(
     const std::string& gaia_id,
     const std::string& email,
     const std::string& password_value,
-    const base::Value::List& scraped_saml_passwords_value,
+    const base::ListValue& scraped_saml_passwords_value,
     bool using_saml,
-    const base::Value::List& services_list,
+    const base::ListValue& services_list,
     bool services_provided,
-    const base::Value::Dict& password_attributes,
-    const base::Value::Dict& sync_trusted_vault_keys) {
+    const base::DictValue& password_attributes,
+    const base::DictValue& sync_trusted_vault_keys) {
   absl::Cleanup run_callback_on_return = [this] {
     auth_flow_auto_reload_manager_.Terminate();
   };
@@ -941,8 +1032,20 @@ void GaiaScreenHandler::CompleteAuthentication(
     auto scraped_saml_passwords =
         signin_artifacts.scraped_saml_passwords.value_or(::login::StringList{});
     CHECK_NE(scraped_saml_passwords.size(), 1u);
-    LoginDisplayHost::default_host()->GetSigninUI()->SAMLConfirmPassword(
-        std::move(scraped_saml_passwords), std::move(user_context));
+    if (features::IsManagedLocalPinAndPasswordEnabled()) {
+      user_context->SetScrapedSamlPasswords(std::move(scraped_saml_passwords));
+      user_context->SetRequiresPasswordConfirmation(true);
+      if (!auth_factor_editor_) {
+        auth_factor_editor_ =
+            std::make_unique<AuthFactorEditor>(UserDataAuthClient::Get());
+      }
+      auth_factor_editor_->GetAuthFactorsConfiguration(
+          std::move(user_context),
+          base::BindOnce(&OnGetAuthFactorsConfiguration));
+    } else {
+      LoginDisplayHost::default_host()->GetSigninUI()->SAMLConfirmPassword(
+          std::move(scraped_saml_passwords), std::move(user_context));
+    }
   } else {
     LoginDisplayHost::default_host()->CompleteLogin(*user_context);
   }
@@ -1002,7 +1105,7 @@ void GaiaScreenHandler::HandleSamlChallengeMachineKey(
 
 void GaiaScreenHandler::HandleSamlChallengeMachineKeyResult(
     base::Value callback_id,
-    base::Value::Dict result) {
+    base::DictValue result) {
   ResolveJavascriptCallback(callback_id, result);
 }
 
@@ -1077,7 +1180,7 @@ void GaiaScreenHandler::HandleSecurityTokenPinEntered(
 }
 
 void GaiaScreenHandler::HandleOnFatalError(int error_code,
-                                           const base::Value::Dict& params) {
+                                           const base::DictValue& params) {
   if (!LoginDisplayHost::default_host()) {
     return;
   }
@@ -1231,21 +1334,21 @@ void GaiaScreenHandler::Show() {
   network_state_informer_->AddObserver(this);
 
   // Start listening for HTTP login requests.
-  enable_ash_httpauth_ = HttpAuthDialog::Enable();
+  enable_system_httpauth_ = HttpAuthDialog::Enable();
 
-  base::Value::Dict data;
+  base::DictValue data;
   if (LoginDisplayHost::default_host()) {
     data.Set("hasUserPods", LoginDisplayHost::default_host()->HasUserPods());
   }
   ShowInWebUI(std::move(data));
   elapsed_timer_ = std::make_unique<base::ElapsedTimer>();
-  hidden_ = false;
 }
 
 void GaiaScreenHandler::Hide() {
-  hidden_ = true;
   network_state_informer_->RemoveObserver(this);
-  enable_ash_httpauth_.reset();
+  enable_system_httpauth_.reset();
+  update_state_callback_.Cancel();
+  connecting_callback_.Cancel();
   auth_flow_auto_reload_manager_.Terminate();
 }
 
@@ -1254,7 +1357,6 @@ void GaiaScreenHandler::LoadGaiaAsync(const AccountId& account_id) {
   // loading slowly.
   // CallExternalAPI("onBeforeLoad");
   populated_account_id_ = account_id;
-
   login_request_variant_ = GaiaLoginVariant::kUnknown;
   if (account_id.is_valid()) {
     login_request_variant_ = GaiaLoginVariant::kOnlineSignin;
@@ -1403,7 +1505,7 @@ void GaiaScreenHandler::ShowGaiaScreenIfReady() {
 
   // TODO(crbug.com/1105387): Part of initial screen logic.
   PrefService* prefs = g_browser_process->local_state();
-  if (prefs->GetBoolean(::prefs::kFactoryResetRequested)) {
+  if (prefs->GetBoolean(ash::prefs::kFactoryResetRequested)) {
     DCHECK(LoginDisplayHost::default_host());
     LoginDisplayHost::default_host()->StartWizard(ResetView::kScreenId);
   }
@@ -1495,7 +1597,7 @@ void GaiaScreenHandler::UpdateStateInternal(NetworkError::ErrorReason reason,
         base::BindOnce(&GaiaScreenHandler::UpdateStateInternal,
                        weak_factory_.GetWeakPtr(), reason, true));
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE, update_state_callback_.callback(), offline_timeout_);
+        FROM_HERE, update_state_callback_.callback(), kOfflineTimeout);
     return;
   }
 
@@ -1528,12 +1630,6 @@ void GaiaScreenHandler::UpdateStateInternal(NetworkError::ErrorReason reason,
       (proxy_auth_dialog_reload_times_ > 0);
 
   bool reload_gaia = false;
-
-  // This check is needed, because kiosk apps are started from GaiaScreen right
-  // now.
-  if (!(IsGaiaVisible() || IsGaiaHiddenByError())) {
-    return;
-  }
 
   if (state != NetworkStateInformer::CAPTIVE_PORTAL) {
     error_screen_->HideCaptivePortal();
@@ -1587,7 +1683,8 @@ void GaiaScreenHandler::UpdateStateInternal(NetworkError::ErrorReason reason,
     auth_flow_auto_reload_manager_.Terminate();
 
     // Show `ErrorScreen` or update network error message.
-    error_screen_->ShowNetworkErrorMessage(state, reason);
+    error_screen_->ShowNetworkErrorMessage(state, reason,
+                                           IsOfflineLoginAllowed());
     histogram_helper_->OnErrorShow(error_screen_->GetErrorState());
   } else {
     HideOfflineMessage(state, reason);

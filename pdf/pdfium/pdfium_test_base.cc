@@ -34,9 +34,9 @@ namespace {
 base::FilePath GetTestFontsDir() {
   // base::TestSuite::Initialize() should have already set this.
   std::unique_ptr<base::Environment> env(base::Environment::Create());
-  std::string fontconfig_sysroot;
-  CHECK(env->GetVar("FONTCONFIG_SYSROOT", &fontconfig_sysroot));
-  return base::FilePath(fontconfig_sysroot).AppendASCII("test_fonts");
+  auto fontconfig_sysroot = env->GetVar("FONTCONFIG_SYSROOT");
+  CHECK(fontconfig_sysroot.has_value());
+  return base::FilePath(fontconfig_sysroot.value()).AppendASCII("test_fonts");
 }
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
@@ -160,14 +160,13 @@ void PDFiumTestBase::InitializePDFiumSDK() {
   FPDF_InitLibraryWithConfig(&config);
 }
 
-const PDFiumPage& PDFiumTestBase::GetPDFiumPageForTest(
-    const PDFiumEngine& engine,
-    size_t page_index) {
-  return GetPDFiumPageForTest(const_cast<PDFiumEngine&>(engine), page_index);
+const PDFiumPage& PDFiumTestBase::GetPDFiumPage(const PDFiumEngine& engine,
+                                                size_t page_index) {
+  return GetPDFiumPage(const_cast<PDFiumEngine&>(engine), page_index);
 }
 
-PDFiumPage& PDFiumTestBase::GetPDFiumPageForTest(PDFiumEngine& engine,
-                                                 size_t page_index) {
+PDFiumPage& PDFiumTestBase::GetPDFiumPage(PDFiumEngine& engine,
+                                          size_t page_index) {
   DCHECK_LT(page_index, engine.pages_.size());
   PDFiumPage* page = engine.pages_[page_index].get();
   DCHECK(page);

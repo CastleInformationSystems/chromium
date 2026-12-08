@@ -13,9 +13,10 @@
 #import "components/sync_sessions/sync_sessions_client.h"
 #import "components/sync_sessions/test_synced_window_delegates_getter.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
-#import "ios/chrome/browser/sessions/model/ios_chrome_session_tab_helper.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
+#import "ios/chrome/browser/shared/model/profile/features.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
@@ -48,8 +49,9 @@ TEST_F(IOSChromeSyncedTabDelegateTest, ShouldHandleNullItem) {
   ASSERT_EQ(nullptr, navigation_manager->GetPendingItem());
 
   web::FakeWebState web_state;
+  const SessionID window_id = SessionID::NewUnique();
   web_state.SetNavigationManager(std::move(navigation_manager));
-  IOSChromeSyncedTabDelegate::CreateForWebState(&web_state);
+  IOSChromeSyncedTabDelegate::CreateForWebState(&web_state, window_id);
 
   IOSChromeSyncedTabDelegate* tab_delegate =
       IOSChromeSyncedTabDelegate::FromWebState(&web_state);
@@ -62,7 +64,8 @@ TEST_F(IOSChromeSyncedTabDelegateTest, ShouldHandleNullItem) {
 // if more time has passed.
 TEST_F(IOSChromeSyncedTabDelegateTest, CachedLastActiveTime) {
   web::FakeWebState web_state;
-  IOSChromeSyncedTabDelegate::CreateForWebState(&web_state);
+  const SessionID window_id = SessionID::NewUnique();
+  IOSChromeSyncedTabDelegate::CreateForWebState(&web_state, window_id);
 
   IOSChromeSyncedTabDelegate* tab_delegate =
       IOSChromeSyncedTabDelegate::FromWebState(&web_state);
@@ -90,7 +93,8 @@ TEST_F(IOSChromeSyncedTabDelegateTest, CachedLastActiveTime) {
 // passed.
 TEST_F(IOSChromeSyncedTabDelegateTest, ResetCachedLastActiveTime) {
   web::FakeWebState web_state;
-  IOSChromeSyncedTabDelegate::CreateForWebState(&web_state);
+  const SessionID window_id = SessionID::NewUnique();
+  IOSChromeSyncedTabDelegate::CreateForWebState(&web_state, window_id);
 
   IOSChromeSyncedTabDelegate* tab_delegate =
       IOSChromeSyncedTabDelegate::FromWebState(&web_state);
@@ -141,18 +145,18 @@ class FakeSyncSessionsClient : public sync_sessions::SyncSessionsClient {
 
 TEST_F(IOSChromeSyncedTabDelegateTest,
        SyncOnlyTabsActiveAfterSigninForManagedAccount) {
-  base::test::ScopedFeatureList scoped_feature_list{kIdentityDiscAccountMenu};
-
   web::WebTaskEnvironment task_environment;
   IOSChromeScopedTestingLocalState scoped_testing_local_state;
 
   // Create a BrowserState with the necessary services.
+  TestProfileManagerIOS profile_manager;
   TestProfileIOS::Builder builder;
   builder.AddTestingFactory(
       AuthenticationServiceFactory::GetInstance(),
       AuthenticationServiceFactory::GetFactoryWithDelegate(
           std::make_unique<FakeAuthenticationServiceDelegate>()));
-  std::unique_ptr<TestProfileIOS> profile = std::move(builder).Build();
+  TestProfileIOS* profile =
+      profile_manager.AddProfileWithBuilder(std::move(builder));
 
   const base::Time pre_signin_time = base::Time::Now();
 
@@ -163,9 +167,16 @@ TEST_F(IOSChromeSyncedTabDelegateTest,
           GetApplicationContext()->GetSystemIdentityManager());
   system_identity_manager->AddIdentity(identity);
   AuthenticationService* authentication_service =
-      AuthenticationServiceFactory::GetForProfile(profile.get());
+      AuthenticationServiceFactory::GetForProfile(profile);
+  // With multi-profile, `profile` is considered to be the personal profile,
+  // and the managed account gets assigned to a separate managed profile. Move
+  // it into the personal profile so that signin becomes possible.
+  GetApplicationContext()
+      ->GetAccountProfileMapper()
+      ->MoveManagedAccountToPersonalProfileForTesting(identity.gaiaId);
+
   authentication_service->SignIn(identity,
-                                 signin_metrics::AccessPoint::kUnknown);
+                                 signin_metrics::AccessPoint::kStartPage);
 
   // Create a navigation entry (so that there's something to sync).
   auto navigation_manager = std::make_unique<web::FakeNavigationManager>();
@@ -177,13 +188,11 @@ TEST_F(IOSChromeSyncedTabDelegateTest,
 
   // Create a WebState aka "a tab" plus the necessary helpers.
   web::FakeWebState web_state;
-  web_state.SetBrowserState(profile.get());
+  web_state.SetBrowserState(profile);
   web_state.SetNavigationManager(std::move(navigation_manager));
   web_state.SetNavigationItemCount(1);
-  IOSChromeSessionTabHelper::CreateForWebState(&web_state);
   const SessionID window_id = SessionID::NewUnique();
-  IOSChromeSessionTabHelper::FromWebState(&web_state)->SetWindowID(window_id);
-  IOSChromeSyncedTabDelegate::CreateForWebState(&web_state);
+  IOSChromeSyncedTabDelegate::CreateForWebState(&web_state, window_id);
 
   IOSChromeSyncedTabDelegate* tab_delegate =
       IOSChromeSyncedTabDelegate::FromWebState(&web_state);

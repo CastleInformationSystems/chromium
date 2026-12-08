@@ -5,7 +5,7 @@
 import type {PageRemote} from 'chrome://tab-strip.top-chrome/tab_strip.mojom-webui.js';
 import {PageCallbackRouter} from 'chrome://tab-strip.top-chrome/tab_strip.mojom-webui.js';
 import type {Tab, TabGroupVisualData} from 'chrome://tab-strip.top-chrome/tab_strip.mojom-webui.js';
-import {TabNetworkState} from 'chrome://tab-strip.top-chrome/tab_strip.mojom-webui.js';
+import {TabNetworkState} from 'chrome://tab-strip.top-chrome/tabs.mojom-webui.js';
 import type {CloseTabAction, TabsApiProxy} from 'chrome://tab-strip.top-chrome/tabs_api_proxy.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 
@@ -27,7 +27,7 @@ export function createTab(override?: Partial<Tab>): Tab {
         showIcon: false,
         groupId: null,
         title: '',
-        url: {url: 'about:blank'},
+        url: 'about:blank',
       },
       override || {});
 }
@@ -59,9 +59,6 @@ export class TestTabsApiProxy extends TestBrowserProxy implements TabsApiProxy {
       'showBackgroundContextMenu',
       'showEditDialogForGroup',
       'showTabContextMenu',
-      'reportTabActivationDuration',
-      'reportTabDataReceivedDuration',
-      'reportTabCreationDuration',
     ]);
 
     this.callbackRouter = new PageCallbackRouter();
@@ -191,17 +188,5 @@ export class TestTabsApiProxy extends TestBrowserProxy implements TabsApiProxy {
 
   showTabContextMenu(tabId: number, locationX: number, locationY: number) {
     this.methodCalled('showTabContextMenu', [tabId, locationX, locationY]);
-  }
-
-  reportTabActivationDuration(durationMs: number) {
-    this.methodCalled('reportTabActivationDuration', [durationMs]);
-  }
-
-  reportTabDataReceivedDuration(tabCount: number, durationMs: number) {
-    this.methodCalled('reportTabDataReceivedDuration', [tabCount, durationMs]);
-  }
-
-  reportTabCreationDuration(tabCount: number, durationMs: number) {
-    this.methodCalled('reportTabCreationDuration', [tabCount, durationMs]);
   }
 }

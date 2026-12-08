@@ -2,18 +2,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "components/variations/net/variations_command_line.h"
 
 #include "base/base64.h"
 #include "base/base_switches.h"
+#include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/json/json_string_value_serializer.h"
+#include "base/logging.h"
 #include "base/metrics/field_trial.h"
 #include "base/strings/escape.h"
 #include "base/strings/strcat.h"
@@ -43,16 +41,14 @@ const std::array<uint8_t, X25519_PUBLIC_VALUE_LEN> kFeedbackEncryptionPublicKey{
 
 // Exits the browser with a helpful error message.
 void ExitWithMessage(const std::string& message) {
-  puts(message.c_str());
+  UNSAFE_TODO(puts(message.c_str()));
   exit(1);
 }
 
 namespace variations {
 
 #if !BUILDFLAG(IS_CHROMEOS)
-BASE_FEATURE(kFeedbackIncludeVariations,
-             "FeedbackIncludeVariations",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kFeedbackIncludeVariations, base::FEATURE_ENABLED_BY_DEFAULT);
 #endif
 
 void MaybeUnpackVariationsStateFile() {
@@ -112,13 +108,14 @@ namespace {
 // Format the provided |param_key| and |param_value| as commandline input.
 std::string GenerateParam(const std::string& param_key,
                           const std::string& param_value) {
-  if (!param_value.empty())
+  if (!param_value.empty()) {
     return " --" + param_key + "=\"" + param_value + "\"";
+  }
 
   return "";
 }
 
-std::string GetStringFromDict(const base::Value::Dict& dict,
+std::string GetStringFromDict(const base::DictValue& dict,
                               std::string_view key) {
   const std::string* s = dict.FindString(key);
   return s ? *s : std::string();
@@ -282,7 +279,7 @@ std::optional<VariationsCommandLine> VariationsCommandLine::ReadFromString(
   if (!value) {
     return std::nullopt;
   }
-  base::Value::Dict* dict = value->GetIfDict();
+  base::DictValue* dict = value->GetIfDict();
   if (!dict) {
     return std::nullopt;
   }
@@ -308,8 +305,8 @@ bool VariationsCommandLine::WriteToFile(const base::FilePath& file_path) const {
 }
 
 bool VariationsCommandLine::WriteToString(std::string* serialized_json) const {
-  base::Value::Dict dict =
-      base::Value::Dict()
+  base::DictValue dict =
+      base::DictValue()
           .Set(::switches::kForceFieldTrials, field_trial_states)
           .Set(switches::kForceFieldTrialParams, field_trial_params)
           .Set(::switches::kEnableFeatures, enable_features)

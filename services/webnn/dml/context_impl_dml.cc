@@ -2,22 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/349653202): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "services/webnn/dml/context_impl_dml.h"
 
 #include <limits>
 
 #include "base/bits.h"
 #include "base/check.h"
-#include "base/check_is_test.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/strings/strcat.h"
 #include "base/types/expected_macros.h"
+#include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
 #include "gpu/config/gpu_driver_bug_workaround_type.h"
 #include "services/webnn/dml/adapter.h"
 #include "services/webnn/dml/command_queue.h"
@@ -30,25 +25,13 @@
 #include "services/webnn/public/cpp/supported_data_types.h"
 #include "services/webnn/public/cpp/supported_tensors.h"
 #include "services/webnn/public/mojom/webnn_tensor.mojom.h"
+#include "services/webnn/scoped_gpu_sequence.h"
 #include "services/webnn/webnn_constant_operand.h"
 #include "services/webnn/webnn_context_impl.h"
 
 namespace webnn::dml {
 
 using Microsoft::WRL::ComPtr;
-
-namespace {
-
-ContextImplDml::BackendForTesting* g_backend_for_testing = nullptr;
-
-void HandleTensorCreationFailure(
-    const std::string& error_message,
-    WebNNContextImpl::CreateTensorImplCallback callback) {
-  std::move(callback).Run(base::unexpected(
-      CreateError(mojom::Error::Code::kUnknownError, error_message)));
-}
-
-}  // namespace
 
 // The context properties follow the supported feature level on the platform.
 // https://learn.microsoft.com/en-us/windows/ai/directml/dml-feature-level-history
@@ -104,15 +87,16 @@ ContextProperties ContextImplDml::GetProperties(
   // TODO: crbug.com/345271830 - specify data types for all parameters.
   ContextProperties properties(
       /*input_operand_layout=*/InputOperandLayout::kNchw, Resample2DAxes::kAny,
+      BatchNormalizationAxis::kAny,
       /*tensor_byte_length_limit=*/kTensorByteLengthLimit,
-      {/*input=*/DataTypeConstraint::kAllDataTypesAtLeast8bits,
-       /*constant=*/DataTypeConstraint::kAllDataTypesAtLeast8bits,
+      {/*input=*/{DataTypeConstraint::kAllDataTypesAtLeast8bits, kMaxRank},
+       /*constant=*/{DataTypeConstraint::kAllDataTypesAtLeast8bits, kMaxRank},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_argmax_operator_desc#tensor-support
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_argmin_operator_desc#tensor-support
        /*arg_min_max_input=*/
        {DataTypeConstraint::kAllDataTypesAtLeast8bits, kMaxRank},
-       /*arg_min_max_output=*/DataTypeConstraint::kInt32To64,
+       /*arg_min_max_output=*/{DataTypeConstraint::kInt32To64, kMaxRank},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_batch_normalization_operator_desc#tensor-support
        /*batch_normalization_input=*/
@@ -128,11 +112,15 @@ ContextProperties ContextImplDml::GetProperties(
        /*clamp_input=*/{kFloat16To32Ints8To32, kMaxRank},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_join_operator_desc#tensor-support
-       /*concat_inputs=*/kFloat16To32Ints8To32,
+       /*concat_inputs=*/{kFloat16To32Ints8To32, kMaxRank},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_convolution_operator_desc#tensor-support
-       /*conv2d_input=*/DataTypeConstraint::kFloat16To32,
-       /*conv_transpose2d_input=*/DataTypeConstraint::kFloat16To32,
+       /*conv2d_input=*/{DataTypeConstraint::kFloat16To32, {3, 5}},
+       /*conv2d_bias=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(1)},
+       /*conv_transpose2d_input=*/{DataTypeConstraint::kFloat16To32, {3, 5}},
+       /*conv_transpose2d_bias=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(1)},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_cumulative_summation_operator_desc#tensor-support
        /*cumulative_sum_input=*/{kFloat16To32Ints32, kMaxRank},
@@ -140,7 +128,6 @@ ContextProperties ContextImplDml::GetProperties(
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_element_wise_dequantize_linear_operator_desc#tensor-support
        /*dequantize_linear_input=*/{kInts8To32, kMaxRank},
        /*dequantize_linear_scale=*/{DataTypeConstraint::kFloat32, kMaxRank},
-       /*dequantize_linear_zero_point=*/{kInts8To32, kMaxRank},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_element_wise_add_operator_desc#tensor-support
        /*add_input=*/{kFloat16To32Ints32, kMaxRank},
@@ -196,6 +183,12 @@ ContextProperties ContextImplDml::GetProperties(
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_element_wise_logical_not_operator_desc#tensor-support
        /*logical_not_input=*/{kUint8To32, kMaxRank},
 
+       // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_element_wise_is_nan_operator_desc#tensor-support
+       /*is_nan_input=*/{DataTypeConstraint::kFloat16To32, kMaxRank},
+
+       // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_element_wise_is_infinity_operator_desc#tensor-support
+       /*is_infinite_input=*/{DataTypeConstraint::kFloat16To32, kMaxRank},
+
        /*logical_output=*/kUint8To32,
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_element_wise_abs_operator_desc#tensor-support
@@ -241,6 +234,10 @@ ContextProperties ContextImplDml::GetProperties(
        /*reciprocal_input=*/
        {DataTypeConstraint::kFloat16To32, kMaxRank},
 
+       // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_element_wise_round_operator_desc#tensor-support
+       /*round_even_input*/
+       {DataTypeConstraint::kFloat16To32, kMaxRank},
+
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_element_wise_sign_operator_desc#tensor-support
        /*sign_input=*/
        {DataTypeConstraint::kFloat16To32Int8To32, kMaxRank},
@@ -265,16 +262,18 @@ ContextProperties ContextImplDml::GetProperties(
        /*expand_input=*/{kFloat16To32Ints8To32, kMaxRank},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_gather_operator_desc#tensor-support
-       /*gather_input=*/kFloat16To32Ints8To32,
-       /*gather_indices=*/kGatherScatterIndicesSupportedDataTypes,
+       /*gather_input=*/{kFloat16To32Ints8To32, kMaxRank},
+       /*gather_indices=*/{kGatherScatterIndicesSupportedDataTypes, kMaxRank},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_gather_elements_operator_desc#tensor-support
-       /*gather_elements_input=*/kFloat16To32Ints8To32,
-       /*gather_elements_indices=*/kGatherScatterIndicesSupportedDataTypes,
+       /*gather_elements_input=*/{kFloat16To32Ints8To32, kMaxRank},
+       /*gather_elements_indices=*/
+       {kGatherScatterIndicesSupportedDataTypes, kMaxRank},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_gather_nd_operator_desc#tensor-support
-       /*gather_nd_input=*/kFloat16To32Ints8To32,
-       /*gather_nd_indices=*/kGatherScatterIndicesSupportedDataTypes,
+       /*gather_nd_input=*/{kFloat16To32Ints8To32, kMaxRank},
+       /*gather_nd_indices=*/
+       {kGatherScatterIndicesSupportedDataTypes, kMaxRank},
 
        // Gelu is emulated when the feature level is less than 5.1.
        // https://learn.microsoft.com/en-us/windows/ai/directml/api/ns-directml-dml_activation_gelu_operator_desc#availability
@@ -282,11 +281,20 @@ ContextProperties ContextImplDml::GetProperties(
        {DataTypeConstraint::kFloat16To32, kMaxRank},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_gemm_operator_desc#tensor-support
-       /*gemm_input=*/DataTypeConstraint::kFloat16To32,
+       /*gemm_a=*/{DataTypeConstraint::kFloat16To32, {2, 4}},
+       /*gemm_c=*/{DataTypeConstraint::kFloat16To32, SupportedRanks::UpTo(2)},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_gru_operator_desc#tensor-support
-       /*gru_input=*/DataTypeConstraint::kFloat16To32,
-       /*gru_cell_input=*/DataTypeConstraint::kFloat16To32,
+       /*gru_input=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(3)},
+       /*gru_bias=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(2)},
+       /*gru_output_sequence=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(4)},
+       /*gru_cell_input=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(2)},
+       /*gru_cell_bias=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(1)},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_activation_hard_sigmoid_operator_desc#tensor-support
        /*hard_sigmoid_input=*/
@@ -314,8 +322,16 @@ ContextProperties ContextImplDml::GetProperties(
        {DataTypeConstraint::kFloat16To32, kMaxRank},
 
        // https://learn.microsoft.com/en-us/windows/win32/api/directml/ns-directml-dml_lstm_operator_desc#tensor-support
-       /*lstm_input=*/DataTypeConstraint::kFloat16To32,
-       /*lstm_cell_input=*/DataTypeConstraint::kFloat16To32,
+       /*lstm_input=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(3)},
+       /*lstm_bias=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(2)},
+       /*lstm_output_sequence=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(4)},
+       /*lstm_cell_input=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(2)},
+       /*lstm_cell_bias=*/
+       {DataTypeConstraint::kFloat16To32, SupportedRanks::Exactly(1)},
 
        // Matmul is emulated by gemm however inputs are flattened to support
        // ranks greater than 4.
@@ -433,7 +449,7 @@ ContextProperties ContextImplDml::GetProperties(
        /*where_value=*/{kFloat16To32Ints8To32, kMaxRank}});
 
   if (feature_level >= DML_FEATURE_LEVEL_4_1) {
-    properties.data_type_limits.concat_inputs =
+    properties.data_type_limits.concat_inputs.data_types =
         DataTypeConstraint::kAllDataTypesAtLeast8bits;
     properties.data_type_limits.add_input.data_types =
         DataTypeConstraint::kFloat16To32Ints32To64;
@@ -456,11 +472,11 @@ ContextProperties ContextImplDml::GetProperties(
         DataTypeConstraint::kAllDataTypesAtLeast8bits;
     properties.data_type_limits.expand_input.data_types =
         DataTypeConstraint::kAllDataTypesAtLeast8bits;
-    properties.data_type_limits.gather_input =
+    properties.data_type_limits.gather_input.data_types =
         DataTypeConstraint::kAllDataTypesAtLeast8bits;
-    properties.data_type_limits.gather_elements_input =
+    properties.data_type_limits.gather_elements_input.data_types =
         DataTypeConstraint::kAllDataTypesAtLeast8bits;
-    properties.data_type_limits.gather_nd_input =
+    properties.data_type_limits.gather_nd_input.data_types =
         DataTypeConstraint::kAllDataTypesAtLeast8bits;
     properties.data_type_limits.not_equal_input.data_types =
         DataTypeConstraint::kAllDataTypesAtLeast8bits;
@@ -545,11 +561,9 @@ ContextProperties ContextImplDml::GetProperties(
   }
 
   if (feature_level >= DML_FEATURE_LEVEL_6_3) {
-    properties.data_type_limits.input = SupportedDataTypes::All();
-    properties.data_type_limits.constant = SupportedDataTypes::All();
+    properties.data_type_limits.input.data_types = SupportedDataTypes::All();
+    properties.data_type_limits.constant.data_types = SupportedDataTypes::All();
     properties.data_type_limits.dequantize_linear_input.data_types = kInts4To32;
-    properties.data_type_limits.dequantize_linear_zero_point.data_types =
-        kInts4To32;
     properties.data_type_limits.quantize_linear_zero_point.data_types =
         DataTypeConstraint::kInts4ToInts8;
   }
@@ -560,14 +574,29 @@ ContextProperties ContextImplDml::GetProperties(
 ContextImplDml::ContextImplDml(
     scoped_refptr<Adapter> adapter,
     mojo::PendingReceiver<mojom::WebNNContext> receiver,
-    WebNNContextProviderImpl* context_provider,
+    base::WeakPtr<WebNNContextProviderImpl> context_provider,
     mojom::CreateContextOptionsPtr options,
+    mojo::ScopedDataPipeConsumerHandle write_tensor_consumer,
+    mojo::ScopedDataPipeProducerHandle read_tensor_producer,
     std::unique_ptr<CommandRecorder> command_recorder,
-    const gpu::GpuFeatureInfo& gpu_feature_info)
+    const gpu::GpuFeatureInfo& gpu_feature_info,
+    std::unique_ptr<ScopedGpuSequence> gpu_sequence,
+    scoped_refptr<gpu::MemoryTracker> memory_tracker,
+    scoped_refptr<base::SingleThreadTaskRunner> owning_task_runner,
+    gpu::SharedImageManager* shared_image_manager,
+    scoped_refptr<base::SingleThreadTaskRunner> main_task_runner)
     : WebNNContextImpl(std::move(receiver),
-                       context_provider,
+                       std::move(context_provider),
+                       ContextBackendUma::kDirectML,
                        GetProperties(adapter->max_supported_feature_level()),
-                       std::move(options)),
+                       std::move(options),
+                       std::move(write_tensor_consumer),
+                       std::move(read_tensor_producer),
+                       std::move(gpu_sequence),
+                       std::move(memory_tracker),
+                       std::move(owning_task_runner),
+                       shared_image_manager,
+                       std::move(main_task_runner)),
       adapter_(std::move(adapter)),
       command_recorder_(std::move(command_recorder)),
       gpu_feature_info_(gpu_feature_info) {
@@ -577,55 +606,40 @@ ContextImplDml::ContextImplDml(
 ContextImplDml::~ContextImplDml() = default;
 
 base::WeakPtr<WebNNContextImpl> ContextImplDml::AsWeakPtr() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DCHECK_CALLED_ON_VALID_SEQUENCE(gpu_sequence_checker_);
   return weak_factory_.GetWeakPtr();
 }
 
-// static
-void ContextImplDml::SetBackendForTesting(
-    BackendForTesting* backend_for_testing) {
-  g_backend_for_testing = backend_for_testing;
-}
-
 void ContextImplDml::CreateGraphImpl(
+    mojo::PendingAssociatedReceiver<mojom::WebNNGraph> receiver,
     mojom::GraphInfoPtr graph_info,
     WebNNGraphImpl::ComputeResourceInfo compute_resource_info,
-    base::flat_map<uint64_t, std::unique_ptr<WebNNConstantOperand>>
+    base::flat_map<OperandId, std::unique_ptr<WebNNConstantOperand>>
         constant_operands,
+    base::flat_map<OperandId, scoped_refptr<WebNNTensorImpl>>
+        constant_tensor_operands,
     WebNNContextImpl::CreateGraphImplCallback callback) {
-  if (g_backend_for_testing) {
-    g_backend_for_testing->CreateGraphImpl(
-        this, std::move(compute_resource_info), std::move(callback));
-    return;
-  }
-
   GraphImplDml::CreateAndBuild(
-      adapter_, weak_factory_.GetWeakPtr(), std::move(graph_info),
-      std::move(compute_resource_info), std::move(constant_operands),
+      std::move(receiver), adapter_, weak_factory_.GetWeakPtr(),
+      std::move(graph_info), std::move(compute_resource_info),
+      std::move(constant_operands), std::move(constant_tensor_operands),
       std::move(callback),
       gpu_feature_info_->IsWorkaroundEnabled(
           gpu::DISABLE_DML_META_COMMANDS_FOR_GPU));
 }
 
-void ContextImplDml::CreateTensorImpl(
+base::expected<scoped_refptr<WebNNTensorImpl>, mojom::ErrorPtr>
+ContextImplDml::CreateTensorImpl(
     mojo::PendingAssociatedReceiver<mojom::WebNNTensor> receiver,
-    mojom::TensorInfoPtr tensor_info,
-    CreateTensorImplCallback callback) {
-  if (g_backend_for_testing) {
-    g_backend_for_testing->CreateTensorImpl(
-        this, std::move(receiver), std::move(tensor_info), std::move(callback));
-    return;
-  }
-
+    mojom::TensorInfoPtr tensor_info) {
   // DML requires resources to be in multiple of 4 bytes.
   // https://learn.microsoft.com/en-us/windows/ai/directml/dml-helper-functions#dmlcalcbuffertensorsize
   constexpr uint64_t kDMLBufferAlignment = 4ull;
   if (std::numeric_limits<uint64_t>::max() - kDMLBufferAlignment <
       static_cast<uint64_t>(tensor_info->descriptor.PackedByteLength())) {
     LOG(ERROR) << "[WebNN] Tensor is too large to create.";
-    HandleTensorCreationFailure("Failed to create tensor.",
-                                std::move(callback));
-    return;
+    return base::unexpected(CreateError(mojom::Error::Code::kUnknownError,
+                                        "Failed to create tensor."));
   }
 
   const uint64_t aligned_buffer_byte_size = base::bits::AlignUp(
@@ -640,7 +654,8 @@ void ContextImplDml::CreateTensorImpl(
   if (adapter_->IsUMA()) {
     // Create a buffer configured with memory properties based on
     // usage.
-    if (tensor_info->usage.Has(MLTensorUsageFlags::kWrite)) {
+    if (tensor_info->usage.Has(MLTensorUsageFlags::kWrite) ||
+        tensor_info->usage.Has(MLTensorUsageFlags::kGraphConstant)) {
       // Upload buffer is used when the buffer mostly CPU writes but
       // could also CPU read. A upload buffer provides less bandwidth for CPU
       // reads in favor of GPU writes being optimal.
@@ -667,18 +682,39 @@ void ContextImplDml::CreateTensorImpl(
   }
 
   if (FAILED(hr)) {
-    HandleTensorCreationFailure("Failed to create tensor.",
-                                std::move(callback));
     HandleContextLostOrCrash("Failed to create the external buffer.", hr);
-    return;
+    return base::unexpected(CreateError(mojom::Error::Code::kUnknownError,
+                                        "Failed to create tensor."));
   }
 
   // The receiver bound to WebNNTensorImpl.
   //
   // Safe to use ContextImplDml* because this context owns the buffer
   // being connected and that context cannot destruct before the buffer.
-  std::move(callback).Run(std::make_unique<TensorImplDml>(
-      std::move(receiver), std::move(buffer), this, std::move(tensor_info)));
+  return base::MakeRefCounted<TensorImplDml>(
+      std::move(receiver), std::move(buffer), *this, std::move(tensor_info));
+}
+
+base::expected<scoped_refptr<WebNNTensorImpl>, mojom::ErrorPtr>
+ContextImplDml::CreateTensorFromSharedImageImpl(
+    mojo::PendingAssociatedReceiver<mojom::WebNNTensor> receiver,
+    mojom::TensorInfoPtr tensor_info,
+    WebNNTensorImpl::RepresentationPtr representation) {
+  // Validate D3D12 buffer size matches TensorInfo.
+  // DML requires resources to be in multiple of 4 bytes.
+  // https://learn.microsoft.com/en-us/windows/ai/directml/dml-helper-functions#dmlcalcbuffertensorsize
+  if (representation->GetD3D12Buffer()->GetDesc().Width !=
+      base::bits::AlignUp(
+          static_cast<uint64_t>(tensor_info->descriptor.PackedByteLength()),
+          4ull)) {
+    LOG(ERROR) << "[WebNN] Tensor size mismatched for mailbox.";
+    return base::unexpected(CreateError(mojom::Error::Code::kUnknownError,
+                                        "Failed to create tensor."));
+  }
+
+  return base::MakeRefCounted<TensorImplDml>(std::move(receiver),
+                                             std::move(representation), *this,
+                                             std::move(tensor_info));
 }
 
 void ContextImplDml::ReadTensor(
@@ -688,9 +724,18 @@ void ContextImplDml::ReadTensor(
 
   HRESULT hr = S_OK;
 
+  // Fast-path UMA mapping must be disabled for WebGPU interop since another
+  // queue could be writing to the buffer, and the CPU could read stale data
+  // unless the GPU waits on the appropriate fence.
+  // TODO(crbug.com/434683792): consider re-enabling this by checking the
+  // external fence.
+  const bool is_uma_mapping_allowed =
+      !src_tensor->usage().Has(MLTensorUsageFlags::kWebGpuInterop);
+
   // Map entire buffer to readback the output data.
-  if (adapter_->IsUMA() && adapter_->command_queue()->GetCompletedValue() >=
-                               src_tensor->last_submission_fence_value()) {
+  if (is_uma_mapping_allowed && adapter_->IsUMA() &&
+      adapter_->command_queue()->GetCompletedValue() >=
+          src_tensor->last_submission_fence_value()) {
     ContextImplDml::OnReadbackComplete(src_tensor->buffer(), src_tensor_size,
                                        std::move(callback), hr);
     return;
@@ -760,8 +805,9 @@ void ContextImplDml::OnReadbackComplete(
     return;
   }
 
-  mojo_base::BigBuffer dst_buffer(base::span(
-      static_cast<const uint8_t*>(mapped_download_data), read_byte_size));
+  mojo_base::BigBuffer dst_buffer =
+      WriteDataToDataPipeOrBigBuffer(UNSAFE_TODO(base::span(
+          static_cast<const uint8_t*>(mapped_download_data), read_byte_size)));
 
   download_buffer->Unmap(0, nullptr);
 
@@ -774,11 +820,21 @@ void ContextImplDml::WriteTensor(TensorImplDml* dst_tensor,
   HRESULT hr = S_OK;
   ComPtr<ID3D12Resource> buffer_to_map = dst_tensor->buffer();
 
+  // Fast-path UMA mapping must be disabled for WebGPU interop since another
+  // queue could be reading from the buffer, and the CPU could overwrite
+  // in-flight GPU data unless the GPU waits on the appropriate fence.
+  // TODO(crbug.com/434683792): consider re-enabling this by checking the
+  // external fence.
+  const bool is_uma_mapping_allowed =
+      !dst_tensor->usage().Has(MLTensorUsageFlags::kWebGpuInterop);
+
   // Create a staging buffer to upload data into when the existing buffer
   // cannot be updated by the CPU.
-  if (!adapter_->IsUMA() || adapter_->command_queue()->GetCompletedValue() <
-                                dst_tensor->last_submission_fence_value()) {
-    hr = CreateUploadBuffer(adapter_->d3d12_device(), src_buffer.size(),
+  if (!is_uma_mapping_allowed || !adapter_->IsUMA() ||
+      adapter_->command_queue()->GetCompletedValue() <
+          dst_tensor->last_submission_fence_value()) {
+    hr = CreateUploadBuffer(adapter_->d3d12_device(),
+                            dst_tensor->PackedByteLength(),
                             L"WebNN_Upload_Buffer", buffer_to_map);
     if (FAILED(hr)) {
       HandleContextLostOrCrash("Failed to create the upload buffer.", hr);
@@ -799,9 +855,10 @@ void ContextImplDml::WriteTensor(TensorImplDml* dst_tensor,
   CHECK(mapped_buffer_data);
 
   // SAFETY: `buffer_to_map` was constructed with size `src_buffer.size()`.
-  UNSAFE_BUFFERS(
-      base::span(static_cast<uint8_t*>(mapped_buffer_data), src_buffer.size()))
-      .copy_from(src_buffer);
+  ReadDataFromBigBufferOrDataPipe(
+      std::move(src_buffer),
+      UNSAFE_BUFFERS(base::span(static_cast<uint8_t*>(mapped_buffer_data),
+                                dst_tensor->PackedByteLength())));
 
   buffer_to_map->Unmap(0, nullptr);
 
@@ -814,7 +871,7 @@ void ContextImplDml::WriteTensor(TensorImplDml* dst_tensor,
     }
 
     command_recorder_->UploadTensorWithBarrier(
-        dst_tensor, std::move(buffer_to_map), src_buffer.size());
+        dst_tensor, std::move(buffer_to_map), dst_tensor->PackedByteLength());
 
     // TODO(crbug.com/40278771): consider not submitting after every write.
     // CloseAndExecute() only needs to be called once, when the tensor is read
@@ -892,7 +949,8 @@ void ContextImplDml::HandleContextLostOrCrash(std::string_view message_for_log,
     // device removal.
     // TODO(crbug.com/364445586): Move non-GPU backends like TFLite outside of
     // the GPU process.
-    context_provider()->DestroyContextsAndKillGpuProcess("device removed.");
+    OnLost("Device removed.");
+    DestroyAllContextsAndKillGpuProcess();
     return;
   }
 
@@ -912,14 +970,8 @@ void ContextImplDml::HandleContextLostOrCrash(std::string_view message_for_log,
   CHECK(hr == E_OUTOFMEMORY || hr == DXGI_ERROR_DEVICE_RESET);
 }
 
-void ContextImplDml::RemoveDeviceForTesting() {
-  CHECK_IS_TEST();
-
-  ComPtr<ID3D12Device5> d3d12_device_5;
-  CHECK_EQ(
-      adapter_->d3d12_device()->QueryInterface(IID_PPV_ARGS(&d3d12_device_5)),
-      S_OK);
-  d3d12_device_5->RemoveDevice();
+CommandQueue* ContextImplDml::GetCommandQueue() const {
+  return adapter_->command_queue();
 }
 
 }  // namespace webnn::dml

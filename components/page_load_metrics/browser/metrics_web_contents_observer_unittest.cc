@@ -5,7 +5,9 @@
 #include "components/page_load_metrics/browser/metrics_web_contents_observer.h"
 
 #include <memory>
+#include <utility>
 
+#include "base/byte_count.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/process/kill.h"
@@ -17,7 +19,9 @@
 #include "components/page_load_metrics/browser/page_load_metrics_test_content_browser_client.h"
 #include "components/page_load_metrics/browser/page_load_tracker.h"
 #include "components/page_load_metrics/browser/test_metrics_web_contents_observer_embedder.h"
+#include "components/page_load_metrics/common/features.h"
 #include "components/page_load_metrics/common/page_load_metrics.mojom.h"
+#include "components/page_load_metrics/common/page_load_timing.h"
 #include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents_delegate.h"
@@ -32,12 +36,11 @@
 #include "services/network/public/mojom/fetch_api.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/abseil-cpp/absl/utility/utility.h"
-#include "third_party/blink/public/common/performance/performance_timeline_constants.h"
 #include "third_party/blink/public/common/use_counter/use_counter_feature.h"
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
 #include "third_party/blink/public/mojom/use_counter/use_counter_feature.mojom-shared.h"
+#include "third_party/blink/public/web/web_performance_metrics_for_reporting.h"
 #include "url/url_constants.h"
 
 using content::NavigationSimulator;
@@ -68,7 +71,7 @@ blink::mojom::ResourceLoadInfoPtr CreateResourceLoadInfo(
   resource_load_info->original_url = url;
   resource_load_info->request_destination = request_destination;
   resource_load_info->was_cached = false;
-  resource_load_info->raw_body_bytes = 0;
+  resource_load_info->raw_body_bytes = base::ByteCount(0);
   resource_load_info->net_error = net::OK;
   resource_load_info->network_info = blink::mojom::CommonNetworkInfo::New();
   resource_load_info->network_info->remote_endpoint = net::IPEndPoint();
@@ -79,7 +82,8 @@ blink::mojom::ResourceLoadInfoPtr CreateResourceLoadInfo(
 }  //  namespace
 
 class MetricsWebContentsObserverTest
-    : public content::RenderViewHostTestHarness {
+    : public content::RenderViewHostTestHarness,
+      public testing::WithParamInterface<bool> {
  public:
   MetricsWebContentsObserverTest() {
     mojom::PageLoadTiming timing;
@@ -128,10 +132,10 @@ class MetricsWebContentsObserverTest
         std::vector<blink::UseCounterFeature>(),
         std::vector<mojom::ResourceDataUpdatePtr>(),
         mojom::FrameRenderDataUpdatePtr(std::in_place), timing.Clone(),
-        mojom::InputTimingPtr(std::in_place), std::nullopt,
-        mojom::SoftNavigationMetrics::New(
-            blink::kSoftNavigationCountDefaultValue, base::Milliseconds(0),
-            std::string(), mojom::LargestContentfulPaintTiming::New()));
+        std::vector<mojom::EventTimingPtr>(), std::nullopt,
+        std::vector<mojom::SoftNavigationMetricsPtr>(),
+        std::vector<mojom::LargestContentfulPaintTimingPtr>(),
+        std::vector<mojom::CustomUserTimingMarkPtr>());
   }
 
   void SimulateTimingUpdate(const mojom::PageLoadTiming& timing,
@@ -156,10 +160,10 @@ class MetricsWebContentsObserverTest
         std::vector<mojom::ResourceDataUpdatePtr>(),
         mojom::FrameRenderDataUpdatePtr(std::in_place),
         mojom::CpuTimingPtr(std::in_place),
-        mojom::InputTimingPtr(std::in_place), std::nullopt,
-        mojom::SoftNavigationMetrics::New(
-            blink::kSoftNavigationCountDefaultValue, base::Milliseconds(0),
-            std::string(), mojom::LargestContentfulPaintTiming::New()));
+        std::vector<mojom::EventTimingPtr>(), std::nullopt,
+        std::vector<mojom::SoftNavigationMetricsPtr>(),
+        std::vector<mojom::LargestContentfulPaintTimingPtr>(),
+        std::vector<mojom::CustomUserTimingMarkPtr>());
   }
 
   void SimulateCustomUserTimingUpdate(
@@ -287,7 +291,9 @@ class MetricsWebContentsObserverTest
   raw_ptr<content::ContentBrowserClient> original_browser_client_ = nullptr;
 };
 
-TEST_F(MetricsWebContentsObserverTest, SuccessfulMainFrameNavigation) {
+INSTANTIATE_TEST_SUITE_P(All, MetricsWebContentsObserverTest, testing::Bool());
+
+TEST_P(MetricsWebContentsObserverTest, SuccessfulMainFrameNavigation) {
   mojom::PageLoadTiming timing;
   page_load_metrics::InitPageLoadTimingForTest(&timing);
   timing.navigation_start = base::Time::FromSecondsSinceUnixEpoch(1);
@@ -320,7 +326,7 @@ TEST_F(MetricsWebContentsObserverTest, SuccessfulMainFrameNavigation) {
   CheckNoErrorEvents();
 }
 
-TEST_F(MetricsWebContentsObserverTest,
+TEST_P(MetricsWebContentsObserverTest,
        DISABLED_MainFrameNavigationInternalAbort) {
   auto navigation = content::NavigationSimulator::CreateBrowserInitiated(
       GURL(kDefaultTestUrl), web_contents());
@@ -329,7 +335,7 @@ TEST_F(MetricsWebContentsObserverTest,
   ASSERT_EQ(kDefaultTestUrl, observed_aborted_urls().front().spec());
 }
 
-TEST_F(MetricsWebContentsObserverTest, SubFrame) {
+TEST_P(MetricsWebContentsObserverTest, SubFrame) {
   mojom::PageLoadTiming timing;
   page_load_metrics::InitPageLoadTimingForTest(&timing);
   timing.navigation_start = base::Time::FromSecondsSinceUnixEpoch(1);
@@ -381,7 +387,7 @@ TEST_F(MetricsWebContentsObserverTest, SubFrame) {
   CheckNoErrorEvents();
 }
 
-TEST_F(MetricsWebContentsObserverTest, SameDocumentNoTrigger) {
+TEST_P(MetricsWebContentsObserverTest, SameDocumentNoTrigger) {
   mojom::PageLoadTiming timing;
   page_load_metrics::InitPageLoadTimingForTest(&timing);
   timing.navigation_start = base::Time::FromSecondsSinceUnixEpoch(1);
@@ -413,7 +419,7 @@ TEST_F(MetricsWebContentsObserverTest, SameDocumentNoTrigger) {
   CheckNoErrorEvents();
 }
 
-TEST_F(MetricsWebContentsObserverTest, DontLogIrrelevantNavigation) {
+TEST_P(MetricsWebContentsObserverTest, DontLogIrrelevantNavigation) {
   mojom::PageLoadTiming timing;
   page_load_metrics::InitPageLoadTimingForTest(&timing);
   timing.navigation_start = base::Time::FromSecondsSinceUnixEpoch(10);
@@ -438,7 +444,7 @@ TEST_F(MetricsWebContentsObserverTest, DontLogIrrelevantNavigation) {
   CheckTotalErrorEvents();
 }
 
-TEST_F(MetricsWebContentsObserverTest, EmptyTimingError) {
+TEST_P(MetricsWebContentsObserverTest, EmptyTimingError) {
   // Page load timing errors are not being reported when the error occurs for a
   // page that gets preserved in the back/forward cache.
   // TODO(crbug.com/40213776): Fix this.
@@ -466,7 +472,7 @@ TEST_F(MetricsWebContentsObserverTest, EmptyTimingError) {
       page_load_metrics::internal::INVALID_EMPTY_TIMING, 1);
 }
 
-TEST_F(MetricsWebContentsObserverTest, NullNavigationStartError) {
+TEST_P(MetricsWebContentsObserverTest, NullNavigationStartError) {
   // Page load timing errors are not being reported when the error occurs for a
   // page that gets preserved in the back/forward cache.
   // TODO(crbug.com/40213776): Fix this.
@@ -495,7 +501,7 @@ TEST_F(MetricsWebContentsObserverTest, NullNavigationStartError) {
       page_load_metrics::internal::INVALID_NULL_NAVIGATION_START, 1);
 }
 
-TEST_F(MetricsWebContentsObserverTest, TimingOrderError) {
+TEST_P(MetricsWebContentsObserverTest, TimingOrderError) {
   // Page load timing errors are not being reported when the error occurs for a
   // page that gets preserved in the back/forward cache.
   // TODO(crbug.com/40213776): Fix this.
@@ -525,7 +531,7 @@ TEST_F(MetricsWebContentsObserverTest, TimingOrderError) {
       page_load_metrics::internal::INVALID_ORDER_PARSE_START_PARSE_STOP, 1);
 }
 
-TEST_F(MetricsWebContentsObserverTest, BadIPC) {
+TEST_P(MetricsWebContentsObserverTest, BadIPC) {
   mojom::PageLoadTiming timing;
   page_load_metrics::InitPageLoadTimingForTest(&timing);
   timing.navigation_start = base::Time::FromSecondsSinceUnixEpoch(10);
@@ -545,7 +551,7 @@ TEST_F(MetricsWebContentsObserverTest, BadIPC) {
   CheckTotalErrorEvents();
 }
 
-TEST_F(MetricsWebContentsObserverTest, ObservePartialNavigation) {
+TEST_P(MetricsWebContentsObserverTest, ObservePartialNavigation) {
   // Reset the state of the tests, and attach the MetricsWebContentsObserver in
   // the middle of a navigation. This tests that the class is robust to only
   // observing some of a navigation.
@@ -576,7 +582,7 @@ TEST_F(MetricsWebContentsObserverTest, ObservePartialNavigation) {
   CheckTotalErrorEvents();
 }
 
-TEST_F(MetricsWebContentsObserverTest, StopObservingOnCommit) {
+TEST_P(MetricsWebContentsObserverTest, StopObservingOnCommit) {
   ASSERT_TRUE(completed_filtered_urls().empty());
 
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
@@ -601,7 +607,7 @@ TEST_F(MetricsWebContentsObserverTest, StopObservingOnCommit) {
             completed_filtered_urls());
 }
 
-TEST_F(MetricsWebContentsObserverTest, StopObservingOnStart) {
+TEST_P(MetricsWebContentsObserverTest, StopObservingOnStart) {
   ASSERT_TRUE(completed_filtered_urls().empty());
 
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
@@ -628,7 +634,7 @@ TEST_F(MetricsWebContentsObserverTest, StopObservingOnStart) {
 
 // We buffer cross frame timings in order to provide a consistent view of
 // timing data to observers. See crbug.com/722860 for more.
-TEST_F(MetricsWebContentsObserverTest, OutOfOrderCrossFrameTiming) {
+TEST_P(MetricsWebContentsObserverTest, OutOfOrderCrossFrameTiming) {
   mojom::PageLoadTiming timing;
   page_load_metrics::InitPageLoadTimingForTest(&timing);
   timing.navigation_start = base::Time::FromSecondsSinceUnixEpoch(1);
@@ -692,7 +698,7 @@ TEST_F(MetricsWebContentsObserverTest, OutOfOrderCrossFrameTiming) {
 
 // We buffer cross-frame paint updates to account for paint timings from
 // different frames arriving out of order.
-TEST_F(MetricsWebContentsObserverTest, OutOfOrderCrossFrameTiming2) {
+TEST_P(MetricsWebContentsObserverTest, OutOfOrderCrossFrameTiming2) {
   // Dispatch a timing update for the main frame that includes a first
   // paint. This should be buffered, with the dispatch timer running.
   mojom::PageLoadTiming timing;
@@ -771,7 +777,7 @@ TEST_F(MetricsWebContentsObserverTest, OutOfOrderCrossFrameTiming2) {
   CheckNoErrorEvents();
 }
 
-TEST_F(MetricsWebContentsObserverTest, FlushBufferOnAppBackground) {
+TEST_P(MetricsWebContentsObserverTest, FlushBufferOnAppBackground) {
   mojom::PageLoadTiming timing;
   PopulatePageLoadTiming(&timing);
   timing.paint_timing->first_paint = base::Milliseconds(100000);
@@ -784,7 +790,7 @@ TEST_F(MetricsWebContentsObserverTest, FlushBufferOnAppBackground) {
   ASSERT_EQ(1, CountUpdatedTimingReported());
 }
 
-TEST_F(MetricsWebContentsObserverTest,
+TEST_P(MetricsWebContentsObserverTest,
        FirstInputDelayMissingFirstInputTimestamp) {
   mojom::PageLoadTiming timing;
   PopulatePageLoadTiming(&timing);
@@ -813,7 +819,7 @@ TEST_F(MetricsWebContentsObserverTest,
   CheckTotalErrorEvents();
 }
 
-TEST_F(MetricsWebContentsObserverTest,
+TEST_P(MetricsWebContentsObserverTest,
        FirstInputTimestampMissingFirstInputDelay) {
   mojom::PageLoadTiming timing;
   PopulatePageLoadTiming(&timing);
@@ -845,7 +851,7 @@ TEST_F(MetricsWebContentsObserverTest,
 // Main frame delivers an input notification. Subsequently, a subframe delivers
 // an input notification, where the input occurred first. Verify that
 // FirstInputDelay and FirstInputTimestamp come from the subframe.
-TEST_F(MetricsWebContentsObserverTest,
+TEST_P(MetricsWebContentsObserverTest,
        FirstInputDelayAndTimingSubframeFirstDeliveredSecond) {
   mojom::PageLoadTiming timing;
   PopulatePageLoadTiming(&timing);
@@ -894,7 +900,7 @@ TEST_F(MetricsWebContentsObserverTest,
 // A subframe delivers an input notification. Subsequently, the mainframe
 // delivers an input notification, where the input occurred first. Verify that
 // FirstInputDelay and FirstInputTimestamp come from the main frame.
-TEST_F(MetricsWebContentsObserverTest,
+TEST_P(MetricsWebContentsObserverTest,
        FirstInputDelayAndTimingMainframeFirstDeliveredSecond) {
   // We need to navigate before we can navigate the subframe.
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
@@ -945,7 +951,7 @@ TEST_F(MetricsWebContentsObserverTest,
   CheckNoErrorEvents();
 }
 
-TEST_F(MetricsWebContentsObserverTest, DispatchDelayedMetricsOnPageClose) {
+TEST_P(MetricsWebContentsObserverTest, DispatchDelayedMetricsOnPageClose) {
   mojom::PageLoadTiming timing;
   PopulatePageLoadTiming(&timing);
   timing.paint_timing->first_paint = base::Milliseconds(1000);
@@ -977,7 +983,7 @@ TEST_F(MetricsWebContentsObserverTest, DispatchDelayedMetricsOnPageClose) {
 }
 
 // Make sure the dispatch of CPU occurs immediately.
-TEST_F(MetricsWebContentsObserverTest, DispatchCpuMetricsImmediately) {
+TEST_P(MetricsWebContentsObserverTest, DispatchCpuMetricsImmediately) {
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL(kDefaultTestUrl));
 
@@ -997,7 +1003,7 @@ TEST_F(MetricsWebContentsObserverTest, DispatchCpuMetricsImmediately) {
   CheckNoErrorEvents();
 }
 
-TEST_F(MetricsWebContentsObserverTest, OnLoadedResource_MainFrame) {
+TEST_P(MetricsWebContentsObserverTest, OnLoadedResource_MainFrame) {
   GURL main_resource_url(kDefaultTestUrl);
   content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents(),
                                                              main_resource_url);
@@ -1031,7 +1037,7 @@ TEST_F(MetricsWebContentsObserverTest, OnLoadedResource_MainFrame) {
             loaded_resources().back().final_url);
 }
 
-TEST_F(MetricsWebContentsObserverTest, OnLoadedResource_Subresource) {
+TEST_P(MetricsWebContentsObserverTest, OnLoadedResource_Subresource) {
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL(kDefaultTestUrl));
   GURL loaded_resource_url("http://www.other.com/");
@@ -1045,7 +1051,7 @@ TEST_F(MetricsWebContentsObserverTest, OnLoadedResource_Subresource) {
             loaded_resources().back().final_url);
 }
 
-TEST_F(MetricsWebContentsObserverTest,
+TEST_P(MetricsWebContentsObserverTest,
        OnLoadedResource_ResourceFromOtherRFHIgnored) {
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL(kDefaultTestUrl));
@@ -1065,7 +1071,7 @@ TEST_F(MetricsWebContentsObserverTest,
   EXPECT_TRUE(loaded_resources().empty());
 }
 
-TEST_F(MetricsWebContentsObserverTest, RecordFeatureUsage) {
+TEST_P(MetricsWebContentsObserverTest, RecordFeatureUsage) {
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL(kDefaultTestUrl));
   ASSERT_EQ(main_rfh()->GetLastCommittedURL().spec(), GURL(kDefaultTestUrl));
@@ -1089,7 +1095,7 @@ TEST_F(MetricsWebContentsObserverTest, RecordFeatureUsage) {
   EXPECT_EQ(observed_features()[1], feature2);
 }
 
-TEST_F(MetricsWebContentsObserverTest, RecordFeatureUsageNoObserver) {
+TEST_P(MetricsWebContentsObserverTest, RecordFeatureUsageNoObserver) {
   // Reset the state of the tests, and don't add an observer.
   DeleteContents();
   SetContents(CreateTestWebContents());
@@ -1101,11 +1107,10 @@ TEST_F(MetricsWebContentsObserverTest, RecordFeatureUsageNoObserver) {
                    blink::mojom::WebFeature::kFormAttribute});
 }
 
-TEST_F(MetricsWebContentsObserverTest, CustomUserTiming) {
+TEST_P(MetricsWebContentsObserverTest, CustomUserTiming) {
   content::NavigationSimulator::NavigateAndCommitFromBrowser(
       web_contents(), GURL(kDefaultTestUrl));
   content::RenderFrameHost* rfh = web_contents()->GetPrimaryMainFrame();
-
   mojom::CustomUserTimingMark custom_timing;
   custom_timing.mark_name = "fake_custom_mark";
   custom_timing.start_time = base::Milliseconds(1000);
@@ -1238,7 +1243,7 @@ class MetricsWebContentsObserverBackForwardCacheDisabledTest
  public:
   MetricsWebContentsObserverBackForwardCacheDisabledTest() {
     feature_list_.InitWithFeaturesAndParameters({},
-                                                {features::kBackForwardCache});
+                                                {::features::kBackForwardCache});
   }
 
   ~MetricsWebContentsObserverBackForwardCacheDisabledTest() override = default;
@@ -1312,11 +1317,6 @@ class MetricsWebContentsObserverNonPrimaryPageTest
       return CONTINUE_OBSERVING;
     }
 
-    void OnV8MemoryChanged(
-        const std::vector<MemoryUpdate>& memory_updates) override {
-      owner_->OnV8MemoryChanged(committed_url_, memory_updates);
-    }
-
    private:
     raw_ptr<MetricsWebContentsObserverNonPrimaryPageTest> owner_;
     GURL committed_url_;
@@ -1343,51 +1343,6 @@ class MetricsWebContentsObserverNonPrimaryPageTest
       override {
     return std::make_unique<Embedder>(this);
   }
-
-  void OnV8MemoryChanged(const GURL& url,
-                         const std::vector<MemoryUpdate>& memory_updates) {
-    std::vector<MemoryUpdate>& updates_for_url = observed_memory_updates_[url];
-    updates_for_url.insert(updates_for_url.end(), memory_updates.begin(),
-                           memory_updates.end());
-  }
-
- protected:
-  std::map<GURL, std::vector<MemoryUpdate>> observed_memory_updates_;
 };
-
-TEST_F(MetricsWebContentsObserverNonPrimaryPageTest, MemoryUpdates) {
-  // Go to the URL1.
-  content::NavigationSimulator::NavigateAndCommitFromBrowser(
-      web_contents(), GURL(kDefaultTestUrl));
-  ASSERT_EQ(main_rfh()->GetLastCommittedURL().spec(), GURL(kDefaultTestUrl));
-  content::GlobalRenderFrameHostId rfh1_id = main_rfh()->GetGlobalId();
-
-  ASSERT_EQ(0, CountCompleteTimingReported());
-  EXPECT_EQ(0, CountOnBackForwardCacheEntered());
-  EXPECT_EQ(1, tracker_committed_count());
-
-  // Go to the URL2.
-  content::NavigationSimulator::NavigateAndCommitFromBrowser(
-      web_contents(), GURL(kDefaultTestUrl2));
-  ASSERT_EQ(main_rfh()->GetLastCommittedURL().spec(), GURL(kDefaultTestUrl2));
-  content::GlobalRenderFrameHostId rfh2_id = main_rfh()->GetGlobalId();
-
-  ASSERT_EQ(1, CountCompleteTimingReported());
-  EXPECT_EQ(1, CountOnBackForwardCacheEntered());
-  EXPECT_EQ(2, tracker_committed_count());
-
-  std::vector<MemoryUpdate> memory_updates = {{rfh1_id, 100}, {rfh2_id, 200}};
-  observer()->OnV8MemoryChanged(memory_updates);
-
-  // Verify that memory updates are observed both in primary URL2 and
-  // non-primary URL1.
-  ASSERT_EQ(2u, observed_memory_updates_.size());
-  ASSERT_EQ(1u, observed_memory_updates_[GURL(kDefaultTestUrl)].size());
-  EXPECT_EQ(100,
-            observed_memory_updates_[GURL(kDefaultTestUrl)][0].delta_bytes);
-  ASSERT_EQ(1u, observed_memory_updates_[GURL(kDefaultTestUrl2)].size());
-  EXPECT_EQ(200,
-            observed_memory_updates_[GURL(kDefaultTestUrl2)][0].delta_bytes);
-}
 
 }  // namespace page_load_metrics

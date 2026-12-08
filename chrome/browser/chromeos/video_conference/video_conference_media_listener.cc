@@ -21,7 +21,7 @@ VideoConferenceMediaListener::VideoConferenceMediaListener(
     base::RepeatingCallback<void()> media_usage_update_callback,
     base::RepeatingCallback<VideoConferenceWebApp*(content::WebContents*)>
         create_vc_web_app_callback,
-    base::RepeatingCallback<void(crosapi::mojom::VideoConferenceMediaDevice,
+    base::RepeatingCallback<void(ash::VideoConferenceMediaDevice,
                                  const std::u16string&)>
         device_used_while_disabled_callback)
     : media_usage_update_callback_(std::move(media_usage_update_callback)),
@@ -36,17 +36,15 @@ VideoConferenceMediaListener::VideoConferenceMediaListener(
 VideoConferenceMediaListener::~VideoConferenceMediaListener() = default;
 
 void VideoConferenceMediaListener::SetSystemMediaDeviceStatus(
-    crosapi::mojom::VideoConferenceMediaDevice device,
-    bool disabled) {
+    ash::VideoConferenceMediaDevice device,
+    bool enabled) {
   switch (device) {
-    case crosapi::mojom::VideoConferenceMediaDevice::kCamera:
-      camera_system_disabled_ = disabled;
+    case ash::VideoConferenceMediaDevice::kCamera:
+      camera_system_enabled_ = enabled;
       break;
-    case crosapi::mojom::VideoConferenceMediaDevice::kMicrophone:
-      microphone_system_disabled_ = disabled;
+    case ash::VideoConferenceMediaDevice::kMicrophone:
+      microphone_system_enabled_ = enabled;
       break;
-    case crosapi::mojom::VideoConferenceMediaDevice::kUnusedDefault:
-      return;
   }
 }
 
@@ -75,11 +73,10 @@ void VideoConferenceMediaListener::OnIsCapturingVideoChanged(
 
     // This will be an AnchoredNudge, which is only visible if the tray is
     // visible; so we have to call this after media_usage_update_callback_.
-    if (camera_system_disabled_ && !prev_is_capturing_video &&
+    if (!camera_system_enabled_ && !prev_is_capturing_video &&
         is_capturing_video) {
       device_used_while_disabled_callback_.Run(
-          crosapi::mojom::VideoConferenceMediaDevice::kCamera,
-          contents->GetTitle());
+          ash::VideoConferenceMediaDevice::kCamera, contents->GetTitle());
     }
   }
 }
@@ -110,13 +107,20 @@ void VideoConferenceMediaListener::OnIsCapturingAudioChanged(
 
     // This will be an AnchoredNudge, which is only visible if the tray is
     // visible; so we have to call this after media_usage_update_callback_.
-    if (microphone_system_disabled_ && !prev_is_capturing_audio &&
+    if (!microphone_system_enabled_ && !prev_is_capturing_audio &&
         is_capturing_audio) {
       device_used_while_disabled_callback_.Run(
-          crosapi::mojom::VideoConferenceMediaDevice::kMicrophone,
-          contents->GetTitle());
+          ash::VideoConferenceMediaDevice::kMicrophone, contents->GetTitle());
     }
   }
+}
+
+void VideoConferenceMediaListener::OnIsCapturingTabChanged(
+    content::WebContents* contents,
+    bool is_capturing_tab) {
+  // We don't distinguish between tab and display capture and put them
+  // together into 'screen capturing'.
+  OnIsCapturingScreenChanged(contents, is_capturing_tab);
 }
 
 void VideoConferenceMediaListener::OnIsCapturingWindowChanged(
@@ -177,7 +181,7 @@ VideoConferenceWebApp* VideoConferenceMediaListener::GetOrCreateVcWebApp(
       return nullptr;
     }
 
-    if (ShouldSkipId(contents->GetURL().host())) {
+    if (ShouldSkipId(contents->GetURL().GetHost())) {
       return nullptr;
     }
 

@@ -12,6 +12,7 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
+#include "base/notimplemented.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
@@ -997,6 +998,9 @@ bool FeedApiTest::IsOffline() {
 std::string FeedApiTest::GetCountry() {
   return country_;
 }
+void FeedApiTest::SetFeedLaunchCuiMetadata(const std::string& metadata) {
+  feed_launch_cui_metadata_ = metadata;
+}
 AccountInfo FeedApiTest::GetAccountInfo() {
   return account_info_;
 }
@@ -1121,7 +1125,7 @@ std::string FeedApiTest::DumpStoreState(bool print_keys) {
 
 void FeedApiTest::FollowWebFeed(const WebFeedPageInformation page_info) {
   CallbackReceiver<WebFeedSubscriptions::FollowWebFeedResult> callback;
-  network_.InjectResponse(SuccessfulFollowResponse(page_info.url().host()));
+  network_.InjectResponse(SuccessfulFollowResponse(page_info.url().GetHost()));
   stream_->subscriptions().FollowWebFeed(
       page_info, feedwire::webfeed::WebFeedChangeReason::WEB_PAGE_MENU,
       callback.Bind());

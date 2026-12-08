@@ -2,7 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "components/affiliations/core/browser/affiliation_service_impl.h"
+
 #include <memory>
+#include <variant>
 #include <vector>
 
 #include "base/files/file_path.h"
@@ -11,19 +14,22 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "base/test/test_simple_task_runner.h"
 #include "components/affiliations/core/browser/affiliation_backend.h"
+#include "components/affiliations/core/browser/affiliation_database.h"
 #include "components/affiliations/core/browser/affiliation_fetcher_interface.h"
-#include "components/affiliations/core/browser/affiliation_service_impl.h"
 #include "components/affiliations/core/browser/fake_affiliation_api.h"
 #include "components/affiliations/core/browser/mock_affiliation_consumer.h"
 #include "components/affiliations/core/browser/mock_affiliation_fetcher.h"
 #include "components/affiliations/core/browser/mock_affiliation_fetcher_factory.h"
+#include "net/http/http_status_code.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_network_connection_tracker.h"
@@ -31,7 +37,6 @@
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 
 using ::testing::_;
 using ::testing::ByMove;
@@ -51,8 +56,6 @@ constexpr char kOneExampleChangePasswordURL[] =
     "https://one.example.com/settings/passwords";
 constexpr char k2ExampleURL[] = "https://2.example.com";
 constexpr char k2ExampleChangePasswordURL[] = "https://2.example.com/pwd";
-
-using StrategyOnCacheMiss = AffiliationService::StrategyOnCacheMiss;
 
 constexpr char kTestFacetURIAlpha1[] = "https://one.alpha.example.com";
 constexpr char kTestFacetURIAlpha2[] = "https://two.alpha.example.com";
@@ -109,6 +112,14 @@ std::vector<FacetURI> ToFacetsURIs(const GURL& url) {
           FacetURI::FromPotentiallyInvalidSpec("https://example.com")};
 }
 
+AffiliationFetcherInterface::FetchResult GetSuccessfulFetchResult(
+    const AffiliationFetcherInterface::ParsedFetchResponse& parsed_data) {
+  FakeAffiliationFetcher::FetchResult fetch_result;
+  fetch_result.data = parsed_data;
+  fetch_result.http_status_code = net::HTTP_OK;
+  return fetch_result;
+}
+
 }  // namespace
 
 class AffiliationServiceImplTest : public testing::Test {
@@ -130,7 +141,7 @@ class AffiliationServiceImplTest : public testing::Test {
     network::TestNetworkConnectionTracker* network_connection_tracker =
         network::TestNetworkConnectionTracker::GetInstance();
     network_connection_tracker->SetConnectionType(
-        network::mojom::ConnectionType::CONNECTION_ETHERNET);
+        net::NetworkChangeNotifier::ConnectionType::CONNECTION_ETHERNET);
     base::FilePath database_path;
     ASSERT_TRUE(CreateTemporaryFile(&database_path));
     service_->Init(network_connection_tracker, database_path);
@@ -192,8 +203,9 @@ TEST_F(AffiliationServiceImplTest, GetChangePasswordURLReturnsEmpty) {
 TEST_F(AffiliationServiceImplTest, FetchRequestIsStarted) {
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(GURL(k1ExampleURL)),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(GURL(k1ExampleURL)),
+                           kChangePasswordUrlRequestInfo, testing::_));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
@@ -204,14 +216,19 @@ TEST_F(AffiliationServiceImplTest,
        OnFetchSuccededInsertsChangePasswordURLOfRequestedSiteIfFound) {
   const GURL origin(k1ExampleURL);
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
+  base::test::TestFuture<void> completion_callback;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(origin),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(origin), kChangePasswordUrlRequestInfo,
+                           testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
-  service()->PrefetchChangePasswordURL(origin, base::DoNothing());
+  service()->PrefetchChangePasswordURL(origin,
+                                       completion_callback.GetCallback());
 
   GroupedFacets group;
   group.facets = {
@@ -220,10 +237,10 @@ TEST_F(AffiliationServiceImplTest,
       Facet(FacetURI::FromPotentiallyInvalidSpec(kM1ExampleURL)),
       Facet(FacetURI::FromPotentiallyInvalidSpec(kOneExampleURL),
             FacetBrandingInfo(), GURL(kOneExampleChangePasswordURL))};
-  auto test_result = std::make_unique<AffiliationFetcherDelegate::Result>();
-  test_result->groupings.push_back(group);
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      raw_mock_fetcher, std::move(test_result));
+  AffiliationFetcherInterface::ParsedFetchResponse test_result;
+  test_result.groupings.push_back(group);
+  std::move(fetch_result_callback).Run(GetSuccessfulFetchResult(test_result));
+  base::test::RunUntil([&]() { return completion_callback.IsReady(); });
 
   // Expect Change Password URL of requested site.
   EXPECT_EQ(GURL(k1ExampleChangePasswordURL),
@@ -234,37 +251,44 @@ TEST_F(AffiliationServiceImplTest,
        OnFetchSuccededInsertsChangePasswordURLOfAnotherSiteFromAGroup) {
   const GURL origin(kM1ExampleURL);
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
+  base::test::TestFuture<void> completion_callback;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(origin),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(origin), kChangePasswordUrlRequestInfo,
+                           testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
-  service()->PrefetchChangePasswordURL(origin, base::DoNothing());
+  service()->PrefetchChangePasswordURL(origin,
+                                       completion_callback.GetCallback());
 
   GroupedFacets group;
   group.facets = {Facet(FacetURI::FromPotentiallyInvalidSpec(k1ExampleURL),
                         FacetBrandingInfo(), GURL(k1ExampleChangePasswordURL)),
                   Facet(FacetURI::FromPotentiallyInvalidSpec(kM1ExampleURL))};
-  auto test_result = std::make_unique<AffiliationFetcherDelegate::Result>();
-  test_result->groupings.push_back(group);
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      raw_mock_fetcher, std::move(test_result));
+  AffiliationFetcherInterface::ParsedFetchResponse test_result;
+  test_result.groupings.push_back(group);
+  std::move(fetch_result_callback).Run(GetSuccessfulFetchResult(test_result));
+  base::test::RunUntil([&]() { return completion_callback.IsReady(); });
 
   // Expect Change Password URL of another site from a grouping.
-  EXPECT_EQ(GURL(k1ExampleChangePasswordURL),
-            service()->GetChangePasswordURL(origin));
+  EXPECT_EQ(GURL(), service()->GetChangePasswordURL(origin));
 }
 
 TEST_F(AffiliationServiceImplTest,
        OnFetchSucceedTakesNoActionWhenNoChangePasswordURLsAvailable) {
   const GURL origin(k1ExampleURL);
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(origin),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(origin), kChangePasswordUrlRequestInfo,
+                           testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
@@ -274,59 +298,67 @@ TEST_F(AffiliationServiceImplTest,
   group.facets = {Facet(FacetURI::FromPotentiallyInvalidSpec(k1ExampleURL)),
                   Facet(FacetURI::FromPotentiallyInvalidSpec(kM1ExampleURL)),
                   Facet(FacetURI::FromPotentiallyInvalidSpec(kOneExampleURL))};
-  auto test_result = std::make_unique<AffiliationFetcherDelegate::Result>();
-  test_result->groupings.push_back(group);
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      raw_mock_fetcher, std::move(test_result));
+  AffiliationFetcherInterface::ParsedFetchResponse test_result;
+  test_result.groupings.push_back(group);
+  std::move(fetch_result_callback).Run(GetSuccessfulFetchResult(test_result));
 
   EXPECT_EQ(GURL(), service()->GetChangePasswordURL(origin));
 }
 
 TEST_F(AffiliationServiceImplTest, OnFetchFailedResetsFetcher) {
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
+  FakeAffiliationFetcher::FetchResult fetch_result;
+  fetch_result.http_status_code = net::HTTP_BAD_REQUEST;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(GURL(k1ExampleURL)),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(GURL(k1ExampleURL)),
+                           kChangePasswordUrlRequestInfo, testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
-  base::MockOnceClosure callback;
-  service()->PrefetchChangePasswordURL(GURL(k1ExampleURL), callback.Get());
+  base::test::TestFuture<void> callback;
+  service()->PrefetchChangePasswordURL(GURL(k1ExampleURL),
+                                       callback.GetCallback());
 
-  EXPECT_CALL(callback, Run());
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchFailed(
-      raw_mock_fetcher);
+  std::move(fetch_result_callback).Run(fetch_result);
+  base::test::RunUntil([&]() { return callback.IsReady(); });
+  EXPECT_FALSE(mock_fetcher);
 }
 
 TEST_F(AffiliationServiceImplTest, OnMalformedResponseResetsFetcher) {
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
+  FakeAffiliationFetcher::FetchResult fetch_result;
+  fetch_result.http_status_code = net::HTTP_OK;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(GURL(k1ExampleURL)),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(GURL(k1ExampleURL)),
+                           kChangePasswordUrlRequestInfo, testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
-  base::MockOnceClosure callback;
-  service()->PrefetchChangePasswordURL(GURL(k1ExampleURL), callback.Get());
-
-  EXPECT_CALL(callback, Run());
-  static_cast<AffiliationFetcherDelegate*>(service())->OnMalformedResponse(
-      raw_mock_fetcher);
+  base::test::TestFuture<void> callback;
+  service()->PrefetchChangePasswordURL(GURL(k1ExampleURL),
+                                       callback.GetCallback());
+  std::move(fetch_result_callback).Run(fetch_result);
+  base::test::RunUntil([&]() { return callback.IsReady(); });
+  EXPECT_FALSE(mock_fetcher);
 }
 
 TEST_F(AffiliationServiceImplTest,
        PrefetchChangePasswordURLWhenFetcherNotCreated) {
-  base::MockOnceClosure completion_callback;
+  base::test::TestFuture<void> completion_callback;
 
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance).WillOnce(Return(nullptr));
 
   service()->PrefetchChangePasswordURL(GURL(k1ExampleURL),
-                                       completion_callback.Get());
-
-  EXPECT_CALL(completion_callback, Run);
-  RunUntilIdle();
+                                       completion_callback.GetCallback());
+  base::test::RunUntil([&]() { return completion_callback.IsReady(); });
 }
 
 TEST_F(AffiliationServiceImplTest,
@@ -337,10 +369,12 @@ TEST_F(AffiliationServiceImplTest,
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
   auto new_mock_fetcher = std::make_unique<MockAffiliationFetcher>();
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(origin1),
-                                          kChangePasswordUrlRequestInfo));
-  EXPECT_CALL(*new_mock_fetcher, StartRequest(ToFacetsURIs(origin2),
-                                              kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(origin1), kChangePasswordUrlRequestInfo,
+                           testing::_));
+  EXPECT_CALL(*new_mock_fetcher,
+              StartRequest(ToFacetsURIs(origin2), kChangePasswordUrlRequestInfo,
+                           testing::_));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))))
       .WillOnce(Return(ByMove(std::move(new_mock_fetcher))));
@@ -355,9 +389,12 @@ TEST_F(AffiliationServiceImplTest,
 TEST_F(AffiliationServiceImplTest, NotFetchedYetMetricIfWaitingForResponse) {
   const GURL origin(k1ExampleURL);
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(origin),
-                                          kChangePasswordUrlRequestInfo));
+  auto expected_fetched_facets = std::vector<FacetURI>{ToFacetsURIs(origin)};
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(origin), kChangePasswordUrlRequestInfo,
+                           testing::_));
+  EXPECT_CALL(*mock_fetcher, GetRequestedFacetURIs)
+      .WillOnce(testing::ReturnRef(expected_fetched_facets));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
@@ -380,14 +417,19 @@ TEST_F(AffiliationServiceImplTest, NoUrlOverrideAvailableMetric) {
 TEST_F(AffiliationServiceImplTest, FoundForRequestedFacetMetric) {
   const GURL origin(k1ExampleURL);
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
+  base::test::TestFuture<void> completion_callback;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(origin),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(origin), kChangePasswordUrlRequestInfo,
+                           testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
-  service()->PrefetchChangePasswordURL(origin, base::DoNothing());
+  service()->PrefetchChangePasswordURL(origin,
+                                       completion_callback.GetCallback());
 
   GroupedFacets group;
   group.facets = {
@@ -395,11 +437,11 @@ TEST_F(AffiliationServiceImplTest, FoundForRequestedFacetMetric) {
             FacetBrandingInfo(), GURL(k1ExampleChangePasswordURL)),
       Facet(FacetURI::FromPotentiallyInvalidSpec(kOneExampleURL),
             FacetBrandingInfo(), GURL(kOneExampleChangePasswordURL))};
-  auto test_result = std::make_unique<AffiliationFetcherDelegate::Result>();
-  test_result->groupings.push_back(group);
+  AffiliationFetcherInterface::ParsedFetchResponse test_result;
+  test_result.groupings.push_back(group);
 
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      raw_mock_fetcher, std::move(test_result));
+  std::move(fetch_result_callback).Run(GetSuccessfulFetchResult(test_result));
+  base::test::RunUntil([&]() { return completion_callback.IsReady(); });
   service()->GetChangePasswordURL(origin);
 
   histogram_tester().ExpectUniqueSample(
@@ -407,58 +449,69 @@ TEST_F(AffiliationServiceImplTest, FoundForRequestedFacetMetric) {
       GetChangePasswordUrlMetric::kUrlOverrideUsed, 1);
 }
 
-TEST_F(AffiliationServiceImplTest, FoundForGroupedFacetMetric) {
+TEST_F(AffiliationServiceImplTest, NotFoundForGroupedFacetMetric) {
   const GURL origin(kM1ExampleURL);
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
+  base::test::TestFuture<void> completion_callback;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(origin),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(origin), kChangePasswordUrlRequestInfo,
+                           testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
-  service()->PrefetchChangePasswordURL(origin, base::DoNothing());
+  service()->PrefetchChangePasswordURL(origin,
+                                       completion_callback.GetCallback());
 
   GroupedFacets group;
   group.facets = {Facet(FacetURI::FromPotentiallyInvalidSpec(k1ExampleURL),
                         FacetBrandingInfo(), GURL(k1ExampleChangePasswordURL)),
                   Facet(FacetURI::FromPotentiallyInvalidSpec(kM1ExampleURL))};
-  auto test_result = std::make_unique<AffiliationFetcherDelegate::Result>();
-  test_result->groupings.push_back(group);
+  AffiliationFetcherInterface::ParsedFetchResponse test_result;
+  test_result.groupings.push_back(group);
 
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      raw_mock_fetcher, std::move(test_result));
-  service()->GetChangePasswordURL(origin);
+  std::move(fetch_result_callback).Run(GetSuccessfulFetchResult(test_result));
+  base::test::RunUntil([&]() { return completion_callback.IsReady(); });
+  EXPECT_EQ(GURL(), service()->GetChangePasswordURL(origin));
 
   histogram_tester().ExpectUniqueSample(
       kGetChangePasswordURLMetricName,
-      GetChangePasswordUrlMetric::kGroupUrlOverrideUsed, 1);
+      GetChangePasswordUrlMetric::kNoUrlOverrideAvailable, 1);
 }
 
 TEST_F(AffiliationServiceImplTest, FoundForMainDomainMetric) {
   const GURL origin(k1ExampleURL);
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
+  base::test::TestFuture<void> completion_callback;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(origin),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(origin), kChangePasswordUrlRequestInfo,
+                           testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
-  service()->PrefetchChangePasswordURL(origin, base::DoNothing());
+  service()->PrefetchChangePasswordURL(origin,
+                                       completion_callback.GetCallback());
 
   GroupedFacets group;
   group.facets = {Facet(FacetURI::FromPotentiallyInvalidSpec(k1ExampleURL))};
+  group.facets.back().is_facet_synthesized = true;
   GroupedFacets main_domain_group;
   main_domain_group.facets = {
       Facet(FacetURI::FromPotentiallyInvalidSpec("https://example.com"),
             FacetBrandingInfo(), GURL(k1ExampleChangePasswordURL))};
-  auto test_result = std::make_unique<AffiliationFetcherDelegate::Result>();
-  test_result->groupings.push_back(group);
-  test_result->groupings.push_back(main_domain_group);
+  AffiliationFetcherInterface::ParsedFetchResponse test_result;
+  test_result.groupings.push_back(group);
+  test_result.groupings.push_back(main_domain_group);
 
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      raw_mock_fetcher, std::move(test_result));
+  std::move(fetch_result_callback).Run(GetSuccessfulFetchResult(test_result));
+  base::test::RunUntil([&]() { return completion_callback.IsReady(); });
   EXPECT_EQ(GURL(k1ExampleChangePasswordURL),
             service()->GetChangePasswordURL(origin));
 
@@ -470,19 +523,22 @@ TEST_F(AffiliationServiceImplTest, FoundForMainDomainMetric) {
 TEST_F(AffiliationServiceImplTest, OnFetchSuccedeedRunsCallback) {
   const GURL origin(k1ExampleURL);
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(origin),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(origin), kChangePasswordUrlRequestInfo,
+                           testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
-  base::MockOnceClosure callback;
-  service()->PrefetchChangePasswordURL(origin, callback.Get());
+  base::test::TestFuture<void> callback;
+  service()->PrefetchChangePasswordURL(origin, callback.GetCallback());
 
-  EXPECT_CALL(callback, Run());
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      raw_mock_fetcher, std::make_unique<AffiliationFetcherDelegate::Result>());
+  std::move(fetch_result_callback)
+      .Run(AffiliationFetcherInterface::FetchResult());
+  base::test::RunUntil([&]() { return callback.IsReady(); });
 }
 
 TEST_F(AffiliationServiceImplTest, SupportForMultipleRequests) {
@@ -490,29 +546,39 @@ TEST_F(AffiliationServiceImplTest, SupportForMultipleRequests) {
   const GURL origin2(k2ExampleURL);
 
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
   auto new_mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* new_raw_mock_fetcher = new_mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      new_fetch_result_callback;
+  base::test::TestFuture<void> completion_callback_1;
+  base::test::TestFuture<void> completion_callback_2;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ToFacetsURIs(origin1),
-                                          kChangePasswordUrlRequestInfo));
-  EXPECT_CALL(*new_mock_fetcher, StartRequest(ToFacetsURIs(origin2),
-                                              kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ToFacetsURIs(origin1), kChangePasswordUrlRequestInfo,
+                           testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
+  EXPECT_CALL(*new_mock_fetcher,
+              StartRequest(ToFacetsURIs(origin2), kChangePasswordUrlRequestInfo,
+                           testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&new_fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))))
       .WillOnce(Return(ByMove(std::move(new_mock_fetcher))));
 
-  service()->PrefetchChangePasswordURL(origin1, base::DoNothing());
-  service()->PrefetchChangePasswordURL(origin2, base::DoNothing());
+  service()->PrefetchChangePasswordURL(origin1,
+                                       completion_callback_1.GetCallback());
+  service()->PrefetchChangePasswordURL(origin2,
+                                       completion_callback_2.GetCallback());
 
   GroupedFacets group1;
   group1.facets = {Facet(FacetURI::FromPotentiallyInvalidSpec(k1ExampleURL),
                          FacetBrandingInfo(),
                          GURL(k1ExampleChangePasswordURL))};
-  auto test_result1 = std::make_unique<AffiliationFetcherDelegate::Result>();
-  test_result1->groupings.push_back(group1);
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      raw_mock_fetcher, std::move(test_result1));
+  AffiliationFetcherInterface::ParsedFetchResponse test_result1;
+  test_result1.groupings.push_back(group1);
+  std::move(fetch_result_callback).Run(GetSuccessfulFetchResult(test_result1));
+  base::test::RunUntil([&]() { return completion_callback_1.IsReady(); });
   EXPECT_EQ(GURL(k1ExampleChangePasswordURL),
             service()->GetChangePasswordURL(origin1));
 
@@ -520,10 +586,11 @@ TEST_F(AffiliationServiceImplTest, SupportForMultipleRequests) {
   group2.facets = {Facet(FacetURI::FromPotentiallyInvalidSpec(k2ExampleURL),
                          FacetBrandingInfo(),
                          GURL(k2ExampleChangePasswordURL))};
-  auto test_result2 = std::make_unique<AffiliationFetcherDelegate::Result>();
-  test_result2->groupings.push_back(group2);
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      new_raw_mock_fetcher, std::move(test_result2));
+  AffiliationFetcherInterface::ParsedFetchResponse test_result2;
+  test_result2.groupings.push_back(group2);
+  std::move(new_fetch_result_callback)
+      .Run(GetSuccessfulFetchResult(test_result2));
+  base::test::RunUntil([&]() { return completion_callback_2.IsReady(); });
   EXPECT_EQ(GURL(k2ExampleChangePasswordURL),
             service()->GetChangePasswordURL(origin2));
 }
@@ -642,14 +709,19 @@ TEST_F(AffiliationServiceImplTest, PrefetchChangePasswordURLForAndroidApp) {
   FacetURI android_facet =
       FacetURI::FromPotentiallyInvalidSpec(kTestAndroidFacetURIBeta1);
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
+  base::test::TestFuture<void> completion_callback;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest(ElementsAre(android_facet),
-                                          kChangePasswordUrlRequestInfo));
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ElementsAre(android_facet),
+                           kChangePasswordUrlRequestInfo, testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
-  service()->PrefetchChangePasswordURL(origin, base::DoNothing());
+  service()->PrefetchChangePasswordURL(origin,
+                                       completion_callback.GetCallback());
 
   GroupedFacets group;
   group.facets = {
@@ -657,11 +729,11 @@ TEST_F(AffiliationServiceImplTest, PrefetchChangePasswordURLForAndroidApp) {
             FacetBrandingInfo(), GURL(k1ExampleChangePasswordURL)),
       Facet(FacetURI::FromPotentiallyInvalidSpec(kOneExampleURL),
             FacetBrandingInfo(), GURL(kOneExampleChangePasswordURL))};
-  auto test_result = std::make_unique<AffiliationFetcherDelegate::Result>();
-  test_result->groupings.push_back(group);
+  AffiliationFetcherInterface::ParsedFetchResponse test_result;
+  test_result.groupings.push_back(group);
 
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      raw_mock_fetcher, std::move(test_result));
+  std::move(fetch_result_callback).Run(GetSuccessfulFetchResult(test_result));
+  base::test::RunUntil([&]() { return completion_callback.IsReady(); });
 
   EXPECT_EQ(GURL(k1ExampleChangePasswordURL),
             service()->GetChangePasswordURL(origin));
@@ -670,13 +742,17 @@ TEST_F(AffiliationServiceImplTest, PrefetchChangePasswordURLForAndroidApp) {
 TEST_F(AffiliationServiceImplTest, PrefetchChangePasswordURLForUrlWithPath) {
   const GURL origin(kOneExampleChangePasswordURL);
   auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
-  auto* raw_mock_fetcher = mock_fetcher.get();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
+  base::test::TestFuture<void> completion_callback;
 
-  EXPECT_CALL(*mock_fetcher, StartRequest);
+  EXPECT_CALL(*mock_fetcher, StartRequest)
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
   EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
       .WillOnce(Return(ByMove(std::move(mock_fetcher))));
 
-  service()->PrefetchChangePasswordURL(origin, base::DoNothing());
+  service()->PrefetchChangePasswordURL(origin,
+                                       completion_callback.GetCallback());
 
   GroupedFacets group;
   group.facets = {
@@ -684,14 +760,48 @@ TEST_F(AffiliationServiceImplTest, PrefetchChangePasswordURLForUrlWithPath) {
             FacetBrandingInfo(), GURL(k1ExampleChangePasswordURL)),
       Facet(FacetURI::FromPotentiallyInvalidSpec(kOneExampleURL),
             FacetBrandingInfo(), GURL(k1ExampleChangePasswordURL))};
-  auto test_result = std::make_unique<AffiliationFetcherDelegate::Result>();
-  test_result->groupings.push_back(group);
+  AffiliationFetcherInterface::ParsedFetchResponse test_result;
+  test_result.groupings.push_back(group);
 
-  static_cast<AffiliationFetcherDelegate*>(service())->OnFetchSucceeded(
-      raw_mock_fetcher, std::move(test_result));
+  std::move(fetch_result_callback).Run(GetSuccessfulFetchResult(test_result));
+  base::test::RunUntil([&]() { return completion_callback.IsReady(); });
 
   EXPECT_EQ(GURL(k1ExampleChangePasswordURL),
             service()->GetChangePasswordURL(origin));
+}
+
+TEST_F(AffiliationServiceImplTest, PrefetchChangePasswordURLForDomainInEPSL) {
+  background_task_runner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](AffiliationBackend* backend) {
+            backend->GetAffiliationDatabaseForTesting().UpdatePslExtensions(
+                {"example.com"});
+          },
+          service()->GetBackendForTesting()));
+
+  base::test::TestFuture<std::vector<std::string>> epsl_callback;
+  service()->GetPSLExtensions(epsl_callback.GetCallback());
+  background_task_runner()->RunUntilIdle();
+  EXPECT_THAT(epsl_callback.Take(), ElementsAre("example.com"));
+
+  const GURL origin(kOneExampleURL);
+  FacetURI facet = FacetURI::FromPotentiallyInvalidSpec(kOneExampleURL);
+  auto mock_fetcher = std::make_unique<MockAffiliationFetcher>();
+  base::OnceCallback<void(AffiliationFetcherInterface::FetchResult)>
+      fetch_result_callback;
+  base::test::TestFuture<void> completion_callback;
+
+  // Verify that fetch is made only for the one.example.com.
+  EXPECT_CALL(*mock_fetcher,
+              StartRequest(ElementsAre(facet), kChangePasswordUrlRequestInfo,
+                           testing::_))
+      .WillOnce(testing::SaveArgByMove<2>(&fetch_result_callback));
+  EXPECT_CALL(mock_fetcher_factory(), CreateInstance)
+      .WillOnce(Return(ByMove(std::move(mock_fetcher))));
+
+  service()->PrefetchChangePasswordURL(origin,
+                                       completion_callback.GetCallback());
 }
 
 }  // namespace affiliations

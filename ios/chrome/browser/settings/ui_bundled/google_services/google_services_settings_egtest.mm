@@ -10,15 +10,13 @@
 #import "components/signin/public/base/signin_pref_names.h"
 #import "components/signin/public/base/signin_switches.h"
 #import "components/supervised_user/core/common/features.h"
-#import "components/variations/pref_names.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey_ui_test_util.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_matchers.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/authentication/test/signin_matchers.h"
 #import "ios/chrome/browser/bookmarks/model/bookmark_storage_type.h"
-#import "ios/chrome/browser/bookmarks/ui_bundled/bookmark_earl_grey.h"
-#import "ios/chrome/browser/bookmarks/ui_bundled/bookmark_earl_grey_ui.h"
+#import "ios/chrome/browser/bookmarks/test/bookmark_earl_grey.h"
+#import "ios/chrome/browser/bookmarks/test/bookmark_earl_grey_ui.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
-#import "ios/chrome/browser/parcel_tracking/features.h"
 #import "ios/chrome/browser/policy/model/policy_earl_grey_utils.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/settings/ui_bundled/google_services/google_services_settings_app_interface.h"
@@ -53,16 +51,23 @@ using l10n_util::GetNSString;
 
 namespace {
 
+// Returns a matcher for an action sheet button that disambiguates nested
+// views often found in UIAlertController implementation on newer iOS versions.
+id<GREYMatcher> UniqueActionSheetButtonMatcher(int message_id) {
+  id<GREYMatcher> baseMatcher =
+      chrome_test_util::ActionSheetItemWithAccessibilityLabelId(message_id);
+
+  // Select the innermost element (the one that doesn't have a descendant
+  // matching the same criteria) to avoid "Multiple elements were matched"
+  // errors.
+  return grey_allOf(baseMatcher, grey_not(grey_descendant(baseMatcher)), nil);
+}
+
 // Dismisses the sign-out dialog.
 void DismissSignOut() {
-  if ([ChromeEarlGrey isIPadIdiom]) {
-    // Tap the tools menu to dismiss the popover.
-    [[EarlGrey selectElementWithMatcher:chrome_test_util::ToolsMenuButton()]
-        performAction:grey_tap()];
-  } else {
-    [[EarlGrey selectElementWithMatcher:chrome_test_util::CancelButton()]
-        performAction:grey_tap()];
-  }
+  [ChromeEarlGreyUI dismissByTappingOnTheWindowOfPopover:
+                        UniqueActionSheetButtonMatcher(
+                            IDS_IOS_SIGNOUT_DIALOG_SIGN_OUT_BUTTON)];
 }
 
 // Waits for the settings done button to be enabled.
@@ -100,7 +105,11 @@ void SetSigninEnterprisePolicyValue(BrowserSigninMode signinMode) {
   [super setUp];
 
   // Some tests change the value of this pref, so reset.
-  [ChromeEarlGrey clearUserPrefWithName:prefs::kSigninAllowed];
+  [ChromeEarlGrey resetDataForLocalStatePref:prefs::kSigninAllowedOnDevice];
+  GREYAssertEqual(
+      [ChromeEarlGrey userBooleanPref:prefs::kSigninAllowed],
+      [ChromeEarlGrey localStateBooleanPref:prefs::kSigninAllowedOnDevice],
+      @"Signin allowed policy not synchronized");
   [BookmarkEarlGrey waitForBookmarkModelLoaded];
   [BookmarkEarlGrey clearBookmarks];
 }
@@ -108,7 +117,11 @@ void SetSigninEnterprisePolicyValue(BrowserSigninMode signinMode) {
 - (void)tearDownHelper {
   [super tearDownHelper];
   // Some tests change the value of this pref, so reset.
-  [ChromeEarlGrey clearUserPrefWithName:prefs::kSigninAllowed];
+  [ChromeEarlGrey resetDataForLocalStatePref:prefs::kSigninAllowedOnDevice];
+  GREYAssertEqual(
+      [ChromeEarlGrey userBooleanPref:prefs::kSigninAllowed],
+      [ChromeEarlGrey localStateBooleanPref:prefs::kSigninAllowedOnDevice],
+      @"Signin allowed policy not synchronized");
   [BookmarkEarlGrey clearBookmarks];
   [BookmarkEarlGrey clearBookmarksPositionCache];
 }
@@ -116,15 +129,6 @@ void SetSigninEnterprisePolicyValue(BrowserSigninMode signinMode) {
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
   config.relaunch_policy = ForceRelaunchByCleanShutdown;
-  if ([self
-          isRunningTest:@selector(testToggleAllowChromeSigninForManagedUser)]) {
-    // Enable the feature because the dialog uses a slightly different string if
-    // the feature is not enabled.
-    config.features_enabled.push_back(kIdentityDiscAccountMenu);
-  }
-  if ([self isRunningTest:@selector(testParcelTrackingSetting)]) {
-    config.features_disabled.push_back(kIOSDisableParcelTracking);
-  }
   return config;
 }
 
@@ -164,7 +168,7 @@ void SetSigninEnterprisePolicyValue(BrowserSigninMode signinMode) {
 // Tests that disabling the "Allow Chrome sign-in" blocks the user from signing
 // in to Chrome through settings until it is re-enabled.
 - (void)testToggleAllowChromeSignin {
-  // User is signed-in and syncing.
+  // User is signed-in.
   FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
   [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
   [SigninEarlGrey verifySignedInWithFakeIdentity:fakeIdentity];
@@ -187,7 +191,7 @@ void SetSigninEnterprisePolicyValue(BrowserSigninMode signinMode) {
                                    /*enabled=*/YES)]
       performAction:chrome_test_util::TurnTableViewSwitchOn(NO)];
   [[EarlGrey
-      selectElementWithMatcher:ButtonWithAccessibilityLabelId(
+      selectElementWithMatcher:UniqueActionSheetButtonMatcher(
                                    IDS_IOS_SIGNOUT_DIALOG_SIGN_OUT_BUTTON)]
       performAction:grey_tap()];
   WaitForSettingDoneButton();
@@ -233,7 +237,8 @@ void SetSigninEnterprisePolicyValue(BrowserSigninMode signinMode) {
   // Sign in with a managed identity.
   FakeSystemIdentity* fakeManagedIdentity =
       [FakeSystemIdentity fakeManagedIdentity];
-  [SigninEarlGrey signinWithFakeIdentity:fakeManagedIdentity];
+  [SigninEarlGrey
+      signinWithFakeManagedIdentityInPersonalProfile:fakeManagedIdentity];
   [SigninEarlGrey verifySignedInWithFakeIdentity:fakeManagedIdentity];
 
   // Turn off "Allow Chrome Sign-in" feature, which prompts the user with a
@@ -252,22 +257,21 @@ void SetSigninEnterprisePolicyValue(BrowserSigninMode signinMode) {
               IDS_IOS_SIGNOUT_AND_DISALLOW_SIGNIN_CLOSES_TABS_AND_CLEARS_DATA_MESSAGE_WITH_MANAGED_ACCOUNT))]
       assertWithMatcher:grey_sufficientlyVisible()];
   [[EarlGrey
-      selectElementWithMatcher:ButtonWithAccessibilityLabelId(
+      selectElementWithMatcher:UniqueActionSheetButtonMatcher(
                                    IDS_IOS_SIGNOUT_DIALOG_SIGN_OUT_BUTTON)]
       performAction:grey_tap()];
-  WaitForSettingDoneButton();
 
-  // Verify that sign-in is disabled.
-  [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton()]
-      performAction:grey_tap()];
+  // Signing out caused a profile switch, which also closed settings.
+  [ChromeEarlGreyUI openSettingsMenu];
+
   [[EarlGrey
       selectElementWithMatcher:grey_accessibilityID(kSettingsSignInCellId)]
       assertWithMatcher:grey_notVisible()];
+  [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
+      performAction:grey_tap()];
 
   // Verify signed out.
   [SigninEarlGrey verifySignedOut];
-  [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
-      performAction:grey_tap()];
 }
 
 // Tests that canceling the "Allow Chrome sign-in" option does not change the
@@ -340,40 +344,6 @@ void SetSigninEnterprisePolicyValue(BrowserSigninMode signinMode) {
   [[EarlGrey selectElementWithMatcher:grey_text(l10n_util::GetNSString(
                                           IDS_IOS_SETTING_OFF))]
       assertWithMatcher:grey_sufficientlyVisible()];
-}
-
-// Tests the parcel tracking settings row is properly shown.
-- (void)testParcelTrackingSetting {
-  // Parcel tracking is only enabled in the US.
-  [ChromeEarlGrey overrideVariationsServiceStoredPermanentCountry:@"us"];
-
-  [self openGoogleServicesSettings];
-
-  [[EarlGrey
-      selectElementWithMatcher:
-          grey_allOf(
-              grey_accessibilityLabel(GetNSString(
-                  IDS_IOS_CONTENT_SUGGESTIONS_PARCEL_TRACKING_MODULE_TITLE)),
-              grey_kindOfClassName(@"UITableViewCell"),
-              grey_sufficientlyVisible(), nil)]
-      assertWithMatcher:grey_sufficientlyVisible()];
-}
-
-// Tests the parcel tracking settings row is not shown for non-US countries.
-- (void)testParcelTrackingSetting_notShownOutsideUS {
-  // Set permanent country to somthing other than the US.
-  [ChromeEarlGrey overrideVariationsServiceStoredPermanentCountry:@"fr"];
-
-  [self openGoogleServicesSettings];
-
-  [[EarlGrey
-      selectElementWithMatcher:
-          grey_allOf(
-              grey_accessibilityLabel(GetNSString(
-                  IDS_IOS_CONTENT_SUGGESTIONS_PARCEL_TRACKING_MODULE_TITLE)),
-              grey_kindOfClassName(@"UITableViewCell"),
-              grey_sufficientlyVisible(), nil)]
-      assertWithMatcher:grey_notVisible()];
 }
 
 #pragma mark - Helpers

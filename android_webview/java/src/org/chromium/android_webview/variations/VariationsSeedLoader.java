@@ -23,7 +23,9 @@ import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.android_webview.AwBrowserProcess;
+import org.chromium.android_webview.common.AwFeatures;
 import org.chromium.android_webview.common.AwSwitches;
+import org.chromium.android_webview.common.WebViewCachedFlags;
 import org.chromium.android_webview.common.services.IVariationsSeedServer;
 import org.chromium.android_webview.common.services.IVariationsSeedServerCallback;
 import org.chromium.android_webview.common.services.ServiceConnectionDelayRecorder;
@@ -35,6 +37,8 @@ import org.chromium.base.Log;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.components.variations.LoadSeedResult;
 
 import java.io.File;
@@ -75,6 +79,7 @@ import java.util.concurrent.TimeoutException;
  *    before AwFeatureListCreator::SetUpFieldTrials() runs.
  */
 @JNINamespace("android_webview")
+@NullMarked
 public class VariationsSeedLoader {
     private static final String TAG = "VariationsSeedLoader";
 
@@ -111,11 +116,12 @@ public class VariationsSeedLoader {
     private static final String SEED_LOAD_RESULT_HISTOGRAM_NAME = "Variations.SeedLoadResult";
     // These two variables below are used for caching the difference between Seed and
     // AppSeed Freshness.
-    private static long sCachedSeedFreshness;
-    private static long sCachedAppSeedFreshness;
+    private static @Nullable Long sCachedSeedFreshness;
+    private static @Nullable Long sCachedAppSeedFreshness;
 
-    private FutureTask<SeedLoadResult> mLoadTask;
-    private SeedServerCallback mSeedServerCallback = new SeedServerCallback();
+    @Nullable private FutureTask<SeedLoadResult> mLoadTask;
+    private final SeedServerCallback mSeedServerCallback = new SeedServerCallback();
+    private boolean mPostedServiceConnected;
 
     private static void recordLoadSeedResult(@LoadSeedResult int result) {
         RecordHistogram.recordEnumeratedHistogram(
@@ -145,7 +151,7 @@ public class VariationsSeedLoader {
             return;
         }
         sCachedAppSeedFreshness = appSeedFreshnessMinutes;
-        calculateSeedFreshnessDiff();
+        maybeLogSeedFreshnessDiff();
     }
 
     // This method is to cache the SeedFreshness value
@@ -156,13 +162,13 @@ public class VariationsSeedLoader {
             return;
         }
         sCachedSeedFreshness = seedFreshness;
-        calculateSeedFreshnessDiff();
+        maybeLogSeedFreshnessDiff();
     }
 
-    // This method is to calculate the difference between SeedFreshness
+    // This method is to calculate and log the difference between SeedFreshness
     // and AppSeedFreshness
-    private static void calculateSeedFreshnessDiff() {
-        if (sCachedSeedFreshness == 0 || sCachedAppSeedFreshness == 0) {
+    private static void maybeLogSeedFreshnessDiff() {
+        if (sCachedSeedFreshness == null || sCachedAppSeedFreshness == null) {
             return;
         }
         long diff = sCachedSeedFreshness - sCachedAppSeedFreshness;
@@ -171,15 +177,16 @@ public class VariationsSeedLoader {
 
     // This method is to record the difference between SeedFreshness
     // and AppSeedFreshness
-    private static void recordAppSeedFreshnessDiff(long diff) {
+    @VisibleForTesting
+    public static void recordAppSeedFreshnessDiff(long diff) {
         RecordHistogram.recordCustomCountHistogram(
                 SEED_FRESHNESS_DIFF_HISTOGRAM_NAME,
                 (int) diff,
                 /* min= */ 1,
                 /* max= */ (int) TimeUnit.DAYS.toMinutes(30),
                 /* numBuckets= */ 50);
-        sCachedSeedFreshness = 0;
-        sCachedAppSeedFreshness = 0;
+        sCachedSeedFreshness = null;
+        sCachedAppSeedFreshness = null;
     }
 
     private static void recordMinuteHistogram(String name, long value, long maxValue) {
@@ -195,6 +202,10 @@ public class VariationsSeedLoader {
         long maxRequestPeriodMillis =
                 VariationsUtils.getDurationSwitchValueInMillis(
                         AwSwitches.FINCH_SEED_MIN_UPDATE_PERIOD, MAX_REQUEST_PERIOD_MILLIS);
+        if (WebViewCachedFlags.get()
+                .isCachedFeatureEnabled(AwFeatures.WEBVIEW_REDUCED_SEED_REQUEST_PERIOD)) {
+            maxRequestPeriodMillis /= 2;
+        }
         return now < lastRequestTime + maxRequestPeriodMillis;
     }
 
@@ -202,6 +213,10 @@ public class VariationsSeedLoader {
         long expirationDuration =
                 VariationsUtils.getDurationSwitchValueInMillis(
                         AwSwitches.FINCH_SEED_EXPIRATION_AGE, SEED_EXPIRATION_MILLIS);
+        if (WebViewCachedFlags.get()
+                .isCachedFeatureEnabled(AwFeatures.WEBVIEW_REDUCED_SEED_EXPIRATION)) {
+            expirationDuration /= 2;
+        }
         return getCurrentTimeMillis() > seedFileTime + expirationDuration;
     }
 
@@ -313,7 +328,7 @@ public class VariationsSeedLoader {
     private void updateSeedFileAndRequestNewFromServiceOnBackgroundThread(
             boolean foundNewSeed, boolean needNewSeed, long seedFileTime) {
         // This work is not time critical.
-        PostTask.postTask(
+        PostTask.postDelayedTask(
                 TaskTraits.BEST_EFFORT_MAY_BLOCK,
                 () -> {
                     if (foundNewSeed) {
@@ -332,14 +347,15 @@ public class VariationsSeedLoader {
                     }
 
                     onBackgroundWorkFinished();
-                });
+                },
+                2500);
     }
 
     // Connects to VariationsSeedServer service. Sends a file descriptor for our local copy of the
     // seed to the service, to which the service will write a new seed.
     private class SeedServerConnection extends ServiceConnectionDelayRecorder {
-        private ParcelFileDescriptor mNewSeedFd;
-        private long mOldSeedDate;
+        private final ParcelFileDescriptor mNewSeedFd;
+        private final long mOldSeedDate;
 
         public SeedServerConnection(ParcelFileDescriptor newSeedFd, long oldSeedDate) {
             mNewSeedFd = newSeedFd;
@@ -372,17 +388,28 @@ public class VariationsSeedLoader {
 
         @Override
         public void onServiceConnectedImpl(ComponentName name, IBinder service) {
-            try {
-                if (mNewSeedFd.getFd() >= 0) {
-                    IVariationsSeedServer.Stub.asInterface(service)
-                            .getSeed(mNewSeedFd, mOldSeedDate, mSeedServerCallback);
-                }
-            } catch (RemoteException e) {
-                Log.e(TAG, "Faild requesting seed", e);
-            } finally {
-                ContextUtils.getApplicationContext().unbindService(this);
-                VariationsUtils.closeSafely(mNewSeedFd);
+            if (mPostedServiceConnected) {
+                // Only post this task once.
+                return;
             }
+            // onServiceConnected is called on the app's main thread. Punt this back to the
+            // background thread as this work is not time critical.
+            mPostedServiceConnected = true;
+            PostTask.postTask(
+                    TaskTraits.BEST_EFFORT_MAY_BLOCK,
+                    () -> {
+                        try {
+                            if (mNewSeedFd.getFd() >= 0) {
+                                IVariationsSeedServer.Stub.asInterface(service)
+                                        .getSeed(mNewSeedFd, mOldSeedDate, mSeedServerCallback);
+                            }
+                        } catch (RemoteException e) {
+                            Log.e(TAG, "Faild requesting seed", e);
+                        } finally {
+                            ContextUtils.getApplicationContext().unbindService(this);
+                            VariationsUtils.closeSafely(mNewSeedFd);
+                        }
+                    });
         }
 
         @Override
@@ -471,6 +498,7 @@ public class VariationsSeedLoader {
         long start = SystemClock.elapsedRealtime();
         try {
             try {
+                assert mLoadTask != null : "startVariationsInit should be called first.";
                 SeedLoadResult loadResult =
                         mLoadTask.get(getSeedLoadTimeoutMillis(), TimeUnit.MILLISECONDS);
                 maybeRecordSeedFileTime(loadResult.mSeedFileTime);

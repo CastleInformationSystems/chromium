@@ -12,15 +12,13 @@
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/gfx/canvas.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/controls/native/native_view_host_wrapper.h"
 #include "ui/views/painter.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 
 namespace views {
-
-// static
-const char kWidgetNativeViewHostKey[] = "WidgetNativeViewHost";
 
 ////////////////////////////////////////////////////////////////////////////////
 // NativeViewHost, public:
@@ -68,12 +66,15 @@ void NativeViewHost::SetParentAccessible(gfx::NativeViewAccessible accessible) {
 
 gfx::NativeViewAccessible NativeViewHost::GetParentAccessible() {
   if (!native_wrapper_) {
-    return nullptr;
+    return gfx::NativeViewAccessible();
   }
   return native_wrapper_->GetParentAccessible();
 }
 
 bool NativeViewHost::SetCornerRadii(const gfx::RoundedCornersF& corner_radii) {
+  if (!native_wrapper_) {
+    return false;
+  }
   return native_wrapper_->SetCornerRadii(corner_radii);
 }
 
@@ -94,7 +95,8 @@ void NativeViewHost::SetNativeViewSize(const gfx::Size& size) {
 }
 
 gfx::NativeView NativeViewHost::GetNativeViewContainer() const {
-  return native_view_ ? native_wrapper_->GetNativeViewContainer() : nullptr;
+  return native_view_ ? native_wrapper_->GetNativeViewContainer()
+                      : gfx::NativeView();
 }
 
 void NativeViewHost::NativeViewDestroyed() {
@@ -287,7 +289,7 @@ void NativeViewHost::Detach(bool destroyed) {
       ClearFocus();
     }
     native_wrapper_->NativeViewDetaching(destroyed);
-    native_view_ = nullptr;
+    native_view_ = gfx::NativeView();
   }
 }
 

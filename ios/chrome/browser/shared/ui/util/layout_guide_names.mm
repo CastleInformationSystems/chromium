@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 
+GuideName* const kAppContentGuide = @"AppContentGuide";
 GuideName* const kContentAreaGuide = @"ContentAreaGuide";
 GuideName* const kPrimaryToolbarGuide = @"kPrimaryToolbarGuide";
 GuideName* const kSecondaryToolbarGuide = @"kSecondaryToolbarGuide";
@@ -19,6 +20,11 @@ GuideName* const kVoiceSearchButtonGuide = @"kVoiceSearchButtonGuide";
 GuideName* const kFeedIPHNamedGuide = @"kFeedIPHNamedGuide";
 GuideName* const kShareButtonGuide = @"kShareButtonGuide";
 GuideName* const kTabGridBottomToolbarGuide = @"kTabGridBottomToolbarGuide";
+GuideName* const kTabGridPageControlGuide = @"kTabGridPageControlGuide";
+GuideName* const kTabGridPageControlIncognitoGuide =
+    @"kTabGridPageControlIncognitoGuide";
+GuideName* const kTabGridPageControlTabGroupsGuide =
+    @"kTabGridPageControlTabGroupsGuide";
 GuideName* const kAutofillFirstSuggestionGuide =
     @"kAutofillFirstSuggestionGuide";
 GuideName* const kLensKeyboardButtonGuide = @"kLensKeyboardButtonGuide";
@@ -27,3 +33,16 @@ GuideName* const kContextualPanelLargeEntrypointGuide =
     @"kContextualPanelLargeEntrypointGuide";
 GuideName* const kFakeboxLensIconGuide = @"kFakeboxLensIconGuide";
 GuideName* const kLensOverlayEntrypointGuide = @"kLensOverlayEntrypointGuide";
+GuideName* const kPageActionMenuEntrypointGuide =
+    @"kPageActionMenuEntrypointGuide";
+GuideName* const kReaderModeOptionsEntrypointGuide =
+    @"kReaderModeOptionsEntrypointGuide";
+GuideName* const kNTPIdentityDiscButtonGuide = @"kNTPIdentityDiscButtonGuide";
+GuideName* const kNTPFirstMostVisitedTileGuide =
+    @"kNTPFirstMostVisitedTileGuide";
+GuideName* const kSelectedRegularCellGuide = @"kSelectedRegularCellGuide";
+GuideName* const kLocationBarBadgeLargeEntrypointGuide =
+    @"kLocationBarBadgeLargeEntrypointGuide";
+GuideName* const kInputAccessoryViewLayoutGuide =
+    @"kInputAccessoryViewLayoutGuide";
+GuideName* const kAppBarGuide = @"kAppBarGuide";

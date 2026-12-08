@@ -17,16 +17,23 @@ source_set("internal") {
     "tab_group_sync_coordinator_impl.h",
     "tab_group_sync_metrics_logger_impl.cc",
     "tab_group_sync_metrics_logger_impl.h",
+    "tab_group_sync_personal_collaboration_data_handler.cc",
+    "tab_group_sync_personal_collaboration_data_handler.h",
     "tab_group_sync_service_factory_helper.cc",
     "tab_group_sync_service_impl.cc",
     "tab_group_sync_service_impl.h",
     "tab_group_type_observer.cc",
     "tab_group_type_observer.h",
+    "versioning_message_controller_impl.cc",
+    "versioning_message_controller_impl.h",
   ]
   deps = [
+    ":migration",
     ":tab_group_sync_bridge",
     "//base",
     "//components/data_sharing/public:features",
+    "//components/data_sharing/public:logger",
+    "//components/data_sharing/public:personal_collaboration_data",
     "//components/keyed_service/core",
     "//components/optimization_guide/core",
     "//components/saved_tab_groups/delegate",
@@ -47,6 +54,8 @@ source_set("internal") {
     sources += [
       "android/tab_group_sync_service_android.cc",
       "android/tab_group_sync_service_android.h",
+      "android/versioning_message_controller_android.cc",
+      "android/versioning_message_controller_android.h",
     ]
 
     deps += [
@@ -56,6 +65,20 @@ source_set("internal") {
   }
 
   public_deps = [ ":model" ]
+}
+
+source_set("migration") {
+  sources = [
+    "migration/tab_group_entity_converter.cc",
+    "migration/tab_group_entity_converter.h",
+  ]
+  deps = [
+    "//base",
+    "//components/data_sharing/migration/public",
+    "//components/saved_tab_groups/public",
+    "//components/sync/protocol:util",
+    "//components/tab_groups",
+  ]
 }
 
 source_set("model") {
@@ -80,7 +103,10 @@ source_set("model") {
 
 if (is_android) {
   android_library("java") {
-    sources = [ "android/java/src/org/chromium/components/tab_group_sync/TabGroupSyncServiceImpl.java" ]
+    sources = [
+      "android/java/src/org/chromium/components/tab_group_sync/TabGroupSyncServiceImpl.java",
+      "android/java/src/org/chromium/components/tab_group_sync/VersioningMessageControllerImpl.java",
+    ]
 
     deps = [
       "//base:base_java",
@@ -102,7 +128,10 @@ if (is_android) {
       "//chrome/browser",
     ]
 
-    sources = [ "android/java/src/org/chromium/components/tab_group_sync/TabGroupSyncServiceImpl.java" ]
+    sources = [
+      "android/java/src/org/chromium/components/tab_group_sync/TabGroupSyncServiceImpl.java",
+      "android/java/src/org/chromium/components/tab_group_sync/VersioningMessageControllerImpl.java",
+    ]
   }
 
   android_library("native_java_unittests_java") {
@@ -156,31 +185,42 @@ source_set("service_test_utils") {
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "migration/tab_group_entity_converter_unittest.cc",
     "saved_tab_group_model_unittest.cc",
     "saved_tab_group_proto_conversion_unittest.cc",
     "saved_tab_group_sync_bridge_unittest.cc",
+    "shared_tab_group_account_data_sync_bridge_unittest.cc",
     "shared_tab_group_data_sync_bridge_unittest.cc",
     "startup_helper_unittest.cc",
+    "stats_unittest.cc",
     "tab_group_sync_bridge_mediator_unittest.cc",
     "tab_group_sync_coordinator_unittest.cc",
     "tab_group_sync_metrics_logger_unittest.cc",
-    "tab_group_sync_service_unittest.cc",
+    "tab_group_sync_personal_collaboration_data_handler_unittest.cc",
+    "tab_group_sync_service_impl_unittest.cc",
     "tab_group_type_observer_unittest.cc",
+    "versioning_message_controller_impl_unittest.cc",
   ]
   deps = [
     ":internal",
+    ":migration",
     ":model",
     ":tab_group_sync_bridge",
     "//base",
     "//base/test:test_support",
+    "//components/data_sharing:personal_collaboration_data_test_support_proto",
+    "//components/data_sharing:test_support",
+    "//components/data_sharing/public:features",
+    "//components/data_sharing/public:logger",
     "//components/optimization_guide/core",
     "//components/optimization_guide/core:test_support",
-    "//components/pref_registry:pref_registry",
+    "//components/pref_registry",
     "//components/prefs:test_support",
     "//components/saved_tab_groups/delegate",
     "//components/saved_tab_groups/proto",
     "//components/saved_tab_groups/public",
     "//components/saved_tab_groups/test_support",
+    "//components/saved_tab_groups/test_support:test_support_proto",
     "//components/signin/public/identity_manager:test_support",
     "//components/sync",
     "//components/sync:test_support",
@@ -210,20 +250,24 @@ source_set("tab_group_sync_bridge") {
 
     # This is allowed until usage of SavedTabGroupKeyedService has been migrated
     # to TabGroupSyncService.
-    "//chrome/browser",
-    "//chrome/browser/ui",
+    "//chrome/android:browser_test_support",
+    "//chrome/browser/sync/test/integration:*",
     "//chrome/browser/ui/tabs:tab_group_impl",
-    "//chrome/test:browser_tests",
-    "//chrome/test:sync_integration_tests",
+    "//chrome/browser/ui/tabs/saved_tab_groups:impl",
+    "//chrome/test:*",
     "//ios/chrome/browser/saved_tab_groups/model",
     "//ios/chrome/test/app:test_support",
   ]
 
   sources = [
+    "personal_collaboration_data_conversion_utils.cc",
+    "personal_collaboration_data_conversion_utils.h",
     "saved_tab_group_proto_conversions.cc",
     "saved_tab_group_proto_conversions.h",
     "saved_tab_group_sync_bridge.cc",
     "saved_tab_group_sync_bridge.h",
+    "shared_tab_group_account_data_sync_bridge.cc",
+    "shared_tab_group_account_data_sync_bridge.h",
     "shared_tab_group_data_sync_bridge.cc",
     "shared_tab_group_data_sync_bridge.h",
     "sync_bridge_tab_group_model_wrapper.cc",
@@ -236,14 +280,15 @@ source_set("tab_group_sync_bridge") {
 
   deps = [
     ":model",
+    "//components/data_sharing/public:logger",
     "//components/saved_tab_groups/proto",
     "//components/saved_tab_groups/public",
-    "//components/tab_groups:tab_groups",
+    "//components/tab_groups",
   ]
 
   public_deps = [
     "//base",
-    "//components/saved_tab_groups/proto:proto",
+    "//components/saved_tab_groups/proto",
     "//components/sync/base",
     "//components/sync/model",
   ]

@@ -5,9 +5,9 @@
 #ifndef COMPONENTS_OPEN_FROM_CLIPBOARD_CLIPBOARD_RECENT_CONTENT_GENERIC_H_
 #define COMPONENTS_OPEN_FROM_CLIPBOARD_CLIPBOARD_RECENT_CONTENT_GENERIC_H_
 
+#include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "components/open_from_clipboard/clipboard_recent_content.h"
-#include "ui/gfx/image/image.h"
 #include "url/gurl.h"
 
 // An implementation of ClipboardRecentContent that uses
@@ -27,13 +27,14 @@ class ClipboardRecentContentGeneric : public ClipboardRecentContent {
 
   ~ClipboardRecentContentGeneric() override;
 
+  // Return if system's clipboard contains an image that will not trigger a
+  // system notification that the clipboard has been accessed.
+  bool HasRecentImageFromClipboard();
+
   // ClipboardRecentContent implementation.
-  std::optional<GURL> GetRecentURLFromClipboard() override;
-  std::optional<std::u16string> GetRecentTextFromClipboard() override;
   std::optional<std::set<ClipboardContentType>> GetCachedClipboardContentTypes()
       override;
   void GetRecentImageFromClipboard(GetRecentImageCallback callback) override;
-  bool HasRecentImageFromClipboard() override;
   void HasRecentContentFromClipboard(std::set<ClipboardContentType> types,
                                      HasDataCallback callback) override;
   void GetRecentURLFromClipboard(GetRecentURLCallback callback) override;
@@ -45,6 +46,13 @@ class ClipboardRecentContentGeneric : public ClipboardRecentContent {
  private:
   // Returns true if the URL is appropriate to be suggested.
   static bool IsAppropriateSuggestion(const GURL& url);
+
+  void OnReadURLAsAsciiText(GetRecentURLCallback callback,
+                            std::string gurl_string);
+  void OnReadText(GetRecentURLCallback callback, std::u16string gurl_string16);
+  void OnReadURL(GetRecentURLCallback callback, std::u16string title, GURL url);
+
+  base::WeakPtrFactory<ClipboardRecentContentGeneric> weak_factory_{this};
 };
 
 #endif  // COMPONENTS_OPEN_FROM_CLIPBOARD_CLIPBOARD_RECENT_CONTENT_GENERIC_H_

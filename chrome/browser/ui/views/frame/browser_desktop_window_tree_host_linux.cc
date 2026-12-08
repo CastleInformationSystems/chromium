@@ -11,15 +11,14 @@
 #include "build/build_config.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
-#include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/frame/browser_frame.h"
 #include "chrome/browser/ui/views/frame/browser_frame_view_layout_linux.h"
 #include "chrome/browser/ui/views/frame/browser_frame_view_linux.h"
+#include "chrome/browser/ui/views/frame/browser_native_widget_aura_linux.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/frame/desktop_browser_frame_aura_linux.h"
 #include "chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h"
 #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "third_party/skia/include/core/SkRRect.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-shared.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
@@ -36,16 +35,16 @@
 
 namespace {
 
-#if defined(USE_DBUS_MENU)
-bool CreateGlobalMenuBar() {
+#if BUILDFLAG(USE_DBUS)
+bool ShouldCreateGlobalMenuBar() {
   return ui::OzonePlatform::GetInstance()
-      ->GetPlatformProperties()
+      ->GetPlatformRuntimeProperties()
       .supports_global_application_menus;
 }
-#endif  // defined(USE_DBUS_MENU)
+#endif
 
-std::unordered_set<std::string>& SentStartupIds() {
-  static base::NoDestructor<std::unordered_set<std::string>> sent_startup_ids;
+absl::flat_hash_set<std::string>& SentStartupIds() {
+  static base::NoDestructor<absl::flat_hash_set<std::string>> sent_startup_ids;
   return *sent_startup_ids;
 }
 
@@ -76,18 +75,18 @@ BrowserDesktopWindowTreeHostLinux::BrowserDesktopWindowTreeHostLinux(
     views::internal::NativeWidgetDelegate* native_widget_delegate,
     views::DesktopNativeWidgetAura* desktop_native_widget_aura,
     BrowserView* browser_view,
-    BrowserFrame* browser_frame)
+    BrowserWidget* browser_widget)
     : DesktopWindowTreeHostLinux(native_widget_delegate,
                                  desktop_native_widget_aura),
       browser_view_(browser_view),
-      browser_frame_(browser_frame) {
-  native_frame_ = static_cast<DesktopBrowserFrameAuraLinux*>(
-      browser_frame->native_browser_frame());
-  native_frame_->set_host(this);
+      browser_widget_(browser_widget) {
+  native_widget_ = static_cast<BrowserNativeWidgetAuraLinux*>(
+      browser_widget->browser_native_widget());
+  native_widget_->set_host(this);
 
-  browser_frame->set_frame_type(browser_frame->UseCustomFrame()
-                                    ? views::Widget::FrameType::kForceCustom
-                                    : views::Widget::FrameType::kForceNative);
+  browser_widget->set_frame_type(native_widget_->UseCustomFrame()
+                                     ? views::Widget::FrameType::kForceCustom
+                                     : views::Widget::FrameType::kForceNative);
 
   theme_observation_.Observe(ui::NativeTheme::GetInstanceForNativeUi());
   if (auto* linux_ui = ui::LinuxUi::instance()) {
@@ -96,7 +95,7 @@ BrowserDesktopWindowTreeHostLinux::BrowserDesktopWindowTreeHostLinux(
 }
 
 BrowserDesktopWindowTreeHostLinux::~BrowserDesktopWindowTreeHostLinux() {
-  native_frame_->set_host(nullptr);
+  native_widget_->set_host(nullptr);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -108,7 +107,6 @@ void BrowserDesktopWindowTreeHostLinux::AddAdditionalInitProperties(
     ui::PlatformWindowInitProperties* properties) {
   views::DesktopWindowTreeHostLinux::AddAdditionalInitProperties(params,
                                                                  properties);
-
   auto* profile = browser_view_->browser()->profile();
   const auto* linux_ui_theme = ui::LinuxUiTheme::GetForProfile(profile);
   properties->prefer_dark_theme =
@@ -120,10 +118,6 @@ BrowserDesktopWindowTreeHostLinux::AsDesktopWindowTreeHost() {
   return this;
 }
 
-int BrowserDesktopWindowTreeHostLinux::GetMinimizeButtonOffset() const {
-  return 0;
-}
-
 bool BrowserDesktopWindowTreeHostLinux::UsesNativeSystemMenu() const {
   return false;
 }
@@ -133,40 +127,13 @@ void BrowserDesktopWindowTreeHostLinux::FrameTypeChanged() {
   UpdateFrameHints();
 }
 
-bool BrowserDesktopWindowTreeHostLinux::SupportsMouseLock() {
-  auto* wayland_extension = ui::GetWaylandToplevelExtension(*platform_window());
-  if (!wayland_extension) {
-    return false;
-  }
-
-  return wayland_extension->SupportsPointerLock();
-}
-
-void BrowserDesktopWindowTreeHostLinux::LockMouse(aura::Window* window) {
-  DesktopWindowTreeHostLinux::LockMouse(window);
-
-  if (SupportsMouseLock()) {
-    auto* wayland_extension =
-        ui::GetWaylandToplevelExtension(*platform_window());
-    wayland_extension->LockPointer(true /*enabled*/);
-  }
-}
-
-void BrowserDesktopWindowTreeHostLinux::UnlockMouse(aura::Window* window) {
-  DesktopWindowTreeHostLinux::UnlockMouse(window);
-
-  if (SupportsMouseLock()) {
-    auto* wayland_extension =
-        ui::GetWaylandToplevelExtension(*platform_window());
-    wayland_extension->LockPointer(false /*enabled*/);
-  }
-}
-
 void BrowserDesktopWindowTreeHostLinux::TabDraggingKindChanged(
     TabDragKind tab_drag_kind) {
+  CHECK(browser_widget_);
+  CHECK(browser_view_);
   // If there's no tabs left, the browser window is about to close, so don't
   // call SetOverrideRedirect() to prevent the window from flashing.
-  if (!browser_view_->tabstrip()->GetModelCount()) {
+  if (!browser_view_->browser()->tab_strip_model()->count()) {
     return;
   }
 
@@ -174,7 +141,7 @@ void BrowserDesktopWindowTreeHostLinux::TabDraggingKindChanged(
   if (x11_extension && x11_extension->IsWmTiling() &&
       x11_extension->CanResetOverrideRedirect()) {
     bool was_dragging_window =
-        browser_frame_->tab_drag_kind() == TabDragKind::kAllTabs;
+        browser_widget_->tab_drag_kind() == TabDragKind::kAllTabs;
     bool is_dragging_window = tab_drag_kind == TabDragKind::kAllTabs;
     if (is_dragging_window != was_dragging_window) {
       x11_extension->SetOverrideRedirect(is_dragging_window);
@@ -185,10 +152,8 @@ void BrowserDesktopWindowTreeHostLinux::TabDraggingKindChanged(
           ui::GetWaylandToplevelExtension(*platform_window())) {
     if (tab_drag_kind != TabDragKind::kNone) {
       if (auto event_source = GetCurrentTabDragEventSource()) {
-        const auto allow_system_drag = base::FeatureList::IsEnabled(
-            features::kAllowWindowDragUsingSystemDragDrop);
         wayland_extension->StartWindowDraggingSessionIfNeeded(
-            *event_source, allow_system_drag);
+            *event_source, /*allow_system_drag=*/true);
       }
     }
   }
@@ -200,11 +165,14 @@ bool BrowserDesktopWindowTreeHostLinux::SupportsClientFrameShadow() const {
 }
 
 void BrowserDesktopWindowTreeHostLinux::UpdateFrameHints() {
+  if (!browser_widget_) {
+    return;
+  }
+
   auto* window = platform_window();
   auto window_state = window->GetPlatformWindowState();
   float scale = device_scale_factor();
-  auto* view =
-      static_cast<BrowserNonClientFrameView*>(browser_frame_->GetFrameView());
+  auto* view = static_cast<BrowserFrameView*>(browser_widget_->GetFrameView());
   const gfx::Size widget_size =
       view->GetWidget()->GetWindowBoundsInScreen().size();
 
@@ -224,8 +192,7 @@ void BrowserDesktopWindowTreeHostLinux::UpdateFrameHints() {
   if (ui::OzonePlatform::GetInstance()->IsWindowCompositingSupported()) {
     // Set the opaque region.
     std::vector<gfx::Rect> opaque_region;
-    if (IsShowingFrame(browser_frame_->native_browser_frame()->UseCustomFrame(),
-                       window_state)) {
+    if (IsShowingFrame(native_widget_->UseCustomFrame(), window_state)) {
       // The opaque region is a list of rectangles that contain only fully
       // opaque pixels of the window.  We need to convert the clipping
       // rounded-rect into this format.
@@ -286,6 +253,15 @@ void BrowserDesktopWindowTreeHostLinux::UpdateFrameHints() {
   SizeConstraintsChanged();
 }
 
+void BrowserDesktopWindowTreeHostLinux::ClientDestroyedWidget() {
+#if BUILDFLAG(USE_DBUS)
+  dbus_appmenu_.reset();
+#endif
+  browser_widget_ = nullptr;
+  browser_view_ = nullptr;
+  DesktopWindowTreeHostLinux::ClientDestroyedWidget();
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // BrowserDesktopWindowTreeHostLinux,
 //     DesktopWindowTreeHostLinuxImpl implementation:
@@ -294,12 +270,12 @@ void BrowserDesktopWindowTreeHostLinux::Init(
     const views::Widget::InitParams& params) {
   DesktopWindowTreeHostLinux::Init(std::move(params));
 
-#if defined(USE_DBUS_MENU)
-  // We have now created our backing X11 window.  We now need to (possibly)
+#if BUILDFLAG(USE_DBUS)
+  // We have now created our backing window. We now need to (possibly)
   // alert the desktop environment that there's a menu bar attached to it.
-  if (CreateGlobalMenuBar()) {
-    dbus_appmenu_ =
-        std::make_unique<DbusAppmenu>(browser_view_, GetAcceleratedWidget());
+  if (ShouldCreateGlobalMenuBar()) {
+    dbus_appmenu_ = std::make_unique<DbusAppmenu>(
+        browser_view_, platform_window(), GetAcceleratedWidget());
   }
 #endif
 }
@@ -311,7 +287,7 @@ void BrowserDesktopWindowTreeHostLinux::OnWidgetInitDone() {
 }
 
 void BrowserDesktopWindowTreeHostLinux::CloseNow() {
-#if defined(USE_DBUS_MENU)
+#if BUILDFLAG(USE_DBUS)
   dbus_appmenu_.reset();
 #endif
   DesktopWindowTreeHostLinux::CloseNow();
@@ -320,11 +296,12 @@ void BrowserDesktopWindowTreeHostLinux::CloseNow() {
 void BrowserDesktopWindowTreeHostLinux::Show(
     ui::mojom::WindowShowState show_state,
     const gfx::Rect& restore_bounds) {
+  CHECK(browser_view_);
   DesktopWindowTreeHostLinux::Show(show_state, restore_bounds);
 
   const std::string& startup_id =
       browser_view_->browser()->create_params().startup_id;
-  if (!startup_id.empty() && !SentStartupIds().count(startup_id)) {
+  if (!startup_id.empty() && !SentStartupIds().contains(startup_id)) {
     platform_window()->NotifyStartupComplete(startup_id);
     SentStartupIds().insert(startup_id);
   }
@@ -332,25 +309,30 @@ void BrowserDesktopWindowTreeHostLinux::Show(
 
 bool BrowserDesktopWindowTreeHostLinux::IsOverrideRedirect(
     const ui::X11Extension& x11_extension) const {
-  return (browser_frame_->tab_drag_kind() == TabDragKind::kAllTabs) &&
+  return (browser_widget_ &&
+          browser_widget_->tab_drag_kind() == TabDragKind::kAllTabs) &&
          x11_extension.IsWmTiling() && x11_extension.CanResetOverrideRedirect();
 }
 
 gfx::Insets BrowserDesktopWindowTreeHostLinux::CalculateInsetsInDIP(
     ui::PlatformWindowState window_state) const {
   // If we are not showing frame, the insets should be zero.
-  if (!IsShowingFrame(browser_frame_->native_browser_frame()->UseCustomFrame(),
-                      window_state)) {
+  if (!browser_widget_ ||
+      !IsShowingFrame(native_widget_->UseCustomFrame(), window_state)) {
     return gfx::Insets();
   }
 
-  return static_cast<BrowserNonClientFrameView*>(browser_frame_->GetFrameView())
+  return static_cast<BrowserFrameView*>(browser_widget_->GetFrameView())
       ->RestoredMirroredFrameBorderInsets();
 }
 
 void BrowserDesktopWindowTreeHostLinux::OnWindowStateChanged(
     ui::PlatformWindowState old_state,
     ui::PlatformWindowState new_state) {
+  if (!browser_view_) {
+    return;
+  }
+
   DesktopWindowTreeHostLinux::OnWindowStateChanged(old_state, new_state);
 
   bool fullscreen_changed = new_state == ui::PlatformWindowState::kFullScreen ||
@@ -373,11 +355,12 @@ void BrowserDesktopWindowTreeHostLinux::OnWindowStateChanged(
 
 void BrowserDesktopWindowTreeHostLinux::OnWindowTiledStateChanged(
     ui::WindowTiledEdges new_tiled_edges) {
-  bool maximized = new_tiled_edges.top && new_tiled_edges.left &&
-                   new_tiled_edges.bottom && new_tiled_edges.right;
-  bool tiled = new_tiled_edges.top || new_tiled_edges.left ||
-               new_tiled_edges.bottom || new_tiled_edges.right;
-  browser_frame_->set_tiled(tiled && !maximized);
+  if (!browser_widget_) {
+    return;
+  }
+
+  browser_widget_->set_tiled(new_tiled_edges.top || new_tiled_edges.left ||
+                             new_tiled_edges.bottom || new_tiled_edges.right);
   UpdateFrameHints();
   if (SupportsClientFrameShadow()) {
     // Trigger a re-layout as the insets will change even if the bounds don't.
@@ -407,8 +390,8 @@ BrowserDesktopWindowTreeHost::CreateBrowserDesktopWindowTreeHost(
     views::internal::NativeWidgetDelegate* native_widget_delegate,
     views::DesktopNativeWidgetAura* desktop_native_widget_aura,
     BrowserView* browser_view,
-    BrowserFrame* browser_frame) {
+    BrowserWidget* browser_widget) {
   return new BrowserDesktopWindowTreeHostLinux(native_widget_delegate,
                                                desktop_native_widget_aura,
-                                               browser_view, browser_frame);
+                                               browser_view, browser_widget);
 }

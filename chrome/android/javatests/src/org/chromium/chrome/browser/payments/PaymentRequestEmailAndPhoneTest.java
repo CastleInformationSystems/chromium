@@ -35,6 +35,7 @@ import java.util.concurrent.TimeoutException;
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(Batch.PER_CLASS)
+@DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/376100658
 public class PaymentRequestEmailAndPhoneTest {
     @Rule
     public PaymentRequestTestRule mPaymentRequestTestRule =
@@ -202,7 +203,7 @@ public class PaymentRequestEmailAndPhoneTest {
     @Test
     @MediumTest
     @Feature({"Payments"})
-    @DisableIf.Device(DeviceFormFactor.TABLET) // https://crbug.com/383399707
+    @DisableIf.Device(DeviceFormFactor.ONLY_TABLET) // https://crbug.com/383399707
     public void testPaymentRequestEventsMetric() throws TimeoutException {
         int expectedSample =
                 Event2.SHOWN

@@ -6,6 +6,7 @@
 
 #include <optional>
 
+#include "base/notreached.h"
 #include "media/capture/mojom/video_capture_types.mojom-shared.h"
 #include "media/capture/video_capture_types.h"
 #include "ui/gfx/geometry/mojom/geometry.mojom.h"
@@ -116,16 +117,10 @@ EnumTraits<media::mojom::VideoCapturePixelFormat,
       return media::mojom::VideoCapturePixelFormat::RGB24;
     case media::VideoPixelFormat::PIXEL_FORMAT_MJPEG:
       return media::mojom::VideoCapturePixelFormat::MJPEG;
-    case media::VideoPixelFormat::PIXEL_FORMAT_YUV420P9:
-      return media::mojom::VideoCapturePixelFormat::YUV420P9;
     case media::VideoPixelFormat::PIXEL_FORMAT_YUV420P10:
       return media::mojom::VideoCapturePixelFormat::YUV420P10;
-    case media::VideoPixelFormat::PIXEL_FORMAT_YUV422P9:
-      return media::mojom::VideoCapturePixelFormat::YUV422P9;
     case media::VideoPixelFormat::PIXEL_FORMAT_YUV422P10:
       return media::mojom::VideoCapturePixelFormat::YUV422P10;
-    case media::VideoPixelFormat::PIXEL_FORMAT_YUV444P9:
-      return media::mojom::VideoCapturePixelFormat::YUV444P9;
     case media::VideoPixelFormat::PIXEL_FORMAT_YUV444P10:
       return media::mojom::VideoCapturePixelFormat::YUV444P10;
     case media::VideoPixelFormat::PIXEL_FORMAT_YUV420P12:
@@ -220,21 +215,18 @@ bool EnumTraits<media::mojom::VideoCapturePixelFormat,
     case media::mojom::VideoCapturePixelFormat::MJPEG:
       *output = media::PIXEL_FORMAT_MJPEG;
       return true;
-    case media::mojom::VideoCapturePixelFormat::YUV420P9:
-      *output = media::PIXEL_FORMAT_YUV420P9;
-      return true;
+    case media::mojom::VideoCapturePixelFormat::YUV420P9_DEPRECATED:
+      return false;
     case media::mojom::VideoCapturePixelFormat::YUV420P10:
       *output = media::PIXEL_FORMAT_YUV420P10;
       return true;
-    case media::mojom::VideoCapturePixelFormat::YUV422P9:
-      *output = media::PIXEL_FORMAT_YUV422P9;
-      return true;
+    case media::mojom::VideoCapturePixelFormat::YUV422P9_DEPRECATED:
+      return false;
     case media::mojom::VideoCapturePixelFormat::YUV422P10:
       *output = media::PIXEL_FORMAT_YUV422P10;
       return true;
-    case media::mojom::VideoCapturePixelFormat::YUV444P9:
-      *output = media::PIXEL_FORMAT_YUV444P9;
-      return true;
+    case media::mojom::VideoCapturePixelFormat::YUV444P9_DEPRECATED:
+      return false;
     case media::mojom::VideoCapturePixelFormat::YUV444P10:
       *output = media::PIXEL_FORMAT_YUV444P10;
       return true;
@@ -302,7 +294,7 @@ bool EnumTraits<media::mojom::VideoCapturePixelFormat,
       *output = media::PIXEL_FORMAT_P410LE;
       return true;
   }
-  NOTREACHED();
+  return false;
 }
 
 // static
@@ -313,10 +305,10 @@ EnumTraits<media::mojom::VideoCaptureBufferType,
   switch (input) {
     case media::VideoCaptureBufferType::kSharedMemory:
       return media::mojom::VideoCaptureBufferType::kSharedMemory;
-    case media::VideoCaptureBufferType::kMailboxHolder:
-      return media::mojom::VideoCaptureBufferType::kMailboxHolder;
     case media::VideoCaptureBufferType::kGpuMemoryBuffer:
       return media::mojom::VideoCaptureBufferType::kGpuMemoryBuffer;
+    case media::VideoCaptureBufferType::kSharedImage:
+      return media::mojom::VideoCaptureBufferType::kSharedImage;
   }
   NOTREACHED();
 }
@@ -330,14 +322,11 @@ bool EnumTraits<media::mojom::VideoCaptureBufferType,
     case media::mojom::VideoCaptureBufferType::kSharedMemory:
       *output = media::VideoCaptureBufferType::kSharedMemory;
       return true;
-    case media::mojom::VideoCaptureBufferType::
-        kSharedMemoryViaRawFileDescriptor_DEPRECATED:
-      NOTREACHED();
-    case media::mojom::VideoCaptureBufferType::kMailboxHolder:
-      *output = media::VideoCaptureBufferType::kMailboxHolder;
-      return true;
     case media::mojom::VideoCaptureBufferType::kGpuMemoryBuffer:
       *output = media::VideoCaptureBufferType::kGpuMemoryBuffer;
+      return true;
+    case media::mojom::VideoCaptureBufferType::kSharedImage:
+      *output = media::VideoCaptureBufferType::kSharedImage;
       return true;
   }
   NOTREACHED();
@@ -1592,11 +1581,26 @@ EnumTraits<media::mojom::VideoCaptureFrameDropReason,
     case media::VideoCaptureFrameDropReason::kGpuMemoryBufferMapFailed:
       return media::mojom::VideoCaptureFrameDropReason::
           kGpuMemoryBufferMapFailed;
-    case media::VideoCaptureFrameDropReason::kSubCaptureTargetVersionNotCurrent:
+    case media::VideoCaptureFrameDropReason::
+        kSubCaptureTargetVersionNotCurrent_DEPRECATED:
       return media::mojom::VideoCaptureFrameDropReason::
-          kSubCaptureTargetVersionNotCurrent;
+          kSubCaptureTargetVersionNotCurrent_DEPRECATED;
     case media::VideoCaptureFrameDropReason::kPostProcessingFailed:
       return media::mojom::VideoCaptureFrameDropReason::kPostProcessingFailed;
+    case media::VideoCaptureFrameDropReason::
+        kResolutionAdapterFrameIsNotMappable:
+      return media::mojom::VideoCaptureFrameDropReason::
+          kResolutionAdapterFrameIsNotMappable;
+    case media::VideoCaptureFrameDropReason::
+        kResolutionAdapterCannotCreateConvertFrame:
+      return media::mojom::VideoCaptureFrameDropReason::
+          kResolutionAdapterCannotCreateConvertFrame;
+    case media::VideoCaptureFrameDropReason::
+        kResolutionAdapterConvertAndScaleFailed:
+      return media::mojom::VideoCaptureFrameDropReason::
+          kResolutionAdapterConvertAndScaleFailed;
+    case media::VideoCaptureFrameDropReason::kOldCaptureVersion:
+      return media::mojom::VideoCaptureFrameDropReason::kOldCaptureVersion;
   }
   NOTREACHED();
 }
@@ -1738,12 +1742,30 @@ bool EnumTraits<media::mojom::VideoCaptureFrameDropReason,
       *output = media::VideoCaptureFrameDropReason::kGpuMemoryBufferMapFailed;
       return true;
     case media::mojom::VideoCaptureFrameDropReason::
-        kSubCaptureTargetVersionNotCurrent:
+        kSubCaptureTargetVersionNotCurrent_DEPRECATED:
       *output = media::VideoCaptureFrameDropReason::
-          kSubCaptureTargetVersionNotCurrent;
+          kSubCaptureTargetVersionNotCurrent_DEPRECATED;
       return true;
     case media::mojom::VideoCaptureFrameDropReason::kPostProcessingFailed:
       *output = media::VideoCaptureFrameDropReason::kPostProcessingFailed;
+      return true;
+    case media::mojom::VideoCaptureFrameDropReason::
+        kResolutionAdapterFrameIsNotMappable:
+      *output = media::VideoCaptureFrameDropReason::
+          kResolutionAdapterFrameIsNotMappable;
+      return true;
+    case media::mojom::VideoCaptureFrameDropReason::
+        kResolutionAdapterCannotCreateConvertFrame:
+      *output = media::VideoCaptureFrameDropReason::
+          kResolutionAdapterCannotCreateConvertFrame;
+      return true;
+    case media::mojom::VideoCaptureFrameDropReason::
+        kResolutionAdapterConvertAndScaleFailed:
+      *output = media::VideoCaptureFrameDropReason::
+          kResolutionAdapterConvertAndScaleFailed;
+      return true;
+    case media::mojom::VideoCaptureFrameDropReason::kOldCaptureVersion:
+      *output = media::VideoCaptureFrameDropReason::kOldCaptureVersion;
       return true;
   }
   NOTREACHED();
@@ -1973,6 +1995,7 @@ bool StructTraits<media::mojom::VideoCaptureParamsDataView,
     return false;
   out->enable_face_detection = data.enable_face_detection();
   out->is_high_dpi_enabled = data.is_high_dpi_enabled();
+  out->capture_version_source = data.capture_version_source();
   return true;
 }
 
@@ -2026,11 +2049,7 @@ bool StructTraits<media::mojom::VideoCaptureFeedbackDataView,
   output->max_pixels = data.max_pixels();
   output->resource_utilization = data.resource_utilization();
   output->require_mapped_frame = data.require_mapped_frame();
-
-  // Only need to set the frame_id if it's valid; otherwise it is default
-  // initialized to nullopt.
-  if (data.has_frame_id())
-    output->frame_id = data.frame_id();
+  output->frame_id = data.frame_id();
   return true;
 }
 

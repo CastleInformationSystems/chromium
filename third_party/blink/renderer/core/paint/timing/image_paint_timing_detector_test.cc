@@ -8,6 +8,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_mock_time_task_runner.h"
 #include "base/test/trace_event_analyzer.h"
+#include "base/test/trace_test_utils.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/ukm/test_ukm_recorder.h"
@@ -20,8 +21,11 @@
 #include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
 #include "third_party/blink/renderer/core/loader/resource/image_resource.h"
+#include "third_party/blink/renderer/core/loader/resource/video_timing.h"
 #include "third_party/blink/renderer/core/paint/timing/largest_contentful_paint_calculator.h"
+#include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing_detector.h"
+#include "third_party/blink/renderer/core/paint/timing/paint_timing_record.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing_test_helper.h"
 #include "third_party/blink/renderer/core/scroll/scroll_types.h"
 #include "third_party/blink/renderer/core/svg/svg_image_element.h"
@@ -33,11 +37,13 @@
 #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/testing/paint_test_configurations.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/url_test_helpers.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkSurface.h"
+#include "ui/gfx/geometry/size.h"
 
 namespace blink {
 
@@ -117,21 +123,21 @@ class ImagePaintTimingDetectorTest : public testing::Test,
 
   ImageRecord* LargestImage() {
     return GetPaintTimingDetector()
-        .GetImagePaintTimingDetector()
-        .records_manager_.LargestImage();
+        .GetLargestContentfulPaintCalculator()
+        ->LargestPaintedOrPendingImageForTest();
   }
 
   ImageRecord* LargestPaintedImage() {
     return GetPaintTimingDetector()
-        .GetImagePaintTimingDetector()
-        .records_manager_.largest_painted_image_.Get();
+        .GetLargestContentfulPaintCalculator()
+        ->LargestPaintedImageForTest();
   }
 
   ImageRecord* ChildFrameLargestImage() {
     return GetChildFrameView()
         .GetPaintTimingDetector()
-        .GetImagePaintTimingDetector()
-        .records_manager_.LargestImage();
+        .GetLargestContentfulPaintCalculator()
+        ->LargestPaintedOrPendingImageForTest();
   }
 
   size_t CountImageRecords() {
@@ -181,6 +187,12 @@ class ImagePaintTimingDetectorTest : public testing::Test,
         .largest_image_paint_size;
   }
 
+  bool HasLargestIgnoredImage() {
+    return !!GetPaintTimingDetector()
+                 .GetImagePaintTimingDetector()
+                 .records_manager_.LargestIgnoredImage();
+  }
+
   static constexpr base::TimeDelta kQuantumOfTime = base::Milliseconds(10);
 
   void SimulatePassOfTime() {
@@ -211,7 +223,8 @@ class ImagePaintTimingDetectorTest : public testing::Test,
 
   void SetChildBodyInnerHTML(const String& content) {
     GetChildDocument()->SetBaseURLOverride(KURL("http://test.com"));
-    GetChildDocument()->body()->setInnerHTML(content, ASSERT_NO_EXCEPTION);
+    GetChildDocument()->body()->SetInnerHTMLWithoutTrustedTypes(
+        content, ASSERT_NO_EXCEPTION);
     child_mock_callback_manager_ =
         MakeGarbageCollected<MockPaintTimingCallbackManager>();
     GetChildPaintTimingDetector()
@@ -311,6 +324,7 @@ class ImagePaintTimingDetectorTest : public testing::Test,
     return original_image_content;
   }
 
+  base::test::TracingEnvironment tracing_environment_;
   MockPaintTimingCallbackManager::CallbackQueue callback_queue_;
   Persistent<MockPaintTimingCallbackManager> mock_callback_manager_;
   Persistent<MockPaintTimingCallbackManager> child_mock_callback_manager_;
@@ -337,8 +351,8 @@ TEST_P(ImagePaintTimingDetectorTest, LargestImagePaint_OneImage) {
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
   ImageRecord* record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->recorded_size, 25ul);
-  EXPECT_FALSE(record->load_time.is_null());
+  EXPECT_EQ(record->RecordedSize(), 25ul);
+  EXPECT_TRUE(record->HasLoadTime());
   // Simulate some input event to force StopRecordEntries().
   SimulateKeyDown();
   auto entries = test_ukm_recorder.GetEntriesByName(UkmPaintTiming::kEntryName);
@@ -369,7 +383,7 @@ TEST_P(ImagePaintTimingDetectorTest, InsertionOrderIsSecondaryRankingKey) {
 
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
 
-  EXPECT_EQ(LargestImage()->node_id, DOMNodeIds::ExistingIdForNode(image1));
+  EXPECT_EQ(LargestImage()->GetNode(), image1);
   EXPECT_EQ(LargestPaintSize(), 25ul);
 }
 
@@ -393,7 +407,7 @@ TEST_P(ImagePaintTimingDetectorTest, LargestImagePaint_TraceEvent_Candidate) {
   EXPECT_TRUE(events[0]->HasStringArg("frame"));
 
   ASSERT_TRUE(events[0]->HasDictArg("data"));
-  base::Value::Dict arg_dict = events[0]->GetKnownArgAsDict("data");
+  base::DictValue arg_dict = events[0]->GetKnownArgAsDict("data");
   EXPECT_GT(arg_dict.FindInt("DOMNodeId").value_or(-1), 0);
   EXPECT_GT(arg_dict.FindInt("size").value_or(-1), 0);
   EXPECT_EQ(arg_dict.FindInt("candidateIndex").value_or(-1), 1);
@@ -446,7 +460,7 @@ TEST_P(ImagePaintTimingDetectorTest,
   EXPECT_TRUE(events[0]->HasStringArg("frame"));
 
   ASSERT_TRUE(events[0]->HasDictArg("data"));
-  base::Value::Dict arg_dict = events[0]->GetKnownArgAsDict("data");
+  base::DictValue arg_dict = events[0]->GetKnownArgAsDict("data");
   EXPECT_GT(arg_dict.FindInt("DOMNodeId").value_or(-1), 0);
   EXPECT_GT(arg_dict.FindInt("size").value_or(-1), 0);
   EXPECT_EQ(arg_dict.FindInt("candidateIndex").value_or(-1), 1);
@@ -596,7 +610,7 @@ TEST_P(ImagePaintTimingDetectorTest, LargestImagePaint_Largest) {
   ImageRecord* record;
   record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->recorded_size, 25ul);
+  EXPECT_EQ(record->RecordedSize(), 25ul);
 
   SetImageAndPaint("larger", 9, 9);
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
@@ -806,7 +820,7 @@ TEST_P(ImagePaintTimingDetectorTest,
   EXPECT_TRUE(record);
   // UpdateAllLifecyclePhasesAndInvokeCallbackIfAny() moves time forward
   // kQuantumOfTime so we should take that into account.
-  EXPECT_EQ(record->paint_time,
+  EXPECT_EQ(record->PaintTime(),
             base::TimeTicks() + base::Seconds(1) + kQuantumOfTime);
 
   GetDocument().getElementById(AtomicString("parent"))->RemoveChild(image);
@@ -814,7 +828,7 @@ TEST_P(ImagePaintTimingDetectorTest,
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
   record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->paint_time,
+  EXPECT_EQ(record->PaintTime(),
             base::TimeTicks() + base::Seconds(1) + kQuantumOfTime);
 
   GetDocument().getElementById(AtomicString("parent"))->AppendChild(image);
@@ -823,7 +837,7 @@ TEST_P(ImagePaintTimingDetectorTest,
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
   record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->paint_time,
+  EXPECT_EQ(record->PaintTime(),
             base::TimeTicks() + base::Seconds(1) + kQuantumOfTime);
 }
 
@@ -848,15 +862,15 @@ TEST_P(ImagePaintTimingDetectorTest,
   InvokeCallback();
   // record1 is the smaller.
   ImageRecord* record1 = LargestPaintedImage();
-  DCHECK_EQ(record1->recorded_size, 25ul);
-  const base::TimeTicks record1Time = record1->paint_time;
+  DCHECK_EQ(record1->RecordedSize(), 25ul);
+  const base::TimeTicks record1Time = record1->PaintTime();
   UpdateAllLifecyclePhases();
   SimulatePassOfTime();
   InvokeCallback();
   // record2 is the larger.
   ImageRecord* record2 = LargestPaintedImage();
-  DCHECK_EQ(record2->recorded_size, 81ul);
-  EXPECT_NE(record1Time, record2->paint_time);
+  DCHECK_EQ(record2->RecordedSize(), 81ul);
+  EXPECT_NE(record1Time, record2->PaintTime());
 }
 
 TEST_P(ImagePaintTimingDetectorTest,
@@ -904,15 +918,15 @@ TEST_P(ImagePaintTimingDetectorTest, OnePresentationPromiseForOneFrame) {
   ImageRecord* record;
   record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->recorded_size, 81ul);
-  EXPECT_TRUE(record->paint_time.is_null());
+  EXPECT_EQ(record->RecordedSize(), 81ul);
+  EXPECT_FALSE(record->HasPaintTime());
 
   // This callback assigns a time to the 9x9 image.
   InvokeCallback();
   record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->recorded_size, 81ul);
-  EXPECT_FALSE(record->paint_time.is_null());
+  EXPECT_EQ(record->RecordedSize(), 81ul);
+  EXPECT_TRUE(record->HasPaintTime());
 }
 
 TEST_P(ImagePaintTimingDetectorTest, VideoImage) {
@@ -923,8 +937,8 @@ TEST_P(ImagePaintTimingDetectorTest, VideoImage) {
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
   ImageRecord* record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_GT(record->recorded_size, 0ul);
-  EXPECT_FALSE(record->paint_time.is_null());
+  EXPECT_GT(record->RecordedSize(), 0ul);
+  EXPECT_TRUE(record->HasPaintTime());
 }
 
 TEST_P(ImagePaintTimingDetectorTest, VideoImage_ImageNotLoaded) {
@@ -947,8 +961,8 @@ TEST_P(ImagePaintTimingDetectorTest, SVGImage) {
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
   ImageRecord* record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_GT(record->recorded_size, 0ul);
-  EXPECT_FALSE(record->paint_time.is_null());
+  EXPECT_GT(record->RecordedSize(), 0ul);
+  EXPECT_TRUE(record->HasPaintTime());
 }
 
 TEST_P(ImagePaintTimingDetectorTest, BackgroundImage) {
@@ -982,7 +996,7 @@ TEST_P(ImagePaintTimingDetectorTest,
   EXPECT_EQ(CountImageRecords(), 2u);
   ImageRecord* record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->recorded_size, 1u);
+  EXPECT_EQ(record->RecordedSize(), 1u);
 }
 
 TEST_P(ImagePaintTimingDetectorTest, BackgroundImage_IgnoreBody) {
@@ -1082,7 +1096,7 @@ TEST_P(ImagePaintTimingDetectorTest, Iframe) {
   ImageRecord* image = ChildFrameLargestImage();
   EXPECT_TRUE(image);
   // Ensure the image size is not clipped (5*5).
-  EXPECT_EQ(image->recorded_size, 25ul);
+  EXPECT_EQ(image->RecordedSize(), 25ul);
 }
 
 TEST_P(ImagePaintTimingDetectorTest, Iframe_ClippedByMainFrameViewport) {
@@ -1121,7 +1135,7 @@ TEST_P(ImagePaintTimingDetectorTest, Iframe_HalfClippedByMainFrameViewport) {
   InvokeChildFrameCallback();
   ImageRecord* image = ChildFrameLargestImage();
   EXPECT_TRUE(image);
-  EXPECT_LT(image->recorded_size, 100ul);
+  EXPECT_LT(image->RecordedSize(), 100ul);
 }
 
 TEST_P(ImagePaintTimingDetectorTest, SameSizeShouldNotBeIgnored) {
@@ -1147,7 +1161,7 @@ TEST_P(ImagePaintTimingDetectorTest, UseIntrinsicSizeIfSmaller_Image) {
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
   ImageRecord* record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->recorded_size, 25u);
+  EXPECT_EQ(record->RecordedSize(), 25u);
 }
 
 TEST_P(ImagePaintTimingDetectorTest, NotUseIntrinsicSizeIfLarger_Image) {
@@ -1159,7 +1173,7 @@ TEST_P(ImagePaintTimingDetectorTest, NotUseIntrinsicSizeIfLarger_Image) {
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
   ImageRecord* record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->recorded_size, 1u);
+  EXPECT_EQ(record->RecordedSize(), 1u);
 }
 
 TEST_P(ImagePaintTimingDetectorTest,
@@ -1176,7 +1190,7 @@ TEST_P(ImagePaintTimingDetectorTest,
   )HTML");
   ImageRecord* record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->recorded_size, 1u);
+  EXPECT_EQ(record->RecordedSize(), 1u);
 }
 
 TEST_P(ImagePaintTimingDetectorTest,
@@ -1194,7 +1208,7 @@ TEST_P(ImagePaintTimingDetectorTest,
   )HTML");
   ImageRecord* record = LargestImage();
   EXPECT_TRUE(record);
-  EXPECT_EQ(record->recorded_size, 25u);
+  EXPECT_EQ(record->RecordedSize(), 25u);
 }
 
 TEST_P(ImagePaintTimingDetectorTest, OpacityZeroHTML) {
@@ -1210,11 +1224,13 @@ TEST_P(ImagePaintTimingDetectorTest, OpacityZeroHTML) {
   SetImageAndPaint("target", 5, 5);
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
   EXPECT_EQ(CountImageRecords(), 0u);
+  EXPECT_TRUE(HasLargestIgnoredImage());
 
   // Change the opacity of documentElement, now the img should be a candidate.
   GetDocument().documentElement()->setAttribute(html_names::kStyleAttr,
                                                 AtomicString("opacity: 1"));
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
+  EXPECT_FALSE(HasLargestIgnoredImage());
   EXPECT_EQ(CountImageRecords(), 1u);
   auto largest_contentful_paint_details =
       GetPerformanceTimingForReporting()
@@ -1245,6 +1261,79 @@ TEST_P(ImagePaintTimingDetectorTest, OpacityZeroHTML2) {
                                                 AtomicString("opacity: 1"));
   UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
   EXPECT_EQ(CountImageRecords(), 0u);
+}
+
+TEST_P(ImagePaintTimingDetectorTest, OpacityZeroHTMLWithInput) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      :root {
+        opacity: 0;
+        will-change: opacity;
+      }
+    </style>
+    <img id="target"></img>
+  )HTML");
+  SetImageAndPaint("target", 256, 256);
+  UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
+  EXPECT_EQ(CountImageRecords(), 0u);
+
+  // Simulate input to stop LCP.
+  SimulateKeyDown();
+
+  // Change the opacity of documentElement. The img should not be a candidate
+  // because LCP stops on input.
+  GetDocument().documentElement()->setAttribute(html_names::kStyleAttr,
+                                                AtomicString("opacity: 1"));
+  UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
+  EXPECT_EQ(CountImageRecords(), 0u);
+  auto largest_contentful_paint_details =
+      GetPerformanceTimingForReporting()
+          .LargestContentfulPaintDetailsForMetrics();
+  EXPECT_EQ(largest_contentful_paint_details.image_paint_size, 0u);
+  EXPECT_EQ(largest_contentful_paint_details.image_paint_time, 0u);
+
+  PaintTiming& paint_timing = PaintTiming::From(GetDocument());
+  // FCP and first image paint, however, should be marked, because that does not
+  // stop on input.
+  //
+  // Note: `PaintTiming` doesn't support `MockPaintTimingCallbackManager`, so
+  // check the paint time instead of presentation time.
+  base::TimeTicks fcp_timestamp =
+      paint_timing.FirstContentfulPaintRenderedButNotPresentedAsMonotonicTime();
+  EXPECT_FALSE(fcp_timestamp.is_null());
+
+  base::TimeTicks image_timestamp =
+      paint_timing.FirstImagePaintRenderedButNotPresentedAsMonotonicTime();
+  EXPECT_FALSE(image_timestamp.is_null());
+}
+
+TEST_P(ImagePaintTimingDetectorTest, OpacityZeroHTMLRemoveElement) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      :root {
+        opacity: 0;
+        will-change: opacity;
+      }
+    </style>
+    <img id="target"></img>
+  )HTML");
+  SetImageAndPaint("target", 256, 256);
+  UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
+  EXPECT_EQ(CountImageRecords(), 0u);
+  EXPECT_TRUE(HasLargestIgnoredImage());
+
+  GetDocument().body()->RemoveChild(
+      GetDocument().getElementById(AtomicString("target")));
+  EXPECT_FALSE(HasLargestIgnoredImage());
+  GetDocument().documentElement()->setAttribute(html_names::kStyleAttr,
+                                                AtomicString("opacity: 1"));
+  UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
+  EXPECT_EQ(CountImageRecords(), 0u);
+
+  auto largest_contentful_paint_details =
+      GetPerformanceTimingForReporting()
+          .LargestContentfulPaintDetailsForMetrics();
+  EXPECT_EQ(largest_contentful_paint_details.image_paint_size, 0u);
 }
 
 TEST_P(ImagePaintTimingDetectorTest, LargestImagePaint_FullViewportImage) {
@@ -1293,7 +1382,8 @@ TEST_P(ImagePaintTimingDetectorTest, MAYBE_LargestImagePaint_Detached_Frame) {
   LocalFrame* child_frame = GetChildFrame();
   PaintTimingDetector* child_detector =
       &child_frame->View()->GetPaintTimingDetector();
-  GetDocument().body()->setInnerHTML("", ASSERT_NO_EXCEPTION);
+  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes("",
+                                                        ASSERT_NO_EXCEPTION);
   EXPECT_TRUE(child_frame->IsDetached());
 
   // Start tracing, we only want to capture it during the ReportPaintTime.
@@ -1311,6 +1401,45 @@ TEST_P(ImagePaintTimingDetectorTest, MAYBE_LargestImagePaint_Detached_Frame) {
   q = Query::EventNameIs("LargestImagePaint::NoCandidate");
   analyzer->FindEvents(q, &events);
   EXPECT_EQ(0u, events.size());
+}
+
+TEST_P(ImagePaintTimingDetectorTest, LargestPaintedImageSetForFirstVideoFrame) {
+  ScopedReportFirstFrameTimeAsRenderTimeForTest
+      scoped_enable_use_first_frame_time(true);
+  SetBodyInnerHTML(R"HTML(
+    <video id="target" width=300 height=200></video>
+  )HTML");
+
+  UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
+  EXPECT_FALSE(LargestImage());
+
+  Element* video_element = GetDocument().getElementById(AtomicString("target"));
+  ASSERT_TRUE(video_element);
+  ASSERT_TRUE(video_element->GetLayoutObject());
+
+  VideoTiming* video_timing = MakeGarbageCollected<VideoTiming>();
+  video_timing->SetFirstVideoFrameTime(test_task_runner_->NowTicks());
+  video_timing->SetIsSufficientContentLoadedForPaint();
+  video_timing->SetUrl(KURL("http://test.com/video"));
+  video_timing->SetContentSizeForEntropy(1024 * 1024);
+
+  // Since ReportFirstFrameTimeAsRenderTime is enabled, this should create an
+  // `ImageRecord` and set its paint and presentation time. But the image will
+  // only be pending until the next animation frame.
+  GetPaintTimingDetector().NotifyFirstVideoFrame(
+      *video_element->GetLayoutObject(), gfx::Size(300, 100), *video_timing,
+      video_element->GetLayoutObject()
+          ->FirstFragment()
+          .LocalBorderBoxProperties(),
+      video_element->GetLayoutObject()->AbsoluteBoundingBoxRect());
+  EXPECT_FALSE(LargestPaintedImage());
+  ImageRecord* record = LargestImage();
+  ASSERT_TRUE(record);
+  EXPECT_GT(record->RecordedSize(), 0ul);
+  EXPECT_TRUE(record->HasPaintTime());
+
+  UpdateAllLifecyclePhasesAndInvokeCallbackIfAny();
+  EXPECT_EQ(LargestPaintedImage(), record);
 }
 
 class ImagePaintTimingDetectorFencedFrameTest
@@ -1376,10 +1505,7 @@ TEST_P(ImagePaintTimingDetectorFencedFrameTest, NotReported) {
 class ImagePaintTimingDetectorTransparentPlaceholderImageTest
     : public ImagePaintTimingDetectorTest {
  public:
-  ImagePaintTimingDetectorTransparentPlaceholderImageTest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        features::kSimplifyLoadingTransparentPlaceholderImage);
-  }
+  ImagePaintTimingDetectorTransparentPlaceholderImageTest() = default;
   ~ImagePaintTimingDetectorTransparentPlaceholderImageTest() override {
     // Must destruct all objects before toggling back feature flags.
     std::unique_ptr<base::test::TaskEnvironment> task_environment;
@@ -1387,7 +1513,6 @@ class ImagePaintTimingDetectorTransparentPlaceholderImageTest
       // Create a TaskEnvironment for the garbage collection below.
       task_environment = std::make_unique<base::test::TaskEnvironment>();
     }
-    scoped_feature_list_.Reset();
     WebHeap::CollectAllGarbageForTesting();
   }
 
@@ -1398,9 +1523,6 @@ class ImagePaintTimingDetectorTransparentPlaceholderImageTest
         url_test_helpers::ToKURL(TRANSPARENT_PLACEHOLDER_IMAGE));
     To<HTMLImageElement>(element)->SetImageForTest(resource->GetContent());
   }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_PAINT_TEST_SUITE_P(

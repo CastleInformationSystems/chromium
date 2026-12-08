@@ -22,7 +22,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.Mockito;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseActivityTestRule;
@@ -47,10 +48,11 @@ import java.util.List;
 @UseRunnerDelegate(BaseJUnit4RunnerDelegate.class)
 @Batch(Batch.UNIT_TESTS)
 public class PwaRestoreBottomSheetViewRenderTest {
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     private static Activity sActivity;
 
     @ClassParameter
-    private static List<ParameterSet> sClassParams =
+    private static final List<ParameterSet> sClassParams =
             new NightModeTestUtils.NightModeParams().getParameters();
 
     @ClassRule
@@ -73,7 +75,6 @@ public class PwaRestoreBottomSheetViewRenderTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
         PwaRestoreBottomSheetMediatorJni.setInstanceForTesting(mNativeMock);
         Mockito.when(mNativeMock.initialize(Mockito.any())).thenReturn(0L);
     }
@@ -101,17 +102,10 @@ public class PwaRestoreBottomSheetViewRenderTest {
         appIcons.add(createBitmap(Color.RED));
         appIcons.add(createBitmap(Color.GREEN));
         appIcons.add(createBitmap(Color.BLUE));
-        int[] lastUsedList = new int[] {1, 2, 3};
 
         mCoordinator =
                 new PwaRestoreBottomSheetCoordinator(
-                        appIds,
-                        appNames,
-                        appIcons,
-                        lastUsedList,
-                        sActivity,
-                        null,
-                        R.drawable.ic_arrow_back_24dp);
+                        appIds, appNames, appIcons, sActivity, null, R.drawable.ic_arrow_back_24dp);
         PropertyModel model = mCoordinator.getModelForTesting();
         model.set(PwaRestoreProperties.VIEW_STATE, PwaRestoreProperties.ViewState.PREVIEW);
 

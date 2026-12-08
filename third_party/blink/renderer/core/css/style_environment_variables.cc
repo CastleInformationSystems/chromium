@@ -4,7 +4,6 @@
 
 #include "third_party/blink/renderer/core/css/style_environment_variables.h"
 
-#include "base/containers/contains.h"
 #include "third_party/blink/renderer/core/css/parser/css_tokenizer.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 namespace blink {
@@ -28,16 +27,14 @@ void SetDefaultEnvironmentVariables(StyleEnvironmentVariables* instance) {
                         kSafeAreaInsetDefault);
   instance->SetVariable(UADefinedVariable::kSafeAreaInsetRight,
                         kSafeAreaInsetDefault);
-  if (RuntimeEnabledFeatures::CSSSafeAreaMaxInsetEnabled()) {
-    instance->SetVariable(UADefinedVariable::kSafeAreaMaxInsetTop,
-                          kSafeAreaInsetDefault);
-    instance->SetVariable(UADefinedVariable::kSafeAreaMaxInsetLeft,
-                          kSafeAreaInsetDefault);
-    instance->SetVariable(UADefinedVariable::kSafeAreaMaxInsetBottom,
-                          kSafeAreaInsetDefault);
-    instance->SetVariable(UADefinedVariable::kSafeAreaMaxInsetRight,
-                          kSafeAreaInsetDefault);
-  }
+  instance->SetVariable(UADefinedVariable::kSafeAreaMaxInsetTop,
+                        kSafeAreaInsetDefault);
+  instance->SetVariable(UADefinedVariable::kSafeAreaMaxInsetLeft,
+                        kSafeAreaInsetDefault);
+  instance->SetVariable(UADefinedVariable::kSafeAreaMaxInsetBottom,
+                        kSafeAreaInsetDefault);
+  instance->SetVariable(UADefinedVariable::kSafeAreaMaxInsetRight,
+                        kSafeAreaInsetDefault);
   instance->SetVariable(UADefinedVariable::kKeyboardInsetTop,
                         kKeyboardInsetDefault);
   instance->SetVariable(UADefinedVariable::kKeyboardInsetLeft,
@@ -51,9 +48,7 @@ void SetDefaultEnvironmentVariables(StyleEnvironmentVariables* instance) {
   instance->SetVariable(UADefinedVariable::kKeyboardInsetHeight,
                         kKeyboardInsetDefault);
 
-  if (RuntimeEnabledFeatures::CSSPreferredTextScaleEnabled()) {
-    instance->SetVariable(UADefinedVariable::kPreferredTextScale, "1");
-  }
+  instance->SetVariable(UADefinedVariable::kPreferredTextScale, "1");
 }
 
 }  // namespace.
@@ -180,10 +175,11 @@ void StyleEnvironmentVariables::SetVariable(const AtomicString& name,
   TwoDimensionVariableValues* values_to_set = nullptr;
   auto it = two_dimension_data_.find(name);
   if (it == two_dimension_data_.end()) {
-    auto result = two_dimension_data_.Set(name, TwoDimensionVariableValues());
-    values_to_set = &result.stored_value->value;
+    auto result = two_dimension_data_.Set(
+        name, MakeGarbageCollected<TwoDimensionVariableValues>());
+    values_to_set = result.stored_value->value;
   } else {
-    values_to_set = &it->value;
+    values_to_set = it->value;
   }
 
   if (first_dimension_size.ValueOrDie() > values_to_set->size()) {
@@ -234,7 +230,7 @@ void StyleEnvironmentVariables::RemoveVariable(const AtomicString& name) {
 
 CSSVariableData* StyleEnvironmentVariables::ResolveVariable(
     const AtomicString& name,
-    WTF::Vector<unsigned> indices) {
+    Vector<unsigned> indices) {
   if (indices.size() == 0u) {
     auto result = data_.find(name);
     if (result == data_.end() && parent_) {
@@ -255,11 +251,11 @@ CSSVariableData* StyleEnvironmentVariables::ResolveVariable(
     if (result == two_dimension_data_.end()) {
       return nullptr;
     }
-    if (first_dimension >= result->value.size() ||
-        second_dimension >= result->value[first_dimension].size()) {
+    if (first_dimension >= result->value->size() ||
+        second_dimension >= (*result->value.Get())[first_dimension].size()) {
       return nullptr;
     }
-    return result->value[first_dimension][second_dimension].Get();
+    return (*result->value.Get())[first_dimension][second_dimension].Get();
   }
 
   return nullptr;
@@ -302,8 +298,7 @@ void StyleEnvironmentVariables::ParentInvalidatedVariable(
     const AtomicString& name) {
   // If we have not overridden the variable then we should invalidate it
   // locally.
-  if (!base::Contains(data_, name) &&
-      !base::Contains(two_dimension_data_, name)) {
+  if (!data_.Contains(name) && !two_dimension_data_.Contains(name)) {
     InvalidateVariable(name);
   }
 }

@@ -10,13 +10,14 @@
 #include <utility>
 
 #include "base/callback_list.h"
-#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
-#include "ui/color/color_id.h"
+#include "base/memory/weak_ptr.h"
+#include "ui/color/color_variant.h"
 #include "ui/compositor/layer_type.h"
 #include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/scrollbar/scroll_bar.h"
 #include "ui/views/controls/separator.h"
+#include "ui/views/metadata/view_factory.h"
 
 namespace cc {
 struct ElementId;
@@ -127,21 +128,21 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   // rounded corners to the `contents_viewport_` layer. See `ScrollWithLayers`.
   void SetViewportRoundedCornerRadius(const gfx::RoundedCornersF& radii);
 
-  // The background color can be configured in two distinct ways:
-  // . By way of SetBackgroundThemeColorId(). This is the default and when
-  //   called the background color comes from the theme (and changes if the
-  //   theme changes).
-  // . By way of setting an explicit color, i.e. SetBackgroundColor(). Use
-  //   std::nullopt if you don't want any color, but be warned this
+  // Specify the background color:
+  // . Set a ColorId. This is the default and when called the background color
+  //   comes from the theme (and changes if the theme changes).
+  // . Set an explicit color.
+  // . Use std::nullopt if you don't want any color, but be warned this
   //   produces awful results when layers are used with subpixel rendering.
-  std::optional<SkColor> GetBackgroundColor() const;
-  void SetBackgroundColor(const std::optional<SkColor>& color);
-
-  std::optional<ui::ColorId> GetBackgroundThemeColorId() const;
-  void SetBackgroundThemeColorId(const std::optional<ui::ColorId>& color_id);
+  std::optional<ui::ColorVariant> GetBackgroundColor() const;
+  void SetBackgroundColor(const std::optional<ui::ColorVariant>& color);
 
   // Returns the visible region of the content View.
   gfx::Rect GetVisibleRect() const;
+
+  // Returns the opaque visible region of the content view which excludes any
+  // gradient mask that is applied by the scroll view.
+  gfx::Rect GetOpaqueVisibleRect() const;
 
   // Scrolls the `contents_` by an offset.
   void ScrollByOffset(const gfx::PointF& offset);
@@ -149,7 +150,9 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   // Scrolls the `contents_` to an offset.
   void ScrollToOffset(const gfx::PointF& offset);
 
-  bool GetUseColorId() const { return !!background_color_id_; }
+  // Get the current scroll offset either from the ui::Layer or from the
+  // |contents_| origin offset.
+  gfx::PointF CurrentOffset() const;
 
   ScrollBarMode GetHorizontalScrollBarMode() const {
     return horizontal_scroll_bar_mode_;
@@ -177,6 +180,15 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
                                    int thickness,
                                    bool fills_opaquely);
 
+  // Direction of linear opacity gradient applied when overflow content exists.
+  enum class GradientDirection { kNone = 0, kHorizontal = 1, kVertical = 2 };
+
+  // Sets which direction a opacity gradient should be shown when content
+  // overflows. Gradient can only be applied to one direction at a time, so in
+  // cases where both horizontal and vertical scroll overflows, only one can
+  // have a opacity gradient.
+  void SetOverflowGradientMask(GradientDirection direction);
+
   // Turns this scroll view into a bounded scroll view, with a fixed height.
   // By default, a ScrollView will stretch to fill its outer container.
   void ClipHeightTo(int min_height, int max_height);
@@ -202,6 +214,11 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   // Gets/Sets whether this ScrollView has a focus indicator or not.
   bool GetHasFocusIndicator() const { return draw_focus_indicator_; }
   void SetHasFocusIndicator(bool has_focus_indicator);
+
+  // Returns whether the content view is currently overflowing the viewport
+  // along the horizontal and vertical axes respectively.
+  bool IsHorizontalContentOverflowing() const;
+  bool IsVerticalContentOverflowing() const;
 
   // Called when |contents_| scrolled. This can be triggered by each single
   // event that is able to scroll the contents. KeyEvents like ui::VKEY_LEFT,
@@ -244,8 +261,29 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
                          bool is_positive) override;
   void OnScrollEnded() override;
 
+  // Registers a callback to be called after the layout is complete. This
+  // callback can be used e.g. to scroll the view to the appropriate position
+  // in the contents by explicitly calling `ScrollToOffset` or `ScrollByOffset`
+  // and to update the scrollbars to reflect the new position.
+  void RegisterPostLayoutCallback(
+      base::RepeatingCallback<void(ScrollView*)> post_layout_callback);
+
+  // Registers a callback that will be invoked after the compositor has
+  // submitted the next successful frame following the next layout pass. Waiting
+  // for the next frame post layout is necessary as a given layout pass will not
+  // be reflected on a content view's layer until a frame has been produced.
+  // Failing to wait for frame production will result in incorrect scroll
+  // behavior of APIs such as `ScrollToOffset()` and `ScrollByOffset()`.
+  // TODO(tluk): Remove this once remaining callsites have been migrated.
+  void RegisterNextSuccessfulFramePostLayoutCallback(
+      base::OnceClosure callback);
+
   bool is_scrolling() const {
     return horiz_sb_->is_scrolling() || vert_sb_->is_scrolling();
+  }
+
+  void SetUseContentsPreferredSize(bool use_contents_preferred_size) {
+    use_contents_preferred_size_ = use_contents_preferred_size;
   }
 
  private:
@@ -297,10 +335,6 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   // Update the scrollbars positions given viewport and content sizes.
   void UpdateScrollBarPositions();
 
-  // Get the current scroll offset either from the ui::Layer or from the
-  // |contents_| origin offset.
-  gfx::PointF CurrentOffset() const;
-
   // Whether the ScrollView scrolls using ui::Layer APIs.
   bool ScrollsWithLayers() const;
 
@@ -326,6 +360,10 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   void UpdateOverflowIndicatorVisibility(const gfx::PointF& offset);
 
   View* GetContentsViewportForTest() const;
+
+  // Update gradient mask for a single direction - horizontal or vertical.
+  // Only one gradient at a time is allowed.
+  void UpdateGradientMask();
 
   // The current contents and its viewport. |contents_| is contained in
   // |contents_viewport_|.
@@ -368,8 +406,8 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   int max_height_ = -1;
 
   // See description of SetBackgroundColor() for details.
-  std::optional<SkColor> background_color_;
-  std::optional<ui::ColorId> background_color_id_ = ui::kColorDialogBackground;
+  std::optional<ui::ColorVariant> background_color_ =
+      ui::kColorDialogBackground;
 
   // How to handle the case when the contents overflow the viewport.
   ScrollBarMode horizontal_scroll_bar_mode_ = ScrollBarMode::kEnabled;
@@ -397,6 +435,11 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   // Whether the left/right/up/down arrow keys attempt to scroll the view.
   bool allow_keyboard_scrolling_ = true;
 
+  // Uses the contents' preferred size when laying out if one exists. This
+  // should eventually be true for all cases but using this bool in the interim
+  // to prevent breaking any existing ScrollView uses.
+  bool use_contents_preferred_size_ = false;
+
   // The layer type used for content view when scroll by layers is enabled.
   ui::LayerType layer_type_ = ui::LAYER_TEXTURED;
 
@@ -405,6 +448,21 @@ class VIEWS_EXPORT ScrollView : public View, public ScrollBarController {
   // Scrolling callbacks.
   ScrollViewCallbackList on_contents_scrolled_;
   ScrollViewCallbackList on_contents_scroll_ended_;
+
+  // Post-layout callback.
+  base::RepeatingCallback<void(ScrollView*)> post_layout_callback_;
+
+  base::OnceClosure next_successful_frame_post_layout_callback_;
+
+  GradientDirection gradient_direction_ = GradientDirection::kNone;
+
+  // Track if the leading gradient is shown
+  bool is_leading_gradient_visible_ = false;
+
+  // Track if the trailing gradient is shown
+  bool is_trailing_gradient_visible_ = false;
+
+  base::WeakPtrFactory<ScrollView> weak_ptr_factory_{this};
 };
 
 // When building with GCC this ensures that an instantiation of the
@@ -416,13 +474,12 @@ VIEW_BUILDER_VIEW_TYPE_PROPERTY(View, Contents)
 VIEW_BUILDER_PROPERTY(ui::LayerType, ContentsLayerType)
 VIEW_BUILDER_VIEW_TYPE_PROPERTY(View, Header)
 VIEW_BUILDER_PROPERTY(bool, AllowKeyboardScrolling)
-VIEW_BUILDER_PROPERTY(std::optional<ui::ColorId>, BackgroundThemeColorId)
+VIEW_BUILDER_PROPERTY(std::optional<ui::ColorVariant>, BackgroundColor)
 VIEW_BUILDER_METHOD(ClipHeightTo, int, int)
 VIEW_BUILDER_PROPERTY(ScrollView::ScrollBarMode, HorizontalScrollBarMode)
 VIEW_BUILDER_PROPERTY(ScrollView::ScrollBarMode, VerticalScrollBarMode)
 VIEW_BUILDER_PROPERTY(bool, TreatAllScrollEventsAsHorizontal)
 VIEW_BUILDER_PROPERTY(bool, DrawOverflowIndicator)
-VIEW_BUILDER_PROPERTY(std::optional<SkColor>, BackgroundColor)
 VIEW_BUILDER_VIEW_PROPERTY(ScrollBar, HorizontalScrollBar)
 VIEW_BUILDER_VIEW_PROPERTY(ScrollBar, VerticalScrollBar)
 VIEW_BUILDER_PROPERTY(bool, HasFocusIndicator)

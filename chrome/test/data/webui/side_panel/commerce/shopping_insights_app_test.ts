@@ -11,7 +11,6 @@ import type {PriceInsightsInfo} from 'chrome://resources/cr_components/commerce/
 import {PriceInsightsInfo_PriceBucket} from 'chrome://resources/cr_components/commerce/shopping_service.mojom-webui.js';
 import {ShoppingServiceBrowserProxyImpl} from 'chrome://resources/cr_components/commerce/shopping_service_browser_proxy.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import {stringToMojoString16} from 'chrome://resources/js/mojo_type_util.js';
 import type {ShoppingInsightsAppElement} from 'chrome://shopping-insights-side-panel.top-chrome/app.js';
 import {PriceInsightsBrowserProxyImpl} from 'chrome://shopping-insights-side-panel.top-chrome/price_insights_browser_proxy.js';
 import type {PriceTrackingSection} from 'chrome://shopping-insights-side-panel.top-chrome/price_tracking_section.js';
@@ -34,8 +33,8 @@ suite('ShoppingInsightsAppTest', () => {
     title: 'Product Foo',
     clusterTitle: 'Product Cluster Foo',
     domain: 'foo.com',
-    imageUrl: {url: 'https://foo.com/image'},
-    productUrl: {url: 'https://foo.com/product'},
+    imageUrl: 'https://foo.com/image',
+    productUrl: 'https://foo.com/product',
     currentPrice: '$12',
     previousPrice: '$34',
     clusterId: BigInt(12345),
@@ -47,7 +46,7 @@ suite('ShoppingInsightsAppTest', () => {
     typicalLowPrice: '$100',
     typicalHighPrice: '$200',
     catalogAttributes: 'Unlocked, 4GB',
-    jackpot: {url: 'https://foo.com/jackpot'},
+    jackpot: 'https://foo.com/jackpot',
     bucket: PriceInsightsInfo_PriceBucket.kLow,
     hasMultipleCatalogs: true,
     history: [{
@@ -63,7 +62,7 @@ suite('ShoppingInsightsAppTest', () => {
     typicalLowPrice: '$100',
     typicalHighPrice: '$100',
     catalogAttributes: 'Unlocked, 4GB',
-    jackpot: {url: 'https://foo.com/jackpot'},
+    jackpot: 'https://foo.com/jackpot',
     bucket: PriceInsightsInfo_PriceBucket.kLow,
     hasMultipleCatalogs: false,
     history: [],
@@ -75,7 +74,7 @@ suite('ShoppingInsightsAppTest', () => {
     typicalLowPrice: '',
     typicalHighPrice: '',
     catalogAttributes: 'Unlocked, 4GB',
-    jackpot: {url: 'https://foo.com/jackpot'},
+    jackpot: 'https://foo.com/jackpot',
     bucket: PriceInsightsInfo_PriceBucket.kHigh,
     hasMultipleCatalogs: false,
     history: [{
@@ -91,7 +90,7 @@ suite('ShoppingInsightsAppTest', () => {
     typicalLowPrice: '',
     typicalHighPrice: '',
     catalogAttributes: 'Unlocked, 4GB',
-    jackpot: {url: ''},
+    jackpot: '',
     bucket: PriceInsightsInfo_PriceBucket.kHigh,
     hasMultipleCatalogs: false,
     history: [{
@@ -143,13 +142,13 @@ suite('ShoppingInsightsAppTest', () => {
     const panelTitle =
         shoppingInsightsApp.shadowRoot!.querySelector('.panel-title');
     assertTrue(!!panelTitle);
-    assertEquals('Product Cluster Foo', panelTitle.textContent!.trim());
+    assertEquals('Product Cluster Foo', panelTitle.textContent.trim());
 
     const range = shoppingInsightsApp.shadowRoot!.querySelector('#priceRange');
     assertTrue(!!range);
     assertEquals(
         loadTimeData.getStringF('rangeMultipleOptions', '$100', '$200'),
-        range.textContent!.trim());
+        range.textContent.trim());
 
     const titleSection =
         shoppingInsightsApp.shadowRoot!.querySelector('#titleSection');
@@ -168,7 +167,7 @@ suite('ShoppingInsightsAppTest', () => {
     assertTrue(isVisible(historyTitle));
     assertEquals(
         loadTimeData.getString('historyTitleMultipleOptions'),
-        historyTitle.textContent!.trim());
+        historyTitle.textContent.trim());
 
     const attributesRow =
         historySection.querySelector('catalog-attributes-row');
@@ -177,18 +176,18 @@ suite('ShoppingInsightsAppTest', () => {
 
     const attributes = attributesRow.shadowRoot!.querySelector('.attributes');
     assertTrue(!!attributes);
-    assertEquals('Unlocked, 4GB', attributes.textContent!.trim());
+    assertEquals('Unlocked, 4GB', attributes.textContent.trim());
 
     const buyOption = attributesRow.shadowRoot!.querySelector('.link');
     assertTrue(!!buyOption);
     assertEquals(
-        loadTimeData.getString('buyOptions'), buyOption.textContent!.trim());
+        loadTimeData.getString('buyOptions'), buyOption.textContent.trim());
 
     const button = attributesRow.shadowRoot!.querySelector('cr-icon');
     assertTrue(!!button);
     button.click();
     const url = await shoppingServiceApi.whenCalled('openUrlInNewTab');
-    assertEquals('https://foo.com/jackpot', url.url);
+    assertEquals('https://foo.com/jackpot', url);
     assertEquals(
         1,
         metrics.count(
@@ -203,13 +202,13 @@ suite('ShoppingInsightsAppTest', () => {
     assertTrue(!!comment);
     assertEquals(
         loadTimeData.getString('historyDescription'),
-        comment.textContent!.trim());
+        comment.textContent.trim());
 
     const feedbackButton =
         commentRow.shadowRoot!.querySelector<HTMLElement>('.link');
     assertTrue(!!feedbackButton);
     assertEquals(
-        loadTimeData.getString('feedback'), feedbackButton.textContent!.trim());
+        loadTimeData.getString('feedback'), feedbackButton.textContent.trim());
     feedbackButton.click();
     assertEquals(1, priceInsightsProxy.getCallCount('showFeedback'));
     assertEquals(
@@ -232,13 +231,13 @@ suite('ShoppingInsightsAppTest', () => {
     const panelTitle =
         shoppingInsightsApp.shadowRoot!.querySelector('.panel-title');
     assertTrue(!!panelTitle);
-    assertEquals('Product Cluster Foo', panelTitle.textContent!.trim());
+    assertEquals('Product Cluster Foo', panelTitle.textContent.trim());
 
     const range = shoppingInsightsApp.shadowRoot!.querySelector('#priceRange');
     assertTrue(!!range);
     assertEquals(
         loadTimeData.getStringF('rangeSingleOptionOnePrice', '$100'),
-        range.textContent!.trim());
+        range.textContent.trim());
 
     const titleSection =
         shoppingInsightsApp.shadowRoot!.querySelector('#titleSection');
@@ -264,7 +263,7 @@ suite('ShoppingInsightsAppTest', () => {
     const panelTitle =
         shoppingInsightsApp.shadowRoot!.querySelector('.panel-title');
     assertTrue(!!panelTitle);
-    assertEquals('Product Cluster Foo', panelTitle.textContent!.trim());
+    assertEquals('Product Cluster Foo', panelTitle.textContent.trim());
 
     assertFalse(isVisible(
         shoppingInsightsApp.shadowRoot!.querySelector('#priceRange')));
@@ -282,10 +281,10 @@ suite('ShoppingInsightsAppTest', () => {
         attributesRow.shadowRoot!.querySelector<HTMLElement>('.link');
     assertTrue(!!buyOption);
     assertEquals(
-        loadTimeData.getString('buyOptions'), buyOption.textContent!.trim());
+        loadTimeData.getString('buyOptions'), buyOption.textContent.trim());
     buyOption.click();
     const url = await shoppingServiceApi.whenCalled('openUrlInNewTab');
-    assertEquals('https://foo.com/jackpot', url.url);
+    assertEquals('https://foo.com/jackpot', url);
     assertEquals(
         1,
         metrics.count(
@@ -304,7 +303,7 @@ suite('ShoppingInsightsAppTest', () => {
     assertTrue(!!historyTitle);
     assertEquals(
         loadTimeData.getString('historyTitleSingleOption'),
-        historyTitle.textContent!.trim());
+        historyTitle.textContent.trim());
     assertFalse(
         isVisible(historySection.querySelector('catalog-attributes-row')));
 
@@ -347,7 +346,7 @@ suite('ShoppingInsightsAppTest', () => {
           Promise.resolve({tracked: true}));
       priceTrackingProxy.setResultFor(
           'getParentBookmarkFolderNameForCurrentUrl',
-          Promise.resolve({name: stringToMojoString16('Parent folder')}));
+          Promise.resolve({name: 'Parent folder'}));
 
       document.body.appendChild(shoppingInsightsApp);
       await shoppingServiceApi.whenCalled('getProductInfoForCurrentUrl');
@@ -380,7 +379,7 @@ suite('ShoppingInsightsAppTest', () => {
         Promise.resolve({priceInsightsInfo: priceInsights1}));
     priceTrackingProxy.setResultFor(
         'getParentBookmarkFolderNameForCurrentUrl',
-        Promise.resolve({name: stringToMojoString16('Parent folder')}));
+        Promise.resolve({name: 'Parent folder'}));
 
     document.body.appendChild(shoppingInsightsApp);
     await shoppingServiceApi.whenCalled('getProductInfoForCurrentUrl');

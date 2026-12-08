@@ -8,6 +8,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/check_is_test.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/stringprintf.h"
 #include "base/time/time.h"
@@ -16,10 +17,13 @@
 #include "chrome/common/extensions/api/identity.h"
 #include "components/prefs/pref_service.h"
 #include "extensions/browser/pref_names.h"
+#include "extensions/buildflags/buildflags.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/extensions/api/identity/launch_web_auth_flow_delegate_ash.h"
 #endif
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 
@@ -88,8 +92,9 @@ IdentityLaunchWebAuthFlowFunction::IdentityLaunchWebAuthFlowFunction() {
 }
 
 IdentityLaunchWebAuthFlowFunction::~IdentityLaunchWebAuthFlowFunction() {
-  if (auth_flow_)
+  if (auth_flow_) {
     auth_flow_.release()->DetachDelegateAndDelete();
+  }
 }
 
 ExtensionFunction::ResponseAction IdentityLaunchWebAuthFlowFunction::Run() {
@@ -166,6 +171,7 @@ void IdentityLaunchWebAuthFlowFunction::StartAuthFlow(
       this, profile, auth_url, mode, user_gesture(),
       abort_on_load_for_non_interactive, timeout_for_non_interactive,
       popup_bounds);
+
   // An extension might call `launchWebAuthFlow()` with any URL. Add an infobar
   // to attribute displayed URL to the extension.
   auth_flow_->SetShouldShowInfoBar(extension()->name());
@@ -180,9 +186,21 @@ bool IdentityLaunchWebAuthFlowFunction::ShouldKeepWorkerAliveIndefinitely() {
 }
 
 void IdentityLaunchWebAuthFlowFunction::OnBrowserContextShutdown() {
-  if (auth_flow_) {
-    auth_flow_->Stop();
+  // auth_flow_ internally observes profile destruction. It may have already
+  // notified us if the navigation got cancelled prematurely because of profile
+  // destruction. Do not attempt to respond again in this case.
+  //
+  // This should only happen in tests because they keep an external reference to
+  // this ExtensionFunction instance. This prevents the refcount from going to
+  // zero and the function from being destroyed after the response is sent.
+  //
+  // In production code, the ExtensionFunction is destroyed after the response
+  // is sent.
+  if (did_respond()) {
+    CHECK_IS_TEST();
+    return;
   }
+
   RecordHistogramFunctionResult(Error::kBrowserContextShutDown);
   CompleteAsyncRun(
       ExtensionFunction::Error(ErrorToString(Error::kBrowserContextShutDown)));
@@ -195,7 +213,7 @@ void IdentityLaunchWebAuthFlowFunction::InitFinalRedirectURLDomainsForTest(
 
 void IdentityLaunchWebAuthFlowFunction::InitFinalRedirectURLDomains(
     const std::string& extension_id,
-    const base::Value::List* redirect_urls) {
+    const base::ListValue* redirect_urls) {
   if (!final_url_domains_.empty()) {
     return;
   }
@@ -221,7 +239,7 @@ void IdentityLaunchWebAuthFlowFunction::OnAuthFlowFailure(
 
 void IdentityLaunchWebAuthFlowFunction::OnAuthFlowURLChange(
     const GURL& redirect_url) {
-  if (!base::Contains(final_url_domains_, redirect_url.Resolve("/"))) {
+  if (!std::ranges::contains(final_url_domains_, redirect_url.Resolve("/"))) {
     return;
   }
   RecordHistogramFunctionResult(

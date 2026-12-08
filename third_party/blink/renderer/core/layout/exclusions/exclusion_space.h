@@ -27,9 +27,8 @@ typedef HeapVector<LayoutOpportunity, 1> LayoutOpportunityVector;
 // This class is an implementation detail. For use of the exclusion space,
 // see ExclusionSpace below. ExclusionSpace was designed to be cheap
 // to construct and cheap to copy if empty.
-class CORE_EXPORT ExclusionSpaceInternal final {
-  USING_FAST_MALLOC(ExclusionSpaceInternal);
-
+class CORE_EXPORT ExclusionSpaceInternal final
+    : public GarbageCollected<ExclusionSpaceInternal> {
  public:
   ExclusionSpaceInternal();
   ExclusionSpaceInternal(const ExclusionSpaceInternal&);
@@ -39,6 +38,11 @@ class CORE_EXPORT ExclusionSpaceInternal final {
   // See `ExclusionSpace::CopyFrom()`.
   void CopyFrom(const ExclusionSpaceInternal&);
   ~ExclusionSpaceInternal() = default;
+
+  void Trace(Visitor* visitor) const {
+    visitor->Trace(exclusions_);
+    visitor->Trace(derived_geometry_);
+  }
 
   void Add(const ExclusionArea* exclusion);
 
@@ -252,9 +256,6 @@ class CORE_EXPORT ExclusionSpaceInternal final {
   }
 
   bool operator==(const ExclusionSpaceInternal& other) const;
-  bool operator!=(const ExclusionSpaceInternal& other) const {
-    return !(*this == other);
-  }
 
 #if DCHECK_IS_ON()
   void CheckSameForSimplifiedLayout(const ExclusionSpaceInternal& other) const {
@@ -418,7 +419,7 @@ class CORE_EXPORT ExclusionSpaceInternal final {
   //
   // `exclusions_` contains `ExclusionArea` in ascent order of block start
   // offset.
-  Persistent<ExclusionAreaPtrArray> exclusions_;
+  Member<GCedExclusionAreaPtrArray> exclusions_;
   wtf_size_t num_exclusions_ = 0;
 
   // These members are used for keeping track of the "lowest" offset for each
@@ -542,7 +543,7 @@ class CORE_EXPORT ExclusionSpaceInternal final {
       LayoutUnit block_offset_limit) const;
 
   // See DerivedGeometry struct description.
-  mutable Persistent<DerivedGeometry> derived_geometry_;
+  mutable Member<DerivedGeometry> derived_geometry_;
 };
 
 // The exclusion space represents all of the exclusions within a block
@@ -557,17 +558,17 @@ class CORE_EXPORT ExclusionSpace {
   ExclusionSpace() = default;
   ExclusionSpace(const ExclusionSpace& other)
       : exclusion_space_(other.exclusion_space_
-                             ? std::make_unique<ExclusionSpaceInternal>(
+                             ? MakeGarbageCollected<ExclusionSpaceInternal>(
                                    *other.exclusion_space_)
                              : nullptr) {}
   ExclusionSpace(ExclusionSpace&& other) noexcept = default;
 
   // This moves the cached `derived_geometry_`, see also `CopyFrom()`.
   ExclusionSpace& operator=(const ExclusionSpace& other) {
-    exclusion_space_ =
-        other.exclusion_space_
-            ? std::make_unique<ExclusionSpaceInternal>(*other.exclusion_space_)
-            : nullptr;
+    exclusion_space_ = other.exclusion_space_
+                           ? MakeGarbageCollected<ExclusionSpaceInternal>(
+                                 *other.exclusion_space_)
+                           : nullptr;
     return *this;
   }
   ExclusionSpace& operator=(ExclusionSpace&& other) = default;
@@ -576,9 +577,11 @@ class CORE_EXPORT ExclusionSpace {
   // while `CopyFrom` doesn't.
   void CopyFrom(const ExclusionSpace&);
 
+  void Trace(Visitor* visitor) const { visitor->Trace(exclusion_space_); }
+
   void Add(const ExclusionArea* exclusion) {
     if (!exclusion_space_)
-      exclusion_space_ = std::make_unique<ExclusionSpaceInternal>();
+      exclusion_space_ = MakeGarbageCollected<ExclusionSpaceInternal>();
     exclusion_space_->Add(std::move(exclusion));
   }
 
@@ -698,7 +701,7 @@ class CORE_EXPORT ExclusionSpace {
     if (!other.exclusion_space_)
       return;
 
-    exclusion_space_ = std::make_unique<ExclusionSpaceInternal>();
+    exclusion_space_ = MakeGarbageCollected<ExclusionSpaceInternal>();
     exclusion_space_->PreInitialize(*other.exclusion_space_);
   }
 
@@ -761,12 +764,13 @@ class CORE_EXPORT ExclusionSpace {
       return new_output;
 
     if (!new_output.exclusion_space_) {
-      new_output.exclusion_space_ = std::make_unique<ExclusionSpaceInternal>();
+      new_output.exclusion_space_ =
+          MakeGarbageCollected<ExclusionSpaceInternal>();
     }
 
     new_output.exclusion_space_->MergeExclusionSpaces(
         offset_delta, *old_output.exclusion_space_,
-        old_input.exclusion_space_.get());
+        old_input.exclusion_space_.Get());
 
     return new_output;
   }
@@ -778,9 +782,6 @@ class CORE_EXPORT ExclusionSpace {
       return *exclusion_space_ == *other.exclusion_space_;
     return false;
   }
-  bool operator!=(const ExclusionSpace& other) const {
-    return !(*this == other);
-  }
 
 #if DCHECK_IS_ON()
   void CheckSameForSimplifiedLayout(const ExclusionSpace& other) const {
@@ -791,7 +792,7 @@ class CORE_EXPORT ExclusionSpace {
 #endif
 
  private:
-  mutable std::unique_ptr<ExclusionSpaceInternal> exclusion_space_;
+  mutable Member<ExclusionSpaceInternal> exclusion_space_;
 };
 
 }  // namespace blink

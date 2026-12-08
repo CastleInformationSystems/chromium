@@ -17,7 +17,6 @@
 #include "components/tpcd/metadata/browser/parser.h"
 #include "components/tpcd/metadata/common/manager_base.h"
 #include "net/base/features.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 
 using PatternSourcePredicate = base::RepeatingCallback<bool(
     const ContentSettingsPattern& primary_pattern,
@@ -117,12 +116,7 @@ class Manager : public common::ManagerBase, public Parser::Observer {
 };
 
 namespace helpers {
-const char kMetadataCohortDistributionHistogram[] =
-    "Navigation.TpcdMitigations.MetadataCohortDistribution";
-
 std::string GenerateKeyHash(const MetadataEntry& metadata_entry);
-void WriteCohortDistributionMetrics(
-    const content_settings::mojom::TpcdMetadataCohort& cohort);
 }  // namespace helpers
 }  // namespace tpcd::metadata
 

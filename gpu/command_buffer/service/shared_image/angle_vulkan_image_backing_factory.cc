@@ -24,11 +24,9 @@ constexpr SharedImageUsageSet kSupportedUsage =
     SHARED_IMAGE_USAGE_SCANOUT |
 #endif
     SHARED_IMAGE_USAGE_GLES2_READ | SHARED_IMAGE_USAGE_GLES2_WRITE |
-    SHARED_IMAGE_USAGE_GLES2_FOR_RASTER_ONLY | SHARED_IMAGE_USAGE_RASTER_READ |
-    SHARED_IMAGE_USAGE_RASTER_WRITE |
-    SHARED_IMAGE_USAGE_RASTER_OVER_GLES2_ONLY |
+    SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE |
     SHARED_IMAGE_USAGE_DISPLAY_READ | SHARED_IMAGE_USAGE_DISPLAY_WRITE |
-    SHARED_IMAGE_USAGE_OOP_RASTERIZATION | SHARED_IMAGE_USAGE_CPU_UPLOAD;
+    SHARED_IMAGE_USAGE_CPU_UPLOAD;
 
 }  // namespace
 
@@ -103,6 +101,7 @@ AngleVulkanImageBackingFactory::CreateSharedImage(
     SkAlphaType alpha_type,
     SharedImageUsageSet usage,
     std::string debug_label,
+    bool is_thread_safe,
     gfx::GpuMemoryBufferHandle handle) {
   auto backing = std::make_unique<AngleVulkanImageBacking>(
       context_state_, mailbox, format, size, color_space, surface_origin,
@@ -116,10 +115,16 @@ AngleVulkanImageBackingFactory::CreateSharedImage(
 }
 
 bool AngleVulkanImageBackingFactory::IsGMBSupported(
-    gfx::GpuMemoryBufferType gmb_type) const {
+    gfx::GpuMemoryBufferType gmb_type,
+    SharedImageUsageSet usage) const {
   switch (gmb_type) {
+    // AngleVulkan backing is used for GL & Vulkan interop, so the usage must
+    // contain GLES2, unless it is created from GPU memory buffer.
+    // TODO(penghuang): use AngleVulkan backing for non GL & Vulkan interop
+    // usage?
     case gfx::EMPTY_BUFFER:
-      return true;
+      return HasGLES2ReadOrWriteUsage(usage);
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
     case gfx::NATIVE_PIXMAP: {
       auto* vulkan_implementation =
           context_state_->vk_context_provider()->GetVulkanImplementation();
@@ -128,24 +133,10 @@ bool AngleVulkanImageBackingFactory::IsGMBSupported(
       return vulkan_implementation->CanImportGpuMemoryBuffer(device_queue,
                                                              gmb_type);
     }
+#endif
     default:
       return false;
   }
-}
-
-bool AngleVulkanImageBackingFactory::CanUseAngleVulkanImageBacking(
-    SharedImageUsageSet usage,
-    gfx::GpuMemoryBufferType gmb_type) const {
-  if (!IsGMBSupported(gmb_type))
-    return false;
-
-  // AngleVulkan backing is used for GL & Vulkan interop, so the usage must
-  // contain GLES2, unless it is created from GPU memory buffer.
-  // TODO(penghuang): use AngleVulkan backing for non GL & Vulkan interop usage?
-  if (gmb_type == gfx::EMPTY_BUFFER)
-    return HasGLES2ReadOrWriteUsage(usage);
-
-  return true;
 }
 
 bool AngleVulkanImageBackingFactory::IsSupported(
@@ -157,16 +148,15 @@ bool AngleVulkanImageBackingFactory::IsSupported(
     GrContextType gr_context_type,
     base::span<const uint8_t> pixel_data) {
   DCHECK_EQ(gr_context_type, GrContextType::kVulkan);
+  if (thread_safe) {
+    return false;
+  }
 
   if (!HasVkFormat(format)) {
     return false;
   }
 
-  if (!CanUseAngleVulkanImageBacking(usage, gmb_type)) {
-    return false;
-  }
-
-  if (thread_safe) {
+  if (!IsGMBSupported(gmb_type, usage)) {
     return false;
   }
 

@@ -4,26 +4,36 @@
 
 #import "ios/chrome/browser/drive_file_picker/coordinator/root_drive_file_picker_coordinator.h"
 
+#import <memory>
+
 #import "base/memory/raw_ptr.h"
 #import "base/memory/weak_ptr.h"
 #import "components/image_fetcher/core/image_data_fetcher.h"
 #import "components/signin/public/base/consent_level.h"
+#import "ios/chrome/browser/authentication/ui_bundled/continuation.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
+#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator.h"
+#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
 #import "ios/chrome/browser/drive/model/drive_list.h"
 #import "ios/chrome/browser/drive/model/drive_service_factory.h"
 #import "ios/chrome/browser/drive_file_picker/coordinator/browse_drive_file_picker_coordinator.h"
 #import "ios/chrome/browser/drive_file_picker/coordinator/browse_drive_file_picker_coordinator_delegate.h"
+#import "ios/chrome/browser/drive_file_picker/coordinator/drive_file_picker_collection.h"
+#import "ios/chrome/browser/drive_file_picker/coordinator/drive_file_picker_image_fetcher.h"
 #import "ios/chrome/browser/drive_file_picker/coordinator/drive_file_picker_mediator.h"
 #import "ios/chrome/browser/drive_file_picker/coordinator/drive_file_picker_mediator_delegate.h"
 #import "ios/chrome/browser/drive_file_picker/coordinator/drive_file_picker_metrics_helper.h"
 #import "ios/chrome/browser/drive_file_picker/ui/drive_file_picker_alert_utils.h"
 #import "ios/chrome/browser/drive_file_picker/ui/drive_file_picker_navigation_controller.h"
 #import "ios/chrome/browser/drive_file_picker/ui/drive_file_picker_table_view_controller.h"
+#import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
+#import "ios/chrome/browser/shared/model/browser/browser_provider.h"
+#import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/drive_file_picker_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
@@ -44,20 +54,18 @@
 @end
 
 @implementation RootDriveFilePickerCoordinator {
+  SigninCoordinator* _signinCoordinator;
   DriveFilePickerNavigationController* _navigationController;
   DriveFilePickerMediator* _mediator;
   DriveFilePickerTableViewController* _viewController;
   // WebState for which the Drive file picker is presented.
   base::WeakPtr<web::WebState> _webState;
-  raw_ptr<AuthenticationService> _authenticationService;
   id<SystemIdentity> _currentIdentity;
   // A child `BrowseDriveFilePickerCoordinator` created and started to browse an
   // drive folder.
   BrowseDriveFilePickerCoordinator* _childBrowseCoordinator;
-  // The set of images being fetched, soon to be added to `_imageCache`.
-  NSMutableSet<NSString*>* _imagesPending;
-  // Cache of fetched images for the Drive file picker.
-  NSCache<NSString*, UIImage*>* _imageCache;
+  // The image fetcher.
+  std::unique_ptr<DriveFilePickerImageFetcher> _imageFetcher;
   // Whether the file picker should dismiss when swiping down.
   BOOL _presentationControllerShouldDismiss;
   // A helper class to report metrics.
@@ -71,50 +79,53 @@
                                   webState:(web::WebState*)webState {
   self = [super initWithBaseViewController:viewController browser:browser];
   if (self) {
+    CHECK(browser);
+    // We need the regular browser in order to get the services related to the
+    // identities.s
+    CHECK_EQ(browser->type(), Browser::Type::kRegular);
     CHECK(webState);
     _webState = webState->GetWeakPtr();
-    _imagesPending = [NSMutableSet set];
-    _imageCache = [[NSCache alloc] init];
     _presentationControllerShouldDismiss = YES;
   }
   return self;
 }
 
+- (void)dealloc {
+  CHECK(!_mediator, base::NotFatalUntil::M155);
+}
+
+#pragma mark - ChromeCoordinator
+
 - (void)start {
-  ProfileIOS* profile = self.browser->GetProfile()->GetOriginalProfile();
-  _authenticationService = AuthenticationServiceFactory::GetForProfile(profile);
+  ProfileIOS* profile = self.profile->GetOriginalProfile();
+  AuthenticationService* authenticationService =
+      AuthenticationServiceFactory::GetForProfile(profile);
   _currentIdentity =
-      _authenticationService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
-  drive::DriveService* driveService =
-      drive::DriveServiceFactory::GetForProfile(profile);
-  signin::IdentityManager* identityManager =
-      IdentityManagerFactory::GetForProfile(profile);
-  ChromeAccountManagerService* accountManagerService =
-      ChromeAccountManagerServiceFactory::GetForProfile(profile);
-  std::unique_ptr<image_fetcher::ImageDataFetcher> imageFetcher =
-      std::make_unique<image_fetcher::ImageDataFetcher>(
-          profile->GetSharedURLLoaderFactory());
+      authenticationService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
+  _imageFetcher = std::make_unique<DriveFilePickerImageFetcher>(
+      profile->GetSharedURLLoaderFactory());
   _metricsHelper = [[DriveFilePickerMetricsHelper alloc] init];
   _viewController = [[DriveFilePickerTableViewController alloc] init];
+  _viewController.driveFilePickerHandler = HandlerForProtocol(
+      self.browser->GetCommandDispatcher(), DriveFilePickerCommands);
   _navigationController = [[DriveFilePickerNavigationController alloc]
       initWithRootViewController:_viewController];
+
+  CHECK(_currentIdentity);
   _mediator = [[DriveFilePickerMediator alloc]
            initWithWebState:_webState.get()
-                   identity:_currentIdentity
-                      title:nil
-              imagesPending:_imagesPending
-                 imageCache:_imageCache
-             collectionType:DriveFilePickerCollectionType::kRoot
-           folderIdentifier:nil
-                     filter:DriveFilePickerFilter::kShowAllFiles
-        ignoreAcceptedTypes:NO
-            sortingCriteria:DriveItemsSortingType::kName
-           sortingDirection:DriveItemsSortingOrder::kAscending
-               driveService:driveService
-            identityManager:identityManager
-      accountManagerService:accountManagerService
-               imageFetcher:std::move(imageFetcher)
-              metricsHelper:_metricsHelper];
+                 collection:DriveFilePickerCollection::GetRoot(_currentIdentity)
+                    options:DriveFilePickerOptions::Default()
+            identityManager:IdentityManagerFactory::GetForProfile(profile)
+      authenticationService:authenticationService];
+  _mediator.delegate = self;
+  _mediator.driveFilePickerHandler = HandlerForProtocol(
+      self.browser->GetCommandDispatcher(), DriveFilePickerCommands);
+  _mediator.driveService = drive::DriveServiceFactory::GetForProfile(profile);
+  _mediator.accountManagerService =
+      ChromeAccountManagerServiceFactory::GetForProfile(profile);
+  _mediator.imageFetcher = _imageFetcher.get();
+  _mediator.metricsHelper = _metricsHelper;
 
   _navigationController.modalPresentationStyle = UIModalPresentationFormSheet;
   _navigationController.presentationController.delegate = self;
@@ -122,12 +133,12 @@
       ui::DeviceFormFactor::DEVICE_FORM_FACTOR_PHONE) {
     _navigationController.sheetPresentationController.prefersGrabberVisible =
         YES;
+    // TODO(crbug.com/441764702): Add `mediumDetent` back.
     _navigationController.sheetPresentationController.detents = @[
-      [UISheetPresentationControllerDetent mediumDetent],
       [UISheetPresentationControllerDetent largeDetent],
     ];
     _navigationController.sheetPresentationController.selectedDetentIdentifier =
-        UISheetPresentationControllerDetentIdentifierMedium;
+        UISheetPresentationControllerDetentIdentifierLarge;
   } else {
     _navigationController.sheetPresentationController.prefersGrabberVisible =
         NO;
@@ -137,17 +148,12 @@
         UISheetPresentationControllerDetentIdentifierLarge;
   }
 
-  id<DriveFilePickerCommands> driveFilePickerHandler = HandlerForProtocol(
-      self.browser->GetCommandDispatcher(), DriveFilePickerCommands);
-  _viewController.driveFilePickerHandler = driveFilePickerHandler;
-  _viewController.mutator = _mediator;
-  _mediator.consumer = _viewController;
-  _mediator.delegate = self;
-  _mediator.driveFilePickerHandler = driveFilePickerHandler;
-
   [self.baseViewController presentViewController:_navigationController
                                         animated:YES
                                       completion:nil];
+
+  _viewController.mutator = _mediator;
+  _mediator.consumer = _viewController;
 
   // Add tap gesture recognizer to window, to handle tap-to-dismiss.
   _tapToDismissGestureRecognizer = [[UITapGestureRecognizer alloc]
@@ -161,6 +167,7 @@
 }
 
 - (void)stop {
+  [self stopSigninCoordinator];
   [_metricsHelper reportOutcomeMetrics];
   [self.baseViewController.view.window
       removeGestureRecognizer:_tapToDismissGestureRecognizer];
@@ -169,11 +176,12 @@
   [_navigationController.presentingViewController
       dismissViewControllerAnimated:NO
                          completion:nil];
-  [_childBrowseCoordinator stop];
-  _childBrowseCoordinator = nil;
+  [self stopChildBrowseCoordinator];
+  _navigationController.presentationController.delegate = nil;
   _navigationController = nil;
+  _viewController.driveFilePickerHandler = nil;
+  _viewController.mutator = nil;
   _viewController = nil;
-  _authenticationService = nil;
 }
 
 - (void)setSelectedIdentity:(id<SystemIdentity>)selectedIdentity {
@@ -181,6 +189,7 @@
     return;
   }
   CHECK(_mediator);
+  CHECK(selectedIdentity);
   [_metricsHelper reportAccountChangeWithSuccess:YES isAccountNew:NO];
   [self updateCurrentIdentityWithIdentity:selectedIdentity];
 }
@@ -213,34 +222,25 @@
 
 #pragma mark - DriveFilePickerMediatorDelegate
 
-- (void)
-    browseDriveCollectionWithMediator:
-        (DriveFilePickerMediator*)driveFilePickerMediator
-                                title:(NSString*)title
-                        imagesPending:(NSMutableSet<NSString*>*)imagesPending
-                           imageCache:(NSCache<NSString*, UIImage*>*)imageCache
-                       collectionType:
-                           (DriveFilePickerCollectionType)collectionType
-                     folderIdentifier:(NSString*)folderIdentifier
-                               filter:(DriveFilePickerFilter)filter
-                  ignoreAcceptedTypes:(BOOL)ignoreAcceptedTypes
-                      sortingCriteria:(DriveItemsSortingType)sortingCriteria
-                     sortingDirection:(DriveItemsSortingOrder)sortingDirection {
+- (void)browseDriveCollectionWithMediator:
+            (DriveFilePickerMediator*)driveFilePickerMediator
+                               collection:
+                                   (std::unique_ptr<DriveFilePickerCollection>)
+                                       collection
+                                  options:(DriveFilePickerOptions)options {
+  if (_childBrowseCoordinator) {
+    // This can occurs if the user tap on the button before the previous child
+    // is stoped.
+    return;
+  }
   [_mediator setActive:NO];
   _childBrowseCoordinator = [[BrowseDriveFilePickerCoordinator alloc]
       initWithBaseNavigationViewController:_navigationController
                                    browser:self.browser
                                   webState:_webState
-                                     title:title
-                             imagesPending:imagesPending
-                                imageCache:imageCache
-                            collectionType:collectionType
-                          folderIdentifier:folderIdentifier
-                                    filter:filter
-                       ignoreAcceptedTypes:ignoreAcceptedTypes
-                           sortingCriteria:sortingCriteria
-                          sortingDirection:sortingDirection
-                                  identity:_currentIdentity
+                                collection:std::move(collection)
+                              imageFetcher:_imageFetcher.get()
+                                   options:options
                              metricsHelper:_metricsHelper];
   _childBrowseCoordinator.delegate = self;
   [_childBrowseCoordinator start];
@@ -255,11 +255,7 @@
 
 - (void)browseDriveCollectionWithMediator:
             (DriveFilePickerMediator*)driveFilePickerMediator
-                          didUpdateFilter:(DriveFilePickerFilter)filter
-                          sortingCriteria:(DriveItemsSortingType)sortingCriteria
-                         sortingDirection:
-                             (DriveItemsSortingOrder)sortingDirection
-                      ignoreAcceptedTypes:(BOOL)ignoreAcceptedTypes {
+                         didUpdateOptions:(DriveFilePickerOptions)options {
 }
 
 - (void)mediatorDidTapAddAccount:(DriveFilePickerMediator*)mediator {
@@ -282,22 +278,14 @@
 
 - (void)coordinatorShouldStop:(ChromeCoordinator*)coordinator {
   CHECK(coordinator == _childBrowseCoordinator);
-  [_childBrowseCoordinator stop];
-  _childBrowseCoordinator = nil;
+  [self stopChildBrowseCoordinator];
   [_mediator setActive:YES];
 }
 
 - (void)browseDriveFilePickerCoordinator:
             (BrowseDriveFilePickerCoordinator*)coordinator
-                         didUpdateFilter:(DriveFilePickerFilter)filter
-                         sortingCriteria:(DriveItemsSortingType)sortingCriteria
-                        sortingDirection:
-                            (DriveItemsSortingOrder)sortingDirection
-                     ignoreAcceptedTypes:(BOOL)ignoreAcceptedTypes {
-  [_mediator setPendingFilter:filter
-              sortingCriteria:sortingCriteria
-             sortingDirection:sortingDirection
-          ignoreAcceptedTypes:ignoreAcceptedTypes];
+                        didUpdateOptions:(DriveFilePickerOptions)options {
+  [_mediator setPendingOptions:options];
 }
 
 - (void)coordinatorDidTapAddAccount:(ChromeCoordinator*)coordinator {
@@ -319,27 +307,58 @@
 
 #pragma mark - Private
 
+- (void)stopChildBrowseCoordinator {
+  [_childBrowseCoordinator stop];
+  _childBrowseCoordinator.delegate = nil;
+  _childBrowseCoordinator = nil;
+}
+
+- (void)stopSigninCoordinator {
+  [_signinCoordinator stop];
+  _signinCoordinator = nil;
+}
+
+- (void)addAccountCompletionWithCoordinator:(SigninCoordinator*)coordinator
+                                     result:(SigninCoordinatorResult)result
+                         completionIdentity:
+                             (id<SystemIdentity>)completionIdentity {
+  CHECK_EQ(_signinCoordinator, coordinator, base::NotFatalUntil::M151);
+  if (result == SigninCoordinatorResultSuccess) {
+    CHECK(completionIdentity);
+    [self addAndSelectNewIdentity:completionIdentity];
+  } else {
+    [self reportAddingIdentityFailure];
+  }
+  [self stopSigninCoordinator];
+}
+
 // Initiate the add account flow.
 - (void)showAddAccount {
+  if (_signinCoordinator.viewWillPersist) {
+    return;
+  }
+  [_signinCoordinator stop];
   __weak __typeof(self) weakSelf = self;
-  id<ApplicationCommands> applicationCommandsHandler = HandlerForProtocol(
-      self.browser->GetCommandDispatcher(), ApplicationCommands);
-  ShowSigninCommand* addAccountCommand = [[ShowSigninCommand alloc]
-      initWithOperation:AuthenticationOperation::kAddAccount
-               identity:nil
-            accessPoint:signin_metrics::AccessPoint::kDriveFilePickerIos
-            promoAction:signin_metrics::PromoAction::
-                            PROMO_ACTION_NO_SIGNIN_PROMO
-             completion:^(SigninCoordinatorResult result,
-                          id<SystemIdentity> completionIdentity) {
-               if (result == SigninCoordinatorResultSuccess) {
-                 [weakSelf addAndSelectNewIdentity:completionIdentity];
-               } else {
-                 [weakSelf reportAddingIdentityFailure];
-               }
-             }];
-  [applicationCommandsHandler showSignin:addAccountCommand
-                      baseViewController:_navigationController];
+  signin_metrics::AccessPoint accessPoint =
+      signin_metrics::AccessPoint::kDriveFilePickerIos;
+  SigninContextStyle contextStyle = SigninContextStyle::kDefault;
+  _signinCoordinator = [SigninCoordinator
+      addAccountCoordinatorWithBaseViewController:_navigationController
+                                          browser:signin::GetRegularBrowser(
+                                                      self.browser)
+                                     contextStyle:contextStyle
+                                      accessPoint:accessPoint
+                                   prefilledEmail:nil
+                             continuationProvider:
+                                 DoNothingContinuationProvider()];
+  _signinCoordinator.signinCompletion =
+      ^(SigninCoordinator* coordinator, SigninCoordinatorResult result,
+        id<SystemIdentity> completionIdentity) {
+        [weakSelf addAccountCompletionWithCoordinator:coordinator
+                                               result:result
+                                   completionIdentity:completionIdentity];
+      };
+  [_signinCoordinator start];
 }
 
 // Called when user interrupted a download/upload.
@@ -400,15 +419,16 @@
 // already registered or a newly added identity.
 - (void)updateCurrentIdentityWithIdentity:(id<SystemIdentity>)identity {
   _currentIdentity = identity;
+  CHECK(identity);
   [_navigationController popToRootViewControllerAnimated:YES];
-  [_childBrowseCoordinator stop];
-  _childBrowseCoordinator = nil;
-  [_mediator setSelectedIdentity:identity];
+  [self stopChildBrowseCoordinator];
+  [_mediator setCollection:DriveFilePickerCollection::GetRoot(identity)];
 }
 
 // Adds a new identity to be the current identity.
 - (void)addAndSelectNewIdentity:(id<SystemIdentity>)identity {
   CHECK(_mediator);
+  CHECK(identity);
   [_metricsHelper reportAccountChangeWithSuccess:YES isAccountNew:YES];
   [self updateCurrentIdentityWithIdentity:identity];
 }

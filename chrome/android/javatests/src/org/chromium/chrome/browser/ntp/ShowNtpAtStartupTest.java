@@ -4,50 +4,63 @@
 
 package org.chromium.chrome.browser.ntp;
 
-import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
+import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
-import static org.hamcrest.Matchers.allOf;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static com.google.common.truth.Truth.assertThat;
 
+import static org.hamcrest.Matchers.allOf;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
+
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
+import static org.chromium.chrome.browser.flags.ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_V2;
 import static org.chromium.chrome.browser.ntp.HomeSurfaceTestUtils.START_SURFACE_RETURN_TIME_IMMEDIATE;
 import static org.chromium.chrome.browser.tasks.ReturnToChromeUtil.HOME_SURFACE_SHOWN_AT_STARTUP_UMA;
 import static org.chromium.chrome.browser.tasks.ReturnToChromeUtil.HOME_SURFACE_SHOWN_UMA;
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
 
 import android.content.pm.ActivityInfo;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Bitmap.Config;
+import android.os.Build;
 import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewGroup.MarginLayoutParams;
 
+import androidx.annotation.RequiresApi;
 import androidx.test.filters.LargeTest;
 import androidx.test.filters.MediumTest;
 
 import org.hamcrest.Matchers;
 import org.junit.Assert;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.Mockito;
 
-import org.chromium.base.BuildInfo;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.CriteriaNotSatisfiedException;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
-import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
+import org.chromium.chrome.browser.educational_tip.EducationalTipModuleUtils;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.layouts.LayoutTestUtils;
@@ -55,13 +68,20 @@ import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.logo.LogoBridge.Logo;
 import org.chromium.chrome.browser.logo.LogoUtils;
 import org.chromium.chrome.browser.logo.LogoView;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
+import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo;
+import org.chromium.chrome.browser.setup_list.SetupListManager;
+import org.chromium.chrome.browser.suggestions.tile.TilesLinearLayout;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
 import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
+import org.chromium.chrome.test.util.ChromeRenderTestRule;
 import org.chromium.chrome.test.util.NewTabPageTestUtils;
-import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.content_public.browser.test.util.JavaScriptUtils;
 import org.chromium.ui.base.DeviceFormFactor;
@@ -71,16 +91,38 @@ import java.util.concurrent.TimeoutException;
 
 /** Integration tests of showing a NTP with Start surface UI at startup. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@Restriction({Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE})
+// Restrict to Phones and Tablets because Desktop Android does not show NTP at startup.
+@Restriction({Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE, DeviceFormFactor.PHONE_OR_TABLET})
 @EnableFeatures({ChromeFeatureList.START_SURFACE_RETURN_TIME})
+// TODO(https://crbug.com/454091341): Enable this feature on this test suite.
+@Features.DisableFeatures({ChromeFeatureList.ANDROID_COMPOSEPLATE})
 @CommandLineFlags.Add(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)
 @DoNotBatch(reason = "This test suite tests startup behaviors.")
 public class ShowNtpAtStartupTest {
+    private static final int RENDER_TEST_REVISION = 1;
+
     @Rule
-    public ChromeTabbedActivityTestRule mActivityTestRule = new ChromeTabbedActivityTestRule();
+    public FreshCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
+
+    @Rule
+    public ChromeRenderTestRule mRenderTestRule =
+            ChromeRenderTestRule.Builder.withPublicCorpus()
+                    .setRevision(RENDER_TEST_REVISION)
+                    .setBugComponent(ChromeRenderTestRule.Component.UI_BROWSER_MOBILE_START)
+                    .build();
 
     private static final String TAB_URL = "https://foo.com/";
     private static final String TAB_URL_1 = "https://bar.com/";
+
+    @Before
+    public void setUp() {
+        SetupListManager setupListManager = Mockito.mock(SetupListManager.class);
+        Mockito.when(setupListManager.isSetupListActive()).thenReturn(false);
+        SetupListManager.setInstanceForTesting(setupListManager);
+
+        EducationalTipModuleUtils.setEducationalTipActiveForTesting(false);
+    }
 
     @Test
     @MediumTest
@@ -93,16 +135,16 @@ public class ShowNtpAtStartupTest {
                         .expectBooleanRecord(HOME_SURFACE_SHOWN_UMA, true)
                         .build();
         HomeSurfaceTestUtils.prepareTabStateMetadataFile(new int[] {0}, new String[] {TAB_URL}, 0);
-        HomeSurfaceTestUtils.startMainActivityFromLauncher(mActivityTestRule);
+        mActivityTestRule.startFromLauncherAtNtp();
         HomeSurfaceTestUtils.waitForTabModel(mActivityTestRule.getActivity());
 
         // Verifies that a NTP is created and set as the current Tab.
         verifyTabCountAndActiveTabUrl(
                 mActivityTestRule.getActivity(),
                 2,
-                UrlConstants.NTP_URL,
+                getOriginalNativeNtpUrl(),
                 /* expectHomeSurfaceUiShown= */ true);
-        waitForNtpLoaded(mActivityTestRule.getActivity().getActivityTab());
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
 
         histogram.assertExpected();
     }
@@ -113,7 +155,7 @@ public class ShowNtpAtStartupTest {
     @EnableFeatures(START_SURFACE_RETURN_TIME_IMMEDIATE)
     public void testShowNtpAtStartupWithNtpExist() throws IOException {
         // The existing NTP isn't the last active Tab.
-        String modifiedNtpUrl = UrlConstants.NTP_URL + "/1";
+        String modifiedNtpUrl = getOriginalNativeNtpUrl() + "/1";
         Assert.assertTrue(UrlUtilities.isNtpUrl(modifiedNtpUrl));
 
         HistogramWatcher histogram =
@@ -123,14 +165,14 @@ public class ShowNtpAtStartupTest {
                         .build();
         HomeSurfaceTestUtils.prepareTabStateMetadataFile(
                 new int[] {0, 1}, new String[] {TAB_URL, modifiedNtpUrl}, 0);
-        HomeSurfaceTestUtils.startMainActivityFromLauncher(mActivityTestRule);
+        mActivityTestRule.startFromLauncherAtNtp();
         HomeSurfaceTestUtils.waitForTabModel(mActivityTestRule.getActivity());
 
         // Verifies that a new NTP is created and set as the active Tab.
         verifyTabCountAndActiveTabUrl(
                 mActivityTestRule.getActivity(),
                 3,
-                UrlConstants.NTP_URL,
+                getOriginalNativeNtpUrl(),
                 /* expectHomeSurfaceUiShown= */ true);
         histogram.assertExpected();
     }
@@ -141,7 +183,7 @@ public class ShowNtpAtStartupTest {
     @EnableFeatures(START_SURFACE_RETURN_TIME_IMMEDIATE)
     public void testShowNtpAtStartupWithActiveNtpExist() throws IOException {
         // The existing NTP is set as the last active Tab.
-        String modifiedNtpUrl = UrlConstants.NTP_URL + "/1";
+        String modifiedNtpUrl = getOriginalNativeNtpUrl() + "/1";
         Assert.assertTrue(UrlUtilities.isNtpUrl(modifiedNtpUrl));
         HistogramWatcher histogram =
                 HistogramWatcher.newBuilder()
@@ -151,7 +193,7 @@ public class ShowNtpAtStartupTest {
 
         HomeSurfaceTestUtils.prepareTabStateMetadataFile(
                 new int[] {0, 1}, new String[] {TAB_URL, modifiedNtpUrl}, 1);
-        HomeSurfaceTestUtils.startMainActivityFromLauncher(mActivityTestRule);
+        mActivityTestRule.startFromLauncherAtNtp();
         HomeSurfaceTestUtils.waitForTabModel(mActivityTestRule.getActivity());
 
         // Verifies that no new NTP is created, and the existing NTP is reused and set as the
@@ -168,29 +210,28 @@ public class ShowNtpAtStartupTest {
     @MediumTest
     @Feature({"StartSurface"})
     @EnableFeatures({START_SURFACE_RETURN_TIME_IMMEDIATE, ChromeFeatureList.MAGIC_STACK_ANDROID})
-    @DisableFeatures(ChromeFeatureList.TAB_RESUMPTION_MODULE_ANDROID)
     public void testSingleTabCardGoneAfterTabClosed_MagicStack() throws IOException {
         HomeSurfaceTestUtils.prepareTabStateMetadataFile(
                 new int[] {0, 1}, new String[] {TAB_URL, TAB_URL_1}, 0);
-        HomeSurfaceTestUtils.startMainActivityFromLauncher(mActivityTestRule);
+        mActivityTestRule.startFromLauncherAtNtp();
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         HomeSurfaceTestUtils.waitForTabModel(cta);
 
         // Verifies that a new NTP is created and set as the active Tab.
         verifyTabCountAndActiveTabUrl(
-                cta, 3, UrlConstants.NTP_URL, /* expectHomeSurfaceUiShown= */ true);
-        waitForNtpLoaded(cta.getActivityTab());
+                cta, 3, getOriginalNativeNtpUrl(), /* expectHomeSurfaceUiShown= */ true);
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
 
-        NewTabPage ntp = (NewTabPage) cta.getActivityTab().getNativePage();
+        NewTabPage ntp = (NewTabPage) mActivityTestRule.getActivityTab().getNativePage();
         Assert.assertTrue(ntp.isMagicStackVisibleForTesting());
         View singleTabModule = cta.findViewById(R.id.single_tab_view);
         Assert.assertNotNull(singleTabModule.findViewById(R.id.tab_thumbnail));
 
         // Verifies that closing the tracking Tab will remove the "continue browsing" card from
         // the NTP.
-        Tab lastActiveTab = cta.getCurrentTabModel().getTabAt(0);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
+                    Tab lastActiveTab = cta.getCurrentTabModel().getTabAt(0);
                     cta.getCurrentTabModel()
                             .getTabRemover()
                             .closeTabs(
@@ -199,11 +240,12 @@ public class ShowNtpAtStartupTest {
                                             .build(),
                                     /* allowDialog= */ false);
                 });
-        Assert.assertEquals(2, cta.getCurrentTabModel().getCount());
+        Assert.assertEquals(2, mActivityTestRule.tabsCount(false));
         Assert.assertFalse(ntp.isMagicStackVisibleForTesting());
 
         // Tests to set another tracking Tab on the NTP.
-        Tab newTrackingTab = cta.getCurrentTabModel().getTabAt(0);
+        Tab newTrackingTab =
+                ThreadUtils.runOnUiThreadBlocking(() -> cta.getCurrentTabModel().getTabAt(0));
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     ntp.showMagicStack(newTrackingTab);
@@ -220,7 +262,7 @@ public class ShowNtpAtStartupTest {
                                             .build(),
                                     /* allowDialog= */ false);
                 });
-        Assert.assertEquals(1, cta.getCurrentTabModel().getCount());
+        Assert.assertEquals(1, mActivityTestRule.tabsCount(false));
         Assert.assertFalse(ntp.isMagicStackVisibleForTesting());
     }
 
@@ -228,55 +270,53 @@ public class ShowNtpAtStartupTest {
     @MediumTest
     @Feature({"StartSurface"})
     @EnableFeatures(START_SURFACE_RETURN_TIME_IMMEDIATE)
-    @DisableFeatures(ChromeFeatureList.TAB_RESUMPTION_MODULE_ANDROID)
     public void testSingleTabModule() throws IOException {
         HomeSurfaceTestUtils.prepareTabStateMetadataFile(
                 new int[] {0, 1}, new String[] {TAB_URL, TAB_URL_1}, 0);
-        HomeSurfaceTestUtils.startMainActivityFromLauncher(mActivityTestRule);
+        mActivityTestRule.startFromLauncherAtNtp();
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         HomeSurfaceTestUtils.waitForTabModel(cta);
 
         // Verifies that a new NTP is created and set as the active Tab.
         verifyTabCountAndActiveTabUrl(
-                cta, 3, UrlConstants.NTP_URL, /* expectHomeSurfaceUiShown= */ true);
-        waitForNtpLoaded(cta.getActivityTab());
+                cta, 3, getOriginalNativeNtpUrl(), /* expectHomeSurfaceUiShown= */ true);
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
 
-        NewTabPage ntp = (NewTabPage) cta.getActivityTab().getNativePage();
+        NewTabPage ntp = (NewTabPage) mActivityTestRule.getActivityTab().getNativePage();
         Assert.assertTrue(ntp.isMagicStackVisibleForTesting());
-        onViewWaiting(allOf(withId(R.id.single_tab_view), isDisplayed()));
-        View singleTabModule = cta.findViewById(R.id.single_tab_view);
-        Assert.assertEquals(
-                View.VISIBLE, singleTabModule.findViewById(R.id.tab_thumbnail).getVisibility());
+
+        waitForView(
+                cta,
+                allOf(withId(R.id.tab_thumbnail), isDescendantOfA(withId(R.id.single_tab_view))));
     }
 
     @Test
     @MediumTest
     @Feature({"StartSurface"})
     @EnableFeatures({START_SURFACE_RETURN_TIME_IMMEDIATE, ChromeFeatureList.MAGIC_STACK_ANDROID})
-    @DisableFeatures(ChromeFeatureList.TAB_RESUMPTION_MODULE_ANDROID)
     public void testSingleTabModule_MagicStack() throws IOException {
         HomeSurfaceTestUtils.prepareTabStateMetadataFile(
                 new int[] {0, 1}, new String[] {TAB_URL, TAB_URL_1}, 0);
-        HomeSurfaceTestUtils.startMainActivityFromLauncher(mActivityTestRule);
+        mActivityTestRule.startFromLauncherAtNtp();
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         HomeSurfaceTestUtils.waitForTabModel(cta);
 
         // Verifies that a new NTP is created and set as the active Tab.
         verifyTabCountAndActiveTabUrl(
-                cta, 3, UrlConstants.NTP_URL, /* expectHomeSurfaceUiShown= */ true);
-        waitForNtpLoaded(cta.getActivityTab());
+                cta, 3, getOriginalNativeNtpUrl(), /* expectHomeSurfaceUiShown= */ true);
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
 
-        onViewWaiting(allOf(withId(R.id.home_modules_recycler_view), isDisplayed()));
-        View singleTabModule = cta.findViewById(R.id.single_tab_view);
-        Assert.assertEquals(
-                View.VISIBLE, singleTabModule.findViewById(R.id.tab_thumbnail).getVisibility());
+        waitForView(cta, withId(R.id.home_modules_recycler_view));
+        waitForView(
+                cta,
+                allOf(withId(R.id.tab_thumbnail), isDescendantOfA(withId(R.id.single_tab_view))));
     }
 
     @Test
     @MediumTest
     @Feature({"StartSurface"})
     public void testNtpLogoSize() {
-        mActivityTestRule.startMainActivityWithURL(UrlConstants.NTP_URL);
+        mActivityTestRule.startOnNtp();
         Resources res = mActivityTestRule.getActivity().getResources();
         int expectedLogoHeight = res.getDimensionPixelSize(R.dimen.ntp_logo_height);
         int expectedTopMargin = res.getDimensionPixelSize(R.dimen.ntp_logo_margin_top);
@@ -290,10 +330,10 @@ public class ShowNtpAtStartupTest {
     @MediumTest
     @Feature({"StartSurface"})
     public void testNtpDoodleSize() {
-        mActivityTestRule.startMainActivityWithURL(UrlConstants.NTP_URL);
+        mActivityTestRule.startOnNtp();
 
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
-        NewTabPage ntp = (NewTabPage) cta.getActivityTab().getNativePage();
+        NewTabPage ntp = (NewTabPage) mActivityTestRule.getActivityTab().getNativePage();
         LogoView logoView = ntp.getView().findViewById(R.id.search_provider_logo);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -304,8 +344,8 @@ public class ShowNtpAtStartupTest {
                 });
 
         Resources res = mActivityTestRule.getActivity().getResources();
-        int expectedLogoHeight = LogoUtils.getLogoHeightForLogoPolishWithMediumSize(res);
-        int expectedTopMargin = LogoUtils.getTopMarginForLogoPolish(res);
+        int expectedLogoHeight = LogoUtils.getDoodleHeight(res);
+        int expectedTopMargin = LogoUtils.getTopMarginForDoodle(res);
         int expectedBottomMargin = res.getDimensionPixelSize(R.dimen.ntp_logo_margin_bottom);
 
         // Verifies the logo size is decreased, and top bottom margins are updated.
@@ -315,14 +355,14 @@ public class ShowNtpAtStartupTest {
     @Test
     @MediumTest
     @Feature({"StartSurface"})
-    @Restriction({DeviceFormFactor.TABLET})
+    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
     public void testMvtAndSingleTabCardVerticalMargin() {
-        mActivityTestRule.startMainActivityWithURL(UrlConstants.NTP_URL);
+        mActivityTestRule.startOnNtp();
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         HomeSurfaceTestUtils.waitForTabModel(cta);
-        waitForNtpLoaded(cta.getActivityTab());
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
 
-        NewTabPage ntp = (NewTabPage) cta.getActivityTab().getNativePage();
+        NewTabPage ntp = (NewTabPage) mActivityTestRule.getActivityTab().getNativePage();
 
         // Verifies the vertical margins of the module most visited tiles is correct.
         verifyMvtAndSingleTabCardVerticalMargins(
@@ -337,17 +377,16 @@ public class ShowNtpAtStartupTest {
     @MediumTest
     @Feature({"StartSurface"})
     @EnableFeatures({START_SURFACE_RETURN_TIME_IMMEDIATE, ChromeFeatureList.MAGIC_STACK_ANDROID})
-    @DisableFeatures(ChromeFeatureList.TAB_RESUMPTION_MODULE_ANDROID)
     public void testClickSingleTabCardCloseNtpHomeSurface() throws IOException {
         HomeSurfaceTestUtils.prepareTabStateMetadataFile(new int[] {0}, new String[] {TAB_URL}, 0);
-        HomeSurfaceTestUtils.startMainActivityFromLauncher(mActivityTestRule);
+        mActivityTestRule.startFromLauncherAtNtp();
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         HomeSurfaceTestUtils.waitForTabModel(cta);
 
         // Verifies that a new NTP is created and set as the active Tab.
         verifyTabCountAndActiveTabUrl(
-                cta, 2, UrlConstants.NTP_URL, /* expectHomeSurfaceUiShown= */ true);
-        waitForNtpLoaded(cta.getActivityTab());
+                cta, 2, getOriginalNativeNtpUrl(), /* expectHomeSurfaceUiShown= */ true);
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> cta.findViewById(R.id.single_tab_view).performClick());
@@ -360,9 +399,9 @@ public class ShowNtpAtStartupTest {
             int expectedLogoHeight, int expectedTopMargin, int expectedBottomMargin) {
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         HomeSurfaceTestUtils.waitForTabModel(cta);
-        waitForNtpLoaded(cta.getActivityTab());
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
 
-        NewTabPage ntp = (NewTabPage) cta.getActivityTab().getNativePage();
+        NewTabPage ntp = (NewTabPage) mActivityTestRule.getActivityTab().getNativePage();
         ViewGroup logoView = ntp.getView().findViewById(R.id.search_provider_logo);
 
         // Verifies the logo size and margins.
@@ -384,17 +423,17 @@ public class ShowNtpAtStartupTest {
     public void testThumbnailRecaptureForSingleTabCardAfterMostRecentTabClosed()
             throws IOException {
         HomeSurfaceTestUtils.prepareTabStateMetadataFile(new int[] {0}, new String[] {TAB_URL}, 0);
-        HomeSurfaceTestUtils.startMainActivityFromLauncher(mActivityTestRule);
+        mActivityTestRule.startFromLauncherAtNtp();
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         HomeSurfaceTestUtils.waitForTabModel(cta);
 
         // Verifies that a new NTP is created and set as the active Tab.
         verifyTabCountAndActiveTabUrl(
-                cta, 2, UrlConstants.NTP_URL, /* expectHomeSurfaceUiShown= */ true);
-        waitForNtpLoaded(cta.getActivityTab());
+                cta, 2, getOriginalNativeNtpUrl(), /* expectHomeSurfaceUiShown= */ true);
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
 
         Tab lastActiveTab = cta.getCurrentTabModel().getTabAt(0);
-        Tab ntpTab = cta.getActivityTab();
+        Tab ntpTab = mActivityTestRule.getActivityTab();
         NewTabPage ntp = (NewTabPage) ntpTab.getNativePage();
         Assert.assertTrue(
                 "The single tab card is still invisible after initialization.",
@@ -438,15 +477,54 @@ public class ShowNtpAtStartupTest {
 
     @Test
     @MediumTest
-    @Feature({"StartSurface"})
-    @Restriction({DeviceFormFactor.TABLET})
-    public void testFakeSearchBoxWidth() {
-        mActivityTestRule.startMainActivityWithURL(UrlConstants.NTP_URL);
+    @Feature({"StartSurface", "RenderTest"})
+    @Restriction(DeviceFormFactor.PHONE)
+    @EnableFeatures({START_SURFACE_RETURN_TIME_IMMEDIATE})
+    public void testFakeSearchBoxWidth_phones() throws IOException {
+        mActivityTestRule.startFromLauncherAtNtp();
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         HomeSurfaceTestUtils.waitForTabModel(cta);
-        waitForNtpLoaded(cta.getActivityTab());
 
-        NewTabPage ntp = (NewTabPage) cta.getActivityTab().getNativePage();
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
+
+        NewTabPage ntp = (NewTabPage) mActivityTestRule.getActivityTab().getNativePage();
+        NewTabPageLayout ntpLayout = ntp.getNewTabPageLayout();
+        View searchBoxLayout = ntpLayout.findViewById(R.id.search_box);
+
+        // Orientation changes are not supported on automotive.
+        if (DeviceInfo.isAutomotive()) {
+            mRenderTestRule.render(searchBoxLayout, "ntp_search_box_automotive");
+            return;
+        }
+
+        // Start off in landscape screen orientation.
+        mActivityTestRule
+                .getActivity()
+                .setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+        waitForScreenOrientation("\"landscape\"");
+        mRenderTestRule.render(searchBoxLayout, "ntp_search_box_landscape");
+
+        // Start off in portrait screen orientation.
+        mActivityTestRule
+                .getActivity()
+                .setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        waitForScreenOrientation("\"portrait\"");
+        // Verifies there is additional margins added for the fake search box.
+        mRenderTestRule.render(searchBoxLayout, "ntp_search_box_portrait");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"StartSurface"})
+    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/442027285
+    public void testFakeSearchBoxWidth() {
+        mActivityTestRule.startOnNtp();
+        ChromeTabbedActivity cta = mActivityTestRule.getActivity();
+        HomeSurfaceTestUtils.waitForTabModel(cta);
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
+
+        NewTabPage ntp = (NewTabPage) mActivityTestRule.getActivityTab().getNativePage();
 
         Resources res = cta.getResources();
         int expectedTwoSideMargin =
@@ -459,15 +537,16 @@ public class ShowNtpAtStartupTest {
     @Test
     @MediumTest
     @Feature({"StartSurface"})
-    @Restriction({DeviceFormFactor.TABLET})
+    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/442027285
     @EnableFeatures(START_SURFACE_RETURN_TIME_IMMEDIATE)
     public void testMvtLayoutHorizontalMargin() {
-        mActivityTestRule.startMainActivityWithURL(UrlConstants.NTP_URL);
+        mActivityTestRule.startOnNtp();
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         HomeSurfaceTestUtils.waitForTabModel(cta);
-        waitForNtpLoaded(cta.getActivityTab());
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
 
-        NewTabPage ntp = (NewTabPage) cta.getActivityTab().getNativePage();
+        NewTabPage ntp = (NewTabPage) mActivityTestRule.getActivityTab().getNativePage();
 
         Resources res = cta.getResources();
         int expectedContainerTwoSideMargin = 0;
@@ -481,6 +560,60 @@ public class ShowNtpAtStartupTest {
                 expectedMvtLayoutEdgeMargin,
                 expectedMvtLayoutIntervalMargin,
                 ntp);
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"StartSurface", "RenderTest"})
+    @Restriction(DeviceFormFactor.PHONE)
+    @EnableFeatures({START_SURFACE_RETURN_TIME_IMMEDIATE, NEW_TAB_PAGE_CUSTOMIZATION_V2})
+    public void testToolbar_defaultBackground() throws IOException {
+        mActivityTestRule.startFromLauncherAtNtp();
+        ChromeTabbedActivity cta = mActivityTestRule.getActivity();
+        HomeSurfaceTestUtils.waitForTabModel(cta);
+
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
+
+        View toolbar = mActivityTestRule.getActivity().findViewById(R.id.toolbar);
+        assertEquals(0, toolbar.getPaddingTop());
+        mRenderTestRule.render(toolbar, "ntp_toolbar_default_background");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"StartSurface", "RenderTest"})
+    @RequiresApi(Build.VERSION_CODES.R)
+    @Restriction(DeviceFormFactor.PHONE)
+    @EnableFeatures({START_SURFACE_RETURN_TIME_IMMEDIATE, NEW_TAB_PAGE_CUSTOMIZATION_V2})
+    public void testToolbar_customizedColorBackground() throws IOException {
+        assumeTrue(
+                NtpCustomizationUtils.canEnableEdgeToEdgeForCustomizedTheme(/* isTablet= */ false));
+
+        NtpCustomizationUtils.setNtpBackgroundTypeToSharedPreference(
+                NtpBackgroundType.CHROME_COLOR);
+        NtpCustomizationUtils.setNtpThemeColorIdToSharedPreference(
+                NtpThemeColorInfo.NtpThemeColorId.NTP_COLORS_VIOLET);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    assertEquals(
+                            NtpBackgroundType.CHROME_COLOR,
+                            NtpCustomizationConfigManager.getInstance().getBackgroundType());
+                });
+
+        mActivityTestRule.startFromLauncherAtNtp();
+        ChromeTabbedActivity cta = mActivityTestRule.getActivity();
+        HomeSurfaceTestUtils.waitForTabModel(cta);
+        waitForNtpLoaded(mActivityTestRule.getActivityTab());
+
+        View toolbar = mActivityTestRule.getActivity().findViewById(R.id.toolbar);
+        assertNotEquals(0, toolbar.getPaddingTop());
+        mRenderTestRule.render(toolbar, "ntp_toolbar_customized_background_color");
+
+        NtpCustomizationUtils.resetSharedPreferenceForTesting();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    NtpCustomizationConfigManager.getInstance().resetForTesting();
+                });
     }
 
     /**
@@ -536,7 +669,9 @@ public class ShowNtpAtStartupTest {
 
     private void verifyTabCountAndActiveTabUrl(
             ChromeTabbedActivity cta, int tabCount, String url, Boolean expectHomeSurfaceUiShown) {
-        Assert.assertEquals(tabCount, cta.getCurrentTabModel().getCount());
+        int currentTabCount =
+                ThreadUtils.runOnUiThreadBlocking(() -> cta.getCurrentTabModel().getCount());
+        Assert.assertEquals(tabCount, currentTabCount);
         Tab tab = HomeSurfaceTestUtils.getCurrentTabFromUiThread(cta);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -550,7 +685,7 @@ public class ShowNtpAtStartupTest {
     }
 
     private static void waitForNtpLoaded(final Tab tab) {
-        assert !tab.isIncognito();
+        assertThat(tab.isIncognito()).isFalse();
         CriteriaHelper.pollUiThread(
                 () -> {
                     Criteria.checkThat(tab.getNativePage(), Matchers.instanceOf(NewTabPage.class));
@@ -566,7 +701,7 @@ public class ShowNtpAtStartupTest {
         View searchBoxLayout = ntpLayout.findViewById(R.id.search_box);
 
         // Orientation changes are not supported on automotive.
-        if (BuildInfo.getInstance().isAutomotive) {
+        if (DeviceInfo.isAutomotive()) {
             verifyFakeSearchBoxWidthForCurrentOrientation(
                     expectedLandScapeWidth, expectedPortraitWidth, ntpLayout, searchBoxLayout);
             return;
@@ -621,16 +756,14 @@ public class ShowNtpAtStartupTest {
             NewTabPage ntp) {
         NewTabPageLayout ntpLayout = ntp.getNewTabPageLayout();
         View mvtContainer = ntpLayout.findViewById(R.id.mv_tiles_container);
-        View mvTilesLayout = ntpLayout.findViewById(R.id.mv_tiles_layout);
+        TilesLinearLayout mvTilesLayout = ntpLayout.findViewById(R.id.mv_tiles_layout);
         int mvt1LeftMargin =
-                ((MarginLayoutParams) ((ViewGroup) mvTilesLayout).getChildAt(0).getLayoutParams())
-                        .leftMargin;
+                ((MarginLayoutParams) mvTilesLayout.getTileAt(0).getLayoutParams()).leftMargin;
         int mvt2LeftMargin =
-                ((MarginLayoutParams) ((ViewGroup) mvTilesLayout).getChildAt(1).getLayoutParams())
-                        .leftMargin;
+                ((MarginLayoutParams) mvTilesLayout.getTileAt(1).getLayoutParams()).leftMargin;
 
         // Orientation changes are not supported on automotive.
-        if (BuildInfo.getInstance().isAutomotive) {
+        if (DeviceInfo.isAutomotive()) {
             verifyTileMargin(
                     expectedContainerWidth,
                     expectedEdgeMargin,

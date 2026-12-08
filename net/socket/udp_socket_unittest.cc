@@ -15,6 +15,7 @@
 #include "base/scoped_clear_last_error.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/threading/thread.h"
 #include "base/time/time.h"
@@ -25,6 +26,8 @@
 #include "net/base/ip_endpoint.h"
 #include "net/base/net_errors.h"
 #include "net/base/network_interfaces.h"
+#include "net/base/port_util.h"
+#include "net/base/sockaddr_storage.h"
 #include "net/base/test_completion_callback.h"
 #include "net/log/net_log_event_type.h"
 #include "net/log/net_log_source.h"
@@ -42,14 +45,17 @@
 #include "testing/platform_test.h"
 
 #if !BUILDFLAG(IS_WIN)
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #else
 #include <winsock2.h>
+
+#include <iphlpapi.h>
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
-#include "base/android/build_info.h"
 #include "net/android/network_change_notifier_factory_android.h"
 #include "net/base/network_change_notifier.h"
 #endif
@@ -70,6 +76,14 @@ using testing::Not;
 namespace net {
 
 namespace {
+
+// Whether Source-Specific Multicast (SSM) is expected to work on this platform.
+#if defined(MCAST_JOIN_SOURCE_GROUP) && !BUILDFLAG(IS_ANDROID) && \
+    !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_FUCHSIA)
+constexpr bool kExpectSSMToWork = true;
+#else
+constexpr bool kExpectSSMToWork = false;
+#endif
 
 // Creates an address from ip address and port and writes it to |*address|.
 bool CreateUDPAddress(const std::string& ip_str,
@@ -324,6 +338,30 @@ TEST_F(UDPSocketTest, Connect) {
   // Run ConnectTest once with sync connect and once with async connect
   ConnectTest(false, false);
   ConnectTest(false, true);
+}
+
+TEST_F(UDPSocketTest, ConnectRestrictedPort) {
+  base::HistogramTester histogram_tester;
+  base::test::ScopedFeatureList feature_list;
+  // Setup the server to listen.
+  UDPServerSocket server(NetLog::Get(), NetLogSource());
+  server.AllowAddressReuse();
+  ASSERT_THAT(server.Listen(IPEndPoint(IPAddress::IPv4Localhost(), 0)), IsOk());
+  // Get bound port.
+  IPEndPoint server_address;
+  ASSERT_THAT(server.GetLocalAddress(&server_address), IsOk());
+  feature_list.InitAndEnableFeatureWithParameters(
+      features::kRestrictAbusePortsOnLocalhost,
+      {{"localhost_restrict_ports",
+        base::NumberToString(server_address.port())}});
+  ReloadLocalhostRestrictedPortsForTesting();
+  // Setup the client.
+  auto client = std::make_unique<UDPClientSocket>(
+      DatagramSocket::DEFAULT_BIND, NetLog::Get(), NetLogSource());
+  EXPECT_THAT(client->Connect(server_address), IsError(ERR_UNSAFE_PORT));
+  histogram_tester.ExpectTotalCount("Net.RestrictedLocalhostPorts", 1);
+  histogram_tester.ExpectBucketCount("Net.RestrictedLocalhostPorts",
+                                     server_address.port(), 1);
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -735,6 +773,13 @@ TEST_F(UDPSocketTest, CloseWithPendingRead) {
 // http://goo.gl/jjAk9
 #if !BUILDFLAG(IS_ANDROID)
 TEST_F(UDPSocketTest, JoinMulticastGroup) {
+#if BUILDFLAG(IS_MAC)
+  // See https://crbug.com/354933441
+  if (base::mac::MacOSMajorVersion() >= 15) {
+    GTEST_SKIP() << "Disabled on macOS Sequoia and later OS versions.";
+  }
+#endif
+
   const char kGroup[] = "237.132.100.17";
 
   IPAddress group_ip;
@@ -785,12 +830,9 @@ TEST_F(UDPSocketTest, MAYBE_SharedMulticastAddress) {
   NetworkInterfaceList interfaces;
   ASSERT_TRUE(GetNetworkList(&interfaces, 0));
   // The test fails with the Hyper-V switch interface (on the host side).
-  interfaces.erase(std::remove_if(interfaces.begin(), interfaces.end(),
-                                  [](const auto& iface) {
-                                    return iface.friendly_name.rfind(
-                                               "vEthernet", 0) == 0;
-                                  }),
-                   interfaces.end());
+  std::erase_if(interfaces, [](const auto& iface) {
+    return iface.friendly_name.rfind("vEthernet", 0) == 0;
+  });
   ASSERT_FALSE(interfaces.empty());
 
   // Setup first receiving socket.
@@ -805,7 +847,7 @@ TEST_F(UDPSocketTest, MAYBE_SharedMulticastAddress) {
 
   // Setup second receiving socket.
   UDPServerSocket socket2(nullptr, NetLogSource());
-  socket2.AllowAddressSharingForMulticast(), IsOk();
+  socket2.AllowAddressSharingForMulticast();
   ASSERT_THAT(socket2.SetMulticastInterface(interfaces[0].interface_index),
               IsOk());
   ASSERT_THAT(socket2.Listen(receive_address), IsOk());
@@ -1919,28 +1961,67 @@ TEST_F(UDPSocketTest, BindToNetwork) {
 
 #endif  // BUILDFLAG(IS_ANDROID)
 
-// Scoped helper to override the process-wide UDP socket limit.
-class OverrideUDPSocketLimit {
- public:
-  explicit OverrideUDPSocketLimit(int new_limit) {
-    base::FieldTrialParams params;
-    params[features::kLimitOpenUDPSocketsMax.name] =
-        base::NumberToString(new_limit);
+// Test the behavior of OwnedUDPSocketCount directly. Could be in its own file,
+// but seems best to keep it with the more integration-y tests that cover
+// UDPSocket usage of the class as well.
+TEST_F(UDPSocketTest, OwnedUDPSocketCount) {
+  std::vector<OwnedUDPSocketCount> owned_counts;
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(), 0);
 
-    scoped_feature_list_.InitAndEnableFeatureWithParameters(
-        features::kLimitOpenUDPSockets, params);
+  // The default constructor doesn't increment the count.
+  owned_counts.resize(OwnedUDPSocketCount::kMaxUdpSockets);
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(), 0);
+
+  // Note that this block uses asserts rather than expects to reduce failure log
+  // size on regression.
+  for (int i = 0; i < OwnedUDPSocketCount::kMaxUdpSockets; ++i) {
+    // Creating another owned count should succeed.
+    auto owned_count = TryAcquireGlobalUDPSocketCount();
+    ASSERT_FALSE(owned_counts.empty());
+    ASSERT_EQ(GetGlobalUDPSocketCountForTesting(), i + 1);
+
+    // Test that moving an owned count works as expected.
+    owned_counts[i] = std::move(owned_count);
+    ASSERT_FALSE(owned_counts[i].empty());
+    ASSERT_EQ(GetGlobalUDPSocketCountForTesting(), i + 1);
   }
 
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
+  // Trying to make another owned count should should fail, since we should
+  // already be at the max.
+  auto owned_count_failed = TryAcquireGlobalUDPSocketCount();
+  EXPECT_TRUE(owned_count_failed.empty());
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets);
+
+  // Overwriting an owned count with the empty one should free up a UDP socket.
+  owned_counts.back() = std::move(owned_count_failed);
+  EXPECT_TRUE(owned_counts.back().empty());
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets - 1);
+
+  // Clearing owned counts should get us back to zero.
+  owned_counts.clear();
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(), 0);
+}
 
 // Tests that UDPClientSocket respects the global UDP socket limits.
 TEST_F(UDPSocketTest, LimitClientSocket) {
-  // Reduce the global UDP limit to 2.
-  OverrideUDPSocketLimit set_limit(2);
-
   ASSERT_EQ(0, GetGlobalUDPSocketCountForTesting());
+
+  // Use all but 2 sockets of the limit. Don't use UDPClientSockets for this
+  // because `OwnedUDPSocketCount::kMaxUdpSockets` is rather large.
+  //
+  // Note that this block uses asserts rather than expects to reduce failure log
+  // size on regression.
+  std::vector<OwnedUDPSocketCount> owned_counts;
+  for (int i = 0; i < OwnedUDPSocketCount::kMaxUdpSockets - 2; ++i) {
+    owned_counts.emplace_back(TryAcquireGlobalUDPSocketCount());
+    ASSERT_FALSE(owned_counts[i].empty());
+    ASSERT_EQ(GetGlobalUDPSocketCountForTesting(), i + 1);
+  }
+
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets - 2);
 
   auto socket1 = std::make_unique<UDPClientSocket>(DatagramSocket::DEFAULT_BIND,
                                                    nullptr, NetLogSource());
@@ -1949,7 +2030,8 @@ TEST_F(UDPSocketTest, LimitClientSocket) {
 
   // Simply constructing a UDPClientSocket does not increase the limit (no
   // Connect() or Bind() has been called yet).
-  ASSERT_EQ(0, GetGlobalUDPSocketCountForTesting());
+  ASSERT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets - 2);
 
   // The specific value of this address doesn't really matter, and no server
   // needs to be running here. The test only needs to call Connect() and won't
@@ -1958,41 +2040,48 @@ TEST_F(UDPSocketTest, LimitClientSocket) {
 
   // Successful Connect() on socket1 increases socket count.
   EXPECT_THAT(socket1->Connect(server_address), IsOk());
-  EXPECT_EQ(1, GetGlobalUDPSocketCountForTesting());
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets - 1);
 
   // Successful Connect() on socket2 increases socket count.
   EXPECT_THAT(socket2->Connect(server_address), IsOk());
-  EXPECT_EQ(2, GetGlobalUDPSocketCountForTesting());
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets);
 
-  // Attempting a third Connect() should fail with ERR_INSUFFICIENT_RESOURCES,
-  // as the limit is currently 2.
+  // Attempting a third Connect() should fail with ERR_INSUFFICIENT_RESOURCES.
   auto socket3 = std::make_unique<UDPClientSocket>(DatagramSocket::DEFAULT_BIND,
                                                    nullptr, NetLogSource());
   EXPECT_THAT(socket3->Connect(server_address),
               IsError(ERR_INSUFFICIENT_RESOURCES));
-  EXPECT_EQ(2, GetGlobalUDPSocketCountForTesting());
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets);
 
   // Check that explicitly closing socket2 free up a count.
   socket2->Close();
-  EXPECT_EQ(1, GetGlobalUDPSocketCountForTesting());
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets - 1);
 
   // Since the socket was already closed, deleting it will not affect the count.
   socket2.reset();
-  EXPECT_EQ(1, GetGlobalUDPSocketCountForTesting());
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets - 1);
 
   // Now that the count is below limit, try to connect another socket. This time
   // it will work.
   auto socket4 = std::make_unique<UDPClientSocket>(DatagramSocket::DEFAULT_BIND,
                                                    nullptr, NetLogSource());
   EXPECT_THAT(socket4->Connect(server_address), IsOk());
-  EXPECT_EQ(2, GetGlobalUDPSocketCountForTesting());
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets);
 
   // Verify that closing the two remaining sockets brings the open count back to
   // 0.
   socket1.reset();
-  EXPECT_EQ(1, GetGlobalUDPSocketCountForTesting());
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets - 1);
   socket4.reset();
-  EXPECT_EQ(0, GetGlobalUDPSocketCountForTesting());
+  EXPECT_EQ(GetGlobalUDPSocketCountForTesting(),
+            OwnedUDPSocketCount::kMaxUdpSockets - 2);
 }
 
 // Tests that UDPSocketClient updates the global counter
@@ -2055,6 +2144,346 @@ TEST_F(UDPSocketTest, LimitConnectMultithreaded) {
   threads.clear();
 
   EXPECT_EQ(0, GetGlobalUDPSocketCountForTesting());
+}
+
+// Helper to get addresses of a specific family from network interfaces.
+// Returns addresses suitable for use as SSM source addresses.
+// For IPv6, filters out link-local addresses (fe80::) which don't work
+// reliably with SSM on some platforms.
+std::vector<IPAddress> GetLocalAddresses(AddressFamily family) {
+  std::vector<IPAddress> addresses;
+  NetworkInterfaceList interfaces;
+  if (!GetNetworkList(&interfaces, INCLUDE_HOST_SCOPE_VIRTUAL_INTERFACES)) {
+    return addresses;
+  }
+  const size_t expected_size = (family == ADDRESS_FAMILY_IPV4)
+                                   ? IPAddress::kIPv4AddressSize
+                                   : IPAddress::kIPv6AddressSize;
+  for (const auto& iface : interfaces) {
+    if (iface.address.size() == expected_size) {
+      // Skip link-local addresses for IPv6 as they don't work with SSM.
+      if (family == ADDRESS_FAMILY_IPV6 && iface.address.IsLinkLocal()) {
+        continue;
+      }
+      addresses.push_back(iface.address);
+    }
+  }
+  return addresses;
+}
+
+// Tests for Source-Specific Multicast (SSM)
+
+TEST_F(UDPSocketTest, JoinSourceGroupIPv4) {
+  IPAddress source_address;
+  if constexpr (BUILDFLAG(IS_MAC)) {
+    // macOS requires routable source addresses for SSM.
+    std::vector<IPAddress> addresses = GetLocalAddresses(ADDRESS_FAMILY_IPV4);
+    if (addresses.empty()) {
+      GTEST_SKIP() << "No IPv4 address found for this test on macOS";
+    }
+    source_address = addresses[0];
+  } else {
+    // Non-macOS platforms: use documentation address (RFC 5737)
+    EXPECT_TRUE(source_address.AssignFromIPLiteral("192.0.2.1"));
+  }
+
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+
+  IPEndPoint local_address(IPAddress::IPv4AllZeros(), 0);
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV4), IsOk());
+  EXPECT_THAT(socket.Bind(local_address), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("232.1.1.1"));
+
+  int rv = socket.JoinSourceGroup(group_address, source_address);
+  if (kExpectSSMToWork) {
+    EXPECT_THAT(rv, IsOk());
+    EXPECT_THAT(socket.LeaveSourceGroup(group_address, source_address), IsOk());
+  } else {
+    EXPECT_EQ(ERR_NOT_IMPLEMENTED, rv);
+  }
+}
+
+TEST_F(UDPSocketTest, JoinSourceGroupIPv6) {
+  IPAddress source_address;
+  if constexpr (BUILDFLAG(IS_MAC)) {
+    // macOS requires routable source addresses for SSM.
+    std::vector<IPAddress> addresses = GetLocalAddresses(ADDRESS_FAMILY_IPV6);
+    if (addresses.empty()) {
+      GTEST_SKIP() << "No IPv6 address found for this test on macOS";
+    }
+    source_address = addresses[0];
+  } else {
+    // Non-macOS platforms: use documentation address (RFC 3849)
+    EXPECT_TRUE(source_address.AssignFromIPLiteral("2001:db8::1"));
+  }
+
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+
+  IPEndPoint local_address(IPAddress::IPv6AllZeros(), 0);
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV6), IsOk());
+  EXPECT_THAT(socket.Bind(local_address), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("ff3e::1234"));
+
+  int rv = socket.JoinSourceGroup(group_address, source_address);
+  if (kExpectSSMToWork) {
+    EXPECT_THAT(rv, IsOk());
+    EXPECT_THAT(socket.LeaveSourceGroup(group_address, source_address), IsOk());
+  } else {
+    EXPECT_EQ(ERR_NOT_IMPLEMENTED, rv);
+  }
+}
+
+TEST_F(UDPSocketTest, JoinSourceGroupNotConnected) {
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV4), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("232.1.1.1"));
+
+  IPAddress source_address;
+  EXPECT_TRUE(source_address.AssignFromIPLiteral("192.0.2.1"));
+
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source_address),
+              IsError(ERR_SOCKET_NOT_CONNECTED));
+}
+
+TEST_F(UDPSocketTest, JoinSourceGroupIPv6NotConnected) {
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV6), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("ff3e::1234"));
+
+  IPAddress source_address;
+  EXPECT_TRUE(source_address.AssignFromIPLiteral("2001:db8::1"));
+
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source_address),
+              IsError(ERR_SOCKET_NOT_CONNECTED));
+}
+
+TEST_F(UDPSocketTest, LeaveSourceGroupNotConnected) {
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV4), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("232.1.1.1"));
+
+  IPAddress source_address;
+  EXPECT_TRUE(source_address.AssignFromIPLiteral("192.0.2.1"));
+
+  EXPECT_THAT(socket.LeaveSourceGroup(group_address, source_address),
+              IsError(ERR_SOCKET_NOT_CONNECTED));
+}
+
+TEST_F(UDPSocketTest, LeaveSourceGroupIPv6NotConnected) {
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV6), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("ff3e::1234"));
+
+  IPAddress source_address;
+  EXPECT_TRUE(source_address.AssignFromIPLiteral("2001:db8::1"));
+
+  EXPECT_THAT(socket.LeaveSourceGroup(group_address, source_address),
+              IsError(ERR_SOCKET_NOT_CONNECTED));
+}
+
+TEST_F(UDPSocketTest, JoinSourceGroupMismatchedIPVersions) {
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+
+  IPEndPoint local_address(IPAddress::IPv4AllZeros(), 0);
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV4), IsOk());
+  EXPECT_THAT(socket.Bind(local_address), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("232.1.1.1"));  // IPv4
+
+  IPAddress source_address;
+  EXPECT_TRUE(source_address.AssignFromIPLiteral("2001:db8::1"));  // IPv6
+
+  // Should fail because IP versions don't match
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source_address),
+              IsError(ERR_INVALID_ARGUMENT));
+}
+
+TEST_F(UDPSocketTest, JoinSourceGroupMultipleSourcesIPv4) {
+  if (!kExpectSSMToWork) {
+    GTEST_SKIP() << "SSM not supported on this platform";
+  }
+
+  IPAddress source1;
+  IPAddress source2;
+  if constexpr (BUILDFLAG(IS_MAC)) {
+    // macOS requires routable source addresses for SSM.
+    std::vector<IPAddress> addresses = GetLocalAddresses(ADDRESS_FAMILY_IPV4);
+    if (addresses.size() < 2) {
+      GTEST_SKIP() << "Need at least 2 IPv4 addresses for this test on macOS";
+    }
+    source1 = addresses[0];
+    source2 = addresses[1];
+  } else {
+    // Non-macOS platforms: use documentation addresses (RFC 5737)
+    EXPECT_TRUE(source1.AssignFromIPLiteral("192.0.2.1"));
+    EXPECT_TRUE(source2.AssignFromIPLiteral("192.0.2.2"));
+  }
+
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+  IPEndPoint local_address(IPAddress::IPv4AllZeros(), 0);
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV4), IsOk());
+  EXPECT_THAT(socket.Bind(local_address), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("232.1.1.1"));
+
+  // Join same group from two different sources
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source1), IsOk());
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source2), IsOk());
+
+  // Leave both
+  EXPECT_THAT(socket.LeaveSourceGroup(group_address, source1), IsOk());
+  EXPECT_THAT(socket.LeaveSourceGroup(group_address, source2), IsOk());
+}
+
+TEST_F(UDPSocketTest, LeaveSourceGroupNotJoined) {
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+
+  IPEndPoint local_address(IPAddress::IPv4AllZeros(), 0);
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV4), IsOk());
+  EXPECT_THAT(socket.Bind(local_address), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("232.1.1.1"));
+
+  IPAddress source_address;
+  EXPECT_TRUE(source_address.AssignFromIPLiteral("192.0.2.1"));
+
+  // Try to leave a group we never joined - behavior may vary by platform
+  // but should not crash
+  socket.LeaveSourceGroup(group_address, source_address);
+}
+
+TEST_F(UDPSocketTest, JoinSourceGroupMultipleSourcesIPv6) {
+  if (!kExpectSSMToWork) {
+    GTEST_SKIP() << "SSM not supported on this platform";
+  }
+
+  IPAddress source1;
+  IPAddress source2;
+  if constexpr (BUILDFLAG(IS_MAC)) {
+    // macOS requires routable source addresses for SSM.
+    std::vector<IPAddress> addresses = GetLocalAddresses(ADDRESS_FAMILY_IPV6);
+    if (addresses.size() < 2) {
+      GTEST_SKIP() << "Need at least 2 IPv6 addresses for this test on macOS";
+    }
+    source1 = addresses[0];
+    source2 = addresses[1];
+  } else {
+    // Non-macOS platforms: use documentation addresses (RFC 3849)
+    EXPECT_TRUE(source1.AssignFromIPLiteral("2001:db8::1"));
+    EXPECT_TRUE(source2.AssignFromIPLiteral("2001:db8::2"));
+  }
+
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+  IPEndPoint local_address(IPAddress::IPv6AllZeros(), 0);
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV6), IsOk());
+  EXPECT_THAT(socket.Bind(local_address), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("ff3e::1234"));
+
+  // Join same group from two different sources
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source1), IsOk());
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source2), IsOk());
+
+  // Leave both
+  EXPECT_THAT(socket.LeaveSourceGroup(group_address, source1), IsOk());
+  EXPECT_THAT(socket.LeaveSourceGroup(group_address, source2), IsOk());
+}
+
+// Helper to check if multi-NIC is available for testing.
+// Uses net::GetNetworkList() for cross-platform interface enumeration.
+// GetNetworkList() already excludes loopback interfaces.
+bool HasMultipleNetworkInterfaces() {
+  NetworkInterfaceList interfaces;
+  if (!GetNetworkList(&interfaces, INCLUDE_HOST_SCOPE_VIRTUAL_INTERFACES)) {
+    return false;
+  }
+  return interfaces.size() >= 2;
+}
+
+// Multi-NIC SSM Test for IPv4: Verifies SSM works on systems with multiple interfaces.
+TEST_F(UDPSocketTest, SSMSourceFilteringMultiNICIPv4) {
+  if (!kExpectSSMToWork) {
+    GTEST_SKIP() << "SSM not supported on this platform";
+  }
+  if (!HasMultipleNetworkInterfaces()) {
+    GTEST_SKIP() << "Multi-NIC not available";
+  }
+
+  std::vector<IPAddress> addresses = GetLocalAddresses(ADDRESS_FAMILY_IPV4);
+  if (addresses.size() < 2) {
+    GTEST_SKIP() << "Need at least 2 IPv4 addresses for this test";
+  }
+  IPAddress source_address1 = addresses[0];
+  IPAddress source_address2 = addresses[1];
+
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+  IPEndPoint local_address(IPAddress::IPv4AllZeros(), 0);
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV4), IsOk());
+  EXPECT_THAT(socket.Bind(local_address), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("232.1.1.1"));
+
+  // Join group from two different sources
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source_address1), IsOk());
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source_address2), IsOk());
+
+  // Clean up
+  EXPECT_THAT(socket.LeaveSourceGroup(group_address, source_address1), IsOk());
+  EXPECT_THAT(socket.LeaveSourceGroup(group_address, source_address2), IsOk());
+}
+
+// Multi-NIC SSM Test for IPv6: Verifies SSM works on systems with multiple interfaces.
+TEST_F(UDPSocketTest, SSMSourceFilteringMultiNICIPv6) {
+  if (!kExpectSSMToWork) {
+    GTEST_SKIP() << "SSM not supported on this platform";
+  }
+  if (!HasMultipleNetworkInterfaces()) {
+    GTEST_SKIP() << "Multi-NIC not available";
+  }
+
+  std::vector<IPAddress> addresses = GetLocalAddresses(ADDRESS_FAMILY_IPV6);
+  if (addresses.size() < 2) {
+    GTEST_SKIP() << "Need at least 2 IPv6 addresses for this test";
+  }
+  IPAddress source_address1 = addresses[0];
+  IPAddress source_address2 = addresses[1];
+
+  UDPSocket socket(DatagramSocket::DEFAULT_BIND, nullptr, NetLogSource());
+  IPEndPoint local_address(IPAddress::IPv6AllZeros(), 0);
+  EXPECT_THAT(socket.Open(ADDRESS_FAMILY_IPV6), IsOk());
+  EXPECT_THAT(socket.Bind(local_address), IsOk());
+
+  IPAddress group_address;
+  EXPECT_TRUE(group_address.AssignFromIPLiteral("ff3e::1234"));
+
+  // Join group from two different sources
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source_address1), IsOk());
+  EXPECT_THAT(socket.JoinSourceGroup(group_address, source_address2), IsOk());
+
+  // Clean up
+  EXPECT_THAT(socket.LeaveSourceGroup(group_address, source_address1), IsOk());
+  EXPECT_THAT(socket.LeaveSourceGroup(group_address, source_address2), IsOk());
 }
 
 }  // namespace net

@@ -9,10 +9,13 @@
 #include <string_view>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/files/file_path.h"
 #include "base/memory/weak_ptr.h"
-#include "chrome/browser/on_device_translation/component_manager.h"
-#include "chrome/browser/on_device_translation/language_pack_util.h"
+#include "chrome/browser/on_device_translation/translation_manager_impl.h"
+#include "components/on_device_translation/component_manager.h"
+#include "components/on_device_translation/public/language_pack.h"
+#include "content/public/browser/render_process_host.h"
 #include "testing/gmock/include/gmock/gmock.h"
 
 class Browser;
@@ -95,7 +98,29 @@ class MockComponentManager : public ComponentManager {
   void InstallComponent(base::FilePath library_path);
 
   const base::FilePath package_dir_;
+  base::AutoReset<ComponentManager*> mock_component_manager_;
   base::WeakPtrFactory<MockComponentManager> weak_ptr_factory_{this};
+};
+
+class MockTranslationManagerImpl : public TranslationManagerImpl {
+ public:
+  explicit MockTranslationManagerImpl(
+      content::RenderProcessHost* process_host,
+      content::BrowserContext* browser_context,
+      const url::Origin& origin,
+      component_updater::ComponentUpdateService* component_update_service);
+  ~MockTranslationManagerImpl() override;
+
+  MockTranslationManagerImpl(const MockTranslationManagerImpl&) = delete;
+  MockTranslationManagerImpl& operator=(const MockTranslationManagerImpl&) =
+      delete;
+  bool CrashesAllowed() override;
+
+  void SetCrashesAllowed(bool allow) { crashes_allowed_ = allow; }
+
+ private:
+  base::AutoReset<TranslationManagerImpl*> mock_translation_manager_impl_;
+  bool crashes_allowed_ = false;
 };
 
 // Creates a fake dictionary data file for the given source and target
@@ -123,20 +148,7 @@ void TestCreateTranslator(Browser* browser,
                           const std::string_view targetLang,
                           const std::string_view result);
 
-// Tests that the AITranslatorCapabilities.available returns the expected
-// result.
-void TestTranslatorCapabilitiesAvailable(Browser* browser,
-                                         const std::string_view result);
-
-// Tests that the AITranslatorCapabilities.languagePairAvailable() returns the
-// expected result.
-void TestLanguagePairAvailable(Browser* browser,
-                               const std::string_view sourceLang,
-                               const std::string_view targetLang,
-                               const std::string_view result);
-
-// Tests that the AITranslatorCapabilities.languagePairAvailable() returns the
-// expected result.
+// Tests that`availability()` returns the expected result.
 void TestTranslationAvailable(Browser* browser,
                               const std::string_view sourceLang,
                               const std::string_view targetLang,

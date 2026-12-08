@@ -134,11 +134,6 @@ typedef void (GL_APIENTRYP PFNGLBINDUNIFORMLOCATIONCHROMIUMPROC) (
 // TODO(andrescj): Get official numbers for these constants.
 #define GL_COMMANDS_ISSUED_CHROMIUM 0x6004
 #endif
-
-#ifndef GL_COMMANDS_ISSUED_TIMESTAMP_CHROMIUM
-// TODO(andrescj): Get official numbers for these constants.
-#define GL_COMMANDS_ISSUED_TIMESTAMP_CHROMIUM 0x6005
-#endif
 #endif  /* GL_CHROMIUM_command_buffer_query */
 
 /* GL_CHROMIUM_framebuffer_multisample */
@@ -282,48 +277,48 @@ typedef void(GL_APIENTRYP PFNGLPROVOKINGVERTEXANGLEPROC)(GLenum provokeMode);
 #define GL_MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE 0x96E0
 #endif
 
-#ifndef GL_MAX_COLOR_ATTACHMENTS_WITH_ACTIVE_PIXEL_LOCAL_STORAGE_ANGLE
-#define GL_MAX_COLOR_ATTACHMENTS_WITH_ACTIVE_PIXEL_LOCAL_STORAGE_ANGLE 0x96E1
-#endif
-
 #ifndef GL_MAX_COMBINED_DRAW_BUFFERS_AND_PIXEL_LOCAL_STORAGE_PLANES_ANGLE
-#define GL_MAX_COMBINED_DRAW_BUFFERS_AND_PIXEL_LOCAL_STORAGE_PLANES_ANGLE 0x96E2
+#define GL_MAX_COMBINED_DRAW_BUFFERS_AND_PIXEL_LOCAL_STORAGE_PLANES_ANGLE 0x96E1
 #endif
 
 #ifndef GL_PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE
-#define GL_PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE 0x96E3
+#define GL_PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE 0x96E2
 #endif
 
 #ifndef GL_LOAD_OP_ZERO_ANGLE
-#define GL_LOAD_OP_ZERO_ANGLE 0x96E4
+#define GL_LOAD_OP_ZERO_ANGLE 0x96E3
 #endif
 
 #ifndef GL_LOAD_OP_CLEAR_ANGLE
-#define GL_LOAD_OP_CLEAR_ANGLE 0x96E5
+#define GL_LOAD_OP_CLEAR_ANGLE 0x96E4
 #endif
 
 #ifndef GL_LOAD_OP_LOAD_ANGLE
-#define GL_LOAD_OP_LOAD_ANGLE 0x96E6
+#define GL_LOAD_OP_LOAD_ANGLE 0x96E5
 #endif
 
 #ifndef GL_STORE_OP_STORE_ANGLE
-#define GL_STORE_OP_STORE_ANGLE 0x96E7
+#define GL_STORE_OP_STORE_ANGLE 0x96E6
 #endif
 
-#ifndef GL_PIXEL_LOCAL_FORMAT_ANGLE
-#define GL_PIXEL_LOCAL_FORMAT_ANGLE 0x96E8
+#ifndef GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE
+#define GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE 0x96E7
 #endif
 
 #ifndef GL_PIXEL_LOCAL_TEXTURE_NAME_ANGLE
-#define GL_PIXEL_LOCAL_TEXTURE_NAME_ANGLE 0x96E9
+#define GL_PIXEL_LOCAL_TEXTURE_NAME_ANGLE 0x96E8
 #endif
 
 #ifndef GL_PIXEL_LOCAL_TEXTURE_LEVEL_ANGLE
-#define GL_PIXEL_LOCAL_TEXTURE_LEVEL_ANGLE 0x96EA
+#define GL_PIXEL_LOCAL_TEXTURE_LEVEL_ANGLE 0x96E9
 #endif
 
 #ifndef GL_PIXEL_LOCAL_TEXTURE_LAYER_ANGLE
-#define GL_PIXEL_LOCAL_TEXTURE_LAYER_ANGLE 0x96EB
+#define GL_PIXEL_LOCAL_TEXTURE_LAYER_ANGLE 0x96EA
+#endif
+
+#ifndef GL_PIXEL_LOCAL_USAGE_ANGLE
+#define GL_PIXEL_LOCAL_USAGE_ANGLE 0x96EB
 #endif
 
 #ifndef GL_PIXEL_LOCAL_CLEAR_VALUE_FLOAT_ANGLE
@@ -338,15 +333,21 @@ typedef void(GL_APIENTRYP PFNGLPROVOKINGVERTEXANGLEPROC)(GLenum provokeMode);
 #define GL_PIXEL_LOCAL_CLEAR_VALUE_UNSIGNED_INT_ANGLE 0x96EE
 #endif
 
+#ifndef GL_PIXEL_LOCAL_USAGE_ALWAYS_NONCOHERENT_BIT_ANGLE
+#define GL_PIXEL_LOCAL_USAGE_ALWAYS_NONCOHERENT_BIT_ANGLE 0x1
+#endif
+
 #ifdef GL_GLEXT_PROTOTYPES
 GL_APICALL void GL_APIENTRY
 glFramebufferMemorylessPixelLocalStorageANGLE(GLint plane,
-                                              GLenum internalformat);
+                                              GLenum internalformat,
+                                              GLbitfield usage);
 GL_APICALL void GL_APIENTRY
 glFramebufferTexturePixelLocalStorageANGLE(GLint plane,
                                            GLuint backingtexture,
                                            GLint level,
-                                           GLint layer);
+                                           GLint layer,
+                                           GLbitfield usage);
 GL_APICALL void GL_APIENTRY
 glFramebufferPixelLocalClearValuefvANGLE(GLint plane, const GLfloat value[]);
 GL_APICALL void GL_APIENTRY
@@ -357,6 +358,7 @@ GL_APICALL void GL_APIENTRY
 glBeginPixelLocalStorageANGLE(GLsizei n, const GLenum loadops[]);
 GL_APICALL void GL_APIENTRY
 glEndPixelLocalStorageANGLE(GLsizei n, const GLenum storeops[]);
+GL_APICALL void GL_APIENTRY glEndPixelLocalStorageImplicitANGLE(void);
 GL_APICALL void GL_APIENTRY glPixelLocalStorageBarrierANGLE(void);
 GL_APICALL void GL_APIENTRY glFramebufferPixelLocalStorageInterruptANGLE(void);
 GL_APICALL void GL_APIENTRY glFramebufferPixelLocalStorageRestoreANGLE(void);
@@ -371,12 +373,14 @@ glGetFramebufferPixelLocalStorageParameterivANGLE(GLint plane,
 #endif
 typedef void(GL_APIENTRYP PFNGLFRAMEBUFFERMEMORYLESSPIXELLOCALSTORAGEANGLEPROC)(
     GLint plane,
-    GLenum internalformat);
+    GLenum internalformat,
+    GLbitfield usage);
 typedef void(GL_APIENTRYP PFNGLFRAMEBUFFERTEXTUREPIXELLOCALSTORAGEANGLEPROC)(
     GLint plane,
     GLuint backingtexture,
     GLint level,
-    GLint layer);
+    GLint layer,
+    GLbitfield usage);
 typedef void(GL_APIENTRYP PFNGLFRAMEBUFFERPIXELLOCALCLEARVALUEFVANGLEPROC)(
     GLint plane,
     const GLfloat value[]);

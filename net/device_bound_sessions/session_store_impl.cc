@@ -7,14 +7,17 @@
 #include <algorithm>
 
 #include "base/metrics/histogram_functions.h"
+#include "base/process/process.h"
 #include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "components/unexportable_keys/background_task_priority.h"
+#include "components/unexportable_keys/features.h"
 #include "components/unexportable_keys/service_error.h"
 #include "components/unexportable_keys/unexportable_key_id.h"
 #include "components/unexportable_keys/unexportable_key_service.h"
+#include "net/base/features.h"
 #include "net/base/schemeful_site.h"
 #include "net/device_bound_sessions/proto/storage.pb.h"
 
@@ -35,9 +38,17 @@ constexpr base::TaskTraits kDBTaskTraits = {
     base::MayBlock(), base::TaskPriority::USER_VISIBLE,
     base::TaskShutdownBehavior::BLOCK_SHUTDOWN};
 
-const int kCurrentSchemaVersion = 1;
 const char kSessionTableName[] = "dbsc_session_tbl";
 const base::TimeDelta kFlushDelay = base::Seconds(2);
+
+// The delay between when the session service is loaded and the garbage
+// collection is started. This is delayed to not slow down the startup of the
+// browser.
+constexpr base::TimeDelta kGarbageCollectionDelay = base::Minutes(2);
+
+// Histogram name for the garbage collection of unexportable keys.
+constexpr std::string_view kGarbageCollectionHistogramPrefix =
+    "Crypto.UnexportableKeys.GarbageCollection.DeviceBoundSessions.";
 
 SessionStoreImpl::DBStatus InitializeOnDbSequence(
     sql::Database* db,
@@ -48,12 +59,11 @@ SessionStoreImpl::DBStatus InitializeOnDbSequence(
     return SessionStoreImpl::DBStatus::kFailure;
   }
 
-  if (!base::FeatureList::IsEnabled(sql::features::kPreOpenPreloadDatabase)) {
-    db->Preload();
-  }
-
+  // Control the schema version with a feature param so that the database can be
+  // wiped between Origin Trials and going into the final release.
   table_manager->InitializeOnDbSequence(
-      db, std::vector<std::string>{kSessionTableName}, kCurrentSchemaVersion);
+      db, std::vector<std::string>{kSessionTableName},
+      features::kDeviceBoundSessionsSchemaVersion.Get());
   session_data->InitializeOnDBSequence();
 
   return SessionStoreImpl::DBStatus::kSuccess;
@@ -68,8 +78,7 @@ SessionStoreImpl::SessionStoreImpl(base::FilePath db_storage_path,
           base::ThreadPool::CreateSequencedTaskRunner(kDBTaskTraits)),
       db_storage_path_(std::move(db_storage_path)),
       db_(std::make_unique<sql::Database>(
-          sql::DatabaseOptions().set_preload(base::FeatureList::IsEnabled(
-              sql::features::kPreOpenPreloadDatabase)),
+          sql::DatabaseOptions().set_preload(true),
           sql::Database::Tag("DBSCSessions"))),
       table_manager_(base::MakeRefCounted<sqlite_proto::ProtoTableManager>(
           db_task_runner_)),
@@ -139,10 +148,22 @@ void SessionStoreImpl::OnDatabaseLoaded(LoadSessionsCallback callback,
     std::vector<std::string> keys_to_delete;
     sessions = CreateSessionsFromLoadedData(session_data_->GetAllCached(),
                                             keys_to_delete);
-    if (keys_to_delete.size() > 0) {
+    if (!keys_to_delete.empty()) {
       session_data_->DeleteData(keys_to_delete);
     }
+
+    // Schedule a task for original profiles to obtain all keys that were
+    // created for this profile in the past, including all OTR profiles.
+    if (base::FeatureList::IsEnabled(
+            unexportable_keys::kUnexportableKeyDeletion)) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE,
+          base::BindOnce(&SessionStoreImpl::StartGarbageCollection,
+                         weak_ptr_factory_.GetWeakPtr()),
+          kGarbageCollectionDelay);
+    }
   }
+
   base::UmaHistogramBoolean("Net.DeviceBoundSessions.SessionStoreLoadSuccess",
                             db_status == DBStatus::kSuccess);
   base::UmaHistogramTimes("Net.DeviceBoundSessions.SessionStoreLoadDuration",
@@ -179,7 +200,8 @@ SessionStore::SessionsMap SessionStoreImpl::CreateSessionsFromLoadedData(
       }
 
       // Restored session entry has passed basic validation checks. Save it.
-      site_sessions.emplace(site, std::move(session));
+      site_sessions.emplace(SessionKey{site, session->id()},
+                            std::move(session));
     }
 
     // Remove the entire site entry from the DB if a single invalid session is
@@ -231,19 +253,18 @@ void SessionStoreImpl::SaveSession(const SchemefulSite& site,
   session_data_->UpdateData(site_str, site_proto);
 }
 
-void SessionStoreImpl::DeleteSession(const SchemefulSite& site,
-                                     const Session::Id& session_id) {
+void SessionStoreImpl::DeleteSession(const SessionKey& key) {
   if (db_status_ != DBStatus::kSuccess) {
     return;
   }
 
   proto::SiteSessions site_proto;
-  std::string site_str = site.Serialize();
+  std::string site_str = key.site.Serialize();
   if (!session_data_->TryGetData(site_str, &site_proto)) {
     return;
   }
 
-  if (site_proto.sessions().count(*session_id) == 0) {
+  if (site_proto.sessions().count(*key.id) == 0) {
     return;
   }
 
@@ -254,10 +275,10 @@ void SessionStoreImpl::DeleteSession(const SchemefulSite& site,
     return;
   }
 
-  site_proto.mutable_sessions()->erase(*session_id);
+  site_proto.mutable_sessions()->erase(*key.id);
 
   // Schedule a DB update for the site entry.
-  session_data_->UpdateData(site.Serialize(), site_proto);
+  session_data_->UpdateData(key.site.Serialize(), site_proto);
 }
 
 SessionStore::SessionsMap SessionStoreImpl::GetAllSessions() const {
@@ -276,8 +297,7 @@ SessionStore::SessionsMap SessionStoreImpl::GetAllSessions() const {
 }
 
 void SessionStoreImpl::RestoreSessionBindingKey(
-    const SchemefulSite& site,
-    const Session::Id& session_id,
+    const SessionKey& session_key,
     RestoreSessionBindingKeyCallback callback) {
   auto key_id_or_error = base::unexpected(ServiceError::kKeyNotFound);
   if (db_status_ != DBStatus::kSuccess) {
@@ -287,15 +307,25 @@ void SessionStoreImpl::RestoreSessionBindingKey(
 
   // Retrieve the session's persisted binding key and unwrap it.
   proto::SiteSessions site_proto;
-  if (session_data_->TryGetData(site.Serialize(), &site_proto)) {
-    auto it = site_proto.sessions().find(*session_id);
+  if (session_data_->TryGetData(session_key.site.Serialize(), &site_proto)) {
+    auto it = site_proto.sessions().find(*session_key.id);
     if (it != site_proto.sessions().end()) {
+      // Make sure we only do one key restore at a time for the given
+      // session key.
+      auto [callbacks_it, inserted] =
+          restore_callbacks_.try_emplace(session_key);
+      callbacks_it->second.emplace_back(std::move(callback));
+      if (!inserted) {
+        return;
+      }
+
       // Unwrap the binding key asynchronously.
       std::vector<uint8_t> wrapped_key(it->second.wrapped_key().begin(),
                                        it->second.wrapped_key().end());
       key_service_->FromWrappedSigningKeySlowlyAsync(
           wrapped_key, BackgroundTaskPriority::kUserVisible,
-          std::move(callback));
+          base::BindOnce(&SessionStoreImpl::OnSessionBindingKeyRestored,
+                         weak_ptr_factory_.GetWeakPtr(), session_key));
       return;
     }
   }
@@ -303,6 +333,88 @@ void SessionStoreImpl::RestoreSessionBindingKey(
   // The session is not present in the store,
   // invoke the callback immediately.
   std::move(callback).Run(key_id_or_error);
+}
+
+void SessionStoreImpl::OnSessionBindingKeyRestored(
+    const SessionKey& session_key,
+    unexportable_keys::ServiceErrorOr<unexportable_keys::UnexportableKeyId>
+        key_or_error) {
+  auto it = restore_callbacks_.find(session_key);
+  if (it == restore_callbacks_.end()) {
+    return;
+  }
+
+  auto callbacks = std::move(it->second);
+  for (auto& callback : callbacks) {
+    std::move(callback).Run(key_or_error);
+  }
+
+  restore_callbacks_.erase(it);
+}
+
+void SessionStoreImpl::StartGarbageCollection() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  CHECK_EQ(db_status_, DBStatus::kSuccess);
+  key_service_->GetAllSigningKeysForGarbageCollectionSlowlyAsync(
+      unexportable_keys::BackgroundTaskPriority::kBestEffort,
+      base::BindOnce(&SessionStoreImpl::OnGetAllKeysForGarbageCollection,
+                     weak_ptr_factory_.GetWeakPtr()));
+}
+
+void SessionStoreImpl::OnGetAllKeysForGarbageCollection(
+    unexportable_keys::ServiceErrorOr<
+        std::vector<unexportable_keys::UnexportableKeyId>>
+        all_key_ids_or_error) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!all_key_ids_or_error.has_value() || all_key_ids_or_error->empty()) {
+    return;
+  }
+
+  absl::flat_hash_set<std::vector<uint8_t>> known_wrapped_keys;
+  for (const auto& [_, site_sessions] : session_data_->GetAllCached()) {
+    for (const auto& [_, session_proto] : site_sessions.sessions()) {
+      if (std::string_view wrapped_key = session_proto.wrapped_key();
+          !wrapped_key.empty()) {
+        known_wrapped_keys.emplace(std::from_range, wrapped_key);
+      }
+    }
+  }
+
+  std::vector<unexportable_keys::UnexportableKeyId> all_key_ids =
+      *std::move(all_key_ids_or_error);
+
+  const size_t key_count = all_key_ids.size();
+  base::UmaHistogramCounts100(
+      base::StrCat({kGarbageCollectionHistogramPrefix, "TotalKeyCount"}),
+      key_count);
+
+  // Don't garbage collect keys that are still used, or were created after the
+  // process started.
+  std::erase_if(all_key_ids, [&](unexportable_keys::UnexportableKeyId key_id) {
+    return known_wrapped_keys.contains(
+               key_service_->GetWrappedKey(key_id).value_or({})) ||
+           key_service_->GetCreationTime(key_id).value_or(base::Time::Now()) >=
+               base::Process::Current().CreationTime();
+  });
+
+  base::UmaHistogramCounts100(
+      base::StrCat({kGarbageCollectionHistogramPrefix, "UsedKeyCount"}),
+      key_count - all_key_ids.size());
+
+  base::UmaHistogramCounts100(
+      base::StrCat({kGarbageCollectionHistogramPrefix, "ObsoleteKeyCount"}),
+      all_key_ids.size());
+
+  // Delete all remaining keys.
+  key_service_->DeleteKeysSlowlyAsync(
+      all_key_ids, unexportable_keys::BackgroundTaskPriority::kBestEffort,
+      base::BindOnce([](unexportable_keys::ServiceErrorOr<size_t> result) {
+        base::UmaHistogramCounts100(
+            base::StrCat({kGarbageCollectionHistogramPrefix,
+                          "ObsoleteKeyDeletionCount"}),
+            result.value_or(0));
+      }));
 }
 
 }  // namespace net::device_bound_sessions

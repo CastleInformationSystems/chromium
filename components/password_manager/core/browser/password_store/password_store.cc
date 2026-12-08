@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <variant>
 
 #include "base/barrier_callback.h"
 #include "base/functional/bind.h"
@@ -26,17 +27,14 @@
 #include "components/affiliations/core/browser/affiliation_service.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/password_manager/core/browser/affiliation/affiliated_match_helper.h"
+#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend.h"
-#include "components/password_manager/core/browser/password_store/password_store_change.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #include "components/password_manager/core/browser/password_store/password_store_util.h"
 #include "components/password_manager/core/browser/password_store/psl_matching_helper.h"
 #include "components/password_manager/core/common/password_manager_features.h"
-#include "components/password_manager/core/common/password_manager_pref_names.h"
-#include "components/prefs/pref_service.h"
-#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
 
 namespace password_manager {
@@ -46,15 +44,14 @@ namespace {
 // Helper function which invokes |notifying_callback| with potential changes
 // and |completion_callback| with success indication.
 void InvokeCallbacksForSuspectedChanges(
-    base::OnceCallback<void(PasswordChanges)> notifying_callback,
+    PasswordChangesOrErrorReply notifying_callback,
     base::OnceCallback<void(bool)> completion_callback,
     PasswordChangesOrError changes_or_error) {
   DCHECK(notifying_callback);
   bool success =
-      !absl::holds_alternative<PasswordStoreBackendError>(changes_or_error);
+      !std::holds_alternative<PasswordStoreBackendError>(changes_or_error);
 
-  std::move(notifying_callback)
-      .Run(GetPasswordChangesOrNulloptOnFailure(std::move(changes_or_error)));
+  std::move(notifying_callback).Run(std::move(changes_or_error));
   if (completion_callback) {
     std::move(completion_callback).Run(success);
   }
@@ -66,16 +63,14 @@ PasswordStore::PasswordStore(std::unique_ptr<PasswordStoreBackend> backend)
     : backend_(std::move(backend)), construction_time_(base::Time::Now()) {}
 
 void PasswordStore::Init(
-    PrefService* prefs,
     std::unique_ptr<AffiliatedMatchHelper> affiliated_match_helper) {
   main_task_runner_ = base::SequencedTaskRunner::GetCurrentDefault();
   DCHECK(main_task_runner_);
-  prefs_ = prefs;
   affiliated_match_helper_ = std::move(affiliated_match_helper);
 
   DCHECK(backend_);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN0(
-      "passwords", "PasswordStore::InitOnBackgroundSequence", this);
+  TRACE_EVENT_BEGIN("passwords", "PasswordStore::InitOnBackgroundSequence",
+                    perfetto::Track::FromPointer(this));
   backend_->InitBackend(
       affiliated_match_helper_.get(),
       base::BindRepeating(&PasswordStore::NotifyLoginsChangedOnMainSequence,
@@ -121,7 +116,6 @@ void PasswordStore::AddLogins(const std::vector<PasswordForm>& forms,
     CHECK(!form.blocked_by_user ||
           (form.username_value.empty() && form.password_value.empty()));
     backend_->AddLoginAsync(form, barrier_callback);
-    backend_->RecordAddLoginAsyncCalledFromTheStore();
   }
 }
 
@@ -157,7 +151,6 @@ void PasswordStore::UpdateLogins(const std::vector<PasswordForm>& forms,
     CHECK(!form.blocked_by_user ||
           (form.username_value.empty() && form.password_value.empty()));
     backend_->UpdateLoginAsync(form, barrier_callback);
-    backend_->RecordUpdateLoginAsyncCalledFromTheStore();
   }
 }
 
@@ -205,7 +198,6 @@ void PasswordStore::UpdateLoginWithPrimaryKey(
   backend_->RemoveLoginAsync(FROM_HERE, old_primary_key, barrier_callback);
   backend_->AddLoginAsync(new_form_with_correct_password_issues,
                           barrier_callback);
-  backend_->RecordAddLoginAsyncCalledFromTheStore();
 }
 
 void PasswordStore::RemoveLogin(const base::Location& location,
@@ -224,10 +216,8 @@ void PasswordStore::RemoveLogin(const base::Location& location,
 
   backend_->RemoveLoginAsync(
       location, form,
-      base::BindOnce(&GetPasswordChangesOrNulloptOnFailure)
-          .Then(
-              base::BindOnce(&PasswordStore::NotifyLoginsChangedOnMainSequence,
-                             this, LoginsChangedTrigger::Deletion)));
+      base::BindOnce(&PasswordStore::NotifyLoginsChangedOnMainSequence, this,
+                     LoginsChangedTrigger::Deletion));
 }
 
 void PasswordStore::RemoveLoginsCreatedBetween(
@@ -318,9 +308,6 @@ void PasswordStore::GetLogins(const PasswordFormDigest& form,
     return;
   }
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("passwords", "PasswordStore::GetLogins",
-                                    consumer.get());
-
   backend_->GetGroupedMatchingLoginsAsync(
       form, base::BindOnce(
                 &PasswordStoreConsumer::OnGetPasswordStoreResultsOrErrorFrom,
@@ -410,9 +397,9 @@ void PasswordStore::RemoveObserver(Observer* observer) {
   observers_.RemoveObserver(observer);
 }
 
-bool PasswordStore::IsAbleToSavePasswords() const {
+ActionableError PasswordStore::GetError() const {
   DCHECK(main_task_runner_->RunsTasksInCurrentSequence());
-  return backend_ && backend_->IsAbleToSavePasswords();
+  return backend_ ? backend_->GetError() : ActionableError::kInactionable;
 }
 
 void PasswordStore::ShutdownOnUIThread() {
@@ -433,10 +420,6 @@ void PasswordStore::ShutdownOnUIThread() {
 
   // The AffiliationService must be destroyed from the main sequence.
   affiliated_match_helper_.reset();
-
-  // PrefService is destroyed together with BrowserContext, and cannot be used
-  // anymore.
-  prefs_ = nullptr;
 }
 
 std::unique_ptr<syncer::DataTypeControllerDelegate>
@@ -473,13 +456,14 @@ void PasswordStore::OnInitCompleted(bool success) {
     std::move(post_init_callback_).Run();
   }
 
-  TRACE_EVENT_NESTABLE_ASYNC_END0(
-      "passwords", "PasswordStore::InitOnBackgroundSequence", this);
+  TRACE_EVENT_END("passwords",
+                  /* PasswordStore::InitOnBackgroundSequence */ perfetto::
+                      Track::FromPointer(this));
 }
 
 void PasswordStore::NotifyLoginsChangedOnMainSequence(
     LoginsChangedTrigger logins_changed_trigger,
-    std::optional<PasswordStoreChangeList> changes) {
+    PasswordChangesOrError changes_or_error) {
   DCHECK(main_task_runner_->RunsTasksInCurrentSequence());
 
   // Don't propagate reference to this store after its shutdown. No caller
@@ -488,14 +472,30 @@ void PasswordStore::NotifyLoginsChangedOnMainSequence(
     return;
   }
 
+  PasswordChanges changes = std::nullopt;
+  ActionableError error = ActionableError::kNoError;
+  if (std::holds_alternative<PasswordStoreBackendError>(changes_or_error)) {
+    const PasswordStoreBackendError& backend_error =
+        std::get<PasswordStoreBackendError>(changes_or_error);
+    error = BackendErrorToActionableError(backend_error.type);
+  } else {
+    changes = std::move(std::get<PasswordChanges>(changes_or_error));
+  }
+  if (base::FeatureList::IsEnabled(
+          features::kPasswordStorePropagatesActionableErrors)) {
+    for (auto& observer : observers_) {
+      observer.OnErrorStateChanged(this, error);
+    }
+  }
+
 #if BUILDFLAG(IS_ANDROID)
   // Record that an OnLoginsRetained call may be required here already since
   // issuing the list call seems to be the most relevant and expensive step.
   base::UmaHistogramEnumeration(
       "PasswordManager.PasswordStore.OnLoginsRetained", logins_changed_trigger);
   if (!changes.has_value()) {
-    TRACE_EVENT_NESTABLE_ASYNC_BEGIN0(
-        "passwords", "LoginsRetrievedForOnLoginsRetained", this);
+    TRACE_EVENT_BEGIN("passwords", "LoginsRetrievedForOnLoginsRetained",
+                      perfetto::Track::FromPointer(this));
     // If the changes aren't provided, the store propagates the latest logins.
     backend_->GetAllLoginsAsync(base::BindOnce(
         &PasswordStore::NotifyLoginsRetainedOnMainSequence, this));
@@ -503,7 +503,7 @@ void PasswordStore::NotifyLoginsChangedOnMainSequence(
   }
 #else
   if (!changes.has_value()) {
-    // TODO(crbug.com/40260035): Record the silent failure.
+    // The error has already been propagated. A changelist doesn't exist.
     return;
   }
 #endif
@@ -527,13 +527,13 @@ void PasswordStore::NotifyLoginsRetainedOnMainSequence(
   }
 
   // Clients don't expect errors yet, so just wait for the next notification.
-  if (absl::holds_alternative<PasswordStoreBackendError>(result)) {
+  if (std::holds_alternative<PasswordStoreBackendError>(result)) {
     return;
   }
 
   std::vector<PasswordForm> retained_logins;
-  retained_logins.reserve(absl::get<LoginsResult>(result).size());
-  for (auto& login : absl::get<LoginsResult>(result)) {
+  retained_logins.reserve(std::get<LoginsResult>(result).size());
+  for (auto& login : std::get<LoginsResult>(result)) {
     retained_logins.push_back(std::move(login));
   }
 
@@ -542,8 +542,10 @@ void PasswordStore::NotifyLoginsRetainedOnMainSequence(
   }
 
 #if BUILDFLAG(IS_ANDROID)
-  TRACE_EVENT_NESTABLE_ASYNC_END0("passwords",
-                                  "LoginsRetrievedForOnLoginsRetained", this);
+  TRACE_EVENT_END(
+      "passwords",
+      /* LoginsRetrievedForOnLoginsRetained */ perfetto::Track::FromPointer(
+          this));
 #endif
 }
 

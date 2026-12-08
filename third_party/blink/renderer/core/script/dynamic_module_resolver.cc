@@ -29,8 +29,12 @@ class DynamicImportTreeClient final : public ModuleTreeClient {
  public:
   DynamicImportTreeClient(const KURL& url,
                           Modulator* modulator,
-                          ScriptPromiseResolver<IDLAny>* promise_resolver)
-      : url_(url), modulator_(modulator), promise_resolver_(promise_resolver) {}
+                          ScriptPromiseResolver<IDLAny>* promise_resolver,
+                          v8::ModuleImportPhase import_phase)
+      : url_(url),
+        modulator_(modulator),
+        promise_resolver_(promise_resolver),
+        import_phase_(import_phase) {}
 
   void Trace(Visitor*) const override;
 
@@ -41,6 +45,7 @@ class DynamicImportTreeClient final : public ModuleTreeClient {
   const KURL url_;
   const Member<Modulator> modulator_;
   const Member<ScriptPromiseResolver<IDLAny>> promise_resolver_;
+  const v8::ModuleImportPhase import_phase_;
 };
 
 // Abstract callback for modules resolution.
@@ -124,14 +129,32 @@ void DynamicImportTreeClient::NotifyModuleTreeLoadFinished(
     // <spec step="2.1">Let completion be Completion { [[Type]]: throw,
     // [[Value]]: a new TypeError, [[Target]]: empty }.</spec>
     v8::Local<v8::Value> error = V8ThrowException::CreateTypeError(
-        isolate,
-        "Failed to fetch dynamically imported module: " + url_.GetString());
+        isolate, StrCat({"Failed to fetch dynamically imported module: ",
+                         url_.GetString()}));
 
     // <spec step="2.2">Perform FinishDynamicImport(referencingScriptOrModule,
     // specifier, promiseCapability, completion).</spec>
     promise_resolver_->Reject(error);
 
     // <spec step="2.3">Return.</spec>
+    return;
+  }
+
+  if (import_phase_ == v8::ModuleImportPhase::kSource) {
+    if (!module_script->IsWasmModuleRecord()) {
+      v8::Local<v8::Value> error = V8ThrowException::CreateSyntaxError(
+          isolate,
+          StrCat({url_.GetString(), kNonWasmImportInSourcePhaseError}));
+      promise_resolver_->Reject(error);
+      return;
+    }
+    if (module_script->HasParseError()) {
+      promise_resolver_->Reject(module_script->CreateParseError());
+      return;
+    }
+    DCHECK(!module_script->HasEmptyRecord());
+    v8::Local<v8::Value> wasm_module = module_script->WasmModule();
+    promise_resolver_->Resolve(wasm_module);
     return;
   }
 
@@ -189,7 +212,12 @@ void DynamicModuleResolver::ResolveDynamically(
     const ModuleRequest& module_request,
     const ReferrerScriptInfo& referrer_info,
     ScriptPromiseResolver<IDLAny>* promise_resolver) {
-  DCHECK(modulator_->GetScriptState()->GetIsolate()->InContext())
+  // CSS Module Scripts can be imported declaratively, so this DCHECK doesn't
+  // apply in that context.
+  const ModuleType module_type =
+      modulator_->ModuleTypeFromRequest(module_request);
+  DCHECK(modulator_->GetScriptState()->GetIsolate()->InContext() ||
+         (module_type == ModuleType::kCSS))
       << "ResolveDynamically should be called from V8 callback, within a valid "
          "context.";
 
@@ -225,7 +253,6 @@ void DynamicModuleResolver::ResolveDynamically(
   KURL url = modulator_->ResolveModuleSpecifier(
       module_request.specifier, base_url, /*failure_reason=*/nullptr);
 
-  ModuleType module_type = modulator_->ModuleTypeFromRequest(module_request);
 
   // <spec label="fetch-an-import()-module-script-graph" step="2">If url is
   // failure, then asynchronously complete this algorithm with null, and abort
@@ -234,19 +261,19 @@ void DynamicModuleResolver::ResolveDynamically(
     // <spec step="6">If result is null, then:</spec>
     String error_message;
     if (!url.IsValid()) {
-      error_message = "Failed to resolve module specifier '" +
-                      module_request.specifier + "'";
-      if (referrer_info.BaseURL().IsAboutBlankURL() &&
-          base_url.IsAboutBlankURL()) {
+      error_message = StrCat({"Failed to resolve module specifier '",
+                              module_request.specifier, "'"});
+      if (referrer_info.BaseURL().IsAboutBlankUrl() &&
+          base_url.IsAboutBlankUrl()) {
         error_message =
-            error_message +
-            ". The base URL is about:blank because import() is called from a "
-            "CORS-cross-origin script.";
+            StrCat({error_message,
+                    ". The base URL is about:blank because import() is called "
+                    "from a CORS-cross-origin script."});
       }
 
     } else {
-      error_message = "\"" + module_request.GetModuleTypeString() +
-                      "\" is not a valid module type.";
+      error_message = StrCat({"\"", module_request.GetModuleTypeString(),
+                              "\" is not a valid module type."});
     }
 
     // <spec step="6.1">Let completion be Completion { [[Type]]: throw,
@@ -296,7 +323,7 @@ void DynamicModuleResolver::ResolveDynamically(
   // those along as well. Wait until the algorithm asynchronously completes with
   // result.</spec>
   auto* tree_client = MakeGarbageCollected<DynamicImportTreeClient>(
-      url, modulator_.Get(), promise_resolver);
+      url, modulator_.Get(), promise_resolver, module_request.import_phase);
   // TODO(kouhei): ExecutionContext::From(modulator_->GetScriptState()) is
   // highly discouraged since it breaks layering. Rewrite this.
   auto* execution_context =
@@ -305,6 +332,7 @@ void DynamicModuleResolver::ResolveDynamically(
                         mojom::blink::RequestContextType::SCRIPT,
                         network::mojom::RequestDestination::kScript, options,
                         ModuleScriptCustomFetchType::kNone, tree_client,
+                        module_request.import_phase,
                         referrer_info.BaseURL().GetString());
 
   // Steps 6-9 are implemented at

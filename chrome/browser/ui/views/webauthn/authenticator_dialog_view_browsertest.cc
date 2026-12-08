@@ -46,8 +46,9 @@ class TestSheetModel : public AuthenticatorRequestSheetModel {
     return u"Test Cancel";
   }
 
-  bool IsAcceptButtonVisible() const override { return true; }
-  bool IsAcceptButtonEnabled() const override { return true; }
+  AcceptButtonState GetAcceptButtonState() const override {
+    return AcceptButtonState::kEnabled;
+  }
   std::u16string GetAcceptButtonLabel() const override { return u"Test OK"; }
 
   std::u16string GetStepTitle() const override { return u"Test Title"; }
@@ -64,7 +65,6 @@ class TestSheetModel : public AuthenticatorRequestSheetModel {
   void OnBack() override {}
   void OnAccept() override {}
   void OnCancel() override {}
-  void OnManageDevices() override {}
 };
 
 class TestSheetView : public AuthenticatorRequestSheetView {
@@ -136,21 +136,14 @@ class AuthenticatorDialogViewTest : public DialogBrowserTest {
           view_controller_.get(),
           std::make_unique<TestSheetView>(std::make_unique<TestSheetModel>()));
       EXPECT_EQ(step_transition_observer.step_transition_count(), 0);
-    } else if (name == "manage_devices") {
-      // Add a paired phone. That should be sufficient for the "Manage
-      // devices" button to be shown.
-      dialog_model_->mechanisms.emplace_back(
-          AuthenticatorRequestDialogModel::Mechanism::Phone("Phone"), u"Phone",
-          u"Phone", kSmartphoneIcon, base::DoNothing());
-      dialog_model_->SetStep(
-          AuthenticatorRequestDialogModel::Step::kMechanismSelection);
-
-      // The "manage devices" button should have been shown on this sheet.
-      EXPECT_TRUE(test::AuthenticatorRequestDialogViewTestApi::GetSheet(
-                      view_controller_.get())
-                      ->model()
-                      ->IsManageDevicesButtonVisible());
-      EXPECT_EQ(step_transition_observer.step_transition_count(), 1);
+    } else if (name == "ReplaceSheet") {
+      test::AuthenticatorRequestDialogViewTestApi::SetSheetTo(
+          view_controller_.get(),
+          std::make_unique<TestSheetView>(std::make_unique<TestSheetModel>()));
+      // Replace it immediately to trigger the dangling pointer scenario
+      test::AuthenticatorRequestDialogViewTestApi::SetSheetTo(
+          view_controller_.get(),
+          std::make_unique<TestSheetView>(std::make_unique<TestSheetModel>()));
     }
 
     dialog_model_->RemoveObserver(&step_transition_observer);
@@ -168,8 +161,6 @@ IN_PROC_BROWSER_TEST_F(AuthenticatorDialogViewTest, InvokeUi_default) {
   ShowAndVerifyUi();
 }
 
-// Test that the models decide to show the "Manage devices" button when a phone
-// is listed.
-IN_PROC_BROWSER_TEST_F(AuthenticatorDialogViewTest, InvokeUi_manage_devices) {
+IN_PROC_BROWSER_TEST_F(AuthenticatorDialogViewTest, InvokeUi_ReplaceSheet) {
   ShowAndVerifyUi();
 }

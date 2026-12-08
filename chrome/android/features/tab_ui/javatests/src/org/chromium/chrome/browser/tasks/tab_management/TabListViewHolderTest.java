@@ -30,10 +30,13 @@ import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.VectorDrawable;
+import android.os.SystemClock;
 import android.util.Size;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewStub;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -41,6 +44,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.IdRes;
+import androidx.annotation.Nullable;
 import androidx.core.widget.ImageViewCompat;
 import androidx.test.annotation.UiThreadTest;
 import androidx.test.filters.MediumTest;
@@ -80,26 +84,31 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.state.LevelDBPersistedDataStorage;
 import org.chromium.chrome.browser.tab.state.LevelDBPersistedDataStorageJni;
 import org.chromium.chrome.browser.tab.state.ShoppingPersistedTabData;
+import org.chromium.chrome.browser.tab_ui.TabCardThemeUtil;
 import org.chromium.chrome.browser.tab_ui.TabListFaviconProvider.ResourceTabFavicon;
 import org.chromium.chrome.browser.tab_ui.TabListFaviconProvider.StaticTabFaviconType;
 import org.chromium.chrome.browser.tab_ui.TabListFaviconProvider.TabFavicon;
 import org.chromium.chrome.browser.tab_ui.TabListFaviconProvider.TabFaviconFetcher;
 import org.chromium.chrome.browser.tab_ui.TabThumbnailView;
 import org.chromium.chrome.browser.tab_ui.ThumbnailProvider;
-import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.TabActionButtonData;
-import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.TabActionButtonData.TabActionButtonType;
+import org.chromium.chrome.browser.tab_ui.ThumbnailProvider.MultiThumbnailMetadata;
+import org.chromium.chrome.browser.tasks.tab_management.TabActionButtonData.TabActionButtonType;
+import org.chromium.chrome.browser.tasks.tab_management.TabListModel.AnimationStatus;
+import org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties.TabActionState;
 import org.chromium.chrome.tab_ui.R;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.components.browser_ui.util.motion.MotionEventInfo;
+import org.chromium.components.browser_ui.util.motion.MotionEventTestUtils;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelegate;
 import org.chromium.components.commerce.PriceTracking.BuyableProduct;
 import org.chromium.components.commerce.PriceTracking.PriceTrackingData;
 import org.chromium.components.commerce.PriceTracking.ProductPrice;
 import org.chromium.components.commerce.PriceTracking.ProductPriceUpdate;
-import org.chromium.components.embedder_support.util.UrlUtilities;
-import org.chromium.components.embedder_support.util.UrlUtilitiesJni;
 import org.chromium.components.payments.ui.CurrencyFormatter;
 import org.chromium.components.payments.ui.CurrencyFormatterJni;
+import org.chromium.components.tab_group_sync.EitherId.EitherGroupId;
+import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_groups.TabGroupColorId;
 import org.chromium.content_public.browser.BrowserContextHandle;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -117,6 +126,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)
 @EnableFeatures(ChromeFeatureList.PRICE_ANNOTATIONS)
+@DisableFeatures(ChromeFeatureList.DATA_SHARING_JOIN_ONLY)
 @Batch(Batch.UNIT_TESTS)
 public class TabListViewHolderTest {
     private static final int TAB1_ID = 456;
@@ -168,27 +178,21 @@ public class TabListViewHolderTest {
     private PropertyModel mSelectableModel;
     private PropertyModelChangeProcessor mSelectableMcp;
 
-    private ViewGroup mTabListView;
-    private ViewGroup mSelectableTabListView;
-    private PropertyModelChangeProcessor mListMcp;
-
     @Mock private Profile mProfile;
 
     @Mock private LevelDBPersistedDataStorage.Natives mLevelDbPersistedTabDataStorage;
-
-    @Mock private UrlUtilities.Natives mUrlUtilitiesJniMock;
 
     @Mock private CurrencyFormatter.Natives mCurrencyFormatterJniMock;
 
     @Mock private OptimizationGuideBridgeFactory.Natives mOptimizationGuideBridgeFactoryJniMock;
     @Mock private OptimizationGuideBridge mOptimizationGuideBridge;
 
-    private ThumbnailFetcher mMockThumbnailFetcher =
+    private final ThumbnailFetcher mMockThumbnailFetcher =
             new ThumbnailFetcher(
                     new ThumbnailProvider() {
                         @Override
                         public void getTabThumbnailWithCallback(
-                                int tabId,
+                                MultiThumbnailMetadata metadata,
                                 Size thumbnailSize,
                                 boolean isSelected,
                                 Callback<Drawable> callback) {
@@ -201,41 +205,54 @@ public class TabListViewHolderTest {
                             callback.onResult(new BitmapDrawable(bitmap));
                         }
                     },
-                    Tab.INVALID_TAB_ID);
-    private AtomicInteger mThumbnailFetchedCount = new AtomicInteger();
+                    MultiThumbnailMetadata.createMetadataWithoutUrls(
+                            Tab.INVALID_TAB_ID, false, false, null));
+    private final AtomicInteger mThumbnailFetchedCount = new AtomicInteger();
 
-    private TabListMediator.TabActionListener mMockCloseListener =
-            new TabListMediator.TabActionListener() {
+    private final TabActionListener mMockCloseListener =
+            new TabActionListener() {
                 @Override
-                public void run(View view, int tabId) {
+                public void run(View view, int tabId, @Nullable MotionEventInfo triggeringMotion) {
                     mCloseClicked.set(true);
                     mCloseTabId.set(tabId);
                 }
-            };
-    private AtomicBoolean mCloseClicked = new AtomicBoolean();
-    private AtomicInteger mCloseTabId = new AtomicInteger();
 
-    private TabListMediator.TabActionListener mMockSelectedListener =
-            new TabListMediator.TabActionListener() {
                 @Override
-                public void run(View view, int tabId) {
+                public void run(
+                        View view, String syncId, @Nullable MotionEventInfo triggeringMotion) {}
+            };
+    private final AtomicBoolean mCloseClicked = new AtomicBoolean();
+    private final AtomicInteger mCloseTabId = new AtomicInteger();
+
+    private final TabActionListener mMockSelectedListener =
+            new TabActionListener() {
+                @Override
+                public void run(View view, int tabId, @Nullable MotionEventInfo triggeringMotion) {
                     mSelectClicked.set(true);
                     mSelectTabId.set(tabId);
                 }
-            };
-    private AtomicBoolean mSelectClicked = new AtomicBoolean();
-    private AtomicInteger mSelectTabId = new AtomicInteger();
 
-    private TabListMediator.TabActionListener mMockCreateGroupButtonListener =
-            new TabListMediator.TabActionListener() {
                 @Override
-                public void run(View view, int tabId) {
+                public void run(
+                        View view, String syncId, @Nullable MotionEventInfo triggeringMotion) {}
+            };
+    private final AtomicBoolean mSelectClicked = new AtomicBoolean();
+    private final AtomicInteger mSelectTabId = new AtomicInteger();
+
+    private final TabActionListener mMockCreateGroupButtonListener =
+            new TabActionListener() {
+                @Override
+                public void run(View view, int tabId, @Nullable MotionEventInfo triggeringMotion) {
                     mCreateGroupButtonClicked.set(true);
                     mCreateGroupTabId.set(tabId);
                 }
+
+                @Override
+                public void run(
+                        View view, String syncId, @Nullable MotionEventInfo triggeringMotion) {}
             };
-    private AtomicBoolean mCreateGroupButtonClicked = new AtomicBoolean();
-    private AtomicInteger mCreateGroupTabId = new AtomicInteger();
+    private final AtomicBoolean mCreateGroupButtonClicked = new AtomicBoolean();
+    private final AtomicInteger mCreateGroupTabId = new AtomicInteger();
     private boolean mShouldReturnBitmap;
 
     @BeforeClass
@@ -273,22 +290,10 @@ public class TabListViewHolderTest {
                                     sActivity
                                             .getLayoutInflater()
                                             .inflate(R.layout.tab_grid_card_item, null);
-                    mSelectableTabListView =
-                            (ViewGroup)
-                                    sActivity
-                                            .getLayoutInflater()
-                                            .inflate(R.layout.tab_list_card_item, null);
-                    mTabListView =
-                            (ViewGroup)
-                                    sActivity
-                                            .getLayoutInflater()
-                                            .inflate(R.layout.tab_list_card_item, null);
 
                     view.addView(mTabGridView);
                     view.addView(mTabStripView);
                     view.addView(mSelectableTabGridView);
-                    view.addView(mSelectableTabListView);
-                    view.addView(mTabListView);
                 });
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -299,6 +304,7 @@ public class TabListViewHolderTest {
                                     .with(TabProperties.IS_INCOGNITO, false)
                                     .with(TabProperties.TAB_ID, TAB1_ID)
                                     .with(TabProperties.IS_SELECTED, false)
+                                    .with(TabProperties.TAB_GROUP_CARD_COLOR, null)
                                     .with(TabProperties.TAB_CLICK_LISTENER, mMockSelectedListener)
                                     .with(
                                             TabProperties.TAB_ACTION_BUTTON_DATA,
@@ -317,6 +323,7 @@ public class TabListViewHolderTest {
                             new PropertyModel.Builder(TabProperties.ALL_KEYS_TAB_GRID)
                                     .with(TabProperties.TAB_ACTION_STATE, TabActionState.SELECTABLE)
                                     .with(TabProperties.IS_SELECTED, false)
+                                    .with(TabProperties.TAB_GROUP_CARD_COLOR, null)
                                     .with(
                                             TabProperties.TAB_ACTION_BUTTON_DATA,
                                             new TabActionButtonData(
@@ -342,11 +349,6 @@ public class TabListViewHolderTest {
                                     mSelectableModel,
                                     mSelectableTabGridView,
                                     TabGridViewBinder::bindTab);
-                    PropertyModelChangeProcessor.create(
-                            mSelectableModel, mSelectableTabListView, TabListViewBinder::bindTab);
-                    mListMcp =
-                            PropertyModelChangeProcessor.create(
-                                    mGridModel, mTabListView, TabListViewBinder::bindTab);
                 });
         LevelDBPersistedDataStorageJni.setInstanceForTesting(mLevelDbPersistedTabDataStorage);
         doNothing()
@@ -358,12 +360,10 @@ public class TabListViewHolderTest {
         ProfileManager.setLastUsedProfileForTesting(mProfile);
         PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(false);
 
-        UrlUtilitiesJni.setInstanceForTesting(mUrlUtilitiesJniMock);
         CurrencyFormatterJni.setInstanceForTesting(mCurrencyFormatterJniMock);
         doReturn(1L)
                 .when(mCurrencyFormatterJniMock)
-                .initCurrencyFormatterAndroid(
-                        any(CurrencyFormatter.class), anyString(), anyString());
+                .initCurrencyFormatterAndroid(anyString(), anyString());
         doNothing().when(mCurrencyFormatterJniMock).setMaxFractionalDigits(anyLong(), anyInt());
         OptimizationGuideBridgeFactoryJni.setInstanceForTesting(
                 mOptimizationGuideBridgeFactoryJniMock);
@@ -378,13 +378,6 @@ public class TabListViewHolderTest {
         Assert.assertTrue(TabUiTestHelper.isTabViewSelected(holder));
         model.set(TabProperties.IS_SELECTED, false);
         Assert.assertFalse(TabUiTestHelper.isTabViewSelected(holder));
-    }
-
-    private void tabListSelected(ViewGroup holder, PropertyModel model) {
-        model.set(TabProperties.IS_SELECTED, true);
-        Assert.assertNotNull(holder.getForeground());
-        model.set(TabProperties.IS_SELECTED, false);
-        Assert.assertNull(holder.getForeground());
     }
 
     @Test
@@ -409,17 +402,6 @@ public class TabListViewHolderTest {
         mSelectableModel.set(TabProperties.IS_SELECTED, false);
         Assert.assertEquals(0, actionButton.getBackground().getLevel());
         Assert.assertEquals(0, actionButton.getDrawable().getAlpha());
-
-        tabListSelected(mSelectableTabListView, mSelectableModel);
-        mSelectableModel.set(TabProperties.IS_SELECTED, true);
-        ImageView endButton = mSelectableTabListView.findViewById(R.id.end_button);
-        Assert.assertEquals(1, endButton.getBackground().getLevel());
-        Assert.assertNotNull(endButton.getDrawable());
-        Assert.assertEquals(255, actionButton.getDrawable().getAlpha());
-
-        mSelectableModel.set(TabProperties.IS_SELECTED, false);
-        Assert.assertEquals(0, endButton.getBackground().getLevel());
-        Assert.assertEquals(0, endButton.getDrawable().getAlpha());
     }
 
     @Test
@@ -431,8 +413,7 @@ public class TabListViewHolderTest {
                 () -> {
                     mGridModel.set(TabProperties.IS_SELECTED, true);
                     mGridModel.set(
-                            TabProperties.CARD_ANIMATION_STATUS,
-                            TabGridView.AnimationStatus.CARD_RESTORE);
+                            CardProperties.CARD_ANIMATION_STATUS, AnimationStatus.CARD_RESTORE);
                 });
         CriteriaHelper.pollUiThread(() -> !((TabGridView) mTabGridView).getIsAnimatingForTesting());
 
@@ -443,8 +424,7 @@ public class TabListViewHolderTest {
                 () -> {
                     mGridModel.set(TabProperties.IS_SELECTED, false);
                     mGridModel.set(
-                            TabProperties.CARD_ANIMATION_STATUS,
-                            TabGridView.AnimationStatus.CARD_RESTORE);
+                            CardProperties.CARD_ANIMATION_STATUS, AnimationStatus.CARD_RESTORE);
                 });
         CriteriaHelper.pollUiThread(() -> !((TabGridView) mTabGridView).getIsAnimatingForTesting());
         Assert.assertEquals(View.GONE, backgroundView.getVisibility());
@@ -462,9 +442,6 @@ public class TabListViewHolderTest {
 
         mSelectableModel.set(TabProperties.TITLE, title);
         textView = mSelectableTabGridView.findViewById(R.id.tab_title);
-        Assert.assertEquals(title, textView.getText());
-
-        textView = mSelectableTabListView.findViewById(R.id.title);
         Assert.assertEquals(title, textView.getText());
     }
 
@@ -632,11 +609,60 @@ public class TabListViewHolderTest {
     @Test
     @MediumTest
     @UiThreadTest
-    public void testCloseButtonDescription() {
-        ImageView listActionButton = mTabListView.findViewById(R.id.end_button);
+    public void testCloseButtonClick() {
         ImageView gridActionButton = mTabGridView.findViewById(R.id.action_button);
+        Assert.assertFalse(mCloseClicked.get());
 
-        Assert.assertNull(listActionButton.getContentDescription());
+        gridActionButton.performClick();
+
+        Assert.assertTrue(mCloseClicked.get());
+        Assert.assertEquals(TAB1_ID, mCloseTabId.get());
+    }
+
+    @Test
+    @MediumTest
+    @UiThreadTest
+    public void testCloseButtonPeripheralClick() {
+        // Setup
+        ImageView gridActionButton = mTabGridView.findViewById(R.id.action_button);
+        Assert.assertFalse(mCloseClicked.get());
+
+        // Act: peripheral click is intercepted by an OnTouchListener, so we should dispatch
+        // MotionEvents to simulate a click.
+        long motionDownTime = SystemClock.uptimeMillis();
+        gridActionButton.dispatchTouchEvent(
+                MotionEventTestUtils.createMouseMotionEvent(
+                        motionDownTime, /* eventTime= */ motionDownTime, MotionEvent.ACTION_DOWN));
+        gridActionButton.dispatchTouchEvent(
+                MotionEventTestUtils.createMouseMotionEvent(
+                        motionDownTime,
+                        /* eventTime= */ motionDownTime + 200,
+                        MotionEvent.ACTION_UP));
+
+        // Assert
+        Assert.assertTrue(mCloseClicked.get());
+        Assert.assertEquals(TAB1_ID, mCloseTabId.get());
+    }
+
+    @Test
+    @MediumTest
+    @UiThreadTest
+    public void testCloseButtonA11yClick() {
+        ImageView gridActionButton = mTabGridView.findViewById(R.id.action_button);
+        Assert.assertFalse(mCloseClicked.get());
+
+        gridActionButton.performAccessibilityAction(
+                AccessibilityNodeInfo.ACTION_CLICK, /* arguments= */ null);
+
+        Assert.assertTrue(mCloseClicked.get());
+        Assert.assertEquals(TAB1_ID, mCloseTabId.get());
+    }
+
+    @Test
+    @MediumTest
+    @UiThreadTest
+    public void testCloseButtonDescription() {
+        ImageView gridActionButton = mTabGridView.findViewById(R.id.action_button);
         Assert.assertNull(gridActionButton.getContentDescription());
 
         String closeTabDescription = "Close tab";
@@ -648,7 +674,6 @@ public class TabListViewHolderTest {
                 TabProperties.ACTION_BUTTON_DESCRIPTION_TEXT_RESOLVER,
                 actionButtonDescriptionTextResolver);
 
-        Assert.assertEquals(closeTabDescription, listActionButton.getContentDescription());
         Assert.assertEquals(closeTabDescription, gridActionButton.getContentDescription());
     }
 
@@ -656,7 +681,6 @@ public class TabListViewHolderTest {
     @MediumTest
     @UiThreadTest
     public void testCloseButtonColor() {
-        ImageView listActionButton = mTabListView.findViewById(R.id.end_button);
         ImageView gridActionButton = mTabGridView.findViewById(R.id.action_button);
 
         // This does not test all permutations as IS_INCOGNITO is a readable property key.
@@ -665,22 +689,19 @@ public class TabListViewHolderTest {
         boolean isSelected = false;
         mGridModel.set(TabProperties.IS_SELECTED, isSelected);
         ColorStateList unselectedColorStateList =
-                TabUiThemeProvider.getActionButtonTintList(sActivity, isIncognito, isSelected);
+                TabCardThemeUtil.getActionButtonTintList(
+                        sActivity, isIncognito, isSelected, /* colorId= */ null);
 
         Assert.assertEquals(
                 unselectedColorStateList, ImageViewCompat.getImageTintList(gridActionButton));
-        Assert.assertEquals(
-                unselectedColorStateList, ImageViewCompat.getImageTintList(listActionButton));
 
         isSelected = true;
         mGridModel.set(TabProperties.IS_SELECTED, isSelected);
         ColorStateList selectedColorStateList =
-                TabUiThemeProvider.getActionButtonTintList(sActivity, isIncognito, isSelected);
-        // The listActionButton does not highlight so use unselected always.
+                TabCardThemeUtil.getActionButtonTintList(
+                        sActivity, isIncognito, isSelected, /* colorId= */ null);
         Assert.assertEquals(
                 selectedColorStateList, ImageViewCompat.getImageTintList(gridActionButton));
-        Assert.assertEquals(
-                unselectedColorStateList, ImageViewCompat.getImageTintList(listActionButton));
     }
 
     @Test
@@ -689,7 +710,6 @@ public class TabListViewHolderTest {
     @DisableFeatures(ChromeFeatureList.DATA_SHARING)
     public void testClickToClose() {
         ImageView gridActionButton = mTabGridView.findViewById(R.id.action_button);
-        ImageView listActionButton = mTabListView.findViewById(R.id.end_button);
         ImageButton button = mTabStripView.findViewById(R.id.tab_strip_item_button);
 
         Assert.assertFalse(mCloseClicked.get());
@@ -701,14 +721,6 @@ public class TabListViewHolderTest {
         mCloseClicked.set(false);
         mCloseTabId.set(Tab.INVALID_TAB_ID);
 
-        Assert.assertFalse(mCloseClicked.get());
-        listActionButton.performClick();
-        Assert.assertTrue(mCloseClicked.get());
-        firstCloseId = mCloseTabId.get();
-        Assert.assertEquals(TAB1_ID, firstCloseId);
-
-        mCloseClicked.set(false);
-
         mGridModel.set(TabProperties.TAB_ID, TAB2_ID);
         gridActionButton.performClick();
         Assert.assertTrue(mCloseClicked.get());
@@ -718,11 +730,6 @@ public class TabListViewHolderTest {
         mCloseClicked.set(false);
         mCloseTabId.set(Tab.INVALID_TAB_ID);
 
-        Assert.assertFalse(mCloseClicked.get());
-        listActionButton.performClick();
-        Assert.assertTrue(mCloseClicked.get());
-        secondClosed = mCloseTabId.get();
-        // When TAB_ID in PropertyModel is updated, binder should close tab with updated tab ID.
         Assert.assertEquals(TAB2_ID, secondClosed);
         Assert.assertNotEquals(firstCloseId, secondClosed);
 
@@ -730,8 +737,6 @@ public class TabListViewHolderTest {
 
         mGridModel.set(TabProperties.TAB_ACTION_BUTTON_DATA, null);
         gridActionButton.performClick();
-        Assert.assertFalse(mCloseClicked.get());
-        listActionButton.performClick();
         Assert.assertFalse(mCloseClicked.get());
 
         mStripModel.set(TabProperties.IS_SELECTED, true);
@@ -753,8 +758,6 @@ public class TabListViewHolderTest {
         mGridModel.set(TabProperties.TAB_CARD_LABEL_DATA, null);
 
         assertNull(mTabGridView.findViewById(R.id.tab_card_label));
-        FrameLayout listContainer = mTabListView.findViewById(R.id.before_description_container);
-        assertEquals(0, listContainer.getChildCount());
 
         TabCardLabelData data =
                 new TabCardLabelData(
@@ -767,18 +770,10 @@ public class TabListViewHolderTest {
         TabCardLabelView gridLabel = mTabGridView.findViewById(R.id.tab_card_label);
         assertNotNull(gridLabel);
         assertEquals(View.VISIBLE, gridLabel.getVisibility());
-        assertEquals(1, listContainer.getChildCount());
-        TabCardLabelView listLabel = (TabCardLabelView) listContainer.getChildAt(0);
-        assertNotNull(listLabel);
-        assertEquals(View.VISIBLE, listLabel.getVisibility());
 
         mGridModel.set(TabProperties.TAB_CARD_LABEL_DATA, null);
 
         assertEquals(View.GONE, gridLabel.getVisibility());
-        assertEquals(View.GONE, listLabel.getVisibility());
-
-        TabListViewBinder.onViewRecycled(mGridModel, mTabListView);
-        assertNull(listLabel.getParent());
     }
 
     @Test
@@ -893,23 +888,14 @@ public class TabListViewHolderTest {
     @MediumTest
     @UiThreadTest
     public void testActionButtonImportantForAccessibility() {
-        ImageView closableListActionButton = mTabListView.findViewById(R.id.end_button);
         ImageView closableGridActionButton = mTabGridView.findViewById(R.id.action_button);
 
         Assert.assertEquals(
                 IMPORTANT_FOR_ACCESSIBILITY_YES,
-                closableListActionButton.getImportantForAccessibility());
-        Assert.assertEquals(
-                IMPORTANT_FOR_ACCESSIBILITY_YES,
                 closableGridActionButton.getImportantForAccessibility());
 
-        ImageView selectableListActionButton = mSelectableTabListView.findViewById(R.id.end_button);
         ImageView selectableGridActionButton =
                 mSelectableTabGridView.findViewById(R.id.action_button);
-
-        Assert.assertEquals(
-                IMPORTANT_FOR_ACCESSIBILITY_NO,
-                selectableListActionButton.getImportantForAccessibility());
         Assert.assertEquals(
                 IMPORTANT_FOR_ACCESSIBILITY_NO,
                 selectableGridActionButton.getImportantForAccessibility());
@@ -1021,28 +1007,12 @@ public class TabListViewHolderTest {
                 TabGridViewBinder::onViewRecycled);
 
         testFaviconFetcher(
-                mGridModel,
-                mTabListView,
-                R.id.start_icon,
-                fetcher,
-                tabFavicon,
-                TabListViewBinder::onViewRecycled);
-
-        testFaviconFetcher(
                 mSelectableModel,
                 mSelectableTabGridView,
                 R.id.tab_favicon,
                 fetcher,
                 tabFavicon,
                 TabGridViewBinder::onViewRecycled);
-
-        testFaviconFetcher(
-                mSelectableModel,
-                mSelectableTabListView,
-                R.id.start_icon,
-                fetcher,
-                tabFavicon,
-                TabListViewBinder::onViewRecycled);
 
         testFaviconFetcher(
                 mStripModel,
@@ -1058,9 +1028,6 @@ public class TabListViewHolderTest {
     @MediumTest
     @UiThreadTest
     public void testColorIcon_Grid() {
-        // Prevent errors with duplicate view attachment.
-        mListMcp.destroy();
-
         FrameLayout gridContainer = mTabGridView.findViewById(R.id.tab_group_color_view_container);
         assertEquals(0, gridContainer.getChildCount());
         assertEquals(View.GONE, gridContainer.getVisibility());
@@ -1068,7 +1035,7 @@ public class TabListViewHolderTest {
         TabGroupColorViewProvider provider =
                 new TabGroupColorViewProvider(
                         sActivity,
-                        new Token(1L, 2L),
+                        EitherGroupId.createLocalId(new LocalTabGroupId(new Token(1L, 2L))),
                         /* isIncognito= */ false,
                         TabGroupColorId.BLUE,
                         /* tabGroupSyncService= */ null,
@@ -1090,47 +1057,6 @@ public class TabListViewHolderTest {
         TabGridViewBinder.onViewRecycled(mGridModel, mTabGridView);
         assertEquals(0, gridContainer.getChildCount());
         assertEquals(View.GONE, gridContainer.getVisibility());
-
-        mGridModel.set(TabProperties.TAB_GROUP_COLOR_VIEW_PROVIDER, null);
-    }
-
-    @Test
-    @MediumTest
-    @UiThreadTest
-    public void testColorIcon_List() {
-        // Prevent errors with duplicate view attachment.
-        mSelectableMcp.destroy();
-        mGridMcp.destroy();
-
-        FrameLayout listContainer = mTabListView.findViewById(R.id.after_title_container);
-        assertEquals(0, listContainer.getChildCount());
-        assertEquals(View.GONE, listContainer.getVisibility());
-
-        TabGroupColorViewProvider provider =
-                new TabGroupColorViewProvider(
-                        sActivity,
-                        new Token(1L, 2L),
-                        /* isIncognito= */ false,
-                        TabGroupColorId.BLUE,
-                        /* tabGroupSyncService= */ null,
-                        /* dataSharingService= */ null,
-                        /* collaborationService= */ null);
-
-        mGridModel.set(TabProperties.TAB_GROUP_COLOR_VIEW_PROVIDER, provider);
-        assertEquals(1, listContainer.getChildCount());
-        assertEquals(View.VISIBLE, listContainer.getVisibility());
-
-        mGridModel.set(TabProperties.TAB_GROUP_COLOR_VIEW_PROVIDER, null);
-        assertEquals(0, listContainer.getChildCount());
-        assertEquals(View.GONE, listContainer.getVisibility());
-
-        mGridModel.set(TabProperties.TAB_GROUP_COLOR_VIEW_PROVIDER, provider);
-        assertEquals(1, listContainer.getChildCount());
-        assertEquals(View.VISIBLE, listContainer.getVisibility());
-
-        TabListViewBinder.onViewRecycled(mGridModel, mTabListView);
-        assertEquals(0, listContainer.getChildCount());
-        assertEquals(View.GONE, listContainer.getVisibility());
 
         mGridModel.set(TabProperties.TAB_GROUP_COLOR_VIEW_PROVIDER, null);
     }

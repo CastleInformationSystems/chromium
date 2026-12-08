@@ -26,6 +26,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/client_certificate_delegate.h"
 #include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/overlay_window.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
@@ -63,10 +64,17 @@
 #include "content/public/browser/network_service_util.h"
 #endif
 
+#if BUILDFLAG(IS_MAC)
+#include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
+#endif
+
 #if defined(HEADLESS_USE_POLICY)
-#include "components/policy/content/policy_blocklist_navigation_throttle.h"
+#include "components/policy/content/policy_blocklist_navigation_throttle.h"  // nogncheck
+#include "components/policy/content/safe_search_service.h"  // nogncheck
+#include "components/user_prefs/user_prefs.h"               // nogncheck
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"
+#include "headless/lib/browser/policy/headless_policy_blocklist_service_factory.h"  // nogncheck
 #endif  // defined(HEADLESS_USE_POLICY)
 
 #if BUILDFLAG(ENABLE_PRINTING)
@@ -102,6 +110,7 @@ class HeadlessVideoOverlayWindow : public content::VideoOverlayWindow {
   void SetSkipAdButtonVisibility(bool is_visible) override {}
   void SetNextTrackButtonVisibility(bool is_visible) override {}
   void SetPreviousTrackButtonVisibility(bool is_visible) override {}
+  void SetHidePictureInPictureButtonVisibility(bool is_visible) override {}
   void SetMicrophoneMuted(bool muted) override {}
   void SetCameraState(bool turned_on) override {}
   void SetToggleMicrophoneButtonVisibility(bool is_visible) override {}
@@ -115,6 +124,7 @@ class HeadlessVideoOverlayWindow : public content::VideoOverlayWindow {
       const std::vector<media_session::MediaImage>& images) override {}
 
   void SetSurfaceId(const viz::SurfaceId& surface_id) override {}
+  void SetPlaybackControlsVisibility(bool is_visible) override {}
 
  private:
   gfx::Size size_;
@@ -148,6 +158,31 @@ class HeadlessContentBrowserClient::StubBadgeService
   mojo::ReceiverSet<blink::mojom::BadgeService> receivers_;
 };
 
+// As with the above stub BadgeService, a stub implementation of a
+// PersistentRendererPrefsService is needed since the service is
+// implemented in chrome, and thus won't be available here.
+class HeadlessContentBrowserClient::StubPersistentRendererPrefsService
+    : public blink::mojom::PersistentRendererPrefsService {
+ public:
+  StubPersistentRendererPrefsService() = default;
+  StubPersistentRendererPrefsService(
+      const StubPersistentRendererPrefsService&) = delete;
+  StubPersistentRendererPrefsService& operator=(
+      const StubPersistentRendererPrefsService&) = delete;
+  ~StubPersistentRendererPrefsService() override = default;
+
+  void Bind(mojo::PendingReceiver<blink::mojom::PersistentRendererPrefsService>
+                receiver) {
+    receivers_.Add(this, std::move(receiver));
+  }
+
+  // blink::mojom::PersistentRendererPrefsService:
+  void SetViewSourceLineWrapping(bool value) override {}
+
+ private:
+  mojo::ReceiverSet<blink::mojom::PersistentRendererPrefsService> receivers_;
+};
+
 HeadlessContentBrowserClient::HeadlessContentBrowserClient(
     HeadlessBrowserImpl* browser)
     : browser_(browser) {}
@@ -178,6 +213,9 @@ void HeadlessContentBrowserClient::RegisterBrowserInterfaceBindersForFrame(
     mojo::BinderMapWithContext<content::RenderFrameHost*>* map) {
   map->Add<blink::mojom::BadgeService>(base::BindRepeating(
       &HeadlessContentBrowserClient::BindBadgeService, base::Unretained(this)));
+  map->Add<blink::mojom::PersistentRendererPrefsService>(base::BindRepeating(
+      &HeadlessContentBrowserClient::BindPersistentRendererPrefsService,
+      base::Unretained(this)));
 }
 
 void HeadlessContentBrowserClient::
@@ -382,18 +420,6 @@ bool HeadlessContentBrowserClient::IsFencedStorageReadAllowed(
   return true;
 }
 
-bool HeadlessContentBrowserClient::IsCookieDeprecationLabelAllowed(
-    content::BrowserContext* browser_context) {
-  return true;
-}
-
-bool HeadlessContentBrowserClient::IsCookieDeprecationLabelAllowedForContext(
-    content::BrowserContext* browser_context,
-    const url::Origin& top_frame_origin,
-    const url::Origin& context_origin) {
-  return true;
-}
-
 void HeadlessContentBrowserClient::ConfigureNetworkContextParams(
     content::BrowserContext* context,
     bool in_memory,
@@ -427,6 +453,18 @@ void HeadlessContentBrowserClient::BindBadgeService(
   stub_badge_service_->Bind(std::move(receiver));
 }
 
+void HeadlessContentBrowserClient::BindPersistentRendererPrefsService(
+    content::RenderFrameHost* render_frame_host,
+    mojo::PendingReceiver<blink::mojom::PersistentRendererPrefsService>
+        receiver) {
+  if (!stub_persistent_renderer_prefs_service_) {
+    stub_persistent_renderer_prefs_service_ =
+        std::make_unique<StubPersistentRendererPrefsService>();
+  }
+
+  stub_persistent_renderer_prefs_service_->Bind(std::move(receiver));
+}
+
 bool HeadlessContentBrowserClient::CanAcceptUntrustedExchangesIfNeeded() {
   // We require --user-data-dir flag too so that no dangerous changes are made
   // in the user's regular profile.
@@ -437,7 +475,7 @@ bool HeadlessContentBrowserClient::CanAcceptUntrustedExchangesIfNeeded() {
 device::GeolocationSystemPermissionManager*
 HeadlessContentBrowserClient::GetGeolocationSystemPermissionManager() {
 #if BUILDFLAG(IS_MAC)
-  return browser_->GetGeolocationSystemPermissionManager();
+  return device::GeolocationSystemPermissionManager::GetInstance();
 #else
   return nullptr;
 #endif
@@ -452,19 +490,19 @@ void HeadlessContentBrowserClient::SessionEnding(
 #endif
 
 #if defined(HEADLESS_USE_POLICY)
-std::vector<std::unique_ptr<content::NavigationThrottle>>
-HeadlessContentBrowserClient::CreateThrottlesForNavigation(
-    content::NavigationHandle* handle) {
-  std::vector<std::unique_ptr<content::NavigationThrottle>> throttles;
-
+void HeadlessContentBrowserClient::CreateThrottlesForNavigation(
+    content::NavigationThrottleRegistry& registry) {
   // Avoid creating naviagtion throttle if preferences are not available
   // (happens in tests).
+  content::NavigationHandle& handle = registry.GetNavigationHandle();
   if (browser_->GetPrefs()) {
-    throttles.push_back(std::make_unique<PolicyBlocklistNavigationThrottle>(
-        handle, handle->GetWebContents()->GetBrowserContext()));
+    content::BrowserContext* context =
+        handle.GetWebContents()->GetBrowserContext();
+    registry.AddThrottle(std::make_unique<PolicyBlocklistNavigationThrottle>(
+        registry, user_prefs::UserPrefs::Get(context),
+        HeadlessPolicyBlocklistServiceFactory::GetForBrowserContext(context),
+        SafeSearchFactory::GetForBrowserContext(context)));
   }
-
-  return throttles;
 }
 #endif  // defined(HEADLESS_USE_POLICY)
 
@@ -539,6 +577,12 @@ HeadlessContentBrowserClient::GetBluetoothDelegate() {
     bluetooth_delegate_ = std::make_unique<HeadlessBluetoothDelegate>();
   }
   return bluetooth_delegate_.get();
+}
+
+bool HeadlessContentBrowserClient::IsRendererProcessPriorityEnabled() {
+  // Since there is no visible window in headless, the renderer process priority
+  // policy, which is mostly based on visibility, is not needed.
+  return false;
 }
 
 }  // namespace headless

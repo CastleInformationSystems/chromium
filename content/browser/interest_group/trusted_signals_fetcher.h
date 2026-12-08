@@ -9,11 +9,13 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
@@ -21,6 +23,8 @@
 #include "base/types/expected.h"
 #include "base/unguessable_token.h"
 #include "base/values.h"
+#include "content/browser/interest_group/data_decoder_manager.h"
+#include "content/browser/interest_group/devtools_enums.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/frame_tree_node_id.h"
 #include "content/services/auction_worklet/public/mojom/trusted_signals_cache.mojom.h"
@@ -51,9 +55,6 @@ struct BiddingAndAuctionServerKey;
 // Bidding and scoring signals need different structs when sending requests, but
 // they use the same response format, since it's only the compressed data itself
 // that varies based on signals type.
-//
-// TODO(https://crbug.com/333445540): This is currently only an API, with no
-// implementation. Need to actually implement the API.
 class CONTENT_EXPORT TrustedSignalsFetcher {
  public:
   static constexpr std::string_view kRequestMediaType =
@@ -68,7 +69,8 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
     BiddingPartition(int partition_id,
                      const std::set<std::string>* interest_group_names,
                      const std::set<std::string>* keys,
-                     const base::Value::Dict* additional_params);
+                     const base::DictValue* additional_params,
+                     const std::string* buyer_tkv_signals);
     BiddingPartition(BiddingPartition&&);
 
     ~BiddingPartition();
@@ -83,7 +85,9 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
     // At the moment, valid keys are "experimentGroupId", "slotSize", and
     // "allSlotsRequestedSizes". We could take them separately, but seems better
     // to take one field rather than several?
-    base::raw_ref<const base::Value::Dict> additional_params;
+    base::raw_ref<const base::DictValue> additional_params;
+
+    raw_ptr<const std::string> buyer_tkv_signals;
   };
 
   // All the data needed to request a particular scoring signals partition.
@@ -93,7 +97,8 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
     ScoringPartition(int partition_id,
                      const GURL* render_url,
                      const std::set<GURL>* component_render_urls,
-                     const base::Value::Dict* additional_params);
+                     const base::DictValue* additional_params,
+                     const std::string* seller_tkv_signals);
     ScoringPartition(ScoringPartition&&);
 
     ~ScoringPartition();
@@ -111,7 +116,9 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
     // At the moment, valid keys are "experimentGroupId", "slotSize", and
     // "allSlotsRequestedSizes". We could take them separately, but seems better
     // to take one field rather than several?
-    base::raw_ref<const base::Value::Dict> additional_params;
+    base::raw_ref<const base::DictValue> additional_params;
+
+    raw_ptr<const std::string> seller_tkv_signals;
   };
 
   // While buying and scoring signals partitions need different structs when
@@ -156,19 +163,22 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
   TrustedSignalsFetcher(const TrustedSignalsFetcher&) = delete;
   TrustedSignalsFetcher& operator=(const TrustedSignalsFetcher&) = delete;
 
-  // `frame_tree_node_id` is used to log events for devtools.
+  // `data_decoder_manager` must outlive the fetcher.
+  //
+  // `frame_tree_node_id` and `devtools_auction_ids` are used to log events for
+  // devtools, if needed.
   //
   // `main_frame_origin` and `network_partition_nonce` are used to create an
   // IsolationInfo identifying the network partition to use.
   // `main_frame_origin`'s host is also sent as part of the encrypted request.
   //
   // `ip_address_space` is the IPAddressSpace of the frame that's running the
-  // auction. It's used to create a ClientSecurityState that, depending on
-  // global settings, can have a PrivateNetworkRequestPolicy that sends CORS
-  // preflight requests if the signals URL maps to an IP on a less public
-  // address space. The other members of ClientSecurityState use default values.
-  // Default values are safe since these are credentialless requests. Any data
-  // taken from the frame would also potentially be a leak.
+  // auction. It's used to create a ClientSecurityState that has a
+  // PrivateNetworkRequestPolicy that will block the signals fetch if the
+  // signals URL maps to an IP on a less public address space. The other members
+  // of ClientSecurityState use default values.  Default values are safe since
+  // these are credentialless requests. Any data taken from the frame would also
+  // potentially be a leak.
   //
   // `script_origin` is the owner of the interest group the request is for. Used
   // as the initiator for CORS.
@@ -176,8 +186,10 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
   // `compression_groups` is a map of all partitions in the request, indexed by
   // compression group id. Virtual for tests.
   virtual void FetchBiddingSignals(
+      DataDecoderManager& data_decoder_manager,
       network::mojom::URLLoaderFactory* url_loader_factory,
       FrameTreeNodeId frame_tree_node_id,
+      base::flat_set<std::string> devtools_auction_ids,
       const url::Origin& main_frame_origin,
       network::mojom::IPAddressSpace ip_address_space,
       base::UnguessableToken network_partition_nonce,
@@ -187,16 +199,22 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
       const std::map<int, std::vector<BiddingPartition>>& compression_groups,
       Callback callback);
 
-  // `frame_tree_node_id` is used to log events for devtools.
+  // `data_decoder_manager` must outlive the fetcher.
+  //
+  // `frame_tree_node_id` and `devtools_auction_ids` are used to log events for
+  // devtools, if needed.
   //
   // `main_frame_origin` and `network_partition_nonce` are used to create an
   // IsolationInfo identifying the network partition to use.
   // `main_frame_origin`'s host is also sent as part of the encrypted request.
   //
   // `ip_address_space` is the IPAddressSpace of the frame that's running the
-  // auction. The other members of ClientSecurityState are either based on its
-  // value or use defaults. Defaults are safe since these are credentialless
-  // requests. Any data taken from the frame would also potentially be a leak.
+  // auction. It's used to create a ClientSecurityState that has a
+  // PrivateNetworkRequestPolicy that will block the signals fetch if the
+  // signals URL maps to an IP on a less public address space. The other members
+  // of ClientSecurityState use default values.  Default values are safe since
+  // these are credentialless requests. Any data taken from the frame would also
+  // potentially be a leak.
   //
   // `script_origin` is the seller for the auction. Used as the initiator for
   // CORS.
@@ -204,8 +222,10 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
   // `compression_groups` is a map of all partitions in the request, indexed by
   // compression group id. Virtual for tests.
   virtual void FetchScoringSignals(
+      DataDecoderManager& data_decoder_manager,
       network::mojom::URLLoaderFactory* url_loader_factory,
       FrameTreeNodeId frame_tree_node_id,
+      base::flat_set<std::string> devtools_auction_ids,
       const url::Origin& main_frame_origin,
       network::mojom::IPAddressSpace ip_address_space,
       base::UnguessableToken network_partition_nonce,
@@ -223,8 +243,11 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
   // different for bidding and scoring signals, and that layer is not parsed by
   // this class.
   void EncryptRequestBodyAndStart(
+      DataDecoderManager& data_decoder_manager,
       network::mojom::URLLoaderFactory* url_loader_factory,
+      InterestGroupAuctionFetchType fetch_type,
       FrameTreeNodeId frame_tree_node_id,
+      base::flat_set<std::string> devtools_auction_ids,
       const url::Origin& main_frame_origin,
       network::mojom::IPAddressSpace ip_address_space,
       base::UnguessableToken network_partition_nonce,
@@ -234,7 +257,7 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
       std::string plaintext_request_body,
       Callback callback);
 
-  void OnRequestComplete(std::unique_ptr<std::string> response_body,
+  void OnRequestComplete(std::optional<std::string> response_body,
                          scoped_refptr<net::HttpResponseHeaders> headers,
                          std::optional<std::string> error);
 
@@ -267,6 +290,10 @@ class CONTENT_EXPORT TrustedSignalsFetcher {
   // Context needed to decrypt the response. Initialized while encrypting the
   // request body.
   std::unique_ptr<quiche::ObliviousHttpRequest::Context> ohttp_context_;
+
+  // Used to parse the CBOR response. Created when fetch starts, to pre-warm the
+  // decoder process.
+  std::unique_ptr<DataDecoderManager::Handle> decoder_handle_;
 
   // Compression scheme used by all compression groups. Populated when reading
   // the response.

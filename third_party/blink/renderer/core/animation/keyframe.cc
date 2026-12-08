@@ -11,6 +11,7 @@
 #include "third_party/blink/renderer/core/animation/timeline_range.h"
 #include "third_party/blink/renderer/core/css/cssom/css_unit_value.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
 
@@ -29,11 +30,23 @@ Keyframe::PropertySpecificKeyframe::PropertySpecificKeyframe(
 
 Interpolation* Keyframe::PropertySpecificKeyframe::CreateInterpolation(
     const PropertyHandle& property_handle,
-    const Keyframe::PropertySpecificKeyframe& end) const {
+    const Keyframe::PropertySpecificKeyframe& end,
+    const Keyframe::PropertySpecificKeyframe* final_keyframe) const {
   // const_cast to take refs.
   return MakeGarbageCollected<InvalidatableInterpolation>(
       property_handle, const_cast<PropertySpecificKeyframe*>(this),
-      const_cast<PropertySpecificKeyframe*>(&end));
+      const_cast<PropertySpecificKeyframe*>(&end),
+      const_cast<PropertySpecificKeyframe*>(final_keyframe));
+}
+
+Vector<PropertyHandle> Keyframe::PropertiesVector() const {
+  Vector<PropertyHandle> result;
+  const auto& properties = Properties();
+  result.ReserveInitialCapacity(properties.size());
+  for (const auto& property : properties) {
+    result.push_back(property);
+  }
+  return result;
 }
 
 void Keyframe::AddKeyframePropertiesToV8Object(V8ObjectBuilder& object_builder,
@@ -44,7 +57,7 @@ void Keyframe::AddKeyframePropertiesToV8Object(V8ObjectBuilder& object_builder,
     timeline_range_offset->setRangeName(timeline_offset_->name);
     DCHECK(timeline_offset_->offset.IsPercent());
     timeline_range_offset->setOffset(
-        CSSUnitValue::Create(timeline_offset_->offset.Value(),
+        CSSUnitValue::Create(timeline_offset_->offset.Percent(),
                              CSSPrimitiveValue::UnitType::kPercentage));
     object_builder.Add("offset", timeline_range_offset);
   } else if (offset_) {

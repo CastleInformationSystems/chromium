@@ -15,7 +15,6 @@
 #include "base/memory/ref_counted_memory.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
-#include "base/not_fatal_until.h"
 #include "base/pickle.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
@@ -87,33 +86,72 @@ DataOffer::AsyncSendDataCallback AsyncEncodeAsRefCountedString(
       text, charset);
 }
 
+void OnReceiveTextFromClipboard(const std::string& charset,
+                                DataOffer::SendDataCallback callback,
+                                std::u16string text) {
+  std::move(callback).Run(EncodeAsRefCountedString(text, charset));
+}
+
 void ReadTextFromClipboard(const std::string& charset,
                            const ui::DataTransferEndpoint data_dst,
                            DataOffer::SendDataCallback callback) {
-  std::u16string text;
   ui::Clipboard::GetForCurrentThread()->ReadText(
-      ui::ClipboardBuffer::kCopyPaste, &data_dst, &text);
+      ui::ClipboardBuffer::kCopyPaste, data_dst,
+      base::BindOnce(&OnReceiveTextFromClipboard, charset,
+                     std::move(callback)));
+}
+
+void OnReceiveHTMLFromClipboard(const std::string& charset,
+                                DataOffer::SendDataCallback callback,
+                                std::u16string text,
+                                GURL src_url,
+                                uint32_t fragment_start,
+                                uint32_t fragment_end) {
   std::move(callback).Run(EncodeAsRefCountedString(text, charset));
 }
 
 void ReadHTMLFromClipboard(const std::string& charset,
                            const ui::DataTransferEndpoint data_dst,
                            DataOffer::SendDataCallback callback) {
-  std::u16string text;
-  std::string url;
-  uint32_t start, end;
   ui::Clipboard::GetForCurrentThread()->ReadHTML(
-      ui::ClipboardBuffer::kCopyPaste, &data_dst, &text, &url, &start, &end);
-  std::move(callback).Run(EncodeAsRefCountedString(text, charset));
+      ui::ClipboardBuffer::kCopyPaste, data_dst,
+      base::BindOnce(&OnReceiveHTMLFromClipboard, charset,
+                     std::move(callback)));
+}
+
+void OnReceiveRTFFromClipboard(DataOffer::SendDataCallback callback,
+                               std::string text) {
+  std::move(callback).Run(
+      base::MakeRefCounted<base::RefCountedString>(std::move(text)));
 }
 
 void ReadRTFFromClipboard(const ui::DataTransferEndpoint data_dst,
                           DataOffer::SendDataCallback callback) {
-  std::string text;
-  ui::Clipboard::GetForCurrentThread()->ReadRTF(ui::ClipboardBuffer::kCopyPaste,
-                                                &data_dst, &text);
-  std::move(callback).Run(
-      base::MakeRefCounted<base::RefCountedString>(std::move(text)));
+  ui::Clipboard::GetForCurrentThread()->ReadRTF(
+      ui::ClipboardBuffer::kCopyPaste, data_dst,
+      base::BindOnce(&OnReceiveRTFFromClipboard, std::move(callback)));
+}
+
+void OnReceiveFilenamesFromClipboard(ui::EndpointType endpoint_type,
+                                     SecurityDelegate* security_delegate,
+                                     DataOffer::SendDataCallback callback,
+                                     std::vector<ui::FileInfo> filenames) {
+  if (filenames.empty()) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
+  security_delegate->SendFileInfo(endpoint_type, std::move(filenames),
+                                  std::move(callback));
+}
+
+void ReadFilenamesFromClipboard(ui::EndpointType endpoint_type,
+                                SecurityDelegate* security_delegate,
+                                const ui::DataTransferEndpoint data_dst,
+                                DataOffer::SendDataCallback callback) {
+  ui::Clipboard::GetForCurrentThread()->ReadFilenames(
+      ui::ClipboardBuffer::kCopyPaste, data_dst,
+      base::BindOnce(&OnReceiveFilenamesFromClipboard, endpoint_type,
+                     security_delegate, std::move(callback)));
 }
 
 void OnReceivePNGFromClipboard(DataOffer::SendDataCallback callback,
@@ -126,7 +164,7 @@ void OnReceivePNGFromClipboard(DataOffer::SendDataCallback callback,
 void ReadPNGFromClipboard(const ui::DataTransferEndpoint data_dst,
                           DataOffer::SendDataCallback callback) {
   ui::Clipboard::GetForCurrentThread()->ReadPng(
-      ui::ClipboardBuffer::kCopyPaste, &data_dst,
+      ui::ClipboardBuffer::kCopyPaste, data_dst,
       base::BindOnce(&OnReceivePNGFromClipboard, std::move(callback)));
 }
 
@@ -280,7 +318,7 @@ void DataOffer::SetDropData(DataExchangeDelegate* data_exchange_delegate,
 
   if (std::optional<std::u16string> string_content = data.GetString();
       string_content.has_value()) {
-    const std::string utf8_mime_type = std::string(ui::kMimeTypeTextUtf8);
+    const std::string utf8_mime_type = std::string(ui::kMimeTypeUtf8PlainText);
     data_callbacks_.emplace(
         utf8_mime_type, AsyncEncodeAsRefCountedString(*string_content, kUTF8));
     delegate_->OnOffer(utf8_mime_type);
@@ -288,7 +326,8 @@ void DataOffer::SetDropData(DataExchangeDelegate* data_exchange_delegate,
     data_callbacks_.emplace(utf16_mime_type, AsyncEncodeAsRefCountedString(
                                                  *string_content, kUTF16));
     delegate_->OnOffer(utf16_mime_type);
-    const std::string text_plain_mime_type = std::string(ui::kMimeTypeText);
+    const std::string text_plain_mime_type =
+        std::string(ui::kMimeTypePlainText);
     // The MIME type standard says that new text/ subtypes should default to a
     // UTF-8 encoding, but that old ones, including text/plain, keep ASCII as
     // the default. Nonetheless, we use UTF8 here because it is a superset of
@@ -300,7 +339,7 @@ void DataOffer::SetDropData(DataExchangeDelegate* data_exchange_delegate,
 
   if (std::optional<ui::OSExchangeData::HtmlInfo> html_content = data.GetHtml();
       html_content.has_value()) {
-    const std::string utf8_html_mime_type = std::string(ui::kMimeTypeHTMLUtf8);
+    const std::string utf8_html_mime_type = std::string(ui::kMimeTypeUtf8Html);
     data_callbacks_.emplace(
         utf8_html_mime_type,
         AsyncEncodeAsRefCountedString(html_content->html, kUTF8));
@@ -325,8 +364,9 @@ void DataOffer::SetClipboardData(DataExchangeDelegate* data_exchange_delegate,
                              ui::ClipboardBuffer::kCopyPaste, &data_dst)) {
     auto utf8_callback = base::BindRepeating(&ReadTextFromClipboard,
                                              std::string(kUTF8), data_dst);
-    delegate_->OnOffer(std::string(ui::kMimeTypeTextUtf8));
-    data_callbacks_.emplace(std::string(ui::kMimeTypeTextUtf8), utf8_callback);
+    delegate_->OnOffer(std::string(ui::kMimeTypeUtf8PlainText));
+    data_callbacks_.emplace(std::string(ui::kMimeTypeUtf8PlainText),
+                            utf8_callback);
     delegate_->OnOffer(std::string(ui::kMimeTypeLinuxUtf8String));
     data_callbacks_.emplace(std::string(ui::kMimeTypeLinuxUtf8String),
                             utf8_callback);
@@ -337,46 +377,39 @@ void DataOffer::SetClipboardData(DataExchangeDelegate* data_exchange_delegate,
   }
   if (data.IsFormatAvailable(ui::ClipboardFormatType::HtmlType(),
                              ui::ClipboardBuffer::kCopyPaste, &data_dst)) {
-    delegate_->OnOffer(std::string(ui::kMimeTypeHTMLUtf8));
+    delegate_->OnOffer(std::string(ui::kMimeTypeUtf8Html));
     data_callbacks_.emplace(
-        std::string(ui::kMimeTypeHTMLUtf8),
+        std::string(ui::kMimeTypeUtf8Html),
         base::BindOnce(&ReadHTMLFromClipboard, std::string(kUTF8), data_dst));
     delegate_->OnOffer(std::string(kTextHtmlMimeTypeUtf16));
     data_callbacks_.emplace(
         std::string(kTextHtmlMimeTypeUtf16),
         base::BindOnce(&ReadHTMLFromClipboard, std::string(kUTF16), data_dst));
-    delegate_->OnOffer(std::string(ui::kMimeTypeHTML));
+    delegate_->OnOffer(std::string(ui::kMimeTypeHtml));
     data_callbacks_.emplace(
-        std::string(ui::kMimeTypeHTML),
+        std::string(ui::kMimeTypeHtml),
         base::BindOnce(&ReadHTMLFromClipboard, std::string(kUTF8), data_dst));
   }
   if (data.IsFormatAvailable(ui::ClipboardFormatType::RtfType(),
                              ui::ClipboardBuffer::kCopyPaste, &data_dst)) {
-    delegate_->OnOffer(std::string(ui::kMimeTypeRTF));
-    data_callbacks_.emplace(std::string(ui::kMimeTypeRTF),
+    delegate_->OnOffer(std::string(ui::kMimeTypeRtf));
+    data_callbacks_.emplace(std::string(ui::kMimeTypeRtf),
                             base::BindOnce(&ReadRTFFromClipboard, data_dst));
   }
   if (data.IsFormatAvailable(ui::ClipboardFormatType::BitmapType(),
                              ui::ClipboardBuffer::kCopyPaste, &data_dst)) {
-    delegate_->OnOffer(std::string(ui::kMimeTypePNG));
-    data_callbacks_.emplace(std::string(ui::kMimeTypePNG),
+    delegate_->OnOffer(std::string(ui::kMimeTypePng));
+    data_callbacks_.emplace(std::string(ui::kMimeTypePng),
                             base::BindOnce(&ReadPNGFromClipboard, data_dst));
   }
 
-  // For clipboard, FilesApp filenames pickle is already converted to files
-  // in VolumeManager::OnClipboardDataChanged().
-  std::vector<ui::FileInfo> filenames;
   if (data.IsFormatAvailable(ui::ClipboardFormatType::FilenamesType(),
                              ui::ClipboardBuffer::kCopyPaste, &data_dst)) {
-    data.ReadFilenames(ui::ClipboardBuffer::kCopyPaste, &data_dst, &filenames);
-  }
-  if (!filenames.empty()) {
-    delegate_->OnOffer(std::string(ui::kMimeTypeURIList));
+    delegate_->OnOffer(std::string(ui::kMimeTypeUriList));
     data_callbacks_.emplace(
-        std::string(ui::kMimeTypeURIList),
-        base::BindOnce(&SecurityDelegate::SendFileInfo,
-                       base::Unretained(delegate_->GetSecurityDelegate()),
-                       endpoint_type, std::move(filenames)));
+        std::string(ui::kMimeTypeUriList),
+        base::BindOnce(&ReadFilenamesFromClipboard, endpoint_type,
+                       delegate_->GetSecurityDelegate(), data_dst));
   }
 }
 
@@ -385,7 +418,7 @@ void DataOffer::OnDataReady(const std::string& mime_type,
                             scoped_refptr<base::RefCountedMemory> data) {
   // Update cache from nullptr to data.
   const auto cache_it = data_cache_.find(mime_type);
-  CHECK(cache_it != data_cache_.end(), base::NotFatalUntil::M130);
+  CHECK(cache_it != data_cache_.end());
   DCHECK(!cache_it->second);
   data_cache_.erase(cache_it);
   data_cache_.emplace(mime_type, data);

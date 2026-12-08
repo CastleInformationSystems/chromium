@@ -4,6 +4,7 @@
 
 #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
 
+#include "base/functional/callback_helpers.h"
 #include "gpu/command_buffer/common/mailbox.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/service_utils.h"
@@ -44,9 +45,8 @@ class SharedImageFactoryTest : public testing::Test {
     GpuPreferences preferences;
     GpuDriverBugWorkarounds workarounds;
 
-    bool initialize_gl = context_state_->InitializeGL(
-        preferences, base::MakeRefCounted<gles2::FeatureInfo>(
-                         workarounds, GpuFeatureInfo()));
+    bool initialize_gl = context_state_->InitializeGL(preferences, workarounds,
+                                                      GpuFeatureInfo());
     ASSERT_TRUE(initialize_gl);
 
     bool initialize_skia =

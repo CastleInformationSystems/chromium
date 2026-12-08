@@ -30,7 +30,9 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.CorrectionInfo;
 import android.view.inputmethod.DeleteGesture;
 import android.view.inputmethod.DeleteRangeGesture;
 import android.view.inputmethod.EditorInfo;
@@ -64,17 +66,23 @@ import org.chromium.blink_public.web.WebInputEventModifier;
 import org.chromium.blink_public.web.WebTextInputMode;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.content.R;
 import org.chromium.content.browser.GestureListenerManagerImpl;
+import org.chromium.content.browser.RenderCoordinatesImpl;
 import org.chromium.content.browser.WindowEventObserver;
 import org.chromium.content.browser.WindowEventObserverManager;
 import org.chromium.content.browser.picker.InputDialogContainer;
 import org.chromium.content.browser.webcontents.WebContentsImpl;
-import org.chromium.content.browser.webcontents.WebContentsImpl.UserDataFactory;
+import org.chromium.content.common.ContentInternalFeatures;
+import org.chromium.content_public.browser.ContentFeatureList;
+import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.content_public.browser.ImeAdapter;
 import org.chromium.content_public.browser.ImeEventObserver;
 import org.chromium.content_public.browser.InputMethodManagerWrapper;
 import org.chromium.content_public.browser.StylusWritingImeCallback;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.content_public.browser.WebContents.UserDataFactory;
+import org.chromium.content_public.common.ContentFeatures;
 import org.chromium.mojo.system.MessagePipeHandle;
 import org.chromium.mojo.system.MojoException;
 import org.chromium.mojo.system.impl.CoreImpl;
@@ -83,43 +91,47 @@ import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.base.ime.TextInputAction;
 import org.chromium.ui.base.ime.TextInputType;
+import org.chromium.ui.mojom.ImeTextSpanType;
 import org.chromium.ui.mojom.VirtualKeyboardPolicy;
 import org.chromium.ui.mojom.VirtualKeyboardVisibilityRequest;
+import org.chromium.ui.widget.Toast;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
 
 /**
- * Implementation of the interface {@link ImeAdapter} providing an interface
- * in both ways native <-> java:
+ * Implementation of the interface {@link ImeAdapter} providing an interface in both ways native <->
+ * java:
  *
- * 1. InputConnectionAdapter notifies native code of text composition state and
- *    dispatch key events from java -> WebKit.
- * 2. Native ImeAdapter notifies java side to clear composition text.
+ * <p>1. InputConnectionAdapter notifies native code of text composition state and dispatch key
+ * events from java -> WebKit. 2. Native ImeAdapter notifies java side to clear composition text.
  *
- * The basic flow is:
- * 1. When InputConnectionAdapter gets called with composition or result text:
- *    If we receive a composition text or a result text, then we just need to
- *    dispatch a synthetic key event with special keycode 229, and then dispatch
- *    the composition or result text.
- * 2. Intercept dispatchKeyEvent() method for key events not handled by IME, we
- *   need to dispatch them to webkit and check webkit's reply. Then inject a
- *   new key event for further processing if webkit didn't handle it.
+ * <p>The basic flow is: 1. When InputConnectionAdapter gets called with composition or result text:
+ * If we receive a composition text or a result text, then we just need to dispatch a synthetic key
+ * event with special keycode 229, and then dispatch the composition or result text. 2. Intercept
+ * dispatchKeyEvent() method for key events not handled by IME, we need to dispatch them to webkit
+ * and check webkit's reply. Then inject a new key event for further processing if webkit didn't
+ * handle it.
  *
- * Note that the native peer object does not take any strong reference onto the
- * instance of this java object, hence it is up to the client of this class (e.g.
- * the ViewEmbedder implementor) to hold a strong reference to it for the required
- * lifetime of the object.
+ * <p>Note that the native peer object does not take any strong reference onto the instance of this
+ * java object, hence it is up to the client of this class (e.g. the ViewEmbedder implementor) to
+ * hold a strong reference to it for the required lifetime of the object.
  */
 @JNINamespace("content")
 @NullMarked
 public class ImeAdapterImpl
-        implements ImeAdapter, WindowEventObserver, UserData, InputMethodManagerWrapper.Delegate {
+        implements ImeAdapter,
+                WindowEventObserver,
+                UserData,
+                InputMethodManagerWrapper.Delegate,
+                AutocorrectManager.Delegate {
     private static final String TAG = "Ime";
     private static final boolean DEBUG_LOGS = false;
 
@@ -140,7 +152,7 @@ public class ImeAdapterImpl
     private @Nullable ShowKeyboardResultReceiver mShowKeyboardResultReceiver;
 
     private final WebContentsImpl mWebContents;
-    private ViewAndroidDelegate mViewDelegate;
+    private final ViewAndroidDelegate mViewDelegate;
 
     // This holds the information necessary for constructing CursorAnchorInfo, and notifies to
     // InputMethodManager on appropriate timing, depending on how IME requested the information
@@ -174,7 +186,7 @@ public class ImeAdapterImpl
     private boolean mRestartInputOnNextStateUpdate;
     // Do not access directly, use getStylusWritingImeCallback() instead.
     private @Nullable StylusWritingImeCallback mStylusWritingImeCallback;
-    private SparseArray<OngoingGesture> mOngoingGestures = new SparseArray<>();
+    private final SparseArray<OngoingGesture> mOngoingGestures = new SparseArray<>();
 
     // True if ImeAdapter is connected to render process.
     private boolean mIsConnected;
@@ -183,6 +195,12 @@ public class ImeAdapterImpl
     // system is active and stylus is used to edit input text. This is used to show the soft
     // keyboard from Direct writing toolbar.
     private boolean mForceShowKeyboardDuringStylusWriting;
+
+    private final ArrayDeque<KeyEvent> mKeyDownEvents = new ArrayDeque<>();
+
+    private String[] mSupportedMimeTypes = {};
+
+    private @Nullable AutocorrectManager mAutocorrectManager;
 
     /**
      * {@ResultReceiver} passed in InputMethodManager#showSoftInput}. We need this to scroll to the
@@ -240,24 +258,22 @@ public class ImeAdapterImpl
 
     /**
      * Get {@link ImeAdapter} object used for the give WebContents. {@link #create()} should precede
-     * any calls to this.
+     * any calls to this. Returns null if the web contents are not initialized or if UserDataHost
+     * can't be found.
      *
      * @param webContents {@link WebContents} object.
      * @return {@link ImeAdapter} object.
      */
-    public static ImeAdapterImpl fromWebContents(WebContents webContents) {
-        ImeAdapterImpl ret =
-                ((WebContentsImpl) webContents)
-                        .getOrSetUserData(ImeAdapterImpl.class, UserDataFactoryLazyHolder.INSTANCE);
-        assert ret != null;
-        return ret;
+    public static @Nullable ImeAdapterImpl fromWebContents(WebContents webContents) {
+        return webContents.getOrSetUserData(
+                ImeAdapterImpl.class, UserDataFactoryLazyHolder.INSTANCE);
     }
 
     /** Returns an instance of the default {@link InputMethodManagerWrapper} */
     public static InputMethodManagerWrapper createDefaultInputMethodManagerWrapper(
             Context context,
             @Nullable WindowAndroid windowAndroid,
-            InputMethodManagerWrapper.Delegate delegate) {
+            InputMethodManagerWrapper.@Nullable Delegate delegate) {
         return new InputMethodManagerWrapperImpl(context, windowAndroid, delegate);
     }
 
@@ -313,6 +329,9 @@ public class ImeAdapterImpl
         mInputMethodManagerWrapper = wrapper;
         mNativeImeAdapterAndroid = ImeAdapterImplJni.get().init(ImeAdapterImpl.this, mWebContents);
         WindowEventObserverManager.from(mWebContents).addObserver(this);
+        if (ContentFeatureMap.isEnabled(ContentFeatures.ANDROID_PK_AUTOCORRECT_UNDERLINE)) {
+            mAutocorrectManager = new AutocorrectManager(this);
+        }
     }
 
     @Override
@@ -340,6 +359,15 @@ public class ImeAdapterImpl
                             SelectRangeGesture.class,
                             DeleteRangeGesture.class);
             outAttrs.setSupportedHandwritingGestures(supportedGestures);
+        }
+        // Update whether stylus handwriting should be enabled in editor info.
+        // This prevents the stylus handwriting toolbar from appearing and ensures the
+        // keyboard appears normally on views that do not support stylus handwriting.
+        // The null check for StylusWritingHandler indicates whether the feature is
+        // enabled and supported for this device.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
+                && mWebContents.getStylusWritingHandler() != null) {
+            outAttrs.setStylusHandwritingEnabled(true);
         }
         return inputConnection;
     }
@@ -377,6 +405,37 @@ public class ImeAdapterImpl
     @Override
     public boolean onCheckIsTextEditor() {
         return isTextInputType(mTextInputType);
+    }
+
+    @Override
+    public void onKeyPreIme(int keyCode, KeyEvent event) {
+        // HACK: Remember key down events to use it later in sendCompositionToNative().
+        // TODO(b/432367402): Use a new Android API to replace this hack with a proper solution.
+        if (ContentFeatureMap.isEnabled(ContentFeatureList.ANDROID_CAPTURE_KEY_EVENTS)
+                && Build.VERSION.SDK_INT <= 38) {
+            int unicodeChar = event.getUnicodeChar();
+            int action = event.getAction();
+            if (action == KeyEvent.ACTION_DOWN
+                    && unicodeChar != 0
+                    && (unicodeChar & KeyCharacterMap.COMBINING_ACCENT) == 0) {
+                removeOldKeyDownEvents();
+                mKeyDownEvents.add(new KeyEvent(event));
+                long maxQueueSize = 1000;
+                if (mKeyDownEvents.size() > maxQueueSize) {
+                    mKeyDownEvents.remove();
+                }
+            }
+        }
+    }
+
+    private void removeOldKeyDownEvents() {
+        // Remove events that happened more than a second ago.
+        long timestampMs = SystemClock.uptimeMillis();
+        long thresholdMs = 1000;
+        while (!mKeyDownEvents.isEmpty()
+                && timestampMs - mKeyDownEvents.element().getEventTime() >= thresholdMs) {
+            mKeyDownEvents.remove();
+        }
     }
 
     /** Whether the focused node is editable or not. */
@@ -419,7 +478,7 @@ public class ImeAdapterImpl
     }
 
     private View getContainerView() {
-        return mViewDelegate.getContainerView();
+        return assumeNonNull(mViewDelegate.getContainerView());
     }
 
     /**
@@ -431,6 +490,11 @@ public class ImeAdapterImpl
         // InputMethodService evaluates fullscreen mode even when the new input connection is
         // null. This makes sure IME doesn't enter fullscreen mode or open custom UI.
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+        if (ContentFeatureMap.isEnabled(ContentFeatureList.ANDROID_MEDIA_INSERTION)) {
+            mSupportedMimeTypes =
+                    ImeAdapterImplJni.get().getSupportedMimeTypes(mNativeImeAdapterAndroid);
+            outAttrs.contentMimeTypes = mSupportedMimeTypes;
+        }
 
         if (!allowKeyboardLearning) {
             outAttrs.imeOptions |= EditorInfoCompat.IME_FLAG_NO_PERSONALIZED_LEARNING;
@@ -471,7 +535,6 @@ public class ImeAdapterImpl
             ImeAdapterImplJni.get()
                     .requestCursorUpdate(
                             mNativeImeAdapterAndroid,
-                            ImeAdapterImpl.this,
                             false /* not an immediate request */,
                             false /* disable monitoring */);
         }
@@ -505,6 +568,15 @@ public class ImeAdapterImpl
         mInputConnectionFactory = factory;
     }
 
+    void setAutocorrectManagerForTesting(AutocorrectManager autocorrectManager) {
+        mAutocorrectManager = autocorrectManager;
+    }
+
+    @Nullable AutocorrectManager getAutocorrectManagerForTesting() {
+        return mAutocorrectManager;
+    }
+
+    @VisibleForTesting
     ChromiumBaseInputConnection.@Nullable Factory getInputConnectionFactoryForTest() {
         return mInputConnectionFactory;
     }
@@ -557,6 +629,11 @@ public class ImeAdapterImpl
                 .updateInputState(mLastText, mLastSelectionStart, mLastSelectionEnd);
     }
 
+    /** Retrieves the supported MIME types of the current input field. */
+    public String[] getSupportedMimeTypes() {
+        return mSupportedMimeTypes;
+    }
+
     /**
      * Updates internal representation of the text being edited and its selection and composition
      * properties.
@@ -569,20 +646,22 @@ public class ImeAdapterImpl
      * @param alwaysHide Whether the keyboard should be unconditionally hidden.
      * @param text The String contents of the field being edited.
      * @param selectionStart The character offset of the selection start, or the caret position if
-     *                       there is no selection.
+     *     there is no selection.
      * @param selectionEnd The character offset of the selection end, or the caret position if there
-     *                     is no selection.
+     *     is no selection.
      * @param compositionStart The character offset of the composition start, or -1 if there is no
-     *                         composition.
+     *     composition.
      * @param compositionEnd The character offset of the composition end, or -1 if there is no
-     *                       selection.
+     *     selection.
      * @param replyToRequest True when the update was requested by IME.
-     * @param lastVkVisibilityRequest VK visibility request type if show/hide APIs are called
-     *         from JS.
+     * @param lastVkVisibilityRequest VK visibility request type if show/hide APIs are called from
+     *     JS.
      * @param vkPolicy VK policy type whether it is manual or automatic.
+     * @param imeTextSpans an array of span information (such as spelling and grammar markers).
      */
+    @VisibleForTesting
     @CalledByNative
-    private void updateState(
+    /*package*/ void updateState(
             int textInputType,
             int textInputFlags,
             int textInputMode,
@@ -596,7 +675,8 @@ public class ImeAdapterImpl
             int compositionEnd,
             boolean replyToRequest,
             int lastVkVisibilityRequest,
-            int vkPolicy) {
+            int vkPolicy,
+            ImeTextSpan[] imeTextSpans) {
         TraceEvent.begin("ImeAdapter.updateState");
         try {
             if (DEBUG_LOGS) {
@@ -642,13 +722,7 @@ public class ImeAdapterImpl
 
             boolean editable = focusedNodeEditable();
             boolean password = textInputType == TextInputType.PASSWORD;
-            if (mNodeEditable != editable || mNodePassword != password) {
-                for (ImeEventObserver observer : mEventObservers) {
-                    observer.onNodeAttributeUpdated(editable, password);
-                }
-                mNodeEditable = editable;
-                mNodePassword = password;
-            }
+            updateNodeAttributes(editable, password);
             if (mCursorAnchorInfoController != null
                     && (!TextUtils.equals(mLastText, text)
                             || mLastSelectionStart != selectionStart
@@ -689,8 +763,55 @@ public class ImeAdapterImpl
                 boolean singleLine =
                         mTextInputType != TextInputType.TEXT_AREA
                                 && mTextInputType != TextInputType.CONTENT_EDITABLE;
+
+                CharSequence textParam;
+                if (imeTextSpans == null || imeTextSpans.length == 0) {
+                    textParam = text;
+                } else {
+                    SpannableString spannable = new SpannableString(text);
+                    for (ImeTextSpan info : imeTextSpans) {
+                        int flags = 0;
+
+                        // Autocorrect spans are intentionally omitted here. They are used
+                        // internally for rendering the underline but are not reported to the IME
+                        // to prevent unexpected behavior in the IME.
+                        if (mAutocorrectManager != null
+                                && ContentFeatureMap.isEnabled(
+                                        ContentFeatures.ANDROID_PK_AUTOCORRECT_UNDERLINE)
+                                && info.getType() == ImeTextSpanType.AUTOCORRECT) {
+                            continue;
+                        }
+
+                        if (info.getType() == ImeTextSpanType.MISSPELLING_SUGGESTION) {
+                            flags = SuggestionSpan.FLAG_MISSPELLED;
+                        } else if (info.getType() == ImeTextSpanType.GRAMMAR_SUGGESTION) {
+                            flags = SuggestionSpan.FLAG_GRAMMAR_ERROR;
+                        }
+
+                        // When we decide to show the system's suggestion menu, then we should use
+                        // FLAG_EASY_CORRECT to tell the IME not to show their custom suggestion
+                        // menu.
+                        if (!info.shouldHideSuggestionMenu()) {
+                            flags = flags | SuggestionSpan.FLAG_EASY_CORRECT;
+                        }
+
+                        SuggestionSpan suggestionSpan =
+                                new SuggestionSpan(
+                                        ContextUtils.getApplicationContext(),
+                                        info.getSuggestions(),
+                                        flags);
+
+                        spannable.setSpan(
+                                suggestionSpan,
+                                info.getStartOffset(),
+                                info.getEndOffset(),
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                    textParam = spannable;
+                }
+
                 mInputConnection.updateStateOnUiThread(
-                        text,
+                        textParam,
                         selectionStart,
                         selectionEnd,
                         compositionStart,
@@ -728,6 +849,16 @@ public class ImeAdapterImpl
         if (containerView.getResources().getConfiguration().keyboard
                 != Configuration.KEYBOARD_NOKEYS) {
             mWebContents.scrollFocusedEditableNodeIntoView();
+        }
+    }
+
+    private void updateNodeAttributes(boolean isEditable, boolean isPassword) {
+        if (mNodeEditable != isEditable || mNodePassword != isPassword) {
+            for (ImeEventObserver observer : mEventObservers) {
+                observer.onNodeAttributeUpdated(isEditable, isPassword);
+            }
+            mNodeEditable = isEditable;
+            mNodePassword = isPassword;
         }
     }
 
@@ -774,7 +905,7 @@ public class ImeAdapterImpl
         if (!isValid()) return;
         if (DEBUG_LOGS) Log.i(TAG, "hideKeyboard");
         View view = mViewDelegate.getContainerView();
-        if (mInputMethodManagerWrapper.isActive(view)) {
+        if (view != null && mInputMethodManagerWrapper.isActive(view)) {
             // NOTE: we should not set ResultReceiver here. Otherwise, IMM will own
             // ImeAdapter even after input method goes away and result gets received.
             mInputMethodManagerWrapper.hideSoftInputFromWindow(view.getWindowToken(), 0, null);
@@ -864,6 +995,19 @@ public class ImeAdapterImpl
         }
     }
 
+    /** Resets IME adapter and hides keyboard. Note that this will also unblock input connection. */
+    @Override
+    public void resetAndHideKeyboard() {
+        if (DEBUG_LOGS) Log.i(TAG, "resetAndHideKeyboard");
+        mTextInputType = TextInputType.NONE;
+        mTextInputFlags = 0;
+        mTextInputMode = WebTextInputMode.DEFAULT;
+        mRestartInputOnNextStateUpdate = false;
+        updateNodeAttributes(/* isEditable= */ false, mNodePassword);
+        // This will trigger unblocking if necessary.
+        hideKeyboard();
+    }
+
     private static boolean isTextInputType(int type) {
         return type != TextInputType.NONE && !InputDialogContainer.isDialogInputType(type);
     }
@@ -879,18 +1023,6 @@ public class ImeAdapterImpl
         }
         if (mInputConnection != null) return mInputConnection.sendKeyEventOnUiThread(event);
         return sendKeyEvent(event);
-    }
-
-    /** Resets IME adapter and hides keyboard. Note that this will also unblock input connection. */
-    public void resetAndHideKeyboard() {
-        if (DEBUG_LOGS) Log.i(TAG, "resetAndHideKeyboard");
-        mTextInputType = TextInputType.NONE;
-        mTextInputFlags = 0;
-        mTextInputMode = WebTextInputMode.DEFAULT;
-        mRestartInputOnNextStateUpdate = false;
-        mNodeEditable = false;
-        // This will trigger unblocking if necessary.
-        hideKeyboard();
     }
 
     @CalledByNative
@@ -992,8 +1124,7 @@ public class ImeAdapterImpl
     @Override
     public void advanceFocusForIME(int focusType) {
         if (mNativeImeAdapterAndroid == 0) return;
-        ImeAdapterImplJni.get()
-                .advanceFocusForIME(mNativeImeAdapterAndroid, ImeAdapterImpl.this, focusType);
+        ImeAdapterImplJni.get().advanceFocusForIME(mNativeImeAdapterAndroid, focusType);
     }
 
     public void sendSyntheticKeyPress(int keyCode, int flags) {
@@ -1031,14 +1162,74 @@ public class ImeAdapterImpl
 
     boolean sendCompositionToNative(
             CharSequence text, int newCursorPosition, boolean isCommit, int unicodeFromKeyEvent) {
-        if (!isValid()) return false;
+        return sendCompositionToNative(
+                text, newCursorPosition, isCommit, unicodeFromKeyEvent, false);
+    }
 
+    boolean sendCompositionToNative(
+            CharSequence text,
+            int newCursorPosition,
+            boolean isCommit,
+            int unicodeFromKeyEvent,
+            boolean isTextSuggestionSelected) {
+        if (!isValid()) return false;
         onImeEvent();
         long timestampMs = SystemClock.uptimeMillis();
+
+        // HACK: When the user types text using a physical keyboard, Gboard consumes key down events
+        // and commits the typed characters even if there is no conversion happening. This doesn't
+        // work well with web apps expecting keypress DOM events. b/416494348
+        // Ideally Gboard should be fixed to send the consumed key events back to chrome using the
+        // sendKeyEvent() API, but as a workaround here we send the corresponding key down event
+        // captured in onKeyPreIme() if any.
+        if (isCommit && !mKeyDownEvents.isEmpty() && text.length() == 1) {
+            removeOldKeyDownEvents();
+            // Look for a key down event that matches with the committed text.
+            KeyEvent lastKeyDownEvent = null;
+            for (KeyEvent event : mKeyDownEvents) {
+                if (Character.toString(event.getUnicodeChar()).contentEquals(text)) {
+                    lastKeyDownEvent = event;
+                    // If there is a matching event, remove all events before it.
+                    Iterator<KeyEvent> it = mKeyDownEvents.iterator();
+                    while (it.hasNext()) {
+                        KeyEvent currentEvent = it.next();
+                        it.remove();
+                        if (currentEvent == event) {
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+
+            if (lastKeyDownEvent != null) {
+                if (DEBUG_LOGS) {
+                    Log.i(
+                            TAG,
+                            "sendCompositionToNative: Found a key down event " + lastKeyDownEvent);
+                }
+                ImeAdapterImplJni.get()
+                        .sendKeyEvent(
+                                mNativeImeAdapterAndroid,
+                                lastKeyDownEvent,
+                                EventType.KEY_DOWN,
+                                getModifiers(lastKeyDownEvent.getMetaState()),
+                                lastKeyDownEvent.getEventTime(),
+                                lastKeyDownEvent.getKeyCode(),
+                                lastKeyDownEvent.getScanCode(),
+                                false,
+                                lastKeyDownEvent.getUnicodeChar());
+
+                if (mAutocorrectManager != null) {
+                    mAutocorrectManager.onCommitText();
+                }
+                return true;
+            }
+        }
+
         ImeAdapterImplJni.get()
                 .sendKeyEvent(
                         mNativeImeAdapterAndroid,
-                        ImeAdapterImpl.this,
                         null,
                         EventType.RAW_KEY_DOWN,
                         0,
@@ -1056,6 +1247,14 @@ public class ImeAdapterImpl
                             text,
                             text.toString(),
                             newCursorPosition);
+            // Gboard signals autocorrect by calling commitCorrection() after a deletion,
+            // followed by commitText(). We append the underline here because the text
+            // must be committed before the span can be applied to it.
+            if (mAutocorrectManager != null) {
+                mAutocorrectManager.maybeAppendAutocorrectUnderlineSpan();
+                mAutocorrectManager.onCommitText();
+            }
+
         } else {
             ImeAdapterImplJni.get()
                     .setComposingText(
@@ -1063,13 +1262,13 @@ public class ImeAdapterImpl
                             ImeAdapterImpl.this,
                             text,
                             text.toString(),
-                            newCursorPosition);
+                            newCursorPosition,
+                            isTextSuggestionSelected);
         }
 
         ImeAdapterImplJni.get()
                 .sendKeyEvent(
                         mNativeImeAdapterAndroid,
-                        ImeAdapterImpl.this,
                         null,
                         EventType.KEY_UP,
                         0,
@@ -1083,7 +1282,7 @@ public class ImeAdapterImpl
 
     boolean finishComposingText() {
         if (!isValid()) return false;
-        ImeAdapterImplJni.get().finishComposingText(mNativeImeAdapterAndroid, ImeAdapterImpl.this);
+        ImeAdapterImplJni.get().finishComposingText(mNativeImeAdapterAndroid);
         return true;
     }
 
@@ -1110,7 +1309,6 @@ public class ImeAdapterImpl
         return ImeAdapterImplJni.get()
                 .sendKeyEvent(
                         mNativeImeAdapterAndroid,
-                        ImeAdapterImpl.this,
                         event,
                         type,
                         getModifiers(event.getMetaState()),
@@ -1135,7 +1333,6 @@ public class ImeAdapterImpl
         ImeAdapterImplJni.get()
                 .sendKeyEvent(
                         mNativeImeAdapterAndroid,
-                        ImeAdapterImpl.this,
                         null,
                         EventType.RAW_KEY_DOWN,
                         0,
@@ -1145,12 +1342,10 @@ public class ImeAdapterImpl
                         false,
                         0);
         ImeAdapterImplJni.get()
-                .deleteSurroundingText(
-                        mNativeImeAdapterAndroid, ImeAdapterImpl.this, beforeLength, afterLength);
+                .deleteSurroundingText(mNativeImeAdapterAndroid, beforeLength, afterLength);
         ImeAdapterImplJni.get()
                 .sendKeyEvent(
                         mNativeImeAdapterAndroid,
-                        ImeAdapterImpl.this,
                         null,
                         EventType.KEY_UP,
                         0,
@@ -1176,7 +1371,6 @@ public class ImeAdapterImpl
         ImeAdapterImplJni.get()
                 .sendKeyEvent(
                         mNativeImeAdapterAndroid,
-                        ImeAdapterImpl.this,
                         null,
                         EventType.RAW_KEY_DOWN,
                         0,
@@ -1187,11 +1381,10 @@ public class ImeAdapterImpl
                         0);
         ImeAdapterImplJni.get()
                 .deleteSurroundingTextInCodePoints(
-                        mNativeImeAdapterAndroid, ImeAdapterImpl.this, beforeLength, afterLength);
+                        mNativeImeAdapterAndroid, beforeLength, afterLength);
         ImeAdapterImplJni.get()
                 .sendKeyEvent(
                         mNativeImeAdapterAndroid,
-                        ImeAdapterImpl.this,
                         null,
                         EventType.KEY_UP,
                         0,
@@ -1204,16 +1397,40 @@ public class ImeAdapterImpl
     }
 
     /**
+     * Send a request to the native counterpart to replace a given range of characters with the
+     * given text.
+     *
+     * @param start The character index where the replacement should start. Value is 0 or greater
+     * @param end the character index where the replacement should end. Value is 0 or greater
+     * @param text the text to replace.
+     * @param nextCursorPosition the new cursor position around the text.
+     * @return Whether the native counterpart of ImeAdapter received the call.
+     */
+    boolean replaceText(int start, int end, CharSequence text, int newCursorPosition) {
+        if (!isValid()) return false;
+
+        ImeAdapterImplJni.get().finishComposingText(mNativeImeAdapterAndroid);
+        ImeAdapterImplJni.get()
+                .replaceText(
+                        mNativeImeAdapterAndroid,
+                        ImeAdapterImpl.this,
+                        start,
+                        end,
+                        text.toString(),
+                        newCursorPosition);
+        return true;
+    }
+
+    /**
      * Send a request to the native counterpart to set the selection to given range.
+     *
      * @param start Selection start index.
      * @param end Selection end index.
      * @return Whether the native counterpart of ImeAdapter received the call.
      */
     boolean setEditableSelectionOffsets(int start, int end) {
         if (!isValid()) return false;
-        ImeAdapterImplJni.get()
-                .setEditableSelectionOffsets(
-                        mNativeImeAdapterAndroid, ImeAdapterImpl.this, start, end);
+        ImeAdapterImplJni.get().setEditableSelectionOffsets(mNativeImeAdapterAndroid, start, end);
         return true;
     }
 
@@ -1226,11 +1443,9 @@ public class ImeAdapterImpl
     boolean setComposingRegion(int start, int end) {
         if (!isValid()) return false;
         if (start <= end) {
-            ImeAdapterImplJni.get()
-                    .setComposingRegion(mNativeImeAdapterAndroid, ImeAdapterImpl.this, start, end);
+            ImeAdapterImplJni.get().setComposingRegion(mNativeImeAdapterAndroid, start, end);
         } else {
-            ImeAdapterImplJni.get()
-                    .setComposingRegion(mNativeImeAdapterAndroid, ImeAdapterImpl.this, end, start);
+            ImeAdapterImplJni.get().setComposingRegion(mNativeImeAdapterAndroid, end, start);
         }
         return true;
     }
@@ -1253,23 +1468,40 @@ public class ImeAdapterImpl
             mRestartInputOnNextStateUpdate = true;
         }
 
-        if (mWebContents.getStylusWritingHandler() == null) {
-            return;
-        }
+        View containerView = getContainerView();
+
         // Update edit bounds to stylus writing service.
-        Rect editableNodeBounds = new Rect();
-        if (isEditable) {
-            editableNodeBounds.set(nodeLeftDip, nodeTopDip, nodeRightDip, nodeBottomDip);
+        if (mWebContents.getStylusWritingHandler() != null) {
+            RenderCoordinatesImpl coords = mWebContents.getRenderCoordinates();
+            Rect editableNodeBounds = new Rect();
+            if (isEditable) {
+                editableNodeBounds.set(nodeLeftDip, nodeTopDip, nodeRightDip, nodeBottomDip);
+            }
+            mWebContents
+                    .getStylusWritingHandler()
+                    .onFocusedNodeChanged(
+                            editableNodeBounds,
+                            isEditable,
+                            containerView,
+                            coords.getDeviceScaleFactor(),
+                            coords.getContentOffsetYPixInt());
         }
-        float deviceScale = mWebContents.getRenderCoordinates().getDeviceScaleFactor();
-        mWebContents
-                .getStylusWritingHandler()
-                .onFocusedNodeChanged(
-                        editableNodeBounds,
-                        isEditable,
-                        mViewDelegate.getContainerView(),
-                        deviceScale,
-                        mWebContents.getRenderCoordinates().getContentOffsetYPixInt());
+
+        // Request view system keeps focused element on screen.
+        // Note: `SDK_INT_FULL` added in `BAKLAVA`, hence two checks.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
+                && Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
+                && ContentFeatureList.sAccessibilityMagnificationFollowsFocus.isEnabled()) {
+            Rect nodePix = fromCssToDevicePix(nodeLeftDip, nodeTopDip, nodeRightDip, nodeBottomDip);
+            if (!nodePix.isEmpty()) {
+                containerView.requestRectangleOnScreen(
+                        nodePix,
+                        /* immediate= */ false,
+                        View.RECTANGLE_ON_SCREEN_REQUEST_SOURCE_INPUT_FOCUS);
+            }
+        }
+        // Do nothing if new 36.1 `requestRectangleOnScreen()` API with request source
+        // parameter is unavailable.
     }
 
     @CalledByNative
@@ -1326,8 +1558,7 @@ public class ImeAdapterImpl
         if (!isValid()) return false;
         // You won't get state update anyways.
         if (mInputConnection == null) return false;
-        return ImeAdapterImplJni.get()
-                .requestTextInputStateUpdate(mNativeImeAdapterAndroid, ImeAdapterImpl.this);
+        return ImeAdapterImplJni.get().requestTextInputStateUpdate(mNativeImeAdapterAndroid);
     }
 
     /** Notified when IME requested Chrome to change the cursor update mode. */
@@ -1340,13 +1571,49 @@ public class ImeAdapterImpl
         if (isValid()) {
             ImeAdapterImplJni.get()
                     .requestCursorUpdate(
-                            mNativeImeAdapterAndroid,
-                            ImeAdapterImpl.this,
-                            immediateRequest,
-                            monitorRequest);
+                            mNativeImeAdapterAndroid, immediateRequest, monitorRequest);
         }
         return mCursorAnchorInfoController.onRequestCursorUpdates(
                 immediateRequest, monitorRequest, getContainerView());
+    }
+
+    @CalledByNative
+    void onCommitContentResult(boolean success) {
+        if (!success) {
+            try {
+                // If the rich content commit fails, display the failure message.
+                Toast.makeText(
+                                getContainerView().getContext(),
+                                R.string.rich_content_commit_failure_message,
+                                Toast.LENGTH_SHORT)
+                        .show();
+            } catch (WindowManager.BadTokenException e) {
+                Log.w(
+                        TAG,
+                        "Failed to display message toast to notify the rich content commit"
+                                + " failure.");
+            }
+        }
+    }
+
+    /**
+     * Sends rich content into the current focused text field
+     *
+     * @param bytes binary data of therich content to be inserted
+     * @param extension the file extension of the rich content to be inserted
+     * @return whether the insertion is successful.
+     */
+    boolean commitContent(byte[] bytes, String extension) {
+        onImeEvent();
+        if (isValid()
+                && ImeAdapterImplJni.get()
+                        .insertMediaFromBytes(mNativeImeAdapterAndroid, bytes, extension)) {
+            return true;
+
+        } else {
+            onCommitContentResult(false);
+            return false;
+        }
     }
 
     /** Lazily creates/returns a StylusWritingImeCallback object. */
@@ -1412,10 +1679,7 @@ public class ImeAdapterImpl
                             }
                             ImeAdapterImplJni.get()
                                     .handleStylusWritingGestureAction(
-                                            mNativeImeAdapterAndroid,
-                                            ImeAdapterImpl.this,
-                                            id,
-                                            gestureData.serialize());
+                                            mNativeImeAdapterAndroid, id, gestureData.serialize());
                         }
 
                         @Override
@@ -1428,6 +1692,26 @@ public class ImeAdapterImpl
     }
 
     /**
+     * Converts bounds from CSS pixels to device pixels, accounting for page scale, device scale,
+     * and content Y offset.
+     *
+     * @param left left X coordinate in CSS pixels
+     * @param top top Y coordinate in CSS pixels
+     * @param right right X coordinate in CSS pixels
+     * @param bottom bottom Y coordinate in CSS pixels
+     * @return {@link Rect} with the device pixel equivalents of the provided coordinates.
+     */
+    private Rect fromCssToDevicePix(float left, float top, float right, float bottom) {
+        RenderCoordinatesImpl coords = mWebContents.getRenderCoordinates();
+        final int topOffset = coords.getContentOffsetYPixInt();
+        return new Rect(
+                (int) coords.fromLocalCssToPix(left),
+                ((int) coords.fromLocalCssToPix(top)) + topOffset,
+                (int) coords.fromLocalCssToPix(right),
+                ((int) coords.fromLocalCssToPix(bottom)) + topOffset);
+    }
+
+    /**
      * Update the cached CursorAnchorInfo data. This may or may not trigger an update to the
      * platform.
      *
@@ -1435,8 +1719,34 @@ public class ImeAdapterImpl
      *     that no update is needed.
      */
     void updateCursorAnchorInfo(InputCursorAnchorInfo cursorAnchorInfo) {
-        mCursorAnchorInfoController.updateCursorAnchorInfoData(
-                cursorAnchorInfo, getContainerView());
+        View containerView = getContainerView();
+        mCursorAnchorInfoController.updateCursorAnchorInfoData(cursorAnchorInfo, containerView);
+
+        // Request view system keep caret on screen when moved.
+        if (cursorAnchorInfo.insertionMarker != null
+                && ContentFeatureList.sAccessibilityMagnificationFollowsFocus.isEnabled()) {
+            // Convert caret bounds from CSS pixels to device pixels relative to root view.
+            var caretCss = cursorAnchorInfo.insertionMarker;
+            Rect caretPix =
+                    fromCssToDevicePix(
+                            caretCss.x,
+                            caretCss.y,
+                            caretCss.x + caretCss.width,
+                            caretCss.y + caretCss.height);
+
+            // Note: `SDK_INT_FULL` added in `BAKLAVA`, hence two checks.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
+                    && Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
+                containerView.requestRectangleOnScreen(
+                        caretPix,
+                        /* immediate= */ false,
+                        View.RECTANGLE_ON_SCREEN_REQUEST_SOURCE_TEXT_CURSOR);
+            } else {
+                // Fallback to previous API (where `requestRectangleOnScreen()` calls are assumed
+                // to come from text cursor moves).
+                containerView.requestRectangleOnScreen(caretPix);
+            }
+        }
     }
 
     /**
@@ -1489,7 +1799,14 @@ public class ImeAdapterImpl
     @CalledByNative
     private void onResizeScrollableViewport(boolean contentsHeightReduced) {
         if (!contentsHeightReduced) {
-            cancelRequestToScrollFocusedEditableNodeIntoView();
+            // Note: When the keyboard is shown, the viewport height can grow and shrink as various
+            // pieces of state are updated asynchronously. If we're waiting to scroll (non-empty
+            // mFocusPreOSKViewportRect), don't scroll yet, but don't cancel the request either.
+            // TODO(b/462636368): Avoid excessive churn in the Blink viewport height.
+            if (!ContentFeatureMap.isEnabled(
+                    ContentInternalFeatures.SCROLL_AFTER_OSK_VIEWPORT_SHRINK_FIX)) {
+                cancelRequestToScrollFocusedEditableNodeIntoView();
+            }
             return;
         }
 
@@ -1607,7 +1924,8 @@ public class ImeAdapterImpl
                                 suggestionHighlightColor,
                                 isAutoCorrectionSpan
                                         ? new String[0]
-                                        : suggestionSpan.getSuggestions());
+                                        : suggestionSpan.getSuggestions(),
+                                /* shouldHideSuggestionMenu= */ !isEasyCorrectSpan);
             }
         }
     }
@@ -1619,11 +1937,42 @@ public class ImeAdapterImpl
     }
 
     @CalledByNative
-    private void onConnectedToRenderProcess() {
+    @VisibleForTesting
+    void onConnectedToRenderProcess() {
         if (DEBUG_LOGS) Log.i(TAG, "onConnectedToRenderProcess");
         mIsConnected = true;
         createInputConnectionFactory();
         resetAndHideKeyboard();
+    }
+
+    void performSpellCheck() {
+        if (!isValid()) return;
+        ImeAdapterImplJni.get().performSpellCheck(mNativeImeAdapterAndroid);
+    }
+
+    void commitCorrection(CorrectionInfo correctionInfo) {
+        if (!isValid()) return;
+        if (mAutocorrectManager == null) return;
+        mAutocorrectManager.handlePendingCorrection(correctionInfo);
+    }
+
+    @Override
+    public void appendAutocorrectUnderlineSpan(int start, int end) {
+        if (!isValid()) return;
+        if (mAutocorrectManager == null) return;
+        if (DEBUG_LOGS) {
+            Log.i(TAG, "appendAutocorrectUnderlineSpan: start=[%d], end=[%d]", start, end);
+        }
+        ImeAdapterImplJni.get()
+                .appendAutocorrectUnderlineSpan(mNativeImeAdapterAndroid, start, end);
+    }
+
+    @Override
+    public void clearAllAutocorrectUnderlineSpans() {
+        if (!isValid()) return;
+        if (mAutocorrectManager == null) return;
+        if (DEBUG_LOGS) Log.i(TAG, "clearAllAutocorrectUnderlineSpans");
+        ImeAdapterImplJni.get().clearAllAutocorrectUnderlineSpans(mNativeImeAdapterAndroid);
     }
 
     @NativeMethods
@@ -1632,7 +1981,6 @@ public class ImeAdapterImpl
 
         boolean sendKeyEvent(
                 long nativeImeAdapterAndroid,
-                ImeAdapterImpl caller,
                 @Nullable KeyEvent event,
                 int type,
                 int modifiers,
@@ -1656,51 +2004,61 @@ public class ImeAdapterImpl
                 boolean removeOnFinishComposing,
                 int underlineColor,
                 int suggestionHighlightColor,
-                String[] suggestions);
+                String[] suggestions,
+                boolean shouldHideSuggestionMenu);
 
         void setComposingText(
                 long nativeImeAdapterAndroid,
-                ImeAdapterImpl caller,
+                ImeAdapterImpl self,
                 CharSequence text,
                 String textStr,
-                int newCursorPosition);
+                int newCursorPosition,
+                boolean isTextSuggestionSelected);
 
         void commitText(
                 long nativeImeAdapterAndroid,
-                ImeAdapterImpl caller,
+                ImeAdapterImpl self,
                 CharSequence text,
                 String textStr,
                 int newCursorPosition);
 
-        void finishComposingText(long nativeImeAdapterAndroid, ImeAdapterImpl caller);
+        void replaceText(
+                long nativeImeAdapterAndroid,
+                ImeAdapterImpl self,
+                int start,
+                int end,
+                String text,
+                int newCursorPosition);
 
-        void setEditableSelectionOffsets(
-                long nativeImeAdapterAndroid, ImeAdapterImpl caller, int start, int end);
+        boolean insertMediaFromBytes(long nativeImeAdapterAndroid, byte[] bytes, String extension);
 
-        void setComposingRegion(
-                long nativeImeAdapterAndroid, ImeAdapterImpl caller, int start, int end);
+        void finishComposingText(long nativeImeAdapterAndroid);
 
-        void deleteSurroundingText(
-                long nativeImeAdapterAndroid, ImeAdapterImpl caller, int before, int after);
+        void setEditableSelectionOffsets(long nativeImeAdapterAndroid, int start, int end);
 
-        void deleteSurroundingTextInCodePoints(
-                long nativeImeAdapterAndroid, ImeAdapterImpl caller, int before, int after);
+        void setComposingRegion(long nativeImeAdapterAndroid, int start, int end);
 
-        boolean requestTextInputStateUpdate(long nativeImeAdapterAndroid, ImeAdapterImpl caller);
+        void deleteSurroundingText(long nativeImeAdapterAndroid, int before, int after);
+
+        void deleteSurroundingTextInCodePoints(long nativeImeAdapterAndroid, int before, int after);
+
+        boolean requestTextInputStateUpdate(long nativeImeAdapterAndroid);
 
         void requestCursorUpdate(
-                long nativeImeAdapterAndroid,
-                ImeAdapterImpl caller,
-                boolean immediateRequest,
-                boolean monitorRequest);
+                long nativeImeAdapterAndroid, boolean immediateRequest, boolean monitorRequest);
 
-        void advanceFocusForIME(long nativeImeAdapterAndroid, ImeAdapterImpl caller, int focusType);
+        void advanceFocusForIME(long nativeImeAdapterAndroid, int focusType);
+
+        String[] getSupportedMimeTypes(long nativeImeAdapterAndroid);
 
         // Stylus Writing
         void handleStylusWritingGestureAction(
-                long nativeImeAdapterAndroid,
-                ImeAdapterImpl caller,
-                int id,
-                ByteBuffer gestureData);
+                long nativeImeAdapterAndroid, int id, ByteBuffer gestureData);
+
+        void performSpellCheck(long nativeImeAdapterAndroid);
+
+        void appendAutocorrectUnderlineSpan(long nativeImeAdapterAndroid, int start, int end);
+
+        void clearAllAutocorrectUnderlineSpans(long nativeImeAdapterAndroid);
     }
 }

@@ -11,23 +11,19 @@
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
 #include "chrome/browser/extensions/extension_management_internal.h"
-#include "chrome/browser/extensions/extension_service.h"
+#include "chrome/browser/extensions/external_provider_manager.h"
 #include "chrome/browser/extensions/mv2_experiment_stage.h"
-#include "chrome/browser/extensions/unpacked_installer.h"
 #include "chrome/browser/profiles/profile.h"
-#include "components/policy/core/browser/browser_policy_connector.h"
-#include "components/policy/core/common/mock_configuration_policy_provider.h"
-#include "components/policy/core/common/policy_map.h"
-#include "components/policy/core/common/policy_types.h"
-#include "components/policy/policy_constants.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/test/browser_test.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/mock_external_provider.h"
 #include "extensions/browser/pref_names.h"
 #include "extensions/browser/test_extension_registry_observer.h"
+#include "extensions/browser/unpacked_installer.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_features.h"
 #include "extensions/common/feature_switch.h"
@@ -75,12 +71,6 @@ MV2ExperimentStage GetExperimentStageForTest(std::string_view test_name) {
       {"PRE_MarkingGlobalNoticeAsAcknowledged", MV2ExperimentStage::kWarning},
       {"MarkingGlobalNoticeAsAcknowledged",
        MV2ExperimentStage::kDisableWithReEnable},
-      {"PRE_PRE_ExtensionsAreReEnabledIfPolicyChangesOnStartup",
-       MV2ExperimentStage::kWarning},
-      {"PRE_ExtensionsAreReEnabledIfPolicyChangesOnStartup",
-       MV2ExperimentStage::kDisableWithReEnable},
-      {"ExtensionsAreReEnabledIfPolicyChangesOnStartup",
-       MV2ExperimentStage::kDisableWithReEnable},
       {"PRE_PRE_ExtensionsAreReEnabledIfExperimentDisabled",
        MV2ExperimentStage::kWarning},
       {"PRE_ExtensionsAreReEnabledIfExperimentDisabled",
@@ -118,38 +108,6 @@ MV2ExperimentStage GetExperimentStageForTest(std::string_view test_name) {
       << "You need to add a new test stage entry into this collection.";
 }
 
-enum class MV2PolicyLevel {
-  kUnset,
-  kAllowed,
-  kDisallowed,
-  kAllowedForAdminInstalledOnly,
-};
-
-// Each test may have a different desired policy setting. Store them here so the
-// test harness properly instantiates them. If a test isn't specified, it
-// defaults to not setting the policy.
-MV2PolicyLevel GetPolicyLevelForTest(std::string_view test_name) {
-  struct {
-    const char* test_name;
-    MV2PolicyLevel policy_level;
-  } test_stages[] = {
-      {"PRE_PRE_ExtensionsAreReEnabledIfPolicyChangesOnStartup",
-       MV2PolicyLevel::kUnset},
-      {"PRE_ExtensionsAreReEnabledIfPolicyChangesOnStartup",
-       MV2PolicyLevel::kUnset},
-      {"ExtensionsAreReEnabledIfPolicyChangesOnStartup",
-       MV2PolicyLevel::kAllowed},
-  };
-
-  for (const auto& test_stage : test_stages) {
-    if (test_stage.test_name == test_name) {
-      return test_stage.policy_level;
-    }
-  }
-
-  return MV2PolicyLevel::kUnset;
-}
-
 }  // namespace
 
 class ManifestV2ExperimentManagerBrowserTest : public ExtensionBrowserTest {
@@ -170,8 +128,6 @@ class ManifestV2ExperimentManagerBrowserTest : public ExtensionBrowserTest {
 
     switch (experiment_stage) {
       case MV2ExperimentStage::kWarning:
-        enabled_features.push_back(
-            extensions_features::kExtensionManifestV2DeprecationWarning);
         disabled_features.push_back(
             extensions_features::kExtensionManifestV2Disabled);
         disabled_features.push_back(
@@ -181,44 +137,29 @@ class ManifestV2ExperimentManagerBrowserTest : public ExtensionBrowserTest {
         enabled_features.push_back(
             extensions_features::kExtensionManifestV2Disabled);
         disabled_features.push_back(
-            extensions_features::kExtensionManifestV2DeprecationWarning);
-        disabled_features.push_back(
             extensions_features::kExtensionManifestV2Unsupported);
         break;
       case MV2ExperimentStage::kUnsupported:
         enabled_features.push_back(
             extensions_features::kExtensionManifestV2Unsupported);
         disabled_features.push_back(
-            extensions_features::kExtensionManifestV2DeprecationWarning);
-        disabled_features.push_back(
             extensions_features::kExtensionManifestV2Disabled);
         break;
-      case MV2ExperimentStage::kNone:
-        NOTREACHED() << "Unhandled stage.";
     }
 
     PopulateAdditionalFeatures(enabled_features, disabled_features);
 
     feature_list_.InitWithFeatures(enabled_features, disabled_features);
 
-    policy_provider_.SetDefaultReturns(
-        /*is_initialization_complete_return=*/true,
-        /*is_first_policy_load_complete_return=*/true);
-    policy::BrowserPolicyConnector::SetPolicyProviderForTesting(
-        &policy_provider_);
-
     ExtensionBrowserTest::SetUp();
   }
 
   void TearDown() override {
-    policy::BrowserPolicyConnector::SetPolicyProviderForTesting(nullptr);
     ExtensionBrowserTest::TearDown();
   }
 
   void SetUpCommandLine(base::CommandLine* command_line) override {
     ExtensionBrowserTest::SetUpCommandLine(command_line);
-    SetMV2PolicyLevel(GetPolicyLevelForTest(
-        testing::UnitTest::GetInstance()->current_test_info()->name()));
   }
 
   void SetUpOnMainThread() override {
@@ -235,36 +176,6 @@ class ManifestV2ExperimentManagerBrowserTest : public ExtensionBrowserTest {
   // bypass their disabling for testing.
   bool ShouldAllowMV2Extensions() override { return false; }
 
-  // Sets the current level of the MV2 admin policy.
-  void SetMV2PolicyLevel(MV2PolicyLevel policy_level) {
-    std::optional<internal::GlobalSettings::ManifestV2Setting> pref_value;
-    switch (policy_level) {
-      case MV2PolicyLevel::kUnset:
-        break;
-      case MV2PolicyLevel::kAllowed:
-        pref_value = internal::GlobalSettings::ManifestV2Setting::kEnabled;
-        break;
-      case MV2PolicyLevel::kDisallowed:
-        pref_value = internal::GlobalSettings::ManifestV2Setting::kDisabled;
-        break;
-      case MV2PolicyLevel::kAllowedForAdminInstalledOnly:
-        pref_value = internal::GlobalSettings::ManifestV2Setting::
-            kEnabledForForceInstalled;
-        break;
-    }
-
-    if (!pref_value) {
-      return;
-    }
-
-    policy::PolicyMap policies;
-    policies.Set(policy::key::kExtensionManifestV2Availability,
-                 policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
-                 policy::POLICY_SOURCE_CLOUD,
-                 base::Value(static_cast<int>(*pref_value)), nullptr);
-    policy_provider_.UpdateChromePolicy(policies);
-  }
-
   void WaitForExtensionSystemReady() {
     base::RunLoop run_loop;
     ExtensionSystem::Get(profile())->ready().Post(
@@ -277,9 +188,9 @@ class ManifestV2ExperimentManagerBrowserTest : public ExtensionBrowserTest {
   void UninstallExtension(const ExtensionId& extension_id,
                           UninstallReason uninstall_reason) {
     base::RunLoop run_loop;
-    extension_service()->UninstallExtension(extension_id, uninstall_reason,
-                                            /*error=*/nullptr,
-                                            run_loop.QuitWhenIdleClosure());
+    extension_registrar()->UninstallExtension(extension_id, uninstall_reason,
+                                              /*error=*/nullptr,
+                                              run_loop.QuitWhenIdleClosure());
     run_loop.Run();
   }
 
@@ -339,7 +250,6 @@ class ManifestV2ExperimentManagerBrowserTest : public ExtensionBrowserTest {
       std::vector<base::test::FeatureRef>& disabled_features) {}
 
   base::test::ScopedFeatureList feature_list_;
-  testing::NiceMock<policy::MockConfigurationPolicyProvider> policy_provider_;
   base::HistogramTester histogram_tester_;
   std::optional<ukm::TestAutoSetUkmRecorder> ukm_recorder_;
 };
@@ -436,7 +346,7 @@ IN_PROC_BROWSER_TEST_F(ManifestV2ExperimentManagerBrowserTest,
   EXPECT_TRUE(GetUkmEntries().empty());
 
   // Re-enable the disabled extension.
-  extension_service()->EnableExtension(extension_id);
+  extension_registrar()->EnableExtension(extension_id);
 
   // The extension should be properly re-enabled, the disable reasons cleared,
   // and the extension should be marked as explicitly re-enabled.
@@ -624,59 +534,6 @@ IN_PROC_BROWSER_TEST_F(ManifestV2ExperimentManagerBrowserTest,
   EXPECT_TRUE(experiment_manager()->DidUserAcknowledgeNoticeGlobally());
 }
 
-// Tests that extensions are properly re-enabled on startup if they should no
-// longer be disabled because the policy setting changed.
-// First stage: Install an MV2 extension.
-IN_PROC_BROWSER_TEST_F(ManifestV2ExperimentManagerBrowserTest,
-                       PRE_PRE_ExtensionsAreReEnabledIfPolicyChangesOnStartup) {
-  EXPECT_EQ(MV2ExperimentStage::kWarning, GetActiveExperimentStage());
-
-  const Extension* extension = AddMV2Extension("Test MV2 Extension");
-  ASSERT_TRUE(extension);
-}
-// Second stage: MV2 deprecation experiment takes effect; extension is disabled.
-IN_PROC_BROWSER_TEST_F(ManifestV2ExperimentManagerBrowserTest,
-                       PRE_ExtensionsAreReEnabledIfPolicyChangesOnStartup) {
-  EXPECT_EQ(MV2ExperimentStage::kDisableWithReEnable,
-            GetActiveExperimentStage());
-
-  WaitForExtensionSystemReady();
-
-  const Extension* extension = GetExtensionByName(
-      "Test MV2 Extension", extension_registry()->disabled_extensions());
-  ASSERT_TRUE(extension);
-  const ExtensionId extension_id = extension->id();
-  EXPECT_THAT(extension_prefs()->GetDisableReasons(extension_id),
-              testing::UnorderedElementsAre(
-                  disable_reason::DISABLE_UNSUPPORTED_MANIFEST_VERSION));
-}
-// Third stage: The enterprise policy was changed to allow all MV2 extensions.
-// The extension should be automatically re-enabled.
-IN_PROC_BROWSER_TEST_F(ManifestV2ExperimentManagerBrowserTest,
-                       ExtensionsAreReEnabledIfPolicyChangesOnStartup) {
-  EXPECT_EQ(MV2ExperimentStage::kDisableWithReEnable,
-            GetActiveExperimentStage());
-
-  WaitForExtensionSystemReady();
-
-  const Extension* extension = GetExtensionByName(
-      "Test MV2 Extension", extension_registry()->enabled_extensions());
-  ASSERT_TRUE(extension);
-  const ExtensionId extension_id = extension->id();
-
-  EXPECT_TRUE(extension_prefs()->GetDisableReasons(extension_id).empty());
-  // The user didn't re-enable the extension, so it shouldn't be marked as such.
-  EXPECT_FALSE(WasExtensionReEnabledByUser(extension_id));
-
-  // The extension is reported as "unaffected" since it is now exempt from
-  // the experiments.
-  histogram_tester().ExpectTotalCount(
-      "Extensions.MV2Deprecation.MV2ExtensionState.Internal", 1);
-  histogram_tester().ExpectBucketCount(
-      "Extensions.MV2Deprecation.MV2ExtensionState.Internal",
-      ManifestV2ExperimentManager::MV2ExtensionState::kUnaffected, 1);
-}
-
 // Tests that if a user moves from a later experiment stage (disable with
 // re-enable) to an earlier one (warning), any disabled extensions will be
 // automatically re-enabled.
@@ -743,12 +600,14 @@ IN_PROC_BROWSER_TEST_F(ManifestV2ExperimentManagerBrowserTest,
   base::FilePath crx_path = test_data_dir_.AppendASCII("good.crx");
 
   // Install a new external extension.
+  ExternalProviderManager* external_provider_manager =
+      ExternalProviderManager::Get(profile());
   TestExtensionRegistryObserver observer(extension_registry());
   auto provider = std::make_unique<MockExternalProvider>(
-      extension_service(), mojom::ManifestLocation::kExternalPref);
+      external_provider_manager, mojom::ManifestLocation::kExternalPref);
   provider->UpdateOrAddExtension(kExtensionId, "1.0.0.0", crx_path);
-  extension_service()->AddProviderForTesting(std::move(provider));
-  extension_service()->CheckForExternalUpdates();
+  external_provider_manager->AddProviderForTesting(std::move(provider));
+  external_provider_manager->CheckForExternalUpdates();
 
   auto extension = observer.WaitForExtensionInstalled();
   EXPECT_EQ(extension->id(), kExtensionId);
@@ -895,7 +754,7 @@ IN_PROC_BROWSER_TEST_F(ManifestV2ExperimentManagerBrowserTest,
   }
 
   // Re-enable the first MV2 extension (this is allowed in this phase).
-  extension_service()->EnableExtension(extension_id1);
+  extension_registrar()->EnableExtension(extension_id1);
 
   // The first extension should be properly re-enabled, the disable reasons
   // cleared, and the extension should be marked as explicitly re-enabled.
@@ -978,12 +837,12 @@ IN_PROC_BROWSER_TEST_F(ManifestV2ExperimentManagerBrowserTest,
   base::RunLoop run_loop;
   std::string id;
   scoped_refptr<UnpackedInstaller> installer =
-      UnpackedInstaller::Create(extension_service());
+      UnpackedInstaller::Create(profile());
   auto on_complete = [&run_loop, &id](const Extension* extension,
                                       const base::FilePath& file_path,
-                                      const std::string& error) {
+                                      const std::u16string& error) {
     EXPECT_TRUE(extension);
-    EXPECT_EQ("", error);
+    EXPECT_EQ(u"", error);
     id = extension->id();
     run_loop.Quit();
   };
@@ -1012,13 +871,13 @@ IN_PROC_BROWSER_TEST_F(ManifestV2ExperimentManagerBrowserTest,
   test_dir.WriteManifest(kMv2Manifest);
 
   base::RunLoop run_loop;
-  std::string install_error;
+  std::u16string install_error;
   scoped_refptr<UnpackedInstaller> installer =
-      UnpackedInstaller::Create(extension_service());
+      UnpackedInstaller::Create(profile());
   auto on_complete = [&run_loop, &install_error](
                          const Extension* extension,
                          const base::FilePath& file_path,
-                         const std::string& error) {
+                         const std::u16string& error) {
     install_error = error;
     run_loop.Quit();
   };
@@ -1028,8 +887,8 @@ IN_PROC_BROWSER_TEST_F(ManifestV2ExperimentManagerBrowserTest,
   run_loop.Run();
 
   EXPECT_EQ(
-      "Cannot install extension because it uses an unsupported "
-      "manifest version.",
+      u"Cannot install extension because it uses an unsupported "
+      u"manifest version.",
       install_error);
 }
 

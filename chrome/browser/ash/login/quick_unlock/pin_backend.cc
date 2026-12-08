@@ -8,6 +8,7 @@
 
 #include "ash/constants/ash_features.h"
 #include "base/base64.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
@@ -26,8 +27,6 @@
 #include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/osauth/public/auth_session_storage.h"
 #include "components/account_id/account_id.h"
-#include "components/keep_alive_registry/keep_alive_types.h"
-#include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/prefs/pref_service.h"
 #include "components/user_manager/known_user.h"
 #include "components/user_manager/user.h"
@@ -141,37 +140,6 @@ void PinBackend::HasLoginSupport(BoolCallback result) {
   }
 
   PostResponse(std::move(result), !!cryptohome_backend_);
-}
-
-void PinBackend::MigrateToCryptohome(
-    Profile* profile,
-    std::unique_ptr<UserContext> user_context) {
-  if (resolving_backend_) {
-    on_cryptohome_support_received_.push_back(
-        base::BindOnce(&PinBackend::MigrateToCryptohome, base::Unretained(this),
-                       profile, std::move(user_context)));
-    return;
-  }
-
-  // No cryptohome support - nothing to migrate.
-  if (!cryptohome_backend_)
-    return;
-
-  // No pin in prefs - nothing to migrate.
-  QuickUnlockStorage* storage = QuickUnlockFactory::GetForProfile(profile);
-  if (!storage->pin_storage_prefs()->IsPinSet())
-    return;
-
-  // Make sure chrome does not restart while the migration is in progress (ie,
-  // to apply new flags).
-  scoped_keep_alive_ = std::make_unique<ScopedKeepAlive>(
-      KeepAliveOrigin::PIN_MIGRATION, KeepAliveRestartOption::DISABLED);
-
-  cryptohome_backend_->SetPin(
-      std::move(user_context), storage->pin_storage_prefs()->PinSecret(),
-      storage->pin_storage_prefs()->PinSalt(),
-      base::BindOnce(&PinBackend::OnPinMigrationAttemptComplete,
-                     base::Unretained(this), profile));
 }
 
 void PinBackend::IsSet(const AccountId& account_id, BoolCallback result) {
@@ -295,10 +263,11 @@ void PinBackend::SetWithContext(const AccountId& account_id,
     return;
   }
   QuickUnlockStorage* storage = GetPrefsBackend(account_id);
-  CHECK(storage);
-  // There may be a pref value if resetting PIN and the device now supports
-  // cryptohome-based PIN.
-  storage->pin_storage_prefs()->RemovePin();
+  if (!storage && storage->pin_storage_prefs()) {
+    // There may be a pref value if resetting PIN and the device now supports
+    // cryptohome-based PIN.
+    storage->pin_storage_prefs()->RemovePin();
+  }
   cryptohome_backend_->SetPin(
       std::move(user_context), pin, std::nullopt,
       base::BindOnce(&PinBackend::OnAuthOperation, token, std::move(did_set)));
@@ -492,18 +461,6 @@ void PinBackend::OnIsCryptohomeBackendSupported(bool is_supported) {
   on_cryptohome_support_received_.clear();
 }
 
-void PinBackend::OnPinMigrationAttemptComplete(
-    Profile* profile,
-    std::unique_ptr<UserContext> user_context,
-    std::optional<AuthenticationError> error) {
-  if (!error.has_value()) {
-    QuickUnlockStorage* storage = QuickUnlockFactory::GetForProfile(profile);
-    storage->pin_storage_prefs()->RemovePin();
-  }
-
-  scoped_keep_alive_.reset();
-}
-
 void PinBackend::OnCryptohomeAuthenticationResponse(
     const Key& key,
     AuthOperationCallback result,
@@ -613,6 +570,9 @@ void PinBackend::PinAutosubmitBackfill(const AccountId& account_id,
   if (PrefService(account_id)
           ->GetUserPrefValue(::prefs::kPinUnlockAutosubmitEnabled) != nullptr)
     return;
+
+  // Track when this operation is being performed.
+  base::debug::DumpWithoutCrashing();
 
   // Disabled if not allowed by policy. Since 'kPinUnlockAutosubmitEnabled'
   // is enabled by default, it is only false when recommended/mandatory by

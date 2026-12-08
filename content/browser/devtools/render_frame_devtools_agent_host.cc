@@ -11,10 +11,10 @@
 
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
-#include "base/lazy_instance.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "components/viz/common/buildflags.h"
@@ -70,7 +70,9 @@
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_iterator.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
+#include "content/public/common/child_process_id_util.h"
 #include "content/public/common/content_features.h"
 #include "services/network/public/mojom/network_service.mojom.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
@@ -85,6 +87,10 @@
 #include "content/browser/devtools/protocol/webauthn_handler.h"
 #endif
 
+#ifdef ENABLE_SMART_CARD
+#include "content/browser/devtools/protocol/smart_card_emulation_handler.h"
+#endif
+
 #if BUILDFLAG(USE_VIZ_DEBUGGER)
 #include "content/browser/devtools/protocol/visual_debugger_handler.h"
 #endif
@@ -94,16 +100,16 @@ namespace content {
 namespace {
 using RenderFrameDevToolsMap =
     std::map<FrameTreeNode*, RenderFrameDevToolsAgentHost*>;
-base::LazyInstance<RenderFrameDevToolsMap>::Leaky g_agent_host_instances =
-    LAZY_INSTANCE_INITIALIZER;
+RenderFrameDevToolsMap& GetAgentHostInstances() {
+  static base::NoDestructor<RenderFrameDevToolsMap> agent_host_instances;
+  return *agent_host_instances;
+}
 
 static bool g_was_ever_attached_to_any_frame = false;
 
 RenderFrameDevToolsAgentHost* FindAgentHost(FrameTreeNode* frame_tree_node) {
-  if (!g_agent_host_instances.IsCreated())
-    return nullptr;
-  auto it = g_agent_host_instances.Get().find(frame_tree_node);
-  return it == g_agent_host_instances.Get().end() ? nullptr : it->second;
+  auto it = GetAgentHostInstances().find(frame_tree_node);
+  return it == GetAgentHostInstances().end() ? nullptr : it->second;
 }
 
 bool ShouldCreateDevToolsForNode(FrameTreeNode* ftn) {
@@ -139,6 +145,18 @@ DevToolsAgentHostImpl* RenderFrameDevToolsAgentHost::GetFor(
     FrameTreeNode* frame_tree_node) {
   frame_tree_node = GetFrameTreeNodeAncestor(frame_tree_node);
   return FindAgentHost(frame_tree_node);
+}
+
+// static
+DevToolsAgentHostImpl* RenderFrameDevToolsAgentHost::GetForWithAncestorFallback(
+    FrameTreeNode* frame_tree_node) {
+  frame_tree_node = GetFrameTreeNodeAncestor(frame_tree_node);
+  DevToolsAgentHostImpl* agent_host = FindAgentHost(frame_tree_node);
+  if (agent_host || !frame_tree_node->parent()) {
+    return agent_host;
+  }
+  return FindAgentHost(
+      GetFrameTreeNodeAncestor(FrameTreeNode::From(frame_tree_node->parent())));
 }
 
 // static
@@ -252,7 +270,7 @@ void RenderFrameDevToolsAgentHost::UpdateRawHeadersAccess(
   }
   RenderProcessHost* rph = rfh->GetProcess();
   std::set<url::Origin> process_origins;
-  for (const auto& entry : g_agent_host_instances.Get()) {
+  for (const auto& entry : GetAgentHostInstances()) {
     RenderFrameHostImpl* frame_host = entry.second->frame_host_;
     if (!frame_host)
       continue;
@@ -265,7 +283,7 @@ void RenderFrameDevToolsAgentHost::UpdateRawHeadersAccess(
       process_origins.insert(frame_host->GetLastCommittedOrigin());
   }
   GetNetworkService()->SetRawHeadersAccess(
-      rph->GetDeprecatedID(),
+      ToRendererProcessId(rph->GetID()),
       std::vector<url::Origin>(process_origins.begin(), process_origins.end()));
 }
 
@@ -278,10 +296,13 @@ RenderFrameDevToolsAgentHost::RenderFrameDevToolsAgentHost(
   g_was_ever_attached_to_any_frame = true;
   AddRef();  // Balanced in DestroyOnRenderFrameGone.
   auto* wc = WebContentsImpl::FromRenderFrameHostImpl(frame_host);
+  CHECK(!wc->IsBeingDestroyed());
   WebContentsObserver::Observe(wc);
   SetFrameTreeNode(frame_tree_node);
   ChangeFrameHostAndObservedProcess(frame_host);
   render_frame_alive_ = frame_host_ && frame_host_->IsRenderFrameLive();
+  CHECK(!render_frame_alive_ ||
+        frame_host->GetProcess()->IsInitializedAndNotDead());
   if (frame_tree_node->GetFrameType() != FrameType::kPrimaryMainFrame &&
       frame_tree_node->GetFrameType() != FrameType::kPrerenderMainFrame) {
     render_frame_crashed_ = !render_frame_alive_;
@@ -295,7 +316,7 @@ RenderFrameDevToolsAgentHost::RenderFrameDevToolsAgentHost(
 void RenderFrameDevToolsAgentHost::SetFrameTreeNode(
     FrameTreeNode* frame_tree_node) {
   if (frame_tree_node_)
-    g_agent_host_instances.Get().erase(frame_tree_node_);
+    GetAgentHostInstances().erase(frame_tree_node_);
   frame_tree_node_ = frame_tree_node;
   if (frame_tree_node_) {
     DCHECK(web_contents() ==
@@ -304,7 +325,7 @@ void RenderFrameDevToolsAgentHost::SetFrameTreeNode(
     // we may get two agent hosts for the same FrameTreeNode.
     // That is definitely a bug, and we should fix that, and DCHECK
     // here that there is no other agent host.
-    g_agent_host_instances.Get()[frame_tree_node] = this;
+    GetAgentHostInstances()[frame_tree_node] = this;
   }
 }
 
@@ -321,6 +342,8 @@ bool RenderFrameDevToolsAgentHost::AttachSession(DevToolsSession* session) {
   if (!ShouldAllowSession(frame_host_, session)) {
     return false;
   }
+
+  const bool is_main_frame = !frame_tree_node_ || !frame_tree_node_->parent();
 
   if (frame_tree_node_ && !frame_tree_node_->parent() &&
       frame_tree_node_->is_on_initial_empty_document()) {
@@ -351,16 +374,23 @@ bool RenderFrameDevToolsAgentHost::AttachSession(DevToolsSession* session) {
   session->CreateAndAddHandler<protocol::InspectorHandler>();
   session->CreateAndAddHandler<protocol::IOHandler>(GetIOContext());
   session->CreateAndAddHandler<protocol::MemoryHandler>();
+#ifdef ENABLE_SMART_CARD
+  if (is_main_frame) {
+    session->CreateAndAddHandler<protocol::SmartCardEmulationHandler>(
+        content::WebContents::FromRenderFrameHost(frame_host_));
+  }
+#endif
 #if BUILDFLAG(USE_VIZ_DEBUGGER)
   session->CreateAndAddHandler<protocol::VisualDebuggerHandler>();
 #endif
-  if (!frame_tree_node_ || !frame_tree_node_->parent())
+  if (is_main_frame) {
     session->CreateAndAddHandler<protocol::OverlayHandler>();
+  }
   session->CreateAndAddHandler<protocol::NetworkHandler>(
       GetId(),
       frame_host_ ? frame_host_->devtools_frame_token()
                   : base::UnguessableToken(),
-      GetIOContext(),
+      GetIOContext(), session, /*maybe_storage_partition=*/nullptr,
       base::BindRepeating(
           &RenderFrameDevToolsAgentHost::UpdateResourceLoaderFactories,
           base::Unretained(this)),
@@ -375,9 +405,9 @@ bool RenderFrameDevToolsAgentHost::AttachSession(DevToolsSession* session) {
                           base::Unretained(this)));
   session->CreateAndAddHandler<protocol::SchemaHandler>();
   const bool may_attach_to_browser = session->GetClient()->IsTrusted();
-  session->CreateAndAddHandler<protocol::ServiceWorkerHandler>(
-      /* allow_inspect_worker= */ may_attach_to_browser);
-  session->CreateAndAddHandler<protocol::StorageHandler>(session->GetClient());
+  session->CreateAndAddHandler<protocol::ServiceWorkerHandler>();
+  session->CreateAndAddHandler<protocol::StorageHandler>(this,
+                                                         session->GetClient());
   session->CreateAndAddHandler<protocol::SystemInfoHandler>(
       /* is_browser_session= */ false);
   session->CreateAndAddHandler<protocol::TargetHandler>(
@@ -394,7 +424,7 @@ bool RenderFrameDevToolsAgentHost::AttachSession(DevToolsSession* session) {
       session->GetClient()->MayReadLocalFiles(),
       session->MakePrepareForReloadCallback());
   session->CreateAndAddHandler<protocol::SecurityHandler>();
-  if (!frame_tree_node_ || !frame_tree_node_->parent()) {
+  if (is_main_frame) {
     DevToolsSession* root_session = session->GetRootSession();
     CHECK(root_session);
     session->CreateAndAddHandler<protocol::TracingHandler>(this, GetIOContext(),
@@ -751,11 +781,17 @@ std::string RenderFrameDevToolsAgentHost::GetParentId() {
 
   WebContentsImpl* contents = static_cast<WebContentsImpl*>(web_contents());
   if (!contents) {
-    return "";
+    return std::string();
   }
 
   if (!base::FeatureList::IsEnabled(features::kGuestViewMPArch)) {
     if (WebContents* outer_contents = contents->GetOuterWebContents()) {
+      auto* delegate = DevToolsManager::GetInstance()->delegate();
+      if (delegate &&
+          delegate->ShouldReportAsTabTarget(web_contents()).value_or(false)) {
+        // Delegates wants to report it as Tab, report as top level target.
+        return std::string();
+      }
       return DevToolsAgentHost::GetOrCreateFor(outer_contents)->GetId();
     }
   } else {
@@ -764,7 +800,7 @@ std::string RenderFrameDevToolsAgentHost::GetParentId() {
       return DevToolsAgentHost::GetOrCreateFor(contents)->GetId();
     }
   }
-  return "";
+  return std::string();
 }
 
 std::string RenderFrameDevToolsAgentHost::GetOpenerId() {
@@ -786,6 +822,12 @@ std::string RenderFrameDevToolsAgentHost::GetOpenerFrameId() {
                                      : std::string();
 }
 
+std::string RenderFrameDevToolsAgentHost::GetParentFrameId() {
+  auto* parent =
+      frame_tree_node_ ? frame_tree_node_->GetParentOrOuterDocument() : nullptr;
+  return parent ? parent->devtools_frame_token().ToString() : std::string();
+}
+
 bool RenderFrameDevToolsAgentHost::CanAccessOpener() {
   return (frame_tree_node_ && frame_tree_node_->opener());
 }
@@ -798,7 +840,14 @@ std::string RenderFrameDevToolsAgentHost::GetType() {
   if (!base::FeatureList::IsEnabled(features::kGuestViewMPArch)) {
     if (web_contents() &&
         static_cast<WebContentsImpl*>(web_contents())->GetOuterWebContents()) {
-      return kTypeGuest;
+      auto* delegate = DevToolsManager::GetInstance()->delegate();
+      // If delegate does not indicate that it should be reported as Tab, report
+      // the default kTypeGuest. Otherwise, continue with code below to get
+      // target type from delegate.
+      if (!delegate ||
+          !delegate->ShouldReportAsTabTarget(web_contents()).value_or(false)) {
+        return kTypeGuest;
+      }
     }
   } else {
     if (frame_tree_node_ &&
@@ -967,7 +1016,7 @@ void RenderFrameDevToolsAgentHost::MainThreadDebuggerPaused() {
 
   bool is_same_origin_debugger_attached_in_another_renderer = false;
   bool is_same_origin_debugger_paused_in_another_renderer = false;
-  for (const auto& entry : g_agent_host_instances.Get()) {
+  for (const auto& entry : GetAgentHostInstances()) {
     RenderFrameDevToolsAgentHost* agent_host = entry.second;
     if (agent_host == this || !agent_host->GetWebContents()) {
       continue;

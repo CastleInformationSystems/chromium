@@ -22,6 +22,7 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/user_education/user_education_service.h"
 #include "chrome/browser/user_education/user_education_service_factory.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -37,7 +38,6 @@
 #include "components/user_education/common/user_education_features.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/interaction_sequence.h"
 
@@ -301,12 +301,8 @@ IN_PROC_BROWSER_TEST_F(BrowserUserEducationServiceBrowserTest,
 
       // IPH that limit session rate in other ways. These should probably be
       // revisited in the future.
-      {&feature_engagement::kIPHDesktopCustomizeChromeFeature,
+      {&feature_engagement::kIPHDesktopCustomizeChromeExperimentFeature,
        IPHFailureReason::kWrongSessionRate, "crbug.com/1443063"},
-      {&feature_engagement::kIPHDesktopCustomizeChromeRefreshFeature,
-       IPHFailureReason::kWrongSessionRate, "crbug.com/1443063"},
-      {&feature_engagement::kIPHDesktopCustomizeChromeRefreshFeature,
-       IPHFailureReason::kWrongSessionImpact, "crbug.com/1443063"},
       {&feature_engagement::kIPHMemorySaverModeFeature,
        IPHFailureReason::kWrongSessionRate, "crbug.com/1443063"},
       {&feature_engagement::kIPHPriceTrackingInSidePanelFeature, std::nullopt,
@@ -318,10 +314,6 @@ IN_PROC_BROWSER_TEST_F(BrowserUserEducationServiceBrowserTest,
       // Deprecated; should probably be removed.
       {&feature_engagement::kIPHReadingListInSidePanelFeature, std::nullopt,
        "crbug.com/1443078"},
-      {&feature_engagement::kIPHTabSearchFeature, std::nullopt,
-       "crbug.com/1443079"},
-      {&feature_engagement::kIPHWebUITabStripFeature, std::nullopt,
-       "crbug.com/1443082"},
   });
 
   // Fetch the list of known IPH from the Feature Engagement system; it is an
@@ -359,7 +351,7 @@ IN_PROC_BROWSER_TEST_F(BrowserUserEducationServiceBrowserTest,
   for (const auto& [feature, spec] : registry.feature_data()) {
     // If the feature is not on the known features list, no configuration is
     // possible.
-    if (!base::Contains(known_features, feature)) {
+    if (!known_features.contains(feature)) {
       failures.emplace_back(feature, IPHFailureReason::kUnlisted, nullptr);
       continue;
     }
@@ -398,6 +390,7 @@ IN_PROC_BROWSER_TEST_F(BrowserUserEducationServiceBrowserTest,
       case user_education::FeaturePromoSpecification::PromoType::kTutorial:
       case user_education::FeaturePromoSpecification::PromoType::kCustomAction:
       case user_education::FeaturePromoSpecification::PromoType::kSnooze:
+      case user_education::FeaturePromoSpecification::PromoType::kCustomUi:
         switch (spec.promo_subtype()) {
           case user_education::FeaturePromoSpecification::PromoSubtype::kNormal:
             // Standard promos should be session-limited and should limit other
@@ -551,7 +544,7 @@ IN_PROC_BROWSER_TEST_F(BrowserUserEducationServiceBrowserTest,
           (step.step_type() == ui::InteractionSequence::StepType::kShown &&
            step.body_text_id());
       const bool is_always_visible =
-          base::Contains(kAlwaysPresentElementIds, step.element_id());
+          kAlwaysPresentElementIds.contains(step.element_id());
       if (is_show_bubble && was_show_bubble && is_always_visible &&
           !step.transition_only_on_event()) {
         failures.push_back(
@@ -641,8 +634,10 @@ INSTANTIATE_TEST_SUITE_P(,
 
 IN_PROC_BROWSER_TEST_P(BrowserUserEducationServiceNewBadgeBrowserTest,
                        ShowsNewBadge) {
+  auto* const user_education = BrowserUserEducationInterface::From(browser());
+
   // Ensure both ways to check the badge work as expected.
-  EXPECT_EQ(GetParam(), browser()->window()->MaybeShowNewBadgeFor(
+  EXPECT_EQ(GetParam(), user_education->MaybeShowNewBadgeFor(
                             user_education::features::kNewBadgeTestFeature));
   EXPECT_EQ(GetParam(), UserEducationService::MaybeShowNewBadge(
                             browser()->profile(),
@@ -651,14 +646,14 @@ IN_PROC_BROWSER_TEST_P(BrowserUserEducationServiceNewBadgeBrowserTest,
   // Ensure that the feature can be marked as used.
   for (int i = 0; i < user_education::features::GetNewBadgeFeatureUsedCount();
        i += 2) {
-    browser()->window()->NotifyNewBadgeFeatureUsed(
+    user_education->NotifyNewBadgeFeatureUsed(
         user_education::features::kNewBadgeTestFeature);
     UserEducationService::MaybeNotifyNewBadgeFeatureUsed(
         browser()->profile(), user_education::features::kNewBadgeTestFeature);
   }
 
   // The badge should now be blocked.
-  EXPECT_FALSE(browser()->window()->MaybeShowNewBadgeFor(
+  EXPECT_FALSE(user_education->MaybeShowNewBadgeFor(
       user_education::features::kNewBadgeTestFeature));
   EXPECT_FALSE(UserEducationService::MaybeShowNewBadge(
       browser()->profile(), user_education::features::kNewBadgeTestFeature));
@@ -668,7 +663,8 @@ IN_PROC_BROWSER_TEST_P(BrowserUserEducationServiceNewBadgeBrowserTest,
                        IncognitoDoesNotShowBadge) {
   // Both ways to check the badge should return false for an OTR profile.
   auto* const incog = CreateIncognitoBrowser();
-  EXPECT_FALSE(incog->window()->MaybeShowNewBadgeFor(
+  auto* const user_education = BrowserUserEducationInterface::From(incog);
+  EXPECT_FALSE(user_education->MaybeShowNewBadgeFor(
       user_education::features::kNewBadgeTestFeature));
   EXPECT_FALSE(UserEducationService::MaybeShowNewBadge(
       incog->profile(), user_education::features::kNewBadgeTestFeature));
@@ -676,14 +672,14 @@ IN_PROC_BROWSER_TEST_P(BrowserUserEducationServiceNewBadgeBrowserTest,
   // Ensure that the feature can be marked as used.
   for (int i = 0; i < user_education::features::GetNewBadgeFeatureUsedCount();
        i += 2) {
-    browser()->window()->NotifyNewBadgeFeatureUsed(
+    user_education->NotifyNewBadgeFeatureUsed(
         user_education::features::kNewBadgeTestFeature);
     UserEducationService::MaybeNotifyNewBadgeFeatureUsed(
         browser()->profile(), user_education::features::kNewBadgeTestFeature);
   }
 
   // The badge should still be blocked.
-  EXPECT_FALSE(incog->window()->MaybeShowNewBadgeFor(
+  EXPECT_FALSE(user_education->MaybeShowNewBadgeFor(
       user_education::features::kNewBadgeTestFeature));
   EXPECT_FALSE(UserEducationService::MaybeShowNewBadge(
       incog->profile(), user_education::features::kNewBadgeTestFeature));

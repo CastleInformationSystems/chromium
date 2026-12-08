@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/debug/alias.h"
 #include "base/file_version_info.h"
@@ -20,6 +21,7 @@
 #include "base/notreached.h"
 #include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
@@ -30,6 +32,8 @@
 #include "printing/backend/print_backend.h"
 #include "printing/backend/print_backend_consts.h"
 #include "printing/backend/printing_info_win.h"
+
+namespace printing {
 
 namespace {
 
@@ -94,8 +98,25 @@ PTReleaseMemoryProc g_release_memory_proc = nullptr;
 PTCloseProviderProc g_close_provider_proc = nullptr;
 StartXpsPrintJobProc g_start_xps_print_job_proc = nullptr;
 
-typedef std::string (*GetDisplayNameFunc)(const std::string& printer_name);
+typedef std::string (*GetDisplayNameFunc)(std::string_view printer_name);
 GetDisplayNameFunc g_get_display_name_func = nullptr;
+
+PrinterBasicInfo InitializePrinterInfo(LPTSTR name, LPTSTR comment) {
+  PrinterBasicInfo printer_info;
+
+  printer_info.printer_name = base::WideToUTF8(name);
+  if (g_get_display_name_func) {
+    printer_info.display_name =
+        g_get_display_name_func(printer_info.printer_name);
+  } else {
+    printer_info.display_name = printer_info.printer_name;
+  }
+  if (comment) {
+    printer_info.printer_description = base::WideToUTF8(comment);
+  }
+
+  return printer_info;
+}
 
 HRESULT StreamFromPrintTicket(const std::string& print_ticket,
                               IStream** stream) {
@@ -138,7 +159,8 @@ const char kXpsTicketMonochrome[] = "Monochrome";
 constexpr wchar_t kDriversRegistryKeyPath[] =
     L"SYSTEM\\CurrentControlSet\\Control\\Print\\Printers\\";
 
-// Registry value name for a port.
+// Registry value names for info of a printer driver.
+constexpr wchar_t kLocationRegistryValueName[] = L"Location";
 constexpr wchar_t kPortRegistryValueName[] = L"Port";
 
 // List of printer ports which are known to cause a UI dialog to be displayed
@@ -179,8 +201,6 @@ std::string GetDriverVersionString(DWORDLONG version_number) {
 
 }  // namespace
 
-namespace printing {
-
 // static
 bool PrinterHandleTraits::CloseHandle(HANDLE handle) {
   return ::ClosePrinter(handle) != FALSE;
@@ -198,7 +218,7 @@ bool ScopedPrinterHandle::OpenPrinterWithName(const wchar_t* printer) {
   if (::OpenPrinter(const_cast<LPTSTR>(printer), &temp_handle, nullptr)) {
     Set(temp_handle);
   }
-  return IsValid();
+  return is_valid();
 }
 
 bool XPSModule::Init() {
@@ -396,28 +416,34 @@ std::optional<PrinterBasicInfo> GetBasicPrinterInfo(HANDLE printer) {
     return std::nullopt;
   }
 
-  PrinterInfo2 info_2;
-  if (!info_2.Init(printer)) {
+  PrinterInfo1 info_1;
+  if (!info_1.Init(printer)) {
     return std::nullopt;
   }
 
-  PrinterBasicInfo printer_info;
-  printer_info.printer_name = base::WideToUTF8(info_2.get()->pPrinterName);
-  if (g_get_display_name_func) {
-    printer_info.display_name =
-        g_get_display_name_func(printer_info.printer_name);
-  } else {
-    printer_info.display_name = printer_info.printer_name;
-  }
-  if (info_2.get()->pComment) {
-    printer_info.printer_description = base::WideToUTF8(info_2.get()->pComment);
-  }
-  if (info_2.get()->pLocation) {
-    std::string location = base::WideToUTF8(info_2.get()->pLocation);
-    if (!location.empty()) {
-      printer_info.options[kLocationTagName] = std::move(location);
+  PrinterBasicInfo printer_info =
+      InitializePrinterInfo(info_1.get()->pName, info_1.get()->pComment);
+
+  // Location is not available from the fast ::GetPrinter() call that uses
+  // PRINTER_INFO_1, it is only available with the potentially slow level
+  // PRINTER_INFO_2.  Try to read the location information directly from the
+  // registry.  Since the location metadata is not critical, do not fail if
+  // the printer cannot be found in the registry.
+  base::win::RegKey reg_key;
+  std::wstring root_key =
+      base::StrCat({kDriversRegistryKeyPath, info_1.get()->pName});
+  LONG result =
+      reg_key.Open(HKEY_LOCAL_MACHINE, root_key.c_str(), KEY_QUERY_VALUE);
+  if (result == ERROR_SUCCESS) {
+    // Even though the registry entry for the printer is found, it isn't
+    // required to contain a value name for location.
+    std::wstring value_data;
+    result = reg_key.ReadValue(kLocationRegistryValueName, &value_data);
+    if (result == ERROR_SUCCESS && !value_data.empty()) {
+      printer_info.options[kLocationTagName] = base::WideToUTF8(value_data);
     }
   }
+
   return printer_info;
 }
 
@@ -525,8 +551,9 @@ std::unique_ptr<DEVMODE, base::FreeDeleter> CreateDevModeWithColor(
   const DRIVER_INFO_6* p = info_6.get();
 
   // Only HP known to have issues.
-  if (!p->pszMfgName || wcscmp(p->pszMfgName, L"HP") != 0)
+  if (!p->pszMfgName || std::wstring_view(p->pszMfgName) != L"HP") {
     return default_ticket;
+  }
 
   // Need XPS for this workaround.
   ScopedXPSInitializer xps_initializer;

@@ -5,17 +5,18 @@
 package org.chromium.net.telemetry;
 
 import android.os.Build;
-import android.util.Log;
+import android.os.Process;
 
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 
+import org.chromium.base.Log;
 import org.chromium.base.metrics.ScopedSysTraceEvent;
 import org.chromium.net.ConnectionCloseSource;
 import org.chromium.net.impl.CronetLogger;
 
-import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Logger for logging cronet's telemetry */
@@ -84,10 +85,13 @@ public class CronetLoggerImpl extends CronetLogger {
                     info.cronetInitializationRef,
                     info.engineCreationLatencyMillis,
                     info.engineAsyncLatencyMillis,
-                    info.httpFlagsLatencyMillis,
-                    OptionalBoolean.fromBoolean(info.httpFlagsSuccessful).getValue(),
-                    longListToLongArray(info.httpFlagsNames),
-                    longListToLongArray(info.httpFlagsValues));
+                    /* httpflagsLatency*/ -1,
+                    /* httpFlagsLoadedSuccessfully*/ OptionalBoolean.UNSET.getValue(),
+                    /* httpFlagsKeys*/ new long[] {},
+                    /* httpFlagsValues*/ new long[] {},
+                    info.cronetImplVersion,
+                    convertToProtoCronetEngineBuilderInitializedSource(info.source),
+                    Process.myUid());
         }
     }
 
@@ -170,7 +174,8 @@ public class CronetLoggerImpl extends CronetLogger {
                     experimentalOptions.getStaleDnsPersistDelayMillisOption(),
                     experimentalOptions.getStaleDnsUseStaleOnNameNotResolvedOption().getValue(),
                     experimentalOptions.getDisableIpv6OnWifiOption().getValue(),
-                    builder.getCronetInitializationRef());
+                    builder.getCronetInitializationRef(),
+                    Process.myUid());
         } catch (Exception e) { // catching all exceptions since we don't want to crash the client
             if (Log.isLoggable(TAG, Log.DEBUG)) {
                 Log.d(
@@ -200,7 +205,11 @@ public class CronetLoggerImpl extends CronetLogger {
                             trafficInfo.getResponseBodySizeInBytes()),
                     trafficInfo.getResponseStatusCode(),
                     Hash.hash(trafficInfo.getNegotiatedProtocol()),
-                    (int) trafficInfo.getHeadersLatency().toMillis(),
+                    trafficInfo.getTimeToReceiveHeaderLastByteMicros() == -1
+                            ? -1
+                            : (int)
+                                    TimeUnit.MICROSECONDS.toMillis(
+                                            trafficInfo.getTimeToReceiveHeaderLastByteMicros()),
                     (int) trafficInfo.getTotalLatency().toMillis(),
                     trafficInfo.wasConnectionMigrationAttempted(),
                     trafficInfo.didConnectionMigrationSucceed(),
@@ -218,7 +227,31 @@ public class CronetLoggerImpl extends CronetLogger {
                     trafficInfo.getQuicErrorCode(),
                     convertToProtoConnectionCloseSource(trafficInfo.getConnectionCloseSource()),
                     convertToProtoFailureReason(trafficInfo.getFailureReason()),
-                    OptionalBoolean.fromBoolean(trafficInfo.getIsSocketReused()).getValue());
+                    OptionalBoolean.fromBoolean(trafficInfo.getIsSocketReused()).getValue(),
+                    trafficInfo.getCronetVersion(),
+                    convertToProtoCronetEngineBuilderInitializedSource(
+                            trafficInfo.getCronetSource()),
+                    trafficInfo.getTimeToEstablishDNSMicros() == -1
+                            ? -1
+                            : TimeUnit.MICROSECONDS.toMillis(
+                                    trafficInfo.getTimeToEstablishDNSMicros()),
+                    trafficInfo.getTimeToEstablishSSLMicros() == -1
+                            ? -1
+                            : TimeUnit.MICROSECONDS.toMillis(
+                                    trafficInfo.getTimeToEstablishSSLMicros()),
+                    trafficInfo.getTimeToConnectMicros() == -1
+                            ? -1
+                            : TimeUnit.MICROSECONDS.toMillis(trafficInfo.getTimeToConnectMicros()),
+                    trafficInfo.getTimeToSendFirstByteMicros() == -1
+                            ? -1
+                            : TimeUnit.MICROSECONDS.toMillis(
+                                    trafficInfo.getTimeToSendFirstByteMicros()),
+                    trafficInfo.getTimeToEstablishDNSMicros(),
+                    trafficInfo.getTimeToEstablishSSLMicros(),
+                    trafficInfo.getTimeToConnectMicros(),
+                    trafficInfo.getTimeToSendFirstByteMicros(),
+                    trafficInfo.getTimeToReceiveHeaderLastByteMicros(),
+                    OptionalBoolean.fromBoolean(trafficInfo.isProxied()).getValue());
         } catch (Exception e) {
             // using addAndGet because another thread might have modified samplesRateLimited's value
             mSamplesRateLimited.addAndGet(samplesRateLimitedCount);
@@ -313,6 +346,8 @@ public class CronetLoggerImpl extends CronetLogger {
                 return CronetStatsLog.CRONET_ENGINE_CREATED__SOURCE__CRONET_SOURCE_GMSCORE_DYNAMITE;
             case CRONET_SOURCE_FALLBACK:
                 return CronetStatsLog.CRONET_ENGINE_CREATED__SOURCE__CRONET_SOURCE_FALLBACK;
+            case CRONET_SOURCE_PLATFORM:
+                return CronetStatsLog.CRONET_ENGINE_CREATED__SOURCE__CRONET_SOURCE_PLATFORM;
             case CRONET_SOURCE_UNSPECIFIED:
                 return CronetStatsLog.CRONET_ENGINE_CREATED__SOURCE__CRONET_SOURCE_UNSPECIFIED;
             default:
@@ -334,15 +369,5 @@ public class CronetLoggerImpl extends CronetLogger {
             default:
                 throw new IllegalArgumentException("Expected httpCacheMode to range from 0 to 3");
         }
-    }
-
-    // Shamelessly copy-pasted from //base/android/java/src/org/chromium/base/CollectionUtil.java
-    // to avoid adding a large dependency on //base.
-    private static long[] longListToLongArray(List<Long> list) {
-        long[] array = new long[list.size()];
-        for (int i = 0; i < list.size(); i++) {
-            array[i] = list.get(i);
-        }
-        return array;
     }
 }

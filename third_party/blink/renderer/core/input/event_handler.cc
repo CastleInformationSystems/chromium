@@ -32,7 +32,9 @@
 #include <utility>
 
 #include "base/check.h"
+#include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
+#include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
@@ -44,6 +46,7 @@
 #include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
+#include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/editing/editing_utilities.h"
 #include "third_party/blink/renderer/core/editing/editor.h"
@@ -69,11 +72,11 @@
 #include "third_party/blink/renderer/core/html/html_dialog_element.h"
 #include "third_party/blink/renderer/core/html/html_frame_element_base.h"
 #include "third_party/blink/renderer/core/html/html_frame_set_element.h"
+#include "third_party/blink/renderer/core/html/html_plugin_element.h"
 #include "third_party/blink/renderer/core/input/event_handling_util.h"
 #include "third_party/blink/renderer/core/input/input_device_capabilities.h"
 #include "third_party/blink/renderer/core/input_type_names.h"
 #include "third_party/blink/renderer/core/layout/custom_scrollbar.h"
-#include "third_party/blink/renderer/core/layout/geometry/physical_offset.h"
 #include "third_party/blink/renderer/core/layout/hit_test_request.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
@@ -100,6 +103,7 @@
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/cursors.h"
 #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
+#include "third_party/blink/renderer/platform/geometry/physical_offset.h"
 #include "third_party/blink/renderer/platform/graphics/image_orientation.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
@@ -219,12 +223,10 @@ const ComputedStyle* GetComputedStyleFromScrollbar(
       scrollable_area = layout_object.View()->GetScrollableArea();
     }
 
-    // TODO(crbug.com/1519197): if the mouse is over a scroll corner, there must
-    // be a scrollable area. Investigate where this is coming from.
     if (!scrollable_area) {
-      SCOPED_CRASH_KEY_STRING64("cr1519197", "hit-object",
-                                layout_object.DebugName().Utf8());
-      base::debug::DumpWithoutCrashing();
+      // We are not sure how this happens (https://crbug.com/41492178).
+      // Returning null here makes sense, will just use style from the hit
+      // layout object.
       return nullptr;
     }
 
@@ -390,7 +392,7 @@ void EventHandler::PerformHitTest(const HitTestLocation& location,
   const HitTestRequest& request = result.GetHitTestRequest();
   if (!request.ReadOnly()) {
     frame_->GetDocument()->UpdateHoverActiveState(
-        request.Active(), !request.Move(), result.InnerElement());
+        request.Active(), !request.Move(), result.InnerPossiblyPseudoElement());
   }
 }
 
@@ -639,7 +641,7 @@ std::optional<ui::Cursor> EventHandler::SelectCursor(
 
       // Compute the concrete object size in DIP based on the
       // default cursor size obtained from the OS.
-      gfx::SizeF size =
+      const gfx::SizeF size_in_css_pixels =
           style_image->ImageSize(1,
                                  gfx::SizeF(page->GetChromeClient()
                                                 .GetScreenInfos(*frame_)
@@ -648,37 +650,73 @@ std::optional<ui::Cursor> EventHandler::SelectCursor(
 
       float scale = style_image->ImageScaleFactor();
       Image* image = style_image->CachedImage()->GetImage();
-      if (image->IsSVGImage()) {
-        // `StyleImage::ImageSize` does not take `StyleImage::ImageScaleFactor`
-        // into account when computing the size for SVG images.
-        size.Scale(1 / scale);
-      }
-
-      if (size.IsEmpty() ||
-          !ui::Cursor::AreDimensionsValidForWeb(
-              gfx::ToCeiledSize(gfx::ScaleSize(size, scale)), scale)) {
-        continue;
-      }
 
       const float device_scale_factor =
           page->GetChromeClient().GetScreenInfo(*frame_).device_scale_factor;
 
-      // If the image is an SVG, then adjust the scale to reflect the device
-      // scale factor so that the SVG can be rasterized in the native
-      // resolution and scaled down to the correct size for the cursor.
       scoped_refptr<Image> svg_image_holder;
-      if (auto* svg_image = DynamicTo<SVGImage>(image)) {
-        scale *= device_scale_factor;
-        // Re-scale back from DIP to device pixels.
-        size.Scale(scale);
+      if (RuntimeEnabledFeatures::CSSCursorSizeCheckFixEnabled()) {
+        // If the image is an SVG, then adjust the scale to reflect the device
+        // scale factor so that the SVG can be rasterized in the native
+        // resolution and scaled down to the correct size for the cursor.
+        if (auto* svg_image = DynamicTo<SVGImage>(image)) {
+          // Adjust the total scale factor. The image scale factor doesn't
+          // really affect SVG images though (as is evident below), so this
+          // should probably be dropped (scale should be set to the DPR).
+          scale *= device_scale_factor;
 
-        // TODO(fs): Should pass proper URL. Use StyleImage::GetImage.
-        svg_image_holder = SVGImageForContainer::Create(
-            *svg_image, size, device_scale_factor, nullptr,
-            frame_->GetDocument()
-                ->GetStyleEngine()
-                .ResolveColorSchemeForEmbedding(&style));
-        image = svg_image_holder.get();
+          // Scale from DIP to device pixels.
+          const gfx::SizeF size_in_device_pixels =
+              gfx::ScaleSize(size_in_css_pixels, device_scale_factor);
+
+          // TODO(fs): Should pass proper URL. Use StyleImage::GetImage.
+          svg_image_holder = SVGImageForContainer::Create(
+              *svg_image, size_in_device_pixels, device_scale_factor, nullptr,
+              frame_->GetDocument()
+                  ->GetStyleEngine()
+                  .ResolveColorSchemeForEmbedding(&style));
+          image = svg_image_holder.get();
+        }
+
+        // Reject empty and too large cursors.
+        const gfx::Size size_in_device_pixels =
+            image->Size(kRespectImageOrientation);
+        if (size_in_device_pixels.IsEmpty() ||
+            !ui::Cursor::AreDimensionsValidForWeb(size_in_device_pixels,
+                                                  scale)) {
+          continue;
+        }
+      } else {
+        gfx::SizeF size = size_in_css_pixels;
+        if (image->IsSVGImage()) {
+          // `StyleImage::ImageSize` does not take
+          // `StyleImage::ImageScaleFactor` into account when computing the size
+          // for SVG images.
+          size.Scale(1 / scale);
+        }
+
+        if (size.IsEmpty() ||
+            !ui::Cursor::AreDimensionsValidForWeb(
+                gfx::ToCeiledSize(gfx::ScaleSize(size, scale)), scale)) {
+          continue;
+        }
+
+        // If the image is an SVG, then adjust the scale to reflect the device
+        // scale factor so that the SVG can be rasterized in the native
+        // resolution and scaled down to the correct size for the cursor.
+        if (auto* svg_image = DynamicTo<SVGImage>(image)) {
+          scale *= device_scale_factor;
+          // Re-scale back from DIP to device pixels.
+          size.Scale(scale);
+
+          // TODO(fs): Should pass proper URL. Use StyleImage::GetImage.
+          svg_image_holder = SVGImageForContainer::Create(
+              *svg_image, size, device_scale_factor, nullptr,
+              frame_->GetDocument()
+                  ->GetStyleEngine()
+                  .ResolveColorSchemeForEmbedding(&style));
+          image = svg_image_holder.get();
+        }
       }
 
       // Convert from DIP to physical pixels.
@@ -923,14 +961,14 @@ WebInputEventResult EventHandler::HandleMousePressEvent(
   }
 
   mouse_event_manager_->SetClickCount(mouse_event.click_count);
-  mouse_event_manager_->SetMouseDownElement(mev.InnerElement());
+  mouse_event_manager_->SetMouseDownElement(mev.InnerPossiblyPseudoElement());
 
   if (!mouse_event.FromTouch())
     frame_->Selection().SetCaretBlinkingSuspended(true);
 
   WebInputEventResult event_result = DispatchMousePointerEvent(
-      WebInputEvent::Type::kPointerDown, mev.InnerElement(), mev.Event(),
-      Vector<WebMouseEvent>(), Vector<WebMouseEvent>());
+      WebInputEvent::Type::kPointerDown, mev.InnerPossiblyPseudoElement(),
+      mev.Event(), Vector<WebMouseEvent>(), Vector<WebMouseEvent>());
 
   // Disabled form controls still need to resize the scrollable area.
   if ((event_result == WebInputEventResult::kNotHandled ||
@@ -1015,13 +1053,6 @@ WebInputEventResult EventHandler::HandleMouseMoveEvent(
   Page* page = frame_->GetPage();
   if (!page)
     return result;
-
-  if (PaintLayer* layer =
-          event_handling_util::LayerForNode(hovered_node_result.InnerNode())) {
-    if (ScrollableArea* layer_scrollable_area =
-            event_handling_util::AssociatedScrollableArea(layer))
-      layer_scrollable_area->MouseMovedInContentArea();
-  }
 
   // Should not convert the hit shadow element to its shadow host, so that
   // tooltips in the shadow tree appear correctly.
@@ -1116,12 +1147,6 @@ WebInputEventResult EventHandler::HandleMouseMoveOrLeaveEvent(
     return WebInputEventResult::kHandledSystem;
   }
 
-  // TODO(crbug.com/1519197): This crash key is set during the hit test if a
-  // scroll corner is hit. It will be reported in the DumpWithoutCrashing that
-  // occurs from GetComputedStyleFromScrollbar via the SelectCursor call below.
-  // Clear it here to ensure we're using the value from this hit test if we do
-  // end up calling DumpWithoutCrashing.
-  base::debug::ClearCrashKeyString(CrashKeyForBug1519197());
   HitTestRequest::HitTestRequestType hit_type = HitTestRequest::kMove;
   if (mouse_event_manager_->MousePressed()) {
     hit_type |= HitTestRequest::kActive;
@@ -1190,7 +1215,8 @@ WebInputEventResult EventHandler::HandleMouseMoveOrLeaveEvent(
   if (current_subframe) {
     // Update over/out state before passing the event to the subframe.
     pointer_event_manager_->SendMouseAndPointerBoundaryEvents(
-        EffectiveMouseEventTargetElement(mev.InnerElement()), mev.Event());
+        EffectiveMouseEventTargetElement(mev.InnerPossiblyPseudoElement()),
+        mev.Event());
 
     // Event dispatch in sendMouseAndPointerBoundaryEvents may have caused the
     // subframe of the target node to be detached from its LocalFrameView, in
@@ -1223,16 +1249,15 @@ WebInputEventResult EventHandler::HandleMouseMoveOrLeaveEvent(
     }
   }
 
-  base::debug::ClearCrashKeyString(CrashKeyForBug1519197());
   last_mouse_move_event_subframe_ = current_subframe;
 
   if (event_result != WebInputEventResult::kNotHandled) {
     return event_result;
   }
 
-  event_result = DispatchMousePointerEvent(WebInputEvent::Type::kPointerMove,
-                                           mev.InnerElement(), mev.Event(),
-                                           coalesced_events, predicted_events);
+  event_result = DispatchMousePointerEvent(
+      WebInputEvent::Type::kPointerMove, mev.InnerPossiblyPseudoElement(),
+      mev.Event(), coalesced_events, predicted_events);
   // Since there is no default action for the mousemove event, MouseEventManager
   // handles drag for text selection even when js cancels the mouse move event.
   // https://w3c.github.io/uievents/#event-type-mousemove
@@ -1315,8 +1340,8 @@ WebInputEventResult EventHandler::HandleMouseReleaseEvent(
     event_result = WebInputEventResult::kHandledSuppressed;
   } else {
     event_result = DispatchMousePointerEvent(
-        WebInputEvent::Type::kPointerUp, mev.InnerElement(), mev.Event(),
-        Vector<WebMouseEvent>(), Vector<WebMouseEvent>(),
+        WebInputEvent::Type::kPointerUp, mev.InnerPossiblyPseudoElement(),
+        mev.Event(), Vector<WebMouseEvent>(), Vector<WebMouseEvent>(),
         (GetSelectionController().HasExtendedSelection() &&
          IsSelectionOverLink(mev)));
   }
@@ -1338,11 +1363,23 @@ WebInputEventResult EventHandler::HandleMouseReleaseEvent(
 
 static LocalFrame* LocalFrameFromTargetNode(Node* target) {
   auto* html_frame_base_element = DynamicTo<HTMLFrameElementBase>(target);
-  if (!html_frame_base_element)
-    return nullptr;
+  if (html_frame_base_element) {
+    // Cross-process drag and drop is not yet supported.
+    return DynamicTo<LocalFrame>(html_frame_base_element->ContentFrame());
+  }
 
-  // Cross-process drag and drop is not yet supported.
-  return DynamicTo<LocalFrame>(html_frame_base_element->ContentFrame());
+  if (RuntimeEnabledFeatures::DragAndDropPluginElementSupportEnabled()) {
+    auto* html_plugin_element = DynamicTo<HTMLPlugInElement>(target);
+    if (html_plugin_element) {
+      return DynamicTo<LocalFrame>(html_plugin_element->ContentFrame());
+    }
+  }
+
+  return nullptr;
+}
+
+LocalFrame* EventHandler::LocalFrameFromTargetNodeForTesting(Node* target) {
+  return LocalFrameFromTargetNode(target);
 }
 
 WebInputEventResult EventHandler::UpdateDragAndDrop(
@@ -1359,7 +1396,25 @@ WebInputEventResult EventHandler::UpdateDragAndDrop(
 
   // Drag events should never go to text nodes (following IE, and proper
   // mouseover/out dispatch)
-  Node* new_target = mev.InnerElement();
+  Element* new_target = mev.InnerElement();
+
+  // Pseudo-elements without activation behavior (::before, ::after, ::marker)
+  // are visual decorations; for drag targeting resolve them to their
+  // ultimate originating element so that drag events reach the actual content
+  // element.
+  if (auto* pseudo = DynamicTo<PseudoElement>(new_target);
+      pseudo && !pseudo->HasActivationBehavior()) {
+    new_target = &pseudo->UltimateOriginatingElement();
+  }
+
+  // The drag target could be something inside a UA shadow root, in which case
+  // it should be retargeted to the shadow host.
+  ShadowRoot* containing_root =
+      new_target ? new_target->ContainingShadowRoot() : nullptr;
+  while (containing_root && containing_root->IsUserAgent()) {
+    new_target = &containing_root->host();
+    containing_root = new_target->ContainingShadowRoot();
+  }
 
   if (AutoscrollController* controller =
           scroll_manager_->GetAutoscrollController()) {
@@ -1395,9 +1450,17 @@ WebInputEventResult EventHandler::UpdateDragAndDrop(
       event_result = target_frame->GetEventHandler().UpdateDragAndDrop(
           event, data_transfer);
     } else if (drag_target_) {
-      mouse_event_manager_->DispatchDragEvent(event_type_names::kDragleave,
-                                              drag_target_.Get(), new_target,
-                                              event, data_transfer);
+      Element* related_target = new_target;
+      if (RuntimeEnabledFeatures::DontLeakShadowTreesInDragEventsEnabled() &&
+          related_target) {
+        // Avoid exposing the shadow DOM details to the drag target.
+        // See https://crbug.com/328662546.
+        related_target =
+            &drag_target_->GetTreeScope().Retarget(*related_target);
+      }
+      mouse_event_manager_->DispatchDragEvent(
+          event_type_names::kDragleave, drag_target_.Get(), related_target,
+          event, data_transfer);
     }
 
     if (new_target) {
@@ -1472,6 +1535,10 @@ void EventHandler::ClearDragState() {
   should_only_fire_drag_over_event_ = false;
 }
 
+void EventHandler::ReportDragEnd() {
+  mouse_event_manager_->ReportDragEnd();
+}
+
 void EventHandler::RecomputeMouseHoverStateIfNeeded() {
   mouse_event_manager_->RecomputeMouseHoverStateIfNeeded();
 }
@@ -1521,6 +1588,12 @@ bool EventHandler::RootFrameTrackedActivePointerInCurrentFrame(
   return frame_ != &frame_->LocalFrameRoot() &&
          frame_->LocalFrameRoot().GetEventHandler().IsPointerIdActiveOnFrame(
              pointer_id, frame_);
+}
+
+void EventHandler::AppendTouchIdForCanceledPointerDown(
+    uint32_t unique_touch_event_id) {
+  pointer_event_manager_->AppendTouchIdForCanceledPointerDown(
+      unique_touch_event_id);
 }
 
 bool EventHandler::IsPointerEventActive(PointerId pointer_id) {
@@ -1992,8 +2065,8 @@ GestureEventWithHitTestResults EventHandler::TargetGestureEvent(
   HitTestRequest request(hit_type | HitTestRequest::kAllowChildFrameContent);
   if (!request.ReadOnly()) {
     UpdateCrossFrameHoverActiveState(
-        request.Active(),
-        event_with_hit_test_results.GetHitTestResult().InnerElement());
+        request.Active(), event_with_hit_test_results.GetHitTestResult()
+                              .InnerPossiblyPseudoElement());
   }
 
   if (should_keep_active_for_min_interval) {
@@ -2130,22 +2203,30 @@ WebInputEventResult EventHandler::SendContextMenuEvent(
   PhysicalOffset position_in_contents(v->ConvertFromRootFrame(
       gfx::ToFlooredPoint(event.PositionInRootFrame())));
   HitTestRequest request(HitTestRequest::kActive);
+  Document& document = *frame_->GetDocument();
   MouseEventWithHitTestResults mev =
-      frame_->GetDocument()->PerformMouseEventHitTest(
-          request, position_in_contents, event);
+      document.PerformMouseEventHitTest(request, position_in_contents, event);
   // Since |Document::performMouseEventHitTest()| modifies layout tree for
   // setting hover element, we need to update layout tree for requirement of
   // |SelectionController::sendContextMenuEvent()|.
-  frame_->GetDocument()->UpdateStyleAndLayout(
-      DocumentUpdateReason::kContextMenu);
+  document.UpdateStyleAndLayout(DocumentUpdateReason::kContextMenu);
 
-  Element* target_element =
-      override_target_element ? override_target_element : mev.InnerElement();
-  return mouse_event_manager_->DispatchMouseEvent(
-      EffectiveMouseEventTargetElement(target_element),
-      event_type_names::kContextmenu, event, nullptr, nullptr, false, event.id,
-      PointerEventFactory::PointerTypeNameForWebPointPointerType(
-          event.pointer_type));
+  Element* target_element = override_target_element
+                                ? override_target_element
+                                : mev.InnerPossiblyPseudoElement();
+  WebInputEventResult result =
+      mouse_event_manager_
+          ->DispatchMouseEvent(
+              EffectiveMouseEventTargetElement(target_element),
+              event_type_names::kContextmenu, event, nullptr, nullptr, false,
+              event.id,
+              PointerEventFactory::PointerTypeNameForWebPointPointerType(
+                  event.pointer_type))
+          .second;
+  if (result == WebInputEventResult::kHandledApplication) {
+    UseCounter::Count(document, WebFeature::kContextMenuEventDefaultPrevented);
+  }
+  return result;
 }
 
 static bool ShouldShowContextMenuAtSelection(const FrameSelection& selection) {
@@ -2354,7 +2435,8 @@ void EventHandler::HoverTimerFired(TimerBase*) {
       HitTestResult result(request, location);
       layout_object->HitTest(location, result);
       frame_->GetDocument()->UpdateHoverActiveState(
-          request.Active(), !request.Move(), result.InnerElement());
+          request.Active(), !request.Move(),
+          result.InnerPossiblyPseudoElement());
     }
   }
 }
@@ -2409,12 +2491,7 @@ void EventHandler::DragSourceEndedAt(
   }
 
   mouse_event_manager_->DragSourceEndedAt(event, operation);
-
-  if (frame_->GetSettings() &&
-      frame_->GetSettings()->GetTouchDragDropEnabled() &&
-      frame_->GetSettings()->GetTouchDragEndContextMenu()) {
-    gesture_manager_->SendContextMenuEventTouchDragEnd(event);
-  }
+  gesture_manager_->HandleTouchDragEnd(event, operation);
 }
 
 void EventHandler::UpdateDragStateAfterEditDragIfNeeded(
@@ -2441,7 +2518,7 @@ bool EventHandler::HandleTextInputEvent(const String& text,
 
   EventTarget* target;
   if (underlying_event)
-    target = underlying_event->target();
+    target = underlying_event->RawTarget();
   else
     target = EventTargetNodeForDocument(frame_->GetDocument());
   if (!target)
@@ -2544,10 +2621,13 @@ void EventHandler::CaptureMouseEventsToWidget(bool capture) {
     return;
   }
 
-  if (capture == is_widget_capturing_mouse_events_)
+  LocalFrameClient* local_frame_root_client = frame_->LocalFrameRoot().Client();
+  if (!local_frame_root_client ||
+      (capture == is_widget_capturing_mouse_events_)) {
     return;
+  }
 
-  frame_->LocalFrameRoot().Client()->SetMouseCapture(capture);
+  local_frame_root_client->SetMouseCapture(capture);
   is_widget_capturing_mouse_events_ = capture;
 }
 
@@ -2583,7 +2663,8 @@ MouseEventWithHitTestResults EventHandler::GetMouseEventTarget(
 
       if (!request.ReadOnly()) {
         frame_->GetDocument()->UpdateHoverActiveState(
-            request.Active(), !request.Move(), result.InnerElement());
+            request.Active(), !request.Move(),
+            result.InnerPossiblyPseudoElement());
       }
 
       return MouseEventWithHitTestResults(
@@ -2608,13 +2689,6 @@ void EventHandler::ReleaseMouseCaptureFromCurrentFrame() {
     subframe->GetEventHandler().ReleaseMouseCaptureFromCurrentFrame();
   pointer_event_manager_->ReleaseMousePointerCapture();
   capturing_subframe_element_ = nullptr;
-}
-
-base::debug::CrashKeyString* EventHandler::CrashKeyForBug1519197() const {
-  static auto* const scroll_corner_crash_key =
-      base::debug::AllocateCrashKeyString("cr1519197-area-object",
-                                          base::debug::CrashKeySize::Size64);
-  return scroll_corner_crash_key;
 }
 
 void EventHandler::ResetLastMousePositionForWebTest() {

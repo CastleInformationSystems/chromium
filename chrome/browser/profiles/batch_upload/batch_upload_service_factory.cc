@@ -4,30 +4,15 @@
 
 #include "chrome/browser/profiles/batch_upload/batch_upload_service_factory.h"
 
-#include "base/feature_list.h"
 #include "chrome/browser/profiles/batch_upload/batch_upload_service.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_selections.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/profiles/batch_upload_ui_delegate.h"
-#include "components/signin/public/base/signin_switches.h"
-
-namespace {
-
-ProfileSelections CreateBatchUploadProfileSelections() {
-  if (base::FeatureList::IsEnabled(switches::kBatchUploadDesktop)) {
-    return ProfileSelections::BuildForRegularProfile();
-  }
-
-  return ProfileSelections::BuildNoProfilesSelected();
-}
-
-}  // namespace
 
 BatchUploadServiceFactory::BatchUploadServiceFactory()
-    : ProfileKeyedServiceFactory("BatchUpload",
-                                 CreateBatchUploadProfileSelections()) {
+    : ProfileKeyedServiceFactory("BatchUpload") {
   DependsOn(IdentityManagerFactory::GetInstance());
   DependsOn(SyncServiceFactory::GetInstance());
 }
@@ -35,9 +20,10 @@ BatchUploadServiceFactory::BatchUploadServiceFactory()
 BatchUploadServiceFactory::~BatchUploadServiceFactory() = default;
 
 // static
-BatchUploadService* BatchUploadServiceFactory::GetForProfile(Profile* profile) {
+BatchUploadService* BatchUploadServiceFactory::GetForProfile(Profile* profile,
+                                                             bool create) {
   return static_cast<BatchUploadService*>(
-      GetInstance()->GetServiceForBrowserContext(profile, true));
+      GetInstance()->GetServiceForBrowserContext(profile, create));
 }
 
 // static
@@ -52,6 +38,6 @@ BatchUploadServiceFactory::BuildServiceInstanceForBrowserContext(
   Profile* profile = Profile::FromBrowserContext(context);
   return std::make_unique<BatchUploadService>(
       IdentityManagerFactory::GetForProfile(profile),
-      SyncServiceFactory::GetForProfile(profile),
+      SyncServiceFactory::GetForProfile(profile), profile->GetPrefs(),
       std::make_unique<BatchUploadUIDelegate>());
 }

@@ -354,11 +354,11 @@ public class ScopeChangeControllerTest {
                 /* isValidSearchFormUrl= */ false,
                 /* transition */ 0,
                 /* errorCode= */ 0,
+                /* errorDescription= */ "",
                 /* httpStatuscode= */ 0,
                 /* isExternalProtocol= */ false,
                 /* isPdf= */ false,
                 /* mimeType= */ "",
-                /* isSaveableNavigation= */ false,
                 Page.createForTesting());
         return handle;
     }

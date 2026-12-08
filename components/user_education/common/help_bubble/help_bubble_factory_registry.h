@@ -16,7 +16,7 @@
 #include "components/user_education/common/help_bubble/help_bubble_params.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/element_tracker.h"
-#include "ui/base/interaction/framework_specific_implementation.h"
+#include "ui/base/interaction/framework_specific_registration_list.h"
 
 namespace user_education {
 
@@ -52,6 +52,13 @@ class HelpBubbleFactoryRegistry {
   // Gets the first visible help bubble in the given context, or null if none
   // exists.
   HelpBubble* GetHelpBubble(ui::ElementContext context);
+
+  // Adds the given bubble to the registry. The bubble must be valid and open.
+  // It will be removed when it is closed.
+  //
+  // This can be used to add an external help bubble as well (e.g. for custom
+  // help bubbles).
+  void AddHelpBubble(HelpBubble* help_bubble);
 
   // Adds a bubble factory of type `T` to the list of bubble factories, if it
   // is not already present.

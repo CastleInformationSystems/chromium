@@ -18,12 +18,13 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
+#include "base/check_op.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_util.h"
@@ -31,13 +32,15 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
-#include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
 #include "base/sequence_checker.h"
 #include "base/strings/cstring_view.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_view_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
@@ -52,25 +55,36 @@
 #include "sql/database_memory_dump_provider.h"
 #include "sql/meta_table.h"
 #include "sql/recovery.h"
+#include "sql/sqlite_result_code.h"
 #include "sql/statement.h"
 #include "sql/statement_id.h"
 #include "sql/test/scoped_error_expecter.h"
 #include "sql/test/test_helpers.h"
+#include "sql/test/test_vfs.h"
 #include "sql/transaction.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/sqlite/sqlite3.h"
 
-#if BUILDFLAG(IS_WIN)
-#include "base/strings/strcat.h"
-#endif
-
 namespace sql {
 
 namespace {
 
-using sql::test::ExecuteWithResult;
+using ::sql::test::ExecuteWithResult;
+using ::sql::test::TestVfs;
+using ::testing::Bool;
+using ::testing::Combine;
+using ::testing::Contains;
+using ::testing::ElementsAre;
+using ::testing::Eq;
+using ::testing::Field;
+using ::testing::IsEmpty;
+using ::testing::Not;
+using ::testing::Optional;
+using ::testing::Test;
+using ::testing::Values;
+using ::testing::WithParamInterface;
 
 // Helper to return the count of items in sqlite_schema.  Return -1 in
 // case of error.
@@ -114,11 +128,14 @@ bool IsOpenedInCorrectJournalMode(Database* db, bool is_wal) {
   return ExecuteWithResult(db, "PRAGMA journal_mode") == expected_mode;
 }
 
+int64_t CheckedGetFileSize(const base::FilePath& file_path) {
+  return base::GetFileSize(file_path).value();
+}
+
 }  // namespace
 
 // We use the parameter to run all tests with WAL mode on and off.
-class SQLDatabaseTest : public testing::Test,
-                        public testing::WithParamInterface<bool> {
+class SQLDatabaseTest : public Test, public WithParamInterface<bool> {
  public:
   enum class OverwriteType {
     kTruncate,
@@ -147,16 +164,7 @@ class SQLDatabaseTest : public testing::Test,
   }
 
   DatabaseOptions GetDBOptions() {
-    return DatabaseOptions()
-        .set_wal_mode(IsWALEnabled())
-    // TODO(crbug.com/40146017): Remove after switching to exclusive mode on by
-    // default.
-#if BUILDFLAG(IS_FUCHSIA)  // Exclusive mode needs to be enabled to enter WAL
-        .set_exclusive_locking(IsWALEnabled())
-#else
-        .set_exclusive_locking(false)
-#endif  // BUILDFLAG(IS_FUCHSIA)
-        ;
+    return DatabaseOptions().set_wal_mode(IsWALEnabled());
   }
 
   bool IsWALEnabled() { return GetParam(); }
@@ -175,9 +183,14 @@ class SQLDatabaseTest : public testing::Test,
         return false;
     }
 
-    static constexpr char kText[] = "Now is the winter of our discontent.";
-    constexpr int kTextBytes = sizeof(kText) - 1;
-    return file.Write(0, kText, kTextBytes) == kTextBytes;
+  return file.WriteAndCheck(0, base::byte_span_with_nul_from_cstring(
+                                     "Now is the winter of our discontent."));
+  }
+
+  void RecreateWithSharedLocking() {
+    db_.reset();
+    db_ = std::make_unique<Database>(
+        GetDBOptions().set_exclusive_locking(false), test::kTestTag);
   }
 
  protected:
@@ -189,6 +202,35 @@ class SQLDatabaseTest : public testing::Test,
 TEST_P(SQLDatabaseTest, Execute_ValidStatement) {
   ASSERT_TRUE(db_->Execute("CREATE TABLE data(contents TEXT)"));
   EXPECT_EQ(SQLITE_OK, db_->GetErrorCode());
+}
+
+TEST_P(SQLDatabaseTest, ReleaseCacheMemoryIfNeeded) {
+  db_.reset();
+  ASSERT_TRUE(base::DeleteFile(db_path_));
+
+  auto run_test = [&](bool release_memory) -> int {
+    DatabaseOptions options = GetDBOptions();
+    options.set_release_memory_after_writes(release_memory);
+    Database db(options, test::kTestTag);
+    EXPECT_TRUE(db.Open(db_path_));
+    EXPECT_TRUE(db.Execute("CREATE TABLE data(contents TEXT)"));
+    for (int i = 0; i < 1000; ++i) {
+      EXPECT_TRUE(db.Execute("INSERT INTO data VALUES('Hello world')"));
+    }
+    int current_memory_usage = 0;
+    int highwater = 0;
+    CHECK_EQ(ToSqliteResultCode(sqlite3_status(
+                 SQLITE_STATUS_MEMORY_USED, &current_memory_usage, &highwater,
+                 /*resetFlag=*/0)),
+             SqliteResultCode::kOk);
+    return current_memory_usage;
+  };
+
+  const int memory_usage_without_release = run_test(false);
+  ASSERT_TRUE(base::DeleteFile(db_path_));
+  const int memory_usage_with_release = run_test(true);
+
+  EXPECT_LT(memory_usage_with_release, memory_usage_without_release);
 }
 
 TEST_P(SQLDatabaseTest, Execute_InvalidStatement) {
@@ -511,7 +553,7 @@ TEST_P(SQLDatabaseTest, ResetErrorCallback) {
 // Regression test for https://crbug.com/1522873
 TEST_P(SQLDatabaseTest, ErrorCallbackThatClosesDb) {
   for (const bool reopen_db : {false, true}) {
-    SCOPED_TRACE(::testing::Message() << "reopen_db: " << reopen_db);
+    SCOPED_TRACE(testing::Message() << "reopen_db: " << reopen_db);
     // Ensure that `db_` is fresh in this iteration.
     CreateFreshDB();
     static constexpr char kCreateSql[] =
@@ -1008,6 +1050,15 @@ TEST_P(SQLDatabaseTest, Raze) {
   }
 }
 
+TEST_P(SQLDatabaseTest, RazeFailedOnPoisoned) {
+  // Poison the database.
+  db_->Poison();
+
+  base::HistogramTester tester;
+  EXPECT_FALSE(db_->Raze());
+  tester.ExpectTotalCount("Sql.Database.Raze.FailureReason.Test", 1);
+}
+
 TEST_P(SQLDatabaseTest, RazeDuringSelect) {
   ASSERT_TRUE(
       db_->Execute("CREATE TABLE rows(id INTEGER PRIMARY KEY NOT NULL)"));
@@ -1106,11 +1157,20 @@ TEST_P(SQLDatabaseTest, RazePageSize) {
 
 // Test that Raze() results are seen in other connections.
 TEST_P(SQLDatabaseTest, RazeMultiple) {
+#if BUILDFLAG(IS_FUCHSIA)
+  if (IsWALEnabled()) {
+    GTEST_SKIP() << "Fuchsia doesn't support WAL + non exclusive locking";
+  }
+#endif
+  RecreateWithSharedLocking();
+  EXPECT_TRUE(db_->Open(db_path_));
+
   static constexpr char kCreateSql[] =
       "CREATE TABLE foo (id INTEGER PRIMARY KEY, value)";
   ASSERT_TRUE(db_->Execute(kCreateSql));
 
-  Database other_db(GetDBOptions(), test::kTestTag);
+  Database other_db(GetDBOptions().set_exclusive_locking(false),
+                    test::kTestTag);
   ASSERT_TRUE(other_db.Open(db_path_));
 
   // Check that the second connection sees the table.
@@ -1123,9 +1183,18 @@ TEST_P(SQLDatabaseTest, RazeMultiple) {
 }
 
 TEST_P(SQLDatabaseTest, Raze_OtherConnectionHasWriteLock) {
+#if BUILDFLAG(IS_FUCHSIA)
+  if (IsWALEnabled()) {
+    GTEST_SKIP() << "Fuchsia doesn't support WAL + non exclusive locking";
+  }
+#endif
+  RecreateWithSharedLocking();
+  EXPECT_TRUE(db_->Open(db_path_));
+
   ASSERT_TRUE(db_->Execute("CREATE TABLE rows(id INTEGER PRIMARY KEY)"));
 
-  Database other_db(GetDBOptions(), test::kTestTag);
+  Database other_db(GetDBOptions().set_exclusive_locking(false),
+                    test::kTestTag);
   ASSERT_TRUE(other_db.Open(db_path_));
 
   Transaction other_db_transaction(&other_db);
@@ -1141,6 +1210,14 @@ TEST_P(SQLDatabaseTest, Raze_OtherConnectionHasWriteLock) {
 }
 
 TEST_P(SQLDatabaseTest, Raze_OtherConnectionHasReadLock) {
+#if BUILDFLAG(IS_FUCHSIA)
+  if (IsWALEnabled()) {
+    GTEST_SKIP() << "Fuchsia doesn't support WAL + non exclusive locking";
+  }
+#endif
+  RecreateWithSharedLocking();
+  EXPECT_TRUE(db_->Open(db_path_));
+
   ASSERT_TRUE(db_->Execute("CREATE TABLE rows(id INTEGER PRIMARY KEY)"));
   ASSERT_TRUE(db_->Execute("INSERT INTO rows(id) VALUES(1)"));
 
@@ -1150,7 +1227,8 @@ TEST_P(SQLDatabaseTest, Raze_OtherConnectionHasReadLock) {
     return;
   }
 
-  Database other_db(GetDBOptions(), test::kTestTag);
+  Database other_db(GetDBOptions().set_exclusive_locking(false),
+                    test::kTestTag);
   ASSERT_TRUE(other_db.Open(db_path_));
 
   Statement select(other_db.GetUniqueStatement("SELECT id FROM rows"));
@@ -1180,15 +1258,23 @@ TEST_P(SQLDatabaseTest, Raze_EmptyDatabaseFile) {
 }
 
 // Verify that Raze() can handle a file of junk.
-// Need exclusive mode off here as there are some subtleties (by design) around
-// how the cache is used with it on which causes the test to fail.
 TEST_P(SQLDatabaseTest, RazeNOTADB) {
+#if BUILDFLAG(IS_FUCHSIA)
+  if (IsWALEnabled()) {
+    GTEST_SKIP() << "Fuchsia doesn't support WAL + non exclusive locking";
+  }
+#endif
+
   db_->Close();
   Database::Delete(db_path_);
   ASSERT_FALSE(base::PathExists(db_path_));
 
   ASSERT_TRUE(OverwriteDatabaseHeader(OverwriteType::kTruncate));
   ASSERT_TRUE(base::PathExists(db_path_));
+
+  // Need exclusive mode off here as there are some subtleties (by design)
+  // around how the cache is used with it on which causes the test to fail.
+  RecreateWithSharedLocking();
 
   // SQLite will successfully open the handle, but fail when running PRAGMA
   // statements that access the database.
@@ -1209,6 +1295,12 @@ TEST_P(SQLDatabaseTest, RazeNOTADB) {
 
 // Verify that Raze() can handle a database overwritten with garbage.
 TEST_P(SQLDatabaseTest, RazeNOTADB2) {
+#if BUILDFLAG(IS_FUCHSIA)
+  if (IsWALEnabled()) {
+    GTEST_SKIP() << "Fuchsia doesn't support WAL + non exclusive locking";
+  }
+#endif
+
   static constexpr char kCreateSql[] =
       "CREATE TABLE foo (id INTEGER PRIMARY KEY, value)";
   ASSERT_TRUE(db_->Execute(kCreateSql));
@@ -1216,6 +1308,10 @@ TEST_P(SQLDatabaseTest, RazeNOTADB2) {
   db_->Close();
 
   ASSERT_TRUE(OverwriteDatabaseHeader(OverwriteType::kOverwrite));
+
+  // Need exclusive mode off here as there are some subtleties (by design)
+  // around how the cache is used with it on which causes the test to fail.
+  RecreateWithSharedLocking();
 
   // SQLite will successfully open the handle, but will fail with
   // SQLITE_NOTADB on pragma statemenets which attempt to read the
@@ -1269,9 +1365,13 @@ TEST_P(SQLDatabaseTest, RazeCallbackReopen) {
   // callback will call RazeAndPoison().  Open() will then fail and be
   // retried.  The second Open() on the empty database will succeed
   // cleanly.
-  ASSERT_TRUE(db_->Open(db_path_));
-  ASSERT_TRUE(db_->Execute("PRAGMA auto_vacuum"));
-  EXPECT_EQ(0, SqliteSchemaCount(db_.get()));
+  {
+    base::HistogramTester tester;
+    ASSERT_TRUE(db_->Open(db_path_));
+    tester.ExpectTotalCount("Sql.Database.RazeTime.Test", 1);
+    ASSERT_TRUE(db_->Execute("PRAGMA auto_vacuum"));
+    EXPECT_EQ(0, SqliteSchemaCount(db_.get()));
+  }
 }
 
 TEST_P(SQLDatabaseTest, RazeAndPoison_DeletesData) {
@@ -1335,12 +1435,6 @@ TEST_P(SQLDatabaseTest, RazeAndPoison_OpenTransaction) {
   EXPECT_TRUE(
       db_->Execute("CREATE TABLE rows(id INTEGER PRIMARY KEY NOT NULL)"))
       << "RazeAndPoison() did not produce a healthy empty database";
-}
-
-TEST_P(SQLDatabaseTest, RazeAndPoison_Preload_NoCrash) {
-  db_->Preload();
-  db_->RazeAndPoison();
-  db_->Preload();
 }
 
 TEST_P(SQLDatabaseTest, RazeAndPoison_DoesTableExist) {
@@ -1567,7 +1661,6 @@ TEST_P(SQLDatabaseTest, PosixFilePermissions) {
     }
   } else {  // Truncate mode
     base::FilePath journal_path = Database::JournalPath(db_path_);
-    DLOG(ERROR) << "journal_path: " << journal_path;
     ASSERT_TRUE(base::PathExists(journal_path));
     EXPECT_TRUE(base::GetPosixFilePermissions(journal_path, &mode));
     ASSERT_EQ(mode, 0600);
@@ -1592,12 +1685,6 @@ TEST_P(SQLDatabaseTest, Poison_Close_Reopen_NoChanges) {
   EXPECT_TRUE(
       db_->Execute("CREATE TABLE rows(id INTEGER PRIMARY KEY NOT NULL)"))
       << "Execute() returned false but went through after Poison()";
-}
-
-TEST_P(SQLDatabaseTest, Poison_Preload_NoCrash) {
-  db_->Preload();
-  db_->Poison();
-  db_->Preload();
 }
 
 TEST_P(SQLDatabaseTest, Poison_DoesTableExist) {
@@ -1798,7 +1885,7 @@ TEST_P(SQLDatabaseTest, FullIntegrityCheck) {
     std::vector<std::string> messages;
     EXPECT_TRUE(db_->FullIntegrityCheck(&messages))
         << "FullIntegrityCheck() failed before database was corrupted";
-    EXPECT_THAT(messages, testing::ElementsAre("ok"))
+    EXPECT_THAT(messages, ElementsAre("ok"))
         << "FullIntegrityCheck() should report ok before database is corrupted";
   }
 
@@ -1810,7 +1897,7 @@ TEST_P(SQLDatabaseTest, FullIntegrityCheck) {
     std::vector<std::string> messages;
     EXPECT_TRUE(db_->FullIntegrityCheck(&messages))
         << "FullIntegrityCheck() failed on corrupted database";
-    EXPECT_THAT(messages, testing::Not(testing::ElementsAre("ok")))
+    EXPECT_THAT(messages, Not(ElementsAre("ok")))
         << "FullIntegrityCheck() should not report ok for a corrupted database";
   }
 }
@@ -1827,8 +1914,8 @@ TEST_P(SQLDatabaseTest, OnMemoryDump) {
 // worrying too much about what they generate (since that will change).
 TEST_P(SQLDatabaseTest, CollectDiagnosticInfo) {
   const std::string corruption_info = db_->CollectCorruptionInfo();
-  EXPECT_TRUE(base::Contains(corruption_info, "SQLITE_CORRUPT"));
-  EXPECT_TRUE(base::Contains(corruption_info, "integrity_check"));
+  EXPECT_TRUE(corruption_info.contains("SQLITE_CORRUPT"));
+  EXPECT_TRUE(corruption_info.contains("integrity_check"));
 
   // A statement to see in the results.
   static constexpr char kSimpleSql[] = "SELECT 'mountain'";
@@ -1839,7 +1926,7 @@ TEST_P(SQLDatabaseTest, CollectDiagnosticInfo) {
     DatabaseDiagnostics diagnostics;
     const std::string readonly_info =
         db_->CollectErrorInfo(SQLITE_READONLY, &s, &diagnostics);
-    EXPECT_TRUE(base::Contains(readonly_info, kSimpleSql));
+    EXPECT_TRUE(readonly_info.contains(kSimpleSql));
     EXPECT_EQ(diagnostics.sql_statement, kSimpleSql);
   }
 
@@ -1848,7 +1935,7 @@ TEST_P(SQLDatabaseTest, CollectDiagnosticInfo) {
     DatabaseDiagnostics diagnostics;
     const std::string full_info =
         db_->CollectErrorInfo(SQLITE_FULL, nullptr, &diagnostics);
-    EXPECT_FALSE(base::Contains(full_info, kSimpleSql));
+    EXPECT_FALSE(full_info.contains(kSimpleSql));
     EXPECT_TRUE(diagnostics.sql_statement.empty());
   }
 
@@ -1863,9 +1950,9 @@ TEST_P(SQLDatabaseTest, CollectDiagnosticInfo) {
     DatabaseDiagnostics diagnostics;
     const std::string error_info =
         db_->CollectErrorInfo(SQLITE_ERROR, &s, &diagnostics);
-    EXPECT_TRUE(base::Contains(error_info, kSimpleSql));
-    EXPECT_TRUE(base::Contains(error_info, "volcano"));
-    EXPECT_TRUE(base::Contains(error_info, "version: 4"));
+    EXPECT_TRUE(error_info.contains(kSimpleSql));
+    EXPECT_TRUE(error_info.contains("volcano"));
+    EXPECT_TRUE(error_info.contains("version: 4"));
     EXPECT_EQ(diagnostics.sql_statement, kSimpleSql);
     EXPECT_EQ(diagnostics.version, 4);
 
@@ -1891,14 +1978,14 @@ TEST_P(SQLDatabaseTest, CollectDiagnosticInfo) {
     const std::string error_info =
         db_->CollectErrorInfo(SQLITE_ERROR, &s, &diagnostics);
     // Expect that the error message contains the table name and a column error.
-    EXPECT_TRUE(base::Contains(diagnostics.error_message, "table"));
-    EXPECT_TRUE(base::Contains(diagnostics.error_message, "volcano"));
-    EXPECT_TRUE(base::Contains(diagnostics.error_message, "column"));
+    EXPECT_TRUE(diagnostics.error_message.contains("table"));
+    EXPECT_TRUE(diagnostics.error_message.contains("volcano"));
+    EXPECT_TRUE(diagnostics.error_message.contains("column"));
 
     // Expect that bound values are not present.
-    EXPECT_FALSE(base::Contains(diagnostics.error_message, "bound_value1"));
-    EXPECT_FALSE(base::Contains(diagnostics.error_message, "42"));
-    EXPECT_FALSE(base::Contains(diagnostics.error_message, "1234"));
+    EXPECT_FALSE(diagnostics.error_message.contains("bound_value1"));
+    EXPECT_FALSE(diagnostics.error_message.contains("42"));
+    EXPECT_FALSE(diagnostics.error_message.contains("1234"));
   }
 }
 
@@ -1966,90 +2053,6 @@ TEST_P(SQLDatabaseTest, MmapInitiallyEnabledAltStatus) {
   db_->set_mmap_disabled();
   ASSERT_TRUE(db_->Open(db_path_));
   EXPECT_EQ("0", ExecuteWithResult(db_.get(), "PRAGMA mmap_size"));
-}
-
-TEST_P(SQLDatabaseTest, ComputeMmapSizeForOpen) {
-  const size_t kMmapAlot = 25 * 1024 * 1024;
-  int64_t mmap_status = MetaTable::kMmapFailure;
-
-  // If there is no meta table (as for a fresh database), assume that everything
-  // should be mapped, and the status of the meta table is not affected.
-  ASSERT_TRUE(!db_->DoesTableExist("meta"));
-  ASSERT_GT(db_->ComputeMmapSizeForOpen(), kMmapAlot);
-  ASSERT_TRUE(!db_->DoesTableExist("meta"));
-
-  // When the meta table is first created, it sets up to map everything.
-  ASSERT_TRUE(MetaTable().Init(db_.get(), 1, 1));
-  ASSERT_TRUE(db_->DoesTableExist("meta"));
-  ASSERT_GT(db_->ComputeMmapSizeForOpen(), kMmapAlot);
-  ASSERT_TRUE(MetaTable::GetMmapStatus(db_.get(), &mmap_status));
-  ASSERT_EQ(MetaTable::kMmapSuccess, mmap_status);
-
-  // Preload with partial progress of one page.  Should map everything.
-  ASSERT_TRUE(db_->Execute("REPLACE INTO meta VALUES ('mmap_status', 1)"));
-  ASSERT_GT(db_->ComputeMmapSizeForOpen(), kMmapAlot);
-  ASSERT_TRUE(MetaTable::GetMmapStatus(db_.get(), &mmap_status));
-  ASSERT_EQ(MetaTable::kMmapSuccess, mmap_status);
-
-  // Failure status maps nothing.
-  ASSERT_TRUE(db_->Execute("REPLACE INTO meta VALUES ('mmap_status', -2)"));
-  ASSERT_EQ(0UL, db_->ComputeMmapSizeForOpen());
-
-  // Re-initializing the meta table does not re-create the key if the table
-  // already exists.
-  ASSERT_TRUE(db_->Execute("DELETE FROM meta WHERE key = 'mmap_status'"));
-  ASSERT_TRUE(MetaTable().Init(db_.get(), 1, 1));
-  ASSERT_EQ(MetaTable::kMmapSuccess, mmap_status);
-  ASSERT_TRUE(MetaTable::GetMmapStatus(db_.get(), &mmap_status));
-  ASSERT_EQ(0, mmap_status);
-
-  // With no key, map everything and create the key.
-  // TODO(shess): This really should be "maps everything after validating it",
-  // but that is more complicated to structure.
-  ASSERT_GT(db_->ComputeMmapSizeForOpen(), kMmapAlot);
-  ASSERT_TRUE(MetaTable::GetMmapStatus(db_.get(), &mmap_status));
-  ASSERT_EQ(MetaTable::kMmapSuccess, mmap_status);
-}
-
-TEST_P(SQLDatabaseTest, ComputeMmapSizeForOpenAltStatus) {
-  const size_t kMmapAlot = 25 * 1024 * 1024;
-
-  // At this point, Database still expects a future [meta] table.
-  ASSERT_FALSE(db_->DoesTableExist("meta"));
-  ASSERT_FALSE(db_->DoesViewExist("MmapStatus"));
-  ASSERT_GT(db_->ComputeMmapSizeForOpen(), kMmapAlot);
-  ASSERT_FALSE(db_->DoesTableExist("meta"));
-  ASSERT_FALSE(db_->DoesViewExist("MmapStatus"));
-
-  // Using alt status, everything should be mapped, with state in the view.
-  DatabaseOptions options = GetDBOptions()
-                                .set_mmap_alt_status_discouraged(true)
-                                .set_enable_views_discouraged(true);
-  db_ = std::make_unique<Database>(options, test::kTestTag);
-  ASSERT_TRUE(db_->Open(db_path_));
-
-  ASSERT_GT(db_->ComputeMmapSizeForOpen(), kMmapAlot);
-  ASSERT_FALSE(db_->DoesTableExist("meta"));
-  ASSERT_TRUE(db_->DoesViewExist("MmapStatus"));
-  EXPECT_EQ(base::NumberToString(MetaTable::kMmapSuccess),
-            ExecuteWithResult(db_.get(), "SELECT * FROM MmapStatus"));
-
-  // Also maps everything when kMmapSuccess is already in the view.
-  ASSERT_GT(db_->ComputeMmapSizeForOpen(), kMmapAlot);
-
-  // Preload with partial progress of one page.  Should map everything.
-  ASSERT_TRUE(db_->Execute("DROP VIEW MmapStatus"));
-  ASSERT_TRUE(db_->Execute("CREATE VIEW MmapStatus (value) AS SELECT 1"));
-  ASSERT_GT(db_->ComputeMmapSizeForOpen(), kMmapAlot);
-  EXPECT_EQ(base::NumberToString(MetaTable::kMmapSuccess),
-            ExecuteWithResult(db_.get(), "SELECT * FROM MmapStatus"));
-
-  // Failure status leads to nothing being mapped.
-  ASSERT_TRUE(db_->Execute("DROP VIEW MmapStatus"));
-  ASSERT_TRUE(db_->Execute("CREATE VIEW MmapStatus (value) AS SELECT -2"));
-  ASSERT_EQ(0UL, db_->ComputeMmapSizeForOpen());
-  EXPECT_EQ(base::NumberToString(MetaTable::kMmapFailure),
-            ExecuteWithResult(db_.get(), "SELECT * FROM MmapStatus"));
 }
 
 TEST_P(SQLDatabaseTest, GetMemoryUsage) {
@@ -2184,18 +2187,11 @@ TEST_P(SQLDatabaseTest, ReOpenWithDifferentJournalMode) {
     // The Rollback journal should have a zero size when pending operations
     // are completed.
     std::optional<int64_t> journal_size = GetFileSize(journal_path);
-    EXPECT_THAT(journal_size, testing::Optional(0));
+    EXPECT_THAT(journal_size, Optional(0));
   }
 
   // Re-open the database with a different mode (Rollback vs WAL).
-  DatabaseOptions options =
-      GetDBOptions()
-          .set_wal_mode(!is_wal)
-#if BUILDFLAG(IS_FUCHSIA)
-          // Exclusive mode needs to be enabled to enter WAL mode on Fuchsia.
-          .set_exclusive_locking(!is_wal)
-#endif  // BUILDFLAG(IS_FUCHSIA)
-      ;
+  DatabaseOptions options = GetDBOptions().set_wal_mode(!is_wal);
 
   db_ = std::make_unique<Database>(options, test::kTestTag);
   ASSERT_TRUE(db_->Open(db_path_));
@@ -2216,8 +2212,8 @@ TEST_P(SQLDatabaseTest, ReOpenWithDifferentJournalMode) {
 #if BUILDFLAG(IS_WIN)
 
 class SQLDatabaseTestExclusiveFileLockMode
-    : public testing::Test,
-      public testing::WithParamInterface<::testing::tuple<bool, bool>> {
+    : public Test,
+      public WithParamInterface<std::tuple<bool, bool>> {
  public:
   ~SQLDatabaseTestExclusiveFileLockMode() override = default;
 
@@ -2231,7 +2227,6 @@ class SQLDatabaseTestExclusiveFileLockMode
   DatabaseOptions GetDBOptions() {
     return DatabaseOptions()
         .set_wal_mode(IsWALEnabled())
-        .set_exclusive_locking(true)
         .set_exclusive_database_file_lock(IsExclusivelockEnabled());
   }
 
@@ -2260,13 +2255,59 @@ TEST_P(SQLDatabaseTestExclusiveFileLockMode, BasicStatement) {
 INSTANTIATE_TEST_SUITE_P(
     All,
     SQLDatabaseTestExclusiveFileLockMode,
-    ::testing::Combine(::testing::Bool(), ::testing::Bool()),
+    Combine(Bool(), Bool()),
     [](const auto& info) {
       return base::StrCat(
           {std::get<0>(info.param) ? "WALEnabled" : "WALDisabled",
            std::get<1>(info.param) ? "ExclusiveLock" : "NoExclusiveLock"});
     });
 
+class SQLDatabaseTestExclusiveFileLockWithSpecialChars
+    : public Test,
+      public WithParamInterface<base::FilePath::StringViewType> {
+ public:
+  ~SQLDatabaseTestExclusiveFileLockWithSpecialChars() override = default;
+
+  void SetUp() override {
+    db_ = std::make_unique<Database>(
+        DatabaseOptions().set_exclusive_database_file_lock(true),
+        test::kTestTag);
+    ASSERT_TRUE(temp_dir_.CreateUniqueTempDir(GetParam()));
+    db_path_ = temp_dir_.GetPath().AppendASCII("database_test_locked.sqlite");
+  }
+
+ protected:
+  base::ScopedTempDir temp_dir_;
+  base::FilePath db_path_;
+  std::unique_ptr<Database> db_;
+};
+
+TEST_P(SQLDatabaseTestExclusiveFileLockWithSpecialChars, OpenDb) {
+  ASSERT_FALSE(base::PathExists(db_path_));
+  ASSERT_TRUE(db_->Open(db_path_));
+  ASSERT_TRUE(base::PathExists(db_path_));
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         SQLDatabaseTestExclusiveFileLockWithSpecialChars,
+                         Values(FILE_PATH_LITERAL("!"),
+                                FILE_PATH_LITERAL("#"),
+                                FILE_PATH_LITERAL("$"),
+                                FILE_PATH_LITERAL("&"),
+                                FILE_PATH_LITERAL("'"),
+                                FILE_PATH_LITERAL("()"),
+                                FILE_PATH_LITERAL("+"),
+                                FILE_PATH_LITERAL(","),
+                                FILE_PATH_LITERAL(";"),
+                                FILE_PATH_LITERAL("="),
+                                FILE_PATH_LITERAL("@"),
+                                FILE_PATH_LITERAL("[]"),
+                                FILE_PATH_LITERAL("%"),
+                                FILE_PATH_LITERAL("%21"),
+                                FILE_PATH_LITERAL("%23"),
+                                FILE_PATH_LITERAL("%3f"),
+                                FILE_PATH_LITERAL("_"),
+                                FILE_PATH_LITERAL(" ")));
 #else
 
 TEST(SQLInvalidDatabaseFlagsDeathTest, ExclusiveDatabaseLock) {
@@ -2284,38 +2325,20 @@ TEST(SQLInvalidDatabaseFlagsDeathTest, ExclusiveDatabaseLock) {
 
 #endif  // BUILDFLAG(IS_WIN)
 
-class SQLDatabaseTestExclusiveMode : public testing::Test,
-                                     public testing::WithParamInterface<bool> {
- public:
-  ~SQLDatabaseTestExclusiveMode() override = default;
-
-  void SetUp() override {
-    db_ = std::make_unique<Database>(GetDBOptions(), test::kTestTag);
-    ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
-    db_path_ = temp_dir_.GetPath().AppendASCII("recovery_test.sqlite");
-    ASSERT_TRUE(db_->Open(db_path_));
+TEST_P(SQLDatabaseTest, NonExclusiveLockingMode) {
+#if BUILDFLAG(IS_FUCHSIA)
+  if (IsWALEnabled()) {
+    GTEST_SKIP() << "Fuchsia doesn't support WAL + normal locking";
   }
+#endif
 
-  DatabaseOptions GetDBOptions() {
-    return DatabaseOptions()
-        .set_wal_mode(IsWALEnabled())
-        .set_exclusive_locking(true);
-  }
-
-  bool IsWALEnabled() { return GetParam(); }
-
- protected:
-  base::ScopedTempDir temp_dir_;
-  base::FilePath db_path_;
-  std::unique_ptr<Database> db_;
-};
-
-TEST_P(SQLDatabaseTestExclusiveMode, LockingModeExclusive) {
-  EXPECT_EQ(ExecuteWithResult(db_.get(), "PRAGMA locking_mode"), "exclusive");
+  RecreateWithSharedLocking();
+  EXPECT_TRUE(db_->Open(db_path_));
+  EXPECT_EQ(ExecuteWithResult(db_.get(), "PRAGMA locking_mode"), "normal");
 }
 
-TEST_P(SQLDatabaseTest, LockingModeNormal) {
-  EXPECT_EQ(ExecuteWithResult(db_.get(), "PRAGMA locking_mode"), "normal");
+TEST_P(SQLDatabaseTest, DefaultLockingMode) {
+  EXPECT_EQ(ExecuteWithResult(db_.get(), "PRAGMA locking_mode"), "exclusive");
 }
 
 TEST_P(SQLDatabaseTest, OpenedInCorrectMode) {
@@ -2323,15 +2346,13 @@ TEST_P(SQLDatabaseTest, OpenedInCorrectMode) {
 }
 
 TEST_P(SQLDatabaseTest, CheckpointDatabase) {
-  if (!IsWALEnabled())
-    return;
+  if (!IsWALEnabled()) {
+    GTEST_SKIP();
+  }
 
+  // WAL file initially not present until there are modifications to the db.
   base::FilePath wal_path = Database::WriteAheadLogPath(db_path_);
-
-  // WAL file initially empty.
-  EXPECT_TRUE(base::PathExists(wal_path));
-  std::optional<int64_t> wal_size = GetFileSize(wal_path);
-  EXPECT_THAT(wal_size, testing::Optional(0));
+  EXPECT_FALSE(base::PathExists(wal_path));
 
   ASSERT_TRUE(
       db_->Execute("CREATE TABLE foo (id INTEGER UNIQUE, value INTEGER)"));
@@ -2339,7 +2360,7 @@ TEST_P(SQLDatabaseTest, CheckpointDatabase) {
   ASSERT_TRUE(db_->Execute("INSERT INTO foo VALUES (2, 2)"));
 
   // Writes reach WAL file but not db file.
-  wal_size = GetFileSize(wal_path);
+  std::optional<int64_t> wal_size = GetFileSize(wal_path);
   ASSERT_TRUE(wal_size.has_value());
   EXPECT_GT(wal_size.value(), 0);
 
@@ -2357,6 +2378,147 @@ TEST_P(SQLDatabaseTest, CheckpointDatabase) {
             "1");
   EXPECT_EQ(ExecuteWithResult(db_.get(), "SELECT value FROM foo where id=2"),
             "2");
+
+  // Checkpointing doesn't normally reduce the WAL file size, unless used with
+  // `truncate`.
+  std::optional<int64_t> post_checkpoint_wal_size = GetFileSize(wal_path);
+  EXPECT_EQ(post_checkpoint_wal_size, wal_size);
+  EXPECT_TRUE(db_->CheckpointDatabase(/*truncate=*/true));
+  std::optional<int64_t> post_truncate_wal_size = GetFileSize(wal_path);
+  EXPECT_EQ(post_truncate_wal_size, 0);
+}
+
+TEST_P(SQLDatabaseTest, WALCommitCallback) {
+  if (!IsWALEnabled()) {
+    GTEST_SKIP() << "WAL mode not enabled";
+  }
+
+  db_->Close();
+  Database::Delete(db_path_);
+
+  std::optional<int> wal_callback_pages;
+  Database db(DatabaseOptions()
+#if BUILDFLAG(IS_WIN)
+                  .set_exclusive_database_file_lock(true)
+#endif  // IS_WIN
+                  .set_wal_mode(true)
+                  .set_wal_commit_callback(base::BindLambdaForTesting(
+                      [&](int pages) { wal_callback_pages = pages; })),
+              test::kTestTag);
+  ASSERT_TRUE(db.Open(db_path_));
+
+  // The value of `wal_autocheckpoint` must be 0 when the db is created with
+  // manual checkpoint options.
+  EXPECT_EQ("0", ExecuteWithResult(&db, "PRAGMA wal_autocheckpoint"));
+
+  const base::FilePath wal_path = Database::WriteAheadLogPath(db_path_);
+  // The WAL file should not exist yet.
+  ASSERT_FALSE(base::GetFileSize(wal_path).has_value());
+
+  int64_t db_size = CheckedGetFileSize(db_path_);
+  int64_t previous_db_size = db_size;
+
+  // The following CREATE TABLE statement writes some pages into the WAL log.
+  ASSERT_TRUE(
+      db.Execute("CREATE TABLE foo (id INTEGER UNIQUE, value INTEGER)"));
+
+  // The WAL callback must have been called while creating a table.
+  ASSERT_TRUE(wal_callback_pages.has_value());
+  EXPECT_GT(*wal_callback_pages, 0);
+  int previous_wal_callback_pages = *wal_callback_pages;
+
+  // The WAL file should grow.
+  int64_t wal_size = CheckedGetFileSize(wal_path);
+  int64_t previous_wal_size = wal_size;
+  ASSERT_GT(wal_size, 0);
+
+  // The db file size should not change.
+  ASSERT_EQ(CheckedGetFileSize(db_path_), previous_db_size);
+
+  for (int i = 0; i < 100; ++i) {
+    // The following INSERT INTO statement writes some pages into the WAL log.
+    ASSERT_TRUE(db.Execute(
+        base::StringPrintf("INSERT INTO foo VALUES (%d, %d)", i, i)));
+
+    // The WAL callback must have been called with a greater `pages` value.
+    ASSERT_GT(*wal_callback_pages, previous_wal_callback_pages);
+    previous_wal_callback_pages = *wal_callback_pages;
+
+    // The WAL file should grow.
+    wal_size = CheckedGetFileSize(wal_path);
+    ASSERT_GT(wal_size, previous_wal_size);
+    previous_wal_size = wal_size;
+
+    // The db file size should not change.
+    ASSERT_EQ(CheckedGetFileSize(db_path_), previous_db_size);
+  }
+
+  wal_callback_pages.reset();
+  previous_wal_callback_pages = 0;
+
+  base::HistogramTester histogram_tester;
+  db.CheckpointDatabase();
+  histogram_tester.ExpectTotalCount("Sql.Database.ManualCheckpoint.Time.Test",
+                                    1);
+  histogram_tester.ExpectUniqueSample(
+      "Sql.Database.ManualCheckpoint.Result.Test", SQLITE_OK, 1);
+  histogram_tester.ExpectTotalCount(
+      "Sql.Database.ManualCheckpoint.FrameCount.Test", 1);
+
+  // The WAL callback must not be called while running checkpoint.
+  ASSERT_FALSE(wal_callback_pages.has_value());
+
+  // The db file size should grow.
+  db_size = CheckedGetFileSize(db_path_);
+  ASSERT_GT(db_size, previous_db_size);
+  previous_db_size = db_size;
+
+  for (int i = 100; i < 200; ++i) {
+    // The following INSERT INTO statement writes some pages into the WAL log.
+    ASSERT_TRUE(db.Execute(
+        base::StringPrintf("INSERT INTO foo VALUES (%d, %d)", i, i)));
+
+    // The WAL callback must have been called with a greater `pages` value.
+    ASSERT_GT(*wal_callback_pages, previous_wal_callback_pages);
+    previous_wal_callback_pages = *wal_callback_pages;
+
+    // The db file size should not change.
+    ASSERT_EQ(CheckedGetFileSize(db_path_), previous_db_size);
+  }
+}
+
+TEST_P(SQLDatabaseTest, WalAutocheckpoint) {
+  if (!IsWALEnabled()) {
+    GTEST_SKIP() << "WAL mode not enabled";
+  }
+
+  db_->Close();
+  Database::Delete(db_path_);
+
+  Database db(DatabaseOptions().set_wal_mode(true), test::kTestTag);
+  ASSERT_TRUE(db.Open(db_path_));
+
+  // `Database` installs its own hook, so the default auto-checkpoint is off.
+  EXPECT_EQ("0", ExecuteWithResult(&db, "PRAGMA wal_autocheckpoint"));
+
+  ASSERT_TRUE(
+      db.Execute("CREATE TABLE foo (id INTEGER UNIQUE, value INTEGER)"));
+
+  base::HistogramTester histogram_tester;
+  // Cause at least 1000 commits.
+  for (int i = 0; i < 1000; ++i) {
+    ASSERT_TRUE(db.Execute(
+        base::StringPrintf("INSERT INTO foo VALUES (%d, %d)", i, i)));
+  }
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples("Sql.Database.AutoCheckpoint.Time.Test"),
+      Not(IsEmpty()));
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples("Sql.Database.AutoCheckpoint.Result.Test"),
+      Contains(Field(&base::Bucket::min, Eq(SQLITE_OK))));
+  EXPECT_THAT(histogram_tester.GetAllSamples(
+                  "Sql.Database.AutoCheckpoint.FrameCount.Test"),
+              Not(IsEmpty()));
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -2425,31 +2587,6 @@ TEST_P(SQLDatabaseTest, OpenFails_ExclusiveLock) {
   ASSERT_TRUE(db_->Open(db_path_));
 }
 
-// This test is simulating an common error code received on Windows when
-// the database file is being copied by a third-party. The common API used
-// is CopyFileEx(...) which is acquiring a shared lock on the file.
-TEST_P(SQLDatabaseTest, OpenFails_SharedLock) {
-  db_->Close();
-
-  base::File file(db_path_, base::File::FLAG_OPEN | base::File::FLAG_READ);
-  ASSERT_TRUE(file.IsValid());
-  ASSERT_EQ(base::File::FILE_OK, file.Lock(base::File::LockMode::kShared));
-
-  {
-    base::HistogramTester tester;
-    sql::test::ScopedErrorExpecter expecter;
-    expecter.ExpectError(SQLITE_BUSY);
-    ASSERT_FALSE(db_->Open(db_path_));
-    ASSERT_TRUE(expecter.SawExpectedErrors());
-    tester.ExpectTotalCount("Sql.Database.Open.FailureReason.Test", 1);
-    db_->Close();
-  }
-
-  ASSERT_EQ(base::File::FILE_OK, file.Unlock());
-
-  ASSERT_TRUE(db_->Open(db_path_));
-}
-
 #endif  // BUILDFLAG(IS_WIN)
 
 TEST_P(SQLDatabaseTest, OpenHistograms) {
@@ -2461,8 +2598,6 @@ TEST_P(SQLDatabaseTest, OpenHistograms) {
   ASSERT_TRUE(db_->Open(db_path_));
   tester.ExpectTotalCount("Sql.Database.Success.SqliteOpenTime.Test", 1);
   tester.ExpectTotalCount("Sql.Database.Success.OpenInternalTime.Test", 1);
-  tester.ExpectUniqueSample("Sql.Database.Success.SqliteOpenAttempts.Test", 1,
-                            1);
 }
 
 TEST_P(SQLDatabaseTest, OpenFailsAfterCorruptSizeInHeader) {
@@ -2484,8 +2619,14 @@ TEST_P(SQLDatabaseTest, OpenFailsAfterCorruptSizeInHeader) {
 }
 
 TEST_P(SQLDatabaseTest, OpenWithRecoveryHandlesCorruption) {
+#if BUILDFLAG(IS_FUCHSIA)
+  if (IsWALEnabled()) {
+    GTEST_SKIP() << "Fuchsia doesn't support recovery in WAL mode";
+  }
+#endif
+
   for (const bool corrupt_after_recovery : {false, true}) {
-    SCOPED_TRACE(::testing::Message()
+    SCOPED_TRACE(testing::Message()
                  << "corrupt_after_recovery: " << corrupt_after_recovery);
     // Ensure that `db_` is fresh in this iteration.
     CreateFreshDB();
@@ -2595,6 +2736,20 @@ TEST_P(SQLDatabaseTest, SchemaFailsAfterCorruptSizeInHeader) {
   }
 }
 
+TEST_P(SQLDatabaseTest, StatementErrorHistogram) {
+  static constexpr char kCreateSql[] = "CREATE TABLE foo (id INTEGER UNIQUE)";
+  ASSERT_TRUE(db_->Execute(kCreateSql));
+
+  sql::test::ScopedErrorExpecter expecter;
+  expecter.ExpectError(SQLITE_ERROR);
+
+  base::HistogramTester tester;
+  EXPECT_FALSE(db_->Execute("SELECT invalid_column from foo"));
+  tester.ExpectUniqueSample("Sql.Database.Statement.Error.Test",
+                            SqliteResultCode::kError, 1);
+  EXPECT_TRUE(expecter.SawExpectedErrors());
+}
+
 TEST(SQLEmptyPathDatabaseTest, EmptyPathTest) {
   Database db(test::kTestTag);
   EXPECT_TRUE(db.OpenInMemory());
@@ -2602,16 +2757,188 @@ TEST(SQLEmptyPathDatabaseTest, EmptyPathTest) {
   EXPECT_TRUE(db.DbPath().empty());
 }
 
-// WAL mode is currently not supported on Fuchsia.
-#if !BUILDFLAG(IS_FUCHSIA)
-INSTANTIATE_TEST_SUITE_P(JournalMode, SQLDatabaseTest, testing::Bool());
 INSTANTIATE_TEST_SUITE_P(JournalMode,
-                         SQLDatabaseTestExclusiveMode,
-                         testing::Bool());
-#else
-INSTANTIATE_TEST_SUITE_P(JournalMode, SQLDatabaseTest, testing::Values(false));
-INSTANTIATE_TEST_SUITE_P(JournalMode,
-                         SQLDatabaseTestExclusiveMode,
-                         testing::Values(false));
-#endif
+                         SQLDatabaseTest,
+                         Bool(),
+                         [](const auto& info) {
+                           return info.param ? "Wal" : "RollbackJournal";
+                         });
+
+class ReadOnlySQLDatabaseTest
+    : public Test,
+      public WithParamInterface<std::tuple<bool, bool, bool>> {
+ protected:
+  void SetUp() override {
+    ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
+    const char* db_name = "database_test.db";
+    db_path_ = temp_dir_.GetPath().AppendASCII(db_name);
+
+    std::tie(wal_mode_, exclusive_mode_, readonly_mode_) = GetParam();
+  }
+
+  // Opens a database with options that depend on test params. If
+  // `force_readwrite` is true, the database is opened in read/write mode
+  // irrespective of the "read-only" test param. The database is created
+  // if it doesn't already exist iff it is opened in read/write mode.
+  void OpenDatabase(bool force_read_write) {
+    ASSERT_FALSE(db_path_.empty());
+    db_.reset();
+    db_ = std::make_unique<Database>(GetDBOptions(force_read_write),
+                                     test::kTestTag);
+    ASSERT_TRUE(db_->Open(db_path_));
+  }
+
+  void CreateTable() {
+    ASSERT_TRUE(db_->Execute(
+        "CREATE TABLE IF NOT EXISTS entries(key TEXT PRIMARY KEY UNIQUE NOT "
+        "NULL, content BLOB NOT NULL)"));
+  }
+
+  void Insert() {
+    sql::Statement stm(
+        db_->GetCachedStatement(SQL_FROM_HERE,
+                                "REPLACE INTO entries (key, content "
+                                ") VALUES (?, ?)"));
+    stm.BindString(0, value);
+    stm.BindString(1, base::as_string_view(value));
+    ASSERT_TRUE(stm.is_valid());
+    EXPECT_TRUE(stm.Run());
+  }
+
+  void Select() {
+    sql::Statement stm = sql::Statement(db_->GetCachedStatement(
+        SQL_FROM_HERE, "SELECT content FROM entries WHERE key = ?"));
+    stm.BindString(0, value);
+    ASSERT_TRUE(stm.is_valid());
+    EXPECT_TRUE(stm.Step());
+  }
+
+  DatabaseOptions GetDBOptions(bool force_readwrite_only) {
+    return DatabaseOptions()
+        .set_read_only(force_readwrite_only ? false : readonly_mode_)
+        .set_wal_mode(wal_mode_)
+        .set_exclusive_locking(exclusive_mode_);
+  }
+
+ protected:
+  const std::string value{"VALUE"};
+  base::ScopedTempDir temp_dir_;
+  base::FilePath db_path_;
+  std::unique_ptr<Database> db_;
+
+  bool wal_mode_;
+  bool exclusive_mode_;
+  bool readonly_mode_;
+};
+
+TEST_P(ReadOnlySQLDatabaseTest, MmapSize) {
+  // Ensures the DB exists.
+  ASSERT_NO_FATAL_FAILURE(OpenDatabase(true));
+  // Re-open and test the mmap on the existing DB.
+  ASSERT_NO_FATAL_FAILURE(OpenDatabase(false));
+  sql::Statement pragma_mmap_size(db_->GetUniqueStatement("PRAGMA mmap_size"));
+  pragma_mmap_size.Step();
+  EXPECT_NE(pragma_mmap_size.ColumnInt64(0), 0);
+}
+
+TEST_P(ReadOnlySQLDatabaseTest, Histograms) {
+  base::HistogramTester tester;
+  ASSERT_NO_FATAL_FAILURE(OpenDatabase(true));
+
+  tester.ExpectTotalCount("Sql.Database.Success.OpenInternalTime.Test", 1);
+  tester.ExpectTotalCount("Sql.Database.Success.SqliteOpenTime.Test", 1);
+
+  ASSERT_NO_FATAL_FAILURE(OpenDatabase(false));
+
+  tester.ExpectTotalCount("Sql.Database.Success.OpenInternalTime.Test", 2);
+  tester.ExpectTotalCount("Sql.Database.Success.SqliteOpenTime.Test", 2);
+}
+
+TEST_P(ReadOnlySQLDatabaseTest, CreateAndSelect) {
+  // Not yet supported by Sqlite. Cannot be tested.
+  // TODO(crbug.com/413595430): Remove this if the combination of flags ever
+  // works.
+  if (wal_mode_ && exclusive_mode_ && readonly_mode_) {
+    return;
+  }
+
+  ASSERT_NO_FATAL_FAILURE(OpenDatabase(true));
+  ASSERT_NO_FATAL_FAILURE(CreateTable());
+  ASSERT_NO_FATAL_FAILURE(Insert());
+  ASSERT_NO_FATAL_FAILURE(Select());
+
+  ASSERT_NO_FATAL_FAILURE(OpenDatabase(false));
+  ASSERT_NO_FATAL_FAILURE(Select());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    LockingMode,
+    ReadOnlySQLDatabaseTest,
+    Combine(Bool(), Bool(), Bool()),
+    [](const auto& info) {
+      return base::StrCat(
+          {std::get<0>(info.param) ? "Wal" : "RollbackJournal",
+           std::get<1>(info.param) ? "Exclusive" : "NonExclusive",
+           std::get<2>(info.param) ? "ReadOnly" : "ReadWrite"});
+    });
+
+// An SQLite VFS for testing the Database class.
+class DatabaseTestVfs : public TestVfs {
+ public:
+  int Write(sqlite3_file* file,
+            const void* buffer,
+            int size,
+            sqlite3_int64 offset) override {
+    if (drive_full_) {
+      return SQLITE_FULL;
+    }
+    return TestVfs::Write(file, buffer, size, offset);
+  }
+
+  void set_drive_full(bool drive_full) { drive_full_ = drive_full; }
+
+ private:
+  bool drive_full_ = false;
+};
+
+std::optional<std::vector<int>> ReadInts(Database& db,
+                                         base::cstring_view query) {
+  std::vector<int> result;
+  Statement statement(db.GetUniqueStatement(query));
+  while (statement.Step()) {
+    result.push_back(statement.ColumnInt(0));
+  }
+  if (!statement.Succeeded()) {
+    return std::nullopt;
+  }
+  return result;
+}
+
+class DatabaseDiskFullTest : public Test {
+ public:
+  void SetUp() override {
+    ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
+    db_path_ = temp_dir_.GetPath().AppendASCII("main.db");
+  }
+
+ protected:
+  DatabaseTestVfs vfs_;
+  base::ScopedTempDir temp_dir_;
+  base::FilePath db_path_;
+};
+
+// Checks that `Database::Raze()` is a no-op when the disk is full.
+TEST_F(DatabaseDiskFullTest, RazeFailsWhenDiskIsFull) {
+  Database db(test::kTestTag);
+  ASSERT_TRUE(db.Open(db_path_));
+  ASSERT_TRUE(db.Execute("CREATE TABLE foo(i)"));
+  ASSERT_TRUE(db.Execute("INSERT INTO foo(i) VALUES(42)"));
+
+  // Force any further writes to fail.
+  vfs_.set_drive_full(true);
+
+  EXPECT_FALSE(db.Raze());
+  EXPECT_THAT(ReadInts(db, "SELECT i FROM foo"), Optional(ElementsAre(42)));
+}
+
 }  // namespace sql

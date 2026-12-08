@@ -337,7 +337,7 @@ std::unique_ptr<views::View> CreateBannerView() {
           kBannerIconTextSpacingDip));
 
   const ui::ColorId background_color_id = cros_tokens::kCrosSysPrimary;
-  banner_view->SetBackground(views::CreateThemedRoundedRectBackground(
+  banner_view->SetBackground(views::CreateRoundedRectBackground(
       background_color_id, kBannerViewTopRadius, kBannerViewBottomRadius));
 
   views::ImageView* icon =
@@ -355,7 +355,7 @@ std::unique_ptr<views::View> CreateBannerView() {
   ash::TypographyProvider::Get()->StyleLabel(ash::TypographyToken::kCrosBody2,
                                              *label);
 
-  if (!display::Screen::GetScreen()->InTabletMode()) {
+  if (!display::Screen::Get()->InTabletMode()) {
     banner_view->AddChildView(CreateClipboardShortcutView());
     layout->SetFlexForView(label, 1);
 
@@ -373,7 +373,7 @@ std::unique_ptr<views::View> CreatePlayIconView() {
       kCaptureModePlayIcon, kColorAshIconColorPrimary, kPlayIconSizeDip));
   play_view->SetHorizontalAlignment(views::ImageView::Alignment::kCenter);
   play_view->SetVerticalAlignment(views::ImageView::Alignment::kCenter);
-  play_view->SetBackground(views::CreateThemedRoundedRectBackground(
+  play_view->SetBackground(views::CreateRoundedRectBackground(
       kColorAshShieldAndBase80, kPlayIconBackgroundCornerRadiusDip));
   return play_view;
 }
@@ -479,8 +479,7 @@ aura::Window* GetPreferredRootWindow(
     std::optional<gfx::Point> location_in_screen) {
   const int64_t display_id =
       (location_in_screen
-           ? display::Screen::GetScreen()->GetDisplayNearestPoint(
-                 *location_in_screen)
+           ? display::Screen::Get()->GetDisplayNearestPoint(*location_in_screen)
            : Shell::Get()->cursor_manager()->GetDisplay())
           .id();
 

@@ -9,7 +9,6 @@
 #include <utility>
 
 #include "ash/constants/ash_paths.h"
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
@@ -72,7 +71,7 @@ void RecordLoadResult(std::optional<ComponentManagerAsh::Error>* result_out,
 // callback. It expects a success result to be reported.
 void WrapInstallerCallback(update_client::Callback callback,
                            const update_client::CrxInstaller::Result& result) {
-  EXPECT_EQ(0, result.result.code_);
+  EXPECT_EQ(0, result.result.code);
   std::move(callback).Run(update_client::Error::NONE);
 }
 
@@ -85,8 +84,8 @@ class TestUpdater : public OnDemandUpdater {
 
   // Whether has a pending update request (either foreground or background).
   bool HasPendingUpdate(const std::string& name) {
-    return base::Contains(background_updates_, name) ||
-           base::Contains(foreground_updates_, name);
+    return background_updates_.contains(name) ||
+           foreground_updates_.contains(name);
   }
 
   // Finishes a foreground update request. Returns false if there is no pending
@@ -411,7 +410,7 @@ TEST_F(CrOSComponentInstallerTest, CompatibilityOK) {
   EnvVersionInstallerPolicy policy(config, installer.get());
   base::Version version;
   base::FilePath path("/path");
-  base::Value::Dict manifest;
+  base::DictValue manifest;
   manifest.Set("min_env_version", "2.1");
   policy.ComponentReady(version, path, std::move(manifest));
   // Component is compatible and was registered.
@@ -427,7 +426,7 @@ TEST_F(CrOSComponentInstallerTest, CompatibilityMissingManifest) {
   EnvVersionInstallerPolicy policy(config, installer.get());
   base::Version version;
   base::FilePath path("/path");
-  base::Value::Dict manifest;
+  base::DictValue manifest;
   policy.ComponentReady(version, path, std::move(manifest));
   // No compatible path was registered.
   EXPECT_EQ(base::FilePath(), installer->GetCompatiblePath("component"));
@@ -448,7 +447,7 @@ TEST_F(CrOSComponentInstallerTest, RegisterComponent) {
   ComponentConfig config{
       "star-cups-driver", ComponentConfig::PolicyType::kEnvVersion, "1.1",
       "6d24de30f671da5aee6d463d9e446cafe9ddac672800a9defe86877dcde6c466"};
-  EXPECT_CALL(*cus, RegisterComponent(testing::_)).Times(1);
+  EXPECT_CALL(*cus, RegisterComponent(testing::_));
   scoped_refptr<CrOSComponentInstaller> cros_component_manager =
       base::MakeRefCounted<CrOSComponentInstaller>(nullptr, cus.get());
   cros_component_manager->Register(config, base::OnceClosure());

@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "base/rand_util.h"
 
 #include <stddef.h>
@@ -18,6 +13,7 @@
 #include <memory>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/logging.h"
 #include "base/time/time.h"
@@ -32,16 +28,16 @@ constexpr int kIntMax = std::numeric_limits<int>::max();
 
 }  // namespace
 
-TEST(RandUtilTest, RandInt) {
-  EXPECT_EQ(RandInt(0, 0), 0);
-  EXPECT_EQ(RandInt(kIntMin, kIntMin), kIntMin);
-  EXPECT_EQ(RandInt(kIntMax, kIntMax), kIntMax);
+TEST(RandUtilTest, RandIntInclusive) {
+  EXPECT_EQ(RandIntInclusive(0, 0), 0);
+  EXPECT_EQ(RandIntInclusive(kIntMin, kIntMin), kIntMin);
+  EXPECT_EQ(RandIntInclusive(kIntMax, kIntMax), kIntMax);
 
-  // Check that the DCHECKS in RandInt() don't fire due to internal overflow.
-  // There was a 50% chance of that happening, so calling it 40 times means
-  // the chances of this passing by accident are tiny (9e-13).
+  // Check that the DCHECKS in RandIntInclusive() don't fire due to internal
+  // overflow. There was a 50% chance of that happening, so calling it 40 times
+  // means the chances of this passing by accident are tiny (9e-13).
   for (int i = 0; i < 40; ++i) {
-    RandInt(kIntMin, kIntMax);
+    RandIntInclusive(kIntMin, kIntMax);
   }
 }
 
@@ -153,12 +149,13 @@ TEST(RandUtilTest, BitsToOpenEndedUnitIntervalF) {
 TEST(RandUtilTest, RandBytes) {
   const size_t buffer_size = 50;
   uint8_t buffer[buffer_size];
-  memset(buffer, 0, buffer_size);
+  UNSAFE_TODO(memset(buffer, 0, buffer_size));
   RandBytes(buffer);
-  std::sort(buffer, buffer + buffer_size);
+  std::sort(buffer, UNSAFE_TODO(buffer + buffer_size));
   // Probability of occurrence of less than 25 unique bytes in 50 random bytes
   // is below 10^-25.
-  EXPECT_GT(std::unique(buffer, buffer + buffer_size) - buffer, 25);
+  UNSAFE_TODO(
+      EXPECT_GT(std::unique(buffer, buffer + buffer_size) - buffer, 25));
 }
 
 // Verify that calling RandBytes with an empty buffer doesn't fail.
@@ -194,6 +191,25 @@ TEST(RandUtilTest, RandBytesAsString) {
   // In theory this test can fail, but it won't before the universe dies of
   // heat death.
   EXPECT_NE(0, accumulator);
+}
+
+TEST(RandUtilTest, RandomChoice) {
+  auto elements = std::to_array<uint8_t>({2, 4, 6, 8, 10, 12, 14, 16});
+
+  // Choose random cells and zero them; afterward, check whether every cell is
+  // zeroed, meaning the random choice hit every cell at least once.
+  //
+  // The probability that this will fail to clear one of the eight cells is
+  // essentially zero; all 1024 trials would have to not hit that cell
+  // (probability (7/8)**1024, which is ~4.1e-60. This is an instance of the
+  // "Coupon Collector's Problem" in probability theory.
+  for (size_t i = 0; i < 1024; i++) {
+    base::RandomChoice(elements) = 0;
+  }
+
+  for (const auto& e : elements) {
+    EXPECT_EQ(e, 0);
+  }
 }
 
 // Make sure that it is still appropriate to use RandGenerator in conjunction

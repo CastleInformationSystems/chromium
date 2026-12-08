@@ -6,9 +6,11 @@
 
 #include <limits>
 
+#include "base/debug/dump_without_crashing.h"
 #include "content/browser/preloading/prerender/prerender_final_status.h"
 #include "content/browser/preloading/prerender/prerender_host.h"
 #include "content/browser/preloading/prerender/prerender_host_registry.h"
+#include "content/public/browser/preloading_data.h"
 #include "content/public/browser/preloading_trigger_type.h"
 #include "url/gurl.h"
 
@@ -39,7 +41,6 @@ bool ShouldFireErrorCallback(PrerenderFinalStatus status) {
     case PrerenderFinalStatus::kInvalidSchemeRedirect:
     case PrerenderFinalStatus::kInvalidSchemeNavigation:
     case PrerenderFinalStatus::kNavigationRequestBlockedByCsp:
-    case PrerenderFinalStatus::kMainFrameNavigation:
     case PrerenderFinalStatus::kMojoBinderPolicy:
     case PrerenderFinalStatus::kRendererProcessCrashed:
     case PrerenderFinalStatus::kRendererProcessKilled:
@@ -112,8 +113,8 @@ bool ShouldFireErrorCallback(PrerenderFinalStatus status) {
       return true;
 
     // These are used for speculation rules, not for embedder triggers.
-    case PrerenderFinalStatus::kMaxNumOfRunningEagerPrerendersExceeded:
-    case PrerenderFinalStatus::kMaxNumOfRunningNonEagerPrerendersExceeded:
+    case PrerenderFinalStatus::kMaxNumOfRunningImmediatePrerendersExceeded:
+    case PrerenderFinalStatus::kMaxNumOfRunningNonImmediatePrerendersExceeded:
       NOTREACHED();
 
     case PrerenderFinalStatus::kMaxNumOfRunningEmbedderPrerendersExceeded:
@@ -142,6 +143,9 @@ bool ShouldFireErrorCallback(PrerenderFinalStatus status) {
     // option or with Clear-Site-Data response headers.
     case PrerenderFinalStatus::kBrowsingDataRemoved:
       return false;
+    // The PrerenderHost is reused by another prerender request.
+    case PrerenderFinalStatus::kPrerenderHostReused:
+      return false;
   }
 }
 
@@ -149,30 +153,29 @@ bool ShouldFireErrorCallback(PrerenderFinalStatus status) {
 
 PrerenderHandleImpl::PrerenderHandleImpl(
     base::WeakPtr<PrerenderHostRegistry> prerender_host_registry,
-    FrameTreeNodeId frame_tree_node_id,
-    const GURL& prerendering_url)
+    PrerenderHostId prerender_host_id,
+    const GURL& prerendering_url,
+    std::optional<net::HttpNoVarySearchData> no_vary_search_hint)
     : handle_id_(GetNextHandleId()),
+      prerender_host_id_(prerender_host_id),
       prerender_host_registry_(std::move(prerender_host_registry)),
-      frame_tree_node_id_(frame_tree_node_id),
-      prerendering_url_(prerendering_url) {
+      prerendering_url_(prerendering_url),
+      no_vary_search_hint_(std::move(no_vary_search_hint)) {
   CHECK(!prerendering_url_.is_empty());
   // PrerenderHandleImpl is now designed only for embedder triggers. If you use
   // this handle for other triggers, please make sure to update the logging etc.
-  auto* prerender_host = GetPrerenderHost();
+  auto* prerender_host =
+      prerender_host_registry_->FindNonReservedHostById(prerender_host_id_);
   CHECK(prerender_host);
   CHECK_EQ(prerender_host->trigger_type(), PreloadingTriggerType::kEmbedder);
-  prerender_host->AddObserver(this);
+  obs_.Observe(prerender_host);
 }
 
 PrerenderHandleImpl::~PrerenderHandleImpl() {
-  PrerenderHost* prerender_host = GetPrerenderHost();
-  if (!prerender_host) {
-    return;
+  if (prerender_host_registry_) {
+    prerender_host_registry_->CancelHost(
+        prerender_host_id_, PrerenderFinalStatus::kTriggerDestroyed);
   }
-  prerender_host->RemoveObserver(this);
-
-  prerender_host_registry_->CancelHost(frame_tree_node_id_,
-                                       PrerenderFinalStatus::kTriggerDestroyed);
 }
 
 int32_t PrerenderHandleImpl::GetHandleId() const {
@@ -183,13 +186,18 @@ const GURL& PrerenderHandleImpl::GetInitialPrerenderingUrl() const {
   return prerendering_url_;
 }
 
+const std::optional<net::HttpNoVarySearchData>&
+PrerenderHandleImpl::GetNoVarySearchHint() const {
+  return no_vary_search_hint_;
+}
+
 base::WeakPtr<PrerenderHandle> PrerenderHandleImpl::GetWeakPtr() {
   return weak_factory_.GetWeakPtr();
 }
 
 void PrerenderHandleImpl::SetPreloadingAttemptFailureReason(
     PreloadingFailureReason reason) {
-  auto* prerender_host = GetPrerenderHost();
+  auto* prerender_host = obs_.GetSource();
   if (!prerender_host || !prerender_host->preloading_attempt()) {
     return;
   }
@@ -198,20 +206,21 @@ void PrerenderHandleImpl::SetPreloadingAttemptFailureReason(
 
 void PrerenderHandleImpl::AddActivationCallback(
     base::OnceClosure activation_callback) {
-  CHECK_EQ(State::kValid, state_);
+  CHECK(IsValid());
   CHECK(activation_callback);
   activation_callbacks_.push_back(std::move(activation_callback));
 }
 
 void PrerenderHandleImpl::AddErrorCallback(base::OnceClosure error_callback) {
-  CHECK_EQ(State::kValid, state_);
+  CHECK(IsValid());
   CHECK(error_callback);
   error_callbacks_.push_back(std::move(error_callback));
 }
 
 bool PrerenderHandleImpl::IsValid() const {
   switch (state_) {
-    case State::kValid:
+    case State::kLoading:
+    case State::kReady:
       return true;
     case State::kActivated:
     case State::kCanceled:
@@ -219,8 +228,19 @@ bool PrerenderHandleImpl::IsValid() const {
   }
 }
 
+bool PrerenderHandleImpl::IsWaitingForResponseHeaders() const {
+  CHECK(IsValid());
+  return state_ == State::kLoading;
+}
+
+void PrerenderHandleImpl::AddOnResponseHeadersReceivedCallback(
+    base::OnceClosure callback) {
+  CHECK(IsWaitingForResponseHeaders());
+  on_headers_received_callbacks_.push_back(std::move(callback));
+}
+
 void PrerenderHandleImpl::OnActivated() {
-  CHECK_EQ(State::kValid, state_);
+  CHECK_EQ(State::kReady, state_);
   state_ = State::kActivated;
 
   // An error should not be reported after activation.
@@ -235,11 +255,21 @@ void PrerenderHandleImpl::OnActivated() {
 }
 
 void PrerenderHandleImpl::OnFailed(PrerenderFinalStatus status) {
-  CHECK_EQ(State::kValid, state_);
+  // The prerender page can either be activated or fail.
+  // However an activated page will never receive this callback.
+  CHECK(IsValid());
   state_ = State::kCanceled;
 
   // An activation never happen after cancellation.
   activation_callbacks_.clear();
+
+  // Call the header callbacks to unthrottle other requests anyway.
+  // If the header has already been received, on_headers_received_callbacks_
+  // will be empty.
+  for (auto& callback : on_headers_received_callbacks_) {
+    std::move(callback).Run();
+  }
+  on_headers_received_callbacks_.clear();
 
   if (!ShouldFireErrorCallback(status)) {
     error_callbacks_.clear();
@@ -258,15 +288,23 @@ void PrerenderHandleImpl::OnFailed(PrerenderFinalStatus status) {
   }
 }
 
-PrerenderHost* PrerenderHandleImpl::GetPrerenderHost() {
-  auto* prerender_frame_tree_node =
-      FrameTreeNode::GloballyFindByID(frame_tree_node_id_);
-  if (!prerender_frame_tree_node) {
-    return nullptr;
+void PrerenderHandleImpl::OnHostDestroyed(PrerenderFinalStatus status) {
+  obs_.Reset();
+}
+
+void PrerenderHandleImpl::OnHeadersReceived(
+    NavigationHandle& navigation_handle) {
+  if (state_ != State::kLoading) {
+    SCOPED_CRASH_KEY_NUMBER("BUG489979390", "state", static_cast<int>(state_));
+    base::debug::DumpWithoutCrashing();
+    return;
   }
-  PrerenderHost& prerender_host =
-      PrerenderHost::GetFromFrameTreeNode(*prerender_frame_tree_node);
-  return &prerender_host;
+  state_ = State::kReady;
+
+  for (auto& callback : on_headers_received_callbacks_) {
+    std::move(callback).Run();
+  }
+  on_headers_received_callbacks_.clear();
 }
 
 }  // namespace content

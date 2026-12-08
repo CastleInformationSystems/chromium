@@ -4,20 +4,17 @@
 
 package org.chromium.chrome.test.util.browser.tabmodel;
 
-import org.chromium.base.supplier.Supplier;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabModelInternal;
-import org.chromium.chrome.browser.tabmodel.PassthroughTabUngrouper;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.chrome.browser.tabmodel.TabModelHolderFactory;
 import org.chromium.chrome.browser.tabmodel.TabModelInternal;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorBase;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
-import org.chromium.chrome.browser.tabmodel.TabUngrouper;
 import org.chromium.content_public.browser.LoadUrlParams;
 
 /**
@@ -28,7 +25,7 @@ public class MockTabModelSelector extends TabModelSelectorBase {
     public static final int ID_OFFSET = 100000;
     public static final int INCOGNITO_ID_OFFSET = 200000;
     private static int sCurTabOffset;
-    private int mTabCount;
+    private final int mTabCount;
 
     public MockTabModelSelector(
             Profile profile,
@@ -36,11 +33,13 @@ public class MockTabModelSelector extends TabModelSelectorBase {
             int tabCount,
             int incognitoTabCount,
             MockTabModel.MockTabModelDelegate delegate) {
-        super(null, false);
+        super(new MockTabCreatorManager(), false);
+        ((MockTabCreatorManager) getTabCreatorManager()).initialize(this);
         initialize(
-                new MockTabModel(profile, delegate),
-                new MockTabModel(incognitoProfile, delegate),
-                MockTabModelSelector::createTabUngrouper);
+                TabModelHolderFactory.createTabModelHolderForTesting(
+                        new MockTabModel(profile, delegate)),
+                TabModelHolderFactory.createIncognitoTabModelHolderForTesting(
+                        new MockTabModel(incognitoProfile, delegate)));
         for (int i = 0; i < tabCount; i++) {
             addMockTab();
         }
@@ -62,8 +61,10 @@ public class MockTabModelSelector extends TabModelSelectorBase {
     public void initializeTabModels(
             TabModelInternal normalModel, IncognitoTabModelInternal incognitoModel) {
         destroy();
-        getTabGroupModelFilterProvider().resetTabGroupModelFilterListForTesting();
-        initialize(normalModel, incognitoModel, MockTabModelSelector::createTabUngrouper);
+        resetTabGroupModelFilterListForTesting();
+        initialize(
+                TabModelHolderFactory.createTabModelHolderForTesting(normalModel),
+                TabModelHolderFactory.createIncognitoTabModelHolderForTesting(incognitoModel));
     }
 
     private static int nextIdOffset() {
@@ -95,17 +96,12 @@ public class MockTabModelSelector extends TabModelSelectorBase {
     }
 
     @Override
-    public boolean isSessionRestoreInProgress() {
-        return false;
+    public boolean isTabModelRestored() {
+        return true;
     }
 
     @Override
     public MockTab getCurrentTab() {
         return (MockTab) super.getCurrentTab();
-    }
-
-    private static TabUngrouper createTabUngrouper(
-            boolean isIncognitoBranded, Supplier<TabGroupModelFilter> tabGroupModelFilterSupplier) {
-        return new PassthroughTabUngrouper(tabGroupModelFilterSupplier);
     }
 }

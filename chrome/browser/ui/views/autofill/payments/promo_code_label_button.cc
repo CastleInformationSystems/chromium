@@ -45,13 +45,13 @@ PromoCodeLabelButton::PromoCodeLabelButton(PressedCallback callback,
       ui::ImageModel::FromVectorIcon(vector_icons::kContentCopyIcon,
                                      kColorPaymentsPromoCodeForegroundPressed,
                                      kContentCopyIconSizePx));
-  SetBackground(views::CreateThemedRoundedRectBackground(
+  SetBackground(views::CreateRoundedRectBackground(
       kColorPaymentsPromoCodeBackground,
       ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
           views::Emphasis::kMedium)));
 
   views::InkDrop::Get(this)->SetMode(views::InkDropHost::InkDropMode::ON);
-  views::InkDrop::Get(this)->SetBaseColorId(kColorPaymentsPromoCodeInkDrop);
+  views::InkDrop::Get(this)->SetBaseColor(kColorPaymentsPromoCodeInkDrop);
   SetHasInkDropActionOnClick(true);
 
   SetHorizontalAlignment(gfx::ALIGN_CENTER);

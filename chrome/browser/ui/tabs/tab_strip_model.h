@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -23,13 +24,17 @@
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "build/build_config.h"
-#include "chrome/browser/ui/tabs/tab_group_controller.h"
+#include "chrome/browser/tab_list/tab_removed_reason.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
 #include "chrome/browser/ui/tabs/tab_strip_scrubbing_metrics.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+#include "chrome/common/buildflags.h"
 #include "components/sessions/core/session_id.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
+#include "components/tabs/public/tab_collection.h"
+#include "components/tabs/public/tab_interface.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/base/page_transition_types.h"
@@ -38,19 +43,35 @@
 #error This file should only be included on desktop.
 #endif
 
+class DraggingTabsSession;
 class Profile;
 class TabGroupModel;
 class TabStripModelDelegate;
 class TabStripModelObserver;
-class TabDragController;
 
 namespace content {
 class WebContents;
 }
 
+namespace gfx {
+class Range;
+}
+
+namespace split_tabs {
+class SplitTabData;
+class SplitTabVisualData;
+enum class SplitTabLayout;
+enum class SplitTabCreatedSource;
+}  // namespace split_tabs
+
 namespace tabs {
+class SplitTabCollection;
 class TabStripCollection;
 class TabGroupTabCollection;
+}  // namespace tabs
+
+namespace tabs_api {
+class TabStripModelAdapterImpl;
 }
 
 class TabGroupModelFactory {
@@ -60,20 +81,27 @@ class TabGroupModelFactory {
   TabGroupModelFactory& operator=(const TabGroupModelFactory&) = delete;
 
   static TabGroupModelFactory* GetInstance();
-  std::unique_ptr<TabGroupModel> Create(TabGroupController* controller);
+  std::unique_ptr<TabGroupModel> Create();
 };
 
-// Holds the collection object for the group. Have DetachedTabGroup object as a
-// container of the collection_ so client does not need to worry or deal with
-// the collection object.
-struct DetachedTabGroup {
-  explicit DetachedTabGroup(
-      std::unique_ptr<tabs::TabGroupTabCollection> collection);
-  DetachedTabGroup(const DetachedTabGroup&) = delete;
-  DetachedTabGroup& operator=(const DetachedTabGroup&) = delete;
-  ~DetachedTabGroup();
-  DetachedTabGroup(DetachedTabGroup&&);
-  std::unique_ptr<tabs::TabGroupTabCollection> collection_;
+// Have DetachedTabCollection object as a container of the `collection_` so
+// client does not need to worry or deal with the collection object.
+struct DetachedTabCollection {
+  DetachedTabCollection(
+      std::variant<std::unique_ptr<tabs::TabGroupTabCollection>,
+                   std::unique_ptr<tabs::SplitTabCollection>> collection,
+      std::optional<int> active_index,
+      bool pinned_);
+  DetachedTabCollection(const DetachedTabCollection&) = delete;
+  DetachedTabCollection& operator=(const DetachedTabCollection&) = delete;
+  ~DetachedTabCollection();
+  DetachedTabCollection(DetachedTabCollection&&);
+  std::variant<std::unique_ptr<tabs::TabGroupTabCollection>,
+               std::unique_ptr<tabs::SplitTabCollection>>
+      collection_;
+  // Store the index of tab that was active in the detached group.
+  std::optional<int> active_index_ = std::nullopt;
+  bool pinned_ = false;
 };
 
 // Holds state for a tab that has been detached from the tab strip.
@@ -81,8 +109,9 @@ struct DetachedTabGroup {
 struct DetachedTab {
   DetachedTab(int index_before_any_removals,
               int index_at_time_of_removal,
+              bool was_pinned_at_time_of_removal,
               std::unique_ptr<tabs::TabModel> tab,
-              TabStripModelChange::RemoveReason remove_reason,
+              TabRemovedReason remove_reason,
               tabs::TabInterface::DetachReason tab_detach_reason,
               std::optional<SessionID> id);
   DetachedTab(const DetachedTab&) = delete;
@@ -102,11 +131,14 @@ struct DetachedTab {
   // removed tabs in this batch.
   const int index_at_time_of_removal;
 
+  // True if this tab was pinned when it was removed from the tab strip.
+  const bool was_pinned_at_time_of_removal;
+
   // Reasons for detaching a tab. These may differ, for e.g. when a
   // tab is detached for re-insertion into a browser of different type,
   // in which case the TabInterface is destroyed but the WebContents is
   // retained.
-  TabStripModelChange::RemoveReason remove_reason;
+  TabRemovedReason remove_reason;
   tabs::TabInterface::DetachReason tab_detach_reason;
 
   // The |contents| associated optional SessionID, used as key for
@@ -157,8 +189,10 @@ class ScopedTabStripModalUI {
 // accessed on the UI thread.
 //
 ////////////////////////////////////////////////////////////////////////////////
-class TabStripModel : public TabGroupController {
+class TabStripModel {
  public:
+  using TabIterator = tabs::TabCollection::TabIterator;
+
   // TODO(crbug.com/40881446): Remove this, and use std::optional<size_t> (or at
   // least std::optional<int>) in its place.
   static constexpr int kNoTab = -1;
@@ -177,7 +211,7 @@ class TabStripModel : public TabGroupController {
   TabStripModel(const TabStripModel&) = delete;
   TabStripModel& operator=(const TabStripModel&) = delete;
 
-  ~TabStripModel() override;
+  ~TabStripModel();
 
   // Retrieves the TabStripModelDelegate associated with this TabStripModel.
   TabStripModelDelegate* delegate() const { return delegate_; }
@@ -192,6 +226,7 @@ class TabStripModel : public TabGroupController {
 
   // Retrieve the number of WebContentses/emptiness of the TabStripModel.
   int count() const;
+
   bool empty() const;
 
   // Retrieve the Profile associated with this TabStripModel.
@@ -201,8 +236,8 @@ class TabStripModel : public TabGroupController {
   // is kNoTab is if the tab strip is being initialized or destroyed. Note that
   // tab strip destruction is an asynchronous process.
   int active_index() const {
-    return selection_model_.active().has_value()
-               ? static_cast<int>(selection_model_.active().value())
+    return selection_model_.active_tab()
+               ? GetIndexOfTab(selection_model_.active_tab())
                : kNoTab;
   }
 
@@ -246,13 +281,6 @@ class TabStripModel : public TabGroupController {
       int add_types,
       std::optional<tab_groups::TabGroupId> group = std::nullopt);
 
-  // Creates a group object so that group_model can link it with once group
-  // collection owns it.
-  // TODO(392952244): Remove this after replacing callers with detaching and
-  // attaching groups.
-  void AddTabGroup(const tab_groups::TabGroupId group_id,
-                   tab_groups::TabGroupVisualData visual_data);
-
   // Adds a TabModel from another tabstrip at the specified location. See
   // InsertWebContentsAt.
   int InsertDetachedTabAt(
@@ -264,16 +292,37 @@ class TabStripModel : public TabGroupController {
   // Removes the group collection from the collection hierarchy and passes it to
   // the client. The client can re-insert into another tabstrip using
   // `InsertDetachedGroupAt` without destroying the group.
-  std::unique_ptr<DetachedTabGroup> DetachTabGroupForInsertion(
+  std::unique_ptr<DetachedTabCollection> DetachTabGroupForInsertion(
       const tab_groups::TabGroupId group_id);
 
   // Inserts a detached tab group into the tabstrip starting at `index`.
-  void InsertDetachedTabGroupAt(std::unique_ptr<DetachedTabGroup> group,
-                                int index);
+  gfx::Range InsertDetachedTabGroupAt(
+      std::unique_ptr<DetachedTabCollection> group,
+      int index);
+
+  // Removes the split collection from the collection hierarchy and passes it to
+  // the client. The client can re-insert into another tabstrip using
+  // `InsertDetachedSplitTabAt` without destroying the split.
+  std::unique_ptr<DetachedTabCollection> DetachSplitTabForInsertion(
+      const split_tabs::SplitTabId split_id);
+
+  // Inserts a detached split tab into the tabstrip starting at `index`.
+  // `pinned` and `group` information are used to insert it in the right place
+  // in the collection hierarchy.
+  gfx::Range InsertDetachedSplitTabAt(
+      std::unique_ptr<DetachedTabCollection> split,
+      int index,
+      bool pinned,
+      std::optional<tab_groups::TabGroupId> group_id = std::nullopt);
 
   // Closes the WebContents at the specified index. This causes the
   // WebContents to be destroyed, but it may not happen immediately.
   // |close_types| is a bitmask of CloseTypes.
+  // TODO(crbug.com/392950857): Currently many call sites of CloseWebContentsAt
+  // convert a tab/webcontents to an index, which gets converted back to a
+  // webcontents within this function. Provide a CloseWebContents function that
+  // directly closes a web contents so that we don't have to convert back and
+  // forth.
   void CloseWebContentsAt(int index, uint32_t close_types);
 
   // Discards the WebContents at |index| and replaces it with |new_contents|.
@@ -301,10 +350,15 @@ class TabStripModel : public TabGroupController {
   // necessary once non-normal browser windows do not use Browser, TabStripModel
   // or TabModel.
   std::unique_ptr<content::WebContents> DetachWebContentsAtForInsertion(
-      int index);
+      int index,
+      TabRemovedReason reason = TabRemovedReason::kInsertedIntoOtherTabStrip);
 
   // Detaches the WebContents at the specified index and immediately deletes it.
   void DetachAndDeleteWebContentsAt(int index);
+
+  std::vector<std::variant<std::unique_ptr<DetachedTab>,
+                           std::unique_ptr<DetachedTabCollection>>>
+  DetachTabsAndCollectionsForInsertion(const std::vector<int>& tab_indices);
 
   // Makes the tab at the specified index the active tab. |gesture_detail.type|
   // contains the gesture type that triggers the tab activation.
@@ -353,15 +407,27 @@ class TabStripModel : public TabGroupController {
   void MoveSelectedTabsTo(int index,
                           std::optional<tab_groups::TabGroupId> group);
 
-  // Moves all tabs in |group| to |to_index|. This has no checks to make sure
+  // Moves all tabs in `group` to `to_index`. This has no checks to make sure
   // the position is valid for a group to move to.
   void MoveGroupTo(const tab_groups::TabGroupId& group, int to_index);
+
+  // Moves all tabs in split with `split_id` to `to_index` with  properties
+  // `pinned` and `group_id`. This has no checks to make sure the position is
+  // valid for a split to move to.
+  void MoveSplitTo(const split_tabs::SplitTabId& split_id,
+                   int to_index,
+                   bool pinned,
+                   std::optional<tab_groups::TabGroupId> group_id);
 
   // Returns the currently active WebContents, or NULL if there is none.
   content::WebContents* GetActiveWebContents() const;
 
   // Returns the currently active Tab, or NULL if there is none.
   tabs::TabInterface* GetActiveTab() const;
+
+  // Returns the currently active tab or if it is a split tab, all the tabs in
+  // that split. Doesn't take into account occlusion.
+  std::vector<tabs::TabInterface*> GetForegroundTabs() const;
 
   // Returns the WebContents at the specified index, or NULL if there is
   // none.
@@ -373,8 +439,7 @@ class TabStripModel : public TabGroupController {
 
   // Notify any observers that the tab has changed in some way. See
   // TabChangeType for details of |change_type|.'
-  void NotifyTabChanged(const tabs::TabInterface* const tab,
-                        TabChangeType change_type);
+  void NotifyTabChanged(tabs::TabInterface* tab, TabChangeType change_type);
 
   // Notify any observers that the WebContents at the specified index has
   // changed in some way. See TabChangeType for details of |change_type|.
@@ -389,7 +454,8 @@ class TabStripModel : public TabGroupController {
   // notifications this method causes.
   void CloseAllTabs();
 
-  // Close all tabs in the given |group| at once.
+  // Close all tabs in the given |group| at once, but sets the focus state
+  // first.
   void CloseAllTabsInGroup(const tab_groups::TabGroupId& group);
 
   // Returns true if there are any WebContentses that are currently loading
@@ -400,10 +466,9 @@ class TabStripModel : public TabGroupController {
   // there is no opener on record.
   tabs::TabInterface* GetOpenerOfTabAt(const int index) const;
 
-  // Changes the |opener| of the WebContents at |index|.
-  // Note: |opener| must be in this tab strip. Also a tab must not be its own
-  // opener.
-  void SetOpenerOfWebContentsAt(int index, content::WebContents* opener);
+  // Changes the |opener| of the tab at |index|.
+  // Note: A tab must not be its own opener.
+  void SetOpenerOfTabAt(int index, tabs::TabInterface* opener);
 
   // Returns the index of the last WebContents in the model opened by the
   // specified opener, starting at |start_index|.
@@ -434,11 +499,11 @@ class TabStripModel : public TabGroupController {
 
   bool IsGroupCollapsed(const tab_groups::TabGroupId& group) const;
 
-  // Returns true if the tab at |index| is part of a split view.
-  bool IsTabSplit(int index) const;
-
   // Returns true if the tab at |index| is blocked by a tab modal dialog.
   bool IsTabBlocked(int index) const;
+
+  // Returns true if the tab at |index| is in the foreground.
+  bool IsTabInForeground(int index) const;
 
   // Returns true if the tab at |index| is allowed to be closed.
   bool IsTabClosable(int index) const;
@@ -447,10 +512,27 @@ class TabStripModel : public TabGroupController {
   // closed.
   bool IsTabClosable(const content::WebContents* contents) const;
 
+  split_tabs::SplitTabData* GetSplitData(split_tabs::SplitTabId split_id) const;
+
+  // Returns the set of SplitTabIds for the split tabs found in this
+  // TabStripModel. These ids are globally unique and randomly generated across
+  // all windows.
+  std::set<split_tabs::SplitTabId> ListSplits() const;
+
+  bool ContainsSplit(split_tabs::SplitTabId split_id) const;
+
+  // Returns true if the active tab is split.
+  bool IsActiveTabSplit() const;
+
+  std::optional<split_tabs::SplitTabId> GetSplitForTab(int index) const;
+
   // Returns the group that contains the tab at |index|, or nullopt if the tab
   // index is invalid or not grouped.
-  std::optional<tab_groups::TabGroupId> GetTabGroupForTab(
-      int index) const override;
+  std::optional<tab_groups::TabGroupId> GetTabGroupForTab(int index) const;
+
+  // Returns the TabGroupId of the active tab if it belongs to a group, or
+  // nullopt if ungrouped.
+  std::optional<tab_groups::TabGroupId> GetActiveTabGroupId() const;
 
   // If a tab inserted at |index| would be within a tab group, return that
   // group's ID. Otherwise, return nullopt. If |index| points to the first tab
@@ -466,12 +548,15 @@ class TabStripModel : public TabGroupController {
   // Extends the selection from the anchor to |index|.
   void ExtendSelectionTo(int index);
 
-  // Returns true if the selection was toggled; this can fail if the tabstrip
-  // is not editable.
-  bool ToggleSelectionAt(int index);
+  // This can fail if the tabstrip is not editable.
+  void SelectTabAt(int index);
 
-  // Makes sure the tabs from the anchor to |index| are selected. This only
-  // adds to the selection.
+  // This can fail if the tabstrip is not editable.
+  void DeselectTabAt(int index);
+
+  // Makes sure the tabs from the anchor to |index| are selected. This adds to
+  // the selection if there is an anchor and resets the selection to |index| if
+  // there is not an anchor.
   void AddSelectionFromAnchorTo(int index);
 
   // Returns true if the tab at |index| is selected.
@@ -479,8 +564,11 @@ class TabStripModel : public TabGroupController {
 
   // Sets the selection to match that of |source|.
   void SetSelectionFromModel(ui::ListSelectionModel source);
+  void SetSelectionFromModel(const tabs::TabStripModelSelectionState& source);
 
-  const ui::ListSelectionModel& selection_model() const;
+  const tabs::TabStripModelSelectionState& selection_model() const {
+    return selection_model_;
+  }
 
   // Features that want to show tabstrip-modal UI are mutually exclusive.
   // Before showing a modal UI first check `CanShowModalUI`. Then call
@@ -534,25 +622,56 @@ class TabStripModel : public TabGroupController {
   // returns the index of the tabs in the current model that would end up being
   // the adjacent tabs of the selected unpinned tabs post move operation.
   std::pair<std::optional<int>, std::optional<int>>
-  GetAdjacentTabsAfterSelectedMove(base::PassKey<TabDragController>,
+  GetAdjacentTabsAfterSelectedMove(base::PassKey<DraggingTabsSession>,
                                    int destination_index);
 
-  // Create a new split view and add the set of tabs pointed to by |indices| to
-  // it. Reorders the tabs so they are contiguous. |indices| must be sorted in
-  // ascending order.
-  void AddToNewSplit(const std::vector<int> indices);
+  // Updates the layout for the tabs with `split_id` and notifies observers.
+  void UpdateSplitLayout(split_tabs::SplitTabId split_id,
+                         split_tabs::SplitTabLayout tab_layout);
+
+  // Updates the ratio for the tabs with `split_id` and notifies observers.
+  void UpdateSplitRatio(split_tabs::SplitTabId split_id,
+                        double start_content_ratio);
+
+  // Updates the split tab at index `split_index` with the tab at
+  // `update_index`. The split that includes `split_index` must include the
+  // active tab in the tab strip.
+  enum class SplitUpdateType { kReplace, kSwap };
+  void UpdateTabInSplit(tabs::TabInterface* split_tab,
+                        int update_index,
+                        SplitUpdateType update_type);
+
+  // Reverses the order of tabs with `split_id`.
+  void ReverseTabsInSplit(split_tabs::SplitTabId split_id);
+
+  // Create a new split view with the active tab and add the set of tabs pointed
+  // to by |indices| to it. Reorders the tabs so they are contiguous. |indices|
+  // must be sorted in ascending order.
+  split_tabs::SplitTabId AddToNewSplit(
+      std::vector<int> indices,
+      split_tabs::SplitTabVisualData visual_data,
+      split_tabs::SplitTabCreatedSource source);
+
+  // Adds all the tabs in `indices` to a split with `split_id` and
+  // `visual_data`. `pivot_index` is the index in indices to determine the
+  // properties of the split like group, pin, destination index.
+  void RestoreSplit(split_tabs::SplitTabId split_id,
+                    const std::vector<int>& indices,
+                    split_tabs::SplitTabVisualData visual_data);
 
   // Create a new tab group and add the set of tabs pointed to be |indices| to
   // it. Pins all of the tabs if any of them were pinned, and reorders the tabs
   // so they are contiguous and do not split an existing group in half. Returns
-  // the new group. |indices| must be sorted in ascending order.
+  // the new group. This may unsplit split tabs if they are only partially
+  // contained in |indices|. |indices| must be sorted in ascending order.
   tab_groups::TabGroupId AddToNewGroup(const std::vector<int> indices);
 
   // Add the set of tabs pointed to by |indices| to the given tab group |group|.
   // The tabs take on the pinnedness of the tabs already in the group. Tabs
   // before the group will move to the start, while tabs after the group will
   // move to the end. If |add_to_end| is true, all tabs will instead move to
-  // the end. |indices| must be sorted in ascending order.
+  // the end. This may unsplit split tabs if they are only partially contained
+  // in |indices|. |indices| must be sorted in ascending order.
   void AddToExistingGroup(const std::vector<int> indices,
                           const tab_groups::TabGroupId group,
                           const bool add_to_end = false);
@@ -564,13 +683,25 @@ class TabStripModel : public TabGroupController {
                             const tab_groups::TabGroupId& group);
 
   // Removes the set of tabs pointed to by |indices| from the the groups they
-  // are in, if any. The tabs are moved out of the group if necessary. |indices|
-  // must be sorted in ascending order.
+  // are in, if any. The tabs are moved out of the group if necessary. This
+  // may unsplit split tabs if they are only partially contained in |indices|.
+  // |indices| must be sorted in ascending order.
   void RemoveFromGroup(const std::vector<int>& indices);
+
+  // Unsplits all the tabs that are part of the split with `split_id`. The tabs
+  // maintain their group and pin properties.
+  void RemoveSplit(split_tabs::SplitTabId split_id);
 
   TabGroupModel* group_model() const { return group_model_.get(); }
 
   bool SupportsTabGroups() const { return group_model_.get() != nullptr; }
+
+  // Returns the ID of the group that is focused. If no group is focused,
+  // returns nullopt.
+  std::optional<tab_groups::TabGroupId> GetFocusedGroup() const;
+
+  // Sets the group to be focused.
+  void SetFocusedGroup(std::optional<tab_groups::TabGroupId> group);
 
   // Returns true if one or more of the tabs pointed to by |indices| are
   // supported by read later.
@@ -579,20 +710,40 @@ class TabStripModel : public TabGroupController {
   // Saves tabs with url supported by Read Later.
   void AddToReadLater(const std::vector<int>& indices);
 
-  // TabGroupController:
-  void CreateTabGroup(const tab_groups::TabGroupId& group) override;
-  void OpenTabGroupEditor(const tab_groups::TabGroupId& group) override;
-  void ChangeTabGroupVisuals(
-      const tab_groups::TabGroupId& group,
-      const TabGroupChange::VisualsChange& visuals) override;
-  void MoveTabGroup(const tab_groups::TabGroupId& group) override;
-  void CloseTabGroup(const tab_groups::TabGroupId& group) override;
-  std::u16string GetTitleAt(int index) const override;
-  // The same as count(), but overridden for TabGroup to access.
-  int GetTabCount() const override;
+  // Notifies all group observers that the TabGroupEditor is opening. This is
+  // used by Views that want to force the editor to open without having to find
+  // the group's header view in the Tab Strip.
+  void OpenTabGroupEditor(const tab_groups::TabGroupId& group);
+
+  // Updates the group visuals and notifies observers.
+  void ChangeTabGroupVisuals(const tab_groups::TabGroupId& group,
+                             tab_groups::TabGroupVisualData visual_data,
+                             bool is_customized = false);
+
+  // Returns iterators for traversing through all the tabs in the tabstrip.
+  TabIterator begin() const;
+  TabIterator end() const;
+
+  // Gets the root of the tab strip model. Used to traverse the tab topology.
+  const tabs::TabCollection* Root() const;
+
+  const tabs::TabCollection* GetRootForTesting() const;
+
+  // Finds the group id for a tab collection. Note that this API can be error
+  // prone. Make sure to read and understand the potential problems with
+  // relying on group id.
+  std::optional<const tab_groups::TabGroupId> FindGroupIdFor(
+      const tabs::TabCollection::Handle& collection_handle,
+      base::PassKey<tabs_api::TabStripModelAdapterImpl>) const;
+
+  tabs::TabCollectionHandle GetPinnedTabsCollectionHandle(
+      base::PassKey<tabs_api::TabStripModelAdapterImpl>) const;
+  tabs::TabCollectionHandle GetUnpinnedTabsCollectionHandle(
+      base::PassKey<tabs_api::TabStripModelAdapterImpl>) const;
 
   // View API //////////////////////////////////////////////////////////////////
 
+  // LINT.IfChange(TabContextMenuCommand)
   // Context menu functions. Tab groups uses command ids following CommandLast
   // for entries in the 'Add to existing group' submenu.
   enum ContextMenuCommand {
@@ -612,9 +763,9 @@ class TabStripModel : public TabGroupController {
     CommandAddToNewGroup,
     CommandAddToExistingGroup,
     CommandAddToNewGroupFromMenuItem,
-    CommandAddToNewComparisonTable,
-    CommandAddToExistingComparisonTable,
     CommandAddToSplit,
+    CommandSwapWithActiveSplit,
+    CommandArrangeSplit,
     CommandRemoveFromGroup,
     CommandMoveToExistingWindow,
     CommandMoveTabsToNewWindow,
@@ -622,9 +773,17 @@ class TabStripModel : public TabGroupController {
     CommandCopyURL,
     CommandGoBack,
     CommandCloseAllTabs,
-    CommandCommerceProductSpecifications,
+    CommandToggleVertical,
+    CommandGlicShareLimit,
+    CommandGlicStartShare,
+    CommandGlicStopShare,
+    CommandGlicShare,
+    CommandGlicCreateNewChat,
+    CommandGlicSwitchToRecentConversation,
+    CommandGlicUnshare,
     CommandLast
   };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/tab/histograms.xml:TabContextMenuCommand)
 
   // Returns true if the specified command is enabled. If |context_index| is
   // selected the response applies to all selected tabs.
@@ -643,6 +802,11 @@ class TabStripModel : public TabGroupController {
   std::vector<tab_groups::TabGroupId> GetGroupsDestroyedFromRemovingIndices(
       const std::vector<int>& indices) const;
 
+  // Returns a list of the group ids that are going to be deleted if a given
+  // list of tabs are removed.
+  std::vector<tab_groups::TabGroupId> GetGroupsDestroyedFromRemovingTabs(
+      const std::vector<tabs::TabInterface*>& tabs_to_remove) const;
+
   // This should be called after GetGroupsDestroyedFromRemovingIndices(). Marks
   // all groups in `group_ids` as closing. This is useful in the event you need
   // to know if a group is currently closing or not such as when a grouped tab
@@ -650,13 +814,14 @@ class TabStripModel : public TabGroupController {
   void MarkTabGroupsForClosing(
       const std::vector<tab_groups::TabGroupId> group_ids);
 
-  // There are multiple commands that close by indices. They all must check the
-  // Group affiliation of the indices, confirm that they can delete groups, and
-  // then perform the close of the indices. When true `delete_groups` also
+  // There are multiple commands that close tabs. They all must check the
+  // Group affiliation of the tabs, confirm that they can delete groups, and
+  // then perform the close of the tabs. When true `delete_groups` also
   // deletes any saved groups that are closing. When false, groups will close
   // normally but continue to be saved.
-  void ExecuteCloseTabsByIndicesCommand(
-      base::RepeatingCallback<std::vector<int>()> get_indices_to_close,
+  void ExecuteCloseTabsCommand(
+      base::RepeatingCallback<std::vector<tabs::TabInterface*>()>
+          get_tabs_to_close,
       bool delete_groups);
 
   // Adds the tab at |context_index| to the given tab group |group|. If
@@ -684,20 +849,25 @@ class TabStripModel : public TabGroupController {
   // corresponding browser command exists, false otherwise.
   static bool ContextMenuCommandToBrowserCommand(int cmd_id, int* browser_cmd);
 
-  // Returns the index of the next WebContents in the sequence of WebContentses
-  // spawned by the specified WebContents after |start_index|.
-  int GetIndexOfNextWebContentsOpenedBy(const content::WebContents* opener,
-                                        int start_index) const;
+  // Returns the index of the next tab spawned by the specified tabs in
+  // `block_tab_range`.
+  int GetIndexOfNextWebContentsOpenedBy(
+      const gfx::Range& block_tab_range) const;
+
+  // Returns the index of the next tab spawned by the opener of the specified
+  // tabs in `block_tab_range`.
+  int GetIndexOfNextWebContentsOpenedByOpenerOf(
+      const gfx::Range& block_tab_range) const;
 
   // Finds the next available tab to switch to as the active tab starting at
-  // |index|. This method will check the indices to the right of |index| before
-  // checking the indices to the left of |index|. |index| cannot be returned.
-  // |collapsing_group| is optional and used in cases where the group is
-  // collapsing but not yet reflected in the model. Returns std::nullopt if
+  // a block of tabs. The methods will check the indices to
+  // the right of the block before checking the indices to the left of the
+  // block. Index within the block cannot be returned. Returns std::nullopt if
   // there are no valid tabs.
   std::optional<int> GetNextExpandedActiveTab(
-      int index,
-      std::optional<tab_groups::TabGroupId> collapsing_group) const;
+      const gfx::Range& block_tab_range) const;
+  std::optional<int> GetNextExpandedActiveTab(
+      tab_groups::TabGroupId collapsing_group) const;
 
   // Forget all opener relationships, to reduce unpredictable tab switching
   // behavior in complex session states.
@@ -721,6 +891,11 @@ class TabStripModel : public TabGroupController {
   // Convert between tabs and indices.
   int GetIndexOfTab(const tabs::TabInterface* tab) const;
   tabs::TabInterface* GetTabAtIndex(int index) const;
+  // Gets the tabs at the specified indices using two pointers instead of
+  // calling GetTabAtIndex repeatedly, making the runtime O(count()) instead of
+  // O(indices.size() * count()). Requires indices to be strictly ascending.
+  std::vector<tabs::TabInterface*> GetTabsAtIndices(
+      const std::vector<int>& indices) const;
 
   // TODO(349161508) remove this method once tabs dont need to be converted
   // into webcontents.
@@ -729,11 +904,14 @@ class TabStripModel : public TabGroupController {
 
  private:
   FRIEND_TEST_ALL_PREFIXES(TabStripModelTest, GetIndicesClosedByCommand);
+  // Temporary private API.
+  FRIEND_TEST_ALL_PREFIXES(TabStripModelTest, FindGroupIdFor);
 
   struct DetachNotifications;
   struct MoveNotification {
     int initial_index;
     std::optional<tab_groups::TabGroupId> intial_group;
+    bool initial_pinned;
     raw_ptr<const tabs::TabInterface> tab;
     TabStripSelectionChange selection_change;
   };
@@ -751,16 +929,74 @@ class TabStripModel : public TabGroupController {
 
   tabs::TabModel* GetTabModelAtIndex(int index) const;
 
+  tabs::TabModel* GetActiveTabModel() const;
+
   // Perform tasks associated with changes to the model. Change the Active Index
   // and notify observers.
   void OnChange(const TabStripModelChange& change,
                 const TabStripSelectionChange& selection);
 
-  // Notify observers that `group` is detached from the model.
-  void OnTabGroupDetached(const tab_groups::TabGroupId& group_id);
+  // Notify observers that a `group` was created.
+  void NotifyTabGroupVisualsChanged(const tab_groups::TabGroupId& group_id,
+                                    TabGroupChange::VisualsChange visuals);
 
-  // Notify observers that `group` is attached to the model.
-  void OnTabGroupAttached(const tab_groups::TabGroupId& group_id);
+  // Notify observers that a `group` was created.
+  void NotifyTabGroupCreated(const tab_groups::TabGroupId& group);
+
+  // Notify observers that a `group` was closed.
+  void NotifyTabGroupClosed(const tab_groups::TabGroupId& group);
+
+  // Notify observers that `group` is moved.
+  void NotifyTabGroupMoved(const tab_groups::TabGroupId& group);
+
+  // Notify observers that `group` is detached from the model. This also sends
+  // split related observations within the group.
+  void NotifyTabGroupDetached(
+      tabs::TabGroupTabCollection* group_collection,
+      std::map<split_tabs::SplitTabId,
+               std::vector<std::pair<tabs::TabInterface*, int>>>
+          splits_in_group);
+
+  // Notify observers that `group` is attached to the model. This also sends
+  // split related observations within the group.
+  void NotifyTabGroupAttached(tabs::TabGroupTabCollection* group_collection);
+
+  // Notify observers that split with `split_id` has been created.
+  void NotifySplitTabCreated(
+      split_tabs::SplitTabId split_id,
+      const std::vector<std::pair<tabs::TabInterface*, int>>& tabs_with_indices,
+      SplitTabChange::SplitTabAddReason reason,
+      const split_tabs::SplitTabVisualData& visual_data);
+
+  // Notify observers that visual data for a split has changed.
+  void NotifySplitTabVisualsChanged(
+      split_tabs::SplitTabId split_id,
+      const split_tabs::SplitTabVisualData& old_visual_data,
+      const split_tabs::SplitTabVisualData& new_visual_data,
+      const SplitTabChange::SplitVisualChangeReason reason);
+
+  // Notify observers that contents of a split has been reordered.
+  void NotifySplitTabContentsUpdated(
+      split_tabs::SplitTabId split_id,
+      const std::vector<std::pair<tabs::TabInterface*, int>>& prev_tabs,
+      const std::vector<std::pair<tabs::TabInterface*, int>>& new_tabs);
+
+  // Notify observers that split with `split_id` has been removed.
+  void NotifySplitTabRemoved(
+      split_tabs::SplitTabId split_id,
+      const std::vector<std::pair<tabs::TabInterface*, int>>& tabs_with_indices,
+      SplitTabChange::SplitTabRemoveReason reason);
+
+  // Notify observers that a split was detached from this tabstrip model.
+  // This also sends any group related notification.
+  void NotifySplitTabDetached(
+      tabs::SplitTabCollection* split_collection,
+      std::vector<std::pair<tabs::TabInterface*, int>> tabs_in_split,
+      std::optional<tab_groups::TabGroupId> previous_group_state);
+
+  // Notify observers that a split was attached to this tabstrip model.
+  // This also sends any group related notification.
+  void NotifySplitTabAttached(tabs::SplitTabCollection* split_collection);
 
   // Detaches the tab at the specified `index` from this strip.
   // `web_contents_remove_reason` is used to indicate to observers what is going
@@ -771,7 +1007,7 @@ class TabStripModel : public TabGroupController {
   // owning TabModel may be destroyed).
   std::unique_ptr<DetachedTab> DetachTabWithReasonAt(
       int index,
-      TabStripModelChange::RemoveReason web_contents_remove_reason,
+      TabRemovedReason web_contents_remove_reason,
       tabs::TabInterface::DetachReason tab_detach_reason);
 
   // Performs all the work to detach a TabModel instance but avoids sending
@@ -782,14 +1018,50 @@ class TabStripModel : public TabGroupController {
       int index_before_any_removals,
       int index_at_time_of_removal,
       bool create_historical_tab,
-      TabStripModelChange::RemoveReason web_contents_remove_reason,
+      TabRemovedReason web_contents_remove_reason,
       tabs::TabInterface::DetachReason tab_detach_reason);
 
-  std::unique_ptr<DetachedTabGroup> DetachTabGroupImpl(
-      const tab_groups::TabGroupId& group);
+  // Removes a tab collection from `contents_data_` using
+  // `execute_detach_collection_operation`. Also sends collection specific
+  // observation using `execute_tabs_notify_observer_operation` like group and
+  // split related observation calls. `TabStripModelChange` and
+  // `TabStripSelectionChange` observation calls are handled as common code.
+  std::unique_ptr<tabs::TabCollection> DetachTabCollectionImpl(
+      tabs::TabCollection* collection,
+      base::OnceCallback<std::unique_ptr<tabs::TabCollection>()>
+          execute_detach_collection_operation,
+      base::OnceClosure execute_tabs_notify_observer_operation);
 
+  // Helper method performing tasks like notification, fixing opener and
+  // returning back a Remove struct before actually detaching the set of
+  // tab_indices.
+  TabStripModelChange::Remove ProcessTabsForDetach(gfx::Range tab_indices);
+
+  // Helper method for updating the selection model after detaching a collection
+  // from `contents_data_`.
+  void UpdateSelectionModelForCollectionDetach(
+      const std::vector<tabs::TabInterface*>& already_detached_tabs,
+      int detach_start_index,
+      std::optional<int> next_selected_index,
+      bool active_tab_removed);
+
+  // Attaches a tab collection to `contents_data_` using
+  // `execute_insert_detached_tabs_operation`. Also sends collection specific
+  // observation using `execute_tabs_notify_observer_operation` like group and
+  // split related observation calls. `TabStripModelChange` and
+  // `TabStripSelectionChange` observation calls are handled as common code.
+  gfx::Range InsertDetachedCollectionImpl(
+      tabs::TabCollection* collection,
+      std::optional<int> active_index,
+      base::OnceClosure execute_insert_detached_tabs_operation,
+      base::OnceClosure execute_tabs_notify_observer_operation);
+
+  // This is the callback used as `execute_insert_detached_tabs_operation` in
+  // `InsertDetachedCollectionImpl` when a group is inserted into a tabstrip. It
+  // updates the `group_model_` and inserts the `group_collection` into
+  // `contents_data_`.
   void InsertDetachedTabGroupImpl(
-      std::unique_ptr<DetachedTabGroup> detached_group,
+      std::unique_ptr<tabs::TabGroupTabCollection> group_collection,
       int index);
 
   // We batch send notifications. This has two benefits:
@@ -823,6 +1095,10 @@ class TabStripModel : public TabGroupController {
   std::vector<int> GetIndicesClosedByCommand(int index,
                                              ContextMenuCommand id) const;
 
+  std::vector<tabs::TabInterface*> GetTabsForCommand(int index) const;
+  std::vector<tabs::TabInterface*> GetTabsClosedByCommand(
+      int index,
+      ContextMenuCommand id) const;
   // Returns true if the specified WebContents is a New Tab at the end of
   // the tabstrip. We check for this because opener relationships are _not_
   // forgotten for the New Tab page opened as a result of a New Tab gesture
@@ -854,11 +1130,12 @@ class TabStripModel : public TabGroupController {
                  uint32_t close_types);
 
   // Executes a call to CloseTabs on the web contentses contained in tabs
-  // returned from |get_indices_to_close|. This is a helper method
-  // bound by ExecuteCloseTabsByIndicesCommand in order to properly
+  // returned from |get_tabs_to_close|. This is a helper method
+  // bound by ExecuteCloseTabsCommand in order to properly
   // protect the stack from reentrancy.
-  void ExecuteCloseTabsByIndices(
-      base::RepeatingCallback<std::vector<int>()> get_indices_to_close,
+  void ExecuteCloseTabs(
+      base::RepeatingCallback<std::vector<tabs::TabInterface*>()>
+          get_tabs_to_close,
       uint32_t close_types);
 
   // |close_types| is a bitmask of the types in CloseTypes.
@@ -873,10 +1150,10 @@ class TabStripModel : public TabGroupController {
                           uint32_t close_types,
                           DetachNotifications* notifications);
 
-  // Returns the WebContentses at the specified indices. This does no checking
-  // of the indices, it is assumed they are valid.
+  // Returns the WebContentses at the specified indices. Requires indices to be
+  // strictly ascending or descending.
   std::vector<content::WebContents*> GetWebContentsesByIndices(
-      const std::vector<int>& indices) const;
+      std::vector<int> indices) const;
 
   // Sets the selection to |new_model| and notifies any observers.
   // Note: This function might end up sending 0 to 3 notifications in the
@@ -886,11 +1163,14 @@ class TabStripModel : public TabGroupController {
   // observers that selection was changed. Callers should notify it by
   // themselves.
   TabStripSelectionChange SetSelection(
-      ui::ListSelectionModel new_model,
+      const tabs::TabStripModelSelectionState& new_model,
       TabStripModelObserver::ChangeReason reason,
       bool triggered_by_other_operation);
 
-  // direction of relative tab movements or selections. kNext indicates moving
+  // Close all tabs in the given |group| at once.
+  void CloseAllTabsInGroupImpl(const tab_groups::TabGroupId& group);
+
+  // Direction of relative tab movements or selections. kNext indicates moving
   // forward (positive increment) in the tab strip. kPrevious indicates
   // backward (negative increment).
   enum class TabRelativeDirection {
@@ -902,9 +1182,10 @@ class TabStripModel : public TabGroupController {
   void SelectRelativeTab(TabRelativeDirection direction,
                          TabStripUserGestureDetails detail);
 
-  // Moves the active tabs into the next slot (kNext), or the
-  // previous slot (kPrevious). Respects group boundaries and creates
-  // movement slots into and out of groups.
+  // Moves the active tab (or its split if it is in one) into the next slot
+  // (kNext), or the previous slot (kPrevious). Respects group boundaries and
+  // creates movement slots into and out of groups. Treats split tabs as a
+  // single slot.
   void MoveTabRelative(TabRelativeDirection direction);
 
   // Implementation of MoveSelectedTabsTo. Moves |length| of the selected tabs
@@ -913,6 +1194,20 @@ class TabStripModel : public TabGroupController {
 
   std::vector<int> GetSelectedPinnedTabs();
   std::vector<int> GetSelectedUnpinnedTabs();
+
+  split_tabs::SplitTabId AddToSplitImpl(
+      split_tabs::SplitTabId split_id,
+      const std::vector<int>& indices,
+      int pivot_index,
+      split_tabs::SplitTabVisualData visual_data,
+      SplitTabChange::SplitTabAddReason reasons);
+
+  void RemoveSplitImpl(split_tabs::SplitTabId split_id,
+                       SplitTabChange::SplitTabRemoveReason reason);
+
+  void UpdateTabInSplitImpl(tabs::TabInterface* split_tab,
+                            int update_index,
+                            SplitUpdateType update_type);
 
   // Adds tabs to newly-allocated group id |new_group|. This group must be new
   // and have no tabs in it.
@@ -932,12 +1227,15 @@ class TabStripModel : public TabGroupController {
   // Adds all selected indices provided by `context_index` into a new tab group.
   void AddToNewGroupFromContextIndex(int context_index);
 
-  // Implementation of MoveTabsAndSetGroupImpl. Moves the set of tabs in
+  // Implementation of MoveTabsAndSetPropertiesImpl. Moves the set of tabs in
   // |indices| to the |destination_index| and updates the tabs to the
-  // appropriate |group|.
-  void MoveTabsAndSetGroupImpl(const std::vector<int>& indices,
-                               int destination_index,
-                               std::optional<tab_groups::TabGroupId> group);
+  // appropriate |group| and |pinned| properties.
+  // Note: |destination_index| refers to a place in the tabstrip prior to the
+  // move operation.
+  void MoveTabsAndSetPropertiesImpl(const std::vector<int>& indices,
+                                    int destination_index,
+                                    std::optional<tab_groups::TabGroupId> group,
+                                    bool pinned);
 
   void AddToReadLaterImpl(const std::vector<int>& indices);
 
@@ -951,7 +1249,9 @@ class TabStripModel : public TabGroupController {
 
   // Updates the `contents_data_` and sends out observer notifications for
   // removing an existing tab in  the tabstrip.
-  std::unique_ptr<tabs::TabModel> RemoveTabFromIndexImpl(int index);
+  std::unique_ptr<tabs::TabModel> RemoveTabFromIndexImpl(
+      int index,
+      tabs::TabInterface::DetachReason tab_detach_reason);
 
   // Updates the `contents_data_` and sends out observer notifications for
   // updating the index, pinned state or group property.
@@ -963,6 +1263,7 @@ class TabStripModel : public TabGroupController {
 
   // Similar to `MoveTabToIndexImpl` but this is used for multiple tabs either
   // being moved or having their group updated. `tab_indices` should be sorted.
+  // Tabs are inserted at `destination_index` after they are removed.
   void MoveTabsToIndexImpl(const std::vector<int>& tab_indices,
                            int destination_index,
                            const std::optional<tab_groups::TabGroupId> group);
@@ -975,20 +1276,18 @@ class TabStripModel : public TabGroupController {
       const std::optional<tab_groups::TabGroupId> initial_group,
       const std::optional<tab_groups::TabGroupId> new_group);
 
-  // Updates the `group_model` by decrementing the tab count of `group`.
-  void RemoveTabFromGroupModel(const tab_groups::TabGroupId& group);
-
   // Updates the `group_model` by incrementing the tab count of `group`.
   void AddTabToGroupModel(const tab_groups::TabGroupId& group);
 
   // Checks if the `contents_data_` is in a valid order. This checks for
   // pinned tabs placement, group contiguity and selected tabs validity.
-  void ValidateTabStripModel();
+  void CompleteModelUpdateTransaction();
 
-  void SendMoveNotificationForTab(int index,
-                                  int to_position,
-                                  tabs::TabInterface* tab,
-                                  TabStripSelectionChange& selection_change);
+  void SendMoveNotificationForTab(
+      int index,
+      int to_position,
+      tabs::TabInterface* tab,
+      const TabStripSelectionChange& selection_change);
 
   void UpdateSelectionModelForMove(int initial_index,
                                    int final_index,
@@ -996,6 +1295,20 @@ class TabStripModel : public TabGroupController {
 
   void UpdateSelectionModelForMoves(const std::vector<int>& tab_indices,
                                     int destination_index);
+
+  // Clears any previous selection and sets the selected index. This takes into
+  // account split tabs. Namely, if the tab at |index| is a split tab then
+  // all the tabs in the split will be selected.
+  void SetSelectedIndex(tabs::TabStripModelSelectionState& selection_state,
+                        int index);
+  void SetSelectedTab(tabs::TabStripModelSelectionState& selection_state,
+                      tabs::TabInterface* tab);
+
+  // Returns a vector of tabs between the anchor and a provided index, in
+  // traversal order, that takes into account split tabs. If the anchor or
+  // the tab at index is part of a split, the range will include that split.
+  std::vector<tabs::TabInterface*> GetSelectionRangeFromAnchorToIndex(
+      int index);
 
   // Generates the MoveNotifications for `MoveTabsToIndexImpl` and updates the
   // selection model and openers.
@@ -1010,8 +1323,23 @@ class TabStripModel : public TabGroupController {
       int destination_index) const;
 
   // Changes the pinned state of all tabs at `indices`, moving them in the
-  // process if necessary.
+  // process if necessary. If indices contains all tabs in a split, the whole
+  // split is pinned/unpinned. Otherwise, the tabs will be individually
+  // processed, resulting in the split being unsplit.
   void SetTabsPinned(const std::vector<int> indices, bool pinned);
+
+  // Implementation for setting the pinned state of the tab at `index`.
+  int SetTabPinnedImpl(int indices, bool pinned);
+
+  // Changes the pinned state of a split collection, moving it in the process if
+  // necessary.
+  void SetSplitPinnedImpl(tabs::SplitTabCollection* split, bool pinned);
+
+  // Wrapper for bulk move operations to make them send out the appropriate
+  // change notifications.
+  void MoveTabsWithNotifications(std::vector<int> tab_indices,
+                                 int destination_index,
+                                 base::OnceClosure execute_tabs_move_operation);
 
   // Sets the sound content setting for each site at the |indices|.
   void SetSitesMuted(const std::vector<int>& indices, bool mute) const;
@@ -1027,10 +1355,19 @@ class TabStripModel : public TabGroupController {
   std::optional<tab_groups::TabGroupId> GetGroupToAssign(int index,
                                                          int to_position);
 
-  // Returns a valid index to be selected after the tab at |removing_index| is
-  // closed. If |index| is after |removing_index|, |index| is adjusted to
-  // reflect the fact that |removing_index| is going away.
-  int GetTabIndexAfterClosing(int index, int removing_index) const;
+  // Private API for now, because this API can be difficult to use correctly.
+  // Interim stop gap until we have a handle based API. Use PassKey to access
+  // this.
+  // One notable deficiencies is that it doesn't work for all tab collection
+  // types (e.g.: unpinned collection, tab strip collection, and split tab
+  // collection). The onus is on the caller to handle those cases correctly.
+  std::optional<const tab_groups::TabGroupId> FindGroupIdFor(
+      const tabs::TabCollection::Handle& collection_handle) const;
+
+  // Returns a valid index to be selected after the tabs in `block_tabs` are
+  // closed. If index is after the block, index is adjusted to reflect the fact
+  // that the block is going away.
+  int GetTabIndexAfterClosing(int index, const gfx::Range& block_tabs) const;
 
   // Takes the |selection| change and decides whether to forget the openers.
   void OnActiveTabChanged(const TabStripSelectionChange& selection);
@@ -1038,12 +1375,61 @@ class TabStripModel : public TabGroupController {
   // Checks if policy allows a tab to be closed.
   bool PolicyAllowsTabClosing(content::WebContents* contents) const;
 
-  // Determine where to shift selection after a tab is closed.
-  std::optional<int> DetermineNewSelectedIndex(int removed_index) const;
-
-  // Determine where to shift selection after a group is detached.
+  // Determine where to shift selection after a tab or collection is closed.
   std::optional<int> DetermineNewSelectedIndex(
-      const tab_groups::TabGroupId& removed_group_id) const;
+      std::variant<tabs::TabInterface*, tabs::TabCollection*> tab_or_collection)
+      const;
+
+  std::vector<std::pair<tabs::TabInterface*, int>> GetTabsAndIndicesInSplit(
+      split_tabs::SplitTabId split_id);
+
+  // Returns [start, end) where the leftmost tab in the split has index start
+  // and the rightmost tab in the split has index end - 1.
+  gfx::Range GetIndexRangeOfSplit(split_tabs::SplitTabId split_id) const;
+
+  // If inserting at `index` breaks a split, returns its id, otherwise nullopt.
+  std::optional<split_tabs::SplitTabId> InsertionBreaksSplitContiguity(
+      int index);
+
+  // Helper to determine if moving a block of tabs from `start_index` with block
+  // size `length` to `final_index` breaks contiguity.
+  std::optional<split_tabs::SplitTabId>
+  MoveBreaksSplitContiguity(int start_index, int length, int final_index);
+
+  void MaybeRemoveSplitsForMove(
+      int initial_index,
+      int final_index,
+      const std::optional<tab_groups::TabGroupId> group,
+      bool pin);
+
+  // For each split that has tabs in `indices`, remove any of them that contain
+  // tabs not in `indices`.
+  void MaybeRemoveSplitsForUpdate(const std::vector<int>& indices);
+
+  void NotifyForegroundTabsWillEnterBackground();
+
+  // Prior to a split being removed, if the split is currently active, notify
+  // the inactive tab(s) in the split will become hidden as a result of the
+  // split being removed.
+  void NotifyInactiveSplitTabWillBecomeHidden(split_tabs::SplitTabId split_id);
+
+  // Assues |left| and |right| have the same root tab collection, and that
+  // |left| comes before |right| in traversal order. Returns a vector of tabs
+  // ordered by the traversal order starting from |left| and ending at |right|.
+  // The range includes both endpoints |left| and |right|.
+  std::vector<tabs::TabInterface*> GetTabRange(tabs::TabInterface* left,
+                                               tabs::TabInterface* right);
+
+  // Returns the tab in selection_model_ with the lowest index.
+  tabs::TabInterface* GetFirstSelectedTab() const;
+
+  // Returns the tab in selection_model_ with the highest index.
+  tabs::TabInterface* GetLastSelectedTab() const;
+
+  // Returns a TabStripModelSelectionState with the same active, anchor, and
+  // selected tabs as the given ListSelectionModel.
+  tabs::TabStripModelSelectionState GetSelectionStateFrom(
+      const ui::ListSelectionModel&);
 
   // The WebContents data currently hosted within this TabStripModel. This must
   // be kept in sync with |selection_model_|.
@@ -1056,8 +1442,12 @@ class TabStripModel : public TabGroupController {
 
   bool tab_strip_ui_was_set_ = false;
 
-  base::ObserverList<TabStripModelObserver>::UncheckedAndDanglingUntriaged
-      observers_;
+  // TODO(crbug.com/483152816): Investigate if this can be made non-reentrant.
+  base::ObserverList<
+      TabStripModelObserver,
+      /*check_empty=*/false,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>::
+      UncheckedAndDanglingUntriaged observers_;
 
   // A profile associated with this TabStripModel.
   raw_ptr<Profile, AcrossTasksDanglingUntriaged> profile_;
@@ -1066,7 +1456,7 @@ class TabStripModel : public TabGroupController {
   bool closing_all_ = false;
 
   // This must be kept in sync with |contents_data_|.
-  ui::ListSelectionModel selection_model_;
+  tabs::TabStripModelSelectionState selection_model_;
 
   // TabStripModel is not re-entrancy safe. This member is used to guard public
   // methods that mutate state of |selection_model_| or |contents_data_|.
@@ -1076,6 +1466,9 @@ class TabStripModel : public TabGroupController {
 
   // Tracks whether a modal UI is showing.
   bool showing_modal_ui_ = false;
+
+  // The focused group. If no group is focused, this is nullopt.
+  std::optional<tab_groups::TabGroupId> focused_group_;
 
   base::WeakPtrFactory<TabStripModel> weak_factory_{this};
 };

@@ -3,8 +3,6 @@
 // found in the LICENSE file.
 
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator.h"
-
-#import <MaterialComponents/MaterialSnackbar.h>
 #import <UIKit/UIKit.h>
 
 #import "base/ios/block_types.h"
@@ -29,7 +27,8 @@
 #import "ios/chrome/browser/sharing/ui_bundled/activity_services/activity_service_presentation.h"
 #import "ios/chrome/browser/sharing/ui_bundled/activity_services/canonical_url_retriever.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_params.h"
-#import "ios/chrome/browser/sharing/ui_bundled/sharing_positioner.h"
+#import "ios/chrome/browser/snapshots/model/snapshot_source_tab_helper.h"
+#import "ios/chrome/browser/snapshots/model/snapshot_tab_helper.h"
 #import "ios/chrome/test/scoped_key_window.h"
 #import "ios/web/public/test/fakes/fake_navigation_manager.h"
 #import "ios/web/public/test/fakes/fake_web_frame.h"
@@ -100,6 +99,8 @@ TEST_F(SharingCoordinatorTest, Start_ShareCurrentPage) {
   test_web_state->SetCurrentURL(test_url);
   test_web_state->SetBrowserState(browser_->GetProfile());
   DownloadManagerTabHelper::CreateForWebState(test_web_state.get());
+  SnapshotTabHelper::CreateForWebState(test_web_state.get());
+  SnapshotSourceTabHelper::CreateForWebState(test_web_state.get());
 
   auto frames_manager = std::make_unique<web::FakeWebFramesManager>();
   web::FakeWebFramesManager* frames_manager_ptr = frames_manager.get();
@@ -121,7 +122,7 @@ TEST_F(SharingCoordinatorTest, Start_ShareCurrentPage) {
       initWithBaseViewController:base_view_controller_
                          browser:browser_.get()
                           params:params
-                      originView:fake_origin_view_];
+                      sourceItem:fake_origin_view_];
 
   __block bool completion_handler_called = false;
   id vc_partial_mock = OCMPartialMock(base_view_controller_);
@@ -146,11 +147,7 @@ TEST_F(SharingCoordinatorTest, Start_ShareCurrentPage) {
 
   // Verify that the positioning is correct.
   auto activityHandler =
-      static_cast<id<SharingPositioner, ActivityServicePresentation>>(
-          coordinator);
-  EXPECT_EQ(fake_origin_view_, activityHandler.sourceView);
-  EXPECT_TRUE(
-      CGRectEqualToRect(fake_origin_view_.bounds, activityHandler.sourceRect));
+      static_cast<id<ActivityServicePresentation>>(coordinator);
 
   [activityHandler activityServiceDidEndPresenting];
 
@@ -166,12 +163,21 @@ TEST_F(SharingCoordinatorTest, GenerateQRCode) {
       initWithBaseViewController:base_view_controller_
                          browser:browser_.get()
                           params:params
-                      originView:fake_origin_view_];
+                      sourceItem:fake_origin_view_];
+
+  __block UIViewController* presented_view_controller;
 
   id vc_partial_mock = OCMPartialMock(base_view_controller_);
-  [[vc_partial_mock expect] presentViewController:[OCMArg any]
-                                         animated:YES
-                                       completion:nil];
+  [[vc_partial_mock expect]
+      presentViewController:[OCMArg checkWithBlock:^BOOL(id arg) {
+        if (![arg isKindOfClass:UIViewController.class]) {
+          return false;
+        }
+        presented_view_controller = arg;
+        return true;
+      }]
+                   animated:YES
+                 completion:nil];
 
   auto handler = static_cast<id<QRGenerationCommands>>(coordinator);
   [handler showQRCode:[[GenerateQRCodeCommand alloc]
@@ -179,6 +185,10 @@ TEST_F(SharingCoordinatorTest, GenerateQRCode) {
                                 title:@"Some Title"]];
 
   EXPECT_OCMOCK_VERIFY(vc_partial_mock);
+
+  id presented_partial_mock = OCMPartialMock(presented_view_controller);
+  OCMStub([presented_partial_mock presentingViewController])
+      .andReturn(base_view_controller_);
 
   [[vc_partial_mock expect] dismissViewControllerAnimated:YES completion:nil];
 
@@ -200,7 +210,7 @@ TEST_F(SharingCoordinatorTest, Start_ShareURL) {
       initWithBaseViewController:base_view_controller_
                          browser:browser_.get()
                           params:params
-                      originView:fake_origin_view_];
+                      sourceItem:fake_origin_view_];
 
   id vc_partial_mock = OCMPartialMock(base_view_controller_);
   [[vc_partial_mock expect]

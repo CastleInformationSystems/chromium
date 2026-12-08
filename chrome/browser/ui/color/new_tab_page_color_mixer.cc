@@ -24,6 +24,17 @@ namespace {
 constexpr float kNtpElementLuminosityChangeForLightBackgroundParam = 0.1f;
 constexpr float kNtpElementLuminosityChangeForDarkBackgroundParam = 0.2f;
 
+constexpr SkColor kColorSysSurface3_Light = SkColorSetRGB(0xEF, 0xF3, 0xFA);
+constexpr SkColor kColorSysSurface_Light = SkColorSetRGB(0xFF, 0xFF, 0xFF);
+constexpr SkColor kColorGemSysColorPrimary_Light =
+    SkColorSetRGB(0x0B, 0x57, 0xD0);
+constexpr SkColor kColorSysStateHoverOnSubtle_Light = SkColorSetARGB(0x0F, 0x1F, 0x1F, 0x1F);
+constexpr SkColor kColorSysTonalOutline_Light = SkColorSetRGB(0xA8, 0xC7, 0xFA);
+constexpr SkColor kColorSysPrimary_Light = SkColorSetRGB(0x0B, 0x57, 0xD0);
+
+constexpr SkColor kColorSysOnSurfaceSubtle_Light =
+    SkColorSetRGB(0x47, 0x47, 0x47);
+
 ui::ColorTransform GetContrastingColorTransform(
     ui::ColorTransform input_transform,
     std::optional<float> luminosity_change = std::nullopt) {
@@ -231,95 +242,108 @@ void AddGeneratedThemeComprehensiveColors(ui::ColorMixer& mixer) {
   // Styling for Doodle Share Button.
   mixer[kColorNewTabPageDoodleShareButtonBackground] = element_background_color;
   mixer[kColorNewTabPageDoodleShareButtonIcon] = primary_foreground_color;
+
+  // Action chips colors.
+  mixer[kColorNewTabPageActionChipBackground] =
+      SelectBasedOnWhiteInput({kColorNewTabPageBackground}, gfx::kGoogleGrey100,
+                              element_background_color);
+  mixer[kColorNewTabPageActionChipBackgroundHover] = SelectBasedOnDarkInput(
+      element_background_color,
+      ui::SetAlpha(SK_ColorWHITE,
+                   /* 10% opacity */ 0.1 * SK_AlphaOPAQUE),
+      ui::SetAlpha(gfx::kGoogleGrey900,
+                   /* 10% opacity */ 0.1 * SK_AlphaOPAQUE));
+
+  mixer[kColorNewTabPageActionChipTextTitle] = {primary_foreground_color};
+  mixer[kColorNewTabPageActionChipTextBody] = SelectBasedOnDarkInput(
+      element_background_color,
+      ui::PickGoogleColor(gfx::kGoogleGrey700, element_background_color,
+                          color_utils::kMinimumReadableContrastRatio),
+      ui::PickGoogleColor(gfx::kGoogleGrey500, element_background_color,
+                          color_utils::kMinimumReadableContrastRatio));
+  mixer[kColorNewTabPageActionChipDeepSearchIcon] = SelectBasedOnDarkInput(
+      element_background_color,
+      ui::PickGoogleColor(gfx::kGoogleGrey700, element_background_color,
+                          color_utils::kMinimumReadableContrastRatio),
+      ui::PickGoogleColor(gfx::kGoogleGrey500, element_background_color,
+                          color_utils::kMinimumReadableContrastRatio));
 }
 
-// Dialog colors currently track the native theme and not the browser theme.
-void AddNewTabPageDialogColors(ui::ColorMixer& mixer, bool dark_mode) {
-  // TODO(crbug.com/40061402): Colors defined below should come from core color
-  // mixer definitions to be inline with how other browser surfaces look. For
-  // now, until 'Customize Chrome' UI is refined, we rely on colors that match
-  // other WebUI surfaces.
-  const SkColor accent_color =
-      dark_mode ? gfx::kGoogleBlue300 : gfx::kGoogleBlue600;
-  const SkColor background_inverse =
-      dark_mode ? gfx::kGoogleGrey200 : gfx::kGoogleGrey900;
-  const SkColor border_color =
-      dark_mode ? gfx::kGoogleGrey700 : gfx::kGoogleGrey300;
-
-  mixer[kColorNewTabPageActionButtonBorder] = {border_color};
-  mixer[kColorNewTabPageActionButtonBorderHovered] = {
-      dark_mode ? gfx::kGoogleGrey700 : gfx::kGoogleBlue100};
-  mixer[kColorNewTabPageControlBackgroundSelected] =
-      ui::SetAlpha(accent_color,
-                   /* 24% opacity */ 0.24 * SK_AlphaOPAQUE);
-  mixer[kColorNewTabPageDialogBackgroundActive] =
-      ui::SetAlpha(background_inverse,
-                   /* 16% opacity */ 0.16 * SK_AlphaOPAQUE);
-  mixer[kColorNewTabPageDialogBackground] = {
-      kColorNewTabPageBackgroundOverride};
-  mixer[kColorNewTabPageDialogBorder] = {border_color};
-  mixer[kColorNewTabPageDialogBorderSelected] = {accent_color};
-  mixer[kColorNewTabPageDialogControlBackgroundHovered] =
-      ui::SetAlpha(background_inverse,
-                   /* 10% opacity */ 0.1 * SK_AlphaOPAQUE);
-  mixer[kColorNewTabPageDialogForeground] = {dark_mode ? gfx::kGoogleGrey200
-                                                       : gfx::kGoogleGrey900};
-  mixer[kColorNewTabPageDialogSecondaryForeground] = {
-      dark_mode ? gfx::kGoogleGrey500 : gfx::kGoogleGrey700};
-  mixer[kColorNewTabPageSelectedBackground] =
-      ui::SetAlpha(dark_mode ? gfx::kGoogleBlue300 : gfx::kGoogleBlue700,
-                   /* 16% opacity */ 0.16 * SK_AlphaOPAQUE);
-  mixer[kColorNewTabPageSelectedForeground] = {dark_mode ? gfx::kGoogleBlue300
-                                                         : gfx::kGoogleBlue700};
-}
-
-}  // namespace
-
-void AddNewTabPageColorMixer(ui::ColorProvider* provider,
-                             const ui::ColorProviderKey& key) {
-  using ThemeType = ui::ColorProviderKey::ThemeInitializerSupplier::ThemeType;
+void AddSearchboxColors(ui::ColorMixer& mixer, const ui::ColorProviderKey& key) {
   const bool dark_mode =
       key.color_mode == ui::ColorProviderKey::ColorMode::kDark;
 
-  ui::ColorMixer& mixer = provider->AddMixer();
-  mixer[kColorNewTabPageBackground] = {kColorToolbar};
-  mixer[kColorNewTabPageHeader] = {SkColorSetRGB(0x96, 0x96, 0x96)};
-  mixer[kColorNewTabPageLogoUnthemedDark] = {gfx::kGoogleGrey700};
-  mixer[kColorNewTabPageLogoUnthemedLight] = {SkColorSetRGB(0xEE, 0xEE, 0xEE)};
+  // Realbox is at this time always themed light, so we use custom color values
+  // defined instead of using GM3 color variables.
+  mixer[kColorNewTabPageCommonInputPlaceholder] = {
+      SkColorSetARGB(0x60, 0x1F, 0x1F, 0x1F)};
+  mixer[kColorNewTabPageRealboxNextIconHover] = {
+      kColorSysStateHoverOnSubtle_Light};
 
-  // See GM2 spec (go/google-material) for shadow color and elevation details.
-  ui::ColorTransform menu_shadow_color = ui::SelectBasedOnDarkInput(
-      kColorNewTabPageBackground, SK_ColorBLACK, gfx::kGoogleGrey800);
-  mixer[kColorNewTabPageMenuInnerShadow] =
-      ui::SetAlpha(menu_shadow_color, /* 30% opacity */ 0.3 * SK_AlphaOPAQUE);
-  mixer[kColorNewTabPageMenuOuterShadow] =
-      ui::SetAlpha(menu_shadow_color, /* 15% opacity */ 0.15 * SK_AlphaOPAQUE);
-
-  if (key.custom_theme) {
-    mixer[kColorNewTabPageMostVisitedTileBackground] =
-        SelectBasedOnWhiteNtpBackground(
-            kColorNewTabPageMostVisitedTileBackgroundUnthemed,
-            GetContrastingColorTransform(kColorNewTabPageBackground, 0.2f));
-  } else if (dark_mode) {
-    mixer[kColorNewTabPageMostVisitedTileBackground] = {gfx::kGoogleGrey900};
-  } else {
-    mixer[kColorNewTabPageMostVisitedTileBackground] = {
-        kColorNewTabPageMostVisitedTileBackgroundUnthemed};
-  }
-
-  mixer[kColorNewTabPageAddShortcutBackground] = {
-      kColorNewTabPageMostVisitedTileBackground};
-  mixer[kColorNewTabPageAddShortcutForeground] =
-      ui::SelectBasedOnDarkInput(kColorNewTabPageAddShortcutBackground,
-                                 SK_ColorWHITE, gfx::kGoogleGrey900);
-
-  mixer[kColorNewTabPageMostVisitedTileBackgroundUnthemed] = {
-      gfx::kGoogleGrey100};
-  mixer[kColorNewTabPageSectionBorder] =
-      ui::SetAlpha(kColorNewTabPageHeader, 0x50);
-  mixer[kColorNewTabPageTextUnthemed] = {gfx::kGoogleGrey050};
-  mixer[kColorNewTabPageTextLight] =
-      IncreaseLightness(kColorNewTabPageText, 0.40);
+  mixer[kColorComposeboxBackground] = {SK_ColorWHITE};
+  mixer[kColorComposeboxFileChipSpinner] = {kColorSysPrimary_Light};
+  mixer[kColorComposeboxFont] = {
+      dark_mode ? SkColorSetRGB(0xE6, 0xE8, 0xF0)
+                : SkColorSetRGB(0x0A, 0x0A, 0x0A)};
+  mixer[kColorComposeboxFontLight] = {SkColorSetRGB(0x1F, 0x1F, 0x1F)};
+  mixer[kColorComposeboxCancelButton] = {
+      dark_mode ? SkColorSetRGB(0xAD, 0xAF, 0xB8)
+                : SkColorSetRGB(0x0A, 0x0A, 0x0A)};
+  mixer[kColorComposeboxCancelButtonLight] = {ui::kColorRefNeutral30};
+  mixer[kColorComposeboxHover] = {
+      dark_mode ? SkColorSetRGB(0x25, 0x26, 0x2E)
+                : SkColorSetRGB(0xE9, 0xEB, 0xF0)};
+  mixer[kColorComposeboxInputIcon] = {ui::kColorRefNeutral30};
+  mixer[kColorComposeboxLensButton] = {
+      dark_mode ? SkColorSetRGB(0xAD, 0xAF, 0xB8)
+                : SkColorSetRGB(0x0A, 0x0A, 0x0A)};
+  mixer[kColorComposeboxOutlineHcm] = {
+      dark_mode ? SkColorSetRGB(0xFF, 0xFF, 0xFF)
+                : SkColorSetRGB(0x00, 0x00, 0x00)};
+  mixer[kColorComposeboxRecentTabChipOutline] = {kColorSysTonalOutline_Light};
+  mixer[kColorComposeboxScrimBackground] = {ui::kColorSysBase};
+  mixer[kColorComposeboxSubmitButtonBackground] = {
+      SkColorSetRGB(0x0B, 0x50, 0xD0)};
+  mixer[kColorComposeboxSuggestionActivity] = {ui::kColorSysOnSurfaceSubtle};
+  mixer[kColorComposeboxTabSelectorButtonSelected] = {
+      kColorGemSysColorPrimary_Light};
+  mixer[kColorComposeboxTypeAhead] = {
+      ui::SetAlpha({ui::kColorRefNeutral10}, 0x60)};
+  mixer[kColorComposeboxTypeAheadChip] = {
+      ui::SetAlpha({ui::kColorRefNeutral10}, 0x1E)};
+  mixer[kColorComposeboxUploadButton] = {ui::kColorRefNeutral10};
+  mixer[kColorComposeboxUploadButtonDisabled] = {
+      dark_mode ? SkColorSetRGB(0x56, 0x59, 0x5E)
+                : SkColorSetRGB(0xAD, 0xAF, 0xB8)};
+  mixer[kColorComposeboxFileChipBackground] = {kColorSysSurface3_Light};
+  mixer[kColorComposeboxFileChipFaviconBackground] = {kColorSysSurface_Light};
+  mixer[kColorComposeboxFileChipText] = {SkColorSetRGB(0x1F, 0x1F, 0x1F)};
+  mixer[kColorComposeboxPdfChipIcon] = {
+      dark_mode ? SkColorSetRGB(0xAD, 0xAF, 0xB8)
+                : SkColorSetRGB(0x56, 0x59, 0x5E)};
+  mixer[kColorComposeboxFileImageOverlay] = {
+      SkColorSetARGB(0x99, 0x00, 0x00, 0x00)};
+  mixer[kColorComposeboxFileCarouselDivider] = {
+      SkColorSetRGB(0xD3, 0xE3, 0xFD)};
+  mixer[kColorComposeboxFileCarouselRemoveButton] = {kColorSysSurface_Light};
+  mixer[kColorComposeboxFileCarouselUrl] = {kColorSysOnSurfaceSubtle_Light};
+  mixer[kColorComposeboxFileCarouselRemoveGradientStart] = {
+      SkColorSetRGB(0xF0, 0xF4, 0xF9)};
+  mixer[kColorComposeboxFileCarouselRemoveGradientEnd] = {
+      SkColorSetARGB(0x00, 0xF0, 0xF4, 0xF9)};
+  mixer[kColorComposeboxContextEntrypointTextDisabled] = {
+      SkColorSetARGB(0x60, 0x1F, 0x1F, 0x1F)};
+  mixer[kColorComposeboxContextEntrypointHoverBackground] = {
+      SkColorSetARGB(0x06, 0x1F, 0x1F, 0x1F)};
+  mixer[kColorComposeboxErrorScrimBackground] = {
+      dark_mode ? ui::SetAlpha({ui::kColorRefNeutral0}, 0xE6)
+                : ui::SetAlpha({SkColorSetRGB(0xFF, 0xFF, 0xFF)}, 0xE6)};
+  mixer[kColorComposeboxErrorScrimButtonBackground] = {ui::kColorSysPrimary};
+  mixer[kColorComposeboxErrorScrimButtonBackgroundHover] = {
+      ui::kColorSysStateHoverOnProminent};
+  mixer[kColorComposeboxErrorScrimButtonText] = {ui::kColorSysOnPrimary};
+  mixer[kColorComposeboxErrorScrimForeground] = {ui::kColorSysInverseSurface};
+  mixer[kColorComposeboxLink] = {gfx::kGoogleBlue700};
 
   mixer[kColorSearchboxAnswerIconBackground] = {
       SkColorSetRGB(0xD3, 0xE3, 0xFD)};
@@ -358,6 +382,62 @@ void AddNewTabPageColorMixer(ui::ColorProvider* provider,
   mixer[kColorSearchboxShadow] =
       ui::SetAlpha(gfx::kGoogleGrey900,
                    (dark_mode ? /* % opacity */ 0.32 : 0.28) * SK_AlphaOPAQUE);
+}
+
+}  // namespace
+
+void AddNewTabPageColorMixer(ui::ColorProvider* provider,
+                             const ui::ColorProviderKey& key) {
+  using ThemeType = ui::ColorProviderKey::ThemeInitializerSupplier::ThemeType;
+  const bool dark_mode =
+      key.color_mode == ui::ColorProviderKey::ColorMode::kDark;
+  ui::ColorTransform element_background_color = SelectBasedOnNtpBackground(
+      kColorNewTabPageBackground, {gfx::kGoogleGrey900},
+      GetContrastingColorTransform(kColorNewTabPageBackground));
+  ui::ColorTransform primary_foreground_color =
+      ui::GetColorWithMaxContrast(element_background_color);
+
+  ui::ColorMixer& mixer = provider->AddMixer();
+  mixer[kColorNewTabPageBackground] = {kColorToolbar};
+  mixer[kColorNewTabPageHeader] = {SkColorSetRGB(0x96, 0x96, 0x96)};
+  mixer[kColorNewTabPageLogoUnthemedDark] = {gfx::kGoogleGrey700};
+  mixer[kColorNewTabPageLogoUnthemedLight] = {SkColorSetRGB(0xEE, 0xEE, 0xEE)};
+
+  // See GM2 spec (go/google-material) for shadow color and elevation details.
+  ui::ColorTransform menu_shadow_color = ui::SelectBasedOnDarkInput(
+      kColorNewTabPageBackground, SK_ColorBLACK, gfx::kGoogleGrey800);
+  mixer[kColorNewTabPageMenuInnerShadow] =
+      ui::SetAlpha(menu_shadow_color, /* 30% opacity */ 0.3 * SK_AlphaOPAQUE);
+  mixer[kColorNewTabPageMenuOuterShadow] =
+      ui::SetAlpha(menu_shadow_color, /* 15% opacity */ 0.15 * SK_AlphaOPAQUE);
+
+  if (key.custom_theme) {
+    mixer[kColorNewTabPageMostVisitedTileBackground] =
+        SelectBasedOnWhiteNtpBackground(
+            kColorNewTabPageMostVisitedTileBackgroundUnthemed,
+            GetContrastingColorTransform(kColorNewTabPageBackground, 0.2f));
+  } else if (dark_mode) {
+    mixer[kColorNewTabPageMostVisitedTileBackground] = {gfx::kGoogleGrey900};
+  } else {
+    mixer[kColorNewTabPageMostVisitedTileBackground] = {
+        kColorNewTabPageMostVisitedTileBackgroundUnthemed};
+  }
+
+  mixer[kColorNewTabPageAddShortcutBackground] = {
+      kColorNewTabPageMostVisitedTileBackground};
+  mixer[kColorNewTabPageAddShortcutForeground] =
+      ui::SelectBasedOnDarkInput(kColorNewTabPageAddShortcutBackground,
+                                 SK_ColorWHITE, gfx::kGoogleGrey900);
+
+  AddSearchboxColors(mixer, key);
+
+  mixer[kColorNewTabPageMostVisitedTileBackgroundUnthemed] = {
+      gfx::kGoogleGrey100};
+  mixer[kColorNewTabPageSectionBorder] =
+      ui::SetAlpha(kColorNewTabPageHeader, 0x50);
+  mixer[kColorNewTabPageTextUnthemed] = {gfx::kGoogleGrey050};
+  mixer[kColorNewTabPageTextLight] =
+      IncreaseLightness(kColorNewTabPageText, 0.40);
   mixer[kColorNewTabPageWallpaperSearchButtonBackground] =
       SelectBasedOnWhiteNtpBackground(gfx::kGoogleBlue600,
                                       ui::SetAlpha(SK_ColorBLACK, 0x99));
@@ -382,6 +462,16 @@ void AddNewTabPageColorMixer(ui::ColorProvider* provider,
     mixer[kColorNewTabPageText] = {dark_mode ? gfx::kGoogleGrey200
                                              : SK_ColorBLACK};
   }
+
+  /* NewTabFooter */
+  mixer[kColorNewTabFooterBackground] = {kColorToolbar};
+  mixer[kColorNewTabFooterText] =
+      ui::GetColorWithMaxContrast({kColorNewTabFooterBackground});
+  mixer[kColorNewTabFooterLogoBackground] = {SK_ColorWHITE};
+
+  /* NewTabPageThreadsRail */
+  mixer[kColorNewTabPageThreadsRailBackground] = {kColorToolbar};
+  mixer[kColorNewTabPageThreadsRailIconButton] = {ui::kColorSysOnSurfaceSubtle};
 }
 
 void AddWebThemeNewTabPageColors(ui::ColorMixer& mixer, bool dark_mode) {
@@ -470,9 +560,8 @@ void AddWebThemeNewTabPageColors(ui::ColorMixer& mixer, bool dark_mode) {
     mixer[kColorNewTabPageHistoryClustersModuleItemBackground] = {
         gfx::kGoogleGrey100};
   }
-  mixer[kColorNewTabPageModuleIconBackground] =
-      ui::SetAlpha(accent_color,
-                   /* 24% opacity */ 0.24 * SK_AlphaOPAQUE);
+  mixer[kColorNewTabPageModuleIconBackground] = {
+      kColorNewTabPageModuleBackground};
   mixer[kColorNewTabPageModuleScrollButtonBackground] = {
       dark_mode ? gfx::kGoogleGrey700 : gfx::kGoogleGrey100};
   mixer[kColorNewTabPageModuleScrollButtonBackgroundHovered] = {
@@ -484,14 +573,55 @@ void AddWebThemeNewTabPageColors(ui::ColorMixer& mixer, bool dark_mode) {
   mixer[kColorNewTabPageOverlayForeground] = {primary_foreground_color};
   mixer[kColorNewTabPageOverlaySecondaryForeground] = {
       secondary_foreground_color};
-  mixer[kColorNewTabPageSelectedBorder] = {accent_color};
   mixer[kColorNewTabPageTagBackground] =
       ui::SetAlpha(kColorNewTabPageBackgroundOverride,
                    /* 90% opacity */ 0.9 * SK_AlphaOPAQUE);
   mixer[kColorNewTabPageDoodleShareButtonBackground] = {
       kColorNewTabPageBackgroundOverride};
   mixer[kColorNewTabPageDoodleShareButtonIcon] = {primary_foreground_color};
-  // LINT.ThenChange(chrome/browser/ui/color/material_new_tab_page_color_mixer.cc)
 
-  AddNewTabPageDialogColors(mixer, dark_mode);
+  // Tab group colors.
+  mixer[kColorNewTabPageModuleTabGroupsGrey] = {kColorTabGroupBookmarkBarGrey};
+  mixer[kColorNewTabPageModuleTabGroupsBlue] = {kColorTabGroupBookmarkBarBlue};
+  mixer[kColorNewTabPageModuleTabGroupsRed] = {kColorTabGroupBookmarkBarRed};
+  mixer[kColorNewTabPageModuleTabGroupsYellow] = {
+      kColorTabGroupBookmarkBarYellow};
+  mixer[kColorNewTabPageModuleTabGroupsGreen] = {
+      kColorTabGroupBookmarkBarGreen};
+  mixer[kColorNewTabPageModuleTabGroupsPink] = {kColorTabGroupBookmarkBarPink};
+  mixer[kColorNewTabPageModuleTabGroupsPurple] = {
+      kColorTabGroupBookmarkBarPurple};
+  mixer[kColorNewTabPageModuleTabGroupsCyan] = {kColorTabGroupBookmarkBarCyan};
+  mixer[kColorNewTabPageModuleTabGroupsOrange] = {
+      kColorTabGroupBookmarkBarOrange};
+
+  mixer[kColorNewTabPageModuleTabGroupsDotGrey] = {
+      kColorTabGroupTabStripFrameActiveGrey};
+  mixer[kColorNewTabPageModuleTabGroupsDotBlue] = {
+      kColorTabGroupTabStripFrameActiveBlue};
+  mixer[kColorNewTabPageModuleTabGroupsDotRed] = {
+      kColorTabGroupTabStripFrameActiveRed};
+  mixer[kColorNewTabPageModuleTabGroupsDotYellow] = {
+      kColorTabGroupTabStripFrameActiveYellow};
+  mixer[kColorNewTabPageModuleTabGroupsDotGreen] = {
+      kColorTabGroupTabStripFrameActiveGreen};
+  mixer[kColorNewTabPageModuleTabGroupsDotPink] = {
+      kColorTabGroupTabStripFrameActivePink};
+  mixer[kColorNewTabPageModuleTabGroupsDotPurple] = {
+      kColorTabGroupTabStripFrameActivePurple};
+  mixer[kColorNewTabPageModuleTabGroupsDotOrange] = {
+      kColorTabGroupTabStripFrameActiveOrange};
+
+  // Action chips colors.
+  mixer[kColorNewTabPageActionChipBackground] = {
+      dark_mode ? gfx::kGoogleGrey800 : gfx::kGoogleGrey100};
+  mixer[kColorNewTabPageActionChipBackgroundHover] = {
+      kColorNewTabPageControlBackgroundHovered};
+
+  mixer[kColorNewTabPageActionChipTextTitle] = {primary_foreground_color};
+  mixer[kColorNewTabPageActionChipTextBody] = {dark_mode ? SK_ColorWHITE
+                                                         : gfx::kGoogleGrey800};
+  mixer[kColorNewTabPageActionChipDeepSearchIcon] = {
+      dark_mode ? SK_ColorWHITE : gfx::kGoogleGrey800};
+  // LINT.ThenChange(//chrome/browser/ui/color/material_new_tab_page_color_mixer.cc)
 }

@@ -18,7 +18,6 @@
 #include "chrome/browser/web_applications/os_integration/mac/app_shim_registry.h"
 #include "chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.h"
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
-#include "chrome/common/chrome_features.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
 #include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
@@ -57,6 +56,9 @@ class PlatformHandleImpl : public PlatformHandle {
         return device::GeolocationSystemPermissionManager::GetInstance()
                    ->GetSystemPermission() ==
                device::LocationSystemPermissionStatus::kNotDetermined;
+      case ContentSettingsType::CLIPBOARD_READ_WRITE:
+        return prompt(
+            system_permission_settings::CheckSystemClipboardPermission());
       default:
         return false;
     }
@@ -75,6 +77,9 @@ class PlatformHandleImpl : public PlatformHandle {
         return device::GeolocationSystemPermissionManager::GetInstance()
                    ->GetSystemPermission() ==
                device::LocationSystemPermissionStatus::kDenied;
+      case ContentSettingsType::CLIPBOARD_READ_WRITE:
+        return denied(
+            system_permission_settings::CheckSystemClipboardPermission());
       default:
         return false;
     }
@@ -93,6 +98,9 @@ class PlatformHandleImpl : public PlatformHandle {
         return device::GeolocationSystemPermissionManager::GetInstance()
                    ->GetSystemPermission() ==
                device::LocationSystemPermissionStatus::kAllowed;
+      case ContentSettingsType::CLIPBOARD_READ_WRITE:
+        return allowed(
+            system_permission_settings::CheckSystemClipboardPermission());
       default:
         return true;
     }
@@ -126,6 +134,12 @@ class PlatformHandleImpl : public PlatformHandle {
       case ContentSettingsType::GEOLOCATION: {
         device::GeolocationSystemPermissionManager::GetInstance()
             ->OpenSystemPermissionSetting();
+        return;
+      }
+      case ContentSettingsType::CLIPBOARD_READ_WRITE: {
+        // Open Privacy & Security settings for clipboard/pasteboard permissions
+        base::mac::OpenSystemSettingsPane(
+            base::mac::SystemSettingsPane::kPrivacySecurity_Pasteboard);
         return;
       }
       default:
@@ -164,8 +178,15 @@ class PlatformHandleImpl : public PlatformHandle {
         }
         return;
       }
-      default:
+      case ContentSettingsType::CLIPBOARD_READ_WRITE: {
+        // Clipboard doesn't have a system permission request mechanism like
+        // camera/microphone. The permission is granted when the app is first
+        // used or can be managed in System Settings > Privacy & Security.
+        // For now, just invoke the callback to indicate completion.
         std::move(callback).Run();
+        return;
+      }
+      default:
         NOTREACHED();
     }
   }

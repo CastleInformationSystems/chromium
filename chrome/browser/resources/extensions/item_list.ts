@@ -9,6 +9,7 @@ import './review_panel.js';
 
 import {getInstance as getAnnouncerInstance} from 'chrome://resources/cr_elements/cr_a11y_announcer/cr_a11y_announcer.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
+import {assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
@@ -98,25 +99,28 @@ export class ExtensionsItemListElement extends ExtensionsItemListElementBase {
     };
   }
 
-  apps: chrome.developerPrivate.ExtensionInfo[] = [];
-  extensions: chrome.developerPrivate.ExtensionInfo[] = [];
-  delegate: ItemDelegate = new DummyItemDelegate();
-  inDevMode: boolean = false;
-  isMv2DeprecationNoticeDismissed: boolean = false;
-  filter: string = '';
-  protected filteredExtensions_: chrome.developerPrivate.ExtensionInfo[] = [];
-  protected filteredApps_: chrome.developerPrivate.ExtensionInfo[] = [];
-  protected computedFilter_: Filter|null = null;
-  protected maxColumns_: number = 3;
-  protected unsafeExtensions_: chrome.developerPrivate.ExtensionInfo[] = [];
-  protected mv2ExperimentStage_: Mv2ExperimentStage =
-      getMv2ExperimentStage(loadTimeData.getInteger('MV2ExperimentStage'));
-  protected mv2DeprecatedExtensions_: chrome.developerPrivate.ExtensionInfo[] =
+  accessor apps: chrome.developerPrivate.ExtensionInfo[] = [];
+  accessor extensions: chrome.developerPrivate.ExtensionInfo[] = [];
+  accessor delegate: ItemDelegate = new DummyItemDelegate();
+  accessor inDevMode: boolean = false;
+  accessor isMv2DeprecationNoticeDismissed: boolean = false;
+  accessor filter: string = '';
+  protected accessor filteredExtensions_:
+      chrome.developerPrivate.ExtensionInfo[] = [];
+  protected accessor filteredApps_: chrome.developerPrivate.ExtensionInfo[] =
       [];
-  protected shownAppsCount_: number = 0;
-  protected shownExtensionsCount_: number = 0;
-  protected showSafetyCheckReviewPanel_: boolean = false;
-  private reviewPanelShown_: boolean = false;
+  protected accessor computedFilter_: Filter|null = null;
+  protected accessor maxColumns_: number = 3;
+  protected accessor unsafeExtensions_:
+      chrome.developerPrivate.ExtensionInfo[] = [];
+  protected accessor mv2ExperimentStage_: Mv2ExperimentStage =
+      getMv2ExperimentStage(loadTimeData.getInteger('MV2ExperimentStage'));
+  protected accessor mv2DeprecatedExtensions_:
+      chrome.developerPrivate.ExtensionInfo[] = [];
+  protected accessor shownAppsCount_: number = 0;
+  protected accessor shownExtensionsCount_: number = 0;
+  protected accessor showSafetyCheckReviewPanel_: boolean = false;
+  private accessor reviewPanelShown_: boolean = false;
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
@@ -231,6 +235,8 @@ export class ExtensionsItemListElement extends ExtensionsItemListElementBase {
         case Mv2ExperimentStage.UNSUPPORTED:
           return extension.isAffectedByMV2Deprecation &&
               extension.disableReasons.unsupportedManifestVersion;
+        default:
+          assertNotReachedCase(this.mv2ExperimentStage_);
       }
     });
   }
@@ -292,6 +298,8 @@ export class ExtensionsItemListElement extends ExtensionsItemListElementBase {
         // extension is affected by the MV2 deprecation.
         return !this.isMv2DeprecationNoticeDismissed &&
             this.mv2DeprecatedExtensions_?.length !== 0;
+      default:
+        assertNotReachedCase(this.mv2ExperimentStage_);
     }
   }
 

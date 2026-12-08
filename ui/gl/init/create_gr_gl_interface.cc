@@ -33,9 +33,7 @@ namespace {
 
 // If enabled, adds a delay to GL program link whose value is given by the
 // feature param. Used for an ablation study.
-BASE_FEATURE(kAddDelayToGLProgramLink,
-             "AddDelayToGLProgramLink",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kAddDelayToGLProgramLink, base::FEATURE_DISABLED_BY_DEFAULT);
 constexpr base::FeatureParam<int> kGLProgramLinkDelayMicroseconds{
     &kAddDelayToGLProgramLink, /*name=*/"GLProgramLinkDelayMicroseconds",
     /*default_value=*/1000};
@@ -287,7 +285,7 @@ const GLubyte* GetStringHook(const char* gl_version_string,
   }
 }
 
-const char* kBlocklistExtensions[] = {
+constexpr const char* kBlocklistExtensions[] = {
     "GL_APPLE_framebuffer_multisample",
     "GL_ARB_ES3_1_compatibility",
     "GL_ARB_draw_indirect",
@@ -420,8 +418,8 @@ sk_sp<GrGLInterface> CreateGrGLInterface(
                  Droppable, SlowOnMac);
 
   // GL 4.0 or GL_ARB_draw_indirect or ES 3.1
-  BIND(DrawArraysIndirect, Droppable, SlowOnMac);
-  BIND(DrawElementsIndirect, Droppable, SlowOnMac);
+  // BIND(DrawArraysIndirect, Droppable, SlowOnMac);
+  // BIND(DrawElementsIndirect, Droppable, SlowOnMac);
 
   BIND(DrawRangeElements, Droppable, SlowOnMac);
   BIND(Enable);
@@ -435,7 +433,7 @@ sk_sp<GrGLInterface> CreateGrGLInterface(
   BIND(GetError);
   BIND(GetFloatv);
   BIND(GetIntegerv);
-  BIND(GetMultisamplefv);
+  // BIND(GetMultisamplefv);
   BIND(GetQueryObjectuiv);
   BIND(GetQueryObjecti64v);
   BIND(GetQueryObjectui64v);
@@ -449,7 +447,7 @@ sk_sp<GrGLInterface> CreateGrGLInterface(
   functions->fGetString = get_string;
   BIND(GetStringi);
   BIND(GetShaderPrecisionFormat);
-  BIND(GetTexLevelParameteriv);
+  // BIND(GetTexLevelParameteriv);
   BIND(GenQueries);
   BIND(GenSamplers);
   BIND(GenTextures);
@@ -463,7 +461,7 @@ sk_sp<GrGLInterface> CreateGrGLInterface(
   // BIND(MultiDrawArraysIndirect);
   // BIND(MultiDrawElementsIndirect);
 
-  BIND(PatchParameteri);
+  BIND_EXTENSION(PatchParameteri, PatchParameteriOES);
   BIND(PixelStorei);
   BIND(PolygonMode);
 
@@ -489,8 +487,8 @@ sk_sp<GrGLInterface> CreateGrGLInterface(
   BIND(StencilMaskSeparate);
   BIND(StencilOp);
   BIND(StencilOpSeparate);
-  BIND(TexBuffer);
-  BIND(TexBufferRange);
+  BIND_EXTENSION(TexBuffer, TexBufferOES);
+  BIND_EXTENSION(TexBufferRange, TexBufferRangeOES);
   BIND(TexImage2D, Slow, NeedFlushOnMac);
   BIND(TexParameterf);
   BIND(TexParameterfv);
@@ -710,16 +708,17 @@ sk_sp<GrGLInterface> CreateGrGLInterface(
   // Some drivers report GL_KHR_debug but do not provide functions. Validate and
   // remove reported extension from the list if necessary
   // See https://crbug.com/1008125
-  if (gl->glDebugMessageControlFn && gl->glDebugMessageInsertFn &&
-      gl->glDebugMessageCallbackFn && gl->glGetDebugMessageLogFn &&
-      gl->glPushDebugGroupFn && gl->glPopDebugGroupFn && gl->glObjectLabelFn) {
-    BIND(DebugMessageControl);
-    BIND(DebugMessageInsert);
-    BIND(DebugMessageCallback);
-    BIND(GetDebugMessageLog);
-    BIND(PushDebugGroup);
-    BIND(PopDebugGroup);
-    BIND(ObjectLabel);
+  if (gl->glDebugMessageControlKHRFn && gl->glDebugMessageInsertKHRFn &&
+      gl->glDebugMessageCallbackKHRFn && gl->glGetDebugMessageLogKHRFn &&
+      gl->glPushDebugGroupKHRFn && gl->glPopDebugGroupKHRFn &&
+      gl->glObjectLabelKHRFn) {
+    BIND_EXTENSION(DebugMessageControl, DebugMessageControlKHR);
+    BIND_EXTENSION(DebugMessageInsert, DebugMessageInsertKHR);
+    BIND_EXTENSION(DebugMessageCallback, DebugMessageCallbackKHR);
+    BIND_EXTENSION(GetDebugMessageLog, GetDebugMessageLogKHR);
+    BIND_EXTENSION(PushDebugGroup, PushDebugGroupKHR);
+    BIND_EXTENSION(PopDebugGroup, PopDebugGroupKHR);
+    BIND_EXTENSION(ObjectLabel, ObjectLabelKHR);
   } else {
     extensions.remove("GL_KHR_debug");
   }

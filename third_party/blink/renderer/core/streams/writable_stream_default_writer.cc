@@ -19,8 +19,9 @@ namespace blink {
 namespace {
 
 String CreateWriterLockReleasedMessage(const char* verbed) {
-  return String::Format(
-      "This writable stream writer has been released and cannot be %s", verbed);
+  return UNSAFE_TODO(String::Format(
+      "This writable stream writer has been released and cannot be %s",
+      verbed));
 }
 
 v8::Local<v8::Value> CreateWriterLockReleasedException(v8::Isolate* isolate,
@@ -66,6 +67,8 @@ WritableStreamDefaultWriter::WritableStreamDefaultWriter(
   //  4. Set stream.[[writer]] to this.
   stream->SetWriter(this);
 
+  closed_resolver_->SuppressDetachCheck();
+
   //  5. Let state be stream.[[state]].
   const auto state = stream->GetState();
   auto* isolate = script_state->GetIsolate();
@@ -83,6 +86,8 @@ WritableStreamDefaultWriter::WritableStreamDefaultWriter(
         //      b. Otherwise, set this.[[readyPromise]] to a promise resolved
         //         with undefined.
         ready_resolver_->Resolve();
+      } else {
+        ready_resolver_->SuppressDetachCheck();
       }
       //      c. Set this.[[closedPromise]] to a new promise.
       break;
@@ -432,6 +437,10 @@ ScriptPromise<IDLUndefined> WritableStreamDefaultWriter::Write(
     return resolver->Promise();
   }
 
+  // A writer may be discarded before the write completes, so suppress the
+  // detach check.
+  resolver->SuppressDetachCheck();
+
   // 10. Assert: state is "writable".
   DCHECK_EQ(state, WritableStream::kWritable);
 
@@ -477,6 +486,8 @@ std::optional<double> WritableStreamDefaultWriter::GetDesiredSizeInternal()
 void WritableStreamDefaultWriter::ResetReadyPromise(ScriptState* script_state) {
   ready_resolver_ =
       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+  // There is no guarantee that a ready promise will ever be resolved.
+  ready_resolver_->SuppressDetachCheck();
 }
 
 void WritableStreamDefaultWriter::Trace(Visitor* visitor) const {

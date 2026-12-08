@@ -9,7 +9,6 @@
 #include <array>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 
 #include "base/files/file_util.h"
 #include "base/format_macros.h"
@@ -21,8 +20,8 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/with_feature_override.h"
+#include "base/values.h"
 #include "build/build_config.h"
-#include "build/chromeos_buildflags.h"
 #include "chrome/browser/profiles/avatar_menu.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
@@ -39,6 +38,7 @@
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/profile_metrics/state.h"
 #include "components/signin/public/base/signin_switches.h"
+#include "components/signin/public/identity_manager/signin_constants.h"
 #include "components/supervised_user/core/common/supervised_user_constants.h"
 #include "components/sync_preferences/pref_service_syncable.h"
 #include "content/public/test/browser_task_environment.h"
@@ -46,16 +46,20 @@
 #include "google_apis/gaia/gaia_id.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/image/image.h"
+#include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_unittest_util.h"
-#include "ui/native_theme/native_theme.h"
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/profiles/profile_colors_util.h"
+#include "ui/native_theme/mock_os_settings_provider.h"
+#include "ui/native_theme/native_theme.h"
 #endif
+
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/settings/scoped_cros_settings_test_helper.h"
 #endif
@@ -123,7 +127,8 @@ void VerifyInitialValues(ProfileAttributesEntry* entry,
   EXPECT_EQ(is_omitted, entry->IsOmitted());
   EXPECT_EQ(is_signed_in_with_credential_provider,
             entry->IsSignedInWithCredentialProvider());
-  EXPECT_EQ(std::string(), entry->GetHostedDomain());
+  EXPECT_EQ(std::nullopt, entry->GetHostedDomain());
+  EXPECT_EQ(signin::Tribool::kUnknown, entry->GetIsManaged());
 }
 
 class ProfileAttributesTestObserver
@@ -153,6 +158,8 @@ class ProfileAttributesTestObserver
   MOCK_METHOD1(OnProfileThemeColorsChanged,
                void(const base::FilePath& profile_path));
   MOCK_METHOD1(OnProfileHostedDomainChanged,
+               void(const base::FilePath& profile_path));
+  MOCK_METHOD1(OnProfileIsManagedChanged,
                void(const base::FilePath& profile_path));
   MOCK_METHOD1(OnProfileUserManagementAcceptanceChanged,
                void(const base::FilePath& profile_path));
@@ -216,6 +223,7 @@ class ProfileAttributesStorageTest : public testing::Test {
     EXPECT_CALL(observer_, OnProfileIsOmittedChanged(_)).Times(0);
     EXPECT_CALL(observer_, OnProfileThemeColorsChanged(_)).Times(0);
     EXPECT_CALL(observer_, OnProfileHostedDomainChanged(_)).Times(0);
+    EXPECT_CALL(observer_, OnProfileIsManagedChanged(_)).Times(0);
     EXPECT_CALL(observer_, OnProfileManagementEnrollmentTokenChanged(_))
         .Times(0);
     EXPECT_CALL(observer_, OnProfileManagementIdChanged(_)).Times(0);
@@ -585,7 +593,7 @@ TEST_F(ProfileAttributesStorageTest, AddStubProfile) {
   // Check that the profiles can be extracted from the local state.
   std::vector<std::string> names;
   PrefService* local_state = g_browser_process->local_state();
-  const base::Value::Dict& attributes =
+  const base::DictValue& attributes =
       local_state->GetDict(prefs::kProfileAttributes);
   for (const auto kv : attributes) {
     const base::Value& info = kv.second;
@@ -766,17 +774,6 @@ TEST_F(ProfileAttributesStorageTest, EntryAccessors) {
   EXPECT_FALSE(entry->IsUsingDefaultName());
   VerifyAndResetCallExpectations();
 
-  // GaiaIds.
-  EXPECT_TRUE(entry->GetGaiaIds().empty());
-  base::flat_set<GaiaId> accounts1({GaiaId("a")});
-  base::flat_set<GaiaId> accounts2({GaiaId("b"), GaiaId("c")});
-  entry->SetGaiaIds(accounts1);
-  EXPECT_EQ(accounts1, entry->GetGaiaIds());
-  entry->SetGaiaIds(accounts2);
-  EXPECT_EQ(accounts2, entry->GetGaiaIds());
-  entry->SetGaiaIds({});
-  EXPECT_TRUE(entry->GetGaiaIds().empty());
-
   TEST_STRING16_ACCESSORS(ProfileAttributesEntry, entry, ShortcutName);
   TEST_ACCESSORS(ProfileAttributesEntry, entry, BackgroundStatus, true, false);
 
@@ -798,6 +795,11 @@ TEST_F(ProfileAttributesStorageTest, EntryAccessors) {
 
   EXPECT_CALL(observer(), OnProfileHostedDomainChanged(path)).Times(2);
   TEST_STRING_ACCESSORS(ProfileAttributesEntry, entry, HostedDomain);
+  VerifyAndResetCallExpectations();
+
+  EXPECT_CALL(observer(), OnProfileIsManagedChanged(path)).Times(2);
+  TEST_ACCESSORS(ProfileAttributesEntry, entry, IsManaged,
+                 signin::Tribool::kTrue, signin::Tribool::kFalse);
   VerifyAndResetCallExpectations();
 
   TEST_BOOL_ACCESSORS(ProfileAttributesEntry, entry, IsEphemeral);
@@ -921,7 +923,7 @@ TEST_F(ProfileAttributesStorageTest, ProfileActiveTime) {
 
   // Store the time and check for the result. Allow for a difference one second
   // because the 64-bit integral representation in base::Time is rounded off to
-  // a double, which is what base::Value stores. http://crbug.com/346827
+  // a double, which is what base::Value stores. http://crbug.com/40353148
   base::Time lower_bound = base::Time::Now() - base::Seconds(1);
   entry->SetActiveTimeToNow();
   base::Time upper_bound = base::Time::Now() + base::Seconds(1);
@@ -1262,7 +1264,7 @@ TEST_F(ProfileAttributesStorageTest, ChooseAvatarIconIndexForNewProfile) {
   // the final |icon_index| to add a profile. Multiple checks are needed because
   // ChooseAvatarIconIndexForNewProfile is non-deterministic.
   const int num_iterations = 10;
-  std::unordered_set<int> used_icon_indices;
+  absl::flat_hash_set<int> used_icon_indices;
 
   for (size_t i = 0; i < total_icon_count; ++i) {
     EXPECT_EQ(i, storage()->GetNumberOfProfiles());
@@ -1431,7 +1433,78 @@ TEST_F(ProfileAttributesStorageTest, AvatarIconIndex) {
 #endif
 
 // High res avatar downloading is only supported on desktop.
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS_ASH)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+// Verifies that GetAvatarIconWithType() returns the correct AvatarIconType
+// for each branch: GAIA picture, placeholder avatar, and non-placeholder
+// avatar.
+TEST_F(ProfileAttributesStorageTest, GetAvatarIconWithType) {
+  const size_t kPlaceholderIndex = profiles::GetPlaceholderAvatarIndex();
+  // Pick any non-placeholder modern avatar index.
+  const size_t kNonPlaceholderIndex = profiles::GetModernAvatarIconStartIndex();
+  ASSERT_NE(kPlaceholderIndex, kNonPlaceholderIndex);
+
+  base::FilePath profile_path = GetProfilePath("path_icon_type");
+  ProfileAttributesInitParams params;
+  params.profile_path = profile_path;
+  params.profile_name = u"name_icon_type";
+  params.icon_index = kPlaceholderIndex;
+  EXPECT_CALL(observer(), OnProfileAdded(profile_path)).Times(1);
+  storage()->AddProfile(std::move(params));
+  VerifyAndResetCallExpectations();
+
+  ProfileAttributesEntry* entry =
+      storage()->GetProfileAttributesWithPath(profile_path);
+  ASSERT_NE(entry, nullptr);
+
+  // Placeholder avatar index → kPlaceholder.
+  {
+    auto [image, icon_type] = entry->GetAvatarIconWithType();
+    EXPECT_FALSE(image.IsEmpty());
+    EXPECT_EQ(AvatarIconType::kPlaceholder, icon_type);
+  }
+
+  // Non-placeholder avatar index → kNonPlaceholder.
+  EXPECT_CALL(observer(), OnProfileAvatarChanged(profile_path)).Times(1);
+  entry->SetAvatarIconIndex(kNonPlaceholderIndex);
+  VerifyAndResetCallExpectations();
+  {
+    auto [image, icon_type] = entry->GetAvatarIconWithType();
+    EXPECT_FALSE(image.IsEmpty());
+    EXPECT_EQ(AvatarIconType::kNonPlaceholder, icon_type);
+  }
+
+  // GAIA picture overrides everything → kNonPlaceholder.
+  EXPECT_CALL(observer(), OnProfileAvatarChanged(profile_path)).Times(1);
+  entry->SetAvatarIconIndex(kPlaceholderIndex);
+  VerifyAndResetCallExpectations();
+  gfx::Image gaia_image(gfx::test::CreateImage(256, 256));
+  EXPECT_CALL(observer(), OnProfileAvatarChanged(profile_path))
+      .Times(testing::AtLeast(1));
+  entry->SetGAIAPicture("GAIA_IMAGE_URL_WITH_SIZE_1", gaia_image);
+  entry->SetIsUsingGAIAPicture(true);
+  VerifyAndResetCallExpectations();
+  {
+    auto [image, icon_type] = entry->GetAvatarIconWithType();
+    EXPECT_FALSE(image.IsEmpty());
+    EXPECT_EQ(AvatarIconType::kNonPlaceholder, icon_type);
+    EXPECT_TRUE(gfx::test::AreImagesEqual(gaia_image, image));
+  }
+
+  // IsUsingGAIAPicture() is true but the picture hasn't downloaded yet (null).
+  // Should fall through to the avatar-index-based icon (placeholder here).
+  EXPECT_CALL(observer(), OnProfileAvatarChanged(profile_path))
+      .Times(testing::AtLeast(1));
+  entry->SetGAIAPicture(std::string(), gfx::Image());
+  VerifyAndResetCallExpectations();
+  ASSERT_TRUE(entry->IsUsingGAIAPicture());
+  ASSERT_EQ(nullptr, entry->GetGAIAPicture());
+  {
+    auto [image, icon_type] = entry->GetAvatarIconWithType();
+    EXPECT_FALSE(image.IsEmpty());
+    EXPECT_EQ(AvatarIconType::kPlaceholder, icon_type);
+  }
+}
+
 TEST_F(ProfileAttributesStorageTest, DownloadHighResAvatarTest) {
   storage()->set_disable_avatar_download_for_testing(false);
 
@@ -1681,7 +1754,7 @@ TEST_F(ProfileAttributesStorageTest, ProfilesState_SingleProfile) {
 // Themes aren't used on Android
 #if !BUILDFLAG(IS_ANDROID)
 TEST_F(ProfileAttributesStorageTest, ProfileThemeColors) {
-  ui::NativeTheme::GetInstanceForNativeUi()->set_use_dark_colors(false);
+  ui::MockOsSettingsProvider os_settings_provider;
   AddTestingProfile();
   base::FilePath profile_path = GetProfilePath("testing_profile_path0");
 
@@ -1695,8 +1768,8 @@ TEST_F(ProfileAttributesStorageTest, ProfileThemeColors) {
   ProfileThemeColors light_colors = GetDefaultProfileThemeColors();
   EXPECT_EQ(entry->GetProfileThemeColors(), light_colors);
 
-  auto* native_theme = ui::NativeTheme::GetInstanceForNativeUi();
-  native_theme->set_use_dark_colors(true);
+  os_settings_provider.SetPreferredColorScheme(
+      ui::NativeTheme::PreferredColorScheme::kDark);
   EXPECT_EQ(entry->GetProfileThemeColors(), GetDefaultProfileThemeColors());
   EXPECT_NE(entry->GetProfileThemeColors(), light_colors);
 
@@ -1709,7 +1782,8 @@ TEST_F(ProfileAttributesStorageTest, ProfileThemeColors) {
   VerifyAndResetCallExpectations();
 
   // Colors shouldn't change after switching back to the light mode.
-  native_theme->set_use_dark_colors(false);
+  os_settings_provider.SetPreferredColorScheme(
+      ui::NativeTheme::PreferredColorScheme::kLight);
   EXPECT_EQ(entry->GetProfileThemeColors(), colors);
 
   // std::nullopt resets the colors to default.
@@ -1888,7 +1962,7 @@ TEST_F(ProfileAttributesStorageTest, GetAllProfilesKeys) {
                 "testing_profile_path%" PRIuS, (size_t)0U)}));
 }
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS_ASH)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
 TEST_F(ProfileAttributesStorageTest, GetGaiaImageForAvatarMenu) {
   storage()->set_disable_avatar_download_for_testing(false);
 
@@ -1939,7 +2013,7 @@ TEST_F(ProfileAttributesStorageTest, GetGaiaImageForAvatarMenu) {
                                               kArbitraryPreferredSize));
   EXPECT_TRUE(gfx::test::AreImagesEqual(gaia_image, image_loaded));
 }
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS_ASH)
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
 
 TEST_F(ProfileAttributesStorageTest, ChooseNameForNewProfile) {
   DisableObserver();  // This test doesn't test observers.
@@ -1964,7 +2038,7 @@ TEST_F(ProfileAttributesStorageTest, ChooseNameForNewProfile) {
   }
 }
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS_ASH)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
 TEST_F(ProfileAttributesStorageTest,
        MigrateLegacyProfileNamesAndRecomputeIfNeeded) {
   DisableObserver();  // This test doesn't test observers.
@@ -2048,7 +2122,7 @@ TEST_F(ProfileAttributesStorageTest,
   }
   EXPECT_EQ(actual_profile_names, expected_profile_names);
 }
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS_ASH)
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
 
 TEST_F(ProfileAttributesStorageTest,
        InitialSavedOrderValidWithAddRemoveProfiles) {
@@ -2107,7 +2181,7 @@ TEST_F(ProfileAttributesStorageTest,
 TEST_F(ProfileAttributesStorageTest, RecoverProfileOrderPrefAfterIssues) {
   DisableObserver();
 
-  base::Value::List profile_keys;
+  base::ListValue profile_keys;
   profile_keys.with_capacity(3);
   profile_keys.Append(u"D");
   profile_keys.Append(u"B");
@@ -2120,13 +2194,13 @@ TEST_F(ProfileAttributesStorageTest, RecoverProfileOrderPrefAfterIssues) {
 
   PrefService* local_state = g_browser_process->local_state();
   ScopedListPrefUpdate update(local_state, prefs::kProfilesOrder);
-  base::Value::List& profiles_order = update.Get();
+  base::ListValue& profiles_order = update.Get();
 
   ASSERT_EQ(profile_keys, profiles_order);
 
   // After recovery, the expected order is modified to be alphabetically
   // ordered.
-  base::Value::List expected_recovered_keys;
+  base::ListValue expected_recovered_keys;
   expected_recovered_keys.with_capacity(profile_keys.size());
   expected_recovered_keys.Append(profile_keys[1].GetString());
   expected_recovered_keys.Append(profile_keys[2].GetString());
@@ -2267,7 +2341,7 @@ class ProfileAttributesStorageTestWithProfileReorderingParam
       public ProfileAttributesStorageTest {
  public:
   ProfileAttributesStorageTestWithProfileReorderingParam()
-      : base::test::WithFeatureOverride(kProfilesReordering) {}
+      : base::test::WithFeatureOverride(switches::kProfilesReordering) {}
 };
 
 // In this test we are checking the order of which the method
@@ -2342,6 +2416,56 @@ TEST_F(ProfileAttributesStorageTest, EnterpriseLabelOverridesLocalProfileName) {
   entry->SetEnterpriseProfileLabel(u"management_label");
   EXPECT_EQ(u"management_label", entry->GetEnterpriseProfileLabel());
   EXPECT_EQ(u"management_label", entry->GetLocalProfileName());
+}
+
+TEST_F(ProfileAttributesStorageTest, GetHostedDomainFormatStability) {
+  AddTestingProfile();
+  base::FilePath path = GetProfilePath("testing_profile_path0");
+  ProfileAttributesEntry* entry = storage()->GetProfileAttributesWithPath(path);
+  ASSERT_NE(entry, nullptr);
+
+  PrefService* local_state = g_browser_process->local_state();
+
+  // 1. NO_HOSTED_DOMAIN -> ""
+  {
+    ScopedDictPrefUpdate update(local_state, prefs::kProfileAttributes);
+    base::DictValue* profile_dict =
+        update->FindDict(path.BaseName().MaybeAsASCII());
+    ASSERT_TRUE(profile_dict);
+    profile_dict->Set("hosted_domain", signin::constants::kNoHostedDomainFound);
+  }
+  EXPECT_EQ(entry->GetHostedDomain(), "");
+  EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kFalse);
+
+  // 2. domain.com -> domain.com
+  {
+    ScopedDictPrefUpdate update(local_state, prefs::kProfileAttributes);
+    base::DictValue* profile_dict =
+        update->FindDict(path.BaseName().MaybeAsASCII());
+    profile_dict->Set("hosted_domain", "example.com");
+  }
+  EXPECT_EQ(entry->GetHostedDomain(), "example.com");
+  EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kTrue);
+
+  // 3. empty string -> nullopt
+  {
+    ScopedDictPrefUpdate update(local_state, prefs::kProfileAttributes);
+    base::DictValue* profile_dict =
+        update->FindDict(path.BaseName().MaybeAsASCII());
+    profile_dict->Set("hosted_domain", "");
+  }
+  EXPECT_EQ(entry->GetHostedDomain(), std::nullopt);
+  EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kUnknown);
+
+  // 4. missing -> nullopt
+  {
+    ScopedDictPrefUpdate update(local_state, prefs::kProfileAttributes);
+    base::DictValue* profile_dict =
+        update->FindDict(path.BaseName().MaybeAsASCII());
+    profile_dict->Remove("hosted_domain");
+  }
+  EXPECT_EQ(entry->GetHostedDomain(), std::nullopt);
+  EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kUnknown);
 }
 
 INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(

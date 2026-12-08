@@ -5,7 +5,7 @@
 #include "third_party/blink/renderer/core/frame/animation_frame_timing_monitor.h"
 
 #include "base/time/time.h"
-#include "base/trace_event/base_tracing.h"
+#include "base/trace_event/trace_event.h"
 #include "components/viz/common/frame_timing_details.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
@@ -21,6 +21,7 @@
 #include "third_party/blink/renderer/core/timing/animation_frame_timing_info.h"
 #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
 #include "third_party/blink/renderer/core/timing/third_party_script_detector.h"
+#include "third_party/blink/renderer/core/timing/timing_utils.h"
 #include "third_party/blink/renderer/platform/bindings/source_location.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
@@ -117,6 +118,10 @@ AnimationFrameTimingMonitor::RecordRenderingUpdateEndTime(
   did_pause_ = false;
 
   current_frame_timing_info_->SetScripts(current_scripts_);
+
+  current_frame_timing_info_->SetStyleDuration(render_style_duration_);
+  current_frame_timing_info_->SetLayoutDuration(render_layout_duration_);
+
   AnimationFrameTimingInfo* long_animation_frame = nullptr;
   if (current_frame_timing_info_->Duration() >= kLongAnimationFrameDuration) {
     long_animation_frame = current_frame_timing_info_;
@@ -152,6 +157,10 @@ AnimationFrameTimingMonitor::RecordRenderingUpdateEndTime(
   current_scripts_.clear();
   longest_task_duration_ = total_blocking_time_excluding_longest_task_ =
       base::TimeDelta();
+  render_style_duration_ = base::TimeDelta();
+  render_layout_duration_ = base::TimeDelta();
+  render_style_duration_during_layout_ = base::TimeDelta();
+  render_layout_depth_ = 0;
   state_ = State::kIdle;
   return long_animation_frame;
 }
@@ -275,6 +284,11 @@ void AnimationFrameTimingMonitor::OnTaskCompleted(
   timing_info->SetTotalBlockingDuration(task_duration -
                                         kLongAnimationFrameDuration);
   timing_info->SetBeginFrameId(current_begin_frame_id_);
+
+  // No render-phase style/layout since there was no rendering.
+  timing_info->SetStyleDuration(base::TimeDelta());
+  timing_info->SetLayoutDuration(base::TimeDelta());
+
   if (did_pause) {
     timing_info->SetDidPause();
   }
@@ -321,11 +335,9 @@ ToProtoEnum(ThirdPartyScriptDetector::Technology technology) {
 
 void AnimationFrameTimingMonitor::RequestPresentationTimeForTracing(
     LocalFrame& frame) {
-  bool tracing_enabled;
-  TRACE_EVENT_CATEGORY_GROUP_ENABLED("devtools.timeline", &tracing_enabled);
-  if (tracing_enabled) {
+  if (TRACE_EVENT_CATEGORY_ENABLED("devtools.timeline")) {
     frame.GetChromeClient().NotifyPresentationTime(
-        frame, WTF::BindOnce(
+        frame, blink::BindOnce(
                    &AnimationFrameTimingMonitor::ReportPresentationTimeToTrace,
                    WrapWeakPersistent(this),
                    current_frame_timing_info_->GetTraceId()));
@@ -352,9 +364,7 @@ void AnimationFrameTimingMonitor::ReportPresentationTimeToTrace(
 void AnimationFrameTimingMonitor::RecordLongAnimationFrameTrace(
     const AnimationFrameTimingInfo& info,
     LocalDOMWindow& window) {
-  bool tracing_enabled;
-  TRACE_EVENT_CATEGORY_GROUP_ENABLED("devtools.timeline", &tracing_enabled);
-  if (!tracing_enabled) {
+  if (!TRACE_EVENT_CATEGORY_ENABLED("devtools.timeline")) {
     return;
   }
 
@@ -519,10 +529,17 @@ void AnimationFrameTimingMonitor::Trace(Visitor* visitor) const {
   visitor->Trace(frame_handling_input_);
 }
 
+BASE_FEATURE(kAlwaysLogLOAFURL, base::FEATURE_DISABLED_BY_DEFAULT);
+
 namespace {
-bool ShouldAllowScriptURL(const WTF::String& url) {
+
+bool ShouldAllowScriptURL(const String& url) {
+  if (base::FeatureList::IsEnabled(kAlwaysLogLOAFURL)) {
+    return true;
+  }
+
   KURL kurl(url);
-  return kurl.ProtocolIsData() || kurl.ProtocolIsInHTTPFamily() ||
+  return kurl.ProtocolIsData() || kurl.ProtocolIsInHttpFamily() ||
          kurl.ProtocolIs("blob") || kurl.IsEmpty();
 }
 
@@ -619,7 +636,7 @@ void AnimationFrameTimingMonitor::WillHandlePromise(
     bool resolving,
     const char* class_like_name,
     std::variant<const char*, String> property_like_name,
-    SourceLocation* location) {
+    LazySourceLocation* location) {
   // Unlike other script entry points, promise resolvers don't have a "Did"
   // probe, so we keep its depth at 1 and reset only at task end.
   if (entry_point_depth_) {
@@ -637,6 +654,12 @@ void AnimationFrameTimingMonitor::WillHandlePromise(
     return;
   }
 
+  // The isolate can be null during shutdown. Return early to prevent a crash
+  // when accessing location->Url()
+  if (!script_state->GetIsolate()) {
+    return;
+  }
+
   base::TimeTicks now = base::TimeTicks::Now();
   pending_script_info_ = PendingScriptInfo{
       .invoker_type = resolving ? ScriptTimingInfo::InvokerType::kPromiseResolve
@@ -645,7 +668,7 @@ void AnimationFrameTimingMonitor::WillHandlePromise(
       .execution_start_time = now,
       .class_like_name = class_like_name,
       .property_like_name = property_like_name,
-      .source_location = {.url = location->Url(),
+      .source_location = {.url = location->Url(script_state->GetIsolate()),
                           .char_position = location->CharPosition()}};
 
   if (RuntimeEnabledFeatures::LongAnimationFrameSourceLineColumnEnabled()) {
@@ -799,7 +822,7 @@ void AnimationFrameTimingMonitor::Did(const probe::UserEntryPoint& probe_data) {
   user_entry_point.invoker_type =
       ScriptTimingInfo::InvokerType::kUserEntryPoint;
   user_entry_point.source_location = CaptureScriptSourceLocation(
-      probe_data.callback_object->GetIsolate(), probe_data.callback_object);
+      v8::Isolate::GetCurrent(), probe_data.callback_object);
   PopScriptEntryPointInternal(probe_data.context, probe_data.CaptureEndTime(),
                               user_entry_point);
   user_entry_points_.erase(it);
@@ -837,29 +860,12 @@ void AnimationFrameTimingMonitor::Did(
 
   info->SetPropertyLikeName(probe_data.event->type());
   EventTarget* target = probe_data.event->currentTarget();
-  if (Node* node = target->ToNode()) {
-    StringBuilder builder;
-    builder.Append(node->nodeName());
-    if (Element* element = DynamicTo<Element>(node)) {
-      if (element->HasID()) {
-        builder.Append("#");
-        builder.Append(element->GetIdAttribute());
-      } else if (element->hasAttribute(html_names::kSrcAttr)) {
-        builder.Append("[src=");
-        builder.Append(element->getAttribute(html_names::kSrcAttr));
-        builder.Append("]");
-      }
-    }
-
-    info->SetClassLikeName(builder.ToAtomicString());
-  } else {
-    info->SetClassLikeName(target->InterfaceName());
-  }
+  info->SetClassLikeName(EventTargetToString(target));
 }
 
 void AnimationFrameTimingMonitor::Will(
     const probe::RecalculateStyle& probe_data) {
-  if (pending_script_info_) {
+  if (pending_script_info_ || state_ == State::kRenderingFrame) {
     probe_data.CaptureStartTime();
   }
 }
@@ -868,30 +874,55 @@ void AnimationFrameTimingMonitor::Did(
   if (pending_script_info_) {
     probe_data.CaptureEndTime();
     pending_script_info_->style_duration += probe_data.Duration();
+    // Track style time that occurs during layout (e.g. container query style
+    // recalc) so we can subtract it from layout_duration later.
+    if (pending_script_info_->layout_depth > 0) {
+      pending_script_info_->style_duration_during_layout +=
+          probe_data.Duration();
+    }
+  } else if (state_ == State::kRenderingFrame) {
+    probe_data.CaptureEndTime();
+    render_style_duration_ += probe_data.Duration();
+    if (render_layout_depth_ > 0) {
+      render_style_duration_during_layout_ += probe_data.Duration();
+    }
   }
 }
 void AnimationFrameTimingMonitor::Will(const probe::UpdateLayout& probe_data) {
-  if (!pending_script_info_) {
-    return;
+  if (pending_script_info_) {
+    if (!pending_script_info_->layout_depth) {
+      probe_data.CaptureStartTime();
+    }
+    pending_script_info_->layout_depth++;
+  } else if (state_ == State::kRenderingFrame) {
+    if (!render_layout_depth_) {
+      probe_data.CaptureStartTime();
+    }
+    render_layout_depth_++;
   }
-
-  if (!pending_script_info_->layout_depth) {
-    probe_data.CaptureStartTime();
-  }
-
-  pending_script_info_->layout_depth++;
 }
 
 void AnimationFrameTimingMonitor::Did(const probe::UpdateLayout& probe_data) {
-  if (!pending_script_info_) {
-    return;
-  }
-
-  pending_script_info_->layout_depth--;
-
-  if (!pending_script_info_->layout_depth) {
-    probe_data.CaptureEndTime();
-    pending_script_info_->layout_duration += probe_data.Duration();
+  if (pending_script_info_) {
+    pending_script_info_->layout_depth--;
+    if (!pending_script_info_->layout_depth) {
+      probe_data.CaptureEndTime();
+      // Subtract style time that occurred during this layout scope (e.g.
+      // container query style recalc) to avoid double-counting it in both
+      // style_duration and layout_duration.
+      pending_script_info_->layout_duration +=
+          probe_data.Duration() -
+          pending_script_info_->style_duration_during_layout;
+      pending_script_info_->style_duration_during_layout = base::TimeDelta();
+    }
+  } else if (state_ == State::kRenderingFrame) {
+    render_layout_depth_--;
+    if (!render_layout_depth_) {
+      probe_data.CaptureEndTime();
+      render_layout_duration_ +=
+          probe_data.Duration() - render_style_duration_during_layout_;
+      render_style_duration_during_layout_ = base::TimeDelta();
+    }
   }
 }
 

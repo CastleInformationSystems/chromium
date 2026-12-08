@@ -23,8 +23,9 @@ enum class NudgeDecision {
   // navigated to since the last nudge shown to the user.
   kNotEnoughPageLoadsSinceLastNudge = 5,
   // The page was eligible for the nudge, but not enough time has elapsed since
-  // the last nudge shown to the user.
-  kNotEnoughTimeHasElapsedSinceLastNudge = 6,
+  // the last nudge was dismissed. This is only relevant when a nudge has been
+  // dismissed in the past.
+  kNotEnoughTimeSinceLastNudgeDismissed = 6,
   // The page was eligible for the nudge, but too many nudges have been shown to
   // the user recently.
   kTooManyNudgesShownToTheUser = 7,
@@ -37,8 +38,24 @@ enum class NudgeDecision {
   // The page was eligible for the nudge, but the user already has the feature
   // window open.
   kNudgeNotShownWindowShowing = 10,
+  // User closes the tab/window as a nudge decision is being computed.
+  kNudgeDecisionInterrupted = 11,
+  // The page was eligible for the nudge, but not enough time has elapsed since
+  // the last nudge was shown to the user.
+  kNotEnoughTimeSinceLastNudgeShown = 12,
+  // User closes the tab/window as a nudge decision is being computed.
+  kNudgeNotShownWindowCallToActionUI = 13,
+  // The page was eligible for the nudge, but the user already has the feature
+  // side panel open in the tab.
+  kNudgeNotShownSidePanelForTabShowing = 14,
+  // The page was eligible for the nudge, but the browser actor is active on the
+  // tab.
+  kNudgeNotShownActorActiveOnTab = 15,
+  // The page was eligible for the nudge, but the contextual tasks side panel is
+  // open for the tab.
+  kNudgeNotShownContextualTasksSidePanelForTabShowing = 16,
   // New values above this line.
-  kMaxValue = kNudgeNotShownWindowShowing,
+  kMaxValue = kNudgeNotShownContextualTasksSidePanelForTabShowing,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/contextual_cueing/enums.xml:NudgeDecision)
 
@@ -57,8 +74,16 @@ enum class NudgeInteraction {
   kIgnoredTabChange = 5,
   //  The nudge was dismissed by the navigation changing.
   kIgnoredNavigation = 6,
+  // The server sent data, but another call to action was present in the
+  // browser.
+  kNudgeNotShownWindowCallToActionUI = 7,
+  // The nudge was dismissed by the contextual tasks side panel being opened.
+  kIgnoredOpenedContextualTasksSidePanel = 8,
+  // The nudge was dismissed by an interaction with the context menu in the
+  // omnibox.
+  kIgnoredOmniboxContextMenuInteraction = 9,
   // New values above this line.
-  kMaxValue = kIgnoredNavigation,
+  kMaxValue = kIgnoredOmniboxContextMenuInteraction,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/contextual_cueing/enums.xml:NudgeInteraction)
 

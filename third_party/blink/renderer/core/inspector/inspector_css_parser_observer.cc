@@ -71,6 +71,13 @@ void InspectorCSSParserObserver::ObserveSelector(unsigned start_offset,
       SourceRange(start_offset, end_offset));
 }
 
+void InspectorCSSParserObserver::ObserveFontFeatureType(
+    StyleRuleFontFeature::FeatureType type) {
+  DCHECK(current_rule_data_stack_.size());
+  DCHECK_EQ(current_rule_data_stack_.back()->type, StyleRule::kFontFeature);
+  current_rule_data_stack_.back()->font_feature_type = type;
+}
+
 void InspectorCSSParserObserver::StartRuleBody(unsigned offset) {
   current_rule_data_ = nullptr;
   DCHECK(!current_rule_data_stack_.empty());
@@ -175,7 +182,7 @@ wtf_size_t FindColonIndex(const String& property_string) {
         return kNotFound;
       }
       // We're in a comment inside the property name, skip past it.
-      index = property_string.Find("*/", index + 2);
+      index = property_string.find("*/", index + 2);
       if (index != kNotFound) {
         // "*/" are two characters. Advance one more than the for-loop.
         index++;
@@ -212,7 +219,7 @@ void InspectorCSSParserObserver::ObserveProperty(unsigned start_offset,
   String property_string =
       parsed_text_.Substring(start_offset, end_offset - start_offset)
           .StripWhiteSpace();
-  if (property_string.EndsWith(';')) {
+  if (property_string.ends_with(';')) {
     property_string = property_string.Left(property_string.length() - 1);
   }
   wtf_size_t colon_index = FindColonIndex(property_string);
@@ -252,11 +259,11 @@ void InspectorCSSParserObserver::ObserveComment(unsigned start_offset,
   String comment_text =
       parsed_text_.Substring(start_offset, end_offset - start_offset);
 
-  DCHECK(comment_text.StartsWith("/*"));
+  DCHECK(comment_text.starts_with("/*"));
   comment_text = comment_text.Substring(2);
 
   // Require well-formed comments.
-  if (!comment_text.EndsWith("*/")) {
+  if (!comment_text.ends_with("*/")) {
     return;
   }
   comment_text =
@@ -266,30 +273,28 @@ void InspectorCSSParserObserver::ObserveComment(unsigned start_offset,
   }
 
   // FIXME: Use the actual rule type rather than STYLE_RULE?
-  CSSRuleSourceDataList* source_data =
-      MakeGarbageCollected<CSSRuleSourceDataList>();
+  CSSRuleSourceDataList source_data;
 
-  InspectorCSSParserObserver observer(comment_text, document_, source_data);
+  InspectorCSSParserObserver observer(comment_text, document_, &source_data);
   CSSParser::ParseDeclarationListForInspector(
       ParserContextForDocument(document_), comment_text, observer);
   Vector<CSSPropertySourceData>& comment_property_data =
-      source_data->front()->property_data;
+      source_data.front()->property_data;
   if (comment_property_data.size() != 1) {
     return;
   }
   CSSPropertySourceData& property_data = comment_property_data.at(0);
-  bool parsed_ok = property_data.parsed_ok ||
-                   property_data.name.StartsWith("-moz-") ||
-                   property_data.name.StartsWith("-o-") ||
-                   property_data.name.StartsWith("-webkit-") ||
-                   property_data.name.StartsWith("-ms-");
+  const String& name = property_data.name;
+  bool parsed_ok = property_data.parsed_ok || name.starts_with("-moz-") ||
+                   name.starts_with("-o-") || name.starts_with("-webkit-") ||
+                   name.starts_with("-ms-");
   if (!parsed_ok || property_data.range.length() != comment_text.length()) {
     return;
   }
 
   current_rule_data_stack_.back()->property_data.push_back(
-      CSSPropertySourceData(property_data.name, property_data.value, false,
-                            true, true, SourceRange(start_offset, end_offset)));
+      CSSPropertySourceData(name, property_data.value, false, true, true,
+                            SourceRange(start_offset, end_offset)));
 }
 
 static OrdinalNumber AddOrdinalNumbers(OrdinalNumber a, OrdinalNumber b) {
@@ -500,7 +505,7 @@ const LineEndings* InspectorCSSParserObserver::GetLineEndings() {
   if (line_endings_->size() > 0) {
     return line_endings_.get();
   }
-  line_endings_ = WTF::GetLineEndings(parsed_text_);
+  line_endings_ = blink::GetLineEndings(parsed_text_);
   return line_endings_.get();
 }
 

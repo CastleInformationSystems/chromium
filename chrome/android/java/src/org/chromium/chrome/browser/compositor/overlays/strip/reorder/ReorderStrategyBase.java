@@ -4,25 +4,29 @@
 
 package org.chromium.chrome.browser.compositor.overlays.strip.reorder;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutUtils.ANIM_TAB_MOVE_MS;
 import static org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutUtils.ANIM_TAB_SLIDE_OUT_MS;
+import static org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutUtils.TAB_GROUP_BOTTOM_INDICATOR_WIDTH_OFFSET;
 
 import android.animation.Animator;
+import android.animation.Animator.AnimatorListener;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
 import android.view.View;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.VisibleForTesting;
-
 import org.chromium.base.MathUtils;
+import org.chromium.base.Token;
 import org.chromium.base.metrics.RecordUserAction;
-import org.chromium.base.supplier.ObservableSupplierImpl;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.compositor.overlays.strip.AnimationHost;
 import org.chromium.chrome.browser.compositor.overlays.strip.ScrollDelegate;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutGroupTitle;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutTab;
+import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutTabDelegate;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutUtils;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutView;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripTabModelActionListener;
@@ -33,13 +37,15 @@ import org.chromium.chrome.browser.layouts.animation.CompositorAnimator;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
-import org.chromium.ui.interpolators.Interpolators;
+import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+import org.chromium.ui.base.LocalizationUtils;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.function.Supplier;
 
 /** Base class for {@link ReorderStrategy} implementations. */
+@NullMarked
 abstract class ReorderStrategyBase implements ReorderStrategy {
 
     // Constants
@@ -56,8 +62,9 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
     protected final TabModel mModel;
     protected final TabGroupModelFilter mTabGroupModelFilter;
     protected final View mContainerView;
-    protected final ObservableSupplierImpl<Integer> mGroupIdToHideSupplier;
+    protected final SettableNullableObservableSupplier<Token> mGroupIdToHideSupplier;
     protected final Supplier<Float> mTabWidthSupplier;
+    private final Supplier<Long> mLastReorderScrollTimeSupplier;
 
     ReorderStrategyBase(
             ReorderDelegate reorderDelegate,
@@ -67,8 +74,10 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
             TabModel model,
             TabGroupModelFilter tabGroupModelFilter,
             View containerView,
-            ObservableSupplierImpl<Integer> groupIdToHideSupplier,
-            Supplier<Float> tabWidthSupplier) {
+            SettableNullableObservableSupplier<Token> groupIdToHideSupplier,
+            Supplier<Float> tabWidthSupplier,
+            Supplier<Long> lastReorderScrollTimeSupplier) {
+        // TODO(crbug.com/409392603): Investigate splitting this class even further.
         mModel = model;
         mTabGroupModelFilter = tabGroupModelFilter;
         mContainerView = containerView;
@@ -78,42 +87,72 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
         mReorderDelegate = reorderDelegate;
         mGroupIdToHideSupplier = groupIdToHideSupplier;
         mTabWidthSupplier = tabWidthSupplier;
+        mLastReorderScrollTimeSupplier = lastReorderScrollTimeSupplier;
     }
 
+    // ============================================================================================
+    // Reorder API
+    // ============================================================================================
+
+    @Override
+    public void reorderViewInDirection(
+            StripLayoutTabDelegate tabDelegate,
+            StripLayoutView[] stripViews,
+            StripLayoutGroupTitle[] groupTitles,
+            StripLayoutTab[] stripTabs,
+            StripLayoutView reorderingView,
+            boolean toRight) {
+        // Default implementation is intentionally no-op.
+    }
+
+    // ============================================================================================
+    // Group helpers
+    // ============================================================================================
+
     /**
-     * Attempts to move the interacting tab out of its group. May prompt the user with a
+     * Attempts to move the interacting tabs out of their group. May prompt the user with a
      * confirmation dialog if the tab removal will result in a group deletion. Animates accordingly.
      *
+     * @param stripViews The list of {@link StripLayoutView}.
      * @param groupTitles The list of {@link StripLayoutGroupTitle}.
-     * @param stripTabs The list of {@link StripLayoutTab}.
-     * @param interactingTab The tab to move out of group.
+     * @param interactingTabs The tabs to move out of group.
      * @param groupTitleToAnimate The title of the group the interacting tab is attempting to move
      *     out of.Used for animation. Null if animation is not needed.
      * @param towardEnd True if the interacting tab is being dragged toward the end of the strip.
      * @param actionType The action type {@link ActionType} to determine which user prompt to show.
      */
-    protected void moveInteractingTabOutOfGroup(
+    protected void moveInteractingTabsOutOfGroup(
+            StripLayoutView[] stripViews,
             StripLayoutGroupTitle[] groupTitles,
-            StripLayoutTab[] stripTabs,
-            StripLayoutTab interactingTab,
-            StripLayoutGroupTitle groupTitleToAnimate,
+            List<StripLayoutTab> interactingTabs,
+            @Nullable StripLayoutGroupTitle groupTitleToAnimate,
             boolean towardEnd,
             @ActionType int actionType) {
-        final int tabId = interactingTab.getTabId();
         // Exit reorder mode if the dialog will show. Tab drag and drop is cancelled elsewhere.
         Runnable beforeSyncDialogRunnable =
-                () -> mReorderDelegate.stopReorderMode(groupTitles, stripTabs);
-        Runnable onSuccess =
-                () -> RecordUserAction.record("MobileToolbarReorderTab.TabRemovedFromGroup");
+                () ->
+                        mReorderDelegate.stopReorderMode(
+                                stripViews, groupTitles, /* isDragCancelled= */ false);
+        String userAction =
+                interactingTabs.size() > 1
+                        ? "MobileToolbarReorderTab.TabsRemovedFromGroup"
+                        : "MobileToolbarReorderTab.TabRemovedFromGroup";
+        Runnable onSuccess = () -> RecordUserAction.record(userAction);
 
-        Tab tab = mModel.getTabById(tabId);
+        List<Integer> tabIds = new ArrayList<>();
+        for (StripLayoutTab stripTab : interactingTabs) {
+            tabIds.add(stripTab.getTabId());
+        }
+
+        List<Tab> tabs = TabModelUtils.getTabsById(tabIds, mModel, /* allowClosing= */ false);
         // When dragging the last tab out of group, the tab group delete dialog will show and we
         // will hide the indicators for the interacting tab group until the user confirms the next
         // action. e.g delete tab group when user confirms the delete, or restore indicators back on
         // strip when user cancel the delete.
+        Token groupId = assertNonNull(tabs.get(0).getTabGroupId());
         StripTabModelActionListener listener =
                 new StripTabModelActionListener(
-                        tab.getRootId(),
+                        groupId,
                         actionType,
                         mGroupIdToHideSupplier,
                         mContainerView,
@@ -121,14 +160,10 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
                         onSuccess);
         mTabGroupModelFilter
                 .getTabUngrouper()
-                .ungroupTabs(
-                        Collections.singletonList(tab),
-                        towardEnd,
-                        /* allowDialog= */ true,
-                        listener);
+                .ungroupTabs(tabs, towardEnd, /* allowDialog= */ true, listener);
 
         // Run indicator animations. Find the group title after handling the removal, since the
-        // group may have been deleted OR the rootID may have changed.
+        // group may have been deleted.
         if (groupTitleToAnimate != null
                 && StripLayoutUtils.arrayContains(groupTitles, groupTitleToAnimate)) {
             animateGroupIndicatorForTabReorder(
@@ -154,8 +189,9 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
             StripLayoutGroupTitle groupTitle,
             boolean isMovingOutOfGroup,
             boolean throughGroupTitle,
-            @NonNull List<Animator> animators) {
-        float effectiveTabWidth = StripLayoutUtils.getEffectiveTabWidth(mTabWidthSupplier);
+            List<Animator> animators) {
+        float effectiveTabWidth =
+                StripLayoutUtils.getEffectiveTabWidth(mTabWidthSupplier, /* isPinned= */ false);
         float endWidth =
                 StripLayoutUtils.calculateBottomIndicatorWidth(
                         groupTitle,
@@ -173,49 +209,64 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
                         throughGroupTitle ? ANIM_TAB_MOVE_MS : ANIM_TAB_SLIDE_OUT_MS));
     }
 
-    protected void setTrailingMarginForTab(
-            StripLayoutTab stripTab,
+    // ============================================================================================
+    // Margin helpers
+    // ============================================================================================
+
+    protected void setTrailingMarginForView(
+            StripLayoutView stripView,
             StripLayoutGroupTitle[] groupTitles,
             boolean shouldHaveTrailingMargin,
-            @NonNull List<Animator> animationList) {
-        final Tab tab = mModel.getTabById(stripTab.getTabId());
-        if (tab == null) return;
-        final StripLayoutGroupTitle groupTitle =
-                StripLayoutUtils.findGroupTitle(groupTitles, tab.getRootId());
+            List<Animator> animationList) {
+        final StripLayoutGroupTitle groupTitle;
+        if (stripView instanceof StripLayoutTab stripTab) {
+            final Tab tab = mModel.getTabById(stripTab.getTabId());
+            if (tab == null) return;
+            groupTitle = StripLayoutUtils.findGroupTitle(groupTitles, tab.getTabGroupId());
+        } else {
+            groupTitle = (StripLayoutGroupTitle) stripView;
+        }
 
-        setTrailingMarginForTab(stripTab, groupTitle, shouldHaveTrailingMargin, animationList);
+        setTrailingMarginForView(stripView, groupTitle, shouldHaveTrailingMargin, animationList);
     }
 
     /**
-     * Sets the trailing margin for the current tab. Update bottom indicator width for Tab Group
-     * Indicators and animates if necessary.
+     * Sets the trailing margin for the current stripView. Update bottom indicator width for Tab
+     * Group Indicators and animates if necessary.
      *
-     * @param tab The tab to update.
-     * @param groupTitle The group title associated with the tab. Null if tab is not grouped.
-     * @param shouldHaveTrailingMargin Whether the tab should have a trailing margin or not.
-     * @param animationList The list to add the animation to, or {@code null} if not animating.
+     * @param stripView The stripView to update.
+     * @param groupTitle The group title associated with the stripView. Null if stripView is not
+     *     grouped.
+     * @param shouldHaveTrailingMargin Whether the stripView should have a trailing margin or not.
+     * @param animationList The list to add the animation to.
      */
-    private void setTrailingMarginForTab(
-            StripLayoutTab tab,
-            StripLayoutGroupTitle groupTitle,
+    private void setTrailingMarginForView(
+            StripLayoutView stripView,
+            @Nullable StripLayoutGroupTitle groupTitle,
             boolean shouldHaveTrailingMargin,
-            @NonNull List<Animator> animationList) {
+            List<Animator> animationList) {
         // Avoid triggering updates if trailing margin isn't actually changing.
         float trailingMargin =
                 shouldHaveTrailingMargin
-                        ? StripLayoutUtils.getHalfTabWidth(mTabWidthSupplier)
-                        : 0.f;
-        if (tab.getTrailingMargin() == trailingMargin) return;
+                        ? StripLayoutUtils.getHalfTabWidth(
+                                mTabWidthSupplier, TabStripDragHandler.isDraggingPinnedItem())
+                        : 0f;
+        if (stripView.getTrailingMargin() == trailingMargin) return;
 
         // Update group title bottom indicator width if needed.
-        if (groupTitle != null) {
+        boolean isExpandedGroup = groupTitle != null && !groupTitle.isCollapsed();
+        boolean shouldAnimateBottomIndicator =
+                !shouldHaveTrailingMargin || TabStripDragHandler.isDraggingUnpinnedTab();
+        if (isExpandedGroup && shouldAnimateBottomIndicator) {
+            assumeNonNull(groupTitle);
             float startWidth = groupTitle.getBottomIndicatorWidth();
             float endWidth =
                     StripLayoutUtils.calculateBottomIndicatorWidth(
                                     groupTitle,
                                     StripLayoutUtils.getNumOfTabsInGroup(
                                             mTabGroupModelFilter, groupTitle),
-                                    StripLayoutUtils.getEffectiveTabWidth(mTabWidthSupplier))
+                                    StripLayoutUtils.getEffectiveTabWidth(
+                                            mTabWidthSupplier, /* isPinned= */ false))
                             + trailingMargin;
 
             animationList.add(
@@ -232,51 +283,120 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
         animationList.add(
                 CompositorAnimator.ofFloatProperty(
                         mAnimationHost.getAnimationHandler(),
-                        tab,
-                        StripLayoutTab.TRAILING_MARGIN,
-                        tab.getTrailingMargin(),
+                        stripView,
+                        StripLayoutView.TRAILING_MARGIN,
+                        stripView.getTrailingMargin(),
                         trailingMargin,
                         ANIM_TAB_SLIDE_OUT_MS));
     }
 
-    protected void handleStopReorderMode(
+    private void resetTabGroupMargins(
             StripLayoutGroupTitle[] groupTitles,
-            StripLayoutTab[] stripTabs,
-            StripLayoutView interactingView,
+            StripLayoutView[] stripViews,
             List<Animator> animationList) {
+        // TODO(crbug.com/372546700): Investigate only resetting first and last margin, as we now
+        //  don't use trailing margins to demarcate tab group bounds.
+        for (int i = 0; i < stripViews.length; i++) {
+            setTrailingMarginForView(
+                    stripViews[i],
+                    groupTitles,
+                    /* shouldHaveTrailingMargin= */ false,
+                    animationList);
+        }
+        mScrollDelegate.setReorderStartMargin(/* newStartMargin= */ 0.f);
+    }
 
-        // 2. Animate offsets back to 0, reattach the container, and clear the margins.
+    /**
+     * Calculates the start and end margins needed to allow for reordering tabs into/out of groups
+     * near the edge of the tab strip. 0 if the first/last tabs aren't grouped, respectively.
+     *
+     * @param stripTabs The list of {@link StripLayoutTab}.
+     */
+    protected void setEdgeMarginsForReorder(StripLayoutTab[] stripTabs) {
+        float marginWidth =
+                StripLayoutUtils.getHalfTabWidth(mTabWidthSupplier, /* isPinned= */ false)
+                        * StripLayoutUtils.REORDER_OVERLAP_SWITCH_PERCENTAGE;
+
+        // 1. Set the start margin. Update the scroll offset to prevent any apparent movement.
+        StripLayoutTab firstTab = stripTabs[0];
+        boolean firstTabIsInGroup =
+                mTabGroupModelFilter.isTabInTabGroup(mModel.getTabByIdChecked(firstTab.getTabId()));
+        if (firstTabIsInGroup) mScrollDelegate.setReorderStartMargin(marginWidth);
+
+        // 2. Set the trailing margin.
+        StripLayoutTab lastTab = stripTabs[stripTabs.length - 1];
+        boolean lastTabIsInGroup =
+                mTabGroupModelFilter.isTabInTabGroup(mModel.getTabByIdChecked(lastTab.getTabId()));
+        lastTab.setTrailingMargin((lastTabIsInGroup && !lastTab.isCollapsed()) ? marginWidth : 0.f);
+
+        // 3. Clear the "previous last" tab's trailing margin after reorder. For MultiTabs reorder,
+        // the "previous last" could be any tab after bulk moves, so loop backward and clear the
+        // first non-zero trailing margin.
+        for (int i = stripTabs.length - 2; i >= 0; i--) {
+            StripLayoutTab stripTab = stripTabs[i];
+            if (stripTab.getTrailingMargin() != 0) {
+                stripTab.setTrailingMargin(0f);
+                break;
+            }
+        }
+    }
+
+    // ============================================================================================
+    // Stop reorder helpers
+    // ============================================================================================
+
+    protected void handleStopReorderMode(
+            StripLayoutView[] stripViews,
+            StripLayoutGroupTitle[] groupTitles,
+            List<StripLayoutView> interactingViews,
+            @Nullable StripLayoutTab tabToReattach,
+            List<Animator> animationList,
+            Runnable onAnimationEnd) {
+        // Animate any offsets back to 0.
         mAnimationHost.finishAnimationsAndPushTabUpdates();
-        // interactingView may be null if reordering for external view drag drop.
-        if (interactingView != null) {
+        for (StripLayoutView view : interactingViews) {
+            if (view == null) continue;
             animationList.add(
                     CompositorAnimator.ofFloatProperty(
                             mAnimationHost.getAnimationHandler(),
-                            interactingView,
+                            view,
                             StripLayoutView.X_OFFSET,
-                            interactingView.getOffsetX(),
-                            /* endValue= */ 0f,
+                            view.getOffsetX(),
+                            0f,
                             ANIM_TAB_MOVE_MS));
-
-            if (interactingView instanceof StripLayoutTab tab && !tab.getFolioAttached()) {
-                updateTabAttachState(tab, /* attached= */ true, animationList);
-            }
         }
-        resetTabGroupMargins(groupTitles, stripTabs, animationList);
+
+        // Reattach the selected tab container if needed.
+        if (tabToReattach != null && !tabToReattach.getFolioAttached()) {
+            updateTabAttachState(tabToReattach, /* attached= */ true, animationList);
+        }
+
+        resetTabGroupMargins(groupTitles, stripViews, animationList);
+
+        // Start animations and run cleanup logic on completion.
+        mAnimationHost.startAnimations(
+                animationList,
+                new AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        if (onAnimationEnd != null) {
+                            onAnimationEnd.run();
+                        }
+                    }
+                });
     }
 
-    @VisibleForTesting
-    void updateTabAttachState(
-            StripLayoutTab tab, boolean attached, @NonNull List<Animator> animationList) {
+    protected void updateTabAttachState(
+            StripLayoutTab tab, boolean attached, List<Animator> animationList) {
         float startValue =
                 attached
-                        ? StripLayoutUtils.FOLIO_DETACHED_BOTTOM_MARGIN_DP
-                        : StripLayoutUtils.FOLIO_ATTACHED_BOTTOM_MARGIN_DP;
+                        ? StripLayoutTabDelegate.FOLIO_DETACHED_BOTTOM_MARGIN_DP
+                        : StripLayoutTabDelegate.FOLIO_ATTACHED_BOTTOM_MARGIN_DP;
         float intermediateValue = FOLIO_ANIM_INTERMEDIATE_MARGIN_DP;
         float endValue =
                 attached
-                        ? StripLayoutUtils.FOLIO_ATTACHED_BOTTOM_MARGIN_DP
-                        : StripLayoutUtils.FOLIO_DETACHED_BOTTOM_MARGIN_DP;
+                        ? StripLayoutTabDelegate.FOLIO_ATTACHED_BOTTOM_MARGIN_DP
+                        : StripLayoutTabDelegate.FOLIO_DETACHED_BOTTOM_MARGIN_DP;
 
         ArrayList<Animator> attachAnimationList = new ArrayList<>();
         CompositorAnimator dropAnimation =
@@ -286,8 +406,7 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
                         StripLayoutTab.BOTTOM_MARGIN,
                         startValue,
                         intermediateValue,
-                        ANIM_FOLIO_DETACH_MS,
-                        Interpolators.EMPHASIZED_ACCELERATE);
+                        ANIM_FOLIO_DETACH_MS);
         CompositorAnimator riseAnimation =
                 CompositorAnimator.ofFloatProperty(
                         mAnimationHost.getAnimationHandler(),
@@ -295,8 +414,7 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
                         StripLayoutTab.BOTTOM_MARGIN,
                         intermediateValue,
                         endValue,
-                        ANIM_FOLIO_DETACH_MS,
-                        Interpolators.EMPHASIZED_DECELERATE);
+                        ANIM_FOLIO_DETACH_MS);
         dropAnimation.addListener(
                 new AnimatorListenerAdapter() {
                     @Override
@@ -312,45 +430,111 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
         animationList.add(set);
     }
 
-    private void resetTabGroupMargins(
-            StripLayoutGroupTitle[] groupTitles,
-            StripLayoutTab[] stripTabs,
-            @NonNull List<Animator> animationList) {
-        // TODO(crbug.com/372546700): Investigate only resetting first and last margin, as we now
-        //  don't use trailing margins to demarcate tab group bounds.
-        for (int i = 0; i < stripTabs.length; i++) {
-            final StripLayoutTab stripTab = stripTabs[i];
-            setTrailingMarginForTab(
-                    stripTab, groupTitles, /* shouldHaveTrailingMargin= */ false, animationList);
-        }
-        mScrollDelegate.setReorderStartMargin(/* newStartMargin= */ 0.f);
+    // ============================================================================================
+    // Threshold helpers
+    // ============================================================================================
+
+    /**
+     * Returns the threshold to swap the interacting views with an adjacent tab.
+     *
+     * @param isPinned Whether the tab is pinned.
+     */
+    protected float getTabSwapThreshold(boolean isPinned) {
+        return StripLayoutUtils.getEffectiveTabWidth(mTabWidthSupplier, isPinned)
+                * StripLayoutUtils.REORDER_OVERLAP_SWITCH_PERCENTAGE;
+    }
+
+    /** Returns the threshold to drag into a group. */
+    protected float getDragInThreshold() {
+        return StripLayoutUtils.getHalfTabWidth(mTabWidthSupplier, /* isPinned= */ false)
+                * StripLayoutUtils.REORDER_OVERLAP_SWITCH_PERCENTAGE;
     }
 
     /**
-     * Calculates the start and end margins needed to allow for reordering tabs into/out of groups
-     * near the edge of the tab strip. 0 if the first/last tabs aren't grouped, respectively.
+     * Returns the threshold to drag out of a group.
      *
-     * @param stripTabs The list of {@link StripLayoutTab}.
+     * @param groupTitle The group title for the desired group. Must not be null.
+     * @param towardEnd True if dragging towards the end of the strip.
      */
-    void setEdgeMarginsForReorder(StripLayoutTab[] stripTabs) {
-        float marginWidth =
-                StripLayoutUtils.getHalfTabWidth(mTabWidthSupplier)
+    protected float getDragOutThreshold(StripLayoutGroupTitle groupTitle, boolean towardEnd) {
+        float dragOutThreshold =
+                StripLayoutUtils.getHalfTabWidth(mTabWidthSupplier, /* isPinned= */ false)
                         * StripLayoutUtils.REORDER_OVERLAP_SWITCH_PERCENTAGE;
+        return dragOutThreshold + (towardEnd ? 0 : groupTitle.getWidth());
+    }
 
-        // 1. Set the start margin. Update the scroll offset to prevent any apparent movement.
-        StripLayoutTab firstTab = stripTabs[0];
-        boolean firstTabIsInGroup =
-                mTabGroupModelFilter.isTabInTabGroup(mModel.getTabById(firstTab.getTabId()));
-        if (firstTabIsInGroup) mScrollDelegate.setReorderStartMargin(marginWidth);
+    /**
+     * Returns the drag distance required to swap positions with the adjacent group.
+     *
+     * @param adjTitle The adjacent group title.
+     */
+    protected float getGroupSwapThreshold(StripLayoutGroupTitle adjTitle) {
+        if (adjTitle.isCollapsed()) {
+            return adjTitle.getWidth() * StripLayoutUtils.REORDER_OVERLAP_SWITCH_PERCENTAGE;
+        }
+        return (adjTitle.getBottomIndicatorWidth() + TAB_GROUP_BOTTOM_INDICATOR_WIDTH_OFFSET)
+                * StripLayoutUtils.REORDER_OVERLAP_SWITCH_PERCENTAGE;
+    }
 
-        // 2. Set the trailing margin.
-        StripLayoutTab lastTab = stripTabs[stripTabs.length - 1];
-        boolean lastTabIsInGroup =
-                mTabGroupModelFilter.isTabInTabGroup(mModel.getTabById(lastTab.getTabId()));
-        lastTab.setTrailingMargin((lastTabIsInGroup && !lastTab.isCollapsed()) ? marginWidth : 0.f);
+    // ============================================================================================
+    // Offset helpers
+    // ============================================================================================
 
-        // 3. Ensure the second-to-last tab doesn't have a trailing margin after reorder.
-        if (stripTabs.length > 1) stripTabs[stripTabs.length - 2].setTrailingMargin(0f);
+    /**
+     * Adjusts the drag offset such that no apparent movement occurs for the view after a reorder is
+     * processed. e.g. account for new idealX, scroll offset clamping, etc.
+     *
+     * @param interactingView The view that is being dragged for reorder.
+     * @param offset The previous drag offset.
+     * @param deltaX The change in drag offset since it was last processed.
+     * @param oldIdealX The interacting view's {@code idealX} prior to the reorder.
+     * @param oldScrollOffset The scroll offset prior to the reorder.
+     * @param oldStartMargin The start margin prior to the reorder.
+     * @return The new drag offset to prevent any apparent movement.
+     */
+    protected float adjustOffsetAfterReorder(
+            StripLayoutView interactingView,
+            float offset,
+            float deltaX,
+            float oldIdealX,
+            float oldScrollOffset,
+            float oldStartMargin) {
+        // Account for the new idealX after reorder.
+        offset += oldIdealX - interactingView.getIdealX();
+        // When the strip is scrolling, deltaX is already accounted for by idealX. This is because
+        // it uses the scroll offset which has already been adjusted by deltaX.
+        if (mLastReorderScrollTimeSupplier.get() != 0) offset -= deltaX;
+        // When scrolled near the end of the strip, the scrollOffset being clamped can affect the
+        // apparent position.
+        oldScrollOffset += oldStartMargin - mScrollDelegate.getReorderStartMargin();
+        float scrollOffsetDelta = mScrollDelegate.getScrollOffset() - oldScrollOffset;
+        offset -= MathUtils.flipSignIf(scrollOffsetDelta, LocalizationUtils.isLayoutRtl());
+        return offset;
+    }
+
+    /**
+     * Returns {@code true} if we're dragging towards the end of the strip. {@code false} otherwise.
+     *
+     * @param offset The offset of the current drag.
+     */
+    protected boolean isOffsetTowardEnd(float offset) {
+        return (offset >= 0) ^ LocalizationUtils.isLayoutRtl();
+    }
+
+    /**
+     * Returns the maximum allowed horizontal drag offset for the interactingView, effectively
+     * clamping its movement so it doesn't move past the start or end view on the tab strip.
+     *
+     * @param interactingView The view currently being dragged.
+     * @param boundaryView The view defining the boundary of the drag (e.g. first view or last view
+     *     on the tab strip).
+     * @param toRight {@code true} if the drag direction is toward the right of the strip.
+     */
+    protected float getDragOffsetLimit(
+            StripLayoutView interactingView, StripLayoutView boundaryView, boolean toRight) {
+        float boundaryX = boundaryView.getIdealX();
+        if (toRight) boundaryX += (boundaryView.getWidth() - interactingView.getWidth());
+        return boundaryX - interactingView.getIdealX();
     }
 
     // ============================================================================================
@@ -382,12 +566,13 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
                 throughGroupTitle,
                 animators);
 
-        mAnimationHost.startAnimations(animators, /* listener= */ null);
+        mAnimationHost.queueAnimations(animators, /* listener= */ null);
     }
 
     /**
+     * Returns The sliding {@link CompositorAnimator}.
+     *
      * @param view The {@link StripLayoutView} to create a sliding {@link CompositorAnimator} for.
-     * @return The sliding {@link CompositorAnimator}.
      */
     protected Animator getViewSlidingAnimator(StripLayoutView view) {
         return CompositorAnimator.ofFloatProperty(
@@ -399,14 +584,29 @@ abstract class ReorderStrategyBase implements ReorderStrategy {
                 ANIM_TAB_MOVE_MS);
     }
 
+    /** See {@link #animateViewSliding(StripLayoutView, AnimatorListener)}. */
+    protected void animateViewSliding(StripLayoutView view) {
+        animateViewSliding(view, null);
+    }
+
     /**
      * Creates & starts a sliding {@link CompositorAnimator} for the given {@link StripLayoutView}.
      *
      * @param view The {@link StripLayoutView} to create a sliding {@link CompositorAnimator} for.
+     * @param listener The {@link AnimatorListener} to add, or {@code null} if none.
      */
-    protected void animateViewSliding(StripLayoutView view) {
+    protected void animateViewSliding(StripLayoutView view, @Nullable AnimatorListener listener) {
         List<Animator> animators = new ArrayList<>();
         animators.add(getViewSlidingAnimator(view));
-        mAnimationHost.startAnimations(animators, /* listener= */ null);
+        mAnimationHost.queueAnimations(animators, listener);
+    }
+
+    /**
+     * Returns {@code true} if the drag is toward the end of the strip; {@code false} otherwise.
+     *
+     * @param isPinned Whether the tab is pinned; currently always false for grouped tabs.
+     */
+    protected float getEffectiveTabWidth(boolean isPinned) {
+        return StripLayoutUtils.getEffectiveTabWidth(mTabWidthSupplier, isPinned);
     }
 }

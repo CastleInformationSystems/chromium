@@ -4,12 +4,16 @@
 
 #include "services/network/public/cpp/sri_message_signatures.h"
 
+#include <algorithm>
+
 #include "base/base64.h"
-#include "base/containers/contains.h"
 #include "base/strings/escape.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "net/base/url_util.h"
+#include "net/http/http_util.h"
 #include "net/http/structured_headers.h"
 #include "net/url_request/url_request.h"
 #include "services/network/public/cpp/features.h"
@@ -29,12 +33,12 @@ const size_t kEd25519SigLength = 64;
 constexpr std::string_view kAcceptSignature = "accept-signature";
 
 constexpr std::array<std::string_view, 9u> kDerivedComponents = {
-    "@query-param", "@query", "@path", "@status"
+    "@authority", "@query-param", "@query",  "@method",
+    "@path",      "@scheme",      "@status", "@target-uri",
     // TODO(383409584): We should support the remaining derived components from
     // https://www.rfc-editor.org/rfc/rfc9421.html#name-derived-components:
     //
-    // "@authority",      "@method", "@query-param", "@query",
-    // "@request-target", "@scheme", "@status",      "@target-uri",
+    // "@request-target"
 };
 
 ParameterType ParamNameToType(std::string_view name) {
@@ -47,7 +51,31 @@ ParameterType ParamNameToType(std::string_view name) {
   if (name == "sf") {
     return ParameterType::kStrictStructuredFieldSerialization;
   }
+  if (name == "bs") {
+    return ParameterType::kBinaryRepresentation;
+  }
   NOTREACHED();
+}
+
+bool IsRequestComponent(
+    const mojom::SRIMessageSignatureComponentPtr& component) {
+  return std::ranges::any_of(component->params, [](const auto& p) {
+    return p->type == ParameterType::kRequest;
+  });
+}
+
+bool IsStrictlySerializedComponent(
+    const mojom::SRIMessageSignatureComponentPtr& component) {
+  return std::ranges::any_of(component->params, [](const auto& p) {
+    return p->type == ParameterType::kStrictStructuredFieldSerialization;
+  });
+}
+
+bool IsBinaryWrappedComponent(
+    const mojom::SRIMessageSignatureComponentPtr& component) {
+  return std::ranges::any_of(component->params, [](const auto& p) {
+    return p->type == ParameterType::kBinaryRepresentation;
+  });
 }
 
 bool ItemHasBooleanParam(const net::structured_headers::ParameterizedItem& item,
@@ -71,13 +99,22 @@ bool ItemHasStringParam(const net::structured_headers::ParameterizedItem& item,
   return false;
 }
 
+void AddIssueFromErrorEnum(
+    mojom::SRIMessageSignatureError error_code,
+    std::vector<mojom::SRIMessageSignatureIssuePtr>& out) {
+  auto issue = mojom::SRIMessageSignatureIssue::New();
+  issue->error = error_code;
+  out.push_back(std::move(issue));
+}
+
 std::optional<mojom::SRIMessageSignatureComponentPtr> ParseComponent(
     const net::structured_headers::ParameterizedItem& component,
-    std::vector<mojom::SRIMessageSignatureError>& errors) {
+    std::vector<mojom::SRIMessageSignatureIssuePtr>& issues) {
   // https://wicg.github.io/signature-based-sri/#profile
   if (!component.item.is_string()) {
-    errors.push_back(mojom::SRIMessageSignatureError::
-                         kSignatureInputHeaderInvalidComponentType);
+    AddIssueFromErrorEnum(mojom::SRIMessageSignatureError::
+                              kSignatureInputHeaderInvalidComponentType,
+                          issues);
     return std::nullopt;
   }
 
@@ -85,27 +122,46 @@ std::optional<mojom::SRIMessageSignatureComponentPtr> ParseComponent(
   auto result = mojom::SRIMessageSignatureComponent::New();
   result->name = name;
 
-  // The "unencoded-digest" component requires a single `sf` parameter with
-  // a `true` boolean value.
   if (name == "unencoded-digest") {
+    // The "unencoded-digest" component requires a single `sf` parameter with
+    // a `true` boolean value.
     if (!ItemHasBooleanParam(component, "sf") ||
         component.params.size() != 1u) {
-      errors.push_back(
+      AddIssueFromErrorEnum(
           mojom::SRIMessageSignatureError::
-              kSignatureInputHeaderInvalidHeaderComponentParameter);
+              kSignatureInputHeaderInvalidHeaderComponentParameter,
+          issues);
       return std::nullopt;
     }
     result->params.push_back(ComponentParameter::New(
         ParameterType::kStrictStructuredFieldSerialization, std::nullopt));
     return result;
-  } else if (base::Contains(kDerivedComponents, name)) {
+  } else if (!name.starts_with('@') && net::HttpUtil::IsValidHeaderName(name) &&
+             name == base::ToLowerASCII(name)) {
+    // All other headers may specify the `req` and `bs` parameters.
+    for (const auto& param : component.params) {
+      if (param.second.is_boolean() && param.second.GetBoolean() &&
+          (param.first == "req" || param.first == "bs")) {
+        result->params.push_back(ComponentParameter::New(
+            ParamNameToType(param.first), std::nullopt));
+      } else {
+        AddIssueFromErrorEnum(
+            mojom::SRIMessageSignatureError::
+                kSignatureInputHeaderInvalidHeaderComponentParameter,
+            issues);
+        return std::nullopt;
+      }
+    }
+    return result;
+  } else if (std::ranges::contains(kDerivedComponents, name)) {
     // The `@status` derived component must not have any parameters (as it's
     // pulled from the response, not the request).
     if (name == "@status") {
       if (!component.params.empty()) {
-        errors.push_back(
+        AddIssueFromErrorEnum(
             mojom::SRIMessageSignatureError::
-                kSignatureInputHeaderInvalidDerivedComponentParameter);
+                kSignatureInputHeaderInvalidDerivedComponentParameter,
+            issues);
         return std::nullopt;
       }
       return result;
@@ -118,9 +174,10 @@ std::optional<mojom::SRIMessageSignatureComponentPtr> ParseComponent(
       if (!ItemHasStringParam(component, "name") ||
           !ItemHasBooleanParam(component, "req") ||
           component.params.size() != 2u) {
-        errors.push_back(
+        AddIssueFromErrorEnum(
             mojom::SRIMessageSignatureError::
-                kSignatureInputHeaderInvalidDerivedComponentParameter);
+                kSignatureInputHeaderInvalidDerivedComponentParameter,
+            issues);
         return std::nullopt;
       }
       for (const auto& param : component.params) {
@@ -138,19 +195,26 @@ std::optional<mojom::SRIMessageSignatureComponentPtr> ParseComponent(
     // parameter with a `true` boolean value.
     if (!ItemHasBooleanParam(component, "req") ||
         component.params.size() != 1u) {
-      errors.push_back(
+      AddIssueFromErrorEnum(
           mojom::SRIMessageSignatureError::
-              kSignatureInputHeaderInvalidDerivedComponentParameter);
+              kSignatureInputHeaderInvalidDerivedComponentParameter,
+          issues);
       return std::nullopt;
     }
     result->params.push_back(
         ComponentParameter::New(ParameterType::kRequest, std::nullopt));
     return result;
   } else {
-    errors.push_back(mojom::SRIMessageSignatureError::
-                         kSignatureInputHeaderInvalidComponentName);
+    AddIssueFromErrorEnum(mojom::SRIMessageSignatureError::
+                              kSignatureInputHeaderInvalidComponentName,
+                          issues);
     return std::nullopt;
   }
+}
+
+std::optional<std::string> SerializeByteSequence(std::string_view input) {
+  return net::structured_headers::SerializeItem(net::structured_headers::Item(
+      std::string(input), net::structured_headers::Item::kByteSequenceType));
 }
 
 // net::StructuredHeaders doesn't expose the ability to serialize a parameter
@@ -161,26 +225,18 @@ std::string SerializeParams(const net::structured_headers::Parameters params) {
   for (const auto& param : params) {
     const std::string& name = param.first;
     const net::structured_headers::Item& value = param.second;
-    param_list << ';';
+    param_list << ';' << name;
 
-    // We only care about three parameter types for this specific application:
-    //
-    // 1.  Boolean for `sf` and `req` (which must be `true`).
-    // 2.  Integers for `created` and `expires`.
-    // 3.  String for everything else.
-    DCHECK((value.is_boolean() && value.GetBoolean()) || value.is_integer() ||
-           value.is_string());
-    param_list << name;
-
-    // For boolean parameters, we're done (as they wouldn't be in the list if
-    // they weren't true, and we don't serialize `?1` for parameters. For other
-    // types, we'll serialize the value:
-    if (!value.is_boolean()) {
-      std::optional<std::string> serialized_item =
-          net::structured_headers::SerializeItem(value);
-      DCHECK(serialized_item.has_value());
-      param_list << '=' << serialized_item.value();
+    // For boolean parameters, we're done if the parameter's value is true (as
+    // per https://www.rfc-editor.org/rfc/rfc9651#section-3.1.2-6). For any
+    // other value or type, we'll serialize the value explicitly.
+    if (value.is_boolean() && value.GetBoolean()) {
+      continue;
     }
+    std::optional<std::string> serialized_item =
+        net::structured_headers::SerializeItem(value);
+    DCHECK(serialized_item.has_value());
+    param_list << '=' << serialized_item.value();
   }
   return param_list.str();
 }
@@ -200,6 +256,9 @@ std::string SerializeComponentParams(
         break;
       case ParameterType::kStrictStructuredFieldSerialization:
         param_list << "sf";
+        break;
+      case ParameterType::kBinaryRepresentation:
+        param_list << "bs";
         break;
     }
   }
@@ -268,14 +327,22 @@ std::string SerializeSignatureParams(
 }
 
 std::string SerializeDerivedComponent(
-    const GURL& request_url,
+    const net::URLRequest& url_request,
     const int response_status_code,
     const mojom::SRIMessageSignatureComponentPtr& component) {
-  DCHECK(base::Contains(kDerivedComponents, component->name));
+  DCHECK(std::ranges::contains(kDerivedComponents, component->name));
+  DCHECK(url_request.url().is_valid());
 
-  if (component->name == "@query") {
+  if (component->name == "@authority") {
+    // https://www.rfc-editor.org/rfc/rfc9421.html#name-authority
+    if (url_request.url().has_port()) {
+      return base::StrCat(
+          {url_request.url().host(), ":", url_request.url().port()});
+    }
+    return url_request.url().GetHost();
+  } else if (component->name == "@query") {
     // https://www.rfc-editor.org/rfc/rfc9421.html#name-query
-    return base::StrCat({"?", request_url.query()});
+    return base::StrCat({"?", url_request.url().GetQuery()});
   } else if (component->name == "@query-param") {
     DCHECK(component->params.size() == 2u);
     auto name_it =
@@ -285,17 +352,30 @@ std::string SerializeDerivedComponent(
                      });
     DCHECK(name_it != component->params.end() && (*name_it)->value.has_value());
     std::string param_value;
-    if (net::GetValueForKeyInQuery(request_url, *(*name_it)->value,
+    if (net::GetValueForKeyInQuery(url_request.url(), *(*name_it)->value,
                                    &param_value)) {
       return base::EscapeAllExceptUnreserved(param_value);
     }
     return std::string();
+  } else if (component->name == "@method") {
+    // https://www.rfc-editor.org/rfc/rfc9421.html#content-request-method
+    return url_request.method();
   } else if (component->name == "@path") {
     // https://www.rfc-editor.org/rfc/rfc9421.html#content-request-path
-    return request_url.path();
+    return url_request.url().GetPath();
+  } else if (component->name == "@scheme") {
+    return url_request.url().GetScheme();
   } else if (component->name == "@status") {
     // https://www.rfc-editor.org/rfc/rfc9421.html#content-status-code
     return base::NumberToString(response_status_code);
+  } else if (component->name == "@target-uri") {
+    // While we certainly need to clear any fragment component present in the
+    // requested URL, it's unclear whether `@target-uri` is intended to include
+    // the `userinfo` portion of a requested URL. For the moment, we'll strip
+    // those components as well, just as we do for referrers.
+    //
+    // https://datatracker.ietf.org/doc/html/rfc9421#content-target-uri
+    return url_request.url().GetAsReferrer().spec();
   }
 
   // TODO(383409584): Support additional derived components.
@@ -315,18 +395,18 @@ std::string SerializeDerivedComponent(
 bool ValidateHeaderPresence(
     const std::string& signature_header,
     const std::string& signature_input_header,
-    std::vector<mojom::SRIMessageSignatureError>& errors) {
+    std::vector<mojom::SRIMessageSignatureIssuePtr>& issues) {
   if (signature_header.empty() && signature_input_header.empty()) {
     // Neither `Signature` nor `Signature-Input` is present, punt on validation
     // without any errors.
     return false;
   } else if (signature_header.empty() && !signature_input_header.empty()) {
-    errors.emplace_back(
-        mojom::SRIMessageSignatureError::kMissingSignatureHeader);
+    AddIssueFromErrorEnum(
+        mojom::SRIMessageSignatureError::kMissingSignatureHeader, issues);
     return false;
   } else if (signature_input_header.empty() && !signature_header.empty()) {
-    errors.emplace_back(
-        mojom::SRIMessageSignatureError::kMissingSignatureInputHeader);
+    AddIssueFromErrorEnum(
+        mojom::SRIMessageSignatureError::kMissingSignatureInputHeader, issues);
     return false;
   }
   return true;
@@ -335,15 +415,15 @@ bool ValidateHeaderPresence(
 bool ValidateDictionaryStructure(
     std::optional<net::structured_headers::Dictionary> signature_dictionary,
     std::optional<net::structured_headers::Dictionary> input_dictionary,
-    std::vector<mojom::SRIMessageSignatureError>& errors) {
+    std::vector<mojom::SRIMessageSignatureIssuePtr>& issues) {
   if (!signature_dictionary) {
-    errors.emplace_back(
-        mojom::SRIMessageSignatureError::kInvalidSignatureHeader);
+    AddIssueFromErrorEnum(
+        mojom::SRIMessageSignatureError::kInvalidSignatureHeader, issues);
     return false;
   }
   if (!input_dictionary) {
-    errors.emplace_back(
-        mojom::SRIMessageSignatureError::kInvalidSignatureInputHeader);
+    AddIssueFromErrorEnum(
+        mojom::SRIMessageSignatureError::kInvalidSignatureInputHeader, issues);
     return false;
   }
   return true;
@@ -351,27 +431,56 @@ bool ValidateDictionaryStructure(
 
 bool ValidateSignatureValue(
     const net::structured_headers::DictionaryMember& signature_entry,
-    std::vector<mojom::SRIMessageSignatureError>& errors) {
+    std::vector<mojom::SRIMessageSignatureIssuePtr>& issues) {
   // The value must be an unparameterized byte-sequence:
   if (signature_entry.second.member.empty() ||
       signature_entry.second.member_is_inner_list ||
       !signature_entry.second.member[0].item.is_byte_sequence()) {
-    errors.emplace_back(mojom::SRIMessageSignatureError::
-                            kSignatureHeaderValueIsNotByteSequence);
+    AddIssueFromErrorEnum(
+        mojom::SRIMessageSignatureError::kSignatureHeaderValueIsNotByteSequence,
+        issues);
     return false;
   } else if (signature_entry.second.params.size() != 0u) {
-    errors.emplace_back(
-        mojom::SRIMessageSignatureError::kSignatureHeaderValueIsParameterized);
+    AddIssueFromErrorEnum(
+        mojom::SRIMessageSignatureError::kSignatureHeaderValueIsParameterized,
+        issues);
     return false;
   }
 
   std::string signature = signature_entry.second.member[0].item.GetString();
   if (signature.size() != kEd25519SigLength) {
-    errors.emplace_back(mojom::SRIMessageSignatureError::
-                            kSignatureHeaderValueIsIncorrectLength);
+    AddIssueFromErrorEnum(
+        mojom::SRIMessageSignatureError::kSignatureHeaderValueIsIncorrectLength,
+        issues);
     return false;
   }
   return true;
+}
+
+bool MatchExpectedPublicKeys(
+    mojom::SRIMessageSignaturesPtr& message_signatures,
+    const std::vector<std::vector<uint8_t>>& expected_public_keys) {
+  if (expected_public_keys.empty()) {
+    return true;
+  }
+  for (const auto& key : expected_public_keys) {
+    for (const auto& signature : message_signatures->signatures) {
+      if (signature->keyid && signature->keyid.value() == key) {
+        return true;
+      }
+    }
+  }
+
+  // We failed to match above, so add an issue and return false:
+  auto issue = mojom::SRIMessageSignatureIssue::New();
+  issue->error =
+      mojom::SRIMessageSignatureError::kValidationFailedIntegrityMismatch;
+  issue->integrity_assertions.emplace();
+  for (const auto& key : expected_public_keys) {
+    issue->integrity_assertions->push_back(base::Base64Encode(key));
+  }
+  message_signatures->issues.push_back(std::move(issue));
+  return false;
 }
 
 }  // namespace
@@ -385,7 +494,7 @@ mojom::SRIMessageSignaturesPtr ParseSRIMessageSignaturesFromHeaders(
   std::string signature_input_header =
       headers.GetNormalizedHeader("Signature-Input").value_or("");
   if (!ValidateHeaderPresence(signature_header, signature_input_header,
-                              parsed_headers->errors)) {
+                              parsed_headers->issues)) {
     return parsed_headers;
   }
 
@@ -396,7 +505,7 @@ mojom::SRIMessageSignaturesPtr ParseSRIMessageSignaturesFromHeaders(
   std::optional<net::structured_headers::Dictionary> input_dictionary =
       net::structured_headers::ParseDictionary(signature_input_header);
   if (!ValidateDictionaryStructure(signature_dictionary, input_dictionary,
-                                   parsed_headers->errors)) {
+                                   parsed_headers->issues)) {
     return parsed_headers;
   }
 
@@ -415,7 +524,7 @@ mojom::SRIMessageSignaturesPtr ParseSRIMessageSignaturesFromHeaders(
     auto message_signature = mojom::SRIMessageSignature::New();
     message_signature->label = signature_entry.first;
 
-    if (!ValidateSignatureValue(signature_entry, parsed_headers->errors)) {
+    if (!ValidateSignatureValue(signature_entry, parsed_headers->issues)) {
       continue;
     }
     std::string signature = signature_entry.second.member[0].item.GetString();
@@ -425,24 +534,44 @@ mojom::SRIMessageSignaturesPtr ParseSRIMessageSignaturesFromHeaders(
     // Grab the relevant `Signature-Input` entry, punting early if none exists
     // or if its value is not a non-empty parameterized inner-list.
     if (!input_dictionary->contains(signature_entry.first)) {
-      parsed_headers->errors.push_back(
-          mojom::SRIMessageSignatureError::kSignatureInputHeaderMissingLabel);
+      AddIssueFromErrorEnum(
+          mojom::SRIMessageSignatureError::kSignatureInputHeaderMissingLabel,
+          parsed_headers->issues);
       continue;
     }
     auto input_entry = input_dictionary->at(signature_entry.first);
     if (!input_entry.member_is_inner_list) {
-      parsed_headers->errors.push_back(
-          mojom::SRIMessageSignatureError::
-              kSignatureInputHeaderValueNotInnerList);
+      AddIssueFromErrorEnum(mojom::SRIMessageSignatureError::
+                                kSignatureInputHeaderValueNotInnerList,
+                            parsed_headers->issues);
       continue;
     }
 
+    // Step 1.1 of the signature validation requirements punts on any signature
+    // input whose `tag`parameter is not valid for SRI. We'll do that before
+    // parsing the header's components or parameters, as it might be valid for
+    // some other scheme, and any issues we'd record would be confusing in
+    // that case. The preceding checks (does a `Signature` and
+    // `Signature-Input` pair exist for a given name, and is the component set
+    // an inner-list) should be valid for any RFC9421-based system, so we'll
+    // perform those first.
+    //
+    // https://wicg.github.io/signature-based-sri/#abstract-opdef-validating-an-integrity-signature
+    if (!std::ranges::any_of(input_entry.params, [](const auto& param) {
+      return (param.first == "tag" && param.second.is_string() &&
+          (param.second.GetString() == "ed25519-integrity" ||
+           param.second.GetString() == "sri"));
+    })) {
+      continue;
+    }
+
+    // Process the components.
     for (const auto& component : input_entry.member) {
       // If any declared component is invalid, skip the signature (but not the
       // entire header; if both valid and invalid signatures are delivered,
       // we'll retain the former while ignoring the latter).
       std::optional<mojom::SRIMessageSignatureComponentPtr> parsed_component =
-          ParseComponent(component, parsed_headers->errors);
+          ParseComponent(component, parsed_headers->issues);
       if (!parsed_component.has_value()) {
         message_signature.reset();
         break;
@@ -451,10 +580,14 @@ mojom::SRIMessageSignaturesPtr ParseSRIMessageSignaturesFromHeaders(
           std::move(parsed_component.value()));
     }
 
-    if (!message_signature || message_signature->components.empty()) {
-      parsed_headers->errors.push_back(
-          mojom::SRIMessageSignatureError::
-              kSignatureInputHeaderValueMissingComponents);
+    // The signature's component list must include `unencoded-digest`.
+    if (!message_signature || message_signature->components.empty() ||
+        std::ranges::none_of(message_signature->components, [](const auto& c) {
+          return c->name == "unencoded-digest";
+        })) {
+      AddIssueFromErrorEnum(mojom::SRIMessageSignatureError::
+                                kSignatureInputHeaderValueMissingComponents,
+                            parsed_headers->issues);
       continue;
     }
 
@@ -471,38 +604,48 @@ mojom::SRIMessageSignaturesPtr ParseSRIMessageSignaturesFromHeaders(
         std::string value = param.second.GetString();
         std::optional<std::vector<uint8_t>> decoded = base::Base64Decode(value);
         if (!decoded || decoded->size() != kEd25519KeyLength) {
-          parsed_headers->errors.push_back(
-              mojom::SRIMessageSignatureError::
-                  kSignatureInputHeaderKeyIdLength);
+          AddIssueFromErrorEnum(
+              mojom::SRIMessageSignatureError::kSignatureInputHeaderKeyIdLength,
+              parsed_headers->issues);
           message_signature.reset();
           break;
         }
-        message_signature->keyid = value;
+        message_signature->keyid = std::move(*decoded);
       } else if (param.first == "nonce" && param.second.is_string()) {
         message_signature->nonce = param.second.GetString();
       } else if (param.first == "tag" && param.second.is_string() &&
-                 param.second.GetString() == "sri") {
-        message_signature->tag = "sri";
-      } else {
-        // The `alg` parameter must not be included in the signature input. Any
-        // other parameters that aren't defined in the registry also
-        // invalidate the signature.
+                 (param.second.GetString() == "ed25519-integrity" ||
+                  param.second.GetString() == "sri")) {
+        // TODO(crbug.com/419149647): Drop support for `sri` once tests are
+        // updated and OT participants have adopted the new `tag`.
+        message_signature->tag = param.second.GetString();
+      } else if (param.first == "alg" || param.first == "created" ||
+                 param.first == "expires" || param.first == "keyid" ||
+                 param.first == "nonce" || param.first == "tag") {
+        // The `alg` parameter must not be included in the signature input, and
+        // we'll only reach this branch for other known parameter names if they
+        // didn't meet the type constraints tested above. In either case, we'll
+        // throw an error and reject this signature.
         //
-        // https://www.iana.org/assignments/http-message-signature/http-message-signature.xhtml#signature-metadata-parameters
-        parsed_headers->errors.push_back(
-            mojom::SRIMessageSignatureError::
-                kSignatureInputHeaderInvalidParameter);
+        // https://wicg.github.io/signature-based-sri/#profile
+        AddIssueFromErrorEnum(mojom::SRIMessageSignatureError::
+                                  kSignatureInputHeaderInvalidParameter,
+                              parsed_headers->issues);
         message_signature.reset();
         break;
       }
+      // We do not otherwise act upon unknown signature parameters. They'll be
+      // part of the serialized `@signature-params`, but will not have any
+      // additional effect.
     }
 
     if (message_signature) {
       // Check required fields, and punt the signature if any are missing.
       if (!message_signature->keyid || !message_signature->tag) {
-        parsed_headers->errors.push_back(
+        AddIssueFromErrorEnum(
             mojom::SRIMessageSignatureError::
-                kSignatureInputHeaderMissingRequiredParameters);
+                kSignatureInputHeaderMissingRequiredParameters,
+            parsed_headers->issues);
         continue;
       }
 
@@ -524,9 +667,12 @@ mojom::SRIMessageSignaturesPtr ParseSRIMessageSignaturesFromHeaders(
 
 std::optional<std::string> ConstructSignatureBase(
     const mojom::SRIMessageSignaturePtr& signature,
-    const GURL& request_url,
+    const net::URLRequest& url_request,
     const net::HttpResponseHeaders& headers) {
-  if (!signature || !request_url.is_valid()) {
+  const GURL request_url = url_request.url();
+  DCHECK(request_url.is_valid());
+
+  if (!signature) {
     return std::nullopt;
   }
 
@@ -563,48 +709,52 @@ std::optional<std::string> ConstructSignatureBase(
     //         produce an error.
     std::optional<std::string> component_value;
     if (component->name.starts_with('@')) {
-      if (!base::Contains(kDerivedComponents, component->name)) {
+      if (!std::ranges::contains(kDerivedComponents, component->name)) {
         return std::nullopt;
       }
       component_value = SerializeDerivedComponent(
-          request_url, headers.response_code(), component);
+          url_request, headers.response_code(), component);
 
       //      *  If the component name does not start with an "at" (`@`)
       //         character, canonizalize the HTTP field value ... If the field
       //         cannot be found in the message or the value cannot be obtained
       //         in the context, produce an error.
     } else {
+      // Grab the header from the request or response as appropriate, punting
+      // out of signature base generation if the header isn't present
       std::optional<std::string> header =
-          headers.GetNormalizedHeader(component->name);
+          IsRequestComponent(component)
+              ? url_request.extra_request_headers().GetHeader(component->name)
+              : headers.GetNormalizedHeader(component->name);
       if (!header.has_value()) {
+        // TODO(mkwst): We should have a more-specific error here.
         return std::nullopt;
       }
 
       // Determine how to serialize the header:
-      //
-      // SRI requires the `sf` parameter, which forces strict serialization for
-      // structured fields.
-      if (component->params.size() != 1u ||
-          component->params[0]->type !=
-              ParameterType::kStrictStructuredFieldSerialization) {
-        return std::nullopt;
-      }
-
-      // Unfortunately, there doesn't seem to be a good way to decide how a
-      // given structured field should be serialized (as a Dictionary? List?),
-      // other than encoding a list of known headers and their types.
-      // Fortunately, we only support one header at the moment, so the list is
-      // manageable.
-      if (component->name == "unencoded-digest") {
-        std::optional<net::structured_headers::Dictionary> dict =
-            net::structured_headers::ParseDictionary(header.value());
-        if (!dict.has_value()) {
+      if (IsBinaryWrappedComponent(component)) {
+        component_value = SerializeByteSequence(header.value());
+      } else if (IsStrictlySerializedComponent(component)) {
+        // Unfortunately, there doesn't seem to be a good way to decide how a
+        // given structured field should be serialized (as a Dictionary? List?),
+        // other than encoding a list of known headers and their types.
+        // Fortunately, we only support one header at the moment, so the list is
+        // manageable.
+        if (component->name == "unencoded-digest") {
+          // TODO(mkwst): We shouldn't parse this header both here and in Blink.
+          // Ideally we'll migrate the implementation into the network stack.
+          std::optional<net::structured_headers::Dictionary> dict =
+              net::structured_headers::ParseDictionary(header.value());
+          if (!dict.has_value()) {
+            return std::nullopt;
+          }
+          component_value =
+              net::structured_headers::SerializeDictionary(dict.value());
+        } else {
           return std::nullopt;
         }
-        component_value =
-            net::structured_headers::SerializeDictionary(dict.value());
       } else {
-        return std::nullopt;
+        component_value = header.value();
       }
     }
     // 2.6. Append the covered component's canonicalized component value.
@@ -629,10 +779,13 @@ std::optional<std::string> ConstructSignatureBase(
 
 bool ValidateSRIMessageSignaturesOverHeaders(
     mojom::SRIMessageSignaturesPtr& message_signatures,
-    const GURL& request_url,
+    const net::URLRequest& url_request,
     const net::HttpResponseHeaders& headers) {
+  const GURL request_url = url_request.url();
+  DCHECK(url_request.url().is_valid());
+
   // If no signatures are present, validation automatically succeeds.
-  if (!message_signatures->signatures.size() || !request_url.is_valid()) {
+  if (!message_signatures->signatures.size()) {
     return true;
   }
 
@@ -643,36 +796,40 @@ bool ValidateSRIMessageSignaturesOverHeaders(
     if (message_signature->expires.has_value() &&
         message_signature->expires.value() <
             base::Time::Now().InMillisecondsSinceUnixEpoch() / 1000) {
-      message_signatures->errors.push_back(
-          mojom::SRIMessageSignatureError::kValidationFailedSignatureExpired);
+      AddIssueFromErrorEnum(
+          mojom::SRIMessageSignatureError::kValidationFailedSignatureExpired,
+          message_signatures->issues);
       return false;
     }
 
     // Generate the signature base:
-    std::optional<std::string> signature_base =
-        ConstructSignatureBase(message_signature, request_url, headers)
+    std::string signature_base =
+        ConstructSignatureBase(message_signature, url_request, headers)
             .value_or("");
 
     // Decode the public key, and validate that both the public key and the
     // message's signature are the correct length for Ed25519 (32 and 64 bits,
     // respectively).
-    std::string encoded_key = message_signature->keyid.value_or("");
-    std::vector<uint8_t> public_key =
-        base::Base64Decode(encoded_key).value_or(std::vector<uint8_t>{});
+    const std::vector<uint8_t>& public_key =
+        message_signature->keyid.value_or(std::vector<uint8_t>{});
     if (public_key.size() != kEd25519KeyLength ||
         message_signature->signature.size() != kEd25519SigLength) {
-      message_signatures->errors.push_back(
-          mojom::SRIMessageSignatureError::kValidationFailedInvalidLength);
+      AddIssueFromErrorEnum(
+          mojom::SRIMessageSignatureError::kValidationFailedInvalidLength,
+          message_signatures->issues);
       return false;
     }
 
     // Verify the key and the signature over the signature base:
-    if (!ED25519_verify(
-            reinterpret_cast<const uint8_t*>(signature_base->data()),
-            signature_base->size(), message_signature->signature.data(),
-            public_key.data())) {
-      message_signatures->errors.push_back(
-          mojom::SRIMessageSignatureError::kValidationFailedSignatureMismatch);
+    if (!ED25519_verify(reinterpret_cast<const uint8_t*>(signature_base.data()),
+                        signature_base.size(),
+                        message_signature->signature.data(),
+                        public_key.data())) {
+      auto issue = mojom::SRIMessageSignatureIssue::New();
+      issue->error =
+          mojom::SRIMessageSignatureError::kValidationFailedSignatureMismatch;
+      issue->signature_base = signature_base;
+      message_signatures->issues.push_back(std::move(issue));
       return false;
     }
   }
@@ -682,32 +839,26 @@ bool ValidateSRIMessageSignaturesOverHeaders(
 
 std::optional<mojom::BlockedByResponseReason>
 MaybeBlockResponseForSRIMessageSignature(
-    const GURL& request_url,
+    const net::URLRequest& url_request,
     const network::mojom::URLResponseHead& response,
-    bool checks_forced_by_initiator,
+    const std::vector<std::vector<uint8_t>>& expected_public_keys,
     const raw_ptr<mojom::DevToolsObserver> devtools_observer,
     const std::string& devtools_request_id) {
-  // If the feature is disabled, never block resources.
-  if (!base::FeatureList::IsEnabled(
-          features::kSRIMessageSignatureEnforcement) &&
-      !checks_forced_by_initiator) {
-    return std::nullopt;
-  }
-
-  // No headers, no blocking.
+  // No headers, no URL: no blocking.
+  const GURL request_url = url_request.url();
   if (!response.headers || !request_url.is_valid()) {
     return std::nullopt;
   }
   auto parsed_headers = ParseSRIMessageSignaturesFromHeaders(*response.headers);
-  bool passed_validation = !parsed_headers->signatures.size() ||
-                           ValidateSRIMessageSignaturesOverHeaders(
-                               parsed_headers, request_url, *response.headers);
+  bool passed_validation =
+      !parsed_headers->signatures.size() ||
+      (ValidateSRIMessageSignaturesOverHeaders(parsed_headers, url_request,
+                                               *response.headers) &&
+       MatchExpectedPublicKeys(parsed_headers, expected_public_keys));
 
   if (devtools_observer && !devtools_request_id.empty()) {
-    for (const auto& error : parsed_headers->errors) {
-      devtools_observer->OnSRIMessageSignatureError(devtools_request_id,
-                                                    request_url, error);
-    }
+    devtools_observer->OnSRIMessageSignatureIssue(
+        devtools_request_id, request_url, std::move(parsed_headers->issues));
   }
 
   if (passed_validation) {
@@ -718,22 +869,12 @@ MaybeBlockResponseForSRIMessageSignature(
 
 void MaybeSetAcceptSignatureHeader(
     net::URLRequest* request,
-    const std::vector<std::string>& expected_signatures) {
-  // In order to support request-specific experimentation, we send the
-  // `Accept-Signature` header whenever signatures are expected by a request's
-  // initiator, regardless of the `features::kSRIMessageSignatureEnforcement`
-  // flag state.
-  //
-  // TODO(393924693): Remove this comment once we no longer need the origin
-  // trial infrastructure.
-
+    const std::vector<std::vector<uint8_t>>& expected_public_keys) {
   std::stringstream header;
   int counter = 0;
-  for (const std::string& public_key : expected_signatures) {
-    // We expect these to be validly base64-encoded Ed25519 public keys:
-    std::optional<std::vector<uint8_t>> decoded =
-        base::Base64Decode(public_key);
-    if (!decoded || decoded->size() != kEd25519KeyLength) {
+  for (const auto& public_key : expected_public_keys) {
+    // We expect these to be valid lengths for Ed25519 public keys:
+    if (public_key.size() != kEd25519KeyLength) {
       continue;
     }
 
@@ -744,7 +885,7 @@ void MaybeSetAcceptSignatureHeader(
       header << ", ";
     }
     header << "sig" << counter << "=(\"unencoded-digest\";sf);keyid=\""
-           << public_key << "\";tag=\"sri\"";
+           << base::Base64Encode(public_key) << "\";tag=\"ed25519-integrity\"";
     ++counter;
   }
   if (header.str().empty()) {

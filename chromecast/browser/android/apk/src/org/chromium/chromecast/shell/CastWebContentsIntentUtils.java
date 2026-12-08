@@ -45,17 +45,12 @@ public class CastWebContentsIntentUtils {
     public static final String ACTION_ENABLE_TOUCH_INPUT =
             "com.google.android.apps.castshell.intent.action.ENABLE_TOUCH_INPUT";
 
-    /** Action to notify CastWebContentsActivity whether PiP is allowed. */
-    public static final String ACTION_ALLOW_PICTURE_IN_PICTURE =
-            "com.google.android.apps.castshell.intent.action.ALLOW_PICTURE_IN_PICTURE";
-
-    /** Action to notify CastWebContentsActivity whether or not media is playing. */
-    public static final String ACTION_MEDIA_PLAYING =
-            "com.google.android.apps.castshell.intent.action.MEDIA_PLAYING";
-
-    /** Action to request that ACTION_MEDIA_PLAYING status is broadcasted. */
-    public static final String ACTION_REQUEST_MEDIA_PLAYING_STATUS =
-            "com.google.android.apps.castshell.intent.action.REQUEST_MEDIA_PLAYING";
+    /**
+     * Action type of inten from CastWebContentsActivity to notify CastWebContentsComponent whether
+     * the activity is created.
+     */
+    public static final String ACTION_ON_ACTIVITY_STARTED_BY_CAST_CORE =
+            "com.google.android.apps.castshell.intent.action.ON_ACTIVITY_STARTED_BY_CAST_CORE";
 
     /** Key of extra value in an intent, the value is a URI of cast://webcontents/<instanceId> */
     static final String INTENT_EXTRA_URI = "content_uri";
@@ -115,6 +110,13 @@ public class CastWebContentsIntentUtils {
     private static final String INTENT_EXTRA_VISIBILITY_TYPE =
             "com.google.android.apps.castshell.intent.extra.VISIBILITY_TYPE";
 
+    /**
+     * Key for extra value for intent to start web contents. true if the start call is from cast
+     * core.
+     */
+    static final String INTENT_EXTRA_FROM_CAST_CORE =
+            "com.google.android.apps.castshell.intent.extra.FROM_CAST_CORE";
+
     @VisibilityType static final int VISIBITY_TYPE_UNKNOWN = VisibilityType.UNKNOWN;
     @VisibilityType static final int VISIBITY_TYPE_FULL_SCREEN = VisibilityType.FULL_SCREEN;
     @VisibilityType static final int VISIBITY_TYPE_PARTIAL_OUT = VisibilityType.PARTIAL_OUT;
@@ -143,12 +145,6 @@ public class CastWebContentsIntentUtils {
         return intent;
     }
 
-    public static Intent requestMediaPlayingStatus(String instanceId) {
-        Uri uri = getInstanceUri(instanceId);
-        Log.d(TAG, "requestMediaPlayingStatus with uri: " + uri);
-        return new Intent(ACTION_REQUEST_MEDIA_PLAYING_STATUS, uri);
-    }
-
     // Used by intent of ACTION_ON_VISIBILITY_CHANGE
     @VisibilityType
     public static int getVisibilityType(Intent in) {
@@ -161,10 +157,6 @@ public class CastWebContentsIntentUtils {
 
     public static boolean isIntentOfVisibilityChange(Intent in) {
         return in.getAction().equals(ACTION_ON_VISIBILITY_CHANGE);
-    }
-
-    public static boolean isIntentOfRequestMediaPlayingStatus(Intent in) {
-        return in.getAction().equals(ACTION_REQUEST_MEDIA_PLAYING_STATUS);
     }
 
     // CastWebContentsComponent.Receiver -> CastWebContentsActivity
@@ -245,16 +237,6 @@ public class CastWebContentsIntentUtils {
         return isTouchable(in.getExtras());
     }
 
-    // Used by ACTION_ALLOW_PICTURE_IN_PICTURE
-    public static boolean isPictureInPictureAllowed(Intent in) {
-        return in.getExtras().getBoolean(INTENT_EXTRA_ALLOW_PICTURE_IN_PICTURE);
-    }
-
-    // Used by ACTION_MEDIA_PLAYING
-    public static boolean isMediaPlaying(Intent in) {
-        return in.getExtras().getBoolean(INTENT_EXTRA_MEDIA_PLAYING);
-    }
-
     // Used by ACTION_VIEW
     public static boolean shouldRequestAudioFocus(Bundle bundle) {
         return bundle.getBoolean(INTENT_EXTRA_SHOULD_REQUEST_AUDIO_FOCUS);
@@ -283,26 +265,17 @@ public class CastWebContentsIntentUtils {
         return intent;
     }
 
-    // CastWebContentsComponent -> CastWebContentsActivity
-    public static Intent allowPictureInPicture(String instanceId, boolean allowPictureInPicture) {
-        Intent intent = new Intent(ACTION_ALLOW_PICTURE_IN_PICTURE);
-        intent.putExtra(INTENT_EXTRA_URI, getInstanceUri(instanceId).toString());
-        intent.putExtra(INTENT_EXTRA_ALLOW_PICTURE_IN_PICTURE, allowPictureInPicture);
-        return intent;
+    // CastWebContentsActivity -> CastWebContentsComponent
+    public static Intent onActivityStartedByCastCore() {
+        return new Intent(ACTION_ON_ACTIVITY_STARTED_BY_CAST_CORE);
     }
 
-    public static Intent mediaPlaying(String instanceId, boolean mediaPlaying) {
-        Intent intent = new Intent(ACTION_MEDIA_PLAYING);
-        intent.putExtra(INTENT_EXTRA_URI, getInstanceUri(instanceId).toString());
-        intent.putExtra(INTENT_EXTRA_MEDIA_PLAYING, mediaPlaying);
-        return intent;
+    public static boolean isIntentOfActivityStartedByCastCore(Intent in) {
+        return in.getAction().equals(ACTION_ON_ACTIVITY_STARTED_BY_CAST_CORE);
     }
 
-    // CastWebContentsSurfaceHelper -> CastWebContentsActivity
-    public static Intent onWebContentStopped(Uri uri) {
-        Intent intent = new Intent(CastIntents.ACTION_ON_WEB_CONTENT_STOPPED);
-        intent.putExtra(INTENT_EXTRA_URI, uri.toString());
-        return intent;
+    public static boolean isIntentFromCastCore(Intent intent) {
+        return intent.getBooleanExtra(INTENT_EXTRA_FROM_CAST_CORE, false);
     }
 
     public static Uri getInstanceUri(String instanceId) {

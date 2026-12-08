@@ -8,25 +8,23 @@ import android.content.Context;
 import android.view.View;
 import android.widget.ViewFlipper;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.ui.android.whats_new.WhatsNewProperties.ViewState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 
 /** Bottom sheet content of the What's New Page. */
+@NullMarked
 public class WhatsNewBottomSheetContent implements BottomSheetContent {
     private final View mContentView;
     private final ViewFlipper mViewFlipperView;
 
     private final BottomSheetController mBottomSheetController;
-
-    // Helps keep track of whether the Back button was pressed.
-    private final ObservableSupplierImpl<Boolean> mBackPressStateChangedSupplier =
-            new ObservableSupplierImpl<>();
 
     // The handler to notify when the (Android) Back button is pressed.
     private final Runnable mOsBackButtonClicked;
@@ -40,7 +38,6 @@ public class WhatsNewBottomSheetContent implements BottomSheetContent {
         mBottomSheetController = bottomSheetController;
 
         mOsBackButtonClicked = onOsBackButtonClicked;
-        mBackPressStateChangedSupplier.set(true);
     }
 
     void setViewState(@ViewState int viewState) {
@@ -75,9 +72,8 @@ public class WhatsNewBottomSheetContent implements BottomSheetContent {
         return mContentView;
     }
 
-    @Nullable
     @Override
-    public View getToolbarView() {
+    public @Nullable View getToolbarView() {
         return null;
     }
 
@@ -100,11 +96,6 @@ public class WhatsNewBottomSheetContent implements BottomSheetContent {
     }
 
     @Override
-    public int getPeekHeight() {
-        return BottomSheetContent.HeightMode.DISABLED;
-    }
-
-    @Override
     public float getHalfHeightRatio() {
         return BottomSheetContent.HeightMode.DISABLED;
     }
@@ -115,8 +106,8 @@ public class WhatsNewBottomSheetContent implements BottomSheetContent {
     }
 
     @Override
-    public ObservableSupplierImpl<Boolean> getBackPressStateChangedSupplier() {
-        return mBackPressStateChangedSupplier;
+    public NonNullObservableSupplier<Boolean> getBackPressStateChangedSupplier() {
+        return ObservableSuppliers.alwaysTrue();
     }
 
     @Override
@@ -125,7 +116,7 @@ public class WhatsNewBottomSheetContent implements BottomSheetContent {
     }
 
     @Override
-    public @NonNull String getSheetContentDescription(Context context) {
+    public String getSheetContentDescription(Context context) {
         return context.getString(R.string.whats_new_page_description);
     }
 

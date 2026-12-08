@@ -4,18 +4,21 @@
 
 #include "fuchsia_web/webengine/browser/web_engine_config.h"
 
+#include <algorithm>
 #include <string_view>
+#include <vector>
 
 #include "base/base_switches.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/logging.h"
 #include "base/metrics/field_trial.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "cc/base/switches.h"
+#include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/embedder_support/switches.h"
 #include "components/network_session_configurator/common/network_switches.h"
 #include "components/viz/common/features.h"
@@ -26,11 +29,13 @@
 #include "gpu/command_buffer/service/gpu_switches.h"
 #include "gpu/config/gpu_switches.h"
 #include "media/base/media_switches.h"
+#include "services/network/public/cpp/features.h"
 #include "third_party/blink/public/common/switches.h"
 #include "third_party/widevine/cdm/buildflags.h"
 #include "ui/display/display_switches.h"
 #include "ui/gl/gl_switches.h"
 #include "ui/ozone/public/ozone_switches.h"
+#include "url/gurl.h"
 
 namespace {
 
@@ -65,17 +70,17 @@ void AppendToSwitch(std::string_view switch_name,
   command_line->AppendSwitchNative(switch_name, new_value);
 }
 
-bool AddCommandLineArgsFromConfig(const base::Value::Dict& config,
+bool AddCommandLineArgsFromConfig(const base::DictValue& config,
                                   base::CommandLine* command_line) {
-  const base::Value::Dict* args = config.FindDict("command-line-args");
+  const base::DictValue* args = config.FindDict("command-line-args");
   if (!args) {
     return true;
   }
 
   static const std::string_view kAllowedArgs[] = {
-      blink::switches::kSharedArrayBufferAllowedOrigins,
       blink::switches::kGpuRasterizationMSAASampleCount,
       blink::switches::kMinHeightForGpuRasterTile,
+      blink::switches::kForceGpuMemAvailableMb,
       switches::kEnableClippedImageScaling,
       switches::kEnableGpuBenchmarking,
       embedder_support::kOriginTrialPublicKey,
@@ -89,7 +94,6 @@ bool AddCommandLineArgsFromConfig(const base::Value::Dict& config,
       switches::kEnableFeatures,
       switches::kEnableLowEndDeviceMode,
       switches::kForceDeviceScaleFactor,
-      switches::kForceGpuMemAvailableMb,
       switches::kForceGpuMemDiscardableLimitMb,
       switches::kForceMaxTextureSize,
       switches::kGoogleApiKey,
@@ -105,10 +109,11 @@ bool AddCommandLineArgsFromConfig(const base::Value::Dict& config,
       switches::kVulkanSyncCpuMemoryLimitMb,
       switches::kWebglAntialiasingMode,
       switches::kWebglMSAASampleCount,
+      switches::kProtectedServiceWorkers,
   };
 
   for (const auto arg : *args) {
-    if (!base::Contains(kAllowedArgs, arg.first)) {
+    if (!std::ranges::contains(kAllowedArgs, arg.first)) {
       // TODO(crbug.com/40662865): Increase severity and return false
       // once we have a mechanism for soft transitions of supported arguments.
       LOG(WARNING) << "Unknown command-line arg: '" << arg.first
@@ -152,12 +157,32 @@ bool AddCommandLineArgsFromConfig(const base::Value::Dict& config,
   AppendToSwitch(switches::kDisableFeatures, features::kWebRtcHWDecoding.name,
                  command_line);
 
+  // Disable kLocalNetworkAccessChecks until fuchsia-dir:// is supported.
+  // TODO(crbug.com/451700528): Re-enable kLocalNetworkAccessChecks.
+  AppendToSwitch(switches::kDisableFeatures,
+                 network::features::kLocalNetworkAccessChecks.name,
+                 command_line);
+
   return true;
+}
+
+// Returns a list of ContentSettingsPattern from command line
+// --protected-service-workers.
+std::vector<ContentSettingsPattern> GetProtectedServiceWorkers() {
+  const auto tokens = base::SplitString(
+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+          switches::kProtectedServiceWorkers),
+      ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  std::vector<ContentSettingsPattern> patterns;
+  for (const auto& token : tokens) {
+    patterns.push_back(ContentSettingsPattern::FromString(token));
+  }
+  return patterns;
 }
 
 }  // namespace
 
-bool UpdateCommandLineFromConfigFile(const base::Value::Dict& config,
+bool UpdateCommandLineFromConfigFile(const base::DictValue& config,
                                      base::CommandLine* command_line) {
   // The FieldTrialList should be initialized only after config is loaded.
   CHECK(!base::FieldTrialList::GetInstance());
@@ -214,4 +239,23 @@ bool UpdateCommandLineFromConfigFile(const base::Value::Dict& config,
   }
 
   return true;
+}
+
+bool IsProtectedServiceWorker(const GURL& scope) {
+  static const auto protected_service_workers = GetProtectedServiceWorkers();
+  for (const auto& pattern : protected_service_workers) {
+    if (pattern.Matches(scope)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool AllowNotifications(const GURL& origin) {
+  // The hardware spec of smart displays is fairly low and can easily trigger
+  // the teardown of service workers. Without being protected, allowing the
+  // service worker using longliving functionalities like PushMessagingAPI or
+  // Notification permission as the dependency of PushMessagingAPI doesn't make
+  // sense.
+  return IsProtectedServiceWorker(origin);
 }

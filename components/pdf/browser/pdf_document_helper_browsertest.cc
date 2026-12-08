@@ -11,6 +11,7 @@
 #include "components/pdf/browser/pdf_document_helper_client.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/touch_selection_controller_client_manager.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_utils.h"
@@ -54,32 +55,33 @@ class FakePdfListener : public pdf::mojom::PdfListener {
               GetMostVisiblePageIndex,
               (GetMostVisiblePageIndexCallback callback),
               (override));
+#if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
+  MOCK_METHOD(void,
+              GetSaveDataBufferHandlerForDrive,
+              (pdf::mojom::SaveRequestType,
+               GetSaveDataBufferHandlerForDriveCallback callback),
+              (override));
+#endif  // BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
 };
 
 class TestPDFDocumentHelperClient : public PDFDocumentHelperClient {
  public:
   TestPDFDocumentHelperClient() = default;
-  ~TestPDFDocumentHelperClient() override = default;
   TestPDFDocumentHelperClient(const TestPDFDocumentHelperClient&) = delete;
   TestPDFDocumentHelperClient& operator=(const TestPDFDocumentHelperClient&) =
       delete;
+  ~TestPDFDocumentHelperClient() override = default;
 
   const gfx::SelectionBound& GetSelectionBoundStart() const { return start_; }
   const gfx::SelectionBound& GetSelectionBoundEnd() const { return end_; }
 
  private:
   // PDFDocumentHelperClient:
-  void UpdateContentRestrictions(content::RenderFrameHost* render_frame_host,
-                                 int content_restrictions) override {}
-  void OnSaveURL(content::WebContents* contents) override {}
-  void SetPluginCanSave(content::RenderFrameHost* render_frame_host,
-                        bool can_save) override {}
   void OnDidScroll(const gfx::SelectionBound& start,
                    const gfx::SelectionBound& end) override {
     start_ = start;
     end_ = end;
   }
-  void OnSearchifyStarted(content::WebContents* contents) override {}
 
  private:
   // The last bounds reported by PDFDocumentHelper.
@@ -225,10 +227,10 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, SelectionChanged) {
 
 // When selecting something, only the copy command id should be enabled.
 IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, IsCommandIdEnabledCopyEnabled) {
-  EXPECT_FALSE(
-      pdf_document_helper()->IsCommandIdEnabled(ui::TouchEditable::kCut));
-  EXPECT_FALSE(
-      pdf_document_helper()->IsCommandIdEnabled(ui::TouchEditable::kCopy));
+  EXPECT_FALSE(pdf_document_helper()->IsCommandIdEnabled(
+      std::to_underlying(ui::TouchEditable::MenuCommands::kCut)));
+  EXPECT_FALSE(pdf_document_helper()->IsCommandIdEnabled(
+      std::to_underlying(ui::TouchEditable::MenuCommands::kCopy)));
 
   constexpr gfx::PointF kLeft(1.0f, 1.0f);
   constexpr gfx::PointF kRight(5.0f, 5.0f);
@@ -236,17 +238,17 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, IsCommandIdEnabledCopyEnabled) {
   constexpr int32_t kRightHeight = 2;
   SelectionChanged(kLeft, kLeftHeight, kRight, kRightHeight);
 
-  EXPECT_FALSE(
-      pdf_document_helper()->IsCommandIdEnabled(ui::TouchEditable::kCut));
+  EXPECT_FALSE(pdf_document_helper()->IsCommandIdEnabled(
+      std::to_underlying(ui::TouchEditable::MenuCommands::kCut)));
 
 #if BUILDFLAG(IS_MAC)
   // Since macOS does not support Touch Selection Editing, the copy command is
   // not enabled.
-  EXPECT_FALSE(
-      pdf_document_helper()->IsCommandIdEnabled(ui::TouchEditable::kCopy));
+  EXPECT_FALSE(pdf_document_helper()->IsCommandIdEnabled(
+      std::to_underlying(ui::TouchEditable::MenuCommands::kCopy)));
 #else
-  EXPECT_TRUE(
-      pdf_document_helper()->IsCommandIdEnabled(ui::TouchEditable::kCopy));
+  EXPECT_TRUE(pdf_document_helper()->IsCommandIdEnabled(
+      std::to_underlying(ui::TouchEditable::MenuCommands::kCopy)));
 #endif  // BUILDFLAG(IS_MAC)
 }
 
@@ -255,7 +257,8 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, ExecuteCommandCopy) {
   base::UserActionTester action_tester;
   EXPECT_EQ(0, action_tester.GetActionCount("Copy"));
 
-  pdf_document_helper()->ExecuteCommand(ui::TouchEditable::kCopy, 0);
+  pdf_document_helper()->ExecuteCommand(
+      std::to_underlying(ui::TouchEditable::MenuCommands::kCopy), 0);
 
   EXPECT_EQ(1, action_tester.GetActionCount("Copy"));
 }

@@ -7,8 +7,8 @@
 
 class PrefService;
 
-// Returns whether the lens overlay is enabled.
-bool IsLensOverlayAvailable(const PrefService* prefs);
+// Returns whether the lens overlay is allowed by policy.
+bool IsLensOverlayAllowedByPolicy(const PrefService* prefs);
 
 // Whether the landscape orientation is allowed for Lens Overlay.
 bool IsLensOverlayLandscapeOrientationEnabled(const PrefService* prefs);
@@ -17,25 +17,10 @@ bool IsLensOverlayLandscapeOrientationEnabled(const PrefService* prefs);
 // instead of new tab.
 bool IsLensOverlaySameTabNavigationEnabled(const PrefService* prefs);
 
-// Returns whether LVF unified experience is enabled.
-bool IsLVFUnifiedExperienceEnabled(const PrefService* prefs);
-
 // Returns whether the escape hatch to LVF is enabled.
 bool IsLVFEscapeHatchEnabled(const PrefService* prefs);
 
-// Represents the possible onboarding treatments of Lens Overlay.
-enum class LensOverlayOnboardingTreatment {
-  // The default onboarding experience.
-  kDefaultOnboardingExperience = 0,
-  // The speedbump menu replaces the location bar button.
-  kSpeedbumpMenu = 1,
-  // The onboarding strings are updated.
-  kUpdatedOnboardingStrings = 2,
-  // The onboarding is presented with updated strings and graphics.
-  kUpdatedOnboardingStringsAndVisuals = 3,
-  kMaxValue = kUpdatedOnboardingStringsAndVisuals,
-};
-
-LensOverlayOnboardingTreatment GetLensOverlayOnboardingTreatment();
+// Returns whether the custom bottom sheet implementation is enabled.
+bool UseCustomLensOverlayBottomSheet();
 
 #endif  // IOS_CHROME_BROWSER_LENS_OVERLAY_COORDINATOR_LENS_OVERLAY_AVAILABILITY_H_

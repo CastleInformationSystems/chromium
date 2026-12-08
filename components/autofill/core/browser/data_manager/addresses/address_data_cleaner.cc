@@ -7,7 +7,9 @@
 #include <algorithm>
 
 #include "base/containers/to_vector.h"
+#include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
+#include "base/version_info/version_info.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
@@ -18,6 +20,7 @@
 #include "components/autofill/core/browser/metrics/autofill_metrics_utils.h"
 #include "components/autofill/core/common/autofill_clock.h"
 #include "components/autofill/core/common/autofill_constants.h"
+#include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/prefs/pref_service.h"
@@ -57,66 +60,88 @@ bool ShouldWaitForSync(syncer::SyncService* sync_service) {
          should_wait(syncer::DataType::CONTACT_INFO);
 }
 
-// - Merges local profiles occurring earlier in `profiles` with mergeable other
-//   local profiles later in `profiles`, deleting the earlier one.
-// - Deletes local profiles that are subsets of account profiles.
-// Mergability is determined using `comparator`.
+// Merges mergeable profiles in the `profiles` and deletes the subsets.
+// Unlike `DeduplicateProfiles()`, this supports both local and account profiles
+// and preserves the `initial_creator_id`.
+// The algorithm proceeds in two steps, such that the amount of retained
+// information is maximized without sending the data to the account if it was
+// stored locally. Note that due to normalisation, etc, even if `IsSubsetOf()`
+// is true, the information present in the subset can still look slightly
+// different from the superset and is therefore not silently merged. 1) Removes
+// all profiles that are subsets of another profile.
+//   If a profile is a subset of multiple other profiles, its usage history is
+//   merged with all of them. The silent updates that the subset may have
+//   contained are intentionally dropped, such that this information is not
+//   uploaded to the account without consent. For exact duplicates, keeping the
+//   account profile is preferred.
+// 2) Merges pairs of mergeable profiles into each other.
+//   To prevent silently introducing new information into the account,
+//   local profiles are never merged into account profiles.
 void DeduplicateProfiles(const AutofillProfileComparator& comparator,
                          std::vector<AutofillProfile> profiles,
                          AddressDataManager& adm) {
-  // Partition the profiles into local and account profiles:
-  // - Local: [profiles.begin(), account_profiles.begin()[
-  // - Account: account_profiles
-  auto account_profiles = std::ranges::stable_partition(
-      profiles, std::not_fn(&AutofillProfile::IsAccountProfile));
+  SCOPED_UMA_HISTOGRAM_TIMER("Autofill.Timing.DeduplicateProfiles");
+  std::set<std::string> guids_to_delete;
 
-  size_t num_profiles_deleted = 0;
-  for (auto local_profile_it = profiles.begin();
-       local_profile_it != account_profiles.begin(); ++local_profile_it) {
-    // If possible, merge `*local_profile_it` with another local profile and
-    // remove it.
-    if (auto merge_candidate = std::ranges::find_if(
-            local_profile_it + 1, account_profiles.begin(),
-            [&](const AutofillProfile& local_profile2) {
-              return comparator.AreMergeable(*local_profile_it, local_profile2);
-            });
-        merge_candidate != account_profiles.begin()) {
-      merge_candidate->MergeDataFrom(*local_profile_it,
-                                     comparator.app_locale());
-      adm.UpdateProfile(*merge_candidate);
-      adm.RemoveProfile(local_profile_it->guid());
-      num_profiles_deleted++;
-      continue;
-    }
-    // `*local_profile_it` is not mergeable with another local profile. But it
-    // might be a subset of an account profile and can thus be removed.
-    if (auto superset_account_profile = std::ranges::find_if(
-            account_profiles,
-            [&](const AutofillProfile& account_profile) {
-              return comparator.AreMergeable(*local_profile_it,
-                                             account_profile) &&
-                     local_profile_it->IsSubsetOf(comparator, account_profile);
-            });
-        superset_account_profile != profiles.end()) {
-      adm.RemoveProfile(local_profile_it->guid());
-      num_profiles_deleted++;
-      // Account profiles track from which service they originate. This allows
-      // Autofill to distinguish between Chrome and non-Chrome account
-      // profiles and measure the added utility of non-Chrome profiles. Since
-      // the `superset_account_profile` matched the information that was already
-      // present in Autofill (`*local_profile_it`), the account profile doesn't
-      // provide any utility. To capture this in the metric, the merged
-      // profile is treated as a Chrome account profile.
-      superset_account_profile->set_initial_creator_id(
-          AutofillProfile::kInitialCreatorOrModifierChrome);
-      superset_account_profile->set_last_modifier_id(
-          AutofillProfile::kInitialCreatorOrModifierChrome);
-      adm.UpdateProfile(*superset_account_profile);
-      continue;
+  for (const AutofillProfile& profile : profiles) {
+    // Returns true if `profile` is a subset of `superset`.
+    auto is_subset = [&](const AutofillProfile& superset) {
+      if (!profile.IsSubsetOf(comparator, superset)) {
+        return false;
+      }
+      if (!superset.IsSubsetOf(comparator, profile)) {
+        // `profile` is a strict subset of `other_profile`.
+        return true;
+      }
+      if (profile.record_type() != superset.record_type()) {
+        return profile.record_type() ==
+               AutofillProfile::RecordType::kLocalOrSyncable;
+      }
+
+      return profile.guid() < superset.guid();
+    };
+
+    for (AutofillProfile& superset : profiles) {
+      if (guids_to_delete.contains(superset.guid()) || !is_subset(superset)) {
+        continue;
+      }
+      guids_to_delete.insert(profile.guid());
+      superset.usage_history().MergeUsageHistories(profile.usage_history());
+      adm.UpdateProfile(superset);
     }
   }
+
+  // Move account profiles to the front of the vector.
+  std::ranges::partition(profiles,
+                         std::mem_fn(&AutofillProfile::IsAccountProfile));
+
+  // Deduplicate mergeable profiles. Merging always to the latter profile is
+  // safe because:
+  // 1. If the record type is the same, it doesn't matter.
+  // 2. If the record type is different, the local profile will be latter.
+  for (auto profile_it = profiles.begin(); profile_it != profiles.end();
+       ++profile_it) {
+    if (guids_to_delete.contains(profile_it->guid())) {
+      continue;
+    }
+    // If possible, merge `*profile_it` with another profile and remove it.
+    if (auto merge_candidate = std::find_if(
+            profile_it + 1, profiles.end(),
+            [&](const AutofillProfile& other_profile) {
+              return !guids_to_delete.contains(other_profile.guid()) &&
+                     comparator.AreMergeable(*profile_it, other_profile);
+            });
+        merge_candidate != profiles.end()) {
+      merge_candidate->MergeDataFrom(*profile_it, comparator.app_locale());
+      adm.UpdateProfile(*merge_candidate);
+      guids_to_delete.insert(profile_it->guid());
+    }
+  }
+  for (const std::string& guid : guids_to_delete) {
+    adm.RemoveProfile(guid, /*non_permanent_account_profile_removal=*/true);
+  }
   autofill_metrics::LogNumberOfProfilesRemovedDuringDedupe(
-      num_profiles_deleted);
+      guids_to_delete.size());
 }
 
 template <typename T, typename Proj>
@@ -178,15 +203,20 @@ void AddressDataCleaner::MaybeCleanupAddressData() {
   }
   are_cleanups_pending_ = false;
 
-  // Ensure that deduplication is only run one per milestone.
+  int chrome_version_major = version_info::GetMajorVersionNumberAsInt();
+  // Ensure that deduplication is only run once per milestone, unless it is
+  // explicitly always enabled.
   if (pref_service_->GetInteger(prefs::kAutofillLastVersionDeduped) <
-      CHROME_VERSION_MAJOR) {
+          chrome_version_major ||
+      base::FeatureList::IsEnabled(
+          features::debug::kAutofillSkipDeduplicationRequirements)) {
     pref_service_->SetInteger(prefs::kAutofillLastVersionDeduped,
-                              CHROME_VERSION_MAJOR);
+                              chrome_version_major);
     ApplyDeduplicationRoutine();
   }
 
   // Other cleanups are performed on every browser start.
+  MigratePhoneticNames();
   DeleteDisusedAddresses();
 }
 
@@ -201,47 +231,6 @@ AddressDataCleaner::CalculateMinimalIncompatibleProfileWithTypeSets(
       [](const AutofillProfile* other, FieldTypeSet s) {
         return DifferingProfileWithTypeSet(other, s);
       });
-}
-
-// static
-bool AddressDataCleaner::IsTokenLowQualityForDeduplicationPurposes(
-    const AutofillProfile& profile,
-    FieldType type) {
-  // A token is considered low quality for deduplication purposes, if the
-  // majority of its observers are "bad", as defined by the switch below.
-  auto [count_good, count_bad] =
-      CountObservationsByQualityForDeduplicationPurposes(
-          profile.token_quality().GetObservationTypesForFieldType(type));
-  return count_good + count_bad >= 4 && count_bad - count_good >= 2;
-}
-
-// static
-std::pair<size_t, size_t>
-AddressDataCleaner::CountObservationsByQualityForDeduplicationPurposes(
-    base::span<const ProfileTokenQuality::ObservationType> observations) {
-  using ObservationType = ProfileTokenQuality::ObservationType;
-  size_t count_good = 0, count_bad = 0;
-  for (ObservationType observation : observations) {
-    switch (observation) {
-      case ObservationType::kAccepted:
-        count_good++;
-        break;
-      case ObservationType::kEditedToSimilarValue:
-      case ObservationType::kEditedToDifferentTokenOfSameProfile:
-      case ObservationType::kEditedToSameTokenOfOtherProfile:
-      case ObservationType::kEditedToDifferentTokenOfOtherProfile:
-      case ObservationType::kEditedFallback:
-        count_bad++;
-        break;
-      case ObservationType::kUnknown:
-      case ObservationType::kPartiallyAccepted:
-      case ObservationType::kEditedValueCleared:
-        // These observation types are considered neutral. They are irrelevant
-        // for deduplication purposes.
-        break;
-    }
-  }
-  return {count_good, count_bad};
 }
 
 void AddressDataCleaner::ApplyDeduplicationRoutine() {
@@ -277,10 +266,26 @@ void AddressDataCleaner::ApplyDeduplicationRoutine() {
       std::move(deduplicated_profiles), *address_data_manager_);
 }
 
+void AddressDataCleaner::MigratePhoneticNames() {
+  if (!base::FeatureList::IsEnabled(
+          features::kAutofillSupportPhoneticNameForJP)) {
+    return;
+  }
+  int migrated_names = 0;
+  for (const AutofillProfile* profile : address_data_manager_->GetProfiles()) {
+    if (profile->GetNameInfo().HasNameEligibleForPhoneticNameMigration()) {
+      AutofillProfile profile_to_migrate = *profile;
+      profile_to_migrate.MigrateRegularNameToPhoneticName();
+      address_data_manager_->UpdateProfile(profile_to_migrate);
+      migrated_names++;
+    }
+  }
+  autofill_metrics::LogNumberOfNamesMigratedDuringCleanup(migrated_names);
+}
+
 void AddressDataCleaner::DeleteDisusedAddresses() {
-  const std::vector<const AutofillProfile*>& profiles =
-      address_data_manager_->GetProfilesByRecordType(
-          AutofillProfile::RecordType::kLocalOrSyncable);
+  std::vector<const AutofillProfile*> profiles =
+      address_data_manager_->GetProfiles();
   // Early return to prevent polluting metrics with uninteresting events.
   if (profiles.empty()) {
     return;
@@ -295,7 +300,9 @@ void AddressDataCleaner::DeleteDisusedAddresses() {
     }
   }
   for (const std::string& guid : guids_to_delete) {
-    address_data_manager_->RemoveProfile(guid);
+    address_data_manager_->RemoveProfile(
+        guid,
+        /*non_permanent_account_profile_removal=*/true);
   }
   autofill_metrics::LogNumberOfAddressesDeletedForDisuse(
       guids_to_delete.size());
@@ -312,6 +319,12 @@ void AddressDataCleaner::OnStateChanged(syncer::SyncService* sync_service) {
   if (!address_data_manager_->IsAwaitingPendingAddressChanges()) {
     MaybeCleanupAddressData();
   }
+}
+
+void AddressDataCleaner::OnSyncShutdown(syncer::SyncService*) {
+  // Unreachable, since the service owning this instance is Shutdown() before
+  // the SyncService.
+  NOTREACHED();
 }
 
 }  // namespace autofill

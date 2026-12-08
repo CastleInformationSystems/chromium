@@ -13,9 +13,9 @@
 #include <linux/media.h>
 #include <sys/ioctl.h>
 
+#include <algorithm>
 #include <memory>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_macros.h"
@@ -356,7 +356,7 @@ void V4L2StatelessVideoDecoderBackend::SurfaceReady(
   // produces multiple surfaces with the same |bitstream_id|, so we shouldn't
   // remove the timestamp from the cache.
   const auto it = bitstream_id_to_timestamp_.Peek(bitstream_id);
-  CHECK(it != bitstream_id_to_timestamp_.end(), base::NotFatalUntil::M130);
+  CHECK(it != bitstream_id_to_timestamp_.end());
   base::TimeDelta timestamp = it->second;
 
   dec_surface->SetVisibleRect(visible_rect);
@@ -475,7 +475,7 @@ bool V4L2StatelessVideoDecoderBackend::PumpDecodeTask() {
         }
 
         decoder_->SetStream(current_decode_request_->bitstream_id,
-                            *current_decode_request_->buffer);
+                            current_decode_request_->buffer);
         break;
 
       case AcceleratedVideoDecoder::kRanOutOfSurfaces:
@@ -540,7 +540,7 @@ void V4L2StatelessVideoDecoderBackend::PumpOutputSurfaces() {
           const auto flat_timestamp = timestamp.InMilliseconds();
           // TODO(b/190615065) |flat_timestamp| might be repeated with H.264
           // bitstreams, investigate why, and change the if() to DCHECK().
-          if (base::Contains(enqueuing_timestamps_, flat_timestamp)) {
+          if (enqueuing_timestamps_.contains(flat_timestamp)) {
             const auto decoding_begin = enqueuing_timestamps_[flat_timestamp];
             const auto decoding_end = base::TimeTicks::Now();
             UMA_HISTOGRAM_TIMES("Media.PlatformVideoDecoding.Decode",
@@ -607,7 +607,6 @@ bool V4L2StatelessVideoDecoderBackend::ApplyResolution(
   format.fmt.pix_mp.width = pic_size.width();
   format.fmt.pix_mp.height = pic_size.height();
   if (device_->Ioctl(VIDIOC_S_FMT, &format) != 0) {
-    RecordVidiocIoctlErrorUMA(VidiocIoctlRequests::kVidiocSFmt);
     VPLOGF(1) << "Failed setting OUTPUT format";
     return false;
   }
@@ -716,7 +715,7 @@ bool V4L2StatelessVideoDecoderBackend::IsSupportedProfile(
     for (const auto& entry : profiles)
       supported_profiles_.push_back(entry.profile);
   }
-  return base::Contains(supported_profiles_, profile);
+  return std::ranges::contains(supported_profiles_, profile);
 }
 
 bool V4L2StatelessVideoDecoderBackend::CreateDecoder() {
@@ -746,7 +745,7 @@ bool V4L2StatelessVideoDecoderBackend::CreateDecoder() {
     decoder_ = std::make_unique<VP9Decoder>(
         std::make_unique<V4L2VideoDecoderDelegateVP9>(this, device_.get()),
         profile_, color_space_);
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(USE_AV1_HW_DECODER)
   } else if (profile_ >= AV1PROFILE_MIN && profile_ <= AV1PROFILE_MAX) {
     decoder_ = std::make_unique<AV1Decoder>(
         std::make_unique<V4L2VideoDecoderDelegateAV1>(this, device_.get()),

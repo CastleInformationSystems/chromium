@@ -10,19 +10,21 @@
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
 #include "chrome/browser/ash/ownership/owner_settings_service_ash.h"
 #include "chrome/browser/ash/ownership/owner_settings_service_ash_factory.h"
-#include "chrome/browser/ash/policy/core/device_policy_builder.h"
 #include "chrome/browser/ash/settings/cros_settings_holder.h"
-#include "chrome/browser/ash/settings/device_settings_cache.h"
 #include "chrome/browser/ash/settings/device_settings_service.h"
+#include "chrome/browser/ash/settings/scoped_test_device_settings_service.h"
 #include "chrome/browser/ash/settings/stats_reporting_controller.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/metrics/chrome_metrics_service_client.h"
 #include "chrome/browser/metrics/profile_pref_names.h"
 #include "chrome/browser/net/fake_nss_service.h"
 #include "chrome/browser/prefs/browser_prefs.h"
+#include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chromeos/ash/components/dbus/session_manager/fake_session_manager_client.h"
+#include "chromeos/ash/components/policy/device_policy/device_policy_builder.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
+#include "chromeos/ash/components/settings/device_settings_cache.h"
 #include "components/metrics/metrics_state_manager.h"
 #include "components/metrics/test/test_enabled_state_provider.h"
 #include "components/metrics/test/test_metrics_service_client.h"
@@ -94,16 +96,16 @@ class TestMetricsConsentHandler : public MetricsConsentHandler {
   ~TestMetricsConsentHandler() override = default;
 
   void GetMetricsConsentState() {
-    base::Value::List args;
+    base::ListValue args;
     args.Append("callback-id");
     HandleGetMetricsConsentState(args);
   }
 
   void UpdateMetricsConsent(bool metrics_consent) {
-    base::Value::List args;
+    base::ListValue args;
     args.Append("callback-id");
 
-    base::Value::Dict dict;
+    base::DictValue dict;
     dict.Set("consent", metrics_consent);
     args.Append(std::move(dict));
 
@@ -120,7 +122,8 @@ class MetricsConsentHandlerTest : public testing::Test {
   ~MetricsConsentHandlerTest() override = default;
 
   std::unique_ptr<TestingProfile> RegisterOwner(const AccountId& account_id) {
-    DeviceSettingsService::Get()->SetSessionManager(
+    DeviceSettingsService::Get()->StartProcessing(
+        TestingBrowserProcess::GetGlobal()->local_state(),
         &fake_session_manager_client_, owner_keys);
     std::unique_ptr<TestingProfile> owner = CreateUser(kOwner, owner_keys);
     test_user_manager_->AddUserWithAffiliationAndTypeAndProfile(
@@ -176,7 +179,8 @@ class MetricsConsentHandlerTest : public testing::Test {
 
     // Keys to be used for testing.
     non_owner_keys->SetPublicKeyFromPrivateKey(*device_policy_.GetSigningKey());
-    owner_keys->ImportPrivateKeyAndSetPublicKey(device_policy_.GetSigningKey());
+    owner_keys->ImportPrivateKeyAndSetPublicKey(
+        *device_policy_.GetSigningKey());
 
     content::RunAllTasksUntilIdle();
 
@@ -218,7 +222,7 @@ class MetricsConsentHandlerTest : public testing::Test {
         return false;
       }
 
-      const base::Value::Dict& metrics_consent_state = data->arg3()->GetDict();
+      const base::DictValue& metrics_consent_state = data->arg3()->GetDict();
       *pref_name = *metrics_consent_state.FindString("prefName");
       *is_configurable = *metrics_consent_state.FindBool("isConfigurable");
 

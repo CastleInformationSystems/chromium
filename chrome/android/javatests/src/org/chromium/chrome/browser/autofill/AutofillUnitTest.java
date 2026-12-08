@@ -69,8 +69,7 @@ public class AutofillUnitTest {
                             new AutofillPopup(
                                     sActivityTestRule.getActivity(),
                                     anchorView,
-                                    mMockAutofillCallback,
-                                    null);
+                                    mMockAutofillCallback);
                     mAutofillPopup.filterAndShow(new AutofillSuggestion[0], /* isRtl= */ false);
                 });
     }
@@ -109,14 +108,12 @@ public class AutofillUnitTest {
             new AutofillSuggestion.Builder()
                     .setLabel("Sherlock Holmes")
                     .setSubLabel("221B Baker Street")
-                    .setItemTag("")
                     .setSuggestionType(SuggestionType.ADDRESS_ENTRY)
                     .setFeatureForIph("")
                     .build(),
             new AutofillSuggestion.Builder()
                     .setLabel("Arthur Dent")
                     .setSubLabel("West Country")
-                    .setItemTag("")
                     .setSuggestionType(SuggestionType.ADDRESS_ENTRY)
                     .setFeatureForIph("")
                     .build()
@@ -128,35 +125,30 @@ public class AutofillUnitTest {
             new AutofillSuggestion.Builder()
                     .setLabel("Sherlock Holmes")
                     .setSubLabel("221B Baker Street")
-                    .setItemTag("")
                     .setSuggestionType(SuggestionType.ADDRESS_ENTRY)
                     .setFeatureForIph("")
                     .build(),
             new AutofillSuggestion.Builder()
                     .setLabel("Arthur Dent")
                     .setSubLabel("West Country")
-                    .setItemTag("")
                     .setSuggestionType(SuggestionType.ADDRESS_ENTRY)
                     .setFeatureForIph("")
                     .build(),
             new AutofillSuggestion.Builder()
                     .setLabel("Arthos")
                     .setSubLabel("France")
-                    .setItemTag("")
                     .setSuggestionType(SuggestionType.ADDRESS_ENTRY)
                     .setFeatureForIph("")
                     .build(),
             new AutofillSuggestion.Builder()
                     .setLabel("Porthos")
                     .setSubLabel("France")
-                    .setItemTag("")
                     .setSuggestionType(SuggestionType.ADDRESS_ENTRY)
                     .setFeatureForIph("")
                     .build(),
             new AutofillSuggestion.Builder()
                     .setLabel("Aramis")
                     .setSubLabel("France")
-                    .setItemTag("")
                     .setSuggestionType(SuggestionType.ADDRESS_ENTRY)
                     .setFeatureForIph("")
                     .build()

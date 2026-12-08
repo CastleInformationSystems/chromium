@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <functional>
 #include <memory>
 #include <ostream>
 #include <utility>
@@ -10,9 +11,12 @@
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/memory/ptr_util.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "crypto/keypair.h"
 #include "net/base/completion_once_callback.h"
 #include "net/base/elements_upload_data_stream.h"
 #include "net/base/ip_address.h"
@@ -21,6 +25,8 @@
 #include "net/base/upload_data_stream.h"
 #include "net/cert/mock_cert_verifier.h"
 #include "net/cert/multi_log_ct_verifier.h"
+#include "net/cert/x509_certificate.h"
+#include "net/cert/x509_util.h"
 #include "net/dns/mapped_host_resolver.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/http/http_auth_handler_factory.h"
@@ -31,10 +37,13 @@
 #include "net/http/transport_security_state.h"
 #include "net/log/net_log_with_source.h"
 #include "net/proxy_resolution/configured_proxy_resolution_service.h"
+#include "net/quic/crypto/proof_source_chromium.h"
 #include "net/quic/crypto_test_utils_chromium.h"
 #include "net/quic/quic_context.h"
 #include "net/socket/client_socket_factory.h"
-#include "net/ssl/ssl_config_service_defaults.h"
+#include "net/ssl/ssl_config_service.h"
+#include "net/ssl/test_ssl_config_service.h"
+#include "net/test/cert_builder.h"
 #include "net/test/cert_test_util.h"
 #include "net/test/gtest_util.h"
 #include "net/test/test_data_directory.h"
@@ -71,10 +80,9 @@ class TestTransactionFactory : public HttpTransactionFactory {
   ~TestTransactionFactory() override = default;
 
   // HttpTransactionFactory methods
-  int CreateTransaction(RequestPriority priority,
-                        std::unique_ptr<HttpTransaction>* trans) override {
-    *trans = std::make_unique<HttpNetworkTransaction>(priority, session_.get());
-    return OK;
+  std::unique_ptr<HttpTransaction> CreateTransaction(
+      RequestPriority priority) override {
+    return std::make_unique<HttpNetworkTransaction>(priority, session_.get());
   }
 
   HttpCache* GetCache() override { return nullptr; }
@@ -89,12 +97,25 @@ class TestTransactionFactory : public HttpTransactionFactory {
 
 class QuicEndToEndTest : public ::testing::Test, public WithTaskEnvironment {
  protected:
-  QuicEndToEndTest()
-      : host_resolver_(CreateResolverImpl()),
-        ssl_config_service_(std::make_unique<SSLConfigServiceDefaults>()),
+  explicit QuicEndToEndTest(
+      base::test::TaskEnvironment::TimeSource time_source =
+          base::test::TaskEnvironment::TimeSource::DEFAULT)
+      : WithTaskEnvironment(time_source),
+        host_resolver_(CreateResolverImpl()),
+        ssl_config_service_(
+            std::make_unique<TestSSLConfigService>(SSLContextConfig())),
         proxy_resolution_service_(
             ConfiguredProxyResolutionService::CreateDirect()),
         auth_handler_factory_(HttpAuthHandlerFactory::CreateDefault()) {
+    std::unique_ptr<CertBuilder> cert =
+        std::move(CertBuilder::CreateSimpleChain(1)[0]);
+    cert->SetSubjectAltName("test.example.com");
+    // ProofSourceChromium assumes the leaf cert uses an RSA key.
+    cert->UseKeyFromFile(GetTestCertsDirectory().AppendASCII("rsa-2048-1.key"));
+    cert_key_ = crypto::keypair::PrivateKey(
+        bssl::UpRef(cert->GetKey()), crypto::SubtlePassKey::ForTesting());
+    cert_ = cert->GetX509CertificateChain();
+
     request_.method = "GET";
     request_.url = GURL("https://test.example.com/");
     request_.load_flags = 0;
@@ -114,13 +135,6 @@ class QuicEndToEndTest : public ::testing::Test, public WithTaskEnvironment {
     session_context_.http_user_agent_settings = &http_user_agent_settings_;
     session_context_.http_auth_handler_factory = auth_handler_factory_.get();
     session_context_.http_server_properties = &http_server_properties_;
-
-    CertVerifyResult verify_result;
-    verify_result.verified_cert =
-        ImportCertFromFile(GetTestCertsDirectory(), "quic-chain.pem");
-    cert_verifier_.AddResultForCertAndHost(verify_result.verified_cert.get(),
-                                           "test.example.com", verify_result,
-                                           OK);
   }
 
   // Creates a mock host resolver in which test.example.com
@@ -144,7 +158,7 @@ class QuicEndToEndTest : public ::testing::Test, public WithTaskEnvironment {
     // To simplify the test, and avoid the race with the HTTP request, we force
     // QUIC for these requests.
     quic_context_.params()->origins_to_force_quic_on.insert(
-        HostPortPair::FromString("test.example.com:443"));
+        url::SchemeHostPort("https", "test.example.com", 443));
 
     transaction_factory_ = std::make_unique<TestTransactionFactory>(
         session_params_, session_context_);
@@ -154,19 +168,29 @@ class QuicEndToEndTest : public ::testing::Test, public WithTaskEnvironment {
 
   // Starts the QUIC server listening on a random port.
   void StartServer() {
+    std::unique_ptr<ProofSourceChromium> proof_source =
+        std::make_unique<ProofSourceChromium>();
+    CertificateList cert_list;
+    cert_list.push_back(cert_);
+    proof_source->InitializeFromCertAndKey(cert_list, *cert_key_);
     server_address_ = IPEndPoint(IPAddress(127, 0, 0, 1), 0);
     server_config_.SetInitialStreamFlowControlWindowToSend(
         quic::test::kInitialStreamFlowControlWindowForTest);
     server_config_.SetInitialSessionFlowControlWindowToSend(
         quic::test::kInitialSessionFlowControlWindowForTest);
     server_ = std::make_unique<QuicSimpleServer>(
-        net::test::ProofSourceForTestingChromium(), server_config_,
-        server_config_options_, AllSupportedQuicVersions(),
-        &memory_cache_backend_);
+        std::move(proof_source), server_config_, server_config_options_,
+        AllSupportedQuicVersions(), &memory_cache_backend_);
     server_->Listen(server_address_);
     server_address_ = server_->server_address();
     server_->StartReading();
     server_started_ = true;
+
+    CertVerifyResult verify_result;
+    verify_result.verified_cert = cert_list[0];
+    cert_verifier_.AddResultForCertAndHost(verify_result.verified_cert.get(),
+                                           "test.example.com", verify_result,
+                                           OK);
   }
 
   // Adds an entry to the cache used by the QUIC server to serve
@@ -217,8 +241,10 @@ class QuicEndToEndTest : public ::testing::Test, public WithTaskEnvironment {
   QuicContext quic_context_;
   MappedHostResolver host_resolver_;
   MockCertVerifier cert_verifier_;
+  std::optional<crypto::keypair::PrivateKey> cert_key_;
+  scoped_refptr<X509Certificate> cert_;
   TransportSecurityState transport_security_state_;
-  std::unique_ptr<SSLConfigServiceDefaults> ssl_config_service_;
+  std::unique_ptr<TestSSLConfigService> ssl_config_service_;
   std::unique_ptr<ProxyResolutionService> proxy_resolution_service_;
   std::unique_ptr<HttpAuthHandlerFactory> auth_handler_factory_;
   StaticHttpUserAgentSettings http_user_agent_settings_ = {"*", "test-ua"};
@@ -251,12 +277,7 @@ TEST_F(QuicEndToEndTest, LargeGetWithNoPacketLoss) {
   CheckResponse(consumer, "HTTP/1.1 200", response);
 }
 
-// crbug.com/559173
-#if defined(THREAD_SANITIZER)
-TEST_F(QuicEndToEndTest, DISABLED_LargePostWithNoPacketLoss) {
-#else
 TEST_F(QuicEndToEndTest, LargePostWithNoPacketLoss) {
-#endif
   InitializePostRequest(1024 * 1024);
 
   AddToCache(request_.url.PathForRequest(), 200, "OK", kResponseBody);
@@ -268,12 +289,7 @@ TEST_F(QuicEndToEndTest, LargePostWithNoPacketLoss) {
   CheckResponse(consumer, "HTTP/1.1 200", kResponseBody);
 }
 
-// crbug.com/559173
-#if defined(THREAD_SANITIZER)
-TEST_F(QuicEndToEndTest, DISABLED_LargePostWithPacketLoss) {
-#else
 TEST_F(QuicEndToEndTest, LargePostWithPacketLoss) {
-#endif
   // FLAGS_fake_packet_loss_percentage = 30;
   InitializePostRequest(1024 * 1024);
 
@@ -286,12 +302,7 @@ TEST_F(QuicEndToEndTest, LargePostWithPacketLoss) {
   CheckResponse(consumer, "HTTP/1.1 200", kResponseBody);
 }
 
-// crbug.com/536845
-#if defined(THREAD_SANITIZER)
-TEST_F(QuicEndToEndTest, DISABLED_UberTest) {
-#else
 TEST_F(QuicEndToEndTest, UberTest) {
-#endif
   // FLAGS_fake_packet_loss_percentage = 30;
 
   AddToCache(request_.url.PathForRequest(), 200, "OK", kResponseBody);
@@ -309,10 +320,6 @@ TEST_F(QuicEndToEndTest, UberTest) {
 }
 
 TEST_F(QuicEndToEndTest, EnableMLKEM) {
-  // Enable ML-KEM on the client.
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures({features::kPostQuantumKyber}, {});
-
   // Configure the server to only support ML-KEM.
   server_->crypto_config()->set_preferred_groups({SSL_GROUP_X25519_MLKEM768});
 
@@ -327,24 +334,143 @@ TEST_F(QuicEndToEndTest, EnableMLKEM) {
             SSL_GROUP_X25519_MLKEM768);
 }
 
-TEST_F(QuicEndToEndTest, MLKEMDisabled) {
-  // Disable ML-KEM on the client.
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures({}, {features::kPostQuantumKyber});
+#if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+class QuicEndToEndMTCTest : public QuicEndToEndTest {
+ public:
+  QuicEndToEndMTCTest()
+      : QuicEndToEndTest(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
+    feature_list_.InitWithFeatures(
+        {{features::kTLSTrustAnchorIDs, features::kVerifyMTCs}}, {});
+  }
 
-  // Configure the server to only support ML-KEM.
-  server_->crypto_config()->set_preferred_groups({SSL_GROUP_X25519_MLKEM768});
+  void SetUp() override {
+    auto leaf = std::move(CertBuilder::CreateSimpleChain(1)[0]);
+    leaf->SetSubjectAltName("test.example.com");
+    // ProofSourceChromium assumes the leaf cert uses an RSA key.
+    ASSERT_TRUE(leaf->UseKeyFromFile(
+        GetTestCertsDirectory().AppendASCII("rsa-2048-1.key")));
+    cert_key_ = crypto::keypair::PrivateKey(
+        bssl::UpRef(leaf->GetKey()), crypto::SubtlePassKey::ForTesting());
 
+    // This is the log ID for the MTC experiment (see log_id in
+    // root_store.textproto). It doesn't actually matter for this test.
+    constexpr uint8_t kMtcLogId[] = {0x82, 0xda, 0x4b, 0x30, 0x08};
+    // This is the base ID for the MTC experiment (see kMtcExperimentBaseId in
+    // quic_chromium_client_session.cc).
+    constexpr uint8_t kMtcBaseId[] = {0x82, 0xda, 0x4b, 0x30, 0x07};
+    MtcLogBuilder mtc_log(kMtcLogId, kMtcBaseId);
+    uint64_t leaf_index = mtc_log.AddEntry(*leaf);
+    mtc_log.AdvanceLandmark();
+    auto leaf_der = mtc_log.CreateSignaturelessCertificate(leaf_index);
+    ASSERT_TRUE(leaf_der);
+    cert_ = X509Certificate::CreateFromBytes(*leaf_der);
+    ASSERT_TRUE(cert_);
+
+    // This is a fake trust anchor ID formed from the base ID above. (We could
+    // make one that actually matches the generated landmark number from
+    // mtc_log, but it doesn't matter for this test.)
+    const auto kMtcTrustAnchorId =
+        x509_util::AppendOidComponent(kMtcBaseId, 0x01);
+
+    SSLContextConfig config;
+    config.mtc_trust_anchor_ids = {{kMtcTrustAnchorId}};
+    config.mtc_update_time_seconds =
+        (base::Time::Now() - kMtcUpdateAge).InMillisecondsSinceUnixEpoch() /
+        1000;
+    ssl_config_service_->UpdateSSLConfigAndNotify(config);
+
+    QuicEndToEndTest::SetUp();
+  }
+
+  static constexpr base::TimeDelta kMtcUpdateAge = base::Hours(42);
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+TEST_F(QuicEndToEndMTCTest, SimpleConnection) {
   AddToCache(request_.url.PathForRequest(), 200, "OK", kResponseBody);
 
+  base::HistogramTester histograms;
   TestTransactionConsumer consumer(DEFAULT_PRIORITY,
                                    transaction_factory_.get());
   consumer.Start(&request_, NetLogWithSource());
+  ASSERT_NO_FATAL_FAILURE(
+      CheckResponse(consumer, "HTTP/1.1 200", kResponseBody));
 
-  // Connection should fail because there's no supported group in common between
-  // client and server.
-  EXPECT_EQ(consumer.error(), net::ERR_QUIC_PROTOCOL_ERROR);
+  EXPECT_EQ(consumer.response_info()->ssl_info.cert->signature_algorithm(),
+            bssl::SignatureAlgorithm::kMtcProofDraftDavidben08);
+
+  // Not logged, since the server is not configured to reply with a TAI.
+  // TODO(crbug.com/482083310): add tests of other cases.
+  histograms.ExpectTotalCount("Net.QuicSession.MTCLandmarkDelta.OldClient", 0);
+  histograms.ExpectTotalCount("Net.QuicSession.MTCLandmarkDelta.CurrentClient",
+                              0);
+  histograms.ExpectTotalCount(
+      "Net.QuicSession.MTCLandmarkDelta.OldClient.NewConnection", 0);
+  histograms.ExpectTotalCount(
+      "Net.QuicSession.MTCLandmarkDelta.CurrentClient.NewConnection", 0);
+  histograms.ExpectTotalCount(
+      "Net.QuicSession.MTCLandmarkDelta.OldClient.Resumption", 0);
+  histograms.ExpectTotalCount(
+      "Net.QuicSession.MTCLandmarkDelta.CurrentClient.Resumption", 0);
+
+  histograms.ExpectTimeBucketCount("Net.QuicSession.MTCMetadataAge",
+                                   kMtcUpdateAge, 1);
+
+  histograms.ExpectUniqueSample("Net.QuicSession.HasMTCMetadata", /*sample=*/1,
+                                /*expected_bucket_count=*/1);
+
+  histograms.ExpectUniqueSample("Net.QuicSession.MTCResult",
+                                /*sample=*/MTCResult::kValidMTC,
+                                /*expected_bucket_count=*/1);
+
+  histograms.ExpectUniqueSample(
+      "Net.QuicSession.CertVerificationResult.MTCAdvertised",
+      /*sample=*/-net::OK,
+      /*expected_bucket_count=*/1);
+  histograms.ExpectUniqueSample(
+      "Net.QuicSession.CertVerificationResult.MTCAdvertised.NewConnection",
+      /*sample=*/-net::OK,
+      /*expected_bucket_count=*/1);
+  // TODO(crbug.com/482083310): add tests of histograms in the resumption case.
+  histograms.ExpectTotalCount(
+      "Net.QuicSession.CertVerificationResult.MTCAdvertised.Resumption", 0);
+
+  histograms.ExpectUniqueSample(
+      "Net.QuicSession.CertVerificationResult.MTCReceived",
+      /*sample=*/-net::OK,
+      /*expected_bucket_count=*/1);
+  histograms.ExpectUniqueSample(
+      "Net.QuicSession.CertVerificationResult.MTCReceived.NewConnection",
+      /*sample=*/-net::OK,
+      /*expected_bucket_count=*/1);
+  histograms.ExpectTotalCount(
+      "Net.QuicSession.CertVerificationResult.MTCReceived.Resumption", 0);
+
+  // A mock time is used, and is not advanced during the test, but there was
+  // still some flaky failures where the histogram had a non-zero number. I'm
+  // not sure it is actually the cause, but apparently the test framework may
+  // automatically advance the mocked time if the threadpool has delayed tasks
+  // (see
+  // https://crsrc.org/c/base/test/task_environment.h;drc=e63596721df61bbc199c38c4a102597ad81ad154;l=106)
+  // Therefore we only check that the metric is present, but don't try to check
+  // the value.
+  histograms.ExpectTotalCount("Net.QuicSession.HandshakeConfirmedTime.MTC", 1);
+  histograms.ExpectTotalCount(
+      "Net.QuicSession.HandshakeConfirmedTime.MTC.NewConnection", 1);
+  histograms.ExpectTotalCount(
+      "Net.QuicSession.HandshakeConfirmedTime.MTC.Resumption", 0);
+
+  // Should be logged, but we don't know what the exact value will be, so just
+  // check that a sample is present.
+  histograms.ExpectTotalCount("Net.QuicSession.TLSHandshakeBytes.MTC2", 1);
+  histograms.ExpectTotalCount(
+      "Net.QuicSession.TLSHandshakeBytes.MTC2.NewConnection", 1);
+  histograms.ExpectTotalCount(
+      "Net.QuicSession.TLSHandshakeBytes.MTC2.Resumption", 0);
 }
+#endif  // BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
 
 }  // namespace test
 }  // namespace net

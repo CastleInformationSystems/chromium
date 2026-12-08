@@ -4,12 +4,27 @@
 
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_mediator.h"
 
+#import <Foundation/Foundation.h>
+
 #import <memory>
 
 #import "base/apple/foundation_util.h"
+#import "base/cancelable_callback.h"
 #import "base/memory/raw_ptr.h"
+#import "base/metrics/histogram_functions.h"
 #import "base/metrics/user_metrics.h"
 #import "base/metrics/user_metrics_action.h"
+#import "base/strings/sys_string_conversions.h"
+#import "base/time/time.h"
+#import "components/feature_engagement/public/event_constants.h"
+#import "components/feature_engagement/public/tracker.h"
+#import "components/image_fetcher/core/image_fetcher.h"
+#import "components/image_fetcher/core/image_fetcher_service.h"
+#import "components/image_fetcher/core/request_metadata.h"
+#import "components/ntp_tiles/pref_names.h"
+#import "components/omnibox/browser/aim_eligibility_service.h"
+#import "components/omnibox/browser/omnibox_prefs.h"
+#import "components/omnibox/common/omnibox_features.h"
 #import "components/prefs/ios/pref_observer_bridge.h"
 #import "components/prefs/pref_change_registrar.h"
 #import "components/regional_capabilities/regional_capabilities_service.h"
@@ -17,36 +32,59 @@
 #import "components/signin/public/base/signin_switches.h"
 #import "components/signin/public/identity_manager/objc/identity_manager_observer_bridge.h"
 #import "components/strings/grit/components_strings.h"
+#import "ios/chrome/browser/browser_view/model/browser_view_visibility_notifier_browser_agent.h"
+#import "ios/chrome/browser/content_suggestions/coordinator/content_suggestions_mediator.h"
+#import "ios/chrome/browser/content_suggestions/ui/user_account_image_update_delegate.h"
 #import "ios/chrome/browser/discover_feed/model/discover_feed_service.h"
 #import "ios/chrome/browser/discover_feed/model/discover_feed_service_factory.h"
+#import "ios/chrome/browser/discover_feed/model/discover_feed_visibility_browser_agent.h"
+#import "ios/chrome/browser/home_customization/coordinator/home_customization_data_conversion.h"
+#import "ios/chrome/browser/home_customization/model/home_background_customization_service.h"
+#import "ios/chrome/browser/home_customization/model/home_background_customization_service_observer_bridge.h"
+#import "ios/chrome/browser/home_customization/model/home_background_data.h"
+#import "ios/chrome/browser/home_customization/model/user_uploaded_image_manager.h"
+#import "ios/chrome/browser/home_customization/ui/home_customization_framing_coordinates.h"
+#import "ios/chrome/browser/home_customization/utils/home_customization_constants.h"
 #import "ios/chrome/browser/metrics/model/new_tab_page_uma.h"
-#import "ios/chrome/browser/ntp/model/new_tab_page_state.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_tab_helper.h"
-#import "ios/chrome/browser/ntp/model/new_tab_page_util.h"
+#import "ios/chrome/browser/ntp/model/ntp_background_image_cache_service.h"
+#import "ios/chrome/browser/ntp/model/set_up_list_item_type.h"
+#import "ios/chrome/browser/ntp/model/set_up_list_prefs.h"
+#import "ios/chrome/browser/ntp/search_engine_logo/ui/search_engine_logo_state.h"
 #import "ios/chrome/browser/ntp/shared/metrics/feed_metrics_constants.h"
 #import "ios/chrome/browser/ntp/shared/metrics/feed_metrics_recorder.h"
+#import "ios/chrome/browser/ntp/shared/metrics/new_tab_page_metrics_constants.h"
 #import "ios/chrome/browser/ntp/ui_bundled/feed_control_delegate.h"
 #import "ios/chrome/browser/ntp/ui_bundled/feed_wrapper_view_controller.h"
+#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_color_palette.h"
+#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_color_palette_util.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_consumer.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_content_delegate.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_header_constants.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_header_consumer.h"
+#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_image_background_trait.h"
+#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_trait.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_view_controller.h"
+#import "ios/chrome/browser/ntp/ui_bundled/theme_utils.h"
+#import "ios/chrome/browser/omnibox/model/placeholder_service/placeholder_service.h"
+#import "ios/chrome/browser/omnibox/model/placeholder_service/placeholder_service_observer_bridge.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/search_engines/model/search_engine_observer_bridge.h"
+#import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
+#import "ios/chrome/browser/shared/model/utils/first_run_util.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/ui/util/custom_ui_trait_accessor.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
+#import "ios/chrome/browser/signin/model/avatar/avatar_provider.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
-#import "ios/chrome/browser/signin/model/chrome_account_manager_service_observer_bridge.h"
 #import "ios/chrome/browser/sync/model/sync_observer_bridge.h"
-#import "ios/chrome/browser/ui/content_suggestions/content_suggestions_mediator.h"
-#import "ios/chrome/browser/ui/content_suggestions/user_account_image_update_delegate.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_browser_agent.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
+#import "ios/chrome/common/NSString+Chromium.h"
 #import "ios/chrome/common/ui/favicon/favicon_attributes.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/public/provider/chrome/browser/voice_search/voice_search_api.h"
@@ -54,26 +92,79 @@
 #import "ios/web/public/navigation/navigation_manager.h"
 #import "ios/web/public/navigation/referrer.h"
 #import "ios/web/public/web_state.h"
+#import "skia/ext/skia_utils_ios.h"
+#import "ui/base/device_form_factor.h"
 #import "ui/base/l10n/l10n_util.h"
 #import "url/gurl.h"
 
 namespace {
-// URL for 'Manage Activity' item in the Discover feed menu.
-const char kFeedManageActivityURL[] =
-    "https://myactivity.google.com/myactivity?product=50";
-// URL for 'Manage Interests' item in the Discover feed menu.
-const char kFeedManageInterestsURL[] =
-    "https://google.com/preferences/interests/yourinterests";
-// URL for 'Manage Hidden' item in the Discover feed menu.
-const char kFeedManageHiddenURL[] =
-    "https://google.com/preferences/interests/hidden";
-// URL for 'Learn More' item in the Discover feed menu;
-const char kFeedLearnMoreURL[] = "https://support.google.com/chrome/"
-                                 "?p=new_tab&co=GENIE.Platform%3DiOS&oco=1";
+
+// Histogram name for logging when the 'new' badge on the Lens button is shown
+// on the homepage.
+constexpr char kNTPLensButtonNewBadgeShownHistogram[] =
+    "IOS.NTP.LensButtonNewBadgeShown";
+
+// These values are persisted to `IOS.NTP.LensButtonNewBadgeShown` histograms.
+// Entries should not be renumbered and numeric values should never be reused.
+enum class IOSNTPNewBadgeShownResult {
+  kShown = 0,
+  // kNotShownLimitReached = 1,  // Obsolete in M140
+  // kNotShownButtonPressed = 2,  // Obsolete in M140
+  kMaxValue = kShown,
+};
+
+// The point size of the entry point's symbol.
+const CGFloat kIconPointSize = 18.0;
+
+// The holdback period to wait after FRE completion before showing new badges
+// on the homepage.
+constexpr base::TimeDelta kFREBadgeHoldbackPeriod = base::Hours(1);
+
+// Logs when the 'new' badge on the homepage Lens button is shown.
+//
+// TODO(crbug.com/428691449): Remove once the FET migration for 'new' badges is
+// fully validated.
+void LogLensButtonNewBadgeShownHistogram(IOSNTPNewBadgeShownResult result) {
+  base::UmaHistogramEnumeration(kNTPLensButtonNewBadgeShownHistogram, result);
+}
+
+// Key for Image Fetcher UMA metrics.
+constexpr char kImageFetcherUmaClient[] = "NtpBackground";
+
+// NetworkTrafficAnnotationTag for fetching ntp background image from Google
+// server.
+const net::NetworkTrafficAnnotationTag kTrafficAnnotation =
+    net::DefineNetworkTrafficAnnotation("ntp_background_custom_image",
+                                        R"(
+        semantics {
+        sender: "NtpBackground"
+        description:
+            "Sends a request to a Google server to load the ntp's custom "
+            "background."
+        trigger:
+            "A request will be sent when the user opens a new NTP and has a "
+            "custom background."
+        data: "Only image url, no user data"
+        destination: GOOGLE_OWNED_SERVICE
+        }
+        policy {
+        cookies_allowed: NO
+        setting:
+            "This feature cannot be disabled by settings. However, the "
+            "request will only be made if the user has a custom NTP background."
+        chrome_policy: {
+          NTPCustomBackgroundEnabled {
+            NTPCustomBackgroundEnabled: false
+          }
+        }
+        }
+        )");
+
 }  // namespace
 
-@interface NewTabPageMediator () <ChromeAccountManagerServiceObserver,
+@interface NewTabPageMediator () <HomeBackgroundCustomizationServiceObserving,
                                   IdentityManagerObserverBridgeDelegate,
+                                  PlaceholderServiceObserving,
                                   PrefObserverDelegate,
                                   SearchEngineObserving,
                                   SyncObserverModelBridge>
@@ -85,111 +176,248 @@ const char kFeedLearnMoreURL[] = "https://support.google.com/chrome/"
 @property(nonatomic, assign) AuthenticationService* authService;
 // This is the object that knows how to update the Identity Disc UI.
 @property(nonatomic, weak) id<UserAccountImageUpdateDelegate> imageUpdater;
-// Yes if the browser is currently in incognito mode.
-@property(nonatomic, assign) BOOL isIncognito;
 // DiscoverFeed Service to display the Feed.
 @property(nonatomic, assign) DiscoverFeedService* discoverFeedService;
 
 @end
 
 @implementation NewTabPageMediator {
-  std::unique_ptr<ChromeAccountManagerServiceObserverBridge>
-      _accountManagerServiceObserver;
+  // AIM eligibility service.
+  raw_ptr<AimEligibilityService> _aimEligibilityService;
+  // AIM eligibility subscription.
+  base::CallbackListSubscription _aimEligibilitySubscription;
+  // Whether AIM is currently allowed.
+  BOOL _isAIMAllowed;
   // Listen for default search engine changes.
   std::unique_ptr<SearchEngineObserverBridge> _searchEngineObserver;
   // Observes changes in identity and updates the Identity Disc.
   std::unique_ptr<signin::IdentityManagerObserverBridge>
       _identityObserverBridge;
+  // Observes changes of the browser view visibility state.
+  raw_ptr<BrowserViewVisibilityNotifierBrowserAgent, DanglingUntriaged>
+      _browserViewVisibilityNotifierBrowserAgent;
+  // Observes changes of the feed visibility state.
+  raw_ptr<DiscoverFeedVisibilityBrowserAgent, DanglingUntriaged>
+      _discoverFeedVisibilityBrowserAgent;
+  // Subscription with BrowserViewVisibilityNotifierBrowserAgent.
+  base::CallbackListSubscription _browserViewVisibilityStateChangedSubscription;
   // Used to load URLs.
-  raw_ptr<UrlLoadingBrowserAgent> _URLLoader;
+  raw_ptr<UrlLoadingBrowserAgent, DanglingUntriaged> _URLLoader;
   raw_ptr<PrefService> _prefService;
-  BOOL _isSafeMode;
   // Pref observer to track changes to prefs.
   std::unique_ptr<PrefObserverBridge> _prefObserverBridge;
   // Registrar for pref changes notifications.
   std::unique_ptr<PrefChangeRegistrar> _prefChangeRegistrar;
   // The current default search engine.
-  raw_ptr<const TemplateURL> _defaultSearchEngine;
+  raw_ptr<const TemplateURL, DanglingUntriaged> _defaultSearchEngine;
   // Sync Service.
   raw_ptr<syncer::SyncService> _syncService;
   // Used to check feed configuration based on the country.
   raw_ptr<regional_capabilities::RegionalCapabilitiesService>
       _regionalCapabilitiesService;
+  // Used to get and observe the background image or other state.
+  raw_ptr<HomeBackgroundCustomizationService> _backgroundCustomizationService;
+  // Observer for the customization service.
+  std::unique_ptr<HomeBackgroundCustomizationServiceObserverBridge>
+      _backgroundCustomizationServiceObserverBridge;
+  // Used to cache the background image.
+  raw_ptr<NTPBackgroundImageCacheService> _backgroundImageCacheService;
+  // Used to fetch and cache images for the background.
+  raw_ptr<image_fetcher::ImageFetcherService> _imageFetcherService;
+  raw_ptr<UserUploadedImageManager, DanglingUntriaged>
+      _userUploadedImageManager;
   // Observer to keep track of the syncing status.
   std::unique_ptr<SyncObserverBridge> _syncObserver;
   raw_ptr<signin::IdentityManager> _identityManager;
   id<SystemIdentity> _signedInIdentity;
+  std::unique_ptr<PlaceholderServiceObserverBridge> _placeholderServiceObserver;
+  // Feature engagement tracker for handling "new" badge IPH.
+  raw_ptr<feature_engagement::Tracker, DanglingUntriaged> _tracker;
+  // Tracks whether the NTP was ever in landscape.
+  BOOL _wasNTPInLandscape;
+  // Whether the mediator has been set up.
+  BOOL _mediatorSetUp;
 }
 
 // Synthesized from NewTabPageMutator.
 @synthesize scrollPositionToSave = _scrollPositionToSave;
 
 - (instancetype)
-     initWithTemplateURLService:(TemplateURLService*)templateURLService
-                      URLLoader:(UrlLoadingBrowserAgent*)URLLoader
-                    authService:(AuthenticationService*)authService
-                identityManager:(signin::IdentityManager*)identityManager
-          accountManagerService:
-              (ChromeAccountManagerService*)accountManagerService
-       identityDiscImageUpdater:(id<UserAccountImageUpdateDelegate>)imageUpdater
-                    isIncognito:(BOOL)isIncognito
-            discoverFeedService:(DiscoverFeedService*)discoverFeedService
-                    prefService:(PrefService*)prefService
-                    syncService:(syncer::SyncService*)syncService
-    regionalCapabilitiesService:
-        (regional_capabilities::RegionalCapabilitiesService*)
-            regionalCapabilitiesService
-                     isSafeMode:(BOOL)isSafeMode {
+            initWithTemplateURLService:(TemplateURLService*)templateURLService
+                             URLLoader:(UrlLoadingBrowserAgent*)URLLoader
+                           authService:(AuthenticationService*)authService
+                       identityManager:(signin::IdentityManager*)identityManager
+                 accountManagerService:
+                     (ChromeAccountManagerService*)accountManagerService
+              identityDiscImageUpdater:
+                  (id<UserAccountImageUpdateDelegate>)imageUpdater
+                   discoverFeedService:(DiscoverFeedService*)discoverFeedService
+                           prefService:(PrefService*)prefService
+                           syncService:(syncer::SyncService*)syncService
+           regionalCapabilitiesService:
+               (regional_capabilities::RegionalCapabilitiesService*)
+                   regionalCapabilitiesService
+        backgroundCustomizationService:
+            (HomeBackgroundCustomizationService*)backgroundCustomizationService
+           backgroundImageCacheService:
+               (NTPBackgroundImageCacheService*)backgroundImageCacheService
+                   imageFetcherService:
+                       (image_fetcher::ImageFetcherService*)imageFetcherService
+              userUploadedImageManager:
+                  (UserUploadedImageManager*)userUploadedImageManager
+         browserViewVisibilityNotifier:
+             (BrowserViewVisibilityNotifierBrowserAgent*)
+                 browserViewVisibilityNotifierBrowserAgent
+    discoverFeedVisibilityBrowserAgent:
+        (DiscoverFeedVisibilityBrowserAgent*)discoverFeedVisibilityBrowserAgent
+              featureEngagementTracker:(feature_engagement::Tracker*)tracker
+                 aimEligibilityService:
+                     (AimEligibilityService*)aimEligibilityService {
   self = [super init];
   if (self) {
     CHECK(identityManager);
     CHECK(accountManagerService);
+    CHECK(tracker);
     _templateURLService = templateURLService;
     _defaultSearchEngine = templateURLService->GetDefaultSearchProvider();
     _URLLoader = URLLoader;
     _authService = authService;
     _accountManagerService = accountManagerService;
-    _accountManagerServiceObserver =
-        std::make_unique<ChromeAccountManagerServiceObserverBridge>(
-            self, _accountManagerService);
     _identityManager = identityManager;
     _identityObserverBridge =
         std::make_unique<signin::IdentityManagerObserverBridge>(identityManager,
                                                                 self);
+    _browserViewVisibilityNotifierBrowserAgent =
+        browserViewVisibilityNotifierBrowserAgent;
     // Listen for default search engine changes.
     _searchEngineObserver = std::make_unique<SearchEngineObserverBridge>(
         self, self.templateURLService);
     _syncService = syncService;
     _syncObserver = std::make_unique<SyncObserverBridge>(self, syncService);
     _imageUpdater = imageUpdater;
-    _isIncognito = isIncognito;
     _discoverFeedService = discoverFeedService;
+    _discoverFeedVisibilityBrowserAgent = discoverFeedVisibilityBrowserAgent;
     _prefService = prefService;
     _regionalCapabilitiesService = regionalCapabilitiesService;
-    _isSafeMode = isSafeMode;
+    _backgroundCustomizationService = backgroundCustomizationService;
+    _backgroundImageCacheService = backgroundImageCacheService;
+    _imageFetcherService = imageFetcherService;
+    _userUploadedImageManager = userUploadedImageManager;
     _signedInIdentity =
         _authService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
+    _tracker = tracker;
+    _aimEligibilityService = aimEligibilityService;
+    if (_aimEligibilityService) {
+      __weak __typeof(self) weakSelf = self;
+      _aimEligibilitySubscription =
+          _aimEligibilityService->RegisterEligibilityChangedCallback(
+              base::BindRepeating(^(void) {
+                [weakSelf updateAIMAvailability];
+              }));
+    }
   }
   return self;
 }
 
+#pragma mark - NewTabPageMutator
+
+- (void)notifyNtpDisplayedInLandscape {
+  _wasNTPInLandscape = YES;
+}
+
+- (void)setIsScrolledToTop:(BOOL)isScrolledToTop {
+  if (!self.webState) {
+    return;
+  }
+  NewTabPageTabHelper::FromWebState(self.webState)
+      ->SetIsScrolledToTop(isScrolledToTop);
+}
+
+- (void)checkNewBadgeEligibility {
+  // Notify the badge holdback period has been satisfied if this is not the
+  // First Run, or the First Run happened longer than the holdback period.
+  if (!IsFirstRun() || !IsFirstRunRecent(kFREBadgeHoldbackPeriod)) {
+    _tracker->NotifyEvent(
+        feature_engagement::events::kIOSFREBadgeHoldbackPeriodElapsed);
+  }
+}
+
+- (void)notifyLensBadgeDisplayed {
+  LogLensButtonNewBadgeShownHistogram(IOSNTPNewBadgeShownResult::kShown);
+
+  _tracker->Dismissed(feature_engagement::kIPHiOSHomepageLensNewBadge);
+}
+
+- (void)notifyCustomizationBadgeDisplayed {
+  // TODO(crbug.com/428691449): Remove once the FET migration for 'new' badges
+  // is fully validated.
+  base::RecordAction(
+      base::UserMetricsAction(kNTPCustomizationNewBadgeShownAction));
+
+  _tracker->Dismissed(feature_engagement::kIPHiOSHomepageCustomizationNewBadge);
+}
+
+- (BOOL)isFeedHeaderVisible {
+  return _discoverFeedVisibilityBrowserAgent->ShouldBeVisible();
+}
+
 - (void)setUp {
-  _feedHeaderVisible = [self updatedFeedHeaderVisible];
   self.templateURLService->Load();
   [self updateModuleVisibilityForConsumer];
-  [self.headerConsumer setLogoIsShowing:search::DefaultSearchProviderIsGoogle(
-                                            self.templateURLService)];
   [self.headerConsumer
       setVoiceSearchIsEnabled:ios::provider::IsVoiceSearchEnabled()];
+
+  const TemplateURL* defaultSearchEngine =
+      self.templateURLService->GetDefaultSearchProvider();
+  NSString* dseName =
+      defaultSearchEngine
+          ? [NSString
+                cr_fromString16:defaultSearchEngine
+                                    ->AdjustedShortNameForLocaleDirection()]
+          : @"";
+  [self.headerConsumer setDefaultSearchEngineName:dseName];
+
+  if (self.placeholderService) {
+    // The DSE icon might have already been fetched. In this case, no updated
+    // will be delivered. Therefore we should query the cache, as the icon store
+    // might have already been updated.
+    UIImage* fetchedIcon =
+        self.placeholderService->GetDefaultSearchEngineIcon(kIconPointSize);
+    if (fetchedIcon) {
+      [self.headerConsumer setDefaultSearchEngineImage:fetchedIcon];
+    }
+  }
+
   [self updateAccountImage];
   [self updateAccountErrorBadge];
   [self startObservingPrefs];
+  __weak NewTabPageMediator* weakSelf = self;
+  _browserViewVisibilityStateChangedSubscription =
+      _browserViewVisibilityNotifierBrowserAgent
+          ->RegisterBrowserVisibilityStateChangedCallback(
+              base::BindRepeating(^(BrowserViewVisibilityState current_state,
+                                    BrowserViewVisibilityState previous_state) {
+                [weakSelf browserViewDidChangeToVisibilityState:current_state
+                                                      fromState:previous_state];
+              }));
+  _discoverFeedVisibilityBrowserAgent->AddObserver(self.feedVisibilityObserver);
+  if (IsNTPBackgroundCustomizationEnabled()) {
+    _backgroundCustomizationServiceObserverBridge =
+        std::make_unique<HomeBackgroundCustomizationServiceObserverBridge>(
+            _backgroundCustomizationService, self);
+  }
+  [self updateAIMAvailability];
+  _mediatorSetUp = YES;
 }
 
 - (void)shutdown {
+  _mediatorSetUp = NO;
+  _browserViewVisibilityStateChangedSubscription = {};
+  _browserViewVisibilityNotifierBrowserAgent = nullptr;
+  _discoverFeedVisibilityBrowserAgent->RemoveObserver(
+      self.feedVisibilityObserver);
   _searchEngineObserver.reset();
   _identityObserverBridge.reset();
-  _accountManagerServiceObserver.reset();
   self.accountManagerService = nil;
   self.discoverFeedService = nullptr;
   _prefChangeRegistrar.reset();
@@ -199,74 +427,61 @@ const char kFeedLearnMoreURL[] = "https://support.google.com/chrome/"
   _syncService = nullptr;
   _regionalCapabilitiesService = nullptr;
   _identityManager = nullptr;
+  _aimEligibilitySubscription = {};
+  _aimEligibilityService = nullptr;
+  _isAIMAllowed = NO;
   self.feedControlDelegate = nil;
-}
-
-- (void)handleFeedLearnMoreTapped {
-  [self.feedMetricsRecorder recordHeaderMenuLearnMoreTapped];
-  [self openMenuItemWebPage:GURL(kFeedLearnMoreURL)];
-}
-
-- (void)saveNTPStateForWebState:(web::WebState*)webState {
-  NewTabPageState* NTPState = [[NewTabPageState alloc]
-      initWithScrollPosition:self.scrollPositionToSave
-                selectedFeed:[self.feedControlDelegate selectedFeed]
-       followingFeedSortType:[self.feedControlDelegate followingFeedSortType]];
-  self.feedMetricsRecorder.NTPState = NTPState;
-  NewTabPageTabHelper::FromWebState(webState)->SetNTPState(NTPState);
-}
-
-- (void)restoreNTPStateForWebState:(web::WebState*)webState {
-  NewTabPageState* NTPState =
-      NewTabPageTabHelper::FromWebState(webState)->GetNTPState();
-  self.feedMetricsRecorder.NTPState = NTPState;
-  if ([self.feedControlDelegate isFollowingFeedAvailable]) {
-    [self.NTPContentDelegate updateForSelectedFeed:NTPState.selectedFeed];
+  _backgroundCustomizationServiceObserverBridge = nullptr;
+  _backgroundCustomizationService = nullptr;
+  _imageFetcherService = nullptr;
+  _backgroundImageCacheService = nullptr;
+  if (base::FeatureList::IsEnabled(omnibox::kOmniboxMobileParityUpdate) ||
+      base::FeatureList::IsEnabled(omnibox::kOmniboxMobileParityUpdateV2)) {
+    self.placeholderService = nullptr;
   }
-
-  if (NTPState.shouldScrollToTopOfFeed) {
-    [self.consumer restoreScrollPositionToTopOfFeed];
-    // Prevent next NTP from being scrolled to the top of feed.
-    NTPState.shouldScrollToTopOfFeed = NO;
-    NewTabPageTabHelper::FromWebState(webState)->SetNTPState(NTPState);
-  } else {
-    [self.consumer restoreScrollPosition:NTPState.scrollPosition];
-  }
+  base::UmaHistogramBoolean("IOS.NTP.LandscapeMode", _wasNTPInLandscape);
 }
 
-#pragma mark - FeedManagementNavigationDelegate
-
-- (void)handleNavigateToActivity {
-  [self.feedMetricsRecorder recordHeaderMenuManageActivityTapped];
-  [self openMenuItemWebPage:GURL(kFeedManageActivityURL)];
+- (void)saveNTPScrollPositionForWebState:(web::WebState*)webState {
+  NewTabPageTabHelper::FromWebState(webState)->SetNTPScrollPosition(
+      self.scrollPositionToSave);
 }
 
-- (void)handleNavigateToFollowing {
-  [self.feedMetricsRecorder recordHeaderMenuManageFollowingTapped];
-  [self openMenuItemWebPage:GURL(kFeedManageInterestsURL)];
+- (void)restoreNTPScrollPositionForWebState:(web::WebState*)webState {
+  [self.consumer
+      restoreScrollPosition:NewTabPageTabHelper::FromWebState(webState)
+                                ->GetNTPScrollPosition()];
 }
 
-- (void)handleNavigateToHidden {
-  [self.feedMetricsRecorder recordHeaderMenuManageHiddenTapped];
-  [self openMenuItemWebPage:GURL(kFeedManageHiddenURL)];
-}
+- (void)setPlaceholderService:(PlaceholderService*)placeholderService {
+  CHECK(base::FeatureList::IsEnabled(omnibox::kOmniboxMobileParityUpdate) ||
+        base::FeatureList::IsEnabled(omnibox::kOmniboxMobileParityUpdateV2));
 
-- (void)handleNavigateToFollowedURL:(const GURL&)url {
-  // TODO(crbug.com/40227407): Add metrics.
-  [self openMenuItemWebPage:url];
-}
+  _placeholderService = placeholderService;
 
-#pragma mark - ChromeAccountManagerServiceObserver
-
-- (void)identityUpdated:(id<SystemIdentity>)identity {
-  if (IsUseAccountListFromIdentityManagerEnabled()) {
-    // Listening to `onExtendedAccountInfoUpdated` instead.
+  if (!placeholderService) {
+    _placeholderServiceObserver.reset();
     return;
   }
-  if (![identity isEqual:_signedInIdentity]) {
-    return;
+
+  _placeholderServiceObserver =
+      std::make_unique<PlaceholderServiceObserverBridge>(self,
+                                                         placeholderService);
+}
+
+- (void)updateBackground {
+  [self updateBackgroundForInitialLoad:YES];
+}
+
+- (void)browserViewDidChangeToVisibilityState:
+            (BrowserViewVisibilityState)currentState
+                                    fromState:(BrowserViewVisibilityState)
+                                                  previousState {
+  if (self.discoverFeedService && self.NTPVisible &&
+      [self isFeedHeaderVisible]) {
+    self.discoverFeedService->UpdateFeedViewVisibilityState(
+        self.contentCollectionView, currentState, previousState);
   }
-  [self handleIdentityUpdated];
 }
 
 #pragma mark - SearchEngineObserving
@@ -278,10 +493,17 @@ const char kFeedLearnMoreURL[] = "https://support.google.com/chrome/"
     return;
   }
   _defaultSearchEngine = updatedDefaultSearchEngine;
-  [self.headerConsumer setLogoIsShowing:search::DefaultSearchProviderIsGoogle(
-                                            self.templateURLService)];
-  [self setFeedHeaderVisible:[self updatedFeedHeaderVisible]];
+  // AIM availability must be updated before default search engine.
+  [self updateAIMAvailability];
   [self.feedControlDelegate updateFeedForDefaultSearchEngineChanged];
+
+  NSString* dseName =
+      updatedDefaultSearchEngine
+          ? [NSString
+                cr_fromString16:updatedDefaultSearchEngine
+                                    ->AdjustedShortNameForLocaleDirection()]
+          : @"";
+  [self.headerConsumer setDefaultSearchEngineName:dseName];
 }
 
 #pragma mark - IdentityManagerObserverBridgeDelegate
@@ -294,25 +516,44 @@ const char kFeedLearnMoreURL[] = "https://support.google.com/chrome/"
 }
 
 - (void)onExtendedAccountInfoUpdated:(const AccountInfo&)info {
-  if (!IsUseAccountListFromIdentityManagerEnabled()) {
-    // Listening to `identityUpdated` instead.
+  if (info.gaia != _signedInIdentity.gaiaId) {
     return;
   }
-  if (info.gaia != GaiaId(_signedInIdentity.gaiaID)) {
+  [self updateAccountImage];
+  [self updateAccountErrorBadge];
+}
+
+#pragma mark - PlaceholderServiceObserving
+
+- (void)placeholderImageUpdated {
+  if (!base::FeatureList::IsEnabled(omnibox::kOmniboxMobileParityUpdateV2)) {
     return;
   }
-  [self handleIdentityUpdated];
+
+  // Show Default Search Engine favicon.
+  // Remember what is the Default Search Engine provider that the icon is
+  // for, in case the user changes Default Search Engine while this is being
+  // loaded.
+  __weak __typeof(self) weakSelf = self;
+  if (self.placeholderService) {
+    self.placeholderService->FetchDefaultSearchEngineIcon(
+        kIconPointSize, base::BindRepeating(^(UIImage* image) {
+          [weakSelf.headerConsumer setDefaultSearchEngineImage:image];
+        }));
+  }
+}
+
+- (void)placeholderServiceShuttingDown:(PlaceholderService*)service {
+  // Removes observation.
+  self.placeholderService = nil;
 }
 
 #pragma mark - PrefObserverDelegate
 
 - (void)onPreferenceChanged:(const std::string&)preferenceName {
-  [self setFeedHeaderVisible:[self updatedFeedHeaderVisible]];
-
-  // Handle customization prefs
-  if (preferenceName == prefs::kHomeCustomizationMostVisitedEnabled ||
-      preferenceName == prefs::kHomeCustomizationMagicStackEnabled ||
-      preferenceName == prefs::kArticlesForYouEnabled) {
+  // Handle customization prefs.
+  if (preferenceName == ntp_tiles::prefs::kMostVisitedHomeModuleEnabled ||
+      preferenceName == ntp_tiles::prefs::kMagicStackHomeModuleEnabled) {
     [self updateModuleVisibilityForConsumer];
     [self.NTPContentDelegate updateModuleVisibility];
   }
@@ -324,7 +565,95 @@ const char kFeedLearnMoreURL[] = "https://support.google.com/chrome/"
   [self updateAccountErrorBadge];
 }
 
+#pragma mark - HomeBackgroundCustomizationServiceObserving
+
+- (void)homeBackgroundCustomizationServiceDidChangeBackground:
+    (HomeBackgroundCustomizationService*)service {
+  [self updateBackgroundForInitialLoad:NO];
+}
+
 #pragma mark - Private
+
+// Returns the framing coordinates for the given custom background.
+- (HomeCustomizationFramingCoordinates*)framingCoordinatesForCustomBackground:
+    (HomeCustomBackground)customBackground {
+  if (std::holds_alternative<HomeUserUploadedBackground>(customBackground)) {
+    HomeUserUploadedBackground userBackground =
+        std::get<HomeUserUploadedBackground>(customBackground);
+    return HomeCustomizationFramingCoordinatesFromFramingCoordinates(
+        userBackground.framing_coordinates);
+  }
+  return nil;
+}
+
+// Sets the background image through the consumer and updates the traits.
+// Caches the image when `cache` is YES.
+- (void)setCustomBackground:(HomeCustomBackground)customBackground
+                      image:(UIImage*)image
+                      cache:(BOOL)cache {
+  if (cache && _backgroundImageCacheService &&
+      IsNTPBackgroundImageCacheEnabled()) {
+    _backgroundImageCacheService->SetCachedBackgroundImage(image);
+  }
+  HomeCustomizationFramingCoordinates* coordinates =
+      [self framingCoordinatesForCustomBackground:customBackground];
+  [self.consumer setBackgroundImage:image framingCoordinates:coordinates];
+
+  CustomUITraitAccessor* traitAccessor = [[CustomUITraitAccessor alloc]
+      initWithMutableTraits:self.consumer.traitOverrides];
+  [traitAccessor setBoolForNewTabPageImageBackgroundTrait:(image != nil)];
+  [traitAccessor setObjectForNewTabPageTrait:[NewTabPageTrait defaultValue]];
+}
+
+// Attempts to apply the cached background image. Returns YES if a cached image
+// was found and applied, NO otherwise.
+- (BOOL)applyCachedBackground:(const HomeCustomBackground&)customBackground {
+  if (!_backgroundImageCacheService) {
+    return NO;
+  }
+  UIImage* cachedImage =
+      _backgroundImageCacheService->GetCachedBackgroundImage();
+  if (!cachedImage) {
+    return NO;
+  }
+
+  [self setCustomBackground:customBackground image:cachedImage cache:NO];
+  return YES;
+}
+
+// Records any necessary logging for after a custom background loaded..
+- (void)customBackgroundDidLoad:(HomeCustomBackground)customBackground {
+  _tracker->NotifyEvent(feature_engagement::events::kNTPCustomBackgroundLoaded);
+  HomeCustomizationBackgroundStyle style =
+      HomeCustomizationBackgroundStyle::kPreset;
+  if (std::holds_alternative<HomeUserUploadedBackground>(customBackground)) {
+    style = HomeCustomizationBackgroundStyle::kUserUploaded;
+  }
+  base::UmaHistogramEnumeration("IOS.HomeCustomization.Background.Ntp.Loaded",
+                                style);
+}
+
+- (void)updateAIMAvailability {
+  BOOL aimAllowed = NO;
+  if (_aimEligibilityService) {
+    const BOOL allowedOnDevice =
+        ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_PHONE ||
+        IsAIMNTPEntrypointTabletEnabled();
+    aimAllowed = _aimEligibilityService->IsAimEligible() && allowedOnDevice;
+  }
+
+  [self.consumer setAIMAllowed:aimAllowed];
+  [self.headerConsumer setAIMAllowed:aimAllowed];
+
+  if (aimAllowed == _isAIMAllowed) {
+    return;
+  }
+  _isAIMAllowed = aimAllowed;
+  // Only update the modules if the mediator has already been set up.
+  if (IsAIMEligibilityRefreshNTPModulesEnabled() && _mediatorSetUp) {
+    [self.NTPContentDelegate updateModuleVisibility];
+  }
+}
 
 // Fetches and update user's avatar on NTP, or use default avatar if user is
 // not signed in.
@@ -332,8 +661,9 @@ const char kFeedLearnMoreURL[] = "https://support.google.com/chrome/"
   // Fetches user's identity from Authentication Service.
   if (_signedInIdentity) {
     // Only show an avatar if the user is signed in.
-    UIImage* image = self.accountManagerService->GetIdentityAvatarWithIdentity(
-        _signedInIdentity, IdentityAvatarSize::SmallSize);
+    UIImage* image =
+        GetApplicationContext()->GetIdentityAvatarProvider()->GetIdentityAvatar(
+            _signedInIdentity, IdentityAvatarSize::SmallSize);
     [self.imageUpdater updateAccountImage:image
                                      name:_signedInIdentity.userFullName
                                     email:_signedInIdentity.userEmail];
@@ -351,33 +681,12 @@ const char kFeedLearnMoreURL[] = "https://support.google.com/chrome/"
   // TODO(crbug.com/40693626): Add metrics.
 }
 
-// Returns an updated value for feedHeaderVisible.
-- (BOOL)updatedFeedHeaderVisible {
-  return _prefService->GetBoolean(prefs::kArticlesForYouEnabled) &&
-         _prefService->GetBoolean(prefs::kNTPContentSuggestionsEnabled) &&
-         !IsFeedAblationEnabled() &&
-         IsContentSuggestionsForSupervisedUserEnabled(_prefService) &&
-         !_isSafeMode &&
-         !ShouldHideFeedWithSearchChoice(self.templateURLService,
-                                         _regionalCapabilitiesService);
-}
-
-// Sets whether the feed header should be visible.
-- (void)setFeedHeaderVisible:(BOOL)feedHeaderVisible {
-  if (feedHeaderVisible == _feedHeaderVisible) {
-    return;
-  }
-
-  _feedHeaderVisible = feedHeaderVisible;
-  [self.feedControlDelegate setFeedAndHeaderVisibility:_feedHeaderVisible];
-}
-
 // Updates the consumer with the current visibility of the NTP modules.
 - (void)updateModuleVisibilityForConsumer {
   self.consumer.mostVisitedVisible =
-      _prefService->GetBoolean(prefs::kHomeCustomizationMostVisitedEnabled);
+      _prefService->GetBoolean(ntp_tiles::prefs::kMostVisitedHomeModuleEnabled);
   self.consumer.magicStackVisible =
-      _prefService->GetBoolean(prefs::kHomeCustomizationMagicStackEnabled);
+      _prefService->GetBoolean(ntp_tiles::prefs::kMagicStackHomeModuleEnabled);
 }
 
 // Starts observing some prefs.
@@ -386,27 +695,16 @@ const char kFeedLearnMoreURL[] = "https://support.google.com/chrome/"
   _prefChangeRegistrar->Init(_prefService);
   _prefObserverBridge = std::make_unique<PrefObserverBridge>(self);
 
-  // Observe feed visibility prefs.
-  _prefObserverBridge->ObserveChangesForPreference(
-      prefs::kArticlesForYouEnabled, _prefChangeRegistrar.get());
-  _prefObserverBridge->ObserveChangesForPreference(
-      prefs::kNTPContentSuggestionsEnabled, _prefChangeRegistrar.get());
-  _prefObserverBridge->ObserveChangesForPreference(
-      prefs::kNTPContentSuggestionsForSupervisedUserEnabled,
-      _prefChangeRegistrar.get());
-
   // Observe customization prefs.
   _prefObserverBridge->ObserveChangesForPreference(
-      prefs::kHomeCustomizationMostVisitedEnabled, _prefChangeRegistrar.get());
+      ntp_tiles::prefs::kMostVisitedHomeModuleEnabled,
+      _prefChangeRegistrar.get());
   _prefObserverBridge->ObserveChangesForPreference(
-      prefs::kHomeCustomizationMagicStackEnabled, _prefChangeRegistrar.get());
+      ntp_tiles::prefs::kMagicStackHomeModuleEnabled,
+      _prefChangeRegistrar.get());
 }
 
 - (void)updateAccountErrorBadge {
-  if (!base::FeatureList::IsEnabled(
-          switches::kEnableErrorBadgeOnIdentityDisc)) {
-    return;
-  }
   BOOL primaryIdentityHasError =
       _signedInIdentity && _syncService->GetUserActionableError() !=
                                syncer::SyncService::UserActionableError::kNone;
@@ -416,9 +714,160 @@ const char kFeedLearnMoreURL[] = "https://support.google.com/chrome/"
                              email:_signedInIdentity.userEmail];
 }
 
-- (void)handleIdentityUpdated {
-  [self updateAccountImage];
-  [self updateAccountErrorBadge];
+// Helper method to handle the image response after fetching the background
+// image for the new tab page.
+- (void)handleBackgroundImageFetch:(const gfx::Image&)image {
+  [self.consumer setBackgroundImage:image.ToUIImage() framingCoordinates:nil];
+}
+
+// Helper method to handle displaying a user-uploaded background image
+// with the specified framing coordinates.
+- (void)handleUserUploadedImage:(UIImage*)image
+             framingCoordinates:
+                 (HomeCustomizationFramingCoordinates*)framingCoordinates {
+  if (!image) {
+    // Clear the corrupted data.
+    _backgroundCustomizationService->ClearCurrentUserUploadedBackground();
+    _backgroundCustomizationService->StoreCurrentTheme();
+    [self.consumer setBackgroundImage:nil framingCoordinates:nil];
+    return;
+  }
+
+  [self.consumer setBackgroundImage:image
+                 framingCoordinates:framingCoordinates];
+}
+
+// Updates the background based on the current customization settings.
+// `initialLoad` is YES if this is the first time the background is being set.
+- (void)updateBackgroundForInitialLoad:(BOOL)initialLoad {
+  CustomUITraitAccessor* traitAccessor = [[CustomUITraitAccessor alloc]
+      initWithMutableTraits:self.consumer.traitOverrides];
+
+  std::optional<HomeCustomBackground> customBackground =
+      _backgroundCustomizationService->GetCurrentCustomBackground();
+
+  if (customBackground) {
+    if (initialLoad && [self applyCachedBackground:customBackground.value()]) {
+      // Cached background image applied. Nothing else to do.
+    } else if (std::holds_alternative<sync_pb::NtpCustomBackground>(
+                   customBackground.value())) {
+      sync_pb::NtpCustomBackground background =
+          std::get<sync_pb::NtpCustomBackground>(customBackground.value());
+      [self fetchCustomBackground:background];
+    } else {
+      HomeUserUploadedBackground userBackground =
+          std::get<HomeUserUploadedBackground>(customBackground.value());
+
+      __weak __typeof(self) weakSelf = self;
+      _userUploadedImageManager->LoadUserUploadedImage(
+          base::FilePath(userBackground.image_path),
+          base::BindOnce(^(UIImage* image, UserUploadedImageError error) {
+            [weakSelf setCustomBackground:userBackground image:image cache:YES];
+            if (!image) {
+              base::UmaHistogramEnumeration("IOS.HomeCustomization.Background."
+                                            "Ntp.ImageUserUploadedFetchError",
+                                            error);
+            }
+          }));
+    }
+    if (initialLoad) {
+      [self customBackgroundDidLoad:customBackground.value()];
+    }
+    return;
+  }
+
+  [self.consumer setBackgroundImage:nil framingCoordinates:nil];
+
+  std::optional<sync_pb::UserColorTheme> colorTheme =
+      _backgroundCustomizationService->GetCurrentColorTheme();
+
+  if (colorTheme && colorTheme->color()) {
+    // Sets the New Tab Page trait to a color palette generated from the current
+    // theme.
+    NewTabPageColorPalette* colorPalette = CreateColorPaletteFromSeedColor(
+        skia::UIColorFromSkColor(colorTheme->color()),
+        ProtoEnumToSchemeVariant(colorTheme->browser_color_variant()));
+
+    [traitAccessor setObjectForNewTabPageTrait:colorPalette];
+    [traitAccessor setBoolForNewTabPageImageBackgroundTrait:NO];
+    if (initialLoad) {
+      base::UmaHistogramEnumeration(
+          "IOS.HomeCustomization.Background.Ntp.Loaded",
+          HomeCustomizationBackgroundStyle::kColor);
+    }
+    return;
+  }
+
+  // Clears the color palette associated with the New Tab Page trait,
+  // reverting to the default colors defined by the trait.
+  [traitAccessor setObjectForNewTabPageTrait:[NewTabPageTrait defaultValue]];
+  [traitAccessor setBoolForNewTabPageImageBackgroundTrait:NO];
+  base::UmaHistogramEnumeration("IOS.HomeCustomization.Background.Ntp.Loaded",
+                                HomeCustomizationBackgroundStyle::kDefault);
+}
+
+// Fetches and applies a custom background image.
+- (void)fetchCustomBackground:(sync_pb::NtpCustomBackground)background {
+  GURL imageURL = GURL(background.url());
+  GURL thumbnailURL =
+      AddOptionsToImageURL(RemoveOptionsFromImageURL(imageURL.spec()).spec(),
+                           GetThumbnailImageOptions());
+
+  image_fetcher::ImageFetcher* imageFetcher =
+      _imageFetcherService->GetImageFetcher(
+          image_fetcher::ImageFetcherConfig::kDiskCacheOnly);
+
+  __weak __typeof(self) weakSelf = self;
+
+  auto cancelable_thumbnail_callback =
+      std::make_shared<base::CancelableOnceCallback<void(
+          const gfx::Image&, const image_fetcher::RequestMetadata&)>>();
+
+  cancelable_thumbnail_callback->Reset(base::BindOnce(^(
+      const gfx::Image& image, const image_fetcher::RequestMetadata& metadata) {
+    if (!image.IsEmpty()) {
+      // Temporarily sets the thumbnail as the background until the
+      // high-resolution image is loaded.
+      [weakSelf setCustomBackground:background
+                              image:image.ToUIImage()
+                              cache:NO];
+      return;
+    }
+  }));
+
+  // Retrieving the thumbnail URL should hit the cache, so it returns almost
+  // instantly.
+  imageFetcher->FetchImage(thumbnailURL,
+                           cancelable_thumbnail_callback->callback(),
+                           image_fetcher::ImageFetcherParams(
+                               kTrafficAnnotation, kImageFetcherUmaClient));
+
+  imageFetcher->FetchImage(
+      imageURL,
+      base::BindOnce(^(const gfx::Image& image,
+                       const image_fetcher::RequestMetadata& metadata) {
+        // Cancel the thumbnail URL fetch if the high-resolution fetch
+        // finished first.
+        if (cancelable_thumbnail_callback) {
+          cancelable_thumbnail_callback->Cancel();
+        }
+        if (!image.IsEmpty()) {
+          [weakSelf setCustomBackground:background
+                                  image:image.ToUIImage()
+                                  cache:YES];
+        } else {
+          base::UmaHistogramSparse(
+              "IOS.HomeCustomization.Background.Ntp.ImageDownloadErrorCode",
+              metadata.http_response_code);
+        }
+      }),
+      image_fetcher::ImageFetcherParams(kTrafficAnnotation,
+                                        kImageFetcherUmaClient));
+}
+
+- (void)markSafariDataImportSetupListItemAsComplete {
+  set_up_list_prefs::MarkItemComplete(GetApplicationContext()->GetLocalState(),
+                                      SetUpListItemType::kSafariImport);
 }
 
 @end

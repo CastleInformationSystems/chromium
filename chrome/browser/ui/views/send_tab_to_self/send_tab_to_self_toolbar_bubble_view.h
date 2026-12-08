@@ -7,11 +7,16 @@
 
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 
-class Browser;
+class BrowserWindowInterface;
 struct NavigateParams;
+
+namespace content {
+class NavigationHandle;
+}  // namespace content
 
 namespace send_tab_to_self {
 
@@ -23,19 +28,21 @@ class SendTabToSelfToolbarBubbleView : public views::BubbleDialogDelegateView {
 
  public:
   SendTabToSelfToolbarBubbleView(
-      const Browser* browser,
-      View* parent,
+      BrowserWindowInterface& browser,
+      views::BubbleAnchor anchor,
       const SendTabToSelfEntry& entry,
-      base::OnceCallback<void(NavigateParams*)> navigate_callback);
+      base::OnceCallback<base::WeakPtr<content::NavigationHandle>(
+          NavigateParams*)> navigate_callback);
 
   ~SendTabToSelfToolbarBubbleView() override;
 
   // Creates and shows the bubble.
   static SendTabToSelfToolbarBubbleView* CreateBubble(
-      const Browser* browser,
-      View* parent,
+      BrowserWindowInterface& browser,
+      views::BubbleAnchor anchor,
       const SendTabToSelfEntry& entry,
-      base::OnceCallback<void(NavigateParams*)> navigate_callback);
+      base::OnceCallback<base::WeakPtr<content::NavigationHandle>(
+          NavigateParams*)> navigate_callback);
 
   // Overwrites the existing entry in the bubble with `new_entry`.
   void ReplaceEntry(const SendTabToSelfEntry& new_entry);
@@ -52,19 +59,12 @@ class SendTabToSelfToolbarBubbleView : public views::BubbleDialogDelegateView {
 
   void Timeout();
 
-  void LogNotificationOpened();
-  void LogNotificationDismissed();
-
-  // The button that owns |this|.
-  // TODO(b/361445261): Update this to PinnedActionToolbarButton after
-  // ToolbarPinning is fully launched.
-  raw_ptr<View> toolbar_button_;
-
-  base::OnceCallback<void(NavigateParams*)> navigate_callback_;
+  base::OnceCallback<base::WeakPtr<content::NavigationHandle>(NavigateParams*)>
+      navigate_callback_;
 
   bool opened_ = false;
 
-  raw_ptr<const Browser> browser_;
+  const raw_ref<BrowserWindowInterface> browser_;
 
   raw_ptr<views::Label> title_label_;
   raw_ptr<views::Label> url_label_;

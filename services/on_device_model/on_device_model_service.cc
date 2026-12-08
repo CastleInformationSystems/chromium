@@ -1,414 +1,181 @@
 // Copyright 2023 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
-
 #include "services/on_device_model/on_device_model_service.h"
 
-#include <cstdint>
-#include <memory>
-#include <queue>
-#include <vector>
-
 #include "base/feature_list.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/not_fatal_until.h"
 #include "base/notreached.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/timer/elapsed_timer.h"
+#include "base/trace_event/trace_event.h"
+#include "base/types/expected_macros.h"
 #include "base/uuid.h"
-#include "mojo/public/cpp/bindings/receiver_set.h"
+#include "components/optimization_guide/core/optimization_guide_features.h"
+#include "services/on_device_model/backend.h"
 #include "services/on_device_model/fake/on_device_model_fake.h"
-#include "services/on_device_model/ml/gpu_blocklist.h"
 #include "services/on_device_model/ml/on_device_model_executor.h"
-#include "services/on_device_model/ml/on_device_model_internal.h"
-#include "services/on_device_model/ml/performance_class.h"
-#include "services/on_device_model/ml/ts_model.h"
+#include "services/on_device_model/ml_internal_buildflags.h"
+#include "services/on_device_model/on_device_model_mojom_impl.h"
 #include "services/on_device_model/public/cpp/features.h"
 #include "services/on_device_model/public/cpp/service_client.h"
 
 namespace on_device_model {
 namespace {
 
-class ModelWrapper;
+const base::FeatureParam<bool> kForceFastestInference{
+    &optimization_guide::features::kOptimizationGuideOnDeviceModel,
+    "on_device_model_force_fastest_inference", false};
 
-class SessionWrapper final : public mojom::Session {
- public:
-  SessionWrapper(base::WeakPtr<ModelWrapper> model,
-                 mojo::PendingReceiver<mojom::Session> receiver,
-                 std::unique_ptr<ml::SessionImpl> session)
-      : model_(model),
-        receiver_(this, std::move(receiver)),
-        session_(std::move(session)) {}
-  ~SessionWrapper() override = default;
-
-  SessionWrapper(const SessionWrapper&) = delete;
-  SessionWrapper& operator=(const SessionWrapper&) = delete;
-
-  void Append(mojom::AppendOptionsPtr options,
-              mojo::PendingRemote<mojom::ContextClient> client) override;
-  void Generate(
-      mojom::GenerateOptionsPtr options,
-      mojo::PendingRemote<mojom::StreamingResponder> response) override;
-  void GetSizeInTokens(mojom::InputPtr input,
-                       GetSizeInTokensCallback callback) override;
-  void Score(const std::string& text, ScoreCallback callback) override;
-  void Clone(mojo::PendingReceiver<mojom::Session> session) override;
-
-  mojo::Receiver<mojom::Session>& receiver() { return receiver_; }
-
- private:
-  void AppendInternal(mojom::AppendOptionsPtr options,
-                      mojo::PendingRemote<mojom::ContextClient> client,
-                      base::OnceClosure on_complete) {
-    session_->Append(std::move(options), std::move(client),
-                     std::move(on_complete));
-  }
-
-  void GenerateInternal(mojom::GenerateOptionsPtr input,
-                        mojo::PendingRemote<mojom::StreamingResponder> response,
-                        base::OnceClosure on_complete) {
-    session_->Generate(std::move(input), std::move(response),
-                       std::move(on_complete));
-  }
-
-  void GetSizeInTokensInternal(mojom::InputPtr input,
-                               GetSizeInTokensCallback callback,
-                               base::OnceClosure on_complete) {
-    session_->SizeInTokens(std::move(input),
-                           std::move(callback).Then(std::move(on_complete)));
-  }
-
-  void ScoreInternal(const std::string& text,
-                     ScoreCallback callback,
-                     base::OnceClosure on_complete) {
-    session_->Score(text, std::move(callback).Then(std::move(on_complete)));
-  }
-
-  void CloneInternal(mojo::PendingReceiver<mojom::Session> session);
-
-  base::WeakPtr<ModelWrapper> model_;
-  mojo::Receiver<mojom::Session> receiver_;
-  std::unique_ptr<ml::SessionImpl> session_;
-  base::WeakPtrFactory<SessionWrapper> weak_ptr_factory_{this};
-};
-
-class ModelWrapper final : public mojom::OnDeviceModel {
- public:
-  explicit ModelWrapper(
-      std::unique_ptr<ml::OnDeviceModelExecutor> model,
-      mojo::PendingReceiver<mojom::OnDeviceModel> receiver,
-      base::OnceCallback<void(base::WeakPtr<mojom::OnDeviceModel>)> on_delete)
-      : model_(std::move(model)), on_delete_(std::move(on_delete)) {
-    receivers_.Add(
-        this, std::move(receiver),
-        std::unique_ptr<ml::OnDeviceModelExecutor::ScopedAdaptation>());
-    receivers_.set_disconnect_handler(base::BindRepeating(
-        &ModelWrapper::ModelDisconnected, weak_ptr_factory_.GetWeakPtr()));
-  }
-  ~ModelWrapper() override = default;
-
-  ModelWrapper(const ModelWrapper&) = delete;
-  ModelWrapper& operator=(const ModelWrapper&) = delete;
-
-  void AddAndRunPendingTask(
-      base::OnceCallback<void(base::OnceClosure finish_callback)> task,
-      base::WeakPtr<SessionWrapper> session = nullptr) {
-    base::ScopedClosureRunner task_finished(
-        base::BindPostTaskToCurrentDefault(base::BindOnce(
-            &ModelWrapper::TaskFinished, weak_ptr_factory_.GetWeakPtr())));
-    pending_tasks_.push(PendingTask{
-        .session = session,
-        .task = base::BindOnce(std::move(task),
-                               base::BindOnce([](base::ScopedClosureRunner) {},
-                                              std::move(task_finished))),
-    });
-    RunTaskIfPossible();
-  }
-
-  void StartSession(mojo::PendingReceiver<mojom::Session> session) override {
-    AddSession(std::move(session),
-               model_->CreateSession(receivers_.current_context().get()));
-  }
-
-  void ClassifyTextSafety(const std::string& text,
-                          ClassifyTextSafetyCallback callback) override {
-    NOTREACHED();
-  }
-
-  void DetectLanguage(const std::string& text,
-                      DetectLanguageCallback callback) override {
-    NOTREACHED();
-  }
-
-  void LoadAdaptation(mojom::LoadAdaptationParamsPtr params,
-                      mojo::PendingReceiver<mojom::OnDeviceModel> model,
-                      LoadAdaptationCallback callback) override {
-    auto load_adaptation = base::BindOnce(
-        &ModelWrapper::LoadAdaptationInternal, weak_ptr_factory_.GetWeakPtr(),
-        std::move(params), std::move(model), std::move(callback));
-    AddAndRunPendingTask(
-        base::IgnoreArgs<base::OnceClosure>(std::move(load_adaptation)));
-  }
-
-  void AddSession(mojo::PendingReceiver<mojom::Session> receiver,
-                  std::unique_ptr<ml::SessionImpl> session) {
-    auto current_session = std::make_unique<SessionWrapper>(
-        weak_ptr_factory_.GetWeakPtr(), std::move(receiver),
-        std::move(session));
-    SessionWrapper* current_session_ptr = current_session.get();
-    sessions_.insert(std::move(current_session));
-    current_session_ptr->receiver().set_disconnect_handler(
-        base::BindOnce(&ModelWrapper::SessionDisconnected,
-                       base::Unretained(this), current_session_ptr));
-  }
-
- private:
-  struct PendingTask {
-    base::WeakPtr<SessionWrapper> session;
-    base::OnceClosure task;
-  };
-
-  void SessionDisconnected(SessionWrapper* ptr) {
-    auto it = sessions_.find(ptr);
-    if (it != sessions_.end()) {
-      sessions_.erase(it);
-    }
-  }
-
-  void ModelDisconnected() {
-    if (receivers_.empty()) {
-      std::move(on_delete_).Run(weak_ptr_factory_.GetWeakPtr());
-    }
-  }
-
-  void LoadAdaptationInternal(mojom::LoadAdaptationParamsPtr params,
-                              mojo::PendingReceiver<mojom::OnDeviceModel> model,
-                              LoadAdaptationCallback callback) {
-    auto start = base::TimeTicks::Now();
-    auto result = model_->LoadAdaptation(
-        std::move(params),
-        base::BindOnce(
-            [](base::TimeTicks start) {
-              base::UmaHistogramMediumTimes(
-                  "OnDeviceModel.LoadAdaptationModelDuration",
-                  base::TimeTicks::Now() - start);
-            },
-            start));
-    if (!result.has_value()) {
-      std::move(callback).Run(result.error());
-      return;
-    }
-    receivers_.Add(this, std::move(model), std::move(*result));
-    std::move(callback).Run(mojom::LoadModelResult::kSuccess);
-  }
-
-  void RunTaskIfPossible() {
-    if (is_running_) {
-      return;
-    }
-
-    if (pending_tasks_.empty()) {
-      return;
-    }
-
-    PendingTask pending_task = std::move(pending_tasks_.front());
-    pending_tasks_.pop();
-
-    is_running_ = true;
-    running_session_ = pending_task.session;
-    std::move(pending_task.task).Run();
-  }
-
-  void TaskFinished() {
-    last_session_ = running_session_;
-    is_running_ = false;
-    RunTaskIfPossible();
-  }
-
-  std::set<std::unique_ptr<SessionWrapper>, base::UniquePtrComparator>
-      sessions_;
-  std::unique_ptr<ml::OnDeviceModelExecutor> model_;
-  mojo::ReceiverSet<
-      mojom::OnDeviceModel,
-      std::unique_ptr<ml::OnDeviceModelExecutor::ScopedAdaptation>>
-      receivers_;
-  base::OnceCallback<void(base::WeakPtr<mojom::OnDeviceModel>)> on_delete_;
-  std::queue<PendingTask> pending_tasks_;
-  bool is_running_ = false;
-  base::WeakPtr<SessionWrapper> running_session_;
-  // Last session a task was executed in.
-  base::WeakPtr<SessionWrapper> last_session_;
-  base::WeakPtrFactory<ModelWrapper> weak_ptr_factory_{this};
-};
-
-void SessionWrapper::Append(mojom::AppendOptionsPtr options,
-                            mojo::PendingRemote<mojom::ContextClient> client) {
-  if (!model_) {
-    return;
-  }
-
-  auto append_internal = base::BindOnce(&SessionWrapper::AppendInternal,
-                                        weak_ptr_factory_.GetWeakPtr(),
-                                        std::move(options), std::move(client));
-
-  model_->AddAndRunPendingTask(std::move(append_internal),
-                               weak_ptr_factory_.GetWeakPtr());
-}
-
-void SessionWrapper::Generate(
-    mojom::GenerateOptionsPtr options,
-    mojo::PendingRemote<mojom::StreamingResponder> response) {
-  if (!model_) {
-    return;
-  }
-
-  auto generate_internal = base::BindOnce(
-      &SessionWrapper::GenerateInternal, weak_ptr_factory_.GetWeakPtr(),
-      std::move(options), std::move(response));
-
-  model_->AddAndRunPendingTask(std::move(generate_internal),
-                               weak_ptr_factory_.GetWeakPtr());
-}
-
-void SessionWrapper::GetSizeInTokens(mojom::InputPtr input,
-                                     GetSizeInTokensCallback callback) {
-  if (!model_) {
-    return;
-  }
-
-  auto size_in_tokens_internal = base::BindOnce(
-      &SessionWrapper::GetSizeInTokensInternal, weak_ptr_factory_.GetWeakPtr(),
-      std::move(input), std::move(callback));
-
-  model_->AddAndRunPendingTask(std::move(size_in_tokens_internal),
-                               weak_ptr_factory_.GetWeakPtr());
-}
-
-void SessionWrapper::Score(const std::string& text, ScoreCallback callback) {
-  if (!model_) {
-    return;
-  }
-
-  model_->AddAndRunPendingTask(
-      base::BindOnce(&SessionWrapper::ScoreInternal,
-                     weak_ptr_factory_.GetWeakPtr(), text, std::move(callback)),
-      weak_ptr_factory_.GetWeakPtr());
-}
-
-void SessionWrapper::Clone(mojo::PendingReceiver<mojom::Session> session) {
-  if (!model_) {
-    return;
-  }
-
-  model_->AddAndRunPendingTask(
-      base::IgnoreArgs<base::OnceClosure>(
-          base::BindOnce(&SessionWrapper::CloneInternal,
-                         weak_ptr_factory_.GetWeakPtr(), std::move(session))),
-      weak_ptr_factory_.GetWeakPtr());
-}
-
-void SessionWrapper::CloneInternal(
-    mojo::PendingReceiver<mojom::Session> session) {
-  if (!model_) {
-    return;
-  }
-
-  model_->AddSession(std::move(session), session_->Clone());
-}
-
-const ml::ChromeML* DefaultImpl() {
+scoped_refptr<Backend> DefaultImpl() {
   if (base::FeatureList::IsEnabled(features::kUseFakeChromeML)) {
-    return fake_ml::GetFakeChromeML();
+    return base::MakeRefCounted<ml::BackendImpl>(fake_ml::GetFakeChromeML());
   }
-#if defined(ENABLE_ML_INTERNAL)
-  return ::ml::ChromeML::Get();
+#if BUILDFLAG(ENABLE_ML_INTERNAL)
+  return base::MakeRefCounted<ml::BackendImpl>(::ml::ChromeML::Get());
 #else
-  return fake_ml::GetFakeChromeML();
-#endif
+  return base::MakeRefCounted<ml::BackendImpl>(fake_ml::GetFakeChromeML());
+#endif  // BUILDFLAG(ENABLE_ML_INTERNAL)
 }
 
 }  // namespace
 
 OnDeviceModelService::OnDeviceModelService(
     mojo::PendingReceiver<mojom::OnDeviceModelService> receiver,
-    const ml::OnDeviceModelInternalImpl* impl)
-    : OnDeviceModelService(std::move(receiver), *impl->chrome_ml()) {}
+    const ml::ChromeML& chrome_ml)
+    : receiver_(this, std::move(receiver)),
+      backend_(base::MakeRefCounted<ml::BackendImpl>(&chrome_ml)) {}
 
 OnDeviceModelService::OnDeviceModelService(
     mojo::PendingReceiver<mojom::OnDeviceModelService> receiver,
-    const ml::ChromeML& chrome_ml)
-    : receiver_(this, std::move(receiver)),
-      chrome_ml_(chrome_ml),
-      ts_holder_(ml::TsHolder::Create(chrome_ml_)) {}
+    scoped_refptr<Backend> backend)
+    : receiver_(this, std::move(receiver)), backend_(std::move(backend)) {}
+
 OnDeviceModelService::~OnDeviceModelService() = default;
 
+// static
 std::unique_ptr<mojom::OnDeviceModelService> OnDeviceModelService::Create(
-    mojo::PendingReceiver<mojom::OnDeviceModelService> receiver) {
-  const ml::ChromeML* chrome_ml = DefaultImpl();
-  if (!chrome_ml) {
-    receiver.ResetWithReason(
-        static_cast<uint32_t>(ServiceDisconnectReason::kFailedToLoadLibrary),
-        "Unable to load chrome_ml library.");
-    return nullptr;
+    mojo::PendingReceiver<mojom::OnDeviceModelService> receiver,
+    scoped_refptr<Backend> backend) {
+  TRACE_EVENT("optimization_guide", "OnDeviceModelService::Create");
+  if (!backend) {
+    backend = DefaultImpl();
   }
-  if (ml::IsGpuBlocked(chrome_ml->api())) {
-    receiver.ResetWithReason(
-        static_cast<uint32_t>(ServiceDisconnectReason::kGpuBlocked),
-        "The device's GPU is not supported.");
-    return nullptr;
-  }
+  RETURN_IF_ERROR(backend->CanCreate(),
+                  [&](ServiceDisconnectReason reason)
+                      -> std::unique_ptr<mojom::OnDeviceModelService> {
+                    receiver.ResetWithReason(static_cast<uint32_t>(reason),
+                                             "Error loading backend.");
+                    return nullptr;
+                  });
   // No errors, return real service.
   return std::make_unique<OnDeviceModelService>(std::move(receiver),
-                                                *chrome_ml);
+                                                std::move(backend));
 }
 
 void OnDeviceModelService::LoadModel(
     mojom::LoadModelParamsPtr params,
     mojo::PendingReceiver<mojom::OnDeviceModel> model,
     LoadModelCallback callback) {
+  TRACE_EVENT("optimization_guide", "OnDeviceModelService::LoadModel");
+  if (kForceFastestInference.Get()) {
+    params->performance_hint = ml::ModelPerformanceHint::kFastestInference;
+  }
   auto start = base::TimeTicks::Now();
-  auto model_impl = ml::OnDeviceModelExecutor::CreateWithResult(
-      *chrome_ml_, std::move(params),
-      base::BindOnce(
-          [](base::TimeTicks start) {
-            base::UmaHistogramMediumTimes("OnDeviceModel.LoadModelDuration",
-                                          base::TimeTicks::Now() - start);
-          },
-          start));
+  auto model_impl = backend_->CreateWithResult(
+      std::move(params), base::BindOnce(
+                             [](base::TimeTicks start) {
+                               base::UmaHistogramMediumTimes(
+                                   "OnDeviceModel.LoadModelDuration",
+                                   base::TimeTicks::Now() - start);
+                             },
+                             start));
   if (!model_impl.has_value()) {
     std::move(callback).Run(model_impl.error());
     return;
   }
-  models_.insert(std::make_unique<ModelWrapper>(
+  models_.insert(std::make_unique<OnDeviceModelMojomImpl>(
       std::move(model_impl.value()), std::move(model),
       base::BindOnce(&OnDeviceModelService::DeleteModel,
                      base::Unretained(this))));
   std::move(callback).Run(mojom::LoadModelResult::kSuccess);
 }
 
-void OnDeviceModelService::GetEstimatedPerformanceClass(
-    GetEstimatedPerformanceClassCallback callback) {
-  base::ElapsedTimer timer;
-  std::move(callback).Run(ml::GetEstimatedPerformanceClass(*chrome_ml_));
-  base::UmaHistogramTimes("OnDeviceModel.BenchmarkDuration", timer.Elapsed());
+void OnDeviceModelService::GetCapabilities(ModelFile model_file,
+                                           GetCapabilitiesCallback callback) {
+  TRACE_EVENT("optimization_guide", "OnDeviceModelService::GetCapabilities");
+  std::move(callback).Run(backend_->GetCapabilities(std::move(model_file)));
+}
+
+void OnDeviceModelService::GetDeviceAndPerformanceInfo(
+    GetDeviceAndPerformanceInfoCallback callback) {
+  TRACE_EVENT("optimization_guide",
+              "OnDeviceModelService::GetDeviceAndPerformanceInfo");
+#if BUILDFLAG(IS_CHROMEOS)
+  // On ChromeOS, we explicitly allowlist only Chromebook Plus devices,
+  // so skip the benchmark and return a fixed performance profile.
+  auto perf_info = on_device_model::mojom::DevicePerformanceInfo::New();
+  // Fix the performance to 'High', which should allow all Nano models to run.
+  perf_info->performance_class =
+      on_device_model::mojom::PerformanceClass::kHigh;
+  // Chromebook+ devices have 8GB RAM+, so half of that can be VRAM.
+  perf_info->vram_mb = 4096;
+  auto device_info = on_device_model::mojom::DeviceInfo::New();
+  std::move(callback).Run(std::move(perf_info), std::move(device_info));
+#else
+  // This is expected to take awhile in some cases, so run on a background
+  // thread to avoid blocking the main thread.
+  scoped_refptr<Backend> backend_ref = backend_;  // Capture strong reference
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+      base::BindOnce(
+          [](scoped_refptr<Backend> backend)
+              -> std::pair<mojom::DevicePerformanceInfoPtr,
+                           mojom::DeviceInfoPtr> {
+            base::ElapsedTimer timer;
+            auto info_pair = backend->GetDeviceAndPerformanceInfo();
+            base::UmaHistogramTimes("OnDeviceModel.BenchmarkDuration",
+                                    timer.Elapsed());
+            return info_pair;
+          },
+          std::move(backend_ref)),  // Pass the strong reference
+      base::BindOnce(
+          [](GetDeviceAndPerformanceInfoCallback callback,
+             std::pair<on_device_model::mojom::DevicePerformanceInfoPtr,
+                       on_device_model::mojom::DeviceInfoPtr> info_pair) {
+            std::move(callback).Run(std::move(info_pair.first),
+                                    std::move(info_pair.second));
+          },
+          std::move(callback)));
+#endif
 }
 
 void OnDeviceModelService::LoadTextSafetyModel(
     on_device_model::mojom::TextSafetyModelParamsPtr params,
     mojo::PendingReceiver<mojom::TextSafetyModel> model) {
-  ts_holder_.AsyncCall(&ml::TsHolder::Reset)
-      .WithArgs(std::move(params), std::move(model));
+  TRACE_EVENT("optimization_guide",
+              "OnDeviceModelService::LoadTextSafetyModel");
+  backend_->LoadTextSafetyModel(std::move(params), std::move(model));
+}
+
+void OnDeviceModelService::SetForceQueueingForTesting(bool force_queueing) {
+  for (auto& model : models_) {
+    static_cast<OnDeviceModelMojomImpl*>(model.get())
+        ->SetForceQueueingForTesting(force_queueing);  // IN-TEST
+  }
 }
 
 void OnDeviceModelService::DeleteModel(
     base::WeakPtr<mojom::OnDeviceModel> model) {
+  TRACE_EVENT("optimization_guide", "OnDeviceModelService::DeleteModel");
   if (!model) {
     return;
   }
   auto it = models_.find(model.get());
-  CHECK(it != models_.end(), base::NotFatalUntil::M130);
+  CHECK(it != models_.end());
   models_.erase(it);
 }
 

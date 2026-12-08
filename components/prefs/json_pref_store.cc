@@ -184,7 +184,7 @@ bool JsonPrefStore::GetValue(std::string_view key,
   return true;
 }
 
-base::Value::Dict JsonPrefStore::GetValues() const {
+base::DictValue JsonPrefStore::GetValues() const {
   return prefs_.Clone();
 }
 
@@ -342,8 +342,8 @@ void JsonPrefStore::ReportValueChanged(std::string_view key, uint32_t flags) {
   if (pref_filter_)
     pref_filter_->FilterUpdate(key);
 
-  for (PrefStore::Observer& observer : observers_)
-    observer.OnPrefValueChanged(key);
+  observers_.NotifyAllowReentrancy(&PrefStore::Observer::OnPrefValueChanged,
+                                   key);
 
   ScheduleWrite(flags);
 }
@@ -438,7 +438,7 @@ void JsonPrefStore::OnFileRead(std::unique_ptr<ReadResult> read_result) {
 
   DCHECK(read_result);
 
-  base::Value::Dict unfiltered_prefs;
+  base::DictValue unfiltered_prefs;
 
   read_error_ = read_result->error;
 
@@ -505,7 +505,7 @@ JsonPrefStore::GetSerializedDataProducerForBackgroundSequence() {
 }
 
 void JsonPrefStore::FinalizeFileRead(bool initialization_successful,
-                                     base::Value::Dict prefs,
+                                     base::DictValue prefs,
                                      bool schedule_write) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -548,4 +548,8 @@ void JsonPrefStore::ScheduleWrite(uint32_t flags) {
 
 bool JsonPrefStore::HasReadErrorDelegate() const {
   return error_delegate_.has_value();
+}
+
+PrefFilter* JsonPrefStore::GetFilter() {
+  return pref_filter_.get();
 }

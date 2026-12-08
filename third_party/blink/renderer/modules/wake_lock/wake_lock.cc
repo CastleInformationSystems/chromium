@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/modules/wake_lock/wake_lock.h"
 
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
@@ -187,8 +182,8 @@ void WakeLock::DoRequest(V8WakeLockType::Enum type,
       CreatePermissionDescriptor(permission_name),
       LocalFrame::HasTransientUserActivation(local_frame),
       resolver->WrapCallbackInScriptScope(
-          WTF::BindOnce(&WakeLock::DidReceivePermissionResponse,
-                        WrapPersistent(this), type)));
+          BindOnce(&WakeLock::DidReceivePermissionResponse,
+                   WrapPersistent(this), type)));
 }
 
 void WakeLock::DidReceivePermissionResponse(

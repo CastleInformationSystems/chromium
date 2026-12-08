@@ -14,7 +14,6 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.components.signin.metrics.AccountConsistencyPromoAction;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.signin.metrics.SigninPromoAction;
-import org.chromium.components.signin.metrics.SyncButtonClicked;
 import org.chromium.components.signin.metrics.SyncButtonsType;
 
 import java.lang.annotation.Retention;
@@ -60,18 +59,6 @@ public class SigninMetricsUtils {
     }
 
     /**
-     * Logs Signin.SigninStartedAccessPoint histogram (used to record that the sync consent screen
-     * was shown). Sign-in completion histogram is recorded by {@link
-     * SigninManager#signinAndEnableSync}.
-     *
-     * @param accessPoint {@link SigninAccessPoint} that initiated the sign-in flow.
-     */
-    public static void logSyncConsentStarted(@SigninAccessPoint int accessPoint) {
-        RecordHistogram.recordEnumeratedHistogram(
-                "Signin.SigninStartedAccessPoint", accessPoint, SigninAccessPoint.MAX_VALUE);
-    }
-
-    /**
      * Logs Signin.SignIn.Started histogram (used to record that a signin UI was displayed). Sign-in
      * completion histogram is recorded by {@link SigninManager#signin}.
      *
@@ -93,38 +80,20 @@ public class SigninMetricsUtils {
         SigninMetricsUtilsJni.get().logSigninOffered(promoAction, accessPoint);
     }
 
-    /** Logs signin user action for a given {@link SigninAccessPoint}. */
-    public static void logSigninUserActionForAccessPoint(@SigninAccessPoint int accessPoint) {
-        // TODO(crbug.com/40233859): Remove this check when user action checks are removed
-        // from native code.
-        if (accessPoint != SigninAccessPoint.SETTINGS_SYNC_OFF_ROW) {
-            SigninMetricsUtilsJni.get().logSigninUserActionForAccessPoint(accessPoint);
-        }
-    }
-
     /** Logs Signin.AddAccountState histogram. */
     public static void logAddAccountStateHistogram(@State int state) {
         RecordHistogram.recordEnumeratedHistogram(
                 "Signin.AddAccountState", state, State.NUM_STATES);
     }
 
-    public static void logHistorySyncAcceptButtonClicked(
-            @SigninAccessPoint int accessPoint, @SyncButtonClicked int syncButtonType) {
+    public static void logHistorySyncAcceptButtonClicked(@SigninAccessPoint int accessPoint) {
         RecordHistogram.recordEnumeratedHistogram(
                 "Signin.HistorySyncOptIn.Completed", accessPoint, SigninAccessPoint.MAX_VALUE);
-        recordButtonTypeClicked(syncButtonType);
     }
 
-    public static void logHistorySyncDeclineButtonClicked(
-            @SigninAccessPoint int accessPoint, @SyncButtonClicked int syncButtonType) {
+    public static void logHistorySyncDeclineButtonClicked(@SigninAccessPoint int accessPoint) {
         RecordHistogram.recordEnumeratedHistogram(
                 "Signin.HistorySyncOptIn.Declined", accessPoint, SigninAccessPoint.MAX_VALUE);
-        recordButtonTypeClicked(syncButtonType);
-    }
-
-    public static void recordButtonTypeClicked(@SyncButtonClicked int type) {
-        RecordHistogram.recordEnumeratedHistogram(
-                "Signin.SyncButtons.Clicked", type, SyncButtonClicked.MAX_VALUE);
     }
 
     public static void recordButtonsShown(@SyncButtonsType int type) {

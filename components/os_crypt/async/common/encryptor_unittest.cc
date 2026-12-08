@@ -10,9 +10,12 @@
 #include "base/containers/span.h"
 #include "base/functional/callback_helpers.h"
 #include "base/test/gtest_util.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "components/os_crypt/async/common/encryptor.h"
 #include "components/os_crypt/async/common/encryptor.mojom.h"
+#include "components/os_crypt/async/common/features.h"
 #include "components/os_crypt/sync/os_crypt.h"
 #include "components/os_crypt/sync/os_crypt_mocker.h"
 #include "crypto/hkdf.h"
@@ -145,10 +148,9 @@ class EncryptorTestBase : public ::testing::Test {
       OSCrypt::ClearCacheForTesting();
     }));
 #elif BUILDFLAG(IS_APPLE)
-    OSCrypt::UseLockedMockKeychainForTesting(/*use_locked=*/true);
-    return base::ScopedClosureRunner(base::BindOnce([]() {
-      OSCrypt::UseLockedMockKeychainForTesting(/*use_locked=*/false);
-    }));
+    OSCryptMocker::SetBackendLocked(true);
+    return base::ScopedClosureRunner(
+        base::BindOnce([]() { OSCryptMocker::TearDown(); }));
 #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
     OSCrypt::SetEncryptionAvailableForTesting(/*available=*/false);
     return base::ScopedClosureRunner(base::BindOnce([]() {
@@ -162,7 +164,11 @@ class EncryptorTestBase : public ::testing::Test {
 
 class EncryptorTestWithOSCrypt : public EncryptorTestBase {
  protected:
-  void SetUp() override { OSCryptMocker::SetUp(); }
+  void SetUp() override {
+    OSCryptMocker::SetUp();
+    scoped_feature_list_.InitAndDisableFeature(
+        kOSCryptAsyncPreventFallbackToSync);
+  }
 
   void TearDown() override {
     OSCryptMocker::TearDown();
@@ -170,6 +176,9 @@ class EncryptorTestWithOSCrypt : public EncryptorTestBase {
     OSCrypt::ResetStateForTesting();
 #endif  // BUILDFLAG(IS_WIN)
   }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 class EncryptorTest : public EncryptorTestWithOSCrypt,
@@ -205,6 +214,7 @@ class EncryptorTest : public EncryptorTestWithOSCrypt,
 };
 
 TEST_P(EncryptorTest, StringInterface) {
+  base::HistogramTester histograms;
   const Encryptor encryptor = GetTestEncryptor();
   std::string plaintext = "secrets";
   std::string ciphertext;
@@ -212,6 +222,11 @@ TEST_P(EncryptorTest, StringInterface) {
   std::string decrypted;
   EXPECT_TRUE(encryptor.DecryptString(ciphertext, &decrypted));
   EXPECT_EQ(plaintext, decrypted);
+  const bool fallback_should_occur = (GetParam() == TestType::kEmptyPassThru);
+  histograms.ExpectUniqueSample("OSCrypt.Async.DecryptionFallbackToSync",
+                                fallback_should_occur, 1);
+  histograms.ExpectUniqueSample("OSCrypt.Async.EncryptionFallbackToSync",
+                                fallback_should_occur, 1);
 }
 
 TEST_P(EncryptorTest, SpanInterface) {
@@ -326,6 +341,7 @@ TEST_P(EncryptorTest, DecryptInvalid) {
 
 // Encryptor can decrypt data encrypted with OSCrypt.
 TEST_P(EncryptorTest, DecryptFallback) {
+  base::HistogramTester histograms;
   std::string ciphertext;
   EXPECT_TRUE(OSCrypt::EncryptString("secret", &ciphertext));
 
@@ -336,6 +352,9 @@ TEST_P(EncryptorTest, DecryptFallback) {
   EXPECT_TRUE(encryptor.DecryptString(ciphertext, &decrypted));
 
   EXPECT_EQ("secret", decrypted);
+  histograms.ExpectUniqueSample("OSCrypt.Async.DecryptionFallbackToSync", true,
+                                1);
+  histograms.ExpectTotalCount("OSCrypt.Async.EncryptionFallbackToSync", 0);
 }
 
 // Encryptor can decrypt data encrypted with OSCrypt.
@@ -356,6 +375,7 @@ TEST_P(EncryptorTest, Decrypt16Fallback) {
 // Encryptor should still decrypt data encrypted using DPAPI (pre-m79) by fall
 // back to OSCrypt.
 TEST_P(EncryptorTest, AncientFallback) {
+  base::HistogramTester histograms;
   std::string ciphertext;
   EXPECT_TRUE(EncryptStringWithDPAPI("secret", ciphertext));
 
@@ -365,6 +385,9 @@ TEST_P(EncryptorTest, AncientFallback) {
   EXPECT_TRUE(encryptor.DecryptString(ciphertext, &decrypted));
 
   EXPECT_EQ("secret", decrypted);
+  histograms.ExpectUniqueSample("OSCrypt.Async.DecryptionFallbackToSync", true,
+                                1);
+  histograms.ExpectTotalCount("OSCrypt.Async.EncryptionFallbackToSync", 0);
 }
 #endif  // BUILDFLAG(IS_WIN)
 
@@ -496,9 +519,14 @@ TEST_F(EncryptorTestWithOSCrypt, ShortCiphertext) {
   // This is the nonce length for this algorithm.
   static const size_t kNonceLength = 12u;
   for (size_t i = 0; i < kNonceLength * 2; i++) {
+    base::HistogramTester histograms;
     bad_data += "a";
     auto decrypted = encryptor.DecryptData(base::as_byte_span(bad_data));
     EXPECT_FALSE(decrypted);
+    // Fallback does not happen here because the prefix on the data matches the
+    // key, but the data is invalid.
+    histograms.ExpectUniqueSample("OSCrypt.Async.DecryptionFallbackToSync",
+                                  false, 1);
   }
 }
 
@@ -749,6 +777,44 @@ TEST_F(EncryptorTestWithOSCrypt, DecryptFlags) {
   }
 }
 
+TEST_F(EncryptorTestWithOSCrypt, KeyAvailability) {
+  std::string ciphertext;
+  {
+    // Encrypt some data using the TEST key.
+    Encryptor::KeyRing key_ring;
+    key_ring.emplace("TEST", DeriveAES256TestKey("TEST"));
+    const auto encryptor = GetEncryptor(std::move(key_ring), "TEST");
+    ASSERT_TRUE(encryptor.EncryptString("secrets", &ciphertext));
+  }
+
+  {
+    // Load a key with the name TEST but it's not the same as before, so the
+    // decrypt should fail permanently. This could happen e.g. if a key provider
+    // decides it can never recover a key and generates a new one.
+    Encryptor::KeyRing key_ring;
+    key_ring.emplace("TEST", DeriveAES256TestKey("NOTTEST"));
+    const auto encryptor = GetEncryptor(std::move(key_ring), "TEST");
+    Encryptor::DecryptFlags flags;
+    std::string plaintext;
+    ASSERT_FALSE(encryptor.DecryptString(ciphertext, &plaintext, &flags));
+    EXPECT_FALSE(flags.temporarily_unavailable);
+  }
+
+  {
+    // If the TEST key is not even there, it's also a permanent failure, since
+    // key providers should signal a temporary failure using the proper API. See
+    // OSCryptAsyncTestWithOSCrypt.TemporarilyFailingKeyProvider for a test that
+    // verifies this.
+    Encryptor::KeyRing key_ring;
+    key_ring.emplace("BLAH", DeriveAES256TestKey("BLAH"));
+    const auto encryptor = GetEncryptor(std::move(key_ring), "BLAH");
+    Encryptor::DecryptFlags flags;
+    std::string plaintext;
+    ASSERT_FALSE(encryptor.DecryptString(ciphertext, &plaintext, &flags));
+    EXPECT_FALSE(flags.temporarily_unavailable);
+  }
+}
+
 class EncryptorTraitsTest : public EncryptorTestBase {};
 
 TEST_F(EncryptorTraitsTest, TraitsRoundTrip) {
@@ -810,6 +876,57 @@ TEST_F(EncryptorTraitsTest, TraitsRoundTrip) {
     EXPECT_FALSE(mojo::test::SerializeAndDeserialize<mojom::Encryptor>(
         encryptor, roundtripped));
   }
+}
+
+class EncryptorFeatureTest : public EncryptorTestWithOSCrypt {};
+
+TEST_F(EncryptorFeatureTest, FallbackPrevented) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kOSCryptAsyncPreventFallbackToSync);
+
+  const Encryptor encryptor = GetEncryptor();
+  std::string ciphertext;
+  // Encryption should fail because no keys are loaded and fallback is
+  // prevented.
+  EXPECT_FALSE(encryptor.EncryptString("secrets", &ciphertext));
+
+  // Decryption should also fail.
+  EXPECT_TRUE(OSCrypt::EncryptString("secrets", &ciphertext));
+  std::string plaintext;
+  EXPECT_FALSE(encryptor.DecryptString(ciphertext, &plaintext));
+
+  // Availability should also be false.
+  EXPECT_FALSE(encryptor.IsEncryptionAvailable());
+  EXPECT_FALSE(encryptor.IsDecryptionAvailable());
+
+  {
+    // If fallback is prevented, and OSCrypt is "locked", then
+    // temporarily_unavailable should not be set by OSCrypt.
+    auto cleanup = MaybeSimulateLockedKeyChain();
+    if (cleanup.has_value()) {
+      Encryptor::DecryptFlags locked_flags;
+      std::string locked_plaintext;
+      EXPECT_FALSE(encryptor.DecryptString("any data", &locked_plaintext,
+                                           &locked_flags));
+      EXPECT_FALSE(locked_flags.temporarily_unavailable);
+    }
+  }
+}
+
+TEST_F(EncryptorFeatureTest, FallbackAllowed) {
+  const Encryptor encryptor = GetEncryptor();
+  std::string ciphertext;
+  // Encryption should succeed because fallback is allowed (flag disabled).
+  EXPECT_TRUE(encryptor.EncryptString("secrets", &ciphertext));
+
+  // Decryption should also succeed.
+  std::string plaintext;
+  EXPECT_TRUE(encryptor.DecryptString(ciphertext, &plaintext));
+  EXPECT_EQ("secrets", plaintext);
+
+  // Availability should also be true.
+  EXPECT_TRUE(encryptor.IsEncryptionAvailable());
+  EXPECT_TRUE(encryptor.IsDecryptionAvailable());
 }
 
 }  // namespace os_crypt_async

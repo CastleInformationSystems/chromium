@@ -8,12 +8,10 @@
 #include <memory>
 
 #include "base/scoped_observation.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_bubble_coordinator.h"
 #include "chrome/browser/ui/views/page_action/page_action_icon_view.h"
 #include "components/content_settings/browser/ui/cookie_controls_controller.h"
 #include "components/content_settings/browser/ui/cookie_controls_view.h"
-#include "components/content_settings/core/common/cookie_blocking_3pcd_status.h"
 #include "components/user_education/common/feature_promo/feature_promo_result.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 
@@ -35,8 +33,7 @@ class CookieControlsIconView : public PageActionIconView,
   // CookieControlsObserver:
   void OnCookieControlsIconStatusChanged(
       bool icon_visible,
-      bool protections_on,
-      CookieBlocking3pcdStatus blocking_status,
+      CookieControlsState controls_state,
       bool should_highlight) override;
   void OnFinishedPageReloadWithChangedSettings() override;
 
@@ -50,9 +47,8 @@ class CookieControlsIconView : public PageActionIconView,
   // Button:
   std::u16string GetAlternativeAccessibleName() const override;
 
-  CookieControlsBubbleCoordinator* GetCoordinatorForTesting() const;
-  void SetCoordinatorForTesting(
-      std::unique_ptr<CookieControlsBubbleCoordinator> coordinator);
+  CookieControlsBubbleCoordinator& GetCoordinatorForTesting() const;
+  void SetCoordinatorForTesting(CookieControlsBubbleCoordinator& coordinator);
 
   void DisableUpdatesForTesting();
 
@@ -78,12 +74,12 @@ class CookieControlsIconView : public PageActionIconView,
   void MaybeAnimateIcon();
   void UpdateIcon();
 
-  int GetLabelForStatus() const;
-  void SetLabelForStatus();
+  int GetLabelForState() const;
+  void SetLabelForState();
 
   bool icon_visible_ = false;
-  bool protections_on_ = false;
-  bool protections_changed_ = true;
+  CookieControlsState controls_state_ = CookieControlsState::kHidden;
+  bool state_changed_ = true;
   bool did_animate_ = false;
   // Whether we should have a visual indicator highlighting the icon.
   bool should_highlight_ = false;
@@ -95,14 +91,10 @@ class CookieControlsIconView : public PageActionIconView,
   // TODO: 344042974 - Remove this once the issue has been resolved.
   bool disable_updates_for_testing_ = false;
 
-  CookieBlocking3pcdStatus blocking_status_ =
-      CookieBlocking3pcdStatus::kNotIn3pcd;
-
   raw_ptr<Browser> browser_ = nullptr;
 
   std::unique_ptr<content_settings::CookieControlsController> controller_;
-  std::unique_ptr<CookieControlsBubbleCoordinator> bubble_coordinator_ =
-      nullptr;
+  raw_ref<CookieControlsBubbleCoordinator> bubble_coordinator_;
   base::ScopedObservation<content_settings::CookieControlsController,
                           content_settings::CookieControlsObserver>
       controller_observation_{this};

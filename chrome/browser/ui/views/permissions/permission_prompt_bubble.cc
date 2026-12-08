@@ -6,23 +6,26 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.h"
 #include "chrome/browser/ui/views/permissions/permission_prompt_bubble_view_factory.h"
 #include "chrome/browser/ui/views/permissions/permission_prompt_style.h"
 #include "components/permissions/features.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/display/types/display_constants.h"
 
 PermissionPromptBubble::PermissionPromptBubble(
     Browser* browser,
     content::WebContents* web_contents,
     Delegate* delegate)
-    : PermissionPromptDesktop(browser, web_contents, delegate),
-      permission_requested_time_(base::TimeTicks::Now()) {
-  LocationBarView* lbv = GetLocationBarView();
-  if (lbv && lbv->IsDrawn() &&
+    : PermissionPromptDesktop(browser, web_contents, delegate) {
+  LocationBar* lb = GetLocationBar();
+  if (lb && lb->IsDrawn() &&
       delegate->Requests()[0]->IsConfirmationChipSupported()) {
-    lbv->GetChipController()->InitializePermissionPrompt(
+    lb->GetChipController()->InitializePermissionPrompt(
         delegate->GetWeakPtr(),
         base::BindOnce(&PermissionPromptBubble::ShowBubble,
                        weak_factory_.GetWeakPtr()));
@@ -37,9 +40,18 @@ PermissionPromptBubble::~PermissionPromptBubble() {
 }
 
 void PermissionPromptBubble::ShowBubble() {
+  FullscreenController* fullscreen_controller = browser()
+                                                    ->GetFeatures()
+                                                    .exclusive_access_manager()
+                                                    ->fullscreen_controller();
+  CHECK(fullscreen_controller);
+  if (fullscreen_controller->IsTabFullscreen()) {
+    fullscreen_blocker_ =
+        web_contents()->ForSecurityDropFullscreen(display::kInvalidDisplayId);
+  }
+
   raw_ptr<PermissionPromptBubbleBaseView> prompt_bubble =
       CreatePermissionPromptBubbleView(browser(), delegate()->GetWeakPtr(),
-                                       permission_requested_time_,
                                        PermissionPromptStyle::kBubbleOnly);
   prompt_bubble_tracker_.SetView(prompt_bubble);
   prompt_bubble->Show();
@@ -112,11 +124,10 @@ bool PermissionPromptBubble::UpdateAnchor() {
     // location bar view. In that case we should create the chip in the location
     // bar view if required, then obtain a reference to the chip controller and
     // finally initialize it with the current permission request.
-    LocationBarView* lbv = GetLocationBarView();
+    LocationBar* lb = GetLocationBar();
 
-    if (lbv && lbv->IsDrawn() && !lbv->GetWidget()->IsFullscreen() &&
-        !lbv->IsEditingOrEmpty()) {
-      auto* chip_controller = lbv->GetChipController();
+    if (lb && lb->IsDrawn() && !lb->IsFullscreen() && !lb->IsEditingOrEmpty()) {
+      auto* chip_controller = lb->GetChipController();
       chip_controller->InitializePermissionPrompt(delegate()->GetWeakPtr());
     }
   }

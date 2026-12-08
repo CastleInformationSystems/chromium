@@ -10,10 +10,12 @@
 
 #include "base/functional/callback.h"
 #include "base/memory/ptr_util.h"
+#include "base/notimplemented.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/buildflag.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/accessibility/ax_role_properties.h"
 #include "ui/accessibility/platform/ax_platform.h"
 #include "ui/accessibility/platform/ax_platform_node.h"
 #include "ui/accessibility/platform/ax_platform_node_delegate.h"
@@ -23,7 +25,7 @@
 #include "ui/views/accessibility/atomic_view_ax_tree_manager.h"
 #include "ui/views/accessibility/ax_update_notifier.h"
 #include "ui/views/accessibility/ax_virtual_view.h"
-#include "ui/views/accessibility/widget_ax_tree_id_map.h"
+#include "ui/views/accessibility/tree/widget_ax_manager.h"
 #include "ui/views/view.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/root_view.h"
@@ -35,6 +37,10 @@
 #include "ui/views/accessibility/view_ax_platform_node_delegate_mac.h"
 #elif BUILDFLAG(IS_LINUX)
 #include "ui/views/accessibility/view_ax_platform_node_delegate_auralinux.h"
+#endif
+
+#if defined(USE_AURA)
+#include "ui/views/accessibility/ax_aura_obj_cache.h"
 #endif
 
 namespace views {
@@ -85,10 +91,9 @@ bool IsValidRoleForViews(ax::mojom::Role role) {
 // static
 std::unique_ptr<ViewAccessibility> ViewAccessibility::Create(View* view) {
   // With the feature enabled, the accessibility tree for Views is built using
-  // the `BrowserAccessibilityManager` owned by the `BrowserViewsAXManager`.
-  // ViewAccessibility is only used to managed the current accessibility state
-  // for a view.
-  if (::features::IsAccessibilityTreeForViewsEnabled()) {
+  // the WidgetAXManager. ViewAccessibility is only used to manage the current
+  // accessibility state for a view.
+  if (IsViewsAccessibilityTreeEnabled()) {
     // Cannot use std::make_unique because constructor is protected.
     return base::WrapUnique(new ViewAccessibility(view));
   }
@@ -105,8 +110,18 @@ std::unique_ptr<ViewAccessibility> ViewAccessibility::Create(View* view) {
 #endif
 }
 
-ViewAccessibility::ViewAccessibility(View* view)
-    : view_(view), focused_virtual_child_(nullptr) {
+// static
+bool ViewAccessibility::IsViewsAccessibilityTreeEnabled() {
+#if BUILDFLAG(IS_CHROMEOS)
+  // ChromeOS never uses the Views accessibility tree, even if the feature is
+  // enabled elsewhere. Instead, it uses the Automation API.
+  return false;
+#else
+  return ::features::IsAccessibilityTreeForViewsEnabled();
+#endif
+}
+
+ViewAccessibility::ViewAccessibility(View* view) : view_(view) {
   data_.id = GetUniqueId();
   CHECK(data_.id != ui::kInvalidAXNodeID);
 }
@@ -141,6 +156,8 @@ void ViewAccessibility::AddVirtualChildViewAt(
 
   AXVirtualView* added_view = virtual_children_[index].get();
   added_view->OnViewHasNewAncestor(view_);
+
+  AXUpdateNotifier::Get()->NotifyChildAdded(added_view, this);
 }
 
 std::unique_ptr<AXVirtualView> ViewAccessibility::RemoveVirtualChildView(
@@ -156,9 +173,22 @@ std::unique_ptr<AXVirtualView> ViewAccessibility::RemoveVirtualChildView(
   virtual_children_.erase(virtual_children_.begin() +
                           static_cast<ptrdiff_t>(cur_index.value()));
   child->set_parent_view(nullptr);
-  if (focused_virtual_child_ && child->Contains(focused_virtual_child_)) {
-    OverrideFocus(nullptr);
+
+  // If the removed child (or any of its descendants) was the active descendant,
+  // clear it.
+  if (data_.HasIntAttribute(ax::mojom::IntAttribute::kActivedescendantId)) {
+    int32_t active_descendant_id =
+        data_.GetIntAttribute(ax::mojom::IntAttribute::kActivedescendantId);
+    if (AXVirtualView* active_view =
+            AXVirtualView::GetFromId(active_descendant_id)) {
+      if (child->Contains(active_view)) {
+        ClearActiveDescendant();
+      }
+    }
   }
+
+  AXUpdateNotifier::Get()->NotifyChildRemoved(child.get(), this);
+
   return child;
 }
 
@@ -192,7 +222,8 @@ std::optional<size_t> ViewAccessibility::GetIndexOf(
 }
 
 void ViewAccessibility::GetAccessibleNodeData(ui::AXNodeData* data) const {
-  CHECK(view_);
+  // TODO(crbug.com/40672441): Investigate if we can safely remove this now that
+  // all accessibility attributes are cached directly.
   if (is_widget_closed_) {
     // Views may misbehave if their widget is closed; set "null-like" attributes
     // rather than possibly crashing.
@@ -200,26 +231,7 @@ void ViewAccessibility::GetAccessibleNodeData(ui::AXNodeData* data) const {
     return;
   }
 
-  data->role = data_.role;
-  data->SetNameFrom(GetCachedNameFrom());
-  if (!GetCachedName().empty()) {
-    data->SetName(GetCachedName());
-  }
-
-  DCHECK(!data->HasChildTreeID()) << "Please annotate child tree ids using "
-                                     "ViewAccessibility::SetChildTreeID.";
-
-  // Copy the attributes that are in the cache (`data_`) into the computed
-  // `data` object. This is done after the `data` object was initialized with
-  // the attributes computed by `View::GetAccessibleNodeData` to ensure that the
-  // cached attributes take precedence.
-  views::ViewAccessibilityUtils::Merge(/*source*/ data_, /*destination*/ *data);
-
-  data->relative_bounds.bounds = gfx::RectF(view_->bounds());
-
-  // Nothing should be added beyond this point. Reach out to the Chromium
-  // accessibility team in Slack, or to benjamin.beaudry@microsoft.com if you
-  // absolutely need to add something past this point.
+  *data = data_;
 }
 
 void ViewAccessibility::NotifyEvent(ax::mojom::Event event_type,
@@ -232,7 +244,7 @@ void ViewAccessibility::NotifyEvent(ax::mojom::Event event_type,
     return;
   }
 
-  Widget* const widget = view_->GetWidget();
+  Widget* const widget = GetWidget();
   // If it belongs to a widget but its native widget is already destructed, do
   // not send such accessibility event as it's unexpected to send such events
   // during destruction, and is likely to lead to crashes/problems.
@@ -249,20 +261,6 @@ void ViewAccessibility::NotifyEvent(ax::mojom::Event event_type,
   view_->OnAccessibilityEvent(event_type);
 }
 
-void ViewAccessibility::OverrideFocus(AXVirtualView* virtual_view) {
-  DCHECK(!virtual_view || Contains(virtual_view))
-      << "|virtual_view| must be nullptr or a descendant of this view.";
-  focused_virtual_child_ = virtual_view;
-
-  if (view_->HasFocus()) {
-    if (focused_virtual_child_) {
-      focused_virtual_child_->NotifyEvent(ax::mojom::Event::kFocus, true);
-    } else {
-      NotifyEvent(ax::mojom::Event::kFocus, true);
-    }
-  }
-}
-
 bool ViewAccessibility::IsAccessibilityFocusable() const {
   bool focusable = data_.HasState(ax::mojom::State::kFocusable);
   if (focusable) {
@@ -275,7 +273,8 @@ bool ViewAccessibility::IsAccessibilityFocusable() const {
 }
 
 bool ViewAccessibility::IsFocusedForTesting() const {
-  return view_->HasFocus() && !focused_virtual_child_;
+  return view_->HasFocus() &&
+         !data_.HasIntAttribute(ax::mojom::IntAttribute::kActivedescendantId);
 }
 
 void ViewAccessibility::SetPopupFocusOverride() {
@@ -679,27 +678,43 @@ void ViewAccessibility::SetIsScrollable(bool is_scrollable) {
   NotifyDataChanged();
 }
 
-void ViewAccessibility::SetActiveDescendant(views::View& view) {
-  SetActiveDescendant(view.GetViewAccessibility().GetUniqueId());
-}
-
-void ViewAccessibility::SetActiveDescendant(ui::AXPlatformNodeId id) {
+void ViewAccessibility::SetActiveDescendant(
+    ViewAccessibility& view_accessibility) {
+  ui::AXPlatformNodeId id = view_accessibility.GetUniqueId();
   if (data_.GetIntAttribute(ax::mojom::IntAttribute::kActivedescendantId) ==
       id) {
     return;
   }
+
+  // Store the reference to the ViewAccessibility object.
+  // TODO(https://crbug.com/40672441): Remove this once ViewsAX is fully enabled
+  // and we can rely solely on WidgetAXManager cache for lookups by ID.
+  active_descendant_view_ = view_accessibility.GetWeakPtr();
+
   data_.AddIntAttribute(ax::mojom::IntAttribute::kActivedescendantId, id);
 
   OnIntAttributeChanged(ax::mojom::IntAttribute::kActivedescendantId, id);
 
   NotifyEvent(ax::mojom::Event::kActiveDescendantChanged, true);
   NotifyDataChanged();
+
+  // If this view already has focus, fire a focus event on the new active
+  // descendant.
+  if (view_ && view_->HasFocus()) {
+    view_accessibility.NotifyEvent(ax::mojom::Event::kFocus, true);
+  }
+}
+
+void ViewAccessibility::SetActiveDescendant(views::View& view) {
+  SetActiveDescendant(view.GetViewAccessibility());
 }
 
 void ViewAccessibility::ClearActiveDescendant() {
   if (!data_.HasIntAttribute(ax::mojom::IntAttribute::kActivedescendantId)) {
     return;
   }
+
+  active_descendant_view_.reset();
   data_.RemoveIntAttribute(ax::mojom::IntAttribute::kActivedescendantId);
 
   OnIntAttributeChanged(ax::mojom::IntAttribute::kActivedescendantId,
@@ -707,6 +722,33 @@ void ViewAccessibility::ClearActiveDescendant() {
 
   NotifyEvent(ax::mojom::Event::kActiveDescendantChanged, true);
   NotifyDataChanged();
+
+  // If this view has focus, fire a focus event on this view since focus is now
+  // on the container itself (no active descendant).
+  if (view_ && view_->HasFocus()) {
+    NotifyEvent(ax::mojom::Event::kFocus, true);
+  }
+}
+
+ViewAccessibility* ViewAccessibility::GetActiveDescendantView() const {
+  // The WeakPtr will be null if the active descendant view was destroyed.
+  ViewAccessibility* active_descendant = active_descendant_view_.get();
+
+  // If the active descendant was destroyed, the WeakPtr will be null even
+  // though the ID attribute is still set. In this case, return nullptr.
+  // The ID attribute will be cleaned up when ClearActiveDescendant() is called.
+  if (!active_descendant) {
+    return nullptr;
+  }
+
+  // Validate that the stored reference is in sync with the ID attribute.
+  CHECK(data_.HasIntAttribute(ax::mojom::IntAttribute::kActivedescendantId));
+  CHECK_EQ(active_descendant->GetUniqueId(),
+           data_.GetIntAttribute(ax::mojom::IntAttribute::kActivedescendantId))
+      << "Active descendant reference is out of sync with stored ID. "
+      << "Did you forget to call SetActiveDescendant or "
+         "ClearActiveDescendant?";
+  return active_descendant;
 }
 
 void ViewAccessibility::SetIsInvisible(bool is_invisible) {
@@ -985,11 +1027,59 @@ void ViewAccessibility::OnTooltipTextChanged(
 }
 
 void ViewAccessibility::OnViewAddedToWidget() {
-  // Ideally, we would like to set the class name when the object is created,
-  // this would be done in the ctor, but due to inheritance and the
-  // implementation of `GetClassName`, it would not work. As such, we set it
-  // here, since at this point the view object is fully initialized.
-  SetClassName(std::string(view_->GetClassName()));
+  if (ViewAccessibility* parent = GetUnignoredParent()) {
+    AXUpdateNotifier::Get()->NotifyChildAdded(this, parent);
+  }
+
+  // Register any pre-existing virtual children with the WidgetAXManager.
+  // They were not registered when originally added because the widget was not
+  // yet available.
+  OnVirtualViewAddedToWidget();
+
+  // The accessibility class name is set after the view has been attached
+  // to a widget, ensuring the object is fully constructed and its class
+  // name is stable.
+  std::string effective_class = std::string(view_->GetClassName());
+
+#if BUILDFLAG(IS_WIN)
+  // On Windows, Narrator restricts focus to web content in Scan Mode only when
+  // the root web area’s parent has class name "Chrome_WidgetWin_1". This is a
+  // hardcoded behavior. It worked before Chromium enabled UIA by default, since
+  // the MSAA Proxy added the root web area under a window with that class name.
+  // We’re collaborating with the Narrator team to update their tab detection
+  // logic, but rollout will take time. This is a temporary mitigation. See
+  // https://crbug.com/443225250 for details.
+  if (::ui::AXPlatform::GetInstance().IsUiaProviderEnabled() &&
+      features::IsFixNarratorWebContentContainmentEnabled() &&
+      effective_class == "ContentsContainerView") {
+    effective_class = "Chrome_WidgetWin_1";
+  }
+#endif  // BUILDFLAG(IS_WIN)
+
+  SetClassName(effective_class);
+}
+
+void ViewAccessibility::OnViewRemovedFromWidget() {
+  // Unregister virtual children before this view itself.
+  OnVirtualViewRemovedFromWidget();
+
+  if (ViewAccessibility* parent = GetUnignoredParent()) {
+    AXUpdateNotifier::Get()->NotifyChildRemoved(this, parent);
+  }
+}
+
+void ViewAccessibility::OnVirtualViewAddedToWidget() {
+  for (const auto& virtual_child : virtual_children()) {
+    AXUpdateNotifier::Get()->NotifyChildAdded(virtual_child.get(), this);
+    virtual_child->OnVirtualViewAddedToWidget();
+  }
+}
+
+void ViewAccessibility::OnVirtualViewRemovedFromWidget() {
+  for (const auto& virtual_child : virtual_children()) {
+    virtual_child->OnVirtualViewRemovedFromWidget();
+    AXUpdateNotifier::Get()->NotifyChildRemoved(virtual_child.get(), this);
+  }
 }
 
 void ViewAccessibility::SetPlaceholder(const std::string& placeholder) {
@@ -1187,6 +1277,12 @@ void ViewAccessibility::SetValue(const std::string& value) {
   if (ready_to_notify_events_) {
     OnStringAttributeChanged(ax::mojom::StringAttribute::kValue, value);
     NotifyEvent(ax::mojom::Event::kValueChanged, true);
+
+    // Only fire a text changed event on text fields and select elements to
+    // mimic what is done in the web content.
+    if (data_.IsTextField() || ui::IsSelectElement(data_.role)) {
+      NotifyEvent(ax::mojom::Event::kTextChanged, true);
+    }
   }
 
   NotifyDataChanged();
@@ -1389,8 +1485,8 @@ void ViewAccessibility::SetChildTreeID(ui::AXTreeID tree_id) {
   if (tree_id != ui::AXTreeIDUnknown()) {
     data_.AddChildTreeId(tree_id);
 
-    const views::Widget* widget = view_->GetWidget();
-    if (widget && widget->GetNativeView() && display::Screen::GetScreen()) {
+    const views::Widget* widget = GetWidget();
+    if (widget && widget->GetNativeView() && display::Screen::Get()) {
       // TODO(accessibility): There potentially could be an issue where the
       // device scale factor changes from the time the tree ID is set to the
       // time `GetAccessibleNodeData` is queried. If this ever pops up, a
@@ -1399,7 +1495,7 @@ void ViewAccessibility::SetChildTreeID(ui::AXTreeID tree_id) {
       // display changes, we can update the scale factor in the cache, probably
       // by implementing `OnDisplayMetricsChanged`.
       const float scale_factor =
-          display::Screen::GetScreen()
+          display::Screen::Get()
               ->GetDisplayNearestView(widget->GetNativeView())
               .device_scale_factor();
       SetChildTreeScaleFactor(scale_factor);
@@ -1433,12 +1529,24 @@ void ViewAccessibility::SetChildTreeScaleFactor(float scale_factor) {
 }
 
 gfx::NativeViewAccessible ViewAccessibility::GetNativeObject() const {
-  return nullptr;
+  if (!IsViewsAccessibilityTreeEnabled()) {
+    return gfx::NativeViewAccessible();
+  }
+
+  // TODO(crbug.com/40672241): Investigate whether this function should
+  // be removed altogether. Does it still make sense to let Views
+  // access the native accessible object directly with ViewsAX, or should the
+  // Views and Accessibility layer be completely separate?
+  Widget* widget = GetWidget();
+  if (!widget || !widget->ax_manager()) {
+    return gfx::NativeViewAccessible();
+  }
+
+  return widget->ax_manager()->GetNativeViewAccessibleForId(GetUniqueId());
 }
 
 void ViewAccessibility::AnnounceAlert(std::u16string_view text) {
-  CHECK(view_);
-  if (auto* const widget = view_->GetWidget()) {
+  if (auto* const widget = GetWidget()) {
     if (auto* const root_view =
             static_cast<internal::RootView*>(widget->GetRootView())) {
       root_view->AnnounceTextAs(std::u16string(text),
@@ -1448,8 +1556,7 @@ void ViewAccessibility::AnnounceAlert(std::u16string_view text) {
 }
 
 void ViewAccessibility::AnnouncePolitely(std::u16string_view text) {
-  CHECK(view_);
-  if (auto* const widget = view_->GetWidget()) {
+  if (auto* const widget = GetWidget()) {
     if (auto* const root_view =
             static_cast<internal::RootView*>(widget->GetRootView())) {
       root_view->AnnounceTextAs(std::u16string(text),
@@ -1471,12 +1578,83 @@ ViewAccessibility::GetAtomicViewAXTreeManagerForTesting() const {
   return nullptr;
 }
 
+Widget* ViewAccessibility::GetWidget() const {
+  if (!view_) {
+    return nullptr;
+  }
+  return view_->GetWidget();
+}
+
+AXAuraObjWrapper* ViewAccessibility::GetOrCreateWrapper(AXAuraObjCache* cache) {
+#if defined(USE_AURA)
+  if (!view_) {
+    return nullptr;
+  }
+  return cache->GetOrCreate(view_);
+#else
+  return nullptr;
+#endif
+}
+
+ViewAccessibility* ViewAccessibility::GetViewAccessibilityParent() const {
+  if (!view_) {
+    return nullptr;
+  }
+  if (auto* parent = view_->parent()) {
+    return &parent->GetViewAccessibility();
+  }
+  return nullptr;
+}
+
+ViewAccessibility* ViewAccessibility::GetUnignoredParent() const {
+  ViewAccessibility* parent = GetViewAccessibilityParent();
+  while (parent && parent->GetIsIgnored()) {
+    parent = parent->GetViewAccessibilityParent();
+  }
+  return parent;
+}
+
 gfx::NativeViewAccessible ViewAccessibility::GetFocusedDescendant() {
   CHECK(view_);
-  if (focused_virtual_child_) {
-    return focused_virtual_child_->GetNativeObject();
+  if (ViewAccessibility* active_descendant = GetActiveDescendantView()) {
+    return active_descendant->GetNativeObject();
   }
   return view_->GetNativeViewAccessible();
+}
+
+std::vector<raw_ptr<ViewAccessibility>> ViewAccessibility::GetChildren() const {
+  std::vector<raw_ptr<ViewAccessibility>> out;
+
+  // The kChildTreeID attributes should always be set on leaf nodes only. Thus,
+  // ignore all children views and virtual views if this node has a child tree
+  // ID.
+  if (IsLeaf() || data_.HasChildTreeID()) {
+    return out;
+  }
+
+  // The virtual children always override any real children the view might have.
+  if (!virtual_children_.empty()) {
+    out.reserve(virtual_children_.size());
+    for (auto& v : virtual_children_) {
+      out.push_back(v.get());
+    }
+    return out;
+  }
+
+  if (!view_) {
+    return out;
+  }
+
+  const auto& view_children = view_->children();
+  out.reserve(view_children.size());
+  for (auto child_view : view_children) {
+    out.push_back(&child_view->GetViewAccessibility());
+  }
+  return out;
+}
+
+std::string ViewAccessibility::GetDebugString() const {
+  return std::string(view_ ? view_->GetClassName() : "ViewAccessibility");
 }
 
 void ViewAccessibility::FireNativeEvent(ax::mojom::Event event_type) {
@@ -1531,6 +1709,34 @@ void ViewAccessibility::CompleteCacheInitializationRecursive() {
   }
 }
 
+void ViewAccessibility::OnWidgetUpdatedRecursive(Widget* widget,
+                                                 Widget* old_widget) {
+  CHECK(widget);
+
+  // If we have already marked `is_widget_closed_` as true, then there's a
+  // chance that the view was reparented to a non-closed widget. If so, we must
+  // update `is_widget_closed_` in case the new widget is not closed.
+  is_widget_closed_ = widget->IsClosed();
+
+  // Initialize the AtomicViewAXTreeManager if necessary when the view gets
+  // added to the widget. We must wait for the widget to become available to
+  // get valid data our of GetData().
+  if (needs_ax_tree_manager()) {
+    EnsureAtomicViewAXTreeManager();
+  }
+
+  if (view_) {
+    internal::ScopedChildrenLock lock(view_);
+    for (auto& child : view_->children()) {
+      child->GetViewAccessibility().OnWidgetUpdatedRecursive(widget,
+                                                             old_widget);
+    }
+  }
+  for (auto& child : virtual_children()) {
+    child->OnWidgetUpdatedRecursive(widget, old_widget);
+  }
+}
+
 void ViewAccessibility::OnWidgetClosing(Widget* widget) {
   // The RootView's ViewAccessibility should be the only registered
   // WidgetObserver.
@@ -1548,7 +1754,7 @@ void ViewAccessibility::OnWidgetDestroyed(Widget* widget) {
 
 void ViewAccessibility::OnWidgetUpdated(Widget* widget, Widget* old_widget) {
   CHECK(widget);
-  DCHECK_EQ(widget, view_->GetWidget());
+  DCHECK_EQ(widget, GetWidget());
   if (widget == old_widget) {
     return;
   }
@@ -1560,10 +1766,7 @@ void ViewAccessibility::OnWidgetUpdated(Widget* widget, Widget* old_widget) {
     old_widget->RemoveObserver(this);
   }
 
-  // If we have already marked `is_widget_closed_` as true, then there's a
-  // chance that the view was reparented to a non-closed widget. If so, we must
-  // update `is_widget_closed_` in case the new widget is not closed.
-  SetWidgetClosedRecursive(widget, widget->IsClosed());
+  OnWidgetUpdatedRecursive(widget, old_widget);
 }
 
 void ViewAccessibility::CompleteCacheInitialization() {

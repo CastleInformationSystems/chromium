@@ -53,7 +53,7 @@ class ColorPickerHighlightPathGenerator : public views::HighlightPathGenerator {
     gfx::RectF bounds(view->GetContentsBounds());
     bounds.Inset(-2.0f);
     const gfx::PointF center = bounds.CenterPoint();
-    return SkPath().addCircle(center.x(), center.y(), bounds.width() / 2.0f);
+    return SkPath::Circle(center.x(), center.y(), bounds.width() / 2.0f);
   }
 };
 
@@ -186,7 +186,7 @@ class ColorPickerElementView : public views::Button {
     flags.setStyle(cc::PaintFlags::kStroke_Style);
     flags.setStrokeWidth(kThickness);
     flags.setAntiAlias(true);
-    flags.setColor(bubble_view_->background_color().ConvertToSkColor(
+    flags.setColor(bubble_view_->background_color().ResolveToSkColor(
         bubble_view_->GetColorProvider()));
 
     gfx::RectF indicator_bounds(GetContentsBounds());

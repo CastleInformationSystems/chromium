@@ -32,47 +32,36 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
-import org.robolectric.shadows.ShadowLooper;
 
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.layouts.LayoutManager;
+import org.chromium.chrome.browser.layouts.LayoutStateProvider.LayoutStateObserver;
 import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.ui.edge_to_edge.NavigationBarColorProvider;
-import org.chromium.components.browser_ui.edge_to_edge.EdgeToEdgeSystemBarColorHelper;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+import org.chromium.ui.edge_to_edge.EdgeToEdgeSystemBarColorHelper;
 import org.chromium.ui.util.ColorUtils;
 
 import java.util.HashSet;
 import java.util.List;
 
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {TabbedNavigationBarColorControllerUnitTest.ShadowSemanticColorUtils.class},
-        sdk = 28)
-@EnableFeatures(ChromeFeatureList.NAV_BAR_COLOR_MATCHES_TAB_BACKGROUND)
+@Config(manifest = Config.NONE, sdk = 29)
+@DisableFeatures(ChromeFeatureList.NAV_BAR_COLOR_ANIMATION)
 public class TabbedNavigationBarColorControllerUnitTest {
     public @Rule MockitoRule mockitoRule = MockitoJUnit.rule();
-
-    @Implements(SemanticColorUtils.class)
-    static class ShadowSemanticColorUtils {
-        @Implementation
-        public static int getBottomSystemNavDividerColor(Context context) {
-            return NAV_DIVIDER_COLOR;
-        }
-    }
 
     private static final int NAV_DIVIDER_COLOR = Color.LTGRAY;
     private static final int NUM_UNIQUE_ANIMATION_COLORS = 5;
@@ -80,27 +69,31 @@ public class TabbedNavigationBarColorControllerUnitTest {
     private TabbedNavigationBarColorController mNavColorController;
     private Context mContext;
     @Mock private TabModelSelector mTabModelSelector;
-    private ObservableSupplierImpl<LayoutManager> mLayoutManagerSupplier;
+    private SettableMonotonicObservableSupplier<LayoutManager> mLayoutManagerSupplier;
     @Mock private LayoutManager mLayoutManager;
     @Mock private FullscreenManager mFullscreenManager;
-    private ObservableSupplierImpl<EdgeToEdgeController> mEdgeToEdgeControllerObservableSupplier;
-    private ObservableSupplierImpl<Integer> mOverviewColorSupplier;
+    private SettableMonotonicObservableSupplier<EdgeToEdgeController>
+            mEdgeToEdgeControllerObservableSupplier;
+    private SettableMonotonicObservableSupplier<Integer> mOverviewColorSupplier;
     @Mock private EdgeToEdgeController mEdgeToEdgeController;
     @Mock private BottomAttachedUiObserver mBottomAttachedUiObserver;
     @Mock private Tab mTab;
     @Mock private NavigationBarColorProvider.Observer mObserver;
-    @Mock private ObservableSupplierImpl<TabModel> mTabModelSupplier;
     @Mock private EdgeToEdgeSystemBarColorHelper mEdgeToEdgeSystemBarColorHelper;
+
+    private final SettableMonotonicObservableSupplier<TabModel> mTabModelSupplier =
+            ObservableSuppliers.createMonotonic();
 
     @Before
     public void setUp() {
+        SemanticColorUtils.setBottomSystemNavDividerColorForTesting(NAV_DIVIDER_COLOR);
         mContext =
                 new ContextThemeWrapper(
                         ApplicationProvider.getApplicationContext(),
                         R.style.Theme_BrowserUI_DayNight);
-        mLayoutManagerSupplier = new ObservableSupplierImpl<>();
-        mEdgeToEdgeControllerObservableSupplier = new ObservableSupplierImpl<>();
-        mOverviewColorSupplier = new ObservableSupplierImpl<>();
+        mLayoutManagerSupplier = ObservableSuppliers.createMonotonic();
+        mEdgeToEdgeControllerObservableSupplier = ObservableSuppliers.createMonotonic();
+        mOverviewColorSupplier = ObservableSuppliers.createMonotonic();
 
         when(mTabModelSelector.getCurrentTab()).thenReturn(mTab);
         when(mTabModelSelector.getCurrentTabModelSupplier()).thenReturn(mTabModelSupplier);
@@ -293,7 +286,6 @@ public class TabbedNavigationBarColorControllerUnitTest {
         ChromeFeatureList.NAV_BAR_COLOR_ANIMATION,
         ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE
     })
-    @DisableFeatures({ChromeFeatureList.EDGE_TO_EDGE_BOTTOM_CHIN})
     @Config(sdk = 30) // Min version needed for e2e everywhere
     public void testNavBarColorAnimationsEdgeToEdgeEverywhere() {
         when(mTab.getBackgroundColor()).thenReturn(Color.BLUE);
@@ -319,10 +311,10 @@ public class TabbedNavigationBarColorControllerUnitTest {
     @Test
     @EnableFeatures({
         ChromeFeatureList.NAV_BAR_COLOR_ANIMATION,
-        ChromeFeatureList.EDGE_TO_EDGE_BOTTOM_CHIN
     })
     @DisableFeatures({ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE})
     public void testNavBarColorAnimationsEdgeToEdgeBottomChin() {
+        mNavColorController.setIsBottomChinEnabledForTesting(true);
         when(mTab.getBackgroundColor()).thenReturn(Color.BLUE);
         when(mLayoutManager.getActiveLayoutType()).thenReturn(LayoutType.BROWSING);
 
@@ -345,10 +337,6 @@ public class TabbedNavigationBarColorControllerUnitTest {
 
     // Disable the dedicated feature flag.
     @Test
-    @EnableFeatures({
-        ChromeFeatureList.EDGE_TO_EDGE_BOTTOM_CHIN,
-        ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE
-    })
     @DisableFeatures({ChromeFeatureList.NAV_BAR_COLOR_ANIMATION})
     @Config(sdk = 30) // Min version needed for e2e everywhere
     public void testNavBarColorAnimationsDisabled() {
@@ -400,6 +388,31 @@ public class TabbedNavigationBarColorControllerUnitTest {
     }
 
     @Test
+    @EnableFeatures({
+        ChromeFeatureList.NAV_BAR_COLOR_ANIMATION,
+    })
+    @DisableFeatures({ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE})
+    public void testHideNavBarDuringOmniboxSwipe() {
+        mNavColorController.setIsBottomChinEnabledForTesting(true);
+        Mockito.clearInvocations(mEdgeToEdgeSystemBarColorHelper);
+
+        ArgumentCaptor<LayoutStateObserver> argumentCaptor =
+                ArgumentCaptor.forClass(LayoutStateObserver.class);
+
+        // mLayoutManagerSupplier.set(mLayoutManager) in this file should trigger setLayoutManager.
+        verify(mLayoutManager).addObserver(argumentCaptor.capture());
+
+        LayoutStateObserver layoutStateObserver = argumentCaptor.getValue();
+
+        // Simulate omnibox swipe.
+        layoutStateObserver.onStartedShowing(LayoutType.TOOLBAR_SWIPE);
+        runColorUpdateAnimation();
+
+        verify(mEdgeToEdgeSystemBarColorHelper).setNavigationBarColor(eq(Color.TRANSPARENT));
+        verify(mEdgeToEdgeSystemBarColorHelper).setNavigationBarDividerColor(eq(Color.TRANSPARENT));
+    }
+
+    @Test
     public void testOverviewColorEnabled() {
         mNavColorController.enableOverviewMode();
 
@@ -429,7 +442,7 @@ public class TabbedNavigationBarColorControllerUnitTest {
 
     private void runColorUpdateAnimation() {
         // Run the color  transition animation so color is applied to the window.
-        ShadowLooper.idleMainLooper();
+        RobolectricUtil.runAllBackgroundAndUi();
     }
 
     private void verifyColorAnimationSteps(List<Integer> capturedColors) {

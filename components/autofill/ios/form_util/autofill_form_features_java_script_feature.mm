@@ -40,7 +40,25 @@ void AutofillFormFeaturesJavaScriptFeature::SetAutofillAcrossIframes(
   CHECK(frame);
   frame->CallJavaScriptFunction(
       "autofill_form_features.setAutofillAcrossIframes",
-      base::Value::List().Append(enabled));
+      base::ListValue().Append(enabled));
+}
+
+void AutofillFormFeaturesJavaScriptFeature::
+    SetAutofillDisallowMoreHyphenLikeLabels(web::WebFrame* frame,
+                                            bool enabled) {
+  CHECK(frame);
+  frame->CallJavaScriptFunction(
+      "autofill_form_features.setAutofillDisallowMoreHyphenLikeLabels",
+      base::ListValue().Append(enabled));
+}
+
+void AutofillFormFeaturesJavaScriptFeature::SetAutofillDisallowSlashDotLabels(
+    web::WebFrame* frame,
+    bool enabled) {
+  CHECK(frame);
+  frame->CallJavaScriptFunction(
+      "autofill_form_features.setAutofillDisallowSlashDotLabels",
+      base::ListValue().Append(enabled));
 }
 
 void AutofillFormFeaturesJavaScriptFeature::SetAutofillAcrossIframesThrottling(
@@ -49,7 +67,16 @@ void AutofillFormFeaturesJavaScriptFeature::SetAutofillAcrossIframesThrottling(
   CHECK(frame);
   frame->CallJavaScriptFunction(
       "autofill_form_features.setAutofillAcrossIframesThrottling",
-      base::Value::List().Append(enabled));
+      base::ListValue().Append(enabled));
+}
+
+void AutofillFormFeaturesJavaScriptFeature::SetAutofillIgnoreCheckableElements(
+    web::WebFrame* frame,
+    bool enabled) {
+  CHECK(frame);
+  frame->CallJavaScriptFunction(
+      "autofill_form_features.setAutofillIgnoreCheckableElements",
+      base::ListValue().Append(enabled));
 }
 
 void AutofillFormFeaturesJavaScriptFeature::SetAutofillIsolatedContentWorld(
@@ -58,16 +85,7 @@ void AutofillFormFeaturesJavaScriptFeature::SetAutofillIsolatedContentWorld(
   CHECK(frame);
   frame->CallJavaScriptFunction(
       "autofill_form_features.setAutofillIsolatedContentWorld",
-      base::Value::List().Append(enabled));
-}
-
-void AutofillFormFeaturesJavaScriptFeature::SetAutofillFixPaymentSheetSpam(
-    web::WebFrame* frame,
-    bool enabled) {
-  CHECK(frame);
-  frame->CallJavaScriptFunction(
-      "autofill_form_features.setAutofillFixPaymentSheetSpam",
-      base::Value::List().Append(enabled));
+      base::ListValue().Append(enabled));
 }
 
 void AutofillFormFeaturesJavaScriptFeature::
@@ -76,7 +94,41 @@ void AutofillFormFeaturesJavaScriptFeature::
   CHECK(frame);
   frame->CallJavaScriptFunction(
       "autofill_form_features.setAutofillCorrectUserEditedBitInParsedField",
-      base::Value::List().Append(enabled));
+      base::ListValue().Append(enabled));
+}
+
+void AutofillFormFeaturesJavaScriptFeature::
+    SetAutofillAllowDefaultPreventedFormSubmission(web::WebFrame* frame,
+                                                   bool enabled) {
+  CHECK(frame);
+  frame->CallJavaScriptFunction(
+      "autofill_form_features.setAutofillAllowDefaultPreventedSubmission",
+      base::ListValue().Append(enabled));
+}
+
+void AutofillFormFeaturesJavaScriptFeature::SetAutofillDedupeFormSubmission(
+    web::WebFrame* frame,
+    bool enabled) {
+  CHECK(frame);
+  frame->CallJavaScriptFunction(
+      "autofill_form_features.setAutofillDedupeFormSubmission",
+      base::ListValue().Append(enabled));
+}
+
+// Enables/disables reporting form submission errors.
+void AutofillFormFeaturesJavaScriptFeature::
+    SetAutofillReportFormSubmissionErrors(web::WebFrame* frame, bool enabled) {
+  frame->CallJavaScriptFunction(
+      "autofill_form_features.setAutofillReportFormSubmissionErrors",
+      base::ListValue().Append(enabled));
+}
+
+void AutofillFormFeaturesJavaScriptFeature::
+    SetAutofillCountFormSubmissionInRenderer(web::WebFrame* frame,
+                                             bool enabled) {
+  frame->CallJavaScriptFunction(
+      "autofill_form_features.setAutofillCountFormSubmissionInRenderer",
+      base::ListValue().Append(enabled));
 }
 
 }  // namespace autofill

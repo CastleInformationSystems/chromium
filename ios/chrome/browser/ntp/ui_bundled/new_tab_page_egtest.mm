@@ -5,21 +5,24 @@
 #import "base/strings/strcat.h"
 #import "base/test/ios/wait_util.h"
 #import "base/test/scoped_command_line.h"
+#import "components/omnibox/browser/aim_eligibility_service_features.h"
 #import "components/policy/core/common/policy_test_utils.h"
 #import "components/policy/policy_constants.h"
-#import "components/signin/public/base/signin_switches.h"
 #import "components/strings/grit/components_strings.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/authentication/account_menu/public/account_menu_constants.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/content_suggestions/public/ntp_home_constants.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_constants.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/policy/model/policy_earl_grey_utils.h"
+#import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/google_services/manage_sync_settings_constants.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
-#import "ios/chrome/browser/ui/content_suggestions/ntp_home_constant.h"
-#import "ios/chrome/browser/ui/popup_menu/popup_menu_constants.h"
+#import "ios/chrome/browser/signin/model/test_constants.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
@@ -77,6 +80,53 @@ BOOL WaitForHistoryToDisappear() {
       waitWithTimeout:base::test::ios::kWaitForUIElementTimeout.InSecondsF()];
 }
 
+// The possible visibility states of quick actions.
+enum class QuickActionsVisibility {
+  // All three quick actions are fully visible.
+  kVisible = 0,
+  // Quick asctions are visible without incognito.
+  kVisibleWithoutIncognito = 1,
+  // Quick actions are not visible.
+  kNotVisible = 2,
+};
+
+// Verifies whether the quick action row respects the expected visibility.
+void VerifyQuickActionVisibility(QuickActionsVisibility expected_visibility) {
+  auto incognitoElement = [EarlGrey
+      selectElementWithMatcher:grey_accessibilityID(
+                                   kNTPIncognitoQuickActionIdentifier)];
+  auto lensElement =
+      [EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                             kNTPLensQuickActionIdentifier)];
+  auto voiceSearchElement = [EarlGrey
+      selectElementWithMatcher:grey_accessibilityID(
+                                   kNTPVoiceSearchQuickActionIdentifier)];
+
+  switch (expected_visibility) {
+    case QuickActionsVisibility::kVisible:
+      [incognitoElement assertWithMatcher:grey_sufficientlyVisible()];
+      [lensElement assertWithMatcher:grey_sufficientlyVisible()];
+      [voiceSearchElement assertWithMatcher:grey_sufficientlyVisible()];
+      break;
+    case QuickActionsVisibility::kVisibleWithoutIncognito:
+      [incognitoElement assertWithMatcher:grey_notVisible()];
+      [lensElement assertWithMatcher:grey_sufficientlyVisible()];
+      [voiceSearchElement assertWithMatcher:grey_sufficientlyVisible()];
+      break;
+    case QuickActionsVisibility::kNotVisible:
+      [incognitoElement assertWithMatcher:grey_notVisible()];
+      [lensElement assertWithMatcher:grey_notVisible()];
+      [voiceSearchElement assertWithMatcher:grey_notVisible()];
+      break;
+  }
+}
+
+void VerifyMIAButtonVisible(bool mia_button_visible) {
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(kNTPMIAIdentifier)]
+      assertWithMatcher:mia_button_visible ? grey_sufficientlyVisible()
+                                           : grey_notVisible()];
+}
+
 }  // namespace
 
 @interface NewTabPageTestCase : ChromeTestCase
@@ -88,10 +138,36 @@ BOOL WaitForHistoryToDisappear() {
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
 
-  if ([self isRunningTest:@selector(DISABLED_testErrorBadge)]) {
-    config.features_enabled.push_back(
-        switches::kEnableErrorBadgeOnIdentityDisc);
-    config.features_disabled.push_back(kIdentityDiscAccountMenu);
+  if ([self isRunningTest:@selector(testNewTabShowsMIAEntryPointInline)]) {
+    config.features_enabled_and_params.push_back(
+        {kNTPMIAEntrypoint,
+         {{{kNTPMIAEntrypointParam,
+            kNTPMIAEntrypointParamOmniboxContainedInline}}}});
+    config.features_disabled.push_back(omnibox::kAimServerEligibilityEnabled);
+  }
+
+  if ([self isRunningTest:@selector(testNewTabShowsMIAEntryPointInOmnibox)]) {
+    config.features_enabled_and_params.push_back(
+        {kNTPMIAEntrypoint,
+         {{{kNTPMIAEntrypointParam,
+            kNTPMIAEntrypointParamOmniboxContainedSingleButton}}}});
+    config.features_disabled.push_back(omnibox::kAimServerEligibilityEnabled);
+  }
+  if ([self isRunningTest:@selector
+            (testNewTabShowsMIAEntryPointInEnlargedFakebox)]) {
+    config.features_enabled_and_params.push_back(
+        {kNTPMIAEntrypoint,
+         {{{kNTPMIAEntrypointParam,
+            kNTPMIAEntrypointParamOmniboxContainedEnlargedFakebox}}}});
+    config.features_disabled.push_back(omnibox::kAimServerEligibilityEnabled);
+  }
+  if ([self
+          isRunningTest:@selector(testIncognitoButtonNotShownInQuickActions)]) {
+    config.features_enabled_and_params.push_back(
+        {kNTPMIAEntrypoint,
+         {{{kNTPMIAEntrypointParam,
+            kNTPMIAEntrypointParamEnlargedFakeboxNoIncognito}}}});
+    config.features_disabled.push_back(omnibox::kAimServerEligibilityEnabled);
   }
 
   return config;
@@ -417,9 +493,12 @@ BOOL WaitForHistoryToDisappear() {
 
 // Tests that the error badge is shown on top of the identity disc when the
 // primary account has a persistent error.
-- (void)DISABLED_testErrorBadge {
+- (void)testErrorBadge {
   [SigninEarlGrey signinWithFakeIdentity:kPrimaryIdentity];
-  [ChromeEarlGrey addBookmarkWithSyncPassphrase:kPassphrase];
+  [SigninEarlGrey
+      setPersistentAuthErrorForAccount:CoreAccountId::FromGaiaId(
+                                           kPrimaryIdentity.gaiaId)];
+  //[ChromeEarlGrey addBookmarkWithSyncPassphrase:kPassphrase];
   [ChromeEarlGreyUI waitForAppToIdle];
 
   // Wait for the error badge to appear.
@@ -436,36 +515,93 @@ BOOL WaitForHistoryToDisappear() {
                  base::test::ios::kWaitForUIElementTimeout, condition),
              @"Error badge didn't appear in the allotted time");
 
-  // Tap on the identity disc to open Settings.
+  // Tap on the identity disc to open the account menu.
   [[EarlGrey
       selectElementWithMatcher:grey_accessibilityID(kNTPFeedHeaderIdentityDisc)]
       performAction:grey_tap()];
-
-  // Open account settings.
-  [ChromeEarlGreyUI
-      tapSettingsMenuButton:chrome_test_util::SettingsAccountButton()];
-
-  // Verify the error section is showing.
+  // Ensure the Account Menu is displayed.
   [[EarlGrey
-      selectElementWithMatcher:grey_accessibilityID(kSyncErrorButtonIdentifier)]
+      selectElementWithMatcher:grey_accessibilityID(kAccountMenuTableViewId)]
       assertWithMatcher:grey_sufficientlyVisible()];
 
-  // Tap "Enter Passphrase" button.
-  [[EarlGrey
-      selectElementWithMatcher:grey_accessibilityID(kSyncErrorButtonIdentifier)]
+  // Check the error button is displayed.
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kAccountMenuErrorActionButtonId)]
+      assertWithMatcher:grey_sufficientlyVisible()];
+  // Tap on it.
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kAccountMenuErrorActionButtonId)]
       performAction:grey_tap()];
 
-  // Enter the passphrase.
-  [SigninEarlGreyUI submitSyncPassphrase:kPassphrase];
-
-  // Dismiss settings.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::SettingsDoneButton()]
+  // Confirm the fake reauthentication dialog.
+  [[EarlGrey
+      selectElementWithMatcher:grey_allOf(
+                                   grey_accessibilityID(
+                                       kFakeAuthAddAccountButtonIdentifier),
+                                   grey_sufficientlyVisible(), nil)]
       performAction:grey_tap()];
 
   // Verify the error badge on the ADP disappears.
   [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
                                           kNTPFeedHeaderIdentityDiscBadge)]
       assertWithMatcher:grey_notVisible()];
+}
+
+#pragma mark - MIA Variations
+
+// Verifies the MIA entry point visiblity for the inline variation.
+- (void)testNewTabShowsMIAEntryPointInline {
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_SKIPPED(@"Skipped for iPad.");
+  }
+  // Open a new tab page.
+  [ChromeEarlGrey openNewTab];
+  // Verify the MIA button is shown.
+  VerifyMIAButtonVisible(true);
+  // Quick actions should not be visible when MIA is displayed inline.
+  VerifyQuickActionVisibility(QuickActionsVisibility::kNotVisible);
+}
+
+// Verifies the MIA entry point visiblity for the omnibox contained variation.
+- (void)testNewTabShowsMIAEntryPointInOmnibox {
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_SKIPPED(@"Skipped for iPad.");
+  }
+  // Open a new tab page.
+  [ChromeEarlGrey openNewTab];
+  // Verify the MIA button is shown.
+  VerifyMIAButtonVisible(true);
+  // Quick actions should not be visible.
+  VerifyQuickActionVisibility(QuickActionsVisibility::kVisible);
+}
+
+// Verifies the MIA entry point visiblity for the enlarged fakebox variation.
+- (void)testNewTabShowsMIAEntryPointInEnlargedFakebox {
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_SKIPPED(@"Skipped for iPad.");
+  }
+
+  // Open a new tab page.
+  [ChromeEarlGrey openNewTab];
+  // Verify the MIA button is shown.
+  VerifyMIAButtonVisible(true);
+  // Quick actions should be visible.
+  VerifyQuickActionVisibility(QuickActionsVisibility::kVisible);
+}
+
+// Verifies that the quick actions menu doesn't show incognito for one specific
+// MIA entry point variation.
+- (void)testIncognitoButtonNotShownInQuickActions {
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_SKIPPED(@"Skipped for iPad.");
+  }
+
+  // Open a new tab page.
+  [ChromeEarlGrey openNewTab];
+  // Verify the MIA button is shown.
+  VerifyMIAButtonVisible(true);
+  // QUick actions should not be visible.
+  VerifyQuickActionVisibility(QuickActionsVisibility::kVisibleWithoutIncognito);
 }
 
 @end

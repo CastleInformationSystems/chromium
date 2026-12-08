@@ -20,6 +20,8 @@
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_split.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
+#include "net/base/net_errors.h"
 #include "net/base/net_export.h"
 #include "net/disk_cache/disk_cache.h"
 #include "net/disk_cache/memory/mem_entry_impl.h"
@@ -36,7 +38,9 @@ namespace disk_cache {
 
 // This class implements the Backend interface. An object of this class handles
 // the operations of the cache without writing to disk.
-class NET_EXPORT_PRIVATE MemBackendImpl final : public Backend {
+class NET_EXPORT_PRIVATE MemBackendImpl final
+    : public Backend,
+      public base::MemoryPressureListener {
  public:
   explicit MemBackendImpl(net::NetLog* net_log);
 
@@ -52,9 +56,6 @@ class NET_EXPORT_PRIVATE MemBackendImpl final : public Backend {
   // pointer can be NULL if a fatal error is found.
   static std::unique_ptr<MemBackendImpl> CreateBackend(int64_t max_bytes,
                                                        net::NetLog* net_log);
-
-  // Performs general initialization for this current instance of the cache.
-  bool Init();
 
   // Returns the maximum size for a file to reside on the cache.
   int64_t MaxFileSize() const override;
@@ -92,7 +93,8 @@ class NET_EXPORT_PRIVATE MemBackendImpl final : public Backend {
   void SetClockForTesting(base::Clock* clock);  // doesn't take ownership.
 
   // Backend interface.
-  int32_t GetEntryCount() const override;
+  base::expected<int32_t, net::Error> GetEntryCount(
+      GetEntryCountCallback callback) const override;
   EntryResult OpenOrCreateEntry(const std::string& key,
                                 net::RequestPriority request_priority,
                                 EntryResultCallback callback) override;
@@ -128,8 +130,8 @@ class NET_EXPORT_PRIVATE MemBackendImpl final : public Backend {
   using EntryMap =
       std::unordered_map<std::string, raw_ptr<MemEntryImpl, CtnExperimental>>;
 
-  // Sets the maximum size for the total amount of data stored by this instance.
-  bool SetMaxSize(int64_t max_bytes);
+  // Performs general initialization for this current instance of the cache.
+  void Init(int32_t max_bytes);
 
   // Deletes entries from the cache until the current size is below the limit.
   void EvictIfNeeded();
@@ -139,7 +141,7 @@ class NET_EXPORT_PRIVATE MemBackendImpl final : public Backend {
 
   // Called when we get low on memory.
   void OnMemoryPressure(
-      base::MemoryPressureListener::MemoryPressureLevel memory_pressure_level);
+      base::MemoryPressureLevel memory_pressure_level) override;
 
   raw_ptr<base::Clock> custom_clock_for_testing_ = nullptr;  // usually nullptr.
 
@@ -149,13 +151,19 @@ class NET_EXPORT_PRIVATE MemBackendImpl final : public Backend {
   // most recently used.
   base::LinkedList<MemEntryImpl> lru_list_;
 
-  int32_t max_size_ = 0;  // Maximum data size for this instance.
+  // Maximum data size for this instance, assuming no memory pressure.
+  int32_t max_size_ = 0;
+
+  // Current maximum data size for this instance, based on memory pressure.
+  int32_t current_max_size_ = 0;
+
   int32_t current_size_ = 0;
 
   raw_ptr<net::NetLog> net_log_;
   base::OnceClosure post_cleanup_callback_;
 
-  base::MemoryPressureListener memory_pressure_listener_;
+  base::AsyncMemoryPressureListenerRegistration
+      memory_pressure_listener_registration_;
 
   base::WeakPtrFactory<MemBackendImpl> weak_factory_{this};
 };

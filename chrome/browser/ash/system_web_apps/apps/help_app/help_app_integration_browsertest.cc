@@ -9,6 +9,7 @@
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/constants/webui_url_constants.h"
 #include "ash/shell.h"
 #include "ash/webui/help_app_ui/buildflags.h"
 #include "ash/webui/help_app_ui/help_app_manager.h"
@@ -27,10 +28,8 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/values.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/apps/app_service/app_install/app_install_service_ash.h"
-#include "chrome/browser/apps/app_service/app_launch_params.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/apps/app_service/launch_utils.h"
@@ -57,12 +56,13 @@
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
-#include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "components/language/core/browser/pref_names.h"
+#include "components/prefs/pref_service.h"
 #include "components/prefs/pref_test_utils.h"
+#include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
 #include "components/services/app_service/public/cpp/package_id.h"
 #include "components/supervised_user/core/common/pref_names.h"
@@ -104,8 +104,7 @@ class HelpAppIntegrationTest : public SystemWebAppIntegrationTest {
             net::EmbeddedTestServer::TYPE_HTTPS)} {
     scoped_feature_list_.InitWithFeatures(
         {chromeos::features::kUploadOfficeToCloud,
-         features::kReleaseNotesNotificationAllChannels,
-         features::kHelpAppLauncherSearch},
+         features::kReleaseNotesNotificationAllChannels},
         {features::kHelpAppOpensInsteadOfReleaseNotesNotification});
     https_server()->AddDefaultHandlers(GetChromeTestDataDir());
   }
@@ -137,20 +136,6 @@ class HelpAppIntegrationTestWithAutoTriggerDisabled
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
-class HelpAppIntegrationTestWithAppMallEnabled : public HelpAppIntegrationTest {
- public:
-  HelpAppIntegrationTestWithAppMallEnabled() {
-    scoped_feature_list_.InitWithFeatures(
-        {
-            chromeos::features::kCrosMall,
-        },
-        {});
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
 class HelpAppIntegrationTestWithFirstRunEnabled
     : public HelpAppIntegrationTest {
  public:
@@ -168,21 +153,6 @@ class HelpAppIntegrationTestWithHelpAppOpensInsteadOfReleaseNotesNotification
  private:
   base::test::ScopedFeatureList scoped_feature_list_{
       features::kHelpAppOpensInsteadOfReleaseNotesNotification};
-};
-
-class HelpAppIntegrationTestWithBirchFeatureEnabled
-    : public HelpAppIntegrationTest {
- public:
-  HelpAppIntegrationTestWithBirchFeatureEnabled() {
-    scoped_feature_list_.InitWithFeatures(
-        /*enabled_features=*/
-        {features::kHelpAppOpensInsteadOfReleaseNotesNotification,
-         features::kForestFeature},
-        /*disabled_features=*/{});
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 }  // namespace
@@ -218,7 +188,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest, HelpAppV2DefaultWindowBounds) {
   Browser* browser;
   LaunchApp(SystemWebAppType::HELP, &browser);
   gfx::Rect work_area =
-      display::Screen::GetScreen()->GetDisplayForNewWindows().work_area();
+      display::Screen::Get()->GetDisplayForNewWindows().work_area();
   int x = (work_area.width() - 960) / 2;
   int y = (work_area.height() - 600) / 2;
   EXPECT_EQ(browser->window()->GetBounds(), gfx::Rect(x, y, 960, 600));
@@ -260,7 +230,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest, HelpAppV2InAppMetrics) {
   )";
 
   EXPECT_EQ(0, user_action_tester.GetActionCount("Discover.Help.TabClicked"));
-  EXPECT_EQ(nullptr,
+  EXPECT_EQ(base::Value(),
             SandboxedWebUiAppTestBase::EvalJsInAppFrame(web_contents, kScript));
   EXPECT_EQ(1, user_action_tester.GetActionCount("Discover.Help.TabClicked"));
 }
@@ -287,7 +257,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppAllProfilesIntegrationTest, HelpAppV2ShowHelp) {
   content::TestNavigationObserver navigation_observer(expected_url);
   navigation_observer.StartWatchingNewWebContents();
 
-  chrome::ShowHelp(browser(), chrome::HELP_SOURCE_KEYBOARD);
+  chrome::ShowHelp(browser(), chrome::HelpSource::kKeyboard);
 
 #if BUILDFLAG(ENABLE_CROS_HELP_APP)
   EXPECT_NO_FATAL_FAILURE(navigation_observer.Wait());
@@ -395,58 +365,6 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest, HelpAppV2ReleaseNotesMetrics) {
 #endif
 }
 
-// Test that clicking the release notes notification opens Help App.
-IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest,
-                       HelpAppV2LaunchReleaseNotesFromNotification) {
-  // TODO(http://b/349164737): Re-enable this test with forest feature enabled.
-  if (ash::features::IsForestFeatureEnabled()) {
-    GTEST_SKIP() << "Skipping test body for Forest Feature.";
-  }
-
-  WaitForTestSystemAppInstall();
-  base::UserActionTester user_action_tester;
-  auto display_service =
-      std::make_unique<NotificationDisplayServiceTester>(/*profile=*/nullptr);
-  auto release_notes_notification =
-      std::make_unique<ReleaseNotesNotification>(profile());
-  auto release_notes_storage = std::make_unique<ReleaseNotesStorage>(profile());
-
-  // Force the release notes notification to show up.
-  profile()->GetPrefs()->SetInteger(
-      prefs::kHelpAppNotificationLastShownMilestone, 20);
-  release_notes_notification->MaybeShowReleaseNotes();
-  // Assert that the notification really is there.
-  auto notifications = display_service->GetDisplayedNotificationsForType(
-      NotificationHandler::Type::TRANSIENT);
-  ASSERT_EQ(1u, notifications.size());
-  ASSERT_EQ("show_release_notes_notification", notifications[0].id());
-
-  GURL expected_url = GURL("chrome://help-app/updates");
-  content::TestNavigationObserver navigation_observer(expected_url);
-  navigation_observer.StartWatchingNewWebContents();
-  // Then click.
-  display_service->SimulateClick(NotificationHandler::Type::TRANSIENT,
-                                 "show_release_notes_notification",
-                                 std::nullopt, std::nullopt);
-
-  EXPECT_EQ(
-      1, user_action_tester.GetActionCount("ReleaseNotes.NotificationShown"));
-  EXPECT_EQ(1, user_action_tester.GetActionCount(
-                   "ReleaseNotes.LaunchedNotification"));
-#if BUILDFLAG(ENABLE_CROS_HELP_APP)
-  EXPECT_NO_FATAL_FAILURE(navigation_observer.Wait());
-  // Help app should have opened at the expected page.
-  EXPECT_EQ(expected_url, GetActiveWebContents()->GetVisibleURL());
-  EXPECT_EQ(1,
-            user_action_tester.GetActionCount("ReleaseNotes.ShowReleaseNotes"));
-#else
-  // We just have the original browser. No new app opens.
-  EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
-  EXPECT_EQ(0,
-            user_action_tester.GetActionCount("ReleaseNotes.ShowReleaseNotes"));
-#endif
-}
-
 // Test that the background page can trigger the release notes notification.
 IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest,
                        HelpAppV2ReleaseNotesNotificationFromBackground) {
@@ -475,33 +393,25 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest,
   EXPECT_EQ(true,
             content::EvalJs(
                 SandboxedWebUiAppTestBase::GetAppFrame(web_contents), kScript));
-  if (features::IsForestFeatureEnabled()) {
-    EXPECT_EQ(profile()->GetPrefs()->GetInteger(
-                  prefs::kReleaseNotesSuggestionChipTimesLeftToShow),
-              0);
-  } else {
-    EXPECT_EQ(profile()->GetPrefs()->GetInteger(
-                  prefs::kReleaseNotesSuggestionChipTimesLeftToShow),
-              3);
-  }
+  EXPECT_EQ(profile()->GetPrefs()->GetInteger(
+                prefs::kReleaseNotesSuggestionChipTimesLeftToShow),
+            0);
 
-  Browser* browser = chrome::FindBrowserWithTab(web_contents);
+  BrowserWindowInterface* help_app_browser =
+      chrome::FindBrowserWithTab(web_contents);
+  ui_test_utils::BrowserDestroyedObserver observer(help_app_browser);
   // Close the web contents we just created to simulate what would happen in
   // production with a background page. This helps us ensure that our
   // notification shows up and can be interacted with even after the web ui
   // that triggered it has died.
   web_contents->Close();
   // Wait until the browser with the web contents closes.
-  ui_test_utils::WaitForBrowserToClose(browser);
+  observer.Wait();
   // Assert that the notification really is there.
   auto notifications = display_service->GetDisplayedNotificationsForType(
       NotificationHandler::Type::TRANSIENT);
-  if (features::IsForestFeatureEnabled()) {
-    ASSERT_EQ(0u, notifications.size());
-  } else {
-    ASSERT_EQ(1u, notifications.size());
-    ASSERT_EQ("show_release_notes_notification", notifications[0].id());
-  }
+  ASSERT_EQ(0u, notifications.size());
+
   // Click on the notification.
   GURL expected_url = GURL("chrome://help-app/updates");
   content::TestNavigationObserver navigation_observer(expected_url);
@@ -509,12 +419,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest,
   display_service->SimulateClick(NotificationHandler::Type::TRANSIENT,
                                  "show_release_notes_notification",
                                  std::nullopt, std::nullopt);
-#if BUILDFLAG(ENABLE_CROS_HELP_APP)
-  if (!features::IsForestFeatureEnabled()) {
-    EXPECT_NO_FATAL_FAILURE(navigation_observer.Wait());
-    EXPECT_EQ(expected_url, GetActiveWebContents()->GetVisibleURL());
-  }
-#else
+#if !BUILDFLAG(ENABLE_CROS_HELP_APP)
   // We just have the original browser. No new app opens.
   EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
 #endif
@@ -545,15 +450,8 @@ IN_PROC_BROWSER_TEST_P(
   EXPECT_EQ(profile()->GetPrefs()->GetInteger(
                 prefs::kReleaseNotesSuggestionChipTimesLeftToShow),
             0);
-#if BUILDFLAG(ENABLE_CROS_HELP_APP)
-  if (!features::IsForestFeatureEnabled()) {
-    EXPECT_NO_FATAL_FAILURE(navigation_observer.Wait());
-    EXPECT_EQ(expected_trusted_frame_url,
-              GetActiveWebContents()->GetVisibleURL());
-    histogram_tester.ExpectUniqueSample("Discover.Overall.AppLaunched",
-                                        apps::LaunchSource::kFromOsLogin, 1);
-  }
-#else
+
+#if !BUILDFLAG(ENABLE_CROS_HELP_APP)
   // We just have the original browser. No new app opens.
   EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
   histogram_tester.ExpectUniqueSample("Discover.Overall.AppLaunched",
@@ -561,8 +459,9 @@ IN_PROC_BROWSER_TEST_P(
 #endif
 }
 
-IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTestWithBirchFeatureEnabled,
-                       HelpAppRemainsClosed) {
+IN_PROC_BROWSER_TEST_P(
+    HelpAppIntegrationTestWithHelpAppOpensInsteadOfReleaseNotesNotification,
+    HelpAppRemainsClosed) {
   WaitForTestSystemAppInstall();
   base::HistogramTester histogram_tester;
   GURL expected_trusted_frame_url = GURL(kExploreUpdatesPageUrl);
@@ -810,8 +709,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest, HelpAppV2ShowParentalControls) {
 }
 
 // Test that the Help App's `openAppMallPath` opens the App Mall SWA.
-IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTestWithAppMallEnabled,
-                       HelpAppV2ShowAppMallSWA) {
+IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest, HelpAppV2ShowAppMallSWA) {
   WaitForTestSystemAppInstall();
   content::WebContents* web_contents = LaunchApp(SystemWebAppType::HELP);
 
@@ -852,7 +750,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTestWithAutoTriggerDisabled,
 
   // There should be only be one regular browser with one tab.
   EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
-  EXPECT_EQ(1, browser()->tab_strip_model()->GetTabCount());
+  EXPECT_EQ(1, browser()->tab_strip_model()->count());
 
   WaitForTestSystemAppInstall();
   content::WebContents* web_contents = LaunchApp(SystemWebAppType::HELP);
@@ -884,7 +782,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTestWithAutoTriggerDisabled,
   // There should still be two browser windows.
   EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
   // The regular browser should only have 2 tabs.
-  EXPECT_EQ(2, browser()->tab_strip_model()->GetTabCount());
+  EXPECT_EQ(2, browser()->tab_strip_model()->count());
   // After opening the URL, the regular browser should be the most recently
   // active browser.
   EXPECT_EQ(browser(), chrome::FindLastActive());
@@ -904,7 +802,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest,
 
   // There should be only be one regular browser with one tab.
   EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
-  EXPECT_EQ(1, browser()->tab_strip_model()->GetTabCount());
+  EXPECT_EQ(1, browser()->tab_strip_model()->count());
 
   WaitForTestSystemAppInstall();
   content::WebContents* web_contents = LaunchApp(SystemWebAppType::HELP);
@@ -938,7 +836,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest,
   // There should still be two browser windows.
   EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
   // The regular browser should only have 2 tabs.
-  EXPECT_EQ(2, browser()->tab_strip_model()->GetTabCount());
+  EXPECT_EQ(2, browser()->tab_strip_model()->count());
   // After opening the URL, the regular browser should be the most recently
   // active browser.
   EXPECT_EQ(browser(), chrome::FindLastActive());
@@ -957,7 +855,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest,
   // There should be only be one regular browser with one tab.
   EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
   // The regular browser should only have 1 tab.
-  EXPECT_EQ(1, browser()->tab_strip_model()->GetTabCount());
+  EXPECT_EQ(1, browser()->tab_strip_model()->count());
   // The tab should be the default "about:blank" URL.
   EXPECT_TRUE(GetActiveWebContents()->GetVisibleURL().IsAboutBlank());
 
@@ -1002,13 +900,14 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest,
 
     // The Help app renderer process crashed. Close the browser window so that
     // we can relaunch it in another browser window.
+    ui_test_utils::BrowserDestroyedObserver observer(help_app_browser);
     chrome::CloseWindow(help_app_browser);
-    ui_test_utils::WaitForBrowserToClose(help_app_browser);
+    observer.Wait();
 
     // There should only be 1 regular browser.
     EXPECT_EQ(1u, chrome::GetTotalBrowserCount());
     // The regular browser should still only have 1 tab.
-    EXPECT_EQ(1, browser()->tab_strip_model()->GetTabCount());
+    EXPECT_EQ(1, browser()->tab_strip_model()->count());
     // The tab should still be the default "about:blank" URL.
     EXPECT_TRUE(GetActiveWebContents()->GetVisibleURL().IsAboutBlank());
   }
@@ -1033,8 +932,7 @@ IN_PROC_BROWSER_TEST_P(HelpAppIntegrationTest, HelpAppV2CanOpenMS365Setup) {
                 SandboxedWebUiAppTestBase::GetAppFrame(web_contents), kScript));
 
   ash::SystemWebDialogDelegate* dialog =
-      ash::SystemWebDialogDelegate::FindInstance(
-          chrome::kChromeUICloudUploadURL);
+      ash::SystemWebDialogDelegate::FindInstance(ash::kChromeUICloudUploadURL);
   EXPECT_TRUE(dialog);
 }
 
@@ -1339,10 +1237,4 @@ INSTANTIATE_SYSTEM_WEB_APP_MANAGER_TEST_SUITE_ALL_PROFILE_TYPES_P(
 
 INSTANTIATE_SYSTEM_WEB_APP_MANAGER_TEST_SUITE_REGULAR_PROFILE_P(
     HelpAppIntegrationTestWithHelpAppOpensInsteadOfReleaseNotesNotification);
-
-INSTANTIATE_SYSTEM_WEB_APP_MANAGER_TEST_SUITE_REGULAR_PROFILE_P(
-    HelpAppIntegrationTestWithBirchFeatureEnabled);
-
-INSTANTIATE_SYSTEM_WEB_APP_MANAGER_TEST_SUITE_REGULAR_PROFILE_P(
-    HelpAppIntegrationTestWithAppMallEnabled);
 }  // namespace ash

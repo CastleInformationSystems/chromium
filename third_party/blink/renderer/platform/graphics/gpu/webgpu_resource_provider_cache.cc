@@ -16,7 +16,7 @@
 namespace blink {
 
 RecyclableCanvasResource::RecyclableCanvasResource(
-    std::unique_ptr<CanvasResourceProvider> resource_provider,
+    std::unique_ptr<CanvasNon2DResourceProviderSharedImage> resource_provider,
     base::WeakPtr<WebGPURecyclableResourceCache> cache)
     : resource_provider_(std::move(resource_provider)), cache_(cache) {}
 
@@ -33,7 +33,7 @@ WebGPURecyclableResourceCache::WebGPURecyclableResourceCache(
     : context_provider_(std::move(context_provider)),
       task_runner_(std::move(task_runner)) {
   weak_ptr_ = weak_ptr_factory_.GetWeakPtr();
-  timer_func_ = WTF::BindRepeating(
+  timer_func_ = blink::BindRepeating(
       &WebGPURecyclableResourceCache::ReleaseStaleResources, weak_ptr_);
 
   DCHECK_LE(kTimerDurationInSeconds, kCleanUpDelayInSeconds);
@@ -41,16 +41,17 @@ WebGPURecyclableResourceCache::WebGPURecyclableResourceCache(
 
 std::unique_ptr<RecyclableCanvasResource>
 WebGPURecyclableResourceCache::GetOrCreateCanvasResource(
-    const SkImageInfo& info) {
+    viz::SharedImageFormat format,
+    gfx::Size size,
+    const gfx::ColorSpace& color_space,
+    SkAlphaType alpha_type) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
-  std::unique_ptr<CanvasResourceProvider> provider =
-      AcquireCachedProvider(info);
+  std::unique_ptr<CanvasNon2DResourceProviderSharedImage> provider =
+      AcquireCachedProvider(size, format, alpha_type, color_space);
   if (!provider) {
-    provider = CanvasResourceProvider::CreateWebGPUImageProvider(
-        gfx::Size(info.width(), info.height()),
-        viz::SkColorTypeToSinglePlaneSharedImageFormat(info.colorType()),
-        info.alphaType(), SkColorSpaceToGfxColorSpace(info.refColorSpace()));
+    provider = CanvasNon2DResourceProviderSharedImage::CreateForWebGPU(
+        size, format, alpha_type, color_space);
     if (!provider)
       return nullptr;
   }
@@ -60,11 +61,12 @@ WebGPURecyclableResourceCache::GetOrCreateCanvasResource(
 }
 
 void WebGPURecyclableResourceCache::OnDestroyRecyclableResource(
-    std::unique_ptr<CanvasResourceProvider> resource_provider,
+    std::unique_ptr<CanvasNon2DResourceProviderSharedImage> resource_provider,
     const gpu::SyncToken& completion_sync_token) {
-  int resource_size = resource_provider->Size().width() *
-                      resource_provider->Size().height() *
-                      resource_provider->GetSkImageInfo().bytesPerPixel();
+  int resource_size =
+      resource_provider->GetSharedImageFormat().EstimatedSizeInBytes(
+          resource_provider->Size());
+
   if (context_provider_) {
     total_unused_resources_in_bytes_ += resource_size;
 
@@ -86,7 +88,7 @@ void WebGPURecyclableResourceCache::OnDestroyRecyclableResource(
 }
 
 WebGPURecyclableResourceCache::Resource::Resource(
-    std::unique_ptr<CanvasResourceProvider> resource_provider,
+    std::unique_ptr<CanvasNon2DResourceProviderSharedImage> resource_provider,
     unsigned int timer_id,
     int resource_size)
     : resource_provider_(std::move(resource_provider)),
@@ -98,29 +100,28 @@ WebGPURecyclableResourceCache::Resource::Resource(Resource&& that) noexcept =
 
 WebGPURecyclableResourceCache::Resource::~Resource() = default;
 
-std::unique_ptr<CanvasResourceProvider>
+std::unique_ptr<CanvasNon2DResourceProviderSharedImage>
 WebGPURecyclableResourceCache::AcquireCachedProvider(
-    const SkImageInfo& image_info) {
+    const gfx::Size& size,
+    const viz::SharedImageFormat& format,
+    SkAlphaType alpha_type,
+    const gfx::ColorSpace& color_space) {
   // Loop from MRU to LRU
   DequeResourceProvider::iterator it;
   for (it = unused_providers_.begin(); it != unused_providers_.end(); ++it) {
-    CanvasResourceProvider* resource_provider = it->resource_provider_.get();
-    if (image_info == resource_provider->GetSkImageInfo()) {
-      break;
-    }
-    // Detect and allow for the case wherein the passed-info implicitly
-    // specifies sRGB via a null SkColorSpace whereas the resource provider is
-    // explicitly storing sRGB.
-    if (!image_info.colorSpace() &&
-        (image_info.makeColorSpace(SkColorSpace::MakeSRGB()) ==
-         resource_provider->GetSkImageInfo())) {
+    CanvasNon2DResourceProviderSharedImage* resource_provider =
+        it->resource_provider_.get();
+    if (resource_provider->Size() == size &&
+        resource_provider->GetSharedImageFormat() == format &&
+        resource_provider->GetAlphaType() == alpha_type &&
+        resource_provider->GetColorSpace() == color_space) {
       break;
     }
   }
 
   // Found one.
   if (it != unused_providers_.end()) {
-    std::unique_ptr<CanvasResourceProvider> provider =
+    std::unique_ptr<CanvasNon2DResourceProviderSharedImage> provider =
         (std::move(it->resource_provider_));
     total_unused_resources_in_bytes_ -= it->resource_size_;
     // TODO(magchen@): If the cache capacity increases a lot, will erase(it)

@@ -13,7 +13,8 @@ namespace background_task {
 // When adding your job id to the list below, update:
 // 1. BackgroundTaskSchedulerExternalUma for metrics, specifically:
 // toUmaEnumValueFromTaskId() and getHistogramPatternForTaskId().
-// 2. Enum BackgroundTaskId in tools/metrics/histograms/enums.xml.
+// 2. Enum BackgroundTaskId in
+// tools/metrics/histograms/metadata/android/enums.xml.
 // 3. Variant TaskType in
 // tools/metrics/histograms/metadata/android/histograms.xml.
 // 4. ChromeBackgroundTaskFactory#createBackgroundTaskFromTaskId in java.
@@ -33,7 +34,7 @@ enum class TaskIds {
   TEST = 0x00008378,
   // component: Internals>Installer
   // team_email: chrome-updates-dev@chromium.org
-  // owner: waffles@chromium.org
+  // owner: sorin@chromium.org
   OMAHA_JOB_ID = 0x00011684,
   // component: Services>CloudMessaging
   // team_email:
@@ -101,7 +102,7 @@ enum class TaskIds {
   FEED_REFRESH_JOB_ID = 22,
   // component: Internals>Installer>Components
   // team_email: chrome-updates-dev@chromium.org
-  // owner: waffles@chromium.org
+  // owner: sorin@chromium.org
   COMPONENT_UPDATE_JOB_ID = 2,
   // component: Blink>BackgroundSync
   // team_email: platform-capabilities@chromium.org
@@ -147,6 +148,18 @@ enum class TaskIds {
   // team_email: clank-start@google.com
   // owner:hanxi@chromium.org
   AUXILIARY_SEARCH_DONATE_JOB_ID = 113,
+  // component: Enterprise
+  // team_email: cbe-device-trust-eng@google.com
+  // owner:xzonghan@chromium.org
+  CHROME_SIGNALS_REPORTING_JOB_ID = 114,
+  // component: Internals>Metrics
+  // team_email: chrome-metrics-team@google.com
+  // owner: asvitkine@google.com, rkaplow@google.com, lucnguyen@google.com
+  UMA_UPLOAD_JOB_ID = 115,
+  UKM_UPLOAD_JOB_ID = 116,
+  DWA_UPLOAD_JOB_ID = 117,
+  PUMA_UPLOAD_JOB_ID = 118,
+  STRUCTURED_METRICS_UPLOAD_JOB_ID = 119,
 };
 
 }  // namespace background_task

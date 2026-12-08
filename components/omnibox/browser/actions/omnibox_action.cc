@@ -70,14 +70,19 @@ OmniboxAction::ExecutionContext::ExecutionContext(
     : client_(client),
       open_url_callback_(std::move(callback)),
       match_selection_timestamp_(match_selection_timestamp),
-      disposition_(disposition) {}
+      disposition_(disposition),
+      enter_starter_pack_id_(0) {}
 
 OmniboxAction::ExecutionContext::~ExecutionContext() = default;
 
 // =============================================================================
 
-OmniboxAction::OmniboxAction(LabelStrings strings, GURL url)
-    : strings_(strings), url_(url) {}
+OmniboxAction::OmniboxAction(LabelStrings strings,
+                             GURL url,
+                             bool show_as_action_button)
+    : strings_(strings),
+      url_(url),
+      show_as_action_button_(show_as_action_button) {}
 
 OmniboxAction::~OmniboxAction() {
 #if BUILDFLAG(IS_ANDROID)
@@ -110,6 +115,10 @@ const gfx::VectorIcon& OmniboxAction::GetVectorIcon() const {
   return omnibox::kProductChromeRefreshIcon;
 }
 #endif
+
+gfx::Image OmniboxAction::GetIconImage() const {
+  return gfx::Image();
+}
 
 size_t OmniboxAction::EstimateMemoryUsage() const {
   size_t total = 0;
@@ -144,3 +153,7 @@ void OmniboxAction::OpenURL(OmniboxAction::ExecutionContext& context,
            /*destination_url_entered_with_http_scheme=*/false, u"",
            AutocompleteMatch(), AutocompleteMatch());
 }
+
+#if BUILDFLAG(IS_ANDROID)
+DEFINE_JNI(OmniboxAction)
+#endif

@@ -8,7 +8,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/dcheck_is_on.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -27,13 +26,16 @@
 #include "content/browser/xr/webxr_internals/mojom/webxr_internals.mojom.h"
 #include "content/browser/xr/webxr_internals/webxr_internals_handler_impl.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/permission_controller.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/permission_request_description.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/child_process_id_util.h"
 #include "content/public/common/origin_util.h"
 #include "device/vr/buildflags/buildflags.h"
 #include "device/vr/public/cpp/features.h"
@@ -84,7 +86,7 @@ std::vector<blink::PermissionType> GetRequiredPermissionsForFeatures(
     auto feature_permission =
         content::XrPermissionResults::GetPermissionFor(required_feature);
     if (feature_permission &&
-        !base::Contains(permissions, *feature_permission)) {
+        !std::ranges::contains(permissions, *feature_permission)) {
       permissions.push_back(*feature_permission);
     }
   }
@@ -93,7 +95,7 @@ std::vector<blink::PermissionType> GetRequiredPermissionsForFeatures(
     auto feature_permission =
         content::XrPermissionResults::GetPermissionFor(optional_feature);
     if (feature_permission &&
-        !base::Contains(permissions, *feature_permission)) {
+        !std::ranges::contains(permissions, *feature_permission)) {
       permissions.push_back(*feature_permission);
     }
   }
@@ -112,7 +114,7 @@ std::unordered_set<device::mojom::XRSessionFeature> GetMissingRequiredFeatures(
   std::unordered_set<device::mojom::XRSessionFeature> missing_required_features;
 
   for (const auto& required_feature : required_features) {
-    if (!base::Contains(enabled_features, required_feature)) {
+    if (!enabled_features.contains(required_feature)) {
       DVLOG(2) << __func__
                << ": one of the required features was not enabled on the "
                   "created session, feature: "
@@ -231,16 +233,15 @@ VRServiceImpl::VRServiceImpl(base::PassKey<XRRuntimeManagerTest>)
 VRServiceImpl::~VRServiceImpl() {
   DVLOG(2) << __func__;
   // Ensure that any active magic window sessions are disconnected to avoid
-  // collisions when a new session starts. See https://crbug.com/1017959, the
+  // collisions when a new session starts. See https://crbug.com/40655152, the
   // disconnect handler doesn't get called automatically on page navigation.
   for (auto it = magic_window_controllers_.begin();
        it != magic_window_controllers_.end(); ++it) {
     OnInlineSessionDisconnected(it.id());
   }
+  magic_window_controllers_.Clear();
 
-  if (on_exit_present_) {
-    std::move(on_exit_present_).Run();
-  }
+  OnExitPresent();
 
   runtime_manager_->RemoveService(this);
 }
@@ -305,6 +306,9 @@ void VRServiceImpl::RenderFrameDeleted(content::RenderFrameHost* host) {
   DVLOG(2) << __func__;
   if (host != render_frame_host_)
     return;
+
+  // Clear out the render_frame_host_ before doing any closing activities.
+  render_frame_host_ = nullptr;
 
   // Receiver should always be live here, as this is a SelfOwnedReceiver.
   // Close the receiver (and delete this VrServiceImpl) when the RenderFrameHost
@@ -425,6 +429,7 @@ void VRServiceImpl::OnImmersiveSessionCreated(
               request.runtime_id, *(request.options), enabled_features);
 
   render_frame_host_->GetProcess()->OnImmersiveXrSessionStarted();
+  has_immersive_session_ = true;
 
   // If the session specified a FrameSinkId that means that it is handling its
   // own compositing in a way that we should notify the WebContents about.
@@ -569,7 +574,7 @@ void VRServiceImpl::RequestSession(
 
 void VRServiceImpl::DoRequestPermissions(
     const std::vector<blink::PermissionType> request_permissions,
-    base::OnceCallback<void(const std::vector<blink::mojom::PermissionStatus>&)>
+    base::OnceCallback<void(const std::vector<PermissionResult>&)>
         result_callback) {
   PermissionController* permission_controller =
       GetWebContents()->GetBrowserContext()->GetPermissionController();
@@ -577,8 +582,10 @@ void VRServiceImpl::DoRequestPermissions(
 
   permission_controller->RequestPermissionsFromCurrentDocument(
       render_frame_host_,
-      PermissionRequestDescription(request_permissions,
-                                   /*user_gesture=*/true),
+      PermissionRequestDescription(
+          PermissionDescriptorUtil::
+              CreatePermissionDescriptorForPermissionTypes(request_permissions),
+          /*user_gesture=*/true),
       std::move(result_callback));
 }
 
@@ -611,9 +618,9 @@ void VRServiceImpl::GetPermissionStatus(SessionRequestData request,
 void VRServiceImpl::OnPermissionResultsForMode(
     SessionRequestData request,
     const std::vector<blink::PermissionType>& permissions,
-    const std::vector<blink::mojom::PermissionStatus>& permission_statuses) {
+    const std::vector<PermissionResult>& results) {
   DVLOG(2) << __func__ << ": permissions.size()=" << permissions.size();
-  DCHECK_EQ(permissions.size(), permission_statuses.size());
+  DCHECK_EQ(permissions.size(), results.size());
 
   // Prolong the user activation since the user may have taken long enough to
   // answer the permission prompts that the transient user activation expired.
@@ -624,8 +631,7 @@ void VRServiceImpl::OnPermissionResultsForMode(
   render_frame_host_->NotifyUserActivation(
       blink::mojom::UserActivationNotificationType::kInteraction);
 
-  const XrPermissionResults permission_results(permissions,
-                                               permission_statuses);
+  const XrPermissionResults permission_results(permissions, results);
 
   bool is_consent_granted =
       permission_results.HasPermissionsFor(request.options->mode);
@@ -657,9 +663,8 @@ void VRServiceImpl::OnPermissionResultsForMode(
 void VRServiceImpl::OnPermissionResultsForFeatures(
     SessionRequestData request,
     const std::vector<blink::PermissionType>& permissions,
-    const std::vector<blink::mojom::PermissionStatus>& permission_statuses) {
-  const XrPermissionResults permission_results(permissions,
-                                               permission_statuses);
+    const std::vector<PermissionResult>& results) {
+  const XrPermissionResults permission_results(permissions, results);
 
   std::unordered_set<device::mojom::XRSessionFeature> rejected_features;
   for (auto& required_feature : request.required_features) {
@@ -730,8 +735,9 @@ void VRServiceImpl::EnsureRuntimeInstalled(SessionRequestData request,
   }
 
   runtime->EnsureInstalled(
-      render_frame_host_->GetProcess()->GetDeprecatedID(),
-      render_frame_host_->GetRoutingID(),
+      content::GlobalRenderFrameHostId(
+          render_frame_host_->GetProcess()->GetID(),
+          render_frame_host_->GetRoutingID()),
       base::BindOnce(&VRServiceImpl::OnInstallResult,
                      weak_ptr_factory_.GetWeakPtr(), std::move(request)));
 }
@@ -805,17 +811,18 @@ void VRServiceImpl::DoRequestSession(SessionRequestData request) {
         request.runtime_id == device::mojom::XRDeviceId::OPENXR_DEVICE_ID;
 #endif
     if (send_renderer_information) {
-      runtime_options->render_process_id =
-          render_frame_host_->GetProcess()->GetDeprecatedID();
-      runtime_options->render_frame_id = render_frame_host_->GetRoutingID();
+      runtime_options->renderer_information =
+          device::mojom::RendererInformation::New(
+              ToRendererProcessId(render_frame_host_->GetProcess()->GetID()),
+              render_frame_host_->GetRoutingID());
     }
   }
 
   bool use_dom_overlay =
-      base::Contains(runtime_options->required_features,
-                     device::mojom::XRSessionFeature::DOM_OVERLAY) ||
-      base::Contains(runtime_options->optional_features,
-                     device::mojom::XRSessionFeature::DOM_OVERLAY);
+      std::ranges::contains(runtime_options->required_features,
+                            device::mojom::XRSessionFeature::DOM_OVERLAY) ||
+      std::ranges::contains(runtime_options->optional_features,
+                            device::mojom::XRSessionFeature::DOM_OVERLAY);
 
   if (use_dom_overlay) {
     // Tell RenderFrameHostImpl that we're setting up the WebXR DOM Overlay,
@@ -919,13 +926,18 @@ void VRServiceImpl::OnMakeXrCompatibleComplete(
 void VRServiceImpl::OnExitPresent() {
   DVLOG(2) << __func__;
 
-  // Clear any XrRenderTarget that may have been set.
-  viz::FrameSinkId default_frame_sink_id;
-  static_cast<WebContentsImpl*>(GetWebContents())
-      ->OnXrHasRenderTarget(default_frame_sink_id);
+  if (render_frame_host_) {
+    // Clear any XrRenderTarget that may have been set.
+    viz::FrameSinkId default_frame_sink_id;
+    static_cast<WebContentsImpl*>(GetWebContents())
+        ->OnXrHasRenderTarget(default_frame_sink_id);
 
-  render_frame_host_->GetProcess()->OnImmersiveXrSessionStopped();
-  GetSessionMetricsHelper()->StopAndRecordImmersiveSession();
+    if (has_immersive_session_) {
+      render_frame_host_->GetProcess()->OnImmersiveXrSessionStopped();
+      GetSessionMetricsHelper()->StopAndRecordImmersiveSession();
+      has_immersive_session_ = false;
+    }
+  }
 
   if (on_exit_present_) {
     std::move(on_exit_present_).Run();

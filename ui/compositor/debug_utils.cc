@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "ui/compositor/debug_utils.h"
 
@@ -19,7 +15,9 @@
 #include "base/logging.h"
 #include "base/numerics/angle_conversions.h"
 #include "cc/trees/layer_tree_host.h"
+#include "ui/color/color_provider_utils.h"
 #include "ui/compositor/layer.h"
+#include "ui/compositor/layer_type.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/point_conversions.h"
 #include "ui/gfx/geometry/transform.h"
@@ -63,8 +61,6 @@ void PrintLayerHierarchyImp(const Layer* layer,
       break;
     case ui::LAYER_TEXTURED:
       *out << " textured";
-      if (layer->fills_bounds_opaquely())
-        *out << " opaque";
       break;
     case ui::LAYER_SOLID_COLOR:
       *out << " solid";
@@ -72,6 +68,10 @@ void PrintLayerHierarchyImp(const Layer* layer,
     case ui::LAYER_NINE_PATCH:
       *out << " nine_patch";
       break;
+  }
+
+  if (layer->fills_bounds_opaquely()) {
+    *out << " opaque";
   }
 
   if (!layer->visible())
@@ -108,6 +108,11 @@ void PrintLayerHierarchyImp(const Layer* layer,
     *out << "\n" << property_indent_str;
     *out << "rounded-corners-radii: "
          << layer->rounded_corner_radii().ToString();
+  }
+
+  if (layer->type() == LAYER_SOLID_COLOR) {
+    *out << "\n" << property_indent_str;
+    *out << "background-color=" << ui::SkColorName(layer->background_color());
   }
 
   const ui::Layer* mask = const_cast<ui::Layer*>(layer)->layer_mask_layer();

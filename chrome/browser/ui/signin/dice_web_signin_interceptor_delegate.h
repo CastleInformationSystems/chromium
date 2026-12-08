@@ -5,6 +5,8 @@
 #ifndef CHROME_BROWSER_UI_SIGNIN_DICE_WEB_SIGNIN_INTERCEPTOR_DELEGATE_H_
 #define CHROME_BROWSER_UI_SIGNIN_DICE_WEB_SIGNIN_INTERCEPTOR_DELEGATE_H_
 
+#include <string_view>
+
 #include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "chrome/browser/signin/web_signin_interceptor.h"
@@ -41,9 +43,11 @@ class DiceWebSigninInterceptorDelegate : public WebSigninInterceptor::Delegate {
       Browser* browser,
       const CoreAccountId& account_id,
       WebSigninInterceptor::SigninInterceptionType interception_type) override;
+  void ShowSigninError(content::WebContents* web_contents,
+                       const SigninUIError& error) override;
 
   // Returns the histogram suffix related to the given interception type.
-  static std::string GetHistogramSuffix(
+  static std::string_view GetHistogramSuffix(
       WebSigninInterceptor::SigninInterceptionType interception_type);
 
   // Record metrics about the result of the signin interception.
@@ -60,9 +64,7 @@ class DiceWebSigninInterceptorDelegate : public WebSigninInterceptor::Delegate {
       const BubbleParameters& bubble_parameters,
       base::OnceCallback<void(SigninInterceptionResult)> callback);
 
-  // Implemented in profile_customization_bubble_view.cc
   static bool IsSigninInterceptionSupportedInternal(const Browser& Browser);
-  void ShowProfileCustomizationBubbleInternal(Browser* browser);
 };
 
 #endif  // CHROME_BROWSER_UI_SIGNIN_DICE_WEB_SIGNIN_INTERCEPTOR_DELEGATE_H_

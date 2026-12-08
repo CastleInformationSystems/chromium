@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "ash/constants/ash_features.h"
 #include "base/check.h"
 #include "base/check_is_test.h"
 #include "base/functional/bind.h"
@@ -26,6 +27,7 @@
 #include "chrome/browser/ash/attestation/attestation_ca_client.h"
 #include "chrome/browser/ash/login/enrollment/enrollment_uma.h"
 #include "chrome/browser/ash/login/enrollment/oauth2_token_revoker.h"
+#include "chrome/browser/ash/login/login_pref_names.h"
 #include "chrome/browser/ash/login/startup_utils.h"
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
 #include "chrome/browser/ash/policy/core/device_cloud_policy_client_factory_ash.h"
@@ -48,6 +50,7 @@
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
 #include "components/policy/core/common/cloud/dm_auth.h"
 #include "components/policy/core/common/cloud/enterprise_metrics.h"
+#include "components/prefs/pref_service.h"
 #include "google_apis/gaia/gaia_auth_consumer.h"
 #include "google_apis/gaia/gaia_auth_fetcher.h"
 #include "google_apis/gaia/google_service_auth_error.h"
@@ -232,7 +235,10 @@ void EnrollmentLauncherImpl::RevokeOAuth2Tokens() {
   if (oauth_status_ == OAUTH_NOT_STARTED) {
     return;
   }
-  OAuth2TokenRevoker token_revoker;
+
+  // TODO(crbug.com/404133029): Avoid using g_browser_process.
+  OAuth2TokenRevoker token_revoker(
+      g_browser_process->shared_url_loader_factory());
   if (oauth_fetcher_) {
     if (!oauth_fetcher_->OAuth2AccessToken().empty()) {
       token_revoker.Start(oauth_fetcher_->OAuth2AccessToken());
@@ -437,7 +443,14 @@ void EnrollmentLauncherImpl::OnEnrollmentFinished(
   }
 
   success_ = true;
-  StartupUtils::MarkOobeCompleted();
+
+  // TODO(crbug.com/454136007): Investigate why OOBE is marked completed here
+  if (!features::IsOobeAutoEnrollmentCheckForcedEnabled() ||
+      g_browser_process->local_state()->GetBoolean(
+          prefs::kAutoEnrollmentCheckExited)) {
+    StartupUtils::MarkOobeCompleted();
+  }
+
   status_consumer_->OnDeviceEnrolled();
 }
 
@@ -462,15 +475,18 @@ void EnrollmentLauncherImpl::ReportAuthStatus(
       UMA(policy::kMetricEnrollmentLoginFailed);
       LOG(ERROR) << "Auth error " << error.state();
       break;
-    case GoogleServiceAuthError::USER_NOT_SIGNED_UP:
-      UMA(policy::kMetricEnrollmentAccountNotSignedUp);
-      LOG(ERROR) << "Account not signed up " << error.state();
+    case GoogleServiceAuthError::ACCOUNT_NOT_FOUND:
+      UMA(policy::kMetricEnrollmentAccountNotFound);
+      LOG(ERROR) << "Account not found " << error.state();
       break;
     case GoogleServiceAuthError::CONNECTION_FAILED:
     case GoogleServiceAuthError::SERVICE_UNAVAILABLE:
       UMA(policy::kMetricEnrollmentNetworkFailed);
       LOG(WARNING) << "Network error " << error.state();
       break;
+    case GoogleServiceAuthError::DEVICE_MANAGEMENT_ERROR:
+      // DEVICE_MANAGEMENT_ERROR is not supported on ChromeOS.
+      NOTREACHED();
     case GoogleServiceAuthError::NUM_STATES:
       NOTREACHED();
   }

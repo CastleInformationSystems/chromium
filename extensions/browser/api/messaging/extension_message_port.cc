@@ -9,12 +9,12 @@
 #include <set>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/notreached.h"
 #include "base/scoped_observation.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/types/optional_util.h"
 #include "base/types/pass_key.h"
 #include "components/back_forward_cache/back_forward_cache_disable.h"
@@ -33,11 +33,13 @@
 #include "extensions/browser/process_manager.h"
 #include "extensions/browser/process_manager_observer.h"
 #include "extensions/browser/service_worker/service_worker_host.h"
+#include "extensions/browser/service_worker/worker_id.h"
 #include "extensions/common/api/messaging/message.h"
 #include "extensions/common/api/messaging/messaging_endpoint.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/manifest_handlers/background_info.h"
 #include "extensions/common/mojom/message_port.mojom-shared.h"
+#include "ipc/constants.mojom.h"
 
 namespace extensions {
 
@@ -386,8 +388,7 @@ void ExtensionMessagePort::RemoveCommonFrames(const MessagePort& port) {
 
 bool ExtensionMessagePort::HasFrame(
     const content::GlobalRenderFrameHostToken& frame_token) const {
-  return base::Contains(frames_, frame_token) ||
-         base::Contains(pending_frames_, frame_token);
+  return frames_.contains(frame_token) || pending_frames_.contains(frame_token);
 }
 
 bool ExtensionMessagePort::IsValidPort() {
@@ -428,7 +429,7 @@ void ExtensionMessagePort::RevalidatePort() {
 void ExtensionMessagePort::DispatchOnConnect(
     mojom::ChannelType channel_type,
     const std::string& channel_name,
-    std::optional<base::Value::Dict> source_tab,
+    std::optional<base::DictValue> source_tab,
     const ExtensionApiFrameIdMap::FrameData& source_frame,
     int guest_process_id,
     int guest_render_frame_routing_id,
@@ -538,16 +539,16 @@ void ExtensionMessagePort::DispatchOnConnect(
           "ForWorker",
           channel_type);
 
-      PortContext port_context =
-          PortContext::ForWorker(worker.thread_id, worker.version_id,
-                                 worker.render_process_id, worker.extension_id);
+      PortContext port_context = PortContext::ForWorker(
+          worker.thread_id, worker.version_id,
+          worker.render_process_id.GetUnsafeValue(), worker.extension_id);
       auto& receiver = service_workers_[worker];
       receiver.Bind(message_port.InitWithNewEndpointAndPassRemote());
       receiver.set_disconnect_handler(base::BindOnce(
           &ExtensionMessagePort::Prune, base::Unretained(this), port_context,
           open_channel_dispatch_for_worker_tracking_id));
       AddReceiver(message_port_host.InitWithNewEndpointAndPassReceiver(),
-                  worker.render_process_id, port_context);
+                  worker.render_process_id.GetUnsafeValue(), port_context);
 
       pending_contexts_to_respond_.insert(port_context);
 
@@ -606,7 +607,7 @@ void ExtensionMessagePort::DispatchOnDisconnect(
       std::ref(error_message)));
 }
 
-void ExtensionMessagePort::DispatchOnMessage(const Message& message) {
+void ExtensionMessagePort::DispatchOnMessage(Message message) {
   // We increment activity for every message that passes through the channel.
   // This is important for long-lived ports, which only keep an extension
   // alive so long as they are being actively used.
@@ -616,9 +617,9 @@ void ExtensionMessagePort::DispatchOnMessage(const Message& message) {
   asynchronous_reply_pending_ = false;
   SendToPort(base::BindRepeating(
       [](const Message& message, mojom::MessagePort* port) {
-        port->DeliverMessage(message);
+        port->DeliverMessage(message.Clone());
       },
-      std::ref(message)));
+      std::cref(message)));
   DecrementLazyKeepaliveCount(Activity::MESSAGE);
 }
 
@@ -698,7 +699,7 @@ void ExtensionMessagePort::NotifyResponsePending() {
 void ExtensionMessagePort::OpenPort(int process_id,
                                     const PortContext& port_context) {
   DCHECK((port_context.is_for_render_frame() &&
-          port_context.frame->routing_id != MSG_ROUTING_NONE) ||
+          port_context.frame->routing_id != IPC::mojom::kRoutingIdNone) ||
          (port_context.is_for_service_worker() &&
           port_context.worker->thread_id != kMainThreadId) ||
          for_all_extension_contexts_);
@@ -710,7 +711,7 @@ void ExtensionMessagePort::ClosePort(int process_id,
                                      int routing_id,
                                      int worker_thread_id) {
   const bool is_for_service_worker = worker_thread_id != kMainThreadId;
-  DCHECK(is_for_service_worker || routing_id != MSG_ROUTING_NONE);
+  DCHECK(is_for_service_worker || routing_id != IPC::mojom::kRoutingIdNone);
 
   if (is_for_service_worker) {
     UnregisterWorker(process_id, worker_thread_id);
@@ -808,7 +809,7 @@ void ExtensionMessagePort::UnregisterWorker(int render_process_id,
   // worker we are interested in. Since there will only be a handful of such
   // workers, this is OK.
   for (auto iter = service_workers_.begin(); iter != service_workers_.end();) {
-    if (iter->first.render_process_id == render_process_id &&
+    if (iter->first.render_process_id.GetUnsafeValue() == render_process_id &&
         iter->first.thread_id == worker_thread_id) {
       service_workers_.erase(iter);
       break;

@@ -16,12 +16,13 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
-#include "base/notreached.h"
+#include "base/notimplemented.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/feature_engagement/tracker_factory.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/password_manager/account_password_store_factory.h"
@@ -29,43 +30,54 @@
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
 #include "chrome/browser/password_manager/password_change_service_factory.h"
 #include "chrome/browser/password_manager/profile_password_store_factory.h"
-#include "chrome/browser/promos/promos_types.h"
 #include "chrome/browser/signin/signin_promo_util.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
+#include "chrome/browser/ui/autofill/bubble_manager.h"
+#include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/chrome_pages.h"
-#include "chrome/browser/ui/hats/trust_safety_sentiment_service.h"
+#include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service.h"
+#include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_trigger_service_factory.h"
+#include "chrome/browser/ui/desktop_to_mobile_promos/ios_promos_utils.h"
 #include "chrome/browser/ui/hats/trust_safety_sentiment_service_factory.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "chrome/browser/ui/passwords/credential_leak_dialog_controller_impl.h"
 #include "chrome/browser/ui/passwords/credential_manager_dialog_controller_impl.h"
+#include "chrome/browser/ui/passwords/manage_passwords_auto_signin_toast_delegate.h"
 #include "chrome/browser/ui/passwords/manage_passwords_icon_view.h"
 #include "chrome/browser/ui/passwords/password_dialog_prompts.h"
 #include "chrome/browser/ui/passwords/passwords_leak_dialog_delegate.h"
 #include "chrome/browser/ui/passwords/ui_utils.h"
-#include "chrome/browser/ui/promos/ios_promos_utils.h"
 #include "chrome/browser/ui/simple_message_box.h"
 #include "chrome/browser/ui/singleton_tabs.h"
 #include "chrome/browser/ui/tab_dialogs.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/passwords/password_change/password_change_credential_leak_bubble_view.h"
+#include "chrome/browser/ui/views/passwords/manage_passwords_page_action_controller.h"
+#include "chrome/browser/ui/views/passwords/password_bubble_view_base.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/autofill/core/browser/logging/log_manager.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/save_password_progress_logger.h"
 #include "components/browsing_data/content/browsing_data_helper.h"
+#include "components/desktop_to_mobile_promos/features.h"
+#include "components/desktop_to_mobile_promos/promos_types.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/feature_engagement/public/tracker.h"
 #include "components/password_manager/core/browser/browser_save_password_progress_logger.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/form_saver_impl.h"
+#include "components/password_manager/core/browser/leak_detection_dialog_utils.h"
 #include "components/password_manager/core/browser/move_password_to_account_store_helper.h"
 #include "components/password_manager/core/browser/password_bubble_experiment.h"
 #include "components/password_manager/core/browser/password_form_manager_for_ui.h"
@@ -75,6 +87,7 @@
 #include "components/password_manager/core/browser/password_store/interactions_stats.h"
 #include "components/password_manager/core/browser/password_ui_utils.h"
 #include "components/password_manager/core/browser/ui/password_check_referrer.h"
+#include "components/password_manager/core/browser/undo_password_change_controller.h"
 #include "components/password_manager/core/common/credential_manager_types.h"
 #include "components/password_manager/core/common/password_manager_features.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
@@ -83,6 +96,8 @@
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/tabs/public/tab_interface.h"
+#include "components/user_education/common/feature_promo/feature_promo_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -153,7 +168,7 @@ void MaybeShowPasswordManagerShortcutIPH(Browser* browser) {
   if (!web_app::AreWebAppsEnabled(browser->profile())) {
     return;
   }
-  browser->window()->MaybeShowFeaturePromo(
+  BrowserUserEducationInterface::From(browser)->MaybeShowFeaturePromo(
       feature_engagement::kIPHPasswordManagerShortcutFeature);
 }
 
@@ -215,10 +230,21 @@ void ManagePasswordsUIController::OnPasswordSubmitted(
     return;
   }
 
-  if (!IsSavingPromptBlockedExplicitlyOrImplicitly()) {
+  const auto saving_prompt_status = GetSavingPromptStatus();
+  if (saving_prompt_status == SavingPromptStatus::kCanShow) {
     bubble_status_ = BubbleStatus::SHOULD_POP_UP;
   }
   UpdateBubbleAndIconVisibility();
+  const GURL url = web_contents()->GetLastCommittedURL();
+  if (saving_prompt_status == SavingPromptStatus::kExplicitlyBlocklisted &&
+      ChromePasswordManagerClient::CanShowBubbleOnURL(url)) {
+    if (auto* const user_education =
+            BrowserUserEducationInterface::MaybeGetForWebContentsInTab(
+                web_contents())) {
+      user_education->MaybeShowFeaturePromo(
+          feature_engagement::kIPHPasswordsSaveRecoveryPromoFeature);
+    }
+  }
 }
 
 void ManagePasswordsUIController::OnUpdatePasswordSubmitted(
@@ -226,6 +252,13 @@ void ManagePasswordsUIController::OnUpdatePasswordSubmitted(
   DestroyPopups();
   save_fallback_timer_.Stop();
   passwords_data_.OnUpdatePassword(std::move(form_manager));
+
+  // Trigger `passwords_data_` updates so the state is correct after password
+  // change, but do not display any bubbles.
+  if (IsPasswordChangeOngoing()) {
+    return;
+  }
+
   bubble_status_ = BubbleStatus::SHOULD_POP_UP;
   UpdateBubbleAndIconVisibility();
 }
@@ -256,8 +289,9 @@ void ManagePasswordsUIController::OnHideManualFallbackForSaving() {
           password_manager::ui::SAVE_CONFIRMATION_STATE) {
     return;
   }
-  // Don't hide the fallback if the bubble is open.
-  if (IsShowingBubble()) {
+  // Don't hide the fallback if the bubble is open or in the bubble manager
+  // queue.
+  if (IsShowingBubble() || BubbleManagerHasPasswordBubbleInQueue()) {
     return;
   }
 
@@ -333,8 +367,37 @@ void ManagePasswordsUIController::OnAutoSignin(
   DCHECK(!local_forms.empty());
   DestroyPopups();
   passwords_data_.OnAutoSignin(std::move(local_forms), origin);
-  bubble_status_ = BubbleStatus::SHOULD_POP_UP;
+  if (base::FeatureList::IsEnabled(
+          password_manager::features::kCredentialManagementUnifiedUi)) {
+    ShowAutoSignInToast();
+    bubble_status_ = BubbleStatus::NOT_SHOWN;
+  } else {
+    bubble_status_ = BubbleStatus::SHOULD_POP_UP;
+  }
   UpdateBubbleAndIconVisibility();
+}
+
+void ManagePasswordsUIController::OnAutoSignInToastClosed() {
+  if (GetState() == password_manager::ui::AUTO_SIGNIN_STATE) {
+    passwords_data_.TransitionToState(password_manager::ui::MANAGE_STATE);
+    UpdateBubbleAndIconVisibility();
+  }
+}
+
+void ManagePasswordsUIController::ShowAutoSignInToast() {
+  const password_manager::PasswordForm& form = GetPendingPassword();
+  if (form.username_value.empty()) {
+    return;
+  }
+  if (!auto_signin_toast_delegate_) {
+    auto_signin_toast_delegate_ =
+        std::make_unique<ManagePasswordsAutoSigninToastDelegate>(
+            web_contents());
+  }
+  auto_signin_toast_delegate_->SetOnToastClosedCallback(
+      base::BindOnce(&ManagePasswordsUIController::OnAutoSignInToastClosed,
+                     weak_ptr_factory_.GetWeakPtr()));
+  auto_signin_toast_delegate_->OnAutoSignInToast(form.username_value);
 }
 
 void ManagePasswordsUIController::OnPromptEnableAutoSignin() {
@@ -420,7 +483,7 @@ void ManagePasswordsUIController::OnPasswordAutofilled(
   // Only one of these promos will be able to show. Try the more specific one
   // first.
   if (has_non_empty_note) {
-    browser->window()->MaybeShowFeaturePromo(
+    BrowserUserEducationInterface::From(browser)->MaybeShowFeaturePromo(
         feature_engagement::kIPHPasswordsManagementBubbleDuringSigninFeature);
   }
   MaybeShowPasswordManagerShortcutIPH(browser);
@@ -428,6 +491,9 @@ void ManagePasswordsUIController::OnPasswordAutofilled(
 
 void ManagePasswordsUIController::OnCredentialLeak(
     password_manager::LeakedPasswordDetails details) {
+  if (passwords_data_.client()->IsActorTaskActive()) {
+    return;
+  }
   // Existing dialog shouldn't be closed.
   if (dialog_controller_) {
     return;
@@ -435,12 +501,13 @@ void ManagePasswordsUIController::OnCredentialLeak(
 
   // Hide the manage passwords bubble if currently shown.
   if (IsShowingBubble()) {
-    HidePasswordBubble();
+    HideBubble(/*initiated_by_bubble_manager=*/false);
   } else {
     ClearPopUpFlagForBubble();
   }
 
-  if (password_manager::IsPasswordChangeSupported(details.leak_type)) {
+  if (password_manager::IsPasswordChangeSupported(details.leak_type) &&
+      !password_manager::IsPasswordSavedAsBackup(details.leak_type)) {
     auto* password_change_service = GetPasswordChangeService(web_contents());
     CHECK(password_change_service);
 
@@ -449,8 +516,13 @@ void ManagePasswordsUIController::OnCredentialLeak(
       return;
     }
 
+    base::UmaHistogramBoolean(
+        "PasswordManager.PasswordChange.UserHasPasswordSavedOnAPCLaunch",
+        !GetCurrentForms().empty());
+
     password_change_service->OfferPasswordChangeUi(
-        details.origin, details.username, details.password, web_contents());
+        std::move(details.credentials), web_contents());
+    UpdateBubbleAndIconVisibility();
     return;
   }
 
@@ -460,7 +532,7 @@ void ManagePasswordsUIController::OnCredentialLeak(
       password_manager::GetLeakDialogType(details.leak_type));
 
   auto* raw_controller = new CredentialLeakDialogControllerImpl(
-      this, std::move(details), std::move(metric_recorder));
+      this, details.leak_type, std::move(metric_recorder));
   dialog_controller_.reset(raw_controller);
   raw_controller->ShowCredentialLeakPrompt(
       CreateCredentialLeakPrompt(raw_controller));
@@ -614,16 +686,6 @@ void ManagePasswordsUIController::OnAddUsernameSaveClicked(
   UpdateBubbleAndIconVisibility();
 }
 
-void ManagePasswordsUIController::NotifyUnsyncedCredentialsWillBeDeleted(
-    std::vector<password_manager::PasswordForm> unsynced_credentials) {
-  passwords_data_.ProcessUnsyncedCredentialsWillBeDeleted(
-      std::move(unsynced_credentials));
-  DCHECK(GetState() ==
-         password_manager::ui::WILL_DELETE_UNSYNCED_ACCOUNT_PASSWORDS_STATE);
-  bubble_status_ = BubbleStatus::SHOULD_POP_UP;
-  UpdateBubbleAndIconVisibility();
-}
-
 void ManagePasswordsUIController::OnLoginsChanged(
     password_manager::PasswordStoreInterface* /*store*/,
     const password_manager::PasswordStoreChangeList& changes) {
@@ -642,13 +704,14 @@ void ManagePasswordsUIController::OnLoginsRetained(
 
 void ManagePasswordsUIController::UpdateIconAndBubbleState(
     ManagePasswordsIconView* icon) {
+  const bool is_blocklisted = IsExplicitlyBlocklisted();
   if (IsAutomaticallyOpeningBubble() ||
       bubble_status_ == BubbleStatus::SHOULD_POP_UP_WITH_FOCUS) {
     // This will detach any existing bubble so OnBubbleHidden() isn't called.
     weak_ptr_factory_.InvalidateWeakPtrs();
     // We must display the icon before showing the bubble, as the bubble would
     // be otherwise unanchored.
-    icon->SetState(GetState());
+    icon->SetState(GetState(), is_blocklisted);
     ShowBubbleWithoutUserInteraction();
     // If the bubble appeared then the status is updated in OnBubbleShown().
     ClearPopUpFlagForBubble();
@@ -659,7 +722,7 @@ void ManagePasswordsUIController::UpdateIconAndBubbleState(
         state == password_manager::ui::CREDENTIAL_REQUEST_STATE) {
       state = password_manager::ui::INACTIVE_STATE;
     }
-    icon->SetState(state);
+    icon->SetState(state, is_blocklisted);
   }
 }
 
@@ -702,8 +765,15 @@ ManagePasswordsUIController::GetPasswordFeatureManager() {
 }
 
 password_manager::ui::State ManagePasswordsUIController::GetState() const {
-  if (IsPasswordChangeOngoing()) {
-    return password_manager::ui::State::PASSWORD_CHANGE_STATE;
+  PasswordChangeDelegate* delegate = GetPasswordChangeDelegate();
+  if (delegate) {
+    if (delegate->GetCurrentState() ==
+        PasswordChangeDelegate::State::kPasswordSuccessfullyChanged) {
+      // Prevent any UI being displayed instead of the password change bubble.
+      return password_manager::ui::State::PASSWORD_CHANGE_STATE;
+    }
+    // Prevent any UI being displayed during ongoing password change flow.
+    return password_manager::ui::State::INACTIVE_STATE;
   }
   return passwords_data_.state();
 }
@@ -740,11 +810,6 @@ ManagePasswordsUIController::GetCredentialSource() const {
   return form_manager
              ? form_manager->GetCredentialSource()
              : password_manager::metrics_util::CredentialSourceType::kUnknown;
-}
-
-const std::vector<password_manager::PasswordForm>&
-ManagePasswordsUIController::GetUnsyncedCredentials() const {
-  return passwords_data_.unsynced_credentials();
 }
 
 const std::vector<std::unique_ptr<password_manager::PasswordForm>>&
@@ -788,6 +853,16 @@ const std::string& ManagePasswordsUIController::PasskeyRpId() const {
   return passwords_data_.passkey_rp_id();
 }
 
+const std::u16string& ManagePasswordsUIController::PasswordChangeUsername()
+    const {
+  return passwords_data_.password_change_username();
+}
+
+const std::u16string& ManagePasswordsUIController::PasswordChangeNewPassword()
+    const {
+  return passwords_data_.password_change_new_password();
+}
+
 void ManagePasswordsUIController::OnBubbleShown() {
   bubble_status_ = BubbleStatus::SHOWN;
 }
@@ -820,9 +895,21 @@ void ManagePasswordsUIController::OnBubbleHidden() {
       passwords_data_.ClearSingleCredentialModeCredential();
     }
     update_icon = true;
+  } else if (GetState() == password_manager::ui::PASSWORD_CHANGE_STATE) {
+    ClearPopUpFlagForBubble();
+    passwords_data_.OnInactive();
+    update_icon = true;
   }
   if (update_icon) {
     UpdateBubbleAndIconVisibility();
+  }
+
+  if (base::FeatureList::IsEnabled(
+          autofill::features::kAutofillShowBubblesBasedOnPriorities)) {
+    if (auto* manager =
+            autofill::BubbleManager::GetForWebContents(web_contents())) {
+      manager->OnBubbleHiddenByController(*this, /*show_next_bubble=*/true);
+    }
   }
 }
 
@@ -860,13 +947,42 @@ void ManagePasswordsUIController::NeverSavePassword() {
   UpdateBubbleAndIconVisibility();
 }
 
+void ManagePasswordsUIController::OnNotNowClicked() {
+  DCHECK_EQ(password_manager::ui::PENDING_PASSWORD_STATE, GetState());
+  // Treat this identically to dismissing via the X button.
+  OnNoInteraction();
+}
+
 void ManagePasswordsUIController::OnPasswordsRevealed() {
   DCHECK(passwords_data_.form_manager());
   passwords_data_.form_manager()->OnPasswordsRevealed();
 }
 
+void ManagePasswordsUIController::HandlePasswordRecoveryFinished(
+    const std::u16string& username,
+    const std::u16string& password,
+    const std::u16string& password_backup) const {
+  auto pending_credentials = GetPendingPassword();
+  if (pending_credentials.password_value != password ||
+      pending_credentials.username_value != username) {
+    return;
+  }
+
+  if (password_backup == password) {
+    password_manager::metrics_util::LogPrimaryPasswordUpdatedWithBackup(
+        web_contents()->GetPrimaryMainFrame()->GetPageUkmSourceId());
+  }
+}
+
 void ManagePasswordsUIController::SavePassword(const std::u16string& username,
                                                const std::u16string& password) {
+  if (const password_manager::PasswordForm* changed_password_form_with_backup =
+          password_manager_util::FindChangedPasswordLoginWithBackup(
+              *passwords_data_.form_manager())) {
+    HandlePasswordRecoveryFinished(
+        username, password,
+        changed_password_form_with_backup->GetPasswordBackup().value());
+  }
   UpdatePasswordFormUsernameAndPassword(username, password,
                                         passwords_data_.form_manager());
 
@@ -890,7 +1006,7 @@ void ManagePasswordsUIController::SavePassword(const std::u16string& username,
 
   // If we just saved a password to the account store, notify the IPH tracker
   // about it (so it can decide not to show the IPH again).
-  if (GetPasswordFeatureManager()->IsAccountStorageEnabled()) {
+  if (GetPasswordFeatureManager()->IsAccountStorageActive()) {
     feature_engagement::TrackerFactory::GetForBrowserContext(
         Profile::FromBrowserContext(web_contents()->GetBrowserContext()))
         ->NotifyEvent("passwords_account_storage_used");
@@ -917,34 +1033,10 @@ void ManagePasswordsUIController::SavePassword(const std::u16string& username,
   if (browser && !signin::ShouldShowPasswordSignInPromo(*browser->profile())) {
     // Only one of these promos will be able to show. Try the more specific one
     // first.
-    browser->window()->MaybeShowFeaturePromo(
+    BrowserUserEducationInterface::From(browser)->MaybeShowFeaturePromo(
         feature_engagement::kIPHPasswordsManagementBubbleAfterSaveFeature);
     MaybeShowPasswordManagerShortcutIPH(browser);
   }
-}
-
-void ManagePasswordsUIController::SaveUnsyncedCredentialsInProfileStore(
-    const std::vector<password_manager::PasswordForm>& selected_credentials) {
-  auto profile_store_form_saver =
-      std::make_unique<password_manager::FormSaverImpl>(
-          passwords_data_.client()->GetProfilePasswordStore());
-  for (const password_manager::PasswordForm& form : selected_credentials) {
-    // Only newly-saved or newly-updated credentials can be unsynced. Since
-    // conflicts are solved in that process, any entry in the profile store
-    // similar to |form| actually contains the same essential information. This
-    // means Save() can be safely called here, no password loss happens.
-    profile_store_form_saver->Save(form, /*matches=*/{},
-                                   /*old_password=*/std::u16string());
-  }
-  ClearPopUpFlagForBubble();
-  passwords_data_.OnInactive();
-  UpdateBubbleAndIconVisibility();
-}
-
-void ManagePasswordsUIController::DiscardUnsyncedCredentials() {
-  ClearPopUpFlagForBubble();
-  passwords_data_.OnInactive();
-  UpdateBubbleAndIconVisibility();
 }
 
 void ManagePasswordsUIController::MovePasswordToAccountStore() {
@@ -1031,36 +1123,42 @@ void ManagePasswordsUIController::OnLeakDialogHidden() {
     return;
   }
   if (GetState() == password_manager::ui::PENDING_PASSWORD_STATE) {
-    if (!IsSavingPromptBlockedExplicitlyOrImplicitly()) {
+    if (GetSavingPromptStatus() == SavingPromptStatus::kCanShow) {
       bubble_status_ = BubbleStatus::SHOULD_POP_UP;
     }
     UpdateBubbleAndIconVisibility();
   }
 }
 
-bool ManagePasswordsUIController::IsSavingPromptBlockedExplicitlyOrImplicitly()
-    const {
-  PasswordFormManagerForUI* form_manager = passwords_data_.form_manager();
-  DCHECK(form_manager);
+ManagePasswordsUIController::SavingPromptStatus
+ManagePasswordsUIController::GetSavingPromptStatus() const {
   auto logger = GetSaveProgressLogger(passwords_data_.client());
-
-  if (form_manager->IsBlocklisted()) {
+  if (IsExplicitlyBlocklisted()) {
     if (logger.has_value()) {
       logger->LogMessage(Logger::STRING_SAVING_BLOCKLISTED_EXPLICITLY);
     }
-    return true;
+    return SavingPromptStatus::kExplicitlyBlocklisted;
   }
 
   const password_manager::InteractionsStats* stats =
       GetCurrentInteractionStats();
   const int show_threshold =
       password_bubble_experiment::GetSmartBubbleDismissalThreshold();
-  const bool is_implicitly_blocklisted =
+  const bool is_implicitly_blocked =
       stats && show_threshold > 0 && stats->dismissal_count >= show_threshold;
-  if (is_implicitly_blocklisted && logger.has_value()) {
+  if (is_implicitly_blocked && logger.has_value()) {
     logger->LogMessage(Logger::STRING_SAVING_BLOCKLISTED_BY_SMART_BUBBLE);
   }
-  return is_implicitly_blocklisted;
+  return is_implicitly_blocked ? SavingPromptStatus::kImplicitlyBlocked
+                               : SavingPromptStatus::kCanShow;
+}
+
+bool ManagePasswordsUIController::IsExplicitlyBlocklisted() const {
+  if (PasswordFormManagerForUI* const form_manager =
+          passwords_data_.form_manager()) {
+    return form_manager->IsBlocklisted();
+  }
+  return false;
 }
 
 void ManagePasswordsUIController::AuthenticateUserWithMessage(
@@ -1091,7 +1189,18 @@ void ManagePasswordsUIController::MaybeShowIOSPasswordPromo() {
     return;
   }
 
-  ios_promos_utils::VerifyIOSPromoEligibility(IOSPromoType::kPassword, browser);
+  if (MobilePromoOnDesktopTypeEnabled(
+          MobilePromoOnDesktopPromoType::kAutofillPromo)) {
+    IOSPromoTriggerService* service =
+        IOSPromoTriggerServiceFactory::GetForProfile(browser->GetProfile());
+    if (service) {
+      service->NotifyPromoShouldBeShown(
+          desktop_to_mobile_promos::PromoType::kPassword);
+    }
+  } else {
+    ios_promos_utils::VerifyIOSPromoEligibility(
+        desktop_to_mobile_promos::PromoType::kPassword, browser);
+  }
 }
 
 void ManagePasswordsUIController::RelaunchChrome() {
@@ -1111,14 +1220,10 @@ ManagePasswordsUIController::BypassUserAuthtForTesting() {
                                                  true);
 }
 
-void ManagePasswordsUIController::HidePasswordBubble() {
-  if (TabDialogs* tab_dialogs = TabDialogs::FromWebContents(web_contents())) {
-    tab_dialogs->HideManagePasswordsBubble();
-  }
-}
-
-void ManagePasswordsUIController::ShowChangePasswordBubble() {
-  CHECK_EQ(password_manager::ui::PASSWORD_CHANGE_STATE, GetState());
+void ManagePasswordsUIController::ShowChangePasswordBubble(
+    const std::u16string& username,
+    const std::u16string& new_password) {
+  passwords_data_.OpenPasswordChangedBubble(username, new_password);
   bubble_status_ = BubbleStatus::SHOULD_POP_UP;
   UpdateBubbleAndIconVisibility();
 }
@@ -1132,15 +1237,91 @@ void ManagePasswordsUIController::UpdateBubbleAndIconVisibility() {
     passwords_data_.OnInactive();
   }
 
+  // If Actor is operating on the tab, suppress all popups.
+  if (passwords_data_.client()->IsActorTaskActive()) {
+    ClearPopUpFlagForBubble();
+  }
+
   Browser* browser = chrome::FindBrowserWithTab(web_contents());
   if (!browser) {
     return;
   }
-  browser->window()->UpdatePageActionIcon(PageActionIconType::kManagePasswords);
-  browser->window()->UpdatePageActionIcon(PageActionIconType::kChangePassword);
+  if (IsPageActionMigrated(PageActionIconType::kManagePasswords)) {
+    tabs::TabInterface* const tab_interface =
+        tabs::TabInterface::MaybeGetFromContents(web_contents());
+    // The tab interface can be null if the web contents is not a tab.
+    if (!tab_interface) {
+      return;
+    }
+    auto* const tab_features = tab_interface->GetTabFeatures();
+    CHECK(tab_features);
+    // Retrieve the controller responsible for managing the page action's
+    // visibility and state.
+    auto* const controller =
+        tab_features->manage_passwords_page_action_controller();
+    // Get the action item associated with the passwords UI.
+    actions::ActionItem* passwords_action_item =
+        actions::ActionManager::Get().FindAction(
+            kActionShowPasswordsBubbleOrPage,
+            browser->browser_actions()->root_action_item());
+    UpdatePasswordIconAndBubbleState(controller, passwords_action_item);
+  } else {
+    browser->window()->UpdatePageActionIcon(
+        PageActionIconType::kManagePasswords);
+  }
 }
 
-AccountChooserPrompt* ManagePasswordsUIController::CreateAccountChooser(
+void ManagePasswordsUIController::UpdatePasswordIconAndBubbleState(
+    ManagePasswordsPageActionController* controller,
+    actions::ActionItem* passwords_action_item) {
+  password_manager::ui::State state = GetState();
+  const bool is_blocklisted = IsExplicitlyBlocklisted();
+  // If the UI state or blocklist status has changed since the last update,
+  // close the current bubble to ensure that the UI reflects the new state.
+  if (state != last_page_action_state_ ||
+      is_blocklisted != last_page_action_is_blocklisted_) {
+    PasswordBubbleViewBase::CloseCurrentBubble();
+  }
+  // Update the last known state and blocklist status.
+  last_page_action_state_ = state;
+  last_page_action_is_blocklisted_ = is_blocklisted;
+  // Determine whether the bubble should be shown automatically based on
+  // current conditions.
+  const bool show_bubble =
+      IsAutomaticallyOpeningBubble() ||
+      bubble_status_ == BubbleStatus::SHOULD_POP_UP_WITH_FOCUS;
+  // If the bubble is not to be shown, and there's a dialog controller active
+  // and the state is Credential Request, force the state to inactive to
+  // prevent icon from being active.
+  if (!show_bubble && dialog_controller_ &&
+      state == password_manager::ui::CREDENTIAL_REQUEST_STATE) {
+    state = password_manager::ui::INACTIVE_STATE;
+  }
+
+  // If the auto sign-in toast is shown (Unified UI), hide the icon.
+  if (state == password_manager::ui::AUTO_SIGNIN_STATE &&
+      base::FeatureList::IsEnabled(
+          password_manager::features::kCredentialManagementUnifiedUi)) {
+    state = password_manager::ui::INACTIVE_STATE;
+  }
+
+  // Update the visibility of the page action based on the current state,
+  // blocklist status, and the passwords action item.
+  controller->UpdateVisibility(state, is_blocklisted, *this,
+                               *passwords_action_item);
+
+  if (show_bubble) {
+    PasswordBubbleViewBase::CloseCurrentBubble();
+    // This will detach any existing bubble so OnBubbleHidden() isn't called.
+    weak_ptr_factory_.InvalidateWeakPtrs();
+    QueueOrShowBubble(/*user_action=*/false);
+    // If the bubble appeared then the status is updated in OnBubbleShown().
+    ClearPopUpFlagForBubble();
+  }
+}
+
+std::unique_ptr<AccountChooserPrompt>
+ManagePasswordsUIController::CreateAccountChooser(
     CredentialManagerDialogController* controller) {
   return CreateAccountChooserPromptView(controller, web_contents());
 }
@@ -1188,7 +1369,8 @@ void ManagePasswordsUIController::PrimaryPageChanged(content::Page& page) {
 
   // Keep the state if the bubble is currently open or the fallback for saving
   // should be still available.
-  if (IsShowingBubble() || save_fallback_timer_.IsRunning()) {
+  if (IsShowingBubble() || save_fallback_timer_.IsRunning() ||
+      BubbleManagerHasPasswordBubbleInQueue()) {
     return;
   }
 
@@ -1201,9 +1383,19 @@ void ManagePasswordsUIController::PrimaryPageChanged(content::Page& page) {
 
 void ManagePasswordsUIController::OnVisibilityChanged(
     content::Visibility visibility) {
-  if (visibility == content::Visibility::HIDDEN) {
-    HidePasswordBubble();
+  if (base::FeatureList::IsEnabled(
+          autofill::features::kAutofillShowBubblesBasedOnPriorities)) {
+    // BubbleManager will handle the effects of tab changes.
+    return;
   }
+
+  if (visibility == content::Visibility::HIDDEN) {
+    HideBubble(/*initiated_by_bubble_manager=*/false);
+  }
+}
+
+bool ManagePasswordsUIController::ShouldReshowOnTabVisible() const {
+  return false;
 }
 
 PasswordChangeDelegate* ManagePasswordsUIController::GetPasswordChangeDelegate()
@@ -1248,7 +1440,7 @@ void ManagePasswordsUIController::ClearPopUpFlagForBubble() {
 }
 
 void ManagePasswordsUIController::DestroyPopups() {
-  HidePasswordBubble();
+  HideBubble(/*initiated_by_bubble_manager=*/false);
   if (dialog_controller_ && dialog_controller_->IsShowingAccountChooser()) {
     dialog_controller_.reset();
     passwords_data_.TransitionToState(password_manager::ui::MANAGE_STATE);
@@ -1266,7 +1458,7 @@ void ManagePasswordsUIController::WebContentsDestroyed() {
   if (account_password_store) {
     account_password_store->RemoveObserver(this);
   }
-  HidePasswordBubble();
+  HideBubble(/*initiated_by_bubble_manager=*/false);
   web_contents()->RemoveUserData(UserDataKey());
   // `this` is now destroyed - do not add code here.
 }
@@ -1325,6 +1517,85 @@ bool ManagePasswordsUIController::IsPendingPasswordPhished() const {
 
 bool ManagePasswordsUIController::IsPasswordChangeOngoing() const {
   return GetPasswordChangeDelegate();
+}
+
+bool ManagePasswordsUIController::BubbleManagerHasPasswordBubbleInQueue()
+    const {
+  if (!base::FeatureList::IsEnabled(
+          autofill::features::kAutofillShowBubblesBasedOnPriorities)) {
+    return false;
+  }
+
+  if (auto* manager =
+          autofill::BubbleManager::GetForWebContents(web_contents())) {
+    return manager->HasPendingBubbleOfSameType(GetBubbleType());
+  }
+
+  return false;
+}
+
+void ManagePasswordsUIController::ShowBubble() {
+  if (TabDialogs* tab_dialogs = TabDialogs::FromWebContents(web_contents())) {
+    tab_dialogs->ShowManagePasswordsBubble(user_action_);
+  }
+}
+
+void ManagePasswordsUIController::HideBubble(bool initiated_by_bubble_manager) {
+  is_mouse_hovered_ = false;
+  if (TabDialogs* tab_dialogs = TabDialogs::FromWebContents(web_contents())) {
+    tab_dialogs->HideManagePasswordsBubble();
+  }
+}
+
+autofill::BubbleType ManagePasswordsUIController::GetBubbleType() const {
+  return autofill::BubbleType::kPassword;
+}
+
+bool ManagePasswordsUIController::IsShowingBubble() const {
+  return bubble_status_ == BubbleStatus::SHOWN ||
+         bubble_status_ == BubbleStatus::SHOWN_PENDING_ICON_UPDATE;
+}
+
+base::WeakPtr<autofill::BubbleControllerBase>
+ManagePasswordsUIController::GetBubbleControllerBaseWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
+}
+
+bool ManagePasswordsUIController::CanBeReshown() const {
+  return GetState() != password_manager::ui::AUTO_SIGNIN_STATE &&
+         GetState() != password_manager::ui::INACTIVE_STATE;
+}
+
+void ManagePasswordsUIController::OnMouseEntered() {
+  is_mouse_hovered_ = true;
+}
+
+void ManagePasswordsUIController::OnMouseExited() {
+  is_mouse_hovered_ = false;
+}
+
+bool ManagePasswordsUIController::IsMouseHovered() const {
+  return is_mouse_hovered_;
+}
+
+void ManagePasswordsUIController::QueueOrShowBubble(bool user_action) {
+  if (PasswordBubbleViewBase::manage_password_bubble()) {
+    PasswordBubbleViewBase::CloseCurrentBubble();
+  }
+
+  user_action_ = user_action;
+
+  if (base::FeatureList::IsEnabled(
+          autofill::features::kAutofillShowBubblesBasedOnPriorities)) {
+    if (auto* manager =
+            autofill::BubbleManager::GetForWebContents(web_contents())) {
+      CHECK(!manager->HasConflictingPendingBubble(GetBubbleType()));
+      manager->RequestShowController(*this, user_action);
+    }
+    return;
+  }
+
+  ShowBubble();
 }
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(ManagePasswordsUIController);

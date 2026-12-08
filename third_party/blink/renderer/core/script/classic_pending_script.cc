@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/core/script/classic_pending_script.h"
 
 #include "base/feature_list.h"
+#include "base/system/sys_info.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/loader/lcp_critical_path_predictor_util.h"
 #include "third_party/blink/public/mojom/script/script_type.mojom-blink-forward.h"
@@ -37,6 +38,7 @@
 #include "third_party/blink/renderer/platform/loader/fetch/resource_client.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 
 namespace blink {
 namespace {
@@ -63,10 +65,10 @@ ClassicPendingScript* ClassicPendingScript::Fetch(
     Document& element_document,
     const ScriptFetchOptions& options,
     CrossOriginAttributeValue cross_origin,
-    const WTF::TextEncoding& encoding,
+    const TextEncoding& encoding,
     ScriptElementBase* element,
     FetchParameters::DeferOption defer,
-    scheduler::TaskAttributionInfo* parent_task) {
+    scheduler::TaskAttributionInfo* task_state) {
   ExecutionContext* context = element_document.GetExecutionContext();
   FetchParameters params(options.CreateFetchParameters(
       url, context->GetSecurityOrigin(), context->GetCurrentWorld(),
@@ -74,9 +76,9 @@ ClassicPendingScript* ClassicPendingScript::Fetch(
 
   ClassicPendingScript* pending_script =
       MakeGarbageCollected<ClassicPendingScript>(
-          element, TextPosition::MinimumPosition(), KURL(), KURL(), String(),
-          ScriptSourceLocationType::kExternalFile, options,
-          /*is_external=*/true, parent_task);
+          element, TextPosition::MinimumPosition(), NullUrl(), NullUrl(),
+          String(), ScriptSourceLocationType::kExternalFile, options,
+          /*is_external=*/true, task_state);
 
   // [Intervention]
   // For users on slow connections, we want to avoid blocking the parser in
@@ -121,11 +123,11 @@ ClassicPendingScript* ClassicPendingScript::CreateInline(
     const String& source_text,
     ScriptSourceLocationType source_location_type,
     const ScriptFetchOptions& options,
-    scheduler::TaskAttributionInfo* parent_task) {
+    scheduler::TaskAttributionInfo* task_state) {
   ClassicPendingScript* pending_script =
       MakeGarbageCollected<ClassicPendingScript>(
           element, starting_position, source_url, base_url, source_text,
-          source_location_type, options, /*is_external=*/false, parent_task);
+          source_location_type, options, /*is_external=*/false, task_state);
   pending_script->CheckState();
   return pending_script;
 }
@@ -139,8 +141,8 @@ ClassicPendingScript::ClassicPendingScript(
     ScriptSourceLocationType source_location_type,
     const ScriptFetchOptions& options,
     bool is_external,
-    scheduler::TaskAttributionInfo* parent_task)
-    : PendingScript(element, starting_position, parent_task),
+    scheduler::TaskAttributionInfo* task_state)
+    : PendingScript(element, starting_position, task_state),
       options_(options),
       source_url_for_inline_script_(source_url_for_inline_script),
       base_url_for_inline_script_(base_url_for_inline_script),
@@ -248,7 +250,12 @@ bool ClassicPendingScript::IsEligibleForLowPriorityAsyncScriptExecution()
   DCHECK_EQ(GetSchedulingType(), ScriptSchedulingType::kAsync);
 
   static const bool feature_enabled =
-      base::FeatureList::IsEnabled(features::kLowPriorityAsyncScriptExecution);
+      base::FeatureList::IsEnabled(
+          features::kLowPriorityAsyncScriptExecution) &&
+      !base::SysInfo::IsLowEndDevice() &&
+      (base::SysInfo::AmountOfPhysicalMemory().InGiBF() >=
+       features::kMinimumPhysicalMemoryForLowPriorityAsyncScriptExecution
+           .Get());
   if (!feature_enabled) {
     return false;
   }
@@ -457,14 +464,14 @@ void ClassicPendingScript::NotifyFinished(Resource* resource) {
       fetcher->GetUseCounter(), &fetcher->GetConsoleLogger(),
       resource->GetResponse(), AllowedByNosniff::MimeTypeCheck::kLaxForElement);
 
-  TRACE_EVENT_WITH_FLOW1(TRACE_DISABLED_BY_DEFAULT("v8.compile"),
-                         "ClassicPendingScript::NotifyFinished", this,
-                         TRACE_EVENT_FLAG_FLOW_OUT, "data",
-                         [&](perfetto::TracedValue context) {
-                           inspector_parse_script_event::Data(
-                               std::move(context), resource->InspectorId(),
-                               resource->Url().GetString());
-                         });
+  TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.compile"),
+              "ClassicPendingScript::NotifyFinished",
+              perfetto::Flow::FromPointer(this), "data",
+              [&](perfetto::TracedValue context) {
+                inspector_parse_script_event::Data(std::move(context),
+                                                   resource->InspectorId(),
+                                                   resource->Url().GetString());
+              });
 
   // Ordinal ErrorOccurred(), SRI, and MIME check are all considered as network
   // errors in the Fetch spec.
@@ -562,10 +569,10 @@ ClassicScript* ClassicPendingScript::GetSource() const {
       GetSchedulingType(), classic_script_->Streamer(),
       classic_script_->NotStreamingReason());
 
-  TRACE_EVENT_WITH_FLOW1(TRACE_DISABLED_BY_DEFAULT("v8.compile"),
-                         "ClassicPendingScript::GetSource", this,
-                         TRACE_EVENT_FLAG_FLOW_IN, "not_streamed_reason",
-                         classic_script_->NotStreamingReason());
+  TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.compile"),
+              "ClassicPendingScript::GetSource",
+              perfetto::TerminatingFlow::FromPointer(this),
+              "not_streamed_reason", classic_script_->NotStreamingReason());
 
   return classic_script_.Get();
 }
@@ -621,7 +628,7 @@ bool ClassicPendingScript::WasCanceled() const {
 
 KURL ClassicPendingScript::UrlForTracing() const {
   if (!is_external_ || !GetResource()) {
-    return NullURL();
+    return NullUrl();
   }
 
   return GetResource()->Url();

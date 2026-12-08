@@ -12,12 +12,14 @@
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/enterprise/browser_management/browser_management_service.h"
@@ -25,6 +27,8 @@
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
 #include "chrome/browser/feature_engagement/tracker_factory.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
+#include "chrome/browser/profiles/batch_upload/batch_upload_service.h"
+#include "chrome/browser/profiles/batch_upload/batch_upload_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
@@ -36,22 +40,27 @@
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_error_controller_factory.h"
+#include "chrome/browser/signin/signin_hats_util.h"
+#include "chrome/browser/signin/signin_promo_util.h"
 #include "chrome/browser/signin/signin_ui_util.h"
 #include "chrome/browser/signin/signin_util.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_dialogs.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_navigator_params.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
+#include "chrome/browser/ui/hats/survey_config.h"
 #include "chrome/browser/ui/managed_ui.h"
 #include "chrome/browser/ui/passwords/ui_utils.h"
 #include "chrome/browser/ui/profiles/profile_colors_util.h"
 #include "chrome/browser/ui/profiles/profile_picker.h"
 #include "chrome/browser/ui/profiles/profile_view_utils.h"
+#include "chrome/browser/ui/signin/signin_view_controller.h"
 #include "chrome/browser/ui/sync/sync_passphrase_dialog.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
@@ -61,11 +70,17 @@
 #include "chrome/browser/ui/views/controls/hover_button.h"
 #include "chrome/browser/ui/views/profiles/badged_profile_photo.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+#include "chrome/browser/ui/webui/signin/signin_ui_error.h"
+#include "chrome/browser/ui/webui/signin/signin_utils_desktop.h"
+#include "chrome/browser/webauthn/passkey_unlock_manager.h"
+#include "chrome/browser/webauthn/passkey_unlock_manager_factory.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/common/url_constants.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/theme_resources.h"
+#include "components/autofill/core/browser/metrics/autofill_settings_metrics.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/signin/core/browser/signin_error_controller.h"
 #include "components/signin/public/base/consent_level.h"
@@ -73,10 +88,15 @@
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_info.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/sync/base/features.h"
+#include "components/sync/service/sync_service.h"
 #include "components/vector_icons/vector_icons.h"
+#include "device/fido/public/features.h"
 #include "net/base/url_util.h"
+#include "ui/base/interaction/element_tracker.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -90,6 +110,7 @@
 #include "ui/gfx/paint_vector_icon.h"
 #include "ui/strings/grit/ui_strings.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/widget/widget.h"
 
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
 #include "chrome/browser/enterprise/signin/enterprise_signin_prefs.h"
@@ -102,41 +123,26 @@
 
 namespace {
 
-constexpr int kBusinessIconPadding = 4;
-constexpr int kBusinessIconSize =
-    ProfileMenuViewBase::kManagementBadgeSize - 2 * kBusinessIconPadding;
-
-// Helpers --------------------------------------------------------------------
-
-std::u16string GetSyncErrorButtonText(AvatarSyncErrorType error) {
-  switch (error) {
-    case AvatarSyncErrorType::kSyncPaused:
-    case AvatarSyncErrorType::kUnrecoverableError:
-      // The user was signed out. Offer them to sign in again.
-      return l10n_util::GetStringUTF16(IDS_SYNC_ERROR_USER_MENU_SIGNIN_BUTTON);
-    case AvatarSyncErrorType::kManagedUserUnrecoverableError:
-      // As opposed to the corresponding error in an unmanaged account
-      // (AvatarSyncErrorType::kUnrecoverableError), sign-out hasn't happened
-      // here yet. The button directs to the sign-out confirmation dialog in
-      // settings.
-      return l10n_util::GetStringUTF16(IDS_SYNC_ERROR_USER_MENU_SIGNOUT_BUTTON);
-    case AvatarSyncErrorType::kUpgradeClientError:
-      return l10n_util::GetStringUTF16(IDS_SYNC_ERROR_USER_MENU_UPGRADE_BUTTON);
-    case AvatarSyncErrorType::kPassphraseError:
-      return l10n_util::GetStringUTF16(
-          IDS_SYNC_ERROR_USER_MENU_PASSPHRASE_BUTTON);
-    case AvatarSyncErrorType::kTrustedVaultKeyMissingForEverythingError:
-    case AvatarSyncErrorType::kTrustedVaultKeyMissingForPasswordsError:
-    case AvatarSyncErrorType::
-        kTrustedVaultRecoverabilityDegradedForEverythingError:
-    case AvatarSyncErrorType::
-        kTrustedVaultRecoverabilityDegradedForPasswordsError:
-      return l10n_util::GetStringUTF16(
-          IDS_SYNC_ERROR_USER_MENU_RETRIEVE_KEYS_BUTTON);
-    case AvatarSyncErrorType::kSettingsUnconfirmedError:
-      return l10n_util::GetStringUTF16(
-          IDS_SYNC_ERROR_USER_MENU_CONFIRM_SYNC_SETTINGS_BUTTON);
+std::u16string GetSyncErrorButtonText(
+    Profile* profile,
+    syncer::SyncService::UserActionableError error) {
+  if (error == syncer::SyncService::UserActionableError::kUnrecoverableError &&
+      !ChromeSigninClientFactory::GetForProfile(profile)
+           ->IsClearPrimaryAccountAllowed()) {
+    // Only shown for "Sync-the-feature".
+    return l10n_util::GetStringUTF16(
+        IDS_SYNC_ERROR_USER_MENU_SIGNOUT_BUTTON_MAYBE_TITLE_CASE);
   }
+
+  if (error == syncer::SyncService::UserActionableError::kSignInNeedsUpdate &&
+      IdentityManagerFactory::GetForProfile(profile)->HasPrimaryAccount(
+          signin::ConsentLevel::kSync)) {
+    // Only shown for "Sync-the-feature".
+    return l10n_util::GetStringUTF16(IDS_SYNC_RELOGIN_BUTTON_MAYBE_TITLE_CASE);
+  }
+
+  return l10n_util::GetStringUTF16(
+      GetSyncErrorButtonStringId(error, /*support_title_case=*/true));
 }
 
 std::u16string GetProfileIdentifier(const ProfileAttributesEntry& entry) {
@@ -153,49 +159,61 @@ std::u16string GetProfileIdentifier(const ProfileAttributesEntry& entry) {
 
 }  // namespace
 
-// ProfileMenuView ---------------------------------------------------------
-
 // static
 bool ProfileMenuView::close_on_deactivate_for_testing_ = true;
 
-ProfileMenuView::ProfileMenuView(views::Button* anchor_button, Browser* browser)
-    : ProfileMenuViewBase(anchor_button, browser) {
+ProfileMenuView::ProfileMenuView(
+    ui::TrackedElement* anchor_element,
+    Browser* browser,
+    signin::ProfileMenuAvatarButtonPromoInfo promo_info,
+    bool from_avatar_promo)
+    : ProfileMenuViewBase(anchor_element, browser),
+      browser_(raw_ref<Browser>::from_ptr(browser)),
+      promo_info_(promo_info),
+      from_avatar_promo_(from_avatar_promo) {
   set_close_on_deactivate(close_on_deactivate_for_testing_);
+
+  // Set the callback to launch a HaTS survey upon menu dismissal.
+  // We use `SetCloseCallback` instead of `SetCancelCallback` because the close
+  // callback is also executed when users dismiss the menu by clicking outside,
+  // unlike the cancel callback.
+  SetCloseCallback(
+      base::BindOnce(&ProfileMenuView::OnClose, base::Unretained(this)));
 }
 
 ProfileMenuView::~ProfileMenuView() = default;
 
+void ProfileMenuView::OnClose() {
+  bool is_browser_window_active =
+      skip_window_active_check_for_testing_ ||
+      (browser().window() && browser().window()->IsActive());
+  if (!actionable_item_clicked() && is_browser_window_active) {
+    // Launch a HaTS survey only if the user dismissed the menu without
+    // selecting an item (e.g., by clicking outside or pressing ESC), and the
+    // browser window remains active.
+    signin::LaunchHatsSurveyForProfile(
+        kHatsSurveyTriggerIdentityProfileMenuDismissed, &profile());
+  }
+}
+
 void ProfileMenuView::BuildMenu() {
-  Profile* profile = browser()->profile();
-  if (profile->IsGuestSession()) {
+  if (profile().IsGuestSession()) {
     BuildGuestIdentity();
     MaybeBuildCloseBrowsersButton();
-    if (base::FeatureList::IsEnabled(
-            switches::kEnableImprovedGuestProfileMenu)) {
-      AddBottomMargin();
-    }
+    AddBottomMargin();
     return;
   }
 
-  CHECK(!profile->IsOffTheRecord());
-  const bool is_web_app = web_app::AppBrowserController::IsWebApp(browser());
-  if (switches::IsImprovedSigninUIOnDesktopEnabled()) {
-    SetMenuTitleForAccessibility();
-    BuildIdentityWithCallToAction();
-  } else {
-    BuildIdentity();
+  CHECK(!profile().IsOffTheRecord());
+  SetMenuTitleForAccessibility();
+  BuildIdentityWithCallToAction();
 
-    // Users should not be able to open chrome settings from WebApps.
-    if (!is_web_app) {
-      BuildSyncInfo();
-      BuildAutofillButtons();
-    }
-  }
-
+  const bool is_web_app = web_app::AppBrowserController::IsWebApp(&browser());
   if (is_web_app) {
-    browser()->window()->NotifyFeaturePromoFeatureUsed(
-        feature_engagement::kIPHPasswordsWebAppProfileSwitchFeature,
-        FeaturePromoFeatureUsedAction::kClosePromoIfPresent);
+    BrowserUserEducationInterface::From(&browser())
+        ->NotifyFeaturePromoFeatureUsed(
+            feature_engagement::kIPHPasswordsWebAppProfileSwitchFeature,
+            FeaturePromoFeatureUsedAction::kClosePromoIfPresent);
   }
 
   // Users should not be able to use features from WebApps.
@@ -204,16 +222,13 @@ void ProfileMenuView::BuildMenu() {
   }
 
   std::vector<ProfileAttributesEntry*> available_profiles;
-  bool show_guest_in_other_profiles_section = false;
-  GetProfilesForOtherProfilesSection(available_profiles,
-                                     show_guest_in_other_profiles_section);
+  GetProfilesForOtherProfilesSection(available_profiles);
 
-  if (!available_profiles.empty() || show_guest_in_other_profiles_section) {
+  if (!available_profiles.empty()) {
     SetProfileManagementHeading(
         l10n_util::GetStringUTF16(IDS_PROFILE_MENU_PROFILES_LIST_TITLE));
   }
-  BuildOtherProfilesSection(available_profiles,
-                            show_guest_in_other_profiles_section);
+  BuildOtherProfilesSection(available_profiles);
   base::UmaHistogramBoolean("ProfileChooser.HasProfilesShown",
                             !available_profiles.empty());
 
@@ -221,35 +236,6 @@ void ProfileMenuView::BuildMenu() {
   if (!is_web_app) {
     BuildProfileManagementFeatureButtons();
   }
-}
-
-gfx::ImageSkia ProfileMenuView::GetSyncIcon() const {
-  Profile* profile = browser()->profile();
-  if (profile->IsOffTheRecord() || profile->IsGuestSession()) {
-    return gfx::ImageSkia();
-  }
-
-  bool is_sync_feature_enabled =
-      IdentityManagerFactory::GetForProfile(profile)->HasPrimaryAccount(
-          signin::ConsentLevel::kSync);
-  if (!is_sync_feature_enabled) {
-    // This is done regardless of GetAvatarSyncErrorType() because the icon
-    // should reflect that sync-the-feature is off. The error will still be
-    // highlighted by other parts of the UI.
-    return ColoredImageForMenu(kSyncDisabledChromeRefreshIcon,
-                               kColorProfileMenuSyncOffIcon);
-  }
-
-  std::optional<AvatarSyncErrorType> error = GetAvatarSyncErrorType(profile);
-  if (!error) {
-    return ColoredImageForMenu(kSyncChromeRefreshIcon,
-                               kColorProfileMenuSyncIcon);
-  }
-
-  ui::ColorId color_id = error == AvatarSyncErrorType::kSyncPaused
-                             ? kColorProfileMenuSyncPausedIcon
-                             : kColorProfileMenuSyncErrorIcon;
-  return ColoredImageForMenu(kSyncDisabledChromeRefreshIcon, color_id);
 }
 
 std::u16string ProfileMenuView::GetAccessibleWindowTitle() const {
@@ -268,94 +254,98 @@ std::u16string ProfileMenuView::GetAccessibleWindowTitle() const {
 }
 
 void ProfileMenuView::OnProfileManagementButtonClicked() {
-  RecordClick(ActionableItem::kProfileManagementLabel);
+  OnActionableItemClicked(ActionableItem::kProfileManagementLabel);
   if (!perform_menu_actions()) {
     return;
   }
-  chrome::ExecuteCommand(browser(), IDC_SHOW_MANAGEMENT_PAGE);
+  chrome::ExecuteCommand(&browser(), IDC_SHOW_MANAGEMENT_PAGE);
 }
 
 void ProfileMenuView::OnManageGoogleAccountButtonClicked() {
-  RecordClick(ActionableItem::kManageGoogleAccountButton);
+  OnActionableItemClicked(ActionableItem::kManageGoogleAccountButton);
   if (!perform_menu_actions()) {
     return;
   }
 
-  Profile* profile = browser()->profile();
   signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile);
+      IdentityManagerFactory::GetForProfile(&profile());
   DCHECK(identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
   NavigateToGoogleAccountPage(
-      profile,
+      &profile(),
       identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
           .email);
 }
 
-void ProfileMenuView::OnPasswordsButtonClicked() {
-  RecordClick(ActionableItem::kPasswordsButton);
-  if (!perform_menu_actions()) {
-    return;
-  }
-  NavigateToManagePasswordsPage(
-      browser(), password_manager::ManagePasswordsReferrer::kProfileChooser);
-}
-
-void ProfileMenuView::OnCreditCardsButtonClicked() {
-  RecordClick(ActionableItem::kCreditCardsButton);
-  if (!perform_menu_actions()) {
-    return;
-  }
-  chrome::ShowSettingsSubPage(browser(), chrome::kPaymentsSubPage);
-}
-
-void ProfileMenuView::OnAddressesButtonClicked() {
-  RecordClick(ActionableItem::kAddressesButton);
-  if (!perform_menu_actions()) {
-    return;
-  }
-  chrome::ShowSettingsSubPage(browser(), chrome::kAddressesSubPage);
-}
-
 void ProfileMenuView::OnGuestProfileButtonClicked() {
-  RecordClick(ActionableItem::kGuestProfileButton);
+  OnActionableItemClicked(ActionableItem::kGuestProfileButton);
   if (!perform_menu_actions()) {
     return;
   }
-  DCHECK(profiles::IsGuestModeEnabled(*browser()->profile()));
+  DCHECK(profiles::IsGuestModeEnabled(profile()));
   profiles::SwitchToGuestProfile();
 }
 
 void ProfileMenuView::OnExitProfileButtonClicked() {
-  RecordClick(ActionableItem::kExitProfileButton);
+  OnActionableItemClicked(ActionableItem::kExitProfileButton);
   if (!perform_menu_actions()) {
     return;
   }
-  profiles::CloseProfileWindows(browser()->profile());
+  profiles::CloseProfileWindows(&profile());
 }
 
 void ProfileMenuView::OnSyncSettingsButtonClicked() {
-  RecordClick(ActionableItem::kSyncSettingsButton);
+  OnActionableItemClicked(ActionableItem::kSyncSettingsButton);
   if (!perform_menu_actions()) {
     return;
   }
-  chrome::ShowSettingsSubPage(browser(), chrome::kSyncSetupSubPage);
+  chrome::ShowSettingsSubPage(&browser(), chrome::kSyncSetupSubPage);
 }
 
-void ProfileMenuView::OnSyncErrorButtonClicked(AvatarSyncErrorType error) {
-  RecordClick(ActionableItem::kSyncErrorButton);
+void ProfileMenuView::OnGoogleServicesSettingsButtonClicked() {
+  OnActionableItemClicked(ActionableItem::kGoogleServicesSettingsButton);
+  if (!perform_menu_actions()) {
+    return;
+  }
+  chrome::ShowSettingsSubPage(&browser(), chrome::kGoogleServicesSubpage);
+}
+
+void ProfileMenuView::OnAccountSettingsButtonClicked() {
+  OnActionableItemClicked(ActionableItem::kAccountSettingsButton);
+  if (!perform_menu_actions()) {
+    return;
+  }
+  chrome::ShowSettingsSubPage(&browser(), chrome::kPeopleSubPage);
+}
+
+void ProfileMenuView::OnPasskeyUnlockButtonClicked() {
+  OnActionableItemClicked(ActionableItem::kPasskeyUnlockButton);
+  if (!perform_menu_actions()) {
+    return;
+  }
+  webauthn::PasskeyUnlockManager::OpenTabWithPasskeyUnlockChallenge(
+      &browser(), trusted_vault::TrustedVaultUserActionTriggerForUMA::
+                      kPasskeyUnlockProfileMenu);
+}
+
+void ProfileMenuView::OnSyncErrorButtonClicked(
+    syncer::SyncService::UserActionableError error) {
+  OnActionableItemClicked(ActionableItem::kSyncErrorButton);
   if (!perform_menu_actions()) {
     return;
   }
 
   // The logic below must be consistent with GetSyncInfoForAvatarErrorType().
   switch (error) {
-    case AvatarSyncErrorType::kManagedUserUnrecoverableError:
-      chrome::ShowSettingsSubPage(browser(), chrome::kSignOutSubPage);
-      break;
-    case AvatarSyncErrorType::kUnrecoverableError: {
-      Profile* profile = browser()->profile();
+    case syncer::SyncService::UserActionableError::kUnrecoverableError: {
       signin::IdentityManager* identity_manager =
-          IdentityManagerFactory::GetForProfile(profile);
+          IdentityManagerFactory::GetForProfile(&profile());
+      // Managed users get directed to the sign-out confirmation dialog in
+      // settings.
+      if (!ChromeSigninClientFactory::GetForProfile(&profile())
+               ->IsClearPrimaryAccountAllowed()) {
+        chrome::ShowSettingsSubPage(&browser(), chrome::kSignOutSubPage);
+        break;
+      }
       // This error means that the Sync engine failed to initialize. Shutdown
       // Sync engine by revoking sync consent.
       identity_manager->GetPrimaryAccountMutator()->RevokeSyncConsent(
@@ -363,47 +353,50 @@ void ProfileMenuView::OnSyncErrorButtonClicked(AvatarSyncErrorType error) {
       GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
       // Re-enable sync with the same primary account.
       signin_ui_util::EnableSyncFromSingleAccountPromo(
-          profile,
+          &profile(),
           identity_manager->GetPrimaryAccountInfo(
               signin::ConsentLevel::kSignin),
           signin_metrics::AccessPoint::kAvatarBubbleSignIn);
       break;
     }
-    case AvatarSyncErrorType::kSyncPaused:
+    case syncer::SyncService::UserActionableError::kSignInNeedsUpdate:
       GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
       signin_ui_util::ShowReauthForPrimaryAccountWithAuthError(
-          browser()->profile(),
-          signin_metrics::AccessPoint::kAvatarBubbleSignIn);
+          &profile(), signin_metrics::AccessPoint::kAvatarBubbleSignIn);
       break;
-    case AvatarSyncErrorType::kUpgradeClientError:
-      chrome::OpenUpdateChromeDialog(browser());
+    case syncer::SyncService::UserActionableError::kNeedsClientUpgrade:
+      chrome::OpenUpdateChromeDialog(&browser());
       break;
-    case AvatarSyncErrorType::kTrustedVaultKeyMissingForEverythingError:
-    case AvatarSyncErrorType::kTrustedVaultKeyMissingForPasswordsError:
+    case syncer::SyncService::UserActionableError::
+        kNeedsTrustedVaultKeyForEverything:
+    case syncer::SyncService::UserActionableError::
+        kNeedsTrustedVaultKeyForPasswords:
       OpenTabForSyncKeyRetrieval(
-          browser(), syncer::TrustedVaultUserActionTriggerForUMA::kProfileMenu);
+          &browser(),
+          trusted_vault::TrustedVaultUserActionTriggerForUMA::kProfileMenu);
       break;
-    case AvatarSyncErrorType::
-        kTrustedVaultRecoverabilityDegradedForEverythingError:
-    case AvatarSyncErrorType::
-        kTrustedVaultRecoverabilityDegradedForPasswordsError:
+    case syncer::SyncService::UserActionableError::
+        kTrustedVaultRecoverabilityDegradedForEverything:
+    case syncer::SyncService::UserActionableError::
+        kTrustedVaultRecoverabilityDegradedForPasswords:
       OpenTabForSyncKeyRecoverabilityDegraded(
-          browser(), syncer::TrustedVaultUserActionTriggerForUMA::kProfileMenu);
+          &browser(),
+          trusted_vault::TrustedVaultUserActionTriggerForUMA::kProfileMenu);
       break;
-    case AvatarSyncErrorType::kPassphraseError:
-      if (base::FeatureList::IsEnabled(switches::kImprovedSigninUIOnDesktop)) {
-        ShowSyncPassphraseDialog(
-            *browser(), base::BindRepeating(
-                            &SyncPassphraseDialogDecryptData,
-                            base::Unretained(SyncServiceFactory::GetForProfile(
-                                browser()->profile()))));
-      } else {
-        chrome::ShowSettingsSubPage(browser(), chrome::kSyncSetupSubPage);
-      }
+    case syncer::SyncService::UserActionableError::kNeedsPassphrase:
+      ShowSyncPassphraseDialogAndDecryptData(browser());
       break;
-    case AvatarSyncErrorType::kSettingsUnconfirmedError:
-      chrome::ShowSettingsSubPage(browser(), chrome::kSyncSetupSubPage);
+    case syncer::SyncService::UserActionableError::kNeedsSettingsConfirmation:
+      chrome::ShowSettingsSubPage(&browser(), chrome::kSyncSetupSubPage);
       break;
+    case syncer::SyncService::UserActionableError::kBookmarksLimitExceeded:
+      ShowBookmarksLimitExceededHelp(
+          &browser(), SyncServiceFactory::GetForProfile(&profile()),
+          syncer::SyncService::BookmarksLimitExceededHelpClickedSource::
+              kProfileMenu);
+      break;
+    case syncer::SyncService::UserActionableError::kNone:
+      NOTREACHED();
   }
 }
 
@@ -411,39 +404,36 @@ void ProfileMenuView::OnSigninButtonClicked(
     CoreAccountInfo account,
     ActionableItem button_type,
     signin_metrics::AccessPoint access_point) {
-  RecordClick(button_type);
+  OnActionableItemClicked(button_type);
 
   if (!perform_menu_actions()) {
     return;
   }
   GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
 
+  // Pending while the HistorySyncPillExperiment is in progress.
   if (button_type == ActionableItem::kSigninReauthButton) {
     // The reauth button does not trigger a sync opt in.
-    signin_ui_util::ShowReauthForAccount(browser()->profile(), account.email,
+    signin_ui_util::ShowReauthForAccount(&profile(), account.email,
                                          access_point);
     return;
   }
-
-  signin_ui_util::EnableSyncFromSingleAccountPromo(browser()->profile(),
-                                                   account, access_point);
+  signin_ui_util::EnableSyncFromSingleAccountPromo(&profile(), account,
+                                                   access_point);
 }
 
 void ProfileMenuView::OnSignoutButtonClicked() {
-  signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(browser()->profile());
-  DCHECK(ChromeSigninClientFactory::GetForProfile(browser()->profile())
-             ->IsClearPrimaryAccountAllowed(identity_manager->HasPrimaryAccount(
-                 signin::ConsentLevel::kSync)))
+  DCHECK(ChromeSigninClientFactory::GetForProfile(&profile())
+             ->IsClearPrimaryAccountAllowed())
       << "Clear primary account is not allowed. Signout should not be offered "
          "in the UI.";
 
-  RecordClick(ActionableItem::kSignoutButton);
+  OnActionableItemClicked(ActionableItem::kSignoutButton);
   if (!perform_menu_actions()) {
     return;
   }
   GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
-  browser()->signin_view_controller()->SignoutOrReauthWithPrompt(
+  browser().GetFeatures().signin_view_controller()->SignoutOrReauthWithPrompt(
       signin_metrics::AccessPoint::kProfileMenuSignoutConfirmationPrompt,
       signin_metrics::ProfileSignout::kUserClickedSignoutProfileMenu,
       signin_metrics::SourceForRefreshTokenOperation::
@@ -452,14 +442,25 @@ void ProfileMenuView::OnSignoutButtonClicked() {
 
 void ProfileMenuView::OnOtherProfileSelected(
     const base::FilePath& profile_path) {
-  RecordClick(ActionableItem::kOtherProfileButton);
+  OnActionableItemClicked(ActionableItem::kOtherProfileButton);
   if (!perform_menu_actions()) {
     return;
   }
 
-  if (!web_app::AppBrowserController::IsWebApp(browser())) {
+  if (!web_app::AppBrowserController::IsWebApp(&browser())) {
     GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
-    profiles::SwitchToProfile(profile_path, /*always_create=*/false);
+    // Switch to the selected profile and launch a HaTS survey for the
+    // associated non-webapp browser.
+    profiles::SwitchToProfile(
+        profile_path, /*always_create=*/false,
+        base::BindOnce([](Browser* browser) {
+          if (!browser) {
+            return;
+          }
+          signin::LaunchHatsSurveyForProfile(
+              kHatsSurveyTriggerIdentitySwitchProfileFromProfileMenu,
+              browser->GetProfile());
+        }));
   } else {
     // Open the same web app for another profile.
     // On non-macOS the only allowlisted case is PasswordManager WebApp, which
@@ -467,7 +468,7 @@ void ProfileMenuView::OnOtherProfileSelected(
     // support switching profiles, but also possibly installing the app into a
     // different profile. Regular PWAs can only switch to profiles where the app
     // is already installed.
-    const webapps::AppId& app_id = browser()->app_controller()->app_id();
+    const webapps::AppId& app_id = browser().app_controller()->app_id();
 #if BUILDFLAG(IS_MAC)
     if (app_id != ash::kPasswordManagerAppId) {
       apps::AppShimManager::Get()->LaunchAppInProfile(app_id, profile_path);
@@ -477,7 +478,7 @@ void ProfileMenuView::OnOtherProfileSelected(
     CHECK_EQ(app_id, ash::kPasswordManagerAppId);
 
     app_profile_switcher_.emplace(
-        app_id, *browser()->profile(),
+        app_id, profile(),
         base::BindOnce(
             [](views::Widget* widget) {
               widget->CloseWithReason(
@@ -492,7 +493,7 @@ void ProfileMenuView::OnOtherProfileSelected(
 }
 
 void ProfileMenuView::OnAddNewProfileButtonClicked() {
-  RecordClick(ActionableItem::kAddNewProfileButton);
+  OnActionableItemClicked(ActionableItem::kAddNewProfileButton);
   if (!perform_menu_actions()) {
     return;
   }
@@ -501,7 +502,7 @@ void ProfileMenuView::OnAddNewProfileButtonClicked() {
 }
 
 void ProfileMenuView::OnManageProfilesButtonClicked() {
-  RecordClick(ActionableItem::kManageProfilesButton);
+  OnActionableItemClicked(ActionableItem::kManageProfilesButton);
   if (!perform_menu_actions()) {
     return;
   }
@@ -510,36 +511,81 @@ void ProfileMenuView::OnManageProfilesButtonClicked() {
 }
 
 void ProfileMenuView::OnEditProfileButtonClicked() {
-  RecordClick(ActionableItem::kEditProfileButton);
+  OnActionableItemClicked(ActionableItem::kEditProfileButton);
   if (!perform_menu_actions()) {
     return;
   }
-  chrome::ShowSettingsSubPage(browser(), chrome::kManageProfileSubPage);
-}
-
-void ProfileMenuView::OnCookiesClearedOnExitLinkClicked() {
-  RecordClick(ActionableItem::kCookiesClearedOnExitLink);
-  if (!perform_menu_actions()) {
-    return;
-  }
-  chrome::ShowSettingsSubPage(browser(), chrome::kContentSettingsSubPage +
-                                             std::string("/") +
-                                             chrome::kCookieSettingsSubPage);
+  chrome::ShowSettingsSubPage(&browser(), chrome::kManageProfileSubPage);
 }
 
 void ProfileMenuView::OnAutofillSettingsButtonClicked() {
-  RecordClick(ActionableItem::kAutofillSettingsButton);
+  OnActionableItemClicked(ActionableItem::kAutofillSettingsButton);
   if (!perform_menu_actions()) {
     return;
   }
-  chrome::ShowSettingsSubPage(browser(), chrome::kAutofillSubPage);
+  base::UmaHistogramEnumeration(
+      "Autofill.AutofillAndPasswordsSettingsPage.VisitReferrer",
+      autofill::autofill_metrics::AutofillSettingsReferrer::kProfileMenu);
+  chrome::ShowSettingsSubPage(&browser(), chrome::kAutofillSubPage);
+}
+
+void ProfileMenuView::OnYourSavedInfoSettingsButtonClicked() {
+  OnActionableItemClicked(ActionableItem::kAutofillSettingsButton);
+  if (!perform_menu_actions()) {
+    return;
+  }
+  base::UmaHistogramEnumeration(
+      "Autofill.YourSavedInfoSettingsPage.VisitReferrer",
+      autofill::autofill_metrics::AutofillSettingsReferrer::kProfileMenu);
+  chrome::ShowSettingsSubPage(&browser(), chrome::kAutofillSubPage);
+}
+
+void ProfileMenuView::OnBatchUploadButtonClicked(ActionableItem button_type) {
+  OnActionableItemClicked(button_type);
+  if (!perform_menu_actions()) {
+    return;
+  }
+
+  BatchUploadService::EntryPoint batch_upload_entry_point;
+  switch (button_type) {
+    case ActionableItem::kBatchUploadButton:
+      batch_upload_entry_point =
+          BatchUploadService::EntryPoint::kProfileMenuRowButtonAction;
+      break;
+    case ActionableItem::kBatchUploadAsPrimaryButton:
+      batch_upload_entry_point =
+          from_avatar_promo_
+              ? BatchUploadService::EntryPoint::
+                    kProfileMenuPrimaryButtonActionFromAvatarPromo
+              : BatchUploadService::EntryPoint::kProfileMenuPrimaryButtonAction;
+      break;
+    case ActionableItem::kBatchUploadWithBookmarksAsPrimaryButton:
+      batch_upload_entry_point =
+          from_avatar_promo_
+              ? BatchUploadService::EntryPoint::
+                    kProfileMenuPrimaryButtonWithBookmarksActionFromAvatarPromo
+              : BatchUploadService::EntryPoint::
+                    kProfileMenuPrimaryButtonWithBookmarksAction;
+      break;
+    case ActionableItem::kBatchUploadWindows10DepreciationAsPrimaryButton:
+      batch_upload_entry_point =
+          from_avatar_promo_
+              ? BatchUploadService::EntryPoint::
+                    kProfileMenuPrimaryButtonWithWindows10DepreciationActionFromAvatarPromo
+              : BatchUploadService::EntryPoint::
+                    kProfileMenuPrimaryButtonWithWindows10DepreciationAction;
+      break;
+    default:
+      NOTREACHED() << "This actionable item should not trigger Batch Upload.";
+  }
+
+  BatchUploadServiceFactory::GetForProfile(&profile())
+      ->OpenBatchUpload(&browser(), batch_upload_entry_point);
 }
 
 void ProfileMenuView::SetMenuTitleForAccessibility() {
-  CHECK(switches::IsImprovedSigninUIOnDesktopEnabled());
-  Profile* profile = browser()->profile();
   const signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile);
+      IdentityManagerFactory::GetForProfile(&profile());
   CoreAccountInfo core_account_info =
       identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
   AccountInfo account_info =
@@ -550,9 +596,9 @@ void ProfileMenuView::SetMenuTitleForAccessibility() {
     case signin_util::SignedInState::kWebOnlySignedIn: {
       std::string profile_user_display_name, profile_user_email;
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
-      profile_user_display_name = profile->GetPrefs()->GetString(
+      profile_user_display_name = profile().GetPrefs()->GetString(
           enterprise_signin::prefs::kProfileUserDisplayName);
-      profile_user_email = profile->GetPrefs()->GetString(
+      profile_user_email = profile().GetPrefs()->GetString(
           enterprise_signin::prefs::kProfileUserEmail);
 #endif
       menu_title_ =
@@ -563,118 +609,15 @@ void ProfileMenuView::SetMenuTitleForAccessibility() {
     } break;
     case signin_util::SignedInState::kSyncPaused:
     case signin_util::SignedInState::kSignInPending:
-      menu_title_ = base::UTF8ToUTF16(account_info.full_name);
+      menu_title_ = base::UTF8ToUTF16(account_info.GetFullName().value_or(""));
       menu_subtitle_ =
           l10n_util::GetStringUTF16(IDS_PROFILES_LOCAL_PROFILE_STATE);
       break;
     case signin_util::SignedInState::kSyncing:
     case signin_util::SignedInState::kSignedIn:
-      menu_title_ = base::UTF8ToUTF16(account_info.full_name);
-      menu_subtitle_ = base::UTF8ToUTF16(account_info.email);
+      menu_title_ = base::UTF8ToUTF16(account_info.GetFullName().value_or(""));
+      menu_subtitle_ = base::UTF8ToUTF16(account_info.GetEmail());
       break;
-  }
-
-  if (GetWidget()) {
-    GetWidget()->UpdateAccessibleNameForRootView();
-  }
-}
-
-void ProfileMenuView::BuildIdentity() {
-  // TODO(crbug.com/370473765): Delete this function after
-  // `switches::IsImprovedSigninUIOnDesktopEnabled()` is launched.
-  CHECK(!switches::IsImprovedSigninUIOnDesktopEnabled());
-
-  Profile* profile = browser()->profile();
-  signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile);
-  CoreAccountInfo account =
-      identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
-  AccountInfo account_info = identity_manager->FindExtendedAccountInfo(account);
-  ProfileAttributesEntry* profile_attributes =
-      g_browser_process->profile_manager()
-          ->GetProfileAttributesStorage()
-          .GetProfileAttributesWithPath(profile->GetPath());
-  if (!profile_attributes) {
-    // May happen if the profile is being deleted. https://crbug.com/1040079
-    return;
-  }
-
-  std::u16string profile_name;
-  std::optional<EditButtonParams> edit_button_params;
-  profile_name = profile_attributes->GetLocalProfileName();
-
-  SkColor background_color =
-      profile_attributes->GetProfileThemeColors().profile_highlight_color;
-  if (!account_info.IsEmpty()) {
-    menu_title_ = base::UTF8ToUTF16(account_info.full_name);
-    menu_subtitle_ =
-        IsSyncPaused(profile)
-            ? l10n_util::GetStringUTF16(IDS_PROFILES_LOCAL_PROFILE_STATE)
-            : base::UTF8ToUTF16(account_info.email);
-    auto account_manager = GetAccountManagerIdentity(profile);
-    std::u16string management_label;
-    ui::ImageModel badge_image_model;
-
-    if (enterprise_util::CanShowEnterpriseBadgingForMenu(
-            browser()->profile())) {
-      management_label =
-          account_manager
-              ? l10n_util::GetStringFUTF16(IDS_PROFILES_MANAGED_BY,
-                                           base::UTF8ToUTF16(*account_manager))
-              : std::u16string();
-      if (auto* icon = policy::ManagementServiceFactory::GetForProfile(profile)
-                           ->GetManagementIconForProfile()) {
-        badge_image_model = *icon;
-      } else {
-        gfx::ImageSkia sized_icon = gfx::CreateVectorIcon(gfx::IconDescription(
-            vector_icons::kBusinessIcon, kBusinessIconSize,
-            browser()->window()->GetColorProvider()->GetColor(
-                ui::kColorMenuIcon)));
-        badge_image_model =
-            ui::ImageModel::FromImageSkia(gfx::CanvasImageSource::CreatePadded(
-                sized_icon, gfx::Insets(kBusinessIconPadding)));
-      }
-    }
-
-    SetProfileIdentityInfo(
-        profile_name, background_color, edit_button_params,
-        ui::ImageModel::FromImage(
-            profile_attributes->GetProfileManagementOidcTokens()
-                    .id_token.empty()
-                ? account_info.account_image
-                : profile_attributes->GetAvatarIcon(kIdentityImageSize)),
-        badge_image_model, menu_title_, menu_subtitle_, management_label);
-  } else {
-    std::string profile_user_display_name, profile_user_email;
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
-    profile_user_display_name = profile->GetPrefs()->GetString(
-        enterprise_signin::prefs::kProfileUserDisplayName);
-    profile_user_email = profile->GetPrefs()->GetString(
-        enterprise_signin::prefs::kProfileUserEmail);
-#endif
-    menu_title_ =
-        profile_user_display_name.empty()
-            ? l10n_util::GetStringUTF16(IDS_PROFILES_LOCAL_PROFILE_STATE)
-            : base::UTF8ToUTF16(profile_user_display_name);
-    // The email may be empty.
-    menu_subtitle_ = base::UTF8ToUTF16(
-        profile_user_email.empty() ? account_info.email : profile_user_email);
-
-    std::u16string management_label;
-    SetProfileIdentityInfo(
-        profile_name, background_color, edit_button_params,
-        ui::ImageModel::FromImage(
-            // If the user is in the web-only signed-in state in the
-            // experimental version of the UNO model, use the account image in
-            // the profile menu header.
-            // If the account does not have an image or it's not available yet,
-            // a grey silhouette will be used.
-            // If UNO is disabled or enabled in the full version, or there is no
-            // account, use the profile icon.
-            !account_info.IsEmpty()
-                ? account_info.account_image
-                : profile_attributes->GetAvatarIcon(kIdentityImageSize)),
-        ui::ImageModel(), menu_title_, menu_subtitle_, management_label);
   }
 
   if (GetWidget()) {
@@ -686,187 +629,21 @@ void ProfileMenuView::BuildGuestIdentity() {
   menu_title_ = l10n_util::GetStringUTF16(IDS_GUEST_PROFILE_NAME);
   menu_subtitle_ = std::u16string();
 
-  if (base::FeatureList::IsEnabled(switches::kEnableImprovedGuestProfileMenu)) {
-    IdentitySectionParams params;
-    params.title = menu_title_;
-    params.profile_image_padding =
-        std::nearbyint(kIdentityInfoImageSize * 0.25f);
-    params.profile_image = profiles::GetGuestAvatar();
-    SetProfileIdentityWithCallToAction(std::move(params));
-  } else {
-    int guest_window_count = BrowserList::GetGuestBrowserCount();
-    if (guest_window_count > 1) {
-      menu_subtitle_ = l10n_util::GetPluralStringFUTF16(
-          IDS_GUEST_WINDOW_COUNT_MESSAGE, guest_window_count);
-    }
-
-    SetProfileIdentityInfo(
-        /*profile_name=*/std::u16string(),
-        /*profile_background_color=*/SK_ColorTRANSPARENT,
-        /*edit_button_params=*/std::nullopt, profiles::GetGuestAvatar(),
-        ui::ImageModel(), menu_title_, menu_subtitle_,
-        /*management_label=*/std::u16string(), &kGuestMenuArtIcon);
-  }
+  IdentitySectionParams params;
+  params.title = menu_title_;
+  params.profile_image_padding = std::nearbyint(kIdentityInfoImageSize * 0.25f);
+  params.profile_image = profiles::GetGuestAvatar();
+  SetProfileIdentityWithCallToAction(std::move(params));
 
   if (GetWidget()) {
     GetWidget()->UpdateAccessibleNameForRootView();
   }
 }
 
-void ProfileMenuView::BuildAutofillButtons() {
-  // TODO(crbug.com/370473765): Delete this function after
-  // `switches::IsImprovedSigninUIOnDesktopEnabled()` is launched.
-  CHECK(!switches::IsImprovedSigninUIOnDesktopEnabled());
-
-  AddShortcutFeatureButton(
-      vector_icons::kPasswordManagerIcon,
-      l10n_util::GetStringUTF16(
-          IDS_PASSWORD_BUBBLES_PASSWORD_MANAGER_LINK_TEXT_SAVING_ON_DEVICE),
-      base::BindRepeating(&ProfileMenuView::OnPasswordsButtonClicked,
-                          base::Unretained(this)));
-
-  AddShortcutFeatureButton(
-      kCreditCardChromeRefreshIcon,
-      l10n_util::GetStringUTF16(IDS_PROFILES_CREDIT_CARDS_LINK),
-      base::BindRepeating(&ProfileMenuView::OnCreditCardsButtonClicked,
-                          base::Unretained(this)));
-
-  AddShortcutFeatureButton(
-      vector_icons::kLocationOnChromeRefreshIcon,
-      l10n_util::GetStringUTF16(IDS_PROFILES_ADDRESSES_LINK),
-      base::BindRepeating(&ProfileMenuView::OnAddressesButtonClicked,
-                          base::Unretained(this)));
-}
-
-void ProfileMenuView::BuildSyncInfo() {
-  // TODO(crbug.com/370473765): Delete this function after
-  // `switches::IsImprovedSigninUIOnDesktopEnabled()` is launched.
-  CHECK(!switches::IsImprovedSigninUIOnDesktopEnabled());
-
-  Profile* profile = browser()->profile();
-  if (!profile->GetPrefs()->GetBoolean(prefs::kSigninAllowed)) {
-    return;
-  }
-
-  if (!SyncServiceFactory::IsSyncAllowed(profile)) {
-    return;
-  }
-
-  signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile);
-  bool is_sync_feature_enabled =
-      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync);
-  // First, check for sync errors. They may exist even if sync-the-feature is
-  // disabled and only sync-the-transport is running.
-  const std::optional<AvatarSyncErrorType> error =
-      GetAvatarSyncErrorType(profile);
-  if (error) {
-    std::u16string error_description = GetAvatarSyncErrorDescription(
-        *error, is_sync_feature_enabled,
-        identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
-            .email);
-    BuildSyncInfoWithCallToAction(
-        std::move(error_description), GetSyncErrorButtonText(*error),
-        base::BindRepeating(&ProfileMenuView::OnSyncErrorButtonClicked,
-                            base::Unretained(this), *error),
-        /*show_sync_badge=*/is_sync_feature_enabled);
-    return;
-  }
-
-  // If there's no error and sync-the-feature is enabled, the text says
-  // everything is fine and the button simply opens sync settings.
-  if (is_sync_feature_enabled) {
-    BuildSyncInfoWithoutCallToAction(
-        l10n_util::GetStringUTF16(IDS_PROFILES_OPEN_SYNC_SETTINGS_BUTTON),
-        base::BindRepeating(&ProfileMenuView::OnSyncSettingsButtonClicked,
-                            base::Unretained(this)));
-    return;
-  }
-
-  // If there's no error and sync-the-feature is disabled, show a sync promo.
-  // For a signed-in user, the promo just opens the "turn on sync" dialog.
-  // For a web-only signed-in user in the UNO model, the promo signs the user on
-  // Chrome and opens the "turn on sync" dialog.
-  // For a signed-out user, it prompts for sign-in first.
-  CoreAccountInfo account_info =
-      identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
-  AccountInfo account_info_for_promos =
-      signin_ui_util::GetSingleAccountForPromos(identity_manager);
-  std::u16string description;
-  std::u16string button_text;
-  ActionableItem button_type = ActionableItem::kSigninAccountButton;
-  bool show_account_card = false;
-  signin_metrics::AccessPoint access_point =
-      signin_metrics::AccessPoint::kAvatarBubbleSignIn;
-
-  signin_metrics::PromoAction promo_action =
-      signin_metrics::PromoAction::PROMO_ACTION_NO_SIGNIN_PROMO;
-
-  if (!account_info.IsEmpty()) {
-    if (identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-            account_info.account_id)) {
-      // Sign-in pending state.
-      button_type = ActionableItem::kSigninReauthButton;
-      description =
-          l10n_util::GetStringUTF16(IDS_SIGNIN_PAUSED_USER_MENU_VERIFY_MESSAGE);
-      button_text =
-          l10n_util::GetStringUTF16(IDS_PROFILES_VERIFY_ACCOUNT_BUTTON);
-    } else {
-      // Signed-in not-syncing state.
-      description = l10n_util::GetStringUTF16(IDS_PROFILES_DICE_SYNC_PROMO);
-      button_text = l10n_util::GetStringUTF16(IDS_PROFILES_DICE_SIGNIN_BUTTON);
-    }
-  } else if (!account_info_for_promos.IsEmpty()) {
-    // Web-only signed-in state.
-    account_info = account_info_for_promos;
-    access_point =
-        signin_metrics::AccessPoint::kAvatarBubbleSignInWithSyncPromo;
-    description =
-        l10n_util::GetStringUTF16(IDS_PROFILE_MENU_SIGNIN_PROMO_DESCRIPTION);
-    button_text = l10n_util::GetStringFUTF16(
-        IDS_PROFILES_DICE_WEB_ONLY_SIGNIN_BUTTON,
-        base::UTF8ToUTF16(!account_info_for_promos.given_name.empty()
-                              ? account_info_for_promos.given_name
-                              : account_info_for_promos.email));
-    button_type = ActionableItem::kEnableSyncForWebOnlyAccountButton;
-    show_account_card = true;
-    promo_action = signin_metrics::PromoAction::PROMO_ACTION_WITH_DEFAULT;
-  } else {
-    // Not signed in state.
-    access_point =
-        signin_metrics::AccessPoint::kAvatarBubbleSignInWithSyncPromo;
-    description =
-        l10n_util::GetStringUTF16(IDS_PROFILE_MENU_SIGNIN_PROMO_DESCRIPTION);
-    button_text =
-        l10n_util::GetStringUTF16(IDS_PROFILE_MENU_SIGNIN_PROMO_BUTTON);
-    button_type = ActionableItem::kSigninButton;
-    promo_action = signin_metrics::PromoAction::
-        PROMO_ACTION_NEW_ACCOUNT_NO_EXISTING_ACCOUNT;
-  }
-  signin_metrics::LogSignInOffered(access_point, promo_action);
-
-  CHECK(!description.empty());
-  CHECK(!button_text.empty());
-  BuildSyncInfoWithCallToAction(
-      description, button_text,
-      base::BindRepeating(&ProfileMenuView::OnSigninButtonClicked,
-                          base::Unretained(this), account_info, button_type,
-                          access_point),
-      /*show_sync_badge=*/false,
-      show_account_card ? account_info_for_promos : AccountInfo());
-}
-
 ProfileMenuViewBase::IdentitySectionParams
 ProfileMenuView::GetIdentitySectionParams(const ProfileAttributesEntry& entry) {
-  CHECK(switches::IsImprovedSigninUIOnDesktopEnabled());
-
-  Profile* profile = browser()->profile();
-  const std::optional<AvatarSyncErrorType> error =
-      GetAvatarSyncErrorType(profile);
   const signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile);
-  const bool is_sync_feature_enabled =
-      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync);
+      IdentityManagerFactory::GetForProfile(&profile());
   const CoreAccountInfo primary_account_info =
       identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
   const AccountInfo primary_extended_account_info =
@@ -880,20 +657,19 @@ ProfileMenuView::GetIdentitySectionParams(const ProfileAttributesEntry& entry) {
   profiles::PlaceholderAvatarIconParams icon_params = {.has_padding = true,
                                                        .has_background = false};
   params.profile_image = ui::ImageModel::FromImage(
-      primary_extended_account_info.account_image.IsEmpty()
-          ? entry.GetAvatarIcon(kIdentityInfoImageSize,
-                                /*use_high_res_file=*/true, icon_params)
-          : primary_extended_account_info.account_image);
+      primary_extended_account_info.GetAvatarImage().value_or(
+          entry.GetAvatarIcon(kIdentityInfoImageSize,
+                              /*use_high_res_file=*/true, icon_params)));
 
   ui::ImageModel* custom_management_image = nullptr;
-  if (enterprise_util::CanShowEnterpriseBadgingForMenu(profile)) {
-    if (profile->IsChild()) {
+  if (enterprise_util::CanShowEnterpriseBadgingForMenu(&profile())) {
+    if (profile().IsChild()) {
       params.header_string = l10n_util::GetStringUTF16(IDS_MANAGED_BY_PARENT);
     } else {
       params.header_string =
           l10n_util::GetStringUTF16(IDS_PROFILE_MENU_PROFILE_MANAGED_HEADER);
       custom_management_image =
-          policy::ManagementServiceFactory::GetForProfile(profile)
+          policy::ManagementServiceFactory::GetForProfile(&profile())
               ->GetManagementIconForProfile();
     }
 
@@ -904,7 +680,7 @@ ProfileMenuView::GetIdentitySectionParams(const ProfileAttributesEntry& entry) {
       params.header_image = *custom_management_image;
     } else {
       params.header_image = ui::ImageModel::FromVectorIcon(
-          GetManagedUiIcon(profile), ui::kColorIcon);
+          GetManagedUiIcon(&profile()), ui::kColorIcon);
     }
   }
 
@@ -915,66 +691,123 @@ ProfileMenuView::GetIdentitySectionParams(const ProfileAttributesEntry& entry) {
     return params;
   }
 
-  if (web_app::AppBrowserController::IsWebApp(browser())) {
+  if (web_app::AppBrowserController::IsWebApp(&browser())) {
     if (!primary_account_info.email.empty()) {
       params.subtitle = base::UTF8ToUTF16(primary_account_info.email);
     }
     return params;
   }
 
-  // Sync error, including "paused".
-  if (error.has_value()) {
-    params.subtitle = GetAvatarSyncErrorDescription(
-        *error, is_sync_feature_enabled, primary_account_info.email);
-    params.button_text = GetSyncErrorButtonText(error.value());
-    params.button_action =
-        base::BindRepeating(&ProfileMenuView::OnSyncErrorButtonClicked,
-                            base::Unretained(this), error.value());
-    params.has_dotted_ring = true;
-    return params;
+  syncer::SyncService* service = SyncServiceFactory::GetForProfile(&profile());
+  syncer::SyncService::UserActionableError error =
+      syncer::SyncService::UserActionableError::kNone;
+  if (service) {
+    error = service->GetUserActionableError();
+    // Avoid reacting to
+    // syncer::SyncService::UserActionableError::kSignInNeedsUpdate in case of
+    // no sync consent, as kSignInPending is handled differently below.
+    if (error != syncer::SyncService::UserActionableError::kNone &&
+        (error !=
+             syncer::SyncService::UserActionableError::kSignInNeedsUpdate ||
+         identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync))) {
+      params.subtitle =
+          GetAvatarSyncErrorDescription(error, primary_account_info.email);
+      params.button_text = GetSyncErrorButtonText(&profile(), error);
+      params.button_action =
+          base::BindRepeating(&ProfileMenuView::OnSyncErrorButtonClicked,
+                              base::Unretained(this), error);
+      params.has_dotted_ring = true;
+      return params;
+    }
+  }
+
+  // If there are no sync user actionable errors, we can display passkey unlock
+  // card if needed:
+  if (error == syncer::SyncService::UserActionableError::kNone &&
+      webauthn::PasskeyUnlockManager::IsPasskeyUnlockErrorUiEnabled()) {
+    webauthn::PasskeyUnlockManager* passkey_unlock_manager =
+        webauthn::PasskeyUnlockManagerFactory::GetForProfile(&profile());
+    if (passkey_unlock_manager->ShouldDisplayErrorUi()) {
+      params.subtitle =
+          passkey_unlock_manager->GetPasskeyErrorProfileMenuDetails();
+      params.button_text =
+          passkey_unlock_manager->GetPasskeyErrorProfileMenuButtonLabel();
+      params.button_action =
+          base::BindRepeating(&ProfileMenuView::OnPasskeyUnlockButtonClicked,
+                              base::Unretained(this));
+      params.has_dotted_ring = true;
+      return params;
+    }
   }
 
   ActionableItem button_type = ActionableItem::kSigninAccountButton;
   signin_metrics::AccessPoint access_point =
-      signin_metrics::AccessPoint::kAvatarBubbleSignIn;
+      from_avatar_promo_ ? signin::kHistoryOptinAvatarPromoAccessPoint
+                         : signin_metrics::AccessPoint::kAvatarBubbleSignIn;
   switch (signin_util::GetSignedInState(identity_manager)) {
     case signin_util::SignedInState::kSignedOut:
-      if (profile->GetPrefs()->GetBoolean(prefs::kSigninAllowed)) {
-        button_type = ActionableItem::kSigninButton;
-        access_point =
-            signin_metrics::AccessPoint::kAvatarBubbleSignInWithSyncPromo;
-        params.subtitle = l10n_util::GetStringUTF16(
-            IDS_PROFILE_MENU_SIGNIN_PROMO_DESCRIPTION);
-        params.button_text =
-            l10n_util::GetStringUTF16(IDS_PROFILE_MENU_SIGNIN_PROMO_BUTTON);
-      }
-      break;
     case signin_util::SignedInState::kWebOnlySignedIn: {
-      access_point =
-          signin_metrics::AccessPoint::kAvatarBubbleSignInWithSyncPromo;
       AccountInfo account_info_for_promos =
           signin_ui_util::GetSingleAccountForPromos(identity_manager);
+      if (!CanOfferSignin(&profile(), account_info_for_promos.gaia,
+                          account_info_for_promos.email,
+                          /*allow_account_from_other_profile=*/true)
+               .IsOk()) {
+        break;
+      }
+
+      access_point =
+          signin_metrics::AccessPoint::kAvatarBubbleSignInWithSyncPromo;
+      if (from_avatar_promo_) {
+        CHECK(promo_info_.type.has_value());
+        CHECK_EQ(promo_info_.type.value(),
+                 signin::ProfileMenuAvatarButtonPromoInfo::Type::kSigninPromo);
+        access_point = access_point =
+            signin_metrics::AccessPoint::kAvatarPillExpandPromo;
+      }
+      signin_metrics::LogSignInOffered(
+          access_point,
+          account_info_for_promos.IsEmpty()
+              ? signin_metrics::PromoAction::
+                    PROMO_ACTION_NEW_ACCOUNT_NO_EXISTING_ACCOUNT
+              : signin_metrics::PromoAction::PROMO_ACTION_WITH_DEFAULT);
+
+      if (account_info_for_promos.IsEmpty()) {
+        // Non-personalized signin button.
+        button_type = ActionableItem::kSigninButton;
+        params.subtitle = l10n_util::GetStringUTF16(
+            base::FeatureList::IsEnabled(
+                syncer::kReplaceSyncPromosWithSignInPromos)
+                ? IDS_PROFILE_MENU_SIGNIN_PROMO_DESCRIPTION_WITH_BOOKMARKS
+                : IDS_PROFILE_MENU_SIGNIN_PROMO_DESCRIPTION);
+        params.button_text =
+            l10n_util::GetStringUTF16(IDS_PROFILE_MENU_SIGNIN_PROMO_BUTTON);
+        break;
+      }
+      // "Continue as" signin button.
       account_info_for_signin_action = account_info_for_promos;
       params.subtitle = l10n_util::GetStringFUTF16(
-          IDS_SETTINGS_PEOPLE_ACCOUNT_AWARE_SIGNIN_ACCOUNT_ROW_SUBTITLE_WITH_EMAIL,
+          base::FeatureList::IsEnabled(
+              syncer::kReplaceSyncPromosWithSignInPromos)
+              ? IDS_SETTINGS_PEOPLE_ACCOUNT_AWARE_SIGNIN_ACCOUNT_ROW_SUBTITLE_WITH_EMAIL_WITH_BOOKMARKS
+              : IDS_SETTINGS_PEOPLE_ACCOUNT_AWARE_SIGNIN_ACCOUNT_ROW_SUBTITLE_WITH_EMAIL,
           base::UTF8ToUTF16(account_info_for_promos.email));
       params.button_text = l10n_util::GetStringFUTF16(
           IDS_PROFILES_DICE_WEB_ONLY_SIGNIN_BUTTON,
-          base::UTF8ToUTF16(!account_info_for_promos.given_name.empty()
-                                ? account_info_for_promos.given_name
-                                : account_info_for_promos.email));
+          base::UTF8ToUTF16(account_info_for_promos.GetGivenName().value_or(
+              account_info_for_promos.GetEmail())));
       gfx::Image account_image;
-      if (account_info_for_promos.account_image.IsEmpty()) {
+      if (!account_info_for_promos.GetAvatarImage().has_value()) {
         // No account image, use a placeholder.
         ProfileAttributesEntry* profile_attributes =
             g_browser_process->profile_manager()
                 ->GetProfileAttributesStorage()
-                .GetProfileAttributesWithPath(profile->GetPath());
+                .GetProfileAttributesWithPath(profile().GetPath());
         account_image = profile_attributes->GetAvatarIcon(
             /*size_for_placeholder_avatar=*/kIdentityImageSizeForButton,
             /*use_high_res_file=*/true,
             GetPlaceholderAvatarIconParamsVisibleAgainstColor(
-                browser()->window()->GetColorProvider()->GetColor(
+                browser().window()->GetColorProvider()->GetColor(
                     ui::kColorButtonBackgroundProminent)));
       } else {
         account_image = account_info_for_promos.account_image;
@@ -987,29 +820,107 @@ ProfileMenuView::GetIdentitySectionParams(const ProfileAttributesEntry& entry) {
       break;
     }
     case signin_util::SignedInState::kSignedIn:
-      params.subtitle = l10n_util::GetStringUTF16(IDS_PROFILES_DICE_SYNC_PROMO);
-      params.button_text =
-          l10n_util::GetStringUTF16(IDS_PROFILES_DICE_SIGNIN_BUTTON);
+      if (promo_info_.type.has_value()) {
+        switch (promo_info_.type.value()) {
+          case signin::ProfileMenuAvatarButtonPromoInfo::Type::
+              kHistorySyncPromo:
+            params.subtitle = l10n_util::GetStringFUTF16(
+                IDS_PROFILE_MENU_SYNC_PROMO_SYNC_HISTORY_DESCRIPTION,
+                base::UTF8ToUTF16(primary_account_info.email));
+            params.button_text = l10n_util::GetStringUTF16(
+                IDS_PROFILE_MENU_SYNC_PROMO_BUTTON_LABEL);
+            button_type = ActionableItem::kHistorySyncButton;
+            signin_metrics::LogHistorySyncOptInOffered(access_point);
+            break;
+          case signin::ProfileMenuAvatarButtonPromoInfo::Type::
+              kBatchUploadPromo:
+            params.email_subtitle =
+                base::UTF8ToUTF16(primary_account_info.email);
+            params.subtitle = l10n_util::GetStringUTF16(
+                IDS_PROFILE_MENU_PROMO_DESCRIPTION_WITH_BATCH_UPLOAD);
+            params.button_text = l10n_util::GetStringUTF16(
+                IDS_PROFILE_MENU_PROMO_BUTTON_WITH_BATCH_UPLOAD);
+            params.button_action = base::BindRepeating(
+                &ProfileMenuView::OnBatchUploadButtonClicked,
+                base::Unretained(this),
+                ActionableItem::kBatchUploadAsPrimaryButton);
+            break;
+          case signin::ProfileMenuAvatarButtonPromoInfo::Type::
+              kBatchUploadBookmarksPromo:
+            params.email_subtitle =
+                base::UTF8ToUTF16(primary_account_info.email);
+            params.subtitle = l10n_util::GetStringUTF16(
+                IDS_PROFILE_MENU_PROMO_DESCRIPTION_WITH_BATCH_UPLOAD_BOOKMARK_CLEANUP);
+            params.button_text = l10n_util::GetStringUTF16(
+                IDS_PROFILE_MENU_PROMO_BUTTON_WITH_BATCH_UPLOAD);
+            params.button_action = base::BindRepeating(
+                &ProfileMenuView::OnBatchUploadButtonClicked,
+                base::Unretained(this),
+                ActionableItem::kBatchUploadWithBookmarksAsPrimaryButton);
+            break;
+          case signin::ProfileMenuAvatarButtonPromoInfo::Type::
+              kBatchUploadWindows10DepreciationPromo:
+            params.email_subtitle =
+                base::UTF8ToUTF16(primary_account_info.email);
+            // Note: Sync promo does not explicitly mention "sync" but invites
+            // the user to back-up their data. It is fine to be used here.
+            params.subtitle = l10n_util::GetStringUTF16(
+                IDS_PROFILE_MENU_DESCRIPTION_WITH_SYNC_PROMO);
+            params.button_text = l10n_util::GetStringUTF16(
+                IDS_PROFILE_MENU_BUTTON_LABEL_WITH_SYNC_PROMO);
+            params.button_action = base::BindRepeating(
+                &ProfileMenuView::OnBatchUploadButtonClicked,
+                base::Unretained(this),
+                ActionableItem::
+                    kBatchUploadWindows10DepreciationAsPrimaryButton);
+            break;
+          case signin::ProfileMenuAvatarButtonPromoInfo::Type::kSyncPromo:
+            CHECK(switches::IsAvatarSyncPromoFeatureEnabled());
+            params.subtitle = l10n_util::GetStringUTF16(
+                IDS_PROFILE_MENU_DESCRIPTION_WITH_SYNC_PROMO);
+            params.button_text = l10n_util::GetStringUTF16(
+                IDS_PROFILE_MENU_BUTTON_LABEL_WITH_SYNC_PROMO);
+            break;
+          case signin::ProfileMenuAvatarButtonPromoInfo::Type::kSigninPromo:
+            NOTREACHED() << "This promo type is not possible when signed in.";
+        }
+      } else {
+        if (base::FeatureList::IsEnabled(
+                syncer::kReplaceSyncPromosWithSignInPromos)) {
+          // No button.
+          params.email_subtitle = base::UTF8ToUTF16(primary_account_info.email);
+        } else {
+          params.subtitle =
+              l10n_util::GetStringUTF16(IDS_PROFILES_DICE_SYNC_PROMO);
+          params.button_text =
+              l10n_util::GetStringUTF16(IDS_PROFILES_DICE_SIGNIN_BUTTON);
+          signin_metrics::LogSyncOptInOffered(access_point);
+        }
+      }
       break;
     case signin_util::SignedInState::kSyncing:
       // No button.
-      params.subtitle = base::UTF8ToUTF16(primary_account_info.email);
+      params.email_subtitle = base::UTF8ToUTF16(primary_account_info.email);
       break;
     case signin_util::SignedInState::kSignInPending:
       button_type = ActionableItem::kSigninReauthButton;
       params.subtitle = l10n_util::GetStringFUTF16(
           IDS_SETTINGS_PENDING_STATE_DESCRIPTION,
           base::UTF8ToUTF16(primary_account_info.email));
-      params.button_text =
-          l10n_util::GetStringUTF16(IDS_PROFILES_VERIFY_ACCOUNT_BUTTON);
+      params.button_text = l10n_util::GetStringUTF16(GetSyncErrorButtonStringId(
+          syncer::SyncService::UserActionableError::kSignInNeedsUpdate,
+          /*support_title_case=*/true));
       params.has_dotted_ring = true;
+      signin_metrics::LogSigninPendingOffered(access_point);
       break;
     case signin_util::SignedInState::kSyncPaused:
       // Sync paused is covered by the sync errors path.
       NOTREACHED();
   }
 
-  if (!params.button_text.empty()) {
+  // Sets the default action if needed - if a button text was explicitly set and
+  // no prior action was set.
+  if (!params.button_text.empty() && params.button_action.is_null()) {
     params.button_action = base::BindRepeating(
         &ProfileMenuView::OnSigninButtonClicked, base::Unretained(this),
         account_info_for_signin_action, button_type, access_point);
@@ -1019,29 +930,53 @@ ProfileMenuView::GetIdentitySectionParams(const ProfileAttributesEntry& entry) {
 }
 
 void ProfileMenuView::BuildIdentityWithCallToAction() {
-  Profile* profile = browser()->profile();
   ProfileAttributesEntry* entry =
       g_browser_process->profile_manager()
           ->GetProfileAttributesStorage()
-          .GetProfileAttributesWithPath(profile->GetPath());
+          .GetProfileAttributesWithPath(profile().GetPath());
   if (!entry) {
     // May happen if the profile is being deleted. https://crbug.com/1040079
     return;
   }
+
   SetProfileIdentityWithCallToAction(GetIdentitySectionParams(*entry));
 }
 
-void ProfileMenuView::BuildAutofillSettingsButton() {
-  CHECK(!browser()->profile()->IsGuestSession());
+void ProfileMenuView::MaybeBuildBatchUploadButton() {
+  if (!base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    return;
+  }
+
+  if (promo_info_.local_data_count == 0) {
+    return;
+  }
+
   AddFeatureButton(
-      l10n_util::GetStringUTF16(IDS_PROFILE_MENU_AUTOFILL_SETTINGS_BUTTON),
-      base::BindRepeating(&ProfileMenuView::OnAutofillSettingsButtonClicked,
-                          base::Unretained(this)),
-      vector_icons::kPasswordManagerIcon);
+      l10n_util::GetPluralStringFUTF16(IDS_PROFILE_MENU_BATCH_UPLOAD_BUTTON,
+                                       promo_info_.local_data_count),
+      base::BindRepeating(&ProfileMenuView::OnBatchUploadButtonClicked,
+                          base::Unretained(this),
+                          ActionableItem::kBatchUploadButton),
+      vector_icons::kSaveCloudIcon);
+}
+
+void ProfileMenuView::BuildAutofillSettingsButton() {
+  CHECK(!profile().IsGuestSession());
+
+  int message_id = IDS_PROFILE_MENU_AUTOFILL_SETTINGS_BUTTON;
+  const gfx::VectorIcon& icon = vector_icons::kPasswordManagerIcon;
+  auto action = base::FeatureList::IsEnabled(
+                    autofill::features::kYourSavedInfoSettingsPage)
+                    ? &ProfileMenuView::OnYourSavedInfoSettingsButtonClicked
+                    : &ProfileMenuView::OnAutofillSettingsButtonClicked;
+
+  AddFeatureButton(l10n_util::GetStringUTF16(message_id),
+                   base::BindRepeating(action, base::Unretained(this)), icon);
 }
 
 void ProfileMenuView::BuildCustomizeProfileButton() {
-  CHECK(!browser()->profile()->IsGuestSession());
+  CHECK(!profile().IsGuestSession());
   AddFeatureButton(
       l10n_util::GetStringUTF16(IDS_PROFILE_MENU_CUSTOMIZE_PROFILE_BUTTON),
       base::BindRepeating(&ProfileMenuView::OnEditProfileButtonClicked,
@@ -1050,43 +985,61 @@ void ProfileMenuView::BuildCustomizeProfileButton() {
 }
 
 void ProfileMenuView::MaybeBuildChromeAccountSettingsButton() {
-  Profile* profile = browser()->profile();
-  CHECK(!profile->IsGuestSession());
+  CHECK(!profile().IsGuestSession());
 
   signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile);
+      IdentityManagerFactory::GetForProfile(&profile());
 
   if (!identity_manager) {
     return;
   }
 
-  // Show the settings button when signed in to Chrome or to the web.
-  bool should_show_settings_button =
+  // Show the settings button only when signed in to Chrome or pending sign in.
+  switch (signin_util::GetSignedInState(identity_manager)) {
+    case signin_util::SignedInState::kSignInPending:
+    case signin_util::SignedInState::kSignedIn:
+      break;
+    case signin_util::SignedInState::kSyncPaused:
+    case signin_util::SignedInState::kSignedOut:
+    case signin_util::SignedInState::kWebOnlySignedIn:
+    case signin_util::SignedInState::kSyncing:
+      return;
+  }
+
+  AddFeatureButton(
+      l10n_util::GetStringUTF16(IDS_PROFILE_MENU_ACCOUNT_SETTINGS_BUTTON),
+      base::BindRepeating(&ProfileMenuView::OnAccountSettingsButtonClicked,
+                          base::Unretained(this)),
+      vector_icons::kSettingsChromeRefreshIcon);
+}
+
+void ProfileMenuView::MaybeBuildChromeAccountSettingsButtonWithSync() {
+  CHECK(!profile().IsGuestSession());
+
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(&profile());
+
+  if (!identity_manager) {
+    return;
+  }
+
+  // Show the settings button when signed in to Chrome or to the web, or if
+  // signin is disallowed.
+  const bool should_show_settings_button =
       !identity_manager->GetExtendedAccountInfoForAccountsWithRefreshToken()
-           .empty();
+           .empty() ||
+      !profile().GetPrefs()->GetBoolean(prefs::kSigninAllowed);
+  if (!should_show_settings_button) {
+    return;
+  }
 
   int message_id = IDS_PROFILE_MENU_OPEN_ACCOUNT_SETTINGS;
   const gfx::VectorIcon* icon = &vector_icons::kSettingsChromeRefreshIcon;
-  if (switches::IsImprovedSigninUIOnDesktopEnabled()) {
-    if (!profile->GetPrefs()->GetBoolean(prefs::kSigninAllowed)) {
-      should_show_settings_button = true;
-    }
-    if (signin_util::GetSignedInState(identity_manager) ==
-        signin_util::SignedInState::kSyncing) {
-      // Indicates clearly that Sync is ON.
-      message_id = IDS_PROFILES_OPEN_SYNC_SETTINGS_BUTTON;
-      icon = &kSyncChromeRefreshIcon;
-    }
-  } else {
-    if (identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync)) {
-      // Do not show if sync is enabled with the legacy design, because there is
-      // already a similar button in the sync info card.
-      should_show_settings_button = false;
-    }
-  }
-
-  if (!should_show_settings_button) {
-    return;
+  if (signin_util::GetSignedInState(identity_manager) ==
+      signin_util::SignedInState::kSyncing) {
+    // Indicates clearly that Sync is ON.
+    message_id = IDS_PROFILES_OPEN_SYNC_SETTINGS_BUTTON;
+    icon = &kSyncChromeRefreshIcon;
   }
 
   AddFeatureButton(
@@ -1096,35 +1049,47 @@ void ProfileMenuView::MaybeBuildChromeAccountSettingsButton() {
       *icon);
 }
 
-void ProfileMenuView::MaybeBuildManageGoogleAccountButton() {
-  Profile* profile = browser()->profile();
-  CHECK(!profile->IsGuestSession());
+void ProfileMenuView::MaybeBuildGoogleServicesSettingsButton() {
+  CHECK(!profile().IsGuestSession());
+
   signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile);
+      IdentityManagerFactory::GetForProfile(&profile());
 
   if (!identity_manager) {
     return;
   }
 
-  bool show_button = true;
+  // Show the services settings button  if signin is disallowed.
+  if (profile().GetPrefs()->GetBoolean(prefs::kSigninAllowed)) {
+    return;
+  }
+  AddFeatureButton(
+      l10n_util::GetStringUTF16(IDS_PROFILE_MENU_OPEN_ACCOUNT_SETTINGS),
+      base::BindRepeating(
+          &ProfileMenuView::OnGoogleServicesSettingsButtonClicked,
+          base::Unretained(this)),
+      vector_icons::kSettingsChromeRefreshIcon);
+}
+
+void ProfileMenuView::MaybeBuildManageGoogleAccountButton() {
+  CHECK(!profile().IsGuestSession());
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(&profile());
+  if (!identity_manager) {
+    return;
+  }
+
   switch (signin_util::GetSignedInState(identity_manager)) {
     case signin_util::SignedInState::kSignInPending:
-      if (switches::IsImprovedSigninUIOnDesktopEnabled()) {
-        show_button = false;
-      }
-      break;
     case signin_util::SignedInState::kSyncPaused:
     case signin_util::SignedInState::kSignedOut:
     case signin_util::SignedInState::kWebOnlySignedIn:
-      show_button = false;
-      break;
+      // Do not show the button.
+      return;
     case signin_util::SignedInState::kSignedIn:
     case signin_util::SignedInState::kSyncing:
       // Show the button.
       break;
-  }
-  if (!show_button) {
-    return;
   }
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
@@ -1140,23 +1105,20 @@ void ProfileMenuView::MaybeBuildManageGoogleAccountButton() {
   AddFeatureButton(
       l10n_util::GetStringUTF16(IDS_SETTINGS_MANAGE_GOOGLE_ACCOUNT),
       base::BindRepeating(&ProfileMenuView::OnManageGoogleAccountButtonClicked,
-                          base::Unretained(this)));
+                          base::Unretained(this)),
+      vector_icons::kFilterIcon);
 #endif
 }
 
 void ProfileMenuView::MaybeBuildCloseBrowsersButton() {
-  Profile* profile = browser()->profile();
-  const int window_count = CountBrowsersFor(profile);
+  const int window_count = CountBrowsersFor(&profile());
   base::RepeatingClosure callback = base::BindRepeating(
       &ProfileMenuView::OnExitProfileButtonClicked, base::Unretained(this));
   int button_title_id = IDS_PROFILE_MENU_CLOSE_PROFILE_X_WINDOWS_BUTTON;
 
-  if (profile->IsGuestSession()) {
-    button_title_id =
-        base::FeatureList::IsEnabled(switches::kEnableImprovedGuestProfileMenu)
-            ? IDS_GUEST_PROFILE_MENU_CLOSE_X_WINDOWS_BUTTON
-            : IDS_GUEST_PROFILE_MENU_CLOSE_BUTTON;
-  } else if (switches::IsImprovedSigninUIOnDesktopEnabled()) {
+  if (profile().IsGuestSession()) {
+    button_title_id = IDS_GUEST_PROFILE_MENU_CLOSE_X_WINDOWS_BUTTON;
+  } else {
     // Show the button only if the current profile has multiple windows open.
     if (window_count <= 1) {
       return;
@@ -1165,10 +1127,11 @@ void ProfileMenuView::MaybeBuildCloseBrowsersButton() {
     // And there are multiple profiles open.
     std::vector<Profile*> loaded_profiles =
         g_browser_process->profile_manager()->GetLoadedProfiles();
+    Profile* profile_ptr = &profile();
     bool other_profile_open =
         std::any_of(loaded_profiles.begin(), loaded_profiles.end(),
-                    [&profile](Profile* loaded_profile) {
-                      if (loaded_profile == profile) {
+                    [profile_ptr](Profile* loaded_profile) {
+                      if (loaded_profile == profile_ptr) {
                         return false;
                       }
                       return CountBrowsersFor(loaded_profile) > 0;
@@ -1184,19 +1147,18 @@ void ProfileMenuView::MaybeBuildCloseBrowsersButton() {
 }
 
 void ProfileMenuView::MaybeBuildSignoutButton() {
-  Profile* profile = browser()->profile();
-  CHECK(!profile->IsGuestSession());
+  CHECK(!profile().IsGuestSession());
   signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile);
+      IdentityManagerFactory::GetForProfile(&profile());
   if (!identity_manager) {
     return;
   }
 
   const bool hide_signout_button_for_managed_profiles =
-      enterprise_util::UserAcceptedAccountManagement(profile);
+      enterprise_util::UserAcceptedAccountManagement(&profile());
 
   const bool add_sign_out_button =
-      HasUnconstentedProfile(profile) &&
+      HasUnconstentedProfile(&profile()) &&
       !identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync) &&
       !hide_signout_button_for_managed_profiles;
   if (!add_sign_out_button) {
@@ -1216,43 +1178,43 @@ void ProfileMenuView::MaybeBuildSignoutButton() {
   AddFeatureButton(signout_button_text,
                    base::BindRepeating(&ProfileMenuView::OnSignoutButtonClicked,
                                        base::Unretained(this)),
-                   switches::IsImprovedSigninUIOnDesktopEnabled()
-                       ? kLogoutIcon
-                       : kSignOutIcon);
+                   kLogoutIcon);
 }
 
 void ProfileMenuView::BuildFeatureButtons() {
-  CHECK(!browser()->profile()->IsGuestSession());
-  if (switches::IsImprovedSigninUIOnDesktopEnabled()) {
-    BuildAutofillSettingsButton();
-    MaybeBuildManageGoogleAccountButton();
-    BuildCustomizeProfileButton();
-    MaybeBuildChromeAccountSettingsButton();
-    MaybeBuildCloseBrowsersButton();
-    MaybeBuildSignoutButton();
-    return;
-  }
-
-  BuildCustomizeProfileButton();
-  MaybeBuildChromeAccountSettingsButton();
+  CHECK(!profile().IsGuestSession());
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(&profile());
+  // May add the button asynchronously, order is not be guaranteed.
+  MaybeBuildBatchUploadButton();
+  BuildAutofillSettingsButton();
   MaybeBuildManageGoogleAccountButton();
+  BuildCustomizeProfileButton();
+  (base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos) &&
+   (!identity_manager ||
+    !identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync)))
+      ? MaybeBuildChromeAccountSettingsButton()
+      : MaybeBuildChromeAccountSettingsButtonWithSync();
+  if (base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    MaybeBuildGoogleServicesSettingsButton();
+  }
   MaybeBuildCloseBrowsersButton();
   MaybeBuildSignoutButton();
 }
 
 void ProfileMenuView::GetProfilesForOtherProfilesSection(
-    std::vector<ProfileAttributesEntry*>& available_profiles,
-    bool& show_guest_in_other_profiles_section) const {
-  CHECK(!browser()->profile()->IsGuestSession());
+    std::vector<ProfileAttributesEntry*>& available_profiles) const {
+  CHECK(!profile().IsGuestSession());
 #if BUILDFLAG(IS_MAC)
   const bool is_regular_web_app =
-      web_app::AppBrowserController::IsWebApp(browser()) &&
-      (browser()->app_controller()->app_id() != ash::kPasswordManagerAppId);
+      web_app::AppBrowserController::IsWebApp(&browser()) &&
+      (browser().app_controller()->app_id() != ash::kPasswordManagerAppId);
   std::set<base::FilePath> available_profile_paths;
   if (is_regular_web_app) {
     available_profile_paths =
         AppShimRegistry::Get()->GetInstalledProfilesForApp(
-            browser()->app_controller()->app_id());
+            browser().app_controller()->app_id());
   }
 #endif
 
@@ -1261,7 +1223,7 @@ void ProfileMenuView::GetProfilesForOtherProfilesSection(
                              .GetAllProfilesAttributesSortedByNameWithCheck();
   for (ProfileAttributesEntry* profile_entry : profile_entries) {
     // The current profile is excluded.
-    if (profile_entry->GetPath() == browser()->profile()->GetPath()) {
+    if (profile_entry->GetPath() == profile().GetPath()) {
       continue;
     }
     if (profile_entry->IsOmitted()) {
@@ -1277,60 +1239,40 @@ void ProfileMenuView::GetProfilesForOtherProfilesSection(
 
     available_profiles.push_back(profile_entry);
   }
-
-  show_guest_in_other_profiles_section =
-      profiles::IsGuestModeEnabled(*browser()->profile()) &&
-      !web_app::AppBrowserController::IsWebApp(browser()) &&
-      !switches::IsImprovedSigninUIOnDesktopEnabled();
 }
 
 void ProfileMenuView::BuildOtherProfilesSection(
-    const std::vector<ProfileAttributesEntry*>& available_profiles,
-    bool show_guest_in_other_profiles_section) {
+    const std::vector<ProfileAttributesEntry*>& available_profiles) {
   for (ProfileAttributesEntry* profile_entry : available_profiles) {
     AddAvailableProfile(
         ui::ImageModel::FromImage(profile_entry->GetAvatarIcon(
-            switches::IsImprovedSigninUIOnDesktopEnabled()
-                ? kOtherProfileImageSize
-                : kDeprecatedOtherProfileImageSize,
+            kOtherProfileImageSize,
             /*use_high_res_file=*/true,
             GetPlaceholderAvatarIconParamsVisibleAgainstColor(
-                browser()->window()->GetColorProvider()->GetColor(
+                browser().window()->GetColorProvider()->GetColor(
                     ui::kColorMenuBackground)))),
         profile_entry->GetName(),
         /*is_guest=*/false,
         base::BindRepeating(&ProfileMenuView::OnOtherProfileSelected,
                             base::Unretained(this), profile_entry->GetPath()));
   }
-
-  if (show_guest_in_other_profiles_section) {
-    AddAvailableProfile(
-        profiles::GetGuestAvatar(),
-        l10n_util::GetStringUTF16(IDS_PROFILE_MENU_OPEN_GUEST_PROFILE),
-        /*is_guest=*/true,
-        base::BindRepeating(&ProfileMenuView::OnGuestProfileButtonClicked,
-                            base::Unretained(this)));
-  }
 }
 
 void ProfileMenuView::BuildProfileManagementFeatureButtons() {
-  CHECK(!browser()->profile()->IsGuestSession());
+  CHECK(!profile().IsGuestSession());
 
   AddProfileManagementFeaturesSeparator();
 
   if (profiles::IsProfileCreationAllowed()) {
     AddProfileManagementFeatureButton(
         kAccountAddChromeRefreshIcon,
-        l10n_util::GetStringUTF16(switches::IsImprovedSigninUIOnDesktopEnabled()
-                                      ? IDS_PROFILE_MENU_ADD_PROFILE
-                                      : IDS_PROFILE_MENU_ADD_NEW_PROFILE),
+        l10n_util::GetStringUTF16(IDS_PROFILE_MENU_ADD_PROFILE),
         base::BindRepeating(&ProfileMenuView::OnAddNewProfileButtonClicked,
                             base::Unretained(this)));
   }
 
-  if (switches::IsImprovedSigninUIOnDesktopEnabled() &&
-      profiles::IsGuestModeEnabled(*browser()->profile()) &&
-      !web_app::AppBrowserController::IsWebApp(browser())) {
+  if (profiles::IsGuestModeEnabled(profile()) &&
+      !web_app::AppBrowserController::IsWebApp(&browser())) {
     AddProfileManagementFeatureButton(
         kAccountBoxIcon,
         l10n_util::GetStringUTF16(IDS_PROFILE_MENU_OPEN_GUEST_PROFILE),

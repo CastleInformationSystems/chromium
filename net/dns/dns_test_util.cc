@@ -2,16 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "net/dns/dns_test_util.h"
 
 #include <stdint.h>
 
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,6 +15,7 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
@@ -50,7 +47,7 @@
 namespace net {
 namespace {
 
-const uint8_t kMalformedResponseHeader[] = {
+constexpr auto kMalformedResponseHeader = std::to_array<uint8_t>({
     // Header
     0x00, 0x14,  // Arbitrary ID
     0x81, 0x80,  // Standard query response, RA, no error
@@ -58,7 +55,7 @@ const uint8_t kMalformedResponseHeader[] = {
     0x00, 0x01,  // 1 RR (answers)
     0x00, 0x00,  // 0 authority RRs
     0x00, 0x00,  // 0 additional RRs
-};
+});
 
 // Create a response containing a valid question (as would normally be validated
 // in DnsTransaction) but completely missing a header-declared answer.
@@ -71,11 +68,11 @@ DnsResponse CreateMalformedResponse(std::string hostname, uint16_t type) {
   // Build response to simulate the barebones validation DnsResponse applies to
   // responses received from the network.
   auto buffer = base::MakeRefCounted<IOBufferWithSize>(
-      sizeof(kMalformedResponseHeader) + query.question().size());
-  memcpy(buffer->data(), kMalformedResponseHeader,
-         sizeof(kMalformedResponseHeader));
-  memcpy(buffer->data() + sizeof(kMalformedResponseHeader),
-         query.question().data(), query.question().size());
+      kMalformedResponseHeader.size() + query.question().size());
+  auto out_span = buffer->span();
+  out_span.take_first(kMalformedResponseHeader.size())
+      .copy_from(kMalformedResponseHeader);
+  out_span.copy_from(base::as_byte_span(query.question()));
 
   DnsResponse response(buffer, buffer->size());
   CHECK(response.InitParseWithoutQuery(buffer->size()));
@@ -108,7 +105,7 @@ DnsConfig CreateValidDnsConfig() {
 
 DnsResourceRecord BuildTestDnsRecord(std::string name,
                                      uint16_t type,
-                                     std::string rdata,
+                                     base::span<const uint8_t> rdata,
                                      base::TimeDelta ttl) {
   DCHECK(!name.empty());
 
@@ -119,7 +116,7 @@ DnsResourceRecord BuildTestDnsRecord(std::string name,
   record.ttl = ttl.InSeconds();
 
   if (!rdata.empty())
-    record.SetOwnedRdata(std::move(rdata));
+    record.SetOwnedRdata(rdata);
 
   return record;
 }
@@ -134,11 +131,8 @@ DnsResourceRecord BuildTestCnameRecord(std::string name,
       dns_names_util::DottedNameToNetwork(canonical_name);
   CHECK(rdata.has_value());
 
-  return BuildTestDnsRecord(
-      std::move(name), dns_protocol::kTypeCNAME,
-      std::string(reinterpret_cast<char*>(rdata.value().data()),
-                  rdata.value().size()),
-      ttl);
+  return BuildTestDnsRecord(std::move(name), dns_protocol::kTypeCNAME,
+                            rdata.value(), ttl);
 }
 
 DnsResourceRecord BuildTestAddressRecord(std::string name,
@@ -149,8 +143,8 @@ DnsResourceRecord BuildTestAddressRecord(std::string name,
 
   return BuildTestDnsRecord(
       std::move(name),
-      ip.IsIPv4() ? dns_protocol::kTypeA : dns_protocol::kTypeAAAA,
-      net::IPAddressToPackedString(ip), ttl);
+      ip.IsIPv4() ? dns_protocol::kTypeA : dns_protocol::kTypeAAAA, ip.bytes(),
+      ttl);
 }
 
 DnsResourceRecord BuildTestTextRecord(std::string name,
@@ -158,16 +152,17 @@ DnsResourceRecord BuildTestTextRecord(std::string name,
                                       base::TimeDelta ttl) {
   DCHECK(!text_strings.empty());
 
-  std::string rdata;
+  std::vector<uint8_t> rdata;
+
   for (const std::string& text_string : text_strings) {
     DCHECK(!text_string.empty());
 
-    rdata += base::checked_cast<uint8_t>(text_string.size());
-    rdata += text_string;
+    rdata.push_back(base::checked_cast<uint8_t>(text_string.size()));
+    rdata.insert(rdata.end(), text_string.begin(), text_string.end());
   }
 
-  return BuildTestDnsRecord(std::move(name), dns_protocol::kTypeTXT,
-                            std::move(rdata), ttl);
+  return BuildTestDnsRecord(std::move(name), dns_protocol::kTypeTXT, rdata,
+                            ttl);
 }
 
 DnsResourceRecord BuildTestHttpsAliasRecord(std::string name,
@@ -175,16 +170,16 @@ DnsResourceRecord BuildTestHttpsAliasRecord(std::string name,
                                             base::TimeDelta ttl) {
   DCHECK(!name.empty());
 
-  std::string rdata("\000\000", 2);
+  std::vector<uint8_t> rdata(2, 0);
 
   std::optional<std::vector<uint8_t>> alias_domain =
       dns_names_util::DottedNameToNetwork(alias_name);
   CHECK(alias_domain.has_value());
-  rdata.append(reinterpret_cast<char*>(alias_domain.value().data()),
-               alias_domain.value().size());
+  rdata.insert(rdata.end(), alias_domain.value().begin(),
+               alias_domain.value().end());
 
-  return BuildTestDnsRecord(std::move(name), dns_protocol::kTypeHttps,
-                            std::move(rdata), ttl);
+  return BuildTestDnsRecord(std::move(name), dns_protocol::kTypeHttps, rdata,
+                            ttl);
 }
 
 std::pair<uint16_t, std::string> BuildTestHttpsServiceAlpnParam(
@@ -208,6 +203,19 @@ std::pair<uint16_t, std::string> BuildTestHttpsServiceEchConfigParam(
       dns_protocol::kHttpsServiceParamKeyEchConfig,
       std::string(reinterpret_cast<const char*>(ech_config_list.data()),
                   ech_config_list.size()));
+}
+
+std::pair<uint16_t, std::string> BuildTestHttpsServiceTrustAnchorIDsParam(
+    const std::vector<std::vector<uint8_t>>& trust_anchor_ids) {
+  std::string param_value;
+
+  for (const auto& tai : trust_anchor_ids) {
+    CHECK(!tai.empty());
+    param_value.append(1, base::checked_cast<uint8_t>(tai.size()));
+    param_value.append(tai.begin(), tai.end());
+  }
+  return std::pair(dns_protocol::kHttpsServiceParamKeyTrustAnchorIDs,
+                   std::move(param_value));
 }
 
 std::pair<uint16_t, std::string> BuildTestHttpsServiceMandatoryParam(
@@ -239,11 +247,11 @@ DnsResourceRecord BuildTestHttpsServiceRecord(
   DCHECK(!name.empty());
   DCHECK_NE(priority, 0);
 
-  std::string rdata;
+  std::vector<uint8_t> rdata;
 
   {
     std::array<uint8_t, 2> buf = base::U16ToBigEndian(priority);
-    rdata.append(buf.begin(), buf.end());
+    rdata.insert(rdata.end(), buf.begin(), buf.end());
   }
 
   std::optional<std::vector<uint8_t>> service_domain;
@@ -257,24 +265,24 @@ DnsResourceRecord BuildTestHttpsServiceRecord(
     service_domain = dns_names_util::DottedNameToNetwork(service_name);
   }
   CHECK(service_domain.has_value());
-  rdata.append(reinterpret_cast<char*>(service_domain.value().data()),
-               service_domain.value().size());
+  rdata.insert(rdata.end(), service_domain.value().begin(),
+               service_domain.value().end());
 
   for (auto& param : params) {
     {
       std::array<uint8_t, 2> buf = base::U16ToBigEndian(param.first);
-      rdata.append(buf.begin(), buf.end());
+      rdata.insert(rdata.end(), buf.begin(), buf.end());
     }
     {
       std::array<uint8_t, 2> buf = base::U16ToBigEndian(
           base::checked_cast<uint16_t>(param.second.size()));
-      rdata.append(buf.begin(), buf.end());
+      rdata.insert(rdata.end(), buf.begin(), buf.end());
     }
-    rdata.append(param.second);
+    rdata.insert(rdata.end(), param.second.begin(), param.second.end());
   }
 
-  return BuildTestDnsRecord(std::move(name), dns_protocol::kTypeHttps,
-                            std::move(rdata), ttl);
+  return BuildTestDnsRecord(std::move(name), dns_protocol::kTypeHttps, rdata,
+                            ttl);
 }
 
 DnsResponse BuildTestDnsResponse(
@@ -328,10 +336,8 @@ DnsResponse BuildTestDnsAddressResponseWithCname(std::string name,
   CHECK(cname_rdata.has_value());
 
   std::vector<DnsResourceRecord> answers = {
-      BuildTestDnsRecord(
-          std::move(answer_name), dns_protocol::kTypeCNAME,
-          std::string(reinterpret_cast<char*>(cname_rdata.value().data()),
-                      cname_rdata.value().size())),
+      BuildTestDnsRecord(std::move(answer_name), dns_protocol::kTypeCNAME,
+                         cname_rdata.value()),
       BuildTestAddressRecord(std::move(cannonname), ip)};
 
   return BuildTestDnsResponse(
@@ -366,10 +372,8 @@ DnsResponse BuildTestDnsPointerResponse(std::string name,
         dns_names_util::DottedNameToNetwork(pointer_name);
     CHECK(rdata.has_value());
 
-    answers.push_back(BuildTestDnsRecord(
-        answer_name, dns_protocol::kTypePTR,
-        std::string(reinterpret_cast<char*>(rdata.value().data()),
-                    rdata.value().size())));
+    answers.push_back(
+        BuildTestDnsRecord(answer_name, dns_protocol::kTypePTR, rdata.value()));
   }
 
   return BuildTestDnsResponse(std::move(name), dns_protocol::kTypePTR, answers);
@@ -384,29 +388,28 @@ DnsResponse BuildTestDnsServiceResponse(
 
   std::vector<DnsResourceRecord> answers;
   for (TestServiceRecord& service_record : service_records) {
-    std::string rdata;
+    std::vector<uint8_t> rdata;
     {
       std::array<uint8_t, 2> buf =
           base::U16ToBigEndian(service_record.priority);
-      rdata.append(buf.begin(), buf.end());
+      rdata.insert(rdata.end(), buf.begin(), buf.end());
     }
     {
       std::array<uint8_t, 2> buf = base::U16ToBigEndian(service_record.weight);
-      rdata.append(buf.begin(), buf.end());
+      rdata.insert(rdata.end(), buf.begin(), buf.end());
     }
     {
       std::array<uint8_t, 2> buf = base::U16ToBigEndian(service_record.port);
-      rdata.append(buf.begin(), buf.end());
+      rdata.insert(rdata.end(), buf.begin(), buf.end());
     }
 
     std::optional<std::vector<uint8_t>> dns_name =
         dns_names_util::DottedNameToNetwork(service_record.target);
     CHECK(dns_name.has_value());
-    rdata.append(reinterpret_cast<char*>(dns_name.value().data()),
-                 dns_name.value().size());
+    rdata.insert(rdata.end(), dns_name.value().begin(), dns_name.value().end());
 
     answers.push_back(BuildTestDnsRecord(answer_name, dns_protocol::kTypeSRV,
-                                         std::move(rdata), base::Hours(5)));
+                                         rdata, base::Hours(5)));
   }
 
   return BuildTestDnsResponse(std::move(name), dns_protocol::kTypeSRV, answers);
@@ -450,12 +453,23 @@ class MockDnsTransactionFactory::MockTransaction final : public DnsTransaction {
   MockTransaction(const MockDnsClientRuleList& rules,
                   std::string hostname,
                   uint16_t qtype,
-                  bool secure,
+                  AttemptMode attempt_mode,
                   bool force_doh_server_available,
                   SecureDnsMode secure_dns_mode,
                   ResolveContext* resolve_context,
                   bool fast_timeout)
       : hostname_(std::move(hostname)), qtype_(qtype) {
+    bool secure = false;
+    switch (attempt_mode) {
+      case AttemptMode::kClassic:
+        secure = false;
+        break;
+      case AttemptMode::kHttp:
+        secure = true;
+        break;
+      default:
+        NOTREACHED();
+    }
     // Do not allow matching any rules if transaction is secure and no DoH
     // servers are available.
     if (!secure || force_doh_server_available ||
@@ -483,12 +497,14 @@ class MockDnsTransactionFactory::MockTransaction final : public DnsTransaction {
           CHECK(dns_name.has_value());
           std::optional<DnsQuery> query(std::in_place, /*id=*/22,
                                         dns_name.value(), qtype_);
+          const uint8_t fake_rdata[] = {'f', 'a', 'k', 'e', ' ',
+                                        'r', 'd', 'a', 't', 'a'};
           switch (result->type) {
             case MockDnsClientRule::ResultType::kNoDomain:
             case MockDnsClientRule::ResultType::kEmpty:
               DCHECK(!result->response);  // Not expected to be provided.
               authority_records = {BuildTestDnsRecord(
-                  hostname_, dns_protocol::kTypeSOA, "fake rdata")};
+                  hostname_, dns_protocol::kTypeSOA, fake_rdata)};
               result_.response = DnsResponse(
                   22 /* id */, false /* is_authoritative */,
                   std::vector<DnsResourceRecord>() /* answers */,
@@ -572,8 +588,9 @@ class MockDnsTransactionFactory::MockTransaction final : public DnsTransaction {
       // completes.
       auto buffer_copy = base::MakeRefCounted<IOBufferWithSize>(
           result->response->io_buffer_size());
-      memcpy(buffer_copy->data(), result->response->io_buffer()->data(),
-             result->response->io_buffer_size());
+      buffer_copy->span().copy_from_nonoverlapping(
+          result->response->io_buffer()->first(
+              result->response->io_buffer_size()));
       result_.response = DnsResponse(std::move(buffer_copy),
                                      result->response->io_buffer_size());
       CHECK(result_.response->InitParseWithoutQuery(
@@ -670,13 +687,13 @@ std::unique_ptr<DnsTransaction> MockDnsTransactionFactory::CreateTransaction(
     std::string hostname,
     uint16_t qtype,
     const NetLogWithSource&,
-    bool secure,
+    AttemptMode attempt_mode,
     SecureDnsMode secure_dns_mode,
     ResolveContext* resolve_context,
     bool fast_timeout) {
   std::unique_ptr<MockTransaction> transaction =
       std::make_unique<MockTransaction>(rules_, std::move(hostname), qtype,
-                                        secure, force_doh_server_available_,
+                                        attempt_mode, force_doh_server_available_,
                                         secure_dns_mode, resolve_context,
                                         fast_timeout);
   if (transaction->delayed())
@@ -686,11 +703,11 @@ std::unique_ptr<DnsTransaction> MockDnsTransactionFactory::CreateTransaction(
 
 std::unique_ptr<DnsProbeRunner> MockDnsTransactionFactory::CreateDohProbeRunner(
     ResolveContext* resolve_context) {
+  if (next_probe_runner_) {
+    return std::move(next_probe_runner_);
+  }
   return std::make_unique<MockDohProbeRunner>(weak_ptr_factory_.GetWeakPtr());
 }
-
-void MockDnsTransactionFactory::AddEDNSOption(
-    std::unique_ptr<OptRecordRdata::Opt> opt) {}
 
 SecureDnsMode MockDnsTransactionFactory::GetSecureDnsModeForTest() {
   return SecureDnsMode::kAutomatic;
@@ -794,9 +811,9 @@ const DnsConfig* MockDnsClient::GetEffectiveConfig() const {
   return effective_config_.has_value() ? &effective_config_.value() : nullptr;
 }
 
-base::Value::Dict MockDnsClient::GetDnsConfigAsValueForNetLog() const {
+base::DictValue MockDnsClient::GetDnsConfigAsValueForNetLog() const {
   // This is just a stub implementation that never produces a meaningful value.
-  return base::Value::Dict();
+  return base::DictValue();
 }
 
 const DnsHosts* MockDnsClient::GetHosts() const {
@@ -1005,5 +1022,106 @@ bool MockHostResolverProc::HasBlockedRequests() const {
   base::AutoLock lock(lock_);
   return num_requests_waiting_ > num_slots_available_;
 }
+
+#if BUILDFLAG(IS_WIN)
+// CreateAdapterAddresses provides test data in a format that matches the output
+// from GetAdaptersAddresses. Specifically, it returns a pointer to an
+// IP_ADAPTER_ADDRESSES struct, which is a linked list containing pointers to
+// additional data. All elements of the linked list and data it points to is
+// stored in a single buffer passed to GetAdaptersAddresses, so to match the
+// semantics of that function, this function creates the necessary
+// IP_ADAPTER_ADDRESSES, IP_ADAPTER_DNS_SERVER_ADDRESS, and
+// sockaddr_storage structs in a single buffer.
+std::unique_ptr<IP_ADAPTER_ADDRESSES, base::FreeDeleter> CreateAdapterAddresses(
+    const std::vector<AdapterInfo>& infos) {
+  size_t num_adapters = 0;
+  size_t num_addresses = 0;
+  for (const auto& info : infos) {
+    ++num_adapters;
+    for (const auto& address : info.dns_server_addresses) {
+      if (address.empty()) {
+        break;
+      }
+      ++num_addresses;
+    }
+  }
+  // This is test-only code, so no need to check for overflow in `heap_size`
+  // computation.
+  size_t heap_size = num_adapters * sizeof(IP_ADAPTER_ADDRESSES) +
+                     num_addresses * (sizeof(IP_ADAPTER_DNS_SERVER_ADDRESS) +
+                                      sizeof(struct sockaddr_storage));
+  // `heap` layout:
+  // array of `num_adaptors` IP_ADAPTER_ADDRESSES's
+  // array of `num_addresses` IP_ADAPTER_DNS_SERVER_ADDRESS's
+  // array of `num_addresses` sockaddr_storage's.
+  std::unique_ptr<IP_ADAPTER_ADDRESSES, base::FreeDeleter> heap(
+      static_cast<IP_ADAPTER_ADDRESSES*>(malloc(heap_size)));
+
+  // SAFETY: `heap_size` bytes were allocated to heap.
+  auto buffer_span = UNSAFE_BUFFERS(
+      base::span(reinterpret_cast<uint8_t*>(heap.get()), heap_size));
+  std::ranges::fill(buffer_span, 0u);
+
+  const size_t adapters_bytes = num_adapters * sizeof(IP_ADAPTER_ADDRESSES);
+  const size_t addresses_bytes =
+      num_addresses * sizeof(IP_ADAPTER_DNS_SERVER_ADDRESS);
+  auto [adapter_bytes_span, rest1] = buffer_span.split_at(adapters_bytes);
+  auto [address_bytes_span, storage_bytes_span] =
+      rest1.split_at(addresses_bytes);
+  // SAFETY: `heap` starts with room for `num_addresses`
+  // IP_ADAPTER_DNS_SERVER_ADDRESS's.
+  auto adapters_span = UNSAFE_BUFFERS(base::span(
+      reinterpret_cast<IP_ADAPTER_ADDRESSES*>(adapter_bytes_span.data()),
+      num_adapters));
+  // SAFETY: In the middle is room for `num_addresses`
+  // IP_ADAPTER_DNS_SERVER_ADDRESS's.
+  auto addresses_span = UNSAFE_BUFFERS(
+      base::span(reinterpret_cast<IP_ADAPTER_DNS_SERVER_ADDRESS*>(
+                     address_bytes_span.data()),
+                 num_addresses));
+  // SAFETY: `heap` ends with room for `num_addresses` `sockaddr_storage`'s.
+  auto sockaddr_storage_span = UNSAFE_BUFFERS(base::span(
+      reinterpret_cast<struct sockaddr_storage*>(storage_bytes_span.data()),
+      num_addresses));
+  // This will get decremented before it is used each time an address is found.
+  size_t address_index = num_addresses;
+  for (size_t i = 0; i < num_adapters; ++i) {
+    const AdapterInfo& info = infos[i];
+    auto ports_span = base::span(info.ports);
+    auto server_address_span = base::span(info.dns_server_addresses);
+    IP_ADAPTER_ADDRESSES* adapter = &adapters_span[i];
+    if (i + 1 < num_adapters) {
+      adapter->Next = &adapters_span[i + 1];
+    }
+    adapter->IfType = info.if_type;
+    adapter->OperStatus = info.oper_status;
+    adapter->DnsSuffix = const_cast<PWCHAR>(info.dns_suffix);
+    IP_ADAPTER_DNS_SERVER_ADDRESS* address = nullptr;
+    for (size_t j = 0;
+         !server_address_span[j].empty() && j < server_address_span.size();
+         ++j) {
+      --address_index;
+      if (j == 0) {
+        address = adapter->FirstDnsServerAddress =
+            &addresses_span[address_index];
+      } else {
+        // Note that |address| is moving backwards.
+        address = address->Next = &addresses_span[address_index];
+      }
+      IPAddress ip;
+      CHECK(ip.AssignFromIPLiteral(server_address_span[j]));
+      IPEndPoint ipe = IPEndPoint(ip, ports_span[j]);
+      address->Address.lpSockaddr =
+          reinterpret_cast<LPSOCKADDR>(&sockaddr_storage_span[address_index]);
+      socklen_t length = sizeof(struct sockaddr_storage);
+      CHECK(ipe.ToSockAddr(address->Address.lpSockaddr, &length));
+      address->Address.iSockaddrLength = static_cast<int>(length);
+    }
+  }
+
+  return heap;
+}
+
+#endif  // BUILDFLAG(IS_WIN)
 
 }  // namespace net

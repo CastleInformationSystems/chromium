@@ -21,20 +21,17 @@
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/app/vector_icons/vector_icons.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/translate/translate_service.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser_actions.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/scoped_tabbed_browser_displayer.h"
 #include "chrome/browser/ui/translate/translate_bubble_model_impl.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
-#include "chrome/browser/ui/views/translate/translate_icon_view.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/theme_resources.h"
@@ -80,6 +77,7 @@
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/flex_layout_types.h"
+#include "ui/views/metadata/view_factory.h"
 #include "ui/views/style/platform_style.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
@@ -135,6 +133,31 @@ void OpenLanguageSettings(TranslateBubbleModel* model_,
 
 }  // namespace
 
+TranslateBubbleView::TranslateBubbleView(
+    views::BubbleAnchor anchor,
+    std::unique_ptr<TranslateBubbleModel> model,
+    translate::TranslateErrors error_type,
+    content::WebContents* web_contents,
+    base::OnceClosure on_closing)
+    : LocationBarBubbleDelegateView(anchor,
+                                    web_contents,
+                                    /*autosize=*/true),
+      model_(std::move(model)),
+      error_type_(error_type),
+      is_in_incognito_window_(
+          web_contents && web_contents->GetBrowserContext()->IsOffTheRecord()),
+      on_closing_(std::move(on_closing)) {
+  UpdateInsets(TranslateBubbleModel::VIEW_STATE_BEFORE_TRANSLATE);
+
+  if (web_contents) {  // web_contents can be null in unit_tests.
+    mouse_handler_ =
+        std::make_unique<WebContentMouseHandler>(this, web_contents);
+  }
+  SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+  SetFootnoteView(CreateWordmarkView());
+  SetProperty(views::kElementIdentifierKey, kIdentifier);
+}
+
 TranslateBubbleView::~TranslateBubbleView() {
   // A child view could refer to a model which is owned by this class when
   // the child view is destructed. For example, `source_language_combobox_` has
@@ -154,9 +177,6 @@ TranslateBubbleView::~TranslateBubbleView() {
   advanced_done_button_source_ = nullptr;
   advanced_done_button_target_ = nullptr;
   RemoveAllChildViews();
-  if (translate_action_item_.get()) {
-    translate_action_item_.get()->SetIsShowingBubble(false);
-  }
 }
 
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(TranslateBubbleView, kIdentifier);
@@ -212,17 +232,6 @@ void TranslateBubbleView::Init() {
 
   if (GetViewState() == TranslateBubbleModel::VIEW_STATE_ERROR) {
     model_->ShowError(error_type_);
-  }
-
-  Browser* browser = chrome::FindLastActive();
-  if (browser) {
-    translate_action_item_ =
-        actions::ActionManager::Get()
-            .FindAction(kActionShowTranslate,
-                        browser->browser_actions()->root_action_item())
-            ->GetAsWeakPtr();
-    CHECK(translate_action_item_.get());
-    translate_action_item_.get()->SetIsShowingBubble(true);
   }
 }
 
@@ -327,7 +336,7 @@ void TranslateBubbleView::ShowOptionsMenu(views::Button* source) {
   options_menu_model_ = std::make_unique<ui::SimpleMenuModel>(this);
 
   options_menu_model_->AddItemWithStringId(
-      OptionsMenuItem::CHANGE_TARGET_LANGUAGE,
+      static_cast<int>(OptionsMenuItem::kChangeTargetLanguage),
       IDS_TRANSLATE_BUBBLE_CHANGE_TARGET_LANGUAGE);
   options_menu_model_->SetElementIdentifierAt(
       options_menu_model_->GetItemCount() - 1, kChangeTargetLanguage);
@@ -341,26 +350,26 @@ void TranslateBubbleView::ShowOptionsMenu(views::Button* source) {
   if (!is_in_incognito_window_ &&
       source_language_code != language_detection::kUnknownLanguageCode) {
     options_menu_model_->AddCheckItem(
-        OptionsMenuItem::ALWAYS_TRANSLATE_LANGUAGE,
+        static_cast<int>(OptionsMenuItem::kAlwaysTranslateLanguage),
         l10n_util::GetStringFUTF16(IDS_TRANSLATE_BUBBLE_ALWAYS_TRANSLATE_LANG,
                                    source_language));
   }
 
   if (source_language_code != language_detection::kUnknownLanguageCode) {
     options_menu_model_->AddCheckItem(
-        OptionsMenuItem::NEVER_TRANSLATE_LANGUAGE,
+        static_cast<int>(OptionsMenuItem::kNeverTranslateLanguage),
         l10n_util::GetStringFUTF16(IDS_TRANSLATE_BUBBLE_NEVER_TRANSLATE_LANG,
                                    source_language));
   }
 
   if (model_->CanAddSiteToNeverPromptList()) {
     options_menu_model_->AddCheckItem(
-        OptionsMenuItem::NEVER_TRANSLATE_SITE,
+        static_cast<int>(OptionsMenuItem::kNeverTranslateSite),
         l10n_util::GetStringUTF16(IDS_TRANSLATE_BUBBLE_NEVER_TRANSLATE_SITE));
   }
 
   options_menu_model_->AddItem(
-      OptionsMenuItem::CHANGE_SOURCE_LANGUAGE,
+      static_cast<int>(OptionsMenuItem::kChangeSourceLanguage),
       l10n_util::GetStringFUTF16(IDS_TRANSLATE_BUBBLE_CHANGE_SOURCE_LANGUAGE,
                                  source_language));
   options_menu_model_->SetElementIdentifierAt(
@@ -369,7 +378,7 @@ void TranslateBubbleView::ShowOptionsMenu(views::Button* source) {
   if (!is_in_incognito_window_ &&
       base::FeatureList::IsEnabled(language::kTranslateOpenSettings)) {
     options_menu_model_->AddItem(
-        OptionsMenuItem::OPEN_LANGUAGE_SETTINGS,
+        static_cast<int>(OptionsMenuItem::kOpenLanguageSettings),
         l10n_util::GetStringUTF16(IDS_TRANSLATE_BUBBLE_OPEN_LANGUAGE_SETTINGS));
     options_menu_model_->SetElementIdentifierAt(
         options_menu_model_->GetItemCount() - 1, kOpenLanguageSettings);
@@ -385,11 +394,11 @@ void TranslateBubbleView::ShowOptionsMenu(views::Button* source) {
 
 bool TranslateBubbleView::IsCommandIdChecked(int command_id) const {
   switch (command_id) {
-    case OptionsMenuItem::NEVER_TRANSLATE_LANGUAGE:
+    case static_cast<int>(OptionsMenuItem::kNeverTranslateLanguage):
       return should_never_translate_language_;
-    case OptionsMenuItem::NEVER_TRANSLATE_SITE:
+    case static_cast<int>(OptionsMenuItem::kNeverTranslateSite):
       return should_never_translate_site_;
-    case OptionsMenuItem::ALWAYS_TRANSLATE_LANGUAGE:
+    case static_cast<int>(OptionsMenuItem::kAlwaysTranslateLanguage):
       return should_always_translate_;
     default:
       NOTREACHED();
@@ -402,7 +411,7 @@ bool TranslateBubbleView::IsCommandIdEnabled(int command_id) const {
 
 void TranslateBubbleView::ExecuteCommand(int command_id, int event_flags) {
   switch (command_id) {
-    case OptionsMenuItem::ALWAYS_TRANSLATE_LANGUAGE:
+    case static_cast<int>(OptionsMenuItem::kAlwaysTranslateLanguage):
       should_always_translate_ = !should_always_translate_;
       model_->SetAlwaysTranslate(should_always_translate_);
       if (should_always_translate_) {
@@ -417,7 +426,7 @@ void TranslateBubbleView::ExecuteCommand(int command_id, int event_flags) {
       UpdateChildVisibilities();
       break;
 
-    case OptionsMenuItem::NEVER_TRANSLATE_LANGUAGE:
+    case static_cast<int>(OptionsMenuItem::kNeverTranslateLanguage):
       should_never_translate_language_ = !should_never_translate_language_;
       if (should_never_translate_language_) {
         should_always_translate_ = false;
@@ -429,7 +438,7 @@ void TranslateBubbleView::ExecuteCommand(int command_id, int event_flags) {
       }
       break;
 
-    case OptionsMenuItem::NEVER_TRANSLATE_SITE:
+    case static_cast<int>(OptionsMenuItem::kNeverTranslateSite):
       should_never_translate_site_ = !should_never_translate_site_;
       if (should_never_translate_site_) {
         model_->SetNeverTranslateSite(true);
@@ -439,15 +448,15 @@ void TranslateBubbleView::ExecuteCommand(int command_id, int event_flags) {
       }
       break;
 
-    case OptionsMenuItem::CHANGE_TARGET_LANGUAGE:
+    case static_cast<int>(OptionsMenuItem::kChangeTargetLanguage):
       SwitchView(TranslateBubbleModel::VIEW_STATE_TARGET_LANGUAGE);
       break;
 
-    case OptionsMenuItem::CHANGE_SOURCE_LANGUAGE:
+    case static_cast<int>(OptionsMenuItem::kChangeSourceLanguage):
       SwitchView(TranslateBubbleModel::VIEW_STATE_SOURCE_LANGUAGE);
       break;
 
-    case OptionsMenuItem::OPEN_LANGUAGE_SETTINGS:
+    case static_cast<int>(OptionsMenuItem::kOpenLanguageSettings):
       OpenLanguageSettings(model(), web_contents());
       break;
 
@@ -479,31 +488,6 @@ void TranslateBubbleView::SetViewState(translate::TranslateStep step,
         TranslateBubbleModelImpl::TranslateStepToViewState(step);
     SwitchView(state);
   }
-}
-
-TranslateBubbleView::TranslateBubbleView(
-    views::View* anchor_view,
-    std::unique_ptr<TranslateBubbleModel> model,
-    translate::TranslateErrors error_type,
-    content::WebContents* web_contents,
-    base::OnceClosure on_closing)
-    : LocationBarBubbleDelegateView(anchor_view,
-                                    web_contents,
-                                    /*autosize=*/true),
-      model_(std::move(model)),
-      error_type_(error_type),
-      is_in_incognito_window_(
-          web_contents && web_contents->GetBrowserContext()->IsOffTheRecord()),
-      on_closing_(std::move(on_closing)) {
-  UpdateInsets(TranslateBubbleModel::VIEW_STATE_BEFORE_TRANSLATE);
-
-  if (web_contents) {  // web_contents can be null in unit_tests.
-    mouse_handler_ =
-        std::make_unique<WebContentMouseHandler>(this, web_contents);
-  }
-  SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
-  SetFootnoteView(CreateWordmarkView());
-  SetProperty(views::kElementIdentifierKey, kIdentifier);
 }
 
 views::View* TranslateBubbleView::GetCurrentView() const {

@@ -172,7 +172,9 @@ void ExtensionUpdateClientBaseTest::CreatedBrowserMainParts(
 
 void ExtensionUpdateClientBaseTest::SetUpOnMainThread() {
   ExtensionBrowserTest::SetUpOnMainThread();
+#if BUILDFLAG(IS_CHROMEOS)
   extensions::browsertest_util::CreateAndInitializeLocalCache();
+#endif
 
   update_service_ =
       extensions::UpdateServiceFactory::GetForBrowserContext(profile());
@@ -219,7 +221,7 @@ ExtensionUpdateClientBaseTest::WaitOnComponentUpdaterCompleteEvent(
 
 bool ExtensionUpdateClientBaseTest::OnRequest(
     content::URLLoaderInterceptor::RequestParams* params) {
-  if (params->url_request.url.host() != "localhost") {
+  if (params->url_request.url.GetHost() != "localhost") {
     return false;
   }
 

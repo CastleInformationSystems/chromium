@@ -26,7 +26,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_CSS_CSS_GRADIENT_VALUE_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_CSS_CSS_GRADIENT_VALUE_H_
 
-#include "base/memory/scoped_refptr.h"
+#include <memory>
+
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/css/css_color.h"
 #include "third_party/blink/renderer/core/css/css_identifier_value.h"
@@ -40,6 +41,7 @@ namespace blink {
 class Color;
 class Gradient;
 class Document;
+class StyleResolverState;
 
 namespace cssvalue {
 
@@ -99,7 +101,7 @@ class CSSGradientValue : public CSSImageGeneratorValue {
   using ContainerSizes = CSSToLengthConversionData::ContainerSizes;
 
   scoped_refptr<Image> GetImage(const ImageResourceObserver&,
-                                const Document&,
+                                const Node&,
                                 const ComputedStyle& style,
                                 const ContainerSizes&,
                                 const gfx::SizeF&) const;
@@ -116,6 +118,9 @@ class CSSGradientValue : public CSSImageGeneratorValue {
   CSSGradientType GradientType() const { return gradient_type_; }
 
   bool KnownToBeOpaque(const Document&, const ComputedStyle&) const;
+  const CSSGradientValue& ResolveValuesIfNeeded(
+      const StyleResolverState&) const;
+  CSSGradientValue& ResolveValuesIfNeeded(const StyleResolverState&);
   CSSGradientValue* ComputedCSSValue(const ComputedStyle&,
                                      bool allow_visited_style,
                                      CSSValuePhase value_phase) const;
@@ -191,13 +196,16 @@ class CSSLinearGradientValue final : public CSSGradientValue {
   String CustomCSSText() const;
 
   // Create the gradient for a given size.
-  scoped_refptr<Gradient> CreateGradient(const CSSToLengthConversionData&,
-                                         const gfx::SizeF&,
-                                         const Document&,
-                                         const ComputedStyle&) const;
+  std::unique_ptr<Gradient> CreateGradient(const CSSToLengthConversionData&,
+                                           const gfx::SizeF&,
+                                           const Document&,
+                                           const ComputedStyle&) const;
 
   bool Equals(const CSSLinearGradientValue&) const;
 
+  const CSSLinearGradientValue& ResolveValuesIfNeeded(
+      const StyleResolverState&) const;
+  CSSLinearGradientValue& ResolveValuesIfNeeded(const StyleResolverState&);
   CSSLinearGradientValue* ComputedCSSValue(const ComputedStyle&,
                                            bool allow_visited_style,
                                            CSSValuePhase value_phase) const;
@@ -205,9 +213,20 @@ class CSSLinearGradientValue final : public CSSGradientValue {
   bool IsUsingCurrentColor() const;
   bool IsUsingContainerRelativeUnits() const;
 
+  bool HasRandomFunctions() const {
+    return (first_x_ && first_x_->HasRandomFunctions()) ||
+           (first_y_ && first_y_->HasRandomFunctions()) ||
+           (second_x_ && second_x_->HasRandomFunctions()) ||
+           (second_y_ && second_y_->HasRandomFunctions()) ||
+           (angle_ && angle_->HasRandomFunctions());
+  }
+
   void TraceAfterDispatch(blink::Visitor*) const;
 
  private:
+  CSSLinearGradientValue* ResolveValuesAndCreateCopyIfNeeded(
+      const StyleResolverState&) const;
+
   // Any of these may be null.
   Member<const CSSValue> first_x_;
   Member<const CSSValue> first_y_;
@@ -293,13 +312,16 @@ class CORE_EXPORT CSSRadialGradientValue final : public CSSGradientValue {
   void SetEndVerticalSize(CSSPrimitiveValue* val) { end_vertical_size_ = val; }
 
   // Create the gradient for a given size.
-  scoped_refptr<Gradient> CreateGradient(const CSSToLengthConversionData&,
-                                         const gfx::SizeF&,
-                                         const Document&,
-                                         const ComputedStyle&) const;
+  std::unique_ptr<Gradient> CreateGradient(const CSSToLengthConversionData&,
+                                           const gfx::SizeF&,
+                                           const Document&,
+                                           const ComputedStyle&) const;
 
   bool Equals(const CSSRadialGradientValue&) const;
 
+  const CSSRadialGradientValue& ResolveValuesIfNeeded(
+      const StyleResolverState&) const;
+  CSSRadialGradientValue& ResolveValuesIfNeeded(const StyleResolverState&);
   CSSRadialGradientValue* ComputedCSSValue(const ComputedStyle&,
                                            bool allow_visited_style,
                                            CSSValuePhase value_phase) const;
@@ -307,9 +329,26 @@ class CORE_EXPORT CSSRadialGradientValue final : public CSSGradientValue {
   bool IsUsingCurrentColor() const;
   bool IsUsingContainerRelativeUnits() const;
 
+  bool HasRandomFunctions() const {
+    return (first_x_ && first_x_->HasRandomFunctions()) ||
+           (first_y_ && first_y_->HasRandomFunctions()) ||
+           (second_x_ && second_x_->HasRandomFunctions()) ||
+           (second_y_ && second_y_->HasRandomFunctions()) ||
+           (first_radius_ && first_radius_->HasRandomFunctions()) ||
+           (second_radius_ && second_radius_->HasRandomFunctions()) ||
+           (shape_ && shape_->HasRandomFunctions()) ||
+           (sizing_behavior_ && sizing_behavior_->HasRandomFunctions()) ||
+           (end_horizontal_size_ &&
+            end_horizontal_size_->HasRandomFunctions()) ||
+           (end_vertical_size_ && end_vertical_size_->HasRandomFunctions());
+  }
+
   void TraceAfterDispatch(blink::Visitor*) const;
 
  private:
+  CSSRadialGradientValue* ResolveValuesAndCreateCopyIfNeeded(
+      const StyleResolverState&) const;
+
   // Any of these may be null.
   Member<const CSSValue> first_x_;
   Member<const CSSValue> first_y_;
@@ -343,13 +382,16 @@ class CSSConicGradientValue final : public CSSGradientValue {
   String CustomCSSText() const;
 
   // Create the gradient for a given size.
-  scoped_refptr<Gradient> CreateGradient(const CSSToLengthConversionData&,
-                                         const gfx::SizeF&,
-                                         const Document&,
-                                         const ComputedStyle&) const;
+  std::unique_ptr<Gradient> CreateGradient(const CSSToLengthConversionData&,
+                                           const gfx::SizeF&,
+                                           const Document&,
+                                           const ComputedStyle&) const;
 
   bool Equals(const CSSConicGradientValue&) const;
 
+  const CSSConicGradientValue& ResolveValuesIfNeeded(
+      const StyleResolverState&) const;
+  CSSConicGradientValue& ResolveValuesIfNeeded(const StyleResolverState&);
   CSSConicGradientValue* ComputedCSSValue(const ComputedStyle&,
                                           bool allow_visited_style,
                                           CSSValuePhase value_phase) const;
@@ -357,9 +399,18 @@ class CSSConicGradientValue final : public CSSGradientValue {
   bool IsUsingCurrentColor() const;
   bool IsUsingContainerRelativeUnits() const;
 
+  bool HasRandomFunctions() const {
+    return (x_ && x_->HasRandomFunctions()) ||
+           (y_ && y_->HasRandomFunctions()) ||
+           (from_angle_ && from_angle_->HasRandomFunctions());
+  }
+
   void TraceAfterDispatch(blink::Visitor*) const;
 
  private:
+  CSSConicGradientValue* ResolveValuesAndCreateCopyIfNeeded(
+      const StyleResolverState&) const;
+
   // Any of these may be null.
   Member<const CSSValue> x_;
   Member<const CSSValue> y_;
@@ -382,16 +433,23 @@ class CSSConstantGradientValue final : public CSSGradientValue {
   String CustomCSSText() const { return color_->CssText(); }
 
   // Create the gradient for a given size.
-  scoped_refptr<Gradient> CreateGradient(const CSSToLengthConversionData&,
-                                         const gfx::SizeF&,
-                                         const Document&,
-                                         const ComputedStyle&) const;
+  std::unique_ptr<Gradient> CreateGradient(const CSSToLengthConversionData&,
+                                           const gfx::SizeF&,
+                                           const Document&,
+                                           const ComputedStyle&) const;
 
   bool KnownToBeOpaque(const Document&, const ComputedStyle&) const;
   bool Equals(const CSSConstantGradientValue&) const;
   CSSConstantGradientValue* ComputedCSSValue(const ComputedStyle&,
                                              bool allow_visited_style,
                                              CSSValuePhase value_phase) const;
+  const CSSConstantGradientValue& ResolveValuesIfNeeded(
+      const StyleResolverState&) const;
+  CSSConstantGradientValue& ResolveValuesIfNeeded(const StyleResolverState&);
+
+  bool HasRandomFunctions() const {
+    return color_ && color_->HasRandomFunctions();
+  }
 
   void TraceAfterDispatch(blink::Visitor*) const;
 

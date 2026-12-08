@@ -11,6 +11,7 @@
 #include <string>
 #include <utility>
 
+#include "base/compiler_specific.h"
 #include "base/containers/heap_array.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
@@ -19,12 +20,15 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_span.h"
+#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/time/tick_clock.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "media/base/audio_bus.h"
 #include "media/base/audio_codecs.h"
 #include "media/base/audio_sample_types.h"
 #include "media/cast/common/rtp_time.h"
@@ -32,6 +36,7 @@
 #include "media/cast/constants.h"
 #include "third_party/openscreen/src/cast/streaming/public/encoded_frame.h"
 #include "third_party/opus/src/include/opus.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 #if BUILDFLAG(IS_APPLE)
 #include <AudioToolbox/AudioToolbox.h>
@@ -60,6 +65,8 @@ struct OpusEncoderDeleter {
 class AudioEncoder::ImplBase
     : public base::RefCountedThreadSafe<AudioEncoder::ImplBase> {
  public:
+  REQUIRE_ADOPTION_FOR_REFCOUNTED_TYPE();
+
   ImplBase(const scoped_refptr<CastEnvironment>& cast_environment,
            AudioCodec codec,
            int num_channels,
@@ -167,10 +174,10 @@ class AudioEncoder::ImplBase
       audio_frame->capture_begin_time = frame_capture_time_;
       audio_frame->capture_end_time = frame_capture_time_;
 
-      TRACE_EVENT_NESTABLE_ASYNC_BEGIN2(
-          "cast.stream", "Audio Encode", TRACE_ID_LOCAL(audio_frame.get()),
-          "frame_id", frame_id_.lower_32_bits(), "rtp_timestamp",
-          frame_rtp_timestamp_.lower_32_bits());
+      TRACE_EVENT_BEGIN("cast.stream", "Audio Encode",
+                        perfetto::Track::FromPointer(audio_frame.get()),
+                        "frame_id", frame_id_.lower_32_bits(), "rtp_timestamp",
+                        frame_rtp_timestamp_.lower_32_bits());
 
       audio_frame->data = EncodeFromFilledBuffer();
       if (!audio_frame->data.empty()) {
@@ -178,8 +185,8 @@ class AudioEncoder::ImplBase
         // by the signal duration.
         audio_frame->encoder_utilization =
             (base::TimeTicks::Now() - start_time) / frame_duration_;
-        TRACE_EVENT_NESTABLE_ASYNC_END1(
-            "cast.stream", "Audio Encode", TRACE_ID_LOCAL(audio_frame.get()),
+        TRACE_EVENT_END(
+            "cast.stream", perfetto::Track::FromPointer(audio_frame.get()),
             "encoder_utilization", audio_frame->encoder_utilization);
 
         audio_frame->encode_completion_time = cast_environment_->NowTicks();
@@ -320,9 +327,10 @@ class AudioEncoder::OpusImpl final : public AudioEncoder::ImplBase {
                                  int num_samples) final {
     DCHECK_EQ(audio_bus->channels(), num_channels_);
     base::span<float> dest =
-        buffer_.subspan(buffer_fill_offset * num_channels_);
-    audio_bus->ToInterleavedPartial<Float32SampleTypeTraits>(
-        source_offset, num_samples, dest.data());
+        buffer_.subspan(buffer_fill_offset * num_channels_,
+                        static_cast<size_t>(num_samples * num_channels_));
+    audio_bus->ToInterleavedPartial<Float32SampleTypeTraits>(source_offset,
+                                                             dest);
   }
 
   base::HeapArray<uint8_t> EncodeFromFilledBuffer() final {
@@ -446,8 +454,7 @@ class AudioEncoder::AppleAacImpl final : public AudioEncoder::ImplBase {
     in_asbd.mReserved = 0;
 
     // Request AAC-LC encoding, with no downmixing or downsampling.
-    AudioStreamBasicDescription out_asbd;
-    memset(&out_asbd, 0, sizeof(AudioStreamBasicDescription));
+    AudioStreamBasicDescription out_asbd = {};
     out_asbd.mSampleRate = sampling_rate;
     out_asbd.mFormatID = kAudioFormatMPEG4AAC;
     out_asbd.mChannelsPerFrame = num_channels_;
@@ -561,7 +568,7 @@ class AudioEncoder::AppleAacImpl final : public AudioEncoder::ImplBase {
     }
 
     // Copy the samples into the input buffer.
-    DCHECK_EQ(input_bus_->channel(0), input_buffer_->channel(0));
+    DCHECK_EQ(input_bus_->channel(0).data(), input_buffer_->channel(0).data());
     audio_bus->CopyPartialFramesTo(source_offset, num_samples,
                                    buffer_fill_offset, input_buffer_.get());
   }
@@ -630,7 +637,7 @@ class AudioEncoder::AppleAacImpl final : public AudioEncoder::ImplBase {
       auto& buffer = UNSAFE_BUFFERS(io_data->mBuffers[i_buf]);
       buffer.mNumberChannels = 1;
       buffer.mDataByteSize = sizeof(float) * *io_num_packets;
-      buffer.mData = input_bus.channel(i_buf);
+      buffer.mData = input_bus.channel(i_buf).data();
     }
 
     // Reset the input bus back to the input buffer. See the comment on
@@ -737,13 +744,15 @@ AudioEncoder::AudioEncoder(
   DETACH_FROM_THREAD(insert_thread_checker_);
   switch (codec) {
     case AudioCodec::kOpus:
-      impl_ = new OpusImpl(cast_environment, num_channels, sampling_rate,
-                           bitrate, std::move(frame_encoded_callback));
+      impl_ = base::MakeRefCounted<OpusImpl>(cast_environment, num_channels,
+                                             sampling_rate, bitrate,
+                                             std::move(frame_encoded_callback));
       break;
 #if BUILDFLAG(IS_APPLE)
     case AudioCodec::kAAC:
-      impl_ = new AppleAacImpl(cast_environment, num_channels, sampling_rate,
-                               bitrate, std::move(frame_encoded_callback));
+      impl_ = base::MakeRefCounted<AppleAacImpl>(
+          cast_environment, num_channels, sampling_rate, bitrate,
+          std::move(frame_encoded_callback));
       break;
 #endif  // BUILDFLAG(IS_MAC)
     default:

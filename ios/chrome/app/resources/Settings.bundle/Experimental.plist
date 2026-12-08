@@ -36,16 +36,6 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
-			<string>Reset First Follow</string>
-			<key>Key</key>
-			<string>ResetFirstFollow</string>
-			<key>DefaultValue</key>
-			<false/>
-		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSToggleSwitchSpecifier</string>
-			<key>Title</key>
 			<string>Always show First Follow</string>
 			<key>Key</key>
 			<string>AlwaysShowFirstFollow</string>
@@ -84,16 +74,6 @@
 		</dict>
 		<dict>
 			<key>Type</key>
-			<string>PSToggleSwitchSpecifier</string>
-			<key>Title</key>
-			<string>Always show Follow IPH</string>
-			<key>Key</key>
-			<string>AlwaysShowFollowIPH</string>
-			<key>DefaultValue</key>
-			<false/>
-		</dict>
-		<dict>
-			<key>Type</key>
 			<string>PSChildPaneSpecifier</string>
 			<key>Title</key>
 			<string>Feed Refresh Settings</string>
@@ -105,6 +85,38 @@
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
 			<string>UI Settings</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Title</key>
+			<string>Home Surface Background Time</string>
+			<key>Key</key>
+			<string>HomeSurfaceDuration</string>
+			<key>DefaultValue</key>
+			<integer>0</integer>
+			<key>Values</key>
+			<array>
+				<integer>-1</integer>
+				<integer>10</integer>
+				<integer>3600</integer>
+			</array>
+			<key>Titles</key>
+			<array>
+				<string>Instant Trigger</string>
+				<string>10 Seconds</string>
+				<string>1 Hour</string>
+			</array>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Show Catalog Items</string>
+			<key>Key</key>
+			<string>ShowCatalogItems</string>
+			<key>DefaultValue</key>
+			<false/>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -152,9 +164,9 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
-			<string>Force Upgrade Promo</string>
+			<string>Ignore Device Locale Conditions</string>
 			<key>Key</key>
-			<string>UpgradePromoForceEnabled</string>
+			<string>IgnoreDeviceLocaleConditions</string>
 			<key>DefaultValue</key>
 			<false/>
 		</dict>
@@ -172,20 +184,32 @@
 				<string></string>
 				<string>promos_manager::Promo::AppStoreRating</string>
 				<string>promos_manager::Promo::DefaultBrowser</string>
+				<string>promos_manager::Promo::DefaultBrowserRemindMeLater</string>
+				<string>promos_manager::Promo::AllTabsDefaultBrowser</string>
+				<string>promos_manager::Promo::MadeForIOSDefaultBrowser</string>
+				<string>promos_manager::Promo::StaySafeDefaultBrowser</string>
+				<string>promos_manager::Promo::DefaultBrowserOffCycle</string>
 				<string>promos_manager::Promo::PostRestoreDefaultBrowserAlert</string>
-				<string>promos_manager::Promo::OmniboxPosition</string>
 				<string>promos_manager::Promo::DockingPromo</string>
-				<string>promos_manager::Promo::PostDefaultAbandonment</string>
+				<string>promos_manager::Promo::BWGPromo</string>
+				<string>promos_manager::Promo::FullscreenSignin</string>
+				<string>promos_manager::Promo::WelcomeBack</string>
 			</array>
 			<key>Titles</key>
 			<array>
 				<string>Disabled (No Promos Forced)</string>
 				<string>App Store Rating</string>
 				<string>Default Browser</string>
+				<string>Default Browser Reminder</string>
+				<string>Default Browser &quot;All Tabs&quot; version</string>
+				<string>Default Browser &quot;Made for iOS&quot; version</string>
+				<string>Default Browser &quot;Stay safe&quot; version</string>
+				<string>Default Browser off-cycle version</string>
 				<string>Post Restore Default Browser Alert</string>
-				<string>Omnibox Position</string>
 				<string>Docking Promo</string>
-				<string>Post-Default Browser Abandonment Alert</string>
+				<string>BWG Promo</string>
+				<string>Fullscreen sign-in</string>
+				<string>Welcome Back Promo</string>
 			</array>
 		</dict>
 		<dict>
@@ -410,34 +434,6 @@
 			<key>Type</key>
 			<string>PSMultiValueSpecifier</string>
 			<key>Title</key>
-			<string>Tab Resumption force Decoration</string>
-			<key>Key</key>
-			<string>TabResumptionDecorationOverride</string>
-			<key>DefaultValue</key>
-			<string></string>
-			<key>Values</key>
-			<array>
-				<string></string>
-				<string>MostRecent</string>
-				<string>FrequentlyVisited</string>
-				<string>FrequentlyVisitedAtTime</string>
-				<string>VisitedSomeTimeAgoRecent</string>
-				<string>VisitedSomeTimeAgoOld</string>
-			</array>
-			<key>Titles</key>
-			<array>
-				<string>Unset</string>
-				<string>Most recent</string>
-				<string>Frequently visited</string>
-				<string>Frequently visited at time</string>
-				<string>Visited some time ago (recent)</string>
-				<string>Visited some time ago (old)</string>
-			</array>
-		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSMultiValueSpecifier</string>
-			<key>Title</key>
 			<string>Tips (Magic Stack) State</string>
 			<key>Key</key>
 			<string>TipsMagicStackStateOverride</string>
@@ -599,6 +595,120 @@
 			<string>Enable AI Prototyping Menu</string>
 			<key>Key</key>
 			<string>EnableAIPrototypingMenu</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Title</key>
+			<string>Forced Tips Notification</string>
+			<key>Key</key>
+			<string>ForcedTipsNotificationType</string>
+			<key>DefaultValue</key>
+			<integer>0</integer>
+			<key>Values</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+				<integer>5</integer>
+				<integer>6</integer>
+				<integer>7</integer>
+				<integer>8</integer>
+				<integer>9</integer>
+				<integer>10</integer>
+				<integer>11</integer>
+				<integer>13</integer>
+			</array>
+			<key>Titles</key>
+			<array>
+				<string>Unset</string>
+				<string>Default Browser</string>
+				<string>Whats New</string>
+				<string>Sign In</string>
+				<string>Set Up List</string>
+				<string>Docking</string>
+				<string>Omnibox Position</string>
+				<string>Lens</string>
+				<string>Enhanced Safe Browsing</string>
+				<string>Lens Overlay</string>
+				<string>CPE</string>
+				<string>Trusted Vault</string>
+			</array>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Title</key>
+			<string>Tips Notification Trigger</string>
+			<key>Key</key>
+			<string>TipsNotificationTrigger</string>
+			<key>DefaultValue</key>
+			<integer>0</integer>
+			<key>Values</key>
+			<array>
+				<integer>0</integer>
+				<integer>5</integer>
+				<integer>10</integer>
+				<integer>30</integer>
+			</array>
+			<key>Titles</key>
+			<array>
+				<string>Unset</string>
+				<string>5 Seconds</string>
+				<string>10 Seconds</string>
+				<string>30 Seconds</string>
+			</array>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Disable Composebox AIM eligibility</string>
+			<key>Key</key>
+			<string>ForceDisableAIMEligibility</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Disable Composebox Create Images eligibility</string>
+			<key>Key</key>
+			<string>ForceDisableCreateImagesEligibility</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Disable Composebox Canvas eligibility</string>
+			<key>Key</key>
+			<string>ForceDisableCanvasEligibility</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Disable Composebox Deep Search eligibility</string>
+			<key>Key</key>
+			<string>ForceDisableDeepSearchEligibility</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Disable Composebox Pdf Upload eligibility</string>
+			<key>Key</key>
+			<string>ForceDisablePdfUploadEligibility</string>
 			<key>DefaultValue</key>
 			<false/>
 		</dict>
@@ -827,6 +937,20 @@
 			<string>AlternateOriginServerHost</string>
 			<key>DefaultValue</key>
 			<string></string>
+			<key>AutocorrectionType</key>
+			<string>No</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTextFieldSpecifier</string>
+			<key>Title</key>
+			<string>Lens Result Panel GWS URL</string>
+			<key>Key</key>
+			<string>LensResultPanelGwsURL</string>
+			<key>DefaultValue</key>
+			<string></string>
+			<key>KeyboardType</key>
+			<string>URL</string>
 			<key>AutocorrectionType</key>
 			<string>No</string>
 		</dict>

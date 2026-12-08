@@ -4,14 +4,18 @@
 
 #include "third_party/blink/renderer/modules/cookie_store/cookie_store.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "net/base/features.h"
-#include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_inclusion_status.h"
+#include "net/cookies/cookie_util.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "services/network/public/mojom/restricted_cookie_manager.mojom-blink.h"
+#include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
@@ -36,6 +40,7 @@
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
 namespace blink {
@@ -65,14 +70,14 @@ network::mojom::blink::CookieManagerGetOptionsPtr ToBackendOptions(
 }
 
 // Returns no value if and only if an exception is thrown.
-std::unique_ptr<net::CanonicalCookie> ToCanonicalCookie(
+network::mojom::blink::RestrictedCanonicalCookieParamsPtr ToCookieParams(
     const KURL& cookie_url,
     const CookieInit* options,
     ExceptionState& exception_state,
-    net::CookieInclusionStatus& status_out) {
+    ExecutionContext* execution_context) {
   const String& name = options->name();
   const String& value = options->value();
-  if (name.empty() && value.Contains('=')) {
+  if (name.empty() && value.contains('=')) {
     exception_state.ThrowTypeError(
         "Cookie value cannot contain '=' if the name is empty");
     return nullptr;
@@ -82,16 +87,52 @@ std::unique_ptr<net::CanonicalCookie> ToCanonicalCookie(
         "Cookie name and value both cannot be empty");
     return nullptr;
   }
+  if (name.contains('=')) {
+    exception_state.ThrowTypeError("Cookie name cannot contain '='");
+    return nullptr;
+  }
 
-  base::Time expires = options->hasExpiresNonNull()
-                           ? base::Time::FromMillisecondsSinceUnixEpoch(
-                                 options->expiresNonNull())
-                           : base::Time();
+  base::Time expiry_time;
+  if (base::FeatureList::IsEnabled(blink::features::kCookieStoreAPIMaxAge) &&
+      options->hasMaxAge()) {
+    UseCounter::Count(execution_context, WebFeature::kCookieStoreMaxAge);
+    if (options->expires().has_value()) {
+      // If both maxAge and expires are provided, throw an error.
+      exception_state.ThrowTypeError(
+          "Cookie expires and maxAge cannot both be specified");
+      return nullptr;
+    }
+    const int64_t max_age = options->maxAge().value();
+    // "If delta-seconds is less than or equal to zero (0), let expiry-
+    // time be the earliest representable date and time. Otherwise, let the
+    // expiry-time be the current date and time plus delta-seconds seconds."
+    expiry_time = (max_age <= 0) ? base::Time().Min()
+                                 : base::Time::Now() + base::Seconds(max_age);
 
-  String cookie_url_host = cookie_url.Host().ToString();
+  } else if (options->expires().has_value()) {
+    expiry_time =
+        base::Time::FromMillisecondsSinceUnixEpoch(options->expires().value());
+  }
+
   String domain;
+  // Trying to set `__http-` prefixed cookie will be rejected further down by
+  // CreateSanitizedCookie regardless of the condition below. Its role is to
+  // provide a more meaningful exception message than "Cookie was malformed..".
+  const bool is_http_prefix = name.StartsWithIgnoringAsciiCase("__http-");
+  const bool is_host_http_prefix =
+      name.StartsWithIgnoringAsciiCase("__host-http-");
+  if (is_http_prefix || is_host_http_prefix) {
+    StringBuilder builder;
+    UNSAFE_TODO(builder.AppendFormat(
+        "Cookies with \"%s\" prefix cannot be set using the CookieStore API.",
+        is_http_prefix ? "__Http-" : "__Host-Http-"));
+    exception_state.ThrowTypeError(builder.ToString());
+    return nullptr;
+  }
+  const bool is_host_prefixed_cookie =
+      name.StartsWithIgnoringAsciiCase("__host-");
   if (!options->domain().IsNull()) {
-    if (name.StartsWith("__Host-")) {
+    if (is_host_prefixed_cookie) {
       exception_state.ThrowTypeError(
           "Cookies with \"__Host-\" prefix cannot have a domain");
       return nullptr;
@@ -99,33 +140,40 @@ std::unique_ptr<net::CanonicalCookie> ToCanonicalCookie(
     // The leading dot (".") from the domain attribute is stripped in the
     // Set-Cookie header, for compatibility. This API doesn't have compatibility
     // constraints, so reject the edge case outright.
-    if (options->domain().StartsWith(".")) {
+    if (options->domain().starts_with('.')) {
       exception_state.ThrowTypeError("Cookie domain cannot start with \".\"");
       return nullptr;
     }
 
-    domain = String(".") + options->domain();
-    if (!cookie_url_host.EndsWith(domain) &&
-        cookie_url_host != options->domain()) {
+    domain = StrCat({".", options->domain()}).LowerASCII();
+    net::CookieInclusionStatus status;
+    if (!net::cookie_util::GetCookieDomainWithString(GURL(cookie_url),
+                                                     domain.Utf8(), status)) {
       exception_state.ThrowTypeError(
           "Cookie domain must domain-match current host");
       return nullptr;
     }
   }
 
+  // If `options` has a supplied `path`, and the `path` is empty, this implies
+  // the caller intentionally set this option to be the empty string.
+  // We log when this happens to see how common it is for scripts to do this.
+  if (options->hasPath() && options->path().empty()) {
+    UseCounter::Count(execution_context, WebFeature::kCookieStoreEmptyPath);
+  }
   String path = options->path();
   if (!path.empty()) {
-    if (name.StartsWith("__Host-") && path != "/") {
+    if (is_host_prefixed_cookie && path != "/") {
       exception_state.ThrowTypeError(
           "Cookies with \"__Host-\" prefix cannot have a non-\"/\" path");
       return nullptr;
     }
-    if (!path.StartsWith("/")) {
+    if (!path.starts_with('/')) {
       exception_state.ThrowTypeError("Cookie path must start with \"/\"");
       return nullptr;
     }
-    if (!path.EndsWith("/")) {
-      path = path + String("/");
+    if (!path.ends_with('/')) {
+      path = StrCat({path, "/"});
     }
   }
 
@@ -139,46 +187,34 @@ std::unique_ptr<net::CanonicalCookie> ToCanonicalCookie(
   // insecure origins. file:// are excluded too for consistency with
   // document.cookie.
   if (!network::IsUrlPotentiallyTrustworthy(GURL(cookie_url)) ||
-      base::Contains(url::GetLocalSchemes(), cookie_url.Protocol().Ascii())) {
+      std::ranges::contains(url::GetLocalSchemes(),
+                            cookie_url.Protocol().Ascii())) {
     exception_state.ThrowTypeError(
         "Cannot modify a secure cookie on insecure origin");
     return nullptr;
   }
 
-  net::CookieSameSite same_site;
-  if (options->sameSite() == "strict") {
-    same_site = net::CookieSameSite::STRICT_MODE;
-  } else if (options->sameSite() == "lax") {
-    same_site = net::CookieSameSite::LAX_MODE;
-  } else {
-    DCHECK_EQ(options->sameSite(), "none");
-    same_site = net::CookieSameSite::NO_RESTRICTION;
+  network::mojom::blink::CookieSameSite same_site;
+  switch (options->sameSite().AsEnum()) {
+    case V8CookieSameSite::Enum::kStrict:
+      same_site = network::mojom::blink::CookieSameSite::STRICT_MODE;
+      break;
+    case V8CookieSameSite::Enum::kLax:
+      same_site = network::mojom::blink::CookieSameSite::LAX_MODE;
+      break;
+    case V8CookieSameSite::Enum::kNone:
+      same_site = network::mojom::blink::CookieSameSite::NO_RESTRICTION;
+      break;
   }
 
-  std::optional<net::CookiePartitionKey> cookie_partition_key = std::nullopt;
-  if (options->partitioned()) {
-    // We don't trust the renderer to determine the cookie partition key, so we
-    // use this factory to indicate we are using a temporary value here.
-    cookie_partition_key = net::CookiePartitionKey::FromScript();
-  }
-
-  std::unique_ptr<net::CanonicalCookie> cookie =
-      net::CanonicalCookie::CreateSanitizedCookie(
-          GURL(cookie_url), name.Utf8(), value.Utf8(), domain.Utf8(),
-          path.Utf8(), base::Time() /*creation*/, expires,
-          base::Time() /*last_access*/, true /*secure*/, false /*http_only*/,
-          same_site, net::CookiePriority::COOKIE_PRIORITY_DEFAULT,
-          cookie_partition_key, &status_out);
-
-  // TODO(crbug.com/1310444): Improve serialization validation comments and
-  // associate them with ExceptionState codes.
-  if (!status_out.IsInclude()) {
-    exception_state.ThrowTypeError(
-        "Cookie was malformed and could not be stored, due to problem(s) while "
-        "parsing.");
-  }
-
-  return cookie;
+  return network::mojom::blink::RestrictedCanonicalCookieParams::New(
+      name, value, domain.IsNull() ? "" : domain, path,
+      base::Time() /*creation*/, expiry_time, base::Time() /*last_access*/,
+      true /*secure*/, false /*http_only*/, same_site,
+      network::mojom::blink::CookiePriority::MEDIUM,
+      options->partitioned()
+          ? network::mojom::blink::RestrictedCookiePartition::PARTITIONED
+          : network::mojom::blink::RestrictedCookiePartition::UNPARTITIONED);
 }
 
 const KURL DefaultCookieURL(ExecutionContext* execution_context) {
@@ -203,6 +239,7 @@ KURL CookieUrlForRead(const CookieStoreGetOptions* options,
     return default_cookie_url;
 
   KURL cookie_url = KURL(default_cookie_url, options->url());
+  cookie_url.RemoveFragmentIdentifier();
 
   if (auto* window = DynamicTo<LocalDOMWindow>(context)) {
     DCHECK_EQ(default_cookie_url, window->document()->CookieURL());
@@ -217,7 +254,7 @@ KURL CookieUrlForRead(const CookieStoreGetOptions* options,
         default_cookie_url.GetString(),
         To<ServiceWorkerGlobalScope>(context)->serviceWorker()->scriptURL());
 
-    if (!cookie_url.GetString().StartsWith(default_cookie_url.GetString())) {
+    if (!cookie_url.GetString().starts_with(default_cookie_url.GetString())) {
       exception_state.ThrowTypeError("URL must be within Service Worker scope");
       return KURL();
     }
@@ -259,6 +296,15 @@ const scoped_refptr<const SecurityOrigin> DefaultTopFrameOrigin(
       url::Origin::Create(net::SchemefulSite(key.GetTopLevelSite()).GetURL()));
 }
 
+bool IsAdTagged(ExecutionContext* context) {
+  if (auto* window = DynamicTo<LocalDOMWindow>(context)) {
+    if (auto* local_frame = window->GetFrame()) {
+      return local_frame->IsAdFrame();
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 CookieStore::CookieStore(
@@ -296,8 +342,8 @@ ScriptPromise<IDLSequence<CookieListItem>> CookieStore::getAll(
           script_state, exception_state.GetContext());
   auto promise = resolver->Promise();
   DoRead(script_state, options,
-         WTF::BindOnce(&CookieStore::GetAllForUrlToGetAllResult,
-                       WrapPersistent(resolver)),
+         BindOnce(&CookieStore::GetAllForUrlToGetAllResult,
+                  WrapPersistent(resolver)),
          exception_state);
   if (exception_state.HadException()) {
     resolver->Detach();
@@ -331,10 +377,10 @@ ScriptPromise<IDLNullable<CookieListItem>> CookieStore::get(
       MakeGarbageCollected<ScriptPromiseResolver<IDLNullable<CookieListItem>>>(
           script_state, exception_state.GetContext());
   auto promise = resolver->Promise();
-  DoRead(script_state, options,
-         WTF::BindOnce(&CookieStore::GetAllForUrlToGetResult,
-                       WrapPersistent(resolver)),
-         exception_state);
+  DoRead(
+      script_state, options,
+      BindOnce(&CookieStore::GetAllForUrlToGetResult, WrapPersistent(resolver)),
+      exception_state);
   if (exception_state.HadException()) {
     resolver->Detach();
     return EmptyPromise();
@@ -370,7 +416,7 @@ ScriptPromise<IDLUndefined> CookieStore::Delete(
 
   CookieInit* set_options = CookieInit::Create();
   set_options->setName(name);
-  set_options->setValue("deleted");
+  set_options->setValue(name.empty() ? "deleted" : "");
   set_options->setExpires(0);
   return DoWrite(script_state, set_options, exception_state);
 }
@@ -381,11 +427,11 @@ ScriptPromise<IDLUndefined> CookieStore::Delete(
     ExceptionState& exception_state) {
   CookieInit* set_options = CookieInit::Create();
   set_options->setName(options->name());
-  set_options->setValue("deleted");
+  set_options->setValue(options->name().empty() ? "deleted" : "");
   set_options->setExpires(0);
   set_options->setDomain(options->domain());
   set_options->setPath(options->path());
-  set_options->setSameSite("strict");
+  set_options->setSameSite(V8CookieSameSite::Enum::kStrict);
   set_options->setPartitioned(options->partitioned());
   return DoWrite(script_state, set_options, exception_state);
 }
@@ -464,13 +510,7 @@ void CookieStore::DoRead(ScriptState* script_state,
     return;
   }
 
-  bool is_ad_tagged = false;
-  if (auto* window = DynamicTo<LocalDOMWindow>(context)) {
-    if (auto* local_frame = window->GetFrame()) {
-      is_ad_tagged = local_frame->IsAdFrame();
-    }
-  }
-
+  bool is_ad_tagged = IsAdTagged(context);
   bool should_apply_devtools_overrides = false;
   probe::ShouldApplyDevtoolsCookieSettingOverrides(
       GetExecutionContext(), &should_apply_devtools_overrides);
@@ -539,17 +579,13 @@ ScriptPromise<IDLUndefined> CookieStore::DoWrite(
     return EmptyPromise();
   }
 
-  net::CookieInclusionStatus status;
-  std::unique_ptr<net::CanonicalCookie> canonical_cookie =
-      ToCanonicalCookie(default_cookie_url_, options, exception_state, status);
+  network::mojom::blink::RestrictedCanonicalCookieParamsPtr cookie_params =
+      ToCookieParams(default_cookie_url_, options, exception_state, context);
 
-  if (!canonical_cookie) {
+  if (!cookie_params) {
     DCHECK(exception_state.HadException());
     return EmptyPromise();
   }
-  // Since a canonical cookie exists, the status should have no exclusion
-  // reasons associated with it.
-  DCHECK(status.IsInclude());
 
   if (!backend_) {
     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
@@ -557,6 +593,7 @@ ScriptPromise<IDLUndefined> CookieStore::DoWrite(
     return EmptyPromise();
   }
 
+  bool is_ad_tagged = IsAdTagged(context);
   bool should_apply_devtools_overrides = false;
   probe::ShouldApplyDevtoolsCookieSettingOverrides(
       GetExecutionContext(), &should_apply_devtools_overrides);
@@ -564,12 +601,11 @@ ScriptPromise<IDLUndefined> CookieStore::DoWrite(
   auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(
       script_state, exception_state.GetContext());
   backend_->SetCanonicalCookie(
-      *std::move(canonical_cookie), default_cookie_url_,
-      default_site_for_cookies_, default_top_frame_origin_,
-      context->GetStorageAccessApiStatus(), status,
-      should_apply_devtools_overrides,
-      WTF::BindOnce(&CookieStore::OnSetCanonicalCookieResult,
-                    WrapPersistent(resolver)));
+      std::move(cookie_params), default_cookie_url_, default_site_for_cookies_,
+      default_top_frame_origin_, context->GetStorageAccessApiStatus(),
+      is_ad_tagged, should_apply_devtools_overrides,
+      BindOnce(&CookieStore::OnSetCanonicalCookieResult,
+               WrapPersistent(resolver)));
   return resolver->Promise();
 }
 
@@ -578,24 +614,30 @@ void CookieStore::OnSetCanonicalCookieResult(
     ScriptPromiseResolver<IDLUndefined>* resolver,
     bool backend_success) {
   if (!backend_success) {
-    resolver->RejectWithDOMException(
-        DOMExceptionCode::kUnknownError,
-        "An unknown error occurred while writing the cookie.");
+    resolver->RejectWithTypeError(
+        "Cookie was malformed and could not be stored, due to problem(s) while "
+        "parsing.");
     return;
   }
   resolver->Resolve();
 }
 
 void CookieStore::StartObserving() {
-  if (change_listener_receiver_.is_bound() || !backend_)
+  auto* execution_context = GetExecutionContext();
+
+  if (change_listener_receiver_.is_bound() || !backend_ ||
+      /* If we don't have permission to access cookies, don't ask
+         RestrictedCookieManager, since that would make it upset to us. */
+      !execution_context->GetSecurityOrigin()->CanAccessCookies()) {
     return;
+  }
 
   // See https://bit.ly/2S0zRAS for task types.
   auto task_runner =
-      GetExecutionContext()->GetTaskRunner(TaskType::kDOMManipulation);
+      execution_context->GetTaskRunner(TaskType::kDOMManipulation);
   backend_->AddChangeListener(
       default_cookie_url_, default_site_for_cookies_, default_top_frame_origin_,
-      GetExecutionContext()->GetStorageAccessApiStatus(),
+      execution_context->GetStorageAccessApiStatus(),
       change_listener_receiver_.BindNewPipeAndPassRemote(task_runner), {});
 }
 

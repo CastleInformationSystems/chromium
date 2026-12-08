@@ -6,13 +6,13 @@
 
 #import <Foundation/Foundation.h>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 
 #include "base/apple/bridging.h"
 #include "base/apple/foundation_util.h"
 #include "base/apple/osstatus_logging.h"
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
 #include "base/logging.h"
 #include "base/mac/mac_util.h"
@@ -29,6 +29,7 @@
 #include "build/build_config.h"
 #include "media/base/bitrate.h"
 #include "media/base/bitstream_buffer.h"
+#include "media/base/encoder_status.h"
 #include "media/base/mac/color_space_util_mac.h"
 #include "media/base/mac/video_frame_mac.h"
 #include "media/base/media_log.h"
@@ -230,8 +231,8 @@ bool IsHardwareEncoder(VTSessionRef compression_session) {
   if (VTSessionCopyProperty(
           compression_session, kVTCompressionPropertyKey_EncoderID,
           kCFAllocatorDefault, encoder_id.InitializeInto()) == noErr) {
-    if (base::Contains(kRealtimeHardwareEncoderIDs,
-                       base::SysCFStringRefToUTF8(encoder_id.get()))) {
+    if (std::ranges::contains(kRealtimeHardwareEncoderIDs,
+                              base::SysCFStringRefToUTF8(encoder_id.get()))) {
       DVLOG(1) << "But " << encoder_id.get() << " is a known hardware encoder";
       return true;
     }
@@ -559,9 +560,10 @@ VTVideoEncodeAccelerator::GetSupportedProfiles() {
   return supported_profiles;
 }
 
-bool VTVideoEncodeAccelerator::Initialize(const Config& config,
-                                          Client* client,
-                                          std::unique_ptr<MediaLog> media_log) {
+EncoderStatus VTVideoEncodeAccelerator::Initialize(
+    const Config& config,
+    Client* client,
+    std::unique_ptr<MediaLog> media_log) {
   DVLOG(3) << __func__ << ": " << config.AsHumanReadableString();
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(client);
@@ -574,13 +576,13 @@ bool VTVideoEncodeAccelerator::Initialize(const Config& config,
     MEDIA_LOG(ERROR, media_log)
         << "Input format not supported= "
         << VideoPixelFormatToString(config.input_format);
-    return false;
+    return {EncoderStatus::Codes::kEncoderInitializationError};
   }
-  if (!base::Contains(GetSupportedVideoCodecProfiles(),
-                      config.output_profile)) {
+  if (!std::ranges::contains(GetSupportedVideoCodecProfiles(),
+                             config.output_profile)) {
     MEDIA_LOG(ERROR, media_log) << "Output profile not supported= "
                                 << GetProfileName(config.output_profile);
-    return false;
+    return {EncoderStatus::Codes::kEncoderInitializationError};
   }
   profile_ = config.output_profile;
   codec_ = VideoCodecProfileToVideoCodec(config.output_profile);
@@ -598,13 +600,13 @@ bool VTVideoEncodeAccelerator::Initialize(const Config& config,
 
   if (num_temporal_layers_ > 2) {
     MEDIA_LOG(ERROR, media_log) << "Unsupported number of SVC temporal layers.";
-    return false;
+    return {EncoderStatus::Codes::kEncoderInitializationError};
   }
 
   if (config.bitrate.mode() == Bitrate::Mode::kExternal) {
     if (!IsManualQpSupported(codec_)) {
       MEDIA_LOG(ERROR, media_log) << "External bitrate mode is not supported.";
-      return false;
+      return {EncoderStatus::Codes::kEncoderInitializationError};
     }
     if (!require_low_delay_) {
       MEDIA_LOG(INFO, media_log)
@@ -615,7 +617,7 @@ bool VTVideoEncodeAccelerator::Initialize(const Config& config,
 
   if (!ResetCompressionSession()) {
     MEDIA_LOG(ERROR, media_log) << "Failed creating compression session.";
-    return false;
+    return {EncoderStatus::Codes::kEncoderInitializationError};
   }
 
   auto encoder_info = GetVideoEncoderInfo(compression_session_.get(), config);
@@ -630,7 +632,7 @@ bool VTVideoEncodeAccelerator::Initialize(const Config& config,
   client_->NotifyEncoderInfoChange(encoder_info);
   client_->RequireBitstreamBuffers(kNumInputBuffers, input_visible_size_,
                                    bitstream_buffer_size_);
-  return true;
+  return {EncoderStatus::Codes::kOk};
 }
 
 void VTVideoEncodeAccelerator::Encode(scoped_refptr<VideoFrame> frame,
@@ -718,12 +720,17 @@ void VTVideoEncodeAccelerator::Encode(
       std::move(frame), encoder_color_space_.value_or(gfx::ColorSpace()),
       frame_qp);
 
-  // We can pass the ownership of |request| to the encode callback if
-  // successful. Otherwise let it fall out of scope.
+  // Pass the ownership of `request` to the encode callback, then release the
+  // smart pointer.
+  //
+  // NOTE: When encoding fails, VT still holds the `sourceFrameRefcon`, and
+  // either the `CompressionCallback` or VT itself may still use this resource
+  // afterwards. Therefore, we always release the smart pointer here.
   OSStatus status = VTCompressionSessionEncodeFrame(
       compression_session_.get(), pixel_buffer.get(), timestamp_cm, duration_cm,
-      NSToCFPtrCast(frame_props), reinterpret_cast<void*>(request.get()),
+      NSToCFPtrCast(frame_props), reinterpret_cast<void*>(request.release()),
       nullptr);
+  ++pending_encodes_;
   if (status == kVTVideoEncoderNotAvailableNowErr ||
       status == kVTCouldNotCreateInstanceErr) {
     NotifyErrorStatus({EncoderStatus::Codes::kOutOfPlatformEncoders,
@@ -737,10 +744,6 @@ void VTVideoEncodeAccelerator::Encode(
                            logging::DescriptionFromOSStatus(status)});
     return;
   }
-  ++pending_encodes_;
-  // We successfully passed ownership to `sourceFrameRefcon` parameter
-  // of `VTCompressionSessionEncodeFrame`, release the smart pointer.
-  request.release();
 }
 
 void VTVideoEncodeAccelerator::UseOutputBitstreamBuffer(
@@ -1070,19 +1073,21 @@ bool VTVideoEncodeAccelerator::ConfigureCompressionSession(VideoCodec codec) {
     return false;
   }
   // This property may suddenly become unsupported when a second compression
-  // session is created if the codec is H.265 and CPU arch is x64, so we can
-  // always check if the property is supported before setting it.
-  if (session_property_setter.IsSupported(
-          kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration)) {
-    if (!session_property_setter.Set(
-            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 240)) {
-      NotifyErrorStatus(
-          {EncoderStatus::Codes::kEncoderUnsupportedConfig,
-           "Failed to set max keyframe interval duration to 240 seconds"});
-      return false;
+  // session is created if the codec is H.265 and CPU arch is x64. Skip setting
+  // this property for H.265.
+  if (codec != VideoCodec::kHEVC) {
+    if (session_property_setter.IsSupported(
+            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration)) {
+      if (!session_property_setter.Set(
+              kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 240)) {
+        NotifyErrorStatus(
+            {EncoderStatus::Codes::kEncoderUnsupportedConfig,
+             "Failed to set max keyframe interval duration to 240 seconds"});
+        return false;
+      }
+    } else {
+      DLOG(WARNING) << "MaxKeyFrameIntervalDuration is not supported";
     }
-  } else {
-    DLOG(WARNING) << "MaxKeyFrameIntervalDuration is not supported";
   }
 
   if (session_property_setter.IsSupported(
@@ -1127,10 +1132,21 @@ bool VTVideoEncodeAccelerator::ConfigureCompressionSession(VideoCodec codec) {
     }
   }
 
+  // Configuring the number of reference frames to 1, which will produce
+  // bitstream that follows WebRTC SVC spec for L1T2.
   if (@available(macOS 13.0, iOS 16.0, *)) {
-    // Configuring the number of reference frames to 1, which will produce
-    // bitstream that follows WebRTC SVC spec for L1T2.
-    if (session_property_setter.IsSupported(
+    bool skip_set_reference_buffer_count = false;
+    if (@available(macOS 26, *)) {
+      // We see that setting kVTCompressionPropertyKey_ReferenceBufferCount=1
+      // causes frame drops on Mac OS Tahoe when encoding H264,
+      // that's why we skip it. More info: http://crbug.com/450596068
+      // Using an extra flag here because @available checks can't be combined
+      // with other conditions in the same if statement,
+      // see the `unsupported-availability-guard` warning.
+      skip_set_reference_buffer_count = (codec == VideoCodec::kH264);
+    }
+    if (!skip_set_reference_buffer_count &&
+        session_property_setter.IsSupported(
             kVTCompressionPropertyKey_ReferenceBufferCount)) {
       if (!session_property_setter.Set(
               kVTCompressionPropertyKey_ReferenceBufferCount, 1)) {

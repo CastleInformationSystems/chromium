@@ -15,14 +15,7 @@ namespace autofill {
 // At field level, heuristic predictions are associated to a HeuristicSource,
 // describing which mechanism computed them.
 enum class HeuristicSource {
-#if !BUILDFLAG(USE_INTERNAL_AUTOFILL_PATTERNS)
-  kLegacyRegexes,
-#else
-  kDefaultRegexes,
-  // Corresponds to regexes from the default file, but with at least one
-  // `RegexFeature` enabled.
-  kExperimentalRegexes,
-#endif
+  kRegexes,
   kAutofillMachineLearning,
   kPasswordManagerMachineLearning,
   kMaxValue = kPasswordManagerMachineLearning
@@ -34,6 +27,9 @@ HeuristicSource GetActiveHeuristicSource();
 // Converts a `HeuristicSource` the corresponding `PatternFile`, in case the
 // `source` is using regexes. Otherwise, nullopt is returned.
 std::optional<PatternFile> HeuristicSourceToPatternFile(HeuristicSource source);
+
+// Converts a `HeuristicSource` into a string used to record logs.
+std::string_view HeuristicSourceToString(HeuristicSource source);
 
 }  // namespace autofill
 

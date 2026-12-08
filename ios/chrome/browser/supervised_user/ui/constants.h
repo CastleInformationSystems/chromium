@@ -10,11 +10,7 @@
 // Accessibility identifier for the parent access bottom sheet view.
 extern NSString* const kParentAccessViewAccessibilityIdentifier;
 
-// Accessibility identifier for the 'Close' button in the parent access
-// snackbar.
-extern NSString* const kParentAccessSnackbarClose;
-
-// Category for the parent access snackbar.
-extern NSString* const kParentAccessSnackbarCategory;
+// Accessibility identifier for the parent access bottom sheet close button.
+extern NSString* const kParentAccessCloseButtonAccessibilityIdentifier;
 
 #endif  // IOS_CHROME_BROWSER_SUPERVISED_USER_UI_CONSTANTS_H_

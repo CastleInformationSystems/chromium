@@ -11,9 +11,11 @@
 #include <tuple>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "base/cancelable_callback.h"
 #include "base/containers/flat_set.h"
+#include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -22,15 +24,11 @@
 #include "base/scoped_observation_traits.h"
 #include "base/sequence_checker.h"
 #include "base/supports_user_data.h"
-#include "components/commerce/core/account_checker.h"
 #include "components/commerce/core/commerce_info_cache.h"
 #include "components/commerce/core/commerce_types.h"
-#include "components/commerce/core/compare/cluster_manager.h"
-#include "components/commerce/core/product_specifications/product_specifications_cache.h"
-#include "components/commerce/core/product_specifications/product_specifications_service.h"
-#include "components/commerce/core/product_specifications/product_specifications_set.h"
 #include "components/commerce/core/proto/cart_db_content.pb.h"
 #include "components/commerce/core/proto/commerce_subscription_db_content.pb.h"
+#include "components/commerce/core/proto/discount_infos_db_content.pb.h"
 #include "components/commerce/core/proto/discounts_db_content.pb.h"
 #include "components/commerce/core/proto/parcel_tracking_db_content.pb.h"
 #include "components/commerce/core/subscriptions/commerce_subscription.h"
@@ -38,9 +36,8 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_service_observer.h"
 #include "components/keyed_service/core/keyed_service.h"
-#include "components/optimization_guide/core/optimization_guide_decision.h"
+#include "components/optimization_guide/core/hints/optimization_guide_decision.h"
 #include "components/unified_consent/consent_throttle.h"
-#include "services/data_decoder/public/cpp/data_decoder.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 
 class GURL;
@@ -115,13 +112,11 @@ namespace metrics {
 class ScheduledMetricsManager;
 }  // namespace metrics
 
+class AccountChecker;
 class BookmarkUpdateManager;
-class DiscountsStorage;
-class ParcelsManager;
-class ProductSpecificationsServerProxy;
-class ProductSpecificationsService;
-class ShoppingPowerBookmarkDataProvider;
+class DiscountInfosStorage;
 class ShoppingBookmarkModelObserver;
+class ShoppingPowerBookmarkDataProvider;
 class SubscriptionsManager;
 class SubscriptionsObserver;
 class WebWrapper;
@@ -201,8 +196,7 @@ using UrlProductIdentifierTupleCallback =
 
 class ShoppingService : public KeyedService,
                         public base::SupportsUserData,
-                        public history::HistoryServiceObserver,
-                        public ProductSpecificationsSet::Observer {
+                        public history::HistoryServiceObserver {
  public:
   ShoppingService(
       const std::string& country_on_startup,
@@ -217,10 +211,11 @@ class ShoppingService : public KeyedService,
           commerce_subscription_db::CommerceSubscriptionContentProto>*
           subscription_proto_db,
       power_bookmarks::PowerBookmarkService* power_bookmark_service,
-      ProductSpecificationsService* product_specifications_service,
       SessionProtoStorage<discounts_db::DiscountsContentProto>*
           discounts_proto_db,
       SessionProtoStorage<cart_db::ChromeCartContentProto>* cart_proto_db,
+      SessionProtoStorage<discount_infos_db::DiscountInfosContentProto>*
+          discount_infos_db,
       SessionProtoStorage<parcel_tracking_db::ParcelTrackingContent>*
           parcel_tracking_proto_db,
       history::HistoryService* history_service,
@@ -289,9 +284,11 @@ class ShoppingService : public KeyedService,
   virtual void GetDiscountInfoForUrl(const GURL& url,
                                      DiscountInfoCallback callback);
 
-  virtual void GetProductSpecificationsForUrls(
-      const std::vector<GURL>& urls,
-      ProductSpecificationsCallback callback);
+  // This API fetches available valid discounts information on the provided
+  // |url| and passes the payload back to the caller via |callback|.
+  // Call will run after the fetch is completed.
+  virtual void GetAvailableDiscountInfoForUrl(const GURL& url,
+                                          DiscountInfoCallback callback);
 
   // This API fetches whether the provided |url| is a shopping-related page and
   // passes the result back to the caller via |callback|. Call will run after
@@ -352,9 +349,7 @@ class ShoppingService : public KeyedService,
   // locale is enabled. This method is a proxy for the utility method by the
   // same name in commerce_feature_list but provides the country and locale as
   // determined by this service at startup.
-  bool IsRegionLockedFeatureEnabled(
-      const base::Feature& feature,
-      const base::Feature& region_specific_feature);
+  bool IsRegionLockedFeatureEnabled(const base::Feature& feature);
 
   // This is a feature check for the "shopping list". This will only return true
   // if the user has the feature flag enabled, is signed-in, has MSBB enabled,
@@ -387,41 +382,9 @@ class ShoppingService : public KeyedService,
   // viewed tabs.
   virtual const std::vector<UrlInfo> GetUrlInfosForRecentlyViewedWebWrappers();
 
-  // Starts tracking a list of parcels from a given page.
-  void StartTrackingParcels(
-      const std::vector<std::pair<ParcelIdentifier::Carrier, std::string>>&
-          parcel_identifiers,
-      const std::string& source_page_domain,
-      GetParcelStatusCallback callback);
-
-  // Gets the status of all parcel status stored in the db.
-  virtual void GetAllParcelStatuses(GetParcelStatusCallback callback);
-
-  // Called to stop tracking a given parcel.
-  // DEPRECATED: use StopTrackingParcels() below()
-  virtual void StopTrackingParcel(const std::string& tracking_id,
-                                  base::OnceCallback<void(bool)> callback);
-
-  // Called to stop tracking multiple parcels.
-  void StopTrackingParcels(
-      const std::vector<std::pair<ParcelIdentifier::Carrier, std::string>>&
-          parcel_identifiers,
-      base::OnceCallback<void(bool)> callback);
-
-  // Called to stop tracking all parcels.
-  virtual void StopTrackingAllParcels(base::OnceCallback<void(bool)> callback);
-
-  virtual ProductSpecificationsService* GetProductSpecificationsService();
-
-  virtual ClusterManager* GetClusterManager();
-
   // history::HistoryServiceObserver:
   void OnHistoryDeletions(history::HistoryService* history_service,
                           const history::DeletionInfo& deletion_info) override;
-
-  // ProductSpecificationsSet::Observer:
-  void OnProductSpecificationsSetRemoved(
-      const ProductSpecificationsSet& set) override;
 
   // Get a weak pointer for this service instance.
   base::WeakPtr<ShoppingService> AsWeakPtr();
@@ -551,13 +514,6 @@ class ShoppingService : public KeyedService,
           optimization_guide::OptimizationGuideDecisionWithMetadata>&
           decisions);
 
-  // Produce a ProductInfo object given OptimizationGuideMeta. The returned
-  // unique_ptr is owned by the caller and will be empty if conversion failed
-  // or there was no info. The value returned here can change during runtime so
-  // it should not be used when deciding to build infrastructure.
-  std::unique_ptr<ProductInfo> OptGuideResultToProductInfo(
-      const optimization_guide::OptimizationMetadata& metadata);
-
   // Handle the result of running the local extraction fallback for product
   // info.
   void OnProductInfoLocalExtractionResult(const GURL url,
@@ -567,13 +523,13 @@ class ShoppingService : public KeyedService,
   // Tries to determine whether a page is a PDP only from information in meta
   // tags extracted from the page. If enough information is present to call the
   // page a PDP, this function returns true.
-  static bool CheckIsPDPFromMetaOnly(const base::Value::Dict& on_page_meta_map);
+  static bool CheckIsPDPFromMetaOnly(const base::DictValue& on_page_meta_map);
 
   // Merge shopping data from existing |info| and the result of on-page
   // heuristics -- a JSON object holding key -> value pairs (a map) stored in
   // |on_page_data_map|. The merged data is written to |info|.
   static void MergeProductInfoData(ProductInfo* info,
-                                   const base::Value::Dict& on_page_data_map);
+                                   const base::DictValue& on_page_data_map);
 
   void HandleOptGuideMerchantInfoResponse(
       const GURL& url,
@@ -623,16 +579,10 @@ class ShoppingService : public KeyedService,
                                      DiscountInfoCallback callback,
                                      const std::vector<DiscountsPair>& results);
 
-  void SetDiscountsStorageForTesting(std::unique_ptr<DiscountsStorage> storage);
-
   void GetProductIdentifierForUrl(const GURL& url,
                                   UrlProductIdentifierTupleCallback callback);
 
   void UpdateRecentlyViewedURL(WebWrapper* web);
-
-  // Return all ProductSpecificationsSets from ProductSpecificationsService.
-  virtual const std::vector<ProductSpecificationsSet>
-  GetAllProductSpecificationSets();
 
   void OnGetOnDemandProductInfo(const GURL& url,
                                 const std::optional<const ProductInfo>& info);
@@ -659,8 +609,6 @@ class ShoppingService : public KeyedService,
 
   raw_ptr<power_bookmarks::PowerBookmarkService> power_bookmark_service_;
 
-  raw_ptr<ProductSpecificationsService> product_specifications_service_;
-
   // The service's means of observing the bookmark model which is automatically
   // removed from the model when destroyed. This will be null if no
   // BookmarkModel is provided to the service.
@@ -670,25 +618,18 @@ class ShoppingService : public KeyedService,
   std::unique_ptr<ShoppingPowerBookmarkDataProvider>
       shopping_power_bookmark_data_provider_;
 
+  // The object handling discounts storage.
+  std::unique_ptr<DiscountInfosStorage> discount_infos_storage_;
+
   // A cache that retains commerce information for a URL as long as at least one
   // instance of the URL is open in a tab or mainteined by some other subsystem.
   CommerceInfoCache commerce_info_cache_;
-
-  ProductSpecificationsCache product_specifications_cache_;
-
-  std::unique_ptr<ProductSpecificationsServerProxy> product_specs_server_proxy_;
 
   std::unique_ptr<BookmarkUpdateManager> bookmark_update_manager_;
 
   // The object tracking metrics that are recorded at specific intervals.
   std::unique_ptr<commerce::metrics::ScheduledMetricsManager>
       scheduled_metrics_manager_;
-
-  // The object handling discounts storage.
-  std::unique_ptr<DiscountsStorage> discounts_storage_;
-
-  // Object for tracking parcel status.
-  std::unique_ptr<ParcelsManager> parcels_manager_;
 
   // A consent throttle that will hold callbacks until the specific consent is
   // obtained.
@@ -703,15 +644,6 @@ class ShoppingService : public KeyedService,
   // selected tab (not necessarily navigation).
   std::vector<UrlInfo> recently_visited_tabs_;
 
-  // Class for clustering products.
-  std::unique_ptr<ClusterManager> cluster_manager_;
-
-  // An observer of the ProductSpecificationsService that keeps track of the
-  // URLs contained within each ProductSpecificationsSet. This is used to keep
-  // the commerce info cache up to date.
-  std::unique_ptr<ProductSpecificationsSet::Observer>
-      prod_spec_url_ref_observer_;
-
   // Map between URL and a list of callbacks that are waiting for product info.
   // This is used to avoid repeated calls to get product info for the same URL.
   std::map<GURL, std::vector<ProductInfoCallback>>
@@ -722,10 +654,6 @@ class ShoppingService : public KeyedService,
       history_service_observation_{this};
 
   const raw_ptr<sessions::TabRestoreService> tab_restore_service_{nullptr};
-
-  base::ScopedObservation<ProductSpecificationsService,
-                          ProductSpecificationsSet::Observer>
-      product_specifications_observation_{this};
 
   base::CancelableTaskTracker cancelable_task_tracker_;
 

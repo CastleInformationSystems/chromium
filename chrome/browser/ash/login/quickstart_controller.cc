@@ -4,21 +4,27 @@
 
 #include "chrome/browser/ash/login/quickstart_controller.h"
 
+#include <algorithm>
 #include <memory>
+#include <variant>
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/public/cpp/bluetooth_config_service.h"
 #include "base/check.h"
+#include "base/check_deref.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/logging.h"
+#include "base/notimplemented.h"
+#include "base/notreached.h"
 #include "chrome/browser/ash/login/demo_mode/demo_setup_controller.h"
 #include "chrome/browser/ash/login/oobe_quick_start/connectivity/target_device_connection_broker.h"
 #include "chrome/browser/ash/login/oobe_quick_start/oobe_quick_start_pref_names.h"
 #include "chrome/browser/ash/login/oobe_quick_start/target_device_bootstrap_controller.h"
 #include "chrome/browser/ash/login/oobe_screen.h"
+#include "chrome/browser/ash/login/startup_utils.h"
 #include "chrome/browser/ash/login/wizard_context.h"
 #include "chrome/browser/ash/login/wizard_controller.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
 #include "chrome/browser/ui/webui/ash/login/add_child_screen_handler.h"
@@ -39,6 +45,7 @@
 #include "chromeos/ash/components/quick_start/quick_start_metrics.h"
 #include "chromeos/ash/components/quick_start/types.h"
 #include "components/account_id/account_id.h"
+#include "components/prefs/pref_service.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/session_manager_types.h"
 #include "components/user_manager/user_type.h"
@@ -172,16 +179,15 @@ ConnectionClosedReasonFromAbortFlowReason(
 
 }  // namespace
 
-QuickStartController::QuickStartController() {
+QuickStartController::QuickStartController(PrefService* local_state)
+    : local_state_(CHECK_DEREF(local_state)) {
   metrics_ = std::make_unique<QuickStartMetrics>();
 
-  if (g_browser_process->local_state()->GetBoolean(
-          prefs::kShouldResumeQuickStartAfterReboot)) {
+  if (local_state_->GetBoolean(prefs::kShouldResumeQuickStartAfterReboot)) {
     QS_LOG(INFO) << "This session should resume Quick Start after a reboot.";
     should_resume_quick_start_after_update_ = true;
     // Clear pref right away to prevent bad state in case of crash.
-    g_browser_process->local_state()->ClearPref(
-        prefs::kShouldResumeQuickStartAfterReboot);
+    local_state_->ClearPref(prefs::kShouldResumeQuickStartAfterReboot);
   }
 
   // Main feature flag
@@ -325,7 +331,7 @@ void QuickStartController::AbortFlow(AbortFlowReason reason) {
   constexpr AbortFlowReason kUnsupportedUserTypes[] = {
       AbortFlowReason::ENTERPRISE_ENROLLMENT, AbortFlowReason::SIGNIN_SCHOOL,
       AbortFlowReason::ADD_CHILD};
-  if (base::Contains(kUnsupportedUserTypes, reason)) {
+  if (std::ranges::contains(kUnsupportedUserTypes, reason)) {
     QS_LOG(INFO) << "Aborting flow due to unsupported user type: " << reason;
     bootstrap_controller_->OnSetupComplete();
     return;
@@ -413,18 +419,18 @@ void QuickStartController::OnStatusChanged(
   switch (status.step) {
     case Step::ADVERTISING_WITH_QR_CODE:
       controller_state_ = ControllerState::ADVERTISING;
-      CHECK(absl::holds_alternative<QRCode>(status.payload))
+      CHECK(std::holds_alternative<QRCode>(status.payload))
           << "Missing expected QR Code data";
-      qr_code_ = absl::get<QRCode>(status.payload);
+      qr_code_ = std::get<QRCode>(status.payload);
       UpdateUiState(UiState::SHOWING_QR);
       return;
     case Step::ADVERTISING_WITHOUT_QR_CODE:
       UpdateUiState(UiState::CONNECTING_TO_PHONE);
       return;
     case Step::PIN_VERIFICATION:
-      CHECK(absl::holds_alternative<PinString>(status.payload))
+      CHECK(std::holds_alternative<PinString>(status.payload))
           << "Missing expected PIN string";
-      pin_ = *absl::get<PinString>(status.payload);
+      pin_ = *std::get<PinString>(status.payload);
       CHECK_EQ(pin_.value().length(), 4UL);
       UpdateUiState(UiState::SHOWING_PIN);
       return;
@@ -438,13 +444,13 @@ void QuickStartController::OnStatusChanged(
       return;
     case Step::WIFI_CREDENTIALS_RECEIVED:
       CHECK(did_request_wifi_credentials_) << "Unrequested WiFi credentials!";
-      CHECK(absl::holds_alternative<mojom::WifiCredentials>(status.payload))
+      CHECK(std::holds_alternative<mojom::WifiCredentials>(status.payload))
           << "Missing expected WifiCredentials";
 
       LoginDisplayHost::default_host()
           ->GetWizardContext()
           ->quick_start_wifi_credentials =
-          absl::get<mojom::WifiCredentials>(status.payload);
+          std::get<mojom::WifiCredentials>(status.payload);
       [[fallthrough]];
     case Step::EMPTY_WIFI_CREDENTIALS_RECEIVED:
       CHECK(did_request_wifi_credentials_) << "Unrequested WiFi credentials!";
@@ -455,10 +461,10 @@ void QuickStartController::OnStatusChanged(
       return;
     case Step::GOOGLE_ACCOUNT_INFO_RECEIVED:
       CHECK(did_request_account_info_) << "Unrequested account info received!";
-      CHECK(absl::holds_alternative<EmailString>(status.payload))
+      CHECK(std::holds_alternative<EmailString>(status.payload))
           << "Missing expected EmailString";
       // If there aren't any accounts on the phone, the flow is aborted.
-      if (absl::get<EmailString>(status.payload)->empty()) {
+      if (std::get<EmailString>(status.payload)->empty()) {
         QS_LOG(ERROR) << "No account on Android phone. No email received.";
         QuickStartMetrics::RecordGaiaTransferResult(
             /*succeeded=*/false, /*failure_reason=*/QuickStartMetrics::
@@ -468,13 +474,17 @@ void QuickStartController::OnStatusChanged(
       }
 
       // Populate the 'UserInfo' that is shown on the UI and start the transfer.
-      user_info_.email = *absl::get<EmailString>(status.payload);
+      user_info_.email = *std::get<EmailString>(status.payload);
       UpdateUiState(UiState::SIGNING_IN);
       did_request_account_transfer_ = true;
       bootstrap_controller_->AttemptGoogleAccountTransfer();
       return;
     case Step::TRANSFERRING_GOOGLE_ACCOUNT_DETAILS:
-      CHECK(did_request_account_transfer_) << "Unrequested account transfer!";
+      if (!did_request_account_transfer_) {
+        QS_LOG(ERROR)
+            << "Unrequested account transfer! Flow probably was aborted.";
+        return;
+      }
       // Intermediate state. Nothing to do.
       if (controller_state_ != ControllerState::CONNECTED) {
         QS_LOG(ERROR) << "Expected controller_state_ to be CONNECTED. Actual "
@@ -484,7 +494,11 @@ void QuickStartController::OnStatusChanged(
       }
       return;
     case Step::TRANSFERRED_GOOGLE_ACCOUNT_DETAILS:
-      CHECK(did_request_account_transfer_) << "Unrequested account transfer!";
+      if (!did_request_account_transfer_) {
+        QS_LOG(ERROR)
+            << "Unrequested account transfer! Flow probably was aborted.";
+        return;
+      }
       if (controller_state_ != ControllerState::CONNECTED) {
         QS_LOG(ERROR) << "Expected controller_state_ to be CONNECTED. Actual "
                          "controller_state_: "
@@ -496,11 +510,11 @@ void QuickStartController::OnStatusChanged(
         return;
       }
 
-      if (absl::holds_alternative<
+      if (std::holds_alternative<
               TargetDeviceBootstrapController::GaiaCredentials>(
               status.payload)) {
         const TargetDeviceBootstrapController::GaiaCredentials gaia_creds =
-            absl::get<TargetDeviceBootstrapController::GaiaCredentials>(
+            std::get<TargetDeviceBootstrapController::GaiaCredentials>(
                 status.payload);
         if (!gaia_creds.auth_code.empty()) {
           QS_LOG(INFO) << "Successfully received an OAuth authorization code.";
@@ -517,10 +531,10 @@ void QuickStartController::OnStatusChanged(
           UpdateUiState(UiState::FALLBACK_URL_FLOW);
         }
       } else {
-        CHECK(absl::holds_alternative<ErrorCode>(status.payload))
+        CHECK(std::holds_alternative<ErrorCode>(status.payload))
             << "Missing expected ErrorCode";
         QS_LOG(ERROR) << "Error receiving FIDO assertion. Error Code = "
-                      << static_cast<int>(absl::get<ErrorCode>(status.payload));
+                      << static_cast<int>(std::get<ErrorCode>(status.payload));
         QuickStartMetrics::RecordGaiaTransferResult(
             /*succeeded=*/false, /*failure_reason=*/QuickStartMetrics::
                 GaiaTransferResultFailureReason::kErrorReceivingFIDOAssertion);
@@ -534,8 +548,8 @@ void QuickStartController::OnStatusChanged(
       // device. No action required.
       return;
     case Step::ERROR:
-      if (absl::holds_alternative<ErrorCode>(status.payload)) {
-        QS_LOG(ERROR) << absl::get<ErrorCode>(status.payload);
+      if (std::holds_alternative<ErrorCode>(status.payload)) {
+        QS_LOG(ERROR) << std::get<ErrorCode>(status.payload);
       } else {
         QS_LOG(ERROR) << "Missing ErrorCode.";
       }
@@ -651,61 +665,83 @@ void QuickStartController::HandleTransitionToQuickStartScreen() {
     }
 
     StartAdvertising();
-  } else if (controller_state_ ==
-             ControllerState::WAITING_TO_RESUME_AFTER_UPDATE) {
-    exit_point_ = EntryPoint::GAIA_INFO_SCREEN;
-    QuickStartMetrics::RecordEntryPoint(EntryPoint::AUTO_RESUME_AFTER_UPDATE);
-
-    // It's possible the local state still needs to be cleared if an update was
-    // initiated but cancelled. We can't check/clear the state immediately upon
-    // cancelling the update since it's possible it happens before the target
-    // device persists this pref to local state.
-    if (g_browser_process->local_state()->GetBoolean(
-            prefs::kShouldResumeQuickStartAfterReboot)) {
-      g_browser_process->local_state()->ClearPref(
-          prefs::kShouldResumeQuickStartAfterReboot);
-    }
-
-    if (IsBluetoothDisabled()) {
-      controller_state_ = ControllerState::WAITING_FOR_BLUETOOTH_PERMISSION;
-      UpdateUiState(UiState::SHOWING_BLUETOOTH_DIALOG);
-      return;
-    }
-
-    StartAdvertising();
   } else {
-    // If the setup has finished, transitioning to QuickStart should
-    // show the last step of the flow.
-    if (controller_state_ == ControllerState::SETUP_COMPLETE) {
-      UpdateUiState(UiState::SETUP_COMPLETE);
-      SavePhoneInstanceID();
-      bootstrap_controller_->OnSetupComplete();
-      QuickStartMetrics::RecordSetupComplete();
-      return;
+    QS_LOG(INFO) << "Transition to QuickStart Screen with controller_state_: "
+                 << controller_state_;
+    if (ui_state_.has_value()) {
+      QS_LOG(INFO) << "ui_state_ at the transition: " << ui_state_.value();
+    } else {
+      QS_LOG(ERROR) << "No cached ui_state_ at the transition";
     }
 
-    // The flow must be resuming after reaching the GaiaInfoScreen or
-    // GaiaScreen. Note the the GaiaInfoScreen/GaiaScreen is technically never
-    // shown when it switches to QuickStart, so |previous_screen_| is one of the
-    // many screens that may have appeared up to this point.
-    // TODO(b:283965994) - Improve the resume logic.
+    switch (controller_state_) {
+      case ControllerState::NOT_ACTIVE:
+        NOTREACHED() << "Cannot transition to QuickStart: Setup in progress "
+                        "while controller_state_ is NOT_ACTIVE.";
+      case ControllerState::CONTINUING_AFTER_ENROLLMENT_CHECKS:
+        NOTREACHED()
+            << "Cannot transition to QuickStart: Setup in progress while "
+               "controller_state_ is CONTINUING_AFTER_ENROLLMENT_CHECKS.";
+      case ControllerState::INITIALIZING:
+        [[fallthrough]];
+      case ControllerState::ADVERTISING:
+        [[fallthrough]];
+      case ControllerState::WAITING_FOR_BLUETOOTH_PERMISSION:
+        [[fallthrough]];
+      case ControllerState::WAITING_FOR_BLUETOOTH_ACTIVATION:
+        [[fallthrough]];
+      case ControllerState::FALLBACK_URL_FLOW_ON_GAIA_SCREEN:
+        RestoreCachedUIState();
+        break;
+      case ControllerState::WAITING_TO_RESUME_AFTER_UPDATE:
+        SetExitPointToDefault();
+        QuickStartMetrics::RecordEntryPoint(
+            EntryPoint::AUTO_RESUME_AFTER_UPDATE);
 
-    // OOBE flow cannot go back after enrollment checks, update exit point.
-    exit_point_ = QuickStartController::EntryPoint::GAIA_INFO_SCREEN;
+        // It's possible the local state still needs to be cleared if an update
+        // was initiated but cancelled. We can't check/clear the state
+        // immediately upon cancelling the update since it's possible it happens
+        // before the target device persists this pref to local state.
+        if (local_state_->GetBoolean(
+                prefs::kShouldResumeQuickStartAfterReboot)) {
+          local_state_->ClearPref(prefs::kShouldResumeQuickStartAfterReboot);
+        }
 
-    if (controller_state_ != ControllerState::CONNECTED) {
-      QS_LOG(ERROR) << "Expected controller_state_ to be CONNECTED. Actual "
-                       "controller_state_: "
-                    << controller_state_;
-      AbortFlow(AbortFlowReason::ERROR);
-      return;
+        if (IsBluetoothDisabled()) {
+          controller_state_ = ControllerState::WAITING_FOR_BLUETOOTH_PERMISSION;
+          UpdateUiState(UiState::SHOWING_BLUETOOTH_DIALOG);
+          return;
+        }
+
+        StartAdvertising();
+        break;
+      case ControllerState::CONNECTED:
+        CHECK(LoginDisplayHost::default_host()
+                  ->GetWizardContext()
+                  ->quick_start_setup_ongoing)
+            << "Expected quick_start_setup_ongoing";
+
+        SetExitPointToDefault();
+
+        // Only start account transfer the first time the following is reached
+        // after OOBE completion.
+        if (!StartupUtils::IsOobeCompleted() || did_request_account_info_) {
+          // Resuming after an external interruption (e.g. Reset screen).
+          RestoreCachedUIState();
+        } else {
+          // This is the first transition to this screen after user creation.
+          StartAccountTransfer();
+        }
+        break;
+      case ControllerState::SETUP_COMPLETE:
+        // If the setup has finished, transitioning to QuickStart should
+        // show the last step of the flow.
+        UpdateUiState(UiState::SETUP_COMPLETE);
+        SavePhoneInstanceID();
+        bootstrap_controller_->OnSetupComplete();
+        QuickStartMetrics::RecordSetupComplete();
+        break;
     }
-
-    CHECK(LoginDisplayHost::default_host()
-              ->GetWizardContext()
-              ->quick_start_setup_ongoing)
-        << "Expected quick_start_setup_ongoing";
-    StartAccountTransfer();
   }
 }
 
@@ -869,6 +905,23 @@ void QuickStartController::StartAdvertising() {
   QS_LOG(INFO) << "ControllerState::INITIALIZING requesting advertising.";
   controller_state_ = ControllerState::INITIALIZING;
   bootstrap_controller_->StartAdvertisingAndMaybeGetQRCode();
+}
+
+void QuickStartController::SetExitPointToDefault() {
+  exit_point_ = StartupUtils::IsOobeCompleted() ? EntryPoint::GAIA_INFO_SCREEN
+                                                : EntryPoint::WELCOME_SCREEN;
+}
+
+void QuickStartController::RestoreCachedUIState() {
+  if (ui_state_.has_value()) {
+    UpdateUiState(ui_state_.value());
+  } else {
+    LOG(ERROR)
+        << "Failed to restore cached UI state because `ui_state_` is empty";
+    base::debug::DumpWithoutCrashing();
+    SetExitPointToDefault();
+    AbortFlow(AbortFlowReason::ERROR);
+  }
 }
 
 std::ostream& operator<<(std::ostream& stream,

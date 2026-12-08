@@ -16,6 +16,7 @@
 #include "ui/base/prediction/kalman_predictor.h"
 #include "ui/base/prediction/least_squares_predictor.h"
 #include "ui/base/prediction/linear_predictor.h"
+#include "ui/base/prediction/linear_resampling.h"
 #include "ui/base/ui_base_features.h"
 
 namespace blink {
@@ -35,12 +36,28 @@ class ScrollPredictorTest : public testing::Test {
   void SetUp() override {
     original_events_.clear();
     scroll_predictor_ = std::make_unique<ScrollPredictor>();
-    scroll_predictor_->predictor_ = std::make_unique<ui::EmptyPredictor>();
+    SetPredictor(std::make_unique<ui::EmptyPredictor>());
+    SetSyntheticPredictor(std::make_unique<ui::EmptyPredictor>());
+  }
+
+  void SetPredictor(std::unique_ptr<ui::InputPredictor> predictor) {
+    scroll_predictor_->predictor_ = std::move(predictor);
+  }
+
+  void SetSyntheticPredictor(std::unique_ptr<ui::InputPredictor> predictor) {
+    scroll_predictor_->synthetic_predictor_ = std::move(predictor);
+  }
+
+  ui::InputPredictor* predictor() {
+    return scroll_predictor_->predictor_.get();
+  }
+
+  ui::InputPredictor* synthetic_predictor() {
+    return scroll_predictor_->synthetic_predictor_.get();
   }
 
   void SetUpLSQPredictor() {
-    scroll_predictor_->predictor_ =
-        std::make_unique<ui::LeastSquaresPredictor>();
+    SetPredictor(std::make_unique<ui::LeastSquaresPredictor>());
   }
 
   std::unique_ptr<WebInputEvent> CreateGestureScrollUpdate(
@@ -92,7 +109,7 @@ class ScrollPredictorTest : public testing::Test {
         std::move(event_with_callback),
         WebInputEvent::GetStaticTimeStampForTests() +
             base::Milliseconds(time_delta_in_milliseconds),
-        frame_interval);
+        frame_interval, nullptr /* next_event */);
 
     event = event_with_callback->event().Clone();
   }
@@ -102,12 +119,29 @@ class ScrollPredictorTest : public testing::Test {
     base::TimeTicks frame_time = WebInputEvent::GetStaticTimeStampForTests() +
                                  base::Milliseconds(time_delta_in_milliseconds);
     // Tests with 60Hz.
-    return scroll_predictor_->predictor_->GeneratePrediction(frame_time);
+    return predictor()->GeneratePrediction(frame_time);
+  }
+
+  std::unique_ptr<ui::InputPredictor::InputData> SyntheticPredictionAvailable(
+      double time_delta_in_milliseconds = 0) {
+    base::TimeTicks frame_time = WebInputEvent::GetStaticTimeStampForTests() +
+                                 base::Milliseconds(time_delta_in_milliseconds);
+    return synthetic_predictor()->GeneratePrediction(frame_time);
   }
 
   gfx::PointF GetLastAccumulatedDelta() {
     return scroll_predictor_->last_predicted_accumulated_delta_;
   }
+
+  gfx::PointF GetLastRawSyntheticPos() {
+    return scroll_predictor_->last_raw_synthetic_pos_;
+  }
+
+  gfx::PointF GetLastRawLinearPos() {
+    return scroll_predictor_->last_raw_linear_pos_;
+  }
+
+  ui::InputFilter* filter() { return scroll_predictor_->filter_.get(); }
 
   bool GetResamplingState() {
     return scroll_predictor_->should_resample_scroll_events_;
@@ -187,24 +221,25 @@ class ScrollPredictorTest : public testing::Test {
   }
 
   void VerifyPredictorType(const char* expected_type) {
-    EXPECT_EQ(expected_type, scroll_predictor_->predictor_->GetName());
+    EXPECT_EQ(expected_type, predictor()->GetName());
+  }
+
+  void VerifySyntheticPredictorType(const char* expected_type) {
+    EXPECT_EQ(expected_type, synthetic_predictor()->GetName());
   }
 
   void VerifyFilterType(const char* expected_type) {
     EXPECT_EQ(expected_type, scroll_predictor_->filter_->GetName());
   }
 
-  void InitLinearResamplingTest(bool use_frames_based_experimental_prediction) {
+  void InitLinearResamplingTest() {
     base::FieldTrialParams predictor_params;
     predictor_params["predictor"] = ::features::kPredictorNameLinearResampling;
     base::test::FeatureRefAndParams prediction_params = {
         features::kResamplingScrollEvents, predictor_params};
 
     base::FieldTrialParams prediction_type_params;
-    prediction_type_params["mode"] =
-        use_frames_based_experimental_prediction
-            ? ::features::kPredictionTypeFramesBased
-            : ::features::kPredictionTypeTimeBased;
+    prediction_type_params["mode"] = ::features::kPredictionTypeFramesBased;
     base::test::FeatureRefAndParams experimental_prediction_params = {
         ::features::kResamplingScrollEventsExperimentalPrediction,
         prediction_type_params};
@@ -273,9 +308,11 @@ TEST_F(ScrollPredictorTest, ResampleGestureScrollEvents) {
   EXPECT_EQ(-20, static_cast<const WebGestureEvent*>(gesture_update.get())
                      ->data.scroll_update.delta_y);
 
-  // Aggregated event delta doesn't change with empty predictor applied.
-  gesture_update = CreateGestureScrollUpdate(0, -20);
-  CoalesceWith(CreateGestureScrollUpdate(0, -40), gesture_update);
+  // Aggregated event delta doesn't change with empty predictor applied. Provide
+  // unique, increasing timestamps for each event to ensure they are all
+  // processed by the new timestamp-aware logic.
+  gesture_update = CreateGestureScrollUpdate(0, -20, 20);
+  CoalesceWith(CreateGestureScrollUpdate(0, -40, 30), gesture_update);
   EXPECT_EQ(-60, static_cast<const WebGestureEvent*>(gesture_update.get())
                      ->data.scroll_update.delta_y);
   HandleResampleScrollEvents(gesture_update);
@@ -309,7 +346,7 @@ TEST_F(ScrollPredictorTest, ScrollInDifferentDirection) {
 
   // Scroll down.
   std::unique_ptr<WebInputEvent> gesture_update =
-      CreateGestureScrollUpdate(0, -20);
+      CreateGestureScrollUpdate(0, -20, 10);
   HandleResampleScrollEvents(gesture_update);
   EXPECT_EQ(-20, static_cast<const WebGestureEvent*>(gesture_update.get())
                      ->data.scroll_update.delta_y);
@@ -318,7 +355,7 @@ TEST_F(ScrollPredictorTest, ScrollInDifferentDirection) {
   EXPECT_EQ(-20, result->pos.y());
 
   // Scroll up.
-  gesture_update = CreateGestureScrollUpdate(0, 25);
+  gesture_update = CreateGestureScrollUpdate(0, 25, 20);
   HandleResampleScrollEvents(gesture_update);
   EXPECT_EQ(0, static_cast<const WebGestureEvent*>(gesture_update.get())
                    ->data.scroll_update.delta_x);
@@ -330,8 +367,8 @@ TEST_F(ScrollPredictorTest, ScrollInDifferentDirection) {
   EXPECT_EQ(5, result->pos.y());
 
   // Scroll left + right.
-  gesture_update = CreateGestureScrollUpdate(-35, 0);
-  CoalesceWith(CreateGestureScrollUpdate(60, 0), gesture_update);
+  gesture_update = CreateGestureScrollUpdate(-35, 0, 30);
+  CoalesceWith(CreateGestureScrollUpdate(60, 0, 40), gesture_update);
   HandleResampleScrollEvents(gesture_update);
   EXPECT_EQ(25, static_cast<const WebGestureEvent*>(gesture_update.get())
                     ->data.scroll_update.delta_x);
@@ -433,38 +470,13 @@ TEST_F(ScrollPredictorTest, LSQPredictorTest) {
 }
 
 TEST_F(ScrollPredictorTest, LinearResamplingPredictorTest) {
-  // Test kResamplingScrollEventsExperimentalLatencyFixed
-  InitLinearResamplingTest(false);
+  // Test kResamplingScrollEventsExperimentalLatencyVariable
+  InitLinearResamplingTest();
   SendGestureScrollBegin();
 
   // Send 1st GSU, no prediction available.
   std::unique_ptr<WebInputEvent> gesture_update =
       CreateGestureScrollUpdate(0, 10, 10 /* ms */);
-  HandleResampleScrollEvents(gesture_update, 10 /* ms */, 30 /* Hz */);
-  EXPECT_EQ(10, static_cast<const WebGestureEvent*>(gesture_update.get())
-                    ->data.scroll_update.delta_y);
-  EXPECT_EQ(
-      WebInputEvent::GetStaticTimeStampForTests() +
-          base::Milliseconds(10 /* ms */),
-      static_cast<const WebGestureEvent*>(gesture_update.get())->TimeStamp());
-
-  // Prediction using fixed +3.3ms latency.
-  gesture_update = CreateGestureScrollUpdate(0, 10, 20 /* ms */);
-  HandleResampleScrollEvents(gesture_update, 20 /* ms */, 30 /* Hz */);
-  ASSERT_FLOAT_EQ(10 + 3.3,
-                  static_cast<const WebGestureEvent*>(gesture_update.get())
-                      ->data.scroll_update.delta_y);
-  EXPECT_EQ(
-      WebInputEvent::GetStaticTimeStampForTests() +
-          base::Milliseconds(23.3 /* ms */),
-      static_cast<const WebGestureEvent*>(gesture_update.get())->TimeStamp());
-
-  // Test kResamplingScrollEventsExperimentalLatencyVariable
-  InitLinearResamplingTest(true);
-  SendGestureScrollBegin();
-
-  // Send 1st GSU, no prediction available.
-  gesture_update = CreateGestureScrollUpdate(0, 10, 10 /* ms */);
   HandleResampleScrollEvents(gesture_update, 10 /* ms */, 60 /* Hz */);
   EXPECT_EQ(10, static_cast<const WebGestureEvent*>(gesture_update.get())
                     ->data.scroll_update.delta_y);
@@ -588,7 +600,7 @@ TEST_F(ScrollPredictorTest, FilteringPrediction) {
     EXPECT_FALSE(isFilteringEnabled());
     accumulated_deltas.push_back(GetLastAccumulatedDelta().y());
   }
-  EXPECT_EQ((int)accumulated_deltas.size(), 100);
+  EXPECT_EQ(accumulated_deltas.size(), 100u);
 
   // Now we enable filtering and compare the deltas
   ConfigurePredictorAndFilterFieldTrialAndInitialize(
@@ -606,35 +618,257 @@ TEST_F(ScrollPredictorTest, FilteringPrediction) {
   }
 }
 
-TEST_F(ScrollPredictorTest, HandleScrollPredictorFailure) {
-  ConfigureFilterFieldTrialAndInitialize(features::kFilteringScrollPrediction,
-                                         "");
-  InitLinearResamplingTest(false);
+TEST_F(ScrollPredictorTest, ResampleLatencyFixedMs) {
+  base::FieldTrialParams params;
+  params[::features::kResampleLatencyModeParam.name] =
+      ::features::kResampleLatencyModeFixedMs;
+  params[::features::kResampleLatencyValueParam.name] = "-2.0";
+
+  // Explicitly disable filtering to isolate the resampling latency feature.
+  base::FieldTrialParams filter_params;
+  filter_params["filter"] = "";
+  base::test::FeatureRefAndParams resampling_and_filter = {
+      features::kFilteringScrollPrediction, filter_params};
+
+  scoped_feature_list_.Reset();
+  scoped_feature_list_.InitWithFeaturesAndParameters(
+      {{::features::kResampleScrollEventsLatency, params}},  // Enabled
+      {features::kFilteringScrollPrediction});               // Disabled
+
+  // Re-initialize ScrollPredictor to pick up the feature flags.
+  scroll_predictor_ = std::make_unique<ScrollPredictor>();
+
+  VerifyPredictorType(::features::kPredictorNameLinearResampling);
+  EXPECT_FALSE(isFilteringEnabled());  // Ensure filtering is off
   SendGestureScrollBegin();
 
+  // Send 1st GSU, no prediction available.
   std::unique_ptr<WebInputEvent> gesture_update =
-      CreateGestureScrollUpdate(0, 5, 3 /* ms */);
-  HandleResampleScrollEvents(gesture_update, 4 /* ms */, 120 /* Hz */);
-
-  gesture_update = CreateGestureScrollUpdate(0, 10, 6 /* ms */);
-  HandleResampleScrollEvents(gesture_update, 7 /* ms */, 120 /* Hz */);
-
-  gesture_update = CreateGestureScrollUpdate(0, 15, 9 /* ms */);
-  HandleResampleScrollEvents(gesture_update, 10 /* ms */, 120 /* Hz */);
-
-  float last_accumulated_delta_before_failure = GetLastAccumulatedDelta().y();
-  // Prediction will fail in here because current event delta is 1ms.
-  // The minimum event delta of linear resampling predictor is 2ms.
-  // kResampleMinDelta in src/ui/base/prediction/linear_resampling.cc
-  gesture_update = CreateGestureScrollUpdate(0, 20, 10 /* ms */);
-  HandleResampleScrollEvents(gesture_update, 11 /* ms */, 120 /* Hz */);
-  float last_accumulated_delta_after_failure = GetLastAccumulatedDelta().y();
-
-  EXPECT_EQ(20, static_cast<const WebGestureEvent*>(gesture_update.get())
+      CreateGestureScrollUpdate(0, 10, 10 /* ms */);
+  HandleResampleScrollEvents(gesture_update, 10 /* ms */, 60 /* Hz */);
+  EXPECT_EQ(10, static_cast<const WebGestureEvent*>(gesture_update.get())
                     ->data.scroll_update.delta_y);
-  EXPECT_NEAR(last_accumulated_delta_after_failure,
-              last_accumulated_delta_before_failure + 20 /* original delta */,
-              kEpsilon);
+  EXPECT_EQ(
+      WebInputEvent::GetStaticTimeStampForTests() +
+          base::Milliseconds(10 /* ms */),
+      static_cast<const WebGestureEvent*>(gesture_update.get())->TimeStamp());
+
+  gesture_update = CreateGestureScrollUpdate(0, 10, 20 /* ms */);
+  // Resample at 20ms. The sample time should be 20ms - 2ms = 18ms.
+  HandleResampleScrollEvents(gesture_update, 20 /* ms */, 60 /* Hz */);
+
+  const auto* resampled_event =
+      static_cast<const WebGestureEvent*>(gesture_update.get());
+
+  // Sample time should be frame_time - 2ms = 18ms
+  EXPECT_EQ(
+      resampled_event->TimeStamp(),
+      WebInputEvent::GetStaticTimeStampForTests() + base::Milliseconds(18));
+  // Delta should be interpolated to 18ms. The value at 10ms is 10 and at 20ms
+  // is 20, so at 18ms it should be 18.
+  EXPECT_NEAR(resampled_event->data.scroll_update.delta_y, 8, kEpsilon);
+}
+
+TEST_F(ScrollPredictorTest, RefinedHasPredictionTimeout) {
+  InitLinearResamplingTest();
+  SendGestureScrollBegin();
+
+  const base::TimeTicks start_time =
+      WebInputEvent::GetStaticTimeStampForTests();
+  const base::TimeDelta interval = base::Milliseconds(16);
+
+  // Send two events to establish prediction. Last one at t=10ms.
+  std::unique_ptr<WebInputEvent> update1 =
+      CreateGestureScrollUpdate(0, 10, 0 /* ms */);
+  HandleResampleScrollEvents(update1, 0 /* ms */, 62.5 /* Hz */);
+  std::unique_ptr<WebInputEvent> update2 =
+      CreateGestureScrollUpdate(0, 10, 10 /* ms */);
+  HandleResampleScrollEvents(update2, 10 /* ms */, 62.5 /* Hz */);
+
+  // With InitLinearResamplingTest, we are in 'frames' mode with 0.5 frame
+  // latency.
+  // ResampleLatency = 0.5 * 16ms + (-5ms constant) = 8ms - 5ms = 3ms.
+  base::TimeDelta resample_latency =
+      scroll_predictor_->ResampleLatency(interval);
+  EXPECT_EQ(resample_latency, base::Milliseconds(3));
+
+  // MaxResampleTime = 20ms.
+  // last_event_time = 10ms.
+
+  // Test Case 1: t=26ms.
+  // Old: 26 - 10 = 16 <= 20 (TRUE).
+  // New: 26 + 3 - 10 = 19 <= 20 (TRUE).
+  base::TimeTicks time_a = start_time + base::Milliseconds(26);
+
+  // Test Case 2: t=29ms.
+  // Old: 29 - 10 = 19 <= 20 (TRUE).
+  // New: 29 + 3 - 10 = 22 > 20 (FALSE).
+  base::TimeTicks time_b = start_time + base::Milliseconds(29);
+
+  {
+    // Feature DISABLED: Uses Old Logic (frame_time - last_event).
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndDisableFeature(
+        blink::features::kScrollPredictorRefinedHasPrediction);
+    EXPECT_TRUE(scroll_predictor_->HasPrediction(time_a, interval));
+    EXPECT_TRUE(scroll_predictor_->HasPrediction(time_b, interval));
+  }
+
+  {
+    // Feature ENABLED: Uses New Logic (frame_time + latency - last_event).
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeature(
+        blink::features::kScrollPredictorRefinedHasPrediction);
+    EXPECT_TRUE(scroll_predictor_->HasPrediction(time_a, interval));
+    EXPECT_FALSE(scroll_predictor_->HasPrediction(time_b, interval));
+  }
+}
+
+TEST_F(ScrollPredictorTest, AlgorithmDivergence) {
+  // 1. Manually assign different algorithms to each role.
+  // Real events use Linear, Synthetic uses Empty (static).
+  SetPredictor(std::make_unique<ui::LinearPredictor>(
+      ui::LinearPredictor::EquationOrder::kFirstOrder));
+  SetSyntheticPredictor(std::make_unique<ui::EmptyPredictor>());
+
+  SendGestureScrollBegin();
+
+  // 2. Send 2 GSUs to establish a velocity for Linear.
+  // Event 1 at t=10ms, delta = -10 (total accumulated = -10)
+  // Event 2 at t=20ms, delta = -10 (total accumulated = -20)
+  // Velocity = 1 unit/ms.
+  for (int i = 1; i <= 2; ++i) {
+    std::unique_ptr<WebInputEvent> gsu =
+        CreateGestureScrollUpdate(0, -10, 10 * i);
+    HandleResampleScrollEvents(gsu, 10 * i);
+  }
+
+  // 3. Request predictions for t=30ms (a 10ms look-ahead from t=20ms).
+  auto real_result = PredictionAvailable(30);
+  auto synthetic_result = SyntheticPredictionAvailable(30);
+
+  ASSERT_TRUE(real_result);
+  ASSERT_TRUE(synthetic_result);
+
+  // 4. Verify divergence.
+  // Linear should predict -30 (-20 + 1u/ms * 10ms).
+  // Empty should return exactly the last sample (-20).
+  EXPECT_EQ(real_result->pos.y(), -30);
+  EXPECT_EQ(synthetic_result->pos.y(), -20);
+}
+
+TEST_F(ScrollPredictorTest, ContinuityBridgeLifecycle) {
+  // 1. Setup: Enable Hybrid Kalman feature.
+  // Note: kFilteringScrollPrediction is intentionally disabled here so we
+  // can test the pure math of the relative delta bridge without filter lag.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {blink::features::kScrollPredictorSyntheticKalman},
+      {blink::features::kFilteringScrollPrediction});
+
+  // Re-initialize to ensure the constructor picks up the feature flag.
+  scroll_predictor_ = std::make_unique<ScrollPredictor>();
+  VerifySyntheticPredictorType(::features::kPredictorNameKalman);
+
+  SendGestureScrollBegin();
+
+  // 2. Phase 1 (Real): Establish accelerating motion.
+  // t=10, 20, 30, 40ms.
+  for (int i = 1; i <= 4; ++i) {
+    std::unique_ptr<WebInputEvent> gsu =
+        CreateGestureScrollUpdate(0, -10 * i, 10 * i);
+    HandleResampleScrollEvents(gsu, 10 * i);
+  }
+
+  // Kalman should have successfully established an anchor during the last real
+  // frame.
+  EXPECT_FALSE(GetLastRawSyntheticPos().IsOrigin());
+
+  // 3. Phase 2 (Handover): First Synthetic frame at T=50ms.
+  base::TimeTicks t50 =
+      WebInputEvent::GetStaticTimeStampForTests() + base::Milliseconds(50);
+  base::TimeDelta interval = base::Milliseconds(10);
+
+  // Capture the state BEFORE the synthetic gap.
+  gfx::PointF prev_on_screen_pos = GetLastAccumulatedDelta();
+  gfx::PointF prev_raw_syn_pos = GetLastRawSyntheticPos();
+
+  auto synthetic_event = scroll_predictor_->GenerateSyntheticScrollUpdate(
+      t50, interval, mojom::blink::GestureDevice::kTouchscreen, 0);
+  ASSERT_TRUE(synthetic_event);
+
+  // Continuity Bridge Verification:
+  // The movement on screen (last_predicted_accumulated_delta_ change) must
+  // exactly match the relative movement of the synthetic predictor's
+  // raw coordinate space (Kalman_now - Kalman_prev).
+  gfx::Vector2dF screen_movement =
+      GetLastAccumulatedDelta() - prev_on_screen_pos;
+  gfx::Vector2dF model_movement = GetLastRawSyntheticPos() - prev_raw_syn_pos;
+
+  EXPECT_NEAR(screen_movement.y(), model_movement.y(), kEpsilon);
+
+  // 4. Phase 3 (Persistence): Second Synthetic frame.
+  prev_on_screen_pos = GetLastAccumulatedDelta();
+  prev_raw_syn_pos = GetLastRawSyntheticPos();
+
+  scroll_predictor_->GenerateSyntheticScrollUpdate(
+      t50 + interval, interval, mojom::blink::GestureDevice::kTouchscreen, 0);
+
+  screen_movement = GetLastAccumulatedDelta() - prev_on_screen_pos;
+  model_movement = GetLastRawSyntheticPos() - prev_raw_syn_pos;
+
+  EXPECT_NEAR(screen_movement.y(), model_movement.y(), kEpsilon);
+
+  // 5. Phase 4 (Anchor Reset): New real events arrive.
+  for (int i = 1; i <= 4; ++i) {
+    std::unique_ptr<WebInputEvent> real_gsu =
+        CreateGestureScrollUpdate(0, -10, 70 + 10 * i);
+    HandleResampleScrollEvents(real_gsu, 70 + 10 * i);
+  }
+
+  EXPECT_FALSE(GetLastRawSyntheticPos().IsOrigin());
+}
+
+TEST_F(ScrollPredictorTest, SyntheticFilterBypass) {
+  // 1. Setup: Enable Hybrid Kalman, Filtering, and the Bypass flag.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {blink::features::kScrollPredictorSyntheticKalman,
+       blink::features::kScrollPredictorFilteringBypassOnSynthetic,
+       blink::features::kFilteringScrollPrediction},
+      {});
+
+  // Re-initialize to ensure flags are picked up.
+  scroll_predictor_ = std::make_unique<ScrollPredictor>();
+  SetUpLSQPredictor();  // Enable primary momentum for fallbacks.
+  SendGestureScrollBegin();
+  ASSERT_TRUE(filter());  // Verify 1 Euro filter is active.
+
+  // 2. Real Frames: Populate history.
+  for (int i = 1; i <= 4; ++i) {
+    std::unique_ptr<WebInputEvent> gsu =
+        CreateGestureScrollUpdate(0, -10, 10 * i);
+    HandleResampleScrollEvents(gsu, 10 * i);
+  }
+
+  // 3. Synthetic Frame: Verify Filtering BYPASS.
+  base::TimeTicks t50 =
+      WebInputEvent::GetStaticTimeStampForTests() + base::Milliseconds(50);
+  base::TimeDelta interval = base::Milliseconds(10);
+
+  gfx::PointF prev_on_screen_pos = GetLastAccumulatedDelta();
+  gfx::PointF prev_raw_syn_pos = GetLastRawSyntheticPos();
+
+  scroll_predictor_->GenerateSyntheticScrollUpdate(
+      t50, interval, mojom::blink::GestureDevice::kTouchscreen, 0);
+
+  // Because the filter is bypassed for synthetic frames, the output movement
+  // must exactly match the relative Kalman movement.
+  gfx::Vector2dF screen_movement =
+      GetLastAccumulatedDelta() - prev_on_screen_pos;
+  gfx::Vector2dF model_movement = GetLastRawSyntheticPos() - prev_raw_syn_pos;
+
+  EXPECT_NEAR(screen_movement.y(), model_movement.y(), kEpsilon);
 }
 
 }  // namespace test

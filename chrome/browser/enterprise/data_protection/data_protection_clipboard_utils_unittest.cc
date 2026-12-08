@@ -4,6 +4,9 @@
 
 #include "chrome/browser/enterprise/data_protection/data_protection_clipboard_utils.h"
 
+#include <variant>
+
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
@@ -14,9 +17,11 @@
 #include "content/public/browser/clipboard_types.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/drop_data.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/clipboard/clipboard_metadata.h"
 #include "ui/base/clipboard/clipboard_monitor.h"
 #include "ui/base/clipboard/test/test_clipboard.h"
 #include "ui/base/data_transfer_policy/data_transfer_policy_controller.h"
@@ -42,7 +47,7 @@ class PolicyControllerTest : public ui::DataTransferPolicyController {
       PasteIfAllowed,
       void(base::optional_ref<const ui::DataTransferEndpoint> data_src,
            base::optional_ref<const ui::DataTransferEndpoint> data_dst,
-           absl::variant<size_t, std::vector<base::FilePath>> pasted_content,
+           std::variant<size_t, std::vector<base::FilePath>> pasted_content,
            content::RenderFrameHost* rfh,
            base::OnceCallback<void(bool)> callback));
 
@@ -53,7 +58,7 @@ class PolicyControllerTest : public ui::DataTransferPolicyController {
                     base::OnceClosure drop_cb));
 };
 
-content::ClipboardMetadata CopyMetadata() {
+ui::ClipboardMetadata CopyMetadata() {
   return {.size = 123};
 }
 
@@ -170,14 +175,14 @@ TEST_F(DataProtectionPasteIfAllowedByPolicyTest,
        DataTransferPolicyController_Allowed) {
   PolicyControllerTest policy_controller;
   EXPECT_CALL(policy_controller, PasteIfAllowed)
-      .WillOnce(testing::Invoke(
+      .WillOnce(
           [](base::optional_ref<const ui::DataTransferEndpoint> data_src,
              base::optional_ref<const ui::DataTransferEndpoint> data_dst,
-             absl::variant<size_t, std::vector<base::FilePath>> pasted_content,
+             std::variant<size_t, std::vector<base::FilePath>> pasted_content,
              content::RenderFrameHost* rfh,
              base::OnceCallback<void(bool)> callback) {
             std::move(callback).Run(true);
-          }));
+          });
 
   base::test::TestFuture<std::optional<content::ClipboardPasteData>> future;
   PasteIfAllowedByPolicy(
@@ -196,14 +201,14 @@ TEST_F(DataProtectionPasteIfAllowedByPolicyTest,
        DataTransferPolicyController_Blocked) {
   PolicyControllerTest policy_controller;
   EXPECT_CALL(policy_controller, PasteIfAllowed)
-      .WillOnce(testing::Invoke(
+      .WillOnce(
           [](base::optional_ref<const ui::DataTransferEndpoint> data_src,
              base::optional_ref<const ui::DataTransferEndpoint> data_dst,
-             absl::variant<size_t, std::vector<base::FilePath>> pasted_content,
+             std::variant<size_t, std::vector<base::FilePath>> pasted_content,
              content::RenderFrameHost* rfh,
              base::OnceCallback<void(bool)> callback) {
             std::move(callback).Run(false);
-          }));
+          });
 
   base::test::TestFuture<std::optional<content::ClipboardPasteData>> future;
   PasteIfAllowedByPolicy(
@@ -283,7 +288,7 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest, StringReplacement) {
                     ]
                   })"});
 
-  content::ClipboardMetadata metadata = CopyMetadata();
+  ui::ClipboardMetadata metadata = CopyMetadata();
   metadata.seqno = ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
       ui::ClipboardBuffer::kCopyPaste);
   base::test::TestFuture<const ui::ClipboardFormatType&,
@@ -331,7 +336,7 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest, StringReplacement) {
   // triggers no rule.
   base::test::TestFuture<std::optional<content::ClipboardPasteData>>
       second_paste_future;
-  content::ClipboardMetadata new_metadata;
+  ui::ClipboardMetadata new_metadata;
   PasteIfAllowedByPolicy(SourceEndpoint(), DestinationEndpoint(), new_metadata,
                          MakeClipboardPasteData("text", "image", {}),
                          second_paste_future.GetCallback());
@@ -368,7 +373,7 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest,
                     ]
                   })"});
 
-  content::ClipboardMetadata metadata = CopyMetadata();
+  ui::ClipboardMetadata metadata = CopyMetadata();
   metadata.seqno = ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
       ui::ClipboardBuffer::kCopyPaste);
   base::test::TestFuture<const ui::ClipboardFormatType&,
@@ -418,7 +423,7 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest,
   // triggers no rule.
   base::test::TestFuture<std::optional<content::ClipboardPasteData>>
       second_paste_future;
-  content::ClipboardMetadata new_metadata;
+  ui::ClipboardMetadata new_metadata;
   PasteIfAllowedByPolicy(SourceEndpoint(), DestinationEndpoint(), new_metadata,
                          MakeClipboardPasteData("text", "image", {}),
                          second_paste_future.GetCallback());
@@ -439,6 +444,90 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest,
 }
 
 TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest,
+       CustomDataReplacement) {
+#if BUILDFLAG(IS_ANDROID)
+  EnableDataControls();
+#endif  // BUILDFLAG(IS_ANDROID)
+  data_controls::SetDataControls(profile_->GetPrefs(), {
+                                                           R"({
+                    "sources": {
+                      "urls": ["source.com"]
+                    },
+                    "destinations": {
+                      "os_clipboard": true
+                    },
+                    "restrictions": [
+                      {"class": "CLIPBOARD", "level": "BLOCK"}
+                    ]
+                  })"});
+
+  ui::ClipboardMetadata metadata = CopyMetadata();
+  metadata.seqno = ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
+      ui::ClipboardBuffer::kCopyPaste);
+  metadata.format_type = ui::ClipboardFormatType::WebCustomFormatMap();
+
+  base::test::TestFuture<const ui::ClipboardFormatType&,
+                         const content::ClipboardPasteData&,
+                         std::optional<std::u16string>>
+      copy_future;
+
+  // `WebCustomFormatMap` passes empty `ClipboardPasteData` because the real
+  // data is passed as an opaque `BigBuffer`. We invoke policy checks using
+  // empty object sizes or metadata overrides instead.
+  content::ClipboardPasteData empty_custom_data;
+
+  IsClipboardCopyAllowedByPolicy(CopyEndpoint(GURL("https://source.com")),
+                                 metadata, std::move(empty_custom_data),
+                                 copy_future.GetCallback());
+
+  auto data = copy_future.Get<content::ClipboardPasteData>();
+  EXPECT_TRUE(data.custom_data.empty());
+
+  auto replacement = copy_future.Get<std::optional<std::u16string>>();
+  EXPECT_TRUE(replacement);
+  EXPECT_EQ(*replacement,
+            u"Pasting this content here is blocked by your administrator.");
+
+  // This triggers the clipboard observer started by the
+  // `IsClipboardCopyAllowedByPolicy` calls so that they're aware of the new
+  // seqno.
+  ui::ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+
+  // Since the rule only applied to copying to the OS clipboard, pasting should
+  // still be allowed and use cached data.
+  base::test::TestFuture<std::optional<content::ClipboardPasteData>>
+      first_paste_future;
+  PasteIfAllowedByPolicy(SourceEndpoint(), DestinationEndpoint(), metadata,
+                         content::ClipboardPasteData(),
+                         first_paste_future.GetCallback());
+
+  auto first_paste_data = first_paste_future.Get();
+  EXPECT_TRUE(first_paste_data);
+  EXPECT_TRUE(first_paste_data->empty());
+
+  // Same-tab replacement does not apply to `WebCustomFormatMap` because the
+  // policy engine receives and caches empty object, not opaque `BigBuffer`.
+  content::ClipboardPasteData same_tab_data;
+  ReplaceSameTabClipboardDataIfRequiredByPolicy(metadata.seqno, same_tab_data);
+  EXPECT_TRUE(same_tab_data.custom_data.empty());
+
+  // Pasting again with a new seqno means new data in the clipboard from
+  // outside of Chrome, so it should be let through without replacement when it
+  // triggers no rule.
+  base::test::TestFuture<std::optional<content::ClipboardPasteData>>
+      second_paste_future;
+  ui::ClipboardMetadata new_metadata;
+  PasteIfAllowedByPolicy(SourceEndpoint(), DestinationEndpoint(), new_metadata,
+                         MakeClipboardPasteData("text", "image", {}),
+                         second_paste_future.GetCallback());
+
+  auto new_data = second_paste_future.Get();
+  EXPECT_TRUE(new_data);
+  EXPECT_TRUE(new_data->custom_data.empty());
+  EXPECT_EQ(new_data->text, u"text");
+}
+
+TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest,
        StringReplacement_MultiType) {
 #if BUILDFLAG(IS_ANDROID)
   EnableDataControls();
@@ -456,12 +545,12 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest,
                     ]
                   })"});
 
-  content::ClipboardMetadata text_metadata = CopyMetadata();
+  ui::ClipboardMetadata text_metadata = CopyMetadata();
   text_metadata.seqno = ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
       ui::ClipboardBuffer::kCopyPaste);
   text_metadata.format_type = ui::ClipboardFormatType::PlainTextType();
 
-  content::ClipboardMetadata image_metadata = text_metadata;
+  ui::ClipboardMetadata image_metadata = text_metadata;
   image_metadata.format_type = ui::ClipboardFormatType::PngType();
 
   base::test::TestFuture<const ui::ClipboardFormatType&,
@@ -528,7 +617,7 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest,
   // triggers no rule.
   base::test::TestFuture<std::optional<content::ClipboardPasteData>>
       second_paste_future;
-  content::ClipboardMetadata new_metadata;
+  ui::ClipboardMetadata new_metadata;
   PasteIfAllowedByPolicy(SourceEndpoint(), DestinationEndpoint(), new_metadata,
                          MakeClipboardPasteData("text", "image", {}),
                          second_paste_future.GetCallback());
@@ -569,7 +658,7 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest, NoStringReplacement) {
                          const content::ClipboardPasteData&,
                          std::optional<std::u16string>>
       future;
-  content::ClipboardMetadata metadata = CopyMetadata();
+  ui::ClipboardMetadata metadata = CopyMetadata();
   IsClipboardCopyAllowedByPolicy(
       CopyEndpoint(GURL("https://random.com")), metadata,
       MakeClipboardPasteData("foo", "", {}), future.GetCallback());
@@ -602,7 +691,7 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest, BitmapReplacement) {
                     ]
                   })"});
 
-  content::ClipboardMetadata metadata = CopyMetadata();
+  ui::ClipboardMetadata metadata = CopyMetadata();
   metadata.seqno = ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
       ui::ClipboardBuffer::kCopyPaste);
 
@@ -663,7 +752,7 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest, BitmapReplacement) {
   // triggers no rule.
   base::test::TestFuture<std::optional<content::ClipboardPasteData>>
       second_paste_future;
-  content::ClipboardMetadata new_metadata;
+  ui::ClipboardMetadata new_metadata;
   PasteIfAllowedByPolicy(SourceEndpoint(), DestinationEndpoint(), new_metadata,
                          MakeClipboardPasteData("text", "image", {}),
                          second_paste_future.GetCallback());
@@ -704,7 +793,7 @@ TEST_F(DataProtectionIsClipboardCopyAllowedByPolicyTest,
                          const content::ClipboardPasteData&,
                          std::optional<std::u16string>>
       future;
-  content::ClipboardMetadata metadata = CopyMetadata();
+  ui::ClipboardMetadata metadata = CopyMetadata();
   IsClipboardCopyAllowedByPolicy(
       CopyEndpoint(GURL("https://source.com")), metadata,
       MakeClipboardPasteData("foo", "", {}), future.GetCallback());
@@ -745,5 +834,12 @@ TEST_F(DataProtectionPasteIfAllowedByPolicyTest,
             "image");
 }
 #endif  // BUILDFLAG(IS_ANDROID)
+
+TEST_F(DataProtectionClipboardTest, DragAllowed_NoRule) {
+  content::DropData drop_data;
+  drop_data.text = u"allowed";
+
+  EXPECT_TRUE(IsDragAllowedByPolicy(SourceEndpoint(), drop_data));
+}
 
 }  // namespace enterprise_data_protection

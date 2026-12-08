@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <memory>
 #include <utility>
+#include <variant>
 
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
@@ -63,6 +64,7 @@
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 #include "v8/include/v8.h"
 
@@ -208,9 +210,6 @@ class ImageResource::ImageResourceInfoImpl final
     return resource_->IsAccessAllowed(
         does_current_frame_has_single_security_origin);
   }
-  bool HasCacheControlNoStoreHeader() const override {
-    return resource_->HasCacheControlNoStoreHeader();
-  }
   std::optional<ResourceError> GetResourceError() const override {
     if (resource_->LoadFailedOrCanceled())
       return resource_->GetResourceError();
@@ -240,8 +239,8 @@ class ImageResource::ImageResourceInfoImpl final
     }
   }
 
-  bool IsAdResource() const override {
-    return resource_->GetResourceRequest().IsAdResource();
+  const std::optional<AdProvenance>& GetAdProvenance() const override {
+    return resource_->GetResourceRequest().GetAdProvenance();
   }
 
   const HashSet<String>* GetUnsupportedImageMimeTypes() const override {
@@ -269,24 +268,17 @@ class ImageResource::ImageResourceFactory : public NonTextResourceFactory {
   STACK_ALLOCATED();
 
  public:
-  explicit ImageResourceFactory(bool transparent_image_optimization_enabled)
-      : NonTextResourceFactory(ResourceType::kImage),
-        transparent_image_optimization_enabled_(
-            transparent_image_optimization_enabled) {}
+  ImageResourceFactory() : NonTextResourceFactory(ResourceType::kImage) {}
 
   Resource* Create(const ResourceRequest& request,
                    const ResourceLoaderOptions& options) const override {
-    if (transparent_image_optimization_enabled_ &&
-        (request.GetKnownTransparentPlaceholderImageIndex() != kNotFound)) {
+    if (request.GetKnownTransparentPlaceholderImageIndex() != kNotFound) {
       return CreateResourceForTransparentPlaceholderImage(request, options);
     }
 
     return MakeGarbageCollected<ImageResource>(
         request, options, ImageResourceContent::CreateNotStarted());
   }
-
- private:
-  const bool transparent_image_optimization_enabled_;
 };
 
 ImageResource* ImageResource::Fetch(FetchParameters& params,
@@ -308,11 +300,8 @@ ImageResource* ImageResource::Fetch(FetchParameters& params,
         network::mojom::CSPDisposition::DO_NOT_CHECK);
   }
 
-  auto* resource = To<ImageResource>(fetcher->RequestResource(
-      params,
-      ImageResourceFactory(
-          fetcher->IsSimplifyLoadingTransparentPlaceholderImageEnabled()),
-      nullptr));
+  auto* resource = To<ImageResource>(
+      fetcher->RequestResource(params, ImageResourceFactory(), nullptr));
 
   // If the fetch originated from user agent CSS we should mark it as a user
   // agent resource.
@@ -353,8 +342,7 @@ ImageResource* ImageResource::CreateForTest(const KURL& url) {
   request.SetPriority(WebURLRequest::Priority::kLow);
   MarkKnownTransparentPlaceholderResourceRequestIfNeeded(request);
 
-  ImageResourceFactory factory(base::FeatureList::IsEnabled(
-      features::kSimplifyLoadingTransparentPlaceholderImage));
+  ImageResourceFactory factory;
   return To<ImageResource>(
       factory.Create(request, ResourceLoaderOptions(/* world=*/nullptr)));
 }
@@ -384,7 +372,7 @@ ImageResource::~ImageResource() {
 void ImageResource::OnMemoryDump(WebMemoryDumpLevelOfDetail level_of_detail,
                                  WebProcessMemoryDump* memory_dump) const {
   Resource::OnMemoryDump(level_of_detail, memory_dump);
-  const String name = GetMemoryDumpName() + "/image_content";
+  const String name = StrCat({GetMemoryDumpName(), "/image_content"});
   auto* dump = memory_dump->CreateMemoryAllocatorDump(name);
   if (content_->HasImage() && content_->GetImage()->HasData())
     dump->AddScalar("size", "bytes", content_->GetImage()->DataSize());
@@ -446,11 +434,11 @@ scoped_refptr<const SharedBuffer> ImageResource::ResourceBuffer() const {
 }
 
 void ImageResource::AppendData(
-    absl::variant<SegmentedBuffer, base::span<const char>> data) {
+    std::variant<SegmentedBuffer, base::span<const char>> data) {
   // We don't have a BackgroundResponseProcessor for ImageResources. So this
   // method must be called with a `span<const char>` data.
-  CHECK(absl::holds_alternative<base::span<const char>>(data));
-  base::span<const char> span = absl::get<base::span<const char>>(data);
+  CHECK(std::holds_alternative<base::span<const char>>(data));
+  base::span<const char> span = std::get<base::span<const char>>(data);
   external_memory_accounter_.Increase(v8::Isolate::GetCurrent(), span.size());
   if (multipart_parser_) {
     multipart_parser_->AppendData(span);
@@ -487,8 +475,8 @@ void ImageResource::AppendData(
           std::max(base::TimeDelta(), last_flush_time_ - now + kFlushDelay);
       task_runner->PostDelayedTask(
           FROM_HERE,
-          WTF::BindOnce(&ImageResource::FlushImageIfNeeded,
-                        WrapWeakPersistent(this)),
+          blink::BindOnce(&ImageResource::FlushImageIfNeeded,
+                          WrapWeakPersistent(this)),
           flush_delay);
       is_pending_flushing_ = true;
     }
@@ -604,13 +592,23 @@ void ImageResource::UpdateResourceInfoFromObservers() {
   GetContent()->UpdateResourceInfoFromObservers();
 }
 
-std::pair<ResourcePriority, ResourcePriority>
+std::pair<std::optional<ResourcePriority>, std::optional<ResourcePriority>>
 ImageResource::PriorityFromObservers() const {
   return GetContent()->PriorityFromObservers();
 }
 
-bool ImageResource::HasNonDegenerateSizeForDecode() const {
-  return GetContent()->HasNonDegenerateSizeForDecode();
+// static
+bool ImageResource::IsAboveSpeculativeDecodeSizeThreshold(
+    const gfx::Size& size) {
+  return size.GetCheckedArea().ValueOrDefault(0) >=
+         ImageResource::kSpeculativeDecodeMinImageSize;
+}
+
+bool ImageResource::IsAboveSpeculativeDecodeSizeThreshold() const {
+  // Images with too few pixels will not be speculatively decoded.
+  CHECK(GetContent()->GetImage());
+  return IsAboveSpeculativeDecodeSizeThreshold(
+      GetContent()->GetImage()->Size());
 }
 
 void ImageResource::OnePartInMultipartReceived(

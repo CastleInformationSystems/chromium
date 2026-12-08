@@ -240,16 +240,6 @@ export class SettingsInternetPageElement extends
         },
       },
 
-      /**
-       * Return true if instant hotspot rebrand feature flag is enabled
-       */
-      isInstantHotspotRebrandEnabled_: {
-        type: Boolean,
-        value() {
-          return loadTimeData.valueExists('isInstantHotspotRebrandEnabled') &&
-              loadTimeData.getBoolean('isInstantHotspotRebrandEnabled');
-        },
-      },
 
 
       /**
@@ -329,18 +319,6 @@ export class SettingsInternetPageElement extends
         value: '',
       },
 
-      /**
-       * Used by DeepLinkingMixin to focus this page's deep links.
-       */
-      supportedSettingIds: {
-        type: Object,
-        value: () => new Set<Setting>([
-          Setting.kWifiOnOff,
-          Setting.kMobileOnOff,
-          Setting.kCellularAddApn,
-        ]),
-      },
-
       errorToastMessage_: {
         type: String,
         value: '',
@@ -387,6 +365,14 @@ export class SettingsInternetPageElement extends
   deviceStates: Record<string, OncMojo.DeviceStateProperties>|undefined;
   hotspotInfo: HotspotInfo|undefined;
   managedNetworkAvailable: boolean;
+
+  // DeepLinkingMixin override
+  override supportedSettingIds = new Set<Setting>([
+    Setting.kWifiOnOff,
+    Setting.kMobileOnOff,
+    Setting.kCellularAddApn,
+  ]);
+
   private addConnectionExpanded_: boolean;
   private browserProxy_: InternetPageBrowserProxy;
   private cellularSetupDialogPageName_: CellularSetupPageName|null;
@@ -395,9 +381,9 @@ export class SettingsInternetPageElement extends
   private eSimNetworkState_: NetworkStateProperties;
   private globalPolicy_: GlobalPolicy|undefined;
   private hasActiveCellularNetwork_: boolean;
+  private readonly isApnRevampEnabled_: boolean;
   private isConnectedToNonCellularNetwork_: boolean;
   private isNumCustomApnsLimitReached_: boolean;
-  private isInstantHotspotRebrandEnabled_: boolean;
   private isApnRevampAndAllowApnModificationPolicyEnabled_: boolean;
   private isBuiltInVpnManagementBlocked_: boolean;
   private knownNetworksType_: NetworkType;
@@ -630,7 +616,6 @@ export class SettingsInternetPageElement extends
       event: CustomEvent<{enabled: boolean, type: NetworkType}>): void {
     this.networkConfig_.setNetworkTypeEnabledState(
         event.detail.type, event.detail.enabled);
-    // TODO(b/282233232) recordSettingChange() for enabling/disabling device.
   }
 
   private onShowConfig_(
@@ -783,8 +768,7 @@ export class SettingsInternetPageElement extends
     // TODO(khorimoto): Remove once Cellular/Tether are split into their own
     // sections.
     if (this.subpageType_ === NetworkType.kCellular ||
-        (this.subpageType_ === NetworkType.kTether &&
-         !this.isInstantHotspotRebrandEnabled_)) {
+        (this.subpageType_ === NetworkType.kTether)) {
       return this.i18n('OncTypeMobile');
     }
     return this.i18n(
@@ -826,8 +810,7 @@ export class SettingsInternetPageElement extends
     // If both Tether and Cellular are enabled, use the Cellular device state
     // when directly navigating to the Tether page.
     if (subpageType === NetworkType.kTether &&
-        this.deviceStates![NetworkType.kCellular] &&
-        !this.isInstantHotspotRebrandEnabled_) {
+        this.deviceStates![NetworkType.kCellular]) {
       subpageType = NetworkType.kCellular;
     }
     return deviceStates![subpageType];
@@ -904,7 +887,6 @@ export class SettingsInternetPageElement extends
   private onAddThirdPartyVpnClick_(event: DomRepeatEvent<VpnProvider>): void {
     const provider = event.model.item;
     this.browserProxy_.addThirdPartyVpn(provider.appId);
-    // TODO(b/282233232) recordSettingChange() for adding third party VPN.
   }
 
   private showNetworksSubpage_(type: NetworkType): void {
@@ -1040,9 +1022,10 @@ export class SettingsInternetPageElement extends
         }
         return;
       case StartConnectResult.kBlocked:
-        // This shouldn't happen, the UI should prevent this, fall through and
-        // show the error.
+      // This shouldn't happen, the UI should prevent this, fall through and
+      // show the error.
       case StartConnectResult.kUnknown:
+      default:
         console.warn(
             'startConnect failed for: ' + networkState.guid +
             ' Error: ' + response.message);

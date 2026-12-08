@@ -11,13 +11,12 @@
 #include <vector>
 
 #include "base/containers/span.h"
-#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
 #include "components/device_reauth/device_authenticator.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_form_manager_for_ui.h"
 #include "components/password_manager/core/browser/password_manager_client.h"
-#include "ui/gfx/native_widget_types.h"
 
 namespace password_manager {
 class PasswordManagerDriver;
@@ -61,12 +60,6 @@ bool IsLoggingActive(password_manager::PasswordManagerClient* client);
 
 // True iff the manual password generation is enabled for the current site.
 bool ManualPasswordGenerationEnabled(
-    password_manager::PasswordManagerDriver* driver);
-
-// Returns true iff the "Show all saved passwords" option should be shown in
-// Context Menu. Also records metric, that the Context Menu will have "Show all
-// saved passwords" option.
-bool ShowAllSavedPasswordsContextMenuEnabled(
     password_manager::PasswordManagerDriver* driver);
 
 // Triggers password generation flow and records the metrics. If the user should
@@ -114,6 +107,13 @@ std::vector<password_manager::PasswordForm> FindBestMatches(
 const password_manager::PasswordForm* FindFormByUsername(
     base::span<const password_manager::PasswordForm> forms,
     const std::u16string& username_value);
+
+// Returns a form from |submitted_manager|'s best matches with
+// `kChangeSubmission` type that matches |submitted_manager|'s pending
+// credentials on username, and has a backup password. Returns nullptr if such
+// form is not found.
+const password_manager::PasswordForm* FindChangedPasswordLoginWithBackup(
+    const password_manager::PasswordFormManagerForUI& submitted_manager);
 
 // If the user submits a form, they may have used existing credentials, new
 // credentials, or modified existing credentials that should be updated.
@@ -194,6 +194,11 @@ bool IsSingleUsernameType(autofill::FieldType type);
 
 // Returns the prettified version of |signon_realm| to be displayed on the UI.
 std::u16string GetHumanReadableRealm(const std::string& signon_realm);
+
+#if !BUILDFLAG(IS_IOS)
+// Returns true if Actor Login MQLS logs should be uploaded.
+bool ShouldUploadActorLoginMqls();
+#endif  // !BUILDFLAG(IS_IOS)
 
 }  // namespace password_manager_util
 

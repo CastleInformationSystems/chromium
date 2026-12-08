@@ -5,12 +5,14 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_WIDGET_FRAME_WIDGET_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_WIDGET_FRAME_WIDGET_H_
 
+#include <memory>
 #include <optional>
 #include <vector>
 
 #include "base/time/time.h"
 #include "base/types/optional_ref.h"
 #include "cc/input/browser_controls_offset_tag_modifications.h"
+#include "cc/trees/layer_tree_host.h"
 #include "mojo/public/mojom/base/text_direction.mojom-blink.h"
 #include "services/viz/public/mojom/compositing/frame_sink_id.mojom-blink.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom-blink.h"
@@ -33,6 +35,7 @@ class Layer;
 class LayerTreeSettings;
 class LayerTreeDebugState;
 struct ElementId;
+class ScopedRequestHighFramerate;
 }  // namespace cc
 
 namespace display {
@@ -45,14 +48,14 @@ class Cursor;
 }  // namespace ui
 
 namespace viz {
-struct FrameTimingDetails;
+class FrameTimingDetails;
 }  // namespace viz
 
 namespace blink {
 
 class AnimationFrameTimingInfo;
 class LocalFrame;
-// In interface exposed within Blink from local root frames that provides
+// An interface exposed within Blink from local root frames that provides
 // local-root specific things related to compositing and input. This
 // class extends the FrameWidgetInputHandler implementation. All API calls
 // on this class occur on the main thread. input/FrameWidgetInputHandlerImpl
@@ -75,14 +78,16 @@ class PLATFORM_EXPORT FrameWidget {
 
   // Posts a task with the given delay, then requests an animation frame from
   // the compositor (ie LayerTreeHost::SetNeedsAnimate()).
-  virtual void RequestAnimationAfterDelay(const base::TimeDelta&) = 0;
+  virtual void RequestAnimationAfterDelay(const base::TimeDelta&,
+                                          bool urgent) = 0;
 
   // Sets the root layer. The |layer| can be null when detaching the root layer.
   virtual void SetRootLayer(scoped_refptr<cc::Layer> layer) = 0;
 
   // Image decode functionality.
   virtual void RequestDecode(const cc::DrawImage&,
-                             base::OnceCallback<void(bool)>) = 0;
+                             base::OnceCallback<void(bool)>,
+                             bool speculative) = 0;
 
   // Forwards to `WebFrameWidget::NotifyPresentationTime()`.
   // `presentation_callback` will be fired when the corresponding renderer frame
@@ -92,10 +97,6 @@ class PLATFORM_EXPORT FrameWidget {
   virtual void NotifyPresentationTime(
       base::OnceCallback<void(const viz::FrameTimingDetails&)>
           presentation_callback) = 0;
-
-  // Enable or disable BeginMainFrameNotExpected signals from the compositor,
-  // which are consumed by the blink scheduler.
-  virtual void RequestBeginMainFrameNotExpected(bool request) = 0;
 
   // A stable numeric Id for the local root's compositor. For tracing/debugging
   // purposes.
@@ -163,10 +164,7 @@ class PLATFORM_EXPORT FrameWidget {
   virtual bool HasImeRenderWidgetHost() const { return false; }
 
   // Called to send new cursor anchor info data to the browser.
-  virtual void UpdateCursorAnchorInfo() = 0;
-
-  // Update the current visible line bounds for the focused element.
-  virtual void UpdateLineBounds() = 0;
+  virtual void UpdateCursorAnchorInfo(bool update_requested) = 0;
 
   virtual gfx::Range CompositionRange() = 0;
   // Returns ime_text_spans and corresponding window coordinates for the list
@@ -202,7 +200,8 @@ class PLATFORM_EXPORT FrameWidget {
                               const Vector<ui::ImeTextSpan>& ime_text_spans,
                               const gfx::Range& replacement_range,
                               int selection_start,
-                              int selection_end) = 0;
+                              int selection_end,
+                              mojom::blink::ImeState ime_state) = 0;
 
   // This message deletes the current composition, inserts specified text, and
   // moves the cursor.
@@ -229,6 +228,10 @@ class PLATFORM_EXPORT FrameWidget {
   // Returns information about available screens and the current screen.
   virtual const display::ScreenInfos& GetScreenInfos() = 0;
 
+  // Returns information about the screen that would be showing the widget
+  // without DevTools emulation applied.
+  virtual const display::ScreenInfo& GetOriginalScreenInfo() = 0;
+
   // Called to get the position of the widget's window in screen
   // coordinates. Note, the window includes any decorations such as borders,
   // scrollbars, URL bar, tab strip, etc. if they exist.
@@ -249,6 +252,7 @@ class PLATFORM_EXPORT FrameWidget {
   virtual gfx::PointF DIPsToBlinkSpace(const gfx::PointF& point) = 0;
   virtual gfx::Point DIPsToRoundedBlinkSpace(const gfx::Point& point) = 0;
   virtual float DIPsToBlinkSpace(float scalar) = 0;
+  virtual gfx::RectF DIPsToBlinkSpace(const gfx::RectF& rect) = 0;
 
   virtual void RequestMouseLock(
       bool has_transient_user_activation,
@@ -309,6 +313,13 @@ class PLATFORM_EXPORT FrameWidget {
   virtual void SetMayThrottleIfUndrawnFrames(
       bool may_throttle_if_undrawn_frames) = 0;
 
+  // Requests a high framerate for this widget. This is intended to override
+  // cases where rendering happens at a lower frame rate, when there is a use
+  // case that warrants it. For instance, VR/XR or gaming use cases may request
+  // this.
+  virtual std::unique_ptr<cc::ScopedRequestHighFramerate>
+  RequestHighFramerate() = 0;
+
   // Returns, in physical pixels, the amount that the widget has been resized
   // by the virtual keyboard. The virtual keyboard always insets a widget from
   // the bottom so only the height can be affected. Only the outermost main
@@ -324,6 +335,9 @@ class PLATFORM_EXPORT FrameWidget {
   // other parameters are recorded earlier).
   virtual AnimationFrameTimingInfo* RecordRenderingUpdateEndTime(
       base::TimeTicks) = 0;
+
+  virtual void OnFirstContentfulPaint(
+      const base::TimeTicks& first_paint_time) = 0;
 };
 
 }  // namespace blink

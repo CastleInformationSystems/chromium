@@ -3,10 +3,9 @@
 # found in the LICENSE file.
 
 import("//build/config/chrome_build.gni")
-import("//build/config/chromeos/ui_mode.gni")
 import("//components/vector_icons/vector_icons.gni")
 
-assert(is_chromeos_ash)
+assert(is_chromeos)
 
 aggregate_vector_icons("ash_vector_icons") {
   icon_directory = "."
@@ -74,7 +73,6 @@ aggregate_vector_icons("ash_vector_icons") {
     "capture_mode_copied_to_clipboard.icon",
     "capture_mode_demo_tools_assistant.icon",
     "capture_mode_demo_tools_launcher_assistant_off.icon",
-    "capture_mode_demo_tools_launcher_assistant_on.icon",
     "capture_mode_demo_tools_menu.icon",
     "capture_mode_demo_tools_search.icon",
     "capture_mode_demo_tools_settings_menu_entry_point.icon",
@@ -95,6 +93,8 @@ aggregate_vector_icons("ash_vector_icons") {
     "channel_beta.icon",
     "channel_canary.icon",
     "channel_dev.icon",
+    "charge_limit_shield.icon",
+    "charge_limit_shield_outline_mask.icon",
     "check.icon",
     "check_circle.icon",
     "chevron_down.icon",
@@ -142,7 +142,6 @@ aggregate_vector_icons("ash_vector_icons") {
     "facegaze.icon",
     "feedback.icon",
     "files_app.icon",
-    "filter.icon",
     "five_files.icon",
     "focus_mode_lamp.icon",
     "focus_sounds.icon",
@@ -194,6 +193,7 @@ aggregate_vector_icons("ash_vector_icons") {
     "ks_assistant.icon",
     "ks_browser_search.icon",
     "ks_calculator.icon",
+    "ks_camera_access_toggle.icon",
     "ks_context_menu.icon",
     "ks_dictation.icon",
     "ks_do_not_disturb.icon",
@@ -328,6 +328,9 @@ aggregate_vector_icons("ash_vector_icons") {
     "notification_stop.icon",
     "notification_stylus_battery_warning.icon",
     "notification_timer.icon",
+    "on_task_pod_position_top_left.icon",
+    "on_task_pod_position_top_right.icon",
+    "on_task_pod_tabs.icon",
     "overflow_shelf_left.icon",
     "overflow_shelf_right.icon",
     "overview_refresh.icon",

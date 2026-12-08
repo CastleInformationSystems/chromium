@@ -2,11 +2,16 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-load("//lib/targets.star", "targets")
+"""Mixin declarations
+
+Mixins are used to define common properties that can be applied to multiple
+tests.
+"""
+
+load("@chromium-luci//targets.star", "targets")
 
 targets.mixin(
     name = "10-x86-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/android_29_google_apis_x86.textpb",
     ],
@@ -23,6 +28,16 @@ targets.mixin(
                 path = ".android_emulator/android_29_google_apis_x86",
             ),
         ],
+    ),
+)
+
+targets.mixin(
+    name = "10_fleet",
+    swarming = targets.swarming(
+        dimensions = {
+            "device_os": "QQ1A.191205.008",
+            "device_os_flavor": "google",
+        },
     ),
 )
 
@@ -45,11 +60,17 @@ targets.mixin(
             ),
         ],
     ),
+    resultdb = targets.resultdb(
+        base_variant = {
+            # LINT.IfChange(avd-11-x86-emulator)
+            "device_os": "RSR1.210722.013.A2",
+            # LINT.ThenChange(//tools/android/avd/proto/android_30_google_apis_x86.textpb:avd-11-x86-emulator)
+        },
+    ),
 )
 
 targets.mixin(
     name = "12-google-atd-x64-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/android_31_google_atd_x64.textpb",
     ],
@@ -71,7 +92,6 @@ targets.mixin(
 
 targets.mixin(
     name = "12-x64-emulator",
-    generate_pyl_entry = False,
     description = "Run with android_31_google_apis_x64",
     args = [
         "--avd-config=../../tools/android/avd/proto/android_31_google_apis_x64.textpb",
@@ -116,7 +136,6 @@ targets.mixin(
 
 targets.mixin(
     name = "12l-fyi-x64-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/android_32_google_apis_x64_foldable_fyi.textpb",
     ],
@@ -138,7 +157,6 @@ targets.mixin(
 
 targets.mixin(
     name = "12l-x64-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/android_32_google_apis_x64_foldable.textpb",
     ],
@@ -160,7 +178,6 @@ targets.mixin(
 
 targets.mixin(
     name = "12l-landscape-x64-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/android_32_google_apis_x64_foldable_landscape.textpb",
     ],
@@ -182,7 +199,6 @@ targets.mixin(
 
 targets.mixin(
     name = "13-google-atd-x64-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/android_33_google_atd_x64.textpb",
     ],
@@ -204,7 +220,6 @@ targets.mixin(
 
 targets.mixin(
     name = "13-x64-emulator",
-    generate_pyl_entry = False,
     description = "Run with android_33_google_apis_x64",
     args = [
         "--avd-config=../../tools/android/avd/proto/android_33_google_apis_x64.textpb",
@@ -226,8 +241,29 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "14-automotive-landscape-x64-emulator",
+    description = "Run with android_34_automotive_x64",
+    args = [
+        "--avd-config=../../tools/android/avd/proto/android_34_automotive_x64.textpb",
+    ],
+    swarming = targets.swarming(
+        # soft affinity so that bots with caches will be picked first
+        optional_dimensions = {
+            60: {
+                "caches": "android_34_automotive_x64",
+            },
+        },
+        named_caches = [
+            swarming.cache(
+                name = "android_34_automotive_x64",
+                path = ".android_emulator/android_34_automotive_x64",
+            ),
+        ],
+    ),
+)
+
+targets.mixin(
     name = "14-x64-emulator",
-    generate_pyl_entry = False,
     description = "Run with android_34_google_apis_x64",
     args = [
         "--avd-config=../../tools/android/avd/proto/android_34_google_apis_x64.textpb",
@@ -250,7 +286,6 @@ targets.mixin(
 
 targets.mixin(
     name = "15-desktop-x64-emulator",
-    generate_pyl_entry = False,
     description = "Run with android_35_google_apis_tablet_x64",
     args = [
         "--avd-config=../../tools/android/avd/proto/android_35_google_apis_tablet_x64_tablet_landscape.textpb",
@@ -259,13 +294,13 @@ targets.mixin(
         # soft affinity so that bots with caches will be picked first
         optional_dimensions = {
             60: {
-                "caches": "android_35_google_apis_tablet_x64",
+                "caches": "android_35_google_apis_tablet_x64_tablet_landscape",
             },
         },
         named_caches = [
             swarming.cache(
-                name = "android_35_google_apis_tablet_x64",
-                path = ".android_emulator/android_35_google_apis_tablet_x64",
+                name = "android_35_google_apis_tablet_x64_tablet_landscape",
+                path = ".android_emulator/android_35_google_apis_tablet_x64_tablet_landscape",
             ),
         ],
     ),
@@ -273,7 +308,6 @@ targets.mixin(
 
 targets.mixin(
     name = "15-tablet-x64-emulator",
-    generate_pyl_entry = False,
     description = "Run with android_35_google_apis_x64_tablet",
     args = [
         "--avd-config=../../tools/android/avd/proto/android_35_google_apis_x64_tablet.textpb",
@@ -296,7 +330,6 @@ targets.mixin(
 
 targets.mixin(
     name = "15-tablet-landscape-x64-emulator",
-    generate_pyl_entry = False,
     description = "Run with android_35_google_apis_x64_tablet_landscape",
     args = [
         "--avd-config=../../tools/android/avd/proto/android_35_google_apis_x64_tablet_landscape.textpb",
@@ -319,7 +352,6 @@ targets.mixin(
 
 targets.mixin(
     name = "15-x64-emulator",
-    generate_pyl_entry = False,
     description = "Run with android_35_google_apis_x64",
     args = [
         "--avd-config=../../tools/android/avd/proto/android_35_google_apis_x64.textpb",
@@ -342,22 +374,21 @@ targets.mixin(
 
 targets.mixin(
     name = "16-x64-emulator",
-    generate_pyl_entry = False,
-    description = "Run with android_b_google_apis_x64",
+    description = "Run with android_36_google_apis_x64",
     args = [
-        "--avd-config=../../tools/android/avd/proto/android_b_google_apis_x64.textpb",
+        "--avd-config=../../tools/android/avd/proto/android_36_google_apis_x64.textpb",
     ],
     swarming = targets.swarming(
         # soft affinity so that bots with caches will be picked first
         optional_dimensions = {
             60: {
-                "caches": "android_b_google_apis_x64",
+                "caches": "android_36_google_apis_x64",
             },
         },
         named_caches = [
             swarming.cache(
-                name = "android_b_google_apis_x64",
-                path = ".android_emulator/android_b_google_apis_x64",
+                name = "android_36_google_apis_x64",
+                path = ".android_emulator/android_36_google_apis_x64",
             ),
         ],
     ),
@@ -383,9 +414,14 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "android_desktop_wpt_args",
+    args = [
+        "--additional-driver-flag=--force-desktop-android",
+    ],
+)
+
+targets.mixin(
     name = "arm64",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
@@ -402,12 +438,33 @@ targets.mixin(
 
 targets.mixin(
     name = "bullhead",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "device_type": "bullhead",
             "os": "Android",
         },
+    ),
+)
+
+targets.mixin(
+    name = "canary-x64-emulator",
+    description = "Run with android_canary_google_apis_x64",
+    args = [
+        "--avd-config=../../tools/android/avd/proto/android_canary_google_apis_x64.textpb",
+    ],
+    swarming = targets.swarming(
+        # soft affinity so that bots with caches will be picked first
+        optional_dimensions = {
+            60: {
+                "caches": "android_canary_google_apis_x64",
+            },
+        },
+        named_caches = [
+            swarming.cache(
+                name = "android_canary_google_apis_x64",
+                path = ".android_emulator/android_canary_google_apis_x64",
+            ),
+        ],
     ),
 )
 
@@ -468,23 +525,66 @@ targets.mixin(
 )
 
 targets.mixin(
-    name = "skylab-shards-20",
+    name = "skylab-50-tests-per-shard",
     skylab = targets.skylab(
-        shards = 20,
+        cros_test_max_in_shard = 50,
     ),
 )
 
 targets.mixin(
-    name = "skylab-shards-30",
+    name = "skylab-40-tests-per-shard",
     skylab = targets.skylab(
-        shards = 30,
+        cros_test_max_in_shard = 40,
     ),
 )
 
 targets.mixin(
-    name = "skylab-shards-50",
+    name = "skylab-20-tests-per-shard",
     skylab = targets.skylab(
-        shards = 50,
+        cros_test_max_in_shard = 20,
+    ),
+)
+
+targets.mixin(
+    name = "skylab-rdb-tast",
+    resultdb = targets.resultdb(
+        result_format = "tast",
+    ),
+)
+
+targets.mixin(
+    name = "skylab-rdb-gtest",
+    resultdb = targets.resultdb(
+        result_format = "gtest",
+    ),
+)
+
+targets.mixin(
+    name = "skylab-rdb-native",
+    resultdb = targets.resultdb(
+        result_format = "native",
+    ),
+)
+
+targets.mixin(
+    name = "tfc-exclude-public",
+    skylab = targets.skylab(
+        cros_test_names_exclude_from_file = ["chromeos/tast_control_disabled_tests.txt", "chromeos/tast_control_disabled_tests_public_builders.txt"],
+    ),
+)
+
+targets.mixin(
+    name = "tfc-run-public",
+    skylab = targets.skylab(
+        cros_test_names_from_file = ["chromeos/tast_control_disabled_tests.txt", "chromeos/tast_control_disabled_tests_public_builders.txt"],
+    ),
+)
+
+targets.mixin(
+    name = "tfc-cq-tast",
+    skylab = targets.skylab(
+        cros_test_tags = ["group:mainline", "dep:chrome", "group:cq-medium"],
+        cros_test_max_in_shard = 10,
     ),
 )
 
@@ -551,27 +651,19 @@ targets.mixin(
 
 targets.mixin(
     name = "chromeos-tast-public-builder",
-    generate_pyl_entry = False,
     args = [
         # FieldTrial is disabled on ChromeOS builders but not in this builder.
         # Notify Tast to handle the different UI by that.
-        "tast.setup.FieldTrialConfig=enable",
+        "setup.FieldTrialConfig=enable",
 
         # Tests using the default gaia pool cannot be run by public builders.
         # These variables are fed by private bundles, thus not for public builders.
-        "maybemissingvars=ui\\.(gaiaPoolDefault|signinProfileTestExtensionManifestKey)|uidetection\\.(key|key_type|server)",
-
-        # Use "hash" method to shrding of test tests. This should balance the
-        # execution time among shards in a better way.
-        "shard_method=hash",
+        "-maybemissingvars=ui\\.(gaiaPoolDefault|signinProfileTestExtensionManifestKey)|uidetection\\.(key|key_type|server)",
     ],
 )
 
 targets.mixin(
     name = "chromium_nexus_5x_oreo",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "device_os": "OPR4.170623.020",
@@ -585,9 +677,6 @@ targets.mixin(
 
 targets.mixin(
     name = "chromium_pixel_2_pie",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "device_os": "PQ3A.190801.002",
@@ -600,8 +689,29 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "chromium_pixel_2_q",
+    swarming = targets.swarming(
+        dimensions = {
+            "device_os": "QQ1A.191205.008",
+            "device_os_flavor": "google",
+            "device_type": "walleye",
+            "os": "Android",
+            "pool": "chromium.tests",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "chromium_tests_pool",
+    swarming = targets.swarming(
+        dimensions = {
+            "pool": "chromium.tests",
+        },
+    ),
+)
+
+targets.mixin(
     name = "chromium-tester-dev-service-account",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         service_account = "chromium-tester-dev@chops-service-accounts.iam.gserviceaccount.com",
     ),
@@ -609,7 +719,6 @@ targets.mixin(
 
 targets.mixin(
     name = "chromium-tester-service-account",
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         service_account = "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
     ),
@@ -619,7 +728,6 @@ targets.mixin(
 # test_suite_exceptions.pyl to select tests that are allowed on CQ builders.
 targets.mixin(
     name = "ci_only",
-    generate_pyl_entry = False,
     ci_only = True,
 )
 
@@ -630,7 +738,6 @@ targets.mixin(
 
 targets.mixin(
     name = "chromium-tests-oslogin",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "pool": "chromium.tests.oslogin",
@@ -640,7 +747,6 @@ targets.mixin(
 
 targets.mixin(
     name = "dawn_end2end_gpu_test",
-    generate_pyl_entry = False,
     args = [
         "--use-gpu-in-tests",
         "--exclusive-device-type-preference=discrete,integrated",
@@ -653,7 +759,6 @@ targets.mixin(
 
 targets.mixin(
     name = "disable_field_trial_config_for_earl_grey",
-    generate_pyl_entry = False,
     args = [
         "--extra-app-args=--disable-field-trial-config",
     ],
@@ -661,7 +766,6 @@ targets.mixin(
 
 targets.mixin(
     name = "docker",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "inside_docker": "1",
@@ -671,7 +775,6 @@ targets.mixin(
 
 targets.mixin(
     name = "emulator-4-cores",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "device_os": None,
@@ -684,7 +787,6 @@ targets.mixin(
 
 targets.mixin(
     name = "emulator-8-cores",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "device_os": None,
@@ -697,7 +799,6 @@ targets.mixin(
 
 targets.mixin(
     name = "emulator-enable-network",
-    generate_pyl_entry = False,
     args = [
         "--emulator-enable-network",
     ],
@@ -714,13 +815,11 @@ targets.mixin(
 # mixin enables using gtests as isolated script tests.
 targets.mixin(
     name = "expand-as-isolated-script",
-    generate_pyl_entry = False,
     expand_as_isolated_script = True,
 )
 
 targets.mixin(
     name = "finch-chromium-swarming-pool",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "pool": "chromium.tests.finch",
@@ -729,10 +828,24 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "force-desktop-android",
+    args = [
+        "--force-desktop-android",
+    ],
+)
+
+targets.mixin(
     name = "fuchsia-code-coverage",
-    generate_pyl_entry = False,
     args = [
         "--code-coverage-dir=${ISOLATED_OUTDIR}",
+    ],
+)
+
+# TODO(fxbug.dev/370067428): Remove once Netstack2 no longer exists.
+targets.mixin(
+    name = "fuchsia-netstack2-x64",
+    args = [
+        "--product=terminal_with_netstack2.x64",
     ],
 )
 
@@ -741,7 +854,6 @@ targets.mixin(
 # only.
 targets.mixin(
     name = "fuchsia-large-device-spec",
-    generate_pyl_entry = False,
     args = [
         "--device-spec=x64-emu-large",
     ],
@@ -749,7 +861,6 @@ targets.mixin(
 
 targets.mixin(
     name = "fuchsia-persistent-emulator",
-    generate_pyl_entry = False,
     args = [
         "--everlasting",
     ],
@@ -767,7 +878,6 @@ targets.mixin(
 
 targets.mixin(
     name = "upload_inv_extended_properties",
-    generate_pyl_entry = False,
     resultdb = targets.resultdb(
         enable = True,
         inv_extended_properties_dir = "${ISOLATED_OUTDIR}/invocations",
@@ -784,12 +894,29 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "non-gce",
+    swarming = targets.swarming(
+        dimensions = {
+            "gce": "0",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "gpu_gtest_common_args",
+    android_args = [
+        targets.magic_args.ANDROID_DESKTOP_FORCE_MAIN_USER,
+    ],
+)
+
+targets.mixin(
     name = "gpu_integration_test_common_args",
     args = [
         targets.magic_args.GPU_PARALLEL_JOBS,
     ],
     android_args = [
         targets.magic_args.GPU_TELEMETRY_NO_ROOT_FOR_UNROOTED_DEVICES,
+        targets.magic_args.ANDROID_DESKTOP_TELEMETRY_REMOTE,
         # See crbug.com/333414298 for context on why this is necessary.
         "--initial-find-device-attempts=3",
     ],
@@ -859,10 +986,19 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "gpu_linux_gce_stable",
+    swarming = targets.swarming(
+        dimensions = {
+            "cpu": "x86-64",
+            "gpu": "none",
+            "os": "Ubuntu-22.04",
+            "pool": "chromium.tests.gpu",
+        },
+    ),
+)
+
+targets.mixin(
     name = "gpu_nvidia_shield_tv_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "os": "Android",
@@ -876,9 +1012,6 @@ targets.mixin(
 
 targets.mixin(
     name = "gpu_pixel_4_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "os": "Android",
@@ -892,9 +1025,6 @@ targets.mixin(
 
 targets.mixin(
     name = "gpu_pixel_6_experimental",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "os": "Android",
@@ -908,9 +1038,6 @@ targets.mixin(
 
 targets.mixin(
     name = "gpu_pixel_6_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "os": "Android",
@@ -923,10 +1050,20 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "gpu_pixel_10_stable",
+    swarming = targets.swarming(
+        dimensions = {
+            "os": "Android",
+            "device_type": "frankel",
+            "device_os": "BD3A.250721.001",
+            "device_os_type": "userdebug",
+            "pool": "chromium.tests.gpu",
+        },
+    ),
+)
+
+targets.mixin(
     name = "gpu_samsung_a13_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "os": "Android",
@@ -940,9 +1077,6 @@ targets.mixin(
 
 targets.mixin(
     name = "gpu_samsung_a23_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "os": "Android",
@@ -956,16 +1090,13 @@ targets.mixin(
 
 targets.mixin(
     name = "gpu_samsung_s23_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             # Unfortunately, "s23" is not exposed as a dimension. "dm1q" appears
             # to refer to the S23 specifically, while "kalama" is for the entire
             # S23 family.
             "device_type": "dm1q",
-            "device_os": "UP1A.231005.007",
+            "device_os": "AP3A.240905.015.A2",
             "device_os_type": "user",
             "os": "Android",
             "pool": "chromium.tests.gpu",
@@ -975,15 +1106,9 @@ targets.mixin(
 
 targets.mixin(
     name = "gpu_samsung_s24_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
-            # Unfortunately, "s24" is not exposed as a dimension. "e2s" appears
-            # to refer to the S24 specifically, while "s5e9945" is for the
-            # entire S24 family.
-            "device_type": "e2s",
+            "device_type": "s5e9945",
             "device_os": "UP1A.231005.007",
             "device_os_type": "user",
             "os": "Android",
@@ -993,8 +1118,43 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "gpu_win_gce_stable",
+    swarming = targets.swarming(
+        dimensions = {
+            "cpu": "x86-64",
+            "gpu": "none",
+            "os": "Windows-10-19045",
+            "pool": "chromium.tests.gpu",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "gpu_win11_intel_arc_140v_experimental",
+    swarming = targets.swarming(
+        dimensions = {
+            "display_attached": "1",
+            "gpu": "8086:64a0",
+            "os": "Windows-11",
+            "pool": "chromium.tests.gpu.experimental",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "gpu_intel_arc_140v_linux_experimental",
+    swarming = targets.swarming(
+        dimensions = {
+            "display_attached": "1",
+            "gpu": "8086:64a0",
+            "os": "Ubuntu",
+            "pool": "chromium.tests.gpu.experimental",
+        },
+    ),
+)
+
+targets.mixin(
     name = "gpu-swarming-pool",
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "pool": "chromium.tests.gpu",
@@ -1083,7 +1243,7 @@ targets.mixin(
 # On dual-GPU devices this forces high performance GPU to be used by WebGL
 # while everything else uses the low performance GPU. ANGLE/Metal only.
 targets.mixin(
-    name = "gpu_force_high_performance_gpu_for_webgl",
+    name = "gpu_force_high_performance_gpu_for_webgl_metal",
     args = [
         "--extra-browser-args=--enable-features=EGLDualGPURendering,ForceHighPerformanceGPUForWebGL",
     ],
@@ -1092,14 +1252,14 @@ targets.mixin(
 targets.mixin(
     name = "gpu_force_skia_ganesh",
     args = [
-        "--extra-browser-args=--disable-features=SkiaGraphite",
+        "--extra-browser-args=--disable-skia-graphite",
     ],
 )
 
 targets.mixin(
     name = "gpu_force_skia_graphite",
     args = [
-        "--extra-browser-args=--enable-features=SkiaGraphite",
+        "--extra-browser-args=--enable-skia-graphite",
     ],
 )
 
@@ -1117,7 +1277,6 @@ targets.mixin(
 
 targets.mixin(
     name = "integrity_high",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "integrity": "high",
@@ -1135,8 +1294,16 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "ios_beta_test_pool",
+    swarming = targets.swarming(
+        dimensions = {
+            "pool": "chromium.tests.iosbeta",
+        },
+    ),
+)
+
+targets.mixin(
     name = "ios_custom_webkit",
-    generate_pyl_entry = False,
     args = [
         "--args-json",
         "{\"test_args\": [\"--run-with-custom-webkit\"]}",
@@ -1145,7 +1312,6 @@ targets.mixin(
 
 targets.mixin(
     name = "ios_output_disabled_tests",
-    generate_pyl_entry = False,
     args = [
         "--output-disabled-tests",
     ],
@@ -1153,7 +1319,6 @@ targets.mixin(
 
 targets.mixin(
     name = "ios_parallel_simulators",
-    generate_pyl_entry = False,
     args = [
         "--clones",
         "2",
@@ -1162,66 +1327,13 @@ targets.mixin(
 
 targets.mixin(
     name = "ios_restart_device",
-    generate_pyl_entry = False,
     args = [
         "--restart",
     ],
 )
 
 targets.mixin(
-    name = "ios_runtime_cache_16_4",
-    generate_pyl_entry = False,
-    swarming = targets.swarming(
-        named_caches = [
-            swarming.cache(
-                name = "runtime_ios_16_4",
-                path = "Runtime-ios-16.4",
-            ),
-        ],
-    ),
-)
-
-targets.mixin(
-    name = "ios_runtime_cache_17_5",
-    generate_pyl_entry = False,
-    swarming = targets.swarming(
-        named_caches = [
-            swarming.cache(
-                name = "runtime_ios_17_5",
-                path = "Runtime-ios-17.5",
-            ),
-        ],
-    ),
-)
-
-targets.mixin(
-    name = "ios_runtime_cache_18_0",
-    swarming = targets.swarming(
-        named_caches = [
-            swarming.cache(
-                name = "runtime_ios_18_0",
-                path = "Runtime-ios-18.0",
-            ),
-        ],
-    ),
-)
-
-targets.mixin(
-    name = "ios_runtime_cache_18_1",
-    generate_pyl_entry = False,
-    swarming = targets.swarming(
-        named_caches = [
-            swarming.cache(
-                name = "runtime_ios_18_1",
-                path = "Runtime-ios-18.1",
-            ),
-        ],
-    ),
-)
-
-targets.mixin(
     name = "ios_runtime_cache_18_2",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         named_caches = [
             swarming.cache(
@@ -1233,8 +1345,67 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "ios_runtime_cache_18_4",
+    swarming = targets.swarming(
+        named_caches = [
+            swarming.cache(
+                name = "runtime_ios_18_4",
+                path = "Runtime-ios-18.4",
+            ),
+        ],
+    ),
+)
+
+targets.mixin(
+    name = "ios_runtime_cache_18_5",
+    swarming = targets.swarming(
+        named_caches = [
+            swarming.cache(
+                name = "runtime_ios_18_5",
+                path = "Runtime-ios-18.5",
+            ),
+        ],
+    ),
+)
+
+targets.mixin(
+    name = "ios_runtime_cache_26_0",
+    swarming = targets.swarming(
+        named_caches = [
+            swarming.cache(
+                name = "runtime_ios_26_0",
+                path = "Runtime-ios-26.0",
+            ),
+        ],
+    ),
+)
+
+targets.mixin(
+    name = "ios_runtime_cache_26_4",
+    swarming = targets.swarming(
+        named_caches = [
+            swarming.cache(
+                name = "runtime_ios_26_4",
+                path = "Runtime-ios-26.4",
+            ),
+        ],
+    ),
+)
+
+targets.mixin(
+    name = "tvos_runtime_cache_26_0",
+    swarming = targets.swarming(
+        named_caches = [
+            swarming.cache(
+                name = "runtime_tvos_26_0",
+                path = "Runtime-tvos-26.0",
+            ),
+        ],
+    ),
+)
+
+targets.mixin(
     name = "ioswpt-chromium-swarming-pool",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "pool": "chromium.tests.ioswpt",
@@ -1249,7 +1420,6 @@ targets.mixin(
 
 targets.mixin(
     name = "junit-swarming-emulator",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cores": "8",
@@ -1260,7 +1430,6 @@ targets.mixin(
 
 targets.mixin(
     name = "limited_capacity_bot",
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     # Some FYI bot configurations have a limited number of bots in the swarming
     # pool. Increase the default expiration_sec time from 1 hour to 6 hours to
     # prevent shards from timing out.
@@ -1270,8 +1439,17 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "very_limited_capacity_bot",
+    # Some FYI bot configurations have a very limited number of bots in the
+    # swarming pool. Increase the default expiration_sec time from 1 hour to
+    # 12 hours to prevent shards from timing out.
+    swarming = targets.swarming(
+        expiration_sec = 43200,
+    ),
+)
+
+targets.mixin(
     name = "linux-focal",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "os": "Ubuntu-20.04",
@@ -1281,7 +1459,6 @@ targets.mixin(
 
 targets.mixin(
     name = "linux-jammy",
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "os": "Ubuntu-22.04",
@@ -1290,30 +1467,7 @@ targets.mixin(
 )
 
 targets.mixin(
-    name = "linux-jammy-or-focal",
-    generate_pyl_entry = False,
-    swarming = targets.swarming(
-        dimensions = {
-            "os": "Ubuntu-22.04|Ubuntu-20.04",
-        },
-    ),
-)
-
-# TODO(crbug.com/40201775): Remove the xenial mixin once the MSAN bots have
-# migrated to focal.
-targets.mixin(
-    name = "linux-xenial",
-    generate_pyl_entry = False,
-    swarming = targets.swarming(
-        dimensions = {
-            "os": "Ubuntu-16.04",
-        },
-    ),
-)
-
-targets.mixin(
     name = "linux-noble",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "os": "Ubuntu-24.04",
@@ -1322,10 +1476,31 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "linux_amd_780m_experimental",
+    swarming = targets.swarming(
+        dimensions = {
+            "gpu": "1002:1900-25.2.2",
+            "os": "Ubuntu-24.04",
+            "display_attached": "1",
+            "pool": "chromium.tests.gpu.experimental",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "linux_amd_890m_experimental",
+    swarming = targets.swarming(
+        dimensions = {
+            "gpu": "1002:150e-25.0.7",
+            "os": "Ubuntu-24.04",
+            "display_attached": "1",
+            "pool": "chromium.tests.gpu.experimental",
+        },
+    ),
+)
+
+targets.mixin(
     name = "linux_amd_rx_5500_xt",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "gpu": "1002:7340-23.2.1",
@@ -1338,12 +1513,9 @@ targets.mixin(
 
 targets.mixin(
     name = "linux_amd_rx_7600_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
-            "gpu": "1002:7480-24.2.8",
+            "gpu": "1002:7480-25.0.7",
             "os": "Ubuntu-24.04",
             "display_attached": "1",
             "pool": "chromium.tests.gpu",
@@ -1353,9 +1525,6 @@ targets.mixin(
 
 targets.mixin(
     name = "linux_intel_uhd_630_experimental",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "gpu": "8086:9bc5-23.2.1",
@@ -1368,9 +1537,6 @@ targets.mixin(
 
 targets.mixin(
     name = "linux_intel_uhd_630_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "gpu": "8086:9bc5-23.2.1",
@@ -1382,13 +1548,10 @@ targets.mixin(
 
 targets.mixin(
     name = "linux_intel_uhd_770_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "gpu": "8086:4680-23.2.1",
-            "os": "Ubuntu-22.04.4",
+            "os": "Ubuntu-22.04",
             "display_attached": "1",
             "pool": "chromium.tests.gpu",
         },
@@ -1397,9 +1560,6 @@ targets.mixin(
 
 targets.mixin(
     name = "linux_nvidia_gtx_1660_experimental",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "gpu": "10de:2184-535.183.01",
@@ -1411,13 +1571,21 @@ targets.mixin(
 
 targets.mixin(
     name = "linux_nvidia_gtx_1660_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
-            "gpu": "10de:2184-440.100",
-            "os": "Ubuntu-18.04.5|Ubuntu-18.04.6",
+            "gpu": "10de:2184-535.183.01",
+            "os": "Ubuntu-22.04",
+            "pool": "chromium.tests.gpu",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "linux_nvidia_rtx_4070_super_stable",
+    swarming = targets.swarming(
+        dimensions = {
+            "gpu": "10de:2783-580.95.05",
+            "os": "Ubuntu-24.04",
             "pool": "chromium.tests.gpu",
         },
     ),
@@ -1425,7 +1593,6 @@ targets.mixin(
 
 targets.mixin(
     name = "linux_vulkan",
-    generate_pyl_entry = False,
     linux_args = [
         "--extra-browser-args=--enable-features=Vulkan",
     ],
@@ -1433,7 +1600,6 @@ targets.mixin(
 
 targets.mixin(
     name = "lollipop-x86-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/generic_android22.textpb",
     ],
@@ -1462,23 +1628,21 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_vm",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "Apple_(Virtual)",
-            "os": "Mac-14",
+            "os": "Mac",
             "pool": "chromium.tests.macvm",
         },
     ),
 )
 
 targets.mixin(
-    name = "mac_14_vm_optional",
-    generate_pyl_entry = False,
+    name = "mac_15_vm_optional",
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",  # fallback on bare metal if no VMs are available
-            "os": "Mac-14",
+            "os": "Mac-15",
         },
         optional_dimensions = {
             30: {
@@ -1490,7 +1654,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_10.15",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -1501,8 +1664,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_11_arm64",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
@@ -1513,8 +1674,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_11_x64",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -1525,8 +1684,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_12_arm64",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
@@ -1537,8 +1694,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_12_x64",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -1549,8 +1704,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_13_arm64",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
@@ -1561,8 +1714,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_13_x64",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -1573,8 +1724,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_14_arm64",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
@@ -1594,20 +1743,7 @@ targets.mixin(
 )
 
 targets.mixin(
-    name = "mac_14_beta_arm64",
-    generate_pyl_entry = False,
-    swarming = targets.swarming(
-        dimensions = {
-            "cpu": "arm64",
-            "os": "Mac-14.5",
-        },
-    ),
-)
-
-targets.mixin(
-    name = "mac_15_arm64",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
+    name = "mac_15_beta_arm64",
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
@@ -1617,9 +1753,27 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "mac_15_arm64",
+    swarming = targets.swarming(
+        dimensions = {
+            "cpu": "arm64",
+            "os": "Mac-15",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "mac_26_arm64",
+    swarming = targets.swarming(
+        dimensions = {
+            "cpu": "arm64",
+            "os": "Mac-26",
+        },
+    ),
+)
+
+targets.mixin(
     name = "mac_15_x64",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -1630,15 +1784,12 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_arm64_apple_m1_gpu_experimental",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
             "gpu": "apple:m1",
             "mac_model": "Macmini9,1",
-            "os": "Mac-14.5",
+            "os": "Mac-15.7",
             "pool": "chromium.tests",
             "display_attached": "1",
         },
@@ -1647,15 +1798,12 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_arm64_apple_m1_gpu_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
             "gpu": "apple:m1",
             "mac_model": "Macmini9,1",
-            "os": "Mac-14.5",
+            "os": "Mac-15.7",
             "pool": "chromium.tests",
             "display_attached": "1",
         },
@@ -1664,9 +1812,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_arm64_apple_m2_retina_gpu_experimental",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
@@ -1682,9 +1827,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_arm64_apple_m2_retina_gpu_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
@@ -1699,8 +1841,22 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "mac_arm64_apple_m3_retina_gpu_stable",
+    swarming = targets.swarming(
+        dimensions = {
+            "cpu": "arm64",
+            "gpu": "apple:m3",
+            "mac_model": "Mac15,3",
+            "os": "Mac-15.4.1",
+            "pool": "chromium.tests.gpu",
+            "display_attached": "1",
+            "hidpi": "1",
+        },
+    ),
+)
+
+targets.mixin(
     name = "mac_beta_arm64",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
@@ -1711,11 +1867,10 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_beta_x64",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
-            "os": "Mac-15",
+            "os": "Mac-26",
         },
     ),
 )
@@ -1725,7 +1880,7 @@ targets.mixin(
     swarming = targets.swarming(
         dimensions = {
             "cpu": "arm64",
-            "os": "Mac-14",
+            "os": "Mac-15",
         },
     ),
 )
@@ -1738,21 +1893,18 @@ targets.mixin(
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
-            "os": "Mac-14",
+            "os": "Mac-15",
         },
     ),
 )
 
 targets.mixin(
     name = "mac_mini_intel_gpu_experimental",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
             "gpu": "8086:3e9b",
-            "os": "Mac-15.0",
+            "os": "Mac-15.5",
             "display_attached": "1",
         },
     ),
@@ -1760,9 +1912,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_mini_intel_gpu_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -1775,9 +1924,6 @@ targets.mixin(
 
 targets.mixin(
     name = "mac_pro_amd_gpu",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -1790,10 +1936,7 @@ targets.mixin(
 )
 
 targets.mixin(
-    name = "mac_retina_amd_gpu_experimental",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
+    name = "mac_retina_amd_555x_gpu_stable",
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -1807,10 +1950,7 @@ targets.mixin(
 )
 
 targets.mixin(
-    name = "mac_retina_amd_gpu_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
+    name = "mac_retina_amd_gpu_experimental",
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -1824,34 +1964,13 @@ targets.mixin(
 )
 
 targets.mixin(
-    name = "mac_retina_nvidia_gpu_experimental",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
-    # Currently the same as the stable version.
+    name = "mac_retina_amd_gpu_stable",
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
-            "gpu": "10de:0fe9",
+            "gpu": "1002:7340",
             "hidpi": "1",
-            "os": "Mac-11.7.9",
-            "pool": "chromium.tests.gpu",
-            "display_attached": "1",
-        },
-    ),
-)
-
-targets.mixin(
-    name = "mac_retina_nvidia_gpu_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
-    swarming = targets.swarming(
-        dimensions = {
-            "cpu": "x86-64",
-            "gpu": "10de:0fe9",
-            "hidpi": "1",
-            "os": "Mac-11.7.9",
+            "os": "Mac-14.4.1",
             "pool": "chromium.tests.gpu",
             "display_attached": "1",
         },
@@ -1865,7 +1984,7 @@ targets.mixin(
             targets.cipd_package(
                 package = "infra/tools/mac_toolchain/${platform}",
                 location = ".",
-                revision = "git_revision:a18b7d95d26f3c6bf9591978b19cf0ca8268ac7d",
+                revision = "git_revision:4c7290150d1c360cecc6a93c0214dc531585c3ab",
             ),
         ],
     ),
@@ -1873,7 +1992,6 @@ targets.mixin(
 
 targets.mixin(
     name = "marshmallow",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "device_os": "MMB29Q",
@@ -1883,7 +2001,6 @@ targets.mixin(
 
 targets.mixin(
     name = "marshmallow-x86-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/generic_android23.textpb",
     ],
@@ -1905,7 +2022,6 @@ targets.mixin(
 
 targets.mixin(
     name = "no_gpu",
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "gpu": "none",
@@ -1913,9 +2029,17 @@ targets.mixin(
     ),
 )
 
+# Work around failure to clear tombstones on non-rooted devices. This mixin is
+# only valid for builders that only run GTest- and telemetry-based suites.
+targets.mixin(
+    name = "no_tombstones",
+    args = [
+        "--do-not-store-tombstones",
+    ],
+)
+
 targets.mixin(
     name = "nougat",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "device_os": "N2G48C",
@@ -1934,7 +2058,6 @@ targets.mixin(
 
 targets.mixin(
     name = "nougat-x86-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/generic_android24.textpb",
     ],
@@ -1956,7 +2079,6 @@ targets.mixin(
 
 targets.mixin(
     name = "oreo-x86-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/generic_android26.textpb",
     ],
@@ -1978,7 +2100,6 @@ targets.mixin(
 
 targets.mixin(
     name = "oreo_mr1_fleet",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "device_os": "OPM4.171019.021.P2",
@@ -1990,7 +2111,6 @@ targets.mixin(
 # Pixel 8
 targets.mixin(
     name = "shiba",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "device_type": "shiba",
@@ -2010,7 +2130,6 @@ targets.mixin(
 # Pixel 7 on Android 14
 targets.mixin(
     name = "panther_on_14",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "device_type": "panther",
@@ -2022,7 +2141,6 @@ targets.mixin(
 
 targets.mixin(
     name = "pie-x86-emulator",
-    generate_pyl_entry = False,
     args = [
         "--avd-config=../../tools/android/avd/proto/android_28_google_apis_x86.textpb",
     ],
@@ -2044,7 +2162,6 @@ targets.mixin(
 
 targets.mixin(
     name = "puppet_production",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "puppet_env": "production",
@@ -2054,11 +2171,15 @@ targets.mixin(
 
 targets.mixin(
     name = "record_failed_tests",
-    generate_pyl_entry = False,
     args = [
         "--record-video",
         "failed_only",
     ],
+)
+
+targets.mixin(
+    name = "retry_only_failed_tests",
+    retry_only_failed_tests = True,
 )
 
 targets.mixin(
@@ -2079,24 +2200,28 @@ targets.mixin(
 )
 
 targets.mixin(
-    name = "swarming_containment_auto",
-    generate_pyl_entry = targets.IGNORE_UNUSED,
+    # Tests that reach out to Skia's gold instance slowdown substantially when
+    # ran on GCE bots without external IPs. By explicitly targeting bots with
+    # external IPs in such tests, we can roll out internal IPs more broadly
+    # without affecting these Skia gold tests.
+    name = "skia_gold_test_on_linux_gce",
     swarming = targets.swarming(
-        containment_type = "AUTO",
+        dimensions = {
+            "gce_has_external_ip": "1",
+        },
     ),
 )
 
 targets.mixin(
-    name = "cros-cbx-dut",
-    skylab = targets.skylab(
-        cros_cbx = True,
+    name = "swarming_containment_auto",
+    swarming = targets.swarming(
+        containment_type = "AUTO",
     ),
 )
 
 # Pixel Tablet
 targets.mixin(
     name = "tangorpro",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "device_type": "tangorpro",
@@ -2108,7 +2233,6 @@ targets.mixin(
 
 targets.mixin(
     name = "timeout_15m",
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         hard_timeout_sec = 900,
         io_timeout_sec = 900,
@@ -2117,7 +2241,6 @@ targets.mixin(
 
 targets.mixin(
     name = "timeout_30m",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         hard_timeout_sec = 1800,
         io_timeout_sec = 1800,
@@ -2126,7 +2249,6 @@ targets.mixin(
 
 targets.mixin(
     name = "updater-default-pool",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "pool": "chromium.tests",
@@ -2135,19 +2257,16 @@ targets.mixin(
 )
 
 targets.mixin(
-    name = "updater-mac-pool",
-    generate_pyl_entry = False,
+    name = "updater-tests-pool",
     swarming = targets.swarming(
         dimensions = {
-            # Bots in this pool support passwordless sudo.
-            "pool": "chromium.updater.mac",
+            "pool": "chromium.tests.updater",
         },
     ),
 )
 
 targets.mixin(
     name = "updater-win-uac-pool",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "pool": "chromium.win.uac",
@@ -2165,7 +2284,6 @@ targets.mixin(
 
 targets.mixin(
     name = "vaapi_unittest_libfake_args",
-    generate_pyl_entry = False,
     args = [
         # Tell libva to do dummy encoding/decoding. For more info, see:
         # https://github.com/intel/libva/blob/v2.14-branch/va/va_fool.c#L52
@@ -2181,7 +2299,6 @@ targets.mixin(
 # Pixel 2
 targets.mixin(
     name = "walleye",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "device_type": "walleye",
@@ -2190,9 +2307,19 @@ targets.mixin(
     ),
 )
 
+# Common options for gathering code coverage or other FYI data. Run all tests
+# exactly once, and don't fail the suite for unexpected results.
+targets.mixin(
+    name = "web-test-coverage",
+    args = [
+        "--skipped=ignore",
+        "--no-retry-failures",
+        "--no-expectations",
+    ],
+)
+
 targets.mixin(
     name = "web-test-leak",
-    generate_pyl_entry = False,
     args = [
         "--additional-expectations",
         "../../third_party/blink/web_tests/LeakExpectations",
@@ -2202,7 +2329,6 @@ targets.mixin(
 
 targets.mixin(
     name = "webgpu_cts",
-    generate_pyl_entry = False,
     args = [
         # crbug.com/953991 Ensure WebGPU is ready before running tests
         "--initialize-webgpu-adapter-at-startup-timeout-ms=60000",
@@ -2210,9 +2336,6 @@ targets.mixin(
     linux_args = [
         "--no-xvfb",
         "--additional-driver-flag=--enable-features=Vulkan",
-    ],
-    mac_args = [
-        "--platform=mac-mac11",
     ],
     merge = targets.merge(
         script = "//third_party/blink/tools/merge_web_test_results.py",
@@ -2227,7 +2350,6 @@ targets.mixin(
 
 targets.mixin(
     name = "webgpu_telemetry_cts",
-    generate_pyl_entry = False,
     args = [
         "--extra-browser-args=--force_high_performance_gpu",
         "--use-webgpu-power-preference=default-high-performance",
@@ -2236,13 +2358,12 @@ targets.mixin(
 
 targets.mixin(
     name = "webview_cts_archive",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         cipd_packages = [
             targets.cipd_package(
                 package = "chromium/android_webview/tools/cts_archive",
                 location = "android_webview/tools/cts_archive/cipd",
-                revision = "8BpUBTnmt5bH3GiqPKpmTWTP-Ie2X1TuUgf4F0IsgVgC",
+                revision = "oW6-jyOPGwPJeLlaldYwrxZoYqzXpjO1OZUdyF3Qq7sC",
             ),
         ],
     ),
@@ -2267,29 +2388,35 @@ targets.mixin(
 )
 
 targets.mixin(
-    name = "win10_amd_rx_5500_xt_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
+    name = "win11_amd_780m_experimental",
     swarming = targets.swarming(
         dimensions = {
             "display_attached": "1",
-            "gpu": "1002:7340-31.0.24002.92",
-            "os": "Windows-10-19045.3930",
-            "pool": "chromium.tests.gpu",
+            "gpu": "1002:1900-32.0.21025.10016",
+            "os": "Windows-11-26100",
+            "pool": "chromium.tests.gpu.experimental",
         },
     ),
 )
 
 targets.mixin(
-    name = "win11_amd_rx_7600_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
+    name = "win11_amd_890m_experimental",
+    swarming = targets.swarming(
+        dimensions = {
+            "gpu": "1002:150e-32.0.21025.10016",
+            "os": "Windows-11-26100",
+            "display_attached": "1",
+            "pool": "chromium.tests.gpu.experimental",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "win11_amd_rx_5500_xt_experimental",
     swarming = targets.swarming(
         dimensions = {
             "display_attached": "1",
-            "gpu": "1002:7480",
+            "gpu": "1002:7340-32.0.21037.1004",
             "os": "Windows-11-26100",
             "pool": "chromium.tests.gpu",
         },
@@ -2297,8 +2424,47 @@ targets.mixin(
 )
 
 targets.mixin(
+    name = "win11_amd_rx_5500_xt_stable",
+    swarming = targets.swarming(
+        dimensions = {
+            "display_attached": "1",
+            "gpu": "1002:7340-32.0.21037.1004",
+            "os": "Windows-11-26100",
+            "pool": "chromium.tests.gpu",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "win11_amd_rx_7600_stable",
+    swarming = targets.swarming(
+        dimensions = {
+            "display_attached": "1",
+            "gpu": "1002:7480-32.0.12033.1030",
+            "os": "Windows-11-26100",
+            "pool": "chromium.tests.gpu",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "win11_qualcomm_snapdragon_x_elite_stable",
+    swarming = targets.swarming(
+        dimensions = {
+            "display_attached": "1",
+            "screen_scaling_percent": "100",
+            "cpu": "arm64",
+            "gpu": "qcom:0c36-31.0.121.1",
+            "os": "Windows-11-26100",
+            "pool": "chromium.tests.gpu",
+        },
+    ),
+)
+
+# TODO(crbug.com/479147014): Remove this mixin once all uses have switched to
+# gpu_win_gce_stable.
+targets.mixin(
     name = "win10_gce_gpu_pool",
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -2311,9 +2477,6 @@ targets.mixin(
 
 targets.mixin(
     name = "win10_intel_uhd_630_experimental",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "display_attached": "1",
@@ -2326,9 +2489,6 @@ targets.mixin(
 
 targets.mixin(
     name = "win10_intel_uhd_630_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "display_attached": "1",
@@ -2341,14 +2501,11 @@ targets.mixin(
 
 targets.mixin(
     name = "win10_intel_uhd_770_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "display_attached": "1",
             "gpu": "8086:4680-31.0.101.5333",
-            "os": "Windows-10-19045.3930",
+            "os": "Windows-10-19045",
             "pool": "chromium.tests.gpu",
         },
     ),
@@ -2356,14 +2513,11 @@ targets.mixin(
 
 targets.mixin(
     name = "win10_nvidia_gtx_1660_experimental",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "display_attached": "1",
-            "gpu": "10de:2184-31.0.15.4601",
-            "os": "Windows-10-19045",
+            "gpu": "10de:2184-32.0.15.8180",
+            "os": "Windows-11-26100",
             "pool": "chromium.tests.gpu",
         },
     ),
@@ -2371,9 +2525,6 @@ targets.mixin(
 
 targets.mixin(
     name = "win10_nvidia_gtx_1660_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "display_attached": "1",
@@ -2385,14 +2536,23 @@ targets.mixin(
 )
 
 targets.mixin(
-    name = "win11_nvidia_rtx_4070_super_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
+    name = "win11_nvidia_rtx_4070_super_experimental",
     swarming = targets.swarming(
         dimensions = {
             "display_attached": "1",
-            "gpu": "10de:2783-32.0.15.6070",
+            "gpu": "10de:2783-32.0.15.8129",
+            "os": "Windows-11",
+            "pool": "chromium.tests.gpu",
+        },
+    ),
+)
+
+targets.mixin(
+    name = "win11_nvidia_rtx_4070_super_stable",
+    swarming = targets.swarming(
+        dimensions = {
+            "display_attached": "1",
+            "gpu": "10de:2783-32.0.15.8129",
             "os": "Windows-11",
             "pool": "chromium.tests.gpu",
         },
@@ -2401,9 +2561,6 @@ targets.mixin(
 
 targets.mixin(
     name = "win11_qualcomm_adreno_690_stable",
-    # We always need this entry to be generated since it is used by
-    # //content/test/gpu/find_bad_machines.py.
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "display_attached": "1",
@@ -2420,8 +2577,6 @@ targets.mixin(
 
 targets.mixin(
     name = "win11",
-    # All references have been moved to starlark
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "os": "Windows-11-22631",
@@ -2431,7 +2586,6 @@ targets.mixin(
 
 targets.mixin(
     name = "win11-any",
-    generate_pyl_entry = False,
     swarming = targets.swarming(
         dimensions = {
             "os": "Windows-11",
@@ -2458,7 +2612,6 @@ targets.mixin(
 
 targets.mixin(
     name = "x86-64",
-    generate_pyl_entry = targets.IGNORE_UNUSED,
     swarming = targets.swarming(
         dimensions = {
             "cpu": "x86-64",
@@ -2468,7 +2621,6 @@ targets.mixin(
 
 targets.mixin(
     name = "xcode_15_beta",
-    generate_pyl_entry = False,
     args = [
         "--xcode-build-version",
         "15f31d",
@@ -2501,15 +2653,46 @@ targets.mixin(
 
 targets.mixin(
     name = "xcode_16_beta",
-    generate_pyl_entry = False,
     args = [
         "--xcode-build-version",
-        "16c5032a",
+        "16f6",
     ],
     swarming = targets.swarming(
         named_caches = [
             swarming.cache(
-                name = "xcode_ios_16c5032a",
+                name = "xcode_ios_16f6",
+                path = "Xcode.app",
+            ),
+        ],
+    ),
+)
+
+targets.mixin(
+    name = "xcode_26_beta",
+    args = [
+        "--xcode-build-version",
+        "17e5170d",
+    ],
+    swarming = targets.swarming(
+        named_caches = [
+            swarming.cache(
+                name = "xcode_ios_17e5170d",
+                path = "Xcode.app",
+            ),
+        ],
+    ),
+)
+
+targets.mixin(
+    name = "xcode_26_main",
+    args = [
+        "--xcode-build-version",
+        "17a400",
+    ],
+    swarming = targets.swarming(
+        named_caches = [
+            swarming.cache(
+                name = "xcode_ios_17a400",
                 path = "Xcode.app",
             ),
         ],
@@ -2518,7 +2701,6 @@ targets.mixin(
 
 targets.mixin(
     name = "xcodebuild_sim_runner",
-    generate_pyl_entry = False,
     args = [
         "--xcodebuild-sim-runner",
     ],
@@ -2528,5 +2710,12 @@ targets.mixin(
     name = "xctest",
     args = [
         "--xctest",
+    ],
+)
+
+targets.mixin(
+    name = "force-main-user",
+    args = [
+        "--force-main-user",
     ],
 )

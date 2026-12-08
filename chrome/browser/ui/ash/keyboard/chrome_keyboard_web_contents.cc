@@ -76,6 +76,7 @@ class ChromeKeyboardContentsDelegate : public content::WebContentsDelegate,
   }
 
   bool IsWebContentsCreationOverridden(
+      content::RenderFrameHost* opener,
       content::SiteInstance* source_site_instance,
       content::mojom::WindowContainerType window_container_type,
       const GURL& opener_url,
@@ -108,7 +109,7 @@ class ChromeKeyboardContentsDelegate : public content::WebContentsDelegate,
     if (origin.SchemeIs(extensions::kExtensionScheme)) {
       const extensions::ExtensionRegistry* registry =
           extensions::ExtensionRegistry::Get(web_contents->GetBrowserContext());
-      extension = registry->enabled_extensions().GetByID(origin.host());
+      extension = registry->enabled_extensions().GetByID(origin.GetHost());
       DCHECK(extension);
     }
     MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
@@ -267,7 +268,7 @@ void ChromeKeyboardWebContents::OnColorProviderChanged() {
       extensions::events::VIRTUAL_KEYBOARD_PRIVATE_ON_COLOR_PROVIDER_CHANGED,
       extensions::api::virtual_keyboard_private::OnColorProviderChanged::
           kEventName,
-      base::Value::List(), browser_context);
+      base::ListValue(), browser_context);
 
   router->BroadcastEvent(std::move(event));
 }

@@ -11,6 +11,7 @@
 #ifndef BASE_TEST_TEST_TRACE_PROCESSOR_H_
 #define BASE_TEST_TEST_TRACE_PROCESSOR_H_
 
+#include <ostream>
 #include <string_view>
 
 #include "base/run_loop.h"
@@ -29,7 +30,8 @@ namespace base::test {
 using perfetto::protos::gen::TraceConfig;
 
 TraceConfig DefaultTraceConfig(std::string_view category_filter_string,
-                               bool privacy_filtering);
+                               bool privacy_filtering,
+                               bool convert_to_legacy_json = false);
 
 // Use TestTraceProcessor to record Perfetto traces in unit and browser tests.
 // This API can be used to start and stop traces, run SQL queries on the trace
@@ -77,5 +79,9 @@ class TestTraceProcessor {
 };
 
 }  // namespace base::test
+
+std::ostream& operator<<(
+    std::ostream& out,
+    const base::test::TestTraceProcessor::QueryResult& result);
 
 #endif  // BASE_TEST_TEST_TRACE_PROCESSOR_H_

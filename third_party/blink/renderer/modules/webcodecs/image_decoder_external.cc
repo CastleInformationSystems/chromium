@@ -38,8 +38,9 @@ namespace blink {
 namespace {
 
 bool IsTypeSupportedInternal(String type) {
-  if (!type.ContainsOnlyASCIIOrEmpty())
+  if (!type.ContainsOnlyAsciiOrEmpty()) {
     return false;
+  }
 
   // Disable ICO/CUR decoding since the underlying decoder does not operate like
   // the rest of our blink::ImageDecoders. Each frame is a different sized
@@ -87,7 +88,7 @@ class ArrayBufferContentsSegmentReader : public SegmentReader {
   base::span<const uint8_t> GetSomeData(size_t position) const override {
     return segment_reader_->GetSomeData(position);
   }
-  sk_sp<SkData> GetAsSkData() const override {
+  sk_sp<const SkData> GetAsSkData() const override {
     return segment_reader_->GetAsSkData();
   }
 
@@ -165,10 +166,10 @@ ImageDecoderExternal::ImageDecoderExternal(ScriptState* script_state,
   DCHECK(init->hasData());
   DCHECK(init->data());
 
-  constexpr char kNoneOption[] = "none";
   auto color_behavior = ColorBehavior::kTag;
-  if (init->colorSpaceConversion() == kNoneOption)
+  if (init->colorSpaceConversion() == V8ColorSpaceConversion::Enum::kNone) {
     color_behavior = ColorBehavior::kIgnore;
+  }
 
   auto desired_size = SkISize::MakeEmpty();
   if (init->hasDesiredWidth() && init->hasDesiredHeight())
@@ -198,7 +199,7 @@ ImageDecoderExternal::ImageDecoderExternal(ScriptState* script_state,
       return;
     }
 
-    decoder_ = std::make_unique<WTF::SequenceBound<ImageDecoderCore>>(
+    decoder_ = std::make_unique<SequenceBound<ImageDecoderCore>>(
         decode_task_runner_, mime_type_, /*data=*/nullptr,
         /*data_complete=*/false, color_behavior, desired_size,
         animation_option_);
@@ -265,7 +266,7 @@ ImageDecoderExternal::ImageDecoderExternal(ScriptState* script_state,
   construction_succeeded_ = true;
   data_complete_ = true;
   completed_property_->ResolveWithUndefined();
-  decoder_ = std::make_unique<WTF::SequenceBound<ImageDecoderCore>>(
+  decoder_ = std::make_unique<SequenceBound<ImageDecoderCore>>(
       decode_task_runner_, mime_type_, std::move(segment_reader),
       data_complete_, color_behavior, desired_size, animation_option_);
 
@@ -427,7 +428,7 @@ void ImageDecoderExternal::OnStateChange() {
     if (result == BytesConsumer::Result::kOk) {
       if (!buffer.empty()) {
         data.ReserveInitialCapacity(static_cast<wtf_size_t>(buffer.size()));
-        data.AppendSpan(buffer);
+        data.append_range(buffer);
         bytes_read_ += buffer.size();
       }
       result = consumer_->EndRead(buffer.size());
@@ -517,7 +518,7 @@ void ImageDecoderExternal::MaybeSatisfyPendingDecodes() {
     ++num_submitted_decodes_;
     decoder_->AsyncCall(&ImageDecoderCore::Decode)
         .WithArgs(request->frame_index, request->complete_frames_only,
-                  WTF::CrossThreadUnretained(request->abort_flag.get()))
+                  CrossThreadUnretained(request->abort_flag.get()))
         .Then(CrossThreadBindOnce(&ImageDecoderExternal::OnDecodeReady,
                                   MakeUnwrappingCrossThreadHandle(
                                       decode_weak_factory_.GetWeakCell())));
@@ -530,7 +531,7 @@ void ImageDecoderExternal::MaybeSatisfyPendingDecodes() {
   // Copy completed requests to a new local vector to avoid reentrancy issues
   // when resolving and rejecting the promises.
   HeapVector<Member<DecodeRequest>> completed_decodes;
-  completed_decodes.AppendRange(new_end, pending_decodes_.end());
+  completed_decodes.Append(new_end, pending_decodes_.end());
   pending_decodes_.Shrink(
       static_cast<wtf_size_t>(new_end - pending_decodes_.begin()));
 
@@ -542,7 +543,7 @@ void ImageDecoderExternal::MaybeSatisfyPendingDecodes() {
     } else if (request->range_error_message) {
       ScriptState::Scope scope(script_state_);
       request->resolver->Reject(V8ThrowException::CreateRangeError(
-          script_state_->GetIsolate(), *request->range_error_message));
+          script_state_->GetIsolate(), request->range_error_message));
     } else {
       request->resolver->Resolve(request->result);
     }

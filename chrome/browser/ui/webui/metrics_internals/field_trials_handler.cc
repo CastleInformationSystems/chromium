@@ -23,7 +23,7 @@ using variations::HashNameAsHexString;
 using TrialGroup = std::pair<std::string, std::string>;
 
 // Returns a `Group` from components/metrics/debug/browser_proxy.ts.
-base::Value::Dict ToGroupValue(
+base::DictValue ToGroupValue(
     bool show_names,
     const base::flat_map<std::string, std::string>& overrides,
     std::string_view study_name,
@@ -41,7 +41,7 @@ base::Value::Dict ToGroupValue(
   auto iter = overrides.find(trial_hash);
   bool force_enabled = (iter != overrides.end() && iter->second == group_hash);
 
-  auto result = base::Value::Dict()
+  auto result = base::DictValue()
                     .Set("hash", group_hash)
                     .Set("forceEnabled", force_enabled)
                     .Set("enabled", currently_enabled);
@@ -53,16 +53,16 @@ base::Value::Dict ToGroupValue(
 }
 
 // Returns a `Trial` from components/metrics/debug/browser_proxy.ts.
-base::Value::Dict ToTrialValue(
+base::DictValue ToTrialValue(
     bool show_names,
     const base::flat_map<std::string, std::string>& overrides,
     const variations::StudyGroupNames& study) {
-  base::Value::Dict result =
-      base::Value::Dict().Set("hash", HashNameAsHexString(study.name));
+  base::DictValue result =
+      base::DictValue().Set("hash", HashNameAsHexString(study.name));
   if (show_names) {
     result.Set("name", study.name);
   }
-  base::Value::List groups_value;
+  base::ListValue groups_value;
   for (const auto& group : study.groups) {
     groups_value.Append(ToGroupValue(show_names, overrides, study.name, group));
   }
@@ -127,11 +127,12 @@ void FieldTrialsHandler::RegisterMessages() {
                           base::Unretained(this)));
 }
 
-void FieldTrialsHandler::InitializeFieldTrials() {
-  if (initialized_field_trials_) {
+void FieldTrialsHandler::InitializeFieldTrials(
+    base::OnceCallback<void(base::ValueView)> done_callback) {
+  if (studies_.has_value()) {
+    std::move(done_callback).Run(GetFieldTrialStateValue());
     return;
   }
-  initialized_field_trials_ = true;
 
   bool always_show_names =
 #if defined(OFFICIAL_BUILD)
@@ -146,35 +147,46 @@ void FieldTrialsHandler::InitializeFieldTrials() {
                         ->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
                         .email);
 
-  studies_ =
-      g_browser_process->variations_service()->GetStudiesAvailableToForce();
-
-  overrides_ = RefreshAndGetFieldTrialOverrides(
-      studies_, *g_browser_process->local_state(), restart_required_);
+  g_browser_process->variations_service()->GetStudiesAvailableToForce(
+      base::BindOnce(&FieldTrialsHandler::RefreshFieldTrialOverrides,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(done_callback)));
 }
 
-base::Value::Dict FieldTrialsHandler::GetFieldTrialStateValue() {
-  base::Value::List trials;
-  for (const auto& study : studies_) {
+void FieldTrialsHandler::RefreshFieldTrialOverrides(
+    base::OnceCallback<void(base::ValueView)> done_callback,
+    std::vector<variations::StudyGroupNames> studies) {
+  studies_ = std::move(studies);
+  overrides_ = RefreshAndGetFieldTrialOverrides(
+      studies_.value(), *g_browser_process->local_state(), restart_required_);
+  std::move(done_callback).Run(GetFieldTrialStateValue());
+}
+
+base::DictValue FieldTrialsHandler::GetFieldTrialStateValue() {
+  CHECK(studies_.has_value()) << "Field trials not initialized.";
+  base::ListValue trials;
+  for (const auto& study : studies_.value()) {
     trials.Append(ToTrialValue(show_names_, overrides_, study));
   }
-  return base::Value::Dict()
+  return base::DictValue()
       .Set("trials", std::move(trials))
       .Set("restartRequired", restart_required_);
 }
 
-void FieldTrialsHandler::HandleFetchState(const base::Value::List& args) {
+void FieldTrialsHandler::HandleFetchState(const base::ListValue& args) {
   if (args.size() != 1) {
     DLOG(ERROR) << "Wrong number of args: " << args.size();
     return;
   }
   AllowJavascript();
-  InitializeFieldTrials();
 
-  ResolveJavascriptCallback(args[0], GetFieldTrialStateValue());
+  base::OnceCallback<void(base::ValueView)> resolve_js_callback =
+      base::BindOnce(&FieldTrialsHandler::ResolveJavascriptCallback,
+                     weak_ptr_factory_.GetWeakPtr(), args[0].Clone());
+
+  InitializeFieldTrials(std::move(resolve_js_callback));
 }
 
-void FieldTrialsHandler::HandleSetEnrollState(const base::Value::List& args) {
+void FieldTrialsHandler::HandleSetEnrollState(const base::ListValue& args) {
   if (args.size() != 4) {
     DLOG(ERROR) << "Wrong number of args: " << args.size();
     return;
@@ -188,8 +200,9 @@ void FieldTrialsHandler::HandleSetEnrollState(const base::Value::List& args) {
 
 bool FieldTrialsHandler::SetOverride(const ExperimentOverride& override,
                                      bool enabled) {
-  TrialGroup group = FindExperimentFromHashes(studies_, override.trial_hash,
-                                              override.group_hash);
+  CHECK(studies_.has_value()) << "Field trials not initialized.";
+  TrialGroup group = FindExperimentFromHashes(
+      studies_.value(), override.trial_hash, override.group_hash);
   if (group.first.empty()) {
     return false;
   }
@@ -202,8 +215,8 @@ bool FieldTrialsHandler::SetOverride(const ExperimentOverride& override,
 
   std::vector<TrialGroup> states;
   for (const TrialGroup& override_hashes : overrides_) {
-    TrialGroup names = FindExperimentFromHashes(studies_, override_hashes.first,
-                                                override_hashes.second);
+    TrialGroup names = FindExperimentFromHashes(
+        studies_.value(), override_hashes.first, override_hashes.second);
     CHECK(!names.first.empty())
         << "Didn't find experiment: " << override_hashes.first << "."
         << override_hashes.second;
@@ -216,18 +229,19 @@ bool FieldTrialsHandler::SetOverride(const ExperimentOverride& override,
   return true;
 }
 
-void FieldTrialsHandler::HandleRestart(const base::Value::List& args) {
+void FieldTrialsHandler::HandleRestart(const base::ListValue& args) {
   chrome::AttemptRestart();
 }
 
 void FieldTrialsHandler::HandleLookupTrialOrGroupName(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
+  CHECK(studies_.has_value()) << "Field trials not initialized.";
   if (args.size() != 2) {
     DLOG(ERROR) << "Wrong number of arguments";
     return;
   }
 
-  base::Value::Dict name_hashes;
+  base::DictValue name_hashes;
   std::vector<std::string> names = {args[1].GetString()};
   // Note: the user may have typed in a single study or group name, or a study
   // and group name with a separator. Frequently we use '.' or '-' as a
@@ -238,7 +252,7 @@ void FieldTrialsHandler::HandleLookupTrialOrGroupName(
     names.push_back(study_and_group.second);
   }
   for (std::string& name : names) {
-    for (const auto& study : studies_) {
+    for (const auto& study : studies_.value()) {
       if (study.name == name) {
         name_hashes.Set(HashNameAsHexString(name), name);
         for (const std::string& group : study.groups) {

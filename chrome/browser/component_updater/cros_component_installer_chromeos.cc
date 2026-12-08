@@ -21,7 +21,6 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/component_updater/component_installer_errors.h"
 #include "chrome/browser/component_updater/metadata_table_chromeos.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
 #include "chromeos/ash/components/dbus/image_loader/image_loader_client.h"
@@ -139,7 +138,7 @@ bool CrOSComponentInstallerPolicy::AllowUpdates() const {
 
 update_client::CrxInstaller::Result
 CrOSComponentInstallerPolicy::OnCustomInstall(
-    const base::Value::Dict& manifest,
+    const base::DictValue& manifest,
     const base::FilePath& install_dir) {
   cros_component_installer_->EmitInstalledSignal(GetName());
 
@@ -154,7 +153,7 @@ void CrOSComponentInstallerPolicy::OnCustomUninstall() {
 }
 
 bool CrOSComponentInstallerPolicy::VerifyInstallation(
-    const base::Value::Dict& manifest,
+    const base::DictValue& manifest,
     const base::FilePath& install_dir) const {
   return true;
 }
@@ -184,7 +183,7 @@ EnvVersionInstallerPolicy::~EnvVersionInstallerPolicy() = default;
 
 void EnvVersionInstallerPolicy::ComponentReady(const base::Version& version,
                                                const base::FilePath& path,
-                                               base::Value::Dict manifest) {
+                                               base::DictValue manifest) {
   std::string* min_env_version = manifest.FindString("min_env_version");
   if (!min_env_version) {
     return;
@@ -225,7 +224,7 @@ DemoAppInstallerPolicy::~DemoAppInstallerPolicy() = default;
 
 void DemoAppInstallerPolicy::ComponentReady(const base::Version& version,
                                             const base::FilePath& path,
-                                            base::Value::Dict manifest) {
+                                            base::DictValue manifest) {
   cros_component_installer_->RegisterCompatiblePath(
       GetName(), CompatibleComponentInfo(path, version));
 }
@@ -259,7 +258,7 @@ GrowthCampaignsInstallerPolicy::~GrowthCampaignsInstallerPolicy() = default;
 void GrowthCampaignsInstallerPolicy::ComponentReady(
     const base::Version& version,
     const base::FilePath& path,
-    base::Value::Dict manifest) {
+    base::DictValue manifest) {
   cros_component_installer_->RegisterCompatiblePath(
       GetName(), CompatibleComponentInfo(path, version));
 }
@@ -300,7 +299,7 @@ void CrOSComponentInstaller::Load(const std::string& name,
     LoadInternal(name, std::move(load_callback));
   } else {
     // A compatible component is installed, do not load it.
-    constexpr Error error = Error::NONE;
+    static constexpr Error error = Error::NONE;
     ReportError(error);
     std::move(load_callback).Run(error, base::FilePath());
   }
@@ -424,7 +423,7 @@ void CrOSComponentInstaller::Install(const std::string& name,
                                      LoadCallback load_callback) {
   const ComponentConfig* config = FindConfig(name);
   if (!config) {
-    constexpr Error error = Error::UNKNOWN_COMPONENT;
+    static constexpr Error error = Error::UNKNOWN_COMPONENT;
     ReportError(error);
     std::move(load_callback).Run(error, base::FilePath());
     return;
@@ -482,7 +481,7 @@ void CrOSComponentInstaller::FinishInstall(const std::string& name,
   } else if (mount_policy == MountPolicy::kMount) {
     LoadInternal(name, std::move(load_callback));
   } else {
-    constexpr Error err = Error::NONE;
+    static constexpr Error err = Error::NONE;
     ReportError(err);
     std::move(load_callback).Run(err, base::FilePath());
   }

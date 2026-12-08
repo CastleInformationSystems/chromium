@@ -10,17 +10,26 @@
 
 #include "base/check_is_test.h"
 #include "base/functional/callback_helpers.h"
+#include "base/gtest_prod_util.h"
+#include "base/memory/raw_ptr.h"
+#include "base/observer_list.h"
+#include "base/observer_list_types.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ui/views/permissions/chip/permission_chip_view.h"
 #include "components/permissions/permission_prompt.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/permission_util.h"
+#include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_observer.h"
 
-class PermissionPromptChipModel;
-class LocationBarView;
-class PermissionDashboardView;
+class ContentSettingBubbleContents;
+class ContentSettingImageViewDelegate;
+class LocationBar;
 class PermissionDashboardController;
+class PermissionDashboardView;
+class PermissionPromptBubbleBaseView;
+class PermissionPromptChipModel;
+
 // ButtonController that NotifyClick from being called when the
 // BubbleOwnerDelegate's bubble is showing. Otherwise the bubble will show again
 // immediately after being closed via losing focus.
@@ -42,8 +51,18 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
                        public BubbleOwnerDelegate,
                        public PermissionChipView::Observer {
  public:
+  class Observer : public base::CheckedObserver {
+   public:
+    // Triggered when the permission prompt shows.
+    virtual void OnPermissionPromptShown() = 0;
+
+    // Triggered when the permission prompt hides.
+    virtual void OnPermissionPromptHidden() = 0;
+  };
+
   ChipController(
-      LocationBarView* location_bar_view,
+      LocationBar* location_bar,
+      ContentSettingImageViewDelegate* content_settings_image_delegate,
       PermissionChipView* chip_view,
       PermissionDashboardView* permission_dashboard_view = nullptr,
       PermissionDashboardController* permission_dashboard_controller = nullptr);
@@ -54,7 +73,7 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
 
   // PermissionRequestManager::Observer:
   void OnPermissionRequestManagerDestructed() override;
-  void OnTabVisibilityChanged(content::Visibility visibility) override;
+  void OnTabActiveChanged(bool is_active) override;
   // Called when the currently active permission request was finalized. That
   // could be called independently of `OnRequestDecided`.
   void OnRequestsFinalized() override;
@@ -85,6 +104,9 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   void OnChipVisibilityChanged(bool is_visible) override;
   void OnExpandAnimationEnded() override;
   void OnCollapseAnimationEnded() override;
+
+  void AddObserver(Observer* observer);
+  void RemoveObserver(Observer* observer);
 
   // Initializes the permission prompt model as well as the permission request
   // manager and observes the prompt bubble.
@@ -117,7 +139,14 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
 
   views::Widget* GetBubbleWidget();
 
+  // Returns the currently active permission prompt bubble, specifically when a
+  // non quiet chip UI is expected. This method CHECKs that the prompt style is
+  // `kChip`.
   PermissionPromptBubbleBaseView* GetPromptBubbleView();
+  // Returns the currently active permission prompt bubble,  specifically when a
+  // quiet chip UI is expected. This method CHECKs that the prompt style is
+  // `kQuietChip`.
+  ContentSettingBubbleContents* GetContentSettingBubbleContentsForTesting();
 
   void ClosePermissionPrompt();
   void PromptDecided(permissions::PermissionAction action);
@@ -224,14 +253,19 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   void StartDismissTimer();
   void ResetTimers();
 
-  // The location bar view to which the chip is attached.
-  LocationBarView* GetLocationBarView() { return location_bar_view_; }
+  // The location bar to which the chip is attached.
+  LocationBar* GetLocationBar() { return location_bar_; }
 
   bool is_confirmation_showing_ = false;
   bool is_waiting_for_confirmation_collapse_ = false;
 
-  // `LocationBarView` owns this.
-  raw_ptr<LocationBarView> location_bar_view_ = nullptr;
+  // `LocationBar` owns this (sometimes indirectly via
+  // PermissionDashboardController).
+  raw_ptr<LocationBar> location_bar_ = nullptr;
+
+  raw_ptr<ContentSettingImageViewDelegate> content_settings_image_delegate_ =
+      nullptr;
+
   // The chip view this controller modifies.
   raw_ptr<PermissionChipView> chip_;
 
@@ -239,9 +273,6 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
   raw_ptr<PermissionDashboardView> permission_dashboard_view_;
   // `PermissionDashboardController` is an owner of this.
   raw_ptr<PermissionDashboardController> permission_dashboard_controller_;
-
-  // The time when the request chip was displayed.
-  base::TimeTicks request_chip_shown_time_;
 
   // A timer used to dismiss the permission request after it's been collapsed
   // for a while.
@@ -274,6 +305,8 @@ class ChipController : public permissions::PermissionRequestManager::Observer,
 
   base::ScopedObservation<PermissionChipView, PermissionChipView::Observer>
       observation_{this};
+
+  base::ObserverList<Observer> permission_prompt_observers_;
 
   base::WeakPtrFactory<ChipController> weak_factory_{this};
 };

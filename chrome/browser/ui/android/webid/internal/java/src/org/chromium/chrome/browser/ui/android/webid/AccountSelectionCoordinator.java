@@ -34,6 +34,7 @@ import org.chromium.chrome.browser.ui.android.webid.data.Account;
 import org.chromium.chrome.browser.ui.android.webid.data.IdentityCredentialTokenError;
 import org.chromium.chrome.browser.ui.android.webid.data.IdentityProviderData;
 import org.chromium.chrome.browser.ui.android.webid.data.IdentityProviderMetadata;
+import org.chromium.chrome.browser.ui.android.webid.data.RelyingPartyData;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerItemDecoration;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.content.webid.IdentityRequestDialogDismissReason;
@@ -60,20 +61,20 @@ import java.util.Map;
  */
 public class AccountSelectionCoordinator
         implements AccountSelectionComponent, ActivityStateObserver {
-    private static Map<Integer, WeakReference<AccountSelectionComponent.Delegate>>
+    private static final Map<Integer, WeakReference<AccountSelectionComponent.Delegate>>
             sFedCMDelegateMap = new HashMap<>();
 
     // A counter used to generate a unique ID every time a new showModalDialog()
     // call occurs.
     private static int sCurrentFedcmId;
 
-    private Tab mTab;
-    private WindowAndroid mWindowAndroid;
-    private BottomSheetController mBottomSheetController;
-    private AccountSelectionBottomSheetContent mBottomSheetContent;
-    private AccountSelectionComponent.Delegate mDelegate;
-    private AccountSelectionMediator mMediator;
-    private RecyclerView mSheetItemListView;
+    private final Tab mTab;
+    private final WindowAndroid mWindowAndroid;
+    private final BottomSheetController mBottomSheetController;
+    private final AccountSelectionBottomSheetContent mBottomSheetContent;
+    private final AccountSelectionComponent.Delegate mDelegate;
+    private final AccountSelectionMediator mMediator;
+    private final RecyclerView mSheetItemListView;
     private WeakReference<AccountSelectionComponent> mPopupComponent;
     private WeakReference<AccountSelectionComponent.Delegate> mOpenerDelegate;
 
@@ -171,12 +172,16 @@ public class AccountSelectionCoordinator
                                 : R.layout.account_selection_account_item),
                 AccountSelectionViewBinder::bindAccountView);
         adapter.registerType(
-                AccountSelectionProperties.ITEM_TYPE_ADD_ACCOUNT,
+                AccountSelectionProperties.ITEM_TYPE_LOGIN,
                 new LayoutViewBuilder(
                         rpMode == RpMode.ACTIVE
                                 ? R.layout.account_selection_active_mode_add_account_row_item
                                 : R.layout.account_selection_add_account_row_item),
-                AccountSelectionViewBinder::bindAddAccountView);
+                AccountSelectionViewBinder::bindLoginButtonView);
+        adapter.registerType(
+                AccountSelectionProperties.ITEM_TYPE_SEPARATOR,
+                new LayoutViewBuilder(R.layout.account_selection_login_buttons_start_separator),
+                (unusedModel, unusedView, unusedKey) -> {});
         sheetItemListView.setAdapter(adapter);
 
         return contentView;
@@ -189,39 +194,42 @@ public class AccountSelectionCoordinator
 
     @Override
     public boolean showAccounts(
-            String rpEtldPlusOne,
+            RelyingPartyData rpData,
             List<Account> accounts,
             List<IdentityProviderData> idpDataList,
-            boolean isAutoReauthn,
             List<Account> newAccounts) {
-        return mMediator.showAccounts(
-                rpEtldPlusOne, accounts, idpDataList, isAutoReauthn, newAccounts);
+        return mMediator.showAccounts(rpData, accounts, idpDataList, newAccounts);
     }
 
     @Override
     public boolean showFailureDialog(
-            String rpForDisplay,
+            RelyingPartyData rpData,
             String idpForDisplay,
             IdentityProviderMetadata idpMetadata,
             @RpContext.EnumType int rpContext) {
-        return mMediator.showFailureDialog(rpForDisplay, idpForDisplay, idpMetadata, rpContext);
+        return mMediator.showFailureDialog(rpData, idpForDisplay, idpMetadata, rpContext);
     }
 
     @Override
     public boolean showErrorDialog(
-            String rpForDisplay,
+            RelyingPartyData rpData,
             String idpForDisplay,
             IdentityProviderMetadata idpMetadata,
             @RpContext.EnumType int rpContext,
             IdentityCredentialTokenError error) {
-        return mMediator.showErrorDialog(
-                rpForDisplay, idpForDisplay, idpMetadata, rpContext, error);
+        return mMediator.showErrorDialog(rpData, idpForDisplay, idpMetadata, rpContext, error);
     }
 
     @Override
     public boolean showLoadingDialog(
-            String rpForDisplay, String idpForDisplay, @RpContext.EnumType int rpContext) {
-        return mMediator.showLoadingDialog(rpForDisplay, idpForDisplay, rpContext);
+            RelyingPartyData rpData, String idpForDisplay, @RpContext.EnumType int rpContext) {
+        return mMediator.showLoadingDialog(rpData, idpForDisplay, rpContext);
+    }
+
+    @Override
+    public boolean showVerifyingDialog(
+            RelyingPartyData rpData, Account account, boolean isAutoReauthn) {
+        return mMediator.showVerifyingDialog(rpData, account, isAutoReauthn);
     }
 
     @Override
@@ -323,7 +331,7 @@ public class AccountSelectionCoordinator
 
     @Override
     public void setPopupComponent(AccountSelectionComponent component) {
-        mPopupComponent = new WeakReference<AccountSelectionComponent>(component);
+        mPopupComponent = new WeakReference<>(component);
     }
 
     // ActivityStateObserver

@@ -22,13 +22,12 @@ class AffiliatedMatchHelper;
 class PasswordStoreAndroidLocalBackend : public PasswordStoreBackend,
                                          public PasswordStoreAndroidBackend {
  public:
-  explicit PasswordStoreAndroidLocalBackend(PrefService* prefs);
+  PasswordStoreAndroidLocalBackend();
 
   // Only for testing.
   PasswordStoreAndroidLocalBackend(
       std::unique_ptr<PasswordStoreAndroidBackendBridgeHelper> bridge_helper,
-      std::unique_ptr<PasswordManagerLifecycleHelper> lifecycle_helper,
-      PrefService* prefs);
+      std::unique_ptr<PasswordManagerLifecycleHelper> lifecycle_helper);
   ~PasswordStoreAndroidLocalBackend() override;
 
   // PasswordStoreBackend implementation.
@@ -37,7 +36,7 @@ class PasswordStoreAndroidLocalBackend : public PasswordStoreBackend,
                    base::RepeatingClosure sync_enabled_or_disabled_cb,
                    base::OnceCallback<void(bool)> completion) override;
   void Shutdown(base::OnceClosure shutdown_completed) override;
-  bool IsAbleToSavePasswords() override;
+  ActionableError GetError() override;
   void GetAllLoginsAsync(LoginsOrErrorReply callback) override;
   void GetAllLoginsWithAffiliationAndBrandingAsync(
       LoginsOrErrorReply callback) override;
@@ -67,20 +66,15 @@ class PasswordStoreAndroidLocalBackend : public PasswordStoreBackend,
   std::unique_ptr<syncer::DataTypeControllerDelegate>
   CreateSyncControllerDelegate() override;
   void OnSyncServiceInitialized(syncer::SyncService* sync_service) override;
-  void RecordAddLoginAsyncCalledFromTheStore() override;
-  void RecordUpdateLoginAsyncCalledFromTheStore() override;
   SmartBubbleStatsStore* GetSmartBubbleStatsStore() override;
   base::WeakPtr<PasswordStoreBackend> AsWeakPtr() override;
 
  private:
   // PasswordStoreAndroidBackend implementation.
   void RecoverOnError(AndroidBackendAPIErrorCode error) override;
-  void OnCallToGMSCoreSucceeded() override;
   std::string GetAccountToRetryOperation() override;
   PasswordStoreBackendMetricsRecorder::PasswordStoreAndroidBackendType
   GetStorageType() override;
-
-  bool should_disable_saving_due_to_error_ = false;
 
   base::WeakPtrFactory<PasswordStoreAndroidLocalBackend> weak_ptr_factory_{
       this};

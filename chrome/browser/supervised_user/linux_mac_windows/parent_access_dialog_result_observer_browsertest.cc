@@ -9,7 +9,7 @@
 
 #include "base/base64.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
+#include "base/strings/stringprintf.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -121,7 +121,7 @@ class SupervisedUserParentAccessObserverTest
     auto response = std::make_unique<net::test_server::BasicHttpResponse>();
     if (GetParam().redirect_to_target_url) {
       if (request.GetURL().has_query()) {
-        CHECK(request.GetURL().query().starts_with("result"));
+        CHECK(request.GetURL().GetQuery().starts_with("result"));
       }
       // Mock a url-redirection to the PACP target url.
       // Mimics the last url in a seriers of PACP re-directions.
@@ -163,10 +163,10 @@ IN_PROC_BROWSER_TEST_P(SupervisedUserParentAccessObserverTest,
           base::Unretained(this));
   auto dialog_web_contents_observer =
       std::make_unique<ParentAccessDialogResultObserver>(
-          contents(),
           /*url_approval_result_callback=*/std::move(completion_callback));
-
   CHECK(dialog_web_contents_observer);
+  dialog_web_contents_observer->StartObserving(contents());
+
   GURL::Replacements result_query_param;
   if (GetParam().result_query_param.has_value()) {
     result_query_param.SetQueryStr(GetParam().result_query_param.value());

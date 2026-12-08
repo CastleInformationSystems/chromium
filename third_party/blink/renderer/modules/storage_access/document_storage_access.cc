@@ -9,6 +9,7 @@
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "third_party/blink/public/mojom/permissions/permission.mojom-blink.h"
 #include "third_party/blink/public/mojom/permissions/permission_status.mojom-blink-forward.h"
+#include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink-forward.h"
 #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_function.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
@@ -17,6 +18,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_storage_access_types.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/loader/cookie_jar.h"
+#include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/modules/storage_access/storage_access_handle.h"
 
 namespace blink {
@@ -47,11 +49,6 @@ enum class RequestStorageResult {
   REJECTED_INVALID_ORIGIN = 14,
   kMaxValue = REJECTED_INVALID_ORIGIN,
 };
-
-void FireRequestStorageAccessHistogram(RequestStorageResult result) {
-  base::UmaHistogramEnumeration("API.StorageAccess.RequestStorageAccess2",
-                                result);
-}
 
 void FireRequestStorageAccessForMetrics(RequestStorageResult result,
                                         ExecutionContext* context) {
@@ -190,7 +187,7 @@ ScriptPromise<IDLUndefined> DocumentStorageAccess::requestStorageAccess(
   return RequestStorageAccessImpl(
       script_state,
       /*request_unpartitioned_cookie_access=*/true,
-      WTF::BindOnce([](ScriptPromiseResolver<IDLUndefined>* resolver) {
+      BindOnce([](ScriptPromiseResolver<IDLUndefined>* resolver) {
         DCHECK(resolver);
         resolver->Resolve();
       }));
@@ -219,12 +216,12 @@ ScriptPromise<StorageAccessHandle> DocumentStorageAccess::requestStorageAccess(
       script_state,
       /*request_unpartitioned_cookie_access=*/storage_access_types->all() ||
           storage_access_types->cookies(),
-      WTF::BindOnce(
+      BindOnce(
           [](LocalDOMWindow* window,
              const StorageAccessTypes* storage_access_types,
              ScriptPromiseResolver<StorageAccessHandle>* resolver) {
             if (!window) {
-                return;
+              return;
             }
             DCHECK(storage_access_types);
             DCHECK(resolver);
@@ -246,8 +243,6 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
     bool request_unpartitioned_cookie_access,
     base::OnceCallback<void(ScriptPromiseResolver<T>*)> on_resolve) {
   if (!GetSupplementable()->GetFrame()) {
-    FireRequestStorageAccessHistogram(RequestStorageResult::REJECTED_NO_ORIGIN);
-
     // Note that in detached frames, resolvers are not able to return a promise.
     return ScriptPromise<T>::RejectWithDOMException(
         script_state, MakeGarbageCollected<DOMException>(
@@ -273,8 +268,6 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
     GetSupplementable()->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         ConsoleMessage::Source::kSecurity, ConsoleMessage::Level::kError,
         "requestStorageAccess: May not be used in an insecure context."));
-    FireRequestStorageAccessHistogram(
-        RequestStorageResult::REJECTED_INSECURE_CONTEXT);
 
     resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
         script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
@@ -282,12 +275,9 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
     return promise;
   }
 
+  // If this is the outermost frame we no longer need to make a request and
+  // can resolve the promise.
   if (GetSupplementable()->IsInOutermostMainFrame()) {
-    FireRequestStorageAccessHistogram(
-        RequestStorageResult::APPROVED_PRIMARY_FRAME);
-
-    // If this is the outermost frame we no longer need to make a request and
-    // can resolve the promise.
     resolver->Resolve();
     return promise;
   }
@@ -296,8 +286,6 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
     GetSupplementable()->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         ConsoleMessage::Source::kSecurity, ConsoleMessage::Level::kError,
         "requestStorageAccess: Cannot be used by opaque origins."));
-    FireRequestStorageAccessHistogram(
-        RequestStorageResult::REJECTED_OPAQUE_ORIGIN);
 
     resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
         script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
@@ -309,8 +297,6 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
     GetSupplementable()->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         ConsoleMessage::Source::kSecurity, ConsoleMessage::Level::kError,
         "requestStorageAccess: May not be used in a credentialless iframe"));
-    FireRequestStorageAccessHistogram(
-        RequestStorageResult::REJECTED_CREDENTIALLESS_IFRAME);
 
     resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
         script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
@@ -330,23 +316,26 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
               "is sandboxed, and the 'allow-storage-access-by-user-activation' "
               "keyword is not set."));
 
-    FireRequestStorageAccessHistogram(
-        GetSupplementable()->dom_window_->GetFrame()->IsInFencedFrameTree()
-            ? RequestStorageResult::REJECTED_FENCED_FRAME
-            : RequestStorageResult::REJECTED_SANDBOXED);
 
     resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
         script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
         "requestStorageAccess not allowed"));
     return promise;
   }
-  if (RuntimeEnabledFeatures::FedCmWithStorageAccessAPIEnabled(
-          GetSupplementable()->GetExecutionContext()) &&
-      GetSupplementable()->GetExecutionContext()->IsFeatureEnabled(
+  if (GetSupplementable()->GetExecutionContext()->IsFeatureEnabled(
           network::mojom::PermissionsPolicyFeature::kIdentityCredentialsGet)) {
     UseCounter::Count(GetSupplementable()->GetExecutionContext(),
                       WebFeature::kFedCmWithStorageAccessAPI);
   }
+
+  // All reasons why the storage key might forbid unpartitioned storage access
+  // should have been covered above. If this check fails, a feature must have
+  // been added without adding a new check above.
+  CHECK(!GetSupplementable()
+             ->dom_window_->GetStorageKey()
+             .ForbidsUnpartitionedStorageAccess(),
+        base::NotFatalUntil::M138);
+
   // RequestPermission may return `GRANTED` without actually creating a
   // permission grant if cookies are already accessible.
   auto descriptor = mojom::blink::PermissionDescriptor::New();
@@ -357,7 +346,7 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
           std::move(descriptor),
           LocalFrame::HasTransientUserActivation(
               GetSupplementable()->GetFrame()),
-          WTF::BindOnce(
+          blink::BindOnce(
               &DocumentStorageAccess::ProcessStorageAccessPermissionState<T>,
               WrapPersistent(this), WrapPersistent(resolver),
               request_unpartitioned_cookie_access, std::move(on_resolve)));
@@ -386,17 +375,14 @@ void DocumentStorageAccess::ProcessStorageAccessPermissionState(
   }
 
   if (status == mojom::blink::PermissionStatus::GRANTED) {
-    FireRequestStorageAccessHistogram(
-        RequestStorageResult::APPROVED_NEW_OR_EXISTING_GRANT);
     if (request_unpartitioned_cookie_access) {
       GetSupplementable()->dom_window_->SetStorageAccessApiStatus(
-          net::StorageAccessApiStatus::kAccessViaAPI);
+          net::StorageAccessApiStatus::kAccessViaAPI,
+          LocalDOMWindow::StorageAccessApiNotifyEmbedder::kBrowserProcess);
     }
     std::move(on_resolve).Run(resolver);
   } else {
     LocalFrame::ConsumeTransientUserActivation(GetSupplementable()->GetFrame());
-    FireRequestStorageAccessHistogram(
-        RequestStorageResult::REJECTED_GRANT_DENIED);
     GetSupplementable()->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         ConsoleMessage::Source::kSecurity, ConsoleMessage::Level::kError,
         "requestStorageAccess: Permission denied."));
@@ -529,9 +515,9 @@ ScriptPromise<IDLUndefined> DocumentStorageAccess::requestStorageAccessFor(
           std::move(descriptor),
           LocalFrame::HasTransientUserActivation(
               GetSupplementable()->GetFrame()),
-          WTF::BindOnce(&DocumentStorageAccess::
-                            ProcessTopLevelStorageAccessPermissionState,
-                        WrapPersistent(this), WrapPersistent(resolver)));
+          BindOnce(&DocumentStorageAccess::
+                       ProcessTopLevelStorageAccessPermissionState,
+                   WrapPersistent(this), WrapPersistent(resolver)));
 
   return promise;
 }
@@ -549,6 +535,11 @@ void DocumentStorageAccess::ProcessTopLevelStorageAccessPermissionState(
     FireRequestStorageAccessForMetrics(
         RequestStorageResult::APPROVED_NEW_OR_EXISTING_GRANT,
         ExecutionContext::From(script_state));
+
+    UseCounter::Count(
+        GetSupplementable(),
+        mojom::blink::WebFeature::
+            kStorageAccessAPI_requestStorageAccessFor_Method_AsyncSuccess);
     resolver->Resolve();
   } else {
     LocalFrame::ConsumeTransientUserActivation(GetSupplementable()->GetFrame());

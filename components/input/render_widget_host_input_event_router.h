@@ -23,12 +23,15 @@
 #include "components/viz/common/hit_test/hit_test_query.h"
 #include "components/viz/common/hit_test/hit_test_region_observer.h"
 #include "components/viz/common/surfaces/surface_id.h"
-#include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/mojom/input/input_event_result.mojom-shared.h"
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
 #include "ui/gfx/geometry/transform.h"
 #include "ui/gfx/geometry/vector2d_conversions.h"
 #include "ui/gfx/mojom/delegated_ink_point_renderer.mojom.h"
+
+namespace base::debug {
+struct CrashKeyString;
+}
 
 namespace blink {
 class WebGestureEvent;
@@ -500,11 +503,6 @@ class COMPONENT_EXPORT(INPUT) RenderWidgetHostInputEventRouter final
   std::deque<TouchscreenGestureEventDebugData>
       touchscreen_gesture_event_debug_queue_;
   base::debug::CrashKeyString* GetTouchscreenGestureEventHistoryCrashString();
-  void LogTouchscreenEventHistoryForDebug(void* target_view,
-                                          void* resending_view,
-                                          void* touchscreen_gesture_target,
-                                          void* touchpad_gesture_target,
-                                          void* touch_target);
 
   // This is expected to outlive RenderWidgetHostInputEventRouter object.
   const raw_ptr<viz::HitTestDataProvider> hit_test_provider_ = nullptr;

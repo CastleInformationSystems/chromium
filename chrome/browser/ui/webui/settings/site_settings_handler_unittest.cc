@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/webui/settings/site_settings_handler.h"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <optional>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "base/barrier_closure.h"
+#include "base/byte_count.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/files/scoped_temp_dir.h"
@@ -43,13 +45,14 @@
 #include "chrome/browser/browsing_topics/browsing_topics_service_factory.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/engagement/site_engagement_service_factory.h"
-#include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/test_extension_system.h"
 #include "chrome/browser/file_system_access/chrome_file_system_access_permission_context.h"
 #include "chrome/browser/file_system_access/file_system_access_permission_context_factory.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/hid/hid_chooser_context.h"
 #include "chrome/browser/hid/hid_chooser_context_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/permissions/permission_actions_history_factory.h"
 #include "chrome/browser/permissions/permission_decision_auto_blocker_factory.h"
 #include "chrome/browser/permissions/system/mock_platform_handle.h"
 #include "chrome/browser/permissions/system/system_permission_settings.h"
@@ -59,6 +62,7 @@
 #include "chrome/browser/serial/serial_chooser_context.h"
 #include "chrome/browser/serial/serial_chooser_context_factory.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/safety_hub/safety_hub_test_util.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
 #include "chrome/browser/ui/webui/settings/site_settings_helper.h"
@@ -68,7 +72,6 @@
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/browser_with_test_window_test.h"
@@ -94,7 +97,9 @@
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/infobar.h"
 #include "components/permissions/contexts/bluetooth_chooser_context.h"
+#include "components/permissions/features.h"
 #include "components/permissions/object_permission_context_base.h"
+#include "components/permissions/permission_actions_history.h"
 #include "components/permissions/permission_decision_auto_blocker.h"
 #include "components/permissions/permission_uma_util.h"
 #include "components/permissions/permission_util.h"
@@ -102,6 +107,7 @@
 #include "components/permissions/test/permission_test_util.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
+#include "components/safe_browsing/core/browser/safe_browsing_metrics_collector.h"
 #include "components/services/app_service/public/cpp/app_registry_cache.h"
 #include "components/services/app_service/public/cpp/app_types.h"
 #include "components/services/app_service/public/cpp/app_update.h"
@@ -114,17 +120,18 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_ui_data_source.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_web_ui.h"
 #include "device/bluetooth/bluetooth_adapter_factory.h"
 #include "device/bluetooth/test/mock_bluetooth_adapter.h"
 #include "device/bluetooth/test/mock_bluetooth_device.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension_builder.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
-#include "ppapi/buildflags/buildflags.h"
 #include "services/device/public/cpp/test/fake_hid_manager.h"
 #include "services/device/public/cpp/test/fake_serial_port_manager.h"
 #include "services/device/public/cpp/test/fake_usb_device_manager.h"
@@ -220,11 +227,11 @@ net::SchemefulSite ConvertEtldToSchemefulSite(const std::string etld_plus1) {
 // Validates that the list of sites are aligned with the related website sets
 // mapping.
 void ValidateSitesWithRws(
-    const base::Value::List& storage_and_cookie_list,
+    const base::ListValue& storage_and_cookie_list,
     base::flat_map<net::SchemefulSite, net::SchemefulSite>&
         related_website_sets) {
   for (const base::Value& site_group_value : storage_and_cookie_list) {
-    const base::Value::Dict& site_group = site_group_value.GetDict();
+    const base::DictValue& site_group = site_group_value.GetDict();
     GroupingKey grouping_key = GroupingKey::Deserialize(
         CHECK_DEREF(site_group.FindString("groupingKey")));
     if (!grouping_key.GetEtldPlusOne().has_value()) {
@@ -237,7 +244,7 @@ void ValidateSitesWithRws(
       // Ensure that the `rwsOwner` is set correctly and aligned with
       // |related_website_sets| mapping of site group owners.
       std::string owner_etldplus1 =
-          related_website_sets[schemeful_site].GetURL().host();
+          related_website_sets[schemeful_site].GetURL().GetHost();
       ASSERT_EQ(owner_etldplus1, *site_group.FindString("rwsOwner"));
       if (owner_etldplus1 == "google.com") {
         ASSERT_EQ(2, *site_group.FindInt("rwsNumMembers"));
@@ -292,9 +299,7 @@ void RemoveModelEntries(
     const std::vector<browsing_data_model_test_util::BrowsingDataEntry>&
         entries_to_remove) {
   for (const auto& entry : entries_to_remove) {
-    model_entries.erase(
-        std::remove(model_entries.begin(), model_entries.end(), entry),
-        model_entries.end());
+    std::erase(model_entries, entry);
   }
 }
 
@@ -338,27 +343,25 @@ class ContentSettingSourceSetter {
 
 class SiteSettingsHandlerBaseTest : public testing::Test {
  public:
-  SiteSettingsHandlerBaseTest() {
-    // Fully initialize |profile_| in the constructor since some children
-    // classes need it right away for SetUp().
-    testing_profile_manager_ = std::make_unique<TestingProfileManager>(
-        TestingBrowserProcess::GetGlobal());
-    EXPECT_TRUE(testing_profile_manager_->SetUp());
-    profile_ = testing_profile_manager_->CreateTestingProfile(
-        kTestUserEmail,
-        {TestingProfile::TestingFactory{
-            HistoryServiceFactory::GetInstance(),
-            HistoryServiceFactory::GetDefaultFactory()}},
-        /*is_main_profile=*/true);
+  // Defer any initialization and setup to SetUp(). This is done so that
+  // subclasses can configure feature flags in their constructor, before the
+  // test environment is fully established.
+  SiteSettingsHandlerBaseTest() = default;
+
+  void SetUp() override {
+    raw_ptr<TestingProfileManager> testing_profile_manager =
+        TestingBrowserProcess::GetGlobal()->SetUpGlobalFeaturesForTesting(
+            /*profile_manager=*/true);
+    profile_ = testing_profile_manager->CreateTestingProfile(
+        kTestUserEmail, {TestingProfile::TestingFactory{
+                            HistoryServiceFactory::GetInstance(),
+                            HistoryServiceFactory::GetDefaultFactory()}});
     EXPECT_TRUE(profile_);
 
 #if BUILDFLAG(IS_CHROMEOS)
     SetUpUserManager(profile_.get());
 #endif
-  }
 
-  void SetUp() override {
-    TestingBrowserProcess::GetGlobal()->CreateGlobalFeaturesForTesting();
     browsing_topics::BrowsingTopicsServiceFactory::GetInstance()
         ->SetTestingFactoryAndUse(
             profile(),
@@ -378,6 +381,10 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
     profile()->SetPermissionControllerDelegate(
         permissions::GetPermissionControllerDelegate(profile()));
 
+    safety_hub_test_util::CreateNotificationPermissionsReviewService(profile());
+
+    SetUpIsolatedWebApp();
+
     handler_ = std::make_unique<SiteSettingsHandler>(profile());
     handler()->set_web_ui(web_ui());
     handler()->AllowJavascript();
@@ -395,6 +402,15 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
         partition->WaitForDeletionTasksForTesting();
       }
     }
+
+#if BUILDFLAG(IS_CHROMEOS)
+    scoped_user_manager_.reset();
+#endif  // BUILDFLAG(IS_CHROMEOS)
+    mock_privacy_sandbox_service_ = nullptr;
+    mock_browsing_topics_service_ = nullptr;
+    incognito_profile_ = nullptr;
+    profile_ = nullptr;
+    TestingBrowserProcess::GetGlobal()->TearDownGlobalFeaturesForTesting();
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -441,7 +457,7 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
     ASSERT_TRUE(enabled.has_value());
     EXPECT_EQ(expected_enabled, *enabled);
 
-    const base::Value::Dict* pref_data = event_data->GetDict().FindDict("pref");
+    const base::DictValue* pref_data = event_data->GetDict().FindDict("pref");
     ASSERT_TRUE(pref_data);
 
     std::optional<bool> value = pref_data->FindBool("value");
@@ -470,7 +486,7 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
     ASSERT_TRUE(data.arg2()->is_bool());
     ASSERT_TRUE(data.arg2()->GetBool());
 
-    const base::Value::Dict& default_value = data.arg3()->GetDict();
+    const base::DictValue& default_value = data.arg3()->GetDict();
     const std::string* setting = default_value.FindString(kSetting);
     ASSERT_TRUE(setting);
     EXPECT_EQ(*setting,
@@ -502,7 +518,7 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
     ASSERT_TRUE(data.arg3()->is_list());
     EXPECT_EQ(1U, data.arg3()->GetList().size());
 
-    const base::Value::Dict& exception = data.arg3()->GetList()[0].GetDict();
+    const base::DictValue& exception = data.arg3()->GetList()[0].GetDict();
 
     const std::string* origin = exception.FindString(site_settings::kOrigin);
     ASSERT_TRUE(origin);
@@ -585,8 +601,7 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
       size_t index = 0) {
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
 
-    const base::Value::Dict& exception =
-        data.arg3()->GetList()[index].GetDict();
+    const base::DictValue& exception = data.arg3()->GetList()[index].GetDict();
 
     const auto* origin = exception.FindString(site_settings::kOrigin);
     ASSERT_TRUE(origin);
@@ -639,7 +654,7 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
 
   void ValidateStorageAccessEmbeddingException(
       EmbeddingStorageAccessException expected_embedding_exception,
-      const base::Value::Dict& embedding_exception) {
+      const base::DictValue& embedding_exception) {
     const auto* embedding_origin =
         embedding_exception.FindString(site_settings::kEmbeddingOrigin);
     ASSERT_TRUE(embedding_origin);
@@ -684,8 +699,7 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
       size_t index = 0) {
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
 
-    const base::Value::Dict& exception =
-        data.arg3()->GetList()[index].GetDict();
+    const base::DictValue& exception = data.arg3()->GetList()[index].GetDict();
 
     const auto* origin = exception.FindString(site_settings::kOrigin);
     ASSERT_TRUE(origin);
@@ -792,7 +806,13 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
 
   void ValidateZoom(const std::vector<ZoomLevel>& zoom_levels,
                     size_t expected_total_calls) {
-    EXPECT_EQ(expected_total_calls, web_ui()->call_data().size());
+    const size_t zoom_changed_count = std::ranges::count_if(
+        web_ui()->call_data(),
+        [](const std::unique_ptr<content::TestWebUI::CallData>& call_data_ptr) {
+          return call_data_ptr && call_data_ptr->arg1() &&
+                 *call_data_ptr->arg1() == "onZoomLevelsChanged";
+        });
+    EXPECT_EQ(expected_total_calls, zoom_changed_count);
 
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
     EXPECT_EQ("cr.webUIListenerCallback", data.function_name());
@@ -801,11 +821,11 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
     EXPECT_EQ("onZoomLevelsChanged", data.arg1()->GetString());
 
     ASSERT_TRUE(data.arg2()->is_list());
-    const base::Value::List& exceptions = data.arg2()->GetList();
+    const base::ListValue& exceptions = data.arg2()->GetList();
     ASSERT_EQ(zoom_levels.size(), exceptions.size());
     for (size_t i = 0; i < zoom_levels.size(); i++) {
       const ZoomLevel& zoom_level = zoom_levels[i];
-      const base::Value::Dict& exception = exceptions[i].GetDict();
+      const base::DictValue& exception = exceptions[i].GetDict();
 
       const std::string* host_or_spec = exception.FindString("hostOrSpec");
       ASSERT_TRUE(host_or_spec);
@@ -923,10 +943,10 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
     }));
   }
 
-  base::Value::List GetOnStorageFetchedSentList() {
+  base::ListValue GetOnStorageFetchedSentList() {
     handler()->ClearAllSitesMapForTesting();
 
-    auto get_all_sites_args = base::Value::List().Append(kCallbackId);
+    auto get_all_sites_args = base::ListValue().Append(kCallbackId);
     handler()->HandleGetAllSites(get_all_sites_args);
     handler()->ServicePendingRequests();
 
@@ -965,7 +985,7 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
   scoped_refptr<const extensions::Extension> LoadExtension(
       const std::string& extension_name) {
     auto extension = extensions::ExtensionBuilder()
-                         .SetManifest(base::Value::Dict()
+                         .SetManifest(base::DictValue()
                                           .Set("name", kExtensionName)
                                           .Set("version", "1.0.0")
                                           .Set("manifest_version", 3))
@@ -974,19 +994,16 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
     extensions::TestExtensionSystem* extension_system =
         static_cast<extensions::TestExtensionSystem*>(
             extensions::ExtensionSystem::Get(profile()));
-    extensions::ExtensionService* extension_service =
-        extension_system->CreateExtensionService(
-            base::CommandLine::ForCurrentProcess(), base::FilePath(),
-            /*autoupdate_enabled=*/false);
-    extension_service->AddExtension(extension.get());
+    extension_system->CreateExtensionService(
+        base::CommandLine::ForCurrentProcess(), base::FilePath(),
+        /*autoupdate_enabled=*/false);
+    extensions::ExtensionRegistrar::Get(profile())->AddExtension(
+        extension.get());
     return extension;
   }
 
   void UnloadExtension(std::string extension_id) {
-    auto* extension_service =
-        extensions::ExtensionSystem::Get(profile())->extension_service();
-    ASSERT_TRUE(extension_service);
-    extension_service->UnloadExtension(
+    extensions::ExtensionRegistrar::Get(profile())->RemoveExtension(
         extension_id, extensions::UnloadedExtensionReason::DISABLE);
   }
 
@@ -1007,12 +1024,12 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
   const std::string_view kCookies =
       site_settings::ContentSettingsTypeToGroupName(
           ContentSettingsType::COOKIES);
-  const std::string_view kTrackingProtection =
-      site_settings::ContentSettingsTypeToGroupName(
-          ContentSettingsType::TRACKING_PROTECTION);
   const std::string_view kStorageAccess =
       site_settings::ContentSettingsTypeToGroupName(
           ContentSettingsType::STORAGE_ACCESS);
+  const std::string_view kGeolocation =
+      site_settings::ContentSettingsTypeToGroupName(
+          ContentSettingsType::GEOLOCATION);
 
   const ContentSettingsType kPermissionNotifications =
       ContentSettingsType::NOTIFICATIONS;
@@ -1169,10 +1186,12 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
        /*storage_size=*/0,
        /*cookie_count=*/1}};
 
+ protected:
+  virtual void SetUpIsolatedWebApp() {}
+
  private:
   content::BrowserTaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
-  std::unique_ptr<TestingProfileManager> testing_profile_manager_;
   raw_ptr<TestingProfile> profile_ = nullptr;
   raw_ptr<Profile, DanglingUntriaged> incognito_profile_ = nullptr;
   content::TestWebUI web_ui_;
@@ -1206,7 +1225,7 @@ TEST_P(SiteSettingsHandlerSchemeTest, StorageAccessExceptions_Description_All) {
   SetContentSettingCustomScope(kOrigin, kEmbeddingOrigin,
                                kPermissionStorageAccess, content_setting);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(content_setting));
@@ -1247,7 +1266,7 @@ TEST_P(SiteSettingsHandlerSchemeTest, HandleClearUnpartitionedUsage) {
       handler()->GetBrowsingDataModelForTesting(),
       expected_browsing_data_model_entries);
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(IsHttps() ? "https://www.example.com/"
                         : "http://www.example.com/");
   handler()->HandleClearUnpartitionedUsage(args);
@@ -1264,7 +1283,7 @@ TEST_P(SiteSettingsHandlerSchemeTest, HandleClearUnpartitionedUsage) {
       handler()->GetBrowsingDataModelForTesting(),
       expected_browsing_data_model_entries);
 
-  args = base::Value::List();
+  args = base::ListValue();
   args.Append("https://google.com.au/");
   handler()->HandleClearUnpartitionedUsage(args);
 
@@ -1278,7 +1297,7 @@ TEST_P(SiteSettingsHandlerSchemeTest, HandleClearUnpartitionedUsage) {
       handler()->GetBrowsingDataModelForTesting(),
       expected_browsing_data_model_entries);
 
-  args = base::Value::List();
+  args = base::ListValue();
   args.Append("https://www.google.com/");
   handler()->HandleClearUnpartitionedUsage(args);
 
@@ -1292,18 +1311,23 @@ TEST_P(SiteSettingsHandlerSchemeTest, HandleClearUnpartitionedUsage) {
       expected_browsing_data_model_entries);
 }
 
-class SiteSettingsHandlerTest : public SiteSettingsHandlerBaseTest {};
+class SiteSettingsHandlerTest : public SiteSettingsHandlerBaseTest {
+#if BUILDFLAG(IS_CHROMEOS)
+ private:
+  base::test::ScopedFeatureList feature_list_{blink::features::kSmartCard};
+#endif  // BUILDFLAG(IS_CHROMEOS)
+};
 
 TEST_F(SiteSettingsHandlerTest, GetAndSetDefault) {
   // Test the JS -> C++ -> JS callback path for getting and setting defaults.
-  base::Value::List get_args;
+  base::ListValue get_args;
   get_args.Append(kCallbackId);
   get_args.Append(kNotifications);
   handler()->HandleGetDefaultValueForContentType(get_args);
   ValidateDefault(CONTENT_SETTING_ASK, "", 1U);
 
   // Set the default to 'Blocked'.
-  base::Value::List set_args;
+  base::ListValue set_args;
   set_args.Append(kNotifications);
   set_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -1321,7 +1345,7 @@ TEST_F(SiteSettingsHandlerTest, GetEnforcedDefault) {
                                            ContentSettingsType::NOTIFICATIONS);
   source_setter.SetPolicyDefault(CONTENT_SETTING_ALLOW);
 
-  base::Value::List get_args;
+  base::ListValue get_args;
   get_args.Append(kCallbackId);
   get_args.Append(kNotifications);
   handler()->HandleGetDefaultValueForContentType(get_args);
@@ -1332,7 +1356,7 @@ TEST_F(SiteSettingsHandlerTest, GetEnforcedDefault) {
 TEST_F(SiteSettingsHandlerTest, GetAllSites) {
   SetupModel();
 
-  base::Value::List get_all_sites_args;
+  base::ListValue get_all_sites_args;
   get_all_sites_args.Append(kCallbackId);
 
   // Test all sites is empty when there are no preferences.
@@ -1345,7 +1369,7 @@ TEST_F(SiteSettingsHandlerTest, GetAllSites) {
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
 
-    const base::Value::List& site_groups = data.arg3()->GetList();
+    const base::ListValue& site_groups = data.arg3()->GetList();
     EXPECT_TRUE(site_groups.empty());
   }
 
@@ -1366,17 +1390,17 @@ TEST_F(SiteSettingsHandlerTest, GetAllSites) {
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
 
-    const base::Value::List& site_groups = data.arg3()->GetList();
+    const base::ListValue& site_groups = data.arg3()->GetList();
     EXPECT_EQ(1UL, site_groups.size());
     for (const base::Value& site_group_val : site_groups) {
-      const base::Value::Dict& site_group = site_group_val.GetDict();
-      const base::Value::List& origin_list =
+      const base::DictValue& site_group = site_group_val.GetDict();
+      const base::ListValue& origin_list =
           CHECK_DEREF(site_group.FindList("origins"));
       EXPECT_THAT(CHECK_DEREF(site_group.FindString("groupingKey")),
                   IsEtldPlus1("example.com"));
       EXPECT_EQ(2UL, origin_list.size());
-      const base::Value::Dict& first_origin = origin_list[0].GetDict();
-      const base::Value::Dict& second_origin = origin_list[1].GetDict();
+      const base::DictValue& first_origin = origin_list[0].GetDict();
+      const base::DictValue& second_origin = origin_list[1].GetDict();
       EXPECT_EQ(url1.spec(), CHECK_DEREF(first_origin.FindString("origin")));
       EXPECT_EQ(0, first_origin.FindDouble("engagement"));
       EXPECT_EQ(url2.spec(), CHECK_DEREF(second_origin.FindString("origin")));
@@ -1397,18 +1421,18 @@ TEST_F(SiteSettingsHandlerTest, GetAllSites) {
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
 
-    const base::Value::List& site_groups = data.arg3()->GetList();
+    const base::ListValue& site_groups = data.arg3()->GetList();
     EXPECT_EQ(2UL, site_groups.size());
     for (const base::Value& site_group_val : site_groups) {
-      const base::Value::Dict& site_group = site_group_val.GetDict();
+      const base::DictValue& site_group = site_group_val.GetDict();
       const std::string& grouping_key_string =
           CHECK_DEREF(site_group.FindString("groupingKey"));
       auto grouping_key = GroupingKey::Deserialize(grouping_key_string);
-      const base::Value::List& origin_list =
+      const base::ListValue& origin_list =
           CHECK_DEREF(site_group.FindList("origins"));
       if (grouping_key.GetEtldPlusOne() == "example2.net") {
         EXPECT_EQ(1UL, origin_list.size());
-        const base::Value::Dict& first_origin = origin_list[0].GetDict();
+        const base::DictValue& first_origin = origin_list[0].GetDict();
         EXPECT_EQ(url3.spec(), CHECK_DEREF(first_origin.FindString("origin")));
       } else {
         EXPECT_THAT(grouping_key_string, IsEtldPlus1("example.com"));
@@ -1452,7 +1476,7 @@ TEST_F(SiteSettingsHandlerTest, GetAllSites) {
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
 
-    const base::Value::List& site_groups = data.arg3()->GetList();
+    const base::ListValue& site_groups = data.arg3()->GetList();
     EXPECT_EQ(2UL, site_groups.size());
     EXPECT_THAT(CHECK_DEREF(site_groups[0].GetDict().FindString("groupingKey")),
                 IsEtldPlus1("example.com"));
@@ -1482,7 +1506,7 @@ TEST_F(SiteSettingsHandlerTest, GetAllSites) {
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
 
-    const base::Value::List& site_groups = data.arg3()->GetList();
+    const base::ListValue& site_groups = data.arg3()->GetList();
     EXPECT_EQ(2UL, site_groups.size());
     EXPECT_THAT(CHECK_DEREF(site_groups[0].GetDict().FindString("groupingKey")),
                 IsEtldPlus1("example.com"));
@@ -1512,7 +1536,7 @@ TEST_F(SiteSettingsHandlerTest, GetAllSites) {
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
 
-    const base::Value::List& site_groups = data.arg3()->GetList();
+    const base::ListValue& site_groups = data.arg3()->GetList();
     EXPECT_EQ(2UL, site_groups.size());
     EXPECT_THAT(CHECK_DEREF(site_groups[0].GetDict().FindString("groupingKey")),
                 IsEtldPlus1("example.com"));
@@ -1536,7 +1560,7 @@ TEST_F(SiteSettingsHandlerTest, GetAllSites) {
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
 
-    const base::Value::List& site_groups = data.arg3()->GetList();
+    const base::ListValue& site_groups = data.arg3()->GetList();
     EXPECT_EQ(3UL, site_groups.size());
     // Extension groupingKey will be its origin with the pattern
     // "chrome-extension://<extension_id>" so it is before other site groups in
@@ -1564,7 +1588,7 @@ TEST_F(SiteSettingsHandlerTest, GetAllSites) {
 TEST_F(SiteSettingsHandlerTest, GetAllSitesIncludesStorage) {
   SetupModel();
 
-  base::Value::List get_all_sites_args;
+  base::ListValue get_all_sites_args;
   get_all_sites_args.Append(kCallbackId);
 
   // Test all sites is empty when there are no preferences.
@@ -1592,11 +1616,11 @@ TEST_F(SiteSettingsHandlerTest, GetAllSitesIncludesStorage) {
     EXPECT_EQ("cr.webUIResponse", data.function_name());
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
-    const base::Value::List& site_groups = data.arg3()->GetList();
+    const base::ListValue& site_groups = data.arg3()->GetList();
     EXPECT_EQ(1UL, site_groups.size());
     for (const base::Value& site_group_val : site_groups) {
-      const base::Value::Dict& site_group = site_group_val.GetDict();
-      const base::Value::List& origin_list =
+      const base::DictValue& site_group = site_group_val.GetDict();
+      const base::ListValue& origin_list =
           CHECK_DEREF(site_group.FindList("origins"));
       EXPECT_THAT(CHECK_DEREF(site_group.FindString("groupingKey")),
                   IsEtldPlus1("altostrat.com"));
@@ -1606,7 +1630,7 @@ TEST_F(SiteSettingsHandlerTest, GetAllSitesIncludesStorage) {
 
   // Now remove the double-keyed exceptions using SetOriginPermissions and
   // verify that the list is empty.
-  base::Value::List reset_args;
+  base::ListValue reset_args;
   reset_args.Append(embedded_url.spec());
   reset_args.Append(std::move(kStorageAccess));
   reset_args.Append(
@@ -1621,7 +1645,7 @@ TEST_F(SiteSettingsHandlerTest, GetAllSitesIncludesStorage) {
     EXPECT_EQ("cr.webUIResponse", data.function_name());
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
-    const base::Value::List& site_groups = data.arg3()->GetList();
+    const base::ListValue& site_groups = data.arg3()->GetList();
     EXPECT_EQ(0UL, site_groups.size());
   }
 
@@ -1632,7 +1656,7 @@ TEST_F(SiteSettingsHandlerTest, GetAllSitesIncludesStorage) {
 }
 
 TEST_F(SiteSettingsHandlerTest, Cookies) {
-  base::Value::List get_all_sites_args;
+  base::ListValue get_all_sites_args;
   get_all_sites_args.Append(kCallbackId);
 
   // Tests that a cookie eTLD+1 origin, which should use a placeholder in
@@ -1647,14 +1671,14 @@ TEST_F(SiteSettingsHandlerTest, Cookies) {
           /*cookie_count=*/1);
     }));
 
-    base::Value::List site_groups = GetOnStorageFetchedSentList();
+    base::ListValue site_groups = GetOnStorageFetchedSentList();
 
     ASSERT_EQ(1UL, site_groups.size());
-    const base::Value::Dict& first_group = site_groups[0].GetDict();
+    const base::DictValue& first_group = site_groups[0].GetDict();
     EXPECT_THAT(CHECK_DEREF(first_group.FindString("groupingKey")),
                 IsEtldPlus1("c1.com"));
     EXPECT_EQ(1, *first_group.FindInt("numCookies"));
-    const base::Value::List& first_group_origins =
+    const base::ListValue& first_group_origins =
         CHECK_DEREF(first_group.FindList("origins"));
     ASSERT_EQ(1UL, first_group_origins.size());
     EXPECT_EQ(
@@ -1680,14 +1704,14 @@ TEST_F(SiteSettingsHandlerTest, Cookies) {
           /*cookie_count=*/1);
     }));
 
-    base::Value::List site_groups = GetOnStorageFetchedSentList();
+    base::ListValue site_groups = GetOnStorageFetchedSentList();
 
     ASSERT_EQ(1UL, site_groups.size());
-    const base::Value::Dict& first_group = site_groups[0].GetDict();
+    const base::DictValue& first_group = site_groups[0].GetDict();
     EXPECT_THAT(CHECK_DEREF(first_group.FindString("groupingKey")),
                 IsEtldPlus1("c2.com"));
     EXPECT_EQ(2, *first_group.FindInt("numCookies"));
-    const base::Value::List& first_group_origins =
+    const base::ListValue& first_group_origins =
         CHECK_DEREF(first_group.FindList("origins"));
     ASSERT_EQ(1UL, first_group_origins.size());
     EXPECT_EQ(
@@ -1711,14 +1735,14 @@ TEST_F(SiteSettingsHandlerTest, Cookies) {
           /*cookie_count=*/1);
     }));
 
-    base::Value::List site_groups = GetOnStorageFetchedSentList();
+    base::ListValue site_groups = GetOnStorageFetchedSentList();
 
     ASSERT_EQ(1UL, site_groups.size());
-    const base::Value::Dict& first_group = site_groups[0].GetDict();
+    const base::DictValue& first_group = site_groups[0].GetDict();
     EXPECT_THAT(CHECK_DEREF(first_group.FindString("groupingKey")),
                 IsEtldPlus1("c3.com"));
     EXPECT_EQ(1, *first_group.FindInt("numCookies"));
-    const base::Value::List& first_group_origins =
+    const base::ListValue& first_group_origins =
         CHECK_DEREF(first_group.FindList("origins"));
     ASSERT_EQ(1UL, first_group_origins.size());
     EXPECT_EQ(
@@ -1743,14 +1767,14 @@ TEST_F(SiteSettingsHandlerTest, Cookies) {
           /*cookie_count=*/1);
     }));
 
-    base::Value::List site_groups = GetOnStorageFetchedSentList();
+    base::ListValue site_groups = GetOnStorageFetchedSentList();
 
     ASSERT_EQ(1UL, site_groups.size());
-    const base::Value::Dict& first_group = site_groups[0].GetDict();
+    const base::DictValue& first_group = site_groups[0].GetDict();
     EXPECT_THAT(CHECK_DEREF(first_group.FindString("groupingKey")),
                 IsEtldPlus1("c4.com"));
     EXPECT_EQ(2, *first_group.FindInt("numCookies"));
-    const base::Value::List& first_group_origins =
+    const base::ListValue& first_group_origins =
         CHECK_DEREF(first_group.FindList("origins"));
     ASSERT_EQ(1UL, first_group_origins.size());
     EXPECT_EQ(
@@ -1771,7 +1795,7 @@ TEST_F(SiteSettingsHandlerTest, GetRecentSitePermissions) {
   std::string kPreference =
       SiteSettingSourceToString(site_settings::SiteSettingSource::kPreference);
 
-  base::Value::List get_recent_permissions_args;
+  base::ListValue get_recent_permissions_args;
   get_recent_permissions_args.Append(kCallbackId);
   get_recent_permissions_args.Append(3);
 
@@ -1796,7 +1820,7 @@ TEST_F(SiteSettingsHandlerTest, GetRecentSitePermissions) {
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
 
-    const base::Value::List& recent_permissions = data.arg3()->GetList();
+    const base::ListValue& recent_permissions = data.arg3()->GetList();
     EXPECT_TRUE(recent_permissions.empty());
   }
 
@@ -1832,11 +1856,10 @@ TEST_F(SiteSettingsHandlerTest, GetRecentSitePermissions) {
     EXPECT_EQ(kCallbackId, data.arg1()->GetString());
     ASSERT_TRUE(data.arg2()->GetBool());
 
-    const base::Value::List& recent_permissions = data.arg3()->GetList();
+    const base::ListValue& recent_permissions = data.arg3()->GetList();
     EXPECT_EQ(2UL, recent_permissions.size());
-    const base::Value::Dict& first_permission = recent_permissions[0].GetDict();
-    const base::Value::Dict& second_permission =
-        recent_permissions[1].GetDict();
+    const base::DictValue& first_permission = recent_permissions[0].GetDict();
+    const base::DictValue& second_permission = recent_permissions[1].GetDict();
 
     EXPECT_EQ(url1.spec(), CHECK_DEREF(second_permission.FindString("origin")));
     EXPECT_EQ(url1.spec(), CHECK_DEREF(first_permission.FindString("origin")));
@@ -1844,13 +1867,13 @@ TEST_F(SiteSettingsHandlerTest, GetRecentSitePermissions) {
     EXPECT_TRUE(first_permission.FindBool("incognito").value_or(false));
     EXPECT_FALSE(second_permission.FindBool("incognito").value_or(true));
 
-    const base::Value::List& incognito_url1_permissions =
+    const base::ListValue& incognito_url1_permissions =
         CHECK_DEREF(first_permission.FindList("recentPermissions"));
-    const base::Value::List& url1_permissions =
+    const base::ListValue& url1_permissions =
         CHECK_DEREF(second_permission.FindList("recentPermissions"));
 
     EXPECT_EQ(1UL, incognito_url1_permissions.size());
-    const base::Value::Dict& first_incognito_permission =
+    const base::DictValue& first_incognito_permission =
         incognito_url1_permissions[0].GetDict();
 
     EXPECT_EQ(kNotifications,
@@ -1860,8 +1883,7 @@ TEST_F(SiteSettingsHandlerTest, GetRecentSitePermissions) {
     EXPECT_EQ(kEmbargo,
               CHECK_DEREF(first_incognito_permission.FindString("source")));
 
-    const base::Value::Dict& first_url_permission =
-        url1_permissions[0].GetDict();
+    const base::DictValue& first_url_permission = url1_permissions[0].GetDict();
     EXPECT_EQ(kNotifications,
               CHECK_DEREF(first_url_permission.FindString("type")));
     EXPECT_EQ(kBlocked,
@@ -1883,27 +1905,27 @@ TEST_F(SiteSettingsHandlerTest, OnStorageFetched) {
   EXPECT_EQ("onStorageListFetched", data.arg1()->GetString());
 
   ASSERT_TRUE(data.arg2()->is_list());
-  const base::Value::List& storage_and_cookie_list = data.arg2()->GetList();
+  const base::ListValue& storage_and_cookie_list = data.arg2()->GetList();
   EXPECT_EQ(4U, storage_and_cookie_list.size());
 
   {
     const base::Value& site_group_val = storage_and_cookie_list[0];
     ASSERT_TRUE(site_group_val.is_dict());
-    const base::Value::Dict& site_group = site_group_val.GetDict();
+    const base::DictValue& site_group = site_group_val.GetDict();
 
     ASSERT_THAT(CHECK_DEREF(site_group.FindString("groupingKey")),
                 IsEtldPlus1("example.com"));
 
     EXPECT_EQ(3, site_group.FindDouble("numCookies"));
 
-    const base::Value::List* origin_list = site_group.FindList("origins");
+    const base::ListValue* origin_list = site_group.FindList("origins");
     ASSERT_TRUE(origin_list);
     // There will be 3 origins in this case. Cookie node with url
     // http://www.example.com/ will be treat as https://www.example.com/ because
     // this url existed in the storage nodes.
     EXPECT_EQ(3U, origin_list->size());
 
-    const base::Value::Dict& origin_info_0 = (*origin_list)[0].GetDict();
+    const base::DictValue& origin_info_0 = (*origin_list)[0].GetDict();
 
     EXPECT_EQ("http://abc.example.com/",
               CHECK_DEREF(origin_info_0.FindString("origin")));
@@ -1912,7 +1934,7 @@ TEST_F(SiteSettingsHandlerTest, OnStorageFetched) {
     EXPECT_EQ(1, origin_info_0.FindDouble("numCookies"));
     EXPECT_FALSE(origin_info_0.FindBool("isPartitioned").value_or(false));
 
-    const base::Value::Dict& origin_info_1 = (*origin_list)[1].GetDict();
+    const base::DictValue& origin_info_1 = (*origin_list)[1].GetDict();
 
     EXPECT_EQ("https://google.com/",
               CHECK_DEREF(origin_info_1.FindString("origin")));
@@ -1921,7 +1943,7 @@ TEST_F(SiteSettingsHandlerTest, OnStorageFetched) {
     EXPECT_EQ(0, origin_info_1.FindDouble("numCookies"));
     EXPECT_TRUE(origin_info_1.FindBool("isPartitioned").value_or(false));
 
-    const base::Value::Dict& origin_info_2 = (*origin_list)[2].GetDict();
+    const base::DictValue& origin_info_2 = (*origin_list)[2].GetDict();
 
     // Even though in the cookies the scheme is http, it still stored as https
     // because there is https data stored.
@@ -1934,19 +1956,19 @@ TEST_F(SiteSettingsHandlerTest, OnStorageFetched) {
   }
 
   {
-    const base::Value::Dict& site_group = storage_and_cookie_list[1].GetDict();
+    const base::DictValue& site_group = storage_and_cookie_list[1].GetDict();
 
     ASSERT_THAT(CHECK_DEREF(site_group.FindString("groupingKey")),
                 IsEtldPlus1("google.com"));
 
     EXPECT_EQ(3, site_group.FindDouble("numCookies"));
 
-    const base::Value::List* origin_list = site_group.FindList("origins");
+    const base::ListValue* origin_list = site_group.FindList("origins");
     ASSERT_TRUE(origin_list);
 
     EXPECT_EQ(2U, origin_list->size());
 
-    const base::Value::Dict& partitioned_origin_info =
+    const base::DictValue& partitioned_origin_info =
         (*origin_list)[0].GetDict();
 
     EXPECT_EQ("https://www.example.com/",
@@ -1957,7 +1979,7 @@ TEST_F(SiteSettingsHandlerTest, OnStorageFetched) {
     EXPECT_TRUE(
         partitioned_origin_info.FindBool("isPartitioned").value_or(false));
 
-    const base::Value::Dict& unpartitioned_origin_info =
+    const base::DictValue& unpartitioned_origin_info =
         (*origin_list)[1].GetDict();
 
     EXPECT_EQ("https://www.google.com/",
@@ -1972,14 +1994,14 @@ TEST_F(SiteSettingsHandlerTest, OnStorageFetched) {
   {
     const base::Value& site_group_val = storage_and_cookie_list[2];
     ASSERT_TRUE(site_group_val.is_dict());
-    const base::Value::Dict& site_group = site_group_val.GetDict();
+    const base::DictValue& site_group = site_group_val.GetDict();
 
     ASSERT_THAT(CHECK_DEREF(site_group.FindString("groupingKey")),
                 IsEtldPlus1("google.com.au"));
 
     EXPECT_EQ(4, site_group.FindDouble("numCookies"));
 
-    const base::Value::List* origin_list = site_group.FindList("origins");
+    const base::ListValue* origin_list = site_group.FindList("origins");
     ASSERT_TRUE(origin_list);
 
     // The unpartitioned cookie set for google.com.au should be associated with
@@ -1989,7 +2011,7 @@ TEST_F(SiteSettingsHandlerTest, OnStorageFetched) {
     // entry.
     EXPECT_EQ(3U, origin_list->size());
 
-    const base::Value::Dict& partitioned_origin_one_info =
+    const base::DictValue& partitioned_origin_one_info =
         (*origin_list)[0].GetDict();
 
     EXPECT_EQ("https://google.com.au/",
@@ -2000,7 +2022,7 @@ TEST_F(SiteSettingsHandlerTest, OnStorageFetched) {
     EXPECT_TRUE(
         partitioned_origin_one_info.FindBool("isPartitioned").value_or(false));
 
-    const base::Value::Dict& partitioned_origin_two_info =
+    const base::DictValue& partitioned_origin_two_info =
         (*origin_list)[1].GetDict();
     EXPECT_EQ("https://www.another-example.com/",
               CHECK_DEREF(partitioned_origin_two_info.FindString("origin")));
@@ -2010,7 +2032,7 @@ TEST_F(SiteSettingsHandlerTest, OnStorageFetched) {
     EXPECT_TRUE(
         partitioned_origin_two_info.FindBool("isPartitioned").value_or(false));
 
-    const base::Value::Dict& partitioned_origin_three_info =
+    const base::DictValue& partitioned_origin_three_info =
         (*origin_list)[2].GetDict();
 
     EXPECT_EQ("https://www.example.com/",
@@ -2025,18 +2047,18 @@ TEST_F(SiteSettingsHandlerTest, OnStorageFetched) {
   {
     const base::Value& site_group_val = storage_and_cookie_list[3];
     ASSERT_TRUE(site_group_val.is_dict());
-    const base::Value::Dict& site_group = site_group_val.GetDict();
+    const base::DictValue& site_group = site_group_val.GetDict();
 
     ASSERT_THAT(CHECK_DEREF(site_group.FindString("groupingKey")),
                 IsEtldPlus1("ungrouped.com"));
 
     EXPECT_EQ(1, site_group.FindDouble("numCookies"));
 
-    const base::Value::List* origin_list = site_group.FindList("origins");
+    const base::ListValue* origin_list = site_group.FindList("origins");
     ASSERT_TRUE(origin_list);
     EXPECT_EQ(1U, origin_list->size());
 
-    const base::Value::Dict& origin_info = (*origin_list)[0].GetDict();
+    const base::DictValue& origin_info = (*origin_list)[0].GetDict();
 
     EXPECT_EQ("http://ungrouped.com/",
               CHECK_DEREF(origin_info.FindString("origin")));
@@ -2056,23 +2078,23 @@ TEST_F(SiteSettingsHandlerTest, InstalledApps) {
 
   SetupModel();
 
-  base::Value::List storage_and_cookie_list = GetOnStorageFetchedSentList();
+  base::ListValue storage_and_cookie_list = GetOnStorageFetchedSentList();
   EXPECT_EQ(4U, storage_and_cookie_list.size());
 
   {
     const base::Value& site_group_val = storage_and_cookie_list[0];
     ASSERT_TRUE(site_group_val.is_dict());
-    const base::Value::Dict& site_group = site_group_val.GetDict();
+    const base::DictValue& site_group = site_group_val.GetDict();
 
     ASSERT_THAT(CHECK_DEREF(site_group.FindString("groupingKey")),
                 IsEtldPlus1("example.com"));
 
     ASSERT_TRUE(site_group.FindBool("hasInstalledPWA").value_or(false));
 
-    const base::Value::List* origin_list = site_group.FindList("origins");
+    const base::ListValue* origin_list = site_group.FindList("origins");
     ASSERT_TRUE(origin_list);
 
-    const base::Value::Dict& origin_info = (*origin_list)[0].GetDict();
+    const base::DictValue& origin_info = (*origin_list)[0].GetDict();
 
     EXPECT_EQ("http://abc.example.com/",
               CHECK_DEREF(origin_info.FindString("origin")));
@@ -2083,13 +2105,13 @@ TEST_F(SiteSettingsHandlerTest, InstalledApps) {
   {
     const base::Value& site_group_val = storage_and_cookie_list[1];
     ASSERT_TRUE(site_group_val.is_dict());
-    const base::Value::Dict& site_group = site_group_val.GetDict();
+    const base::DictValue& site_group = site_group_val.GetDict();
 
     ASSERT_THAT(CHECK_DEREF(site_group.FindString("groupingKey")),
                 IsEtldPlus1("google.com"));
     EXPECT_FALSE(site_group.FindBool("hasInstalledPWA").value_or(true));
 
-    const base::Value::List* origin_list = site_group.FindList("origins");
+    const base::ListValue* origin_list = site_group.FindList("origins");
     ASSERT_TRUE(origin_list);
 
     for (const auto& origin_info : *origin_list) {
@@ -2119,7 +2141,7 @@ TEST_F(SiteSettingsHandlerTest, IncognitoExceptions) {
                                  CONTENT_SETTING_BLOCK, 2U,
                                  /*is_incognito=*/true);
 
-    base::Value::List get_exception_list_args;
+    base::ListValue get_exception_list_args;
     get_exception_list_args.Append(kCallbackId);
     get_exception_list_args.Append(kNotifications);
     handler()->HandleGetExceptionList(get_exception_list_args);
@@ -2127,7 +2149,7 @@ TEST_F(SiteSettingsHandlerTest, IncognitoExceptions) {
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
 
     ASSERT_TRUE(data.arg3()->is_list());
-    const base::Value::List& exceptions = data.arg3()->GetList();
+    const base::ListValue& exceptions = data.arg3()->GetList();
     ASSERT_EQ(1U, exceptions.size());
 
     validate_exception(exceptions[0]);
@@ -2139,7 +2161,7 @@ TEST_F(SiteSettingsHandlerTest, IncognitoExceptions) {
                                  CONTENT_SETTING_BLOCK, 5U,
                                  /*is_incognito=*/false);
 
-    base::Value::List get_exception_list_args;
+    base::ListValue get_exception_list_args;
     get_exception_list_args.Append(kCallbackId);
     get_exception_list_args.Append(kNotifications);
     handler()->HandleGetExceptionList(get_exception_list_args);
@@ -2147,7 +2169,7 @@ TEST_F(SiteSettingsHandlerTest, IncognitoExceptions) {
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
 
     ASSERT_TRUE(data.arg3()->is_list());
-    const base::Value::List& exceptions = data.arg3()->GetList();
+    const base::ListValue& exceptions = data.arg3()->GetList();
     ASSERT_EQ(2U, exceptions.size());
 
     validate_exception(exceptions[0]);
@@ -2163,7 +2185,7 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
 
   // Add and test 1 blocked origin
   {
-    base::Value::List set_args;
+    base::ListValue set_args;
     set_args.Append(kOriginToBlock);  // Primary pattern.
     set_args.Append(std::string());   // Secondary pattern.
     set_args.Append(kNotifications);
@@ -2197,7 +2219,7 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
 
   // Check there are 2 blocked origins.
   {
-    base::Value::List exceptions;
+    base::ListValue exceptions;
     site_settings::GetExceptionsForContentType(
         kPermissionNotifications, profile(), web_ui(),
         /*incognito=*/false, &exceptions);
@@ -2208,7 +2230,7 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
 
   {
     // Reset blocked origin.
-    base::Value::List reset_args;
+    base::ListValue reset_args;
     reset_args.Append(kOriginToBlock);
     reset_args.Append(std::string());
     reset_args.Append(kNotifications);
@@ -2216,7 +2238,7 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
     handler()->HandleResetCategoryPermissionForPattern(reset_args);
 
     // Check there is 1 blocked origin.
-    base::Value::List exceptions;
+    base::ListValue exceptions;
     site_settings::GetExceptionsForContentType(
         kPermissionNotifications, profile(), web_ui(),
         /*incognito=*/false, &exceptions);
@@ -2225,7 +2247,7 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
 
   {
     // Reset embargoed origin.
-    base::Value::List reset_args;
+    base::ListValue reset_args;
     reset_args.Append(kOriginToEmbargo);
     reset_args.Append(std::string());
     reset_args.Append(kNotifications);
@@ -2233,11 +2255,69 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
     handler()->HandleResetCategoryPermissionForPattern(reset_args);
 
     // Check that there are no blocked or embargoed origins.
-    base::Value::List exceptions;
+    base::ListValue exceptions;
     site_settings::GetExceptionsForContentType(
         kPermissionNotifications, profile(), web_ui(),
         /*incognito=*/false, &exceptions);
     ASSERT_TRUE(exceptions.empty());
+  }
+}
+
+TEST_F(SiteSettingsHandlerTest, ClearHeuristicData) {
+  base::test::ScopedFeatureList features;
+  features.InitWithFeatures(
+      {blink::features::kGeolocationElement,
+       permissions::features::kPermissionHeuristicAutoGrant},
+      {});
+  constexpr char kOrigin[] = "https://www.example.com:443";
+  auto* permission_actions_history =
+      PermissionActionsHistoryFactory::GetForProfile(profile());
+
+  {
+    // Grant a temporary permission to create heuristic data.
+    permission_actions_history->RecordTemporaryGrant(
+        GURL(kOrigin), ContentSettingsType::GEOLOCATION);
+
+    // Verify that heuristic data exists.
+    EXPECT_EQ(1, permission_actions_history->GetTemporaryGrantCountForTesting(
+                     GURL(kOrigin), ContentSettingsType::GEOLOCATION));
+
+    // Reset permission for the origin.
+    base::ListValue reset_args;
+    reset_args.Append(kOrigin);
+    reset_args.Append(std::string());
+    reset_args.Append(kGeolocation);
+    reset_args.Append(false);  // Incognito.
+    handler()->HandleResetCategoryPermissionForPattern(reset_args);
+
+    // Heuristic data for the given origin should be cleared.
+    EXPECT_EQ(0, permission_actions_history->GetTemporaryGrantCountForTesting(
+                     GURL(kOrigin), ContentSettingsType::GEOLOCATION));
+  }
+
+  const auto kContentSettings = std::to_array<ContentSetting>({
+      CONTENT_SETTING_BLOCK,
+      CONTENT_SETTING_ASK,
+  });
+  for (const ContentSetting content_setting : kContentSettings) {
+    // Grant a temporary permission to create heuristic data.
+    permission_actions_history->RecordTemporaryGrant(
+        GURL(kOrigin), ContentSettingsType::GEOLOCATION);
+
+    // Verify that heuristic data exists.
+    EXPECT_EQ(1, permission_actions_history->GetTemporaryGrantCountForTesting(
+                     GURL(kOrigin), ContentSettingsType::GEOLOCATION));
+
+    base::ListValue reset_args;
+    reset_args.Append(kOrigin);
+    reset_args.Append(kGeolocation);
+    reset_args.Append(
+        content_settings::ContentSettingToString(content_setting));
+    handler()->HandleSetOriginPermissions(reset_args);
+
+    // Heuristic data for the given origin should be cleared.
+    EXPECT_EQ(0, permission_actions_history->GetTemporaryGrantCountForTesting(
+                     GURL(kOrigin), ContentSettingsType::GEOLOCATION));
   }
 }
 
@@ -2247,7 +2327,7 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForInvalidOrigins) {
   EXPECT_FALSE(url.is_valid());
   EXPECT_TRUE(url.is_empty());
 
-  base::Value::List set_args;
+  base::ListValue set_args;
   set_args.Append(kInvalidOrigin);  // Primary pattern.
   set_args.Append(std::string());   // Secondary pattern.
   set_args.Append(kNotifications);
@@ -2263,7 +2343,7 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForInvalidOrigins) {
   ValidateCallbacksForNotificationPermission(0);
 
   // Reset blocked origin.
-  base::Value::List reset_args;
+  base::ListValue reset_args;
   reset_args.Append(kInvalidOrigin);
   reset_args.Append(std::string());
   reset_args.Append(kNotifications);
@@ -2277,7 +2357,7 @@ TEST_F(SiteSettingsHandlerTest, SetCategory_GetException_ResetCategory) {
   {
     // Test the JS -> C++ -> JS callback path for configuring origins, by
     // setting Google.com to blocked.
-    base::Value::List set_args;
+    base::ListValue set_args;
     set_args.Append(google);         // Primary pattern.
     set_args.Append(std::string());  // Secondary pattern.
     set_args.Append(kNotifications);
@@ -2292,7 +2372,7 @@ TEST_F(SiteSettingsHandlerTest, SetCategory_GetException_ResetCategory) {
     ValidateCallbacksForNotificationPermission(0);
   }
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(kNotifications);
   handler()->HandleGetExceptionList(get_exception_list_args);
@@ -2301,7 +2381,7 @@ TEST_F(SiteSettingsHandlerTest, SetCategory_GetException_ResetCategory) {
 
   {
     // Reset things back to how they were.
-    base::Value::List reset_args;
+    base::ListValue reset_args;
     reset_args.Append(google);
     reset_args.Append(std::string());
     reset_args.Append(kNotifications);
@@ -2323,7 +2403,7 @@ TEST_F(SiteSettingsHandlerTest, NotificationPermissionRevokeUkm) {
   const std::string google("https://www.google.com");
   ukm::TestAutoSetUkmRecorder ukm_recorder;
   {
-    base::Value::List set_notification_origin_args;
+    base::ListValue set_notification_origin_args;
     set_notification_origin_args.Append(google);
     set_notification_origin_args.Append("");
     set_notification_origin_args.Append(kNotifications);
@@ -2335,7 +2415,7 @@ TEST_F(SiteSettingsHandlerTest, NotificationPermissionRevokeUkm) {
   }
 
   {
-    base::Value::List set_notification_origin_args;
+    base::ListValue set_notification_origin_args;
     set_notification_origin_args.Append(google);
     set_notification_origin_args.Append("");
     set_notification_origin_args.Append(kNotifications);
@@ -2362,86 +2442,6 @@ TEST_F(SiteSettingsHandlerTest, NotificationPermissionRevokeUkm) {
             static_cast<int64_t>(permissions::PermissionAction::REVOKED));
 }
 
-TEST_F(SiteSettingsHandlerTest, IncrementsTrackingProtectionMetrics) {
-  constexpr char kOrigin[] = "https://www.test.com:443";
-  base::UserActionTester user_actions;
-
-  base::Value::List set_args;
-  set_args.Append(kOrigin);        // Primary pattern.
-  set_args.Append(std::string());  // Secondary pattern.
-  set_args.Append(kTrackingProtection);
-  set_args.Append(
-      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
-  set_args.Append(false);  // Incognito
-  handler()->HandleSetCategoryPermissionForPattern(set_args);
-  EXPECT_EQ(user_actions.GetActionCount(
-                "Settings.TrackingProtection.SiteExceptionAdded"),
-            1);
-
-  base::Value::List reset_args;
-  reset_args.Append(kOrigin);        // Primary pattern.
-  reset_args.Append(std::string());  // Secondary pattern.
-  reset_args.Append(kTrackingProtection);
-  reset_args.Append(false);  // Incognito
-  handler()->HandleResetCategoryPermissionForPattern(reset_args);
-  EXPECT_EQ(user_actions.GetActionCount(
-                "Settings.TrackingProtection.SiteExceptionRemoved"),
-            1);
-}
-
-class Reset3pcCategoryPermissionTest
-    : public SiteSettingsHandlerBaseTest,
-      public testing::WithParamInterface<bool> {
- public:
-  Reset3pcCategoryPermissionTest() {
-    std::vector<base::test::FeatureRef> enabled_features;
-    enabled_features.push_back(
-        privacy_sandbox::kTrackingProtectionContentSettingUbControl);
-    if (GetParam()) {
-      enabled_features.push_back(
-          privacy_sandbox::kTrackingProtectionContentSettingInSettings);
-    }
-    feature_list_.InitWithFeatures(enabled_features, {});
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-INSTANTIATE_TEST_SUITE_P(All, Reset3pcCategoryPermissionTest, testing::Bool());
-
-TEST_P(Reset3pcCategoryPermissionTest,
-       RemovesTrackingProtectionExceptionsWhenFeatureIsOff) {
-  constexpr char kOrigin[] = "https://www.test.com:443";
-  base::Value::List set_args;
-  set_args.Append("*");      // Primary pattern.
-  set_args.Append(kOrigin);  // Secondary pattern.
-  set_args.Append(kTrackingProtection);
-  set_args.Append(
-      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
-  set_args.Append(false);  // Incognito
-  handler()->HandleSetCategoryPermissionForPattern(set_args);
-  // We should have 1 Tracking Protection exception
-  base::Value::List initial_exceptions;
-  site_settings::GetExceptionsForContentType(
-      ContentSettingsType::TRACKING_PROTECTION, profile(), web_ui(),
-      /*incognito=*/false, &initial_exceptions);
-  EXPECT_EQ(initial_exceptions.size(), 1U);
-
-  base::Value::List reset_args;
-  reset_args.Append("*");      // Primary pattern.
-  reset_args.Append(kOrigin);  // Secondary pattern.
-  reset_args.Append(kCookies);
-  reset_args.Append(false);  // Incognito
-  handler()->HandleResetCategoryPermissionForPattern(reset_args);
-  base::Value::List actual_exceptions;
-  site_settings::GetExceptionsForContentType(
-      ContentSettingsType::TRACKING_PROTECTION, profile(), web_ui(),
-      /*incognito=*/false, &actual_exceptions);
-  // The exception should only have been removed if the feature is off.
-  EXPECT_EQ(actual_exceptions.size(), GetParam() ? 1U : 0U);
-}
-
 // TODO(crbug.com/40688152): Test flakes on TSAN and ASAN.
 #if defined(THREAD_SANITIZER) || defined(ADDRESS_SANITIZER)
 #define MAYBE_DefaultSettingSource DISABLED_DefaultSettingSource
@@ -2457,10 +2457,10 @@ TEST_F(SiteSettingsHandlerTest, MAYBE_DefaultSettingSource) {
   ContentSettingSourceSetter source_setter(profile(),
                                            ContentSettingsType::NOTIFICATIONS);
 
-  base::Value::List get_origin_permissions_args;
+  base::ListValue get_origin_permissions_args;
   get_origin_permissions_args.Append(kCallbackId);
   get_origin_permissions_args.Append(google);
-  base::Value::List category_list;
+  base::ListValue category_list;
   category_list.Append(kNotifications);
   get_origin_permissions_args.Append(std::move(category_list));
 
@@ -2469,7 +2469,7 @@ TEST_F(SiteSettingsHandlerTest, MAYBE_DefaultSettingSource) {
   ValidateOrigin(google, google, expected_display_name, CONTENT_SETTING_ASK,
                  site_settings::SiteSettingSource::kDefault, 1U);
 
-  base::Value::List default_value_args;
+  base::ListValue default_value_args;
   default_value_args.Append(kNotifications);
   default_value_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -2479,7 +2479,7 @@ TEST_F(SiteSettingsHandlerTest, MAYBE_DefaultSettingSource) {
   ValidateOrigin(google, google, expected_display_name, CONTENT_SETTING_BLOCK,
                  site_settings::SiteSettingSource::kDefault, 3U);
 
-  base::Value::List set_notification_pattern_args;
+  base::ListValue set_notification_pattern_args;
   set_notification_pattern_args.Append("[*.]google.com");
   set_notification_pattern_args.Append("");
   set_notification_pattern_args.Append(kNotifications);
@@ -2498,7 +2498,7 @@ TEST_F(SiteSettingsHandlerTest, MAYBE_DefaultSettingSource) {
   ValidateOrigin(google, google, expected_display_name, CONTENT_SETTING_ALLOW,
                  site_settings::SiteSettingSource::kPreference, 6U);
 
-  base::Value::List set_notification_origin_args;
+  base::ListValue set_notification_origin_args;
   set_notification_origin_args.Append(google);
   set_notification_origin_args.Append("");
   set_notification_origin_args.Append(kNotifications);
@@ -2528,11 +2528,11 @@ TEST_F(SiteSettingsHandlerTest, GetAndSetOriginPermissions) {
   const std::string origin_with_port("https://www.example.com:443");
   // The display name won't show the port if it's default for that scheme.
   const std::string origin("www.example.com");
-  base::Value::List get_args;
+  base::ListValue get_args;
   get_args.Append(kCallbackId);
   get_args.Append(origin_with_port);
   {
-    base::Value::List category_list;
+    base::ListValue category_list;
     category_list.Append(kNotifications);
     get_args.Append(std::move(category_list));
   }
@@ -2542,7 +2542,7 @@ TEST_F(SiteSettingsHandlerTest, GetAndSetOriginPermissions) {
                  site_settings::SiteSettingSource::kDefault, 1U);
 
   // Block notifications.
-  base::Value::List set_args;
+  base::ListValue set_args;
   set_args.Append(origin_with_port);
   set_args.Append(kNotifications);
   set_args.Append(
@@ -2551,7 +2551,7 @@ TEST_F(SiteSettingsHandlerTest, GetAndSetOriginPermissions) {
   EXPECT_EQ(2U, web_ui()->call_data().size());
 
   // Reset things back to how they were.
-  base::Value::List reset_args;
+  base::ListValue reset_args;
   reset_args.Append(origin_with_port);
   reset_args.Append(std::move(kNotifications));
   reset_args.Append(
@@ -2590,7 +2590,7 @@ TEST_F(SiteSettingsHandlerTest, SetOriginPermissionsForStorageAccess) {
                                      ContentSettingsType::STORAGE_ACCESS,
                                      CONTENT_SETTING_ALLOW);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
@@ -2611,7 +2611,7 @@ TEST_F(SiteSettingsHandlerTest, SetOriginPermissionsForStorageAccess) {
       /*index=*/1U);
 
   // Reset things to default for STORAGE_ACCESS on origin_a.
-  base::Value::List reset_args;
+  base::ListValue reset_args;
   reset_args.Append(origin_a_with_port.spec());
   reset_args.Append(std::move(kStorageAccess));
   reset_args.Append(
@@ -2628,11 +2628,11 @@ TEST_F(SiteSettingsHandlerTest, SetOriginPermissionsForStorageAccess) {
 TEST_F(SiteSettingsHandlerTest, GetAndSetForInvalidURLs) {
   const std::string origin("arbitrary string");
   EXPECT_FALSE(GURL(origin).is_valid());
-  base::Value::List get_args;
+  base::ListValue get_args;
   get_args.Append(kCallbackId);
   get_args.Append(origin);
   {
-    base::Value::List category_list;
+    base::ListValue category_list;
     category_list.Append(kNotifications);
     get_args.Append(std::move(category_list));
   }
@@ -2644,10 +2644,10 @@ TEST_F(SiteSettingsHandlerTest, GetAndSetForInvalidURLs) {
                  site_settings::SiteSettingSource::kInsecureOrigin, 1U);
 
   // Make sure setting a permission on an invalid origin doesn't crash.
-  base::Value::List set_args;
+  base::ListValue set_args;
   set_args.Append(origin);
   {
-    base::Value::List category_list;
+    base::ListValue category_list;
     category_list.Append(kNotifications);
     set_args.Append(std::move(category_list));
   }
@@ -2664,7 +2664,7 @@ TEST_F(SiteSettingsHandlerTest, GetAndSetForInvalidURLs) {
 TEST_F(SiteSettingsHandlerTest, SetCategoryPermissionForPattern) {
   const std::string kOrigin = "https://www.example.com:443";
 
-  base::Value::List set_args;
+  base::ListValue set_args;
   set_args.Append(kOrigin);        // Primary pattern.
   set_args.Append(std::string());  // Secondary pattern.
   set_args.Append(kNotifications);
@@ -2688,7 +2688,7 @@ TEST_F(SiteSettingsHandlerTest, SetCategoryPermissionForPattern_WildCard) {
   const std::string kWildcardOrigin = "[*.]example.com";
   const std::string kRealOrigin = "https://www.example.com";
 
-  base::Value::List set_args;
+  base::ListValue set_args;
   set_args.Append(kWildcardOrigin);  // Primary pattern.
   set_args.Append(std::string());    // Secondary pattern.
   set_args.Append(kNotifications);
@@ -2713,7 +2713,7 @@ TEST_F(SiteSettingsHandlerTest,
   const std::string kOrigin = "https://www.example.com:443";
   const std::string kSecondary = "https://www.secondary.com:443";
 
-  base::Value::List set_args;
+  base::ListValue set_args;
   set_args.Append(kOrigin);     // Primary pattern.
   set_args.Append(kSecondary);  // Secondary pattern.
   set_args.Append(site_settings::ContentSettingsTypeToGroupName(
@@ -2743,7 +2743,7 @@ TEST_F(SiteSettingsHandlerTest, SetCategoryPermissionForPattern_Incognito) {
       HostContentSettingsMapFactory::GetForProfile(profile());
 
   {
-    base::Value::List set_args;
+    base::ListValue set_args;
     set_args.Append(kOrigin);        // Primary pattern.
     set_args.Append(std::string());  // Secondary pattern.
     set_args.Append(kNotifications);
@@ -2764,7 +2764,7 @@ TEST_F(SiteSettingsHandlerTest, SetCategoryPermissionForPattern_Incognito) {
   }
 
   {
-    base::Value::List set_args;
+    base::ListValue set_args;
     set_args.Append(kOrigin);        // Primary pattern.
     set_args.Append(std::string());  // Secondary pattern.
     set_args.Append(kNotifications);
@@ -2791,7 +2791,7 @@ TEST_F(SiteSettingsHandlerTest,
        SetCategoryPermissionForPattern_ExceptionHelpers) {
   ContentSettingsPattern pattern =
       ContentSettingsPattern::FromString("[*.]google.com");
-  base::Value::Dict exception = site_settings::GetExceptionForPage(
+  base::DictValue exception = site_settings::GetExceptionForPage(
       ContentSettingsType::NOTIFICATIONS, /*profile=*/nullptr, pattern,
       ContentSettingsPattern::Wildcard(), pattern.ToString(),
       CONTENT_SETTING_BLOCK, site_settings::SiteSettingSource::kPreference,
@@ -2805,7 +2805,7 @@ TEST_F(SiteSettingsHandlerTest,
   CHECK(!exception.FindString(site_settings::kDescription));
   CHECK(exception.FindBool(site_settings::kIncognito).has_value());
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(*exception.FindString(site_settings::kOrigin));
   args.Append(*exception.FindString(site_settings::kEmbeddingOrigin));
   args.Append(kNotifications);  // Chosen arbitrarily.
@@ -2818,20 +2818,20 @@ TEST_F(SiteSettingsHandlerTest,
 
   scoped_refptr<const extensions::Extension> extension;
   extension = extensions::ExtensionBuilder()
-                  .SetManifest(base::Value::Dict()
+                  .SetManifest(base::DictValue()
                                    .Set("name", kExtensionName)
                                    .Set("version", "1.0.0")
                                    .Set("manifest_version", 2))
                   .SetID("ahfgeienlihckogmohjhadlkjgocpleb")
                   .Build();
 
-  base::Value::List exceptions;
+  base::ListValue exceptions;
   site_settings::AddExceptionForHostedApp("[*.]google.com", *extension.get(),
                                           &exceptions);
 
   const base::Value& dictionary_value = exceptions[0];
   CHECK(dictionary_value.is_dict());
-  const base::Value::Dict& dictionary = dictionary_value.GetDict();
+  const base::DictValue& dictionary = dictionary_value.GetDict();
   CHECK(dictionary.FindString(site_settings::kOrigin));
   CHECK(dictionary.FindString(site_settings::kDisplayName));
   CHECK(dictionary.FindString(site_settings::kEmbeddingOrigin));
@@ -2844,7 +2844,7 @@ TEST_F(SiteSettingsHandlerTest,
 
 TEST_F(SiteSettingsHandlerTest, SetCategoryPermissionForPattern_SessionOnly) {
   const std::string kGoogleWithPort("https://www.google.com:443");
-  base::Value::List set_args;
+  base::ListValue set_args;
   set_args.Append(kGoogleWithPort);  // Primary pattern.
   set_args.Append(std::string());    // Secondary pattern.
   set_args.Append(kCookies);
@@ -2862,11 +2862,11 @@ TEST_F(SiteSettingsHandlerTest, ExtensionDisplayName) {
   auto extension = LoadExtension(kExtensionName);
   auto extension_url = extension->url().spec();
   {
-    base::Value::List get_origin_permissions_args;
+    base::ListValue get_origin_permissions_args;
     get_origin_permissions_args.Append(kCallbackId);
     get_origin_permissions_args.Append(extension_url);
     {
-      base::Value::List category_list;
+      base::ListValue category_list;
       category_list.Append(kNotifications);
       get_origin_permissions_args.Append(std::move(category_list));
     }
@@ -2881,11 +2881,11 @@ TEST_F(SiteSettingsHandlerTest, ExtensionDisplayName) {
   // When the extension is unloaded, the displayName is the extension's origin.
   UnloadExtension(extension->id());
   {
-    base::Value::List get_origin_permissions_args;
+    base::ListValue get_origin_permissions_args;
     get_origin_permissions_args.Append(kCallbackId);
     get_origin_permissions_args.Append(extension_url);
     {
-      base::Value::List category_list;
+      base::ListValue category_list;
       category_list.Append(kNotifications);
       get_origin_permissions_args.Append(std::move(category_list));
     }
@@ -2900,7 +2900,7 @@ TEST_F(SiteSettingsHandlerTest, ExtensionDisplayName) {
 TEST_F(SiteSettingsHandlerTest, PatternsAndContentType) {
   unsigned counter = 1;
   for (const auto& test_case : kPatternsAndContentTypeTestCases) {
-    base::Value::List args;
+    base::ListValue args;
     args.Append(kCallbackId);
     args.Append(test_case.arguments.pattern);
     args.Append(test_case.arguments.content_type);
@@ -2912,7 +2912,7 @@ TEST_F(SiteSettingsHandlerTest, PatternsAndContentType) {
 }
 
 TEST_F(SiteSettingsHandlerTest, Incognito) {
-  base::Value::List args;
+  base::ListValue args;
   handler()->HandleUpdateIncognitoStatus(args);
   ValidateIncognitoExists(false, 1U);
 
@@ -2939,7 +2939,7 @@ TEST_F(SiteSettingsHandlerTest, ZoomLevels) {
                 {http_host, http_host, "122%"}},
                3U);
 
-  base::Value::List args;
+  base::ListValue args;
   handler()->HandleFetchZoomLevels(args);
   ValidateZoom({{error_host, "(Chrome error pages)", "122%"},
                 {data_url, data_url, "122%"},
@@ -2977,14 +2977,14 @@ TEST_F(SiteSettingsHandlerTest, TemporaryCookieExceptions) {
       ContentSettingsType::COOKIES, ContentSetting::CONTENT_SETTING_ALLOW,
       constraints);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(kCookies);
 
   handler()->HandleGetExceptionList(get_exception_list_args);
 
   const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-  const base::Value::List& exception_list = data.arg3()->GetList();
+  const base::ListValue& exception_list = data.arg3()->GetList();
   EXPECT_EQ(1UL, exception_list.size());
 
   // Mirror the logic in the helper to avoid flakes on time edges.
@@ -2999,12 +2999,10 @@ TEST_F(SiteSettingsHandlerTest, TemporaryCookieExceptions) {
 
 class SiteSettingsHandlerIsolatedWebAppTest
     : public SiteSettingsHandlerBaseTest {
- public:
-  void SetUp() override {
+ protected:
+  void SetUpIsolatedWebApp() override {
     web_app::test::AwaitStartWebAppProviderAndSubsystems(profile());
     iwa_url_info_ = InstallIsolatedWebApp("IWA Name");
-
-    SiteSettingsHandlerBaseTest::SetUp();
   }
 
  protected:
@@ -3045,11 +3043,11 @@ TEST_F(SiteSettingsHandlerIsolatedWebAppTest, AllSitesDisplaysAppName) {
                                      ContentSettingsType::NOTIFICATIONS,
                                      CONTENT_SETTING_BLOCK);
 
-  base::Value::List site_groups = GetOnStorageFetchedSentList();
+  base::ListValue site_groups = GetOnStorageFetchedSentList();
 
   ASSERT_EQ(site_groups.size(), 2u);
-  const base::Value::Dict& group1 = site_groups[0].GetDict();
-  const base::Value::Dict& origin1 =
+  const base::DictValue& group1 = site_groups[0].GetDict();
+  const base::DictValue& origin1 =
       CHECK_DEREF(group1.FindList("origins"))[0].GetDict();
   EXPECT_THAT(CHECK_DEREF(group1.FindString("groupingKey")),
               IsOrigin(iwa_origin_url));
@@ -3058,8 +3056,8 @@ TEST_F(SiteSettingsHandlerIsolatedWebAppTest, AllSitesDisplaysAppName) {
   EXPECT_EQ(CHECK_DEREF(origin1.FindString("origin")), iwa_origin_url);
   EXPECT_EQ(origin1.FindDouble("usage").value(), 50.0);
 
-  const base::Value::Dict& group2 = site_groups[1].GetDict();
-  const base::Value::Dict& origin2 =
+  const base::DictValue& group2 = site_groups[1].GetDict();
+  const base::DictValue& origin2 =
       CHECK_DEREF(group2.FindList("origins"))[0].GetDict();
   EXPECT_THAT(CHECK_DEREF(group2.FindString("groupingKey")),
               IsEtldPlus1(iwa_url_info_->origin().host()));
@@ -3078,7 +3076,7 @@ TEST_F(SiteSettingsHandlerIsolatedWebAppTest, ZoomLevel) {
   iwa_host_zoom_map->SetZoomLevelForHost(iwa_url_info_->origin().host(), 1.1);
   ValidateZoom({{host_or_spec, "IWA Name", "122%"}}, 1U);
 
-  base::Value::List args;
+  base::ListValue args;
   handler()->HandleFetchZoomLevels(args);
   ValidateZoom({{host_or_spec, "IWA Name", "122%"}}, 2U);
 
@@ -3110,7 +3108,7 @@ TEST_F(SiteSettingsHandlerIsolatedWebAppTest, ZoomLevelsSortedByAppName) {
   // Don't set a zoom for this app to make sure it's not in the list.
   web_app::IsolatedWebAppUrlInfo iwa4_url = InstallIsolatedWebApp("IWA Name 4");
 
-  base::Value::List args;
+  base::ListValue args;
   handler()->HandleFetchZoomLevels(args);
 
   ValidateZoom({{iwa_url_info_->origin().Serialize(), "IWA Name", "122%"},
@@ -3127,7 +3125,8 @@ class SiteSettingsHandlerInfobarTest : public BrowserWithTestWindowTest {
   SiteSettingsHandlerInfobarTest& operator=(
       const SiteSettingsHandlerInfobarTest&) = delete;
   void SetUp() override {
-    TestingBrowserProcess::GetGlobal()->CreateGlobalFeaturesForTesting();
+    TestingBrowserProcess::GetGlobal()->SetUpGlobalFeaturesForTesting(
+        /*profile_manager=*/false);
     BrowserWithTestWindowTest::SetUp();
 
     handler_ = std::make_unique<SiteSettingsHandler>(profile());
@@ -3135,18 +3134,14 @@ class SiteSettingsHandlerInfobarTest : public BrowserWithTestWindowTest {
     handler()->AllowJavascript();
     web_ui()->ClearTrackedCalls();
 
-    window2_ = CreateBrowserWindow();
-    browser2_ =
-        CreateBrowser(profile(), browser()->type(), false, window2_.get());
-    window3_ = CreateBrowserWindow();
+    browser2_ = CreateBrowser(profile(), browser()->type(), false);
 
     // Creates the second profile used by this test.
     TestingProfile* profile2_ = profile_manager()->CreateTestingProfile(
         "testing_profile2@test", nullptr, std::u16string(), 0,
         GetTestingFactories());
 
-    browser3_ =
-        CreateBrowser(profile2_, browser()->type(), false, window3_.get());
+    browser3_ = CreateBrowser(profile2_, browser()->type(), false);
 
     extensions::TestExtensionSystem* extension_system =
         static_cast<extensions::TestExtensionSystem*>(
@@ -3172,6 +3167,8 @@ class SiteSettingsHandlerInfobarTest : public BrowserWithTestWindowTest {
     // Browser()'s destruction is handled in
     // BrowserWithTestWindowTest::TearDown()
     BrowserWithTestWindowTest::TearDown();
+
+    TestingBrowserProcess::GetGlobal()->TearDownGlobalFeaturesForTesting();
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -3215,9 +3212,7 @@ class SiteSettingsHandlerInfobarTest : public BrowserWithTestWindowTest {
  private:
   content::TestWebUI web_ui_;
   std::unique_ptr<SiteSettingsHandler> handler_;
-  std::unique_ptr<BrowserWindow> window2_;
   std::unique_ptr<Browser> browser2_;
-  std::unique_ptr<BrowserWindow> window3_;
   std::unique_ptr<Browser> browser3_;
 };
 
@@ -3241,9 +3236,8 @@ TEST_F(SiteSettingsHandlerInfobarTest, SettingPermissionsTriggersInfobar) {
       extensions::ExtensionBuilder("Test")
           .SetID("fooooooooooooooooooooooooooooooo")
           .Build();
-  extensions::ExtensionSystem::Get(profile())
-      ->extension_service()
-      ->AddExtension(test_extension.get());
+  extensions::ExtensionRegistrar::Get(profile())->AddExtension(
+      test_extension.get());
 
   //               __________  ______________  ___________________  _______
   //   Window 2:  / insecure '/ origin_query \' example_subdomain \' about \
@@ -3274,7 +3268,7 @@ TEST_F(SiteSettingsHandlerInfobarTest, SettingPermissionsTriggersInfobar) {
   }
 
   // Block notifications.
-  base::Value::List set_args;
+  base::ListValue set_args;
   set_args.Append(origin_anchor_string);
   set_args.Append(kNotifications);
   set_args.Append(
@@ -3324,9 +3318,9 @@ TEST_F(SiteSettingsHandlerInfobarTest, SettingPermissionsTriggersInfobar) {
   NavigateAndCommit(origin_query_contents, example_without_www);
 
   // Reset all permissions.
-  base::Value::List reset_args;
+  base::ListValue reset_args;
   reset_args.Append(origin_anchor_string);
-  base::Value::List category_list;
+  base::ListValue category_list;
   category_list.Append(kNotifications);
   reset_args.Append(std::move(category_list));
   reset_args.Append(
@@ -3394,7 +3388,7 @@ TEST_F(SiteSettingsHandlerInfobarTest,
             GetInfoBarManagerForTab(browser3(), 0, nullptr)->infobars().size());
 
   // Block notifications.
-  base::Value::List set_args;
+  base::ListValue set_args;
   set_args.Append(origin_anchor_string);
   set_args.Append(kNotifications);
   set_args.Append(
@@ -3416,7 +3410,7 @@ TEST_F(SiteSettingsHandlerInfobarTest,
 }
 
 TEST_F(SiteSettingsHandlerTest, BlockAutoplay_SendOnRequest) {
-  base::Value::List args;
+  base::ListValue args;
   handler()->HandleFetchBlockAutoplayStatus(args);
 
   // Check that we are checked and enabled.
@@ -3454,7 +3448,7 @@ TEST_F(SiteSettingsHandlerTest, BlockAutoplay_PrefUpdate) {
 TEST_F(SiteSettingsHandlerTest, BlockAutoplay_Update) {
   EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(prefs::kBlockAutoplayEnabled));
 
-  base::Value::List data;
+  base::ListValue data;
   data.Append(false);
 
   handler()->HandleSetBlockAutoplayEnabled(data);
@@ -3497,19 +3491,19 @@ TEST_F(SiteSettingsHandlerTest, ExcludeWebUISchemesInLists) {
 
   // GetAllSites() only returns website exceptions.
   {
-    base::Value::List get_all_sites_args;
+    base::ListValue get_all_sites_args;
     get_all_sites_args.Append(kCallbackId);
 
     handler()->HandleGetAllSites(get_all_sites_args);
 
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-    const base::Value::List& site_groups = data.arg3()->GetList();
+    const base::ListValue& site_groups = data.arg3()->GetList();
     EXPECT_EQ(1UL, site_groups.size());
-    const base::Value::Dict& first_site_group = site_groups[0].GetDict();
+    const base::DictValue& first_site_group = site_groups[0].GetDict();
 
     EXPECT_THAT(CHECK_DEREF(first_site_group.FindString("groupingKey")),
                 IsEtldPlus1("example.com"));
-    const base::Value::List& origin_list =
+    const base::ListValue& origin_list =
         CHECK_DEREF(first_site_group.FindList("origins"));
     EXPECT_EQ(1UL, origin_list.size());
     EXPECT_EQ(kWebUrl.spec(),
@@ -3518,14 +3512,14 @@ TEST_F(SiteSettingsHandlerTest, ExcludeWebUISchemesInLists) {
 
   // GetExceptionList() only returns website exceptions.
   {
-    base::Value::List get_exception_list_args;
+    base::ListValue get_exception_list_args;
     get_exception_list_args.Append(kCallbackId);
     get_exception_list_args.Append(kNotifications);
 
     handler()->HandleGetExceptionList(get_exception_list_args);
 
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-    const base::Value::List& exception_list = data.arg3()->GetList();
+    const base::ListValue& exception_list = data.arg3()->GetList();
     EXPECT_EQ(1UL, exception_list.size());
     EXPECT_EQ("https://example.com:443",
               CHECK_DEREF(exception_list[0].GetDict().FindString("origin")));
@@ -3533,14 +3527,14 @@ TEST_F(SiteSettingsHandlerTest, ExcludeWebUISchemesInLists) {
 
   // GetRecentSitePermissions() only returns website exceptions.
   {
-    base::Value::List get_recent_permissions_args;
+    base::ListValue get_recent_permissions_args;
     get_recent_permissions_args.Append(kCallbackId);
     get_recent_permissions_args.Append(3);
 
     handler()->HandleGetRecentSitePermissions(get_recent_permissions_args);
 
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-    const base::Value::List& recent_permission_list = data.arg3()->GetList();
+    const base::ListValue& recent_permission_list = data.arg3()->GetList();
     EXPECT_EQ(1UL, recent_permission_list.size());
     EXPECT_EQ(
         kWebUrl.spec(),
@@ -3568,18 +3562,18 @@ TEST_F(SiteSettingsHandlerTest, IncludeWebUISchemesInGetOriginPermissions) {
   }
 
   for (const url::Origin& origin : kWebUIOrigins) {
-    base::Value::List get_origin_permissions_args;
+    base::ListValue get_origin_permissions_args;
     get_origin_permissions_args.Append(kCallbackId);
     get_origin_permissions_args.Append(origin.GetURL().spec());
-    base::Value::List category_list;
+    base::ListValue category_list;
     category_list.Append(kNotifications);
     get_origin_permissions_args.Append(std::move(category_list));
 
     handler()->HandleGetOriginPermissions(get_origin_permissions_args);
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-    const base::Value::List& exception_list = data.arg3()->GetList();
+    const base::ListValue& exception_list = data.arg3()->GetList();
     EXPECT_EQ(1UL, exception_list.size());
-    const base::Value::Dict& first_exception = exception_list[0].GetDict();
+    const base::DictValue& first_exception = exception_list[0].GetDict();
 
     EXPECT_EQ(origin.GetURL().spec(),
               CHECK_DEREF(first_exception.FindString("origin")));
@@ -3606,7 +3600,7 @@ TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_DiffPatterns) {
                                kPermissionStorageAccess, CONTENT_SETTING_BLOCK,
                                /*expected_total_calls=*/2U);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -3645,7 +3639,7 @@ TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_SamePrimaryPattern) {
                                kPermissionStorageAccess, CONTENT_SETTING_BLOCK,
                                /*expected_total_calls=*/2U);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -3669,7 +3663,7 @@ TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_DiffType) {
   SetContentSettingCustomScope(kOrigin, kEmbeddingOrigin,
                                kPermissionStorageAccess, CONTENT_SETTING_BLOCK);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
@@ -3689,7 +3683,7 @@ TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_AutoGranted) {
       /*is_incognito=*/false, /*lifetime=*/base::TimeDelta(),
       /*is_auto_granted=*/true);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -3715,7 +3709,7 @@ TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_Incognito) {
                                /*expected_total_calls=*/2U,
                                /*is_incognito=*/true);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -3753,7 +3747,7 @@ TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_NormalAndIncognito) {
                                /*expected_total_calls=*/3U,
                                /*is_incognito=*/true);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -3806,7 +3800,7 @@ TEST_F(SiteSettingsHandlerTest,
                                /*expected_total_calls=*/3U,
                                /*is_incognito=*/true);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -3831,7 +3825,7 @@ TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_Extension) {
   SetContentSettingCustomScope(extension_url, kEmbeddingOrigin,
                                kPermissionStorageAccess, CONTENT_SETTING_BLOCK);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -3878,7 +3872,7 @@ TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_Description_Embargoed) {
       auto_blocker->GetEmbargoResult(GURL(kOrigin), kPermissionStorageAccess)
           ->status);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -3926,7 +3920,7 @@ TEST_F(SiteSettingsHandlerTest,
                 ->GetEmbargoResult(GURL(kOrigin), kPermissionStorageAccess)
                 ->status);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -3978,7 +3972,7 @@ TEST_P(StorageAccessSiteSettingsHandlerTest, StorageAccessExceptions_Origins) {
   SetContentSettingCustomScope(kOrigin, kEmbeddingOrigin,
                                kPermissionStorageAccess, CONTENT_SETTING_BLOCK);
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -4018,7 +4012,7 @@ TEST_P(StorageAccessSiteSettingsHandlerLifetimeTest,
                                /*is_incognito=*/false,
                                base::Days(kLifetimeInDays));
 
-  base::Value::List get_exception_list_args;
+  base::ListValue get_exception_list_args;
   get_exception_list_args.Append(kCallbackId);
   get_exception_list_args.Append(
       content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
@@ -4035,25 +4029,11 @@ TEST_P(StorageAccessSiteSettingsHandlerLifetimeTest,
 
 class PersistentPermissionsSiteSettingsHandlerTest
     : public SiteSettingsHandlerBaseTest {
-  void SetUp() override {
-    SiteSettingsHandlerBaseTest::SetUp();
-    handler_ = std::make_unique<SiteSettingsHandler>(&profile_);
-    handler_->set_web_ui(web_ui());
-    handler_->AllowJavascript();
-    web_ui()->ClearTrackedCalls();
-  }
-
-  void TearDown() override { handler_->DisallowJavascript(); }
-
  public:
   PersistentPermissionsSiteSettingsHandlerTest() {
     feature_list_.InitAndEnableFeature(
         features::kFileSystemAccessPersistentPermissions);
   }
-
- protected:
-  TestingProfile profile_;
-  std::unique_ptr<SiteSettingsHandler> handler_;
 
  private:
   base::test::ScopedFeatureList feature_list_;
@@ -4064,7 +4044,7 @@ class PersistentPermissionsSiteSettingsHandlerTest
 TEST_F(PersistentPermissionsSiteSettingsHandlerTest,
        HandleGetFileSystemGrants) {
   ChromeFileSystemAccessPermissionContext* context =
-      FileSystemAccessPermissionContextFactory::GetForProfile(&profile_);
+      FileSystemAccessPermissionContextFactory::GetForProfile(profile());
 
   auto kTestOrigin1 = url::Origin::Create(GURL("https://www.a.com"));
   auto kTestOrigin2 = url::Origin::Create(GURL("https://www.b.com"));
@@ -4106,29 +4086,29 @@ TEST_F(PersistentPermissionsSiteSettingsHandlerTest,
   EXPECT_EQ(kTestOrigin1Grants.directory_write_grants.size(), 0UL);
   EXPECT_EQ(kTestOrigin2Grants.directory_write_grants.size(), 1UL);
 
-  base::Value::List get_file_system_permissions_args;
+  base::ListValue get_file_system_permissions_args;
   get_file_system_permissions_args.Append(kCallbackId);
 
-  handler_->HandleGetFileSystemGrants(get_file_system_permissions_args);
+  handler()->HandleGetFileSystemGrants(get_file_system_permissions_args);
   const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-  const base::Value::List& grants = data.arg3()->GetList();
+  const base::ListValue& grants = data.arg3()->GetList();
 
   EXPECT_EQ(grants.size(), 2UL);
-  const base::Value::Dict& first_grant = grants[0].GetDict();
-  const base::Value::Dict& second_grant = grants[1].GetDict();
+  const base::DictValue& first_grant = grants[0].GetDict();
+  const base::DictValue& second_grant = grants[1].GetDict();
   EXPECT_EQ(CHECK_DEREF(first_grant.FindString(site_settings::kOrigin)),
             "https://www.a.com/");
   EXPECT_EQ(CHECK_DEREF(second_grant.FindString(site_settings::kOrigin)),
             "https://www.b.com/");
 
-  const base::Value::List* kTestOrigin1ViewGrants =
+  const base::ListValue* kTestOrigin1ViewGrants =
       first_grant.FindList(site_settings::kFileSystemViewGrants);
-  const base::Value::List* kTestOrigin1EditGrants =
+  const base::ListValue* kTestOrigin1EditGrants =
       first_grant.FindList(site_settings::kFileSystemEditGrants);
 
-  const base::Value::List* kTestOrigin2ViewGrants =
+  const base::ListValue* kTestOrigin2ViewGrants =
       second_grant.FindList(site_settings::kFileSystemViewGrants);
-  const base::Value::List* kTestOrigin2EditGrants =
+  const base::ListValue* kTestOrigin2EditGrants =
       second_grant.FindList(site_settings::kFileSystemEditGrants);
 
   // Checks that the grants for test origins are populated as expected.
@@ -4164,7 +4144,7 @@ TEST_F(PersistentPermissionsSiteSettingsHandlerTest,
 TEST_F(PersistentPermissionsSiteSettingsHandlerTest,
        HandleRevokeFileSystemGrant) {
   ChromeFileSystemAccessPermissionContext* context =
-      FileSystemAccessPermissionContextFactory::GetForProfile(&profile_);
+      FileSystemAccessPermissionContextFactory::GetForProfile(profile());
 
   auto kTestOrigin1 = url::Origin::Create(GURL("https://www.a.com"));
   auto kTestOrigin2 = url::Origin::Create(GURL("https://www.b.com"));
@@ -4194,17 +4174,17 @@ TEST_F(PersistentPermissionsSiteSettingsHandlerTest,
           kTestOrigin2, content::PathInfo(kTestPath4),
           ChromeFileSystemAccessPermissionContext::HandleType::kDirectory);
 
-  base::Value::List revoke_origin1_grant_permissions_args;
+  base::ListValue revoke_origin1_grant_permissions_args;
   revoke_origin1_grant_permissions_args.Append("https://www.a.com");
   revoke_origin1_grant_permissions_args.Append("/a/b");
 
-  base::Value::List get_file_system_grants_permissions_args;
+  base::ListValue get_file_system_grants_permissions_args;
   get_file_system_grants_permissions_args.Append(kCallbackId);
 
-  handler_->HandleRevokeFileSystemGrant(revoke_origin1_grant_permissions_args);
-  handler_->HandleGetFileSystemGrants(get_file_system_grants_permissions_args);
+  handler()->HandleRevokeFileSystemGrant(revoke_origin1_grant_permissions_args);
+  handler()->HandleGetFileSystemGrants(get_file_system_grants_permissions_args);
   const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-  const base::Value::List& grants = data.arg3()->GetList();
+  const base::ListValue& grants = data.arg3()->GetList();
 
   // After revoking the `file_read_grant` for kTestOrigin1, only one view grant
   // should remain when retrieving the file system grants for kTestOrigin1.
@@ -4219,15 +4199,15 @@ TEST_F(PersistentPermissionsSiteSettingsHandlerTest,
   // In this case, for kTestOrigin2, only the directory write grant for
   // kTestPath2 is revoked, and the directory write grant with kTestPath4
   // remains in the `directory_write_grants` list.
-  base::Value::List revoke_origin2_grant_permissions_args;
+  base::ListValue revoke_origin2_grant_permissions_args;
   revoke_origin2_grant_permissions_args.Append("https://www.b.com");
   revoke_origin2_grant_permissions_args.Append("/e/");
 
-  handler_->HandleRevokeFileSystemGrant(revoke_origin2_grant_permissions_args);
-  handler_->HandleGetFileSystemGrants(get_file_system_grants_permissions_args);
+  handler()->HandleRevokeFileSystemGrant(revoke_origin2_grant_permissions_args);
+  handler()->HandleGetFileSystemGrants(get_file_system_grants_permissions_args);
   const content::TestWebUI::CallData& updated_data =
       *web_ui()->call_data().back();
-  const base::Value::List& updated_grants = updated_data.arg3()->GetList();
+  const base::ListValue& updated_grants = updated_data.arg3()->GetList();
 
   EXPECT_EQ(updated_grants[1]
                 .GetDict()
@@ -4246,7 +4226,7 @@ TEST_F(PersistentPermissionsSiteSettingsHandlerTest,
 TEST_F(PersistentPermissionsSiteSettingsHandlerTest,
        HandleRevokeFileSystemGrants) {
   ChromeFileSystemAccessPermissionContext* context =
-      FileSystemAccessPermissionContextFactory::GetForProfile(&profile_);
+      FileSystemAccessPermissionContextFactory::GetForProfile(profile());
 
   auto kTestOrigin1 = url::Origin::Create(GURL("https://www.a.com"));
   auto kTestOrigin2 = url::Origin::Create(GURL("https://www.b.com"));
@@ -4275,26 +4255,26 @@ TEST_F(PersistentPermissionsSiteSettingsHandlerTest,
           kTestOrigin2, content::PathInfo(kTestPath4),
           ChromeFileSystemAccessPermissionContext::HandleType::kDirectory);
 
-  base::Value::List get_file_system_grants_permissions_args;
+  base::ListValue get_file_system_grants_permissions_args;
   get_file_system_grants_permissions_args.Append(kCallbackId);
 
-  handler_->HandleGetFileSystemGrants(get_file_system_grants_permissions_args);
+  handler()->HandleGetFileSystemGrants(get_file_system_grants_permissions_args);
   const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-  const base::Value::List& grants = data.arg3()->GetList();
+  const base::ListValue& grants = data.arg3()->GetList();
 
   // The number of entries in grants is equal to the number of origins with
   // permission grants, before revoking grants for a given origin.
   EXPECT_EQ(grants.size(), 2UL);
 
-  base::Value::List revoke_origin1_grants_permissions_args;
+  base::ListValue revoke_origin1_grants_permissions_args;
   revoke_origin1_grants_permissions_args.Append("https://www.a.com");
 
-  handler_->HandleRevokeFileSystemGrants(
+  handler()->HandleRevokeFileSystemGrants(
       revoke_origin1_grants_permissions_args);
-  handler_->HandleGetFileSystemGrants(get_file_system_grants_permissions_args);
+  handler()->HandleGetFileSystemGrants(get_file_system_grants_permissions_args);
   const content::TestWebUI::CallData& updated_data =
       *web_ui()->call_data().back();
-  const base::Value::List& updated_grants = updated_data.arg3()->GetList();
+  const base::ListValue& updated_grants = updated_data.arg3()->GetList();
 
   // All grants are revoked for kTestOrigin1, and the grants for kTestOrigin2
   // are unaffected.
@@ -4312,138 +4292,10 @@ TEST_F(PersistentPermissionsSiteSettingsHandlerTest,
   EXPECT_EQ(updated_data.arg1()->GetString(), kCallbackId);
 }
 
-#if BUILDFLAG(IS_CHROMEOS)
-class SmartCardReaderPermissionsSiteSettingsHandlerTest
-    : public SiteSettingsHandlerBaseTest {
-  void SetUp() override {
-    SiteSettingsHandlerBaseTest::SetUp();
-    handler_ = std::make_unique<SiteSettingsHandler>(profile());
-    handler_->set_web_ui(web_ui());
-    handler_->AllowJavascript();
-    web_ui()->ClearTrackedCalls();
-  }
-
-  void TearDown() override {
-    SiteSettingsHandlerBaseTest::TearDown();
-    handler_->DisallowJavascript();
-  }
-
- protected:
-  void GrantPersistentReaderPermission(SmartCardPermissionContext& context,
-                                       const url::Origin& origin,
-                                       const std::string& reader_name) {
-    return context.GrantPersistentReaderPermission(origin, reader_name);
-  }
-
- protected:
-  std::unique_ptr<SiteSettingsHandler> handler_;
-
- private:
-  base::test::ScopedFeatureList feature_list_{blink::features::kSmartCard};
-};
-
-TEST_F(SmartCardReaderPermissionsSiteSettingsHandlerTest,
-       HandleGetSmartCardReaderGrants) {
-  SmartCardPermissionContext& context =
-      SmartCardPermissionContextFactory::GetForProfile(*profile());
-
-  const auto kTestOrigin0 = url::Origin::Create(
-      GURL("isolated-app://"
-           "amoiebz32b7o24tilu257xne2yf3nkblkploanxzm7ebeglseqpfeaacai/"));
-  const auto kTestOrigin1 =
-      url::Origin::Create(GURL("https://www.example.com"));
-  const std::string kTestOrigin1DisplayName = "www.example.com";
-
-  const std::string kReader0 = "Reader 0";
-  const std::string kReader1 = "Reader 1";
-
-  GrantPersistentReaderPermission(context, kTestOrigin0, kReader0);
-  GrantPersistentReaderPermission(context, kTestOrigin0, kReader1);
-  GrantPersistentReaderPermission(context, kTestOrigin1, kReader1);
-  context.FlushScheduledSaveSettingsCalls();
-
-  handler_->HandleGetSmartCardReaderGrants(
-      base::Value::List().Append(kCallbackId));
-
-  EXPECT_EQ(
-      web_ui()->call_data().back()->arg3()->GetList(),
-      base::Value::List()
-          .Append(base::Value::Dict()
-                      .Set(site_settings::kReaderName, kReader0)
-                      .Set(site_settings::kOrigins,
-                           base::Value::List().Append(
-                               base::Value::Dict()
-                                   .Set(site_settings::kOrigin,
-                                        kTestOrigin0.Serialize())
-                                   .Set(site_settings::kDisplayName,
-                                        kTestOrigin0.Serialize()))))
-          .Append(base::Value::Dict()
-                      .Set(site_settings::kReaderName, kReader1)
-                      .Set(site_settings::kOrigins,
-                           base::Value::List()
-                               .Append(base::Value::Dict()
-                                           .Set(site_settings::kOrigin,
-                                                kTestOrigin0.Serialize())
-                                           .Set(site_settings::kDisplayName,
-                                                kTestOrigin0.Serialize()))
-                               .Append(base::Value::Dict()
-                                           .Set(site_settings::kOrigin,
-                                                kTestOrigin1.Serialize())
-                                           .Set(site_settings::kDisplayName,
-                                                kTestOrigin1DisplayName)))));
-}
-
-TEST_F(SmartCardReaderPermissionsSiteSettingsHandlerTest,
-       HandleRevokeAllSmartCardReaderGrants) {
-  SmartCardPermissionContext& context =
-      SmartCardPermissionContextFactory::GetForProfile(*profile());
-
-  const auto kTestOrigin1 = url::Origin::Create(
-      GURL("isolated-app://"
-           "amoiebz32b7o24tilu257xne2yf3nkblkploanxzm7ebeglseqpfeaacai/"));
-  const auto kTestOrigin2 = url::Origin::Create(
-      GURL("isolated-app://"
-           "anayaszofsyqapbofoli7ljxoxkp32qkothweire2o6t7xy6taz6oaacai/"));
-
-  const std::string kReader1 = "Reader 1";
-  const std::string kReader2 = "Reader 2";
-
-  GrantPersistentReaderPermission(context, kTestOrigin1, kReader1);
-  GrantPersistentReaderPermission(context, kTestOrigin1, kReader2);
-  GrantPersistentReaderPermission(context, kTestOrigin2, kReader2);
-  context.FlushScheduledSaveSettingsCalls();
-
-  EXPECT_EQ(context.GetAllGrantedObjects().size(), 3UL);
-  handler_->HandleRevokeAllSmartCardReaderGrants(base::Value::List());
-  context.FlushScheduledSaveSettingsCalls();
-  EXPECT_TRUE(context.GetAllGrantedObjects().empty());
-}
-
-TEST_F(SmartCardReaderPermissionsSiteSettingsHandlerTest,
-       HandleRevokeSmartCardReaderGrant) {
-  SmartCardPermissionContext& context =
-      SmartCardPermissionContextFactory::GetForProfile(*profile());
-
-  const auto kTestOrigin1 = url::Origin::Create(
-      GURL("isolated-app://"
-           "amoiebz32b7o24tilu257xne2yf3nkblkploanxzm7ebeglseqpfeaacai/"));
-  const std::string kReader1 = "Reader 1";
-
-  GrantPersistentReaderPermission(context, kTestOrigin1, kReader1);
-  context.FlushScheduledSaveSettingsCalls();
-
-  EXPECT_EQ(context.GetAllGrantedObjects().size(), 1UL);
-  handler_->HandleRevokeSmartCardReaderGrant(
-      base::Value::List().Append(kReader1).Append(kTestOrigin1.Serialize()));
-  context.FlushScheduledSaveSettingsCalls();
-  EXPECT_TRUE(context.GetAllGrantedObjects().empty());
-}
-#endif  // BUILDFLAG(IS_CHROMEOS)
-
 namespace {
 
 std::vector<std::string> GetExceptionDisplayNames(
-    const base::Value::List& exceptions) {
+    const base::ListValue& exceptions) {
   std::vector<std::string> display_names;
   for (const base::Value& exception : exceptions) {
     const std::string* display_name =
@@ -4488,7 +4340,7 @@ class SiteSettingsHandlerChooserExceptionTest
   // and return the exception list received by the WebUI.
   void ValidateChooserExceptionList(const std::string& chooser_type,
                                     size_t expected_total_calls) {
-    base::Value::List args;
+    base::ListValue args;
     args.Append(kCallbackId);
     args.Append(chooser_type);
 
@@ -4511,7 +4363,7 @@ class SiteSettingsHandlerChooserExceptionTest
     ASSERT_TRUE(data.arg3()->is_list());
   }
 
-  const base::Value::List& GetChooserExceptionListFromWebUiCallData(
+  const base::ListValue& GetChooserExceptionListFromWebUiCallData(
       const std::string& chooser_type,
       size_t expected_total_calls) {
     ValidateChooserExceptionList(chooser_type, expected_total_calls);
@@ -4520,9 +4372,9 @@ class SiteSettingsHandlerChooserExceptionTest
 
   // Iterate through the exception's sites array and return true if a site
   // exception matches |requesting_origin| and |embedding_origin|.
-  bool ChooserExceptionContainsSiteException(const base::Value::Dict& exception,
+  bool ChooserExceptionContainsSiteException(const base::DictValue& exception,
                                              std::string_view origin) {
-    const base::Value::List* sites = exception.FindList(site_settings::kSites);
+    const base::ListValue* sites = exception.FindList(site_settings::kSites);
     if (!sites) {
       return false;
     }
@@ -4543,10 +4395,9 @@ class SiteSettingsHandlerChooserExceptionTest
   // Iterate through the |exception_list| array and return true if there is a
   // chooser exception with |display_name| that contains a site exception for
   // |origin|.
-  bool ChooserExceptionContainsSiteException(
-      const base::Value::List& exceptions,
-      std::string_view display_name,
-      std::string_view origin) {
+  bool ChooserExceptionContainsSiteException(const base::ListValue& exceptions,
+                                             std::string_view display_name,
+                                             std::string_view origin) {
     for (const auto& exception : exceptions) {
       const std::string* exception_display_name =
           exception.GetDict().FindString(site_settings::kDisplayName);
@@ -4576,7 +4427,7 @@ class SiteSettingsHandlerChooserExceptionTest
     const std::string group_name(
         site_settings::ContentSettingsTypeToGroupName(content_type()));
 
-    const base::Value::List& exceptions =
+    const base::ListValue& exceptions =
         GetChooserExceptionListFromWebUiCallData(group_name,
                                                  /*expected_total_calls=*/1u);
 
@@ -4670,7 +4521,7 @@ class SiteSettingsHandlerChooserExceptionTest
     // The objects returned by GetChooserExceptionListFromProfile should also
     // include the incognito permissions.
     {
-      const base::Value::List& exceptions =
+      const base::ListValue& exceptions =
           GetChooserExceptionListFromWebUiCallData(group_name,
                                                    /*expected_total_calls=*/1u);
       switch (content_type()) {
@@ -4713,7 +4564,7 @@ class SiteSettingsHandlerChooserExceptionTest
     EXPECT_EQ(web_ui()->call_data().size(), 2u);
 
     {
-      const base::Value::List& exceptions =
+      const base::ListValue& exceptions =
           GetChooserExceptionListFromWebUiCallData(group_name,
                                                    /*expected_total_calls=*/3u);
       switch (content_type()) {
@@ -4771,7 +4622,7 @@ class SiteSettingsHandlerChooserExceptionTest
         kGoogleUrl.DeprecatedGetOriginAsURL().spec();
 
     {
-      const base::Value::List& exceptions =
+      const base::ListValue& exceptions =
           GetChooserExceptionListFromWebUiCallData(group_name,
                                                    /*expected_total_calls=*/1u);
       switch (content_type()) {
@@ -4807,7 +4658,7 @@ class SiteSettingsHandlerChooserExceptionTest
     // User granted USB permissions for devices also containing policy
     // permissions should be able to be reset without removing the chooser
     // exception object from the list.
-    base::Value::List args;
+    base::ListValue args;
     args.Append(group_name);
     args.Append(kGoogleOriginStr);
     args.Append(GetPersistentDeviceValueForOrigin(kGoogleOrigin));
@@ -4825,7 +4676,7 @@ class SiteSettingsHandlerChooserExceptionTest
     {
       // The exception list size should not have been reduced since there is
       // still a policy granted permission for "persistent-device".
-      const base::Value::List& exceptions =
+      const base::ListValue& exceptions =
           GetChooserExceptionListFromWebUiCallData(group_name,
                                                    /*expected_total_calls=*/4u);
       switch (content_type()) {
@@ -4889,7 +4740,7 @@ class SiteSettingsHandlerChooserExceptionTest
     // contentSettingChooserPermissionChanged to fire.
     EXPECT_EQ(web_ui()->call_data().size(), 6u);
     {
-      const base::Value::List& exceptions =
+      const base::ListValue& exceptions =
           GetChooserExceptionListFromWebUiCallData(group_name,
                                                    /*expected_total_calls=*/7u);
       switch (content_type()) {
@@ -4958,7 +4809,7 @@ class SiteSettingsHandlerChooserExceptionTest
     // contentSettingChooserPermissionChanged to fire.
     EXPECT_EQ(web_ui()->call_data().size(), 9u);
     {
-      const base::Value::List& exceptions =
+      const base::ListValue& exceptions =
           GetChooserExceptionListFromWebUiCallData(
               group_name, /*expected_total_calls=*/10u);
       switch (content_type()) {
@@ -5007,7 +4858,7 @@ class SiteSettingsHandlerChooserExceptionTest
         site_settings::ContentSettingsTypeToGroupName(content_type()));
 
     {
-      const base::Value::List& exceptions =
+      const base::ListValue& exceptions =
           GetChooserExceptionListFromWebUiCallData(group_name,
                                                    /*expected_total_calls=*/1u);
       switch (content_type()) {
@@ -5033,7 +4884,7 @@ class SiteSettingsHandlerChooserExceptionTest
     }
 
     // Clear data for kYoutubeOrigin. The permission should be revoked.
-    base::Value::List args;
+    base::ListValue args;
     args.Append(kYoutubeOriginStr);
     args.Append(base::Value());
     args.Append(
@@ -5051,7 +4902,7 @@ class SiteSettingsHandlerChooserExceptionTest
     // * contentSettingsSitePermissionChanged again for `content_type()`
     EXPECT_EQ(3u, web_ui()->call_data().size());
     {
-      const base::Value::List& exceptions =
+      const base::ListValue& exceptions =
           GetChooserExceptionListFromWebUiCallData(group_name,
                                                    /*expected_total_calls=*/4u);
       switch (content_type()) {
@@ -5088,7 +4939,7 @@ class SiteSettingsHandlerChooserExceptionTest
         site_settings::ContentSettingsTypeToGroupName(content_type()));
 
     {
-      const base::Value::List& exceptions =
+      const base::ListValue& exceptions =
           GetChooserExceptionListFromWebUiCallData(group_name,
                                                    /*expected_total_calls=*/1u);
       switch (content_type()) {
@@ -5111,7 +4962,7 @@ class SiteSettingsHandlerChooserExceptionTest
     }
 
     // Clear data for kGoogleOrigin.
-    base::Value::List args;
+    base::ListValue args;
     args.Append(kGoogleOriginStr);
     args.Append(base::Value());
     args.Append(
@@ -5124,7 +4975,7 @@ class SiteSettingsHandlerChooserExceptionTest
 
     EXPECT_EQ(1u, web_ui()->call_data().size());
     {
-      const base::Value::List& exceptions =
+      const base::ListValue& exceptions =
           GetChooserExceptionListFromWebUiCallData(group_name,
                                                    /*expected_total_calls=*/2u);
       switch (content_type()) {
@@ -6084,14 +5935,14 @@ TEST_F(SiteSettingsHandlerTest, HandleClearSiteGroupDataAndCookies) {
                 IsEtldPlus1(expected_etld_plus1));
   };
 
-  base::Value::List storage_and_cookie_list = GetOnStorageFetchedSentList();
+  base::ListValue storage_and_cookie_list = GetOnStorageFetchedSentList();
   EXPECT_EQ(4U, storage_and_cookie_list.size());
   verify_site_group(storage_and_cookie_list[0], "example.com");
   verify_site_group(storage_and_cookie_list[1], "google.com");
   verify_site_group(storage_and_cookie_list[2], "google.com.au");
   verify_site_group(storage_and_cookie_list[3], "ungrouped.com");
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(GroupingKey::CreateFromEtldPlus1("example.com").Serialize());
   handler()->HandleClearSiteGroupDataAndCookies(args);
 
@@ -6176,11 +6027,11 @@ TEST_F(SiteSettingsHandlerTest, ClearSiteSpecificMediaLicenses) {
   // In the beginning, there should be nothing stored in the origin data.
   ASSERT_EQ(0u, user_prefs->GetDict(prefs::kMediaCdmOriginData).size());
 
-  auto entry_google = base::Value::Dict().Set(
+  auto entry_google = base::DictValue().Set(
       "https://www.google.com/",
       base::UnguessableTokenToValue(base::UnguessableToken::Create()));
 
-  base::Value::Dict entry_example;
+  base::DictValue entry_example;
   entry_example.Set(
       "https://www.example.com/",
       base::UnguessableTokenToValue(base::UnguessableToken::Create()));
@@ -6188,15 +6039,15 @@ TEST_F(SiteSettingsHandlerTest, ClearSiteSpecificMediaLicenses) {
   {
     ScopedDictPrefUpdate update(user_prefs, prefs::kMediaCdmOriginData);
 
-    base::Value::Dict& dict = update.Get();
+    base::DictValue& dict = update.Get();
     dict.Set("https://www.google.com/", std::move(entry_google));
     dict.Set("https://www.example.com/", std::move(entry_example));
   }
   // The code above adds origin data for both google and example.com
   EXPECT_EQ(2u, user_prefs->GetDict(prefs::kMediaCdmOriginData).size());
 
-  base::Value::List args;
-  args = base::Value::List();
+  base::ListValue args;
+  args = base::ListValue();
   args.Append("https://www.google.com/");
   handler()->HandleClearUnpartitionedUsage(args);
 
@@ -6228,11 +6079,11 @@ TEST_F(SiteSettingsHandlerTest, ClearClientHints) {
   base::Value client_hint_platform_version(14);
   base::Value client_hint_bitness(16);
 
-  base::Value::List client_hints_list;
+  base::ListValue client_hints_list;
   client_hints_list.Append(std::move(client_hint_platform_version));
   client_hints_list.Append(std::move(client_hint_bitness));
 
-  base::Value::Dict client_hints_dictionary;
+  base::DictValue client_hints_dictionary;
   client_hints_dictionary.Set(client_hints::kClientHintsSettingKey,
                               std::move(client_hints_list));
 
@@ -6244,7 +6095,7 @@ TEST_F(SiteSettingsHandlerTest, ClearClientHints) {
   }
 
   // Clear at the eTLD+1 level and ensure affected origins are cleared.
-  base::Value::List args;
+  base::ListValue args;
   args.Append(GroupingKey::CreateFromEtldPlus1("example.com").Serialize());
   handler()->HandleClearSiteGroupDataAndCookies(args);
   ContentSettingsForOneType client_hints_settings =
@@ -6312,7 +6163,7 @@ TEST_F(SiteSettingsHandlerTest, ClearReducedAcceptLanguage) {
       HostContentSettingsMapFactory::GetForProfile(profile());
 
   std::string language = "en-us";
-  base::Value::Dict accept_language_dictionary;
+  base::DictValue accept_language_dictionary;
   accept_language_dictionary.Set("reduce-accept-language", language);
 
   // Add setting for the hosts.
@@ -6323,7 +6174,7 @@ TEST_F(SiteSettingsHandlerTest, ClearReducedAcceptLanguage) {
   }
 
   // Clear at the eTLD+1 level and ensure affected origins are cleared.
-  base::Value::List args;
+  base::ListValue args;
   args.Append(GroupingKey::CreateFromEtldPlus1("example.com").Serialize());
   handler()->HandleClearSiteGroupDataAndCookies(args);
   ContentSettingsForOneType accept_language_settings =
@@ -6377,9 +6228,9 @@ TEST_F(SiteSettingsHandlerTest, ClearReducedAcceptLanguage) {
   EXPECT_EQ(0U, accept_language_settings.size());
 }
 
-TEST_F(SiteSettingsHandlerTest, ClearDurableStorage) {
-  // Confirm that when the user clears durable storage or the eTLD+1
-  // group, durable storage are also cleared.
+TEST_F(SiteSettingsHandlerTest, ClearPersistentStorage) {
+  // Confirm that when the user clears persistent storage or the eTLD+1
+  // group, persistent storage are also cleared.
   SetupModel();
   handler()->OnStorageFetched();
 
@@ -6396,19 +6247,19 @@ TEST_F(SiteSettingsHandlerTest, ClearDurableStorage) {
   // Add setting for the hosts.
   for (const auto& host : hosts) {
     host_content_settings_map->SetContentSettingDefaultScope(
-        host, GURL(), ContentSettingsType::DURABLE_STORAGE,
+        host, GURL(), ContentSettingsType::PERSISTENT_STORAGE,
         ContentSetting::CONTENT_SETTING_ALLOW);
   }
 
   // Clear at the eTLD+1 level and ensure affected origins are cleared.
-  base::Value::List args;
+  base::ListValue args;
   args.Append(GroupingKey::CreateFromEtldPlus1("example.com").Serialize());
   handler()->HandleClearSiteGroupDataAndCookies(args);
   ContentSettingsForOneType settings =
       host_content_settings_map->GetSettingsForOneType(
-          ContentSettingsType::DURABLE_STORAGE);
+          ContentSettingsType::PERSISTENT_STORAGE);
 
-  // ContentSettingsType::DURABLE_STORAGE has a default settings type for the
+  // ContentSettingsType::PERSISTENT_STORAGE has a default settings type for the
   // wildcard '*' set to BLOCK. Here, we expect 2 but we put 3.
   EXPECT_EQ(3U, settings.size());
 
@@ -6434,9 +6285,9 @@ TEST_F(SiteSettingsHandlerTest, ClearDurableStorage) {
 
   // Validate the reduce accept language has been cleared.
   settings = host_content_settings_map->GetSettingsForOneType(
-      ContentSettingsType::DURABLE_STORAGE);
+      ContentSettingsType::PERSISTENT_STORAGE);
 
-  // ContentSettingsType::DURABLE_STORAGE has a default settings type for the
+  // ContentSettingsType::PERSISTENT_STORAGE has a default settings type for the
   // wildcard '*' set to BLOCK. Here, we expect 1 but we put 2.
   EXPECT_EQ(2U, settings.size());
 
@@ -6449,17 +6300,17 @@ TEST_F(SiteSettingsHandlerTest, ClearDurableStorage) {
             settings.at(0).setting_value);
 
   // Clear unpartitioned usage data through HTTPS scheme, make sure https site
-  // durable storage have been cleared when the specific origin HTTPS
+  // persistent storage have been cleared when the specific origin HTTPS
   // scheme exist.
   args.clear();
   args.Append("http://www.google.com/");
   handler()->HandleClearUnpartitionedUsage(args);
 
-  // Validate the durable storage has been cleared.
+  // Validate the persistent storage has been cleared.
   settings = host_content_settings_map->GetSettingsForOneType(
-      ContentSettingsType::DURABLE_STORAGE);
+      ContentSettingsType::PERSISTENT_STORAGE);
 
-  // ContentSettingsType::DURABLE_STORAGE has a default settings type for the
+  // ContentSettingsType::PERSISTENT_STORAGE has a default settings type for the
   // wildcard '*' set to BLOCK. Therefore, when there's only one rule, it means
   // that there are none.
   EXPECT_EQ(1U, settings.size());
@@ -6493,7 +6344,7 @@ TEST_F(SiteSettingsHandlerTest, HandleClearPartitionedUsage) {
       handler()->GetBrowsingDataModelForTesting(),
       expected_browsing_data_model_entries);
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append("https://www.example.com/");
   args.Append(GroupingKey::CreateFromEtldPlus1("google.com").Serialize());
   handler()->HandleClearPartitionedUsage(args);
@@ -6510,7 +6361,7 @@ TEST_F(SiteSettingsHandlerTest, HandleClearPartitionedUsage) {
 }
 
 TEST_F(SiteSettingsHandlerTest, HandleGetRwsMembershipLabel) {
-  base::Value::List args;
+  base::ListValue args;
   args.Append("getRwsMembershipLabel");
   args.Append(5);
   args.Append("google.com");
@@ -6525,7 +6376,7 @@ TEST_F(SiteSettingsHandlerTest, HandleGetRwsMembershipLabel) {
 
 TEST_F(SiteSettingsHandlerTest, HandleGetFormattedBytes) {
   const double size = 120000000000;
-  base::Value::List get_args;
+  base::ListValue get_args;
   get_args.Append(kCallbackId);
   get_args.Append(size);
   handler()->HandleGetFormattedBytes(get_args);
@@ -6535,7 +6386,8 @@ TEST_F(SiteSettingsHandlerTest, HandleGetFormattedBytes) {
   EXPECT_EQ("cr.webUIResponse", data.function_name());
   EXPECT_EQ(kCallbackId, data.arg1()->GetString());
   ASSERT_TRUE(data.arg2()->GetBool());
-  EXPECT_EQ(base::UTF16ToUTF8(ui::FormatBytes(int64_t(size))),
+  EXPECT_EQ(base::UTF16ToUTF8(
+                ui::FormatBytes(base::ByteSize(static_cast<uint64_t>(size)))),
             data.arg3()->GetString());
 }
 
@@ -6559,7 +6411,7 @@ TEST_F(SiteSettingsHandlerTest, HandleGetUsageInfo) {
             std::distance(handler()->GetBrowsingDataModelForTesting()->begin(),
                           handler()->GetBrowsingDataModelForTesting()->end()));
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append("http://www.example.com");
   handler()->HandleFetchUsageTotal(args);
   handler()->ServicePendingRequests();
@@ -6620,7 +6472,7 @@ TEST_F(SiteSettingsHandlerTest, RelatedWebsiteSetsMembership) {
   EXPECT_EQ("onStorageListFetched", data.arg1()->GetString());
 
   ASSERT_TRUE(data.arg2()->is_list());
-  const base::Value::List& storage_and_cookie_list = data.arg2()->GetList();
+  const base::ListValue& storage_and_cookie_list = data.arg2()->GetList();
   EXPECT_EQ(4U, storage_and_cookie_list.size());
 
   auto related_website_sets = GetTestRelatedWebsiteSets();
@@ -6634,7 +6486,7 @@ TEST_F(SiteSettingsHandlerTest, IsolatedWebAppUsageInfo) {
       "aerugqztij5biqquuk3mfwpsaibuegaqcitgfchwuosuofdjabzqaaic/";
   SetupModelWithIsolatedWebAppData({{iwa_url, 1000}});
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(iwa_url);
   handler()->HandleFetchUsageTotal(args);
   handler()->ServicePendingRequests();
@@ -6662,17 +6514,17 @@ TEST_F(SiteSettingsHandlerTest, IsolatedWebAppClearSiteGroupDataAndCookies) {
     EXPECT_THAT(CHECK_DEREF(site_group.GetDict().FindString("groupingKey")),
                 IsOrigin(expected_origin));
     ASSERT_EQ(1U, site_group.GetDict().FindList("origins")->size());
-    const base::Value::Dict& origin_info =
+    const base::DictValue& origin_info =
         site_group.GetDict().FindList("origins")->front().GetDict();
     EXPECT_EQ(expected_usage, origin_info.FindDouble("usage").value());
   };
 
-  base::Value::List all_sites_list = GetOnStorageFetchedSentList();
+  base::ListValue all_sites_list = GetOnStorageFetchedSentList();
   EXPECT_EQ(2U, all_sites_list.size());
   verify_site_group(all_sites_list[0], iwa_url1, 1000);
   verify_site_group(all_sites_list[1], iwa_url2, 2000);
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(GroupingKey::Create(url::Origin::Create(iwa_url1)).Serialize());
   handler()->HandleClearSiteGroupDataAndCookies(args);
 
@@ -6687,7 +6539,7 @@ TEST_F(SiteSettingsHandlerTest, IsolatedWebAppClearUnpartitionedUsage) {
       "abcdefztij5biqquuk3mfwpsaibuegaqcitgfchwuosuofdjabzqaaic/");
   SetupModelWithIsolatedWebAppData({{iwa_url.spec(), 1000}});
 
-  base::Value::List usage_args;
+  base::ListValue usage_args;
   usage_args.Append(iwa_url.spec());
   handler()->HandleFetchUsageTotal(usage_args);
   handler()->ServicePendingRequests();
@@ -6698,7 +6550,7 @@ TEST_F(SiteSettingsHandlerTest, IsolatedWebAppClearUnpartitionedUsage) {
       /*expected_cookie_string=*/"",
       /*expected_rws_member_count_string=*/"", /*expected_rws_policy=*/false);
 
-  base::Value::List clear_args;
+  base::ListValue clear_args;
   clear_args.Append(iwa_url.spec());
   handler()->HandleClearUnpartitionedUsage(clear_args);
 
@@ -6721,7 +6573,7 @@ TEST_F(SiteSettingsHandlerTest, SiteExceptionScopeTypeMetrics) {
   tester.ExpectTotalCount(kScopeTypeHistogram, 0);
 
   {
-    base::Value::List set_args;
+    base::ListValue set_args;
     set_args.Append("https://www.blocked.com:443");  // Primary pattern.
     set_args.Append(std::string());                  // Secondary pattern.
     set_args.Append(kNotifications);
@@ -6743,7 +6595,7 @@ TEST_F(SiteSettingsHandlerTest, SiteExceptionScopeTypeMetrics) {
   }
 
   {
-    base::Value::List set_args;
+    base::ListValue set_args;
     set_args.Append("https://[*.]blocked.com:443");  // Primary pattern.
     set_args.Append(std::string());                  // Secondary pattern.
     set_args.Append(kCookies);
@@ -6761,29 +6613,6 @@ TEST_F(SiteSettingsHandlerTest, SiteExceptionScopeTypeMetrics) {
         kContentSettingTypeHistogram,
         content_settings_uma_util::ContentSettingTypeToHistogramValue(
             ContentSettingsType::COOKIES),
-        1 /* expected_count */);
-  }
-
-  {
-    base::Value::List set_args;
-    set_args.Append("*");                        // Primary pattern.
-    set_args.Append("https://[*.]blocked.com");  // Secondary pattern.
-    set_args.Append(kTrackingProtection);
-    set_args.Append(
-        content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
-    set_args.Append(false);  // Incognito.
-
-    handler()->HandleSetCategoryPermissionForPattern(set_args);
-    ASSERT_EQ(4U, web_ui()->call_data().size());
-
-    tester.ExpectBucketCount(
-        kScopeTypeHistogram,
-        ContentSettingsPattern::Scope::kWithDomainAndPortWildcard,
-        1 /* expected_count */);
-    tester.ExpectBucketCount(
-        kContentSettingTypeHistogram,
-        content_settings_uma_util::ContentSettingTypeToHistogramValue(
-            ContentSettingsType::TRACKING_PROTECTION),
         1 /* expected_count */);
   }
 }
@@ -6806,7 +6635,7 @@ TEST_P(SiteSettingsGlobalPermissionTest, GetSystemDeniedPermissions) {
   system_permission_settings::ScopedSettingsForTesting geo_settings(
       ContentSettingsType::GEOLOCATION, GeoBlocked());
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(kCallbackId);
   handler()->HandleGetSystemDeniedPermissions(args);
   EXPECT_LT(0u, CHECK_DEREF(web_ui()).call_data().size());
@@ -6815,7 +6644,7 @@ TEST_P(SiteSettingsGlobalPermissionTest, GetSystemDeniedPermissions) {
   EXPECT_EQ(base::Value(kCallbackId), CHECK_DEREF(call_data.arg1()));
   EXPECT_EQ(base::Value(true), CHECK_DEREF(call_data.arg2()));
 
-  base::Value::List expected_result;
+  base::ListValue expected_result;
   if (CamBlocked()) {
     expected_result.Append("media-stream-camera");
   }
@@ -6854,7 +6683,7 @@ class SiteSettingsOpenSystemSettingsTest
 TEST_P(SiteSettingsOpenSystemSettingsTest, OpenSystemSettings) {
   base::Value permission_type(
       site_settings::ContentSettingsTypeToGroupName(PermissionType()));
-  auto args = base::Value::List().Append(std::move(permission_type));
+  auto args = base::ListValue().Append(std::move(permission_type));
   EXPECT_CALL(mock_platform_handle, OpenSystemSettings(_, PermissionType()));
   handler()->HandleOpenSystemPermissionSettings(args);
 }
@@ -6866,5 +6695,417 @@ INSTANTIATE_TEST_SUITE_P(
                     ContentSettingsType::MEDIASTREAM_MIC,
                     ContentSettingsType::GEOLOCATION));
 #endif
+
+// Test suite for verifying that permissions granted through Site Settings
+// surfaces are correctly marked as eligible for Safety Hub auto-revocation
+// when the kSafetyHubUnusedPermissionRevocationForAllSurfaces flag is enabled.
+//
+// Only permissions of certain `ContentSettingType` are eligible. They are
+// marked as such upon grant by initializing the `last_visited` timestamp from
+// a default null value to the (coarsened) current time. Once initialized, the
+// timestamp is updated on each navigation to the origin for which the
+// permission was granted. Then permissions with a `last_visited` timestamp
+// older than a certain threshold are eventually auto-revoked by Safety Hub.
+class SiteSettingsHandlerUnusedPermissionRevocationForAllSurfacesTest
+    : public SiteSettingsHandlerBaseTest {
+ public:
+  SiteSettingsHandlerUnusedPermissionRevocationForAllSurfacesTest() {
+    feature_list_.InitAndEnableFeature(
+        permissions::features::
+            kSafetyHubUnusedPermissionRevocationForAllSurfaces);
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+TEST_F(SiteSettingsHandlerUnusedPermissionRevocationForAllSurfacesTest,
+       SetOriginPermissions_LastVisitedTracked) {
+  const GURL primary_url("https://example.com");
+  const GURL secondary_url;
+  base::Time now = base::Time::Now();
+
+  // Allow GEOLOCATION for an origin from Site Settings UI.
+  base::ListValue reset_args;
+  reset_args.Append(primary_url.spec());
+  reset_args.Append(std::move(kGeolocation));
+  reset_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  handler()->HandleSetOriginPermissions(reset_args);
+
+  // Verify that 'last_visited` was recorded and lies within the past 7 days.
+  //
+  // The `last_visited` is coarsed by `GetCoarseVisitedTime` [1] due to privacy.
+  // It rounds given timestamp down to the nearest multiple of 7 in the past.
+  // [1] components/content_settings/core/browser/content_settings_utils.cc
+  content_settings::SettingInfo info;
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+  map->GetWebsiteSetting(primary_url, secondary_url,
+                         ContentSettingsType::GEOLOCATION, &info);
+  EXPECT_GE(info.metadata.last_visited(), now - base::Days(7));
+  EXPECT_LE(info.metadata.last_visited(), now);
+}
+
+TEST_F(SiteSettingsHandlerUnusedPermissionRevocationForAllSurfacesTest,
+       SetOriginPermissions_LastVisitedNotTracked_WrongValue) {
+  const GURL primary_url("https://example.com");
+  const GURL secondary_url;
+
+  // Block GEOLOCATION for an origin from Site Settings UI.
+  base::ListValue reset_args;
+  reset_args.Append(primary_url.spec());
+  reset_args.Append(std::move(kGeolocation));
+  reset_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
+  handler()->HandleSetOriginPermissions(reset_args);
+
+  // Verify that 'last_visited` is not recorded unless the value is ALLOW.
+  content_settings::SettingInfo info;
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+  map->GetWebsiteSetting(primary_url, secondary_url,
+                         ContentSettingsType::GEOLOCATION, &info);
+  EXPECT_EQ(base::Time(), info.metadata.last_visited());
+}
+
+TEST_F(SiteSettingsHandlerUnusedPermissionRevocationForAllSurfacesTest,
+       SetOriginPermissions_LastVisitedNotTracked_WrongType) {
+  const GURL primary_url("https://example.com");
+  const GURL secondary_url;
+
+  // Allow NOTIFICATIONS an origin from Site Settings UI.
+  base::ListValue reset_args;
+  reset_args.Append(primary_url.spec());
+  reset_args.Append(std::move(kNotifications));
+  reset_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  handler()->HandleSetOriginPermissions(reset_args);
+
+  // Verify that 'last_visited` is not recorded for ineligible types
+  // (e.g. NOTIFICATIONS).
+  content_settings::SettingInfo info;
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+  map->GetWebsiteSetting(primary_url, secondary_url,
+                         ContentSettingsType::NOTIFICATIONS, &info);
+  EXPECT_EQ(base::Time(), info.metadata.last_visited());
+}
+
+TEST_F(SiteSettingsHandlerUnusedPermissionRevocationForAllSurfacesTest,
+       SetOriginPermissions_LastVisitedNotTracked_FeatureOff) {
+  feature_list_.Reset();
+  feature_list_.InitAndDisableFeature(
+      permissions::features::
+          kSafetyHubUnusedPermissionRevocationForAllSurfaces);
+
+  const GURL primary_url("https://example.com");
+  const GURL secondary_url;
+
+  // Allow GEOLOCATION an origin from Site Settings UI.
+  base::ListValue reset_args;
+  reset_args.Append(primary_url.spec());
+  reset_args.Append(std::move(kGeolocation));
+  reset_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  handler()->HandleSetOriginPermissions(reset_args);
+
+  // Verify that 'last_visited` is not recorded when the feature is off.
+  content_settings::SettingInfo info;
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+  map->GetWebsiteSetting(primary_url, secondary_url,
+                         ContentSettingsType::GEOLOCATION, &info);
+  EXPECT_EQ(base::Time(), info.metadata.last_visited());
+}
+
+TEST_F(SiteSettingsHandlerUnusedPermissionRevocationForAllSurfacesTest,
+       SetCategoryPermissionForPattern_LastVisitedTracked) {
+  constexpr char kOrigin[] = "https://www.google.com";
+  const std::string primary_pattern(kOrigin);
+  const std::string secondary_pattern;
+  const GURL primary_url(kOrigin);
+  const GURL secondary_url;
+  base::Time now = base::Time::Now();
+
+  // Allow GEOLOCATION for a pattern from Site Settings UI.
+  base::ListValue set_args;
+  set_args.Append(primary_pattern);
+  set_args.Append(secondary_pattern);
+  set_args.Append(kGeolocation);
+  set_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  set_args.Append(false);  // Incognito.
+  handler()->HandleSetCategoryPermissionForPattern(set_args);
+
+  // Verify that 'last_visited` was recorded and lies within the past 7 days.
+  //
+  // The `last_visited` is coarsed by `GetCoarseVisitedTime` [1] due to privacy.
+  // It rounds given timestamp down to the nearest multiple of 7 in the past.
+  // [1] components/content_settings/core/browser/content_settings_utils.cc
+  content_settings::SettingInfo info;
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+  map->GetWebsiteSetting(primary_url, secondary_url,
+                         ContentSettingsType::GEOLOCATION, &info);
+  EXPECT_GE(info.metadata.last_visited(), now - base::Days(7));
+  EXPECT_LE(info.metadata.last_visited(), now);
+}
+
+TEST_F(SiteSettingsHandlerUnusedPermissionRevocationForAllSurfacesTest,
+       SetCategoryPermissionForPattern_LastVisitedTracked_WrongValue) {
+  constexpr char kOrigin[] = "https://www.google.com";
+  const std::string primary_pattern(kOrigin);
+  const std::string secondary_pattern;
+  const GURL primary_url(kOrigin);
+  const GURL secondary_url;
+
+  // Block GEOLOCATION for a pattern from Site Settings UI.
+  base::ListValue set_args;
+  set_args.Append(primary_pattern);
+  set_args.Append(secondary_pattern);
+  set_args.Append(kGeolocation);
+  set_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
+  set_args.Append(false);  // Incognito.
+  handler()->HandleSetCategoryPermissionForPattern(set_args);
+
+  // Verify that 'last_visited` is not recorded unless the value is ALLOW.
+  content_settings::SettingInfo info;
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+  map->GetWebsiteSetting(primary_url, secondary_url,
+                         ContentSettingsType::GEOLOCATION, &info);
+  EXPECT_EQ(base::Time(), info.metadata.last_visited());
+}
+
+TEST_F(SiteSettingsHandlerUnusedPermissionRevocationForAllSurfacesTest,
+       SetCategoryPermissionForPattern_LastVisitedTracked_WrongType) {
+  constexpr char kOrigin[] = "https://www.google.com";
+  const std::string primary_pattern(kOrigin);
+  const std::string secondary_pattern;
+  const GURL primary_url(kOrigin);
+  const GURL secondary_url;
+
+  // Allow NOTIFICATIONS for a pattern from Site Settings UI.
+  base::ListValue set_args;
+  set_args.Append(primary_pattern);
+  set_args.Append(secondary_pattern);
+  set_args.Append(kNotifications);
+  set_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  set_args.Append(false);  // Incognito.
+  handler()->HandleSetCategoryPermissionForPattern(set_args);
+
+  // Verify that 'last_visited` is not recorded for ineligible types
+  // (e.g. NOTIFICATIONS).
+  content_settings::SettingInfo info;
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+  map->GetWebsiteSetting(primary_url, secondary_url,
+                         ContentSettingsType::NOTIFICATIONS, &info);
+  EXPECT_EQ(base::Time(), info.metadata.last_visited());
+}
+
+TEST_F(SiteSettingsHandlerUnusedPermissionRevocationForAllSurfacesTest,
+       SetCategoryPermissionForPattern_LastVisitedTracked_FeatureOff) {
+  feature_list_.Reset();
+  feature_list_.InitAndDisableFeature(
+      permissions::features::
+          kSafetyHubUnusedPermissionRevocationForAllSurfaces);
+
+  constexpr char kOrigin[] = "https://www.google.com";
+  const std::string primary_pattern(kOrigin);
+  const std::string secondary_pattern;
+  const GURL primary_url(kOrigin);
+  const GURL secondary_url;
+
+  // Allow GEOLOCATION for a pattern from Site Settings UI.
+  base::ListValue set_args;
+  set_args.Append(primary_pattern);
+  set_args.Append(secondary_pattern);
+  set_args.Append(kGeolocation);
+  set_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  set_args.Append(false);  // Incognito.
+  handler()->HandleSetCategoryPermissionForPattern(set_args);
+
+  // Verify that 'last_visited` is not recorded when the feature is off.
+  content_settings::SettingInfo info;
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+  map->GetWebsiteSetting(primary_url, secondary_url,
+                         ContentSettingsType::GEOLOCATION, &info);
+  EXPECT_EQ(base::Time(), info.metadata.last_visited());
+}
+
+using SiteSettingsHandlerNotificationRevocationHistogramTest =
+    SiteSettingsHandlerTest;
+
+TEST_F(SiteSettingsHandlerNotificationRevocationHistogramTest,
+       HandleSetOriginPermissionsAllowToBlock) {
+  base::HistogramTester histograms;
+  const GURL primary_url("https://example.com");
+  base::ListValue allow_args;
+  allow_args.Append(primary_url.spec());
+  allow_args.Append(std::move(kNotifications));
+  allow_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  handler()->HandleSetOriginPermissions(allow_args);
+
+  // Update NOTIFICATIONS to BLOCK.
+  base::ListValue block_args;
+  block_args.Append(primary_url.spec());
+  block_args.Append(std::move(kNotifications));
+  block_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
+  handler()->HandleSetOriginPermissions(block_args);
+
+  // Verify histogram is logged as expected.
+  histograms.ExpectUniqueSample("SafeBrowsing.NotificationRevocationSource",
+                                safe_browsing::NotificationRevocationSource::
+                                    kUserManuallyChangedSiteSetting,
+                                1);
+}
+
+TEST_F(SiteSettingsHandlerNotificationRevocationHistogramTest,
+       HandleSetOriginPermissionsAllowToAsk) {
+  base::HistogramTester histograms;
+  const GURL primary_url("https://example.com");
+  base::ListValue allow_args;
+  allow_args.Append(primary_url.spec());
+  allow_args.Append(std::move(kNotifications));
+  allow_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  handler()->HandleSetOriginPermissions(allow_args);
+
+  // Update NOTIFICATIONS to ASK.
+  base::ListValue block_args;
+  block_args.Append(primary_url.spec());
+  block_args.Append(std::move(kNotifications));
+  block_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ASK));
+  handler()->HandleSetOriginPermissions(block_args);
+
+  // Verify histogram is logged as expected.
+  histograms.ExpectUniqueSample("SafeBrowsing.NotificationRevocationSource",
+                                safe_browsing::NotificationRevocationSource::
+                                    kUserManuallyChangedSiteSetting,
+                                1);
+}
+
+TEST_F(SiteSettingsHandlerNotificationRevocationHistogramTest,
+       HandleSetOriginPermissionsAllowToDefault) {
+  base::HistogramTester histograms;
+  const GURL primary_url("https://example.com");
+  base::ListValue allow_args;
+  allow_args.Append(primary_url.spec());
+  allow_args.Append(std::move(kNotifications));
+  allow_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  handler()->HandleSetOriginPermissions(allow_args);
+
+  // Update NOTIFICATIONS to DEFAULT.
+  base::ListValue block_args;
+  block_args.Append(primary_url.spec());
+  block_args.Append(std::move(kNotifications));
+  block_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_DEFAULT));
+  handler()->HandleSetOriginPermissions(block_args);
+
+  // Verify histogram is logged as expected.
+  histograms.ExpectUniqueSample("SafeBrowsing.NotificationRevocationSource",
+                                safe_browsing::NotificationRevocationSource::
+                                    kUserManuallyChangedSiteSetting,
+                                1);
+}
+
+TEST_F(SiteSettingsHandlerNotificationRevocationHistogramTest,
+       HandleResetCategoryPermissionForPattern) {
+  base::HistogramTester histograms;
+
+  constexpr char kOrigin[] = "https://www.test.com:443";
+  base::ListValue set_args;
+  set_args.Append(kOrigin);        // Primary pattern.
+  set_args.Append(std::string());  // Secondary pattern.
+  set_args.Append(kNotifications);
+  set_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  set_args.Append(false);  // Incognito.
+  handler()->HandleSetCategoryPermissionForPattern(set_args);
+
+  base::ListValue reset_args;
+  reset_args.Append(kOrigin);        // Primary pattern.
+  reset_args.Append(std::string());  // Secondary pattern.
+  reset_args.Append(kNotifications);
+  reset_args.Append(false);  // Incognito
+  handler()->HandleResetCategoryPermissionForPattern(reset_args);
+
+  // Verify histogram is logged as expected.
+  histograms.ExpectUniqueSample("SafeBrowsing.NotificationRevocationSource",
+                                safe_browsing::NotificationRevocationSource::
+                                    kUserManuallyChangedSiteSetting,
+                                1);
+}
+
+TEST_F(SiteSettingsHandlerNotificationRevocationHistogramTest,
+       HandleSetCategoryPermissionForPatternAllowToAsk) {
+  base::HistogramTester histograms;
+
+  constexpr char kOrigin[] = "https://www.test.com:443";
+  base::ListValue set_args;
+  set_args.Append(kOrigin);        // Primary pattern.
+  set_args.Append(std::string());  // Secondary pattern.
+  set_args.Append(kNotifications);
+  set_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  set_args.Append(false);  // Incognito.
+  handler()->HandleSetCategoryPermissionForPattern(set_args);
+
+  base::ListValue reset_args;
+  reset_args.Append(kOrigin);        // Primary pattern.
+  reset_args.Append(std::string());  // Secondary pattern.
+  reset_args.Append(kNotifications);
+  reset_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ASK));
+  reset_args.Append(false);  // Incognito.
+  handler()->HandleSetCategoryPermissionForPattern(reset_args);
+
+  // Verify histogram is logged as expected.
+  histograms.ExpectUniqueSample("SafeBrowsing.NotificationRevocationSource",
+                                safe_browsing::NotificationRevocationSource::
+                                    kUserManuallyChangedSiteSetting,
+                                1);
+}
+
+TEST_F(SiteSettingsHandlerNotificationRevocationHistogramTest,
+       HandleSetCategoryPermissionForPatternAllowToBlock) {
+  base::HistogramTester histograms;
+
+  constexpr char kOrigin[] = "https://www.test.com:443";
+  base::ListValue set_args;
+  set_args.Append(kOrigin);        // Primary pattern.
+  set_args.Append(std::string());  // Secondary pattern.
+  set_args.Append(kNotifications);
+  set_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW));
+  set_args.Append(false);  // Incognito.
+  handler()->HandleSetCategoryPermissionForPattern(set_args);
+
+  base::ListValue reset_args;
+  reset_args.Append(kOrigin);        // Primary pattern.
+  reset_args.Append(std::string());  // Secondary pattern.
+  reset_args.Append(kNotifications);
+  reset_args.Append(
+      content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
+  reset_args.Append(false);  // Incognito.
+  handler()->HandleSetCategoryPermissionForPattern(reset_args);
+
+  // Verify histogram is logged as expected.
+  histograms.ExpectUniqueSample("SafeBrowsing.NotificationRevocationSource",
+                                safe_browsing::NotificationRevocationSource::
+                                    kUserManuallyChangedSiteSetting,
+                                1);
+}
 
 }  // namespace settings

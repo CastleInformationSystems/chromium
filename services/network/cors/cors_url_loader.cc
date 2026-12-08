@@ -4,14 +4,13 @@
 
 #include "services/network/cors/cors_url_loader.h"
 
+#include <algorithm>
 #include <optional>
 #include <sstream>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_set.h"
 #include "base/dcheck_is_on.h"
-#include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
@@ -19,10 +18,14 @@
 #include "base/strings/string_split.h"
 #include "base/types/optional_util.h"
 #include "net/base/load_flags.h"
+#include "net/base/request_priority.h"
 #include "net/cookies/cookie_partition_key.h"
 #include "net/cookies/cookie_setting_override.h"
 #include "net/cookies/cookie_util.h"
+#include "net/http/http_log_util.h"
 #include "net/http/http_status_code.h"
+#include "net/http/http_util.h"
+#include "net/log/net_log_util.h"
 #include "net/log/net_log_values.h"
 #include "net/shared_dictionary/shared_dictionary.h"
 #include "net/url_request/redirect_util.h"
@@ -32,7 +35,6 @@
 #include "services/network/cors/cors_util.h"
 #include "services/network/cors/preflight_controller.h"
 #include "services/network/network_context.h"
-#include "services/network/private_network_access_checker.h"
 #include "services/network/public/cpp/cors/cors.h"
 #include "services/network/public/cpp/cors/origin_access_list.h"
 #include "services/network/public/cpp/features.h"
@@ -57,6 +59,7 @@
 #include "services/network/trust_tokens/trust_token_operation_metrics_recorder.h"
 #include "services/network/url_loader.h"
 #include "services/network/url_loader_factory.h"
+#include "services/network/url_loader_util.h"
 #include "url/scheme_host_port.h"
 #include "url/url_util.h"
 
@@ -65,26 +68,14 @@ namespace network::cors {
 namespace {
 
 enum class PreflightRequiredReason {
-  kPrivateNetworkAccess,
   kCorsWithForcedPreflightMode,
   kDisallowedMethod,
   kDisallowedHeader
 };
 
-std::optional<PreflightRequiredReason> NeedsPrivateNetworkAccessPreflight(
-    const ResourceRequest& request) {
-  if (request.target_ip_address_space != mojom::IPAddressSpace::kUnknown) {
-    // Force a preflight after a private network request was detected. See the
-    // HTTP-no-service-worker fetch algorithm defined in the Private Network
-    // Access spec:
-    // https://wicg.github.io/private-network-access/#http-no-service-worker-fetch
-    return PreflightRequiredReason::kPrivateNetworkAccess;
-  }
-
-  return std::nullopt;
-}
-
-std::optional<PreflightRequiredReason> NeedsCorsPreflight(
+// Returns std::nullopt when a preflight isn't needed. Otherwise returns the
+// reason why a preflight is needed.
+std::optional<PreflightRequiredReason> NeedsPreflight(
     const ResourceRequest& request) {
   if (!IsCorsEnabledRequestMode(request.mode))
     return std::nullopt;
@@ -109,20 +100,9 @@ std::optional<PreflightRequiredReason> NeedsCorsPreflight(
   return std::nullopt;
 }
 
-// Returns std::nullopt when a preflight isn't needed. Otherwise returns the
-// reason why a preflight is needed.
-std::optional<PreflightRequiredReason> NeedsPreflight(
-    const ResourceRequest& request) {
-  std::optional<PreflightRequiredReason> needs_pna_preflight =
-      NeedsPrivateNetworkAccessPreflight(request);
-  if (needs_pna_preflight.has_value()) {
-    return needs_pna_preflight;
-  }
-  return NeedsCorsPreflight(request);
-}
-
-base::Value::Dict NetLogCorsURLLoaderStartParams(
-    const ResourceRequest& request) {
+base::DictValue NetLogCorsURLLoaderStartParams(
+    const ResourceRequest& request,
+    net::NetLogCaptureMode capture_mode) {
   std::string cors_preflight_policy;
   switch (request.cors_preflight_policy) {
     case mojom::CorsPreflightPolicy::kConsiderPreflight:
@@ -133,24 +113,27 @@ base::Value::Dict NetLogCorsURLLoaderStartParams(
       break;
   }
 
-  return base::Value::Dict()
-      .Set("url", request.url.possibly_invalid_spec())
-      .Set("method", request.method)
-      .Set("headers", net::NetLogStringValue(request.headers.ToString()))
-      .Set("is_revalidating", request.is_revalidating)
-      .Set("cors_preflight_policy", cors_preflight_policy);
+  auto params = base::DictValue()
+                    .Set("url", SanitizeUrlForNetLog(request.url, capture_mode))
+                    .Set("is_revalidating", request.is_revalidating)
+                    .Set("cors_preflight_policy", cors_preflight_policy);
+
+  if (request.url.is_valid()) {
+    std::string request_line = net::HttpUtil::GenerateRequestLine(
+        request.method, request.url, /*is_for_get_to_http_proxy=*/false);
+    params.Set("request_headers",
+               request.headers.NetLogParams(request_line, capture_mode));
+  }
+  return params;
 }
 
-base::Value::Dict NetLogPreflightRequiredParams(
+base::DictValue NetLogPreflightRequiredParams(
     std::optional<PreflightRequiredReason> preflight_required_reason) {
-  auto dict = base::Value::Dict().Set("preflight_required",
-                                      preflight_required_reason.has_value());
+  auto dict = base::DictValue().Set("preflight_required",
+                                    preflight_required_reason.has_value());
   if (preflight_required_reason) {
     std::string preflight_required_reason_param;
     switch (preflight_required_reason.value()) {
-      case PreflightRequiredReason::kPrivateNetworkAccess:
-        preflight_required_reason_param = "private_network_access";
-        break;
       case PreflightRequiredReason::kCorsWithForcedPreflightMode:
         preflight_required_reason_param = "cors_with_forced_preflight_mode";
         break;
@@ -167,11 +150,11 @@ base::Value::Dict NetLogPreflightRequiredParams(
 }
 
 // Returns net log params for the `CORS_PREFLIGHT_ERROR` event type.
-base::Value::Dict NetLogPreflightErrorParams(
+base::DictValue NetLogPreflightErrorParams(
     int net_error,
     const std::optional<CorsErrorStatus>& status) {
   auto dict =
-      base::Value::Dict().Set("error", net::ErrorToShortString(net_error));
+      base::DictValue().Set("error", net::ErrorToShortString(net_error));
   if (status) {
     dict.Set("cors-error", static_cast<int>(status->cors_error));
     if (!status->failed_parameter.empty()) {
@@ -277,10 +260,15 @@ std::optional<CorsErrorStatus> CheckRedirectLocation(
   return std::nullopt;
 }
 
-void RecordNetworkLoaderCompletionTime(const char* suffix,
+void RecordNetworkLoaderCompletionTime(const char* source,
+                                       net::RequestPriority priority,
                                        base::TimeDelta elapsed) {
   base::UmaHistogramTimes(
-      base::StrCat({"NetworkService.NetworkLoaderCompletionTime2.", suffix}),
+      base::StrCat({"NetworkService.NetworkLoaderCompletionTime2.", source}),
+      elapsed);
+  base::UmaHistogramTimes(
+      base::StrCat({"NetworkService.NetworkLoaderCompletionTime2.", source, ".",
+                    net::RequestPriorityToString(priority)}),
       elapsed);
 }
 
@@ -290,7 +278,7 @@ constexpr const char kTimingAllowOrigin[] = "Timing-Allow-Origin";
 
 CorsURLLoader::CorsURLLoader(
     mojo::PendingReceiver<mojom::URLLoader> loader_receiver,
-    int32_t process_id,
+    OriginatingProcessId process_id,
     int32_t request_id,
     uint32_t options,
     DeleteCallback delete_callback,
@@ -302,8 +290,6 @@ CorsURLLoader::CorsURLLoader(
     mojom::URLLoaderFactory* network_loader_factory,
     URLLoaderFactory* sync_network_loader_factory,
     const OriginAccessList* origin_access_list,
-    bool allow_any_cors_exempt_header,
-    HasFactoryOverride has_factory_override,
     const net::IsolationInfo& isolation_info,
     mojo::PendingRemote<mojom::DevToolsObserver> devtools_observer,
     const mojom::ClientSecurityState* factory_client_security_state,
@@ -313,6 +299,7 @@ CorsURLLoader::CorsURLLoader(
     scoped_refptr<SharedDictionaryStorage> shared_dictionary_storage,
     raw_ptr<mojom::SharedDictionaryAccessObserver> shared_dictionary_observer,
     NetworkContext* context,
+    std::optional<base::UnguessableToken> network_restrictions_id,
     net::CookieSettingOverrides factory_cookie_setting_overrides,
     net::CookieSettingOverrides devtools_cookie_setting_overrides)
     : receiver_(this, std::move(loader_receiver)),
@@ -327,8 +314,6 @@ CorsURLLoader::CorsURLLoader(
       traffic_annotation_(traffic_annotation),
       origin_access_list_(origin_access_list),
       skip_cors_enabled_scheme_check_(skip_cors_enabled_scheme_check),
-      allow_any_cors_exempt_header_(allow_any_cors_exempt_header),
-      has_factory_override_(has_factory_override),
       isolation_info_(isolation_info),
       factory_client_security_state_(factory_client_security_state),
       url_loader_network_service_observer_(url_loader_network_service_observer),
@@ -340,12 +325,15 @@ CorsURLLoader::CorsURLLoader(
       net_log_(net::NetLogWithSource::Make(net::NetLog::Get(),
                                            net::NetLogSourceType::URL_REQUEST)),
       context_(context),
+      network_restrictions_id_(network_restrictions_id),
       shared_dictionary_storage_(std::move(shared_dictionary_storage)),
       shared_dictionary_observer_(shared_dictionary_observer),
       factory_cookie_setting_overrides_(factory_cookie_setting_overrides),
       devtools_cookie_setting_overrides_(devtools_cookie_setting_overrides) {
   TRACE_EVENT("loading", "CorsURLLoader::CorsURLLoader",
-              perfetto::Flow::ProcessScoped(net_log_.source().id));
+              net::NetLogWithSourceToFlow(net_log_), "url", request_.url.spec(),
+              "process_id", process_id_, "request_id", request_id_,
+              "traffic_annotation_id", traffic_annotation_.unique_id_hash_code);
   CHECK(url_loader_network_service_observer_ != nullptr);
   if (ignore_isolated_world_origin)
     request_.isolated_world_origin = std::nullopt;
@@ -370,26 +358,33 @@ CorsURLLoader::CorsURLLoader(
       request_.load_flags |=
           net::LOAD_DISABLE_SHARED_DICTIONARY_AFTER_CROSS_ORIGIN_REDIRECT;
     }
-    // This is intended to load the dictionary as soon as possible. Without
-    // this, the dictionary will be loaded from the disk when
-    // `HttpNetworkTransaction` builds the request header just before sending it
-    // to the server.
-    shared_dictionary_storage_->GetDictionary(
-        request_.url, request_.destination,
-        base::BindOnce(
-            [](base::WeakPtr<CorsURLLoader> loader,
-               scoped_refptr<net::SharedDictionary> shared_dictionary) {
-              if (loader) {
-                loader->shared_dictionary_ = std::move(shared_dictionary);
-              }
-            },
-            weak_factory_.GetWeakPtr()));
+
+    // Experiment with limiting the early loading of dictionaries to document
+    // requests.
+    if (!base::FeatureList::IsEnabled(
+            features::kCompressionDictionaryLimitEarlyMatching) ||
+        request_.destination == mojom::RequestDestination::kDocument) {
+      // This is intended to load the dictionary as soon as possible. Without
+      // this, the dictionary will be loaded from the disk when
+      // `HttpNetworkTransaction` builds the request header just before sending
+      // it to the server.
+      shared_dictionary_storage_->GetDictionary(
+          request_.url, request_.destination,
+          base::BindOnce(
+              [](base::WeakPtr<CorsURLLoader> loader,
+                 scoped_refptr<net::SharedDictionary> shared_dictionary) {
+                if (loader) {
+                  loader->shared_dictionary_ = std::move(shared_dictionary);
+                }
+              },
+              weak_factory_.GetWeakPtr()));
+    }
   }
 }
 
 CorsURLLoader::~CorsURLLoader() {
   TRACE_EVENT("loading", "CorsURLLoader::~CorsURLLoader",
-              perfetto::Flow::ProcessScoped(net_log_.source().id));
+              net::NetLogWithSourceToFlow(net_log_));
   // Reset pipes first to ignore possible subsequent callback invocations
   // caused by `network_loader_`
   network_client_receiver_.reset();
@@ -397,7 +392,7 @@ CorsURLLoader::~CorsURLLoader() {
 
 void CorsURLLoader::Start() {
   TRACE_EVENT("loading", "CorsURLLoader::Start",
-              perfetto::Flow::ProcessScoped(net_log_.source().id));
+              net::NetLogWithSourceToFlow(net_log_));
   if (fetch_cors_flag_ && IsCorsEnabledRequestMode(request_.mode)) {
     // Username and password should be stripped in a CORS-enabled request.
     if (request_.url.has_username() || request_.url.has_password()) {
@@ -411,7 +406,10 @@ void CorsURLLoader::Start() {
   last_response_url_ = request_.url;
 
   net_log_.BeginEvent(net::NetLogEventType::CORS_REQUEST,
-                      [&] { return NetLogCorsURLLoaderStartParams(request_); });
+                      [&](net::NetLogCaptureMode capture_mode) {
+                        return NetLogCorsURLLoaderStartParams(request_,
+                                                              capture_mode);
+                      });
   StartRequest();
 }
 
@@ -423,7 +421,7 @@ void CorsURLLoader::FollowRedirect(
   // If this is a navigation from a renderer, then its a service worker
   // passthrough of a navigation request.  Since this case uses manual
   // redirect mode FollowRedirect() should never be called.
-  if (process_id_ != mojom::kBrowserProcessId &&
+  if (!process_id_.is_browser() &&
       request_.mode == mojom::RequestMode::kNavigate) {
     mojo::ReportBadMessage(
         "CorsURLLoader: navigate from non-browser-process should not call "
@@ -469,12 +467,12 @@ void CorsURLLoader::FollowRedirect(
 
   if (GetSecSharedStorageWritableHeader(modified_headers)) {
     request_.shared_storage_writable_eligible = true;
-  } else if (base::Contains(removed_headers, kSecSharedStorageWritableHeader)) {
+  } else if (std::ranges::contains(removed_headers,
+                                   kSecSharedStorageWritableHeader)) {
     request_.shared_storage_writable_eligible = false;
   }
 
-  if (!allow_any_cors_exempt_header_ &&
-      !CorsURLLoaderFactory::IsValidCorsExemptHeaders(
+  if (!CorsURLLoaderFactory::IsValidCorsExemptHeaders(
           *context_->cors_exempt_header_list(), modified_cors_exempt_headers)) {
     HandleComplete(URLLoaderCompletionStatus(net::ERR_INVALID_ARGUMENT));
     return;
@@ -487,44 +485,12 @@ void CorsURLLoader::FollowRedirect(
   }
 
   const std::string original_method = std::move(request_.method);
-  request_.url = redirect_info_.new_url;
-  request_.method = redirect_info_.new_method;
-  request_.referrer = GURL(redirect_info_.new_referrer);
-  request_.referrer_policy = redirect_info_.new_referrer_policy;
-  request_.site_for_cookies = redirect_info_.new_site_for_cookies;
-
-  if (request_.trusted_params) {
-    request_.trusted_params->isolation_info =
-        request_.trusted_params->isolation_info.CreateForRedirect(
-            url::Origin::Create(request_.url));
-  }
+  request_.UpdateOnRedirect(redirect_info_);
 
   // The request method can be changed to "GET". In this case we need to
   // reset the request body manually.
   if (request_.method == net::HttpRequestHeaders::kGetMethod)
     request_.request_body = nullptr;
-
-  // When we follow a redirect, we should not expect the IP address space of
-  // the target server to stay the same. The new target server's IP address
-  // space will be recomputed and Private Network Access checks will apply anew.
-  //
-  // This only affects redirects where a new request is initiated at this layer
-  // instead of being handled in `network::URLLoader`.
-  //
-  // See also: https://crbug.com/1293891
-  //
-  // Note that this is also needed to prevent a compromised renderer from using
-  // `new_url` to access arbitrary same-origin urls on a more private network,
-  // if it ever gets Private Network Access permissions to access a URL that is
-  // redirected.
-  request_.target_ip_address_space = mojom::IPAddressSpace::kUnknown;
-
-  // Similarly, when we follow a redirect, we may make a different decision as
-  // to whether and why we should send a preflight request. Maybe the request
-  // is now same-origin when it was cross-origin, or vice-versa. Maybe the
-  // request now does not target the private network. In any case, we will set
-  // this bit back to true if we need to.
-  sending_pna_only_warning_preflight_ = false;
 
   const bool original_fetch_cors_flag = fetch_cors_flag_;
   SetCorsFlagIfNeeded();
@@ -591,7 +557,7 @@ void CorsURLLoader::OnReceiveResponse(
       request_.is_revalidating && response_head->headers &&
       response_head->headers->response_code() == 304;
   if (fetch_cors_flag_ && !is_304_for_revalidation) {
-    const auto result = CheckAccessAndReportMetrics(
+    const auto result = CheckAccess(
         request_.url,
         GetHeaderString(*response_head,
                         header_names::kAccessControlAllowOrigin),
@@ -653,22 +619,19 @@ void CorsURLLoader::OnReceiveResponse(
     }
   }
 
-  if (!response_head->did_use_shared_dictionary && shared_dictionary_) {
-    if (!(request_.load_flags & net::LOAD_CAN_USE_SHARED_DICTIONARY)) {
-      // There are matching dictionary, but we can't use it because
-      // the request is no-cors cross origin request.
-      MaybeReportSharedDictionaryErrorToDevTools(
-          mojom::SharedDictionaryError::kUseErrorCrossOriginNoCorsRequest);
-    } else {
-      MaybeReportSharedDictionaryErrorToDevTools(
-          mojom::SharedDictionaryError::kUseErrorMatchingDictionaryNotUsed);
-    }
+  if (!response_head->did_use_shared_dictionary &&
+      response_head->did_send_available_dictionary) {
+    MaybeReportSharedDictionaryErrorToDevTools(
+        mojom::SharedDictionaryError::kUseErrorMatchingDictionaryNotUsed);
   }
 
   // Opaque response tainting requests must not use shared dictionary.
   CHECK(!(response_head->did_use_shared_dictionary &&
           (response_tainting_ == mojom::FetchResponseType::kOpaque)));
 
+  // OnReceiveResponse() can be called at most once. This check is added to
+  // debug crbug.com/463388771.
+  CHECK(!has_forwarded_response_);
   has_forwarded_response_ = true;
   timing_allow_failed_flag_ = !PassesTimingAllowOriginCheck(*response_head);
 
@@ -676,9 +639,6 @@ void CorsURLLoader::OnReceiveResponse(
   response_head->timing_allow_passed = !timing_allow_failed_flag_;
   response_head->has_authorization_covered_by_wildcard_on_preflight =
       has_authorization_covered_by_wildcard_;
-
-  response_head->private_network_access_preflight_result =
-      TakePrivateNetworkAccessPreflightResult();
 
   forwarding_client_->OnReceiveResponse(
       std::move(response_head), std::move(body), std::move(cached_metadata));
@@ -702,13 +662,19 @@ void CorsURLLoader::OnReceiveRedirect(const net::RedirectInfo& redirect_info,
   DCHECK(forwarding_client_);
   DCHECK(!deferred_redirect_url_);
 
-  response_head->private_network_access_preflight_result =
-      TakePrivateNetworkAccessPreflightResult();
+  if (redirect_count_ == 0 && network_restrictions_id_) {
+    if (!context_->IsNetworkForNonceAndUrlAllowed(*network_restrictions_id_,
+                                                  request_.url,
+                                                  /*is_redirect=*/true)) {
+      HandleComplete(URLLoaderCompletionStatus(net::ERR_UNSAFE_REDIRECT));
+      return;
+    }
+  }
 
   // If `CORS flag` is set and a CORS check for `request` and `response` returns
   // failure, then return a network error.
   if (fetch_cors_flag_ && IsCorsEnabledRequestMode(request_.mode)) {
-    const auto result = CheckAccessAndReportMetrics(
+    const auto result = CheckAccess(
         request_.url,
         GetHeaderString(*response_head,
                         header_names::kAccessControlAllowOrigin),
@@ -727,8 +693,27 @@ void CorsURLLoader::OnReceiveRedirect(const net::RedirectInfo& redirect_info,
 
   if (request_.redirect_mode == mojom::RedirectMode::kManual) {
     CheckTainted(redirect_info);
-    deferred_redirect_url_ = std::make_unique<GURL>(redirect_info.new_url);
-    forwarding_client_->OnReceiveRedirect(redirect_info,
+    // For security, censor non-HTTP(S) redirect URLs to just "data:," when
+    // in manual redirect mode. This limits risk if filtering is forgotten
+    // somewhere downstream. All non-HTTP(S) URLs are censored to "data:,"
+    // including data: URLs themselves (to prevent malicious data URL content).
+    // Browser-initiated navigations are exempt since the browser process
+    // handles these redirects safely. Service worker pass-through navigations
+    // (renderer process with kNavigate mode) ARE censored because the
+    // redirect URL is sent to the renderer via IPC.
+    net::RedirectInfo censored_redirect_info = redirect_info;
+    const bool is_browser_navigation =
+        request_.mode == mojom::RequestMode::kNavigate &&
+        process_id_ == OriginatingProcessId::browser();
+    if (!is_browser_navigation &&
+        !redirect_info.new_url.SchemeIsHTTPOrHTTPS()) {
+      censored_redirect_info.new_url = GURL("data:,");
+    }
+    deferred_redirect_url_ =
+        std::make_unique<GURL>(censored_redirect_info.new_url);
+    response_head->response_type = mojom::FetchResponseType::kOpaqueRedirect;
+    response_head->timing_allow_passed = !timing_allow_failed_flag_;
+    forwarding_client_->OnReceiveRedirect(censored_redirect_info,
                                           std::move(response_head));
     return;
   }
@@ -762,7 +747,7 @@ void CorsURLLoader::OnReceiveRedirect(const net::RedirectInfo& redirect_info,
   // See 4.4. HTTP-redirect fetch
   // (https://fetch.spec.whatwg.org/#http-redirect-fetch), step 11.
   if (redirect_info.status_code != net::HTTP_SEE_OTHER &&
-      network::URLLoader::HasFetchStreamingUploadBody(&request_)) {
+      url_loader_util::HasFetchStreamingUploadBody(request_)) {
     HandleComplete(URLLoaderCompletionStatus(net::ERR_INVALID_ARGUMENT));
     return;
   }
@@ -864,16 +849,28 @@ void CorsURLLoader::CancelRequestIfNonceMatchesAndUrlNotExempted(
   }
 }
 
+std::optional<net::cookie_util::StorageAccessStatus>
+CorsURLLoader::GetStorageAccessStatus() {
+  if (isolation_info_.network_isolation_key().GetNonce()) {
+    return net::cookie_util::StorageAccessStatus::kNone;
+  }
+
+  return context_->cookie_manager()->cookie_settings().GetStorageAccessStatus(
+      request_.url, request_.site_for_cookies,
+      isolation_info_.top_frame_origin(),
+      url_loader_util::CalculateCookieSettingOverrides(
+          factory_cookie_setting_overrides_, devtools_cookie_setting_overrides_,
+          request_,
+          /*emit_metrics=*/false),
+      /*cookie_partition_key=*/std::nullopt, request_.permissions_policy);
+}
+
 void CorsURLLoader::StartRequest() {
   TRACE_EVENT("loading", "CorsURLLoader::StartRequest",
-              perfetto::Flow::ProcessScoped(net_log_.source().id));
-  // All results should be reported to `forwarding_client_` as part of a
-  // `URLResponseHead`, then `pna_preflight_result_` reset to `kNone`.
-  CHECK_EQ(pna_preflight_result_,
-           mojom::PrivateNetworkAccessPreflightResult::kNone);
-
+              net::NetLogWithSourceToFlow(net_log_));
   if (fetch_cors_flag_ && !skip_cors_enabled_scheme_check_ &&
-      !base::Contains(url::GetCorsEnabledSchemes(), request_.url.scheme())) {
+      !std::ranges::contains(url::GetCorsEnabledSchemes(),
+                             request_.url.GetScheme())) {
     HandleComplete(URLLoaderCompletionStatus(
         CorsErrorStatus(mojom::CorsError::kCorsDisabledScheme)));
     return;
@@ -885,17 +882,7 @@ void CorsURLLoader::StartRequest() {
     }
 
     if (request_.credentials_mode == mojom::CredentialsMode::kInclude &&
-        context_->cookie_manager()
-            ->cookie_settings()
-            .IsStorageAccessHeadersEnabled(
-                request_.url, isolation_info_.top_frame_origin()) &&
-        context_->cookie_manager()->cookie_settings().GetStorageAccessStatus(
-            request_.url, request_.site_for_cookies,
-            isolation_info_.top_frame_origin(),
-            network::URLLoader::CalculateCookieSettingOverrides(
-                factory_cookie_setting_overrides_,
-                devtools_cookie_setting_overrides_, request_,
-                /*emit_metrics=*/false)) ==
+        GetStorageAccessStatus() ==
             net::cookie_util::StorageAccessStatus::kInactive) {
       // Lower layers will add the Sec-Fetch-Storage-Access header, and the
       // server may respond with a "retry" header. The server needs to know the
@@ -921,12 +908,23 @@ void CorsURLLoader::StartRequest() {
   };
 
   if (should_include_origin_header()) {
-    if (tainted_) {
-      request_.headers.SetHeader(net::HttpRequestHeaders::kOrigin,
-                                 url::Origin().Serialize());
-    } else {
-      request_.headers.SetHeader(net::HttpRequestHeaders::kOrigin,
-                                 request_.request_initiator->Serialize());
+    // If the Origin header is given, check if the initiator has a permission to
+    // override unsafe headers for the target URL. This Allowlist is given from
+    // a trustworthy process per factory, and safe to trust as a secondary
+    // security check here in the network service.
+    const bool has_custom_origin_header_with_bypass =
+        request_.headers.HasHeader(net::HttpRequestHeaders::kOrigin) &&
+        cors::ShouldAllowUnsafeHeaders(
+            *origin_access_list_, request_.request_initiator, request_.url);
+
+    if (!has_custom_origin_header_with_bypass) {
+      if (tainted_) {
+        request_.headers.SetHeader(net::HttpRequestHeaders::kOrigin,
+                                   url::Origin().Serialize());
+      } else {
+        request_.headers.SetHeader(net::HttpRequestHeaders::kOrigin,
+                                   request_.request_initiator->Serialize());
+      }
     }
   }
 
@@ -944,19 +942,10 @@ void CorsURLLoader::StartRequest() {
 
   // Note that even when `needs_preflight` holds we might not make a preflight
   // request. This happens when `fetch_cors_flag_` is false, e.g. when the
-  // origin of the url is equal to the origin of the request, and the preflight
-  // reason is not `kPrivateNetworkAccess`. In the case of a private network
-  // access we always send a preflight, even for CORS-disabled requests.
-  //
-  // See the first step of the HTTP-no-service-worker fetch algorithm defined in
-  // the Private Network Access spec:
-  // https://wicg.github.io/private-network-access/#http-no-service-worker-fetch
+  // origin of the url is equal to the origin of the request.
   std::optional<PreflightRequiredReason> needs_preflight =
       NeedsPreflight(request_);
-  bool preflight_required =
-      needs_preflight.has_value() &&
-      (fetch_cors_flag_ ||
-       *needs_preflight == PreflightRequiredReason::kPrivateNetworkAccess);
+  bool preflight_required = needs_preflight.has_value() && fetch_cors_flag_;
   net_log_.AddEvent(net::NetLogEventType::CHECK_CORS_PREFLIGHT_REQUIRED, [&] {
     return NetLogPreflightRequiredParams(needs_preflight);
   });
@@ -967,59 +956,23 @@ void CorsURLLoader::StartRequest() {
     return;
   }
 
-  preflight_mode_.Clear();
-  if (fetch_cors_flag_ && NeedsCorsPreflight(request_).has_value()) {
-    preflight_mode_.Put(PreflightController::PreflightType::kCors);
-  }
-  if (NeedsPrivateNetworkAccessPreflight(request_).has_value()) {
-    preflight_mode_.Put(
-        PreflightController::PreflightType::kPrivateNetworkAccess);
-  }
-  CHECK(!preflight_mode_.empty());
-
   // Since we're doing a preflight, we won't reuse the original request. Cancel
   // it now to free up the socket.
   network_loader_.reset();
 
   mojo::PendingRemote<mojom::URLLoaderNetworkServiceObserver> remote_observer;
 
-  if (needs_preflight.has_value() &&
-      *needs_preflight == PreflightRequiredReason::kPrivateNetworkAccess) {
-    // TODO(crbug.com/40229602): Create a base function and clean up all
-    // need_pna_permission check in the code base.
-    const mojom::ClientSecurityState* state = GetClientSecurityState();
-    const bool needs_pna_permission =
-        state && PrivateNetworkAccessChecker::NeedPermission(
-                     request_.url, state->is_web_secure_context,
-                     request_.required_ip_address_space);
-    if (needs_pna_permission &&
-        url_loader_network_service_observer_->is_bound()) {
-      // Fail the request if `targetAddressSpace` on fetch option is not the
-      // same as the real target address space.
-      if (request_.required_ip_address_space !=
-          request_.target_ip_address_space) {
-        HandleComplete(URLLoaderCompletionStatus(
-            CorsErrorStatus(mojom::CorsError::kInvalidPrivateNetworkAccess)));
-        return;
-      }
-      (*url_loader_network_service_observer_)
-          ->Clone(remote_observer.InitWithNewPipeAndPassReceiver());
-    }
-  }
   context_->cors_preflight_controller()->PerformPreflightCheck(
       base::BindOnce(&CorsURLLoader::OnPreflightRequestComplete,
                      weak_factory_.GetWeakPtr()),
-      request_,
+      request_id_, request_,
       PreflightController::WithTrustedHeaderClient(
           options_ & mojom::kURLLoadOptionUseHeaderClient),
-      context_->cors_non_wildcard_request_headers_support(),
-      GetPrivateNetworkAccessPreflightBehavior(
-          request_.required_ip_address_space),
-      tainted_, net::NetworkTrafficAnnotationTag(traffic_annotation_),
+      context_->cors_non_wildcard_request_headers_support(), tainted_,
+      net::NetworkTrafficAnnotationTag(traffic_annotation_),
       network_loader_factory_, isolation_info_, CloneClientSecurityState(),
       weak_devtools_observer_factory_.GetWeakPtr(), net_log_,
-      context_->acam_preflight_spec_conformant(), std::move(remote_observer),
-      preflight_mode_);
+      context_->acam_preflight_spec_conformant(), std::move(remote_observer));
 }
 
 void CorsURLLoader::ReportCorsErrorToDevTools(const CorsErrorStatus& status,
@@ -1053,86 +1006,24 @@ std::optional<URLLoaderCompletionStatus> CorsURLLoader::ConvertPreflightResult(
   std::optional<PreflightRequiredReason> reason = NeedsPreflight(request_);
   CHECK(reason.has_value());  // Otherwise we should not have sent a preflight.
 
-  // Unmitigated success: no error and no warning.
-  if (net_error == net::OK && !status.has_value()) {
-    // If the preflight was sent for PNA, record the success so we can report it
-    // to `forwarding_client_`.
-    if (*reason == PreflightRequiredReason::kPrivateNetworkAccess) {
-      pna_preflight_result_ =
-          mojom::PrivateNetworkAccessPreflightResult::kSuccess;
+  if (net_error == net::OK) {
+    if (status) {
+      DCHECK(status->cors_error != mojom::CorsError::kInvalidResponse);
     }
-
     return std::nullopt;
   }
 
-  if (net_error != net::OK) {
-    net_log_.AddEvent(net::NetLogEventType::CORS_PREFLIGHT_ERROR, [&] {
-      return NetLogPreflightErrorParams(net_error, status);
-    });
-  }
+  net_log_.AddEvent(net::NetLogEventType::CORS_PREFLIGHT_ERROR, [&] {
+    return NetLogPreflightErrorParams(net_error, status);
+  });
 
-  // `kInvalidResponse` is never returned by the preflight controller, so we use
-  // it to record the case where there was a net error and no CORS error.
-  auto histogram_error = mojom::CorsError::kInvalidResponse;
   if (status) {
     DCHECK(status->cors_error != mojom::CorsError::kInvalidResponse);
-    histogram_error = status->cors_error;
-
-    // Report the target IP address space unconditionally as part of the error
-    // if there was one. This allows higher layers to understand that a PNA
-    // preflight request was attempted.
-    status->target_address_space = request_.target_ip_address_space;
-  }
-
-  // Private Network Access warning: ignore net and CORS errors.
-  if (net_error == net::OK || sending_pna_only_warning_preflight_) {
-    CHECK(ShouldIgnorePrivateNetworkAccessErrors(
-        request_.required_ip_address_space));
-    CHECK_EQ(*reason, PreflightRequiredReason::kPrivateNetworkAccess);
-
-    // Record the existence of the warning so that we can report it to
-    // `forwarding_client_` in the next `URLResponseHead` we construct.
-    pna_preflight_result_ =
-        mojom::PrivateNetworkAccessPreflightResult::kWarning;
-
-    // Even if we ignore the error, record the warning in metrics and DevTools.
-    base::UmaHistogramEnumeration(kPreflightWarningHistogramName,
-                                  histogram_error);
-
-    if (devtools_observer_) {
-      if (!status) {
-        // Set the resource IP address space to the target IP address space for
-        // better error messages in DevTools. If the resource address space had
-        // not matched, the request would likely have failed with
-        // `CorsError::kInvalidPrivateNetwork`. If the error happened before we
-        // ever obtained a connection to the remote endpoint, then this value
-        // is incorrect - we cannot tell what value it would have been. Given
-        // that this is used for debugging only, the slight incorrectness is
-        // worth the increased debuggability.
-        status = CorsErrorStatus(mojom::CorsError::kInvalidResponse,
-                                 request_.target_ip_address_space,
-                                 request_.target_ip_address_space);
-      }
-
-      ReportCorsErrorToDevTools(*status, /*is_warning=*/true);
-    }
-
-    return std::nullopt;
   }
 
   // Failure.
-  CHECK(net_error != net::OK);
-
-  base::UmaHistogramEnumeration(kPreflightErrorHistogramName, histogram_error);
-  auto result = status ? URLLoaderCompletionStatus(*std::move(status))
-                       : URLLoaderCompletionStatus(net_error);
-
-  if (*reason == PreflightRequiredReason::kPrivateNetworkAccess) {
-    pna_preflight_result_ = mojom::PrivateNetworkAccessPreflightResult::kError;
-    result.error_code = net::ERR_BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS;
-  }
-
-  return result;
+  return status ? URLLoaderCompletionStatus(*std::move(status))
+                : URLLoaderCompletionStatus(net_error);
 }
 
 void CorsURLLoader::OnPreflightRequestComplete(
@@ -1154,7 +1045,7 @@ void CorsURLLoader::OnPreflightRequestComplete(
 
 void CorsURLLoader::StartNetworkRequest() {
   TRACE_EVENT("loading", "CorsURLLoader::StartNetworkRequest",
-              perfetto::Flow::ProcessScoped(net_log_.source().id));
+              net::NetLogWithSourceToFlow(net_log_));
   // Here we overwrite the credentials mode sent to URLLoader because
   // network::URLLoader doesn't understand |kSameOrigin|.
   // TODO(crbug.com/40619226): Fix this.
@@ -1190,6 +1081,10 @@ void CorsURLLoader::StartNetworkRequest() {
 }
 
 void CorsURLLoader::HandleComplete(URLLoaderCompletionStatus status) {
+  TRACE_EVENT("loading", "CorsURLLoader::HandleComplete",
+              net::NetLogWithSourceToFlow(net_log_), "error_code",
+              status.error_code);
+
   if (request_.trust_token_params) {
     HistogramTrustTokenOperationNetError(request_.trust_token_params->operation,
                                          status.trust_token_operation_status,
@@ -1201,9 +1096,10 @@ void CorsURLLoader::HandleComplete(URLLoaderCompletionStatus status) {
     base::TimeDelta elapsed =
         status.completion_time - network_loader_start_time_;
     if (status.exists_in_cache) {
-      RecordNetworkLoaderCompletionTime("DiskCache", elapsed);
+      RecordNetworkLoaderCompletionTime("DiskCache", request_.priority,
+                                        elapsed);
     } else {
-      RecordNetworkLoaderCompletionTime("Network", elapsed);
+      RecordNetworkLoaderCompletionTime("Network", request_.priority, elapsed);
     }
   }
 
@@ -1218,50 +1114,6 @@ void CorsURLLoader::HandleComplete(URLLoaderCompletionStatus status) {
                              status.error_code == net::ERR_BLOCKED_BY_ORB)) {
     ReportOrbErrorToDevTools();
   }
-
-  // If we detect a private network access when we were not expecting one, we
-  // restart the request and force a preflight request. This preflight and the
-  // following request expect the resource to be in the same IP address space
-  // as was originally observed. Spec:
-  // https://wicg.github.io/private-network-access/#http-no-service-worker-fetch
-  if (status.cors_error_status &&
-      status.cors_error_status->cors_error ==
-          mojom::CorsError::kUnexpectedPrivateNetworkAccess) {
-    DCHECK(status.cors_error_status->resource_address_space !=
-           mojom::IPAddressSpace::kUnknown);
-
-    // We should sent at most one PNA preflight per request (and per redirect).
-    CHECK_EQ(pna_preflight_result_,
-             mojom::PrivateNetworkAccessPreflightResult::kNone);
-
-    // We should never send a preflight request for PNA after having already
-    // forwarded response headers to our client. See https://crbug.com/1279376.
-    if (!has_forwarded_response_) {
-      // If we only send a preflight because of Private Network Access, and we
-      // are configured to ignore errors caused by Private Network Access, then
-      // we should ignore any preflight error, as if we had never sent the
-      // preflight. Otherwise, if we had sent a preflight before we noticed the
-      // private network access, then we rely on `PreflightController` to ignore
-      // PNA-specific preflight errors during this second preflight request.
-      sending_pna_only_warning_preflight_ =
-          ShouldIgnorePrivateNetworkAccessErrors(
-              request_.required_ip_address_space) &&
-          !(NeedsPreflight(request_).has_value() && fetch_cors_flag_);
-
-      network_client_receiver_.reset();
-      request_.target_ip_address_space =
-          status.cors_error_status->resource_address_space;
-      StartRequest();
-      return;
-    }
-
-    // DCHECK that we never run into this scenario, but fail the request for
-    // safety if this ever happens in production.
-    DUMP_WILL_BE_NOTREACHED();
-  }
-
-  status.private_network_access_preflight_result =
-      TakePrivateNetworkAccessPreflightResult();
 
   net_log_.EndEvent(net::NetLogEventType::CORS_REQUEST);
   forwarding_client_->OnComplete(std::move(status));
@@ -1375,23 +1227,13 @@ bool CorsURLLoader::PassesTimingAllowOriginCheck(
   return false;
 }
 
-// Computes the client security state to use, given the factory and
-// request-specific values.
-//
-// WARNING: This should be kept in sync with similar logic in
-// `network::URLLoader::GetClientSecurityState()`.
 const mojom::ClientSecurityState* CorsURLLoader::GetClientSecurityState()
     const {
-  if (factory_client_security_state_) {
-    return factory_client_security_state_;
-  }
-
-  if (request_.trusted_params) {
-    // NOTE: This could return nullptr.
-    return request_.trusted_params->client_security_state.get();
-  }
-
-  return nullptr;
+  return url_loader_util::SelectClientSecurityState(
+      factory_client_security_state_,
+      request_.trusted_params
+          ? request_.trusted_params->client_security_state.get()
+          : nullptr);
 }
 
 mojom::ClientSecurityStatePtr CorsURLLoader::CloneClientSecurityState() const {
@@ -1401,34 +1243,6 @@ mojom::ClientSecurityStatePtr CorsURLLoader::CloneClientSecurityState() const {
   }
 
   return state->Clone();
-}
-
-bool CorsURLLoader::ShouldIgnorePrivateNetworkAccessErrors(
-    mojom::IPAddressSpace target_address_space) const {
-  const mojom::ClientSecurityState* state = GetClientSecurityState();
-  if (!state) {
-    return false;
-  }
-  // When the PNA permission prompt shown, we should always respect the
-  // preflight results, otherwise it would be a bypass of mixed content checker.
-  if (PrivateNetworkAccessChecker::NeedPermission(
-          request_.url, state->is_web_secure_context, target_address_space)) {
-    return false;
-  }
-  return state->private_network_request_policy ==
-         mojom::PrivateNetworkRequestPolicy::kPreflightWarn;
-}
-
-PrivateNetworkAccessPreflightBehavior
-CorsURLLoader::GetPrivateNetworkAccessPreflightBehavior(
-    mojom::IPAddressSpace target_address_space) const {
-  if (!ShouldIgnorePrivateNetworkAccessErrors(target_address_space)) {
-    return PrivateNetworkAccessPreflightBehavior::kEnforce;
-  }
-  if (sending_pna_only_warning_preflight_) {
-    return PrivateNetworkAccessPreflightBehavior::kWarnWithTimeout;
-  }
-  return PrivateNetworkAccessPreflightBehavior::kWarn;
 }
 
 void CorsURLLoader::OnSharedDictionaryWritten(bool success) {
@@ -1441,13 +1255,6 @@ void CorsURLLoader::OnSharedDictionaryWritten(bool success) {
     HandleComplete(*deferred_completion_status_);
     return;
   }
-}
-
-mojom::PrivateNetworkAccessPreflightResult
-CorsURLLoader::TakePrivateNetworkAccessPreflightResult() {
-  mojom::PrivateNetworkAccessPreflightResult result = pna_preflight_result_;
-  pna_preflight_result_ = mojom::PrivateNetworkAccessPreflightResult::kNone;
-  return result;
 }
 
 // static

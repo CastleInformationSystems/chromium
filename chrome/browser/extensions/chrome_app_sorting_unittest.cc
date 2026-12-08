@@ -28,9 +28,8 @@ class ChromeAppSortingAppLocation : public ExtensionPrefsTest {
     extension_ = prefs_.AddExtension("not_an_app");
     // Non-apps should not have any app launch ordinal or page ordinal.
     prefs()->OnExtensionInstalled(extension_.get(),
-                                  Extension::ENABLED,
-                                  syncer::StringOrdinal(),
-                                  std::string());
+                                  /*disable_reasons=*/{},
+                                  syncer::StringOrdinal(), std::string());
   }
 
   void Verify() override {
@@ -55,9 +54,8 @@ class ChromeAppSortingAppLaunchOrdinal : public ExtensionPrefsTest {
     extension_ = prefs_.AddApp("on_extension_installed");
     EXPECT_FALSE(prefs()->IsExtensionDisabled(extension_->id()));
     prefs()->OnExtensionInstalled(extension_.get(),
-                                  Extension::ENABLED,
-                                  syncer::StringOrdinal(),
-                                  std::string());
+                                  /*disable_reasons=*/{},
+                                  syncer::StringOrdinal(), std::string());
   }
 
   void Verify() override {
@@ -107,8 +105,7 @@ class ChromeAppSortingPageOrdinal : public ExtensionPrefsTest {
     // Install with a page preference.
     first_page_ = syncer::StringOrdinal::CreateInitialOrdinal();
     prefs()->OnExtensionInstalled(extension_.get(),
-                                  Extension::ENABLED,
-                                  first_page_,
+                                  /*disable_reasons=*/{}, first_page_,
                                   std::string());
     EXPECT_TRUE(first_page_.Equals(
         app_sorting()->GetPageOrdinal(extension_->id())));
@@ -117,9 +114,8 @@ class ChromeAppSortingPageOrdinal : public ExtensionPrefsTest {
     scoped_refptr<Extension> extension2 = prefs_.AddApp("page_ordinal_2");
     // Install without any page preference.
     prefs()->OnExtensionInstalled(extension2.get(),
-                                  Extension::ENABLED,
-                                  syncer::StringOrdinal(),
-                                  std::string());
+                                  /*disable_reasons=*/{},
+                                  syncer::StringOrdinal(), std::string());
     EXPECT_TRUE(first_page_.Equals(
         app_sorting()->GetPageOrdinal(extension2->id())));
   }
@@ -237,7 +233,7 @@ TEST_F(ChromeAppSortingInitializeWithNoApps,
 // Tests the application index to ordinal migration code for values that
 // shouldn't be converted. This should be removed when the migrate code
 // is taken out.
-// http://crbug.com/107376
+// http://crbug.com/40052100
 class ChromeAppSortingMigrateAppIndexInvalid
     : public PrefsPrepopulatedTestBase {
  public:
@@ -575,27 +571,25 @@ TEST_F(ChromeAppSortingPageOrdinalMapping,
 class ChromeAppSortingPreinstalledAppsBase : public PrefsPrepopulatedTestBase {
  public:
   ChromeAppSortingPreinstalledAppsBase() {
-    base::Value::Dict simple_dict;
+    base::DictValue simple_dict;
     simple_dict.Set(keys::kVersion, "1.0.0.0");
     simple_dict.Set(keys::kName, "unused");
     simple_dict.SetByDottedPath(keys::kLaunchLocalPath, "fake.html");
 
-    std::string error;
+    std::u16string error;
     app1_scoped_ = Extension::Create(prefs_.temp_dir().AppendASCII("app1_"),
                                      ManifestLocation::kExternalPref,
                                      simple_dict, Extension::NO_FLAGS, &error);
     prefs()->OnExtensionInstalled(app1_scoped_.get(),
-                                  Extension::ENABLED,
-                                  syncer::StringOrdinal(),
-                                  std::string());
+                                  /*disable_reasons=*/{},
+                                  syncer::StringOrdinal(), std::string());
 
     app2_scoped_ = Extension::Create(prefs_.temp_dir().AppendASCII("app2_"),
                                      ManifestLocation::kExternalPref,
                                      simple_dict, Extension::NO_FLAGS, &error);
     prefs()->OnExtensionInstalled(app2_scoped_.get(),
-                                  Extension::ENABLED,
-                                  syncer::StringOrdinal(),
-                                  std::string());
+                                  /*disable_reasons=*/{},
+                                  syncer::StringOrdinal(), std::string());
 
     app1_ = app1_scoped_.get();
     app2_ = app2_scoped_.get();
@@ -654,7 +648,7 @@ TEST_F(ChromeAppSortingGetMinOrMaxAppLaunchOrdinalsOnPage,
        ChromeAppSortingGetMinOrMaxAppLaunchOrdinalsOnPage) {}
 
 // Make sure that empty pages aren't removed from the integer to ordinal
-// mapping. See http://crbug.com/109802 for details.
+// mapping. See http://crbug.com/40136834 for details.
 class ChromeAppSortingKeepEmptyStringOrdinalPages
     : public ChromeAppSortingPreinstalledAppsBase {
  public:
@@ -707,7 +701,7 @@ class ChromeAppSortingMakesFillerOrdinals
     // Because the UI can add an unlimited number of empty pages without an app
     // on them, this test simulates dropping of an app on the 1st and 4th empty
     // pages (3rd and 6th pages by index) to ensure we don't crash and that
-    // filler ordinals are created as needed. See: http://crbug.com/122214
+    // filler ordinals are created as needed. See: http://crbug.com/40773838
     syncer::StringOrdinal page_three =
         app_sorting()->PageIntegerAsStringOrdinal(2);
     app_sorting()->SetPageOrdinal(app1_->id(), page_three);
@@ -743,12 +737,12 @@ class ChromeAppSortingDefaultOrdinalsBase : public ExtensionPrefsTest {
 
  protected:
   scoped_refptr<Extension> CreateApp(const std::string& name) {
-    base::Value::Dict simple_dict;
+    base::DictValue simple_dict;
     simple_dict.Set(keys::kVersion, "1.0.0.0");
     simple_dict.Set(keys::kName, name);
     simple_dict.SetByDottedPath(keys::kLaunchLocalPath, "fake.html");
 
-    std::string errors;
+    std::u16string errors;
     scoped_refptr<Extension> app = Extension::Create(
         prefs_.temp_dir().AppendASCII(name), ManifestLocation::kExternalPref,
         simple_dict, Extension::NO_FLAGS, &errors);
@@ -768,9 +762,8 @@ class ChromeAppSortingDefaultOrdinalsBase : public ExtensionPrefsTest {
 
   virtual void InstallApps() {
     prefs()->OnExtensionInstalled(app_.get(),
-                                  Extension::ENABLED,
-                                  syncer::StringOrdinal(),
-                                  std::string());
+                                  /*disable_reasons=*/{},
+                                  syncer::StringOrdinal(), std::string());
   }
 
   scoped_refptr<Extension> app_;
@@ -813,8 +806,7 @@ class ChromeAppSortingDefaultOrdinalOverriddenByInstallPage
   void InstallApps() override {
     install_page_ = default_page_ordinal_.CreateAfter();
     prefs()->OnExtensionInstalled(app_.get(),
-                                  Extension::ENABLED,
-                                  install_page_,
+                                  /*disable_reasons=*/{}, install_page_,
                                   std::string());
   }
 

@@ -30,10 +30,16 @@ from pylib.local.emulator import ini
 from pylib.local.emulator.proto import avd_pb2
 
 from lib.proto import exception_recorder
+from lib.proto import measures
 
 # A common root directory to store the CIPD packages for creating or starting
 # the emulator instance, e.g. emulator binary, system images, AVDs.
 COMMON_CIPD_ROOT = os.path.join(constants.DIR_SOURCE_ROOT, '.android_emulator')
+
+# The fallback cache dir for CIPD to avoid re-downloading. Will be set only when
+# the env var "CIPD_CACHE_DIR" does not exist.
+COMMON_CIPD_CACHE_DIR = os.path.join(constants.DIR_SOURCE_ROOT,
+                                     '.android_emulator_cipd_cache')
 
 # Packages that are needed for runtime.
 _PACKAGES_RUNTIME = object()
@@ -481,7 +487,8 @@ class AvdConfig:
 
   def HasSnapshot(self, snapshot_name):
     """Check if a given snapshot exists or not."""
-    snapshot_path = os.path.join(self._avd_dir, 'snapshots', snapshot_name)
+    snapshot_path = os.path.join(self._avd_dir, 'snapshots', snapshot_name,
+                                 'ram.bin')
     return os.path.exists(snapshot_path)
 
   def Create(self,
@@ -844,7 +851,8 @@ class AvdConfig:
     Returns: None
     Raises: AvdException on failure to install.
     """
-    self._InstallCipdPackages(_PACKAGES_RUNTIME)
+    with measures.time_consumption('emulator', 'install', 'cipd_packages'):
+      self._InstallCipdPackages(_PACKAGES_RUNTIME)
     self._MakeWriteable()
     self._UpdateConfigs()
     self._RebaseQcow2Images()
@@ -919,6 +927,8 @@ class AvdConfig:
       yield cipd_root, pkgs
 
   def _InstallCipdPackages(self, packages, check_version=True):
+    env = os.environ.copy()
+    env.setdefault('CIPD_CACHE_DIR', COMMON_CIPD_CACHE_DIR)
     for cipd_root, pkgs in self._IterCipdPackages(packages,
                                                   check_version=check_version):
       logging.info('Installing packages in %s', cipd_root)
@@ -941,7 +951,7 @@ class AvdConfig:
           cipd_root,
       ]
       try:
-        for line in cmd_helper.IterCmdOutputLines(ensure_cmd):
+        for line in cmd_helper.IterCmdOutputLines(ensure_cmd, env=env):
           logging.info('    %s', line)
       except subprocess.CalledProcessError as e:
         exception_recorder.register(e)
@@ -1204,12 +1214,14 @@ class _AvdInstance:
           return 'emulator-%d' % int(val)
 
       try:
-        self._emulator_serial = timeout_retry.Run(
-            listen_for_serial,
-            timeout=120 if is_slow_start else 60,
-            retries=retries,
-            args=[sock])
-        logging.info('%s started', self._emulator_serial)
+        with measures.time_consumption('emulator', 'start',
+                                       'listen_for_serial'):
+          self._emulator_serial = timeout_retry.Run(
+              listen_for_serial,
+              timeout=300 if is_slow_start else 120,
+              retries=retries,
+              args=[sock])
+          logging.info('%s started', self._emulator_serial)
       except base_error.BaseError as e:
         self.Stop(force=True)
         raise AvdStartException(str(e)) from e
@@ -1228,6 +1240,7 @@ class _AvdInstance:
 
       if enable_network:
         _EnableNetwork(self.device)
+
     except base_error.BaseError as e:
       self.UploadCrashreport()
       raise AvdStartException(str(e)) from e
@@ -1348,6 +1361,16 @@ def _EnsureSystemSettings(device):
   logging.info('Hide system error dialogs such as crash and ANR dialogs.')
   device.RunShellCommand(
       ['settings', 'put', 'global', 'hide_error_dialogs', '1'])
+
+  # There is a change in soft keyboard behavior since Android 16.
+  # See https://crbug.com/443782461 for more details.
+  if device.build_version_sdk >= version_codes.BAKLAVA:
+    logging.info('Update Gboard preferences.')
+    with device.GboardPreferences() as gboard_prefs:
+      # Disable the stylus.
+      gboard_prefs.SetBoolean('enable_scribe', False)
+      # Always show the soft keyboards.
+      gboard_prefs.SetBoolean('pk_always_show_vk', True)
 
 
 def _EnableNetwork(device):

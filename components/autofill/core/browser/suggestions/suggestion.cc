@@ -7,13 +7,35 @@
 #include <type_traits>
 #include <utility>
 
+#include "base/containers/to_vector.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
 
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/jni_android.h"
+#include "base/android/jni_string.h"
+#include "components/autofill/android/main_autofill_jni_headers/AutofillProfilePayload_jni.h"
+#include "components/autofill/android/main_autofill_jni_headers/PaymentsPayload_jni.h"
+#endif  // BUILDFLAG(IS_ANDROID)
+
 namespace autofill {
 
 namespace {
+
+std::string ConvertMinorTextToPrintableString(Suggestion suggestion) {
+  std::vector<std::string> fragments;
+  for (size_t index = 0; index < suggestion.minor_texts.size(); index++) {
+    fragments.push_back(base::StrCat(
+        {"minor_text_", base::NumberToString(index), ": \"",
+         base::UTF16ToUTF8(suggestion.minor_texts[index].value), "\" ",
+         (suggestion.minor_texts[index].is_primary ? "(Primary)\n"
+                                                   : "(Not Primary)\n")}));
+  }
+  return base::StrCat(fragments);
+}
 
 std::string_view ConvertAcceptabilityToPrintableString(
     Suggestion::Acceptability acceptability) {
@@ -34,8 +56,6 @@ std::string_view ConvertIconToPrintableString(Suggestion::Icon icon) {
       return "kAccount";
     case Suggestion::Icon::kClear:
       return "kClear";
-    case Suggestion::Icon::kCreate:
-      return "kCreate";
     case Suggestion::Icon::kCode:
       return "kCode";
     case Suggestion::Icon::kDelete:
@@ -48,6 +68,8 @@ std::string_view ConvertIconToPrintableString(Suggestion::Icon icon) {
       return "kEmail";
     case Suggestion::Icon::kError:
       return "kError";
+    case Suggestion::Icon::kFlight:
+      return "kFlight";
     case Suggestion::Icon::kGlobe:
       return "kGlobe";
     case Suggestion::Icon::kGoogle:
@@ -58,12 +80,12 @@ std::string_view ConvertIconToPrintableString(Suggestion::Icon icon) {
       return "kGooglePasswordManager";
     case Suggestion::Icon::kGooglePay:
       return "kGooglePay";
-    case Suggestion::Icon::kGooglePayDark:
-      return "kGooglePayDark";
-    case Suggestion::Icon::kHttpWarning:
-      return "kHttpWarning";
-    case Suggestion::Icon::kHttpsInvalid:
-      return "kHttpsInvalid";
+    case Suggestion::Icon::kGoogleWallet:
+      return "kGoogleWallet";
+    case Suggestion::Icon::kGoogleWalletMonochrome:
+      return "kGoogleWalletMonochrome";
+    case Suggestion::Icon::kHome:
+      return "kHome";
     case Suggestion::Icon::kIdCard:
       return "kIdCard";
     case Suggestion::Icon::kKey:
@@ -78,16 +100,22 @@ std::string_view ConvertIconToPrintableString(Suggestion::Icon icon) {
       return "kOfferTag";
     case Suggestion::Icon::kPenSpark:
       return "kPenSpark";
+    case Suggestion::Icon::kPersonCheck:
+      return "kPersonCheck";
+    case Suggestion::Icon::kQuestionMark:
+      return "kQuestionMark";
+    case Suggestion::Icon::kRecoveryPassword:
+      return "kRecoveryPassword";
     case Suggestion::Icon::kScanCreditCard:
       return "kScanCreditCard";
     case Suggestion::Icon::kSettings:
       return "kSettings";
-    case Suggestion::Icon::kSettingsAndroid:
-      return "kSettingsAndroid";
     case Suggestion::Icon::kUndo:
       return "kUndo";
     case Suggestion::Icon::kVehicle:
       return "kVehicle";
+    case Suggestion::Icon::kWork:
+      return "kWork";
     case Suggestion::Icon::kCardGeneric:
       return "kCardGeneric";
     case Suggestion::Icon::kCardAmericanExpress:
@@ -118,10 +146,28 @@ std::string_view ConvertIconToPrintableString(Suggestion::Icon icon) {
       return "kPlusAddress";
     case Suggestion::Icon::kNoIcon:
       return "kNoIcon";
-    case Suggestion::Icon::kBnpl:
-      return "kBnpl";
+    case Suggestion::Icon::kBnplGeneric:
+      return "kBnplGeneric";
+    case Suggestion::Icon::kBnplAffirmLinked:
+      return "kBnplAffirmLinked";
+    case Suggestion::Icon::kBnplAffirmUnlinked:
+      return "kBnplAffirmUnlinked";
+    case Suggestion::Icon::kBnplAfterpayLinked:
+      return "kBnplAfterpayLinked";
+    case Suggestion::Icon::kBnplAfterpayUnlinked:
+      return "kBnplAfterpayUnlinked";
+    case Suggestion::Icon::kBnplZipLinked:
+      return "kBnplZipLinked";
+    case Suggestion::Icon::kBnplZipUnlinked:
+      return "kBnplZipUnlinked";
+    case Suggestion::Icon::kBnplKlarnaLinked:
+      return "kBnplKlarnaLinked";
+    case Suggestion::Icon::kBnplKlarnaUnlinked:
+      return "kBnplKlarnaUnlinked";
     case Suggestion::Icon::kSaveAndFill:
       return "kSaveAndFill";
+    case Suggestion::Icon::kAndroidMessages:
+      return "kAndroidMessages";
   }
   NOTREACHED();
 }
@@ -140,6 +186,14 @@ Suggestion::PasswordSuggestionDetails::PasswordSuggestionDetails(
       signon_realm(signon_realm),
       display_signon_realm(display_signon_realm),
       is_cross_domain(is_cross_domain) {}
+
+Suggestion::PasswordSuggestionDetails::PasswordSuggestionDetails(
+    std::u16string_view username,
+    std::u16string_view password,
+    std::u16string_view backup_password)
+    : username(username),
+      password(password),
+      backup_password(backup_password) {}
 
 Suggestion::PasswordSuggestionDetails::PasswordSuggestionDetails(
     const PasswordSuggestionDetails&) = default;
@@ -175,7 +229,7 @@ Suggestion::PlusAddressPayload::~PlusAddressPayload() = default;
 
 Suggestion::AutofillAiPayload::AutofillAiPayload() = default;
 
-Suggestion::AutofillAiPayload::AutofillAiPayload(base::Uuid guid)
+Suggestion::AutofillAiPayload::AutofillAiPayload(EntityInstance::EntityId guid)
     : guid(std::move(guid)) {}
 
 Suggestion::AutofillAiPayload::AutofillAiPayload(const AutofillAiPayload&) =
@@ -215,13 +269,65 @@ Suggestion::AutofillProfilePayload::operator=(AutofillProfilePayload&&) =
 
 Suggestion::AutofillProfilePayload::~AutofillProfilePayload() = default;
 
+#if BUILDFLAG(IS_ANDROID)
+base::android::ScopedJavaLocalRef<jobject>
+Suggestion::AutofillProfilePayload::CreateJavaObject() const {
+  JNIEnv* env = base::android::AttachCurrentThread();
+  return Java_AutofillProfilePayload_Constructor(env, guid.value());
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
+Suggestion::IdentityCredentialPayload::IdentityCredentialPayload() = default;
+Suggestion::IdentityCredentialPayload::IdentityCredentialPayload(
+    GURL config_url,
+    std::string account_id,
+    const std::map<FieldType, std::u16string>& fields)
+    : config_url(std::move(config_url)),
+      account_id(std::move(account_id)),
+      fields(fields) {}
+
+Suggestion::IdentityCredentialPayload::IdentityCredentialPayload(
+    const IdentityCredentialPayload&) = default;
+
+Suggestion::IdentityCredentialPayload::IdentityCredentialPayload(
+    IdentityCredentialPayload&&) = default;
+
+Suggestion::IdentityCredentialPayload&
+Suggestion::IdentityCredentialPayload::operator=(
+    const IdentityCredentialPayload&) = default;
+
+Suggestion::IdentityCredentialPayload&
+Suggestion::IdentityCredentialPayload::operator=(IdentityCredentialPayload&&) =
+    default;
+
+Suggestion::IdentityCredentialPayload::~IdentityCredentialPayload() = default;
+
+Suggestion::AtMemoryPayload::AtMemoryPayload() = default;
+
+Suggestion::AtMemoryPayload::AtMemoryPayload(std::u16string value)
+    : value(std::move(value)) {}
+
+Suggestion::AtMemoryPayload::AtMemoryPayload(const AtMemoryPayload&) = default;
+
+Suggestion::AtMemoryPayload::AtMemoryPayload(AtMemoryPayload&&) = default;
+
+Suggestion::AtMemoryPayload& Suggestion::AtMemoryPayload::operator=(
+    const AtMemoryPayload&) = default;
+
+Suggestion::AtMemoryPayload& Suggestion::AtMemoryPayload::operator=(
+    AtMemoryPayload&&) = default;
+
+Suggestion::AtMemoryPayload::~AtMemoryPayload() = default;
+
 Suggestion::PaymentsPayload::PaymentsPayload() = default;
 
 Suggestion::PaymentsPayload::PaymentsPayload(
     std::u16string main_text_content_description,
-    bool should_display_terms_available)
+    bool should_display_terms_available,
+    Guid guid)
     : main_text_content_description(main_text_content_description),
-      should_display_terms_available(should_display_terms_available) {}
+      should_display_terms_available(should_display_terms_available),
+      guid(std::move(guid)) {}
 
 Suggestion::PaymentsPayload::PaymentsPayload(const PaymentsPayload&) = default;
 
@@ -234,6 +340,16 @@ Suggestion::PaymentsPayload& Suggestion::PaymentsPayload::operator=(
     PaymentsPayload&&) = default;
 
 Suggestion::PaymentsPayload::~PaymentsPayload() = default;
+
+#if BUILDFLAG(IS_ANDROID)
+base::android::ScopedJavaLocalRef<jobject>
+Suggestion::PaymentsPayload::CreateJavaObject() const {
+  JNIEnv* env = base::android::AttachCurrentThread();
+  return Java_PaymentsPayload_Constructor(env, main_text_content_description,
+                                          should_display_terms_available,
+                                          guid.value());
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 Suggestion::IPHMetadata::IPHMetadata() = default;
 
@@ -266,48 +382,48 @@ Suggestion::Text& Suggestion::Text::operator=(Text&& other) = default;
 
 Suggestion::Text::~Text() = default;
 
-Suggestion::Suggestion() = default;
-
-Suggestion::Suggestion(std::u16string main_text)
-    : main_text(std::move(main_text), Text::IsPrimary(true)) {}
-
 Suggestion::Suggestion(SuggestionType type) : type(type) {}
 
 Suggestion::Suggestion(std::u16string main_text, SuggestionType type)
     : type(type), main_text(std::move(main_text), Text::IsPrimary(true)) {}
 
-Suggestion::Suggestion(std::string_view main_text,
-                       std::string_view label,
+Suggestion::Suggestion(std::u16string main_text,
+                       std::u16string label,
                        Icon icon,
                        SuggestionType type)
     : type(type),
-      main_text(base::UTF8ToUTF16(main_text), Text::IsPrimary(true)),
+      main_text(std::move(main_text), Text::IsPrimary(true)),
       icon(icon) {
   if (!label.empty()) {
-    this->labels = {{Text(base::UTF8ToUTF16(label))}};
+    labels = {{Text(std::move(label))}};
   }
 }
 
-Suggestion::Suggestion(std::string_view main_text,
+Suggestion::Suggestion(std::u16string_view main_text,
                        std::vector<std::vector<Text>> labels,
                        Icon icon,
                        SuggestionType type)
     : type(type),
-      main_text(base::UTF8ToUTF16(main_text), Text::IsPrimary(true)),
+      main_text(std::u16string(main_text), Text::IsPrimary(true)),
       labels(std::move(labels)),
       icon(icon) {}
 
-Suggestion::Suggestion(std::string_view main_text,
-                       std::string_view minor_text,
-                       std::string_view label,
+Suggestion::Suggestion(std::u16string_view main_text,
+                       base::span<const std::u16string> minor_text_labels,
+                       std::u16string_view label,
                        Icon icon,
                        SuggestionType type)
     : type(type),
-      main_text(base::UTF8ToUTF16(main_text), Text::IsPrimary(true)),
-      minor_text(base::UTF8ToUTF16(minor_text)),
+      main_text(std::u16string(main_text), Text::IsPrimary(true)),
+      minor_texts(base::ToVector(minor_text_labels,
+                                 [](std::u16string_view minor_text) {
+                                   return Text(
+                                       std::u16string(minor_text),
+                                       Suggestion::Text::IsPrimary(true));
+                                 })),
       icon(icon) {
   if (!label.empty()) {
-    this->labels = {{Text(base::UTF8ToUTF16(label))}};
+    labels = {{Text(std::u16string(label))}};
   }
 }
 
@@ -346,8 +462,7 @@ void PrintTo(const Suggestion& suggestion, std::ostream* os) {
       << "Suggestion (type:" << suggestion.type << ", main_text:\""
       << suggestion.main_text.value << "\""
       << (suggestion.main_text.is_primary ? "(Primary)" : "(Not Primary)")
-      << ", minor_text:\"" << suggestion.minor_text.value << "\""
-      << (suggestion.minor_text.is_primary ? "(Primary)" : "(Not Primary)")
+      << ConvertMinorTextToPrintableString(suggestion)
       << ", additional_label: \"" << suggestion.additional_label << "\""
       << ", acceptability: \""
       << ConvertAcceptabilityToPrintableString(suggestion.acceptability) << "\""
@@ -357,3 +472,8 @@ void PrintTo(const Suggestion& suggestion, std::ostream* os) {
 }
 
 }  // namespace autofill
+
+#if BUILDFLAG(IS_ANDROID)
+DEFINE_JNI(AutofillProfilePayload)
+DEFINE_JNI(PaymentsPayload)
+#endif

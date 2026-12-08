@@ -60,7 +60,6 @@ namespace autofillPrivate {
     CREDIT_CARD_TYPE,
     CREDIT_CARD_VERIFICATION_CODE,
     COMPANY_NAME,
-    FIELD_WITH_DEFAULT_VALUE,
     MERCHANT_EMAIL_SIGNUP,
     MERCHANT_PROMO_CODE,
     PASSWORD,
@@ -125,25 +124,48 @@ namespace autofillPrivate {
     ADDRESS_HOME_APT_TYPE,
     ADDRESS_HOME_HOUSE_NUMBER_AND_APT,
     SINGLE_USERNAME_WITH_INTERMEDIATE_VALUES,
-    IMPROVED_PREDICTION,
-    PASSPORT_NAME_TAG,
     PASSPORT_NUMBER,
-    PASSPORT_ISSUING_COUNTRY_TAG,
-    PASSPORT_EXPIRATION_DATE_TAG,
-    PASSPORT_ISSUE_DATE_TAG,
+    PASSPORT_ISSUING_COUNTRY,
+    PASSPORT_EXPIRATION_DATE,
+    PASSPORT_ISSUE_DATE,
     LOYALTY_MEMBERSHIP_PROGRAM,
     LOYALTY_MEMBERSHIP_PROVIDER,
     LOYALTY_MEMBERSHIP_ID,
-    VEHICLE_OWNER_TAG,
     VEHICLE_LICENSE_PLATE,
     VEHICLE_VIN,
     VEHICLE_MAKE,
     VEHICLE_MODEL,
-    DRIVERS_LICENSE_NAME_TAG,
     DRIVERS_LICENSE_REGION,
     DRIVERS_LICENSE_NUMBER,
-    DRIVERS_LICENSE_EXPIRATION_DATE_TAG,
-    DRIVERS_LICENSE_ISSUE_DATE_TAG,
+    DRIVERS_LICENSE_EXPIRATION_DATE,
+    DRIVERS_LICENSE_ISSUE_DATE,
+    VEHICLE_YEAR,
+    VEHICLE_PLATE_STATE,
+    EMAIL_OR_LOYALTY_MEMBERSHIP_ID,
+    NATIONAL_ID_CARD_NUMBER,
+    NATIONAL_ID_CARD_EXPIRATION_DATE,
+    NATIONAL_ID_CARD_ISSUE_DATE,
+    NATIONAL_ID_CARD_ISSUING_COUNTRY,
+    KNOWN_TRAVELER_NUMBER,
+    KNOWN_TRAVELER_NUMBER_EXPIRATION_DATE,
+    REDRESS_NUMBER,
+    ADDRESS_HOME_ZIP_PREFIX,
+    ADDRESS_HOME_ZIP_SUFFIX,
+    FLIGHT_RESERVATION_FLIGHT_NUMBER,
+    FLIGHT_RESERVATION_TICKET_NUMBER,
+    FLIGHT_RESERVATION_CONFIRMATION_CODE,
+    FLIGHT_RESERVATION_PASSENGER_NAME,
+    FLIGHT_RESERVATION_DEPARTURE_AIRPORT,
+    FLIGHT_RESERVATION_ARRIVAL_AIRPORT,
+    FLIGHT_RESERVATION_DEPARTURE_DATE,
+    ADDRESS_HOME_ZIP_AND_CITY,
+    ORDER_ID,
+    ORDER_DATE,
+    ORDER_MERCHANT_NAME,
+    ORDER_MERCHANT_DOMAIN,
+    ORDER_PRODUCT_NAMES,
+    ORDER_ACCOUNT,
+    ORDER_GRAND_TOTAL,
     MAX_VALID_FIELD_TYPE
   };
 
@@ -154,7 +176,18 @@ namespace autofillPrivate {
     LOCAL_OR_SYNCABLE,
     // The address is stored in a third party service that is tied
     // to user's account.
-    ACCOUNT
+    ACCOUNT,
+    ACCOUNT_HOME,
+    ACCOUNT_WORK,
+    // The address is stored locally. Not synced at all.
+    ACCOUNT_NAME_EMAIL
+  };
+
+  // The type of data that can be stored for an attribute type.
+  enum AttributeTypeDataType {
+    COUNTRY,
+    DATE,
+    STRING
   };
 
   // Metadata about an autofill entry (address or credit card) which is used to
@@ -325,6 +358,8 @@ namespace autofillPrivate {
     long typeName;
     // The type name as a human readable string.
     DOMString typeNameAsString;
+    // The type of data stored for this attribute type.
+    AttributeTypeDataType dataType;
   };
 
   // Contains the entity type name and other relevant information about the
@@ -334,14 +369,36 @@ namespace autofillPrivate {
     long typeName;
     // The type name as a human readable string.
     DOMString typeNameAsString;
-    // The i18n string representation of "Add <entity>". Used in the entity
-    // adding settings UI. The string cannot be constructed dynamically,
-    // because the entity string might need declension in some languages.
-    DOMString addEntityString;
-    // The i18n string representation of "Edit <entity>". Used in the entity
-    // editing settings UI. The string cannot be constructed dynamically,
-    // because the entity string might need declension in some languages.
-    DOMString editEntityString;
+    // The i18n string representation of "Add <entity type>". Used in the entity
+    // instance adding settings UI. The string cannot be constructed
+    // dynamically, because the "<entity type>" string might need declension in
+    // some languages.
+    DOMString addEntityTypeString;
+    // The i18n string representation of "Edit <entity type>". Used in the
+    // entity instance editing settings UI. The string cannot be constructed
+    // dynamically, because the "<entity type>" string might need declension in
+    // some languages.
+    DOMString editEntityTypeString;
+    // The i18n string representation of "Delete <entity type>". Used in the
+    // entity instance deletion settings UI. The string cannot be constructed
+    // dynamically, because the "<entity type>" string might need declension in
+    // some languages.
+    DOMString deleteEntityTypeString;
+    // Whether the entity type can be stored on Google Wallet servers.
+    // Note that an entity type might support Wallet and local storage
+    // as well. (e.g. Vehicle).
+    boolean supportsWalletStorage;
+  };
+
+  // Contains date information: month, day and year.
+  dictionary DateValue {
+    // The year of the date valure, repesented as "YYYY". Example: "2016".
+    DOMString year;
+    // The month of the date value, without leading zeros. Example: "3" for
+    // March, "10" for October.
+    DOMString month;
+    // The day of the date value, without leading zeros. Example: "3", "30".
+    DOMString day;
   };
 
   // An attribute instance is a typed string value with additional metadata.
@@ -350,8 +407,9 @@ namespace autofillPrivate {
     // Contains the attribute type name and other relevant information about the
     // attribute type.
     AttributeType type;
-    // The attribute value.
-    DOMString value;
+    // The attribute instance value. If the `AttributeTypeDataType` is a `DATE`,
+    // then `value` is a `DateValue`. Otherwise, `value` is a `DOMString`.
+    (DOMString or DateValue) value;
   };
 
   // An entity instance entry which can be saved in the "Autofill with AI"
@@ -361,11 +419,15 @@ namespace autofillPrivate {
     // entity type.
     EntityType type;
     // The attribute instances of this entity instance.
-    AttributeInstance[] attributes;
+    AttributeInstance[] attributeInstances;
     // The guid of the entity instance.
     DOMString guid;
     // The nickname of the entity instance.
     DOMString nickname;
+    // Whether the user should be authenticated to view the entity instance.
+    boolean? shouldAuthenticateToView;
+    // Whether the entity is (or should be) stored in Google Wallet servers.
+    boolean? storedInWallet;
   };
 
   // Contains the minimum amount of information needed to display an entity
@@ -374,10 +436,15 @@ namespace autofillPrivate {
   dictionary EntityInstanceWithLabels {
     // The guid of the entity instance.
     DOMString guid;
-    // The enitity instance label.
-    DOMString entityLabel;
-    // The enitity instance sublabel.
-    DOMString entitySubLabel;
+    // Contains the entity type name and other relevant information about the
+    // entity type.
+    EntityType type;
+    // The entity instance label.
+    DOMString entityInstanceLabel;
+    // The entity instance sublabel.
+    DOMString entityInstanceSubLabel;
+    // Whether the entity is stored on Google Wallet servers.
+    boolean storedInWallet;
   };
 
   // A Pay Over Time Issuer entry which can be displayed in the autofill
@@ -395,6 +462,9 @@ namespace autofillPrivate {
 
     // The Pay Over Time issuer image source.
     DOMString? imageSrc;
+
+    // The Pay Over Time issuer image source for dark theme.
+    DOMString? imageSrcDark;
   };
 
   callback VoidCallback = void();
@@ -407,13 +477,16 @@ namespace autofillPrivate {
   callback IsValidIbanCallback = void(boolean isValid);
   callback GetCreditCardCallback = void(optional CreditCardEntry card);
   callback CheckForDeviceAuthCallback = void(boolean isDeviceAuthAvailable);
-  callback isUserEligibleForAutofillImprovementsCallback = void(boolean eligible);
   callback LoadEntityInstancesCallback = void(EntityInstanceWithLabels[] entries);
-  callback GetEntityInstanceByGuid = void(EntityInstance entity);
-  callback GetAllEntityTypesCallback = void(EntityType[] entities);
-  callback GetAllAttributeTypesForEntityCallback =
-      void(AttributeType[] attributes);
+  callback GetEntityInstanceByGuid = void(optional EntityInstance entityInstance);
+  callback GetWritableEntityTypesCallback = void(EntityType[] entityTypes);
+  callback GetAttributeTypesCallback = void(AttributeType[] attributeTypes);
+  callback GetAutofillAiOptInStatusCallback = void(boolean optedIn);
+  callback SetAutofillAiOptInStatusCallback = void(boolean success);
+  callback GetWalletablePassDetectionOptInStatusCallback = void(boolean optedIn);
+  callback SetWalletablePassDetectionOptInStatusCallback = void(boolean success);
   callback GetPayOverTimeIssuerListCallback = void(PayOverTimeIssuerEntry[] entries);
+  callback AuthenticateUserBeforeViewingEntityDataCallback = void(boolean success);
 
   interface Functions {
     // Gets currently signed-in user profile info, no value is returned if
@@ -432,11 +505,11 @@ namespace autofillPrivate {
     static void removeAddress(DOMString guid);
 
     // Gets the list of all countries.
-    // |forAccountAddressProfile|: whether the address profile opened in the
-    // editor originates in the user's profile.
+    // |forAccountStorage|: whether the address profile opened in the editor
+    // originates in the user's profile.
     // |callback|: Callback which will be called with the countries.
     static void getCountryList(
-        boolean forAccountAddressProfile,
+        boolean forAccountStorage,
         GetCountryListCallback callback);
 
     // Gets the address components for a given country code.
@@ -483,9 +556,6 @@ namespace autofillPrivate {
     static void isValidIban(
         DOMString ibanValue, IsValidIbanCallback callback);
 
-    // Triggers local credit cards migration.
-    static void migrateCreditCards();
-
     // Logs that the server cards edit link was clicked.
     static void logServerCardLinkClicked();
 
@@ -513,6 +583,15 @@ namespace autofillPrivate {
     // will then flip the mandatory auth toggle.
     static void authenticateUserAndFlipMandatoryAuthToggle();
 
+    // Authenticates the user before viewing entity data. Returns true if
+    // authentication was successful or if no authentication was required.
+    static void authenticateUserBeforeViewingEntityData(
+        AuthenticateUserBeforeViewingEntityDataCallback callback);
+
+    // Authenticates the user before updating the reauth requirement when
+    // viewing sensitive entity information.
+    static void toggleAutofillAiReauthRequirement();
+
     // Returns the local card based on the `guid` provided. The user could
     // also be challenged with a reauth if that is enabled. For a successful
     // auth, the local card is returned otherwise return a null object.
@@ -533,13 +612,6 @@ namespace autofillPrivate {
     // `syncer::UserSelectableType::kAutofill` in `SyncUserSettings`.
     static void setAutofillSyncToggleEnabled(boolean enabled);
 
-    // Returns if the user is eligible for autofill improvements.
-    static void isUserEligibleForAutofillImprovements(
-        isUserEligibleForAutofillImprovementsCallback callback);
-
-    // Notifies autofill client about the prediction improvements pre changing.
-    static void predictionImprovementsIphFeatureUsed();
-
     // Adds a new entity instance if it doesn't exist yet. Otherwise, it updates
     // the entity instance.
     static void addOrUpdateEntityInstance(
@@ -552,19 +624,47 @@ namespace autofillPrivate {
     // Returns all of the user's entity instances with labels.
     static void loadEntityInstances(LoadEntityInstancesCallback callback);
 
-    // Returns the entity instance by its guid.
+    // Returns the entity instance by its guid or null if authentication is required to
+    // view the entity and the attempted Reauth was unsuccessful.
     static void getEntityInstanceByGuid(
         DOMString guid, GetEntityInstanceByGuid callback);
 
-    // Returns a list of all possible entity types. Used for the user to decide
+    // Returns a list of writable entity types. Used for the user to decide
     // what entity instance to add.
-    static void getAllEntityTypes(GetAllEntityTypesCallback callback);
+    static void getWritableEntityTypes(GetWritableEntityTypesCallback callback);
 
-    // Returns a list of all possible attributes that can be set on an entity.
-    // Used for adding/editing a new entity instance.
-    static void getAllAttributeTypesForEntity(
+    // Returns a list of all possible attribute types that can be set on an
+    // entity instance with the respective entity type name. Used for
+    // adding/editing a new entity instance.
+    static void getAllAttributeTypesForEntityTypeName(
         long entityTypeName,
-        GetAllAttributeTypesForEntityCallback callback);
+        GetAttributeTypesCallback callback);
+
+    // Returns the list of attributes satisfying the entity type's import
+    // requirements. The list represents a disjunction: presenting any one
+    // attribute is sufficient. Returns an empty list if there are no
+    // requirements.
+    static void getRequiredAttributeTypesForEntityTypeName(
+        long entityTypeName,
+        GetAttributeTypesCallback callback);
+
+    // Gets the AutofillAI opt-in status for the current user.
+    static void getAutofillAiOptInStatus(
+      GetAutofillAiOptInStatusCallback callback);
+
+    // Sets the AutofillAI opt-in status for the current user.
+    static void setAutofillAiOptInStatus(
+      boolean optedIn,
+      SetAutofillAiOptInStatusCallback callback);
+
+    // Gets the walletable pass detection opt-in status for the current user.
+    static void getWalletablePassDetectionOptInStatus(
+      GetWalletablePassDetectionOptInStatusCallback callback);
+
+    // Sets the walletable pass detection opt-in status for the current user.
+    static void setWalletablePassDetectionOptInStatus(
+      boolean optedIn,
+      SetWalletablePassDetectionOptInStatusCallback callback);
   };
 
   interface Events {
@@ -580,5 +680,10 @@ namespace autofillPrivate {
         IbanEntry[] ibans,
         PayOverTimeIssuerEntry[] payOverTimeIssuers,
         optional AccountInfo accountInfo);
+
+    // Fired when the entity instances have changed (additions, updates,
+    // removals).
+    static void onEntityInstancesChanged(
+        EntityInstanceWithLabels[] entityInstancesWithLabels);
   };
 };

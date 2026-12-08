@@ -13,8 +13,8 @@
 
 #include "base/callback_list.h"
 #include "base/functional/callback.h"
-#include "base/metrics/field_trial_params.h"
 #include "base/time/time.h"
+#include "build/build_config.h"
 #include "components/metrics/metrics_log_store.h"
 #include "components/metrics/metrics_log_uploader.h"
 #include "components/metrics/metrics_reporting_default_state.h"
@@ -25,8 +25,16 @@ namespace ukm {
 class UkmService;
 }
 
+namespace regional_capabilities {
+class CountryIdHolder;
+}
+
 namespace metrics::dwa {
 class DwaService;
+}
+
+namespace metrics::private_metrics {
+class PumaService;
 }
 
 namespace network_time {
@@ -36,8 +44,6 @@ class NetworkTimeTracker;
 namespace variations {
 class SyntheticTrialRegistry;
 }
-
-class IdentifiabilityStudyState;
 
 namespace metrics {
 
@@ -75,9 +81,8 @@ class MetricsServiceClient {
   // Returns the DwaService instance that this client is associated with.
   virtual metrics::dwa::DwaService* GetDwaService();
 
-  // Returns the IdentifiabilityStudyState instance that this client is
-  // associated with. Might be nullptr.
-  virtual IdentifiabilityStudyState* GetIdentifiabilityStudyState();
+  // Returns the PumaService instance that this client is associated with.
+  virtual metrics::private_metrics::PumaService* GetPumaService();
 
   // Returns the StructuredMetricsService instance that this client is
   // associated with.
@@ -146,6 +151,15 @@ class MetricsServiceClient {
       metrics::MetricsLogUploader::MetricServiceType service_type,
       const MetricsLogUploader::UploadCallback& on_upload_complete) = 0;
 
+#if BUILDFLAG(IS_ANDROID)
+  // Determines whether background tasks can be scheduled with the Android OS
+  // through JobScheduler. Currently, "background tasks" only consist of log
+  // uploads (starting from Android 15, network requests while the app is
+  // backgrounded is only supported when the task is scheduled through
+  // JobScheduler).
+  virtual bool IsJobSchedulerSupported() const;
+#endif  // BUILDFLAG(IS_ANDROID)
+
   // Returns the interval between upload attempts. Checks if debugging flags
   // have been set, if there the is a custom interval, otherwise defaults to
   // GetStandardUploadInterval().
@@ -161,10 +175,9 @@ class MetricsServiceClient {
 
   // Whether or not the MetricsService should start up quickly and upload the
   // initial report quickly. By default, this work may be delayed by some
-  // amount. Only the default behavior should be used in production, but clients
-  // can override this in tests if tests need to make assertions on the log
-  // data.
-  virtual bool ShouldStartUpFastForTesting() const;
+  // amount. This should be overridden very sparingly in production and the
+  // default behavior should be used in most cases.
+  virtual bool ShouldStartUpFast() const;
 
   // Called when loading state changed, e.g. start/stop loading.
   virtual void LoadingStateChanged(bool is_loading) {}
@@ -254,6 +267,11 @@ class MetricsServiceClient {
   // Not all platforms support per-user consent. If per-user consent is not
   // supported, this function should return std::nullopt.
   virtual std::optional<std::string> GetCurrentUserId() const;
+
+  // Returns the country ID associated with the profile used for metrics.
+  // Returns std::nullopt if it's not available.
+  virtual std::optional<regional_capabilities::CountryIdHolder>
+  GetProfileCountryIdForPrivateMetricsReporting();
 
  private:
   base::RepeatingClosure update_running_services_;

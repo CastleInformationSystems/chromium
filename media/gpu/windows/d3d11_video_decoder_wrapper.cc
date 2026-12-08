@@ -2,17 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/gpu/windows/d3d11_video_decoder_wrapper.h"
 
 #include <d3d9.h>
 
 #include "base/check_op.h"
-#include "base/strings/string_number_conversions.h"
+#include "base/compiler_specific.h"
 #include "media/gpu/windows/d3d11_picture_buffer.h"
 #include "third_party/abseil-cpp/absl/container/inlined_vector.h"
 
@@ -93,6 +88,11 @@ class D3D11VideoDecoderWrapperImpl : public D3D11VideoDecoderWrapper {
     }
   }
 
+  D3D11Status SetPictureBuffers(
+      base::span<scoped_refptr<D3D11PictureBuffer>> picture_buffers) override {
+    return D3D11StatusCode::kOk;
+  }
+
   bool WaitForFrameBegins(D3D11PictureBuffer* output_picture) override {
     auto result = output_picture->AcquireOutputView();
     if (!result.has_value()) {
@@ -138,7 +138,7 @@ class D3D11VideoDecoderWrapperImpl : public D3D11VideoDecoderWrapper {
         return false;
       }
 
-      memcpy(buffer.data(), slice_info_bytes_.data(), slice_info_bytes_.size());
+      buffer.data().copy_prefix_from(slice_info_bytes_);
       slice_info_bytes_.clear();
 
       if (!buffer.Commit()) {
@@ -257,7 +257,7 @@ class ScopedD3D11DecoderBuffer : public ScopedD3DBuffer {
       return;
     }
 
-    data_ = base::span<uint8_t>(buffer, size);
+    data_ = UNSAFE_TODO(base::span<uint8_t>(buffer, size));
   }
 
   ~ScopedD3D11DecoderBuffer() override { Commit(); }
@@ -385,7 +385,7 @@ std::unique_ptr<D3D11VideoDecoderWrapper> D3D11VideoDecoderWrapper::Create(
         std::move(video_decoder));
   }
 
-  if (supported_d3d11_version == D3D_FEATURE_LEVEL_11_1) {
+  if (supported_d3d11_version >= D3D_FEATURE_LEVEL_11_1) {
     ComD3D11VideoContext1 video_context1;
     hr = video_context.As(&video_context1);
     CHECK_EQ(hr, S_OK);

@@ -16,6 +16,7 @@
 #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/controls/page_switcher_view.h"
+#include "chrome/browser/ui/views/page_info/page_info_bubble_specification.h"
 #include "chrome/browser/ui/views/page_info/page_info_main_view.h"
 #include "chrome/browser/ui/views/page_info/page_info_merchant_trust_content_view.h"
 #include "chrome/browser/ui/views/page_info/page_info_merchant_trust_coordinator.h"
@@ -27,12 +28,14 @@
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
 #include "components/strings/grit/components_branded_strings.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/strings/grit/privacy_sandbox_strings.h"
 #include "content/public/common/url_constants.h"
 #include "extensions/common/constants.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/layout/box_layout.h"
+#include "url/gurl.h"
 
 using bubble_anchor_util::AnchorConfiguration;
 using bubble_anchor_util::GetPageInfoAnchorConfiguration;
@@ -45,9 +48,9 @@ class InternalPageInfoBubbleView : public PageInfoBubbleViewBase {
   METADATA_HEADER(InternalPageInfoBubbleView, PageInfoBubbleViewBase)
 
  public:
-  // If |anchor_view| is nullptr, or has no Widget, |parent_window| may be
+  // If |anchor| is nullptr, or has no Widget, |parent_window| may be
   // provided to ensure this bubble is closed when the parent closes.
-  InternalPageInfoBubbleView(views::View* anchor_view,
+  InternalPageInfoBubbleView(views::BubbleAnchor anchor,
                              const gfx::Rect& anchor_rect,
                              gfx::NativeView parent_window,
                              content::WebContents* web_contents,
@@ -63,12 +66,12 @@ class InternalPageInfoBubbleView : public PageInfoBubbleViewBase {
 ////////////////////////////////////////////////////////////////////////////////
 
 InternalPageInfoBubbleView::InternalPageInfoBubbleView(
-    views::View* anchor_view,
+    views::BubbleAnchor anchor,
     const gfx::Rect& anchor_rect,
     gfx::NativeView parent_window,
     content::WebContents* web_contents,
     const GURL& url)
-    : PageInfoBubbleViewBase(anchor_view,
+    : PageInfoBubbleViewBase(anchor,
                              anchor_rect,
                              parent_window,
                              PageInfoBubbleViewBase::BUBBLE_INTERNAL_PAGE,
@@ -95,9 +98,9 @@ InternalPageInfoBubbleView::InternalPageInfoBubbleView(
 
   // Title insets assume there is content (and thus have no bottom padding). Use
   // dialog insets to get the bottom margin back.
-  set_title_margins(
-      ChromeLayoutProvider::Get()->GetInsetsMetric(views::INSETS_DIALOG));
-  set_margins(gfx::Insets());
+  set_frame_margins({.contents = gfx::Insets(),
+                     .title = ChromeLayoutProvider::Get()->GetInsetsMetric(
+                         views::INSETS_DIALOG)});
 
   set_fixed_width(ChromeLayoutProvider::Get()->GetDistanceMetric(
       views::DISTANCE_BUBBLE_PREFERRED_WIDTH));
@@ -129,7 +132,7 @@ BEGIN_METADATA(InternalPageInfoBubbleView)
 END_METADATA
 
 PageInfoBubbleView::PageInfoBubbleView(
-    views::View* anchor_view,
+    views::BubbleAnchor anchor,
     const gfx::Rect& anchor_rect,
     gfx::NativeView parent_window,
     content::WebContents* associated_web_contents,
@@ -137,7 +140,7 @@ PageInfoBubbleView::PageInfoBubbleView(
     base::OnceClosure initialized_callback,
     PageInfoClosingCallback closing_callback,
     bool allow_extended_site_info)
-    : PageInfoBubbleViewBase(anchor_view,
+    : PageInfoBubbleViewBase(anchor,
                              anchor_rect,
                              parent_window,
                              PageInfoBubbleViewBase::BUBBLE_PAGE_INFO,
@@ -157,13 +160,8 @@ PageInfoBubbleView::PageInfoBubbleView(
   presenter_ = std::make_unique<PageInfo>(
       std::make_unique<ChromePageInfoDelegate>(web_contents()), web_contents(),
       url);
-  if (base::FeatureList::IsEnabled(page_info::kPageInfoHistoryDesktop)) {
-    history_controller_ =
-        std::make_unique<PageInfoHistoryController>(web_contents(), url);
-  }
   view_factory_ = std::make_unique<PageInfoViewFactory>(
-      presenter_.get(), ui_delegate_.get(), this, history_controller_.get(),
-      allow_extended_site_info);
+      presenter_.get(), ui_delegate_.get(), this, allow_extended_site_info);
 
   SetShowTitle(false);
   SetShowCloseButton(false);
@@ -194,36 +192,31 @@ PageInfoBubbleView::~PageInfoBubbleView() {
 
 // static
 views::BubbleDialogDelegateView* PageInfoBubbleView::CreatePageInfoBubble(
-    views::View* anchor_view,
-    const gfx::Rect& anchor_rect,
-    gfx::NativeWindow parent_window,
-    content::WebContents* web_contents,
-    const GURL& url,
-    base::OnceClosure initialized_callback,
-    PageInfoClosingCallback closing_callback,
-    bool allow_extended_site_info,
-    std::optional<ContentSettingsType> type,
-    bool open_merchant_trust_page) {
-  DCHECK(web_contents);
-  gfx::NativeView parent_view = platform_util::GetViewForWindow(parent_window);
+    std::unique_ptr<PageInfoBubbleSpecification> specification) {
+  views::BubbleAnchor const anchor = specification->anchor();
+  const gfx::Rect& anchor_rect = specification->anchor_rect();
+  content::WebContents* const web_contents = specification->web_contents();
+
+  gfx::NativeView parent_view =
+      platform_util::GetViewForWindow(specification->parent_window());
+  const GURL& url = specification->url();
 
   if (PageInfo::IsFileOrInternalPage(url) ||
       url.SchemeIs(extensions::kExtensionScheme) ||
       url.SchemeIs(dom_distiller::kDomDistillerScheme)) {
-    return new InternalPageInfoBubbleView(anchor_view, anchor_rect, parent_view,
+    return new InternalPageInfoBubbleView(anchor, anchor_rect, parent_view,
                                           web_contents, url);
   }
 
-  PageInfoBubbleView* bubble = new PageInfoBubbleView(
-      anchor_view, anchor_rect, parent_view, web_contents, url,
-      std::move(initialized_callback), std::move(closing_callback),
-      allow_extended_site_info);
-  if (type) {
-    CHECK(!open_merchant_trust_page);
-    bubble->OpenPermissionPage(*type);
+  PageInfoBubbleView* const bubble =
+      new PageInfoBubbleView(anchor, anchor_rect, parent_view, web_contents,
+                             url, specification->initialized_callback(),
+                             specification->page_info_closing_callback(),
+                             specification->show_extended_site_info());
+  if (specification->permission_page_type().has_value()) {
+    bubble->OpenPermissionPage(specification->permission_page_type().value());
   }
-  if (open_merchant_trust_page) {
-    CHECK(!type);
+  if (specification->show_merchant_trust_page()) {
     bubble->OpenMerchantTrustPage(
         page_info::MerchantBubbleOpenReferrer::kLocationBarChip);
   }
@@ -235,6 +228,10 @@ void PageInfoBubbleView::OpenMainPage(base::OnceClosure initialized_callback) {
       view_factory_->CreateMainPageView(std::move(initialized_callback));
   main_page_view->SetID(PageInfoViewFactory::VIEW_ID_PAGE_INFO_CURRENT_VIEW);
   page_container_->SwitchToPage(std::move(main_page_view));
+
+  auto* close_button = page_container_->GetViewByID(
+      PageInfoViewFactory::VIEW_ID_PAGE_INFO_CLOSE_BUTTON);
+  close_button->RequestFocus();
 }
 
 void PageInfoBubbleView::OpenSecurityPage() {
@@ -371,15 +368,26 @@ void ShowPageInfoDialogImpl(Browser* browser,
   AnchorConfiguration configuration =
       GetPageInfoAnchorConfiguration(browser, anchor);
   gfx::Rect anchor_rect =
-      configuration.anchor_view ? gfx::Rect() : GetPageInfoAnchorRect(browser);
+      std::holds_alternative<std::nullptr_t>(configuration.anchor)
+          ? GetPageInfoAnchorRect(browser)
+          : gfx::Rect();
   gfx::NativeWindow parent_window = browser->window()->GetNativeWindow();
-  DCHECK(web_contents);
-  views::BubbleDialogDelegateView* bubble =
+
+  PageInfoBubbleSpecification::Builder page_info_bubble_builder(
+      configuration.anchor, parent_window, web_contents, virtual_url);
+  page_info_bubble_builder.AddAnchorRect(anchor_rect)
+      .AddInitializedCallback(std::move(initialized_callback))
+      .AddPageInfoClosingCallback(std::move(closing_callback));
+  if (type.has_value()) {
+    page_info_bubble_builder.ShowPermissionPage(type.value());
+  }
+
+  views::BubbleDialogDelegateView* const bubble =
       PageInfoBubbleView::CreatePageInfoBubble(
-          configuration.anchor_view, anchor_rect, parent_window, web_contents,
-          virtual_url, std::move(initialized_callback),
-          std::move(closing_callback), /*allow_extended_site_info=*/true, type);
-  bubble->SetHighlightedButton(configuration.highlighted_button);
+          page_info_bubble_builder.Build());
+  if (configuration.highlighted_element) {
+    bubble->SetHighlightedElement(*configuration.highlighted_element);
+  }
   bubble->SetArrow(configuration.bubble_arrow);
   bubble->GetWidget()->Show();
 }

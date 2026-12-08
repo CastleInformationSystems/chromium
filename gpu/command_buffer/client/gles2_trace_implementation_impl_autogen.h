@@ -592,13 +592,6 @@ void GLES2TraceImplementation::GetBooleanv(GLenum pname, GLboolean* params) {
   gl_->GetBooleanv(pname, params);
 }
 
-void GLES2TraceImplementation::GetBooleani_v(GLenum pname,
-                                             GLuint index,
-                                             GLboolean* data) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::GetBooleani_v");
-  gl_->GetBooleani_v(pname, index, data);
-}
-
 void GLES2TraceImplementation::GetBufferParameteri64v(GLenum target,
                                                       GLenum pname,
                                                       GLint64* params) {
@@ -1858,101 +1851,6 @@ void GLES2TraceImplementation::FramebufferParameteri(GLenum target,
   gl_->FramebufferParameteri(target, pname, param);
 }
 
-void GLES2TraceImplementation::BindImageTexture(GLuint unit,
-                                                GLuint texture,
-                                                GLint level,
-                                                GLboolean layered,
-                                                GLint layer,
-                                                GLenum access,
-                                                GLenum format) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::BindImageTexture");
-  gl_->BindImageTexture(unit, texture, level, layered, layer, access, format);
-}
-
-void GLES2TraceImplementation::DispatchCompute(GLuint num_groups_x,
-                                               GLuint num_groups_y,
-                                               GLuint num_groups_z) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::DispatchCompute");
-  gl_->DispatchCompute(num_groups_x, num_groups_y, num_groups_z);
-}
-
-void GLES2TraceImplementation::DispatchComputeIndirect(GLintptr offset) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::DispatchComputeIndirect");
-  gl_->DispatchComputeIndirect(offset);
-}
-
-void GLES2TraceImplementation::DrawArraysIndirect(GLenum mode,
-                                                  const void* offset) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::DrawArraysIndirect");
-  gl_->DrawArraysIndirect(mode, offset);
-}
-
-void GLES2TraceImplementation::DrawElementsIndirect(GLenum mode,
-                                                    GLenum type,
-                                                    const void* offset) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::DrawElementsIndirect");
-  gl_->DrawElementsIndirect(mode, type, offset);
-}
-
-void GLES2TraceImplementation::GetProgramInterfaceiv(GLuint program,
-                                                     GLenum program_interface,
-                                                     GLenum pname,
-                                                     GLint* params) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::GetProgramInterfaceiv");
-  gl_->GetProgramInterfaceiv(program, program_interface, pname, params);
-}
-
-GLuint GLES2TraceImplementation::GetProgramResourceIndex(
-    GLuint program,
-    GLenum program_interface,
-    const char* name) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::GetProgramResourceIndex");
-  return gl_->GetProgramResourceIndex(program, program_interface, name);
-}
-
-void GLES2TraceImplementation::GetProgramResourceName(GLuint program,
-                                                      GLenum program_interface,
-                                                      GLuint index,
-                                                      GLsizei bufsize,
-                                                      GLsizei* length,
-                                                      char* name) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::GetProgramResourceName");
-  gl_->GetProgramResourceName(program, program_interface, index, bufsize,
-                              length, name);
-}
-
-void GLES2TraceImplementation::GetProgramResourceiv(GLuint program,
-                                                    GLenum program_interface,
-                                                    GLuint index,
-                                                    GLsizei prop_count,
-                                                    const GLenum* props,
-                                                    GLsizei bufsize,
-                                                    GLsizei* length,
-                                                    GLint* params) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::GetProgramResourceiv");
-  gl_->GetProgramResourceiv(program, program_interface, index, prop_count,
-                            props, bufsize, length, params);
-}
-
-GLint GLES2TraceImplementation::GetProgramResourceLocation(
-    GLuint program,
-    GLenum program_interface,
-    const char* name) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu",
-                                "GLES2Trace::GetProgramResourceLocation");
-  return gl_->GetProgramResourceLocation(program, program_interface, name);
-}
-
-void GLES2TraceImplementation::MemoryBarrierEXT(GLbitfield barriers) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::MemoryBarrierEXT");
-  gl_->MemoryBarrierEXT(barriers);
-}
-
-void GLES2TraceImplementation::MemoryBarrierByRegion(GLbitfield barriers) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::MemoryBarrierByRegion");
-  gl_->MemoryBarrierByRegion(barriers);
-}
-
 GLuint GLES2TraceImplementation::GetMaxValueInBufferCHROMIUM(GLuint buffer_id,
                                                              GLsizei count,
                                                              GLenum type,
@@ -2275,27 +2173,6 @@ GLint GLES2TraceImplementation::GetFragDataIndexEXT(GLuint program,
   return gl_->GetFragDataIndexEXT(program, name);
 }
 
-void GLES2TraceImplementation::InitializeDiscardableTextureCHROMIUM(
-    GLuint texture_id) {
-  TRACE_EVENT_BINARY_EFFICIENT0(
-      "gpu", "GLES2Trace::InitializeDiscardableTextureCHROMIUM");
-  gl_->InitializeDiscardableTextureCHROMIUM(texture_id);
-}
-
-void GLES2TraceImplementation::UnlockDiscardableTextureCHROMIUM(
-    GLuint texture_id) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu",
-                                "GLES2Trace::UnlockDiscardableTextureCHROMIUM");
-  gl_->UnlockDiscardableTextureCHROMIUM(texture_id);
-}
-
-bool GLES2TraceImplementation::LockDiscardableTextureCHROMIUM(
-    GLuint texture_id) {
-  TRACE_EVENT_BINARY_EFFICIENT0("gpu",
-                                "GLES2Trace::LockDiscardableTextureCHROMIUM");
-  return gl_->LockDiscardableTextureCHROMIUM(texture_id);
-}
-
 void GLES2TraceImplementation::WindowRectanglesEXT(GLenum mode,
                                                    GLsizei count,
                                                    const GLint* box) {
@@ -2395,13 +2272,13 @@ void GLES2TraceImplementation::CopySharedImageToTextureINTERNAL(
     GLint src_y,
     GLsizei width,
     GLsizei height,
-    GLboolean flip_y,
+    GLboolean is_dst_origin_top_left,
     const GLbyte* src_mailbox) {
   TRACE_EVENT_BINARY_EFFICIENT0("gpu",
                                 "GLES2Trace::CopySharedImageToTextureINTERNAL");
   gl_->CopySharedImageToTextureINTERNAL(texture, target, internal_format, type,
-                                        src_x, src_y, width, height, flip_y,
-                                        src_mailbox);
+                                        src_x, src_y, width, height,
+                                        is_dst_origin_top_left, src_mailbox);
 }
 
 GLboolean GLES2TraceImplementation::ReadbackARGBImagePixelsINTERNAL(
@@ -2513,21 +2390,24 @@ void GLES2TraceImplementation::ProvokingVertexANGLE(GLenum provokeMode) {
 
 void GLES2TraceImplementation::FramebufferMemorylessPixelLocalStorageANGLE(
     GLint plane,
-    GLenum internalformat) {
+    GLenum internalformat,
+    GLbitfield usage) {
   TRACE_EVENT_BINARY_EFFICIENT0(
       "gpu", "GLES2Trace::FramebufferMemorylessPixelLocalStorageANGLE");
-  gl_->FramebufferMemorylessPixelLocalStorageANGLE(plane, internalformat);
+  gl_->FramebufferMemorylessPixelLocalStorageANGLE(plane, internalformat,
+                                                   usage);
 }
 
 void GLES2TraceImplementation::FramebufferTexturePixelLocalStorageANGLE(
     GLint plane,
     GLuint backingtexture,
     GLint level,
-    GLint layer) {
+    GLint layer,
+    GLbitfield usage) {
   TRACE_EVENT_BINARY_EFFICIENT0(
       "gpu", "GLES2Trace::FramebufferTexturePixelLocalStorageANGLE");
   gl_->FramebufferTexturePixelLocalStorageANGLE(plane, backingtexture, level,
-                                                layer);
+                                                layer, usage);
 }
 
 void GLES2TraceImplementation::FramebufferPixelLocalClearValuefvANGLE(
@@ -2567,6 +2447,12 @@ void GLES2TraceImplementation::EndPixelLocalStorageANGLE(
     const GLenum* storeops) {
   TRACE_EVENT_BINARY_EFFICIENT0("gpu", "GLES2Trace::EndPixelLocalStorageANGLE");
   gl_->EndPixelLocalStorageANGLE(count, storeops);
+}
+
+void GLES2TraceImplementation::EndPixelLocalStorageImplicitANGLE() {
+  TRACE_EVENT_BINARY_EFFICIENT0(
+      "gpu", "GLES2Trace::EndPixelLocalStorageImplicitANGLE");
+  gl_->EndPixelLocalStorageImplicitANGLE();
 }
 
 void GLES2TraceImplementation::PixelLocalStorageBarrierANGLE() {

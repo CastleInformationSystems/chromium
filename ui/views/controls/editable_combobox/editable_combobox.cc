@@ -16,6 +16,7 @@
 #include "base/i18n/rtl.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/string_util.h"
 #include "build/build_config.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/ax_action_data.h"
@@ -53,6 +54,7 @@
 #include "ui/views/controls/button/button_controller.h"
 #include "ui/views/controls/combobox/combobox_util.h"
 #include "ui/views/controls/combobox/empty_combobox_model.h"
+#include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/menu/menu_config.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/menu/menu_types.h"
@@ -73,8 +75,8 @@ namespace views {
 
 namespace {
 
-int kEditableComboboxButtonSize = 24;
-int kEditableComboboxControlsContainerInsets = 6;
+constexpr int kEditableComboboxButtonSize = 24;
+constexpr int kEditableComboboxControlsContainerInsets = 6;
 
 class Arrow : public Button {
   METADATA_HEADER(Arrow, Button)
@@ -109,13 +111,14 @@ class Arrow : public Button {
     // Make sure the arrow use the same color as the text in the combobox.
     PaintComboboxArrow(
         GetColorProvider()->GetColor(TypographyProvider::Get().GetColorId(
-            style::CONTEXT_TEXTFIELD,
-            GetEnabled() ? style::STYLE_PRIMARY : style::STYLE_DISABLED)),
+            style::CONTEXT_TEXTFIELD, GetEnabledInViewsSubtree()
+                                          ? style::STYLE_PRIMARY
+                                          : style::STYLE_DISABLED)),
         arrow_bounds, canvas);
   }
 
   void UpdateAccessibleDefaultActionVerb() {
-    if (GetEnabled()) {
+    if (GetEnabledInViewsSubtree()) {
       GetViewAccessibility().SetDefaultActionVerb(
           ax::mojom::DefaultActionVerb::kOpen);
     } else {
@@ -124,7 +127,7 @@ class Arrow : public Button {
   }
 
   base::CallbackListSubscription enabled_changed_subscription_ =
-      AddEnabledChangedCallback(
+      AddEnabledInViewsSubtreeChangedCallback(
           base::BindRepeating(&Arrow::UpdateAccessibleDefaultActionVerb,
                               base::Unretained(this)));
 };

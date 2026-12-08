@@ -11,10 +11,13 @@
 #include "base/time/default_clock.h"
 #include "build/build_config.h"
 #include "chrome/browser/invalidation/profile_invalidation_provider_factory.h"
+#include "chrome/browser/policy/cloud/cloud_policy_invalidator.h"
 #include "chrome/browser/policy/policy_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/invalidation/profile_invalidation_provider.h"
 #include "components/policy/core/common/cloud/cloud_policy_manager.h"
+#include "components/policy/core/common/features.h"
+#include "extensions/buildflags/buildflags.h"
 
 namespace {
 
@@ -31,11 +34,7 @@ namespace policy {
 UserCloudPolicyInvalidator::UserCloudPolicyInvalidator(
     Profile* profile,
     CloudPolicyManager* policy_manager)
-    : CloudPolicyInvalidator(PolicyInvalidationScope::kUser,
-                             policy_manager->core(),
-                             base::SingleThreadTaskRunner::GetCurrentDefault(),
-                             base::DefaultClock::GetInstance(),
-                             0 /* highest_handled_invalidation_version */) {
+    : profile_(profile), policy_manager_(policy_manager) {
   DCHECK(profile);
 
   // Register for notification that profile creation is complete. The
@@ -51,9 +50,42 @@ UserCloudPolicyInvalidator::UserCloudPolicyInvalidator(
 
 UserCloudPolicyInvalidator::~UserCloudPolicyInvalidator() = default;
 
+void UserCloudPolicyInvalidator::StartExtensionInstallInvalidator() {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  CHECK(base::FeatureList::IsEnabled(
+      policy::features::kEnableExtensionInstallPolicyFetching));
+
+  invalidation::ProfileInvalidationProvider* invalidation_provider =
+      GetInvalidationProvider(profile_);
+  if (!invalidation_provider) {
+    return;
+  }
+  auto* core = policy_manager_->extension_install_core();
+  CHECK(core) << "Extension install core must be initialized.";
+  extension_install_invalidator_ =
+      std::make_unique<ExtensionInstallPolicyInvalidator>(
+          PolicyInvalidationScope::kUser,
+          invalidation_provider->GetInvalidationListener(
+              policy::kPolicyInvalidationProjectNumber),
+          core, base::SingleThreadTaskRunner::GetCurrentDefault(),
+          base::DefaultClock::GetInstance());
+#else
+  NOTREACHED();
+#endif
+}
+
 void UserCloudPolicyInvalidator::Shutdown() {
   profile_observation_.Reset();
-  CloudPolicyInvalidator::Shutdown();
+  if (invalidator_) {
+    invalidator_->Shutdown();
+    invalidator_.reset();
+  }
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  if (extension_install_invalidator_) {
+    extension_install_invalidator_->Shutdown();
+    extension_install_invalidator_.reset();
+  }
+#endif
 }
 
 void UserCloudPolicyInvalidator::OnProfileInitializationComplete(
@@ -69,8 +101,13 @@ void UserCloudPolicyInvalidator::OnProfileInitializationComplete(
     return;
   }
 
-  Initialize(invalidation_provider->GetInvalidationServiceOrListener(
-      GetPolicyInvalidationProjectNumber(PolicyInvalidationScope::kUser)));
+  invalidator_ = std::make_unique<CloudPolicyInvalidator>(
+      PolicyInvalidationScope::kUser,
+      invalidation_provider->GetInvalidationListener(
+          policy::kPolicyInvalidationProjectNumber),
+      policy_manager_->core(),
+      base::SingleThreadTaskRunner::GetCurrentDefault(),
+      base::DefaultClock::GetInstance());
 }
 
 }  // namespace policy

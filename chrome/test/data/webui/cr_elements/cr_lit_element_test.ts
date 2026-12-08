@@ -2,8 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+// Disabled because otherwise it is incorrectly also applied to Lit properties,
+// since Lit and Polymer coexist in this file.
+/* eslint-disable @webui-eslint/polymer-property-class-member */
+
+// Disabled because otherwise it is incorrectly also applied to Polymer
+// properties, since Lit and Polymer coexist in this file.
+/* eslint-disable @webui-eslint/lit-property-accessor */
+
 import {getTrustedHTML} from 'chrome://resources/js/static_types.js';
 import {CrLitElement, html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 // <if expr="not is_android">
 import {html as polymerHtml, PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 // </if>
@@ -96,11 +105,11 @@ class CrDummyPropertiesWithNotifyElement extends CrLitElement {
     };
   }
 
-  prop1: boolean = false;
-  prop2: boolean = false;
-  prop3: boolean = false;
-  propFour: boolean = false;
-  prop5: boolean|undefined = false;
+  accessor prop1: boolean = false;
+  accessor prop2: boolean = false;
+  accessor prop3: boolean = false;
+  accessor propFour: boolean = false;
+  accessor prop5: boolean|undefined = false;
 }
 
 customElements.define(
@@ -132,10 +141,10 @@ class CrDummyPropertiesWithReflectElement extends CrLitElement {
     };
   }
 
-  prop1: boolean = false;
-  prop2WithSuffix: boolean = false;
-  prop3: boolean = false;
-  propFour: boolean = false;
+  accessor prop1: boolean = false;
+  accessor prop2WithSuffix: boolean = false;
+  accessor prop3: boolean = false;
+  accessor propFour: boolean = false;
 }
 
 customElements.define(
@@ -243,11 +252,14 @@ suite('CrLitElement', function() {
 
       static get properties() {
         return {
-          show: Boolean,
+          show: {
+            type: Boolean,
+            value: false,
+          },
         };
       }
 
-      show: boolean = false;
+      declare show: boolean;
 
       override connectedCallback() {
         super.connectedCallback();
@@ -308,7 +320,13 @@ suite('CrLitElement', function() {
     assertThrows(function() {
       element.$.foo;
       assertNotReached('Previous statement should have thrown an exception');
-    }, 'CrLitElement CR-DUMMY-LIT $ dictionary accessed before element is connected at least once.');
+    }, 'CrLitElement CR-DUMMY-LIT accessed \'$.foo\' before connected at least once.');
+
+    assertThrows(function() {
+      element.id = 'dummyId';
+      element.$.foo;
+      assertNotReached('Previous statement should have thrown an exception');
+    }, 'CrLitElement CR-DUMMY-LIT#dummyId accessed \'$.foo\' before connected at least once.');
 
     assertDeepEquals([], element.lifecycleCallbacks);
   });
@@ -369,9 +387,9 @@ suite('CrLitElement', function() {
         };
       }
 
-      fooBarBoolean: boolean = false;
-      fooBarString: string = 'hello';
-      fooBarStringCustom: string = 'hola';
+      accessor fooBarBoolean: boolean = false;
+      accessor fooBarString: string = 'hello';
+      accessor fooBarStringCustom: string = 'hola';
     }
 
     customElements.define(
@@ -423,7 +441,7 @@ suite('CrLitElement', function() {
     const events = await whenFired1;
     for (const event of events) {
       assertFalse(event.bubbles);
-      assertTrue(event.composed);
+      assertFalse(event.composed);
       assertDeepEquals({value: false}, event.detail);
     }
 
@@ -432,14 +450,14 @@ suite('CrLitElement', function() {
     element.prop1 = true;
     let event = await whenFired2;
     assertFalse(event.bubbles);
-    assertTrue(event.composed);
+    assertFalse(event.composed);
     assertDeepEquals({value: true}, event.detail);
 
     whenFired2 = eventToPromise('prop-four-changed', element);
     element.propFour = true;
     event = await whenFired2;
     assertFalse(event.bubbles);
-    assertTrue(event.composed);
+    assertFalse(event.composed);
     assertDeepEquals({value: true}, event.detail);
   });
 
@@ -460,11 +478,14 @@ suite('CrLitElement', function() {
 
       static get properties() {
         return {
-          myProp: Boolean,
+          myProp: {
+            type: Boolean,
+            value: false,
+          },
         };
       }
 
-      myProp: boolean = false;
+      declare myProp: boolean;
     }
 
     customElements.define(CrPolymerWrapperElement.is, CrPolymerWrapperElement);
@@ -502,7 +523,7 @@ suite('CrLitElement', function() {
     const dummyPayload = 'hello dummy';
 
     const whenFired = eventToPromise(dummyEventName, element);
-    element.fire(dummyEventName, dummyPayload);
+    element.fire<string>(dummyEventName, dummyPayload);
 
     const event = await whenFired;
     assertTrue(event.bubbles);
@@ -546,5 +567,173 @@ suite('CrLitElement', function() {
     element.toggleAttribute('prop3', true);
     await microtasksFinished();
     assertTrue(element.prop3);
+  });
+});
+
+suite('CrLitElement accessor', function() {
+  class CrDummyPropertiesWithAccessorElement extends CrLitElement {
+    static get is() {
+      return 'cr-dummy-properties-with-accessor' as const;
+    }
+
+    static override get properties() {
+      return {
+        // Disable @webui-eslint/polymer-property-class-member since the code
+        // below simulates TypeScript's JS output when class properties are
+        // replaced with getter/setter pairs.
+
+        propReflected: {
+          type: String,
+          reflect: true,
+        },
+
+        propNonReflected: {type: String},
+      };
+    }
+
+    accessor propReflected: string = 'initial';
+    accessor propNonReflected: string = 'initial';
+
+    override willUpdate(changedProperties: PropertyValues<this>) {
+      super.willUpdate(changedProperties);
+      willUpdateCalls.push(changedProperties);
+    }
+
+    override updated(changedProperties: PropertyValues<this>) {
+      super.updated(changedProperties);
+      updatedCalls.push(changedProperties);
+    }
+  }
+
+  customElements.define(
+      CrDummyPropertiesWithAccessorElement.is,
+      CrDummyPropertiesWithAccessorElement);
+
+  let willUpdateCalls:
+      Array<PropertyValues<CrDummyPropertiesWithAccessorElement>> = [];
+  let updatedCalls:
+      Array<PropertyValues<CrDummyPropertiesWithAccessorElement>> = [];
+
+  function assertChangedProperties(
+      changedProperties: PropertyValues<CrDummyPropertiesWithAccessorElement>,
+      propReflected: string|undefined, propNonReflected: string|undefined) {
+    assertTrue(changedProperties.has('propReflected'));
+    assertEquals(propReflected, changedProperties.get('propReflected'));
+    assertTrue(changedProperties.has('propNonReflected'));
+    assertEquals(propNonReflected, changedProperties.get('propNonReflected'));
+  }
+
+
+  setup(() => {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    willUpdateCalls = [];
+    updatedCalls = [];
+  });
+
+  test('InitialValuesOnly', async function() {
+    const element =
+        document.createElement(CrDummyPropertiesWithAccessorElement.is) as
+        CrDummyPropertiesWithAccessorElement;
+    document.body.appendChild(element);
+
+    // Check initial state.
+    assertEquals('initial', element.propReflected);
+    assertEquals('initial', element.propNonReflected);
+
+    // Check `changedProperties` in initial willUpdate call.
+    assertEquals(1, willUpdateCalls.length);
+    assertChangedProperties(willUpdateCalls[0]!, undefined, undefined);
+    // Check `changedProperties` in initial updated call.
+    assertEquals(1, updatedCalls.length);
+    assertChangedProperties(updatedCalls[0]!, undefined, undefined);
+    // Check that initial value is reflected correctly.
+    assertEquals('initial', element.getAttribute('prop-reflected'));
+    assertFalse(element.hasAttribute('prop-non-reflected'));
+
+
+    element.propReflected = 'other1';
+    element.propNonReflected = 'other1';
+    await microtasksFinished();
+
+    // Check `changedProperties` in 2nd willUpdate call.
+    assertEquals(2, willUpdateCalls.length);
+    assertChangedProperties(willUpdateCalls[1]!, 'initial', 'initial');
+    // Check `changedProperties` in 2nd updated call.
+    assertEquals(2, updatedCalls.length);
+    assertChangedProperties(updatedCalls[1]!, 'initial', 'initial');
+    // Check property -> attribute
+    assertEquals('other1', element.getAttribute('prop-reflected'));
+    assertFalse(element.hasAttribute('prop-non-reflected'));
+
+    element.setAttribute('prop-reflected', 'other2');
+    element.setAttribute('prop-non-reflected', 'other2');
+    await microtasksFinished();
+
+    // Check `changedProperties` in 3rd willUpdate call.
+    assertEquals(3, willUpdateCalls.length);
+    assertChangedProperties(willUpdateCalls[2]!, 'other1', 'other1');
+    // Check `changedProperties` in 3rd updated call.
+    assertEquals(3, updatedCalls.length);
+    assertChangedProperties(updatedCalls[2]!, 'other1', 'other1');
+
+    // Check attribute -> property
+    assertEquals('other2', element.propReflected);
+    // Non-reflected property changes don't update the attribute, but the
+    // property updates when the attribute changes.
+    assertEquals('other2', element.propNonReflected);
+  });
+
+  test('InitialAndInheritedValues', async function() {
+    document.body.innerHTML = getTrustedHTML`
+       <cr-dummy-properties-with-accessor
+           prop-reflected="inherited" prop-non-reflected="inherited">
+       </cr-dummy-properties-with-accessor>
+    `;
+    const element =
+        document.body.querySelector<CrDummyPropertiesWithAccessorElement>(
+            CrDummyPropertiesWithAccessorElement.is)!;
+
+    // Check initial state.
+    assertEquals('inherited', element.propReflected);
+    assertEquals('inherited', element.propNonReflected);
+
+    // Check `changedProperties` in initial willUpdate call.
+    assertEquals(1, willUpdateCalls.length);
+    assertChangedProperties(willUpdateCalls[0]!, undefined, undefined);
+    // Check `changedProperties` in initial updated call.
+    assertEquals(1, updatedCalls.length);
+    assertChangedProperties(updatedCalls[0]!, undefined, undefined);
+
+    element.propReflected = 'other1';
+    element.propNonReflected = 'other1';
+    await microtasksFinished();
+
+    // Check `changedProperties` in 2nd willUpdate call.
+    assertEquals(2, willUpdateCalls.length);
+    assertChangedProperties(willUpdateCalls[1]!, 'inherited', 'inherited');
+    // Check `changedProperties` in 2nd updated call.
+    assertEquals(2, updatedCalls.length);
+    assertChangedProperties(updatedCalls[1]!, 'inherited', 'inherited');
+    // Check property -> attribute
+    assertEquals('other1', element.getAttribute('prop-reflected'));
+    // Check that non-reflected property leaves the attribute unaffected.
+    assertEquals('inherited', element.getAttribute('prop-non-reflected'));
+
+    element.setAttribute('prop-reflected', 'other2');
+    element.setAttribute('prop-non-reflected', 'other2');
+    await microtasksFinished();
+
+    // Check `changedProperties` in 3rd willUpdate call.
+    assertEquals(3, willUpdateCalls.length);
+    assertChangedProperties(willUpdateCalls[2]!, 'other1', 'other1');
+    // Check `changedProperties` in 3rd updated call.
+    assertEquals(3, updatedCalls.length);
+    assertChangedProperties(updatedCalls[2]!, 'other1', 'other1');
+
+    // Check attribute -> property
+    assertEquals('other2', element.propReflected);
+    // Non-reflected property changes don't update the attribute, but the
+    // property updates when the attribute changes.
+    assertEquals('other2', element.propNonReflected);
   });
 });

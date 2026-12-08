@@ -32,7 +32,7 @@ bool HostsExtension(content::WebContents* web_contents) {
 
 TabContentsTask::TabContentsTask(content::WebContents* web_contents)
     : RendererTask(std::u16string(),
-                   RendererTask::GetFaviconFromWebContents(web_contents),
+                   RendererTask::GetFaviconFromWebContents(web_contents).get(),
                    web_contents) {
   set_title(GetCurrentTitle());
 }
@@ -44,9 +44,7 @@ void TabContentsTask::UpdateTitle() {
 }
 
 void TabContentsTask::UpdateFavicon() {
-  const gfx::ImageSkia* icon =
-      RendererTask::GetFaviconFromWebContents(web_contents());
-  set_icon(icon ? *icon : gfx::ImageSkia());
+  DefaultUpdateFaviconImpl();
 }
 
 Task::Type TabContentsTask::GetType() const {

@@ -25,47 +25,53 @@
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/enterprise/connectors/analysis/clipboard_analysis_request.h"
-#include "chrome/browser/enterprise/connectors/analysis/content_analysis_dialog.h"
-#include "chrome/browser/enterprise/connectors/analysis/content_analysis_features.h"
+#include "chrome/browser/enterprise/connectors/analysis/clipboard_request_handler.h"
+#include "chrome/browser/enterprise/connectors/analysis/content_analysis_dialog_controller.h"
 #include "chrome/browser/enterprise/connectors/analysis/files_request_handler.h"
 #include "chrome/browser/enterprise/connectors/analysis/page_print_analysis_request.h"
 #include "chrome/browser/enterprise/connectors/analysis/page_print_request_handler.h"
 #include "chrome/browser/enterprise/connectors/common.h"
 #include "chrome/browser/enterprise/connectors/connectors_service.h"
-#include "chrome/browser/enterprise/data_controls/reporting_service.h"
-#include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router.h"
+#include "chrome/browser/enterprise/connectors/referrer_cache_utils.h"
 #include "chrome/browser/file_util_service.h"
 #include "chrome/browser/policy/dm_token_utils.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/binary_upload_service.h"
+#include "chrome/browser/safe_browsing/chrome_enterprise_url_lookup_service_factory.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/deep_scanning_utils.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/file_analysis_request.h"
 #include "chrome/browser/safe_browsing/download_protection/check_client_download_request.h"
+#include "chrome/browser/safe_browsing/safe_browsing_navigation_observer_manager_factory.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/enterprise/common/files_scan_data.h"
 #include "components/enterprise/common/proto/connectors.pb.h"
 #include "components/enterprise/connectors/core/analysis_settings.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/binary_upload_service.h"
 #include "components/enterprise/connectors/core/common.h"
+#include "components/enterprise/connectors/core/features.h"
+#include "components/enterprise/connectors/core/reporting_constants.h"
 #include "components/enterprise/connectors/core/reporting_utils.h"
+#include "components/guest_view/browser/guest_view_base.h"
 #include "components/policy/core/common/chrome_schema.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/content/browser/web_ui/safe_browsing_ui.h"
+#include "components/safe_browsing/core/browser/realtime/url_lookup_service_base.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+#include "components/sessions/content/session_tab_helper.h"
 #include "components/url_matcher/url_matcher.h"
 #include "content/public/browser/web_contents.h"
 #include "crypto/secure_hash.h"
 #include "crypto/sha2.h"
 #include "net/base/mime_util.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/ui_base_types.h"
 
 #if BUILDFLAG(ENTERPRISE_LOCAL_CONTENT_ANALYSIS)
 #include "chrome/browser/enterprise/connectors/analysis/content_analysis_sdk_manager.h"  // nogncheck
 #endif
-
-using safe_browsing::BinaryUploadService;
 
 namespace enterprise_connectors {
 
@@ -94,13 +100,13 @@ void OnContentAnalysisComplete(
     ContentAnalysisDelegate::ForFilesCompletionCallback callback,
     const ContentAnalysisDelegate::Data& data,
     ContentAnalysisDelegate::Result& result) {
-  std::set<size_t> file_indexes_to_block =
+  absl::flat_hash_set<size_t> file_indexes_to_block =
       files_scan_data->IndexesToBlock(result.paths_results);
 
   std::vector<bool> allowed;
   allowed.reserve(files_scan_data->base_paths().size());
   for (size_t i = 0; i < files_scan_data->base_paths().size(); ++i) {
-    allowed.push_back(file_indexes_to_block.count(i) == 0);
+    allowed.push_back(!file_indexes_to_block.contains(i));
   }
 
   std::move(callback).Run(files_scan_data->take_base_paths(),
@@ -109,7 +115,7 @@ void OnContentAnalysisComplete(
 
 void OnPathsExpanded(
     base::WeakPtr<content::WebContents> web_contents,
-    safe_browsing::DeepScanAccessPoint access_point,
+    DeepScanAccessPoint access_point,
     ContentAnalysisDelegate::Data data,
     std::unique_ptr<FilesScanData> files_scan_data,
     ContentAnalysisDelegate::ForFilesCompletionCallback callback) {
@@ -151,11 +157,8 @@ void ContentAnalysisDelegate::Data::AddClipboardData(
     text.push_back(clipboard_paste_data.rtf);
   }
   if (!clipboard_paste_data.png.empty()) {
-    // Send image only to local agent for analysis.
-    if (settings.cloud_or_local_settings.is_local_analysis()) {
       image = std::string(clipboard_paste_data.png.begin(),
                           clipboard_paste_data.png.end());
-    }
   }
   if (!clipboard_paste_data.custom_data.empty()) {
     for (const auto& entry : clipboard_paste_data.custom_data) {
@@ -177,41 +180,19 @@ void ContentAnalysisDelegate::BypassWarnings(
   }
 
   // Mark the full text as complying and report a warning bypass.
-  if (text_warning_) {
+  if (text_request_result_.final_result ==
+      FinalContentAnalysisResult::WARNING) {
     std::fill(result_.text_results.begin(), result_.text_results.end(), true);
 
-    int64_t content_size = 0;
-    for (const std::string& entry : data_.text) {
-      content_size += entry.size();
-    }
-
-    ReportAnalysisConnectorWarningBypass(
-        profile_, /*url*/ url_, /*tab_url*/ url_,
-        /*source*/
-        data_controls::ReportingService::GetClipboardSourceString(
-            data_.clipboard_source),
-        /*destination*/ url_.spec(), "Text data", /*download_digest_sha256*/ "",
-        "text/plain",
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-        GetContentTransferMethod(), access_point_, content_size, text_response_,
-        user_justification);
+    text_request_handler_->ReportWarningBypass(user_justification);
   }
 
   // Mark the full image as complying and report a warning bypass.
-  if (image_warning_) {
+  if (image_request_result_.final_result ==
+      FinalContentAnalysisResult::WARNING) {
     result_.image_result = true;
 
-    ReportAnalysisConnectorWarningBypass(
-        profile_, /*url*/ url_, /*tab_url*/ url_,
-        /*source*/
-        data_controls::ReportingService::GetClipboardSourceString(
-            data_.clipboard_source),
-        /*destination*/ url_.spec(), "Image data",
-        /*download_digest_sha256*/ "",
-        /*mime_type*/ "",
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-        GetContentTransferMethod(), access_point_, data_.image.size(),
-        image_response_, user_justification);
+    image_request_handler_->ReportWarningBypass(user_justification);
   }
 
   if (!warned_file_indices_.empty()) {
@@ -239,14 +220,14 @@ void ContentAnalysisDelegate::Cancel(bool warning) {
   // Don't report this upload as cancelled if the user didn't bypass the
   // warning.
   if (!warning) {
-    RecordDeepScanMetrics(
+    safe_browsing::RecordDeepScanMetrics(
         data_.settings.cloud_or_local_settings.is_cloud_analysis(),
         access_point_, base::TimeTicks::Now() - upload_start_time_, 0,
         "CancelledByUser", false);
   }
 
   // Ask the binary upload service to cancel requests if it can.
-  auto cancel = std::make_unique<BinaryUploadService::CancelRequests>(
+  auto cancel = std::make_unique<BinaryUploadCancelRequests>(
       data_.settings.cloud_or_local_settings);
   cancel->set_user_action_id(user_action_id_);
 
@@ -309,25 +290,28 @@ ContentAnalysisDelegate::GetCustomRuleMessageRanges() const {
 }
 
 bool ContentAnalysisDelegate::BypassRequiresJustification() const {
-  return data_.settings.tags.count(final_result_tag_) &&
-         data_.settings.tags.at(final_result_tag_).requires_justification;
+  auto it = data_.settings.tags.find(final_result_tag_);
+  if (it == data_.settings.tags.end()) {
+    return false;
+  }
+  return it->second.requires_justification;
 }
 
 std::u16string ContentAnalysisDelegate::GetBypassJustificationLabel() const {
   int id;
   switch (access_point_) {
-    case safe_browsing::DeepScanAccessPoint::UPLOAD:
-    case safe_browsing::DeepScanAccessPoint::DRAG_AND_DROP:
-    case safe_browsing::DeepScanAccessPoint::FILE_TRANSFER:
+    case DeepScanAccessPoint::UPLOAD:
+    case DeepScanAccessPoint::DRAG_AND_DROP:
+    case DeepScanAccessPoint::FILE_TRANSFER:
       id = IDS_DEEP_SCANNING_DIALOG_UPLOAD_BYPASS_JUSTIFICATION_LABEL;
       break;
-    case safe_browsing::DeepScanAccessPoint::DOWNLOAD:
+    case DeepScanAccessPoint::DOWNLOAD:
       id = IDS_DEEP_SCANNING_DIALOG_DOWNLOAD_BYPASS_JUSTIFICATION_LABEL;
       break;
-    case safe_browsing::DeepScanAccessPoint::PASTE:
+    case DeepScanAccessPoint::PASTE:
       id = IDS_DEEP_SCANNING_DIALOG_PASTE_BYPASS_JUSTIFICATION_LABEL;
       break;
-    case safe_browsing::DeepScanAccessPoint::PRINT:
+    case DeepScanAccessPoint::PRINT:
       id = IDS_DEEP_SCANNING_DIALOG_PRINT_BYPASS_JUSTIFICATION_LABEL;
       break;
   }
@@ -336,6 +320,10 @@ std::u16string ContentAnalysisDelegate::GetBypassJustificationLabel() const {
 
 std::optional<std::u16string>
 ContentAnalysisDelegate::OverrideCancelButtonText() const {
+  return std::nullopt;
+}
+
+std::optional<std::u16string> ContentAnalysisDelegate::GetFilename() const {
   return std::nullopt;
 }
 
@@ -370,7 +358,7 @@ void ContentAnalysisDelegate::CreateForWebContents(
     content::WebContents* web_contents,
     Data data,
     CompletionCallback callback,
-    safe_browsing::DeepScanAccessPoint access_point) {
+    DeepScanAccessPoint access_point) {
   Factory* testing_factory = GetFactoryStorage();
   bool wait_for_verdict =
       data.settings.block_until_verdict == BlockUntilVerdict::kBlock;
@@ -387,6 +375,7 @@ void ContentAnalysisDelegate::CreateForWebContents(
                       : testing_factory->Run(web_contents, std::move(data),
                                              std::move(callback));
 
+  delegate->creation_time_ = base::TimeTicks::Now();
   UploadDataStatus upload_data_status = delegate->UploadData();
 
   // Only show UI if one of the two conditions is met:
@@ -414,11 +403,14 @@ void ContentAnalysisDelegate::CreateForWebContents(
                             : FinalContentAnalysisResult::SUCCESS;
 
     // This dialog is owned by the constrained_window code.
-    delegate_ptr->dialog_ = new ContentAnalysisDialog(
+    content::WebContents* top_web_contents =
+        guest_view::GuestViewBase::GetTopLevelWebContents(
+            web_contents->GetResponsibleWebContents());
+    delegate_ptr->dialog_ = new ContentAnalysisDialogController(
         std::move(delegate),
         delegate_ptr->data_.settings.cloud_or_local_settings
             .is_cloud_analysis(),
-        web_contents, access_point, files_count, result);
+        top_web_contents, access_point, files_count, result);
     return;
   }
 
@@ -462,7 +454,7 @@ void ContentAnalysisDelegate::CreateForFilesInWebContents(
     content::WebContents* web_contents,
     Data data,
     ForFilesCompletionCallback callback,
-    safe_browsing::DeepScanAccessPoint access_point) {
+    DeepScanAccessPoint access_point) {
   DCHECK(data.text.empty());
   DCHECK(data.image.empty());
   DCHECK(!data.page.IsValid());
@@ -511,13 +503,15 @@ ContentAnalysisDelegate::ContentAnalysisDelegate(
     content::WebContents* web_contents,
     Data data,
     CompletionCallback callback,
-    safe_browsing::DeepScanAccessPoint access_point)
+    DeepScanAccessPoint access_point)
     : data_(std::move(data)),
       callback_(std::move(callback)),
-      access_point_(access_point) {
-  DCHECK(web_contents);
+      access_point_(access_point),
+      web_contents_(web_contents->GetWeakPtr()) {
+  CHECK(web_contents);
   profile_ = Profile::FromBrowserContext(web_contents->GetBrowserContext());
   url_ = web_contents->GetLastCommittedURL();
+  frame_url_chain_ = CollectFrameUrls(web_contents, access_point_);
   title_ = base::UTF16ToUTF8(web_contents->GetTitle());
   user_action_id_ = base::HexEncode(base::RandBytesAsVector(128));
   page_content_type_ = web_contents->GetContentsMimeType();
@@ -532,106 +526,41 @@ ContentAnalysisDelegate::ContentAnalysisDelegate(
   files_request_complete_ = data_.paths.empty();
 }
 
-void ContentAnalysisDelegate::StringRequestCallback(
-    BinaryUploadService::Result result,
-    ContentAnalysisResponse response) {
-  // Remember to send an ack for this response.
-  if (result == safe_browsing::BinaryUploadService::Result::SUCCESS) {
-    final_actions_[response.request_token()] = GetAckFinalAction(response);
-  }
+void ContentAnalysisDelegate::TextRequestCallback(RequestHandlerResult result) {
+  DCHECK(text_request_handler_);
 
-  int64_t content_size = 0;
-  for (const std::string& entry : data_.text) {
-    content_size += entry.size();
-  }
-  RecordDeepScanMetrics(
-      data_.settings.cloud_or_local_settings.is_cloud_analysis(), access_point_,
-      base::TimeTicks::Now() - upload_start_time_, content_size, result,
-      response);
+  text_request_result_ = std::move(result);
+
+  text_request_handler_->AppendFinalActionsTo(&final_actions_);
+
+  DVLOG(1) << __func__ << ": string result=" << text_request_result_.complies;
+  std::fill(result_.text_results.begin(), result_.text_results.end(),
+            text_request_result_.complies);
+
+  UpdateFinalResult(text_request_result_.final_result, text_request_result_.tag,
+                    text_request_result_.custom_rule_message);
 
   text_request_complete_ = true;
-
-  string_request_result_ =
-      CalculateRequestHandlerResult(data_.settings, result, response);
-
-  DVLOG(1) << __func__ << ": string result=" << string_request_result_.complies;
-
-  bool text_complies = string_request_result_.complies;
-  bool should_warn = string_request_result_.final_result ==
-                     FinalContentAnalysisResult::WARNING;
-
-  std::fill(result_.text_results.begin(), result_.text_results.end(),
-            text_complies);
-
-  MaybeReportDeepScanningVerdict(
-      profile_, /*url*/ url_, /*tab_url*/ url_,
-      /*source*/
-      data_controls::ReportingService::GetClipboardSourceString(
-          data_.clipboard_source),
-      /*destination*/ url_.spec(), "Text data", /*download_digest_sha256*/ "",
-      "text/plain",
-      extensions::SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-      GetContentTransferMethod(), access_point_, content_size, result, response,
-      CalculateEventResult(data_.settings, text_complies, should_warn));
-
-  UpdateFinalResult(string_request_result_.final_result,
-                    string_request_result_.tag,
-                    string_request_result_.custom_rule_message);
-
-  if (should_warn) {
-    text_warning_ = true;
-    text_response_ = std::move(response);
-  }
 
   MaybeCompleteScanRequest();
 }
 
 void ContentAnalysisDelegate::ImageRequestCallback(
-    BinaryUploadService::Result result,
-    ContentAnalysisResponse response) {
-  // Remember to send an ack for this response.
-  if (result == safe_browsing::BinaryUploadService::Result::SUCCESS) {
-    final_actions_[response.request_token()] = GetAckFinalAction(response);
-  }
+    RequestHandlerResult result) {
+  DCHECK(image_request_handler_);
 
-  RecordDeepScanMetrics(
-      data_.settings.cloud_or_local_settings.is_cloud_analysis(), access_point_,
-      base::TimeTicks::Now() - upload_start_time_, data_.image.size(), result,
-      response);
+  image_request_result_ = std::move(result);
 
-  image_request_complete_ = true;
-
-  image_request_result_ =
-      CalculateRequestHandlerResult(data_.settings, result, response);
+  image_request_handler_->AppendFinalActionsTo(&final_actions_);
 
   DVLOG(1) << __func__ << ": image result=" << image_request_result_.complies;
-
-  bool image_complies = image_request_result_.complies;
-  bool should_warn =
-      image_request_result_.final_result == FinalContentAnalysisResult::WARNING;
-
-  result_.image_result = image_complies;
-
-  MaybeReportDeepScanningVerdict(
-      profile_, /*url*/ url_, /*tab_url*/ url_,
-      /*source*/
-      data_controls::ReportingService::GetClipboardSourceString(
-          data_.clipboard_source),
-      /*destination*/ url_.spec(), "Image data", /*download_digest_sha256*/ "",
-      /*mime_type*/ "",
-      extensions::SafeBrowsingPrivateEventRouter::kTriggerWebContentUpload,
-      GetContentTransferMethod(), access_point_, data_.image.size(), result,
-      response,
-      CalculateEventResult(data_.settings, image_complies, should_warn));
+  result_.image_result = image_request_result_.complies;
 
   UpdateFinalResult(image_request_result_.final_result,
                     image_request_result_.tag,
                     image_request_result_.custom_rule_message);
 
-  if (should_warn) {
-    image_warning_ = true;
-    image_response_ = std::move(response);
-  }
+  image_request_complete_ = true;
 
   MaybeCompleteScanRequest();
 }
@@ -641,7 +570,7 @@ void ContentAnalysisDelegate::FilesRequestCallback(
   // Remember to send acks for any responses.
   files_request_handler_->AppendFinalActionsTo(&final_actions_);
 
-  // No reporting here, because the MultiFileRequestHandler does that.
+  // No reporting here, because the FilesRequestHandler does that.
   DCHECK_EQ(results.size(), result_.paths_results.size());
   for (size_t index = 0; index < results.size(); ++index) {
     FinalContentAnalysisResult result = results[index].final_result;
@@ -734,12 +663,12 @@ ContentAnalysisDelegate::UploadData() {
 
   if (!data_.paths.empty()) {
     // Passing the settings using a reference is safe here, because
-    // MultiFileRequestHandler is owned by this class.
+    // FilesRequestHandler is owned by this class.
     files_request_handler_ = FilesRequestHandler::Create(
         this, GetBinaryUploadService(), profile_, url_, "", "",
         GetContentTransferMethod(), access_point_, data_.paths,
         base::BindOnce(&ContentAnalysisDelegate::FilesRequestCallback,
-                       GetWeakPtr()));
+                       weak_ptr_factory_.GetWeakPtr()));
     files_request_complete_ = !files_request_handler_->UploadData();
   } else {
     // If no files should be uploaded, the file request is complete.
@@ -793,28 +722,22 @@ void ContentAnalysisDelegate::PrepareTextRequest() {
                                    /*buckets=*/50);
   }
 
-  if (!text_request_complete_) {
-    auto request = std::make_unique<ClipboardAnalysisRequest>(
-        data_.settings.cloud_or_local_settings, std::move(full_text),
-        base::BindOnce(&ContentAnalysisDelegate::StringRequestCallback,
+  if (text_request_complete_) {
+    // When no text scan is required, mark `result_.text_results` as true so
+    // caller code doesn't interpret text data as being blocked. Note that the
+    // paste might still be blocked if the same paste action has its image
+    // request blocked.
+    std::fill(result_.text_results.begin(), result_.text_results.end(), true);
+  } else {
+    text_request_handler_ = ClipboardRequestHandler::Create(
+        this, GetBinaryUploadService(), profile_, url_,
+        ClipboardRequestHandler::Type::kText, access_point_,
+        data_.clipboard_source, data_.source_content_area_email,
+        GetContentTransferMethod(), std::move(full_text),
+        base::BindOnce(&ContentAnalysisDelegate::TextRequestCallback,
                        weak_ptr_factory_.GetWeakPtr()));
 
-    InitializeRequest(request.get());
-    request->set_analysis_connector(BULK_DATA_ENTRY);
-    request->set_destination(url_.spec());
-    std::string source_string =
-        data_controls::ReportingService::GetClipboardSourceString(
-            data_.clipboard_source);
-    if (!source_string.empty()) {
-      request->set_source(source_string);
-    }
-    if (data_.clipboard_source.has_context()) {
-      request->set_clipboard_source_type(data_.clipboard_source.context());
-    }
-    if (data_.clipboard_source.has_url()) {
-      request->set_clipboard_source_url(data_.clipboard_source.url());
-    }
-    UploadTextForDeepScanning(std::move(request));
+    text_request_handler_->UploadData();
   }
 }
 
@@ -835,15 +758,22 @@ void ContentAnalysisDelegate::PrepareImageRequest() {
                                    /*buckets=*/50);
   }
 
-  if (!image_request_complete_) {
-    auto request = std::make_unique<ClipboardAnalysisRequest>(
-        data_.settings.cloud_or_local_settings, data_.image,
+  if (image_request_complete_) {
+    // When no image scan is required, mark `result_.image_result` as true so
+    // caller code doesn't interpret the image as being blocked. Note that the
+    // paste might still be blocked if the same paste action has its text
+    // request blocked.
+    result_.image_result = true;
+  } else {
+    image_request_handler_ = ClipboardRequestHandler::Create(
+        this, GetBinaryUploadService(), profile_, url_,
+        ClipboardRequestHandler::Type::kImage, access_point_,
+        data_.clipboard_source, data_.source_content_area_email,
+        GetContentTransferMethod(), data_.image,
         base::BindOnce(&ContentAnalysisDelegate::ImageRequestCallback,
                        weak_ptr_factory_.GetWeakPtr()));
 
-    InitializeRequest(request.get());
-    request->set_analysis_connector(BULK_DATA_ENTRY);
-    UploadImageForDeepScanning(std::move(request));
+    image_request_handler_->UploadData();
   }
 }
 
@@ -852,7 +782,11 @@ void ContentAnalysisDelegate::PreparePageRequest() {
   // prevents scanning.
   page_request_complete_ = !data_.page.IsValid();
 
-  if (!page_request_complete_) {
+  if (page_request_complete_) {
+    // When no print scan is required, mark `result_.page_result` as true so
+    // caller code doesn't interpret the print action as being blocked.
+    result_.page_result = true;
+  } else {
     page_print_request_handler_ = PagePrintRequestHandler::Create(
         this, GetBinaryUploadService(), profile_, url_, data_.printer_name,
         page_content_type_, std::move(data_.page),
@@ -870,24 +804,13 @@ void ContentAnalysisDelegate::FillAllResultsWith(bool status) {
 }
 
 BinaryUploadService* ContentAnalysisDelegate::GetBinaryUploadService() {
-  return safe_browsing::BinaryUploadService::GetForProfile(profile_,
-                                                           data_.settings);
+  return GetBinaryUploadServiceForConnector(profile_, data_.settings);
 }
 
-void ContentAnalysisDelegate::UploadTextForDeepScanning(
-    std::unique_ptr<BinaryUploadService::Request> request) {
-  BinaryUploadService* upload_service = GetBinaryUploadService();
-  if (upload_service) {
-    upload_service->MaybeUploadForDeepScanning(std::move(request));
-  }
-}
-
-void ContentAnalysisDelegate::UploadImageForDeepScanning(
-    std::unique_ptr<BinaryUploadService::Request> request) {
-  BinaryUploadService* upload_service = GetBinaryUploadService();
-  if (upload_service) {
-    upload_service->MaybeUploadForDeepScanning(std::move(request));
-  }
+safe_browsing::SafeBrowsingNavigationObserverManager*
+ContentAnalysisDelegate::GetNavigationObserverManager() const {
+  return safe_browsing::SafeBrowsingNavigationObserverManagerFactory::
+      GetForBrowserContext(profile_);
 }
 
 bool ContentAnalysisDelegate::UpdateDialog() {
@@ -906,6 +829,17 @@ void ContentAnalysisDelegate::MaybeCompleteScanRequest() {
     DVLOG(1) << __func__ << ": scan request is incomplete.";
     return;
   }
+
+  base::UmaHistogramCustomTimes(
+      base::ReplaceStringPlaceholders(
+          "Enterprise.$1ContentAnalysis.$2.$3.Duration",
+          {data_.settings.cloud_or_local_settings.is_cloud_analysis() ? ""
+                                                                      : "Local",
+           DeepScanAccessPointToString(access_point_),
+           FinalContentAnalysisResultToString(final_result_)},
+          nullptr),
+      base::TimeTicks::Now() - creation_time_, base::Milliseconds(1),
+      base::Minutes(30), 50);
 
   // If showing the warning message, wait before running the callback. The
   // callback will be called either in BypassWarnings or Cancel.
@@ -957,10 +891,10 @@ void ContentAnalysisDelegate::RunCallback() {
 
   // If both image and text are present, synchronize their ack statuses if
   // needed.
-  if (!string_request_result_.request_token.empty() &&
+  if (!text_request_result_.request_token.empty() &&
       !image_request_result_.request_token.empty()) {
     if (!result_.image_result) {
-      final_actions_[string_request_result_.request_token] =
+      final_actions_[text_request_result_.request_token] =
           ContentAnalysisAcknowledgement::BLOCK;
     }
     // text_results is uniformly updated in StringRequestCallback(), so the
@@ -999,7 +933,7 @@ void ContentAnalysisDelegate::AckAllRequests() {
     // the agent never received the request for some reason (size, encryption,
     // etc.) so it doesn't make sense to send an ack.
     if (!token_and_action.first.empty()) {
-      auto ack = std::make_unique<safe_browsing::BinaryUploadService::Ack>(
+      auto ack = std::make_unique<BinaryUploadAck>(
           data_.settings.cloud_or_local_settings);
       ack->set_request_token(token_and_action.first);
       ack->set_status(ContentAnalysisAcknowledgement::SUCCESS);
@@ -1020,13 +954,13 @@ std::string ContentAnalysisDelegate::GetContentTransferMethod() const {
 
     case enterprise_connectors::ContentAnalysisRequest::CLIPBOARD_PASTE:
       if (!data_.paths.empty()) {
-        return "CONTENT_TRANSFER_METHOD_FILE_PASTE";
+        return kContentTransferMethodFilePaste;
       }
       break;
     case enterprise_connectors::ContentAnalysisRequest::DRAG_AND_DROP:
-      return "CONTENT_TRANSFER_METHOD_DRAG_AND_DROP";
+      return kContentTransferMethodDragAndDrop;
     case enterprise_connectors::ContentAnalysisRequest::FILE_PICKER_DIALOG:
-      return "CONTENT_TRANSFER_METHOD_FILE_PICKER";
+      return kContentTransferMethodFilePicker;
   }
 
   return "";
@@ -1042,13 +976,23 @@ bool ContentAnalysisDelegate::text_request_required() const {
 }
 
 bool ContentAnalysisDelegate::image_request_required() const {
-  return !data_.image.empty() &&
-         data_.image.size() <=
-             data_.settings.cloud_or_local_settings.max_file_size();
+  if (data_.settings.cloud_or_local_settings.is_local_analysis() ||
+      base::FeatureList::IsEnabled(
+          enterprise_connectors::kDlpScanPastedImages)) {
+    return !data_.image.empty() &&
+           data_.image.size() <=
+               data_.settings.cloud_or_local_settings.max_file_size();
+  }
+
+  return false;
 }
 
 const AnalysisSettings& ContentAnalysisDelegate::settings() const {
   return data_.settings;
+}
+
+signin::IdentityManager* ContentAnalysisDelegate::identity_manager() const {
+  return IdentityManagerFactory::GetForProfile(profile_);
 }
 
 int ContentAnalysisDelegate::user_action_requests_count() const {
@@ -1077,8 +1021,8 @@ std::string ContentAnalysisDelegate::email() const {
   return GetProfileEmail(profile_);
 }
 
-std::string ContentAnalysisDelegate::url() const {
-  return url_.spec();
+const GURL& ContentAnalysisDelegate::url() const {
+  return url_;
 }
 
 const GURL& ContentAnalysisDelegate::tab_url() const {
@@ -1087,6 +1031,23 @@ const GURL& ContentAnalysisDelegate::tab_url() const {
 
 ContentAnalysisRequest::Reason ContentAnalysisDelegate::reason() const {
   return data_.reason;
+}
+
+google::protobuf::RepeatedPtrField<safe_browsing::ReferrerChainEntry>
+ContentAnalysisDelegate::referrer_chain() const {
+  if (!web_contents_) {
+    return {};
+  }
+  return GetReferrerChain(url_, *web_contents_);
+}
+
+google::protobuf::RepeatedPtrField<std::string>
+ContentAnalysisDelegate::frame_url_chain() const {
+  return frame_url_chain_;
+}
+
+content::WebContents* ContentAnalysisDelegate::web_contents() const {
+  return web_contents_.get();
 }
 
 }  // namespace enterprise_connectors

@@ -12,10 +12,9 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "build/build_config.h"
-#include "gpu/command_buffer/client/gpu_memory_buffer_manager.h"
+#include "gpu/config/gpu_driver_bug_workarounds.h"
 #include "gpu/ipc/client/client_shared_image_interface.h"
 #include "media/capture/video/create_video_capture_device_factory.h"
-#include "media/capture/video/fake_video_capture_device_factory.h"
 #include "media/capture/video/video_capture_buffer_pool.h"
 #include "media/capture/video/video_capture_buffer_tracker.h"
 #include "media/capture/video/video_capture_system_impl.h"
@@ -86,7 +85,7 @@ class VideoCaptureServiceImpl::GpuDependenciesContext {
 
  private:
   // Task runner for operating |accelerator_factory_| and
-  // |gpu_memory_buffer_manager_| on. This must be a different thread from the
+  // |shared_image_interface_| on. This must be a different thread from the
   // main service thread in order to avoid a deadlock during shutdown where
   // the main service thread joins a video capture device thread that, in turn,
   // will try to post the release of the jpeg decoder to the thread it is
@@ -126,8 +125,6 @@ class VideoCaptureServiceImpl::VizGpuContextProvider
     // |viz_gpu_|.
     if (context_provider_) {
       // Ensure there are no dangling pointers.
-      media::VideoCaptureGpuChannelHost::GetInstance()
-          .SetGpuMemoryBufferManager(nullptr);
       media::VideoCaptureGpuChannelHost::GetInstance().SetSharedImageInterface(
           nullptr);
 #if BUILDFLAG(IS_CHROMEOS)
@@ -149,15 +146,27 @@ class VideoCaptureServiceImpl::VizGpuContextProvider
     media::VideoCaptureGpuChannelHost::GetInstance().OnContextLost();
   }
 
+  gpu::GpuDriverBugWorkarounds GetGpuDriverBugWorkarounds() {
+    if (!viz_gpu_) {
+      return gpu::GpuDriverBugWorkarounds();
+    }
+    scoped_refptr<gpu::GpuChannelHost> gpu_channel_host =
+        viz_gpu_->GetGpuChannel();
+    if (!gpu_channel_host) {
+      return gpu::GpuDriverBugWorkarounds();
+    }
+    return gpu::GpuDriverBugWorkarounds(
+        gpu_channel_host->gpu_feature_info()
+            .enabled_gpu_driver_bug_workarounds);
+  }
+
  private:
   void StartContextProviderIfNeeded() {
     DCHECK_EQ(context_provider_, nullptr);
     DCHECK(main_task_runner_->BelongsToCurrentThread());
 
-    // Reset GpuMemoryBufferManager, GpuChannelHost and related objects to begin
+    // Reset GpuChannelHost and related objects to begin
     // with. Set it back when GpuChannelHost is created/re-created successfully.
-    media::VideoCaptureGpuChannelHost::GetInstance().SetGpuMemoryBufferManager(
-        nullptr);
     media::VideoCaptureGpuChannelHost::GetInstance().SetSharedImageInterface(
         nullptr);
 #if BUILDFLAG(IS_CHROMEOS)
@@ -180,13 +189,10 @@ class VideoCaptureServiceImpl::VizGpuContextProvider
     }
 
     scoped_refptr<viz::ContextProvider> context_provider =
-        base::MakeRefCounted<viz::ContextProviderCommandBuffer>(
+        viz::ContextProviderCommandBuffer::CreateForGL(
             std::move(gpu_channel_host), 0 /* stream ID */,
             gpu::SchedulingPriority::kNormal,
             GURL(std::string("chrome://gpu/VideoCapture")),
-            false /* automatic flushes */, false /* support locking */,
-            gpu::SharedMemoryLimits::ForMailboxContext(),
-            gpu::ContextCreationAttribs(),
             viz::command_buffer_metrics::ContextType::VIDEO_CAPTURE);
 
     const gpu::ContextResult context_result =
@@ -199,8 +205,6 @@ class VideoCaptureServiceImpl::VizGpuContextProvider
     context_provider->AddObserver(this);
     context_provider_ = std::move(context_provider);
 
-    media::VideoCaptureGpuChannelHost::GetInstance().SetGpuMemoryBufferManager(
-        viz_gpu_->GetGpuMemoryBufferManager());
     media::VideoCaptureGpuChannelHost::GetInstance().SetSharedImageInterface(
         viz_gpu_->GetGpuChannel()->CreateClientSharedImageInterface());
 #if BUILDFLAG(IS_CHROMEOS)
@@ -247,10 +251,6 @@ VideoCaptureServiceImpl::VideoCaptureServiceImpl(
 }
 
 VideoCaptureServiceImpl::~VideoCaptureServiceImpl() {
-#if BUILDFLAG(IS_CHROMEOS)
-  factory_receivers_ash_.Clear();
-  device_factory_ash_adapter_.reset();
-#endif  // BUILDFLAG(IS_CHROMEOS)
   device_factory_.reset();
 
   if (gpu_dependencies_context_) {
@@ -274,13 +274,6 @@ void VideoCaptureServiceImpl::ConnectToCameraAppDeviceBridge(
   LazyInitializeDeviceFactory();
   media::CameraAppDeviceBridgeImpl::GetInstance()->BindReceiver(
       std::move(receiver));
-}
-
-void VideoCaptureServiceImpl::BindVideoCaptureDeviceFactory(
-    mojo::PendingReceiver<crosapi::mojom::VideoCaptureDeviceFactory> receiver) {
-  LazyInitializeDeviceFactory();
-  factory_receivers_ash_.Add(device_factory_ash_adapter_.get(),
-                             std::move(receiver));
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -323,8 +316,18 @@ void VideoCaptureServiceImpl::LazyInitializeDeviceFactory() {
   // The task runner passed to CreateFactory is used for things that need to
   // happen on a "UI thread equivalent", e.g. obtaining screen rotation on
   // Chrome OS.
+  gpu::GpuDriverBugWorkarounds* gpu_workarounds_ptr = nullptr;
+#if BUILDFLAG(ENABLE_GPU_CHANNEL_MEDIA_CAPTURE)
+  gpu::GpuDriverBugWorkarounds gpu_workarounds;
+  if (viz_gpu_context_provider_) {
+    gpu_workarounds = viz_gpu_context_provider_->GetGpuDriverBugWorkarounds();
+  }
+  gpu_workarounds_ptr = &gpu_workarounds;
+#endif
+
   std::unique_ptr<media::VideoCaptureDeviceFactory> media_device_factory =
-      media::CreateVideoCaptureDeviceFactory(ui_task_runner_);
+      media::CreateVideoCaptureDeviceFactory(ui_task_runner_,
+                                             gpu_workarounds_ptr);
 
   auto video_capture_system = std::make_unique<media::VideoCaptureSystemImpl>(
       std::move(media_device_factory));
@@ -337,9 +340,6 @@ void VideoCaptureServiceImpl::LazyInitializeDeviceFactory() {
               &GpuDependenciesContext::CreateJpegDecodeAccelerator,
               gpu_dependencies_context_->GetWeakPtr()),
           gpu_dependencies_context_->GetTaskRunner()));
-  device_factory_ash_adapter_ =
-      std::make_unique<crosapi::VideoCaptureDeviceFactoryAsh>(
-          device_factory_.get());
 #else
   device_factory_ = std::make_unique<VirtualDeviceEnabledDeviceFactory>(
       std::make_unique<DeviceFactoryImpl>(std::move(video_capture_system)));

@@ -37,11 +37,9 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.DisabledTest;
-import org.chromium.base.test.util.Features;
 import org.chromium.chrome.R;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
-import org.chromium.components.signin.SigninFeatures;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.test.util.BlankUiTestActivity;
@@ -51,7 +49,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Tests for {@link DeviceLockViewBinder}. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.UNIT_TESTS)
-@Features.EnableFeatures(SigninFeatures.UNO_FOR_AUTO)
 public class DeviceLockViewBinderTest {
     @ClassRule
     public static BaseActivityTestRule<BlankUiTestActivity> sActivityTestRule =
@@ -59,10 +56,10 @@ public class DeviceLockViewBinderTest {
 
     private static Activity sActivity;
 
-    private AtomicBoolean mCreateDeviceLockButtonClicked = new AtomicBoolean();
-    private AtomicBoolean mGoToOSSettingsButtonClicked = new AtomicBoolean();
-    private AtomicBoolean mUserUnderstandsButtonClicked = new AtomicBoolean();
-    private AtomicBoolean mDismissButtonClicked = new AtomicBoolean();
+    private final AtomicBoolean mCreateDeviceLockButtonClicked = new AtomicBoolean();
+    private final AtomicBoolean mGoToOSSettingsButtonClicked = new AtomicBoolean();
+    private final AtomicBoolean mUserUnderstandsButtonClicked = new AtomicBoolean();
+    private final AtomicBoolean mDismissButtonClicked = new AtomicBoolean();
 
     private DeviceLockView mView;
     private PropertyModel mViewModel;
@@ -214,7 +211,7 @@ public class DeviceLockViewBinderTest {
     @SmallTest
     public void
             testDeviceLockView_inSignInFlowWithPreExistingLock_dismissButtonHasDismissedSignInText() {
-        mViewModel.set(SOURCE, DeviceLockActivityLauncher.Source.SYNC_CONSENT);
+        mViewModel.set(SOURCE, DeviceLockActivityLauncher.Source.ACCOUNT_PICKER);
         mViewModel.set(PREEXISTING_DEVICE_LOCK, true);
 
         assertEquals(
@@ -228,7 +225,7 @@ public class DeviceLockViewBinderTest {
     @SmallTest
     public void
             testDeviceLockView_inSignInFlowWithNoPreExistingLock_dismissButtonHasNoThanksText() {
-        mViewModel.set(SOURCE, DeviceLockActivityLauncher.Source.SYNC_CONSENT);
+        mViewModel.set(SOURCE, DeviceLockActivityLauncher.Source.ACCOUNT_PICKER);
         mViewModel.set(PREEXISTING_DEVICE_LOCK, false);
 
         assertEquals(

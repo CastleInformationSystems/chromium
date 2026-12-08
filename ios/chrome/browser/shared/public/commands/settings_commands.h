@@ -7,6 +7,8 @@
 
 #import <UIKit/UIKit.h>
 
+#import <optional>
+
 namespace autofill {
 class AutofillProfile;
 class CreditCard;
@@ -16,6 +18,7 @@ namespace password_manager {
 struct CredentialUIEntry;
 enum class PasswordCheckReferrer;
 }  // namespace password_manager
+enum class PushNotificationClientId;
 
 @protocol SettingsCommands
 
@@ -27,6 +30,9 @@ enum class PasswordCheckReferrer;
 - (void)showAccountsSettingsFromViewController:
             (UIViewController*)baseViewController
                           skipIfUINotAvailable:(BOOL)skipIfUINotAvailable;
+
+// Shows the Gemini settings UI.
+- (void)showGeminiSettings;
 
 // TODO(crbug.com/41352590) : Do not pass baseViewController through dispatcher.
 // Shows the Google services settings UI, presenting from `baseViewController`.
@@ -47,12 +53,15 @@ enum class PasswordCheckReferrer;
 - (void)showSyncPassphraseSettingsFromViewController:
     (UIViewController*)baseViewController;
 
-// Shows the list of saved passwords in the settings. `showCancelButton`
-// indicates whether a cancel button should be added as the left navigation item
-// of the saved passwords view.
+// Shows the list of saved passwords in the settings.
 - (void)showSavedPasswordsSettingsFromViewController:
-            (UIViewController*)baseViewController
-                                    showCancelButton:(BOOL)showCancelButton;
+    (UIViewController*)baseViewController;
+
+// Shows password manager on main page with a purpose to run the credential
+// exchange import flow. `UUID` is a token received from the OS during app
+// launch needed to receive credentials from an OS library.
+- (void)showPasswordManagerForCredentialImport:(NSUUID*)UUID
+    API_AVAILABLE(ios(26.0));
 
 // Shows the password details page for a credential. `editMode` indicates
 // whether the details page should be opened in edit mode.
@@ -87,9 +96,6 @@ enum class PasswordCheckReferrer;
                                             (DefaultBrowserSettingsPageSource)
                                                 source;
 
-// Shows the settings page allowing the user to clear their browsing data.
-- (void)showClearBrowsingDataSettings;
-
 // Shows the Safety Check page and starts the Safety Check for `referrer`.
 - (void)showAndStartSafetyCheckForReferrer:
     (password_manager::PasswordCheckReferrer)referrer;
@@ -110,6 +116,11 @@ enum class PasswordCheckReferrer;
 
 // Shows the Notifications Settings page in the settings.
 - (void)showNotificationsSettings;
+
+// Shows the Notification Settings page and highlights the row for the push
+// notification client with the given `clientID`.
+- (void)showNotificationsSettingsAndHighlightClient:
+    (std::optional<PushNotificationClientId>)clientID;
 
 @end
 

@@ -10,15 +10,18 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Feature;
 import org.chromium.chrome.browser.tab.Tab;
@@ -30,12 +33,12 @@ import java.util.concurrent.TimeUnit;
 @Batch(Batch.UNIT_TESTS)
 @Config(manifest = Config.NONE)
 public class NavigationInfoCaptureTriggerTest {
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private Callback<Tab> mDelegate;
     private NavigationInfoCaptureTrigger mTrigger;
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
 
         mTrigger = new NavigationInfoCaptureTrigger(mDelegate);
     }
@@ -141,7 +144,7 @@ public class NavigationInfoCaptureTriggerTest {
     }
 
     private void verifyCaptured(int times) {
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         verify(mDelegate, times(times)).onResult(any());
     }
 }

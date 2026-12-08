@@ -13,11 +13,13 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/containers/flat_set.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
@@ -25,31 +27,44 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/process/process.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_view_util.h"
+#include "base/task/current_thread.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
 #include "build/build_config.h"
+#include "chrome/browser/webauthn/enclave_keys_waiter.h"
 #include "chrome/browser/webauthn/fake_magic_arch.h"
 #include "chrome/browser/webauthn/fake_recovery_key_store.h"
 #include "chrome/browser/webauthn/fake_security_domain_service.h"
 #include "chrome/browser/webauthn/proto/enclave_local_state.pb.h"
 #include "chrome/browser/webauthn/test_util.h"
 #include "chrome/browser/webauthn/unexportable_key_utils.h"
+#include "chrome/browser/webauthn/webauthn_metrics_util.h"
+#include "components/cbor/reader.h"
+#include "components/cbor/writer.h"
 #include "components/os_crypt/sync/os_crypt_mocker.h"
 #include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/sync/protocol/webauthn_credential_specifics.pb.h"
 #include "components/trusted_vault/command_line_switches.h"
+#include "components/trusted_vault/proto/vault.pb.h"
 #include "components/trusted_vault/trusted_vault_connection.h"
+#include "crypto/aead.h"
+#include "crypto/hkdf.h"
+#include "crypto/hmac.h"
+#include "crypto/scoped_fake_unexportable_key_provider.h"
 #include "crypto/scoped_fake_user_verifying_key_provider.h"
-#include "crypto/scoped_mock_unexportable_key_provider.h"
 #include "crypto/user_verifying_key.h"
 #include "device/fido/authenticator_get_assertion_response.h"
 #include "device/fido/authenticator_make_credential_response.h"
@@ -59,11 +74,12 @@
 #include "device/fido/enclave/enclave_authenticator.h"
 #include "device/fido/enclave/types.h"
 #include "device/fido/fido_authenticator.h"
-#include "device/fido/fido_constants.h"
-#include "device/fido/fido_types.h"
 #include "device/fido/json_request.h"
-#include "device/fido/public_key_credential_descriptor.h"
-#include "device/fido/public_key_credential_params.h"
+#include "device/fido/public/features.h"
+#include "device/fido/public/fido_constants.h"
+#include "device/fido/public/fido_types.h"
+#include "device/fido/public/public_key_credential_descriptor.h"
+#include "device/fido/public/public_key_credential_params.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/http/http_status_code.h"
@@ -76,8 +92,8 @@
 #include "testing/gtest/include/gtest/gtest.h"
 
 #if BUILDFLAG(IS_MAC)
-#include "crypto/scoped_fake_apple_keychain_v2.h"
-#include "device/fido/enclave/icloud_recovery_key_mac.h"
+#include "components/trusted_vault/icloud_recovery_key_mac.h"
+#include "crypto/apple/scoped_fake_keychain_v2.h"
 #include "device/fido/mac/scoped_touch_id_test_environment.h"
 #include "third_party/boringssl/src/include/openssl/hmac.h"
 #include "third_party/boringssl/src/include/openssl/sha.h"
@@ -102,8 +118,6 @@ using NoArgFuture = base::test::TestFuture<void>;
 using BoolFuture = base::test::TestFuture<bool>;
 
 namespace {
-
-constexpr int32_t kSecretVersion = 417;
 
 constexpr std::array<uint8_t, 32> kTestKey = {
     0xc4, 0xdf, 0xa4, 0xed, 0xfc, 0xf9, 0x7c, 0xc0, 0x3a, 0xb1, 0xcb,
@@ -163,7 +177,6 @@ webauthn_pb::EnclaveLocalState::WrappedPIN GetTestWrappedPIN() {
   webauthn_pb::EnclaveLocalState::WrappedPIN wrapped_pin;
   wrapped_pin.set_wrapped_pin(StringOfZeros(30));
   wrapped_pin.set_claim_key(StringOfZeros(32));
-  wrapped_pin.set_generation(0);
   wrapped_pin.set_form(wrapped_pin.FORM_SIX_DIGITS);
   wrapped_pin.set_hash(wrapped_pin.HASH_SCRYPT);
   wrapped_pin.set_hash_difficulty(1 << 12);
@@ -197,8 +210,33 @@ std::unique_ptr<network::NetworkService> CreateNetwork(
 }
 
 scoped_refptr<device::JSONRequest> JSONFromString(std::string_view json_str) {
-  base::Value json_request = base::JSONReader::Read(json_str).value();
+  base::Value json_request =
+      base::JSONReader::Read(json_str, base::JSON_PARSE_CHROMIUM_EXTENSIONS)
+          .value();
   return base::MakeRefCounted<device::JSONRequest>(std::move(json_request));
+}
+
+std::vector<uint8_t> DecryptWrappedPin(
+    base::span<const uint8_t> security_domain_secret,
+    base::span<const uint8_t> wrapped_pin) {
+  base::span<const uint8_t> nonce = wrapped_pin.first(12u);
+  base::span<const uint8_t> encrypted_pin = wrapped_pin.subspan(12u);
+  // This is "KeychainApplicationKey:chrome:GPM PIN data wrapping key".
+  static constexpr uint8_t kKeyPurposePinDataKey[] = {
+      0x4b, 0x65, 0x79, 0x63, 0x68, 0x61, 0x69, 0x6e, 0x41, 0x70, 0x70,
+      0x6c, 0x69, 0x63, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x4b, 0x65, 0x79,
+      0x3a, 0x63, 0x68, 0x72, 0x6f, 0x6d, 0x65, 0x3a, 0x47, 0x50, 0x4d,
+      0x20, 0x50, 0x49, 0x4e, 0x20, 0x64, 0x61, 0x74, 0x61, 0x20, 0x77,
+      0x72, 0x61, 0x70, 0x70, 0x69, 0x6e, 0x67, 0x20, 0x6b, 0x65, 0x79};
+  const std::array<uint8_t, 32> derived_key = crypto::HkdfSha256<32>(
+      security_domain_secret, /*salt=*/base::span<const uint8_t>(),
+      kKeyPurposePinDataKey);
+  crypto::Aead aead(crypto::Aead::AeadAlgorithm::AES_256_GCM);
+  aead.Init(derived_key);
+  std::optional<std::vector<uint8_t>> pin = aead.Open(
+      encrypted_pin, nonce, /*additional_data=*/base::span<const uint8_t>());
+  CHECK(pin.has_value());
+  return *pin;
 }
 
 }  // namespace
@@ -256,8 +294,8 @@ class EnclaveManagerTest : public testing::Test, EnclaveManager::Observer {
                                             response->first);
           }
         }));
-    mock_hw_provider_ =
-        std::make_unique<crypto::ScopedMockUnexportableKeyProvider>();
+    fake_hw_provider_ =
+        std::make_unique<crypto::ScopedFakeUnexportableKeyProvider>();
   }
 
   ~EnclaveManagerTest() override {
@@ -269,7 +307,7 @@ class EnclaveManagerTest : public testing::Test, EnclaveManager::Observer {
   }
 
  protected:
-  base::flat_set<std::string> GaiaAccountsInState() const {
+  base::flat_set<std::string> GaiaAccountsInState() {
     const webauthn_pb::EnclaveLocalState& state =
         manager_.local_state_for_testing();
     base::flat_set<std::string> ret;
@@ -280,6 +318,9 @@ class EnclaveManagerTest : public testing::Test, EnclaveManager::Observer {
   }
 
   void OnKeysStored() override { stored_count_++; }
+  void OnStateUpdated() override { notified_about_state_update_count_++; }
+  void OnOutOfContextRecoveryCompletion(
+      EnclaveManager::OutOfContextRecoveryOutcome outcome) override {}
 
   void DoCreate(
       std::unique_ptr<enclave::ClaimedPIN> claimed_pin,
@@ -464,8 +505,27 @@ class EnclaveManagerTest : public testing::Test, EnclaveManager::Observer {
     state.mutable_users()->begin()->second.set_device_id("corrupted value");
   }
 
+  void AcquireLockAndStoreKey(EnclaveManager* manager,
+                              std::vector<uint8_t> key,
+                              int last_key_version) {
+    auto store_keys_lock = manager->GetStoreKeysLock();
+    base::HistogramTester histogram_tester;
+    manager->StoreKeys(gaia_id_,
+                       {trusted_vault::TrustedVaultKeyAndVersion(
+                           std::move(key), last_key_version)},
+                       std::nullopt);
+    if (base::FeatureList::IsEnabled(device::kWebAuthnOpportunisticRetrieval)) {
+      histogram_tester.ExpectBucketCount(
+          "WebAuthentication.GPM.RecoveryEvent",
+          webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+              kStoreKeysFromExplicitFlowStarted,
+          1);
+    }
+  }
+
   base::test::TaskEnvironment task_env_;
   unsigned stored_count_ = 0;
+  unsigned notified_about_state_update_count_ = 0;
   const TempDir temp_dir_;
   const std::pair<base::Process, uint16_t> process_and_port_;
   const enclave::ScopedEnclaveOverride enclave_override_;
@@ -476,7 +536,7 @@ class EnclaveManagerTest : public testing::Test, EnclaveManager::Observer {
   GaiaId gaia_id_;
   std::unique_ptr<FakeSecurityDomainService> security_domain_service_;
   std::unique_ptr<FakeRecoveryKeyStore> recovery_key_store_;
-  std::unique_ptr<crypto::ScopedMockUnexportableKeyProvider> mock_hw_provider_;
+  std::unique_ptr<crypto::ScopedFakeUnexportableKeyProvider> fake_hw_provider_;
   EnclaveManager manager_;
 };
 
@@ -487,17 +547,17 @@ TEST_F(EnclaveManagerTest, TestInfrastructure) {
 TEST_F(EnclaveManagerTest, Basic) {
   security_domain_service_->pretend_there_are_members();
 
-  ASSERT_FALSE(manager_.is_loaded());
-  ASSERT_FALSE(manager_.is_registered());
-  ASSERT_FALSE(manager_.is_ready());
+  ASSERT_FALSE(manager_.IsLoaded());
+  ASSERT_FALSE(manager_.IsRegistered());
+  ASSERT_FALSE(manager_.IsReady());
 
   NoArgFuture loaded_future;
   manager_.Load(loaded_future.GetCallback());
   EXPECT_TRUE(loaded_future.Wait());
   ASSERT_TRUE(manager_.is_idle());
-  ASSERT_TRUE(manager_.is_loaded());
-  ASSERT_FALSE(manager_.is_registered());
-  ASSERT_FALSE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsLoaded());
+  ASSERT_FALSE(manager_.IsRegistered());
+  ASSERT_FALSE(manager_.IsReady());
 
   BoolFuture register_future;
   manager_.RegisterIfNeeded(register_future.GetCallback());
@@ -505,9 +565,9 @@ TEST_F(EnclaveManagerTest, Basic) {
   EXPECT_TRUE(register_future.Wait());
   ASSERT_TRUE(register_future.Get());
   ASSERT_TRUE(manager_.is_idle());
-  ASSERT_TRUE(manager_.is_loaded());
-  ASSERT_TRUE(manager_.is_registered());
-  ASSERT_FALSE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsLoaded());
+  ASSERT_TRUE(manager_.IsRegistered());
+  ASSERT_FALSE(manager_.IsReady());
   EXPECT_TRUE(manager_.local_state_for_testing()
                   .users()
                   .find(gaia_id_.ToString())
@@ -515,8 +575,7 @@ TEST_F(EnclaveManagerTest, Basic) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)}, kSecretVersion);
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_TRUE(manager_.has_pending_keys());
   EXPECT_EQ(stored_count_, 1u);
@@ -529,9 +588,9 @@ TEST_F(EnclaveManagerTest, Basic) {
   ASSERT_TRUE(add_future.Get());
 
   ASSERT_TRUE(manager_.is_idle());
-  ASSERT_TRUE(manager_.is_loaded());
-  ASSERT_TRUE(manager_.is_registered());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsLoaded());
+  ASSERT_TRUE(manager_.IsRegistered());
+  ASSERT_TRUE(manager_.IsReady());
   ASSERT_FALSE(manager_.has_pending_keys());
   ASSERT_TRUE(manager_.TakeSecret());
   ASSERT_FALSE(manager_.TakeSecret());
@@ -547,24 +606,45 @@ TEST_F(EnclaveManagerTest, Basic) {
       device::enclave::EnclaveTransactionResult::kSuccess, 2);
 }
 
+TEST_F(EnclaveManagerTest,
+       NotifiedAboutStateUpdateAfterStoringKeyAndAddingDeviceToAccount) {
+  security_domain_service_->pretend_there_are_members();
+  ASSERT_EQ(notified_about_state_update_count_, 0u);
+  ASSERT_FALSE(manager_.IsReady());
+
+  // Storing keys and adding device to account is supposed to notify observers
+  // about enclave state update:
+  std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
+  AcquireLockAndStoreKey(&manager_, {std::move(key)}, kSecretVersion);
+  BoolFuture add_future;
+  ASSERT_TRUE(manager_.AddDeviceToAccount(
+      /*pin_metadata=*/std::nullopt, add_future.GetCallback()));
+  EXPECT_TRUE(add_future.Wait());
+
+  // `notified_about_state_update_count_` is being incremented whenever
+  // `OnStateUpdated()` is called:
+  EXPECT_EQ(notified_about_state_update_count_, 1u);
+  ASSERT_TRUE(manager_.IsReady());
+}
+
 TEST_F(EnclaveManagerTest, SecretsArriveBeforeRegistrationRequested) {
   security_domain_service_->pretend_there_are_members();
-  ASSERT_FALSE(manager_.is_registered());
+  ASSERT_FALSE(manager_.IsRegistered());
 
   // If secrets are provided before `RegisterIfNeeded` is called, the state
   // machine should still trigger registration.
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/417);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/417);
   BoolFuture add_future;
   ASSERT_TRUE(manager_.AddDeviceToAccount(
       /*pin_metadata=*/std::nullopt, add_future.GetCallback()));
   EXPECT_TRUE(add_future.Wait());
 
   ASSERT_TRUE(manager_.is_idle());
-  ASSERT_TRUE(manager_.is_loaded());
-  ASSERT_TRUE(manager_.is_registered());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsLoaded());
+  ASSERT_TRUE(manager_.IsRegistered());
+  ASSERT_TRUE(manager_.IsReady());
   ASSERT_TRUE(manager_.TakeSecret());
 }
 
@@ -572,13 +652,13 @@ TEST_F(EnclaveManagerTest, SecretsArriveBeforeRegistrationCompleted) {
   security_domain_service_->pretend_there_are_members();
   BoolFuture register_future;
   manager_.RegisterIfNeeded(register_future.GetCallback());
-  ASSERT_FALSE(manager_.is_registered());
+  ASSERT_FALSE(manager_.IsRegistered());
 
   // Provide the domain secrets before the registration has completed. The
   // system should still end up in the correct state.
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/417);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/417);
   BoolFuture add_future;
   ASSERT_TRUE(manager_.AddDeviceToAccount(
       /*pin_metadata=*/std::nullopt, add_future.GetCallback()));
@@ -586,9 +666,9 @@ TEST_F(EnclaveManagerTest, SecretsArriveBeforeRegistrationCompleted) {
   EXPECT_TRUE(register_future.Wait());
 
   ASSERT_TRUE(manager_.is_idle());
-  ASSERT_TRUE(manager_.is_loaded());
-  ASSERT_TRUE(manager_.is_registered());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsLoaded());
+  ASSERT_TRUE(manager_.IsRegistered());
+  ASSERT_TRUE(manager_.IsReady());
   ASSERT_TRUE(manager_.TakeSecret());
 }
 
@@ -607,7 +687,7 @@ TEST_F(EnclaveManagerTest, RegistrationFailureAndRetry) {
     EXPECT_TRUE(register_future.Wait());
     ASSERT_FALSE(register_future.Get());
   }
-  ASSERT_FALSE(manager_.is_registered());
+  ASSERT_FALSE(manager_.IsRegistered());
   const std::string public_key = manager_.local_state_for_testing()
                                      .users()
                                      .find(gaia)
@@ -617,7 +697,7 @@ TEST_F(EnclaveManagerTest, RegistrationFailureAndRetry) {
   BoolFuture register_future;
   manager_.RegisterIfNeeded(register_future.GetCallback());
   EXPECT_TRUE(register_future.Wait());
-  ASSERT_TRUE(manager_.is_registered());
+  ASSERT_TRUE(manager_.IsRegistered());
   ASSERT_TRUE(register_future.Get());
 
   // The public key should not have changed because re-registration attempts
@@ -640,7 +720,7 @@ TEST_F(EnclaveManagerTest, PrimaryUserChange) {
     manager_.RegisterIfNeeded(register_future.GetCallback());
     EXPECT_TRUE(register_future.Wait());
   }
-  ASSERT_TRUE(manager_.is_registered());
+  ASSERT_TRUE(manager_.IsRegistered());
   EXPECT_THAT(GaiaAccountsInState(), testing::UnorderedElementsAre(gaia1));
 
   identity_test_env_.MakePrimaryAccountAvailable("test2@gmail.com",
@@ -649,13 +729,13 @@ TEST_F(EnclaveManagerTest, PrimaryUserChange) {
       identity_test_env_.identity_manager()
           ->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
           .gaia.ToString();
-  ASSERT_FALSE(manager_.is_registered());
+  ASSERT_FALSE(manager_.IsRegistered());
   {
     BoolFuture register_future;
     manager_.RegisterIfNeeded(register_future.GetCallback());
     EXPECT_TRUE(register_future.Wait());
   }
-  ASSERT_TRUE(manager_.is_registered());
+  ASSERT_TRUE(manager_.IsRegistered());
   EXPECT_THAT(GaiaAccountsInState(),
               testing::UnorderedElementsAre(gaia1, gaia2));
 
@@ -696,8 +776,8 @@ TEST_F(EnclaveManagerTest, PrimaryUserChangeDiscardsActions) {
   // `MakePrimaryAccountAvailable` should have canceled any actions.
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_FALSE(manager_.has_pending_keys());
-  ASSERT_FALSE(manager_.is_registered());
-  ASSERT_FALSE(manager_.is_ready());
+  ASSERT_FALSE(manager_.IsRegistered());
+  ASSERT_FALSE(manager_.IsReady());
 
   EXPECT_TRUE(register_future1.Wait());
   ASSERT_FALSE(register_future1.Get());
@@ -709,20 +789,21 @@ TEST_F(EnclaveManagerTest, AddWithExistingPIN) {
   security_domain_service_->pretend_there_are_members();
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/417);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/417);
   BoolFuture add_future;
   ASSERT_TRUE(manager_.AddDeviceToAccount(
       trusted_vault::GpmPinMetadata(std::string(kTestPINPublicKey),
-                                    GetTestWrappedPIN().SerializeAsString(),
-                                    /*expiry=*/base::Time()),
+                                    trusted_vault::UsableRecoveryPinMetadata(
+                                        GetTestWrappedPIN().SerializeAsString(),
+                                        /*expiry=*/base::Time())),
       add_future.GetCallback()));
   EXPECT_TRUE(add_future.Wait());
 
   ASSERT_TRUE(manager_.is_idle());
-  ASSERT_TRUE(manager_.is_loaded());
-  ASSERT_TRUE(manager_.is_registered());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsLoaded());
+  ASSERT_TRUE(manager_.IsRegistered());
+  ASSERT_TRUE(manager_.IsReady());
   ASSERT_TRUE(manager_.TakeSecret());
 
   EXPECT_EQ(security_domain_service_->num_physical_members(), 1u);
@@ -734,15 +815,16 @@ TEST_F(EnclaveManagerTest, AddWithExistingPIN) {
 
 TEST_F(EnclaveManagerTest, InvalidWrappedPIN) {
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/417);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/417);
 
   BoolFuture add_future;
   // A wrapped PIN that isn't a valid protobuf should be rejected.
   EXPECT_FALSE(manager_.AddDeviceToAccount(
-      trusted_vault::GpmPinMetadata(std::string(kTestPINPublicKey),
-                                    "nonsense wrapped PIN",
-                                    /*expiry=*/base::Time()),
+      trusted_vault::GpmPinMetadata(
+          std::string(kTestPINPublicKey),
+          trusted_vault::UsableRecoveryPinMetadata("nonsense wrapped PIN",
+                                                   /*expiry=*/base::Time())),
       add_future.GetCallback()));
 
   // A valid protobuf, but which fails invariants, should be rejected.
@@ -750,8 +832,9 @@ TEST_F(EnclaveManagerTest, InvalidWrappedPIN) {
   wrapped_pin.set_wrapped_pin("too short");
   EXPECT_FALSE(manager_.AddDeviceToAccount(
       trusted_vault::GpmPinMetadata(std::string(kTestPINPublicKey),
-                                    wrapped_pin.SerializeAsString(),
-                                    /*expiry=*/base::Time()),
+                                    trusted_vault::UsableRecoveryPinMetadata(
+                                        wrapped_pin.SerializeAsString(),
+                                        /*expiry=*/base::Time())),
       add_future.GetCallback()));
 }
 
@@ -761,7 +844,7 @@ TEST_F(EnclaveManagerTest, SetupWithPIN) {
   BoolFuture setup_future;
   manager_.SetupWithPIN(pin, setup_future.GetCallback());
   EXPECT_TRUE(setup_future.Wait());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsReady());
   ASSERT_TRUE(manager_.has_wrapped_pin());
   EXPECT_FALSE(manager_.wrapped_pin_is_arbitrary());
   EXPECT_TRUE(LastPINRenewalTime().has_value());
@@ -774,6 +857,22 @@ TEST_F(EnclaveManagerTest, SetupWithPIN) {
   CHECK(security_domain_secret.has_value());
   EXPECT_EQ(manager_.TakeSecret()->second, *security_domain_secret);
 
+  // Verify that the wrapped PIN Chrome generated contains the cohort details.
+  std::vector<uint8_t> wrapped_pin = DecryptWrappedPin(
+      *security_domain_secret,
+      base::as_byte_span(manager_.GetWrappedPIN()->wrapped_pin()));
+  std::optional<cbor::Value> cbor = cbor::Reader::Read(wrapped_pin);
+  const cbor::Value::MapValue& wrapped_pin_cbor = cbor->GetMap();
+  int cert_xml_serial_number =
+      wrapped_pin_cbor.find(cbor::Value(6))->second.GetInteger();
+  EXPECT_EQ(cert_xml_serial_number,
+            recovery_key_store_->recovery_key_store_serial_number());
+  const std::vector<uint8_t> cohort_public_key =
+      wrapped_pin_cbor.find(cbor::Value(7))->second.GetBytestring();
+  EXPECT_EQ(cohort_public_key,
+            recovery_key_store_->CurrentEndpointPublicKeyBytes());
+
+  // Verify we can use the PIN to create a passkey and assert it.
   std::unique_ptr<device::enclave::ClaimedPIN> claimed_pin =
       EnclaveManager::MakeClaimedPINSlowly(pin, manager_.GetWrappedPIN());
   std::unique_ptr<sync_pb::WebauthnCredentialSpecifics> entity;
@@ -789,7 +888,7 @@ TEST_F(EnclaveManagerTest, SetupWithPIN_SecurityDomainFailure) {
   manager_.SetupWithPIN("123456", setup_future.GetCallback());
   EXPECT_TRUE(setup_future.Wait());
   ASSERT_FALSE(setup_future.Get());
-  ASSERT_FALSE(manager_.is_ready());
+  ASSERT_FALSE(manager_.IsReady());
 }
 
 TEST_F(EnclaveManagerTest, SetupWithPIN_CertXMLFailure) {
@@ -800,7 +899,7 @@ TEST_F(EnclaveManagerTest, SetupWithPIN_CertXMLFailure) {
   // This test primarily shouldn't crash or hang.
   EXPECT_TRUE(setup_future.Wait());
   ASSERT_FALSE(setup_future.Get());
-  ASSERT_FALSE(manager_.is_ready());
+  ASSERT_FALSE(manager_.IsReady());
 }
 
 TEST_F(EnclaveManagerTest, SetupWithPIN_SigXMLFailure) {
@@ -811,7 +910,57 @@ TEST_F(EnclaveManagerTest, SetupWithPIN_SigXMLFailure) {
   // This test primarily shouldn't crash or hang.
   EXPECT_TRUE(setup_future.Wait());
   ASSERT_FALSE(setup_future.Get());
-  ASSERT_FALSE(manager_.is_ready());
+  ASSERT_FALSE(manager_.IsReady());
+}
+
+TEST_F(EnclaveManagerTest, SetupWithPIN_CustomCohortFromFinch) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  const char kCustomCertXmlUrl[] = "https://valid.example.com/cert.xml";
+  const char kCustomSigXmlUrl[] = "https://valid.example.com/sig.xml";
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      device::enclave::kEnclaveTrustedVaultCohort,
+      {{"cert_xml", kCustomCertXmlUrl}, {"sig_xml", kCustomSigXmlUrl}});
+
+  recovery_key_store_->set_cert_xml_url(kCustomCertXmlUrl);
+  recovery_key_store_->set_sig_xml_url(kCustomSigXmlUrl);
+
+  BoolFuture setup_future;
+  manager_.SetupWithPIN("123456", setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  EXPECT_TRUE(setup_future.Get());
+  EXPECT_TRUE(manager_.IsReady());
+}
+
+TEST_F(EnclaveManagerTest, SetupWithPIN_InvalidSigXmlIsIgnored) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      device::enclave::kEnclaveTrustedVaultCohort, {{"sig_xml", "invalid"}});
+
+  // EnclaveManager should use the default if the Finch provided URL is invalid.
+  recovery_key_store_->set_sig_xml_url(
+      device::enclave::kSigXmlUrlFeature.default_value);
+
+  BoolFuture setup_future;
+  manager_.SetupWithPIN("123456", setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  EXPECT_TRUE(setup_future.Get());
+  EXPECT_TRUE(manager_.IsReady());
+}
+
+TEST_F(EnclaveManagerTest, SetupWithPIN_InvalidCertXmlIsIgnored) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      device::enclave::kEnclaveTrustedVaultCohort, {{"cert_xml", "invalid"}});
+
+  // EnclaveManager should use the default if the Finch provided URL is invalid.
+  recovery_key_store_->set_cert_xml_url(
+      device::enclave::kCertXmlUrlFeature.default_value);
+
+  BoolFuture setup_future;
+  manager_.SetupWithPIN("123456", setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  EXPECT_TRUE(setup_future.Get());
+  EXPECT_TRUE(manager_.IsReady());
 }
 
 TEST_F(EnclaveManagerTest, AddDeviceAndPINToAccount) {
@@ -820,14 +969,15 @@ TEST_F(EnclaveManagerTest, AddDeviceAndPINToAccount) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.has_pending_keys());
 
   BoolFuture add_future;
-  manager_.AddDeviceAndPINToAccount(pin, add_future.GetCallback());
+  manager_.AddDeviceAndPINToAccount(
+      pin, /*previous_pin_public_key=*/std::nullopt, add_future.GetCallback());
   EXPECT_TRUE(add_future.Wait());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsReady());
   ASSERT_TRUE(manager_.has_wrapped_pin());
   EXPECT_TRUE(manager_.wrapped_pin_is_arbitrary());
 
@@ -839,12 +989,62 @@ TEST_F(EnclaveManagerTest, AddDeviceAndPINToAccount) {
   CHECK(security_domain_secret.has_value());
   EXPECT_EQ(manager_.TakeSecret()->second, *security_domain_secret);
 
+  // Verify that the wrapped PIN the enclave generated contains the cohort
+  // details.
+  std::vector<uint8_t> wrapped_pin = DecryptWrappedPin(
+      *security_domain_secret,
+      base::as_byte_span(manager_.GetWrappedPIN()->wrapped_pin()));
+  std::optional<cbor::Value> cbor = cbor::Reader::Read(wrapped_pin);
+  const cbor::Value::MapValue& wrapped_pin_cbor = cbor->GetMap();
+  int cert_xml_serial_number =
+      wrapped_pin_cbor.find(cbor::Value(6))->second.GetInteger();
+  EXPECT_EQ(cert_xml_serial_number,
+            recovery_key_store_->recovery_key_store_serial_number());
+  const std::vector<uint8_t> cohort_public_key =
+      wrapped_pin_cbor.find(cbor::Value(7))->second.GetBytestring();
+  EXPECT_EQ(cohort_public_key,
+            recovery_key_store_->CurrentEndpointPublicKeyBytes());
+
   std::unique_ptr<device::enclave::ClaimedPIN> claimed_pin =
       EnclaveManager::MakeClaimedPINSlowly(pin, manager_.GetWrappedPIN());
   std::unique_ptr<sync_pb::WebauthnCredentialSpecifics> entity;
   DoCreate(/*claimed_pin=*/nullptr, &entity);
   DoAssertion(std::move(entity), std::move(claimed_pin),
               GetAssertionResponseExpectation());
+}
+
+TEST_F(EnclaveManagerTest, AddDeviceAndPINToAccountWithPreviouslyInvalidPIN) {
+  // First, set up with a PIN.
+  security_domain_service_->pretend_there_are_members();
+  const std::string pin = "pin";
+
+  std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
+  AcquireLockAndStoreKey(&manager_, {key},
+                         /*last_key_version=*/kSecretVersion);
+
+  {
+    BoolFuture add_future;
+    manager_.AddDeviceAndPINToAccount(pin,
+                                      /*previous_pin_public_key=*/std::nullopt,
+                                      add_future.GetCallback());
+    ASSERT_TRUE(add_future.Wait());
+    ASSERT_TRUE(add_future.Get());
+  }
+  // Then, make the PIN unusable and reset the registration.
+  security_domain_service_->MakePinMemberUnusable();
+  manager_.ClearRegistrationForTesting();
+  AcquireLockAndStoreKey(&manager_, {key},
+                         /*last_key_version=*/kSecretVersion);
+  {
+    // Verify that attempting to register with a PIN succeeds when the public
+    // key of the obsolete PIN is set.
+    BoolFuture add_future;
+    manager_.AddDeviceAndPINToAccount(
+        pin, security_domain_service_->GetPinMemberPublicKey(),
+        add_future.GetCallback());
+    ASSERT_TRUE(add_future.Wait());
+    EXPECT_TRUE(add_future.Get());
+  }
 }
 
 TEST_F(EnclaveManagerTest, ChangePIN) {
@@ -854,14 +1054,15 @@ TEST_F(EnclaveManagerTest, ChangePIN) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.has_pending_keys());
 
   BoolFuture add_future;
-  manager_.AddDeviceAndPINToAccount(pin, add_future.GetCallback());
+  manager_.AddDeviceAndPINToAccount(
+      pin, /*previous_pin_public_key=*/std::nullopt, add_future.GetCallback());
   EXPECT_TRUE(add_future.Wait());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsReady());
   ASSERT_TRUE(manager_.has_wrapped_pin());
   EXPECT_TRUE(manager_.wrapped_pin_is_arbitrary());
   const std::vector<uint8_t> security_domain_secret =
@@ -895,14 +1096,14 @@ TEST_F(EnclaveManagerTest, AddPINToExistingAccount) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.has_pending_keys());
 
   BoolFuture add_future;
   manager_.AddDeviceToAccount(std::nullopt, add_future.GetCallback());
   EXPECT_TRUE(add_future.Wait());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsReady());
   const std::vector<uint8_t> security_domain_secret =
       std::move(manager_.TakeSecret()->second);
 
@@ -935,14 +1136,15 @@ TEST_F(EnclaveManagerTest, AddPINToExistingAccountButTheresAlreadyOne) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.has_pending_keys());
 
   BoolFuture add_future;
-  manager_.AddDeviceAndPINToAccount(pin, add_future.GetCallback());
+  manager_.AddDeviceAndPINToAccount(
+      pin, /*previous_pin_public_key=*/std::nullopt, add_future.GetCallback());
   EXPECT_TRUE(add_future.Wait());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsReady());
   const std::vector<uint8_t> security_domain_secret =
       std::move(manager_.TakeSecret()->second);
 
@@ -960,37 +1162,37 @@ TEST_F(EnclaveManagerTest, ChangePINWithTwoDevices) {
   const std::string intermediate_pin = "intermediate_pin";
   const std::string new_pin = "newpin";
 
+  const TempDir temp_dir_2;
   EnclaveManager second_manager(
-      temp_dir_.GetPath(), identity_test_env_.identity_manager(),
+      temp_dir_2.GetPath(), identity_test_env_.identity_manager(),
       base::BindLambdaForTesting([&]() -> network::mojom::NetworkContext* {
         return network_context_.get();
       }),
       url_loader_factory_.GetSafeWeakWrapper());
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
-  manager_.StoreKeys(gaia_id_, {key},
-                     /*last_key_version=*/kSecretVersion);
-  second_manager.StoreKeys(gaia_id_, {key},
-                           /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {key},
+                         /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&second_manager, {key},
+                         /*last_key_version=*/kSecretVersion);
 
-  LOG(INFO) << "Adding first manager";
   {
     BoolFuture add_future;
-    manager_.AddDeviceAndPINToAccount(pin, add_future.GetCallback());
+    manager_.AddDeviceAndPINToAccount(pin,
+                                      /*previous_pin_public_key=*/std::nullopt,
+                                      add_future.GetCallback());
     EXPECT_TRUE(add_future.Wait());
     ASSERT_TRUE(add_future.Get());
   }
   const std::vector<uint8_t> security_domain_secret =
       std::move(manager_.TakeSecret()->second);
 
-  LOG(INFO) << "Adding second manager";
   {
     BoolFuture add_future;
     second_manager.AddDeviceToAccount(std::nullopt, add_future.GetCallback());
     EXPECT_TRUE(add_future.Wait());
   }
 
-  LOG(INFO) << "First PIN change";
   {
     BoolFuture change_future;
     // `second_manager` must fetch PIN information from the security domain in
@@ -1001,7 +1203,6 @@ TEST_F(EnclaveManagerTest, ChangePINWithTwoDevices) {
     ASSERT_TRUE(change_future.Get());
   }
 
-  LOG(INFO) << "Second PIN change";
   {
     BoolFuture change_future;
     manager_.ChangePIN(new_pin, "rapt", change_future.GetCallback());
@@ -1042,13 +1243,14 @@ TEST_F(EnclaveManagerTest, EnclaveForgetsClient_AddDeviceToAccount) {
   security_domain_service_->pretend_there_are_members();
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/417);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/417);
   BoolFuture add_future;
   ASSERT_TRUE(manager_.AddDeviceToAccount(
       trusted_vault::GpmPinMetadata(std::string(kTestPINPublicKey),
-                                    GetTestWrappedPIN().SerializeAsString(),
-                                    /*expiry=*/base::Time()),
+                                    trusted_vault::UsableRecoveryPinMetadata(
+                                        GetTestWrappedPIN().SerializeAsString(),
+                                        /*expiry=*/base::Time())),
       add_future.GetCallback()));
   EXPECT_TRUE(add_future.Wait());
   EXPECT_FALSE(add_future.Get());
@@ -1061,15 +1263,35 @@ TEST_F(EnclaveManagerTest, EnclaveForgetsClient_AddDeviceAndPINToAccount) {
   security_domain_service_->pretend_there_are_members();
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/417);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/417);
   BoolFuture add_future;
-  manager_.AddDeviceAndPINToAccount("1234", add_future.GetCallback());
+  manager_.AddDeviceAndPINToAccount("1234",
+                                    /*previous_pin_public_key=*/std::nullopt,
+                                    add_future.GetCallback());
   EXPECT_TRUE(add_future.Wait());
   EXPECT_FALSE(add_future.Get());
 }
 
-TEST_F(EnclaveManagerTest, RenewPIN) {
+enum class PINRefreshFlow { kNewFlow, kOldFlow };
+
+class EnclaveManagerRenewPINTest
+    : public testing::WithParamInterface<PINRefreshFlow>,
+      public EnclaveManagerTest {
+ public:
+  EnclaveManagerRenewPINTest() {
+    scoped_feature_list_.InitWithFeatureState(
+        device::kWebAuthnNewRefreshFlow,
+        GetParam() == PINRefreshFlow::kNewFlow);
+  }
+
+  void SetUp() override { EnclaveManagerTest::SetUp(); }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_P(EnclaveManagerRenewPINTest, RenewPIN) {
   ASSERT_TRUE(Register());
 
   const std::string pin = "123456";
@@ -1077,24 +1299,37 @@ TEST_F(EnclaveManagerTest, RenewPIN) {
   BoolFuture setup_future;
   manager_.SetupWithPIN(pin, setup_future.GetCallback());
   EXPECT_TRUE(setup_future.Wait());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsReady());
   ASSERT_TRUE(manager_.has_wrapped_pin());
 
-  EXPECT_EQ(security_domain_service_->num_physical_members(), 1u);
-  EXPECT_EQ(security_domain_service_->num_pin_members(), 1u);
+  ASSERT_EQ(security_domain_service_->num_physical_members(), 1u);
+  ASSERT_EQ(security_domain_service_->num_pin_members(), 1u);
+  ASSERT_EQ(recovery_key_store_->vaults().size(), 1u);
 
   const std::optional<base::Time> initial_time = LastPINRenewalTime();
   ASSERT_TRUE(initial_time.has_value());
 
+  recovery_key_store_->UpgradeCohort();
   BoolFuture renew_future;
   manager_.RenewPIN(renew_future.GetCallback());
   EXPECT_TRUE(renew_future.Wait());
   EXPECT_TRUE(renew_future.Get());
 
-  // The number of PIN members must not have increased because the upload should
-  // have reused the vault handle etc of the original.
+  // The number of PIN members must not have increased because the upload
+  // should have replaced the original.
   EXPECT_EQ(security_domain_service_->num_physical_members(), 1u);
   EXPECT_EQ(security_domain_service_->num_pin_members(), 1u);
+
+  switch (GetParam()) {
+    case PINRefreshFlow::kNewFlow:
+      // We expect to create a new Vault.
+      EXPECT_EQ(recovery_key_store_->vaults().size(), 2u);
+      break;
+    case PINRefreshFlow::kOldFlow:
+      // We expect to replace the old Vault.
+      EXPECT_EQ(recovery_key_store_->vaults().size(), 1u);
+      break;
+  }
 
   const std::optional<std::vector<uint8_t>> security_domain_secret =
       FakeMagicArch::RecoverWithPIN(pin, *security_domain_service_,
@@ -1104,13 +1339,380 @@ TEST_F(EnclaveManagerTest, RenewPIN) {
   EXPECT_TRUE(*LastPINRenewalTime() > *initial_time);
 }
 
+// Tests that renewing a PIN that didn't have cohort details (because it was
+// wrapped on an older version of Chrome) results in the enclave re-wrapping it
+// with the details.
+TEST_P(EnclaveManagerRenewPINTest, RenewPINAddsCohortDetails) {
+  // Set up with a PIN.
+  ASSERT_TRUE(Register());
+  const std::string pin = "123456";
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(pin, setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+
+  const std::vector<uint8_t> security_domain_secret =
+      manager_.TakeSecret()->second;
+  {
+    // Delete the wrapped PIN cohort details from the enclave manager and
+    // security domain service, simulating an older version of Chrome.
+    std::unique_ptr<webauthn_pb::EnclaveLocalState_WrappedPIN>
+        wrapped_pin_proto = manager_.GetWrappedPIN();
+    std::vector<uint8_t> wrapped_pin =
+        DecryptWrappedPin(security_domain_secret,
+                          base::as_byte_span(wrapped_pin_proto->wrapped_pin()));
+    std::optional<cbor::Value> cbor = cbor::Reader::Read(wrapped_pin);
+    cbor::Value::MapValue& wrapped_pin_cbor =
+        const_cast<cbor::Value::MapValue&>(cbor->GetMap());
+    wrapped_pin_cbor.erase(wrapped_pin_cbor.find(cbor::Value(6)));
+    wrapped_pin_cbor.erase(wrapped_pin_cbor.find(cbor::Value(7)));
+    std::vector<uint8_t> encrypted_pin = EnclaveManager::EncryptWrappedPIN(
+        security_domain_secret,
+        *cbor::Writer::Write(cbor::Value(wrapped_pin_cbor)));
+    wrapped_pin_proto->set_wrapped_pin(
+        std::string(base::as_string_view(encrypted_pin)));
+    security_domain_service_->SetPinMemberWrappedPin(
+        wrapped_pin_proto->SerializeAsString());
+    manager_.SetWrappedPINDataForTesting(std::move(encrypted_pin));
+  }
+
+  // Renew the PIN.
+  recovery_key_store_->UpgradeCohort();
+  BoolFuture renew_future;
+  manager_.RenewPIN(renew_future.GetCallback());
+  EXPECT_TRUE(renew_future.Wait());
+  EXPECT_TRUE(renew_future.Get());
+
+  // Verify that the wrapped PIN that is now present in the security domain
+  // service contains the cohort details.
+  webauthn_pb::EnclaveLocalState_WrappedPIN wrapped_pin_proto;
+  wrapped_pin_proto.ParseFromString(security_domain_service_->GetPinMetadata()
+                                        .usable_pin_metadata->wrapped_pin);
+  std::vector<uint8_t> wrapped_pin =
+      DecryptWrappedPin(security_domain_secret,
+                        base::as_byte_span(wrapped_pin_proto.wrapped_pin()));
+
+  std::optional<cbor::Value> cbor = cbor::Reader::Read(wrapped_pin);
+  const cbor::Value::MapValue& wrapped_pin_cbor = cbor->GetMap();
+
+  auto cert_xml_serial_number_it = wrapped_pin_cbor.find(cbor::Value(6));
+  ASSERT_NE(cert_xml_serial_number_it, wrapped_pin_cbor.end());
+  ASSERT_TRUE(cert_xml_serial_number_it->second.is_integer());
+  int cert_xml_serial_number = cert_xml_serial_number_it->second.GetInteger();
+  EXPECT_EQ(cert_xml_serial_number,
+            recovery_key_store_->recovery_key_store_serial_number());
+
+  auto cohort_public_key_it = wrapped_pin_cbor.find(cbor::Value(7));
+  ASSERT_NE(cohort_public_key_it, wrapped_pin_cbor.end());
+  ASSERT_TRUE(cohort_public_key_it->second.is_bytestring());
+  const std::vector<uint8_t> cohort_public_key =
+      cohort_public_key_it->second.GetBytestring();
+  EXPECT_EQ(cohort_public_key,
+            recovery_key_store_->CurrentEndpointPublicKeyBytes());
+}
+
+// Regression test for crbug.com/403218779.
+// Simulates two chrome clients by standing up a second Enclave Manager. The
+// second Enclave Manager will renew a PIN. This invalidates the data from the
+// first manager. Then, the first manager will attempt renewing the PIN. This
+// used to be broken because the first manager would not download the updated
+// PIN data, causing a public key mismatch on the join security domain query.
+TEST_P(EnclaveManagerRenewPINTest, RenewPINWithStaleDataFromAnotherClient) {
+  const std::string kPin = "123456";
+
+  // Set up the first manager with the PIN.
+  ASSERT_TRUE(Register());
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(kPin, setup_future.GetCallback());
+  ASSERT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+  ASSERT_EQ(security_domain_service_->num_physical_members(), 1u);
+  ASSERT_EQ(security_domain_service_->num_pin_members(), 1u);
+  std::optional<std::pair<int32_t, std::vector<uint8_t>>> secret =
+      manager_.TakeSecret();
+  ASSERT_TRUE(secret);
+  const std::string initial_pin_key =
+      security_domain_service_->GetPinMemberPublicKey();
+
+  // Set up the second manager.
+  const TempDir temp_dir_2;
+  EnclaveManager second_manager(
+      temp_dir_2.GetPath(), identity_test_env_.identity_manager(),
+      base::BindLambdaForTesting([&]() -> network::mojom::NetworkContext* {
+        return network_context_.get();
+      }),
+      url_loader_factory_.GetSafeWeakWrapper());
+  AcquireLockAndStoreKey(&second_manager, {secret->second},
+                         /*last_key_version=*/secret->first);
+  BoolFuture add_future;
+  second_manager.AddDeviceToAccount(security_domain_service_->GetPinMetadata(),
+                                    add_future.GetCallback());
+  ASSERT_TRUE(add_future.Wait());
+  ASSERT_TRUE(add_future.Get());
+  ASSERT_EQ(security_domain_service_->num_physical_members(), 2u);
+  ASSERT_EQ(security_domain_service_->num_pin_members(), 1u);
+
+  // Renew the PIN with the second manager.
+  {
+    recovery_key_store_->UpgradeCohort();
+    BoolFuture renew_future;
+    second_manager.RenewPIN(renew_future.GetCallback());
+    ASSERT_TRUE(renew_future.Wait());
+    ASSERT_TRUE(renew_future.Get());
+  }
+  const std::string second_pin_key =
+      security_domain_service_->GetPinMemberPublicKey();
+  ASSERT_NE(initial_pin_key, second_pin_key);
+
+  // Attempt renewing the PIN with the first enclave.
+  {
+    recovery_key_store_->UpgradeCohort();
+    BoolFuture renew_future;
+    manager_.RenewPIN(renew_future.GetCallback());
+    ASSERT_TRUE(renew_future.Wait());
+    ASSERT_TRUE(renew_future.Get());
+  }
+  const std::string third_pin_key =
+      security_domain_service_->GetPinMemberPublicKey();
+  EXPECT_NE(second_pin_key, third_pin_key);
+}
+
+// Regression test for crbug.com/402425846.
+// Attempts renewing a PIN from local data when the security domain indicates
+// that the current PIN changed, and is also not usable for recovery.
+TEST_P(EnclaveManagerRenewPINTest, RenewUnusablePINFromLocalData) {
+  const std::string kPin = "123456";
+
+  // Set up the manager with the PIN.
+  ASSERT_TRUE(Register());
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(kPin, setup_future.GetCallback());
+  ASSERT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+  ASSERT_EQ(security_domain_service_->num_physical_members(), 1u);
+  ASSERT_EQ(security_domain_service_->num_pin_members(), 1u);
+  const std::string initial_pin_key =
+      security_domain_service_->GetPinMemberPublicKey();
+
+  // Update the joined PIN to one that has a different public key and is not
+  // usable for recovery.
+  security_domain_service_->MakePinMemberUnusable();
+  security_domain_service_->SetPinMemberPublicKey("Bad PK");
+
+  // Renew the PIN.
+  recovery_key_store_->UpgradeCohort();
+  BoolFuture renew_future;
+  manager_.RenewPIN(renew_future.GetCallback());
+  ASSERT_TRUE(renew_future.Wait());
+  EXPECT_TRUE(renew_future.Get());
+  EXPECT_NE(security_domain_service_->GetPinMemberPublicKey(), "Bad PK");
+}
+
+// Regression test for crbug.com/407171373.
+// Attempts renewing a PIN after the security domain has been reset.
+TEST_P(EnclaveManagerRenewPINTest, RenewPINAfterSecurityDomainReset) {
+  base::HistogramTester histogram_tester;
+  const std::string kPin = "123456";
+
+  // Set up the manager with the PIN.
+  ASSERT_TRUE(Register());
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(kPin, setup_future.GetCallback());
+  ASSERT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+  ASSERT_TRUE(manager_.IsRegistered());
+  ASSERT_EQ(security_domain_service_->num_physical_members(), 1u);
+  ASSERT_EQ(security_domain_service_->num_pin_members(), 1u);
+  const std::string initial_pin_key =
+      security_domain_service_->GetPinMemberPublicKey();
+
+  // Reset the security domain.
+  security_domain_service_->ResetSecurityDomain();
+
+  // Attempt to renew the PIN. This should clear the registration data.
+  recovery_key_store_->UpgradeCohort();
+  BoolFuture renew_future;
+  manager_.RenewPIN(renew_future.GetCallback());
+  ASSERT_TRUE(renew_future.Wait());
+  EXPECT_FALSE(renew_future.Get());
+  EXPECT_EQ(security_domain_service_->num_pin_members(), 0u);
+  EXPECT_FALSE(manager_.IsRegistered());
+  histogram_tester.ExpectUniqueSample(
+      "WebAuthentication.PinRenewalFailureCause",
+      EnclaveManager::PinRenewalFailureCause::kSecurityDomainReset, 1);
+}
+
+// Regression test for crbug.com/407171373.
+// Attempts renewing a PIN when the security domain reports that the user
+// doesn't have a GPM PIN at all.
+TEST_P(EnclaveManagerRenewPINTest, RenewPINAfterSecurityDomainReportsNoPin) {
+  base::HistogramTester histogram_tester;
+  const std::string kPin = "123456";
+
+  // Set up the manager with the PIN.
+  ASSERT_TRUE(Register());
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(kPin, setup_future.GetCallback());
+  ASSERT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+  ASSERT_EQ(security_domain_service_->num_physical_members(), 1u);
+  ASSERT_EQ(security_domain_service_->num_pin_members(), 1u);
+  const std::string initial_pin_key =
+      security_domain_service_->GetPinMemberPublicKey();
+
+  // Remove the PIN member from the security domain.
+  security_domain_service_->RemovePinMember();
+
+  // Try to renew the PIN. This shouldn't do anything.
+  recovery_key_store_->UpgradeCohort();
+  BoolFuture renew_future;
+  manager_.RenewPIN(renew_future.GetCallback());
+  ASSERT_TRUE(renew_future.Wait());
+  EXPECT_FALSE(renew_future.Get());
+  EXPECT_EQ(security_domain_service_->num_pin_members(), 0u);
+  histogram_tester.ExpectUniqueSample(
+      "WebAuthentication.PinRenewalFailureCause",
+      EnclaveManager::PinRenewalFailureCause::kSecurityDomainReportsNoPin, 1);
+}
+
+// Tests attempting to renew a PIN that's stored in a Vault cohort that hasn't
+// been deprecated yet.
+TEST_P(EnclaveManagerRenewPINTest, NotYetDeprecated) {
+  if (GetParam() != PINRefreshFlow::kNewFlow) {
+    GTEST_SKIP() << "Test is not applicable to old flow";
+  }
+  ASSERT_TRUE(Register());
+  base::HistogramTester histogram_tester;
+
+  const std::string pin = "123456";
+
+  // Set up a new PIN.
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(pin, setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+  EXPECT_EQ(security_domain_service_->num_physical_members(), 1u);
+  EXPECT_EQ(security_domain_service_->num_pin_members(), 1u);
+  const std::optional<base::Time> initial_time = LastPINRenewalTime();
+  ASSERT_TRUE(initial_time.has_value());
+
+  // Attempt to renew without first upgrading the recovery key store.
+  BoolFuture renew_future;
+  manager_.RenewPIN(renew_future.GetCallback());
+  EXPECT_TRUE(renew_future.Wait());
+  EXPECT_FALSE(renew_future.Get());
+  EXPECT_GT(*LastPINRenewalTime(), *initial_time);
+  EXPECT_EQ(security_domain_service_->num_physical_members(), 1u);
+  EXPECT_EQ(security_domain_service_->num_pin_members(), 1u);
+  histogram_tester.ExpectUniqueSample(
+      "WebAuthentication.PinRenewalFailureCause",
+      EnclaveManager::PinRenewalFailureCause::kCohortNotYetDeprecated, 1);
+}
+
+// Tests attempting to renew a PIN with a cert.xml version that's older than the
+// last one used to wrap the PIN.
+TEST_P(EnclaveManagerRenewPINTest, NoKeyStoreDowngrade) {
+  if (GetParam() != PINRefreshFlow::kNewFlow) {
+    GTEST_SKIP() << "Test is not applicable to old flow";
+  }
+  ASSERT_TRUE(Register());
+  base::HistogramTester histogram_tester;
+
+  const std::string pin = "123456";
+
+  // Set up a new PIN.
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(pin, setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+  EXPECT_EQ(security_domain_service_->num_physical_members(), 1u);
+  EXPECT_EQ(security_domain_service_->num_pin_members(), 1u);
+  const std::optional<base::Time> initial_time = LastPINRenewalTime();
+  ASSERT_TRUE(initial_time.has_value());
+
+  // Downgrade the recovery key store.
+  recovery_key_store_->DowngradeCohort();
+
+  // Attempting to renew the PIN should result in an error.
+  BoolFuture renew_future;
+  manager_.RenewPIN(renew_future.GetCallback());
+  EXPECT_TRUE(renew_future.Wait());
+  EXPECT_FALSE(renew_future.Get());
+  EXPECT_EQ(LastPINRenewalTime(), initial_time);
+  EXPECT_EQ(security_domain_service_->num_physical_members(), 1u);
+  EXPECT_EQ(security_domain_service_->num_pin_members(), 1u);
+  histogram_tester.ExpectUniqueSample(
+      "WebAuthentication.PinRenewalFailureCause",
+      EnclaveManager::PinRenewalFailureCause::kRecoveryKeyStoreDowngrade, 1);
+}
+
+// Tests that a PIN is still usable for recovery if updating the security domain
+// service failed e.g. due to a network issue.
+// Regression test for crbug.com/399818721.
+TEST_P(EnclaveManagerRenewPINTest, RenewPINInterruptSecurityDomainUpdate) {
+  ASSERT_TRUE(Register());
+
+  const std::string pin = "123456";
+
+  // Set up a PIN.
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(pin, setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+
+  // Fail all *join* requests (but not *all* requests: we need downloading the
+  // keys from the security domain service to succeed to get to the point we
+  // create a new Vault).
+  security_domain_service_->fail_join_requests_matching(base::BindRepeating(
+      [](const trusted_vault_pb::JoinSecurityDomainsRequest& request) {
+        return true;
+      }));
+
+  // Renewing should fail.
+  recovery_key_store_->UpgradeCohort();
+  BoolFuture renew_future;
+  manager_.RenewPIN(renew_future.GetCallback());
+  EXPECT_TRUE(renew_future.Wait());
+  EXPECT_FALSE(renew_future.Get());
+
+  // Attempt recovery.
+  const std::optional<std::vector<uint8_t>> security_domain_secret =
+      FakeMagicArch::RecoverWithPIN(pin, *security_domain_service_,
+                                    *recovery_key_store_);
+  switch (GetParam()) {
+    case PINRefreshFlow::kNewFlow:
+      // With the new flow, recovering should succeed.
+      ASSERT_TRUE(security_domain_secret.has_value());
+      EXPECT_EQ(manager_.TakeSecret()->second, *security_domain_secret);
+      break;
+    case PINRefreshFlow::kOldFlow:
+      // Sanity test that the old flow does not support recovering from this
+      // state.
+      EXPECT_FALSE(security_domain_secret.has_value());
+      break;
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(,
+                         EnclaveManagerRenewPINTest,
+                         testing::Values(PINRefreshFlow::kOldFlow,
+                                         PINRefreshFlow::kNewFlow));
+
 TEST_F(EnclaveManagerTest, EpochChanged) {
   ASSERT_TRUE(Register());
 
   BoolFuture setup_future;
   manager_.SetupWithPIN("123456", setup_future.GetCallback());
   EXPECT_TRUE(setup_future.Wait());
-  EXPECT_TRUE(manager_.is_ready());
+  EXPECT_TRUE(manager_.IsReady());
 
   trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult state;
   state.state = trusted_vault::
@@ -1125,38 +1727,40 @@ TEST_F(EnclaveManagerTest, EpochChanged) {
   EXPECT_FALSE(
       manager_.ConsiderSecurityDomainState(state, update_future.GetCallback()));
   EXPECT_TRUE(update_future.Wait());
-  EXPECT_FALSE(manager_.is_ready());
+  EXPECT_FALSE(manager_.IsReady());
 }
 
 TEST_F(EnclaveManagerTest, PINChanged) {
   ASSERT_TRUE(Register());
+  constexpr std::string_view kNewWrappedPin = "dummy wrapped pin >= 29 chars";
 
   BoolFuture setup_future;
   manager_.SetupWithPIN("123456", setup_future.GetCallback());
   EXPECT_TRUE(setup_future.Wait());
-  EXPECT_TRUE(manager_.is_ready());
+  EXPECT_TRUE(manager_.IsReady());
 
   const webauthn_pb::EnclaveLocalState::User& user =
       manager_.local_state_for_testing().users().begin()->second;
   webauthn_pb::EnclaveLocalState::WrappedPIN wrapped_pin = user.wrapped_pin();
-  wrapped_pin.set_generation(wrapped_pin.generation() + 1);
+  wrapped_pin.set_wrapped_pin(kNewWrappedPin);
 
   trusted_vault::DownloadAuthenticationFactorsRegistrationStateResult state;
   state.state = trusted_vault::
       DownloadAuthenticationFactorsRegistrationStateResult::State::kRecoverable;
   state.key_version = kSecretVersion;
-  state.gpm_pin_metadata.emplace(user.pin_public_key(),
-                                 wrapped_pin.SerializeAsString(),
-                                 /*expiry=*/base::Time::FromTimeT(1));
+  state.gpm_pin_metadata = trusted_vault::GpmPinMetadata(
+      "new public key", trusted_vault::UsableRecoveryPinMetadata(
+                            wrapped_pin.SerializeAsString(),
+                            /*expiry=*/base::Time::FromTimeT(1)));
 
   BoolFuture update_future;
   EXPECT_TRUE(
       manager_.ConsiderSecurityDomainState(state, update_future.GetCallback()));
   EXPECT_TRUE(update_future.Wait());
-  EXPECT_TRUE(manager_.is_ready());
+  EXPECT_TRUE(manager_.IsReady());
   const webauthn_pb::EnclaveLocalState::User& updated_user =
       manager_.local_state_for_testing().users().begin()->second;
-  EXPECT_EQ(updated_user.wrapped_pin().generation(), wrapped_pin.generation());
+  EXPECT_EQ(updated_user.wrapped_pin().wrapped_pin(), kNewWrappedPin);
 }
 
 TEST_F(EnclaveManagerTest, SigningFails) {
@@ -1214,10 +1818,10 @@ TEST_F(EnclaveManagerTest, AddICloudRecoveryKey) {
   BoolFuture setup_future;
   manager_.SetupWithPIN("123456", setup_future.GetCallback());
   EXPECT_TRUE(setup_future.Wait());
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsReady());
 
-  std::unique_ptr<device::enclave::ICloudRecoveryKey> icloud_key =
-      device::enclave::ICloudRecoveryKey::CreateForTest();
+  std::unique_ptr<trusted_vault::ICloudRecoveryKey> icloud_key =
+      trusted_vault::ICloudRecoveryKey::CreateForTest();
   std::unique_ptr<trusted_vault::SecureBoxKeyPair> key =
       trusted_vault::SecureBoxKeyPair::CreateByPrivateKeyImport(
           icloud_key->key()->private_key().ExportToBytes());
@@ -1252,32 +1856,27 @@ TEST_F(EnclaveManagerTest, AddICloudRecoveryKey) {
   ASSERT_TRUE(security_domain_secret);
   EXPECT_EQ(manager_.TakeSecret()->second, *security_domain_secret);
 
-  std::array<uint8_t, SHA256_DIGEST_LENGTH> expected_proof;
-  unsigned expected_proof_len;
-  HMAC(EVP_sha256(), security_domain_secret->data(),
-       security_domain_secret->size(),
-       reinterpret_cast<const uint8_t*>(icloud_member->public_key().data()),
-       icloud_member->public_key().size(), expected_proof.data(),
-       &expected_proof_len);
-  ASSERT_EQ(expected_proof_len, expected_proof.size());
-  EXPECT_EQ(base::span<const uint8_t>(expected_proof),
-            base::as_byte_span(shared_member_key.member_proof()));
+  const auto proof = base::span<const uint8_t, crypto::hash::kSha256Size>(
+      base::as_byte_span(shared_member_key.member_proof()));
+  EXPECT_TRUE(crypto::hmac::VerifySha256(
+      *security_domain_secret, base::as_byte_span(icloud_member->public_key()),
+      proof));
 }
 #endif  // BUILDFLAG(IS_MAC)
 
 TEST_F(EnclaveManagerTest, Unenroll) {
   ASSERT_TRUE(Register());
 
-  ASSERT_TRUE(manager_.is_registered());
+  ASSERT_TRUE(manager_.IsRegistered());
   BoolFuture unenroll_future;
   manager_.Unenroll(unenroll_future.GetCallback());
   EXPECT_TRUE(unenroll_future.Wait());
   EXPECT_TRUE(unenroll_future.Get());
-  ASSERT_FALSE(manager_.is_registered());
+  ASSERT_FALSE(manager_.IsRegistered());
 
   // Things should be in a good state such that we can register again.
   ASSERT_TRUE(Register());
-  ASSERT_TRUE(manager_.is_registered());
+  ASSERT_TRUE(manager_.IsRegistered());
 }
 
 TEST_F(EnclaveManagerTest, UnenrollRace) {
@@ -1285,7 +1884,7 @@ TEST_F(EnclaveManagerTest, UnenrollRace) {
 
   // Should be safe to race multiple unenroll requests. The ones after the first
   // will fail when pending requests are cancelled.
-  ASSERT_TRUE(manager_.is_registered());
+  ASSERT_TRUE(manager_.IsRegistered());
   BoolFuture unenroll_future1;
   BoolFuture unenroll_future2;
   BoolFuture unenroll_future3;
@@ -1298,16 +1897,16 @@ TEST_F(EnclaveManagerTest, UnenrollRace) {
   EXPECT_TRUE(unenroll_future1.Get());
   EXPECT_FALSE(unenroll_future2.Get());
   EXPECT_FALSE(unenroll_future3.Get());
-  ASSERT_FALSE(manager_.is_registered());
+  ASSERT_FALSE(manager_.IsRegistered());
 }
 
 TEST_F(EnclaveManagerTest, UnenrollWithoutRegistering) {
-  ASSERT_FALSE(manager_.is_registered());
+  ASSERT_FALSE(manager_.IsRegistered());
   BoolFuture unenroll_future;
   manager_.Unenroll(unenroll_future.GetCallback());
   EXPECT_TRUE(unenroll_future.Wait());
   EXPECT_TRUE(unenroll_future.Get());
-  ASSERT_FALSE(manager_.is_registered());
+  ASSERT_FALSE(manager_.IsRegistered());
 }
 
 TEST_F(EnclaveManagerTest, LockPINThenChange) {
@@ -1356,7 +1955,7 @@ TEST_F(EnclaveManagerTest, LockPINThenChange) {
               GetAssertionResponseExpectation());
 }
 
-// Tests that rely on `ScopedMockUnexportableKeyProvider` only work on
+// Tests that rely on `ScopedFakeUnexportableKeyProvider` only work on
 // platforms where EnclaveManager uses `GetUnexportableKeyProvider`, as opposed
 // to `GetSoftwareUnsecureUnexportableKeyProvider`.
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
@@ -1378,8 +1977,8 @@ TEST_F(EnclaveManagerTest, MAYBE_HardwareKeyLost) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_TRUE(manager_.has_pending_keys());
 
@@ -1395,7 +1994,10 @@ TEST_F(EnclaveManagerTest, MAYBE_HardwareKeyLost) {
   // create before testing that it is later deleted.
   EXPECT_EQ(manager_.uv_key_state(/*platform_has_biometrics=*/false),
             EnclaveManager::UvKeyState::kUsesSystemUIDeferredCreation);
-  auto key_creation_callback = manager_.UserVerifyingKeyCreationCallback();
+  std::unique_ptr<EnclaveManager::UvKeyCreationLock> uv_creation_lock;
+  device::enclave::UVKeyCreationCallback key_creation_callback;
+  std::tie(uv_creation_lock, key_creation_callback) =
+      manager_.UserVerifyingKeyCreationCallback();
   quit_closure = task_env_.QuitClosure();
   std::move(key_creation_callback)
       .Run(base::BindLambdaForTesting(
@@ -1406,7 +2008,7 @@ TEST_F(EnclaveManagerTest, MAYBE_HardwareKeyLost) {
   task_env_.RunUntilQuit();
 #endif
 
-  mock_hw_provider_.reset();
+  fake_hw_provider_.reset();
   manager_.ClearCachedKeysForTesting();
 
   // Verify a UV key was created as well.
@@ -1437,7 +2039,7 @@ TEST_F(EnclaveManagerTest, MAYBE_HardwareKeyLost) {
                  quit_closure.Run();
                }));
   task_env_.RunUntilQuit();
-  EXPECT_FALSE(manager_.is_registered());
+  EXPECT_FALSE(manager_.IsRegistered());
 
   // Verify that the UV key was deleted when the HW key was lost.
   base::test::TestFuture<
@@ -1450,12 +2052,376 @@ TEST_F(EnclaveManagerTest, MAYBE_HardwareKeyLost) {
   EXPECT_FALSE(key_future_deleted.Get().has_value());
 }
 
+// Tests that Chrome resets the local state if joining the physical device to
+// the security domain failed.
+// Regression test for crbug.com/404563934.
+TEST_F(EnclaveManagerTest, JoiningSecurityDomainFailed) {
+  const std::string kPin = "123456";
+  ASSERT_TRUE(Register());
+
+  // Fail the request to join the physical device.
+  security_domain_service_->fail_join_requests_matching(base::BindRepeating(
+      [](const trusted_vault_pb::JoinSecurityDomainsRequest& request) {
+        return request.security_domain_member().member_type() ==
+               trusted_vault_pb::SecurityDomainMember::
+                   MEMBER_TYPE_PHYSICAL_DEVICE;
+      }));
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(kPin, setup_future.GetCallback());
+  ASSERT_TRUE(setup_future.Wait());
+  ASSERT_FALSE(setup_future.Get());
+
+  const auto& local_state = manager_.local_state_for_testing()
+                                .mutable_users()
+                                ->find(gaia_id_.ToString())
+                                ->second;
+  EXPECT_FALSE(local_state.has_wrapped_pin());
+  EXPECT_FALSE(local_state.registered());
+  EXPECT_FALSE(local_state.joined());
+}
+
+// Tests that attempting to renew a PIN does not make Chrome crash if joining
+// the physical device to the security domain failed.
+// Regression test for crbug.com/404563934.
+TEST_F(EnclaveManagerTest, RenewPinAfterJoiningFailed) {
+  const std::string kPin = "123456";
+  ASSERT_TRUE(Register());
+
+  // Fail the request to join the physical device. This used to leave Chrome in
+  // an inconsistent state with a wrapped PIN but no wrapped security domain
+  // secret.
+  security_domain_service_->fail_join_requests_matching(base::BindRepeating(
+      [](const trusted_vault_pb::JoinSecurityDomainsRequest& request) {
+        return request.security_domain_member().member_type() ==
+               trusted_vault_pb::SecurityDomainMember::
+                   MEMBER_TYPE_PHYSICAL_DEVICE;
+      }));
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(kPin, setup_future.GetCallback());
+  ASSERT_TRUE(setup_future.Wait());
+  ASSERT_FALSE(setup_future.Get());
+
+  // Force considering a PIN renewal.
+  manager_.local_state_for_testing()
+      .mutable_users()
+      ->find(gaia_id_.ToString())
+      ->second.set_last_refreshed_pin_epoch_secs(0);
+  manager_.ConsiderPinRenewalForTesting();
+  base::test::RunUntil([this]() { return manager_.is_idle(); });
+
+  // Chrome should not have attempted to renew the PIN.
+  EXPECT_EQ(manager_.local_state_for_testing()
+                .mutable_users()
+                ->find(gaia_id_.ToString())
+                ->second.last_refreshed_pin_epoch_secs(),
+            0);
+}
+
+// Tests that attempting to renew a PIN does not make Chrome crash if there is
+// no wrapped security domain secret. It used to be possible to end up in this
+// state, so we need to make sure clients who got into it don't crash after
+// startup.
+// Regression test for crbug.com/404563934.
+TEST_F(EnclaveManagerTest, RenewPinWithoutWrappedSecurityDomainSecret) {
+  const std::string kPin = "123456";
+  ASSERT_TRUE(Register());
+
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(kPin, setup_future.GetCallback());
+  ASSERT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(setup_future.Get());
+
+  // Remove the security domain secrets.
+  manager_.local_state_for_testing()
+      .mutable_users()
+      ->find(gaia_id_.ToString())
+      ->second.clear_wrapped_security_domain_secrets();
+
+  // Force considering a PIN renewal.
+  manager_.local_state_for_testing()
+      .mutable_users()
+      ->find(gaia_id_.ToString())
+      ->second.set_last_refreshed_pin_epoch_secs(0);
+  manager_.ConsiderPinRenewalForTesting();
+  base::test::RunUntil([this]() { return manager_.is_idle(); });
+
+  // Chrome should not have attempted to renew the PIN.
+  EXPECT_EQ(manager_.local_state_for_testing()
+                .mutable_users()
+                ->find(gaia_id_.ToString())
+                ->second.last_refreshed_pin_epoch_secs(),
+            0);
+}
+
+TEST_F(EnclaveManagerTest, CheckGpmPinAvailabilityWhenPinIsAvailable) {
+  const std::string pin = "123456";
+  ASSERT_TRUE(Register());
+
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(pin, setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+
+  base::test::TestFuture<EnclaveManager::GpmPinAvailability> future;
+  manager_.CheckGpmPinAvailability(future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+  EXPECT_EQ(future.Get(),
+            EnclaveManager::GpmPinAvailability::kGpmPinSetAndUsable);
+}
+
+TEST_F(EnclaveManagerTest, CheckGpmPinAvailabilityWhenPinIsUnusable) {
+  const std::string pin = "123456";
+  ASSERT_TRUE(Register());
+
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(pin, setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+  security_domain_service_->MakePinMemberUnusable();
+
+  base::test::TestFuture<EnclaveManager::GpmPinAvailability> future;
+  manager_.CheckGpmPinAvailability(future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+  EXPECT_EQ(future.Get(),
+            EnclaveManager::GpmPinAvailability::kGpmPinSetButNotUsable);
+}
+
+TEST_F(EnclaveManagerTest, CheckGpmPinAvailabilityWhenPinIsNotAvailable) {
+  ASSERT_TRUE(Register());
+
+  base::test::TestFuture<EnclaveManager::GpmPinAvailability> future;
+  manager_.CheckGpmPinAvailability(future.GetCallback());
+  EXPECT_TRUE(future.Wait());
+  EXPECT_EQ(future.Get(), EnclaveManager::GpmPinAvailability::kGpmPinUnset);
+}
+
+class OpportunisticKeyRetrievalEnclaveManagerTest : public EnclaveManagerTest {
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_{
+      device::kWebAuthnOpportunisticRetrieval};
+};
+
+#if !BUILDFLAG(IS_CHROMEOS)
+// This test verifies the following scenario:
+// - The system UV is not available.
+// - Imagine that there is an account "Account 1".
+// - "Account 1" has a GPM PIN knowledge factor.
+// - Imagine that the currently signed-in primary account is "Account 2".
+// - We opportunistically retrieved a passkey secret of "Account 1" and
+//   we are trying to store it in Enclave Manager.
+// - Since the primary account is "Account 2", we can't store the passkey
+//   secret at this point (we need to wait until "Account 1" becomes a
+//   primary account). Because of this, Enclave Manager will temporarily
+//   cache the opportunistically retrieved a passkey secret of "Account 1".
+// - After "Account 1" becomes a primary account Enclave Manager will try
+//   to store the cached opportunistically retrieved passkey secret of
+//   "Account 1".
+//  - Since "Account 1" has a GPM PIN knowledge factor, the opportunistically
+//    retrieved passkey secret will be successfully stored.
+TEST_F(OpportunisticKeyRetrievalEnclaveManagerTest,
+       StoringOpportunisticallyRetrievedKeyAfterSignInOfMatchingAccount) {
+  // Simulating the absence of system UV.
+  auto disabled_uv = crypto::ScopedNullUserVerifyingKeyProvider();
+  // Currently we are signed-in with some account (let's call it "Account 1").
+  const CoreAccountInfo account_1 =
+      identity_test_env_.identity_manager()->GetPrimaryAccountInfo(
+          signin::ConsentLevel::kSignin);
+  // Registering a GPM PIN knowledge factor for the account "Account 1".
+  ASSERT_TRUE(Register());
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(/*pin=*/"123456", setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  // Enforce enclave manager to be unregistered (for being able to test the
+  // logic of storing the opportunistically retrieved key). After clearing
+  // registration, the GPM PIN knowledge factor remains available.
+  // The GPM PIN will be needed for storing opportunistically retrieved keys.
+  manager_.ClearRegistrationForTesting();
+  ASSERT_FALSE(manager_.IsRegistered());
+  // "Account 1" should have no keys.
+  EXPECT_EQ(manager_.store_keys_count(), 0u);
+
+  // Signing-in with another primary account (let's call it "Account 2").
+  identity_test_env_.MakePrimaryAccountAvailable("test2@gmail.com",
+                                                 signin::ConsentLevel::kSignin);
+  const CoreAccountInfo account_2 =
+      identity_test_env_.identity_manager()->GetPrimaryAccountInfo(
+          signin::ConsentLevel::kSignin);
+  identity_test_env_.SetCookieAccounts({});
+  EXPECT_THAT(GaiaAccountsInState(),
+              testing::UnorderedElementsAre(account_2.gaia.ToString()));
+
+  // While the primary account is "Account 2", we are trying to store the
+  // opportunistically retrieved key for the other account ("Account 1").
+  std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
+  base::HistogramTester histogram_tester;
+  EnclaveKeysWaiter enclave_keys_waiter(&manager_);
+  manager_.StoreKeys(account_1.gaia,
+                     {trusted_vault::TrustedVaultKeyAndVersion(std::move(key),
+                                                               kSecretVersion)},
+                     /*user_action_trigger=*/std::nullopt);
+  // Since the account "Account 1" is not signed-in, the opportunistically
+  // retrieved key can't be stored immediately (it will be cached for some
+  // time). The corresponding metric is expected to be published in this case.
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowCachedKeysBecauseAccountDoesNotMatch,
+      1);
+
+  // Signing-in with the "Account 1" account again.
+  identity_test_env_.MakePrimaryAccountAvailable(account_1.email,
+                                                 signin::ConsentLevel::kSignin);
+  identity_test_env_.SetCookieAccounts({});
+  EXPECT_THAT(GaiaAccountsInState(),
+              testing::UnorderedElementsAre(account_1.gaia.ToString()));
+
+  // Since the "Account 1" account is signed-in now, the cached
+  // opportunistically retrieved key should be stored now.
+  EXPECT_EQ(enclave_keys_waiter.Wait(),
+            EnclaveManager::OutOfContextRecoveryOutcome::
+                kStoreKeysFromOpportunisticFlowSucceeded);
+  EXPECT_EQ(manager_.store_keys_count(), 1u);
+
+  // The metrics indicating what happened with the cached key.
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.CachedOpportunisticallyRetrievedKeyEvent",
+      webauthn::metrics::
+          WebAuthenticationGPMCachedOpportunisticallyRetrievedKeyEvent::
+              kStoreKeysFromOpportunisticFlowCachedKeysStoringAfterSignIn,
+      1);
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowStarted,
+      1);
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowSucceeded,
+      1);
+}
+#endif
+
 class EnclaveManagerMockTimeTest : public EnclaveManagerTest {
  public:
   EnclaveManagerMockTimeTest()
       : EnclaveManagerTest(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
   }
 };
+
+class OpportunisticKeyRetrievalEnclaveManagerMockTimeTest
+    : public EnclaveManagerMockTimeTest {
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_{
+      device::kWebAuthnOpportunisticRetrieval};
+};
+
+#if !BUILDFLAG(IS_CHROMEOS)
+TEST_F(OpportunisticKeyRetrievalEnclaveManagerMockTimeTest,
+       DiscardingOpportunisticallyRetrievedKeyAfterTimeout) {
+  // Trying to store the opportunistically retrieved key of some other account.
+  std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
+  base::HistogramTester histogram_tester;
+  manager_.StoreKeys(GaiaId("some_other_account_id"),
+                     {trusted_vault::TrustedVaultKeyAndVersion(std::move(key),
+                                                               kSecretVersion)},
+                     /*user_action_trigger=*/std::nullopt);
+  // Since the other account is not signed-in, the opportunistically
+  // retrieved key can't be stored immediately (it will be cached for some
+  // time). The corresponding metric is expected to be published in this case.
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowCachedKeysBecauseAccountDoesNotMatch,
+      1);
+
+  int ttl_seconds =
+      device::kWebAuthnOpportunisticRetrievalTimeToKeepCachedKeySeconds.Get();
+
+  // Move to the point in time before the timeout. The cached key should not be
+  // discarded before the timeout.
+  task_env_.FastForwardBy(base::Seconds(ttl_seconds - 1));
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.CachedOpportunisticallyRetrievedKeyEvent",
+      webauthn::metrics::
+          WebAuthenticationGPMCachedOpportunisticallyRetrievedKeyEvent::
+              kStoreKeysFromOpportunisticFlowCachedKeysRemovedAfterTimeout,
+      0);
+
+  // Move a bit beyond the timeout. The cached key should be discarded.
+  task_env_.FastForwardBy(base::Seconds(2));
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.CachedOpportunisticallyRetrievedKeyEvent",
+      webauthn::metrics::
+          WebAuthenticationGPMCachedOpportunisticallyRetrievedKeyEvent::
+              kStoreKeysFromOpportunisticFlowCachedKeysRemovedAfterTimeout,
+      1);
+}
+
+TEST_F(OpportunisticKeyRetrievalEnclaveManagerMockTimeTest,
+       OverwritingAndDiscardingOpportunisticallyRetrievedKey) {
+  // Trying to store the opportunistically retrieved key of some other account.
+  std::vector<uint8_t> key_1(kTestKey.begin(), kTestKey.end());
+  base::HistogramTester histogram_tester;
+  manager_.StoreKeys(GaiaId("some_other_account_id_1"),
+                     {trusted_vault::TrustedVaultKeyAndVersion(std::move(key_1),
+                                                               kSecretVersion)},
+                     /*user_action_trigger=*/std::nullopt);
+  // Since the other account is not signed-in, the opportunistically
+  // retrieved key will be cached.
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowCachedKeysBecauseAccountDoesNotMatch,
+      1);
+
+  int ttl_seconds =
+      device::kWebAuthnOpportunisticRetrievalTimeToKeepCachedKeySeconds.Get();
+
+  // Move to the point in time before the timeout, and overwrite the cached key
+  // with another opportunistically retrieved key.
+  task_env_.FastForwardBy(base::Seconds(ttl_seconds - 1));
+  std::vector<uint8_t> key_2(kTestKey.begin(), kTestKey.end());
+  manager_.StoreKeys(GaiaId("some_other_account_id_2"),
+                     {trusted_vault::TrustedVaultKeyAndVersion(std::move(key_2),
+                                                               kSecretVersion)},
+                     /*user_action_trigger=*/std::nullopt);
+  // This metric is being published when the previous key is being overwritten.
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.CachedOpportunisticallyRetrievedKeyEvent",
+      webauthn::metrics::
+          WebAuthenticationGPMCachedOpportunisticallyRetrievedKeyEvent::
+              kStoreKeysFromOpportunisticFlowCachedKeysHaveBeenOverwritten,
+      1);
+  // This metric is being incremented when the new key is being cached.
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowCachedKeysBecauseAccountDoesNotMatch,
+      2);
+
+  // Move to the point in time before the timeout of the newly cached key. This
+  // key should not be discarded before its TTL timeout.
+  task_env_.FastForwardBy(base::Seconds(ttl_seconds - 1));
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.CachedOpportunisticallyRetrievedKeyEvent",
+      webauthn::metrics::
+          WebAuthenticationGPMCachedOpportunisticallyRetrievedKeyEvent::
+              kStoreKeysFromOpportunisticFlowCachedKeysRemovedAfterTimeout,
+      0);
+
+  // The new cached key will be discarded after its TTL timeout.
+  task_env_.FastForwardBy(base::Seconds(2));
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.CachedOpportunisticallyRetrievedKeyEvent",
+      webauthn::metrics::
+          WebAuthenticationGPMCachedOpportunisticallyRetrievedKeyEvent::
+              kStoreKeysFromOpportunisticFlowCachedKeysRemovedAfterTimeout,
+      1);
+}
+#endif
 
 TEST_F(EnclaveManagerMockTimeTest, AutomaticRenewal) {
   const std::string pin = "123456";
@@ -1473,7 +2439,7 @@ TEST_F(EnclaveManagerMockTimeTest, AutomaticRenewal) {
     base::PlatformThread::Sleep(time_step);
     task_env_.FastForwardBy(time_step);
   }
-  ASSERT_TRUE(manager_.is_ready());
+  ASSERT_TRUE(manager_.IsReady());
   ASSERT_TRUE(manager_.has_wrapped_pin());
 
   // When using MOCK_TIME, requests to the enclave will likely timeout as noted
@@ -1509,9 +2475,6 @@ TEST_F(EnclaveManagerMockTimeTest, AutomaticRenewal) {
   task_env_.FastForwardBy(base::Hours(1));
 }
 
-// UV keys are only supported on Windows macOS, and ChromeOS at this time.
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS_ASH)
-
 std::string ToString(base::span<const uint8_t> v) {
   return std::string(v.begin(), v.end());
 }
@@ -1520,20 +2483,20 @@ class EnclaveUVTest : public EnclaveManagerTest {
  protected:
   void SetUp() override {
 #if BUILDFLAG(IS_MAC)
-    scoped_fake_apple_keychain_.SetUVMethod(
-        crypto::ScopedFakeAppleKeychainV2::UVMethod::kPasswordOnly);
+    scoped_fake_keychain_.SetUVMethod(
+        crypto::apple::ScopedFakeKeychainV2::UVMethod::kPasswordOnly);
 #endif  // BUILDFLAG(IS_MAC)
   }
 
   void TearDown() override {
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
     OverrideWebAuthnChromeosUserVerifyingKeyProviderForTesting(nullptr);
 #endif
   }
 
   void DisableUVKeySupport() {
     fake_provider_.emplace<crypto::ScopedNullUserVerifyingKeyProvider>();
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
     // The scoped fake provider doesn't cover ChromeOS.
     OverrideWebAuthnChromeosUserVerifyingKeyProviderForTesting([]() {
       return std::unique_ptr<crypto::UserVerifyingKeyProvider>(nullptr);
@@ -1543,19 +2506,19 @@ class EnclaveUVTest : public EnclaveManagerTest {
 
   void UseFailingUVKeySupport() {
     fake_provider_.emplace<crypto::ScopedFailingUserVerifyingKeyProvider>();
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
     // The scoped fake provider doesn't cover ChromeOS.
     NOTIMPLEMENTED();
 #endif
   }
 
-  absl::variant<crypto::ScopedFakeUserVerifyingKeyProvider,
-                crypto::ScopedNullUserVerifyingKeyProvider,
-                crypto::ScopedFailingUserVerifyingKeyProvider>
+  std::variant<crypto::ScopedFakeUserVerifyingKeyProvider,
+               crypto::ScopedNullUserVerifyingKeyProvider,
+               crypto::ScopedFailingUserVerifyingKeyProvider>
       fake_provider_;
 
 #if BUILDFLAG(IS_MAC)
-  crypto::ScopedFakeAppleKeychainV2 scoped_fake_apple_keychain_{
+  crypto::apple::ScopedFakeKeychainV2 scoped_fake_keychain_{
       "test-keychain-access-group"};
 #endif  // BUILDFLAG(IS_MAC)
 };
@@ -1573,8 +2536,8 @@ TEST_F(EnclaveUVTest, UserVerifyingKeyAvailable) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_TRUE(manager_.has_pending_keys());
 
@@ -1607,8 +2570,8 @@ TEST_F(EnclaveUVTest, UserVerifyingKeyUnavailable) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_TRUE(manager_.has_pending_keys());
 
@@ -1617,7 +2580,7 @@ TEST_F(EnclaveUVTest, UserVerifyingKeyUnavailable) {
       /*pin_metadata=*/std::nullopt, add_future.GetCallback()));
   ASSERT_FALSE(manager_.is_idle());
   EXPECT_TRUE(add_future.Wait());
-  ASSERT_TRUE(manager_.is_registered());
+  ASSERT_TRUE(manager_.IsRegistered());
   EXPECT_EQ(manager_.uv_key_state(/*platform_has_biometrics=*/false),
             EnclaveManager::UvKeyState::kNone);
 }
@@ -1635,8 +2598,8 @@ TEST_F(EnclaveUVTest, UserVerifyingKeyLost) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_TRUE(manager_.has_pending_keys());
 
@@ -1652,7 +2615,10 @@ TEST_F(EnclaveUVTest, UserVerifyingKeyLost) {
   // create before testing that it is later deleted.
   EXPECT_EQ(manager_.uv_key_state(/*platform_has_biometrics=*/false),
             EnclaveManager::UvKeyState::kUsesSystemUIDeferredCreation);
-  auto key_creation_callback = manager_.UserVerifyingKeyCreationCallback();
+  std::unique_ptr<EnclaveManager::UvKeyCreationLock> uv_creation_lock;
+  device::enclave::UVKeyCreationCallback key_creation_callback;
+  std::tie(uv_creation_lock, key_creation_callback) =
+      manager_.UserVerifyingKeyCreationCallback();
   quit_closure = task_env_.QuitClosure();
   std::move(key_creation_callback)
       .Run(base::BindLambdaForTesting(
@@ -1679,7 +2645,7 @@ TEST_F(EnclaveUVTest, UserVerifyingKeyLost) {
                  quit_closure.Run();
                }));
   task_env_.RunUntilQuit();
-  EXPECT_FALSE(manager_.is_registered());
+  EXPECT_FALSE(manager_.IsRegistered());
 }
 
 TEST_F(EnclaveUVTest, UserVerifyingKeyUseExisting) {
@@ -1716,8 +2682,8 @@ TEST_F(EnclaveUVTest, UserVerifyingKeyUseExisting) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_TRUE(manager_.has_pending_keys());
 
@@ -1730,6 +2696,211 @@ TEST_F(EnclaveUVTest, UserVerifyingKeyUseExisting) {
   ASSERT_EQ(manager_.uv_key_state(/*platform_has_biometrics=*/false),
             EnclaveManager::UvKeyState::kUsesSystemUI);
 }
+
+class OpportunisticKeyRetrievalEnclaveUVTest : public EnclaveUVTest {
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_{
+      device::kWebAuthnOpportunisticRetrieval};
+};
+
+TEST_F(OpportunisticKeyRetrievalEnclaveUVTest, OpportunisticStoreKeys) {
+  security_domain_service_->pretend_there_are_members();
+  ASSERT_FALSE(manager_.IsRegistered());
+  EXPECT_EQ(manager_.store_keys_count(), 0u);
+
+  std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
+  base::HistogramTester histogram_tester;
+  EnclaveKeysWaiter enclave_keys_waiter(&manager_);
+  manager_.StoreKeys(gaia_id_,
+                     {trusted_vault::TrustedVaultKeyAndVersion(std::move(key),
+                                                               kSecretVersion)},
+                     /*user_action_trigger=*/
+                     trusted_vault::TrustedVaultUserActionTriggerForUMA::
+                         kPasskeyUnlockProfileMenu);
+  EXPECT_EQ(enclave_keys_waiter.Wait(),
+            EnclaveManager::OutOfContextRecoveryOutcome::
+                kStoreKeysFromOpportunisticFlowSucceeded);
+  EXPECT_FALSE(manager_.has_wrapped_pin());
+
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowStarted,
+      1);
+  EXPECT_EQ(manager_.store_keys_count(), 1u);
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowSucceeded,
+      1);
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.UserActionTriggerThatRetrievedPasskeySecret",
+      /*sample=*/
+      trusted_vault::TrustedVaultUserActionTriggerForUMA::
+          kPasskeyUnlockProfileMenu,
+      /*expected_bucket_count=*/1);
+}
+
+class NoOpportunisticKeyRetrievalEnclaveUVTest : public EnclaveUVTest {
+ public:
+  NoOpportunisticKeyRetrievalEnclaveUVTest() {
+    scoped_feature_list_.InitAndDisableFeature(
+        device::kWebAuthnOpportunisticRetrieval);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(NoOpportunisticKeyRetrievalEnclaveUVTest,
+       OpportunisticStoreKeysAreIgnoredWhenFeatureIsDisabled) {
+  security_domain_service_->pretend_there_are_members();
+  ASSERT_FALSE(manager_.IsRegistered());
+  EXPECT_EQ(manager_.store_keys_count(), 0u);
+
+  std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
+  base::HistogramTester histogram_tester;
+  manager_.StoreKeys(gaia_id_,
+                     {trusted_vault::TrustedVaultKeyAndVersion(std::move(key),
+                                                               kSecretVersion)},
+                     /*user_action_trigger=*/std::nullopt);
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowStarted,
+      0);
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowSucceeded,
+      0);
+  EXPECT_EQ(manager_.store_keys_count(), 1u);
+  EXPECT_FALSE(manager_.IsRegistered());
+}
+
+TEST_F(OpportunisticKeyRetrievalEnclaveUVTest,
+       OpportunisticStoreKeysRedundant) {
+  ASSERT_FALSE(manager_.IsRegistered());
+  EXPECT_EQ(manager_.store_keys_count(), 0u);
+
+  BoolFuture register_future;
+  manager_.RegisterIfNeeded(register_future.GetCallback());
+  EXPECT_TRUE(register_future.Wait());
+
+  std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
+  base::HistogramTester histogram_tester;
+  EnclaveKeysWaiter enclave_keys_waiter(&manager_);
+  manager_.StoreKeys(gaia_id_,
+                     {trusted_vault::TrustedVaultKeyAndVersion(std::move(key),
+                                                               kSecretVersion)},
+                     trusted_vault::TrustedVaultUserActionTriggerForUMA::
+                         kPasskeyUnlockProfileMenu);
+  EXPECT_EQ(enclave_keys_waiter.Wait(),
+            EnclaveManager::OutOfContextRecoveryOutcome::
+                kStoreKeysFromOpportunisticFlowIgnoredRedundant);
+
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowStarted,
+      1);
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowIgnoredRedundant,
+      1);
+  EXPECT_EQ(manager_.store_keys_count(), 0u);
+
+  // If the existing registration doesn't cause the keys to be discarded then
+  // several things will go wrong. If nothing else, `pretend_there_are_members`
+  // isn't called so the fake security domain service will CHECK since the
+  // version is non-zero.
+}
+
+#if !BUILDFLAG(IS_CHROMEOS)
+// On Chrome OS, `AreUserVerifyingKeysSupported` always returns true, thus this
+// test cannot establish its preconditions.
+
+TEST_F(OpportunisticKeyRetrievalEnclaveUVTest,
+       OpportunisticStoreKeysNoUVButHasUsableGpmPin) {
+  const std::string pin = "123456";
+  BoolFuture setup_future;
+  manager_.SetupWithPIN(pin, setup_future.GetCallback());
+  EXPECT_TRUE(setup_future.Wait());
+  ASSERT_TRUE(manager_.IsReady());
+  ASSERT_TRUE(manager_.has_wrapped_pin());
+  EXPECT_EQ(manager_.store_keys_count(), 0u);
+
+  // Clear the local registration so that we can test the opportunistic flow.
+  // The fake security domain service will still have the PIN available.
+  manager_.ClearRegistrationForTesting();
+  ASSERT_FALSE(manager_.IsRegistered());
+
+  DisableUVKeySupport();
+
+  std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
+  base::HistogramTester histogram_tester;
+  EnclaveKeysWaiter enclave_keys_waiter(&manager_);
+  manager_.StoreKeys(gaia_id_,
+                     {trusted_vault::TrustedVaultKeyAndVersion(std::move(key),
+                                                               kSecretVersion)},
+                     trusted_vault::TrustedVaultUserActionTriggerForUMA::
+                         kPasskeyUnlockProfileMenu);
+  EXPECT_EQ(enclave_keys_waiter.Wait(),
+            EnclaveManager::OutOfContextRecoveryOutcome::
+                kStoreKeysFromOpportunisticFlowSucceeded);
+
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowStarted,
+      1);
+  EXPECT_EQ(manager_.store_keys_count(), 1u);
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowSucceeded,
+      1);
+  EXPECT_TRUE(manager_.has_wrapped_pin());
+}
+
+TEST_F(OpportunisticKeyRetrievalEnclaveUVTest,
+       OpportunisticStoreKeysNoUVNoGpmPin) {
+  ASSERT_FALSE(manager_.IsRegistered());
+  EXPECT_EQ(manager_.store_keys_count(), 0u);
+  DisableUVKeySupport();
+
+  std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
+  base::HistogramTester histogram_tester;
+  EnclaveKeysWaiter enclave_keys_waiter(&manager_);
+  manager_.StoreKeys(gaia_id_,
+                     {trusted_vault::TrustedVaultKeyAndVersion(std::move(key),
+                                                               kSecretVersion)},
+                     trusted_vault::TrustedVaultUserActionTriggerForUMA::
+                         kPasskeyUnlockProfileMenu);
+  EXPECT_EQ(enclave_keys_waiter.Wait(),
+            EnclaveManager::OutOfContextRecoveryOutcome::
+                kStoreKeysFromOpportunisticFlowIgnoredNoUV);
+
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowStarted,
+      1);
+  histogram_tester.ExpectBucketCount(
+      "WebAuthentication.GPM.RecoveryEvent",
+      webauthn::metrics::WebAuthenticationGPMRecoveryEvent::
+          kStoreKeysFromOpportunisticFlowIgnoredNoUV,
+      1);
+  EXPECT_EQ(manager_.store_keys_count(), 0u);
+
+  // If the lack of UV doesn't cause the keys to be discarded then several
+  // things will go wrong. If nothing else, `pretend_there_are_members` isn't
+  // called so the fake security domain service will CHECK since the version is
+  // non-zero.
+  EXPECT_FALSE(manager_.IsRegistered());
+}
+#endif
 
 #if BUILDFLAG(IS_MAC)
 // Tests that if biometrics are available on macOS, Chrome will handle prompting
@@ -1747,8 +2918,8 @@ TEST_F(EnclaveUVTest, ChromeHandlesBiometrics) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_TRUE(manager_.has_pending_keys());
 
@@ -1758,19 +2929,13 @@ TEST_F(EnclaveUVTest, ChromeHandlesBiometrics) {
   ASSERT_FALSE(manager_.is_idle());
   EXPECT_TRUE(add_future.Wait());
 
-  scoped_fake_apple_keychain_.SetUVMethod(
-      crypto::ScopedFakeAppleKeychainV2::UVMethod::kBiometrics);
-  // The TouchID view is only available on macOS 12+.
-  if (__builtin_available(macos 12, *)) {
-    EXPECT_EQ(manager_.uv_key_state(/*platform_has_biometrics=*/true),
-              EnclaveManager::UvKeyState::kUsesChromeUI);
-  } else {
-    EXPECT_EQ(manager_.uv_key_state(/*platform_has_biometrics=*/false),
-              EnclaveManager::UvKeyState::kUsesSystemUI);
-  }
+  scoped_fake_keychain_.SetUVMethod(
+      crypto::apple::ScopedFakeKeychainV2::UVMethod::kBiometrics);
+  EXPECT_EQ(manager_.uv_key_state(/*platform_has_biometrics=*/true),
+            EnclaveManager::UvKeyState::kUsesChromeUI);
 
-  scoped_fake_apple_keychain_.SetUVMethod(
-      crypto::ScopedFakeAppleKeychainV2::UVMethod::kPasswordOnly);
+  scoped_fake_keychain_.SetUVMethod(
+      crypto::apple::ScopedFakeKeychainV2::UVMethod::kPasswordOnly);
   EXPECT_EQ(manager_.uv_key_state(/*platform_has_biometrics=*/false),
             EnclaveManager::UvKeyState::kUsesSystemUI);
 }
@@ -1790,8 +2955,8 @@ TEST_F(EnclaveUVTest, DeferredUVKeyCreation) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_TRUE(manager_.has_pending_keys());
 
@@ -1811,7 +2976,10 @@ TEST_F(EnclaveUVTest, DeferredUVKeyCreation) {
               user_state.deferred_uv_key_creation());
   EXPECT_TRUE(user_state.wrapped_uv_private_key().empty());
 
-  auto key_creation_callback = manager_.UserVerifyingKeyCreationCallback();
+  std::unique_ptr<EnclaveManager::UvKeyCreationLock> uv_creation_lock;
+  device::enclave::UVKeyCreationCallback key_creation_callback;
+  std::tie(uv_creation_lock, key_creation_callback) =
+      manager_.UserVerifyingKeyCreationCallback();
   auto quit_closure = task_env_.QuitClosure();
   std::move(key_creation_callback)
       .Run(base::BindLambdaForTesting(
@@ -1838,8 +3006,8 @@ TEST_F(EnclaveUVTest, UnregisterOnFailedDeferredUVKeyCreation) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_TRUE(manager_.has_pending_keys());
 
@@ -1872,7 +3040,8 @@ TEST_F(EnclaveUVTest, UnregisterOnFailedDeferredUVKeyCreation) {
       [](sync_pb::WebauthnCredentialSpecifics) { NOTREACHED(); });
   ui_request->up_and_uv_bits =
       device::enclave::UserPresentAndVerifiedBits::kPresentAndVerified;
-  ui_request->uv_key_creation_callback =
+  std::unique_ptr<EnclaveManager::UvKeyCreationLock> uv_creation_lock;
+  std::tie(uv_creation_lock, ui_request->uv_key_creation_callback) =
       manager_.UserVerifyingKeyCreationCallback();
   ui_request->unregister_callback =
       base::BindOnce(&EnclaveManager::Unenroll, manager_.GetWeakPtr(),
@@ -1886,7 +3055,7 @@ TEST_F(EnclaveUVTest, UnregisterOnFailedDeferredUVKeyCreation) {
               std::move(ui_request));
   run_loop.Run();
 
-  EXPECT_FALSE(manager_.is_registered());
+  EXPECT_FALSE(manager_.IsRegistered());
 }
 
 // Test that signing with a key that is unknown to the service unregisters
@@ -1905,8 +3074,8 @@ TEST_F(EnclaveUVTest, UnregisterOnMissingUserVerifyingKey) {
 
   std::vector<uint8_t> key(kTestKey.begin(), kTestKey.end());
   ASSERT_FALSE(manager_.has_pending_keys());
-  manager_.StoreKeys(gaia_id_, {std::move(key)},
-                     /*last_key_version=*/kSecretVersion);
+  AcquireLockAndStoreKey(&manager_, {std::move(key)},
+                         /*last_key_version=*/kSecretVersion);
   ASSERT_TRUE(manager_.is_idle());
   ASSERT_TRUE(manager_.has_pending_keys());
 
@@ -1977,14 +3146,12 @@ TEST_F(EnclaveUVTest, UnregisterOnMissingUserVerifyingKey) {
               std::move(ui_request));
   run_loop.Run();
 
-  EXPECT_FALSE(manager_.is_registered());
+  EXPECT_FALSE(manager_.IsRegistered());
   histogram_tester.ExpectBucketCount(
       "WebAuthentication.EnclaveTransactionResult",
       device::enclave::EnclaveTransactionResult::kMissingKey, 1);
 }
 
 #endif  // BUILDFLAG(IS_WIN)
-
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS_ASH)
 
 #endif  // !defined(MEMORY_SANITIZER)

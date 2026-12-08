@@ -2,19 +2,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
-#include "media/cdm/cdm_adapter.h"
+#include <string_view>
 
 #include <stdint.h>
 
+#include <array>
 #include <memory>
 
 #include "base/check.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
@@ -28,6 +25,7 @@
 #include "media/base/media_switches.h"
 #include "media/base/mock_filters.h"
 #include "media/cdm/api/content_decryption_module.h"
+#include "media/cdm/cdm_adapter.h"
 #include "media/cdm/cdm_module.h"
 #include "media/cdm/external_clear_key_test_helper.h"
 #include "media/cdm/library_cdm/cdm_host_proxy.h"
@@ -73,6 +71,18 @@ MATCHER_P(HasBypassBlocksTotalCount, expected_value, "") {
   return arg.decoder_bypass_block_count == expected_value;
 }
 
+MATCHER_P(HasDecoderCheck1SuccessCount, expected_value, "") {
+  return arg.decoder_check1_success_count == expected_value;
+}
+
+MATCHER_P(HasDecoderCheck1WarningCount, expected_value, "") {
+  return arg.decoder_check1_warning_count == expected_value;
+}
+
+MATCHER_P(HasDecoderCheck1ErrorCount, expected_value, "") {
+  return arg.decoder_check1_error_count == expected_value;
+}
+
 // TODO(jrummell): These tests are a subset of those in aes_decryptor_unittest.
 // Refactor aes_decryptor_unittest.cc to handle AesDecryptor directly and
 // via CdmAdapter once CdmAdapter supports decrypting functionality. There
@@ -86,15 +96,29 @@ namespace {
 const uint64_t kExpectedLicenseSdkVersion = 12345;
 
 // Random key ID used to create a session.
-const uint8_t kKeyId[] = {
+const auto kKeyId = std::to_array<uint8_t>({
     // base64 equivalent is AQIDBAUGBwgJCgsMDQ4PEA
-    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
-    0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
-};
+    0x01,
+    0x02,
+    0x03,
+    0x04,
+    0x05,
+    0x06,
+    0x07,
+    0x08,
+    0x09,
+    0x0a,
+    0x0b,
+    0x0c,
+    0x0d,
+    0x0e,
+    0x0f,
+    0x10,
+});
 
-const char kKeyIdAsJWK[] = "{\"kids\": [\"AQIDBAUGBwgJCgsMDQ4PEA\"]}";
+const std::string_view kKeyIdAsJWK = "{\"kids\": [\"AQIDBAUGBwgJCgsMDQ4PEA\"]}";
 
-const uint8_t kKeyIdAsPssh[] = {
+const auto kKeyIdAsPssh = std::to_array<uint8_t>({
     0x00, 0x00, 0x00, 0x34,                          // size = 52
     'p',  's',  's',  'h',                           // 'pssh'
     0x01,                                            // version = 1
@@ -105,7 +129,7 @@ const uint8_t kKeyIdAsPssh[] = {
     0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,  // key
     0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
     0x00, 0x00, 0x00, 0x00,  // datasize
-};
+});
 
 // Key is 0x0405060708090a0b0c0d0e0f10111213,
 // base64 equivalent is BAUGBwgJCgsMDQ4PEBESEw.
@@ -184,7 +208,8 @@ class CdmAdapterTestBase : public testing::Test,
         base::BindRepeating(&MockCdmClient::OnSessionExpirationUpdate,
                             base::Unretained(&cdm_client_)),
         base::BindOnce(&CdmAdapterTestBase::OnCdmCreated,
-                       base::Unretained(this), expected_result));
+                       base::Unretained(this), expected_result),
+        /*is_debugger_attached=*/false);
     RunUntilIdle();
     ASSERT_EQ(expected_result == SUCCESS, !!cdm_);
   }
@@ -252,7 +277,7 @@ class CdmAdapterTestWithClearKeyCdm : public CdmAdapterTestBase {
   void CreateSessionAndExpect(EmeInitDataType data_type,
                               const std::vector<uint8_t>& key_id,
                               ExpectedResult expected_result) {
-    DCHECK(!key_id.empty());
+    CHECK(!key_id.empty());
 
     if (expected_result == SUCCESS) {
       EXPECT_CALL(cdm_client_, OnSessionMessage(IsNotEmpty(), _, _));
@@ -277,7 +302,7 @@ class CdmAdapterTestWithClearKeyCdm : public CdmAdapterTestBase {
   // that LoadSession() succeeds or generates an error.
   void LoadSessionAndExpect(const std::string& session_id,
                             ExpectedResult expected_result) {
-    DCHECK(!session_id.empty());
+    CHECK(!session_id.empty());
     ASSERT_EQ(expected_result, FAILURE) << "LoadSession not supported.";
 
     cdm_->LoadSession(CdmSessionType::kTemporary, session_id,
@@ -292,7 +317,7 @@ class CdmAdapterTestWithClearKeyCdm : public CdmAdapterTestBase {
                               const std::string& key,
                               ExpectedResult expected_result,
                               bool new_key_expected) {
-    DCHECK(!key.empty());
+    CHECK(!key.empty());
 
     if (expected_result == SUCCESS) {
       EXPECT_CALL(cdm_client_,
@@ -401,9 +426,11 @@ class CdmAdapterTestWithMockCdm : public CdmAdapterTestBase {
 
 INSTANTIATE_TEST_SUITE_P(CDM_10, CdmAdapterTestWithClearKeyCdm, Values(10));
 INSTANTIATE_TEST_SUITE_P(CDM_11, CdmAdapterTestWithClearKeyCdm, Values(11));
+INSTANTIATE_TEST_SUITE_P(CDM_12, CdmAdapterTestWithClearKeyCdm, Values(12));
 
 INSTANTIATE_TEST_SUITE_P(CDM_10, CdmAdapterTestWithMockCdm, Values(10));
 INSTANTIATE_TEST_SUITE_P(CDM_11, CdmAdapterTestWithMockCdm, Values(11));
+INSTANTIATE_TEST_SUITE_P(CDM_12, CdmAdapterTestWithMockCdm, Values(12));
 
 // CdmAdapterTestWithClearKeyCdm Tests
 
@@ -429,24 +456,26 @@ TEST_P(CdmAdapterTestWithClearKeyCdm, BadLibraryPath) {
 TEST_P(CdmAdapterTestWithClearKeyCdm, CreateWebmSession) {
   InitializeAndExpect(SUCCESS);
 
-  std::vector<uint8_t> key_id(kKeyId, kKeyId + std::size(kKeyId));
+  std::vector<uint8_t> key_id(
+      kKeyId.data(),
+      base::span<const uint8_t>(kKeyId).subspan(std::size(kKeyId)).data());
   CreateSessionAndExpect(EmeInitDataType::WEBM, key_id, SUCCESS);
 }
 
 TEST_P(CdmAdapterTestWithClearKeyCdm, CreateKeyIdsSession) {
   InitializeAndExpect(SUCCESS);
 
-  // Don't include the trailing /0 from the string in the data passed in.
-  std::vector<uint8_t> key_id(kKeyIdAsJWK,
-                              kKeyIdAsJWK + std::size(kKeyIdAsJWK) - 1);
+  std::vector<uint8_t> key_id(kKeyIdAsJWK.begin(), kKeyIdAsJWK.end());
   CreateSessionAndExpect(EmeInitDataType::KEYIDS, key_id, SUCCESS);
 }
 
 TEST_P(CdmAdapterTestWithClearKeyCdm, CreateCencSession) {
   InitializeAndExpect(SUCCESS);
 
-  std::vector<uint8_t> key_id(kKeyIdAsPssh,
-                              kKeyIdAsPssh + std::size(kKeyIdAsPssh));
+  std::vector<uint8_t> key_id(kKeyIdAsPssh.data(),
+                              base::span<const uint8_t>(kKeyIdAsPssh)
+                                  .subspan(std::size(kKeyIdAsPssh))
+                                  .data());
   CreateSessionAndExpect(EmeInitDataType::CENC, key_id, SUCCESS);
 }
 
@@ -454,7 +483,9 @@ TEST_P(CdmAdapterTestWithClearKeyCdm, CreateSessionWithBadData) {
   InitializeAndExpect(SUCCESS);
 
   // Use |kKeyId| but specify KEYIDS format.
-  std::vector<uint8_t> key_id(kKeyId, kKeyId + std::size(kKeyId));
+  std::vector<uint8_t> key_id(
+      kKeyId.data(),
+      base::span<const uint8_t>(kKeyId).subspan(std::size(kKeyId)).data());
   CreateSessionAndExpect(EmeInitDataType::KEYIDS, key_id, FAILURE);
 }
 
@@ -462,14 +493,18 @@ TEST_P(CdmAdapterTestWithClearKeyCdm, LoadSession) {
   InitializeAndExpect(SUCCESS);
 
   // LoadSession() is not supported by AesDecryptor.
-  std::vector<uint8_t> key_id(kKeyId, kKeyId + std::size(kKeyId));
+  std::vector<uint8_t> key_id(
+      kKeyId.data(),
+      base::span<const uint8_t>(kKeyId).subspan(std::size(kKeyId)).data());
   CreateSessionAndExpect(EmeInitDataType::KEYIDS, key_id, FAILURE);
 }
 
 TEST_P(CdmAdapterTestWithClearKeyCdm, UpdateSession) {
   InitializeAndExpect(SUCCESS);
 
-  std::vector<uint8_t> key_id(kKeyId, kKeyId + std::size(kKeyId));
+  std::vector<uint8_t> key_id(
+      kKeyId.data(),
+      base::span<const uint8_t>(kKeyId).subspan(std::size(kKeyId)).data());
   CreateSessionAndExpect(EmeInitDataType::WEBM, key_id, SUCCESS);
 
   UpdateSessionAndExpect(SessionId(), kKeyAsJWK, SUCCESS, true);
@@ -478,7 +513,9 @@ TEST_P(CdmAdapterTestWithClearKeyCdm, UpdateSession) {
 TEST_P(CdmAdapterTestWithClearKeyCdm, UpdateSessionWithBadData) {
   InitializeAndExpect(SUCCESS);
 
-  std::vector<uint8_t> key_id(kKeyId, kKeyId + std::size(kKeyId));
+  std::vector<uint8_t> key_id(
+      kKeyId.data(),
+      base::span<const uint8_t>(kKeyId).subspan(std::size(kKeyId)).data());
   CreateSessionAndExpect(EmeInitDataType::WEBM, key_id, SUCCESS);
 
   UpdateSessionAndExpect(SessionId(), "random data", FAILURE, true);
@@ -658,10 +695,20 @@ TEST_P(CdmAdapterTestWithMockCdm, RecordUMA) {
                                         /* expected_bucket_count= */ 1);
   }
 
+  // decoder check1 success, warning, error reports 1, 2, 3 respectively.
+  {
+    cdm_host_proxy_->ReportMetrics(cdm::kDecoderCheck1SuccessCount, 1);
+    cdm_host_proxy_->ReportMetrics(cdm::kDecoderCheck1WarningCount, 2);
+    cdm_host_proxy_->ReportMetrics(cdm::kDecoderCheck1ErrorCount, 3);
+  }
+
   // On destruction UKM should be logged containing the sum of all the reported
   // kDecoderBypassBlockCount values (and no license SDK version as one is not
   // set).
   EXPECT_CALL(*cdm_helper_, RecordUkm(AllOf(HasBypassBlocksTotalCount(111),
+                                            HasDecoderCheck1SuccessCount(1),
+                                            HasDecoderCheck1WarningCount(2),
+                                            HasDecoderCheck1ErrorCount(3),
                                             HasNoLicenseSdkVersion())));
 }
 

@@ -141,14 +141,19 @@ double WebPerformanceMetricsForReporting::FirstPaint() const {
       .InSecondsF();
 }
 
+base::TimeTicks WebPerformanceMetricsForReporting::FirstPaintAsMonotonicTime()
+    const {
+  return private_->timingForReporting()->FirstPaintAsMonotonicTimeForMetrics();
+}
+
 double WebPerformanceMetricsForReporting::FirstImagePaint() const {
   return base::Milliseconds(private_->timingForReporting()->FirstImagePaint())
       .InSecondsF();
 }
 
 double WebPerformanceMetricsForReporting::FirstContentfulPaint() const {
-  return base::Milliseconds(private_->timingForReporting()
-                                ->FirstContentfulPaintIgnoringSoftNavigations())
+  return base::Milliseconds(
+             private_->timingForReporting()->FirstContentfulPaint())
       .InSecondsF();
 }
 
@@ -174,12 +179,6 @@ LargestContentfulPaintDetailsForReporting
 WebPerformanceMetricsForReporting::LargestContentfulDetailsForMetrics() const {
   return (private_->timingForReporting()
               ->LargestContentfulPaintDetailsForMetrics());
-}
-
-LargestContentfulPaintDetailsForReporting WebPerformanceMetricsForReporting::
-    SoftNavigationLargestContentfulDetailsForMetrics() const {
-  return (private_->timingForReporting()
-              ->SoftNavigationLargestContentfulPaintDetailsForMetrics());
 }
 
 double WebPerformanceMetricsForReporting::FirstEligibleToPaint() const {

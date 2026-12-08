@@ -78,7 +78,8 @@ inline constexpr int kMinAudioBufferSize = 256;
 inline constexpr int kMaxAudioBufferSize = 8192;
 #endif
 
-// Maximum buffer size supported by Web Audio.
+// Minimum and maximum buffer size supported by Web Audio.
+inline constexpr int kMinWebAudioBufferSize = 128;
 inline constexpr int kMaxWebAudioBufferSize = 8192;
 
 // Bounds for the number of threads used for software video decoding.
@@ -87,6 +88,15 @@ inline constexpr int kMaxVideoDecodeThreads =
     16;  // Matches ffmpeg's MAX_AUTO_THREADS. Higher values can result in
          // immediate out of memory errors for high resolution content. See
          // https://crbug.com/893984
+
+// Alignment required by FFmpeg for input and output buffers. This needs to
+// be updated to match FFmpeg's STRIDE_ALIGN (which is unfortunately in an
+// internal header so we can't static_assert easily).
+#if defined(ARCH_CPU_X86_FAMILY)
+inline constexpr auto kFFmpegBufferAddressAlignment = 64u;
+#else
+inline constexpr auto kFFmpegBufferAddressAlignment = 32u;
+#endif
 
 }  // namespace media::limits
 

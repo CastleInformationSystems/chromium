@@ -21,8 +21,6 @@
 namespace quick_answers {
 namespace {
 
-using base::Value;
-
 // The JSON we generate looks like this:
 // {
 //   "query": {
@@ -59,27 +57,24 @@ constexpr std::string_view kRequestContextKey = "requestContext";
 
 std::string BuildSearchRequestPayload(const std::string& selected_text,
                                       const std::string& device_language) {
-  Value::Dict payload;
+  base::DictValue payload;
 
-  Value::Dict query;
+  base::DictValue query;
   query.Set(kRawQueryKey, selected_text);
   payload.Set(kQueryKey, std::move(query));
 
   // TODO(llin): Change the client type.
-  Value::Dict client_id;
+  base::DictValue client_id;
   client_id.Set(kClientTypeKey, kClientType);
   payload.Set(kClientIdKey, std::move(client_id));
 
-  Value::Dict request_context;
-  Value::Dict language_context;
+  base::DictValue request_context;
+  base::DictValue language_context;
   language_context.Set(kLanguageCodeKey, device_language);
   request_context.Set(kLanguageContextKey, std::move(language_context));
   payload.Set(kRequestContextKey, std::move(request_context));
 
-  std::string request_payload_str;
-  base::JSONWriter::Write(payload, &request_payload_str);
-
-  return request_payload_str;
+  return base::WriteJson(payload).value_or("");
 }
 
 }  // namespace
@@ -112,11 +107,11 @@ void SearchResultLoader::BuildRequest(
 
 void SearchResultLoader::ProcessResponse(
     const PreprocessedOutput& preprocessed_output,
-    std::unique_ptr<std::string> response_body,
+    std::optional<std::string> response_body,
     ResponseParserCallback complete_callback) {
   search_response_parser_ =
       std::make_unique<SearchResponseParser>(std::move(complete_callback));
-  search_response_parser_->ProcessResponse(std::move(response_body));
+  search_response_parser_->ProcessResponse(*response_body);
 }
 
 }  // namespace quick_answers

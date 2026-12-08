@@ -26,7 +26,6 @@
 #include "gpu/command_buffer/common/command_buffer_id.h"
 #include "gpu/command_buffer/common/constants.h"
 #include "gpu/command_buffer/common/gpu_memory_allocation.h"
-#include "gpu/command_buffer/common/mailbox.h"
 #include "gpu/command_buffer/service/command_buffer_service.h"
 #include "gpu/command_buffer/service/context_group.h"
 #include "gpu/command_buffer/service/decoder_client.h"
@@ -41,12 +40,11 @@
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/shared_associated_remote.h"
 #include "ui/gfx/geometry/size.h"
-#include "ui/gfx/gpu_memory_buffer.h"
+#include "ui/gfx/gpu_memory_buffer_handle.h"
 #include "ui/gfx/swap_result.h"
 #include "ui/gl/gl_share_group.h"
 #include "ui/gl/gl_surface.h"
 #include "ui/gl/gpu_preference.h"
-#include "url/gurl.h"
 
 namespace gpu {
 class DecoderContext;
@@ -102,7 +100,6 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
   // CommandBufferStub current, so the GpuChannel can initialize
   // the gpu::Capabilities.
   virtual gpu::ContextResult Initialize(
-      CommandBufferStub* share_group,
       const mojom::CreateCommandBufferParams& params,
       base::UnsafeSharedMemoryRegion shared_state_shm) = 0;
 
@@ -113,7 +110,6 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
       scoped_refptr<base::SingleThreadTaskRunner> io_task_runner);
 
   MemoryTracker* GetMemoryTracker() const;
-  virtual MemoryTracker* GetContextGroupMemoryTracker() const = 0;
 
   virtual base::WeakPtr<CommandBufferStub> AsWeakPtr() = 0;
 
@@ -157,7 +153,7 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
   bool ShouldYield() override;
 
   using MemoryTrackerFactory =
-      base::RepeatingCallback<std::unique_ptr<MemoryTracker>()>;
+      base::RepeatingCallback<scoped_refptr<MemoryTracker>()>;
 
   // Overrides the way CreateMemoryTracker() uses to create a MemoryTracker.
   // This is intended for mocking the MemoryTracker in tests.
@@ -184,7 +180,7 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
 
   gl::GLSurface* surface() const { return surface_.get(); }
 
-  ContextType context_type() const { return context_type_; }
+  bool has_stateful_context() const { return has_stateful_context_; }
 
   void AddDestructionObserver(DestructionObserver* observer);
   void RemoveDestructionObserver(DestructionObserver* observer);
@@ -230,13 +226,7 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
   void SignalSyncToken(const SyncToken& sync_token, uint32_t id) override;
   void SignalQuery(uint32_t query, uint32_t id) override;
 
-  virtual void OnSetDefaultFramebufferSharedImage(const Mailbox& mailbox,
-                                                  int samples_count,
-                                                  bool preserve,
-                                                  bool needs_depth,
-                                                  bool needs_stencil) {}
-
-  std::unique_ptr<MemoryTracker> CreateMemoryTracker() const;
+  scoped_refptr<MemoryTracker> CreateMemoryTracker() const;
 
   // Must be called during Initialize(). Takes ownership to co-ordinate
   // teardown in Destroy().
@@ -255,7 +245,6 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
   // they are destroyed. So a raw pointer is safe.
   const raw_ptr<GpuChannel> channel_;
 
-  ContextType context_type_;
   ContextUrl active_url_;
   std::string context_label_;
 
@@ -268,7 +257,7 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
   // ensure that the memory tracker outlives the objects that uses it, for
   // example the ContextGroup referenced both in the Decoder and the
   // CommandBufferStub.
-  std::unique_ptr<gpu::MemoryTracker> memory_tracker_;
+  scoped_refptr<MemoryTracker> memory_tracker_;
 
   scoped_refptr<gl::GLSurface> surface_;
   ScopedSyncPointClientState scoped_sync_point_client_state_;
@@ -338,6 +327,10 @@ class GPU_IPC_SERVICE_EXPORT CommandBufferStub
 
   mojo::AssociatedReceiver<mojom::CommandBuffer> receiver_{this};
   mojo::SharedAssociatedRemote<mojom::CommandBufferClient> client_;
+
+  // Indicates whether this context holds state and are needed to be notified if
+  // we discard this context to reclaim the memory.
+  const bool has_stateful_context_;
 
   // Caching the `release_delegate` argument of ExecuteDeferredRequest() during
   // the call.

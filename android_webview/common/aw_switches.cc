@@ -64,27 +64,8 @@ const char kFinchSeedMinUpdatePeriod[] = "finch-seed-min-update-period";
 const char kWebViewEnableModernCookieSameSite[] =
     "webview-enable-modern-cookie-same-site";
 
-// Enables use selective image inversion to automatically darken page, it will
-// be used when WebView is in dark mode, but website doesn't provide dark style.
-const char kWebViewSelectiveImageInversionDarkening[] =
-    "webview-selective-image-inversion-darkening";
-
 // Enables FencedFrames. This also enables PrivacySandboxAdsAPIsOverride.
 const char kWebViewFencedFrames[] = "webview-fenced-frames";
-
-// Enables downloading TrustTokenKeyCommitmentsComponent by the component
-// updater downloading service in nonembedded WebView. See
-// https://crbug.com/1170468.
-const char kWebViewEnableTrustTokensComponent[] =
-    "webview-enable-trust-tokens-component";
-
-// Enables downloading TpcdMetadataComponentInstallerPolicy by the component
-// updater downloading service in nonembedded WebView.
-const char kWebViewTpcdMetadaComponent[] = "webview-tpcd-metadata-component";
-
-// Enables downloading FirstPartySetsComponentInstallerPolicy by the component
-// updater downloading service in nonembedded WebView.
-const char kWebViewFpsComponent[] = "webview-fps-component";
 
 // Force disables 3rd party cookie for all apps.
 const char kWebViewForceDisable3pcs[] = "webview-force-disable-3pcs";
@@ -101,5 +82,61 @@ const char kWebViewUseSeparateResourceContext[] =
 
 // Override and enable features useful for BSA library testing/debugging.
 const char kDebugBsa[] = "debug-bsa";
+
+// Enables using startup tasks logic for webview chromium initialization which
+// - runs the startup tasks asynchronously if startup is triggered from a
+// background thread. Otherwise runs startup synchronously.
+// - caches any chromium startup exception and rethrows it if startup is retried
+// without a restart.
+// Note: WebViewUseStartupTasksLogicP2 and kWebViewStartupTasksYieldToNative
+// also enable the same behaviour as this flag.
+const char kWebViewUseStartupTasksLogic[] = "webview-use-startup-tasks-logic";
+
+// Enables phase 2 of using startup tasks logic for webview chromium
+// initialization which also starts browser process asynchronously, when
+// starting webview asynchronously.
+// Note: This also enables the same behaviour as WebViewUseStartupTasksLogic and
+// WebViewStartupTasksYieldToNative with minor differences.
+const char kWebViewUseStartupTasksLogicP2[] =
+    "webview-use-startup-tasks-logic-p2";
+
+// Enables running native startup tasks asynchronously if WebView startup is
+// asynchronous.
+// Note: This also enables the same behaviour as WebViewUseStartupTasksLogic and
+// WebViewUseStartupTasksLogicP2, with minor additions.
+const char kWebViewStartupTasksYieldToNative[] =
+    "webview-startup-tasks-yield-to-native";
+
+// Enables running native startup tasks asynchronously if WebView startup is
+// asynchronous in addition to preventing multiprocess enabled checks from
+// starting chromium.
+const char kWebViewStartupTasksPlusMultiProcess[] =
+    "webview-startup-tasks-plus-multi-process";
+
+// Stop browser startup in isMultiProcessEnabled.
+const char kWebViewStopBrowserStartupInIsMultiProcessEnabled[] =
+    "webview-stop-browser-startup-in-is-multi-process-enabled";
+
+const char kStartupNonBlockingWebViewConstructor[] =
+    "startup-non-blocking-webview-constructor";
+
+// Defers GMS calls during startup.
+const char kWebViewDeferStartupGmsCalls[] = "webview-defer-startup-gms-calls";
+
+// Opts in WebView to GMSCore's bindService optimizations
+const char kWebViewOptInToGmsBindServiceOptimization[] =
+    "webview-opt-in-to-gms-bind-service-optimization";
+
+// Enables/disables renderer-side native library prefetching.
+const char kWebViewRendererLibraryPrefetch[] =
+    "webview-renderer-library-prefetch";
+const char kWebViewRendererLibraryPrefetchDisabled[] = "disabled";
+const char kWebViewRendererLibraryPrefetchEnabled[] = "enabled";
+
+// Enables different reductions of the user-agent.
+const char kWebViewReduceUserAgentMinorVersion[] =
+    "webview-reduce-user-agent-minor-version";
+const char kWebViewReduceUAAndroidVersionDeviceModel[] =
+    "webview-reduce-ua-android-version-device-model";
 
 }  // namespace switches

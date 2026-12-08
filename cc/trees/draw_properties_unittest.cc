@@ -10,7 +10,6 @@
 #include <tuple>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/scoped_feature_list.h"
@@ -66,9 +65,10 @@ class DrawPropertiesTestBase : public LayerTreeImplTestBase {
     if (layer_impl->layer_tree_impl()
             ->property_trees()
             ->scroll_tree_mutable()
-            .SetScrollOffsetDeltaForTesting(layer_impl->element_id(), delta))
+            .SetScrollOffsetDeltaForTesting(layer_impl->element_id(), delta)) {
       layer_impl->layer_tree_impl()->DidUpdateScrollOffset(
           layer_impl->element_id(), /*pushed_from_main_or_pending_tree=*/false);
+    }
   }
 
   static float MaximumAnimationToScreenScale(LayerImpl* layer_impl) {
@@ -102,8 +102,9 @@ class DrawPropertiesTestBase : public LayerTreeImplTestBase {
   // impl-side pending tree, and updates pending tree draw properties.
   void Commit(float device_scale_factor = 1.0f) {
     UpdateMainDrawProperties(device_scale_factor);
-    if (!host_impl()->pending_tree())
+    if (!host_impl()->pending_tree()) {
       host_impl()->CreatePendingTree();
+    }
     host()->CommitToPendingTree();
     // TODO(crbug.com/40617417) This call should be handled by
     // FakeLayerTreeHost instead of manually pushing the properties from the
@@ -126,8 +127,9 @@ class DrawPropertiesTestBase : public LayerTreeImplTestBase {
 
   bool UpdateLayerListContains(int id) const {
     for (const auto& layer : update_layer_list_) {
-      if (layer->id() == id)
+      if (layer->id() == id) {
         return true;
+      }
     }
     return false;
   }
@@ -1056,7 +1058,7 @@ TEST_F(DrawPropertiesTest, VisibleLayerRectForReferenceFilterUnderClip) {
   clip_node.pixel_moving_filter_id = filter_node.id;
 
   UpdateActiveTreeDrawProperties();
-  EXPECT_EQ(gfx::Rect(100, 100, 150, 150), child->visible_layer_rect());
+  EXPECT_EQ(gfx::Rect(50, 50, 200, 200), child->visible_layer_rect());
 }
 
 TEST_F(DrawPropertiesTest, RenderSurfaceForBlendMode) {
@@ -2036,14 +2038,18 @@ static bool ProjectionClips(const gfx::Transform& map_transform,
                             const gfx::RectF& mapped_rect) {
   gfx::Transform inverse = map_transform.GetCheckedInverse();
   bool clipped = false;
-  if (!clipped)
+  if (!clipped) {
     MathUtil::ProjectPoint(inverse, mapped_rect.top_right(), &clipped);
-  if (!clipped)
+  }
+  if (!clipped) {
     MathUtil::ProjectPoint(inverse, mapped_rect.origin(), &clipped);
-  if (!clipped)
+  }
+  if (!clipped) {
     MathUtil::ProjectPoint(inverse, mapped_rect.bottom_right(), &clipped);
-  if (!clipped)
+  }
+  if (!clipped) {
     MathUtil::ProjectPoint(inverse, mapped_rect.bottom_left(), &clipped);
+  }
   return clipped;
 }
 
@@ -5772,6 +5778,24 @@ TEST_F(DrawPropertiesAnchorPositionScrollTest, NestedScrollers) {
       gfx::Vector2dF(-20, -20),
       GetImpl(anchored.get())->ScreenSpaceTransform().To2dTranslation());
 }
+
+TEST_F(DrawPropertiesAnchorPositionScrollTest, Cycle) {
+  CreateRoot();
+  scoped_refptr<Layer> anchored1 = CreateAnchored(root_.get(), {});
+  scoped_refptr<Layer> anchored2 =
+      CreateAnchored(root_.get(), {anchored1->element_id()});
+
+  // Create a cycle: anchored1 -> anchored2 -> anchored1
+  auto& data1 =
+      GetPropertyTrees(anchored1.get())
+          ->transform_tree_mutable()
+          .EnsureAnchorPositionScrollData(anchored1->transform_tree_index());
+  data1.adjustment_container_ids = {anchored2->element_id()};
+
+  // This should not crash (stack overflow).
+  UpdateMainDrawProperties();
+}
+
 class AnimationScaleFactorTrackingLayerImpl : public LayerImpl {
  public:
   static std::unique_ptr<AnimationScaleFactorTrackingLayerImpl> Create(
@@ -6903,7 +6927,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, SkippingLayerImpl) {
   // and we will configure |child| in several ways that should force the subtree
   // to be skipped. The visible content rect for |grandchild| should, therefore,
   // remain empty.
-  ImplOf(grandchild)->set_visible_layer_rect(gfx::Rect());
+  ImplOf(grandchild)->SetVisibleLayerRectForTesting(gfx::Rect());
 
   gfx::Transform singular;
   singular.set_rc(0, 0, 0);
@@ -6961,7 +6985,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, SkippingLayerImpl) {
   child->SetOpacity(1.f);
 
   // A double sided render surface with backface visible should not be skipped
-  ImplOf(grandchild)->set_visible_layer_rect(gfx::Rect());
+  ImplOf(grandchild)->SetVisibleLayerRectForTesting(gfx::Rect());
   child->SetForceRenderSurfaceForTesting(true);
   child->SetTransform(rotate_back_and_translate);
   CommitAndActivate();
@@ -6987,7 +7011,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, SkippingLayerImpl) {
   timeline()->AttachAnimation(animation);
   animation->AttachElement(parent->element_id());
   animation->AddKeyframeModel(std::move(transform_animation));
-  ImplOf(grandchild)->set_visible_layer_rect(gfx::Rect());
+  ImplOf(grandchild)->SetVisibleLayerRectForTesting(gfx::Rect());
   parent->SetTransform(singular);
   child->SetTransform(singular);
   CommitAndActivate();
@@ -7044,8 +7068,8 @@ TEST_F(DrawPropertiesTest, LayerSkippingInSubtreeOfSingularTransform) {
   grand_child->SetDrawsContent(true);
 
   // Check that we set the visible sizes as expected in CalculateDrawProperties
-  grand_child->set_visible_layer_rect(gfx::Rect());
-  child->set_visible_layer_rect(gfx::Rect());
+  grand_child->SetVisibleLayerRectForTesting(gfx::Rect());
+  child->SetVisibleLayerRectForTesting(gfx::Rect());
 
   CopyProperties(root, child);
   CreateTransformNode(child);
@@ -7057,16 +7081,16 @@ TEST_F(DrawPropertiesTest, LayerSkippingInSubtreeOfSingularTransform) {
 
   // See if we optimize out irrelevant pieces of work.
   SetTransform(child, singular);
-  grand_child->set_visible_layer_rect(gfx::Rect());
-  child->set_visible_layer_rect(gfx::Rect());
+  grand_child->SetVisibleLayerRectForTesting(gfx::Rect());
+  child->SetVisibleLayerRectForTesting(gfx::Rect());
   UpdateActiveTreeDrawProperties();
   EXPECT_EQ(gfx::Rect(), grand_child->visible_layer_rect());
   EXPECT_EQ(gfx::Rect(), child->visible_layer_rect());
 
   // Check that undoing the transform is still valid (memoryless enough)
   SetTransform(child, gfx::Transform());
-  grand_child->set_visible_layer_rect(gfx::Rect());
-  child->set_visible_layer_rect(gfx::Rect());
+  grand_child->SetVisibleLayerRectForTesting(gfx::Rect());
+  child->SetVisibleLayerRectForTesting(gfx::Rect());
   root->layer_tree_impl()->property_trees()->set_needs_rebuild(true);
   UpdateActiveTreeDrawProperties();
   ASSERT_EQ(gfx::Rect(10, 10), grand_child->visible_layer_rect());
@@ -7078,18 +7102,14 @@ TEST_F(DrawPropertiesTest, LayerSkippingInSubtreeOfSingularTransform) {
   animation->AttachElement(child->element_id());
 
   SetTransform(child, singular);
-  grand_child->set_visible_layer_rect(gfx::Rect(1, 1));
-  child->set_visible_layer_rect(gfx::Rect(1, 1));
+  grand_child->SetVisibleLayerRectForTesting(gfx::Rect(1, 1));
+  child->SetVisibleLayerRectForTesting(gfx::Rect(1, 1));
   UpdateActiveTreeDrawProperties();
   EXPECT_EQ(gfx::Rect(10, 10), grand_child->visible_layer_rect());
   EXPECT_EQ(gfx::Rect(10, 10), child->visible_layer_rect());
 }
 
 TEST_F(DrawPropertiesTest, RenderSurfacePixelAlignment) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      features::kRenderSurfacePixelAlignment);
-
   LayerImpl* root = root_layer();
   LayerImpl* parent = AddLayerInActiveTree<LayerImpl>();
   LayerImpl* child = AddLayerInActiveTree<LayerImpl>();
@@ -7180,6 +7200,28 @@ TEST_F(DrawPropertiesTest, RenderSurfacePixelAlignment) {
             grand_child->visible_drawable_content_rect());
   EXPECT_TRUE(grand_child->is_clipped());
   EXPECT_EQ(gfx::Rect(51, 201), grand_child->clip_rect());
+
+  SetRenderSurfaceReason(
+      child, RenderSurfaceReason::k2DScaleTransformWithCompositedDescendants);
+  UpdateActiveTreeDrawProperties();
+  ASSERT_EQ(parent_surface, GetRenderSurface(parent));
+  ASSERT_EQ(child_surface, GetRenderSurface(child));
+  // The parent still has the same pixel alignment.
+  EXPECT_TRANSFORM_EQ(gfx::Transform::MakeTranslation(25, 30),
+                      parent_surface->draw_transform());
+  EXPECT_VECTOR2DF_NEAR(gfx::Vector2dF(0.4, 0.6),
+                        parent_surface->pixel_alignment_offset(), kTolerance);
+  // `child` no longer has pixel alignment because it has
+  // RenderSurfaceReason::k2DScaleTransformWithCompositedDescendants.
+  // `child_surface`'s draw transform now includes the pixel alignment of the
+  // target surface and its original offset from the target surface.
+  EXPECT_TRANSFORM_EQ(gfx::Transform::MakeTranslation(10.6, 21.4),
+                      child_surface->draw_transform());
+  EXPECT_VECTOR2DF_NEAR(gfx::Vector2dF(),
+                        child_surface->pixel_alignment_offset(), kTolerance);
+  EXPECT_TRUE(child->DrawTransform().IsIdentity());
+  EXPECT_TRANSFORM_NEAR(gfx::Transform::MakeTranslation(5.6, 10.4),
+                        grand_child->DrawTransform(), kTolerance);
 }
 
 // This tests that we skip computing the visible areas for the subtree
@@ -7210,7 +7252,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, SkippingPendingLayerImpl) {
 
   // Check the skipped case.
   root->SetOpacity(0.f);
-  PendingImplOf(grandchild)->set_visible_layer_rect(gfx::Rect());
+  PendingImplOf(grandchild)->SetVisibleLayerRectForTesting(gfx::Rect());
   Commit();
   EXPECT_EQ(gfx::Rect(), PendingImplOf(grandchild)->visible_layer_rect());
 
@@ -7232,7 +7274,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, SkippingPendingLayerImpl) {
   animation->AddKeyframeModel(std::move(keyframe_model));
   animation->AttachElement(root->element_id());
   // Repeat the calculation invocation.
-  PendingImplOf(grandchild)->set_visible_layer_rect(gfx::Rect());
+  PendingImplOf(grandchild)->SetVisibleLayerRectForTesting(gfx::Rect());
   Commit();
   EXPECT_EQ(gfx::Rect(10, 10), PendingImplOf(grandchild)->visible_layer_rect());
 }
@@ -7251,7 +7293,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, SkippingLayer) {
   CommitAndActivate();
 
   EXPECT_EQ(gfx::Rect(10, 10), ImplOf(child)->visible_layer_rect());
-  ImplOf(child)->set_visible_layer_rect(gfx::Rect());
+  ImplOf(child)->SetVisibleLayerRectForTesting(gfx::Rect());
 
   child->SetHideLayerAndSubtree(true);
   CommitAndActivate();
@@ -7956,7 +7998,8 @@ TEST_F(DrawPropertiesTest, LargeTransformTest) {
   EXPECT_TRUE(is_inf_or_nan);
 
   // The root layer should be in the RenderSurfaceList.
-  EXPECT_TRUE(base::Contains(GetRenderSurfaceList(), GetRenderSurface(root)));
+  EXPECT_TRUE(
+      std::ranges::contains(GetRenderSurfaceList(), GetRenderSurface(root)));
 }
 
 #if DCHECK_IS_ON()
@@ -8048,19 +8091,16 @@ TEST_F(DrawPropertiesTestWithLayerTree, OpacityAnimationsTrackingTest) {
   UpdateMainDrawProperties();
 
   EffectNode* node = GetEffectNode(animated.get());
-  EXPECT_FALSE(node->is_currently_animating_opacity);
   EXPECT_TRUE(node->has_potential_opacity_animation);
 
   keyframe_model_ptr->set_time_offset(base::Milliseconds(0));
   host()->AnimateLayers(base::TimeTicks::Max());
   node = GetEffectNode(animated.get());
-  EXPECT_TRUE(node->is_currently_animating_opacity);
   EXPECT_TRUE(node->has_potential_opacity_animation);
 
   animation->AbortKeyframeModelsWithProperty(TargetProperty::OPACITY,
                                              false /*needs_completion*/);
   node = GetEffectNode(animated.get());
-  EXPECT_FALSE(node->is_currently_animating_opacity);
   EXPECT_FALSE(node->has_potential_opacity_animation);
 }
 
@@ -8600,10 +8640,9 @@ struct MaskFilterTestCase {
   gfx::LinearGradient gradient_mask;
 };
 
-class DrawPropertiesWithLayerTreeTest :
-    public DrawPropertiesTestWithLayerTree,
-    public testing::WithParamInterface<MaskFilterTestCase> {
-};
+class DrawPropertiesWithLayerTreeTest
+    : public DrawPropertiesTestWithLayerTree,
+      public testing::WithParamInterface<MaskFilterTestCase> {};
 
 // In layer tree mode, not using impl-side PropertyTreeBuilder.
 TEST_P(DrawPropertiesWithLayerTreeTest, MaskFilterOnRenderSurface) {
@@ -8617,8 +8656,9 @@ TEST_P(DrawPropertiesWithLayerTreeTest, MaskFilterOnRenderSurface) {
 
   const MaskFilterTestCase test_case = GetParam();
   gfx::LinearGradient gradient_mask = test_case.gradient_mask;
-  if (!gradient_mask.IsEmpty())
+  if (!gradient_mask.IsEmpty()) {
     gradient_mask.AddStep(50, 0x50);
+  }
 
   scoped_refptr<Layer> root = Layer::Create();
   host()->SetRootLayer(root);
@@ -8674,21 +8714,26 @@ TEST_P(DrawPropertiesWithLayerTreeTest, MaskFilterOnRenderSurface) {
   UpdateMainDrawProperties();
   CommitAndActivate();
 
-  EXPECT_NE(test_case.rounded_corners.IsEmpty(),
+  EXPECT_NE(
+      test_case.rounded_corners.IsEmpty(),
       GetRenderSurfaceImpl(child_1)->mask_filter_info().HasRoundedCorners());
-  EXPECT_NE(test_case.rounded_corners.IsEmpty(),
+  EXPECT_NE(
+      test_case.rounded_corners.IsEmpty(),
       GetRenderSurfaceImpl(child_2)->mask_filter_info().HasRoundedCorners());
-  EXPECT_NE(test_case.rounded_corners.IsEmpty(),
+  EXPECT_NE(
+      test_case.rounded_corners.IsEmpty(),
       GetRenderSurfaceImpl(child_3)->mask_filter_info().HasRoundedCorners());
 
-  EXPECT_NE(test_case.gradient_mask.IsEmpty(),
+  EXPECT_NE(
+      test_case.gradient_mask.IsEmpty(),
       GetRenderSurfaceImpl(child_1)->mask_filter_info().HasGradientMask());
-  EXPECT_NE(test_case.gradient_mask.IsEmpty(),
+  EXPECT_NE(
+      test_case.gradient_mask.IsEmpty(),
       GetRenderSurfaceImpl(child_2)->mask_filter_info().HasGradientMask());
-  EXPECT_NE(test_case.gradient_mask.IsEmpty(),
+  EXPECT_NE(
+      test_case.gradient_mask.IsEmpty(),
       GetRenderSurfaceImpl(child_3)->mask_filter_info().HasGradientMask());
-  }
-
+}
 
 INSTANTIATE_TEST_SUITE_P(
     DrawPropertiesWithLayerTreeTests,
@@ -8696,7 +8741,8 @@ INSTANTIATE_TEST_SUITE_P(
     testing::ValuesIn<MaskFilterTestCase>({
         {"WithRoundedCorners", gfx::RoundedCornersF(10.f),
          gfx::LinearGradient::GetEmpty()},
-        {"WithGradientMask", gfx::RoundedCornersF(0.f), gfx::LinearGradient(45)},
+        {"WithGradientMask", gfx::RoundedCornersF(0.f),
+         gfx::LinearGradient(45)},
         {"WithRoundedCornersAndGradientMask", gfx::RoundedCornersF(10.f),
          gfx::LinearGradient(45)},
     }),

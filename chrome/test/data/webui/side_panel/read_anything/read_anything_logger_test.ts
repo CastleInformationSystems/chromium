@@ -4,10 +4,11 @@
 
 import 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 
-import {MetricsBrowserProxyImpl, ReadAloudSettingsChange, ReadAnythingLogger, ReadAnythingSettingsChange, SpeechControls, TimeFrom, TimeTo} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {LinkStatus, MetricsBrowserProxyImpl, ReadAloudSettingsChange, ReadAnythingLogger, ReadAnythingSettingsChange, ReadAnythingVoiceType, SpeechControls, TimeFrom} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import {assertEquals, assertGT, assertLE} from 'chrome-untrusted://webui-test/chai_assert.js';
-import {ReadAnythingVoiceType} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+
 import {createSpeechSynthesisVoice} from './common.js';
+import {FakeReadingMode} from './fake_reading_mode.js';
 import {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
 
 suite('Logger', () => {
@@ -17,13 +18,15 @@ suite('Logger', () => {
   let metrics: TestMetricsBrowserProxy;
 
   async function assertTimeMetricIsCalled(
-      from: TimeFrom, to: TimeTo, expectedMetric: string) {
+      from: TimeFrom, expectedMetric: string) {
     metrics.reset();
-    logger.logTimeBetween(from, to, 100, 175);
+    logger.logTimeFrom(from, 100, 175);
     assertEquals(expectedMetric, (await metrics.whenCalled('recordTime'))[0]);
   }
 
   setup(() => {
+    const readingMode = new FakeReadingMode();
+    chrome.readingMode = readingMode as unknown as typeof chrome.readingMode;
     metrics = new TestMetricsBrowserProxy();
     MetricsBrowserProxyImpl.setInstance(metrics);
 
@@ -57,22 +60,6 @@ suite('Logger', () => {
 
     assertEquals(2, metrics.getCallCount('recordNewPage'));
     assertEquals(0, metrics.getCallCount('recordNewPageWithSpeech'));
-  });
-
-  test('highlight on', () => {
-    logger.logHighlightState(true);
-    logger.logHighlightState(true);
-
-    assertEquals(2, metrics.getCallCount('recordHighlightOn'));
-    assertEquals(0, metrics.getCallCount('recordHighlightOff'));
-  });
-
-  test('highlight off', () => {
-    logger.logHighlightState(false);
-    logger.logHighlightState(false);
-
-    assertEquals(0, metrics.getCallCount('recordHighlightOn'));
-    assertEquals(2, metrics.getCallCount('recordHighlightOff'));
   });
 
   test('highlight granularity change', () => {
@@ -111,6 +98,43 @@ suite('Logger', () => {
         ReadAloudSettingsChange.HIGHLIGHT_CHANGE,
         await metrics.whenCalled('recordSpeechSettingsChange'));
     assertEquals(0, metrics.getCallCount('recordTextSettingsChange'));
+  });
+
+  test('speech stop source', async () => {
+    const source = 123;
+    logger.logSpeechStopSource(source);
+    assertEquals(source, await metrics.whenCalled('recordSpeechStopSource'));
+  });
+
+  test('empty state', () => {
+    logger.logEmptyState();
+    assertEquals(1, metrics.getCallCount('recordEmptyState'));
+  });
+
+  test('line focus session with flag enabled', () => {
+    chrome.readingMode.isLineFocusEnabled = true;
+    logger.logLineFocusSession();
+    assertEquals(1, metrics.getCallCount('recordLineFocusSession'));
+  });
+
+  test('line focus session with flag disabled', () => {
+    chrome.readingMode.isLineFocusEnabled = false;
+    logger.logLineFocusSession();
+    assertEquals(0, metrics.getCallCount('recordLineFocusSession'));
+  });
+
+  test('line focus toggled with flag enabled', () => {
+    chrome.readingMode.isLineFocusEnabled = true;
+    logger.logLineFocusToggled(true);
+    logger.logLineFocusToggled(false);
+    assertEquals(2, metrics.getCallCount('recordLineFocusToggled'));
+  });
+
+  test('line focus toggled with flag disabled', () => {
+    chrome.readingMode.isLineFocusEnabled = false;
+    logger.logLineFocusToggled(true);
+    logger.logLineFocusToggled(false);
+    assertEquals(0, metrics.getCallCount('recordLineFocusToggled'));
   });
 
   test('logVoiceSpeed', () => {
@@ -201,7 +225,7 @@ suite('Logger', () => {
     const expectedTime = 100;
 
     await new Promise(resolve => setTimeout(resolve, expectedTime));
-    logger.logSpeechPlaySession(startTime, undefined);
+    logger.logSpeechPlaySession(startTime, null);
 
     // The playback length should be at least the amount of time we waited above
     // and less than the starting time (i.e. we should be recording length of
@@ -211,36 +235,34 @@ suite('Logger', () => {
     assertGT(startTime, recordedTime);
   });
 
-  test('logTimeBetween uses correct uma name', () => {
+  test('logTimeFrom uses correct uma name', () => {
     assertTimeMetricIsCalled(
-        TimeFrom.APP, TimeTo.CONNNECTED_CALLBACK,
-        'Accessibility.ReadAnything.TimeFromAppStartedToConnectedCallback');
-    assertTimeMetricIsCalled(
-        TimeFrom.APP, TimeTo.CONSTRUCTOR,
+        TimeFrom.APP,
         'Accessibility.ReadAnything.TimeFromAppStartedToConstructor');
     assertTimeMetricIsCalled(
-        TimeFrom.APP_CONSTRUCTOR, TimeTo.CONNNECTED_CALLBACK,
-        'Accessibility.ReadAnything.' +
-            'TimeFromAppConstructorStartedToConnectedCallback');
-    assertTimeMetricIsCalled(
-        TimeFrom.TOOLBAR, TimeTo.CONNNECTED_CALLBACK,
-        'Accessibility.ReadAnything.TimeFromToolbarStartedToConnectedCallback');
-    assertTimeMetricIsCalled(
-        TimeFrom.TOOLBAR, TimeTo.CONSTRUCTOR,
+        TimeFrom.TOOLBAR,
         'Accessibility.ReadAnything.TimeFromToolbarStartedToConstructor');
-    assertTimeMetricIsCalled(
-        TimeFrom.TOOLBAR_CONSTRUCTOR, TimeTo.CONNNECTED_CALLBACK,
-        'Accessibility.ReadAnything.' +
-            'TimeFromToolbarConstructorStartedToConnectedCallback');
   });
 
-  test('logTimeBetween logs time difference', async () => {
+  test('logTimeFrom logs time difference', async () => {
     const startTime = 50;
     const endTime = 125;
     const expectedTime = endTime - startTime;
 
-    logger.logTimeBetween(TimeFrom.APP, TimeTo.CONSTRUCTOR, startTime, endTime);
+    logger.logTimeFrom(TimeFrom.APP, startTime, endTime);
 
     assertEquals(expectedTime, (await metrics.whenCalled('recordTime'))[1]);
+  });
+
+  test('logLinkStatusCount', async () => {
+    logger.logLinkStatusCount(LinkStatus.NO_HREF, 10);
+    logger.logLinkStatusCount(LinkStatus.NO_MATCH, 20);
+    logger.logLinkStatusCount(LinkStatus.TOO_MANY_MATCHES, 30);
+    logger.logLinkStatusCount(LinkStatus.SUCCESS, 40);
+
+    assertEquals(4, metrics.getCallCount('recordCount'));
+    assertEquals(
+        'Accessibility.ReadAnything.Readability.PageLinksNoHrefCount',
+        (await metrics.whenCalled('recordCount'))[0]);
   });
 });

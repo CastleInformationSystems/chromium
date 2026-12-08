@@ -39,8 +39,6 @@ extern const char kAccessControlAllowMethods[];
 COMPONENT_EXPORT(NETWORK_CPP)
 extern const char kAccessControlAllowOrigin[];
 COMPONENT_EXPORT(NETWORK_CPP)
-extern const char kAccessControlAllowPrivateNetwork[];
-COMPONENT_EXPORT(NETWORK_CPP)
 extern const char kAccessControlMaxAge[];
 // TODO(crbug.com/40202951): Remove this.
 COMPONENT_EXPORT(NETWORK_CPP)
@@ -49,12 +47,6 @@ COMPONENT_EXPORT(NETWORK_CPP)
 extern const char kAccessControlRequestHeaders[];
 COMPONENT_EXPORT(NETWORK_CPP)
 extern const char kAccessControlRequestMethod[];
-COMPONENT_EXPORT(NETWORK_CPP)
-extern const char kAccessControlRequestPrivateNetwork[];
-COMPONENT_EXPORT(NETWORK_CPP)
-extern const char kPrivateNetworkDeviceId[];
-COMPONENT_EXPORT(NETWORK_CPP)
-extern const char kPrivateNetworkDeviceName[];
 
 }  // namespace header_names
 
@@ -74,15 +66,6 @@ enum class AccessCheckResult {
 // This implements https://fetch.spec.whatwg.org/#concept-cors-check
 COMPONENT_EXPORT(NETWORK_CPP)
 base::expected<void, CorsErrorStatus> CheckAccess(
-    const GURL& response_url,
-    const std::optional<std::string>& allow_origin_header,
-    const std::optional<std::string>& allow_credentials_header,
-    mojom::CredentialsMode credentials_mode,
-    const url::Origin& origin);
-
-// Performs a CORS access check and reports result and error.
-COMPONENT_EXPORT(NETWORK_CPP)
-base::expected<void, CorsErrorStatus> CheckAccessAndReportMetrics(
     const GURL& response_url,
     const std::optional<std::string>& allow_origin_header,
     const std::optional<std::string>& allow_credentials_header,

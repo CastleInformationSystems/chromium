@@ -70,7 +70,8 @@ bool PendingAnimations::Update(
 
   for (auto& animation : animations) {
     bool had_compositor_animation =
-        animation->HasActiveAnimationsOnCompositor();
+        animation->HasActiveAnimationsOnCompositor() ||
+        animation->CompositorPendingCancel();
     // Animations with a start time or non-monotonic timeline do not participate
     // in compositor start-time grouping.
     bool has_monotonic_timeline =
@@ -83,7 +84,9 @@ bool PendingAnimations::Update(
     // handle the other events in CompositorAnimationDelegate.
     bool use_compositor_group =
         !animation->StartTimeInternal() && has_monotonic_timeline;
-    if (animation->PreCommit(use_compositor_group ? compositor_group : 1,
+    if (animation->PreCommit(use_compositor_group
+                                 ? compositor_group
+                                 : kCompositorGroupHasStartTime,
                              paint_artifact_compositor, start_on_compositor)) {
       if (animation->HasActiveAnimationsOnCompositor() &&
           !had_compositor_animation && use_compositor_group) {
@@ -95,22 +98,31 @@ bool PendingAnimations::Update(
         continue;
       }
 
-      if (animation->Playing() && !animation->StartTimeInternal() &&
-          has_monotonic_timeline) {
+      if (animation->Playing() && !animation->StartTimeInternal()) {
         // Scroll timelines get their start time set during timeline validation
         // and do not need to be added to the list. Once the start time is set
         // they must be re-added to the pending animations.
-        waiting_for_start_time.push_back(animation.Get());
+        if (has_monotonic_timeline) {
+          waiting_for_start_time.push_back(animation.Get());
+        }
       } else if (animation->PendingInternal()) {
-        DCHECK(animation->TimelineInternal()->IsActive() &&
-               animation->TimelineInternal()->CurrentTime() &&
-               animation->CurrentTimeInternal());
-        // A pending animation that is not waiting on a start time does not need
-        // to be synchronized with animations that are starting up. Nonetheless,
-        // it needs to notify the animation to resolve the ready promise and
-        // commit the pending state.
-        animation->NotifyReady(
-            animation->TimelineInternal()->CurrentTime().value());
+        if (!has_monotonic_timeline && !animation->CurrentTimeInternal()) {
+          // Animations attached to a scroll-timeline rely on a deferred start
+          // time to determine the initial animation progress. Until the
+          // animation has a current time, keep it in a pending state.
+          deferred.push_back(animation);
+        } else {
+          DCHECK(animation->TimelineInternal()->IsActive() &&
+                 animation->TimelineInternal()->CurrentTime() &&
+                 animation->CurrentTimeInternal());
+          // A pending animation that is not waiting on a start time does not
+          // need
+          // to be synchronized with animations that are starting up.
+          // Nonetheless, it needs to notify the animation to resolve the ready
+          // promise and commit the pending state.
+          animation->NotifyReady(
+              animation->TimelineInternal()->CurrentTime().value());
+        }
       }
     } else if (animation->CurrentTimeInternal()) {
       // TODO(crbug.com/397451098): We shouldn't need to push these on a
@@ -124,10 +136,11 @@ bool PendingAnimations::Update(
 
   // If any synchronized animations were started on the compositor, all
   // remaining synchronized animations need to wait for the synchronized
-  // start time. Otherwise they may start immediately.
+  // start time. Otherwise they may start immediately if animating on the main
+  // thread.
   if (started_synchronized_on_compositor) {
     FlushWaitingNonCompositedAnimations();
-    waiting_for_compositor_animation_start_.AppendVector(
+    waiting_for_compositor_animation_start_.append_range(
         waiting_for_start_time);
   } else {
     // Main-threaded animations previously held up for sync with the compositor
@@ -136,6 +149,10 @@ bool PendingAnimations::Update(
       if (animation->HasActiveAnimationsOnCompositor()) {
         // A composited animation needs to continue waiting, otherwise the
         // start time on the compositor and main-thread will be misaligned.
+        if (animation->CompositorGroup() == compositor_group) {
+          // Composited animation was restarting with a new compositor group.
+          waiting_for_compositor_animation_start_.push_back(animation);
+        }
         continue;
       }
       DCHECK(!animation->StartTimeInternal());
@@ -158,16 +175,19 @@ bool PendingAnimations::Update(
   }
   DCHECK_EQ(pending_.size(), deferred.size());
 
-  if (started_synchronized_on_compositor)
+  if (started_synchronized_on_compositor) {
     return true;
+  }
 
-  if (waiting_for_compositor_animation_start_.empty())
+  if (waiting_for_compositor_animation_start_.empty()) {
     return false;
+  }
 
   // Check if we're still waiting for any compositor animations to start.
   for (auto& animation : waiting_for_compositor_animation_start_) {
-    if (animation->HasActiveAnimationsOnCompositor())
+    if (animation->HasActiveAnimationsOnCompositor()) {
       return true;
+    }
   }
 
   // If not, go ahead and start any animations that were waiting.
@@ -215,11 +235,11 @@ void PendingAnimations::NotifyCompositorAnimationStarted(
 
 int PendingAnimations::NextCompositorGroup() {
   do {
-    // Wrap around, skipping 0, 1.
-    // * 0 is reserved for automatic assignment
-    // * 1 is used for animations with a specified start time
+    // Wrap around, skipping reserved groups.
     ++compositor_group_;
-  } while (compositor_group_ == 0 || compositor_group_ == 1);
+  } while (compositor_group_ == kCompositorGroupAutoAssign ||
+           compositor_group_ == kCompositorGroupHasStartTime ||
+           compositor_group_ == kCompositorGroupTriggered);
 
   return compositor_group_;
 }

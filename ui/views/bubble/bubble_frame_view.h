@@ -22,7 +22,7 @@
 #include "ui/views/input_event_activation_protector.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/style/typography.h"
-#include "ui/views/window/non_client_view.h"
+#include "ui/views/window/frame_view.h"
 
 namespace gfx {
 class RoundedCornersF;
@@ -58,8 +58,8 @@ class ImageView;
 // and the minimize buttons will be positioned at the end of the
 // title row. Otherwise, they will be positioned closer to the frame
 // edge.
-class VIEWS_EXPORT BubbleFrameView : public NonClientFrameView {
-  METADATA_HEADER(BubbleFrameView, NonClientFrameView)
+class VIEWS_EXPORT BubbleFrameView : public FrameView {
+  METADATA_HEADER(BubbleFrameView, FrameView)
 
  public:
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kMinimizeButtonElementId);
@@ -85,7 +85,7 @@ class VIEWS_EXPORT BubbleFrameView : public NonClientFrameView {
   static std::unique_ptr<Button> CreateMinimizeButton(
       Button::PressedCallback callback);
 
-  // NonClientFrameView:
+  // FrameView:
   gfx::Rect GetBoundsForClientView() const override;
   gfx::Rect GetWindowBoundsForClientBounds(
       const gfx::Rect& client_bounds) const override;
@@ -95,7 +95,6 @@ class VIEWS_EXPORT BubbleFrameView : public NonClientFrameView {
   void ResetWindowControls() override;
   void UpdateWindowIcon() override;
   void UpdateWindowTitle() override;
-  void SizeConstraintsChanged() override;
   void InsertClientView(ClientView* client_view) override;
   void UpdateWindowRoundedCorners() override;
   bool HasWindowTitle() const override;
@@ -181,8 +180,8 @@ class VIEWS_EXPORT BubbleFrameView : public NonClientFrameView {
   }
 
   // Set the corner radius of the bubble border.
-  void SetCornerRadius(int radius);
-  int GetCornerRadius() const;
+  void SetRoundedCorners(const gfx::RoundedCornersF& radii);
+  gfx::RoundedCornersF GetRoundedCorners() const;
 
   // Set the arrow of the bubble border.
   void SetArrow(BubbleBorder::Arrow arrow);
@@ -196,7 +195,7 @@ class VIEWS_EXPORT BubbleFrameView : public NonClientFrameView {
   void SetBackgroundColor(ui::ColorVariant color);
   ui::ColorVariant background_color() const { return bubble_border_->color(); }
 
-  // For masking reasons, the ClientView may be painted to a textured layer. To
+  // For masking reasons, the ClientView is painted to a textured layer. To
   // ensure bubbles that rely on the frame background color continue to work as
   // expected, we must set the background of the ClientView to match that of the
   // BubbleFrameView.
@@ -310,9 +309,6 @@ class VIEWS_EXPORT BubbleFrameView : public NonClientFrameView {
   // Returns the positioning options for the buttons.
   ButtonsPositioning GetButtonsPositioning() const;
 
-  // Returns true if there're buttons in the title row.
-  bool TitleRowHasButtons() const;
-
   // The insets of the text portion of the title, based on |title_margins_| and
   // whether there is an icon and/or close button. Note there may be no title,
   // in which case only insets required for the close button are returned.
@@ -406,7 +402,7 @@ class VIEWS_EXPORT BubbleFrameView : public NonClientFrameView {
   // Set by bubble clients to compose additional non-client hit test rules for
   // their host bubble. HTNOWHERE should be returned to tell the caller to do
   // further processing to determine where in the non-client area the tested
-  // point is (if present at all). See NonClientFrameView::NonClientHitTest()
+  // point is (if present at all). See FrameView::NonClientHitTest()
   // for details.
   HitTestCallback non_client_hit_test_cb_;
 

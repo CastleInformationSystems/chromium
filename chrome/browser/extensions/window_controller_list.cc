@@ -6,15 +6,16 @@
 
 #include <algorithm>
 
-#include "base/containers/contains.h"
 #include "base/observer_list.h"
 #include "chrome/browser/extensions/api/tabs/windows_util.h"
-#include "chrome/browser/extensions/chrome_extension_function_details.h"
 #include "chrome/browser/extensions/window_controller_list_observer.h"
 #include "chrome/common/extensions/api/windows.h"
 #include "components/sessions/core/session_id.h"
 #include "extensions/browser/extension_function.h"
+#include "extensions/buildflags/buildflags.h"
 #include "ui/base/base_window.h"
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 
@@ -46,9 +47,18 @@ void WindowControllerList::RemoveExtensionWindow(WindowController* window) {
 }
 
 void WindowControllerList::NotifyWindowBoundsChanged(WindowController* window) {
-  if (base::Contains(windows_, window)) {
+  if (std::ranges::contains(windows_, window)) {
     for (auto& observer : observers_)
       observer.OnWindowBoundsChanged(window);
+  }
+}
+
+void WindowControllerList::NotifyWindowFocusChanged(WindowController* window,
+                                                    bool has_focus) {
+  if (std::ranges::contains(windows_, window)) {
+    for (auto& observer : observers_) {
+      observer.OnWindowFocusChanged(window, has_focus);
+    }
   }
 }
 
@@ -75,9 +85,6 @@ WindowController* WindowControllerList::FindWindowForFunctionByIdWithFilter(
   return nullptr;
 }
 
-#if !BUILDFLAG(IS_ANDROID)
-// TODO(crbug.com/371432155): Support on Android, specifically when
-// windows_util::CalledFromChildWindow() is available on Android.
 WindowController* WindowControllerList::CurrentWindowForFunction(
     ExtensionFunction* function) const {
   return CurrentWindowForFunctionWithFilter(function,
@@ -106,15 +113,18 @@ WindowController* WindowControllerList::CurrentWindowForFunctionWithFilter(
       return controller;
     }
 
+#if !BUILDFLAG(IS_ANDROID)
+    // TODO(crbug.com/371432155): Support on Android.
+    // windows_util::CalledFromChildWindow() checks native widgets for parents.
     if (windows_util::CalledFromChildWindow(function, controller)) {
       parent_window = controller;
     }
+#endif
 
     last_window = controller;
   }
 
   return parent_window ? parent_window : last_window;
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 }  // namespace extensions

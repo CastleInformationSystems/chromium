@@ -4,10 +4,10 @@
 
 #include "content/browser/service_worker/embedded_worker_instance.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "base/check_is_test.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -26,6 +26,7 @@
 #include "content/browser/network/cross_origin_embedder_policy_reporter.h"
 #include "content/browser/process_lock.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
+#include "content/browser/security/dip/document_isolation_policy_reporter.h"
 #include "content/browser/service_worker/service_worker_consts.h"
 #include "content/browser/service_worker/service_worker_content_settings_proxy_impl.h"
 #include "content/browser/service_worker/service_worker_context_core.h"
@@ -43,10 +44,12 @@
 #include "content/public/browser/hid_delegate.h"
 #include "content/public/browser/usb_delegate.h"
 #include "content/public/browser/web_ui_url_loader_factory.h"
+#include "content/public/common/child_process_id_util.h"
 #include "content/public/common/content_client.h"
+#include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/url_constants.h"
-#include "ipc/ipc_message.h"
+#include "ipc/constants.mojom.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "net/base/isolation_info.h"
 #include "net/base/network_isolation_key.h"
@@ -250,7 +253,7 @@ void EmbeddedWorkerInstance::Start(
     observer.OnStarting();
 
   // service_worker_route_id will be set later in SetupOnUIThread
-  params->service_worker_route_id = MSG_ROUTING_NONE;
+  params->service_worker_route_id = IPC::mojom::kRoutingIdNone;
   params->wait_for_debugger = false;
   params->subresource_loader_updater =
       subresource_loader_updater_.BindNewPipeAndPassReceiver();
@@ -303,6 +306,11 @@ void EmbeddedWorkerInstance::Start(
   const url::Origin origin = url::Origin::Create(params->script_url);
   ChildProcessSecurityPolicyImpl::GetInstance()->AddCommittedOrigin(process_id,
                                                                     origin);
+
+  // Pass the cross-origin isolated capability of the worker.
+  params->cross_origin_isolated =
+      rph->GetProcessLock().agent_cluster_key().IsCrossOriginIsolated() ||
+      rph->GetProcessLock().GetWebExposedIsolationInfo().is_isolated();
 
   rph->BindReceiver(client_.BindNewPipeAndPassReceiver());
   client_.set_disconnect_handler(
@@ -394,7 +402,7 @@ void EmbeddedWorkerInstance::Start(
   //
   // WebUI schemes are process isolated already. To isolate other sites, the
   // embedder can override ContentBrowserClient::ShouldLockProcessToSite().
-  if (rph->GetProcessLock().is_locked_to_site()) {
+  if (rph->GetProcessLock().IsLockedToSite()) {
     GetContentClient()
         ->browser()
         ->UpdateEnabledBlinkRuntimeFeaturesInIsolatedWorker(
@@ -402,7 +410,7 @@ void EmbeddedWorkerInstance::Start(
             params->forced_enabled_runtime_features);
   }
   CHECK(params->forced_enabled_runtime_features.empty() ||
-        rph->GetProcessLock().is_locked_to_site());
+        rph->GetProcessLock().IsLockedToSite());
 
   // TODO(crbug.com/40584626): Support changes to blink::RendererPreferences
   // while the worker is running.
@@ -580,7 +588,8 @@ void EmbeddedWorkerInstance::SendStartWorker(
 
   content_settings_ = std::make_unique<ServiceWorkerContentSettingsProxyImpl>(
       params->script_url, base::WrapRefCounted(context_->wrapper()),
-      params->content_settings_proxy.InitWithNewPipeAndPassReceiver());
+      params->content_settings_proxy.InitWithNewPipeAndPassReceiver(),
+      params->storage_key);
 
   const bool is_script_streaming = !params->installed_scripts_info.is_null();
   inflight_start_info_->start_worker_sent_time = base::TimeTicks::Now();
@@ -597,7 +606,12 @@ void EmbeddedWorkerInstance::SendStartWorker(
   if (!params->outside_fetch_client_settings_object) {
     params->outside_fetch_client_settings_object =
         blink::mojom::FetchClientSettingsObject::New(
-            network::mojom::ReferrerPolicy::kDefault,
+            []() {
+              auto policies = blink::mojom::PolicyContainerPolicies::New();
+              policies->referrer_policy =
+                  network::mojom::ReferrerPolicy::kDefault;
+              return policies;
+            }(),
             /*outgoing_referrer=*/params->script_url,
             blink::mojom::InsecureRequestsPolicy::kDoNotUpgrade);
   }
@@ -866,21 +880,26 @@ EmbeddedWorkerInstance::CreateFactoryBundle(
   const net::IsolationInfo& isolation_info =
       storage_key.ToPartialNetIsolationInfo();
 
+  DCHECK(factory_type ==
+             ContentBrowserClient::URLLoaderFactoryType::kServiceWorkerScript ||
+         factory_type == ContentBrowserClient::URLLoaderFactoryType::
+                             kServiceWorkerSubResource);
+
+  // TODO(crbug.com/447954811): Pass network_restrictions_id so script fetch
+  // can be restricted based on connection allowlist.
   network::mojom::URLLoaderFactoryParamsPtr factory_params =
       URLLoaderFactoryParamsHelper::CreateForWorker(
           rph, origin, isolation_info, std::move(coep_reporter),
           std::move(dip_reporter),
           static_cast<StoragePartitionImpl*>(rph->GetStoragePartition())
-              ->CreateAuthCertObserverForServiceWorker(rph->GetDeprecatedID()),
+              ->CreateURLLoaderNetworkObserverForServiceOrSharedWorker(
+                  ToOriginatingProcessId(rph->GetID()), origin),
           NetworkServiceDevToolsObserver::MakeSelfOwned(devtools_worker_token),
           std::move(client_security_state),
+          /*network_restrictions_id=*/std::nullopt,
           "EmbeddedWorkerInstance::CreateFactoryBundle",
-          /*require_cross_site_request_for_cookies=*/false);
-
-  DCHECK(factory_type ==
-             ContentBrowserClient::URLLoaderFactoryType::kServiceWorkerScript ||
-         factory_type == ContentBrowserClient::URLLoaderFactoryType::
-                             kServiceWorkerSubResource);
+          /*require_cross_site_request_for_cookies=*/false,
+          /*is_for_service_worker=*/true);
 
   // See if the default factory needs to be tweaked by the embedder.
   bool bypass_redirect_checks = false;
@@ -924,7 +943,7 @@ EmbeddedWorkerInstance::CreateFactoryBundle(
   GetContentClient()
       ->browser()
       ->RegisterNonNetworkSubresourceURLLoaderFactories(
-          rph->GetDeprecatedID(), MSG_ROUTING_NONE, origin,
+          rph->GetDeprecatedID(), IPC::mojom::kRoutingIdNone, origin,
           &non_network_factories);
 
   for (auto& pair : non_network_factories) {
@@ -940,7 +959,7 @@ EmbeddedWorkerInstance::CreateFactoryBundle(
     // redirects to data: URLs in ServiceWorkerGlobalScope
     // (https://crbug.com/1334249).
     if (scheme != url::kDataScheme &&
-        !base::Contains(GetServiceWorkerSchemes(), scheme)) {
+        !std::ranges::contains(GetServiceWorkerSchemes(), scheme)) {
       continue;
     }
 
@@ -1000,7 +1019,7 @@ int EmbeddedWorkerInstance::process_id() const {
 int EmbeddedWorkerInstance::worker_devtools_agent_route_id() const {
   if (devtools_proxy_)
     return devtools_proxy_->agent_route_id();
-  return MSG_ROUTING_NONE;
+  return IPC::mojom::kRoutingIdNone;
 }
 
 base::UnguessableToken EmbeddedWorkerInstance::WorkerDevtoolsId() const {

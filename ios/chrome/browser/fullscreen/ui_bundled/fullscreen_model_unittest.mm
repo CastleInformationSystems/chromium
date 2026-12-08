@@ -7,7 +7,7 @@
 #import "base/strings/sys_string_conversions.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/test/fullscreen_model_test_util.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/test/test_fullscreen_model_observer.h"
-#import "ios/chrome/browser/toolbar/ui_bundled/fullscreen/toolbars_size.h"
+#import "ios/chrome/browser/toolbar/legacy/ui_bundled/fullscreen/toolbars_size.h"
 #import "ios/web/common/features.h"
 #import "testing/platform_test.h"
 
@@ -325,4 +325,20 @@ TEST_F(FullscreenModelTest, ScrolledToTopAndBottom) {
   model()->SetYContentOffset(kContentHeight - kScrollViewHeight);
   EXPECT_FALSE(model()->is_scrolled_to_top());
   EXPECT_TRUE(model()->is_scrolled_to_bottom());
+}
+
+// Tests that after scrolling down a lot to enter fullscreen, scrolling
+// partially up as part of the same drag event exits fullscreen.
+TEST_F(FullscreenModelTest, ScrollDownThenUp) {
+  model()->SetScrollViewIsDragging(true);
+  model()->SetScrollViewIsScrolling(true);
+  EXPECT_EQ(observer().progress(), 1.0);
+  model()->SetYContentOffset(model()->GetYContentOffset() + kToolbarHeight * 3);
+  EXPECT_EQ(observer().progress(), 0);
+  // Simulate a direction change in the swipe.
+  model()->SetYContentOffset(model()->GetYContentOffset() - 5);
+  model()->SetYContentOffset(model()->GetYContentOffset() - kToolbarHeight);
+  EXPECT_EQ(observer().progress(), 1.0);
+  model()->SetScrollViewIsDragging(false);
+  model()->SetScrollViewIsScrolling(false);
 }

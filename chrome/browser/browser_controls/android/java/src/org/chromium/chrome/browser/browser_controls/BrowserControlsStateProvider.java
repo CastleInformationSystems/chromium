@@ -10,8 +10,10 @@ import androidx.annotation.IntDef;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.cc.input.BrowserControlsState;
 
+import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 
 /** An interface for retrieving and monitoring browser controls state. */
 @NullMarked
@@ -21,6 +23,7 @@ public interface BrowserControlsStateProvider {
      */
     @IntDef({ControlsPosition.TOP, ControlsPosition.BOTTOM, ControlsPosition.NONE})
     @Retention(RetentionPolicy.SOURCE)
+    @Target(ElementType.TYPE_USE)
     @interface ControlsPosition {
         /** Controls are top-anchored. */
         int TOP = 0;
@@ -75,21 +78,24 @@ public interface BrowserControlsStateProvider {
         default void onAndroidControlsVisibilityChanged(int visibility) {}
 
         /**
-         * Called when the visibility constraints of the controls are changed. Visibility here
-         * refers to if the browser is forcing the controls to be fully shown/hidden, which is not
-         * the same as the visibility of the controls container, which is observed by
-         * onAndroidControlsVisibilityChanged.
+         * Called when information relevant to OffsetTags change. This is usually from a change in
+         * visibility constraints of the controls, which would result in removing or creating new
+         * OffsetTags. Visibility here refers to if the browser is forcing the controls to be fully
+         * shown/hidden, which is not the same as the visibility of the controls container, which is
+         * observed by onAndroidControlsVisibilityChanged.
          *
          * @param oldOffsetTagsInfo the old OffsetTags for moving browser controls in viz.
          * @param offsetTagsInfo the new OffsetTags moving browser controls in viz. A null tag means
          *     the controls will no longer be moved by viz, which happens only when the browser is
          *     forcing the controls to be fully shown/hidden.
          * @param constraints the visibility constraints of the browser controls.
+         * @param shouldUpdateOffsets should the offset be updated with the renderer's offset.
          */
-        default void onControlsConstraintsChanged(
+        default void onOffsetTagsInfoChanged(
                 BrowserControlsOffsetTagsInfo oldOffsetTagsInfo,
                 BrowserControlsOffsetTagsInfo offsetTagsInfo,
-                @BrowserControlsState int constraints) {}
+                @BrowserControlsState int constraints,
+                boolean shouldUpdateOffsets) {}
 
         /** Called when the background color of the controls container changes. */
         default void onBottomControlsBackgroundColorChanged(@ColorInt int color) {}
@@ -116,6 +122,11 @@ public interface BrowserControlsStateProvider {
      *     height, this function returns the final height after animation completes.
      */
     int getTopControlsHeight();
+
+    /**
+     * @return The height of the toolbar's hairline.
+     */
+    int getTopControlsHairlineHeight();
 
     /**
      * @return The minimum visible height top controls can have in pixels.
@@ -159,13 +170,6 @@ public interface BrowserControlsStateProvider {
     boolean shouldAnimateBrowserControlsHeightChanges();
 
     /**
-     * @return Whether or not the browser should update it's property models with new offsets when
-     *     the controls' constraints change. This only needs to be done sometimes when BCIV is
-     *     enabled, to avoid seeing controls jumping/flickering.
-     */
-    boolean shouldUpdateOffsetsWhenConstraintsChange();
-
-    /**
      * @return The offset of the controls from the bottom of the screen.
      */
     int getBottomControlOffset();
@@ -195,4 +199,7 @@ public interface BrowserControlsStateProvider {
      */
     @ControlsPosition
     int getControlsPosition();
+
+    /** Returns whether the visibility is controlled by the browser. */
+    boolean isVisibilityForced();
 }

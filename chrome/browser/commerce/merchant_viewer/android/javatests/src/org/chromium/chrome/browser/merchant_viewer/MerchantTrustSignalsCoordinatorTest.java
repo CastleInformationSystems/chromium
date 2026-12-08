@@ -25,19 +25,22 @@ import androidx.test.filters.SmallTest;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
 import org.mockito.invocation.InvocationOnMock;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.mockito.stubbing.Answer;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.FeatureOverrides;
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
@@ -79,18 +82,13 @@ import java.util.concurrent.TimeUnit;
                 + "/0.8")
 public class MerchantTrustSignalsCoordinatorTest {
 
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private Context mMockContext;
 
     @Mock private Resources mMockResources;
 
     @Mock private MerchantTrustMessageScheduler mMockMerchantMessageScheduler;
-
-    @Mock private ObservableSupplier<Tab> mMockTabProvider;
-
     @Mock private Tab mMockTab;
-
-    @Mock private ObservableSupplier<Profile> mMockProfileSupplier;
-
     @Mock private Profile mMockProfile;
 
     @Mock private MerchantTrustMetrics mMockMetrics;
@@ -127,11 +125,14 @@ public class MerchantTrustSignalsCoordinatorTest {
 
     @Captor private ArgumentCaptor<Runnable> mOnBottomSheetDismissedCaptor;
 
+    private final SettableMonotonicObservableSupplier<Tab> mMockTabProvider =
+            ObservableSuppliers.createMonotonic();
+
     private static final String FAKE_HOST = "fake_host";
     private static final String DIFFERENT_HOST = "different_host";
     private static final String FAKE_URL = "fake_url";
 
-    private MerchantInfo mDummyMerchantTrustSignals =
+    private final MerchantInfo mDummyMerchantTrustSignals =
             new MerchantInfo(4.5f, 100, null, false, 0f, false, false);
     private MerchantTrustSignalsCoordinator mCoordinator;
     private String mSerializedTimestamps;
@@ -139,7 +140,6 @@ public class MerchantTrustSignalsCoordinatorTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
         doReturn(mMockResources).when(mMockContext).getResources();
         doReturn("").when(mMockContext).getString(anyInt());
         doReturn("").when(mMockResources).getQuantityString(anyInt(), anyInt(), any());
@@ -156,11 +156,9 @@ public class MerchantTrustSignalsCoordinatorTest {
                 .when(mMockMerchantTrustSignalsEvent)
                 .getTimestamp();
         doReturn(FAKE_HOST).when(mMockMerchantTrustSignalsEvent).getKey();
-        doReturn(mMockProfile).when(mMockProfileSupplier).get();
         doReturn(false).when(mMockProfile).isOffTheRecord();
         doReturn(FAKE_HOST).when(mMockGurl).getSpec();
-        doReturn(true).when(mMockTabProvider).hasValue();
-        doReturn(mMockTab).when(mMockTabProvider).get();
+        mMockTabProvider.set(mMockTab);
         doReturn(mMockWebContents).when(mMockTab).getWebContents();
         doAnswer((Answer<String>) invocation -> mSerializedTimestamps)
                 .when(mMockPrefService)
@@ -187,7 +185,7 @@ public class MerchantTrustSignalsCoordinatorTest {
                                 mMockMerchantMessageScheduler,
                                 mMockTabProvider,
                                 mMockMerchantTrustDataProvider,
-                                mMockProfileSupplier,
+                                ObservableSuppliers.createNonNull(mMockProfile),
                                 mMockMetrics,
                                 mMockDetailsTabCoordinator,
                                 mMockMerchantTrustStorageFactory));
@@ -202,6 +200,7 @@ public class MerchantTrustSignalsCoordinatorTest {
     @After
     public void tearDown() {
         mCoordinator.destroy();
+        Assert.assertFalse(mMockTabProvider.hasObservers());
         verify(mMockMerchantTrustStorageFactory, times(1)).destroy();
     }
 
@@ -602,7 +601,7 @@ public class MerchantTrustSignalsCoordinatorTest {
 
     private void setMockTrustSignalsData(MerchantInfo merchantInfo) {
         doAnswer(
-                        new Answer<Void>() {
+                        new Answer<>() {
                             @Override
                             public Void answer(InvocationOnMock invocation) {
                                 Callback callback = (Callback) invocation.getArguments()[2];
@@ -616,7 +615,7 @@ public class MerchantTrustSignalsCoordinatorTest {
 
     private void setMockTrustSignalsEventData(String hostname, MerchantTrustSignalsEvent event) {
         doAnswer(
-                        new Answer<Void>() {
+                        new Answer<>() {
                             @Override
                             public Void answer(InvocationOnMock invocation) {
                                 Callback callback = (Callback) invocation.getArguments()[1];

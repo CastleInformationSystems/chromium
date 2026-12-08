@@ -23,17 +23,13 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "third_party/blink/renderer/modules/indexeddb/idb_request.h"
 
 #include <memory>
 #include <optional>
 #include <utility>
 
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
@@ -43,6 +39,8 @@
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
 #include "mojo/public/cpp/bindings/pending_associated_remote.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/indexeddb/indexeddb.mojom-blink.h"
@@ -90,8 +88,9 @@ v8::Local<v8::ArrayBuffer> CreateArrayBuffer(
     base::span<const uint8_t> array_buffer_bytes) {
   v8::Local<v8::ArrayBuffer> array_buffer =
       v8::ArrayBuffer::New(isolate, array_buffer_bytes.size());
-  std::memcpy(array_buffer->GetBackingStore()->Data(),
-              array_buffer_bytes.data(), array_buffer_bytes.size());
+  UNSAFE_TODO(std::memcpy(array_buffer->GetBackingStore()->Data(),
+                          array_buffer_bytes.data(),
+                          array_buffer_bytes.size()));
   return array_buffer;
 }
 
@@ -100,16 +99,16 @@ mojom::blink::IDBReturnValuePtr CreateIDBReturnValuePtrWithBlob(
     v8::Isolate* isolate,
     v8::Local<v8::Value> v8_value) {
   NonThrowableExceptionState non_throwable_exception_state;
-  IDBValueWrapper wrapper(isolate, v8_value,
-                          SerializedScriptValue::SerializeOptions::kSerialize,
-                          non_throwable_exception_state);
+  IDBValueWrapper wrapper(
+      isolate, v8_value, SerializedScriptValue::SerializeOptions::kSerialize,
+      non_throwable_exception_state, /*backend_uses_sqlite=*/false);
   wrapper.set_wrapping_threshold_for_test(0);
   wrapper.DoneCloning();
 
   mojom::blink::IDBReturnValuePtr idb_return_value =
       mojom::blink::IDBReturnValue::New();
-  idb_return_value->value = std::make_unique<IDBValue>(wrapper.TakeWireBytes(),
-                                                       wrapper.TakeBlobInfo());
+  idb_return_value->value = std::move(wrapper).Build();
+
   idb_return_value->primary_key = IDBKey::CreateNone();
   return idb_return_value;
 }
@@ -119,12 +118,11 @@ std::unique_ptr<IDBValue> CreateIDBValueWithV8Value(
     v8::Isolate* isolate,
     v8::Local<v8::Value> v8_value) {
   NonThrowableExceptionState non_throwable_exception_state;
-  IDBValueWrapper wrapper(isolate, v8_value,
-                          SerializedScriptValue::SerializeOptions::kSerialize,
-                          non_throwable_exception_state);
+  IDBValueWrapper wrapper(
+      isolate, v8_value, SerializedScriptValue::SerializeOptions::kSerialize,
+      non_throwable_exception_state, /*backend_uses_sqlite=*/false);
   wrapper.DoneCloning();
-  return std::make_unique<IDBValue>(wrapper.TakeWireBytes(),
-                                    wrapper.TakeBlobInfo());
+  return std::move(wrapper).Build();
 }
 
 // Generates a batch of records to stream for a get all request.  Use the bool
@@ -153,8 +151,8 @@ Vector<mojom::blink::IDBRecordPtr> GenerateGetAllResults(
       String value_string = u"value_" + String::Number(next_id);
       Vector<char> value_bytes(value_string.Utf8());
       return_value = mojom::blink::IDBReturnValue::New();
-      return_value->value = std::make_unique<IDBValue>(std::move(value_bytes),
-                                                       Vector<WebBlobInfo>());
+      (return_value->value = std::make_unique<IDBValue>())
+          ->SetData(std::move(value_bytes));
       return_value->primary_key = IDBKey::CreateNone();
     }
 
@@ -185,8 +183,8 @@ IDBRecordArray ToIDBRecordArray(
         mojom::blink::IDBReturnValuePtr& idb_return_value =
             record->return_value;
         Vector<char> expected_value_bytes(idb_return_value->value->Data());
-        std::unique_ptr<IDBValue> expected_value = std::make_unique<IDBValue>(
-            std::move(expected_value_bytes), Vector<WebBlobInfo>());
+        std::unique_ptr<IDBValue> expected_value = std::make_unique<IDBValue>();
+        expected_value->SetData(std::move(expected_value_bytes));
 
         // Copy the injected primary key when it exists.
         if (idb_return_value->primary_key->IsValid()) {
@@ -195,7 +193,7 @@ IDBRecordArray ToIDBRecordArray(
               idb_return_value->key_path);
         }
 
-        record_array.values.emplace_back(std::move(expected_value));
+        record_array.values.push_back(std::move(expected_value));
       }
 
       if (record->index_key) {
@@ -300,8 +298,8 @@ class BackendDatabaseWithMockedClose
           pending_receiver)
       : receiver_(this, std::move(pending_receiver)) {
     receiver_.set_disconnect_handler(
-        WTF::BindOnce(&BackendDatabaseWithMockedClose::DatabaseDestroyed,
-                      base::Unretained(this)));
+        BindOnce(&BackendDatabaseWithMockedClose::DatabaseDestroyed,
+                 base::Unretained(this)));
   }
 
   void DatabaseDestroyed() { destroyed_ = true; }
@@ -359,7 +357,7 @@ class IDBRequestTest : public testing::Test {
 
     IDBKeyPath store_key_path("primaryKey");
     scoped_refptr<IDBObjectStoreMetadata> store_metadata = base::AdoptRef(
-        new IDBObjectStoreMetadata("store", kStoreId, store_key_path, true, 1));
+        new IDBObjectStoreMetadata("store", kStoreId, store_key_path, true));
     store_ = MakeGarbageCollected<IDBObjectStore>(store_metadata, transaction_);
   }
 
@@ -393,7 +391,9 @@ class IDBRequestTest : public testing::Test {
   }
 
   // Creates a new get all `IDBRequest` using `get_all_type` and
-  // `get_all_results`. Verifies the `IDBRequest` completes with
+  // `get_all_results`. The first element in `get_all_results` represents the
+  // synchronously available values; the others are used to simulate values
+  // passed through the sink. Verifies the `IDBRequest` completes with
   // `expected_results`.
   void TestGetAll(V8TestingScope& scope,
                   mojom::blink::IDBGetAllResultType get_all_type,
@@ -413,17 +413,29 @@ class IDBRequestTest : public testing::Test {
                            transaction_.Get(), IDBRequest::AsyncTraceState());
     mojo::AssociatedRemote<mojom::blink::IDBDatabaseGetAllResultSink>
         get_all_sink_remote;
-    request->OnGetAll(
-        get_all_type,
-        get_all_sink_remote.BindNewEndpointAndPassDedicatedReceiver());
 
-    // Stream batches of results to the request.
-    for (Vector<mojom::blink::IDBRecordPtr>& records : get_all_results) {
-      get_all_sink_remote->ReceiveResults(std::move(records),
-                                          /*done=*/false);
-    }
-    get_all_sink_remote->ReceiveResults(/*records=*/{}, /*done=*/true);
+    // Let the transaction transition to inactive. If we start firing results at
+    // it while still active, checks will fail.
     scope.PerformMicrotaskCheckpoint();
+
+    // Pass the first batch of results in OnGetAll.
+    Vector<mojom::blink::IDBRecordPtr> first_results;
+    if (!get_all_results.empty()) {
+      first_results = std::move(get_all_results[0]);
+    }
+    request->OnGetAll(
+        get_all_type, std::move(first_results),
+        get_all_results.size() <= 1
+            ? mojo::NullAssociatedReceiver()
+            : get_all_sink_remote.BindNewEndpointAndPassDedicatedReceiver());
+
+    // Stream remaining batches of results to the request.
+    for (wtf_size_t i = 1; i < get_all_results.size(); ++i) {
+      get_all_sink_remote->ReceiveResults(
+          std::move(get_all_results[i]),
+          /*done=*/get_all_results.size() == i + 1);
+    }
+
     platform_->RunUntilIdle();
 
     // Verify the request completes with the expected results.
@@ -936,6 +948,7 @@ TEST_F(IDBRequestTest, AbortGetAll) {
       get_all_sink_remote;
   request->OnGetAll(
       mojom::blink::IDBGetAllResultType::Values,
+      Vector<mojom::blink::IDBRecordPtr>(),
       get_all_sink_remote.BindNewEndpointAndPassDedicatedReceiver());
 
   // Abort the request and verify the results.
@@ -973,6 +986,7 @@ TEST_F(IDBRequestTest, AbortGetAllWhileReceivingValues) {
       get_all_sink_remote;
   request->OnGetAll(
       mojom::blink::IDBGetAllResultType::Values,
+      Vector<mojom::blink::IDBRecordPtr>(),
       get_all_sink_remote.BindNewEndpointAndPassDedicatedReceiver());
 
   // Stream a batch of results to the request.
@@ -1025,6 +1039,7 @@ TEST_F(IDBRequestTest, AbortGetAllWhileLoadingValues) {
       get_all_sink_remote;
   request->OnGetAll(
       mojom::blink::IDBGetAllResultType::Values,
+      Vector<mojom::blink::IDBRecordPtr>(),
       get_all_sink_remote.BindNewEndpointAndPassDedicatedReceiver());
 
   // Stream a batch of results to the request.  Include a blob value that

@@ -9,19 +9,20 @@
 #include <algorithm>
 #include <bit>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "base/check.h"
+#include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/containers/span_reader.h"
 #include "base/containers/span_writer.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
-#include "base/notimplemented.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/time/time.h"
@@ -30,7 +31,10 @@
 #include "bidding_and_auction_server_key_fetcher.h"
 #include "components/cbor/values.h"
 #include "components/cbor/writer.h"
-#include "content/browser/renderer_host/private_network_access_util.h"
+#include "content/browser/devtools/devtools_instrumentation.h"
+#include "content/browser/interest_group/auction_downloader_delegate.h"
+#include "content/browser/interest_group/data_decoder_manager.h"
+#include "content/browser/interest_group/devtools_enums.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/frame_tree_node_id.h"
 #include "content/services/auction_worklet/public/cpp/auction_downloader.h"
@@ -66,13 +70,18 @@ constexpr size_t kCompressionFormatSize = 1;  // bytes
 constexpr size_t kCborStringLengthSize = 4;   // bytes
 constexpr size_t kOhttpHeaderSize = 55;       // bytes
 
+struct IsolationIndex {
+  int compression_group_id;
+  int partition_id;
+};
+
 // Creates a single entry for the "arguments" array of a partition, with a
 // single tag and an array of values.
 cbor::Value MakeArgument(std::string_view tag, cbor::Value::ArrayValue data) {
   cbor::Value::MapValue argument;
 
   cbor::Value::ArrayValue tags;
-  tags.emplace_back(cbor::Value(tag));
+  tags.emplace_back(tag);
   argument.try_emplace(cbor::Value("tags"), cbor::Value(std::move(tags)));
   argument.try_emplace(cbor::Value("data"), std::move(data));
 
@@ -94,7 +103,7 @@ cbor::Value MakeArgument(std::string_view tag,
                          const std::set<std::string>& data) {
   cbor::Value::ArrayValue cbor_data;
   for (const auto& element : data) {
-    cbor_data.emplace_back(cbor::Value(element));
+    cbor_data.emplace_back(element);
   }
   return MakeArgument(tag, std::move(cbor_data));
 }
@@ -172,7 +181,7 @@ cbor::Value::MapValue BuildMapForPartition(
     cbor::Value::ArrayValue component_urls;
     for (const GURL& component_render_urls :
          *scoring_partition.component_render_urls) {
-      component_urls.emplace_back(cbor::Value(component_render_urls.spec()));
+      component_urls.emplace_back(component_render_urls.spec());
     }
     arguments.emplace_back(
         MakeArgument("adComponentRenderURLs", std::move(component_urls)));
@@ -182,6 +191,79 @@ cbor::Value::MapValue BuildMapForPartition(
                                  cbor::Value(std::move(arguments)));
 
   return partition_cbor_map;
+}
+
+// BiddingPartition overload of CollectContextualData().
+void CollectContextualData(
+    int compression_group_id,
+    const TrustedSignalsFetcher::BiddingPartition& bidding_partition,
+    std::map<std::string, std::vector<IsolationIndex>>&
+        contextual_data_ids_map) {
+  if (bidding_partition.buyer_tkv_signals != nullptr) {
+    contextual_data_ids_map[*bidding_partition.buyer_tkv_signals].emplace_back(
+        compression_group_id, bidding_partition.partition_id);
+  }
+}
+
+// ScoringPartition overload of CollectContextualData().
+void CollectContextualData(
+    int compression_group_id,
+    const TrustedSignalsFetcher::ScoringPartition& scoring_partition,
+    std::map<std::string, std::vector<IsolationIndex>>&
+        contextual_data_ids_map) {
+  if (scoring_partition.seller_tkv_signals != nullptr) {
+    contextual_data_ids_map[*scoring_partition.seller_tkv_signals].emplace_back(
+        compression_group_id, scoring_partition.partition_id);
+  }
+}
+
+void AddPerPartitionMetadata(
+    cbor::Value::MapValue& request_map_value,
+    size_t partition_count,
+    const std::map<std::string, std::vector<IsolationIndex>>&
+        contextual_data_ids_map) {
+  if (contextual_data_ids_map.empty()) {
+    return;
+  }
+
+  cbor::Value::MapValue partitioned_metadata_map;
+  cbor::Value::ArrayValue contextual_data_array;
+
+  for (const auto& signal_index_pair : contextual_data_ids_map) {
+    cbor::Value::MapValue contextual_data_map;
+
+    // Add signal string to `contextualData`.
+    contextual_data_map.try_emplace(cbor::Value("value"),
+                                    cbor::Value(signal_index_pair.first));
+
+    // The `ids` list is omitted if all partitions share the same contextual
+    // signal value. In other words, if a signal corresponds to a number of
+    // partitions less than the total, its entry in `contextualData` must
+    // include the `ids` list.
+    if (signal_index_pair.second.size() != partition_count) {
+      cbor::Value::ArrayValue ids_array;
+
+      for (const auto& index : signal_index_pair.second) {
+        cbor::Value::ArrayValue id_pair;
+        // Emplace compression group id and partition id in order.
+        id_pair.emplace_back(index.compression_group_id);
+        id_pair.emplace_back(index.partition_id);
+        ids_array.emplace_back(std::move(id_pair));
+      }
+
+      contextual_data_map.try_emplace(cbor::Value("ids"),
+                                      cbor::Value(std::move(ids_array)));
+    }
+
+    contextual_data_array.emplace_back(std::move(contextual_data_map));
+  }
+
+  partitioned_metadata_map.try_emplace(
+      cbor::Value("contextualData"),
+      cbor::Value(std::move(contextual_data_array)));
+  request_map_value.try_emplace(
+      cbor::Value("perPartitionMetadata"),
+      cbor::Value(std::move(partitioned_metadata_map)));
 }
 
 std::string CreateRequestBodyFromCbor(cbor::Value cbor_value) {
@@ -233,14 +315,27 @@ std::string BuildSignalsRequestBody(
                                 cbor::Value(std::move(metadata)));
 
   cbor::Value::ArrayValue partition_array;
+  size_t partition_count = 0;
+  // A map of `contextual_data` to indices for each partition, where
+  // the keys are signal strings and the values are lists of compression group
+  // id and partition id pair.
+  std::map<std::string, std::vector<IsolationIndex>> contextual_data_ids_map;
+
   for (const auto& group_pair : compression_groups) {
     int compression_group_id = group_pair.first;
     for (const auto& partition : group_pair.second) {
       cbor::Value::MapValue partition_cbor_map =
           BuildMapForPartition(compression_group_id, partition);
       partition_array.emplace_back(partition_cbor_map);
+      ++partition_count;
+
+      CollectContextualData(compression_group_id, partition,
+                            contextual_data_ids_map);
     }
   }
+
+  AddPerPartitionMetadata(request_map_value, partition_count,
+                          contextual_data_ids_map);
   request_map_value.emplace(cbor::Value("partitions"),
                             cbor::Value(std::move(partition_array)));
 
@@ -253,11 +348,13 @@ TrustedSignalsFetcher::BiddingPartition::BiddingPartition(
     int partition_id,
     const std::set<std::string>* interest_group_names,
     const std::set<std::string>* keys,
-    const base::Value::Dict* additional_params)
+    const base::DictValue* additional_params,
+    const std::string* buyer_tkv_signals)
     : partition_id(partition_id),
       interest_group_names(*interest_group_names),
       keys(*keys),
-      additional_params(*additional_params) {}
+      additional_params(*additional_params),
+      buyer_tkv_signals(buyer_tkv_signals) {}
 
 TrustedSignalsFetcher::BiddingPartition::BiddingPartition(BiddingPartition&&) =
     default;
@@ -272,11 +369,13 @@ TrustedSignalsFetcher::ScoringPartition::ScoringPartition(
     int partition_id,
     const GURL* render_url,
     const std::set<GURL>* component_render_urls,
-    const base::Value::Dict* additional_params)
+    const base::DictValue* additional_params,
+    const std::string* seller_tkv_signals)
     : partition_id(partition_id),
       render_url(*render_url),
       component_render_urls(*component_render_urls),
-      additional_params(*additional_params) {}
+      additional_params(*additional_params),
+      seller_tkv_signals(seller_tkv_signals) {}
 
 TrustedSignalsFetcher::ScoringPartition::ScoringPartition(ScoringPartition&&) =
     default;
@@ -304,8 +403,10 @@ TrustedSignalsFetcher::TrustedSignalsFetcher() = default;
 TrustedSignalsFetcher::~TrustedSignalsFetcher() = default;
 
 void TrustedSignalsFetcher::FetchBiddingSignals(
+    DataDecoderManager& data_decoder_manager,
     network::mojom::URLLoaderFactory* url_loader_factory,
     FrameTreeNodeId frame_tree_node_id,
+    base::flat_set<std::string> devtools_auction_ids,
     const url::Origin& main_frame_origin,
     network::mojom::IPAddressSpace ip_address_space,
     base::UnguessableToken network_partition_nonce,
@@ -315,16 +416,20 @@ void TrustedSignalsFetcher::FetchBiddingSignals(
     const std::map<int, std::vector<BiddingPartition>>& compression_groups,
     Callback callback) {
   EncryptRequestBodyAndStart(
-      url_loader_factory, frame_tree_node_id, main_frame_origin,
-      ip_address_space, network_partition_nonce, script_origin,
-      trusted_bidding_signals_url, bidding_and_auction_key,
+      data_decoder_manager, url_loader_factory,
+      InterestGroupAuctionFetchType::kBidderTrustedSignals, frame_tree_node_id,
+      std::move(devtools_auction_ids), main_frame_origin, ip_address_space,
+      network_partition_nonce, script_origin, trusted_bidding_signals_url,
+      bidding_and_auction_key,
       BuildSignalsRequestBody(main_frame_origin.host(), compression_groups),
       std::move(callback));
 }
 
 void TrustedSignalsFetcher::FetchScoringSignals(
+    DataDecoderManager& data_decoder_manager,
     network::mojom::URLLoaderFactory* url_loader_factory,
     FrameTreeNodeId frame_tree_node_id,
+    base::flat_set<std::string> devtools_auction_ids,
     const url::Origin& main_frame_origin,
     network::mojom::IPAddressSpace ip_address_space,
     base::UnguessableToken network_partition_nonce,
@@ -334,16 +439,21 @@ void TrustedSignalsFetcher::FetchScoringSignals(
     const std::map<int, std::vector<ScoringPartition>>& compression_groups,
     Callback callback) {
   EncryptRequestBodyAndStart(
-      url_loader_factory, frame_tree_node_id, main_frame_origin,
-      ip_address_space, network_partition_nonce, script_origin,
-      trusted_scoring_signals_url, bidding_and_auction_key,
+      data_decoder_manager, url_loader_factory,
+      InterestGroupAuctionFetchType::kSellerTrustedSignals, frame_tree_node_id,
+      std::move(devtools_auction_ids), main_frame_origin, ip_address_space,
+      network_partition_nonce, script_origin, trusted_scoring_signals_url,
+      bidding_and_auction_key,
       BuildSignalsRequestBody(main_frame_origin.host(), compression_groups),
       std::move(callback));
 }
 
 void TrustedSignalsFetcher::EncryptRequestBodyAndStart(
+    DataDecoderManager& data_decoder_manager,
     network::mojom::URLLoaderFactory* url_loader_factory,
+    InterestGroupAuctionFetchType fetch_type,
     FrameTreeNodeId frame_tree_node_id,
+    base::flat_set<std::string> devtools_auction_ids,
     const url::Origin& main_frame_origin,
     network::mojom::IPAddressSpace ip_address_space,
     base::UnguessableToken network_partition_nonce,
@@ -355,6 +465,14 @@ void TrustedSignalsFetcher::EncryptRequestBodyAndStart(
   DCHECK(!auction_downloader_);
   DCHECK(!callback_);
   trusted_signals_url_ = trusted_signals_url;
+
+  // Request a DataDecoder now to pre-warm it for when data is received.
+  decoder_handle_ =
+      data_decoder_manager.GetHandle(main_frame_origin, script_origin);
+  // Need to call GetService() to actually trigger creation of the underlying
+  // service.
+  decoder_handle_->data_decoder().GetService();
+
   callback_ = std::move(callback);
 
   uint32_t key_id = 0;
@@ -398,11 +516,8 @@ void TrustedSignalsFetcher::EncryptRequestBodyAndStart(
   auto client_security_state = network::mojom::ClientSecurityState::New();
   client_security_state->ip_address_space = ip_address_space;
   client_security_state->is_web_secure_context = true;
-  // This call is needed to respect the various features that affect the policy.
-  client_security_state->private_network_request_policy =
-      DerivePrivateNetworkRequestPolicy(
-          ip_address_space, /*is_web_secure_context=*/true,
-          PrivateNetworkRequestContext::kSubresource);
+  client_security_state->local_network_access_request_policy =
+      network::mojom::LocalNetworkAccessRequestPolicy::kBlock;
   trusted_params.client_security_state = std::move(client_security_state);
 
   auction_downloader_ = std::make_unique<auction_worklet::AuctionDownloader>(
@@ -414,13 +529,20 @@ void TrustedSignalsFetcher::EncryptRequestBodyAndStart(
       /*request_initiator=*/script_origin, std::move(trusted_params),
       base::BindOnce(&TrustedSignalsFetcher::OnRequestComplete,
                      base::Unretained(this)),
-      /*network_events_delegate=*/nullptr);
+      AuctionDownloaderDelegate::MaybeCreate(frame_tree_node_id));
   ohttp_context_ = std::make_unique<quiche::ObliviousHttpRequest::Context>(
       std::move(maybe_ciphertext_request_body).value().ReleaseContext());
+  if (frame_tree_node_id &&
+      devtools_instrumentation::NeedInterestGroupAuctionEvents(
+          frame_tree_node_id)) {
+    devtools_instrumentation::OnInterestGroupAuctionNetworkRequestCreated(
+        frame_tree_node_id, fetch_type, auction_downloader_->request_id(),
+        std::move(devtools_auction_ids).extract());
+  }
 }
 
 void TrustedSignalsFetcher::OnRequestComplete(
-    std::unique_ptr<std::string> response_body,
+    std::optional<std::string> response_body,
     scoped_refptr<net::HttpResponseHeaders> headers,
     std::optional<std::string> error) {
   // `auction_downloader_` is no longer needed.
@@ -438,7 +560,8 @@ void TrustedSignalsFetcher::OnRequestComplete(
   if (response_body->size() > 0u) {
     auto maybe_plaintext_response_body =
         quiche::ObliviousHttpResponse::CreateClientObliviousResponse(
-            std::move(*response_body), *ohttp_context_, kResponseMediaType);
+            std::move(response_body).value(), *ohttp_context_,
+            kResponseMediaType);
     // `ohttp_context_` is no longer needed.
     ohttp_context_.reset();
 
@@ -486,7 +609,7 @@ void TrustedSignalsFetcher::OnRequestComplete(
   }
 
   base::span<const uint8_t> cbor = remaining_span.first(cbor_length);
-  data_decoder::DataDecoder::ParseCborIsolated(
+  decoder_handle_->data_decoder().ParseCbor(
       cbor, base::BindOnce(&TrustedSignalsFetcher::OnCborParsed,
                            weak_ptr_factory_.GetWeakPtr()));
 }
@@ -509,10 +632,10 @@ TrustedSignalsFetcher::ParseDataDecoderResult(
     return base::unexpected(CreateError("Response body is not a map"));
   }
 
-  base::Value::Dict& dict = value_or_error->GetDict();
+  base::DictValue& dict = value_or_error->GetDict();
 
   // Get compression groups.
-  base::Value::List* compression_groups = dict.FindList("compressionGroups");
+  base::ListValue* compression_groups = dict.FindList("compressionGroups");
   if (!compression_groups) {
     return base::unexpected(
         CreateError("Response is missing compressionGroups array"));
@@ -552,7 +675,7 @@ TrustedSignalsFetcher::ParseCompressionGroup(
         base::StringPrintf("Compression group is not of type map")));
   }
 
-  base::Value::Dict& compression_group_dict = compression_group_value.GetDict();
+  base::DictValue& compression_group_dict = compression_group_value.GetDict();
   std::optional<int> compression_group_id_opt =
       compression_group_dict.FindInt("compressionGroupId");
   if (!compression_group_id_opt.has_value() || *compression_group_id_opt < 0) {

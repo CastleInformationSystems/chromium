@@ -41,6 +41,7 @@
 #include "components/signin/public/identity_manager/access_token_info.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_urls.h"
@@ -156,17 +157,11 @@ EduCoexistenceLoginHandler::EduCoexistenceLoginHandler(
   // Start observing IdentityManager.
   identity_manager->AddObserver(this);
 
-  OAuth2AccessTokenManager::ScopeSet scopes;
-  scopes.insert(GaiaConstants::kKidsSupervisionSetupChildOAuth2Scope);
-  scopes.insert(GaiaConstants::kAccountsReauthOAuth2Scope);
-  scopes.insert(GaiaConstants::kAuditRecordingOAuth2Scope);
-  scopes.insert(GaiaConstants::kClearCutOAuth2Scope);
-  scopes.insert(GaiaConstants::kKidManagementPrivilegedOAuth2Scope);
-
   // Start fetching oauth access token.
   access_token_fetcher_ =
       std::make_unique<signin::PrimaryAccountAccessTokenFetcher>(
-          "EduCoexistenceLoginHandler", identity_manager, scopes,
+          signin::OAuthConsumerId::kEduCoexistenceLoginHandler,
+          identity_manager,
           base::BindOnce(
               &EduCoexistenceLoginHandler::OnOAuthAccessTokensFetched,
               base::Unretained(this)),
@@ -261,7 +256,7 @@ void EduCoexistenceLoginHandler::OnOAuthAccessTokensFetched(
 }
 
 void EduCoexistenceLoginHandler::InitializeEduArgs(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   AllowJavascript();
 
   initialize_edu_args_callback_ = args[0].GetString();
@@ -282,7 +277,7 @@ void EduCoexistenceLoginHandler::InitializeEduArgs(
 void EduCoexistenceLoginHandler::SendInitializeEduArgs() {
   DCHECK(oauth_access_token_.has_value());
   DCHECK(initialize_edu_args_callback_.has_value());
-  base::Value::Dict params;
+  base::DictValue params;
 
   const std::string& app_locale = g_browser_process->GetApplicationLocale();
   params.Set("hl", app_locale);
@@ -327,14 +322,14 @@ void EduCoexistenceLoginHandler::SendInitializeEduArgs() {
   initialize_edu_args_callback_ = std::nullopt;
 }
 
-void EduCoexistenceLoginHandler::ConsentValid(const base::Value::List& args) {
+void EduCoexistenceLoginHandler::ConsentValid(const base::ListValue& args) {
   AllowJavascript();
   DCHECK(!in_error_state_);
   EduCoexistenceStateTracker::Get()->OnWebUiStateChanged(
       web_ui(), EduCoexistenceStateTracker::FlowResult::kConsentValid);
 }
 
-void EduCoexistenceLoginHandler::ConsentLogged(const base::Value::List& args) {
+void EduCoexistenceLoginHandler::ConsentLogged(const base::ListValue& args) {
   if (args.size() == 0) {
     return;
   }
@@ -343,7 +338,7 @@ void EduCoexistenceLoginHandler::ConsentLogged(const base::Value::List& args) {
 
   account_added_callback_ = args[0].GetString();
 
-  const base::Value::List& arguments = args[1].GetList();
+  const base::ListValue& arguments = args[1].GetList();
 
   edu_account_email_ = arguments[0].GetString();
   terms_of_service_version_number_ = arguments[1].GetString();
@@ -353,7 +348,7 @@ void EduCoexistenceLoginHandler::ConsentLogged(const base::Value::List& args) {
                                                      edu_account_email_);
 }
 
-void EduCoexistenceLoginHandler::OnError(const base::Value::List& args) {
+void EduCoexistenceLoginHandler::OnError(const base::ListValue& args) {
   AllowJavascript();
   if (args.size() == 0) {
     return;

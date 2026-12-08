@@ -86,25 +86,25 @@ ScopedJavaLocalRef<jobjectArray> ToJavaArrayOfContentCaptureFrame(
         ToJavaObjectOfContentCaptureFrame(env, session[i], offset_y);
     env->SetObjectArrayElement(joa, i, item.obj());
   }
-  return ScopedJavaLocalRef<jobjectArray>(env, joa);
+  return ScopedJavaLocalRef<jobjectArray>::Adopt(env, joa);
 }
 
 }  // namespace
 
-static jlong JNI_OnscreenContentProvider_Init(
+static int64_t JNI_OnscreenContentProvider_Init(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& jcaller,
-    const base::android::JavaParamRef<jobject>& jwebContents) {
-  auto* web_contents = content::WebContents::FromJavaWebContents(jwebContents);
+    const base::android::JavaRef<jobject>& obj,
+    const base::android::JavaRef<jobject>& jweb_contents) {
+  auto* web_contents = content::WebContents::FromJavaWebContents(jweb_contents);
   DCHECK(web_contents);
   auto* provider = new content_capture::OnscreenContentProviderAndroid(
-      env, jcaller, web_contents);
+      env, obj, web_contents);
   return reinterpret_cast<intptr_t>(provider);
 }
 
 OnscreenContentProviderAndroid::OnscreenContentProviderAndroid(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& jobject,
+    const jni_zero::JavaRef<jobject>& jobject,
     content::WebContents* web_contents)
     : java_ref_(jobject) {
   AttachToWebContents(web_contents);
@@ -230,6 +230,41 @@ void OnscreenContentProviderAndroid::DidUpdateFavicon(
   Java_OnscreenContentProvider_didUpdateFavicon(env, java_ref_, jdata);
 }
 
+void OnscreenContentProviderAndroid::DidUpdateSensitivityScore(
+    const GURL& url,
+    float sensitivity_score) {
+  JNIEnv* env = AttachCurrentThread();
+  DCHECK(java_ref_.obj());
+
+  Java_OnscreenContentProvider_didUpdateSensitivityScore(
+      env, java_ref_, ConvertUTF8ToJavaString(env, url.spec()),
+      static_cast<float>(sensitivity_score));
+}
+
+void OnscreenContentProviderAndroid::DidUpdateLanguageDetails(
+    const GURL& url,
+    const std::string& detected_language,
+    float language_confidence) {
+  JNIEnv* env = AttachCurrentThread();
+  if (!java_ref_.obj()) {
+    return;
+  }
+
+  Java_OnscreenContentProvider_didUpdateLanguageDetails(
+      env, java_ref_, base::android::ConvertUTF8ToJavaString(env, url.spec()),
+      base::android::ConvertUTF8ToJavaString(env, detected_language),
+      static_cast<float>(language_confidence));
+}
+
+void OnscreenContentProviderAndroid::ClearContentCaptureMetadata() {
+  JNIEnv* env = AttachCurrentThread();
+  if (!java_ref_.obj()) {
+    return;
+  }
+
+  Java_OnscreenContentProvider_clearContentCaptureMetadata(env, java_ref_);
+}
+
 bool OnscreenContentProviderAndroid::ShouldCapture(const GURL& url) {
   JNIEnv* env = AttachCurrentThread();
   return Java_OnscreenContentProvider_shouldCapture(
@@ -242,7 +277,7 @@ ScopedJavaLocalRef<jobject> OnscreenContentProviderAndroid::GetJavaObject() {
 
 void OnscreenContentProviderAndroid::OnWebContentsChanged(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& jweb_contents) {
+    const base::android::JavaRef<jobject>& jweb_contents) {
   if (auto* web_contents =
           content::WebContents::FromJavaWebContents(jweb_contents)) {
     AttachToWebContents(web_contents);
@@ -277,3 +312,7 @@ content::WebContents* OnscreenContentProviderAndroid::GetWebContents() {
 }
 
 }  // namespace content_capture
+
+DEFINE_JNI(ContentCaptureData)
+DEFINE_JNI(ContentCaptureFrame)
+DEFINE_JNI(OnscreenContentProvider)

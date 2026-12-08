@@ -10,7 +10,7 @@
 
 #include "base/check.h"
 #include "base/check_is_test.h"
-#include "base/containers/contains.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/unguessable_token.h"
@@ -126,8 +126,8 @@ void DocumentScanAPIHandler::SimpleScan(
     scoped_refptr<const Extension> extension,
     const std::vector<std::string>& mime_types,
     SimpleScanCallback callback) {
-  auto runner =
-      std::make_unique<SimpleScanRunner>(std::move(extension), document_scan_);
+  auto runner = std::make_unique<SimpleScanRunner>(
+      browser_context_, std::move(extension), document_scan_);
   SimpleScanRunner* raw_runner = runner.get();
   raw_runner->Start(
       std::move(mime_types),
@@ -154,11 +154,11 @@ void DocumentScanAPIHandler::GetScannerList(
   bool approved = state.discovery_approved && user_gesture;
 
   auto discovery_runner = std::make_unique<ScannerDiscoveryRunner>(
-      native_window, browser_context_, std::move(extension), document_scan_);
+      native_window, browser_context_, std::move(extension));
 
   ScannerDiscoveryRunner* raw_runner = discovery_runner.get();
   raw_runner->Start(
-      approved, crosapi::mojom::ScannerEnumFilter::From(filter),
+      approved, std::move(filter),
       base::BindOnce(&DocumentScanAPIHandler::OnScannerListReceived,
                      weak_ptr_factory_.GetWeakPtr(),
                      std::move(discovery_runner), std::move(callback)));
@@ -167,9 +167,7 @@ void DocumentScanAPIHandler::GetScannerList(
 void DocumentScanAPIHandler::OnScannerListReceived(
     std::unique_ptr<ScannerDiscoveryRunner> runner,
     GetScannerListCallback callback,
-    crosapi::mojom::GetScannerListResponsePtr mojo_response) {
-  auto api_response =
-      std::move(mojo_response).To<api::document_scan::GetScannerListResponse>();
+    api::document_scan::GetScannerListResponse response) {
   // Clear all the previously valid tokens and handles.  The backend has closed
   // any open handles and canceled any active jobs when this extension called
   // GetScannerList.
@@ -184,13 +182,13 @@ void DocumentScanAPIHandler::OnScannerListReceived(
   // denied the discovery dialog or the backend refused to do discovery.  Treat
   // both cases as not approved so the user will be prompted again.
   state.discovery_approved =
-      api_response.result != api::document_scan::OperationResult::kAccessDenied;
+      response.result != api::document_scan::OperationResult::kAccessDenied;
 
-  for (auto& scanner : api_response.scanners) {
+  for (auto& scanner : response.scanners) {
     state.active_scanner_ids[scanner.scanner_id] = {.name = scanner.name};
   }
 
-  std::move(callback).Run(std::move(api_response));
+  std::move(callback).Run(std::move(response));
 }
 
 void DocumentScanAPIHandler::OpenScanner(
@@ -198,7 +196,7 @@ void DocumentScanAPIHandler::OpenScanner(
     const std::string& scanner_id,
     OpenScannerCallback callback) {
   const ExtensionState& state = extension_state_[extension->id()];
-  if (!base::Contains(state.active_scanner_ids, scanner_id)) {
+  if (!state.active_scanner_ids.contains(scanner_id)) {
     auto response = crosapi::mojom::OpenScannerResponse::New();
     response->scanner_id = scanner_id;
     response->result = crosapi::mojom::ScannerOperationResult::kInvalid;
@@ -230,7 +228,7 @@ void DocumentScanAPIHandler::OnOpenScannerResponse(
   }
 
   ExtensionState& state = extension_state_[extension_id];
-  if (!base::Contains(state.active_scanner_ids, scanner_id)) {
+  if (!state.active_scanner_ids.contains(scanner_id)) {
     response_out.result = api::document_scan::OperationResult::kInvalid;
     std::move(callback).Run(std::move(response_out));
     return;
@@ -268,7 +266,7 @@ void DocumentScanAPIHandler::GetOptionGroups(
     GetOptionGroupsCallback callback) {
   // Ensure this scanner is allocated to this extension.
   ExtensionState& state = extension_state_[extension->id()];
-  if (!base::Contains(state.scanner_handles, scanner_handle)) {
+  if (!state.scanner_handles.contains(scanner_handle)) {
     auto response = crosapi::mojom::GetOptionGroupsResponse::New();
     response->scanner_handle = scanner_handle;
     response->result = crosapi::mojom::ScannerOperationResult::kInvalid;
@@ -295,7 +293,7 @@ void DocumentScanAPIHandler::CloseScanner(
     CloseScannerCallback callback) {
   // Ensure this scanner is allocated to this extension.
   ExtensionState& state = extension_state_[extension->id()];
-  if (!base::Contains(state.scanner_handles, scanner_handle)) {
+  if (!state.scanner_handles.contains(scanner_handle)) {
     auto response = crosapi::mojom::CloseScannerResponse::New();
     response->scanner_handle = scanner_handle;
     response->result = crosapi::mojom::ScannerOperationResult::kInvalid;
@@ -337,7 +335,7 @@ void DocumentScanAPIHandler::SetOptions(
     SetOptionsCallback callback) {
   // Ensure this scanner is allocated to this extension.
   ExtensionState& state = extension_state_[extension->id()];
-  if (!base::Contains(state.scanner_handles, scanner_handle)) {
+  if (!state.scanner_handles.contains(scanner_handle)) {
     auto response = crosapi::mojom::SetOptionsResponse::New();
     response->scanner_handle = scanner_handle;
     for (const auto& option : options_in) {
@@ -454,7 +452,7 @@ void DocumentScanAPIHandler::StartScan(
   ExtensionState& state = extension_state_[extension->id()];
   auto handle_it = state.scanner_handles.find(scanner_handle);
   if (handle_it == state.scanner_handles.end() ||
-      !base::Contains(state.active_scanner_ids, handle_it->second)) {
+      !state.active_scanner_ids.contains(handle_it->second)) {
     auto response = crosapi::mojom::StartPreparedScanResponse::New();
     response->scanner_handle = scanner_handle;
     response->result = crosapi::mojom::ScannerOperationResult::kInvalid;

@@ -14,6 +14,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/check.h"
@@ -22,14 +23,12 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/functional/overloaded.h"
 #include "base/memory/raw_ptr.h"
 #include "base/rand_util.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/strings/to_string.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
@@ -46,7 +45,6 @@
 #include "components/attribution_reporting/test_utils.h"
 #include "components/attribution_reporting/trigger_config.h"
 #include "content/browser/attribution_reporting/aggregatable_debug_report.h"
-#include "content/browser/attribution_reporting/attribution_features.h"
 #include "content/browser/attribution_reporting/attribution_report.h"
 #include "content/browser/attribution_reporting/attribution_reporting.pb.h"
 #include "content/browser/attribution_reporting/attribution_resolver_impl.h"
@@ -60,16 +58,14 @@
 #include "content/browser/attribution_reporting/test/configurable_storage_delegate.h"
 #include "content/public/browser/attribution_data_model.h"
 #include "net/base/schemeful_site.h"
-#include "services/network/public/cpp/features.h"
 #include "sql/database.h"
 #include "sql/meta_table.h"
 #include "sql/recovery.h"
-#include "sql/sql_features.h"
 #include "sql/statement.h"
 #include "sql/test/scoped_error_expecter.h"
 #include "sql/test/test_helpers.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -85,7 +81,6 @@ using ::testing::AllOf;
 using ::testing::ElementsAre;
 using ::testing::Field;
 using ::testing::IsEmpty;
-using ::testing::Key;
 using ::testing::Pair;
 using ::testing::Property;
 using ::testing::SizeIs;
@@ -299,6 +294,13 @@ class AttributionStorageSqlTest : public testing::Test {
   void AddReportToStorage() {
     storage_->StoreSource(SourceBuilder().Build());
     storage_->MaybeCreateAndStoreReport(DefaultTrigger());
+  }
+
+  void AddEventAndAggregatableReportsToStorage() {
+    storage_->StoreSource(
+        TestAggregatableSourceProvider().GetBuilder().Build());
+    storage_->MaybeCreateAndStoreReport(
+        DefaultAggregatableTriggerBuilder().Build());
   }
 
   void ExpectAllTablesEmpty() {
@@ -874,7 +876,7 @@ TEST_F(AttributionStorageSqlTest, CantOpenDb_NoCrash) {
           std::make_unique<ConfigurableStorageDelegate>());
 
   StoreSourceResult result = storage->StoreSource(SourceBuilder().Build());
-  ASSERT_TRUE(absl::holds_alternative<StoreSourceResult::InternalError>(
+  ASSERT_TRUE(std::holds_alternative<StoreSourceResult::InternalError>(
       result.result()));
   EXPECT_EQ(AttributionTrigger::EventLevelResult::kInternalError,
             storage->MaybeCreateAndStoreReport(DefaultTrigger())
@@ -918,10 +920,6 @@ TEST_F(AttributionStorageSqlTest, DBinitializationSucceeds_HistogramsRecorded) {
                                   AttributionStorageSql::InitStatus::kSuccess,
                                   1);
     EXPECT_GT(histograms.GetTotalSum("Conversions.Storage.Sql.FileSize2"), 0);
-    // The per source histogram should not be recorded when there is no sources
-    // in the db.
-    histograms.ExpectTotalCount("Conversions.Storage.Sql.FileSize2.PerSource",
-                                0u);
   }
   {
     base::HistogramTester histograms;
@@ -939,9 +937,6 @@ TEST_F(AttributionStorageSqlTest, DBinitializationSucceeds_HistogramsRecorded) {
     int64_t file_size =
         histograms.GetTotalSum("Conversions.Storage.Sql.FileSize2");
     EXPECT_GT(file_size, 0);
-    int64_t file_size_per_source =
-        histograms.GetTotalSum("Conversions.Storage.Sql.FileSize2.PerSource");
-    EXPECT_EQ(file_size_per_source, file_size * 1024 / 2);
   }
 }
 
@@ -1074,14 +1069,7 @@ TEST_F(AttributionStorageSqlTest, ExpiredImpressionWithSentConversion_Deleted) {
 TEST_F(AttributionStorageSqlTest, DeleteAggregatableAttributionReport) {
   OpenDatabase();
 
-  storage()->StoreSource(TestAggregatableSourceProvider().GetBuilder().Build());
-
-  EXPECT_THAT(storage()->MaybeCreateAndStoreReport(
-                  DefaultAggregatableTriggerBuilder().Build()),
-              AllOf(CreateReportEventLevelStatusIs(
-                        AttributionTrigger::EventLevelResult::kSuccess),
-                    CreateReportAggregatableStatusIs(
-                        AttributionTrigger::AggregatableResult::kSuccess)));
+  AddEventAndAggregatableReportsToStorage();
 
   std::vector<AttributionReport> reports =
       storage()->GetAttributionReports(base::Time::Max());
@@ -1099,54 +1087,11 @@ TEST_F(AttributionStorageSqlTest, DeleteAggregatableAttributionReport) {
   CloseDatabase();
 }
 
-TEST_F(AttributionStorageSqlTest, NegativeTriggerMoment_HistogramRecorded) {
-  const char sql[] = "UPDATE sources SET source_time=?";
-  base::HistogramTester histograms;
-
-  OpenDatabase();
-
-  storage()->StoreSource(TestAggregatableSourceProvider().GetBuilder().Build());
-
-  CloseDatabase();
-
-  {
-    sql::Database raw_db(sql::test::kTestTag);
-    ASSERT_TRUE(raw_db.Open(db_path()));
-
-    sql::Statement statement(raw_db.GetUniqueStatement(sql));
-    statement.BindTime(0, base::Time::Now() + base::Hours(1));
-    ASSERT_TRUE(statement.Run());
-  }
-
-  OpenDatabase();
-
-  EXPECT_THAT(storage()->MaybeCreateAndStoreReport(
-                  DefaultAggregatableTriggerBuilder().Build()),
-              AllOf(CreateReportEventLevelStatusIs(
-                        AttributionTrigger::EventLevelResult::kSuccess),
-                    CreateReportAggregatableStatusIs(
-                        AttributionTrigger::AggregatableResult::kSuccess)));
-  histograms.ExpectUniqueSample("Conversions.TriggerTimeLessThanSourceTime", 1,
-                                1);
-
-  CloseDatabase();
-}
-
 TEST_F(AttributionStorageSqlTest,
        ExpiredSourceWithPendingAggregatableAttribution_NotDeleted) {
   OpenDatabase();
 
-  storage()->StoreSource(TestAggregatableSourceProvider()
-                             .GetBuilder()
-                             .SetExpiry(base::Milliseconds(3))
-                             .Build());
-
-  EXPECT_THAT(storage()->MaybeCreateAndStoreReport(
-                  DefaultAggregatableTriggerBuilder().Build()),
-              AllOf(CreateReportEventLevelStatusIs(
-                        AttributionTrigger::EventLevelResult::kSuccess),
-                    CreateReportAggregatableStatusIs(
-                        AttributionTrigger::AggregatableResult::kSuccess)));
+  AddEventAndAggregatableReportsToStorage();
 
   std::vector<AttributionReport> reports =
       storage()->GetAttributionReports(base::Time::Max());
@@ -1530,15 +1475,21 @@ TEST_F(AttributionStorageSqlTest,
 
   OpenDatabase();
 
-  EXPECT_THAT(storage()->GetActiveSources(),
-              UnorderedElementsAre(
-                  AllOf(Property(&StoredSource::source_event_id, 1u),
-                        Property(&StoredSource::trigger_specs,
-                                 ElementsAre(Key(0), Key(1), Key(2), Key(3),
-                                             Key(4), Key(5), Key(6), Key(7)))),
-                  AllOf(Property(&StoredSource::source_event_id, 2u),
-                        Property(&StoredSource::trigger_specs,
-                                 ElementsAre(Key(0), Key(1))))));
+  EXPECT_THAT(
+      storage()->GetActiveSources(),
+      UnorderedElementsAre(
+          AllOf(
+              Property(&StoredSource::source_event_id, 1u),
+              Property(
+                  &StoredSource::trigger_data,
+                  Property(&attribution_reporting::TriggerDataSet::trigger_data,
+                           ElementsAre(0, 1, 2, 3, 4, 5, 6, 7)))),
+          AllOf(
+              Property(&StoredSource::source_event_id, 2u),
+              Property(
+                  &StoredSource::trigger_data,
+                  Property(&attribution_reporting::TriggerDataSet::trigger_data,
+                           ElementsAre(0, 1))))));
 }
 
 // Having the missing field default to the correct value allows us to avoid a
@@ -1606,7 +1557,7 @@ TEST_F(AttributionStorageSqlTest,
        InvalidEventLevelMetadata_FailsDeserialization) {
   const struct {
     const char* desc;
-    absl::variant<AttributionEventLevelMetadataRecord, std::string> record;
+    std::variant<AttributionEventLevelMetadataRecord, std::string> record;
     bool valid;
   } kTestCases[] = {
       {
@@ -1652,13 +1603,13 @@ TEST_F(AttributionStorageSqlTest,
     CloseDatabase();
 
     std::string metadata =
-        absl::visit(base::Overloaded{
-                        [](const AttributionEventLevelMetadataRecord& record) {
-                          return SerializeReportMetadata(record);
-                        },
-                        [](const std::string& str) { return str; },
-                    },
-                    test_case.record);
+        std::visit(absl::Overload{
+                       [](const AttributionEventLevelMetadataRecord& record) {
+                         return SerializeReportMetadata(record);
+                       },
+                       [](const std::string& str) { return str; },
+                   },
+                   test_case.record);
 
     StoreAttributionReport(AttributionReportRecord{
         .report_id = 1,
@@ -1696,7 +1647,7 @@ TEST_F(AttributionStorageSqlTest,
        InvalidAggregatableMetadata_FailsDeserialization) {
   const struct {
     const char* desc;
-    absl::variant<AttributionAggregatableMetadataRecord, std::string> record;
+    std::variant<AttributionAggregatableMetadataRecord, std::string> record;
     bool valid;
   } kTestCases[] = {
       {
@@ -1901,14 +1852,14 @@ TEST_F(AttributionStorageSqlTest,
     ASSERT_THAT(sources, SizeIs(1));
     CloseDatabase();
 
-    std::string metadata = absl::visit(
-        base::Overloaded{
-            [](const AttributionAggregatableMetadataRecord& record) {
-              return SerializeReportMetadata(record);
-            },
-            [](const std::string& str) { return str; },
-        },
-        test_case.record);
+    std::string metadata =
+        std::visit(absl::Overload{
+                       [](const AttributionAggregatableMetadataRecord& record) {
+                         return SerializeReportMetadata(record);
+                       },
+                       [](const std::string& str) { return str; },
+                   },
+                   test_case.record);
 
     StoreAttributionReport(AttributionReportRecord{
         .report_id = 1,
@@ -1946,8 +1897,7 @@ TEST_F(AttributionStorageSqlTest,
        InvalidNullAggregatableMetadata_FailsDeserialization) {
   const struct {
     const char* desc;
-    absl::variant<AttributionNullAggregatableMetadataRecord, std::string>
-        record;
+    std::variant<AttributionNullAggregatableMetadataRecord, std::string> record;
     bool valid;
   } kTestCases[] = {
       {
@@ -2008,8 +1958,8 @@ TEST_F(AttributionStorageSqlTest,
     ASSERT_THAT(sources, SizeIs(1));
     CloseDatabase();
 
-    std::string metadata = absl::visit(
-        base::Overloaded{
+    std::string metadata = std::visit(
+        absl::Overload{
             [](const AttributionNullAggregatableMetadataRecord& record) {
               return SerializeReportMetadata(record);
             },
@@ -2420,7 +2370,11 @@ TEST_F(AttributionStorageSqlTest,
                                AttributionStorageSql::ReportCorruptionStatus::
                                    kSourceInvalidAggregatableNamedBudgets,
                                2);
-  histograms.ExpectTotalCount("Conversions.CorruptReportsInDatabase5", 31);
+  histograms.ExpectBucketCount("Conversions.CorruptReportsInDatabase5",
+                               AttributionStorageSql::ReportCorruptionStatus::
+                                   kSourceInvalidEventReportWindows,
+                               1);
+  histograms.ExpectTotalCount("Conversions.CorruptReportsInDatabase5", 32);
 }
 
 TEST_F(AttributionStorageSqlTest, SourceRemainingAggregatableBudget) {
@@ -2688,8 +2642,6 @@ TEST_F(AttributionStorageSqlTest, MaxImpressionsPerOrigin_LimitsStorage) {
   OpenDatabase();
   delegate()->set_max_sources_per_origin(2);
 
-  base::HistogramTester histograms;
-
   ASSERT_EQ(storage()
                 ->StoreSource(SourceBuilder()
                                   .SetSourceEventId(3)
@@ -2732,15 +2684,6 @@ TEST_F(AttributionStorageSqlTest, MaxImpressionsPerOrigin_LimitsStorage) {
                 .status(),
             StorableSource::Result::kInsufficientSourceCapacity);
 
-  int64_t file_size = histograms.GetTotalSum(
-      "Conversions.Storage.Sql.FileSizeSourcesPerOriginLimitReached2");
-  EXPECT_GT(file_size, 0);
-
-  int64_t file_size_per_source = histograms.GetTotalSum(
-      "Conversions.Storage.Sql.FileSizeSourcesPerOriginLimitReached2."
-      "PerSource");
-  EXPECT_EQ(file_size_per_source, file_size * 1024 / 2);
-
   ASSERT_THAT(storage()->GetActiveSources(),
               ElementsAre(SourceEventIdIs(5u), SourceEventIdIs(6u)));
 }
@@ -2769,6 +2712,38 @@ TEST_F(AttributionStorageSqlTest, ClearData_OsRegistrationsDataDeleted) {
                        /*filter=*/base::NullCallback(),
                        /*delete_rate_limit_data=*/false);
   EXPECT_THAT(storage()->GetAllDataKeys(), IsEmpty());
+}
+
+TEST_F(AttributionStorageSqlTest, UniqueReportingOriginsCounted) {
+  OpenDatabase();
+
+  auto s1 =
+      SourceBuilder()
+          .SetReportingOrigin(*SuitableOrigin::Deserialize("https://a.test"))
+          .Build();
+  auto s2 =
+      SourceBuilder()
+          .SetReportingOrigin(*SuitableOrigin::Deserialize("https://b.test"))
+          .Build();
+  auto s3 =
+      SourceBuilder()
+          .SetReportingOrigin(*SuitableOrigin::Deserialize("https://b.test"))
+          .Build();
+  storage()->StoreSource(s1);
+  storage()->StoreSource(s2);
+  storage()->StoreSource(s3);
+
+  storage()->StoreOsRegistrations(
+      {url::Origin::Create(GURL("https://c.test"))});
+  CloseDatabase();
+
+  base::HistogramTester histograms;
+
+  OpenDatabase();
+  EXPECT_THAT(storage()->GetActiveSources(), SizeIs(3));
+  CloseDatabase();
+
+  histograms.ExpectUniqueSample("Conversions.DistinctReportingOrigins", 3, 1);
 }
 
 }  // namespace

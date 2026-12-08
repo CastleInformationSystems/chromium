@@ -59,16 +59,16 @@ export class SpComponentsDemoElement extends CrLitElement {
     };
   }
 
-  protected hideBackButton_: boolean = true;
-  protected itemSize_: CrUrlListItemSize = CrUrlListItemSize.COMPACT;
-  protected itemSizeOptions_: CrUrlListItemSize[] = [
+  protected accessor hideBackButton_: boolean = true;
+  protected accessor itemSize_: CrUrlListItemSize = CrUrlListItemSize.COMPACT;
+  protected accessor itemSizeOptions_: CrUrlListItemSize[] = [
     CrUrlListItemSize.COMPACT,
     CrUrlListItemSize.MEDIUM,
     CrUrlListItemSize.LARGE,
   ];
-  protected showBadges_: boolean = false;
-  protected urlCount_: number = 15;
-  protected urls_: UrlItem[] = [];
+  protected accessor showBadges_: boolean = false;
+  protected accessor urlCount_: number = 15;
+  protected accessor urls_: UrlItem[] = [];
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
@@ -92,20 +92,26 @@ export class SpComponentsDemoElement extends CrLitElement {
     return urls;
   }
 
-  protected onItemSizeChanged_() {
+  protected onItemSizeChange_() {
     this.itemSize_ = this.$.itemSizeSelect.value as CrUrlListItemSize;
   }
 
-  protected onUrlCountChanged_() {
+  protected onUrlCountCrSliderValueChanged_() {
     this.urlCount_ = this.$.urlCountSlider.value;
   }
 
-  protected onHideBackButtonChanged_(e: CustomEvent<{value: boolean}>) {
+  protected onHideBackButtonCheckedChanged_(e: CustomEvent<{value: boolean}>) {
     this.hideBackButton_ = e.detail.value;
   }
 
-  protected onShowBadgesChanged_(e: CustomEvent<{value: boolean}>) {
+  protected onShowBadgesCheckedChanged_(e: CustomEvent<{value: boolean}>) {
     this.showBadges_ = e.detail.value;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'sp-components-demo': SpComponentsDemoElement;
   }
 }
 

@@ -23,7 +23,6 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/not_fatal_until.h"
 #include "base/notreached.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
@@ -229,7 +228,7 @@ class AccountManager::AccessTokenFetcher : public OAuth2AccessTokenFetcher {
 
     if (account_key_.account_type() != ::account_manager::AccountType::kGaia) {
       FireOnGetTokenFailure(GoogleServiceAuthError(
-          GoogleServiceAuthError::State::USER_NOT_SIGNED_UP));
+          GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND));
       return;
     }
 
@@ -237,7 +236,7 @@ class AccountManager::AccessTokenFetcher : public OAuth2AccessTokenFetcher {
         account_manager_->GetRefreshToken(account_key_);
     if (!maybe_token.has_value()) {
       FireOnGetTokenFailure(GoogleServiceAuthError(
-          GoogleServiceAuthError::State::USER_NOT_SIGNED_UP));
+          GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND));
       return;
     }
 
@@ -282,16 +281,16 @@ void AccountManager::SetPrefService(PrefService* pref_service) {
 }
 
 void AccountManager::InitializeInEphemeralMode(
-    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory) {
-  InitializeInEphemeralMode(url_loader_factory,
+    URLLoaderFactoryParam url_loader_factory) {
+  InitializeInEphemeralMode(std::move(url_loader_factory),
                             /* initialization_callback= */
                             base::DoNothing());
 }
 
 void AccountManager::InitializeInEphemeralMode(
-    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
+    URLLoaderFactoryParam url_loader_factory,
     base::OnceClosure initialization_callback) {
-  Initialize(/* home_dir= */ base::FilePath(), url_loader_factory,
+  Initialize(/* home_dir= */ base::FilePath(), std::move(url_loader_factory),
              /* delay_network_call_runner= */
              base::BindRepeating(
                  [](base::OnceClosure closure) { std::move(closure).Run(); }),
@@ -300,19 +299,20 @@ void AccountManager::InitializeInEphemeralMode(
 
 void AccountManager::Initialize(
     const base::FilePath& home_dir,
-    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
+    URLLoaderFactoryParam url_loader_factory,
     DelayNetworkCallRunner delay_network_call_runner) {
-  Initialize(home_dir, url_loader_factory, delay_network_call_runner,
+  Initialize(home_dir, std::move(url_loader_factory), delay_network_call_runner,
              base::DoNothing());
 }
 
 void AccountManager::Initialize(
     const base::FilePath& home_dir,
-    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
+    URLLoaderFactoryParam url_loader_factory,
     DelayNetworkCallRunner delay_network_call_runner,
     base::OnceClosure initialization_callback) {
   Initialize(
-      home_dir, url_loader_factory, std::move(delay_network_call_runner),
+      home_dir, std::move(url_loader_factory),
+      std::move(delay_network_call_runner),
       base::ThreadPool::CreateSequencedTaskRunner(
           {base::TaskShutdownBehavior::BLOCK_SHUTDOWN, base::MayBlock()}),
       std::move(initialization_callback));
@@ -320,7 +320,7 @@ void AccountManager::Initialize(
 
 void AccountManager::Initialize(
     const base::FilePath& home_dir,
-    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
+    URLLoaderFactoryParam url_loader_factory,
     DelayNetworkCallRunner delay_network_call_runner,
     scoped_refptr<base::SequencedTaskRunner> task_runner,
     base::OnceClosure initialization_callback) {
@@ -340,7 +340,7 @@ void AccountManager::Initialize(
 
   home_dir_ = home_dir;
   init_state_ = InitializationState::kInProgress;
-  url_loader_factory_ = url_loader_factory;
+  url_loader_factory_ = std::move(url_loader_factory);
   delay_network_call_runner_ = std::move(delay_network_call_runner);
   task_runner_ = task_runner;
 
@@ -572,7 +572,7 @@ void AccountManager::UpdateToken(
 
   DCHECK_EQ(init_state_, InitializationState::kInitialized);
   auto it = accounts_.find(account_key);
-  CHECK(it != accounts_.end(), base::NotFatalUntil::M130)
+  CHECK(it != accounts_.end())
       << "UpdateToken cannot be used for adding accounts";
   UpsertAccountInternal(account_key, AccountInfo{it->second.raw_email, token});
 }
@@ -691,8 +691,8 @@ void AccountManager::RemoveObserver(AccountManager::Observer* observer) {
 }
 
 void AccountManager::SetUrlLoaderFactoryForTests(
-    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory) {
-  url_loader_factory_ = url_loader_factory;
+    URLLoaderFactoryParam url_loader_factory) {
+  url_loader_factory_ = std::move(url_loader_factory);
 }
 
 std::unique_ptr<OAuth2AccessTokenFetcher>
@@ -801,7 +801,7 @@ void AccountManager::RevokeGaiaTokenOnServer(const std::string& refresh_token) {
 
   pending_token_revocation_requests_.emplace_back(
       std::make_unique<GaiaTokenRevocationRequest>(
-          url_loader_factory_, delay_network_call_runner_, refresh_token,
+          GetUrlLoaderFactory(), delay_network_call_runner_, refresh_token,
           weak_factory_.GetWeakPtr()));
 }
 
@@ -841,7 +841,22 @@ AccountManager::GetUrlLoaderFactory() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK_EQ(init_state_, InitializationState::kInitialized);
 
-  return url_loader_factory_;
+  // Forces the value if it is a callback, i.e., expected to be evaluated on
+  // the timing to use, which is now.
+  // TODO(crbug.com/458695293): Get rid of this laziness by updating the
+  // initialization of AccountManager in tests.
+  if (auto* callback = std::get_if<
+          base::OnceCallback<scoped_refptr<network::SharedURLLoaderFactory>()>>(
+          &url_loader_factory_)) {
+    scoped_refptr<network::SharedURLLoaderFactory> factory =
+        std::move(*callback).Run();
+    url_loader_factory_ = std::move(factory);
+  }
+
+  auto* ptr = std::get_if<scoped_refptr<network::SharedURLLoaderFactory>>(
+      &url_loader_factory_);
+  CHECK(ptr);
+  return *ptr;
 }
 
 base::WeakPtr<AccountManager> AccountManager::GetWeakPtr() {

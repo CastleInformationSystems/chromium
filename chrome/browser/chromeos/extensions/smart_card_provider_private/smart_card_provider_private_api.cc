@@ -4,12 +4,12 @@
 
 #include "chrome/browser/chromeos/extensions/smart_card_provider_private/smart_card_provider_private_api.h"
 
-#include <queue>
-#include <variant>
-
+#include "base/containers/circular_deque.h"
+#include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/timer/timer.h"
+#include "base/types/expected_macros.h"
 #include "chrome/common/extensions/api/smart_card_provider_private.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -20,6 +20,8 @@
 #include "mojo/public/cpp/bindings/pending_associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "services/device/public/mojom/smart_card.mojom.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
 namespace scard_api = extensions::api::smart_card_provider_private;
 
@@ -157,7 +159,7 @@ ToSmartCardProviderReaderStateOutVector(
   return result_vector;
 }
 
-base::Value::Dict ToValue(
+base::DictValue ToValue(
     const device::mojom::SmartCardReaderStateFlags& state_flags) {
   scard_api::ReaderStateFlags result;
 
@@ -180,9 +182,8 @@ base::Value::Dict ToValue(
   return result.ToValue();
 }
 
-base::Value::Dict ToValue(
-    const device::mojom::SmartCardReaderStateIn& state_in) {
-  return base::Value::Dict()
+base::DictValue ToValue(const device::mojom::SmartCardReaderStateIn& state_in) {
+  return base::DictValue()
       .Set("reader", state_in.reader)
       .Set("currentState", ToValue(*state_in.current_state.get()))
       .Set("currentCount", state_in.current_count);
@@ -204,7 +205,7 @@ base::Value ToValue(device::mojom::SmartCardShareMode share_mode) {
   return base::Value(scard_api::ToString(ToApiShareMode(share_mode)));
 }
 
-base::Value::Dict ToValue(const device::mojom::SmartCardProtocols& protocols) {
+base::DictValue ToValue(const device::mojom::SmartCardProtocols& protocols) {
   scard_api::Protocols result;
 
   result.t0 = protocols.t0;
@@ -338,15 +339,15 @@ struct SmartCardProviderPrivateAPI::ContextData {
   // This queue contains requests from device::mojom::SmartCardContext or
   // device::mojom::SmartCardConnection for this context that have arrived
   // while it was waiting for the result of a previous request.
-  std::queue<base::OnceClosure> task_queue;
+  base::circular_deque<base::OnceClosure> task_queue;
 
   // All device::mojom::SmartCardConnection receivers created on this context.
-  std::set<mojo::ReceiverId> connection_receiver_ids;
+  absl::flat_hash_set<mojo::ReceiverId> connection_receiver_ids;
 
   // Maps a valid PC/SC Handle to whether it has an active transaction. Ie,
   // transactions begun by the browser and that, therefore, the browser should
   // also end.
-  std::map<Handle, bool> handles_map;
+  absl::flat_hash_map<Handle, bool> handles_map;
 };
 
 // static
@@ -380,6 +381,10 @@ SmartCardProviderPrivateAPI::SmartCardProviderPrivateAPI(
   transaction_receivers_.set_disconnect_handler(base::BindRepeating(
       &SmartCardProviderPrivateAPI::OnMojoTransactionDisconnected,
       weak_ptr_factory_.GetWeakPtr()));
+
+  connection_watchers_.set_disconnect_handler(
+      base::BindRepeating(&SmartCardProviderPrivateAPI::OnMojoWatcherPipeClosed,
+                          weak_ptr_factory_.GetWeakPtr()));
 }
 
 SmartCardProviderPrivateAPI::~SmartCardProviderPrivateAPI() = default;
@@ -439,6 +444,14 @@ void SmartCardProviderPrivateAPI::OnMojoConnectionDisconnected() {
   if (disconnect_observer_) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, disconnect_observer_);
+  }
+
+  // Break the watcher pipe.
+  auto it = connection_watchers_per_receiver_.find(
+      connection_receivers_.current_receiver());
+  if (it != connection_watchers_per_receiver_.end()) {
+    connection_watchers_.Remove(it->second);
+    connection_watchers_per_receiver_.erase(it);
   }
 
   auto callback =
@@ -518,7 +531,7 @@ void SmartCardProviderPrivateAPI::OnScardHandleDisconnected(
 void SmartCardProviderPrivateAPI::RunOrQueueRequest(ContextId scard_context,
                                                     base::OnceClosure request) {
   if (IsContextBusy(scard_context)) {
-    GetContextData(scard_context).task_queue.push(std::move(request));
+    GetContextData(scard_context).task_queue.push_back(std::move(request));
     return;
   }
 
@@ -532,16 +545,13 @@ void SmartCardProviderPrivateAPI::SendReleaseContext(ContextId scard_context) {
       extensions::events::
           SMART_CARD_PROVIDER_PRIVATE_ON_RELEASE_CONTEXT_REQUESTED,
       scard_api::OnReleaseContextRequested::kEventName,
-      base::Value::List()
+      base::ListValue()
           .Append(request_id.GetUnsafeValue())
           .Append(scard_context.GetUnsafeValue()),
       &*browser_context_);
 
-  const std::string provider_extension_id = GetListenerExtensionId(*event);
-
-  if (provider_extension_id.empty()) {
-    return;
-  }
+  ASSIGN_OR_RETURN(const std::string provider_extension_id,
+                   GetListenerExtensionId(*event), [] {});
 
   auto pending = std::make_unique<PendingResult>();
   pending->scard_context = scard_context;
@@ -572,7 +582,7 @@ void SmartCardProviderPrivateAPI::SendDisconnect(
       std::move(process_result), std::move(callback),
       &SmartCardProviderPrivateAPI::OnDisconnectTimeout,
       /*event_arguments=*/
-      base::Value::List()
+      base::ListValue()
           .Append(handle.GetUnsafeValue())
           .Append(ToValue(disposition)));
 }
@@ -593,7 +603,7 @@ void SmartCardProviderPrivateAPI::SendTransmit(
       std::move(process_result), std::move(callback),
       &SmartCardProviderPrivateAPI::OnTransmitTimeout,
       /*event_arguments=*/
-      base::Value::List()
+      base::ListValue()
           .Append(handle.GetUnsafeValue())
           .Append(ToValue(protocol))
           .Append(base::Value(std::move(data))));
@@ -614,7 +624,7 @@ void SmartCardProviderPrivateAPI::SendControl(ContextId scard_context,
       std::move(process_result), std::move(callback),
       &SmartCardProviderPrivateAPI::OnControlTimeout,
       /*event_arguments=*/
-      base::Value::List()
+      base::ListValue()
           .Append(handle.GetUnsafeValue())
           .Append(int(control_code))
           .Append(base::Value(std::move(data))));
@@ -634,7 +644,7 @@ void SmartCardProviderPrivateAPI::SendGetAttrib(ContextId scard_context,
       std::move(process_result), std::move(callback),
       &SmartCardProviderPrivateAPI::OnGetAttribTimeout,
       /*event_arguments=*/
-      base::Value::List().Append(handle.GetUnsafeValue()).Append(int(id)));
+      base::ListValue().Append(handle.GetUnsafeValue()).Append(int(id)));
 }
 
 void SmartCardProviderPrivateAPI::SendSetAttrib(
@@ -653,7 +663,7 @@ void SmartCardProviderPrivateAPI::SendSetAttrib(
       std::move(process_result), std::move(callback),
       &SmartCardProviderPrivateAPI::OnSetAttribTimeout,
       /*event_arguments=*/
-      base::Value::List()
+      base::ListValue()
           .Append(handle.GetUnsafeValue())
           .Append(int(id))
           .Append(base::Value(data)));
@@ -672,7 +682,7 @@ void SmartCardProviderPrivateAPI::SendStatus(ContextId scard_context,
       std::move(process_result), std::move(callback),
       &SmartCardProviderPrivateAPI::OnStatusTimeout,
       /*event_arguments=*/
-      base::Value::List().Append(handle.GetUnsafeValue()));
+      base::ListValue().Append(handle.GetUnsafeValue()));
 }
 
 void SmartCardProviderPrivateAPI::SendBeginTransaction(
@@ -690,7 +700,7 @@ void SmartCardProviderPrivateAPI::SendBeginTransaction(
       std::move(process_result), std::move(callback),
       &SmartCardProviderPrivateAPI::OnBeginTransactionTimeout,
       /*event_arguments=*/
-      base::Value::List().Append(handle.GetUnsafeValue()));
+      base::ListValue().Append(handle.GetUnsafeValue()));
 }
 
 void SmartCardProviderPrivateAPI::SendEndTransaction(
@@ -709,7 +719,7 @@ void SmartCardProviderPrivateAPI::SendEndTransaction(
       std::move(process_result), std::move(callback),
       &SmartCardProviderPrivateAPI::OnEndTransactionTimeout,
       /*event_arguments=*/
-      base::Value::List()
+      base::ListValue()
           .Append(handle.GetUnsafeValue())
           .Append(ToValue(disposition)));
 }
@@ -879,14 +889,13 @@ SmartCardProviderPrivateAPI::CreateSmartCardConnection(
 
   if (mojo::Remote connection_watcher_remote(std::move(connection_watcher));
       connection_watcher_remote.is_bound()) {
-    connection_watcher_remote.set_disconnect_handler(
-        base::BindOnce(&SmartCardProviderPrivateAPI::OnMojoWatcherPipeClosed,
-                       weak_ptr_factory_.GetWeakPtr(), connection_receiver_id));
     // Creating a connection is also considered the first use of said
     // connection.
     connection_watcher_remote->NotifyConnectionUsed();
-    connection_watchers_per_receiver_[connection_receiver_id] =
-        connection_watchers_.Add(std::move(connection_watcher_remote));
+    mojo::RemoteSetElementId watcher_id =
+        connection_watchers_per_receiver_[connection_receiver_id] =
+            connection_watchers_.Add(std::move(connection_watcher_remote));
+    connection_receivers_per_watcher_[watcher_id] = connection_receiver_id;
   }
 
   return SmartCardConnectResult::NewSuccess(
@@ -900,9 +909,13 @@ void SmartCardProviderPrivateAPI::ReportConnectResult(
     device::mojom::SmartCardProtocol active_protocol,
     device::mojom::SmartCardResultPtr result) {
   if (!pending_results_.contains(request_id)) {
-    // TODO(crbug.com/40247152): send disconnect request to PC/SC provider if
-    // the handle is valid and the result is success to avoid leaking this
-    // seemingly unrequested connection.
+    if (result->is_success() && !handle.is_null()) {
+      LOG(WARNING) << "Provider reported a connection for an unknown request. "
+                   << "Attempting to disconnect to prevent leaks.";
+      SendDisconnect(ContextId(), handle,
+                     device::mojom::SmartCardDisposition::kLeave,
+                     base::DoNothing());
+    }
     return;
   }
 
@@ -958,7 +971,7 @@ void SmartCardProviderPrivateAPI::RunNextRequestForContext(
   }
 
   auto task = std::move(context_data.task_queue.front());
-  context_data.task_queue.pop();
+  context_data.task_queue.pop_front();
   std::move(task).Run();
 }
 
@@ -1046,25 +1059,40 @@ void SmartCardProviderPrivateAPI::SetDisconnectObserverForTesting(
   disconnect_observer_ = observer;
 }
 
-// TODO(crbug.com/40247152): Consider if we need to wait for a known
-// SmartCard provider Extension to load or finish installation
-// before querying for listeners.
-// Use case is if the Web API is used immediately after a user logs
-// in.
-std::string SmartCardProviderPrivateAPI::GetListenerExtensionId(
+// This might fail when one attempts to use this API immediately after system
+// startup or before the appropriate extension is installed. However waiting for
+// this to happen instead of immediately failing is not an option, as:
+// - The application is provided with the descriptive error, so it can implement
+//   retry mechanisms and knows what is happening.
+// - There are cases in which the subscription will never happen (e.g. extension
+//   is not installed and the user is not planning on doing it); not resolving
+//   the promise for a long time would be confusing for the application and
+//   indistinguishable from e.g. a long-running PC/SC operation.
+std::optional<std::string> SmartCardProviderPrivateAPI::GetListenerExtensionId(
     const extensions::Event& event) {
   std::set<const extensions::EventListener*> listener_set =
       event_router_->listeners().GetEventListeners(event);
 
   if (listener_set.empty()) {
     LOG(ERROR) << "No extension listening to " << event.event_name << ".";
-    return std::string();
+    return std::nullopt;
   }
 
-  // Allow list on the extension API permission enforces that there can't
-  // be multiple extensions with access to it. Thus don't bother
-  // iterating through the set.
-  return (*listener_set.cbegin())->extension_id();
+  // There may be multiple listeners within the same extension.
+  std::set<std::string> extension_ids;
+  std::ranges::transform(
+      listener_set, std::inserter(extension_ids, extension_ids.end()),
+      [](auto* event_listener) { return event_listener->extension_id(); });
+
+  if (extension_ids.size() > 1) {
+    LOG(ERROR) << "Multiple extensions listening to " << event.event_name
+               << ". This should never happen, as multiple PC/SC providers "
+                  "will collide with each other. Check whether you have not "
+                  "installed both beta and stable versions at the same time.";
+    return std::nullopt;
+  }
+
+  return *extension_ids.begin();
 }
 
 template <typename ResultPtr>
@@ -1076,7 +1104,7 @@ void SmartCardProviderPrivateAPI::DispatchEventWithTimeout(
     base::OnceCallback<void(ResultPtr)> callback,
     void (SmartCardProviderPrivateAPI::*OnTimeout)(const std::string&,
                                                    RequestId),
-    base::Value::List event_arguments,
+    base::ListValue event_arguments,
     std::optional<base::TimeDelta> timeout) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -1089,13 +1117,13 @@ void SmartCardProviderPrivateAPI::DispatchEventWithTimeout(
                                                    std::move(event_arguments),
                                                    &*browser_context_);
 
-  const std::string provider_extension_id = GetListenerExtensionId(*event);
-  if (provider_extension_id.empty()) {
-    ResultPtr error(std::in_place);
-    error->set_error(SmartCardError::kNoService);
-    std::move(callback).Run(std::move(error));
-    return;
-  }
+  ASSIGN_OR_RETURN(const std::string provider_extension_id,
+                   GetListenerExtensionId(*event), [&callback] {
+                     using Result = typename ResultPtr::element_type;
+                     ResultPtr error =
+                         Result::NewError(SmartCardError::kNoService);
+                     std::move(callback).Run(std::move(error));
+                   });
 
   auto pending = std::make_unique<PendingResult>();
   pending->scard_context = scard_context;
@@ -1140,7 +1168,7 @@ void SmartCardProviderPrivateAPI::SendListReaders(
       extensions::events::SMART_CARD_PROVIDER_PRIVATE_ON_LIST_READERS_REQUESTED,
       std::move(process_result), std::move(callback),
       &SmartCardProviderPrivateAPI::OnListReadersTimeout,
-      base::Value::List().Append(scard_context.GetUnsafeValue()));
+      base::ListValue().Append(scard_context.GetUnsafeValue()));
 }
 
 void SmartCardProviderPrivateAPI::GetStatusChange(
@@ -1176,12 +1204,12 @@ void SmartCardProviderPrivateAPI::SendGetStatusChange(
     timeout.milliseconds = int(time_delta.InMilliseconds());
   }
 
-  base::Value::List reader_states_list;
+  base::ListValue reader_states_list;
   for (const auto& reader_state : reader_states) {
     reader_states_list.Append(ToValue(*reader_state.get()));
   }
 
-  auto event_args = base::Value::List()
+  auto event_args = base::ListValue()
                         .Append(scard_context.GetUnsafeValue())
                         .Append(timeout.ToValue())
                         .Append(std::move(reader_states_list));
@@ -1218,7 +1246,7 @@ void SmartCardProviderPrivateAPI::Cancel(CancelCallback callback) {
       std::move(process_result), std::move(callback),
       &SmartCardProviderPrivateAPI::OnCancelTimeout,
       /*event_arguments=*/
-      base::Value::List().Append(scard_context.GetUnsafeValue()));
+      base::ListValue().Append(scard_context.GetUnsafeValue()));
 }
 
 void SmartCardProviderPrivateAPI::Connect(
@@ -1252,7 +1280,7 @@ void SmartCardProviderPrivateAPI::SendConnect(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(scard_context);
 
-  auto event_args = base::Value::List()
+  auto event_args = base::ListValue()
                         .Append(scard_context.GetUnsafeValue())
                         .Append(reader)
                         .Append(ToValue(share_mode))
@@ -1278,6 +1306,8 @@ void SmartCardProviderPrivateAPI::Disconnect(
   const auto& [context_id, handle] = connection_receivers_.current_context();
   CHECK(context_id);
   CHECK(handle);
+
+  NotifyConnectionUsed();
 
   // Consider the handle no longer valid irrespective of whether the Disconnect
   // PC/SC call actually succeeds in the end as any PC/SC failure of this call
@@ -1618,9 +1648,13 @@ REPORT_RESULT_FUNCTION_IMPL(
 #undef REPORT_RESULT_FUNCTION_IMPL
 
 void SmartCardProviderPrivateAPI::OnMojoWatcherPipeClosed(
-    mojo::ReceiverId connection_id) {
-  connection_watchers_per_receiver_.erase(connection_id);
-  connection_receivers_.Remove(connection_id);
+    mojo::RemoteSetElementId watcher_id) {
+  auto it = connection_receivers_per_watcher_.find(watcher_id);
+  if (it == connection_receivers_per_watcher_.end()) {
+    return;
+  }
+  connection_receivers_.Remove(it->second);
+  connection_receivers_per_watcher_.erase(it);
 }
 
 void SmartCardProviderPrivateAPI::NotifyConnectionUsed() {

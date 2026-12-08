@@ -11,14 +11,12 @@ import org.jni_zero.NativeMethods;
 import org.chromium.base.ThreadUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.url.GURL;
 import org.chromium.url.Origin;
 
-/**
- * See comment in:
- * components/payments/core/payment_manifest_downloader.h
- */
+/** See comment in: components/payments/content/payment_manifest_downloader.h */
 @JNINamespace("payments")
 @NullMarked
 public class PaymentManifestDownloader {
@@ -63,16 +61,22 @@ public class PaymentManifestDownloader {
      * Initializes the native downloader.
      *
      * @param webContents The web contents to use as the context for the downloads. If this goes
-     *                    away, pending downloads are cancelled.
+     *     away, pending downloads are cancelled.
+     * @param renderFrameHost The render frame host is used to get the url loader factory for
+     *     downloading the manifest.
      * @param cspChecker The Content-Security-Policy (CSP) checker.
      */
-    public void initialize(WebContents webContents, CSPChecker cspChecker) {
+    public void initialize(
+            WebContents webContents, RenderFrameHost renderFrameHost, CSPChecker cspChecker) {
         ThreadUtils.assertOnUiThread();
         assert mNativeObject == 0;
         mCSPCheckerBridge = new CSPCheckerBridge(cspChecker);
         mNativeObject =
                 PaymentManifestDownloaderJni.get()
-                        .init(webContents, mCSPCheckerBridge.getNativeCSPChecker());
+                        .init(
+                                webContents,
+                                renderFrameHost,
+                                mCSPCheckerBridge.getNativeCSPChecker());
     }
 
     /** @return Whether the native downloader is initialized. */
@@ -94,12 +98,7 @@ public class PaymentManifestDownloader {
         assert mNativeObject != 0;
         assert merchantOrigin != null;
         PaymentManifestDownloaderJni.get()
-                .downloadPaymentMethodManifest(
-                        mNativeObject,
-                        PaymentManifestDownloader.this,
-                        merchantOrigin,
-                        methodName,
-                        callback);
+                .downloadPaymentMethodManifest(mNativeObject, merchantOrigin, methodName, callback);
     }
 
     /**
@@ -119,18 +118,14 @@ public class PaymentManifestDownloader {
         assert paymentMethodManifestOrigin != null;
         PaymentManifestDownloaderJni.get()
                 .downloadWebAppManifest(
-                        mNativeObject,
-                        PaymentManifestDownloader.this,
-                        paymentMethodManifestOrigin,
-                        webAppManifestUrl,
-                        callback);
+                        mNativeObject, paymentMethodManifestOrigin, webAppManifestUrl, callback);
     }
 
     /** Destroys the native downloader. */
     public void destroy() {
         ThreadUtils.assertOnUiThread();
         assert mNativeObject != 0;
-        PaymentManifestDownloaderJni.get().destroy(mNativeObject, PaymentManifestDownloader.this);
+        PaymentManifestDownloaderJni.get().destroy(mNativeObject);
         mNativeObject = 0;
         if (mCSPCheckerBridge != null) mCSPCheckerBridge.destroy();
     }
@@ -142,23 +137,24 @@ public class PaymentManifestDownloader {
 
     @NativeMethods
     interface Natives {
-        long init(WebContents webContents, long nativeCSPCheckerAndroid);
+        long init(
+                WebContents webContents,
+                RenderFrameHost renderFrameHost,
+                long nativeCSPCheckerAndroid);
 
         void downloadPaymentMethodManifest(
                 long nativePaymentManifestDownloaderAndroid,
-                PaymentManifestDownloader caller,
                 Origin merchantOrigin,
                 GURL methodName,
                 ManifestDownloadCallback callback);
 
         void downloadWebAppManifest(
                 long nativePaymentManifestDownloaderAndroid,
-                PaymentManifestDownloader caller,
                 Origin paymentMethodManifestOrigin,
                 GURL webAppManifestUri,
                 ManifestDownloadCallback callback);
 
-        void destroy(long nativePaymentManifestDownloaderAndroid, PaymentManifestDownloader caller);
+        void destroy(long nativePaymentManifestDownloaderAndroid);
 
         Origin createOpaqueOriginForTest();
     }

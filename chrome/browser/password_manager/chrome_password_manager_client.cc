@@ -19,8 +19,8 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
 #include "base/types/optional_util.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
@@ -33,14 +33,15 @@
 #include "chrome/browser/password_manager/chrome_password_change_service.h"
 #include "chrome/browser/password_manager/chrome_webauthn_credentials_delegate.h"
 #include "chrome/browser/password_manager/chrome_webauthn_credentials_delegate_factory.h"
-#include "chrome/browser/password_manager/field_info_manager_factory.h"
+#include "chrome/browser/password_manager/factories/field_info_manager_factory.h"
+#include "chrome/browser/password_manager/factories/password_reuse_manager_factory.h"
 #include "chrome/browser/password_manager/password_change_service_factory.h"
 #include "chrome/browser/password_manager/password_manager_settings_service_factory.h"
-#include "chrome/browser/password_manager/password_reuse_manager_factory.h"
 #include "chrome/browser/password_manager/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/signin/signin_ui_util.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/passwords/password_cross_domain_confirmation_popup_controller_impl.h"
@@ -48,20 +49,24 @@
 #include "chrome/browser/ui/passwords/passwords_client_ui_delegate.h"
 #include "chrome/browser/ui/passwords/passwords_model_delegate.h"
 #include "chrome/browser/ui/passwords/ui_utils.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/webauthn/authenticator_request_window.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/webui_url_constants.h"
+#include "chrome/grit/generated_resources.h"
 #include "components/autofill/content/browser/content_autofill_client.h"
 #include "components/autofill/content/browser/renderer_forms_from_browser_form.h"
-#include "components/autofill/content/browser/scoped_autofill_managers_observation.h"
+#include "components/autofill/core/browser/autofill_server_prediction.h"
+#include "components/autofill/core/browser/foundations/scoped_autofill_managers_observation.h"
+#include "components/autofill/core/browser/integrators/password_manager/password_manager_autofill_helper_delegate.h"
 #include "components/autofill/core/browser/logging/log_manager.h"
 #include "components/autofill/core/browser/logging/log_router.h"
 #include "components/autofill/core/common/autofill_util.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "components/autofill/core/common/password_generation_util.h"
-#include "components/back_forward_cache/back_forward_cache_disable.h"
 #include "components/browsing_data/content/browsing_data_helper.h"
 #include "components/device_reauth/device_authenticator.h"
+#include "components/feature_engagement/public/feature_constants.h"
 #include "components/no_state_prefetch/browser/no_state_prefetch_contents.h"
 #include "components/password_manager/content/browser/bad_message.h"
 #include "components/password_manager/content/browser/content_password_manager_driver.h"
@@ -69,8 +74,8 @@
 #include "components/password_manager/content/browser/form_meta_data.h"
 #include "components/password_manager/content/browser/password_manager_log_router_factory.h"
 #include "components/password_manager/content/browser/password_requirements_service_factory.h"
-#include "components/password_manager/core/browser/browser_credential_manager_factory.h"
 #include "components/password_manager/core/browser/browser_save_password_progress_logger.h"
+#include "components/password_manager/core/browser/credential_manager_impl.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/hsts_query.h"
 #include "components/password_manager/core/browser/http_auth_manager.h"
@@ -80,14 +85,19 @@
 #include "components/password_manager/core/browser/password_bubble_experiment.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_form_manager_for_ui.h"
+#include "components/password_manager/core/browser/password_manager_blocklist_policy.h"
 #include "components/password_manager/core/browser/password_manager_constants.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_manager_setting.h"
 #include "components/password_manager/core/browser/password_manager_settings_service.h"
+#include "components/password_manager/core/browser/password_manager_util.h"
 #include "components/password_manager/core/browser/password_requirements_service.h"
+#include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_sync_util.h"
 #include "components/password_manager/core/common/password_manager_features.h"
+#include "components/password_manager/core/common/password_manager_pref_names.h"
+#include "components/policy/core/browser/url_list/url_blocklist_manager.h"
 #include "components/prefs/pref_service.h"
 #include "components/profile_metrics/browser_profile_type.h"
 #include "components/safe_browsing/buildflags.h"
@@ -95,12 +105,14 @@
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/site_isolation/site_isolation_policy.h"
+#include "components/sync/base/user_selectable_type.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_user_settings.h"
 #include "components/translate/core/browser/translate_manager.h"
 #include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/child_process_security_policy.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/page.h"
@@ -117,6 +129,7 @@
 #include "services/metrics/public/cpp/metrics_utils.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
+#include "ui/base/l10n/l10n_util.h"
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 #include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
@@ -126,13 +139,12 @@
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
-#include "base/android/build_info.h"
+#include "base/android/device_info.h"
 #include "chrome/browser/android/tab_android.h"
 #include "chrome/browser/android/tab_web_contents_delegate_android.h"
 #include "chrome/browser/keyboard_accessory/android/manual_filling_controller.h"
 #include "chrome/browser/keyboard_accessory/android/password_accessory_controller.h"
 #include "chrome/browser/keyboard_accessory/android/password_accessory_controller_impl.h"
-#include "chrome/browser/password_manager/android/access_loss/password_access_loss_warning_bridge_impl.h"
 #include "chrome/browser/password_manager/android/account_chooser_dialog_android.h"
 #include "chrome/browser/password_manager/android/auto_signin_first_run_dialog_android.h"
 #include "chrome/browser/password_manager/android/auto_signin_prompt_controller.h"
@@ -140,44 +152,38 @@
 #include "chrome/browser/password_manager/android/credential_leak_controller_android.h"
 #include "chrome/browser/password_manager/android/grouped_affiliations/acknowledge_grouped_credential_sheet_bridge.h"
 #include "chrome/browser/password_manager/android/grouped_affiliations/acknowledge_grouped_credential_sheet_controller.h"
-#include "chrome/browser/password_manager/android/local_passwords_migration_warning_util.h"
 #include "chrome/browser/password_manager/android/password_checkup_launcher_helper_impl.h"
 #include "chrome/browser/password_manager/android/password_generation_controller.h"
-#include "chrome/browser/password_manager/android/password_manager_android_util.h"
 #include "chrome/browser/password_manager/android/password_manager_error_message_helper_bridge_impl.h"
 #include "chrome/browser/password_manager/android/password_manager_launcher_android.h"
 #include "chrome/browser/password_manager/android/password_manager_ui_util_android.h"
-#include "chrome/browser/password_manager/android/password_manager_util_bridge.h"
 #include "chrome/browser/touch_to_fill/password_manager/password_generation/android/touch_to_fill_password_generation_controller.h"
-#include "chrome/browser/touch_to_fill/password_manager/touch_to_fill_controller.h"
 #include "chrome/browser/touch_to_fill/password_manager/touch_to_fill_controller_autofill_delegate.h"
+#include "chrome/browser/touch_to_fill/password_manager/touch_to_fill_view.h"
 #include "components/password_manager/content/browser/keyboard_replacing_surface_visibility_controller_impl.h"
 #include "components/password_manager/core/browser/credential_cache.h"
 #include "components/password_manager/core/browser/password_credential_filler_impl.h"
 #include "components/webauthn/android/webauthn_cred_man_delegate.h"
 #include "components/webauthn/android/webauthn_cred_man_delegate_factory.h"
-#else
+#else  // BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/actor/actor_keyed_service.h"
+#include "chrome/browser/password_manager/factories/password_counter_factory.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/hats/hats_service.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
 #include "chrome/browser/ui/hats/survey_config.h"
-#include "chrome/browser/ui/webauthn/ambient/ambient_signin_controller.h"
+#include "components/password_manager/core/browser/password_counter.h"
 #include "components/policy/core/common/features.h"
-#endif
+#endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "extensions/common/constants.h"
-
-#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-#include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router.h"
-#include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router_factory.h"
-#endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
-#if BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS)
-#include "chrome/browser/enterprise/connectors/reporting/reporting_event_router.h"
-#endif
+#if BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS) || BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/enterprise/connectors/reporting/reporting_event_router_factory.h"
+#include "components/enterprise/connectors/core/reporting_event_router.h"
+#endif  // BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS) || BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 #include "chrome/browser/signin/dice_web_signin_interceptor_factory.h"
@@ -185,9 +191,8 @@
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
-using base::android::BuildInfo;
 using password_manager::CredentialCache;
-using password_manager_android_util::GmsVersionCohort;
+using password_manager::PasswordCredentialFillerImpl;
 #endif
 
 using autofill::mojom::FocusedFieldType;
@@ -201,6 +206,7 @@ using password_manager::PasswordManagerDriver;
 using password_manager::PasswordManagerMetricsRecorder;
 using password_manager::PasswordManagerSetting;
 using password_manager::PasswordManagerSettingsService;
+using password_manager::PasswordStoreBackendError;
 using password_manager::metrics_util::PasswordType;
 using sessions::SerializedNavigationEntry;
 
@@ -210,7 +216,7 @@ using Logger = autofill::SavePasswordProgressLogger;
 
 namespace {
 
-#if !BUILDFLAG(IS_ANDROID) && BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+#if BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS) || BUILDFLAG(IS_ANDROID)
 constexpr char kPasswordBreachEntryTrigger[] = "PASSWORD_ENTRY";
 #endif
 
@@ -219,32 +225,7 @@ constexpr char kPasswordBreachEntryTrigger[] = "PASSWORD_ENTRY";
 url::Origin URLToOrigin(GURL url) {
   return url::Origin::Create(url.DeprecatedGetOriginAsURL());
 }
-
-void ShowAccessLossWarning(PrefService* prefs,
-                           base::WeakPtr<content::WebContents> web_contents,
-                           Profile* profile) {
-  if (!web_contents) {
-    return;
-  }
-  PasswordAccessLossWarningBridgeImpl bridge;
-  bridge.MaybeShowAccessLossNoticeSheet(
-      prefs, web_contents->GetTopLevelNativeWindow(), profile,
-      /*called_at_startup=*/true,
-      password_manager_android_util::PasswordAccessLossWarningTriggers::
-          kChromeStartup);
-}
-
-void MaybeShowPostMigrationSheetWrapper(
-    base::WeakPtr<content::WebContents> web_contents,
-    Profile* profile) {
-  if (!web_contents) {
-    return;
-  }
-  local_password_migration::MaybeShowPostMigrationSheet(
-      web_contents->GetTopLevelNativeWindow(), profile);
-}
-
-#endif
+#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 
@@ -292,7 +273,7 @@ bool ChromePasswordManagerClient::IsSavingAndFillingEnabled(
     return false;
   }
   password_manager::PasswordManagerSettingsService* settings_service =
-      PasswordManagerSettingsServiceFactory::GetForProfile(profile_);
+      PasswordManagerSettingsServiceFactory::GetForProfile(GetProfile());
   return settings_service &&
          settings_service->IsSettingEnabled(
              PasswordManagerSetting::kOfferToSavePasswords) &&
@@ -322,14 +303,29 @@ bool ChromePasswordManagerClient::IsFillingEnabled(const GURL& url) const {
   return !ssl_errors && IsPasswordManagementEnabledForCurrentPage(url);
 }
 
+bool ChromePasswordManagerClient::IsFieldFilledWithOtp(
+    autofill::FormGlobalId form_id,
+    autofill::FieldGlobalId field_id) {
+  auto* autofill_client =
+      autofill::ContentAutofillClient::FromWebContents(web_contents());
+  if (!autofill_client) {
+    return false;
+  }
+  auto* helper = autofill_client->GetPasswordManagerAutofillHelper();
+  if (!helper) {
+    return false;
+  }
+  return helper->IsFieldFilledWithOtp(form_id, field_id);
+}
+
 bool ChromePasswordManagerClient::IsAutoSignInEnabled() const {
 #if BUILDFLAG(IS_ANDROID)
-  if (BuildInfo::GetInstance()->is_automotive()) {
+  if (base::android::device_info::is_automotive()) {
     return false;
   }
 #endif
   password_manager::PasswordManagerSettingsService* settings_service =
-      PasswordManagerSettingsServiceFactory::GetForProfile(profile_);
+      PasswordManagerSettingsServiceFactory::GetForProfile(GetProfile());
   return settings_service && settings_service->IsSettingEnabled(
                                  PasswordManagerSetting::kAutoSignIn);
 }
@@ -341,8 +337,8 @@ void ChromePasswordManagerClient::TriggerUserPerceptionOfPasswordManagerSurvey(
     return;
   }
 
-  HatsService* hats_service =
-      HatsServiceFactory::GetForProfile(profile_, /*create_if_necessary=*/true);
+  HatsService* hats_service = HatsServiceFactory::GetForProfile(
+      GetProfile(), /*create_if_necessary=*/true);
   if (!hats_service) {
     return;
   }
@@ -377,20 +373,11 @@ bool ChromePasswordManagerClient::PromptUserToSaveOrUpdatePassword(
     return false;
   }
 
-  // base::Unretained() is safe: If the callback is called, AccountStorageNotice
-  // is alive, then so are its parent ChromePasswordManagerClient, its sibling
-  // SaveUpdatePasswordMessageDelegate and web_contents() (the client is per
-  // web_contents()).
-  MaybeShowAccountStorageNotice(base::BindOnce(
-      &SaveUpdatePasswordMessageDelegate::DisplaySaveUpdatePasswordPrompt,
-      base::Unretained(&save_update_password_message_delegate_),
-      base::Unretained(web_contents()), std::move(form_to_save),
-      update_password, base::Unretained(this)));
+  save_update_password_message_delegate_.DisplaySaveUpdatePasswordPrompt(
+      web_contents(), std::move(form_to_save), update_password, this);
 #else
   PasswordsClientUIDelegate* manage_passwords_ui_controller =
       PasswordsClientUIDelegateFromWebContents(web_contents());
-  // TODO(crbug.com/372873259): This suddenly started being called/being null,
-  // in the Chrome sign-in flow in M129. Find out why.
   if (!manage_passwords_ui_controller) {
     return false;
   }
@@ -429,7 +416,7 @@ void ChromePasswordManagerClient::ShowManualFallbackForSaving(
   PasswordsClientUIDelegate* manage_passwords_ui_controller =
       PasswordsClientUIDelegateFromWebContents(web_contents());
   // There may be no UI controller for ChromeOS login page
-  // (see crbug.com/774676).
+  // (see crbug.com/41349753).
   if (manage_passwords_ui_controller) {
     manage_passwords_ui_controller->OnShowManualFallbackForSaving(
         std::move(form_to_save), has_generated_password, is_update);
@@ -446,7 +433,7 @@ void ChromePasswordManagerClient::HideManualFallbackForSaving() {
   PasswordsClientUIDelegate* manage_passwords_ui_controller =
       PasswordsClientUIDelegateFromWebContents(web_contents());
   // There may be no UI controller for ChromeOS login page
-  // (see crbug.com/774676).
+  // (see crbug.com/41349753).
   if (manage_passwords_ui_controller) {
     manage_passwords_ui_controller->OnHideManualFallbackForSaving();
   }
@@ -458,6 +445,10 @@ void ChromePasswordManagerClient::FocusedInputChanged(
     autofill::FieldRendererId focused_field_id,
     autofill::mojom::FocusedFieldType focused_field_type) {
 #if BUILDFLAG(IS_ANDROID)
+  // If there was a timer waiting for passkeys before showing a bottom sheet,
+  // cancel it because the original element is no longer focused.
+  wait_for_passkeys_timer_.Stop();
+
   // Suppress keyboard accessory if password store is not available.
   if (GetProfilePasswordStore() == nullptr) {
     return;
@@ -530,22 +521,6 @@ bool ChromePasswordManagerClient::PromptUserToChooseCredentials(
 void ChromePasswordManagerClient::ShowPasswordManagerErrorMessage(
     password_manager::ErrorMessageFlowType flow_type,
     password_manager::PasswordStoreBackendErrorType error_type) {
-  bool oldGMSSavingDisabled = error_type ==
-                              password_manager::PasswordStoreBackendErrorType::
-                                  kGMSCoreOutdatedSavingDisabled;
-  bool oldGMSSavingPossible = error_type ==
-                              password_manager::PasswordStoreBackendErrorType::
-                                  kGMSCoreOutdatedSavingPossible;
-  password_manager_android_util::PasswordManagerUtilBridge util_bridge;
-  bool noPlayStore = !util_bridge.IsPlayStoreAppPresent();
-  bool login_db_deprecation_enabled = base::FeatureList::IsEnabled(
-      password_manager::features::kLoginDbDeprecationAndroid);
-  if ((oldGMSSavingDisabled || oldGMSSavingPossible) &&
-      (noPlayStore || login_db_deprecation_enabled)) {
-    // Warning messages about old GMS Core versions should not be shown if there
-    // is no store or if the login DB deprecation has begun.
-    return;
-  }
   if (!password_manager_error_message_delegate_) {
     password_manager_error_message_delegate_ =
         std::make_unique<PasswordManagerErrorMessageDelegate>(
@@ -557,85 +532,168 @@ void ChromePasswordManagerClient::ShowPasswordManagerErrorMessage(
   }
 }
 
+password_manager::CredManController::PasskeyDelayCallback
+ChromePasswordManagerClient::GetPasskeyDelayCallback(
+    base::OnceClosure continue_closure) {
+  return base::BindOnce(
+      [](base::WeakPtr<ChromePasswordManagerClient> client,
+         base::OnceClosure continue_closure,
+         base::OnceCallback<void(base::OnceClosure)>
+             request_notification_callback) {
+        if (client && !client->wait_for_passkeys_timer_.IsRunning()) {
+          // The callback has to be split because there are two ways for this
+          // to resolve:
+          // 1. It times out, in which case the closure passed to the
+          //    `timer_` fires, resuming the attempt to show the sheet.
+          // 2. Passkeys become available before the timer expires.
+          //    In this case the second callback gets invoked, and cancels
+          //    the timer.
+          auto split_closures =
+              base::SplitOnceCallback(std::move(continue_closure));
+
+          client->wait_for_passkeys_timer_.Start(
+              FROM_HERE,
+              base::Milliseconds(password_manager::features::
+                                     kDelaySuggestionsOnAutofocusTimeout.Get()),
+              std::move(split_closures.first));
+
+          // If passkeys become available before the timer expires, this
+          // closure checks if the timer is still running. If so, it triggers
+          // the bottom sheet to show, and cancels the timer so there won't
+          // be a second attempt to show it.
+          base::OnceClosure passkeys_available_callback = base::BindOnce(
+              [](base::WeakPtr<ChromePasswordManagerClient> client,
+                 base::OnceClosure continue_closure) {
+                if (!client) {
+                  return;
+                }
+                if (client->wait_for_passkeys_timer_.IsRunning()) {
+                  client->wait_for_passkeys_timer_.Stop();
+                  std::move(continue_closure).Run();
+                }
+              },
+              client, std::move(split_closures.second));
+
+          std::move(request_notification_callback)
+              .Run(std::move(passkeys_available_callback));
+        }
+      },
+      weak_ptr_factory_.GetWeakPtr(), std::move(continue_closure));
+}
+
 void ChromePasswordManagerClient::ShowKeyboardReplacingSurface(
     password_manager::PasswordManagerDriver* driver,
-    const password_manager::PasswordFillingParams& password_filling_params,
-    bool is_webauthn_form,
-    base::OnceCallback<void(bool)> shown_cb) {
-  if (keyboard_replacing_surface_visibility_controller_ &&
-      !keyboard_replacing_surface_visibility_controller_->CanBeShown()) {
-    std::move(shown_cb).Run(
-        keyboard_replacing_surface_visibility_controller_->IsVisible());
-    return;
-  }
-
+    const autofill::PasswordSuggestionRequest& request) {
   password_manager::ContentPasswordManagerDriver* content_driver =
       static_cast<password_manager::ContentPasswordManagerDriver*>(driver);
 
-  if (GetOrCreateCredManController()->Show(
-          GetWebAuthnCredManDelegateForDriver(driver),
-          std::make_unique<password_manager::PasswordCredentialFillerImpl>(
-              driver->AsWeakPtr(), password_filling_params),
-          content_driver->AsWeakPtrImpl(), is_webauthn_form)) {
-    std::move(shown_cb).Run(true);
+  if (keyboard_replacing_surface_visibility_controller_ &&
+      !keyboard_replacing_surface_visibility_controller_->CanBeShown()) {
+    if (!keyboard_replacing_surface_visibility_controller_->IsVisible()) {
+      content_driver->GetPasswordAutofillManager()->ShowSuggestions(
+          request.field);
+    }
     return;
   }
 
-  // base::Unretained() is safe: if the callback is called, AccountStorageNotice
-  // is alive, then so is its parent ChromePasswordManagerClient.
-  MaybeShowAccountStorageNotice(
-      base::BindOnce(&ChromePasswordManagerClient::
-                         ShowKeyboardReplacingSurfaceOnAccountStorageNoticeDone,
-                     base::Unretained(this), content_driver->AsWeakPtrImpl(),
-                     password_filling_params, std::move(shown_cb)));
-}
-
-void ChromePasswordManagerClient::
-    ShowKeyboardReplacingSurfaceOnAccountStorageNoticeDone(
-        base::WeakPtr<password_manager::ContentPasswordManagerDriver>
-            weak_driver,
-        const password_manager::PasswordFillingParams& password_filling_params,
-        base::OnceCallback<void(bool)> shown_cb) {
-  // TODO(crbug.com/346748438): Maybe don't show TTF if there was a navigation.
-  if (!weak_driver) {
-    return std::move(shown_cb).Run(false);
+  password_manager::CredManController::PasskeyDelayCallback delay_callback;
+  if (base::FeatureList::IsEnabled(
+          password_manager::features::
+              kDelaySuggestionsOnAutofocusWaitingForPasskeys) &&
+      request.field.trigger_source ==
+          autofill::AutofillSuggestionTriggerSource::
+              kPasswordManagerProcessedFocusedField) {
+    // A null PasskeyDelayCallback is bound to `continue_closure` to prevent
+    // it from delaying again, even if the passkey list has not yet arrived.
+    auto continue_closure = base::BindOnce(
+        &ChromePasswordManagerClient::ContinueShowKeyboardReplacingSurface,
+        weak_ptr_factory_.GetWeakPtr(), driver->AsWeakPtr(), request,
+        password_manager::CredManController::PasskeyDelayCallback());
+    delay_callback = GetPasskeyDelayCallback(std::move(continue_closure));
+  } else if (wait_for_passkeys_timer_.IsRunning()) {
+    // If there was an attempt to show the new surface with a different trigger
+    // source while waiting for passkey enumeration, stop the timer and
+    // proceed without waiting.
+    wait_for_passkeys_timer_.Stop();
   }
 
-  password_manager::ContentPasswordManagerDriver* driver = weak_driver.get();
+  ContinueShowKeyboardReplacingSurface(driver->AsWeakPtr(), request,
+                                       std::move(delay_callback));
+}
+
+void ChromePasswordManagerClient::ContinueShowKeyboardReplacingSurface(
+    base::WeakPtr<password_manager::PasswordManagerDriver> weak_driver,
+    const autofill::PasswordSuggestionRequest& request,
+    password_manager::CredManController::PasskeyDelayCallback delay_callback) {
+  // The delay callback gets split because one instance has to be passed to the
+  // CredMan controller. If CredMan will not be used, that instance is destroyed
+  // without being called.
+  auto split_delay_callback =
+      base::SplitOnceCallback(std::move(delay_callback));
+  password_manager::ContentPasswordManagerDriver* driver =
+      static_cast<password_manager::ContentPasswordManagerDriver*>(
+          weak_driver.get());
+  if (GetOrCreateCredManController()->Show(
+          GetWebAuthnCredManDelegateForDriver(weak_driver.get()),
+          std::make_unique<PasswordCredentialFillerImpl>(weak_driver, request),
+          driver->AsWeakPtrImpl(), request.field.show_webauthn_credentials,
+          std::move(split_delay_callback.first))) {
+    return;
+  }
+
   auto* webauthn_delegate = GetWebAuthnCredentialsDelegateForDriver(driver);
-  std::vector<password_manager::PasskeyCredential> passkeys;
+  base::span<const password_manager::PasskeyCredential> passkeys;
   bool should_show_hybrid_option = false;
   if (webauthn_delegate) {
     webauthn_delegate->NotifyForPasskeysDisplay();
-    if (webauthn_delegate->GetPasskeys().has_value()) {
-      passkeys = *webauthn_delegate->GetPasskeys().value();
+    base::expected<const std::vector<password_manager::PasskeyCredential>*,
+                   ChromeWebAuthnCredentialsDelegate::PasskeysUnavailableReason>
+        maybe_passkeys = webauthn_delegate->GetPasskeys();
+    if (maybe_passkeys.has_value()) {
+      passkeys = *maybe_passkeys.value();
       should_show_hybrid_option =
           webauthn_delegate->IsSecurityKeyOrHybridFlowAvailable();
+    } else if (!split_delay_callback.second.is_null() &&
+               maybe_passkeys.error() ==
+                   password_manager::WebAuthnCredentialsDelegate::
+                       PasskeysUnavailableReason::kNotReceived) {
+      base::OnceCallback<void(base::OnceClosure)> notification_callback =
+          base::BindOnce(&password_manager::WebAuthnCredentialsDelegate::
+                             RequestNotificationWhenPasskeysReady,
+                         webauthn_delegate->AsWeakPtr());
+
+      std::move(split_delay_callback.second)
+          .Run(std::move(notification_callback));
+      return;
     }
   }
-  auto filler =
-      std::make_unique<password_manager::PasswordCredentialFillerImpl>(
-          driver->AsWeakPtr(), password_filling_params);
-  const PasswordForm* form_to_fill = password_manager_.GetParsedObservedForm(
-      driver, password_filling_params.focused_field_renderer_id_);
+
+  const PasswordForm* form_to_fill =
+      password_manager_.GetParsedObservedForm(driver, request.field.element_id);
   auto ttf_controller_autofill_delegate =
       std::make_unique<TouchToFillControllerAutofillDelegate>(
           this, GetDeviceAuthenticator(), webauthn_delegate->AsWeakPtr(),
-          std::move(filler), form_to_fill,
-          password_filling_params.focused_field_renderer_id_,
+          std::make_unique<PasswordCredentialFillerImpl>(weak_driver, request),
+          form_to_fill, request.field.element_id,
           TouchToFillControllerAutofillDelegate::ShowHybridOption(
               should_show_hybrid_option));
 
-  TouchToFillController* ttf_controller = GetOrCreateTouchToFillController();
-  ttf_controller->InitData(
+  base::span<const password_manager::UiCredential> password_credentials =
       credential_cache_
           .GetCredentialStore(URLToOrigin(driver->GetLastCommittedURL()))
-          .GetCredentials(),
-      std::move(passkeys), driver->AsWeakPtrImpl());
-  const bool shown =
-      ttf_controller->Show(std::move(ttf_controller_autofill_delegate),
-                           GetWebAuthnCredManDelegateForDriver(driver));
-  std::move(shown_cb).Run(shown);
+          .GetCredentials();
+  std::vector<TouchToFillView::Credential> credentials;
+  credentials.reserve(password_credentials.size() + passkeys.size());
+  credentials.insert(credentials.end(), passkeys.begin(), passkeys.end());
+  credentials.insert(credentials.end(), password_credentials.begin(),
+                     password_credentials.end());
+
+  TouchToFillController* ttf_controller = GetOrCreateTouchToFillController();
+  ttf_controller->InitData(std::move(credentials), driver->AsWeakPtrImpl());
+  if (!ttf_controller->Show(std::move(ttf_controller_autofill_delegate),
+                            GetWebAuthnCredManDelegateForDriver(driver))) {
+    driver->GetPasswordAutofillManager()->ShowSuggestions(request.field);
+  }
 }
 #endif
 
@@ -649,13 +707,14 @@ bool ChromePasswordManagerClient::IsReauthBeforeFillingRequired(
   return GetPasswordFeatureManager()
       ->IsBiometricAuthenticationBeforeFillingEnabled();
 #elif BUILDFLAG(IS_ANDROID)
-  if (base::android::BuildInfo::GetInstance()->is_automotive()) {
+  if (base::android::device_info::is_automotive()) {
     CHECK(authenticator);
     return true;
   }
   if (!authenticator || !GetPrefs()) {
     return false;
   }
+
   device_reauth::BiometricStatus biometric_status =
       authenticator->GetBiometricAvailabilityStatus();
   base::UmaHistogramBoolean(
@@ -663,8 +722,6 @@ bool ChromePasswordManagerClient::IsReauthBeforeFillingRequired(
       "CanAuthenticateWithBiometricOrScreenLock",
       biometric_status != device_reauth::BiometricStatus::kUnavailable);
   switch (biometric_status) {
-    case device_reauth::BiometricStatus::kRequired:
-      return true;
     case device_reauth::BiometricStatus::kBiometricsAvailable:
     case device_reauth::BiometricStatus::kOnlyLskfAvailable:
       return base::FeatureList::IsEnabled(
@@ -687,7 +744,7 @@ ChromePasswordManagerClient::GetDeviceAuthenticator() {
       base::Seconds(60), device_reauth::DeviceAuthSource::kPasswordManager);
 
   return ChromeDeviceAuthenticatorFactory::GetForProfile(
-      profile_, web_contents()->GetTopLevelNativeWindow(), params);
+      GetProfile(), web_contents()->GetTopLevelNativeWindow(), params);
 #else
   return nullptr;
 #endif
@@ -757,16 +814,13 @@ void ChromePasswordManagerClient::NotifyStorePasswordCalled() {
 
 bool ChromePasswordManagerClient::IsPasswordChangeOngoing() {
   ChromePasswordChangeService* password_change_service =
-      PasswordChangeServiceFactory::GetForProfile(profile_);
-  if (password_change_service) {
-    auto* delegate =
-        password_change_service->GetPasswordChangeDelegate(web_contents());
-    if (delegate) {
-      return delegate->GetCurrentState() ==
-             PasswordChangeDelegate::State::kChangingPassword;
-    }
+      PasswordChangeServiceFactory::GetForProfile(GetProfile());
+  if (!password_change_service) {
+    return false;
   }
-  return false;
+
+  return password_change_service->GetPasswordChangeDelegate(web_contents()) !=
+         nullptr;
 }
 
 void ChromePasswordManagerClient::NotifyOnSuccessfulLogin(
@@ -796,7 +850,7 @@ void ChromePasswordManagerClient::NotifyOnSuccessfulLogin(
   }
 #else
   ChromePasswordChangeService* password_change_service =
-      PasswordChangeServiceFactory::GetForProfile(profile_);
+      PasswordChangeServiceFactory::GetForProfile(GetProfile());
   if (password_change_service &&
       password_change_service->GetPasswordChangeDelegate(web_contents())) {
     password_change_service->GetPasswordChangeDelegate(web_contents())
@@ -824,11 +878,12 @@ void ChromePasswordManagerClient::ResetSubmissionTrackingAfterTouchToFill() {
 void ChromePasswordManagerClient::UpdateCredentialCache(
     const url::Origin& origin,
     base::span<const PasswordForm> best_matches,
-    bool is_blocklisted) {
+    bool is_blocklisted,
+    std::optional<PasswordStoreBackendError> backend_error) {
 #if BUILDFLAG(IS_ANDROID)
   credential_cache_.SaveCredentialsAndBlocklistedForOrigin(
       best_matches, CredentialCache::IsOriginBlocklisted(is_blocklisted),
-      origin);
+      backend_error, origin);
 
 #endif
 }
@@ -877,11 +932,27 @@ void ChromePasswordManagerClient::PasswordWasAutofilled(
 void ChromePasswordManagerClient::AutofillHttpAuth(
     const PasswordForm& preferred_match,
     const password_manager::PasswordFormManagerForUI* form_manager) {
-  httpauth_manager_.Autofill(preferred_match, form_manager);
-  DCHECK(!form_manager->GetBestMatches().empty());
-  PasswordWasAutofilled(form_manager->GetBestMatches(),
-                        url::Origin::Create(form_manager->GetURL()), {},
-                        /*was_autofilled_on_pageload=*/false);
+  if (web_contents()->GetVisibility() == content::Visibility::HIDDEN) {
+    // Do not autofill credentials if current tab is not visible.
+    return;
+  }
+
+  CHECK(!form_manager->GetBestMatches().empty());
+
+  // Make a copy of best matches as form_manager is not guaranteed to outlive
+  // authentication.
+  std::vector<PasswordForm> best_matches;
+  for (const auto& result : form_manager->GetBestMatches()) {
+    best_matches.emplace_back(result);
+  }
+
+  httpauth_manager_.Autofill(
+      preferred_match, form_manager,
+      base::BindOnce(&ChromePasswordManagerClient::PasswordWasAutofilled,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(best_matches),
+                     url::Origin::Create(form_manager->GetURL()),
+                     base::span<const PasswordForm>(),
+                     /*was_autofilled_on_pageload=*/false));
 }
 
 void ChromePasswordManagerClient::NotifyUserCredentialsWereLeaked(
@@ -892,7 +963,7 @@ void ChromePasswordManagerClient::NotifyUserCredentialsWereLeaked(
       web_contents()->GetPrimaryMainFrame()->GetPageUkmSourceId(),
       password_manager::GetLeakDialogType(details.leak_type));
   const syncer::SyncService* sync_service =
-      SyncServiceFactory::GetForProfile(profile_);
+      SyncServiceFactory::GetForProfile(GetProfile());
   // If the leaked credential is stored in the account store, the user should be
   // able to access password check for the account from the leak detection
   // dialog that is about to be shown. If the leaked credential is stored only
@@ -905,7 +976,8 @@ void ChromePasswordManagerClient::NotifyUserCredentialsWereLeaked(
           ? sync_service->GetAccountInfo().email
           : "";
   (new CredentialLeakControllerAndroid(
-       details.leak_type, details.origin, details.username, profile_,
+       details.leak_type, details.credentials.url,
+       details.credentials.username_value, GetProfile(),
        web_contents()->GetTopLevelNativeWindow(),
        std::make_unique<PasswordCheckupLauncherHelperImpl>(),
        std::move(metrics_recorder), account))
@@ -930,7 +1002,7 @@ void ChromePasswordManagerClient::NotifyKeychainError() {
 }
 
 PrefService* ChromePasswordManagerClient::GetPrefs() const {
-  return profile_->GetPrefs();
+  return GetProfile()->GetPrefs();
 }
 
 PrefService* ChromePasswordManagerClient::GetLocalStatePrefs() const {
@@ -938,15 +1010,15 @@ PrefService* ChromePasswordManagerClient::GetLocalStatePrefs() const {
 }
 
 const syncer::SyncService* ChromePasswordManagerClient::GetSyncService() const {
-  if (SyncServiceFactory::HasSyncService(profile_)) {
-    return SyncServiceFactory::GetForProfile(profile_);
+  if (SyncServiceFactory::HasSyncService(GetProfile())) {
+    return SyncServiceFactory::GetForProfile(GetProfile());
   }
   return nullptr;
 }
 
 affiliations::AffiliationService*
 ChromePasswordManagerClient::GetAffiliationService() {
-  return AffiliationServiceFactory::GetForProfile(profile_);
+  return AffiliationServiceFactory::GetForProfile(GetProfile());
 }
 
 password_manager::PasswordStoreInterface*
@@ -954,7 +1026,7 @@ ChromePasswordManagerClient::GetProfilePasswordStore() const {
   // Always use EXPLICIT_ACCESS as the password manager checks IsOffTheRecord
   // itself when it shouldn't access the PasswordStore.
   return ProfilePasswordStoreFactory::GetForProfile(
-             profile_, ServiceAccessType::EXPLICIT_ACCESS)
+             GetProfile(), ServiceAccessType::EXPLICIT_ACCESS)
       .get();
 }
 
@@ -963,18 +1035,18 @@ ChromePasswordManagerClient::GetAccountPasswordStore() const {
   // Always use EXPLICIT_ACCESS as the password manager checks IsOffTheRecord
   // itself when it shouldn't access the PasswordStore.
   return AccountPasswordStoreFactory::GetForProfile(
-             profile_, ServiceAccessType::EXPLICIT_ACCESS)
+             GetProfile(), ServiceAccessType::EXPLICIT_ACCESS)
       .get();
 }
 
 password_manager::PasswordReuseManager*
 ChromePasswordManagerClient::GetPasswordReuseManager() const {
-  return PasswordReuseManagerFactory::GetForProfile(profile_);
+  return PasswordReuseManagerFactory::GetForProfile(GetProfile());
 }
 
 password_manager::PasswordChangeServiceInterface*
 ChromePasswordManagerClient::GetPasswordChangeService() const {
-  return PasswordChangeServiceFactory::GetForProfile(profile_);
+  return PasswordChangeServiceFactory::GetForProfile(GetProfile());
 }
 
 bool ChromePasswordManagerClient::WasLastNavigationHTTPError() const {
@@ -1125,8 +1197,6 @@ void ChromePasswordManagerClient::AnnotateNavigationEntry(
 }
 
 autofill::LanguageCode ChromePasswordManagerClient::GetPageLanguage() const {
-  // TODO(crbug.com/41430413): iOS vs other platforms extracts language from
-  // the top level frame vs whatever frame directly holds the form.
   auto* translate_manager =
       ChromeTranslateClient::GetManagerFromWebContents(web_contents());
   if (translate_manager) {
@@ -1140,7 +1210,7 @@ autofill::LanguageCode ChromePasswordManagerClient::GetPageLanguage() const {
 safe_browsing::PasswordProtectionService*
 ChromePasswordManagerClient::GetPasswordProtectionService() const {
   return safe_browsing::ChromePasswordProtectionService::
-      GetPasswordProtectionService(profile_);
+      GetPasswordProtectionService(GetProfile());
 }
 #endif
 
@@ -1153,12 +1223,12 @@ void ChromePasswordManagerClient::CheckSafeBrowsingReputation(
   if (pps) {
     pps->MaybeStartPasswordFieldOnFocusRequest(
         web_contents(), web_contents()->GetLastCommittedURL(), form_action,
-        frame_url, pps->GetAccountInfo().hosted_domain);
+        frame_url);
   }
 }
 #endif  // defined(ON_FOCUS_PING_ENABLED) && BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 
-#if BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS)
+#if BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS) || BUILDFLAG(IS_ANDROID)
 void ChromePasswordManagerClient::MaybeReportEnterpriseLoginEvent(
     const GURL& url,
     bool is_federated,
@@ -1166,7 +1236,7 @@ void ChromePasswordManagerClient::MaybeReportEnterpriseLoginEvent(
     const std::u16string& login_user_name) const {
   enterprise_connectors::ReportingEventRouter* router =
       enterprise_connectors::ReportingEventRouterFactory::GetForBrowserContext(
-          profile_);
+          GetProfile());
   if (!router) {
     return;
   }
@@ -1175,14 +1245,12 @@ void ChromePasswordManagerClient::MaybeReportEnterpriseLoginEvent(
   // is enabled by the admin.
   router->OnLoginEvent(url, is_federated, federated_origin, login_user_name);
 }
-#endif  // BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS)
 
-#if BUILDFLAG(ENABLE_EXTENSIONS) && BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 void ChromePasswordManagerClient::MaybeReportEnterprisePasswordBreachEvent(
     const std::vector<std::pair<GURL, std::u16string>>& identities) const {
-  extensions::SafeBrowsingPrivateEventRouter* router =
-      extensions::SafeBrowsingPrivateEventRouterFactory::GetForProfile(
-          profile_);
+  enterprise_connectors::ReportingEventRouter* router =
+      enterprise_connectors::ReportingEventRouterFactory::GetForBrowserContext(
+          GetProfile());
   if (!router) {
     return;
   }
@@ -1191,7 +1259,7 @@ void ChromePasswordManagerClient::MaybeReportEnterprisePasswordBreachEvent(
   // is enabled by the admin.
   router->OnPasswordBreach(kPasswordBreachEntryTrigger, identities);
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS) && BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+#endif  // BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS) ||  BUILDFLAG(IS_ANDROID)
 
 ukm::SourceId ChromePasswordManagerClient::GetUkmSourceId() {
   return web_contents()->GetPrimaryMainFrame()->GetPageUkmSourceId();
@@ -1240,26 +1308,34 @@ ChromePasswordManagerClient::GetPasswordRequirementsService() {
 
 favicon::FaviconService* ChromePasswordManagerClient::GetFaviconService() {
   return FaviconServiceFactory::GetForProfile(
-      profile_, ServiceAccessType::EXPLICIT_ACCESS);
+      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
 }
 
 signin::IdentityManager* ChromePasswordManagerClient::GetIdentityManager() {
-  return IdentityManagerFactory::GetForProfile(profile_->GetOriginalProfile());
+  return IdentityManagerFactory::GetForProfile(
+      GetProfile()->GetOriginalProfile());
+}
+
+const signin::IdentityManager* ChromePasswordManagerClient::GetIdentityManager()
+    const {
+  return IdentityManagerFactory::GetForProfile(
+      GetProfile()->GetOriginalProfile());
 }
 
 FieldInfoManager* ChromePasswordManagerClient::GetFieldInfoManager() const {
-  return FieldInfoManagerFactory::GetForProfile(profile_);
+  return FieldInfoManagerFactory::GetForProfile(GetProfile());
 }
 
 scoped_refptr<network::SharedURLLoaderFactory>
 ChromePasswordManagerClient::GetURLLoaderFactory() {
-  return profile_->GetDefaultStoragePartition()
+  return GetProfile()
+      ->GetDefaultStoragePartition()
       ->GetURLLoaderFactoryForBrowserProcess();
 }
 
 network::mojom::NetworkContext* ChromePasswordManagerClient::GetNetworkContext()
     const {
-  return profile_->GetDefaultStoragePartition()->GetNetworkContext();
+  return GetProfile()->GetDefaultStoragePartition()->GetNetworkContext();
 }
 
 void ChromePasswordManagerClient::UpdateFormManagers() {
@@ -1350,7 +1426,7 @@ void ChromePasswordManagerClient::RefreshPasswordManagerSettingsIfNeeded()
     const {
 #if BUILDFLAG(IS_ANDROID)
   if (PasswordManagerSettingsService* settings_service =
-          PasswordManagerSettingsServiceFactory::GetForProfile(profile_)) {
+          PasswordManagerSettingsServiceFactory::GetForProfile(GetProfile())) {
     settings_service->RequestSettingsFromBackend();
   }
 #endif
@@ -1416,18 +1492,11 @@ ChromePasswordManagerClient::ShowCrossDomainConfirmationPopup(
 #endif  // BUILDFLAG(IS_ANDROID)
 }
 
-void ChromePasswordManagerClient::ShowCredentialsInAmbientBubble(
-    std::vector<std::unique_ptr<password_manager::PasswordForm>> forms,
-    int credential_type_flags,
-    CredentialsCallback callback) {
-#if !BUILDFLAG(IS_ANDROID)
-  auto* controller =
-      ambient_signin::AmbientSigninController::GetOrCreateForCurrentDocument(
-          web_contents()->GetPrimaryMainFrame());
-  controller->AddAndShowPasswordMethods(std::move(forms), credential_type_flags,
-                                        std::move(callback));
-#else
-  NOTREACHED();
+void ChromePasswordManagerClient::TriggerSignIn(
+    signin_metrics::AccessPoint access_point) const {
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  signin_ui_util::ShowReauthForPrimaryAccountWithAuthError(GetProfile(),
+                                                           access_point);
 #endif
 }
 
@@ -1645,73 +1714,41 @@ void ChromePasswordManagerClient::GenerationElementLostFocus() {
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
 
+autofill::PasswordManagerDelegate*
+ChromePasswordManagerClient::GetAutofillDelegate(
+    const autofill::FieldGlobalId& field_id) {
+  if (content::RenderFrameHost* rfh = autofill::FindRenderFrameHostByToken(
+          *web_contents(), field_id.frame_token)) {
+    if (password_manager::ContentPasswordManagerDriver* driver =
+            password_manager::ContentPasswordManagerDriver::
+                GetForRenderFrameHost(rfh)) {
+      return driver->GetPasswordAutofillManager();
+    }
+  }
+  return nullptr;
+}
+
 void ChromePasswordManagerClient::SetTestObserver(
     PasswordGenerationPopupObserver* observer) {
   observer_ = observer;
 }
 
 // static
-void ChromePasswordManagerClient::BindCredentialManager(
-    content::RenderFrameHost* render_frame_host,
-    mojo::PendingReceiver<blink::mojom::CredentialManager> receiver) {
-  // Only valid for the main frame.
-  if (render_frame_host->GetParent()) {
-    return;
-  }
-
-  content::WebContents* web_contents =
-      content::WebContents::FromRenderFrameHost(render_frame_host);
-  DCHECK(web_contents);
-
-  // Only valid for the currently committed RenderFrameHost, and not, e.g. old
-  // zombie RFH's being swapped out following cross-origin navigations.
-  if (web_contents->GetPrimaryMainFrame() != render_frame_host) {
-    return;
-  }
-
-  // The ChromePasswordManagerClient will not bind the mojo interface for
-  // non-primary frames, e.g. BackForwardCache, Prerenderer, since the
-  // MojoBinderPolicy prevents this interface from being granted.
-  DCHECK_EQ(render_frame_host->GetLifecycleState(),
-            content::RenderFrameHost::LifecycleState::kActive);
-
-  ChromePasswordManagerClient* instance =
-      ChromePasswordManagerClient::FromWebContents(web_contents);
-
-  // Try to bind to the driver, but if driver is not available for this render
-  // frame host, the request will be just dropped. This will cause the message
-  // pipe to be closed, which will raise a connection error on the peer side.
-  if (!instance) {
-    return;
-  }
-
-  // Disable BackForwardCache for this page.
-  // This is necessary because ContentCredentialManager::DisconnectBinding()
-  // will be called when the page is navigated away from, leaving it
-  // in an unusable state if the page is restored from the BackForwardCache.
-  //
-  // It looks like in order to remove this workaround, we probably just need to
-  // make the CredentialManager mojo API rebind on the renderer side when the
-  // next call is made, if it has become disconnected.
-  // TODO(crbug.com/40653684): Remove this workaround.
-  content::BackForwardCache::DisableForRenderFrameHost(
-      render_frame_host,
-      back_forward_cache::DisabledReason(
-          back_forward_cache::DisabledReasonId::
-              kChromePasswordManagerClient_BindCredentialManager));
-
-  instance->content_credential_manager_.BindRequest(std::move(receiver));
-}
-
-// static
 bool ChromePasswordManagerClient::CanShowBubbleOnURL(const GURL& url) {
-  std::string scheme = url.scheme();
+  std::string scheme = url.GetScheme();
   return (content::ChildProcessSecurityPolicy::GetInstance()->IsWebSafeScheme(
               scheme) &&
 #if BUILDFLAG(ENABLE_EXTENSIONS)
           scheme != extensions::kExtensionScheme &&
 #endif
           scheme != content::kChromeDevToolsScheme);
+}
+
+Profile* ChromePasswordManagerClient::GetProfile() const {
+  if (!web_contents()) {
+    return nullptr;
+  }
+  return Profile::FromBrowserContext(web_contents()->GetBrowserContext());
 }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -1725,37 +1762,10 @@ TouchToFillController*
 ChromePasswordManagerClient::GetOrCreateTouchToFillController() {
   if (!touch_to_fill_controller_) {
     touch_to_fill_controller_ = std::make_unique<TouchToFillController>(
-        profile_, GetOrCreateKeyboardReplacingSurfaceVisibilityController(),
+        GetProfile(), GetOrCreateKeyboardReplacingSurfaceVisibilityController(),
         std::make_unique<AcknowledgeGroupedCredentialSheetController>());
   }
   return touch_to_fill_controller_.get();
-}
-
-void ChromePasswordManagerClient::MaybeShowAccountStorageNotice(
-    base::OnceClosure callback) {
-  // Unretained() is safe because `this` outlives `account_storage_notice_`.
-  auto destroy_notice_cb = base::BindOnce(
-      [](ChromePasswordManagerClient* client) {
-        client->account_storage_notice_.reset();
-      },
-      base::Unretained(this));
-  const bool had_notice = account_storage_notice_.get();
-  account_storage_notice_ = AccountStorageNotice::MaybeShow(
-      SyncServiceFactory::GetForProfile(profile_), profile_->GetPrefs(),
-      web_contents()->GetNativeView()->GetWindowAndroid(),
-      std::move(destroy_notice_cb).Then(std::move(callback)));
-  // MaybeShow() will return non-null at most once, since this is a one-off
-  // notice. So the possible cases are:
-  // - `account_storage_notice_` was null and stayed so:  No notice shown, just
-  //   invokes `callback`.
-  // - `account_storage_notice_` was null and became non-null: Shows the notice.
-  // - (Speculative) `account_storage_notice_` was non-null and became null:
-  //   Hides the notice and executes `callback`. The alternative would be to
-  //   ignore `callback` and wait for `account_storage_notice_` to go away, but
-  //   that's dangerous (if there's a bug and `account_storage_notice_` is never
-  //   reset, the method would always no-op, breaking the saving/filling
-  //   callers).
-  CHECK(!had_notice || !account_storage_notice_);
 }
 
 password_manager::CredManController*
@@ -1779,46 +1789,59 @@ ChromePasswordManagerClient::
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 
+credential_management::ContentCredentialManager*
+ChromePasswordManagerClient::GetContentCredentialManager() {
+  return &content_credential_manager_;
+}
+
+password_manager::UndoPasswordChangeController*
+ChromePasswordManagerClient::GetUndoPasswordChangeController() {
+  return &undo_password_change_controller_;
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+bool ChromePasswordManagerClient::IsActorTaskActive() {
+  actor::ActorKeyedService* actor_service =
+      actor::ActorKeyedService::Get(GetProfile());
+  if (!actor_service) {
+    return false;
+  }
+
+  const tabs::TabInterface* tab_interface =
+      tabs::TabInterface::MaybeGetFromContents(web_contents());
+  return tab_interface && actor_service->IsActiveOnTab(*tab_interface);
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
 ChromePasswordManagerClient::ChromePasswordManagerClient(
     content::WebContents* web_contents)
     : content::WebContentsObserver(web_contents),
       content::WebContentsUserData<ChromePasswordManagerClient>(*web_contents),
-      profile_(Profile::FromBrowserContext(web_contents->GetBrowserContext())),
       password_manager_(this),
-      password_feature_manager_(profile_->GetPrefs(),
-                                g_browser_process->local_state(),
-                                SyncServiceFactory::GetForProfile(profile_)),
+      password_feature_manager_(
+          GetProfile()->GetPrefs(),
+          g_browser_process->local_state(),
+          SyncServiceFactory::GetForProfile(GetProfile())),
       httpauth_manager_(this),
       content_credential_manager_(
-          password_manager::BrowserCredentialManagerFactory(this)
-              .CreateCredentialManager()),
+          std::make_unique<password_manager::CredentialManagerImpl>(this)),
       password_generation_driver_receivers_(web_contents, this),
-      observer_(nullptr),
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
       credentials_filter_(
           this,
-          DiceWebSigninInterceptorFactory::GetForProfile(profile_)),
+          DiceWebSigninInterceptorFactory::GetForProfile(GetProfile())),
 #else
       credentials_filter_(this),
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
       log_router_(password_manager::PasswordManagerLogRouterFactory::
-                      GetForBrowserContext(profile_)),
+                      GetForBrowserContext(GetProfile())),
       helper_(this) {
   ContentPasswordManagerDriverFactory::CreateForWebContents(web_contents, this);
 
   autofill_managers_observation_.Observe(
-      web_contents, autofill::ScopedAutofillManagersObservation::
-                        InitializationPolicy::kObservePreexistingManagers);
-
-#if BUILDFLAG(IS_ANDROID)
-  // This prevents the access loss warning from trying to show on opening new
-  // tabs after the initial attempt to show the sheet on startup.
-  static bool tried_launching_access_loss_warning_on_startup = false;
-  if (!tried_launching_access_loss_warning_on_startup) {
-    tried_launching_access_loss_warning_on_startup = true;
-    TryToShowAccessLossWarningSheet();
-  }
-#endif  // BUILDFLAG(IS_ANDROID)
+      autofill::ContentAutofillClient::FromWebContents(web_contents),
+      autofill::ScopedAutofillManagersObservation::InitializationPolicy::
+          kObservePreexistingManagers);
 }
 
 void ChromePasswordManagerClient::PrimaryPageChanged(content::Page& page) {
@@ -1858,6 +1881,10 @@ void ChromePasswordManagerClient::PrimaryPageChanged(content::Page& page) {
 
   // Hide form filling UI on navigating away.
   HideFillingUI();
+
+  undo_password_change_controller_.OnNavigation(
+      page.GetMainDocument().GetLastCommittedOrigin(),
+      page.GetMainDocument().GetPageUkmSourceId());
 }
 
 void ChromePasswordManagerClient::WebContentsDestroyed() {
@@ -1877,23 +1904,39 @@ void ChromePasswordManagerClient::WebContentsDestroyed() {
 #endif
 }
 
+void ChromePasswordManagerClient::ResourceLoadComplete(
+    content::RenderFrameHost* render_frame_host,
+    const content::GlobalRequestID& request_id,
+    const blink::mojom::ResourceLoadInfo& resource_load_info) {
+  if (resource_load_info.method == "POST" &&
+      resource_load_info.http_status_code >= 400 &&
+      resource_load_info.http_status_code <= 403) {
+    password_manager_.OnResourceLoadingFailed(
+        password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
+            render_frame_host),
+        resource_load_info.original_url);
+  }
+}
+
 void ChromePasswordManagerClient::OnFieldTypesDetermined(
     autofill::AutofillManager& manager,
     autofill::FormGlobalId form_id,
-    FieldTypeSource source) {
-  if (source != FieldTypeSource::kAutofillServer &&
-      !base::FeatureList::IsEnabled(
-          password_manager::features::kPasswordFormClientsideClassifier)) {
-    return;
-  }
+    FieldTypeSource source,
+    bool small_forms_were_parsed) {
+  PropagatePredictionsToPasswordManager(manager, form_id, source);
+}
 
+void ChromePasswordManagerClient::PropagatePredictionsToPasswordManager(
+    autofill::AutofillManager& manager,
+    autofill::FormGlobalId form_id,
+    FieldTypeSource source) {
+  // `password_manager_` needs to receive data split by renderer forms.
   std::optional<autofill::RendererForms> renderer_forms =
       autofill::RendererFormsFromBrowserForm(manager, form_id);
   if (!renderer_forms.has_value()) {
     return;
   }
-
-  for (const auto& [form, rfh_id] : renderer_forms.value()) {
+  for (const auto& [renderer_form, rfh_id] : renderer_forms.value()) {
     auto* rfh = content::RenderFrameHost::FromID(rfh_id);
     if (!rfh) {
       continue;
@@ -1905,21 +1948,39 @@ void ChromePasswordManagerClient::OnFieldTypesDetermined(
       continue;
     }
 
-    std::vector<autofill::FieldGlobalId> field_ids =
-        base::ToVector(form.fields(), &autofill::FormFieldData::global_id);
+    std::vector<autofill::FieldGlobalId> field_ids_for_renderer_form =
+        base::ToVector(renderer_form.fields(),
+                       &autofill::FormFieldData::global_id);
     switch (source) {
       case FieldTypeSource::kAutofillServer:
+      case FieldTypeSource::kAutofillAiModel:
         password_manager_.ProcessAutofillPredictions(
-            driver, form,
-            manager.GetServerPredictionsForForm(form_id, field_ids));
+            driver, renderer_form,
+            manager.GetServerPredictionsForForm(form_id,
+                                                field_ids_for_renderer_form));
         break;
-      case FieldTypeSource::kHeuristicsOrAutocomplete:
-        password_manager_.ProcessClassificationModelPredictions(
-            driver, form,
-            manager.GetHeursticPredictionForForm(
-                autofill::HeuristicSource::kPasswordManagerMachineLearning,
-                form_id, field_ids));
+      case FieldTypeSource::kHeuristicsOrAutocomplete: {
+#if !BUILDFLAG(IS_ANDROID)
+        bool use_model_predictions_for_actor =
+            IsActorTaskActive() && base::FeatureList::IsEnabled(
+                                       password_manager::features::
+                                           kActorLoginLocalClassificationModel);
+#else
+        bool use_model_predictions_for_actor = false;
+#endif
+        if (apply_client_side_prediction_override_ ||
+            base::FeatureList::IsEnabled(
+                password_manager::features::
+                    kApplyClientsideModelPredictionsForPasswordTypes) ||
+            use_model_predictions_for_actor) {
+          auto model_predictions = manager.GetHeuristicPredictionForForm(
+              autofill::HeuristicSource::kPasswordManagerMachineLearning,
+              form_id, field_ids_for_renderer_form);
+          password_manager_.ProcessClassificationModelPredictions(
+              driver, renderer_form, model_predictions);
+        }
         break;
+      }
     }
   }
 }
@@ -1966,6 +2027,14 @@ void ChromePasswordManagerClient::HideFillingUI() {
 
 bool ChromePasswordManagerClient::IsPasswordManagementEnabledForCurrentPage(
     const GURL& url) const {
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+  if (IsPasswordManagerForUrlDisallowedByPolicy(url)) {
+    return false;
+  }
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
+
   bool is_enabled = CanShowBubbleOnURL(url);
 
   // The password manager is disabled on Google Password Manager page.
@@ -1973,7 +2042,6 @@ bool ChromePasswordManagerClient::IsPasswordManagementEnabledForCurrentPage(
       GURL(password_manager::kPasswordManagerAccountDashboardURL)) {
     is_enabled = false;
   }
-
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   // SafeBrowsing Delayed Warnings experiment can delay some SafeBrowsing
   // warnings until user interaction. If the current page has a delayed warning,
@@ -1997,6 +2065,29 @@ bool ChromePasswordManagerClient::IsPasswordManagementEnabledForCurrentPage(
   }
   return is_enabled;
 }
+
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+bool ChromePasswordManagerClient::IsPasswordManagerForUrlDisallowedByPolicy(
+    const GURL& url) const {
+  if (!GetPrefs() || !GetPrefs()->HasPrefPath(
+                         password_manager::prefs::kPasswordManagerBlocklist)) {
+    return false;
+  }
+  PasswordManagerBlocklistPolicy* blocklist_policy =
+      PasswordManagerBlocklistPolicyFactory::GetForBrowserContext(
+          web_contents()->GetBrowserContext());
+
+  if (blocklist_policy &&
+      blocklist_policy->GetURLBlocklistState(url) ==
+          policy::URLBlocklist::URLBlocklistState::URL_IN_BLOCKLIST) {
+    return true;
+  }
+
+  return false;
+}
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
 
 void ChromePasswordManagerClient::GenerationResultAvailable(
     PasswordGenerationType type,
@@ -2026,6 +2117,7 @@ void ChromePasswordManagerClient::GenerationResultAvailable(
 }
 
 #if !BUILDFLAG(IS_ANDROID)
+
 void ChromePasswordManagerClient::ShowPasswordGenerationPopup(
     PasswordGenerationType type,
     password_manager::ContentPasswordManagerDriver* driver,
@@ -2053,6 +2145,41 @@ void ChromePasswordManagerClient::ShowPasswordGenerationPopup(
           ? autofill::mojom::AutofillSuggestionAvailability::kAutofillAvailable
           : autofill::mojom::AutofillSuggestionAvailability::kNoSuggestions);
 }
+
+void ChromePasswordManagerClient::MaybeShowSavePasswordPrimingPromo(
+    const GURL& current_url) {
+  // If the user has any stored passwords do not show the promo.
+  Profile* profile =
+      Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+  password_manager::PasswordCounter* counter =
+      PasswordCounterFactory::GetForProfile(profile);
+  if (counter && counter->autofillable_passwords() > 0) {
+    return;
+  }
+
+  // If the current page is not eligible for password saving, do not show the
+  // promo.
+  if (!IsSavingAndFillingEnabled(current_url)) {
+    return;
+  }
+
+  if (auto* const user_ed =
+          BrowserUserEducationInterface::MaybeGetForWebContentsInTab(
+              web_contents())) {
+    if (signin::IdentityManager* const identity_manager =
+            IdentityManagerFactory::GetForProfile(GetProfile())) {
+      const bool signed_in =
+          identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin);
+      user_education::FeaturePromoParams params(
+          feature_engagement::kIPHPasswordsSavePrimingPromoFeature);
+      params.body_params = l10n_util::GetStringUTF16(
+          signed_in ? IDS_PASSWORDS_SAVE_PRIMING_PROMO_BODY_SIGNED_IN
+                    : IDS_PASSWORDS_SAVE_PRIMING_PROMO_BODY_NOT_SIGNED_IN);
+      user_ed->MaybeShowFeaturePromo(std::move(params));
+    }
+  }
+}
+
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 gfx::RectF ChromePasswordManagerClient::TransformToRootCoordinates(
@@ -2070,83 +2197,6 @@ gfx::RectF ChromePasswordManagerClient::TransformToRootCoordinates(
 #if BUILDFLAG(IS_ANDROID)
 void ChromePasswordManagerClient::ResetErrorMessageDelegate() {
   password_manager_error_message_delegate_.reset();
-}
-
-void ChromePasswordManagerClient::TryToShowPostPasswordMigrationSheet() {
-  // This is to run the function after all the initialization tasks have been
-  // completed.
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&MaybeShowPostMigrationSheetWrapper,
-                                web_contents()->GetWeakPtr(), profile_));
-}
-
-void ChromePasswordManagerClient::TryToShowAccessLossWarningSheet() {
-  PasswordAccessLossWarningBridgeImpl bridge;
-  // If the feature is not enabled or it's too early to show the startup warning
-  // sheet, the method ends.
-  if (!bridge.ShouldShowAccessLossNoticeSheet(GetPrefs(),
-                                              /*called_at_startup=*/true)) {
-    return;
-  }
-
-  GmsVersionCohort gms_version_cohort =
-      password_manager_android_util::GetGmsVersionCohort();
-  if (gms_version_cohort == GmsVersionCohort::kFullUpmSupport &&
-      !password_manager_android_util::LastMigrationAttemptToUpmLocalFailed()) {
-    // There is already full UPM support. No need to show any warning.
-    return;
-  }
-
-  if (GetPrefs()
-          ->FindPreference(
-              password_manager::prefs::kEmptyProfileStoreLoginDatabase)
-          ->IsDefaultValue()) {
-    // The state of the login db is unknown. This pref is initialized on
-    // startup, so it should be available in the next session at the latest.
-    return;
-  }
-
-  if (!GetPrefs()->GetBoolean(
-          password_manager::prefs::kEmptyProfileStoreLoginDatabase)) {
-    // This is to run the function after all the initialization tasks have been
-    // completed.
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&ShowAccessLossWarning, GetPrefs(),
-                                  web_contents()->GetWeakPtr(), profile_));
-    return;
-  }
-
-  // Unless a user has account UPM support, no passwords in the login DB means
-  // they're not a password manager user, so they shouldn't see the warning.
-  if (gms_version_cohort != GmsVersionCohort::kOnlyAccountUpmSupport) {
-    return;
-  }
-
-  // If the user has only account UPM support, they might still have passwords
-  // in GMS core. The support for this state will be removed in the future, so
-  // they also need to see the warning.
-  const syncer::SyncService* sync_service =
-      SyncServiceFactory::GetForProfile(profile_);
-  // If the user hasn't chosen to sync passwords, they don't store passwords in
-  // this version of GMS Core.
-  if (!sync_service ||
-      !password_manager::sync_util::HasChosenToSyncPasswords(sync_service)) {
-    return;
-  }
-
-  // The user is syncing, the login DB is empty and the GMS Core version only
-  // supports account passwords. An empty login DB combined with the other two
-  // conditions implies that the user has access to the GMS core storage,
-  // because either all their passwords were migrated and then removed or they
-  // never had any passwords in the first place, so they never needed migration.
-  password_manager::PasswordStoreInterface* profile_password_store =
-      GetProfilePasswordStore();
-  password_access_loss_warning_startup_launcher_ =
-      std::make_unique<PasswordAccessLossWarningStartupLauncher>(
-          base::BindOnce(&ShowAccessLossWarning, GetPrefs(),
-                         web_contents()->GetWeakPtr(), profile_));
-  password_access_loss_warning_startup_launcher_->FetchPasswordsAndShowWarning(
-      profile_password_store);
 }
 #endif
 

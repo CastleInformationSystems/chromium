@@ -21,6 +21,7 @@
 #include "components/commerce/core/commerce_feature_list.h"
 #include "components/data_sharing/public/features.h"
 #include "components/saved_tab_groups/public/features.h"
+#include "components/skills/features.h"
 #include "components/spellcheck/spellcheck_buildflags.h"
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/base/data_type.h"
@@ -39,6 +40,7 @@
 #include "ash/constants/ash_features.h"
 #include "chrome/browser/ash/app_list/app_list_syncable_service_factory.h"
 #include "chrome/browser/ash/arc/arc_util.h"
+#include "chrome/browser/ash/floating_sso/floating_sso_service_factory.h"
 #include "chrome/browser/sync/wifi_configuration_sync_service_factory.h"
 #include "chromeos/ash/components/dbus/shill/shill_clients.h"
 #include "chromeos/ash/components/dbus/shill/shill_manager_client.h"
@@ -52,6 +54,10 @@ class SyncServiceFactoryTest : public testing::Test {
   void SetUp() override {
 #if BUILDFLAG(IS_CHROMEOS)
     app_list::AppListSyncableServiceFactory::SetUseInTesting(true);
+    // Cookie sync is only enabled for the primary profile, but for these tests
+    // there is no real benefit in setting up a fully logged in ChromeOS user.
+    ash::floating_sso::FloatingSsoServiceFactory::GetInstance()
+        ->AllowNonPrimaryProfileForTests();
 #endif  // BUILDFLAG(IS_CHROMEOS)
     TestingProfile::Builder builder;
     builder.AddTestingFactory(FaviconServiceFactory::GetInstance(),
@@ -98,7 +104,7 @@ class SyncServiceFactoryTest : public testing::Test {
 
   // Returns the collection of default datatypes.
   syncer::DataTypeSet DefaultDatatypes() {
-    static_assert(54 == syncer::GetNumDataTypes(),
+    static_assert(63 == syncer::GetNumDataTypes(),
                   "When adding a new type, you probably want to add it here as "
                   "well (assuming it is already enabled). Check similar "
                   "function in "
@@ -114,10 +120,13 @@ class SyncServiceFactoryTest : public testing::Test {
     datatypes.Put(syncer::SECURITY_EVENTS);
     datatypes.Put(syncer::SUPERVISED_USER_SETTINGS);
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-    datatypes.Put(syncer::APPS);
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
     datatypes.Put(syncer::EXTENSIONS);
     datatypes.Put(syncer::EXTENSION_SETTINGS);
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+    datatypes.Put(syncer::APPS);
     datatypes.Put(syncer::APP_SETTINGS);
     datatypes.Put(syncer::WEB_APPS);
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
@@ -127,15 +136,7 @@ class SyncServiceFactoryTest : public testing::Test {
     datatypes.Put(syncer::SEARCH_ENGINES);
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
-    BUILDFLAG(IS_WIN)
     datatypes.Put(syncer::SAVED_TAB_GROUP);
-#elif BUILDFLAG(IS_ANDROID)
-    if (base::FeatureList::IsEnabled(tab_groups::kTabGroupSyncAndroid)) {
-      datatypes.Put(syncer::SAVED_TAB_GROUP);
-    }
-#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) ||
-        // BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
     datatypes.Put(syncer::DICTIONARY);
@@ -175,9 +176,6 @@ class SyncServiceFactoryTest : public testing::Test {
     datatypes.Put(syncer::AUTOFILL_WALLET_OFFER);
     datatypes.Put(syncer::AUTOFILL_WALLET_USAGE);
     datatypes.Put(syncer::BOOKMARKS);
-    if (base::FeatureList::IsEnabled(commerce::kProductSpecifications)) {
-      datatypes.Put(syncer::PRODUCT_COMPARISON);
-    }
     datatypes.Put(syncer::CONTACT_INFO);
     datatypes.Put(syncer::DEVICE_INFO);
     datatypes.Put(syncer::HISTORY);
@@ -196,6 +194,13 @@ class SyncServiceFactoryTest : public testing::Test {
             data_sharing::features::kDataSharingFeature)) {
       datatypes.Put(syncer::COLLABORATION_GROUP);
       datatypes.Put(syncer::SHARED_TAB_GROUP_DATA);
+      if (base::FeatureList::IsEnabled(
+              syncer::kSyncSharedTabGroupAccountData)) {
+        datatypes.Put(syncer::SHARED_TAB_GROUP_ACCOUNT_DATA);
+      }
+      if (base::FeatureList::IsEnabled(syncer::kSyncSharedComment)) {
+        datatypes.Put(syncer::SHARED_COMMENT);
+      }
     }
 #if BUILDFLAG(IS_ANDROID)
     if (base::FeatureList::IsEnabled(syncer::kWebApkBackupAndRestoreBackend)) {
@@ -208,7 +213,39 @@ class SyncServiceFactoryTest : public testing::Test {
     // controller gets instantiated for the type.
 
     if (base::FeatureList::IsEnabled(syncer::kSyncAutofillLoyaltyCard)) {
-      datatypes.Put(syncer::AUTOFILL_LOYALTY_CARD);
+      datatypes.Put(syncer::AUTOFILL_VALUABLE);
+    }
+
+    if (base::FeatureList::IsEnabled(syncer::kSyncAutofillValuableMetadata)) {
+      datatypes.Put(syncer::AUTOFILL_VALUABLE_METADATA);
+    }
+
+    if (base::FeatureList::IsEnabled(syncer::kSyncAccountSettings)) {
+      datatypes.Put(syncer::ACCOUNT_SETTING);
+    }
+
+    if (base::FeatureList::IsEnabled(syncer::kSyncAIThread)) {
+      datatypes.Put(syncer::AI_THREAD);
+    }
+
+    if (base::FeatureList::IsEnabled(syncer::kSyncContextualTask)) {
+      datatypes.Put(syncer::CONTEXTUAL_TASK);
+    }
+
+    if (base::FeatureList::IsEnabled(features::kSkillsEnabled)) {
+      datatypes.Put(syncer::SKILL);
+    }
+
+    if (base::FeatureList::IsEnabled(syncer::kSyncGeminiThread)) {
+      datatypes.Put(syncer::GEMINI_THREAD);
+    }
+
+    if (base::FeatureList::IsEnabled(syncer::kSyncThemesIos)) {
+      datatypes.Put(syncer::THEMES_IOS);
+    }
+
+    if (base::FeatureList::IsEnabled(syncer::kSyncAccessibilityAnnotation)) {
+      datatypes.Put(syncer::ACCESSIBILITY_ANNOTATION);
     }
 
     return datatypes;
@@ -231,9 +268,18 @@ class SyncServiceFactoryTest : public testing::Test {
 #endif
 };
 
+// Test fixture for testing the kDisableSync flag.
+class SyncServiceFactoryTestDisableSync : public SyncServiceFactoryTest {
+ public:
+  void SetUp() override {
+    // Append the switch *before* the profile is built.
+    base::CommandLine::ForCurrentProcess()->AppendSwitch(syncer::kDisableSync);
+    SyncServiceFactoryTest::SetUp();
+  }
+};
+
 // Verify that the disable sync flag disables creation of the sync service.
-TEST_F(SyncServiceFactoryTest, DisableSyncFlag) {
-  base::CommandLine::ForCurrentProcess()->AppendSwitch(syncer::kDisableSync);
+TEST_F(SyncServiceFactoryTestDisableSync, DisableSyncFlag) {
   EXPECT_EQ(nullptr, SyncServiceFactory::GetForProfile(profile()));
 }
 

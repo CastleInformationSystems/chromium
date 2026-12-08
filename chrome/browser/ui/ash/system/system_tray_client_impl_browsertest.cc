@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/ash/system/system_tray_client_impl.h"
 
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/web_app_id_constants.h"
 #include "ash/public/cpp/ash_view_ids.h"
 #include "ash/public/cpp/login_screen_test_api.h"
@@ -29,16 +30,15 @@
 #include "chrome/browser/ash/policy/core/device_cloud_policy_store_ash.h"
 #include "chrome/browser/ash/policy/core/device_policy_cros_browser_test.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/ash/settings/scoped_testing_cros_settings.h"
-#include "chrome/browser/ash/settings/stub_cros_settings_provider.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/login/user_adding_screen.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
+#include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
+#include "chromeos/ash/components/policy/device_policy/cached_device_policy_updater.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/strings/grit/chromeos_strings.h"
 #include "components/account_id/account_id.h"
@@ -194,7 +194,8 @@ class SystemTrayClientClockTest : public ash::LoginManagerTest {
   void SetupUserProfile(const AccountId& account_id, bool use_24_hour_clock) {
     const user_manager::User* user = UserManager::Get()->FindUser(account_id);
     Profile* profile = ProfileHelper::Get()->GetProfileByUser(user);
-    profile->GetPrefs()->SetBoolean(prefs::kUse24HourClock, use_24_hour_clock);
+    profile->GetPrefs()->SetBoolean(ash::prefs::kUse24HourClock,
+                                    use_24_hour_clock);
     // Allow clock setting to be sent to ash over mojo.
     content::RunAllPendingInMessageLoop();
   }
@@ -265,28 +266,35 @@ IN_PROC_BROWSER_TEST_F(SystemTrayClientClockTest, FocusedPod24HourClock) {
   EXPECT_FALSE(tray_test_api->Is24HourClock());
 }
 
-class SystemTrayClientClockUnknownPrefTest
-    : public SystemTrayClientClockTest,
-      public ash::LocalStateMixin::Delegate {
+class SystemTrayClientClockUnknownPrefTest : public SystemTrayClientClockTest {
  public:
-  SystemTrayClientClockUnknownPrefTest() {
-    scoped_testing_cros_settings_.device_settings()->SetBoolean(
-        ash::kSystemUse24HourClock, true);
+  // SystemTrayClientClockTest:
+  void SetUpInProcessBrowserTestFixture() override {
+    SystemTrayClientClockTest::SetUpInProcessBrowserTestFixture();
+    policy::CachedDevicePolicyUpdater updater;
+    updater.payload().mutable_use_24hour_clock()->set_use_24hour_clock(true);
+    updater.Commit();
   }
-  // ash::localStateMixin::Delegate:
-  void SetUpLocalState() override {
-    user_manager::KnownUser known_user(g_browser_process->local_state());
+
+  void SetUpLocalStatePrefService(PrefService* local_state) override {
+    SystemTrayClientClockTest::SetUpLocalStatePrefService(local_state);
+    user_manager::KnownUser known_user(local_state);
     // First user does not have a preference.
-    ASSERT_FALSE(known_user.FindBoolPath(account_id1_, ::prefs::kUse24HourClock)
-                     .has_value());
+    ASSERT_FALSE(
+        known_user.FindBoolPath(account_id1_, ash::prefs::kUse24HourClock)
+            .has_value());
 
     // Set preference for the second user only.
-    known_user.SetBooleanPref(account_id2_, ::prefs::kUse24HourClock, false);
+    known_user.SetBooleanPref(account_id2_, ash::prefs::kUse24HourClock, false);
   }
 
  protected:
-  ash::ScopedTestingCrosSettings scoped_testing_cros_settings_;
-  ash::LocalStateMixin local_state_{&mixin_host_, this};
+  ash::ScopedStubInstallAttributes install_attributes_{
+      ash::StubInstallAttributes::CreateCloudManaged("fake-domain.com",
+                                                     "fake-id")};
+  ash::DeviceStateMixin device_state_{
+      &mixin_host_,
+      ash::DeviceStateMixin::State::OOBE_COMPLETED_CONSUMER_OWNED};
 };
 
 IN_PROC_BROWSER_TEST_F(SystemTrayClientClockUnknownPrefTest, SwitchToDefault) {
@@ -422,8 +430,9 @@ class SystemTrayClientShowCalendarTest : public ash::LoginManagerTest {
     app->short_name = name;
     app->readiness = apps::Readiness::kReady;
     app->handles_intents = true;
-    app->intent_filters.push_back(google_meet_filter->Clone());
-    app->intent_filters.push_back(calendar_filter->Clone());
+    app->intent_filters.emplace();
+    app->intent_filters->push_back(google_meet_filter->Clone());
+    app->intent_filters->push_back(calendar_filter->Clone());
     return app;
   }
 

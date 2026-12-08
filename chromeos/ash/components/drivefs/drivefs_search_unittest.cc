@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -95,7 +96,7 @@ MATCHER_P5(MatchQuery, source, text, title, shared, offline, "") {
   if (arg->query_source != source) {
     return false;
   }
-  if (text != nullptr) {
+  if constexpr (!std::is_null_pointer_v<decltype(text)>) {
     if (!arg->text_content || *arg->text_content != std::string(text)) {
       return false;
     }
@@ -104,7 +105,7 @@ MATCHER_P5(MatchQuery, source, text, title, shared, offline, "") {
       return false;
     }
   }
-  if (title != nullptr) {
+  if constexpr (!std::is_null_pointer_v<decltype(title)>) {
     if (!arg->title || *arg->title != std::string(title)) {
       return false;
     }
@@ -182,7 +183,7 @@ TEST_F(DriveFsSearchTest, Search_OnlineToOffline) {
                        &clock_);
 
   network_connection_tracker_->SetConnectionType(
-      network::mojom::ConnectionType::CONNECTION_NONE);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_NONE);
 
   MockMojomQuery mojom_query;
   EXPECT_CALL(mock_drivefs_, StartSearchQuery)

@@ -10,6 +10,9 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "components/policy/core/browser/configuration_policy_handler.h"
+#include "extensions/buildflags/buildflags.h"
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace policy {
 class PolicyMap;
@@ -19,7 +22,6 @@ class Schema;
 
 namespace extensions {
 
-#if !BUILDFLAG(IS_ANDROID)
 // Implements additional checks for policies that are lists of extension IDs.
 class ExtensionListPolicyHandler : public policy::ListPolicyHandler {
  public:
@@ -36,11 +38,11 @@ class ExtensionListPolicyHandler : public policy::ListPolicyHandler {
  protected:
   // ListPolicyHandler methods:
 
-  // Checks whether |value| contains a valid extension id (or a wildcard).
+  // Checks whether `value` contains a valid extension id (or a wildcard).
   bool CheckListEntry(const base::Value& value) override;
 
-  // Sets |prefs| at pref_path() to |filtered_list|.
-  void ApplyList(base::Value::List filtered_list, PrefValueMap* prefs) override;
+  // Sets `prefs` at pref_path() to `filtered_list`.
+  void ApplyList(base::ListValue filtered_list, PrefValueMap* prefs) override;
 
  private:
   const char* pref_path_;
@@ -68,17 +70,17 @@ class ExtensionInstallForceListPolicyHandler
   void ApplyPolicySettings(const policy::PolicyMap& policies,
                            PrefValueMap* prefs) override;
 
-  // Returns a `base::Value::Dict` with the extensions that must be force
+  // Returns a `base::DictValue` with the extensions that must be force
   // installed.
   //
   // Returns nullopt if the policy is unset.
-  std::optional<base::Value::Dict> GetPolicyDict(
+  std::optional<base::DictValue> GetPolicyDict(
       const policy::PolicyMap& policy_map);
 
  private:
-  // Parses the data in |policy_value| and writes them to |extension_dict|.
+  // Parses the data in `policy_value` and writes them to `extension_dict`.
   bool ParseList(const base::Value* policy_value,
-                 base::Value::Dict* extension_dict,
+                 base::DictValue* extension_dict,
                  policy::PolicyErrorMap* errors);
 };
 
@@ -127,7 +129,6 @@ class ExtensionURLPatternListPolicyHandler
  private:
   const char* pref_path_;
 };
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 class ExtensionSettingsPolicyHandler
     : public policy::SchemaValidatingPolicyHandler {
@@ -149,8 +150,8 @@ class ExtensionSettingsPolicyHandler
 
  private:
   // Performs sanitization for both Check/ApplyPolicySettings(). If an entry
-  // in |dict_value| doesn't pass validation, that entry is removed from the
-  // dictionary. Validation errors are stored in |errors| if non-null.
+  // in `dict_value` doesn't pass validation, that entry is removed from the
+  // dictionary. Validation errors are stored in `errors` if non-null.
   void SanitizePolicySettings(base::Value* dict_value,
                               policy::PolicyErrorMap* errors);
 };

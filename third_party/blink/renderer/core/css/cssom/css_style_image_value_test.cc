@@ -26,10 +26,8 @@ class FakeCSSStyleImageValue : public CSSStyleImageValue {
   }
 
   // CanvasImageSource
-  scoped_refptr<Image> GetSourceImageForCanvas(FlushReason,
-                                               SourceImageStatus*,
-                                               const gfx::SizeF&,
-                                               const AlphaDisposition) final {
+  scoped_refptr<Image> GetSourceImageForCanvas(SourceImageStatus*,
+                                               const gfx::SizeF&) final {
     return nullptr;
   }
   ResourceStatus Status() const final {

@@ -7,14 +7,17 @@
 #import <memory>
 
 #import "base/apple/foundation_util.h"
+#import "base/feature_list.h"
 #import "base/i18n/time_formatting.h"
 #import "base/ios/ios_util.h"
 #import "base/metrics/user_metrics.h"
 #import "base/metrics/user_metrics_action.h"
 #import "base/strings/sys_string_conversions.h"
+#import "components/application_locale_storage/application_locale_storage.h"
 #import "components/google/core/common/google_util.h"
 #import "components/signin/public/identity_manager/objc/identity_manager_observer_bridge.h"
 #import "components/strings/grit/components_strings.h"
+#import "components/sync/base/features.h"
 #import "components/sync/service/sync_service.h"
 #import "components/sync/service/sync_user_settings.h"
 #import "ios/chrome/browser/net/model/crurl.h"
@@ -184,6 +187,8 @@ const CGFloat kSpinnerButtonPadding = 18;
     [self unregisterTextField:self.passphrase];
   }
   _uiBlocker.reset();
+  [self.presentationDelegate
+      syncEncryptionPassphraseTableViewControllerDidDisappear:self];
 }
 
 #pragma mark - SettingsRootTableViewController
@@ -264,8 +269,13 @@ const CGFloat kSpinnerButtonPadding = 18;
   footerItem.text = self.footerMessage;
   footerItem.urls = @[ [[CrURL alloc]
       initWithGURL:google_util::AppendGoogleLocaleParam(
-                       GURL(kSyncGoogleDashboardURL),
-                       GetApplicationContext()->GetApplicationLocale())] ];
+                       GURL(base::FeatureList::IsEnabled(
+                                syncer::kSyncEnableNewSyncDashboardUrl)
+                                ? kNewSyncGoogleDashboardURL
+                                : kLegacySyncGoogleDashboardURL),
+                       GetApplicationContext()
+                           ->GetApplicationLocaleStorage()
+                           ->Get())] ];
   return footerItem;
 }
 
@@ -299,10 +309,12 @@ const CGFloat kSpinnerButtonPadding = 18;
   return YES;
 }
 
-- (void)signInPressed {
+- (void)enterPressed {
   DCHECK(!_settingsAreDismissed);
   DCHECK([_passphrase text].length);
   ProfileIOS* profile = self.browser->GetProfile();
+  base::RecordAction(
+      base::UserMetricsAction("MobileSyncPassphraseSettingsEnter"));
 
   if (!_syncObserver.get()) {
     _syncObserver.reset(new SyncObserverBridge(
@@ -333,6 +345,12 @@ const CGFloat kSpinnerButtonPadding = 18;
                                    IDS_IOS_SYNC_INCORRECT_PASSPHRASE)];
       [self hideDecryptionProgress];
     }
+  } else if (service->GetUserSettings()->IsTrustedVaultKeyRequired() ||
+             service->GetUserSettings()->IsPassphraseRequired()) {
+    // Can't set the passphrase while keys are required for decryption. Hitting
+    // this line means that the state has changed while the user was setting
+    // the passphrase.
+    [self hideDecryptionProgress];
   } else {
     service->GetUserSettings()->SetEncryptionPassphrase(passphrase);
   }
@@ -341,6 +359,8 @@ const CGFloat kSpinnerButtonPadding = 18;
 
 - (void)cancelPressed {
   CHECK(self.presentModally);
+  base::RecordAction(
+      base::UserMetricsAction("MobileSyncPassphraseSettingsCancel"));
   [self.navigationController.presentingViewController
       dismissViewControllerAnimated:YES
                          completion:nil];
@@ -355,7 +375,7 @@ const CGFloat kSpinnerButtonPadding = 18;
         initWithTitle:l10n_util::GetNSString(IDS_IOS_SYNC_DECRYPT_BUTTON)
                 style:UIBarButtonItemStylePlain
                target:self
-               action:@selector(signInPressed)];
+               action:@selector(enterPressed)];
   }
   submitButtonItem.enabled = [self areAllFieldsFilled];
 
@@ -490,7 +510,7 @@ const CGFloat kSpinnerButtonPadding = 18;
 - (void)textFieldDidEndEditing:(id)sender {
   if (sender == self.passphrase) {
     if ([self areAllFieldsFilled]) {
-      [self signInPressed];
+      [self enterPressed];
     } else {
       [self clearFieldsOnError:l10n_util::GetNSString(
                                    IDS_SYNC_EMPTY_PASSPHRASE_ERROR)];
@@ -518,11 +538,6 @@ const CGFloat kSpinnerButtonPadding = 18;
     SettingsNavigationController* settingsNavigationController =
         base::apple::ObjCCast<SettingsNavigationController>(
             self.navigationController);
-    // During the sign-in flow it is possible for the Sync state to
-    // change when the user is in the Advanced Settings (e.g., if the user
-    // confirms a Sync passphrase). Because these navigation controllers are
-    // not directly related to Settings, we check the type before dismissal.
-    // TODO(crbug.com/40158230): Revisit with Advanced Sync Settings changes.
     if (settingsNavigationController) {
       [settingsNavigationController
           popViewControllerOrCloseSettingsAnimated:YES];
@@ -574,12 +589,6 @@ const CGFloat kSpinnerButtonPadding = 18;
 }
 
 - (void)settingsWillBeDismissed {
-  if (_settingsAreDismissed) {
-    // This method can be called twice when the account is removed. Related to
-    // crbug.com/1480441.
-    return;
-  }
-
   // Remove observer bridges.
   _syncObserver.reset();
   _identityManagerObserver.reset();

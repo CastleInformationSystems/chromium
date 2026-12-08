@@ -9,7 +9,6 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_canvas_text_baseline.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
-#include "third_party/blink/renderer/platform/graphics/graphics_types.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
@@ -25,27 +24,29 @@ class CORE_EXPORT TextCluster final : public ScriptWrappable {
   TextCluster(const String& text,
               double x,
               double y,
-              unsigned begin,
+              unsigned start,
               unsigned end,
-              V8CanvasTextAlign align,
-              V8CanvasTextBaseline baseline,
+              V8CanvasTextAlign::Enum align,
+              V8CanvasTextBaseline::Enum baseline,
               TextMetrics& text_metrics);
   static TextCluster* Create(const String& text,
                              double x,
                              double y,
-                             unsigned begin,
+                             unsigned start,
                              unsigned end,
-                             V8CanvasTextAlign align,
-                             V8CanvasTextBaseline baseline,
+                             V8CanvasTextAlign::Enum align,
+                             V8CanvasTextBaseline::Enum baseline,
                              TextMetrics& text_metrics);
 
   const String& text() const { return text_; }
   double x() const { return x_; }
   double y() const { return y_; }
-  unsigned begin() const { return begin_; }
+  unsigned start() const { return start_; }
   unsigned end() const { return end_; }
-  V8CanvasTextAlign align() const { return align_; }
-  V8CanvasTextBaseline baseline() const { return baseline_; }
+  V8CanvasTextAlign align() const { return V8CanvasTextAlign(align_); }
+  V8CanvasTextBaseline baseline() const {
+    return V8CanvasTextBaseline(baseline_);
+  }
   const Member<TextMetrics> textMetrics() const { return text_metrics_; }
 
   void OffsetPosition(double x_offset, double y_offset);
@@ -57,10 +58,10 @@ class CORE_EXPORT TextCluster final : public ScriptWrappable {
   const String text_;
   double x_ = 0.0;
   double y_ = 0.0;
-  unsigned begin_ = 0;
+  unsigned start_ = 0;
   unsigned end_ = 0;
-  const V8CanvasTextAlign align_;
-  const V8CanvasTextBaseline baseline_;
+  const V8CanvasTextAlign::Enum align_;
+  const V8CanvasTextBaseline::Enum baseline_;
   const Member<TextMetrics> text_metrics_;
 };
 

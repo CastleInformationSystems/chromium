@@ -34,7 +34,8 @@ enum class ChoiceMadeLocation;
 class TemplateURLTableModel : public ui::TableModel,
                               TemplateURLServiceObserver {
  public:
-  explicit TemplateURLTableModel(TemplateURLService* template_url_service);
+  TemplateURLTableModel(TemplateURLService* template_url_service,
+                        bool ai_mode_enabled);
 
   TemplateURLTableModel(const TemplateURLTableModel&) = delete;
   TemplateURLTableModel& operator=(const TemplateURLTableModel&) = delete;
@@ -50,9 +51,6 @@ class TemplateURLTableModel : public ui::TableModel,
   size_t RowCount() override;
   std::u16string GetText(size_t row, int column) override;
   void SetObserver(ui::TableModelObserver* observer) override;
-
-  // Returns the keyword to display corresponding to the search engine in `row`.
-  std::u16string GetKeywordToDisplay(size_t row);
 
   // Removes the entry at the specified index.
   void Remove(size_t index);
@@ -125,6 +123,9 @@ class TemplateURLTableModel : public ui::TableModel,
   // Index of the last other engine in entries_. This is used to determine the
   // group boundaries.
   size_t last_other_engine_index_;
+
+  // Whether to show the @aimode keyword. This depends on user eligibility.
+  bool ai_mode_enabled_;
 };
 
 #endif  // CHROME_BROWSER_UI_SEARCH_ENGINES_TEMPLATE_URL_TABLE_MODEL_H_

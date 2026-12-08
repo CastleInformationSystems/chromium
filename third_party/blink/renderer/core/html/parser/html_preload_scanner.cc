@@ -29,6 +29,7 @@
 
 #include <memory>
 #include <optional>
+#include <variant>
 
 #include "base/task/sequenced_task_runner.h"
 #include "base/trace_event/trace_event.h"
@@ -78,8 +79,10 @@
 #include "third_party/blink/renderer/platform/loader/subresource_integrity.h"
 #include "third_party/blink/renderer/platform/network/mime/content_type.h"
 #include "third_party/blink/renderer/platform/network/mime/mime_type_registry.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_copier_std.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 
 namespace blink {
 
@@ -124,9 +127,10 @@ void ScanScriptWebBundle(
     scoped_refptr<const PreloadRequest::ExclusionInfo>& exclusion_info) {
   auto rule_or_error =
       ScriptWebBundleRule::ParseJson(inline_text, base_url, /*logger*/ nullptr);
-  if (!absl::holds_alternative<ScriptWebBundleRule>(rule_or_error))
+  if (!std::holds_alternative<ScriptWebBundleRule>(rule_or_error)) {
     return;
-  auto& rule = absl::get<ScriptWebBundleRule>(rule_or_error);
+  }
+  auto& rule = std::get<ScriptWebBundleRule>(rule_or_error);
 
   HashSet<KURL> scopes;
   HashSet<KURL> resources;
@@ -343,6 +347,13 @@ class TokenPreloadScanner::StartTagScanner {
                                  is_potentially_lcp_element)) {
       return nullptr;
     }
+    // Don't preload video poster if loading="lazy" is set.
+    if (RuntimeEnabledFeatures::LazyLoadVideoAndAudioEnabled() &&
+        type == ResourceType::kImage &&
+        Match(tag_impl_, html_names::kVideoTag) &&
+        loading_attr_value_ == LoadingAttributeValue::kLazy) {
+      return nullptr;
+    }
     // Do not set integrity metadata for <link> elements for destinations not
     // supporting SRI (crbug.com/1058045).
     // A corresponding check for non-preload-scanner code path is in
@@ -542,7 +553,7 @@ class TokenPreloadScanner::StartTagScanner {
       SetUrlToLoad(attribute_value, kDisallowURLReplacement);
     } else if (Match(attribute_name, html_names::kTypeAttr)) {
       input_is_image_ =
-          EqualIgnoringASCIICase(attribute_value, input_type_names::kImage);
+          EqualIgnoringAsciiCase(attribute_value, input_type_names::kImage);
     }
   }
 
@@ -572,10 +583,15 @@ class TokenPreloadScanner::StartTagScanner {
 
   void ProcessVideoAttribute(const AtomicString& attribute_name,
                              const String& attribute_value) {
-    if (Match(attribute_name, html_names::kPosterAttr))
+    if (Match(attribute_name, html_names::kPosterAttr)) {
       SetUrlToLoad(attribute_value, kDisallowURLReplacement);
-    else if (Match(attribute_name, html_names::kCrossoriginAttr))
+    } else if (Match(attribute_name, html_names::kCrossoriginAttr)) {
       SetCrossOrigin(attribute_value);
+    } else if (RuntimeEnabledFeatures::LazyLoadVideoAndAudioEnabled() &&
+               loading_attr_value_ == LoadingAttributeValue::kAuto &&
+               Match(attribute_name, html_names::kLoadingAttr)) {
+      loading_attr_value_ = GetLoadingAttributeValue(attribute_value);
+    }
   }
 
   void ProcessAttribute(const AtomicString& attribute_name,
@@ -635,10 +651,10 @@ class TokenPreloadScanner::StartTagScanner {
     // http://www.whatwg.org/specs/web-apps/current-work/multipage/tokenization.html#attribute-name-state
     if (replacement == kDisallowURLReplacement && !url_to_load_.empty())
       return;
-    String url = StripLeadingAndTrailingHTMLSpaces(value);
+    StringView url = StripLeadingAndTrailingHtmlSpaces(value);
     if (url.empty())
       return;
-    url_to_load_ = url;
+    url_to_load_ = url.ToString();
   }
 
   const String& Charset() const {
@@ -730,6 +746,10 @@ class TokenPreloadScanner::StartTagScanner {
 
         case ScriptLoader::ScriptTypeAtPrepare::kImportMap:
           // TODO(crbug.com/922212): External import maps are not yet supported.
+          return false;
+
+        case ScriptLoader::ScriptTypeAtPrepare::kRouteMap:
+          // TODO(crbug.com/436805487): Support external route maps?
           return false;
 
         case ScriptLoader::ScriptTypeAtPrepare::kSpeculationRules:
@@ -909,13 +929,13 @@ void TokenPreloadScanner::HandleMetaNameAttribute(
     return;
 
   String content_attribute_value(content_attribute->Value());
-  if (EqualIgnoringASCIICase(name_attribute_value, "viewport")) {
+  if (EqualIgnoringAsciiCase(name_attribute_value, "viewport")) {
     HandleMetaViewport(content_attribute_value, document_parameters_.get(),
                        EnsureMediaValues(), viewport);
     return;
   }
 
-  if (EqualIgnoringASCIICase(name_attribute_value, "referrer")) {
+  if (EqualIgnoringAsciiCase(name_attribute_value, "referrer")) {
     HandleMetaReferrer(content_attribute_value, document_parameters_.get(),
                        &css_scanner_);
   }
@@ -926,7 +946,7 @@ void TokenPreloadScanner::Scan(const HTMLToken& token,
                                PreloadRequestStream& requests,
                                MetaCHValues& meta_ch_values,
                                std::optional<ViewportDescription>* viewport,
-                               bool* is_csp_meta_tag) {
+                               int* csp_meta_tag_count) {
   if (!document_parameters_->do_html_preload_scanning)
     return;
 
@@ -988,8 +1008,8 @@ void TokenPreloadScanner::Scan(const HTMLToken& token,
         if (shadowrootmode_attribute) {
           String shadowrootmode_value(shadowrootmode_attribute->Value());
           is_declarative_shadow_root =
-              EqualIgnoringASCIICase(shadowrootmode_value, "open") ||
-              EqualIgnoringASCIICase(shadowrootmode_value, "closed");
+              EqualIgnoringAsciiCase(shadowrootmode_value, "open") ||
+              EqualIgnoringAsciiCase(shadowrootmode_value, "closed");
         }
         // If this is a declarative shadow root <template shadowrootmode>
         // element *and* we're not already inside a non-DSD <template> element,
@@ -1031,10 +1051,10 @@ void TokenPreloadScanner::Scan(const HTMLToken& token,
             token.GetAttributeItem(html_names::kHttpEquivAttr);
         if (equiv_attribute) {
           String equiv_attribute_value(equiv_attribute->Value());
-          if (EqualIgnoringASCIICase(equiv_attribute_value,
+          if (EqualIgnoringAsciiCase(equiv_attribute_value,
                                      "content-security-policy")) {
-            *is_csp_meta_tag = true;
-          } else if (EqualIgnoringASCIICase(equiv_attribute_value,
+            ++(*csp_meta_tag_count);
+          } else if (EqualIgnoringAsciiCase(equiv_attribute_value,
                                             http_names::kAcceptCH)) {
             const HTMLToken::Attribute* content_attribute =
                 token.GetAttributeItem(html_names::kContentAttr);
@@ -1045,7 +1065,7 @@ void TokenPreloadScanner::Scan(const HTMLToken& token,
                               .is_doc_preloader =
                                   scanner_type_ == ScannerType::kMainDocument});
             }
-          } else if (EqualIgnoringASCIICase(equiv_attribute_value,
+          } else if (EqualIgnoringAsciiCase(equiv_attribute_value,
                                             http_names::kDelegateCH)) {
             const HTMLToken::Attribute* content_attribute =
                 token.GetAttributeItem(html_names::kContentAttr);
@@ -1067,17 +1087,14 @@ void TokenPreloadScanner::Scan(const HTMLToken& token,
         seen_body_ = true;
       } else if (Match(tag_impl, html_names::kImgTag)) {
         seen_img_ = true;
-        if (base::FeatureList::IsEnabled(
-                features::kSimplifyLoadingTransparentPlaceholderImage)) {
-          // Skip trying to create a preload request if we know the image is a
-          // data URI, as we do not preload data URIs anyway.
-          const HTMLToken::Attribute* source_attribute =
-              token.GetAttributeItem(html_names::kSrcAttr);
-          if (source_attribute) {
-            String source_attribute_value(source_attribute->Value());
-            if (source_attribute_value.StartsWithIgnoringASCIICase("data:")) {
-              return;
-            }
+        // Skip trying to create a preload request if we know the image is a
+        // data URI, as we do not preload data URIs anyway.
+        const HTMLToken::Attribute* source_attribute =
+            token.GetAttributeItem(html_names::kSrcAttr);
+        if (source_attribute) {
+          String source_attribute_value(source_attribute->Value());
+          if (source_attribute_value.StartsWithIgnoringAsciiCase("data:")) {
+            return;
           }
         }
       } else if (Match(tag_impl, html_names::kPictureTag)) {
@@ -1128,7 +1145,7 @@ void TokenPreloadScanner::UpdatePredictedBaseURL(const HTMLToken& token) {
   if (const HTMLToken::Attribute* href_attribute =
           token.GetAttributeItem(html_names::kHrefAttr)) {
     KURL url(document_url_,
-             StripLeadingAndTrailingHTMLSpaces(href_attribute->Value()));
+             StripLeadingAndTrailingHtmlSpaces(href_attribute->Value()));
     bool is_valid_base_url =
         url.IsValid() && !url.ProtocolIsData() && !url.ProtocolIsJavaScript();
     predicted_base_element_url_ = is_valid_base_url ? url : KURL();
@@ -1147,27 +1164,12 @@ std::unique_ptr<HTMLPreloadScanner> HTMLPreloadScanner::Create(
     }
   }
 
-  bool skip_preload_scan = IsSkipPreloadScanEnabled(&document);
-  if (skip_preload_scan) {
-    UseCounter::Count(document, WebFeature::kSkippedPreloadScanning);
-  }
-
   return std::make_unique<HTMLPreloadScanner>(
       std::make_unique<HTMLTokenizer>(options), document.Url(),
       std::make_unique<CachedDocumentParameters>(&document),
       std::make_unique<MediaValuesCached::MediaValuesCachedData>(document),
       scanner_type, /* script_token_scanner=*/nullptr, TakePreloadFn(),
-      std::move(locators), skip_preload_scan);
-}
-
-// static
-bool HTMLPreloadScanner::IsSkipPreloadScanEnabled(const Document* document) {
-  if (const auto* context = document->GetExecutionContext()) {
-    if (RuntimeEnabledFeatures::SkipPreloadScanningEnabled(context)) {
-      return true;
-    }
-  }
-  return false;
+      std::move(locators));
 }
 
 // static
@@ -1185,11 +1187,6 @@ HTMLPreloadScanner::BackgroundPtr HTMLPreloadScanner::CreateBackground(
     }
   }
 
-  bool skip_preload_scan = IsSkipPreloadScanEnabled(document);
-  if (skip_preload_scan) {
-    UseCounter::Count(document, WebFeature::kSkippedPreloadScanning);
-  }
-
   return BackgroundPtr(
       new HTMLPreloadScanner(
           std::make_unique<HTMLTokenizer>(options), document->Url(),
@@ -1197,7 +1194,7 @@ HTMLPreloadScanner::BackgroundPtr HTMLPreloadScanner::CreateBackground(
           std::make_unique<MediaValuesCached::MediaValuesCachedData>(*document),
           TokenPreloadScanner::ScannerType::kMainDocument,
           BackgroundHTMLScanner::ScriptTokenScanner::Create(parser),
-          std::move(take_preload), std::move(locators), skip_preload_scan),
+          std::move(take_preload), std::move(locators)),
       Deleter{task_runner});
 }
 
@@ -1211,8 +1208,7 @@ HTMLPreloadScanner::HTMLPreloadScanner(
     std::unique_ptr<BackgroundHTMLScanner::ScriptTokenScanner>
         script_token_scanner,
     TakePreloadFn take_preload,
-    Vector<ElementLocator> locators,
-    bool skip_preload_scanning)
+    Vector<ElementLocator> locators)
     : scanner_(document_url,
                std::move(document_parameters),
                std::move(media_values_cached_data),
@@ -1220,21 +1216,19 @@ HTMLPreloadScanner::HTMLPreloadScanner(
                std::move(locators)),
       tokenizer_(std::move(tokenizer)),
       script_token_scanner_(std::move(script_token_scanner)),
-      take_preload_(std::move(take_preload)),
-      skip_preload_scanning_(skip_preload_scanning) {
-  TRACE_EVENT_WITH_FLOW0("blink", "HTMLPreloadScanner::HTMLPreloadScanner",
-                         TRACE_ID_LOCAL(this), TRACE_EVENT_FLAG_FLOW_OUT);
+      take_preload_(std::move(take_preload)) {
+  TRACE_EVENT("blink", "HTMLPreloadScanner::HTMLPreloadScanner",
+              perfetto::Flow::FromPointer(this));
 }
 
 HTMLPreloadScanner::~HTMLPreloadScanner() {
-  TRACE_EVENT_WITH_FLOW0("blink", "HTMLPreloadScanner::~HTMLPreloadScanner",
-                         TRACE_ID_LOCAL(this), TRACE_EVENT_FLAG_FLOW_IN);
+  TRACE_EVENT("blink", "HTMLPreloadScanner::~HTMLPreloadScanner",
+              perfetto::TerminatingFlow::FromPointer(this));
 }
 
 void HTMLPreloadScanner::AppendToEnd(const SegmentedString& source) {
-  TRACE_EVENT_WITH_FLOW0("blink", "HTMLPreloadScanner::AppendToEnd",
-                         TRACE_ID_LOCAL(this),
-                         TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT);
+  TRACE_EVENT("blink", "HTMLPreloadScanner::AppendToEnd",
+              perfetto::Flow::FromPointer(this));
   source_.Append(source);
 }
 
@@ -1242,15 +1236,9 @@ std::unique_ptr<PendingPreloadData> HTMLPreloadScanner::Scan(
     const KURL& starting_base_element_url) {
   auto pending_data = std::make_unique<PendingPreloadData>();
 
-  if (skip_preload_scanning_) {
-    // Skip PreloadScan origin trial is enabled.
-    return pending_data;
-  }
-
-  TRACE_EVENT_WITH_FLOW1("blink", "HTMLPreloadScanner::scan",
-                         TRACE_ID_LOCAL(this),
-                         TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT,
-                         "source_length", source_.length());
+  TRACE_EVENT("blink", "HTMLPreloadScanner::scan",
+              perfetto::Flow::FromPointer(this), "source_length",
+              source_.length());
 
   // When we start scanning, our best prediction of the baseElementURL is the
   // real one!
@@ -1266,24 +1254,29 @@ std::unique_ptr<PendingPreloadData> HTMLPreloadScanner::Scan(
   while (HTMLToken* token = tokenizer_->NextToken(source_)) {
     if (token->GetType() == HTMLToken::kStartTag)
       tokenizer_->UpdateStateFor(*token);
-    bool seen_csp_meta_tag = false;
+    int csp_meta_tag_count = 0;
     scanner_.Scan(*token, source_, pending_data->requests,
                   pending_data->meta_ch_values, &pending_data->viewport,
-                  &seen_csp_meta_tag);
+                  &csp_meta_tag_count);
     if (script_token_scanner_)
       script_token_scanner_->ScanToken(*token);
-    pending_data->has_csp_meta_tag |= seen_csp_meta_tag;
+    pending_data->csp_meta_tag_count += csp_meta_tag_count;
     token->Clear();
-    // Don't preload anything if a CSP meta tag is found. We should rarely find
-    // them here because the HTMLPreloadScanner is only used for the synchronous
-    // parsing path.
-    if (seen_csp_meta_tag) {
-      // Reset the tokenizer, to avoid re-scanning tokens that we are about to
-      // start parsing.
-      source_.Clear();
-      tokenizer_->Reset();
-      return pending_data;
+
+    if (!RuntimeEnabledFeatures::AllowPreloadingWithCSPMetaTagEnabled()) {
+      // Don't preload anything if a CSP meta tag is found. We should rarely
+      // find them here because the HTMLPreloadScanner is only used for the
+      // synchronous parsing path.
+      CHECK_GE(csp_meta_tag_count, 0);
+      if (csp_meta_tag_count) {
+        // Reset the tokenizer, to avoid re-scanning tokens that we are about to
+        // start parsing.
+        source_.Clear();
+        tokenizer_->Reset();
+        return pending_data;
+      }
     }
+
     // Incrementally add preloads when scanning in the background.
     if (take_preload_ && !pending_data->requests.empty()) {
       take_preload_.Run(std::move(pending_data));
@@ -1300,9 +1293,8 @@ std::unique_ptr<PendingPreloadData> HTMLPreloadScanner::Scan(
 void HTMLPreloadScanner::ScanInBackground(
     const String& source,
     const KURL& document_base_element_url) {
-  TRACE_EVENT_WITH_FLOW0("blink", "HTMLPreloadScanner::ScanInBackground",
-                         TRACE_ID_LOCAL(this),
-                         TRACE_EVENT_FLAG_FLOW_IN | TRACE_EVENT_FLAG_FLOW_OUT);
+  TRACE_EVENT("blink", "HTMLPreloadScanner::ScanInBackground",
+              perfetto::Flow::FromPointer(this));
   source_.Append(source);
   take_preload_.Run(Scan(document_base_element_url));
 }

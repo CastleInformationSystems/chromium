@@ -57,6 +57,9 @@ class SubscriptionInterceptingPermissionManager
       content::PermissionController::SubscriptionId subscription_id) override {
     permissions::PermissionManager::OnPermissionStatusChangeSubscriptionAdded(
         subscription_id);
+    if (callback_.is_null()) {
+      return;
+    }
     std::move(callback_).Run();
   }
 
@@ -119,7 +122,7 @@ IN_PROC_BROWSER_TEST_F(PermissionManagerBrowserTest,
 }
 
 // TODO(crbug.com/329645039): Re-enable this test once fixed
-#if BUILDFLAG(IS_MAC) || (BUILDFLAG(IS_CHROMEOS_ASH) && !defined(NDEBUG)) || \
+#if BUILDFLAG(IS_MAC) || (BUILDFLAG(IS_CHROMEOS) && !defined(NDEBUG)) || \
     (defined(ADDRESS_SANITIZER) && BUILDFLAG(IS_CHROMEOS))
 #define MAYBE_ServiceWorkerPermissionAfterRendererCrash \
   DISABLED_ServiceWorkerPermissionAfterRendererCrash

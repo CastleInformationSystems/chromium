@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "media/gpu/h264_decoder.h"
+
 #include <stdint.h>
 #include <string.h>
 
@@ -15,8 +17,8 @@
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "media/base/test_data_util.h"
-#include "media/gpu/h264_decoder.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -85,7 +87,7 @@ H264Decoder::H264Accelerator::Status ParseSliceHeader(
     full_data.insert(full_data.end(), span.begin(), span.end());
   }
   H264Parser parser;
-  parser.SetStream(full_data.data(), full_data.size());
+  parser.SetStream(full_data);
   while (true) {
     H264NALU nalu;
     H264Parser::Result res = parser.AdvanceToNextNALU(&nalu);
@@ -185,7 +187,7 @@ class H264DecoderTest : public ::testing::Test {
   void ResetExpectations() {
     // Sets default behaviors for mock methods for convenience.
     ON_CALL(*accelerator_, CreateH264Picture()).WillByDefault([]() {
-      return new H264Picture();
+      return base::MakeRefCounted<H264Picture>();
     });
     ON_CALL(*accelerator_, SubmitFrameMetadata(_, _, _, _, _, _, _))
         .WillByDefault(Return(H264Decoder::H264Accelerator::Status::kOk));
@@ -201,13 +203,12 @@ class H264DecoderTest : public ::testing::Test {
   }
 
  protected:
+  std::vector<scoped_refptr<DecoderBuffer>> decoder_buffers_;
   std::unique_ptr<H264Decoder> decoder_;
   raw_ptr<MockH264Accelerator> accelerator_;
 
  private:
   base::queue<std::string> input_frame_files_;
-  std::string bitstream_;
-  scoped_refptr<DecoderBuffer> decoder_buffer_;
 };
 
 void H264DecoderTest::SetUp() {
@@ -234,19 +235,22 @@ AcceleratedVideoDecoder::DecodeResult H264DecoderTest::Decode(
       return result;
     auto input_file = GetTestDataFilePath(input_frame_files_.front());
     input_frame_files_.pop();
-    CHECK(base::ReadFileToString(input_file, &bitstream_));
-    decoder_buffer_ = DecoderBuffer::CopyFrom(base::as_byte_span(bitstream_));
+    std::string bitstream;
+    CHECK(base::ReadFileToString(input_file, &bitstream));
+    decoder_buffers_.push_back(
+        DecoderBuffer::CopyFrom(base::as_byte_span(bitstream)));
     if (full_sample_encryption) {
       // We only use this in 2 tests, each use the same data where the offset to
       // the byte after the NALU type for the slice header is 669.
       constexpr int kOffsetToSliceHeader = 669;
-      decoder_buffer_->set_decrypt_config(DecryptConfig::CreateCencConfig(
-          "kFakeKeyId", std::string(DecryptConfig::kDecryptionKeySize, 'x'),
-          {SubsampleEntry(kOffsetToSliceHeader,
-                          bitstream_.size() - kOffsetToSliceHeader)}));
+      decoder_buffers_.back()->set_decrypt_config(
+          DecryptConfig::CreateCencConfig(
+              "kFakeKeyId", std::string(DecryptConfig::kDecryptionKeySize, 'x'),
+              {SubsampleEntry(kOffsetToSliceHeader,
+                              bitstream.size() - kOffsetToSliceHeader)}));
     }
-    EXPECT_NE(decoder_buffer_.get(), nullptr);
-    decoder_->SetStream(bitstream_id++, *decoder_buffer_);
+    EXPECT_NE(decoder_buffers_.back().get(), nullptr);
+    decoder_->SetStream(bitstream_id++, decoder_buffers_.back());
   }
 }
 
@@ -611,10 +615,11 @@ TEST_F(H264DecoderTest, SetEncryptedStream) {
               SubmitDecode(DecryptConfigMatches(decrypt_config.get())))
       .WillOnce(Return(H264Decoder::H264Accelerator::Status::kOk));
 
-  auto buffer = DecoderBuffer::CopyFrom(base::as_byte_span(bitstream));
-  ASSERT_NE(buffer.get(), nullptr);
-  buffer->set_decrypt_config(std::move(decrypt_config));
-  decoder_->SetStream(0, *buffer);
+  decoder_buffers_.push_back(
+      DecoderBuffer::CopyFrom(base::as_byte_span(bitstream)));
+  ASSERT_NE(decoder_buffers_.back().get(), nullptr);
+  decoder_buffers_.back()->set_decrypt_config(std::move(decrypt_config));
+  decoder_->SetStream(0, decoder_buffers_.back());
   EXPECT_EQ(AcceleratedVideoDecoder::kConfigChange, decoder_->Decode());
   EXPECT_EQ(H264PROFILE_BASELINE, decoder_->GetProfile());
   EXPECT_EQ(8u, decoder_->GetBitDepth());
@@ -802,6 +807,168 @@ TEST_F(H264DecoderTest, SetStreamRetry) {
   }
   ASSERT_EQ(AcceleratedVideoDecoder::kRanOutOfStreamData, Decode());
   ASSERT_TRUE(decoder_->Flush());
+}
+
+TEST_F(H264DecoderTest, ModifyReferencePicList_CompactionTime) {
+  // Seed the decoder DPB and `curr_pic_` with a long term ref pic.
+  scoped_refptr<H264Picture> ref_pic = base::MakeRefCounted<H264Picture>();
+  ref_pic->pic_num = 11;
+  ref_pic->long_term_pic_num = 11;
+  ref_pic->long_term = true;
+  ref_pic->ref = true;
+  decoder_->SetCurrPicForTesting(ref_pic);
+  decoder_->StoreDPBPicForTesting(ref_pic);
+
+  // Prime the reference pic list with pictures {#10, #11, #12}
+  H264Picture::Vector temp_ref_pic_list0;
+  H264Picture::Vector temp_ref_pic_list1;
+  for (int ltpn = 10; ltpn < 13; ltpn++) {
+    scoped_refptr<H264Picture> pic = base::MakeRefCounted<H264Picture>();
+    pic->long_term = true;
+    pic->ref = true;
+    pic->long_term_pic_num = ltpn;
+    temp_ref_pic_list0.push_back(pic);
+  }
+
+  H264SliceHeader slice_hdr;
+  // Resize the list to the size requested in the slice header.
+  // Note that per 8.2.4.2 it's possible for num_ref_idx_lX_active_minus1 to
+  // indicate there should be more ref pics on list than we constructed.
+  // Those superfluous ones should be treated as non-reference and will be
+  // initialized to nullptr, which must be handled by clients.
+  // `temp_ref_pic_list_0` has 3 elements, and add an extra null.
+  slice_hdr.num_ref_idx_l0_active_minus1 = 3;
+  slice_hdr.ref_pic_list_modification_flag_l0 = true;
+
+  // We want to bring pic 11 to the front now.
+  slice_hdr.ref_list_l0_modifications[0].modification_of_pic_nums_idc = 2;
+  slice_hdr.ref_list_l0_modifications[0].long_term_pic_num = 11;
+
+  // modification code "3" means "end of modification code list".
+  slice_hdr.ref_list_l0_modifications[1].modification_of_pic_nums_idc = 3;
+
+  ASSERT_TRUE(decoder_->ModifyReferencePicListsForTesting(
+      &slice_hdr, &temp_ref_pic_list0, &temp_ref_pic_list1));
+
+  ASSERT_EQ(temp_ref_pic_list0.size(), 4u);
+  ASSERT_EQ(temp_ref_pic_list0[0]->long_term_pic_num, 11);
+  ASSERT_EQ(temp_ref_pic_list0[1]->long_term_pic_num, 10);
+  ASSERT_EQ(temp_ref_pic_list0[2]->long_term_pic_num, 12);
+  ASSERT_EQ(temp_ref_pic_list0[3], nullptr);
+}
+
+TEST_F(H264DecoderTest, ModifyReferencePicList_CompactionWithNullEntry) {
+  // Seed the decoder DPB and `curr_pic_` with a long term ref pic.
+  scoped_refptr<H264Picture> ref_pic = base::MakeRefCounted<H264Picture>();
+  ref_pic->pic_num = 11;
+  ref_pic->long_term_pic_num = 11;
+  ref_pic->long_term = true;
+  ref_pic->ref = true;
+  decoder_->SetCurrPicForTesting(ref_pic);
+  decoder_->StoreDPBPicForTesting(ref_pic);
+
+  // Prime the reference pic list with pictures {#10, #11, #12, #13}
+  H264Picture::Vector temp_ref_pic_list0;
+  H264Picture::Vector temp_ref_pic_list1;
+  for (int ltpn = 10; ltpn < 14; ltpn++) {
+    scoped_refptr<H264Picture> pic = base::MakeRefCounted<H264Picture>();
+    pic->long_term = true;
+    pic->ref = true;
+    pic->long_term_pic_num = ltpn;
+    temp_ref_pic_list0.push_back(pic);
+  }
+
+  // remove entry #12
+  temp_ref_pic_list0[2] = nullptr;
+
+  H264SliceHeader slice_hdr;
+  // Resize the list to the size requested in the slice header.
+  // Note that per 8.2.4.2 it's possible for num_ref_idx_lX_active_minus1 to
+  // indicate there should be more ref pics on list than we constructed.
+  // Those superfluous ones should be treated as non-reference and will be
+  // initialized to nullptr, which must be handled by clients.
+  // `temp_ref_pic_list_0` has 4 elements, plus an extra null at the end.
+  slice_hdr.num_ref_idx_l0_active_minus1 = 4;
+  slice_hdr.ref_pic_list_modification_flag_l0 = true;
+
+  // We want to bring pic 11 to the front now.
+  slice_hdr.ref_list_l0_modifications[0].modification_of_pic_nums_idc = 2;
+  slice_hdr.ref_list_l0_modifications[0].long_term_pic_num = 11;
+
+  // modification code "3" means "end of modification code list".
+  slice_hdr.ref_list_l0_modifications[1].modification_of_pic_nums_idc = 3;
+
+  ASSERT_TRUE(decoder_->ModifyReferencePicListsForTesting(
+      &slice_hdr, &temp_ref_pic_list0, &temp_ref_pic_list1));
+
+  // The null entry is treated as an entry, and is shifted accordingly.
+  ASSERT_EQ(temp_ref_pic_list0.size(), 5u);
+  ASSERT_EQ(temp_ref_pic_list0[0]->long_term_pic_num, 11);
+  ASSERT_EQ(temp_ref_pic_list0[1]->long_term_pic_num, 10);
+  ASSERT_EQ(temp_ref_pic_list0[2], nullptr);
+  ASSERT_EQ(temp_ref_pic_list0[3]->long_term_pic_num, 13);
+  ASSERT_EQ(temp_ref_pic_list0[4], nullptr);
+}
+
+TEST_F(H264DecoderTest,
+       ModifyReferencePicList_CompactionWithInterspersedNullsAndDuplicates) {
+  // Seed the decoder DPB and `curr_pic_` with a long term ref pic.
+  scoped_refptr<H264Picture> ref_pic = base::MakeRefCounted<H264Picture>();
+  ref_pic->pic_num = 11;
+  ref_pic->long_term_pic_num = 11;
+  ref_pic->long_term = true;
+  ref_pic->ref = true;
+  decoder_->SetCurrPicForTesting(ref_pic);
+  decoder_->StoreDPBPicForTesting(ref_pic);
+
+  // Prime the reference pic list with pictures {#10, #11, #12, #13}
+  H264Picture::Vector temp_ref_pic_list0;
+  H264Picture::Vector temp_ref_pic_list1;
+  std::vector<int> ltpns = {10, -1, 11, 12, 13, -1, 18};
+
+  for (int ltpn : ltpns) {
+    if (ltpn == -1) {
+      temp_ref_pic_list0.push_back(nullptr);
+    } else {
+      scoped_refptr<H264Picture> pic = base::MakeRefCounted<H264Picture>();
+      pic->long_term = true;
+      pic->ref = true;
+      pic->long_term_pic_num = ltpn;
+      temp_ref_pic_list0.push_back(pic);
+    }
+  }
+
+  H264SliceHeader slice_hdr;
+  // Resize the list to the size requested in the slice header.
+  // Note that per 8.2.4.2 it's possible for num_ref_idx_lX_active_minus1 to
+  // indicate there should be more ref pics on list than we constructed.
+  // Those superfluous ones should be treated as non-reference and will be
+  // initialized to nullptr, which must be handled by clients.
+  slice_hdr.num_ref_idx_l0_active_minus1 = ltpns.size();
+  slice_hdr.ref_pic_list_modification_flag_l0 = true;
+
+  // We want to bring pic 11 to the front now.
+  slice_hdr.ref_list_l0_modifications[0].modification_of_pic_nums_idc = 2;
+  slice_hdr.ref_list_l0_modifications[0].long_term_pic_num = 11;
+
+  // modification code "3" means "end of modification code list".
+  slice_hdr.ref_list_l0_modifications[1].modification_of_pic_nums_idc = 3;
+
+  ASSERT_TRUE(decoder_->ModifyReferencePicListsForTesting(
+      &slice_hdr, &temp_ref_pic_list0, &temp_ref_pic_list1));
+
+  // The null entries are treated as entries, and is shifted accordingly. The
+  // duplicate '11' ltpns are removed.
+  ASSERT_EQ(temp_ref_pic_list0.size(), 8u);
+
+  ASSERT_EQ(temp_ref_pic_list0[0]->long_term_pic_num, 11);
+  ASSERT_EQ(temp_ref_pic_list0[1]->long_term_pic_num, 10);
+  ASSERT_EQ(temp_ref_pic_list0[2], nullptr);
+  ASSERT_EQ(temp_ref_pic_list0[3]->long_term_pic_num, 12);
+  ASSERT_EQ(temp_ref_pic_list0[4]->long_term_pic_num, 13);
+  ASSERT_EQ(temp_ref_pic_list0[5], nullptr);
+  ASSERT_EQ(temp_ref_pic_list0[6]->long_term_pic_num, 18);
+  ASSERT_EQ(temp_ref_pic_list0[7], nullptr);
 }
 
 }  // namespace

@@ -7,12 +7,12 @@
 
 #include <stdint.h>
 
-#include <queue>
+#include <vector>
 
 #include "base/cancelable_callback.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
@@ -30,7 +30,6 @@
 #include "net/base/ip_endpoint.h"
 #include "net/log/net_log_source.h"
 #include "services/network/public/cpp/network_context_getter.h"
-#include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/tcp_socket.mojom.h"
 #include "services/network/public/mojom/tls_socket.mojom.h"
 #include "third_party/openscreen/src/cast/common/channel/proto/cast_channel.pb.h"
@@ -111,9 +110,6 @@ class CastSocket {
   // Flag values are defined by the CastChannelFlag enum.
   virtual CastChannelFlags flags() const = 0;
 
-  // True when keep-alive signaling is handled for this socket.
-  virtual bool keep_alive() const = 0;
-
   // Whether the channel is audio only as identified by the device
   // certificate during channel authentication.
   virtual bool audio_only() const = 0;
@@ -146,19 +142,6 @@ struct CastSocketOpenParams {
   // report CONNECT_TIMEOUT error and may hang when connecting to a Cast device.
   base::TimeDelta connect_timeout;
 
-  // Amount of idle time to wait before disconnecting. Cast socket will ping
-  // Cast device periodically at |ping_interval| to check liveness. If it does
-  // not receive response in |liveness_timeout|, it reports PING_TIMEOUT error.
-  // |liveness_timeout| should always be larger than or equal to
-  // |ping_interval|.
-  // If this value is not set, there is not periodic ping and Cast socket is
-  // always assumed alive.
-  base::TimeDelta liveness_timeout;
-
-  // Amount of idle time to wait before pinging the Cast device. See comments
-  // for |liveness_timeout|.
-  base::TimeDelta ping_interval;
-
   // An EnumSet representing the capabilities of the sink.
   CastDeviceCapabilitySet device_capabilities;
 
@@ -166,8 +149,6 @@ struct CastSocketOpenParams {
                        base::TimeDelta connect_timeout);
   CastSocketOpenParams(const net::IPEndPoint& ip_endpoint,
                        base::TimeDelta connect_timeout,
-                       base::TimeDelta liveness_timeout,
-                       base::TimeDelta ping_interval,
                        CastDeviceCapabilitySet device_capabilities);
 };
 
@@ -204,7 +185,6 @@ class CastSocketImpl : public CastSocket {
   ReadyState ready_state() const override;
   ChannelError error_state() const override;
   CastChannelFlags flags() const override;
-  bool keep_alive() const override;
   bool audio_only() const override;
   void AddObserver(Observer* observer) override;
   void RemoveObserver(Observer* observer) override;

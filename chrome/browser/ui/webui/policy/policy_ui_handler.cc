@@ -15,7 +15,6 @@
 #include "base/check.h"
 #include "base/compiler_specific.h"
 #include "base/feature_list.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
@@ -83,6 +82,7 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -108,7 +108,9 @@
 #endif
 
 #if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/enterprise/identifiers/profile_id_service_factory.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "components/enterprise/browser/identifiers/profile_id_service.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 // LINT.IfChange
@@ -118,11 +120,12 @@ namespace {
 // Key under which extension policies are grouped in JSON policy exports.
 constexpr char kExtensionsKey[] = "extensions";
 
-#if !BUILDFLAG(IS_ANDROID)
-constexpr char kPolicyPromotionBannerLocale[] = "en-US";
-#endif  // !BUILDFLAG(IS_ANDROID)
-
 }  // namespace
+
+namespace features {
+BASE_FEATURE(kPolicyPagePromotionEligibilityCheckedBanner,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+}  // namespace features
 
 PolicyUIHandler::PolicyUIHandler() = default;
 
@@ -155,6 +158,7 @@ void PolicyUIHandler::AddCommonLocalizedStringsToSource(
       {"future", IDS_POLICY_LABEL_FUTURE},
       {"info", IDS_POLICY_LABEL_INFO},
       {"ignored", IDS_POLICY_LABEL_IGNORED},
+      {"ignoredByExtension", IDS_POLICY_IGNORED_EXTENSION},
       {"notSpecified", IDS_POLICY_NOT_SPECIFIED},
       {"ok", IDS_POLICY_OK},
       {"scopeDevice", IDS_POLICY_SCOPE_DEVICE},
@@ -267,6 +271,16 @@ void PolicyUIHandler::RegisterMessages() {
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 }
 
+void PolicyUIHandler::AddPolicyPromotionObserver(
+    PolicyPromotionObserver* observer) {
+  promotion_eligibility_observers_.AddObserver(observer);
+}
+
+void PolicyUIHandler::RemovePolicyPromotionObserver(
+    PolicyPromotionObserver* observer) {
+  promotion_eligibility_observers_.RemoveObserver(observer);
+}
+
 void PolicyUIHandler::OnPolicyValueAndStatusChanged() {
   SendPolicies();
   // Send also the status to UI because when policy value is updated, policy
@@ -287,7 +301,7 @@ void PolicyUIHandler::SendSchema() {
   FireWebUIListener("schema-updated", PolicyUI::GetSchema(profile));
 }
 
-void PolicyUIHandler::HandleExportPoliciesJson(const base::Value::List& args) {
+void PolicyUIHandler::HandleExportPoliciesJson(const base::ListValue& args) {
   export_to_json_count_ += 1;
   if (!IsJavascriptAllowed()) {
     DVLOG(1) << "Tried to export policies as JSON but executing JavaScript is "
@@ -298,8 +312,7 @@ void PolicyUIHandler::HandleExportPoliciesJson(const base::Value::List& args) {
   FireWebUIListener("download-json", base::Value(GetPoliciesAsJson()));
 }
 
-void PolicyUIHandler::HandleListenPoliciesUpdates(
-    const base::Value::List& args) {
+void PolicyUIHandler::HandleListenPoliciesUpdates(const base::ListValue& args) {
   // Send initial policy values and status to UI page.
   AllowJavascript();
   SendSchema();
@@ -307,7 +320,7 @@ void PolicyUIHandler::HandleListenPoliciesUpdates(
   SendStatus();
 }
 
-void PolicyUIHandler::HandleReloadPolicies(const base::Value::List& args) {
+void PolicyUIHandler::HandleReloadPolicies(const base::ListValue& args) {
   reload_policies_count_ += 1;
 #if BUILDFLAG(IS_CHROMEOS)
   // Allow user to manually fetch remote commands. Useful for testing or when
@@ -336,16 +349,15 @@ void PolicyUIHandler::HandleReloadPolicies(const base::Value::List& args) {
   policy_value_and_status_aggregator_->Refresh();
 }
 
-void PolicyUIHandler::HandleCopyPoliciesJson(const base::Value::List& args) {
+void PolicyUIHandler::HandleCopyPoliciesJson(const base::ListValue& args) {
   copy_to_json_count_ += 1;
   std::string policies_json = GetPoliciesAsJson();
   ui::ScopedClipboardWriter scw(ui::ClipboardBuffer::kCopyPaste);
   scw.WriteText(base::UTF8ToUTF16(policies_json));
 }
 
-void PolicyUIHandler::HandleSetLocalTestPolicies(
-    const base::Value::List& args) {
-  std::string policies = args[1].GetString();
+void PolicyUIHandler::HandleSetLocalTestPolicies(const base::ListValue& args) {
+  const std::string& policies = args[1].GetString();
   AllowJavascript();
 
   if (!PolicyUI::ShouldLoadTestPage(Profile::FromWebUI(web_ui()))) {
@@ -361,7 +373,7 @@ void PolicyUIHandler::HandleSetLocalTestPolicies(
   CHECK(local_test_provider);
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
-  std::string profile_separation_policy_response = args[2].GetString();
+  const std::string& profile_separation_policy_response = args[2].GetString();
   Profile::FromWebUI(web_ui())->GetPrefs()->ClearPref(
       prefs::kUserCloudSigninPolicyResponseFromPolicyTestPage);
   Profile::FromWebUI(web_ui())->GetPrefs()->SetDefaultPrefValue(
@@ -378,7 +390,7 @@ void PolicyUIHandler::HandleSetLocalTestPolicies(
 }
 
 void PolicyUIHandler::HandleRevertLocalTestPolicies(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   if (!PolicyUI::ShouldLoadTestPage(Profile::FromWebUI(web_ui()))) {
     return;
   }
@@ -394,9 +406,9 @@ void PolicyUIHandler::HandleRevertLocalTestPolicies(
       ->RevertUseLocalTestPolicyProvider();
 }
 
-void PolicyUIHandler::HandleRestartBrowser(const base::Value::List& args) {
+void PolicyUIHandler::HandleRestartBrowser(const base::ListValue& args) {
   CHECK(args.size() == 2);
-  std::string policies = args[1].GetString();
+  const std::string& policies = args[1].GetString();
 
   // Set policies to preference
   PrefService* prefs = g_browser_process->local_state();
@@ -407,8 +419,8 @@ void PolicyUIHandler::HandleRestartBrowser(const base::Value::List& args) {
   chrome::AttemptRestart();
 }
 
-void PolicyUIHandler::HandleSetUserAffiliated(const base::Value::List& args) {
-  CHECK_EQ(static_cast<int>(args.size()), 2);
+void PolicyUIHandler::HandleSetUserAffiliated(const base::ListValue& args) {
+  CHECK_EQ(args.size(), 2u);
   bool affiliated = args[1].GetBool();
 
   auto* local_test_provider = static_cast<policy::LocalTestPolicyProvider*>(
@@ -420,8 +432,8 @@ void PolicyUIHandler::HandleSetUserAffiliated(const base::Value::List& args) {
 }
 
 void PolicyUIHandler::HandleGetAppliedTestPolicies(
-    const base::Value::List& args) {
-  CHECK_EQ(static_cast<int>(args.size()), 1);
+    const base::ListValue& args) {
+  CHECK_EQ(args.size(), 1u);
 
   auto* local_test_provider = static_cast<policy::LocalTestPolicyProvider*>(
       g_browser_process->browser_policy_connector()
@@ -431,17 +443,17 @@ void PolicyUIHandler::HandleGetAppliedTestPolicies(
   ResolveJavascriptCallback(args[0], local_test_provider->GetPolicies());
 }
 
-void PolicyUIHandler::HandleGetPolicyLogs(const base::Value::List& args) {
+void PolicyUIHandler::HandleGetPolicyLogs(const base::ListValue& args) {
   AllowJavascript();
   ResolveJavascriptCallback(args[0],
                             policy::PolicyLogger::GetInstance()->GetAsList());
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
-void PolicyUIHandler::HandleUploadReport(const base::Value::List& args) {
+void PolicyUIHandler::HandleUploadReport(const base::ListValue& args) {
   upload_report_count_ += 1;
   DCHECK_EQ(1u, args.size());
-  std::string callback_id = args[0].GetString();
+  const std::string& callback_id = args[0].GetString();
   auto* report_scheduler = g_browser_process->browser_policy_connector()
                                ->chrome_browser_cloud_management_controller()
                                ->report_scheduler();
@@ -503,35 +515,40 @@ void PolicyUIHandler::SendStatus() {
       policy_value_and_status_aggregator_->GetAggregatedPolicyStatus());
 }
 
-void PolicyUIHandler::HandleShouldShowPromotion(const base::Value::List& args) {
+void PolicyUIHandler::HandleShouldShowPromotion(const base::ListValue& args) {
   AllowJavascript();
 #if !BUILDFLAG(IS_ANDROID)
-  const bool should_show_promotion =
-      // The promotion banner should be shown if:
-      // 1. The feature is enabled
-      // 2. The user is dasher managed
-      // 3. The user is under en-US locale
-      // 4. The user has not dismissed the banner
-      base::FeatureList::IsEnabled(features::kEnablePolicyPromotionBanner) &&
-      policy::ManagementServiceFactory::GetForProfile(
-          Profile::FromWebUI(web_ui()))
-          ->IsAccountManaged() &&
-      g_browser_process->GetApplicationLocale() ==
-          kPolicyPromotionBannerLocale &&
-      !Profile::FromWebUI(web_ui())->GetPrefs()->GetBoolean(
-          policy::policy_prefs::kHasDismissedPolicyPagePromotionBanner);
-  // Log the UMA metric for the promotion banner displayed.
-  base::UmaHistogramBoolean("Enterprise.PolicyPromotionBannerDisplayed",
-                            should_show_promotion);
-  ResolveJavascriptCallback(args[0], should_show_promotion);
+  Profile* profile = Profile::FromWebUI(web_ui());
+  const std::string& callback_id = args[0].GetString();
+
+  bool dismissed_banner_pref = profile->GetPrefs()->GetBoolean(
+      policy::policy_prefs::kHasDismissedPolicyPagePromotionBanner);
+
+  bool feature_enabled =
+      base::FeatureList::IsEnabled(features::kEnablePolicyPromotionBanner);
+
+  promotion_eligibility_checker_ =
+      policy::CreatePromotionEligibilityChecker(
+          profile, dismissed_banner_pref, feature_enabled);
+  if (!promotion_eligibility_checker_) {
+    OnPromotionEligibilityFetched(
+        callback_id,
+        enterprise_management::GetUserEligiblePromotionsResponse());
+    return;
+  }
+  promotion_eligibility_checker_->MaybeCheckPromotionEligibility(
+      base::BindOnce(&PolicyUIHandler::OnPromotionEligibilityFetched,
+                     weak_factory_.GetWeakPtr(), callback_id));
+  return;
+
 #else
   // If the build is on Android, still handle the request but return false
   // so the banner does not show.
   ResolveJavascriptCallback(args[0], false);
-#endif
+#endif  // !BUILDFLAG(IS_ANDROID)
 }
 
-void PolicyUIHandler::HandleSetBannerDismissed(const base::Value::List& args) {
+void PolicyUIHandler::HandleSetBannerDismissed(const base::ListValue& args) {
   base::UmaHistogramEnumeration(
       "Enterprise.PolicyPromotionBannerAction",
       policy::PolicyPromotionBannerAction::kBannerDismissed);
@@ -540,7 +557,7 @@ void PolicyUIHandler::HandleSetBannerDismissed(const base::Value::List& args) {
 }
 
 void PolicyUIHandler::HandleRecordBannerRedirected(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   base::UmaHistogramEnumeration(
       "Enterprise.PolicyPromotionBannerAction",
       policy::PolicyPromotionBannerAction::kBannerRedirected);
@@ -557,18 +574,39 @@ void PolicyUIHandler::OnReportUploaded(const std::string& callback_id) {
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
+#if !BUILDFLAG(IS_ANDROID)
+void PolicyUIHandler::OnPromotionEligibilityFetched(
+    const std::string& callback_id,
+    enterprise_management::GetUserEligiblePromotionsResponse response) {
+  AllowJavascript();
+  bool should_show_promotion = response.promotions().policy_page_promotion() ==
+                               enterprise_management::CHROME_ENTERPRISE_CORE;
+  // Log the UMA metric for the promotion banner displayed.
+  base::UmaHistogramBoolean("Enterprise.PolicyPromotionBannerDisplayed",
+                            should_show_promotion);
+
+  ResolveJavascriptCallback(base::Value(callback_id), should_show_promotion);
+
+  for (PolicyPromotionObserver& observer : promotion_eligibility_observers_) {
+    observer.OnPromotionEligibilityFetched(callback_id, response);
+  }
+
+  promotion_checked_ = true;
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
 std::string PolicyUIHandler::GetPoliciesAsJson() {
-  base::Value::Dict policy_values =
+  base::DictValue policy_values =
       policy_value_and_status_aggregator_->GetAggregatedPolicyValues();
   policy_values.Remove(policy::kPolicyIdsKey);
-  base::Value::Dict* extensions_dict =
+  base::DictValue* extensions_dict =
       policy_values.FindDict(policy::kPolicyValuesKey)
           ->EnsureDict(kExtensionsKey);
 
   // Iterate through all policy headings to identify extension policies.
   for (auto entry : *policy_values.FindDict(policy::kPolicyValuesKey)) {
     if (crx_file::id_util::IdIsValid(entry.first)) {
-      extensions_dict->Set(entry.first, base::Value::Dict());
+      extensions_dict->Set(entry.first, base::DictValue());
     }
   }
 

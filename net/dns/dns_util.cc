@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "base/check_op.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/histogram_macros.h"
@@ -57,9 +56,9 @@ DohProviderEntry::List GetDohProviderEntriesFromNameservers(
       // Finch, the experiment only includes possible users of the
       // corresponding DoH provider (since the client will be included in the
       // experiment if the provider feature flag is checked).
-      if (base::Contains(entry->ip_addresses, server.address()) &&
+      if (entry->ip_addresses.contains(server.address()) &&
           base::FeatureList::IsEnabled(entry->feature.get()) &&
-          !base::Contains(entries, entry)) {
+          !std::ranges::contains(entries, entry)) {
         entries.push_back(entry);
       }
     }
@@ -111,11 +110,11 @@ base::TimeDelta GetTimeDeltaForConnectionTypeFromFieldTrialOrDefault(
   return out;
 }
 
-std::string CreateNamePointer(uint16_t offset) {
+std::array<uint8_t, 2> CreateNamePointer(uint16_t offset) {
   DCHECK_EQ(offset & ~dns_protocol::kOffsetMask, 0);
   std::array<uint8_t, 2> buf = base::U16ToBigEndian(offset);
   buf[0u] |= dns_protocol::kLabelPointer;
-  return std::string(buf.begin(), buf.end());
+  return buf;
 }
 
 uint16_t DnsQueryTypeToQtype(DnsQueryType dns_query_type) {
@@ -163,7 +162,7 @@ std::vector<DnsOverHttpsServerConfig> GetDohUpgradeServersFromDotHostname(
     // the experiment only includes possible users of the corresponding DoH
     // provider (since the client will be included in the experiment if the
     // provider feature flag is checked).
-    if (base::Contains(entry->dns_over_tls_hostnames, dot_server) &&
+    if (entry->dns_over_tls_hostnames.contains(dot_server) &&
         base::FeatureList::IsEnabled(entry->feature.get())) {
       doh_servers.push_back(entry->doh_server_config);
     }

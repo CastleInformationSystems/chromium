@@ -22,13 +22,16 @@ a[is=action-link] {
 /* Use <h2> as the "sub-header" mentioned in the UX design docs. */
 h2 {
   align-items: center;
+  /* TODO(crbug.com/454617005): consider changing to auto */
   align-self: flex-start;
   color: var(--cr-secondary-text-color);
   display: flex;
   font-size: inherit;
   font-weight: 500;
   margin: 0;
+  /* TODO(crbug.com/454617005): consider changing to 0 */
   padding-bottom: 12px;
+  /* TODO(crbug.com/454617005): consider changing to 12px */
   padding-top: 32px;
 }
 
@@ -333,7 +336,7 @@ iron-list,
  * failure of an operation. An example is when adding a printer. */
 .error-message {
   color: white;
-  font: 13px;
+  font-size: 13px;
   padding-bottom: 15px;
   padding-top: 15px;
   text-align: center;
@@ -347,7 +350,7 @@ iron-list,
   unicode-bidi: embed;
 }
 
-<if expr='chromeos_ash'>
+<if expr='is_chromeos'>
 /* Override dialog title font specified in cros_color_overrides.css */
 :host-context(body.jelly-enabled) cr-dialog>[slot='title'] {
   font: var(--cros-title-1-font);

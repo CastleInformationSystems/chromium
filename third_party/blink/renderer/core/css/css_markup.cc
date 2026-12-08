@@ -33,20 +33,21 @@
 #include "third_party/blink/renderer/platform/font_family_names.h"
 #include "third_party/blink/renderer/platform/fonts/font_family.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
 namespace blink {
 
 // "ident" from the CSS tokenizer, minus backslash-escape sequences
-static bool IsCSSTokenizerIdentifier(const StringView& string) {
+bool IsCSSTokenizerIdentifier(const StringView& string) {
   unsigned length = string.length();
 
   if (!length) {
     return false;
   }
 
-  return WTF::VisitCharacters(string, [](auto chars) {
+  return VisitCharacters(string, [](auto chars) {
     size_t index{0};
 
     // -?
@@ -148,17 +149,13 @@ String SerializeString(const String& string) {
 }
 
 String SerializeURI(const String& string) {
-  return "url(" + SerializeString(string) + ")";
+  return StrCat({"url(", SerializeString(string), ")"});
 }
 
 String SerializeFontFamily(const AtomicString& string) {
   // Some <font-family> values are serialized without quotes.
   // See https://github.com/w3c/csswg-drafts/issues/5846
-  return (css_parsing_utils::IsCSSWideKeyword(string) ||
-          css_parsing_utils::IsDefaultKeyword(string) ||
-          FontFamily::InferredTypeFor(string) ==
-              FontFamily::Type::kGenericFamily ||
-          !IsCSSTokenizerIdentifier(string))
+  return css_parsing_utils::IsInvalidFontFamily(string)
              ? SerializeString(string)
              : string;
 }

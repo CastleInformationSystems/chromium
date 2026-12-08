@@ -29,6 +29,7 @@
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/layout/box_layout_view.h"
+#include "ui/views/metadata/view_factory.h"
 
 namespace ash {
 
@@ -116,7 +117,7 @@ void PodsOverflowTray::ShowBubble() {
     pods_container_->AddChildView(
         views::Builder<views::View>()
             .SetPreferredSize(gfx::Size(kTrayItemSize, kTrayItemSize))
-            .SetBackground(views::CreateThemedRoundedRectBackground(
+            .SetBackground(views::CreateRoundedRectBackground(
                 cros_tokens::kCrosSysSystemOnBase, kPodsBubbleCornerRadius))
             .Build());
   }

@@ -28,7 +28,6 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLog;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Feature;
@@ -49,7 +48,7 @@ public class SmartSelectionEventProcessorTest {
 
     // Char index (in 10s)
     // Word index (thou)
-    private static String sText =
+    private static final String sText =
             ""
                     // 0         1         2         3         4
                     // -7-6  -5-4   -3-2        -1   0    1    2
@@ -67,7 +66,6 @@ public class SmartSelectionEventProcessorTest {
     @Before
     public void setUp() {
         MockitoAnnotations.initMocks(this);
-        ShadowLog.stream = System.out;
 
         mWebContents = Mockito.mock(WebContentsImpl.class);
         mWindowAndroid = Mockito.mock(WindowAndroid.class);

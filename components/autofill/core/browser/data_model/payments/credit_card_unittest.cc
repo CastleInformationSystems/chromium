@@ -89,6 +89,14 @@ std::u16string GetYearInTheFuture() {
   return base::NumberToString16(now.year + 4);
 }
 
+bool ShouldUseNewFopDisplay() {
+#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
+  return false;
+#else
+  return true;
+#endif
+}
+
 TEST(CreditCardTest, GetObfuscatedStringForCardDigits) {
   const std::u16string digits = u"1235";
   const std::u16string expected =
@@ -103,6 +111,12 @@ TEST(CreditCardTest, GetObfuscatedStringForCardDigits) {
 // of different possible summary strings.  Variations occur based on the
 // existence of credit card number, month, and year fields.
 TEST(CreditCardTest, LabelSummary) {
+  if (ShouldUseNewFopDisplay()) {
+    // Tests for New FOP display have been covered by *LabelPieces_WithNickname
+    // and *LabelPieces_WithoutNickname tests. Skip here.
+    return;
+  }
+
   std::u16string valid_nickname = u"My Visa Card";
 
   // Case 0: empty credit card.
@@ -295,10 +309,6 @@ TEST(CreditCardTest, NicknameAndLastFourDigitsStrings) {
 // nickname and product description are unavailable.
 TEST(CreditCardTest,
      CardIdentifierStringsForAutofillDisplay_NoNicknameNoProductDescription) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      features::kAutofillEnableCardProductName);
-
   CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
                          "https://www.example.com/");
   test::SetCreditCardInfo(&credit_card, "John Dillinger",
@@ -315,10 +325,6 @@ TEST(CreditCardTest,
 TEST(
     CreditCardTest,
     CardIdentifierStringsForAutofillDisplay_InvalidNicknameNoProductDescription) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      features::kAutofillEnableCardProductName);
-
   CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
                          "https://www.example.com/");
   test::SetCreditCardInfo(&credit_card, "John Dillinger",
@@ -335,10 +341,6 @@ TEST(
 // nickname is unavailable.
 TEST(CreditCardTest,
      CardIdentifierStringsForAutofillDisplay_NoNicknameWithProductDescription) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      features::kAutofillEnableCardProductName);
-
   std::u16string product_description = u"ABC bank XYZ card";
 
   CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
@@ -359,10 +361,6 @@ TEST(CreditCardTest,
 TEST(
     CreditCardTest,
     CardIdentifierStringsForAutofillDisplay_InvalidNicknameWithProductDescription) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      features::kAutofillEnableCardProductName);
-
   std::u16string product_description = u"ABC bank XYZ card";
 
   CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
@@ -382,10 +380,6 @@ TEST(
 // Test that card identifier string shows nickname when it is valid.
 TEST(CreditCardTest,
      CardIdentifierStringsForAutofillDisplay_WithValidNickname) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      features::kAutofillEnableCardProductName);
-
   std::u16string valid_nickname = u"My Visa Card";
 
   CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
@@ -405,10 +399,6 @@ TEST(CreditCardTest,
 // Test that customized nickname takes precedence over credit card's nickname.
 TEST(CreditCardTest,
      CardIdentifierStringsForAutofillDisplay_WithCustomizedNickname) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      features::kAutofillEnableCardProductName);
-
   std::u16string customized_nickname = u"My grocery shopping Visa card";
 
   CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
@@ -425,13 +415,84 @@ TEST(CreditCardTest,
             credit_card.CardNameAndLastFourDigits(customized_nickname));
 }
 
+// Test that card identifier string shows customized nickname if given.
+TEST(CreditCardTest, CardIdentifierForAutofillDisplay_WithCustomizedNickname) {
+  std::u16string nickname = u"My Visa Card";
+  std::u16string customized_nickname = u"Unique name";
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
+                         "https://www.example.com/");
+  test::SetCreditCardInfo(&credit_card, "John Dillinger",
+                          "5105 1051 0510 5100" /* Mastercard */, "01", "2020",
+                          "1");
+  credit_card.SetNickname(nickname);
+  credit_card.set_product_description(u"Amex card");
+
+  EXPECT_EQ(customized_nickname,
+            credit_card.CardIdentifierForAutofillDisplay(customized_nickname));
+}
+
+// Test that card identifier string shows nickname when it is valid.
+TEST(CreditCardTest, CardIdentifierForAutofillDisplay_WithNickname) {
+  std::u16string nickname = u"My Visa Card";
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
+                         "https://www.example.com/");
+  test::SetCreditCardInfo(&credit_card, "John Dillinger",
+                          "5105 1051 0510 5100" /* Mastercard */, "01", "2020",
+                          "1");
+  credit_card.SetNickname(nickname);
+  credit_card.set_product_description(u"Amex card");
+
+  EXPECT_EQ(nickname, credit_card.CardIdentifierForAutofillDisplay());
+}
+
+// Test that card identifier string shows product description when it is
+// available.
+TEST(CreditCardTest, CardIdentifierForAutofillDisplay_WithProductDescription) {
+  std::u16string product_description = u"Amex card";
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
+                         "https://www.example.com/");
+  test::SetCreditCardInfo(&credit_card, "John Dillinger",
+                          "5105 1051 0510 5100" /* Mastercard */, "01", "2020",
+                          "1");
+  credit_card.set_product_description(product_description);
+
+  EXPECT_EQ(product_description,
+            credit_card.CardIdentifierForAutofillDisplay());
+}
+
+// Test that card identifier string falls back to product description when
+// nickname is invalid and product description is available.
+TEST(CreditCardTest,
+     CardIdentifierForAutofillDisplay_InvalidNicknameAndProductDescription) {
+  std::u16string product_description = u"Amex card";
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
+                         "https://www.example.com/");
+  test::SetCreditCardInfo(&credit_card, "John Dillinger",
+                          "5105 1051 0510 5100" /* Mastercard */, "01", "2020",
+                          "1");
+  credit_card.SetNickname(u"Nickname length exceeds 25 characters");
+  credit_card.set_product_description(product_description);
+
+  EXPECT_EQ(product_description,
+            credit_card.CardIdentifierForAutofillDisplay());
+}
+
+// Test that card identifier returns null when both the nickname and product
+// description are unavailable.
+TEST(CreditCardTest,
+     CardIdentifierForAutofillDisplay_NoNicknameAndProductDescription) {
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
+                         "https://www.example.com/");
+  test::SetCreditCardInfo(&credit_card, "John Dillinger",
+                          "5105 1051 0510 5100" /* Mastercard */, "01", "2020",
+                          "1");
+
+  EXPECT_FALSE(credit_card.CardIdentifierForAutofillDisplay().has_value());
+}
+
 // Test that the card number is formatted as per the obfuscation length.
 TEST(CreditCardTest,
      CardIdentifierStringsForAutofillDisplay_WithObfuscationLength) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      features::kAutofillEnableCardProductName);
-
   int obfuscation_length = 2;
 
   CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
@@ -829,6 +890,37 @@ INSTANTIATE_TEST_SUITE_P(
             FULL_SERVER_CARD, "John Dillinger", "423456789012", "01", "2010",
             "2", nullptr, false}));
 
+class BenefitSourceConversionTest
+    : public testing::TestWithParam<
+          std::pair<CreditCard::BenefitSource, std::string_view>> {
+ public:
+  CreditCard::BenefitSource GetBenefitSourceEnum() { return GetParam().first; }
+
+  std::string_view GetBenefitSourceString() { return GetParam().second; }
+};
+
+TEST_P(BenefitSourceConversionTest, GetBenefitSourceStringFromEnum) {
+  EXPECT_EQ(GetBenefitSourceString(),
+            CreditCard::GetBenefitSourceStringFromEnum(GetBenefitSourceEnum()));
+}
+
+TEST_P(BenefitSourceConversionTest, GetEnumFromBenefitSourceString) {
+  EXPECT_EQ(GetBenefitSourceEnum(), CreditCard::GetEnumFromBenefitSourceString(
+                                        GetBenefitSourceString()));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    CreditCardTest,
+    BenefitSourceConversionTest,
+    testing::Values(std::make_pair(CreditCard::BenefitSource::kSourceUnknown,
+                                   ""),
+                    std::make_pair(CreditCard::BenefitSource::kSourceAmex,
+                                   kAmexCardBenefitSource),
+                    std::make_pair(CreditCard::BenefitSource::kSourceBmo,
+                                   kBmoCardBenefitSource),
+                    std::make_pair(CreditCard::BenefitSource::kSourceCurinos,
+                                   kCurinosCardBenefitSource)));
+
 TEST(CreditCardTest, MatchingCardDetails) {
   CreditCard a(base::Uuid::GenerateRandomV4().AsLowercaseString(),
                std::string());
@@ -1007,6 +1099,15 @@ TEST(CreditCardTest, Compare) {
   a.set_card_issuer(CreditCard::Issuer::kExternalIssuer);
   b.set_card_issuer(CreditCard::Issuer::kExternalIssuer);
 
+  // Cards with benefits from different sources are different.
+  a.set_benefit_source("bmo");
+  b.set_benefit_source("amex");
+  EXPECT_NE(0, a.Compare(b));
+  // Two same non-empty benefit source are considered the same.
+  a.set_benefit_source("bmo");
+  b.set_benefit_source("bmo");
+  EXPECT_EQ(0, a.Compare(b));
+
   // Difference in issuer id.
   a.set_issuer_id("amex");
   b.set_issuer_id("capitalone");
@@ -1077,12 +1178,43 @@ TEST(CreditCardTest, CompareCardInfoRetrievalEnrollmentState) {
   EXPECT_EQ(0, a.Compare(b));
 }
 
+TEST(CreditCardTest, CompareCardCreationSource) {
+  CreditCard a(base::Uuid::GenerateRandomV4().AsLowercaseString(),
+               std::string());
+  CreditCard b(base::Uuid::GenerateRandomV4().AsLowercaseString(),
+               std::string());
+
+  // Empty cards are the same.
+  EXPECT_EQ(0, a.Compare(b));
+
+  a.set_card_creation_source(
+      CreditCard::CardCreationSource::kCreationSourceChromePayments);
+  b.set_card_creation_source(
+      CreditCard::CardCreationSource::kCreationSourceNonChromePayments);
+  EXPECT_NE(0, a.Compare(b));
+
+  a.set_card_creation_source(
+      CreditCard::CardCreationSource::kCreationSourceUnspecified);
+  b.set_card_creation_source(
+      CreditCard::CardCreationSource::kCreationSourceChromePayments);
+  EXPECT_NE(0, a.Compare(b));
+
+  a.set_card_creation_source(
+      CreditCard::CardCreationSource::kCreationSourceUnspecified);
+  b.set_card_creation_source(
+      CreditCard::CardCreationSource::kCreationSourceUnspecified);
+  EXPECT_EQ(0, a.Compare(b));
+
+  a.set_card_creation_source(
+      CreditCard::CardCreationSource::kCreationSourceChromePayments);
+  b.set_card_creation_source(
+      CreditCard::CardCreationSource::kCreationSourceChromePayments);
+  EXPECT_EQ(0, a.Compare(b));
+}
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 // Test we get the correct icon for each card type.
 TEST(CreditCardTest, IconResourceId) {
-  base::test::ScopedFeatureList scoped_feature_list{
-      features::kAutofillEnableVerveCardSupport};
-  EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_AMEX,
-            CreditCard::IconResourceId(Suggestion::Icon::kCardAmericanExpress));
   EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_DINERS,
             CreditCard::IconResourceId(Suggestion::Icon::kCardDiners));
   EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_DISCOVER,
@@ -1105,12 +1237,30 @@ TEST(CreditCardTest, IconResourceId) {
             CreditCard::IconResourceId(Suggestion::Icon::kCardVisa));
 }
 
+// Test we get the correct icon for Amex card type when the new Amex network art
+// is enabled.
+// TODO(crbug.com/485691023): Move this check back into `IconResourceId` after
+// `kAutofillEnableNewAmexNetworkArt` is cleaned up.
+TEST(CreditCardTest, IconResourceId_NewAmexNetworkArtEnabled) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableNewAmexNetworkArt);
+
+  EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_AMEX_NEW,
+            CreditCard::IconResourceId(Suggestion::Icon::kCardAmericanExpress));
+}
+
+// Test we get the correct icon for Amex card type when the new Amex network art
+// is disabled.
+TEST(CreditCardTest, IconResourceId_NewAmexNetworkArtDisabled) {
+  base::test::ScopedFeatureList features;
+  features.InitAndDisableFeature(features::kAutofillEnableNewAmexNetworkArt);
+
+  EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_AMEX,
+            CreditCard::IconResourceId(Suggestion::Icon::kCardAmericanExpress));
+}
+
 // Test we get the correct icon for each card type.
 TEST(CreditCardTest, IconResourceIdFromString) {
-  base::test::ScopedFeatureList scoped_feature_list{
-      features::kAutofillEnableVerveCardSupport};
-  EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_AMEX,
-            CreditCard::IconResourceId(kAmericanExpressCard));
   EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_DINERS,
             CreditCard::IconResourceId(kDinersCard));
   EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_DISCOVER,
@@ -1129,6 +1279,30 @@ TEST(CreditCardTest, IconResourceIdFromString) {
   EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_VISA,
             CreditCard::IconResourceId(kVisaCard));
 }
+
+// Test we get the correct icon for Amex card type when the new Amex network art
+// is enabled.
+// TODO(crbug.com/485691023): Move this check back into
+// `IconResourceIdFromString` after `kAutofillEnableNewAmexNetworkArt` is
+// cleaned up.
+TEST(CreditCardTest, IconResourceIdFromString_NewAmexNetworkArtEnabled) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableNewAmexNetworkArt);
+
+  EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_AMEX_NEW,
+            CreditCard::IconResourceId(kAmericanExpressCard));
+}
+
+// Test we get the correct icon for Amex card type when the new Amex network art
+// is disabled.
+TEST(CreditCardTest, IconResourceIdFromString_NewAmexNetworkArtDisabled) {
+  base::test::ScopedFeatureList features;
+  features.InitAndDisableFeature(features::kAutofillEnableNewAmexNetworkArt);
+
+  EXPECT_EQ(IDR_AUTOFILL_METADATA_CC_AMEX,
+            CreditCard::IconResourceId(kAmericanExpressCard));
+}
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
 TEST(CreditCardTest, UpdateFromImportedCard_UpdatedWithNameAndExpirationDate) {
   const std::u16string kYearInFuture = GetYearInTheFuture();
@@ -1663,6 +1837,42 @@ TEST(CreditCardTest, IsDeletable) {
   EXPECT_FALSE(card.IsDeletable());
 }
 
+TEST(CreditCardTest, LabelPieces_WithNickname) {
+  if (!ShouldUseNewFopDisplay()) {
+    // Tests for New FOP display only.
+    return;
+  }
+  CreditCard card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
+                  "https://www.example.com/");
+  // Set the card as Mastercard.
+  test::SetCreditCardInfo(&card, "John Dillinger", "5105 1051 0510 5100", "01",
+                          "2020", "1");
+  card.SetNickname(u"Nickname");
+  const std::u16string network_and_last_four =
+      UTF8ToUTF16(std::string("Mastercard  ") +
+                  test::ObfuscatedCardDigitsAsUTF8("5100", 2));
+
+  EXPECT_EQ(card.LabelPieces().first, u"Nickname");
+  EXPECT_EQ(card.LabelPieces().second, network_and_last_four);
+}
+
+TEST(CreditCardTest, LabelPieces_WithoutNickname) {
+  if (!ShouldUseNewFopDisplay()) {
+    // Tests for New FOP display only.
+    return;
+  }
+  CreditCard card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
+                  "https://www.example.com/");
+  // Set the card as Mastercard.
+  test::SetCreditCardInfo(&card, "John Dillinger", "5105 1051 0510 5100", "01",
+                          "2020", "1");
+  const std::u16string network_and_last_four =
+      UTF8ToUTF16(std::string("Mastercard  ") +
+                  test::ObfuscatedCardDigitsAsUTF8("5100", 2));
+  EXPECT_EQ(card.LabelPieces().first, network_and_last_four);
+  EXPECT_EQ(card.LabelPieces().second, u"");
+}
+
 struct CreditCardMatchingTypesCase {
   CreditCardMatchingTypesCase(const char* value,
                               const char* card_exp_month,
@@ -1827,6 +2037,18 @@ TEST(CreditCardTest, FullDigitsForDisplay) {
   ASSERT_EQ(u"3489", card.FullDigitsForDisplay());
 }
 
+TEST(CreditCardTest, IsBnplCard) {
+  CreditCard card;
+
+  EXPECT_FALSE(card.is_bnpl_card());
+
+  card.set_is_bnpl_card(true);
+  EXPECT_TRUE(card.is_bnpl_card());
+
+  card.set_is_bnpl_card(false);
+  EXPECT_FALSE(card.is_bnpl_card());
+}
+
 // Verifies that a credit card should be updated.
 struct ShouldUpdateExpirationTestCase {
   bool should_update_expiration;
@@ -1917,82 +2139,6 @@ TEST(CreditCardTestForKeyboardAccessory, GetObfuscatedStringForCardDigits) {
                           /*obfuscation_length=*/2, digits));
 }
 #endif  // BUILDFLAG(IS_ANDROID)
-
-enum Expectation { GREATER, LESS };
-
-struct VirtualCardRankingTestCase {
-  const std::string guid_a;
-  const int use_count_a;
-  const base::Time use_date_a;
-  const std::string guid_b;
-  const int use_count_b;
-  const base::Time use_date_b;
-  Expectation expectation;
-};
-
-base::Time current_time = base::Time::Now();
-
-class VirtualCardRankingTest
-    : public testing::TestWithParam<VirtualCardRankingTestCase> {};
-
-TEST_P(VirtualCardRankingTest, HasGreaterRankingThan) {
-  // Enable kAutofillEnableRankingFormulaCreditCards so that it uses new formula
-  // instead of frecency.
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      features::kAutofillEnableRankingFormulaCreditCards);
-
-  auto test_case = GetParam();
-
-  CreditCard model_a = test::GetVirtualCard();
-  model_a.set_guid(test_case.guid_a);
-  model_a.usage_history().set_use_count(test_case.use_count_a);
-  model_a.usage_history().set_use_date(test_case.use_date_a);
-
-  CreditCard model_b = test::GetCreditCard();
-  model_b.set_guid(test_case.guid_b);
-  model_b.usage_history().set_use_count(test_case.use_count_b);
-  model_b.usage_history().set_use_date(test_case.use_date_b);
-
-  EXPECT_EQ(test_case.expectation == GREATER,
-            model_a.HasGreaterRankingThan(model_b, current_time));
-  EXPECT_NE(test_case.expectation == GREATER,
-            model_b.HasGreaterRankingThan(model_a, current_time));
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    CreditCardTest,
-    VirtualCardRankingTest,
-    testing::Values(
-        // Same days since last use and use count, but model A is a virtual card
-        // and ranked higher.
-        VirtualCardRankingTestCase{"guid_a", 10, current_time, "guid_b", 10,
-                                   current_time, GREATER},
-        // Same days since last use and although model A has a smaller use
-        // count, it is a virtual card and ranked higher.
-        VirtualCardRankingTestCase{"guid_a", 1, current_time, "guid_b", 10,
-                                   current_time, GREATER},
-        // Model A has a larger use count but smaller days since last use. model
-        // A is ranked higher due to virtual card boost.
-        VirtualCardRankingTestCase{"guid_a", 10, current_time - base::Days(10),
-                                   "guid_b", 5, current_time, GREATER},
-        // Model A has a larger use count but also a much larger days since last
-        // use. Due to this, model B is ranked higher despite the virtual card
-        // boost and greater use count of model A.
-        VirtualCardRankingTestCase{"guid_a", 10, current_time - base::Days(40),
-                                   "guid_b", 3, current_time, LESS},
-        // Model A only has a use count of 1 but due to its virtual card bost
-        // and much smaller days since last use it is ranked higher than model
-        // B.
-        VirtualCardRankingTestCase{"guid_a", 1, current_time - base::Days(30),
-                                   "guid_b", 300, current_time - base::Days(90),
-                                   GREATER},
-        // Model B only has a use count of 1 but due to its much smaller day
-        // since last use it is ranked higher than model A despite its virtual
-        // card boost and much higher use count.
-        VirtualCardRankingTestCase{"guid_a", 300, current_time - base::Days(90),
-                                   "guid_b", 1, current_time - base::Days(30),
-                                   LESS}));
 
 }  // namespace
 }  // namespace autofill

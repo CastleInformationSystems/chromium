@@ -7,9 +7,12 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "chrome/browser/extensions/api/settings_private/generated_pref_test_base.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/safe_browsing/generated_safe_browsing_pref.h"
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/chrome_signin_client_test_util.h"
@@ -155,10 +158,8 @@ class ChromeTailoredSecurityServiceTest : public testing::Test {
     identity_test_env_adaptor_ =
         std::make_unique<IdentityTestEnvironmentProfileAdaptor>(profile_);
     GetIdentityTestEnv()->SetTestURLLoaderFactory(&test_url_loader_factory_);
-    // TODO(crbug.com/40067771): `ConsentLevel::kSync` is deprecated and should
-    // be removed. See `ConsentLevel::kSync` documentation for details.
     GetIdentityTestEnv()->MakePrimaryAccountAvailable(
-        "test@foo.com", signin::ConsentLevel::kSync);
+        "test@foo.com", signin::ConsentLevel::kSignin);
     prefs_ = profile_->GetTestingPrefService();
     if (history_sync_enabled) {
       sync_service()->GetUserSettings()->SetSelectedTypes(
@@ -180,11 +181,15 @@ class ChromeTailoredSecurityServiceTest : public testing::Test {
       prefs()->RemoveManagedPref(prefs::kSafeBrowsingEnhanced);
     }
 
-    browser_window_ = std::make_unique<TestBrowserWindow>();
+    // This may be called multiple times, we must reset the original test
+    // browser and its associated window.
+    browser_.reset();
+
+    auto browser_window = std::make_unique<TestBrowserWindow>();
     Browser::CreateParams params(profile(), true);
     params.type = Browser::TYPE_NORMAL;
-    params.window = browser_window_.get();
-    browser_ = std::unique_ptr<Browser>(Browser::Create(params));
+    params.window = browser_window.release();
+    browser_ = Browser::DeprecatedCreateOwnedForTesting(params);
     chrome_tailored_security_service_ =
         std::make_unique<TestChromeTailoredSecurityService>(profile_);
   }
@@ -215,7 +220,6 @@ class ChromeTailoredSecurityServiceTest : public testing::Test {
     }
 
     browser_.reset();
-    browser_window_.reset();
     chrome_tailored_security_service_->Shutdown();
     chrome_tailored_security_service_.reset();
 
@@ -282,8 +286,18 @@ class ChromeTailoredSecurityServiceTest : public testing::Test {
         original_tailored_security_service_value);
   }
 
+  // Force async tasks to complete. Primarily used to force-trigger the
+  // processing of the notice queue.
+  void FlushEvents() {
+    base::RunLoop run_loop(base::RunLoop::Type::kNestableTasksAllowed);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
   content::BrowserTaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+  base::test::ScopedFeatureList scoped_feature_list_;
 
  private:
   // Must be declared before anything that may make use of the
@@ -299,7 +313,6 @@ class ChromeTailoredSecurityServiceTest : public testing::Test {
       identity_test_env_adaptor_;
   TestingProfileManager profile_manager_;
   raw_ptr<TestingProfile> profile_;
-  std::unique_ptr<TestBrowserWindow> browser_window_;
   std::unique_ptr<Browser> browser_;
   std::unique_ptr<TestChromeTailoredSecurityService>
       chrome_tailored_security_service_;
@@ -320,6 +333,7 @@ TEST_F(ChromeTailoredSecurityServiceTest,
 
   tailored_security_service()->MaybeNotifySyncUser(kTailoredSecurityEnabled,
                                                    base::Time::Now());
+  FlushEvents();
 
   EXPECT_EQ(tailored_security_service()->times_dialog_displayed(),
             initial_times_displayed + 1);
@@ -426,11 +440,13 @@ TEST_F(ChromeTailoredSecurityServiceTest,
   tailored_security_service()->MaybeNotifySyncUser(kTailoredSecurityEnabled,
                                                    base::Time::Now());
 
+  FlushEvents();
   EXPECT_EQ(tailored_security_service()->times_dialog_displayed(),
             initial_times_displayed + 1);
   // Then detect that TailoredSecurity was disabled.
   tailored_security_service()->MaybeNotifySyncUser(kTailoredSecurityDisabled,
                                                    base::Time::Now());
+  FlushEvents();
   EXPECT_EQ(tailored_security_service()->times_dialog_displayed(),
             initial_times_displayed + 2);
   EXPECT_FALSE(
@@ -567,6 +583,191 @@ TEST_F(ChromeTailoredSecurityServiceTest,
 
   EXPECT_EQ(prefs()->GetInteger(prefs::kTailoredSecuritySyncFlowRetryState),
             safe_browsing::TailoredSecurityRetryState::NO_RETRY_NEEDED);
+}
+
+// TODO(crbug.com/483770964): Create a parameterized test suite that runs with
+// kBundledSecuritySettings enabled and disabled.
+TEST_F(ChromeTailoredSecurityServiceTest, EnableEnhancedBundlePref) {
+  // Set initial state.
+  scoped_feature_list_.InitAndEnableFeature(
+      safe_browsing::kBundledSecuritySettings);
+
+  // Verify initial preference state.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::STANDARD_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::STANDARD);
+  EXPECT_FALSE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+
+  // Set up an observer for generated Safe Browsing preferences.
+  GeneratedSafeBrowsingPref generatedSafeBrowsingPref(profile());
+  extensions::settings_private::TestGeneratedPrefObserver test_observer;
+  generatedSafeBrowsingPref.AddObserver(&test_observer);
+
+  // Enable ESB through account integration.
+  tailored_security_service()->MaybeNotifySyncUser(kTailoredSecurityEnabled,
+                                                   base::Time::Now());
+
+  // Verify current preference state.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::ENHANCED_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::ENHANCED);
+  EXPECT_TRUE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+  test_observer.Reset();
+}
+
+TEST_F(ChromeTailoredSecurityServiceTest, DisableEnhancedBundlePref) {
+  // Set initial state.
+  scoped_feature_list_.InitAndEnableFeature(
+      safe_browsing::kBundledSecuritySettings);
+
+  // Verify initial preference state.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::STANDARD_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::STANDARD);
+  EXPECT_FALSE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+
+  // Set up an observer for generated Safe Browsing preferences.
+  GeneratedSafeBrowsingPref generatedSafeBrowsingPref(profile());
+  extensions::settings_private::TestGeneratedPrefObserver test_observer;
+  generatedSafeBrowsingPref.AddObserver(&test_observer);
+
+  // Enable ESB through account integration.
+  tailored_security_service()->MaybeNotifySyncUser(kTailoredSecurityEnabled,
+                                                   base::Time::Now());
+
+  // Verify current preference state.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::ENHANCED_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::ENHANCED);
+  EXPECT_TRUE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+  test_observer.Reset();
+
+  // Disable ESB through account integration.
+  tailored_security_service()->MaybeNotifySyncUser(kTailoredSecurityDisabled,
+                                                   base::Time::Now());
+
+  // Verify current preference state.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::STANDARD_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::STANDARD);
+  EXPECT_FALSE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+  test_observer.Reset();
+}
+
+TEST_F(ChromeTailoredSecurityServiceTest,
+       EsbAlreadyEnabledBundlePrefNotChanged) {
+  // Set up an observer for generated Safe Browsing preferences.
+  GeneratedSafeBrowsingPref generatedSafeBrowsingPref(profile());
+  extensions::settings_private::TestGeneratedPrefObserver test_observer;
+  generatedSafeBrowsingPref.AddObserver(&test_observer);
+
+  // Set initial state.
+  scoped_feature_list_.InitAndEnableFeature(
+      safe_browsing::kBundledSecuritySettings);
+  SetSecurityBundleSetting(*prefs(), SecuritySettingsBundleSetting::ENHANCED);
+
+  // Verify initial preference state.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::ENHANCED_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::ENHANCED);
+  EXPECT_FALSE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+  test_observer.Reset();
+
+  // Attempt to enable ESB through account integration.
+  tailored_security_service()->MaybeNotifySyncUser(kTailoredSecurityEnabled,
+                                                   base::Time::Now());
+
+  // Verify that the current preference state has not changed.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::ENHANCED_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::ENHANCED);
+  EXPECT_FALSE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+  EXPECT_EQ(prefs()->GetInteger(prefs::kTailoredSecuritySyncFlowRetryState),
+            safe_browsing::TailoredSecurityRetryState::NO_RETRY_NEEDED);
+  test_observer.Reset();
+}
+
+TEST_F(ChromeTailoredSecurityServiceTest,
+       EsbAlreadyDisabledBundlePrefNotChanged) {
+  // Set initial state.
+  scoped_feature_list_.InitAndEnableFeature(
+      safe_browsing::kBundledSecuritySettings);
+
+  // Verify initial preference state.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::STANDARD_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::STANDARD);
+  EXPECT_FALSE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+
+  // Set up an observer for generated Safe Browsing preferences.
+  GeneratedSafeBrowsingPref generatedSafeBrowsingPref(profile());
+  extensions::settings_private::TestGeneratedPrefObserver test_observer;
+  generatedSafeBrowsingPref.AddObserver(&test_observer);
+
+  // Attempt to disable ESB through account integration.
+  tailored_security_service()->MaybeNotifySyncUser(kTailoredSecurityDisabled,
+                                                   base::Time::Now());
+
+  // Verify that the current preference state has not changed.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::STANDARD_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::STANDARD);
+  EXPECT_FALSE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+  test_observer.Reset();
+}
+
+TEST_F(
+    ChromeTailoredSecurityServiceTest,
+    EnhancedBundleEnabledManuallyTailoredSecurityDisabledDoesNotChangeBundle) {
+  // Set up an observer for generated Safe Browsing preferences.
+  GeneratedSafeBrowsingPref generatedSafeBrowsingPref(profile());
+  extensions::settings_private::TestGeneratedPrefObserver test_observer;
+  generatedSafeBrowsingPref.AddObserver(&test_observer);
+
+  // Set initial state.
+  scoped_feature_list_.InitAndEnableFeature(
+      safe_browsing::kBundledSecuritySettings);
+  SetSecurityBundleSetting(*prefs(), SecuritySettingsBundleSetting::ENHANCED);
+
+  // Verify initial preference state.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::ENHANCED_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::ENHANCED);
+  EXPECT_FALSE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+  test_observer.Reset();
+
+  // Attempt to disable ESB through account integration.
+  tailored_security_service()->MaybeNotifySyncUser(kTailoredSecurityDisabled,
+                                                   base::Time::Now());
+
+  // Verify that the current preference state has not changed.
+  EXPECT_EQ(GetSafeBrowsingState(*prefs()),
+            SafeBrowsingState::ENHANCED_PROTECTION);
+  EXPECT_EQ(GetSecurityBundleSetting(*prefs()),
+            SecuritySettingsBundleSetting::ENHANCED);
+  EXPECT_FALSE(prefs()->GetBoolean(
+      prefs::kEnhancedProtectionEnabledViaTailoredSecurity));
+  test_observer.Reset();
 }
 
 }  // namespace safe_browsing

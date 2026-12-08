@@ -4,20 +4,13 @@
 
 #include "content/browser/preloading/prefetch/prefetch_document_manager.h"
 
-#include <memory>
 #include <string>
-#include <vector>
 
-#include "content/browser/preloading/prefetch/prefetch_features.h"
-#include "content/browser/preloading/prefetch/prefetch_service.h"
+#include "content/browser/preloading/prefetch/prefetch_request.h"
 #include "content/browser/preloading/prefetch/prefetch_test_util_internal.h"
 #include "content/public/test/navigation_simulator.h"
-#include "content/public/test/test_browser_context.h"
 #include "content/test/test_render_frame_host.h"
-#include "content/test/test_web_contents.h"
-#include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/public/mojom/no_vary_search.mojom.h"
-#include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/loader/referrer.mojom.h"
@@ -31,33 +24,15 @@ using testing::IsEmpty;
 using testing::IsNull;
 using testing::UnorderedElementsAreArray;
 
-class TestPrefetchService : public PrefetchService {
- public:
-  explicit TestPrefetchService(BrowserContext* browser_context)
-      : PrefetchService(browser_context) {}
-
-  void PrefetchUrl(
-      base::WeakPtr<PrefetchContainer> prefetch_container) override {
-    prefetch_container->DisablePrecogLoggingForTest();
-    prefetches_.push_back(prefetch_container);
-  }
-
-  std::vector<base::WeakPtr<PrefetchContainer>> prefetches_;
-};
-
-class PrefetchDocumentManagerTest : public RenderViewHostTestHarness {
+class PrefetchDocumentManagerTest : public PrefetchingMetricsTestBase {
  public:
   void SetUp() override {
-    RenderViewHostTestHarness::SetUp();
+    PrefetchingMetricsTestBase::SetUp();
 
-    browser_context_ = std::make_unique<TestBrowserContext>();
-    web_contents_ = TestWebContents::Create(
-        browser_context_.get(),
-        SiteInstanceImpl::Create(browser_context_.get()));
-    web_contents_->NavigateAndCommit(GetSameOriginUrl("/"));
+    NavigateAndCommit(GetSameOriginUrl("/"));
 
     prefetch_service_ =
-        std::make_unique<TestPrefetchService>(browser_context_.get());
+        std::make_unique<TestPrefetchService>(browser_context());
     PrefetchDocumentManager::SetPrefetchServiceForTesting(
         prefetch_service_.get());
   }
@@ -70,14 +45,7 @@ class PrefetchDocumentManagerTest : public RenderViewHostTestHarness {
     // free.
     PrefetchDocumentManager::SetPrefetchServiceForTesting(nullptr);
     prefetch_service_.reset();
-
-    web_contents_.reset();
-    browser_context_.reset();
-    RenderViewHostTestHarness::TearDown();
-  }
-
-  RenderFrameHostImpl& GetPrimaryMainFrame() {
-    return web_contents_->GetPrimaryPage().GetMainDocument();
+    PrefetchingMetricsTestBase::TearDown();
   }
 
   GURL GetSameOriginUrl(const std::string& path) {
@@ -94,8 +62,7 @@ class PrefetchDocumentManagerTest : public RenderViewHostTestHarness {
 
   void NavigateMainframeRendererTo(const GURL& url) {
     std::unique_ptr<NavigationSimulator> simulator =
-        NavigationSimulator::CreateRendererInitiated(url,
-                                                     &GetPrimaryMainFrame());
+        NavigationSimulator::CreateRendererInitiated(url, main_rfh());
     simulator->SetTransition(ui::PAGE_TRANSITION_LINK);
     simulator->Start();
   }
@@ -113,8 +80,7 @@ class PrefetchDocumentManagerTest : public RenderViewHostTestHarness {
     // Process the candidates with the |PrefetchDocumentManager| for the current
     // document.
     auto* prefetch_document_manager =
-        PrefetchDocumentManager::GetOrCreateForCurrentDocument(
-            &GetPrimaryMainFrame());
+        PrefetchDocumentManager::GetOrCreateForCurrentDocument(main_rfh());
 
     // Create list of SpeculationCandidatePtrs.
     std::vector<blink::mojom::SpeculationCandidatePtr> candidates;
@@ -132,7 +98,7 @@ class PrefetchDocumentManagerTest : public RenderViewHostTestHarness {
     prefetch_document_manager->ProcessCandidates(candidates);
     // Now call TakePrefetchedResponse
     network::mojom::URLResponseHeadPtr head =
-        network::mojom::URLResponseHead::New();
+        SuccessfulPrefetchResponseHeadForTesting();
     head->parsed_headers = network::mojom::ParsedHeaders::New();
     head->parsed_headers->no_vary_search_with_parse_error =
         network::mojom::NoVarySearchWithParseError::NewParseError(parse_error);
@@ -141,13 +107,11 @@ class PrefetchDocumentManagerTest : public RenderViewHostTestHarness {
     MakeServableStreamingURLLoaderForTest(GetPrefetches()[0].get(),
                                           std::move(head), "empty");
 
-    auto& test_rfh = static_cast<TestRenderFrameHost&>(GetPrimaryMainFrame());
+    auto& test_rfh = static_cast<TestRenderFrameHost&>(*main_rfh());
     return test_rfh.GetConsoleMessages()[0];
   }
 
  private:
-  std::unique_ptr<TestBrowserContext> browser_context_;
-  std::unique_ptr<TestWebContents> web_contents_;
   std::unique_ptr<TestPrefetchService> prefetch_service_;
 };
 
@@ -155,8 +119,7 @@ TEST_F(PrefetchDocumentManagerTest, PopulateNoVarySearchHint) {
   // Process the candidates with the |PrefetchDocumentManager| for the current
   // document.
   auto* prefetch_document_manager =
-      PrefetchDocumentManager::GetOrCreateForCurrentDocument(
-          &GetPrimaryMainFrame());
+      PrefetchDocumentManager::GetOrCreateForCurrentDocument(main_rfh());
   // Create list of SpeculationCandidatePtrs.
   std::vector<blink::mojom::SpeculationCandidatePtr> candidates;
   // Create candidate for private cross-origin prefetch. This candidate should
@@ -202,7 +165,7 @@ TEST_F(PrefetchDocumentManagerTest, PopulateNoVarySearchHint) {
     ASSERT_TRUE(prefetch);
     ASSERT_TRUE(prefetch->GetNoVarySearchHint().has_value());
     EXPECT_FALSE(prefetch->GetNoVarySearchHint()->vary_on_key_order());
-    EXPECT_THAT(prefetch->GetNoVarySearchHint()->no_vary_params(),
+    EXPECT_THAT(prefetch->GetNoVarySearchHint()->GetAffectedParams(),
                 UnorderedElementsAreArray({"a"}));
   }
   {
@@ -210,7 +173,7 @@ TEST_F(PrefetchDocumentManagerTest, PopulateNoVarySearchHint) {
     ASSERT_TRUE(prefetch);
     ASSERT_TRUE(prefetch->GetNoVarySearchHint().has_value());
     EXPECT_TRUE(prefetch->GetNoVarySearchHint()->vary_on_key_order());
-    EXPECT_THAT(prefetch->GetNoVarySearchHint()->vary_params(),
+    EXPECT_THAT(prefetch->GetNoVarySearchHint()->GetAffectedParams(),
                 UnorderedElementsAreArray({"a"}));
   }
   {
@@ -291,7 +254,7 @@ TEST_F(PrefetchDocumentManagerTest, ProcessSpeculationCandidates) {
   candidate1->requires_anonymous_client_ip_when_cross_origin = true;
   candidate1->url = GetCrossOriginUrl("/candidate1.html");
   candidate1->referrer = referrer->Clone();
-  candidate1->eagerness = blink::mojom::SpeculationEagerness::kEager;
+  candidate1->eagerness = blink::mojom::SpeculationEagerness::kImmediate;
   candidates.push_back(std::move(candidate1));
 
   // Create candidate for non-private cross-origin prefetch. This candidate
@@ -301,7 +264,7 @@ TEST_F(PrefetchDocumentManagerTest, ProcessSpeculationCandidates) {
   candidate2->requires_anonymous_client_ip_when_cross_origin = false;
   candidate2->url = GetCrossOriginUrl("/candidate2.html");
   candidate2->referrer = referrer->Clone();
-  candidate2->eagerness = blink::mojom::SpeculationEagerness::kEager;
+  candidate2->eagerness = blink::mojom::SpeculationEagerness::kImmediate;
   candidates.push_back(std::move(candidate2));
 
   // Create candidate for non-private cross-origin prefetch. This candidate
@@ -311,66 +274,54 @@ TEST_F(PrefetchDocumentManagerTest, ProcessSpeculationCandidates) {
   candidate3->requires_anonymous_client_ip_when_cross_origin = false;
   candidate3->url = GetSameOriginUrl("/candidate3.html");
   candidate3->referrer = referrer->Clone();
-  candidate3->eagerness = blink::mojom::SpeculationEagerness::kEager;
+  candidate3->eagerness = blink::mojom::SpeculationEagerness::kImmediate;
   candidates.push_back(std::move(candidate3));
-
-  // Create candidate for private cross-origin prefetch with subresources. This
-  // candidate should not be prefetched by |PrefetchDocumentManager|.
-  auto candidate4 = blink::mojom::SpeculationCandidate::New();
-  candidate4->action =
-      blink::mojom::SpeculationAction::kPrefetchWithSubresources;
-  candidate4->requires_anonymous_client_ip_when_cross_origin = true;
-  candidate4->url = GetCrossOriginUrl("/candidate4.html");
-  candidate4->referrer = referrer->Clone();
-  candidate4->eagerness = blink::mojom::SpeculationEagerness::kEager;
-  candidates.push_back(std::move(candidate4));
 
   // Create candidate for prerender. This candidate should not be prefetched by
   // |PrefetchDocumentManager|.
-  auto candidate5 = blink::mojom::SpeculationCandidate::New();
-  candidate5->action = blink::mojom::SpeculationAction::kPrerender;
-  candidate5->requires_anonymous_client_ip_when_cross_origin = false;
-  candidate5->url = GetCrossOriginUrl("/candidate5.html");
-  candidate5->referrer = referrer->Clone();
-  candidate5->eagerness = blink::mojom::SpeculationEagerness::kEager;
-  candidates.push_back(std::move(candidate5));
+  auto candidate4 = blink::mojom::SpeculationCandidate::New();
+  candidate4->action = blink::mojom::SpeculationAction::kPrerender;
+  candidate4->requires_anonymous_client_ip_when_cross_origin = false;
+  candidate4->url = GetCrossOriginUrl("/candidate4.html");
+  candidate4->referrer = referrer->Clone();
+  candidate4->eagerness = blink::mojom::SpeculationEagerness::kImmediate;
+  candidates.push_back(std::move(candidate4));
 
   // Create candidate for private cross-origin prefetch with default eagerness.
   // This candidate should be prefetched by |PrefetchDocumentManager|.
-  auto candidate6 = blink::mojom::SpeculationCandidate::New();
-  candidate6->action = blink::mojom::SpeculationAction::kPrefetch;
-  candidate6->requires_anonymous_client_ip_when_cross_origin = true;
-  candidate6->url = GetCrossOriginUrl("/candidate6.html");
-  candidate6->referrer = referrer->Clone();
-  candidate6->eagerness = blink::mojom::SpeculationEagerness::kConservative;
-  candidates.push_back(std::move(candidate6));
+  auto candidate5 = blink::mojom::SpeculationCandidate::New();
+  candidate5->action = blink::mojom::SpeculationAction::kPrefetch;
+  candidate5->requires_anonymous_client_ip_when_cross_origin = true;
+  candidate5->url = GetCrossOriginUrl("/candidate5.html");
+  candidate5->referrer = referrer->Clone();
+  candidate5->eagerness = blink::mojom::SpeculationEagerness::kConservative;
+  candidates.push_back(std::move(candidate5));
 
   // Create candidate for same-site prefetch. This candidate should
   // be prefetched by |PrefetchDocumentManager|.
-  auto candidate7 = blink::mojom::SpeculationCandidate::New();
-  candidate7->action = blink::mojom::SpeculationAction::kPrefetch;
-  candidate7->requires_anonymous_client_ip_when_cross_origin = false;
-  candidate7->url = GetSameSiteCrossOriginUrl("/candidate7.html");
-  candidate7->referrer = referrer->Clone();
-  candidate7->eagerness = blink::mojom::SpeculationEagerness::kEager;
-  candidates.push_back(std::move(candidate7));
+  auto candidate6 = blink::mojom::SpeculationCandidate::New();
+  candidate6->action = blink::mojom::SpeculationAction::kPrefetch;
+  candidate6->requires_anonymous_client_ip_when_cross_origin = false;
+  candidate6->url = GetSameSiteCrossOriginUrl("/candidate6.html");
+  candidate6->referrer = referrer->Clone();
+  candidate6->eagerness = blink::mojom::SpeculationEagerness::kImmediate;
+  candidates.push_back(std::move(candidate6));
 
   // Create candidate for same-origin prefetch that requires a proxy if
   // redirected to a cross-origin URL. This candidate should be prefetched by
   // |PrefetchDocumentManager|.
-  auto candidate8 = blink::mojom::SpeculationCandidate::New();
-  candidate8->action = blink::mojom::SpeculationAction::kPrefetch;
-  candidate8->requires_anonymous_client_ip_when_cross_origin = true;
-  candidate8->url = GetSameOriginUrl("/candidate8.html");
-  candidate8->referrer = referrer->Clone();
-  candidate8->eagerness = blink::mojom::SpeculationEagerness::kEager;
-  candidates.push_back(std::move(candidate8));
+  auto candidate7 = blink::mojom::SpeculationCandidate::New();
+  candidate7->action = blink::mojom::SpeculationAction::kPrefetch;
+  candidate7->requires_anonymous_client_ip_when_cross_origin = true;
+  candidate7->url = GetSameOriginUrl("/candidate7.html");
+  candidate7->referrer = referrer->Clone();
+  candidate7->eagerness = blink::mojom::SpeculationEagerness::kImmediate;
+  candidates.push_back(std::move(candidate7));
 
   // Process the candidates with the |PrefetchDocumentManager| for the current
   // document.
   auto* prefetch_document_manager =
-      PrefetchDocumentManager::GetOrCreateForCurrentDocument(
-          &GetPrimaryMainFrame());
+      PrefetchDocumentManager::GetOrCreateForCurrentDocument(main_rfh());
   prefetch_document_manager->ProcessCandidates(candidates);
 
   // Check that the candidates that should be prefetched were sent to
@@ -378,59 +329,43 @@ TEST_F(PrefetchDocumentManagerTest, ProcessSpeculationCandidates) {
   const auto& prefetch_urls = GetPrefetches();
   ASSERT_EQ(prefetch_urls.size(), 6U);
   EXPECT_EQ(prefetch_urls[0]->GetURL(), GetCrossOriginUrl("/candidate1.html"));
-  EXPECT_EQ(prefetch_urls[0]->GetPrefetchType(),
+  EXPECT_EQ(prefetch_urls[0]->request().prefetch_type(),
             PrefetchType(PreloadingTriggerType::kSpeculationRule,
                          /*use_prefetch_proxy=*/true,
-                         blink::mojom::SpeculationEagerness::kEager));
-  EXPECT_TRUE(
-      prefetch_urls[0]->IsIsolatedNetworkContextRequiredForCurrentPrefetch());
+                         blink::mojom::SpeculationEagerness::kImmediate));
   EXPECT_EQ(prefetch_urls[1]->GetURL(), GetCrossOriginUrl("/candidate2.html"));
-  EXPECT_EQ(prefetch_urls[1]->GetPrefetchType(),
+  EXPECT_EQ(prefetch_urls[1]->request().prefetch_type(),
             PrefetchType(PreloadingTriggerType::kSpeculationRule,
                          /*use_prefetch_proxy=*/false,
-                         blink::mojom::SpeculationEagerness::kEager));
-  EXPECT_TRUE(
-      prefetch_urls[1]->IsIsolatedNetworkContextRequiredForCurrentPrefetch());
+                         blink::mojom::SpeculationEagerness::kImmediate));
   EXPECT_EQ(prefetch_urls[2]->GetURL(), GetSameOriginUrl("/candidate3.html"));
-  EXPECT_EQ(prefetch_urls[2]->GetPrefetchType(),
+  EXPECT_EQ(prefetch_urls[2]->request().prefetch_type(),
             PrefetchType(PreloadingTriggerType::kSpeculationRule,
                          /*use_prefetch_proxy=*/false,
-                         blink::mojom::SpeculationEagerness::kEager));
-  EXPECT_FALSE(
-      prefetch_urls[2]->IsIsolatedNetworkContextRequiredForCurrentPrefetch());
-  EXPECT_EQ(prefetch_urls[3]->GetURL(), GetCrossOriginUrl("/candidate6.html"));
-  EXPECT_EQ(prefetch_urls[3]->GetPrefetchType(),
+                         blink::mojom::SpeculationEagerness::kImmediate));
+  EXPECT_EQ(prefetch_urls[3]->GetURL(), GetCrossOriginUrl("/candidate5.html"));
+  EXPECT_EQ(prefetch_urls[3]->request().prefetch_type(),
             PrefetchType(PreloadingTriggerType::kSpeculationRule,
                          /*use_prefetch_proxy=*/true,
                          blink::mojom::SpeculationEagerness::kConservative));
-  EXPECT_TRUE(
-      prefetch_urls[3]->IsIsolatedNetworkContextRequiredForCurrentPrefetch());
   EXPECT_EQ(prefetch_urls[4]->GetURL(),
-            GetSameSiteCrossOriginUrl("/candidate7.html"));
-  EXPECT_EQ(prefetch_urls[4]->GetPrefetchType(),
+            GetSameSiteCrossOriginUrl("/candidate6.html"));
+  EXPECT_EQ(prefetch_urls[4]->request().prefetch_type(),
             PrefetchType(PreloadingTriggerType::kSpeculationRule,
                          /*use_prefetch_proxy=*/false,
-                         blink::mojom::SpeculationEagerness::kEager));
-  EXPECT_FALSE(
-      prefetch_urls[4]->IsIsolatedNetworkContextRequiredForCurrentPrefetch());
-  EXPECT_EQ(prefetch_urls[5]->GetURL(), GetSameOriginUrl("/candidate8.html"));
-  EXPECT_EQ(prefetch_urls[5]->GetPrefetchType(),
+                         blink::mojom::SpeculationEagerness::kImmediate));
+  EXPECT_EQ(prefetch_urls[5]->GetURL(), GetSameOriginUrl("/candidate7.html"));
+  EXPECT_EQ(prefetch_urls[5]->request().prefetch_type(),
             PrefetchType(PreloadingTriggerType::kSpeculationRule,
                          /*use_prefetch_proxy=*/true,
-                         blink::mojom::SpeculationEagerness::kEager));
-  EXPECT_FALSE(
-      prefetch_urls[5]->IsIsolatedNetworkContextRequiredForCurrentPrefetch());
+                         blink::mojom::SpeculationEagerness::kImmediate));
 
   // Check that the only remaining entries in candidates are those that
   // shouldn't be prefetched by |PrefetchService|.
-  ASSERT_EQ(candidates.size(), 2U);
+  ASSERT_EQ(candidates.size(), 1U);
   EXPECT_EQ(candidates[0]->url, GetCrossOriginUrl("/candidate4.html"));
-  EXPECT_EQ(candidates[1]->url, GetCrossOriginUrl("/candidate5.html"));
 
   // Check IsPrefetchAttemptFailedOrDiscarded method
-  // Discarded candidate
-  EXPECT_TRUE(prefetch_document_manager->IsPrefetchAttemptFailedOrDiscarded(
-      GetCrossOriginUrl("/candidate4.html")));
   // URLs that were not processed
   EXPECT_TRUE(prefetch_document_manager->IsPrefetchAttemptFailedOrDiscarded(
       GetSameOriginUrl("/random_page.html")));
@@ -469,14 +404,13 @@ TEST_F(PrefetchDocumentManagerTest, FencedFrameDoesNotStartPrefetch) {
   candidate->requires_anonymous_client_ip_when_cross_origin = true;
   candidate->url = cross_origin_url;
   candidate->referrer = referrer->Clone();
-  candidate->eagerness = blink::mojom::SpeculationEagerness::kEager;
+  candidate->eagerness = blink::mojom::SpeculationEagerness::kImmediate;
   candidates.push_back(std::move(candidate));
 
   // Process the candidate with the |PrefetchDocumentManager| for the current
   // document.
   TestRenderFrameHost* fenced_frame_rfh =
-      static_cast<TestRenderFrameHost&>(GetPrimaryMainFrame())
-          .AppendFencedFrame();
+      static_cast<TestRenderFrameHost&>(*main_rfh()).AppendFencedFrame();
   auto* prefetch_document_manager =
       PrefetchDocumentManager::GetOrCreateForCurrentDocument(fenced_frame_rfh);
   prefetch_document_manager->ProcessCandidates(candidates);
@@ -485,12 +419,10 @@ TEST_F(PrefetchDocumentManagerTest, FencedFrameDoesNotStartPrefetch) {
   const auto& prefetch_urls = GetPrefetches();
   ASSERT_EQ(prefetch_urls.size(), 1U);
   EXPECT_EQ(prefetch_urls[0]->GetURL(), cross_origin_url);
-  EXPECT_EQ(prefetch_urls[0]->GetPrefetchType(),
+  EXPECT_EQ(prefetch_urls[0]->request().prefetch_type(),
             PrefetchType(PreloadingTriggerType::kSpeculationRule,
                          /*use_prefetch_proxy=*/true,
-                         blink::mojom::SpeculationEagerness::kEager));
-  EXPECT_TRUE(
-      prefetch_urls[0]->IsIsolatedNetworkContextRequiredForCurrentPrefetch());
+                         blink::mojom::SpeculationEagerness::kImmediate));
 
   // `CanPrefetchNow()` blocks the speculationrules prefetch from fenced frame.
   EXPECT_THAT(prefetch_document_manager->CanPrefetchNow(prefetch_urls[0].get()),

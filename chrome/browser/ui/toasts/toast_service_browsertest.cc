@@ -11,9 +11,11 @@
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/api/toast_registry.h"
 #include "chrome/browser/ui/toasts/toast_features.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "components/commerce/core/commerce_feature_list.h"
-#include "components/plus_addresses/features.h"
+#include "components/autofill/core/common/autofill_features.h"
+#include "components/data_sharing/public/features.h"
+#include "components/plus_addresses/core/common/features.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "content/public/test/browser_test.h"
 
@@ -25,7 +27,9 @@ using ToastIdEnumSet =
 // Toast IDs that have been deprecated and no longer have a registered
 // specification.
 constexpr auto kDeprecatedToastIds =
-    std::to_array<std::underlying_type_t<ToastId>>({/*kLensOverlay=*/4});
+    std::to_array<std::underlying_type_t<ToastId>>(
+        {/*kLensOverlay=*/4, /*kAddedToComparisonTable=*/6,
+         /*kSavedAutofillAiEntityToWallet=*/26});
 
 ToastIdEnumSet GetActiveToastIds() {
   auto result = ToastIdEnumSet::All();
@@ -38,12 +42,13 @@ ToastIdEnumSet GetActiveToastIds() {
 class ToastServiceBrowserTest : public InProcessBrowserTest {
  public:
   void SetUp() override {
-    feature_list_.InitWithFeatures(
-        {toast_features::kToastFramework, commerce::kCompareConfirmationToast,
-         commerce::kProductSpecifications,
-         plus_addresses::features::kPlusAddressesEnabled,
-         plus_addresses::features::kPlusAddressFullFormFill,
-         safe_browsing::kEsbAsASyncedSetting},
+    feature_list_.InitWithFeaturesAndParameters(
+        {{autofill::features::kAutofillAiWalletPrivatePasses, {}},
+         {plus_addresses::features::kPlusAddressesEnabled, {}},
+         {safe_browsing::kEsbAsASyncedSetting, {}},
+         {data_sharing::features::kDataSharingFeature, {}},
+         {toast_features::kTranslateToast, {}},
+         {features::kGlicActorUi, {{features::kGlicActorUiToastName, "true"}}}},
         /*disabled_features*/ {});
     InProcessBrowserTest::SetUp();
   }

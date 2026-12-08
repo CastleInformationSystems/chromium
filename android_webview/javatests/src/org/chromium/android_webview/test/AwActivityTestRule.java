@@ -8,8 +8,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Base64;
 import android.view.ViewGroup;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.test.InstrumentationRegistry;
 import androidx.test.runner.lifecycle.Stage;
 
@@ -22,9 +27,11 @@ import org.chromium.android_webview.AwBrowserProcess;
 import org.chromium.android_webview.AwContents;
 import org.chromium.android_webview.AwContents.DependencyFactory;
 import org.chromium.android_webview.AwContents.InternalAccessDelegate;
-import org.chromium.android_webview.AwContents.NativeDrawFunctorFactory;
 import org.chromium.android_webview.AwContentsClient;
 import org.chromium.android_webview.AwSettings;
+import org.chromium.android_webview.AwWebResourceRequest;
+import org.chromium.android_webview.common.WebViewCachedFlags;
+import org.chromium.android_webview.gfx.AwDrawFnImpl;
 import org.chromium.android_webview.test.util.GraphicsTestUtils;
 import org.chromium.android_webview.test.util.JSUtils;
 import org.chromium.base.Log;
@@ -33,6 +40,7 @@ import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.InMemorySharedPreferences;
 import org.chromium.base.test.util.ScalableTimeout;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.test.util.TestCallbackHelperContainer.OnPageFinishedHelper;
@@ -40,6 +48,7 @@ import org.chromium.net.test.util.TestWebServer;
 
 import java.lang.annotation.Annotation;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -66,10 +75,26 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
 
     private static final Pattern MAYBE_QUOTED_STRING = Pattern.compile("^(\"?)(.*)\\1$");
 
+    // AwContents won't call shouldInterceptRequest if the developer hasn't passed in a
+    // WebViewClient that overrides it. The logic for this lives in WebViewChromium, which isn't
+    // used in our tests as we instead mock out the AwContentsClient. So, if the AwContentsClient
+    // overrides shouldInterceptRequest, we pass this class into AwContents. It should never be
+    // called, but the fact that it overrides shouldInterceptRequest means that AwContentsClient
+    // shouldInterceptRequest will be called.
+    private static final WebViewClient OVERRIDES_SHOULD_INTERCEPT_REQUEST_WEB_VIEW_CLIENT =
+            new WebViewClient() {
+                @Nullable
+                @Override
+                public WebResourceResponse shouldInterceptRequest(
+                        WebView view, WebResourceRequest request) {
+                    throw new RuntimeException("This should never be called.");
+                }
+            };
+
     /** An interface to call onCreateWindow(AwContents). */
     public interface OnCreateWindowHandler {
         /** This will be called when a new window pops up from the current webview. */
-        public boolean onCreateWindow(AwContents awContents);
+        boolean onCreateWindow(AwContents awContents);
     }
 
     private Description mCurrentTestDescription;
@@ -82,7 +107,8 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
      */
     private static AwBrowserContext sBrowserContext;
 
-    private List<WeakReference<AwContents>> mAwContentsDestroyedInTearDown = new ArrayList<>();
+    private final List<WeakReference<AwContents>> mAwContentsDestroyedInTearDown =
+            new ArrayList<>();
 
     private Consumer<AwSettings> mMaybeMutateAwSettings;
 
@@ -212,7 +238,8 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
                     () -> {
                         AwTestContainerView.installDrawFnFunctionTable(useVulkan);
                         AwBrowserProcess.configureChildProcessLauncherForTesting();
-                        AwBrowserProcess.start();
+                        WebViewCachedFlags.init(new InMemorySharedPreferences());
+                        AwBrowserProcess.startForTesting();
                         sBrowserContext = AwBrowserContext.getDefault();
                     });
         }
@@ -293,7 +320,7 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
     /** Loads url on the UI thread but does not block. */
     public void postUrlAsync(final AwContents awContents, final String url, byte[] postData) {
         class PostUrl implements Runnable {
-            byte[] mPostData;
+            final byte[] mPostData;
 
             public PostUrl(byte[] postData) {
                 mPostData = postData;
@@ -451,9 +478,21 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
             final AwContentsClient awContentsClient,
             boolean supportsLegacyQuirks,
             final TestDependencyFactory testDependencyFactory) {
+        return createAwTestContainerView(
+                awContentsClient, supportsLegacyQuirks, testDependencyFactory, null);
+    }
+
+    public AwTestContainerView createAwTestContainerView(
+            final AwContentsClient awContentsClient,
+            boolean supportsLegacyQuirks,
+            final TestDependencyFactory testDependencyFactory,
+            AwBrowserContext browserContext) {
         AwTestContainerView testContainerView =
                 createDetachedAwTestContainerView(
-                        awContentsClient, supportsLegacyQuirks, testDependencyFactory);
+                        awContentsClient,
+                        supportsLegacyQuirks,
+                        testDependencyFactory,
+                        browserContext);
         getActivity().addView(testContainerView);
         testContainerView.requestFocus();
         return testContainerView;
@@ -485,6 +524,15 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
             final AwContentsClient awContentsClient,
             boolean supportsLegacyQuirks,
             TestDependencyFactory testDependencyFactory) {
+        return createDetachedAwTestContainerView(
+                awContentsClient, supportsLegacyQuirks, testDependencyFactory, null);
+    }
+
+    public AwTestContainerView createDetachedAwTestContainerView(
+            final AwContentsClient awContentsClient,
+            boolean supportsLegacyQuirks,
+            TestDependencyFactory testDependencyFactory,
+            AwBrowserContext browserContext) {
         if (testDependencyFactory == null) {
             testDependencyFactory = createTestDependencyFactory();
         }
@@ -498,14 +546,17 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
         if (mMaybeMutateAwSettings != null) mMaybeMutateAwSettings.accept(awSettings);
         AwContents awContents =
                 testDependencyFactory.createAwContents(
-                        sBrowserContext,
+                        browserContext != null ? browserContext : sBrowserContext,
                         testContainerView,
                         testContainerView.getContext(),
                         testContainerView.getInternalAccessDelegate(),
-                        testContainerView.getNativeDrawFunctorFactory(),
+                        testContainerView.getDrawFnAccess(),
                         awContentsClient,
                         awSettings,
                         testDependencyFactory);
+        if (overridesShouldInterceptRequest(awContentsClient)) {
+            awContents.onWebViewClientUpdated(OVERRIDES_SHOULD_INTERCEPT_REQUEST_WEB_VIEW_CLIENT);
+        }
         testContainerView.initialize(awContents);
         mAwContentsDestroyedInTearDown.add(new WeakReference<>(awContents));
         return testContainerView;
@@ -532,6 +583,20 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
                 () ->
                         createAwTestContainerView(
                                 client, supportsLegacyQuirks, testDependencyFactory));
+    }
+
+    public AwTestContainerView createAwTestContainerViewOnMainSync(
+            final AwContentsClient client,
+            final boolean supportsLegacyQuirks,
+            final TestDependencyFactory testDependencyFactory,
+            final AwBrowserContext browserContext) {
+        return ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        createAwTestContainerView(
+                                client,
+                                supportsLegacyQuirks,
+                                testDependencyFactory,
+                                browserContext));
     }
 
     public void destroyAwContentsOnMainSync(final AwContents awContents) {
@@ -619,6 +684,24 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
      * @param objectToInject the JavaScript interface to inject.
      * @param javascriptIdentifier the name with which to refer to {@code objectToInject} from
      *     JavaScript code.
+     * @param allowlist the list of origins this JS interface should be visible to.
+     */
+    public static List<String> addJavascriptInterfaceOnUiThread(
+            final AwContents awContents,
+            final Object objectToInject,
+            final String javascriptIdentifier,
+            final List<String> allowlist)
+            throws Exception {
+        checkJavaScriptEnabled(awContents);
+        return ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        awContents.addJavascriptInterface(
+                                objectToInject, javascriptIdentifier, allowlist));
+    }
+
+    /**
+     * This implementation of addJavascriptInterfaceOnUiThread injects the javascript interface into
+     * all origins.
      */
     public static void addJavascriptInterfaceOnUiThread(
             final AwContents awContents,
@@ -825,6 +908,23 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
                 titleCallCount, 1, WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
     }
 
+    private static boolean overridesShouldInterceptRequest(AwContentsClient client) {
+        if (client == null) return false;
+
+        Class<?> clientClass = client.getClass();
+
+        try {
+            Method shouldInterceptRequest =
+                    clientClass.getMethod("shouldInterceptRequest", AwWebResourceRequest.class);
+
+            Class<?> nullAwContentsClient = NullContentsClient.class;
+
+            return !shouldInterceptRequest.getDeclaringClass().equals(nullAwContentsClient);
+        } catch (NoSuchMethodException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     private boolean testMethodHasAnnotation(Class<? extends Annotation> clazz) {
         return mCurrentTestDescription.getAnnotation(clazz) != null;
     }
@@ -855,7 +955,7 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
                 ViewGroup containerView,
                 Context context,
                 InternalAccessDelegate internalAccessAdapter,
-                NativeDrawFunctorFactory nativeDrawFunctorFactory,
+                AwDrawFnImpl.DrawFnAccess drawFnAccess,
                 AwContentsClient contentsClient,
                 AwSettings settings,
                 DependencyFactory dependencyFactory) {
@@ -864,7 +964,7 @@ public class AwActivityTestRule extends BaseActivityTestRule<AwTestRunnerActivit
                     containerView,
                     context,
                     internalAccessAdapter,
-                    nativeDrawFunctorFactory,
+                    drawFnAccess,
                     contentsClient,
                     settings,
                     dependencyFactory);

@@ -21,7 +21,6 @@
 #include "components/browsing_data/core/counters/browsing_data_counter.h"
 #include "components/search/search_provider_observer.h"
 #include "components/search_engines/template_url_service_observer.h"
-#include "components/signin/core/browser/account_reconcilor.h"
 #include "components/sync/service/sync_service.h"
 
 namespace content {
@@ -61,7 +60,7 @@ class ClearBrowsingDataHandler : public SettingsPageUIHandler,
                            UpdateSyncState_NonGoogleDseNotPrepopulated);
 
   // Clears browsing data, called by Javascript.
-  void HandleClearBrowsingData(const base::Value::List& value);
+  void HandleClearBrowsingData(const base::ListValue& value);
 
   // Called when a clearing task finished. |webui_callback_id| is provided
   // by the WebUI action that initiated it.
@@ -70,14 +69,13 @@ class ClearBrowsingDataHandler : public SettingsPageUIHandler,
   void OnClearingTaskFinished(
       const std::string& webui_callback_id,
       const base::flat_set<browsing_data::BrowsingDataType>& data_types,
-      std::unique_ptr<AccountReconcilor::ScopedSyncedDataDeletion> deletion,
       uint64_t failed_data_types);
 
   // Initializes the dialog UI. Called by JavaScript when the DOM is ready.
-  void HandleInitialize(const base::Value::List& args);
+  void HandleInitialize(const base::ListValue& args);
 
   // Returns the current sync state to the WebUI.
-  void HandleGetSyncState(const base::Value::List& args);
+  void HandleGetSyncState(const base::ListValue& args);
 
   // Called by WebUI when the user takes an action that warrants restarting
   // counters.
@@ -87,16 +85,17 @@ class ClearBrowsingDataHandler : public SettingsPageUIHandler,
   // should be reconciled with `HandleTimePeriodChanged` below which likewise
   // triggers on the dropdown change, but only after the deletion has been
   // executed and prefs updated.
-  void HandleRestartCounters(const base::Value::List& args);
+  void HandleRestartCounters(const base::ListValue& args);
 
   // Implementation of SyncServiceObserver.
   void OnStateChanged(syncer::SyncService* sync) override;
+  void OnSyncShutdown(syncer::SyncService* sync) override;
 
   // Updates the footer of the dialog when the sync state changes.
   virtual void UpdateSyncState();
 
   // Create a SyncStateEvent containing the current sync state.
-  base::Value::Dict CreateSyncStateEvent();
+  base::DictValue CreateSyncStateEvent();
 
   // Finds out whether we should show notice about other forms of history stored
   // in user's account.

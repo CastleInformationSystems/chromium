@@ -14,11 +14,11 @@
 
 #include "base/check.h"
 #include "base/files/file_path.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
 #include "base/sequence_checker.h"
@@ -34,16 +34,17 @@
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/update_client/configurator.h"
+#include "components/update_client/crx_cache.h"
 #include "components/update_client/crx_update_item.h"
 #include "components/update_client/update_client.h"
 #include "components/update_client/update_client_errors.h"
 #include "components/update_client/utils.h"
 #include "url/gurl.h"
 
-using CrxInstaller = update_client::CrxInstaller;
-using UpdateClient = update_client::UpdateClient;
-
 namespace {
+
+using CrxInstaller = ::update_client::CrxInstaller;
+using UpdateClient = ::update_client::UpdateClient;
 
 enum UpdateType {
   UPDATE_TYPE_MANUAL = 0,
@@ -117,6 +118,9 @@ CrxUpdateService::CrxUpdateService(scoped_refptr<Configurator> config,
       scheduler_(std::move(scheduler)),
       update_client_(update_client),
       brand_(brand) {
+  update_client->CleanupStaleDownloads(
+      base::Time::Now(),
+      base::BindOnce([] { VLOG(2) << "CleanupStaleDownloads done"; }));
   AddObserver(this);
 }
 
@@ -172,7 +176,7 @@ void CrxUpdateService::Start() {
       config_->InitialDelay(), config_->NextCheckDelay(),
       base::BindRepeating(
           base::IgnoreResult(&CrxUpdateService::CheckForUpdates),
-          base::Unretained(this)),
+          weak_ptr_factory_.GetWeakPtr()),
       base::DoNothing());
 }
 
@@ -386,9 +390,9 @@ void CrxUpdateService::OnDemandUpdateInternal(const std::string& id,
                             UPDATE_TYPE_COUNT);
 
   auto crx_data_callback = base::BindOnce(&CrxUpdateService::GetCrxComponents,
-                                          base::Unretained(this));
+                                          weak_ptr_factory_.GetWeakPtr());
   auto update_complete_callback = base::BindOnce(
-      &CrxUpdateService::OnUpdateComplete, base::Unretained(this),
+      &CrxUpdateService::OnUpdateComplete, weak_ptr_factory_.GetWeakPtr(),
       std::move(callback), base::TimeTicks::Now());
   switch (priority) {
     case Priority::FOREGROUND:
@@ -415,20 +419,22 @@ bool CrxUpdateService::CheckForUpdates(
     return true;
   }
 
-  update_client_->Update(
+  config_->GetCrxCache()->RemoveIfNot(
       components_order_,
-      base::BindOnce(&CrxUpdateService::GetCrxComponents,
-                     base::Unretained(this)),
-      {}, false,
-      base::BindOnce(&CrxUpdateService::OnUpdateComplete,
-                     base::Unretained(this),
-                     base::BindOnce(
-                         [](UpdateScheduler::OnFinishedCallback on_finished,
-                            update_client::Error /*error*/) {
-                           std::move(on_finished).Run();
-                         },
-                         std::move(on_finished)),
-                     base::TimeTicks::Now()));
+      base::BindOnce(
+          &UpdateClient::Update, update_client_, components_order_,
+          base::BindOnce(&CrxUpdateService::GetCrxComponents,
+                         weak_ptr_factory_.GetWeakPtr()),
+          base::DoNothing(), false,
+          base::BindOnce(&CrxUpdateService::OnUpdateComplete,
+                         weak_ptr_factory_.GetWeakPtr(),
+                         base::BindOnce(
+                             [](UpdateScheduler::OnFinishedCallback on_finished,
+                                update_client::Error /*error*/) {
+                               std::move(on_finished).Run();
+                             },
+                             std::move(on_finished)),
+                         base::TimeTicks::Now())));
   return true;
 }
 
@@ -475,8 +481,7 @@ void CrxUpdateService::OnUpdateComplete(Callback callback,
 
   UMA_HISTOGRAM_BOOLEAN("ComponentUpdater.UpdateCompleteResult",
                         error != update_client::Error::NONE);
-  UMA_HISTOGRAM_ENUMERATION("ComponentUpdater.UpdateCompleteError", error,
-                            update_client::Error::MAX_VALUE);
+  UMA_HISTOGRAM_ENUMERATION("ComponentUpdater.UpdateCompleteError", error);
   UMA_HISTOGRAM_LONG_TIMES_100("ComponentUpdater.UpdateCompleteTime",
                                base::TimeTicks::Now() - start_time);
 
@@ -545,7 +550,7 @@ void RegisterComponentUpdateServicePrefs(PrefRegistrySimple* registry) {
   // If the preference is not set the component updates are enabled by default
   // unless in Chrome for Testing where we never want components to be updated
   // automatically.
-  constexpr bool kComponentUpdatesEnabledByDefault =
+  static constexpr bool kComponentUpdatesEnabledByDefault =
       !BUILDFLAG(CHROME_FOR_TESTING);
 
   registry->RegisterBooleanPref(prefs::kComponentUpdatesEnabled,

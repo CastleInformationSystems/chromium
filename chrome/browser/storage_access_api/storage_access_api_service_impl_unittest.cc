@@ -15,7 +15,6 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_constraints.h"
-#include "components/safe_browsing/core/common/features.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -34,11 +33,6 @@ class StorageAccessAPIServiceImplTest : public testing::Test {
   StorageAccessAPIServiceImplTest() = default;
 
   void SetUp() override {
-    // TODO(crbug.com/362466866): Instead of disabling the
-    // `kSafetyHubAbusiveNotificationRevocation` feature, find a stable
-    // fix such that the tests still pass when the feature is enabled.
-    features_.InitWithFeatures(
-        {}, {safe_browsing::kSafetyHubAbusiveNotificationRevocation});
     profile_manager_ = std::make_unique<TestingProfileManager>(
         TestingBrowserProcess::GetGlobal());
     ASSERT_TRUE(profile_manager_->SetUp());
@@ -63,6 +57,31 @@ class StorageAccessAPIServiceImplTest : public testing::Test {
   raw_ptr<Profile> profile_;
   base::test::ScopedFeatureList features_;
 };
+
+TEST_F(StorageAccessAPIServiceImplTest, ClearsOriginTrialPref) {
+  const GURL primary_url("https://example.test");
+  const GURL secondary_url("https://foo.test");
+
+  HostContentSettingsMap* host_content_settings_map =
+      HostContentSettingsMapFactory::GetForProfile(profile());
+  host_content_settings_map->SetContentSettingDefaultScope(
+      primary_url, secondary_url,
+      ContentSettingsType::STORAGE_ACCESS_HEADER_ORIGIN_TRIAL,
+      ContentSetting::CONTENT_SETTING_ALLOW);
+  ASSERT_EQ(host_content_settings_map->GetContentSetting(
+                primary_url, secondary_url,
+                ContentSettingsType::STORAGE_ACCESS_HEADER_ORIGIN_TRIAL),
+            ContentSetting::CONTENT_SETTING_ALLOW);
+
+  StorageAccessAPIServiceImpl* service =
+      StorageAccessAPIServiceFactory::GetForBrowserContext(profile());
+  ASSERT_NE(nullptr, service);
+
+  EXPECT_EQ(host_content_settings_map->GetContentSetting(
+                primary_url, secondary_url,
+                ContentSettingsType::STORAGE_ACCESS_HEADER_ORIGIN_TRIAL),
+            ContentSetting::CONTENT_SETTING_BLOCK);
+}
 
 TEST_F(StorageAccessAPIServiceImplTest, RenewPermissionGrant) {
   url::Origin origin_a(

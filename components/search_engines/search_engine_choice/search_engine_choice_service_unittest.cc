@@ -18,6 +18,7 @@
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/time/time.h"
 #include "base/version.h"
 #include "build/build_config.h"
 #include "components/country_codes/country_codes.h"
@@ -28,17 +29,22 @@
 #include "components/policy/policy_constants.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/testing_pref_service.h"
+#include "components/regional_capabilities/program_settings.h"
+#include "components/regional_capabilities/regional_capabilities_metrics.h"
 #include "components/regional_capabilities/regional_capabilities_service.h"
 #include "components/regional_capabilities/regional_capabilities_switches.h"
 #include "components/regional_capabilities/regional_capabilities_test_utils.h"
 #include "components/search_engines/choice_made_location.h"
 #include "components/search_engines/default_search_manager.h"
+#include "components/search_engines/search_engine_choice/buildflags.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_metrics_service_accessor.h"
+#include "components/search_engines/search_engine_choice/search_engine_choice_service_test_base.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_utils.h"
 #include "components/search_engines/search_engine_type.h"
 #include "components/search_engines/search_engines_pref_names.h"
 #include "components/search_engines/search_engines_switches.h"
 #include "components/search_engines/search_engines_test_environment.h"
+#include "components/search_engines/search_engines_test_util.h"
 #include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_data_util.h"
 #include "components/search_engines/template_url_prepopulate_data.h"
@@ -50,260 +56,29 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/search_engines_data/resources/definitions/prepopulated_engines.h"
 
-using search_engines::RepromptResult;
-using search_engines::WipeSearchEngineChoiceReason;
+using ::country_codes::CountryId;
+using ::regional_capabilities::CheckHistogramExpectation;
+using ::regional_capabilities::ExpectHistogramBucket;
+using ::regional_capabilities::ExpectHistogramNever;
+using ::regional_capabilities::FunnelStage;
+using ::regional_capabilities::HistogramExpectation;
+using ::regional_capabilities::SearchEngineChoiceScreenConditions;
+using ::search_engines::RepromptResult;
+using ::search_engines::SearchEngineChoiceWipeReason;
 using ::testing::NiceMock;
 
 namespace search_engines {
 namespace {
 
-const int kBelgiumCountryId = country_codes::CountryCharsToCountryID('B', 'E');
-const int kUsaCountryId = country_codes::CountryCharsToCountryID('U', 'S');
-
-// For SearchEngineChoiceServiceTest::InitService();
-struct InitServiceArgs {
-  int variation_country_id = country_codes::kCountryIDUnknown;
-  int client_country_id = country_codes::kCountryIDUnknown;
-  bool force_reset = false;
-  bool is_profile_eligible_for_dse_guest_propagation = false;
-};
+const CountryId kBelgiumCountryId = CountryId("BE");
 
 }  // namespace
 
-class SearchEngineChoiceServiceTest : public ::testing::Test {
- public:
-  SearchEngineChoiceServiceTest() {
-    TemplateURLService::RegisterProfilePrefs(pref_service_.registry());
-    DefaultSearchManager::RegisterProfilePrefs(pref_service_.registry());
-    TemplateURLPrepopulateData::RegisterProfilePrefs(pref_service_.registry());
-    local_state_.registry()->RegisterBooleanPref(
-        metrics::prefs::kMetricsReportingEnabled, true);
-    local_state_.registry()->RegisterInt64Pref(
-        prefs::kDefaultSearchProviderGuestModePrepopulatedId, 0);
-
-    // Override the country checks to simulate being in Belgium.
-    base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
-        switches::kSearchEngineChoiceCountry, "BE");
-
-    // Metrics reporting is disabled for non-branded builds.
-    SearchEngineChoiceMetricsServiceAccessor::
-        SetForceIsMetricsReportingEnabledPrefLookup(true);
-
-    InitMockPolicyService();
-    CheckPoliciesInitialState();
-  }
-
-  ~SearchEngineChoiceServiceTest() override = default;
-
-  void InitService(InitServiceArgs args = {}) {
-    GetOrInitEnvironment(args);
-
-    // Call it to ensure it gets created.
-    search_engine_choice_service();
-  }
-
-  policy::MockPolicyService& policy_service() { return policy_service_; }
-  policy::PolicyMap& policy_map() { return policy_map_; }
-  sync_preferences::TestingPrefServiceSyncable* pref_service() {
-    return &GetOrInitEnvironment().pref_service();
-  }
-  TemplateURLService& template_url_service() {
-    return CHECK_DEREF(GetOrInitEnvironment().template_url_service());
-  }
-  search_engines::SearchEngineChoiceService& search_engine_choice_service() {
-    return GetOrInitEnvironment().search_engine_choice_service();
-  }
-  TestingPrefServiceSimple& local_state() {
-    return GetOrInitEnvironment().local_state();
-  }
-  TemplateURLPrepopulateData::Resolver& prepopulate_data_resolver() {
-    return GetOrInitEnvironment().prepopulate_data_resolver();
-  }
-
-  base::HistogramTester histogram_tester_;
-
- private:
-  SearchEnginesTestEnvironment& GetOrInitEnvironment(
-      InitServiceArgs args = {}) {
-    if (args.force_reset) {
-      search_engines_test_environment_.reset();
-    }
-
-    if (!search_engines_test_environment_) {
-      SearchEnginesTestEnvironment::ServiceFactories lazy_factories;
-      lazy_factories.regional_capabilities_service_factory =
-          base::BindLambdaForTesting(
-              [args](SearchEnginesTestEnvironment& environment) {
-                return regional_capabilities::CreateServiceWithFakeClient(
-                    environment.pref_service(), args.client_country_id);
-              });
-      lazy_factories.search_engine_choice_service_factory =
-          base::BindLambdaForTesting(
-              [args](SearchEnginesTestEnvironment& environment) {
-                return std::make_unique<SearchEngineChoiceService>(
-                    environment.pref_service(), &environment.local_state(),
-                    environment.regional_capabilities_service(),
-                    environment.prepopulate_data_resolver(),
-                    args.is_profile_eligible_for_dse_guest_propagation,
-                    args.variation_country_id);
-              });
-
-      search_engines_test_environment_ =
-          std::make_unique<SearchEnginesTestEnvironment>(
-              SearchEnginesTestEnvironment::Deps{.pref_service = &pref_service_,
-                                                 .local_state = &local_state_},
-              lazy_factories);
-    }
-    return *search_engines_test_environment_.get();
-  }
-
-  void InitMockPolicyService() {
-    ON_CALL(policy_service_, GetPolicies(::testing::Eq(policy::PolicyNamespace(
-                                 policy::POLICY_DOMAIN_CHROME, std::string()))))
-        .WillByDefault(::testing::ReturnRef(policy_map_));
-  }
-
-  // Test that the `DefaultSearchProviderEnabled` and
-  // `DefaultSearchProviderSearchURL` policies are not initially set.
-  void CheckPoliciesInitialState() {
-    const auto& policies = policy_service().GetPolicies(
-        policy::PolicyNamespace(policy::POLICY_DOMAIN_CHROME, std::string()));
-
-    const auto* default_search_provider_enabled = policies.GetValue(
-        policy::key::kDefaultSearchProviderEnabled, base::Value::Type::BOOLEAN);
-    const auto* default_search_provider_search_url =
-        policies.GetValue(policy::key::kDefaultSearchProviderSearchURL,
-                          base::Value::Type::STRING);
-
-    ASSERT_FALSE(default_search_provider_enabled);
-    ASSERT_FALSE(default_search_provider_search_url);
-  }
-
-  sync_preferences::TestingPrefServiceSyncable pref_service_;
-  TestingPrefServiceSimple local_state_;
-  NiceMock<policy::MockPolicyService> policy_service_;
-  policy::PolicyMap policy_map_;
-  std::unique_ptr<SearchEnginesTestEnvironment>
-      search_engines_test_environment_;
+class SearchEngineChoiceServiceTest : public SearchEngineChoiceServiceTestBase {
 };
-
-// Test that the choice screen doesn't get displayed if the profile is not
-// regular.
-TEST_F(SearchEngineChoiceServiceTest,
-       DoNotShowChoiceScreenWithNotRegularProfile) {
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/false,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType);
-}
-
-// Test that the choice screen gets displayed if the
-// `DefaultSearchProviderEnabled` policy is not set.
-TEST_F(SearchEngineChoiceServiceTest, ShowChoiceScreenIfPoliciesAreNotSet) {
-  SearchEngineChoiceScreenConditions expected_choice_screen_condition =
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-      SearchEngineChoiceScreenConditions::kUnsupportedBrowserType;
-#else
-      SearchEngineChoiceScreenConditions::kEligible;
-#endif
-
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            expected_choice_screen_condition);
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-            expected_choice_screen_condition);
-}
-
-// Test that the choice screen does not get displayed if the provider list is
-// overridden in the intial_preferences file.
-TEST_F(SearchEngineChoiceServiceTest,
-       DoNotShowChoiceScreenWithProviderListOverride) {
-  base::Value::List override_list;
-  pref_service()->SetList(prefs::kSearchProviderOverrides,
-                          override_list.Clone());
-
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType
-#else
-            SearchEngineChoiceScreenConditions::kSearchProviderOverride
-#endif
-  );
-}
-
-// Test that the choice screen doesn't get displayed if the
-// 'DefaultSearchProviderEnabled' policy is set to false.
-TEST_F(SearchEngineChoiceServiceTest, DoNotShowChoiceScreenIfPolicySetToFalse) {
-  policy_map().Set(policy::key::kDefaultSearchProviderEnabled,
-                   policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
-                   policy::POLICY_SOURCE_CLOUD, base::Value(false), nullptr);
-
-  base::Value::Dict dict;
-  dict.Set(DefaultSearchManager::kDisabledByPolicy, true);
-  pref_service()->SetManagedPref(
-      DefaultSearchManager::kDefaultSearchProviderDataPrefName,
-      std::move(dict));
-
-  // Based on these policies, no DSE should be available.
-  ASSERT_FALSE(template_url_service().GetDefaultSearchProvider());
-
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType
-#else
-            SearchEngineChoiceScreenConditions::kControlledByPolicy
-#endif
-  );
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType
-#else
-            SearchEngineChoiceScreenConditions::kControlledByPolicy
-#endif
-  );
-}
-
-// Test that the choice screen gets displayed if the
-// 'DefaultSearchProviderEnabled' policy is set to true but the
-// 'DefaultSearchProviderSearchURL' policy is not set.
-TEST_F(SearchEngineChoiceServiceTest,
-       ShowChoiceScreenIfPolicySetToTrueWithoutUrlSet) {
-  policy_map().Set(policy::key::kDefaultSearchProviderEnabled,
-                   policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
-                   policy::POLICY_SOURCE_CLOUD, base::Value(true), nullptr);
-
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType);
-#else
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kEligible);
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kEligible);
-#endif
-}
 
 #if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
 TEST_F(SearchEngineChoiceServiceTest, GuestSessionDsePropagation) {
-  base::test::ScopedFeatureList scoped_feature_list{
-      switches::kSearchEngineChoiceGuestExperience};
   InitService({.force_reset = true,
                .is_profile_eligible_for_dse_guest_propagation = true});
 
@@ -340,8 +115,6 @@ TEST_F(SearchEngineChoiceServiceTest, GuestSessionDsePropagation) {
 
 TEST_F(SearchEngineChoiceServiceTest,
        UpdatesDefaultSearchEngineManagerForGuestMode) {
-  base::test::ScopedFeatureList scoped_feature_list{
-      switches::kSearchEngineChoiceGuestExperience};
   InitService({.force_reset = true,
                .is_profile_eligible_for_dse_guest_propagation = true});
 
@@ -359,248 +132,6 @@ TEST_F(SearchEngineChoiceServiceTest,
   EXPECT_EQ(source, DefaultSearchManager::Source::FROM_FALLBACK);
 }
 #endif
-// Test that the choice screen doesn't get displayed if the
-// 'DefaultSearchProviderEnabled' policy is set to true and the
-// DefaultSearchProviderSearchURL' is set.
-TEST_F(SearchEngineChoiceServiceTest,
-       DoNotShowChoiceScreenIfPolicySetToTrueWithUrlSet) {
-  policy_map().Set(policy::key::kDefaultSearchProviderEnabled,
-                   policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
-                   policy::POLICY_SOURCE_CLOUD, base::Value(true), nullptr);
-  policy_map().Set(policy::key::kDefaultSearchProviderSearchURL,
-                   policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
-                   policy::POLICY_SOURCE_CLOUD, base::Value("test"), nullptr);
-
-  TemplateURLData data_from_policies;
-  data_from_policies.SetURL("test");
-  base::Value::Dict dict = TemplateURLDataToDictionary(data_from_policies);
-  dict.Set(
-      DefaultSearchManager::kPolicyOrigin,
-      static_cast<int>(TemplateURLData::PolicyOrigin::kDefaultSearchProvider));
-  pref_service()->SetManagedPref(
-      DefaultSearchManager::kDefaultSearchProviderDataPrefName,
-      std::move(dict));
-
-  ASSERT_TRUE(template_url_service().GetDefaultSearchProvider());
-  ASSERT_EQ("test", template_url_service().GetDefaultSearchProvider()->url());
-
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType
-#else
-            SearchEngineChoiceScreenConditions::kControlledByPolicy
-#endif
-  );
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType
-#else
-            SearchEngineChoiceScreenConditions::kControlledByPolicy
-#endif
-  );
-}
-
-// Test that the choice screen gets displayed if and only if the
-// `kDefaultSearchProviderChoiceScreenTimestamp` pref is not set. Setting this
-// pref means that the user has made a search engine choice in the choice
-// screen.
-TEST_F(SearchEngineChoiceServiceTest,
-       ShowChoiceScreenIfTheTimestampPrefIsNotSet) {
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType);
-#else
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kEligible);
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kEligible);
-#endif
-
-  search_engine_choice_service().RecordChoiceMade(
-      search_engines::ChoiceMadeLocation::kChoiceScreen,
-      &template_url_service());
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType);
-#else
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kAlreadyCompleted);
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kAlreadyCompleted);
-#endif
-}
-
-// Test that there is a regional condition controlling eligibility.
-TEST_F(SearchEngineChoiceServiceTest,
-       DoNotShowChoiceScreenIfCountryOutOfScope) {
-  base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
-      switches::kSearchEngineChoiceCountry, "US");
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType
-#else
-            SearchEngineChoiceScreenConditions::kNotInRegionalScope
-#endif
-  );
-}
-
-// Test that the choice screen does get displayed even if completed if the
-// command line argument for forcing it is set.
-TEST_F(SearchEngineChoiceServiceTest,
-       ShowChoiceScreenWithForceCommandLineFlag) {
-  base::CommandLine::ForCurrentProcess()->AppendSwitch(
-      switches::kForceSearchEngineChoiceScreen);
-  search_engines::MarkSearchEngineChoiceCompletedForTesting(*pref_service());
-
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType);
-#else
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kEligible);
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kEligible);
-#endif
-}
-TEST_F(SearchEngineChoiceServiceTest,
-       ShowChoiceScreenWithForceCommandLineFlag_Counterfactual) {
-  search_engines::MarkSearchEngineChoiceCompletedForTesting(*pref_service());
-
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType);
-#else
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kAlreadyCompleted);
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kAlreadyCompleted);
-#endif
-}
-
-// Test that the choice screen does not get displayed if the command line
-// argument for disabling it is set.
-TEST_F(SearchEngineChoiceServiceTest,
-       DoNotShowChoiceScreenWithDisableCommandLineFlag) {
-  base::CommandLine::ForCurrentProcess()->AppendSwitch(
-      switches::kDisableSearchEngineChoiceScreen);
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(),
-                /*is_regular_profile=*/true, template_url_service()),
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType
-#else
-
-            SearchEngineChoiceScreenConditions::kFeatureSuppressed
-#endif
-  );
-}
-
-TEST_F(SearchEngineChoiceServiceTest, ChoiceScreenConditions_SkipFor3p) {
-  // First, check the state with Google as the default search engine
-  ASSERT_TRUE(
-      template_url_service().GetDefaultSearchProvider()->prepopulate_id() ==
-      TemplateURLPrepopulateData::google.id);
-
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType);
-#else
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kEligible);
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kEligible);
-#endif
-
-  // Second, check the state after changing the default search engine.
-  std::unique_ptr<TemplateURLData> template_url_data =
-      TemplateURLDataFromPrepopulatedEngine(TemplateURLPrepopulateData::bing);
-  template_url_service().SetUserSelectedDefaultSearchProvider(
-      template_url_service().Add(
-          std::make_unique<TemplateURL>(*template_url_data.get())));
-
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType);
-#else
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kEligible);
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kHasNonGoogleSearchEngine);
-#endif
-}
-
-TEST_F(SearchEngineChoiceServiceTest,
-       DoNotShowChoiceScreenIfUserHasCustomSearchEngineSetAsDefault) {
-  // A custom search engine will have a `prepopulate_id` of 0.
-  const int kCustomSearchEnginePrepopulateId = 0;
-  TemplateURLData template_url_data;
-  template_url_data.prepopulate_id = kCustomSearchEnginePrepopulateId;
-  template_url_data.SetURL("https://www.example.com/?q={searchTerms}");
-  template_url_service().SetUserSelectedDefaultSearchProvider(
-      template_url_service().Add(
-          std::make_unique<TemplateURL>(template_url_data)));
-
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
-    BUILDFLAG(CHROME_FOR_TESTING)
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kUnsupportedBrowserType);
-#else
-  EXPECT_EQ(search_engine_choice_service().GetStaticChoiceScreenConditions(
-                policy_service(), /*is_regular_profile=*/true,
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kEligible);
-  EXPECT_EQ(search_engine_choice_service().GetDynamicChoiceScreenConditions(
-                template_url_service()),
-            SearchEngineChoiceScreenConditions::kHasNonGoogleSearchEngine);
-#endif
-}
 
 TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade) {
   base::CommandLine::ForCurrentProcess()->RemoveSwitch(
@@ -623,7 +154,15 @@ TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade) {
       SearchEngineType::SEARCH_ENGINE_GOOGLE, 0);
   histogram_tester_.ExpectUniqueSample(
       search_engines::
+          kPumaSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
+      SearchEngineType::SEARCH_ENGINE_GOOGLE, 0);
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::
           kSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
+      SearchEngineType::SEARCH_ENGINE_GOOGLE, 0);
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::
+          kPumaSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
       SearchEngineType::SEARCH_ENGINE_GOOGLE, 0);
   EXPECT_FALSE(pref_service()->HasPrefPath(
       prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp));
@@ -634,8 +173,7 @@ TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade) {
   base::CommandLine::ForCurrentProcess()->RemoveSwitch(
       switches::kSearchEngineChoiceCountry);
   base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
-      switches::kSearchEngineChoiceCountry,
-      country_codes::CountryIDToCountryString(kBelgiumCountryId));
+      switches::kSearchEngineChoiceCountry, kBelgiumCountryId.CountryCode());
 
   // Test that the choice is recorded if it wasn't previously done.
   search_engine_choice_service().RecordChoiceMade(
@@ -646,7 +184,15 @@ TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade) {
       SearchEngineType::SEARCH_ENGINE_GOOGLE, 1);
   histogram_tester_.ExpectUniqueSample(
       search_engines::
+          kPumaSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
+      SearchEngineType::SEARCH_ENGINE_GOOGLE, 1);
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::
           kSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
+      SearchEngineType::SEARCH_ENGINE_GOOGLE, 1);
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::
+          kPumaSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
       SearchEngineType::SEARCH_ENGINE_GOOGLE, 1);
 
   EXPECT_NEAR(pref_service()->GetInt64(
@@ -676,17 +222,24 @@ TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade) {
       SearchEngineType::SEARCH_ENGINE_GOOGLE, 1);
   histogram_tester_.ExpectUniqueSample(
       search_engines::
+          kPumaSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
+      SearchEngineType::SEARCH_ENGINE_GOOGLE, 1);
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::
           kSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
+      SearchEngineType::SEARCH_ENGINE_GOOGLE, 1);
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::
+          kPumaSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
       SearchEngineType::SEARCH_ENGINE_GOOGLE, 1);
 }
 
-TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade_ByLocation) {
+TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade_ByLocation_Waffle) {
   // Configure to an EEA region country.
   base::CommandLine::ForCurrentProcess()->RemoveSwitch(
       switches::kSearchEngineChoiceCountry);
   base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
-      switches::kSearchEngineChoiceCountry,
-      country_codes::CountryIDToCountryString(kBelgiumCountryId));
+      switches::kSearchEngineChoiceCountry, kBelgiumCountryId.CountryCode());
   EXPECT_EQ(template_url_service().GetDefaultSearchProvider()->prepopulate_id(),
             TemplateURLPrepopulateData::google.id);
 
@@ -720,14 +273,85 @@ TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade_ByLocation) {
         search_engines::
             kSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
         SearchEngineType::SEARCH_ENGINE_GOOGLE, expected_v1_records);
+    histogram_tester_.ExpectBucketCount(
+        search_engines::
+            kPumaSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
+        SearchEngineType::SEARCH_ENGINE_GOOGLE, expected_v1_records);
     histogram_tester_.ExpectUniqueSample(
         search_engines::
             kSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
         SearchEngineType::SEARCH_ENGINE_GOOGLE, expected_v2_records);
+    histogram_tester_.ExpectBucketCount(
+        search_engines::
+            kPumaSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
+        SearchEngineType::SEARCH_ENGINE_GOOGLE, expected_v2_records);
     WipeSearchEngineChoicePrefs(*pref_service(),
-                                WipeSearchEngineChoiceReason::kCommandLineFlag);
+                                SearchEngineChoiceWipeReason::kCommandLineFlag);
   }
 }
+
+#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
+TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade_ByLocation_Taiyaki) {
+  if (!regional_capabilities::IsClientCompatibleWithProgram(
+          regional_capabilities::Program::kTaiyaki)) {
+    GTEST_SKIP();
+  }
+
+  base::test::ScopedFeatureList feature_list{switches::kTaiyaki};
+
+  base::CommandLine::ForCurrentProcess()->RemoveSwitch(
+      switches::kSearchEngineChoiceCountry);
+  base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
+      switches::kSearchEngineChoiceCountry, switches::kTaiyakiProgramOverride);
+  EXPECT_EQ(template_url_service().GetDefaultSearchProvider()->prepopulate_id(),
+            TemplateURLPrepopulateData::google.id);
+
+  auto locations = {ChoiceMadeLocation::kChoiceScreen,
+                    ChoiceMadeLocation::kSearchSettings,
+                    ChoiceMadeLocation::kSearchEngineSettings};
+  for (const ChoiceMadeLocation& choice_location : locations) {
+    base::HistogramTester scoped_histogram_tester;
+    int expected_v1_records = 0;
+    int expected_v2_records = 0;
+    bool expect_choice_prefs_presence = false;
+    switch (choice_location) {
+      case ChoiceMadeLocation::kChoiceScreen:
+        // For the choice screen, the choice should be recorded in the both
+        // histograms.
+        expected_v1_records = 1;
+        expected_v2_records = 1;
+        expect_choice_prefs_presence = true;
+        break;
+
+      case ChoiceMadeLocation::kSearchSettings:
+      case ChoiceMadeLocation::kSearchEngineSettings:
+        // For other locations, the choice should not be recorded.
+        break;
+      case ChoiceMadeLocation::kOther:
+        NOTREACHED();  // Not an allowed value for `RecordChoiceMade()`.
+    }
+
+    search_engine_choice_service().RecordChoiceMade(choice_location,
+                                                    &template_url_service());
+    scoped_histogram_tester.ExpectBucketCount(
+        search_engines::
+            kSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
+        SearchEngineType::SEARCH_ENGINE_GOOGLE, expected_v1_records);
+    scoped_histogram_tester.ExpectBucketCount(
+        search_engines::
+            kSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
+        SearchEngineType::SEARCH_ENGINE_GOOGLE, expected_v2_records);
+
+    EXPECT_EQ(
+        expect_choice_prefs_presence,
+        pref_service()->HasPrefPath(
+            prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp));
+
+    WipeSearchEngineChoicePrefs(*pref_service(),
+                                SearchEngineChoiceWipeReason::kCommandLineFlag);
+  }
+}
+#endif
 
 TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade_DistributionCustom) {
   // A distribution custom search engine will have a `prepopulate_id` > 1000.
@@ -744,8 +368,7 @@ TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade_DistributionCustom) {
   base::CommandLine::ForCurrentProcess()->RemoveSwitch(
       switches::kSearchEngineChoiceCountry);
   base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
-      switches::kSearchEngineChoiceCountry,
-      country_codes::CountryIDToCountryString(kBelgiumCountryId));
+      switches::kSearchEngineChoiceCountry, kBelgiumCountryId.CountryCode());
 
   // Test that the choice is recorded if it wasn't previously done.
   search_engine_choice_service().RecordChoiceMade(
@@ -754,9 +377,17 @@ TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade_DistributionCustom) {
   histogram_tester_.ExpectBucketCount(
       search_engines::kSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
       SearchEngineType::SEARCH_ENGINE_OTHER, 1);
+  histogram_tester_.ExpectBucketCount(
+      search_engines::
+          kPumaSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
+      SearchEngineType::SEARCH_ENGINE_OTHER, 1);
   histogram_tester_.ExpectUniqueSample(
       search_engines::
           kSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
+      SearchEngineType::SEARCH_ENGINE_OTHER, 1);
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::
+          kPumaSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
       SearchEngineType::SEARCH_ENGINE_OTHER, 1);
 
   EXPECT_NEAR(pref_service()->GetInt64(
@@ -783,8 +414,7 @@ TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade_RemovedPrepopulated) {
   base::CommandLine::ForCurrentProcess()->RemoveSwitch(
       switches::kSearchEngineChoiceCountry);
   base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
-      switches::kSearchEngineChoiceCountry,
-      country_codes::CountryIDToCountryString(kBelgiumCountryId));
+      switches::kSearchEngineChoiceCountry, kBelgiumCountryId.CountryCode());
 
   // Test that the choice is recorded if it wasn't previously done.
   search_engine_choice_service().RecordChoiceMade(
@@ -793,9 +423,17 @@ TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade_RemovedPrepopulated) {
   histogram_tester_.ExpectBucketCount(
       search_engines::kSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
       SearchEngineType::SEARCH_ENGINE_OTHER, 1);
+  histogram_tester_.ExpectBucketCount(
+      search_engines::
+          kPumaSearchEngineChoiceScreenDefaultSearchEngineTypeHistogram,
+      SearchEngineType::SEARCH_ENGINE_OTHER, 1);
   histogram_tester_.ExpectUniqueSample(
       search_engines::
           kSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
+      SearchEngineType::SEARCH_ENGINE_OTHER, 1);
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::
+          kPumaSearchEngineChoiceScreenDefaultSearchEngineType2Histogram,
       SearchEngineType::SEARCH_ENGINE_OTHER, 1);
 
   EXPECT_NEAR(pref_service()->GetInt64(
@@ -807,19 +445,87 @@ TEST_F(SearchEngineChoiceServiceTest, RecordChoiceMade_RemovedPrepopulated) {
             version_info::GetVersionNumber());
 }
 
-TemplateURL::OwnedTemplateURLVector
-OwnedTemplateURLVectorFromPrepopulatedEngines(
-    const std::vector<const TemplateURLPrepopulateData::PrepopulatedEngine*>&
-        engines) {
-  TemplateURL::OwnedTemplateURLVector result;
-  for (const TemplateURLPrepopulateData::PrepopulatedEngine* engine : engines) {
-    result.push_back(std::make_unique<TemplateURL>(
-        *TemplateURLDataFromPrepopulatedEngine(*engine)));
+#if BUILDFLAG(CHOICE_SCREEN_IN_CHROME)
+// TODO(https://crbug.com/465088221): The code covered in these tests is
+// irrelevant on Android. Investigate some better way to not include it in the
+// build, maybe by splitting the service across platforms?
+class SearchEngineChoiceServiceDisplayStateRecordTest
+    : public SearchEngineChoiceServiceTest {
+ public:
+  void SetUp() override {
+    SearchEngineChoiceServiceTest::SetUp();
+    base::CommandLine::ForCurrentProcess()->RemoveSwitch(
+        switches::kSearchEngineChoiceCountry);
   }
-  return result;
-}
 
-TEST_F(SearchEngineChoiceServiceTest, MaybeRecordChoiceScreenDisplayState) {
+  // Based on the max observed list at the moment the test was written. If the
+  // max ever exceeds this, consider some dynamic way to set it based on the
+  // actual data.
+  static constexpr size_t kMaxRegionalListSize = 8u;
+
+  static constexpr CountryId kUsaCountryId = CountryId("US");
+
+  static TemplateURL::OwnedTemplateURLVector
+  OwnedTemplateURLVectorFromPrepopulatedEngines(
+      const std::vector<const TemplateURLPrepopulateData::PrepopulatedEngine*>&
+          engines) {
+    TemplateURL::OwnedTemplateURLVector result;
+    for (const TemplateURLPrepopulateData::PrepopulatedEngine* engine :
+         engines) {
+      result.push_back(std::make_unique<TemplateURL>(
+          *TemplateURLDataFromPrepopulatedEngine(*engine)));
+    }
+    return result;
+  }
+
+  struct DisplayStateRecordExpectations {
+    HistogramExpectation country_mismatch;
+    HistogramExpectation selected_index;
+    HistogramExpectation display_state_status;
+    std::vector<HistogramExpectation> impression_at_index;
+  };
+
+  void CheckExpectations(base::HistogramTester& histogram_tester,
+                         DisplayStateRecordExpectations expectations,
+                         const base::Location& location = FROM_HERE) {
+    CheckHistogramExpectation(
+        histogram_tester,
+        kSearchEngineChoiceScreenShowedEngineAtCountryMismatchHistogram,
+        expectations.country_mismatch, location);
+
+    CheckHistogramExpectation(
+        histogram_tester, kSearchEngineChoiceScreenSelectedEngineIndexHistogram,
+        expectations.selected_index, location);
+    CheckHistogramExpectation(
+        histogram_tester, kPumaSearchChoiceScreenSelectedEngineIndexHistogram,
+        expectations.selected_index, location);
+
+    CheckHistogramExpectation(
+        histogram_tester,
+        "Search.ChoicePrefsCheck.PendingChoiceScreenDisplayStateStatus",
+        expectations.display_state_status, location);
+
+    ASSERT_LE(expectations.impression_at_index.size(), kMaxRegionalListSize);
+    for (size_t i = 0; i < kMaxRegionalListSize; ++i) {
+      if (i < expectations.impression_at_index.size()) {
+        CheckHistogramExpectation(
+            histogram_tester,
+            base::StringPrintf(
+                kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, i),
+            expectations.impression_at_index[i], location);
+      } else {
+        // No expectation passed, let's assume it should not be recorded.
+        CheckHistogramExpectation(
+            histogram_tester,
+            base::StringPrintf(
+                kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, i),
+            ExpectHistogramNever(), location);
+      }
+    }
+  }
+};
+
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest, Record) {
   InitService({.variation_country_id = kBelgiumCountryId,
                .client_country_id = kBelgiumCountryId,
                .force_reset = true});
@@ -828,7 +534,8 @@ TEST_F(SearchEngineChoiceServiceTest, MaybeRecordChoiceScreenDisplayState) {
           {&TemplateURLPrepopulateData::google,
            &TemplateURLPrepopulateData::bing,
            &TemplateURLPrepopulateData::yahoo}),
-      kBelgiumCountryId, SearchTermsData());
+      /*current_default_to_highlight=*/nullptr, kBelgiumCountryId,
+      SearchTermsData());
   ChoiceScreenDisplayState display_state = choice_screen_data.display_state();
   display_state.selected_engine_index = 2;
 
@@ -836,48 +543,40 @@ TEST_F(SearchEngineChoiceServiceTest, MaybeRecordChoiceScreenDisplayState) {
   search_engine_choice_service().MaybeRecordChoiceScreenDisplayState(
       display_state);
 
-  histogram_tester.ExpectUniqueSample(
-      kSearchEngineChoiceScreenSelectedEngineIndexHistogram, 2, 1);
-  histogram_tester.ExpectBucketCount(
-      kSearchEngineChoiceScreenShowedEngineAtCountryMismatchHistogram, false,
-      1);
-  histogram_tester.ExpectUniqueSample(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 0),
-      SEARCH_ENGINE_GOOGLE, 1);
-  histogram_tester.ExpectUniqueSample(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 1),
-      SEARCH_ENGINE_BING, 1);
-  histogram_tester.ExpectUniqueSample(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 2),
-      SEARCH_ENGINE_YAHOO, 1);
-
-  // There is no search engine shown at index 3, since we have only 3 options.
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 3),
-      0);
+  CheckExpectations(
+      histogram_tester,
+      {.country_mismatch = ExpectHistogramBucket(false),
+       .selected_index = ExpectHistogramBucket(2),
+       .display_state_status = ExpectHistogramNever(),
+       .impression_at_index = {ExpectHistogramBucket(SEARCH_ENGINE_GOOGLE),
+                               ExpectHistogramBucket(SEARCH_ENGINE_BING),
+                               ExpectHistogramBucket(SEARCH_ENGINE_YAHOO)}});
 
   // We logged the display state, so we don't need to cache it.
   EXPECT_FALSE(pref_service()->HasPrefPath(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
 }
 
-TEST_F(SearchEngineChoiceServiceTest,
-       MaybeRecordChoiceScreenDisplayState_ProfileCountryMismatch) {
-  // The actual profile of the country does not matter, we are checking the
-  // `ChoiceScreenData` country against the variations country.
-  InitService({.variation_country_id = kBelgiumCountryId,
-               .client_country_id = kUsaCountryId,
+#if BUILDFLAG(IS_IOS)
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest, Record_Taiyaki) {
+  if (!regional_capabilities::IsClientCompatibleWithProgram(
+          regional_capabilities::Program::kTaiyaki)) {
+    GTEST_SKIP();
+  }
+
+  const CountryId kJapanCountryId = CountryId("JP");
+  base::test::ScopedFeatureList feature_list{switches::kTaiyaki};
+
+  InitService({.variation_country_id = kJapanCountryId,
+               .client_country_id = kJapanCountryId,
                .force_reset = true});
   ChoiceScreenData choice_screen_data(
       OwnedTemplateURLVectorFromPrepopulatedEngines(
           {&TemplateURLPrepopulateData::google,
            &TemplateURLPrepopulateData::bing,
            &TemplateURLPrepopulateData::yahoo}),
-      kBelgiumCountryId, SearchTermsData());
+      /*current_default_to_highlight=*/nullptr, kJapanCountryId,
+      SearchTermsData());
   ChoiceScreenDisplayState display_state = choice_screen_data.display_state();
   display_state.selected_engine_index = 2;
 
@@ -885,37 +584,23 @@ TEST_F(SearchEngineChoiceServiceTest,
   search_engine_choice_service().MaybeRecordChoiceScreenDisplayState(
       display_state);
 
-  histogram_tester.ExpectUniqueSample(
-      kSearchEngineChoiceScreenSelectedEngineIndexHistogram, 2, 1);
-  histogram_tester.ExpectBucketCount(
-      kSearchEngineChoiceScreenShowedEngineAtCountryMismatchHistogram, false,
-      1);
-  histogram_tester.ExpectUniqueSample(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 0),
-      SEARCH_ENGINE_GOOGLE, 1);
-  histogram_tester.ExpectUniqueSample(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 1),
-      SEARCH_ENGINE_BING, 1);
-  histogram_tester.ExpectUniqueSample(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 2),
-      SEARCH_ENGINE_YAHOO, 1);
-
-  // There is no search engine shown at index 3, since we have only 3 options.
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 3),
-      0);
+  CheckExpectations(
+      histogram_tester,
+      {.country_mismatch = ExpectHistogramBucket(false),
+       .selected_index = ExpectHistogramBucket(2),
+       .display_state_status = ExpectHistogramNever(),
+       .impression_at_index = {ExpectHistogramBucket(SEARCH_ENGINE_GOOGLE),
+                               ExpectHistogramBucket(SEARCH_ENGINE_BING),
+                               ExpectHistogramBucket(SEARCH_ENGINE_YAHOO)}});
 
   // We logged the display state, so we don't need to cache it.
   EXPECT_FALSE(pref_service()->HasPrefPath(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
 }
+#endif  // BUILDFLAG(IS_IOS)
 
-TEST_F(SearchEngineChoiceServiceTest,
-       MaybeRecordChoiceScreenDisplayState_NoopUnsupportedCountry) {
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest,
+       RecordNoop_UnsupportedCountry) {
   auto engines = {&TemplateURLPrepopulateData::google,
                   &TemplateURLPrepopulateData::bing,
                   &TemplateURLPrepopulateData::yahoo};
@@ -923,11 +608,11 @@ TEST_F(SearchEngineChoiceServiceTest,
 
   {
     // Unknown country.
-    InitService({.variation_country_id = country_codes::kCountryIDUnknown,
-                 .force_reset = true});
+    InitService({.force_reset = true});
     ChoiceScreenData choice_screen_data(
         OwnedTemplateURLVectorFromPrepopulatedEngines(engines),
-        country_codes::kCountryIDUnknown, SearchTermsData());
+        /*current_default_to_highlight=*/nullptr, CountryId(),
+        SearchTermsData());
     ChoiceScreenDisplayState display_state = choice_screen_data.display_state();
     display_state.selected_engine_index = 0;
 
@@ -935,10 +620,11 @@ TEST_F(SearchEngineChoiceServiceTest,
         display_state);
   }
 
-  histogram_tester.ExpectTotalCount(
-      kSearchEngineChoiceScreenSelectedEngineIndexHistogram, 0);
-  histogram_tester.ExpectTotalCount(
-      kSearchEngineChoiceScreenShowedEngineAtCountryMismatchHistogram, 0);
+  CheckExpectations(histogram_tester,
+                    {.country_mismatch = ExpectHistogramNever(),
+                     .selected_index = ExpectHistogramNever(),
+                     .display_state_status = ExpectHistogramNever(),
+                     .impression_at_index = {}});
 
   // The choice is coming from a non-eea country and won't be logged, don't
   // cache it.
@@ -949,7 +635,8 @@ TEST_F(SearchEngineChoiceServiceTest,
     // Non-EEA variations country.
     InitService({.variation_country_id = kUsaCountryId, .force_reset = true});
     ChoiceScreenData choice_screen_data(
-        OwnedTemplateURLVectorFromPrepopulatedEngines(engines), kUsaCountryId,
+        OwnedTemplateURLVectorFromPrepopulatedEngines(engines),
+        /*current_default_to_highlight=*/nullptr, kUsaCountryId,
         SearchTermsData());
     ChoiceScreenDisplayState display_state = choice_screen_data.display_state();
     display_state.selected_engine_index = 0;
@@ -957,10 +644,11 @@ TEST_F(SearchEngineChoiceServiceTest,
         display_state);
   }
 
-  histogram_tester.ExpectTotalCount(
-      kSearchEngineChoiceScreenSelectedEngineIndexHistogram, 0);
-  histogram_tester.ExpectTotalCount(
-      kSearchEngineChoiceScreenShowedEngineAtCountryMismatchHistogram, 0);
+  CheckExpectations(histogram_tester,
+                    {.country_mismatch = ExpectHistogramNever(),
+                     .selected_index = ExpectHistogramNever(),
+                     .display_state_status = ExpectHistogramNever(),
+                     .impression_at_index = {}});
 
   // The choice is coming from a non-eea country and won't be logged, don't
   // cache it.
@@ -968,50 +656,34 @@ TEST_F(SearchEngineChoiceServiceTest,
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
 }
 
-TEST_F(SearchEngineChoiceServiceTest,
-       MaybeRecordChoiceScreenDisplayState_MismatchingCountry) {
-  auto engines = {&TemplateURLPrepopulateData::google,
-                  &TemplateURLPrepopulateData::bing,
-                  &TemplateURLPrepopulateData::yahoo};
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest,
+       RecordPostponed_VariationsCountryMismatch) {
   base::HistogramTester histogram_tester;
 
   // Mismatch between the variations and choice screen data country.
-  InitService(
-      {.variation_country_id = country_codes::CountryStringToCountryID("DE"),
-       .force_reset = true});
+  InitService({.variation_country_id = country_codes::CountryId("DE"),
+               .client_country_id = kBelgiumCountryId,
+               .force_reset = true});
   ChoiceScreenData choice_screen_data(
-      OwnedTemplateURLVectorFromPrepopulatedEngines(engines), kBelgiumCountryId,
+      OwnedTemplateURLVectorFromPrepopulatedEngines(
+          {&TemplateURLPrepopulateData::google,
+           &TemplateURLPrepopulateData::bing,
+           &TemplateURLPrepopulateData::yahoo}),
+      /*current_default_to_highlight=*/nullptr, kBelgiumCountryId,
       SearchTermsData());
   ChoiceScreenDisplayState display_state = choice_screen_data.display_state();
   display_state.selected_engine_index = 0;
   search_engine_choice_service().MaybeRecordChoiceScreenDisplayState(
       display_state);
 
-  histogram_tester.ExpectBucketCount(
-      kSearchEngineChoiceScreenSelectedEngineIndexHistogram, 0, 1);
-  histogram_tester.ExpectBucketCount(
-      kSearchEngineChoiceScreenShowedEngineAtCountryMismatchHistogram, true, 1);
-
-  // None of the above should have logged the full list of indices.
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 0),
-      0);
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 1),
-      0);
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 2),
-      0);
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 3),
-      0);
+  CheckExpectations(histogram_tester,
+                    {.country_mismatch = ExpectHistogramBucket(true),
+                     .selected_index = ExpectHistogramBucket(0),
+                     .display_state_status = ExpectHistogramNever(),
+                     .impression_at_index = {}});
 
   // The choice screen state should be cached for a next chance later.
-  EXPECT_TRUE(pref_service()->HasPrefPath(
+  ASSERT_TRUE(pref_service()->HasPrefPath(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
 
   auto stored_display_state =
@@ -1023,12 +695,13 @@ TEST_F(SearchEngineChoiceServiceTest,
             display_state.selected_engine_index);
 }
 
-TEST_F(SearchEngineChoiceServiceTest,
-       MaybeRecordChoiceScreenDisplayState_OnServiceStartup) {
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest, RecordFromCache) {
   ChoiceScreenDisplayState display_state(
       /*search_engines=*/{SEARCH_ENGINE_GOOGLE, SEARCH_ENGINE_BING,
                           SEARCH_ENGINE_YAHOO},
       /*country_id=*/kBelgiumCountryId,
+      /*is_current_default_search_presented=*/false,
+      /*includes_non_regional_set_engine=*/false,
       /*selected_engine_index=*/0);
   pref_service()->SetDict(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState,
@@ -1036,39 +709,32 @@ TEST_F(SearchEngineChoiceServiceTest,
   search_engines::MarkSearchEngineChoiceCompletedForTesting(*pref_service());
 
   base::HistogramTester histogram_tester;
-  InitService({.variation_country_id = kBelgiumCountryId, .force_reset = true});
+  InitService({.variation_country_id = kBelgiumCountryId,
+               .client_country_id = kBelgiumCountryId,
+               .force_reset = true});
 
-  histogram_tester.ExpectUniqueSample(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 0),
-      SEARCH_ENGINE_GOOGLE, 1);
-  histogram_tester.ExpectUniqueSample(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 1),
-      SEARCH_ENGINE_BING, 1);
-  histogram_tester.ExpectUniqueSample(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 2),
-      SEARCH_ENGINE_YAHOO, 1);
-
-  // These metrics are expected to have been already logged at the time we
-  // cached the screen state.
-  histogram_tester.ExpectTotalCount(
-      kSearchEngineChoiceScreenSelectedEngineIndexHistogram, 0);
-  histogram_tester.ExpectTotalCount(
-      kSearchEngineChoiceScreenShowedEngineAtCountryMismatchHistogram, 0);
+  CheckExpectations(
+      histogram_tester,
+      {.country_mismatch = ExpectHistogramNever(),
+       .selected_index = ExpectHistogramNever(),
+       .display_state_status = ExpectHistogramBucket(2 /* kUploaded */),
+       .impression_at_index = {ExpectHistogramBucket(SEARCH_ENGINE_GOOGLE),
+                               ExpectHistogramBucket(SEARCH_ENGINE_BING),
+                               ExpectHistogramBucket(SEARCH_ENGINE_YAHOO)}});
 
   // The choice screen state should now be cleared.
   EXPECT_FALSE(pref_service()->HasPrefPath(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
 }
 
-TEST_F(SearchEngineChoiceServiceTest,
-       MaybeRecordChoiceScreenDisplayState_OnServiceStartup_CountryMismatch) {
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest,
+       RecordFromCacheSkipped_ProfileCountryMismatch) {
   ChoiceScreenDisplayState display_state(
       /*search_engines=*/{SEARCH_ENGINE_GOOGLE, SEARCH_ENGINE_BING,
                           SEARCH_ENGINE_YAHOO},
       /*country_id=*/kBelgiumCountryId,
+      /*is_current_default_search_presented=*/false,
+      /*includes_non_regional_set_engine=*/false,
       /*selected_engine_index=*/0);
   pref_service()->SetDict(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState,
@@ -1076,79 +742,190 @@ TEST_F(SearchEngineChoiceServiceTest,
   search_engines::MarkSearchEngineChoiceCompletedForTesting(*pref_service());
 
   base::HistogramTester histogram_tester;
-  InitService({.variation_country_id = country_codes::kCountryIDUnknown,
+  InitService({.variation_country_id = kBelgiumCountryId,
+               .client_country_id = kUsaCountryId,
                .force_reset = true});
 
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 0),
-      0);
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 1),
-      0);
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 2),
-      0);
+  CheckExpectations(
+      histogram_tester,
+      {.country_mismatch = ExpectHistogramNever(),
+       .selected_index = ExpectHistogramNever(),
+       .display_state_status = ExpectHistogramBucket(3 /* kStayPending */),
+       .impression_at_index = {}});
 
-  // These metrics are expected to have been already logged at the time we
-  // cached the screen state.
-  histogram_tester.ExpectTotalCount(
-      kSearchEngineChoiceScreenSelectedEngineIndexHistogram, 0);
-  histogram_tester.ExpectTotalCount(
-      kSearchEngineChoiceScreenShowedEngineAtCountryMismatchHistogram, 0);
+  // The choice screen state should still be pending.
+  EXPECT_TRUE(pref_service()->HasPrefPath(
+      prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
+}
+
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest,
+       RecordFromCache_ProfileRegionMatch) {
+  ChoiceScreenDisplayState display_state(
+      /*search_engines=*/{SEARCH_ENGINE_GOOGLE, SEARCH_ENGINE_BING,
+                          SEARCH_ENGINE_YAHOO},
+      /*country_id=*/kBelgiumCountryId,
+      /*is_current_default_search_presented=*/false,
+      /*includes_non_regional_set_engine=*/false,
+      /*selected_engine_index=*/0);
+  pref_service()->SetDict(
+      prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState,
+      display_state.ToDict());
+  search_engines::MarkSearchEngineChoiceCompletedForTesting(*pref_service());
+
+  base::HistogramTester histogram_tester;
+  InitService({.variation_country_id = kBelgiumCountryId,
+               .client_country_id = CountryId("FR"),
+               .force_reset = true});
+
+  CheckExpectations(
+      histogram_tester,
+      {.country_mismatch = ExpectHistogramNever(),
+       .selected_index = ExpectHistogramNever(),
+       .display_state_status = ExpectHistogramBucket(2 /* kUploaded */),
+       .impression_at_index = {ExpectHistogramBucket(SEARCH_ENGINE_GOOGLE),
+                               ExpectHistogramBucket(SEARCH_ENGINE_BING),
+                               ExpectHistogramBucket(SEARCH_ENGINE_YAHOO)}});
+
+  // The choice screen state should now be cleared.
+  EXPECT_FALSE(pref_service()->HasPrefPath(
+      prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
+}
+
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest,
+       RecordFromCacheSkipped_VariationsCountryMismatch) {
+  ChoiceScreenDisplayState display_state(
+      /*search_engines=*/{SEARCH_ENGINE_GOOGLE, SEARCH_ENGINE_BING,
+                          SEARCH_ENGINE_YAHOO},
+      /*country_id=*/kBelgiumCountryId,
+      /*is_current_default_search_presented=*/false,
+      /*includes_non_regional_set_engine=*/false,
+      /*selected_engine_index=*/0);
+  pref_service()->SetDict(
+      prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState,
+      display_state.ToDict());
+  search_engines::MarkSearchEngineChoiceCompletedForTesting(*pref_service());
+
+  base::HistogramTester histogram_tester;
+  InitService({.variation_country_id = kUsaCountryId,
+               .client_country_id = kBelgiumCountryId,
+               .force_reset = true});
+
+  CheckExpectations(
+      histogram_tester,
+      {.country_mismatch = ExpectHistogramNever(),
+       .selected_index = ExpectHistogramNever(),
+       .display_state_status = ExpectHistogramBucket(3 /* kStayPending */),
+       .impression_at_index = {}});
 
   // The choice screen state should stay around.
   EXPECT_TRUE(pref_service()->HasPrefPath(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
 }
 
-TEST_F(SearchEngineChoiceServiceTest,
-       MaybeRecordChoiceScreenDisplayState_OnServiceStartup_ChoicePrefCleared) {
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest,
+       RecordFromCacheCancelled_MissingChoiceCompletedPref) {
   ChoiceScreenDisplayState display_state(
       /*search_engines=*/{SEARCH_ENGINE_GOOGLE, SEARCH_ENGINE_BING,
                           SEARCH_ENGINE_YAHOO},
       /*country_id=*/kBelgiumCountryId,
+      /*is_current_default_search_presented=*/false,
+      /*includes_non_regional_set_engine=*/false,
       /*selected_engine_index=*/0);
   pref_service()->SetDict(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState,
       display_state.ToDict());
 
   base::HistogramTester histogram_tester;
-  InitService({.variation_country_id = country_codes::kCountryIDUnknown,
-               .force_reset = true});
+  InitService({.force_reset = true});
 
-  histogram_tester.ExpectTotalCount(
-      kSearchEngineChoiceScreenShowedEngineAtCountryMismatchHistogram, 0);
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 0),
-      0);
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 1),
-      0);
-  histogram_tester.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 2),
-      0);
+  CheckExpectations(
+      histogram_tester,
+      {.country_mismatch = ExpectHistogramNever(),
+       .selected_index = ExpectHistogramNever(),
+       .display_state_status = ExpectHistogramBucket(1 /* kTimedOut */),
+       .impression_at_index = {}});
 
-  // Choice not marked done, so the service also clear the pending state.
+  // Choice not marked done, so the service also clears the pending state.
   EXPECT_FALSE(pref_service()->HasPrefPath(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
 }
 
-TEST_F(SearchEngineChoiceServiceTest,
-       MaybeRecordChoiceScreenDisplayState_OnServiceStartup_UmaDisabled) {
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest,
+       RecordFromCacheCancelled_TimedOut) {
+  ChoiceScreenDisplayState display_state(
+      /*search_engines=*/{SEARCH_ENGINE_GOOGLE, SEARCH_ENGINE_BING,
+                          SEARCH_ENGINE_YAHOO},
+      /*country_id=*/kBelgiumCountryId,
+      /*is_current_default_search_presented=*/false,
+      /*includes_non_regional_set_engine=*/false,
+      /*selected_engine_index=*/0);
+  pref_service()->SetDict(
+      prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState,
+      display_state.ToDict());
+
+  auto metadata = CreateChoiceCompletionMetadataWithProgram(
+      regional_capabilities::SerializeProgram(
+          regional_capabilities::Program::kWaffle));
+  metadata.timestamp = base::Time::Now() - base::Days(28);
+  search_engines::MarkSearchEngineChoiceCompletedForTesting(*pref_service(),
+                                                            metadata);
+
+  base::HistogramTester histogram_tester;
+  InitService({.force_reset = true});
+
+  CheckExpectations(
+      histogram_tester,
+      {.country_mismatch = ExpectHistogramNever(),
+       .selected_index = ExpectHistogramNever(),
+       .display_state_status = ExpectHistogramBucket(1 /* kTimedOut */),
+       .impression_at_index = {}});
+
+  // Pending state timed out, so the service also clears it.
+  EXPECT_FALSE(pref_service()->HasPrefPath(
+      prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
+}
+
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest,
+       RecordFromCacheCancelled_ParseError) {
+  ChoiceScreenDisplayState display_state(
+      /*search_engines=*/{SEARCH_ENGINE_GOOGLE, SEARCH_ENGINE_BING,
+                          SEARCH_ENGINE_YAHOO},
+      /*country_id=*/CountryId(),  // <= Causes the error
+      /*is_current_default_search_presented=*/false,
+      /*includes_non_regional_set_engine=*/false,
+      /*selected_engine_index=*/0);
+  pref_service()->SetDict(
+      prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState,
+      display_state.ToDict());
+
+  search_engines::MarkSearchEngineChoiceCompletedForTesting(*pref_service());
+
+  base::HistogramTester histogram_tester;
+  InitService({.force_reset = true});
+
+  CheckExpectations(
+      histogram_tester,
+      {.country_mismatch = ExpectHistogramNever(),
+       .selected_index = ExpectHistogramNever(),
+       .display_state_status = ExpectHistogramBucket(0 /* kParseError */),
+       .impression_at_index = {}});
+
+  // Pending state is invalid, so the service also clears it.
+  EXPECT_FALSE(pref_service()->HasPrefPath(
+      prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
+}
+
+TEST_F(SearchEngineChoiceServiceDisplayStateRecordTest,
+       RecordFromCacheCancelled_UmaDisabled) {
   // Disable UMA reporting.
-  SearchEngineChoiceMetricsServiceAccessor::
-      SetForceIsMetricsReportingEnabledPrefLookup(false);
+  local_state().SetBoolean(metrics::prefs::kMetricsReportingEnabled, false);
 
   ChoiceScreenDisplayState display_state(
       /*search_engines=*/{SEARCH_ENGINE_GOOGLE, SEARCH_ENGINE_BING,
                           SEARCH_ENGINE_YAHOO},
       /*country_id=*/kBelgiumCountryId,
+      /*is_current_default_search_presented=*/false,
+      /*includes_non_regional_set_engine=*/false,
       /*selected_engine_index=*/0);
   pref_service()->SetDict(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState,
@@ -1156,16 +933,88 @@ TEST_F(SearchEngineChoiceServiceTest,
   EXPECT_TRUE(pref_service()->HasPrefPath(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
 
-  InitService({.variation_country_id = kBelgiumCountryId, .force_reset = true});
+  InitService({.variation_country_id = kBelgiumCountryId,
+               .client_country_id = kBelgiumCountryId,
+               .force_reset = true});
   EXPECT_FALSE(pref_service()->HasPrefPath(
       prefs::kDefaultSearchProviderPendingChoiceScreenDisplayState));
 
-  histogram_tester_.ExpectTotalCount(
-      base::StringPrintf(
-          kSearchEngineChoiceScreenShowedEngineAtHistogramPattern, 0),
-      0);
-  histogram_tester_.ExpectTotalCount(
-      kSearchEngineChoiceScreenShowedEngineAtCountryMismatchHistogram, 0);
+  CheckExpectations(histogram_tester_,
+                    {.country_mismatch = ExpectHistogramNever(),
+                     .selected_index = ExpectHistogramNever(),
+                     .display_state_status = ExpectHistogramNever(),
+                     .impression_at_index = {}});
+}
+#endif  // BUILDFLAG(CHOICE_SCREEN_IN_CHROME)
+
+// Tests if choice screen completion date is not recorded if last choice date is
+// unknown.
+TEST_F(SearchEngineChoiceServiceTest, IgnoresChoiceScreenCompletionDateRecord) {
+  base::HistogramTester histogram_tester;
+  search_engine_choice_service();
+  histogram_tester.ExpectTotalCount(
+      kSearchEngineChoiceCompletedOnMonthHistogram, 0);
+}
+
+// Tests if choice screen completion date is recorded.
+TEST_F(SearchEngineChoiceServiceTest,
+       RecordsChoiceScreenCompletionDateHistogram) {
+  base::HistogramTester histogram_tester;
+
+  // April 18, 2025, 13:30 Europe/Warsaw. What is specific about this timestamp
+  // (in windows epoch seconds) is that in every known timezone,
+  // this was April 2025.
+  int64_t windows_epoch_timestamp = 13388103000;
+
+  pref_service()->SetString(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionVersion, "1.0.0.0");
+  pref_service()->SetInt64(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp,
+      windows_epoch_timestamp);
+
+  search_engine_choice_service();
+  histogram_tester.ExpectUniqueSample(
+      kSearchEngineChoiceCompletedOnMonthHistogram, 202504, 1);
+}
+
+// Tests if choice screen completion date is recorded.
+TEST_F(SearchEngineChoiceServiceTest,
+       RecordsChoiceScreenCompletionDateBefore2022Histogram) {
+  base::HistogramTester histogram_tester;
+
+  // July 1993. What is specific about this timestamp (in windows epoch seconds)
+  // is that it is before 2022.
+  int64_t windows_epoch_timestamp = 12388103000;
+
+  pref_service()->SetString(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionVersion, "1.0.0.0");
+  pref_service()->SetInt64(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp,
+      windows_epoch_timestamp);
+
+  search_engine_choice_service();
+  histogram_tester.ExpectUniqueSample(
+      kSearchEngineChoiceCompletedOnMonthHistogram, 100001, 1);
+}
+
+// Tests if choice screen completion date is recorded.
+TEST_F(SearchEngineChoiceServiceTest,
+       RecordsChoiceScreenCompletionDateAfter2050Histogram) {
+  base::HistogramTester histogram_tester;
+
+  // December 2056. What is specific about this timestamp (in windows epoch
+  // seconds) is that it is after 2050.
+  int64_t windows_epoch_timestamp = 14388103000;
+
+  pref_service()->SetString(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionVersion, "1.0.0.0");
+  pref_service()->SetInt64(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp,
+      windows_epoch_timestamp);
+
+  search_engine_choice_service();
+  histogram_tester.ExpectUniqueSample(
+      kSearchEngineChoiceCompletedOnMonthHistogram, 300001, 1);
 }
 
 // Test that the user is not reprompted if the reprompt parameter is not a valid
@@ -1174,7 +1023,7 @@ TEST_F(SearchEngineChoiceServiceTest, NoRepromptForSyntaxError) {
   // Set the reprompt parameters with invalid syntax.
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndEnableFeatureWithParameters(
-      switches::kSearchEngineChoiceTrigger,
+      switches::kSearchEngineChoiceTriggerReprompt,
       {{switches::kSearchEngineChoiceTriggerRepromptParams.name, "Foo"}});
   ASSERT_EQ("Foo", switches::kSearchEngineChoiceTriggerRepromptParams.Get());
 
@@ -1183,6 +1032,8 @@ TEST_F(SearchEngineChoiceServiceTest, NoRepromptForSyntaxError) {
   pref_service()->SetInt64(
       prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp,
       kPreviousTimestamp);
+  pref_service()->SetString(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionVersion, "1.0.0.0");
 
   // Trigger the creation of the service, which should check for the reprompt.
   search_engine_choice_service();
@@ -1202,6 +1053,28 @@ TEST_F(SearchEngineChoiceServiceTest, NoRepromptForSyntaxError) {
       RepromptResult::kInvalidDictionary, 1);
 }
 
+// Test that the user is not reprompted when no persisted metadata indicates any
+// choice-related activity took place.
+TEST_F(SearchEngineChoiceServiceTest, NoOpWhenNoChoiceMetadataPresent) {
+  ASSERT_EQ(switches::kSearchEngineChoiceNoRepromptString,
+            switches::kSearchEngineChoiceTriggerRepromptParams.Get());
+
+  // Trigger the creation of the service, which should check for the reprompt.
+  search_engine_choice_service();
+
+  // The user should not be reprompted, no associated histogram recorded.
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceWipeReasonHistogram, 0);
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceRepromptSpecificCountryHistogram, 0);
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceRepromptWildcardHistogram, 0);
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceRepromptHistogram, 0);
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceRepromptHistogram, 0);
+}
+
 // Test that the user is not reprompted by default.
 TEST_F(SearchEngineChoiceServiceTest, NoRepromptByDefault) {
   ASSERT_EQ(switches::kSearchEngineChoiceNoRepromptString,
@@ -1212,6 +1085,8 @@ TEST_F(SearchEngineChoiceServiceTest, NoRepromptByDefault) {
   pref_service()->SetInt64(
       prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp,
       kPreviousTimestamp);
+  pref_service()->SetString(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionVersion, "1.0.0.0");
 
   // Trigger the creation of the service, which should check for the reprompt.
   search_engine_choice_service();
@@ -1238,7 +1113,7 @@ TEST_F(SearchEngineChoiceServiceTest, NoRepromptByDefault) {
 TEST_F(SearchEngineChoiceServiceTest, RepromptForMissingChoiceVersion) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndEnableFeatureWithParameters(
-      switches::kSearchEngineChoiceTrigger,
+      switches::kSearchEngineChoiceTriggerReprompt,
       {{switches::kSearchEngineChoiceTriggerRepromptParams.name, "{}"}});
   ASSERT_EQ("{}", switches::kSearchEngineChoiceTriggerRepromptParams.Get());
 
@@ -1258,7 +1133,7 @@ TEST_F(SearchEngineChoiceServiceTest, RepromptForMissingChoiceVersion) {
       prefs::kDefaultSearchProviderChoiceScreenCompletionVersion));
   histogram_tester_.ExpectUniqueSample(
       search_engines::kSearchEngineChoiceWipeReasonHistogram,
-      WipeSearchEngineChoiceReason::kMissingChoiceVersion, 1);
+      SearchEngineChoiceWipeReason::kMissingMetadataVersion, 1);
   histogram_tester_.ExpectTotalCount(
       search_engines::kSearchEngineChoiceRepromptSpecificCountryHistogram, 0);
   histogram_tester_.ExpectTotalCount(
@@ -1267,9 +1142,444 @@ TEST_F(SearchEngineChoiceServiceTest, RepromptForMissingChoiceVersion) {
       search_engines::kSearchEngineChoiceRepromptHistogram, 0);
 }
 
+// The user is reprompted if the timestamp preference is missing.
+TEST_F(SearchEngineChoiceServiceTest, RepromptForMissingTimestamp) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      switches::kSearchEngineChoiceTriggerReprompt,
+      {{switches::kSearchEngineChoiceTriggerRepromptParams.name, "{}"}});
+  ASSERT_EQ("{}", switches::kSearchEngineChoiceTriggerRepromptParams.Get());
+
+  // Initialize the version, but not the timestamp.
+  pref_service()->SetString(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionVersion, "1.0.0.0");
+
+  // Trigger the creation of the service, which should check for the reprompt.
+  search_engine_choice_service();
+
+  // The user should be reprompted.
+  EXPECT_FALSE(pref_service()->HasPrefPath(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp));
+  EXPECT_FALSE(pref_service()->HasPrefPath(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionVersion));
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::kSearchEngineChoiceWipeReasonHistogram,
+      SearchEngineChoiceWipeReason::kInvalidMetadata, 1);
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceRepromptSpecificCountryHistogram, 0);
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceRepromptWildcardHistogram, 0);
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceRepromptHistogram, 0);
+}
+
+class SearchEngineChoiceServiceChoiceScreenDataTest
+    : public SearchEngineChoiceServiceTest {
+ public:
+  void SetUp() override {
+    SearchEngineChoiceServiceTest::SetUp();
+    base::CommandLine::ForCurrentProcess()->RemoveSwitch(
+        switches::kSearchEngineChoiceCountry);
+  }
+
+  void OverrideProgramAndSetHighlightSettingTo(bool enabled) {
+    test_program_settings_.choice_screen_eligibility_config
+        ->highlight_current_default = enabled;
+    regional_capabilities_service().SetCacheForTesting(CountryId("FR"),
+                                                       test_program_settings_);
+  }
+
+  void SetDefaultSearchProvider(
+      const TemplateURLPrepopulateData::PrepopulatedEngine& engine) {
+    std::unique_ptr<TemplateURLData> data =
+        TemplateURLDataFromPrepopulatedEngine(engine);
+    auto template_url = std::make_unique<TemplateURL>(*data);
+    template_url_service().SetUserSelectedDefaultSearchProvider(
+        template_url.get());
+  }
+
+ private:
+  // Cached in the instance because as we override the program settings by
+  // reference, the reference would otherwise become invalid. We initialize it
+  // from a copy of the Waffle settings.
+  regional_capabilities::ProgramSettings test_program_settings_ =
+      regional_capabilities::GetSettingsForProgram(
+          regional_capabilities::Program::kWaffle);
+};
+
+TEST_F(SearchEngineChoiceServiceChoiceScreenDataTest, DseHighlight) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      switches::kCurrentDseHighlightOnChoiceScreenSupport};
+
+  OverrideProgramAndSetHighlightSettingTo(true);
+
+  auto& test_dse = TemplateURLPrepopulateData::google;
+  SetDefaultSearchProvider(test_dse);
+
+  // Calling `SearchEngineChoiceService::GetChoiceScreenData()` through the
+  // associated method from `template_url_service` which sets up the right
+  // arguments.
+  auto choice_screen_data = template_url_service().GetChoiceScreenData();
+
+  // The current default to highlight should be available, and point to an entry
+  // in the list owned by the `choice_screen_data`.
+  EXPECT_EQ(
+      choice_screen_data->current_default_to_highlight()->prepopulate_id(),
+      test_dse.id);
+  bool found_current_dse = false;
+  for (const auto& engine : choice_screen_data->search_engines()) {
+    if (engine->prepopulate_id() == test_dse.id) {
+      EXPECT_EQ(engine.get(),
+                choice_screen_data->current_default_to_highlight());
+      found_current_dse = true;
+      break;
+    }
+  }
+  ASSERT_TRUE(found_current_dse);
+  EXPECT_TRUE(
+      choice_screen_data->display_state().is_current_default_search_presented);
+  EXPECT_FALSE(
+      choice_screen_data->display_state().includes_non_regional_set_engine);
+  histogram_tester_.ExpectUniqueSample(
+      "RegionalCapabilities.Debug.DefaultHighlightingResult", true, 1);
+}
+
+TEST_F(SearchEngineChoiceServiceChoiceScreenDataTest, DseHighlight_NotOffered) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      switches::kCurrentDseHighlightOnChoiceScreenSupport};
+
+  OverrideProgramAndSetHighlightSettingTo(true);
+
+  // Naver is a prepopulated engine, but it is not available in the default set.
+  auto& test_dse = TemplateURLPrepopulateData::naver;
+  SetDefaultSearchProvider(test_dse);
+
+  auto choice_screen_data = template_url_service().GetChoiceScreenData();
+
+  EXPECT_EQ(choice_screen_data->current_default_to_highlight(), nullptr);
+  EXPECT_FALSE(
+      choice_screen_data->display_state().is_current_default_search_presented);
+  histogram_tester_.ExpectUniqueSample(
+      "RegionalCapabilities.Debug.DefaultHighlightingResult", false, 1);
+}
+
+TEST_F(SearchEngineChoiceServiceChoiceScreenDataTest,
+       DseHighlight_FeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      switches::kCurrentDseHighlightOnChoiceScreenSupport);
+  OverrideProgramAndSetHighlightSettingTo(true);
+
+  auto& test_dse = TemplateURLPrepopulateData::google;
+  SetDefaultSearchProvider(test_dse);
+
+  // Calling `SearchEngineChoiceService::GetChoiceScreenData()` through the
+  // associated method from `template_url_service` which sets up the right
+  // arguments.
+  auto choice_screen_data = template_url_service().GetChoiceScreenData();
+
+  // No engine should be provided for highlighting.
+  EXPECT_EQ(choice_screen_data->current_default_to_highlight(), nullptr);
+  EXPECT_FALSE(
+      choice_screen_data->display_state().is_current_default_search_presented);
+  EXPECT_FALSE(
+      choice_screen_data->display_state().includes_non_regional_set_engine);
+}
+
+TEST_F(SearchEngineChoiceServiceChoiceScreenDataTest,
+       DseHighlight_DisabledInProgram) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      switches::kCurrentDseHighlightOnChoiceScreenSupport};
+  OverrideProgramAndSetHighlightSettingTo(false);
+
+  auto& test_dse = TemplateURLPrepopulateData::google;
+  SetDefaultSearchProvider(test_dse);
+
+  // Calling `SearchEngineChoiceService::GetChoiceScreenData()` through the
+  // associated method from `template_url_service` which sets up the right
+  // arguments.
+  auto choice_screen_data = template_url_service().GetChoiceScreenData();
+
+  // No engine should be provided for highlighting.
+  EXPECT_EQ(choice_screen_data->current_default_to_highlight(), nullptr);
+  EXPECT_FALSE(
+      choice_screen_data->display_state().is_current_default_search_presented);
+  EXPECT_FALSE(
+      choice_screen_data->display_state().includes_non_regional_set_engine);
+}
+
+TEST_F(SearchEngineChoiceServiceChoiceScreenDataTest,
+       DseHighlight_OffRegionDefault) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      switches::kCurrentDseHighlightOnChoiceScreenSupport};
+  OverrideProgramAndSetHighlightSettingTo(true);
+
+  auto& test_dse = TemplateURLPrepopulateData::naver;
+  SetDefaultSearchProvider(test_dse);
+
+  // Calling `SearchEngineChoiceService::GetChoiceScreenData()` through the
+  // associated method from `template_url_service` which sets up the right
+  // arguments.
+  auto choice_screen_data = template_url_service().GetChoiceScreenData();
+
+  // No engine should be provided for highlighting.
+  EXPECT_EQ(choice_screen_data->current_default_to_highlight(), nullptr);
+  EXPECT_FALSE(
+      choice_screen_data->display_state().is_current_default_search_presented);
+  EXPECT_FALSE(
+      choice_screen_data->display_state().includes_non_regional_set_engine);
+}
+
+class SearchEngineChoiceServiceWipeOnMissingDSETest
+    : public SearchEngineChoiceServiceTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  SearchEngineChoiceServiceWipeOnMissingDSETest() {
+    scoped_feature_list_.InitWithFeatureState(
+        switches::kWipeChoicePrefsOnMissingDefaultSearchEngine,
+        IsFeatureEnabled());
+  }
+
+  bool IsFeatureEnabled() const { return GetParam(); }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_P(SearchEngineChoiceServiceWipeOnMissingDSETest, WipeOnMissingDSE) {
+  {
+    // Set up services and make some DSE choice.
+    std::unique_ptr<TemplateURLData> data =
+        TemplateURLDataFromPrepopulatedEngine(
+            TemplateURLPrepopulateData::google);
+    auto template_url = std::make_unique<TemplateURL>(*data);
+    template_url_service().SetUserSelectedDefaultSearchProvider(
+        template_url.get(), ChoiceMadeLocation::kChoiceScreen);
+
+    // Check that choice prefs are present.
+    EXPECT_TRUE(pref_service()->HasPrefPath(
+        prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp));
+    EXPECT_TRUE(pref_service()->HasPrefPath(
+        prefs::kDefaultSearchProviderChoiceScreenCompletionVersion));
+    EXPECT_TRUE(pref_service()->HasPrefPath(
+        DefaultSearchManager::kDefaultSearchProviderDataPrefName));
+
+    ResetServices();
+  }
+
+  // Remove the DSE pref.
+  pref_service()->ClearPref(
+      DefaultSearchManager::kDefaultSearchProviderDataPrefName);
+
+  // Instantiating the service should wipe the choice prefs when the feature is
+  // enabled.
+  search_engine_choice_service();
+
+  if (IsFeatureEnabled()) {
+    EXPECT_FALSE(pref_service()->HasPrefPath(
+        prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp));
+    EXPECT_FALSE(pref_service()->HasPrefPath(
+        prefs::kDefaultSearchProviderChoiceScreenCompletionVersion));
+    histogram_tester_.ExpectUniqueSample(
+        search_engines::kSearchEngineChoiceWipeReasonHistogram,
+        SearchEngineChoiceWipeReason::kMissingDefaultSearchEngine, 1);
+    histogram_tester_.ExpectUniqueSample(
+        "Search.ChoicePrefsCheck.WipeOnMissingDse", true, 1);
+  } else {
+    EXPECT_TRUE(pref_service()->HasPrefPath(
+        prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp));
+    EXPECT_TRUE(pref_service()->HasPrefPath(
+        prefs::kDefaultSearchProviderChoiceScreenCompletionVersion));
+    histogram_tester_.ExpectTotalCount(
+        search_engines::kSearchEngineChoiceWipeReasonHistogram, 0);
+    histogram_tester_.ExpectUniqueSample(
+        "Search.ChoicePrefsCheck.WipeOnMissingDse", false, 1);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(,
+                         SearchEngineChoiceServiceWipeOnMissingDSETest,
+                         ::testing::Bool());
+
+struct DeviceRestoreTestParam {
+  std::string test_suffix;
+  bool restore_detected_in_current_session;
+  bool choice_predates_restore;
+  bool is_feature_enabled;
+  bool is_invalidation_retroactive;
+  bool expect_invalidation_timestamp;
+};
+
+class SearchEngineChoiceServiceDeviceRestoreTest
+    : public SearchEngineChoiceServiceTest,
+      public testing::WithParamInterface<DeviceRestoreTestParam> {
+ public:
+  SearchEngineChoiceServiceDeviceRestoreTest() {
+    if (GetParam().is_feature_enabled) {
+      scoped_feature_list_.InitAndEnableFeatureWithParameters(
+          switches::kInvalidateSearchEngineChoiceOnDeviceRestoreDetection,
+          {{switches::kInvalidateChoiceOnRestoreIsRetroactive.name,
+            GetParam().is_invalidation_retroactive ? "true" : "false"}});
+    } else {
+      scoped_feature_list_.InitAndDisableFeature(
+          switches::kInvalidateSearchEngineChoiceOnDeviceRestoreDetection);
+    }
+  }
+
+  static std::string GetTestSuffix(
+      const testing::TestParamInfo<DeviceRestoreTestParam>& info) {
+    return info.param.test_suffix;
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SearchEngineChoiceServiceDeviceRestoreTest,
+    ::testing::ValuesIn({
+        DeviceRestoreTestParam{.test_suffix = "WipeForPreexistingChoice",
+                               .restore_detected_in_current_session = true,
+                               .choice_predates_restore = true,
+                               .is_feature_enabled = true,
+                               .is_invalidation_retroactive = false,
+                               .expect_invalidation_timestamp = true},
+        DeviceRestoreTestParam{.test_suffix = "WipeForRetroactiveDetection",
+                               .restore_detected_in_current_session = false,
+                               .choice_predates_restore = true,
+                               .is_feature_enabled = true,
+                               .is_invalidation_retroactive = true,
+                               .expect_invalidation_timestamp = true},
+        DeviceRestoreTestParam{.test_suffix = "NoWipeForLateDetection",
+                               .restore_detected_in_current_session = false,
+                               .choice_predates_restore = true,
+                               .is_feature_enabled = true,
+                               .is_invalidation_retroactive = false,
+                               .expect_invalidation_timestamp = false},
+        DeviceRestoreTestParam{.test_suffix = "NoWipeForNewChoice",
+                               .restore_detected_in_current_session = true,
+                               .choice_predates_restore = false,
+                               .is_feature_enabled = true,
+                               .is_invalidation_retroactive = false,
+                               .expect_invalidation_timestamp = false},
+        DeviceRestoreTestParam{.test_suffix = "NoWipeForFeatureDisabled",
+                               .restore_detected_in_current_session = true,
+                               .choice_predates_restore = true,
+                               .is_feature_enabled = false,
+                               .is_invalidation_retroactive = false,
+                               .expect_invalidation_timestamp = false},
+    }),
+    &SearchEngineChoiceServiceDeviceRestoreTest::GetTestSuffix);
+
+TEST_P(SearchEngineChoiceServiceDeviceRestoreTest, RepromptOnRestoreDetection) {
+  ASSERT_EQ(switches::kSearchEngineChoiceNoRepromptString,
+            switches::kSearchEngineChoiceTriggerRepromptParams.Get());
+
+  SetChoiceCompletionMetadata(*pref_service(),
+                              {base::Time::Now(), base::Version("1.0.0.0"),
+                               regional_capabilities::SerializeProgram(
+                                   regional_capabilities::Program::kWaffle)});
+  ASSERT_TRUE(pref_service()->HasPrefPath(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp));
+
+  // Trigger the creation of the service, which should check for the reprompt.
+  InitService({
+      .force_reset = true,
+      .restore_detected_in_current_session =
+          GetParam().restore_detected_in_current_session,
+      .choice_predates_restore = GetParam().choice_predates_restore,
+  });
+
+  auto static_eligibility =
+      search_engine_choice_service().GetStaticChoiceScreenConditions(
+          policy_service(), template_url_service());
+  search_engine_choice_service().RecordProfileLoadEligibility(
+      static_eligibility);
+#if BUILDFLAG(IS_IOS)
+  search_engine_choice_service().RecordLegacyStaticEligibility(
+      static_eligibility);
+#endif  // BUILDFLAG(IS_IOS)
+
+  search_engine_choice_service().RecordTriggeringEligibility(
+      search_engine_choice_service().GetDynamicChoiceScreenConditions(
+          template_url_service()));
+
+  EXPECT_TRUE(pref_service()->HasPrefPath(
+      prefs::kDefaultSearchProviderChoiceScreenCompletionTimestamp));
+  histogram_tester_.ExpectBucketCount(
+      search_engines::kSearchEngineChoiceRepromptHistogram,
+      RepromptResult::kNoReprompt, 1);
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceWipeReasonHistogram, 0);
+  EXPECT_EQ(pref_service()->HasPrefPath(
+                prefs::kDefaultSearchProviderChoiceInvalidationTimestamp),
+            GetParam().expect_invalidation_timestamp);
+
+  SearchEngineChoiceScreenConditions expected_eligibility_condition =
+#if !BUILDFLAG(CHOICE_SCREEN_IN_CHROME)
+      SearchEngineChoiceScreenConditions::kUnsupportedBrowserType;
+#else
+      GetParam().expect_invalidation_timestamp
+          ? SearchEngineChoiceScreenConditions::kEligibleForRestore
+          : SearchEngineChoiceScreenConditions::kAlreadyCompleted;
+#endif
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::kSearchEngineChoiceScreenProfileInitConditionsHistogram,
+      expected_eligibility_condition, 1);
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::kPumaSearchChoiceScreenProfileInitConditionsHistogram,
+      expected_eligibility_condition, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "RegionalCapabilities.FunnelStage.Eligibility",
+      expected_eligibility_condition, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "PUMA.RegionalCapabilities.FunnelStage.Eligibility",
+      expected_eligibility_condition, 1);
+  if (GetParam().restore_detected_in_current_session &&
+      GetParam().is_feature_enabled) {
+    histogram_tester_.ExpectUniqueSample(
+        search_engines::kChoiceScreenProfileInitConditionsPostRestoreHistogram,
+        expected_eligibility_condition, 1);
+  } else {
+    histogram_tester_.ExpectTotalCount(
+        search_engines::kChoiceScreenProfileInitConditionsPostRestoreHistogram,
+        0);
+  }
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::kSearchEngineChoiceScreenNavigationConditionsHistogram,
+      expected_eligibility_condition, 1);
+  histogram_tester_.ExpectUniqueSample(
+      search_engines::kPumaSearchChoiceScreenNavigationConditionsHistogram,
+      expected_eligibility_condition, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "RegionalCapabilities.FunnelStage.Triggering",
+      expected_eligibility_condition, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "PUMA.RegionalCapabilities.FunnelStage.Triggering",
+      expected_eligibility_condition, 1);
+  if (GetParam().restore_detected_in_current_session &&
+      GetParam().is_feature_enabled) {
+    histogram_tester_.ExpectUniqueSample(
+        search_engines::kChoiceScreenNavigationConditionsPostRestoreHistogram,
+        expected_eligibility_condition, 1);
+  } else {
+    histogram_tester_.ExpectTotalCount(
+        search_engines::kChoiceScreenNavigationConditionsPostRestoreHistogram,
+        0);
+  }
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceRepromptSpecificCountryHistogram, 0);
+  histogram_tester_.ExpectTotalCount(
+      search_engines::kSearchEngineChoiceRepromptWildcardHistogram, 0);
+  histogram_tester_.ExpectBucketCount(
+      search_engines::kSearchEngineChoiceRepromptHistogram,
+      RepromptResult::kInvalidDictionary, 0);
+}
+
 struct RepromptTestParam {
   // Whether the user should be reprompted or not.
-  std::optional<WipeSearchEngineChoiceReason> wipe_reason;
+  std::optional<SearchEngineChoiceWipeReason> wipe_reason;
   // Internal results of the reprompt computation.
   std::optional<RepromptResult> wildcard_result;
   std::optional<RepromptResult> country_result;
@@ -1302,7 +1612,7 @@ TEST_P(SearchEngineChoiceUtilsParamTest, Reprompt) {
 
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndEnableFeatureWithParameters(
-      switches::kSearchEngineChoiceTrigger,
+      switches::kSearchEngineChoiceTriggerReprompt,
       {{switches::kSearchEngineChoiceTriggerRepromptParams.name,
         feature_param_value}});
   ASSERT_EQ(feature_param_value,
@@ -1376,37 +1686,41 @@ TEST_P(SearchEngineChoiceUtilsParamTest, Reprompt) {
 
 constexpr RepromptTestParam kRepromptTestParams[] = {
     // Reprompt all countries with the wildcard.
-    {WipeSearchEngineChoiceReason::kReprompt, RepromptResult::kReprompt,
-     RepromptResult::kNoDictionaryKey, "1.0.0.0", R"( {"*":"1.0.0.1"} )"},
+    {SearchEngineChoiceWipeReason::kFinchBasedReprompt,
+     RepromptResult::kReprompt, RepromptResult::kNoDictionaryKey, "1.0.0.0",
+     R"( {"*":"1.0.0.1"} )"},
     // Reprompt works with all version components.
-    {WipeSearchEngineChoiceReason::kReprompt, RepromptResult::kReprompt,
-     RepromptResult::kNoDictionaryKey, "1.0.0.100", R"( {"*":"1.0.1.0"} )"},
-    {WipeSearchEngineChoiceReason::kReprompt, RepromptResult::kReprompt,
-     RepromptResult::kNoDictionaryKey, "1.0.200.0", R"( {"*":"1.1.0.0"} )"},
-    {WipeSearchEngineChoiceReason::kReprompt, RepromptResult::kReprompt,
-     RepromptResult::kNoDictionaryKey, "1.300.0.0", R"( {"*":"2.0.0.0"} )"},
-    {WipeSearchEngineChoiceReason::kReprompt, RepromptResult::kReprompt,
-     RepromptResult::kNoDictionaryKey, "10.10.1.1",
+    {SearchEngineChoiceWipeReason::kFinchBasedReprompt,
+     RepromptResult::kReprompt, RepromptResult::kNoDictionaryKey, "1.0.0.100",
+     R"( {"*":"1.0.1.0"} )"},
+    {SearchEngineChoiceWipeReason::kFinchBasedReprompt,
+     RepromptResult::kReprompt, RepromptResult::kNoDictionaryKey, "1.0.200.0",
+     R"( {"*":"1.1.0.0"} )"},
+    {SearchEngineChoiceWipeReason::kFinchBasedReprompt,
+     RepromptResult::kReprompt, RepromptResult::kNoDictionaryKey, "1.300.0.0",
+     R"( {"*":"2.0.0.0"} )"},
+    {SearchEngineChoiceWipeReason::kFinchBasedReprompt,
+     RepromptResult::kReprompt, RepromptResult::kNoDictionaryKey, "10.10.1.1",
      R"( {"*":"30.45.678.9100"} )"},
     // Reprompt a specific country.
-    {WipeSearchEngineChoiceReason::kReprompt, std::nullopt,
+    {SearchEngineChoiceWipeReason::kFinchBasedReprompt, std::nullopt,
      RepromptResult::kReprompt, "1.0.0.0", R"( {"BE":"1.0.0.1"} )"},
     // Reprompt for params inclusive of current version
-    {WipeSearchEngineChoiceReason::kReprompt, std::nullopt,
+    {SearchEngineChoiceWipeReason::kFinchBasedReprompt, std::nullopt,
      RepromptResult::kReprompt, "1.0.0.0", R"( {"BE":"CURRENT_VERSION"} )"},
     // Reprompt when the choice version is malformed.
-    {WipeSearchEngineChoiceReason::kInvalidChoiceVersion, std::nullopt,
+    {SearchEngineChoiceWipeReason::kInvalidMetadataVersion, std::nullopt,
      std::nullopt, "Blah", ""},
     // Reprompt when both the country and the wild card are specified, as long
     // as one of them qualifies.
-    {WipeSearchEngineChoiceReason::kReprompt, std::nullopt,
+    {SearchEngineChoiceWipeReason::kFinchBasedReprompt, std::nullopt,
      RepromptResult::kReprompt, "1.0.0.0",
      R"( {"*":"1.0.0.1","BE":"1.0.0.1"} )"},
-    {WipeSearchEngineChoiceReason::kReprompt, std::nullopt,
+    {SearchEngineChoiceWipeReason::kFinchBasedReprompt, std::nullopt,
      RepromptResult::kReprompt, "1.0.0.0",
      R"( {"*":"FUTURE_VERSION","BE":"1.0.0.1"} )"},
     // Still works with irrelevant parameters for other countries.
-    {WipeSearchEngineChoiceReason::kReprompt, std::nullopt,
+    {SearchEngineChoiceWipeReason::kFinchBasedReprompt, std::nullopt,
      RepromptResult::kReprompt, "1.0.0.0",
      R"(
        {
@@ -1469,34 +1783,155 @@ INSTANTIATE_TEST_SUITE_P(,
                          SearchEngineChoiceUtilsParamTest,
                          ::testing::ValuesIn(kRepromptTestParams));
 
-#if !BUILDFLAG(IS_ANDROID)
-
-class SearchEngineChoiceUtilsResourceIdsTest : public ::testing::Test {
- protected:
-  SearchEnginesTestEnvironment search_engine_test_environment_;
+struct FunnelTestParam {
+  std::string test_suffix;
+  SearchEngineChoiceScreenConditions condition;
+  HistogramExpectation expected_if_static;
+  HistogramExpectation expected_if_dynamic;
 };
 
-// Verifies that all prepopulated search engines associated with EEA countries
-// have an icon.
-TEST_F(SearchEngineChoiceUtilsResourceIdsTest, GetIconResourceId) {
-  // Make sure the country is not forced.
-  ASSERT_FALSE(base::CommandLine::ForCurrentProcess()->HasSwitch(
-      switches::kSearchEngineChoiceCountry));
+class SearchEngineChoiceServiceFunnelTest
+    : public SearchEngineChoiceServiceTest,
+      public testing::WithParamInterface<FunnelTestParam> {
+ public:
+  static std::string GetTestSuffix(
+      const testing::TestParamInfo<FunnelTestParam>& info) {
+    return info.param.test_suffix;
+  }
+};
 
-  for (int country_id : regional_capabilities::kEeaChoiceCountriesIds) {
-    search_engine_test_environment_.pref_service().SetInteger(
-        country_codes::kCountryIDAtInstall, country_id);
-    std::vector<std::unique_ptr<TemplateURLData>> urls =
-        search_engine_test_environment_.prepopulate_data_resolver()
-            .GetPrepopulatedEngines();
-    for (const std::unique_ptr<TemplateURLData>& url : urls) {
-      EXPECT_GE(search_engines::GetIconResourceId(url->keyword()), 0)
-          << "Missing icon for " << url->keyword() << ". Try re-running "
-          << "`tools/search_engine_choice/generate_search_engine_icons.py`.";
-    }
+TEST_P(SearchEngineChoiceServiceFunnelTest, RecordsFunnelStage) {
+  InitService({.force_reset = true});
+
+  {
+    base::HistogramTester scoped_histogram_tester;
+    search_engine_choice_service().RecordProfileLoadEligibility(
+        GetParam().condition);
+    CheckHistogramExpectation(scoped_histogram_tester,
+                              "RegionalCapabilities.FunnelStage.Reported",
+                              GetParam().expected_if_static);
+    CheckHistogramExpectation(scoped_histogram_tester,
+                              "PUMA.RegionalCapabilities.FunnelStage.Reported",
+                              GetParam().expected_if_static);
+  }
+
+  {
+    base::HistogramTester scoped_histogram_tester;
+    search_engine_choice_service().RecordTriggeringEligibility(
+        GetParam().condition);
+    CheckHistogramExpectation(scoped_histogram_tester,
+                              "RegionalCapabilities.FunnelStage.Reported",
+                              GetParam().expected_if_dynamic);
+    CheckHistogramExpectation(scoped_histogram_tester,
+                              "PUMA.RegionalCapabilities.FunnelStage.Reported",
+                              GetParam().expected_if_dynamic);
   }
 }
 
-#endif  // !BUILDFLAG(IS_ANDROID)
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SearchEngineChoiceServiceFunnelTest,
+    testing::ValuesIn<FunnelTestParam>({
+        {.test_suffix = "NotInRegionalScope",
+         .condition = SearchEngineChoiceScreenConditions::kNotInRegionalScope,
+         .expected_if_static =
+             ExpectHistogramUnique(FunnelStage::kNotInRegionalScope),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotInRegionalScope)},
+
+        {.test_suffix = "AlreadyCompleted",
+         .condition = SearchEngineChoiceScreenConditions::kAlreadyCompleted,
+         .expected_if_static =
+             ExpectHistogramUnique(FunnelStage::kAlreadyCompleted),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kAlreadyCompleted)},
+
+        {.test_suffix = "Eligible",
+         .condition = SearchEngineChoiceScreenConditions::kEligible,
+         .expected_if_static = ExpectHistogramNever(),
+         .expected_if_dynamic = ExpectHistogramUnique(FunnelStage::kEligible)},
+
+        {.test_suffix = "HasCustomSearchEngine",
+         .condition =
+             SearchEngineChoiceScreenConditions::kHasCustomSearchEngine,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "SearchProviderOverride",
+         .condition =
+             SearchEngineChoiceScreenConditions::kSearchProviderOverride,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "ControlledByPolicy",
+         .condition = SearchEngineChoiceScreenConditions::kControlledByPolicy,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "ExtensionControlled",
+         .condition = SearchEngineChoiceScreenConditions::kExtensionControlled,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "UnsupportedBrowserType",
+         .condition =
+             SearchEngineChoiceScreenConditions::kUnsupportedBrowserType,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "FeatureSuppressed",
+         .condition = SearchEngineChoiceScreenConditions::kFeatureSuppressed,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "SuppressedByOtherDialog",
+         .condition =
+             SearchEngineChoiceScreenConditions::kSuppressedByOtherDialog,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "BrowserWindowTooSmall",
+         .condition =
+             SearchEngineChoiceScreenConditions::kBrowserWindowTooSmall,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "HasDistributionCustomSearchEngine",
+         .condition = SearchEngineChoiceScreenConditions::
+             kHasDistributionCustomSearchEngine,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "HasRemovedPrepopulatedSearchEngine",
+         .condition = SearchEngineChoiceScreenConditions::
+             kHasRemovedPrepopulatedSearchEngine,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "HasNonGoogleSearchEngine",
+         .condition =
+             SearchEngineChoiceScreenConditions::kHasNonGoogleSearchEngine,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "AppStartedByExternalIntent",
+         .condition =
+             SearchEngineChoiceScreenConditions::kAppStartedByExternalIntent,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "AlreadyBeingShown",
+         .condition = SearchEngineChoiceScreenConditions::kAlreadyBeingShown,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+        {.test_suffix = "UsingPersistedGuestSessionChoice",
+         .condition = SearchEngineChoiceScreenConditions::
+             kUsingPersistedGuestSessionChoice,
+         .expected_if_static = ExpectHistogramUnique(FunnelStage::kNotEligible),
+         .expected_if_dynamic =
+             ExpectHistogramUnique(FunnelStage::kNotEligible)},
+    }),
+    &SearchEngineChoiceServiceFunnelTest::GetTestSuffix);
 
 }  // namespace search_engines

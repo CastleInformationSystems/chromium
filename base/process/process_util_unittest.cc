@@ -94,7 +94,7 @@
 #if BUILDFLAG(IS_MAC)
 #include <mach/mach.h>
 
-#include "base/apple/mach_port_rendezvous.h"
+#include "base/apple/mach_port_rendezvous_mac.h"
 #include "base/apple/scoped_mach_port.h"
 #include "base/mac/process_requirement.h"
 #endif
@@ -469,7 +469,7 @@ TEST_F(ProcessUtilTest, HandlesToTransferClosedOnSpawnFailure) {
   EXPECT_EQ(
       zx_object_wait_one(handles[1].get(), ZX_CHANNEL_PEER_CLOSED, 0, nullptr),
       ZX_OK);
-  EXPECT_EQ(ZX_ERR_BAD_HANDLE, zx_handle_close(handles[0].get()));
+  EXPECT_EQ(ZX_ERR_NOT_FOUND, zx_handle_check_valid(handles[0].get()));
   std::ignore = handles[0].release();
 }
 
@@ -495,7 +495,7 @@ TEST_F(ProcessUtilTest, HandlesToTransferClosedOnBadPathToMapFailure) {
   EXPECT_EQ(
       zx_object_wait_one(handles[1].get(), ZX_CHANNEL_PEER_CLOSED, 0, nullptr),
       ZX_OK);
-  EXPECT_EQ(ZX_ERR_BAD_HANDLE, zx_handle_close(handles[0].get()));
+  EXPECT_EQ(ZX_ERR_NOT_FOUND, zx_handle_check_valid(handles[0].get()));
   std::ignore = handles[0].release();
 }
 
@@ -945,13 +945,7 @@ TEST_F(ProcessUtilTest, GetAppOutputWithExitCode) {
   command.AppendArg("-x");
   command.AppendArg(NumberToString(kExpectedExitCode));
   command.AppendArg(kEchoMessage2);
-#if BUILDFLAG(IS_WIN)
-  // On Windows, anything that quits with a nonzero status code is handled as a
-  // "crash", so just ignore GetAppOutputWithExitCode's return value.
-  GetAppOutputWithExitCode(command, &output, &exit_code);
-#elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
   EXPECT_TRUE(GetAppOutputWithExitCode(command, &output, &exit_code));
-#endif
   EXPECT_EQ(kEchoMessage2, output);
   EXPECT_EQ(kExpectedExitCode, exit_code);
 }
@@ -1362,18 +1356,17 @@ std::string TestLaunchProcess(const CommandLine& cmdline,
   EXPECT_TRUE(LaunchProcess(cmdline, options).IsValid());
   write_pipe.Close();
 
-  char buf[512];
-  int n = UNSAFE_TODO(read_pipe.ReadAtCurrentPos(buf, sizeof(buf)));
+  uint8_t buf[512];
+  std::optional<size_t> n_opt = read_pipe.ReadAtCurrentPos(buf);
 #if BUILDFLAG(IS_WIN)
   // Closed pipes fail with ERROR_BROKEN_PIPE on Windows, rather than
   // successfully reporting EOF.
-  if (n < 0 && GetLastError() == ERROR_BROKEN_PIPE) {
-    n = 0;
+  if (!n_opt.has_value() && GetLastError() == ERROR_BROKEN_PIPE) {
+    n_opt = 0;
   }
 #endif  // BUILDFLAG(IS_WIN)
-  PCHECK(n >= 0);
-
-  return std::string(buf, n);
+  PCHECK(n_opt.has_value());
+  return std::string(as_string_view(span(buf).first(n_opt.value())));
 }
 
 const char kLargeString[] =

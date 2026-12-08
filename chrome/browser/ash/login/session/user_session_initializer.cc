@@ -7,6 +7,7 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/system/media/media_notification_provider.h"
+#include "base/check_deref.h"
 #include "base/debug/crash_logging.h"
 #include "base/files/file_util.h"
 #include "base/path_service.h"
@@ -60,7 +61,6 @@
 #include "chromeos/ash/components/install_attributes/install_attributes.h"
 #include "chromeos/ash/components/network/network_cert_loader.h"
 #include "chromeos/ash/components/peripheral_notification/peripheral_notification_manager.h"
-#include "chromeos/ash/components/scalable_iph/scalable_iph_factory.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/services/cros_safety/cros_safety_service.h"
 #include "chromeos/constants/chromeos_features.h"
@@ -131,13 +131,19 @@ void OnGotNSSCertDatabaseForUser(net::NSSCertDatabase* database) {
 
 }  // namespace
 
-UserSessionInitializer::UserSessionInitializer() {
+UserSessionInitializer::UserSessionInitializer(
+    PrefService* local_state,
+    session_manager::SessionManager* session_manager)
+    : local_state_(CHECK_DEREF(local_state)) {
+  CHECK(session_manager);
   DCHECK(!g_instance);
   g_instance = this;
+  session_manager_observation_.Observe(session_manager);
 }
 
 UserSessionInitializer::~UserSessionInitializer() {
   DCHECK(g_instance);
+  session_manager_observation_.Reset();
   g_instance = nullptr;
 }
 
@@ -213,11 +219,8 @@ void UserSessionInitializer::InitRlz(Profile* profile) {
   // if it is empty.  The latter is to correct a problem in older builds where
   // an empty brand code would be persisted if the first login after OOBE was
   // a guest session.
-  if (!g_browser_process->local_state()->HasPrefPath(::prefs::kRLZBrand) ||
-      g_browser_process->local_state()
-          ->GetValue(::prefs::kRLZBrand)
-          .GetString()
-          .empty()) {
+  if (!local_state_->HasPrefPath(::prefs::kRLZBrand) ||
+      local_state_->GetValue(::prefs::kRLZBrand).GetString().empty()) {
     // Read brand code asynchronously from an OEM data and repost ourselves.
     google_brand::chromeos::InitBrand(base::BindOnce(
         &UserSessionInitializer::InitRlz, weak_factory_.GetWeakPtr(), profile));
@@ -250,14 +253,11 @@ void UserSessionInitializer::InitializeCerts(Profile* profile) {
                        base::BindPostTaskToCurrentDefault(
                            base::BindOnce(&OnGotNSSCertDatabaseForUser))));
 
-    if (base::FeatureList::IsEnabled(
-            ::features::kEnableCertManagementUIV2Write)) {
-      net::ServerCertificateDatabaseService* user_cert_db =
-          net::ServerCertificateDatabaseServiceFactory::GetForBrowserContext(
-              profile);
-      CHECK(user_cert_db);
-      NetworkCertLoader::Get()->SetUserServerCertDatabaseService(user_cert_db);
-    }
+    net::ServerCertificateDatabaseService* user_cert_db =
+        net::ServerCertificateDatabaseServiceFactory::GetForBrowserContext(
+            profile);
+    CHECK(user_cert_db);
+    NetworkCertLoader::Get()->SetUserServerCertDatabaseService(user_cert_db);
   }
 }
 
@@ -289,22 +289,11 @@ void UserSessionInitializer::InitializePrimaryProfileServices(
   arc::ArcServiceLauncher::Get()->OnPrimaryUserProfilePrepared(profile);
   guest_os::GuestOsSessionTrackerFactory::GetForProfile(profile);
 
-  crostini::CrostiniManager* crostini_manager =
-      crostini::CrostiniManager::GetForProfile(profile);
-  if (crostini_manager)
-    crostini_manager->MaybeUpdateCrostini();
-
   if (::captions::IsLiveCaptionFeatureSupported()) {
     SystemLiveCaptionServiceFactory::GetInstance()->GetForProfile(profile);
   }
 
   g_browser_process->platform_part()->InitializePrimaryProfileServices(profile);
-}
-
-void UserSessionInitializer::InitializeScalableIph(Profile* profile) {
-  ScalableIphFactory* scalable_iph_factory = ScalableIphFactory::GetInstance();
-  CHECK(scalable_iph_factory);
-  scalable_iph_factory->InitializeServiceForBrowserContext(profile);
 }
 
 void UserSessionInitializer::OnUserSessionStarted(bool is_primary_user) {
@@ -329,8 +318,7 @@ void UserSessionInitializer::OnUserSessionStarted(bool is_primary_user) {
     BocaManagerFactory::GetInstance()->GetForProfile(profile);
   }
 
-  screen_ai::dlc_installer::ManageInstallation(
-      g_browser_process->local_state());
+  screen_ai::dlc_installer::ManageInstallation(&local_state_.get());
 
   if (is_primary_user) {
     DCHECK_EQ(primary_profile_, profile);
@@ -342,10 +330,6 @@ void UserSessionInitializer::OnUserSessionStarted(bool is_primary_user) {
     // primary profile.
     phonehub::PhoneHubManagerFactory::GetForProfile(profile);
     eche_app::EcheAppManagerFactory::GetForProfile(profile);
-
-    // `ScalableIph` depends on `PhoneHubManager`. Initialize after
-    // `PhoneHubManager`.
-    InitializeScalableIph(profile);
 
     plugin_vm::PluginVmManager* plugin_vm_manager =
         plugin_vm::PluginVmManagerFactory::GetForProfile(primary_profile_);
@@ -374,10 +358,7 @@ void UserSessionInitializer::OnUserSessionStarted(bool is_primary_user) {
     }
 
     CrasAudioHandler::Get()->RefreshHfpMicSrState();
-
-    if (base::FeatureList::IsEnabled(ash::features::kShowSpatialAudioToggle)) {
-      CrasAudioHandler::Get()->RefreshSpatialAudioState();
-    }
+    CrasAudioHandler::Get()->RefreshSpatialAudioState();
   }
 }
 
@@ -400,9 +381,7 @@ void UserSessionInitializer::OnProfileWillBeDestroyed(Profile* profile) {
   cros_safety_service_.reset();
 
   if (NetworkCertLoader::IsInitialized() &&
-      base::SysInfo::IsRunningOnChromeOS() &&
-      base::FeatureList::IsEnabled(
-          ::features::kEnableCertManagementUIV2Write)) {
+      base::SysInfo::IsRunningOnChromeOS()) {
     NetworkCertLoader::Get()->SetUserServerCertDatabaseService(nullptr);
   }
 }
@@ -410,10 +389,7 @@ void UserSessionInitializer::OnProfileWillBeDestroyed(Profile* profile) {
 void UserSessionInitializer::PreStartSession(bool is_primary_session) {
   if (is_primary_session) {
     NetworkCertLoader::Get()->MarkUserNSSDBWillBeInitialized();
-    if (base::FeatureList::IsEnabled(
-            ::features::kEnableCertManagementUIV2Write)) {
-      NetworkCertLoader::Get()->MarkUserServerCertDatabaseWillBeInitialized();
-    }
+    NetworkCertLoader::Get()->MarkUserServerCertDatabaseWillBeInitialized();
   }
 }
 
@@ -441,16 +417,15 @@ void UserSessionInitializer::InitRlzImpl(Profile* profile,
   //     sessions have ever been used on this device. This is the only
   //     situation where the enrollment state is NOT KNOWN at this point.
 
-  PrefService* local_state = g_browser_process->local_state();
   if (params.disabled || (profile->IsGuestSession() &&
                           !InstallAttributes::Get()->IsDeviceLocked())) {
     // Empty brand code means an organic install (no RLZ pings are sent).
     google_brand::chromeos::ClearBrandForCurrentSession();
   }
-  if (params.disabled != local_state->GetBoolean(::prefs::kRLZDisabled)) {
+  if (params.disabled != local_state_->GetBoolean(::prefs::kRLZDisabled)) {
     // When switching to RLZ enabled/disabled state, clear all recorded events.
     rlz::RLZTracker::ClearRlzState();
-    local_state->SetBoolean(::prefs::kRLZDisabled, params.disabled);
+    local_state_->SetBoolean(::prefs::kRLZDisabled, params.disabled);
   }
   // Init the RLZ library.
   int ping_delay =

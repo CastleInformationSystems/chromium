@@ -19,7 +19,7 @@
 #include "third_party/blink/public/common/mediastream/media_stream_request.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom-shared.h"
 #include "ui/gfx/geometry/rect.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 
 namespace content {
 
@@ -100,7 +100,6 @@ class CONTENT_EXPORT MediaStreamUIProxy {
   virtual void OnRegionCaptureRectChanged(
       const std::optional<gfx::Rect>& region_capture_rect);
 
-#if !BUILDFLAG(IS_ANDROID)
   // Determines whether the captured display surface represented by |media_id|
   // should be focused or not.
   // Only the first call to this method on a given object has an effect; the
@@ -115,7 +114,6 @@ class CONTENT_EXPORT MediaStreamUIProxy {
                         bool focus,
                         bool is_from_microtask,
                         bool is_from_timer);
-#endif
 
  protected:
   explicit MediaStreamUIProxy(RenderFrameHostDelegate* test_render_delegate);
@@ -157,7 +155,7 @@ class CONTENT_EXPORT FakeMediaStreamUIProxy : public MediaStreamUIProxy {
 
   ~FakeMediaStreamUIProxy() override;
 
-  void SetAvailableDevices(const blink::MediaStreamDevices& devices);
+  void AddAvailableDevices(const blink::MediaStreamDevices& devices);
   void SetMicAccess(bool access);
   void SetCameraAccess(bool access);
   void SetAudioShare(bool audio_share);

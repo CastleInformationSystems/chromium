@@ -4,11 +4,14 @@
 
 #include "chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.h"
 
+#include <array>
 #include <tuple>
 
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
+#include "base/no_destructor.h"
+#include "base/strings/strcat.h"
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
 #include "base/test/icu_test_util.h"
@@ -24,16 +27,19 @@
 #include "chrome/browser/first_party_sets/scoped_mock_first_party_sets_handler.h"
 #include "chrome/browser/policy/policy_test_utils.h"
 #include "chrome/browser/privacy_sandbox/mock_privacy_sandbox_service.h"
+#include "chrome/browser/privacy_sandbox/notice/mocks/mock_notice_service.h"
+#include "chrome/browser/privacy_sandbox/notice/notice.mojom.h"
+#include "chrome/browser/privacy_sandbox/notice/notice_model.h"
+#include "chrome/browser/privacy_sandbox/notice/notice_service_factory.h"
 #include "chrome/browser/privacy_sandbox/privacy_sandbox_countries.h"
 #include "chrome/browser/privacy_sandbox/privacy_sandbox_service_factory.h"
 #include "chrome/browser/privacy_sandbox/privacy_sandbox_settings_factory.h"
-#include "chrome/browser/privacy_sandbox/tracking_protection_settings_factory.h"
+#include "chrome/browser/privacy_sandbox/profile_bucket_metrics.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/fake_profile_manager.h"
-#include "chrome/test/base/scoped_testing_local_state.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
@@ -45,18 +51,18 @@
 #include "components/content_settings/core/common/pref_names.h"
 #include "components/content_settings/core/test/content_settings_mock_provider.h"
 #include "components/content_settings/core/test/content_settings_test_utils.h"
+#include "components/keyed_service/core/keyed_service.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/policy/core/common/mock_policy_service.h"
 #include "components/policy/policy_constants.h"
+#include "components/prefs/pref_service.h"
 #include "components/privacy_sandbox/mock_privacy_sandbox_settings.h"
 #include "components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.h"
 #include "components/privacy_sandbox/privacy_sandbox_attestations/scoped_privacy_sandbox_attestations.h"
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
-#include "components/privacy_sandbox/privacy_sandbox_notice_constants.h"
 #include "components/privacy_sandbox/privacy_sandbox_prefs.h"
 #include "components/privacy_sandbox/privacy_sandbox_settings_impl.h"
 #include "components/privacy_sandbox/privacy_sandbox_test_util.h"
-#include "components/privacy_sandbox/tracking_protection_settings.h"
 #include "components/profile_metrics/browser_profile_type.h"
 #include "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
 #include "components/signin/public/identity_manager/account_info.h"
@@ -95,24 +101,33 @@
 namespace {
 using ::browsing_topics::Topic;
 using ::privacy_sandbox::CanonicalTopic;
-using ::testing::ElementsAre;
+
 using PromptAction = ::PrivacySandboxService::PromptAction;
 using PromptSuppressedReason = ::PrivacySandboxService::PromptSuppressedReason;
 using PromptType = ::PrivacySandboxService::PromptType;
+using EligibilityLevel = ::privacy_sandbox::EligibilityLevel;
 using SurfaceType = ::PrivacySandboxService::SurfaceType;
-using PrimaryAccountUserGroups =
-    ::PrivacySandboxService::PrimaryAccountUserGroups;
-using FakeNoticePromptSuppressionReason =
-    ::PrivacySandboxService::FakeNoticePromptSuppressionReason;
+using NoticeSurfaceType = ::privacy_sandbox::SurfaceType;
+using ::testing::Combine;
+using ::testing::ElementsAre;
+using ::testing::Eq;
+using ::testing::NiceMock;
+using ::testing::Pair;
+using ::testing::ValuesIn;
+
+using Notice = privacy_sandbox::notice::mojom::PrivacySandboxNotice;
+using NoticeEvent = privacy_sandbox::notice::mojom::PrivacySandboxNoticeEvent;
 
 using enum privacy_sandbox_test_util::StateKey;
 using enum privacy_sandbox_test_util::InputKey;
 using enum privacy_sandbox_test_util::OutputKey;
+using enum PrivacySandboxService::PromptAction;
 
 using privacy_sandbox_test_util::InputKey;
 using privacy_sandbox_test_util::OutputKey;
 using privacy_sandbox_test_util::StateKey;
 
+using privacy_sandbox::notice::mojom::PrivacySandboxNoticeEvent;
 using privacy_sandbox_test_util::MultipleInputKeys;
 using privacy_sandbox_test_util::MultipleOutputKeys;
 using privacy_sandbox_test_util::MultipleStateKeys;
@@ -122,11 +137,17 @@ using privacy_sandbox_test_util::TestInput;
 using privacy_sandbox_test_util::TestOutput;
 using privacy_sandbox_test_util::TestState;
 
-const char kFirstPartySetsStateHistogram[] = "Settings.FirstPartySets.State";
-const char kDefaultProfileUsername[] = "user@gmail.com";
-const char kTestEmail[] = "test@test.com";
+constexpr char kFirstPartySetsStateHistogram[] =
+    "Settings.FirstPartySets.State";
+constexpr char kTrackingProtectionStateHistogram[] =
+    "Settings.TrackingProtection.Enabled";
+constexpr char kDefaultProfileUsername[] = "user@gmail.com";
+constexpr char kTestEmail[] = "test@test.com";
 
-const base::Version kRelatedWebsiteSetsVersion("1.2.3");
+const base::Version& GetRelatedWebsiteSetsVersion() {
+  static const base::NoDestructor<base::Version> kVersion("1.2.3");
+  return *kVersion;
+}
 
 constexpr int kTestTaxonomyVersion = 1;
 
@@ -192,6 +213,13 @@ class TestInterestGroupManager : public content::InterestGroupManager {
   }
   void RemoveInterestGroupsByDataKey(InterestGroupDataKey data_key,
                                      base::OnceClosure callback) override {
+    NOTREACHED();
+  }
+  void AddTrustedServerKeysDebugOverride(
+      TrustedServerAPIType api,
+      const url::Origin& coordinator,
+      std::string serialized_keys,
+      base::OnceCallback<void(std::optional<std::string>)> callback) override {
     NOTREACHED();
   }
 
@@ -314,8 +342,6 @@ class PrivacySandboxServiceTest : public testing::Test {
             base::test::TaskEnvironment::TimeSource::MOCK_TIME),
         scoped_attestations_(
             privacy_sandbox::PrivacySandboxAttestations::CreateForTesting()) {
-    notice_storage_ =
-        std::make_unique<privacy_sandbox::PrivacySandboxNoticeStorage>();
     CreateDefaultProfile();
     first_party_sets_policy_service_ =
         std::make_unique<first_party_sets::FirstPartySetsPolicyService>(
@@ -333,11 +359,16 @@ class PrivacySandboxServiceTest : public testing::Test {
     first_party_sets_policy_service_->ResetForTesting();
   }
 
+  void TearDown() override {
+    privacy_sandbox_service_->Shutdown();
+    privacy_sandbox_service_ = nullptr;
+  }
+
   virtual void InitializeFeaturesBeforeStart() {}
 
   void CreateDefaultProfile() {
     default_profile_manager_ = std::make_unique<TestingProfileManager>(
-        TestingBrowserProcess::GetGlobal(), &local_state_);
+        TestingBrowserProcess::GetGlobal());
     ASSERT_TRUE(default_profile_manager_->SetUp());
 
     default_profile_ = default_profile_manager_->CreateTestingProfile(
@@ -419,7 +450,10 @@ class PrivacySandboxServiceTest : public testing::Test {
     // `CreateService` is sometimes called twice, or more in a tests.
     // Previous instances must be destroyed in the opposite order of their
     // construction.
-    privacy_sandbox_service_.reset();
+    if (privacy_sandbox_service_) {
+      privacy_sandbox_service_->Shutdown();
+      privacy_sandbox_service_ = nullptr;
+    }
 
     auto mock_delegate = CreateMockDelegate();
     mock_delegate_ = mock_delegate.get();
@@ -429,13 +463,14 @@ class PrivacySandboxServiceTest : public testing::Test {
     privacy_sandbox_settings_ =
         std::make_unique<privacy_sandbox::PrivacySandboxSettingsImpl>(
             std::move(mock_delegate), host_content_settings_map(),
-            cookie_settings(), tracking_protection_settings(), prefs());
-    privacy_sandbox_service_ = std::make_unique<PrivacySandboxServiceImpl>(
-        profile(), privacy_sandbox_settings(), tracking_protection_settings(),
-        cookie_settings(), profile()->GetPrefs(), test_interest_group_manager(),
-        GetProfileType(), browsing_data_remover(), host_content_settings_map(),
-        mock_browsing_topics_service(), first_party_sets_policy_service(),
-        mock_privacy_sandbox_countries());
+            cookie_settings(), prefs());
+
+    privacy_sandbox_service_ =
+        PrivacySandboxServiceFactory::GetInstance()
+            ->SetTestingSubclassFactoryAndUse(
+                profile(),
+                base::BindOnce(&PrivacySandboxServiceTest::BuildTestService,
+                               base::Unretained(this)));
   }
 
   virtual profile_metrics::BrowserProfileType GetProfileType() {
@@ -468,7 +503,9 @@ class PrivacySandboxServiceTest : public testing::Test {
         managed_provider_raw, TestCase(test_state, test_input, test_output));
   }
 
-  PrefService* local_state() { return local_state_.Get(); }
+  PrefService* local_state() {
+    return TestingBrowserProcess::GetGlobal()->local_state();
+  }
   TestingProfile* profile() { return default_profile_; }
   PrivacySandboxServiceImpl* privacy_sandbox_service() {
     return privacy_sandbox_service_.get();
@@ -485,9 +522,6 @@ class PrivacySandboxServiceTest : public testing::Test {
   }
   content_settings::CookieSettings* cookie_settings() {
     return CookieSettingsFactory::GetForProfile(profile()).get();
-  }
-  privacy_sandbox::TrackingProtectionSettings* tracking_protection_settings() {
-    return TrackingProtectionSettingsFactory::GetForProfile(profile());
   }
   TestInterestGroupManager* test_interest_group_manager() {
     return &test_interest_group_manager_;
@@ -515,6 +549,20 @@ class PrivacySandboxServiceTest : public testing::Test {
     return mock_privacy_sandbox_countries_.get();
   }
 
+  void MoveToEEA() {
+    ON_CALL(*mock_privacy_sandbox_countries(), IsConsentCountry())
+        .WillByDefault(testing::Return(true));
+    ON_CALL(*mock_privacy_sandbox_countries(), IsRestOfWorldCountry())
+        .WillByDefault(testing::Return(false));
+  }
+
+  void MoveToROW() {
+    ON_CALL(*mock_privacy_sandbox_countries(), IsConsentCountry())
+        .WillByDefault(testing::Return(false));
+    ON_CALL(*mock_privacy_sandbox_countries(), IsRestOfWorldCountry())
+        .WillByDefault(testing::Return(true));
+  }
+
   base::HistogramTester* histogram_tester() { return &histogram_tester_; }
 
   content::BrowserTaskEnvironment* browser_task_environment() {
@@ -523,16 +571,22 @@ class PrivacySandboxServiceTest : public testing::Test {
 
  protected:
   base::HistogramTester histogram_tester_;
-  std::unique_ptr<privacy_sandbox::PrivacySandboxNoticeStorage> notice_storage_;
 
  private:
+  std::unique_ptr<PrivacySandboxServiceImpl> BuildTestService(
+      content::BrowserContext* context) {
+    return std::make_unique<PrivacySandboxServiceImpl>(
+        profile(), privacy_sandbox_settings(), cookie_settings(),
+        profile()->GetPrefs(), test_interest_group_manager(), GetProfileType(),
+        browsing_data_remover(), host_content_settings_map(),
+        mock_browsing_topics_service(), first_party_sets_policy_service(),
+        mock_privacy_sandbox_countries());
+  }
+
   content::BrowserTaskEnvironment browser_task_environment_;
 
   // In production, ProfileManager is created much earlier than Profile
-  // creation. Some of the tests using this fixture needs local_state,
-  // so instead of let TestingProfileManager generate it, we instantiate
-  // it independently.
-  ScopedTestingLocalState local_state_{TestingBrowserProcess::GetGlobal()};
+  // creation.
   std::unique_ptr<TestingProfileManager> default_profile_manager_;
   raw_ptr<TestingProfile> default_profile_;
   std::unique_ptr<IdentityTestEnvironmentProfileAdaptor>
@@ -556,7 +610,7 @@ class PrivacySandboxServiceTest : public testing::Test {
       mock_delegate_;  // Owned by |privacy_sandbox_settings_|.
   privacy_sandbox::ScopedPrivacySandboxAttestations scoped_attestations_;
 
-  std::unique_ptr<PrivacySandboxServiceImpl> privacy_sandbox_service_;
+  raw_ptr<PrivacySandboxServiceImpl> privacy_sandbox_service_ = nullptr;
 };
 
 // Params correspond to (IsFeatureOn, IsConsentCountry, ExpectedResult).
@@ -566,13 +620,14 @@ class PrivacySandboxPrivacyGuideShouldShowAdTopicsTest
 
 TEST_P(PrivacySandboxPrivacyGuideShouldShowAdTopicsTest,
        ShownAccordingToConsentCountryAndFeature) {
-  bool is_feature_on = static_cast<bool>(std::get<0>(GetParam()));
-  bool is_consent_country = static_cast<bool>(std::get<1>(GetParam()));
-  bool result = static_cast<bool>(std::get<2>(GetParam()));
+  auto [is_feature_on, is_consent_country, result] = GetParam();
 
   feature_list()->Reset();
   if (is_feature_on) {
     feature_list()->InitAndEnableFeature(
+        privacy_sandbox::kPrivacySandboxAdTopicsContentParity);
+  } else {
+    feature_list()->InitAndDisableFeature(
         privacy_sandbox::kPrivacySandboxAdTopicsContentParity);
   }
 
@@ -733,16 +788,6 @@ TEST_F(PrivacySandboxServiceTest, GetFledgeBlockedEtldPlusOne) {
   EXPECT_EQ(returned_sites[1], sites[2]);
 }
 
-TEST_F(PrivacySandboxServiceTest, HistogramsAreEmptyOnStartup) {
-  const std::string histograms = histogram_tester_.GetAllHistogramsRecorded();
-  for (const auto& notice_name : privacy_sandbox::kPrivacySandboxNoticeNames) {
-    EXPECT_THAT(
-        histograms,
-        testing::Not(testing::AnyOf(base::StrCat(
-            {"PrivacySandbox.Notice.NoticeStartupState.", notice_name}))));
-  }
-}
-
 TEST_F(PrivacySandboxServiceTest, PromptActionsUMAActions) {
   base::UserActionTester user_action_tester;
 
@@ -750,62 +795,62 @@ TEST_F(PrivacySandboxServiceTest, PromptActionsUMAActions) {
   feature_list()->InitAndEnableFeatureWithParameters(
       privacy_sandbox::kPrivacySandboxSettings4,
       {{privacy_sandbox::kPrivacySandboxSettings4NoticeRequiredName, "true"}});
-  privacy_sandbox_service()->PromptActionOccurred(PromptAction::kNoticeShown,
+  privacy_sandbox_service()->PromptActionOccurred(kNoticeShown,
                                                   SurfaceType::kDesktop);
   EXPECT_EQ(
       user_action_tester.GetActionCount("Settings.PrivacySandbox.Notice.Shown"),
       1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeOpenSettings, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kNoticeOpenSettings,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Notice.OpenedSettings"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeAcknowledge, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kNoticeAcknowledge,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Notice.Acknowledged"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(PromptAction::kNoticeDismiss,
+  privacy_sandbox_service()->PromptActionOccurred(kNoticeDismiss,
                                                   SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Notice.Dismissed"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeClosedNoInteraction, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kNoticeClosedNoInteraction,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Notice.ClosedNoInteraction"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeLearnMore, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kNoticeLearnMore,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Notice.LearnMore"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeMoreInfoOpened, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kNoticeMoreInfoOpened,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Notice.LearnMoreExpanded"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeMoreInfoClosed, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kNoticeMoreInfoClosed,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Notice.LearnMoreClosed"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kConsentMoreButtonClicked, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kConsentMoreButtonClicked,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Consent.MoreButtonClicked"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeMoreButtonClicked, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kNoticeMoreButtonClicked,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Notice.MoreButtonClicked"),
             1);
@@ -813,30 +858,28 @@ TEST_F(PrivacySandboxServiceTest, PromptActionsUMAActions) {
   // Site Suggested Ads & Ads Measurement more info dropdown prompt actions part
   // of Ads API UX Enhancements.
   privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeSiteSuggestedAdsMoreInfoOpened,
-      SurfaceType::kDesktop);
+      kNoticeSiteSuggestedAdsMoreInfoOpened, SurfaceType::kDesktop);
   EXPECT_EQ(
       user_action_tester.GetActionCount(
           "Settings.PrivacySandbox.Notice.SiteSuggestedAdsLearnMoreExpanded"),
       1);
 
   privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeSiteSuggestedAdsMoreInfoClosed,
-      SurfaceType::kDesktop);
+      kNoticeSiteSuggestedAdsMoreInfoClosed, SurfaceType::kDesktop);
   EXPECT_EQ(
       user_action_tester.GetActionCount(
           "Settings.PrivacySandbox.Notice.SiteSuggestedAdsLearnMoreClosed"),
       1);
 
   privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeAdsMeasurementMoreInfoOpened, SurfaceType::kDesktop);
+      kNoticeAdsMeasurementMoreInfoOpened, SurfaceType::kDesktop);
   EXPECT_EQ(
       user_action_tester.GetActionCount(
           "Settings.PrivacySandbox.Notice.AdsMeasurementLearnMoreExpanded"),
       1);
 
   privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kNoticeAdsMeasurementMoreInfoClosed, SurfaceType::kDesktop);
+      kNoticeAdsMeasurementMoreInfoClosed, SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Notice.AdsMeasurementLearnMoreClosed"),
             1);
@@ -846,44 +889,44 @@ TEST_F(PrivacySandboxServiceTest, PromptActionsUMAActions) {
       privacy_sandbox::kPrivacySandboxSettings4,
       {{privacy_sandbox::kPrivacySandboxSettings4ConsentRequiredName, "true"}});
 
-  privacy_sandbox_service()->PromptActionOccurred(PromptAction::kConsentShown,
+  privacy_sandbox_service()->PromptActionOccurred(kConsentShown,
                                                   SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Consent.Shown"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kConsentAccepted, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kConsentAccepted,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Consent.Accepted"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kConsentDeclined, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kConsentDeclined,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Consent.Declined"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kConsentMoreInfoOpened, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kConsentMoreInfoOpened,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Consent.LearnMoreExpanded"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kPrivacyPolicyLinkClicked, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kPrivacyPolicyLinkClicked,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Consent.PrivacyPolicyLinkClicked"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kConsentMoreInfoClosed, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kConsentMoreInfoClosed,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Consent.LearnMoreClosed"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kConsentClosedNoDecision, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kConsentClosedNoDecision,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.Consent.ClosedNoInteraction"),
             1);
@@ -895,33 +938,32 @@ TEST_F(PrivacySandboxServiceTest, PromptActionsUMAActions) {
        {privacy_sandbox::kPrivacySandboxSettings4RestrictedNoticeName,
         "true"}});
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kRestrictedNoticeOpenSettings, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kRestrictedNoticeOpenSettings,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.RestrictedNotice.OpenedSettings"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kRestrictedNoticeAcknowledge, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kRestrictedNoticeAcknowledge,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.RestrictedNotice.Acknowledged"),
             1);
 
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kRestrictedNoticeShown, SurfaceType::kDesktop);
+  privacy_sandbox_service()->PromptActionOccurred(kRestrictedNoticeShown,
+                                                  SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.RestrictedNotice.Shown"),
             1);
 
   privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kRestrictedNoticeClosedNoInteraction,
-      SurfaceType::kDesktop);
+      kRestrictedNoticeClosedNoInteraction, SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.RestrictedNotice.ClosedNoInteraction"),
             1);
 
   privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kRestrictedNoticeMoreButtonClicked, SurfaceType::kDesktop);
+      kRestrictedNoticeMoreButtonClicked, SurfaceType::kDesktop);
   EXPECT_EQ(user_action_tester.GetActionCount(
                 "Settings.PrivacySandbox.RestrictedNotice.MoreButtonClicked"),
             1);
@@ -1194,512 +1236,13 @@ TEST_F(PrivacySandboxServiceTest, TestFakeTopics) {
   }
 }
 
-using PrivacySandboxDarkLaunchMetrics = PrivacySandboxServiceTest;
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       IdentityManagerHistogramSkippedForNonRegularProfile) {
-  base::HistogramTester histogram_tester;
-  SetProfileType(profile_metrics::BrowserProfileType::kGuest);
-  CreateService();
-  histogram_tester.ExpectTotalCount(
-      "PrivacySandbox.DarkLaunch.IdentityManagerSuccess", 0);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       IdentityManagerHistogramEmittedForRegularProfile) {
-  base::HistogramTester histogram_tester;
-  SetProfileType(profile_metrics::BrowserProfileType::kRegular);
-  CreateService();
-  histogram_tester.ExpectTotalCount(
-      "PrivacySandbox.DarkLaunch.IdentityManagerSuccess", 1);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       NoDarkLaunchStartupMetricsIfNotRegularProfile) {
-  SetProfileType(profile_metrics::BrowserProfileType::kIncognito);
-  CreateService();
-  base::HistogramTester histogram_tester;
-  privacy_sandbox_service()->GetRequiredPromptType(
-      PrivacySandboxService::SurfaceType::kDesktop);
-  histogram_tester.ExpectTotalCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.PrimaryAccountOnStartup", 0);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       NoDarkLaunchStartupMetricsOnSubsequentGetRequiredPromptCalls) {
-  privacy_sandbox_service()->GetRequiredPromptType(
-      PrivacySandboxService::SurfaceType::kDesktop);
-  base::HistogramTester histogram_tester;
-  privacy_sandbox_service()->GetRequiredPromptType(
-      PrivacySandboxService::SurfaceType::kDesktop);
-  histogram_tester.ExpectTotalCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.PrimaryAccountOnStartup", 0);
-}
-
-#if !BUILDFLAG(IS_CHROMEOS)
-TEST_F(PrivacySandboxDarkLaunchMetrics, PrimaryAccountSignedOutOnStartup) {
-  // First GetRequiredPromptType call triggers startup histograms
-  privacy_sandbox_service()->GetRequiredPromptType(
-      PrivacySandboxService::SurfaceType::kDesktop);
-
-  const std::string histograms = histogram_tester()->GetAllHistogramsRecorded();
-
-  EXPECT_THAT(prefs()->GetTime(prefs::kPrivacySandboxFakeNoticeFirstSignInTime),
-              base::Time());
-  EXPECT_THAT(
-      histograms,
-      testing::Not(testing::AnyOf(
-          "PrivacySandbox.DarkLaunch.Profile_1.ProfileSignInDuration")));
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.PrimaryAccountOnStartup",
-      PrimaryAccountUserGroups::kSignedOut, 1);
-}
-#endif  // !BUILDFLAG(IS_CHROMEOS)
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       PrimaryAccountSignedInCapabilityUnknownOnStartup) {
-  EnableSignIn();
-  // First GetRequiredPromptType call triggers startup histograms
-  privacy_sandbox_service()->GetRequiredPromptType(
-      PrivacySandboxService::SurfaceType::kDesktop);
-
-  EXPECT_THAT(prefs()->GetTime(prefs::kPrivacySandboxFakeNoticeFirstSignInTime),
-              testing::Not(base::Time()));
-  const std::string histograms = histogram_tester()->GetAllHistogramsRecorded();
-  EXPECT_THAT(histograms,
-              testing::ContainsRegex(
-                  "PrivacySandbox.DarkLaunch.Profile_1.ProfileSignInDuration"));
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.PrimaryAccountOnStartup",
-      PrimaryAccountUserGroups::kSignedInCapabilityUnknown, 1);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       PrimaryAccountSignedInCapabilityFalseOnStartup) {
-  EnableSignInU18();
-  // First GetRequiredPromptType call triggers startup histograms
-  privacy_sandbox_service()->GetRequiredPromptType(
-      PrivacySandboxService::SurfaceType::kDesktop);
-
-  EXPECT_THAT(prefs()->GetTime(prefs::kPrivacySandboxFakeNoticeFirstSignInTime),
-              testing::Not(base::Time()));
-  const std::string histograms = histogram_tester()->GetAllHistogramsRecorded();
-  EXPECT_THAT(histograms,
-              testing::ContainsRegex(
-                  "PrivacySandbox.DarkLaunch.Profile_1.ProfileSignInDuration"));
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.PrimaryAccountOnStartup",
-      PrimaryAccountUserGroups::kSignedInCapabilityFalse, 1);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       PrimaryAccountSignedInCapabilityTrueOnStartup) {
-  EnableSignInOver18();
-  // First GetRequiredPromptType call triggers startup histograms
-  privacy_sandbox_service()->GetRequiredPromptType(
-      PrivacySandboxService::SurfaceType::kDesktop);
-
-  const std::string histograms = histogram_tester()->GetAllHistogramsRecorded();
-  EXPECT_THAT(histograms,
-              testing::ContainsRegex(
-                  "PrivacySandbox.DarkLaunch.Profile_1.ProfileSignInDuration"));
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.PrimaryAccountOnStartup",
-      PrimaryAccountUserGroups::kSignedInCapabilityTrue, 1);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       PrimaryAccountAlreadySignedInOnStartup) {
-  EnableSignInOver18();
-  prefs()->SetTime(prefs::kPrivacySandboxFakeNoticeFirstSignInTime,
-                   base::Time());
-  // Initial sign in
-  privacy_sandbox_service()->GetRequiredPromptType(
-      PrivacySandboxService::SurfaceType::kDesktop);
-
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.UnknownProfileSignInDuration", true,
-      1);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics, OnPrimaryAccountChangedSignIn) {
-  EnableSignIn();
-  const std::string histograms = histogram_tester()->GetAllHistogramsRecorded();
-  EXPECT_THAT(histograms,
-              testing::ContainsRegex(
-                  "PrivacySandbox.DarkLaunch.Profile_1.ProfileSignInDuration"));
-
-  auto sign_in_time =
-      prefs()->GetTime(prefs::kPrivacySandboxFakeNoticeFirstSignInTime);
-  EXPECT_THAT(sign_in_time, testing::Not(base::Time()));
-
-#if !BUILDFLAG(IS_CHROMEOS)
-  // Signing in again should not change the metrics.
-  SignOut();
-  EnableSignIn();
-  EXPECT_THAT(prefs()->GetTime(prefs::kPrivacySandboxFakeNoticeFirstSignInTime),
-              sign_in_time);
-#endif  // !BUILDFLAG(IS_CHROMEOS)
-}
-
-#if !BUILDFLAG(IS_CHROMEOS)
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       UserGroupTransitionsEmitMetricsSuccessfully) {
-  // kNotSet -> kSignedOut
-  // kSignedOut -> kSignedInCapabilityTrue
-  EnableSignInOver18();
-  // kSignedInCapabilityTrue -> kSignedOut -> kSignedInCapabilityFalse
-  SignOut();
-  EnableSignInU18();
-
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.UserGroups",
-      PrimaryAccountUserGroups::kSignedOut, 2);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.UserGroups",
-      PrimaryAccountUserGroups::kSignedInCapabilityTrue, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.UserGroups",
-      PrimaryAccountUserGroups::kSignedInCapabilityFalse, 1);
-}
-#endif  // !BUILDFLAG(IS_CHROMEOS)
-
-TEST_F(PrivacySandboxDarkLaunchMetrics, FakeNoticeShown) {
-  EnableSignInOver18();
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-  base::Time notice_shown = base::Time::Now();
-
-  // Advancing time by an arbitrary amount to imitate function being called
-  // multiple times at different points. The set pref should not be overridden.
-  base::TimeDelta delay = base::Seconds(15);
-  browser_task_environment()->FastForwardBy(delay);
-
-  // The prompt should only track as shown the first time.
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref.PromptShown", true, 1);
-  EXPECT_EQ(
-      prefs()->GetTime(prefs::kPrivacySandboxFakeNoticePromptShownTimeSync),
-      notice_shown);
-
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref.PromptShown", true, 1);
-  EXPECT_EQ(prefs()->GetTime(prefs::kPrivacySandboxFakeNoticePromptShownTime),
-            notice_shown);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics, FakeNoticePromptShownSince) {
-  EnableSignInOver18();
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  base::TimeDelta delay = base::Days(15);
-  browser_task_environment()->FastForwardBy(delay);
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref.PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kNoticeShownBefore, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref.PromptShownSince", 15, 1);
-
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kNoticeShownBefore, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref.PromptShownSince", 15,
-      1);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       FakeNoticeSuppressedDueToManagedProfile) {
-  prefs()->SetManagedPref(
-      prefs::kCookieControlsMode,
-      base::Value(static_cast<int>(
-          content_settings::CookieControlsMode::kBlockThirdParty)));
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref.PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kManagedDevice, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kManagedDevice, 1);
-  const std::string histograms = histogram_tester()->GetAllHistogramsRecorded();
-  EXPECT_THAT(
-      histograms,
-      testing::Not(testing::ContainsRegex(
-          "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref.PromptShown")));
-  EXPECT_EQ(
-      prefs()->GetTime(prefs::kPrivacySandboxFakeNoticePromptShownTimeSync),
-      base::Time());
-
-  EXPECT_THAT(
-      histograms,
-      testing::Not(testing::ContainsRegex(
-          "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref.PromptShown")));
-  EXPECT_EQ(prefs()->GetTime(prefs::kPrivacySandboxFakeNoticePromptShownTime),
-            base::Time());
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics, FakeNoticeSuppressedDueTo3PCBlocked) {
-  prefs()->SetUserPref(
-      prefs::kCookieControlsMode,
-      std::make_unique<base::Value>(static_cast<int>(
-          content_settings::CookieControlsMode::kBlockThirdParty)));
-  cookie_settings()->SetDefaultCookieSetting(CONTENT_SETTING_BLOCK);
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref.PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::k3PC_Blocked, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::k3PC_Blocked, 1);
-  const std::string histograms = histogram_tester()->GetAllHistogramsRecorded();
-  EXPECT_THAT(
-      histograms,
-      testing::Not(testing::ContainsRegex(
-          "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref.PromptShown")));
-  EXPECT_EQ(
-      prefs()->GetTime(prefs::kPrivacySandboxFakeNoticePromptShownTimeSync),
-      base::Time());
-
-  EXPECT_THAT(
-      histograms,
-      testing::Not(testing::ContainsRegex(
-          "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref.PromptShown")));
-  EXPECT_EQ(prefs()->GetTime(prefs::kPrivacySandboxFakeNoticePromptShownTime),
-            base::Time());
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       FakeNoticeSuppressedDueToAccountCapabilityFalse) {
-  EnableSignInU18();
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kCapabilityFalse, 1);
-
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kCapabilityFalse, 1);
-  const std::string histograms = histogram_tester()->GetAllHistogramsRecorded();
-  EXPECT_THAT(
-      histograms,
-      testing::Not(testing::ContainsRegex(
-          "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref.PromptShown")));
-  EXPECT_EQ(
-      prefs()->GetTime(prefs::kPrivacySandboxFakeNoticePromptShownTimeSync),
-      base::Time());
-
-  EXPECT_THAT(
-      histograms,
-      testing::Not(testing::ContainsRegex(
-          "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref.PromptShown")));
-  EXPECT_EQ(prefs()->GetTime(prefs::kPrivacySandboxFakeNoticePromptShownTime),
-            base::Time());
-}
-
-// Histograms should only record once if `GetRequiredPromptType` is called
-// multiple times with the same eligibility.
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       FakeNoticeMultipleSuppressionReasonsRecordOnlyOnce) {
-  // Signing in with capability true should give suppression 0.
-  EnableSignInOver18();
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  // Next time the function is called suppression should trigger already shown &
-  // we add 3pc blocking.
-  prefs()->SetUserPref(
-      prefs::kCookieControlsMode,
-      std::make_unique<base::Value>(static_cast<int>(
-          content_settings::CookieControlsMode::kBlockThirdParty)));
-  cookie_settings()->SetDefaultCookieSetting(CONTENT_SETTING_BLOCK);
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  // Call the function again with no eligibility changes.
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  // Relevant histograms should only be emitted once.
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kNoticeShownBefore, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::k3PC_Blocked, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kNoticeShownBefore, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::k3PC_Blocked, 1);
-
-  // Combined bit would be 1001.
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReasonsCombined",
-      9, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReasonsCombined",
-      9, 1);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics,
-       FakeNoticeMultipleSuppressionReasonsRecordsAgainOnceEligibilityChanges) {
-  // Signing in with capability true should give suppression 0.
-  EnableSignInOver18();
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  // Next time the function is called suppression should trigger already shown
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  // Call the function again with 3pc blocked.
-  prefs()->SetUserPref(
-      prefs::kCookieControlsMode,
-      std::make_unique<base::Value>(static_cast<int>(
-          content_settings::CookieControlsMode::kBlockThirdParty)));
-  cookie_settings()->SetDefaultCookieSetting(CONTENT_SETTING_BLOCK);
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  // Allow 3pc some histograms should be emitted again.
-  prefs()->SetUserPref(prefs::kCookieControlsMode,
-                       std::make_unique<base::Value>(static_cast<int>(
-                           content_settings::CookieControlsMode::kOff)));
-  cookie_settings()->SetDefaultCookieSetting(CONTENT_SETTING_ALLOW);
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kNoticeShownBefore, 3);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::k3PC_Blocked, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kNoticeShownBefore, 3);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::k3PC_Blocked, 1);
-
-  // Emit twice for already shown: 1000 (initial call and after allowing 3pc).
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReasonsCombined",
-      8, 2);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReasonsCombined",
-      8, 2);
-
-  // Emit once for 3pc, already shown: 1001
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReasonsCombined",
-      9, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReasonsCombined",
-      9, 1);
-}
-
-TEST_F(PrivacySandboxDarkLaunchMetrics, FakeNoticeMultipleSuppressionReasons) {
-  // U18 and 3PC Blocking
-  EnableSignInU18();
-  prefs()->SetUserPref(
-      prefs::kCookieControlsMode,
-      std::make_unique<base::Value>(static_cast<int>(
-          content_settings::CookieControlsMode::kBlockThirdParty)));
-  cookie_settings()->SetDefaultCookieSetting(CONTENT_SETTING_BLOCK);
-
-  privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop);
-
-  // Both histograms should be emitted.
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kCapabilityFalse, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::k3PC_Blocked, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::kCapabilityFalse, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReason",
-      FakeNoticePromptSuppressionReason::k3PC_Blocked, 1);
-
-  // Combined bit would be 0011.
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref."
-      "PromptSuppressionReasonsCombined",
-      3, 1);
-  histogram_tester()->ExpectBucketCount(
-      "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref."
-      "PromptSuppressionReasonsCombined",
-      3, 1);
-
-  // Prompt shown metrics should not be recorded.
-  const std::string histograms = histogram_tester()->GetAllHistogramsRecorded();
-  EXPECT_THAT(
-      histograms,
-      testing::Not(testing::ContainsRegex(
-          "PrivacySandbox.DarkLaunch.Profile_1.SyncedPref.PromptShown")));
-  EXPECT_EQ(
-      prefs()->GetTime(prefs::kPrivacySandboxFakeNoticePromptShownTimeSync),
-      base::Time());
-
-  EXPECT_THAT(
-      histograms,
-      testing::Not(testing::ContainsRegex(
-          "PrivacySandbox.DarkLaunch.Profile_1.NonSyncedPref.PromptShown")));
-  EXPECT_EQ(prefs()->GetTime(prefs::kPrivacySandboxFakeNoticePromptShownTime),
-            base::Time());
-}
-
-#if !BUILDFLAG(IS_CHROMEOS)
-TEST_F(PrivacySandboxDarkLaunchMetrics, OnPrimaryAccountChangedSignOut) {
-  EnableSignIn();
-  SignOut();
-
-  EXPECT_THAT(
-      prefs()->GetTime(prefs::kPrivacySandboxFakeNoticeFirstSignOutTime),
-      testing::Not(base::Time()));
-
-  const std::string histograms = histogram_tester()->GetAllHistogramsRecorded();
-  EXPECT_THAT(
-      histograms,
-      testing::ContainsRegex(
-          "PrivacySandbox.DarkLaunch.Profile_1.ProfileSignOutDuration"));
-}
-#endif  // !BUILDFLAG(IS_CHROMEOS)
-
 using PrivacySandboxServiceDeathTest = PrivacySandboxServiceTest;
 
 TEST_F(PrivacySandboxServiceDeathTest, TPSettingsNullExpectDeath) {
   ASSERT_DEATH(
       {
         PrivacySandboxServiceImpl(
-            profile(), privacy_sandbox_settings(),
-            /*tracking_protection_settings=*/nullptr, cookie_settings(),
+            profile(), privacy_sandbox_settings(), cookie_settings(),
             profile()->GetPrefs(), test_interest_group_manager(),
             GetProfileType(), browsing_data_remover(),
             host_content_settings_map(), mock_browsing_topics_service(),
@@ -1772,29 +1315,20 @@ TEST_F(PrivacySandboxServiceTest, RelatedWebsiteSetsDisabledMetric) {
       PrivacySandboxServiceImpl::FirstPartySetsState::kFpsDisabled, 1);
 }
 
-TEST_F(PrivacySandboxServiceTest, SampleRwsData) {
-  feature_list()->InitAndEnableFeatureWithParameters(
-      privacy_sandbox::kPrivacySandboxFirstPartySetsUI,
-      {{"use-sample-sets", "true"}});
-  prefs()->SetUserPref(
-      prefs::kCookieControlsMode,
-      std::make_unique<base::Value>(static_cast<int>(
-          content_settings::CookieControlsMode::kBlockThirdParty)));
-  prefs()->SetUserPref(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled,
-                       std::make_unique<base::Value>(true));
+class TrackingProtectionHistogramTest
+    : public PrivacySandboxServiceTest,
+      public testing::WithParamInterface<bool> {};
 
-  EXPECT_EQ(privacy_sandbox_service()->GetRelatedWebsiteSetOwnerForDisplay(
-                GURL("https://mail.google.com.au")),
-            u"google.com");
-  EXPECT_EQ(privacy_sandbox_service()->GetRelatedWebsiteSetOwnerForDisplay(
-                GURL("https://youtube.com")),
-            u"google.com");
-  EXPECT_EQ(privacy_sandbox_service()->GetRelatedWebsiteSetOwnerForDisplay(
-                GURL("https://muenchen.de")),
-            u"münchen.de");
-  EXPECT_EQ(privacy_sandbox_service()->GetRelatedWebsiteSetOwnerForDisplay(
-                GURL("https://example.com")),
-            std::nullopt);
+INSTANTIATE_TEST_SUITE_P(TrackingProtectionHistogramTest,
+                         TrackingProtectionHistogramTest,
+                         testing::Bool());
+
+TEST_P(TrackingProtectionHistogramTest, HistogramReflectsPref) {
+  base::HistogramTester histogram_tester;
+  prefs()->SetBoolean(prefs::kTrackingProtection3pcdEnabled, GetParam());
+  CreateService();
+  histogram_tester.ExpectUniqueSample(kTrackingProtectionStateHistogram,
+                                      GetParam(), 1);
 }
 
 TEST_F(PrivacySandboxServiceTest,
@@ -1803,26 +1337,20 @@ TEST_F(PrivacySandboxServiceTest,
   net::SchemefulSite primary_site(GURL("https://primary.test"));
   net::SchemefulSite associate1_site(associate1_gurl);
 
-  // Create Global First-Party Sets with the following set:
+  // Create Global RWS with the following set:
   // { primary: "https://primary.test",
   // associatedSites: ["https://associate1.test"}
   net::GlobalFirstPartySets global_sets(
-      kRelatedWebsiteSetsVersion,
+      GetRelatedWebsiteSetsVersion(),
       {
           {primary_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kPrimary,
-                                    std::nullopt)}},
+           {net::FirstPartySetEntry(primary_site, net::SiteType::kPrimary)}},
           {associate1_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated,
-                                    0)}},
+           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated)}},
       },
       {});
 
-  // Simulate 3PC are allowed while:
-  // - RWS pref is enabled
-  // - FPS UI Feature is enabled
-  feature_list()->InitWithFeatures(
-      {privacy_sandbox::kPrivacySandboxFirstPartySetsUI}, {});
+  // Simulate 3PC are allowed while RWS pref is enabled
   CreateService();
   ClearRwsUserPrefs(prefs());
   prefs()->SetUserPref(prefs::kCookieControlsMode,
@@ -1847,26 +1375,20 @@ TEST_F(
   net::SchemefulSite primary_site(GURL("https://primary.test"));
   net::SchemefulSite associate1_site(associate1_gurl);
 
-  // Create Global First-Party Sets with the following set:
+  // Create Global RWS with the following set:
   // { primary: "https://primary.test",
   // associatedSites: ["https://associate1.test"}
   net::GlobalFirstPartySets global_sets(
-      kRelatedWebsiteSetsVersion,
+      GetRelatedWebsiteSetsVersion(),
       {
           {primary_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kPrimary,
-                                    std::nullopt)}},
+           {net::FirstPartySetEntry(primary_site, net::SiteType::kPrimary)}},
           {associate1_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated,
-                                    0)}},
+           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated)}},
       },
       {});
 
-  // Simulate all cookies are blocked while:
-  // - RWS pref is enabled
-  // - FPS UI Feature is enabled
-  feature_list()->InitWithFeatures(
-      {privacy_sandbox::kPrivacySandboxFirstPartySetsUI}, {});
+  // Simulate all cookies are blocked while RWS pref is enabled
   prefs()->SetUserPref(
       prefs::kCookieControlsMode,
       std::make_unique<base::Value>(static_cast<int>(
@@ -1887,76 +1409,25 @@ TEST_F(
 }
 
 TEST_F(PrivacySandboxServiceTest,
-       GetRelatedWebsiteSetOwner_SimulatedRwsData_DisabledByFpsUiFeature) {
-  GURL associate1_gurl("https://associate1.test");
-  net::SchemefulSite primary_site(GURL("https://primary.test"));
-  net::SchemefulSite associate1_site(associate1_gurl);
-
-  // Create Global First-Party Sets with the following set:
-  // { primary: "https://primary.test",
-  // associatedSites: ["https://associate1.test"}
-  net::GlobalFirstPartySets global_sets(
-      kRelatedWebsiteSetsVersion,
-      {
-          {primary_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kPrimary,
-                                    std::nullopt)}},
-          {associate1_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated,
-                                    0)}},
-      },
-      {});
-
-  // Simulate FPS UI feature disabled while:
-  // - RWS pref is enabled
-  // - 3PC are being blocked
-  feature_list()->InitWithFeatures(
-      {}, {privacy_sandbox::kPrivacySandboxFirstPartySetsUI});
-  prefs()->SetUserPref(
-      prefs::kCookieControlsMode,
-      std::make_unique<base::Value>(static_cast<int>(
-          content_settings::CookieControlsMode::kBlockThirdParty)));
-  CreateService();
-  ClearRwsUserPrefs(prefs());
-  prefs()->SetUserPref(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled,
-                       std::make_unique<base::Value>(true));
-
-  mock_first_party_sets_handler().SetGlobalSets(global_sets.Clone());
-
-  first_party_sets_policy_service()->InitForTesting();
-
-  // We shouldn't get associate1's owner since RWS is disabled.
-  EXPECT_EQ(
-      privacy_sandbox_service()->GetRelatedWebsiteSetOwner(associate1_gurl),
-      std::nullopt);
-}
-
-TEST_F(PrivacySandboxServiceTest,
        GetRelatedWebsiteSetOwner_SimulatedRwsData_DisabledByRwsPref) {
   GURL associate1_gurl("https://associate1.test");
   net::SchemefulSite primary_site(GURL("https://primary.test"));
   net::SchemefulSite associate1_site(associate1_gurl);
 
-  // Create Global First-Party Sets with the following set:
+  // Create Global RWS with the following set:
   // { primary: "https://primary.test",
   // associatedSites: ["https://associate1.test"}
   net::GlobalFirstPartySets global_sets(
-      kRelatedWebsiteSetsVersion,
+      GetRelatedWebsiteSetsVersion(),
       {
           {primary_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kPrimary,
-                                    std::nullopt)}},
+           {net::FirstPartySetEntry(primary_site, net::SiteType::kPrimary)}},
           {associate1_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated,
-                                    0)}},
+           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated)}},
       },
       {});
 
-  // Simulate RWS pref disabled while:
-  // - FPS UI Feature is enabled
-  // - 3PC are being blocked
-  feature_list()->InitWithFeatures(
-      {privacy_sandbox::kPrivacySandboxFirstPartySetsUI}, {});
+  // Simulate RWS pref disabled while 3PC are being blocked
   prefs()->SetUserPref(
       prefs::kCookieControlsMode,
       std::make_unique<base::Value>(static_cast<int>(
@@ -1985,10 +1456,7 @@ TEST_F(PrivacySandboxServiceTest,
   net::SchemefulSite associate1_site(associate1_gurl);
   net::SchemefulSite associate2_site(associate2_gurl);
 
-  // Set up state that fully enables the First-Party Sets for UI; blocking 3PC,
-  // and enabling the FPS UI feature and the RWS enabled pref.
-  feature_list()->InitWithFeatures(
-      {privacy_sandbox::kPrivacySandboxFirstPartySetsUI}, {});
+  // Set up state for the RWS UI: block 3PC and enable the RWS pref.
   prefs()->SetUserPref(
       prefs::kCookieControlsMode,
       std::make_unique<base::Value>(static_cast<int>(
@@ -2017,10 +1485,7 @@ TEST_F(PrivacySandboxServiceTest,
   net::SchemefulSite associate1_site(associate1_gurl);
   net::SchemefulSite associate2_site(associate2_gurl);
 
-  // Set up state that fully enables the First-Party Sets for UI; blocking 3PC,
-  // and enabling the FPS UI feature and the RWS enabled pref.
-  feature_list()->InitWithFeatures(
-      {privacy_sandbox::kPrivacySandboxFirstPartySetsUI}, {});
+  // Set up state for the RWS UI: block 3PC and enable the RWS pref.
   prefs()->SetUserPref(
       prefs::kCookieControlsMode,
       std::make_unique<base::Value>(static_cast<int>(
@@ -2030,25 +1495,22 @@ TEST_F(PrivacySandboxServiceTest,
   prefs()->SetUserPref(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled,
                        std::make_unique<base::Value>(true));
 
-  // Simulate that the Global First-Party Sets are ready with the following set:
+  // Simulate that the Global RWS are ready with the following set:
   // { primary: "https://primary.test",
   // associatedSites: ["https://associate1.test", "https://associate2.test"] }
   mock_first_party_sets_handler().SetGlobalSets(net::GlobalFirstPartySets(
-      kRelatedWebsiteSetsVersion,
+      GetRelatedWebsiteSetsVersion(),
       {
           {primary_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kPrimary,
-                                    std::nullopt)}},
+           {net::FirstPartySetEntry(primary_site, net::SiteType::kPrimary)}},
           {associate1_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated,
-                                    0)}},
+           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated)}},
           {associate2_site,
-           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated,
-                                    1)}},
+           {net::FirstPartySetEntry(primary_site, net::SiteType::kAssociated)}},
       },
       {}));
 
-  // Simulate that associate2 is removed from the Global First-Party Sets for
+  // Simulate that associate2 is removed from the Global RWS for
   // this profile.
   mock_first_party_sets_handler().SetContextConfig(
       net::FirstPartySetsContextConfig::Create(
@@ -2076,11 +1538,6 @@ TEST_F(PrivacySandboxServiceTest, RwsPrefInit) {
       std::make_unique<base::Value>(static_cast<int>(
           content_settings::CookieControlsMode::kBlockThirdParty)));
 
-  // Whilst the FPS UI is not available, the pref should not be init.
-  feature_list()->InitAndDisableFeature(
-      privacy_sandbox::kPrivacySandboxFirstPartySetsUI);
-
-  CreateService();
   EXPECT_TRUE(
       prefs()->GetBoolean(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled));
   EXPECT_FALSE(prefs()->GetBoolean(
@@ -2088,11 +1545,6 @@ TEST_F(PrivacySandboxServiceTest, RwsPrefInit) {
 
   // If the UI is available, the user blocks 3PC, and the pref has not been
   // previously init, it should be.
-  ClearRwsUserPrefs(prefs());
-  feature_list()->Reset();
-  feature_list()->InitAndEnableFeature(
-      privacy_sandbox::kPrivacySandboxFirstPartySetsUI);
-
   CreateService();
   EXPECT_FALSE(
       prefs()->GetBoolean(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled));
@@ -2136,18 +1588,8 @@ TEST_F(PrivacySandboxServiceTest, RwsPrefInit) {
       prefs::kPrivacySandboxRelatedWebsiteSetsDataAccessAllowedInitialized));
 }
 
-TEST_F(PrivacySandboxServiceTest, UsesFpsSampleSetsWhenProvided) {
-  // Confirm that when the FPS sample sets are provided, they are used to answer
-  // First-Party Sets queries instead of the actual sets.
-
-  // Set up state that fully enables the First-Party Sets for UI; blocking
-  // 3PC, and enabling the FPS UI feature and the FPS enabled pref.
-  //
-  // Note: this indicates that the sample sets should be used.
-  feature_list()->InitWithFeaturesAndParameters(
-      /*enabled_features=*/{{privacy_sandbox::kPrivacySandboxFirstPartySetsUI,
-                             {{"use-sample-sets", "true"}}}},
-      /*disabled_features=*/{});
+TEST_F(PrivacySandboxServiceTest, UsesConfiguredRelatedWebsiteSets) {
+  // Set up state for the RWS UI: block 3PC and enable the RWS pref.
   prefs()->SetUserPref(
       prefs::kCookieControlsMode,
       std::make_unique<base::Value>(static_cast<int>(
@@ -2157,7 +1599,7 @@ TEST_F(PrivacySandboxServiceTest, UsesFpsSampleSetsWhenProvided) {
   prefs()->SetUserPref(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled,
                        std::make_unique<base::Value>(true));
 
-  // Simulate that the Global First-Party Sets are ready with the following
+  // Simulate that the Global RWS are ready with the following
   // set:
   // { primary: "https://youtube-primary.test",
   // associatedSites: ["https://youtube.com"]
@@ -2167,55 +1609,28 @@ TEST_F(PrivacySandboxServiceTest, UsesFpsSampleSetsWhenProvided) {
   net::SchemefulSite youtube_site(youtube_gurl);
 
   mock_first_party_sets_handler().SetGlobalSets(net::GlobalFirstPartySets(
-      kRelatedWebsiteSetsVersion,
+      GetRelatedWebsiteSetsVersion(),
       {
           {youtube_primary_site,
            {net::FirstPartySetEntry(youtube_primary_site,
-                                    net::SiteType::kPrimary, std::nullopt)}},
+                                    net::SiteType::kPrimary)}},
           {youtube_site,
            {net::FirstPartySetEntry(youtube_primary_site,
-                                    net::SiteType::kAssociated, 0)}},
+                                    net::SiteType::kAssociated)}},
       },
       {}));
 
-  // Simulate that https://google.de is moved into a new First-Party Set for
-  // this profile.
+  // Simulate that https://google.de is moved into a new RWS for this profile.
   mock_first_party_sets_handler().SetContextConfig(
       net::FirstPartySetsContextConfig::Create(
           {{net::SchemefulSite(GURL("https://google.de")),
             net::FirstPartySetEntryOverride(net::FirstPartySetEntry(
                 net::SchemefulSite(GURL("https://new-primary.test")),
-                net::SiteType::kAssociated, 0))}})
+                net::SiteType::kAssociated))}})
           .value());
 
   first_party_sets_policy_service()->InitForTesting();
 
-  // Expect queries to be resolved based on the RWS sample sets.
-  EXPECT_GT(privacy_sandbox_service()->GetSampleRelatedWebsiteSets().size(),
-            0u);
-  EXPECT_EQ(privacy_sandbox_service()->GetRelatedWebsiteSetOwner(
-                GURL("https://youtube.com")),
-            net::SchemefulSite(GURL("https://google.com")));
-  EXPECT_TRUE(privacy_sandbox_service()->IsPartOfManagedRelatedWebsiteSet(
-      net::SchemefulSite(GURL("https://googlesource.com"))));
-  EXPECT_FALSE(privacy_sandbox_service()->IsPartOfManagedRelatedWebsiteSet(
-      net::SchemefulSite(GURL("https://google.de"))));
-
-  feature_list()->Reset();
-  feature_list()->InitWithFeatures(
-      {privacy_sandbox::kPrivacySandboxFirstPartySetsUI}, {});
-  prefs()->SetUserPref(
-      prefs::kCookieControlsMode,
-      std::make_unique<base::Value>(static_cast<int>(
-          content_settings::CookieControlsMode::kBlockThirdParty)));
-  CreateService();
-  ClearRwsUserPrefs(prefs());
-  prefs()->SetUserPref(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled,
-                       std::make_unique<base::Value>(true));
-
-  // Expect queries to be resolved based on the RWS backend.
-  EXPECT_EQ(privacy_sandbox_service()->GetSampleRelatedWebsiteSets().size(),
-            0u);
   EXPECT_EQ(privacy_sandbox_service()->GetRelatedWebsiteSetOwner(youtube_gurl),
             youtube_primary_site);
   EXPECT_FALSE(privacy_sandbox_service()->IsPartOfManagedRelatedWebsiteSet(
@@ -2636,15 +2051,25 @@ TEST_F(PrivacySandboxServiceTest, RecordPrivacySandbox4StartupMetrics_APIs) {
     base::HistogramTester histogram_tester;
     prefs()->SetBoolean(prefs::kPrivacySandboxM1TopicsEnabled, true);
     privacy_sandbox_service()->RecordPrivacySandbox4StartupMetrics();
+
     histogram_tester.ExpectBucketCount("Settings.PrivacySandbox.Topics.Enabled",
                                        static_cast<int>(true),
                                        /*expected_count=*/1);
+    histogram_tester.ExpectBucketCount(
+        "Settings.PrivacySandbox.Topics.EnabledForProfile",
+        privacy_sandbox::ProfileEnabledState::kPSProfileOneEnabled,
+        /*expected_count=*/1);
 
     prefs()->SetBoolean(prefs::kPrivacySandboxM1TopicsEnabled, false);
     privacy_sandbox_service()->RecordPrivacySandbox4StartupMetrics();
+
     histogram_tester.ExpectBucketCount("Settings.PrivacySandbox.Topics.Enabled",
                                        static_cast<int>(false),
                                        /*expected_count=*/1);
+    histogram_tester.ExpectBucketCount(
+        "Settings.PrivacySandbox.Topics.EnabledForProfile",
+        privacy_sandbox::ProfileEnabledState::kPSProfileOneDisabled,
+        /*expected_count=*/1);
   }
 
   // Fledge
@@ -2652,14 +2077,25 @@ TEST_F(PrivacySandboxServiceTest, RecordPrivacySandbox4StartupMetrics_APIs) {
     base::HistogramTester histogram_tester;
     prefs()->SetBoolean(prefs::kPrivacySandboxM1FledgeEnabled, true);
     privacy_sandbox_service()->RecordPrivacySandbox4StartupMetrics();
+
     histogram_tester.ExpectBucketCount("Settings.PrivacySandbox.Fledge.Enabled",
                                        static_cast<int>(true),
                                        /*expected_count=*/1);
+    histogram_tester.ExpectBucketCount(
+        "Settings.PrivacySandbox.Fledge.EnabledForProfile",
+        privacy_sandbox::ProfileEnabledState::kPSProfileOneEnabled,
+        /*expected_count=*/1);
+
     prefs()->SetBoolean(prefs::kPrivacySandboxM1FledgeEnabled, false);
     privacy_sandbox_service()->RecordPrivacySandbox4StartupMetrics();
+
     histogram_tester.ExpectBucketCount("Settings.PrivacySandbox.Fledge.Enabled",
                                        static_cast<int>(false),
                                        /*expected_count=*/1);
+    histogram_tester.ExpectBucketCount(
+        "Settings.PrivacySandbox.Fledge.EnabledForProfile",
+        privacy_sandbox::ProfileEnabledState::kPSProfileOneDisabled,
+        /*expected_count=*/1);
   }
 
   // Ad measurement
@@ -2667,151 +2103,190 @@ TEST_F(PrivacySandboxServiceTest, RecordPrivacySandbox4StartupMetrics_APIs) {
     base::HistogramTester histogram_tester;
     prefs()->SetBoolean(prefs::kPrivacySandboxM1AdMeasurementEnabled, true);
     privacy_sandbox_service()->RecordPrivacySandbox4StartupMetrics();
+
     histogram_tester.ExpectBucketCount(
         "Settings.PrivacySandbox.AdMeasurement.Enabled", static_cast<int>(true),
         /*expected_count=*/1);
+    histogram_tester.ExpectBucketCount(
+        "Settings.PrivacySandbox.AdMeasurement.EnabledForProfile",
+        privacy_sandbox::ProfileEnabledState::kPSProfileOneEnabled,
+        /*expected_count=*/1);
     prefs()->SetBoolean(prefs::kPrivacySandboxM1AdMeasurementEnabled, false);
     privacy_sandbox_service()->RecordPrivacySandbox4StartupMetrics();
+
     histogram_tester.ExpectBucketCount(
         "Settings.PrivacySandbox.AdMeasurement.Enabled",
         static_cast<int>(false),
         /*expected_count=*/1);
+    histogram_tester.ExpectBucketCount(
+        "Settings.PrivacySandbox.AdMeasurement.EnabledForProfile",
+        privacy_sandbox::ProfileEnabledState::kPSProfileOneDisabled,
+        /*expected_count=*/1);
   }
 }
 
-class PrivacySandboxNoticeActionToStorageTests
+// Test class to verify that non-regular profiles (guest and incognito) emit
+// only client-level histograms for privacy sandbox startup metrics.
+class PrivacySandbox4StartupMetricsNonRegularProfilesTest
     : public PrivacySandboxServiceTest,
-      public testing::WithParamInterface<NoticeTestingParameters> {
+      public testing::WithParamInterface<
+          std::tuple<std::string,
+                     std::string,
+                     bool,
+                     profile_metrics::BrowserProfileType>> {};
+
+TEST_P(PrivacySandbox4StartupMetricsNonRegularProfilesTest, APIs) {
+  auto [feature_name, feature_pref, is_enabled, profile_type] = GetParam();
+
+  base::HistogramTester histogram_tester;
+
+  profile_metrics::SetBrowserProfileType(profile(), profile_type);
+  prefs()->SetBoolean(feature_pref, is_enabled);
+  privacy_sandbox_service()->RecordPrivacySandbox4StartupMetrics();
+  const std::string histograms = histogram_tester.GetAllHistogramsRecorded();
+
+  // Check that no profile level histograms are emitted.
+  EXPECT_THAT(
+      histograms,
+      testing::Not(testing::AnyOf(base::StrCat(
+          {"Settings.PrivacySandbox.", feature_name, ".EnabledForProfile"}))));
+
+  histogram_tester.ExpectBucketCount(
+      base::StrCat({"Settings.PrivacySandbox.", feature_name, ".Enabled"}),
+      static_cast<int>(is_enabled),
+      /*expected_count=*/1);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    PrivacySandbox4StartupMetricsNonRegularProfilesTests,
+    PrivacySandbox4StartupMetricsNonRegularProfilesTest,
+    ::testing::Values(
+        std::make_tuple("Topics",
+                        prefs::kPrivacySandboxM1TopicsEnabled,
+                        true,
+                        profile_metrics::BrowserProfileType::kGuest),
+        std::make_tuple("Fledge",
+                        prefs::kPrivacySandboxM1FledgeEnabled,
+                        true,
+                        profile_metrics::BrowserProfileType::kGuest),
+        std::make_tuple("AdMeasurement",
+                        prefs::kPrivacySandboxM1AdMeasurementEnabled,
+                        true,
+                        profile_metrics::BrowserProfileType::kGuest),
+        std::make_tuple("Topics",
+                        prefs::kPrivacySandboxM1TopicsEnabled,
+                        true,
+                        profile_metrics::BrowserProfileType::kIncognito),
+        std::make_tuple("Fledge",
+                        prefs::kPrivacySandboxM1FledgeEnabled,
+                        true,
+                        profile_metrics::BrowserProfileType::kIncognito),
+        std::make_tuple("AdMeasurement",
+                        prefs::kPrivacySandboxM1AdMeasurementEnabled,
+                        true,
+                        profile_metrics::BrowserProfileType::kIncognito),
+        std::make_tuple("Topics",
+                        prefs::kPrivacySandboxM1TopicsEnabled,
+                        false,
+                        profile_metrics::BrowserProfileType::kGuest),
+        std::make_tuple("Fledge",
+                        prefs::kPrivacySandboxM1FledgeEnabled,
+                        false,
+                        profile_metrics::BrowserProfileType::kGuest),
+        std::make_tuple("AdMeasurement",
+                        prefs::kPrivacySandboxM1AdMeasurementEnabled,
+                        false,
+                        profile_metrics::BrowserProfileType::kGuest),
+        std::make_tuple("Topics",
+                        prefs::kPrivacySandboxM1TopicsEnabled,
+                        false,
+                        profile_metrics::BrowserProfileType::kIncognito),
+        std::make_tuple("Fledge",
+                        prefs::kPrivacySandboxM1FledgeEnabled,
+                        false,
+                        profile_metrics::BrowserProfileType::kIncognito),
+        std::make_tuple("AdMeasurement",
+                        prefs::kPrivacySandboxM1AdMeasurementEnabled,
+                        false,
+                        profile_metrics::BrowserProfileType::kIncognito)));
+
+struct SurfaceMapping {
+  PrivacySandboxService::SurfaceType input_surface;
+  NoticeSurfaceType expected_notice_surface;
+};
+
+struct NoticeActionData {
+  base::test::FeatureRefAndParams feature_flag;
+  PromptAction action_occurred;
+  Notice expected_notice;
+  NoticeEvent expected_event;
+};
+
+class PrivacySandboxNoticeServiceInteractionTest
+    : public PrivacySandboxServiceTest,
+      public testing::WithParamInterface<
+          std::tuple<SurfaceMapping, NoticeActionData>> {
  public:
-  PrivacySandboxNoticeActionToStorageTests() {
-    feature_list()->Reset();
-    feature_list()->InitWithFeaturesAndParameters(
-        /*enabled_features=*/{GetParam().feature_flag,
+  PrivacySandboxNoticeServiceInteractionTest() {
+    const auto& core_data = std::get<1>(GetParam());
+    feature_list_.InitWithFeaturesAndParameters(
+        /*enabled_features=*/{core_data.feature_flag,
                               {privacy_sandbox::
                                    kPsDualWritePrefsToNoticeStorage,
                                {}}},
         /*disabled_features=*/{});
   }
+
+  void SetUp() override {
+    mock_notice_service_ = static_cast<
+        privacy_sandbox::MockPrivacySandboxNoticeService*>(
+        PrivacySandboxNoticeServiceFactory::GetInstance()
+            ->SetTestingFactoryAndUse(
+                profile(),
+                base::BindRepeating(
+                    &privacy_sandbox::BuildMockPrivacySandboxNoticeService)));
+    PrivacySandboxServiceTest::SetUp();
+  }
+
+  void TearDown() override {
+    PrivacySandboxServiceTest::TearDown();
+    mock_notice_service_ = nullptr;
+  }
+
+  privacy_sandbox::MockPrivacySandboxNoticeService* mock_notice_service() {
+    return mock_notice_service_;
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+  raw_ptr<privacy_sandbox::MockPrivacySandboxNoticeService>
+      mock_notice_service_ = nullptr;
 };
 
-using TopicsConsentTest = PrivacySandboxNoticeActionToStorageTests;
-using NoticeAckTest = PrivacySandboxNoticeActionToStorageTests;
-using NoticeShownTest = PrivacySandboxNoticeActionToStorageTests;
-using NoticeSettingsTest = PrivacySandboxNoticeActionToStorageTests;
-using LearnMoreTest = PrivacySandboxNoticeActionToStorageTests;
+TEST_P(PrivacySandboxNoticeServiceInteractionTest,
+       VerifyNoticeServiceEventOccurred) {
+  const auto& [surface_mapping, core_data] = GetParam();
 
-TEST_P(TopicsConsentTest, DidConsentOptInUpdateNoticeStorage) {
-  // Show then OptIn
-  privacy_sandbox_service()->PromptActionOccurred(PromptAction::kConsentShown,
-                                                  GetParam().surface_type);
+  EXPECT_CALL(*mock_notice_service(),
+              EventOccurred(Pair(Eq(core_data.expected_notice),
+                                 Eq(surface_mapping.expected_notice_surface)),
+                            Eq(core_data.expected_event)))
+      .Times(1);
+
   privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kConsentAccepted, GetParam().surface_type);
+      core_data.action_occurred, surface_mapping.input_surface);
 
-  // Pref
-  auto actual =
-      notice_storage_->ReadNoticeData(prefs(), GetParam().notice_name);
-  EXPECT_EQ(privacy_sandbox::NoticeActionTaken::kOptIn,
-            actual->notice_action_taken);
-
-  // Histogram
-  CreateService();
-  histogram_tester_.ExpectBucketCount(
-      base::StrCat({"PrivacySandbox.Notice.NoticeStartupState.",
-                    GetParam().notice_name}),
-      privacy_sandbox::NoticeStartupState::kFlowCompletedWithOptIn, 1);
+  testing::Mock::VerifyAndClearExpectations(mock_notice_service());
 }
 
-TEST_P(TopicsConsentTest, DidConsentOptOutUpdateNoticeStorage) {
-  // Show then OptOut
-  privacy_sandbox_service()->PromptActionOccurred(PromptAction::kConsentShown,
-                                                  GetParam().surface_type);
-  privacy_sandbox_service()->PromptActionOccurred(
-      PromptAction::kConsentDeclined, GetParam().surface_type);
-
-  // Pref
-  auto actual =
-      notice_storage_->ReadNoticeData(prefs(), GetParam().notice_name);
-  EXPECT_EQ(privacy_sandbox::NoticeActionTaken::kOptOut,
-            actual->notice_action_taken);
-
-  // Histogram
-  CreateService();
-  histogram_tester_.ExpectBucketCount(
-      base::StrCat({"PrivacySandbox.Notice.NoticeStartupState.",
-                    GetParam().notice_name}),
-      privacy_sandbox::NoticeStartupState::kFlowCompletedWithOptOut, 1);
-}
-
-TEST_P(NoticeShownTest, NoticeShownUpdateNoticeStorage) {
-  privacy_sandbox_service()->PromptActionOccurred(GetParam().shown_type,
-                                                  GetParam().surface_type);
-
-  auto actual =
-      notice_storage_->ReadNoticeData(prefs(), GetParam().notice_name);
-  EXPECT_TRUE(actual.has_value());
-}
-
-TEST_P(NoticeAckTest, DidNoticeAckUpdateNoticeStorage) {
-  // Show then ack
-  privacy_sandbox_service()->PromptActionOccurred(GetParam().shown_type,
-                                                  GetParam().surface_type);
-  privacy_sandbox_service()->PromptActionOccurred(GetParam().prompt_action,
-                                                  GetParam().surface_type);
-
-  // Pref
-  auto actual =
-      notice_storage_->ReadNoticeData(prefs(), GetParam().notice_name);
-  EXPECT_EQ(privacy_sandbox::NoticeActionTaken::kAck,
-            actual->notice_action_taken);
-
-  // Histogram
-  CreateService();
-  histogram_tester_.ExpectBucketCount(
-      base::StrCat({"PrivacySandbox.Notice.NoticeStartupState.",
-                    GetParam().notice_name}),
-      privacy_sandbox::NoticeStartupState::kFlowCompleted, 1);
-}
-
-TEST_P(NoticeSettingsTest, DidNoticeSettingsUpdateNoticeStorage) {
-  // Show then open settings
-  privacy_sandbox_service()->PromptActionOccurred(GetParam().shown_type,
-                                                  GetParam().surface_type);
-  privacy_sandbox_service()->PromptActionOccurred(GetParam().prompt_action,
-                                                  GetParam().surface_type);
-
-  // Pref
-  auto actual =
-      notice_storage_->ReadNoticeData(prefs(), GetParam().notice_name);
-  EXPECT_EQ(privacy_sandbox::NoticeActionTaken::kSettings,
-            actual->notice_action_taken);
-
-  // Histogram
-  CreateService();
-  histogram_tester_.ExpectBucketCount(
-      base::StrCat({"PrivacySandbox.Notice.NoticeStartupState.",
-                    GetParam().notice_name}),
-      privacy_sandbox::NoticeStartupState::kFlowCompleted, 1);
-}
-
-TEST_P(LearnMoreTest, DidLearnMoreActionUpdateNoticeStorage) {
-  // Show then trigger Learn More
-  privacy_sandbox_service()->PromptActionOccurred(GetParam().shown_type,
-                                                  GetParam().surface_type);
-  privacy_sandbox_service()->PromptActionOccurred(GetParam().prompt_action,
-                                                  GetParam().surface_type);
-  // Pref
-  auto actual =
-      notice_storage_->ReadNoticeData(prefs(), GetParam().notice_name);
-  EXPECT_EQ(privacy_sandbox::NoticeActionTaken::kNotSet,
-            actual->notice_action_taken);
-
-  // Histogram
-  CreateService();
-  histogram_tester_.ExpectBucketCount(
-      base::StrCat({"PrivacySandbox.Notice.NoticeStartupState.",
-                    GetParam().notice_name}),
-      privacy_sandbox::NoticeStartupState::kPromptWaiting, 1);
-}
+constexpr auto kSurfaceMappings = std::to_array<SurfaceMapping>({
+    {.input_surface = SurfaceType::kDesktop,
+     .expected_notice_surface = NoticeSurfaceType::kDesktopNewTab},
+    {.input_surface = SurfaceType::kBrApp,
+     .expected_notice_surface = NoticeSurfaceType::kClankBrApp},
+    {.input_surface = SurfaceType::kAGACCT,
+     .expected_notice_surface = NoticeSurfaceType::kClankCustomTab},
+});
 
 base::test::FeatureRefAndParams ConsentFeature() {
   return {
@@ -2831,226 +2306,70 @@ base::test::FeatureRefAndParams RestrictedNoticeFeature() {
             "true"}}};
 }
 
-// The following tests test variations of all 4 notice storage prefs across 3
-// surface types. For each promptAction that can be taken on the notices, we
-// ensure the pref service and histograms were updated correctly.
-INSTANTIATE_TEST_SUITE_P(
-    NoticeShownTestSuite,
-    NoticeShownTest,
-    testing::ValuesIn<NoticeTestingParameters>(
-        // Topics Consent Shown
-        {{.surface_type = SurfaceType::kDesktop,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kConsentShown,
-          .notice_name = privacy_sandbox::kTopicsConsentModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kConsentShown,
-          .notice_name = privacy_sandbox::kTopicsConsentModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kConsentShown,
-          .notice_name = privacy_sandbox::kTopicsConsentModalClankCCT},
-         // EEA regional API notice Shown
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .notice_name =
-              privacy_sandbox::kProtectedAudienceMeasurementNoticeModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .notice_name = privacy_sandbox::
-              kProtectedAudienceMeasurementNoticeModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .notice_name = privacy_sandbox::
-              kProtectedAudienceMeasurementNoticeModalClankCCT},
-         // ROW regional API notice Shown
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = NoticeFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .notice_name = privacy_sandbox::kThreeAdsAPIsNoticeModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = NoticeFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .notice_name = privacy_sandbox::kThreeAdsAPIsNoticeModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = NoticeFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .notice_name = privacy_sandbox::kThreeAdsAPIsNoticeModalClankCCT},
-         // Restricted API notice Shown
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = RestrictedNoticeFeature(),
-          .shown_type = PromptAction::kRestrictedNoticeShown,
-          .notice_name = privacy_sandbox::kMeasurementNoticeModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = RestrictedNoticeFeature(),
-          .shown_type = PromptAction::kRestrictedNoticeShown,
-          .notice_name = privacy_sandbox::kMeasurementNoticeModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = RestrictedNoticeFeature(),
-          .shown_type = PromptAction::kRestrictedNoticeShown,
-          .notice_name = privacy_sandbox::kMeasurementNoticeModalClankCCT}}));
+auto GetNoticeActionDataList() {
+  return std::to_array<NoticeActionData>({
+      // --- Shown Actions ---
+      {.feature_flag = ConsentFeature(),
+       .action_occurred = PromptAction::kConsentShown,
+       .expected_notice = Notice::kTopicsConsentNotice,
+       .expected_event = NoticeEvent::kShown},
+      {.feature_flag = ConsentFeature(),
+       .action_occurred = PromptAction::kNoticeShown,
+       .expected_notice = Notice::kProtectedAudienceMeasurementNotice,
+       .expected_event = NoticeEvent::kShown},
+      {.feature_flag = NoticeFeature(),
+       .action_occurred = PromptAction::kNoticeShown,
+       .expected_notice = Notice::kThreeAdsApisNotice,
+       .expected_event = NoticeEvent::kShown},
+      {.feature_flag = RestrictedNoticeFeature(),
+       .action_occurred = PromptAction::kRestrictedNoticeShown,
+       .expected_notice = Notice::kMeasurementNotice,
+       .expected_event = NoticeEvent::kShown},
 
-INSTANTIATE_TEST_SUITE_P(
-    TopicsConsentTestSuite,
-    TopicsConsentTest,
-    testing::ValuesIn<NoticeTestingParameters>(
-        // Actions on consent (OptIn/OptOut)
-        {{.surface_type = SurfaceType::kDesktop,
-          .feature_flag = ConsentFeature(),
-          .notice_name = privacy_sandbox::kTopicsConsentModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = ConsentFeature(),
-          .notice_name = privacy_sandbox::kTopicsConsentModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = ConsentFeature(),
-          .notice_name = privacy_sandbox::kTopicsConsentModalClankCCT}}));
+      // --- Consent Actions ---
+      {.feature_flag = ConsentFeature(),
+       .action_occurred = PromptAction::kConsentAccepted,
+       .expected_notice = Notice::kTopicsConsentNotice,
+       .expected_event = NoticeEvent::kOptIn},
+      {.feature_flag = ConsentFeature(),
+       .action_occurred = PromptAction::kConsentDeclined,
+       .expected_notice = Notice::kTopicsConsentNotice,
+       .expected_event = NoticeEvent::kOptOut},
 
-INSTANTIATE_TEST_SUITE_P(
-    NoticeTestSuite,
-    NoticeAckTest,
-    // Ack on ROW, EEA, Restricted Notices
-    testing::ValuesIn<NoticeTestingParameters>(
-        {{.surface_type = SurfaceType::kDesktop,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeAcknowledge,
-          .notice_name =
-              privacy_sandbox::kProtectedAudienceMeasurementNoticeModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeAcknowledge,
-          .notice_name = privacy_sandbox::
-              kProtectedAudienceMeasurementNoticeModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeAcknowledge,
-          .notice_name = privacy_sandbox::
-              kProtectedAudienceMeasurementNoticeModalClankCCT},
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = NoticeFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeAcknowledge,
-          .notice_name = privacy_sandbox::kThreeAdsAPIsNoticeModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = NoticeFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeAcknowledge,
-          .notice_name = privacy_sandbox::kThreeAdsAPIsNoticeModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = NoticeFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeAcknowledge,
-          .notice_name = privacy_sandbox::kThreeAdsAPIsNoticeModalClankCCT},
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = RestrictedNoticeFeature(),
-          .shown_type = PromptAction::kRestrictedNoticeShown,
-          .prompt_action = PromptAction::kRestrictedNoticeAcknowledge,
-          .notice_name = privacy_sandbox::kMeasurementNoticeModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = RestrictedNoticeFeature(),
-          .shown_type = PromptAction::kRestrictedNoticeShown,
-          .prompt_action = PromptAction::kRestrictedNoticeAcknowledge,
-          .notice_name = privacy_sandbox::kMeasurementNoticeModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = RestrictedNoticeFeature(),
-          .shown_type = PromptAction::kRestrictedNoticeShown,
-          .prompt_action = PromptAction::kRestrictedNoticeAcknowledge,
-          .notice_name = privacy_sandbox::kMeasurementNoticeModalClankCCT}}));
+      // --- Ack Actions ---
+      {.feature_flag = ConsentFeature(),
+       .action_occurred = PromptAction::kNoticeAcknowledge,
+       .expected_notice = Notice::kProtectedAudienceMeasurementNotice,
+       .expected_event = NoticeEvent::kAck},
+      {.feature_flag = NoticeFeature(),
+       .action_occurred = PromptAction::kNoticeAcknowledge,
+       .expected_notice = Notice::kThreeAdsApisNotice,
+       .expected_event = NoticeEvent::kAck},
+      {.feature_flag = RestrictedNoticeFeature(),
+       .action_occurred = PromptAction::kRestrictedNoticeAcknowledge,
+       .expected_notice = Notice::kMeasurementNotice,
+       .expected_event = NoticeEvent::kAck},
 
-INSTANTIATE_TEST_SUITE_P(
-    NoticeTestSuite,
-    NoticeSettingsTest,
-    testing::ValuesIn<NoticeTestingParameters>(
-        // Settings click on ROW, EEA, Restricted Notices
-        {{.surface_type = SurfaceType::kDesktop,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeOpenSettings,
-          .notice_name =
-              privacy_sandbox::kProtectedAudienceMeasurementNoticeModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeOpenSettings,
-          .notice_name = privacy_sandbox::
-              kProtectedAudienceMeasurementNoticeModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeOpenSettings,
-          .notice_name = privacy_sandbox::
-              kProtectedAudienceMeasurementNoticeModalClankCCT},
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = NoticeFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeOpenSettings,
-          .notice_name = privacy_sandbox::kThreeAdsAPIsNoticeModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = NoticeFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeOpenSettings,
-          .notice_name = privacy_sandbox::kThreeAdsAPIsNoticeModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = NoticeFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeOpenSettings,
-          .notice_name = privacy_sandbox::kThreeAdsAPIsNoticeModalClankCCT},
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = RestrictedNoticeFeature(),
-          .shown_type = PromptAction::kRestrictedNoticeShown,
-          .prompt_action = PromptAction::kRestrictedNoticeOpenSettings,
-          .notice_name = privacy_sandbox::kMeasurementNoticeModal},
-         {.surface_type = SurfaceType::kBrApp,
-          .feature_flag = RestrictedNoticeFeature(),
-          .shown_type = PromptAction::kRestrictedNoticeShown,
-          .prompt_action = PromptAction::kRestrictedNoticeOpenSettings,
-          .notice_name = privacy_sandbox::kMeasurementNoticeModalClankBrApp},
-         {.surface_type = SurfaceType::kAGACCT,
-          .feature_flag = RestrictedNoticeFeature(),
-          .shown_type = PromptAction::kRestrictedNoticeShown,
-          .prompt_action = PromptAction::kRestrictedNoticeOpenSettings,
-          .notice_name = privacy_sandbox::kMeasurementNoticeModalClankCCT}}));
+      // --- Settings Actions ---
+      {.feature_flag = ConsentFeature(),
+       .action_occurred = PromptAction::kNoticeOpenSettings,
+       .expected_notice = Notice::kProtectedAudienceMeasurementNotice,
+       .expected_event = NoticeEvent::kSettings},
+      {.feature_flag = NoticeFeature(),
+       .action_occurred = PromptAction::kNoticeOpenSettings,
+       .expected_notice = Notice::kThreeAdsApisNotice,
+       .expected_event = NoticeEvent::kSettings},
+      {.feature_flag = RestrictedNoticeFeature(),
+       .action_occurred = PromptAction::kRestrictedNoticeOpenSettings,
+       .expected_notice = Notice::kMeasurementNotice,
+       .expected_event = NoticeEvent::kSettings},
+  });
+}
 
-INSTANTIATE_TEST_SUITE_P(
-    NoticeTestSuite,
-    LearnMoreTest,
-    testing::ValuesIn<NoticeTestingParameters>(
-        // Learn More click
-        {{.surface_type = SurfaceType::kDesktop,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kConsentShown,
-          .prompt_action = PromptAction::kConsentMoreInfoOpened,
-          .notice_name = privacy_sandbox::kTopicsConsentModal},
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeMoreInfoOpened,
-          .notice_name =
-              privacy_sandbox::kProtectedAudienceMeasurementNoticeModal},
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = NoticeFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeMoreInfoOpened,
-          .notice_name = privacy_sandbox::kThreeAdsAPIsNoticeModal},
-         // Ads API UX Enhancements
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeSiteSuggestedAdsMoreInfoOpened,
-          .notice_name =
-              privacy_sandbox::kProtectedAudienceMeasurementNoticeModal},
-         {.surface_type = SurfaceType::kDesktop,
-          .feature_flag = ConsentFeature(),
-          .shown_type = PromptAction::kNoticeShown,
-          .prompt_action = PromptAction::kNoticeAdsMeasurementMoreInfoOpened,
-          .notice_name =
-              privacy_sandbox::kProtectedAudienceMeasurementNoticeModal}}));
+INSTANTIATE_TEST_SUITE_P(PrivacySandboxNoticeServiceInteractionTest,
+                         PrivacySandboxNoticeServiceInteractionTest,
+                         Combine(ValuesIn(kSurfaceMappings),
+                                 ValuesIn(GetNoticeActionDataList())));
 
 class PrivacySandboxServiceM1RestrictedNoticeTest
     : public PrivacySandboxServiceTest {
@@ -3067,20 +2386,18 @@ class PrivacySandboxServiceM1RestrictedNoticeTest
 TEST_F(PrivacySandboxServiceM1RestrictedNoticeTest,
        RestrictedPromptActionsUpdatePrefs) {
   // Prompt acknowledge action should update the prefs accordingly.
-  RunTestCase(
-      TestState{{kM1AdMeasurementEnabledUserPrefValue, false},
-                {kM1RestrictedNoticePreviouslyAcknowledged, false}},
-      TestInput{{kPromptAction,
-                 static_cast<int>(PromptAction::kRestrictedNoticeAcknowledge)}},
-      TestOutput{{kM1AdMeasurementEnabled, true},
-                 {kM1RestrictedNoticeAcknowledged, true}});
+  RunTestCase(TestState{{kM1AdMeasurementEnabledUserPrefValue, false},
+                        {kM1RestrictedNoticePreviouslyAcknowledged, false}},
+              TestInput{{kPromptAction,
+                         static_cast<int>(kRestrictedNoticeAcknowledge)}},
+              TestOutput{{kM1AdMeasurementEnabled, true},
+                         {kM1RestrictedNoticeAcknowledged, true}});
 
   // Open settings action should update the prefs accordingly.
   RunTestCase(TestState{{kM1AdMeasurementEnabledUserPrefValue, false},
                         {kM1RestrictedNoticePreviouslyAcknowledged, false}},
               TestInput{{kPromptAction,
-                         static_cast<int>(
-                             PromptAction::kRestrictedNoticeOpenSettings)}},
+                         static_cast<int>(kRestrictedNoticeOpenSettings)}},
               TestOutput{{kM1AdMeasurementEnabled, true},
                          {kM1RestrictedNoticeAcknowledged, true}});
 }
@@ -3157,95 +2474,6 @@ TEST_F(PrivacySandboxServiceM1DelayCreation,
             static_cast<int>(PromptSuppressedReason::kRestricted));
 }
 
-TEST_F(PrivacySandboxServiceM1DelayCreation,
-       ActivateAllowPromptForBlocked3PCookiesWhenPrefSet) {
-  // Setup
-  base::FieldTrial* trial(
-      base::FieldTrialList::CreateFieldTrial("AllowPromptFor3PCStudy", "A"));
-
-  auto local_feature_list = std::make_unique<base::FeatureList>();
-  local_feature_list->RegisterFieldTrialOverride(
-      privacy_sandbox::kPrivacySandboxAllowPromptForBlocked3PCookies.name,
-      base::FeatureList::OVERRIDE_ENABLE_FEATURE, trial);
-  feature_list()->InitWithFeatureList(std::move(local_feature_list));
-
-  prefs()->SetBoolean(prefs::kPrivacySandboxAllowNoticeFor3PCBlockedTrial,
-                      true);
-
-  // Action
-  CreateService();
-
-  // Verification
-  auto* field_trial = base::FeatureList::GetFieldTrial(
-      privacy_sandbox::kPrivacySandboxAllowPromptForBlocked3PCookies);
-
-  ASSERT_TRUE(field_trial);
-  EXPECT_TRUE(base::FieldTrialList::IsTrialActive(field_trial->trial_name()));
-}
-
-TEST_F(PrivacySandboxServiceM1DelayCreation,
-       DoNotActivateAllowPromptForBlocked3PCookiesWhenPrefNotSet) {
-  // Setup
-  base::FieldTrial* trial(
-      base::FieldTrialList::CreateFieldTrial("AllowPromptFor3PCStudy", "A"));
-
-  auto local_feature_list = std::make_unique<base::FeatureList>();
-  local_feature_list->RegisterFieldTrialOverride(
-      privacy_sandbox::kPrivacySandboxAllowPromptForBlocked3PCookies.name,
-      base::FeatureList::OVERRIDE_DISABLE_FEATURE, trial);
-  feature_list()->InitWithFeatureList(std::move(local_feature_list));
-
-  prefs()->SetBoolean(prefs::kPrivacySandboxAllowNoticeFor3PCBlockedTrial,
-                      false);
-
-  // Action
-  CreateService();
-
-  // Verification
-  auto* field_trial = base::FeatureList::GetFieldTrial(
-      privacy_sandbox::kPrivacySandboxAllowPromptForBlocked3PCookies);
-
-  ASSERT_TRUE(field_trial);
-  EXPECT_FALSE(base::FieldTrialList::IsTrialActive(field_trial->trial_name()));
-}
-
-TEST_F(
-    PrivacySandboxServiceM1DelayCreation,
-    ThirdPartyCookieBlockedSuppressReasonClearedWhenAllowPromptFeatureEnabled) {
-  feature_list()->InitAndEnableFeature(
-      privacy_sandbox::kPrivacySandboxAllowPromptForBlocked3PCookies);
-
-  prefs()->SetInteger(
-      prefs::kPrivacySandboxM1PromptSuppressed,
-      static_cast<int>(PromptSuppressedReason::kThirdPartyCookiesBlocked));
-
-  CreateService();
-
-  EXPECT_EQ(prefs()->GetValue(prefs::kPrivacySandboxM1PromptSuppressed),
-            static_cast<int>(PromptSuppressedReason::kNone));
-  EXPECT_TRUE(
-      prefs()->GetBoolean(prefs::kPrivacySandboxAllowNoticeFor3PCBlockedTrial));
-}
-
-TEST_F(
-    PrivacySandboxServiceM1DelayCreation,
-    ThirdPartyCookieBlockedSuppressReasonClearedWhenAllowPromptFeatureDisabled) {
-  feature_list()->InitAndDisableFeature(
-      privacy_sandbox::kPrivacySandboxAllowPromptForBlocked3PCookies);
-
-  prefs()->SetInteger(
-      prefs::kPrivacySandboxM1PromptSuppressed,
-      static_cast<int>(PromptSuppressedReason::kThirdPartyCookiesBlocked));
-
-  CreateService();
-
-  EXPECT_EQ(
-      prefs()->GetValue(prefs::kPrivacySandboxM1PromptSuppressed),
-      static_cast<int>(PromptSuppressedReason::kThirdPartyCookiesBlocked));
-  EXPECT_TRUE(
-      prefs()->GetBoolean(prefs::kPrivacySandboxAllowNoticeFor3PCBlockedTrial));
-}
-
 class PrivacySandboxServiceM1DelayCreationRestricted
     : public PrivacySandboxServiceM1DelayCreation {
  public:
@@ -3320,7 +2548,7 @@ class PrivacySandboxServiceM1PromptTest : public PrivacySandboxServiceTest {
             "true"},
            {privacy_sandbox::kPrivacySandboxSettings4NoticeRequiredName,
             "false"}}}},
-        {privacy_sandbox::kPrivacySandboxAllowPromptForBlocked3PCookies});
+        {privacy_sandbox::kDisablePrivacySandboxPrompts});
   }
 };
 
@@ -3338,6 +2566,7 @@ TEST_F(PrivacySandboxServiceM1PromptTest, DeviceLocalAccountUser) {
       privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop),
       PromptType::kNone);
 
+
   // A prompt should be shown for a regular user.
   ash::LoginState::Get()->SetLoggedInState(
       ash::LoginState::LoggedInState::LOGGED_IN_ACTIVE,
@@ -3347,7 +2576,7 @@ TEST_F(PrivacySandboxServiceM1PromptTest, DeviceLocalAccountUser) {
       PromptType::kM1Consent);
 
   // No prompt should be shown for a web kiosk account.
-  chromeos::SetUpFakeKioskSession();
+  chromeos::SetUpFakeChromeAppKioskSession();
   EXPECT_EQ(
       privacy_sandbox_service()->GetRequiredPromptType(SurfaceType::kDesktop),
       PromptType::kNone);
@@ -3356,6 +2585,7 @@ TEST_F(PrivacySandboxServiceM1PromptTest, DeviceLocalAccountUser) {
 
 #if !BUILDFLAG(GOOGLE_CHROME_BRANDING)
 TEST_F(PrivacySandboxServiceM1PromptTest, NonChromeBuildPrompt) {
+  base::HistogramTester histogram_tester;
   // A case that will normally show a prompt will not if is a non-Chrome build.
   RunTestCase(TestState{{kM1PromptPreviouslySuppressedReason,
                          static_cast<int>(PromptSuppressedReason::kNone)}},
@@ -3366,21 +2596,6 @@ TEST_F(PrivacySandboxServiceM1PromptTest, NonChromeBuildPrompt) {
 }
 #endif
 
-TEST_F(PrivacySandboxServiceM1PromptTest, ThirdPartyCookiesBlockedPostTP3PC) {
-  // If third party cookies are blocked, set the suppressed reason as
-  // kThirdPartyCookiesBlocked and return kNone.
-  RunTestCase(
-      TestState{{kM1PromptPreviouslySuppressedReason,
-                 static_cast<int>(PromptSuppressedReason::kNone)},
-                {kBlockAll3pcToggleEnabledUserPrefValue, true},
-                {kTrackingProtection3pcdEnabledUserPrefValue, true}},
-      TestInput{{kForceChromeBuild, true}},
-      TestOutput{{kPromptType, static_cast<int>(PromptType::kNone)},
-                 {kM1PromptSuppressedReason,
-                  static_cast<int>(
-                      PromptSuppressedReason::kThirdPartyCookiesBlocked)}});
-}
-
 TEST_F(PrivacySandboxServiceM1PromptTest, ThirdPartyCookiesBlockedPreTP3PC) {
   // If third party cookies are blocked, set the suppressed reason as
   // kThirdPartyCookiesBlocked and return kNone.
@@ -3388,8 +2603,7 @@ TEST_F(PrivacySandboxServiceM1PromptTest, ThirdPartyCookiesBlockedPreTP3PC) {
       TestState{{kM1PromptPreviouslySuppressedReason,
                  static_cast<int>(PromptSuppressedReason::kNone)},
                 {kCookieControlsModeUserPrefValue,
-                 content_settings::CookieControlsMode::kBlockThirdParty},
-                {kTrackingProtection3pcdEnabledUserPrefValue, false}},
+                 content_settings::CookieControlsMode::kBlockThirdParty}},
       TestInput{{kForceChromeBuild, true}},
       TestOutput{{kPromptType, static_cast<int>(PromptType::kNone)},
                  {kM1PromptSuppressedReason,
@@ -3398,6 +2612,7 @@ TEST_F(PrivacySandboxServiceM1PromptTest, ThirdPartyCookiesBlockedPreTP3PC) {
 }
 
 TEST_F(PrivacySandboxServiceM1PromptTest, RestrictedPrompt) {
+  base::HistogramTester histogram_tester;
   // If the Privacy Sandbox is restricted, no prompt is shown.
   RunTestCase(
       TestState{{kM1PromptPreviouslySuppressedReason,
@@ -3488,6 +2703,38 @@ TEST_F(PrivacySandboxServiceM1ConsentPromptTest,
                   static_cast<int>(PromptSuppressedReason::kNone)}});
 }
 
+TEST_F(PrivacySandboxServiceTest, UserMigratesToEEAAfterRowAck) {
+  feature_list()->InitWithFeatureStates(
+      {{privacy_sandbox::kDisablePrivacySandboxPrompts, false}});
+  // User starts in ROW.
+  MoveToROW();
+
+  // A ROW notice is shown.
+  RunTestCase(
+      TestState{}, TestInput{{kForceChromeBuild, true}},
+      TestOutput{{kPromptType, static_cast<int>(PromptType::kM1NoticeROW)},
+                 {kM1PromptSuppressedReason,
+                  static_cast<int>(PromptSuppressedReason::kNone)}});
+
+  // User acknowledges the notice.
+  RunTestCase(TestState{},
+              TestInput{{kForceChromeBuild, true},
+                        {kPromptAction, static_cast<int>(kNoticeAcknowledge)}},
+              TestOutput{{kPromptType, static_cast<int>(PromptType::kNone)},
+                         {kM1PromptSuppressedReason,
+                          static_cast<int>(PromptSuppressedReason::kNone)}});
+
+  // User moves to EEA.
+  MoveToEEA();
+
+  // A consent prompt should be shown.
+  RunTestCase(
+      TestState{}, TestInput{{kForceChromeBuild, true}},
+      TestOutput{{kPromptType, static_cast<int>(PromptType::kM1Consent)},
+                 {kM1PromptSuppressedReason,
+                  static_cast<int>(PromptSuppressedReason::kNone)}});
+}
+
 TEST_F(PrivacySandboxServiceM1ConsentPromptTest,
        M1ConsentDecisionMadeAndEEANoticeAcknowledged) {
   // If m1 consent decision has been made and the eea notice has been
@@ -3525,8 +2772,7 @@ TEST_F(PrivacySandboxServiceM1ConsentPromptTest, PromptAction_ConsentAccepted) {
   RunTestCase(
       TestState{{kActiveTopicsConsent, false},
                 {kAdvanceClockBy, base::Hours(1)}},
-      TestInput{
-          {kPromptAction, static_cast<int>(PromptAction::kConsentAccepted)}},
+      TestInput{{kPromptAction, static_cast<int>(kConsentAccepted)}},
       TestOutput{
           {kM1ConsentDecisionMade, true},
           {kM1TopicsEnabled, true},
@@ -3544,8 +2790,7 @@ TEST_F(PrivacySandboxServiceM1ConsentPromptTest, PromptAction_ConsentDeclined) {
   RunTestCase(
       TestState{{kActiveTopicsConsent, true},
                 {kAdvanceClockBy, base::Hours(1)}},
-      TestInput{
-          {kPromptAction, static_cast<int>(PromptAction::kConsentDeclined)}},
+      TestInput{{kPromptAction, static_cast<int>(kConsentDeclined)}},
       TestOutput{
           {kM1ConsentDecisionMade, true},
           {kM1TopicsEnabled, false},
@@ -3563,16 +2808,14 @@ TEST_F(PrivacySandboxServiceM1ConsentPromptTest,
   // acknowledged, it correctly adjusts the Privacy Sandbox prefs.
   RunTestCase(TestState{{kM1ConsentDecisionPreviouslyMade, true},
                         {kM1EEANoticePreviouslyAcknowledged, false}},
-              TestInput{{kPromptAction,
-                         static_cast<int>(PromptAction::kNoticeAcknowledge)}},
+              TestInput{{kPromptAction, static_cast<int>(kNoticeAcknowledge)}},
               TestOutput{{kM1EEANoticeAcknowledged, true},
                          {kM1FledgeEnabled, true},
                          {kM1AdMeasurementEnabled, true}});
   RunTestCase(
       TestState{{kM1ConsentDecisionPreviouslyMade, true},
                 {kM1EEANoticePreviouslyAcknowledged, false}},
-      TestInput{
-          {kPromptAction, static_cast<int>(PromptAction::kNoticeOpenSettings)}},
+      TestInput{{kPromptAction, static_cast<int>(kNoticeOpenSettings)}},
       TestOutput{{kM1EEANoticeAcknowledged, true},
                  {kM1FledgeEnabled, true},
                  {kM1AdMeasurementEnabled, true},
@@ -3589,8 +2832,7 @@ TEST_F(PrivacySandboxServiceM1ConsentPromptTest,
   RunTestCase(TestState{{kM1ConsentDecisionPreviouslyMade, true},
                         {kM1EEANoticePreviouslyAcknowledged, false},
                         {kM1RowNoticePreviouslyAcknowledged, true}},
-              TestInput{{kPromptAction,
-                         static_cast<int>(PromptAction::kNoticeAcknowledge)}},
+              TestInput{{kPromptAction, static_cast<int>(kNoticeAcknowledge)}},
               TestOutput{{kM1EEANoticeAcknowledged, true},
                          {kM1FledgeEnabled, false},
                          {kM1AdMeasurementEnabled, false}});
@@ -3600,12 +2842,13 @@ class PrivacySandboxServiceM1NoticePromptTest
     : public PrivacySandboxServiceM1PromptTest {
  public:
   void InitializeFeaturesBeforeStart() override {
-    feature_list()->InitAndEnableFeatureWithParameters(
-        privacy_sandbox::kPrivacySandboxSettings4,
-        {{privacy_sandbox::kPrivacySandboxSettings4ConsentRequiredName,
-          "false"},
-         {privacy_sandbox::kPrivacySandboxSettings4NoticeRequiredName,
-          "true"}});
+    feature_list()->InitWithFeaturesAndParameters(
+        {{privacy_sandbox::kPrivacySandboxSettings4,
+          {{privacy_sandbox::kPrivacySandboxSettings4ConsentRequiredName,
+            "false"},
+           {privacy_sandbox::kPrivacySandboxSettings4NoticeRequiredName,
+            "true"}}}},
+        {privacy_sandbox::kDisablePrivacySandboxPrompts});
   }
 };
 
@@ -3646,6 +2889,7 @@ TEST_F(PrivacySandboxServiceM1NoticePromptTest, TrialsDisabledAfterNotice) {
 }
 
 TEST_F(PrivacySandboxServiceM1NoticePromptTest, M1NoticeNotAcknowledged) {
+  base::HistogramTester histogram_tester;
   // If m1 notice required, and the row notice has not been acknowledged, return
   // kM1NoticeROW.
   RunTestCase(
@@ -3659,6 +2903,7 @@ TEST_F(PrivacySandboxServiceM1NoticePromptTest, M1NoticeNotAcknowledged) {
 }
 
 TEST_F(PrivacySandboxServiceM1NoticePromptTest, M1NoticeAcknowledged) {
+  base::HistogramTester histogram_tester;
   // If m1 notice required, and the row notice has been acknowledged, return
   // kNone.
   RunTestCase(TestState{{kM1PromptPreviouslySuppressedReason,
@@ -3671,20 +2916,24 @@ TEST_F(PrivacySandboxServiceM1NoticePromptTest, M1NoticeAcknowledged) {
 }
 
 TEST_F(PrivacySandboxServiceM1NoticePromptTest, M1EEAFlowInterrupted) {
+  base::HistogramTester histogram_tester;
   // If a user has migrated from EEA to ROW and has already completed the eea
   // consent but not yet acknowledged the notice, return kM1NoticeROW.
-  RunTestCase(
-      TestState{{kM1PromptPreviouslySuppressedReason,
-                 static_cast<int>(PromptSuppressedReason::kNone)},
-                {kM1ConsentDecisionPreviouslyMade, true},
-                {kM1EEANoticePreviouslyAcknowledged, false}},
-      TestInput{{kForceChromeBuild, true}},
-      TestOutput{{kPromptType, static_cast<int>(PromptType::kM1NoticeROW)},
-                 {kM1PromptSuppressedReason,
-                  static_cast<int>(PromptSuppressedReason::kNone)}});
+  // If the notice is served from the NoticeService, this will return
+  // kM1NoticeEEA as Topics doesn't need to be re acked.
+  PromptType expected = PromptType::kM1NoticeEEA;
+  RunTestCase(TestState{{kM1PromptPreviouslySuppressedReason,
+                         static_cast<int>(PromptSuppressedReason::kNone)},
+                        {kM1ConsentDecisionPreviouslyMade, true},
+                        {kM1EEANoticePreviouslyAcknowledged, false}},
+              TestInput{{kForceChromeBuild, true}},
+              TestOutput{{kPromptType, static_cast<int>(expected)},
+                         {kM1PromptSuppressedReason,
+                          static_cast<int>(PromptSuppressedReason::kNone)}});
 }
 
 TEST_F(PrivacySandboxServiceM1NoticePromptTest, M1EEAFlowCompleted) {
+  base::HistogramTester histogram_tester;
   // If a user has migrated from EEA to ROW and has already completed the eea
   // flow, set kEEAFlowCompleted as suppressed reason return kNone.
   RunTestCase(
@@ -3705,8 +2954,7 @@ TEST_F(PrivacySandboxServiceM1NoticePromptTest,
   // Confirm that when the service is informed that the row notice was
   // acknowledged, it correctly adjusts the Privacy Sandbox prefs.
   RunTestCase(TestState{},
-              TestInput{{kPromptAction,
-                         static_cast<int>(PromptAction::kNoticeAcknowledge)}},
+              TestInput{{kPromptAction, static_cast<int>(kNoticeAcknowledge)}},
               TestOutput{{kM1RowNoticeAcknowledged, true},
                          {kM1TopicsEnabled, true},
                          {kM1FledgeEnabled, true},
@@ -3718,8 +2966,7 @@ TEST_F(PrivacySandboxServiceM1NoticePromptTest, PromptAction_OpenSettings) {
   // Confirm that when the service is informed that the row notice was
   // acknowledged, it correctly adjusts the Privacy Sandbox prefs.
   RunTestCase(TestState{},
-              TestInput{{kPromptAction,
-                         static_cast<int>(PromptAction::kNoticeOpenSettings)}},
+              TestInput{{kPromptAction, static_cast<int>(kNoticeOpenSettings)}},
               TestOutput{{kM1RowNoticeAcknowledged, true},
                          {kM1TopicsEnabled, true},
                          {kM1FledgeEnabled, true},
@@ -3728,6 +2975,7 @@ TEST_F(PrivacySandboxServiceM1NoticePromptTest, PromptAction_OpenSettings) {
 }
 
 TEST_F(PrivacySandboxServiceTest, DisablePrivacySandboxPromptPolicy) {
+  base::HistogramTester histogram_tester;
   // Disable the prompt via policy and check the returned prompt type is kNone.
   RunTestCase(TestState{{kM1PromptDisabledByPolicy,
                          static_cast<int>(PromptSuppressedReason::kPolicy)}},
@@ -3736,6 +2984,7 @@ TEST_F(PrivacySandboxServiceTest, DisablePrivacySandboxPromptPolicy) {
 }
 
 TEST_F(PrivacySandboxServiceTest, DisablePrivacySandboxTopicsPolicy) {
+  base::HistogramTester histogram_tester;
   // Disable the Topics api via policy and check the returned prompt type is
   // kNone and topics is not allowed.
   RunTestCase(TestState{{kM1TopicsDisabledByPolicy, true}},
@@ -3747,6 +2996,7 @@ TEST_F(PrivacySandboxServiceTest, DisablePrivacySandboxTopicsPolicy) {
 }
 
 TEST_F(PrivacySandboxServiceTest, DisablePrivacySandboxFledgePolicy) {
+  base::HistogramTester histogram_tester;
   // Disable the Fledge api via policy and check the returned prompt type is
   // kNone and fledge is not allowed.
   RunTestCase(TestState{{kM1FledgeDisabledByPolicy, true}},
@@ -3762,6 +3012,7 @@ TEST_F(PrivacySandboxServiceTest, DisablePrivacySandboxFledgePolicy) {
 }
 
 TEST_F(PrivacySandboxServiceTest, DisablePrivacySandboxAdMeasurementPolicy) {
+  base::HistogramTester histogram_tester;
   // Disable the ad measurement api via policy and check the returned prompt
   // type is kNone and the api is not allowed.
   RunTestCase(TestState{{kM1AdMesaurementDisabledByPolicy, true}},
@@ -3790,17 +3041,20 @@ class PrivacySandboxServiceM1RestrictedNoticePromptTest
     return mock_delegate;
   }
   void InitializeFeaturesBeforeStart() override {
-    feature_list()->InitAndEnableFeatureWithParameters(
-        privacy_sandbox::kPrivacySandboxSettings4,
-        {{privacy_sandbox::kPrivacySandboxSettings4ConsentRequiredName,
-          "false"},
-         {privacy_sandbox::kPrivacySandboxSettings4NoticeRequiredName, "true"},
-         {privacy_sandbox::kPrivacySandboxSettings4RestrictedNoticeName,
-          "true"}});
+    feature_list()->InitWithFeaturesAndParameters(
+        {{privacy_sandbox::kPrivacySandboxSettings4,
+          {{privacy_sandbox::kPrivacySandboxSettings4ConsentRequiredName,
+            "false"},
+           {privacy_sandbox::kPrivacySandboxSettings4NoticeRequiredName,
+            "true"},
+           {privacy_sandbox::kPrivacySandboxSettings4RestrictedNoticeName,
+            "true"}}}},
+        {privacy_sandbox::kDisablePrivacySandboxPrompts});
   }
 };
 
 TEST_F(PrivacySandboxServiceM1RestrictedNoticePromptTest, RestrictedNotice) {
+  base::HistogramTester histogram_tester;
   // Ensure that kM1NoticeRestricted is returned when configured to do so.
   RunTestCase(TestState{{kM1PromptPreviouslySuppressedReason,
                          static_cast<int>(PromptSuppressedReason::kNone)},
@@ -3814,6 +3068,7 @@ TEST_F(PrivacySandboxServiceM1RestrictedNoticePromptTest, RestrictedNotice) {
 
 TEST_F(PrivacySandboxServiceM1RestrictedNoticePromptTest,
        RestrictedNoticeAlreadyAcknowledged) {
+  base::HistogramTester histogram_tester;
   // If the user already acknowledged the notice, don't show it, or the ROW
   // notice, again.
   RunTestCase(TestState{{kM1PromptPreviouslySuppressedReason,
@@ -3828,6 +3083,7 @@ TEST_F(PrivacySandboxServiceM1RestrictedNoticePromptTest,
 
 TEST_F(PrivacySandboxServiceM1RestrictedNoticePromptTest,
        ROWNoticeAlreadyAcknowledged) {
+  base::HistogramTester histogram_tester;
   // If the user already acknowledged a different notice, don't show it again.
   RunTestCase(TestState{{kM1PromptPreviouslySuppressedReason,
                          static_cast<int>(PromptSuppressedReason::kNone)},
@@ -3841,6 +3097,7 @@ TEST_F(PrivacySandboxServiceM1RestrictedNoticePromptTest,
 
 TEST_F(PrivacySandboxServiceM1RestrictedNoticePromptTest,
        EEANoticeAlreadyAcknowledged) {
+  base::HistogramTester histogram_tester;
   // If the user already acknowledged a different notice, don't show the
   // restricted notice again. Ensure the existing suppression reason is
   // respected.
@@ -4145,6 +3402,7 @@ TEST_F(PrivacySandboxServiceM1RestrictedNoticeUserCurrentlyRestricted,
 
 TEST_F(PrivacySandboxServiceM1RestrictedNoticePromptTest,
        RestrictedNoticeAcknowledged) {
+  base::HistogramTester histogram_tester;
   // Ensure that Ad measurement pref is not re-enabled if user disabled it
   // after acknowledging the restricted notice.
   RunTestCase(TestState{{kM1PromptPreviouslySuppressedReason,
@@ -4170,18 +3428,21 @@ class PrivacySandboxServiceM1RestrictedNoticeShownToGuardianTest
     return mock_delegate;
   }
   void InitializeFeaturesBeforeStart() override {
-    feature_list()->InitAndEnableFeatureWithParameters(
-        privacy_sandbox::kPrivacySandboxSettings4,
-        {{privacy_sandbox::kPrivacySandboxSettings4ConsentRequiredName,
-          "false"},
-         {privacy_sandbox::kPrivacySandboxSettings4NoticeRequiredName, "true"},
-         {privacy_sandbox::kPrivacySandboxSettings4RestrictedNoticeName,
-          "true"}});
+    feature_list()->InitWithFeaturesAndParameters(
+        {{privacy_sandbox::kPrivacySandboxSettings4,
+          {{privacy_sandbox::kPrivacySandboxSettings4ConsentRequiredName,
+            "false"},
+           {privacy_sandbox::kPrivacySandboxSettings4NoticeRequiredName,
+            "true"},
+           {privacy_sandbox::kPrivacySandboxSettings4RestrictedNoticeName,
+            "true"}}}},
+        {privacy_sandbox::kDisablePrivacySandboxPrompts});
   }
 };
 
 TEST_F(PrivacySandboxServiceM1RestrictedNoticeShownToGuardianTest,
        NotSubjectToNoticeButIsRestricted) {
+  base::HistogramTester histogram_tester;
   // Ensure that kNoticeShownToGuardian, with no prompt, is returned in the
   // event that the user is not subject to the m1 notice restricted prompt.
   // Ensure measurements API is enabled for these users.
@@ -4199,6 +3460,7 @@ TEST_F(PrivacySandboxServiceM1RestrictedNoticeShownToGuardianTest,
 
 TEST_F(PrivacySandboxServiceM1RestrictedNoticeShownToGuardianTest,
        NotSubjectToNoticeButIsRestrictedWithAdMeasurementDisabled) {
+  base::HistogramTester histogram_tester;
   // Ensure that Ad measurement pref is not re-enabled if user disabled it
   // after the notice was suppressed due to kNoticeShownToGuardian.
   RunTestCase(
@@ -4228,18 +3490,21 @@ class PrivacySandboxServiceM1RestrictedNoticeEnabledNoRestrictionsTest
     return mock_delegate;
   }
   void InitializeFeaturesBeforeStart() override {
-    feature_list()->InitAndEnableFeatureWithParameters(
-        privacy_sandbox::kPrivacySandboxSettings4,
-        {{privacy_sandbox::kPrivacySandboxSettings4ConsentRequiredName,
-          "false"},
-         {privacy_sandbox::kPrivacySandboxSettings4NoticeRequiredName, "true"},
-         {privacy_sandbox::kPrivacySandboxSettings4RestrictedNoticeName,
-          "true"}});
+    feature_list()->InitWithFeaturesAndParameters(
+        {{privacy_sandbox::kPrivacySandboxSettings4,
+          {{privacy_sandbox::kPrivacySandboxSettings4ConsentRequiredName,
+            "false"},
+           {privacy_sandbox::kPrivacySandboxSettings4NoticeRequiredName,
+            "true"},
+           {privacy_sandbox::kPrivacySandboxSettings4RestrictedNoticeName,
+            "true"}}}},
+        {privacy_sandbox::kDisablePrivacySandboxPrompts});
   }
 };
 
 TEST_F(PrivacySandboxServiceM1RestrictedNoticeEnabledNoRestrictionsTest,
        VerifyPromptType) {
+  base::HistogramTester histogram_tester;
   // The restricted notice feature is enabled, but the account is not subject to
   // the restrictions, and the privacy sandbox is not otherwise restricted. The
   // ROW notice is still applicable, however.
@@ -4251,4 +3516,47 @@ TEST_F(PrivacySandboxServiceM1RestrictedNoticeEnabledNoRestrictionsTest,
       TestOutput{{kPromptType, static_cast<int>(PromptType::kM1NoticeROW)},
                  {kM1PromptSuppressedReason,
                   static_cast<int>(PromptSuppressedReason::kNone)}});
+}
+
+class PrivacySandboxNoticeFrameworkResultCallbackUnitTest
+    : public PrivacySandboxServiceTest,
+      public testing::WithParamInterface<bool> {};
+
+TEST_P(PrivacySandboxNoticeFrameworkResultCallbackUnitTest,
+       UpdateTopicsApiResult_UpdatesCorrectly) {
+  privacy_sandbox_service()->UpdateTopicsApiResult(GetParam());
+  EXPECT_EQ(GetParam(),
+            prefs()->GetBoolean(prefs::kPrivacySandboxM1TopicsEnabled));
+}
+
+TEST_P(PrivacySandboxNoticeFrameworkResultCallbackUnitTest,
+       UpdateProtectedAudienceApiResult_UpdatesCorrectly) {
+  privacy_sandbox_service()->UpdateProtectedAudienceApiResult(GetParam());
+  EXPECT_EQ(GetParam(),
+            prefs()->GetBoolean(prefs::kPrivacySandboxM1FledgeEnabled));
+}
+
+TEST_P(PrivacySandboxNoticeFrameworkResultCallbackUnitTest,
+       UpdateMeasurementApiResult_UpdatesCorrectly) {
+  privacy_sandbox_service()->UpdateMeasurementApiResult(GetParam());
+  EXPECT_EQ(GetParam(),
+            prefs()->GetBoolean(prefs::kPrivacySandboxM1AdMeasurementEnabled));
+}
+
+INSTANTIATE_TEST_SUITE_P(PrivacySandboxNoticeFrameworkResultCallbackUnitTest,
+                         PrivacySandboxNoticeFrameworkResultCallbackUnitTest,
+                         testing::Bool());
+
+class PrivacySandboxNoticeFrameworkEligibilityTest
+    : public PrivacySandboxServiceTest {};
+
+TEST_F(PrivacySandboxNoticeFrameworkEligibilityTest, EligibilityCallbacks) {
+  // TODO(crbug.com/408017260): These are currently placeholders. Update tests
+  // when real eligibility logic is implemented.
+  EXPECT_EQ(privacy_sandbox_service()->GetTopicsApiEligibility(),
+            EligibilityLevel::kNotEligible);
+  EXPECT_EQ(privacy_sandbox_service()->GetProtectedAudienceApiEligibility(),
+            EligibilityLevel::kNotEligible);
+  EXPECT_EQ(privacy_sandbox_service()->GetAdMeasurementApiEligibility(),
+            EligibilityLevel::kNotEligible);
 }

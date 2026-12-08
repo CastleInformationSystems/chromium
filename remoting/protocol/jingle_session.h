@@ -5,6 +5,8 @@
 #ifndef REMOTING_PROTOCOL_JINGLE_SESSION_H_
 #define REMOTING_PROTOCOL_JINGLE_SESSION_H_
 
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,13 +17,14 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/threading/thread_checker.h"
 #include "base/timer/timer.h"
-#include "crypto/rsa_private_key.h"
+#include "remoting/base/source_location.h"
 #include "remoting/protocol/authenticator.h"
 #include "remoting/protocol/datagram_channel_factory.h"
-#include "remoting/protocol/jingle_messages.h"
+#include "remoting/protocol/errors.h"
 #include "remoting/protocol/session.h"
-#include "remoting/protocol/session_config.h"
 #include "remoting/signaling/iq_sender.h"
+#include "remoting/signaling/jingle_data_structures.h"
+#include "remoting/signaling/session_config.h"
 
 namespace remoting::protocol {
 
@@ -33,9 +36,6 @@ class Transport;
 // JingleSessionManager.
 class JingleSession : public Session {
  public:
-  // The Close() override hides all the Close() overloads in the base class, so
-  // they need to be unhidden with a using statement.
-  using Session::Close;
   JingleSession(const JingleSession&) = delete;
   JingleSession& operator=(const JingleSession&) = delete;
 
@@ -50,13 +50,15 @@ class JingleSession : public Session {
   void SetTransport(Transport* transport) override;
   void Close(protocol::ErrorCode error,
              std::string_view error_details,
-             const base::Location& error_location) override;
+             const SourceLocation& error_location) override;
   void AddPlugin(SessionPlugin* plugin) override;
 
  private:
   friend class JingleSessionManager;
 
-  using ReplyCallback = base::OnceCallback<void(JingleMessageReply::ErrorType)>;
+  using ReplyCallback =
+      base::OnceCallback<void(const JingleMessage&,
+                              std::optional<JingleMessageReply::ErrorType>)>;
 
   explicit JingleSession(JingleSessionManager* session_manager);
 
@@ -66,14 +68,12 @@ class JingleSession : public Session {
 
   // Called by JingleSessionManager for incoming connections.
   void InitializeIncomingConnection(
-      const std::string& message_id,
       const JingleMessage& initiate_message,
       std::unique_ptr<Authenticator> authenticator);
   void AcceptIncomingConnection(const JingleMessage& initiate_message);
 
   // Callback for Transport interface to send transport-info messages.
-  void SendTransportInfo(
-      std::unique_ptr<jingle_xmpp::XmlElement> transport_info);
+  void SendTransportInfo(std::unique_ptr<JingleTransportInfo> transport_info);
 
   // Sends |message| to the peer. The session is closed if the send fails or no
   // response is received within a reasonable time. All other responses are
@@ -83,39 +83,34 @@ class JingleSession : public Session {
   // Iq response handler.
   void OnMessageResponse(JingleMessage::ActionType request_type,
                          IqRequest* request,
-                         const jingle_xmpp::XmlElement* response);
+                         const JingleMessageReply& response);
 
   // Response handler for transport-info responses. Transport-info timeouts are
   // ignored and don't terminate connection.
   void OnTransportInfoResponse(IqRequest* request,
-                               const jingle_xmpp::XmlElement* response);
+                               const JingleMessageReply& response);
 
   // Called by JingleSessionManager on incoming |message|. Must call
   // |reply_callback| to send reply message before sending any other
   // messages.
-  void OnIncomingMessage(const std::string& id,
-                         std::unique_ptr<JingleMessage> message,
-                         ReplyCallback reply_callback);
+  void OnIncomingMessage(JingleMessage&& message, ReplyCallback reply_callback);
 
   // Called by OnIncomingMessage() to process the incoming Jingle messages
   // in the same order that they are sent.
-  void ProcessIncomingMessage(std::unique_ptr<JingleMessage> message,
+  void ProcessIncomingMessage(JingleMessage&& message,
                               ReplyCallback reply_callback);
 
   // Message handlers for incoming messages.
-  void OnAccept(std::unique_ptr<JingleMessage> message,
-                ReplyCallback reply_callback);
-  void OnSessionInfo(std::unique_ptr<JingleMessage> message,
-                     ReplyCallback reply_callback);
-  void OnTransportInfo(std::unique_ptr<JingleMessage> message,
-                       ReplyCallback reply_callback);
-  void OnTerminate(std::unique_ptr<JingleMessage> message,
-                   ReplyCallback reply_callback);
+  void OnAccept(JingleMessage&& message, ReplyCallback reply_callback);
+  void OnSessionInfo(JingleMessage&& message, ReplyCallback reply_callback);
+  void OnTransportInfo(JingleMessage&& message, ReplyCallback reply_callback);
+  void OnTerminate(JingleMessage&& message, ReplyCallback reply_callback);
   void OnAuthenticatorStateChangeAfterAccepted();
 
   // Called from OnAccept() to initialize session config. If initialization
-  // fails, |error_details| will be updated.
+  // fails, |error_*| will be updated.
   bool InitializeConfigFromDescription(const ContentDescription* description,
+                                       ErrorCode& error_code,
                                        std::string& error_details,
                                        base::Location& error_location);
 
@@ -170,11 +165,10 @@ class JingleSession : public Session {
   struct PendingMessage {
     PendingMessage();
     PendingMessage(PendingMessage&& moved);
-    PendingMessage(std::unique_ptr<JingleMessage> message,
-                   ReplyCallback reply_callback);
+    PendingMessage(JingleMessage message, ReplyCallback reply_callback);
     ~PendingMessage();
     PendingMessage& operator=(PendingMessage&& moved);
-    std::unique_ptr<JingleMessage> message;
+    JingleMessage message;
     ReplyCallback reply_callback;
   };
 

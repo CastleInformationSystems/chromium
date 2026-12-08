@@ -5,7 +5,6 @@
 #include <memory>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/memory/raw_ptr.h"
 #include "media/mojo/mojom/media_player.mojom-blink.h"
 #include "mojo/public/cpp/bindings/pending_associated_remote.h"
@@ -138,6 +137,9 @@ class MockPictureInPictureSession
                const viz::SurfaceId&,
                const gfx::Size&,
                bool));
+  MOCK_METHOD(void,
+              UpdateMediaPosition,
+              (media_session::mojom::blink::MediaPositionPtr));
 
  private:
   mojo::Receiver<mojom::blink::PictureInPictureSession> receiver_;
@@ -291,8 +293,8 @@ class PictureInPictureControllerTestWithWidget : public RenderingTest {
 
     GetFrame().GetBrowserInterfaceBroker().SetBinderForTesting(
         mojom::blink::PictureInPictureService::Name_,
-        WTF::BindRepeating(&MockPictureInPictureService::Bind,
-                           WTF::Unretained(&mock_service_)));
+        BindRepeating(&MockPictureInPictureService::Bind,
+                      Unretained(&mock_service_)));
 
     video_ = MakeGarbageCollected<HTMLVideoElement>(GetDocument());
     GetDocument().body()->AppendChild(video_);
@@ -302,7 +304,7 @@ class PictureInPictureControllerTestWithWidget : public RenderingTest {
 
     std::string test_name =
         testing::UnitTest::GetInstance()->current_test_info()->name();
-    if (base::Contains(test_name, "MediaSource")) {
+    if (test_name.contains("MediaSource")) {
       MediaStreamComponentVector dummy_tracks;
       auto* descriptor = MakeGarbageCollected<MediaStreamDescriptor>(
           dummy_tracks, dummy_tracks);
@@ -680,7 +682,8 @@ TEST_F(PictureInPictureControllerTestWithWidget,
 
   EXPECT_NE(nullptr, PictureInPictureControllerImpl::From(GetDocument())
                          .PictureInPictureElement());
-  EXPECT_EQ(DisplayType::kPictureInPicture, Video()->GetDisplayType());
+  EXPECT_EQ(WebMediaPlayer::DisplayType::kVideoPictureInPicture,
+            Video()->GetDisplayType());
 }
 
 TEST_F(PictureInPictureControllerTestWithWidget,
@@ -694,10 +697,11 @@ TEST_F(PictureInPictureControllerTestWithWidget,
   auto* pip = OpenDocumentPictureInPictureWindow(v8_scope, GetDocument(),
                                                  KURL("file://my/file.html"));
   EXPECT_TRUE(pip);
-  EXPECT_EQ(DisplayType::kInline, Video()->GetDisplayType());
+  EXPECT_EQ(WebMediaPlayer::DisplayType::kInline, Video()->GetDisplayType());
 
   pip->document()->body()->AppendChild(Video());
-  EXPECT_EQ(DisplayType::kDocumentPictureInPicture, Video()->GetDisplayType());
+  EXPECT_EQ(WebMediaPlayer::DisplayType::kDocumentPictureInPicture,
+            Video()->GetDisplayType());
 }
 
 class PictureInPictureControllerChromeClient

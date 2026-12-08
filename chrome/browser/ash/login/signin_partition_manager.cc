@@ -34,10 +34,8 @@ std::string GeneratePartitionName() {
 void ClearStoragePartition(content::StoragePartition* storage_partition,
                            base::OnceClosure partition_data_cleared) {
   storage_partition->ClearData(
-      content::StoragePartition::REMOVE_DATA_MASK_ALL,
-      content::StoragePartition::QUOTA_MANAGED_STORAGE_MASK_ALL,
-      blink::StorageKey(), base::Time(), base::Time::Max(),
-      std::move(partition_data_cleared));
+      content::StoragePartition::REMOVE_DATA_MASK_ALL, blink::StorageKey(),
+      base::Time(), base::Time::Max(), std::move(partition_data_cleared));
 }
 
 network::mojom::NetworkContext* GetSystemNetworkContext() {
@@ -89,7 +87,7 @@ void SigninPartitionManager::StartSigninSession(
   // The storage partition domain identifies the site embedding the webview. It
   // won't change when the webview navigates.
   storage_partition_domain_ =
-      embedder_web_contents->GetLastCommittedURL().host();
+      embedder_web_contents->GetLastCommittedURL().GetHost();
   current_storage_partition_name_ = GeneratePartitionName();
 
   auto storage_partition_config = content::StoragePartitionConfig::Create(

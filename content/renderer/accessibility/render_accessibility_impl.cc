@@ -13,6 +13,7 @@
 #include "base/debug/crash_logging.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/task/common/task_annotator.h"
 #include "base/timer/elapsed_timer.h"
 #include "build/build_config.h"
 #include "content/public/renderer/render_thread.h"
@@ -87,16 +88,20 @@ RenderAccessibilityImpl::RenderAccessibilityImpl(
   render_frame_->GetWebView()
       ->GetSettings()
       ->SetAccessibilityPasswordValuesEnabled(true);
-#elif BUILDFLAG(IS_MAC)
-  // aria-modal currently prunes the accessibility tree on Mac only.
+#endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
+  // aria-modal currently prunes the accessibility tree on Mac and Android only.
   render_frame_->GetWebView()->GetSettings()->SetAriaModalPrunesAXTree(true);
-#elif BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_CHROMEOS)
   // Do not ignore SVG grouping (<g>) elements on ChromeOS, which is needed so
   // Select-to-Speak can read SVG text nodes in natural reading order.
   render_frame_->GetWebView()
       ->GetSettings()
       ->SetAccessibilityIncludeSvgGElement(true);
-#endif
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
   ax_annotators_manager_ = std::make_unique<AXAnnotatorsManager>(this);
 }
@@ -372,6 +377,7 @@ void RenderAccessibilityImpl::PerformAction(const ui::AXActionData& data) {
     case ax::mojom::Action::kDoDefault:
     case ax::mojom::Action::kExpand:
     case ax::mojom::Action::kIncrement:
+    case ax::mojom::Action::kRequestLayoutBasedAction:
     case ax::mojom::Action::kScrollToPoint:
     case ax::mojom::Action::kScrollToPositionAtRowColumn:
     case ax::mojom::Action::kFocus:

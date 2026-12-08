@@ -50,6 +50,8 @@
 #include "chrome/updater/app/app_install_progress.h"
 #include "chrome/updater/app/app_install_util_win.h"
 #include "chrome/updater/app/app_install_win_internal.h"
+#include "chrome/updater/branded_constants.h"
+#include "chrome/updater/constants.h"
 #include "chrome/updater/external_constants.h"
 #include "chrome/updater/registration_data.h"
 #include "chrome/updater/service_proxy_factory.h"
@@ -61,12 +63,14 @@
 #include "chrome/updater/util/util.h"
 #include "chrome/updater/util/win_util.h"
 #include "chrome/updater/win/installer/exit_code.h"
+#include "chrome/updater/win/installer_api.h"
 #include "chrome/updater/win/manifest_util.h"
 #include "chrome/updater/win/protocol_parser_xml.h"
 #include "chrome/updater/win/ui/l10n_util.h"
 #include "chrome/updater/win/ui/progress_wnd.h"
 #include "chrome/updater/win/ui/resources/resources.grh"
 #include "chrome/updater/win/ui/resources/updater_installer_strings.h"
+#include "chrome/updater/win/ui/webview_progress_wnd.h"
 #include "chrome/updater/win/win_constants.h"
 #include "components/update_client/update_client_errors.h"
 #include "url/gurl.h"
@@ -514,7 +518,7 @@ void AppInstallControllerImpl::InstallApp(
 
   RegistrationRequest request;
   request.app_id = app_id_;
-  request.version = base::Version(kNullVersion);
+  request.version = kNullVersion;
   std::optional<tagging::AppArgs> app_args = GetAppArgs(app_id_);
   std::optional<tagging::TagArgs> tag_args = GetTagArgs().tag_args;
   if (app_args) {
@@ -523,6 +527,15 @@ void AppInstallControllerImpl::InstallApp(
   if (tag_args) {
     request.brand_code = tag_args->brand_code;
     request.install_id = tag_args->installation_id;
+
+    if (!tag_args->referral_id.empty()) {
+      // For backwards compatibility, record the referral id in ClientState,
+      // since some applications read it from there.
+      SetRegistryKey(UpdaterScopeToHKeyRoot(GetUpdaterScope()),
+                     GetAppClientStateKey(base::UTF8ToWide(app_id_)),
+                     kRegValueReferralId,
+                     base::UTF8ToWide(tag_args->referral_id));
+    }
   }
 
   base::ThreadPool::PostTaskAndReply(
@@ -622,7 +635,7 @@ void AppInstallControllerImpl::DoInstallAppOffline(
     return;
   }
 
-  base::Value::Dict install_settings_dict;
+  base::DictValue install_settings_dict;
   install_settings_dict.Set(kInstallerVersion, installer_version);
 
   const base::CommandLine cmd_line(*base::CommandLine::ForCurrentProcess());
@@ -630,6 +643,8 @@ void AppInstallControllerImpl::DoInstallAppOffline(
                             cmd_line.HasSwitch(kEnterpriseSwitch));
   install_settings_dict.Set(kSessionIdSwitch,
                             cmd_line.GetSwitchValueUTF8(kSessionIdSwitch));
+  install_settings_dict.Set(kInstallSourceSwitch,
+                            cmd_line.GetSwitchValueUTF8(kInstallSourceSwitch));
 
   std::string install_settings;
   if (!JSONStringValueSerializer(&install_settings)
@@ -639,7 +654,10 @@ void AppInstallControllerImpl::DoInstallAppOffline(
 
   RegistrationRequest request;
   request.app_id = app_id_;
-  request.version = base::Version(kNullVersion);
+  const base::Version installed_version =
+      LookupVersion(GetUpdaterScope(), app_id_, {}, {}, {});
+  request.version = installed_version.IsValid() ? installed_version.GetString()
+                                                : kNullVersion;
 
   std::optional<tagging::AppArgs> app_args = GetAppArgs(app_id_);
   if (app_args) {
@@ -649,6 +667,15 @@ void AppInstallControllerImpl::DoInstallAppOffline(
   if (tag_args) {
     request.brand_code = tag_args->brand_code;
     request.install_id = tag_args->installation_id;
+
+    if (!tag_args->referral_id.empty()) {
+      // For backwards compatibility, record the referral id in ClientState,
+      // since some applications read it from there.
+      SetRegistryKey(UpdaterScopeToHKeyRoot(GetUpdaterScope()),
+                     GetAppClientStateKey(base::UTF8ToWide(app_id_)),
+                     kRegValueReferralId,
+                     base::UTF8ToWide(tag_args->referral_id));
+    }
   }
 
   VLOG(1) << __func__ << ": " << installer_path << ": " << install_args << ": "
@@ -756,24 +783,39 @@ void AppInstallControllerImpl::StateChange(
 
     case UpdateService::UpdateState::State::kUpdateAvailable:
       install_progress_observer_ipc_->OnUpdateAvailable(
-          app_id_, app_name_, update_state.next_version);
+          app_id_, app_name_, base::Version(update_state.next_version));
       break;
 
     case UpdateService::UpdateState::State::kDownloading: {
       const auto pos = GetDownloadProgress(update_state.downloaded_bytes,
                                            update_state.total_bytes);
-      if (pos >= 0) {
-        download_progress_sampler_.AddSample(update_state.downloaded_bytes);
+      if (pos < 100) {
+        if (pos >= 0) {
+          download_progress_sampler_.AddSample(update_state.downloaded_bytes);
+        }
+        install_progress_observer_ipc_->OnDownloading(
+            app_id_, app_name_,
+            download_progress_sampler_.GetRemainingTime(
+                update_state.total_bytes),
+            pos >= 0 ? pos : 0);
+      } else {
+        install_progress_observer_ipc_->OnDownloading(app_id_, app_name_,
+                                                      base::Seconds(0), pos);
+        install_progress_observer_ipc_->OnWaitingToInstall(app_id_, app_name_);
       }
-      install_progress_observer_ipc_->OnDownloading(
-          app_id_, app_name_,
-          download_progress_sampler_.GetRemainingTime(update_state.total_bytes),
-          pos >= 0 ? pos : 0);
       break;
     }
 
+    case UpdateService::UpdateState::State::kDecompressing:
+    case UpdateService::UpdateState::State::kPatching:
+      // TODO(crbug.com/439625645): Treat decompression / patching differently
+      // from installation.
+      install_progress_observer_ipc_->OnInstalling(
+          app_id_, app_name_, install_progress_sampler_.GetRemainingTime(100),
+          0);
+      break;
+
     case UpdateService::UpdateState::State::kInstalling: {
-      install_progress_observer_ipc_->OnWaitingToInstall(app_id_, app_name_);
       const int pos = update_state.install_progress;  // [0..100]
       if (pos >= 0) {
         install_progress_sampler_.AddSample(pos);
@@ -853,19 +895,28 @@ void AppInstallControllerImpl::InitializeUI() {
   if (is_silent_install_) {
     observer_ = std::make_unique<InstallProgressSilentObserver>(this);
   } else {
-    auto progress_wnd =
-        std::make_unique<ui::ProgressWnd>(ui_message_loop_.get(), nullptr);
+#define VISIT_PROGRESS_WND(progress_wnd)                                     \
+  std::optional<tagging::TagArgs> tag_args = GetTagArgs().tag_args;          \
+  if (tag_args) {                                                            \
+    progress_wnd->set_bundle_name(base::UTF8ToUTF16(tag_args->bundle_name)); \
+  }                                                                          \
+  progress_wnd->SetEventSink(this);                                          \
+  progress_wnd->Initialize();                                                \
+  progress_wnd->Show();                                                      \
+                                                                             \
+  observer_hwnd_ = progress_wnd->m_hWnd;                                     \
+  observer_.reset(progress_wnd.release());
 
-    std::optional<tagging::TagArgs> tag_args = GetTagArgs().tag_args;
-    if (tag_args) {
-      progress_wnd->set_bundle_name(base::UTF8ToUTF16(tag_args->bundle_name));
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch(kWebViewUISwitch)) {
+      auto wnd = std::make_unique<ui::WebviewProgressWnd>();
+      VISIT_PROGRESS_WND(wnd);
+      return;
     }
-    progress_wnd->SetEventSink(this);
-    progress_wnd->Initialize();
-    progress_wnd->Show();
-
-    observer_hwnd_ = progress_wnd->m_hWnd;
-    observer_.reset(progress_wnd.release());
+    auto wnd =
+        std::make_unique<ui::ProgressWnd>(ui_message_loop_.get(), nullptr);
+    VISIT_PROGRESS_WND(wnd);
+    return;
+#undef VISIT_PROGRESS_WND
   }
 }
 
@@ -934,7 +985,8 @@ DWORD AppInstallControllerImpl::GetUIThreadID() const {
 bool AppInstallControllerImpl::DoLaunchBrowser(const std::string& url) {
   CHECK_EQ(GetUIThreadID(), GetCurrentThreadId());
 
-  return SUCCEEDED(base::win::RunDeElevatedNoWait(base::UTF8ToWide(url), {}));
+  return SUCCEEDED(base::win::RunDeElevatedNoWait(
+      base::UTF8ToWide(url), {}, base::FilePath::kCurrentDirectory));
 }
 
 bool AppInstallControllerImpl::DoRestartBrowser(bool restart_all_browsers,

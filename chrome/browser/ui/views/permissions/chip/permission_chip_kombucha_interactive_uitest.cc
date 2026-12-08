@@ -60,10 +60,6 @@ class PermissionChipKombuchaInteractiveUITest : public InteractiveBrowserTest {
 
   net::EmbeddedTestServer* https_server() { return https_server_.get(); }
 
-  ui::ElementContext context() const {
-    return browser()->window()->GetElementContext();
-  }
-
   GURL GetURL() {
     return https_server()->GetURL("a.test", "/permissions/requests.html");
   }
@@ -71,21 +67,20 @@ class PermissionChipKombuchaInteractiveUITest : public InteractiveBrowserTest {
   // Checks that the permission chip is visible and in the given mode.
   // If `is_request` is false, should be in indicator mode instead.
   auto CheckChipIsRequest(bool is_request) {
-    return CheckViewProperty(PermissionChipView::kElementIdForTesting,
-                             &PermissionChipView::GetIsRequestForTesting,
-                             is_request);
+    return CheckViewProperty(
+        is_request ? PermissionChipView::kPermissionRequestChipElementId
+                   : PermissionChipView::kIndicatorChipElementId,
+        &PermissionChipView::GetIsRequestForTesting, is_request);
   }
 
  protected:
   using QuietUiReason = permissions::PermissionUiSelector::QuietUiReason;
   using WarningReason = permissions::PermissionUiSelector::WarningReason;
+  using Decision = permissions::PermissionUiSelector::Decision;
 
-  void SetCannedUiDecision(std::optional<QuietUiReason> quiet_ui_reason,
-                           std::optional<WarningReason> warning_reason) {
+  void SetCannedUiDecision(const Decision& decision) {
     test_api_->manager()->set_permission_ui_selector_for_testing(
-        std::make_unique<MockPermissionUiSelector>(
-            permissions::PermissionUiSelector::Decision(quiet_ui_reason,
-                                                        warning_reason)));
+        std::make_unique<MockPermissionUiSelector>(decision));
   }
 
  private:
@@ -97,72 +92,77 @@ class PermissionChipKombuchaInteractiveUITest : public InteractiveBrowserTest {
 // dismissed and the chip will be hidden.
 IN_PROC_BROWSER_TEST_F(PermissionChipKombuchaInteractiveUITest,
                        PermissionChipClickTest) {
-  RunTestSequence(InstrumentTab(kWebContentsElementId),
-                  NavigateWebContents(kWebContentsElementId, GetURL()),
-                  ExecuteJs(kWebContentsElementId, "requestNotification"),
-                  // Make sure the request chip is visible.
-                  WaitForShow(PermissionChipView::kElementIdForTesting),
-                  CheckChipIsRequest(true),
-                  // Make sure the permission popup bubble is visible.
-                  WaitForShow(PermissionPromptBubbleBaseView::kMainViewId),
-                  PressButton(PermissionChipView::kElementIdForTesting),
-                  WaitForHide(PermissionPromptBubbleBaseView::kMainViewId),
-                  // The permission chip is hidden because the permission
-                  // request was dismissed instantly after a click.
-                  EnsureNotPresent(PermissionChipView::kElementIdForTesting));
+  RunTestSequence(
+      InstrumentTab(kWebContentsElementId),
+      NavigateWebContents(kWebContentsElementId, GetURL()),
+      ExecuteJs(kWebContentsElementId, "requestNotification"),
+      // Make sure the request chip is visible.
+      WaitForShow(PermissionChipView::kPermissionRequestChipElementId),
+      CheckChipIsRequest(true),
+      // Make sure the permission popup bubble is visible.
+      WaitForShow(PermissionPromptBubbleBaseView::kMainViewId),
+      PressButton(PermissionChipView::kPermissionRequestChipElementId),
+      WaitForHide(PermissionPromptBubbleBaseView::kMainViewId),
+      // The permission chip is hidden because the permission
+      // request was dismissed instantly after a click.
+      EnsureNotPresent(PermissionChipView::kPermissionRequestChipElementId),
+      EnsureNotPresent(PermissionChipView::kIndicatorChipElementId));
 }
 
 // Tests that after the second click on the quiet permission chip a permission
 // request will be dismissed and the chip will be hidden.
 IN_PROC_BROWSER_TEST_F(PermissionChipKombuchaInteractiveUITest,
                        QuietPermissionChipClickTest) {
-  SetCannedUiDecision(QuietUiReason::kEnabledInPrefs, std::nullopt);
+  SetCannedUiDecision(Decision::UseQuietUi(QuietUiReason::kEnabledInPrefs,
+                                           Decision::ShowNoWarning()));
 
   RunTestSequence(
       InstrumentTab(kWebContentsElementId),
       NavigateWebContents(kWebContentsElementId, GetURL()),
       ExecuteJs(kWebContentsElementId, "requestNotification"),
       // Make sure the request chip is visible.
-      WaitForShow(PermissionChipView::kElementIdForTesting),
+      WaitForShow(PermissionChipView::kPermissionRequestChipElementId),
       CheckChipIsRequest(true),
       // There is no auto-popup bubble for the quiet chip.
       EnsureNotPresent(ContentSettingBubbleContents::kMainElementId),
       // The first click - open a permission prompt popup bubble.
-      PressButton(PermissionChipView::kElementIdForTesting),
+      PressButton(PermissionChipView::kPermissionRequestChipElementId),
       WaitForShow(ContentSettingBubbleContents::kMainElementId),
       // The second click - hide the permission prompt popup bubble and dismiss
       // a permission request.
-      PressButton(PermissionChipView::kElementIdForTesting),
+      PressButton(PermissionChipView::kPermissionRequestChipElementId),
       WaitForHide(ContentSettingBubbleContents::kMainElementId),
       // The permission chip is hidden because the permission request was
       // dismissed instantly after a click.
-      EnsureNotPresent(PermissionChipView::kElementIdForTesting));
+      EnsureNotPresent(PermissionChipView::kPermissionRequestChipElementId),
+      EnsureNotPresent(PermissionChipView::kIndicatorChipElementId));
 }
 
 // Tests that after the second click on the quietest permission chip a
 // permission request will be dismissed and the chip will be hidden.
 IN_PROC_BROWSER_TEST_F(PermissionChipKombuchaInteractiveUITest,
                        QuietestPermissionChipClickTest) {
-  SetCannedUiDecision(QuietUiReason::kTriggeredDueToAbusiveContent,
-                      std::nullopt);
+  SetCannedUiDecision(Decision::UseQuietUi(
+      QuietUiReason::kTriggeredDueToAbusiveContent, Decision::ShowNoWarning()));
 
   RunTestSequence(
       InstrumentTab(kWebContentsElementId),
       NavigateWebContents(kWebContentsElementId, GetURL()),
       ExecuteJs(kWebContentsElementId, "requestNotification"),
       // Make sure the request chip is visible.
-      WaitForShow(PermissionChipView::kElementIdForTesting),
+      WaitForShow(PermissionChipView::kPermissionRequestChipElementId),
       CheckChipIsRequest(true),
       // There is no auto-popup bubble for the quiet chip.
       EnsureNotPresent(ContentSettingBubbleContents::kMainElementId),
       // The first click - open a permission prompt popup bubble.
-      PressButton(PermissionChipView::kElementIdForTesting),
+      PressButton(PermissionChipView::kPermissionRequestChipElementId),
       WaitForShow(ContentSettingBubbleContents::kMainElementId),
       // The second click - hide the permission prompt popup bubble and dismiss
       // a permission request.
-      PressButton(PermissionChipView::kElementIdForTesting),
+      PressButton(PermissionChipView::kPermissionRequestChipElementId),
       WaitForHide(ContentSettingBubbleContents::kMainElementId),
       // The permission chip is hidden because the permission request was
       // dismissed instantly after a click.
-      EnsureNotPresent(PermissionChipView::kElementIdForTesting));
+      EnsureNotPresent(PermissionChipView::kPermissionRequestChipElementId),
+      EnsureNotPresent(PermissionChipView::kIndicatorChipElementId));
 }

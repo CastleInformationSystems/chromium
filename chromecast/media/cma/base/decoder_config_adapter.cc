@@ -5,6 +5,7 @@
 #include "chromecast/media/cma/base/decoder_config_adapter.h"
 
 #include "base/logging.h"
+#include "base/notreached.h"
 #include "build/build_config.h"
 #include "chromecast/media/base/media_codec_support.h"
 #include "media/base/channel_layout.h"
@@ -259,11 +260,9 @@ AudioConfig DecoderConfigAdapter::ToCastAudioConfig(
   ::media::AudioDecoderConfig audio_decoder_config(
       ToMediaAudioCodec(config.codec),
       ToMediaSampleFormat(config.sample_format),
-      ToMediaChannelLayout(config.channel_layout), config.samples_per_second,
-      config.extra_data, ToMediaEncryptionScheme(config.encryption_scheme));
-  if (config.channel_layout == ChannelLayout::DISCRETE) {
-    audio_decoder_config.SetChannelsForDiscrete(config.channel_number);
-  }
+      {ToMediaChannelLayout(config.channel_layout), config.channel_number},
+      config.samples_per_second, config.extra_data,
+      ToMediaEncryptionScheme(config.encryption_scheme));
   return audio_decoder_config;
 }
 
@@ -315,16 +314,18 @@ STATIC_ASSERT_MATCHING_ENUM(MatrixID::YCOCG, MatrixID::YCOCG);
 STATIC_ASSERT_MATCHING_ENUM(MatrixID::BT2020_NCL, MatrixID::BT2020_NCL);
 STATIC_ASSERT_MATCHING_ENUM(MatrixID::BT2020_CL, MatrixID::BT2020_CL);
 STATIC_ASSERT_MATCHING_ENUM(MatrixID::YDZDX, MatrixID::YDZDX);
+#undef STATIC_ASSERT_MATCHING_ENUM
 
-#define STATIC_ASSERT_MATCHING_ENUM2(chromium_name, chromecast_name)        \
+#define STATIC_ASSERT_MATCHING_ENUM(chromium_name, chromecast_name)        \
   static_assert(static_cast<int>(::gfx::ColorSpace::chromium_name) ==       \
                     static_cast<int>(::chromecast::media::chromecast_name), \
                 "mismatching status enum values: " #chromium_name)
 
-STATIC_ASSERT_MATCHING_ENUM2(RangeID::INVALID, RangeID::INVALID);
-STATIC_ASSERT_MATCHING_ENUM2(RangeID::LIMITED, RangeID::LIMITED);
-STATIC_ASSERT_MATCHING_ENUM2(RangeID::FULL, RangeID::FULL);
-STATIC_ASSERT_MATCHING_ENUM2(RangeID::DERIVED, RangeID::DERIVED);
+STATIC_ASSERT_MATCHING_ENUM(RangeID::INVALID, RangeID::INVALID);
+STATIC_ASSERT_MATCHING_ENUM(RangeID::LIMITED, RangeID::LIMITED);
+STATIC_ASSERT_MATCHING_ENUM(RangeID::FULL, RangeID::FULL);
+STATIC_ASSERT_MATCHING_ENUM(RangeID::DERIVED, RangeID::DERIVED);
+#undef STATIC_ASSERT_MATCHING_ENUM
 
 VideoConfig DecoderConfigAdapter::ToCastVideoConfig(
     StreamId id,
@@ -375,8 +376,7 @@ VideoConfig DecoderConfigAdapter::ToCastVideoConfig(
     }
   }
 
-  const gfx::Size aspect_ratio =
-      config.aspect_ratio().GetNaturalSize(config.visible_rect());
+  const gfx::Size aspect_ratio = config.coded_size();
   video_config.width = aspect_ratio.width();
   video_config.height = aspect_ratio.height();
 

@@ -34,7 +34,7 @@
 #include "ui/accessibility/platform/ax_platform_node.h"
 #include "ui/accessibility/platform/ax_platform_node_id.h"
 #include "ui/gfx/geometry/vector2d.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 
 namespace gfx {
 
@@ -132,13 +132,11 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
   float GetFloatAttribute(ax::mojom::FloatAttribute attribute) const;
   bool GetFloatAttribute(ax::mojom::FloatAttribute attribute,
                          float* value) const;
-  const std::vector<std::pair<ax::mojom::IntAttribute, int32_t>>&
-  GetIntAttributes() const;
+  const AXIntAttributes& GetIntAttributes() const;
   bool HasIntAttribute(ax::mojom::IntAttribute attribute) const;
   int GetIntAttribute(ax::mojom::IntAttribute attribute) const;
   bool GetIntAttribute(ax::mojom::IntAttribute attribute, int* value) const;
-  const std::vector<std::pair<ax::mojom::StringAttribute, std::string>>&
-  GetStringAttributes() const;
+  const AXStringAttributes& GetStringAttributes() const;
   bool HasStringAttribute(ax::mojom::StringAttribute attribute) const;
   const std::string& GetStringAttribute(
       ax::mojom::StringAttribute attribute) const;
@@ -157,9 +155,7 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
       ax::mojom::StringAttribute attribute) const;
   std::u16string GetInheritedString16Attribute(
       ax::mojom::StringAttribute attribute) const;
-  const std::vector<
-      std::pair<ax::mojom::IntListAttribute, std::vector<int32_t>>>&
-  GetIntListAttributes() const;
+  const AXIntListAttributes& GetIntListAttributes() const;
   bool HasIntListAttribute(ax::mojom::IntListAttribute attribute) const;
   const std::vector<int32_t>& GetIntListAttribute(
       ax::mojom::IntListAttribute attribute) const;
@@ -175,8 +171,8 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
                               std::vector<std::string>* value) const;
   const base::StringPairs& GetHtmlAttributes() const;
   AXTextAttributes GetTextAttributes() const;
+  AXStates GetStates() const;
   bool HasState(ax::mojom::State state) const;
-  ax::mojom::State GetState() const;
   bool HasAction(ax::mojom::Action action) const;
   bool HasDefaultActionVerb() const;
   std::vector<ax::mojom::Action> GetSupportedActions() const;
@@ -200,14 +196,8 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
   // field.
   virtual std::u16string GetValueForControl() const;
 
-  // Gets the unignored selection from the accessibility tree, meaning the
-  // selection whose endpoints are on unignored nodes. (An "ignored" node is a
-  // node that is not exposed to platform APIs: See `IsIgnored`.)
+  // See `AXNode::GetUnignoredSelection`.
   virtual const AXSelection GetUnignoredSelection() const;
-  // Gets an unignored selection but the endpoints are adjusted so that they
-  // never fall on text objects, but are moved to the text nodes' parents
-  // instead, for compatibility with Text/Hypertext interfaces uses for IA2/ATK.
-  virtual const AXSelection GetHypertextSelection() const;
 
   // Creates a text position rooted at this object if it's a leaf node, or a
   // tree position otherwise.
@@ -622,7 +612,8 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeDelegate {
   //
 
   // Return the platform-native GUI object that should be used as a target
-  // for accessibility events.
+  // for accessibility events. This function is performance-critical and must
+  // remain efficient.
   virtual gfx::AcceleratedWidget GetTargetForNativeAccessibilityEvent();
 
   //

@@ -48,6 +48,13 @@ NET_EXPORT bool GetWellKnownMimeTypeFromExtension(
 NET_EXPORT bool GetMimeTypeFromFile(const base::FilePath& file_path,
                                     std::string* mime_type);
 
+// Gets the mime type (if any) that is associated with the given file. Returns
+// true if a corresponding mime type exists. In this method, the search for a
+// mime type is constrained to a limited set of types known to the net library,
+// the OS/registry is not consulted.
+NET_EXPORT bool GetWellKnownMimeTypeFromFile(const base::FilePath& file_path,
+                                             std::string* mime_type);
+
 // Gets the preferred extension (if any) associated with the given mime type.
 // Returns true if a corresponding file extension exists.  The extension is
 // returned without a prefixed dot, ex "html".
@@ -55,10 +62,24 @@ NET_EXPORT bool GetPreferredExtensionForMimeType(
     std::string_view mime_type,
     base::FilePath::StringType* extension);
 
+// kNone: no extra checks.
+// kWildcardSlashOnly: require exactly one '/' in the type/subtype.
+// kWildcardSlashAndTokens: above + require type and subtype are HTTP tokens
+// when the wildcard targets a structured suffix (e.g. *+json).
+enum class MimeTypeValidationLevel {
+  kNone = 0,
+  kWildcardSlashOnly = 1,
+  kWildcardSlashAndTokens = 2,
+};
+
 // Returns true if this the mime_type_pattern matches a given mime-type.
 // Checks for absolute matching and wildcards. MIME types are case insensitive.
-NET_EXPORT bool MatchesMimeType(std::string_view mime_type_pattern,
-                                std::string_view mime_type);
+// When the pattern contains a wildcard, `validation_level` can enforce
+// slash/token rules.
+NET_EXPORT bool MatchesMimeType(
+    std::string_view mime_type_pattern,
+    std::string_view mime_type,
+    MimeTypeValidationLevel validation_level = MimeTypeValidationLevel::kNone);
 
 // Parses |type_str| for |mime_type| and any |params|. Returns false if mime
 // cannot be parsed, and does not modify |mime_type| or |params|.

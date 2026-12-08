@@ -5,6 +5,7 @@
 #include "media/base/audio_decoder_config.h"
 
 #include "base/logging.h"
+#include "base/strings/to_string.h"
 #include "media/base/limits.h"
 #include "media/base/media_util.h"
 
@@ -22,6 +23,17 @@ AudioDecoderConfig::AudioDecoderConfig(AudioCodec codec,
              extra_data, encryption_scheme, base::TimeDelta(), 0);
 }
 
+AudioDecoderConfig::AudioDecoderConfig(
+    AudioCodec codec,
+    SampleFormat sample_format,
+    ChannelLayoutConfig channel_layout_config,
+    int samples_per_second,
+    const std::vector<uint8_t>& extra_data,
+    EncryptionScheme encryption_scheme) {
+  Initialize(codec, sample_format, channel_layout_config, samples_per_second,
+             extra_data, encryption_scheme, base::TimeDelta(), 0);
+}
+
 AudioDecoderConfig::AudioDecoderConfig(const AudioDecoderConfig& other) =
     default;
 
@@ -32,6 +44,22 @@ AudioDecoderConfig& AudioDecoderConfig::operator=(
 
 AudioDecoderConfig& AudioDecoderConfig::operator=(AudioDecoderConfig&& other) =
     default;
+
+void AudioDecoderConfig::Initialize(AudioCodec codec,
+                                    SampleFormat sample_format,
+                                    ChannelLayoutConfig channel_layout_config,
+                                    int samples_per_second,
+                                    const std::vector<uint8_t>& extra_data,
+                                    EncryptionScheme encryption_scheme,
+                                    base::TimeDelta seek_preroll,
+                                    int codec_delay) {
+  Initialize(codec, sample_format, channel_layout_config.channel_layout(),
+             samples_per_second, extra_data, encryption_scheme, seek_preroll,
+             codec_delay);
+  if (channel_layout_config.channel_layout() == CHANNEL_LAYOUT_DISCRETE) {
+    SetChannelsForDiscrete(channel_layout_config.channels());
+  }
+}
 
 void AudioDecoderConfig::Initialize(AudioCodec codec,
                                     SampleFormat sample_format,
@@ -66,7 +94,7 @@ bool AudioDecoderConfig::IsValidConfig() const {
          channel_layout_ != CHANNEL_LAYOUT_UNSUPPORTED &&
          bytes_per_channel_ > 0 &&
          bytes_per_channel_ <= limits::kMaxBytesPerSample &&
-         samples_per_second_ > 0 &&
+         samples_per_second_ >= limits::kMinSampleRate &&
          samples_per_second_ <= limits::kMaxSampleRate &&
          sample_format_ != kUnknownSampleFormat &&
          seek_preroll_ >= base::TimeDelta() && codec_delay_ >= 0;
@@ -88,8 +116,7 @@ bool AudioDecoderConfig::Matches(const AudioDecoderConfig& config) const {
        config.should_discard_decoder_delay()) &&
       (target_output_channel_layout() ==
        config.target_output_channel_layout()) &&
-      (target_output_sample_format() == config.target_output_sample_format()) &&
-      (aac_extra_data() == config.aac_extra_data()));
+      (target_output_sample_format() == config.target_output_sample_format()));
 }
 
 std::string AudioDecoderConfig::AsHumanReadableString() const {
@@ -104,16 +131,14 @@ std::string AudioDecoderConfig::AsHumanReadableString() const {
     << ", bytes_per_frame: " << bytes_per_frame()
     << ", seek_preroll: " << seek_preroll().InMicroseconds() << "us"
     << ", codec_delay: " << codec_delay()
-    << ", has extra data: " << (extra_data().empty() ? "false" : "true")
+    << ", has extra data: " << base::ToString(!extra_data().empty())
     << ", encryption scheme: " << encryption_scheme()
     << ", discard decoder delay: "
-    << (should_discard_decoder_delay() ? "true" : "false")
+    << base::ToString(should_discard_decoder_delay())
     << ", target_output_channel_layout: "
     << ChannelLayoutToString(target_output_channel_layout())
     << ", target_output_sample_format: "
-    << SampleFormatToString(target_output_sample_format())
-    << ", has aac extra data: "
-    << (aac_extra_data().empty() ? "false" : "true");
+    << SampleFormatToString(target_output_sample_format());
   return s.str();
 }
 

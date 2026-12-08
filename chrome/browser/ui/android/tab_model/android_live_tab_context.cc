@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 
+#include "base/notimplemented.h"
 #include "base/uuid.h"
 #include "chrome/browser/android/tab_android.h"
 #include "chrome/browser/profiles/profile.h"
@@ -20,6 +21,7 @@
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/restore_type.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
@@ -63,7 +65,7 @@ sessions::LiveTab* AndroidLiveTabContext::GetLiveTabAt(int index) const {
     return nullptr;
   }
 
-  return sessions::ContentLiveTab::GetForWebContents(
+  return sessions::ContentLiveTab::GetOrCreateForWebContents(
       tab_android->web_contents());
 }
 
@@ -73,7 +75,7 @@ sessions::LiveTab* AndroidLiveTabContext::GetActiveLiveTab() const {
     return nullptr;
   }
 
-  return sessions::ContentLiveTab::GetForWebContents(web_contents);
+  return sessions::ContentLiveTab::GetOrCreateForWebContents(web_contents);
 }
 
 std::map<std::string, std::string> AndroidLiveTabContext::GetExtraDataForTab(
@@ -109,9 +111,15 @@ AndroidLiveTabContext::GetSavedTabGroupIdForGroup(
   return std::nullopt;
 }
 
+const std::optional<tab_groups::TabGroupId>
+AndroidLiveTabContext::GetGroupIdForSavedGroup(const base::Uuid& saved) const {
+  // Implemented in AndroidLiveTabContextCloseWrapper.
+  return std::nullopt;
+}
+
 bool AndroidLiveTabContext::IsTabPinned(int index) const {
-  // Not applicable to android.
-  return false;
+  TabAndroid* tab_android = tab_model_->GetTabAt(index);
+  return tab_android && tab_android->IsPinned();
 }
 
 void AndroidLiveTabContext::SetVisualDataForGroup(
@@ -144,6 +152,7 @@ sessions::LiveTab* AndroidLiveTabContext::AddRestoredTab(
     const sessions::tab_restore::Tab& tab,
     int tab_index,
     bool select,
+    bool is_restoring_group_or_window,
     sessions::tab_restore::Type original_session_type) {
   Profile* profile = tab_model_->GetProfile();
 
@@ -168,14 +177,22 @@ sessions::LiveTab* AndroidLiveTabContext::AddRestoredTab(
   // Create new tab. Ownership is passed into java, which in turn creates a new
   // TabAndroid instance to own the WebContents. Only select the restored tab
   // when restoring a single tab from a TAB session.
-  tab_model_->CreateTab(
-      nullptr, web_contents.release(),
-      original_session_type == sessions::tab_restore::TAB ? true : false);
+
+  // `tab_index` is ignored because TabRestoreServiceHelper resets it to the tab
+  // count when the disposition is not `UNKNOWN`. We want to restore the tab to
+  // its original index, so we use `tab.tabstrip_index` instead. The tab model
+  // will handle the case where the index is out of bounds.
+  TabModel::TabLaunchType type =
+      original_session_type == sessions::tab_restore::TAB
+          ? TabModel::TabLaunchType::FROM_RECENT_TABS_FOREGROUND
+          : TabModel::TabLaunchType::FROM_RECENT_TABS;
+  tab_model_->CreateTab(nullptr, std::move(web_contents), tab.tabstrip_index,
+                        type, tab.pinned);
   // Don't load the tab yet. This prevents a renderer from starting which keeps
   // the tab restore lightweight as the tab is opened in the background only.
   // The tab will be in a "renderer was lost" state. This is recovered from when
   // the tab is made active.
-  return sessions::ContentLiveTab::GetForWebContents(raw_web_contents);
+  return sessions::ContentLiveTab::GetOrCreateForWebContents(raw_web_contents);
 }
 
 sessions::LiveTab* AndroidLiveTabContext::ReplaceRestoredTab(
@@ -190,7 +207,7 @@ sessions::LiveTab* AndroidLiveTabContext::ReplaceRestoredTab(
   web_contents = SessionRestore::RestoreForeignSessionTab(
       web_contents, session_tab, WindowOpenDisposition::CURRENT_TAB);
   web_contents->GetController().LoadIfNecessary();
-  return sessions::ContentLiveTab::GetForWebContents(web_contents);
+  return sessions::ContentLiveTab::GetOrCreateForWebContents(web_contents);
 }
 
 // Currently does nothing.
@@ -201,13 +218,13 @@ void AndroidLiveTabContext::CloseTab() {
 // static.
 sessions::LiveTabContext* AndroidLiveTabContext::FindContextForWebContents(
     const content::WebContents* contents) {
-  TabAndroid* tab_android = TabAndroid::FromWebContents(contents);
+  const TabAndroid* tab_android = TabAndroid::FromWebContents(contents);
   if (!tab_android) {
     return nullptr;
   }
 
   TabModel* model =
-      TabModelList::FindTabModelWithId(tab_android->GetWindowId());
+      TabModelList::FindTabModelWithWindowSessionId(tab_android->GetWindowId());
 
   return model ? model->GetLiveTabContext() : nullptr;
 }
@@ -216,7 +233,8 @@ sessions::LiveTabContext* AndroidLiveTabContext::FindContextForWebContents(
 sessions::LiveTabContext* AndroidLiveTabContext::FindContextWithID(
     SessionID desired_id) {
   // Find the model with desired id.
-  TabModel* tab_model = TabModelList::FindTabModelWithId(desired_id);
+  TabModel* tab_model =
+      TabModelList::FindTabModelWithWindowSessionId(desired_id);
 
   // If we can't find the correct model, fall back to first non-incognito model.
   if (!tab_model || tab_model->IsOffTheRecord()) {

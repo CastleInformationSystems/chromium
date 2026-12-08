@@ -7,8 +7,10 @@
 
 #include <optional>
 #include <ostream>
+#include <variant>
 #include <vector>
 
+#include "base/types/strong_alias.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 
@@ -55,7 +57,7 @@ class PasswordStoreChange {
 using PasswordStoreChangeList = std::vector<PasswordStoreChange>;
 using PasswordChanges = std::optional<PasswordStoreChangeList>;
 using PasswordChangesOrError =
-    absl::variant<PasswordChanges, PasswordStoreBackendError>;
+    std::variant<PasswordChanges, PasswordStoreBackendError>;
 
 // For testing.
 #if defined(UNIT_TEST)

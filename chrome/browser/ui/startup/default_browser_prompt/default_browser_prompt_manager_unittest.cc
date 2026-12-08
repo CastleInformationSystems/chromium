@@ -6,11 +6,12 @@
 
 #include <map>
 
-#include "base/test/scoped_feature_list.h"
+#include "base/run_loop.h"
 #include "base/time/time.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/default_browser/default_browser_features.h"
 #include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_prefs.h"
-#include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/browser_with_test_window_test.h"
 #include "components/infobars/content/content_infobar_manager.h"
@@ -50,31 +51,34 @@ class DefaultBrowserPromptManagerTest : public BrowserWithTestWindowTest {
     browser()->tab_strip_model()->AppendWebContents(std::move(contents), true);
   }
 
-  void TearDown() override { BrowserWithTestWindowTest::TearDown(); }
-
-  void EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      std::map<std::string, std::string> params) {
-    scoped_feature_list_.Reset();
-    scoped_feature_list_.InitAndEnableFeatureWithParameters(
-        features::kDefaultBrowserPromptRefresh, params);
+  void TearDown() override {
+    manager_->CloseAllPrompts(
+        DefaultBrowserPromptManager::CloseReason::kAccept);
+    BrowserWithTestWindowTest::TearDown();
   }
 
   void TestShouldShowInfoBarPrompt(
       std::optional<base::TimeDelta> last_declined_time_delta,
       std::optional<int> declined_count,
-      bool expect_infobar_exists) {
+      bool expect_infobar_exists,
+      bool use_framework_prefs = false) {
+    const char* time_pref = use_framework_prefs
+                                ? prefs::kDefaultBrowserLastDeclinedTime
+                                : prefs::kDefaultBrowserInfobarLastDeclinedTime;
+    const char* count_pref = use_framework_prefs
+                                 ? prefs::kDefaultBrowserDeclinedCount
+                                 : prefs::kDefaultBrowserInfobarDeclinedCount;
+
     if (last_declined_time_delta.has_value()) {
       local_state()->SetTime(
-          prefs::kDefaultBrowserLastDeclinedTime,
-          base::Time::Now() - last_declined_time_delta.value());
+          time_pref, base::Time::Now() - last_declined_time_delta.value());
     } else {
-      local_state()->ClearPref(prefs::kDefaultBrowserLastDeclinedTime);
+      local_state()->ClearPref(time_pref);
     }
     if (declined_count.has_value()) {
-      local_state()->SetInteger(prefs::kDefaultBrowserDeclinedCount,
-                                declined_count.value());
+      local_state()->SetInteger(count_pref, declined_count.value());
     } else {
-      local_state()->ClearPref(prefs::kDefaultBrowserDeclinedCount);
+      local_state()->ClearPref(count_pref);
     }
 
     manager()->CloseAllPrompts(
@@ -85,10 +89,21 @@ class DefaultBrowserPromptManagerTest : public BrowserWithTestWindowTest {
             browser()->tab_strip_model()->GetWebContentsAt(0));
     infobar_observation_.Observe(infobar_manager);
 
-    EXPECT_CALL(infobar_manager_observer_, OnInfoBarAdded)
-        .Times(expect_infobar_exists ? 1 : 0);
-    manager()->MaybeShowPrompt();
+    base::RunLoop run_loop;
+    if (expect_infobar_exists) {
+      EXPECT_CALL(infobar_manager_observer_, OnInfoBarAdded)
+          .WillOnce([&](infobars::InfoBar* infobar) { run_loop.Quit(); });
+    } else {
+      EXPECT_CALL(infobar_manager_observer_, OnInfoBarAdded).Times(0);
+    }
 
+    manager()->MaybeShowPrompt();
+    if (expect_infobar_exists) {
+      // The info bar shows asynchronously, after checking if Chrome can be
+      // pinned to the taskbar, so need to wait for it to be shown.
+      run_loop.Run();
+    }
+    // The decision not to show the info bar is synchronous; no need to wait.
     infobar_observation_.Reset();
   }
 
@@ -96,9 +111,11 @@ class DefaultBrowserPromptManagerTest : public BrowserWithTestWindowTest {
 
   DefaultBrowserPromptManager* manager() { return manager_; }
 
+ protected:
+  base::test::ScopedFeatureList scoped_feature_list_;
+
  private:
   raw_ptr<DefaultBrowserPromptManager> manager_;
-  base::test::ScopedFeatureList scoped_feature_list_;
 
   InfoBarManagerObserver infobar_manager_observer_;
   base::ScopedObservation<infobars::InfoBarManager,
@@ -106,113 +123,60 @@ class DefaultBrowserPromptManagerTest : public BrowserWithTestWindowTest {
       infobar_observation_{&infobar_manager_observer_};
 };
 
-TEST_F(DefaultBrowserPromptManagerTest, ShowsAppMenuItemWithParamEnabled) {
-  EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      {{features::kShowDefaultBrowserAppMenuItem.name, "true"}});
-
+TEST_F(DefaultBrowserPromptManagerTest, ShowsAppMenuItem) {
   auto* manager = DefaultBrowserPromptManager::GetInstance();
-  ASSERT_FALSE(manager->get_show_app_menu_item());
+  ASSERT_FALSE(manager->show_app_menu_item());
 
   manager->MaybeShowPrompt();
-  ASSERT_TRUE(manager->get_show_app_menu_item());
-}
-
-TEST_F(DefaultBrowserPromptManagerTest, HidesAppMenuItemWithParamDisabled) {
-  EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      {{features::kShowDefaultBrowserAppMenuItem.name, "false"}});
-
-  auto* manager = DefaultBrowserPromptManager::GetInstance();
-  ASSERT_FALSE(manager->get_show_app_menu_item());
-
-  manager->MaybeShowPrompt();
-  ASSERT_FALSE(manager->get_show_app_menu_item());
+  ASSERT_TRUE(manager->show_app_menu_item());
 }
 
 TEST_F(DefaultBrowserPromptManagerTest, AppMenuItemHiddenOnPromptAccept) {
-  EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      {{features::kShowDefaultBrowserAppMenuItem.name, "true"}});
-
   auto* manager = DefaultBrowserPromptManager::GetInstance();
   manager->MaybeShowPrompt();
-  ASSERT_TRUE(manager->get_show_app_menu_item());
+  ASSERT_TRUE(manager->show_app_menu_item());
 
   manager->CloseAllPrompts(DefaultBrowserPromptManager::CloseReason::kAccept);
-  ASSERT_FALSE(manager->get_show_app_menu_item());
+  ASSERT_FALSE(manager->show_app_menu_item());
 }
 
 TEST_F(DefaultBrowserPromptManagerTest, AppMenuItemPersistsOnPromptDismissed) {
-  EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      {{features::kShowDefaultBrowserAppMenuItem.name, "true"}});
-
   auto* manager = DefaultBrowserPromptManager::GetInstance();
   manager->MaybeShowPrompt();
-  ASSERT_TRUE(manager->get_show_app_menu_item());
+  ASSERT_TRUE(manager->show_app_menu_item());
 
   manager->CloseAllPrompts(DefaultBrowserPromptManager::CloseReason::kDismiss);
-  ASSERT_TRUE(manager->get_show_app_menu_item());
+  ASSERT_TRUE(manager->show_app_menu_item());
 }
 
+constexpr int kMaxPromptCount = 5;
+constexpr int kRepromptDurationDays = 21;
+
 TEST_F(DefaultBrowserPromptManagerTest, InfoBarMaxPromptCount) {
-  // If max prompt count is negative, do not limit the number of times the
-  // prompt is shown.
-  EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      {{features::kRepromptDuration.name, "1d"},
-       {features::kMaxPromptCount.name, "-1"}});
-  TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/base::Days(1) + base::Microseconds(1),
-      /*declined_count=*/12345,
-      /*expect_infobar_exists=*/true);
-
-  // Never show the prompt if max prompt count is zero.
-  EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      {{features::kRepromptDuration.name, "1d"},
-       {features::kMaxPromptCount.name, "0"}});
-  TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/std::nullopt,
-      /*declined_count=*/std::nullopt,
-      /*expect_infobar_exists=*/false);
-
-  // If max prompt count is 1, only show the prompt if declined count is unset.
-  EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      {{features::kRepromptDuration.name, "1d"},
-       {features::kMaxPromptCount.name, "1"}});
-  TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/std::nullopt,
-      /*declined_count=*/std::nullopt,
-      /*expect_infobar_exists=*/true);
-  TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/base::Days(1) + base::Microseconds(1),
-      /*declined_count=*/1,
-      /*expect_infobar_exists=*/false);
-
   // Show if the declined count is less than the max prompt count.
-  EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      {{features::kRepromptDuration.name, "1d"},
-       {features::kMaxPromptCount.name, "5"}});
   TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/base::Days(1) + base::Microseconds(1),
-      /*declined_count=*/4,
+      /*last_declined_time_delta=*/base::Days(kRepromptDurationDays) +
+          base::Microseconds(1),
+      /*declined_count=*/kMaxPromptCount - 1,
       /*expect_infobar_exists=*/true);
   TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/base::Days(1) + base::Microseconds(1),
-      /*declined_count=*/5,
+      /*last_declined_time_delta=*/base::Days(kRepromptDurationDays) +
+          base::Microseconds(1),
+      /*declined_count=*/kMaxPromptCount,
       /*expect_infobar_exists=*/false);
 }
 
 TEST_F(DefaultBrowserPromptManagerTest, InfoBarRepromptDuration) {
-  EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      {{features::kRepromptDuration.name, "1d"},
-       {features::kMaxPromptCount.name, "-1"}});
-
   // After the prompt is declined once, show the prompt again if the time since
   // the last time the prompt was declined is strictly longer than the base
   // reprompt duration.
   TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/base::Days(1),
+      /*last_declined_time_delta=*/base::Days(kRepromptDurationDays),
       /*declined_count=*/1,
       /*expect_infobar_exists=*/false);
   TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/base::Days(1) + base::Microseconds(1),
+      /*last_declined_time_delta=*/base::Days(kRepromptDurationDays) +
+          base::Microseconds(1),
       /*declined_count=*/1,
       /*expect_infobar_exists=*/true);
 
@@ -220,32 +184,115 @@ TEST_F(DefaultBrowserPromptManagerTest, InfoBarRepromptDuration) {
   // duration should be equal to the reprompt duration.
 
   TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/base::Days(1),
+      /*last_declined_time_delta=*/base::Days(kRepromptDurationDays),
       /*declined_count=*/2,
       /*expect_infobar_exists=*/false);
   TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/base::Days(1) + base::Microseconds(1),
+      /*last_declined_time_delta=*/base::Days(kRepromptDurationDays) +
+          base::Microseconds(1),
       /*declined_count=*/2,
       /*expect_infobar_exists=*/true);
 
   TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/base::Days(1),
+      /*last_declined_time_delta=*/base::Days(kRepromptDurationDays),
       /*declined_count=*/3,
       /*expect_infobar_exists=*/false);
   TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/base::Days(1) + base::Microseconds(1),
+      /*last_declined_time_delta=*/base::Days(kRepromptDurationDays) +
+          base::Microseconds(1),
       /*declined_count=*/3,
       /*expect_infobar_exists=*/true);
 }
 
-TEST_F(DefaultBrowserPromptManagerTest, PromptHiddenWhenFeatureParamDisabled) {
-  EnableDefaultBrowserPromptRefreshFeatureWithParams(
-      {{features::kRepromptDuration.name, "1d"},
-       {features::kMaxPromptCount.name, "-1"},
-       {features::kShowDefaultBrowserInfoBar.name, "false"}});
+constexpr int kFrameworkMaxPromptCount = 5;
+constexpr int kFrameworkRepromptDurationDays = 14;
+
+TEST_F(DefaultBrowserPromptManagerTest, FrameworkInfoBarMaxPromptCount) {
+  scoped_feature_list_.InitAndEnableFeature(
+      default_browser::kDefaultBrowserPromptSurfaces);
+
+  // Show if the declined count is less than the max prompt count.
+  TestShouldShowInfoBarPrompt(
+      /*last_declined_time_delta=*/base::Days(kFrameworkRepromptDurationDays) +
+          base::Microseconds(1),
+      /*declined_count=*/kFrameworkMaxPromptCount - 1,
+      /*expect_infobar_exists=*/true,
+      /*use_framework_prefs=*/true);
+  TestShouldShowInfoBarPrompt(
+      /*last_declined_time_delta=*/base::Days(kFrameworkRepromptDurationDays) +
+          base::Microseconds(1),
+      /*declined_count=*/kFrameworkMaxPromptCount,
+      /*expect_infobar_exists=*/false,
+      /*use_framework_prefs=*/true);
+}
+
+TEST_F(DefaultBrowserPromptManagerTest, FrameworkInfoBarRepromptDuration) {
+  scoped_feature_list_.InitAndEnableFeature(
+      default_browser::kDefaultBrowserPromptSurfaces);
+
+  // After the prompt is declined once, show the prompt again if the time since
+  // the last time the prompt was declined is strictly longer than the base
+  // reprompt duration.
+  TestShouldShowInfoBarPrompt(
+      /*last_declined_time_delta=*/base::Days(kFrameworkRepromptDurationDays),
+      /*declined_count=*/1,
+      /*expect_infobar_exists=*/false,
+      /*use_framework_prefs=*/true);
+  TestShouldShowInfoBarPrompt(
+      /*last_declined_time_delta=*/base::Days(kFrameworkRepromptDurationDays) +
+          base::Microseconds(1),
+      /*declined_count=*/1,
+      /*expect_infobar_exists=*/true,
+      /*use_framework_prefs=*/true);
+
+  // If the user has declined the prompt multiple times, the next reprompt
+  // duration should be equal to the reprompt duration.
 
   TestShouldShowInfoBarPrompt(
-      /*last_declined_time_delta=*/std::nullopt,
-      /*declined_count=*/std::nullopt,
-      /*expect_infobar_exists=*/false);
+      /*last_declined_time_delta=*/base::Days(kFrameworkRepromptDurationDays),
+      /*declined_count=*/2,
+      /*expect_infobar_exists=*/false,
+      /*use_framework_prefs=*/true);
+  TestShouldShowInfoBarPrompt(
+      /*last_declined_time_delta=*/base::Days(kFrameworkRepromptDurationDays) +
+          base::Microseconds(1),
+      /*declined_count=*/2,
+      /*expect_infobar_exists=*/true,
+      /*use_framework_prefs=*/true);
+
+  TestShouldShowInfoBarPrompt(
+      /*last_declined_time_delta=*/base::Days(kFrameworkRepromptDurationDays),
+      /*declined_count=*/3,
+      /*expect_infobar_exists=*/false,
+      /*use_framework_prefs=*/true);
+  TestShouldShowInfoBarPrompt(
+      /*last_declined_time_delta=*/base::Days(kFrameworkRepromptDurationDays) +
+          base::Microseconds(1),
+      /*declined_count=*/3,
+      /*expect_infobar_exists=*/true,
+      /*use_framework_prefs=*/true);
+}
+
+TEST_F(DefaultBrowserPromptManagerTest, FrameworkPromptSurfaceBecomesInfoBar) {
+  scoped_feature_list_.InitAndEnableFeatureWithParameters(
+      default_browser::kDefaultBrowserPromptSurfaces,
+      {{default_browser::kDefaultBrowserPromptSurfaceParam.name,
+        "bubble_dialog"}});
+
+  // When decline count is < 3, the surface should be bubble_dialog, so no
+  // infobar is shown.
+  TestShouldShowInfoBarPrompt(
+      /*last_declined_time_delta=*/base::Days(kFrameworkRepromptDurationDays) +
+          base::Microseconds(1),
+      /*declined_count=*/2,
+      /*expect_infobar_exists=*/false,
+      /*use_framework_prefs=*/true);
+
+  // When decline count is >= 3, the surface should become an infobar.
+  TestShouldShowInfoBarPrompt(
+      /*last_declined_time_delta=*/base::Days(kFrameworkRepromptDurationDays) +
+          base::Microseconds(1),
+      /*declined_count=*/3,
+      /*expect_infobar_exists=*/true,
+      /*use_framework_prefs=*/true);
 }

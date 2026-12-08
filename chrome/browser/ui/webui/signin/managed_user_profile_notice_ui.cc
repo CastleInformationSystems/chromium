@@ -13,12 +13,14 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/browser_management/management_identity.h"
 #include "chrome/browser/enterprise/profile_management/profile_management_features.h"
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_statistics.h"
 #include "chrome/browser/profiles/profile_statistics_common.h"
 #include "chrome/browser/profiles/profile_statistics_factory.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_util.h"
 #include "chrome/browser/ui/managed_ui.h"
 #include "chrome/browser/ui/ui_features.h"
@@ -30,9 +32,13 @@
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/signin_resources.h"
 #include "components/prefs/pref_service.h"
+#include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/base/signin_switches.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/signin/public/identity_manager/tribool.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/sync/base/features.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "extensions/browser/extension_registry.h"
@@ -51,12 +57,6 @@ ManagedUserProfileNoticeUI::ManagedUserProfileNoticeUI(content::WebUI* web_ui)
 
   static constexpr webui::ResourcePath kResources[] = {
       {"icons.html.js", IDR_SIGNIN_ICONS_HTML_JS},
-      {"legacy_managed_user_profile_notice_app.js",
-       IDR_SIGNIN_MANAGED_USER_PROFILE_NOTICE_LEGACY_MANAGED_USER_PROFILE_NOTICE_APP_JS},
-      {"legacy_managed_user_profile_notice_app.css.js",
-       IDR_SIGNIN_MANAGED_USER_PROFILE_NOTICE_LEGACY_MANAGED_USER_PROFILE_NOTICE_APP_CSS_JS},
-      {"legacy_managed_user_profile_notice_app.html.js",
-       IDR_SIGNIN_MANAGED_USER_PROFILE_NOTICE_LEGACY_MANAGED_USER_PROFILE_NOTICE_APP_HTML_JS},
       {"managed_user_profile_notice_app.js",
        IDR_SIGNIN_MANAGED_USER_PROFILE_NOTICE_MANAGED_USER_PROFILE_NOTICE_APP_JS},
       {"managed_user_profile_notice_app.css.js",
@@ -147,9 +147,6 @@ ManagedUserProfileNoticeUI::ManagedUserProfileNoticeUI(content::WebUI* web_ui)
       "profileDisclosureTitle",
       IDS_ENTERPRISE_WELCOME_PROFILE_DISCLOSURE_WORK_TITLE);
   source->AddLocalizedString(
-      "profileOidcDisclosureTitle",
-      IDS_ENTERPRISE_WELCOME_PROFILE_OIDC_DISCLOSURE_TITLE);
-  source->AddLocalizedString(
       "profileDisclosureSubtitle",
       IDS_ENTERPRISE_WELCOME_PROFILE_DISCLOSURE_SUBTITLE);
 
@@ -181,7 +178,7 @@ ManagedUserProfileNoticeUI::ManagedUserProfileNoticeUI(content::WebUI* web_ui)
       "separateBrowsingDataTitle",
       IDS_ENTERPRISE_WELCOME_SEPARATE_BROWSING_WORK_TITLE);
   source->AddLocalizedString(
-      "valuePropositionTitle",
+      "valuePropTitle",
       IDS_ENTERPRISE_VALUE_PROPOSITION_PROFILE_SUGGESTED_TITLE);
   source->AddLocalizedString("valuePropSubtitle",
                              IDS_ENTERPRISE_VALUE_PROPOSITION_WORK_SUBTITLE);
@@ -198,16 +195,14 @@ ManagedUserProfileNoticeUI::ManagedUserProfileNoticeUI(content::WebUI* web_ui)
   source->AddLocalizedString(
       "mergeBrowsingDataChoiceDetails",
       IDS_ENTERPRISE_WELCOME_MERGE_BROWSING_DATA_CHOICE_DETAILS);
-
-  source->AddBoolean("useUpdatedUi",
-                     base::FeatureList::IsEnabled(
-                         features::kEnterpriseUpdatedProfileCreationScreen));
   source->AddBoolean("showLinkDataCheckbox", false);
   source->AddBoolean("isModalDialog", false);
-  source->AddBoolean("isOidcDialog", false);
   source->AddBoolean("enforcedByPolicy", false);
   source->AddInteger("initialState",
                      ManagedUserProfileNoticeHandler::State::kDisclosure);
+  source->AddBoolean("usePrimaryAndTonalButtonsForPromos",
+                     base::FeatureList::IsEnabled(
+                         switches::kUsePrimaryAndTonalButtonsForPromos));
 }
 
 ManagedUserProfileNoticeUI::~ManagedUserProfileNoticeUI() = default;
@@ -221,7 +216,9 @@ void ManagedUserProfileNoticeUI::Initialize(
   bool is_school_account =
       create_param->account_info.capabilities.can_use_edu_features() ==
       signin::Tribool::kTrue;
-  base::Value::Dict update_data;
+  base::DictValue update_data;
+  std::string domain =
+      enterprise_util::GetDomainFromEmail(create_param->account_info.email);
   if (type ==
       ManagedUserProfileNoticeUI::ScreenType::kEnterpriseAccountCreation) {
     update_data.Set("isModalDialog", true);
@@ -234,10 +231,9 @@ void ManagedUserProfileNoticeUI::Initialize(
           signin_util::IsProfileSeparationEnforcedByProfile(
               profile, create_param->account_info.email)
               ? GetEnterpriseAccountDomain(*profile).value_or(std::string())
-              : enterprise_util::GetDomainFromEmail(
-                    create_param->account_info.email);
+              : domain;
       update_data.Set(
-          "valuePropositionTitle",
+          "valuePropTitle",
           manager.empty()
               ? l10n_util::GetStringUTF16(
                     IDS_ENTERPRISE_VALUE_PROPOSITION_PROFILE_REQUIRED_BY_ORG_TITLE)
@@ -250,46 +246,90 @@ void ManagedUserProfileNoticeUI::Initialize(
 
     update_data.Set("showLinkDataCheckbox",
                     create_param->show_link_data_option);
-    update_data.Set("initialState",
-                    ManagedUserProfileNoticeHandler::State::kValueProposition);
+    // If the user is already signed in and is trying to turn sync on, we can
+    // skip the value proposition screen since they are already signed in.
+    if (create_param->user_already_signed_in) {
+      update_data.Set("initialState",
+                      ManagedUserProfileNoticeHandler::State::kDisclosure);
+    } else {
+      update_data.Set(
+          "initialState",
+          ManagedUserProfileNoticeHandler::State::kValueProposition);
+    }
     update_data.Set("enforcedByPolicy",
                     create_param->profile_creation_required_by_policy);
   } else if (type == ManagedUserProfileNoticeUI::ScreenType::kEnterpriseOIDC) {
     update_data.Set("initialState",
                     ManagedUserProfileNoticeHandler::State::kDisclosure);
     update_data.Set("isModalDialog", true);
-    update_data.Set("isOidcDialog", true);
     update_data.Set(
         "enterpriseProfileWelcomeTitle",
         l10n_util::GetStringUTF16(IDS_ENTERPRISE_WELCOME_PROFILE_SETUP_TITLE));
+    update_data.Set("profileDisclosureTitle",
+                    l10n_util::GetStringUTF16(
+                        IDS_ENTERPRISE_WELCOME_PROFILE_OIDC_DISCLOSURE_TITLE));
 
     update_data.Set("showLinkDataCheckbox", false);
-#if !BUILDFLAG(IS_CHROMEOS)
-    update_data.Set(
-        "useUpdatedUi",
-        base::FeatureList::IsEnabled(
-            features::kEnterpriseUpdatedProfileCreationScreen) ||
-            base::FeatureList::IsEnabled(
-                profile_management::features::kOidcAuthProfileManagement));
-#endif
   }
-  if (create_param->account_info.IsManaged()) {
+  if (create_param->account_info.IsManaged() == signin::Tribool::kTrue) {
     update_data.Set(
         "profileDisclosureSubtitle",
         l10n_util::GetStringFUTF16(
             IDS_ENTERPRISE_WELCOME_PROFILE_DISCLOSURE_KNOWN_DOMAIN_SUBTITLE,
-            base::UTF8ToUTF16(enterprise_util::GetDomainFromEmail(
-                create_param->account_info.email))));
+            base::UTF8ToUTF16(domain)));
   }
 
-  if (!create_param->account_info.IsManaged()) {
-    update_data.Set("valuePropSubtitle",
-                    l10n_util::GetStringUTF16(
-                        IDS_ENTERPRISE_VALUE_PROPOSITION_CONSUMER_SUBTITLE));
+  if (create_param->account_info.IsManaged() != signin::Tribool::kTrue) {
+    update_data.Set(
+        "valuePropSubtitle",
+        l10n_util::GetStringUTF16(
+            base::FeatureList::IsEnabled(
+                syncer::kReplaceSyncPromosWithSignInPromos)
+                ? IDS_ENTERPRISE_VALUE_PROPOSITION_CONSUMER_SUBTITLE_WITH_BOOKMARKS
+                : IDS_ENTERPRISE_VALUE_PROPOSITION_CONSUMER_SUBTITLE));
     update_data.Set(
         "separateBrowsingDataTitle",
         l10n_util::GetStringUTF16(
             IDS_ENTERPRISE_WELCOME_SEPARATE_BROWSING_CONSUMER_TITLE));
+  } else if (create_param->user_already_signed_in ||
+             base::FeatureList::IsEnabled(
+                 switches::kEnforceManagementDisclaimer)) {
+    update_data.Set(
+        "separateBrowsingDataTitle",
+        l10n_util::GetStringUTF16(
+            IDS_ENTERPRISE_WELCOME_SEPARATE_BROWSING_ALREADY_SIGNED_IN_TITLE));
+    update_data.Set(
+        "profileDisclosureTitle",
+        l10n_util::GetStringUTF16(
+            IDS_ENTERPRISE_WELCOME_PROFILE_DISCLOSURE_ALREADY_SIGNED_IN_TITLE));
+    update_data.Set(
+        "profileDisclosureSubtitle",
+        l10n_util::GetStringFUTF16(
+            create_param->profile_creation_required_by_policy
+                ? IDS_ENTERPRISE_WELCOME_PROFILE_DISCLOSURE_ALREADY_SIGNED_IN_ENFORCED_SUBTITLE
+                : IDS_ENTERPRISE_WELCOME_PROFILE_DISCLOSURE_ALREADY_SIGNED_IN_SUBTITLE,
+            base::UTF8ToUTF16(domain)));
+    update_data.Set(
+        "mergeBrowsingDataChoiceTitle",
+        l10n_util::GetStringUTF16(
+            IDS_ENTERPRISE_WELCOME_MERGE_BROWSING_DATA_ALREADY_SIGNED_IN_CHOICE));
+    update_data.Set(
+        "separateBrowsingDataChoiceTitle",
+        l10n_util::GetStringUTF16(
+            IDS_ENTERPRISE_WELCOME_SEPARATE_BROWSING_ALREADY_SIGNED_IN_CHOICE));
+    update_data.Set(
+        "separateBrowsingDataChoiceDetails",
+        l10n_util::GetStringFUTF16(
+            IDS_ENTERPRISE_WELCOME_SEPARATE_BROWSING_DATA_CHOICE_ALREADY_SIGNED_IN_DETAILS,
+            base::UTF8ToUTF16(domain)));
+    if (type ==
+        ManagedUserProfileNoticeUI::ScreenType::kEnterpriseAccountCreation) {
+      update_data.Set("cancelLabel",
+                      l10n_util::GetStringUTF16(
+                          create_param->profile_creation_required_by_policy
+                              ? IDS_SYNC_ERROR_USER_MENU_SIGNOUT_BUTTON
+                              : IDS_CANCEL));
+    }
   } else if (is_school_account) {
     update_data.Set("separateBrowsingDataTitle",
                     l10n_util::GetStringUTF16(
@@ -334,7 +374,7 @@ void ManagedUserProfileNoticeUI::Initialize(
     ProfileStatisticsFactory::GetForProfile(profile)->GatherStatistics(
         base::BindRepeating(
             &ManagedUserProfileNoticeUI::UpdateBrowsingDataStringWithCounts,
-            weak_ptr_factory_.GetWeakPtr()));
+            weak_ptr_factory_.GetWeakPtr(), base::UTF8ToUTF16(domain)));
   }
 
   content::WebUIDataSource::Update(
@@ -354,6 +394,7 @@ ManagedUserProfileNoticeUI::GetHandlerForTesting() {
 }
 
 void ManagedUserProfileNoticeUI::UpdateBrowsingDataStringWithCounts(
+    std::u16string domain,
     profiles::ProfileCategoryStats stats) {
   int browsing_history_count = 0;
   int bookmarks_count = 0;
@@ -391,24 +432,25 @@ void ManagedUserProfileNoticeUI::UpdateBrowsingDataStringWithCounts(
   if (string_replacements.empty()) {
     return;
   }
+  string_replacements.push_back(std::move(domain));
 
-  base::Value::Dict update_data;
+  base::DictValue update_data;
   std::u16string browsing_data_string;
-  if (string_replacements.size() == 1) {
+  if (string_replacements.size() == 2) {
     update_data.Set(
         "mergeBrowsingDataChoiceDetails",
         l10n_util::GetStringFUTF16(
             IDS_ENTERPRISE_WELCOME_MERGE_BROWSING_DATA_WITH_ONE_COUNT_CHOICE_DETAILS,
             string_replacements, nullptr));
   }
-  if (string_replacements.size() == 2) {
+  if (string_replacements.size() == 3) {
     update_data.Set(
         "mergeBrowsingDataChoiceDetails",
         l10n_util::GetStringFUTF16(
             IDS_ENTERPRISE_WELCOME_MERGE_BROWSING_DATA_WITH_TWO_COUNTS_CHOICE_DETAILS,
             string_replacements, nullptr));
   }
-  if (string_replacements.size() == 3) {
+  if (string_replacements.size() == 4) {
     update_data.Set(
         "mergeBrowsingDataChoiceDetails",
         l10n_util::GetStringFUTF16(

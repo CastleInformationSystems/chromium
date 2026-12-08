@@ -109,22 +109,19 @@ void SVGPatternElement::ClearResourceReferences() {
 void SVGPatternElement::SvgAttributeChanged(
     const SvgAttributeChangedParams& params) {
   const QualifiedName& attr_name = params.name;
-  bool is_length_attr =
-      attr_name == svg_names::kXAttr || attr_name == svg_names::kYAttr ||
-      attr_name == svg_names::kWidthAttr || attr_name == svg_names::kHeightAttr;
 
   if (attr_name == svg_names::kPatternTransformAttr) {
     UpdatePresentationAttributeStyle(*pattern_transform_);
   }
 
-  if (is_length_attr || attr_name == svg_names::kPatternUnitsAttr ||
+  if (attr_name == svg_names::kXAttr || attr_name == svg_names::kYAttr ||
+      attr_name == svg_names::kWidthAttr ||
+      attr_name == svg_names::kHeightAttr ||
+      attr_name == svg_names::kPatternUnitsAttr ||
       attr_name == svg_names::kPatternContentUnitsAttr ||
       attr_name == svg_names::kPatternTransformAttr ||
       SVGFitToViewBox::IsKnownAttribute(attr_name) ||
       SVGTests::IsKnownAttribute(attr_name)) {
-    if (is_length_attr)
-      UpdateRelativeLengthsInformation();
-
     InvalidatePattern();
     return;
   }
@@ -189,8 +186,9 @@ static void SetPatternAttributes(const SVGPatternElement& element,
   if (!attributes.HasHeight() && element.height()->IsSpecified())
     attributes.SetHeight(element.height()->CurrentValue());
 
-  if (!attributes.HasViewBox() && element.HasValidViewBox())
-    attributes.SetViewBox(element.viewBox()->CurrentValue()->Rect());
+  if (!attributes.HasViewBox() && element.HasValidViewBox()) {
+    attributes.SetViewBox(element.viewBox()->CurrentValue());
+  }
 
   if (!attributes.HasPreserveAspectRatio() &&
       element.preserveAspectRatio()->IsSpecified()) {

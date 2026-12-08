@@ -5,14 +5,13 @@
 #include "base/command_line.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/metrics/content/subprocess_metrics_provider.h"
 #include "components/prefs/pref_service.h"
+#include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -72,36 +71,44 @@ void AppendUrlsToCmdLine(base::CommandLine* command_line,
   }
 }
 
-base::Value::List ListValueFromTestUrls(
+base::ListValue ListValueFromTestUrls(
     const std::vector<std::string>& test_urls,
     net::EmbeddedTestServer* embedded_test_server) {
-  base::Value::List url_list;
+  base::ListValue url_list;
   for (const std::string& url : test_urls) {
     url_list.Append(base::Value(embedded_test_server->GetURL(url).spec()));
   }
   return url_list;
 }
 
-bool IsUserAgentLaunchNavTypeFeatureEnabled() {
+bool IsPerformanceNavigationTimingConfidenceEnabled() {
   return base::FeatureList::IsEnabled(
-      blink::features::kPerformanceNavigateSystemEntropy);
+      blink::features::kPerformanceNavigationTimingConfidence);
 }
 }  // namespace
 
 class LaunchNavigationBrowserTest
     : public InProcessBrowserTest,
-      public BrowserListObserver,
       public testing::WithParamInterface<LaunchNavigationBrowserTestParam> {
  public:
   LaunchNavigationBrowserTest() {
-    std::vector<base::test::FeatureRef> feature = {
-        blink::features::kPerformanceNavigateSystemEntropy};
     if (GetParam().enable_feature) {
-      scoped_feature_list_.InitWithFeatures(feature, {});
+      // Set the noise probability to 18.0 to ensure we always get the
+      // computed value back.
+      scoped_feature_list_.InitWithFeaturesAndParameters(
+          /*enabled_features=*/{{features::kNavigationConfidenceEpsilon,
+                                 {{"navigation-confidence-epsilon-value",
+                                   "18.0"}}},
+                                {blink::features::
+                                     kPerformanceNavigationTimingConfidence,
+                                 {}}},
+          /*disabled_features=*/{});
     } else {
-      scoped_feature_list_.InitWithFeatures({}, feature);
+      scoped_feature_list_.InitAndDisableFeature(
+          blink::features::kPerformanceNavigationTimingConfidence);
     }
   }
+
   ~LaunchNavigationBrowserTest() override = default;
 
   // InProcessBrowserTest:
@@ -121,11 +128,11 @@ class LaunchNavigationBrowserTest
     }
   }
 
-  void CheckActivePageSystemEntropy(
-      const std::string& expected_system_entropy) {
-    CheckPageSystemEntropyForWebContents(
-        browser()->tab_strip_model()->GetActiveWebContents(),
-        expected_system_entropy);
+  void CheckActivePageNavigationConfidence(
+      const std::string& expected_navigation_confidence) {
+    CheckPageNavigationConfidenceForWebContents(
+        browser()->GetTabStripModel()->GetActiveWebContents(),
+        expected_navigation_confidence);
   }
 
   void CheckUseCounterCount(int expected_count) {
@@ -137,7 +144,7 @@ class LaunchNavigationBrowserTest
 
       int count = histogram_tester_.GetBucketCount(
           "Blink.UseCounter.Features",
-          blink::mojom::WebFeature::kPerformanceNavigateSystemEntropy);
+          blink::mojom::WebFeature::kPerformanceNavigationTimingConfidence);
       CHECK_LE(count, expected_count);
       if (count == expected_count) {
         return;
@@ -147,21 +154,22 @@ class LaunchNavigationBrowserTest
     }
   }
 
-  void CheckPageSystemEntropyAt(int tab_index,
-                                const std::string& expected_system_entropy) {
-    CheckPageSystemEntropyForWebContents(
-        browser()->tab_strip_model()->GetWebContentsAt(tab_index),
-        expected_system_entropy);
+  void CheckPageNavigationConfidenceAt(
+      int tab_index,
+      const std::string& expected_navigation_confidence) {
+    CheckPageNavigationConfidenceForWebContents(
+        browser()->GetTabStripModel()->GetWebContentsAt(tab_index),
+        expected_navigation_confidence);
   }
 
-  void CheckPageSystemEntropyForWebContents(
+  void CheckPageNavigationConfidenceForWebContents(
       content::WebContents* const web_contents,
-      const std::string& expected_system_entropy) {
+      const std::string& expected_navigation_confidence) {
     CHECK(web_contents);
     AwaitDocumentOnLoadCompleted(web_contents);
     std::string result =
-        ExtractSystemEntropyFromTargetRenderFrameHost(web_contents);
-    EXPECT_EQ(result, expected_system_entropy);
+        ExtractNavigationConfidenceFromTargetRenderFrameHost(web_contents);
+    EXPECT_EQ(result, expected_navigation_confidence);
   }
 
   void Navigate(const std::string& url) {
@@ -169,14 +177,18 @@ class LaunchNavigationBrowserTest
         browser(), embedded_test_server()->GetURL(url)));
   }
 
-  std::string ExtractSystemEntropyFromTargetRenderFrameHost(
+  std::string ExtractNavigationConfidenceFromTargetRenderFrameHost(
       const content::ToRenderFrameHost& frame_host) {
     return content::EvalJs(
                frame_host,
                "let navigationEntry = "
                "window.performance.getEntriesByType('navigation')[0];"
-               "if ('systemEntropy' in navigationEntry) {"
-               "    navigationEntry.systemEntropy;"
+               "if ('confidence' in navigationEntry) {"
+               "    if (navigationEntry.confidence) {"
+               "        navigationEntry.confidence.value;"
+               "    } else {"
+               "        'null';"
+               "    }"
                "} else {"
                "    'undefined';"
                "}")
@@ -202,23 +214,23 @@ class LaunchNavigationBrowserBasicTest : public LaunchNavigationBrowserTest {
 
 IN_PROC_BROWSER_TEST_P(LaunchNavigationBrowserBasicTest, CmdLineLaunch) {
   std::vector<size_t> expected_usecounter_count = {0, 0, 0};
-  std::vector<std::string> expected_system_entropy = {"undefined", "undefined",
-                                                      "undefined"};
+  std::vector<std::string> expected_navigation_confidence = {
+      "undefined", "undefined", "undefined"};
 
-  if (IsUserAgentLaunchNavTypeFeatureEnabled()) {
-    expected_system_entropy = {"high", "normal", "normal"};
+  if (IsPerformanceNavigationTimingConfidenceEnabled()) {
+    expected_navigation_confidence = {"low", "high", "high"};
     expected_usecounter_count = {1, 2, 3};
   }
 
-  CheckActivePageSystemEntropy(expected_system_entropy[0]);
+  CheckActivePageNavigationConfidence(expected_navigation_confidence[0]);
   CheckUseCounterCount(expected_usecounter_count[0]);
 
   Navigate("/page_with_image.html");
-  CheckActivePageSystemEntropy(expected_system_entropy[1]);
+  CheckActivePageNavigationConfidence(expected_navigation_confidence[1]);
   CheckUseCounterCount(expected_usecounter_count[1]);
 
   Navigate("/hello.html");
-  CheckActivePageSystemEntropy(expected_system_entropy[2]);
+  CheckActivePageNavigationConfidence(expected_navigation_confidence[2]);
   CheckUseCounterCount(expected_usecounter_count[2]);
 }
 
@@ -267,15 +279,15 @@ class LaunchNavigationBrowserRestartTest : public LaunchNavigationBrowserTest {
     size_t total_tab_count = 1;
 
     if (test_params.startup_prefs.restore_on_startup == kRestoreLastSession) {
-      // If restoring previous session on startup we expect the systemEntropy
-      // field to return "high" for all opened tabs.
+      // If restoring previous session on startup we expect the navigation
+      // confidence field to return "low" for all opened tabs.
       CHECK(!test_params.cmd_line_urls.empty());
       total_tab_count = test_params.cmd_line_urls.size() + cmd_line_tab_count;
     } else if (cmd_line_tab_count) {
       // Open URLs passed via the command line
       total_tab_count = cmd_line_tab_count;
     } else if (test_params.startup_prefs.restore_on_startup == kRestoreUrls) {
-      // Restore from the user-specificed list in prefs
+      // Restore from the user-specified list in prefs
       total_tab_count = test_params.startup_prefs.urls_to_restore.size();
     }
 
@@ -298,30 +310,30 @@ class LaunchNavigationBrowserRestartTest : public LaunchNavigationBrowserTest {
 IN_PROC_BROWSER_TEST_P(LaunchNavigationBrowserRestartTest,
                        PRE_CmdLineURLRestartTest) {
   std::vector<size_t> expected_usecounter_count = {0, 0, 0};
-  std::vector<std::string> expected_system_entropy = {"undefined", "undefined",
-                                                      "undefined"};
+  std::vector<std::string> expected_navigation_confidence = {
+      "undefined", "undefined", "undefined"};
 
-  if (IsUserAgentLaunchNavTypeFeatureEnabled()) {
-    expected_system_entropy = {"normal", "normal", "normal"};
+  if (IsPerformanceNavigationTimingConfidenceEnabled()) {
+    expected_navigation_confidence = {"high", "high", "high"};
     expected_usecounter_count = {1, 2, 3};
   }
 
   Navigate("/hello.html");
-  CheckActivePageSystemEntropy(expected_system_entropy[0]);
+  CheckActivePageNavigationConfidence(expected_navigation_confidence[0]);
   CheckUseCounterCount(expected_usecounter_count[0]);
 
   Navigate("/page_with_image.html");
-  CheckActivePageSystemEntropy(expected_system_entropy[1]);
+  CheckActivePageNavigationConfidence(expected_navigation_confidence[1]);
   CheckUseCounterCount(expected_usecounter_count[1]);
 
   Navigate("/hello.html");
-  CheckActivePageSystemEntropy(expected_system_entropy[2]);
+  CheckActivePageNavigationConfidence(expected_navigation_confidence[2]);
   CheckUseCounterCount(expected_usecounter_count[2]);
 
   // Set browser startup behavior here for the non-PRE split test.
-  browser()->profile()->GetPrefs()->SetInteger(
+  browser()->GetProfile()->GetPrefs()->SetInteger(
       prefs::kRestoreOnStartup, GetParam().startup_prefs.restore_on_startup);
-  browser()->profile()->GetPrefs()->SetList(
+  browser()->GetProfile()->GetPrefs()->SetList(
       prefs::kURLsToRestoreOnStartup,
       ListValueFromTestUrls(GetParam().startup_prefs.urls_to_restore,
                             embedded_test_server()));
@@ -332,45 +344,47 @@ IN_PROC_BROWSER_TEST_P(LaunchNavigationBrowserRestartTest,
                        CmdLineURLRestartTest) {
   const ParamType& test_params = GetParam();
   const size_t expected_initial_tab_count = GetExpectedTabCountFromRestore();
-  const bool expect_valid_system_entropy =
-      IsUserAgentLaunchNavTypeFeatureEnabled();
-  std::string expected_initial_system_entropy_value =
-      expect_valid_system_entropy ? "high" : "undefined";
+  const bool expect_valid_navigation_confidence =
+      IsPerformanceNavigationTimingConfidenceEnabled();
+  std::string expected_initial_navigation_confidence_value =
+      expect_valid_navigation_confidence ? "low" : "undefined";
 
-  std::vector<std::string> expected_initial_system_entropy;
-  expected_initial_system_entropy.insert(expected_initial_system_entropy.end(),
-                                         expected_initial_tab_count,
-                                         expected_initial_system_entropy_value);
+  std::vector<std::string> expected_initial_navigation_confidence;
+  expected_initial_navigation_confidence.insert(
+      expected_initial_navigation_confidence.end(), expected_initial_tab_count,
+      expected_initial_navigation_confidence_value);
 
-  PrefService* prefs = browser()->profile()->GetPrefs();
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
   ASSERT_EQ(prefs->GetUserPrefValue(prefs::kRestoreOnStartup)->GetInt(),
             test_params.startup_prefs.restore_on_startup);
   ASSERT_EQ(expected_initial_tab_count,
-            static_cast<size_t>(browser()->tab_strip_model()->count()));
-  ASSERT_EQ(expected_initial_tab_count, expected_initial_system_entropy.size());
+            static_cast<size_t>(browser()->GetTabStripModel()->count()));
+  ASSERT_EQ(expected_initial_tab_count,
+            expected_initial_navigation_confidence.size());
 
-  // Validate initial systemEntropy state.
-  for (size_t i = 0; i < expected_initial_system_entropy.size(); i++) {
-    CheckPageSystemEntropyAt(i, expected_initial_system_entropy[i]);
+  // Validate initial navigation confidence state.
+  for (size_t i = 0; i < expected_initial_navigation_confidence.size(); i++) {
+    CheckPageNavigationConfidenceAt(i,
+                                    expected_initial_navigation_confidence[i]);
   }
 
-  // Confirm new navigations get "normal" systemEntropy
+  // Confirm new navigations get "high" navigation confidence.
   {
     std::vector<size_t> expected_usecounter_count = {0, 0};
-    std::vector<std::string> expected_system_entropy = {"undefined",
-                                                        "undefined"};
+    std::vector<std::string> expected_navigation_confidence = {"undefined",
+                                                               "undefined"};
 
-    if (IsUserAgentLaunchNavTypeFeatureEnabled()) {
-      expected_system_entropy = {"normal", "normal"};
+    if (IsPerformanceNavigationTimingConfidenceEnabled()) {
+      expected_navigation_confidence = {"high", "high"};
       expected_usecounter_count = {expected_initial_tab_count + 1,
                                    expected_initial_tab_count + 2};
     }
 
     Navigate("/page_with_image.html");
-    CheckActivePageSystemEntropy(expected_system_entropy[0]);
+    CheckActivePageNavigationConfidence(expected_navigation_confidence[0]);
 
     Navigate("/hello.html");
-    CheckActivePageSystemEntropy(expected_system_entropy[1]);
+    CheckActivePageNavigationConfidence(expected_navigation_confidence[1]);
   }
 }
 
@@ -408,17 +422,18 @@ INSTANTIATE_TEST_SUITE_P(CmdLineURLRestartTestBasic,
 class LaunchNavigationBrowserWithIFrameTest
     : public LaunchNavigationBrowserTest {
  protected:
-  void CheckActivePageFrameSystemEntropy(
-      const std::string& expected_system_entropy) {
+  void CheckActivePageFrameNavigationConfidence(
+      const std::string& expected_navigation_confidence) {
     content::WebContents* web_contents =
-        browser()->tab_strip_model()->GetActiveWebContents();
+        browser()->GetTabStripModel()->GetActiveWebContents();
     content::RenderFrameHost* main_rfh = web_contents->GetPrimaryMainFrame();
     AwaitDocumentOnLoadCompleted(web_contents);
 
     content::RenderFrameHost* frame_rfh = ChildFrameAt(main_rfh, 0);
-    std::string frame_system_entropy_result =
-        ExtractSystemEntropyFromTargetRenderFrameHost(frame_rfh);
-    EXPECT_EQ(frame_system_entropy_result, expected_system_entropy);
+    std::string frame_navigation_confidence_result =
+        ExtractNavigationConfidenceFromTargetRenderFrameHost(frame_rfh);
+    EXPECT_EQ(frame_navigation_confidence_result,
+              expected_navigation_confidence);
   }
 
  private:
@@ -432,36 +447,35 @@ class LaunchNavigationBrowserWithIFrameTest
 
 IN_PROC_BROWSER_TEST_P(LaunchNavigationBrowserWithIFrameTest,
                        CmdLineLaunchWithIFrame) {
-  std::vector<std::string> expected_main_frame_system_entropy = {"undefined",
-                                                                 "undefined"};
-  std::vector<std::string> expected_iframe_system_entropy = {"undefined",
-                                                             "undefined"};
+  std::vector<std::string> expected_main_frame_navigation_confidence = {
+      "undefined", "undefined"};
+  std::vector<std::string> expected_iframe_navigation_confidence = {
+      "undefined", "undefined"};
 
-  if (IsUserAgentLaunchNavTypeFeatureEnabled()) {
-    expected_main_frame_system_entropy = {"high", "normal"};
-    expected_iframe_system_entropy = {"", ""};
+  if (IsPerformanceNavigationTimingConfidenceEnabled()) {
+    expected_main_frame_navigation_confidence = {"low", "high"};
+    expected_iframe_navigation_confidence = {"null", "null"};
   }
 
-  CheckActivePageSystemEntropy(expected_main_frame_system_entropy[0]);
-  CheckActivePageFrameSystemEntropy(expected_iframe_system_entropy[0]);
+  CheckActivePageNavigationConfidence(
+      expected_main_frame_navigation_confidence[0]);
+  CheckActivePageFrameNavigationConfidence(
+      expected_iframe_navigation_confidence[0]);
 
   Navigate("/page_with_iframe_and_image.html");
-  CheckActivePageSystemEntropy(expected_main_frame_system_entropy[1]);
-  CheckActivePageFrameSystemEntropy(expected_iframe_system_entropy[1]);
+  CheckActivePageNavigationConfidence(
+      expected_main_frame_navigation_confidence[1]);
+  CheckActivePageFrameNavigationConfidence(
+      expected_iframe_navigation_confidence[1]);
 }
 
 IN_PROC_BROWSER_TEST_P(LaunchNavigationBrowserWithIFrameTest,
                        CreateEmptyFrame) {
   Navigate("/launch_navigation_frame.html");
-  auto json_value =
-      content::EvalJs(browser()->tab_strip_model()->GetActiveWebContents(),
-                      "navigationEntry.toJSON()['systemEntropy'];");
-
-  if (IsUserAgentLaunchNavTypeFeatureEnabled()) {
-    EXPECT_EQ("", json_value);
-  } else {
-    EXPECT_EQ(nullptr, json_value);
-  }
+  CheckActivePageNavigationConfidence(
+      IsPerformanceNavigationTimingConfidenceEnabled() ? "high" : "undefined");
+  CheckActivePageFrameNavigationConfidence(
+      IsPerformanceNavigationTimingConfidenceEnabled() ? "null" : "undefined");
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -482,12 +496,12 @@ class LaunchNavigationBrowserWithPopupTest
     : public LaunchNavigationBrowserTest {
  protected:
   content::WebContents* OpenPopupFromActiveWebContents() const {
-    auto* contents = browser()->tab_strip_model()->GetActiveWebContents();
+    auto* contents = browser()->GetTabStripModel()->GetActiveWebContents();
     content::ExecuteScriptAsync(
         contents, "w = open('about:blank', '', 'width=200,height=200');");
     Browser* popup = ui_test_utils::WaitForBrowserToOpen();
     EXPECT_NE(popup, browser());
-    auto* popup_contents = popup->tab_strip_model()->GetActiveWebContents();
+    auto* popup_contents = popup->GetTabStripModel()->GetActiveWebContents();
     EXPECT_TRUE(WaitForLoadStop(popup_contents));
     EXPECT_TRUE(WaitForRenderFrameReady(popup_contents->GetPrimaryMainFrame()));
     return popup_contents;
@@ -503,30 +517,32 @@ class LaunchNavigationBrowserWithPopupTest
 };
 
 IN_PROC_BROWSER_TEST_P(LaunchNavigationBrowserWithPopupTest,
-                       CmdLineLaunchWithIFrame) {
-  std::vector<std::string> expected_main_frame_system_entropy = {"undefined",
-                                                                 "undefined"};
-  std::vector<std::string> expected_popup_system_entropy = {"undefined",
-                                                            "undefined"};
+                       CmdLineLaunchWithPopup) {
+  std::vector<std::string> expected_main_frame_navigation_confidence = {
+      "undefined", "undefined"};
+  std::vector<std::string> expected_popup_navigation_confidence = {"undefined",
+                                                                   "undefined"};
 
-  if (IsUserAgentLaunchNavTypeFeatureEnabled()) {
-    expected_main_frame_system_entropy = {"high", "normal"};
-    expected_popup_system_entropy = {"normal", "normal"};
+  if (IsPerformanceNavigationTimingConfidenceEnabled()) {
+    expected_main_frame_navigation_confidence = {"low", "high"};
+    expected_popup_navigation_confidence = {"high", "high"};
   }
 
   {
     auto* popup_contents = OpenPopupFromActiveWebContents();
-    CheckActivePageSystemEntropy(expected_main_frame_system_entropy[0]);
-    CheckPageSystemEntropyForWebContents(popup_contents,
-                                         expected_popup_system_entropy[0]);
+    CheckActivePageNavigationConfidence(
+        expected_main_frame_navigation_confidence[0]);
+    CheckPageNavigationConfidenceForWebContents(
+        popup_contents, expected_popup_navigation_confidence[0]);
   }
 
   {
     Navigate(url2);
     auto* popup_contents = OpenPopupFromActiveWebContents();
-    CheckActivePageSystemEntropy(expected_main_frame_system_entropy[1]);
-    CheckPageSystemEntropyForWebContents(popup_contents,
-                                         expected_popup_system_entropy[1]);
+    CheckActivePageNavigationConfidence(
+        expected_main_frame_navigation_confidence[1]);
+    CheckPageNavigationConfidenceForWebContents(
+        popup_contents, expected_popup_navigation_confidence[1]);
   }
 }
 

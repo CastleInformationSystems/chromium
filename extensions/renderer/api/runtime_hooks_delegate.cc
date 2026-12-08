@@ -13,10 +13,12 @@
 #include "content/public/renderer/render_frame.h"
 #include "content/public/renderer/v8_value_converter.h"
 #include "extensions/common/api/messaging/message.h"
+#include "extensions/common/api/messaging/messaging_util.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_features.h"
 #include "extensions/common/manifest.h"
+#include "extensions/common/manifest_handlers/externally_connectable.h"
 #include "extensions/common/manifest_handlers/web_accessible_resources_info.h"
 #include "extensions/common/mojom/message_port.mojom-shared.h"
 #include "extensions/renderer/api/messaging/message_target.h"
@@ -26,6 +28,7 @@
 #include "extensions/renderer/bindings/js_runner.h"
 #include "extensions/renderer/extension_frame_helper.h"
 #include "extensions/renderer/get_script_context.h"
+#include "extensions/renderer/renderer_extension_registry.h"
 #include "extensions/renderer/script_context.h"
 #include "extensions/renderer/v8_helpers.h"
 #include "gin/converter.h"
@@ -86,6 +89,7 @@ void EmptySetter(v8::Local<v8::Name> name,
 }
 
 constexpr char kGetManifest[] = "runtime.getManifest";
+constexpr char kGetVersion[] = "runtime.getVersion";
 constexpr char kGetURL[] = "runtime.getURL";
 constexpr char kConnect[] = "runtime.connect";
 constexpr char kConnectNative[] = "runtime.connectNative";
@@ -155,7 +159,7 @@ v8::LocalVector<v8::Value> MassageRequestUpdateCheckResults(
   DCHECK(success);
 
   // Version is wrapped as a parameter on a details object.
-  v8::Isolate* isolate = context->GetIsolate();
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
   v8::Local<v8::Object> details = v8::Object::New(isolate);
   auto key = gin::StringToV8(isolate, "version");
   details->CreateDataProperty(context, key, version).Check();
@@ -169,6 +173,52 @@ GURL UrlFromPathAndId(const std::string& id, const std::string& path) {
   std::string url = base::StrCat(
       {kExtensionScheme, url::kStandardSchemeSeparator, id, maybe_slash, path});
   return GURL(url);
+}
+
+// Returns the serialization format to use for the given target extension.
+// The decision logic is as follows:
+// 1. If the sender is an extension, the sender's extension serialization
+//    preference is used to determine the format.
+// 2. If the target extension is not installed, returns JSON.
+// 3. If the target extension is installed but not externally connectable from
+//    the current context, returns JSON.
+// 4. If the target extension is installed and externally connectable, the
+//    target extension is used to determine the format.
+//
+//  Note: #2 and #3 are purposefully the same to prevent senders like
+//  untrusted web pages from discovering what extensions are installed by
+//  changing their message content.
+//  TODO(crbug.com/40321352): Consider in the above cases if we should instead
+//  not serialize the message at all and return an error. For the
+//  purposes of minimizing changes to messaging outside of structured clone
+//  serialization we're returning JSON for now.
+mojom::SerializationFormat GetSerializationFormat(
+    ScriptContext* script_context,
+    const std::string& target_id,
+    mojom::ChannelType channel_type) {
+  if (const Extension* sender_extension = script_context->extension()) {
+    return messaging_util::GetSerializationFormat(sender_extension,
+                                                  channel_type);
+  }
+
+  const Extension* installed_target_extension =
+      RendererExtensionRegistry::Get()->GetByID(target_id);
+  if (!installed_target_extension) {
+    // Extension not installed.
+    return mojom::SerializationFormat::kJson;
+  }
+
+  ExternallyConnectableInfo* info =
+      ExternallyConnectableInfo::Get(installed_target_extension);
+  if (!info || !info->matches.MatchesURL(script_context->url())) {
+    // Extension installed, but not externally connectable from context.
+    return mojom::SerializationFormat::kJson;
+  }
+
+  // Extension installed and externally connectable from context so use the
+  // target extension's serialization format.
+  return messaging_util::GetSerializationFormat(installed_target_extension,
+                                                channel_type);
 }
 
 }  // namespace
@@ -195,7 +245,8 @@ RequestResult RuntimeHooksDelegate::GetURL(
   // as part of the path, there should be no way this could conceivably fail.
   DCHECK(url.is_valid());
 
-  if (WebAccessibleResourcesInfo::ShouldUseDynamicUrl(extension, url.path())) {
+  if (WebAccessibleResourcesInfo::ShouldUseDynamicUrl(extension,
+                                                      url.GetPath())) {
     GURL::Replacements replacements;
     replacements.SetHostStr(extension->guid());
     url = url.ReplaceComponents(replacements);
@@ -223,6 +274,7 @@ RequestResult RuntimeHooksDelegate::HandleRequest(
       {&RuntimeHooksDelegate::HandleConnect, kConnect},
       {&RuntimeHooksDelegate::HandleGetURL, kGetURL},
       {&RuntimeHooksDelegate::HandleGetManifest, kGetManifest},
+      {&RuntimeHooksDelegate::HandleGetVersion, kGetVersion},
       {&RuntimeHooksDelegate::HandleConnectNative, kConnectNative},
       {&RuntimeHooksDelegate::HandleSendNativeMessage, kSendNativeMessage},
       {&RuntimeHooksDelegate::HandleGetBackgroundPage, kGetBackgroundPage},
@@ -254,7 +306,7 @@ RequestResult RuntimeHooksDelegate::HandleRequest(
   }
 
   if (should_massage) {
-    messaging_util::MassageSendMessageArguments(context->GetIsolate(),
+    messaging_util::MassageSendMessageArguments(v8::Isolate::GetCurrent(),
                                                 allow_options, arguments);
   }
 
@@ -295,6 +347,20 @@ RequestResult RuntimeHooksDelegate::HandleGetManifest(
   return result;
 }
 
+RequestResult RuntimeHooksDelegate::HandleGetVersion(
+    ScriptContext* script_context,
+    const APISignature::V8ParseResult& parse_result) {
+  DCHECK_EQ(binding::AsyncResponseType::kNone, parse_result.async_type);
+  CHECK(script_context->extension());
+
+  RequestResult result(RequestResult::HANDLED);
+  result.return_value = content::V8ValueConverter::Create()->ToV8Value(
+      script_context->extension()->VersionString(),
+      script_context->v8_context());
+
+  return result;
+}
+
 RequestResult RuntimeHooksDelegate::HandleGetURL(
     ScriptContext* script_context,
     const APISignature::V8ParseResult& parse_result) {
@@ -321,9 +387,10 @@ RequestResult RuntimeHooksDelegate::HandleSendMessage(
   v8::Local<v8::Context> v8_context = script_context->v8_context();
 
   v8::Local<v8::Value> v8_message = arguments[1];
-  std::unique_ptr<Message> message = messaging_util::MessageFromV8(
+  mojom::ChannelType channel_type = mojom::ChannelType::kSendMessage;
+  std::optional<Message> message = messaging_util::MessageFromV8(
       v8_context, v8_message,
-      messaging_util::GetSerializationFormat(*script_context), &error);
+      GetSerializationFormat(script_context, target_id, channel_type), &error);
   if (!message) {
     RequestResult result(RequestResult::INVALID_INVOCATION);
     result.error = std::move(error);
@@ -340,9 +407,8 @@ RequestResult RuntimeHooksDelegate::HandleSendMessage(
     response_callback = arguments[3].As<v8::Function>();
 
   v8::Local<v8::Promise> promise = messaging_service_->SendOneTimeMessage(
-      script_context, MessageTarget::ForExtension(target_id),
-      mojom::ChannelType::kSendMessage, *message, parse_result.async_type,
-      response_callback);
+      script_context, MessageTarget::ForExtension(target_id), channel_type,
+      std::move(*message), parse_result.async_type, response_callback);
   DCHECK_EQ(parse_result.async_type == binding::AsyncResponseType::kPromise,
             !promise.IsEmpty())
       << "SendOneTimeMessage should only return a Promise for promise based "
@@ -368,11 +434,12 @@ RequestResult RuntimeHooksDelegate::HandleSendNativeMessage(
   DCHECK(!v8_message.IsEmpty());
   std::string error;
 
-  // Native messaging always uses JSON since a native host doesn't understand
-  // structured cloning serialization.
-  std::unique_ptr<Message> message =
-      messaging_util::MessageFromV8(script_context->v8_context(), v8_message,
-                                    mojom::SerializationFormat::kJson, &error);
+  mojom::ChannelType channel_type = mojom::ChannelType::kNative;
+  std::optional<Message> message = messaging_util::MessageFromV8(
+      script_context->v8_context(), v8_message,
+      messaging_util::GetSerializationFormat(script_context->extension(),
+                                             channel_type),
+      &error);
   if (!message) {
     RequestResult result(RequestResult::INVALID_INVOCATION);
     result.error = std::move(error);
@@ -385,7 +452,7 @@ RequestResult RuntimeHooksDelegate::HandleSendNativeMessage(
 
   v8::Local<v8::Promise> promise = messaging_service_->SendOneTimeMessage(
       script_context, MessageTarget::ForNativeApp(application_name),
-      mojom::ChannelType::kNative, *message, parse_result.async_type,
+      channel_type, std::move(*message), parse_result.async_type,
       response_callback);
   DCHECK_EQ(parse_result.async_type == binding::AsyncResponseType::kPromise,
             !promise.IsEmpty())
@@ -423,15 +490,17 @@ RequestResult RuntimeHooksDelegate::HandleConnect(
         messaging_util::PARSE_CHANNEL_NAME);
   }
 
-  gin::Handle<GinPort> port = messaging_service_->Connect(
+  GinPort* port = messaging_service_->Connect(
       script_context, MessageTarget::ForExtension(target_id),
       options.channel_name,
-      messaging_util::GetSerializationFormat(*script_context));
-  DCHECK(!port.IsEmpty());
+      GetSerializationFormat(script_context, target_id,
+                             mojom::ChannelType::kConnect));
+  DCHECK(port);
   DCHECK_EQ(binding::AsyncResponseType::kNone, parse_result.async_type);
 
   RequestResult result(RequestResult::HANDLED);
-  result.return_value = port.ToV8();
+  result.return_value =
+      port->GetWrapper(script_context->isolate()).ToLocalChecked();
   return result;
 }
 
@@ -446,15 +515,15 @@ RequestResult RuntimeHooksDelegate::HandleConnectNative(
   std::string application_name =
       gin::V8ToString(script_context->isolate(), arguments[0]);
 
-  // Native messaging always uses JSON since a native host doesn't understand
-  // structured cloning serialization.
-  auto format = mojom::SerializationFormat::kJson;
-  gin::Handle<GinPort> port = messaging_service_->Connect(
+  GinPort* port = messaging_service_->Connect(
       script_context, MessageTarget::ForNativeApp(application_name),
-      std::string(), format);
+      std::string(),
+      messaging_util::GetSerializationFormat(script_context->extension(),
+                                             mojom::ChannelType::kNative));
 
   RequestResult result(RequestResult::HANDLED);
-  result.return_value = port.ToV8();
+  result.return_value =
+      port->GetWrapper(script_context->isolate()).ToLocalChecked();
   return result;
 }
 

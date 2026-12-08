@@ -7,8 +7,9 @@
  * #import=//resources/cr_elements/cr_nav_menu_item_style_lit.css.js
  * #import=//resources/cr_elements/cr_shared_style_lit.css.js
  * #import=//resources/cr_elements/cr_hidden_style_lit.css.js
+ * #import=//resources/cr_elements/cr_scrollable_lit.css.js
  * #import=//resources/cr_elements/cr_shared_vars.css.js
- * #include=cr-shared-style-lit cr-hidden-style-lit cr-nav-menu-item-style-lit
+ * #include=cr-shared-style-lit cr-hidden-style-lit cr-nav-menu-item-style-lit cr-scrollable-lit
  * #scheme=relative
  * #css_wrapper_metadata_end */
 
@@ -24,6 +25,7 @@
   --whats-new-section-border-color: var(--google-grey-300);
   --side-bar-width: 200px;
   --tutorials-section-border-color: var(--google-red-300);
+  --ntp-promos-section-border-color: var(--google-purple-200);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -33,6 +35,7 @@
     --new-badge-section-border-color: var(--google-yellow-700);
     --whats-new-section-border-color: var(--google-grey-700);
     --tutorials-section-border-color: var(--google-red-700);
+    --ntp-promos-section-border-color: var(--google-purple-900);
   }
 }
 
@@ -66,12 +69,6 @@ p {
 
 .whats-new-section {
   padding-inline: var(--cr-section-padding);
-}
-
-#cr-container-shadow-top {
-  /* Needs to be higher than #container's z-index to appear above
-    * scrollbars. */
-  z-index: 2;
 }
 
 #container {
@@ -139,6 +136,12 @@ p {
   scroll-margin-top: 16px;
 }
 
+#ntpPromos {
+  border-inline-start: 1px solid var(--ntp-promos-section-border-color);
+  padding-inline: var(--cr-section-padding);
+  scroll-margin-top: 16px;
+}
+
 user-education-internals-card,
 user-education-whats-new-internals-card {
   padding-block: var(--cr-section-vertical-padding);
@@ -161,6 +164,10 @@ user-education-whats-new-internals-card {
   margin-block: 0;
 }
 
+#ntpPromoPreferences h3 {
+  margin-inline: var(--cr-section-padding);
+}
+
 #left h2 {
   border-bottom: 1px solid var(--cr-separator-color);
   margin: 0 0 12px 0;
@@ -181,3 +188,20 @@ user-education-whats-new-internals-card {
   }
 }
 
+.note {
+  font-weight: bold;
+  padding: 4px 0;
+}
+
+.inline-code {
+  font-weight: normal;
+  font-family: monospace;
+}
+
+#whatsNewVersionOverride {
+  padding-inline: var(--cr-section-padding);
+}
+
+#launch-whats-new-staging {
+  margin-inline: var(--cr-section-padding);
+}

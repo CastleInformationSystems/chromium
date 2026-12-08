@@ -37,6 +37,10 @@ class CC_EXPORT SolidColorScrollbarLayerImpl : public ScrollbarLayerImplBase {
 
   void set_color(SkColor4f color) { color_ = color; }
 
+  int thumb_thickness() const { return thumb_thickness_; }
+  int track_start() const { return track_start_; }
+  SkColor4f color() const { return color_; }
+
  protected:
   SolidColorScrollbarLayerImpl(LayerTreeImpl* tree_impl,
                                int id,
@@ -46,7 +50,7 @@ class CC_EXPORT SolidColorScrollbarLayerImpl : public ScrollbarLayerImplBase {
                                bool is_left_side_vertical_scrollbar);
 
   // ScrollbarLayerImplBase implementation.
-  int ThumbLength() const override;
+  int MinimumThumbLength() const override;
   float TrackLength() const override;
   int TrackStart() const override;
   bool IsThumbResizable() const override;

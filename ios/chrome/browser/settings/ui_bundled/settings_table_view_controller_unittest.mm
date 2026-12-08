@@ -9,33 +9,37 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/task_environment.h"
+#import "components/autofill/core/common/autofill_prefs.h"
 #import "components/keyed_service/core/service_access_type.h"
-#import "components/metrics/metrics_state_manager.h"
-#import "components/metrics/test/test_enabled_state_provider.h"
 #import "components/password_manager/core/browser/password_manager_test_utils.h"
 #import "components/password_manager/core/browser/password_store/test_password_store.h"
-#import "components/plus_addresses/features.h"
+#import "components/password_manager/core/common/password_manager_pref_names.h"
+#import "components/plus_addresses/core/common/features.h"
 #import "components/policy/core/common/policy_loader_ios_constants.h"
 #import "components/policy/policy_constants.h"
+#import "components/search_engines/template_url_service.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "components/signin/public/base/signin_pref_names.h"
-#import "components/sync/test/mock_sync_service.h"
-#import "components/variations/service/variations_service.h"
-#import "components/variations/service/variations_service_client.h"
-#import "components/variations/synthetic_trial_registry.h"
+#import "components/sync/test/test_sync_service.h"
+#import "components/sync/test/test_sync_user_settings.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_account_item.h"
+#import "ios/chrome/browser/discover_feed/model/discover_feed_visibility_browser_agent.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
+#import "ios/chrome/browser/photos/model/photos_service_factory.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
+#import "ios/chrome/browser/settings/ui_bundled/settings_navigation_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
+#import "ios/chrome/browser/shared/public/commands/browser_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/picture_in_picture_commands.h"
 #import "ios/chrome/browser/shared/public/commands/popup_menu_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
@@ -48,111 +52,20 @@
 #import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
-#import "ios/chrome/browser/sync/model/mock_sync_service_utils.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
-#import "ios/chrome/browser/tabs/model/inactive_tabs/features.h"
+#import "ios/chrome/browser/voice/model/voice_search_prefs.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
-#import "ios/chrome/test/testing_application_context.h"
+#import "ios/chrome/test/ios_chrome_scoped_testing_variations_service.h"
 #import "ios/web/public/test/web_task_environment.h"
-#import "services/network/test/test_network_connection_tracker.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
 #import "ui/base/l10n/l10n_util_mac.h"
 
-using ::testing::NiceMock;
-using ::testing::Return;
 using web::WebTaskEnvironment;
-
-namespace {
-
-using variations::SyntheticTrialRegistry;
-using variations::UIStringOverrider;
-using variations::VariationsService;
-using variations::VariationsServiceClient;
-
-// TODO(crbug.com/40742801): Remove when fake VariationsServiceClient created.
-// TODO(crbug.com/377275759): Check if TestVariationsServiceClient and
-// ScopedVariationsService can be consolidated with implementations elsewhere.
-class TestVariationsServiceClient : public VariationsServiceClient {
- public:
-  TestVariationsServiceClient() = default;
-  TestVariationsServiceClient(const TestVariationsServiceClient&) = delete;
-  TestVariationsServiceClient& operator=(const TestVariationsServiceClient&) =
-      delete;
-  ~TestVariationsServiceClient() override = default;
-
-  // VariationsServiceClient:
-  base::Version GetVersionForSimulation() override { return base::Version(); }
-  scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactory()
-      override {
-    return nullptr;
-  }
-  network_time::NetworkTimeTracker* GetNetworkTimeTracker() override {
-    return nullptr;
-  }
-  bool OverridesRestrictParameter(std::string* parameter) override {
-    return false;
-  }
-  bool IsEnterprise() override { return false; }
-  void RemoveGoogleGroupsFromPrefsForDeletedProfiles(
-      PrefService* local_state) override {}
-
- private:
-  // VariationsServiceClient:
-  version_info::Channel GetChannel() override {
-    return version_info::Channel::UNKNOWN;
-  }
-};
-
-// Creates a VariationsService and sets it as the TestingApplicationContext's
-// VariationService for the life of the instance.
-class ScopedVariationsService {
- public:
-  ScopedVariationsService() {
-    EXPECT_EQ(nullptr,
-              TestingApplicationContext::GetGlobal()->GetVariationsService());
-    synthetic_trial_registry_ = std::make_unique<SyntheticTrialRegistry>();
-    enabled_state_provider_ =
-        std::make_unique<metrics::TestEnabledStateProvider>(false, false);
-    metrics_state_manager_ = metrics::MetricsStateManager::Create(
-        TestingApplicationContext::GetGlobal()->GetLocalState(),
-        enabled_state_provider_.get(),
-        /*backup_registry_key=*/std::wstring(),
-        /*user_data_dir=*/base::FilePath(),
-        metrics::StartupVisibility::kUnknown);
-
-    variations_service_ = VariationsService::Create(
-        std::make_unique<TestVariationsServiceClient>(),
-        TestingApplicationContext::GetGlobal()->GetLocalState(),
-        metrics_state_manager_.get(),
-        /*disable_network_switch=*/"dummy-disable-background-switch",
-        UIStringOverrider(),
-        network::TestNetworkConnectionTracker::CreateGetter(),
-        synthetic_trial_registry_.get());
-    TestingApplicationContext::GetGlobal()->SetVariationsService(
-        variations_service_.get());
-  }
-
-  ~ScopedVariationsService() {
-    EXPECT_EQ(variations_service_.get(),
-              TestingApplicationContext::GetGlobal()->GetVariationsService());
-    TestingApplicationContext::GetGlobal()->SetVariationsService(nullptr);
-    variations_service_.reset();
-  }
-
-  VariationsService* Get() { return variations_service_.get(); }
-
-  std::unique_ptr<metrics::MetricsStateManager> metrics_state_manager_;
-  std::unique_ptr<metrics::TestEnabledStateProvider> enabled_state_provider_;
-  std::unique_ptr<VariationsService> variations_service_;
-  std::unique_ptr<SyntheticTrialRegistry> synthetic_trial_registry_;
-};
-
-}  // namespace
 
 class SettingsTableViewControllerTest
     : public LegacyChromeTableViewControllerTest {
@@ -160,29 +73,36 @@ class SettingsTableViewControllerTest
   void SetUp() override {
     LegacyChromeTableViewControllerTest::SetUp();
 
-    scoped_variations_service_.Get()->OverrideStoredPermanentCountry("us");
+    scoped_testing_variations_service_.Get()->OverrideStoredPermanentCountry(
+        "us");
 
     TestProfileIOS::Builder builder;
-    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateMockSyncService));
+    builder.AddTestingFactory(
+        SyncServiceFactory::GetInstance(),
+        base::BindOnce(
+            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
+              return std::make_unique<syncer::TestSyncService>();
+            }));
     builder.AddTestingFactory(
         ios::TemplateURLServiceFactory::GetInstance(),
         ios::TemplateURLServiceFactory::GetDefaultFactory());
+    builder.AddTestingFactory(PhotosServiceFactory::GetInstance(),
+                              PhotosServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
         AuthenticationServiceFactory::GetFactoryWithDelegate(
             std::make_unique<FakeAuthenticationServiceDelegate>()));
     builder.AddTestingFactory(
         IOSChromeProfilePasswordStoreFactory::GetInstance(),
-        base::BindRepeating(
-            &password_manager::BuildPasswordStore<
-                web::BrowserState, password_manager::TestPasswordStore>));
+        base::BindOnce(&password_manager::BuildPasswordStore<
+                       ProfileIOS, password_manager::TestPasswordStore>));
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
 
     // Prepare mocks for PushNotificationClient dependency
     browser_ = std::make_unique<TestBrowser>(profile_.get());
+    DiscoverFeedVisibilityBrowserAgent::CreateForBrowser(browser_.get());
 
-    sync_service_mock_ = static_cast<syncer::MockSyncService*>(
+    sync_service_ = static_cast<syncer::TestSyncService*>(
         SyncServiceFactory::GetForProfile(profile_.get()));
 
     auth_service_ = AuthenticationServiceFactory::GetForProfile(profile_.get());
@@ -199,7 +119,8 @@ class SettingsTableViewControllerTest
             GetApplicationContext()->GetSystemIdentityManager());
     system_identity_manager->AddIdentity(fake_identity_);
     auth_service_->SignIn(fake_identity_,
-                          signin_metrics::AccessPoint::kUnknown);
+                          signin_metrics::AccessPoint::kStartPage);
+    sync_service_->SetSignedIn(signin::ConsentLevel::kSignin);
 
     // Make sure there is no pre-existing policy present.
     [[NSUserDefaults standardUserDefaults]
@@ -220,17 +141,22 @@ class SettingsTableViewControllerTest
     // Create mock command handlers. These are just for initializing the view
     // controller; because the handlers are local to this methdd, they will not
     // exist during tests, so if the tests call any commands they will fail.
-    id mock_application_handler =
-        OCMProtocolMock(@protocol(ApplicationCommands));
+    id mock_application_handler = OCMProtocolMock(@protocol(SceneCommands));
     id mock_settings_handler = OCMProtocolMock(@protocol(SettingsCommands));
+    id mock_browser_handler = OCMProtocolMock(@protocol(BrowserCommands));
+    id mock_pip_handler = OCMProtocolMock(@protocol(PictureInPictureCommands));
     id mock_snackbar_handler = OCMProtocolMock(@protocol(SnackbarCommands));
     mock_popup_menu_handler_ = OCMProtocolMock(@protocol(PopupMenuCommands));
 
     CommandDispatcher* dispatcher = browser_->GetCommandDispatcher();
     [dispatcher startDispatchingToTarget:mock_application_handler
-                             forProtocol:@protocol(ApplicationCommands)];
+                             forProtocol:@protocol(SceneCommands)];
     [dispatcher startDispatchingToTarget:mock_settings_handler
                              forProtocol:@protocol(SettingsCommands)];
+    [dispatcher startDispatchingToTarget:mock_browser_handler
+                             forProtocol:@protocol(BrowserCommands)];
+    [dispatcher startDispatchingToTarget:mock_pip_handler
+                             forProtocol:@protocol(PictureInPictureCommands)];
     [dispatcher startDispatchingToTarget:mock_snackbar_handler
                              forProtocol:@protocol(SnackbarCommands)];
     [dispatcher startDispatchingToTarget:mock_popup_menu_handler_
@@ -240,8 +166,12 @@ class SettingsTableViewControllerTest
         [[SettingsTableViewController alloc]
                      initWithBrowser:browser_.get()
             hasDefaultBrowserBlueDot:has_default_browser_blue_dot_];
-    controller.applicationHandler =
-        HandlerForProtocol(dispatcher, ApplicationCommands);
+
+    navigation_controller_ = [[SettingsNavigationController alloc]
+        initWithRootViewController:controller
+                           browser:browser_.get()
+                          delegate:nil];
+    controller.sceneHandler = HandlerForProtocol(dispatcher, SceneCommands);
     controller.settingsHandler =
         HandlerForProtocol(dispatcher, SettingsCommands);
     controller.snackbarHandler =
@@ -285,18 +215,18 @@ class SettingsTableViewControllerTest
   // Needed for test profile created by TestProfileIOS().
   web::WebTaskEnvironment task_environment_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
-  ScopedVariationsService scoped_variations_service_;
+  IOSChromeScopedTestingVariationsService scoped_testing_variations_service_;
   TestProfileManagerIOS profile_manager_;
+  SettingsNavigationController* navigation_controller_;
 
   FakeSystemIdentity* fake_identity_ = nullptr;
   raw_ptr<AuthenticationService> auth_service_ = nullptr;
-  raw_ptr<syncer::MockSyncService> sync_service_mock_ = nullptr;
+  raw_ptr<syncer::TestSyncService> sync_service_ = nullptr;
   scoped_refptr<password_manager::TestPasswordStore> password_store_mock_;
 
   raw_ptr<TestProfileIOS> profile_;
   std::unique_ptr<TestBrowser> browser_;
 
-  SettingsTableViewController* controller_ = nullptr;
   BOOL has_default_browser_blue_dot_ = false;
   id<PopupMenuCommands> mock_popup_menu_handler_;
 };
@@ -313,13 +243,12 @@ TEST_F(SettingsTableViewControllerTest, SigninDisabled) {
                                          SettingsSectionIdentifierSignIn]);
 }
 
-// Verifies that for a signed-in non-syncing user, the account section shows 2
-// items: the one with the name/email, and the "Google Services" one.
-TEST_F(SettingsTableViewControllerTest, AccountSectionIfSignedInNonSyncing) {
-  ON_CALL(*sync_service_mock_->GetMockUserSettings(),
-          IsInitialSyncFeatureSetupComplete())
-      .WillByDefault(Return(false));
-  auth_service_->SignIn(fake_identity_, signin_metrics::AccessPoint::kUnknown);
+// Verifies that for a signed-in user, the account section shows 2 items: the
+// one with the name/email, and the "Google Services" one.
+TEST_F(SettingsTableViewControllerTest, AccountSectionIfSignedIn) {
+  auth_service_->SignIn(fake_identity_,
+                        signin_metrics::AccessPoint::kStartPage);
+  sync_service_->SetSignedIn(signin::ConsentLevel::kSignin);
 
   CreateController();
   CheckController();
@@ -365,11 +294,10 @@ TEST_F(SettingsTableViewControllerTest, SigninDisabledByPolicy) {
 // error.
 TEST_F(SettingsTableViewControllerTest, HoldAccountStorageErrorWhenEligible) {
   // Set account error.
-  ON_CALL(*sync_service_mock_, GetUserActionableError())
-      .WillByDefault(
-          Return(syncer::SyncService::UserActionableError::kNeedsPassphrase));
-
-  auth_service_->SignIn(fake_identity_, signin_metrics::AccessPoint::kUnknown);
+  auth_service_->SignIn(fake_identity_,
+                        signin_metrics::AccessPoint::kStartPage);
+  sync_service_->SetSignedIn(signin::ConsentLevel::kSignin);
+  sync_service_->GetUserSettings()->SetPassphraseRequired();
 
   CreateController();
   CheckController();
@@ -382,18 +310,19 @@ TEST_F(SettingsTableViewControllerTest, HoldAccountStorageErrorWhenEligible) {
   // Verify that the account item is in an error state.
   TableViewAccountItem* identityAccountItem =
       base::apple::ObjCCast<TableViewAccountItem>(account_items[0]);
-  EXPECT_TRUE(identityAccountItem.shouldDisplayError);
+  ASSERT_EQ(TableViewAccountDetailImage::kError,
+            identityAccountItem.detailImage);
 }
 
 // Verifies that the error is removed from the model when the Account Storage
 // error is resolved. Triggers the model update by firing a Sync State change.
 TEST_F(SettingsTableViewControllerTest, ClearAccountStorageErrorWhenResolved) {
   // Set account error to resolve.
-  ON_CALL(*sync_service_mock_, GetUserActionableError())
-      .WillByDefault(
-          Return(syncer::SyncService::UserActionableError::kNeedsPassphrase));
-
-  auth_service_->SignIn(fake_identity_, signin_metrics::AccessPoint::kUnknown);
+  auth_service_->SignIn(fake_identity_,
+                        signin_metrics::AccessPoint::kStartPage);
+  sync_service_->SetSignedIn(signin::ConsentLevel::kSignin);
+  const char kSyncPassphrase[] = "passphrase";
+  sync_service_->GetUserSettings()->SetPassphraseRequired(kSyncPassphrase);
 
   CreateController();
   CheckController();
@@ -406,11 +335,11 @@ TEST_F(SettingsTableViewControllerTest, ClearAccountStorageErrorWhenResolved) {
   // Verify that the account item is in an error state.
   TableViewAccountItem* identityAccountItem =
       base::apple::ObjCCast<TableViewAccountItem>(account_items[0]);
-  ASSERT_TRUE(identityAccountItem.shouldDisplayError);
+  ASSERT_EQ(TableViewAccountDetailImage::kError,
+            identityAccountItem.detailImage);
 
   // Resolve the account error.
-  ON_CALL(*sync_service_mock_, GetUserActionableError())
-      .WillByDefault(Return(syncer::SyncService::UserActionableError::kNone));
+  sync_service_->GetUserSettings()->SetDecryptionPassphrase(kSyncPassphrase);
 
   // Verify that the account item is not in an error state when the error was
   // resolved and the data model reloaded.
@@ -422,17 +351,17 @@ TEST_F(SettingsTableViewControllerTest, ClearAccountStorageErrorWhenResolved) {
   identityAccountItem =
       base::apple::ObjCCast<TableViewAccountItem>(account_items[0]);
   ASSERT_TRUE(identityAccountItem != nil);
-  EXPECT_FALSE(identityAccountItem.shouldDisplayError);
+  ASSERT_EQ(TableViewAccountDetailImage::kNone,
+            identityAccountItem.detailImage);
 }
 
 // Verifies that when eligible the account item model doesn't have the Account
 // Storage error when there is no error.
 TEST_F(SettingsTableViewControllerTest, DontHoldAccountErrorWhenNoError) {
   // Set no account error state.
-  ON_CALL(*sync_service_mock_, GetUserActionableError())
-      .WillByDefault(Return(syncer::SyncService::UserActionableError::kNone));
-
-  auth_service_->SignIn(fake_identity_, signin_metrics::AccessPoint::kUnknown);
+  auth_service_->SignIn(fake_identity_,
+                        signin_metrics::AccessPoint::kStartPage);
+  sync_service_->SetSignedIn(signin::ConsentLevel::kSignin);
 
   CreateController();
   CheckController();
@@ -446,7 +375,8 @@ TEST_F(SettingsTableViewControllerTest, DontHoldAccountErrorWhenNoError) {
   TableViewAccountItem* identityAccountItem =
       base::apple::ObjCCast<TableViewAccountItem>(account_items[0]);
   ASSERT_TRUE(identityAccountItem != nil);
-  EXPECT_FALSE(identityAccountItem.shouldDisplayError);
+  ASSERT_EQ(TableViewAccountDetailImage::kNone,
+            identityAccountItem.detailImage);
 }
 
 // Verifies that if the Save to Photos flag is enabled and Save to Photos is
@@ -457,14 +387,9 @@ TEST_F(SettingsTableViewControllerTest, HasDownloadsMenuItem) {
   CreateController();
   CheckController();
 
-  // The section to check for depends on some other features.
-  SettingsSectionIdentifier section = IsInactiveTabsAvailable()
-                                          ? SettingsSectionIdentifierInfo
-                                          : SettingsSectionIdentifierAdvanced;
-
   EXPECT_TRUE([controller().tableViewModel
       hasItemForItemType:SettingsItemTypeDownloadsSettings
-       sectionIdentifier:section]);
+       sectionIdentifier:SettingsSectionIdentifierInfo]);
 }
 
 // Verifies that the default browser blue dot is displayed when indicated.
@@ -509,4 +434,33 @@ TEST_F(SettingsTableViewControllerTest,
       didSelectRowAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:1]];
 
   EXPECT_OCMOCK_VERIFY((id)mock_popup_menu_handler_);
+}
+
+// Tests that updating search engines does not cause a crash.
+// See crbug.com/408017580 for more details.
+TEST_F(SettingsTableViewControllerTest, SearchEngineChangedDoesntCrash) {
+  // Make sure the controller is initialized without creating the view/model.
+  CreateControllerWithoutView();
+
+  TemplateURLService* template_url_service =
+      ios::TemplateURLServiceFactory::GetForProfile(profile_.get());
+
+  // Force the search engines to load and alert their observer (the settings
+  // table view controller). This should not crash, even though the view
+  // controller has not loaded its model yet.
+  template_url_service->Load();
+}
+
+// Tests that updating observed preferences before the model is loaded
+// does not cause a crash. See crbug.com/419661932 for more details.
+TEST_F(SettingsTableViewControllerTest, ObservedPreferencesChangedDoesntCrash) {
+  CreateControllerWithoutView();
+  profile_->GetPrefs()->SetString(prefs::kVoiceSearchLocale, "en-US");
+  profile_->GetPrefs()->SetBoolean(
+      password_manager::prefs::kCredentialsEnableService, NO);
+  profile_->GetPrefs()->SetBoolean(autofill::prefs::kAutofillProfileEnabled,
+                                   NO);
+  profile_->GetPrefs()->SetBoolean(autofill::prefs::kAutofillCreditCardEnabled,
+                                   NO);
+  CheckController();
 }

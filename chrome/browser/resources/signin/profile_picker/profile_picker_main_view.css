@@ -16,10 +16,12 @@
   --profile-item-border-width: 1px;
   --profile-item-margin: 4px;
   --profile-item-background: var(--google-grey-50);
+  --picker-logo-height: 44px;
 }
 
 :host([is-glic_]) {
   --footer-spacing: 0px;
+  --picker-logo-height: 58px;
 }
 
 .flex-container {
@@ -43,19 +45,8 @@
   text-align: center;
 }
 
-#images-container {
-  display: flex;
-  justify-content: center;
-  column-gap: 20px;
-}
-
-#glic-logo,
-#product-logo {
-  height: 44px;
-}
-
-#glic-logo {
-  content: url(glic_logo.svg);
+#pickerLogo {
+  height: var(--picker-logo-height);
 }
 
 .title {
@@ -147,14 +138,42 @@ cr-icon[icon='profiles:add'] {
 }
 
 #browseAsGuestButton {
-  margin-inline-start: var(--footer-spacing);
   padding: 8px 16px;
 }
 
 #browseAsGuestButton > cr-icon {
   margin-inline-end: 0;
-  --iron-icon-height: 24px;
-  --iron-icon-width: 24px;
+  --iron-icon-height: 20px;
+  --iron-icon-width: 20px;
+}
+
+.footer-buttons-container {
+  display: flex;
+  margin-inline-start: var(--footer-spacing);
+  column-gap: 8px;
+}
+
+:host([is-open-all-profiles-button-experiment-enabled_]) .footer {
+  flex-direction: row-reverse;
+}
+
+:host([is-open-all-profiles-button-experiment-enabled_])
+  .footer-buttons-container {
+  margin-inline-start: 0;
+  margin-inline-end: var(--footer-spacing);
+}
+
+:host([is-open-all-profiles-button-experiment-enabled_]:not([is-refreshed-ui_]))
+  #askOnStartup {
+  margin-inline-end: auto;
+  margin-inline-start: var(--footer-spacing);
+}
+
+:host([is-open-all-profiles-button-experiment-enabled_])
+  #ask-on-startup-container {
+  justify-content: flex-start;
+  margin-inline-end: auto;
+  margin-inline-start: var(--footer-spacing);
 }
 
 cr-checkbox {
@@ -167,13 +186,22 @@ cr-checkbox {
   padding-inline-start: 5px;
 }
 
-#button-sign-in {
-  margin-left: 10px;
+#ask-on-startup-container {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: flex-end;
+  margin-inline-end: var(--footer-spacing);
+  margin-inline-start: auto;
 }
 
 @media (prefers-color-scheme: dark) {
   :host {
     --profile-item-background: var(--google-grey-900);
+  }
+
+  :host([is-refreshed-ui_]) {
+    --profile-item-background: var(--cr-fallback-color-surface5);
   }
 
   .profile-item,

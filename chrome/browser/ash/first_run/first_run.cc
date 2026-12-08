@@ -12,7 +12,6 @@
 #include "chrome/browser/ash/arc/arc_util.h"
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
@@ -117,7 +116,7 @@ class AppLauncher final : public ProfileObserver {
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   // This preference used to be syncable, change it to non-syncable so new
   // users will always see the welcome app on a new device.
-  // See crbug.com/752361
+  // See crbug.com/41337695
   registry->RegisterBooleanPref(prefs::kFirstRunTutorialShown, false);
   registry->RegisterBooleanPref(prefs::kHelpAppShouldShowGetStarted, false);
   registry->RegisterBooleanPref(prefs::kHelpAppShouldShowParentalControl,
@@ -133,7 +132,7 @@ bool ShouldLaunchHelpApp(Profile* profile) {
   profile->GetPrefs()->SetBoolean(prefs::kHelpAppShouldShowGetStarted,
                                   ShouldShowGetStarted(profile, user_manager));
   profile->GetPrefs()->SetBoolean(prefs::kHelpAppTabletModeDuringOobe,
-                                  display::Screen::GetScreen()->InTabletMode());
+                                  display::Screen::Get()->InTabletMode());
 
   if (WizardController::default_controller())
     WizardController::default_controller()->PrepareFirstRunPrefs();
@@ -155,7 +154,7 @@ bool ShouldLaunchHelpApp(Profile* profile) {
     return false;
   }
 
-  if (display::Screen::GetScreen()->InTabletMode()) {
+  if (display::Screen::Get()->InTabletMode()) {
     return false;
   }
 

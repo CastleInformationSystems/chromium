@@ -74,20 +74,11 @@ export class CrCheckboxElement extends CrCheckboxElementBase {
     };
   }
 
-  checked: boolean = false;
-  disabled: boolean = false;
-  override ariaDescription: string|null = null;
-  ariaLabelOverride?: string;
-  override tabIndex: number = 0;
-
-  override firstUpdated() {
-    this.addEventListener('click', this.onClick_.bind(this));
-    this.addEventListener('pointerup', this.hideRipple_.bind(this));
-    this.$.labelContainer.addEventListener(
-        'pointerdown', this.showRipple_.bind(this));
-    this.$.labelContainer.addEventListener(
-        'pointerleave', this.hideRipple_.bind(this));
-  }
+  accessor checked: boolean = false;
+  accessor disabled: boolean = false;
+  override accessor ariaDescription: string|null = null;
+  accessor ariaLabelOverride: string|undefined;
+  override accessor tabIndex: number = 0;
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
@@ -100,6 +91,19 @@ export class CrCheckboxElement extends CrCheckboxElementBase {
         this.tabIndex = this.disabled ? -1 : 0;
       }
     }
+  }
+
+  override firstUpdated() {
+    this.addEventListener('click', this.onClick_.bind(this));
+    this.addEventListener('pointerup', this.hideRipple_.bind(this));
+    this.$.labelContainer.addEventListener(
+        'pointerdown', this.showRipple_.bind(this));
+    this.$.labelContainer.addEventListener(
+        'pointerleave', this.hideRipple_.bind(this));
+
+    // <if expr="is_win">
+    this.$.checkbox.addEventListener('click', this.onCheckboxClick_.bind(this));
+    // </if>
   }
 
   override updated(changedProperties: PropertyValues<this>) {
@@ -139,6 +143,18 @@ export class CrCheckboxElement extends CrCheckboxElementBase {
     this.getRipple().clear();
   }
 
+  // <if expr="is_win">
+  // This click handler just forwards clicks to the host to fix a bug in NVDA
+  // where the lack of a click handler on a focusable element does not
+  // propagate clicks to a host element.
+  // See https://github.com/nvaccess/nvda/issues/17855.
+  private onCheckboxClick_(e: Event) {
+    e.stopPropagation();
+    e.preventDefault();
+    this.click();
+  }
+  // </if>
+
   private async onClick_(e: Event) {
     if (this.disabled || (e.target as HTMLElement).tagName === 'A') {
       return;
@@ -154,7 +170,7 @@ export class CrCheckboxElement extends CrCheckboxElementBase {
     this.fire('change', this.checked);
   }
 
-  protected onKeyDown_(e: KeyboardEvent) {
+  protected onKeydown_(e: KeyboardEvent) {
     if (e.key !== ' ' && e.key !== 'Enter') {
       return;
     }
@@ -170,7 +186,7 @@ export class CrCheckboxElement extends CrCheckboxElementBase {
     }
   }
 
-  protected onKeyUp_(e: KeyboardEvent) {
+  protected onKeyup_(e: KeyboardEvent) {
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();

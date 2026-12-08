@@ -5,6 +5,8 @@
 import './app_management_shared_style.css.js';
 import './toggle_row.js';
 import 'chrome://resources/cr_components/localized_link/localized_link.js';
+import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
+import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 
 import {assert} from '//resources/js/assert.js';
 import type {App} from 'chrome://resources/cr_components/app_management/app_management.mojom-webui.js';
@@ -48,9 +50,9 @@ export class FileHandlingItemElement extends FileHandlingItemBase {
     };
   }
 
-  app: App = createDummyApp();
-  showOverflowDialog: boolean = false;
-  override hidden: boolean = false;
+  accessor app: App = createDummyApp();
+  accessor showOverflowDialog: boolean = false;
+  override accessor hidden: boolean = false;
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
@@ -94,12 +96,12 @@ export class FileHandlingItemElement extends FileHandlingItemBase {
 
   protected getLearnMoreLinkUrl_(): string {
     if (this.app.fileHandlingState && this.app.fileHandlingState.learnMoreUrl) {
-      return this.app.fileHandlingState.learnMoreUrl.url;
+      return this.app.fileHandlingState.learnMoreUrl;
     }
     return '';
   }
 
-  protected onLearnMoreLinkClicked_(e: CustomEvent): void {
+  protected onLearnMoreLinkClicked_(e: CustomEvent<{event: Event}>): void {
     if (!this.getLearnMoreLinkUrl_()) {
       // Currently, this branch should only be used on Windows.
       e.detail.event.preventDefault();
@@ -108,7 +110,7 @@ export class FileHandlingItemElement extends FileHandlingItemBase {
     }
   }
 
-  protected launchDialog_(e: CustomEvent): void {
+  protected onTypeListLinkClicked_(e: CustomEvent<{event: Event}>): void {
     // A place holder href with the value "#" is used to have a compliant link.
     // This prevents the browser from navigating the window to "#"
     e.detail.event.preventDefault();
@@ -119,7 +121,7 @@ export class FileHandlingItemElement extends FileHandlingItemBase {
         this.app.type, AppManagementUserAction.FILE_HANDLING_OVERFLOW_SHOWN);
   }
 
-  protected onCloseButtonClicked_() {
+  protected onCloseButtonClick_() {
     this.shadowRoot.querySelector<CrDialogElement>('#dialog')!.close();
   }
 

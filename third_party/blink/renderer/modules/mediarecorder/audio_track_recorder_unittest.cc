@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "third_party/blink/renderer/modules/mediarecorder/audio_track_recorder.h"
 
 #include <stdint.h>
@@ -14,6 +9,7 @@
 #include <optional>
 #include <string>
 
+#include "base/compiler_specific.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
@@ -24,6 +20,7 @@
 #include "base/time/time.h"
 #include "media/audio/simple_sources.h"
 #include "media/base/audio_buffer.h"
+#include "media/base/audio_bus.h"
 #include "media/base/audio_decoder.h"
 #include "media/base/audio_encoder.h"
 #include "media/base/audio_sample_types.h"
@@ -78,7 +75,6 @@
 using base::TimeTicks;
 using base::test::RunOnceClosure;
 using ::testing::_;
-using ::testing::Invoke;
 
 namespace {
 
@@ -120,8 +116,8 @@ class TestInterfaceFactory : public media::mojom::InterfaceFactory {
 
     // Each `AudioTrackMojoEncoder` instance will try to open a connection to
     // this factory, so we must clean up after each one is destroyed.
-    receiver_.set_disconnect_handler(WTF::BindOnce(
-        &TestInterfaceFactory::OnConnectionError, base::Unretained(this)));
+    receiver_.set_disconnect_handler(BindOnce(
+        &TestInterfaceFactory::OnConnectionError, blink::Unretained(this)));
   }
 
   void OnConnectionError() { receiver_.reset(); }
@@ -152,8 +148,8 @@ class TestInterfaceFactory : public media::mojom::InterfaceFactory {
   // Stub out other `mojom::InterfaceFactory` interfaces.
   void CreateVideoDecoder(
       mojo::PendingReceiver<media::mojom::VideoDecoder> receiver,
-      mojo::PendingRemote<media::stable::mojom::StableVideoDecoder>
-          dst_video_decoder) override {}
+      mojo::PendingRemote<media::mojom::VideoDecoder> dst_video_decoder)
+      override {}
   void CreateAudioDecoder(
       mojo::PendingReceiver<media::mojom::AudioDecoder> receiver) override {}
   void CreateDefaultRenderer(
@@ -165,12 +161,6 @@ class TestInterfaceFactory : public media::mojom::InterfaceFactory {
       mojo::PendingReceiver<media::mojom::Renderer> receiver) override {}
 #endif
 #if BUILDFLAG(IS_ANDROID)
-  void CreateMediaPlayerRenderer(
-      mojo::PendingRemote<media::mojom::MediaPlayerRendererClientExtension>
-          client_extension_remote,
-      mojo::PendingReceiver<media::mojom::Renderer> receiver,
-      mojo::PendingReceiver<media::mojom::MediaPlayerRendererExtension>
-          renderer_extension_receiver) override {}
   void CreateFlingingRenderer(
       const std::string& presentation_id,
       mojo::PendingRemote<media::mojom::FlingingRendererClientExtension>
@@ -188,10 +178,7 @@ class TestInterfaceFactory : public media::mojom::InterfaceFactory {
       mojo::PendingRemote<media::mojom::MediaLog> media_log_remote,
       mojo::PendingReceiver<media::mojom::Renderer> receiver,
       mojo::PendingReceiver<media::mojom::MediaFoundationRendererExtension>
-          renderer_extension_receiver,
-      mojo::PendingRemote<
-          ::media::mojom::MediaFoundationRendererClientExtension>
-          client_extension_remote) override {}
+          renderer_extension_receiver) override {}
 #endif  // BUILDFLAG(IS_WIN)
  private:
   mojo::Receiver<media::mojom::InterfaceFactory> receiver_{this};
@@ -206,7 +193,7 @@ namespace blink {
 struct ATRTestParams {
   const media::ChannelLayoutConfig channel_layout;
   const int sample_rate;
-  const AudioTrackRecorder::CodecId codec;
+  const media::AudioCodec codec;
   const AudioTrackRecorder::BitrateMode bitrate_mode;
 };
 
@@ -214,64 +201,50 @@ const ATRTestParams kATRTestParams[] = {
     // Equivalent to default settings:
     {media::ChannelLayoutConfig::Stereo(),        /* channel layout */
      kDefaultSampleRate,                          /* sample rate */
-     AudioTrackRecorder::CodecId::kOpus,          /* codec for encoding */
+     media::AudioCodec::kOpus,                    /* codec for encoding */
      AudioTrackRecorder::BitrateMode::kVariable}, /* constant/variable rate */
 
     // Change to mono:
     {media::ChannelLayoutConfig::Mono(), kDefaultSampleRate,
-     AudioTrackRecorder::CodecId::kOpus,
-     AudioTrackRecorder::BitrateMode::kVariable},
+     media::AudioCodec::kOpus, AudioTrackRecorder::BitrateMode::kVariable},
 
     // Different sampling rate as well:
-    {media::ChannelLayoutConfig::Mono(), 24000,
-     AudioTrackRecorder::CodecId::kOpus,
+    {media::ChannelLayoutConfig::Mono(), 24000, media::AudioCodec::kOpus,
      AudioTrackRecorder::BitrateMode::kVariable},
-    {media::ChannelLayoutConfig::Stereo(), 8000,
-     AudioTrackRecorder::CodecId::kOpus,
+    {media::ChannelLayoutConfig::Stereo(), 8000, media::AudioCodec::kOpus,
      AudioTrackRecorder::BitrateMode::kVariable},
 
     // Using a non-default Opus sampling rate (48, 24, 16, 12, or 8 kHz).
-    {media::ChannelLayoutConfig::Mono(), 22050,
-     AudioTrackRecorder::CodecId::kOpus,
+    {media::ChannelLayoutConfig::Mono(), 22050, media::AudioCodec::kOpus,
      AudioTrackRecorder::BitrateMode::kVariable},
-    {media::ChannelLayoutConfig::Stereo(), 44100,
-     AudioTrackRecorder::CodecId::kOpus,
+    {media::ChannelLayoutConfig::Stereo(), 44100, media::AudioCodec::kOpus,
      AudioTrackRecorder::BitrateMode::kVariable},
-    {media::ChannelLayoutConfig::Stereo(), 96000,
-     AudioTrackRecorder::CodecId::kOpus,
+    {media::ChannelLayoutConfig::Stereo(), 96000, media::AudioCodec::kOpus,
      AudioTrackRecorder::BitrateMode::kVariable},
 
     // Use Opus in constant bitrate mode:
     {media::ChannelLayoutConfig::Stereo(), kDefaultSampleRate,
-     AudioTrackRecorder::CodecId::kOpus,
-     AudioTrackRecorder::BitrateMode::kConstant},
+     media::AudioCodec::kOpus, AudioTrackRecorder::BitrateMode::kConstant},
 
     // Use PCM encoder.
     {media::ChannelLayoutConfig::Mono(), kDefaultSampleRate,
-     AudioTrackRecorder::CodecId::kPcm,
-     AudioTrackRecorder::BitrateMode::kVariable},
+     media::AudioCodec::kPCM, AudioTrackRecorder::BitrateMode::kVariable},
     {media::ChannelLayoutConfig::Stereo(), kDefaultSampleRate,
-     AudioTrackRecorder::CodecId::kPcm,
-     AudioTrackRecorder::BitrateMode::kVariable},
+     media::AudioCodec::kPCM, AudioTrackRecorder::BitrateMode::kVariable},
 
 #if HAS_AAC_ENCODER
     {media::ChannelLayoutConfig::Stereo(), kDefaultSampleRate,
-     AudioTrackRecorder::CodecId::kAac,
-     AudioTrackRecorder::BitrateMode::kVariable},
+     media::AudioCodec::kAAC, AudioTrackRecorder::BitrateMode::kVariable},
     {media::ChannelLayoutConfig::Mono(), kDefaultSampleRate,
-     AudioTrackRecorder::CodecId::kAac,
+     media::AudioCodec::kAAC, AudioTrackRecorder::BitrateMode::kVariable},
+    {media::ChannelLayoutConfig::Stereo(), 44100, media::AudioCodec::kAAC,
      AudioTrackRecorder::BitrateMode::kVariable},
-    {media::ChannelLayoutConfig::Stereo(), 44100,
-     AudioTrackRecorder::CodecId::kAac,
-     AudioTrackRecorder::BitrateMode::kVariable},
-    {media::ChannelLayoutConfig::Mono(), 44100,
-     AudioTrackRecorder::CodecId::kAac,
+    {media::ChannelLayoutConfig::Mono(), 44100, media::AudioCodec::kAAC,
      AudioTrackRecorder::BitrateMode::kVariable},
     {media::ChannelLayoutConfig(media::CHANNEL_LAYOUT_5_1_BACK, 6), 44100,
-     AudioTrackRecorder::CodecId::kAac,
-     AudioTrackRecorder::BitrateMode::kVariable},
+     media::AudioCodec::kAAC, AudioTrackRecorder::BitrateMode::kVariable},
     {media::ChannelLayoutConfig(media::CHANNEL_LAYOUT_5_1_BACK, 6),
-     kDefaultSampleRate, AudioTrackRecorder::CodecId::kAac,
+     kDefaultSampleRate, media::AudioCodec::kAAC,
      AudioTrackRecorder::BitrateMode::kVariable},
 #endif  // HAS_AAC_ENCODER
 };
@@ -280,13 +253,13 @@ std::string ParamsToString(
     const ::testing::TestParamInfo<ATRTestParams>& info) {
   std::stringstream test_suffix;
   switch (info.param.codec) {
-    case AudioTrackRecorder::CodecId::kPcm:
+    case media::AudioCodec::kPCM:
       test_suffix << "Pcm";
       break;
-    case AudioTrackRecorder::CodecId::kOpus:
+    case media::AudioCodec::kOpus:
       test_suffix << "Opus";
       break;
-    case AudioTrackRecorder::CodecId::kAac:
+    case media::AudioCodec::kAAC:
       test_suffix << "Aac";
       break;
     default:
@@ -390,14 +363,14 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
     InitializeRecorder();
     EXPECT_CALL(*mock_callback_interface_, OnEncodedAudio)
         .WillRepeatedly(
-            Invoke([this](const media::AudioParameters& params,
-                          scoped_refptr<media::DecoderBuffer> encoded_data,
-                          std::optional<media::AudioEncoder::CodecDescription>
-                              codec_description,
-                          base::TimeTicks capture_time) {
+            [this](const media::AudioParameters& params,
+                   scoped_refptr<media::DecoderBuffer> encoded_data,
+                   std::optional<media::AudioEncoder::CodecDescription>
+                       codec_description,
+                   base::TimeTicks capture_time) {
               OnEncodedAudio(params, encoded_data, std::move(codec_description),
                              capture_time);
-            }));
+            });
   }
 
   void TearDown() override {
@@ -418,8 +391,10 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
     // We create the encoder sequence and provide it to the recorder so we can
     // hold onto a reference to the task runner. This allows us to post tasks to
     // the sequence and apply the necessary overrides, without friending the
-    // class.
-    encoder_task_runner_ = base::ThreadPool::CreateSingleThreadTaskRunner({});
+    // class. Allow blocking, as the encoder must dynamically load the Media
+    // Foundation DLLs on Windows.
+    encoder_task_runner_ =
+        base::ThreadPool::CreateSingleThreadTaskRunner({base::MayBlock{}});
     audio_track_recorder_ = std::make_unique<AudioTrackRecorder>(
         scheduler::GetSingleThreadTaskRunnerForTesting(), codec_,
         media_stream_component_, mock_callback_interface_->GetWeakCell(),
@@ -427,7 +402,7 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
         encoder_task_runner_);
 
 #if HAS_AAC_ENCODER
-    if (codec_ == AudioTrackRecorder::CodecId::kAac) {
+    if (codec_ == media::AudioCodec::kAAC) {
       PostCrossThreadTask(
           *encoder_task_runner_.get(), FROM_HERE, CrossThreadBindOnce([] {
             auto interface_factory = std::make_unique<TestInterfaceFactory>();
@@ -436,7 +411,7 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
                     ->GetBrowserInterfaceBroker()
                     ->SetBinderForTesting(
                         media::mojom::InterfaceFactory::Name_,
-                        WTF::BindRepeating(
+                        BindRepeating(
                             &TestInterfaceFactory::BindRequest,
                             base::Owned(std::move(interface_factory))));
             CHECK(result);
@@ -455,17 +430,17 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
     excess_input_ = 0;
   }
 
-  void InitializeDecoder(const AudioTrackRecorder::CodecId codec,
+  void InitializeDecoder(const media::AudioCodec codec,
                          const media::AudioParameters& params) {
     ShutdownDecoder();
-    if (codec == AudioTrackRecorder::CodecId::kOpus) {
+    if (codec == media::AudioCodec::kOpus) {
       int error;
       opus_decoder_ =
           opus_decoder_create(kDefaultSampleRate, params.channels(), &error);
       EXPECT_TRUE(error == OPUS_OK && opus_decoder_);
 
       opus_buffer_.reset(new float[opus_buffer_size_]);
-    } else if (codec == AudioTrackRecorder::CodecId::kAac) {
+    } else if (codec == media::AudioCodec::kAAC) {
 #if HAS_AAC_DECODER
       InitializeAacDecoder(params.channels(), params.sample_rate());
 #endif  // HAS_AAC_DECODER
@@ -481,10 +456,10 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
 
   void CalculateBufferInformation() {
     switch (codec_) {
-      case AudioTrackRecorder::CodecId::kPcm:
+      case media::AudioCodec::kPCM:
         frames_per_buffer_ = FramesPerInputBuffer(GetParam().sample_rate);
         break;
-      case AudioTrackRecorder::CodecId::kOpus:
+      case media::AudioCodec::kOpus:
         // According to documentation in third_party/opus/src/include/opus.h,
         // we must provide enough space in |buffer_| to contain 120ms of
         // samples.
@@ -497,7 +472,7 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
         frames_per_buffer_ = kOpusBufferDurationMs * kDefaultSampleRate /
                              base::Time::kMillisecondsPerSecond;
         break;
-      case AudioTrackRecorder::CodecId::kAac:
+      case media::AudioCodec::kAAC:
         frames_per_buffer_ = kAacFramesPerBuffer;
         break;
       default:
@@ -525,19 +500,21 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
   }
 
   int GetNumInputsNeeded(int desired_num_outputs, int sample_rate) {
-    if (codec_ == AudioTrackRecorder::CodecId::kPcm)
+    if (codec_ == media::AudioCodec::kPCM) {
       return desired_num_outputs;
+    }
 
 #if HAS_AAC_ENCODER && BUILDFLAG(IS_WIN)
     // The AAC encoder on Windows buffers two output frames. So, we need
     // enough input to fill these buffers before we will receive output, if we
     // haven't provided any other input.
-    if (first_input_ && codec_ == AudioTrackRecorder::CodecId::kAac)
+    if (first_input_ && codec_ == media::AudioCodec::kAAC) {
       desired_num_outputs += 2;
+    }
 #endif  // HAS_AAC_ENCODER
 
     int inputs_per_output;
-    if (codec_ == AudioTrackRecorder::CodecId::kOpus) {
+    if (codec_ == media::AudioCodec::kOpus) {
       // Opus resamples the input to use `kDefaultSampleRate`
       inputs_per_output =
           frames_per_buffer_ / FramesPerInputBuffer(kDefaultSampleRate);
@@ -547,7 +524,7 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
     }
 
     int num_inputs_needed = desired_num_outputs * inputs_per_output;
-    if (codec_ == AudioTrackRecorder::CodecId::kOpus) {
+    if (codec_ == media::AudioCodec::kOpus) {
       if (frames_per_buffer_ % FramesPerInputBuffer(sample_rate))
         return ++num_inputs_needed;
     }
@@ -600,7 +577,7 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
     // Save the samples that we read into the first_source_cache_ if we're using
     // the PCM encoder, so we can verify the output data later. Do not save it
     // if the recorder is paused.
-    if (codec_ == AudioTrackRecorder::CodecId::kPcm && !paused_) {
+    if (codec_ == media::AudioCodec::kPCM && !paused_) {
       std::unique_ptr<media::AudioBus> cache_bus(
           media::AudioBus::Create(bus->channels(), bus->frames()));
       bus->CopyTo(cache_bus.get());
@@ -626,7 +603,7 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
 
   void ExpectOutputsAndRunClosure(base::OnceClosure closure) {
 #if HAS_AAC_ENCODER
-    if (GetParam().codec == AudioTrackRecorder::CodecId::kAac) {
+    if (GetParam().codec == media::AudioCodec::kAAC) {
       EXPECT_CALL(*this, DoOnEncodedAudio)
           .Times(kExpectedNumOutputs - 1)
           .InSequence(s_);
@@ -682,13 +659,13 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
     EXPECT_TRUE(!encoded_data->empty());
 
     switch (codec_) {
-      case AudioTrackRecorder::CodecId::kOpus:
+      case media::AudioCodec::kOpus:
         ValidateOpusData(encoded_data);
         break;
-      case AudioTrackRecorder::CodecId::kPcm:
+      case media::AudioCodec::kPCM:
         ValidatePcmData(encoded_data);
         break;
-      case AudioTrackRecorder::CodecId::kAac:
+      case media::AudioCodec::kAAC:
 #if HAS_AAC_DECODER
         ValidateAacData(encoded_data);
 #endif  // HAS_AAC_DECODER
@@ -703,11 +680,13 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
   void ValidateOpusData(scoped_refptr<media::DecoderBuffer> encoded_data) {
     // Decode |encoded_data| and check we get the expected number of frames
     // per buffer.
-    ASSERT_GE(static_cast<size_t>(opus_buffer_size_), encoded_data->size());
-    EXPECT_EQ(kDefaultSampleRate * kOpusBufferDurationMs / 1000,
-              opus_decode_float(opus_decoder_, encoded_data->data(),
-                                static_cast<wtf_size_t>(encoded_data->size()),
-                                opus_buffer_.get(), opus_buffer_size_, 0));
+    auto encoded_data_span = base::span(*encoded_data);
+    ASSERT_GE(static_cast<size_t>(opus_buffer_size_), encoded_data_span.size());
+    EXPECT_EQ(
+        kDefaultSampleRate * kOpusBufferDurationMs / 1000,
+        opus_decode_float(opus_decoder_, encoded_data_span.data(),
+                          static_cast<wtf_size_t>(encoded_data_span.size()),
+                          opus_buffer_.get(), opus_buffer_size_, 0));
   }
 
   void ValidatePcmData(scoped_refptr<media::DecoderBuffer> encoded_data) {
@@ -718,8 +697,9 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
                        first_source_cache_pos_ < first_source_cache_.size();
          b += sizeof(first_source_cache_[0]), ++first_source_cache_pos_) {
       float sample;
-      memcpy(&sample, (*encoded_data).subspan(b, kSampleSize).data(),
-             kSampleSize);
+      UNSAFE_TODO(memcpy(&sample,
+                         (*encoded_data).subspan(b, kSampleSize).data(),
+                         kSampleSize));
       ASSERT_FLOAT_EQ(sample, first_source_cache_[first_source_cache_pos_])
           << "(Sample " << first_source_cache_pos_ << ")";
     }
@@ -733,37 +713,38 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
     // `DecodeOutputCb`, so we can be sure that these will run and the decoded
     // output is validated.
     media::AudioDecoder::DecodeCB decode_cb =
-        WTF::BindOnce(&AudioTrackRecorderTest::OnDecode, WTF::Unretained(this));
+        BindOnce(&AudioTrackRecorderTest::OnDecode, Unretained(this));
     aac_decoder_->Decode(encoded_data, std::move(decode_cb));
   }
 
   void InitializeAacDecoder(int channels, int sample_rate) {
     aac_decoder_ = std::make_unique<media::FFmpegAudioDecoder>(
         scheduler::GetSequencedTaskRunnerForTesting(), &media_log_);
-    media::ChannelLayout channel_layout = media::CHANNEL_LAYOUT_NONE;
+    media::ChannelLayoutConfig channel_layout_config;
     switch (channels) {
       case 1:
-        channel_layout = media::ChannelLayout::CHANNEL_LAYOUT_MONO;
+        channel_layout_config = media::ChannelLayoutConfig::Mono();
         break;
       case 2:
-        channel_layout = media::ChannelLayout::CHANNEL_LAYOUT_STEREO;
+        channel_layout_config = media::ChannelLayoutConfig::Stereo();
         break;
       case 6:
-        channel_layout = media::ChannelLayout::CHANNEL_LAYOUT_5_1_BACK;
+        channel_layout_config = media::ChannelLayoutConfig::FromLayout<
+            media::CHANNEL_LAYOUT_5_1_BACK>();
         break;
       default:
         NOTREACHED();
     }
     media::AudioDecoderConfig config(media::AudioCodec::kAAC,
                                      media::SampleFormat::kSampleFormatS16,
-                                     channel_layout, sample_rate,
+                                     channel_layout_config, sample_rate,
                                      /*extra_data=*/std::vector<uint8_t>(),
                                      media::EncryptionScheme::kUnencrypted);
     EXPECT_CALL(*this, InitCb);
     media::AudioDecoder::InitCB init_cb =
-        WTF::BindOnce(&AudioTrackRecorderTest::OnInit, WTF::Unretained(this));
-    media::AudioDecoder::OutputCB output_cb = WTF::BindRepeating(
-        &AudioTrackRecorderTest::OnDecodeOutput, WTF::Unretained(this));
+        BindOnce(&AudioTrackRecorderTest::OnInit, Unretained(this));
+    media::AudioDecoder::OutputCB output_cb = blink::BindRepeating(
+        &AudioTrackRecorderTest::OnDecodeOutput, Unretained(this));
     aac_decoder_->Initialize(config, /*cdm_context=*/nullptr,
                              std::move(init_cb), std::move(output_cb),
                              /*waiting_cb=*/base::DoNothing());
@@ -805,7 +786,7 @@ class AudioTrackRecorderTest : public testing::TestWithParam<ATRTestParams> {
   scoped_refptr<base::SequencedTaskRunner> encoder_task_runner_;
 
   // The codec we'll use for compression the audio.
-  const AudioTrackRecorder::CodecId codec_;
+  const media::AudioCodec codec_;
 
   // Two different sets of AudioParameters for testing re-init of ATR.
   const media::AudioParameters first_params_;

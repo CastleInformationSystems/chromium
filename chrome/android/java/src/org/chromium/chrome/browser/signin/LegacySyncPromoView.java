@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.signin;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+
 import android.content.Context;
 import android.util.AttributeSet;
 import android.view.LayoutInflater;
@@ -15,12 +17,14 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
 
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.sync.settings.ManageSyncSettings;
-import org.chromium.chrome.browser.ui.signin.SyncConsentActivityLauncher.AccessPoint;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
 import org.chromium.components.browser_ui.widget.MaterialCardViewNoShadow;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
@@ -36,10 +40,11 @@ import org.chromium.ui.base.DeviceFormFactor;
  * {@link LegacySyncPromoView#setInitializeNotRequired()} must be called before attaching this View
  * to a ViewGroup.
  */
+@NullMarked
 public class LegacySyncPromoView extends FrameLayout
         implements SyncService.SyncStateChangedListener {
     private SyncService mSyncService;
-    private @AccessPoint int mAccessPoint;
+    private @SigninAccessPoint int mAccessPoint;
     private boolean mInitialized;
     private boolean mInitializeNotRequired;
 
@@ -61,7 +66,7 @@ public class LegacySyncPromoView extends FrameLayout
      * @param accessPoint Where the LegacySyncPromoView is used.
      */
     public static LegacySyncPromoView create(
-            ViewGroup parent, Profile profile, @AccessPoint int accessPoint) {
+            ViewGroup parent, Profile profile, @SigninAccessPoint int accessPoint) {
         // TODO(injae): crbug.com/829548
         LegacySyncPromoView result =
                 (LegacySyncPromoView)
@@ -74,7 +79,6 @@ public class LegacySyncPromoView extends FrameLayout
     /** Constructor for inflating from xml. */
     public LegacySyncPromoView(Context context, AttributeSet attrs) {
         super(context, attrs);
-
     }
 
     @Override
@@ -122,11 +126,11 @@ public class LegacySyncPromoView extends FrameLayout
      * @param profile The {@link Profile} associated with the sync promotion.
      * @param accessPoint Where this UI component is used.
      */
-    public void init(Profile profile, @AccessPoint int accessPoint) {
-        mSyncService = SyncServiceFactory.getForProfile(profile);
+    @Initializer
+    public void init(Profile profile, @SigninAccessPoint int accessPoint) {
         // This promo is about enabling sync, so no sense in showing it if
         // syncing isn't possible.
-        assert mSyncService != null;
+        mSyncService = assertNonNull(SyncServiceFactory.getForProfile(profile));
 
         mAccessPoint = accessPoint;
         mInitialized = true;
@@ -176,24 +180,24 @@ public class LegacySyncPromoView extends FrameLayout
      */
     private static class ViewState {
         private int mDescriptionText;
-        private ButtonState mPositiveButtonState;
+        private @Nullable ButtonState mPositiveButtonState;
         private int mEmptyStateTitleText;
         private int mEmptyStateDescriptionText;
         private int mEmptyStateImageResource;
 
-        public ViewState(int mDescriptionText, ButtonState mPositiveButtonState) {
-            this.mDescriptionText = mDescriptionText;
-            this.mPositiveButtonState = mPositiveButtonState;
+        public ViewState(int descriptionText, ButtonState positiveButtonState) {
+            mDescriptionText = descriptionText;
+            mPositiveButtonState = positiveButtonState;
         }
 
         // Initialize empty State view resources.
         public ViewState(
-                int mEmptyStateTitleText,
-                int mEmptyStateDescriptionText,
-                int mEmptyStateImageResource) {
-            this.mEmptyStateTitleText = mEmptyStateTitleText;
-            this.mEmptyStateDescriptionText = mEmptyStateDescriptionText;
-            this.mEmptyStateImageResource = mEmptyStateImageResource;
+                int emptyStateTitleText,
+                int emptyStateDescriptionText,
+                int emptyStateImageResource) {
+            mEmptyStateTitleText = emptyStateTitleText;
+            mEmptyStateDescriptionText = emptyStateDescriptionText;
+            mEmptyStateImageResource = emptyStateImageResource;
         }
 
         // Apply empty state view resources.
@@ -216,6 +220,7 @@ public class LegacySyncPromoView extends FrameLayout
                 View emptyStateView,
                 MaterialCardViewNoShadow oldEmptyCardView) {
             description.setText(mDescriptionText);
+            assert mPositiveButtonState != null;
             mPositiveButtonState.apply(positiveButton);
             oldEmptyCardView.setVisibility(View.VISIBLE);
             if (emptyStateView != null) {
@@ -271,9 +276,7 @@ public class LegacySyncPromoView extends FrameLayout
                             SettingsNavigation settingsNavigation =
                                     SettingsNavigationFactory.createSettingsNavigation();
                             settingsNavigation.startSettings(
-                                    getContext(),
-                                    ManageSyncSettings.class,
-                                    ManageSyncSettings.createArguments(false));
+                                    getContext(), ManageSyncSettings.class);
                         });
 
         return new ViewState(descId, positiveButton);

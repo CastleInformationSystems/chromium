@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 
 #include "base/component_export.h"
 #include "base/functional/callback.h"
@@ -15,13 +16,15 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/types/pass_key.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/models/dialog_model_field.h"
 #include "ui/base/models/dialog_model_host.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/ui_base_types.h"
+
+class SettingsOverriddenDialogDelegate;
+class BubbleDialogModelHostTestPassKey;
 
 namespace ui {
 
@@ -151,7 +154,7 @@ class COMPONENT_EXPORT(UI_BASE) DialogModel final {
 
   // A variant for button callbacks that allows different behavior to be
   // specified when a button is pressed.
-  using ButtonCallbackVariant = absl::variant<
+  using ButtonCallbackVariant = std::variant<
       // This is the default -- no callback action is taken when the button is
       // pressed and the dialog is closed.
       decltype(base::DoNothing()),
@@ -207,6 +210,11 @@ class COMPONENT_EXPORT(UI_BASE) DialogModel final {
       return *this;
     }
 
+    Builder& SetElementIdentifier(ElementIdentifier element_identifier) {
+      model_->element_identifier_ = element_identifier;
+      return *this;
+    }
+
     Builder& SetTitle(std::u16string title) {
       model_->title_ = std::move(title);
       return *this;
@@ -251,6 +259,18 @@ class COMPONENT_EXPORT(UI_BASE) DialogModel final {
     // Disables the default behavior that the dialog closes when deactivated.
     Builder& DisableCloseOnDeactivate() {
       model_->close_on_deactivate_ = false;
+      return *this;
+    }
+
+    // Disables the default behavior that the dialog closes when Escape is
+    // pressed.
+    // Only certain dialogs are allowed to change this properly, as it has
+    // significant accessibility and usability implications.
+    template <typename T>
+      requires std::same_as<T, SettingsOverriddenDialogDelegate> ||
+               std::same_as<T, BubbleDialogModelHostTestPassKey>
+    Builder& DisableCloseOnEscape(base::PassKey<T>) {
+      model_->close_on_escape_ = false;
       return *this;
     }
 
@@ -388,8 +408,9 @@ class COMPONENT_EXPORT(UI_BASE) DialogModel final {
       return *this;
     }
 
-    // Overrides default button. Can only be called once. The new default button
-    // must exist.
+    // Overrides default button. Can only be called once. The new default may be
+    // set to kNone, but if not, the specified button must already exist in the
+    // model.
     Builder& OverrideDefaultButton(mojom::DialogButton button);
 
     // Sets which field should be initially focused in the dialog model. Must be
@@ -598,6 +619,10 @@ class COMPONENT_EXPORT(UI_BASE) DialogModel final {
     return is_alert_dialog_;
   }
 
+  ElementIdentifier element_identifier(base::PassKey<DialogModelHost>) const {
+    return element_identifier_;
+  }
+
   Button* ok_button(base::PassKey<DialogModelHost>) {
     return ok_button_.has_value() ? &ok_button_.value() : nullptr;
   }
@@ -623,6 +648,10 @@ class COMPONENT_EXPORT(UI_BASE) DialogModel final {
     return close_on_deactivate_;
   }
 
+  bool close_on_escape(base::PassKey<DialogModelHost>) const {
+    return close_on_escape_;
+  }
+
   DialogModelSection* contents() { return &contents_; }
 
   // TODO(pbos): Replace this with a section() or something.
@@ -643,6 +672,7 @@ class COMPONENT_EXPORT(UI_BASE) DialogModel final {
 
   std::optional<bool> override_show_close_button_;
   bool close_on_deactivate_ = true;
+  bool close_on_escape_ = true;
   std::string internal_name_;
   std::u16string title_;
   std::u16string accessible_title_;
@@ -658,6 +688,7 @@ class COMPONENT_EXPORT(UI_BASE) DialogModel final {
   std::optional<mojom::DialogButton> override_default_button_;
   DialogModelSection contents_;
   ElementIdentifier initially_focused_field_;
+  ElementIdentifier element_identifier_;
   bool is_alert_dialog_ = false;
 
   std::optional<Button> ok_button_;

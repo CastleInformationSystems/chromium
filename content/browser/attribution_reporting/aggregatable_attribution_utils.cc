@@ -12,11 +12,11 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/check.h"
 #include "base/containers/flat_tree.h"
-#include "base/functional/overloaded.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/checked_math.h"
 #include "base/numerics/clamped_math.h"
@@ -41,7 +41,6 @@
 #include "content/browser/attribution_reporting/attribution_report.h"
 #include "content/browser/attribution_reporting/stored_source.h"
 #include "net/base/schemeful_site.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "third_party/blink/public/mojom/aggregation_service/aggregatable_report.mojom.h"
 
 namespace content {
@@ -65,8 +64,8 @@ std::vector<blink::mojom::AggregatableReportHistogramContribution>
 CreateAggregatableHistogram(
     const attribution_reporting::FilterData& source_filter_data,
     attribution_reporting::mojom::SourceType source_type,
-    const base::Time& source_time,
-    const base::Time& trigger_time,
+    base::Time source_time,
+    base::Time trigger_time,
     const attribution_reporting::AggregationKeys& keys,
     const std::vector<attribution_reporting::AggregatableTriggerData>&
         aggregatable_trigger_data,
@@ -137,15 +136,6 @@ CreateAggregatableHistogram(
         "Conversions.AggregatableReport.DroppedKeysPercentage", percentage);
   }
 
-  static_assert(attribution_reporting::kMaxAggregationKeysPerSource == 20,
-                "Bump the version for histogram "
-                "Conversions.AggregatableReport.NumContributionsPerReport2");
-
-  base::UmaHistogramExactLinear(
-      "Conversions.AggregatableReport.NumContributionsPerReport2",
-      base::saturated_cast<int>(contributions.size()),
-      attribution_reporting::kMaxAggregationKeysPerSource + 1);
-
   // If total values exceeds the max, log the metrics as 100,000 to measure
   // how often the max is exceeded.
   static_assert(attribution_reporting::kMaxAggregatableValue == 65536);
@@ -164,11 +154,8 @@ CreateAggregatableHistogram(
 std::optional<AggregatableReportRequest> CreateAggregatableReportRequest(
     const AttributionReport& report) {
   const auto* aggregatable_data =
-      absl::get_if<AttributionReport::AggregatableData>(&report.data());
-  DCHECK(aggregatable_data);
-
-  std::vector<blink::mojom::AggregatableReportHistogramContribution>
-      contributions = aggregatable_data->contributions();
+      std::get_if<AttributionReport::AggregatableData>(&report.data());
+  CHECK(aggregatable_data);
 
   const AttributionInfo& attribution_info = report.attribution_info();
 
@@ -177,7 +164,7 @@ std::optional<AggregatableReportRequest> CreateAggregatableReportRequest(
           ? AggregatableReportSharedInfo::DebugMode::kEnabled
           : AggregatableReportSharedInfo::DebugMode::kDisabled;
 
-  base::Value::Dict additional_fields;
+  base::DictValue additional_fields;
   switch (aggregatable_data->aggregatable_trigger_config()
               .source_registration_time_config()) {
     case attribution_reporting::mojom::SourceRegistrationTimeConfig::kInclude:
@@ -195,8 +182,7 @@ std::optional<AggregatableReportRequest> CreateAggregatableReportRequest(
   return AggregatableReportRequest::Create(
       AggregationServicePayloadContents(
           AggregationServicePayloadContents::Operation::kHistogram,
-          std::move(contributions),
-          blink::mojom::AggregationServiceMode::kDefault,
+          aggregatable_data->contributions(),
           aggregatable_data->aggregation_coordinator_origin()
               ? std::make_optional(
                     **aggregatable_data->aggregation_coordinator_origin())
@@ -226,7 +212,7 @@ base::CheckedNumeric<int64_t> GetTotalAggregatableValues(
   return total_value;
 }
 
-void SetAttributionDestination(base::Value::Dict& dict,
+void SetAttributionDestination(base::DictValue& dict,
                                const net::SchemefulSite& destination) {
   dict.Set("attribution_destination", destination.Serialize());
 }
@@ -241,7 +227,7 @@ StoredSource::AggregatableNamedBudgets ConvertNamedBudgetsMap(
     // Budget already validated from parsing.
     auto budget_pair = AggregatableNamedBudgetPair::Create(
         original_budget, /*remaining_budget=*/original_budget);
-    DCHECK(budget_pair.has_value());
+    CHECK(budget_pair.has_value());
     named_budgets.emplace_back(name, *std::move(budget_pair));
   };
   return StoredSource::AggregatableNamedBudgets(base::sorted_unique,

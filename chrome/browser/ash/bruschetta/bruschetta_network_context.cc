@@ -14,7 +14,6 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/unguessable_token.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
 #include "chrome/browser/extensions/cws_info_service.h"
 #include "chrome/browser/net/profile_network_context_service.h"
@@ -100,7 +99,8 @@ BruschettaNetworkContext::GetURLLoaderFactory() {
     url_loader_observers_.Clear();
     network::mojom::URLLoaderFactoryParamsPtr url_loader_factory_params =
         network::mojom::URLLoaderFactoryParams::New();
-    url_loader_factory_params->process_id = network::mojom::kBrowserProcessId;
+    url_loader_factory_params->process_id =
+        network::OriginatingProcessId::browser();
     url_loader_factory_params->is_orb_enabled = false;
     url_loader_factory_params->is_trusted = true;
     url_loader_observers_.Add(
@@ -123,7 +123,7 @@ void BruschettaNetworkContext::EnsureNetworkContextExists() {
 
 void BruschettaNetworkContext::CreateNetworkContext() {
   network::mojom::NetworkContextParamsPtr network_context_params =
-      g_browser_process->system_network_context_manager()
+      SystemNetworkContextManager::GetInstance()
           ->CreateDefaultNetworkContextParams();
   network_context_params->http_cache_enabled = false;
 
@@ -149,9 +149,12 @@ void BruschettaNetworkContext::OnCertificateRequested(
     const scoped_refptr<net::SSLCertRequestInfo>& cert_info,
     mojo::PendingRemote<network::mojom::ClientCertificateResponder>
         cert_responder_remote) {
-  if (!cert_store_) {
-    cert_store_ = ProfileNetworkContextServiceFactory::GetForContext(profile_)
-                      ->CreateClientCertStore();
+  if (!cert_store_ &&
+      !(cert_store_ =
+            ProfileNetworkContextServiceFactory::GetForContext(profile_)
+                ->CreateClientCertStore())) {
+    OnGotClientCerts(cert_info, std::move(cert_responder_remote), /*certs=*/{});
+    return;
   }
   cert_store_->GetClientCerts(
       cert_info, base::BindOnce(&BruschettaNetworkContext::OnGotClientCerts,
@@ -229,13 +232,11 @@ void BruschettaNetworkContext::OnAuthRequired(
   auth_challenge_responder_remote->OnAuthCredentials(std::nullopt);
 }
 
-void BruschettaNetworkContext::OnPrivateNetworkAccessPermissionRequired(
-    const GURL& url,
-    const net::IPAddress& ip_address,
-    const std::optional<std::string>& private_network_device_id,
-    const std::optional<std::string>& private_network_device_name,
-    OnPrivateNetworkAccessPermissionRequiredCallback callback) {
-  std::move(callback).Run(false);
+void BruschettaNetworkContext::OnLocalNetworkAccessPermissionRequired(
+    network::mojom::TransportType type,
+    network::mojom::IPAddressSpace ip_address_space,
+    OnLocalNetworkAccessPermissionRequiredCallback callback) {
+  std::move(callback).Run(network::mojom::LocalNetworkAccessResult::kDenied);
 }
 
 void BruschettaNetworkContext::OnClearSiteData(
@@ -256,8 +257,8 @@ void BruschettaNetworkContext::OnLoadingStateUpdate(
 
 void BruschettaNetworkContext::OnDataUseUpdate(
     int32_t network_traffic_annotation_id_hash,
-    int64_t recv_bytes,
-    int64_t sent_bytes) {}
+    base::ByteSize recv_bytes,
+    base::ByteSize sent_bytes) {}
 
 void BruschettaNetworkContext::OnSharedStorageHeaderReceived(
     const url::Origin& request_origin,
@@ -268,16 +269,21 @@ void BruschettaNetworkContext::OnSharedStorageHeaderReceived(
   std::move(callback).Run();
 }
 
+void BruschettaNetworkContext::OnAdAuctionEventRecordHeaderReceived(
+    network::AdAuctionEventRecord event_record,
+    const std::optional<url::Origin>& top_frame_origin) {}
+
 void BruschettaNetworkContext::Clone(
     mojo::PendingReceiver<network::mojom::URLLoaderNetworkServiceObserver>
         observer) {
   url_loader_observers_.Add(this, std::move(observer));
 }
 
-void BruschettaNetworkContext::OnWebSocketConnectedToPrivateNetwork(
+void BruschettaNetworkContext::OnWebSocketConnectedToLocalNetwork(
+    const GURL& request_url,
     network::mojom::IPAddressSpace ip_address_space) {}
 
-void BruschettaNetworkContext::OnUrlLoaderConnectedToPrivateNetwork(
+void BruschettaNetworkContext::OnUrlLoaderConnectedToLocalNetwork(
     const GURL& request_url,
     network::mojom::IPAddressSpace response_address_space,
     network::mojom::IPAddressSpace client_address_space,

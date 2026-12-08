@@ -9,6 +9,8 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
+#import <optional>
+
 #import "ios/web/common/uikit_ui_util.h"
 
 // UI Util containing functions that require UIKit.
@@ -36,7 +38,20 @@ void SetUITextFieldScaledFont(UITextField* textField, UIFont* font);
 void MaybeSetUITextFieldScaledFont(BOOL maybe,
                                    UITextField* textField,
                                    UIFont* font);
+
+// Returns a UIFont for the given `style` and `weight` that can be used with
+// `adjustsFontForContentSizeCategory = YES` to allow a UILabel to
+// automatically adjust to changes in the `preferredContentSize` trait. When
+// `weight` is not provided, it will return the default for the given `style`.
+// If `max_size` is given, the font will not scale beyond the given point size.
+UIFont* PreferredFontForTextStyle(
+    UIFontTextStyle style,
+    std::optional<UIFontWeight> weight = std::nullopt,
+    std::optional<CGFloat> max_size = std::nullopt);
+
 // Creates a dynamically scablable custom font based on the given parameters.
+// Fonts returned do not automatically adjust when
+// `adjustsFontForContentSizeCategory` is set to `YES`.
 UIFont* CreateDynamicFont(UIFontTextStyle style, UIFontWeight weight);
 UIFont* CreateDynamicFont(UIFontTextStyle style,
                           UIFontWeight weight,
@@ -111,6 +126,9 @@ UIImage* ImageWithColor(UIColor* color);
 // down. If the source image is not square, the image is first cropped.
 UIImage* CircularImageFromImage(UIImage* image, CGFloat width);
 
+// Returns a copy of `image` with rounded corner.
+UIImage* ImageWithCornerRadius(UIImage* image, CGFloat cornerRadius);
+
 // Returns true if the window is in portrait orientation or if orientation is
 // unknown.
 bool IsPortrait(UIWindow* window);
@@ -120,6 +138,11 @@ bool IsLandscape(UIWindow* window);
 
 // C does not support function overloading.
 #ifdef __cplusplus
+// Whether tab strip can be shown with the current `traitCollection` or
+// `environment`.
+bool CanShowTabStrip(UITraitCollection* traitCollection);
+bool CanShowTabStrip(id<UITraitEnvironment> environment);
+
 // Whether the `environment` has a compact horizontal size class.
 bool IsCompactWidth(id<UITraitEnvironment> environment);
 
@@ -184,9 +207,10 @@ UIActivityIndicatorView* GetMediumUIActivityIndicatorView();
 // version.
 UIActivityIndicatorView* GetLargeUIActivityIndicatorView();
 
-// Whether the given scroll view is considered scrolled to its top/bottom.
-bool IsScrollViewScrolledToTop(UIScrollView* scroll_view);
-bool IsScrollViewScrolledToBottom(UIScrollView* scroll_view);
+// The remaining distance to scroll for the scroll_view to be considered
+// scrolled to its top/bottom.
+CGFloat RemainingScrollDistanceToTop(UIScrollView* scroll_view);
+CGFloat RemainingScrollDistanceToBottom(UIScrollView* scroll_view);
 
 // Returns the approximate corner radius of the current device.
 CGFloat DeviceCornerRadius();

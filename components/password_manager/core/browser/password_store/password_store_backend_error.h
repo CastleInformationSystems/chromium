@@ -35,9 +35,9 @@ enum class PasswordStoreBackendErrorType {
   // key is missing. Used on Android.
   kKeyRetrievalRequired = 4,
   // Saving new credentials is disabled due to an outdated GMSCore version.
-  kGMSCoreOutdatedSavingDisabled = 5,
+  // Deprecated: kGMSCoreOutdatedSavingDisabled = 5,
   // Credentials are saved only on device due to an outdated GMSCore version.
-  kGMSCoreOutdatedSavingPossible = 6,
+  // Deprecated: kGMSCoreOutdatedSavingPossible = 6,
   // Used on Android.
   kEmptySecurityDomain = 7,
   // Used on Android.
@@ -47,7 +47,11 @@ enum class PasswordStoreBackendErrorType {
 };
 
 struct PasswordStoreBackendError {
-  PasswordStoreBackendError(PasswordStoreBackendErrorType error_type);
+  explicit PasswordStoreBackendError(PasswordStoreBackendErrorType error_type);
+  PasswordStoreBackendError(const PasswordStoreBackendError& rhs);
+  PasswordStoreBackendError(PasswordStoreBackendError&& rhs);
+  PasswordStoreBackendError& operator=(const PasswordStoreBackendError& rhs);
+  PasswordStoreBackendError& operator=(PasswordStoreBackendError&& rhs);
 
   friend bool operator==(const PasswordStoreBackendError&,
                          const PasswordStoreBackendError&) = default;

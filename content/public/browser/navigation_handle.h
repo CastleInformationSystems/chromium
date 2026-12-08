@@ -7,14 +7,15 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "base/memory/advanced_memory_safety_checks.h"
 #include "base/memory/safe_ref.h"
-#include "base/memory/safety_checks.h"
 #include "base/supports_user_data.h"
 #include "content/common/content_export.h"
-#include "content/public/browser/child_process_id.h"
+#include "content/public/browser/error_navigation_trigger.h"
 #include "content/public/browser/frame_tree_node_id.h"
 #include "content/public/browser/frame_type.h"
 #include "content/public/browser/navigation_discard_reason.h"
@@ -23,23 +24,21 @@
 #include "content/public/browser/preloading_trigger_type.h"
 #include "content/public/browser/reload_type.h"
 #include "content/public/browser/restore_type.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/referrer.h"
 #include "net/base/auth.h"
 #include "net/base/ip_endpoint.h"
-#include "net/base/isolation_info.h"
 #include "net/base/net_errors.h"
 #include "net/dns/public/resolve_error_info.h"
 #include "net/http/http_connection_info.h"
-#include "net/ssl/ssl_info.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-forward.h"
 #include "third_party/blink/public/common/navigation/impression.h"
 #include "third_party/blink/public/common/runtime_feature_state/runtime_feature_state_context.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
-#include "third_party/blink/public/mojom/lcp_critical_path_predictor/lcp_critical_path_predictor.mojom.h"
-#include "third_party/blink/public/mojom/loader/referrer.mojom.h"
+#include "third_party/blink/public/mojom/lcp_critical_path_predictor/lcp_critical_path_predictor.mojom-forward.h"
+#include "third_party/blink/public/mojom/loader/referrer.mojom-forward.h"
 #include "third_party/blink/public/mojom/loader/transferrable_url_loader.mojom-forward.h"
-#include "third_party/blink/public/mojom/navigation/navigation_initiator_activation_and_ad_status.mojom.h"
 #include "third_party/blink/public/mojom/navigation/renderer_content_settings.mojom-forward.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
 #include "ui/base/page_transition_types.h"
@@ -53,6 +52,8 @@ class GURL;
 namespace net {
 class HttpRequestHeaders;
 class HttpResponseHeaders;
+class IsolationInfo;
+class SSLInfo;
 }  // namespace net
 
 namespace perfetto::protos::pbzero {
@@ -66,6 +67,7 @@ struct GlobalRequestID;
 class NavigationEntry;
 class NavigationThrottle;
 class NavigationUIData;
+class ProcessSelectionUserData;
 class RenderFrameHost;
 class SiteInstance;
 class WebContents;
@@ -143,7 +145,7 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
   // frame and for a prerendered main frame, but false for a <fencedframe>. See
   // documentation for `RenderFrameHost::GetParentOrOuterDocument()` for more
   // details.
-  virtual bool IsInOutermostMainFrame() = 0;
+  virtual bool IsInOutermostMainFrame() const = 0;
 
   // Prerender2:
   // Whether the navigation is taking place in the main frame of the
@@ -165,6 +167,9 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
   // tree.
   virtual bool IsInFencedFrameTree() const = 0;
 
+  // Returns true if the navigation is taking place in a GuestView main frame.
+  virtual bool IsGuestViewMainFrame() const = 0;
+
   // Returns the type of the frame in which this navigation is taking place.
   virtual FrameType GetNavigatingFrameType() const = 0;
 
@@ -182,10 +187,6 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
   //  * navigations via browser UI: Ctrl-R, refresh/forward/back/home buttons
   //  * any other "explicit" URL navigations, e.g. bookmarks
   virtual bool IsRendererInitiated() = 0;
-
-  // The navigation initiator's user activation and ad status.
-  virtual blink::mojom::NavigationInitiatorActivationAndAdStatus
-  GetNavigationInitiatorActivationAndAdStatus() = 0;
 
   // Whether the previous document in this frame was same-origin with the new
   // one created by this navigation.
@@ -274,10 +275,24 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
   // redirects, then this must be called during DidRedirectNavigation().
   virtual void SetReferrer(blink::mojom::ReferrerPtr referrer) = 0;
 
-  // Whether the navigation was initiated by a user gesture. Note that this
-  // will return false for browser-initiated navigations.
-  // TODO(clamy): This should return true for browser-initiated navigations.
+  // Whether the navigation was initiated by a user gesture.
+  //
+  // Differences from `StartedWithTransientActivation()`:
+  // 1. This returns `true` for browser-initiated navigations.
+  // 2. For renderer-initiated navigations, this is filtered out during proxy
+  //    navigations, to prevent it from being exposed to the committed document.
   virtual bool HasUserGesture() = 0;
+
+  // Whether the navigation started with a transient user activation.
+  //
+  // Differences from `HasUserGesture()`:
+  // 1. This returns `false` for browser-initiated navigations.
+  // 2. For renderer-initiated navigations, this provides the raw, unfiltered
+  //    initiator state.
+  virtual bool StartedWithTransientActivation() = 0;
+
+  // Whether the (renderer initiated) navigation was started by an ad.
+  virtual bool StartedByAd() = 0;
 
   // Returns the page transition type.
   virtual ui::PageTransition GetPageTransition() = 0;
@@ -290,7 +305,7 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
   virtual bool IsExternalProtocol() = 0;
 
   // Whether the navigation is restoring a page from back-forward cache.
-  virtual bool IsServedFromBackForwardCache() = 0;
+  virtual bool IsServedFromBackForwardCache() const = 0;
 
   // Whether this navigation is activating an existing page (e.g. served from
   // the BackForwardCache or Prerender).
@@ -298,9 +313,21 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
 
   // Navigation control flow --------------------------------------------------
 
-  // The net error code if an error happened prior to commit. Otherwise it will
-  // be net::OK.
+  // The net error code if an error happened prior to commit, or the navigation
+  // was aborted by the embedder (eg. tab closure, killed renderer). Otherwise
+  // it will be net::OK.
   virtual net::Error GetNetErrorCode() = 0;
+
+  // The details why `net::Error` was emitted.
+  virtual int GetNetExtendedErrorCode() = 0;
+
+  // The trigger for early cancellation of a navigation. Note that despite the
+  // name, this might be set even when `GetNetErrorCode()` is returning
+  // `net::OK`, and this might not be set even when `GetNetErrorCode()` is not
+  // returning `net::OK`. Currently, this returns non-nullopt in mostly
+  // `net::ERR_ABORTED` cases or navigation discards caused by
+  // `kInternalCancellation` for investigation purposes.
+  virtual std::optional<ErrorNavigationTrigger> GetErrorNavigationTrigger() = 0;
 
   // Returns the RenderFrameHost this navigation is committing in.  The
   // RenderFrameHost returned will be the final host for the navigation. (Use
@@ -346,6 +373,18 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
   // * pushState/replaceState
   // * same page history navigation
   virtual bool IsSameDocument() const = 0;
+
+  // Uniquely identifies a committed same-document navigation.  This is used for
+  // attributing soft navigation metrics to the correct UKM Source ID. Note:
+  // * The value is set by the renderer process, and thus not trustworthy for
+  //   security critical uses. It's OK only for the metrics use case.
+  // * The value is set at "did commit" time. This means any browser-initiated
+  //   same-document navigations will not have this value set for most of the
+  //   life of the NavigationHandle.
+  // * This is different from the "item sequence number" in the session history
+  //   item, because it must be unique for each visit and not per history item.
+  virtual std::optional<base::UnguessableToken> GetSameDocumentMetricsToken()
+      const = 0;
 
   // Whether the navigation is a history traversal navigation, which navigates
   // to a pre-existing NavigationEntry. Note that this will return false for
@@ -394,6 +433,12 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
   // navigations that the users may not think of as navigations (such as
   // happens with 'history.replaceState()'), or navigations in non-primary frame
   // trees that should not appear in history.
+  //
+  // NOTE: When `history::kVisitedLinksOn404` is enabled, this method will
+  // return true for 404s from reachable URLs. When
+  // `history::kVisitedLinksOn404` is disabled, this method will return false
+  // for 404s. If callers wish to filter out 404s, they must perform an explicit
+  // response code check.
   virtual bool ShouldUpdateHistory() = 0;
 
   // The previous main frame URL that the user was on. This may be empty if
@@ -409,23 +454,14 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
 
   // Remove a request's header. If the header is not present, it has no effect.
   // Must be called during a redirect.
-  virtual void RemoveRequestHeader(const std::string& header_name) = 0;
+  virtual void RemoveRequestHeader(std::string_view header_name) = 0;
 
   // Set a request's header. If the header is already present, its value is
   // overwritten. When modified during a navigation start, the headers will be
   // applied to the initial network request. When modified during a redirect,
   // the headers will be applied to the redirected request.
-  virtual void SetRequestHeader(const std::string& header_name,
-                                const std::string& header_value) = 0;
-
-  // Set a request's header that is exempt from CORS checks. This is only
-  // honored if the NetworkContext was configured to allow any cors exempt
-  // header (see
-  // |NetworkContext::mojom::allow_any_cors_exempt_header_for_browser|) or
-  // if |header_name| is specified in
-  // |NetworkContextParams::cors_exempt_header_list|.
-  virtual void SetCorsExemptRequestHeader(const std::string& header_name,
-                                          const std::string& header_value) = 0;
+  virtual void SetRequestHeader(std::string_view header_name,
+                                std::string_view header_value) = 0;
 
   // Set LCP Critical Path Predictor hint data to be passed along to the
   // renderer process on the navigation commit.
@@ -498,6 +534,9 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
   // Returns true if the navigation response was cached.
   virtual bool WasResponseCached() = 0;
 
+  // Returns true if the navigation accessed the network.
+  virtual bool NetworkAccessed() = 0;
+
   // Returns the value of the hrefTranslate attribute if this navigation was
   // initiated from a link that had that attribute set.
   virtual const std::string& GetHrefTranslate() = 0;
@@ -543,6 +582,12 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
   // Whether the new document will be hosted in the same process as the current
   // document or not. Set only when the navigation commits.
   virtual bool IsSameProcess() = 0;
+
+  // Returns a pointer to the ProcessSelectionUserData instance associated with
+  // this navigation. This object is a container for embedder-specific data that
+  // can be populated by a ProcessSelectionDeferringCondition and later used by
+  // the process selection logic.
+  virtual ProcessSelectionUserData& GetProcessSelectionUserData() = 0;
 
   // Returns the NavigationEntry associated with this, which may be null.
   virtual NavigationEntry* GetNavigationEntry() const = 0;
@@ -678,6 +723,7 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
   // Used for metrics.
   virtual PreloadingTriggerType GetPrerenderTriggerType() = 0;
   virtual std::string GetPrerenderEmbedderHistogramSuffix() = 0;
+  virtual bool IsPrerenderHostReused() = 0;
 
   // Returns a SafeRef to this handle.
   virtual base::SafeRef<NavigationHandle> GetSafeRef() = 0;
@@ -756,15 +802,56 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
 
   // Allows the embedder to mark whether this navigation handle is being used
   // for advertising purposes. This is expected to be best-effort, and may be
-  // inaccurate. Notably, this defers from the status from
-  // `GetNavigationInitiatorActivationAndAdStatus()` as it can include other
-  // signals outside of the initiator.
+  // inaccurate. Notably, this defers from the status from `StartedByAd()` as it
+  // can include other signals outside of the initiator.
   virtual void SetIsAdTagged() = 0;
 
   // If the navigation is discarded without committing, returns the reason for
   // the discarding. See `NavigationDiscardReason` for the various cases.
   virtual std::optional<NavigationDiscardReason>
   GetNavigationDiscardReason() = 0;
+
+  // NeedsUrlLoader() returns true if the navigation needs to use the
+  // NavigationURLLoader for loading the document.
+  //
+  // A few types of navigations don't make any network requests. They can be
+  // committed immediately in BeginNavigation(). They self-contain the data
+  // needed for commit:
+  // - about:blank: The renderer already knows how to load the empty document.
+  // - about:srcdoc: The data is stored in the iframe srcdoc attribute.
+  // - same-document: Only the history and URL are updated, no new document.
+  // - MHTML subframe: The data is in the archive, owned by the main frame.
+  //
+  // Note #1: Even though "data:" URLs don't generate actual network requests,
+  // including within MHTML subframes, they are still handled by the network
+  // stack. The reason is that a few of them can't always be handled otherwise.
+  // For instance:
+  //  - the ones resulting in downloads.
+  //  - the "invalid" ones. An error page is generated instead.
+  //  - the ones with an unsupported MIME type.
+  //  - the ones targeting the top-level frame on Android.
+  //
+  // Note #2: Even though "javascript:" URL and RendererDebugURL fit very well
+  // in this category, they don't use the NavigationRequest.
+  //
+  // Note #3: Navigations that do not use a URL loader do not send the usual
+  // set of callbacks to NavigationThrottle. Instead, they send a single
+  // separate callback, WillCommitWithoutUrlLoader().
+  virtual bool NeedsUrlLoader() = 0;
+
+  // Returns true if the navigation to the initial WebUI, which is used to
+  // render the browser's UI, instead of general web content, and it should go
+  // synchronously from start to CommitNavigation. This navigation is treated
+  // specially in some cases, such as skipping NavigationThrottles.
+  // Note: This is exposed in NavigationHandle because it needs to be present on
+  // both NavigationRequest and MockNavigationHandle. It's not actually needed
+  // outside of //content.
+  virtual bool IsInitialWebUISyncNavigation() = 0;
+
+  // Different from `IsInitialWebUISyncNavigation()`, this also returns true if
+  // the navigation doesn't go from start -> commit synchronously (i.e. when the
+  // kInitialWebUISyncNavStartToCommit flag is disabled).
+  virtual bool IsInitialWebUINavigation() = 0;
 };
 
 }  // namespace content

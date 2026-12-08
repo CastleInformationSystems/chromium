@@ -14,15 +14,9 @@ const SAMPLE_AVAIL_HEIGHT = 336;
 const SAMPLE_HEIGHT_VIEWPORT_ITEM_COUNT = 6;
 const SAMPLE_SECTION_CLASS = 'section-title';
 
-class TestApp extends CrLitElement {
+class TestAppElement extends CrLitElement {
   static get is() {
     return 'test-app';
-  }
-
-  static override get properties() {
-    return {
-      maxHeight_: {type: Number},
-    };
   }
 
   override render() {
@@ -46,10 +40,16 @@ class TestApp extends CrLitElement {
     </selectable-lazy-list>`;
   }
 
-  private maxHeight_: number = SAMPLE_AVAIL_HEIGHT;
+  static override get properties() {
+    return {
+      maxHeight_: {type: Number},
+    };
+  }
+
+  private accessor maxHeight_: number = SAMPLE_AVAIL_HEIGHT;
 }
 
-customElements.define('test-app', TestApp);
+customElements.define(TestAppElement.is, TestAppElement);
 
 suite('SelectableLazyListTest', () => {
   let selectableList: SelectableLazyListElement;
@@ -78,8 +78,7 @@ suite('SelectableLazyListTest', () => {
 
   function sampleTabItems(siteNames: string[]): TabData[] {
     return generateSampleTabsFromSiteNames(siteNames).map(tab => {
-      return new TabData(
-          tab, TabItemType.OPEN_TAB, new URL(tab.url.url).hostname);
+      return new TabData(tab, TabItemType.OPEN_TAB, new URL(tab.url).hostname);
     });
   }
 

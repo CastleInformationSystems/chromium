@@ -7,9 +7,11 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_timeline_range_offset.h"
 #include "third_party/blink/renderer/core/css/css_identifier_value.h"
 #include "third_party/blink/renderer/core/css/css_identifier_value_mappings.h"
+#include "third_party/blink/renderer/core/css/css_style_sheet.h"
 #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
 #include "third_party/blink/renderer/core/css/css_value_list.h"
 #include "third_party/blink/renderer/core/css/cssom/css_numeric_value.h"
+#include "third_party/blink/renderer/core/css/parser/css_parser_local_context.h"
 #include "third_party/blink/renderer/core/css/parser/css_tokenizer.h"
 #include "third_party/blink/renderer/core/css/properties/computed_style_utils.h"
 #include "third_party/blink/renderer/core/css/properties/css_parsing_utils.h"
@@ -53,6 +55,9 @@ String TimelineOffset::TimelineRangeNameToString(
 
     case NamedRange::kExitCrossing:
       return "exit-crossing";
+
+    case NamedRange::kScroll:
+      return "scroll";
   }
 }
 
@@ -93,9 +98,15 @@ std::optional<TimelineOffset> TimelineOffset::Create(
   CSSParserTokenStream stream(css_text);
   stream.ConsumeWhitespace();
 
+  // TODO(crbug.com/490153753): CSS Typed OM currently lacks support for the
+  // random() function, preventing its use within the ViewTimeline API. Revisit
+  // once CSS Typed OM support for random() is implemented.
+  CSSParserLocalContext local_context =
+      CSSParserLocalContext::CreateWithoutPropertyForCSSOM();
   const CSSValue* value = css_parsing_utils::ConsumeAnimationRange(
       stream, *document.ElementSheet().Contents()->ParserContext(),
-      /* default_offset_percent */ default_percent);
+      local_context,
+      /* default_offset_percent */ default_percent, /*allow_auto=*/false);
 
   if (!value || !stream.AtEnd()) {
     ThrowExceptionForInvalidTimelineOffset(exception_state);
@@ -163,10 +174,20 @@ std::optional<TimelineOffset> TimelineOffset::Create(
       return std::nullopt;
     }
 
+    // px and percentage values can only be constructed in typed OM using
+    // expressions which are resolvable at parse time. There are no CSS.sign,
+    // CSS.siblingIndex, or CSS.siblingCount which could be used to construct
+    // expressions that would return no value for GetValueIfKnown() below.
+    // When such constructs are specified and implemented the CHECKs below will
+    // trigger and this code needs to handle those cases.
     if (css_value->IsPx()) {
-      parsed_offset = Length::Fixed(css_value->GetDoubleValue());
+      std::optional<double> number = css_value->GetValueIfKnown();
+      CHECK(number.has_value());
+      parsed_offset = Length::Fixed(number.value());
     } else if (css_value->IsPercentage()) {
-      parsed_offset = Length::Percent(css_value->GetDoubleValue());
+      std::optional<double> number = css_value->GetValueIfKnown();
+      CHECK(number.has_value());
+      parsed_offset = Length::Percent(number.value());
     } else {
       DCHECK(!css_value->IsResolvableBeforeLayout());
       parsed_offset = TimelineOffset::ResolveLength(element, css_value);
@@ -238,15 +259,41 @@ CSSValue* TimelineOffset::ParseOffset(Document* document, String css_text) {
   CSSParserTokenStream stream(css_text);
   stream.ConsumeWhitespace();
 
+  // TODO(crbug.com/490153753): CSS Typed OM currently lacks support for the
+  // random() function, preventing its use within the ViewTimeline API. Revisit
+  // once CSS Typed OM support for random() is implemented.
+  CSSParserLocalContext local_context =
+      CSSParserLocalContext::CreateWithoutPropertyForCSSOM();
   CSSValue* value = css_parsing_utils::ConsumeLengthOrPercent(
       stream, *document->ElementSheet().Contents()->ParserContext(),
-      CSSPrimitiveValue::ValueRange::kAll);
+      local_context, CSSPrimitiveValue::ValueRange::kAll);
 
   if (!stream.AtEnd()) {
     return nullptr;
   }
 
   return value;
+}
+
+/* static */
+TimelineOffsetOrAuto TimelineOffsetOrAuto::Create(
+    Element* element,
+    const V8UnionStringOrTimelineRangeOffset* range_offset,
+    double default_percent,
+    ExceptionState& exception_state) {
+  if (range_offset->IsString()) {
+    String offset_string = range_offset->GetAsString();
+    CSSParserTokenStream stream(offset_string);
+    stream.ConsumeWhitespace();
+
+    if (css_parsing_utils::ConsumeIdent<CSSValueID::kAuto>(stream) &&
+        stream.AtEnd()) {
+      return TimelineOffsetOrAuto();
+    }
+  }
+
+  return TimelineOffsetOrAuto(TimelineOffset::Create(
+      element, range_offset, default_percent, exception_state));
 }
 
 }  // namespace blink

@@ -11,7 +11,7 @@
 #include "base/memory/singleton.h"
 #include "base/memory/weak_ptr.h"
 #include "chromeos/ash/components/boca/proto/bundle.pb.h"
-#include "components/policy/core/browser/url_blocklist_manager.h"
+#include "components/policy/core/browser/url_list/url_blocklist_manager.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/web_contents.h"
 #include "url/gurl.h"
@@ -34,13 +34,13 @@ class OnTaskBlocklist {
     OnTaskBlocklistSource& operator=(const OnTaskBlocklistSource&) = delete;
     ~OnTaskBlocklistSource() override = default;
 
-    const base::Value::List* GetBlocklistSpec() const override;
-    const base::Value::List* GetAllowlistSpec() const override;
+    const base::ListValue* GetBlocklistSpec() const override;
+    const base::ListValue* GetAllowlistSpec() const override;
     void SetBlocklistObserver(base::RepeatingClosure observer) override {}
 
    private:
-    base::Value::List blocklist_;
-    base::Value::List allowlist_;
+    base::ListValue blocklist_;
+    base::ListValue allowlist_;
   };
 
   explicit OnTaskBlocklist(
@@ -48,6 +48,12 @@ class OnTaskBlocklist {
   OnTaskBlocklist(const OnTaskBlocklist&) = delete;
   OnTaskBlocklist& operator=(const OnTaskBlocklist&) = delete;
   ~OnTaskBlocklist();
+
+  // Returns whether the `url` is in the same domain as `domain_url` (including
+  // sub-domains). This should ideally be a standalone util method, but we leave
+  // this in here for now so we can reuse domain level filters from the domain
+  // nav restriction setup.
+  static bool IsURLInDomain(const GURL& url, const GURL& domain_url);
 
   // Returns the URLBlocklistState for the given url.
   policy::URLBlocklist::URLBlocklistState GetURLBlocklistState(

@@ -15,18 +15,20 @@
 #include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
-#include "chrome/browser/extensions/extension_sync_service.h"
-#include "chrome/browser/extensions/install_tracker.h"
+#include "chrome/browser/extensions/install_tracker_factory.h"
+#include "chrome/browser/extensions/sync/extension_sync_service.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/web_applications/web_app.h"
+#include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
+#include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/extensions/extension_constants.h"
 #include "components/app_constants/constants.h"
 #include "components/webapps/common/web_app_id.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_system.h"
+#include "extensions/browser/install_tracker.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_id.h"
@@ -254,7 +256,8 @@ void ChromeAppSorting::FixNTPOrdinalCollisions() {
       }
     }
   }
-  InstallTracker::Get(browser_context_)->OnAppsReordered(std::nullopt);
+  InstallTrackerFactory::GetForBrowserContext(browser_context_)
+      ->OnAppsReordered(std::nullopt);
 }
 
 void ChromeAppSorting::EnsureValidOrdinals(
@@ -333,19 +336,17 @@ void ChromeAppSorting::OnExtensionMoved(
 
   SyncIfNeeded(moved_extension_id);
 
-  InstallTracker::Get(browser_context_)->OnAppsReordered(moved_extension_id);
+  InstallTrackerFactory::GetForBrowserContext(browser_context_)
+      ->OnAppsReordered(moved_extension_id);
 }
 
 syncer::StringOrdinal ChromeAppSorting::GetAppLaunchOrdinal(
     const ExtensionId& extension_id) const {
-  // TODO(crbug.com/379136842): Verify and reduce the allowed states called
-  // within IsInstallState() if needed.
+  // TODO(crbug.com/379136842): Verify that the allowed states as part of
+  // IsAppSurfaceableToUser() is correct.
   if (web_app_registrar_ &&
-      web_app_registrar_->IsInstallState(
-          extension_id,
-          {web_app::proto::InstallState::SUGGESTED_FROM_ANOTHER_DEVICE,
-           web_app::proto::InstallState::INSTALLED_WITHOUT_OS_INTEGRATION,
-           web_app::proto::InstallState::INSTALLED_WITH_OS_INTEGRATION})) {
+      web_app_registrar_->AppMatches(
+          extension_id, web_app::WebAppFilter::IsAppSurfaceableToUser())) {
     return web_app_registrar_->GetAppById(extension_id)->user_launch_ordinal();
   }
 
@@ -372,14 +373,11 @@ void ChromeAppSorting::SetAppLaunchOrdinal(
       extension_id, page_ordinal, GetAppLaunchOrdinal(extension_id));
   AddOrdinalMapping(extension_id, page_ordinal, new_app_launch_ordinal);
 
-  // TODO(crbug.com/379136842): Verify and reduce the allowed states called
-  // within IsInstallState() if needed.
+  // TODO(crbug.com/379136842): Verify that the allowed states as part of
+  // IsAppSurfaceableToUser() is correct.
   if (web_app_registrar_ &&
-      web_app_registrar_->IsInstallState(
-          extension_id,
-          {web_app::proto::InstallState::SUGGESTED_FROM_ANOTHER_DEVICE,
-           web_app::proto::InstallState::INSTALLED_WITHOUT_OS_INTEGRATION,
-           web_app::proto::InstallState::INSTALLED_WITH_OS_INTEGRATION})) {
+      web_app_registrar_->AppMatches(
+          extension_id, web_app::WebAppFilter::IsAppSurfaceableToUser())) {
     web_app_sync_bridge_->SetUserLaunchOrdinal(extension_id,
                                                new_app_launch_ordinal);
     return;
@@ -443,14 +441,11 @@ syncer::StringOrdinal ChromeAppSorting::GetNaturalAppPageOrdinal() const {
 
 syncer::StringOrdinal ChromeAppSorting::GetPageOrdinal(
     const ExtensionId& extension_id) const {
-  // TODO(crbug.com/379136842): Verify and reduce the allowed states called
-  // within IsInstallState() if needed.
+  // TODO(crbug.com/379136842): Verify that the allowed states as part of
+  // IsAppSurfaceableToUser() is correct.
   if (web_app_registrar_ &&
-      web_app_registrar_->IsInstallState(
-          extension_id,
-          {web_app::proto::InstallState::SUGGESTED_FROM_ANOTHER_DEVICE,
-           web_app::proto::InstallState::INSTALLED_WITHOUT_OS_INTEGRATION,
-           web_app::proto::InstallState::INSTALLED_WITH_OS_INTEGRATION})) {
+      web_app_registrar_->AppMatches(
+          extension_id, web_app::WebAppFilter::IsAppSurfaceableToUser())) {
     return web_app_registrar_->GetAppById(extension_id)->user_page_ordinal();
   }
 
@@ -474,14 +469,11 @@ void ChromeAppSorting::SetPageOrdinal(
       extension_id, GetPageOrdinal(extension_id), app_launch_ordinal);
   AddOrdinalMapping(extension_id, new_page_ordinal, app_launch_ordinal);
 
-  // TODO(crbug.com/379136842): Verify and reduce the allowed states called
-  // within IsInstallState() if needed.
+  // TODO(crbug.com/379136842): Verify that the allowed states as part of
+  // IsAppSurfaceableToUser() is correct.
   if (web_app_registrar_ &&
-      web_app_registrar_->IsInstallState(
-          extension_id,
-          {web_app::proto::InstallState::SUGGESTED_FROM_ANOTHER_DEVICE,
-           web_app::proto::InstallState::INSTALLED_WITHOUT_OS_INTEGRATION,
-           web_app::proto::InstallState::INSTALLED_WITH_OS_INTEGRATION})) {
+      web_app_registrar_->AppMatches(
+          extension_id, web_app::WebAppFilter::IsAppSurfaceableToUser())) {
     web_app_sync_bridge_->SetUserPageOrdinal(extension_id, new_page_ordinal);
     return;
   }
@@ -753,7 +745,7 @@ syncer::StringOrdinal ChromeAppSorting::ResolveCollision(
   // Finds the next app launcher ordinal. This is done by the following loop
   // because this function could be called before FixNTPOrdinalCollisions and
   // thus |page| might contains multiple entries with the same app launch
-  // ordinal. See http://crbug.com/155603
+  // ordinal. See http://crbug.com/40951861
   while (app_it != page.end() && app_launch_ordinal.Equals(app_it->first))
     ++app_it;
 

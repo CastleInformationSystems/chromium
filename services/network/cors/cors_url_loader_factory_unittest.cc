@@ -7,9 +7,9 @@
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
-#include "components/privacy_sandbox/masked_domain_list/masked_domain_list.pb.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/test_support/fake_message_dispatch_context.h"
 #include "mojo/public/cpp/test_support/test_utils.h"
@@ -41,7 +41,7 @@ namespace network::cors {
 
 namespace {
 
-constexpr int kProcessId = 123;
+const auto kProcessId = OriginatingProcessId::renderer(RendererProcessId(123));
 constexpr int kRequestId = 456;
 
 }  // namespace
@@ -110,6 +110,15 @@ class CorsURLLoaderFactoryTest : public testing::Test {
   }
 
   void CreateLoaderAndStart(const ResourceRequest& request, uint32_t options) {
+    CreateLoaderAndStart(
+        request, options,
+        net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
+  }
+
+  void CreateLoaderAndStart(
+      const ResourceRequest& request,
+      uint32_t options,
+      const net::MutableNetworkTrafficAnnotationTag& traffic_annotation) {
     url_loaders_.emplace_back();
     test_cors_loader_clients_.emplace_back(
         std::make_unique<TestURLLoaderClient>());
@@ -117,7 +126,7 @@ class CorsURLLoaderFactoryTest : public testing::Test {
     cors_url_loader_factory_->CreateLoaderAndStart(
         url_loaders_.back().BindNewPipeAndPassReceiver(), kRequestId, options,
         request_copy, test_cors_loader_clients_.back()->CreateRemote(),
-        net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
+        traffic_annotation);
   }
 
   void ResetFactory() {
@@ -230,6 +239,20 @@ TEST_F(CorsURLLoaderFactoryTest, CleanupWithSharedCacheObjectInUse) {
   // resulting in a another one failing causes a crash during teardown. See
   // https://crbug.com/1209769.
   ResetFactory();
+}
+
+TEST_F(CorsURLLoaderFactoryTest, DisallowedLoadFlagToUntrustedLoader) {
+  ResourceRequest request;
+  request.mode = mojom::RequestMode::kNoCors;
+  request.credentials_mode = mojom::CredentialsMode::kOmit;
+  request.method = net::HttpRequestHeaders::kGetMethod;
+  request.url = test_server()->GetURL("/echoall");
+  request.load_flags = net::LOAD_DISABLE_CERT_NETWORK_FETCHES;
+  request.request_initiator = url::Origin::Create(request.url);
+  mojo::test::BadMessageObserver bad_message_observer;
+  CreateLoaderAndStart(request);
+  EXPECT_EQ("CorsURLLoaderFactory: Untrusted caller using restricted load flag",
+            bad_message_observer.WaitForBadMessage());
 }
 
 TEST_F(CorsURLLoaderFactoryTest,
@@ -345,6 +368,61 @@ TEST_F(CorsURLLoaderFactoryTest,
       bad_message_observer.WaitForBadMessage());
 }
 
+TEST_F(CorsURLLoaderFactoryTest, DisallowedDestinationFromRendererWebIdentity) {
+  ResourceRequest request;
+  request.mode = mojom::RequestMode::kNoCors;
+  request.credentials_mode = mojom::CredentialsMode::kOmit;
+  request.method = net::HttpRequestHeaders::kGetMethod;
+  request.url = test_server()->GetURL("/echoall");
+  request.destination = network::mojom::RequestDestination::kWebIdentity;
+  request.request_initiator = url::Origin::Create(request.url);
+  mojo::test::BadMessageObserver bad_message_observer;
+  CreateLoaderAndStart(request);
+  EXPECT_EQ(
+      "CorsURLLoaderFactory: attempt to use forbidden destination from "
+      "renderer",
+      bad_message_observer.WaitForBadMessage());
+}
+
+TEST_F(CorsURLLoaderFactoryTest,
+       DisallowedDestinationFromRendererEmailVerification) {
+  ResourceRequest request;
+  request.mode = mojom::RequestMode::kNoCors;
+  request.credentials_mode = mojom::CredentialsMode::kOmit;
+  request.method = net::HttpRequestHeaders::kGetMethod;
+  request.url = test_server()->GetURL("/echoall");
+  request.destination = network::mojom::RequestDestination::kEmailVerification;
+  request.request_initiator = url::Origin::Create(request.url);
+  mojo::test::BadMessageObserver bad_message_observer;
+  CreateLoaderAndStart(request);
+  EXPECT_EQ(
+      "CorsURLLoaderFactory: attempt to use forbidden destination from "
+      "renderer",
+      bad_message_observer.WaitForBadMessage());
+}
+
+TEST_F(CorsURLLoaderFactoryTest, DataURLTrafficAnnotationBadMessageTest) {
+  ResourceRequest request;
+  request.mode = mojom::RequestMode::kNoCors;
+  request.credentials_mode = mojom::CredentialsMode::kOmit;
+  request.method = net::HttpRequestHeaders::kGetMethod;
+  request.url = GURL("data:text/plain,foo");
+
+  constexpr char kTestId[] = "test_id";
+  net::NetworkTrafficAnnotationTag tag =
+      net::DefineNetworkTrafficAnnotation(kTestId, "nothing");
+  net::MutableNetworkTrafficAnnotationTag mutable_tag(tag);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+  CreateLoaderAndStart(request, mojom::kURLLoadOptionNone, mutable_tag);
+
+  EXPECT_EQ(
+      "CorsURLLoaderFactory: data: URL is not supported. "
+      "net-traffic_annotation_hash=" +
+          base::NumberToString(tag.unique_id_hash_code),
+      bad_message_observer.WaitForBadMessage());
+}
+
 class RequireCrossSiteRequestForCookiesCorsURLLoaderFactoryTest
     : public CorsURLLoaderFactoryTest {
   void SetUp() override {
@@ -433,6 +511,29 @@ TEST_F(NetworkBoundCorsURLLoaderFactoryTest, CorsPreflightRequestAreAllowed) {
                     "supported only on "
                     "Android, see URLRequestContextBuilder::BindToNetwork";
   }
+}
+
+class TrustedURLLoaderFactoryTest : public CorsURLLoaderFactoryTest {
+  void SetUp() override {
+    auto factory_params = network::mojom::URLLoaderFactoryParams::New();
+    factory_params->is_trusted = true;
+    auto context_params = mojom::NetworkContextParams::New();
+    BaseSetup(std::move(factory_params), std::move(context_params));
+  }
+};
+
+TEST_F(TrustedURLLoaderFactoryTest, DisallowedLoadFlagToTrustedLoader) {
+  ResourceRequest request;
+  request.mode = mojom::RequestMode::kNoCors;
+  request.credentials_mode = mojom::CredentialsMode::kOmit;
+  request.method = net::HttpRequestHeaders::kGetMethod;
+  request.url = test_server()->GetURL("/echoall");
+  request.load_flags = net::LOAD_CAN_USE_SHARED_DICTIONARY;
+  request.request_initiator = url::Origin::Create(request.url);
+  mojo::test::BadMessageObserver bad_message_observer;
+  CreateLoaderAndStart(request);
+  EXPECT_EQ("CorsURLLoaderFactory: Internal load flag received",
+            bad_message_observer.WaitForBadMessage());
 }
 
 }  // namespace network::cors

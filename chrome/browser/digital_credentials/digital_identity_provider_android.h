@@ -11,11 +11,11 @@
 #include "base/functional/callback.h"
 #include "base/values.h"
 #include "content/public/browser/digital_identity_provider.h"
-#include "third_party/blink/public/mojom/webid/digital_identity_request.mojom.h"
 #include "url/origin.h"
 
 namespace content {
 class WebContents;
+class RenderFrameHost;
 }
 
 // Android specific implementation of `DigitalIdentityProvider`. It
@@ -33,9 +33,17 @@ class DigitalIdentityProviderAndroid : public content::DigitalIdentityProvider {
 
   // Implementation of corresponding JNI methods in
   // DigitalIdentityProviderAndroid.Natives.*
-  void OnReceive(JNIEnv*, jstring j_result, jint j_status_for_metrics);
+  void OnReceive(JNIEnv*,
+                 std::string protocol,
+                 std::string result,
+                 int32_t j_status_for_metrics);
 
-  bool IsLowRiskOrigin(const url::Origin& to_check) const override;
+  static base::expected<base::Value, RequestStatusForMetrics> ParseResult(
+      std::string result,
+      int32_t j_status_for_metrics);
+
+  bool IsLastCommittedOriginLowRisk(
+      content::RenderFrameHost& render_frame_host) const override;
   DigitalIdentityInterstitialAbortCallback ShowDigitalIdentityInterstitial(
       content::WebContents& web_contents,
       const url::Origin& origin,

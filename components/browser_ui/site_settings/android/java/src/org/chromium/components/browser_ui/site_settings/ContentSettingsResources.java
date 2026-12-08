@@ -19,19 +19,18 @@ import android.graphics.PorterDuffXfermode;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 
-import org.chromium.base.FeatureList;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.browser_ui.settings.SettingsUtils;
-import org.chromium.components.content_settings.ContentSettingValues;
+import org.chromium.components.content_settings.ContentSetting;
 import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.components.content_settings.CookieControlsMode;
 import org.chromium.device.DeviceFeatureList;
 import org.chromium.device.DeviceFeatureMap;
 
 /**
- * A class with utility functions that get the appropriate string and icon resources for the
- * Android UI that allows managing content settings.
+ * A class with utility functions that get the appropriate string and icon resources for the Android
+ * UI that allows managing content settings.
  */
 // The Linter suggests using SparseArray<ResourceItem> instead of a HashMap
 // because our key is an int but we're changing the key to a string soon so
@@ -42,43 +41,58 @@ public class ContentSettingsResources {
     /** An inner class contains all the resources for a ContentSettingsType */
     private static class ResourceItem {
         private final int mIcon;
+        private final int mIconBlocked;
         private final int mTitle;
-        private final @ContentSettingValues @Nullable Integer mDefaultEnabledValue;
-        private final @ContentSettingValues @Nullable Integer mDefaultDisabledValue;
+        private final @ContentSetting @Nullable Integer mDefaultEnabledValue;
+        private final @ContentSetting @Nullable Integer mDefaultDisabledValue;
         private final int mEnabledSummary;
         private final int mDisabledSummary;
         private final int mSummaryOverrideForScreenReader;
+        private final int mEnabledPrimaryText;
+        private final int mDisabledPrimaryText;
+        private int mDisabledDescriptionText;
 
         ResourceItem(
                 int icon,
                 int title,
-                @ContentSettingValues @Nullable Integer defaultEnabledValue,
-                @ContentSettingValues @Nullable Integer defaultDisabledValue,
+                @ContentSetting @Nullable Integer defaultEnabledValue,
+                @ContentSetting @Nullable Integer defaultDisabledValue,
                 int enabledSummary,
                 int disabledSummary,
-                int summaryOverrideForScreenReader) {
+                int summaryOverrideForScreenReader,
+                int iconBlocked,
+                int enabledPrimaryText,
+                int disabledPrimaryText) {
             mIcon = icon;
+            mIconBlocked = iconBlocked;
             mTitle = title;
             mDefaultEnabledValue = defaultEnabledValue;
             mDefaultDisabledValue = defaultDisabledValue;
             mEnabledSummary = enabledSummary;
             mDisabledSummary = disabledSummary;
             mSummaryOverrideForScreenReader = summaryOverrideForScreenReader;
+            mEnabledPrimaryText = enabledPrimaryText;
+            mDisabledPrimaryText = disabledPrimaryText;
+            mDisabledDescriptionText = 0;
         }
 
         private int getIcon() {
             return mIcon;
         }
 
+        private int getIconBlocked() {
+            return mIconBlocked;
+        }
+
         private int getTitle() {
             return mTitle;
         }
 
-        private @ContentSettingValues @Nullable Integer getDefaultEnabledValue() {
+        private @ContentSetting @Nullable Integer getDefaultEnabledValue() {
             return mDefaultEnabledValue;
         }
 
-        private @ContentSettingValues @Nullable Integer getDefaultDisabledValue() {
+        private @ContentSetting @Nullable Integer getDefaultDisabledValue() {
             return mDefaultDisabledValue;
         }
 
@@ -99,6 +113,33 @@ public class ContentSettingsResources {
         private int getSummaryOverrideForScreenReader() {
             return mSummaryOverrideForScreenReader;
         }
+
+        /**
+         * Primary text for enabled radio button in site setting binary radio button groups.
+         *
+         * @return primary text for enabled radio button.
+         */
+        private int getEnabledPrimaryText() {
+            return mEnabledPrimaryText == 0 ? getEnabledSummary() : mEnabledPrimaryText;
+        }
+
+        /**
+         * Primary text for disabled radio button in site setting binary radio button groups.
+         *
+         * @return primary text for disabled radio button.
+         */
+        private int getDisabledPrimaryText() {
+            return mDisabledPrimaryText == 0 ? getDisabledSummary() : mDisabledPrimaryText;
+        }
+
+        private int getDisabledDescriptionText() {
+            return mDisabledDescriptionText;
+        }
+
+        public ResourceItem setDisabledDescriptionText(int disabledDescriptionText) {
+            mDisabledDescriptionText = disabledDescriptionText;
+            return this;
+        }
     }
 
     /** Returns the ResourceItem for a ContentSettingsType. */
@@ -108,68 +149,104 @@ public class ContentSettingsResources {
                 return new ResourceItem(
                         R.drawable.web_asset,
                         R.string.site_settings_page_intrusive_ads_label,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ALLOW,
+                        ContentSetting.BLOCK,
                         R.string.site_settings_page_intrusive_allowed_sub_label,
                         R.string.site_settings_page_intrusive_blocked_sub_label,
-                        R.string.site_settings_page_intrusive_ads_a11y);
+                        R.string.site_settings_page_intrusive_ads_a11y,
+                        R.drawable.ad_off_24px,
+                        R.string.site_settings_page_intrusive_allowed_sub_label,
+                        R.string.site_settings_page_intrusive_blocked_sub_label);
 
             case ContentSettingsType.ANTI_ABUSE:
                 return new ResourceItem(
                         R.drawable.ic_account_attention,
                         R.string.anti_abuse_permission_title,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ALLOW,
+                        ContentSetting.BLOCK,
                         R.string.anti_abuse_description,
                         R.string.anti_abuse_description,
+                        0,
+                        0,
+                        0,
                         0);
 
             case ContentSettingsType.AR:
                 return new ResourceItem(
                         R.drawable.gm_filled_cardboard_24,
                         R.string.ar_permission_title,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_ar_ask,
                         R.string.website_settings_category_ar_blocked,
-                        R.string.website_settings_category_ar_a11y);
+                        R.string.website_settings_category_ar_a11y,
+                        R.drawable.filled_cardboard_off_24px,
+                        R.string.website_settings_ar_ask,
+                        R.string.website_settings_ar_block);
 
             case ContentSettingsType.AUTOMATIC_DOWNLOADS:
                 return new ResourceItem(
-                        R.drawable.infobar_downloading,
+                        R.drawable.download_24px,
                         R.string.automatic_downloads_permission_title,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_ask,
                         0,
-                        R.string.website_settings_category_automatic_downloads_a11y);
+                        R.string.website_settings_category_automatic_downloads_a11y,
+                        R.drawable.file_download_off_24px,
+                        R.string.website_settings_automatic_downloads_ask,
+                        R.string.website_settings_automatic_downloads_block);
 
             case ContentSettingsType.AUTO_DARK_WEB_CONTENT:
                 return new ResourceItem(
                         R.drawable.ic_brightness_medium_24dp,
                         R.string.auto_dark_web_content_title,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ALLOW,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_auto_dark_allowed,
                         R.string.website_settings_category_auto_dark_blocked,
+                        0,
+                        0,
+                        0,
                         0);
+
+            case ContentSettingsType.AUTO_PICTURE_IN_PICTURE:
+                return new ResourceItem(
+                        R.drawable.picture_in_picture_24px,
+                        R.string.auto_picture_in_picture_permission_title,
+                        ContentSetting.ALLOW,
+                        ContentSetting.BLOCK,
+                        R.string.website_settings_category_automatic_picture_in_picture_allowed,
+                        R.string.website_settings_category_automatic_picture_in_picture_blocked,
+                        R.string.website_settings_category_automatic_picture_in_picture_a11y,
+                        R.drawable.picture_in_picture_off_24px,
+                        R.string.website_settings_automatic_picture_in_picture_allow,
+                        R.string.website_settings_automatic_picture_in_picture_block);
 
             case ContentSettingsType.BACKGROUND_SYNC:
                 return new ResourceItem(
-                        R.drawable.permission_background_sync,
-                        R.string.background_sync_permission_title,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
-                        R.string.website_settings_category_allowed_recommended,
-                        0,
-                        R.string.website_settings_category_background_sync_a11y);
+                                R.drawable.sync_24px,
+                                R.string.background_sync_permission_title,
+                                ContentSetting.ALLOW,
+                                ContentSetting.BLOCK,
+                                R.string.website_settings_category_allowed_recommended,
+                                0,
+                                R.string.website_settings_category_background_sync_a11y,
+                                R.drawable.sync_disabled_24px,
+                                R.string.website_settings_background_sync_allow,
+                                R.string.website_settings_background_sync_block)
+                        .setDisabledDescriptionText(
+                                R.string.website_settings_background_sync_block_description);
 
             case ContentSettingsType.BLUETOOTH_CHOOSER_DATA:
                 return new ResourceItem(
                         R.drawable.settings_bluetooth,
                         0,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
+                        0,
+                        0,
+                        0,
                         0,
                         0,
                         0);
@@ -178,131 +255,213 @@ public class ContentSettingsResources {
                 return new ResourceItem(
                         R.drawable.settings_bluetooth,
                         R.string.website_settings_bluetooth,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_bluetooth_ask,
                         R.string.website_settings_category_bluetooth_blocked,
-                        R.string.website_settings_category_bluetooth_a11y);
+                        R.string.website_settings_category_bluetooth_a11y,
+                        0,
+                        0,
+                        0);
 
             case ContentSettingsType.BLUETOOTH_SCANNING:
                 return new ResourceItem(
                         R.drawable.gm_filled_bluetooth_searching_24,
                         R.string.website_settings_bluetooth_scanning,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_bluetooth_scanning_ask,
                         0,
-                        R.string.website_settings_category_bluetooth_scanning_a11y);
+                        R.string.website_settings_category_bluetooth_scanning_a11y,
+                        0,
+                        0,
+                        0);
 
             case ContentSettingsType.CLIPBOARD_READ_WRITE:
                 return new ResourceItem(
                         R.drawable.gm_filled_content_paste_24,
                         R.string.clipboard_permission_title,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_clipboard_ask,
                         R.string.website_settings_category_clipboard_blocked,
-                        R.string.website_settings_category_clipboard_a11y);
+                        R.string.website_settings_category_clipboard_a11y,
+                        R.drawable.content_paste_off_24px,
+                        R.string.website_settings_clipboard_ask,
+                        R.string.website_settings_clipboard_block);
 
             case ContentSettingsType.COOKIES:
                 return new ResourceItem(
-                        R.drawable.gm_database_24,
+                        R.drawable.ic_database_fill_24dp,
                         R.string.site_data_page_title,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ALLOW,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_site_data_page_toggle_sub_label_allow,
                         R.string.website_settings_site_data_page_toggle_sub_label_block,
-                        R.string.website_settings_site_data_page_a11y);
+                        R.string.website_settings_site_data_page_a11y,
+                        R.drawable.filled_database_off_24px,
+                        R.string.website_settings_site_data_page_add_allow_exception_description,
+                        R.string.website_settings_site_data_page_add_block_exception_description);
 
             case ContentSettingsType.FEDERATED_IDENTITY_API:
                 return new ResourceItem(
                         R.drawable.ic_account_circle_24dp,
                         R.string.website_settings_federated_identity,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ALLOW,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_federated_identity_allowed,
                         R.string.website_settings_category_federated_identity_blocked,
-                        R.string.website_settings_category_federated_identity_a11y);
+                        R.string.website_settings_category_federated_identity_a11y,
+                        R.drawable.account_circle_off_24px,
+                        R.string.website_settings_federated_identity_allowed,
+                        R.string.website_settings_federated_identity_blocked);
 
             case ContentSettingsType.FILE_SYSTEM_WRITE_GUARD:
                 return new ResourceItem(
                         R.drawable.ic_file_save_24,
                         R.string.website_settings_file_system_write_guard_title,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         0,
                         0,
-                        0);
+                        0,
+                        R.drawable.file_save_off_24px,
+                        R.string.website_settings_file_editing_ask,
+                        R.string.website_settings_file_editing_block);
 
-            case ContentSettingsType.GEOLOCATION:
+            case ContentSettingsType.GEOLOCATION, ContentSettingsType.GEOLOCATION_WITH_OPTIONS:
                 return new ResourceItem(
-                        R.drawable.gm_filled_location_on_24,
+                        R.drawable.ic_location_on_fill_24dp,
                         R.string.website_settings_device_location,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_location_ask,
                         0,
-                        R.string.website_settings_category_location_a11y);
+                        R.string.website_settings_category_location_a11y,
+                        R.drawable.filled_location_off_24px,
+                        R.string.website_settings_location_ask,
+                        R.string.website_settings_location_block);
 
             case ContentSettingsType.HAND_TRACKING:
                 return new ResourceItem(
                         R.drawable.gm_filled_hand_gesture_24,
                         R.string.hand_tracking_permission_title,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_hand_tracking_ask,
                         R.string.website_settings_category_hand_tracking_blocked,
-                        R.string.website_settings_category_hand_tracking_a11y);
+                        R.string.website_settings_category_hand_tracking_a11y,
+                        0,
+                        0,
+                        0);
 
             case ContentSettingsType.IDLE_DETECTION:
                 return new ResourceItem(
                         R.drawable.gm_filled_devices_24,
                         R.string.website_settings_idle_detection,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_idle_detection_ask,
                         R.string.website_settings_category_idle_detection_blocked,
-                        R.string.website_settings_category_idle_detection_a11y);
+                        R.string.website_settings_category_idle_detection_a11y,
+                        R.drawable.devices_off_24px,
+                        R.string.website_settings_idle_detection_ask,
+                        R.string.website_settings_idle_detection_block);
 
             case ContentSettingsType.JAVASCRIPT:
                 return new ResourceItem(
-                        R.drawable.permission_javascript,
+                        R.drawable.code_24px,
                         R.string.javascript_permission_title,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ALLOW,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_javascript_allowed,
                         0,
-                        R.string.website_settings_category_javascript_a11y);
+                        R.string.website_settings_category_javascript_a11y,
+                        R.drawable.code_off_24px,
+                        R.string.website_settings_javascript_allow,
+                        R.string.website_settings_javascript_block);
 
             case ContentSettingsType.JAVASCRIPT_OPTIMIZER:
                 return new ResourceItem(
                         R.drawable.settings_v8,
                         R.string.website_settings_javascript_optimizer_link_row_label,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
-                        R.string.website_settings_category_javascript_optimizer_allowed,
-                        R.string.website_settings_category_javascript_optimizer_blocked,
-                        R.string.website_settings_category_javascript_optimizer_a11y);
+                        ContentSetting.ALLOW,
+                        ContentSetting.BLOCK,
+                        R.string.website_settings_category_javascript_optimizer_toggle,
+                        R.string.website_settings_category_javascript_optimizer_toggle,
+                        R.string.website_settings_category_javascript_optimizer_a11y,
+                        0,
+                        R.string.website_settings_javascript_optimizer_allowed,
+                        R.string.website_settings_javascript_optimizer_blocked);
+
+            case ContentSettingsType.LOCAL_NETWORK_ACCESS:
+                return new ResourceItem(
+                        R.drawable.router_24,
+                        R.string.local_network_access_permission_title,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
+                        R.string.website_settings_category_local_network_access_ask,
+                        R.string.website_settings_category_local_network_access_blocked,
+                        R.string.website_settings_category_local_network_access_a11y,
+                        R.drawable.router_off_24,
+                        R.string.website_settings_local_network_access_ask,
+                        R.string.website_settings_local_network_access_block);
+
+            case ContentSettingsType.LOCAL_NETWORK:
+                return new ResourceItem(
+                        R.drawable.router_24,
+                        R.string.local_network_permission_title,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
+                        R.string.website_settings_category_local_network_ask,
+                        R.string.website_settings_category_local_network_blocked,
+                        R.string.website_settings_category_local_network_a11y,
+                        R.drawable.router_off_24,
+                        R.string.website_settings_local_network_ask,
+                        R.string.website_settings_local_network_block);
+
+            case ContentSettingsType.LOOPBACK_NETWORK:
+                return new ResourceItem(
+                        R.drawable.ic_mobile_24dp,
+                        R.string.loopback_network_permission_title,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
+                        R.string.website_settings_category_loopback_network_ask,
+                        R.string.website_settings_category_loopback_network_blocked,
+                        R.string.website_settings_category_loopback_network_a11y,
+                        R.drawable.ic_mobile_off_24dp,
+                        R.string.website_settings_loopback_network_ask,
+                        R.string.website_settings_loopback_network_block);
 
             case ContentSettingsType.MEDIASTREAM_CAMERA:
                 return new ResourceItem(
-                        R.drawable.gm_filled_videocam_24,
-                        R.string.website_settings_use_camera,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
-                        R.string.website_settings_category_camera_ask,
-                        0,
-                        R.string.website_settings_category_camera_a11y);
+                                R.drawable.ic_videocam_fill_24dp,
+                                R.string.website_settings_use_camera,
+                                ContentSetting.ASK,
+                                ContentSetting.BLOCK,
+                                R.string.website_settings_category_camera_ask,
+                                0,
+                                R.string.website_settings_category_camera_a11y,
+                                R.drawable.filled_videocam_off_24px,
+                                R.string.website_settings_camera_ask,
+                                R.string.website_settings_camera_block)
+                        .setDisabledDescriptionText(
+                                R.string.website_settings_camera_block_description);
 
             case ContentSettingsType.MEDIASTREAM_MIC:
                 return new ResourceItem(
-                        R.drawable.gm_filled_mic_24,
-                        R.string.website_settings_use_mic,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
-                        R.string.website_settings_category_mic_ask,
-                        0,
-                        R.string.website_settings_category_mic_a11y);
+                                R.drawable.gm_filled_mic_24,
+                                R.string.website_settings_use_mic,
+                                ContentSetting.ASK,
+                                ContentSetting.BLOCK,
+                                R.string.website_settings_category_mic_ask,
+                                0,
+                                R.string.website_settings_category_mic_a11y,
+                                R.drawable.filled_mic_off_24px,
+                                R.string.website_settings_mic_ask,
+                                R.string.website_settings_mic_block)
+                        .setDisabledDescriptionText(
+                                R.string.website_settings_mic_block_description);
 
             case ContentSettingsType.MIDI_SYSEX:
                 return new ResourceItem(
@@ -312,120 +471,192 @@ public class ContentSettingsResources {
                         null,
                         0,
                         0,
+                        0,
+                        0,
+                        0,
                         0);
 
             case ContentSettingsType.NFC:
                 return new ResourceItem(
                         R.drawable.gm_filled_nfc_24,
                         R.string.nfc_permission_title,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_nfc_ask,
                         R.string.website_settings_category_nfc_blocked,
-                        R.string.website_settings_category_nfc_a11y);
+                        R.string.website_settings_category_nfc_a11y,
+                        R.drawable.nfc_off_24px,
+                        R.string.website_settings_nfc_ask,
+                        R.string.website_settings_nfc_block);
 
             case ContentSettingsType.NOTIFICATIONS:
                 return new ResourceItem(
                         R.drawable.gm_filled_notifications_24,
                         R.string.push_notifications_permission_title,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_notifications_ask,
                         0,
-                        R.string.website_settings_category_notifications_a11y);
+                        R.string.website_settings_category_notifications_a11y,
+                        R.drawable.filled_notifications_off_24px,
+                        R.string.website_settings_category_notifications_ask,
+                        R.string.website_settings_notifications_block);
 
             case ContentSettingsType.POPUPS:
                 return new ResourceItem(
                         R.drawable.permission_popups,
                         R.string.popup_permission_title,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ALLOW,
+                        ContentSetting.BLOCK,
                         0,
                         R.string.website_settings_category_popups_redirects_blocked,
-                        R.string.website_settings_category_popups_redirects_a11y);
+                        R.string.website_settings_category_popups_redirects_a11y,
+                        R.drawable.open_in_new_off_24px,
+                        R.string.website_settings_popups_redirects_allow,
+                        R.string.website_settings_popups_redirects_block);
 
-                // PROTECTED_MEDIA_IDENTIFIER uses 3-state preference so some values are not used.
-                // If 3-state becomes more common we should update localMaps to support it better.
+            // PROTECTED_MEDIA_IDENTIFIER uses 3-state preference so some values are not used.
+            // If 3-state becomes more common we should update localMaps to support it better.
             case ContentSettingsType.PROTECTED_MEDIA_IDENTIFIER:
                 return new ResourceItem(
-                        R.drawable.permission_protected_media,
+                        R.drawable.ic_sync_saved_locally_24dp,
                         R.string.protected_content,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
+                        0,
+                        0,
+                        0,
                         0,
                         0,
                         0);
+            
+            case ContentSettingsType.RAG_INGESTION:
+                return new ResourceItem(
+                        R.drawable.ic_rag_ingestion_site_settings,
+                        R.string.rag_ingestion_title,
+                        ContentSetting.ALLOW,           // Default behavior when enabled
+                        ContentSetting.BLOCK,         // Default behavior when disabled
+                        0,                            // 0 = auto-generate "Ask first" summary
+                        0,                            // 0 = auto-generate "Blocked" summary
+                        0,                            // No custom screen reader override yet
+                        0,                            // No custom blocked icon yet
+                        0,                            // Default Allow primary text
+                        0);                           // Default Block primary text
 
             case ContentSettingsType.REQUEST_DESKTOP_SITE:
                 return new ResourceItem(
                         R.drawable.ic_desktop_windows,
                         R.string.desktop_site_title,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ALLOW,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_desktop_site_allowed,
                         R.string.website_settings_category_desktop_site_blocked,
-                        R.string.website_settings_category_desktop_site_a11y);
+                        R.string.website_settings_category_desktop_site_a11y,
+                        R.drawable.smartphone_24px,
+                        0,
+                        0);
 
             case ContentSettingsType.SENSORS:
-                int sensorsPermissionTitle = R.string.motion_sensors_permission_title;
-                int sensorsAllowedDescription =
-                        R.string.website_settings_category_motion_sensors_allowed;
-                int sensorsBlockedDescription =
-                        R.string.website_settings_category_motion_sensors_blocked;
+                boolean extraSensorClassesEnabled =
+                        DeviceFeatureMap.isEnabled(DeviceFeatureList.GENERIC_SENSOR_EXTRA_CLASSES);
+                int sensorsPermissionTitle =
+                        extraSensorClassesEnabled
+                                ? R.string.motion_and_light_sensors_permission_title
+                                : R.string.motion_sensors_permission_title;
+                int sensorsAllowed =
+                        extraSensorClassesEnabled
+                                ? R.string.website_settings_motion_and_light_sensors_allow
+                                : R.string.website_settings_motion_sensors_allow;
+                int sensorsBlocked =
+                        extraSensorClassesEnabled
+                                ? R.string.website_settings_motion_and_light_sensors_block
+                                : R.string.website_settings_motion_sensors_block;
                 int sensorsScreenreaderAnnouncement =
-                        R.string.website_settings_category_motion_sensors_a11y;
-                try {
-                    if (FeatureList.isNativeInitialized()
-                            && DeviceFeatureMap.isEnabled(
-                                    DeviceFeatureList.GENERIC_SENSOR_EXTRA_CLASSES)) {
-                        sensorsPermissionTitle = R.string.sensors_permission_title;
-                        sensorsAllowedDescription =
-                                R.string.website_settings_category_sensors_allowed;
-                        sensorsBlockedDescription =
-                                R.string.website_settings_category_sensors_blocked;
-                        sensorsScreenreaderAnnouncement =
-                                R.string.website_settings_category_sensors_a11y;
-                    }
-                } catch (IllegalArgumentException e) {
-                    // We can hit this in tests that use the @Features annotation, as it calls
-                    // FeatureList.setTestFeatures() with a map that should not need to contain
-                    // DeviceFeatureList.GENERIC_SENSOR_EXTRA_CLASSES.
-                }
+                        extraSensorClassesEnabled
+                                ? R.string.website_settings_motion_and_light_sensors_a11y
+                                : R.string.website_settings_motion_sensors_a11y;
+                int sensorsBlockedDescription =
+                        extraSensorClassesEnabled
+                                ? R.string
+                                        .website_settings_motion_and_light_sensors_block_description
+                                : R.string.website_settings_motion_sensors_block_description;
+
                 return new ResourceItem(
-                        R.drawable.settings_sensors,
-                        sensorsPermissionTitle,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
-                        sensorsAllowedDescription,
-                        sensorsBlockedDescription,
-                        sensorsScreenreaderAnnouncement);
+                                R.drawable.settings_sensors,
+                                sensorsPermissionTitle,
+                                ContentSetting.ALLOW,
+                                ContentSetting.BLOCK,
+                                0,
+                                0,
+                                sensorsScreenreaderAnnouncement,
+                                R.drawable.sensors_off_24px,
+                                sensorsAllowed,
+                                sensorsBlocked)
+                        .setDisabledDescriptionText(sensorsBlockedDescription);
+
+            case ContentSettingsType.SERIAL_CHOOSER_DATA:
+                return new ResourceItem(
+                        R.drawable.gm_filled_developer_board_24,
+                        0,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0);
+
+            case ContentSettingsType.SERIAL_GUARD:
+                return new ResourceItem(
+                        R.drawable.gm_filled_developer_board_24,
+                        R.string.website_settings_serial_port,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
+                        R.string.website_settings_category_serial_port_ask,
+                        R.string.website_settings_category_serial_port_blocked,
+                        R.string.website_settings_category_serial_port_a11y,
+                        R.drawable.gm_filled_developer_board_off_24,
+                        R.string.website_settings_serial_port_ask,
+                        R.string.website_settings_serial_port_block);
 
             case ContentSettingsType.SOUND:
                 return new ResourceItem(
-                        R.drawable.ic_volume_up_grey600_24dp,
-                        R.string.sound_permission_title,
-                        ContentSettingValues.ALLOW,
-                        ContentSettingValues.BLOCK,
-                        R.string.website_settings_category_sound_allowed,
-                        R.string.website_settings_category_sound_blocked,
-                        R.string.website_settings_category_sound_a11y);
+                                R.drawable.ic_volume_up_fill_24dp,
+                                R.string.sound_permission_title,
+                                ContentSetting.ALLOW,
+                                ContentSetting.BLOCK,
+                                R.string.website_settings_category_sound_allowed,
+                                R.string.website_settings_category_sound_blocked,
+                                R.string.website_settings_category_sound_a11y,
+                                R.drawable.ic_volume_off_fill_24dp,
+                                R.string.website_settings_sound_allow,
+                                R.string.website_settings_sound_block)
+                        .setDisabledDescriptionText(
+                                R.string.website_settings_sound_block_description);
 
             case ContentSettingsType.STORAGE_ACCESS:
                 return new ResourceItem(
                         R.drawable.ic_storage_access_24,
                         R.string.storage_access_permission_title,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_storage_access_allowed,
                         R.string.website_settings_category_storage_access_blocked,
-                        R.string.website_settings_category_storage_access_a11y);
+                        R.string.website_settings_category_storage_access_a11y,
+                        R.drawable.vr180_create2d_off_24px,
+                        0,
+                        0);
 
             case ContentSettingsType.USB_CHOOSER_DATA:
                 return new ResourceItem(
                         R.drawable.gm_filled_usb_24,
                         0,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
+                        0,
+                        0,
+                        0,
                         0,
                         0,
                         0);
@@ -434,21 +665,40 @@ public class ContentSettingsResources {
                 return new ResourceItem(
                         R.drawable.gm_filled_usb_24,
                         R.string.website_settings_usb,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_usb_ask,
                         R.string.website_settings_category_usb_blocked,
-                        R.string.website_settings_category_usb_a11y);
+                        R.string.website_settings_category_usb_a11y,
+                        R.drawable.usb_off_24px,
+                        R.string.website_settings_usb_ask,
+                        R.string.website_settings_usb_block);
 
             case ContentSettingsType.VR:
                 return new ResourceItem(
                         R.drawable.gm_filled_cardboard_24,
                         R.string.vr_permission_title,
-                        ContentSettingValues.ASK,
-                        ContentSettingValues.BLOCK,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
                         R.string.website_settings_category_vr_ask,
                         R.string.website_settings_category_vr_blocked,
-                        R.string.website_settings_category_vr_a11y);
+                        R.string.website_settings_category_vr_a11y,
+                        R.drawable.filled_cardboard_off_24px,
+                        R.string.website_settings_vr_ask,
+                        R.string.website_settings_vr_block);
+
+            case ContentSettingsType.WINDOW_MANAGEMENT:
+                return new ResourceItem(
+                        R.drawable.gm_filled_select_window_24,
+                        R.string.window_management_permission_title,
+                        ContentSetting.ASK,
+                        ContentSetting.BLOCK,
+                        R.string.website_settings_category_window_management_ask,
+                        R.string.website_settings_category_window_management_blocked,
+                        R.string.website_settings_category_window_management_a11y,
+                        R.drawable.gm_filled_select_window_off_24,
+                        R.string.website_settings_window_management_ask,
+                        R.string.website_settings_window_management_block);
         }
         assert false; // NOTREACHED
         return assumeNonNull(null);
@@ -465,16 +715,16 @@ public class ContentSettingsResources {
      * @param context The Context for this drawable.
      * @param contentSettingsType The ContentSettingsType for this drawable. Returns null if the
      *     resource for this type cannot be found.
-     * @param value The ContentSettingValues for this drawable. If ContentSettingValues.BLOCK, the
-     *     returned icon will have a strike through it.
+     * @param value The ContentSetting for this drawable. If ContentSetting.BLOCK, the returned icon
+     *     will have a strike through it.
      * @return A grey 24dp {@link Drawable} for this content setting.
      */
     public static @Nullable Drawable getContentSettingsIcon(
             Context context,
             @ContentSettingsType.EnumType int contentSettingsType,
-            @ContentSettingValues @Nullable Integer value) {
+            @ContentSetting @Nullable Integer value) {
         Drawable icon = SettingsUtils.getTintedIcon(context, getIcon(contentSettingsType));
-        if (value != null && value == ContentSettingValues.BLOCK) {
+        if (value != null && value == ContentSetting.BLOCK) {
             return getBlockedSquareIcon(context.getResources(), icon);
         }
         return icon;
@@ -486,30 +736,30 @@ public class ContentSettingsResources {
      * @param context The Context for this drawable.
      * @param contentSettingsType The ContentSettingsType for this drawable. Returns null if the
      *     resource for this type cannot be found.
-     * @param value The ContentSettingValues for this drawable. If ContentSettingValues.BLOCK, the
-     *     returned icon will have a strike through it.
+     * @param value The ContentSetting for this drawable. If ContentSetting.BLOCK, the returned icon
+     *     will have a strike through it.
      * @param isIncognito Whether this icon should use the incognito color scheme.
      * @return A blue 24dp {@link Drawable} for this content setting.
      */
     public static @Nullable Drawable getIconForOmnibox(
             Context context,
             @ContentSettingsType.EnumType int contentSettingsType,
-            @ContentSettingValues @Nullable Integer value,
+            @ContentSetting @Nullable Integer value,
             boolean isIncognito) {
         int color =
                 isIncognito
                         ? R.color.default_icon_color_blue_light
                         : R.color.default_icon_color_accent1_tint_list;
         Drawable icon = SettingsUtils.getTintedIcon(context, getIcon(contentSettingsType), color);
-        if (value != null && value == ContentSettingValues.BLOCK) {
+        if (value != null && value == ContentSetting.BLOCK) {
             return getBlockedSquareIcon(context.getResources(), icon);
         }
         return icon;
     }
 
     /**
-     * @return A {@link Drawable} that is the blocked version of the square icon passed in.
-     *         Achieved by adding a diagonal strike through the icon.
+     * @return A {@link Drawable} that is the blocked version of the square icon passed in. Achieved
+     *     by adding a diagonal strike through the icon.
      */
     private static @Nullable Drawable getBlockedSquareIcon(Resources resources, Drawable icon) {
         if (icon == null) return null;
@@ -595,7 +845,7 @@ public class ContentSettingsResources {
      * Not required unless this entry describes a settings that appears on the Site Settings page
      * and has a global toggle.
      */
-    public static @ContentSettingValues @Nullable Integer getDefaultEnabledValue(int contentType) {
+    public static @ContentSetting @Nullable Integer getDefaultEnabledValue(int contentType) {
         return getResourceItem(contentType).getDefaultEnabledValue();
     }
 
@@ -604,25 +854,82 @@ public class ContentSettingsResources {
      * required unless this entry describes a settings that appears on the Site Settings page and
      * has a global toggle.
      */
-    public static @ContentSettingValues @Nullable Integer getDefaultDisabledValue(int contentType) {
+    public static @ContentSetting @Nullable Integer getDefaultDisabledValue(int contentType) {
         return getResourceItem(contentType).getDefaultDisabledValue();
+    }
+
+    public static int getCategorySummary(@ContentSetting int value, boolean isOneTime) {
+        return getCategorySummary(
+                ContentSettingsType.DEFAULT,
+                value,
+                isOneTime,
+                /* isApproximateGeolocation= */ false,
+                /* isOnlyPreciseLocationBlockedInOs= */ false);
     }
 
     /**
      * Returns the string resource id for a given ContentSetting to show with a permission category.
      *
+     * @param type The ContentSettingsType for which we want the resource.
      * @param value The ContentSetting for which we want the resource.
      * @param isOneTime Whether the content setting value has a OneTime session model.
+     * @param isApproximateGeolocation Whether the geolocation is approximate.
      */
-    public static int getCategorySummary(@ContentSettingValues int value, boolean isOneTime) {
+    public static int getCategorySummary(
+            @ContentSettingsType.EnumType int type,
+            @ContentSetting int value,
+            boolean isOneTime,
+            boolean isApproximateGeolocation) {
+        return getCategorySummary(
+                type,
+                value,
+                isOneTime,
+                isApproximateGeolocation,
+                /* isOnlyPreciseLocationBlockedInOs= */ false);
+    }
+
+    /**
+     * Returns the string resource id for a given ContentSetting to show with a permission category.
+     *
+     * @param type The ContentSettingsType for which we want the resource.
+     * @param value The ContentSetting for which we want the resource.
+     * @param isOneTime Whether the content setting value has a OneTime session model.
+     * @param isApproximateGeolocation Whether the geolocation is approximate.
+     * @param isOnlyPreciseLocationBlockedInOs Whether only precise location is blocked in the OS
+     *     (but coarse is granted).
+     */
+    public static int getCategorySummary(
+            @ContentSettingsType.EnumType int type,
+            @ContentSetting int value,
+            boolean isOneTime,
+            boolean isApproximateGeolocation,
+            boolean isOnlyPreciseLocationBlockedInOs) {
         switch (value) {
-            case ContentSettingValues.ALLOW:
+            case ContentSetting.ALLOW:
+                if (type == ContentSettingsType.GEOLOCATION_WITH_OPTIONS) {
+                    if (isApproximateGeolocation) {
+                        return isOneTime
+                                ? R.string.website_settings_category_approx_geo_allowed_this_time
+                                : R.string.website_settings_category_approx_geo_allowed;
+                    }
+                    if (isOnlyPreciseLocationBlockedInOs) {
+                        return isOneTime
+                                ? R.string
+                                        .website_settings_category_precise_geo_allowed_this_time_using_approximate
+                                : R.string
+                                        .website_settings_category_precise_geo_allowed_using_approximate;
+                    }
+                    return isOneTime
+                            ? R.string.website_settings_category_precise_geo_allowed_this_time
+                            : R.string.website_settings_category_precise_geo_allowed;
+                }
                 return isOneTime
                         ? R.string.website_settings_category_allowed_this_time
                         : R.string.website_settings_category_allowed;
-            case ContentSettingValues.BLOCK:
-                return R.string.website_settings_category_blocked;
-            case ContentSettingValues.ASK:
+
+            case ContentSetting.BLOCK:
+                return R.string.website_settings_category_not_allowed;
+            case ContentSetting.ASK:
                 return R.string.website_settings_category_ask;
             default:
                 return 0;
@@ -636,14 +943,13 @@ public class ContentSettingsResources {
      * @param contentSettingsType The ContentSettingsType for this string resource id.
      */
     public static int getSiteSummary(
-            @ContentSettingValues Integer value,
-            @ContentSettingsType.EnumType int contentSettingsType) {
+            @ContentSetting Integer value, @ContentSettingsType.EnumType int contentSettingsType) {
         switch (value) {
-            case ContentSettingValues.ALLOW:
+            case ContentSetting.ALLOW:
                 return contentSettingsType == ContentSettingsType.REQUEST_DESKTOP_SITE
                         ? R.string.website_settings_desktop_site_allow
                         : R.string.website_settings_permissions_allow;
-            case ContentSettingValues.BLOCK:
+            case ContentSetting.BLOCK:
                 return contentSettingsType == ContentSettingsType.REQUEST_DESKTOP_SITE
                         ? R.string.website_settings_desktop_site_block
                         : R.string.website_settings_permissions_block;
@@ -680,8 +986,8 @@ public class ContentSettingsResources {
     }
 
     /**
-     * Returns the summary for Cookie content settings when it is allowed
-     * except for those from third party sources.
+     * Returns the summary for Cookie content settings when it is allowed except for those from
+     * third party sources.
      */
     public static int getCookieAllowedExceptThirdPartySummary() {
         return R.string.website_settings_category_allowed_except_third_party;
@@ -758,7 +1064,6 @@ public class ContentSettingsResources {
             case CookieControlsMode.BLOCK_THIRD_PARTY:
                 return R.string.third_party_cookies_link_row_sub_label_disabled;
             case CookieControlsMode.INCOGNITO_ONLY:
-                return R.string.third_party_cookies_link_row_sub_label_disabled_incognito;
             case CookieControlsMode.OFF:
                 return R.string.third_party_cookies_link_row_sub_label_enabled;
         }
@@ -766,31 +1071,157 @@ public class ContentSettingsResources {
         return 0;
     }
 
-    /** Returns the summary for the Tracking Protection setting to be displayed in site settings. */
-    public static int getTrackingProtectionListSummary(boolean blockAll) {
-        return blockAll
-                ? R.string.third_party_cookies_link_row_sub_label_disabled
-                : R.string.third_party_cookies_link_row_sub_label_limited;
-    }
-
     /**
      * Returns the resources IDs for descriptions for Allowed, Ask and Blocked states, in that
      * order, on a tri-state setting.
      *
-     * @return An array of 3 resource IDs for descriptions for Allowed, Ask and
-     *         Blocked states, in that order.
+     * @return An array of 3 resource IDs for descriptions for Allowed, Ask and Blocked states, in
+     *     that order.
      */
     public static int @Nullable [] getTriStateSettingDescriptionIDs(int contentType) {
         if (contentType == ContentSettingsType.PROTECTED_MEDIA_IDENTIFIER) {
-            int[] descriptionIDs = {
-                R.string.website_settings_category_protected_content_allowed_recommended,
-                R.string.website_settings_category_protected_content_ask,
-                R.string.website_settings_category_protected_content_blocked
+            return new int[] {
+                R.string.website_settings_protected_content_allow,
+                R.string.website_settings_protected_content_ask,
+                R.string.website_settings_protected_content_block
             };
-            return descriptionIDs;
+        } else if (contentType == ContentSettingsType.RAG_INGESTION) { // <--- ADD THIS BLOCK
+            return new int[] {
+                R.string.website_settings_category_allowed, // Option 1: Allowed
+                R.string.website_settings_category_ask,     // Option 2: Ask first
+                R.string.website_settings_category_not_allowed // Option 3: Not allowed
+            };
+        } else if (contentType == ContentSettingsType.SENSORS) {
+            if (DeviceFeatureMap.isEnabled(
+                    DeviceFeatureList.SENSORS_ALLOW_ASK_BLOCK_PERMISSION_MODEL)) {
+                return new int[] {
+                    R.string.website_settings_motion_and_light_sensors_allow,
+                    R.string.website_settings_motion_and_light_sensors_ask,
+                    R.string.website_settings_motion_and_light_sensors_block,
+                };
+            } else {
+                return new int[] {
+                    R.string.website_settings_motion_sensors_allow,
+                    R.string.website_settings_motion_sensors_ask,
+                    R.string.website_settings_motion_sensors_block,
+                };
+            }
         }
 
         assert false;
         return null;
+    }
+
+    /**
+     * Returns the resources IDs for icons for Allowed, Ask and Blocked states, in that order, on a
+     * tri-state setting.
+     *
+     * @return An array of 3 resource IDs for icons for Allowed, Ask and Blocked states, in that
+     *     order.
+     */
+    public static int @Nullable [] getTriStateSettingIconIDs(int contentType) {
+        if (contentType == ContentSettingsType.PROTECTED_MEDIA_IDENTIFIER) {
+            return new int[] {
+                R.drawable.live_tv_24px, R.drawable.tv_24px, R.drawable.tv_off_24px,
+            };
+        } else if (contentType == ContentSettingsType.RAG_INGESTION) {
+            return new int[] {
+                R.drawable.ic_check_circle_24dp,  // Allowed (Already working!)
+                R.drawable.ic_info_24dp,          // Ask (Standard Chromium info icon, no _outline_)
+                R.drawable.ic_cancel_24dp         // Blocked (Material circle-X standard)
+            };
+        } else if (contentType == ContentSettingsType.SENSORS) {
+            return new int[] {
+                R.drawable.settings_sensors,
+                R.drawable.settings_sensors,
+                R.drawable.sensors_off_24px
+            };
+        }
+
+        assert false;
+        return null;
+    }
+
+    /**
+     * Returns the resources IDs for primary texts for enabled and disabled states and description
+     * texts for enabled and disabled states, in that order, on a binary-state setting.
+     *
+     * @return An array of 4 resource IDs for primary texts for enabled and disabled states and
+     *     description texts for enabled and disabled states, in that order.
+     */
+    public static int[] getBinaryStateSettingResourceIDs(int contentType) {
+        int[] descriptionIDs = {
+            getResourceItem(contentType).getEnabledPrimaryText(),
+            getResourceItem(contentType).getDisabledPrimaryText(),
+            0,
+            getResourceItem(contentType).getDisabledDescriptionText()
+        };
+        return descriptionIDs;
+    }
+
+    /**
+     * Returns the resources IDs for icons for enabled and disabled states, in that order, on a
+     * binary-state setting.
+     *
+     * @return An array of 2 resource IDs for icons for enabled and disabled states, in that order.
+     */
+    public static int[] getBinaryStateSettingIconIDs(int contentType) {
+        int[] iconIDs = {
+            getResourceItem(contentType).getIcon(), getResourceItem(contentType).getIconBlocked(),
+        };
+        return iconIDs;
+    }
+
+    /**
+     * Returns the resource ID for permission result announcement.
+     *
+     * @return An integer of resource ID for permission result announcement.
+     */
+    public static int getPermissionResultAnnouncementForScreenReader(
+            @ContentSettingsType.EnumType int contentSettingsType, @ContentSetting Integer value) {
+        if (value == ContentSetting.BLOCK) {
+            switch (contentSettingsType) {
+                case ContentSettingsType.NOTIFICATIONS:
+                    return R.string
+                            .permissions_notification_not_allowed_confirmation_screenreader_announcement;
+                case ContentSettingsType.GEOLOCATION, ContentSettingsType.GEOLOCATION_WITH_OPTIONS:
+                    return R.string
+                            .permissions_geolocation_not_allowed_confirmation_screenreader_announcement;
+                case ContentSettingsType.MEDIASTREAM_CAMERA:
+                    return R.string
+                            .permissions_camera_not_allowed_confirmation_screenreader_announcement;
+                case ContentSettingsType.MEDIASTREAM_MIC:
+                    return R.string
+                            .permissions_microphone_not_allowed_confirmation_screenreader_announcement;
+            }
+        } else if (value == ContentSetting.SESSION_ONLY) {
+            switch (contentSettingsType) {
+                case ContentSettingsType.GEOLOCATION, ContentSettingsType.GEOLOCATION_WITH_OPTIONS:
+                    return R.string
+                            .permissions_geolocation_allowed_once_confirmation_screenreader_announcement;
+                case ContentSettingsType.MEDIASTREAM_CAMERA:
+                    return R.string
+                            .permissions_camera_allowed_once_confirmation_screenreader_announcement;
+                case ContentSettingsType.MEDIASTREAM_MIC:
+                    return R.string
+                            .permissions_microphone_allowed_once_confirmation_screenreader_announcement;
+            }
+        } else if (value == ContentSetting.ALLOW) {
+            switch (contentSettingsType) {
+                case ContentSettingsType.NOTIFICATIONS:
+                    return R.string
+                            .permissions_notification_allowed_confirmation_screenreader_announcement;
+                case ContentSettingsType.GEOLOCATION, ContentSettingsType.GEOLOCATION_WITH_OPTIONS:
+                    return R.string
+                            .permissions_geolocation_allowed_confirmation_screenreader_announcement;
+                case ContentSettingsType.MEDIASTREAM_CAMERA:
+                    return R.string
+                            .permissions_camera_allowed_confirmation_screenreader_announcement;
+                case ContentSettingsType.MEDIASTREAM_MIC:
+                    return R.string
+                            .permissions_microphone_allowed_confirmation_screenreader_announcement;
+            }
+        }
+        return 0;
     }
 }

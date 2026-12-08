@@ -10,6 +10,7 @@
 #include "base/containers/fixed_flat_map.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_util.h"
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/enterprise/data_controls/core/browser/conditions/and_condition.h"
@@ -38,7 +39,7 @@ constexpr char kKeyClass[] = "class";
 constexpr char kKeyLevel[] = "level";
 
 // Helper to make dictionary parsing code more readable.
-std::string GetStringOrEmpty(const base::Value::Dict& dict, const char* key) {
+std::string GetStringOrEmpty(const base::DictValue& dict, const char* key) {
   const std::string* value = dict.FindString(key);
   return value ? *value : std::string();
 }
@@ -47,7 +48,7 @@ std::string GetStringOrEmpty(const base::Value::Dict& dict, const char* key) {
 // their dictionary. If other attributes are present alongside them, it creates
 // ambiguity as to how the rule is evaluated, and as such this is considered an
 // error in the set policy.
-std::vector<std::string_view> OneOfConditions(const base::Value::Dict& value) {
+std::vector<std::string_view> OneOfConditions(const base::DictValue& value) {
   std::vector<std::string_view> oneof_conditions;
   for (const char* oneof_value :
        {// "and", "or" and "not" need to be the only value at their level as it
@@ -69,7 +70,7 @@ std::vector<std::string_view> OneOfConditions(const base::Value::Dict& value) {
 
 // Returns any condition present in `value` that wouldn't match
 // `OneOfConditions`.
-std::vector<std::string_view> AnyOfConditions(const base::Value::Dict& value) {
+std::vector<std::string_view> AnyOfConditions(const base::DictValue& value) {
   std::vector<std::string_view> anyof_conditions;
   for (const char* anyof_condition :
        {kKeySources, kKeyDestinations, AttributesCondition::kKeyUrls,
@@ -100,12 +101,11 @@ policy::PolicyErrorPath CreateErrorPath(
 }
 
 // Helper to check if a restriction is allowed to be applied to a rule given
-// the currently enabled features.
+// the currently enabled features. If you have a Finch flag controlling whether
+// a type of restriction should be applied or not, check it here.
 bool IgnoreRestriction(Rule::Restriction restriction) {
-  if (restriction == Rule::Restriction::kScreenshot) {
-    return !base::FeatureList::IsEnabled(kEnableScreenshotProtection);
-  }
-  return false;
+  return restriction == Rule::Restriction::kFileDownload &&
+      !base::FeatureList::IsEnabled(kEnableDownloadDataControls);
 }
 
 }  // namespace
@@ -133,7 +133,7 @@ std::optional<Rule> Rule::Create(const base::Value& value) {
 }
 
 // static
-std::optional<Rule> Rule::Create(const base::Value::Dict& value) {
+std::optional<Rule> Rule::Create(const base::DictValue& value) {
   auto condition = GetCondition(value);
   if (!condition) {
     return std::nullopt;
@@ -163,12 +163,13 @@ Rule::Level Rule::GetLevel(Restriction restriction,
                            const ActionContext& context) const {
   // Evaluating the condition of a rule could be expensive, so check
   // preemptively if there are any restrictions first.
-  if (!restrictions_.contains(restriction)) {
+  auto it = restrictions_.find(restriction);
+  if (it == restrictions_.end()) {
     return Level::kNotSet;
   }
 
   if (condition_->CanBeEvaluated(context) && condition_->IsTriggered(context)) {
-    return restrictions_.at(restriction);
+    return it->second;
   }
 
   return Level::kNotSet;
@@ -188,7 +189,7 @@ const std::string& Rule::description() const {
 
 // static
 std::unique_ptr<const Condition> Rule::GetCondition(
-    const base::Value::Dict& value) {
+    const base::DictValue& value) {
   // `value` can hold different condition-related keys, namely:
   // - The "not" key with a sub-dict that is parsed recursively.
   // - The "and" or "not" keys with sub-arrays of conditions parsed recursively.
@@ -197,15 +198,15 @@ std::unique_ptr<const Condition> Rule::GetCondition(
   // by policy validations of the DataControlsRules policy, and as such the
   // precedence in which these keys are parsed here should not matter.
 
-  if (const base::Value::Dict* condition = value.FindDict(kKeyNot)) {
+  if (const base::DictValue* condition = value.FindDict(kKeyNot)) {
     return NotCondition::Create(GetCondition(*condition));
   }
 
-  if (const base::Value::List* condition = value.FindList(kKeyAnd)) {
+  if (const base::ListValue* condition = value.FindList(kKeyAnd)) {
     return AndCondition::Create(GetListConditions(*condition));
   }
 
-  if (const base::Value::List* condition = value.FindList(kKeyOr)) {
+  if (const base::ListValue* condition = value.FindList(kKeyOr)) {
     return OrCondition::Create(GetListConditions(*condition));
   }
 
@@ -217,7 +218,7 @@ std::unique_ptr<const Condition> Rule::GetCondition(
 
 // static
 std::unique_ptr<const Condition> Rule::GetSourcesAndDestinationsCondition(
-    const base::Value::Dict& value) {
+    const base::DictValue& value) {
   // This function will add a `Condition` for each of the following keys found
   // in `value`:
   // - "sources"
@@ -249,7 +250,7 @@ std::unique_ptr<const Condition> Rule::GetSourcesAndDestinationsCondition(
 
 // static
 std::vector<std::unique_ptr<const Condition>> Rule::GetListConditions(
-    const base::Value::List& value) {
+    const base::ListValue& value) {
   std::vector<std::unique_ptr<const Condition>> sub_conditions;
   for (const base::Value& sub_value : value) {
     if (!sub_value.is_dict()) {
@@ -266,8 +267,8 @@ std::vector<std::unique_ptr<const Condition>> Rule::GetListConditions(
 
 // static
 base::flat_map<Rule::Restriction, Rule::Level> Rule::GetRestrictions(
-    const base::Value::Dict& value) {
-  const base::Value::List* restrictions_list = value.FindList(kKeyRestrictions);
+    const base::DictValue& value) {
+  const base::ListValue* restrictions_list = value.FindList(kKeyRestrictions);
   if (!restrictions_list) {
     return {};
   }
@@ -285,7 +286,7 @@ base::flat_map<Rule::Restriction, Rule::Level> Rule::GetRestrictions(
       continue;
     }
 
-    const base::Value::Dict& entry_dict = entry.GetDict();
+    const base::DictValue& entry_dict = entry.GetDict();
     const std::string* class_string = entry_dict.FindString(kKeyClass);
     const std::string* level_string = entry_dict.FindString(kKeyLevel);
     if (!class_string || !level_string) {
@@ -301,8 +302,8 @@ base::flat_map<Rule::Restriction, Rule::Level> Rule::GetRestrictions(
 
     // If there is already an entry for `restriction`, only override it if our
     // current `level` has precedence.
-    if (!restrictions.contains(restriction) ||
-        restrictions.at(restriction) < level) {
+    if (auto it = restrictions.find(restriction);
+        it == restrictions.end() || it->second < level) {
       restrictions[restriction] = level;
     }
   }
@@ -320,17 +321,19 @@ Rule::Restriction Rule::StringToRestriction(const std::string& restriction) {
           {kRestrictionPrivacyScreen, Restriction::kPrivacyScreen},
           {kRestrictionScreenShare, Restriction::kScreenShare},
           {kRestrictionFiles, Restriction::kFiles},
+          {kRestrictionFileDownload, Restriction::kFileDownload},
       });
 
   static_assert(
       static_cast<int>(Restriction::kMaxValue) == kMap.size(),
       "The Restriction enum needs to have an equivalent string for each value");
 
-  if (!kMap.contains(restriction)) {
+  auto it = kMap.find(restriction);
+  if (it == kMap.end()) {
     return Restriction::kUnknownRestriction;
   }
 
-  return kMap.at(restriction);
+  return it->second;
 }
 
 // static
@@ -346,11 +349,12 @@ Rule::Level Rule::StringToLevel(const std::string& level) {
       static_cast<int>(Level::kMaxValue) == kMap.size(),
       "The Level enum needs to have an equivalent string for each value");
 
-  if (!kMap.contains(level)) {
+  auto it = kMap.find(level);
+  if (it == kMap.end()) {
     return Level::kNotSet;
   }
 
-  return kMap.at(level);
+  return it->second;
 }
 
 // static
@@ -373,6 +377,8 @@ const char* Rule::RestrictionToString(Restriction restriction) {
       return kRestrictionScreenShare;
     case Restriction::kFiles:
       return kRestrictionFiles;
+    case Restriction::kFileDownload:
+      return kRestrictionFileDownload;
   }
 }
 
@@ -396,7 +402,7 @@ const char* Rule::LevelToString(Level level) {
 
 // static
 bool Rule::ValidateRuleValue(const char* policy_name,
-                             const base::Value::Dict& root_value,
+                             const base::DictValue& root_value,
                              policy::PolicyErrorPath error_path,
                              policy::PolicyErrorMap* errors) {
   auto restrictions = GetRestrictions(root_value);
@@ -414,7 +420,7 @@ bool Rule::ValidateRuleValue(const char* policy_name,
 // static
 bool Rule::ValidateRuleSubValues(
     const char* policy_name,
-    const base::Value::Dict& value,
+    const base::DictValue& value,
     const base::flat_map<Rule::Restriction, Rule::Level>& restrictions,
     policy::PolicyErrorPath error_path,
     policy::PolicyErrorMap* errors) {
@@ -493,34 +499,71 @@ bool Rule::AddUnsupportedAttributeErrors(
     const char* policy_name,
     policy::PolicyErrorPath error_path,
     policy::PolicyErrorMap* errors) {
-  static const base::flat_map<Rule::Restriction, std::set<std::string_view>>
-      kSupportedAttributes = {
-          {Restriction::kClipboard,
-           {AttributesCondition::kKeyOsClipboard, AttributesCondition::kKeyUrls,
-            AttributesCondition::kKeyIncognito,
-            AttributesCondition::kKeyOtherProfile,
+  static const base::NoDestructor<
+      base::flat_map<Rule::Restriction, std::set<std::string_view>>>
+      kSupportedAttributes({
+          {
+              Restriction::kClipboard,
+              {
+                  AttributesCondition::kKeyOsClipboard,
+                  AttributesCondition::kKeyUrls,
+                  AttributesCondition::kKeyIncognito,
+                  AttributesCondition::kKeyOtherProfile,
 #if BUILDFLAG(IS_CHROMEOS)
-            AttributesCondition::kKeyComponents,
+                  AttributesCondition::kKeyComponents,
 #endif  // BUILDFLAG(IS_CHROMEOS)
-            kKeyAnd, kKeyOr, kKeyNot, kKeySources, kKeyDestinations}},
-          {Restriction::kScreenshot,
-           {AttributesCondition::kKeyUrls, AttributesCondition::kKeyIncognito,
+                  kKeyAnd,
+                  kKeyOr,
+                  kKeyNot,
+                  kKeySources,
+                  kKeyDestinations,
+              },
+          },
+          {
+              Restriction::kScreenshot,
+              {
+                  AttributesCondition::kKeyUrls,
+                  AttributesCondition::kKeyIncognito,
 #if BUILDFLAG(IS_CHROMEOS)
-            AttributesCondition::kKeyComponents,
+                  AttributesCondition::kKeyComponents,
 #endif  // BUILDFLAG(IS_CHROMEOS)
-            kKeyAnd, kKeyOr, kKeyNot, kKeySources}},
-      };
+                  kKeyAnd,
+                  kKeyOr,
+                  kKeyNot,
+                  kKeySources,
+              },
+          },
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+          {
+              Restriction::kFileDownload,
+              {
+                  AttributesCondition::kKeyUrls,
+                  AttributesCondition::kKeyIncognito,
+                  kKeyAnd,
+                  kKeyOr,
+                  kKeyNot,
+                  kKeySources,
+              },
+          },
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
+      });
 
   bool valid = true;
   for (const auto& restriction : restrictions) {
-    if (!kSupportedAttributes.contains(restriction.first)) {
+    auto supported_attributes_it =
+        kSupportedAttributes->find(restriction.first);
+    if (supported_attributes_it == kSupportedAttributes->end()) {
       // This shouldn't be reached as `AddUnsupportedRestrictionErrors` should
       // catch these unsupported restrictions.
       NOTREACHED();
     }
 
+    const std::set<std::string_view>& supported_attributes =
+        supported_attributes_it->second;
     for (const auto& attribute : anyof_conditions) {
-      if (!kSupportedAttributes.at(restriction.first).contains(attribute)) {
+      if (!supported_attributes.contains(attribute)) {
         if (errors) {
           errors->AddError(policy_name,
                            IDS_POLICY_DATA_CONTROLS_UNSUPPORTED_CONDITION,
@@ -531,7 +574,7 @@ bool Rule::AddUnsupportedAttributeErrors(
       }
     }
     for (const auto& attribute : oneof_conditions) {
-      if (!kSupportedAttributes.at(restriction.first).contains(attribute)) {
+      if (!supported_attributes.contains(attribute)) {
         if (errors) {
           errors->AddError(policy_name,
                            IDS_POLICY_DATA_CONTROLS_UNSUPPORTED_CONDITION,
@@ -552,18 +595,46 @@ bool Rule::AddUnsupportedRestrictionErrors(
     const base::flat_map<Rule::Restriction, Rule::Level>& restrictions,
     policy::PolicyErrorPath error_path,
     policy::PolicyErrorMap* errors) {
-  static const base::flat_map<Rule::Restriction, std::set<Rule::Level>>
-      kSupportedRestrictions = {
-          {Restriction::kClipboard,
-           {Level::kNotSet, Level::kReport, Level::kWarn, Level::kBlock}},
+  static const base::NoDestructor<
+      base::flat_map<Rule::Restriction, std::set<Rule::Level>>>
+      kSupportedRestrictions({
+          {
+              Restriction::kClipboard,
+              {
+                  Level::kNotSet,
+                  Level::kReport,
+                  Level::kWarn,
+                  Level::kBlock,
+              },
+          },
 #if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
-          {Restriction::kScreenshot, {Level::kNotSet, Level::kBlock}},
+          {
+              Restriction::kScreenshot,
+              {
+                  Level::kNotSet,
+                  Level::kBlock,
+              },
+          },
 #endif  // BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
-      };
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+          {
+              Restriction::kFileDownload,
+              {
+                  Level::kNotSet,
+                  Level::kReport,
+                  Level::kWarn,
+                  Level::kBlock,
+              },
+          },
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
+      });
 
   bool valid = true;
   for (const auto& restriction : restrictions) {
-    if (!kSupportedRestrictions.contains(restriction.first)) {
+    auto supported_levels_it = kSupportedRestrictions->find(restriction.first);
+    if (supported_levels_it == kSupportedRestrictions->end()) {
       if (errors) {
         errors->AddError(policy_name,
                          IDS_POLICY_DATA_CONTROLS_UNSUPPORTED_RESTRICTION,
@@ -572,8 +643,8 @@ bool Rule::AddUnsupportedRestrictionErrors(
       valid = false;
       continue;
     }
-    if (!kSupportedRestrictions.at(restriction.first)
-             .contains(restriction.second)) {
+    const std::set<Rule::Level>& supported_levels = supported_levels_it->second;
+    if (!supported_levels.contains(restriction.second)) {
       if (errors) {
         errors->AddError(policy_name,
                          IDS_POLICY_DATA_CONTROLS_UNSUPPORTED_LEVEL,

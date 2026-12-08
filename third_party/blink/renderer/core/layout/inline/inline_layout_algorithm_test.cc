@@ -20,6 +20,8 @@
 #include "third_party/blink/renderer/core/layout/layout_result.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+#include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+#include "third_party/blink/renderer/platform/web_test_support.h"
 
 namespace blink {
 namespace {
@@ -66,8 +68,10 @@ class InlineLayoutAlgorithmTest : public BaseLayoutAlgorithmTest {
     HTMLTextAreaElement* textarea = To<HTMLTextAreaElement>(GetElementById(id));
     DCHECK(textarea);
 
-    InlineCursor cursor(*To<LayoutBlockFlow>(
-        textarea->InnerEditorElement()->GetLayoutObject()));
+    LayoutBlockFlow* block_flow =
+        To<LayoutBlockFlow>(textarea->InnerEditorElement()->GetLayoutObject());
+    block_flow = To<LayoutBlockFlow>(block_flow->FirstChild());
+    InlineCursor cursor(*block_flow);
     cursor.MoveToFirstLine();
     EXPECT_TRUE(cursor.IsNotNull());
 
@@ -463,13 +467,13 @@ TEST_F(InlineLayoutAlgorithmTest, TextFloatsAroundFloatsBefore) {
     </div>
   )HTML");
 
-  const auto& html_fragment =
-      To<LayoutBox>(GetDocument()
-                        .getElementsByTagName(AtomicString("html"))
-                        ->item(0)
-                        ->GetLayoutObject())
-          ->GetSingleCachedLayoutResult()
-          ->GetPhysicalFragment();
+  const LayoutBox& html_object =
+      *To<LayoutBox>(GetDocument()
+                         .getElementsByTagName(AtomicString("html"))
+                         ->item(0)
+                         ->GetLayoutObject());
+  const auto& html_fragment = To<PhysicalBoxFragment>(
+      html_object.GetSingleCachedLayoutResult()->GetPhysicalFragment());
 
   auto* body_fragment =
       To<PhysicalBoxFragment>(html_fragment.Children()[0].get());
@@ -868,7 +872,6 @@ TEST_F(InlineLayoutAlgorithmTest, LineBoxWithHangingWidthRTLCenterAligned) {
 }
 
 TEST_F(InlineLayoutAlgorithmTest, TextBoxTrimConstraintSpace) {
-  ScopedCSSTextBoxTrimForTest enable_text_box_trim(true);
   SetBodyInnerHTML(R"HTML(
     <!DOCTYPE html>
     <div id="parent" style="text-box-trim: trim-both; position: relative">
@@ -925,7 +928,6 @@ TEST_F(InlineLayoutAlgorithmTest, TextBoxTrimConstraintSpace) {
 }
 
 TEST_F(InlineLayoutAlgorithmTest, TextBoxTrimConstraintSpaceSingle) {
-  ScopedCSSTextBoxTrimForTest enable_text_box_trim(true);
   SetBodyInnerHTML(R"HTML(
     <!DOCTYPE html>
     <div id="parent" style="text-box-trim: trim-both">
@@ -949,7 +951,6 @@ TEST_F(InlineLayoutAlgorithmTest, TextBoxTrimConstraintSpaceSingle) {
 }
 
 TEST_F(InlineLayoutAlgorithmTest, TextBoxTrimConstraintSpaceEmptyOnly) {
-  ScopedCSSTextBoxTrimForTest enable_text_box_trim(true);
   SetBodyInnerHTML(R"HTML(
     <!DOCTYPE html>
     <div id="parent" style="text-box-trim: trim-both">
@@ -967,7 +968,6 @@ TEST_F(InlineLayoutAlgorithmTest, TextBoxTrimConstraintSpaceEmptyOnly) {
 }
 
 TEST_F(InlineLayoutAlgorithmTest, TextBoxTrimConstraintSpaceNone) {
-  ScopedCSSTextBoxTrimForTest enable_text_box_trim(true);
   SetBodyInnerHTML(R"HTML(
     <!DOCTYPE html>
     <div id="parent" style="text-box-trim: both">
@@ -980,6 +980,15 @@ TEST_F(InlineLayoutAlgorithmTest, TextBoxTrimConstraintSpaceNone) {
 }
 
 #undef MAYBE_VerticalAlignBottomReplaced
+
+// crbug.com/430665516
+TEST_F(InlineLayoutAlgorithmTest, FitTextDivisionByZero) {
+  SetBodyInnerHTML(R"HTML(
+<div style="text-grow: per-line scale;"><span style="display:inline-block;">
+A</span></div>)HTML");
+
+  // This test passes if no crashes.
+}
 
 // crbug.com/341126037
 TEST_F(InlineLayoutAlgorithmTest, BoxFragmentInRubyCrash) {
@@ -998,6 +1007,63 @@ foo
   // InlineItemResult creates a BoxFragment
 
   // This test passes if no crashes.
+}
+
+TEST_F(InlineLayoutAlgorithmTest, BidiControlsInLineClampedLines) {
+  ScopedCSSLineClampLineBreakingEllipsisForTest
+      enable_line_breaking_ellipsis_for_test(true);
+
+  SetBodyInnerHTML(R"HTML(
+<div style="line-clamp: 1; font: monospace; width: 7ch;">
+    <bdi>Line 1
+    L</bdi>ine 2
+</div>
+)HTML");
+
+  // There was a crash in the case where a line-breaking ellipsis is followed in
+  // the clamped lines by bidi controls (such as closing a <bdi>) which could
+  // fit in the ellipsis line if it didn't have the ellipsis.
+
+  // This test passes if no crashes.
+}
+
+TEST_F(InlineLayoutAlgorithmTest, LineClampAndMaxContent) {
+  ScopedCSSLineClampLineBreakingEllipsisForTest
+      enable_line_breaking_ellipsis_for_test(true);
+  ScopedWebTestMode web_test_mode(false);
+
+  LoadFontFromFile(GetFrame(), blink::test::CoreTestDataPath("Revalia.woff"),
+                   AtomicString("Revalia"));
+
+  SetBodyInnerHTML(R"HTML(
+<style>
+  #test {
+    font: 20px Revalia;
+    width: max-content;
+    line-clamp: 1;
+
+    /* The bug that this test tests was only present with subpixel positioning.
+     * In Linux content_shell, it seems like subpixel positioning is enabled by
+     * default, but in unit tests it needs this property as well as disabling
+     * WebTestMode. */
+    text-rendering: geometricPrecision;
+  }
+</style>
+
+<!-- This bug happens only for some specific string and font combinations. -->
+<div id="test">sfd sdof jkl</div>
+)HTML");
+
+  // If there are no forced line breaks, `width: max-content` should leave
+  // enough space for the content to fit in one line without the line-clamp
+  // ellipsis, so the content should not clamp. But with subpixel positioning,
+  // this might not be the case.
+  LayoutBlockFlow* test =
+      To<LayoutBlockFlow>(GetLayoutObjectByElementId("test"));
+
+  InlineCursor cursor(*test);
+  cursor.MoveToLastLogicalLeaf();
+  EXPECT_FALSE(cursor.Current().IsEllipsis());
 }
 
 }  // namespace

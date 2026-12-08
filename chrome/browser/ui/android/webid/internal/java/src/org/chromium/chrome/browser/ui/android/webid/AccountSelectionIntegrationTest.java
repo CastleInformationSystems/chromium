@@ -54,6 +54,7 @@ import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.customtabs.CustomTabActivity;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.ui.android.webid.AccountSelectionProperties.HeaderProperties.HeaderType;
+import org.chromium.chrome.browser.ui.android.webid.data.RelyingPartyData;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
@@ -78,12 +79,12 @@ import java.util.List;
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class AccountSelectionIntegrationTest extends AccountSelectionIntegrationTestBase {
     @ParameterAnnotations.ClassParameter
-    private static List<ParameterSet> sClassParams =
+    private static final List<ParameterSet> sClassParams =
             Arrays.asList(
                     new ParameterSet().value(RpMode.PASSIVE).name("passive"),
                     new ParameterSet().value(RpMode.ACTIVE).name("active"));
 
-    private @BottomSheetController.SheetState int mExpectedSheetState;
+    private final @BottomSheetController.SheetState int mExpectedSheetState;
 
     @Mock AccountSelectionComponent.Delegate mCustomTabMockBridge;
 
@@ -101,10 +102,12 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
         runOnUiThreadBlocking(
                 () -> {
                     mAccountSelection.showAccounts(
-                            EXAMPLE_ETLD_PLUS_ONE,
+                            new RelyingPartyData(
+                                    EXAMPLE_ETLD_PLUS_ONE,
+                                    /* iframeForDisplay= */ "",
+                                    /* rpIcon= */ null),
                             Arrays.asList(mReturningAna, mNewBob),
                             Arrays.asList(mIdpData),
-                            /* isAutoReauthn= */ false,
                             /* newAccounts= */ Collections.EMPTY_LIST);
                 });
         pollUiThread(() -> getBottomSheetState() == mExpectedSheetState);
@@ -121,10 +124,12 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
         runOnUiThreadBlocking(
                 () -> {
                     mAccountSelection.showAccounts(
-                            EXAMPLE_ETLD_PLUS_ONE,
+                            new RelyingPartyData(
+                                    EXAMPLE_ETLD_PLUS_ONE,
+                                    /* iframeForDisplay= */ "",
+                                    /* rpIcon= */ null),
                             Arrays.asList(mReturningAna, mNewBob),
                             Arrays.asList(mIdpData),
-                            /* isAutoReauthn= */ false,
                             /* newAccounts= */ Collections.EMPTY_LIST);
                 });
         pollUiThread(() -> getBottomSheetState() == mExpectedSheetState);
@@ -141,10 +146,12 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
         runOnUiThreadBlocking(
                 () -> {
                     mAccountSelection.showAccounts(
-                            EXAMPLE_ETLD_PLUS_ONE,
+                            new RelyingPartyData(
+                                    EXAMPLE_ETLD_PLUS_ONE,
+                                    /* iframeForDisplay= */ "",
+                                    /* rpIcon= */ null),
                             Arrays.asList(mNewBob),
                             Arrays.asList(mIdpData),
-                            /* isAutoReauthn= */ false,
                             /* newAccounts= */ Collections.EMPTY_LIST);
                 });
         pollUiThread(() -> getBottomSheetState() == mExpectedSheetState);
@@ -214,10 +221,12 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
         runOnUiThreadBlocking(
                 () -> {
                     mAccountSelection.showAccounts(
-                            EXAMPLE_ETLD_PLUS_ONE,
+                            new RelyingPartyData(
+                                    EXAMPLE_ETLD_PLUS_ONE,
+                                    /* iframeForDisplay= */ "",
+                                    /* rpIcon= */ null),
                             Arrays.asList(mReturningAna, mNewBob),
                             Arrays.asList(mIdpData),
-                            /* isAutoReauthn= */ false,
                             /* newAccounts= */ Collections.EMPTY_LIST);
                 });
         waitForEvent(mMockBridge).onDismissed(IdentityRequestDialogDismissReason.OTHER);
@@ -237,7 +246,10 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
         runOnUiThreadBlocking(
                 () -> {
                     mAccountSelection.showFailureDialog(
-                            EXAMPLE_ETLD_PLUS_ONE,
+                            new RelyingPartyData(
+                                    EXAMPLE_ETLD_PLUS_ONE,
+                                    /* iframeForDisplay= */ "",
+                                    /* rpIcon= */ null),
                             TEST_ETLD_PLUS_ONE_2,
                             IDP_METADATA,
                             RpContext.SIGN_IN);
@@ -256,7 +268,10 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
         runOnUiThreadBlocking(
                 () -> {
                     mAccountSelection.showFailureDialog(
-                            EXAMPLE_ETLD_PLUS_ONE,
+                            new RelyingPartyData(
+                                    EXAMPLE_ETLD_PLUS_ONE,
+                                    /* iframeForDisplay= */ "",
+                                    /* rpIcon= */ null),
                             TEST_ETLD_PLUS_ONE_2,
                             IDP_METADATA,
                             RpContext.SIGN_IN);
@@ -360,10 +375,12 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
         runOnUiThreadBlocking(
                 () -> {
                     mAccountSelection.showAccounts(
-                            EXAMPLE_ETLD_PLUS_ONE,
+                            new RelyingPartyData(
+                                    EXAMPLE_ETLD_PLUS_ONE,
+                                    /* iframeForDisplay= */ "",
+                                    /* rpIcon= */ null),
                             Arrays.asList(mNewBobWithAddAccount, mReturningAnaWithAddAccount),
                             Arrays.asList(mIdpDataWithAddAccount),
-                            /* isAutoReauthn= */ false,
                             /* newAccounts= */ Collections.EMPTY_LIST);
                     mAccountSelection.getMediator().setComponentShowTime(-1000);
                 });
@@ -373,14 +390,15 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
         assertNotNull(contentView);
 
         RecyclerView accountsList = contentView.findViewById(R.id.sheet_item_list);
-        assertEquals(3, accountsList.getChildCount());
+        int expectedChildCount = mRpMode == RpMode.ACTIVE ? 3 : 4;
+        assertEquals(expectedChildCount, accountsList.getChildCount());
         assertEquals(
-                AccountSelectionProperties.ITEM_TYPE_ADD_ACCOUNT,
-                accountsList.getAdapter().getItemViewType(2));
+                AccountSelectionProperties.ITEM_TYPE_LOGIN,
+                accountsList.getAdapter().getItemViewType(expectedChildCount - 1));
 
         // Close the use other account CCT when it is opened.
         doAnswer(
-                        new Answer<Void>() {
+                        new Answer<>() {
                             @Override
                             public Void answer(InvocationOnMock invocation) {
                                 mAccountSelection
@@ -395,7 +413,7 @@ public class AccountSelectionIntegrationTest extends AccountSelectionIntegration
         // Click "Use a different account".
         runOnUiThreadBlocking(
                 () -> {
-                    accountsList.getChildAt(2).performClick();
+                    accountsList.getChildAt(expectedChildCount - 1).performClick();
                 });
 
         // Verify that account chooser remains open.

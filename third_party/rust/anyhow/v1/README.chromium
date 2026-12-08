@@ -1,10 +1,11 @@
 Name: anyhow
 URL: https://crates.io/crates/anyhow
-Version: 1.0.95
-Revision: 48be1caa24fa65467aaa8071eb698542e4fa1d43
+Version: 1.0.102
+Revision: 5c657b32522023a9f7ef883fb08582fd8e656b1a
+Update Mechanism: Manual (https://crbug.com/449898466)
 License: Apache-2.0
-License File: //third_party/rust/chromium_crates_io/vendor/anyhow-1.0.95/LICENSE-APACHE
-Shipped: no
-Security Critical: no
+License File: //third_party/rust/chromium_crates_io/vendor/anyhow-v1/LICENSE-APACHE
+Shipped: yes
+Security Critical: yes
 
 Description: Flexible concrete Error type built on std::error::Error

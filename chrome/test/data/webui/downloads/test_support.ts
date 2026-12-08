@@ -4,7 +4,6 @@
 
 import type {IconLoader, MojomData, PageHandlerInterface, PageRemote} from 'chrome://downloads/downloads.js';
 import {DangerType, PageCallbackRouter, SafeBrowsingState, State, TailoredWarningType} from 'chrome://downloads/downloads.js';
-import {stringToMojoString16, stringToMojoUrl} from 'chrome://resources/js/mojo_type_util.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 
 export class TestDownloadsProxy {
@@ -124,7 +123,6 @@ export class TestIconLoader extends TestBrowserProxy implements IconLoader {
 export function createDownload(config?: Partial<MojomData>): MojomData {
   return Object.assign(
       {
-        accountEmail: '',
         byExtId: '',
         byExtName: '',
         dangerType: DangerType.kNoApplicableDangerType,
@@ -153,10 +151,8 @@ export function createDownload(config?: Partial<MojomData>): MojomData {
         tailoredWarningType:
             TailoredWarningType.kNoApplicableTailoredWarningType,
         total: -1,
-        url: stringToMojoUrl('http://permission.site'),
-        displayUrl: stringToMojoString16('http://permission.site'),
-        referrerUrl: stringToMojoUrl('http://permission.site'),
-        displayReferrerUrl: stringToMojoString16('http://permission.site'),
+        url: 'http://permission.site',
+        displayInitiatorOrigin: 'http://permission.site',
         safeBrowsingState: SafeBrowsingState.kStandardProtection,
         hasSafeBrowsingVerdict: true,
       },

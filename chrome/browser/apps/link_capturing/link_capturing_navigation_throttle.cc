@@ -9,9 +9,8 @@
 #include "base/memory/ptr_util.h"
 #include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
-#include "base/types/cxx23_to_underlying.h"
 #include "chrome/browser/apps/link_capturing/link_capturing_tab_data.h"
-#include "chrome/browser/preloading/prefetch/no_state_prefetch/chrome_no_state_prefetch_contents_delegate.h"  // nogncheck https://crbug.com/1474116
+#include "chrome/browser/preloading/prefetch/no_state_prefetch/chrome_no_state_prefetch_contents_delegate.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"  // nogncheck https://crbug.com/1474116
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"  // nogncheck https://crbug.com/1474116
 #include "chrome/browser/profiles/profile.h"
@@ -27,6 +26,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/common/constants.h"
+#include "third_party/blink/public/mojom/loader/referrer.mojom.h"
 #include "url/origin.h"
 
 namespace apps {
@@ -78,19 +78,6 @@ bool IsNavigateFromNonFormNonContextMenuLink(
          !navigation_handle->WasStartedFromContextMenu();
 }
 
-bool IsNavigationUserInitiated(content::NavigationHandle* handle) {
-  switch (handle->GetNavigationInitiatorActivationAndAdStatus()) {
-    case blink::mojom::NavigationInitiatorActivationAndAdStatus::
-        kDidNotStartWithTransientActivation:
-      return false;
-    case blink::mojom::NavigationInitiatorActivationAndAdStatus::
-        kStartedWithTransientActivationFromNonAd:
-    case blink::mojom::NavigationInitiatorActivationAndAdStatus::
-        kStartedWithTransientActivationFromAd:
-      return true;
-  }
-}
-
 }  // namespace
 
 bool LinkCapturingNavigationThrottle::IsCapturableLinkNavigation(
@@ -121,7 +108,7 @@ bool LinkCapturingNavigationThrottle::IsCapturableLinkNavigation(
     return false;
   }
 
-  if (base::to_underlying(ui::PageTransitionGetQualifier(page_transition)) !=
+  if (std::to_underlying(ui::PageTransitionGetQualifier(page_transition)) !=
       0) {
     // Qualifiers indicate that this navigation was the result of a click on a
     // forward/back button, or typing in the URL bar. Don't handle any of those
@@ -149,20 +136,19 @@ bool LinkCapturingNavigationThrottle::
          // This can be used for user clicked buttons as well as redirects.
          // Check whether the action was in the context of a user activation to
          // distinguish redirects from click event handlers.
-         !IsNavigationUserInitiated(handle);
+         !handle->StartedWithTransientActivation();
 }
 
 LinkCapturingNavigationThrottle::Delegate::~Delegate() = default;
 
 // static
-std::unique_ptr<content::NavigationThrottle>
-LinkCapturingNavigationThrottle::MaybeCreate(
-    content::NavigationHandle* handle,
+bool LinkCapturingNavigationThrottle::MaybeCreateAndAdd(
+    content::NavigationThrottleRegistry& registry,
     std::unique_ptr<Delegate> delegate) {
   // If the reimplementation params of the link capturing feature flag is
   // enabled for all navigations, turn off the "old" link capturing behavior.
   if (features::IsNavigationCapturingReimplEnabled()) {
-    return nullptr;
+    return false;
   }
 
   // Don't handle navigations in subframes or main frames that are in a nested
@@ -172,25 +158,26 @@ LinkCapturingNavigationThrottle::MaybeCreate(
   // prerender, the prerender-activating navigation doesn't run throttles so we
   // must cancel it during initial loading to get a standard (non-prerendering)
   // navigation at link-click-time.
-  if (!handle->IsInOutermostMainFrame()) {
-    return nullptr;
+  content::NavigationHandle& handle = registry.GetNavigationHandle();
+  if (!handle.IsInOutermostMainFrame()) {
+    return false;
   }
 
-  content::WebContents* web_contents = handle->GetWebContents();
+  content::WebContents* web_contents = handle.GetWebContents();
   if (prerender::ChromeNoStatePrefetchContentsDelegate::FromWebContents(
           web_contents) != nullptr) {
-    return nullptr;
+    return false;
   }
 
-  if (delegate->ShouldCancelThrottleCreation(handle)) {
-    return nullptr;
+  if (delegate->ShouldCancelThrottleCreation(registry)) {
+    return false;
   }
 
   // If there is no browser attached to this web-contents yet, this was a
   // middle-mouse-click action, which should not be captured.
   // TODO(crbug.com/40279479): Find a better way to detect middle-clicks.
   if (chrome::FindBrowserWithTab(web_contents) == nullptr) {
-    return nullptr;
+    return false;
   }
 
   // Never link capture links that open in a popup window. Popups are closely
@@ -200,11 +187,12 @@ LinkCapturingNavigationThrottle::MaybeCreate(
       GetLinkCapturingSourceDisposition(web_contents);
   if (disposition == WindowOpenDisposition::NEW_POPUP &&
       !web_contents->GetLastCommittedURL().is_valid()) {
-    return nullptr;
+    return false;
   }
 
-  return base::WrapUnique(
-      new LinkCapturingNavigationThrottle(handle, std::move(delegate)));
+  registry.AddThrottle(base::WrapUnique(
+      new LinkCapturingNavigationThrottle(registry, std::move(delegate))));
+  return true;
 }
 
 LinkCapturingNavigationThrottle::LaunchCallbackForTesting&
@@ -239,7 +227,7 @@ bool LinkCapturingNavigationThrottle::IsGoogleRedirectorUrl(const GURL& url) {
     return false;
   }
 
-  return url.path_piece() == "/url" && url.has_query();
+  return url.path() == "/url" && url.has_query();
 }
 
 // If the previous url and current url are not the same (AKA a redirection),
@@ -368,9 +356,8 @@ ThrottleCheckResult LinkCapturingNavigationThrottle::HandleRequest() {
 }
 
 LinkCapturingNavigationThrottle::LinkCapturingNavigationThrottle(
-    content::NavigationHandle* navigation_handle,
+    content::NavigationThrottleRegistry& registry,
     std::unique_ptr<Delegate> delegate)
-    : content::NavigationThrottle(navigation_handle),
-      delegate_(std::move(delegate)) {}
+    : content::NavigationThrottle(registry), delegate_(std::move(delegate)) {}
 
 }  // namespace apps

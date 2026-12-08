@@ -851,16 +851,6 @@ void GetBooleanv(GLenum pname,
   }
 }
 
-void GetBooleani_v(GLenum pname,
-                   GLuint index,
-                   uint32_t data_shm_id,
-                   uint32_t data_shm_offset) {
-  gles2::cmds::GetBooleani_v* c = GetCmdSpace<gles2::cmds::GetBooleani_v>();
-  if (c) {
-    c->Init(pname, index, data_shm_id, data_shm_offset);
-  }
-}
-
 void GetBufferParameteri64v(GLenum target,
                             GLenum pname,
                             uint32_t params_shm_id,
@@ -2521,136 +2511,6 @@ void FramebufferParameteri(GLenum target, GLenum pname, GLint param) {
   }
 }
 
-void BindImageTexture(GLuint unit,
-                      GLuint texture,
-                      GLint level,
-                      GLboolean layered,
-                      GLint layer,
-                      GLenum access,
-                      GLenum format) {
-  gles2::cmds::BindImageTexture* c =
-      GetCmdSpace<gles2::cmds::BindImageTexture>();
-  if (c) {
-    c->Init(unit, texture, level, layered, layer, access, format);
-  }
-}
-
-void DispatchCompute(GLuint num_groups_x,
-                     GLuint num_groups_y,
-                     GLuint num_groups_z) {
-  gles2::cmds::DispatchCompute* c = GetCmdSpace<gles2::cmds::DispatchCompute>();
-  if (c) {
-    c->Init(num_groups_x, num_groups_y, num_groups_z);
-  }
-}
-
-void DispatchComputeIndirect(GLintptr offset) {
-  gles2::cmds::DispatchComputeIndirect* c =
-      GetCmdSpace<gles2::cmds::DispatchComputeIndirect>();
-  if (c) {
-    c->Init(offset);
-  }
-}
-
-void DrawArraysIndirect(GLenum mode, GLuint offset) {
-  gles2::cmds::DrawArraysIndirect* c =
-      GetCmdSpace<gles2::cmds::DrawArraysIndirect>();
-  if (c) {
-    c->Init(mode, offset);
-  }
-}
-
-void DrawElementsIndirect(GLenum mode, GLenum type, GLuint offset) {
-  gles2::cmds::DrawElementsIndirect* c =
-      GetCmdSpace<gles2::cmds::DrawElementsIndirect>();
-  if (c) {
-    c->Init(mode, type, offset);
-  }
-}
-
-void GetProgramInterfaceiv(GLuint program,
-                           GLenum program_interface,
-                           GLenum pname,
-                           uint32_t params_shm_id,
-                           uint32_t params_shm_offset) {
-  gles2::cmds::GetProgramInterfaceiv* c =
-      GetCmdSpace<gles2::cmds::GetProgramInterfaceiv>();
-  if (c) {
-    c->Init(program, program_interface, pname, params_shm_id,
-            params_shm_offset);
-  }
-}
-
-void GetProgramResourceIndex(GLuint program,
-                             GLenum program_interface,
-                             uint32_t name_bucket_id,
-                             uint32_t index_shm_id,
-                             uint32_t index_shm_offset) {
-  gles2::cmds::GetProgramResourceIndex* c =
-      GetCmdSpace<gles2::cmds::GetProgramResourceIndex>();
-  if (c) {
-    c->Init(program, program_interface, name_bucket_id, index_shm_id,
-            index_shm_offset);
-  }
-}
-
-void GetProgramResourceName(GLuint program,
-                            GLenum program_interface,
-                            GLuint index,
-                            uint32_t name_bucket_id,
-                            uint32_t result_shm_id,
-                            uint32_t result_shm_offset) {
-  gles2::cmds::GetProgramResourceName* c =
-      GetCmdSpace<gles2::cmds::GetProgramResourceName>();
-  if (c) {
-    c->Init(program, program_interface, index, name_bucket_id, result_shm_id,
-            result_shm_offset);
-  }
-}
-
-void GetProgramResourceiv(GLuint program,
-                          GLenum program_interface,
-                          GLuint index,
-                          uint32_t props_bucket_id,
-                          uint32_t params_shm_id,
-                          uint32_t params_shm_offset) {
-  gles2::cmds::GetProgramResourceiv* c =
-      GetCmdSpace<gles2::cmds::GetProgramResourceiv>();
-  if (c) {
-    c->Init(program, program_interface, index, props_bucket_id, params_shm_id,
-            params_shm_offset);
-  }
-}
-
-void GetProgramResourceLocation(GLuint program,
-                                GLenum program_interface,
-                                uint32_t name_bucket_id,
-                                uint32_t location_shm_id,
-                                uint32_t location_shm_offset) {
-  gles2::cmds::GetProgramResourceLocation* c =
-      GetCmdSpace<gles2::cmds::GetProgramResourceLocation>();
-  if (c) {
-    c->Init(program, program_interface, name_bucket_id, location_shm_id,
-            location_shm_offset);
-  }
-}
-
-void MemoryBarrierEXT(GLbitfield barriers) {
-  gles2::cmds::MemoryBarrierEXT* c =
-      GetCmdSpace<gles2::cmds::MemoryBarrierEXT>();
-  if (c) {
-    c->Init(barriers);
-  }
-}
-
-void MemoryBarrierByRegion(GLbitfield barriers) {
-  gles2::cmds::MemoryBarrierByRegion* c =
-      GetCmdSpace<gles2::cmds::MemoryBarrierByRegion>();
-  if (c) {
-    c->Init(barriers);
-  }
-}
-
 void GetMaxValueInBufferCHROMIUM(GLuint buffer_id,
                                  GLsizei count,
                                  GLenum type,
@@ -2989,32 +2849,6 @@ void GetFragDataIndexEXT(GLuint program,
   }
 }
 
-void InitializeDiscardableTextureCHROMIUM(GLuint texture_id,
-                                          uint32_t shm_id,
-                                          uint32_t shm_offset) {
-  gles2::cmds::InitializeDiscardableTextureCHROMIUM* c =
-      GetCmdSpace<gles2::cmds::InitializeDiscardableTextureCHROMIUM>();
-  if (c) {
-    c->Init(texture_id, shm_id, shm_offset);
-  }
-}
-
-void UnlockDiscardableTextureCHROMIUM(GLuint texture_id) {
-  gles2::cmds::UnlockDiscardableTextureCHROMIUM* c =
-      GetCmdSpace<gles2::cmds::UnlockDiscardableTextureCHROMIUM>();
-  if (c) {
-    c->Init(texture_id);
-  }
-}
-
-void LockDiscardableTextureCHROMIUM(GLuint texture_id) {
-  gles2::cmds::LockDiscardableTextureCHROMIUM* c =
-      GetCmdSpace<gles2::cmds::LockDiscardableTextureCHROMIUM>();
-  if (c) {
-    c->Init(texture_id);
-  }
-}
-
 void WindowRectanglesEXTImmediate(GLenum mode,
                                   GLsizei count,
                                   const GLint* box) {
@@ -3137,7 +2971,7 @@ void CopySharedImageToTextureINTERNALImmediate(GLuint texture,
                                                GLint src_y,
                                                GLsizei width,
                                                GLsizei height,
-                                               GLboolean flip_y,
+                                               GLboolean is_dst_origin_top_left,
                                                const GLbyte* src_mailbox) {
   const uint32_t size =
       gles2::cmds::CopySharedImageToTextureINTERNALImmediate::ComputeSize();
@@ -3146,7 +2980,7 @@ void CopySharedImageToTextureINTERNALImmediate(GLuint texture,
           gles2::cmds::CopySharedImageToTextureINTERNALImmediate>(size);
   if (c) {
     c->Init(texture, target, internal_format, type, src_x, src_y, width, height,
-            flip_y, src_mailbox);
+            is_dst_origin_top_left, src_mailbox);
   }
 }
 
@@ -3277,22 +3111,24 @@ void ProvokingVertexANGLE(GLenum provokeMode) {
 }
 
 void FramebufferMemorylessPixelLocalStorageANGLE(GLint plane,
-                                                 GLenum internalformat) {
+                                                 GLenum internalformat,
+                                                 GLbitfield usage) {
   gles2::cmds::FramebufferMemorylessPixelLocalStorageANGLE* c =
       GetCmdSpace<gles2::cmds::FramebufferMemorylessPixelLocalStorageANGLE>();
   if (c) {
-    c->Init(plane, internalformat);
+    c->Init(plane, internalformat, usage);
   }
 }
 
 void FramebufferTexturePixelLocalStorageANGLE(GLint plane,
                                               GLuint backingtexture,
                                               GLint level,
-                                              GLint layer) {
+                                              GLint layer,
+                                              GLbitfield usage) {
   gles2::cmds::FramebufferTexturePixelLocalStorageANGLE* c =
       GetCmdSpace<gles2::cmds::FramebufferTexturePixelLocalStorageANGLE>();
   if (c) {
-    c->Init(plane, backingtexture, level, layer);
+    c->Init(plane, backingtexture, level, layer, usage);
   }
 }
 
@@ -3352,6 +3188,14 @@ void EndPixelLocalStorageANGLEImmediate(GLsizei count, const GLenum* storeops) {
           gles2::cmds::EndPixelLocalStorageANGLEImmediate>(size);
   if (c) {
     c->Init(count, storeops);
+  }
+}
+
+void EndPixelLocalStorageImplicitANGLE() {
+  gles2::cmds::EndPixelLocalStorageImplicitANGLE* c =
+      GetCmdSpace<gles2::cmds::EndPixelLocalStorageImplicitANGLE>();
+  if (c) {
+    c->Init();
   }
 }
 

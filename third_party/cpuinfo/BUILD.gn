@@ -18,6 +18,12 @@ config("cpuinfo_config") {
     # For clog.c.
     "-Wno-unused-result",
 
+    # For src/src/arm/windows/init-by-logical-sys-info.c.
+    "-Wno-tautological-pointer-compare",
+
+    # For src/src/arm/linux/chipset.c.
+    "-Wno-logical-op-parentheses",
+
     # A lot of locations.
     "-Wno-unused-function",
   ]
@@ -98,11 +104,16 @@ source_set("cpu_specific") {
     ]
   }
 
-  if (current_cpu == "arm" || current_cpu == "arm64") {
+  if (current_cpu == "arm" || current_cpu == "arm64" ||
+      current_cpu == "arm64e") {
     sources = [
       "src/src/arm/cache.c",
       "src/src/arm/uarch.c",
     ]
+  }
+
+  if (current_cpu == "riscv64") {
+    sources = [ "src/src/riscv/uarch.c" ]
   }
 
   # Because "init.c" is reused again, but only has sources in the corresponding
@@ -172,6 +183,14 @@ source_set("cpu_and_os_specific") {
     ]
   }
 
+  if ((is_linux || is_chromeos) && current_cpu == "riscv64") {
+    sources = [
+      "src/src/riscv/linux/init.c",
+      "src/src/riscv/linux/riscv-hw.c",
+      "src/src/riscv/linux/riscv-isa.c",
+    ]
+  }
+
   if (is_android && (current_cpu == "arm" || current_cpu == "arm64")) {
     sources = [
       "src/src/arm/android/properties.c",
@@ -184,7 +203,7 @@ source_set("cpu_and_os_specific") {
       "src/src/arm/linux/midr.c",
     ]
 
-    if (current_cpu == "arm64") {
+    if (current_cpu == "arm64" || current_cpu == "arm64e") {
       sources += [ "src/src/arm/linux/aarch64-isa.c" ]
     } else {
       sources += [ "src/src/arm/linux/aarch32-isa.c" ]
@@ -213,7 +232,8 @@ source_set("cpu_and_os_specific") {
     sources = [ "src/src/x86/mach/init.c" ]
   }
 
-  if ((is_mac || is_ios) && (current_cpu == "arm" || current_cpu == "arm64")) {
+  if ((is_mac || is_ios) && (current_cpu == "arm" || current_cpu == "arm64" ||
+                             current_cpu == "arm64e")) {
     sources = [ "src/src/arm/mach/init.c" ]
   }
 

@@ -4,15 +4,16 @@
 
 package org.chromium.chrome.browser.bookmarks;
 
-import static org.chromium.components.browser_ui.widget.BrowserUiListMenuUtils.buildMenuListItem;
+import static org.chromium.build.NullUtil.assumeNonNull;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeBookmarksUrl;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNonNativeBookmarksUrl;
+import static org.chromium.components.browser_ui.widget.ListItemBuilder.buildSimpleMenuItem;
 
 import android.app.Activity;
 import android.content.Context;
 import android.text.TextUtils;
 
 import androidx.annotation.DrawableRes;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 import androidx.lifecycle.LifecycleOwner;
@@ -23,8 +24,12 @@ import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
 import org.chromium.base.ObserverList;
 import org.chromium.base.metrics.RecordUserAction;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.OneshotSupplierImpl;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.task.TaskTraits;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.bookmarks.BookmarkListEntry.ViewType;
 import org.chromium.chrome.browser.bookmarks.BookmarkMetrics.BookmarkManagerFilter;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.BookmarkRowDisplayPref;
@@ -33,20 +38,27 @@ import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.Observer;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiState.BookmarkUiMode;
 import org.chromium.chrome.browser.bookmarks.ImprovedBookmarkRow.Location;
 import org.chromium.chrome.browser.bookmarks.ImprovedBookmarkRowProperties.ImageVisibility;
+import org.chromium.chrome.browser.bookmarks.bar.BookmarkBarUtils;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.partnerbookmarks.PartnerBookmarksReader;
+import org.chromium.chrome.browser.price_tracking.PriceDropNotificationManager;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.sync.ui.bookmark_batch_upload_card.BookmarkBatchUploadCardCoordinator;
+import org.chromium.chrome.browser.sync.ui.batch_upload_card.BatchUploadCardCoordinator;
+import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.SnackbarController;
 import org.chromium.chrome.browser.ui.native_page.BasicNativePage;
 import org.chromium.components.bookmarks.BookmarkId;
 import org.chromium.components.bookmarks.BookmarkItem;
 import org.chromium.components.bookmarks.BookmarkType;
 import org.chromium.components.browser_ui.widget.BrowserUiListMenuUtils;
+import org.chromium.components.browser_ui.widget.ListItemBuilder;
 import org.chromium.components.browser_ui.widget.dragreorder.DragReorderableRecyclerViewAdapter;
-import org.chromium.components.browser_ui.widget.dragreorder.DragReorderableRecyclerViewAdapter.DragListener;
-import org.chromium.components.browser_ui.widget.dragreorder.DragReorderableRecyclerViewAdapter.DraggabilityProvider;
 import org.chromium.components.browser_ui.widget.dragreorder.DragStateDelegate;
+import org.chromium.components.browser_ui.widget.dragreorder.DragTouchHandler;
+import org.chromium.components.browser_ui.widget.dragreorder.DragTouchHandler.DragListener;
+import org.chromium.components.browser_ui.widget.dragreorder.DragTouchHandler.DraggabilityProvider;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectableListLayout;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelegate;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelegate.SelectionObserver;
@@ -54,10 +66,12 @@ import org.chromium.components.commerce.core.CommerceFeatureUtils;
 import org.chromium.components.commerce.core.CommerceSubscription;
 import org.chromium.components.commerce.core.ShoppingService;
 import org.chromium.components.commerce.core.SubscriptionsObserver;
-import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.power_bookmarks.PowerBookmarkMeta;
 import org.chromium.components.power_bookmarks.PowerBookmarkType;
 import org.chromium.ui.accessibility.AccessibilityState;
+import org.chromium.ui.base.Clipboard;
+import org.chromium.ui.base.DeviceFormFactor;
+import org.chromium.ui.base.DeviceInput;
 import org.chromium.ui.listmenu.ListMenu;
 import org.chromium.ui.listmenu.ListMenuItemProperties;
 import org.chromium.ui.modaldialog.ModalDialogManager;
@@ -65,18 +79,21 @@ import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
 import org.chromium.ui.modelutil.PropertyModel;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.Stack;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /** Responsible for BookmarkManager business logic. */
 // TODO(crbug.com/40256938): Remove BookmarkDelegate if possible.
+@NullMarked
 class BookmarkManagerMediator
         implements BookmarkDelegate, PartnerBookmarksReader.FaviconUpdateObserver {
     private static final int PROMO_MAX_INDEX = 1;
@@ -89,6 +106,7 @@ class BookmarkManagerMediator
         private BookmarkDelegate mBookmarkDelegate;
         private SelectionDelegate<BookmarkId> mSelectionDelegate;
 
+        @Initializer
         void onBookmarkDelegateInitialized(BookmarkDelegate delegate) {
             mBookmarkDelegate = delegate;
             mSelectionDelegate = delegate.getSelectionDelegate();
@@ -129,12 +147,24 @@ class BookmarkManagerMediator
                     clearHighlight();
 
                     BookmarkId id = node.getId();
-                    if (getCurrentUiMode() == BookmarkUiMode.FOLDER) {
+                    boolean isTabletSearch =
+                            DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)
+                                    && !TextUtils.isEmpty(getCurrentSearchText());
+
+                    if (getCurrentUiMode() == BookmarkUiMode.SEARCHING || isTabletSearch) {
+                        // We cannot rely on removing the specific list item that corresponds to the
+                        // removed node because the node might be a parent with children also shown
+                        // in the list.
+                        mPendingRefresh.post();
+                    } else if (getCurrentUiMode() == BookmarkUiMode.FOLDER) {
                         // If the folder is removed in folder mode, show the parent folder or falls
                         // back to all bookmarks mode.
                         if (Objects.equals(id, getCurrentFolderId())) {
                             if (mBookmarkModel.getTopLevelFolderIds().contains(id)) {
-                                openFolder(mBookmarkModel.getDefaultFolderViewLocation());
+                                BookmarkId defaultFolder =
+                                        mBookmarkModel.getDefaultFolderViewLocation();
+                                assumeNonNull(defaultFolder);
+                                openFolder(defaultFolder);
                             } else {
                                 openFolder(parent.getId());
                             }
@@ -155,17 +185,10 @@ class BookmarkManagerMediator
                                 // Update the batch upload card (in case of refresh() is not called)
                                 // to reflect the right number of the
                                 // local bookmarks.
-                                if (mBookmarkBatchUploadCardCoordinator != null) {
-                                    mBookmarkBatchUploadCardCoordinator
-                                            .immediatelyHideBatchUploadCardAndUpdateItsVisibility();
-                                }
+                                mBatchUploadCardCoordinator
+                                        .immediatelyHideBatchUploadCardAndUpdateItsVisibility();
                             }
                         }
-                    } else if (getCurrentUiMode() == BookmarkUiMode.SEARCHING) {
-                        // We cannot rely on removing the specific list item that corresponds to the
-                        // removed node because the node might be a parent with children also shown
-                        // in the list.
-                        mPendingRefresh.post();
                     }
                 }
 
@@ -193,20 +216,19 @@ class BookmarkManagerMediator
                 }
             };
 
-    private final Stack<BookmarkUiState> mStateStack =
-            new Stack<>() {
+    private final Deque<BookmarkUiState> mStateStack =
+            new ArrayDeque<>() {
                 @Override
-                public BookmarkUiState push(BookmarkUiState item) {
+                public void addLast(BookmarkUiState item) {
                     // The back press state depends on the size of stack. So push/pop item first in
                     // order to keep the size update-to-date.
-                    var state = super.push(item);
+                    super.addLast(item);
                     onBackPressStateChanged();
-                    return state;
                 }
 
                 @Override
-                public synchronized BookmarkUiState pop() {
-                    var state = super.pop();
+                public synchronized BookmarkUiState removeLast() {
+                    var state = super.removeLast();
                     onBackPressStateChanged();
                     return state;
                 }
@@ -218,22 +240,23 @@ class BookmarkManagerMediator
                 public void onDestroy() {
                     removeUiObserver(mBookmarkUiObserver);
                     getSelectionDelegate().removeObserver(mSelectionObserver);
-                    if (mPromoHeaderManager != null) {
-                        mPromoHeaderManager.destroy();
-                    }
                 }
 
                 @Override
-                public void onFolderStateSet(BookmarkId folder) {
+                public void onFolderStateSet(@Nullable BookmarkId folder) {
                     clearHighlight();
 
                     mDragReorderableRecyclerViewAdapter.enableDrag();
 
+                    BookmarkId currentId = assumeNonNull(getCurrentFolderId());
                     setBookmarks(
                             mBookmarkQueryHandler.buildBookmarkListForParent(
-                                    getCurrentFolderId(), mCurrentPowerFilter));
+                                    currentId, mCurrentPowerFilter));
                     setSearchTextAndUpdateButtonVisibility("");
                     clearSearchBoxFocus();
+                    if (!mIsExitingSearch) {
+                        maybeAutoFocusSearchBox();
+                    }
                 }
             };
 
@@ -252,7 +275,7 @@ class BookmarkManagerMediator
     private final DragListener mDragListener =
             new DragListener() {
                 @Override
-                public void onSwap() {
+                public void onSwap(int targetIndex) {
                     mIsBookmarkModelReorderingInProgress = true;
                     try {
                         setOrder();
@@ -273,7 +296,7 @@ class BookmarkManagerMediator
                 public boolean isPassivelyDraggable(PropertyModel propertyModel) {
                     BookmarkListEntry bookmarkListEntry =
                             propertyModel.get(BookmarkManagerProperties.BOOKMARK_LIST_ENTRY);
-                    BookmarkItem bookmarkItem = bookmarkListEntry.getBookmarkItem();
+                    BookmarkItem bookmarkItem = assumeNonNull(bookmarkListEntry.getBookmarkItem());
                     return bookmarkItem.isReorderable();
                 }
             };
@@ -284,23 +307,11 @@ class BookmarkManagerMediator
                 public void onBookmarkRowDisplayPrefChanged(
                         @BookmarkRowDisplayPref int displayPref) {
                     refresh();
-
-                    if (AccessibilityState.isTouchExplorationEnabled()) {
-                        mRecyclerView.announceForAccessibility(
-                                mBookmarkUiPrefs.getViewOptionsAccessibilityAnnouncementText(
-                                        mContext, displayPref));
-                    }
                 }
 
                 @Override
                 public void onBookmarkRowSortOrderChanged(@BookmarkRowSortOrder int sortOrder) {
                     refresh();
-
-                    if (AccessibilityState.isTouchExplorationEnabled()) {
-                        mRecyclerView.announceForAccessibility(
-                                mBookmarkUiPrefs.getSortOrderAccessibilityAnnouncementText(
-                                        mContext, sortOrder));
-                    }
                 }
             };
 
@@ -359,11 +370,11 @@ class BookmarkManagerMediator
     // Owned by BookmarkManager(Coordinator).
     private final RecyclerView mRecyclerView;
     private final DragReorderableRecyclerViewAdapter mDragReorderableRecyclerViewAdapter;
+    private final DragTouchHandler mDragTouchHandler;
     // Whether we're showing in a dialog UI which is only true for phones.
     private final boolean mIsDialogUi;
-    private final ObservableSupplierImpl<Boolean> mBackPressStateSupplier;
+    private final SettableNonNullObservableSupplier<Boolean> mBackPressStateSupplier;
     private final Profile mProfile;
-    private final @Nullable BookmarkPromoHeader mPromoHeaderManager;
     private final BookmarkUndoController mBookmarkUndoController;
     private final BookmarkQueryHandler mBookmarkQueryHandler;
     private final ModelList mModelList;
@@ -379,22 +390,25 @@ class BookmarkManagerMediator
     private final PendingRunnable mPendingRefresh =
             new PendingRunnable(
                     TaskTraits.UI_DEFAULT, mCallbackController.makeCancelable(this::refresh));
-    private final BookmarkMoveSnackbarManager mBookmarkMoveSnackbarManager;
+    private final BookmarkManagerOpener mBookmarkManagerOpener;
+    private final PriceDropNotificationManager mPriceDropNotificationManager;
 
-    @Nullable private BookmarkBatchUploadCardCoordinator mBookmarkBatchUploadCardCoordinator;
+    private final BatchUploadCardCoordinator mBatchUploadCardCoordinator;
     // Whether this instance has been destroyed.
     private boolean mIsDestroyed;
-    private String mInitialUrl;
+    private boolean mIsExitingSearch;
+    private @Nullable String mInitialUrl;
     private boolean mFaviconsNeedRefresh;
-    private BasicNativePage mNativePage;
+    private @Nullable BasicNativePage mNativePage;
     // Keep track of the currently highlighted bookmark - used for "show in folder" action.
-    private BookmarkId mHighlightedBookmark;
+    private @Nullable BookmarkId mHighlightedBookmark;
     // If selection is currently enabled in the bookmarks manager.
     private boolean mIsSelectionEnabled;
     // Track if we're the source of bookmark model reordering so the event can be ignored.
     private boolean mIsBookmarkModelReorderingInProgress;
     // Whether the shopping feature is available and there are price-tracked bookmarks.
     private boolean mShoppingFilterAvailable;
+    private final Clipboard mClipboard;
 
     BookmarkManagerMediator(
             Activity activity,
@@ -406,8 +420,9 @@ class BookmarkManagerMediator
             SelectionDelegate<BookmarkId> selectionDelegate,
             RecyclerView recyclerView,
             DragReorderableRecyclerViewAdapter dragReorderableRecyclerViewAdapter,
+            DragTouchHandler dragTouchHandler,
             boolean isDialogUi,
-            ObservableSupplierImpl<Boolean> backPressStateSupplier,
+            SettableNonNullObservableSupplier<Boolean> backPressStateSupplier,
             Profile profile,
             BookmarkUndoController bookmarkUndoController,
             ModelList modelList,
@@ -418,7 +433,9 @@ class BookmarkManagerMediator
             SnackbarManager snackbarManager,
             BooleanSupplier canShowSigninPromo,
             Consumer<OnScrollListener> onScrollListenerConsumer,
-            BookmarkMoveSnackbarManager bookmarkMoveSnackbarManager) {
+            BookmarkManagerOpener bookmarkManagerOpener,
+            PriceDropNotificationManager priceDropNotificationManager,
+            Clipboard clipboard) {
         mContext = activity;
         mBookmarkModel = bookmarkModel;
         mBookmarkModel.addObserver(mBookmarkModelObserver);
@@ -426,13 +443,13 @@ class BookmarkManagerMediator
         mSelectableListLayout = selectableListLayout;
         mSelectableListLayout
                 .getHandleBackPressChangedSupplier()
-                .addObserver((x) -> onBackPressStateChanged());
+                .addSyncObserverAndPostIfNonNull((x) -> onBackPressStateChanged());
         mSelectionDelegate = selectionDelegate;
         mRecyclerView = recyclerView;
         mDragReorderableRecyclerViewAdapter = dragReorderableRecyclerViewAdapter;
-        mDragReorderableRecyclerViewAdapter.addDragListener(mDragListener);
-        mDragReorderableRecyclerViewAdapter.setLongPressDragDelegate(
-                () -> mDragStateDelegate.getDragActive());
+        mDragTouchHandler = dragTouchHandler;
+        mDragTouchHandler.addDragListener(mDragListener);
+        mDragTouchHandler.setLongPressDragDelegate(() -> mDragStateDelegate.getDragActive());
         mIsDialogUi = isDialogUi;
         mBackPressStateSupplier = backPressStateSupplier;
         mProfile = profile;
@@ -443,36 +460,41 @@ class BookmarkManagerMediator
         mBookmarkImageFetcher = bookmarkImageFetcher;
         mShoppingService = shoppingService;
         mSnackbarManager = snackbarManager;
+        mClipboard = clipboard;
         mCanShowSigninPromo = canShowSigninPromo;
-        if (ChromeFeatureList.isEnabled(ChromeFeatureList.UNO_PHASE_2_FOLLOW_UP)) {
-            mBookmarkBatchUploadCardCoordinator =
-                    new BookmarkBatchUploadCardCoordinator(
-                            activity,
-                            lifecycleOwner,
-                            modalDialogManager,
-                            mProfile.getOriginalProfile(),
-                            mSnackbarManager,
-                            this::updateBatchUploadCard);
-            mPromoHeaderManager = null;
-        } else {
-            mPromoHeaderManager =
-                    new BookmarkPromoHeader(
-                            mContext, mProfile.getOriginalProfile(), this::updateHeader);
-        }
+        OneshotSupplierImpl<SnackbarManager> snackbarManagerSupplierImpl =
+                new OneshotSupplierImpl<>();
+        snackbarManagerSupplierImpl.set(mSnackbarManager);
+        mBatchUploadCardCoordinator =
+                new BatchUploadCardCoordinator(
+                        activity,
+                        lifecycleOwner,
+                        modalDialogManager,
+                        mProfile.getOriginalProfile(),
+                        snackbarManagerSupplierImpl,
+                        this::updateBatchUploadCard,
+                        BatchUploadCardCoordinator.EntryPoint.BOOKMARK_MANAGER);
         mBookmarkUndoController = bookmarkUndoController;
-        mBookmarkMoveSnackbarManager = bookmarkMoveSnackbarManager;
-
+        mBookmarkManagerOpener = bookmarkManagerOpener;
+        mPriceDropNotificationManager = priceDropNotificationManager;
         if (CommerceFeatureUtils.isShoppingListEligible(mShoppingService)) {
             mShoppingService.addSubscriptionsObserver(mSubscriptionsObserver);
         }
 
         mBookmarkQueryHandler =
-                new ImprovedBookmarkQueryHandler(mBookmarkModel, bookmarkUiPrefs, mShoppingService);
+                new ImprovedBookmarkQueryHandler(
+                        mBookmarkModel,
+                        bookmarkUiPrefs,
+                        mShoppingService,
+                        /* rootFolderForceVisibleMask= */ BookmarkBarUtils
+                                        .isDeviceBookmarkBarCompatible(mContext)
+                                ? BookmarkNodeMaskBit.ACCOUNT_AND_LOCAL_BOOKMARK_BAR
+                                : BookmarkNodeMaskBit.NONE);
 
         onScrollListenerConsumer.accept(
                 new OnScrollListener() {
                     @Override
-                    public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                    public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
                         if (dy > 0) {
                             clearSearchBoxFocus();
                         }
@@ -522,9 +544,9 @@ class BookmarkManagerMediator
         mBookmarkUndoController.destroy();
         mBookmarkQueryHandler.destroy();
         mCallbackController.destroy();
+        mBatchUploadCardCoordinator.destroy();
 
         mBookmarkUiPrefs.removeObserver(mBookmarkUiPrefsObserver);
-        mBookmarkMoveSnackbarManager.destroy();
 
         if (mShoppingService != null
                 && CommerceFeatureUtils.isShoppingListEligible(mShoppingService)) {
@@ -539,29 +561,77 @@ class BookmarkManagerMediator
 
     void onAttachedToWindow() {
         mBookmarkUndoController.setEnabled(true);
+        maybeAutoFocusSearchBox();
+        // Immediately re-calculate and set the back press state
+        // upon attachment to ensure the supplier is not stale.
+        onBackPressStateChanged();
     }
 
     void onDetachedFromWindow() {
         mBookmarkUndoController.setEnabled(false);
+        // Explicitly disable the back press handler when the view is detached.
+        // This tells the BackPressManager to ignore this handler even if another
+        // component triggers an observer update in the background.
+        mBackPressStateSupplier.set(false);
     }
 
     /** See BookmarkManager(Coordinator)#onBackPressed. */
     boolean onBackPressed() {
         if (mIsDestroyed) return false;
 
-        // TODO(twellington): Replicate this behavior for other list UIs during unification.
         if (mSelectableListLayout.onBackPressed()) {
             return true;
         }
 
-        if (!mStateStack.empty()) {
-            mStateStack.pop();
-            if (!mStateStack.empty()) {
-                setState(mStateStack.pop());
+        // Selectable list layout is not handling back presses for this condition
+        // !mToolbar.isLargeScreenWithKeyboard(). That causes back press events not to be consumed.
+        // TODO(crbug.com/444674420): Unify back press logic under SelectableListLayout.
+        if (ChromeFeatureList.isEnabled(
+                        ChromeFeatureList.ENABLE_ESCAPE_HANDLING_FOR_SECONDARY_ACTIVITIES)
+                && DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)) {
+            String searchText = getCurrentSearchText();
+            if (!TextUtils.isEmpty(searchText)) {
+                onClearSearchTextRunnable();
+                return true;
+            }
+        }
+
+        if (!mStateStack.isEmpty()) {
+            mStateStack.removeLast();
+            if (!mStateStack.isEmpty()) {
+                setState(mStateStack.removeLast());
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Handles the "Escape" key press. - On tablets: Clears the search bar if it contains text. Does
+     * nothing otherwise. - On non-tablets: Behaves identically to a standard back press.
+     *
+     * @return True if the event was consumed, false otherwise.
+     */
+    boolean onEscapePressed() {
+        assert ChromeFeatureList.isEnabled(
+                        ChromeFeatureList.ENABLE_ESCAPE_HANDLING_FOR_SECONDARY_ACTIVITIES)
+                : "This path should only be reached when the feature flag is enabled.";
+
+        if (mIsDestroyed) return false;
+
+        if (DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)) {
+            // Escape ONLY clears the search filter. It does not navigate back.
+            String searchText = getCurrentSearchText();
+            if (!TextUtils.isEmpty(searchText)) {
+                onClearSearchTextRunnable();
+                return true;
+            }
+            // If search is empty on a tablet, Escape does nothing.
+            return false;
+        } else {
+            // Escape behaves exactly the same as the back button.
+            return onBackPressed();
+        }
     }
 
     void onPromoVisibilityChange() {
@@ -581,7 +651,7 @@ class BookmarkManagerMediator
         if (mBookmarkModel.isBookmarkModelLoaded()) {
             BookmarkUiState searchState = null;
             if (getCurrentUiMode() == BookmarkUiMode.SEARCHING) {
-                searchState = mStateStack.pop();
+                searchState = mStateStack.removeLast();
             }
 
             setState(BookmarkUiState.createStateFromUrl(url, mBookmarkModel));
@@ -592,12 +662,7 @@ class BookmarkManagerMediator
         }
     }
 
-    @Nullable
-    BookmarkPromoHeader getPromoHeaderManager() {
-        return mPromoHeaderManager;
-    }
-
-    BookmarkId getIdByPosition(int position) {
+    @Nullable BookmarkId getIdByPosition(int position) {
         BookmarkListEntry entry = getItemByPosition(position);
         if (entry == null || entry.getBookmarkItem() == null) return null;
         return entry.getBookmarkItem().getId();
@@ -614,10 +679,9 @@ class BookmarkManagerMediator
 
     public void setOrder() {
         assert !topLevelFoldersShowing() : "Cannot reorder top-level folders!";
-        assert getCurrentFolderId().getType() != BookmarkType.READING_LIST
-                : "Cannot reorder reading list!";
-        assert getCurrentFolderId().getType() != BookmarkType.PARTNER
-                : "Cannot reorder partner bookmarks!";
+        BookmarkId currentId = assumeNonNull(getCurrentFolderId());
+        assert currentId.getType() != BookmarkType.READING_LIST : "Cannot reorder reading list!";
+        assert currentId.getType() != BookmarkType.PARTNER : "Cannot reorder partner bookmarks!";
         assert getCurrentUiMode() == BookmarkUiMode.FOLDER
                 : "Can only reorder items from folder mode!";
 
@@ -627,15 +691,14 @@ class BookmarkManagerMediator
         // Get the new order for the IDs.
         List<Long> newOrder = new ArrayList<>(endIndex - startIndex + 1);
         for (int i = startIndex; i <= endIndex; i++) {
-            BookmarkItem bookmarkItem = getItemByPosition(i).getBookmarkItem();
-            // The parter bookmark folder is under "Mobile boomkmarks", but can't be reordered.
+            BookmarkItem bookmarkItem = assumeNonNull(getItemByPosition(i).getBookmarkItem());
+            // The partner bookmark folder is under "Mobile bookmarks", but can't be reordered.
             if (!bookmarkItem.isReorderable()) {
                 assert i == endIndex
                         : "Partner bookmarks should always be at the end of the list when mobile"
                                 + " bookmark children are re-ordered.";
                 continue;
             }
-            assert bookmarkItem != null;
             newOrder.add(bookmarkItem.getId().getId());
         }
         long[] newOrderArr = new long[newOrder.size()];
@@ -737,14 +800,14 @@ class BookmarkManagerMediator
 
         // Close bookmark UI. Keep the reading list page open.
         if (bookmark != null && bookmark.getType() != BookmarkType.READING_LIST) {
-            BookmarkUtils.finishActivityOnPhone(mContext);
+            mBookmarkManagerOpener.finishActivityOnPhone(mContext);
         }
     }
 
     @Override
     public void openBookmarksInNewTabs(List<BookmarkId> bookmarks, boolean incognito) {
         if (mBookmarkOpener.openBookmarksInNewTabs(bookmarks, incognito)) {
-            BookmarkUtils.finishActivityOnPhone(mContext);
+            mBookmarkManagerOpener.finishActivityOnPhone(mContext);
         }
     }
 
@@ -771,7 +834,8 @@ class BookmarkManagerMediator
 
     @Override
     public @BookmarkUiMode int getCurrentUiMode() {
-        return mStateStack.isEmpty() ? BookmarkUiMode.LOADING : mStateStack.peek().mUiMode;
+        BookmarkUiState state = mStateStack.peekLast();
+        return state == null ? BookmarkUiMode.LOADING : state.mUiMode;
     }
 
     @Override
@@ -794,11 +858,13 @@ class BookmarkManagerMediator
 
     void onEndSearch() {
         // Pop the search state off the stack.
-        mStateStack.pop();
+        mStateStack.removeLast();
 
         // Set the state back to the folder that was previously being viewed. Listeners will be
         // notified of the change and the list of bookmarks will be updated.
-        setState(mStateStack.pop());
+        mIsExitingSearch = true;
+        setState(mStateStack.removeLast());
+        mIsExitingSearch = false;
     }
 
     // PartnerBookmarksReader.FaviconUpdateObserver implementation.
@@ -844,9 +910,8 @@ class BookmarkManagerMediator
      */
     private void setState(BookmarkUiState state) {
         if (!state.isValid(mBookmarkModel)) {
-            state =
-                    BookmarkUiState.createFolderState(
-                            mBookmarkModel.getDefaultFolderViewLocation(), mBookmarkModel);
+            BookmarkId defaultFolder = assumeNonNull(mBookmarkModel.getDefaultFolderViewLocation());
+            state = BookmarkUiState.createFolderState(defaultFolder, mBookmarkModel);
         }
 
         @BookmarkUiMode int currentUiMode = getCurrentUiMode();
@@ -856,7 +921,7 @@ class BookmarkManagerMediator
         // The loading state is not persisted in history stack and once we have a valid state it
         // shall be removed.
         if (!mStateStack.isEmpty() && currentUiMode == BookmarkUiMode.LOADING) {
-            mStateStack.pop();
+            mStateStack.removeLast();
         }
 
         // TODO(crbug.com/40276748): Delete this empty search mechanism.
@@ -869,7 +934,7 @@ class BookmarkManagerMediator
         // one.
         if (currentUiMode == BookmarkUiMode.SEARCHING
                 && state.mUiMode == BookmarkUiMode.SEARCHING) {
-            mStateStack.pop();
+            mStateStack.removeLast();
         } else if (currentUiMode != BookmarkUiMode.SEARCHING
                 && state.mUiMode == BookmarkUiMode.SEARCHING) {
             // The initial state change to search should clear selection.
@@ -878,10 +943,10 @@ class BookmarkManagerMediator
 
         // Search states should only be the top most state. Back button should not restore them.
         if (currentUiMode == BookmarkUiMode.SEARCHING && state.mUiMode == BookmarkUiMode.FOLDER) {
-            mStateStack.pop();
+            mStateStack.removeLast();
         }
 
-        mStateStack.push(state);
+        mStateStack.addLast(state);
         notifyUi(state, preserveFolderBookmarksOnEmptySearch);
     }
 
@@ -893,17 +958,18 @@ class BookmarkManagerMediator
             // If a loading state is replaced by another loading state, do not notify this change.
             if (mNativePage != null) {
                 boolean replaceLastUrl =
-                        TextUtils.equals(mNativePage.getUrl(), UrlConstants.BOOKMARKS_URL)
+                        TextUtils.equals(mNativePage.getUrl(), getOriginalNonNativeBookmarksUrl())
                                 || TextUtils.equals(
-                                        mNativePage.getUrl(), UrlConstants.BOOKMARKS_NATIVE_URL);
+                                        mNativePage.getUrl(), getOriginalNativeBookmarksUrl());
                 mNativePage.onStateChange(state.mUrl, replaceLastUrl);
             }
         } else if (state.mUiMode == BookmarkUiMode.SEARCHING) {
             String searchText = getCurrentSearchText();
             if (!preserveFolderBookmarksOnEmptySearch || !TextUtils.isEmpty(searchText)) {
+                String trimmedText = searchText == null ? "" : searchText.trim();
                 setBookmarks(
                         mBookmarkQueryHandler.buildBookmarkListForSearch(
-                                searchText.trim(), mCurrentPowerFilter));
+                                trimmedText, mCurrentPowerFilter));
             }
         }
 
@@ -938,9 +1004,27 @@ class BookmarkManagerMediator
             mBackPressStateSupplier.set(false);
             return;
         }
-        mBackPressStateSupplier.set(
-                Boolean.TRUE.equals(mSelectableListLayout.getHandleBackPressChangedSupplier().get())
-                        || mStateStack.size() > 1);
+
+        // Condition 1: Is selection mode active?
+        boolean selectionActive =
+                Boolean.TRUE.equals(
+                        mSelectableListLayout.getHandleBackPressChangedSupplier().get());
+
+        // Condition 2: Can we navigate back in the folder stack?
+        boolean canNavigateFolders = mStateStack.size() > 1;
+
+        // Condition 3: Are we on a tablet and actively searching?
+        // TODO(crbug.com/444674420): Unify back press logic under SelectableListLayout.
+        boolean isSearchingOnTablet = false;
+        if (DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)) {
+            String searchText = getCurrentSearchText();
+            isSearchingOnTablet = !TextUtils.isEmpty(searchText);
+        }
+
+        // The handler is enabled if ANY of these conditions are true.
+        boolean isEnabled = selectionActive || canNavigateFolders || isSearchingOnTablet;
+
+        mBackPressStateSupplier.set(isEnabled);
     }
 
     /**
@@ -963,7 +1047,7 @@ class BookmarkManagerMediator
         setSearchBoxFocusAndHideKeyboardIfNeeded(false);
     }
 
-    private PropertyModel getSearchBoxPropertyModel() {
+    private @Nullable PropertyModel getSearchBoxPropertyModel() {
         int index = getCurrentSearchBoxIndex();
         return index < 0 ? null : mModelList.get(index).model;
     }
@@ -983,7 +1067,7 @@ class BookmarkManagerMediator
             updateOrAdd(index, buildSearchBoxRow());
         } else {
             // Update the filter visibility if the search box is already built.
-            updateSearchBoxShoppingFilterVisibility(getSearchBoxPropertyModel());
+            updateSearchBoxShoppingFilterVisibility(assumeNonNull(getSearchBoxPropertyModel()));
         }
         index++;
 
@@ -1081,9 +1165,20 @@ class BookmarkManagerMediator
     /** Refresh the list of bookmarks within the currently visible folder. */
     private void refresh() {
         assert !mIsDestroyed;
-        if (!mStateStack.isEmpty()) {
-            notifyUi(mStateStack.peek(), /* preserveFolderBookmarksOnEmptySearch= */ false);
+        if (mStateStack.isEmpty()) return;
+
+        // On tablets, a refresh during a search should re-run the search.
+        if (DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)) {
+            String searchText = getCurrentSearchText();
+            if (!TextUtils.isEmpty(searchText)) {
+                setBookmarks(
+                        mBookmarkQueryHandler.buildBookmarkListForSearch(
+                                searchText, mCurrentPowerFilter));
+                return;
+            }
         }
+
+        notifyUi(mStateStack.peekLast(), /* preserveFolderBookmarksOnEmptySearch= */ false);
     }
 
     private @ViewType int calculatePromoHeaderType() {
@@ -1092,22 +1187,11 @@ class BookmarkManagerMediator
             return ViewType.INVALID;
         }
 
-        if (ChromeFeatureList.isEnabled(ChromeFeatureList.UNO_PHASE_2_FOLLOW_UP)) {
-            return mCanShowSigninPromo.getAsBoolean() ? ViewType.SIGNIN_PROMO : ViewType.INVALID;
-        }
-
-        if (mPromoHeaderManager.shouldShowPromo()) {
-            return ViewType.SIGNIN_PROMO;
-        } else {
-            return ViewType.INVALID;
-        }
+        return mCanShowSigninPromo.getAsBoolean() ? ViewType.SIGNIN_PROMO : ViewType.INVALID;
     }
 
     private boolean shouldShowBatchUploadCard() {
-        if (mBookmarkBatchUploadCardCoordinator == null) {
-            return false;
-        }
-        return mBookmarkBatchUploadCardCoordinator.shouldShowBatchUploadCard();
+        return mBatchUploadCardCoordinator.shouldShowBatchUploadCard();
     }
 
     /**
@@ -1258,8 +1342,7 @@ class BookmarkManagerMediator
                 BookmarkListEntry.createSyncPromoHeader(promoHeaderType);
         PropertyModel.Builder builder =
                 new PropertyModel.Builder(BookmarkManagerProperties.ALL_KEYS)
-                        .with(BookmarkManagerProperties.BOOKMARK_LIST_ENTRY, bookmarkListEntry)
-                        .with(BookmarkManagerProperties.BOOKMARK_PROMO_HEADER, mPromoHeaderManager);
+                        .with(BookmarkManagerProperties.BOOKMARK_LIST_ENTRY, bookmarkListEntry);
         return new ListItem(bookmarkListEntry.getViewType(), builder.build());
     }
 
@@ -1269,8 +1352,8 @@ class BookmarkManagerMediator
                 new PropertyModel.Builder(BookmarkManagerProperties.ALL_KEYS)
                         .with(BookmarkManagerProperties.BOOKMARK_LIST_ENTRY, bookmarkListEntry)
                         .with(
-                                BookmarkManagerProperties.BOOKMARK_BATCH_UPLOAD_CARD_COORDINATOR,
-                                mBookmarkBatchUploadCardCoordinator);
+                                BookmarkManagerProperties.BATCH_UPLOAD_CARD_COORDINATOR,
+                                mBatchUploadCardCoordinator);
         return new ListItem(bookmarkListEntry.getViewType(), builder.build());
     }
 
@@ -1347,19 +1430,27 @@ class BookmarkManagerMediator
         mBookmarkModel.finishLoadingBookmarkModel(this::onBookmarkModelLoaded);
     }
 
-    @VisibleForTesting
-    BookmarkBatchUploadCardCoordinator getBookmarkBatchUploadCardCoordinator() {
-        return mBookmarkBatchUploadCardCoordinator;
+    /* package */ BatchUploadCardCoordinator getBatchUploadCardCoordinatorForTesting() {
+        return mBatchUploadCardCoordinator;
     }
 
     @VisibleForTesting
-    ListItem buildImprovedBookmarkRow(BookmarkListEntry bookmarkListEntry) {
-        BookmarkItem bookmarkItem = bookmarkListEntry.getBookmarkItem();
+    /* package */ ListItem buildImprovedBookmarkRow(BookmarkListEntry bookmarkListEntry) {
+        BookmarkItem bookmarkItem = assumeNonNull(bookmarkListEntry.getBookmarkItem());
         BookmarkId bookmarkId = bookmarkItem.getId();
 
+        // The property model for an individual bookmark item (row).
         PropertyModel propertyModel =
                 mImprovedBookmarkRowCoordinator.createBasePropertyModel(bookmarkId);
         propertyModel.set(BookmarkManagerProperties.BOOKMARK_LIST_ENTRY, bookmarkListEntry);
+
+        if (ChromeFeatureList.sAndroidBookmarkBarFastFollow.isEnabled()) {
+            // Include #isReorderable because Mobile bookmarks, Bookmarks bar, and Reading list
+            // should not be draggable.
+            boolean isDragEnabled =
+                    mDragStateDelegate.getDragEnabled() && isReorderable(bookmarkListEntry);
+            propertyModel.set(ImprovedBookmarkRowProperties.IS_DRAG_ENABLED, isDragEnabled);
+        }
 
         // Menu
         propertyModel.set(
@@ -1390,11 +1481,11 @@ class BookmarkManagerMediator
 
     @VisibleForTesting
     ModelList createListMenuModelList(BookmarkListEntry entry, @Location int location) {
-        BookmarkItem bookmarkItem = entry.getBookmarkItem();
-        BookmarkId bookmarkId = bookmarkItem.getId();
-
         ModelList listItems = new ModelList();
+
+        BookmarkItem bookmarkItem = entry.getBookmarkItem();
         if (bookmarkItem == null) return listItems;
+        BookmarkId bookmarkId = bookmarkItem.getId();
 
         // Reading list items can sometimes be movable (for type swapping purposes), but for
         // UI purposes they shouldn't be movable.
@@ -1403,23 +1494,28 @@ class BookmarkManagerMediator
         if (bookmarkId.getType() == BookmarkType.READING_LIST) {
             if (bookmarkItem != null) {
                 listItems.add(
-                        buildMenuListItem(
+                        buildSimpleMenuItem(
                                 bookmarkItem.isRead()
                                         ? R.string.reading_list_mark_as_unread
-                                        : R.string.reading_list_mark_as_read,
-                                0,
-                                0));
+                                        : R.string.reading_list_mark_as_read));
             }
         }
 
-        listItems.add(buildMenuListItem(R.string.bookmark_item_select, 0, 0));
-        listItems.add(buildMenuListItem(R.string.bookmark_item_edit, 0, 0));
-        listItems.add(buildMenuListItem(R.string.bookmark_item_move, 0, 0, canMove));
-        listItems.add(buildMenuListItem(R.string.bookmark_item_delete, 0, 0));
+        listItems.add(buildSimpleMenuItem(R.string.bookmark_item_select));
+        listItems.add(buildSimpleMenuItem(R.string.bookmark_item_edit));
+        if (!bookmarkItem.isFolder()) {
+            listItems.add(buildSimpleMenuItem(R.string.bookmark_item_copy_link));
+        }
+        listItems.add(
+                new ListItemBuilder()
+                        .withTitleRes(R.string.bookmark_item_move)
+                        .withEnabled(canMove)
+                        .build());
+        listItems.add(buildSimpleMenuItem(R.string.bookmark_item_delete));
 
         boolean canReorder = isReorderable(entry);
         if (getCurrentUiMode() == BookmarkUiMode.SEARCHING) {
-            listItems.add(buildMenuListItem(R.string.bookmark_show_in_folder, 0, 0));
+            listItems.add(buildSimpleMenuItem(R.string.bookmark_show_in_folder));
         } else if (getCurrentUiMode() == BookmarkUiMode.FOLDER
                 && location != Location.SOLO
                 && canReorder) {
@@ -1428,11 +1524,17 @@ class BookmarkManagerMediator
             // Only add move up / move down buttons if there is more than 1 item.
             if (location != Location.TOP) {
                 listItems.add(
-                        buildMenuListItem(R.string.menu_item_move_up, 0, 0, manualSortActive));
+                        new ListItemBuilder()
+                                .withTitleRes(R.string.menu_item_move_up)
+                                .withEnabled(manualSortActive)
+                                .build());
             }
             if (location != Location.BOTTOM) {
                 listItems.add(
-                        buildMenuListItem(R.string.menu_item_move_down, 0, 0, manualSortActive));
+                        new ListItemBuilder()
+                                .withTitleRes(R.string.menu_item_move_down)
+                                .withEnabled(manualSortActive)
+                                .build());
             }
         }
 
@@ -1442,12 +1544,20 @@ class BookmarkManagerMediator
                     PowerBookmarkUtils.createCommerceSubscriptionForPowerBookmarkMeta(meta);
             boolean isSubscribed = mShoppingService.isSubscribedFromCache(sub);
             listItems.add(
-                    buildMenuListItem(
+                    buildSimpleMenuItem(
                             isSubscribed
                                     ? R.string.disable_price_tracking_menu_item
-                                    : R.string.enable_price_tracking_menu_item,
-                            0,
-                            0));
+                                    : R.string.enable_price_tracking_menu_item));
+        }
+
+        if (!bookmarkItem.isFolder()) {
+            listItems.add(buildSimpleMenuItem(R.string.contextmenu_open_in_new_tab));
+            if (!mProfile.isOffTheRecord() && IncognitoUtils.isIncognitoModeEnabled(mProfile)) {
+                listItems.add(buildSimpleMenuItem(R.string.contextmenu_open_in_incognito_tab));
+            }
+            if (mBookmarkOpener.isOpenInNewWindowSupported()) {
+                listItems.add(buildSimpleMenuItem(R.string.contextmenu_open_in_new_window));
+            }
         }
 
         return listItems;
@@ -1456,13 +1566,22 @@ class BookmarkManagerMediator
     @VisibleForTesting
     ListMenu createListMenuForBookmark(PropertyModel model) {
         BookmarkListEntry entry = model.get(BookmarkManagerProperties.BOOKMARK_LIST_ENTRY);
-        BookmarkId bookmarkId = entry.getBookmarkItem().getId();
+        BookmarkId bookmarkId = assumeNonNull(entry.getBookmarkItem()).getId();
         ModelList listItems =
                 createListMenuModelList(entry, model.get(BookmarkManagerProperties.LOCATION));
         ListMenu.Delegate delegate =
-                item -> {
+                (item, view) -> {
                     int textId = item.get(ListMenuItemProperties.TITLE_ID);
-                    if (textId == R.string.bookmark_item_select) {
+                    if (textId == R.string.contextmenu_open_in_new_tab) {
+                        mBookmarkOpener.openBookmarksInNewTabs(
+                                Collections.singletonList(bookmarkId), mProfile.isOffTheRecord());
+                    } else if (textId == R.string.contextmenu_open_in_incognito_tab) {
+                        mBookmarkOpener.openBookmarksInNewTabs(
+                                Collections.singletonList(bookmarkId), /* incognito= */ true);
+                    } else if (textId == R.string.contextmenu_open_in_new_window) {
+                        mBookmarkOpener.openBookmarksInNewWindow(
+                                Collections.singletonList(bookmarkId), mProfile.isOffTheRecord());
+                    } else if (textId == R.string.bookmark_item_select) {
                         mSelectionDelegate.toggleSelectionForItem(bookmarkId);
                         RecordUserAction.record("Android.BookmarkPage.SelectFromMenu");
                         if (bookmarkId.getType() == BookmarkType.READING_LIST) {
@@ -1471,19 +1590,38 @@ class BookmarkManagerMediator
                         }
                     } else if (textId == R.string.bookmark_item_edit) {
                         BookmarkItem bookmarkItem = mBookmarkModel.getBookmarkById(bookmarkId);
-                        BookmarkUtils.startEditActivity(mContext, mProfile, bookmarkItem.getId());
+                        assumeNonNull(bookmarkItem);
+                        mBookmarkManagerOpener.startEditActivity(
+                                mContext, mProfile, bookmarkItem.getId());
+                    } else if (textId == R.string.bookmark_item_copy_link) {
+                        BookmarkItem bookmarkItem = mBookmarkModel.getBookmarkById(bookmarkId);
+                        assumeNonNull(bookmarkItem);
+                        if (!bookmarkItem.isFolder()) {
+                            mClipboard.setText(bookmarkItem.getUrl().getSpec());
+                            Snackbar snackbar =
+                                    Snackbar.make(
+                                            mContext.getString(R.string.copied),
+                                            new SnackbarController() {},
+                                            Snackbar.TYPE_NOTIFICATION,
+                                            Snackbar.UMA_BOOKMARK_LINK_COPIED_NON_SELECTION);
+                            mSnackbarManager.showSnackbar(snackbar);
+                            RecordUserAction.record("Android.BookmarkPage.CopyLink");
+                        }
                     } else if (textId == R.string.reading_list_mark_as_read) {
                         BookmarkItem bookmarkItem = mBookmarkModel.getBookmarkById(bookmarkId);
+                        assumeNonNull(bookmarkItem);
                         mBookmarkModel.setReadStatusForReadingList(
                                 bookmarkItem.getId(), /* read= */ true);
                         RecordUserAction.record("Android.BookmarkPage.ReadingList.MarkAsRead");
                     } else if (textId == R.string.reading_list_mark_as_unread) {
                         BookmarkItem bookmarkItem = mBookmarkModel.getBookmarkById(bookmarkId);
+                        assumeNonNull(bookmarkItem);
                         mBookmarkModel.setReadStatusForReadingList(
                                 bookmarkItem.getId(), /* read= */ false);
                         RecordUserAction.record("Android.BookmarkPage.ReadingList.MarkAsUnread");
                     } else if (textId == R.string.bookmark_item_move) {
-                        mBookmarkMoveSnackbarManager.startFolderPickerAndObserveResult(bookmarkId);
+                        mBookmarkManagerOpener.startFolderPickerActivity(
+                                mContext, mProfile, bookmarkId);
                         RecordUserAction.record("MobileBookmarkManagerMoveToFolder");
                     } else if (textId == R.string.bookmark_item_delete) {
                         if (mBookmarkModel != null) {
@@ -1496,6 +1634,7 @@ class BookmarkManagerMediator
                         }
                     } else if (textId == R.string.bookmark_show_in_folder) {
                         BookmarkItem bookmarkItem = mBookmarkModel.getBookmarkById(bookmarkId);
+                        assumeNonNull(bookmarkItem);
                         openFolder(bookmarkItem.getParentId());
                         highlightBookmark(bookmarkId);
                         RecordUserAction.record("MobileBookmarkManagerShowInFolder");
@@ -1527,13 +1666,13 @@ class BookmarkManagerMediator
                 };
 
         PowerBookmarkUtils.setPriceTrackingEnabledWithSnackbars(
-                mBookmarkModel,
-                entry.getBookmarkItem().getId(),
+                assumeNonNull(entry.getBookmarkItem()).getId(),
                 enabled,
                 mSnackbarManager,
                 mContext.getResources(),
                 mProfile,
-                callback);
+                callback,
+                mPriceDropNotificationManager);
     }
 
     void toggleSelectionForRow(BookmarkId id) {
@@ -1576,7 +1715,7 @@ class BookmarkManagerMediator
         return true;
     }
 
-    private void onSearchTextChangeCallback(String searchText) {
+    private void onSearchTextChangeCallback(@Nullable String searchText) {
         searchText = searchText == null ? "" : searchText;
         setSearchTextAndUpdateButtonVisibility(searchText);
         onSearchChange(searchText);
@@ -1587,10 +1726,11 @@ class BookmarkManagerMediator
     }
 
     private void setSearchTextAndUpdateButtonVisibility(String searchText) {
-        getSearchBoxPropertyModel().set(BookmarkSearchBoxRowProperties.SEARCH_TEXT, searchText);
+        PropertyModel searchModel = assumeNonNull(getSearchBoxPropertyModel());
+        searchModel.set(BookmarkSearchBoxRowProperties.SEARCH_TEXT, searchText);
         boolean isVisible = !TextUtils.isEmpty(searchText);
-        getSearchBoxPropertyModel()
-                .set(BookmarkSearchBoxRowProperties.CLEAR_SEARCH_TEXT_BUTTON_VISIBILITY, isVisible);
+        searchModel.set(
+                BookmarkSearchBoxRowProperties.CLEAR_SEARCH_TEXT_BUTTON_VISIBILITY, isVisible);
     }
 
     private void onSearchBoxFocusChange(Boolean hasFocus) {
@@ -1599,9 +1739,13 @@ class BookmarkManagerMediator
     }
 
     private void setSearchBoxFocusAndHideKeyboardIfNeeded(boolean hasFocus) {
-        getSearchBoxPropertyModel().set(BookmarkSearchBoxRowProperties.HAS_FOCUS, hasFocus);
+        PropertyModel searchModel = assumeNonNull(getSearchBoxPropertyModel());
+        searchModel.set(BookmarkSearchBoxRowProperties.HAS_FOCUS, hasFocus);
         if (hasFocus) {
-            if (getCurrentUiMode() == BookmarkUiMode.FOLDER) {
+            // On phones, tapping the search box switches to a dedicated search UI. On tablets, the
+            // search box is part of the folder view and doesn't switch modes.
+            if (!DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)
+                    && getCurrentUiMode() == BookmarkUiMode.FOLDER) {
                 setState(BookmarkUiState.createSearchState(""));
             }
         } else {
@@ -1617,26 +1761,68 @@ class BookmarkManagerMediator
         }
 
         BookmarkMetrics.reportBookmarkManagerFilterUsed(BookmarkManagerFilter.SHOPPING);
-        getSearchBoxPropertyModel()
-                .set(BookmarkSearchBoxRowProperties.SHOPPING_CHIP_SELECTED, isFiltering);
+        PropertyModel searchModel = assumeNonNull(getSearchBoxPropertyModel());
+        searchModel.set(BookmarkSearchBoxRowProperties.SHOPPING_CHIP_SELECTED, isFiltering);
         refresh();
     }
 
     private void onSearchChange(@Nullable String searchText) {
         searchText = searchText == null ? "" : searchText;
-        setState(BookmarkUiState.createSearchState(searchText));
+        // On tablets, the search box is an in-place filter. When the search text is cleared,
+        // the list should revert to the current folder's contents. On phones, search is a
+        // distinct UI mode.
+        if (DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)) {
+            if (TextUtils.isEmpty(searchText)) {
+                mSelectionDelegate.clearSelection();
+                refresh();
+            } else {
+                setBookmarks(
+                        mBookmarkQueryHandler.buildBookmarkListForSearch(
+                                searchText, mCurrentPowerFilter));
+            }
+            // After any search text change on a tablet, the back press state may have changed.
+            // (e.g., from not-searching to searching, or vice-versa). We must explicitly
+            // re-evaluate and notify the supplier.
+            onBackPressStateChanged();
+        } else {
+            setState(BookmarkUiState.createSearchState(searchText));
+        }
+    }
+
+    /** The search box only focused on LFF device with a hardware keyboard attached. */
+    private void maybeAutoFocusSearchBox() {
+        if (DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)
+                && DeviceInput.supportsKeyboard()) {
+            mRecyclerView.post(
+                    () -> {
+                        // The search box might not be in the model list yet, so guard this call.
+                        if (getCurrentSearchBoxIndex() < 0) return;
+                        setSearchBoxFocusAndHideKeyboardIfNeeded(true);
+                    });
+        }
     }
 
     private @Nullable String getCurrentSearchText() {
-        return mStateStack.isEmpty() ? "" : mStateStack.peek().mSearchText;
+        // On tablets, the search box is an in-place filter and the search text is stored in the
+        // property model. On phones, search is a distinct UI mode and the search text is stored in
+        // the state stack.
+        if (DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)) {
+            PropertyModel searchModel = getSearchBoxPropertyModel();
+            return searchModel == null
+                    ? ""
+                    : searchModel.get(BookmarkSearchBoxRowProperties.SEARCH_TEXT);
+        }
+        BookmarkUiState state = mStateStack.peekLast();
+        return state == null ? "" : state.mSearchText;
     }
 
     private @Nullable BookmarkUiState getCurrentUiState() {
-        return mStateStack.isEmpty() ? null : mStateStack.peek();
+        return mStateStack.peekLast();
     }
 
     private @Nullable BookmarkId getCurrentFolderId() {
-        return mStateStack.isEmpty() ? null : mStateStack.peek().mFolder;
+        BookmarkUiState state = mStateStack.peekLast();
+        return state == null ? null : state.mFolder;
     }
 
     @VisibleForTesting
@@ -1663,8 +1849,6 @@ class BookmarkManagerMediator
 
     // The shopping filter should only be visible if the shopping feature is enabled and
     // there's at least one price-tracked bookmark available.
-    // TODO(crbug.com/40279892): Make this method private when price-tracking utils are mocked
-    // properly.
     @VisibleForTesting
     void updateShoppingFilterVisible() {
         if (!CommerceFeatureUtils.isShoppingListEligible(mShoppingService)) {
@@ -1708,31 +1892,35 @@ class BookmarkManagerMediator
     // Testing methods.
 
     /** Whether to prevent the bookmark model from fully loading for testing. */
-    static void preventLoadingForTesting(boolean preventLoading) {
+    /* package */ static void preventLoadingForTesting(boolean preventLoading) {
         sPreventLoadingForTesting = preventLoading;
     }
 
-    void finishLoadingForTesting() {
+    /* package */ void finishLoadingForTesting() {
         finishLoadingBookmarkModel();
     }
 
-    void clearStateStackForTesting() {
+    /* package */ void clearStateStackForTesting() {
         mStateStack.clear();
     }
 
-    BookmarkUndoController getUndoControllerForTesting() {
+    /* package */ BookmarkUndoController getUndoControllerForTesting() {
         return mBookmarkUndoController;
     }
 
-    DragStateDelegate getDragStateDelegateForTesting() {
+    /* package */ DragStateDelegate getDragStateDelegateForTesting() {
         return mDragStateDelegate;
     }
 
-    BookmarkId getIdByPositionForTesting(int position) {
+    /* package */ @Nullable BookmarkId getIdByPositionForTesting(int position) {
         return getIdByPosition(getBookmarkItemStartIndex() + position);
     }
 
-    void simulateSignInForTesting() {
+    /* package */ void simulateSignInForTesting() {
         mBookmarkUiObserver.onFolderStateSet(getCurrentFolderId());
+    }
+
+    /* package */ Deque<BookmarkUiState> getStateStackForTesting() {
+        return mStateStack;
     }
 }

@@ -50,7 +50,9 @@
 #include "third_party/blink/renderer/platform/wtf/construct_traits.h"
 #include "third_party/blink/renderer/platform/wtf/container_annotations.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"  // For default Vector template parameters.
+#include "third_party/blink/renderer/platform/wtf/gc_plugin.h"
 #include "third_party/blink/renderer/platform/wtf/hash_table_deleted_value_type.h"
+#include "third_party/blink/renderer/platform/wtf/stack_util.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/type_traits.h"
 #include "third_party/blink/renderer/platform/wtf/vector_traits.h"
@@ -64,12 +66,7 @@
 #define INLINE_CAPACITY InlineCapacity
 #endif
 
-namespace WTF {
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-class Vector;
-}
-
-namespace WTF {
+namespace blink {
 
 #if defined(MEMORY_TOOL_REPLACES_ALLOCATOR)
 // The allocation pool for nodes is one big chunk that ASAN has no insight
@@ -79,9 +76,6 @@ static const wtf_size_t kInitialVectorSize = 1;
 #else
 static const wtf_size_t kInitialVectorSize = 4;
 #endif
-
-template <typename T, wtf_size_t inlineBuffer, typename Allocator>
-class Deque;
 
 //
 // Vector Traits
@@ -169,230 +163,252 @@ template <typename T, typename Allocator>
 struct VectorTypeOperations {
   STATIC_ONLY(VectorTypeOperations);
 
-  using ConstructTraits = WTF::ConstructTraits<T, VectorTraits<T>, Allocator>;
+  using ConstructTraits = ConstructTraits<T, VectorTraits<T>, Allocator>;
 
-  static void Destruct(T* begin, T* end) {
-    if constexpr (VectorTraits<T>::kNeedsDestruction) {
-      for (T* cur = begin; cur != end; ++cur)
-        cur->~T();
+  ALWAYS_INLINE static void Destruct(T* begin, T* end) {
+    if constexpr (!VectorTraits<T>::kNeedsDestruction) {
+      return;
+    }
+    for (T* cur = begin; cur != end; ++cur) {
+      cur->~T();
     }
   }
 
-  static void Initialize(T* begin, T* end) {
+  ALWAYS_INLINE static void Initialize(T* begin,
+                                       T* end,
+                                       VectorOperationOrigin origin,
+                                       bool maybe_inline_storage) {
     if constexpr (VectorTraits<T>::kCanInitializeWithMemset) {
-      size_t size =
+      // For GCed out-of-line storage during construction we are guaranteed to
+      // have  memory initialized with zeros.
+      if (Allocator::kIsGarbageCollected &&
+          origin == VectorOperationOrigin::kConstruction &&
+          !maybe_inline_storage) {
+        return;
+      }
+
+      const size_t bytes =
           reinterpret_cast<char*>(end) - reinterpret_cast<char*>(begin);
-      if constexpr (!Allocator::kIsGarbageCollected || !IsTraceable<T>::value) {
-        if (size != 0) {
+      if constexpr (IsTraceable<T>::value) {
+        // Traceable values must only exist on GCed vectors.
+        static_assert(Allocator::kIsGarbageCollected);
+        AtomicMemzero(begin, bytes);
+      } else {
+        // Anything else (non-GCed, or GCed with non-traceables) can use regular
+        // memset.
+        if (bytes != 0) {
           // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
-          memset(begin, 0, size);
+          memset(begin, 0, bytes);
         }
-      } else {
-        AtomicMemzero(begin, size);
       }
     } else {
-      for (T* cur = begin; cur != end; ++cur)
+      for (T* cur = begin; cur != end; ++cur) {
         ConstructTraits::Construct(cur);
+      }
+      // We assume that default construction using T() doesn't set interesting
+      // pointers. Otherwise, we'd need `NotifyNewElements` if `origin` is
+      // `kRegularModification`.
     }
   }
 
-  static void Move(T* const src,
-                   T* const src_end,
-                   T* const dst,
-                   VectorOperationOrigin origin) {
+  ALWAYS_INLINE static void Move(T* const src,
+                                 T* const src_end,
+                                 T* const dst,
+                                 VectorOperationOrigin origin) {
     if (!src || !dst) [[unlikely]] {
       return;
     }
-    if constexpr (!VectorTraits<T>::kCanMoveWithMemcpy) {
-      if (origin == VectorOperationOrigin::kConstruction) {
-        for (T *s = src, *d = dst; s != src_end; ++s, ++d) {
-          ConstructTraits::Construct(d, std::move(*s));
-          s->~T();
+    if constexpr (VectorTraits<T>::kCanMoveWithMemcpy) {
+      const size_t bytes = reinterpret_cast<const char*>(src_end) -
+                           reinterpret_cast<const char*>(src);
+      if constexpr (IsTraceable<T>::value) {
+        static_assert(Allocator::kIsGarbageCollected);
+        AtomicWriteMemcpy(dst, src, bytes);
+      } else {
+        // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
+        memcpy(dst, src, bytes);
+      }
+    } else {
+      for (T *s = src, *d = dst; s != src_end; ++s, ++d) {
+        ConstructTraits::Construct(d, std::move(*s));
+        s->~T();
+      }
+    }
+    if constexpr (IsTraceable<T>::value) {
+      static_assert(Allocator::kIsGarbageCollected);
+      if (origin != VectorOperationOrigin::kConstruction) {
+        // SAFETY: TODO(359904345): VectorTypeOperations should operate on
+        // spans.
+        base::span<T> UNSAFE_BUFFERS(elements(
+            dst, static_cast<wtf_size_t>(std::distance(src, src_end))));
+        ConstructTraits::NotifyNewElements(elements);
+      }
+    }
+  }
+
+  ALWAYS_INLINE static void MoveOverlapping(T* const src,
+                                            T* const src_end,
+                                            T* const dst,
+                                            VectorOperationOrigin origin) {
+    if (!src || !dst || dst == src) [[unlikely]] {
+      return;
+    }
+    if constexpr (VectorTraits<T>::kCanMoveWithMemcpy) {
+      if constexpr (IsTraceable<T>::value) {
+        static_assert(Allocator::kIsGarbageCollected);
+        if (dst < src) {
+          // Regular Move() works as it's not relying on memcpy() in this case.
+          Move(src, src_end, dst, origin);
+          return;
+        }
+        DCHECK_GT(dst, src);
+        T* s = src_end - 1;
+        T* d = dst + (s - src);
+        for (; s >= src; --s, --d) {
+          AtomicWriteMemcpy<sizeof(T), alignof(T)>(d, s);
         }
       } else {
-        for (T *s = src, *d = dst; s != src_end; ++s, ++d) {
-          ConstructTraits::ConstructAndNotifyElement(d, std::move(*s));
-          s->~T();
-        }
-      }
-    } else if constexpr (Allocator::kIsGarbageCollected &&
-                         IsTraceable<T>::value) {
-      static_assert(VectorTraits<T>::kCanMoveWithMemcpy);
-      AtomicWriteMemcpy(dst, src,
-                        reinterpret_cast<const char*>(src_end) -
-                            reinterpret_cast<const char*>(src));
-      if (origin != VectorOperationOrigin::kConstruction) {
-        // SAFETY: TODO(359904345): VectorTypeOperations should operate on spans.
-        base::span<T> UNSAFE_BUFFERS(
-            elements(dst, static_cast<size_t>(src_end - src)));
-        ConstructTraits::NotifyNewElements(elements);
-      }
-    } else {
-      static_assert(VectorTraits<T>::kCanMoveWithMemcpy);
-      // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
-      memcpy(dst, src,
-             reinterpret_cast<const char*>(src_end) -
-                 reinterpret_cast<const char*>(src));
-    }
-  }
-
-  static void MoveOverlapping(T* const src,
-                              T* const src_end,
-                              T* const dst,
-                              VectorOperationOrigin origin) {
-    if (!src || !dst) [[unlikely]] {
-      return;
-    }
-    if constexpr (!VectorTraits<T>::kCanMoveWithMemcpy) {
-      if (dst < src) {
-        Move(src, src_end, dst, origin);
-      } else if (dst > src) {
-        T* s = src_end - 1;
-        T* d = dst + (s - src);
-        if (origin == VectorOperationOrigin::kConstruction) {
-          for (; s >= src; --s, --d) {
-            ConstructTraits::Construct(d, std::move(*s));
-            s->~T();
-          }
-        } else {
-          for (; s >= src; --s, --d) {
-            ConstructTraits::ConstructAndNotifyElement(d, std::move(*s));
-            s->~T();
-          }
-        }
-      }
-    } else if constexpr (Allocator::kIsGarbageCollected &&
-                         IsTraceable<T>::value) {
-      static_assert(VectorTraits<T>::kCanMoveWithMemcpy);
-      if (dst < src) {
-        for (T *s = src, *d = dst; s < src_end; ++s, ++d)
-          AtomicWriteMemcpy<sizeof(T), alignof(T)>(d, s);
-      } else if (dst > src) {
-        T* s = src_end - 1;
-        T* d = dst + (s - src);
-        for (; s >= src; --s, --d)
-          AtomicWriteMemcpy<sizeof(T), alignof(T)>(d, s);
-      }
-      if (origin != VectorOperationOrigin::kConstruction) {
-        // SAFETY: TODO(359904345): VectorTypeOperations should operate on spans.
-        base::span<T> UNSAFE_BUFFERS(
-            elements(dst, static_cast<size_t>(src_end - src)));
-        ConstructTraits::NotifyNewElements(elements);
-      }
-    } else {
-      static_assert(VectorTraits<T>::kCanMoveWithMemcpy);
-      // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
-      memmove(dst, src,
-              reinterpret_cast<const char*>(src_end) -
-                  reinterpret_cast<const char*>(src));
-    }
-  }
-
-  static void Swap(T* const src,
-                   T* const src_end,
-                   T* const dst,
-                   VectorOperationOrigin src_origin) {
-    if constexpr (!VectorTraits<T>::kCanMoveWithMemcpy) {
-      std::swap_ranges(src, src_end, dst);
-    } else if constexpr (Allocator::kIsGarbageCollected &&
-                         IsTraceable<T>::value) {
-      static_assert(VectorTraits<T>::kCanMoveWithMemcpy);
-      constexpr size_t boundary = std::max(alignof(T), sizeof(size_t));
-      alignas(boundary) char buf[sizeof(T)];
-      for (T *s = src, *d = dst; s < src_end; ++s, ++d) {
         // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
-        memcpy(buf, d, sizeof(T));
-        AtomicWriteMemcpy<sizeof(T), alignof(T)>(d, s);
-        AtomicWriteMemcpy<sizeof(T), alignof(T)>(s, buf);
+        memmove(dst, src,
+                reinterpret_cast<const char*>(src_end) -
+                    reinterpret_cast<const char*>(src));
       }
-      const size_t len = src_end - src;
-      if (src_origin != VectorOperationOrigin::kConstruction) {
-        // SAFETY: TODO(359904345): VectorTypeOperations should operate on spans.
-        base::span<T> UNSAFE_BUFFERS(elements(src, len));
+    } else {
+      if (dst < src) {
+        // Regular Move() works as it's not relying on memcpy() in this case.
+        Move(src, src_end, dst, origin);
+        return;
+      }
+      DCHECK_GT(dst, src);
+      T* s = src_end - 1;
+      T* d = dst + (s - src);
+      for (; s >= src; --s, --d) {
+        ConstructTraits::Construct(d, std::move(*s));
+        s->~T();
+      }
+    }
+    if constexpr (IsTraceable<T>::value) {
+      static_assert(Allocator::kIsGarbageCollected);
+      if (origin != VectorOperationOrigin::kConstruction) {
+        // SAFETY: TODO(359904345): VectorTypeOperations should operate on
+        // spans.
+        base::span<T> UNSAFE_BUFFERS(elements(
+            dst, static_cast<wtf_size_t>(std::distance(src, src_end))));
         ConstructTraits::NotifyNewElements(elements);
       }
-      // SAFETY: TODO(359904345): VectorTypeOperations should operate on spans.
-      base::span<T> UNSAFE_BUFFERS(elements(dst, len));
-      ConstructTraits::NotifyNewElements(elements);
-    } else {
-      static_assert(VectorTraits<T>::kCanMoveWithMemcpy);
-      std::swap_ranges(reinterpret_cast<char*>(src),
-                       reinterpret_cast<char*>(src_end),
-                       reinterpret_cast<char*>(dst));
     }
   }
 
-  static void Copy(const T* src,
-                   const T* src_end,
-                   T* dst,
-                   VectorOperationOrigin origin) {
-    if constexpr (!VectorTraits<T>::kCanCopyWithMemcpy) {
-      std::copy(src, src_end, dst);
-    } else if constexpr (Allocator::kIsGarbageCollected &&
-                         IsTraceable<T>::value) {
-      static_assert(VectorTraits<T>::kCanCopyWithMemcpy);
-      AtomicWriteMemcpy(dst, src,
-                        reinterpret_cast<const char*>(src_end) -
-                            reinterpret_cast<const char*>(src));
-      if (origin != VectorOperationOrigin::kConstruction) {
+  ALWAYS_INLINE static void Swap(T* const src,
+                                 T* const src_end,
+                                 T* const dst,
+                                 VectorOperationOrigin src_origin) {
+    if constexpr (VectorTraits<T>::kCanMoveWithMemcpy) {
+      if constexpr (IsTraceable<T>::value) {
+        static_assert(Allocator::kIsGarbageCollected);
+        constexpr size_t boundary = std::max(alignof(T), sizeof(size_t));
+        alignas(boundary) char buf[sizeof(T)];
+        for (T *s = src, *d = dst; s < src_end; ++s, ++d) {
+          // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
+          memcpy(buf, d, sizeof(T));
+          AtomicWriteMemcpy<sizeof(T), alignof(T)>(d, s);
+          AtomicWriteMemcpy<sizeof(T), alignof(T)>(s, buf);
+        }
+        const wtf_size_t len = std::distance(src, src_end);
+        if (src_origin != VectorOperationOrigin::kConstruction) {
+          // SAFETY: TODO(359904345): VectorTypeOperations should operate on
+          // spans.
+          base::span<T> UNSAFE_BUFFERS(elements(src, len));
+          ConstructTraits::NotifyNewElements(elements);
+        }
         // SAFETY: TODO(359904345): VectorTypeOperations should operate on spans.
-        base::span<T> UNSAFE_BUFFERS(
-            elements(dst, static_cast<size_t>(src_end - src)));
+        base::span<T> UNSAFE_BUFFERS(elements(dst, len));
         ConstructTraits::NotifyNewElements(elements);
+      } else {
+        std::swap_ranges(reinterpret_cast<char*>(src),
+                         reinterpret_cast<char*>(src_end),
+                         reinterpret_cast<char*>(dst));
       }
     } else {
-      static_assert(VectorTraits<T>::kCanCopyWithMemcpy);
-      // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
-      if (src != src_end) {
-        memcpy(dst, src,
-               reinterpret_cast<const char*>(src_end) -
-                   reinterpret_cast<const char*>(src));
+      std::swap_ranges(src, src_end, dst);
+    }
+  }
+
+  ALWAYS_INLINE static void Copy(const T* const src,
+                                 const T* const src_end,
+                                 T* dst,
+                                 VectorOperationOrigin origin) {
+    if constexpr (VectorTraits<T>::kCanCopyWithMemcpy) {
+      const size_t bytes = reinterpret_cast<const char*>(src_end) -
+                           reinterpret_cast<const char*>(src);
+      if constexpr (IsTraceable<T>::value) {
+        static_assert(Allocator::kIsGarbageCollected);
+        AtomicWriteMemcpy(dst, src, bytes);
+        if (origin != VectorOperationOrigin::kConstruction) {
+          // SAFETY: TODO(359904345): VectorTypeOperations should operate on
+          // spans.
+          base::span<T> UNSAFE_BUFFERS(elements(
+              dst, static_cast<wtf_size_t>(std::distance(src, src_end))));
+          ConstructTraits::NotifyNewElements(elements);
+        }
+      } else {
+        // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
+        if (src != src_end) {
+          memcpy(dst, src, bytes);
+        }
       }
+    } else {
+      std::copy(src, src_end, dst);
     }
   }
 
   template <typename U>
-  static void UninitializedCopy(const U* src,
-                                const U* src_end,
-                                T* dst,
-                                VectorOperationOrigin origin) {
-    if (!dst || !src) [[unlikely]] {
+  ALWAYS_INLINE static void UninitializedCopy(base::span<const U> src,
+                                              base::span<T> dst,
+                                              VectorOperationOrigin origin) {
+    if (!dst.data() || !src.data()) [[unlikely]] {
       return;
     }
     if constexpr (std::is_same_v<T, U> && VectorTraits<T>::kCanCopyWithMemcpy) {
-      Copy(src, src_end, dst, origin);
+      Copy(base::to_address(src.begin()), base::to_address(src.end()),
+           dst.data(), origin);
     } else {
-      UninitializedTransform(src, src_end, dst, origin, std::identity());
+      UninitializedTransform(base::to_address(src.begin()),
+                             base::to_address(src.end()), dst.data(), origin,
+                             std::identity());
     }
   }
 
   template <typename InputIterator, typename Proj>
-  static void UninitializedTransform(InputIterator src,
-                                     InputIterator src_end,
-                                     T* dst,
-                                     VectorOperationOrigin origin,
-                                     Proj proj) {
-    if (origin == VectorOperationOrigin::kConstruction) {
-      while (src != src_end) {
-        ConstructTraits::Construct(
-            dst, std::invoke(proj, std::forward<decltype(*src)>(*src)));
-        ++dst;
-        ++src;
-      }
-    } else {
-      while (src != src_end) {
-        ConstructTraits::ConstructAndNotifyElement(
-            dst, std::invoke(proj, std::forward<decltype(*src)>(*src)));
-        ++dst;
-        ++src;
+  ALWAYS_INLINE static void UninitializedTransform(InputIterator src,
+                                                   InputIterator src_end,
+                                                   T* dst,
+                                                   VectorOperationOrigin origin,
+                                                   Proj proj) {
+    size_t size = 0;
+    T* dst_begin = dst;
+    while (src != src_end) {
+      ConstructTraits::Construct(
+          dst, std::invoke(proj, std::forward<decltype(*src)>(*src)));
+      ++dst;
+      ++src;
+      ++size;
+    }
+    if constexpr (IsTraceable<T>::value) {
+      static_assert(Allocator::kIsGarbageCollected);
+      if (origin != VectorOperationOrigin::kConstruction) {
+        // SAFETY: TODO(359904345): VectorTypeOperations should operate on
+        // spans.
+        base::span<T> UNSAFE_BUFFERS(elements(dst_begin, size));
+        ConstructTraits::NotifyNewElements(elements);
       }
     }
   }
 
-  static void UninitializedFill(T* dst,
-                                T* dst_end,
-                                const T& val,
-                                VectorOperationOrigin origin) {
+  ALWAYS_INLINE static void UninitializedFill(T* const dst,
+                                              T* const dst_end,
+                                              const T& val,
+                                              VectorOperationOrigin origin) {
     if (!dst) [[unlikely]] {
       return;
     }
@@ -401,20 +417,24 @@ struct VectorTypeOperations {
       static_assert(!Allocator::kIsGarbageCollected,
                     "memset is unsupported for garbage-collected vectors.");
       memset(dst, static_cast<unsigned char>(val), dst_end - dst);
-    } else if (origin == VectorOperationOrigin::kConstruction) {
-      while (dst != dst_end) {
-        ConstructTraits::Construct(dst, T(val));
-        ++dst;
-      }
     } else {
-      while (dst != dst_end) {
-        ConstructTraits::ConstructAndNotifyElement(dst, T(val));
-        ++dst;
+      for (T* current = dst; current != dst_end; ++current) {
+        ConstructTraits::Construct(current, T(val));
+      }
+      if constexpr (IsTraceable<T>::value) {
+        static_assert(Allocator::kIsGarbageCollected);
+        if (origin != VectorOperationOrigin::kConstruction) {
+          // SAFETY: TODO(359904345): VectorTypeOperations should operate on
+          // spans.
+          base::span<T> UNSAFE_BUFFERS(elements(
+              dst, static_cast<wtf_size_t>(std::distance(dst, dst_end))));
+          ConstructTraits::NotifyNewElements(elements);
+        }
       }
     }
   }
 
-  static bool Compare(const T* a, const T* b, size_t size) {
+  ALWAYS_INLINE static bool Compare(const T* a, const T* b, size_t size) {
     DCHECK(a);
     DCHECK(b);
     if constexpr (VectorTraits<T>::kCanCompareWithMemcmp)
@@ -424,7 +444,7 @@ struct VectorTypeOperations {
   }
 
   template <typename U>
-  static bool CompareElement(const T& left, U&& right) {
+  ALWAYS_INLINE static bool CompareElement(const T& left, U&& right) {
     return VectorElementComparer<T>::CompareElement(left,
                                                     std::forward<U>(right));
   }
@@ -441,7 +461,7 @@ struct VectorTypeOperations {
 // Not meant for general consumption.
 
 template <typename T, typename Allocator>
-class VectorBufferBase {
+class GC_PLUGIN_IGNORE("crbug.com/428987863") VectorBufferBase {
   DISALLOW_NEW();
 
  public:
@@ -462,6 +482,10 @@ class VectorBufferBase {
   T* Buffer() { return buffer_; }
   const T* Buffer() const { return buffer_; }
   wtf_size_t capacity() const { return capacity_; }
+  base::span<T> BufferSpan() { return base::span<T>(buffer_, capacity_); }
+  base::span<const T> BufferSpan() const {
+    return base::span<T>(buffer_, capacity_);
+  }
 
   void ClearUnusedSlots(T* from, T* to) {
     if constexpr (NeedsToClearUnusedSlots()) {
@@ -672,10 +696,16 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
  public:
   using OffsetRange = typename Base::OffsetRange;
 
-  VectorBuffer() : Base(InlineBuffer(), InlineCapacity) { InitInlinedBuffer(); }
+  VectorBuffer() : Base(InlineBuffer(), InlineCapacity) {
+#if DCHECK_IS_ON()
+    VerifyInlinedBuffer();
+#endif
+  }
 
   explicit VectorBuffer(HashTableDeletedValueType value) : Base(value) {
-    InitInlinedBuffer();
+#if DCHECK_IS_ON()
+    VerifyInlinedBuffer();
+#endif
   }
   bool IsHashTableDeletedValue() const {
     return Base::IsHashTableDeletedValue();
@@ -683,7 +713,9 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
 
   explicit VectorBuffer(wtf_size_t capacity)
       : Base(InlineBuffer(), InlineCapacity) {
-    InitInlinedBuffer();
+#if DCHECK_IS_ON()
+    VerifyInlinedBuffer();
+#endif
     if (capacity > InlineCapacity) {
       Base::AllocateBuffer(capacity, VectorOperationOrigin::kConstruction);
     }
@@ -975,9 +1007,17 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
     return unsafe_reinterpret_cast_ptr<const T*>(inline_buffer_);
   }
 
-  void InitInlinedBuffer() {
-    if (Allocator::kIsGarbageCollected) {
-      memset(&inline_buffer_, 0, kInlineBufferSize);
+  void VerifyInlinedBuffer() {
+    // On heap allocations are always zero-initialized. Stack is anyway scanned
+    // conservatively, stack-to-stack pointers are filtered out, so no need to
+    // clear out the inlined buffer. The check reads uninitialized memory, so
+    // don't do it if msan is on.
+    if constexpr (Allocator::kIsGarbageCollected) {
+      const auto IsZeroed = [this] {
+        return std::ranges::all_of(inline_buffer_,
+                                   [](char c) { return c == 0; });
+      };
+      DCHECK(IsOnStack(inline_buffer_) || IsZeroed());
     }
   }
 
@@ -987,9 +1027,9 @@ class VectorBuffer : protected VectorBufferBase<T, Allocator> {
 };
 
 // UncheckedIteraotr<T> is just a wrapper of a T pointer with no bounds
-// checking, and the default iterator implementation of WTF::Vector.
+// checking, and the default iterator implementation of blink::Vector.
 template <typename T>
-class UncheckedIterator {
+class GC_PLUGIN_IGNORE("crbug.com/428987863") UncheckedIterator {
  public:
   using difference_type = std::ptrdiff_t;
   using value_type = std::remove_cv_t<T>;
@@ -1218,10 +1258,11 @@ template <typename T,
 concept VectorCanAssignFromRange =
     std::ranges::input_range<Range> && std::ranges::sized_range<Range> &&
     std::indirectly_unary_invocable<Proj, std::ranges::iterator_t<Range>> &&
-    // This prevents accidental fallback from the more efficient code paths.
-    (!std::is_base_of_v<Vector<T, InlineCapacity, Allocator>,
-                        std::decay_t<Range>> ||
-     !std::is_same_v<Proj, std::identity>);
+    // This prevents accidental fallback from the more efficient code paths
+    // e.g., assignment from a vector with identity.
+    !(std::is_base_of_v<Vector<T, InlineCapacity, Allocator>,
+                        std::decay_t<Range>> &&
+      std::is_same_v<Proj, std::identity>);
 
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
@@ -1271,6 +1312,9 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   Vector& operator=(const Vector&);
   template <wtf_size_t otherCapacity>
   Vector& operator=(const Vector<T, otherCapacity, Allocator>&);
+
+  template <typename U>
+  explicit Vector(base::span<const U>);
 
   // Creates a vector with elements copied or moved from an input and sized
   // range, with optional projection. To move elements, use
@@ -1462,16 +1506,16 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   //     element is constructed directly on the backing buffer with placement
   //     new.
   // Append(buffer, size)
-  // AppendVector(vector)
-  // AppendRange(begin, end)
-  // AppendSpan(span)
-  //     Insert multiple elements represented by (1) |buffer| and |size|
-  //     (for append), (2) |vector| (for AppendVector), (3) a pair of
-  //     iterators (for AppendRange), or (4) |span| (for AppendSpan) to the
-  //     back. Except for AppendRange, the elements will be copied. For
-  //     AppendRange, the elements will be copied or moved depending on the
-  //     iterators. For example, the elements will be moved if the iterators
-  //     are from std::make_move_iterator().
+  //     Appends elements represented by `buffer` and `size` to `this`. Always
+  //     copies.
+  // Append(begin, end)
+  //     Appends elements from `begin` to (but not including) `end` to `this`.
+  //     May copy or move depending on the input type, e.g. wrapping an
+  //     iterator with `std::make_move_iterator()` will move.
+  // append_range(range)
+  //     Appends elements in `range` to `this`. May copy or move depending on
+  //     the input type, e.g. wrapping a range with `base::RangeAsRvalues()`
+  //     will move.
   // UncheckedAppend(value)
   //     Insert a single element like push_back(), but this function assumes
   //     the vector has enough capacity such that it can store the new element
@@ -1487,12 +1531,11 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   }
   template <typename U>
   void Append(const U*, wtf_size_t);
-  template <typename U, wtf_size_t otherCapacity, typename V>
-  void AppendVector(const Vector<U, otherCapacity, V>&);
   template <typename Iterator>
-  void AppendRange(Iterator begin, Iterator end);
-  template <typename U, size_t N, typename Ptr>
-  void AppendSpan(base::span<U, N, Ptr>);
+  void Append(Iterator begin, Iterator end);
+  template <typename R>
+    requires(std::ranges::input_range<R>)
+  void append_range(R&& range);
   template <typename U>
   void UncheckedAppend(U&&);
 
@@ -1655,6 +1698,9 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   template <typename U>
   NOINLINE PRESERVE_MOST void AppendSlowCase(U&&);
 
+  // Returns a span including the unused part of the buffer.
+  base::span<T> CapacitySpan() { return Base::BufferSpan(); }
+
   bool HasInlineBuffer() const {
     return INLINE_CAPACITY && !this->HasOutOfLineBuffer();
   }
@@ -1675,13 +1721,13 @@ class Vector : private VectorBuffer<T, INLINE_CAPACITY, Allocator> {
   struct TypeConstraints {
     constexpr TypeConstraints() {
       // This condition is relied upon by TraceCollectionIfEnabled.
-      static_assert(!IsWeak<T>::value);
+      static_assert(!IsWeakV<T>);
       static_assert(!IsStackAllocatedTypeV<T>);
       static_assert(!std::is_polymorphic_v<T> ||
                         !VectorTraits<T>::kCanInitializeWithMemset,
                     "Cannot initialize with memset if there is a vtable.");
       static_assert(Allocator::kIsGarbageCollected || !IsDisallowNew<T> ||
-                        !IsTraceable<T>::value,
+                        !IsTraceableV<T>,
                     "Cannot put DISALLOW_NEW() objects that have trace methods "
                     "into an off-heap Vector.");
       static_assert(
@@ -1714,7 +1760,9 @@ inline Vector<T, InlineCapacity, Allocator>::Vector(wtf_size_t size)
     : Base(size) {
   ANNOTATE_NEW_BUFFER(data(), capacity(), size);
   size_ = size;
-  TypeOperations::Initialize(data(), DataEnd());
+  TypeOperations::Initialize(data(), DataEnd(),
+                             VectorOperationOrigin::kConstruction,
+                             SupportsInlineCapacity());
 }
 
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
@@ -1732,7 +1780,7 @@ Vector<T, InlineCapacity, Allocator>::Vector(const Vector& other)
     : Base(other.capacity()) {
   ANNOTATE_NEW_BUFFER(data(), capacity(), other.size());
   size_ = other.size();
-  TypeOperations::UninitializedCopy(other.data(), other.DataEnd(), data(),
+  TypeOperations::UninitializedCopy(base::span(other), base::span(*this),
                                     VectorOperationOrigin::kConstruction);
 }
 
@@ -1743,7 +1791,17 @@ Vector<T, InlineCapacity, Allocator>::Vector(
     : Base(other.capacity()) {
   ANNOTATE_NEW_BUFFER(data(), capacity(), other.size());
   size_ = other.size();
-  TypeOperations::UninitializedCopy(other.data(), other.DataEnd(), data(),
+  TypeOperations::UninitializedCopy(base::span(other), base::span(*this),
+                                    VectorOperationOrigin::kConstruction);
+}
+
+template <typename T, wtf_size_t InlineCapacity, typename Allocator>
+template <typename U>
+Vector<T, InlineCapacity, Allocator>::Vector(base::span<const U> other)
+    : Base(other.size()) {
+  ANNOTATE_NEW_BUFFER(data(), capacity(), other.size());
+  size_ = other.size();
+  TypeOperations::UninitializedCopy(other, base::span(*this),
                                     VectorOperationOrigin::kConstruction);
 }
 
@@ -1785,7 +1843,7 @@ Vector<T, InlineCapacity, Allocator>::operator=(
   TypeOperations::Copy(other.data(), other.data() + size(), data(),
                        VectorOperationOrigin::kRegularModification);
   TypeOperations::UninitializedCopy(
-      other.data() + size(), other.DataEnd(), DataEnd(),
+      base::span(other).subspan(size()), CapacitySpan().subspan(size()),
       VectorOperationOrigin::kRegularModification);
   size_ = other.size();
 
@@ -1819,7 +1877,7 @@ Vector<T, InlineCapacity, Allocator>::operator=(
   TypeOperations::Copy(other.data(), other.data() + size(), data(),
                        VectorOperationOrigin::kRegularModification);
   TypeOperations::UninitializedCopy(
-      other.data() + size(), other.DataEnd(), DataEnd(),
+      base::span(other).subspan(size()), CapacitySpan().subspan(size()),
       VectorOperationOrigin::kRegularModification);
   size_ = other.size();
 
@@ -1881,7 +1939,7 @@ Vector<T, InlineCapacity, Allocator>::Vector(std::initializer_list<T> elements)
     : Base(base::checked_cast<wtf_size_t>(elements.size())) {
   ANNOTATE_NEW_BUFFER(data(), capacity(), elements.size());
   size_ = static_cast<wtf_size_t>(elements.size());
-  TypeOperations::UninitializedCopy(elements.begin(), elements.end(), data(),
+  TypeOperations::UninitializedCopy(base::span(elements), base::span(*this),
                                     VectorOperationOrigin::kConstruction);
 }
 
@@ -1903,7 +1961,8 @@ Vector<T, InlineCapacity, Allocator>::operator=(
   TypeOperations::Copy(elements.begin(), elements.begin() + size_, data(),
                        VectorOperationOrigin::kRegularModification);
   TypeOperations::UninitializedCopy(
-      elements.begin() + size_, elements.end(), DataEnd(),
+      base::span(elements).subspan(size_),
+      CapacitySpan().subspan(size_, input_size - size_),
       VectorOperationOrigin::kRegularModification);
   size_ = input_size;
 
@@ -2036,7 +2095,9 @@ inline void Vector<T, InlineCapacity, Allocator>::resize(wtf_size_t size) {
       ExpandCapacity(size);
     MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                        size);
-    TypeOperations::Initialize(DataEnd(), data() + size);
+    TypeOperations::Initialize(DataEnd(), data() + size,
+                               VectorOperationOrigin::kRegularModification,
+                               SupportsInlineCapacity());
   }
 
   size_ = size;
@@ -2059,7 +2120,9 @@ void Vector<T, InlineCapacity, Allocator>::Grow(wtf_size_t size) {
     ExpandCapacity(size);
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
                                      size);
-  TypeOperations::Initialize(DataEnd(), data() + size);
+  TypeOperations::Initialize(DataEnd(), data() + size,
+                             VectorOperationOrigin::kRegularModification,
+                             SupportsInlineCapacity());
   size_ = size;
 }
 
@@ -2202,11 +2265,11 @@ void Vector<T, InlineCapacity, Allocator>::Append(const U* data,
     DCHECK(this->data());
   }
   CHECK_GE(new_size, size_);
-  T* dest = DataEnd();
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, this->data(), capacity(), size_,
                                      new_size);
   TypeOperations::UninitializedCopy(
-      data, &data[data_size], dest,
+      base::span<const U>(data, data_size),
+      CapacitySpan().subspan(size_, data_size),
       VectorOperationOrigin::kRegularModification);
   size_ = new_size;
 }
@@ -2229,25 +2292,23 @@ Vector<T, InlineCapacity, Allocator>::AppendSlowCase(U&& val) {
 }
 
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-template <typename U, wtf_size_t otherCapacity, typename OtherAllocator>
-inline void Vector<T, InlineCapacity, Allocator>::AppendVector(
-    const Vector<U, otherCapacity, OtherAllocator>& val) {
-  Append(val.data(), val.size());
-}
-
-template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 template <typename Iterator>
-void Vector<T, InlineCapacity, Allocator>::AppendRange(Iterator begin,
-                                                       Iterator end) {
+void Vector<T, InlineCapacity, Allocator>::Append(Iterator begin,
+                                                  Iterator end) {
   for (Iterator it = begin; it != end; ++it)
     push_back(*it);
 }
 
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
-template <typename U, size_t N, typename Ptr>
-void Vector<T, InlineCapacity, Allocator>::AppendSpan(
-    base::span<U, N, Ptr> data) {
-  Append(data.data(), base::checked_cast<wtf_size_t>(data.size()));
+template <typename R>
+  requires(std::ranges::input_range<R>)
+inline void Vector<T, InlineCapacity, Allocator>::append_range(R&& r) {
+  if constexpr (std::ranges::contiguous_range<R> &&
+                std::ranges::sized_range<R>) {
+    Append(std::ranges::data(r), std::ranges::size(r));
+  } else {
+    Append(std::ranges::begin(r), std::ranges::end(r));
+  }
 }
 
 // This version of append saves a branch in the case where you know that the
@@ -2307,7 +2368,8 @@ void Vector<T, InlineCapacity, Allocator>::insert(wtf_size_t position,
   TypeOperations::MoveOverlapping(spot, DataEnd(), spot + data_size,
                                   VectorOperationOrigin::kRegularModification);
   TypeOperations::UninitializedCopy(
-      data, &data[data_size], spot,
+      base::span<const U>(data, data_size),
+      CapacitySpan().subspan(position, data_size),
       VectorOperationOrigin::kRegularModification);
   size_ = new_size;
 }
@@ -2414,7 +2476,7 @@ inline void Vector<T, InlineCapacity, Allocator>::Reverse() {
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 inline void swap(Vector<T, InlineCapacity, Allocator>& a,
                  Vector<T, InlineCapacity, Allocator>& b) {
-  a.Swap(b);
+  a.swap(b);
 }
 
 template <typename T,
@@ -2429,15 +2491,6 @@ bool operator==(const Vector<T, InlineCapacityA, Allocator>& a,
     return true;
   return VectorTypeOperations<T, Allocator>::Compare(a.data(), b.data(),
                                                      a.size());
-}
-
-template <typename T,
-          wtf_size_t InlineCapacityA,
-          wtf_size_t InlineCapacityB,
-          typename Allocator>
-inline bool operator!=(const Vector<T, InlineCapacityA, Allocator>& a,
-                       const Vector<T, InlineCapacityB, Allocator>& b) {
-  return !(a == b);
 }
 
 namespace internal {
@@ -2504,7 +2557,17 @@ void Vector<T, InlineCapacity, Allocator>::Trace(auto visitor) const
     }
 
     // Inline buffer requires tracing immediately.
-    internal::TraceInlinedBuffer<Allocator>(visitor, buffer, InlineCapacity);
+    if (visitor->IsConcurrent()) {
+      // For the concurrent marker we're guaranteed to have an on-heap object
+      // (which means that the unused slots are zeroed), since we don't follow
+      // heap->stack references.
+      internal::TraceInlinedBuffer<Allocator>(visitor, buffer, InlineCapacity);
+    } else {
+      // Trace until size, because inlined storages for on-stack collections are
+      // not zeroed out. This path covers both main-thread marking and the write
+      // barrier.
+      internal::TraceInlinedBuffer<Allocator>(visitor, buffer, size());
+    }
   }
 }
 
@@ -2581,8 +2644,6 @@ auto ToVector(Range&& range, Proj proj = {}) {
   return Vector<ProjectedType>(std::forward<Range>(range), std::move(proj));
 }
 
-}  // namespace WTF
-
-using WTF::Vector;
+}  // namespace blink
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_VECTOR_H_

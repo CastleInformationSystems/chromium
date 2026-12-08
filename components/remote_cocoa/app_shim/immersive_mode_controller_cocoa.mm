@@ -9,12 +9,34 @@
 #include "base/apple/foundation_util.h"
 #include "base/auto_reset.h"
 #include "base/check.h"
-#include "base/containers/contains.h"
+#include "base/mac/mac_util.h"
 #include "components/remote_cocoa/app_shim/features.h"
 #import "components/remote_cocoa/app_shim/immersive_mode_delegate_mac.h"
 #import "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/native_ui_types.h"
+
+namespace {
+// Workaround for https://crbug.com/1369643
+const double kThinControllerHeight = 0.5;
+
+inline bool IsPermanentThinControllerEnabled() {
+  return base::mac::MacOSMajorVersion() >= 13;
+}
+
+void CloseNSPopovers(NSWindow* parent_window) {
+  // Close any NSPopover that may be open.
+  Class popover_class = NSClassFromString(@"_NSPopoverWindow");
+  CHECK(popover_class);
+  for (NSWindow* child in [parent_window.childWindows copy]) {
+    if ([child isKindOfClass:popover_class]) {
+      [child close];
+    }
+  }
+}
+
+}  // namespace
 
 // A stub NSWindowDelegate class that will be used to map the AppKit controlled
 // NSWindow to the overlay view widget's NSWindow. The delegate will be used to
@@ -63,9 +85,8 @@
   }
 }
 
-// This is a private API method that will be used on macOS 11+.
-// Remove a small 1px blur between the overlay view and tabbed overlay view by
-// returning a blank NSView.
+// A private API method. Remove a small 1px blur between the overlay view and
+// tabbed overlay view by returning a blank NSView.
 - (NSView*)separatorView {
   return _blank_separator_view;
 }
@@ -211,7 +232,7 @@ ImmersiveModeControllerCocoa::ImmersiveModeControllerCocoa(
   immersive_mode_titlebar_view_controller_.layoutAttribute =
       NSLayoutAttributeBottom;
 
-  display_observation_.Observe(display::Screen::GetScreen());
+  display_observation_.Observe(display::Screen::Get());
 }
 
 ImmersiveModeControllerCocoa::~ImmersiveModeControllerCocoa() {
@@ -219,7 +240,7 @@ ImmersiveModeControllerCocoa::~ImmersiveModeControllerCocoa() {
   StopObservingChildWindows(overlay_window_);
 
   // Rollback the view shuffling from enablement.
-  browser_window_.thinTitlebarViewController.hidden = YES;
+  DisableThinControllerIfNecessary();
   [overlay_content_view_ removeFromSuperview];
   overlay_window_.contentView = overlay_content_view_;
   [immersive_mode_titlebar_view_controller_ removeFromParentViewController];
@@ -228,6 +249,13 @@ ImmersiveModeControllerCocoa::~ImmersiveModeControllerCocoa() {
 }
 
 void ImmersiveModeControllerCocoa::Init() {
+  // AppKit has a nullptr dereference bug that manifests as a crash when
+  // entering immersive fullscreen with a popover visible. This bug seems to
+  // have been fixed in macOS 26. See crbug.com/450581735.
+  if (base::mac::MacOSMajorVersion() < 26) {
+    CloseNSPopovers(browser_window_);
+  }
+
   DCHECK(!initialized_);
   initialized_ = true;
   [browser_window_ addTitlebarAccessoryViewController:
@@ -247,6 +275,7 @@ void ImmersiveModeControllerCocoa::Init() {
   [overlay_content_view_.centerYAnchor
       constraintEqualToAnchor:overlay_content_view_.superview.centerYAnchor]
       .active = YES;
+  CreateThinControllerIfNecessary();
 }
 
 void ImmersiveModeControllerCocoa::FullscreenTransitionCompleted() {
@@ -268,7 +297,7 @@ void ImmersiveModeControllerCocoa::FullscreenTransitionCompleted() {
 
   NotifyBrowserWindowAboutToolbarRevealChanged();
   if (NativeWidgetNSWindowBridge* bridge =
-          NativeWidgetNSWindowBridge::GetFromNativeWindow(browser_window_)) {
+          NativeWidgetNSWindowBridge::GetFromNSWindow(browser_window_)) {
     NSScreen* screen = browser_window_.screen;
     // We have an autohiding menu bar if:
     // - We don't have a notch AND
@@ -291,7 +320,7 @@ void ImmersiveModeControllerCocoa::OnTopViewBoundsChanged(
     const gfx::Rect& bounds) {
   // Set the height of the AppKit fullscreen view. The width will be
   // automatically handled by AppKit.
-  NSRect frame = NSRectFromCGRect(bounds.ToCGRect());
+  NSRect frame = bounds.ToCGRect();
   NSView* overlay_view = immersive_mode_titlebar_view_controller_.view;
   NSSize size = overlay_view.window.frame.size;
   if (frame.size.height != size.height) {
@@ -393,7 +422,7 @@ void ImmersiveModeControllerCocoa::OnPrimaryDisplayChanged() {
   // aligns with the new primary display.
   // See https://crbug.com/365733574#comment28 for more details.
   if (NativeWidgetNSWindowBridge* overlay_bridge =
-          NativeWidgetNSWindowBridge::GetFromNativeWindow(overlay_window_)) {
+          NativeWidgetNSWindowBridge::GetFromNSWindow(overlay_window_)) {
     overlay_bridge->UpdateWindowGeometry();
   }
 }
@@ -443,7 +472,7 @@ void ImmersiveModeControllerCocoa::OnChildWindowAdded(NSWindow* child) {
   // TODO(kerenzhu): the sole purpose of `window_lock_received_` is to
   // verify that we don't lock twice for a single window.
   // We can remove it once this is verified.
-  CHECK(!base::Contains(window_lock_received_, child));
+  CHECK(!window_lock_received_.contains(child));
   window_lock_received_.insert(child);
   RevealLock();
 
@@ -459,7 +488,7 @@ void ImmersiveModeControllerCocoa::OnChildWindowRemoved(NSWindow* child) {
   if (((NativeWidgetMacNSWindow*)child).isShufflingForOrdering) {
     return;
   }
-  CHECK(base::Contains(window_lock_received_, child));
+  CHECK(window_lock_received_.contains(child));
   window_lock_received_.erase(child);
   RevealUnlock();
 }
@@ -536,7 +565,7 @@ void ImmersiveModeControllerCocoa::OnToolbarRevealMaybeChanged() {
 void ImmersiveModeControllerCocoa::OnMenuBarRevealChanged() {
   Reanchor();
   if (NativeWidgetNSWindowBridge* bridge =
-          NativeWidgetNSWindowBridge::GetFromNativeWindow(browser_window_)) {
+          NativeWidgetNSWindowBridge::GetFromNSWindow(browser_window_)) {
     bridge->OnImmersiveFullscreenMenuBarRevealChanged(
         immersive_mode_titlebar_view_controller_.revealAmount);
   }
@@ -579,30 +608,27 @@ double ImmersiveModeControllerCocoa::GetOffscreenYOrigin() {
   // Get the height of the screen plus the browser window's y origin. Use this
   // as the y origin for the overlay windows, it will move them offscreen. The
   // browser window's y origin is especially important for external displays
-  // where the y origin is not 0, such as vertically aligned displays.
-  double y =
-      browser_window_.screen.frame.size.height + browser_window_.frame.origin.y;
-
-  // Make sure to make it past the safe area insets, otherwise some portion
-  // of the window may still be displayed.
-  if (@available(macOS 12.0, *)) {
-    y += browser_window_.screen.safeAreaInsets.top;
-  }
-
-  return y;
+  // where the y origin is not 0, such as vertically aligned displays. Make sure
+  // to make it past the safe area insets, otherwise some portion of the window
+  // may still be displayed.
+  return browser_window_.screen.frame.size.height +
+         browser_window_.frame.origin.y +
+         browser_window_.screen.safeAreaInsets.top;
 }
 
 void ImmersiveModeControllerCocoa::
     NotifyBrowserWindowAboutToolbarRevealChanged() {
   if (NativeWidgetNSWindowBridge* bridge =
-          NativeWidgetNSWindowBridge::GetFromNativeWindow(browser_window_)) {
+          NativeWidgetNSWindowBridge::GetFromNSWindow(browser_window_)) {
     bridge->OnImmersiveFullscreenToolbarRevealChanged(IsToolbarRevealed());
   }
 }
 
 void ImmersiveModeControllerCocoa::UpdateThinControllerVisibility() {
   NSTitlebarAccessoryViewController* thin_controller =
-      browser_window_.thinTitlebarViewController;
+      IsPermanentThinControllerEnabled()
+          ? browser_window_.thinTitlebarViewController
+          : thin_titlebar_view_controller_;
   if (last_used_style_ == mojom::ToolbarVisibilityStyle::kNone &&
       immersive_mode_titlebar_view_controller_.revealAmount == 0) {
     // Needed when eventually exiting from content fullscreen and returning
@@ -672,6 +698,36 @@ void ImmersiveModeControllerCocoa::LayoutWindowWithAnchorView(
 
 void ImmersiveModeControllerCocoa::Reanchor() {
   LayoutWindowWithAnchorView(overlay_window_, overlay_content_view_);
+}
+
+void ImmersiveModeControllerCocoa::CreateThinControllerIfNecessary() {
+  if (IsPermanentThinControllerEnabled()) {
+    // In this arm, the thin controller is created in BrowserNativeWidgetWindow
+    // and owned by the window.
+    return;
+  }
+  thin_titlebar_view_controller_ =
+      [[NSTitlebarAccessoryViewController alloc] init];
+  thin_titlebar_view_controller_.view = [[NSView alloc] init];
+  thin_titlebar_view_controller_.view.wantsLayer = YES;
+  thin_titlebar_view_controller_.view.layer.backgroundColor =
+      NSColor.blackColor.CGColor;
+  thin_titlebar_view_controller_.layoutAttribute = NSLayoutAttributeBottom;
+  thin_titlebar_view_controller_.fullScreenMinHeight = kThinControllerHeight;
+  thin_titlebar_view_controller_.hidden = YES;
+  // Insert it in the front for consistency with the permanent thin
+  // controller path.
+  [browser_window_
+      insertTitlebarAccessoryViewController:thin_titlebar_view_controller_
+                                    atIndex:0];
+}
+
+void ImmersiveModeControllerCocoa::DisableThinControllerIfNecessary() {
+  if (IsPermanentThinControllerEnabled()) {
+    browser_window_.thinTitlebarViewController.hidden = YES;
+  } else {
+    [thin_titlebar_view_controller_ removeFromParentViewController];
+  }
 }
 
 }  // namespace remote_cocoa

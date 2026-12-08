@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/strings/strcat.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/chromeos_buildflags.h"
@@ -41,7 +42,7 @@ class ModelExecutionValidationBrowserTestBase : public InProcessBrowserTest {
         net::EmbeddedTestServer::TYPE_HTTPS);
     net::EmbeddedTestServer::ServerCertificateConfig cert_config;
     cert_config.dns_names = {
-        GURL(kOptimizationGuideServiceModelExecutionDefaultURL).host()};
+        GURL(kOptimizationGuideServiceModelExecutionDefaultURL).GetHost()};
     model_execution_server_->SetSSLConfig(cert_config);
     model_execution_server_->RegisterRequestHandler(
         base::BindRepeating(&ModelExecutionValidationBrowserTestBase::
@@ -55,9 +56,9 @@ class ModelExecutionValidationBrowserTestBase : public InProcessBrowserTest {
     cmd->AppendSwitchASCII(
         switches::kOptimizationGuideServiceModelExecutionURL,
         model_execution_server_
-            ->GetURL(
-                GURL(kOptimizationGuideServiceModelExecutionDefaultURL).host(),
-                "/")
+            ->GetURL(GURL(kOptimizationGuideServiceModelExecutionDefaultURL)
+                         .GetHost(),
+                     "/")
             .spec());
   }
 
@@ -104,8 +105,8 @@ class ModelExecutionValidationBrowserTestBase : public InProcessBrowserTest {
     auto response = std::make_unique<net::test_server::BasicHttpResponse>();
     EXPECT_EQ(request.method, net::test_server::METHOD_POST);
     EXPECT_NE(request.headers.end(), request.headers.find("X-Client-Data"));
-    EXPECT_TRUE(base::Contains(request.headers,
-                               net::HttpRequestHeaders::kAuthorization));
+    EXPECT_TRUE(
+        request.headers.contains(net::HttpRequestHeaders::kAuthorization));
     std::move(model_execution_request_closure_).Run();
 
     if (should_server_fail_model_execution_) {
@@ -117,8 +118,8 @@ class ModelExecutionValidationBrowserTestBase : public InProcessBrowserTest {
     string_response.set_value("test_response");
     proto::ExecuteResponse execute_response;
     proto::Any* any_metadata = execute_response.mutable_response_metadata();
-    any_metadata->set_type_url("type.googleapis.com/" +
-                               string_response.GetTypeName());
+    any_metadata->set_type_url(
+        base::StrCat({"type.googleapis.com/", string_response.GetTypeName()}));
     string_response.SerializeToString(any_metadata->mutable_value());
 
     std::string serialized_response;

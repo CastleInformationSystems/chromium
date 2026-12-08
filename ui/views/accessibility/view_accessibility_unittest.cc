@@ -4,11 +4,17 @@
 
 #include "ui/views/accessibility/view_accessibility.h"
 
+#include <algorithm>
+
 #include "base/test/gtest_util.h"
+#include "base/test/scoped_feature_list.h"
+#include "build/build_config.h"
+#include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_tree_id.h"
 #include "ui/accessibility/platform/ax_platform_for_test.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/views/accessibility/ax_virtual_view.h"
 #include "ui/views/test/views_test_base.h"
 
 namespace views::test {
@@ -251,12 +257,12 @@ TEST_F(ViewAccessibilityTest, AccessibleURL) {
             test_url);
 
   // Setting the root view URL is only supported on the root view.
-  EXPECT_DCHECK_DEATH(
+  EXPECT_CHECK_DEATH(
       child_view()->GetViewAccessibility().SetRootViewURL(test_url));
 }
 
 TEST_F(ViewAccessibilityTest, LazyLoadingNoOverlap) {
-  TestView* lazy_loading_view = new TestView();
+  auto lazy_loading_view = std::make_unique<TestView>();
   lazy_loading_view->GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
 
   EXPECT_FALSE(lazy_loading_view->GetViewAccessibility().is_initialized());
@@ -272,7 +278,7 @@ TEST_F(ViewAccessibilityTest, LazyLoadingNoOverlap) {
 }
 
 TEST_F(ViewAccessibilityTest, LazyLoadingOverlapString) {
-  TestView* lazy_loading_view = new TestView();
+  auto lazy_loading_view = std::make_unique<TestView>();
   lazy_loading_view->GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
 
   lazy_loading_view->lazy_loading_data_.AddStringAttribute(
@@ -283,7 +289,7 @@ TEST_F(ViewAccessibilityTest, LazyLoadingOverlapString) {
 }
 
 TEST_F(ViewAccessibilityTest, LazyLoadingOverlapBool) {
-  TestView* lazy_loading_view = new TestView();
+  auto lazy_loading_view = std::make_unique<TestView>();
   lazy_loading_view->GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
 
   lazy_loading_view->lazy_loading_data_.AddBoolAttribute(
@@ -294,7 +300,7 @@ TEST_F(ViewAccessibilityTest, LazyLoadingOverlapBool) {
 }
 
 TEST_F(ViewAccessibilityTest, LazyLoadingOverlapInt) {
-  TestView* lazy_loading_view = new TestView();
+  auto lazy_loading_view = std::make_unique<TestView>();
   lazy_loading_view->GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
 
   lazy_loading_view->lazy_loading_data_.AddIntAttribute(
@@ -306,7 +312,7 @@ TEST_F(ViewAccessibilityTest, LazyLoadingOverlapInt) {
 
 // Need to rebase to use this function.
 TEST_F(ViewAccessibilityTest, LazyLoadingOverlapFloat) {
-  TestView* lazy_loading_view = new TestView();
+  auto lazy_loading_view = std::make_unique<TestView>();
   lazy_loading_view->GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
 
   lazy_loading_view->lazy_loading_data_.AddFloatAttribute(
@@ -319,7 +325,7 @@ TEST_F(ViewAccessibilityTest, LazyLoadingOverlapFloat) {
 }
 
 TEST_F(ViewAccessibilityTest, LazyLoadingOverlapIntList) {
-  TestView* lazy_loading_view = new TestView();
+  auto lazy_loading_view = std::make_unique<TestView>();
   lazy_loading_view->GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
 
   std::vector<int32_t> list_1 = {1, 2, 3};
@@ -332,7 +338,7 @@ TEST_F(ViewAccessibilityTest, LazyLoadingOverlapIntList) {
 }
 
 TEST_F(ViewAccessibilityTest, CantSetStateInLazyLoading) {
-  TestView* lazy_loading_view = new TestView();
+  auto lazy_loading_view = std::make_unique<TestView>();
   lazy_loading_view->GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
 
   lazy_loading_view->lazy_loading_data_.AddState(ax::mojom::State::kCollapsed);
@@ -341,7 +347,7 @@ TEST_F(ViewAccessibilityTest, CantSetStateInLazyLoading) {
 }
 
 TEST_F(ViewAccessibilityTest, CantSetActionsInLazyLoading) {
-  TestView* lazy_loading_view = new TestView();
+  auto lazy_loading_view = std::make_unique<TestView>();
   lazy_loading_view->GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
 
   lazy_loading_view->lazy_loading_data_.AddAction(
@@ -351,7 +357,7 @@ TEST_F(ViewAccessibilityTest, CantSetActionsInLazyLoading) {
 }
 
 TEST_F(ViewAccessibilityTest, CantSetRelativeBoundsInLazyLoading) {
-  TestView* lazy_loading_view = new TestView();
+  auto lazy_loading_view = std::make_unique<TestView>();
   lazy_loading_view->GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
 
   gfx::RectF relative_bounds(0, 0, 10, 10);
@@ -359,6 +365,422 @@ TEST_F(ViewAccessibilityTest, CantSetRelativeBoundsInLazyLoading) {
       relative_bounds;
   EXPECT_DCHECK_DEATH(
       lazy_loading_view->GetViewAccessibility().CompleteCacheInitialization());
+}
+
+TEST_F(ViewAccessibilityTest, EmptyWhenNoChildren) {
+  auto view = std::make_unique<TestView>();
+  auto children = view->GetViewAccessibility().GetChildren();
+  EXPECT_TRUE(children.empty());
+}
+
+TEST_F(ViewAccessibilityTest, ReturnsVirtualChildrenOnly) {
+  auto view = std::make_unique<TestView>();
+  auto virtual_view_1 = std::make_unique<AXVirtualView>();
+  auto virtual_view_2 = std::make_unique<AXVirtualView>();
+
+  auto virtual_view_1_id = virtual_view_1->ViewAccessibility::GetUniqueId();
+  auto virtual_view_2_id = virtual_view_2->ViewAccessibility::GetUniqueId();
+
+  view->GetViewAccessibility().AddVirtualChildView(std::move(virtual_view_1));
+  view->GetViewAccessibility().AddVirtualChildView(std::move(virtual_view_2));
+
+  auto children = view->GetViewAccessibility().GetChildren();
+  ASSERT_EQ(children.size(), 2u);
+  EXPECT_EQ(children[0]->GetUniqueId(), virtual_view_1_id);
+  EXPECT_EQ(children[1]->GetUniqueId(), virtual_view_2_id);
+}
+
+TEST_F(ViewAccessibilityTest, ReturnsRealViewChildren) {
+  auto parent_view = std::make_unique<TestView>();
+  auto child_view_1 = std::make_unique<TestView>();
+  auto child_view_2 = std::make_unique<TestView>();
+
+  auto child_view_1_id = child_view_1->GetViewAccessibility().GetUniqueId();
+  auto child_view_2_id = child_view_2->GetViewAccessibility().GetUniqueId();
+
+  parent_view->AddChildView(std::move(child_view_1));
+  parent_view->AddChildView(std::move(child_view_2));
+
+  auto children = parent_view->GetViewAccessibility().GetChildren();
+  ASSERT_EQ(children.size(), 2u);
+  EXPECT_EQ(children[0]->GetUniqueId(), child_view_1_id);
+  EXPECT_EQ(children[1]->GetUniqueId(), child_view_2_id);
+}
+
+TEST_F(ViewAccessibilityTest, VirtualChildrenOverrideRealOnes) {
+  auto view = std::make_unique<TestView>();
+  auto virtual_view = std::make_unique<AXVirtualView>();
+  auto child_view = std::make_unique<TestView>();
+
+  auto virtual_view_id = virtual_view->ViewAccessibility::GetUniqueId();
+
+  view->GetViewAccessibility().AddVirtualChildView(std::move(virtual_view));
+  view->AddChildView(std::move(child_view));
+
+  auto children = view->GetViewAccessibility().GetChildren();
+  ASSERT_EQ(children.size(), 1u);
+  EXPECT_EQ(children[0]->GetUniqueId(), virtual_view_id);
+}
+
+TEST_F(ViewAccessibilityTest, EmptyWhenIsLeaf) {
+  auto view = std::make_unique<TestView>();
+  auto virtual_view = std::make_unique<AXVirtualView>();
+  auto child_view = std::make_unique<TestView>();
+  view->AddChildView(std::move(child_view));
+  view->GetViewAccessibility().AddVirtualChildView(std::move(virtual_view));
+
+  view->GetViewAccessibility().SetIsLeaf(true);
+
+  auto children = view->GetViewAccessibility().GetChildren();
+  ASSERT_EQ(children.size(), 0u);
+}
+
+TEST_F(ViewAccessibilityTest, GetParent_ReturnsImmediateParent) {
+  EXPECT_EQ(child_view()->GetViewAccessibility().GetViewAccessibilityParent(),
+            &view()->GetViewAccessibility());
+}
+
+TEST_F(ViewAccessibilityTest, GetParent_NoParent) {
+  auto lone = std::make_unique<TestView>();
+  EXPECT_EQ(lone->GetViewAccessibility().GetViewAccessibilityParent(), nullptr);
+}
+
+TEST_F(ViewAccessibilityTest, GetUnignoredParent_NoParent) {
+  auto lone = std::make_unique<TestView>();
+  EXPECT_EQ(lone->GetViewAccessibility().GetUnignoredParent(), nullptr);
+}
+
+TEST_F(ViewAccessibilityTest, GetUnignoredParent_ImmediateNotIgnored) {
+  auto parent = std::make_unique<TestView>();
+  auto* child = parent->AddChildView(std::make_unique<TestView>());
+  EXPECT_EQ(child->GetViewAccessibility().GetUnignoredParent(),
+            &parent->GetViewAccessibility());
+}
+
+TEST_F(ViewAccessibilityTest, GetUnignoredParent_SkipIgnoredToGrandparent) {
+  auto grand = std::make_unique<TestView>();
+  auto* parent = grand->AddChildView(std::make_unique<TestView>());
+  auto* child = parent->AddChildView(std::make_unique<TestView>());
+  parent->GetViewAccessibility().SetIsIgnored(true);
+  EXPECT_EQ(child->GetViewAccessibility().GetUnignoredParent(),
+            &grand->GetViewAccessibility());
+}
+
+TEST_F(ViewAccessibilityTest, AXVirtualView_GetParent_NoParent) {
+  AXVirtualView v;
+  EXPECT_EQ(v.GetViewAccessibilityParent(), nullptr);
+}
+
+TEST_F(ViewAccessibilityTest,
+       AXVirtualView_GetParent_ImmediateVirtualViewNotIgnored) {
+  AXVirtualView parent;
+  auto child = std::make_unique<AXVirtualView>();
+  auto* child_ptr = child.get();
+  parent.AddChildView(std::move(child));
+
+  EXPECT_EQ(child_ptr->GetViewAccessibilityParent(), &parent);
+}
+
+TEST_F(ViewAccessibilityTest,
+       AXVirtualView_GetUnignoredParent_SkipIgnoredToGrandparentVirtualView) {
+  AXVirtualView grand;
+  auto parent = std::make_unique<AXVirtualView>();
+  parent->SetIsIgnored(true);
+  auto child = std::make_unique<AXVirtualView>();
+  auto* child_ptr = child.get();
+
+  parent->AddChildView(std::move(child));
+  grand.AddChildView(std::move(parent));
+
+  EXPECT_EQ(child_ptr->GetUnignoredParent(), &grand);
+}
+
+TEST_F(ViewAccessibilityTest,
+       AXVirtualView_GetUnignoredParent_VirtualIfNoReal) {
+  auto view = std::make_unique<TestView>();
+  auto parent = std::make_unique<AXVirtualView>();
+  parent->SetIsIgnored(true);
+  auto child = std::make_unique<AXVirtualView>();
+  auto* child_ptr = child.get();
+  parent->AddChildView(std::move(child));
+  view->GetViewAccessibility().AddVirtualChildView(std::move(parent));
+
+  EXPECT_EQ(child_ptr->GetUnignoredParent(), &view->GetViewAccessibility());
+}
+
+TEST_F(ViewAccessibilityTest, FeatureFlagEnabled) {
+#if BUILDFLAG(IS_CHROMEOS)
+  // ChromeOS should always return false, even when the feature is enabled.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kAccessibilityTreeForViews);
+  EXPECT_FALSE(ViewAccessibility::IsViewsAccessibilityTreeEnabled());
+#else
+  // Other platforms should respect the feature flag.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kAccessibilityTreeForViews);
+  EXPECT_TRUE(ViewAccessibility::IsViewsAccessibilityTreeEnabled());
+#endif
+}
+
+TEST_F(ViewAccessibilityTest, FeatureFlagDisabled) {
+  // All platforms should return false when the feature is disabled.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(features::kAccessibilityTreeForViews);
+  EXPECT_FALSE(ViewAccessibility::IsViewsAccessibilityTreeEnabled());
+}
+
+// Tests for SetActiveDescendant and GetActiveDescendantView functionality.
+
+TEST_F(ViewAccessibilityTest, SetActiveDescendant_View) {
+  auto parent = std::make_unique<TestView>();
+  auto child = std::make_unique<TestView>();
+  auto* child_ptr = child.get();
+  parent->AddChildView(std::move(child));
+
+  // Initially, no active descendant.
+  EXPECT_EQ(parent->GetViewAccessibility().GetActiveDescendantView(), nullptr);
+
+  // Set active descendant to child view.
+  parent->GetViewAccessibility().SetActiveDescendant(*child_ptr);
+
+  // Verify active descendant is set correctly.
+  ViewAccessibility* active =
+      parent->GetViewAccessibility().GetActiveDescendantView();
+  ASSERT_NE(active, nullptr);
+  EXPECT_EQ(active, &child_ptr->GetViewAccessibility());
+  EXPECT_EQ(active->GetUniqueId(),
+            child_ptr->GetViewAccessibility().GetUniqueId());
+}
+
+TEST_F(ViewAccessibilityTest, SetActiveDescendant_ViewAccessibility) {
+  auto parent = std::make_unique<TestView>();
+  auto child = std::make_unique<TestView>();
+  auto* child_ptr = child.get();
+  parent->AddChildView(std::move(child));
+
+  // Set active descendant using ViewAccessibility reference.
+  parent->GetViewAccessibility().SetActiveDescendant(
+      child_ptr->GetViewAccessibility());
+
+  // Verify active descendant is set correctly.
+  ViewAccessibility* active =
+      parent->GetViewAccessibility().GetActiveDescendantView();
+  ASSERT_NE(active, nullptr);
+  EXPECT_EQ(active, &child_ptr->GetViewAccessibility());
+}
+
+TEST_F(ViewAccessibilityTest, SetActiveDescendant_AXVirtualView) {
+  auto parent = std::make_unique<TestView>();
+  auto virtual_child = std::make_unique<AXVirtualView>();
+  auto* virtual_child_ptr = virtual_child.get();
+  parent->GetViewAccessibility().AddVirtualChildView(std::move(virtual_child));
+
+  // Set active descendant to virtual view using its ViewAccessibility
+  // reference.
+  parent->GetViewAccessibility().SetActiveDescendant(*virtual_child_ptr);
+
+  // Verify active descendant is the virtual view.
+  ViewAccessibility* active =
+      parent->GetViewAccessibility().GetActiveDescendantView();
+  ASSERT_NE(active, nullptr);
+  EXPECT_EQ(active, virtual_child_ptr);
+}
+
+TEST_F(ViewAccessibilityTest, ClearActiveDescendant) {
+  auto parent = std::make_unique<TestView>();
+  auto child = std::make_unique<TestView>();
+  auto* child_ptr = child.get();
+  parent->AddChildView(std::move(child));
+
+  // Set active descendant.
+  parent->GetViewAccessibility().SetActiveDescendant(*child_ptr);
+  EXPECT_NE(parent->GetViewAccessibility().GetActiveDescendantView(), nullptr);
+
+  // Clear active descendant.
+  parent->GetViewAccessibility().ClearActiveDescendant();
+  EXPECT_EQ(parent->GetViewAccessibility().GetActiveDescendantView(), nullptr);
+}
+
+TEST_F(ViewAccessibilityTest, SetActiveDescendant_NoChangeIfSameId) {
+  auto parent = std::make_unique<TestView>();
+  auto child = std::make_unique<TestView>();
+  auto* child_ptr = child.get();
+  parent->AddChildView(std::move(child));
+
+  // Set active descendant.
+  parent->GetViewAccessibility().SetActiveDescendant(*child_ptr);
+
+  int event_count = 0;
+  parent->GetViewAccessibility().set_accessibility_events_callback(
+      base::BindRepeating([](int* count, const ui::AXPlatformNodeDelegate*,
+                             ax::mojom::Event) { (*count)++; },
+                          &event_count));
+
+  // Setting to the same descendant should not fire events.
+  parent->GetViewAccessibility().SetActiveDescendant(*child_ptr);
+  EXPECT_EQ(event_count, 0);
+}
+
+TEST_F(ViewAccessibilityTest,
+       SetActiveDescendant_FiresActiveDescendantChangedEvent) {
+  auto widget = CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
+  auto* contents = widget->SetContentsView(std::make_unique<TestView>());
+  auto* child = contents->AddChildView(std::make_unique<TestView>());
+
+  std::vector<ax::mojom::Event> fired_events;
+  contents->GetViewAccessibility().set_accessibility_events_callback(
+      base::BindRepeating(
+          [](std::vector<ax::mojom::Event>* events,
+             const ui::AXPlatformNodeDelegate*,
+             ax::mojom::Event event) { events->push_back(event); },
+          &fired_events));
+
+  // Set active descendant.
+  contents->GetViewAccessibility().SetActiveDescendant(*child);
+
+  // Verify kActiveDescendantChanged event was fired.
+  EXPECT_NE(std::find(fired_events.begin(), fired_events.end(),
+                      ax::mojom::Event::kActiveDescendantChanged),
+            fired_events.end());
+}
+
+TEST_F(ViewAccessibilityTest,
+       SetActiveDescendant_FiresFocusEventWhenViewHasFocus) {
+  auto widget = CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
+  widget->Show();
+  auto* contents = widget->SetContentsView(std::make_unique<TestView>());
+  contents->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  auto* child = contents->AddChildView(std::make_unique<TestView>());
+
+  // Give focus to the parent view.
+  contents->RequestFocus();
+  ASSERT_TRUE(contents->HasFocus());
+
+  std::vector<ax::mojom::Event> parent_events;
+  contents->GetViewAccessibility().set_accessibility_events_callback(
+      base::BindRepeating(
+          [](std::vector<ax::mojom::Event>* events,
+             const ui::AXPlatformNodeDelegate*,
+             ax::mojom::Event event) { events->push_back(event); },
+          &parent_events));
+
+  std::vector<ax::mojom::Event> child_events;
+  child->GetViewAccessibility().set_accessibility_events_callback(
+      base::BindRepeating(
+          [](std::vector<ax::mojom::Event>* events,
+             const ui::AXPlatformNodeDelegate*,
+             ax::mojom::Event event) { events->push_back(event); },
+          &child_events));
+
+  // Set active descendant.
+  contents->GetViewAccessibility().SetActiveDescendant(*child);
+
+  // Verify kFocus event was fired on the child (not the parent container).
+  EXPECT_EQ(std::find(parent_events.begin(), parent_events.end(),
+                      ax::mojom::Event::kFocus),
+            parent_events.end());
+  EXPECT_NE(std::find(child_events.begin(), child_events.end(),
+                      ax::mojom::Event::kFocus),
+            child_events.end());
+}
+
+TEST_F(ViewAccessibilityTest,
+       SetActiveDescendant_NoFocusEventWhenViewNotFocused) {
+  auto widget = CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
+  widget->Show();
+  auto* contents = widget->SetContentsView(std::make_unique<TestView>());
+  auto* child = contents->AddChildView(std::make_unique<TestView>());
+
+  // Parent view does not have focus.
+  ASSERT_FALSE(contents->HasFocus());
+
+  std::vector<ax::mojom::Event> child_events;
+  child->GetViewAccessibility().set_accessibility_events_callback(
+      base::BindRepeating(
+          [](std::vector<ax::mojom::Event>* events,
+             const ui::AXPlatformNodeDelegate*,
+             ax::mojom::Event event) { events->push_back(event); },
+          &child_events));
+
+  // Set active descendant.
+  contents->GetViewAccessibility().SetActiveDescendant(*child);
+
+  // Verify kFocus event was NOT fired on the child.
+  EXPECT_EQ(std::find(child_events.begin(), child_events.end(),
+                      ax::mojom::Event::kFocus),
+            child_events.end());
+}
+
+TEST_F(ViewAccessibilityTest, GetFocusedDescendantReturnsActiveDescendantView) {
+  auto widget = CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
+  auto* contents = widget->SetContentsView(std::make_unique<TestView>());
+  auto* child = contents->AddChildView(std::make_unique<TestView>());
+
+  contents->GetViewAccessibility().SetActiveDescendant(*child);
+
+  EXPECT_EQ(child->GetViewAccessibility().GetNativeObject(),
+            contents->GetViewAccessibility().GetFocusedDescendant());
+}
+
+TEST_F(ViewAccessibilityTest,
+       GetFocusedDescendantFallsBackWhenActiveDescendantDestroyed) {
+  auto widget = CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
+  auto* contents = widget->SetContentsView(std::make_unique<TestView>());
+  auto* child = contents->AddChildView(std::make_unique<TestView>());
+
+  contents->GetViewAccessibility().SetActiveDescendant(*child);
+  EXPECT_EQ(child->GetViewAccessibility().GetNativeObject(),
+            contents->GetViewAccessibility().GetFocusedDescendant());
+
+  // Destroy the active descendant and ensure focus falls back to the owner.
+  contents->RemoveChildViewT(child);
+  EXPECT_EQ(contents->GetViewAccessibility().GetNativeObject(),
+            contents->GetViewAccessibility().GetFocusedDescendant());
+}
+
+TEST_F(ViewAccessibilityTest, GetChildrenReturnsNestedVirtualChildren) {
+  auto view = std::make_unique<TestView>();
+  auto parent_virtual = std::make_unique<AXVirtualView>();
+  auto child_virtual_1 = std::make_unique<AXVirtualView>();
+  auto child_virtual_2 = std::make_unique<AXVirtualView>();
+
+  auto child_virtual_1_id = child_virtual_1->ViewAccessibility::GetUniqueId();
+  auto child_virtual_2_id = child_virtual_2->ViewAccessibility::GetUniqueId();
+
+  AXVirtualView* parent_virtual_ptr = parent_virtual.get();
+  parent_virtual->AddChildView(std::move(child_virtual_1));
+  parent_virtual->AddChildView(std::move(child_virtual_2));
+  view->GetViewAccessibility().AddVirtualChildView(std::move(parent_virtual));
+
+  // GetChildren() on the AXVirtualView should return its nested children.
+  auto children = parent_virtual_ptr->GetChildren();
+  ASSERT_EQ(children.size(), 2u);
+  EXPECT_EQ(children[0]->GetUniqueId(), child_virtual_1_id);
+  EXPECT_EQ(children[1]->GetUniqueId(), child_virtual_2_id);
+}
+
+TEST_F(ViewAccessibilityTest, GetActiveDescendantView_ValidatesIdSync) {
+  auto parent = std::make_unique<TestView>();
+  auto child1 = std::make_unique<TestView>();
+  auto child2 = std::make_unique<TestView>();
+  auto* child1_ptr = child1.get();
+  auto* child2_ptr = child2.get();
+  parent->AddChildView(std::move(child1));
+  parent->AddChildView(std::move(child2));
+
+  // Set active descendant to child1.
+  parent->GetViewAccessibility().SetActiveDescendant(*child1_ptr);
+
+  // Verify we get child1 back.
+  EXPECT_EQ(parent->GetViewAccessibility().GetActiveDescendantView(),
+            &child1_ptr->GetViewAccessibility());
+
+  // Change active descendant to child2.
+  parent->GetViewAccessibility().SetActiveDescendant(*child2_ptr);
+
+  // Verify we get child2 back.
+  EXPECT_EQ(parent->GetViewAccessibility().GetActiveDescendantView(),
+            &child2_ptr->GetViewAccessibility());
 }
 
 }  // namespace views::test

@@ -7,6 +7,10 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/types/expected.h"
+#include "third_party/blink/public/common/manifest/manifest_util.h"
+#include "third_party/blink/public/mojom/manifest/manifest.mojom-blink.h"
+#include "third_party/blink/public/mojom/manifest/manifest_manager.mojom-blink.h"
 #include "third_party/blink/public/platform/interface_registry.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/frame/frame_console.h"
@@ -74,7 +78,7 @@ ManifestManager::ManifestManager(LocalDOMWindow& window)
   if (window.GetFrame()->IsMainFrame()) {
     manifest_change_notifier_ =
         MakeGarbageCollected<ManifestChangeNotifier>(window);
-    window.GetFrame()->GetInterfaceRegistry()->AddInterface(WTF::BindRepeating(
+    window.GetFrame()->GetInterfaceRegistry()->AddInterface(BindRepeating(
         &ManifestManager::BindReceiver, WrapWeakPersistent(this)));
   }
 }
@@ -82,7 +86,7 @@ ManifestManager::ManifestManager(LocalDOMWindow& window)
 ManifestManager::~ManifestManager() = default;
 
 void ManifestManager::RequestManifest(RequestManifestCallback callback) {
-  RequestManifestImpl(WTF::BindOnce(
+  RequestManifestImpl(blink::BindOnce(
       [](RequestManifestCallback callback, const Result& result) {
         std::move(callback).Run(result.result(), result.manifest_url(),
                                 result.manifest().Clone());
@@ -90,9 +94,32 @@ void ManifestManager::RequestManifest(RequestManifestCallback callback) {
       std::move(callback)));
 }
 
+void ManifestManager::RequestManifestAndErrors(
+    RequestManifestAndErrorsCallback callback) {
+  RequestManifestImpl(blink::BindOnce(
+      [](RequestManifestAndErrorsCallback callback, const Result& result) {
+        switch (result.result()) {
+          case mojom::blink::ManifestRequestResult::kManifestFailedToFetch:
+          case mojom::blink::ManifestRequestResult::kManifestFailedToParse:
+          case mojom::blink::ManifestRequestResult::kUnexpectedFailure:
+          case mojom::blink::ManifestRequestResult::kNoManifestAllowed:
+            std::move(callback).Run(
+                base::unexpected(mojom::blink::RequestManifestError::New(
+                    result.result(),
+                    std::move(result.debug_info().Clone()->errors))));
+            return;
+          case mojom::blink::ManifestRequestResult::kNoManifestSpecified:
+          case mojom::blink::ManifestRequestResult::kSuccess:
+            std::move(callback).Run(result.manifest().Clone());
+            return;
+        }
+      },
+      std::move(callback)));
+}
+
 void ManifestManager::RequestManifestDebugInfo(
     RequestManifestDebugInfoCallback callback) {
-  RequestManifestImpl(WTF::BindOnce(
+  RequestManifestImpl(blink::BindOnce(
       [](RequestManifestDebugInfoCallback callback, const Result& result) {
         std::move(callback).Run(result.manifest_url(),
                                 result.manifest().Clone(),
@@ -120,7 +147,7 @@ void ManifestManager::ParseManifestFromString(
 
 void ManifestManager::RequestManifestForTesting(
     WebManifestManager::Callback callback) {
-  RequestManifestImpl(WTF::BindOnce(
+  RequestManifestImpl(blink::BindOnce(
       [](WebManifestManager::Callback callback, const Result& result) {
         std::move(callback).Run(result.manifest_url());
       },
@@ -175,15 +202,15 @@ void ManifestManager::FetchManifest() {
   if (manifest_url.IsEmpty()) {
     ResolveCallbacks(
         Result(mojom::blink::ManifestRequestResult::kNoManifestSpecified,
-               KURL(), DefaultManifest()));
+               NullUrl(), DefaultManifest()));
     return;
   }
 
   ResourceFetcher* document_fetcher = window.document()->Fetcher();
   fetcher_ = MakeGarbageCollected<ManifestFetcher>(manifest_url);
   fetcher_->Start(window, ManifestUseCredentials(), document_fetcher,
-                  WTF::BindOnce(&ManifestManager::OnManifestFetchComplete,
-                                WrapWeakPersistent(this), window.Url()));
+                  BindOnce(&ManifestManager::OnManifestFetchComplete,
+                           WrapWeakPersistent(this), window.Url()));
 }
 
 void ManifestManager::OnManifestFetchComplete(const KURL& document_url,
@@ -207,10 +234,10 @@ void ManifestManager::OnManifestFetchComplete(const KURL& document_url,
   if (response.HttpStatusCode() >= 200 && response.HttpStatusCode() < 400) {
     ParseManifestFromPage(document_url, response.CurrentRequestUrl(), data);
   } else {
-    const String message = WTF::String::Format(
-        "Manifest fetch from %s failed, code %d",
-        response.CurrentRequestUrl().GetString().Utf8().c_str(),
-        response.HttpStatusCode());
+    const String message =
+        String::Format("Manifest fetch from %s failed, code %d",
+                       response.CurrentRequestUrl().GetString().Utf8().c_str(),
+                       response.HttpStatusCode());
 
     GetSupplementable()->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         mojom::blink::ConsoleMessageSource::kOther,
@@ -254,15 +281,15 @@ void ManifestManager::ParseManifestFromPage(const KURL& document_url,
   parser.TakeErrors(&result.debug_info().errors);
 
   for (const auto& error : result.debug_info().errors) {
-    auto location = std::make_unique<SourceLocation>(ManifestURL().GetString(),
-                                                     String(), error->line,
-                                                     error->column, nullptr, 0);
+    auto* location = MakeGarbageCollected<SourceLocation>(
+        ManifestURL().GetString(), String(), error->line, error->column,
+        nullptr, 0);
 
     GetSupplementable()->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         mojom::blink::ConsoleMessageSource::kOther,
         error->critical ? mojom::blink::ConsoleMessageLevel::kError
                         : mojom::blink::ConsoleMessageLevel::kWarning,
-        "Manifest: " + error->message, std::move(location)));
+        StrCat({"Manifest: ", error->message}), std::move(location)));
   }
 
   // Having errors while parsing the manifest doesn't mean the manifest parsing
@@ -285,56 +312,7 @@ void ManifestManager::ParseManifestFromPage(const KURL& document_url,
 
   // At this point, the manifest is validly parsed, and is not the default one.
   UseCounter::CountWebDXFeature(GetSupplementable(), WebDXFeature::kManifest);
-  RecordMetrics(result.manifest());
   ResolveCallbacks(std::move(result));
-}
-
-void ManifestManager::RecordMetrics(const mojom::blink::Manifest& manifest) {
-  if (manifest.has_custom_id) {
-    UseCounter::Count(GetSupplementable(), WebFeature::kWebAppManifestIdField);
-  }
-
-  if (manifest.capture_links != mojom::blink::CaptureLinks::kUndefined) {
-    UseCounter::Count(GetSupplementable(),
-                      WebFeature::kWebAppManifestCaptureLinks);
-  }
-
-  if (!manifest.launch_handler.is_null()) {
-    UseCounter::Count(GetSupplementable(),
-                      WebFeature::kWebAppManifestLaunchHandler);
-  }
-
-  if (!manifest.protocol_handlers.empty()) {
-    UseCounter::Count(GetSupplementable(),
-                      WebFeature::kWebAppManifestProtocolHandlers);
-  }
-
-  if (!manifest.scope_extensions.empty()) {
-    UseCounter::Count(GetSupplementable(),
-                      WebFeature::kWebAppManifestScopeExtensions);
-  }
-
-  if (!manifest.share_target.is_null()) {
-    UseCounter::CountWebDXFeature(GetSupplementable(),
-                                  WebDXFeature::kAppShareTargets);
-  }
-
-  if (!manifest.shortcuts.empty()) {
-    UseCounter::CountWebDXFeature(GetSupplementable(),
-                                  WebDXFeature::kAppShortcuts);
-  }
-
-  for (const mojom::blink::DisplayMode& display_override :
-       manifest.display_override) {
-    if (display_override == mojom::blink::DisplayMode::kWindowControlsOverlay) {
-      UseCounter::Count(GetSupplementable(),
-                        WebFeature::kWebAppWindowControlsOverlay);
-    } else if (display_override == mojom::blink::DisplayMode::kBorderless) {
-      UseCounter::Count(GetSupplementable(), WebFeature::kWebAppBorderless);
-    } else if (display_override == mojom::blink::DisplayMode::kTabbed) {
-      UseCounter::Count(GetSupplementable(), WebFeature::kWebAppTabbed);
-    }
-  }
 }
 
 void ManifestManager::ResolveCallbacks(Result result) {
@@ -380,7 +358,7 @@ bool ManifestManager::ManifestUseCredentials() const {
       GetSupplementable()->document()->LinkManifest();
   if (!link_element)
     return false;
-  return EqualIgnoringASCIICase(
+  return EqualIgnoringAsciiCase(
       link_element->FastGetAttribute(html_names::kCrossoriginAttr),
       "use-credentials");
 }

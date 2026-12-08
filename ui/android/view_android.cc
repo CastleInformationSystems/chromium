@@ -11,13 +11,12 @@
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
 #include "base/containers/adapters.h"
-#include "base/containers/contains.h"
 #include "base/memory/raw_ptr.h"
-#include "base/not_fatal_until.h"
 #include "cc/slim/layer.h"
 #include "components/viz/common/frame_sinks/copy_output_request.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/android/event_forwarder.h"
+#include "ui/android/ui_android_features.h"
 #include "ui/android/window_android.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
@@ -126,12 +125,13 @@ ScopedJavaLocalRef<jobject> ViewAndroid::GetEventForwarder() {
         << "The view tree path already has an event forwarder.";
     event_forwarder_.reset(new EventForwarder(this));
   }
-  return event_forwarder_->GetJavaObject();
+  return event_forwarder_->GetOrCreateJavaObject(
+      base::android::AttachCurrentThread());
 }
 
 void ViewAndroid::AddChild(ViewAndroid* child) {
   DCHECK(child);
-  DCHECK(!base::Contains(children_, child));
+  DCHECK(!std::ranges::contains(children_, child));
   DCHECK(!RootPathHasEventForwarder(this) || !SubtreeHasEventForwarder(child))
       << "Some view tree path will have more than one event forwarder "
          "if the child is added.";
@@ -187,7 +187,7 @@ bool ViewAndroid::SubtreeHasEventForwarder(ViewAndroid* view) {
 void ViewAndroid::MoveToFront(ViewAndroid* child) {
   DCHECK(child);
   auto it = std::ranges::find(children_, child);
-  CHECK(it != children_.end(), base::NotFatalUntil::M130);
+  CHECK(it != children_.end());
 
   // Top element is placed at the end of the list.
   if (*it != children_.back())
@@ -197,7 +197,7 @@ void ViewAndroid::MoveToFront(ViewAndroid* child) {
 void ViewAndroid::MoveToBack(ViewAndroid* child) {
   DCHECK(child);
   auto it = std::ranges::find(children_, child);
-  CHECK(it != children_.end(), base::NotFatalUntil::M130);
+  CHECK(it != children_.end());
 
   // Bottom element is placed at the beginning of the list.
   if (*it != children_.front())
@@ -293,7 +293,7 @@ void ViewAndroid::RemoveChild(ViewAndroid* child) {
     child->OnDetachedFromWindow();
   std::list<raw_ptr<ViewAndroid, CtnExperimental>>::iterator it =
       std::ranges::find(children_, child);
-  CHECK(it != children_.end(), base::NotFatalUntil::M130);
+  CHECK(it != children_.end());
   children_.erase(it);
   child->parent_ = nullptr;
 }
@@ -323,8 +323,21 @@ void ViewAndroid::RequestUnbufferedDispatch(const MotionEventAndroid& event) {
                                                      event.GetJavaObject());
 }
 
+void ViewAndroid::SetTooltip(const std::u16string& text) {
+  ScopedJavaLocalRef<jobject> delegate(GetViewAndroidDelegate());
+  if (delegate.is_null()) {
+    return;
+  }
+  JNIEnv* env = base::android::AttachCurrentThread();
+  Java_ViewAndroidDelegate_setTooltipText(env, delegate, text);
+}
+
 void ViewAndroid::SetCopyOutputCallback(CopyViewCallback callback) {
   copy_view_callback_ = std::move(callback);
+}
+
+void ViewAndroid::SetHitTestCallback(HitTestCallback callback) {
+  hit_test_callback_ = std::move(callback);
 }
 
 // If view does not support copy request, return back the request.
@@ -390,10 +403,10 @@ void ViewAndroid::RequestFocus() {
 
 bool ViewAndroid::StartDragAndDrop(const JavaRef<jobject>& jshadow_image,
                                    const JavaRef<jobject>& jdrop_data,
-                                   jint cursor_offset_x,
-                                   jint cursor_offset_y,
-                                   jint drag_obj_rect_width,
-                                   jint drag_obj_rect_height) {
+                                   int32_t cursor_offset_x,
+                                   int32_t cursor_offset_y,
+                                   int32_t drag_obj_rect_width,
+                                   int32_t drag_obj_rect_height) {
   ScopedJavaLocalRef<jobject> delegate(GetViewAndroidDelegate());
   if (delegate.is_null())
     return false;
@@ -557,6 +570,16 @@ void ViewAndroid::OnControlsResizeViewChanged(bool controls_resize_view) {
   }
 }
 
+void ViewAndroid::DispatchWindowPositionChange() {
+  if (event_handler_) {
+    event_handler_->OnWindowPositionChanged();
+  }
+
+  for (ViewAndroid* child : children_) {
+    child->DispatchWindowPositionChange();
+  }
+}
+
 gfx::Size ViewAndroid::GetPhysicalBackingSize() const {
   return physical_size_;
 }
@@ -691,10 +714,23 @@ void ViewAndroid::NotifyVirtualKeyboardOverlayRect(
   }
 }
 
+void ViewAndroid::ShowInterestInElement(int nodeID) {
+  if (event_handler_) {
+    event_handler_->ShowInterestInElement(nodeID);
+  }
+  for (ViewAndroid* child : children_) {
+    child->ShowInterestInElement(nodeID);
+  }
+}
+
 template <typename E>
 bool ViewAndroid::HitTest(EventHandlerCallback<E> handler_callback,
                           const E& event,
                           const gfx::PointF& point) {
+  if (!IsCheckHitEligible()) {
+    return false;
+  }
+
   if (event_handler_) {
     if (bounds_dips_.origin().IsOrigin()) {  // (x, y) == (0, 0)
       if (handler_callback.Run(event_handler_.get(), event))
@@ -716,8 +752,9 @@ bool ViewAndroid::HitTest(EventHandlerCallback<E> handler_callback,
       bool matched = child->match_parent();
       if (!matched)
         matched = child->bounds_dips_.Contains(int_point);
-      if (matched && child->HitTest(handler_callback, event, offset_point))
+      if (matched && child->HitTest(handler_callback, event, offset_point)) {
         return true;
+      }
     }
   }
   return false;
@@ -738,4 +775,17 @@ const ViewAndroid* ViewAndroid::GetTopMostChildForTesting() const {
   return children_.back();
 }
 
+void ViewAndroid::OnPointerLockRelease() {
+  if (event_handler_) {
+    event_handler_->OnPointerLockRelease();
+  }
+}
+
+bool ViewAndroid::IsCheckHitEligible() const {
+  return !base::FeatureList::IsEnabled(kCheckHitEligibility) ||
+         hit_test_callback_.is_null() || hit_test_callback_.Run();
+}
+
 }  // namespace ui
+
+DEFINE_JNI(ViewAndroidDelegate)

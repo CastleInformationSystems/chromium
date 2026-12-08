@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "base/functional/callback_forward.h"
 #include "base/observer_list.h"
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
@@ -21,6 +22,7 @@
 #include "ios/chrome/browser/signin/model/capabilities_types.h"
 #include "ios/chrome/browser/signin/model/system_identity_manager_observer.h"
 
+class GaiaId;
 @protocol RefreshAccessTokenError;
 @protocol SystemIdentity;
 @protocol SystemIdentityInteractionManager;
@@ -96,12 +98,14 @@ class SystemIdentityManager {
   // Callback invoked when the `FetchTokenAuthURL()` operation completes.
   using AuthenticatedURLCallback = base::OnceCallback<void(NSURL*, NSError*)>;
 
-  // Callback invoked when `IsSubjectToParentalControls()` operations complete.
-  using FetchCapabilityCallback = base::OnceCallback<void(CapabilityResult)>;
-
-  // Callback invoked when the `FetchCapabilitie()` operation completes.
+  // Callback invoked when the `FetchCapabilities()` operation completes.
   using FetchCapabilitiesCallback =
       base::OnceCallback<void(std::map<std::string, CapabilityResult>)>;
+
+  // Callback invoked when the `BuildExternalPrivacyContext()` operation
+  // completes.
+  using BuildExternalPrivacyContextCallback =
+      base::OnceCallback<void(NSError*)>;
 
   // Callback invoked when `HandleMDMNotification` completes. Is is invoked
   // with a boolean indicating whether the device is blocked or not.
@@ -113,13 +117,6 @@ class SystemIdentityManager {
   SystemIdentityManager& operator=(const SystemIdentityManager&) = delete;
 
   virtual ~SystemIdentityManager();
-
-  // Asynchronously returns the value of the account capability that determines
-  // whether parental controls should be applied to `identity`.
-  //
-  // This is a wrapper around `FetchCapabilities()`.
-  void IsSubjectToParentalControls(id<SystemIdentity> identity,
-                                   FetchCapabilityCallback callback);
 
   // Adds/removes observers.
   void AddObserver(SystemIdentityManagerObserver* observer);
@@ -194,7 +191,7 @@ class SystemIdentityManager {
   // Returns true if the identity was removed by calling `ForgetIdentity()`.
   // Returns false If the identity was not removed or disappeared without
   // calling `ForgetIdentity()`.
-  virtual bool IdentityRemovedByUser(NSString* gaia_id) = 0;
+  virtual bool IdentityRemovedByUser(const GaiaId& gaia_id) = 0;
 
   // Asynchronously retrieves access tokens for `identity` with `scopes`. The
   // callback is invoked on the calling sequence when the operation completes.
@@ -237,6 +234,16 @@ class SystemIdentityManager {
                                  const std::vector<std::string>& names,
                                  FetchCapabilitiesCallback callback) = 0;
 
+  // Builds the external privacy context for `identity`.
+  // * `view_controller` is the view controller over which an iOS system UI may
+  //                     be presented to gather user consent.
+  // * `callback` is executed after the privacy context is built and any
+  //              associated system UI is dismissed.
+  virtual void BuildExternalPrivacyContext(
+      id<SystemIdentity> identity,
+      UIViewController* view_controller,
+      BuildExternalPrivacyContextCallback callback) = 0;
+
   // Asynchronously handles a potential MDM (Mobile Device Management) event.
   // The callback is invoked on the calling sequence when the operation
   // completes.
@@ -246,6 +253,11 @@ class SystemIdentityManager {
       NSArray<id<SystemIdentity>>* active_identities,
       id<RefreshAccessTokenError> error,
       HandleMDMCallback callback) = 0;
+
+  // Returns whether the `error` is due to restricted access to the scopes in
+  // the access token request.
+  // TODO(crbug.com/425592221): Convert to pure virtual method.
+  virtual bool IsScopeLimitedError(id<RefreshAccessTokenError> error);
 
   // Returns whether the `error` associated with `identity` is due to MDM
   // (Mobile Device Management) or not.
@@ -270,8 +282,10 @@ class SystemIdentityManager {
   void FireIdentityRefreshTokenUpdated(id<SystemIdentity> identity);
 
   // Invokes OnIdentityAccessTokenRefreshFailed(...)` for all observers.
-  void FireIdentityAccessTokenRefreshFailed(id<SystemIdentity> identity,
-                                            id<RefreshAccessTokenError> error);
+  void FireIdentityAccessTokenRefreshFailed(
+      id<SystemIdentity> identity,
+      id<RefreshAccessTokenError> error,
+      const std::set<std::string>& scopes);
 
   // Presents a new Account Details view and returns a callback that can be
   // used to dismiss the view (can be ignore if not needed).

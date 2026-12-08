@@ -10,14 +10,15 @@
 
 #include "base/containers/flat_map.h"
 #include "base/memory/raw_ptr.h"
-#include "components/autofill/core/browser/autofill_type.h"
 #include "components/autofill/core/browser/proto/password_requirements.pb.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom.h"
 #include "components/autofill/core/common/save_password_progress_logger.h"
+#include "components/password_manager/core/browser/password_manager_metrics_recorder.h"
 #include "components/password_manager/core/browser/votes_uploader.h"
 #include "url/gurl.h"
 
 namespace autofill {
+struct AutofillServerPrediction;
 class FormStructure;
 class LogManager;
 
@@ -45,8 +46,7 @@ class BrowserSavePasswordProgressLogger
   void LogFormDataWithServerPredictions(
       const autofill::FormData& form,
       const base::flat_map<autofill::FieldGlobalId,
-                           autofill::AutofillType::ServerPrediction>&
-          predictions);
+                           autofill::AutofillServerPrediction>& predictions);
 
   // Sanitizes `form` input and passes it to `SendLog` to display with matching
   // model `predictions`.
@@ -60,6 +60,7 @@ class BrowserSavePasswordProgressLogger
   void LogFormStructure(
       StringID label,
       const autofill::FormStructure& form,
+      const autofill::EncodeUploadRequestOptions& vote_metadata,
       std::optional<PasswordAttributesMetadata> password_attributes);
 
   // Browser-specific addition to the base class' Log* methods. The input is
@@ -84,6 +85,11 @@ class BrowserSavePasswordProgressLogger
                                autofill::FieldSignature field_signature,
                                const autofill::PasswordRequirementsSpec& spec);
 
+  void LogProvisionalSaveFailure(
+      PasswordManagerMetricsRecorder::ProvisionalSaveFailure failure,
+      std::optional<GURL> main_frame_url = std::nullopt,
+      std::optional<GURL> form_origin = std::nullopt);
+
  protected:
   // autofill::SavePasswordProgressLogger:
   void SendLog(const std::string& log) override;
@@ -91,14 +97,15 @@ class BrowserSavePasswordProgressLogger
  private:
   // The LogManager to which logs can be sent for display. The log_manager must
   // outlive this logger.
-  const raw_ptr<autofill::LogManager> log_manager_;
+  const raw_ptr<autofill::LogManager> log_manager_ = nullptr;
 
   // TODO(crbug.com/40276395): Move the below functions to stand-alone helper
   // functions in an anonymous namespace.
 
   // Returns the string representation of `form`.
   static std::string FormStructureToFieldsLogString(
-      const autofill::FormStructure& form);
+      const autofill::FormStructure& form,
+      const autofill::EncodeUploadRequestOptions& vote_metadata);
 
   // Returns the string representation of votes related password attributes from
   // the `password_attributes`.

@@ -6,11 +6,10 @@
 
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
 #include "chrome/browser/password_manager/account_password_store_factory.h"
-#include "chrome/browser/password_manager/bulk_leak_check_service_factory.h"
+#include "chrome/browser/password_manager/factories/bulk_leak_check_service_factory.h"
 #include "chrome/browser/password_manager/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/safety_hub/password_status_check_service.h"
-#include "chrome/common/chrome_features.h"
 
 // static
 PasswordStatusCheckServiceFactory*
@@ -67,5 +66,5 @@ PasswordStatusCheckServiceFactory::BuildServiceInstanceForBrowserContext(
 
 bool PasswordStatusCheckServiceFactory::ServiceIsCreatedWithBrowserContext()
     const {
-  return base::FeatureList::IsEnabled(features::kSafetyHubServicesOnStartUp);
+  return true;
 }

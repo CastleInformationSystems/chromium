@@ -24,15 +24,18 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+import org.chromium.base.test.BaseRobolectricTestRule;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.components.browser_ui.widget.textbubble.TextBubble;
+import org.chromium.components.feature_engagement.SnoozeAction;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.ui.base.TestActivity;
 
@@ -65,25 +68,28 @@ public class UserEducationHelperUnitTest {
     @Test
     public void testConstructor_ProfileSupplier_DelayedInit() {
         TrackerFactory.setTrackerForTests(mTracker);
-        ObservableSupplierImpl<Profile> profileSupplier = new ObservableSupplierImpl<>();
+        SettableMonotonicObservableSupplier<Profile> profileSupplier =
+                ObservableSuppliers.createMonotonic();
         UserEducationHelper educationHelper =
                 new UserEducationHelper(new Activity(), profileSupplier, new Handler());
         educationHelper.requestShowIph(mTestIphCommand1);
 
         Mockito.verifyNoInteractions(mTracker);
         profileSupplier.set(mProfile);
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         Mockito.verify(mTracker).addOnInitializedCallback(Mockito.any());
     }
 
     @Test
     public void testConstructor_ProfileSupplier_EarlyInit() {
         TrackerFactory.setTrackerForTests(mTracker);
-        ObservableSupplierImpl<Profile> profileSupplier = new ObservableSupplierImpl<>();
+        SettableMonotonicObservableSupplier<Profile> profileSupplier =
+                ObservableSuppliers.createMonotonic();
         profileSupplier.set(mProfile);
         UserEducationHelper educationHelper =
                 new UserEducationHelper(new Activity(), profileSupplier, new Handler());
         educationHelper.requestShowIph(mTestIphCommand1);
+        BaseRobolectricTestRule.runAllBackgroundAndUi();
         Mockito.verify(mTracker).addOnInitializedCallback(Mockito.any());
     }
 
@@ -120,8 +126,52 @@ public class UserEducationHelperUnitTest {
         mInitCallbackCaptor.getValue().onResult(true);
         TextBubble textBubble = educationHelper.getTextBubbleForTesting();
         assertFalse(textBubble.getDismissOnTouchInteractionForTesting());
-        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
 
         assertTrue(textBubble.getDismissOnTouchInteractionForTesting());
+    }
+
+    @Test
+    public void testEnableSnoozeMode() {
+        TrackerFactory.setTrackerForTests(mTracker);
+        TextBubble.setSkipShowCheckForTesting(true);
+        UserEducationHelper educationHelper =
+                new UserEducationHelper(mActivity, mProfile, new Handler());
+        doReturn(true).when(mTracker).shouldTriggerHelpUi("TEST");
+        final String featureName = "TEST";
+
+        IphCommand testIphCommand =
+                new IphCommandBuilder(
+                                ContextUtils.getApplicationContext().getResources(),
+                                featureName,
+                                "test",
+                                "test")
+                        .setShowTextBubble(true)
+                        .setAnchorView(new FrameLayout(mActivity))
+                        .setEnableSnoozeMode(true)
+                        .build();
+
+        // 1. Test dismiss by outside touch.
+        educationHelper.requestShowIph(testIphCommand);
+        Mockito.verify(mTracker).addOnInitializedCallback(mInitCallbackCaptor.capture());
+
+        mInitCallbackCaptor.getValue().onResult(true);
+        TextBubble textBubble = educationHelper.getTextBubbleForTesting();
+        textBubble.onDismissForTesting(/* byInsideTouch= */ false);
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+
+        Mockito.verify(mTracker).dismissedWithSnooze(featureName, SnoozeAction.SNOOZED);
+
+        // 2. Test dismiss by inside touch.
+        educationHelper.requestShowIph(testIphCommand);
+        Mockito.verify(mTracker, Mockito.times(2))
+                .addOnInitializedCallback(mInitCallbackCaptor.capture());
+
+        mInitCallbackCaptor.getValue().onResult(true);
+        textBubble = educationHelper.getTextBubbleForTesting();
+        textBubble.onDismissForTesting(/* byInsideTouch= */ true);
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+
+        Mockito.verify(mTracker).dismissedWithSnooze(featureName, SnoozeAction.DISMISSED);
     }
 }

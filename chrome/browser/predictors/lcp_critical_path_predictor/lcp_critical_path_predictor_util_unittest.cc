@@ -4,6 +4,8 @@
 
 #include "chrome/browser/predictors/lcp_critical_path_predictor/lcp_critical_path_predictor_util.h"
 
+#include <stdint.h>
+
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
@@ -20,10 +22,10 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 
-using testing::StrictMock;
-
 namespace predictors {
+
 namespace {
+
 class Updater {
  public:
   Updater(size_t sliding_window_size, size_t max_histogram_buckets)
@@ -150,6 +152,19 @@ void InitializeSubresourceUrlDestinationsBucket(
         ->mutable_fetched_subresource_url_destination()
         ->insert({url.first, url.second});
   }
+}
+
+LcpElementLocatorStat CreateLcpElementLocatorStat(
+    std::vector<std::pair<std::string, double>> lcp_element_locator_buckets,
+    double other_bucket_frequency) {
+  LcpElementLocatorStat lcp_element_locator_stat;
+  for (auto [lcp_element_locator, frequency] : lcp_element_locator_buckets) {
+    auto* bucket = lcp_element_locator_stat.add_lcp_element_locator_buckets();
+    bucket->set_lcp_element_locator(lcp_element_locator);
+    bucket->set_frequency(frequency);
+  }
+  lcp_element_locator_stat.set_other_bucket_frequency(other_bucket_frequency);
+  return lcp_element_locator_stat;
 }
 
 }  // namespace
@@ -994,12 +1009,17 @@ TEST(PredictFetchedSubresourceUrls, FilterUrls) {
                 /*total_frequency_threshold=*/0.0));
 }
 
+url::Origin CreateOrigin(std::string url) {
+  return url::Origin::Create(GURL(url));
+}
+
 TEST(PredictPreconnectableOrigins, Empty) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitWithFeaturesAndParameters(
       {{blink::features::kLCPPAutoPreconnectLcpOrigin, {}}}, {});
   LcppStat lcpp_stat;
-  EXPECT_EQ(std::vector<GURL>(), PredictPreconnectableOrigins(lcpp_stat));
+  EXPECT_EQ(std::vector<url::Origin>(),
+            PredictPreconnectableOrigins(lcpp_stat));
 }
 
 TEST(PredictPreconnectableOrigins, Simple) {
@@ -1013,8 +1033,8 @@ TEST(PredictPreconnectableOrigins, Simple) {
   LcppStat lcpp_stat;
   lcpp_stat.mutable_preconnect_origin_stat()->mutable_main_buckets()->insert(
       {"https://example.com", 0.9});
-  std::vector<GURL> expected;
-  expected.emplace_back("https://example.com");
+  std::vector<url::Origin> expected;
+  expected.emplace_back(CreateOrigin("https://example.com"));
   EXPECT_EQ(expected, PredictPreconnectableOrigins(lcpp_stat));
 }
 
@@ -1032,9 +1052,9 @@ TEST(PredictPreconnectableOrigins, SortedByFrequencyInDescendingOrder) {
   buckets->insert({"https://example.com", 0.1});
   buckets->insert({"https://example2.com", 0.3});
   buckets->insert({"https://example3.com", 0.2});
-  EXPECT_EQ(std::vector<GURL>({GURL("https://example2.com"),
-                               GURL("https://example3.com"),
-                               GURL("https://example.com")}),
+  EXPECT_EQ(std::vector<url::Origin>({CreateOrigin("https://example2.com"),
+                                      CreateOrigin("https://example3.com"),
+                                      CreateOrigin("https://example.com")}),
             PredictPreconnectableOrigins(lcpp_stat));
 }
 
@@ -1051,8 +1071,8 @@ TEST(PredictPreconnectableOrigins, Threshold) {
       lcpp_stat.mutable_preconnect_origin_stat()->mutable_main_buckets();
   main_buckets->insert({"https://example1.com", 0.9});
   main_buckets->insert({"https://example2.com", 0.1});
-  std::vector<GURL> expected;
-  expected.emplace_back("https://example1.com");
+  std::vector<url::Origin> expected;
+  expected.emplace_back(CreateOrigin("https://example1.com"));
   EXPECT_EQ(expected, PredictPreconnectableOrigins(lcpp_stat));
 }
 
@@ -1070,8 +1090,8 @@ TEST(PredictPreconnectableOrigins, MaxUrls) {
         lcpp_stat.mutable_preconnect_origin_stat()->mutable_main_buckets();
     main_buckets->insert({"https://example.com", 0.9});
     main_buckets->insert({"https://example1.com", 0.8});
-    std::vector<GURL> expected;
-    expected.emplace_back("https://example.com");
+    std::vector<url::Origin> expected;
+    expected.emplace_back(CreateOrigin("https://example.com"));
     EXPECT_EQ(expected, PredictPreconnectableOrigins(lcpp_stat));
   }
   {  // Use MaxUrls as a kill switch.
@@ -1087,7 +1107,7 @@ TEST(PredictPreconnectableOrigins, MaxUrls) {
         lcpp_stat.mutable_preconnect_origin_stat()->mutable_main_buckets();
     main_buckets->insert({"https://example1.com", 0.9});
     main_buckets->insert({"https://example2.com", 0.8});
-    std::vector<GURL> expected;
+    std::vector<url::Origin> expected;
     EXPECT_EQ(expected, PredictPreconnectableOrigins(lcpp_stat));
   }
 }
@@ -1110,8 +1130,8 @@ TEST(PredictPreconnectableOrigins, FilterUrls) {
   // Not an URL.
   buckets->insert({"d.jpeg", 0.8});
   EXPECT_EQ(4U, buckets->size());
-  EXPECT_EQ(std::vector<GURL>(
-                {GURL("https://example1.com"), GURL("https://example2.com")}),
+  EXPECT_EQ(std::vector<url::Origin>({CreateOrigin("https://example1.com"),
+                                      CreateOrigin("https://example2.com")}),
             PredictPreconnectableOrigins(lcpp_stat));
 }
 
@@ -1264,6 +1284,26 @@ TEST(LcppMultipleKeyTest, GetFirstLevelPath) {
   }
 }
 
+TEST(RecordLcpElementLocatorHistogramTest, ReduceSlidingWindowSize) {
+  LcppStat lcpp_stat;
+  *lcpp_stat.mutable_lcp_element_locator_stat() =
+      CreateLcpElementLocatorStat({{"#a", 3.0}, {"#b", 2.0}, {"#c", 1.0}}, 4.0);
+
+  // Reduce sliding_window_size from 10 to 5.
+  RecordLcpElementLocatorHistogramForTesting(
+      /*sliding_window_size=*/5, /*max_histogram_buckets=*/3, "#d", lcpp_stat);
+  EXPECT_EQ(lcpp_stat.lcp_element_locator_stat(),
+            CreateLcpElementLocatorStat({{"#a", 1.2}, {"#b", 0.8}, {"#d", 1.0}},
+                                        /*other_bucket_frequency=*/2.0));
+
+  // Reduce sliding_window_size from 5 to 1.
+  RecordLcpElementLocatorHistogramForTesting(
+      /*sliding_window_size=*/1, /*max_histogram_buckets=*/3, "#e", lcpp_stat);
+  EXPECT_EQ(lcpp_stat.lcp_element_locator_stat(),
+            CreateLcpElementLocatorStat({{"#e", 1.0}},
+                                        /*other_bucket_frequency=*/0.0));
+}
+
 class LcppDataMapTest : public testing::Test {
  public:
   void InitializeDB(const LoadingPredictorConfig& config) {
@@ -1338,6 +1378,7 @@ class LcppDataMapTest : public testing::Test {
       const std::vector<GURL>& lcp_influencer_scripts = {}) {
     predictors::LcppDataInputs inputs;
     inputs.lcp_element_locator = lcp_element_locator;
+    inputs.lcp_element_locator_image = lcp_element_locator;
     inputs.lcp_influencer_scripts = lcp_influencer_scripts;
     return LearnLcpp(initiator_origin, url, inputs);
   }
@@ -1406,6 +1447,12 @@ class LcppDataMapTest : public testing::Test {
                                            ->add_lcp_element_locator_buckets();
     bucket.set_lcp_element_locator(lcp_element_locator);
     bucket.set_frequency(frequency);
+
+    LcpElementLocatorBucket& bucket_all =
+        *stat.mutable_lcp_element_locator_stat_all()
+             ->add_lcp_element_locator_buckets();
+    bucket_all.set_lcp_element_locator(lcp_element_locator);
+    bucket_all.set_frequency(frequency);
     return stat;
   }
 
@@ -1424,49 +1471,108 @@ class LcppDataMapTest : public testing::Test {
   std::unique_ptr<LcppDataMap> lcpp_data_map_;
 };
 
-class LcppDataMapFeatures
-    : public LcppDataMapTest,
-      public testing::WithParamInterface<std::vector<base::test::FeatureRef>> {
+constexpr uint8_t kLcppFeatureSetDefault = 0;
+constexpr uint8_t kLcppFeatureSetInitiatorOrigin = 1 << 0;
+constexpr uint8_t kLcppFeatureSetMultipleKey = 1 << 1;
+constexpr uint8_t kLcppFeatureSetInitiatorOriginAndMultipleKey =
+    kLcppFeatureSetInitiatorOrigin | kLcppFeatureSetMultipleKey;
+
+class LcppDataMapFeatures : public LcppDataMapTest,
+                            public testing::WithParamInterface<uint8_t> {
  public:
   LcppDataMapFeatures() {
-    scoped_feature_list_.InitWithFeatures(GetParam(),
+    std::vector<base::test::FeatureRef> enabled_features;
+    if (GetParam() & kLcppFeatureSetInitiatorOrigin) {
+      enabled_features.push_back(blink::features::kLCPPInitiatorOrigin);
+    }
+    if (GetParam() & kLcppFeatureSetMultipleKey) {
+      enabled_features.push_back(blink::features::kLCPPMultipleKey);
+    }
+    scoped_feature_list_.InitWithFeatures(enabled_features,
                                           /*disabled_features=*/{});
+    constexpr char kSlidingWindowSize[] = "5";
+    constexpr char kMaxHistogramBuckets[] = "2";
+    scoped_feature_list_for_sliding_window_and_buckets_
+        .InitWithFeaturesAndParameters(
+            {
+                {blink::features::kLCPCriticalPathPredictor,
+                 {{blink::features::kLCPCriticalPathPredictorSlidingWindowSize
+                       .name,
+                   kSlidingWindowSize},
+                  {blink::features::kLCPCriticalPathPredictorMaxHistogramBuckets
+                       .name,
+                   kMaxHistogramBuckets}}},
+                {blink::features::kLCPTimingPredictorPrerender2,
+                 {{blink::features::kLCPTimingPredictorSlidingWindowSize.name,
+                   kSlidingWindowSize},
+                  {blink::features::kLCPTimingPredictorMaxHistogramBuckets.name,
+                   kMaxHistogramBuckets}}},
+                {blink::features::kLCPScriptObserver,
+                 {{blink::features::kLCPScriptObserverSlidingWindowSize.name,
+                   kSlidingWindowSize},
+                  {blink::features::kLCPScriptObserverMaxHistogramBuckets.name,
+                   kMaxHistogramBuckets}}},
+                {blink::features::kLCPPFontURLPredictor,
+                 {{blink::features::kLCPPFontURLPredictorSlidingWindowSize.name,
+                   kSlidingWindowSize},
+                  {blink::features::kLCPPFontURLPredictorMaxHistogramBuckets
+                       .name,
+                   kMaxHistogramBuckets}}},
+                {blink::features::kHttpDiskCachePrewarming,
+                 {{blink::features::kHttpDiskCachePrewarmingSlidingWindowSize
+                       .name,
+                   kSlidingWindowSize},
+                  {blink::features::kHttpDiskCachePrewarmingMaxHistogramBuckets
+                       .name,
+                   kMaxHistogramBuckets}}},
+                {blink::features::kLCPPAutoPreconnectLcpOrigin,
+                 {{blink::features::kLCPPAutoPreconnectSlidingWindowSize.name,
+                   kSlidingWindowSize},
+                  {blink::features::kLCPPAutoPreconnectMaxHistogramBuckets.name,
+                   kMaxHistogramBuckets}}},
+                {blink::features::kLCPPDeferUnusedPreload,
+                 {{blink::features::kLCPPDeferUnusedPreloadSlidingWindowSize
+                       .name,
+                   kSlidingWindowSize},
+                  {blink::features::kLCPPDeferUnusedPreloadMaxHistogramBuckets
+                       .name,
+                   kMaxHistogramBuckets}}},
+            },
+            {});
   }
 
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
+  base::test::ScopedFeatureList
+      scoped_feature_list_for_sliding_window_and_buckets_;
 };
 
-auto& kLCPPInitiatorOrigin = blink::features::kLCPPInitiatorOrigin;
-auto& kLCPPMultipleKey = blink::features::kLCPPMultipleKey;
-const std::vector<base::test::FeatureRef> featureset1[] = {
-    {},
-    {kLCPPInitiatorOrigin},
-    {kLCPPMultipleKey},
-    {kLCPPInitiatorOrigin, kLCPPMultipleKey}};
 inline std::string CustomParamNameFunction(
     const testing::TestParamInfo<LcppDataMapFeatures::ParamType>& info) {
-  const auto& features = info.param;
-  if (features.empty()) {
+  const uint8_t feature_set = info.param;
+  if (feature_set == kLcppFeatureSetDefault) {
     return std::string("Default");
   }
   std::string name;
-  for (size_t i = 0; i < features.size(); i++) {
-    if (features[i] == kLCPPInitiatorOrigin) {
-      name += "InitiatorOrigin";
-    } else {
-      name += "MultipleKey";
-    }
-    if (i < features.size() - 1) {
+  if (feature_set & kLcppFeatureSetInitiatorOrigin) {
+    name += "InitiatorOrigin";
+  }
+  if (feature_set & kLcppFeatureSetMultipleKey) {
+    if (!name.empty()) {
       name += "_";
     }
+    name += "MultipleKey";
   }
   return name;
 }
-INSTANTIATE_TEST_SUITE_P(LcppFeatureSet1,
-                         LcppDataMapFeatures,
-                         testing::ValuesIn(featureset1),
-                         &CustomParamNameFunction);
+INSTANTIATE_TEST_SUITE_P(
+    LcppFeatureSet1,
+    LcppDataMapFeatures,
+    testing::Values(kLcppFeatureSetDefault,
+                    kLcppFeatureSetInitiatorOrigin,
+                    kLcppFeatureSetMultipleKey,
+                    kLcppFeatureSetInitiatorOriginAndMultipleKey),
+    &CustomParamNameFunction);
 
 TEST_P(LcppDataMapFeatures, Base) {
   LoadingPredictorConfig config;
@@ -1476,6 +1582,7 @@ TEST_P(LcppDataMapFeatures, Base) {
 
   predictors::LcppDataInputs inputs;
   inputs.lcp_element_locator = "/#foo";
+  inputs.lcp_element_locator_image = "/#foo";
   GURL url = GURL("https://a.test");
   lcpp_data_map_->LearnLcpp(/*initiator_origin=*/std::nullopt, url, inputs);
 
@@ -1487,11 +1594,14 @@ TEST_P(LcppDataMapFeatures, Base) {
   EXPECT_EQ(expected.lcpp_stat(), *stat) << *stat;
 }
 
+#define EXPECT_DATA_EQ(expected, actual)                   \
+  EXPECT_EQ(expected, actual) << "expected:\n"             \
+                              << expected << "\nactual:\n" \
+                              << actual;
+
 TEST_P(LcppDataMapFeatures, LearnLcpp) {
   LoadingPredictorConfig config;
   PopulateTestConfig(&config);
-  EXPECT_EQ(5U, config.lcpp_histogram_sliding_window_size);
-  EXPECT_EQ(2U, config.max_lcpp_histogram_buckets);
   InitializeDB(config);
   EXPECT_TRUE(GetDataMap().empty());
 
@@ -1521,7 +1631,7 @@ TEST_P(LcppDataMapFeatures, LearnLcpp) {
   {
     LcppData data = CreateLcppData("a.test", 10);
     InitializeLcpElementLocatorBucket(data, "/#a", 3);
-    EXPECT_EQ(data, GetDataMap().at("a.test"));
+    EXPECT_DATA_EQ(data, GetDataMap().at("a.test"));
     EXPECT_DOUBLE_EQ(3, SumOfElementLocatorFrequency(data));
   }
 
@@ -1532,7 +1642,7 @@ TEST_P(LcppDataMapFeatures, LearnLcpp) {
     LcppData data = CreateLcppData("a.test", 10);
     InitializeLcpElementLocatorBucket(data, "/#a", 3);
     InitializeLcpElementLocatorBucket(data, "/#b", 2);
-    EXPECT_EQ(data, GetDataMap().at("a.test"));
+    EXPECT_DATA_EQ(data, GetDataMap().at("a.test"));
     EXPECT_DOUBLE_EQ(5, SumOfElementLocatorFrequency(data));
   }
 
@@ -1542,7 +1652,7 @@ TEST_P(LcppDataMapFeatures, LearnLcpp) {
     InitializeLcpElementLocatorBucket(data, "/#a", 2.4);
     InitializeLcpElementLocatorBucket(data, "/#b", 1.6);
     InitializeLcpElementLocatorOtherBucket(data, 1);
-    EXPECT_EQ(data, GetDataMap().at("a.test"));
+    EXPECT_DATA_EQ(data, GetDataMap().at("a.test"));
     EXPECT_DOUBLE_EQ(5, SumOfElementLocatorFrequency(data));
   }
 
@@ -1552,7 +1662,7 @@ TEST_P(LcppDataMapFeatures, LearnLcpp) {
     InitializeLcpElementLocatorBucket(data, "/#a", 1.92);
     InitializeLcpElementLocatorBucket(data, "/#b", 1.28);
     InitializeLcpElementLocatorOtherBucket(data, 1.8);
-    EXPECT_EQ(data, GetDataMap().at("a.test"));
+    EXPECT_DATA_EQ(data, GetDataMap().at("a.test"));
     EXPECT_DOUBLE_EQ(5, SumOfElementLocatorFrequency(data));
   }
 
@@ -1565,7 +1675,7 @@ TEST_P(LcppDataMapFeatures, LearnLcpp) {
     InitializeLcpElementLocatorBucket(data, "/#d", 1);
     InitializeLcpElementLocatorBucket(data, "/#c", 0.8);
     InitializeLcpElementLocatorOtherBucket(data, 3.2);
-    EXPECT_EQ(data, GetDataMap().at("a.test"));
+    EXPECT_DATA_EQ(data, GetDataMap().at("a.test"));
     EXPECT_DOUBLE_EQ(5, SumOfElementLocatorFrequency(data));
   }
 
@@ -1585,7 +1695,7 @@ TEST_P(LcppDataMapFeatures, LearnLcpp) {
         {GURL("https://a.test/script1.js"), GURL("https://a.test/script2.js")},
         2);
     InitializeLcpInfluencerScriptUrlsOtherBucket(data, 0);
-    EXPECT_EQ(data, GetDataMap().at("a.test"));
+    EXPECT_DATA_EQ(data, GetDataMap().at("a.test"));
     EXPECT_DOUBLE_EQ(5, SumOfElementLocatorFrequency(data));
     EXPECT_DOUBLE_EQ(4, SumOfInfluencerUrlFrequency(data));
   }
@@ -1605,7 +1715,7 @@ TEST_P(LcppDataMapFeatures, LearnLcpp) {
     InitializeLcpInfluencerScriptUrlsBucket(
         data, {GURL("https://a.test/script4.js")}, 1);
     InitializeLcpInfluencerScriptUrlsOtherBucket(data, 3.2);
-    EXPECT_EQ(data, GetDataMap().at("a.test"));
+    EXPECT_DATA_EQ(data, GetDataMap().at("a.test"));
     EXPECT_DOUBLE_EQ(5, SumOfInfluencerUrlFrequency(data));
   }
 }
@@ -1613,8 +1723,6 @@ TEST_P(LcppDataMapFeatures, LearnLcpp) {
 TEST_P(LcppDataMapFeatures, LearnFontUrls) {
   LoadingPredictorConfig config;
   PopulateTestConfig(&config);
-  EXPECT_EQ(5U, config.lcpp_histogram_sliding_window_size);
-  EXPECT_EQ(2U, config.max_lcpp_histogram_buckets);
   InitializeDB(config);
   EXPECT_TRUE(GetDataMap().empty());
 
@@ -1659,8 +1767,6 @@ TEST_P(LcppDataMapFeatures, LearnFontUrls) {
 TEST_P(LcppDataMapFeatures, LearnSubresourceUrls) {
   LoadingPredictorConfig config;
   PopulateTestConfig(&config);
-  EXPECT_EQ(5U, config.lcpp_histogram_sliding_window_size);
-  EXPECT_EQ(2U, config.max_lcpp_histogram_buckets);
   InitializeDB(config);
   EXPECT_TRUE(GetDataMap().empty());
   const network::mojom::RequestDestination kEmpty =
@@ -1796,12 +1902,10 @@ TEST_P(LcppDataMapFeatures, LcppMaxHosts) {
 
 class LcppDataMapFeatures2 : public LcppDataMapFeatures {};
 
-const std::vector<base::test::FeatureRef> featureset2[] = {
-    {},
-    {kLCPPInitiatorOrigin}};
 INSTANTIATE_TEST_SUITE_P(LcppFeatureSet2,
                          LcppDataMapFeatures2,
-                         testing::ValuesIn(featureset2),
+                         testing::Values(kLcppFeatureSetDefault,
+                                         kLcppFeatureSetInitiatorOrigin),
                          &CustomParamNameFunction);
 
 TEST_P(LcppDataMapFeatures2, LcppLearnURL) {
@@ -1855,7 +1959,8 @@ class LcppMultipleKeyTest
          {{kLcppMultipleKeyType.name,
            kLcppMultipleKeyType.GetName(std::get<1>(GetParam()))}}}};
     if (std::get<0>(GetParam())) {
-      base::test::FeatureRefAndParams params = {kLCPPInitiatorOrigin, {}};
+      base::test::FeatureRefAndParams params = {
+          blink::features::kLCPPInitiatorOrigin, {}};
       enabled_features.push_back(params);
     }
     scoped_feature_list_.InitWithFeaturesAndParameters(
@@ -1865,7 +1970,6 @@ class LcppMultipleKeyTest
     LoadingPredictorConfig config;
     PopulateTestConfig(&config);
     config.max_hosts_to_track_for_lcpp = 100u;
-    config.lcpp_histogram_sliding_window_size = 10u;
     config.lcpp_multiple_key_histogram_sliding_window_size = 100u;
     config.lcpp_multiple_key_max_histogram_buckets = 100u;
     InitializeDB(config);
@@ -1976,7 +2080,8 @@ class LcppMultipleKeyTestDefault : public LcppDataMapTest,
            kLcppMultipleKeyType.GetName(
                blink::features::LcppMultipleKeyTypes::kDefault)}}}};
     if (GetParam()) {
-      base::test::FeatureRefAndParams params = {kLCPPInitiatorOrigin, {}};
+      base::test::FeatureRefAndParams params = {
+          blink::features::kLCPPInitiatorOrigin, {}};
       enabled_features.push_back(params);
     }
     scoped_feature_list_.InitWithFeaturesAndParameters(
@@ -2048,7 +2153,8 @@ class LcppMultipleKeyTestKeyStat : public LcppDataMapTest,
     std::vector<base::test::FeatureRefAndParams> enabled_features = {
         ScopedLcppKeyStatFeature::GetParam()};
     if (GetParam()) {
-      base::test::FeatureRefAndParams params = {kLCPPInitiatorOrigin, {}};
+      base::test::FeatureRefAndParams params = {
+          blink::features::kLCPPInitiatorOrigin, {}};
       enabled_features.push_back(params);
     }
     scoped_feature_list_.InitWithFeaturesAndParameters(
@@ -2415,12 +2521,12 @@ TEST_F(LcppInitiatorOriginTest, CanonicalizeBrokenDataOnStartUp) {
               MakeLcppStatWithLCPElementLocator("/#lcp2"));
 
     LcppOrigin lcpp_origin;
-    OriginMap()->TryGetData(url.host(), &lcpp_origin);
+    OriginMap()->TryGetData(url.GetHost(), &lcpp_origin);
     EXPECT_TRUE(!lcpp_origin.origin_data_map().empty());
     EXPECT_TRUE(IsCanonicalFrequencyData(lcpp_origin));
     lcpp_origin.mutable_origin_data_map()->erase(origin2.host());
     EXPECT_FALSE(IsCanonicalFrequencyData(lcpp_origin));
-    OriginMap()->UpdateData(url.host(), lcpp_origin);
+    OriginMap()->UpdateData(url.GetHost(), lcpp_origin);
     TearDownDB();
   }
 

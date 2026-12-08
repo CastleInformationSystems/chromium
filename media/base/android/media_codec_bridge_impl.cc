@@ -14,7 +14,6 @@
 #include <memory>
 #include <utility>
 
-#include "base/android/build_info.h"
 #include "base/android/jni_android.h"
 #include "base/android/jni_array.h"
 #include "base/android/jni_bytebuffer.h"
@@ -164,10 +163,10 @@ bool GetCodecSpecificDataForAudio(const AudioDecoderConfig& config,
       break;
     }
     case AudioCodec::kAAC: {
-      if (config.aac_extra_data().empty()) {
+      if (config.extra_data().empty()) {
         return false;
       }
-      *output_csd0 = config.aac_extra_data();
+      *output_csd0 = config.extra_data();
       *output_frame_has_adts_header =
           config.profile() != AudioCodecProfile::kXHE_AAC;
       break;
@@ -246,6 +245,24 @@ MediaCodecResult::Codes ConvertToMediaCodecEnum(MediaCodecStatus status) {
     case MEDIA_CODEC_UNKNOWN_MEDIADRM_EXCEPTION:
     case MEDIA_CODEC_UNKNOWN_CODEC_EXCEPTION:
     case MEDIA_CODEC_LINEAR_BLOCK_EXCEPTION:
+    case MEDIA_CODEC_CERTIFICATE_MALFORMED:
+    case MEDIA_CODEC_CERTIFICATE_MISSING:
+    case MEDIA_CODEC_CRYPTO_LIBRARY:
+    case MEDIA_CODEC_INIT_DATA:
+    case MEDIA_CODEC_KEY_NOT_LOADED:
+    case MEDIA_CODEC_LICENSE_POLICY:
+    case MEDIA_CODEC_LICENSE_RELEASE:
+    case MEDIA_CODEC_LICENSE_REQUEST_REJECTED:
+    case MEDIA_CODEC_LICENSE_RESTORE:
+    case MEDIA_CODEC_LICENSE_STATE:
+    case MEDIA_CODEC_PROVISIONING_CERTIFICATE:
+    case MEDIA_CODEC_PROVISIONING_CONFIG:
+    case MEDIA_CODEC_PROVISIONING_PARSE:
+    case MEDIA_CODEC_PROVISIONING_REQUEST_REJECTED:
+    case MEDIA_CODEC_PROVISIONING_RETRY:
+    case MEDIA_CODEC_SECURE_STOP_RELEASE:
+    case MEDIA_CODEC_STORAGE_READ:
+    case MEDIA_CODEC_STORAGE_WRITE:
       return MediaCodecResult::Codes::kError;
   }
 }
@@ -327,7 +344,42 @@ std::string ApplyDescriptiveMessage(MediaCodecStatus status) {
     case MEDIA_CODEC_UNKNOWN_CODEC_EXCEPTION:
       return "Unknown MediaCodec.CodecException.";
     case MEDIA_CODEC_LINEAR_BLOCK_EXCEPTION:
-      return "Error constructing or queuing a LinearBlock";
+      return "Error constructing or queuing a LinearBlock.";
+    case MEDIA_CODEC_CERTIFICATE_MALFORMED:
+    case MEDIA_CODEC_CERTIFICATE_MISSING:
+      return "Certificate missing.";
+    case MEDIA_CODEC_CRYPTO_LIBRARY:
+      return "Error in the Crypto Library.";
+    case MEDIA_CODEC_INIT_DATA:
+      return "Error with the init data.";
+    case MEDIA_CODEC_KEY_NOT_LOADED:
+      return "The key cannot be loaded.";
+    case MEDIA_CODEC_LICENSE_POLICY:
+      return "Error with the license policy.";
+    case MEDIA_CODEC_LICENSE_RELEASE:
+      return "Error with the license release.";
+    case MEDIA_CODEC_LICENSE_REQUEST_REJECTED:
+      return "License request rejected.";
+    case MEDIA_CODEC_LICENSE_RESTORE:
+      return "Error with license restoration.";
+    case MEDIA_CODEC_LICENSE_STATE:
+      return "Error with license state.";
+    case MEDIA_CODEC_PROVISIONING_CERTIFICATE:
+      return "Error provisioning certificate.";
+    case MEDIA_CODEC_PROVISIONING_CONFIG:
+      return "Error with provisioning config.";
+    case MEDIA_CODEC_PROVISIONING_PARSE:
+      return "Error with parsing provisioning.";
+    case MEDIA_CODEC_PROVISIONING_REQUEST_REJECTED:
+      return "Provisioning request rejected.";
+    case MEDIA_CODEC_PROVISIONING_RETRY:
+      return "Error with provisioning retry.";
+    case MEDIA_CODEC_SECURE_STOP_RELEASE:
+      return "Error with secure stop release.";
+    case MEDIA_CODEC_STORAGE_READ:
+      return "Error with MediaCodecs storage read.";
+    case MEDIA_CODEC_STORAGE_WRITE:
+      return "Error with MediaCodecs storage write.";
   }
 }
 
@@ -372,7 +424,7 @@ std::unique_ptr<MediaCodecBridge> MediaCodecBridgeImpl::CreateAudioDecoder(
       Java_MediaCodecBridgeBuilder_createAudioDecoder(
           env, j_mime, media_crypto, config.samples_per_second(), channel_count,
           j_csd0, j_csd1, j_csd2, output_frame_has_adts_header,
-          !!on_buffers_available_cb));
+          !on_buffers_available_cb.is_null()));
 
   if (j_bridge.is_null()) {
     return nullptr;
@@ -397,9 +449,9 @@ std::unique_ptr<MediaCodecBridge> MediaCodecBridgeImpl::CreateVideoDecoder(
   auto j_csd1 = ToJavaByteArray(env, config.csd1);
 
   std::unique_ptr<JniHdrMetadata> jni_hdr_metadata;
-  if (config.hdr_metadata.has_value()) {
+  if (!config.hdr_metadata.IsEmpty()) {
     jni_hdr_metadata = std::make_unique<JniHdrMetadata>(
-        config.container_color_space, config.hdr_metadata.value());
+        config.container_color_space, config.hdr_metadata);
   }
   auto j_hdr_metadata = jni_hdr_metadata ? jni_hdr_metadata->obj() : nullptr;
   auto j_decoder_name = ConvertUTF8ToJavaString(env, config.name);
@@ -410,8 +462,9 @@ std::unique_ptr<MediaCodecBridge> MediaCodecBridgeImpl::CreateVideoDecoder(
           config.initial_expected_coded_size.width(),
           config.initial_expected_coded_size.height(), config.surface, j_csd0,
           j_csd1, j_hdr_metadata, /*allowAdaptivePlayback=*/true,
-          /*useAsyncApi=*/!!config.on_buffers_available_cb,
-          /*useBlockModel=*/config.use_block_model, j_decoder_name,
+          /*useAsyncApi=*/!config.on_buffers_available_cb.is_null(),
+          /*useBlockModel=*/config.use_block_model,
+          /*useLowLatencyMode=*/config.use_low_latency_mode, j_decoder_name,
           config.profile));
   if (j_bridge.is_null()) {
     return nullptr;
@@ -420,34 +473,6 @@ std::unique_ptr<MediaCodecBridge> MediaCodecBridgeImpl::CreateVideoDecoder(
   return base::WrapUnique(new MediaCodecBridgeImpl(
       config.codec_type, config.codec, std::move(j_bridge),
       config.use_block_model, config.on_buffers_available_cb));
-}
-
-// static
-std::unique_ptr<MediaCodecBridge> MediaCodecBridgeImpl::CreateVideoEncoder(
-    VideoCodec codec,
-    const gfx::Size& size,
-    int bit_rate,
-    int frame_rate,
-    int i_frame_interval,
-    int color_format) {
-  const std::string mime = MediaCodecUtil::CodecToAndroidMimeType(codec);
-  if (mime.empty()) {
-    return nullptr;
-  }
-
-  JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jstring> j_mime = ConvertUTF8ToJavaString(env, mime);
-  ScopedJavaGlobalRef<jobject> j_bridge(
-      Java_MediaCodecBridgeBuilder_createVideoEncoder(
-          env, j_mime, size.width(), size.height(), kBitrateModeCBR, bit_rate,
-          frame_rate, i_frame_interval, color_format));
-
-  if (j_bridge.is_null()) {
-    return nullptr;
-  }
-
-  return base::WrapUnique(new MediaCodecBridgeImpl(
-      CodecType::kAny, std::nullopt, std::move(j_bridge)));
 }
 
 // static
@@ -627,22 +652,6 @@ MediaCodecResult MediaCodecBridgeImpl::GetOutputColorSpace(
   return OkStatus();
 }
 
-MediaCodecResult MediaCodecBridgeImpl::GetInputFormat(int* stride,
-                                                      int* slice_height,
-                                                      gfx::Size* encoded_size) {
-  JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> result =
-      Java_MediaCodecBridge_getInputFormat(env, j_bridge_);
-  if (!result) {
-    return {MediaCodecResult::Codes::kError, "Failed to get input format."};
-  }
-
-  *stride = Java_MediaFormatWrapper_stride(env, result);
-  *slice_height = Java_MediaFormatWrapper_yPlaneHeight(env, result);
-  *encoded_size = gfx::Size(Java_MediaFormatWrapper_width(env, result),
-                            Java_MediaFormatWrapper_height(env, result));
-  return OkStatus();
-}
 MediaCodecResult MediaCodecBridgeImpl::QueueInputBuffer(
     int index,
     base::span<const uint8_t> data,
@@ -689,17 +698,17 @@ MediaCodecResult MediaCodecBridgeImpl::QueueSecureInputBuffer(
   const auto num_subsamples =
       std::max(static_cast<size_t>(1), decrypt_config.subsamples().size());
 
-  // Decompose SubsampleEntry objects into two jint arrays since there's no way
-  // to set the values directly into a jintArray :|
-  auto native_clear_array = base::HeapArray<jint>::Uninit(num_subsamples);
-  auto native_cypher_array = base::HeapArray<jint>::Uninit(num_subsamples);
+  // Decompose SubsampleEntry objects into two int32_t arrays since there's no
+  // way to set the values directly into a jintArray :|
+  auto native_clear_array = base::HeapArray<int32_t>::Uninit(num_subsamples);
+  auto native_cypher_array = base::HeapArray<int32_t>::Uninit(num_subsamples);
   if (decrypt_config.subsamples().empty()) {
     native_clear_array[0] = 0;
     native_cypher_array[0] = data.size();
   } else {
     for (size_t i = 0; i < decrypt_config.subsamples().size(); ++i) {
       const auto& subsamples = decrypt_config.subsamples()[i];
-      if (subsamples.cypher_bytes > std::numeric_limits<jint>::max()) {
+      if (subsamples.cypher_bytes > std::numeric_limits<int32_t>::max()) {
         return {MediaCodecResult::Codes::kError,
                 "Subsample size is too large."};
       }
@@ -720,7 +729,7 @@ MediaCodecResult MediaCodecBridgeImpl::QueueSecureInputBuffer(
     if (!data.empty()) {
       ScopedJavaLocalRef<jobject> j_buffer =
           Java_ObtainBlockResult_buffer(env, j_result);
-      base::android::JavaByteBufferToMutableSpan(env, j_buffer.obj())
+      base::android::JavaByteBufferToMutableSpan(env, j_buffer)
           .first(data.size())
           .copy_from_nonoverlapping(data);
     }
@@ -868,7 +877,7 @@ base::span<uint8_t> MediaCodecBridgeImpl::GetInputBuffer(
       Java_MediaCodecBridge_getInputBuffer(env, j_bridge_, input_buffer_index));
   return j_buffer.is_null()
              ? base::span<uint8_t>()
-             : base::android::JavaByteBufferToMutableSpan(env, j_buffer.obj());
+             : base::android::JavaByteBufferToMutableSpan(env, j_buffer);
 }
 
 MediaCodecResult MediaCodecBridgeImpl::CopyFromOutputBuffer(
@@ -881,14 +890,12 @@ MediaCodecResult MediaCodecBridgeImpl::CopyFromOutputBuffer(
   if (j_buffer.is_null()) {
     return {MediaCodecResult::Codes::kError, "Unable to get output buffer."};
   }
-  auto src_span = base::android::JavaByteBufferToSpan(env, j_buffer.obj());
+  auto src_span = base::android::JavaByteBufferToSpan(env, j_buffer);
   dst.copy_from_nonoverlapping(src_span.subspan(offset, dst.size()));
   return OkStatus();
 }
 
-void MediaCodecBridgeImpl::OnBuffersAvailable(
-    JNIEnv* /* env */,
-    const base::android::JavaParamRef<jobject>& /* obj */) {
+void MediaCodecBridgeImpl::OnBuffersAvailable(JNIEnv* /* env */) {
   on_buffers_available_cb_.Run();
 }
 
@@ -907,16 +914,6 @@ bool MediaCodecBridgeImpl::IsSoftwareCodec() {
 bool MediaCodecBridgeImpl::SetSurface(const JavaRef<jobject>& surface) {
   JNIEnv* env = AttachCurrentThread();
   return Java_MediaCodecBridge_setSurface(env, j_bridge_, surface);
-}
-
-void MediaCodecBridgeImpl::SetVideoBitrate(int bps, int frame_rate) {
-  JNIEnv* env = AttachCurrentThread();
-  Java_MediaCodecBridge_setVideoBitrate(env, j_bridge_, bps, frame_rate);
-}
-
-void MediaCodecBridgeImpl::RequestKeyFrameSoon() {
-  JNIEnv* env = AttachCurrentThread();
-  Java_MediaCodecBridge_requestKeyFrameSoon(env, j_bridge_);
 }
 
 CodecType MediaCodecBridgeImpl::GetCodecType() const {
@@ -965,7 +962,7 @@ MediaCodecResult MediaCodecBridgeImpl::QueueInputBlock(
 
   if (!data.empty()) {
     auto j_buffer = Java_ObtainBlockResult_buffer(env, j_result);
-    base::android::JavaByteBufferToMutableSpan(env, j_buffer.obj())
+    base::android::JavaByteBufferToMutableSpan(env, j_buffer)
         .first(data.size())
         .copy_from_nonoverlapping(data);
   }
@@ -1000,3 +997,6 @@ void MediaCodecBridgeImpl::ReportAnyErrorToUMA(MediaCodecStatus status) {
 }
 
 }  // namespace media
+
+DEFINE_JNI(MediaCodecBridgeBuilder)
+DEFINE_JNI(MediaCodecBridge)

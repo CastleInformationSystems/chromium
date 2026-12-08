@@ -2,19 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "chrome/browser/serial/serial_chooser_context.h"
 
 #include <string_view>
 #include <utility>
 
 #include "base/base64.h"
-#include "base/containers/contains.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/numerics/byte_conversions.h"
 #include "base/observer_list.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -22,7 +17,6 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "build/chromeos_buildflags.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -39,10 +33,10 @@
 #include "services/device/public/cpp/usb/usb_ids.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "components/user_manager/user.h"
-#endif  // BUILDFLAG(IS_CHROMEOS_ASH)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 namespace {
 
@@ -75,22 +69,24 @@ base::UnguessableToken DecodeToken(std::string_view input) {
     return base::UnguessableToken();
   }
 
-  const uint64_t* data = reinterpret_cast<const uint64_t*>(buffer.data());
+  base::span<const uint8_t> byte_buffer = base::as_byte_span(buffer);
+  uint64_t high = base::U64FromLittleEndian(byte_buffer.first<8>());
+  uint64_t low = base::U64FromLittleEndian(byte_buffer.subspan<8, 8>());
   std::optional<base::UnguessableToken> token =
-      base::UnguessableToken::Deserialize(data[0], data[1]);
+      base::UnguessableToken::Deserialize(high, low);
   if (!token.has_value()) {
     return base::UnguessableToken();
   }
   return token.value();
 }
 
-bool IsPolicyGrantedObject(const base::Value::Dict& object) {
+bool IsPolicyGrantedObject(const base::DictValue& object) {
   return object.size() == 1 && object.contains(kPortNameKey);
 }
 
 base::Value VendorAndProductIdsToValue(uint16_t vendor_id,
                                        uint16_t product_id) {
-  base::Value::Dict object;
+  base::DictValue object;
 #if !BUILDFLAG(IS_ANDROID)
   const char* product_name =
       device::UsbIds::GetProductName(vendor_id, product_id);
@@ -121,7 +117,7 @@ base::Value VendorAndProductIdsToValue(uint16_t vendor_id,
 }
 
 base::Value VendorIdToValue(uint16_t vendor_id) {
-  base::Value::Dict object;
+  base::DictValue object;
 #if !BUILDFLAG(IS_ANDROID)
   const char* vendor_name = device::UsbIds::GetVendorName(vendor_id);
   if (vendor_name) {
@@ -160,9 +156,9 @@ SerialChooserContext::SerialChooserContext(Profile* profile)
 SerialChooserContext::~SerialChooserContext() = default;
 
 // static
-base::Value::Dict SerialChooserContext::PortInfoToValue(
+base::DictValue SerialChooserContext::PortInfoToValue(
     const device::mojom::SerialPortInfo& port) {
-  base::Value::Dict value;
+  base::DictValue value;
   if (port.display_name && !port.display_name->empty()) {
     value.Set(kPortNameKey, *port.display_name);
   } else {
@@ -199,7 +195,7 @@ base::Value::Dict SerialChooserContext::PortInfoToValue(
 }
 
 std::string SerialChooserContext::GetKeyForObject(
-    const base::Value::Dict& object) {
+    const base::DictValue& object) {
   if (!IsValidObject(object))
     return std::string();
 
@@ -227,7 +223,7 @@ std::string SerialChooserContext::GetKeyForObject(
 #endif  // BUILDFLAG(IS_WIN)
 }
 
-bool SerialChooserContext::IsValidObject(const base::Value::Dict& object) {
+bool SerialChooserContext::IsValidObject(const base::DictValue& object) {
   if (IsPolicyGrantedObject(object)) {
     return true;
   }
@@ -259,7 +255,7 @@ bool SerialChooserContext::IsValidObject(const base::Value::Dict& object) {
 }
 
 std::u16string SerialChooserContext::GetObjectDisplayName(
-    const base::Value::Dict& object) {
+    const base::DictValue& object) {
   const std::string* name = object.FindString(kPortNameKey);
   DCHECK(name);
   return base::UTF8ToUTF16(*name);
@@ -284,7 +280,7 @@ SerialChooserContext::GetGrantedObjects(const url::Origin& origin) {
         if (port_it == port_info_.end())
           continue;
 
-        base::Value::Dict port = PortInfoToValue(*port_it->second);
+        base::DictValue port = PortInfoToValue(*port_it->second);
         objects.push_back(std::make_unique<Object>(
             origin, std::move(port), SettingSource::kUser, IsOffTheRecord()));
       }
@@ -294,7 +290,7 @@ SerialChooserContext::GetGrantedObjects(const url::Origin& origin) {
   if (CanApplyPortSpecificPolicy()) {
     auto* policy = g_browser_process->serial_policy_allowed_ports();
     for (const auto& entry : policy->usb_device_policy()) {
-      if (!base::Contains(entry.second, origin)) {
+      if (!entry.second.contains(origin)) {
         continue;
       }
 
@@ -305,7 +301,7 @@ SerialChooserContext::GetGrantedObjects(const url::Origin& origin) {
     }
 
     for (const auto& entry : policy->usb_vendor_policy()) {
-      if (!base::Contains(entry.second, origin)) {
+      if (!entry.second.contains(origin)) {
         continue;
       }
 
@@ -314,8 +310,8 @@ SerialChooserContext::GetGrantedObjects(const url::Origin& origin) {
           origin, std::move(object), SettingSource::kPolicy, IsOffTheRecord()));
     }
 
-    if (base::Contains(policy->all_ports_policy(), origin)) {
-      base::Value::Dict object;
+    if (policy->all_ports_policy().contains(origin)) {
+      base::DictValue object;
       object.Set(kPortNameKey, l10n_util::GetStringUTF16(
                                    IDS_SERIAL_POLICY_DESCRIPTION_FOR_ANY_PORT));
       objects.push_back(std::make_unique<ObjectPermissionContextBase::Object>(
@@ -369,7 +365,7 @@ SerialChooserContext::GetAllGrantedObjects() {
       }
     }
 
-    base::Value::Dict object;
+    base::DictValue object;
     object.Set(kPortNameKey, l10n_util::GetStringUTF16(
                                  IDS_SERIAL_POLICY_DESCRIPTION_FOR_ANY_PORT));
     for (const auto& origin : policy->all_ports_policy()) {
@@ -384,7 +380,7 @@ SerialChooserContext::GetAllGrantedObjects() {
 
 void SerialChooserContext::RevokeObjectPermission(
     const url::Origin& origin,
-    const base::Value::Dict& object) {
+    const base::DictValue& object) {
   RevokeObjectPermissionInternal(origin, object, /*revoked_by_website=*/false);
 }
 
@@ -401,7 +397,7 @@ void SerialChooserContext::RevokePortPermissionWebInitiated(
 
 void SerialChooserContext::RevokeObjectPermissionInternal(
     const url::Origin& origin,
-    const base::Value::Dict& object,
+    const base::DictValue& object,
     bool revoked_by_website = false) {
   const std::string* token = object.FindString(kTokenKey);
   if (!token) {
@@ -435,7 +431,7 @@ void SerialChooserContext::GrantPortPermission(
   port_info_.insert({port.token, port.Clone()});
 
   if (CanStorePersistentEntry(port)) {
-    base::Value::Dict value = PortInfoToValue(port);
+    base::DictValue value = PortInfoToValue(port);
     GrantObjectPermission(origin, std::move(value));
     return;
   }
@@ -464,8 +460,9 @@ bool SerialChooserContext::HasPortPermission(
   auto it = ephemeral_ports_.find(origin);
   if (it != ephemeral_ports_.end()) {
     const std::set<base::UnguessableToken> ports = it->second;
-    if (base::Contains(ports, port.token))
+    if (ports.contains(port.token)) {
       return true;
+    }
   }
 
   if (!CanStorePersistentEntry(port)) {
@@ -475,7 +472,7 @@ bool SerialChooserContext::HasPortPermission(
   std::vector<std::unique_ptr<Object>> object_list =
       ObjectPermissionContextBase::GetGrantedObjects(origin);
   for (const auto& object : object_list) {
-    const base::Value::Dict& device = object->value;
+    const base::DictValue& device = object->value;
 
     // Objects provided by the parent class can be assumed valid.
     DCHECK(IsValidObject(device));
@@ -613,7 +610,7 @@ base::WeakPtr<SerialChooserContext> SerialChooserContext::AsWeakPtr() {
 }
 
 void SerialChooserContext::OnPortAdded(device::mojom::SerialPortInfoPtr port) {
-  if (!base::Contains(port_info_, port->token)) {
+  if (!port_info_.contains(port->token)) {
     port_info_.insert({port->token, port->Clone()});
   }
 
@@ -712,7 +709,7 @@ void SerialChooserContext::OnPortManagerConnectionError() {
 }
 
 bool SerialChooserContext::CanApplyPortSpecificPolicy() {
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
   auto* profile_helper = ash::ProfileHelper::Get();
   DCHECK(profile_helper);
   user_manager::User* user = profile_helper->GetUserByProfile(profile_);

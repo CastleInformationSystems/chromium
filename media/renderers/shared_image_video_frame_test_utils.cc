@@ -92,7 +92,7 @@ scoped_refptr<VideoFrame> CreateSharedImageRGBAFrame(
   // intermediate copies in copy to canvas and 2-copy upload to WebGL. It may
   // also be read by the GLES2 interface if the code creating the intermediate
   // SharedImage decides that the VideoFrame can be wrapped directly as a GL
-  // texture and/or if raster is going over GLES2 in the context of the test.
+  // texture.
   constexpr auto kUsages =
       gpu::SHARED_IMAGE_USAGE_RASTER_READ | gpu::SHARED_IMAGE_USAGE_GLES2_READ;
   auto* sii = context_provider->SharedImageInterface();
@@ -145,11 +145,8 @@ scoped_refptr<VideoFrame> CreateSharedImageI420Frame(
   // These SharedImages will be read by the raster interface to create
   // intermediate copies in copy to canvas and 2-copy upload to WebGL and
   // written to through WritePixelsYUV.
-  // In the context of the tests using these SharedImages, GPU rasterization is
-  // always used.
   auto usages = gpu::SHARED_IMAGE_USAGE_RASTER_READ |
-                gpu::SHARED_IMAGE_USAGE_RASTER_WRITE |
-                gpu::SHARED_IMAGE_USAGE_OOP_RASTERIZATION;
+                gpu::SHARED_IMAGE_USAGE_RASTER_WRITE;
 #if !BUILDFLAG(IS_ANDROID)
   // These SharedImages may be read by the GLES2 interface for 1-copy upload to
   // WebGL (not supported on Android).
@@ -162,11 +159,12 @@ scoped_refptr<VideoFrame> CreateSharedImageI420Frame(
       sii->CreateSharedImage({viz::MultiPlaneFormat::kI420, coded_size,
                               gfx::ColorSpace(), usages, "I420Frame"},
                              gpu::kNullSurfaceHandle);
-  ri->WaitSyncTokenCHROMIUM(sii->GenUnverifiedSyncToken().GetConstData());
+  auto ri_access = shared_image->BeginRasterAccess(
+      ri, shared_image->creation_sync_token(), /*readonly=*/false);
 
   SkPixmap pixmaps[SkYUVAInfo::kMaxPlanes] = {};
   // SkColorType is always Alpha8 for I420 8 bit video frames.
-  auto color_type = kAlpha_8_SkColorType;
+  auto color_type = kR8_unorm_SkColorType;
   SkImageInfo y_info = SkImageInfo::Make(
       coded_size.width(), coded_size.height(), color_type, kPremul_SkAlphaType);
   pixmaps[0] = SkPixmap(y_info, y_pixels.data(), y_info.minRowBytes());
@@ -183,8 +181,8 @@ scoped_refptr<VideoFrame> CreateSharedImageI420Frame(
   SkYUVAPixmaps yuv_pixmap = SkYUVAPixmaps::FromExternalPixmaps(info, pixmaps);
   ri->WritePixelsYUV(shared_image->mailbox(), yuv_pixmap);
 
-  gpu::SyncToken sync_token;
-  ri->GenUnverifiedSyncTokenCHROMIUM(sync_token.GetData());
+  gpu::SyncToken sync_token =
+      gpu::RasterScopedAccess::EndAccess(std::move(ri_access));
 
   return CreateSharedImageFrame(
       VideoPixelFormat::PIXEL_FORMAT_I420, shared_image, sync_token,
@@ -233,11 +231,8 @@ scoped_refptr<VideoFrame> CreateSharedImageNV12Frame(
   // These SharedImages will be read by the raster interface to create
   // intermediate copies in copy to canvas and 2-copy upload to WebGL and
   // written to through WritePixelsYUV.
-  // In the context of the tests using these SharedImages, GPU rasterization is
-  // always used.
   auto usages = gpu::SHARED_IMAGE_USAGE_RASTER_READ |
-                gpu::SHARED_IMAGE_USAGE_RASTER_WRITE |
-                gpu::SHARED_IMAGE_USAGE_OOP_RASTERIZATION;
+                gpu::SHARED_IMAGE_USAGE_RASTER_WRITE;
 #if !BUILDFLAG(IS_ANDROID)
   // These SharedImages may be read by the GLES2 interface for 1-copy upload to
   // WebGL (not supported on Android).
@@ -249,12 +244,13 @@ scoped_refptr<VideoFrame> CreateSharedImageNV12Frame(
       sii->CreateSharedImage({viz::MultiPlaneFormat::kNV12, coded_size,
                               gfx::ColorSpace(), usages, "NV12Frame"},
                              gpu::kNullSurfaceHandle);
-  ri->WaitSyncTokenCHROMIUM(sii->GenUnverifiedSyncToken().GetConstData());
+  auto ri_access = shared_image->BeginRasterAccess(
+      ri, shared_image->creation_sync_token(), /*readonly=*/false);
 
   SkPixmap pixmaps[SkYUVAInfo::kMaxPlanes] = {};
   SkImageInfo y_info =
       SkImageInfo::Make(coded_size.width(), coded_size.height(),
-                        kAlpha_8_SkColorType, kPremul_SkAlphaType);
+                        kR8_unorm_SkColorType, kPremul_SkAlphaType);
   pixmaps[0] = SkPixmap(y_info, y_pixels.data(), y_info.minRowBytes());
   SkImageInfo uv_info =
       SkImageInfo::Make(uv_size.width(), uv_size.height(),
@@ -267,8 +263,8 @@ scoped_refptr<VideoFrame> CreateSharedImageNV12Frame(
   SkYUVAPixmaps yuv_pixmap = SkYUVAPixmaps::FromExternalPixmaps(info, pixmaps);
   ri->WritePixelsYUV(shared_image->mailbox(), yuv_pixmap);
 
-  gpu::SyncToken sync_token;
-  ri->GenUnverifiedSyncTokenCHROMIUM(sync_token.GetData());
+  gpu::SyncToken sync_token =
+      gpu::RasterScopedAccess::EndAccess(std::move(ri_access));
 
   return CreateSharedImageFrame(
       VideoPixelFormat::PIXEL_FORMAT_NV12, shared_image, sync_token,

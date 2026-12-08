@@ -2,6 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//extensions/buildflags/buildflags.gni")
+
 assert(is_win || is_mac || is_linux || is_chromeos || is_android)
 
 source_set("prefs") {
@@ -17,7 +19,6 @@ source_set("prefs") {
     "//chrome/browser/ui/zoom",
     "//components/keyed_service/core",
     "//components/prefs",
-    "//components/privacy_sandbox:tracking_protection_settings",
     "//content/public/browser",
     "//mojo/public/cpp/bindings",
     "//third_party/blink/public/common",
@@ -47,18 +48,24 @@ source_set("impl") {
     "//components/language/core/browser",
     "//components/live_caption:constants",
     "//components/pref_registry",
-    "//components/privacy_sandbox:tracking_protection_settings",
     "//components/proxy_config",
   ]
 
   if (is_android) {
-    deps += [ "//components/browser_ui/accessibility/android" ]
+    deps += [
+      "//chrome/browser/flags:flags_android",
+      "//components/browser_ui/accessibility/android",
+    ]
   } else {
     deps += [ "//chrome/browser/themes" ]
   }
+
+  if (is_linux) {
+    deps += [ "//ui/linux:linux_ui" ]
+  }
 }
 
-if (!is_android) {
+if (!is_android || enable_desktop_android_extensions) {
   source_set("browser_tests") {
     testonly = true
     defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
@@ -71,10 +78,15 @@ if (!is_android) {
       "//chrome/common:constants",
       "//chrome/common:non_code_constants",
       "//chrome/test:test_support",
-      "//chrome/test:test_support_ui",
       "//components/prefs",
       "//content/test:test_support",
       "//third_party/blink/public/common:headers",
     ]
+
+    if (enable_desktop_android_extensions) {
+      deps += [ "//chrome/test:test_support_ui_android" ]
+    } else {
+      deps += [ "//chrome/test:test_support_ui" ]
+    }
   }
 }

@@ -13,7 +13,7 @@ build_webui("build") {
 
   static_files = [ "extensions.html" ]
 
-  non_web_component_files = [
+  ts_files = [
     "activity_log/activity_log.html.ts",
     "activity_log/activity_log.ts",
     "activity_log/activity_log_history.html.ts",
@@ -52,6 +52,7 @@ build_webui("build") {
     "load_error.ts",
     "manager.html.ts",
     "manager.ts",
+    "metrics_util.ts",
     "mv2_deprecation_delegate.ts",
     "mv2_deprecation_panel.html.ts",
     "mv2_deprecation_panel.ts",
@@ -95,7 +96,6 @@ build_webui("build") {
   ]
 
   icons_html_files = [ "icons.html" ]
-  html_to_wrapper_template = "detect"
 
   # Files that are passed as input to css_to_wrapper().
   css_files = [

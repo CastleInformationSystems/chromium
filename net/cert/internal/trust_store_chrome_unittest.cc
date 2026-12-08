@@ -5,9 +5,14 @@
 #include "net/cert/internal/trust_store_chrome.h"
 
 #include "base/containers/span.h"
+#include "base/containers/to_vector.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
+#include "base/test/scoped_feature_list.h"
 #include "crypto/sha2.h"
+#include "net/base/features.h"
+#include "net/cert/root_store_proto_lite/root_store.pb.h"
 #include "net/cert/x509_certificate.h"
 #include "net/cert/x509_util.h"
 #include "net/test/cert_builder.h"
@@ -17,6 +22,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/boringssl/src/pki/cert_errors.h"
 #include "third_party/boringssl/src/pki/parsed_certificate.h"
+#include "third_party/boringssl/src/pki/trust_store.h"
 
 namespace net {
 namespace {
@@ -24,14 +30,19 @@ namespace {
 #include "net/data/ssl/chrome_root_store/chrome-root-store-test-data-inc.cc"
 
 std::shared_ptr<const bssl::ParsedCertificate> ToParsedCertificate(
-    const X509Certificate& cert) {
+    bssl::UniquePtr<CRYPTO_BUFFER> cert_buffer) {
   bssl::CertErrors errors;
   std::shared_ptr<const bssl::ParsedCertificate> parsed =
       bssl::ParsedCertificate::Create(
-          bssl::UpRef(cert.cert_buffer()),
-          x509_util::DefaultParseCertificateOptions(), &errors);
+          std::move(cert_buffer), x509_util::DefaultParseCertificateOptions(),
+          &errors);
   EXPECT_TRUE(parsed) << errors.ToDebugString();
   return parsed;
+}
+
+std::shared_ptr<const bssl::ParsedCertificate> ToParsedCertificate(
+    const X509Certificate& cert) {
+  return ToParsedCertificate(bssl::UpRef(cert.cert_buffer()));
 }
 
 scoped_refptr<X509Certificate> MakeTestRoot() {
@@ -44,26 +55,75 @@ scoped_refptr<X509Certificate> MakeTestRoot() {
   return builder->GetX509Certificate();
 }
 
+std::unique_ptr<bssl::CertPathBuilderResultPath> MakeTestPathForRootCert(
+    std::shared_ptr<const bssl::ParsedCertificate> cert) {
+  std::unique_ptr<bssl::CertPathBuilderResultPath> result =
+      std::make_unique<bssl::CertPathBuilderResultPath>();
+  // This is unrealistic to only contain the root cert, but it's good enough
+  // for the test.
+  result->certs = {cert};
+  result->last_cert_trust = bssl::CertificateTrust::ForTrustAnchor();
+  result->trust_anchor =
+      bssl::TrustAnchor(bssl::CertificateTrust::ForTrustAnchor());
+  return result;
+}
+
+std::unique_ptr<bssl::CertPathBuilderResultPath> MakeTestPathForMtcAnchor(
+    std::shared_ptr<const bssl::MTCAnchor> mtc_anchor) {
+  std::unique_ptr<bssl::CertPathBuilderResultPath> result =
+      std::make_unique<bssl::CertPathBuilderResultPath>();
+  // This is unrealistic to only contain the root cert, but it's good enough
+  // for the test.
+  result->certs = {mtc_anchor->AsCert()};
+  result->last_cert_trust = mtc_anchor->CertTrust();
+  result->trust_anchor = bssl::TrustAnchor(mtc_anchor->CertTrust(), mtc_anchor);
+  return result;
+}
+
+std::shared_ptr<const bssl::ParsedCertificate>
+FindParsedCertificateInCertificateList(const std::string& hash,
+                                       CertificateList certs) {
+  for (const auto& cert : certs) {
+    std::shared_ptr<const bssl::ParsedCertificate> parsed =
+        ToParsedCertificate(*cert);
+    std::string sha256_hex =
+        base::HexEncodeLower(crypto::SHA256Hash(parsed->der_cert()));
+    if (sha256_hex == hash) {
+      return parsed;
+    }
+  }
+  return nullptr;
+}
+
 TEST(TrustStoreChromeTestNoFixture, ContainsCert) {
   std::unique_ptr<TrustStoreChrome> trust_store_chrome =
       TrustStoreChrome::CreateTrustStoreForTesting(
           base::span<const ChromeRootCertInfo>(kChromeRootCertList),
+          base::span(kEutlRootCertList),
           /*version=*/1);
 
   // Check every certificate in test_store.certs is included.
   CertificateList certs = CreateCertificateListFromFile(
       GetTestNetDataDirectory().AppendASCII("ssl/chrome_root_store"),
       "test_store.certs", X509Certificate::FORMAT_PEM_CERT_SEQUENCE);
-  ASSERT_EQ(certs.size(), 2u);
+  ASSERT_EQ(certs.size(), 6u);
 
+  size_t eutl_certs = 0;
   for (const auto& cert : certs) {
     std::shared_ptr<const bssl::ParsedCertificate> parsed =
         ToParsedCertificate(*cert);
     ASSERT_TRUE(trust_store_chrome->Contains(parsed.get()));
     bssl::CertificateTrust trust = trust_store_chrome->GetTrust(parsed.get());
-    EXPECT_EQ(bssl::CertificateTrust::ForTrustAnchor().ToDebugString(),
-              trust.ToDebugString());
+    EXPECT_TRUE(trust.IsTrustAnchor());
+    // Count how many certs are on the EUTL.
+    bssl::CertificateTrust eutl_trust =
+        trust_store_chrome->eutl_trust_store()->GetTrust(parsed.get());
+    if (eutl_trust.type == bssl::CertificateTrustType::TRUSTED_ANCHOR) {
+      eutl_certs++;
+    }
   }
+  // There should be one cert from test_store.certs on the EUTL.
+  EXPECT_EQ(eutl_certs, 1);
 
   // Other certificates should not be included. Which test cert used here isn't
   // important as long as it isn't one of the certificates in the
@@ -80,10 +140,54 @@ TEST(TrustStoreChromeTestNoFixture, ContainsCert) {
             trust.ToDebugString());
 }
 
+TEST(TrustStoreChromeTestNoFixture, ContainsEutlCert) {
+  std::unique_ptr<TrustStoreChrome> trust_store_chrome =
+      TrustStoreChrome::CreateTrustStoreForTesting(
+          base::span<const ChromeRootCertInfo>(kChromeRootCertList),
+          base::span(kEutlRootCertList),
+          /*version=*/1);
+
+  const std::string kEUTLCertHash =
+      "f7c7e28fb5e79f314aaac6bbba932f15e1a72069f435d4c9e707f93ca1482ee3";
+
+  // Check that the EUTL certificate in test_additional.certs is included in
+  // the EUTL trust store, but not trusted for TLS connection establishment.
+  CertificateList certs = CreateCertificateListFromFile(
+      GetTestNetDataDirectory().AppendASCII("ssl/chrome_root_store"),
+      "test_additional.certs", X509Certificate::FORMAT_PEM_CERT_SEQUENCE);
+  std::shared_ptr<const bssl::ParsedCertificate> parsed =
+      FindParsedCertificateInCertificateList(kEUTLCertHash, certs);
+  ASSERT_TRUE(parsed);
+
+  bssl::CertificateTrust eutl_trust =
+      trust_store_chrome->eutl_trust_store()->GetTrust(parsed.get());
+  EXPECT_EQ(bssl::CertificateTrust::ForTrustAnchor().ToDebugString(),
+            eutl_trust.ToDebugString());
+
+  EXPECT_FALSE(trust_store_chrome->Contains(parsed.get()));
+  bssl::CertificateTrust trust = trust_store_chrome->GetTrust(parsed.get());
+  EXPECT_EQ(bssl::CertificateTrust::ForUnspecified().ToDebugString(),
+            trust.ToDebugString());
+
+  // Other certificates should not be included. Which test cert used here isn't
+  // important as long as it isn't one of the certificates in the
+  // chrome_root_store/test_store.certs.
+  scoped_refptr<X509Certificate> other_cert =
+      ImportCertFromFile(GetTestCertsDirectory(), "root_ca_cert.pem");
+  ASSERT_TRUE(other_cert);
+  std::shared_ptr<const bssl::ParsedCertificate> other_parsed =
+      ToParsedCertificate(*other_cert);
+  eutl_trust =
+      trust_store_chrome->eutl_trust_store()->GetTrust(other_parsed.get());
+  EXPECT_EQ(bssl::CertificateTrust::ForUnspecified().ToDebugString(),
+            eutl_trust.ToDebugString());
+}
+
 TEST(TrustStoreChromeTestNoFixture, Constraints) {
   std::unique_ptr<TrustStoreChrome> trust_store_chrome =
       TrustStoreChrome::CreateTrustStoreForTesting(
           base::span<const ChromeRootCertInfo>(kChromeRootCertList),
+          base::span(kEutlRootCertList),
           /*version=*/1);
 
   const std::string kUnconstrainedCertHash =
@@ -97,12 +201,11 @@ TEST(TrustStoreChromeTestNoFixture, Constraints) {
   CertificateList certs = CreateCertificateListFromFile(
       GetTestNetDataDirectory().AppendASCII("ssl/chrome_root_store"),
       "test_store.certs", X509Certificate::FORMAT_PEM_CERT_SEQUENCE);
-  ASSERT_EQ(certs.size(), 2u);
   for (const auto& cert : certs) {
     std::shared_ptr<const bssl::ParsedCertificate> parsed =
         ToParsedCertificate(*cert);
-    std::string sha256_hex = base::ToLowerASCII(
-        base::HexEncode(crypto::SHA256Hash(parsed->der_cert())));
+    std::string sha256_hex =
+        base::HexEncodeLower(crypto::SHA256Hash(parsed->der_cert()));
     if (sha256_hex == kConstrainedCertHash) {
       constrained_cert = parsed;
     } else if (sha256_hex == kUnconstrainedCertHash) {
@@ -111,13 +214,15 @@ TEST(TrustStoreChromeTestNoFixture, Constraints) {
   }
 
   ASSERT_TRUE(unconstrained_cert);
-  EXPECT_TRUE(
-      trust_store_chrome->GetConstraintsForCert(unconstrained_cert.get())
-          .empty());
+  EXPECT_TRUE(trust_store_chrome
+                  ->GetConstraintsForCert(
+                      MakeTestPathForRootCert(unconstrained_cert).get())
+                  .empty());
 
   ASSERT_TRUE(constrained_cert);
   base::span<const ChromeRootCertConstraints> constraints =
-      trust_store_chrome->GetConstraintsForCert(constrained_cert.get());
+      trust_store_chrome->GetConstraintsForCert(
+          MakeTestPathForRootCert(constrained_cert).get());
   ASSERT_EQ(constraints.size(), 3U);
 
   EXPECT_FALSE(constraints[0].sct_all_after.has_value());
@@ -159,7 +264,618 @@ TEST(TrustStoreChromeTestNoFixture, Constraints) {
   ASSERT_TRUE(other_parsed);
   EXPECT_FALSE(trust_store_chrome->Contains(other_parsed.get()));
   EXPECT_TRUE(
-      trust_store_chrome->GetConstraintsForCert(other_parsed.get()).empty());
+      trust_store_chrome
+          ->GetConstraintsForCert(MakeTestPathForRootCert(other_parsed).get())
+          .empty());
+}
+
+TEST(TrustStoreChromeTestNoFixture, MTCConstraints) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {{features::kTLSTrustAnchorIDs, features::kVerifyMTCs}}, {});
+
+  constexpr uint8_t kUnconstrainedAnchorLogId[] = {0x09, 0x01, 0x03, 0x04};
+  MtcLogBuilder unconstrained_mtc_log_builder(kUnconstrainedAnchorLogId);
+  unconstrained_mtc_log_builder.AddUnusedEntries(1);
+  unconstrained_mtc_log_builder.AdvanceLandmark();
+  auto unconstrained_mtc_anchor = std::make_shared<const bssl::MTCAnchor>(
+      kUnconstrainedAnchorLogId,
+      unconstrained_mtc_log_builder.GetLandmarkSubtreeHashes());
+  const bssl::TrustAnchor unconstrained_anchor(
+      unconstrained_mtc_anchor->CertTrust(), unconstrained_mtc_anchor);
+
+  constexpr uint8_t kConstrainedAnchorLogId[] = {0x08, 0x04, 0x05, 0x06};
+  MtcLogBuilder constrained_mtc_log_builder(kConstrainedAnchorLogId);
+  constrained_mtc_log_builder.AddUnusedEntries(1);
+  constrained_mtc_log_builder.AdvanceLandmark();
+  auto constrained_mtc_anchor = std::make_shared<const bssl::MTCAnchor>(
+      kConstrainedAnchorLogId,
+      constrained_mtc_log_builder.GetLandmarkSubtreeHashes());
+  const bssl::TrustAnchor constrainted_anchor(
+      constrained_mtc_anchor->CertTrust(), constrained_mtc_anchor);
+
+  constexpr uint8_t kUnknownAnchorLogId[] = {0x07, 0x07, 0x07, 0x07};
+  auto unknown_mtc_anchor = std::make_shared<const bssl::MTCAnchor>(
+      kUnknownAnchorLogId, base::span<const bssl::TrustedSubtree>());
+  const bssl::TrustAnchor unknown_anchor(unknown_mtc_anchor->CertTrust(),
+                                         unknown_mtc_anchor);
+
+  ChromeRootStoreData root_store_data = ChromeRootStoreData::CreateForTesting(
+      kChromeRootCertList, kEutlRootCertList, kChromeTrustedMtcAnchorList,
+      /*version=*/1);
+
+  // MtcMetadata matching the test anchors must be present, or the anchors
+  // won't be added to TrustStoreChrome. The test doesn't otherwise use the
+  // MtcMetadata.
+  chrome_root_store::MtcMetadata mtc_metadata_proto;
+  mtc_metadata_proto.set_update_time_seconds(
+      base::Time::Now().InMillisecondsSinceUnixEpoch() / 1000);
+  unconstrained_mtc_log_builder.FillMtcMetadataAnchorProto(
+      mtc_metadata_proto.add_mtc_anchor_data());
+  constrained_mtc_log_builder.FillMtcMetadataAnchorProto(
+      mtc_metadata_proto.add_mtc_anchor_data());
+  auto mtc_metadata = ChromeRootStoreMtcMetadata::CreateFromMtcMetadataProto(
+      mtc_metadata_proto);
+  ASSERT_TRUE(mtc_metadata);
+
+  TrustStoreChrome trust_store_chrome(&root_store_data, &*mtc_metadata);
+
+  // Unconstrained MTC anchor should return empty constraints span.
+  EXPECT_TRUE(trust_store_chrome
+                  .GetConstraintsForCert(
+                      MakeTestPathForMtcAnchor(unconstrained_mtc_anchor).get())
+                  .empty());
+
+  // Constrained MTC anchor should return constraints matching those in
+  // test_store.textproto.
+  base::span<const ChromeRootCertConstraints> constraints =
+      trust_store_chrome.GetConstraintsForCert(
+          MakeTestPathForMtcAnchor(constrained_mtc_anchor).get());
+  ASSERT_EQ(constraints.size(), 2U);
+
+  EXPECT_FALSE(constraints[0].sct_all_after.has_value());
+  ASSERT_TRUE(constraints[0].sct_not_after.has_value());
+  EXPECT_EQ(
+      constraints[0].sct_not_after.value().InMillisecondsSinceUnixEpoch() /
+          1000,
+      0x5af);
+  EXPECT_FALSE(constraints[0].min_version.has_value());
+  ASSERT_TRUE(constraints[0].max_version_exclusive.has_value());
+  EXPECT_EQ(constraints[0].max_version_exclusive.value().components(),
+            std::vector<uint32_t>({125, 0, 6368, 2}));
+  EXPECT_THAT(constraints[0].permitted_dns_names,
+              testing::ElementsAre("foo.example.com", "bar.example.com"));
+  EXPECT_EQ(constraints[0].index_not_after, 1234U);
+  EXPECT_EQ(constraints[0].index_after, 987U);
+
+  ASSERT_TRUE(constraints[0].validity_starts_not_after.has_value());
+  EXPECT_EQ(constraints[0]
+                    .validity_starts_not_after.value()
+                    .InMillisecondsSinceUnixEpoch() /
+                1000,
+            56781);
+
+  ASSERT_TRUE(constraints[0].validity_starts_after.has_value());
+  EXPECT_EQ(constraints[0]
+                    .validity_starts_after.value()
+                    .InMillisecondsSinceUnixEpoch() /
+                1000,
+            1236890);
+
+  EXPECT_THAT(constraints[1].permitted_dns_names,
+              testing::ElementsAre("mtc.example.com"));
+
+  // Other MTC anchor that doesn't match anything in test_store.textproto
+  // should also return empty span. (Currently the chrome root store is the
+  // only source of MTC anchors so this shouldn't be possible to hit in
+  // practice, but supporting non-CRS MTC anchors may be allowed some day.)
+  EXPECT_TRUE(trust_store_chrome
+                  .GetConstraintsForCert(
+                      MakeTestPathForMtcAnchor(unknown_mtc_anchor).get())
+                  .empty());
+}
+
+TEST(TrustStoreChromeTestNoFixture, MTCConstraintsFromProto) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {{features::kTLSTrustAnchorIDs, features::kVerifyMTCs}}, {});
+
+  constexpr uint8_t kConstrainedAnchorLogId[] = {0x03, 0x08, 0x04, 0x09, 0x06};
+  MtcLogBuilder constrained_mtc_log_builder(kConstrainedAnchorLogId);
+  constrained_mtc_log_builder.AddUnusedEntries(1);
+  constrained_mtc_log_builder.AdvanceLandmark();
+  auto constrained_mtc_anchor = std::make_shared<const bssl::MTCAnchor>(
+      kConstrainedAnchorLogId,
+      constrained_mtc_log_builder.GetLandmarkSubtreeHashes());
+  const bssl::TrustAnchor constrainted_anchor(
+      constrained_mtc_anchor->CertTrust(), constrained_mtc_anchor);
+
+  chrome_root_store::RootStore root_store;
+
+  scoped_refptr<X509Certificate> root = MakeTestRoot();
+  root_store.add_trust_anchors()->set_der(
+      base::as_string_view(root->cert_span()));
+
+  auto* mtc_anchor = root_store.add_mtc_anchors();
+  mtc_anchor->set_tls_trust_anchor(true);
+  mtc_anchor->set_log_id(base::as_string_view(kConstrainedAnchorLogId));
+
+  auto* proto_constraints = mtc_anchor->add_constraints();
+  proto_constraints->set_max_version_exclusive("100.2.3.4");
+
+  proto_constraints = mtc_anchor->add_constraints();
+  proto_constraints->set_sct_not_after_sec(23456);
+  proto_constraints->set_sct_all_after_sec(23455);
+  proto_constraints->set_min_version("100.2.3.4");
+  proto_constraints->set_max_version_exclusive("999.0.9999.1");
+  proto_constraints->add_permitted_dns_names("name1.com");
+  proto_constraints->add_permitted_dns_names("name2.org");
+  proto_constraints->set_index_not_after(34567);
+  proto_constraints->set_index_after(34566);
+  proto_constraints->set_validity_starts_not_after_sec(43456);
+  proto_constraints->set_validity_starts_after_sec(43455);
+
+  std::optional<ChromeRootStoreData> root_store_data =
+      ChromeRootStoreData::CreateFromRootStoreProto(root_store);
+  ASSERT_TRUE(root_store_data);
+
+  // MtcMetadata matching the test anchors must be present, or the anchors
+  // won't be added to TrustStoreChrome. The test doesn't otherwise use the
+  // MtcMetadata.
+  chrome_root_store::MtcMetadata mtc_metadata_proto;
+  mtc_metadata_proto.set_update_time_seconds(
+      base::Time::Now().InMillisecondsSinceUnixEpoch() / 1000);
+  constrained_mtc_log_builder.FillMtcMetadataAnchorProto(
+      mtc_metadata_proto.add_mtc_anchor_data());
+  auto mtc_metadata = ChromeRootStoreMtcMetadata::CreateFromMtcMetadataProto(
+      mtc_metadata_proto);
+  ASSERT_TRUE(mtc_metadata);
+
+  TrustStoreChrome trust_store_chrome(&root_store_data.value(), &*mtc_metadata);
+
+  base::span<const ChromeRootCertConstraints> constraints =
+      trust_store_chrome.GetConstraintsForCert(
+          MakeTestPathForMtcAnchor(constrained_mtc_anchor).get());
+  ASSERT_EQ(constraints.size(), 2U);
+
+  EXPECT_EQ(constraints[0].max_version_exclusive.value().components(),
+            std::vector<uint32_t>({100, 2, 3, 4}));
+
+  ASSERT_TRUE(constraints[1].sct_not_after.has_value());
+  EXPECT_EQ(
+      constraints[1].sct_not_after.value().InMillisecondsSinceUnixEpoch() /
+          1000,
+      23456);
+
+  ASSERT_TRUE(constraints[1].sct_all_after.has_value());
+  EXPECT_EQ(
+      constraints[1].sct_all_after.value().InMillisecondsSinceUnixEpoch() /
+          1000,
+      23455);
+
+  ASSERT_TRUE(constraints[1].min_version.has_value());
+  EXPECT_EQ(constraints[1].min_version.value().components(),
+            std::vector<uint32_t>({100, 2, 3, 4}));
+
+  ASSERT_TRUE(constraints[1].max_version_exclusive.has_value());
+  EXPECT_EQ(constraints[1].max_version_exclusive.value().components(),
+            std::vector<uint32_t>({999, 0, 9999, 1}));
+
+  EXPECT_THAT(constraints[1].permitted_dns_names,
+              testing::ElementsAre("name1.com", "name2.org"));
+
+  EXPECT_EQ(constraints[1].index_not_after, 34567U);
+  EXPECT_EQ(constraints[1].index_after, 34566U);
+
+  ASSERT_TRUE(constraints[1].validity_starts_not_after.has_value());
+  EXPECT_EQ(constraints[1]
+                    .validity_starts_not_after.value()
+                    .InMillisecondsSinceUnixEpoch() /
+                1000,
+            43456);
+
+  ASSERT_TRUE(constraints[1].validity_starts_after.has_value());
+  EXPECT_EQ(constraints[1]
+                    .validity_starts_after.value()
+                    .InMillisecondsSinceUnixEpoch() /
+                1000,
+            43455);
+}
+
+// TODO(crbug.com/452986179): test MTC anchor constraint overrides once
+// implemented.
+
+TEST(TrustStoreChromeTestNoFixture, EnforceAnchorExpiryAndConstraints) {
+  std::unique_ptr<TrustStoreChrome> trust_store_chrome =
+      TrustStoreChrome::CreateTrustStoreForTesting(
+          base::span<const ChromeRootCertInfo>(kChromeRootCertList),
+          base::span(kEutlRootCertList),
+          /*version=*/1);
+
+  std::map<std::string /* SHA-256 hash of certificate */,
+           bssl::CertificateTrust>
+      tests = {
+          {"568d6905a2c88708a4b3025190edcfedb1974a606a13c6e5290fcb2ae63edab5",
+           bssl::CertificateTrust::ForTrustAnchor()},
+          {"d92e93252eabca950870b94331990963a2dd5db96d833c82b08e41afd1719178",
+           bssl::CertificateTrust::ForTrustAnchor().WithEnforceAnchorExpiry()},
+          {"68b9c761219a5b1f0131784474665db61bbdb109e00f05ca9f74244ee5f5f52b",
+           bssl::CertificateTrust::ForTrustAnchor()
+               .WithEnforceAnchorConstraints()},
+          {"687fa451382278fff0c8b11f8d43d576671c6eb2bceab413fb83d965d06d2ff2",
+           bssl::CertificateTrust::ForTrustAnchor()
+               .WithEnforceAnchorExpiry()
+               .WithEnforceAnchorConstraints()},
+      };
+
+  CertificateList certs = CreateCertificateListFromFile(
+      GetTestNetDataDirectory().AppendASCII("ssl/chrome_root_store"),
+      "test_store.certs", X509Certificate::FORMAT_PEM_CERT_SEQUENCE);
+
+  for (const auto& test : tests) {
+    std::shared_ptr<const bssl::ParsedCertificate> cert =
+        FindParsedCertificateInCertificateList(test.first, certs);
+    bssl::CertificateTrust trust = trust_store_chrome->GetTrust(cert.get());
+    EXPECT_TRUE(trust.IsTrustAnchor());
+    EXPECT_EQ(trust.enforce_anchor_expiry, test.second.enforce_anchor_expiry);
+    EXPECT_EQ(trust.enforce_anchor_constraints,
+              test.second.enforce_anchor_constraints);
+  }
+}
+
+TEST(TrustStoreChromeTestNoFixture,
+     EnforceAnchorExpiryAndConstraintsFromProto) {
+  for (bool enforce_anchor_expiry : {false, true}) {
+    for (bool enforce_anchor_constraints : {false, true}) {
+      scoped_refptr<X509Certificate> root = MakeTestRoot();
+      chrome_root_store::RootStore root_store;
+      chrome_root_store::TrustAnchor* anchor = root_store.add_trust_anchors();
+      anchor->set_der(
+          net::x509_util::CryptoBufferAsStringPiece(root->cert_buffer()));
+      anchor->set_enforce_anchor_expiry(enforce_anchor_expiry);
+      anchor->set_enforce_anchor_constraints(enforce_anchor_constraints);
+
+      std::optional<ChromeRootStoreData> root_store_data =
+          ChromeRootStoreData::CreateFromRootStoreProto(root_store);
+      ASSERT_TRUE(root_store_data);
+      TrustStoreChrome trust_store_chrome(&root_store_data.value(),
+                                          /*mtc_metadata=*/nullptr);
+
+      std::shared_ptr<const bssl::ParsedCertificate> parsed =
+          ToParsedCertificate(*root);
+      bssl::CertificateTrust trust = trust_store_chrome.GetTrust(parsed.get());
+      EXPECT_TRUE(trust.IsTrustAnchor());
+      EXPECT_EQ(trust.enforce_anchor_expiry, enforce_anchor_expiry);
+      EXPECT_EQ(trust.enforce_anchor_constraints, enforce_anchor_constraints);
+    }
+  }
+}
+
+// Tests that, for a compiled-in root store, certificates in |additional_certs|
+// are compiled in as trust anchors when indicated, with associated trust anchor
+// IDs when present, with |enforce_anchor_expiry| and
+// |enforce_anchor_constraints| flags enforced.
+TEST(TrustStoreChromeTestNoFixture,
+     LoadCompiledTrustAnchorsWithTrustAnchorIDs) {
+  std::unique_ptr<TrustStoreChrome> trust_store_chrome =
+      TrustStoreChrome::CreateTrustStoreForTesting(
+          base::span<const ChromeRootCertInfo>(kChromeRootCertList),
+          base::span(kEutlRootCertList),
+          /*version=*/1);
+
+  // Map of hex-encoded SHA-256 hashes of |trust_anchors| certificates that have
+  // associated Trust Anchor IDs to their expected CertificateTrust setting.
+  std::map<std::string, bssl::CertificateTrust>
+      expected_trust_anchor_trust_by_hash = {
+          {"687fa451382278fff0c8b11f8d43d576671c6eb2bceab413fb83d965d06d2ff2",
+           bssl::CertificateTrust::ForTrustAnchor()
+               .WithEnforceAnchorExpiry()
+               .WithEnforceAnchorConstraints()},
+      };
+
+  // Map of hex-encoded SHA-256 hashes of |additional_certs| certificates that
+  // are marked as trust anchors, and have associated Trust Anchor IDs, to their
+  // expected CertificateTrust setting.
+  std::map<std::string, bssl::CertificateTrust>
+      expected_additional_certificate_trust_by_hash = {
+          {"72a34ac2b424aed3f6b0b04755b88cc027dccc806fddb22b4cd7c47773973ec0",
+           bssl::CertificateTrust::ForTrustAnchor().WithEnforceAnchorExpiry()},
+          {"e6fe22bf45e4f0d3b85c59e02c0f495418e1eb8d3210f788d48cd5e1cb547cd4",
+           bssl::CertificateTrust::ForTrustAnchor()
+               .WithEnforceAnchorConstraints()},
+          {"973a41276ffd01e027a2aad49e34c37846d3e976ff6a620b6712e33832041aa6",
+           bssl::CertificateTrust::ForTrustAnchor()
+               .WithEnforceAnchorExpiry()
+               .WithEnforceAnchorConstraints()}};
+
+  CertificateList trust_anchor_certs = CreateCertificateListFromFile(
+      GetTestNetDataDirectory().AppendASCII("ssl/chrome_root_store"),
+      "test_store.certs", X509Certificate::FORMAT_PEM_CERT_SEQUENCE);
+
+  CertificateList additional_certs = CreateCertificateListFromFile(
+      GetTestNetDataDirectory().AppendASCII("ssl/chrome_root_store"),
+      "test_additional.certs", X509Certificate::FORMAT_PEM_CERT_SEQUENCE);
+
+  size_t certs_with_tai = 0;
+  for (const auto& cert : kChromeRootCertList) {
+    if (cert.trust_anchor_id.empty()) {
+      continue;
+    }
+
+    certs_with_tai++;
+    std::string hash =
+        base::HexEncodeLower(crypto::SHA256Hash(cert.root_cert_der));
+    bool is_additional_cert =
+        expected_additional_certificate_trust_by_hash.contains(hash);
+    bssl::CertificateTrust expected_trust =
+        is_additional_cert ? expected_additional_certificate_trust_by_hash[hash]
+                           : expected_trust_anchor_trust_by_hash[hash];
+
+    std::shared_ptr<const bssl::ParsedCertificate> parsed_cert =
+        is_additional_cert
+            ? FindParsedCertificateInCertificateList(hash, additional_certs)
+            : FindParsedCertificateInCertificateList(hash, trust_anchor_certs);
+    ASSERT_TRUE(parsed_cert);
+
+    // Check that the certificate is present in the trust store as an anchor,
+    // with the expected settings for expiry and X.509 constraints.
+    // TODO(crbug.com/414630735): check that the correct Trust Anchor ID is
+    // stored in TrustStoreChrome, once implemented. (Right now TrustStoreChrome
+    // throws out Trust Anchor IDs and doesn't keep them around.)
+    bssl::CertificateTrust trust =
+        trust_store_chrome->GetTrust(parsed_cert.get());
+    EXPECT_TRUE(trust.IsTrustAnchor());
+    EXPECT_EQ(trust.enforce_anchor_expiry,
+              expected_trust.enforce_anchor_expiry);
+    EXPECT_EQ(trust.enforce_anchor_constraints,
+              expected_trust.enforce_anchor_constraints);
+  }
+  EXPECT_EQ(4u, certs_with_tai);
+}
+
+// Tests that, for a compiled-in root store, certificates in |additional_certs|
+// are compiled in as trust anchors when indicated, even if they have no
+// associated Trust Anchor ID.
+TEST(TrustStoreChromeTestNoFixture,
+     LoadCompiledTrustAnchorsWithNoTrustAnchorID) {
+  std::unique_ptr<TrustStoreChrome> trust_store_chrome =
+      TrustStoreChrome::CreateTrustStoreForTesting(
+          base::span<const ChromeRootCertInfo>(kChromeRootCertList),
+          base::span(kEutlRootCertList),
+          /*version=*/1);
+
+  const std::string kAdditionalCertTrustAnchorWithNoTAIHash =
+      "19400be5b7a31fb733917700789d2f0a2471c0c9d506c0e504c06c16d7cb17c0";
+
+  CertificateList additional_certs = CreateCertificateListFromFile(
+      GetTestNetDataDirectory().AppendASCII("ssl/chrome_root_store"),
+      "test_additional.certs", X509Certificate::FORMAT_PEM_CERT_SEQUENCE);
+
+  std::shared_ptr<const bssl::ParsedCertificate> parsed_cert =
+      FindParsedCertificateInCertificateList(
+          kAdditionalCertTrustAnchorWithNoTAIHash, additional_certs);
+  ASSERT_TRUE(parsed_cert);
+  bssl::CertificateTrust trust =
+      trust_store_chrome->GetTrust(parsed_cert.get());
+  EXPECT_TRUE(trust.IsTrustAnchor());
+  EXPECT_TRUE(trust.enforce_anchor_expiry);
+  EXPECT_TRUE(trust.enforce_anchor_constraints);
+}
+
+// Tests that, for a root loaded from a proto, certificates in
+// |additional_certs| are loaded into TrustStoreChrome as trust anchors when
+// indicated, with |enforce_anchor_expiry| and |enforce_anchor_constraints|
+// flags enforced.
+TEST(TrustStoreChromeTestNoFixture, LoadProtoAdditionalCertsAsTrustAnchors) {
+  for (bool enforce_anchor_expiry : {true, false}) {
+    for (bool enforce_anchor_constraints : {true, false}) {
+      scoped_refptr<X509Certificate> root = MakeTestRoot();
+      chrome_root_store::RootStore root_store;
+      chrome_root_store::TrustAnchor* anchor =
+          root_store.add_additional_certs();
+      anchor->set_der(
+          net::x509_util::CryptoBufferAsStringPiece(root->cert_buffer()));
+      anchor->set_enforce_anchor_expiry(enforce_anchor_expiry);
+      anchor->set_enforce_anchor_constraints(enforce_anchor_constraints);
+      anchor->set_tls_trust_anchor(true);
+      anchor->set_trust_anchor_id("\x01\x02\x03\x04");
+
+      std::optional<ChromeRootStoreData> root_store_data =
+          ChromeRootStoreData::CreateFromRootStoreProto(root_store);
+      ASSERT_TRUE(root_store_data);
+      TrustStoreChrome trust_store_chrome(&root_store_data.value(),
+                                          /*mtc_metadata=*/nullptr);
+
+      std::shared_ptr<const bssl::ParsedCertificate> parsed =
+          ToParsedCertificate(*root);
+      bssl::CertificateTrust trust = trust_store_chrome.GetTrust(parsed.get());
+      EXPECT_TRUE(trust.IsTrustAnchor());
+      EXPECT_EQ(trust.enforce_anchor_expiry, enforce_anchor_expiry);
+      EXPECT_EQ(trust.enforce_anchor_constraints, enforce_anchor_constraints);
+      // TODO(crbug.com/414630735): check that the correct Trust Anchor ID is
+      // stored in TrustStoreChrome, once implemented. (Right now
+      // TrustStoreChrome throws out Trust Anchor IDs and doesn't keep them
+      // around.)
+    }
+  }
+}
+
+// Tests that, for a root loaded from a proto, certificates in
+// |additional_certs| are loaded into TrustStoreChrome as trust anchors when
+// indicated, even if there is no Trust Anchor ID set.
+TEST(TrustStoreChromeTestNoFixture,
+     LoadProtoAdditionalCertsAsTrustAnchorsWithNoTrustAnchorID) {
+  scoped_refptr<X509Certificate> root = MakeTestRoot();
+  chrome_root_store::RootStore root_store;
+  chrome_root_store::TrustAnchor* anchor = root_store.add_additional_certs();
+  anchor->set_der(
+      net::x509_util::CryptoBufferAsStringPiece(root->cert_buffer()));
+  anchor->set_enforce_anchor_expiry(true);
+  anchor->set_enforce_anchor_constraints(true);
+  anchor->set_tls_trust_anchor(true);
+  // `trust_anchor_id` is left unset here.
+
+  std::optional<ChromeRootStoreData> root_store_data =
+      ChromeRootStoreData::CreateFromRootStoreProto(root_store);
+  ASSERT_TRUE(root_store_data);
+  TrustStoreChrome trust_store_chrome(&root_store_data.value(),
+                                      /*mtc_metadata=*/nullptr);
+
+  std::shared_ptr<const bssl::ParsedCertificate> parsed =
+      ToParsedCertificate(*root);
+  bssl::CertificateTrust trust = trust_store_chrome.GetTrust(parsed.get());
+  EXPECT_TRUE(trust.IsTrustAnchor());
+  EXPECT_TRUE(trust.enforce_anchor_expiry);
+  EXPECT_TRUE(trust.enforce_anchor_constraints);
+}
+
+// Tests that, for a root loaded from a proto, certificates in
+// |additional_certs| are not loaded into TrustStoreChrome as trust anchors when
+// |tls_trust_anchor| is false.
+TEST(TrustStoreChromeTestNoFixture, LoadProtoNonAnchorsAreNotTrusted) {
+  scoped_refptr<X509Certificate> root = MakeTestRoot();
+  chrome_root_store::RootStore root_store;
+  chrome_root_store::TrustAnchor* anchor = root_store.add_additional_certs();
+  anchor->set_der(
+      net::x509_util::CryptoBufferAsStringPiece(root->cert_buffer()));
+  anchor->set_enforce_anchor_expiry(true);
+  anchor->set_enforce_anchor_constraints(true);
+  // |tls_trust_anchor| is left unset here.
+  anchor->set_trust_anchor_id("\x01\x02\x03\x04");
+
+  std::optional<ChromeRootStoreData> root_store_data =
+      ChromeRootStoreData::CreateFromRootStoreProto(root_store);
+  ASSERT_TRUE(root_store_data);
+  TrustStoreChrome trust_store_chrome(&root_store_data.value(),
+                                      /*mtc_metadata=*/nullptr);
+
+  std::shared_ptr<const bssl::ParsedCertificate> parsed =
+      ToParsedCertificate(*root);
+  EXPECT_FALSE(trust_store_chrome.Contains(parsed.get()));
+  // TODO(crbug.com/414630735): check that the above Trust Anchor ID is
+  // not present in TrustStoreChrome, once implemented. (Right now
+  // TrustStoreChrome throws out Trust Anchor IDs and doesn't keep them around.)
+}
+
+// Tests that TLS Trust Anchor IDs are loaded correctly from the compiled-in
+// root store.
+TEST(TrustStoreChromeTestNoFixture, LoadCompiledInTrustAnchorIDs) {
+  std::vector<std::vector<uint8_t>> trust_anchor_ids =
+      TrustStoreChrome::GetTrustAnchorIDsFromCompiledInRootStore(
+          base::span<const ChromeRootCertInfo>(kChromeRootCertList));
+  EXPECT_THAT(trust_anchor_ids,
+              testing::UnorderedElementsAre(
+                  std::vector<uint8_t>({0x05u, 0x05u, 0x05u}),
+                  std::vector<uint8_t>({0x01u, 0x01u, 0x01u, 0x01u}),
+                  std::vector<uint8_t>({0x03u, 0x03u, 0x03u, 0x03u}),
+                  std::vector<uint8_t>({0x02u, 0x02u, 0x02u, 0x02u})));
+}
+
+constexpr uint8_t kTestMtcLogId_1[] = {0x09u, 0x01u, 0x03u, 0x04u};
+// The second MTC log in the test_store.textproto is not marked as
+// tls_trust_anchor=true so isn't actually used.
+constexpr uint8_t kTestMtcLogId_3[] = {0x08u, 0x03u, 0x02u, 0x01u};
+constexpr uint8_t kTestMtcLogId_4[] = {0x08u, 0x04u, 0x05u, 0x06u};
+
+TEST(TrustStoreChromeTestNoFixture, LoadCompiledInMtcTrustAnchorLogIds) {
+  std::vector<std::vector<uint8_t>> log_ids =
+      TrustStoreChrome::GetTrustedMtcLogIDsFromCompiledInRootStore(
+          kChromeTrustedMtcAnchorList);
+  EXPECT_THAT(log_ids,
+              testing::UnorderedElementsAre(base::ToVector(kTestMtcLogId_1),
+                                            base::ToVector(kTestMtcLogId_3),
+                                            base::ToVector(kTestMtcLogId_4)));
+}
+
+std::tuple<std::shared_ptr<const bssl::MTCAnchor>,
+           std::shared_ptr<const bssl::ParsedCertificate>>
+MakeTestMtcAnchorAndLeaf(MtcLogBuilder& mtc_log_builder) {
+  std::unique_ptr<net::CertBuilder> mtc_leaf_builder =
+      std::move(net::CertBuilder::CreateSimpleChain(1u)[0]);
+
+  uint64_t leaf_index = mtc_log_builder.AddEntry(*mtc_leaf_builder);
+  mtc_log_builder.AdvanceLandmark();
+
+  auto leaf_buffer =
+      mtc_log_builder.CreateSignaturelessCertificateBuffer(leaf_index);
+  CHECK(leaf_buffer);
+  std::shared_ptr<const bssl::ParsedCertificate> mtc_leaf =
+      ToParsedCertificate(std::move(leaf_buffer));
+
+  return {
+      std::make_shared<bssl::MTCAnchor>(
+          mtc_log_builder.log_id(), mtc_log_builder.GetLandmarkSubtreeHashes()),
+      std::move(mtc_leaf)};
+}
+
+TEST(TrustStoreChromeTestNoFixture, LoadCompiledMtcTrustAnchors) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {{features::kTLSTrustAnchorIDs, features::kVerifyMTCs}}, {});
+
+  ChromeRootStoreData root_store_data = ChromeRootStoreData::CreateForTesting(
+      kChromeRootCertList, kEutlRootCertList, kChromeTrustedMtcAnchorList,
+      /*version=*/1);
+
+  MtcLogBuilder mtc_log_builder(kTestMtcLogId_1);
+  auto [mtc_anchor, mtc_leaf] = MakeTestMtcAnchorAndLeaf(mtc_log_builder);
+
+  MtcLogBuilder mtc_log_builder_3(kTestMtcLogId_3);
+  auto [mtc_anchor_3, mtc_leaf_3] = MakeTestMtcAnchorAndLeaf(mtc_log_builder_3);
+
+  MtcLogBuilder mtc_log_builder_4(kTestMtcLogId_4);
+  auto [mtc_anchor_4, mtc_leaf_4] = MakeTestMtcAnchorAndLeaf(mtc_log_builder_4);
+
+  // If the data is loaded without MtcMetadata being present, the MTC anchors
+  // aren't actually loaded into the trust store.
+  {
+    TrustStoreChrome trust_store_chrome(&root_store_data, nullptr);
+
+    // Since no matching metadata was present, the MTC Anchors should not have
+    // actually been added to the trust store.
+    EXPECT_FALSE(trust_store_chrome.ContainsMTCAnchor(mtc_anchor.get()));
+    EXPECT_FALSE(trust_store_chrome.GetTrustedMTCIssuerOf(mtc_leaf.get()));
+
+    EXPECT_FALSE(trust_store_chrome.ContainsMTCAnchor(mtc_anchor_3.get()));
+    EXPECT_FALSE(trust_store_chrome.GetTrustedMTCIssuerOf(mtc_leaf_3.get()));
+
+    EXPECT_FALSE(trust_store_chrome.ContainsMTCAnchor(mtc_anchor_4.get()));
+    EXPECT_FALSE(trust_store_chrome.GetTrustedMTCIssuerOf(mtc_leaf_4.get()));
+  }
+
+  chrome_root_store::MtcMetadata mtc_metadata_proto;
+  mtc_metadata_proto.set_update_time_seconds(
+      base::Time::Now().InMillisecondsSinceUnixEpoch() / 1000);
+
+  // Only the first and fourth log are added to the MtcMetadata proto.
+  mtc_log_builder.FillMtcMetadataAnchorProto(
+      mtc_metadata_proto.add_mtc_anchor_data());
+  mtc_log_builder_4.FillMtcMetadataAnchorProto(
+      mtc_metadata_proto.add_mtc_anchor_data());
+
+  auto mtc_metadata = ChromeRootStoreMtcMetadata::CreateFromMtcMetadataProto(
+      mtc_metadata_proto);
+  ASSERT_TRUE(mtc_metadata);
+
+  // If TrustStoreChrome is created with MtcMetadata, the MTC anchors should be
+  // loaded for anchors that were present in both.
+  {
+    TrustStoreChrome trust_store_chrome(&root_store_data, &*mtc_metadata);
+
+    // The log_id that was in the MtcMetadata should be added to the trust store
+    // as an anchor.
+    EXPECT_TRUE(trust_store_chrome.ContainsMTCAnchor(mtc_anchor.get()));
+    EXPECT_TRUE(trust_store_chrome.GetTrustedMTCIssuerOf(mtc_leaf.get()));
+
+    // The log_id for anchor 3 wasn't present in the loaded MtcMetadata, so
+    // should still not be added to the trust store as an anchor.
+    EXPECT_FALSE(trust_store_chrome.ContainsMTCAnchor(mtc_anchor_3.get()));
+    EXPECT_FALSE(trust_store_chrome.GetTrustedMTCIssuerOf(mtc_leaf_3.get()));
+
+    // The fourth log (which has CRS constraints) should also be present.
+    EXPECT_TRUE(trust_store_chrome.ContainsMTCAnchor(mtc_anchor_4.get()));
+    EXPECT_TRUE(trust_store_chrome.GetTrustedMTCIssuerOf(mtc_leaf_4.get()));
+  }
 }
 
 TEST(TrustStoreChromeTestNoFixture, OverrideConstraints) {
@@ -194,25 +910,38 @@ TEST(TrustStoreChromeTestNoFixture, OverrideConstraints) {
        std::nullopt,
        std::nullopt,
        /*max_version_exclusive=*/std::make_optional(base::Version("31")),
-       {}}};
+       {},
+       std::nullopt,
+       std::nullopt,
+       std::nullopt,
+       std::nullopt}};
 
   override_constraints[crypto::SHA256Hash(root4->cert_span())] = {
       {std::nullopt,
        std::nullopt,
        std::nullopt,
        /*max_version_exclusive=*/std::make_optional(base::Version("41")),
-       {}}};
+       {},
+       std::nullopt,
+       std::nullopt,
+       std::nullopt,
+       std::nullopt}};
 
   override_constraints[crypto::SHA256Hash(root6->cert_span())] = {
       {std::nullopt,
        std::nullopt,
        std::nullopt,
        /*max_version_exclusive=*/std::make_optional(base::Version("61")),
-       {}}};
+       {},
+       std::nullopt,
+       std::nullopt,
+       std::nullopt,
+       std::nullopt}};
 
   std::unique_ptr<TrustStoreChrome> trust_store_chrome =
       TrustStoreChrome::CreateTrustStoreForTesting(
           std::move(root_cert_info),
+          /*eutl_certs=*/{},
           /*version=*/1, std::move(override_constraints));
 
   {
@@ -221,7 +950,9 @@ TEST(TrustStoreChromeTestNoFixture, OverrideConstraints) {
     ASSERT_TRUE(parsed);
     EXPECT_TRUE(trust_store_chrome->Contains(parsed.get()));
     EXPECT_TRUE(
-        trust_store_chrome->GetConstraintsForCert(parsed.get()).empty());
+        trust_store_chrome
+            ->GetConstraintsForCert(MakeTestPathForRootCert(parsed).get())
+            .empty());
   }
 
   {
@@ -231,7 +962,8 @@ TEST(TrustStoreChromeTestNoFixture, OverrideConstraints) {
     EXPECT_TRUE(trust_store_chrome->Contains(parsed.get()));
 
     base::span<const ChromeRootCertConstraints> constraints =
-        trust_store_chrome->GetConstraintsForCert(parsed.get());
+        trust_store_chrome->GetConstraintsForCert(
+            MakeTestPathForRootCert(parsed).get());
     ASSERT_EQ(constraints.size(), 1U);
     EXPECT_EQ(constraints[0].min_version.value().components(),
               std::vector<uint32_t>({20}));
@@ -245,7 +977,8 @@ TEST(TrustStoreChromeTestNoFixture, OverrideConstraints) {
     EXPECT_TRUE(trust_store_chrome->Contains(parsed.get()));
 
     base::span<const ChromeRootCertConstraints> constraints =
-        trust_store_chrome->GetConstraintsForCert(parsed.get());
+        trust_store_chrome->GetConstraintsForCert(
+            MakeTestPathForRootCert(parsed).get());
     ASSERT_EQ(constraints.size(), 1U);
     EXPECT_FALSE(constraints[0].min_version.has_value());
     EXPECT_EQ(constraints[0].max_version_exclusive.value().components(),
@@ -259,7 +992,8 @@ TEST(TrustStoreChromeTestNoFixture, OverrideConstraints) {
     EXPECT_TRUE(trust_store_chrome->Contains(parsed.get()));
 
     base::span<const ChromeRootCertConstraints> constraints =
-        trust_store_chrome->GetConstraintsForCert(parsed.get());
+        trust_store_chrome->GetConstraintsForCert(
+            MakeTestPathForRootCert(parsed).get());
     ASSERT_EQ(constraints.size(), 1U);
     EXPECT_FALSE(constraints[0].min_version.has_value());
     EXPECT_EQ(constraints[0].max_version_exclusive.value().components(),
@@ -272,7 +1006,9 @@ TEST(TrustStoreChromeTestNoFixture, OverrideConstraints) {
     ASSERT_TRUE(parsed);
     EXPECT_FALSE(trust_store_chrome->Contains(parsed.get()));
     EXPECT_TRUE(
-        trust_store_chrome->GetConstraintsForCert(parsed.get()).empty());
+        trust_store_chrome
+            ->GetConstraintsForCert(MakeTestPathForRootCert(parsed).get())
+            .empty());
   }
 
   {
@@ -282,7 +1018,8 @@ TEST(TrustStoreChromeTestNoFixture, OverrideConstraints) {
     EXPECT_FALSE(trust_store_chrome->Contains(parsed.get()));
 
     base::span<const ChromeRootCertConstraints> constraints =
-        trust_store_chrome->GetConstraintsForCert(parsed.get());
+        trust_store_chrome->GetConstraintsForCert(
+            MakeTestPathForRootCert(parsed).get());
     ASSERT_EQ(constraints.size(), 1U);
     EXPECT_FALSE(constraints[0].min_version.has_value());
     EXPECT_EQ(constraints[0].max_version_exclusive.value().components(),

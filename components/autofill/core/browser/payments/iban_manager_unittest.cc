@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "base/functional/callback_helpers.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/task_environment.h"
@@ -19,14 +20,16 @@
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_structure_test_api.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
-#include "components/autofill/core/browser/integrators/mock_autofill_optimization_guide.h"
+#include "components/autofill/core/browser/integrators/optimization_guide/mock_autofill_optimization_guide_decider.h"
+#include "components/autofill/core/browser/payments/iban_manager_test_api.h"
+#include "components/autofill/core/browser/suggestions/suggestion_type.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/grit/components_scaled_resources.h"
 #include "components/strings/grit/components_strings.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
-#include "ui/base/resource/mock_resource_bundle_delegate.h"
 #include "ui/gfx/image/image_unittest_util.h"
 
 using testing::_;
@@ -70,27 +73,14 @@ class IbanManagerTest : public testing::Test {
 
   void SetUp() override {
     payments_data_manager().SetAutofillPaymentMethodsEnabled(true);
-    original_resource_bundle_ =
-        ui::ResourceBundle::SwapSharedInstanceForTesting(nullptr);
     form_structure_ = std::make_unique<FormStructure>(
         test::CreateTestIbanFormData(/*value=*/""));
     test_api(*form_structure_).SetFieldTypes({IBAN_VALUE});
     autofill_field_ = form_structure_->field(0);
 
-    ui::ResourceBundle::InitSharedInstanceWithLocale(
-        "en-US", &mock_resource_delegate_,
-        ui::ResourceBundle::DO_NOT_LOAD_COMMON_RESOURCES);
-    ON_CALL(mock_resource_delegate_, GetImageNamed(IDR_AUTOFILL_IBAN))
-        .WillByDefault(testing::Return(gfx::test::CreateImage(100, 50)));
-
-    ON_CALL(*autofill_client_.GetAutofillOptimizationGuide(),
+    ON_CALL(*autofill_client_.GetAutofillOptimizationGuideDecider(),
             ShouldBlockSingleFieldSuggestions)
         .WillByDefault(testing::Return(false));
-  }
-
-  void TearDown() override {
-    ui::ResourceBundle::CleanupSharedInstance();
-    ui::ResourceBundle::SwapSharedInstanceForTesting(original_resource_bundle_);
   }
 
   // Sets up the TestPersonalDataManager with a local IBAN.
@@ -117,13 +107,13 @@ class IbanManagerTest : public testing::Test {
 
   // Get an IBAN suggestion with the given `iban`.
   Suggestion GetSuggestionForIban(const Iban& iban) {
-    Suggestion iban_suggestion;
+    Suggestion iban_suggestion(SuggestionType::kIbanEntry);
     const std::u16string iban_identifier =
         iban.GetIdentifierStringForAutofillDisplay();
     if constexpr (BUILDFLAG(IS_ANDROID)) {
       if (!iban.nickname().empty()) {
         iban_suggestion.main_text.value = iban.nickname();
-        iban_suggestion.minor_text.value = iban_identifier;
+        iban_suggestion.minor_texts.emplace_back(iban_identifier);
       } else {
         iban_suggestion.main_text.value = iban_identifier;
       }
@@ -138,7 +128,6 @@ class IbanManagerTest : public testing::Test {
       }
     }
 
-    iban_suggestion.type = SuggestionType::kIbanEntry;
     if (iban.record_type() == Iban::kServerIban) {
       iban_suggestion.payload = Suggestion::InstrumentId(iban.instrument_id());
     } else {
@@ -147,16 +136,10 @@ class IbanManagerTest : public testing::Test {
     return iban_suggestion;
   }
 
-  Suggestion SetUpSeparator() {
-    Suggestion separator;
-    separator.type = SuggestionType::kSeparator;
-    return separator;
-  }
-
   Suggestion SetUpFooterManagePaymentMethods() {
     Suggestion footer_suggestion(
-        l10n_util::GetStringUTF16(IDS_AUTOFILL_MANAGE_PAYMENT_METHODS));
-    footer_suggestion.type = SuggestionType::kManageIban;
+        l10n_util::GetStringUTF16(IDS_AUTOFILL_MANAGE_PAYMENT_METHODS),
+        SuggestionType::kManageIban);
     footer_suggestion.icon = Suggestion::Icon::kSettings;
     return footer_suggestion;
   }
@@ -174,8 +157,7 @@ class IbanManagerTest : public testing::Test {
   raw_ptr<AutofillField> autofill_field_;
   IbanManager iban_manager_{
       &autofill_client_.GetPersonalDataManager().payments_data_manager()};
-  testing::NiceMock<ui::MockResourceBundleDelegate> mock_resource_delegate_;
-  raw_ptr<ui::ResourceBundle> original_resource_bundle_;
+  base::test::ScopedFeatureList feature_list_metadata_;
 };
 
 MATCHER_P(MatchesTextAndSuggestionType, suggestion, "") {
@@ -194,7 +176,7 @@ TEST_F(IbanManagerTest, ShowsAllIbanSuggestions) {
   Suggestion server_iban_suggestion_1 = GetSuggestionForIban(SetUpServerIban(
       /*instrument_id=*/12346, /*prefix=*/"BE71", /*suffix=*/"6769",
       kNickname_1));
-  Suggestion separator_suggestion = SetUpSeparator();
+  Suggestion separator_suggestion(SuggestionType::kSeparator);
   Suggestion footer_suggestion = SetUpFooterManagePaymentMethods();
 
   // Setting up mock to verify that the handler is returned a list of
@@ -213,7 +195,7 @@ TEST_F(IbanManagerTest, ShowsAllIbanSuggestions) {
   // Simulate request for suggestions.
   // Because all criteria are met to trigger returning to the handler,
   // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
@@ -228,7 +210,7 @@ TEST_F(IbanManagerTest, PaymentsAutofillEnabledPrefOff_NoIbanSuggestionsShown) {
 
   // Because the "Save and autofill payment methods" toggle is off, the
   // suggestion handler should not be triggered.
-  EXPECT_FALSE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_FALSE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
@@ -236,7 +218,7 @@ TEST_F(IbanManagerTest, PaymentsAutofillEnabledPrefOff_NoIbanSuggestionsShown) {
 TEST_F(IbanManagerTest, IbanSuggestions_SeparatorAndFooter) {
   Suggestion iban_suggestion_0 =
       GetSuggestionForIban(SetUpLocalIban(test::kIbanValue, kNickname_0));
-  Suggestion iban_suggestion_1 = SetUpSeparator();
+  Suggestion iban_suggestion_1(SuggestionType::kSeparator);
   Suggestion iban_suggestion_2 = SetUpFooterManagePaymentMethods();
 
   // Setting up mock to verify that the handler is returned IBAN-based
@@ -253,7 +235,7 @@ TEST_F(IbanManagerTest, IbanSuggestions_SeparatorAndFooter) {
   // Simulate request for suggestions.
   // Because all criteria are met to trigger returning to the handler,
   // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
@@ -267,15 +249,13 @@ TEST_F(IbanManagerTest,
 
   autofill_field_->set_value(u"CH5604835012345678009");
 
-  // The field contains value matches existing IBAN already, so check that we do
-  // not return suggestions to the handler.
+  // The field contains value matches existing IBAN already, so check that we
+  // do not return suggestions to the handler.
   MockSuggestionsReturnedCallback mock_callback;
-  EXPECT_CALL(mock_callback, Run(autofill_field_->global_id(), IsEmpty()));
+  EXPECT_CALL(mock_callback, Run).Times(0);
 
   // Simulate request for suggestions.
-  // Because all criteria are met to trigger returning to the handler,
-  // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_FALSE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
@@ -286,7 +266,7 @@ TEST_F(IbanManagerTest,
       GetSuggestionForIban(SetUpLocalIban(test::kIbanValue_1, kNickname_0));
   Suggestion iban_suggestion_1 =
       GetSuggestionForIban(SetUpLocalIban(test::kIbanValue_2, kNickname_1));
-  Suggestion iban_suggestion_2 = SetUpSeparator();
+  Suggestion iban_suggestion_2(SuggestionType::kSeparator);
   Suggestion iban_suggestion_3 = SetUpFooterManagePaymentMethods();
 
   autofill_field_->set_value(u"CH");
@@ -307,7 +287,7 @@ TEST_F(IbanManagerTest,
   // Simulate request for suggestions.
   // Because all criteria are met to trigger returning to the handler,
   // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 
@@ -315,8 +295,8 @@ TEST_F(IbanManagerTest,
 
   // Setting up mock to verify that the handler is returned only one
   // IBAN-based suggestion whose prefix matches `prefix_`. Only one of the two
-  // IBANs should stay because the other will be filtered out. Other than that,
-  // there are one separator and one footer suggestion displayed.
+  // IBANs should stay because the other will be filtered out. Other than
+  // that, there are one separator and one footer suggestion displayed.
   EXPECT_CALL(mock_callback,
               Run(autofill_field_->global_id(),
                   testing::UnorderedElementsAre(
@@ -327,26 +307,25 @@ TEST_F(IbanManagerTest,
   // Simulate request for suggestions.
   // Because all criteria are met to trigger returning to the handler,
   // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 
   autofill_field_->set_value(u"AB56");
 
-  // Verify that the handler is not triggered because no IBAN suggestions match
-  // the given prefix.
-  EXPECT_CALL(mock_callback, Run(autofill_field_->global_id(), IsEmpty()));
+  // Verify that the handler is not triggered because no IBAN suggestions
+  // match the given prefix.
+  EXPECT_CALL(mock_callback, Run).Times(0);
 
   // Simulate request for suggestions.
-  // Because all criteria are met to trigger returning to the handler,
-  // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  // Verify that no IBAN suggestions match the given prefix.
+  EXPECT_FALSE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
 
-// Test that when the input text field is shorter than IBAN's prefix, all IBANs
-// with matching prefixes should be returned.
+// Test that when the input text field is shorter than IBAN's prefix, all
+// IBANs with matching prefixes should be returned.
 TEST_F(IbanManagerTest,
        OnGetSingleFieldSuggestions_ServerIbansMatchingPrefix_Shows_All) {
   payments_data_manager().SetAutofillWalletImportEnabled(true);
@@ -358,14 +337,14 @@ TEST_F(IbanManagerTest,
   Suggestion server_iban_suggestion_1 = GetSuggestionForIban(SetUpServerIban(
       /*instrument_id=*/12346, /*prefix=*/"CH78", /*suffix=*/"8009",
       /*nickname=*/"My doctor's IBAN"));
-  Suggestion separator_suggestion = SetUpSeparator();
+  Suggestion separator_suggestion(SuggestionType::kSeparator);
   Suggestion footer_suggestion = SetUpFooterManagePaymentMethods();
 
   autofill_field_->set_value(u"CH");
 
-  // Expect that a list of IBAN suggestions whose prefixes match input field is
-  // returned because they both start with "CH". Other than that, there is one
-  // separator and one footer suggestion displayed.
+  // Expect that a list of IBAN suggestions whose prefixes match input field
+  // is returned because they both start with "CH". Other than that, there is
+  // one separator and one footer suggestion displayed.
   MockSuggestionsReturnedCallback mock_callback;
   EXPECT_CALL(mock_callback,
               Run(autofill_field_->global_id(),
@@ -378,13 +357,13 @@ TEST_F(IbanManagerTest,
   // Simulate request for suggestions.
   // Because all criteria are met to trigger returning to the handler,
   // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
 
-// Test that when the input text field is shorter than IBAN's prefix, only IBANs
-// with matching prefixes should be returned.
+// Test that when the input text field is shorter than IBAN's prefix, only
+// IBANs with matching prefixes should be returned.
 TEST_F(IbanManagerTest,
        OnGetSingleFieldSuggestions_ServerIbansMatchingPrefix_Shows_Some) {
   payments_data_manager().SetAutofillWalletImportEnabled(true);
@@ -396,13 +375,13 @@ TEST_F(IbanManagerTest,
   Suggestion server_iban_suggestion_1 = GetSuggestionForIban(SetUpServerIban(
       /*instrument_id=*/12346, /*prefix=*/"CH78", /*suffix=*/"8009",
       /*nickname=*/"My doctor's IBAN"));
-  Suggestion separator_suggestion = SetUpSeparator();
+  Suggestion separator_suggestion(SuggestionType::kSeparator);
   Suggestion footer_suggestion = SetUpFooterManagePaymentMethods();
 
   autofill_field_->set_value(u"CH567");
 
-  // Expect that only one of the two IBANs should stay because the other will be
-  // filtered out. Other than that, there is one separator and one footer
+  // Expect that only one of the two IBANs should stay because the other will
+  // be filtered out. Other than that, there is one separator and one footer
   // suggestion displayed.
   MockSuggestionsReturnedCallback mock_callback;
   EXPECT_CALL(mock_callback,
@@ -415,7 +394,7 @@ TEST_F(IbanManagerTest,
   // Simulate request for suggestions.
   // Because all criteria are met to trigger returning to the handler,
   // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
@@ -437,7 +416,7 @@ TEST_F(
   Suggestion server_iban_suggestion_2 = GetSuggestionForIban(SetUpServerIban(
       /*instrument_id=*/12347, /*prefix=*/"", /*suffix=*/"9123",
       /*nickname=*/"My sister's IBAN"));
-  Suggestion separator_suggestion = SetUpSeparator();
+  Suggestion separator_suggestion(SuggestionType::kSeparator);
   Suggestion footer_suggestion = SetUpFooterManagePaymentMethods();
 
   // Expect that all server IBANs are returned.
@@ -454,7 +433,7 @@ TEST_F(
   // Simulate request for suggestions.
   // Because all criteria are met to trigger returning to the handler,
   // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 
@@ -474,7 +453,7 @@ TEST_F(
   // Simulate request for suggestions.
   // Because all criteria are met to trigger returning to the handler,
   // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
@@ -496,7 +475,7 @@ TEST_F(
   Suggestion server_iban_suggestion_2 = GetSuggestionForIban(SetUpServerIban(
       /*instrument_id=*/12347, /*prefix=*/"", /*suffix=*/"9123",
       /*nickname=*/"My sister's IBAN"));
-  Suggestion separator_suggestion = SetUpSeparator();
+  Suggestion separator_suggestion(SuggestionType::kSeparator);
   Suggestion footer_suggestion = SetUpFooterManagePaymentMethods();
 
   autofill_field_->set_value(u"AB5678");
@@ -504,12 +483,10 @@ TEST_F(
   // Expect that no suggestions are returned because length of input field
   // exceeds `kFieldLengthLimitOnServerIbanSuggestion`.
   MockSuggestionsReturnedCallback mock_callback;
-  EXPECT_CALL(mock_callback, Run(autofill_field_->global_id(), IsEmpty()));
+  EXPECT_CALL(mock_callback, Run).Times(0);
 
   // Simulate request for suggestions.
-  // Because all criteria are met to trigger returning to the handler,
-  // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_FALSE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
@@ -521,25 +498,25 @@ TEST_F(IbanManagerTest, DoesNotShowIbansForBlockedWebsite) {
   // the website is blocked.
   MockSuggestionsReturnedCallback mock_callback;
   EXPECT_CALL(mock_callback, Run).Times(0);
-  ON_CALL(*autofill_client_.GetAutofillOptimizationGuide(),
+  ON_CALL(*autofill_client_.GetAutofillOptimizationGuideDecider(),
           ShouldBlockSingleFieldSuggestions)
       .WillByDefault(testing::Return(true));
 
   // Simulate request for suggestions.
-  EXPECT_FALSE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_FALSE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
 
 // Test that suggestions are returned on platforms that don't have an
-// AutofillOptimizationGuide. Having no AutofillOptimizationGuide means that
-// suggestions cannot and will not be blocked.
+// AutofillOptimizationGuideDecider. Having no AutofillOptimizationGuideDecider
+// means that suggestions cannot and will not be blocked.
 TEST_F(IbanManagerTest, ShowsIbanSuggestions_OptimizationGuideNotPresent) {
   Suggestion iban_suggestion_0 =
       GetSuggestionForIban(SetUpLocalIban(test::kIbanValue, kNickname_0));
 
-  // Delete the AutofillOptimizationGuide.
-  autofill_client_.ResetAutofillOptimizationGuide();
+  // Delete the AutofillOptimizationGuideDecider.
+  autofill_client_.ResetAutofillOptimizationGuideDecider();
 
   // Setting up mock to verify that the handler is returned a list of
   // IBAN-based suggestions.
@@ -552,7 +529,7 @@ TEST_F(IbanManagerTest, ShowsIbanSuggestions_OptimizationGuideNotPresent) {
   // Simulate request for suggestions.
   // Because all criteria are met to trigger returning to the handler,
   // the handler should be triggered and this should return true.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
@@ -571,7 +548,7 @@ TEST_F(IbanManagerTest, NotIbanFieldFocused_NoSuggestionsShown) {
   EXPECT_CALL(mock_callback, Run).Times(0);
 
   // Simulate request for suggestions.
-  EXPECT_FALSE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_FALSE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
 }
@@ -586,7 +563,7 @@ TEST_F(IbanManagerTest, Metrics_Suggestions_Allowed) {
   // Simulate request for suggestions.
   // TODO: handle return value.
   OnSuggestionsReturnedCallback do_nothing = base::DoNothing();
-  std::ignore = iban_manager_.OnGetSingleFieldSuggestions(
+  std::ignore = iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_, do_nothing);
 
   histogram_tester.ExpectUniqueSample(
@@ -604,12 +581,12 @@ TEST_F(IbanManagerTest, Metrics_Suggestions_Blocked) {
   // the website is blocked.
   MockSuggestionsReturnedCallback mock_callback;
   EXPECT_CALL(mock_callback, Run).Times(0);
-  ON_CALL(*autofill_client_.GetAutofillOptimizationGuide(),
+  ON_CALL(*autofill_client_.GetAutofillOptimizationGuideDecider(),
           ShouldBlockSingleFieldSuggestions)
       .WillByDefault(testing::Return(true));
   // Simulate request for suggestions.
   // TODO: handle return value.
-  std::ignore = iban_manager_.OnGetSingleFieldSuggestions(
+  std::ignore = iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef());
 
@@ -623,47 +600,19 @@ TEST_F(IbanManagerTest, Metrics_Suggestions_Blocked) {
 TEST_F(IbanManagerTest, Metrics_Suggestions_BlocklistNotAccessible) {
   base::HistogramTester histogram_tester;
   SetUpLocalIban(test::kIbanValue, kNickname_0);
-  // Delete the AutofillOptimizationGuide.
-  autofill_client_.ResetAutofillOptimizationGuide();
+  // Delete the AutofillOptimizationGuideDecider.
+  autofill_client_.ResetAutofillOptimizationGuideDecider();
 
   // Simulate request for suggestions.
   // TODO: handle return value.
   OnSuggestionsReturnedCallback do_nothing = base::DoNothing();
-  std::ignore = iban_manager_.OnGetSingleFieldSuggestions(
+  std::ignore = iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_, do_nothing);
 
   histogram_tester.ExpectUniqueSample(
       "Autofill.Iban.ShowSuggestionsBlocklistDecision",
       autofill_metrics::IbanSuggestionBlockListStatus::kBlocklistIsNotAvailable,
       1);
-}
-
-// Test that the metrics for IBAN-related suggestions shown and shown once are
-// logged correctly.
-TEST_F(IbanManagerTest, Metrics_SuggestionsShown) {
-  base::HistogramTester histogram_tester;
-  SetUpLocalIban(test::kIbanValue, kNickname_0);
-
-  autofill_field_->set_renderer_id(test::MakeFieldRendererId());
-
-  // Simulate request for suggestions.
-  MockSuggestionsReturnedCallback mock_callback;
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
-      *autofill_field_, *autofill_field_, autofill_client_,
-      mock_callback.GetNewRef()));
-
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
-      *autofill_field_, *autofill_field_, autofill_client_,
-      mock_callback.GetNewRef()));
-
-  EXPECT_THAT(
-      histogram_tester.GetAllSamples("Autofill.Iban.Suggestions"),
-      BucketsAre(
-          base::Bucket(
-              autofill_metrics::IbanSuggestionsEvent::kIbanSuggestionsShown, 2),
-          base::Bucket(
-              autofill_metrics::IbanSuggestionsEvent::kIbanSuggestionsShownOnce,
-              1)));
 }
 
 // Test that the metrics for local IBAN suggestion selected (once and total
@@ -675,10 +624,12 @@ TEST_F(IbanManagerTest, Metrics_LocalIbanSuggestionSelected) {
   SetUpLocalIban(test::kIbanValue_2, "");
 
   autofill_field_->set_renderer_id(test::MakeFieldRendererId());
+  test_api(iban_manager_).set_most_recent_suggestions_shown_field_global_id(
+      autofill_field_->global_id());
 
   // Simulate request for suggestions and select one suggested IBAN.
   MockSuggestionsReturnedCallback mock_callback;
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
   Suggestion suggestion(kIbanValue, SuggestionType::kIbanEntry);
@@ -692,7 +643,7 @@ TEST_F(IbanManagerTest, Metrics_LocalIbanSuggestionSelected) {
       autofill_metrics::IbanSuggestionsEvent::kLocalIbanSuggestionSelectedOnce,
       1);
 
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
   iban_manager_.OnSingleFieldSuggestionSelected(suggestion);
@@ -716,10 +667,12 @@ TEST_F(IbanManagerTest, Metrics_ServerIbanSuggestionSelected) {
       kNickname_0));
 
   autofill_field_->set_renderer_id(test::MakeFieldRendererId());
+  test_api(iban_manager_).set_most_recent_suggestions_shown_field_global_id(
+    autofill_field_->global_id());
 
   // Simulate request for suggestions and select one suggested IBAN.
   MockSuggestionsReturnedCallback mock_callback;
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
   iban_manager_.OnSingleFieldSuggestionSelected(suggestion);
@@ -732,7 +685,7 @@ TEST_F(IbanManagerTest, Metrics_ServerIbanSuggestionSelected) {
       autofill_metrics::IbanSuggestionsEvent::kServerIbanSuggestionSelectedOnce,
       1);
 
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
   iban_manager_.OnSingleFieldSuggestionSelected(suggestion);
@@ -763,13 +716,14 @@ TEST_F(IbanManagerTest, Metrics_NoSuggestionShown) {
   // Input a prefix that does not have any matching IBAN value so that no IBAN
   // suggestions will be shown.
   autofill_field_->set_value(u"XY");
+  test_api(iban_manager_).set_most_recent_suggestions_shown_field_global_id(
+    autofill_field_->global_id());
 
   MockSuggestionsReturnedCallback mock_callback;
-  EXPECT_CALL(mock_callback, Run(autofill_field_->global_id(), IsEmpty()));
+  EXPECT_CALL(mock_callback, Run).Times(0);
 
-  // The suggestion handler should be triggered as some IBANs are available.
-  // However, no suggestions are returned due to the prefix match requirement.
-  EXPECT_TRUE(iban_manager_.OnGetSingleFieldSuggestions(
+  // No suggestions are returned due to the prefix match requirement.
+  EXPECT_FALSE(iban_manager_.OnGetSingleFieldSuggestions(*form_structure_,
       *autofill_field_, *autofill_field_, autofill_client_,
       mock_callback.GetNewRef()));
   EXPECT_THAT(

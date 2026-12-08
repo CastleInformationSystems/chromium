@@ -2,16 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/capture/video/chromeos/stream_buffer_manager.h"
 
 #include <memory>
 #include <string>
 
+#include "base/check_is_test.h"
+#include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/posix/safe_strerror.h"
 #include "base/strings/string_number_conversions.h"
@@ -95,9 +92,8 @@ StreamBufferManager::AcquireBufferForClientById(StreamType stream_type,
         gfx::Size(format->frame_size.height(), format->frame_size.width());
   }
 
-  const std::optional<gfx::BufferFormat> gfx_format =
-      PixFormatVideoToGfx(format->pixel_format);
-  DCHECK(gfx_format);
+  const std::optional<viz::SharedImageFormat> si_format =
+      VideoPixelFormatToVizSIFormat(format->pixel_format);
   const auto& original_shared_image = buffer_pair.shared_image;
   std::unique_ptr<gpu::ClientSharedImage::ScopedMapping>
       original_scoped_mapping;
@@ -116,7 +112,7 @@ StreamBufferManager::AcquireBufferForClientById(StreamType stream_type,
   const size_t temp_uv_size = temp_uv_width * temp_uv_height;
   std::vector<uint8_t> temp_uv_buffer(temp_uv_size * 2);
   uint8_t* temp_u = temp_uv_buffer.data();
-  uint8_t* temp_v = temp_u + temp_uv_size;
+  uint8_t* temp_v = UNSAFE_TODO(temp_u + temp_uv_size);
 
   // libyuv currently provides only NV12ToI420Rotate. We achieve NV12 rotation
   // by NV12ToI420Rotate then merge the I420 U and V planes into the final NV12
@@ -170,7 +166,7 @@ StreamBufferManager::AcquireBufferForClientById(StreamType stream_type,
   auto rotated_shared_image =
       camera_buffer_factory_->CreateSharedImageFromGmbHandle(
           rotated_buffer.handle_provider->GetGpuMemoryBufferHandle(),
-          format->frame_size, *gfx_format, stream_context->buffer_usage);
+          format->frame_size, *si_format, stream_context->buffer_usage);
   std::unique_ptr<gpu::ClientSharedImage::ScopedMapping> rotated_scoped_mapping;
   if (rotated_shared_image) {
     rotated_scoped_mapping = rotated_shared_image->Map();
@@ -352,8 +348,12 @@ std::optional<BufferInfo> StreamBufferManager::RequestBufferForCaptureRequest(
       it->second.shared_image->CloneGpuMemoryBufferHandle();
   buffer_info.drm_format = drm_format;
   buffer_info.hal_pixel_format = stream_context_[stream_type]->stream->format;
-  buffer_info.modifier =
-      buffer_info.gpu_memory_buffer_handle.native_pixmap_handle.modifier;
+  if (buffer_info.gpu_memory_buffer_handle.type == gfx::NATIVE_PIXMAP) {
+    buffer_info.modifier =
+        buffer_info.gpu_memory_buffer_handle.native_pixmap_handle().modifier;
+  } else {
+    CHECK_IS_TEST(base::NotFatalUntil::M139);
+  }
   return buffer_info;
 }
 
@@ -383,11 +383,10 @@ StreamBufferManager::CreateSharedImageFromGmbHandle(
     gfx::GpuMemoryBufferHandle handle,
     const VideoCaptureFormat& format,
     gfx::BufferUsage buffer_usage) {
-  std::optional<gfx::BufferFormat> buffer_format =
-      PixFormatVideoToGfx(format.pixel_format);
-  CHECK(buffer_format);
+  std::optional<viz::SharedImageFormat> si_format =
+      VideoPixelFormatToVizSIFormat(format.pixel_format);
   auto shared_image = camera_buffer_factory_->CreateSharedImageFromGmbHandle(
-      std::move(handle), format.frame_size, *buffer_format, buffer_usage);
+      std::move(handle), format.frame_size, *si_format, buffer_usage);
   if (!shared_image) {
     LOG(ERROR) << "Failed to create mappable shared image.";
   }
@@ -414,9 +413,10 @@ bool StreamBufferManager::CanReserveBufferFromPool(StreamType stream_type) {
 
 void StreamBufferManager::ReserveBufferFromFactory(StreamType stream_type) {
   auto& stream_context = stream_context_[stream_type];
-  std::optional<gfx::BufferFormat> gfx_format =
-      PixFormatVideoToGfx(stream_context->capture_format.pixel_format);
-  if (!gfx_format) {
+  std::optional<viz::SharedImageFormat> si_format =
+      VideoPixelFormatToVizSIFormat(
+          stream_context->capture_format.pixel_format);
+  if (!si_format) {
     device_context_->SetErrorState(
         media::VideoCaptureError::
             kCrosHalV3BufferManagerFailedToCreateMappableSI,
@@ -424,7 +424,7 @@ void StreamBufferManager::ReserveBufferFromFactory(StreamType stream_type) {
     return;
   }
   auto shared_image = camera_buffer_factory_->CreateSharedImage(
-      stream_context->buffer_dimension, *gfx_format,
+      stream_context->buffer_dimension, *si_format,
       stream_context->buffer_usage);
   if (!shared_image) {
     device_context_->SetErrorState(
@@ -445,9 +445,10 @@ void StreamBufferManager::ReserveBufferFromFactory(StreamType stream_type) {
 
 void StreamBufferManager::ReserveBufferFromPool(StreamType stream_type) {
   auto& stream_context = stream_context_[stream_type];
-  std::optional<gfx::BufferFormat> gfx_format =
-      PixFormatVideoToGfx(stream_context->capture_format.pixel_format);
-  if (!gfx_format) {
+  std::optional<viz::SharedImageFormat> si_format =
+      VideoPixelFormatToVizSIFormat(
+          stream_context->capture_format.pixel_format);
+  if (!si_format) {
     device_context_->SetErrorState(
         media::VideoCaptureError::
             kCrosHalV3BufferManagerFailedToCreateMappableSI,
@@ -479,7 +480,7 @@ void StreamBufferManager::ReserveBufferFromPool(StreamType stream_type) {
   // converted to create MappableSI.
   auto shared_image = camera_buffer_factory_->CreateSharedImageFromGmbHandle(
       vcd_buffer.handle_provider->GetGpuMemoryBufferHandle(),
-      stream_context->buffer_dimension, *gfx_format,
+      stream_context->buffer_dimension, *si_format,
       stream_context->buffer_usage);
   if (!shared_image) {
     device_context_->SetErrorState(
@@ -491,10 +492,13 @@ void StreamBufferManager::ReserveBufferFromPool(StreamType stream_type) {
 
   if (kEnableBufferSynchronizationWithCameraService &&
       require_new_buffer_id != VideoCaptureBufferPool::kInvalidId) {
-    gfx::GpuMemoryBufferHandle gpu_memory_buffer_handle =
-        shared_image->CloneGpuMemoryBufferHandle();
-    gfx::NativePixmapHandle& native_pixmap_handle =
-        gpu_memory_buffer_handle.native_pixmap_handle;
+    gfx::NativePixmapHandle native_pixmap_handle;
+    if (auto gmb_handle = shared_image->CloneGpuMemoryBufferHandle();
+        gmb_handle.type == gfx::NATIVE_PIXMAP) {
+      native_pixmap_handle = std::move(gmb_handle).native_pixmap_handle();
+    } else {
+      CHECK_IS_TEST(base::NotFatalUntil::M139);
+    }
     auto buffer_handle = cros::mojom::CameraBufferHandle::New();
     buffer_handle->buffer_id = GetBufferIpcId(stream_type, vcd_buffer.id);
     buffer_handle->drm_format =

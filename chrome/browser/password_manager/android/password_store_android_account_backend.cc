@@ -4,10 +4,10 @@
 
 #include "chrome/browser/password_manager/android/password_store_android_account_backend.h"
 
-#include "base/android/build_info.h"
+#include <variant>
+
 #include "base/metrics/histogram_functions.h"
 #include "base/task/sequenced_task_runner.h"
-#include "chrome/browser/password_manager/android/password_manager_eviction_util.h"
 #include "chrome/browser/password_manager/android/password_manager_lifecycle_helper_impl.h"
 #include "chrome/browser/password_manager/android/password_sync_controller_delegate_android.h"
 #include "chrome/browser/password_manager/android/password_sync_controller_delegate_bridge_impl.h"
@@ -17,9 +17,8 @@
 #include "components/password_manager/core/browser/password_store/password_data_type_controller_delegate_android.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_metrics_recorder.h"
+#include "components/password_manager/core/browser/password_store/password_store_util.h"
 #include "components/password_manager/core/browser/password_sync_util.h"
-#include "components/password_manager/core/browser/split_stores_and_local_upm.h"
-#include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/sync/base/features.h"
 #include "components/sync/service/sync_service.h"
@@ -28,33 +27,11 @@ namespace password_manager {
 
 namespace {
 
-constexpr char kUPMActiveHistogram[] =
-    "PasswordManager.UnifiedPasswordManager.ActiveStatus2";
-
 std::string GetSyncingAccount(const syncer::SyncService* sync_service) {
   CHECK(sync_service);
   return password_manager::sync_util::HasChosenToSyncPasswords(sync_service)
              ? sync_service->GetAccountInfo().email
              : std::string();
-}
-
-void LogUPMActiveStatus(syncer::SyncService* sync_service, PrefService* prefs) {
-  if (!password_manager::sync_util::HasChosenToSyncPasswords(sync_service)) {
-    base::UmaHistogramEnumeration(
-        kUPMActiveHistogram,
-        UnifiedPasswordManagerActiveStatus::kInactiveSyncOff);
-    return;
-  }
-
-  if (password_manager_upm_eviction::IsCurrentUserEvicted(prefs)) {
-    base::UmaHistogramEnumeration(
-        kUPMActiveHistogram,
-        UnifiedPasswordManagerActiveStatus::kInactiveUnenrolledDueToErrors);
-    return;
-  }
-
-  base::UmaHistogramEnumeration(kUPMActiveHistogram,
-                                UnifiedPasswordManagerActiveStatus::kActive);
 }
 
 template <typename Response, typename CallbackType>
@@ -65,13 +42,10 @@ void ReplyWithEmptyList(CallbackType callback) {
 
 }  // namespace
 
-PasswordStoreAndroidAccountBackend::PasswordStoreAndroidAccountBackend(
-    PrefService* prefs,
-    password_manager::IsAccountStore is_account_store)
+PasswordStoreAndroidAccountBackend::PasswordStoreAndroidAccountBackend()
     : PasswordStoreAndroidBackend(
-          PasswordStoreAndroidBackendBridgeHelper::Create(is_account_store),
-          std::make_unique<PasswordManagerLifecycleHelperImpl>(),
-          prefs) {
+          PasswordStoreAndroidBackendBridgeHelper::Create(kAccountStore),
+          std::make_unique<PasswordManagerLifecycleHelperImpl>()) {
   sync_controller_delegate_ =
       std::make_unique<PasswordSyncControllerDelegateAndroid>(
           std::make_unique<PasswordSyncControllerDelegateBridgeImpl>());
@@ -88,11 +62,9 @@ PasswordStoreAndroidAccountBackend::PasswordStoreAndroidAccountBackend(
     std::unique_ptr<PasswordStoreAndroidBackendBridgeHelper> bridge_helper,
     std::unique_ptr<PasswordManagerLifecycleHelper> lifecycle_helper,
     std::unique_ptr<PasswordSyncControllerDelegateAndroid>
-        sync_controller_delegate,
-    PrefService* prefs)
+        sync_controller_delegate)
     : PasswordStoreAndroidBackend(std::move(bridge_helper),
-                                  std::move(lifecycle_helper),
-                                  prefs) {
+                                  std::move(lifecycle_helper)) {
   sync_controller_delegate_ = std::move(sync_controller_delegate);
   sync_controller_delegate_->SetSyncObserverCallbacks(
       base::BindRepeating(
@@ -125,11 +97,11 @@ void PasswordStoreAndroidAccountBackend::Shutdown(
   PasswordStoreAndroidBackend::Shutdown(std::move(shutdown_completed));
 }
 
-bool PasswordStoreAndroidAccountBackend::IsAbleToSavePasswords() {
+ActionableError PasswordStoreAndroidAccountBackend::GetError() {
   base::UmaHistogramBoolean(
       "PasswordManager.PasswordSavingDisabledDueToGMSCoreError",
-      should_disable_saving_due_to_error_);
-  return sync_service_ != nullptr && !should_disable_saving_due_to_error_;
+      !IsAbleToSavePasswords(last_error()));
+  return sync_service_ ? last_error() : ActionableError::kInactionable;
 }
 
 void PasswordStoreAndroidAccountBackend::GetAllLoginsAsync(
@@ -271,12 +243,6 @@ void PasswordStoreAndroidAccountBackend::RecoverOnError(
   if (error == AndroidBackendAPIErrorCode::kPassphraseRequired) {
     sync_service_->SendExplicitPassphraseToPlatformClient();
   }
-  should_disable_saving_due_to_error_ = true;
-}
-
-void PasswordStoreAndroidAccountBackend::OnCallToGMSCoreSucceeded() {
-  // Since the API call has succeeded, it's safe to reenable saving.
-  should_disable_saving_due_to_error_ = false;
 }
 
 std::string PasswordStoreAndroidAccountBackend::GetAccountToRetryOperation() {
@@ -296,25 +262,8 @@ void PasswordStoreAndroidAccountBackend::OnSyncServiceInitialized(
   // without a need for it. If it is don't repeatedly initialize the sync
   // service to make it clear that it's not needed to do so for future readers
   // of the code.
-  if (!sync_service_) {
-    LogUPMActiveStatus(sync_service, prefs());
-  }
   sync_service_ = sync_service;
   sync_controller_delegate_->OnSyncServiceInitialized(sync_service);
-}
-
-void PasswordStoreAndroidAccountBackend::
-    RecordAddLoginAsyncCalledFromTheStore() {
-  base::UmaHistogramBoolean(
-      "PasswordManager.PasswordStore.AccountBackend.AddLoginCalledOnStore",
-      true);
-}
-
-void PasswordStoreAndroidAccountBackend::
-    RecordUpdateLoginAsyncCalledFromTheStore() {
-  base::UmaHistogramBoolean(
-      "PasswordManager.PasswordStore.AccountBackend.UpdateLoginCalledOnStore",
-      true);
 }
 
 void PasswordStoreAndroidAccountBackend::
@@ -322,13 +271,13 @@ void PasswordStoreAndroidAccountBackend::
         LoginsOrErrorReply callback,
         LoginsResultOrError forms_or_error) {
   if (!affiliated_match_helper_ ||
-      absl::holds_alternative<PasswordStoreBackendError>(forms_or_error) ||
-      absl::get<LoginsResult>(forms_or_error).empty()) {
+      std::holds_alternative<PasswordStoreBackendError>(forms_or_error) ||
+      std::get<LoginsResult>(forms_or_error).empty()) {
     std::move(callback).Run(std::move(forms_or_error));
     return;
   }
   affiliated_match_helper_->InjectAffiliationAndBrandingInformation(
-      std::move(absl::get<LoginsResult>(forms_or_error)), std::move(callback));
+      std::move(std::get<LoginsResult>(forms_or_error)), std::move(callback));
 }
 
 void PasswordStoreAndroidAccountBackend::OnPasswordsSyncStateChanged() {

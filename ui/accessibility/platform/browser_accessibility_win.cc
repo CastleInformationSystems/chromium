@@ -5,6 +5,7 @@
 #include "ui/accessibility/platform/browser_accessibility_win.h"
 
 #include "base/memory/ptr_util.h"
+#include "ui/accessibility/platform/ax_platform.h"
 #include "ui/accessibility/platform/browser_accessibility_manager.h"
 #include "ui/accessibility/platform/browser_accessibility_manager_win.h"
 #include "ui/base/win/atl_module.h"
@@ -27,7 +28,7 @@ BrowserAccessibilityWin::BrowserAccessibilityWin(
   HRESULT hr =
       CComObject<BrowserAccessibilityComWin>::CreateInstance(&instance);
   DCHECK(SUCCEEDED(hr));
-  instance->Init(this);
+  instance->Init(*this);
   instance->AddRef();
   browser_accessibility_com_.reset(instance);
 }
@@ -35,7 +36,8 @@ BrowserAccessibilityWin::BrowserAccessibilityWin(
 BrowserAccessibilityWin::~BrowserAccessibilityWin() = default;
 
 void BrowserAccessibilityWin::UpdatePlatformAttributes() {
-  GetCOM()->UpdateStep1ComputeWinAttributes();
+  BrowserAccessibilityComWin::UpdateState update_state;
+  GetCOM()->UpdateStep1ComputeWinAttributes(&update_state);
   GetCOM()->UpdateStep2ComputeHypertext();
   GetCOM()->UpdateStep3FireEvents();
 }

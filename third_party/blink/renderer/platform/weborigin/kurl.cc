@@ -34,12 +34,15 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/strings/string_view_util.h"
 #include "third_party/blink/renderer/platform/weborigin/known_ports.h"
 #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_statics.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
 #include "third_party/blink/renderer/platform/wtf/text/text_encoding.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value.h"
@@ -66,21 +69,22 @@ void AssertProtocolIsGood(const StringView protocol) {
 
 // Note: You must ensure that |spec| is a valid canonicalized URL before calling
 // this function.
-const char* AsURLChar8Subtle(const String& spec) {
+std::string_view AsUrlChar8Subtle(const StringView& spec) {
   DCHECK(spec.Is8Bit());
-  // characters8 really return characters in Latin-1, but because we
+  // Span8() really return characters in Latin-1, but because we
   // canonicalize URL strings, we know that everything before the fragment
-  // identifier will actually be ASCII, which means this cast is safe as long as
+  // identifier will actually be ASCII, which means this is safe as long as
   // you don't look at the fragment component.
-  return reinterpret_cast<const char*>(spec.Characters8());
+  return base::as_string_view(spec.Span8());
 }
 
-// Returns the characters for the given string, or a pointer to a static empty
+// Returns a string_view on the given string, or a string_view on a static empty
 // string if the input string is null. This will always ensure we have a non-
 // null character pointer since ReplaceComponents has special meaning for null.
-const char* CharactersOrEmpty(const StringUTF8Adaptor& string) {
+std::string_view CharactersOrEmpty(const StringUtf8Adaptor& string) {
   static const char kZero = 0;
-  return string.data() ? string.data() : &kZero;
+  // NOLINTNEXTLINE(bugprone-string-constructor)
+  return string.data() ? string.AsStringView() : std::string_view(&kZero, 0u);
 }
 
 bool IsSchemeFirstChar(char c) {
@@ -92,8 +96,8 @@ bool IsSchemeChar(char c) {
          c == '-' || c == '+';
 }
 
-bool IsUnicodeEncoding(const WTF::TextEncoding* encoding) {
-  return encoding->EncodingForFormSubmission() == UTF8Encoding();
+bool IsUnicodeEncoding(const TextEncoding* encoding) {
+  return encoding->EncodingForFormSubmission() == Utf8Encoding();
 }
 
 class KURLCharsetConverter final : public url::CharsetConverter {
@@ -102,23 +106,23 @@ class KURLCharsetConverter final : public url::CharsetConverter {
  public:
   // The encoding parameter may be 0, but in this case the object must not be
   // called.
-  explicit KURLCharsetConverter(const WTF::TextEncoding* encoding)
+  explicit KURLCharsetConverter(const TextEncoding* encoding)
       : encoding_(encoding) {}
 
-  void ConvertFromUTF16(std::u16string_view input,
+  void ConvertFromUtf16(std::u16string_view input,
                         url::CanonOutput* output) override {
     std::string encoded = encoding_->Encode(
-        String(input), WTF::kURLEncodedEntitiesForUnencodables);
+        String(input), UnencodableHandling::kURLEncodedEntitiesForUnencodables);
     output->Append(encoded);
   }
 
  private:
-  raw_ptr<const WTF::TextEncoding> encoding_;
+  raw_ptr<const TextEncoding> encoding_;
 };
 
 }  // namespace
 
-bool IsValidProtocol(const String& protocol) {
+bool IsValidProtocol(const StringView& protocol) {
   // RFC3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
   if (protocol.empty())
     return false;
@@ -167,23 +171,23 @@ bool KURL::IsLocalFile() const {
   return ProtocolIs(url::kFileScheme);
 }
 
-bool ProtocolIsJavaScript(const String& url) {
+bool ProtocolIsJavaScript(const StringView& url) {
   return ProtocolIs(url, url::kJavaScriptScheme);
 }
 
-const KURL& BlankURL() {
+const KURL& BlankUrl() {
   DEFINE_THREAD_SAFE_STATIC_LOCAL(KURL, blank_url,
                                   (AtomicString(url::kAboutBlankURL)));
   return blank_url;
 }
 
-const KURL& SrcdocURL() {
+const KURL& SrcdocUrl() {
   DEFINE_THREAD_SAFE_STATIC_LOCAL(KURL, srcdoc_url,
                                   (AtomicString(url::kAboutSrcdocURL)));
   return srcdoc_url;
 }
 
-bool KURL::IsAboutURL(const char* allowed_path) const {
+bool KURL::IsAboutUrl(const char* allowed_path) const {
   if (!ProtocolIsAbout())
     return false;
 
@@ -196,30 +200,31 @@ bool KURL::IsAboutURL(const char* allowed_path) const {
   }
 
   StringView path = ComponentStringView(parsed_.path);
-  StringUTF8Adaptor path_utf8(path);
+  StringUtf8Adaptor path_utf8(path);
   return GURL::IsAboutPath(path_utf8.AsStringView(), allowed_path);
 }
 
-bool KURL::IsAboutBlankURL() const {
-  return IsAboutURL(url::kAboutBlankPath);
+bool KURL::IsAboutBlankUrl() const {
+  return IsAboutUrl(url::kAboutBlankPath);
 }
 
-bool KURL::IsAboutSrcdocURL() const {
-  return IsAboutURL(url::kAboutSrcdocPath);
+bool KURL::IsAboutSrcdocUrl() const {
+  return IsAboutUrl(url::kAboutSrcdocPath);
 }
 
-const KURL& NullURL() {
+const KURL& NullUrl() {
   DEFINE_THREAD_SAFE_STATIC_LOCAL(KURL, static_null_url, ());
   return static_null_url;
 }
 
 String KURL::ElidedString() const {
-  const WTF::String& string = string_;
+  const String& string = string_;
   if (string.length() <= 1024) {
     return string;
   }
-
-  return string.Left(511) + "..." + string.Right(510);
+  StringView left_part(string, 0, 511);
+  StringView right_part(string, string.length() - 510, 510);
+  return StrCat({left_part, "...", right_part});
 }
 
 KURL::KURL() : is_valid_(false), protocol_is_in_http_family_(false) {}
@@ -229,10 +234,10 @@ KURL::KURL() : is_valid_(false), protocol_is_in_http_family_(false) {}
 // to a string and then converted back. In this case, the URL is already
 // canonical and in proper escaped form so needs no encoding. We treat it as
 // UTF-8 just in case.
-KURL::KURL(const String& url) {
+KURL::KURL(const StringView& url) {
   if (!url.IsNull()) {
-    Init(NullURL(), url, nullptr);
-    AssertStringSpecIsASCII();
+    Init(NullUrl(), url, nullptr);
+    AssertStringSpecIsAscii();
   } else {
     // WebCore expects us to preserve the nullness of strings when this
     // constructor is used. In all other cases, it expects a non-null
@@ -244,25 +249,25 @@ KURL::KURL(const String& url) {
 
 // Initializes with a GURL. This is used to covert from a GURL to a KURL.
 KURL::KURL(const GURL& gurl) {
-  Init(NullURL() /* base */, String(gurl.spec()) /* relative */,
+  Init(NullUrl() /* base */, String(gurl.spec()) /* relative */,
        nullptr /* query_encoding */);
-  AssertStringSpecIsASCII();
+  AssertStringSpecIsAscii();
 }
 
 // Constructs a new URL given a base URL and a possibly relative input URL.
 // This assumes UTF-8 encoding.
-KURL::KURL(const KURL& base, const String& relative) {
+KURL::KURL(const KURL& base, const StringView& relative) {
   Init(base, relative, nullptr);
-  AssertStringSpecIsASCII();
+  AssertStringSpecIsAscii();
 }
 
 // Constructs a new URL given a base URL and a possibly relative input URL.
 // Any query portion of the relative URL will be encoded in the given encoding.
 KURL::KURL(const KURL& base,
-           const String& relative,
-           const WTF::TextEncoding& encoding) {
+           const StringView& relative,
+           const TextEncoding& encoding) {
   Init(base, relative, &encoding.EncodingForFormSubmission());
-  AssertStringSpecIsASCII();
+  AssertStringSpecIsAscii();
 }
 
 KURL::KURL(const AtomicString& canonical_string,
@@ -273,11 +278,11 @@ KURL::KURL(const AtomicString& canonical_string,
       parsed_(parsed),
       string_(canonical_string) {
   InitProtocolMetadata();
-  InitInnerURL();
+  InitInnerUrl();
   // For URLs with non-ASCII hostnames canonical_string will be in punycode.
   // We can't check has_idna2008_deviation_character_ without decoding punycode.
   // here.
-  AssertStringSpecIsASCII();
+  AssertStringSpecIsAscii();
 }
 
 KURL::KURL(const KURL& other)
@@ -325,7 +330,7 @@ bool KURL::ProtocolIsJavaScript() const {
   return ComponentStringView(parsed_.scheme) == url::kJavaScriptScheme;
 }
 
-bool KURL::ProtocolIsInHTTPFamily() const {
+bool KURL::ProtocolIsInHttpFamily() const {
   return protocol_is_in_http_family_;
 }
 
@@ -350,9 +355,9 @@ StringView KURL::LastPathComponent() const {
 
   url::Component file;
   if (string_.Is8Bit()) {
-    url::ExtractFileName(AsURLChar8Subtle(string_), path, &file);
+    url::ExtractFileName(AsUrlChar8Subtle(string_), path, &file);
   } else {
-    url::ExtractFileName(string_.Characters16(), path, &file);
+    url::ExtractFileName(string_.View16(), path, &file);
   }
 
   // Bug: https://bugs.webkit.org/show_bug.cgi?id=21015 this function returns
@@ -377,8 +382,8 @@ uint16_t KURL::Port() const {
     return 0;
   DCHECK(!string_.IsNull());
   int port = string_.Is8Bit()
-                 ? url::ParsePort(AsURLChar8Subtle(string_), parsed_.port)
-                 : url::ParsePort(string_.Characters16(), parsed_.port);
+                 ? url::ParsePort(AsUrlChar8Subtle(string_), parsed_.port)
+                 : url::ParsePort(string_.View16(), parsed_.port);
   DCHECK_NE(port, url::PORT_UNSPECIFIED);  // Checked port.len <= 0 already.
   DCHECK_NE(port, url::PORT_INVALID);      // Checked is_valid_ already.
 
@@ -452,16 +457,16 @@ StringView KURL::GetPath() const {
 
 namespace {
 
-bool IsASCIITabOrNewline(UChar ch) {
+bool IsAsciiTabOrNewline(UChar ch) {
   return ch == '\t' || ch == '\r' || ch == '\n';
 }
 
 // See https://url.spec.whatwg.org/#concept-basic-url-parser:
 // 3. Remove all ASCII tab or newline from |input|.
 //
-// Matches url::RemoveURLWhitespace.
-String RemoveURLWhitespace(const String& input) {
-  return input.RemoveCharacters(IsASCIITabOrNewline);
+// Matches url::RemoveUrlWhitespace.
+String RemoveUrlWhitespace(const String& input) {
+  return input.RemoveCharacters(IsAsciiTabOrNewline);
 }
 
 }  // namespace
@@ -475,18 +480,18 @@ bool KURL::SetProtocol(const String& protocol) {
   // Firefox and IE remove everything after the first ':'.
   wtf_size_t separator_position = protocol.find(':');
   String new_protocol = protocol.Substring(0, separator_position);
-  StringUTF8Adaptor new_protocol_utf8(new_protocol);
+  StringUtf8Adaptor new_protocol_utf8(new_protocol);
 
   // If KURL is given an invalid scheme, it returns failure without modifying
   // the URL at all. This is in contrast to most other setters which modify
   // the URL and set "m_isValid."
   url::RawCanonOutputT<char> canon_protocol;
   url::Component protocol_component;
-  if (!url::CanonicalizeScheme(new_protocol_utf8.data(),
-                               url::Component(0, new_protocol_utf8.size()),
+  if (!url::CanonicalizeScheme(new_protocol_utf8.AsStringView(),
                                &canon_protocol, &protocol_component) ||
-      protocol_component.is_empty())
+      protocol_component.is_empty()) {
     return false;
+  }
 
   DCHECK_EQ(protocol_component.begin, 0);
   const wtf_size_t protocol_length =
@@ -527,8 +532,7 @@ bool KURL::SetProtocol(const String& protocol) {
   }
 
   url::Replacements<char> replacements;
-  replacements.SetScheme(CharactersOrEmpty(new_protocol_utf8),
-                         url::Component(0, new_protocol_utf8.size()));
+  replacements.SetSchemeStr(CharactersOrEmpty(new_protocol_utf8));
   ReplaceComponents(replacements);
 
   // isValid could be false but we still return true here. This is because
@@ -542,16 +546,24 @@ bool KURL::SetProtocol(const String& protocol) {
 
 namespace {
 
-String ParsePortFromStringPosition(const String& value, unsigned port_start) {
+StringView ParsePortFromString(const StringView& value) {
   // "008080junk" needs to be treated as port "8080" and "000" as "0".
-  size_t length = value.length();
-  unsigned port_end = port_start;
-  while (IsASCIIDigit(value[port_end]) && port_end < length)
-    ++port_end;
-  while (value[port_start] == '0' && port_start < port_end - 1)
-    ++port_start;
-
-  return value.Substring(port_start, port_end - port_start);
+  wtf_size_t num_leading_digits = 0;
+  while (num_leading_digits < value.length() &&
+         IsASCIIDigit(value[num_leading_digits])) {
+    ++num_leading_digits;
+  }
+  wtf_size_t num_leading_zeros = 0;
+  while (num_leading_zeros < num_leading_digits &&
+         value[num_leading_zeros] == '0') {
+    ++num_leading_zeros;
+  }
+  // If all digits are zeros, consider the last one significant.
+  if (num_leading_zeros == num_leading_digits && num_leading_zeros) {
+    --num_leading_zeros;
+  }
+  return value.substr(num_leading_zeros,
+                      num_leading_digits - num_leading_zeros);
 }
 
 // Align with https://url.spec.whatwg.org/#host-state step 3, and also with the
@@ -564,23 +576,19 @@ bool IsEndOfHostSpecial(UChar ch) {
   return IsEndOfHost(ch) || ch == '\\';
 }
 
-wtf_size_t FindHostEnd(const String& host, bool is_special) {
+StringView FindHostPart(const StringView& host, bool is_special) {
   wtf_size_t end = host.Find(is_special ? IsEndOfHostSpecial : IsEndOfHost);
-  if (end == kNotFound)
-    end = host.length();
-  return end;
+  return host.substr(0, end);
 }
 
 }  // namespace
 
 void KURL::SetHost(const String& input) {
-  String host = RemoveURLWhitespace(input);
-  wtf_size_t value_end = FindHostEnd(host, IsStandard());
-  String truncated_host = host.Substring(0, value_end);
-  StringUTF8Adaptor host_utf8(truncated_host);
+  String host = RemoveUrlWhitespace(input);
+  StringView truncated_host = FindHostPart(host, IsStandard());
+  StringUtf8Adaptor host_utf8(truncated_host);
   url::Replacements<char> replacements;
-  replacements.SetHost(CharactersOrEmpty(host_utf8),
-                       url::Component(0, host_utf8.size()));
+  replacements.SetHostStr(CharactersOrEmpty(host_utf8));
   ReplaceComponents(replacements);
 }
 
@@ -589,18 +597,17 @@ void KURL::SetHostAndPort(const String& input) {
   // compatibility. See https://url.spec.whatwg.org/#host-state for what we
   // theoretically should be doing.
 
-  String orig_host_and_port = RemoveURLWhitespace(input);
-  wtf_size_t value_end = FindHostEnd(orig_host_and_port, IsStandard());
-  String host_and_port = orig_host_and_port.Substring(0, value_end);
+  String orig_host_and_port = RemoveUrlWhitespace(input);
+  StringView host_and_port = FindHostPart(orig_host_and_port, IsStandard());
 
   // This logic for handling IPv6 addresses is adapted from ParseServerInfo in
   // //url/third_party/mozilla/url_parse.cc. There's a slight behaviour
   // difference for compatibility with the tests: the first colon after the
   // address is considered to start the port, instead of the last.
-  wtf_size_t ipv6_terminator = host_and_port.ReverseFind(']');
+  wtf_size_t ipv6_terminator = host_and_port.rfind(']');
   if (ipv6_terminator == kNotFound) {
     ipv6_terminator =
-        host_and_port.StartsWith('[') ? host_and_port.length() : 0;
+        host_and_port.starts_with('[') ? host_and_port.length() : 0;
   }
 
   wtf_size_t colon = host_and_port.find(':', ipv6_terminator);
@@ -609,13 +616,13 @@ void KURL::SetHostAndPort(const String& input) {
   if (colon == 0)
     return;
 
-  String host;
-  String port;
+  StringView host;
+  StringView port;
   if (colon == kNotFound) {
     host = host_and_port;
   } else {
-    host = host_and_port.Substring(0, colon);
-    port = ParsePortFromStringPosition(host_and_port, colon + 1);
+    host = host_and_port.substr(0, colon);
+    port = ParsePortFromString(host_and_port.substr(colon + 1));
   }
 
   // Replace host and port separately in order to maintain the original port if
@@ -624,18 +631,16 @@ void KURL::SetHostAndPort(const String& input) {
   // Replace host first.
   {
     url::Replacements<char> replacements;
-    StringUTF8Adaptor host_utf8(host);
-    replacements.SetHost(CharactersOrEmpty(host_utf8),
-                         url::Component(0, host_utf8.size()));
+    StringUtf8Adaptor host_utf8(host);
+    replacements.SetHostStr(CharactersOrEmpty(host_utf8));
     ReplaceComponents(replacements);
   }
 
   // Replace port next.
   if (is_valid_ && !port.empty()) {
     url::Replacements<char> replacements;
-    StringUTF8Adaptor port_utf8(port);
-    replacements.SetPort(CharactersOrEmpty(port_utf8),
-                         url::Component(0, port_utf8.size()));
+    StringUtf8Adaptor port_utf8(port);
+    replacements.SetPortStr(CharactersOrEmpty(port_utf8));
     ReplaceComponents(replacements, /*preserve_validity=*/true);
   }
 }
@@ -648,18 +653,18 @@ void KURL::RemovePort() {
   ReplaceComponents(replacements);
 }
 
-void KURL::SetPort(const String& input) {
-  String port = RemoveURLWhitespace(input);
-  String parsed_port = ParsePortFromStringPosition(port, 0);
+bool KURL::SetPort(const String& input) {
+  String port = RemoveUrlWhitespace(input);
+  StringView parsed_port = ParsePortFromString(port);
   if (parsed_port.empty()) {
-    return;
+    return false;
   }
-  bool to_uint_ok;
-  unsigned port_value = parsed_port.ToUInt(&to_uint_ok);
-  if (port_value > UINT16_MAX || !to_uint_ok) {
-    return;
+  auto port_value = StringToUintLoose(parsed_port);
+  if (!port_value || *port_value > UINT16_MAX) {
+    return false;
   }
-  SetPort(port_value);
+  SetPort(*port_value);
+  return true;
 }
 
 void KURL::SetPort(uint16_t port) {
@@ -672,8 +677,7 @@ void KURL::SetPort(uint16_t port) {
   DCHECK(port_string.Is8Bit());
 
   url::Replacements<char> replacements;
-  replacements.SetPort(reinterpret_cast<const char*>(port_string.Characters8()),
-                       url::Component(0, port_string.length()));
+  replacements.SetPortStr(base::as_string_view(port_string.Span8()));
   ReplaceComponents(replacements);
 }
 
@@ -688,10 +692,9 @@ void KURL::SetUser(const String& user) {
   //
   // Unlike other setters, we do not remove whitespace per spec:
   // https://url.spec.whatwg.org/#dom-url-username
-  StringUTF8Adaptor user_utf8(user);
+  StringUtf8Adaptor user_utf8(user);
   url::Replacements<char> replacements;
-  replacements.SetUsername(CharactersOrEmpty(user_utf8),
-                           url::Component(0, user_utf8.size()));
+  replacements.SetUsernameStr(CharactersOrEmpty(user_utf8));
   ReplaceComponents(replacements);
 }
 
@@ -706,10 +709,9 @@ void KURL::SetPass(const String& pass) {
   //
   // Unlike other setters, we do not remove whitespace per spec:
   // https://url.spec.whatwg.org/#dom-url-password
-  StringUTF8Adaptor pass_utf8(pass);
+  StringUtf8Adaptor pass_utf8(pass);
   url::Replacements<char> replacements;
-  replacements.SetPassword(CharactersOrEmpty(pass_utf8),
-                           url::Component(0, pass_utf8.size()));
+  replacements.SetPasswordStr(CharactersOrEmpty(pass_utf8));
   ReplaceComponents(replacements);
 }
 
@@ -719,15 +721,14 @@ void KURL::SetFragmentIdentifier(const String& input) {
   if (input.IsNull() && !parsed_.ref.is_valid())
     return;
 
-  String fragment = RemoveURLWhitespace(input);
-  StringUTF8Adaptor fragment_utf8(fragment);
+  String fragment = RemoveUrlWhitespace(input);
+  StringUtf8Adaptor fragment_utf8(fragment);
 
   url::Replacements<char> replacements;
   if (fragment.IsNull()) {
     replacements.ClearRef();
   } else {
-    replacements.SetRef(CharactersOrEmpty(fragment_utf8),
-                        url::Component(0, fragment_utf8.size()));
+    replacements.SetRefStr(CharactersOrEmpty(fragment_utf8));
   }
   ReplaceComponents(replacements);
 }
@@ -739,26 +740,24 @@ void KURL::RemoveFragmentIdentifier() {
 }
 
 void KURL::SetQuery(const String& input) {
-  String query = RemoveURLWhitespace(input);
-  StringUTF8Adaptor query_utf8(query);
+  String query = RemoveUrlWhitespace(input);
+  StringUtf8Adaptor query_utf8(query);
   url::Replacements<char> replacements;
   if (query.IsNull()) {
     // KURL.cpp sets to null to clear any query.
     replacements.ClearQuery();
   } else if (query.length() > 0 && query[0] == '?') {
-    // WebCore expects the query string to begin with a question mark, but
+    // Blink expects the query string to begin with a question mark, but
     // GoogleURL doesn't. So we trim off the question mark when setting.
-    replacements.SetQuery(CharactersOrEmpty(query_utf8),
-                          url::Component(1, query_utf8.size() - 1));
+    replacements.SetQueryStr(CharactersOrEmpty(query_utf8).substr(1u));
   } else {
     // When set with the empty string or something that doesn't begin with
-    // a question mark, KURL.cpp will add a question mark for you. The only
+    // a question mark, kurl.cc will add a question mark for you. The only
     // way this isn't compatible is if you call this function with an empty
-    // string. KURL.cpp will leave a '?' with nothing following it in the
+    // string. kurl.cc will leave a '?' with nothing following it in the
     // URL, whereas we'll clear it.
     // FIXME We should eliminate this difference.
-    replacements.SetQuery(CharactersOrEmpty(query_utf8),
-                          url::Component(0, query_utf8.size()));
+    replacements.SetQueryStr(CharactersOrEmpty(query_utf8));
   }
   ReplaceComponents(replacements);
 }
@@ -766,40 +765,31 @@ void KURL::SetQuery(const String& input) {
 void KURL::SetPath(const String& input) {
   // Empty paths will be canonicalized to "/", so we don't have to worry
   // about calling ClearPath().
-  String path = RemoveURLWhitespace(input);
-  StringUTF8Adaptor path_utf8(path);
+  String path = RemoveUrlWhitespace(input);
+  StringUtf8Adaptor path_utf8(path);
   url::Replacements<char> replacements;
-  replacements.SetPath(CharactersOrEmpty(path_utf8),
-                       url::Component(0, path_utf8.size()));
+  replacements.SetPathStr(CharactersOrEmpty(path_utf8));
   ReplaceComponents(replacements);
 }
 
-String DecodeURLEscapeSequences(const StringView& string, DecodeURLMode mode) {
-  StringUTF8Adaptor string_utf8(string);
-  url::RawCanonOutputT<char16_t> unescaped;
-  url::DecodeURLEscapeSequences(string_utf8.AsStringView(), mode, &unescaped);
+String DecodeUrlEscapeSequences(const StringView& string, DecodeUrlMode mode) {
+  StringUtf8Adaptor string_utf8(string);
+  url::UrlEscapeDecoder unescaped(string_utf8.AsStringView(), mode);
   return StringImpl::Create8BitIfPossible(unescaped.view());
 }
 
-String EncodeWithURLEscapeSequences(const StringView& not_encoded_string) {
-  std::string utf8 =
-      UTF8Encoding().Encode(not_encoded_string, WTF::kNoUnencodables);
-
-  url::RawCanonOutputT<char> buffer;
-  size_t input_length = utf8.length();
-  if (buffer.capacity() < input_length * 3)
-    buffer.Resize(input_length * 3);
-
-  url::EncodeURIComponent(utf8, &buffer);
-  String escaped(base::span(buffer.view()));
+String EncodeWithUrlEscapeSequences(const StringView& not_encoded_string) {
+  std::string utf8 = Utf8Encoding().Encode(
+      not_encoded_string, UnencodableHandling::kNoUnencodables);
+  String escaped(base::span(url::UriComponentEncoder(utf8).view()));
   // Unescape '/'; it's safe and much prettier.
   escaped.Replace("%2F", "/");
   return escaped;
 }
 
-bool HasInvalidURLEscapeSequences(const String& string) {
-  StringUTF8Adaptor string_utf8(string);
-  return url::HasInvalidURLEscapeSequences(string_utf8.AsStringView());
+bool HasInvalidUrlEscapeSequences(const StringView& string) {
+  StringUtf8Adaptor string_utf8(string);
+  return url::HasInvalidUrlEscapeSequences(string_utf8.AsStringView());
 }
 
 bool KURL::CanSetHostOrPort() const {
@@ -811,25 +801,20 @@ bool KURL::CanSetPathname() const {
 }
 
 bool KURL::CanRemoveHost() const {
-  if (url::IsUsingStandardCompliantNonSpecialSchemeURLParsing()) {
-    return IsHierarchical() && !IncludesCredentials() && !HasPort();
-  }
-  return false;
+  return IsHierarchical() && !IncludesCredentials() && !HasPort();
 }
 
 bool KURL::IsHierarchical() const {
-  if (url::IsUsingStandardCompliantNonSpecialSchemeURLParsing()) {
-    return IsStandard() || (IsValid() && !HasOpaquePath());
-  }
-  return IsStandard();
+  return IsStandard() || (IsValid() && !HasOpaquePath());
 }
 
 bool KURL::IsStandard() const {
   if (string_.IsNull() || parsed_.scheme.is_empty())
     return false;
-  return string_.Is8Bit()
-             ? url::IsStandard(AsURLChar8Subtle(string_), parsed_.scheme)
-             : url::IsStandard(string_.Characters16(), parsed_.scheme);
+  return string_.Is8Bit() ? url::IsStandard(AsUrlChar8Subtle(string_).substr(
+                                parsed_.scheme.begin, parsed_.scheme.len))
+                          : url::IsStandard(string_.View16().substr(
+                                parsed_.scheme.begin, parsed_.scheme.len));
 }
 
 bool EqualIgnoringFragmentIdentifier(const KURL& a, const KURL& b) {
@@ -880,37 +865,36 @@ unsigned KURL::PathAfterLastSlash() const {
     return parsed_.CountCharactersBefore(url::Parsed::PATH, false);
   url::Component filename;
   if (string_.Is8Bit()) {
-    url::ExtractFileName(AsURLChar8Subtle(string_), parsed_.path, &filename);
+    url::ExtractFileName(AsUrlChar8Subtle(string_), parsed_.path, &filename);
   } else {
-    url::ExtractFileName(string_.Characters16(), parsed_.path, &filename);
+    url::ExtractFileName(string_.View16(), parsed_.path, &filename);
   }
   return filename.begin;
 }
 
-bool ProtocolIs(const String& url, const char* protocol) {
+bool ProtocolIs(const StringView& url, const char* protocol) {
 #if DCHECK_IS_ON()
   AssertProtocolIsGood(protocol);
 #endif
   if (url.IsNull())
     return false;
   if (url.Is8Bit()) {
-    return url::FindAndCompareScheme(AsURLChar8Subtle(url), url.length(),
-                                     protocol, nullptr);
+    return url::FindAndCompareScheme(AsUrlChar8Subtle(url), protocol, nullptr);
   }
-  return url::FindAndCompareScheme(url.Characters16(), url.length(), protocol,
+  return url::FindAndCompareScheme(std::u16string_view(url.Span16()), protocol,
                                    nullptr);
 }
 
 void KURL::Init(const KURL& base,
-                const String& relative,
-                const WTF::TextEncoding* query_encoding) {
+                const StringView& relative,
+                const TextEncoding* query_encoding) {
   // As a performance optimization, we do not use the charset converter
   // if encoding is UTF-8 or other Unicode encodings. Note that this is
   // per HTML5 2.5.3 (resolving URL). The URL canonicalizer will be more
   // efficient with no charset converter object because it can do UTF-8
   // internally with no extra copies.
 
-  StringUTF8Adaptor base_utf8(base.GetString());
+  StringUtf8Adaptor base_utf8(base.GetString());
 
   // We feel free to make the charset converter object every time since it's
   // just a wrapper around a reference.
@@ -923,16 +907,16 @@ void KURL::Init(const KURL& base,
   // Clamp to int max to avoid overflow.
   url::RawCanonOutputT<char> output;
   if (!relative.IsNull() && relative.Is8Bit()) {
-    StringUTF8Adaptor relative_utf8(relative);
-    is_valid_ = url::ResolveRelative(base_utf8.data(), base_utf8.size(),
-                                     base.parsed_, relative_utf8.data(),
-                                     ClampTo<int>(relative_utf8.size()),
+    StringUtf8Adaptor relative_utf8(relative);
+    is_valid_ = url::ResolveRelative(base_utf8.AsStringView(), base.parsed_,
+                                     relative_utf8.AsStringView(),
                                      charset_converter, &output, &parsed_);
   } else {
-    is_valid_ = url::ResolveRelative(base_utf8.data(), base_utf8.size(),
-                                     base.parsed_, relative.Characters16(),
-                                     ClampTo<int>(relative.length()),
-                                     charset_converter, &output, &parsed_);
+    is_valid_ = url::ResolveRelative(
+        base_utf8.AsStringView(), base.parsed_,
+        relative.IsNull() ? std::u16string_view()
+                          : std::u16string_view(relative.Span16()),
+        charset_converter, &output, &parsed_);
   }
 
   // Constructing an AtomicString will re-hash the raw output and check the
@@ -941,26 +925,19 @@ void KURL::Init(const KURL& base,
   // existing AtomicStrings (which already have their hashes computed), the fast
   // path can often avoid this work.
   const auto output_url_span = base::as_byte_span(output.view());
-  if (!relative.IsNull() && StringView(output_url_span) == relative) {
-    string_ = AtomicString(relative.Impl());
+  if (!relative.IsNull() && relative.SharedImpl() &&
+      StringView(output_url_span) == relative) {
+    string_ = AtomicString(relative.SharedImpl());
   } else {
     string_ = AtomicString(output_url_span);
   }
 
   InitProtocolMetadata();
-  InitInnerURL();
-  AssertStringSpecIsASCII();
-
-  if (!url::IsUsingStandardCompliantNonSpecialSchemeURLParsing()) {
-    // This assertion implicitly assumes that "javascript:" scheme URL is always
-    // valid, but that is no longer true when
-    // kStandardCompliantNonSpecialSchemeURLParsing feature is enabled. e.g.
-    // "javascript://^", which is an invalid URL.
-    DCHECK(!::blink::ProtocolIsJavaScript(string_) || ProtocolIsJavaScript());
-  }
+  InitInnerUrl();
+  AssertStringSpecIsAscii();
 }
 
-void KURL::InitInnerURL() {
+void KURL::InitInnerUrl() {
   if (!is_valid_) {
     inner_url_.reset();
     return;
@@ -984,10 +961,10 @@ void KURL::InitProtocolMetadata() {
   DCHECK(!string_.IsNull());
   StringView protocol = ComponentStringView(parsed_.scheme);
   protocol_is_in_http_family_ = true;
-  if (protocol == WTF::g_https_atom) {
-    protocol_ = WTF::g_https_atom;
-  } else if (protocol == WTF::g_http_atom) {
-    protocol_ = WTF::g_http_atom;
+  if (protocol == g_https_atom) {
+    protocol_ = g_https_atom;
+  } else if (protocol == g_http_atom) {
+    protocol_ = g_http_atom;
   } else {
     protocol_ = protocol.ToAtomicString();
     protocol_is_in_http_family_ = false;
@@ -995,14 +972,14 @@ void KURL::InitProtocolMetadata() {
   DCHECK_EQ(protocol_, protocol_.DeprecatedLower());
 }
 
-void KURL::AssertStringSpecIsASCII() {
+void KURL::AssertStringSpecIsAscii() {
   // //url canonicalizes to 7-bit ASCII, using punycode and percent-escapes.
   // This means that even though KURL itself might sometimes contain 16-bit
   // strings, it is still safe to reuse the `url::Parsed' object from the
   // canonicalization step: the byte offsets in `url::Parsed` will still be
   // valid for a 16-bit ASCII string, since there is a 1:1 mapping between the
   // UTF-8 indices and UTF-16 indices.
-  DCHECK(string_.GetString().ContainsOnlyASCIIOrEmpty());
+  DCHECK(string_.GetString().ContainsOnlyAsciiOrEmpty());
 
   // It is not possible to check that `string_` is 8-bit here. There are some
   // instances where `string_` reuses an already-canonicalized `AtomicString`
@@ -1054,16 +1031,20 @@ void KURL::ReplaceComponents(const url::Replacements<CHAR>& replacements,
   url::RawCanonOutputT<char> output;
   url::Parsed new_parsed;
 
-  StringUTF8Adaptor utf8(string_);
-  bool replacements_valid =
-      url::ReplaceComponents(utf8.data(), utf8.size(), parsed_, replacements,
-                             nullptr, &output, &new_parsed);
+  bool replacements_valid;
+  {
+    StringUtf8Adaptor utf8(string_);
+    replacements_valid =
+        url::ReplaceComponents(utf8.AsStringView(), parsed_, replacements,
+                               nullptr, &output, &new_parsed);
+    // `utf8` should be destructed before replacing `string_`.
+  }
   if (replacements_valid || !preserve_validity) {
     is_valid_ = replacements_valid;
     parsed_ = new_parsed;
     string_ = AtomicString(base::as_byte_span(output.view()));
     InitProtocolMetadata();
-    AssertStringSpecIsASCII();
+    AssertStringSpecIsAscii();
   }
 }
 
@@ -1072,8 +1053,8 @@ void KURL::WriteIntoTrace(perfetto::TracedValue context) const {
 }
 
 KURL::operator GURL() const {
-  StringUTF8Adaptor utf8(string_);
-  return GURL(utf8.data(), utf8.size(), parsed_, is_valid_);
+  StringUtf8Adaptor utf8(string_);
+  return GURL(utf8.AsStringView(), parsed_, is_valid_);
 }
 bool operator==(const KURL& a, const KURL& b) {
   return a.GetString() == b.GetString();
@@ -1085,18 +1066,6 @@ bool operator==(const KURL& a, const String& b) {
 
 bool operator==(const String& a, const KURL& b) {
   return a == b.GetString();
-}
-
-bool operator!=(const KURL& a, const KURL& b) {
-  return a.GetString() != b.GetString();
-}
-
-bool operator!=(const KURL& a, const String& b) {
-  return a.GetString() != b;
-}
-
-bool operator!=(const String& a, const KURL& b) {
-  return a != b.GetString();
 }
 
 std::ostream& operator<<(std::ostream& os, const KURL& url) {

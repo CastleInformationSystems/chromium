@@ -12,9 +12,9 @@
 #include "base/test/task_environment.h"
 #include "base/version.h"
 #include "components/component_updater/mock_component_updater_service.h"
-#include "components/plus_addresses/blocked_facets.pb.h"
-#include "components/plus_addresses/features.h"
-#include "components/plus_addresses/plus_address_blocklist_data.h"
+#include "components/plus_addresses/core/browser/blocked_facets.pb.h"
+#include "components/plus_addresses/core/browser/plus_address_blocklist_data.h"
+#include "components/plus_addresses/core/common/features.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "testing/platform_test.h"
 
@@ -43,7 +43,7 @@ class PlusAddressBlocklistInstallerPolicyTest : public PlatformTest {
   }
 
   void LoadPlusAddressBlocklist() {
-    base::Value::Dict manifest;
+    base::DictValue manifest;
     ASSERT_TRUE(policy_.VerifyInstallation(manifest, component_install_dir()));
     const base::Version expected_version(kPlusAddressBlocklistVersion);
     policy_.ComponentReady(expected_version, component_install_dir(),
@@ -74,7 +74,7 @@ TEST_F(PlusAddressBlocklistInstallerPolicyTest,
 TEST_F(PlusAddressBlocklistInstallerPolicyTest,
        ComponentRegistrationWhenFeatureEnabled) {
   EXPECT_CALL(cus_, RegisterComponent(testing::_))
-      .Times(1)
+
       .WillOnce(testing::Return(true));
   RegisterPlusAddressBlocklistComponent(&cus_);
   RunUntilIdle();

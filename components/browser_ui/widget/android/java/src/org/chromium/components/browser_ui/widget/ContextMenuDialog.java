@@ -11,11 +11,11 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
-import android.provider.Settings;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.View.OnDragListener;
 import android.view.View.OnLayoutChangeListener;
+import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
 import android.view.Window;
 import android.view.WindowManager;
@@ -23,7 +23,7 @@ import android.view.animation.Animation;
 import android.view.animation.ScaleAnimation;
 import android.widget.FrameLayout;
 
-import org.chromium.base.ContextUtils;
+import org.chromium.base.ResettersForTesting;
 import org.chromium.build.annotations.EnsuresNonNullIf;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -32,9 +32,12 @@ import org.chromium.ui.accessibility.AccessibilityState;
 import org.chromium.ui.animation.EmptyAnimationListener;
 import org.chromium.ui.dragdrop.DragEventDispatchHelper;
 import org.chromium.ui.dragdrop.DragEventDispatchHelper.DragEventDispatchDestination;
+import org.chromium.ui.hierarchicalmenu.HierarchicalMenuController;
 import org.chromium.ui.interpolators.Interpolators;
+import org.chromium.ui.listmenu.ListMenuUtils;
 import org.chromium.ui.util.ColorUtils;
 import org.chromium.ui.widget.AnchoredPopupWindow;
+import org.chromium.ui.widget.FlyoutPopupSpecCalculator;
 import org.chromium.ui.widget.RectProvider;
 
 /**
@@ -44,36 +47,43 @@ import org.chromium.ui.widget.RectProvider;
 @NullMarked
 public class ContextMenuDialog extends AlwaysDismissedDialog {
     public static final int NO_CUSTOM_MARGIN = -1;
-
     private static final long ENTER_ANIMATION_DURATION_MS = 250;
     // Exit animation duration should be set to 60% of the enter animation duration.
     private static final long EXIT_ANIMATION_DURATION_MS = 150;
+
+    private static boolean sForceEmptyForTesting;
+
     private final Activity mActivity;
     private final View mContentView;
     private final boolean mIsPopup;
+    private final boolean mIsFlyout;
     private final boolean mShouldRemoveScrim;
-    private final boolean mShouldSysUiMatchActivity;
 
     private float mContextMenuSourceXPx;
     private float mContextMenuSourceYPx;
     private int mContextMenuFirstLocationYPx;
     private @Nullable AnchoredPopupWindow mPopupWindow;
-    private View mLayout;
+    private final View mLayout;
+    private final @Nullable View mRootView;
     private @Nullable OnLayoutChangeListener mOnLayoutChangeListener;
     private @Nullable DragEventDispatchHelper mDragEventDispatchHelper;
-    private Rect mRect;
+    private final Rect mRect;
 
-    private int mTopMarginPx;
-    private int mBottomMarginPx;
+    private final int mTopMarginPx;
+    private final int mBottomMarginPx;
 
-    private @Nullable Integer mPopupMargin;
-    private @Nullable Integer mDesiredPopupContentWidth;
+    private final @Nullable Integer mPopupMargin;
+    private final @Nullable Integer mDesiredPopupContentWidth;
+
+    private final @Nullable Runnable mOnDismissCallback;
+
+    private boolean mDismissedForTesting;
 
     /**
      * View that is showing behind the context menu. If menu is shown as a popup without scrim, this
      * view will be used to dispatch touch events other than ACTION_DOWN.
      */
-    private @Nullable View mTouchEventDelegateView;
+    private final @Nullable View mTouchEventDelegateView;
 
     /**
      * Creates an instance of the ContextMenuDialog.
@@ -88,17 +98,19 @@ public class ContextMenuDialog extends AlwaysDismissedDialog {
      * @param layout The context menu layout that will house the menu.
      * @param contentView The context menu view to display on the dialog.
      * @param isPopup Whether the context menu is being shown in a {@link AnchoredPopupWindow}.
+     * @param isFlyout Whether the popup is a flyout.
      * @param shouldRemoveScrim Whether the context menu should removes the scrim behind the dialog
      *     visually.
-     * @param shouldSysUiMatchActivity Whether the status bar and navigation bar for the dialog
-     *     window should be styled to match the {@code ownerActivity}.
      * @param popupMargin The margin for the context menu.
      * @param desiredPopupContentWidth The desired width for the content of the context menu.
      * @param touchEventDelegateView View View that is showing behind the context menu. If menu is
      *     shown as a popup without scrim, and this view is provided, the context menu will dispatch
      *     touch events other than ACTION_DOWN.
+     * @param rootView The root View of the window on which the context menu is displayed.
      * @param rect Rect location where context menu is triggered. If this menu is a popup, the
      *     coordinates are expected to be screen coordinates.
+     * @param shouldPadForWindowInsets If a wrapper layout should be applied to window inset
+     *     padding.
      */
     public ContextMenuDialog(
             Activity ownerActivity,
@@ -108,25 +120,30 @@ public class ContextMenuDialog extends AlwaysDismissedDialog {
             View layout,
             View contentView,
             boolean isPopup,
+            boolean isFlyout,
             boolean shouldRemoveScrim,
-            boolean shouldSysUiMatchActivity,
             @Nullable Integer popupMargin,
             @Nullable Integer desiredPopupContentWidth,
             @Nullable View touchEventDelegateView,
-            Rect rect) {
-        super(ownerActivity, theme);
+            @Nullable View rootView,
+            Rect rect,
+            boolean shouldPadForWindowInsets,
+            @Nullable Runnable onDismissCallback) {
+        super(ownerActivity, theme, shouldPadForWindowInsets);
         mActivity = ownerActivity;
         mTopMarginPx = topMarginPx;
         mBottomMarginPx = bottomMarginPx;
         mContentView = contentView;
         mLayout = layout;
         mIsPopup = isPopup;
+        mIsFlyout = isFlyout;
         mShouldRemoveScrim = shouldRemoveScrim;
-        mShouldSysUiMatchActivity = shouldSysUiMatchActivity;
         mPopupMargin = popupMargin;
         mDesiredPopupContentWidth = desiredPopupContentWidth;
         mTouchEventDelegateView = touchEventDelegateView;
         mRect = rect;
+        mRootView = rootView;
+        mOnDismissCallback = onDismissCallback;
     }
 
     @Override
@@ -138,25 +155,37 @@ public class ContextMenuDialog extends AlwaysDismissedDialog {
         if (mShouldRemoveScrim) {
             dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
-        }
-        if (mShouldRemoveScrim || mShouldSysUiMatchActivity) {
-            Window activityWindow = mActivity.getWindow();
-            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-            // Set the navigation bar when API level >= 27 to match android:navigationBarColor
-            // reference in styles.xml.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                dialogWindow.setNavigationBarColor(activityWindow.getNavigationBarColor());
-                UiUtils.setNavigationBarIconColor(
-                        dialogWindow.getDecorView(),
-                        mActivity.getResources().getBoolean(R.bool.window_light_navigation_bar));
+
+            if (mIsFlyout) {
+                dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
             }
-            // Apply the status bar color in case the website had override them.
-            int statusBarColor = activityWindow.getStatusBarColor();
-            UiUtils.setStatusBarColor(dialogWindow, statusBarColor);
-            UiUtils.setStatusBarIconColor(
-                    dialogWindow.getDecorView().getRootView(),
-                    !ColorUtils.shouldUseLightForegroundOnBackground(statusBarColor));
+
+            if (mRootView != null
+                    && mRootView.getLayoutParams() instanceof WindowManager.LayoutParams wmlp) {
+                // It's possible that {@link mRootView} is in a {@link PopupWindow}, in which case
+                // we have to compensate for the origin. Normally, {@link AnchoredPopupWindow}
+                // handles nesting if we pass it the correct {@code rootView} of the popup window -
+                // however, dialogs behave differently because they add an transparent overlay to
+                // block clicks and dim the contents.
+                mRect.offset(wmlp.x, wmlp.y);
+            }
         }
+        Window activityWindow = mActivity.getWindow();
+        dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        // Set the navigation bar when API level >= 27 to match android:navigationBarColor
+        // reference in styles.xml.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            dialogWindow.setNavigationBarColor(activityWindow.getNavigationBarColor());
+            UiUtils.setNavigationBarIconColor(
+                    dialogWindow.getDecorView(),
+                    mActivity.getResources().getBoolean(R.bool.window_light_navigation_bar));
+        }
+        // Apply the status bar color in case the website had override them.
+        int statusBarColor = activityWindow.getStatusBarColor();
+        UiUtils.setStatusBarColor(dialogWindow, statusBarColor);
+        UiUtils.setStatusBarIconColor(
+                dialogWindow.getDecorView().getRootView(),
+                !ColorUtils.shouldUseLightForegroundOnBackground(statusBarColor));
 
         // Both bottom margin and top margin must be set together to ensure default
         // values are not relied upon for custom behavior.
@@ -203,32 +232,50 @@ public class ContextMenuDialog extends AlwaysDismissedDialog {
                                 dismiss();
                                 return;
                             }
-                            mPopupWindow =
-                                    new AnchoredPopupWindow(
-                                            mActivity,
-                                            mLayout,
-                                            new ColorDrawable(Color.TRANSPARENT),
-                                            mContentView,
-                                            new RectProvider(mRect));
+
+                            AnchoredPopupWindow.Builder builder =
+                                    new AnchoredPopupWindow.Builder(
+                                                    mActivity,
+                                                    mLayout,
+                                                    new ColorDrawable(Color.TRANSPARENT),
+                                                    () -> mContentView,
+                                                    new RectProvider(mRect))
+                                            .setSmartAnchorWithMaxWidth(true)
+                                            .setVerticalOverlapAnchor(true)
+                                            .setOutsideTouchable(true)
+                                            .setAnimateFromAnchor(true)
+                                            // Set popup focusable so the screen reader can announce
+                                            // the popup properly, and key press events are handled
+                                            // correctly for context menu keyboard navigation.
+                                            .setFocusable(true)
+                                            // Set touch modal false (outside touches will be sent
+                                            // to other windows behind it) so that touches from
+                                            // drag-drop will dismiss the context menu.
+                                            .setTouchModal(false)
+                                            // If the popup is dismissed, dismiss this dialog as
+                                            // well. This is required when the popup is dismissed
+                                            // through backpress / hardware accessories where the
+                                            // #dismiss is not triggered by #onTouchEvent.
+                                            .addOnDismissListener(
+                                                    () -> {
+                                                        if (mOnDismissCallback != null) {
+                                                            mOnDismissCallback.run();
+                                                        }
+                                                        ContextMenuDialog.this.dismiss();
+                                                    });
+
                             if (mPopupMargin != null) {
-                                mPopupWindow.setMargin(mPopupMargin);
+                                builder.setMargin(mPopupMargin);
                             }
                             if (mDesiredPopupContentWidth != null) {
-                                mPopupWindow.setDesiredContentWidth(mDesiredPopupContentWidth);
+                                builder.setDesiredContentWidth(mDesiredPopupContentWidth);
                             }
-                            mPopupWindow.setSmartAnchorWithMaxWidth(true);
-                            mPopupWindow.setVerticalOverlapAnchor(true);
-                            mPopupWindow.setOutsideTouchable(false);
-                            mPopupWindow.setAnimateFromAnchor(true);
-                            // Set popup focusable so the screen reader can announce the popup
-                            // properly.
-                            if (AccessibilityState.isScreenReaderEnabled()) {
-                                mPopupWindow.setFocusable(true);
+                            if (mIsFlyout) {
+                                builder.setSpecCalculator(new FlyoutPopupSpecCalculator());
+                                builder.setAnimationStyle(R.style.PopupWindowAnimFade);
                             }
-                            // If the popup is dismissed, dismiss this dialog as well. This is
-                            // required when the popup is dismissed through backpress / hardware
-                            // accessiries where the #dismiss is not triggered by #onTouchEvent.
-                            mPopupWindow.addOnDismissListener(ContextMenuDialog.this::dismiss);
+
+                            mPopupWindow = builder.build();
                             mPopupWindow.show();
                         } else {
                             // Otherwise, the menu will already be in the hierarchy, and we need to
@@ -255,8 +302,21 @@ public class ContextMenuDialog extends AlwaysDismissedDialog {
     }
 
     /**
-     * Start the entering animation for context menu dialog. Only used when dialog is presenting
-     * as a full screen dialog.
+     * Gets the {@link Rect} of this dialog, relative to the application window.
+     *
+     * @return {@link Rect} of this popup.
+     */
+    public Rect getDialogRect() {
+        if (mContentView == null) {
+            return new Rect();
+        }
+
+        return ListMenuUtils.getViewRectRelativeToItsRootView(mContentView);
+    }
+
+    /**
+     * Start the entering animation for context menu dialog. Only used when dialog is presenting as
+     * a full screen dialog.
      */
     private void startEnterAnimation() {
         Rect windowRect = new Rect();
@@ -282,7 +342,18 @@ public class ContextMenuDialog extends AlwaysDismissedDialog {
     }
 
     @Override
+    public void show() {
+        if (sForceEmptyForTesting) return;
+        super.show();
+    }
+
+    @Override
     public void dismiss() {
+        if (sForceEmptyForTesting) {
+            mDismissedForTesting = true;
+            return;
+        }
+
         if (mIsPopup) {
             if (mPopupWindow != null) {
                 mPopupWindow.dismiss();
@@ -325,6 +396,27 @@ public class ContextMenuDialog extends AlwaysDismissedDialog {
         mContentView.startAnimation(exitAnimation);
     }
 
+    public boolean getShouldRemoveScrimForTesting() {
+        return mShouldRemoveScrim;
+    }
+
+    public @Nullable View getTouchEventDelegateViewForTesting() {
+        return mTouchEventDelegateView;
+    }
+
+    public Rect getRectForTesting() {
+        return mRect;
+    }
+
+    public boolean isDismissedForTesting() {
+        return mDismissedForTesting;
+    }
+
+    public static void setForceEmptyForTesting(boolean forceEmpty) {
+        sForceEmptyForTesting = forceEmpty;
+        ResettersForTesting.register(() -> sForceEmptyForTesting = false);
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
@@ -364,13 +456,7 @@ public class ContextMenuDialog extends AlwaysDismissedDialog {
                         pivotY);
 
         long duration = isEnterAnimation ? ENTER_ANIMATION_DURATION_MS : EXIT_ANIMATION_DURATION_MS;
-        float durationScale =
-                Settings.Global.getFloat(
-                        ContextUtils.getApplicationContext().getContentResolver(),
-                        Settings.Global.ANIMATOR_DURATION_SCALE,
-                        1f);
-
-        animation.setDuration((long) (duration * durationScale));
+        animation.setDuration((long) (duration * AccessibilityState.getAnimatorDurationScale()));
         animation.setInterpolator(Interpolators.LINEAR_OUT_SLOW_IN_INTERPOLATOR);
         return animation;
     }
@@ -383,5 +469,14 @@ public class ContextMenuDialog extends AlwaysDismissedDialog {
     @Nullable
     OnDragListener getOnDragListenerForTesting() {
         return mDragEventDispatchHelper;
+    }
+
+    /**
+     * Set the focus state for this dialog's content view.
+     *
+     * @param hasFocus Whether this dialog's content should have focus.
+     */
+    public void setWindowFocusForFlyoutMenus(boolean hasFocus) {
+        HierarchicalMenuController.setWindowFocusForFlyoutMenus((ViewGroup) mContentView, hasFocus);
     }
 }

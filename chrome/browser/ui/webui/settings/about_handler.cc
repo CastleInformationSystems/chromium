@@ -23,7 +23,6 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
 #include "base/time/default_clock.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/chrome_content_browser_client.h"
@@ -55,22 +54,26 @@
 #if BUILDFLAG(IS_CHROMEOS)
 #include <optional>
 
+#include "ash/constants/ash_constants.h"
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/constants/url_constants.h"
+#include "ash/constants/webui_url_constants.h"
 #include "ash/public/cpp/new_window_delegate.h"
 #include "base/i18n/time_formatting.h"
 #include "base/strings/strcat.h"
 #include "chrome/browser/ash/arc/arc_util.h"
-#include "chrome/browser/ash/eol/eol_incentive_util.h"
 #include "chrome/browser/ash/extended_updates/extended_updates_controller.h"
 #include "chrome/browser/ash/image_source/image_source.h"
 #include "chrome/browser/ash/ownership/owner_settings_service_ash.h"
 #include "chrome/browser/ash/ownership/owner_settings_service_ash_factory.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/ash/tpm/tpm_firmware_update.h"
+#include "chrome/browser/ui/ash/system_web_apps/system_web_app_utils.h"
 #include "chrome/browser/ui/webui/ash/extended_updates/extended_updates_dialog.h"
 #include "chrome/browser/ui/webui/help/help_utils_chromeos.h"
 #include "chrome/browser/ui/webui/help/version_updater_chromeos.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/dbus/update_engine/update_engine_client.h"
 #include "chromeos/ash/components/fwupd/firmware_update_manager.h"
 #include "chromeos/ash/components/network/network_state.h"
@@ -89,8 +92,6 @@
 namespace {
 
 #if BUILDFLAG(IS_CHROMEOS)
-
-using ash::eol_incentive_util::EolIncentiveType;
 
 // The directory containing the regulatory labels for supported
 // models/regions, relative to chromeos-assets directory
@@ -123,6 +124,25 @@ std::u16string GetAllowedConnectionTypesMessage() {
   return l10n_util::GetStringUTF16(
       metered ? IDS_UPGRADE_NETWORK_LIST_CELLULAR_ALLOWED_NOT_AUTOMATIC
               : IDS_UPGRADE_NETWORK_LIST_CELLULAR_ALLOWED);
+}
+
+// Returns true if current user can change firmware, false otherwise.
+bool CanChangeFirmware(Profile* profile) {
+  if (policy::ManagementServiceFactory::GetForPlatform()->IsManaged()) {
+    bool value = true;
+    // On a managed machine we allow firmware changes only if enabled by policy
+    if (!ash::CrosSettings::Get()->GetBoolean(
+            ash::kDeviceUserInitiatedFirmwareUpdatesEnabled, &value)) {
+      // This can occur if the lookup for the policy's value fails,
+      // for example if the policy is not present on the current version.
+      // In this case, default to true to allow.
+      LOG(ERROR) << "Failed to get device setting.";
+      return true;
+    }
+    return value;
+  }
+  // On unmanaged machines, always allow.
+  return true;
 }
 
 // Returns true if current user can change channel, false otherwise.
@@ -166,7 +186,7 @@ base::FilePath GetRegulatoryLabelDirForRegion(std::string_view region) {
   // Check if the label image file exists in the full path, e.g.,
   // "/usr/share/chromeos-assets/regulatory_labels/us/label.png".
   const base::FilePath image_path =
-      base::FilePath(chrome::kChromeOSAssetPath)
+      base::FilePath(ash::kChromeOSAssetPath)
           .Append(region_path)
           .AppendASCII(kRegulatoryLabelImageFilename);
   return base::PathExists(image_path) ? region_path : base::FilePath();
@@ -198,7 +218,7 @@ base::FilePath FindRegulatoryLabelDir() {
 // Must be called from the blocking pool.
 std::string ReadRegulatoryLabelText(const base::FilePath& label_dir_path) {
   const base::FilePath text_path =
-      base::FilePath(chrome::kChromeOSAssetPath)
+      base::FilePath(ash::kChromeOSAssetPath)
           .Append(label_dir_path)
           .AppendASCII(kRegulatoryLabelTextFilename);
 
@@ -209,8 +229,8 @@ std::string ReadRegulatoryLabelText(const base::FilePath& label_dir_path) {
   return std::string();
 }
 
-base::Value::Dict GetVersionInfo() {
-  base::Value::Dict version_info;
+base::DictValue GetVersionInfo() {
+  base::DictValue version_info;
   std::optional<std::string> version = chromeos::version_loader::GetVersion(
       chromeos::version_loader::VERSION_FULL);
   version_info.Set("osVersion", version.value_or("0.0.0.0"));
@@ -318,8 +338,8 @@ void AboutHandler::RegisterMessages() {
       "setChannel", base::BindRepeating(&AboutHandler::HandleSetChannel,
                                         base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
-      "applyDeferredUpdate",
-      base::BindRepeating(&AboutHandler::HandleApplyDeferredUpdate,
+      "applyDeferredUpdateAdvanced",
+      base::BindRepeating(&AboutHandler::HandleApplyDeferredUpdateAdvanced,
                           base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
       "requestUpdate", base::BindRepeating(&AboutHandler::HandleRequestUpdate,
@@ -339,6 +359,10 @@ void AboutHandler::RegisterMessages() {
       "getChannelInfo", base::BindRepeating(&AboutHandler::HandleGetChannelInfo,
                                             base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
+      "canChangeFirmware",
+      base::BindRepeating(&AboutHandler::HandleCanChangeFirmware,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
       "canChangeChannel",
       base::BindRepeating(&AboutHandler::HandleCanChangeChannel,
                           base::Unretained(this)));
@@ -349,10 +373,6 @@ void AboutHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       "getEndOfLifeInfo",
       base::BindRepeating(&AboutHandler::HandleGetEndOfLifeInfo,
-                          base::Unretained(this)));
-  web_ui()->RegisterMessageCallback(
-      "openEndOfLifeIncentive",
-      base::BindRepeating(&AboutHandler::HandleOpenEndOfLifeIncentive,
                           base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
       "launchReleaseNotes",
@@ -428,10 +448,12 @@ void AboutHandler::OnJavascriptAllowed() {
 }
 
 void AboutHandler::OnJavascriptDisallowed() {
+  // Invalidate all existing WeakPtrs so that no stale callbacks occur.
+  weak_factory_.InvalidateWeakPtrs();
+
   apply_changes_from_upgrade_observer_ = false;
   version_updater_.reset();
   policy_registrar_.reset();
-  weak_factory_.InvalidateWeakPtrs();
 }
 
 void AboutHandler::OnUpgradeRecommended() {
@@ -463,11 +485,12 @@ void AboutHandler::OnDeviceAutoUpdatePolicyChanged(
   }
 }
 
-void AboutHandler::HandlePageReady(const base::Value::List& args) {
+void AboutHandler::HandlePageReady(const base::ListValue& args) {
   AllowJavascript();
 }
 
-void AboutHandler::HandleRefreshUpdateStatus(const base::Value::List& args) {
+void AboutHandler::HandleRefreshUpdateStatus(const base::ListValue& args) {
+  AllowJavascript();
   RefreshUpdateStatus();
 }
 
@@ -483,37 +506,36 @@ void AboutHandler::RefreshUpdateStatus() {
 }
 
 #if BUILDFLAG(IS_MAC)
-void AboutHandler::PromoteUpdater(const base::Value::List& args) {
+void AboutHandler::PromoteUpdater(const base::ListValue& args) {
   version_updater_->PromoteUpdater();
 }
 #endif
 
-void AboutHandler::HandleOpenFeedbackDialog(const base::Value::List& args) {
+void AboutHandler::HandleOpenFeedbackDialog(const base::ListValue& args) {
   DCHECK(args.empty());
   Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
   chrome::OpenFeedbackDialog(browser,
                              feedback::kFeedbackSourceMdSettingsAboutPage);
 }
 
-void AboutHandler::HandleOpenHelpPage(const base::Value::List& args) {
+void AboutHandler::HandleOpenHelpPage(const base::ListValue& args) {
   DCHECK(args.empty());
   Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
-  chrome::ShowHelp(browser, chrome::HELP_SOURCE_WEBUI);
+  chrome::ShowHelp(browser, chrome::HelpSource::kWebUI);
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
-void AboutHandler::HandleOpenDiagnostics(const base::Value::List& args) {
+void AboutHandler::HandleOpenDiagnostics(const base::ListValue& args) {
   DCHECK(args.empty());
-  chrome::ShowDiagnosticsApp(profile_);
+  ash::ShowDiagnosticsApp(profile_);
 }
 
-void AboutHandler::HandleOpenFirmwareUpdates(const base::Value::List& args) {
+void AboutHandler::HandleOpenFirmwareUpdates(const base::ListValue& args) {
   DCHECK(args.empty());
-  chrome::ShowFirmwareUpdatesApp(profile_);
+  ash::ShowFirmwareUpdatesApp(profile_);
 }
 
-void AboutHandler::HandleCheckInternetConnection(
-    const base::Value::List& args) {
+void AboutHandler::HandleCheckInternetConnection(const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const std::string& callback_id = args[0].GetString();
 
@@ -524,7 +546,7 @@ void AboutHandler::HandleCheckInternetConnection(
                             base::Value(network && network->IsOnline()));
 }
 
-void AboutHandler::HandleLaunchReleaseNotes(const base::Value::List& args) {
+void AboutHandler::HandleLaunchReleaseNotes(const base::ListValue& args) {
   DCHECK(args.empty());
   // We can always show the release notes since the Help app caches it, or can
   // show an appropriate error state (e.g. No internet connection).
@@ -532,13 +554,13 @@ void AboutHandler::HandleLaunchReleaseNotes(const base::Value::List& args) {
   chrome::LaunchReleaseNotes(profile_, apps::LaunchSource::kFromOtherApp);
 }
 
-void AboutHandler::HandleOpenOsHelpPage(const base::Value::List& args) {
+void AboutHandler::HandleOpenOsHelpPage(const base::ListValue& args) {
   DCHECK(args.empty());
   Browser* browser = chrome::FindBrowserWithTab(web_ui()->GetWebContents());
-  chrome::ShowHelp(browser, chrome::HELP_SOURCE_WEBUI_CHROME_OS);
+  chrome::ShowHelp(browser, chrome::HelpSource::kWebUIChromeOS);
 }
 
-void AboutHandler::HandleSetChannel(const base::Value::List& args) {
+void AboutHandler::HandleSetChannel(const base::ListValue& args) {
   DCHECK_EQ(2U, args.size());
 
   if (!CanChangeChannel(profile_)) {
@@ -563,7 +585,7 @@ void AboutHandler::HandleSetChannel(const base::Value::List& args) {
   }
 }
 
-void AboutHandler::HandleGetVersionInfo(const base::Value::List& args) {
+void AboutHandler::HandleGetVersionInfo(const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const std::string& callback_id = args[0].GetString();
   base::ThreadPool::PostTaskAndReplyWithResult(
@@ -574,11 +596,11 @@ void AboutHandler::HandleGetVersionInfo(const base::Value::List& args) {
 }
 
 void AboutHandler::OnGetVersionInfoReady(std::string callback_id,
-                                         base::Value::Dict version_info) {
+                                         base::DictValue version_info) {
   ResolveJavascriptCallback(base::Value(callback_id), version_info);
 }
 
-void AboutHandler::HandleGetFirmwareUpdateCount(const base::Value::List& args) {
+void AboutHandler::HandleGetFirmwareUpdateCount(const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const std::string& callback_id = args[0].GetString();
   size_t update_count = 0u;
@@ -595,7 +617,7 @@ void AboutHandler::HandleGetFirmwareUpdateCount(const base::Value::List& args) {
                             base::Value(static_cast<int>(update_count)));
 }
 
-void AboutHandler::HandleGetRegulatoryInfo(const base::Value::List& args) {
+void AboutHandler::HandleGetRegulatoryInfo(const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const std::string& callback_id = args[0].GetString();
 
@@ -606,7 +628,7 @@ void AboutHandler::HandleGetRegulatoryInfo(const base::Value::List& args) {
                      weak_factory_.GetWeakPtr(), callback_id));
 }
 
-void AboutHandler::HandleGetChannelInfo(const base::Value::List& args) {
+void AboutHandler::HandleGetChannelInfo(const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const std::string& callback_id = args[0].GetString();
   version_updater_->GetChannel(
@@ -615,7 +637,17 @@ void AboutHandler::HandleGetChannelInfo(const base::Value::List& args) {
                      weak_factory_.GetWeakPtr(), callback_id));
 }
 
-void AboutHandler::HandleCanChangeChannel(const base::Value::List& args) {
+void AboutHandler::HandleCanChangeFirmware(const base::ListValue& args) {
+  // It's possible this function could fire prior to other runs
+  // of AllowJavascript(), ensure it's enabled.
+  AllowJavascript();
+  CHECK_EQ(1U, args.size());
+  const std::string& callback_id = args[0].GetString();
+  ResolveJavascriptCallback(base::Value(callback_id),
+                            base::Value(CanChangeFirmware(profile_)));
+}
+
+void AboutHandler::HandleCanChangeChannel(const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const std::string& callback_id = args[0].GetString();
   ResolveJavascriptCallback(base::Value(callback_id),
@@ -633,7 +665,7 @@ void AboutHandler::OnGetCurrentChannel(std::string callback_id,
 void AboutHandler::OnGetTargetChannel(std::string callback_id,
                                       const std::string& current_channel,
                                       const std::string& target_channel) {
-  base::Value::Dict channel_info;
+  base::DictValue channel_info;
   channel_info.Set("currentChannel", current_channel);
   channel_info.Set("targetChannel", target_channel);
 
@@ -647,16 +679,17 @@ void AboutHandler::OnGetTargetChannel(std::string callback_id,
   ResolveJavascriptCallback(base::Value(callback_id), channel_info);
 }
 
-void AboutHandler::HandleApplyDeferredUpdate(const base::Value::List& args) {
-  version_updater_->ApplyDeferredUpdate();
+void AboutHandler::HandleApplyDeferredUpdateAdvanced(
+    const base::ListValue& args) {
+  version_updater_->ApplyDeferredUpdateAdvanced();
 }
 
-void AboutHandler::HandleRequestUpdate(const base::Value::List& args) {
+void AboutHandler::HandleRequestUpdate(const base::ListValue& args) {
   RequestUpdate();
 }
 
 void AboutHandler::HandleRequestUpdateOverCellular(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   CHECK_EQ(2U, args.size());
 
   const std::string& update_version = args[0].GetString();
@@ -676,7 +709,7 @@ void AboutHandler::RequestUpdateOverCellular(const std::string& update_version,
 }
 
 void AboutHandler::HandleRefreshTPMFirmwareUpdateStatus(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   ash::tpm_firmware_update::GetAvailableUpdateModes(
       base::BindOnce(&AboutHandler::RefreshTPMFirmwareUpdateStatus,
                      weak_factory_.GetWeakPtr()),
@@ -685,12 +718,12 @@ void AboutHandler::HandleRefreshTPMFirmwareUpdateStatus(
 
 void AboutHandler::RefreshTPMFirmwareUpdateStatus(
     const std::set<ash::tpm_firmware_update::Mode>& modes) {
-  base::Value::Dict event;
+  base::DictValue event;
   event.Set("updateAvailable", !modes.empty());
   FireWebUIListener("tpm-firmware-update-status-changed", event);
 }
 
-void AboutHandler::HandleGetEndOfLifeInfo(const base::Value::List& args) {
+void AboutHandler::HandleGetEndOfLifeInfo(const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const std::string& callback_id = args[0].GetString();
   version_updater_->GetEolInfo(base::BindOnce(&AboutHandler::OnGetEndOfLifeInfo,
@@ -704,7 +737,6 @@ void AboutHandler::OnGetEndOfLifeInfo(
   // Response values.
   bool eol_passed = false;
   std::u16string eol_message;
-  bool show_eol_incentive = false;
   bool show_offer_text = false;
   bool extended_date_passed = false;
   bool extended_opt_in_required = false;
@@ -722,25 +754,11 @@ void AboutHandler::OnGetEndOfLifeInfo(
     } else {
       eol_message = GetEndOfLifeMessage(eol_info.eol_date);
     }
-    const EolIncentiveType eolIncentiveType =
-        ash::eol_incentive_util::ShouldShowEolIncentive(
-            profile_, eol_info.eol_date, clock_->Now());
-    show_eol_incentive =
-        (eolIncentiveType == EolIncentiveType::kEolPassedRecently ||
-         eolIncentiveType == EolIncentiveType::kEolPassed) &&
-        eol_passed &&
-        base::FeatureList::IsEnabled(ash::features::kEolIncentiveSettings);
-    show_offer_text =
-        (ash::features::kEolIncentiveParam.Get() !=
-             ash::features::EolIncentiveParam::kNoOffer &&
-         eolIncentiveType == EolIncentiveType::kEolPassedRecently);
-    eol_incentive_shows_offer_ = show_offer_text;
   }
 
-  base::Value::Dict response;
+  base::DictValue response;
   response.Set("hasEndOfLife", eol_passed);
   response.Set("aboutPageEndOfLifeMessage", eol_message);
-  response.Set("shouldShowEndOfLifeIncentive", show_eol_incentive);
   response.Set("shouldShowOfferText", show_offer_text);
   response.Set("isExtendedUpdatesDatePassed", extended_date_passed);
   response.Set("isExtendedUpdatesOptInRequired", extended_opt_in_required);
@@ -753,26 +771,17 @@ std::u16string AboutHandler::GetEndOfLifeMessage(base::Time eol_date) const {
   int eol_string_id = eol_passed
                           ? IDS_SETTINGS_ABOUT_PAGE_END_OF_LIFE_MESSAGE_PAST
                           : IDS_SETTINGS_ABOUT_PAGE_END_OF_LIFE_MESSAGE_FUTURE;
-  const char16_t* eol_url =
-      eol_passed ? chrome::kEolNotificationURL : chrome::kAutoUpdatePolicyURL;
+  const char16_t* eol_url = eol_passed
+                                ? ash::external_urls::kEolNotificationURL
+                                : ash::external_urls::kAutoUpdatePolicyURL;
   return l10n_util::GetStringFUTF16(eol_string_id,
                                     base::TimeFormatMonthAndYearForTimeZone(
                                         eol_date, icu::TimeZone::getGMT()),
                                     eol_url);
 }
 
-void AboutHandler::HandleOpenEndOfLifeIncentive(const base::Value::List& args) {
-  DCHECK(args.empty());
-  ash::NewWindowDelegate::GetPrimary()->OpenUrl(
-      GURL(eol_incentive_shows_offer_
-               ? chrome::kEolIncentiveNotificationOfferURL
-               : chrome::kEolIncentiveNotificationNoOfferURL),
-      ash::NewWindowDelegate::OpenUrlFrom::kUserInteraction,
-      ash::NewWindowDelegate::Disposition::kNewForegroundTab);
-}
-
 void AboutHandler::HandleIsManagedAutoUpdateEnabled(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const std::string& callback_id = args[0].GetString();
   ResolveJavascriptCallback(
@@ -781,7 +790,7 @@ void AboutHandler::HandleIsManagedAutoUpdateEnabled(
 }
 
 void AboutHandler::HandleIsConsumerAutoUpdateEnabled(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   const std::string& callback_id = args[0].GetString();
   const std::string& feature = update_engine::kFeatureConsumerAutoUpdate;
@@ -803,7 +812,7 @@ void AboutHandler::OnIsConsumerAutoUpdateEnabled(std::string callback_id,
                             base::Value(enabled.value()));
 }
 
-void AboutHandler::HandleSetConsumerAutoUpdate(const base::Value::List& args) {
+void AboutHandler::HandleSetConsumerAutoUpdate(const base::ListValue& args) {
   CHECK_EQ(1U, args.size());
   if (!args[0].is_bool()) {
     LOG(ERROR) << "Can't parse SetConsumerAutoUpdate() args";
@@ -814,16 +823,16 @@ void AboutHandler::HandleSetConsumerAutoUpdate(const base::Value::List& args) {
   version_updater_->ToggleFeature(feature, enable);
 }
 
-void AboutHandler::HandleOpenProductLicenseOther(
-    const base::Value::List& args) {
-  ash::NewWindowDelegate::GetPrimary()->OpenUrl(
+void AboutHandler::HandleOpenProductLicenseOther(const base::ListValue& args) {
+  ash::NewWindowDelegate::GetInstance()->OpenUrl(
       GURL(chrome::kChromeUICreditsURL),
       ash::NewWindowDelegate::OpenUrlFrom::kUserInteraction,
       ash::NewWindowDelegate::Disposition::kSwitchToTab);
 }
 
 void AboutHandler::HandleIsExtendedUpdatesOptInEligible(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
+  AllowJavascript();
   CHECK_EQ(4U, args.size());
   ash::ExtendedUpdatesController::Params params{
       .eol_passed = args[1].GetBool(),
@@ -836,7 +845,7 @@ void AboutHandler::HandleIsExtendedUpdatesOptInEligible(
 }
 
 void AboutHandler::HandleOpenExtendedUpdatesDialog(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   CHECK(args.empty());
   ash::ExtendedUpdatesController::
       RecordEntryPointEventForSettingsSetUpButtonClicked();
@@ -844,7 +853,7 @@ void AboutHandler::HandleOpenExtendedUpdatesDialog(
 }
 
 void AboutHandler::HandleRecordExtendedUpdatesShown(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   CHECK(args.empty());
   ash::ExtendedUpdatesController::
       RecordEntryPointEventForSettingsSetUpButtonShown();
@@ -878,14 +887,14 @@ void AboutHandler::SetUpdateStatus(VersionUpdater::Status status,
   // Only UPDATING state should have progress set.
   DCHECK(status == VersionUpdater::UPDATING || progress == 0);
 
-  base::Value::Dict event;
+  base::DictValue event;
   event.Set("status", UpdateStatusToString(status));
   event.Set("message", message);
   event.Set("progress", progress);
   event.Set("rollback", rollback);
   event.Set("powerwash", powerwash);
   event.Set("version", version);
-  // `base::Value::Dict` does not support int64_t, so convert to string.
+  // `base::DictValue` does not support int64_t, so convert to string.
   event.Set("size", base::NumberToString(size));
 #if BUILDFLAG(IS_CHROMEOS)
   std::u16string types_msg;
@@ -921,7 +930,7 @@ void AboutHandler::SetPromotionState(VersionUpdater::PromotionState state) {
     text = l10n_util::GetStringUTF16(IDS_ABOUT_CHROME_AUTOUPDATE_ALL_IS_ON);
   }
 
-  base::Value::Dict promo_state;
+  base::DictValue promo_state;
   promo_state.Set("hidden", hidden);
   promo_state.Set("disabled", disabled);
   promo_state.Set("actionable", actionable);
@@ -953,14 +962,14 @@ void AboutHandler::OnRegulatoryLabelTextRead(
     std::string callback_id,
     const base::FilePath& label_dir_path,
     const std::string& text) {
-  base::Value::Dict regulatory_info;
+  base::DictValue regulatory_info;
   // Remove unnecessary whitespace.
   regulatory_info.Set("text", base::CollapseWhitespaceASCII(text, true));
 
   std::string image_path =
       label_dir_path.AppendASCII(kRegulatoryLabelImageFilename).MaybeAsASCII();
-  std::string url =
-      base::StrCat({"chrome://", chrome::kChromeOSAssetHost, "/", image_path});
+  std::string url = base::StrCat(
+      {"chrome://", ash::kChromeUIChromeOSAssetHost, "/", image_path});
   regulatory_info.Set("url", url);
 
   ResolveJavascriptCallback(base::Value(callback_id), regulatory_info);

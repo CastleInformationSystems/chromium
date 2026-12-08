@@ -18,6 +18,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/child_process_id.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 
 namespace content {
@@ -121,10 +122,11 @@ void FileChooserImpl::FileSelectListenerImpl::
 
 // static
 void FileChooserImpl::Create(
-    RenderFrameHostImpl* render_frame_host,
+    RenderFrameHost* render_frame_host,
     mojo::PendingReceiver<blink::mojom::FileChooser> receiver) {
   mojo::MakeSelfOwnedReceiver(
-      base::WrapUnique(new FileChooserImpl(render_frame_host)),
+      base::WrapUnique(
+          new FileChooserImpl(RenderFrameHostImpl::From(render_frame_host))),
       std::move(receiver));
 }
 
@@ -170,6 +172,22 @@ void FileChooserImpl::OpenFileChooser(blink::mojom::FileChooserParamsPtr params,
     return;
   }
 
+  // Do not allow save mode from the renderer process.
+  // Save mode was primarily used by PPAPI and is not used anymore in Blink,
+  // i.e. `blink::FileInputType::OpenPopupView()`.
+  // The File System Access API handles save pickers in the browser process,
+  // bypassing this Mojo interface.
+  // See https://crbug.com/435684924 for context.
+  if (params->mode == blink::mojom::FileChooserParams::Mode::kSave) {
+    mojo::ReportBadMessage("FileChooser: Save mode is not allowed.");
+    listener->FileSelectionCanceled();
+    return;
+  }
+
+  // Do not allow open dialogs to have renderer-controlled default_file_name.
+  // See https://crbug.com/433800617 for context.
+  params->default_file_name = base::FilePath();
+
   // Don't allow page with open FileChooser to enter BackForwardCache to avoid
   // any unexpected behaviour from BackForwardCache.
   BackForwardCache::DisableForRenderFrameHost(
@@ -193,7 +211,7 @@ void FileChooserImpl::EnumerateChosenDirectory(
   auto listener = base::MakeRefCounted<FileSelectListenerImpl>(this);
   listener_impl_ = listener.get();
   auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
-  if (policy->CanReadFile(render_frame_host()->GetProcess()->GetDeprecatedID(),
+  if (policy->CanReadFile(render_frame_host()->GetProcess()->GetID(),
                           directory_path)) {
     WebContentsImpl::FromRenderFrameHostImpl(render_frame_host())
         ->EnumerateDirectory(GetWeakPtr(), render_frame_host(),
@@ -207,32 +225,34 @@ void FileChooserImpl::FileSelected(
     const base::FilePath& base_dir,
     blink::mojom::FileChooserParams::Mode mode,
     std::vector<blink::mojom::FileChooserFileInfoPtr> files) {
+  if (mode == blink::mojom::FileChooserParams::Mode::kSave) {
+    // Save mode should be blocked by OpenFileChooser, but if we get here, e.g.
+    // via test, we must not process it to avoid granting read permissions to
+    // the renderer.
+    return;
+  }
+
   listener_impl_ = nullptr;
   if (!render_frame_host()) {
     std::move(callback_).Run(nullptr);
     return;
   }
   storage::FileSystemContext* file_system_context = nullptr;
-  const int pid = render_frame_host()->GetProcess()->GetDeprecatedID();
+  const ChildProcessId pid = render_frame_host()->GetProcess()->GetID();
   auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
   // Grant the security access requested to the given files.
   for (const auto& file : files) {
-    if (mode == blink::mojom::FileChooserParams::Mode::kSave) {
-      policy->GrantCreateReadWriteFile(pid, file->get_native_file()->file_path);
-    } else {
-      if (file->is_file_system()) {
-        if (!file_system_context) {
-          file_system_context = render_frame_host()
-                                    ->GetStoragePartition()
-                                    ->GetFileSystemContext();
-        }
-        policy->GrantReadFileSystem(
-            pid, file_system_context
-                     ->CrackURLInFirstPartyContext(file->get_file_system()->url)
-                     .mount_filesystem_id());
-      } else {
-        policy->GrantReadFile(pid, file->get_native_file()->file_path);
+    if (file->is_file_system()) {
+      if (!file_system_context) {
+        file_system_context =
+            render_frame_host()->GetStoragePartition()->GetFileSystemContext();
       }
+      policy->GrantReadFileSystem(
+          pid, file_system_context
+                   ->CrackURLInFirstPartyContext(file->get_file_system()->url)
+                   .mount_filesystem_id());
+    } else {
+      policy->GrantReadFile(pid, file->get_native_file()->file_path);
     }
   }
   std::move(callback_).Run(FileChooserResult::New(std::move(files), base_dir));
@@ -245,10 +265,7 @@ void FileChooserImpl::FileSelectionCanceled() {
 
 RenderFrameHostImpl* FileChooserImpl::render_frame_host() {
   RenderFrameHostImpl* rfh = RenderFrameHostImpl::FromID(render_frame_host_id_);
-  if (rfh && rfh->IsRenderFrameLive()) {
-    return rfh;
-  }
-  return nullptr;
+  return (rfh && rfh->IsRenderFrameLive()) ? rfh : nullptr;
 }
 
 }  // namespace content

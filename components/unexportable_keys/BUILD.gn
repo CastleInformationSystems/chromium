@@ -8,6 +8,7 @@ component("unexportable_keys") {
     "background_long_task_scheduler.h",
     "background_task.h",
     "background_task_impl.h",
+    "background_task_origin.h",
     "background_task_priority.cc",
     "background_task_priority.h",
     "background_task_type.cc",
@@ -46,12 +47,19 @@ source_set("test_support") {
   sources = [
     "fake_unexportable_key_service.cc",
     "fake_unexportable_key_service.h",
+    "mock_unexportable_key.cc",
+    "mock_unexportable_key.h",
+    "mock_unexportable_key_provider.cc",
+    "mock_unexportable_key_provider.h",
     "mock_unexportable_key_service.cc",
     "mock_unexportable_key_service.h",
+    "scoped_mock_unexportable_key_provider.cc",
+    "scoped_mock_unexportable_key_provider.h",
   ]
 
   public_deps = [
     ":unexportable_keys",
+    "//crypto",
     "//testing/gmock",
   ]
 }

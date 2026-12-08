@@ -8,6 +8,8 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/tab_ui_helper.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "components/tabs/public/tab_interface.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/color/color_provider.h"
 #include "ui/compositor/layer.h"
@@ -124,14 +126,11 @@ void TopContainerLoadingBar::SetWebContents(
 
 void TopContainerLoadingBar::UpdateLoadingProgress() {
   DCHECK(web_contents());
-  if (!browser_->ShouldDisplayFavicon(web_contents())) {
-    HideImmediately();
-    return;
-  }
-
-  TabUIHelper* const tab_ui_helper =
-      TabUIHelper::FromWebContents(web_contents());
-  if (tab_ui_helper->ShouldHideThrobber()) {
+  tabs::TabInterface* const tab_interface =
+      tabs::TabInterface::GetFromContents(web_contents());
+  TabUIHelper* const tab_ui_helper = TabUIHelper::From(tab_interface);
+  if (!tab_ui_helper->ShouldDisplayFavicon() ||
+      tab_ui_helper->ShouldHideThrobber()) {
     HideImmediately();
     return;
   }

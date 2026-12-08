@@ -8,14 +8,16 @@
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "components/strings/grit/components_strings.h"
+#include "content/public/common/content_features.h"
 #include "content/public/test/navigation_simulator.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "base/values.h"
-#include "chrome/browser/extensions/extension_service.h"
+#include "chrome/browser/extensions/extension_service.h"  // nogncheck
 #include "chrome/browser/extensions/test_extension_system.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
@@ -58,12 +60,12 @@ TEST_F(CreateChooserTitleTest, UrlFrameTree) {
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 TEST_F(CreateChooserTitleTest, ExtensionsFrameTree) {
-  auto manifest = base::Value::Dict()
+  auto manifest = base::DictValue()
                       .Set("name", "Chooser Title Subframe Test")
                       .Set("version", "0.1")
                       .Set("manifest_version", 2)
                       .Set("web_accessible_resources",
-                           base::Value::List().Append("index.html"));
+                           base::ListValue().Append("index.html"));
   scoped_refptr<const extensions::Extension> extension =
       extensions::ExtensionBuilder().SetManifest(std::move(manifest)).Build();
   ASSERT_TRUE(extension);
@@ -71,10 +73,9 @@ TEST_F(CreateChooserTitleTest, ExtensionsFrameTree) {
   extensions::TestExtensionSystem* extension_system =
       static_cast<extensions::TestExtensionSystem*>(
           extensions::ExtensionSystem::Get(profile()));
-  extensions::ExtensionService* extension_service =
-      extension_system->CreateExtensionService(
-          base::CommandLine::ForCurrentProcess(), base::FilePath(), false);
-  extension_service->AddExtension(extension.get());
+  extension_system->CreateExtensionService(
+      base::CommandLine::ForCurrentProcess(), base::FilePath(), false);
+  extensions::ExtensionRegistrar::Get(profile())->AddExtension(extension.get());
 
   NavigateAndCommit(extension->GetResourceURL("index.html"));
   content::RenderFrameHost* subframe =
@@ -94,6 +95,7 @@ TEST_F(CreateChooserTitleTest, ExtensionsFrameTree) {
 
 #if !BUILDFLAG(IS_ANDROID)
 TEST_F(CreateChooserTitleTest, IsolatedWebAppFrameTree) {
+  base::test::ScopedFeatureList scoped_feature_list{features::kIsolatedWebApps};
   data_decoder::test::InProcessDataDecoder in_process_data_decoder;
   web_app::test::AwaitStartWebAppProviderAndSubsystems(profile());
 

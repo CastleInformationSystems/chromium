@@ -14,7 +14,6 @@
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
-#include "components/safe_browsing/core/browser/db/hit_report.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 
 namespace {
@@ -71,6 +70,14 @@ SafeBrowsingMetricsCollector::SafeBrowsingMetricsCollector(
 
 void SafeBrowsingMetricsCollector::Shutdown() {
   pref_change_registrar_.RemoveAll();
+}
+
+// static
+void SafeBrowsingMetricsCollector::
+    LogSafeBrowsingNotificationRevocationSourceHistogram(
+        NotificationRevocationSource source) {
+  base::UmaHistogramEnumeration("SafeBrowsing.NotificationRevocationSource",
+                                source);
 }
 
 void SafeBrowsingMetricsCollector::StartLogging() {
@@ -222,7 +229,7 @@ void SafeBrowsingMetricsCollector::LogDailyEventMetrics() {
 void SafeBrowsingMetricsCollector::RemoveOldEventsFromPref() {
   ScopedDictPrefUpdate update(pref_service_,
                               prefs::kSafeBrowsingEventTimestamps);
-  base::Value::Dict& mutable_state_dict = update.Get();
+  base::DictValue& mutable_state_dict = update.Get();
 
   for (auto state_map : mutable_state_dict) {
     for (auto event_map : state_map.second.GetDict()) {
@@ -307,10 +314,10 @@ void SafeBrowsingMetricsCollector::AddSafeBrowsingEventAndUserStateToPref(
     EventType event_type) {
   ScopedDictPrefUpdate update(pref_service_,
                               prefs::kSafeBrowsingEventTimestamps);
-  base::Value::Dict& mutable_state_dict = update.Get();
-  base::Value::Dict* event_dict =
+  base::DictValue& mutable_state_dict = update.Get();
+  base::DictValue* event_dict =
       mutable_state_dict.EnsureDict(UserStateToPrefKey(user_state));
-  base::Value::List* timestamps =
+  base::ListValue* timestamps =
       event_dict->EnsureList(EventTypeToPrefKey(event_type));
 
   // Remove the oldest timestamp if the length of the timestamps hits the limit.
@@ -337,10 +344,10 @@ void SafeBrowsingMetricsCollector::OnEnhancedProtectionPrefChanged() {
   }
 }
 
-const base::Value::Dict*
+const base::DictValue*
 SafeBrowsingMetricsCollector::GetSafeBrowsingEventDictionary(
     UserState user_state) {
-  const base::Value::Dict& state_dict =
+  const base::DictValue& state_dict =
       pref_service_->GetDict(prefs::kSafeBrowsingEventTimestamps);
 
   return state_dict.FindDict(UserStateToPrefKey(user_state));
@@ -350,14 +357,14 @@ std::optional<SafeBrowsingMetricsCollector::Event>
 SafeBrowsingMetricsCollector::GetLatestEventFromEventType(
     UserState user_state,
     EventType event_type) {
-  const base::Value::Dict* event_dict =
+  const base::DictValue* event_dict =
       GetSafeBrowsingEventDictionary(user_state);
 
   if (!event_dict) {
     return std::nullopt;
   }
 
-  const base::Value::List* timestamps =
+  const base::ListValue* timestamps =
       event_dict->FindList(EventTypeToPrefKey(event_type));
 
   if (timestamps && timestamps->size() > 0) {
@@ -413,7 +420,7 @@ void SafeBrowsingMetricsCollector::LogEnhancedProtectionDisabledMetrics() {
 
 void SafeBrowsingMetricsCollector::
     LogThrottledEnhancedProtectionDisabledMetrics() {
-  const base::Value::Dict* event_dict =
+  const base::DictValue* event_dict =
       GetSafeBrowsingEventDictionary(UserState::kEnhancedProtection);
   if (!event_dict) {
     return;
@@ -454,12 +461,12 @@ void SafeBrowsingMetricsCollector::
 int SafeBrowsingMetricsCollector::GetEventCountSince(UserState user_state,
                                                      EventType event_type,
                                                      base::Time since_time) {
-  const base::Value::Dict* event_dict =
+  const base::DictValue* event_dict =
       GetSafeBrowsingEventDictionary(user_state);
   if (!event_dict) {
     return 0;
   }
-  const base::Value::List* timestamps =
+  const base::ListValue* timestamps =
       event_dict->FindList(EventTypeToPrefKey(event_type));
   if (!timestamps) {
     return 0;

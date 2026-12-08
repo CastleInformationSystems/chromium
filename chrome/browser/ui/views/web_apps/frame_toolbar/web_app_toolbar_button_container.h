@@ -10,7 +10,6 @@
 #include "base/scoped_observation.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/views/download/bubble/download_toolbar_button_view.h"
 #include "chrome/browser/ui/views/frame/immersive_mode_controller.h"
 #include "chrome/browser/ui/views/location_bar/content_setting_image_view.h"
 #include "chrome/browser/ui/views/location_bar/icon_label_bubble_view.h"
@@ -29,7 +28,7 @@ class WebAppContentSettingsContainer;
 class BrowserView;
 class ToolbarButtonProvider;
 class PinnedToolbarActionsContainer;
-class ExtensionsToolbarContainer;
+class ExtensionsToolbarDesktop;
 class WebAppMenuButton;
 class WebAppOriginText;
 class WindowControlsOverlayToggleButton;
@@ -38,7 +37,7 @@ class ExtensionsToolbarCoordinator;
 
 class WebAppToolbarButtonContainer : public views::View,
                                      public IconLabelBubbleView::Delegate,
-                                     public ContentSettingImageView::Delegate,
+                                     public ContentSettingImageViewDelegate,
                                      public ImmersiveModeController::Observer,
                                      public PageActionIconView::Delegate,
                                      public PageActionIconContainer {
@@ -84,7 +83,7 @@ class WebAppToolbarButtonContainer : public views::View,
     return page_action_container_.get();
   }
 
-  ExtensionsToolbarContainer* extensions_container() {
+  ExtensionsToolbarDesktop* extensions_container() {
     return extensions_container_;
   }
 
@@ -184,12 +183,11 @@ class WebAppToolbarButtonContainer : public views::View,
   raw_ptr<WindowControlsOverlayToggleButton>
       window_controls_overlay_toggle_button_ = nullptr;
   raw_ptr<WebAppContentSettingsContainer> content_settings_container_ = nullptr;
-  raw_ptr<ExtensionsToolbarContainer> extensions_container_ = nullptr;
+  raw_ptr<ExtensionsToolbarDesktop> extensions_container_ = nullptr;
   raw_ptr<PinnedToolbarActionsContainer> pinned_toolbar_actions_container_ =
       nullptr;
   raw_ptr<WebAppMenuButton> web_app_menu_button_ = nullptr;
   raw_ptr<SystemAppAccessibleName> system_app_accessible_name_ = nullptr;
-  raw_ptr<ToolbarButton> download_button_ = nullptr;
   raw_ptr<AvatarToolbarButton> avatar_button_ = nullptr;
 };
 

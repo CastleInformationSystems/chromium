@@ -4,6 +4,7 @@
 
 #include "chrome/browser/web_applications/jobs/get_progressive_web_app_size_job.h"
 
+#include "base/strings/to_string.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_model_delegate.h"
 #include "chrome/browser/web_applications/commands/computed_app_size.h"
 #include "chrome/browser/web_applications/locks/all_apps_lock.h"
@@ -22,7 +23,7 @@ namespace web_app {
 GetProgressiveWebAppSizeJob::GetProgressiveWebAppSizeJob(
     Profile* profile,
     const webapps::AppId& app_id,
-    base::Value::Dict& debug_value,
+    base::DictValue& debug_value,
     ResultCallback result_callback)
     : app_id_(app_id),
       profile_(profile),
@@ -64,7 +65,8 @@ void GetProgressiveWebAppSizeJob::OnQuotaModelInfoLoaded(
         quota_storage_info_list) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
-  if (!lock_with_app_resources_->registrar().IsInRegistrar(app_id_)) {
+  if (!lock_with_app_resources_->registrar().AppMatches(
+          app_id_, WebAppFilter::IsAppSurfaceableToUser())) {
     // (crbug.com/1480755): This crash is not expected as the app is checked for
     // validity when the command is evoked in StartWithLock. We are also still
     // holding the lock so a change to the status of the app throughout is not
@@ -86,8 +88,7 @@ void GetProgressiveWebAppSizeJob::OnQuotaModelInfoLoaded(
   // TODO(crbug.com/40214522): Optimise the computation of the following loop.
   for (const auto& quota_info : quota_storage_info_list) {
     if (origin_ == quota_info.storage_key.origin()) {
-      browsing_data_size_ +=
-          quota_info.temporary_usage + quota_info.syncable_usage;
+      browsing_data_size_ += quota_info.usage;
     }
   }
   debug_value_->Set("data_size_in_bytes", base::ToString(browsing_data_size_));

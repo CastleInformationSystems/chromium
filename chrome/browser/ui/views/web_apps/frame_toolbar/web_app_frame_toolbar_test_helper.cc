@@ -10,10 +10,11 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/notreached.h"
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/views/frame/browser_non_client_frame_view.h"
+#include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_view.h"
 #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_origin_text.h"
@@ -35,7 +36,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "ui/base/hit_test.h"
 #include "ui/views/widget/widget.h"
-#include "ui/views/window/non_client_view.h"
+#include "ui/views/window/frame_view.h"
 #include "url/gurl.h"
 
 WebAppFrameToolbarTestHelper::WebAppFrameToolbarTestHelper() {
@@ -81,8 +82,8 @@ webapps::AppId WebAppFrameToolbarTestHelper::InstallAndLaunchCustomWebApp(
     Browser* browser,
     std::unique_ptr<web_app::WebAppInstallInfo> web_app_info,
     const GURL& start_url) {
-  webapps::AppId app_id =
-      web_app::test::InstallWebApp(browser->profile(), std::move(web_app_info));
+  webapps::AppId app_id = web_app::test::InstallWebApp(
+      browser->profile(), std::move(web_app_info));
   content::TestNavigationObserver navigation_observer(start_url);
   navigation_observer.StartWatchingNewWebContents();
   Browser* app_browser =
@@ -105,6 +106,12 @@ WebAppFrameToolbarTestHelper::InstallAndLaunchIsolatedWebApp(
 
   SetViews(app_browser);
   return url_info;
+}
+
+void WebAppFrameToolbarTestHelper::LaunchWebAppBrowserAndWait(
+    Profile* profile,
+    const webapps::AppId& app_id) {
+  SetViews(web_app::LaunchWebAppBrowserAndWait(profile, app_id));
 }
 
 GURL WebAppFrameToolbarTestHelper::
@@ -192,19 +199,19 @@ GURL WebAppFrameToolbarTestHelper::LoadTestPageWithDataAndGetURL(
   return url;
 }
 
-base::Value::List WebAppFrameToolbarTestHelper::GetXYWidthHeightListValue(
+base::ListValue WebAppFrameToolbarTestHelper::GetXYWidthHeightListValue(
     content::WebContents* web_contents,
     const std::string& rect_value_list,
     const std::string& rect_var_name) {
   EXPECT_TRUE(ExecJs(web_contents->GetPrimaryMainFrame(), rect_value_list));
-  return EvalJs(web_contents, rect_var_name).ExtractList();
+  return EvalJs(web_contents, rect_var_name).TakeValue().TakeList();
 }
 
 gfx::Rect WebAppFrameToolbarTestHelper::GetXYWidthHeightRect(
     content::WebContents* web_contents,
     const std::string& rect_value_list,
     const std::string& rect_var_name) {
-  base::Value::List rect_list =
+  base::ListValue rect_list =
       GetXYWidthHeightListValue(web_contents, rect_value_list, rect_var_name);
   return gfx::Rect(rect_list[0].GetInt(), rect_list[1].GetInt(),
                    rect_list[2].GetInt(), rect_list[3].GetInt());
@@ -226,7 +233,7 @@ void WebAppFrameToolbarTestHelper::SetupGeometryChangeCallback(
 
 // TODO(crbug.com/40809857): Flaky.
 void WebAppFrameToolbarTestHelper::TestDraggableRegions() {
-  views::NonClientFrameView* frame_view =
+  views::FrameView* frame_view =
       browser_view()->GetWidget()->non_client_view()->frame_view();
 
   // Draggable regions take some time to initialize after opening and tests fail
@@ -332,9 +339,9 @@ void WebAppFrameToolbarTestHelper::SetOriginTextLabelForTesting(
 void WebAppFrameToolbarTestHelper::SetViews(Browser* app_browser) {
   app_browser_ = app_browser;
   browser_view_ = BrowserView::GetBrowserViewForBrowser(app_browser_);
-  views::NonClientFrameView* frame_view =
+  views::FrameView* frame_view =
       browser_view_->GetWidget()->non_client_view()->frame_view();
-  frame_view_ = static_cast<BrowserNonClientFrameView*>(frame_view);
+  frame_view_ = static_cast<BrowserFrameView*>(frame_view);
   root_view_ = browser_view_->GetWidget()->GetRootView();
 
   web_app_frame_toolbar_ = browser_view_->web_app_frame_toolbar_for_testing();

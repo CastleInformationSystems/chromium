@@ -26,6 +26,8 @@
 
 namespace blink {
 
+class SVGPoint;
+
 class SVGAnimateMotionElement final : public SVGAnimationElement {
   DEFINE_WRAPPERTYPEINFO();
 
@@ -34,6 +36,8 @@ class SVGAnimateMotionElement final : public SVGAnimationElement {
   ~SVGAnimateMotionElement() override;
 
   void ChildMPathChanged();
+
+  void Trace(Visitor*) const override;
 
  private:
   bool HasValidAnimation() const override;
@@ -44,18 +48,23 @@ class SVGAnimateMotionElement final : public SVGAnimationElement {
 
   SMILAnimationValue CreateAnimationValue() const override;
   void ClearAnimationValue() override;
-  bool CalculateToAtEndOfDurationValue(
-      const String& to_at_end_of_duration_string) override;
-  void CalculateFromAndToValues(const String& from_string,
+  void UpdateKeyframeValues(const Keyframe& keyframe) override;
+  bool CalculateFromAndToValues(const String& from_string,
                                 const String& to_string) override;
-  void CalculateFromAndByValues(const String& from_string,
+  bool CalculateFromAndByValues(const String& from_string,
                                 const String& by_string) override;
+  bool CalculateValues(const Vector<String>& values) override;
+  wtf_size_t ValuesCount() const override {
+    DCHECK_EQ(GetAnimationMode(), kValuesAnimation);
+    return values_.size();
+  }
   void CalculateAnimationValue(SMILAnimationValue&,
                                float percentage,
                                unsigned repeat_count) const override;
   void ApplyResultsToTarget(const SMILAnimationValue&) override;
-  float CalculateDistance(const String& from_string,
-                          const String& to_string) override;
+  float CalculateDistance(const Keyframe&) const override;
+  wtf_size_t DiscretePathKeyframeCount() const override;
+  bool CalculatePathValues() override;
 
   enum RotateMode { kRotateAngle, kRotateAuto, kRotateAutoReverse };
   RotateMode GetRotateMode() const;
@@ -65,12 +74,19 @@ class SVGAnimateMotionElement final : public SVGAnimationElement {
 
   // Note: we do not support percentage values for to/from coords as the spec
   // implies we should (opera doesn't either)
-  gfx::PointF from_point_;
-  gfx::PointF to_point_;
-  gfx::PointF to_point_at_end_of_duration_;
+  Member<SVGPoint> from_point_;
+  Member<SVGPoint> to_point_;
+
+  HeapVector<Member<SVGPoint>> values_;
 
   Path path_;
   Path animation_path_;
+
+  // Cached path segment points for discrete calcMode, computed once in
+  // `CalculatePathValues()` to avoid per-frame path walks.
+  Vector<gfx::PointF> discrete_points_;
+  // Index into `discrete_points_`, set by `UpdateKeyframeValues()`.
+  wtf_size_t discrete_path_index_ = 0;
 };
 
 }  // namespace blink

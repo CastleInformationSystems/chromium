@@ -6,52 +6,45 @@
 
 #include <algorithm>
 
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/immediate_crash.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
+#include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sharing/click_to_call/click_to_call_ui_controller.h"
-#include "chrome/browser/sharing/sms/sms_remote_fetcher_ui_controller.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/autofill/address_bubbles_icon_view.h"
 #include "chrome/browser/ui/views/autofill/payments/filled_card_information_icon_view.h"
-#include "chrome/browser/ui/views/autofill/payments/local_card_migration_icon_view.h"
 #include "chrome/browser/ui/views/autofill/payments/mandatory_reauth_icon_view.h"
-#include "chrome/browser/ui/views/autofill/payments/offer_notification_icon_view.h"
 #include "chrome/browser/ui/views/autofill/payments/save_payment_icon_view.h"
 #include "chrome/browser/ui/views/autofill/payments/virtual_card_enroll_icon_view.h"
-#include "chrome/browser/ui/views/commerce/discounts_icon_view.h"
-#include "chrome/browser/ui/views/commerce/price_insights_icon_view.h"
-#include "chrome/browser/ui/views/commerce/price_tracking_icon_view.h"
-#include "chrome/browser/ui/views/commerce/product_specifications_icon_view.h"
 #include "chrome/browser/ui/views/file_system_access/file_system_access_icon_view.h"
+#include "chrome/browser/ui/views/location_bar/ai_mode_page_action_icon_view.h"
 #include "chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_icon_view.h"
 #include "chrome/browser/ui/views/location_bar/find_bar_icon.h"
 #include "chrome/browser/ui/views/location_bar/intent_picker_view.h"
-#include "chrome/browser/ui/views/location_bar/lens_overlay_page_action_icon_view.h"
+#include "chrome/browser/ui/views/location_bar/lens_overlay_homework_page_action_icon_view.h"
 #include "chrome/browser/ui/views/location_bar/star_view.h"
 #include "chrome/browser/ui/views/location_bar/zoom_bubble_view.h"
 #include "chrome/browser/ui/views/optimization_guide/optimization_guide_icon_view.h"
+#include "chrome/browser/ui/views/page_action/collaboration_messaging_page_action_icon_view.h"
 #include "chrome/browser/ui/views/page_action/page_action_icon_container.h"
 #include "chrome/browser/ui/views/page_action/page_action_icon_params.h"
-#include "chrome/browser/ui/views/page_action/pwa_install_view.h"
 #include "chrome/browser/ui/views/page_action/zoom_view.h"
 #include "chrome/browser/ui/views/passwords/manage_passwords_icon_views.h"
-#include "chrome/browser/ui/views/passwords/password_change/password_change_icon_views.h"
-#include "chrome/browser/ui/views/performance_controls/memory_saver_chip_view.h"
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/ui/views/rag_ingestion/rag_ingestion_page_action_icon_view.h"
+#endif
 #include "chrome/browser/ui/views/sharing/sharing_dialog_view.h"
 #include "chrome/browser/ui/views/sharing/sharing_icon_view.h"
 #include "chrome/browser/ui/views/sharing_hub/sharing_hub_icon_view.h"
-#include "chrome/browser/ui/views/tabs/collaboration_messaging_page_action_icon_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_icon_container_view.h"
-#include "chrome/browser/ui/views/translate/translate_icon_view.h"
 #include "chrome/common/chrome_features.h"
 #include "components/content_settings/core/common/features.h"
 #include "components/omnibox/browser/omnibox_prefs.h"
@@ -61,14 +54,6 @@
 #include "ui/views/layout/box_layout.h"
 
 namespace {
-
-static constexpr std::array<PageActionIconType, 4> kMigratedPageActionTypes = {
-    PageActionIconType::kLensOverlay,
-    PageActionIconType::kMemorySaver,
-    PageActionIconType::kTranslate,
-    PageActionIconType::kIntentPicker,
-
-};
 
 void RecordCTRMetrics(const char* name, PageActionCTREvent event) {
   base::UmaHistogramEnumeration(
@@ -115,18 +100,10 @@ void PageActionIconController::Init(const PageActionIconParams& params,
   for (PageActionIconType type : params.types_enabled) {
     // When the page action migration is enabled, the new
     // PageActionContainerView will contain the migrated page action icon.
-    if (base::FeatureList::IsEnabled(features::kPageActionsMigration)) {
-      if (base::Contains(kMigratedPageActionTypes, type)) {
-        continue;
-      }
+    if (IsPageActionMigrated(type)) {
+      continue;
     }
     switch (type) {
-      case PageActionIconType::kPaymentsOfferNotification:
-        add_page_action_icon(
-            type, std::make_unique<autofill::OfferNotificationIconView>(
-                      params.command_updater, params.icon_label_bubble_delegate,
-                      params.page_action_icon_delegate));
-        break;
       case PageActionIconType::kBookmarkStar:
         add_page_action_icon(type, std::make_unique<StarView>(
                                        params.command_updater, params.browser,
@@ -152,22 +129,11 @@ void PageActionIconController::Init(const PageActionIconParams& params,
                       params.browser, params.icon_label_bubble_delegate,
                       params.page_action_icon_delegate));
         break;
-      case PageActionIconType::kDiscounts:
-        add_page_action_icon(type, std::make_unique<DiscountsIconView>(
-                                       params.icon_label_bubble_delegate,
-                                       params.page_action_icon_delegate));
-        break;
       case PageActionIconType::kFind:
         add_page_action_icon(
             type, std::make_unique<FindBarIcon>(
                       params.browser, params.icon_label_bubble_delegate,
                       params.page_action_icon_delegate));
-        break;
-      case PageActionIconType::kMemorySaver:
-        add_page_action_icon(type, std::make_unique<MemorySaverChipView>(
-                                       params.command_updater, params.browser,
-                                       params.icon_label_bubble_delegate,
-                                       params.page_action_icon_delegate));
         break;
       case PageActionIconType::kIntentPicker:
         add_page_action_icon(
@@ -175,23 +141,10 @@ void PageActionIconController::Init(const PageActionIconParams& params,
                       params.browser, params.icon_label_bubble_delegate,
                       params.page_action_icon_delegate));
         break;
-      case PageActionIconType::kLocalCardMigration:
-        add_page_action_icon(
-            type, std::make_unique<autofill::LocalCardMigrationIconView>(
-                      params.command_updater, params.icon_label_bubble_delegate,
-                      params.page_action_icon_delegate));
-        break;
       case PageActionIconType::kManagePasswords:
         DCHECK(params.command_updater);
         add_page_action_icon(
             type, std::make_unique<ManagePasswordsIconViews>(
-                      params.command_updater, params.icon_label_bubble_delegate,
-                      params.page_action_icon_delegate, params.browser));
-        break;
-      case PageActionIconType::kChangePassword:
-        DCHECK(params.command_updater);
-        add_page_action_icon(
-            type, std::make_unique<PasswordChangeIconViews>(
                       params.command_updater, params.icon_label_bubble_delegate,
                       params.page_action_icon_delegate, params.browser));
         break;
@@ -206,36 +159,19 @@ void PageActionIconController::Init(const PageActionIconParams& params,
                                        params.icon_label_bubble_delegate,
                                        params.page_action_icon_delegate));
         break;
-      case PageActionIconType::kPriceInsights:
-        add_page_action_icon(type, std::make_unique<PriceInsightsIconView>(
-                                       params.icon_label_bubble_delegate,
-                                       params.page_action_icon_delegate,
-                                       params.browser->profile()));
-        break;
-      case PageActionIconType::kPriceTracking:
-        add_page_action_icon(
-            type, std::make_unique<PriceTrackingIconView>(
-                      params.icon_label_bubble_delegate,
-                      params.page_action_icon_delegate, params.browser));
-        break;
-      case PageActionIconType::kProductSpecifications:
-        add_page_action_icon(
-            type, std::make_unique<ProductSpecificationsIconView>(
-                      params.icon_label_bubble_delegate,
-                      params.page_action_icon_delegate, params.browser));
-        break;
-      case PageActionIconType::kPwaInstall:
-        DCHECK(params.command_updater);
-        add_page_action_icon(
-            type, std::make_unique<PwaInstallView>(
-                      params.command_updater, params.icon_label_bubble_delegate,
-                      params.page_action_icon_delegate, params.browser));
-        break;
       case PageActionIconType::kAutofillAddress:
         add_page_action_icon(
             type, std::make_unique<autofill::AddressBubblesIconView>(
                       params.command_updater, params.icon_label_bubble_delegate,
                       params.page_action_icon_delegate));
+        break;
+      case PageActionIconType::kRagIngestion:
+#if !BUILDFLAG(IS_ANDROID)
+        add_page_action_icon(
+            type, std::make_unique<RagIngestionPageActionIconView>(
+                      params.command_updater, params.icon_label_bubble_delegate,
+                      params.page_action_icon_delegate));
+#endif
         break;
       case PageActionIconType::kSaveCard:
         add_page_action_icon(
@@ -257,26 +193,6 @@ void PageActionIconController::Init(const PageActionIconParams& params,
                       params.command_updater, params.icon_label_bubble_delegate,
                       params.page_action_icon_delegate));
         break;
-      case PageActionIconType::kSmsRemoteFetcher:
-        add_page_action_icon(
-            type,
-            std::make_unique<SharingIconView>(
-                params.icon_label_bubble_delegate,
-                params.page_action_icon_delegate,
-                base::BindRepeating([](content::WebContents* contents) {
-                  return static_cast<SharingUiController*>(
-                      SmsRemoteFetcherUiController::GetOrCreateFromWebContents(
-                          contents));
-                }),
-                base::BindRepeating(SharingDialogView::GetAsBubble)));
-        break;
-      case PageActionIconType::kTranslate:
-        DCHECK(params.command_updater);
-        add_page_action_icon(
-            type, std::make_unique<TranslateIconView>(
-                      params.command_updater, params.icon_label_bubble_delegate,
-                      params.page_action_icon_delegate, params.browser));
-        break;
       case PageActionIconType::kVirtualCardEnroll:
         add_page_action_icon(
             type, std::make_unique<autofill::VirtualCardEnrollIconView>(
@@ -294,11 +210,17 @@ void PageActionIconController::Init(const PageActionIconParams& params,
             type, std::make_unique<ZoomView>(params.icon_label_bubble_delegate,
                                              params.page_action_icon_delegate));
         break;
-      case PageActionIconType::kLensOverlay:
+      case PageActionIconType::kAiMode:
         add_page_action_icon(
-            type, std::make_unique<LensOverlayPageActionIconView>(
-                      params.browser, params.icon_label_bubble_delegate,
-                      params.page_action_icon_delegate));
+            type, std::make_unique<AiModePageActionIconView>(
+                      params.icon_label_bubble_delegate,
+                      params.page_action_icon_delegate, params.browser));
+        break;
+      case PageActionIconType::kLensOverlayHomework:
+        add_page_action_icon(
+            type, std::make_unique<LensOverlayHomeworkPageActionIconView>(
+                      params.icon_label_bubble_delegate,
+                      params.page_action_icon_delegate, params.browser));
         break;
       case PageActionIconType::kOptimizationGuide:
         add_page_action_icon(
@@ -312,6 +234,8 @@ void PageActionIconController::Init(const PageActionIconParams& params,
                       params.browser, params.icon_label_bubble_delegate,
                       params.page_action_icon_delegate));
         break;
+      default:
+        NOTREACHED();
     }
   }
 
@@ -334,7 +258,7 @@ PageActionIconView* PageActionIconController::GetIconView(
 }
 
 PageActionIconType PageActionIconController::GetIconType(
-    PageActionIconView* view) {
+    const PageActionIconView* view) const {
   for (auto& page_action : page_action_icon_views_) {
     if (page_action.second == view) {
       return page_action.first;
@@ -365,22 +289,6 @@ bool PageActionIconController::IsAnyIconVisible() const {
   });
 }
 
-bool PageActionIconController::ActivateFirstInactiveBubbleForAccessibility() {
-  for (auto icon_item : page_action_icon_views_) {
-    auto* icon = icon_item.second.get();
-    if (!icon->GetVisible() || !icon->GetBubble()) {
-      continue;
-    }
-
-    views::Widget* widget = icon->GetBubble()->GetWidget();
-    if (widget && widget->IsVisible() && !widget->IsActive()) {
-      widget->Show();
-      return true;
-    }
-  }
-  return false;
-}
-
 void PageActionIconController::SetIconColor(SkColor icon_color) {
   for (auto icon_item : page_action_icon_views_) {
     icon_item.second->SetIconColor(icon_color);
@@ -406,7 +314,8 @@ void PageActionIconController::OnPageActionIconViewShown(
   }
   std::vector<raw_ptr<PageActionIconView, VectorExperimental>>
       excluded_actions_on_page = page_actions_excluded_from_logging_[url];
-  if (!view->ephemeral() || base::Contains(excluded_actions_on_page, view)) {
+  if (!view->ephemeral() ||
+      std::ranges::contains(excluded_actions_on_page, view)) {
     return;
   }
   RecordOverallMetrics();
@@ -479,7 +388,7 @@ void PageActionIconController::RecordMetricsOnURLChange(GURL url) {
   RecordOverallMetrics();
   for (auto icon_item : page_action_icon_views_) {
     if (!icon_item.second->ephemeral() || !icon_item.second->GetVisible() ||
-        base::Contains(excluded_actions_on_page, icon_item.second)) {
+        std::ranges::contains(excluded_actions_on_page, icon_item.second)) {
       continue;
     }
     RecordIndividualMetrics(icon_item.first, icon_item.second);
@@ -516,6 +425,12 @@ void PageActionIconController::RecordOverallMetrics() {
 void PageActionIconController::RecordIndividualMetrics(
     PageActionIconType type,
     PageActionIconView* view) const {
+  if (base::FeatureList::IsEnabled(features::kPageActionsMigration)) {
+    // The page action with type `type` has been migrated and associated metrics
+    // will be recorded in the new framework.
+    return;
+  }
+
   CHECK(view->ephemeral());
   base::UmaHistogramEnumeration("PageActionController.Icon.CTR2",
                                 PageActionCTREvent::kShown);

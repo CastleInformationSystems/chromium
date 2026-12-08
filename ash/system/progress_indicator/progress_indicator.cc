@@ -13,6 +13,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "third_party/skia/include/core/SkPath.h"
+#include "third_party/skia/include/core/SkPathBuilder.h"
 #include "third_party/skia/include/core/SkPathMeasure.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/compositor/layer.h"
@@ -46,10 +47,10 @@ SkPath CreatePathSegment(const SkPath& path, float start, float end) {
   start *= measure.getLength();
   end *= measure.getLength();
 
-  SkPath path_segment;
+  SkPathBuilder path_segment;
   measure.getSegment(start, end, &path_segment, /*start_with_move_to=*/true);
 
-  return path_segment;
+  return path_segment.detach();
 }
 
 // Returns a rounded rect path from the specified `rect` and `corner_radius`.
@@ -83,14 +84,15 @@ SkPath CreateRoundedRectPath(const gfx::RectF& rect, float corner_radius) {
   top_left_end.offset(corner_radius, 0.f);
 
   // Build path in the order specified above.
-  return SkPath()
+  return SkPathBuilder()
       .moveTo(top_center)
       .arcTo(top_right, top_right_end, corner_radius)
       .arcTo(bottom_right, bottom_right_end, corner_radius)
       .arcTo(bottom_left, bottom_left_end, corner_radius)
       .arcTo(top_left, top_left_end, corner_radius)
       .close()
-      .offset(rect.x(), rect.y());
+      .offset(rect.x(), rect.y())
+      .detach();
 }
 
 // Returns the size for the inner icon given `layer` dimensions.
@@ -537,8 +539,10 @@ void ProgressIndicator::OnPaintLayer(const ui::PaintContext& context) {
     // If `start` > `end`, join two path segments as a single path and use that
     // to draw the progress ring. This works around limitations of
     // `SkPathMeasure` which require that `start` be <= `end`.
-    SkPath joined_path(CreatePathSegment(path, start, 1.0f));
-    joined_path.addPath(CreatePathSegment(path, 0.f, end));
+    const SkPath joined_path =
+        SkPathBuilder(CreatePathSegment(path, start, 1.0f))
+            .addPath(CreatePathSegment(path, 0.f, end))
+            .detach();
     canvas->DrawPath(joined_path, flags);
   }
 

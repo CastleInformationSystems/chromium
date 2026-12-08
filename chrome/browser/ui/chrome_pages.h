@@ -46,37 +46,39 @@ enum class AppSettingsPageEntryPoint;
 #endif
 
 class Browser;
+class BrowserWindowInterface;
 class Profile;
 
 namespace chrome {
 
 // Sources of requests to show the help tab.
-enum HelpSource {
+enum class HelpSource {
   // Keyboard accelerators.
-  HELP_SOURCE_KEYBOARD,
+  kKeyboard,
 
   // Menus (e.g. app menu or Chrome OS system menu).
-  HELP_SOURCE_MENU,
+  kMenu,
 
   // WebHID help center article.
-  HELP_SOURCE_WEBHID,
+  kWebHID,
 
   // WebUI (the "About" page).
-  HELP_SOURCE_WEBUI,
+  kWebUI,
 
 #if BUILDFLAG(IS_CHROMEOS)
   // WebUI (the OS "About" page).
-  HELP_SOURCE_WEBUI_CHROME_OS,
+  kWebUIChromeOS,
 #endif
 
   // WebUSB help center article.
-  HELP_SOURCE_WEBUSB,
+  kWebUSD,
 };
 
 void ShowBookmarkManager(Browser* browser);
 void ShowBookmarkManagerForNode(Browser* browser, int64_t node_id);
 void ShowHistory(Browser* browser, const std::string& host_name);
 void ShowHistory(Browser* browser);
+void ShowHistorySubPage(Browser* browser, std::string_view sub_page);
 void ShowDownloads(Browser* browser);
 void ShowExtensions(Browser* browser,
                     const std::string& extension_to_highlight = std::string());
@@ -93,6 +95,9 @@ void ShowSlow(Browser* browser);
 
 // Constructs a settings GURL for the specified |sub_page|.
 GURL GetSettingsUrl(std::string_view sub_page);
+
+// Constructs a history GURL for the specified `sub_page`.
+GURL GetHistoryUrl(std::string_view sub_page);
 
 // Returns true if |browser| is a trusted popup window containing a page with
 // matching |scheme| (or any trusted popup if |scheme| is empty).
@@ -123,7 +128,8 @@ void ShowContentSettings(Browser* browser,
 void ShowSettingsSubPageInTabbedBrowser(Browser* browser,
                                         std::string_view sub_page);
 void ShowClearBrowsingDataDialog(Browser* browser);
-void ShowPasswordManager(Browser* browser);
+void ShowPasswordManager(BrowserWindowInterface* bwi);
+void ShowPasswordManagerSettings(BrowserWindowInterface* bwi);
 void ShowPasswordDetailsPage(Browser* browser,
                              const std::string& password_domain_name);
 void ShowPasswordCheck(Browser* browser);
@@ -137,11 +143,17 @@ void ShowSearchEngineSettings(Browser* browser);
 void ShowWebStore(Browser* browser, std::string_view utm_source_value);
 void ShowPrivacySandboxSettings(Browser* browser);
 void ShowPrivacySandboxAdMeasurementSettings(Browser* browser);
-void ShowAddresses(Browser* browser);
-void ShowPaymentMethods(Browser* browser);
+void ShowAddresses(BrowserWindowInterface* bwi);
+void ShowPaymentMethods(BrowserWindowInterface* bwi);
+void ShowContactInfo(BrowserWindowInterface* bwi);
+void ShowIdentityDocs(BrowserWindowInterface* bwi);
+void ShowTravel(BrowserWindowInterface* bwi);
 void ShowAllSitesSettingsFilteredByRwsOwner(
     Browser* browser,
     const std::string& rws_owner_host_name);
+
+// Shows all recent shared tab group activities.
+void ShowSharedTabGroupActivity(Profile* profile);
 
 // Shows the enterprise management info page in a browser tab.
 void ShowEnterpriseManagementPageInTabbedBrowser(Browser* browser);
@@ -150,28 +162,6 @@ void ShowEnterpriseManagementPageInTabbedBrowser(Browser* browser);
 void ShowAppManagementPage(Profile* profile,
                            const std::string& app_id,
                            ash::settings::AppManagementEntryPoint entry_point);
-
-void ShowGraduationApp(Profile* profile);
-
-// Constructs an OS settings GURL for the specified `sub_page`.
-GURL GetOSSettingsUrl(std::string_view sub_page);
-
-void ShowPrintManagementApp(Profile* profile);
-
-void ShowConnectivityDiagnosticsApp(Profile* profile);
-
-void ShowScanningApp(Profile* profile);
-
-void ShowDiagnosticsApp(Profile* profile);
-
-void ShowFirmwareUpdatesApp(Profile* profile);
-
-void ShowShortcutCustomizationApp(Profile* profile);
-// The `action` and `category` will be appended the app URL in the following
-// format: url?action={action}&category={category}.
-void ShowShortcutCustomizationApp(Profile* profile,
-                                  const std::string& action,
-                                  const std::string& category);
 #endif
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
@@ -183,8 +173,6 @@ void ShowWebAppSettings(Profile* profile,
                         const std::string& app_id,
                         web_app::AppSettingsPageEntryPoint entry_point);
 #endif
-
-void ShowAllComparisonTables(Browser* browser);
 
 }  // namespace chrome
 

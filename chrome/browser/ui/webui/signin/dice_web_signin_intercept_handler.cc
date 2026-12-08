@@ -13,6 +13,7 @@
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/browser_management/management_identity.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
@@ -30,8 +31,8 @@
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_capabilities.h"
 #include "components/signin/public/identity_manager/account_info.h"
-#include "components/signin/public/identity_manager/signin_constants.h"
-#include "components/supervised_user/core/common/features.h"
+#include "components/signin/public/identity_manager/tribool.h"
+#include "components/sync/base/features.h"
 #include "content/public/browser/web_ui.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -41,21 +42,12 @@
 #include "ui/gfx/image/image.h"
 #include "url/gurl.h"
 
-using signin::constants::kNoHostedDomainFound;
-
 namespace {
 
-BASE_FEATURE(kSigninInterceptSimpleButtons,
-             "SigninInterceptSimpleButtons",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kSigninInterceptSimpleButtons, base::FEATURE_ENABLED_BY_DEFAULT);
 
 constexpr char kEnterprizeBadgeSource[] = "cr:domain";
 constexpr char kSupervisedBadgeSource[] = "cr:kite";
-
-// Returns true if the account is managed (aka Enterprise, or Dasher).
-bool IsManaged(const AccountInfo& info) {
-  return info.hosted_domain != kNoHostedDomainFound;
-}
 
 // Returns true if the account capabilities are marked as supervised.
 bool IsSupervisedUser(const AccountCapabilities& capabilities) {
@@ -73,15 +65,13 @@ SkColor GetProfileHighlightColor(Profile* profile) {
   return entry->GetProfileThemeColors().profile_highlight_color;
 }
 
-base::Value::Dict GetAccountInfoValue(const AccountInfo& info) {
-  base::Value::Dict account_info_value;
+base::DictValue GetAccountInfoValue(const AccountInfo& info) {
+  base::DictValue account_info_value;
   std::string_view avatar_badge = "";
   std::string avatar_badge_alt_text = "";
-  if (IsManaged(info)) {
+  if (info.IsManaged() == signin::Tribool::kTrue) {
     avatar_badge = kEnterprizeBadgeSource;
-  } else if (IsSupervisedUser(info.capabilities) &&
-             base::FeatureList::IsEnabled(
-                 supervised_user::kShowKiteForSupervisedUsers)) {
+  } else if (IsSupervisedUser(info.capabilities)) {
     avatar_badge = kSupervisedBadgeSource;
     avatar_badge_alt_text =
         l10n_util::GetStringUTF8(IDS_MANAGED_BY_PARENT_A11Y);
@@ -179,33 +169,35 @@ const AccountInfo& DiceWebSigninInterceptHandler::intercepted_account() {
   return bubble_parameters_.intercepted_account;
 }
 
-void DiceWebSigninInterceptHandler::HandleAccept(
-    const base::Value::List& args) {
+void DiceWebSigninInterceptHandler::HandleAccept(const base::ListValue& args) {
   if (completion_callback_) {
     std::move(completion_callback_).Run(SigninInterceptionUserChoice::kAccept);
   }
 }
 
-void DiceWebSigninInterceptHandler::HandleCancel(
-    const base::Value::List& args) {
+void DiceWebSigninInterceptHandler::HandleCancel(const base::ListValue& args) {
   if (completion_callback_) {
     std::move(completion_callback_).Run(SigninInterceptionUserChoice::kDecline);
   }
 }
 
 void DiceWebSigninInterceptHandler::HandlePageLoaded(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   AllowJavascript();
 
   UpdateExtendedAccountsInfo();
 
-  // If there is no extended info for the primary account, populate with
-  // reasonable defaults.
-  if (primary_account().hosted_domain.empty()) {
-    bubble_parameters_.primary_account.hosted_domain = kNoHostedDomainFound;
-  }
-  if (primary_account().given_name.empty()) {
-    bubble_parameters_.primary_account.given_name = primary_account().email;
+  if (!bubble_parameters_.primary_account.IsEmpty()) {
+    // If there is no extended info for the primary account, populate with
+    // reasonable defaults (unless it's empty).
+    AccountInfo::Builder builder(bubble_parameters_.primary_account);
+    if (!primary_account().GetHostedDomain().has_value()) {
+      builder.SetHostedDomain(std::string());
+    }
+    if (!primary_account().GetGivenName().has_value()) {
+      builder.SetGivenName(primary_account().GetEmail());
+    }
+    bubble_parameters_.primary_account = builder.Build();
   }
 
   DCHECK(!args.empty());
@@ -214,7 +206,7 @@ void DiceWebSigninInterceptHandler::HandlePageLoaded(
 }
 
 void DiceWebSigninInterceptHandler::HandleChromeSigninPageLoaded(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   AllowJavascript();
 
   // Image might not be loaded yet.
@@ -227,7 +219,7 @@ void DiceWebSigninInterceptHandler::HandleChromeSigninPageLoaded(
 }
 
 void DiceWebSigninInterceptHandler::HandleInitializedWithHeight(
-    const base::Value::List& args) {
+    const base::ListValue& args) {
   AllowJavascript();
   CHECK_EQ(1u, args.size());
   int height = args[0].GetInt();
@@ -256,22 +248,21 @@ void DiceWebSigninInterceptHandler::UpdateExtendedAccountsInfo() {
   }
 }
 
-base::Value::Dict
+base::DictValue
 DiceWebSigninInterceptHandler::GetInterceptionChromeSigninParametersValue() {
-  base::Value::Dict parameters;
+  base::DictValue parameters;
   parameters.Set("title", GetChromeSigninTitle());
   parameters.Set("subtitle", GetChromeSigninSubtitle());
-  parameters.Set("email", intercepted_account().email);
-  parameters.Set("fullName", intercepted_account().full_name);
-  parameters.Set("givenName", intercepted_account().given_name);
+  parameters.Set("email", intercepted_account().GetEmail());
+  parameters.Set("fullName", intercepted_account().GetFullName().value_or(""));
+  parameters.Set("givenName",
+                 intercepted_account().GetGivenName().value_or(""));
   parameters.Set("pictureUrl",
                  signin::GetAccountPictureUrl(intercepted_account()));
 
   std::string managed_user_badge;
   std::string managed_user_badge_alt_text;
-  if (IsSupervisedUser(intercepted_account().capabilities) &&
-      base::FeatureList::IsEnabled(
-          supervised_user::kShowKiteForSupervisedUsers)) {
+  if (IsSupervisedUser(intercepted_account().GetAccountCapabilities())) {
     managed_user_badge = kSupervisedBadgeSource;
     managed_user_badge_alt_text =
         l10n_util::GetStringUTF8(IDS_MANAGED_BY_PARENT_A11Y);
@@ -281,9 +272,9 @@ DiceWebSigninInterceptHandler::GetInterceptionChromeSigninParametersValue() {
   return parameters;
 }
 
-base::Value::Dict
+base::DictValue
 DiceWebSigninInterceptHandler::GetInterceptionParametersValue() {
-  base::Value::Dict parameters;
+  base::DictValue parameters;
   parameters.Set("headerText", GetHeaderText());
   parameters.Set("bodyTitle", GetBodyTitle());
   parameters.Set("bodyText", GetBodyText());
@@ -335,7 +326,7 @@ bool DiceWebSigninInterceptHandler::ShouldShowManagedDeviceVersion() {
 std::string DiceWebSigninInterceptHandler::GetHeaderText() {
   return (bubble_parameters_.interception_type ==
           WebSigninInterceptor::SigninInterceptionType::kProfileSwitch)
-             ? intercepted_account().given_name
+             ? std::string(intercepted_account().GetGivenName().value_or(""))
              : std::string();
 }
 
@@ -343,10 +334,8 @@ std::string DiceWebSigninInterceptHandler::GetChromeSigninTitle() {
   // Set the title depending on whether the user is supervised. Note that
   // calling code waits for Account Capabilities to be fetched (with a timeout),
   // so Account Capabilities will be available for the vast majority of users.
-  if (base::FeatureList::IsEnabled(
-          supervised_user::kCustomProfileStringsForSupervisedUsers) &&
-      bubble_parameters_.intercepted_account.capabilities
-              .is_subject_to_parental_controls() == signin::Tribool::kTrue) {
+  if (bubble_parameters_.intercepted_account.GetAccountCapabilities()
+          .is_subject_to_parental_controls() == signin::Tribool::kTrue) {
     return l10n_util::GetStringUTF8(
         IDS_SIGNIN_DICE_WEB_INTERCEPT_BUBBLE_CHROME_SIGNIN_TITLE_SUPERVISED);
   }
@@ -358,15 +347,16 @@ std::string DiceWebSigninInterceptHandler::GetChromeSigninSubtitle() {
   // Set the subtitle depending on whether the user is supervised. Note that
   // calling code waits for Account Capabilities to be fetched (with a timeout),
   // so Account Capabilities will be available for the vast majority of users.
-  if (base::FeatureList::IsEnabled(
-          supervised_user::kCustomProfileStringsForSupervisedUsers) &&
-      intercepted_account().capabilities.is_subject_to_parental_controls() ==
-          signin::Tribool::kTrue) {
+  if (intercepted_account()
+          .GetAccountCapabilities()
+          .is_subject_to_parental_controls() == signin::Tribool::kTrue) {
     return l10n_util::GetStringUTF8(
         IDS_SIGNIN_DICE_WEB_INTERCEPT_BUBBLE_CHROME_SIGNIN_SUBTITLE_SUPERVISED);
   }
   return l10n_util::GetStringUTF8(
-      IDS_SIGNIN_DICE_WEB_INTERCEPT_BUBBLE_CHROME_SIGNIN_SUBTITLE);
+      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
+          ? IDS_SIGNIN_DICE_WEB_INTERCEPT_BUBBLE_CHROME_SIGNIN_SUBTITLE_WITH_BOOKMARKS
+          : IDS_SIGNIN_DICE_WEB_INTERCEPT_BUBBLE_CHROME_SIGNIN_SUBTITLE);
 }
 
 std::string DiceWebSigninInterceptHandler::GetBodyTitle() {
@@ -383,17 +373,16 @@ std::string DiceWebSigninInterceptHandler::GetBodyTitle() {
 std::string DiceWebSigninInterceptHandler::GetBodyText() {
   if (bubble_parameters_.interception_type ==
       WebSigninInterceptor::SigninInterceptionType::kProfileSwitch) {
-    if (base::FeatureList::IsEnabled(
-            supervised_user::kCustomProfileStringsForSupervisedUsers) &&
-        intercepted_account().capabilities.is_subject_to_parental_controls() ==
-            signin::Tribool::kTrue) {
+    if (intercepted_account()
+            .GetAccountCapabilities()
+            .is_subject_to_parental_controls() == signin::Tribool::kTrue) {
       return l10n_util::GetStringFUTF8(
           IDS_SIGNIN_DICE_WEB_INTERCEPT_SWITCH_BUBBLE_DESC_V2_SUPERVISED,
-          base::UTF8ToUTF16(intercepted_account().email));
+          base::UTF8ToUTF16(intercepted_account().GetEmail()));
     }
     return l10n_util::GetStringFUTF8(
         IDS_SIGNIN_DICE_WEB_INTERCEPT_SWITCH_BUBBLE_DESC_V2,
-        base::UTF8ToUTF16(intercepted_account().email));
+        base::UTF8ToUTF16(intercepted_account().GetEmail()));
   }
 
   CHECK(bubble_parameters_.interception_type ==
@@ -414,18 +403,17 @@ std::string DiceWebSigninInterceptHandler::GetBodyText() {
         IDS_SIGNIN_DICE_WEB_INTERCEPT_ENTERPRISE_BUBBLE_DESC_MANAGED_BY_TOKEN);
   }
 
-  if (base::FeatureList::IsEnabled(
-          supervised_user::kCustomProfileStringsForSupervisedUsers) &&
-      intercepted_account().capabilities.is_subject_to_parental_controls() ==
-          signin::Tribool::kTrue) {
+  if (intercepted_account()
+          .GetAccountCapabilities()
+          .is_subject_to_parental_controls() == signin::Tribool::kTrue) {
     return l10n_util::GetStringFUTF8(
         IDS_SIGNIN_DICE_WEB_INTERCEPT_CREATE_BUBBLE_DESC_SUPERVISED,
-        base::UTF8ToUTF16(intercepted_account().email));
+        base::UTF8ToUTF16(intercepted_account().GetEmail()));
   }
   return l10n_util::GetStringFUTF8(
       IDS_SIGNIN_DICE_WEB_INTERCEPT_CREATE_BUBBLE_DESC,
-      base::UTF8ToUTF16(primary_account().given_name),
-      base::UTF8ToUTF16(intercepted_account().email));
+      base::UTF8ToUTF16(primary_account().GetGivenName().value_or("")),
+      base::UTF8ToUTF16(intercepted_account().GetEmail()));
 }
 
 std::string DiceWebSigninInterceptHandler::GetConfirmButtonLabel() {
@@ -473,9 +461,13 @@ std::string DiceWebSigninInterceptHandler::GetManagedDisclaimerText() {
         base::ASCIIToUTF16(learn_more_url));
   }
 
-  std::string manager_domain = intercepted_account().IsManaged()
-                                   ? intercepted_account().hosted_domain
-                                   : std::string();
+  // TODO(crbug.com/425456152): Handle the flex org case when there is no
+  // hosted domain for managed accounts.
+  std::string manager_domain =
+      (intercepted_account().IsManaged() == signin::Tribool::kTrue &&
+       intercepted_account().GetHostedDomain().has_value())
+          ? std::string(*intercepted_account().GetHostedDomain())
+          : std::string();
   if (manager_domain.empty()) {
     manager_domain = GetDeviceManagerIdentity().value_or(std::string());
   }

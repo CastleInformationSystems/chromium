@@ -24,13 +24,15 @@
 #include "partition_alloc/page_allocator.h"  // nogncheck
 #endif
 
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_NACL)
+#if BUILDFLAG(IS_POSIX)
 // For madvise() which is available on all POSIX compatible systems.
 #include <sys/mman.h>
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
-#include "third_party/ashmem/ashmem.h"
+#include <linux/ashmem.h>
+
+#include "base/android/linker/ashmem.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -46,10 +48,8 @@
 #include "base/fuchsia/fuchsia_logging.h"
 #endif
 
-#if BUILDFLAG(ENABLE_BASE_TRACING)
-#include "base/trace_event/memory_allocator_dump.h"  // no-presubmit-check
-#include "base/trace_event/process_memory_dump.h"    // no-presubmit-check
-#endif  // BUILDFLAG(ENABLE_BASE_TRACING)
+#include "base/trace_event/memory_allocator_dump.h"
+#include "base/trace_event/process_memory_dump.h"
 
 namespace base {
 namespace {
@@ -134,15 +134,14 @@ size_t AlignToPageSize(size_t size) {
 
 #if BUILDFLAG(IS_ANDROID)
 bool UseAshmemUnpinningForDiscardableMemory() {
-  if (!ashmem_device_is_supported()) {
+  if (!AshmemDeviceIsSupported()) {
     return false;
   }
 
-  // If we are participating in the discardable memory backing trial, only
-  // enable ashmem unpinning when we are in the corresponding trial group.
   if (base::DiscardableMemoryBackingFieldTrialIsEnabled()) {
-    return base::GetDiscardableMemoryBackingFieldTrialGroup() ==
-           base::DiscardableMemoryTrialGroup::kAshmem;
+    // With the DiscardableMemoryTrial neither kEmulatedSharedMemory nor
+    // kMadvFree support unpinning.
+    return false;
   }
   return true;
 }
@@ -427,7 +426,7 @@ bool DiscardableSharedMemory::Purge(Time current_time) {
 // Note: this memory will not be accessed again.  The segment will be
 // freed asynchronously at a later time, so just do the best
 // immediately.
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_NACL)
+#if BUILDFLAG(IS_POSIX)
 // Linux and Android provide MADV_REMOVE which is preferred as it has a
 // behavior that can be verified in tests. Other POSIX flavors (MacOSX, BSDs),
 // provide MADV_FREE which has the same result but memory is purged lazily.
@@ -505,7 +504,6 @@ void DiscardableSharedMemory::CreateSharedMemoryOwnershipEdge(
     trace_event::ProcessMemoryDump* pmd,
     bool is_owned) const {
 // Memory dumps are only supported when tracing support is enabled,.
-#if BUILDFLAG(ENABLE_BASE_TRACING)
   auto* shared_memory_dump = SharedMemoryTracker::GetOrCreateSharedMemoryDump(
       shared_memory_mapping_, pmd);
   // TODO(ssid): Clean this by a new api to inherit size of parent dump once the
@@ -535,7 +533,6 @@ void DiscardableSharedMemory::CreateSharedMemoryOwnershipEdge(
     pmd->CreateSharedMemoryOwnershipEdge(local_segment_dump->guid(),
                                          shared_memory_guid, kImportance);
   }
-#endif  // BUILDFLAG(ENABLE_BASE_TRACING)
 }
 
 // static
@@ -547,7 +544,7 @@ DiscardableSharedMemory::LockResult DiscardableSharedMemory::LockPages(
   if (region.IsValid()) {
     if (UseAshmemUnpinningForDiscardableMemory()) {
       int pin_result =
-          ashmem_pin_region(region.GetPlatformHandle(), offset, length);
+          AshmemPinRegion(region.GetPlatformHandle(), offset, length);
       if (pin_result == ASHMEM_WAS_PURGED) {
         return PURGED;
       }
@@ -569,7 +566,7 @@ void DiscardableSharedMemory::UnlockPages(
   if (region.IsValid()) {
     if (UseAshmemUnpinningForDiscardableMemory()) {
       int unpin_result =
-          ashmem_unpin_region(region.GetPlatformHandle(), offset, length);
+          AshmemUnpinRegion(region.GetPlatformHandle(), offset, length);
       DCHECK_EQ(0, unpin_result);
     }
   }

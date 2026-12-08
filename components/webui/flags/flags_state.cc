@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "components/webui/flags/flags_state.h"
 
 #include <algorithm>
@@ -14,7 +9,7 @@
 #include <string_view>
 #include <utility>
 
-#include "base/containers/contains.h"
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/feature_list_buildflags.h"
@@ -22,9 +17,9 @@
 #include "base/logging.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/field_trial_params.h"
-#include "base/not_fatal_until.h"
 #include "base/stl_util.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_tokenizer.h"
 #include "base/strings/string_util.h"
 #include "base/strings/to_string.h"
@@ -72,7 +67,7 @@ const struct {
 
 // Adds a |StringValue| to |list| for each platform where |bitmask| indicates
 // whether the entry is available on that platform.
-void AddOsStrings(unsigned bitmask, base::Value::List* list) {
+void AddOsStrings(unsigned bitmask, base::ListValue* list) {
   for (const auto& entry : kBitsToOs) {
     if (bitmask & entry.bit) {
       list->Append(entry.name);
@@ -107,8 +102,9 @@ bool IsDefaultValue(const FeatureEntry& entry,
   NOTREACHED();
 }
 
-// Returns the Value::List representing the choice data in the specified entry.
-base::Value::List CreateOptionsData(
+// Returns the base::ListValue representing the choice data in the specified
+// entry.
+base::ListValue CreateOptionsData(
     const FeatureEntry& entry,
     const std::set<std::string>& enabled_entries) {
   DCHECK(entry.type == FeatureEntry::MULTI_VALUE ||
@@ -120,9 +116,9 @@ base::Value::List CreateOptionsData(
          entry.type == FeatureEntry::PLATFORM_FEATURE_NAME_WITH_PARAMS_VALUE
 #endif  // BUILDFLAG(IS_CHROMEOS)
   );
-  base::Value::List result;
+  base::ListValue result;
   for (int i = 0; i < entry.NumOptions(); ++i) {
-    base::Value::Dict dict;
+    base::DictValue dict;
     const std::string name = entry.NameForOption(i);
     dict.Set("internal_name", name);
     dict.Set("description", entry.DescriptionForOption(i));
@@ -211,7 +207,7 @@ std::string CombineAndSanitizeOriginLists(const std::string& value1,
   std::vector<std::string> origin_vector;
   for (const std::string& list : {value1, value2}) {
     for (const std::string& origin : TokenizeOriginList(list)) {
-      if (!base::Contains(seen_origins, origin)) {
+      if (!seen_origins.contains(origin)) {
         origin_vector.push_back(origin);
         seen_origins.insert(origin);
       }
@@ -377,7 +373,7 @@ void FlagsState::GetSwitchesAndFeaturesFromFlags(
 
   for (const std::string& entry_name : enabled_entries) {
     const auto& entry_it = name_to_switch_map.find(entry_name);
-    CHECK(entry_it != name_to_switch_map.end(), base::NotFatalUntil::M130);
+    CHECK(entry_it != name_to_switch_map.end());
 
     const SwitchEntry& entry = entry_it->second;
     if (!entry.switch_name.empty()) {
@@ -417,14 +413,16 @@ void FlagsState::SetFeatureEntryEnabled(FlagsStorage* flags_storage,
     if (internal_name != entry_name + "@0") {
       std::set<std::string> enabled_entries;
       GetSanitizedEnabledFlags(flags_storage, &enabled_entries);
+      std::set<std::string> prev_enabled_entries(enabled_entries);
       needs_restart_ |= enabled_entries.insert(internal_name).second;
-      SetFlags(flags_storage, enabled_entries);
+      SetFlags(flags_storage, enabled_entries, prev_enabled_entries);
     }
     return;
   }
 
   std::set<std::string> enabled_entries;
   GetSanitizedEnabledFlags(flags_storage, &enabled_entries);
+  std::set<std::string> prev_enabled_entries(enabled_entries);
 
   const FeatureEntry* e = FindFeatureEntryByName(internal_name);
   DCHECK(e);
@@ -474,7 +472,7 @@ void FlagsState::SetFeatureEntryEnabled(FlagsStorage* flags_storage,
     }
   }
 
-  SetFlags(flags_storage, enabled_entries);
+  SetFlags(flags_storage, enabled_entries, prev_enabled_entries);
 }
 
 void FlagsState::SetOriginListFlag(const std::string& internal_name,
@@ -490,7 +488,7 @@ void FlagsState::SetOriginListFlag(const std::string& internal_name,
 
   std::set<std::string> enabled_entries;
   GetSanitizedEnabledFlags(flags_storage, &enabled_entries);
-  const bool enabled = base::Contains(enabled_entries, entry->internal_name);
+  const bool enabled = enabled_entries.contains(entry->internal_name);
   if (enabled) {
     DidModifyOriginListFlag(*flags_storage, *entry);
   }
@@ -508,7 +506,7 @@ void FlagsState::SetStringFlag(const std::string& internal_name,
 
   std::set<std::string> enabled_entries;
   GetSanitizedEnabledFlags(flags_storage, &enabled_entries);
-  const bool enabled = base::Contains(enabled_entries, entry->internal_name);
+  const bool enabled = enabled_entries.contains(entry->internal_name);
   if (enabled) {
     DidModifyStringFlag(*flags_storage, *entry);
   }
@@ -517,8 +515,8 @@ void FlagsState::SetStringFlag(const std::string& internal_name,
 
 void FlagsState::RemoveFlagsSwitches(
     base::CommandLine::SwitchMap* switch_list) {
-  for (const auto& entry : flags_switches_) {
-    switch_list->erase(entry.first);
+  for (const auto& entry : modified_flag_switches_) {
+    switch_list->erase(entry);
   }
 
   // If feature entries were added to --enable-features= or --disable-features=
@@ -541,7 +539,7 @@ void FlagsState::RemoveFlagsSwitches(
     // For any featrue name in |features| that is not in |switch_added_values| -
     // i.e. it wasn't added by about_flags code, add it to |remaining_features|.
     for (const auto& feature : features) {
-      if (!base::Contains(switch_added_values, std::string(feature))) {
+      if (!switch_added_values.contains(std::string(feature))) {
         remaining_features.push_back(feature);
       }
     }
@@ -564,13 +562,16 @@ void FlagsState::RemoveFlagsSwitches(
 void FlagsState::ResetAllFlags(FlagsStorage* flags_storage) {
   needs_restart_ = true;
 
+  std::set<std::string> prev_enabled_entries;
+  GetSanitizedEnabledFlags(flags_storage, &prev_enabled_entries);
+
   std::set<std::string> no_entries;
-  SetFlags(flags_storage, no_entries);
+  SetFlags(flags_storage, no_entries, prev_enabled_entries);
 }
 
 void FlagsState::Reset() {
   needs_restart_ = false;
-  flags_switches_.clear();
+  modified_flag_switches_.clear();
   appended_switches_.clear();
 }
 
@@ -629,14 +630,12 @@ std::vector<std::string> FlagsState::RegisterEnabledFeatureVariationParameters(
 
           // The selected variation is non-default, collect its params & id.
 
-          for (int i = 0; i < variation->num_params; ++i) {
+          for (const auto& param : variation->params) {
             auto insert_result = params_by_trial_name[trial_name].insert(
-                std::make_pair(variation->params[i].param_name,
-                               variation->params[i].param_value));
+                std::make_pair(param.param_name, param.param_value));
             DCHECK(insert_result.second)
                 << "Multiple values for the same parameter '"
-                << variation->params[i].param_name
-                << "' are specified in chrome://flags!";
+                << param.param_name << "' are specified in chrome://flags!";
           }
           if (variation->variation_id) {
             variation_ids.push_back(variation->variation_id);
@@ -671,8 +670,8 @@ std::vector<std::string> FlagsState::RegisterEnabledFeatureVariationParameters(
 void FlagsState::GetFlagFeatureEntries(
     FlagsStorage* flags_storage,
     FlagAccess access,
-    base::Value::List& supported_entries,
-    base::Value::List& unsupported_entries,
+    base::ListValue& supported_entries,
+    base::ListValue& unsupported_entries,
     base::RepeatingCallback<bool(const FeatureEntry&)> skip_feature_entry) {
   DCHECK(flags_storage);
   std::set<std::string> enabled_entries;
@@ -685,12 +684,12 @@ void FlagsState::GetFlagFeatureEntries(
       continue;
     }
 
-    base::Value::Dict data;
+    base::DictValue data;
     data.Set("internal_name", entry.internal_name);
     data.Set("name", entry.visible_name);
     data.Set("description", entry.visible_description);
 
-    base::Value::List supported_platforms;
+    base::ListValue supported_platforms;
     AddOsStrings(entry.supported_platforms, &supported_platforms);
     data.Set("supported_platforms", std::move(supported_platforms));
     // True if the switch is not currently passed.
@@ -698,7 +697,7 @@ void FlagsState::GetFlagFeatureEntries(
     data.Set("is_default", is_default_value);
 
     if (!entry.links.empty()) {
-      base::Value::List links;
+      base::ListValue links;
       for (auto* link : entry.links) {
         links.Append(link);
       }
@@ -793,7 +792,7 @@ void FlagsState::AddSwitchMapping(
     const std::string& switch_name,
     const std::string& switch_value,
     std::map<std::string, SwitchEntry>* name_to_switch_map) const {
-  DCHECK(!base::Contains(*name_to_switch_map, key));
+  DCHECK(!name_to_switch_map->contains(key));
 
   SwitchEntry* entry = &(*name_to_switch_map)[key];
   entry->switch_name = switch_name;
@@ -806,7 +805,7 @@ void FlagsState::AddFeatureMapping(
     bool feature_state,
     const std::string& variation_id,
     std::map<std::string, SwitchEntry>* name_to_switch_map) const {
-  DCHECK(!base::Contains(*name_to_switch_map, key));
+  DCHECK(!name_to_switch_map->contains(key));
 
   SwitchEntry* entry = &(*name_to_switch_map)[key];
   entry->feature_name = feature_name;
@@ -824,7 +823,7 @@ void FlagsState::AddSwitchesToCommandLine(
   std::map<std::string, bool> feature_switches;
   if (sentinels == kAddSentinels) {
     command_line->AppendSwitch(switches::kFlagSwitchesBegin);
-    flags_switches_[switches::kFlagSwitchesBegin] = std::string();
+    modified_flag_switches_.insert(switches::kFlagSwitchesBegin);
   }
 
   std::vector<std::string> variation_ids;
@@ -842,8 +841,23 @@ void FlagsState::AddSwitchesToCommandLine(
         variation_ids.push_back(entry.variation_id);
       }
     } else if (!entry.switch_name.empty()) {
-      command_line->AppendSwitchASCII(entry.switch_name, entry.switch_value);
-      flags_switches_[entry.switch_name] = entry.switch_value;
+      if (entry.switch_name == enable_features_flag_name ||
+          entry.switch_name == disable_features_flag_name) {
+        // Make sure we don't overwrite the existing `enable_features_flag_name`
+        // or `disable_features_flag_name` switch.
+        const bool feature_state =
+            entry.switch_name == enable_features_flag_name;
+        std::map<std::string, bool> features;
+        for (std::string_view feature :
+             base::FeatureList::SplitFeatureListString(entry.switch_value)) {
+          features[std::string(feature)] = feature_state;
+        }
+        MergeFeatureCommandLineSwitch(features, entry.switch_name.c_str(),
+                                      feature_state, command_line);
+      } else {
+        command_line->AppendSwitchASCII(entry.switch_name, entry.switch_value);
+        modified_flag_switches_.insert(entry.switch_name);
+      }
     }
     // If an entry doesn't match either of the above, then it is likely the
     // default entry for a FEATURE_VALUE entry. Safe to ignore.
@@ -861,7 +875,7 @@ void FlagsState::AddSwitchesToCommandLine(
 
   if (sentinels == kAddSentinels) {
     command_line->AppendSwitch(switches::kFlagSwitchesEnd);
-    flags_switches_[switches::kFlagSwitchesEnd] = std::string();
+    modified_flag_switches_.insert(switches::kFlagSwitchesEnd);
   }
 }
 
@@ -875,11 +889,11 @@ void FlagsState::MergeFeatureCommandLineSwitch(
   std::vector<std::string_view> features =
       base::FeatureList::SplitFeatureListString(original_switch_value);
   // Only add features that don't already exist in the lists.
-  // Note: The base::Contains() call results in O(n^2) performance, but in
-  // practice n should be very small.
+  // Note: The std::ranges::contains() call results in O(n^2) performance, but
+  // in practice n should be very small.
   for (const auto& entry : feature_switches) {
     if (entry.second == feature_state &&
-        !base::Contains(features, entry.first)) {
+        !std::ranges::contains(features, entry.first)) {
       features.push_back(entry.first);
       appended_switches_[switch_name].insert(entry.first);
     }
@@ -938,7 +952,7 @@ void FlagsState::GetSanitizedEnabledFlags(FlagsStorage* flags_storage,
   std::set<std::string> new_enabled_entries =
       SanitizeList(flags_storage, enabled_entries, -1);
   if (new_enabled_entries.size() != enabled_entries.size()) {
-    SetFlags(flags_storage, new_enabled_entries);
+    SetFlags(flags_storage, new_enabled_entries, enabled_entries);
   }
   result->swap(new_enabled_entries);
 }
@@ -1051,11 +1065,11 @@ void FlagsState::GenerateFlagsToSwitchesMapping(
             std::string variation_id;
             if (variation) {
               feature_name.append(":");
-              for (int i = 0; i < variation->num_params; ++i) {
+              for (const auto& param : variation->params) {
                 std::string param_name =
-                    variations::EscapeValue(variation->params[i].param_name);
+                    variations::EscapeValue(param.param_name);
                 std::string param_value =
-                    variations::EscapeValue(variation->params[i].param_value);
+                    variations::EscapeValue(param.param_value);
                 params_value.push_back(
                     param_name.append("/").append(param_value));
               }
@@ -1104,9 +1118,11 @@ bool FlagsState::IsSupportedFeature(const FlagsStorage* storage,
   return false;
 }
 
-void FlagsState::SetFlags(FlagsStorage* flags_storage,
-                          const std::set<std::string>& flags) const {
-  flags_storage->SetFlags(flags);
+void FlagsState::SetFlags(
+    FlagsStorage* flags_storage,
+    const std::set<std::string>& enabled_flags,
+    const std::set<std::string>& prev_enabled_flags) const {
+  flags_storage->SetFlags(enabled_flags);
 
 #if BUILDFLAG(IS_ANDROID)
   // feature name -> feature value
@@ -1117,11 +1133,13 @@ void FlagsState::SetFlags(FlagsStorage* flags_storage,
   std::map<std::string, std::map<std::string, std::string>> feature_params;
 
   // Handle flags that have been set to "Enabled" or "Disabled".
-  for (const std::string& flag : flags) {
+  for (const std::string& flag : enabled_flags) {
     size_t at_index = flag.find(testing::kMultiSeparator);
     std::string feature_internal_name = flag.substr(0, at_index);
     const flags_ui::FeatureEntry* entry =
         FindFeatureEntryByName(feature_internal_name);
+    // Since this flag is currently enabled, we know for sure that we can find
+    // its feature entry using its internal name.
     CHECK(entry);
 
     if (entry->type == FeatureEntry::FEATURE_VALUE ||
@@ -1151,9 +1169,7 @@ void FlagsState::SetFlags(FlagsStorage* flags_storage,
           // feature_name is mapped to an empty map in feature_params.
           continue;
         }
-        for (int i = 0; i < feature_variations->num_params; i++) {
-          FeatureEntry::FeatureParam feature_param =
-              feature_variations->params[i];
+        for (const auto& feature_param : feature_variations->params) {
           std::string param_name = std::string(feature_param.param_name);
           std::string param_value = std::string(feature_param.param_value);
           cur_feature_params[param_name] = param_value;
@@ -1164,6 +1180,41 @@ void FlagsState::SetFlags(FlagsStorage* flags_storage,
 
   jni_delegate_->CacheNativeFlagsImmediately(features);
   jni_delegate_->CacheFeatureParamsImmediately(feature_params);
+
+  // a list of feature names for which we need to erase the
+  // Java cached values of the associated features
+  std::vector<std::string> features_to_erase;
+  // a list of feature names for which we need to erase the
+  // Java cached values of the associated feature params
+  std::vector<std::string> feature_params_to_erase;
+
+  // Handle flags that have been switched to "Default".
+  for (const std::string& flag : prev_enabled_flags) {
+    if (enabled_flags.find(flag) == enabled_flags.end()) {
+      size_t at_index = flag.find(testing::kMultiSeparator);
+      std::string feature_internal_name = flag.substr(0, at_index);
+      const flags_ui::FeatureEntry* entry =
+          FindFeatureEntryByName(feature_internal_name);
+      // Since this flag is enabled previously but not enabled right now, it is
+      // possible that we have removed this flag from the codebase. Therefore,
+      // if we cannot find the feature entry, we just move on.
+      if (entry == nullptr) {
+        continue;
+      }
+
+      if (entry->type == FeatureEntry::FEATURE_VALUE ||
+          entry->type == FeatureEntry::FEATURE_WITH_PARAMS_VALUE) {
+        std::string feature_name = entry->feature.feature->name;
+        features_to_erase.push_back(feature_name);
+        if (entry->type == FeatureEntry::FEATURE_WITH_PARAMS_VALUE) {
+          feature_params_to_erase.push_back(feature_name);
+        }
+      }
+    }
+  }
+
+  jni_delegate_->EraseNativeFlagCachedValues(features_to_erase);
+  jni_delegate_->EraseFeatureParamCachedValues(feature_params_to_erase);
 #endif
 }
 

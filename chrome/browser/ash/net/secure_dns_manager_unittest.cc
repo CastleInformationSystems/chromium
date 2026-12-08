@@ -26,6 +26,7 @@
 #include "components/prefs/testing_pref_service.h"
 #include "components/user_manager/fake_user_manager.h"
 #include "components/user_manager/scoped_user_manager.h"
+#include "components/user_manager/test_helper.h"
 #include "content/public/test/browser_task_environment.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -65,10 +66,10 @@ void OnGetDictProperties(const std::string& prop_name,
                          bool* success_out,
                          std::map<std::string, std::string>* props_out,
                          base::OnceClosure callback,
-                         std::optional<base::Value::Dict> result) {
+                         std::optional<base::DictValue> result) {
   *success_out = result.has_value();
   if (result) {
-    base::Value::Dict* value = result->FindDict(prop_name);
+    base::DictValue* value = result->FindDict(prop_name);
     if (value != nullptr) {
       for (const auto kv : *value) {
         props_out->emplace(kv.first, kv.second.GetString());
@@ -82,10 +83,10 @@ void OnGetStringsProperties(const std::string& prop_name,
                             bool* success_out,
                             std::vector<std::string>* props_out,
                             base::OnceClosure callback,
-                            std::optional<base::Value::Dict> result) {
+                            std::optional<base::DictValue> result) {
   *success_out = result.has_value();
   if (result) {
-    base::Value::List* value = result->FindList(prop_name);
+    base::ListValue* value = result->FindList(prop_name);
     if (value != nullptr) {
       for (const auto& e : *value) {
         props_out->push_back(e.GetString());
@@ -185,12 +186,14 @@ class SecureDnsManagerTest : public testing::Test {
                                                 SecureDnsConfig::kModeOff);
     local_state_.registry()->RegisterStringPref(::prefs::kDnsOverHttpsTemplates,
                                                 "");
+    local_state_.registry()->RegisterBooleanPref(
+        ::prefs::kDnsOverHttpsAutomaticModeFallbackToDoh, false);
     local_state_.registry()->RegisterStringPref(
         ::prefs::kDnsOverHttpsEffectiveTemplatesChromeOS, "");
     local_state_.registry()->RegisterListPref(
-        prefs::kDnsOverHttpsExcludedDomains, base::Value::List());
+        prefs::kDnsOverHttpsExcludedDomains, base::ListValue());
     local_state_.registry()->RegisterListPref(
-        prefs::kDnsOverHttpsIncludedDomains, base::Value::List());
+        prefs::kDnsOverHttpsIncludedDomains, base::ListValue());
     local_state_.registry()->RegisterBooleanPref(
         ::prefs::kBuiltInDnsClientEnabled, true);
     local_state_.registry()->RegisterBooleanPref(
@@ -214,10 +217,7 @@ class SecureDnsManagerTest : public testing::Test {
 
     // Simulate login.
     fake_user_manager_->UserLoggedIn(
-        account_id,
-        user_manager::FakeUserManager::GetFakeUsernameHash(account_id),
-        /*browser_restart=*/false,
-        /*is_child=*/false);
+        account_id, user_manager::TestHelper::GetFakeUsernameHash(account_id));
     fake_user_manager_->OnUserProfileCreated(account_id, &profile_prefs_);
 
     // SystemNetworkContextManager cannot be instantiated here,
@@ -529,9 +529,9 @@ TEST_F(SecureDnsManagerTest, DefaultNetworkObservedForIpAddressPlaceholder) {
       std::make_unique<MockDoHTemplatesUriResolver>();
 
   ON_CALL(*template_uri_resolver, Update(_, _))
-      .WillByDefault(testing::Invoke([&actual_uri_template_update_count]() {
+      .WillByDefault([&actual_uri_template_update_count]() {
         actual_uri_template_update_count++;
-      }));
+      });
   EXPECT_CALL(*template_uri_resolver, GetDohWithIdentifiersActive())
       .WillRepeatedly(testing::Return(true));
 
@@ -622,9 +622,9 @@ TEST_F(SecureDnsManagerTest, NoDuplicateShillPropertyUpdateRequests) {
       std::make_unique<MockDoHTemplatesUriResolver>();
 
   ON_CALL(*template_uri_resolver, Update(_, _))
-      .WillByDefault(testing::Invoke([&actual_uri_template_update_count]() {
+      .WillByDefault([&actual_uri_template_update_count]() {
         actual_uri_template_update_count++;
-      }));
+      });
   EXPECT_CALL(*template_uri_resolver, GetDohWithIdentifiersActive())
       .WillRepeatedly(testing::Return(true));
   EXPECT_CALL(*template_uri_resolver, GetEffectiveTemplates())

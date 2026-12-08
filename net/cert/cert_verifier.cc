@@ -39,8 +39,9 @@ class DefaultCertVerifyProcFactory : public net::CertVerifyProcFactory {
           std::move(cert_net_fetcher), impl_params.crl_set,
           std::make_unique<net::DoNothingCTVerifier>(),
           base::MakeRefCounted<DefaultCTPolicyEnforcer>(),
-          base::OptionalToPtr(impl_params.root_store_data), instance_params,
-          impl_params.time_tracker);
+          base::OptionalToPtr(impl_params.root_store_data),
+          base::OptionalToPtr(impl_params.root_store_mtc_metadata),
+          instance_params, impl_params.time_tracker);
     }
 #endif
 #if BUILDFLAG(CHROME_ROOT_STORE_ONLY)
@@ -48,8 +49,9 @@ class DefaultCertVerifyProcFactory : public net::CertVerifyProcFactory {
         std::move(cert_net_fetcher), impl_params.crl_set,
         std::make_unique<net::DoNothingCTVerifier>(),
         base::MakeRefCounted<DefaultCTPolicyEnforcer>(),
-        base::OptionalToPtr(impl_params.root_store_data), instance_params,
-        impl_params.time_tracker);
+        base::OptionalToPtr(impl_params.root_store_data),
+        base::OptionalToPtr(impl_params.root_store_mtc_metadata),
+        instance_params, impl_params.time_tracker);
 #elif BUILDFLAG(IS_FUCHSIA)
     return CertVerifyProc::CreateBuiltinVerifyProc(
         std::move(cert_net_fetcher), impl_params.crl_set,
@@ -101,8 +103,7 @@ CertVerifier::RequestParams::RequestParams(
   // sake.
   SHA256_CTX ctx;
   SHA256_Init(&ctx);
-  Sha256UpdateLengthPrefixed(&ctx, certificate_->cert_span());
-  for (const auto& cert_handle : certificate_->intermediate_buffers()) {
+  for (const auto& cert_handle : certificate_->cert_buffers()) {
     Sha256UpdateLengthPrefixed(
         &ctx, x509_util::CryptoBufferAsSpan(cert_handle.get()));
   }
@@ -144,21 +145,6 @@ std::unique_ptr<CertVerifier> CertVerifier::CreateDefault(
   return std::make_unique<CachingCertVerifier>(
       std::make_unique<CoalescingCertVerifier>(
           CreateDefaultWithoutCaching(std::move(cert_net_fetcher))));
-}
-
-bool operator==(const CertVerifier::Config& lhs,
-                const CertVerifier::Config& rhs) {
-  return std::tie(
-             lhs.enable_rev_checking, lhs.require_rev_checking_local_anchors,
-             lhs.enable_sha1_local_anchors, lhs.disable_symantec_enforcement) ==
-         std::tie(
-             rhs.enable_rev_checking, rhs.require_rev_checking_local_anchors,
-             rhs.enable_sha1_local_anchors, rhs.disable_symantec_enforcement);
-}
-
-bool operator!=(const CertVerifier::Config& lhs,
-                const CertVerifier::Config& rhs) {
-  return !(lhs == rhs);
 }
 
 }  // namespace net

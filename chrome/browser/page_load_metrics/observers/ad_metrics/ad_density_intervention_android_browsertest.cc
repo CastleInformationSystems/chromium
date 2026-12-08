@@ -7,7 +7,6 @@
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/subresource_filter/subresource_filter_browser_test_harness.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/test/base/chrome_test_utils.h"
 #include "components/messages/android/message_enums.h"
 #include "components/messages/android/test/messages_test_helper.h"
@@ -77,6 +76,9 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(content::NavigateToURL(web_contents, url));
   waiter->Wait();
 
+  page_load_metrics::AddTextAndWaitForFirstContentfulPaint(web_contents,
+                                                           waiter.get());
+
   int document_height = page_load_metrics::GetDocumentHeight(web_contents);
 
   int frame_width = 100;  // Ad density by height is independent of frame width.
@@ -114,9 +116,10 @@ IN_PROC_BROWSER_TEST_F(
       1);
 }
 
+// TODO(crbug.com/449908513): Re-enable this test.
 IN_PROC_BROWSER_TEST_F(
     AdDensityViolationBrowserTestMessagesUi,
-    MobilePageAdDensityByHeightBelow30_AdInterventionNotTriggered_MessagesUi) {
+    DISABLED_MobilePageAdDensityByHeightBelow30_AdInterventionNotTriggered_MessagesUi) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
@@ -130,6 +133,9 @@ IN_PROC_BROWSER_TEST_F(
   waiter->SetMainFrameIntersectionExpectation();
   EXPECT_TRUE(content::NavigateToURL(web_contents, url));
   waiter->Wait();
+
+  page_load_metrics::AddTextAndWaitForFirstContentfulPaint(web_contents,
+                                                           waiter.get());
 
   int document_height = page_load_metrics::GetDocumentHeight(web_contents);
 
@@ -206,6 +212,9 @@ IN_PROC_BROWSER_TEST_F(
   waiter->SetMainFrameIntersectionExpectation();
   EXPECT_TRUE(content::NavigateToURL(web_contents, url));
   waiter->Wait();
+
+  page_load_metrics::AddTextAndWaitForFirstContentfulPaint(web_contents,
+                                                           waiter.get());
 
   int document_height = page_load_metrics::GetDocumentHeight(web_contents);
 

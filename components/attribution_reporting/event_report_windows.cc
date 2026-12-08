@@ -16,7 +16,6 @@
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/containers/flat_set.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
@@ -198,14 +197,11 @@ EventReportWindows::WindowResult EventReportWindows::FallsWithin(
 }
 
 base::expected<EventReportWindows, SourceRegistrationError>
-EventReportWindows::FromJSON(const base::Value::Dict& registration,
+EventReportWindows::FromJSON(const base::DictValue& registration,
                              base::TimeDelta expiry,
                              SourceType source_type) {
   const base::Value* singular_window = registration.Find(kEventReportWindow);
   const base::Value* multiple_windows = registration.Find(kEventReportWindows);
-
-  base::UmaHistogramBoolean("Conversions.LegacyEventReportWindow",
-                            !!singular_window);
 
   if (singular_window && multiple_windows) {
     return base::unexpected(
@@ -221,30 +217,11 @@ EventReportWindows::FromJSON(const base::Value::Dict& registration,
         });
 
     return EventReportWindows(report_window, source_type);
-  } else if (multiple_windows) {
-    return ParseWindowsJSON(*multiple_windows, expiry);
-  } else {
+  } else if (!multiple_windows) {
     return EventReportWindows(expiry, source_type);
   }
-}
 
-// static
-base::expected<EventReportWindows, SourceRegistrationError>
-EventReportWindows::ParseWindows(const base::Value::Dict& dict,
-                                 base::TimeDelta expiry,
-                                 const EventReportWindows& default_if_absent) {
-  const base::Value* value = dict.Find(kEventReportWindows);
-  if (!value) {
-    return default_if_absent;
-  }
-  return ParseWindowsJSON(*value, expiry);
-}
-
-// static
-base::expected<EventReportWindows, SourceRegistrationError>
-EventReportWindows::ParseWindowsJSON(const base::Value& v,
-                                     base::TimeDelta expiry) {
-  const base::Value::Dict* dict = v.GetIfDict();
+  const base::DictValue* dict = multiple_windows->GetIfDict();
   if (!dict) {
     return base::unexpected(
         SourceRegistrationError::kEventReportWindowsWrongType);
@@ -269,7 +246,7 @@ EventReportWindows::ParseWindowsJSON(const base::Value& v,
         SourceRegistrationError::kEventReportWindowsEndTimesMissing);
   }
 
-  const base::Value::List* end_times_list = end_times_value->GetIfList();
+  const base::ListValue* end_times_list = end_times_value->GetIfList();
   if (!end_times_list || end_times_list->empty() ||
       end_times_list->size() > kMaxEventLevelReportWindows) {
     return base::unexpected(
@@ -310,12 +287,12 @@ EventReportWindows::ParseWindowsJSON(const base::Value& v,
   return EventReportWindows(start_time, std::move(end_times));
 }
 
-void EventReportWindows::Serialize(base::Value::Dict& dict) const {
-  base::Value::Dict windows_dict;
+void EventReportWindows::Serialize(base::DictValue& dict) const {
+  base::DictValue windows_dict;
 
   windows_dict.Set(kStartTime, static_cast<int>(start_time_.InSeconds()));
 
-  auto list = base::Value::List::with_capacity(end_times_.size());
+  auto list = base::ListValue::with_capacity(end_times_.size());
   for (const auto& end_time : end_times_) {
     list.Append(static_cast<int>(end_time.InSeconds()));
   }

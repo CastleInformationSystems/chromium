@@ -34,7 +34,7 @@ class ContainerQueryEvaluatorTest : public PageTestBase {
  public:
   void SetUp() override {
     PageTestBase::SetUp();
-    GetDocument().body()->setInnerHTML(R"HTML(
+    GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
       <div id="container-parent">
         <div id="container"></div>
       </div>
@@ -837,6 +837,31 @@ TEST_F(ContainerQueryEvaluatorTest, FindContainer) {
             outer_size);
 }
 
+TEST_F(ContainerQueryEvaluatorTest, FindNamedContainer) {
+  SetBodyInnerHTML(R"HTML(
+    <div style="container-name:outer">
+      <div style="container-name:inner">
+        <div>
+          <div></div>
+        </div>
+      </div>
+    </div>
+  )HTML");
+
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* outer = GetDocument().body()->firstElementChild();
+  Element* inner = outer->firstElementChild();
+  Element* target = inner->firstElementChild()->firstElementChild();
+
+  EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
+                target, ParseContainer("inner")->Selector(), &GetDocument()),
+            inner);
+  EXPECT_EQ(ContainerQueryEvaluator::FindContainer(
+                target, ParseContainer("outer")->Selector(), &GetDocument()),
+            outer);
+}
+
 TEST_F(ContainerQueryEvaluatorTest, FindStickyContainer) {
   SetBodyInnerHTML(R"HTML(
     <div style="container-type: scroll-state size">
@@ -928,7 +953,7 @@ TEST_F(ContainerQueryEvaluatorTest, FindSnapContainer) {
 }
 
 TEST_F(ContainerQueryEvaluatorTest, ScopedCaching) {
-  GetDocument().documentElement()->setHTMLUnsafe(R"HTML(
+  GetDocument().documentElement()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
     <div id="host" style="container-name: n1">
       <template shadowrootmode=open>
         <div style="container-name: n1">

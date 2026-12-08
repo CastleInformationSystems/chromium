@@ -43,9 +43,12 @@ enum class SuggestionType {
 
   kManageAddress = 10,
   kManageAutofillAi = 64,
+  kManageAutofillAiIdentityDocs = 75,
+  kManageAutofillAiTravel = 76,
   kManageCreditCard = 11,
   kManageIban = 12,
   kManagePlusAddress = 13,
+  kManageLoyaltyCard = 68,
 
   // Compose popup suggestion shown when no Compose session exists.
   kComposeProactiveNudge = 14,
@@ -63,6 +66,11 @@ enum class SuggestionType {
 
   // Password related suggestion. Fills a password credential.
   kPasswordEntry = 21,
+  // Password related suggestion. Fills a backup password credential.
+  kBackupPasswordEntry = 70,
+  // Password related suggestion. Opens a new suggestion bubble with a single
+  // kBackupPasswordEntry.
+  kTroubleSigningInEntry = 71,
   // Password related suggestion. Opens management UI for passwords and/or
   // passkeys.
   kAllSavedPasswordsEntry = 22,
@@ -91,9 +99,11 @@ enum class SuggestionType {
   // Password sub-popup suggestion. Triggers the password details view from the
   // manual fallback entry.
   kViewPasswordDetails = 32,
+  // Footer suggestion. Non-interactable, free-form, multiline text.
+  kFreeformFooter = 72,
 
   // Payment suggestions.
-  kShowAccountCards = 24,
+  // kShowAccountCards = 24, // DEPRECATED
   kCreditCardEntry = 33,
   kInsecureContextPaymentDisabledMessage = 34,
   kScanCreditCard = 35,
@@ -104,18 +114,33 @@ enum class SuggestionType {
   kSaveAndFillCreditCardEntry = 62,
 
   // Plus address suggestions.
-  kCreateNewPlusAddress = 39,
-  kCreateNewPlusAddressInline = 52,
+  // kCreateNewPlusAddress = 39, // DEPRECATED
+  // kCreateNewPlusAddressInline = 52, // DEPRECATED
   kFillExistingPlusAddress = 40,
-  kPlusAddressError = 57,
+  // kPlusAddressError = 57, // DEPRECATED
 
   // Promotion suggestions.
   kMerchantPromoCodeEntry = 41,
   kSeePromoCodeDetails = 42,
 
+  // Federated profiles suggestions.
+  kIdentityCredential = 66,
+
+  // Loyalty card suggestions.
+  kLoyaltyCardEntry = 67,
+
+  // All loyalty card suggestions.
+  kAllLoyaltyCardsEntry = 73,
+
+  // Home & Work suggestions.
+  // kHomeAndWorkAddressEntry = 69, // DEPRECATED
+
   // Webauthn suggestions.
   kWebauthnCredential = 43,
   kWebauthnSignInWithAnotherDevice = 44,
+
+  // One time password suggestions.
+  kOneTimePasswordEntry = 74,
 
   // Other suggestions.
   kTitle = 45,
@@ -144,7 +169,22 @@ enum class SuggestionType {
   // kAutofillAiError = 59, // DEPRECATED
   // kEditAutofillAiData = 60, // DEPRECATED
 
-  kMaxValue = kManageAutofillAi
+  // kPendingStateSignin suggestion is displayed when the user is in the pending
+  // state. On click the user will be directed to sign in.
+  kPendingStateSignin = 65,
+
+  // Throbber suggestion to indicate loading state.
+  kLoadingThrobber = 77,
+
+  // Memory search result for @memory feature.
+  kAtMemorySearchResult = 78,
+
+  // Buy-Now-Pay-Later footnote suggestion to display the privacy notice with
+  // bold and link text.
+  kBnplFootnote = 79,
+
+  // Next ID: 80
+  kMaxValue = kBnplFootnote
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/autofill/enums.xml:SuggestionType)
 

@@ -71,6 +71,7 @@ static_library("reporting") {
     "//chrome/common:constants",
     "//chromeos/ash/components/dbus",
     "//chromeos/ash/components/disks",
+    "//chromeos/ash/components/login/session",
     "//chromeos/ash/components/network",
     "//chromeos/ash/components/settings",
     "//chromeos/ash/components/system",
@@ -157,6 +158,7 @@ source_set("unit_tests") {
     "//chromeos/ash/components/dbus/shill",
     "//chromeos/ash/components/disks",
     "//chromeos/ash/components/disks:test_support",
+    "//chromeos/ash/components/login/session",
     "//chromeos/ash/components/network:test_support",
     "//chromeos/ash/components/system",
     "//chromeos/ash/experiences/arc:prefs",
@@ -187,11 +189,11 @@ if (use_fuzzing_engine_with_lpm) {
     deps = [
       ":reporting",
       "//base",
+      "//testing/libfuzzer:libfuzzer_base_wrappers",
 
       # TODO(crbug.com/335294371): Remove dependency on //chrome/browser to
       # implement the proper fix.
       "//chrome/browser",
-      "//components/exo/wayland:test_controller_stub",
       "//components/exo/wayland:ui_controls_protocol_stub",
     ]
   }

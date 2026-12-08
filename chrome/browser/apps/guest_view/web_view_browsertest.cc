@@ -2,19 +2,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
+#include <algorithm>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -27,6 +24,8 @@
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
@@ -38,12 +37,14 @@
 #include "base/test/test_timeouts.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/uuid.h"
+#include "base/version_info/channel.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/apps/platform_apps/app_browsertest_util.h"
 #include "chrome/browser/bluetooth/web_bluetooth_test_utils.h"
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/browser/devtools/devtools_window_testing.h"
+#include "chrome/browser/guest_view/web_view/context_menu_content_type_web_view.h"
 #include "chrome/browser/hid/chrome_hid_delegate.h"
 #include "chrome/browser/hid/hid_chooser_context.h"
 #include "chrome/browser/hid/hid_chooser_context_factory.h"
@@ -54,6 +55,7 @@
 #include "chrome/browser/preloading/prefetch/no_state_prefetch/no_state_prefetch_link_manager_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
+#include "chrome/browser/renderer_context_menu/render_view_context_menu_browsertest_util.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
 #include "chrome/browser/safe_browsing/test_safe_browsing_service.h"
 #include "chrome/browser/serial/serial_chooser_context.h"
@@ -61,7 +63,10 @@
 #include "chrome/browser/task_manager/task_manager_browsertest_util.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_dialogs.h"
+#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/hid/hid_chooser_controller.h"
 #include "chrome/browser/ui/login/login_handler.h"
 #include "chrome/browser/ui/views/file_system_access/file_system_access_test_utils.h"
@@ -74,6 +79,7 @@
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/tracing.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/contextual_tasks/public/features.h"
 #include "components/download/public/common/download_task_runner.h"
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/guest_view/browser/guest_view_manager.h"
@@ -103,6 +109,7 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
@@ -132,8 +139,12 @@
 #include "extensions/browser/api/declarative/rules_registry.h"
 #include "extensions/browser/api/declarative/rules_registry_service.h"
 #include "extensions/browser/api/declarative/test_rules_registry.h"
+#include "extensions/browser/api/declarative_net_request/action_tracker.h"
+#include "extensions/browser/api/declarative_net_request/rules_monitor_service.h"
 #include "extensions/browser/api/declarative_webrequest/webrequest_constants.h"
 #include "extensions/browser/api/extensions_api_client.h"
+#include "extensions/browser/api/web_request/extension_web_request_event_router.h"
+#include "extensions/browser/app_window/app_window_registry.h"
 #include "extensions/browser/app_window/native_app_window.h"
 #include "extensions/browser/guest_view/web_view/web_view_guest.h"
 #include "extensions/browser/guest_view/web_view/web_view_renderer_state.h"
@@ -143,6 +154,7 @@
 #include "extensions/common/extensions_client.h"
 #include "extensions/common/features/feature_channel.h"
 #include "extensions/common/mojom/context_type.mojom.h"
+#include "extensions/common/switches.h"
 #include "extensions/test/extension_test_message_listener.h"
 #include "media/base/media_switches.h"
 #include "net/dns/mock_host_resolver.h"
@@ -153,13 +165,13 @@
 #include "net/test/embedded_test_server/http_response.h"
 #include "net/test/test_data_directory.h"
 #include "pdf/buildflags.h"
-#include "ppapi/buildflags/buildflags.h"
 #include "services/device/public/cpp/test/fake_hid_manager.h"
 #include "services/device/public/cpp/test/fake_serial_port_manager.h"
 #include "services/device/public/cpp/test/fake_usb_device_manager.h"
 #include "services/device/public/cpp/test/scoped_geolocation_overrider.h"
 #include "services/device/public/mojom/hid.mojom.h"
 #include "services/device/public/mojom/serial.mojom.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
@@ -173,9 +185,11 @@
 #include "ui/latency/latency_info.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
 #include "url/url_constants.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_features.h"
+#include "ash/constants/webui_url_constants.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
 #endif
@@ -184,10 +198,6 @@
 #include "ui/aura/env.h"
 #include "ui/aura/env_observer.h"
 #include "ui/aura/window.h"
-#endif
-
-#if BUILDFLAG(ENABLE_PPAPI)
-#include "content/public/test/ppapi_test_utils.h"
 #endif
 
 #if BUILDFLAG(ENABLE_PDF)
@@ -863,8 +873,8 @@ class WebViewTestBase : public extensions::PlatformAppBrowserTest {
         testing::UnitTest::GetInstance()->current_test_info();
 
     // SpeechRecognition test specific SetUp.
-    const char* name = "SpeechRecognitionAPI_HasPermissionAllow";
-    return !strncmp(test_info->name(), name, strlen(name));
+    constexpr std::string_view name = "SpeechRecognitionAPI_HasPermissionAllow";
+    return std::string_view(test_info->name()).starts_with(name);
   }
 
   std::unique_ptr<device::ScopedGeolocationOverrider> geolocation_overrider_;
@@ -1052,6 +1062,53 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, AudibilityStatePropagates) {
   embedder_obs.WaitForCurrentlyAudible(false);
   EXPECT_FALSE(embedder->IsCurrentlyAudible());
   EXPECT_FALSE(guest_contents->IsCurrentlyAudible());
+}
+
+IN_PROC_BROWSER_TEST_P(WebViewTest, CanDragEnterDelegation) {
+  // TODO(crbug.com/40202416): This test doesn't apply for MPArch and
+  // can be removed when the InnerWebContents version is removed.
+  SKIP_FOR_MPARCH();
+
+  ASSERT_TRUE(StartEmbeddedTestServer());
+  LoadAppWithGuest("web_view/simple");
+
+  guest_view::GuestViewBase* guest = GetGuestView();
+  ASSERT_TRUE(guest);
+
+  content::WebContents* embedder = guest->owner_web_contents();
+
+  class MockDelegate : public content::WebContentsDelegate {
+   public:
+    bool CanDragEnter(content::WebContents* source,
+                      const content::DropData& data,
+                      blink::DragOperationsMask operations_allowed) override {
+      called = true;
+      return expected_return_value;
+    }
+    bool called = false;
+    bool expected_return_value = false;
+  };
+
+  MockDelegate delegate;
+  content::WebContentsDelegate* original_delegate = embedder->GetDelegate();
+  embedder->SetDelegate(&delegate);
+
+  content::DropData drop_data;
+  drop_data.url_infos.emplace_back(GURL("https://example.com"),
+                                   std::u16string());
+
+  delegate.expected_return_value = true;
+  EXPECT_TRUE(guest->web_contents()->GetDelegate()->CanDragEnter(
+      guest->web_contents(), drop_data, blink::kDragOperationCopy));
+  EXPECT_TRUE(delegate.called);
+
+  delegate.called = false;
+  delegate.expected_return_value = false;
+  EXPECT_FALSE(guest->web_contents()->GetDelegate()->CanDragEnter(
+      guest->web_contents(), drop_data, blink::kDragOperationCopy));
+  EXPECT_TRUE(delegate.called);
+
+  embedder->SetDelegate(original_delegate);
 }
 
 IN_PROC_BROWSER_TEST_P(WebViewTest, SetAudioMuted) {
@@ -1317,7 +1374,7 @@ IN_PROC_BROWSER_TEST_P(WebViewSizeTest, AutoSize) {
       << message_;
 }
 
-// Test for http://crbug.com/419611.
+// Test for http://crbug.com/40387324.
 IN_PROC_BROWSER_TEST_P(WebViewTest, DisplayNoneSetSrc) {
   LoadAndLaunchPlatformApp("web_view/display_none_set_src",
                            "WebViewTest.LAUNCHED");
@@ -1382,7 +1439,7 @@ IN_PROC_BROWSER_TEST_P(WebViewSizeTest, Shim_TestAutosizeRemoveAttributes) {
   TestHelper("testAutosizeRemoveAttributes", "web_view/shim", NO_TEST_SERVER);
 }
 
-// This test is disabled due to being flaky. http://crbug.com/282116
+// This test is disabled due to being flaky. http://crbug.com/40331071
 IN_PROC_BROWSER_TEST_P(WebViewSizeTest,
                        DISABLED_Shim_TestAutosizeWithPartialAttributes) {
   TestHelper("testAutosizeWithPartialAttributes",
@@ -1607,7 +1664,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, Shim_TestExecuteScript) {
   TestHelper("testExecuteScript", "web_view/shim", NO_TEST_SERVER);
 }
 
-// Flaky and likely not testing the right assertion. https://crbug.com/703727
+// Flaky and likely not testing the right assertion. https://crbug.com/41308624
 IN_PROC_BROWSER_TEST_P(
     WebViewTest,
     DISABLED_Shim_TestExecuteScriptIsAbortedWhenWebViewSourceIsChanged) {
@@ -1655,7 +1712,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, Shim_TestNestedCrossOriginSubframes) {
 }
 
 #if BUILDFLAG(IS_MAC)
-// Flaky on Mac. See https://crbug.com/674904.
+// Flaky on Mac. See https://crbug.com/40498473.
 #define MAYBE_Shim_TestNestedSubframes DISABLED_Shim_TestNestedSubframes
 #else
 #define MAYBE_Shim_TestNestedSubframes Shim_TestNestedSubframes
@@ -1688,10 +1745,11 @@ IN_PROC_BROWSER_TEST_P(WebViewNewWindowTest, Shim_TestNewWindow) {
   ASSERT_NE(guest1, guest2);
   auto* guest_instance1 = guest1->GetSiteInstance();
   auto* guest_instance2 = guest2->GetSiteInstance();
-  EXPECT_TRUE(guest_instance1->IsGuest());
-  EXPECT_TRUE(guest_instance2->IsGuest());
-  EXPECT_EQ(guest_instance1->GetStoragePartitionConfig(),
-            guest_instance2->GetStoragePartitionConfig());
+  EXPECT_TRUE(guest_instance1->GetSecurityPrincipal().IsGuest());
+  EXPECT_TRUE(guest_instance2->GetSecurityPrincipal().IsGuest());
+  EXPECT_EQ(
+      guest_instance1->GetSecurityPrincipal().GetStoragePartitionConfig(),
+      guest_instance2->GetSecurityPrincipal().GetStoragePartitionConfig());
   EXPECT_TRUE(guest_instance1->IsRelatedSiteInstance(guest_instance2));
 }
 
@@ -1728,10 +1786,11 @@ IN_PROC_BROWSER_TEST_P(WebViewNewWindowTest, Shim_TestNewWindowNoReferrerLink) {
   ASSERT_NE(guest1_rfh, guest2_rfh);
   auto* guest_instance1 = guest1_rfh->GetSiteInstance();
   auto* guest_instance2 = guest2_rfh->GetSiteInstance();
-  EXPECT_TRUE(guest_instance1->IsGuest());
-  EXPECT_TRUE(guest_instance2->IsGuest());
-  EXPECT_EQ(guest_instance1->GetStoragePartitionConfig(),
-            guest_instance2->GetStoragePartitionConfig());
+  EXPECT_TRUE(guest_instance1->GetSecurityPrincipal().IsGuest());
+  EXPECT_TRUE(guest_instance2->GetSecurityPrincipal().IsGuest());
+  EXPECT_EQ(
+      guest_instance1->GetSecurityPrincipal().GetStoragePartitionConfig(),
+      guest_instance2->GetSecurityPrincipal().GetStoragePartitionConfig());
 
   // The new guest should be in a different BrowsingInstance.
   EXPECT_FALSE(guest_instance1->IsRelatedSiteInstance(guest_instance2));
@@ -1745,9 +1804,13 @@ IN_PROC_BROWSER_TEST_P(WebViewNewWindowTest, Shim_TestNewWindowNoReferrerLink) {
     ASSERT_FALSE(observer.last_source_site_instance());
   } else {
     ASSERT_TRUE(observer.last_source_site_instance());
-    EXPECT_TRUE(observer.last_source_site_instance()->IsGuest());
-    EXPECT_EQ(observer.last_source_site_instance()->GetStoragePartitionConfig(),
-              guest_instance1->GetStoragePartitionConfig());
+    EXPECT_TRUE(
+        observer.last_source_site_instance()->GetSecurityPrincipal().IsGuest());
+    EXPECT_EQ(
+        observer.last_source_site_instance()
+            ->GetSecurityPrincipal()
+            .GetStoragePartitionConfig(),
+        guest_instance1->GetSecurityPrincipal().GetStoragePartitionConfig());
   }
 }
 
@@ -1904,7 +1967,7 @@ IN_PROC_BROWSER_TEST_P(WebViewNewWindowTest, NewWindow_WebRequest) {
 }
 
 // A custom elements bug needs to be addressed to enable this test:
-// See http://crbug.com/282477 for more information.
+// See http://crbug.com/40331117 for more information.
 IN_PROC_BROWSER_TEST_P(WebViewNewWindowTest,
                        DISABLED_NewWindow_WebRequestCloseWindow) {
   TestHelper("testNewWindowWebRequestCloseWindow", "web_view/newwindow",
@@ -2192,7 +2255,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, Shim_TestRemoveWebviewOnExit) {
 }
 
 // Remove <webview> immediately after navigating it.
-// This is a regression test for http://crbug.com/276023.
+// This is a regression test for http://crbug.com/40077958.
 IN_PROC_BROWSER_TEST_P(WebViewTest, Shim_TestRemoveWebviewAfterNavigation) {
   TestHelper("testRemoveWebviewAfterNavigation",
              "web_view/shim",
@@ -2227,28 +2290,35 @@ class WebViewSSLErrorTest : public WebViewTest {
   // asserts the security interstitial is displayed within the guest instead of
   // through the embedder's WebContents.
   void SSLTestHelper() {
-    // Starts a HTTPS server so we can load a page with a SSL error inside
-    // guest.
-    net::EmbeddedTestServer https_server(net::EmbeddedTestServer::TYPE_HTTPS);
-    https_server.SetSSLConfig(net::EmbeddedTestServer::CERT_MISMATCHED_NAME);
-    https_server.ServeFilesFromSourceDirectory(GetChromeTestDataDir());
-    ASSERT_TRUE(https_server.Start());
+    // Configures the HTTPS server so we can load a page with a SSL error inside
+    // a guest.
+    https_server_.SetSSLConfig(net::EmbeddedTestServer::CERT_MISMATCHED_NAME);
+    https_server_.ServeFilesFromSourceDirectory(GetChromeTestDataDir());
+    ASSERT_TRUE(https_server_.Start());
 
     LoadAndLaunchPlatformApp("web_view/ssl", "EmbedderLoaded");
 
     LoadEmptyGuest();
 
-    const auto target_url = https_server.GetURL(
+    const auto target_url = https_server_.GetURL(
         "/extensions/platform_apps/web_view/ssl/https_page.html");
     SetGuestURL(target_url, /*expect_successful_navigation=*/false);
 
     // Guest's `target_url` is served by an HTTP server with a cert error.
     // A security error within a guest should not cause an interstitial to be
     // shown in the embedder.
-    ASSERT_FALSE(chrome_browser_interstitials::IsShowingInterstitial(
-        GetFirstAppWindowWebContents()));
-
+    // Note: for the InnerWebContents case, the guest and the embedder will have
+    // different WebContents, so we don't expect the interstitial to be
+    // associated with the embedder's WebContents. But in the MPArch case,
+    // there's only one WebContents, so the guest's interstitial page is
+    // associated with the embedder's WebContents.
     auto* guest = GetGuestViewManager()->GetLastGuestViewCreated();
+    ASSERT_EQ(GetParam(),
+              GetFirstAppWindowWebContents() == guest->web_contents());
+    ASSERT_EQ(GetFirstAppWindowWebContents() == guest->web_contents(),
+              chrome_browser_interstitials::IsShowingInterstitial(
+                  GetFirstAppWindowWebContents()));
+
     ASSERT_TRUE(guest->GetGuestMainFrame()->IsErrorDocument());
     ASSERT_TRUE(chrome_browser_interstitials::IsShowingInterstitial(
         guest->web_contents()));
@@ -2290,7 +2360,7 @@ class WebViewSSLErrorTest : public WebViewTest {
       ASSERT_EQ(guest_navi_obs.last_net_error_code(), net::Error::OK);
       ASSERT_EQ(guest_navi_obs.last_committed_url(), guest_url);
     } else {
-      // `https_server` in `WebViewSSLErrorTest::SSLTestHelper` is configured
+      // `https_server_` in `WebViewSSLErrorTest::SSLTestHelper` is configured
       // with `CERT_MISMATCHED_NAME`.
       ASSERT_EQ(guest_navi_obs.last_net_error_code(),
                 net::Error::ERR_CERT_COMMON_NAME_INVALID);
@@ -2299,6 +2369,11 @@ class WebViewSSLErrorTest : public WebViewTest {
       ASSERT_EQ(guest_navi_obs.last_committed_url(), GURL());
     }
   }
+
+ protected:
+  // Starts a HTTPS server so we can load HTTPS pages, possibly with SSL errors,
+  // inside guests.
+  net::EmbeddedTestServer https_server_{net::EmbeddedTestServer::TYPE_HTTPS};
 };
 
 INSTANTIATE_TEST_SUITE_P(/* no prefix */,
@@ -2308,15 +2383,13 @@ INSTANTIATE_TEST_SUITE_P(/* no prefix */,
 
 // Test makes sure that an interstitial is shown in `<webview>` with an SSL
 // error.
-// Flaky on Win dbg: crbug.com/779973
+// Flaky on Win dbg: crbug.com/40547388
 #if BUILDFLAG(IS_WIN) && !defined(NDEBUG)
 #define MAYBE_ShowInterstitialForSSLError DISABLED_ShowInterstitialForSSLError
 #else
 #define MAYBE_ShowInterstitialForSSLError ShowInterstitialForSSLError
 #endif
 IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, MAYBE_ShowInterstitialForSSLError) {
-  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
-
   SSLTestHelper();
 }
 
@@ -2326,35 +2399,9 @@ IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, MAYBE_ShowInterstitialForSSLError) {
 // known-safe page used to navigate back from such interstitials when there's
 // no other page in history to go to).  See https://crbug.com/1444221.
 IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, NavigateBackFromSSLError) {
-  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
+  SSLTestHelper();
 
-  // Starts a HTTPS server so we can load a page with a SSL error inside a
-  // guest.
-  net::EmbeddedTestServer https_server(net::EmbeddedTestServer::TYPE_HTTPS);
-  https_server.SetSSLConfig(net::EmbeddedTestServer::CERT_MISMATCHED_NAME);
-  https_server.ServeFilesFromSourceDirectory(GetChromeTestDataDir());
-  ASSERT_TRUE(https_server.Start());
-
-  LoadAndLaunchPlatformApp("web_view/ssl", "EmbedderLoaded");
-
-  const auto failure_url = https_server.GetURL(
-      "/extensions/platform_apps/web_view/ssl/https_page.html");
-  EXPECT_TRUE(content::ExecJs(
-      GetFirstAppWindowWebContents(),
-      content::JsReplace("var w = document.createElement('webview');"
-                         "w.src = $1;"
-                         "document.body.appendChild(w);",
-                         failure_url)));
-  GetGuestViewManager()->WaitForSingleGuestRenderFrameHostCreated();
   auto* guest = GetGuestViewManager()->GetLastGuestViewCreated();
-  GetGuestViewManager()->WaitUntilAttached(guest);
-
-  // The navigation should fail and show an interstitial in the guest.
-  EXPECT_FALSE(WaitForLoadStop(guest->web_contents()));
-  ASSERT_TRUE(guest->GetGuestMainFrame()->IsErrorDocument());
-  ASSERT_TRUE(chrome_browser_interstitials::IsShowingInterstitial(
-      guest->web_contents()));
-
   // Simulate invoking the "Back to safety" button.  This should dismiss the
   // interstitial and navigate the guest to a known safe URL that can always
   // load in a guest (in this case, about:blank).
@@ -2362,55 +2409,112 @@ IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, NavigateBackFromSSLError) {
       security_interstitials::SecurityInterstitialTabHelper::FromWebContents(
           guest->web_contents());
   ASSERT_TRUE(helper);
-  auto* interstitial =
-      helper->GetBlockingPageForCurrentlyCommittedNavigationForTesting();
+  auto* interstitial = helper->GetBlockingPageForFrame(
+      guest->GetGuestMainFrame()->GetFrameTreeNodeId());
   ASSERT_TRUE(interstitial);
+
+  // Set observers for the navigation
+  content::TestNavigationObserver nav_observer(guest->web_contents(), 1);
+  nav_observer.set_wait_event(
+      content::TestNavigationObserver::WaitEvent::kNavigationFinished);
+  content::TestFrameNavigationObserver frame_nav_observer(
+      guest->GetGuestMainFrame());
+
+  // Give command to go back.
   interstitial->CommandReceived(base::NumberToString(
       security_interstitials::SecurityInterstitialCommand::CMD_DONT_PROCEED));
 
-  EXPECT_TRUE(WaitForLoadStop(guest->web_contents()));
+  if (GetParam()) {
+    frame_nav_observer.Wait();
+  } else {
+    nav_observer.Wait();
+  }
+
   ASSERT_FALSE(guest->GetGuestMainFrame()->IsErrorDocument());
   ASSERT_FALSE(chrome_browser_interstitials::IsShowingInterstitial(
       guest->web_contents()));
+
+  // We should be at the "safe" url now.
+  EXPECT_EQ(GURL(url::kAboutBlankURL),
+            guest->GetGuestMainFrame()->GetLastCommittedURL());
+}
+
+IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, NavigateThroughSSLError) {
+  SSLTestHelper();
+  // Recreate `target_url` for use outside SSLTestHelper.
+  const auto target_url = https_server_.GetURL(
+      "/extensions/platform_apps/web_view/ssl/https_page.html");
+
+  auto* guest = GetGuestViewManager()->GetLastGuestViewCreated();
+  // Simulate invoking the "proceed" button.  This should dismiss the
+  // interstitial and navigate the guest to the unsafe URL that was the target
+  // of the initial navigation.
+  security_interstitials::SecurityInterstitialTabHelper* helper =
+      security_interstitials::SecurityInterstitialTabHelper::FromWebContents(
+          guest->web_contents());
+  ASSERT_TRUE(helper);
+  auto* interstitial = helper->GetBlockingPageForFrame(
+      guest->GetGuestMainFrame()->GetFrameTreeNodeId());
+  ASSERT_TRUE(interstitial);
+
+  // Set observers for the navigation
+  content::TestNavigationObserver nav_observer(guest->web_contents(), 1);
+  nav_observer.set_wait_event(
+      content::TestNavigationObserver::WaitEvent::kNavigationFinished);
+  content::TestFrameNavigationObserver frame_nav_observer(
+      guest->GetGuestMainFrame());
+
+  // Give command to proceed.
+  interstitial->CommandReceived(base::NumberToString(
+      security_interstitials::SecurityInterstitialCommand::CMD_PROCEED));
+
+  if (GetParam()) {
+    frame_nav_observer.Wait();
+  } else {
+    nav_observer.Wait();
+  }
+
+  ASSERT_FALSE(guest->GetGuestMainFrame()->IsErrorDocument());
+  ASSERT_FALSE(chrome_browser_interstitials::IsShowingInterstitial(
+      guest->web_contents()));
+
+  // Make sure that "proceeding" took us to the expected url.
+  EXPECT_EQ(target_url, guest->GetGuestMainFrame()->GetLastCommittedURL());
 }
 
 // Test makes sure that the interstitial is registered in the
 // `RenderWidgetHostInputEventRouter` when inside a `<webview>`.
-// Flaky on Win dbg: crbug.com/779973
+// Flaky on Win dbg: crbug.com/40547388
 #if BUILDFLAG(IS_WIN) && !defined(NDEBUG)
 #define MAYBE_InterstitialPageRouteEvents DISABLED_InterstitialPageRouteEvents
 #else
 #define MAYBE_InterstitialPageRouteEvents InterstitialPageRouteEvents
 #endif
 IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, MAYBE_InterstitialPageRouteEvents) {
-  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
-
   SSLTestHelper();
 
   std::vector<content::RenderWidgetHostView*> hosts =
       content::GetInputEventRouterRenderWidgetHostViews(
           GetFirstAppWindowWebContents());
 
-  ASSERT_TRUE(base::Contains(
+  ASSERT_TRUE(std::ranges::contains(
       hosts, GetFirstAppWindowWebContents()->GetPrimaryMainFrame()->GetView()));
 
   auto* guest_main_frame =
       GetGuestViewManager()->GetLastGuestRenderFrameHostCreated();
   ASSERT_TRUE(guest_main_frame);
-  ASSERT_TRUE(base::Contains(hosts, guest_main_frame->GetView()));
+  ASSERT_TRUE(std::ranges::contains(hosts, guest_main_frame->GetView()));
 }
 
 // Test makes sure that the browser does not crash when a `<webview>` navigates
 // out of an interstitial caused by a SSL error.
-// Flaky on Win dbg: crbug.com/779973
+// Flaky on Win dbg: crbug.com/40547388
 #if BUILDFLAG(IS_WIN) && !defined(NDEBUG)
 #define MAYBE_InterstitialPageDetach DISABLED_InterstitialPageDetach
 #else
 #define MAYBE_InterstitialPageDetach InterstitialPageDetach
 #endif
 IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, MAYBE_InterstitialPageDetach) {
-  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
-
   SSLTestHelper();
 
   // Navigate to about:blank
@@ -2420,15 +2524,13 @@ IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, MAYBE_InterstitialPageDetach) {
 
 // This test makes sure the browser process does not crash if app is closed
 // while an interstitial is being shown in guest.
-// Flaky on Win dbg: crbug.com/779973
+// Flaky on Win dbg: crbug.com/40547388
 #if BUILDFLAG(IS_WIN) && !defined(NDEBUG)
 #define MAYBE_InterstitialTearDown DISABLED_InterstitialTearDown
 #else
 #define MAYBE_InterstitialTearDown InterstitialTearDown
 #endif
 IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, MAYBE_InterstitialTearDown) {
-  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
-
   SSLTestHelper();
 
   // Now close the app while the interstitial is being shown in the guest.
@@ -2440,8 +2542,6 @@ IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, MAYBE_InterstitialTearDown) {
 // down while an interstitial is being shown in guest.
 IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest,
                        InterstitialTearDownOnBrowserShutdown) {
-  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
-
   SSLTestHelper();
 
   // Now close the app while the interstitial is being shown in the guest.
@@ -2518,15 +2618,12 @@ IN_PROC_BROWSER_TEST_P(WebViewSafeBrowsingTest,
 // enabled doesn't crash nor shows error page.
 // Regression test for crbug.com/1233889
 IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, GuestLoadsHttpsWithoutError) {
-  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
-
   browser()->profile()->GetPrefs()->SetBoolean(prefs::kHttpsOnlyModeEnabled,
                                                true);
 
-  net::EmbeddedTestServer https_server(net::EmbeddedTestServer::TYPE_HTTPS);
-  https_server.ServeFilesFromSourceDirectory(GetChromeTestDataDir());
-  ASSERT_TRUE(https_server.Start());
-  GURL guest_url = https_server.GetURL("/simple.html");
+  https_server_.ServeFilesFromSourceDirectory(GetChromeTestDataDir());
+  ASSERT_TRUE(https_server_.Start());
+  GURL guest_url = https_server_.GetURL("/simple.html");
   LoadAndLaunchPlatformApp("web_view/ssl", "EmbedderLoaded");
   LoadEmptyGuest();
   SetGuestURL(guest_url, /*expect_successful_navigation=*/true);
@@ -2546,8 +2643,6 @@ IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, GuestLoadsHttpsWithoutError) {
 // Tests that loading an HTTP page in a guest <webview> with HTTPS-First Mode
 // enabled doesn't crash and doesn't trigger the error page.
 IN_PROC_BROWSER_TEST_P(WebViewSSLErrorTest, GuestLoadsHttpWithoutError) {
-  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
-
   browser()->profile()->GetPrefs()->SetBoolean(prefs::kHttpsOnlyModeEnabled,
                                                true);
 
@@ -2802,10 +2897,10 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, DOMStorageIsolation) {
 
 // This tests how guestviews should or should not be able to find each other
 // depending on whether they are in the same storage partition or not.
-// This is a regression test for https://crbug.com/794079 (where two guestviews
-// in the same storage partition stopped being able to find each other).
-// This is also a regression test for https://crbug.com/802278 (setting of
-// a guestview as an opener should not leak any memory).
+// This is a regression test for https://crbug.com/40554274 (where two
+// guestviews in the same storage partition stopped being able to find each
+// other). This is also a regression test for https://crbug.com/40558308
+// (setting of a guestview as an opener should not leak any memory).
 IN_PROC_BROWSER_TEST_P(WebViewTest, FindabilityIsolation) {
   ASSERT_TRUE(StartEmbeddedTestServer());
 
@@ -2964,10 +3059,11 @@ IN_PROC_BROWSER_TEST_P(WebViewNewWindowTest, OpenURLFromTab_NewWindow_Abort) {
   EXPECT_EQ(GURL(url::kAboutBlankURL), new_guest_rfh->GetLastCommittedURL());
 }
 
-// Verify that we handle gracefully having two webviews in the same
-// BrowsingInstance with COOP values that would normally make it impossible
-// (meaning outside of webviews special case) to group them together.
-// This is a regression test for https://crbug.com/1243711.
+// Before site isolation was supported in webviews, this was a regression
+// test for https://crbug.com/1243711 which verified that we handle having
+// two webviews in the same BrowsingInstance with conflicting COOP values.
+// Now that site isolation is supported, this simply tests that a COOP page
+// can load normally.
 IN_PROC_BROWSER_TEST_P(WebViewNewWindowTest,
                        NewWindow_DifferentCoopStatesInRelatedWebviews) {
   // Reusing testNewWindowAndUpdateOpener because it is a convenient way to
@@ -3092,7 +3188,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, ContextMenuLanguageSettings) {
   content::WebContents* new_contents =
       web_contents_added_observer.GetWebContents();
 #if BUILDFLAG(IS_CHROMEOS)
-  EXPECT_EQ(GURL(chrome::kChromeUIOSSettingsURL)
+  EXPECT_EQ(GURL(ash::kChromeUIOSSettingsURL)
                 .Resolve(chromeos::settings::mojom::kLanguagesSubpagePath),
             new_contents->GetVisibleURL());
 #else
@@ -3190,24 +3286,11 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, TestContextMenu) {
   auto* guest_main_frame =
       GetGuestViewManager()->WaitForSingleGuestRenderFrameHostCreated();
   ASSERT_TRUE(guest_main_frame);
-
-  auto close_menu_and_stop_run_loop = [](base::OnceClosure closure,
-                                         RenderViewContextMenu* context_menu) {
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&RenderViewContextMenuBase::Cancel,
-                                  base::Unretained(context_menu)));
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, std::move(closure));
-  };
-
-  base::RunLoop run_loop;
-  RenderViewContextMenu::RegisterMenuShownCallbackForTesting(
-      base::BindOnce(close_menu_and_stop_run_loop, run_loop.QuitClosure()));
-
+  ContextMenuShownObserver context_menu_shown_observer =
+      ContextMenuShownObserver();
   OpenContextMenu(guest_main_frame);
-
-  // Wait for the context menu to be visible.
-  run_loop.Run();
+  context_menu_shown_observer.Wait();
+  EXPECT_EQ(true, context_menu_shown_observer.shown());
 }
 
 IN_PROC_BROWSER_TEST_P(WebViewTest, MediaAccessAPIAllow_TestAllow) {
@@ -3317,7 +3400,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, GeolocationAPIEmbedderHasAccessDeny) {
 }
 
 // GeolocationAPI* test 3 of 3.
-// Currently disabled until crbug.com/526788 is fixed.
+// Currently disabled until crbug.com/40082773 is fixed.
 IN_PROC_BROWSER_TEST_P(WebViewTest,
                        GeolocationAPIEmbedderHasAccessMultipleBridgeIdAllow) {
   TestHelper("testMultipleBridgeIdAllow",
@@ -3405,13 +3488,12 @@ class MockHidDelegate : public ChromeHidDelegate {
     chooser_controller_->set_view(mock_chooser_view_.get());
 
     EXPECT_CALL(*mock_chooser_view_.get(), OnOptionsInitialized)
-        .WillOnce(
-            testing::Invoke([this] { chooser_controller_->Select({0}); }));
+        .WillOnce([this] { chooser_controller_->Select({0}); });
   }
 
  private:
-  std::unique_ptr<HidChooserController> chooser_controller_;
   std::unique_ptr<permissions::MockChooserControllerView> mock_chooser_view_;
+  std::unique_ptr<HidChooserController> chooser_controller_;
 };
 
 class WebHidWebViewTest : public WebViewTest {
@@ -3726,7 +3808,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, ClearPersistentCookies) {
       << message_;
 }
 
-// Regression test for https://crbug.com/615429.
+// Regression test for https://crbug.com/40470992.
 IN_PROC_BROWSER_TEST_P(WebViewTest, ClearDataTwice) {
   ASSERT_TRUE(StartEmbeddedTestServer());  // For serving guest pages.
   ASSERT_TRUE(RunExtensionTest(
@@ -3737,7 +3819,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, ClearDataTwice) {
 
 #if BUILDFLAG(IS_WIN)
 // Test is disabled on Windows because it fails often (~9% time)
-// http://crbug.com/489088
+// http://crbug.com/40418521
 #define MAYBE_ClearDataCache DISABLED_ClearDataCache
 #else
 #define MAYBE_ClearDataCache ClearDataCache
@@ -3810,7 +3892,7 @@ std::unique_ptr<net::test_server::HttpResponse> HandleDownloadRequestWithCookie(
     return nullptr;
   }
 
-  std::string cookie_to_expect = request.GetURL().query();
+  std::string cookie_to_expect = request.GetURL().GetQuery();
   const auto cookie_header_it = request.headers.find("cookie");
   std::unique_ptr<net::test_server::BasicHttpResponse> response;
 
@@ -3946,7 +4028,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, DownloadCookieIsolation) {
     ASSERT_TRUE(
         base::ReadFileToString(download->GetTargetFilePath(), &content));
     // Note that the contents of the file is the value of the cookie.
-    EXPECT_EQ(content, download->GetURL().query());
+    EXPECT_EQ(content, download->GetURL().GetQuery());
     cookies.insert(content);
   }
 
@@ -4297,7 +4379,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, Shim_TestFindAPI) {
   TestHelper("testFindAPI", "web_view/shim", NO_TEST_SERVER);
 }
 
-// crbug.com/710486
+// crbug.com/40515060
 #if defined(MEMORY_SANITIZER)
 #define MAYBE_Shim_TestFindAPI_findupdate DISABLED_Shim_TestFindAPI_findupdate
 #else
@@ -4788,7 +4870,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, Shim_TestWebViewInsideFrame) {
 }
 
 // <webview> screenshot capture fails with ubercomp.
-// See http://crbug.com/327035.
+// See http://crbug.com/40344255.
 IN_PROC_BROWSER_TEST_P(WebViewCaptureTest, DISABLED_Shim_ScreenshotCapture) {
   SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
 
@@ -4796,7 +4878,7 @@ IN_PROC_BROWSER_TEST_P(WebViewCaptureTest, DISABLED_Shim_ScreenshotCapture) {
 }
 
 // Test is disabled because it times out often.
-// http://crbug.com/403325
+// http://crbug.com/41125724
 IN_PROC_BROWSER_TEST_P(WebViewTest, DISABLED_WebViewInBackgroundPage) {
   SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
 
@@ -4919,7 +5001,7 @@ IN_PROC_BROWSER_TEST_P(WebViewPdfTest, PdfContainerBounds) {
 }
 
 // Test that context menu Back/Forward items in a WebView affect the embedder
-// WebContents. See crbug.com/587355.
+// WebContents. See crbug.com/41239773.
 IN_PROC_BROWSER_TEST_P(WebViewPdfTest, ContextMenuNavigationInWebView) {
   SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
 
@@ -5009,7 +5091,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, Shim_TestRemoveBeforeAttach) {
 }
 
 // Tests that the embedder can create a blob URL and navigate a WebView to it.
-// See https://crbug.com/652077.
+// See https://crbug.com/41278508.
 // Also tests that the embedder can't navigate to a blob URL created by a
 // WebView. See https://crbug.com/1106890.
 IN_PROC_BROWSER_TEST_P(WebViewTest, Shim_TestBlobURL) {
@@ -5052,14 +5134,14 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, NavigateGuestToWebviewAccessibleResource) {
   extensions::ExtensionRegistry* registry =
       extensions::ExtensionRegistry::Get(browser()->profile());
   const extensions::Extension* extension =
-      registry->enabled_extensions().GetByID(guest_url.host());
+      registry->enabled_extensions().GetByID(guest_url.GetHost());
   EXPECT_EQ(extensions::mojom::ContextType::kUnprivilegedExtension,
             process_map->GetMostLikelyContextType(
                 extension, guest_process->GetDeprecatedID(), &guest_url));
 }
 
 // Tests that a WebView can reload a WebView accessible resource. See
-// https://crbug.com/691941.
+// https://crbug.com/41301708.
 IN_PROC_BROWSER_TEST_P(WebViewTest, ReloadWebviewAccessibleResource) {
   TestHelper("testReloadWebviewAccessibleResource",
              "web_view/load_webview_accessible_resource", NEEDS_TEST_SERVER);
@@ -5136,9 +5218,6 @@ IN_PROC_BROWSER_TEST_P(WebViewTest,
   // - It is a "regular" extension API function that goes through the request /
   //   response flow in ExtensionFunctionDispatcher, unlike extension message
   //   APIs.
-  // *TODO(crbug.com/40263329): The exact set of APIs and type of
-  // context this is is a bit fuzzy. In practice, it's basically the same set
-  // as is exposed to content scripts.
   static constexpr char kGetAcceptLanguages[] =
       R"(new Promise(resolve => {
            chrome.i18n.getAcceptLanguages((languages) => {
@@ -5193,7 +5272,7 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, BlobInWebviewAccessibleResource) {
 }
 
 // Tests that a WebView cannot load a webview-inaccessible resource. See
-// https://crbug.com/640072.
+// https://crbug.com/40481659.
 IN_PROC_BROWSER_TEST_P(WebViewTest, LoadWebviewInaccessibleResource) {
   SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
 
@@ -5290,7 +5369,7 @@ INSTANTIATE_TEST_SUITE_P(/* no prefix */,
 // the iframe is detached.
 // We need to disable DomAutomationController because it forces the creation of
 // a script context. We want to test that we handle the case where there is no
-// script context for the iframe. See crbug.com/788914
+// script context for the iframe. See crbug.com/40551760
 IN_PROC_BROWSER_TEST_P(WebViewTestNoDomAutomationController,
                        LoadWebviewInsideIframe) {
   TestHelper("testLoadWebviewInsideIframe",
@@ -5331,9 +5410,7 @@ IN_PROC_BROWSER_TEST_P(WebViewAccessibilityTest, FocusAccessibility) {
   // Now keep pressing the Tab key until focus lands on a button.
   while (content::GetFocusedAccessibilityNodeInfo(web_contents).role !=
          ax::mojom::Role::kButton) {
-    content::SimulateKeyPress(web_contents, ui::DomKey::FromCharacter('\t'),
-                              ui::DomCode::TAB, ui::VKEY_TAB, false, false,
-                              false, false);
+    content::SimulateCharTyped(web_contents, '\t');
     content::WaitForAccessibilityFocusChange();
   }
 
@@ -5369,9 +5446,7 @@ IN_PROC_BROWSER_TEST_P(WebViewAccessibilityTest,
   // state.
   while (content::GetFocusedAccessibilityNodeInfo(web_contents).role !=
          ax::mojom::Role::kTextField) {
-    content::SimulateKeyPress(web_contents, ui::DomKey::FromCharacter('\t'),
-                              ui::DomCode::TAB, ui::VKEY_TAB, false, false,
-                              false, false);
+    content::SimulateCharTyped(web_contents, '\t');
     content::WaitForAccessibilityFocusChange();
   }
 
@@ -5661,7 +5736,7 @@ IN_PROC_BROWSER_TEST_P(WebViewGuestScrollTest,
   // implicit wait on frame submission. InputEventAckWaiter needs to be updated
   // to support VizDisplayCompositor, when it is, it should be tied to frame
   // tokens which will allow for synchronizing with frame submission for further
-  // verifying metadata (crbug.com/812012)
+  // verifying metadata (crbug.com/40562802)
   guest_frame_observer.WaitForScrollOffset(default_offset);
 
   // Now we switch directions and scroll down. The guest can scroll in this
@@ -5755,6 +5830,8 @@ IN_PROC_BROWSER_TEST_P(WebViewGuestScrollTouchTest,
   }
 }
 
+#if BUILDFLAG(IS_WIN)
+
 // This runs the chrome://chrome-signin page which includes an OOPIF-<webview>
 // of accounts.google.com.
 class ChromeSignInWebViewTest : public WebViewTest {
@@ -5790,13 +5867,46 @@ INSTANTIATE_TEST_SUITE_P(/* no prefix */,
                          testing::Bool(),
                          ChromeSignInWebViewTest::DescribeParams);
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-// This verifies the fix for http://crbug.com/667708.
+// Check that rules from the DeclarativeNetRequest API are not matched for
+// requests originating from WebViews.
+IN_PROC_BROWSER_TEST_P(ChromeSignInWebViewTest,
+                       DeclarativeNetRequestRulesNotMatched) {
+  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
+
+  // Load an extension that blocks all main frame requests into
+  // accounts.google.com which is loaded inside the WebView in
+  // chrome://chrome-signin.
+  const auto* extension = LoadExtension(test_data_dir_.AppendASCII(
+      "api_test/declarative_net_request/block_chrome_signin"));
+
+  // Navigate to a WebUI page that contains a WebView which loads
+  // accounts.google.com.
+  const GURL signin_url{"chrome://chrome-signin/?reason=6"};
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), signin_url));
+  WaitForWebViewInDom();
+
+  // Check that no rules were matched from the extension. Note that the test
+  // would not complete if the accounts.google.com request from the WebView is
+  // blocked.
+  extensions::declarative_net_request::RulesMonitorService*
+      rules_monitor_service =
+          extensions::declarative_net_request::RulesMonitorService::Get(
+              browser()->profile());
+  ASSERT_TRUE(rules_monitor_service);
+  extensions::declarative_net_request::ActionTracker& action_tracker =
+      rules_monitor_service->action_tracker();
+
+  EXPECT_TRUE(action_tracker
+                  .GetMatchedRules(*extension, std::nullopt, base::Time::Min())
+                  .empty());
+}
+
+// This verifies the fix for http://crbug.com/41287549.
 IN_PROC_BROWSER_TEST_P(ChromeSignInWebViewTest,
                        ClosingChromeSignInShouldNotCrash) {
   SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
 
-  GURL signin_url{"chrome://chrome-signin/?reason=5"};
+  GURL signin_url{"chrome://chrome-signin/?reason=6"};
 
   ASSERT_TRUE(AddTabAtIndex(0, signin_url, ui::PAGE_TRANSITION_TYPED));
   ASSERT_TRUE(AddTabAtIndex(1, signin_url, ui::PAGE_TRANSITION_TYPED));
@@ -5804,18 +5914,17 @@ IN_PROC_BROWSER_TEST_P(ChromeSignInWebViewTest,
 
   chrome::CloseTab(browser());
 }
-#endif
 
 // This test verifies that unattached guests are not included as the inner
 // WebContents. The test verifies this by triggering a find-in-page request on a
 // page with both an attached and an unattached <webview> and verifies that,
 // unlike the attached guest, no find requests are sent for the unattached
-// guest. For more context see https://crbug.com/897465.
+// guest. For more context see https://crbug.com/41421893.
 IN_PROC_BROWSER_TEST_P(ChromeSignInWebViewTest,
                        NoFindInPageForUnattachedGuest) {
   SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
 
-  GURL signin_url{"chrome://chrome-signin/?reason=5"};
+  GURL signin_url{"chrome://chrome-signin/?reason=6"};
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), signin_url));
 
   // Navigate a tab to a page with a <webview>.
@@ -5862,6 +5971,46 @@ IN_PROC_BROWSER_TEST_P(ChromeSignInWebViewTest,
   run_loop.Run();
 }
 
+// Ensure that WebRequest events are not dispatched to pages that are not the
+// embedder of the source webview.
+// See also testWebRequestAPIOnlyForInstance.
+IN_PROC_BROWSER_TEST_P(ChromeSignInWebViewTest,
+                       TestWebRequestOnlyDispatchToEmbedder) {
+  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
+
+  ASSERT_TRUE(StartEmbeddedTestServer());
+
+  // Load a WebUI with a webview. For testing convenience, we use the existing
+  // chrome signin page.
+  const GURL signin_url{"chrome://chrome-signin/?reason=6"};
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), signin_url));
+  WaitForWebViewInDom();
+  content::WebContents* tab_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+
+  // Set an onBeforeRequest handler on the WebUI's webview.
+  EXPECT_TRUE(content::ExecJs(
+      tab_contents,
+      "let wv = document.querySelector( "
+      "    'inline-login-app').shadowRoot.querySelector('webview'); "
+      "window.sawRequest = false; "
+      "wv.request.onBeforeRequest.addListener((details) => { "
+      "  console.log('Unexpected request event', details.url); "
+      "  window.sawRequest = true; "
+      "  return {cancel: true}; "
+      "}, {types: ['main_frame'], urls: ['<all_urls>']}, "
+      "['blocking']);"));
+
+  // Launch an app that creates and loads its own webview. The app will get
+  // WebRequest events for its webview.
+  TestHelper("testWebRequestAPI", "web_view/shim", NO_TEST_SERVER);
+
+  // The WebUI should not see the events for the app's webview.
+  EXPECT_EQ(false, content::EvalJs(tab_contents, "window.sawRequest;"));
+}
+
+#endif  // BUILDFLAG(IS_WIN)
+
 // This test class makes "isolated.com" an isolated origin, to be used in
 // testing isolated origins inside of a WebView.
 class IsolatedOriginWebViewTest : public WebViewTest {
@@ -5894,7 +6043,7 @@ INSTANTIATE_TEST_SUITE_P(/* no prefix */,
 // Test isolated origins inside a WebView, and make sure that loading an
 // isolated origin in a regular tab's subframe doesn't reuse a WebView process
 // that had loaded it previously, which would result in renderer kills. See
-// https://crbug.com/751916 and https://crbug.com/751920.
+// https://crbug.com/41337414 and https://crbug.com/41337417.
 IN_PROC_BROWSER_TEST_P(IsolatedOriginWebViewTest, IsolatedOriginInWebview) {
   LoadAppWithGuest("web_view/simple");
   guest_view::GuestViewBase* guest = GetGuestView();
@@ -5910,7 +6059,10 @@ IN_PROC_BROWSER_TEST_P(IsolatedOriginWebViewTest, IsolatedOriginInWebview) {
     load_observer.Wait();
   }
 
-  EXPECT_TRUE(guest->GetGuestMainFrame()->GetSiteInstance()->IsGuest());
+  EXPECT_TRUE(guest->GetGuestMainFrame()
+                  ->GetSiteInstance()
+                  ->GetSecurityPrincipal()
+                  .IsGuest());
 
   // Now, navigate <webview> to a regular page with a subframe.
   GURL foo_url(embedded_test_server()->GetURL("foo.com", "/iframe.html"));
@@ -5963,7 +6115,7 @@ IN_PROC_BROWSER_TEST_P(IsolatedOriginWebViewTest, IsolatedOriginInWebview) {
 // origin in a <webview> subframe *after* loading the same isolated origin in a
 // regular tab's subframe.  The isolated origin's subframe in the <webview>
 // subframe should not reuse the regular tab's subframe process.  See
-// https://crbug.com/751916 and https://crbug.com/751920.
+// https://crbug.com/41337414 and https://crbug.com/41337417.
 IN_PROC_BROWSER_TEST_P(IsolatedOriginWebViewTest,
                        LoadIsolatedOriginInWebviewAfterLoadingInRegularTab) {
   LoadAppWithGuest("web_view/simple");
@@ -6119,12 +6271,29 @@ IN_PROC_BROWSER_TEST_F(GuestViewExtensionNameCollisionTest,
   EXPECT_EQ("PASSED", test_passed);
 }
 
-class PrivateNetworkAccessWebViewTest : public WebViewTest {
+class LocalNetworkAccessWebViewTest : public WebViewTest {
  public:
-  PrivateNetworkAccessWebViewTest() {
-    features_.InitWithFeatureStates(
-        {{features::kBlockInsecurePrivateNetworkRequests, true},
-         {features::kGuestViewMPArch, GetParam()}});
+  LocalNetworkAccessWebViewTest() {
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {
+        {network::features::kLocalNetworkAccessChecks,
+         {{"LocalNetworkAccessChecksWarn", "false"}}}};
+    std::vector<base::test::FeatureRef> disabled_features;
+    if (GetParam()) {
+      enabled_features.push_back({features::kGuestViewMPArch, {}});
+
+    } else {
+      disabled_features.push_back(features::kGuestViewMPArch);
+    }
+    features_.InitWithFeaturesAndParameters(std::move(enabled_features),
+                                            std::move(disabled_features));
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    WebViewTest::SetUpCommandLine(command_line);
+    // Clear default from InProcessBrowserTest as test doesn't want 127.0.0.1 in
+    // the public address space
+    command_line->AppendSwitchASCII(network::switches::kIpAddressSpaceOverrides,
+                                    "");
   }
 
  private:
@@ -6132,22 +6301,23 @@ class PrivateNetworkAccessWebViewTest : public WebViewTest {
 };
 
 INSTANTIATE_TEST_SUITE_P(/* no prefix */,
-                         PrivateNetworkAccessWebViewTest,
+                         LocalNetworkAccessWebViewTest,
                          testing::Bool(),
-                         PrivateNetworkAccessWebViewTest::DescribeParams);
+                         LocalNetworkAccessWebViewTest::DescribeParams);
 
-// Verify that Private Network Access has the correct understanding of guests.
-// The local/private/public classification should not be affected by being
+// Verify that Local Network Access has the correct understanding of guests.
+// The loopback/local/public classification should not be affected by being
 // within a guest. See https://crbug.com/1167698 for details.
 //
 // Note: This test is put in this file for convenience of reusing the entire
 // app testing infrastructure. Other similar tests that do not require that
-// infrastructure live in PrivateNetworkAccessBrowserTest.*
-IN_PROC_BROWSER_TEST_P(PrivateNetworkAccessWebViewTest, ClassificationInGuest) {
+// infrastructure live in LocalNetworkAccessBrowserTest.*
+IN_PROC_BROWSER_TEST_P(LocalNetworkAccessWebViewTest, ClassificationInGuest) {
   LoadAppWithGuest("web_view/simple");
   content::RenderFrameHost* guest_frame_host = GetGuestRenderFrameHost();
   ASSERT_TRUE(guest_frame_host);
-  EXPECT_TRUE(guest_frame_host->GetSiteInstance()->IsGuest());
+  EXPECT_TRUE(
+      guest_frame_host->GetSiteInstance()->GetSecurityPrincipal().IsGuest());
 
   // We'll try to fetch a local page with Access-Control-Allow-Origin: *, to
   // avoid having origin issues on top of privateness issues.
@@ -6159,12 +6329,11 @@ IN_PROC_BROWSER_TEST_P(PrivateNetworkAccessWebViewTest, ClassificationInGuest) {
   // The webview "simple" page is a first navigation to a raw data url. It is
   // currently considered public (internally
   // `network::mojom::IPAddressSpace::kUnknown`).
-  // For now, unknown -> local is not blocked, so this fetch succeeds. See also
-  // https://crbug.com/1178814.
-  EXPECT_EQ(true, content::EvalJs(guest_frame_host,
-                                  content::JsReplace(
-                                      "fetch($1).then(response => response.ok)",
-                                      fetch_url)));
+  EXPECT_THAT(content::EvalJs(
+                  guest_frame_host,
+                  content::JsReplace("fetch($1).then(response => response.ok)",
+                                     fetch_url)),
+              content::EvalJsResult::IsError());
 }
 
 // Verify that navigating a <webview> subframe to a disallowed extension
@@ -6344,29 +6513,6 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, PreserveNameAcrossNavigationsAndCrashes) {
   EXPECT_EQ("foo", content::EvalJs(GetGuestRenderFrameHost(), "window.name"));
 }
 
-#if BUILDFLAG(ENABLE_PPAPI)
-class WebViewPPAPITest : public WebViewTest {
- protected:
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    WebViewTest::SetUpCommandLine(command_line);
-    ASSERT_TRUE(ppapi::RegisterTestPlugin(command_line));
-  }
-};
-
-INSTANTIATE_TEST_SUITE_P(/* no prefix */,
-                         WebViewPPAPITest,
-                         testing::Bool(),
-                         WebViewPPAPITest::DescribeParams);
-
-IN_PROC_BROWSER_TEST_P(WebViewPPAPITest, Shim_TestPlugin) {
-  TestHelper("testPlugin", "web_view/shim", NO_TEST_SERVER);
-}
-
-IN_PROC_BROWSER_TEST_P(WebViewPPAPITest, Shim_TestPluginLoadPermission) {
-  TestHelper("testPluginLoadPermission", "web_view/shim", NO_TEST_SERVER);
-}
-#endif  // BUILDFLAG(ENABLE_PPAPI)
-
 // Domain which the Webstore hosted app is associated with in production.
 constexpr char kWebstoreURL[] = "https://chrome.google.com/";
 // Domain which the new Webstore is associated with in production.
@@ -6404,7 +6550,7 @@ class WebstoreWebViewTest
         "MAP * " + https_server_.host_port_pair().ToString());
     // Only override the webstore URL if this test case is testing the override.
     if (webstore_url().spec() == kWebstoreURLOverride) {
-      command_line->AppendSwitchASCII(::switches::kAppsGalleryURL,
+      command_line->AppendSwitchASCII(extensions::switches::kAppsGalleryURL,
                                       kWebstoreURLOverride);
     }
     mock_cert_verifier_.SetUpCommandLine(command_line);
@@ -6517,7 +6663,7 @@ class SitePerProcessWebViewTest : public WebViewTest {
 
       return load_observer.last_navigation_succeeded();
     } else {
-      return NavigateToURL(guest->web_contents(), url);
+      return content::NavigateToURL(guest->web_contents(), url);
     }
   }
 };
@@ -6542,9 +6688,11 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, SimpleNavigations) {
   auto original_id = main_frame->GetGlobalId();
   scoped_refptr<content::SiteInstance> starting_instance =
       main_frame->GetSiteInstance();
-  EXPECT_TRUE(starting_instance->IsGuest());
+  EXPECT_TRUE(starting_instance->GetSecurityPrincipal().IsGuest());
   EXPECT_TRUE(starting_instance->GetProcess()->IsForGuestsOnly());
-  EXPECT_FALSE(starting_instance->GetStoragePartitionConfig().is_default());
+  EXPECT_FALSE(starting_instance->GetSecurityPrincipal()
+                   .GetStoragePartitionConfig()
+                   .is_default());
 
   // Navigate <webview> to a cross-site page with a same-site iframe.
   const GURL start_url =
@@ -6559,16 +6707,20 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, SimpleNavigations) {
   // Expect that the main frame swapped SiteInstances and RenderFrameHosts but
   // stayed in the same BrowsingInstance and StoragePartition.
   main_frame = guest->GetGuestMainFrame();
-  EXPECT_TRUE(main_frame->GetSiteInstance()->IsGuest());
+  EXPECT_TRUE(main_frame->GetSiteInstance()->GetSecurityPrincipal().IsGuest());
   EXPECT_TRUE(main_frame->GetProcess()->IsForGuestsOnly());
   EXPECT_NE(main_frame->GetGlobalId(), original_id);
   EXPECT_NE(starting_instance, main_frame->GetSiteInstance());
   EXPECT_TRUE(
       starting_instance->IsRelatedSiteInstance(main_frame->GetSiteInstance()));
-  EXPECT_EQ(starting_instance->GetStoragePartitionConfig(),
-            main_frame->GetSiteInstance()->GetStoragePartitionConfig());
-  EXPECT_EQ(starting_instance->GetOrCreateProcess()->GetStoragePartition(),
-            main_frame->GetProcess()->GetStoragePartition());
+  EXPECT_EQ(
+      starting_instance->GetSecurityPrincipal().GetStoragePartitionConfig(),
+      main_frame->GetSiteInstance()
+          ->GetSecurityPrincipal()
+          .GetStoragePartitionConfig());
+  EXPECT_EQ(
+      starting_instance->GetOrCreateProcessForTesting()->GetStoragePartition(),
+      main_frame->GetProcess()->GetStoragePartition());
 
   // Ensure the guest SiteInstance reflects the proper site and actually uses
   // site isolation.
@@ -6588,12 +6740,16 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, SimpleNavigations) {
 
   EXPECT_NE(main_frame->GetSiteInstance(), subframe->GetSiteInstance());
   EXPECT_NE(main_frame->GetProcess(), subframe->GetProcess());
-  EXPECT_TRUE(subframe->GetSiteInstance()->IsGuest());
+  EXPECT_TRUE(subframe->GetSiteInstance()->GetSecurityPrincipal().IsGuest());
   EXPECT_TRUE(subframe->GetProcess()->IsForGuestsOnly());
   EXPECT_TRUE(main_frame->GetSiteInstance()->IsRelatedSiteInstance(
       subframe->GetSiteInstance()));
-  EXPECT_EQ(subframe->GetSiteInstance()->GetStoragePartitionConfig(),
-            main_frame->GetSiteInstance()->GetStoragePartitionConfig());
+  EXPECT_EQ(subframe->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig(),
+            main_frame->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig());
   EXPECT_EQ(subframe->GetProcess()->GetStoragePartition(),
             main_frame->GetProcess()->GetStoragePartition());
   EXPECT_EQ("http://b.test/", subframe->GetSiteInstance()->GetSiteURL().spec());
@@ -6616,7 +6772,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, ErrorPageIsolation) {
 
   scoped_refptr<content::SiteInstance> first_instance =
       GetGuestRenderFrameHost()->GetSiteInstance();
-  EXPECT_TRUE(first_instance->IsGuest());
+  EXPECT_TRUE(first_instance->GetSecurityPrincipal().IsGuest());
 
   // Navigate <webview> to an error page.
   const GURL error_url =
@@ -6640,9 +6796,9 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, ErrorPageIsolation) {
       GetGuestRenderFrameHost()->GetSiteInstance();
   EXPECT_TRUE(error_instance->RequiresDedicatedProcess());
   EXPECT_NE(error_instance, first_instance);
-  EXPECT_TRUE(error_instance->IsGuest());
-  EXPECT_EQ(first_instance->GetStoragePartitionConfig(),
-            error_instance->GetStoragePartitionConfig());
+  EXPECT_TRUE(error_instance->GetSecurityPrincipal().IsGuest());
+  EXPECT_EQ(first_instance->GetSecurityPrincipal().GetStoragePartitionConfig(),
+            error_instance->GetSecurityPrincipal().GetStoragePartitionConfig());
 
   // Navigate to a normal page and then repeat the above with an
   // embedder-initiated navigation to an error page.
@@ -6666,16 +6822,18 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, ErrorPageIsolation) {
   scoped_refptr<content::SiteInstance> second_error_instance =
       GetGuestRenderFrameHost()->GetSiteInstance();
   EXPECT_TRUE(second_error_instance->RequiresDedicatedProcess());
-  EXPECT_TRUE(second_error_instance->IsGuest());
-  EXPECT_EQ(first_instance->GetStoragePartitionConfig(),
-            second_error_instance->GetStoragePartitionConfig());
+  EXPECT_TRUE(second_error_instance->GetSecurityPrincipal().IsGuest());
+  EXPECT_EQ(first_instance->GetSecurityPrincipal().GetStoragePartitionConfig(),
+            second_error_instance->GetSecurityPrincipal()
+                .GetStoragePartitionConfig());
 
   // Because we swapped BrowsingInstances above, this error page SiteInstance
   // should be different from the first error page SiteInstance, but it should
   // be in the same StoragePartition.
   EXPECT_NE(error_instance, second_error_instance);
-  EXPECT_EQ(error_instance->GetStoragePartitionConfig(),
-            second_error_instance->GetStoragePartitionConfig());
+  EXPECT_EQ(error_instance->GetSecurityPrincipal().GetStoragePartitionConfig(),
+            second_error_instance->GetSecurityPrincipal()
+                .GetStoragePartitionConfig());
 }
 
 // Ensure that the browser doesn't crash when a subframe in a <webview> is
@@ -6691,7 +6849,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, ErrorPageInSubframe) {
 
   scoped_refptr<content::SiteInstance> first_instance =
       GetGuestRenderFrameHost()->GetSiteInstance();
-  EXPECT_TRUE(first_instance->IsGuest());
+  EXPECT_TRUE(first_instance->GetSecurityPrincipal().IsGuest());
 
   // Navigate <webview> to a page with an iframe.
   const GURL first_url =
@@ -6754,7 +6912,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, BrowsingInstanceSwap) {
 
   scoped_refptr<content::SiteInstance> first_instance =
       GetGuestRenderFrameHost()->GetSiteInstance();
-  EXPECT_TRUE(first_instance->IsGuest());
+  EXPECT_TRUE(first_instance->GetSecurityPrincipal().IsGuest());
   EXPECT_TRUE(first_instance->GetProcess()->IsForGuestsOnly());
 
   // Navigate <webview> to a cross-site page and use a browser-initiated
@@ -6767,14 +6925,16 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, BrowsingInstanceSwap) {
 
   // Ensure that a new unrelated guest SiteInstance was created, and that the
   // StoragePartition didn't change.
-  EXPECT_TRUE(second_instance->IsGuest());
+  EXPECT_TRUE(second_instance->GetSecurityPrincipal().IsGuest());
   EXPECT_TRUE(second_instance->GetProcess()->IsForGuestsOnly());
   EXPECT_NE(first_instance, second_instance);
   EXPECT_FALSE(first_instance->IsRelatedSiteInstance(second_instance.get()));
-  EXPECT_EQ(first_instance->GetStoragePartitionConfig(),
-            second_instance->GetStoragePartitionConfig());
-  EXPECT_EQ(first_instance->GetOrCreateProcess()->GetStoragePartition(),
-            second_instance->GetProcess()->GetStoragePartition());
+  EXPECT_EQ(
+      first_instance->GetSecurityPrincipal().GetStoragePartitionConfig(),
+      second_instance->GetSecurityPrincipal().GetStoragePartitionConfig());
+  EXPECT_EQ(
+      first_instance->GetOrCreateProcessForTesting()->GetStoragePartition(),
+      second_instance->GetProcess()->GetStoragePartition());
 }
 
 // Helper class to count the number of guest processes created.
@@ -6836,7 +6996,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, NavigateToAboutBlank) {
   ASSERT_TRUE(GetGuestRenderFrameHost());
   scoped_refptr<content::SiteInstance> first_instance =
       GetGuestRenderFrameHost()->GetSiteInstance();
-  EXPECT_TRUE(first_instance->IsGuest());
+  EXPECT_TRUE(first_instance->GetSecurityPrincipal().IsGuest());
   EXPECT_TRUE(first_instance->GetProcess()->IsForGuestsOnly());
 
   // Ask <webview> to navigate itself to about:blank.  This should stay in the
@@ -6856,14 +7016,15 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, NavigateToAboutBlank) {
   ASSERT_TRUE(GetGuestRenderFrameHost());
   scoped_refptr<content::SiteInstance> third_instance =
       GetGuestRenderFrameHost()->GetSiteInstance();
-  EXPECT_TRUE(third_instance->IsGuest());
+  EXPECT_TRUE(third_instance->GetSecurityPrincipal().IsGuest());
   EXPECT_TRUE(third_instance->GetProcess()->IsForGuestsOnly());
   EXPECT_NE(first_instance, third_instance);
   EXPECT_FALSE(first_instance->IsRelatedSiteInstance(third_instance.get()));
-  EXPECT_EQ(first_instance->GetStoragePartitionConfig(),
-            third_instance->GetStoragePartitionConfig());
-  EXPECT_EQ(first_instance->GetOrCreateProcess()->GetStoragePartition(),
-            third_instance->GetProcess()->GetStoragePartition());
+  EXPECT_EQ(first_instance->GetSecurityPrincipal().GetStoragePartitionConfig(),
+            third_instance->GetSecurityPrincipal().GetStoragePartitionConfig());
+  EXPECT_EQ(
+      first_instance->GetOrCreateProcessForTesting()->GetStoragePartition(),
+      third_instance->GetProcess()->GetStoragePartition());
 
   // Ask embedder to navigate the webview back to about:blank.  This should
   // stay in the same SiteInstance.
@@ -6890,7 +7051,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, Shim_BlankWebview) {
   ASSERT_TRUE(guest_rfh);
   scoped_refptr<content::SiteInstance> site_instance =
       guest_rfh->GetSiteInstance();
-  EXPECT_TRUE(site_instance->IsGuest());
+  EXPECT_TRUE(site_instance->GetSecurityPrincipal().IsGuest());
   EXPECT_TRUE(site_instance->GetProcess()->IsForGuestsOnly());
 }
 
@@ -6911,7 +7072,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, ContentScript) {
   // Ensure the <webview>'s SiteInstance is for a guest.
   scoped_refptr<content::SiteInstance> starting_instance =
       main_frame->GetSiteInstance();
-  EXPECT_TRUE(starting_instance->IsGuest());
+  EXPECT_TRUE(starting_instance->GetSecurityPrincipal().IsGuest());
   // There should be no <webview> content scripts yet.
   {
     extensions::WebViewRendererState::WebViewInfo info;
@@ -6979,7 +7140,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, ContentScript) {
 
   // Check that the content script is tracked for the new <webview> process.
   main_frame = GetGuestRenderFrameHost();
-  EXPECT_TRUE(main_frame->GetSiteInstance()->IsGuest());
+  EXPECT_TRUE(main_frame->GetSiteInstance()->GetSecurityPrincipal().IsGuest());
   EXPECT_NE(main_frame->GetSiteInstance(), starting_instance);
   {
     extensions::WebViewRendererState::WebViewInfo info;
@@ -7132,18 +7293,27 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessWebViewTest, SubframeProcessReuse) {
   subframe = content::ChildFrameAt(guest->GetGuestMainFrame(), 0);
   subframe2 = content::ChildFrameAt(guest2->GetGuestMainFrame(), 0);
   EXPECT_NE(subframe->GetSiteInstance(), subframe2->GetSiteInstance());
-  EXPECT_EQ(subframe->GetSiteInstance()->GetStoragePartitionConfig(),
-            subframe2->GetSiteInstance()->GetStoragePartitionConfig());
+  EXPECT_EQ(subframe->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig(),
+            subframe2->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig());
   EXPECT_EQ(subframe->GetProcess(), subframe2->GetProcess());
 }
 
 // Helper class to turn off strict site isolation while still using site
 // isolation paths for <webview>.  This forces <webview> to use the default
-// SiteInstance paths. The helper also defines one isolated origin at
-// isolated.com, which takes precedence over the command-line switch to disable
-// site isolation and can be used to test a combination of SiteInstances that
-// require and don't require dedicated processes.
-class WebViewWithDefaultSiteInstanceTest : public SitePerProcessWebViewTest {
+// SiteInstance or default SiteInstanceGroup paths. The helper also defines one
+// isolated origin at isolated.com, which takes precedence over the command-line
+// switch to disable site isolation and can be used to test a combination of
+// SiteInstances that require and don't require dedicated processes.
+// This test is parameterized to run in MPArch or InnerWebContents mode, and
+// DefaultSiteInstance or DefaultSiteInstanceGroup mode, totaling 4
+// configurations.
+class WebViewWithDefaultSiteInstanceTest
+    : public WebViewTestBase,
+      public testing::WithParamInterface<testing::tuple<bool, bool>> {
  public:
   WebViewWithDefaultSiteInstanceTest() = default;
   ~WebViewWithDefaultSiteInstanceTest() override = default;
@@ -7156,28 +7326,42 @@ class WebViewWithDefaultSiteInstanceTest : public SitePerProcessWebViewTest {
     command_line->AppendSwitch(switches::kDisableSiteIsolation);
     command_line->AppendSwitchASCII(switches::kIsolateOrigins,
                                     "http://isolated.com");
-    SitePerProcessWebViewTest::SetUpCommandLine(command_line);
+    feature_list_.InitWithFeatureStates(
+        {{features::kGuestViewMPArch, testing::get<0>(GetParam())},
+         {features::kDefaultSiteInstanceGroups, testing::get<1>(GetParam())}});
+
+    WebViewTestBase::SetUpCommandLine(command_line);
   }
 
   content::test::FencedFrameTestHelper& fenced_frame_test_helper() {
     return fenced_frame_test_helper_;
   }
 
+  static std::string DescribeParams(
+      const testing::TestParamInfo<ParamType>& info) {
+    const auto [mparch, site_instance_group] = info.param;
+    return base::StringPrintf("%s_%s", mparch ? "MPArch" : "InnerWebContents",
+                              site_instance_group ? "DefaultSiteInstanceGroups"
+                                                  : "DefaultSiteInstances");
+  }
+
  private:
   content::test::FencedFrameTestHelper fenced_frame_test_helper_;
+  base::test::ScopedFeatureList feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(/* no prefix */,
                          WebViewWithDefaultSiteInstanceTest,
-                         testing::Bool(),
+                         testing::Combine(testing::Bool(), testing::Bool()),
                          WebViewWithDefaultSiteInstanceTest::DescribeParams);
 
-// Check that when strict site isolation is turned off (via a command-line flag
-// or from chrome://flags), the <webview> site isolation paths still work. In
-// particular, <webview> navigations should use a default SiteInstance which
-// should still be considered a guest SiteInstance in the guest's
-// StoragePartition.  Cross-site navigations in the guest should stay in the
-// same SiteInstance, and the guest process shouldn't be locked.
+// Check that when strict site isolation is turned off (via a command-line
+// flag or from chrome://flags), the <webview> site isolation paths still
+// work. In particular, <webview> navigations should use a default
+// SiteInstance or default SiteInstanceGroup which should still be considered
+// a guest SiteInstance in the guest's StoragePartition. Cross-site
+// navigations in the guest should stay in the same SiteInstance or
+// SiteInstanceGroup, and the guest process shouldn't be locked.
 IN_PROC_BROWSER_TEST_P(WebViewWithDefaultSiteInstanceTest, SimpleNavigations) {
   ASSERT_TRUE(StartEmbeddedTestServer());
 
@@ -7195,9 +7379,11 @@ IN_PROC_BROWSER_TEST_P(WebViewWithDefaultSiteInstanceTest, SimpleNavigations) {
   EXPECT_FALSE(
       starting_instance->GetProcess()->IsProcessLockedToSiteForTesting());
   EXPECT_FALSE(starting_instance->RequiresDedicatedProcess());
-  EXPECT_TRUE(starting_instance->IsGuest());
+  EXPECT_TRUE(starting_instance->GetSecurityPrincipal().IsGuest());
   EXPECT_TRUE(starting_instance->GetProcess()->IsForGuestsOnly());
-  EXPECT_FALSE(starting_instance->GetStoragePartitionConfig().is_default());
+  EXPECT_FALSE(starting_instance->GetSecurityPrincipal()
+                   .GetStoragePartitionConfig()
+                   .is_default());
 
   // Navigate <webview> to a cross-site page with a same-site iframe.
   const GURL start_url =
@@ -7209,38 +7395,52 @@ IN_PROC_BROWSER_TEST_P(WebViewWithDefaultSiteInstanceTest, SimpleNavigations) {
     load_observer.Wait();
   }
 
-  // Expect that we stayed in the same (default) SiteInstance.
+  // Expect that we stayed in the same (default) SiteInstance or
+  // SiteInstanceGroup.
   main_frame = GetGuestRenderFrameHost();
   ASSERT_TRUE(main_frame);
-  if (!main_frame->ShouldChangeRenderFrameHostOnSameSiteNavigation()) {
-    // The RenderFrameHost will stay the same when we don't change
-    // RenderFrameHosts on same-SiteInstance navigations.
-    EXPECT_EQ(main_frame->GetGlobalId(), original_id);
+  if (base::FeatureList::IsEnabled(features::kDefaultSiteInstanceGroups)) {
+    EXPECT_NE(starting_instance, main_frame->GetSiteInstance());
+    EXPECT_EQ(starting_instance->GetSiteInstanceGroupId(),
+              main_frame->GetSiteInstance()->GetSiteInstanceGroupId());
+  } else {
+    EXPECT_EQ(starting_instance, main_frame->GetSiteInstance());
+    if (!main_frame->ShouldChangeRenderFrameHostOnSameSiteNavigation()) {
+      // The RenderFrameHost will stay the same when we don't change
+      // RenderFrameHosts on same-SiteInstance navigations.
+      EXPECT_EQ(main_frame->GetGlobalId(), original_id);
+    }
   }
-  EXPECT_EQ(starting_instance, main_frame->GetSiteInstance());
   EXPECT_FALSE(main_frame->GetSiteInstance()->RequiresDedicatedProcess());
   EXPECT_FALSE(main_frame->GetProcess()->IsProcessLockedToSiteForTesting());
 
   // Navigate <webview> subframe cross-site.  Check that it stays in the same
-  // SiteInstance and process.
+  // process, and SiteInstance/Group.
   const GURL frame_url =
       embedded_test_server()->GetURL("b.test", "/title1.html");
   content::RenderFrameHost* subframe = content::ChildFrameAt(main_frame, 0);
   ASSERT_TRUE(subframe);
   EXPECT_TRUE(NavigateToURLFromRenderer(subframe, frame_url));
   subframe = content::ChildFrameAt(main_frame, 0);
-  EXPECT_EQ(main_frame->GetSiteInstance(), subframe->GetSiteInstance());
+  if (base::FeatureList::IsEnabled(features::kDefaultSiteInstanceGroups)) {
+    EXPECT_NE(main_frame->GetSiteInstance(), subframe->GetSiteInstance());
+    EXPECT_EQ(main_frame->GetSiteInstance()->GetSiteInstanceGroupId(),
+              subframe->GetSiteInstance()->GetSiteInstanceGroupId());
+  } else {
+    EXPECT_EQ(main_frame->GetSiteInstance(), subframe->GetSiteInstance());
+  }
   EXPECT_EQ(main_frame->GetProcess(), subframe->GetProcess());
-  EXPECT_TRUE(subframe->GetSiteInstance()->IsGuest());
+  EXPECT_TRUE(subframe->GetSiteInstance()->GetSecurityPrincipal().IsGuest());
   EXPECT_FALSE(subframe->GetSiteInstance()->RequiresDedicatedProcess());
   EXPECT_FALSE(subframe->GetProcess()->IsProcessLockedToSiteForTesting());
 }
 
 // Similar to the test above, but also exercises navigations to an isolated
-// origin, which takes precedence over switches::kDisableSiteIsolation. In this
-// setup, navigations to the isolated origin should use a normal SiteInstance
-// that requires a dedicated process, while all other navigations should use
-// the default SiteInstance and an unlocked process.
+// origin, which takes precedence over switches::kDisableSiteIsolation. In
+// this setup, navigations to the isolated origin should use a normal
+// SiteInstance that requires a dedicated process, while all other navigations
+// should use the default SiteInstance or default SiteInstanceGroup and an
+// unlocked process.
 IN_PROC_BROWSER_TEST_P(WebViewWithDefaultSiteInstanceTest, IsolatedOrigin) {
   ASSERT_TRUE(StartEmbeddedTestServer());
 
@@ -7258,9 +7458,11 @@ IN_PROC_BROWSER_TEST_P(WebViewWithDefaultSiteInstanceTest, IsolatedOrigin) {
   EXPECT_FALSE(
       starting_instance->GetProcess()->IsProcessLockedToSiteForTesting());
   EXPECT_FALSE(starting_instance->RequiresDedicatedProcess());
-  EXPECT_TRUE(starting_instance->IsGuest());
+  EXPECT_TRUE(starting_instance->GetSecurityPrincipal().IsGuest());
   EXPECT_TRUE(starting_instance->GetProcess()->IsForGuestsOnly());
-  EXPECT_FALSE(starting_instance->GetStoragePartitionConfig().is_default());
+  EXPECT_FALSE(starting_instance->GetSecurityPrincipal()
+                   .GetStoragePartitionConfig()
+                   .is_default());
 
   // Navigate to an isolated origin.  Isolated origins take precedence over
   // switches::kDisableSiteIsolation, so we should swap SiteInstances and
@@ -7297,15 +7499,22 @@ IN_PROC_BROWSER_TEST_P(WebViewWithDefaultSiteInstanceTest, IsolatedOrigin) {
   ASSERT_TRUE(subframe);
   EXPECT_NE(main_frame->GetSiteInstance(), subframe->GetSiteInstance());
   EXPECT_NE(main_frame->GetProcess(), subframe->GetProcess());
-  EXPECT_TRUE(subframe->GetSiteInstance()->IsGuest());
+  EXPECT_TRUE(subframe->GetSiteInstance()->GetSecurityPrincipal().IsGuest());
   EXPECT_FALSE(subframe->GetSiteInstance()->RequiresDedicatedProcess());
   EXPECT_FALSE(subframe->GetProcess()->IsProcessLockedToSiteForTesting());
 
   // Check that all frames stayed in the same guest StoragePartition.
-  EXPECT_EQ(main_frame->GetSiteInstance()->GetStoragePartitionConfig(),
-            subframe->GetSiteInstance()->GetStoragePartitionConfig());
-  EXPECT_EQ(main_frame->GetSiteInstance()->GetStoragePartitionConfig(),
-            starting_instance->GetStoragePartitionConfig());
+  EXPECT_EQ(main_frame->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig(),
+            subframe->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig());
+  EXPECT_EQ(
+      main_frame->GetSiteInstance()
+          ->GetSecurityPrincipal()
+          .GetStoragePartitionConfig(),
+      starting_instance->GetSecurityPrincipal().GetStoragePartitionConfig());
 }
 
 IN_PROC_BROWSER_TEST_P(WebViewWithDefaultSiteInstanceTest, FencedFrame) {
@@ -7324,9 +7533,12 @@ IN_PROC_BROWSER_TEST_P(WebViewWithDefaultSiteInstanceTest, FencedFrame) {
       fenced_frame->GetSiteInstance();
   EXPECT_FALSE(fenced_frame->IsErrorDocument());
   EXPECT_NE(fenced_frame_site_instance, guest_rfh->GetSiteInstance());
-  EXPECT_TRUE(fenced_frame_site_instance->IsGuest());
-  EXPECT_EQ(fenced_frame_site_instance->GetStoragePartitionConfig(),
-            guest_rfh->GetSiteInstance()->GetStoragePartitionConfig());
+  EXPECT_TRUE(fenced_frame_site_instance->GetSecurityPrincipal().IsGuest());
+  EXPECT_EQ(fenced_frame_site_instance->GetSecurityPrincipal()
+                .GetStoragePartitionConfig(),
+            guest_rfh->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig());
   EXPECT_EQ(fenced_frame->GetProcess(), guest_rfh->GetProcess());
 }
 
@@ -7383,6 +7595,10 @@ IN_PROC_BROWSER_TEST_P(WebViewFencedFrameTest, ZoomFencedFrame) {
   auto* fenced_frame_rwh = fenced_frame->GetRenderWidgetHost();
   // See Javascript fcn testZoomFencedFrame for source of the 0.95 zoom factor.
   double expected_zoom_level = blink::ZoomFactorToZoomLevel(0.95);
+  // Guest has `expected_zoom_level`.
+  EXPECT_DOUBLE_EQ(expected_zoom_level, content::GetPendingZoomLevel(
+                                            guest_rfh->GetRenderWidgetHost()));
+  // FencedFrame has `expected_zoom_level`.
   EXPECT_DOUBLE_EQ(expected_zoom_level,
                    content::GetPendingZoomLevel(fenced_frame_rwh));
 
@@ -7394,8 +7610,16 @@ IN_PROC_BROWSER_TEST_P(WebViewFencedFrameTest, ZoomFencedFrame) {
                    content::GetPendingZoomLevel(embedder_rwh));
 }
 
+// TODO(crbug.com/432394750): Flaky on linux.
+#if BUILDFLAG(IS_LINUX)
+#define MAYBE_FencedFrameInGuestHasGuestSiteInstance \
+  DISABLED_FencedFrameInGuestHasGuestSiteInstance
+#else
+#define MAYBE_FencedFrameInGuestHasGuestSiteInstance \
+  FencedFrameInGuestHasGuestSiteInstance
+#endif
 IN_PROC_BROWSER_TEST_P(WebViewFencedFrameTest,
-                       FencedFrameInGuestHasGuestSiteInstance) {
+                       MAYBE_FencedFrameInGuestHasGuestSiteInstance) {
   SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
 
   TestHelper("testAddFencedFrame", "web_view/shim", NEEDS_TEST_SERVER);
@@ -7409,10 +7633,14 @@ IN_PROC_BROWSER_TEST_P(WebViewFencedFrameTest,
   content::RenderFrameHostWrapper ff_rfh(rfhs[1]);
 
   EXPECT_NE(ff_rfh->GetSiteInstance(), guest_rfh->GetSiteInstance());
-  EXPECT_TRUE(guest_rfh->GetSiteInstance()->IsGuest());
-  EXPECT_TRUE(ff_rfh->GetSiteInstance()->IsGuest());
-  EXPECT_EQ(ff_rfh->GetSiteInstance()->GetStoragePartitionConfig(),
-            guest_rfh->GetSiteInstance()->GetStoragePartitionConfig());
+  EXPECT_TRUE(guest_rfh->GetSiteInstance()->GetSecurityPrincipal().IsGuest());
+  EXPECT_TRUE(ff_rfh->GetSiteInstance()->GetSecurityPrincipal().IsGuest());
+  EXPECT_EQ(ff_rfh->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig(),
+            guest_rfh->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig());
 
   // The fenced frame will be in a different process from the embedding guest
   // only if Process Isolation for Fenced Frames is enabled.
@@ -7806,4 +8034,253 @@ IN_PROC_BROWSER_TEST_P(WebViewTest, PerformanceManager) {
   // The outer document of the guest view is available.
   EXPECT_EQ(inner_root_frame_node->GetParentOrOuterDocumentOrEmbedder(),
             main_frame_node.get());
+}
+
+class ContextualTasksWebViewTest : public WebViewTest {
+ public:
+  ContextualTasksWebViewTest() {
+    scoped_feature_list_.InitWithFeatures(
+        {contextual_tasks::kContextualTasks,
+         contextual_tasks::kContextualTasksForceEntryPointEligibility},
+        {});
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(/* no prefix */,
+                         ContextualTasksWebViewTest,
+                         testing::Bool(),
+                         ContextualTasksWebViewTest::DescribeParams);
+
+IN_PROC_BROWSER_TEST_P(ContextualTasksWebViewTest, OpenLinkInNewTab) {
+  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  // Navigate to chrome://contextual-tasks
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL(chrome::kChromeUIContextualTasksURL)));
+
+  // Wait for webview to be created.
+  guest_view::GuestViewBase* guest_view1 =
+      GetGuestViewManager()->WaitForSingleGuestViewCreated();
+  ASSERT_TRUE(guest_view1);
+
+  // Inject a second webview.
+  GURL guest_url = embedded_test_server()->GetURL("/link_with_target.html");
+  std::string inject_webview_script = content::JsReplace(
+      "var wv = document.createElement('webview');"
+      "wv.src = $1;"
+      "wv.style.position = 'absolute';"
+      "wv.style.top = '0px';"
+      "wv.style.left = '0px';"
+      "document.body.appendChild(wv);",
+      guest_url.spec());
+  content::WebContents* embedder_web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ExecuteScriptAsync(embedder_web_contents, inject_webview_script);
+
+  // Wait for the second webview to be created.
+  GetGuestViewManager()->WaitForNumGuestsCreated(2u);
+  auto* guest_view2 = GetGuestViewManager()->GetLastGuestViewCreated();
+  ASSERT_NE(guest_view1, guest_view2);
+  EXPECT_TRUE(GetGuestViewManager()->WaitUntilAttachedAndLoaded(guest_view2));
+
+  // Wait for the second webview to be ready to receive events
+  content::MainThreadFrameObserver synchronize_threads(
+      guest_view2->GetGuestMainFrame()->GetRenderWidgetHost());
+  synchronize_threads.Wait();
+
+  // Click on open link in new tab context menu item and verify a new tab is
+  // created.
+  {
+    int tab_count = browser()->tab_strip_model()->count();
+    ContextMenuWaiter waiter(IDC_CONTENT_CONTEXT_OPENLINKNEWTAB);
+    OpenContextMenu(guest_view2->GetGuestMainFrame());
+    waiter.WaitForMenuOpenAndClose();
+    EXPECT_TRUE(waiter.IsCommandExecuted().value());
+    EXPECT_EQ(tab_count + 1, browser()->tab_strip_model()->count());
+  }
+
+  // Click on open link in new window menu item and verify a new window is
+  // created.
+  {
+    int browser_count = chrome::GetBrowserCount(browser()->profile());
+    ContextMenuWaiter waiter(IDC_CONTENT_CONTEXT_OPENLINKNEWWINDOW);
+    OpenContextMenu(guest_view2->GetGuestMainFrame());
+    waiter.WaitForMenuOpenAndClose();
+    EXPECT_TRUE(waiter.IsCommandExecuted().value());
+    EXPECT_EQ(browser_count + 1, chrome::GetBrowserCount(browser()->profile()));
+  }
+
+  // Click on open link in incognito windown and verify a new incognito window
+  // is created.
+  {
+    int incognito_browser_count = chrome::GetIncognitoBrowserCount();
+    ContextMenuWaiter waiter(IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD);
+    OpenContextMenu(guest_view2->GetGuestMainFrame());
+    waiter.WaitForMenuOpenAndClose();
+    EXPECT_TRUE(waiter.IsCommandExecuted().value());
+    EXPECT_EQ(incognito_browser_count + 1, chrome::GetIncognitoBrowserCount());
+  }
+}
+
+IN_PROC_BROWSER_TEST_P(ContextualTasksWebViewTest, WebRequestListenersCleanup) {
+  SKIP_FOR_MPARCH();  // TODO(crbug.com/40202416): Enable test for MPArch.
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  // Navigate to chrome://contextual-tasks
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL(chrome::kChromeUIContextualTasksURL)));
+  content::WebContents* embedder_web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+
+  // Wait for webview in contextual tasks to be created.
+  guest_view::GuestViewBase* guest_view1 =
+      GetGuestViewManager()->WaitForSingleGuestViewCreated();
+  GetGuestViewManager()->WaitUntilAttached(guest_view1);
+
+  // Verify that the onBeforeRequest listener is added.
+  auto* event_router =
+      extensions::WebRequestEventRouter::Get(browser()->profile());
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return event_router->GetListenerCountForTesting(
+               browser()->profile(), "webViewInternal.onBeforeRequest") == 1;
+  }));
+
+  // Add a second tab to keep the browser open when we detach the first one.
+  chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1, true);
+
+  // 2. Detach the tab containing the first webview.
+  std::unique_ptr<content::WebContents> detached_embedder =
+      browser()->tab_strip_model()->DetachWebContentsAtForInsertion(
+          0, TabRemovedReason::kInsertedIntoSidePanel);
+  ASSERT_EQ(embedder_web_contents, detached_embedder.get());
+
+  // 3. Create a new webcontents and navigate to chrome://contextual-tasks.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL(chrome::kChromeUIContextualTasksURL)));
+  content::WebContents* embedder2 =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  guest_view::GuestViewBase* guest_view2 =
+      GetGuestViewManager()->WaitForSingleGuestViewCreated();
+  GetGuestViewManager()->WaitUntilAttached(guest_view2);
+
+  // Verify that the onBeforeRequest listener is added to second webcontents.
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return event_router->GetListenerCountForTesting(
+               browser()->profile(), "webViewInternal.onBeforeRequest") == 2;
+  }));
+
+  // 5. Cleanup the detached webcontents.
+  detached_embedder.reset();
+
+  // 6. Verify that the original listener is cleaned up, but the second one
+  // isn't.
+  EXPECT_EQ(1u, event_router->GetListenerCountForTesting(
+                    browser()->profile(), "webViewInternal.onBeforeRequest"));
+
+  // 7. Cleanup the second webcontents and verify the second listener is cleaned
+  // up.
+  content::WebContentsDestroyedWatcher destroyed_watcher2(embedder2);
+  chrome::CloseTab(browser());
+  destroyed_watcher2.Wait();
+
+  EXPECT_EQ(0u, event_router->GetListenerCountForTesting(
+                    browser()->profile(), "webViewInternal.onBeforeRequest"));
+}
+
+class ContextualTasksChannelWebViewTest : public WebViewChannelTest {
+ public:
+  ContextualTasksChannelWebViewTest() {
+    scoped_feature_list_.InitWithFeatures(
+        {contextual_tasks::kContextualTasks,
+         contextual_tasks::kContextualTasksForceEntryPointEligibility},
+        {});
+  }
+
+  void TearDownOnMainThread() override {
+    WebViewChannelTest::TearDownOnMainThread();
+    ContextMenuContentTypeWebView::SetChannelForTesting(std::nullopt);
+  }
+
+ protected:
+  std::optional<version_info::Channel> GetOptionalChannelParam() {
+    version_info::Channel channel = GetChannelParam();
+    if (channel == version_info::Channel::UNKNOWN) {
+      return std::nullopt;
+    }
+
+    return channel;
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    /* no prefix */,
+    ContextualTasksChannelWebViewTest,
+    testing::Combine(testing::Values(version_info::Channel::UNKNOWN,
+                                     version_info::Channel::STABLE),
+                     testing::Bool()),
+    ContextualTasksChannelWebViewTest::DescribeParams);
+
+IN_PROC_BROWSER_TEST_P(ContextualTasksChannelWebViewTest, InspectElement) {
+  SKIP_FOR_MPARCH();
+
+  ContextMenuContentTypeWebView::SetChannelForTesting(
+      GetOptionalChannelParam());
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  // Navigate to chrome://contextual-tasks
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL(chrome::kChromeUIContextualTasksURL)));
+
+  // Wait for the contextual-tasks webview to be created.
+  guest_view::GuestViewBase* guest_view1 =
+      GetGuestViewManager()->WaitForSingleGuestViewCreated();
+  ASSERT_TRUE(guest_view1);
+
+  // Inject a second webview embedding an external URL.
+  GURL guest_url = embedded_test_server()->GetURL("/title1.html");
+  std::string inject_webview_script = content::JsReplace(
+      "var wv = document.createElement('webview');"
+      "wv.src = $1;"
+      "wv.style.position = 'absolute';"
+      "wv.style.top = '0px';"
+      "wv.style.left = '0px';"
+      "wv.style.width = '100px';"
+      "wv.style.height = '100px';"
+      "document.body.appendChild(wv);",
+      guest_url.spec());
+  content::WebContents* embedder_web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ExecuteScriptAsync(embedder_web_contents, inject_webview_script);
+
+  // Wait for the second webview to be created and loaded.
+  GetGuestViewManager()->WaitForNumGuestsCreated(2u);
+  auto* guest_view2 = GetGuestViewManager()->GetLastGuestViewCreated();
+  ASSERT_NE(guest_view1, guest_view2);
+  EXPECT_TRUE(GetGuestViewManager()->WaitUntilAttachedAndLoaded(guest_view2));
+
+  // Wait for the second webview to be ready to receive events.
+  content::MainThreadFrameObserver synchronize_threads(
+      guest_view2->GetGuestMainFrame()->GetRenderWidgetHost());
+  synchronize_threads.Wait();
+
+  // Verify that the "Inspect" context menu item is enabled and can be
+  // executed.
+  {
+    ContextMenuWaiter waiter(IDC_CONTENT_CONTEXT_INSPECTELEMENT);
+    OpenContextMenu(guest_view2->GetGuestMainFrame());
+    waiter.WaitForMenuOpenAndClose();
+
+    // Verify the command was present in the menu and was executed.
+    EXPECT_TRUE(waiter.IsCommandExecuted().value());
+  }
 }

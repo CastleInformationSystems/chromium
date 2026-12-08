@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/types/expected.h"
@@ -25,6 +26,7 @@
 #include "net/base/net_export.h"
 #include "net/base/network_change_notifier.h"
 #include "net/base/proxy_server.h"
+#include "net/base/reconnect_notifier.h"
 #include "net/dns/public/host_resolver_results.h"
 #include "net/log/net_log_source.h"
 #include "net/proxy_resolution/proxy_config.h"
@@ -46,6 +48,16 @@ class NetworkQualityEstimator;
 class SpdySession;
 class StreamSocket;
 class TransportSecurityState;
+
+// Represents the initiator of a session.
+// TODO(crbug.com/406932139, crbug.com/406936736): Remove once we identify
+// the cause of bugs.
+enum class SpdySessionInitiator : uint32_t {
+  kUnknown = 0,
+  kHttpStreamFactoryJob = 1,
+  kHttpStreamPoolAttemptManager = 2,
+  kHttpProxyConnectJob = 3,
+};
 
 // This is a very simple pool for open SpdySessions.
 class NET_EXPORT SpdySessionPool
@@ -92,7 +104,7 @@ class NET_EXPORT SpdySessionPool
 
     // Constructor - this is called by the SpdySessionPool.
     SpdySessionRequest(const SpdySessionKey& key,
-                       bool enable_ip_based_pooling,
+                       bool enable_ip_based_pooling_for_h2,
                        bool is_websocket,
                        bool is_blocking_request_for_session,
                        Delegate* delegate,
@@ -108,7 +120,9 @@ class NET_EXPORT SpdySessionPool
     void OnRemovedFromPool();
 
     const SpdySessionKey& key() const { return key_; }
-    bool enable_ip_based_pooling() const { return enable_ip_based_pooling_; }
+    bool enable_ip_based_pooling_for_h2() const {
+      return enable_ip_based_pooling_for_h2_;
+    }
     bool is_websocket() const { return is_websocket_; }
     bool is_blocking_request_for_session() const {
       return is_blocking_request_for_session_;
@@ -121,7 +135,7 @@ class NET_EXPORT SpdySessionPool
 
    private:
     const SpdySessionKey key_;
-    const bool enable_ip_based_pooling_;
+    const bool enable_ip_based_pooling_for_h2_;
     const bool is_websocket_;
     const bool is_blocking_request_for_session_;
     const raw_ptr<Delegate> delegate_;
@@ -176,7 +190,10 @@ class NET_EXPORT SpdySessionPool
       std::unique_ptr<StreamSocketHandle> stream_socket_handle,
       const NetLogWithSource& net_log,
       const MultiplexedSessionCreationInitiator session_creation_initiator,
-      base::WeakPtr<SpdySession>* session);
+      base::WeakPtr<SpdySession>* session,
+      std::optional<ConnectionManagementConfig> connection_management_config,
+      SpdySessionInitiator spdy_session_initiator =
+          SpdySessionInitiator::kUnknown);
 
   // Just like the above method, except it takes a SocketStream instead of a
   // StreamSocketHandle, and separate connect timing information. When this
@@ -191,20 +208,28 @@ class NET_EXPORT SpdySessionPool
       const SpdySessionKey& key,
       std::unique_ptr<StreamSocket> socket_stream,
       const LoadTimingInfo::ConnectTiming& connect_timing,
-      const NetLogWithSource& net_log);
+      const NetLogWithSource& net_log,
+      SpdySessionInitiator spdy_session_initiator =
+          SpdySessionInitiator::kUnknown);
 
   // If there is an available session for |key|, return it.
   // Otherwise if there is a session to pool to based on IP address:
-  //   * if |enable_ip_based_pooling == true|,
+  //   * if |enable_ip_based_pooling_for_h2 == true|,
   //     then mark it as available for |key| and return it;
-  //   * if |enable_ip_based_pooling == false|,
+  //   * if |enable_ip_based_pooling_for_h2 == false|,
   //     then remove it from the available sessions, and return nullptr.
   // Otherwise return nullptr.
   base::WeakPtr<SpdySession> FindAvailableSession(
       const SpdySessionKey& key,
-      bool enable_ip_based_pooling,
+      bool enable_ip_based_pooling_for_h2,
       bool is_websocket,
       const NetLogWithSource& net_log);
+
+  using AvailableSessionMap =
+      std::map<SpdySessionKey, base::WeakPtr<SpdySession>>;
+  const AvailableSessionMap& available_sessions_for_testing() const {
+    return available_sessions_;
+  }
 
   // Returns an available session if there is active session for `key` and the
   // session can be used for IP addresses in `service_endpoint`. Should be
@@ -216,9 +241,9 @@ class NET_EXPORT SpdySessionPool
 
   // Returns true if there is an available session for `key`. Otherwise, if
   // there is a session to pool to based on IP address, returns true if
-  // `enable_ip_based_pooling` is true. Otherwise returns false.
+  // `enable_ip_based_pooling_for_h2` is true. Otherwise returns false.
   bool HasAvailableSession(const SpdySessionKey& key,
-                           bool enable_ip_based_pooling,
+                           bool enable_ip_based_pooling_for_h2,
                            bool is_websocket) const;
 
   // Just like FindAvailableSession.
@@ -248,7 +273,7 @@ class NET_EXPORT SpdySessionPool
   // all requests for a session have been successfully responded to.
   base::WeakPtr<SpdySession> RequestSession(
       const SpdySessionKey& key,
-      bool enable_ip_based_pooling,
+      bool enable_ip_based_pooling_for_h2,
       bool is_websocket,
       const NetLogWithSource& net_log,
       base::RepeatingClosure on_blocking_request_destroyed_callback,
@@ -259,10 +284,20 @@ class NET_EXPORT SpdySessionPool
   // Invoked when a host resolution completes. Returns
   // OnHostResolutionCallbackResult::kMayBeDeletedAsync if there's a SPDY
   // session that's a suitable alias for |key|, setting up the alias if needed.
+  //
+  // TODO(crbug.com/484073410): Once TcpConnectJob ships and TransportConnectJob
+  // is removed,remove this overload in favor of the other one.
   OnHostResolutionCallbackResult OnHostResolutionComplete(
       const SpdySessionKey& key,
       bool is_websocket,
-      const std::vector<HostResolverEndpointResult>& endpoint_results,
+      base::span<const HostResolverEndpointResult> endpoint_results,
+      const std::set<std::string>& aliases);
+
+  // Overload of above function that takes a ServiceEndpoint.
+  OnHostResolutionCallbackResult OnHostResolutionComplete(
+      const SpdySessionKey& key,
+      bool is_websocket,
+      base::span<const ServiceEndpoint> endpoint_results,
       const std::set<std::string>& aliases);
 
   // Remove all mappings and aliases for the given session, which must
@@ -299,7 +334,7 @@ class NET_EXPORT SpdySessionPool
   void MakeCurrentSessionsGoingAway(Error error);
 
   // Creates a Value summary of the state of the spdy session pool.
-  std::unique_ptr<base::Value> SpdySessionPoolInfoToValue() const;
+  base::Value SpdySessionPoolInfoToValue() const;
 
   HttpServerProperties* http_server_properties() {
     return http_server_properties_;
@@ -310,7 +345,8 @@ class NET_EXPORT SpdySessionPool
   // We flush all idle sessions and release references to the active ones so
   // they won't get re-used.  The active ones will either complete successfully
   // or error out due to the IP address change.
-  void OnIPAddressChanged() override;
+  void OnIPAddressChanged(
+      NetworkChangeNotifier::IPAddressChangeType change_type) override;
 
   // SSLClientContext::Observer methods:
 
@@ -333,13 +369,16 @@ class NET_EXPORT SpdySessionPool
   std::set<std::string> GetDnsAliasesForSessionKey(
       const SpdySessionKey& key) const;
 
+  // Adds the connection management config to
+  // the given session key.
+  void AddConnectionManagementConfig(const SpdySessionKey& key,
+                                     ConnectionManagementConfig& observer);
+
  private:
   friend class SpdySessionPoolPeer;  // For testing.
 
   using SessionSet = std::set<raw_ptr<SpdySession>>;
   using WeakSessionList = std::vector<base::WeakPtr<SpdySession>>;
-  using AvailableSessionMap =
-      std::map<SpdySessionKey, base::WeakPtr<SpdySession>>;
   using AliasMap = std::multimap<IPEndPoint, SpdySessionKey>;
   using DnsAliasesBySessionKeyMap =
       std::map<SpdySessionKey, std::set<std::string>>;
@@ -404,7 +443,9 @@ class NET_EXPORT SpdySessionPool
   std::unique_ptr<SpdySession> CreateSession(
       const SpdySessionKey& key,
       NetLog* net_log,
-      const MultiplexedSessionCreationInitiator session_creation_initiator);
+      const MultiplexedSessionCreationInitiator session_creation_initiator,
+      SpdySessionInitiator spdy_session_initiator,
+      std::optional<ConnectionManagementConfig> connection_management_config);
   // Adds a new session previously created with CreateSession to the pool.
   // |source_net_log| is the NetLog for the object that created the session.
   base::expected<base::WeakPtr<SpdySession>, int> InsertSession(
@@ -437,6 +478,28 @@ class NET_EXPORT SpdySessionPool
       const SpdySessionKey& key,
       const std::vector<IPEndPoint>& ip_endpoints,
       const std::set<std::string>& dns_aliases);
+
+  // Methods to notify the ConnectionChangeObserver about connection changing
+  // events. `NotifyOnNetworkEvent` will notify all of the notifiers on network
+  // change events, since it affects all of the connections. Otherwise, the
+  // events are specific to each connection.
+  void NotifyOnNetworkEvent(net::NetworkChangeEvent event);
+  void NotifyOnSessionClosed(const SpdySessionKey& session_key);
+  void NotifyOnConnectionFailure(const SpdySessionKey& session_key);
+
+  // Shared logic for the two OnHostResolutionComplete() overloads. Checks if
+  // any of the passed in endpoints can be used to set up an aliased session for
+  // `key`. Returns true if it set up an alias, and the caller should thus
+  // return kMayBeDeletedAsync.
+  //
+  // TODO(crbug.com/484073410): Once TcpConnectJob ships and TransportConnectJob
+  // is removed, merge this back into OnHostResolutionComplete().
+  bool OnHostResolutionCompleteShared(
+      const SpdySessionKey& key,
+      bool is_websocket,
+      const ConnectionEndpointMetadata& metadata,
+      base::span<const IPEndPoint> ip_endpoints,
+      const std::set<std::string>& aliases);
 
   raw_ptr<HttpServerProperties> http_server_properties_;
 
@@ -512,6 +575,9 @@ class NET_EXPORT SpdySessionPool
   // If set, sessions will be marked as going away upon relevant network changes
   // (instead of being closed).
   const bool go_away_on_ip_change_;
+
+  std::map<SpdySessionKey, std::unique_ptr<ConnectionChangeNotifier>>
+      connection_change_notifier_map_;
 
   SpdySessionRequestMap spdy_session_request_map_;
 

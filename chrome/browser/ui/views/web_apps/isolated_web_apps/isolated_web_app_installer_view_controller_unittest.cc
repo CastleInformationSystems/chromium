@@ -13,51 +13,54 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/version.h"
-#include "chrome/browser/apps/app_service/app_launch_params.h"
 #include "chrome/browser/ui/views/web_apps/isolated_web_apps/isolated_web_app_installer_model.h"
 #include "chrome/browser/ui/views/web_apps/isolated_web_apps/isolated_web_app_installer_view.h"
 #include "chrome/browser/ui/views/web_apps/isolated_web_apps/test_isolated_web_app_installer_model_observer.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_source.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_storage_location.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_trust_checker.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolation_data.h"
 #include "chrome/browser/web_applications/isolated_web_apps/signed_web_bundle_metadata.h"
+#include "chrome/browser/web_applications/isolated_web_apps/test/fake_chrome_iwa_runtime_data_provider.h"
 #include "chrome/browser/web_applications/isolated_web_apps/test/isolated_web_app_builder.h"
-#include "chrome/browser/web_applications/isolated_web_apps/test/test_signed_web_bundle_builder.h"
 #include "chrome/browser/web_applications/test/fake_web_app_provider.h"
 #include "chrome/browser/web_applications/test/fake_web_app_ui_manager.h"
 #include "chrome/browser/web_applications/test/fake_web_contents_manager.h"
 #include "chrome/browser/web_applications/test/os_integration_test_override_impl.h"
 #include "chrome/browser/web_applications/test/web_app_icon_test_utils.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
+#include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
 #include "chrome/common/chrome_features.h"
-#include "chrome/common/url_constants.h"
 #include "chrome/grit/generated_resources.h"
-#include "chrome/test/base/scoped_testing_local_state.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/prefs/pref_service.h"
+#include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/web_package/signed_web_bundles/signed_web_bundle_id.h"
+#include "components/webapps/isolated_web_apps/scheme.h"
+#include "components/webapps/isolated_web_apps/test_support/signing_keys.h"
+#include "components/webapps/isolated_web_apps/types/source.h"
+#include "components/webapps/isolated_web_apps/types/storage_location.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_task_environment.h"
 #include "services/data_decoder/public/cpp/test_support/in_process_data_decoder.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/manifest/manifest.h"
+#include "ui/views/window/dialog_delegate.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_pref_names.h"
 #include "base/values.h"
 #include "chrome/browser/ash/app_restore/full_restore_service_factory.h"
-#include "chrome/browser/ui/views/web_apps/isolated_web_apps/pref_observer.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -71,7 +74,6 @@ using ::testing::AnyNumber;
 using ::testing::Exactly;
 using ::testing::ExplainMatchResult;
 using ::testing::Field;
-using ::testing::Invoke;
 using ::testing::Property;
 using ::testing::VariantWith;
 using Step = IsolatedWebAppInstallerModel::Step;
@@ -83,33 +85,24 @@ MATCHER_P3(WithMetadata, app_id, app_name, version, "") {
       AllOf(Property("app_id", &SignedWebBundleMetadata::app_id, app_id),
             Property("app_name", &SignedWebBundleMetadata::app_name, app_name),
             Property("version", &SignedWebBundleMetadata::version,
-                     base::Version(version))),
+                     *IwaVersion::Create(version))),
       arg, result_listener);
-}
-
-IsolatedWebAppUrlInfo CreateAndWriteTestBundle(
-    const base::FilePath& bundle_path,
-    const std::string& version) {
-  const std::unique_ptr<web_app::BundledIsolatedWebApp> bundle =
-      IsolatedWebAppBuilder(ManifestBuilder().SetVersion(version))
-          .BuildBundle(bundle_path, test::GetDefaultEd25519KeyPair());
-  bundle->TrustSigningKey();
-
-  return IsolatedWebAppUrlInfo::CreateFromSignedWebBundleId(
-      bundle->web_bundle_id());
 }
 
 SignedWebBundleMetadata CreateMetadata(const std::u16string& app_name,
                                        const std::string& version) {
+  DialogImageInfo image_info;
+  image_info.is_maskable = true;
   auto url_info = IsolatedWebAppUrlInfo::CreateFromSignedWebBundleId(
-      web_package::SignedWebBundleId::CreateRandomForProxyMode());
+      test::GetDefaultEd25519WebBundleId());
   return SignedWebBundleMetadata::CreateForTesting(
       url_info, IwaSourceBundleProdMode(base::FilePath()), app_name,
-      base::Version(version), IconBitmaps());
+      *IwaVersion::Create(version), std::move(image_info),
+      /*enterprise_name=*/"Google LLC");
 }
 
 blink::mojom::ManifestPtr CreateDefaultManifest(const GURL& iwa_url,
-                                                const base::Version version) {
+                                                const IwaVersion version) {
   auto manifest = blink::mojom::Manifest::New();
   manifest->id = iwa_url;
   manifest->scope = iwa_url.Resolve("/");
@@ -154,46 +147,9 @@ class MockView : public IsolatedWebAppInstallerView {
               (override));
   MOCK_METHOD(views::Widget*,
               ShowDialog,
-              (const IsolatedWebAppInstallerModel::Dialog& dialog),
+              (const IsolatedWebAppInstallerModel::Dialog& dialog,
+               const views::DialogDelegate* delegate),
               (override));
-};
-
-// Fake pref observer that mimics the behavior of an actual observer. i.e.
-// posts callback to run:
-// - Once on `Start()`.
-// - Every time the pref value is changed.
-class FakeIsolatedWebAppsEnabledPrefObserver
-    : public IsolatedWebAppsEnabledPrefObserver {
- public:
-  explicit FakeIsolatedWebAppsEnabledPrefObserver(bool initial_value) {
-    // The pref only exists for ChromeOS, for all other OSs, we just post
-    // callback with |true|.
-#if !BUILDFLAG(IS_CHROMEOS)
-    initial_value = true;
-#endif
-    value_ = initial_value;
-  }
-
-  void Start(PrefChangedCallback callback) override {
-    CHECK(!callback_);
-    callback_ = callback;
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(callback_, value_));
-  }
-
-  void Reset() override { callback_.Reset(); }
-
-  void UpdatePref(bool value) {
-    if (value_ != value) {
-      value_ = value;
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(callback_, value_));
-    }
-  }
-
- private:
-  PrefChangedCallback callback_;
-  bool value_;
 };
 
 }  // namespace
@@ -202,8 +158,13 @@ class IsolatedWebAppInstallerViewControllerTest : public ::testing::Test {
  public:
   void SetUp() override {
     scoped_feature_list_.InitWithFeatures(
-        {features::kIsolatedWebApps, features::kIsolatedWebAppDevMode}, {});
+        {features::kIsolatedWebApps, features::kIsolatedWebAppDevMode,
+         features::kIsolatedWebAppUnmanagedInstall},
+        {});
     ASSERT_TRUE(scoped_temp_dir_.CreateUniqueTempDir());
+
+    resetter_ =
+        ChromeIwaRuntimeDataProvider::SetInstanceForTesting(&data_provider_);
 
     TestingProfile::Builder profile_builder;
     profile_ = profile_builder.Build();
@@ -212,6 +173,9 @@ class IsolatedWebAppInstallerViewControllerTest : public ::testing::Test {
     ash::full_restore::FullRestoreServiceFactory::GetInstance()
         ->SetTestingFactory(profile_.get(),
                             base::BindRepeating(&NullServiceFactory));
+    // Default the pref to true for most tests.
+    profile()->GetPrefs()->SetBoolean(ash::prefs::kIsolatedWebAppsEnabled,
+                                      true);
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
     // Launching requires real os integration.
@@ -248,10 +212,10 @@ class IsolatedWebAppInstallerViewControllerTest : public ::testing::Test {
         iwa_url.Resolve(kIconPath));
     icon_state.bitmaps = {CreateSquareIcon(32, SK_ColorWHITE)};
 
-    GURL url(
-        base::StrCat({chrome::kIsolatedAppScheme, url::kStandardSchemeSeparator,
-                      test::GetDefaultEd25519WebBundleId().id(),
-                      "/.well-known/_generated_install_page.html"}));
+    GURL url(base::StrCat({webapps::kIsolatedAppScheme,
+                           url::kStandardSchemeSeparator,
+                           test::GetDefaultEd25519WebBundleId().id(),
+                           "/.well-known/_generated_install_page.html"}));
     auto& page_state = fake_web_contents_manager.GetOrCreatePageState(url);
 
     page_state.url_load_result = webapps::WebAppUrlLoaderResult::kUrlLoaded;
@@ -259,18 +223,38 @@ class IsolatedWebAppInstallerViewControllerTest : public ::testing::Test {
     page_state.manifest_url = iwa_url.Resolve("manifest.webmanifest");
     page_state.valid_manifest_for_web_app = true;
     page_state.manifest_before_default_processing =
-        CreateDefaultManifest(iwa_url, base::Version(version));
+        CreateDefaultManifest(iwa_url, *IwaVersion::Create(version));
+  }
+
+  IsolatedWebAppUrlInfo CreateAndWriteTestBundle(
+      const base::FilePath& bundle_path,
+      const std::string& version) {
+    const std::unique_ptr<web_app::BundledIsolatedWebApp> bundle =
+        IsolatedWebAppBuilder(ManifestBuilder().SetVersion(version))
+            .BuildBundle(bundle_path, test::GetDefaultEd25519KeyPair());
+    bundle->TrustSigningKey();
+
+    data_provider_.Update([&](auto& update) {
+      update.AddToUserInstallAllowlist(
+          bundle->web_bundle_id(),
+          ChromeIwaRuntimeDataProvider::UserInstallAllowlistItemData(
+              /*enterprise_name=*/"fancy comp"));
+    });
+
+    return IsolatedWebAppUrlInfo::CreateFromSignedWebBundleId(
+        bundle->web_bundle_id());
   }
 
  private:
   content::BrowserTaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
-  ScopedTestingLocalState local_state_{TestingBrowserProcess::GetGlobal()};
   web_app::OsIntegrationTestOverrideBlockingRegistration faked_os_integration_;
   base::test::ScopedFeatureList scoped_feature_list_;
   base::ScopedTempDir scoped_temp_dir_;
   data_decoder::test::InProcessDataDecoder in_process_data_decoder_;
   std::unique_ptr<TestingProfile> profile_;
+  FakeIwaRuntimeDataProvider data_provider_;
+  std::optional<base::AutoReset<ChromeIwaRuntimeDataProvider*>> resetter_;
 };
 
 TEST_F(IsolatedWebAppInstallerViewControllerTest,
@@ -280,10 +264,8 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   MockIconAndPageState(url_info);
 
   IsolatedWebAppInstallerModel model{IwaSourceBundleProdMode(bundle_path)};
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -311,10 +293,8 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   MockIconAndPageState(url_info);
 
   IsolatedWebAppInstallerModel model{IwaSourceBundleProdMode(bundle_path)};
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -323,7 +303,8 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   EXPECT_CALL(
       view,
       ShowDialog(
-          VariantWith<IsolatedWebAppInstallerModel::BundleInvalidDialog>(_)));
+          VariantWith<IsolatedWebAppInstallerModel::BundleInvalidDialog>(_),
+          _));
 
   controller.Start(base::DoNothing(), base::DoNothing());
 
@@ -340,12 +321,9 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   InstallTestBundle("2.0");
 
   IsolatedWebAppInstallerModel model{IwaSourceBundleProdMode(bundle_path)};
-  model.SetStep(Step::kGetMetadata);
 
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -355,7 +333,8 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
       view,
       ShowDialog(
           VariantWith<
-              IsolatedWebAppInstallerModel::BundleAlreadyInstalledDialog>(_)));
+              IsolatedWebAppInstallerModel::BundleAlreadyInstalledDialog>(_),
+          _));
 
   controller.Start(base::DoNothing(), base::DoNothing());
 
@@ -372,12 +351,9 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   InstallTestBundle("1.0");
 
   IsolatedWebAppInstallerModel model{IwaSourceBundleProdMode(bundle_path)};
-  model.SetStep(Step::kGetMetadata);
 
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -387,7 +363,8 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
       view,
       ShowDialog(
           VariantWith<
-              IsolatedWebAppInstallerModel::BundleAlreadyInstalledDialog>(_)));
+              IsolatedWebAppInstallerModel::BundleAlreadyInstalledDialog>(_),
+          _));
 
   controller.Start(base::DoNothing(), base::DoNothing());
 
@@ -403,10 +380,8 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   model.SetSignedWebBundleMetadata(metadata);
   model.SetStep(Step::kShowMetadata);
 
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -414,7 +389,8 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
       view,
       ShowDialog(
           VariantWith<IsolatedWebAppInstallerModel::ConfirmInstallationDialog>(
-              _)));
+              _),
+          _));
 
   controller.OnAccept();
 
@@ -431,10 +407,8 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   model.SetDialog(IsolatedWebAppInstallerModel::ConfirmInstallationDialog{
       base::DoNothing()});
 
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -452,19 +426,20 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   IsolatedWebAppUrlInfo url_info = CreateAndWriteTestBundle(bundle_path, "1.0");
   MockIconAndPageState(url_info, "1.0");
 
+  DialogImageInfo image_info;
+  image_info.is_maskable = true;
   IsolatedWebAppInstallerModel model{IwaSourceBundleProdMode(bundle_path)};
   auto metadata = SignedWebBundleMetadata::CreateForTesting(
       url_info, IwaSourceBundleProdMode(bundle_path), u"app name",
-      base::Version("1.0"), IconBitmaps());
+      *IwaVersion::Create("1.0"), std::move(image_info),
+      /*enterprise_name=*/"Google LLC");
   model.SetSignedWebBundleMetadata(metadata);
   model.SetStep(Step::kShowMetadata);
   model.SetDialog(IsolatedWebAppInstallerModel::ConfirmInstallationDialog{
       base::DoNothing()});
 
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -476,9 +451,8 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
 
   TestIsolatedWebAppInstallerModelObserver(&model).WaitForStepChange(
       Step::kInstallSuccess);
-  EXPECT_EQ(
-      proto::InstallState::INSTALLED_WITH_OS_INTEGRATION,
-      fake_provider()->registrar_unsafe().GetInstallState(url_info.app_id()));
+  EXPECT_TRUE(fake_provider()->registrar_unsafe().AppMatches(
+      url_info.app_id(), WebAppFilter::IsIsolatedApp()));
 }
 
 TEST_F(IsolatedWebAppInstallerViewControllerTest, CanLaunchAppAfterInstall) {
@@ -486,19 +460,20 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest, CanLaunchAppAfterInstall) {
   IsolatedWebAppUrlInfo url_info = CreateAndWriteTestBundle(bundle_path, "1.0");
   MockIconAndPageState(url_info, "1.0");
 
+  DialogImageInfo image_info;
+  image_info.is_maskable = true;
   IsolatedWebAppInstallerModel model{IwaSourceBundleProdMode(bundle_path)};
   auto metadata = SignedWebBundleMetadata::CreateForTesting(
       url_info, IwaSourceBundleProdMode(bundle_path), u"app name",
-      base::Version("1.0"), IconBitmaps());
+      *IwaVersion::Create("1.0"), std::move(image_info),
+      /*enterprise_name=*/"Google LLC");
   model.SetSignedWebBundleMetadata(metadata);
   model.SetStep(Step::kShowMetadata);
   model.SetDialog(IsolatedWebAppInstallerModel::ConfirmInstallationDialog{
       base::DoNothing()});
 
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -528,18 +503,21 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   MockIconAndPageState(url_info, "1.0");
 
   IsolatedWebAppInstallerModel model{IwaSourceBundleProdMode(bundle_path)};
+
+  DialogImageInfo image_info;
+  image_info.is_maskable = true;
   auto metadata = SignedWebBundleMetadata::CreateForTesting(
       url_info, IwaSourceBundleProdMode(bundle_path), u"app name",
-      base::Version("2.0"), IconBitmaps());
+      *IwaVersion::Create("2.0"), std::move(image_info),
+      /*enterprise_name=*/"Google LLC");
+
   model.SetSignedWebBundleMetadata(metadata);
   model.SetStep(Step::kShowMetadata);
   model.SetDialog(IsolatedWebAppInstallerModel::ConfirmInstallationDialog{
       base::DoNothing()});
 
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -549,14 +527,14 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
       view,
       ShowDialog(
           VariantWith<IsolatedWebAppInstallerModel::InstallationFailedDialog>(
-              _)));
+              _),
+          _));
 
   controller.OnChildDialogAccepted();
 
   TestIsolatedWebAppInstallerModelObserver(&model).WaitForChildDialog();
-  EXPECT_NE(
-      proto::InstallState::INSTALLED_WITH_OS_INTEGRATION,
-      fake_provider()->registrar_unsafe().GetInstallState(url_info.app_id()));
+  EXPECT_FALSE(fake_provider()->registrar_unsafe().AppMatches(
+      url_info.app_id(), WebAppFilter::InstalledInOperatingSystemForTesting()));
 }
 
 TEST_F(IsolatedWebAppInstallerViewControllerTest,
@@ -568,10 +546,8 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   model.SetStep(Step::kInstall);
   model.SetDialog(IsolatedWebAppInstallerModel::InstallationFailedDialog{});
 
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
 
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
@@ -579,6 +555,7 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
 
   EXPECT_CALL(view, ShowGetMetadataScreen());
 
+  EXPECT_CALL(view, UpdateGetMetadataProgress(_)).Times(AnyNumber());
   controller.OnChildDialogAccepted();
 
   TestIsolatedWebAppInstallerModelObserver(&model).WaitForStepChange(
@@ -593,13 +570,11 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   IsolatedWebAppUrlInfo url_info = CreateAndWriteTestBundle(bundle_path, "1.0");
   MockIconAndPageState(url_info);
 
+  profile()->GetPrefs()->SetBoolean(ash::prefs::kIsolatedWebAppsEnabled, true);
+
   IsolatedWebAppInstallerModel model{IwaSourceBundleProdMode(bundle_path)};
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(true);
-  FakeIsolatedWebAppsEnabledPrefObserver* raw_pref_observer =
-      pref_observer.get();
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -616,7 +591,7 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
 
   EXPECT_CALL(view, ShowDisabledScreen());
 
-  raw_pref_observer->UpdatePref(false);
+  profile()->GetPrefs()->SetBoolean(ash::prefs::kIsolatedWebAppsEnabled, false);
 
   model_observer.WaitForStepChange(Step::kDisabled);
 }
@@ -627,13 +602,11 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
   IsolatedWebAppUrlInfo url_info = CreateAndWriteTestBundle(bundle_path, "1.0");
   MockIconAndPageState(url_info);
 
+  profile()->GetPrefs()->SetBoolean(ash::prefs::kIsolatedWebAppsEnabled, false);
+
   IsolatedWebAppInstallerModel model{IwaSourceBundleProdMode(bundle_path)};
-  auto pref_observer =
-      std::make_unique<FakeIsolatedWebAppsEnabledPrefObserver>(false);
-  FakeIsolatedWebAppsEnabledPrefObserver* raw_pref_observer =
-      pref_observer.get();
-  IsolatedWebAppInstallerViewController controller(
-      profile(), fake_provider(), &model, std::move(pref_observer));
+  IsolatedWebAppInstallerViewController controller(profile(), fake_provider(),
+                                                   &model);
   testing::StrictMock<MockView> view;
   controller.SetViewForTesting(&view);
 
@@ -652,7 +625,7 @@ TEST_F(IsolatedWebAppInstallerViewControllerTest,
       view, ShowMetadataScreen(WithMetadata("hoealecpbefphiclhampllbdbdpfmfpi",
                                             u"test app name", "7.7.7")));
 
-  raw_pref_observer->UpdatePref(true);
+  profile()->GetPrefs()->SetBoolean(ash::prefs::kIsolatedWebAppsEnabled, true);
 
   model_observer.WaitForStepChange(Step::kShowMetadata);
 }

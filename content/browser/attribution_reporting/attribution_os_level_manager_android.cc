@@ -17,6 +17,7 @@
 #include "base/barrier_closure.h"
 #include "base/check.h"
 #include "base/check_op.h"
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/location.h"
@@ -112,7 +113,7 @@ void GetMeasurementApiStatus() {
 
 static void JNI_AttributionOsLevelManager_OnMeasurementStateReturned(
     JNIEnv* env,
-    jint state) {
+    int32_t state) {
   ApiState api_state = ConvertToApiState(state);
 
   if (BrowserThread::CurrentlyOn(BrowserThread::UI)) {
@@ -180,11 +181,12 @@ void AttributionOsLevelManagerAndroid::Register(
 
   Registrar registrar = registration.registrar;
   attribution_reporting::mojom::RegistrationType type = registration.GetType();
-  std::vector<ScopedJavaLocalRef<jobject>> registration_urls;
-  std::ranges::transform(
-      registration.registration_items, std::back_inserter(registration_urls),
+  std::vector<ScopedJavaLocalRef<jobject>> registration_urls = base::ToVector(
+      registration.registration_items,
       [env](const attribution_reporting::OsRegistrationItem& item) {
-        return url::GURLAndroid::FromNativeGURL(env, item.url);
+        ScopedJavaLocalRef<jobject> ret =
+            url::GURLAndroid::FromNativeGURL(env, item.url);
+        return ret;
       });
   auto top_level_origin = url::GURLAndroid::FromNativeGURL(
       env, registration.top_level_origin.GetURL());
@@ -195,7 +197,7 @@ void AttributionOsLevelManagerAndroid::Register(
 
   switch (type) {
     case attribution_reporting::mojom::RegistrationType::kSource: {
-      DCHECK(input_event.has_value());
+      CHECK(input_event.has_value());
 
       int request_id = next_callback_id_++;
       pending_registration_callbacks_.emplace(
@@ -280,10 +282,11 @@ void AttributionOsLevelManagerAndroid::ClearData(
 
   JNIEnv* env = AttachCurrentThread();
 
-  std::vector<ScopedJavaLocalRef<jobject>> j_origins;
-  std::ranges::transform(
-      origins, std::back_inserter(j_origins), [env](const url::Origin& origin) {
-        return url::GURLAndroid::FromNativeGURL(env, origin.GetURL());
+  std::vector<ScopedJavaLocalRef<jobject>> j_origins =
+      base::ToVector(origins, [env](const url::Origin& origin) {
+        ScopedJavaLocalRef<jobject> ret =
+            url::GURLAndroid::FromNativeGURL(env, origin.GetURL());
+        return ret;
       });
 
   int request_id = next_callback_id_++;
@@ -292,13 +295,14 @@ void AttributionOsLevelManagerAndroid::ClearData(
   Java_AttributionOsLevelManager_deleteRegistrations(
       env, jobj_, request_id, delete_begin.InMillisecondsSinceUnixEpoch(),
       delete_end.InMillisecondsSinceUnixEpoch(), j_origins,
-      std::vector<std::string>(domains.begin(), domains.end()),
-      GetDeletionMode(delete_rate_limit_data), GetMatchBehavior(mode));
+      base::ToVector(domains), GetDeletionMode(delete_rate_limit_data),
+      GetMatchBehavior(mode));
 }
 
-void AttributionOsLevelManagerAndroid::OnRegistrationCompleted(JNIEnv* env,
-                                                               jint request_id,
-                                                               bool success) {
+void AttributionOsLevelManagerAndroid::OnRegistrationCompleted(
+    JNIEnv* env,
+    int32_t request_id,
+    bool success) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   auto it = pending_registration_callbacks_.find(request_id);
@@ -312,7 +316,7 @@ void AttributionOsLevelManagerAndroid::OnRegistrationCompleted(JNIEnv* env,
 
 void AttributionOsLevelManagerAndroid::OnDataDeletionCompleted(
     JNIEnv* env,
-    jint request_id) {
+    int32_t request_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   auto it = pending_data_deletion_callbacks_.find(request_id);
@@ -325,3 +329,5 @@ void AttributionOsLevelManagerAndroid::OnDataDeletionCompleted(
 }
 
 }  // namespace content
+
+DEFINE_JNI(AttributionOsLevelManager)

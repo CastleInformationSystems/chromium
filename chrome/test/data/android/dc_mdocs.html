@@ -5,11 +5,11 @@
 </head>
 <script>
   async function request(fields) {
-    const mdoc = await navigator.identity.get({
+    const mdoc = await navigator.credentials.get({
       digital: {
-        providers: [{
+        requests: [{
           protocol: "openid4vp",
-          request: JSON.stringify({
+          data: {
             presentation_definition: {
               id: "mDL-request-demo",
               input_descriptors: [{
@@ -19,11 +19,11 @@
                 }
               }]
             }
-          })
+          }
         }]
       }
     });
-   const token = mdoc.data;
+   const token = mdoc.data.token;
    document.getElementById("log").textContent += `${token}`;
   }
 
@@ -51,15 +51,17 @@
   async function create() {
     const response = await navigator.credentials.create({
       digital: {
+        requests: [{
           protocol: "openid4vci",
           data: {
             creation_definition: {
               id: "mDL-request-demo",
             }
           }
+        }]
       }
     });
-   const token = response.data;
+   const token = response.data.token;
    document.getElementById("log").textContent += `${token}`;
   }
 

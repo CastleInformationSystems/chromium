@@ -27,23 +27,17 @@
 #include "chrome/browser/media/webrtc/media_device_salt_service_factory.h"
 #include "chrome/browser/media/webrtc/webrtc_log_uploader.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/buildflags.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "chrome/test/base/ui_test_utils.h"
 #include "components/media_device_salt/media_device_salt_service.h"
-#include "components/network_session_configurator/common/network_switches.h"
 #include "content/public/browser/audio_service.h"
-#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/media_device_id.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "extensions/browser/api_test_utils.h"
-#include "extensions/common/permissions/permission_set.h"
-#include "extensions/common/permissions/permissions_data.h"
+#include "extensions/buildflags/buildflags.h"
 #include "media/audio/audio_device_description.h"
 #include "media/audio/audio_system.h"
 #include "media/base/media_switches.h"
@@ -57,6 +51,8 @@
 #if BUILDFLAG(IS_WIN)
 #include "base/win/windows_version.h"
 #endif
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 using base::JSONWriter;
 using content::RenderProcessHost;
@@ -115,8 +111,8 @@ class WebrtcAudioPrivateTest : public AudioWaitingExtensionTest {
   }
 
  protected:
-  void AppendTabIdToRequestInfo(base::Value::List* params, int tab_id) {
-    base::Value::Dict request_info;
+  void AppendTabIdToRequestInfo(base::ListValue* params, int tab_id) {
+    base::DictValue request_info;
     request_info.Set("tabId", tab_id);
     params->Append(base::Value(std::move(request_info)));
   }
@@ -143,13 +139,13 @@ class WebrtcAudioPrivateTest : public AudioWaitingExtensionTest {
 };
 
 #if !BUILDFLAG(IS_MAC)
-// http://crbug.com/334579
+// http://crbug.com/40347623
 IN_PROC_BROWSER_TEST_F(WebrtcAudioPrivateTest, GetSinks) {
   AudioDeviceDescriptions devices;
   GetAudioDeviceDescriptions(false, &devices);
 
   std::optional<base::Value> result = InvokeGetSinks();
-  const base::Value::List& sink_list = result->GetList();
+  const base::ListValue& sink_list = result->GetList();
 
   std::string result_string;
   JSONWriter::Write(*result, &result_string);
@@ -164,7 +160,7 @@ IN_PROC_BROWSER_TEST_F(WebrtcAudioPrivateTest, GetSinks) {
   for (; ix < sink_list.size() && it != devices.end(); ++ix, ++it) {
     const base::Value& value = sink_list[ix];
     EXPECT_TRUE(value.is_dict());
-    const base::Value::Dict& dict = value.GetDict();
+    const base::DictValue& dict = value.GetDict();
     const std::string* sink_id = dict.FindString("sinkId");
     EXPECT_TRUE(sink_id);
 
@@ -209,7 +205,7 @@ IN_PROC_BROWSER_TEST_F(WebrtcAudioPrivateTest, GetAssociatedSink) {
     std::string source_id_in_origin = content::GetHMACForMediaDeviceID(
         GetMediaDeviceIDSalt(origin), origin, raw_device_id);
 
-    base::Value::List parameters;
+    base::ListValue parameters;
     parameters.Append(gurl.spec());
     parameters.Append(source_id_in_origin);
     std::string parameter_string;
@@ -257,12 +253,11 @@ class HangoutServicesBrowserTest : public AudioWaitingExtensionTest {
     command_line->AppendSwitchASCII(
         switches::kAutoplayPolicy,
         switches::autoplay::kNoUserGestureRequiredPolicy);
-    // This is necessary to use https with arbitrary hostnames.
-    command_line->AppendSwitch(switches::kIgnoreCertificateErrors);
   }
 
   void SetUpOnMainThread() override {
     https_server().AddDefaultHandlers(GetChromeTestDataDir());
+    https_server().SetCertHostnames({"meet.google.com"});
     host_resolver()->AddRule("*", "127.0.0.1");
     AudioWaitingExtensionTest::SetUpOnMainThread();
   }
@@ -297,12 +292,10 @@ IN_PROC_BROWSER_TEST_F(HangoutServicesBrowserTest,
   // This runs the end-to-end JavaScript test for the Hangout Services
   // component extension, which uses the webrtcAudioPrivate API among
   // others.
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(
-      browser(),
-      https_server().GetURL("meet.google.com",
-                            "/extensions/hangout_services_test.html")));
-
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
+  WebContents* tab = GetActiveWebContents();
+  ASSERT_TRUE(NavigateToURL(
+      tab, https_server().GetURL("meet.google.com",
+                                 "/extensions/hangout_services_test.html")));
   WaitUntilAudioIsPlaying(tab);
 
   // Use a test server URL for uploading.

@@ -9,7 +9,6 @@
 #include <memory>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/default_clock.h"
 #include "base/values.h"
@@ -20,17 +19,24 @@
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/render_frame_host.h"
-#include "content/public/browser/resource_context.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/common/content_client.h"
 #include "content/public/common/url_constants.h"
 #include "net/base/url_util.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include <jni.h>
+
+#include "base/android/callback_android.h"
+#include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
+#include "base/android/jni_utils.h"
+#include "base/android/scoped_java_ref.h"
 #include "content/public/browser/android/browser_context_handle.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
@@ -61,6 +67,20 @@ std::string GetHostFromProcessFrame(RenderFrameHostImpl* rfh) {
   const GURL url = GetURLForRenderFrameHostPtr(rfh);
 
   return net::GetHostOrSpecFromURL(url);
+}
+
+// Allows HostZoomMap to grant independent zoom to subframes.
+BASE_FEATURE(kSubframeZoom, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Returns true if local root subframes may have different zoom levels than
+// the primary main frame.
+bool IsIndependentSubframeZoomEnabled() {
+  // kSubframeZoom acts as a killswitch here. It is enabled by default, but
+  // only return true here if some feature that requires subframe zoom is also
+  // enabled.
+  return base::FeatureList::IsEnabled(kSubframeZoom) &&
+         (base::FeatureList::IsEnabled(features::kGuestViewMPArch) ||
+          GetContentClient()->browser()->ShouldEnableSubframeZoom());
 }
 
 }  // namespace
@@ -146,9 +166,12 @@ void HostZoomMap::SendErrorPageZoomLevelRefresh(WebContents* web_contents) {
 }
 
 HostZoomMapImpl::HostZoomMapImpl()
-    : default_zoom_level_(0.0),
-      clock_(base::DefaultClock::GetInstance()) {
+    : default_zoom_level_(0.0), clock_(base::DefaultClock::GetInstance()) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+#if BUILDFLAG(IS_ANDROID)
+  jni_callbacks_subscription_ = AddZoomLevelChangedCallback(base::BindRepeating(
+      &HostZoomMapImpl::NotifyJniObservers, base::Unretained(this)));
+#endif
 }
 
 void HostZoomMapImpl::CopyFrom(HostZoomMap* copy_interface) {
@@ -184,7 +207,7 @@ bool HostZoomMapImpl::HasZoomLevel(const std::string& scheme,
           ? scheme_iterator->second
           : host_zoom_levels_;
 
-  return base::Contains(zoom_levels, host);
+  return zoom_levels.contains(host);
 }
 
 double HostZoomMapImpl::GetZoomLevelForHostAndScheme(const std::string& scheme,
@@ -294,7 +317,7 @@ void HostZoomMapImpl::SetZoomLevelForHostAndScheme(const std::string& scheme,
                                                    double level) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   // No last_modified timestamp for scheme and host because they are
-  // not persistet and are used for special cases only.
+  // not persistent and are used for special cases only.
   scheme_host_zoom_levels_[scheme][host].level = level;
 
   SendZoomLevelChange(scheme, host);
@@ -326,7 +349,7 @@ void HostZoomMapImpl::SetDefaultZoomLevelInternal(double level,
   GURL url = GetURLForRenderFrameHostPtr(rfh);
   // It is possible for a WebContent's zoom level to be queried before
   // a navigation has occurred, in which case `url` will be empty.
-  scheme = url.scheme();
+  scheme = url.GetScheme();
   host = net::GetHostOrSpecFromURL(url);
 
   bool uses_default_zoom = !HasZoomLevel(scheme, host) &&
@@ -374,9 +397,9 @@ void HostZoomMapImpl::SetDefaultZoomLevel(double level) {
                                 web_contents->GetPrimaryMainFrame());
   }
 
-  // If kGuestViewMPArch is enabled, then update zoom levels for subframes that
-  // do not have an overriding entry.
-  if (!base::FeatureList::IsEnabled(features::kGuestViewMPArch)) {
+  // If independent subframe zoom is enabled, then update zoom levels for
+  // subframes that do not have an overriding entry.
+  if (!IsIndependentSubframeZoomEnabled()) {
     return;
   }
   for (auto ftn_id : independent_zoom_frame_tree_nodes_) {
@@ -418,10 +441,10 @@ double HostZoomMapImpl::GetZoomLevelForWebContents(
   GURL url = GetURLForRenderFrameHost(rfh_id);
 
 #if BUILDFLAG(IS_ANDROID)
-  return GetZoomLevelForHostAndSchemeAndroid(url.scheme(),
+  return GetZoomLevelForHostAndSchemeAndroid(url.GetScheme(),
                                              net::GetHostOrSpecFromURL(url));
 #else
-  return GetZoomLevelForHostAndScheme(url.scheme(),
+  return GetZoomLevelForHostAndScheme(url.GetScheme(),
                                       net::GetHostOrSpecFromURL(url));
 #endif
 }
@@ -443,7 +466,7 @@ void HostZoomMapImpl::SetZoomLevelForWebContents(
 bool HostZoomMapImpl::UsesTemporaryZoomLevel(
     const GlobalRenderFrameHostId& rfh_id) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  return base::Contains(temporary_zoom_levels_, rfh_id);
+  return temporary_zoom_levels_.contains(rfh_id);
 }
 
 void HostZoomMapImpl::SetNoLongerUsesTemporaryZoomLevel(
@@ -466,7 +489,7 @@ void HostZoomMapImpl::SetTemporaryZoomLevel(
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
 
   RenderFrameHostImpl* rfh = RenderFrameHostImpl::FromID(rfh_id);
-  if (base::FeatureList::IsEnabled(features::kGuestViewMPArch)) {
+  if (IsIndependentSubframeZoomEnabled()) {
     CHECK(rfh->is_local_root());
   } else {
     DCHECK(rfh == rfh->GetOutermostMainFrame());
@@ -530,9 +553,9 @@ void HostZoomMapImpl::SendZoomLevelChange(const std::string& scheme,
   }
 
   // Also loop over the independently-zoomed FTNs that aren't primary
-  // mainframes. If kGuestViewMPArch isn't enabled, then there will be no
-  // such frames, so early-out in that case.
-  if (!base::FeatureList::IsEnabled(features::kGuestViewMPArch)) {
+  // mainframes. If independent subframe zoom isn't enabled, then there will be
+  // no such frames, so early-out in that case.
+  if (!IsIndependentSubframeZoomEnabled()) {
     return;
   }
   for (auto ftn_id : independent_zoom_frame_tree_nodes_) {
@@ -585,11 +608,11 @@ HostZoomMapImpl::GetDefaultZoomLevelPrefCallback() {
   return &default_zoom_level_pref_callback_;
 }
 
-void JNI_HostZoomMapImpl_SetZoomLevel(
+static void JNI_HostZoomMapImpl_SetZoomLevel(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_web_contents,
-    jdouble new_zoom_level,
-    jdouble adjusted_zoom_level) {
+    const base::android::JavaRef<jobject>& j_web_contents,
+    double new_zoom_level,
+    double adjusted_zoom_level) {
   WebContents* web_contents = WebContents::FromJavaWebContents(j_web_contents);
   DCHECK(web_contents);
 
@@ -613,11 +636,11 @@ void JNI_HostZoomMapImpl_SetZoomLevel(
   host_zoom_map->SetNoLongerUsesTemporaryZoomLevel(rfh_id);
 }
 
-void JNI_HostZoomMapImpl_SetZoomLevelForHost(
+static void JNI_HostZoomMapImpl_SetZoomLevelForHost(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_context,
-    const base::android::JavaParamRef<jstring>& j_host,
-    jdouble level) {
+    const base::android::JavaRef<jobject>& j_context,
+    const base::android::JavaRef<jstring>& j_host,
+    double level) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
 
   BrowserContext* context = BrowserContextFromJavaHandle(j_context);
@@ -632,19 +655,19 @@ void JNI_HostZoomMapImpl_SetZoomLevelForHost(
   host_zoom_map->SetZoomLevelForHost(host, level);
 }
 
-jdouble JNI_HostZoomMapImpl_GetZoomLevel(
+static double JNI_HostZoomMapImpl_GetZoomLevel(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_web_contents) {
+    const base::android::JavaRef<jobject>& j_web_contents) {
   WebContents* web_contents = WebContents::FromJavaWebContents(j_web_contents);
   DCHECK(web_contents);
 
   return HostZoomMap::GetZoomLevel(web_contents);
 }
 
-void JNI_HostZoomMapImpl_SetDefaultZoomLevel(
+static void JNI_HostZoomMapImpl_SetDefaultZoomLevel(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_context,
-    jdouble new_default_zoom_level) {
+    const base::android::JavaRef<jobject>& j_context,
+    double new_default_zoom_level) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   BrowserContext* context = BrowserContextFromJavaHandle(j_context);
   if (!context)
@@ -665,9 +688,9 @@ void JNI_HostZoomMapImpl_SetDefaultZoomLevel(
   host_zoom_map->SetDefaultZoomLevel(new_default_zoom_level);
 }
 
-jdouble JNI_HostZoomMapImpl_GetDefaultZoomLevel(
+static double JNI_HostZoomMapImpl_GetDefaultZoomLevel(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_context) {
+    const base::android::JavaRef<jobject>& j_context) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   BrowserContext* context = BrowserContextFromJavaHandle(j_context);
   if (!context)
@@ -678,10 +701,10 @@ jdouble JNI_HostZoomMapImpl_GetDefaultZoomLevel(
   return host_zoom_map->GetDefaultZoomLevel();
 }
 
-std::vector<jni_zero::ScopedJavaLocalRef<jobject>>
+static std::vector<jni_zero::ScopedJavaLocalRef<jobject>>
 JNI_HostZoomMapImpl_GetAllHostZoomLevels(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_context) {
+    const base::android::JavaRef<jobject>& j_context) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   std::vector<jni_zero::ScopedJavaLocalRef<jobject>> ret;
 
@@ -711,6 +734,82 @@ JNI_HostZoomMapImpl_GetAllHostZoomLevels(
 
   return ret;
 }
+
+void HostZoomMapImpl::NotifyJniObservers(
+    const HostZoomMap::ZoomLevelChange& change) {
+  if (jni_callbacks_.empty()) {
+    return;
+  }
+
+  JNIEnv* env = base::android::AttachCurrentThread();
+  auto site_zoom_info = Java_HostZoomMapImpl_buildSiteZoomInfo(
+      env, change.host, change.zoom_level);
+
+  for (const auto& it : jni_callbacks_) {
+    base::android::RunObjectCallbackAndroid(it.second, site_zoom_info);
+  }
+}
+
+static int64_t JNI_HostZoomMapImpl_AddZoomLevelObserver(
+    JNIEnv* env,
+    const base::android::JavaRef<jobject>& j_browser_context_handle,
+    const base::android::JavaRef<jobject>& j_callback) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+
+  BrowserContext* browser_context =
+      BrowserContextFromJavaHandle(j_browser_context_handle);
+
+  if (!browser_context) {
+    return -1;
+  }
+
+  HostZoomMapImpl* host_zoom_map = static_cast<HostZoomMapImpl*>(
+      HostZoomMap::GetDefaultForBrowserContext(browser_context));
+
+  return host_zoom_map->AddJniZoomLevelObserver(env, j_callback);
+}
+
+int64_t HostZoomMapImpl::AddJniZoomLevelObserver(
+    JNIEnv* env,
+    const base::android::JavaRef<jobject>& j_callback) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+
+  int64_t key = next_jni_subscription_key_++;
+  jni_callbacks_[key] = base::android::ScopedJavaGlobalRef<jobject>(j_callback);
+
+  return key;
+}
+
+static void JNI_HostZoomMapImpl_RemoveZoomLevelObserver(
+    JNIEnv* env,
+    const base::android::JavaRef<jobject>& j_browser_context_handle,
+    int64_t subscription_key) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+
+  if (subscription_key == -1) {
+    // This is a special value that indicates that the observer was never
+    // created.
+    return;
+  }
+
+  BrowserContext* browser_context =
+      BrowserContextFromJavaHandle(j_browser_context_handle);
+
+  if (!browser_context) {
+    return;
+  }
+
+  HostZoomMapImpl* host_zoom_map = static_cast<HostZoomMapImpl*>(
+      HostZoomMap::GetDefaultForBrowserContext(browser_context));
+
+  host_zoom_map->RemoveJniZoomLevelObserver(subscription_key);
+}
+
+void HostZoomMapImpl::RemoveJniZoomLevelObserver(int64_t subscription_key) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  size_t erased_count = jni_callbacks_.erase(subscription_key);
+  DCHECK_EQ(1u, erased_count);
+}
 #endif
 
 double HostZoomMapImpl::GetZoomLevelForPreviewAndHost(const std::string& host) {
@@ -734,10 +833,13 @@ void HostZoomMapImpl::SetIndependentZoomForFrameTreeNode(
     WebContents* web_contents,
     FrameTreeNodeId ftn_id) {
   CHECK(web_contents);
-  CHECK(static_cast<RenderFrameHostImpl*>(
-            web_contents->UnsafeFindFrameByFrameTreeNodeId(ftn_id))
-            ->is_local_root());
+  auto* rfh = static_cast<RenderFrameHostImpl*>(
+      web_contents->UnsafeFindFrameByFrameTreeNodeId(ftn_id));
+  CHECK(rfh->is_local_root());
   independent_zoom_frame_tree_nodes_.insert(ftn_id);
+
+  // Force an update in case the `rfh` contains content with a different zoom.
+  static_cast<WebContentsImpl*>(web_contents)->UpdateZoom(rfh->GetGlobalId());
 }
 
 void HostZoomMapImpl::ClearIndependentZoomForFrameTreeNode(
@@ -745,4 +847,13 @@ void HostZoomMapImpl::ClearIndependentZoomForFrameTreeNode(
   independent_zoom_frame_tree_nodes_.erase(ftn_id);
 }
 
+bool HostZoomMapImpl::IsIndependentZoomFrameTreeNode(
+    FrameTreeNodeId ftn_id) const {
+  return independent_zoom_frame_tree_nodes_.contains(ftn_id);
+}
+
 }  // namespace content
+
+#if BUILDFLAG(IS_ANDROID)
+DEFINE_JNI(HostZoomMapImpl)
+#endif

@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "components/prefs/pref_service.h"
 
 #include <algorithm>
@@ -27,7 +22,6 @@
 #include "base/memory/ptr_util.h"
 #include "base/metrics/histogram.h"
 #include "base/notreached.h"
-#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
@@ -40,34 +34,6 @@
 #if BUILDFLAG(IS_ANDROID)
 #include "components/prefs/android/pref_service_android.h"
 #endif
-
-#if BUILDFLAG(IS_CHROMEOS)
-namespace pref_service_util {
-void GetAllDottedPaths(std::string_view prefix,
-                       const base::Value::Dict& dict,
-                       std::vector<std::string>& paths) {
-  for (const auto pair : dict) {
-    std::string path;
-    if (prefix.empty()) {
-      path = pair.first;
-    } else {
-      path = base::StrCat({prefix, ".", pair.first});
-    }
-
-    if (pair.second.is_dict()) {
-      GetAllDottedPaths(path, pair.second.GetDict(), paths);
-    } else {
-      paths.push_back(path);
-    }
-  }
-}
-
-void GetAllDottedPaths(const base::Value::Dict& dict,
-                       std::vector<std::string>& paths) {
-  GetAllDottedPaths("", dict, paths);
-}
-}  // namespace pref_service_util
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
 PrefService::PersistentPrefStoreLoadingObserver::
     PersistentPrefStoreLoadingObserver(PrefService* pref_service)
@@ -111,19 +77,9 @@ PrefService::~PrefService() {
   // before the prefs are fully loaded.
   user_pref_store_->RemoveObserver(pref_store_observer_.get());
 
-  // TODO(crbug.com/942491, 946668, 945772) The following code collects
-  // augments stack dumps created by ~PrefNotifierImpl() with information
-  // whether the profile owning the PrefService is an incognito profile.
-  // Delete this, once the bugs are closed.
-  const bool is_incognito_profile = user_pref_store_->IsInMemoryPrefStore();
-  base::debug::Alias(&is_incognito_profile);
-  // Export value of is_incognito_profile to a string so that `grep`
-  // is a sufficient tool to analyze crashdumps.
-  char is_incognito_profile_string[32];
-  strncpy(is_incognito_profile_string,
-          is_incognito_profile ? "is_incognito: yes" : "is_incognito: no",
-          sizeof(is_incognito_profile_string));
-  base::debug::Alias(&is_incognito_profile_string);
+  // Gives an opportunity for the PrefObserver to unregister themselves from
+  // the PrefNotifierImpl.
+  pref_notifier_->OnServiceDestroyed();
 }
 
 void PrefService::InitFromStorage(bool async) {
@@ -205,11 +161,11 @@ void PrefService::IteratePreferenceValues(
     callback.Run(it.first, *GetPreferenceValue(it.first));
 }
 
-base::Value::Dict PrefService::GetPreferenceValues(
+base::DictValue PrefService::GetPreferenceValues(
     IncludeDefaults include_defaults) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  base::Value::Dict out;
+  base::DictValue out;
   for (const auto& it : *pref_registry_) {
     if (include_defaults == INCLUDE_DEFAULTS) {
       out.SetByDottedPath(it.first, GetPreferenceValue(it.first)->Clone());
@@ -245,17 +201,16 @@ const PrefService::Preference* PrefService::FindPreference(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   auto it = prefs_map_.find(path);
   if (it != prefs_map_.end())
-    return &(it->second);
+    return it->second.get();
   const base::Value* default_value = nullptr;
   if (!pref_registry_->defaults()->GetValue(path, &default_value)) {
     return nullptr;
   }
   it = prefs_map_
-           .insert(std::make_pair(
-               std::string(path),
-               Preference(this, std::string(path), default_value->type())))
+           .emplace(path, std::make_unique<Preference>(this, std::string(path),
+                                                       default_value->type()))
            .first;
-  return &(it->second);
+  return it->second.get();
 }
 
 bool PrefService::ReadOnly() const {
@@ -305,12 +260,12 @@ const base::Value& PrefService::GetValue(std::string_view path) const {
   return *GetPreferenceValue(path);
 }
 
-const base::Value::Dict& PrefService::GetDict(std::string_view path) const {
+const base::DictValue& PrefService::GetDict(std::string_view path) const {
   const base::Value& value = GetValue(path);
   return value.GetDict();
 }
 
-const base::Value::List& PrefService::GetList(std::string_view path) const {
+const base::ListValue& PrefService::GetList(std::string_view path) const {
   const base::Value& value = GetValue(path);
   return value.GetList();
 }
@@ -426,11 +381,11 @@ void PrefService::SetString(std::string_view path, std::string_view value) {
   SetUserPrefValue(path, base::Value(value));
 }
 
-void PrefService::SetDict(std::string_view path, base::Value::Dict dict) {
+void PrefService::SetDict(std::string_view path, base::DictValue dict) {
   SetUserPrefValue(path, base::Value(std::move(dict)));
 }
 
-void PrefService::SetList(std::string_view path, base::Value::List list) {
+void PrefService::SetList(std::string_view path, base::ListValue list) {
   SetUserPrefValue(path, base::Value(std::move(list)));
 }
 
@@ -440,10 +395,18 @@ void PrefService::SetFilePath(std::string_view path,
 }
 
 void PrefService::SetInt64(std::string_view path, int64_t value) {
+  CHECK_EQ(pref_registry_->GetRegisteredPrefType(path).value_or(
+               PrefRegistry::RegisteredPrefType::kInt64),
+           PrefRegistry::RegisteredPrefType::kInt64, base::NotFatalUntil::M143)
+      << path;
   SetUserPrefValue(path, base::Int64ToValue(value));
 }
 
 int64_t PrefService::GetInt64(std::string_view path) const {
+  CHECK_EQ(pref_registry_->GetRegisteredPrefType(path).value_or(
+               PrefRegistry::RegisteredPrefType::kInt64),
+           PrefRegistry::RegisteredPrefType::kInt64, base::NotFatalUntil::M143)
+      << path;
   const base::Value& value = GetValue(path);
   std::optional<int64_t> integer = base::ValueToInt64(value);
   DCHECK(integer);
@@ -465,10 +428,18 @@ uint64_t PrefService::GetUint64(std::string_view path) const {
 }
 
 void PrefService::SetTime(std::string_view path, base::Time value) {
+  CHECK_EQ(pref_registry_->GetRegisteredPrefType(path).value_or(
+               PrefRegistry::RegisteredPrefType::kTime),
+           PrefRegistry::RegisteredPrefType::kTime, base::NotFatalUntil::M143)
+      << path;
   SetUserPrefValue(path, base::TimeToValue(value));
 }
 
 base::Time PrefService::GetTime(std::string_view path) const {
+  CHECK_EQ(pref_registry_->GetRegisteredPrefType(path).value_or(
+               PrefRegistry::RegisteredPrefType::kTime),
+           PrefRegistry::RegisteredPrefType::kTime, base::NotFatalUntil::M143)
+      << path;
   const base::Value& value = GetValue(path);
   std::optional<base::Time> time = base::ValueToTime(value);
   DCHECK(time);
@@ -549,8 +520,14 @@ void PrefService::SetUserPrefValue(std::string_view path,
   user_pref_store_->SetValue(path, std::move(new_value), GetWriteFlags(pref));
 }
 
-void PrefService::UpdateCommandLinePrefStore(PrefStore* command_line_store) {
-  pref_value_store_->UpdateCommandLinePrefStore(command_line_store);
+void PrefService::UpdateCommandLinePrefStore(
+    scoped_refptr<PrefStore> command_line_store) {
+  pref_value_store_->UpdateCommandLinePrefStore(std::move(command_line_store));
+}
+
+void PrefService::UpdateExtensionPrefStore(
+    scoped_refptr<PrefStore> extension_store) {
+  pref_value_store_->UpdateExtensionPrefStore(std::move(extension_store));
 }
 
 ///////////////////////////////////////////////////////////////////////////////

@@ -8,9 +8,7 @@ import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -23,20 +21,20 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.filters.SmallTest;
 
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.LooperMode;
-import org.robolectric.shadows.ShadowLog;
 
 import org.chromium.base.Callback;
-import org.chromium.base.supplier.Supplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.feed.v2.FeedUserActionType;
 import org.chromium.chrome.browser.feed.webfeed.WebFeedBridge;
@@ -57,21 +55,19 @@ import org.chromium.chrome.browser.xsurface.SurfaceActionsHandler.OpenMode;
 import org.chromium.chrome.browser.xsurface.SurfaceActionsHandler.OpenUrlOptions;
 import org.chromium.chrome.browser.xsurface.SurfaceActionsHandler.WebFeedFollowUpdate;
 import org.chromium.chrome.browser.xsurface.feed.FeedActionsHandler;
-import org.chromium.chrome.browser.xsurface.feed.FeedLaunchReliabilityLogger;
 import org.chromium.chrome.browser.xsurface.feed.FeedSurfaceScope;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
-import org.chromium.components.feed.proto.wire.ReliabilityLoggingEnums.DiscoverLaunchResult;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.url.JUnitTestGURLs;
 
 import java.nio.charset.StandardCharsets;
+import java.util.function.Supplier;
 
 /** Unit tests for {@link FeedStream}. */
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
-// TODO(crbug.com/40182398): Rewrite using paused loop. See crbug for details.
-@LooperMode(LooperMode.Mode.LEGACY)
 @EnableFeatures(ChromeFeatureList.FEED_LOADING_PLACEHOLDER)
 public class SingleWebFeedStreamTest {
     private static final int LOAD_MORE_TRIGGER_LOOKAHEAD = 5;
@@ -79,6 +75,7 @@ public class SingleWebFeedStreamTest {
     private static final String TEST_URL = JUnitTestGURLs.EXAMPLE_URL.getSpec();
     private static final OpenUrlOptions DEFAULT_OPEN_URL_OPTIONS = new OpenUrlOptions() {};
 
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     private Activity mActivity;
     private RecyclerView mRecyclerView;
     private FakeLinearLayoutManager mLayoutManager;
@@ -93,17 +90,16 @@ public class SingleWebFeedStreamTest {
     @Captor private ArgumentCaptor<Snackbar> mSnackbarCaptor;
     @Mock private BottomSheetController mBottomSheetController;
     @Mock private WindowAndroid mWindowAndroid;
+    @Mock private ModalDialogManager mModalDialogManager;
     @Mock private FeedSurfaceScope mSurfaceScope;
     @Mock private FeedReliabilityLogger mReliabilityLogger;
     @Mock private Supplier<ShareDelegate> mShareDelegateSupplier;
-    private StubSnackbarController mSnackbarController = new StubSnackbarController();
+    private final StubSnackbarController mSnackbarController = new StubSnackbarController();
     @Mock private Runnable mMockRunnable;
-    @Mock private Callback<Boolean> mMockRefreshCallback;
     @Mock private FeedStream.ShareHelperWrapper mShareHelper;
     @Mock private Profile mProfileMock;
     @Mock private HybridListRenderer mRenderer;
     @Mock private RecyclerView.Adapter mAdapter;
-    @Mock private FeedLaunchReliabilityLogger mLaunchReliabilityLogger;
     @Mock private FeedActionDelegate mActionDelegate;
     @Mock WebFeedBridge.Natives mWebFeedBridgeJni;
 
@@ -111,8 +107,6 @@ public class SingleWebFeedStreamTest {
     @Captor private ArgumentCaptor<Callback<FollowResults>> mFollowResultsCallbackCaptor;
     @Captor private ArgumentCaptor<Callback<UnfollowResults>> mUnfollowResultsCallbackCaptor;
     @Mock private WebFeedFollowUpdate.Callback mWebFeedFollowUpdateCallback;
-    @Mock private FeedContentFirstLoadWatcher mFeedContentFirstLoadWatcher;
-    @Mock private Stream.StreamsMediator mStreamsMediator;
 
     private FeedSurfaceRendererBridge.Renderer mBridgeRenderer;
 
@@ -131,7 +125,6 @@ public class SingleWebFeedStreamTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
         mActivity = Robolectric.buildActivity(Activity.class).get();
 
         FeedServiceBridgeJni.setInstanceForTesting(mFeedServiceBridgeJniMock);
@@ -143,6 +136,7 @@ public class SingleWebFeedStreamTest {
                 .thenReturn(LOAD_MORE_TRIGGER_LOOKAHEAD);
         when(mFeedServiceBridgeJniMock.getLoadMoreTriggerScrollDistanceDp())
                 .thenReturn(LOAD_MORE_TRIGGER_SCROLL_DISTANCE_DP);
+        when(mWindowAndroid.getModalDialogManager()).thenReturn(mModalDialogManager);
 
         mFeedStream =
                 new FeedStream(
@@ -169,7 +163,6 @@ public class SingleWebFeedStreamTest {
         when(mRenderer.getAdapter()).thenReturn(mAdapter);
 
         // Print logs to stdout.
-        ShadowLog.stream = System.out;
     }
 
     @Test
@@ -213,6 +206,7 @@ public class SingleWebFeedStreamTest {
                 (FeedStream.FeedSurfaceActionsHandler)
                         mContentManager.getContextValues(0).get(SurfaceActionsHandler.KEY);
         handler.openUrl(OpenMode.SAME_TAB, TEST_URL, DEFAULT_OPEN_URL_OPTIONS);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.CURRENT_TAB),
@@ -244,6 +238,7 @@ public class SingleWebFeedStreamTest {
                         return "someWebFeedName";
                     }
                 });
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.CURRENT_TAB),
@@ -282,6 +277,7 @@ public class SingleWebFeedStreamTest {
                         return "someWebFeedName";
                     }
                 });
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.CURRENT_TAB),
@@ -300,7 +296,6 @@ public class SingleWebFeedStreamTest {
     @Test
     @SmallTest
     public void testLogLaunchFinishedOnOpenSuggestionUrlNewTab() {
-        when(mLaunchReliabilityLogger.isLaunchInProgress()).thenReturn(true);
         bindToView();
         FeedStream.FeedSurfaceActionsHandler handler =
                 (FeedStream.FeedSurfaceActionsHandler)
@@ -308,22 +303,17 @@ public class SingleWebFeedStreamTest {
         handler.openUrl(OpenMode.NEW_TAB, TEST_URL, DEFAULT_OPEN_URL_OPTIONS);
 
         // Don't log "launch finished" if the card was opened in a new tab in the background.
-        verify(mLaunchReliabilityLogger, never())
-                .logLaunchFinished(anyLong(), eq(DiscoverLaunchResult.CARD_TAPPED.getNumber()));
     }
 
     @Test
     @SmallTest
     public void testLogLaunchFinishedOnOpenUrlNewTab() {
-        when(mLaunchReliabilityLogger.isLaunchInProgress()).thenReturn(true);
         bindToView();
         FeedStream.FeedSurfaceActionsHandler handler =
                 (FeedStream.FeedSurfaceActionsHandler)
                         mContentManager.getContextValues(0).get(SurfaceActionsHandler.KEY);
         handler.openUrl(OpenMode.NEW_TAB, TEST_URL, DEFAULT_OPEN_URL_OPTIONS);
         // Don't log "launch finished" if the card was opened in a new tab in the background.
-        verify(mLaunchReliabilityLogger, never())
-                .logLaunchFinished(anyLong(), eq(DiscoverLaunchResult.CARD_TAPPED.getNumber()));
     }
 
     @Test
@@ -335,6 +325,7 @@ public class SingleWebFeedStreamTest {
                         mContentManager.getContextValues(0).get(SurfaceActionsHandler.KEY);
 
         handler.openUrl(OpenMode.NEW_TAB, TEST_URL, DEFAULT_OPEN_URL_OPTIONS);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.NEW_BACKGROUND_TAB),
@@ -354,6 +345,7 @@ public class SingleWebFeedStreamTest {
                         mContentManager.getContextValues(0).get(SurfaceActionsHandler.KEY);
 
         handler.openUrl(OpenMode.NEW_TAB_IN_GROUP, TEST_URL, DEFAULT_OPEN_URL_OPTIONS);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.NEW_BACKGROUND_TAB),
@@ -372,6 +364,7 @@ public class SingleWebFeedStreamTest {
                 (FeedStream.FeedSurfaceActionsHandler)
                         mContentManager.getContextValues(0).get(SurfaceActionsHandler.KEY);
         handler.openUrl(OpenMode.INCOGNITO_TAB, TEST_URL, DEFAULT_OPEN_URL_OPTIONS);
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mActionDelegate)
                 .openSuggestionUrl(
                         eq(org.chromium.ui.mojom.WindowOpenDisposition.OFF_THE_RECORD),
@@ -436,7 +429,7 @@ public class SingleWebFeedStreamTest {
 
         verify(mWebFeedBridgeJni)
                 .followWebFeedById(
-                        eq("webFeed1".getBytes("UTF8")),
+                        eq("webFeed1".getBytes(StandardCharsets.UTF_8)),
                         eq(false),
                         eq(WebFeedBridge.CHANGE_REASON_WEB_PAGE_MENU),
                         mFollowResultsCallbackCaptor.capture());
@@ -504,7 +497,7 @@ public class SingleWebFeedStreamTest {
 
         verify(mWebFeedBridgeJni)
                 .followWebFeedById(
-                        eq("webFeed1".getBytes("UTF8")),
+                        eq("webFeed1".getBytes(StandardCharsets.UTF_8)),
                         eq(true),
                         eq(WebFeedBridge.CHANGE_REASON_WEB_PAGE_MENU),
                         mFollowResultsCallbackCaptor.capture());
@@ -531,6 +524,7 @@ public class SingleWebFeedStreamTest {
                         return title;
                     }
                 });
+        RobolectricUtil.runAllBackgroundAndUi();
 
         verify(mFeedSurfaceRendererBridgeMock)
                 .reportOtherUserAction(eq(FeedUserActionType.TAPPED_ADD_TO_READING_LIST));
@@ -570,6 +564,7 @@ public class SingleWebFeedStreamTest {
         verify(mMockRunnable, times(0)).run();
 
         mSnackbarController.mOnActionFinished.run();
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mMockRunnable, times(1)).run();
     }
 
@@ -593,6 +588,7 @@ public class SingleWebFeedStreamTest {
         verify(mMockRunnable, times(0)).run();
 
         mSnackbarController.mOnDismissNoActionFinished.run();
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mMockRunnable, times(1)).run();
     }
 

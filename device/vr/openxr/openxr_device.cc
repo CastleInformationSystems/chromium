@@ -8,7 +8,6 @@
 #include <string>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/functional/callback_helpers.h"
 #include "base/no_destructor.h"
 #include "build/build_config.h"
@@ -31,6 +30,7 @@ const std::vector<mojom::XRSessionFeature>& GetSupportedFeatures() {
                           mojom::XRSessionFeature::REF_SPACE_BOUNDED_FLOOR,
                           mojom::XRSessionFeature::REF_SPACE_UNBOUNDED,
                           mojom::XRSessionFeature::ANCHORS,
+                          mojom::XRSessionFeature::HAND_INPUT,
                           mojom::XRSessionFeature::SECONDARY_VIEWS}};
 
   return *kSupportedFeatures;
@@ -53,8 +53,13 @@ bool AreAllRequiredFeaturesSupported(
         // features and things that could theoretically be supported depending
         // on enabled extensions (which we're now checking if they're actually
         // supported,since we need to create an instance to confirm that).
-        return IsFeatureSupportedForMode(feature, mode) &&
-               extension_helper.IsFeatureSupported(feature);
+        const bool supported = IsFeatureSupportedForMode(feature, mode) &&
+                               extension_helper.IsFeatureSupported(feature);
+        if (!supported) {
+          DVLOG(1) << __func__ << " " << feature << " not supported";
+        }
+
+        return supported;
       });
 }
 }  // namespace
@@ -73,30 +78,31 @@ OpenXrDevice::OpenXrDevice(
 
   device_data.supported_features = GetSupportedFeatures();
 
-  // Only support hand input if the feature flag is enabled.
-  if (base::FeatureList::IsEnabled(features::kWebXrHandInput))
-    device_data.supported_features.emplace_back(
-        mojom::XRSessionFeature::HAND_INPUT);
-
   // Only support layers if the feature flag is enabled.
-  if (base::FeatureList::IsEnabled(features::kWebXrLayers)) {
+  if (base::FeatureList::IsEnabled(features::kWebXRLayers)) {
     device_data.supported_features.emplace_back(
         mojom::XRSessionFeature::LAYERS);
   }
 
   // Only support WebGPU sessions if feature flag is enabled.
-  if (base::FeatureList::IsEnabled(features::kWebXrWebGpuBinding)) {
+  if (base::FeatureList::IsEnabled(features::kWebXRWebGPUBinding)) {
     device_data.supported_features.emplace_back(
         mojom::XRSessionFeature::WEBGPU);
   }
 
-  // Only support hit test if the feature flag is enabled.
+  // Only support AR features if AR is enabled.
   if (device::features::IsOpenXrArEnabled()) {
     device_data.supported_features.emplace_back(
         mojom::XRSessionFeature::HIT_TEST);
     device_data.supported_features.emplace_back(
         mojom::XRSessionFeature::LIGHT_ESTIMATION);
     device_data.supported_features.emplace_back(mojom::XRSessionFeature::DEPTH);
+
+    // Only support Plane Detection if the feature flag is enabled.
+    if (base::FeatureList::IsEnabled(features::kWebXRPlaneDetection)) {
+      device_data.supported_features.emplace_back(
+          mojom::XRSessionFeature::PLANE_DETECTION);
+    }
   }
 
   SetDeviceData(std::move(device_data));
@@ -133,8 +139,12 @@ void OpenXrDevice::RequestSession(
   request_session_callback_ = std::move(callback);
 
   OpenXrCreateInfo create_info;
-  create_info.render_process_id = options->render_process_id;
-  create_info.render_frame_id = options->render_frame_id;
+  if (options->renderer_information) {
+    create_info.render_process_id =
+        options->renderer_information->render_process_id;
+    create_info.render_frame_id =
+        options->renderer_information->render_frame_id;
+  }
   create_info.needs_separate_activity =
       OpenXrApiWrapper::NeedsSeparateActivity();
   platform_helper_->CreateInstanceWithCreateInfo(

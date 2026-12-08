@@ -4,20 +4,27 @@
 
 #include <memory>
 
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
+#include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/browser/back_forward_cache_test_util.h"
 #include "content/browser/browsing_data/shared_storage_clear_site_data_tester.h"
+#include "content/browser/gpu/gpu_disk_cache_factory.h"
+#include "content/browser/preloading/prefetch/prefetch_document_manager.h"
+#include "content/browser/preloading/prefetch/prefetch_features.h"
+#include "content/browser/preloading/prefetch/prefetch_status.h"
 #include "content/browser/preloading/prerender/prerender_final_status.h"
+#include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browsing_data_filter_builder.h"
@@ -31,11 +38,14 @@
 #include "content/public/test/browsing_data_remover_test_util.h"
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_utils.h"
+#include "content/public/test/navigation_simulator.h"
+#include "content/public/test/prefetch_test_util.h"
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/simple_url_loader_test_helper.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/shell/browser/shell.h"
 #include "content/shell/browser/shell_content_browser_client.h"
+#include "gpu/ipc/common/gpu_disk_cache_type.h"
 #include "net/base/features.h"
 #include "net/base/net_errors.h"
 #include "net/cookies/cookie_base.h"
@@ -87,7 +97,7 @@ std::unique_ptr<net::test_server::HttpResponse> HandleHttpAuthRequest(
   }
 
   auto http_response = std::make_unique<net::test_server::BasicHttpResponse>();
-  if (base::Contains(request.headers, "Authorization")) {
+  if (request.headers.contains("Authorization")) {
     http_response->set_code(net::HTTP_OK);
     http_response->set_content("Success!");
   } else {
@@ -159,7 +169,7 @@ class BrowsingDataRemoverImplBrowserTest
         network::SimpleURLLoader::Create(std::move(request),
                                          TRAFFIC_ANNOTATION_FOR_TESTS);
     loader->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
-        url_loader_factory(), loader_helper.GetCallbackDeprecated());
+        url_loader_factory(), loader_helper.GetCallback());
     loader_helper.WaitForCallback();
     ASSERT_TRUE(loader_helper.response_body());
     EXPECT_EQ(kHstsResponseBody, *loader_helper.response_body());
@@ -196,7 +206,7 @@ class BrowsingDataRemoverImplBrowserTest
                                          TRAFFIC_ANNOTATION_FOR_TESTS);
     SimpleURLLoaderTestHelper loader_helper;
     loader->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
-        url_loader_factory(), loader_helper.GetCallbackDeprecated());
+        url_loader_factory(), loader_helper.GetCallback());
     loader_helper.WaitForCallback();
 
     // On success, HSTS was enabled for the domain.
@@ -401,7 +411,7 @@ IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverImplBrowserTest,
   // matches the BFCached document's origin.
   filter = BrowsingDataFilterBuilder::Create(
       BrowsingDataFilterBuilder::Mode::kDelete);
-  filter->AddRegisterableDomain(ssl_server().base_url().host());
+  filter->AddRegisterableDomain(ssl_server().base_url().GetHost());
   RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_CACHE,
                           std::move(filter));
 
@@ -451,7 +461,7 @@ IN_PROC_BROWSER_TEST_F(
   // matches the BFCached document's origin.
   auto filter = BrowsingDataFilterBuilder::Create(
       BrowsingDataFilterBuilder::Mode::kDelete);
-  filter->AddRegisterableDomain(ssl_server().base_url().host());
+  filter->AddRegisterableDomain(ssl_server().base_url().GetHost());
   RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_COOKIES,
                           std::move(filter));
 
@@ -478,7 +488,7 @@ IN_PROC_BROWSER_TEST_F(
   // matches the BFCached document's origin.
   auto filter = BrowsingDataFilterBuilder::Create(
       BrowsingDataFilterBuilder::Mode::kDelete);
-  filter->AddRegisterableDomain(ssl_server().base_url().host());
+  filter->AddRegisterableDomain(ssl_server().base_url().GetHost());
   RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_COOKIES,
                           std::move(filter));
 
@@ -1026,13 +1036,13 @@ IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverImplPrerenderingBrowserTest,
   ASSERT_TRUE(NavigateToURL(shell(), initial_url));
 
   // 2) Add and wait for prerendering of the prerendering url to complete.
-  FrameTreeNodeId host_id = prerender_helper().AddPrerender(prerendering_url);
+  PrerenderHostId host_id = prerender_helper().AddPrerender(prerendering_url);
   content::test::PrerenderHostObserver host_observer(*web_contents(), host_id);
 
   // 3) Remove the browsing data with DATA_TYPE_CACHE.
   auto filter = BrowsingDataFilterBuilder::Create(
       BrowsingDataFilterBuilder::Mode::kDelete);
-  filter->AddRegisterableDomain(ssl_server().base_url().host());
+  filter->AddRegisterableDomain(ssl_server().base_url().GetHost());
   RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_CACHE,
                           std::move(filter));
   host_observer.WaitForDestroyed();
@@ -1043,4 +1053,216 @@ IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverImplPrerenderingBrowserTest,
       PrerenderFinalStatus::kBrowsingDataRemoved, 1);
 }
 
+class BrowsingDataRemoverImplPrefetchBrowserTest
+    : public BrowsingDataRemoverImplBrowserTest {
+ public:
+  void StartPrefetch(const GURL& url, Shell* shell) {
+    auto* prefetch_document_manager =
+        PrefetchDocumentManager::GetOrCreateForCurrentDocument(
+            shell->web_contents()->GetPrimaryMainFrame());
+    auto candidate = blink::mojom::SpeculationCandidate::New();
+    candidate->url = url;
+    candidate->action = blink::mojom::SpeculationAction::kPrefetch;
+    candidate->eagerness = blink::mojom::SpeculationEagerness::kImmediate;
+    candidate->referrer = Referrer::SanitizeForRequest(
+        url, blink::mojom::Referrer(
+                 shell->web_contents()->GetURL(),
+                 network::mojom::ReferrerPolicy::kStrictOriginWhenCrossOrigin));
+    std::vector<blink::mojom::SpeculationCandidatePtr> candidates;
+    candidates.push_back(std::move(candidate));
+    prefetch_document_manager->ProcessCandidates(candidates);
+  }
+
+  ~BrowsingDataRemoverImplPrefetchBrowserTest() override = default;
+};
+
+IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverImplPrefetchBrowserTest,
+                       ClearCacheCancelsPrefetch) {
+  GURL initial_url = ssl_server().GetURL("/empty.html");
+  GURL prefetch_url = ssl_server().GetURL("/title1.html");
+
+  // 1) Navigate to the initial url.
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  test::TestPrefetchWatcher test_prefetch_watcher;
+
+  // 2) Start prefetching the prefetch_url.
+  StartPrefetch(prefetch_url, shell());
+
+  // 3) Wait for the prefetch_url to finish prefetching.
+  test_prefetch_watcher.WaitUntilPrefetchResponseCompleted(
+      static_cast<RenderFrameHostImpl*>(
+          shell()->web_contents()->GetPrimaryMainFrame())
+          ->GetDocumentToken(),
+      prefetch_url);
+
+  // 4) Remove the browsing data with DATA_TYPE_CACHE.
+  auto filter = BrowsingDataFilterBuilder::Create(
+      BrowsingDataFilterBuilder::Mode::kDelete);
+  filter->AddRegisterableDomain(ssl_server().base_url().GetHost());
+  RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_CACHE,
+                          std::move(filter));
+
+  // 5) Verify that the prefetch failed due to removing browsing data.
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.Prefetch.PrefetchStatus",
+      PrefetchStatus::kPrefetchEvictedAfterBrowsingDataRemoved, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverImplPrefetchBrowserTest,
+                       ClearCacheCancelsPrefetchMultipleOrigins) {
+  // Test prefetch cancellation for two different origins.
+  // As part of the Clear Browsing Data trigger, prefetches that have
+  // referral origins in the BrowsingDataFilterBuilder should be canceled.
+  GURL referral_url1 = ssl_server().GetURL("/empty.html");
+  GURL prefetch_url1 = ssl_server().GetURL("/title1.html");
+
+  GURL referral_url2 = ssl_server().GetURL("a.test", "/title1.html");
+  GURL prefetch_url2 = ssl_server().GetURL("a.test", "/empty.html");
+
+  // 1) Navigate to the referral url for origin 1.
+  ASSERT_TRUE(NavigateToURL(shell(), referral_url1));
+
+  // 2) Open a new tab and navigate to the referral url for origin 2.
+  Shell* new_shell =
+      Shell::CreateNewWindow(shell()->web_contents()->GetBrowserContext(),
+                             GURL(url::kAboutBlankURL), nullptr, gfx::Size());
+
+  ASSERT_TRUE(NavigateToURL(new_shell, referral_url2));
+
+  test::TestPrefetchWatcher test_prefetch_watcher;
+
+  // 3) Start prefetching the first url and wait for it to finish prefetching.
+  StartPrefetch(prefetch_url1, shell());
+
+  test_prefetch_watcher.WaitUntilPrefetchResponseCompleted(
+      static_cast<RenderFrameHostImpl*>(
+          shell()->web_contents()->GetPrimaryMainFrame())
+          ->GetDocumentToken(),
+      prefetch_url1);
+
+  // 4) Start prefetching the second url and wait for it to finish prefetching.
+  StartPrefetch(prefetch_url2, new_shell);
+
+  test_prefetch_watcher.WaitUntilPrefetchResponseCompleted(
+      static_cast<RenderFrameHostImpl*>(
+          new_shell->web_contents()->GetPrimaryMainFrame())
+          ->GetDocumentToken(),
+      prefetch_url2);
+
+  // 5) Remove the browsing data with DATA_TYPE_CACHE.
+  // Mode::kPreserve + no origins/domains = delete everything.
+  auto filter = BrowsingDataFilterBuilder::Create(
+      BrowsingDataFilterBuilder::Mode::kPreserve);
+  RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_CACHE,
+                          std::move(filter));
+
+  // 6) Verify that both prefetches failed due to removing browsing data.
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.Prefetch.PrefetchStatus",
+      PrefetchStatus::kPrefetchEvictedAfterBrowsingDataRemoved, 2);
+}
+
+class BrowsingDataRemoverImplPrefetchHoldbackBrowserTest
+    : public BrowsingDataRemoverImplPrefetchBrowserTest {
+ public:
+  BrowsingDataRemoverImplPrefetchHoldbackBrowserTest() {
+    feature_list_.InitAndEnableFeatureWithParameters(
+        features::kPreloadingConfig, {{"preloading_config", R"(
+            [{
+              "preloading_type": "Prefetch",
+              "preloading_predictor": "SpeculationRules",
+              "holdback": true,
+              "sampling_likelihood": 1
+            }])"}});
+  }
+
+  ~BrowsingDataRemoverImplPrefetchHoldbackBrowserTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverImplPrefetchHoldbackBrowserTest,
+                       ClearCacheCancelsHeldbackPrefetch) {
+  GURL initial_url = ssl_server().GetURL("/empty.html");
+  GURL prefetch_url = ssl_server().GetURL("/title1.html");
+
+  // 1) Navigate to the initial url.
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  // 2) Start prefetching the prefetch_url.
+  StartPrefetch(prefetch_url, shell());
+
+  // 3) Remove the browsing data with DATA_TYPE_CACHE.
+  auto filter = BrowsingDataFilterBuilder::Create(
+      BrowsingDataFilterBuilder::Mode::kDelete);
+  filter->AddRegisterableDomain(ssl_server().base_url().GetHost());
+  RemoveWithFilterAndWait(BrowsingDataRemover::DATA_TYPE_CACHE,
+                          std::move(filter));
+
+  // 4) Verify that the prefetch failed due to removing browsing data.
+  histogram_tester().ExpectUniqueSample(
+      "Preloading.Prefetch.PrefetchStatus",
+      PrefetchStatus::kPrefetchEvictedAfterBrowsingDataRemoved, 1);
+}
+
+// Verifies that GPU disk cache clearing completes even when cache backend
+// creation fails.
+class BrowsingDataRemoverGpuCacheHangTest : public ContentBrowserTest {};
+
+IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverGpuCacheHangTest,
+                       ClearCacheCompletesWhenCacheCreationFails) {
+  gpu::GpuDiskCacheFactory* factory =
+      content::GetGpuDiskCacheFactorySingleton();
+  ASSERT_TRUE(factory);
+
+  // Get the storage partition path. This is what ClearDataImpl will use
+  // when it calls ClearByPath for each GPU cache subtype.
+  base::FilePath partition_path = shell()
+                                      ->web_contents()
+                                      ->GetBrowserContext()
+                                      ->GetDefaultStoragePartition()
+                                      ->GetPath();
+
+  // Build the exact path that ClearDataImpl will look up for kGlShaders.
+  base::FilePath cache_subdir = partition_path.Append(
+      gpu::GetGpuDiskCacheSubdir(gpu::GpuDiskCacheType::kGlShaders));
+
+  // Create a file at the cache subdir path so that directory creation
+  // inside CreateCacheBackend fails. Use kNeverReset so the backend
+  // won't attempt recovery (delete + recreate).
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::CreateDirectory(cache_subdir.DirName()));
+    ASSERT_TRUE(base::WriteFile(cache_subdir, "x"));
+  }
+
+  gpu::GpuDiskCacheHandle handle =
+      factory->GetCacheHandle(gpu::GpuDiskCacheType::kGlShaders, cache_subdir);
+  scoped_refptr<gpu::GpuDiskCache> cache =
+      factory->Create(handle, base::DoNothing(), base::DoNothing(),
+                      disk_cache::ResetHandling::kNeverReset);
+  ASSERT_TRUE(cache);
+
+  // Start BrowsingDataRemover clear through the real code path:
+  //   RemoveAndReply(DATA_TYPE_CACHE) -> StoragePartition::ClearData
+  //     (REMOVE_DATA_MASK_SHADER_CACHE) -> ClearByPath(cache_subdir)
+  //     -> ClearByCache -> DoClearGpuCache -> SetAvailableCallback.
+  // The async backend creation will fail, triggering the pending
+  // available_callback_ and completing the clear.
+  content::BrowsingDataRemover* remover =
+      shell()->web_contents()->GetBrowserContext()->GetBrowsingDataRemover();
+  content::BrowsingDataRemoverCompletionObserver completion_observer(remover);
+
+  remover->RemoveAndReply(
+      base::Time(), base::Time::Max(),
+      content::BrowsingDataRemover::DATA_TYPE_CACHE,
+      content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
+      &completion_observer);
+
+  completion_observer.BlockUntilCompletion();
+
+  EXPECT_TRUE(completion_observer.browsing_data_remover_done());
+}
 }  // namespace content

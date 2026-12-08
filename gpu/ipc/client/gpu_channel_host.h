@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <memory>
+#include <variant>
 #include <vector>
 
 #include "base/atomic_sequence_num.h"
@@ -21,43 +22,42 @@
 #include "base/task/single_thread_task_runner.h"
 #include "gpu/config/gpu_feature_info.h"
 #include "gpu/config/gpu_info.h"
-#include "gpu/gpu_export.h"
 #include "gpu/ipc/client/gpu_channel_observer.h"
-#include "gpu/ipc/client/image_decode_accelerator_proxy.h"
+#include "gpu/ipc/client/gpu_ipc_client_export.h"
 #include "gpu/ipc/client/shared_image_interface_proxy.h"
 #include "gpu/ipc/common/gpu_channel.mojom.h"
 #include "ipc/ipc_listener.h"
 #include "mojo/public/cpp/base/shared_memory_version.h"
 #include "mojo/public/cpp/bindings/shared_associated_remote.h"
-#include "ui/gfx/gpu_memory_buffer.h"
+#include "mojo/public/cpp/bindings/shared_remote.h"
+#include "mojo/public/cpp/system/message_pipe.h"
+#include "ui/gfx/gpu_memory_buffer_handle.h"
 
 namespace IPC {
-class ChannelMojo;
+class Channel;
 }
 
 namespace gpu {
-class ClientSharedImageInterface;
+class SharedImageInterface;
 struct SyncToken;
 class GpuChannelHost;
-class GpuMemoryBufferManager;
 
 using GpuChannelEstablishedCallback =
     base::OnceCallback<void(scoped_refptr<GpuChannelHost>)>;
 
-class GPU_EXPORT GpuChannelEstablishFactory {
+class GPU_IPC_CLIENT_EXPORT GpuChannelEstablishFactory {
  public:
   virtual ~GpuChannelEstablishFactory() = default;
 
   virtual void EstablishGpuChannel(GpuChannelEstablishedCallback callback) = 0;
   virtual scoped_refptr<GpuChannelHost> EstablishGpuChannelSync() = 0;
-  virtual GpuMemoryBufferManager* GetGpuMemoryBufferManager() = 0;
 };
 
 // Encapsulates an IPC channel between the client and one GPU process.
 // On the GPU process side there's a corresponding GpuChannel.
 // Every method can be called on any thread with a message loop, except for the
 // IO thread.
-class GPU_EXPORT GpuChannelHost
+class GPU_IPC_CLIENT_EXPORT GpuChannelHost
     : public base::RefCountedThreadSafe<GpuChannelHost> {
  public:
   GpuChannelHost(
@@ -141,28 +141,20 @@ class GPU_EXPORT GpuChannelHost
                              gfx::BufferUsage buffer_usage,
                              gfx::GpuMemoryBufferHandle* handle);
 
-  void GetGpuMemoryBufferHandleInfo(const Mailbox& mailbox,
-                                    gfx::GpuMemoryBufferHandle* handle,
-                                    viz::SharedImageFormat* format,
-                                    gfx::Size* size,
-                                    gfx::BufferUsage* buffer_usage);
-
 #if BUILDFLAG(IS_WIN)
   void CopyToGpuMemoryBufferAsync(
       const Mailbox& mailbox,
       std::vector<SyncToken> sync_token_dependencies,
       uint64_t release_count,
       base::OnceCallback<void(bool)> callback);
-  void CopyNativeGmbToSharedMemorySync(
-      gfx::GpuMemoryBufferHandle buffer_handle,
-      base::UnsafeSharedMemoryRegion memory_region,
-      bool* status);
+#endif  // BUILDFLAG(IS_WIN)
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
   void CopyNativeGmbToSharedMemoryAsync(
       gfx::GpuMemoryBufferHandle buffer_handle,
       base::UnsafeSharedMemoryRegion memory_region,
       base::OnceCallback<void(bool)> callback);
-  bool IsConnected();
-#endif
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
 
   // Crashes the GPU process. This functionality is added here because
   // of instability when creating a new tab just to navigate to
@@ -174,16 +166,10 @@ class GPU_EXPORT GpuChannelHost
   // running tests and is otherwise ignored.
   void TerminateGpuProcessForTesting();
 
-  // Virtual for testing.
-  virtual scoped_refptr<ClientSharedImageInterface>
-  CreateClientSharedImageInterface();
+  scoped_refptr<SharedImageInterface> CreateClientSharedImageInterface();
 
-  ImageDecodeAcceleratorProxy* image_decode_accelerator_proxy() {
-    return &image_decode_accelerator_proxy_;
-  }
-
-  // Calls ConnectionTracker::AddObserver() directly.
-  void AddObserver(GpuChannelLostObserver* obs);
+  // Calls ConnectionTracker::AddObserverIfNotAlreadyLost directly.
+  [[nodiscard]] bool AddObserverIfNotAlreadyLost(GpuChannelLostObserver* obs);
 
   // Calls ConnectionTracker::RemoveObserver() directly.
   void RemoveObserver(GpuChannelLostObserver* obs);
@@ -213,8 +199,10 @@ class GPU_EXPORT GpuChannelHost
 
     void OnDisconnectedFromGpuProcess();
 
-    // With |channel_obs_lock_|, it can becalled on any thread.
-    void AddObserver(GpuChannelLostObserver* obs);
+    // Adds observer if gpu channel is not already lost and returns true,
+    // otherwise returns false.
+    // With |channel_obs_lock_|, it can be called on any thread.
+    [[nodiscard]] bool AddObserverIfNotAlreadyLost(GpuChannelLostObserver* obs);
 
     // With |channel_obs_lock_|, it can be called on any thread.
     // Cannot be called during NotifyGpuChannelLost(). This creates a deadlock.
@@ -239,7 +227,7 @@ class GPU_EXPORT GpuChannelHost
   // A filter used internally to route incoming messages from the IO thread
   // to the correct message loop. It also maintains some shared state between
   // all the contexts.
-  class GPU_EXPORT Listener : public IPC::Listener {
+  class GPU_IPC_CLIENT_EXPORT Listener : public IPC::Listener {
    public:
     Listener();
     ~Listener() override;
@@ -254,12 +242,11 @@ class GPU_EXPORT GpuChannelHost
 
     // IPC::Listener implementation
     // (called on the IO thread):
-    bool OnMessageReceived(const IPC::Message& msg) override;
     void OnChannelError() override;
 
    private:
     mutable base::Lock lock_;
-    std::unique_ptr<IPC::ChannelMojo> channel_ GUARDED_BY(lock_);
+    std::unique_ptr<IPC::Channel> channel_ GUARDED_BY(lock_);
   };
 
   struct OrderingBarrierInfo {
@@ -308,16 +295,17 @@ class GPU_EXPORT GpuChannelHost
   // soon as disconnection is detected.
   const scoped_refptr<ConnectionTracker> connection_tracker_;
 
-  mojo::SharedAssociatedRemote<mojom::GpuChannel> gpu_channel_;
+  using SharedRemote = mojo::SharedRemote<mojom::GpuChannel>;
+  using SharedAssociatedRemote =
+      mojo::SharedAssociatedRemote<mojom::GpuChannel>;
+  std::variant<SharedRemote, SharedAssociatedRemote> gpu_channel_;
+
   SharedImageInterfaceProxy shared_image_interface_;
 
   mutable base::Lock shared_memory_version_lock_;
   // Used to synchronize flushed request ids with the GPU process.
   std::optional<mojo::SharedMemoryVersionClient> shared_memory_version_client_
       GUARDED_BY(shared_memory_version_lock_);
-
-  // A client-side helper to send image decode requests to the GPU process.
-  ImageDecodeAcceleratorProxy image_decode_accelerator_proxy_;
 
   // Used to reduce frequency of metrics logging.
   base::MetricsSubSampler metrics_sub_sampler_;
@@ -345,7 +333,7 @@ class GPU_EXPORT GpuChannelHost
   // Reset in the delayed task.
   std::optional<uint32_t> delayed_flush_deferred_message_id_
       GUARDED_BY(deferred_message_lock_);
-  static constexpr base::TimeDelta kDelayForEnsuringFlush = base::Seconds(2);
+  static constexpr base::TimeDelta kDelayForEnsuringFlush = base::Seconds(1);
 
   const bool sync_point_graph_validation_enabled_;
 };

@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "services/device/usb/usb_service_linux.h"
 
 #include <stdint.h>
@@ -14,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
+#include "base/compiler_specific.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -149,8 +144,9 @@ void UsbServiceLinux::BlockingTaskRunnerHelper::OnDeviceAdded(
   base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
                                                 base::BlockingType::MAY_BLOCK);
   const char* subsystem = udev_device_get_subsystem(device.get());
-  CHECK(subsystem);
-  CHECK_EQ(subsystem, kUsbSubsystem);
+  if (!subsystem || subsystem != kUsbSubsystem) {
+    return;
+  }
 
   const char* value = udev_device_get_devnode(device.get());
   if (!value)
@@ -168,9 +164,9 @@ void UsbServiceLinux::BlockingTaskRunnerHelper::OnDeviceAdded(
     return;
 
   std::unique_ptr<UsbDeviceDescriptor> descriptor(new UsbDeviceDescriptor());
-  if (!descriptor->Parse(
+  if (!descriptor->Parse(UNSAFE_TODO(
           base::span(reinterpret_cast<const uint8_t*>(descriptors_str.data()),
-                     descriptors_str.size()))) {
+                     descriptors_str.size())))) {
     return;
   }
 
@@ -255,7 +251,7 @@ void UsbServiceLinux::OnDeviceAdded(
     std::unique_ptr<UsbDeviceDescriptor> descriptor) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  if (base::Contains(devices_by_path_, device_path)) {
+  if (devices_by_path_.contains(device_path)) {
     USB_LOG(ERROR) << "Got duplicate add event for path: " << device_path;
     return;
   }
@@ -293,9 +289,9 @@ void UsbServiceLinux::DeviceReady(scoped_refptr<UsbDeviceLinux> device) {
 
   // If |device| was disconnected while descriptors were being read then it
   // will have been removed from |devices_by_path_|.
-  bool device_added = base::Contains(devices_by_path_, device->device_path());
+  bool device_added = devices_by_path_.contains(device->device_path());
   if (device_added) {
-    DCHECK(!base::Contains(devices(), device->guid()));
+    DCHECK(!devices().contains(device->guid()));
     devices()[device->guid()] = device;
 
     USB_LOG(USER) << "USB device added: path=" << device->device_path()

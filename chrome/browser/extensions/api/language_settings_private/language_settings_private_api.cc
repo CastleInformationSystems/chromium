@@ -13,7 +13,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_set.h"
 #include "base/feature_list.h"
 #include "base/strings/string_split.h"
@@ -49,6 +48,7 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "ui/base/ime/ash/component_extension_ime_manager.h"
 #include "ui/base/ime/ash/extension_ime_util.h"
@@ -115,7 +115,7 @@ std::vector<std::string> GetSortedComponentIMEs(
     // Append the enabled ones to the new list. Also remove them from the set
     // so they aren't duplicated for other languages.
     for (const auto& input_method_id : input_method_ids) {
-      if (base::Contains(available_component_imes, input_method_id)) {
+      if (available_component_imes.contains(input_method_id)) {
         component_ime_list.push_back(input_method_id);
         available_component_imes.erase(input_method_id);
       }
@@ -160,8 +160,8 @@ std::vector<std::string> GetSortedThirdPartyIMEs(
   for (const auto& language : enabled_languages) {
     for (const InputMethodDescriptor& descriptor : descriptors) {
       const std::string& id = descriptor.id();
-      if (!base::Contains(ime_set, id) &&
-          base::Contains(descriptor.language_codes(), language)) {
+      if (!ime_set.contains(id) &&
+          std::ranges::contains(descriptor.language_codes(), language)) {
         ime_list.push_back(id);
         ime_set.insert(id);
       }
@@ -171,7 +171,7 @@ std::vector<std::string> GetSortedThirdPartyIMEs(
   // Add the rest of the third party IMEs
   for (const InputMethodDescriptor& descriptor : descriptors) {
     const std::string& id = descriptor.id();
-    if (!base::Contains(ime_set, id)) {
+    if (!ime_set.contains(id)) {
       ime_list.push_back(id);
     }
   }
@@ -240,7 +240,7 @@ LanguageSettingsPrivateGetLanguageListFunction::Run() {
     language.native_display_name = entry.native_display_name;
 
     // Set optional fields only if they differ from the default.
-    if (base::Contains(spellcheck_language_set, entry.code)) {
+    if (spellcheck_language_set.contains(entry.code)) {
       language.supports_spellcheck = true;
     }
     if (entry.supports_translate) {
@@ -252,7 +252,7 @@ LanguageSettingsPrivateGetLanguageListFunction::Run() {
     }
 #if BUILDFLAG(IS_CHROMEOS)
     if (!allowed_ui_locales.empty() &&
-        !base::Contains(allowed_ui_locales, language.code)) {
+        !allowed_ui_locales.contains(language.code)) {
       language.is_prohibited_language = true;
     }
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -275,21 +275,15 @@ LanguageSettingsPrivateGetLanguageListFunction::Run() {
 
 #if BUILDFLAG(IS_WIN)
   if (spellcheck::UseBrowserSpellChecker()) {
-    if (!base::FeatureList::IsEnabled(
-            spellcheck::kWinDelaySpellcheckServiceInit)) {
-      // Platform dictionary support already determined at browser startup.
-      UpdateSupportedPlatformDictionaries();
-    } else {
-      // Asynchronously load the dictionaries to determine platform support.
-      SpellcheckService* service =
-          SpellcheckServiceFactory::GetForContext(browser_context());
-      AddRef();  // Balanced in OnDictionariesInitialized
-      service->InitializeDictionaries(
-          base::BindOnce(&LanguageSettingsPrivateGetLanguageListFunction::
-                             OnDictionariesInitialized,
-                         base::Unretained(this)));
-      return RespondLater();
-    }
+    // Asynchronously load the dictionaries to determine platform support.
+    SpellcheckService* service =
+        SpellcheckServiceFactory::GetForContext(browser_context());
+    AddRef();  // Balanced in OnDictionariesInitialized
+    service->InitializeDictionaries(
+        base::BindOnce(&LanguageSettingsPrivateGetLanguageListFunction::
+                           OnDictionariesInitialized,
+                       base::Unretained(this)));
+    return RespondLater();
   }
 #endif  // BUILDFLAG(IS_WIN)
 
@@ -310,7 +304,7 @@ void LanguageSettingsPrivateGetLanguageListFunction::
   SpellcheckService* service =
       SpellcheckServiceFactory::GetForContext(browser_context());
   for (auto& language_val : language_list_) {
-    base::Value::Dict& language_val_dict = language_val.GetDict();
+    base::DictValue& language_val_dict = language_val.GetDict();
     const std::string* str = language_val_dict.FindString("code");
     if (str && service->UsesWindowsDictionary(*str)) {
       language_val_dict.Set("supportsSpellcheck", true);
@@ -412,7 +406,7 @@ LanguageSettingsPrivateGetAlwaysTranslateLanguagesFunction::Run() {
   std::vector<std::string> languages =
       translate_prefs->GetAlwaysTranslateLanguages();
 
-  base::Value::List always_translate_languages;
+  base::ListValue always_translate_languages;
   for (const auto& entry : languages) {
     always_translate_languages.Append(entry);
   }
@@ -465,7 +459,7 @@ LanguageSettingsPrivateGetNeverTranslateLanguagesFunction::Run() {
   std::vector<std::string> languages =
       translate_prefs->GetNeverTranslateLanguages();
 
-  base::Value::List never_translate_languages;
+  base::ListValue never_translate_languages;
   for (auto& entry : languages) {
     never_translate_languages.Append(std::move(entry));
   }
@@ -486,8 +480,8 @@ LanguageSettingsPrivateMoveLanguageFunction::Run() {
 
   const std::string app_locale =
       ExtensionsBrowserClient::Get()->GetApplicationLocale();
-  std::vector<std::string> supported_language_codes;
-  l10n_util::GetAcceptLanguagesForLocale(app_locale, &supported_language_codes);
+  std::vector<std::string> supported_language_codes =
+      l10n_util::GetAcceptLanguagesForLocale(app_locale);
 
   const std::string& language_code = parameters->language_code;
   const language_settings_private::MoveType move_type = parameters->move_type;
@@ -552,8 +546,9 @@ LanguageSettingsPrivateGetSpellcheckWordsFunction::Run() {
       SpellcheckServiceFactory::GetForContext(browser_context());
   SpellcheckCustomDictionary* dictionary = service->GetCustomDictionary();
 
-  if (dictionary->IsLoaded())
+  if (dictionary->IsLoaded()) {
     return RespondNow(WithArguments(GetSpellcheckWords()));
+  }
 
   dictionary->AddObserver(this);
   AddRef();  // Balanced in OnCustomDictionaryLoaded().
@@ -577,7 +572,7 @@ void LanguageSettingsPrivateGetSpellcheckWordsFunction::
          "called before OnCustomDictionaryLoaded()";
 }
 
-base::Value::List
+base::ListValue
 LanguageSettingsPrivateGetSpellcheckWordsFunction::GetSpellcheckWords() const {
   SpellcheckService* service =
       SpellcheckServiceFactory::GetForContext(browser_context());
@@ -585,11 +580,12 @@ LanguageSettingsPrivateGetSpellcheckWordsFunction::GetSpellcheckWords() const {
   DCHECK(dictionary->IsLoaded());
 
   // TODO(michaelpg): Sort using app locale.
-  base::Value::List word_list;
-  const std::set<std::string>& words = dictionary->GetWords();
+  base::ListValue word_list;
+  std::set<std::string> words = dictionary->GetWords();
   word_list.reserve(words.size());
-  for (const std::string& word : words)
-    word_list.Append(word);
+  for (auto it = words.begin(); it != words.end();) {
+    word_list.Append(std::move(words.extract(it++).value()));
+  }
   return word_list;
 }
 
@@ -698,8 +694,9 @@ void PopulateInputMethodListFromDescriptors(
   InputMethodUtil* util = manager->GetInputMethodUtil();
   scoped_refptr<InputMethodManager::State> ime_state =
       manager->GetActiveIMEState();
-  if (!ime_state.get())
+  if (!ime_state.get()) {
     return;
+  }
 
   const base::flat_set<std::string> enabled_ids(
       ime_state->GetEnabledInputMethodIds());
@@ -722,11 +719,13 @@ void PopulateInputMethodListFromDescriptors(
     input_method.display_name = util->GetLocalizedDisplayName(descriptor);
     input_method.language_codes = descriptor.language_codes();
     input_method.tags = GetInputMethodTags(&input_method);
-    if (base::Contains(enabled_ids, input_method.id))
+    if (enabled_ids.contains(input_method.id)) {
       input_method.enabled = true;
-    if (descriptor.options_page_url().is_valid())
+    }
+    if (descriptor.options_page_url().is_valid()) {
       input_method.has_options_page = true;
-    if (!allowed_ids.empty() && !base::Contains(allowed_ids, input_method.id)) {
+    }
+    if (!allowed_ids.empty() && !allowed_ids.contains(input_method.id)) {
       input_method.is_prohibited_by_policy = true;
     }
     input_map[base::UTF8ToUTF16(util->GetLocalizedDisplayName(descriptor))] =
@@ -791,8 +790,9 @@ LanguageSettingsPrivateAddInputMethodFunction::Run() {
   InputMethodManager* manager = InputMethodManager::Get();
   scoped_refptr<InputMethodManager::State> ime_state =
       manager->GetActiveIMEState();
-  if (!ime_state.get())
+  if (!ime_state.get()) {
     return RespondNow(NoArguments());
+  }
 
   std::string new_input_method_id = params->input_method_id;
   bool is_component_extension_ime =
@@ -801,8 +801,8 @@ LanguageSettingsPrivateAddInputMethodFunction::Run() {
   PrefService* prefs =
       Profile::FromBrowserContext(browser_context())->GetPrefs();
   const char* pref_name = is_component_extension_ime
-                              ? prefs::kLanguagePreloadEngines
-                              : prefs::kLanguageEnabledImes;
+                              ? ash::prefs::kLanguagePreloadEngines
+                              : ash::prefs::kLanguageEnabledImes;
 
   // Get the input methods we are adding to.
   base::flat_set<std::string> input_method_set(
@@ -832,14 +832,14 @@ LanguageSettingsPrivateAddInputMethodFunction::Run() {
   // As pref_name and input_method_set only refer to the preference related to
   // the list of IMEs for which this newly-added IME is in, we need the other
   // IME list to calculate the total number of IMEs.
-  const char* other_ime_list_pref_name = is_component_extension_ime
-                                             ? prefs::kLanguageEnabledImes
-                                             : prefs::kLanguagePreloadEngines;
+  const char* other_ime_list_pref_name =
+      is_component_extension_ime ? ash::prefs::kLanguageEnabledImes
+                                 : ash::prefs::kLanguagePreloadEngines;
   base::flat_set<std::string> other_input_method_set(
       GetIMEsFromPref(prefs, other_ime_list_pref_name));
   if (input_method_set.size() + other_input_method_set.size() ==
       kNumImesToAutoEnableImeMenu) {
-    prefs->SetBoolean(prefs::kLanguageImeMenuActivated, true);
+    prefs->SetBoolean(ash::prefs::kLanguageImeMenuActivated, true);
   }
 #endif
   return RespondNow(NoArguments());
@@ -863,8 +863,9 @@ LanguageSettingsPrivateRemoveInputMethodFunction::Run() {
   InputMethodManager* manager = InputMethodManager::Get();
   scoped_refptr<InputMethodManager::State> ime_state =
       manager->GetActiveIMEState();
-  if (!ime_state.get())
+  if (!ime_state.get()) {
     return RespondNow(NoArguments());
+  }
 
   std::string input_method_id = params->input_method_id;
   bool is_component_extension_ime =
@@ -874,8 +875,8 @@ LanguageSettingsPrivateRemoveInputMethodFunction::Run() {
   PrefService* prefs =
       Profile::FromBrowserContext(browser_context())->GetPrefs();
   const char* pref_name = is_component_extension_ime
-                              ? prefs::kLanguagePreloadEngines
-                              : prefs::kLanguageEnabledImes;
+                              ? ash::prefs::kLanguagePreloadEngines
+                              : ash::prefs::kLanguageEnabledImes;
 
   std::string input_method_ids = prefs->GetString(pref_name);
   std::vector<std::string> input_method_list = base::SplitString(

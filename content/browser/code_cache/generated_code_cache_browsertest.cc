@@ -4,7 +4,12 @@
 
 #include "content/browser/code_cache/generated_code_cache.h"
 
+#include <optional>
+
+#include "base/feature_list.h"
+#include "base/i18n/time_formatting.h"
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
@@ -22,8 +27,11 @@
 #include "content/public/test/content_browser_test_utils.h"
 #include "content/shell/browser/shell.h"
 #include "content/test/content_browser_test_utils_internal.h"
+#include "net/base/features.h"
 #include "net/dns/mock_host_resolver.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/features_generated.h"
+#include "third_party/blink/public/common/loader/code_cache_util.h"
 #include "third_party/blink/public/common/page/v8_compile_hints_histograms.h"
 
 namespace content {
@@ -31,12 +39,7 @@ namespace content {
 namespace {
 
 bool SupportsSharedWorker() {
-#if BUILDFLAG(IS_ANDROID)
-  // SharedWorkers are not enabled on Android. https://crbug.com/154571
-  return false;
-#else
-  return true;
-#endif
+  return base::FeatureList::IsEnabled(blink::features::kSharedWorker);
 }
 
 }  // namespace
@@ -76,6 +79,11 @@ class CodeCacheBrowserTest
           std::pair<CodeCacheTestCase, BackgroundResourceFetchTestCase>> {
  public:
   CodeCacheBrowserTest() {
+    // This test directly inspects and manipulates `GeneratedCodeCache` objects
+    // which are not usable under the feature.
+    feature_use_persistent_cache_for_code_cache_.InitAndDisableFeature(
+        blink::features::kUsePersistentCacheForCodeCache);
+
     // Enable the split HTTP cache since the GeneratedCodeCache won't consider
     // partitioning by NIK unless the HTTP cache does.
     feature_split_cache_by_network_isolation_key_.InitAndEnableFeature(
@@ -122,7 +130,7 @@ class CodeCacheBrowserTest
 
     // Worker scripts will fetch this once the cacheable resource has been
     // loaded and the test logic (checking histograms) can continue.
-    if (absolute_url.path() == "/done.js") {
+    if (absolute_url.GetPath() == "/done.js") {
       GetUIThreadTaskRunner({})->PostTask(FROM_HERE, std::move(done_callback_));
 
       auto http_response =
@@ -136,10 +144,20 @@ class CodeCacheBrowserTest
 
     // Returns a JavaScript file that should be cacheable by the
     // GeneratedCodeCache (>1024 characters).
-    if (absolute_url.path() == "/cacheable.js") {
+    if (absolute_url.GetPath() == "/cacheable.js") {
+      if (trigger_validation_requests_ &&
+          request.headers.contains("If-Modified-Since")) {
+        auto http_response =
+            std::make_unique<net::test_server::BasicHttpResponse>();
+        http_response->set_code(net::HTTP_NOT_MODIFIED);
+        last_cache_js_response_code_ = net::HTTP_NOT_MODIFIED;
+        return http_response;
+      }
+
       auto http_response =
           std::make_unique<net::test_server::BasicHttpResponse>();
       http_response->set_code(net::HTTP_OK);
+      last_cache_js_response_code_ = net::HTTP_OK;
 
       std::string content = "let variable = 'hello!';\n";
 
@@ -150,12 +168,18 @@ class CodeCacheBrowserTest
 
       http_response->set_content(content);
       http_response->set_content_type("application/javascript");
-      http_response->AddCustomHeader("Cache-Control", "max-age=100000");
+      if (trigger_validation_requests_) {
+        http_response->AddCustomHeader("Age", "3000");
+        http_response->AddCustomHeader("Last-Modified",
+                                       base::TimeFormatHTTP(base::Time::Now()));
+      } else {
+        http_response->AddCustomHeader("Cache-Control", "max-age=100000");
+      }
       return http_response;
     }
 
     // Returns an HTML file that will load /cacheable.js.
-    if (absolute_url.path() == "/cacheable.html") {
+    if (absolute_url.GetPath() == "/cacheable.html") {
       auto http_response =
           std::make_unique<net::test_server::BasicHttpResponse>();
       http_response->set_code(net::HTTP_OK);
@@ -171,7 +195,7 @@ class CodeCacheBrowserTest
     // Returns a JavaScript file that should itself be eligible for caching in
     // the GeneratedCodeCache and that will load /cacheable.js via
     // importScripts.
-    if (absolute_url.path() == "/worker.js") {
+    if (absolute_url.GetPath() == "/worker.js") {
       auto http_response =
           std::make_unique<net::test_server::BasicHttpResponse>();
       http_response->set_code(net::HTTP_OK);
@@ -192,7 +216,7 @@ class CodeCacheBrowserTest
     }
 
     // Return a page that will create a Shared Worker that uses /worker.js.
-    if (absolute_url.path() == "/shared-worker.html") {
+    if (absolute_url.GetPath() == "/shared-worker.html") {
       auto http_response =
           std::make_unique<net::test_server::BasicHttpResponse>();
       http_response->set_code(net::HTTP_OK);
@@ -207,7 +231,7 @@ class CodeCacheBrowserTest
 
     // Returns a JavaScript module file that should be cacheable by the
     // GeneratedCodeCache (>1024 characters).
-    if (absolute_url.path() == "/cacheable_module.js") {
+    if (absolute_url.GetPath() == "/cacheable_module.js") {
       auto http_response =
           std::make_unique<net::test_server::BasicHttpResponse>();
       http_response->set_code(net::HTTP_OK);
@@ -228,7 +252,7 @@ class CodeCacheBrowserTest
     }
 
     // Returns an HTML file that will load /cacheable_module.js.
-    if (absolute_url.path() == "/cacheable_module.html") {
+    if (absolute_url.GetPath() == "/cacheable_module.html") {
       auto http_response =
           std::make_unique<net::test_server::BasicHttpResponse>();
       http_response->set_code(net::HTTP_OK);
@@ -295,7 +319,11 @@ class CodeCacheBrowserTest
 
   base::OnceClosure done_callback_;
 
+  bool trigger_validation_requests_ = false;
+  std::optional<net::HttpStatusCode> last_cache_js_response_code_;
+
  private:
+  base::test::ScopedFeatureList feature_use_persistent_cache_for_code_cache_;
   base::test::ScopedFeatureList feature_split_cache_by_network_isolation_key_;
   base::test::ScopedFeatureList feature_third_party_storage_partitioning_;
   base::test::ScopedFeatureList
@@ -410,6 +438,85 @@ IN_PROC_BROWSER_TEST_P(CodeCacheBrowserTest, CachingFromThirdPartyFrames) {
           "SiteIsolatedCodeCache.JS.Behaviour",
           GeneratedCodeCache::CacheEntryStatus::kHit, 1);
     }
+  }
+}
+
+IN_PROC_BROWSER_TEST_P(CodeCacheBrowserTest, CachingFromIFrame) {
+  GURL a_com_parent_page =
+      embedded_test_server()->GetURL("a.com", "/empty.html");
+  const std::string_view kLoadCacheableJSInIframeScript = R"(
+    (async () => {
+      await new Promise(resolve => {
+        const iframe = document.createElement('iframe');
+        document.body.appendChild(iframe);
+        const script = iframe.contentWindow.document.createElement('script');
+        script.addEventListener('load', resolve);
+        script.src = '/cacheable.js';
+        iframe.contentWindow.document.body.appendChild(script);
+      });
+    })();
+  )";
+
+  {
+    // Navigate to the parent page and load an iframe that requests a cacheable
+    // javascript resource (/cacheable.js) in subframe.
+    base::HistogramTester histogram_tester;
+    EXPECT_TRUE(NavigateToURL(shell(), a_com_parent_page));
+
+    EXPECT_TRUE(ExecJs(shell()->web_contents()->GetPrimaryMainFrame(),
+                       kLoadCacheableJSInIframeScript));
+
+    FetchHistogramsFromChildProcesses();
+
+    histogram_tester.ExpectBucketCount(
+        "SiteIsolatedCodeCache.JS.Behaviour",
+        GeneratedCodeCache::CacheEntryStatus::kMiss, 1);
+    histogram_tester.ExpectBucketCount(
+        "SiteIsolatedCodeCache.JS.Behaviour",
+        GeneratedCodeCache::CacheEntryStatus::kCreate, 1);
+    histogram_tester.ExpectBucketCount(
+        "SiteIsolatedCodeCache.JS.Behaviour",
+        GeneratedCodeCache::CacheEntryStatus::kHit, 0);
+
+    PurgeResourceCacheFromTheFirstSubFrame();
+  }
+  {
+    // Navigate to the same test page again, code cache will be produced.
+    base::HistogramTester histogram_tester;
+    EXPECT_TRUE(NavigateToURL(shell(), a_com_parent_page));
+
+    EXPECT_TRUE(ExecJs(shell()->web_contents()->GetPrimaryMainFrame(),
+                       kLoadCacheableJSInIframeScript));
+
+    FetchHistogramsFromChildProcesses();
+
+    histogram_tester.ExpectBucketCount(
+        "SiteIsolatedCodeCache.JS.Behaviour",
+        GeneratedCodeCache::CacheEntryStatus::kMiss, 0);
+    histogram_tester.ExpectBucketCount(
+        "SiteIsolatedCodeCache.JS.Behaviour",
+        GeneratedCodeCache::CacheEntryStatus::kHit, 1);
+
+    PurgeResourceCacheFromTheFirstSubFrame();
+  }
+  {
+    // Navigate to the same test page again, code cache will be consumed.
+    base::HistogramTester histogram_tester;
+    EXPECT_TRUE(NavigateToURL(shell(), a_com_parent_page));
+
+    EXPECT_TRUE(ExecJs(shell()->web_contents()->GetPrimaryMainFrame(),
+                       kLoadCacheableJSInIframeScript));
+
+    FetchHistogramsFromChildProcesses();
+
+    histogram_tester.ExpectBucketCount(
+        "SiteIsolatedCodeCache.JS.Behaviour",
+        GeneratedCodeCache::CacheEntryStatus::kMiss, 0);
+    histogram_tester.ExpectBucketCount(
+        "SiteIsolatedCodeCache.JS.Behaviour",
+        GeneratedCodeCache::CacheEntryStatus::kHit, 1);
+
+    PurgeResourceCacheFromTheFirstSubFrame();
   }
 }
 
@@ -576,11 +683,12 @@ IN_PROC_BROWSER_TEST_P(CodeCacheBrowserTest,
   // Wait until compile hints were written into the cache.
   const GURL& cacheable_script =
       embedded_test_server()->GetURL("c.com", "/cacheable.js");
-  constexpr size_t kTimeStampSize = 24;  // Tag + actual data.
   CodeCacheSizeChecker code_cache_size_checker(
       cache_context, cacheable_script,
-      embedded_test_server()->GetURL("c.com", "/"), kTimeStampSize);
-  EXPECT_EQ(kTimeStampSize, code_cache_size_checker.Wait());
+      embedded_test_server()->GetURL("c.com", "/"),
+      blink::kCodeCacheTimestampCachedMetaSize);
+  EXPECT_EQ(blink::kCodeCacheTimestampCachedMetaSize,
+            code_cache_size_checker.Wait());
 
   // Clear Blink side cache.
   PurgeResourceCacheFromTheMainFrame();
@@ -592,8 +700,75 @@ IN_PROC_BROWSER_TEST_P(CodeCacheBrowserTest,
   // We expect that the generated code cache is larger than the timestamp data.
   CodeCacheSizeChecker code_cache_size_checker2(
       cache_context, cacheable_script,
-      embedded_test_server()->GetURL("c.com", "/"), kTimeStampSize + 1);
+      embedded_test_server()->GetURL("c.com", "/"),
+      blink::kCodeCacheTimestampCachedMetaSize + 1);
   code_cache_size_checker2.Wait();
+}
+
+// Validation requests are updating response time in the http cache so we need
+// to verify that such cases are handled correctly. This test triggers code that
+// compares the timestamps between the http cache and code cache, which is used
+// to determine whether the code cache is valid or not. If there is a mismatch
+// in timestamps the code cache will be dropped.
+IN_PROC_BROWSER_TEST_P(CodeCacheBrowserTest, KeepCodeCacheWhenNotModified) {
+  // With this, we can query the code cache in a unified way in platforms which
+  // use origin locks differently.
+  CodeCacheHostImpl::SetUseEmptySecondaryKeyForTesting();
+  // Vital part of this test since http 304 responses change the response time
+  // even though the content did not change.
+  trigger_validation_requests_ = true;
+  const GURL url = embedded_test_server()->GetURL("c.com", "/cacheable.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  GeneratedCodeCacheContext* cache_context = GetGeneratedCodeCacheContext();
+  // Wait until compile hints were written into the cache.
+  const GURL cacheable_script =
+      embedded_test_server()->GetURL("c.com", "/cacheable.js");
+  // This is the size of the meta data header and the stored response time which
+  // is the only actual data when there is no generated code in the cache.
+  CodeCacheSizeChecker code_cache_size_checker(
+      cache_context, cacheable_script,
+      embedded_test_server()->GetURL("c.com", "/"),
+      blink::kCodeCacheTimestampCachedMetaSize);
+  EXPECT_EQ(blink::kCodeCacheTimestampCachedMetaSize,
+            code_cache_size_checker.Wait());
+
+  // Clear Blink side cache.
+  PurgeResourceCacheFromTheMainFrame();
+  // Navigate away.
+  EXPECT_TRUE(NavigateToURL(shell(), GURL("about:blank")));
+
+  // Navigate to the same page. This step will put compiled code in the cache.
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+  // We expect that the generated code cache is larger than the timestamp data.
+  // This means that we are storing generated code in the cache in addition to
+  // the metadata, thereof the blink::kCodeCacheTimestampCachedMetaSize + 1
+  // below.
+  CodeCacheSizeChecker code_cache_size_checker2(
+      cache_context, cacheable_script,
+      embedded_test_server()->GetURL("c.com", "/"),
+      blink::kCodeCacheTimestampCachedMetaSize + 1);
+  code_cache_size_checker2.Wait();
+  ASSERT_TRUE(last_cache_js_response_code_.has_value());
+  ASSERT_EQ(net::HTTP_NOT_MODIFIED, last_cache_js_response_code_.value());
+
+  // Clear Blink side cache.
+  PurgeResourceCacheFromTheMainFrame();
+  // Navigate away.
+  EXPECT_TRUE(NavigateToURL(shell(), GURL("about:blank")));
+  last_cache_js_response_code_.reset();
+
+  // Navigate to the same page a third time. This time the code cache should be
+  // used and the data on disk should be kept even if we got a 304 response.
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+  // We expect that the generated code cache is larger than the timestamp data.
+  CodeCacheSizeChecker code_cache_size_checker3(
+      cache_context, cacheable_script,
+      embedded_test_server()->GetURL("c.com", "/"),
+      blink::kCodeCacheTimestampCachedMetaSize + 1);
+  code_cache_size_checker3.Wait();
+  ASSERT_TRUE(last_cache_js_response_code_.has_value());
+  ASSERT_EQ(net::HTTP_NOT_MODIFIED, last_cache_js_response_code_.value());
 }
 
 IN_PROC_BROWSER_TEST_P(CodeCacheBrowserTest,
@@ -613,11 +788,12 @@ IN_PROC_BROWSER_TEST_P(CodeCacheBrowserTest,
   // Wait until compile hints were written into the cache.
   const GURL& cacheable_module_script =
       embedded_test_server()->GetURL("c.com", "/cacheable_module.js");
-  constexpr size_t kTimeStampSize = 24;  // Tag + actual data.
   CodeCacheSizeChecker code_cache_size_checker(
       cache_context, cacheable_module_script,
-      embedded_test_server()->GetURL("c.com", "/"), kTimeStampSize);
-  EXPECT_EQ(kTimeStampSize, code_cache_size_checker.Wait());
+      embedded_test_server()->GetURL("c.com", "/"),
+      blink::kCodeCacheTimestampCachedMetaSize);
+  EXPECT_EQ(blink::kCodeCacheTimestampCachedMetaSize,
+            code_cache_size_checker.Wait());
 
   // Clear Blink side cache.
   PurgeResourceCacheFromTheMainFrame();
@@ -633,7 +809,8 @@ IN_PROC_BROWSER_TEST_P(CodeCacheBrowserTest,
   // We expect that the generated code cache is larger than the timestamp data.
   CodeCacheSizeChecker code_cache_size_checker2(
       cache_context, cacheable_module_script,
-      embedded_test_server()->GetURL("c.com", "/"), kTimeStampSize + 1);
+      embedded_test_server()->GetURL("c.com", "/"),
+      blink::kCodeCacheTimestampCachedMetaSize + 1);
   code_cache_size_checker2.Wait();
 }
 
@@ -654,7 +831,7 @@ class CompileHintsBrowserTest : public ContentBrowserTest {
 
     // Returns a JavaScript file that should be cacheable by the
     // GeneratedCodeCache (>1024 characters).
-    if (absolute_url.path() == "/cacheable.js") {
+    if (absolute_url.GetPath() == "/cacheable.js") {
       auto http_response =
           std::make_unique<net::test_server::BasicHttpResponse>();
       http_response->set_code(net::HTTP_OK);
@@ -679,7 +856,7 @@ class CompileHintsBrowserTest : public ContentBrowserTest {
     }
 
     // Returns an HTML file that will load /cacheable.js.
-    if (absolute_url.path() == "/cacheable.html") {
+    if (absolute_url.GetPath() == "/cacheable.html") {
       auto http_response =
           std::make_unique<net::test_server::BasicHttpResponse>();
       http_response->set_code(net::HTTP_OK);
@@ -702,21 +879,33 @@ class LocalCompileHintsBrowserTest : public CompileHintsBrowserTest {
         blink::features::kLocalCompileHints);
     interactive_detector_ignore_fcp_.InitAndEnableFeature(
         blink::features::kInteractiveDetectorIgnoreFcp);
+
+    // This test directly inspects and manipulates `GeneratedCodeCache` objects
+    // which are not usable under the feature.
+    feature_use_persistent_cache_for_code_cache_.InitAndDisableFeature(
+        blink::features::kUsePersistentCacheForCodeCache);
   }
 
  private:
   base::test::ScopedFeatureList local_compile_hints_;
   base::test::ScopedFeatureList interactive_detector_ignore_fcp_;
+  base::test::ScopedFeatureList feature_use_persistent_cache_for_code_cache_;
 };
 
 class NoLocalCompileHintsBrowserTest : public CompileHintsBrowserTest {
  public:
   NoLocalCompileHintsBrowserTest() {
+    // This test directly expects histograms from `GeneratedCodeCache` which are
+    // not present under the feature.
+    feature_use_persistent_cache_for_code_cache_.InitAndDisableFeature(
+        blink::features::kUsePersistentCacheForCodeCache);
+
     local_compile_hints_.InitAndDisableFeature(
         blink::features::kLocalCompileHints);
   }
 
  private:
+  base::test::ScopedFeatureList feature_use_persistent_cache_for_code_cache_;
   base::test::ScopedFeatureList local_compile_hints_;
 };
 

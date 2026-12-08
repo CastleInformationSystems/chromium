@@ -5,6 +5,7 @@
 #ifndef PARTITION_ALLOC_ADDRESS_POOL_MANAGER_H_
 #define PARTITION_ALLOC_ADDRESS_POOL_MANAGER_H_
 
+#include <array>
 #include <bitset>
 #include <limits>
 
@@ -128,19 +129,21 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC)
     Pool(const Pool&) = delete;
     Pool& operator=(const Pool&) = delete;
 
-    void Initialize(uintptr_t ptr, size_t length);
+    void Initialize(uintptr_t ptr, size_t length) PA_LOCKS_EXCLUDED(lock_);
     bool IsInitialized();
     void Reset();
 
-    uintptr_t FindChunk(size_t size);
-    void FreeChunk(uintptr_t address, size_t size);
+    uintptr_t FindChunk(size_t size) PA_LOCKS_EXCLUDED(lock_);
+    void FreeChunk(uintptr_t address, size_t size) PA_LOCKS_EXCLUDED(lock_);
 
-    bool TryReserveChunk(uintptr_t address, size_t size);
+    bool TryReserveChunk(uintptr_t address, size_t size)
+        PA_LOCKS_EXCLUDED(lock_);
 
-    void GetUsedSuperPages(std::bitset<kMaxSuperPagesInPool>& used);
+    void GetUsedSuperPages(std::bitset<kMaxSuperPagesInPool>& used)
+        PA_LOCKS_EXCLUDED(lock_);
     uintptr_t GetBaseAddress();
 
-    void GetStats(PoolStats* stats);
+    void GetStats(PoolStats* stats) PA_LOCKS_EXCLUDED(lock_);
 
    private:
     // The lock needs to be the first field in this class.
@@ -153,6 +156,10 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC)
 
     // The bitset stores the allocation state of the address pool. 1 bit per
     // super-page: 1 = allocated, 0 = free.
+    // Note that we should not use bitset::set, bitset::reset(size_t), or
+    // bitset::test. These methods can throw std::out_of_range, which can cause
+    // unexpected dependencies and lead to symbol duplication errors during
+    // linking.
     std::bitset<kMaxSuperPagesInPool> alloc_bitset_ PA_GUARDED_BY(lock_);
 
     // An index of a bit in the bitset before which we know for sure there all
@@ -198,7 +205,7 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC)
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
-  Pool pools_[kNumPools];
+  std::array<Pool, kNumPools> pools_;
 
 #endif  // PA_BUILDFLAG(HAS_64_BIT_POINTERS)
 

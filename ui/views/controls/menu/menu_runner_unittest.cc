@@ -23,6 +23,7 @@
 #include "ui/display/screen.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/test/event_generator.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/menu/menu_controller.h"
@@ -32,6 +33,7 @@
 #include "ui/views/controls/menu/menu_types.h"
 #include "ui/views/controls/menu/submenu_view.h"
 #include "ui/views/controls/menu/test_menu_item_view.h"
+#include "ui/views/style/platform_style.h"
 #include "ui/views/test/menu_test_utils.h"
 #include "ui/views/test/test_views.h"
 #include "ui/views/test/views_test_base.h"
@@ -147,10 +149,9 @@ class MenuRunnerTest : public ViewsTestBase {
     base::RepeatingClosure quit_closure = task_environment()->QuitClosure();
     task_environment()->GetMainThreadTaskRunner()->PostTask(
         FROM_HERE, base::BindLambdaForTesting([&]() {
-          menu_runner()->RunMenuAt(owner(), nullptr,
-                                   gfx::Rect(anchor_position, gfx::Size()),
-                                   MenuAnchorPosition::kTopLeft,
-                                   ui::mojom::MenuSourceType::kMouse, nullptr);
+          menu_runner()->RunMenuAt(
+              owner(), nullptr, gfx::Rect(anchor_position, gfx::Size()),
+              MenuAnchorPosition::kTopLeft, ui::mojom::MenuSourceType::kMouse);
           quit_closure.Run();
         }));
     task_environment()->RunUntilQuit();
@@ -172,7 +173,7 @@ TEST_F(MenuRunnerTest, AsynchronousRun) {
   InitMenuRunner(0);
   MenuRunner* runner = menu_runner();
   runner->RunMenuAt(owner(), nullptr, gfx::Rect(), MenuAnchorPosition::kTopLeft,
-                    ui::mojom::MenuSourceType::kNone, nullptr);
+                    ui::mojom::MenuSourceType::kNone);
   EXPECT_TRUE(runner->IsRunning());
 
   runner->Cancel();
@@ -188,7 +189,7 @@ TEST_F(MenuRunnerTest, AsynchronousKeyEventHandling) {
   InitMenuRunner(0);
   MenuRunner* runner = menu_runner();
   runner->RunMenuAt(owner(), nullptr, gfx::Rect(), MenuAnchorPosition::kTopLeft,
-                    ui::mojom::MenuSourceType::kNone, nullptr);
+                    ui::mojom::MenuSourceType::kNone);
   EXPECT_TRUE(runner->IsRunning());
 
   ui::test::EventGenerator generator(GetContext(), owner()->GetNativeWindow());
@@ -216,7 +217,7 @@ TEST_F(MenuRunnerTest, MAYBE_LatinMnemonic) {
   InitMenuRunner(0);
   MenuRunner* runner = menu_runner();
   runner->RunMenuAt(owner(), nullptr, gfx::Rect(), MenuAnchorPosition::kTopLeft,
-                    ui::mojom::MenuSourceType::kNone, nullptr);
+                    ui::mojom::MenuSourceType::kNone);
   EXPECT_TRUE(runner->IsRunning());
 
   ui::test::EventGenerator generator(GetContext(), owner()->GetNativeWindow());
@@ -241,7 +242,7 @@ TEST_F(MenuRunnerTest, NonLatinMnemonic) {
   InitMenuRunner(0);
   MenuRunner* runner = menu_runner();
   runner->RunMenuAt(owner(), nullptr, gfx::Rect(), MenuAnchorPosition::kTopLeft,
-                    ui::mojom::MenuSourceType::kNone, nullptr);
+                    ui::mojom::MenuSourceType::kNone);
   EXPECT_TRUE(runner->IsRunning());
 
   ui::test::EventGenerator generator(GetContext(), owner()->GetNativeWindow());
@@ -266,7 +267,7 @@ TEST_F(MenuRunnerTest, MenuItemViewShowsMnemonics) {
 
   menu_runner()->RunMenuAt(owner(), nullptr, gfx::Rect(),
                            MenuAnchorPosition::kTopLeft,
-                           ui::mojom::MenuSourceType::kNone, nullptr);
+                           ui::mojom::MenuSourceType::kNone);
 
   EXPECT_TRUE(menu_item_view()->show_mnemonics());
 }
@@ -280,7 +281,7 @@ TEST_F(MenuRunnerTest, MenuItemViewDoesNotShowMnemonics) {
 
   menu_runner()->RunMenuAt(owner(), nullptr, gfx::Rect(),
                            MenuAnchorPosition::kTopLeft,
-                           ui::mojom::MenuSourceType::kNone, nullptr);
+                           ui::mojom::MenuSourceType::kNone);
 
   EXPECT_FALSE(menu_item_view()->show_mnemonics());
 }
@@ -305,7 +306,7 @@ TEST_F(MenuRunnerTest, PrefixSelect) {
 
   MenuRunner* runner = menu_runner();
   runner->RunMenuAt(owner(), nullptr, gfx::Rect(), MenuAnchorPosition::kTopLeft,
-                    ui::mojom::MenuSourceType::kNone, nullptr);
+                    ui::mojom::MenuSourceType::kNone);
   EXPECT_TRUE(runner->IsRunning());
 
   menu_item_view()
@@ -349,7 +350,7 @@ TEST_F(MenuRunnerTest, SpaceActivatesItem) {
 
   MenuRunner* runner = menu_runner();
   runner->RunMenuAt(owner(), nullptr, gfx::Rect(), MenuAnchorPosition::kTopLeft,
-                    ui::mojom::MenuSourceType::kNone, nullptr);
+                    ui::mojom::MenuSourceType::kNone);
   EXPECT_TRUE(runner->IsRunning());
 
   ui::test::EventGenerator generator(GetContext(), owner()->GetNativeWindow());
@@ -373,7 +374,7 @@ TEST_F(MenuRunnerTest, NestingDuringDrag) {
   InitMenuRunner(MenuRunner::FOR_DROP);
   MenuRunner* runner = menu_runner();
   runner->RunMenuAt(owner(), nullptr, gfx::Rect(), MenuAnchorPosition::kTopLeft,
-                    ui::mojom::MenuSourceType::kNone, nullptr);
+                    ui::mojom::MenuSourceType::kNone);
   EXPECT_TRUE(runner->IsRunning());
 
   auto nested_delegate = std::make_unique<TestMenuDelegate>();
@@ -382,7 +383,7 @@ TEST_F(MenuRunnerTest, NestingDuringDrag) {
                  MenuRunner::IS_NESTED));
   nested_runner.RunMenuAt(owner(), nullptr, gfx::Rect(),
                           MenuAnchorPosition::kTopLeft,
-                          ui::mojom::MenuSourceType::kNone, nullptr);
+                          ui::mojom::MenuSourceType::kNone);
   EXPECT_TRUE(nested_runner.IsRunning());
   EXPECT_FALSE(runner->IsRunning());
   EXPECT_EQ(1, menu_delegate()->on_menu_closed_called());
@@ -461,7 +462,7 @@ TEST_P(MenuRunnerFalseTriggerTest, DetectsRightClickAndDragFalseTrigger) {
   views::test::DisableMenuClosureAnimations();
 
   const gfx::Rect screen_bounds =
-      display::Screen::GetScreen()->GetPrimaryDisplay().bounds();
+      display::Screen::Get()->GetPrimaryDisplay().bounds();
   owner()->SetBounds(screen_bounds);
 
   InitMenuRunner(0);
@@ -536,7 +537,7 @@ class MenuLauncherEventHandler : public ui::EventHandler {
     if (event->type() == ui::EventType::kMousePressed) {
       runner_->RunMenuAt(owner_, nullptr, gfx::Rect(),
                          MenuAnchorPosition::kTopLeft,
-                         ui::mojom::MenuSourceType::kNone, nullptr);
+                         ui::mojom::MenuSourceType::kNone);
       event->SetHandled();
     }
   }
@@ -638,7 +639,7 @@ TEST_F(MenuRunnerWidgetTest, ClearsMouseHandlerOnRun) {
 
   // Create a second view that's supposed to get the second mouse press.
   EventCountView* second_event_count_view = new EventCountView();
-  widget()->GetRootView()->AddChildView(second_event_count_view);
+  widget()->GetRootView()->AddChildViewRaw(second_event_count_view);
 
   widget()->SetBounds(gfx::Rect(0, 0, 200, 100));
   event_count_view()->SetBounds(0, 0, 100, 100);
@@ -719,7 +720,7 @@ TEST_F(MenuRunnerImplTest, MenuRunnerDestroyedWithNoActiveController) {
       new internal::MenuRunnerImpl(CreateMenuItemView());
   menu_runner->RunMenuAt(owner(), nullptr, gfx::Rect(),
                          MenuAnchorPosition::kTopLeft,
-                         ui::mojom::MenuSourceType::kNone, 0, nullptr);
+                         ui::mojom::MenuSourceType::kNone, 0);
 
   // Hide the menu, and clear its item selection state.
   MenuControllerTestApi menu_controller;
@@ -734,7 +735,7 @@ TEST_F(MenuRunnerImplTest, MenuRunnerDestroyedWithNoActiveController) {
       base::WrapUnique<MenuItemView>(menu_item_view2));
   menu_runner2->RunMenuAt(
       owner(), nullptr, gfx::Rect(), MenuAnchorPosition::kTopLeft,
-      ui::mojom::MenuSourceType::kNone, MenuRunner::FOR_DROP, nullptr);
+      ui::mojom::MenuSourceType::kNone, MenuRunner::FOR_DROP);
 
   EXPECT_NE(menu_controller.controller(), MenuController::GetActiveInstance());
   menu_controller.SetShowing(true);
@@ -791,7 +792,7 @@ TEST_F(MenuRunnerDestructionTest, MenuRunnerDestroyedDuringReleaseRef) {
       new internal::MenuRunnerImpl(CreateMenuItemView());
   menu_runner->RunMenuAt(owner(), nullptr, gfx::Rect(),
                          MenuAnchorPosition::kTopLeft,
-                         ui::mojom::MenuSourceType::kNone, 0, nullptr);
+                         ui::mojom::MenuSourceType::kNone, 0);
 
   base::RunLoop run_loop;
   static_cast<ReleaseRefTestViewsDelegate*>(test_views_delegate())
@@ -943,8 +944,8 @@ TEST_F(MenuRunnerTest, ShowMenuHostDurationMetricsDoesLog) {
   InitMenuRunner(0);
   MenuRunner* runner = menu_runner();
   runner->RunMenuAt(owner(), nullptr, gfx::Rect(), MenuAnchorPosition::kTopLeft,
-                    ui::mojom::MenuSourceType::kNone, nullptr, std::nullopt,
-                    histogram_name);
+                    ui::mojom::MenuSourceType::kNone, gfx::NativeView(),
+                    std::nullopt, histogram_name);
 
   base::RunLoop run_loop;
   views::MenuController::GetActiveInstance()
@@ -974,7 +975,7 @@ TEST_F(MenuRunnerTest, ShowMenuHostDurationMetricsDoesNotLog) {
   InitMenuRunner(0);
   MenuRunner* runner = menu_runner();
   runner->RunMenuAt(owner(), nullptr, gfx::Rect(), MenuAnchorPosition::kTopLeft,
-                    ui::mojom::MenuSourceType::kNone, nullptr, std::nullopt);
+                    ui::mojom::MenuSourceType::kNone);
 
   base::RunLoop run_loop;
   views::MenuController::GetActiveInstance()
@@ -992,6 +993,26 @@ TEST_F(MenuRunnerTest, ShowMenuHostDurationMetricsDoesNotLog) {
   histogram_tester.ExpectTotalCount(histogram_name, 0);
   run_loop.Run();
   histogram_tester.ExpectTotalCount(histogram_name, 0);
+}
+
+TEST_F(MenuRunnerTest, FirstMenuItemSelectedWhenOpenedFromKeyboard) {
+  if (!PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard) {
+    GTEST_SKIP() << "Behavior not present on this platform";
+  }
+  InitMenuRunner(MenuRunner::INVOKED_FROM_KEYBOARD);
+
+  menu_item_view()->AppendMenuItem(3, u"Three");
+
+  // Call RunMenuAt with MenuSourceType::kNone; we should infer kKeyboard from
+  // the RunType set above.
+  menu_runner()->RunMenuAt(owner(),
+                           /*button_controller=*/nullptr, gfx::Rect(),
+                           MenuAnchorPosition::kTopLeft,
+                           ui::mojom::MenuSourceType::kNone);
+
+  EXPECT_TRUE(IsItemSelected(TestCommandIds::kItem1));
+  EXPECT_FALSE(IsItemSelected(TestCommandIds::kItem2));
+  EXPECT_FALSE(IsItemSelected(3));
 }
 
 }  // namespace views::test

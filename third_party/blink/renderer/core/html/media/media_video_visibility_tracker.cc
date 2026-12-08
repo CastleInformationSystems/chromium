@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/core/html/media/media_video_visibility_tracker.h"
 
+#include <algorithm>
+
 #include "base/metrics/histogram_macros.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
@@ -300,14 +302,14 @@ void RecordVideoOcclusionState(
                            video_element_rect.Width().ToInt(),
                            video_element_rect.Height().ToInt());
 
-  const String occlusion_state_string = String::Format(
+  const String occlusion_state_string = UNSAFE_TODO(String::Format(
       "has sufficiently visible video: {%s}, occluded area: {%.2f}, occluding "
       "rects: {%s}, intersection rect: {%s}, video element rect: {%s}, "
       "visibility threshold: {%d}",
       has_sufficiently_visible_video ? "True" : "False",
       occlusion_state.occluded_area, occluding_rects_stream.str().c_str(),
       intersection_rect_string.Ascii().c_str(),
-      video_element_rect_string.Ascii().c_str(), visibility_threshold);
+      video_element_rect_string.Ascii().c_str(), visibility_threshold));
 
   video_element.RecordVideoOcclusionState(
       occlusion_state_string.Ascii().c_str());
@@ -324,7 +326,6 @@ MediaVideoVisibilityTracker::MediaVideoVisibilityTracker(
       visibility_threshold_(visibility_threshold),
       report_visibility_cb_(std::move(report_visibility_cb)),
       hit_test_interval_(hit_test_interval) {
-  DCHECK(report_visibility_cb_);
   DCHECK_GT(visibility_threshold_, 0)
       << "Invalid threshold: " << visibility_threshold_;
   DCHECK_GE(hit_test_interval_, kMinimumAllowedHitTestInterval);
@@ -393,7 +394,7 @@ void MediaVideoVisibilityTracker::ElementDidMoveToNewDocument() {
 
 void MediaVideoVisibilityTracker::Invoke(ExecutionContext* context,
                                          Event* event) {
-  DCHECK(base::Contains(FullscreenEventTypes(), event->type()));
+  DCHECK(std::ranges::contains(FullscreenEventTypes(), event->type()));
 
   // Video is not loaded yet.
   if (VideoElement().getReadyState() < HTMLMediaElement::kHaveMetadata) {
@@ -460,6 +461,13 @@ void MediaVideoVisibilityTracker::RequestVisibility(
   MaybeComputeVisibility(ShouldReportVisibility::kNo);
 }
 
+void MediaVideoVisibilityTracker::RequestVisibilityRatio(
+    RequestVisibilityRatioCallback callback) {
+  request_visibility_ratio_callback_ = std::move(callback);
+  ratio_requested_ = true;
+  Attach();
+}
+
 const MediaVideoVisibilityTracker::ClientIdsSet
 MediaVideoVisibilityTracker::GetClientIdsSet(
     DisplayItemClientId start_after_display_item_client_id) const {
@@ -485,8 +493,9 @@ MediaVideoVisibilityTracker::GetClientIdsSet(
 
   wtf_size_t begin_index = 0;
   wtf_size_t end_index = display_item_list.size();
-  while (begin_index < end_index && display_item_list[begin_index].ClientId() !=
-                                        start_after_display_item_client_id) {
+  while (begin_index < end_index &&
+         UNSAFE_TODO(display_item_list[begin_index]).ClientId() !=
+             start_after_display_item_client_id) {
     begin_index++;
   }
 
@@ -509,8 +518,9 @@ MediaVideoVisibilityTracker::GetClientIdsSet(
   // still appear in other locations within the list, however for most cases,
   // these `DisplayItem` types are painted last.
   int not_content_type_count = 0;
-  while (end_index > begin_index &&
-         !IsContentType(display_item_list[end_index - 1].GetType())) {
+  while (
+      end_index > begin_index &&
+      !IsContentType(UNSAFE_TODO(display_item_list[end_index - 1]).GetType())) {
     not_content_type_count++;
     end_index--;
   }
@@ -525,7 +535,7 @@ MediaVideoVisibilityTracker::GetClientIdsSet(
 
   MediaVideoVisibilityTracker::ClientIdsSet set;
   for (const auto& display_item :
-       display_item_list.ItemsInRange(begin_index, end_index)) {
+       UNSAFE_TODO(display_item_list.ItemsInRange(begin_index, end_index))) {
     if (display_item.ClientId() != kInvalidDisplayItemClientId) {
       set.insert(display_item.ClientId());
     }
@@ -620,23 +630,20 @@ bool MediaVideoVisibilityTracker::MeetsVisibilityThreshold(
 
     HitTestResult result(HitTestForOcclusionRatio(
         VideoElement(), rect,
-        WTF::BindRepeating(&MediaVideoVisibilityTracker::ComputeOcclusion,
-                           WrapPersistent(this), client_ids_set,
-                           std::ref(counts))));
+        BindRepeating(&MediaVideoVisibilityTracker::ComputeOcclusion,
+                      WrapPersistent(this), client_ids_set, std::ref(counts))));
   }
 
   return HasEnoughVisibleAreaRemaining(occlusion_state_.occluded_area,
                                        occlusion_state_.video_element_rect,
-                                       visibility_threshold_)
-             ? true
-             : false;
+                                       visibility_threshold_);
 }
 
 bool MediaVideoVisibilityTracker::ComputeVisibility() {
   DCHECK(VideoElement().GetLayoutObject());
-  occlusion_state_.occluded_area =
-      ComputeOccludingArea(occlusion_state_.occluding_rects,
-                           ComputeArea(occlusion_state_.video_element_rect));
+  ComputeAreaOccludedByViewport(
+      *tracker_attached_to_document_->GetFrame()->View());
+
   auto intersection_area = ComputeArea(occlusion_state_.intersection_rect);
 
   auto* layout = VideoElement().GetLayoutObject();
@@ -654,17 +661,61 @@ bool MediaVideoVisibilityTracker::ComputeVisibility() {
       base::saturated_cast<int>(occlusion_state_.occluding_rects.size());
   RecordTotalCounts(counts);
 
-  if (meets_visibility_threshold) {
-    return true;
+  return meets_visibility_threshold;
+}
+
+double MediaVideoVisibilityTracker::ComputeVisibilityRatio() {
+  DCHECK(VideoElement().GetLayoutObject());
+
+  const auto* layout = VideoElement().GetLayoutObject();
+  if (!layout) {
+    return 0.0;
   }
 
-  return false;
+  // Check if the element itself is styled to be invisible.
+  const ComputedStyle& style = layout->StyleRef();
+  if (style.Opacity() == 0.0f || style.Visibility() != EVisibility::kVisible) {
+    return 0.0;
+  }
+
+  ComputeAreaOccludedByViewport(
+      *tracker_attached_to_document_->GetFrame()->View());
+
+  auto total_area = ComputeArea(occlusion_state_.video_element_rect);
+  if (total_area <= 0.0f) {
+    return 0.0;
+  }
+
+  auto intersection_area = ComputeArea(occlusion_state_.intersection_rect);
+  if (intersection_area > 0.0f) {
+    Metrics counts;
+    const ClientIdsSet client_ids_set =
+        GetClientIdsSet(VideoElement().GetLayoutObject()->Id());
+
+    {
+      // The hit test triggers the `ComputeOcclusion` callback for each hit
+      // node, which accumulates the occluding rects in `occlusion_state_`. The
+      // `HitTestResult` is not used directly.
+      HitTestResult result(HitTestForOcclusionRatio(
+          VideoElement(), occlusion_state_.intersection_rect,
+          BindRepeating(&MediaVideoVisibilityTracker::ComputeOcclusion,
+                        WrapPersistent(this), client_ids_set,
+                        std::ref(counts))));
+    }
+  }
+
+  occlusion_state_.occluded_area =
+      ComputeOccludingArea(occlusion_state_.occluding_rects, total_area);
+
+  float visible_area = total_area - occlusion_state_.occluded_area;
+  return std::max(0.0f, visible_area) / total_area;
 }
 
 void MediaVideoVisibilityTracker::ComputeAreaOccludedByViewport(
     const LocalFrameView& local_frame_view) {
   DCHECK(VideoElement().GetLayoutObject());
 
+  occlusion_state_ = {};
   LayoutBox* box = To<LayoutBox>(VideoElement().GetLayoutObject());
   gfx::Rect bounds(box->AbsoluteBoundingBoxRect());
 
@@ -687,9 +738,13 @@ void MediaVideoVisibilityTracker::ComputeAreaOccludedByViewport(
       local_frame_view.GetFrame().GetPage()->GetVisualViewport().VisibleRect());
   gfx::Rect absolute_viewport(
       local_frame_view.ConvertFromRootFrame(viewport_in_root_frame));
+
+  // `intersection_rect` is the area of the video element that intersects with
+  // the viewport.
   occlusion_state_.intersection_rect =
       PhysicalRect(IntersectRects(absolute_viewport, content_bounds));
 
+  // `video_element_rect` is the total area of the video element.
   occlusion_state_.video_element_rect = PhysicalRect(content_bounds);
 
   // Compute the VideoElement area that is occluded by the viewport, if any.
@@ -700,17 +755,17 @@ void MediaVideoVisibilityTracker::ComputeAreaOccludedByViewport(
     for (SkRegion::Iterator it(region); !it.done(); it.next()) {
       auto occluding_rect = it.rect();
       occlusion_state_.occluding_rects.push_back(occluding_rect);
-      it.next();
     }
   }
+
+  occlusion_state_.occluded_area =
+      ComputeOccludingArea(occlusion_state_.occluding_rects,
+                           ComputeArea(occlusion_state_.video_element_rect));
 }
 
 void MediaVideoVisibilityTracker::MaybeComputeVisibility(
     ShouldReportVisibility should_report_visibility) {
-  if (!tracker_attached_to_document_ ||
-      !tracker_attached_to_document_->GetFrame()->View() ||
-      !tracker_attached_to_document_->GetFrame()->IsOutermostMainFrame() ||
-      !VideoElement().GetLayoutObject()) {
+  if (!HasValidFrameAndLayout()) {
     if (request_visibility_callback_) {
       RecordVideoOcclusionState(VideoElement(), occlusion_state_, false,
                                 visibility_threshold_);
@@ -719,8 +774,7 @@ void MediaVideoVisibilityTracker::MaybeComputeVisibility(
     return;
   }
 
-  if (VideoElement().GetDocument().Lifecycle().GetState() !=
-      DocumentLifecycle::kPaintClean) {
+  if (!IsPaintClean()) {
     // If we have a pending visibility request, run it now with the cached
     // `meets_visibility_threshold_` value.
     if (request_visibility_callback_) {
@@ -735,13 +789,11 @@ void MediaVideoVisibilityTracker::MaybeComputeVisibility(
   SCOPED_UMA_HISTOGRAM_TIMER(
       "Media.MediaVideoVisibilityTracker.UpdateTime.TotalDuration");
 
-  occlusion_state_ = {};
-  ComputeAreaOccludedByViewport(
-      *tracker_attached_to_document_->GetFrame()->View());
-
   meets_visibility_threshold_ = ComputeVisibility();
   if (should_report_visibility == ShouldReportVisibility::kYes) {
-    report_visibility_cb_.Run(meets_visibility_threshold_);
+    if (report_visibility_cb_) {
+      report_visibility_cb_.Run(meets_visibility_threshold_);
+    }
   }
   if (request_visibility_callback_) {
     RecordVideoOcclusionState(VideoElement(), occlusion_state_,
@@ -751,11 +803,29 @@ void MediaVideoVisibilityTracker::MaybeComputeVisibility(
   }
 }
 
+void MediaVideoVisibilityTracker::MaybeComputeVisibilityRatio() {
+  DCHECK(ratio_requested_);
+  DCHECK(HasValidFrameAndLayout());
+  DCHECK(IsPaintClean());
+
+  last_visibility_ratio_ = ComputeVisibilityRatio();
+  if (request_visibility_ratio_callback_) {
+    std::move(request_visibility_ratio_callback_).Run(last_visibility_ratio_);
+  }
+  ratio_requested_ = false;
+
+  // Detach if no continuous reporting is needed, and we don't have a pending
+  // visibility request.
+  if (!report_visibility_cb_ && !request_visibility_callback_) {
+    Detach();
+  }
+}
+
 void MediaVideoVisibilityTracker::DidFinishLifecycleUpdate(
     const LocalFrameView& local_frame_view) {
-  if ((base::TimeTicks::Now() - last_hit_test_timestamp_ <
-       hit_test_interval_) &&
-      !request_visibility_callback_) {
+  const auto now = base::TimeTicks::Now();
+  if ((now - last_hit_test_timestamp_ < hit_test_interval_) &&
+      !request_visibility_callback_ && !ratio_requested_) {
     return;
   }
 
@@ -763,9 +833,31 @@ void MediaVideoVisibilityTracker::DidFinishLifecycleUpdate(
     return;
   }
 
-  last_hit_test_timestamp_ = base::TimeTicks::Now();
+  if (ratio_requested_ && HasValidFrameAndLayout() && IsPaintClean()) {
+    MaybeComputeVisibilityRatio();
+    if (!tracker_attached_to_document_) {
+      return;
+    }
+  }
 
-  MaybeComputeVisibility(ShouldReportVisibility::kYes);
+  // We need to check if the interval has passed again, as we could have entered
+  // this method solely to handle a ratio request.
+  if ((now - last_hit_test_timestamp_ >= hit_test_interval_) ||
+      request_visibility_callback_) {
+    last_hit_test_timestamp_ = now;
+    MaybeComputeVisibility(ShouldReportVisibility::kYes);
+  }
+}
+
+bool MediaVideoVisibilityTracker::HasValidFrameAndLayout() const {
+  return tracker_attached_to_document_ &&
+         tracker_attached_to_document_->GetFrame()->IsOutermostMainFrame() &&
+         VideoElement().GetLayoutObject();
+}
+
+bool MediaVideoVisibilityTracker::IsPaintClean() const {
+  return VideoElement().GetDocument().Lifecycle().GetState() ==
+         DocumentLifecycle::kPaintClean;
 }
 
 void MediaVideoVisibilityTracker::Trace(Visitor* visitor) const {

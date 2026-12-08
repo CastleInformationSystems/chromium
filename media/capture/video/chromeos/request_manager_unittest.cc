@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/capture/video/chromeos/request_manager.h"
 
 #include <map>
@@ -14,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
@@ -81,20 +77,19 @@ class FakeCameraBufferFactory : public CameraBufferFactory {
  public:
   FakeCameraBufferFactory() {
     test_sii_ = base::MakeRefCounted<gpu::TestSharedImageInterface>();
-    test_sii_->UseTestGMBInSharedImageCreationWithBufferUsage();
   }
 
   scoped_refptr<gpu::ClientSharedImage> CreateSharedImage(
       const gfx::Size& size,
-      gfx::BufferFormat format,
+      viz::SharedImageFormat format,
       gfx::BufferUsage usage,
       const gfx::ColorSpace& color_space) override {
     // Setting some default usage in order to get a mappable shared image.
     constexpr auto si_usage = gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY |
                               gpu::SHARED_IMAGE_USAGE_DISPLAY_READ;
     auto shared_image = test_sii_->CreateSharedImage(
-        {viz::GetSharedImageFormat(format), size, color_space,
-         gpu::SharedImageUsageSet(si_usage), "FakeCameraBufferFactory"},
+        {format, size, color_space, gpu::SharedImageUsageSet(si_usage),
+         "FakeCameraBufferFactory"},
         gpu::kNullSurfaceHandle, usage);
     if (!shared_image) {
       LOG(ERROR) << "Failed to create shared image.";
@@ -105,8 +100,7 @@ class FakeCameraBufferFactory : public CameraBufferFactory {
   ChromiumPixelFormat ResolveStreamBufferFormat(
       cros::mojom::HalPixelFormat hal_format,
       gfx::BufferUsage usage) override {
-    return ChromiumPixelFormat{PIXEL_FORMAT_NV12,
-                               gfx::BufferFormat::YUV_420_BIPLANAR};
+    return ChromiumPixelFormat{PIXEL_FORMAT_NV12, viz::MultiPlaneFormat::kNV12};
   }
 
  private:
@@ -186,7 +180,8 @@ class RequestManagerTest : public ::testing::TestWithParam<bool> {
     entry->type = cros::mojom::EntryType::TYPE_INT32;
     entry->count = 1;
     uint8_t* as_int8 = reinterpret_cast<uint8_t*>(&partial_result_count);
-    entry->data.assign(as_int8, as_int8 + entry->count * sizeof(int32_t));
+    entry->data.assign(as_int8,
+                       UNSAFE_TODO(as_int8 + entry->count * sizeof(int32_t)));
     static_metadata->entries->push_back(std::move(entry));
 
     entry = cros::mojom::CameraMetadataEntry::New();
@@ -196,7 +191,8 @@ class RequestManagerTest : public ::testing::TestWithParam<bool> {
     entry->count = 1;
     int32_t jpeg_max_size = 65535;
     as_int8 = reinterpret_cast<uint8_t*>(&jpeg_max_size);
-    entry->data.assign(as_int8, as_int8 + entry->count * sizeof(int32_t));
+    entry->data.assign(as_int8,
+                       UNSAFE_TODO(as_int8 + entry->count * sizeof(int32_t)));
     static_metadata->entries->push_back(std::move(entry));
 
     entry = cros::mojom::CameraMetadataEntry::New();
@@ -206,8 +202,9 @@ class RequestManagerTest : public ::testing::TestWithParam<bool> {
     entry->type = cros::mojom::EntryType::TYPE_BYTE;
     entry->count = 1;
     uint8_t pipeline_max_depth = 1;
-    entry->data.assign(&pipeline_max_depth,
-                       &pipeline_max_depth + entry->count * sizeof(uint8_t));
+    entry->data.assign(
+        &pipeline_max_depth,
+        UNSAFE_TODO(&pipeline_max_depth + entry->count * sizeof(uint8_t)));
     static_metadata->entries->push_back(std::move(entry));
 
     return static_metadata;
@@ -501,13 +498,13 @@ TEST_P(RequestManagerTest, DeviceErrorTest) {
       .WillOnce(InvokeWithoutArgs(this, &RequestManagerTest::QuitCaptureLoop));
   EXPECT_CALL(*GetMockCaptureInterface(), DoProcessCaptureRequest(_, _))
       .Times(1)
-      .WillOnce(Invoke([this](cros::mojom::Camera3CaptureRequestPtr& request,
-                              base::OnceCallback<void(int32_t)>& callback) {
+      .WillOnce([this](cros::mojom::Camera3CaptureRequestPtr& request,
+                       base::OnceCallback<void(int32_t)>& callback) {
         std::move(callback).Run(0);
         mock_callback_ops_->Notify(PrepareErrorNotifyMessage(
             request->frame_number,
             cros::mojom::Camera3ErrorMsgCode::CAMERA3_MSG_ERROR_DEVICE));
-      }));
+      });
 
   request_manager_->SetUpStreamsAndBuffers(
       capture_params_, GetFakeStaticMetadata(/* partial_result_count */ 1),
@@ -534,8 +531,8 @@ TEST_P(RequestManagerTest, RequestErrorTest) {
       base::Unretained(this)));
   EXPECT_CALL(*GetMockCaptureInterface(), DoProcessCaptureRequest(_, _))
       .Times(AtLeast(2))
-      .WillOnce(Invoke([this](cros::mojom::Camera3CaptureRequestPtr& request,
-                              base::OnceCallback<void(int32_t)>& callback) {
+      .WillOnce([this](cros::mojom::Camera3CaptureRequestPtr& request,
+                       base::OnceCallback<void(int32_t)>& callback) {
         std::move(callback).Run(0);
         mock_callback_ops_->Notify(PrepareErrorNotifyMessage(
             request->frame_number,
@@ -545,7 +542,7 @@ TEST_P(RequestManagerTest, RequestErrorTest) {
         mock_callback_ops_->ProcessCaptureResult(PrepareCapturedResult(
             request->frame_number, cros::mojom::CameraMetadata::New(), 1,
             std::move(request->output_buffers)));
-      }))
+      })
       .WillRepeatedly(
           Invoke(this, &RequestManagerTest::ProcessCaptureRequestDefault));
 
@@ -601,8 +598,8 @@ TEST_P(RequestManagerTest, BufferErrorTest) {
       base::Unretained(this)));
   EXPECT_CALL(*GetMockCaptureInterface(), DoProcessCaptureRequest(_, _))
       .Times(AtLeast(2))
-      .WillOnce(Invoke([this](cros::mojom::Camera3CaptureRequestPtr& request,
-                              base::OnceCallback<void(int32_t)>& callback) {
+      .WillOnce([this](cros::mojom::Camera3CaptureRequestPtr& request,
+                       base::OnceCallback<void(int32_t)>& callback) {
         std::move(callback).Run(0);
         mock_callback_ops_->Notify(PrepareShutterNotifyMessage(
             request->frame_number,
@@ -615,7 +612,7 @@ TEST_P(RequestManagerTest, BufferErrorTest) {
         mock_callback_ops_->ProcessCaptureResult(PrepareCapturedResult(
             request->frame_number, cros::mojom::CameraMetadata::New(), 1,
             std::move(request->output_buffers)));
-      }))
+      })
       .WillRepeatedly(
           Invoke(this, &RequestManagerTest::ProcessCaptureRequestDefault));
 

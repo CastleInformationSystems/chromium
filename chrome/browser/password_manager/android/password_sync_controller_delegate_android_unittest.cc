@@ -25,6 +25,7 @@ namespace password_manager {
 namespace {
 
 using base::Bucket;
+using ::testing::_;
 using ::testing::ElementsAre;
 using ::testing::Return;
 using ::testing::StrictMock;
@@ -74,7 +75,7 @@ class PasswordSyncControllerDelegateAndroidTest : public testing::Test {
  private:
   base::test::SingleThreadTaskEnvironment task_environment_;
   syncer::TestSyncService sync_service_;
-  base::MockRepeatingClosure mock_sync_state_changed_callback_;
+  StrictMock<base::MockRepeatingClosure> mock_sync_state_changed_callback_;
   std::unique_ptr<PasswordSyncControllerDelegateAndroid>
       sync_controller_delegate_;
   raw_ptr<StrictMock<MockPasswordSyncControllerDelegateBridge>> bridge_;
@@ -189,6 +190,59 @@ TEST_F(PasswordSyncControllerDelegateAndroidTest,
 }
 
 TEST_F(PasswordSyncControllerDelegateAndroidTest,
+       OnUserActionableErrorChangedToNonTrustedVaultRelatedError) {
+  CoreAccountInfo test_info = GetTestAccountInfo();
+  sync_service()->SetSignedIn(signin::ConsentLevel::kSync, test_info);
+
+  EXPECT_CALL(*bridge(), NotifyCredentialManagerWhenSyncing(test_info.email));
+  EXPECT_CALL(*sync_state_changed_cb(), Run);
+  sync_controller_delegate()->OnSyncServiceInitialized(sync_service());
+  testing::Mock::VerifyAndClearExpectations(bridge());
+  testing::Mock::VerifyAndClearExpectations(sync_state_changed_cb());
+
+  sync_service()->GetUserSettings()->SetPassphraseRequired();
+
+  // Check that observing an unrelated event will not trigger another
+  // notification.
+  sync_controller_delegate()->OnStateChanged(sync_service());
+}
+
+TEST_F(PasswordSyncControllerDelegateAndroidTest,
+       OnUserActionableErrorChangedToTrustedVaultRelatedError) {
+  CoreAccountInfo test_info = GetTestAccountInfo();
+  sync_service()->SetSignedIn(signin::ConsentLevel::kSync, test_info);
+
+  EXPECT_CALL(*bridge(), NotifyCredentialManagerWhenSyncing(test_info.email));
+  EXPECT_CALL(*sync_state_changed_cb(), Run);
+  sync_controller_delegate()->OnSyncServiceInitialized(sync_service());
+  testing::Mock::VerifyAndClearExpectations(bridge());
+  testing::Mock::VerifyAndClearExpectations(sync_state_changed_cb());
+
+  sync_service()->GetUserSettings()->SetTrustedVaultKeyRequired(true);
+
+  EXPECT_CALL(*sync_state_changed_cb(), Run);
+  sync_controller_delegate()->OnStateChanged(sync_service());
+}
+
+TEST_F(PasswordSyncControllerDelegateAndroidTest,
+       OnUserActionableErrorChangedFromTrustedVaultRelatedError) {
+  CoreAccountInfo test_info = GetTestAccountInfo();
+  sync_service()->SetSignedIn(signin::ConsentLevel::kSync, test_info);
+  sync_service()->GetUserSettings()->SetTrustedVaultKeyRequired(true);
+
+  EXPECT_CALL(*bridge(), NotifyCredentialManagerWhenSyncing(test_info.email));
+  EXPECT_CALL(*sync_state_changed_cb(), Run);
+  sync_controller_delegate()->OnSyncServiceInitialized(sync_service());
+  testing::Mock::VerifyAndClearExpectations(bridge());
+  testing::Mock::VerifyAndClearExpectations(sync_state_changed_cb());
+
+  sync_service()->GetUserSettings()->SetTrustedVaultKeyRequired(false);
+
+  EXPECT_CALL(*sync_state_changed_cb(), Run);
+  sync_controller_delegate()->OnStateChanged(sync_service());
+}
+
+TEST_F(PasswordSyncControllerDelegateAndroidTest,
        MetrcisWhenCredentialManagerNotificationSucceeds) {
   base::HistogramTester histogram_tester;
 
@@ -254,6 +308,7 @@ TEST_F(PasswordSyncControllerDelegateAndroidTest,
 TEST_F(PasswordSyncControllerDelegateAndroidTest,
        AttachesObserverOnSyncServiceInitialized) {
   EXPECT_CALL(*bridge(), NotifyCredentialManagerWhenSyncing);
+  EXPECT_CALL(*sync_state_changed_cb(), Run);
   sync_controller_delegate()->OnSyncServiceInitialized(sync_service());
   EXPECT_TRUE(sync_service()->HasObserver(sync_controller_delegate()));
 }

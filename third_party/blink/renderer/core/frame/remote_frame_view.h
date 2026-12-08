@@ -29,12 +29,12 @@ class Vector2d;
 
 namespace blink {
 class CullRect;
-class GraphicsContext;
 class LocalFrameView;
 class RemoteFrame;
 
-class RemoteFrameView final : public GarbageCollected<RemoteFrameView>,
-                              public FrameView {
+class CORE_EXPORT RemoteFrameView final
+    : public GarbageCollected<RemoteFrameView>,
+      public FrameView {
  public:
   explicit RemoteFrameView(RemoteFrame*);
   ~RemoteFrameView() override;
@@ -53,19 +53,21 @@ class RemoteFrameView final : public GarbageCollected<RemoteFrameView>,
   void SetFrameRect(const gfx::Rect&) override;
   void PropagateFrameRects() override;
   void ZoomFactorChanged(float zoom_factor) override;
-  void Paint(GraphicsContext&,
-             PaintFlags,
+  void Paint(const PaintInfo&,
              const CullRect&,
              const gfx::Vector2d& paint_offset) const override;
   void UpdateGeometry() override;
   void Hide() override;
   void Show() override;
 
-  bool UpdateViewportIntersectionsForSubtree(
+  void SetNeedsOcclusionTracking(bool);
+
+  void UpdateIntersectionObserverStatus() override;
+  void UpdateViewportIntersectionsForSubtree(
       unsigned parent_flags,
       ComputeIntersectionsContext&) override;
-  void SetNeedsOcclusionTracking(bool);
-  bool NeedsOcclusionTracking() const { return needs_occlusion_tracking_; }
+  bool HasActiveIntersectionObservations() const override;
+  bool NeedsOcclusionTracking() const override;
 
   std::optional<NaturalSizingInfo> GetNaturalDimensions() const override;
 

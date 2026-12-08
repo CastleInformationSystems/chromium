@@ -40,7 +40,8 @@ TEST(OmniboxUtilTest, CreateAnswerResult) {
       R"(            "at": { "t": "additional two", "tt": 6 },)"
       R"(            "al": "a11y label" } })"
       R"(] })";
-  std::optional<base::Value> value = base::JSONReader::Read(json);
+  std::optional<base::Value> value =
+      base::JSONReader::Read(json, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   ASSERT_TRUE(value && value->is_dict());
   omnibox::RichAnswerTemplate answer_template;
   ASSERT_TRUE(omnibox::answer_data_parser::ParseJsonToAnswerData(
@@ -49,14 +50,11 @@ TEST(OmniboxUtilTest, CreateAnswerResult) {
 
   const auto result =
       CreateAnswerResult(match, nullptr, u"query", AutocompleteInput());
-  EXPECT_EQ(result->type, crosapi::mojom::SearchResultType::kOmniboxResult);
   EXPECT_EQ(result->relevance, 1248);
   ASSERT_TRUE(result->destination_url.has_value());
   EXPECT_EQ(result->destination_url.value(), GURL("http://www.example.com/"));
-  EXPECT_EQ(result->is_omnibox_search,
-            crosapi::mojom::SearchResult::OptionalBool::kTrue);
-  EXPECT_EQ(result->is_answer,
-            crosapi::mojom::SearchResult::OptionalBool::kTrue);
+  EXPECT_TRUE(result->is_omnibox_search);
+  EXPECT_TRUE(result->is_answer);
 
   ASSERT_TRUE(result->contents.has_value());
   EXPECT_EQ(result->contents.value(), u"contents");
@@ -84,15 +82,12 @@ TEST(OmniboxUtilTest, CreateResult) {
       ACMatchClassification(0, ACMatchClassification::Style::MATCH)};
 
   const auto result =
-      CreateResult(match, nullptr, nullptr, nullptr, AutocompleteInput());
-  EXPECT_EQ(result->type, crosapi::mojom::SearchResultType::kOmniboxResult);
+      CreateResult(match, nullptr, nullptr, AutocompleteInput());
   EXPECT_EQ(result->relevance, 300);
   ASSERT_TRUE(result->destination_url.has_value());
   EXPECT_EQ(result->destination_url.value(), GURL("http://www.example.com/"));
-  EXPECT_EQ(result->is_omnibox_search,
-            crosapi::mojom::SearchResult::OptionalBool::kTrue);
-  EXPECT_EQ(result->is_answer,
-            crosapi::mojom::SearchResult::OptionalBool::kFalse);
+  EXPECT_TRUE(result->is_omnibox_search);
+  EXPECT_FALSE(result->is_answer);
   EXPECT_EQ(result->omnibox_type,
             crosapi::mojom::SearchResult::OmniboxType::kSearch);
   ASSERT_TRUE(result->image_url.has_value());
@@ -134,7 +129,8 @@ TEST(OmniboxUtilTest, CreateWeatherResult) {
       R"(    })"
       R"(  })"
       R"(] })";
-  const std::optional<base::Value> value = base::JSONReader::Read(json);
+  const std::optional<base::Value> value =
+      base::JSONReader::Read(json, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   ASSERT_TRUE(value && value->is_dict());
 
   // Create weather result using omnibox::RichAnswerTemplate.
@@ -145,15 +141,12 @@ TEST(OmniboxUtilTest, CreateWeatherResult) {
   const auto result =
       CreateAnswerResult(match, nullptr, u"query", AutocompleteInput());
 
-  EXPECT_EQ(result->type, crosapi::mojom::SearchResultType::kOmniboxResult);
   EXPECT_EQ(result->relevance, 1200);
   ASSERT_TRUE(result->destination_url.has_value());
   EXPECT_EQ(result->destination_url.value(),
             GURL("https://www.example.com.au/weather"));
-  EXPECT_EQ(result->is_omnibox_search,
-            crosapi::mojom::SearchResult::OptionalBool::kTrue);
-  EXPECT_EQ(result->is_answer,
-            crosapi::mojom::SearchResult::OptionalBool::kTrue);
+  EXPECT_TRUE(result->is_omnibox_search);
+  EXPECT_TRUE(result->is_answer);
 
   ASSERT_TRUE(result->contents.has_value());
   EXPECT_EQ(result->contents.value(), u"Weather in Perth");
@@ -200,10 +193,8 @@ TEST(OmniboxUtilTest, CreateCalculatorResult) {
     ASSERT_TRUE(result->destination_url.has_value());
     EXPECT_EQ(result->destination_url.value(),
               GURL("https://www.example.com.au/calc?q=1+2"));
-    EXPECT_EQ(result->is_omnibox_search,
-              crosapi::mojom::SearchResult::OptionalBool::kTrue);
-    EXPECT_EQ(result->is_answer,
-              crosapi::mojom::SearchResult::OptionalBool::kTrue);
+    EXPECT_TRUE(result->is_omnibox_search);
+    EXPECT_TRUE(result->is_answer);
     EXPECT_EQ(result->answer_type,
               crosapi::mojom::SearchResult::AnswerType::kCalculator);
     ASSERT_TRUE(result->contents.has_value());

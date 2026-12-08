@@ -164,20 +164,6 @@ export class SettingsMultidevicePageElement extends
       },
 
       /**
-       * Used by DeepLinkingMixin to focus this page's deep links.
-       */
-      supportedSettingIds: {
-        type: Object,
-        value: () => new Set<Setting>([
-          Setting.kSetUpMultiDevice,
-          Setting.kVerifyMultiDeviceSetup,
-          Setting.kMultiDeviceOnOff,
-          Setting.kNearbyShareDeviceVisibility,
-          Setting.kNearbyShareOnOff,
-        ]),
-      },
-
-      /**
        * Reflects the password sub-dialog property.
        */
       isPasswordDialogShowing_: {
@@ -239,11 +225,22 @@ export class SettingsMultidevicePageElement extends
   }
 
   isSettingsRetreived: boolean;
+
+  // DeepLinkingMixin override
+  override supportedSettingIds = new Set<Setting>([
+    Setting.kSetUpMultiDevice,
+    Setting.kVerifyMultiDeviceSetup,
+    Setting.kMultiDeviceOnOff,
+    Setting.kNearbyShareDeviceVisibility,
+    Setting.kNearbyShareOnOff,
+  ]);
+
   private authToken_: TokenInfo|undefined;
   private authTokenReply_: RequestTokenReply|undefined|null;
   private browserProxy_: MultiDeviceBrowserProxy;
   private featureToBeEnabledOnceAuthenticated_: MultiDeviceFeature|null;
   private isChromeosScreenLockEnabled_: boolean;
+  private readonly isNameEnabled_: boolean;
   private isNearbyShareSupported_: boolean;
   private isPasswordDialogShowing_: boolean;
   private isPhoneScreenLockEnabled_: boolean;
@@ -428,6 +425,9 @@ export class SettingsMultidevicePageElement extends
         // If this device is waiting for action on the server or the host
         // device, clicking the button should trigger this action.
         this.browserProxy_.retryPendingHostSetup();
+        return;
+      default:
+        break;
     }
   }
 
@@ -571,7 +571,10 @@ export class SettingsMultidevicePageElement extends
   private onForgetDeviceRequested_(): void {
     this.browserProxy_.removeHostDevice();
     recordSettingChange(Setting.kForgetPhone);
-    Router.getInstance().navigateTo(routes.MULTIDEVICE);
+
+    const params = new URLSearchParams();
+    params.set('settingId', Setting.kSetUpMultiDevice.toString());
+    Router.getInstance().navigateTo(routes.MULTIDEVICE, params);
   }
 
   private onPermissionSetupRequested_(): void {

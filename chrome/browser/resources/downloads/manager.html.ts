@@ -15,14 +15,14 @@ export function getHtml(this: DownloadsManagerElement) {
     @spinner-active-changed="${this.onSpinnerActiveChanged_}"
     @search-changed="${this.onSearchChanged_}">
 </downloads-toolbar>
-<div id="drop-shadow" class="cr-container-shadow"></div>
-<div id="mainContainer" @scroll="${this.onScroll_}"
+<div id="mainContainer" class="cr-scrollable" @scroll="${this.onScroll_}"
     @save-dangerous-click="${this.onSaveDangerousClick_}">
+  <div class="cr-scrollable-top-shadow"></div>
   <managed-footnote ?hidden="${this.inSearchMode_}"></managed-footnote>
   <cr-infinite-list id="downloadsList" .items="${this.items_}"
       role="grid" aria-rowcount="${this.items_.length}"
       ?hidden="${!this.hasDownloads_}" .scrollTarget="${this.listScrollTarget_}"
-      .template=${(item: any, index: number, tabindex: number) => html`
+      .template="${(item: any, index: number, tabindex: number) => html`
   <if expr="_google_chrome">
         <downloads-item .data="${item}" tabindex="${tabindex}"
             .listTabIndex="${tabindex}" .lastFocused="${this.lastFocused_}"
@@ -43,7 +43,7 @@ export function getHtml(this: DownloadsManagerElement) {
         >
   </if>
         </downloads-item>`
-      }>
+      }">
   </cr-infinite-list>
   <div id="no-downloads" ?hidden="${this.hasDownloads_}">
     <div>

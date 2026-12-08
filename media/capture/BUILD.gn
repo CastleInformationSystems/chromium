@@ -2,10 +2,9 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/config/features.gni")
+import("//build/config/apple/mobile_config.gni")
 import("//build/config/ui.gni")
 import("//media/media_options.gni")
-import("//services/video_effects/args.gni")
 import("//testing/test.gni")
 import("//third_party/webrtc/webrtc.gni")
 
@@ -49,8 +48,7 @@ component("capture_base") {
   deps = [
     "//base",
     "//base:i18n",
-    "//media:shared_memory_support",
-    "//media/base:video_facing",
+    "//media",
     "//ui/gfx",
   ]
 }
@@ -102,7 +100,7 @@ source_set("capture_device_specific") {
     "//base",
     "//base:i18n",
     "//gpu/command_buffer/client",
-    "//gpu/ipc/common:common",
+    "//gpu/ipc/common",
     "//media",
     "//media/capture:capture_gpu_channel",
     "//media/capture:capture_switches",
@@ -123,6 +121,8 @@ component("capture_lib") {
     "video/create_video_capture_device_factory.cc",
     "video/create_video_capture_device_factory.h",
     "video/scoped_buffer_pool_reservation.h",
+    "video/shared_image_buffer_tracker.cc",
+    "video/shared_image_buffer_tracker.h",
     "video/shared_memory_buffer_tracker.cc",
     "video/shared_memory_buffer_tracker.h",
     "video/video_capture_buffer_pool.h",
@@ -154,6 +154,7 @@ component("capture_lib") {
   deps = [
     "//base",
     "//base:i18n",
+    "//gpu/config",
     "//media",
     "//media/capture/mojom:image_capture",
     "//media/capture/mojom:image_capture_types",
@@ -161,18 +162,10 @@ component("capture_lib") {
     "//media/mojo/mojom",
     "//services/service_manager/public/cpp",
     "//services/video_capture/public/mojom",
-    "//services/video_effects/buildflags",
     "//third_party/libyuv",
     "//ui/display",
     "//ui/gfx",
   ]
-
-  if (enable_video_effects) {
-    sources += [
-      "video/video_capture_effects_processor.cc",
-      "video/video_capture_effects_processor.h",
-    ]
-  }
 
   if (is_android) {
     public_deps += [ "video/android" ]
@@ -189,16 +182,20 @@ component("capture_lib") {
       "video/apple/pixel_buffer_transferer.h",
       "video/apple/sample_buffer_transformer.cc",
       "video/apple/sample_buffer_transformer.h",
-      "video/apple/video_capture_device_apple.h",
-      "video/apple/video_capture_device_apple.mm",
-      "video/apple/video_capture_device_avfoundation.h",
-      "video/apple/video_capture_device_avfoundation.mm",
-      "video/apple/video_capture_device_avfoundation_utils.h",
-      "video/apple/video_capture_device_avfoundation_utils.mm",
-      "video/apple/video_capture_device_factory_apple.h",
-      "video/apple/video_capture_device_factory_apple.mm",
-      "video/apple/video_capture_device_frame_receiver.h",
     ]
+    if (target_platform != "tvos") {
+      sources += [
+        "video/apple/video_capture_device_apple.h",
+        "video/apple/video_capture_device_apple.mm",
+        "video/apple/video_capture_device_avfoundation.h",
+        "video/apple/video_capture_device_avfoundation.mm",
+        "video/apple/video_capture_device_avfoundation_utils.h",
+        "video/apple/video_capture_device_avfoundation_utils.mm",
+        "video/apple/video_capture_device_factory_apple.h",
+        "video/apple/video_capture_device_factory_apple.mm",
+        "video/apple/video_capture_device_frame_receiver.h",
+      ]
+    }
     deps += [ "//components/crash/core/common:crash_key" ]
     frameworks = [
       "AVFoundation.framework",
@@ -222,6 +219,11 @@ component("capture_lib") {
       "video/mac/video_capture_metrics_mac.mm",
     ]
     deps += [ "//third_party/decklink" ]
+    frameworks += [
+      # Needed for the logging of camera information for
+      # https://crbug.com/461717105; remove when that logging is removed.
+      "CoreMediaIO.framework",
+    ]
   }
 
   if (is_ios) {
@@ -350,8 +352,8 @@ component("capture_lib") {
       "//components/chromeos_camera:mojo_mjpeg_decode_accelerator",
       "//components/chromeos_camera/common",
       "//components/device_event_log",
-      "//gpu/ipc/client:ipc_client_sources",
-      "//gpu/ipc/common:common",
+      "//gpu/ipc/client",
+      "//gpu/ipc/common",
       "//media/capture/video/chromeos/mojom:cros_camera",
       "//media/capture/video/chromeos/mojom:document_scanner",
       "//media/capture/video/chromeos/mojom:jpeg_accelerator",
@@ -382,6 +384,10 @@ component("capture_lib") {
       "//third_party/libyuv",
     ]
   }
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 source_set("capture_gpu_channel") {
@@ -420,8 +426,9 @@ source_set("test_support") {
   deps = [
     ":capture_lib",
     "//base/test:test_support",
+    "//gpu:test_support",
     "//gpu/command_buffer/client",
-    "//gpu/command_buffer/common:common",
+    "//gpu/command_buffer/common",
     "//media:test_support",
     "//media/capture/mojom:image_capture",
     "//media/capture/mojom:image_capture_types",
@@ -436,6 +443,14 @@ source_set("test_support") {
       "video/linux/fake_v4l2_impl.cc",
       "video/linux/fake_v4l2_impl.h",
     ]
+  }
+
+  if (is_mac) {
+    sources += [
+      "video/mac/test/screen_capture_kit_test_helper.h",
+      "video/mac/test/screen_capture_kit_test_helper.mm",
+    ]
+    weak_frameworks = [ "ScreenCaptureKit.framework" ]
   }
 
   if (is_chromeos) {
@@ -473,10 +488,6 @@ test("capture_unittests") {
     "video_capture_types_unittest.cc",
   ]
 
-  if (enable_video_effects) {
-    sources += [ "video/video_capture_effects_processor_unittest.cc" ]
-  }
-
   data = [ "//media/test/data/bear.mjpeg" ]
 
   deps = [
@@ -491,17 +502,11 @@ test("capture_unittests") {
     "//media/capture/mojom:image_capture_types",
     "//mojo/core/embedder",
     "//services/video_capture/public/mojom",
-    "//services/video_effects/buildflags",
-    "//services/video_effects/test:test_support",
     "//testing/gmock",
     "//testing/gtest",
-    "//third_party/libyuv:libyuv",
+    "//third_party/libyuv",
     "//ui/gfx:test_support",
   ]
-
-  if (enable_video_effects) {
-    deps += [ "//components/viz/test:test_support" ]
-  }
 
   if (is_linux) {
     sources += [

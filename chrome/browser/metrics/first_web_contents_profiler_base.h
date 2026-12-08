@@ -12,7 +12,7 @@ namespace content {
 class WebContents;
 }
 
-class Browser;
+class BrowserWindowInterface;
 
 namespace metrics {
 
@@ -29,7 +29,7 @@ enum class StartupProfilingFinishReason {
   kAbandonContentDestroyed = 3,
   // Abandon if the WebContents navigates away from its initial page, as it:
   //   (1) is no longer a fair timing; and
-  //   (2) can cause http://crbug.com/525209 where the first paint didn't fire
+  //   (2) can cause http://crbug.com/41197629 where the first paint didn't fire
   //       for the initial content but fires after a lot of idle time when the
   //       user finally navigates to another page that does trigger it.
   kAbandonNewNavigation = 4,
@@ -53,7 +53,8 @@ class FirstWebContentsProfilerBase : public content::WebContentsObserver {
 
   // Returns a visible webcontents from `browser` that can be observed for
   // startup profiling, or `nullptr` if no compatible one was obtained.
-  static content::WebContents* GetVisibleContents(Browser* browser);
+  static content::WebContents* GetVisibleContents(
+      BrowserWindowInterface* browser);
 
  protected:
   explicit FirstWebContentsProfilerBase(content::WebContents* web_contents);
@@ -87,6 +88,10 @@ class FirstWebContentsProfilerBase : public content::WebContentsObserver {
 
   // Whether a main frame navigation finished since this was created.
   bool did_finish_first_navigation_ = false;
+
+  // Whether a navigation was pending at the time this profiler was constructed,
+  // or if a navigation start was observed post-construction.
+  bool first_navigation_started_ = false;
 };
 
 }  // namespace metrics

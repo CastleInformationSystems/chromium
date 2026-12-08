@@ -4,16 +4,18 @@
 
 #include "chrome/browser/ui/webui/signin/sync_confirmation_ui.h"
 
-#include "base/functional/bind_internal.h"
-#include "base/functional/callback_forward.h"
+#include "base/functional/bind.h"
 #include "base/scoped_environment_variable_override.h"
 #include "base/scoped_observation.h"
 #include "base/strings/strcat.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/types/strong_alias.h"
 #include "chrome/browser/consent_auditor/consent_auditor_factory.h"
 #include "chrome/browser/consent_auditor/consent_auditor_test_utils.h"
 #include "chrome/browser/signin/signin_browser_test_base.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/signin/signin_view_controller.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
 #include "chrome/browser/ui/test/test_browser_ui.h"
 #include "chrome/browser/ui/views/profiles/profile_management_step_controller.h"
@@ -32,19 +34,16 @@
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_info.h"
-#include "components/signin/public/identity_manager/signin_constants.h"
 #include "components/signin/public/identity_manager/tribool.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "ui/base/ui_base_switches.h"
-#include "ui/compositor/scoped_animation_duration_scale_mode.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/widget/any_widget_observer.h"
 
 #if !BUILDFLAG(ENABLE_DICE_SUPPORT)
 #error Platform not supported
 #endif
-
-using signin::constants::kNoHostedDomainFound;
 
 // TODO(crbug.com/40242558): Move this file next to sync_confirmation_ui.cc.
 // Render the page in a browser instead of a profile_picker_view to be able to
@@ -177,8 +176,8 @@ class SyncConfirmationStepControllerForTest
 
     sync_confirmation_ui->InitializeMessageHandlerWithBrowser(nullptr);
 
-    if (step_shown_callback) {
-      std::move(step_shown_callback).Run(/*success=*/true);
+    if (!step_shown_callback->is_null()) {
+      std::move(step_shown_callback.value()).Run(/*success=*/true);
     }
   }
 
@@ -199,8 +198,8 @@ class SyncConfirmationUIWindowPixelTest
   }
 
   void ShowUi(const std::string& name) override {
-    ui::ScopedAnimationDurationScaleMode disable_animation(
-        ui::ScopedAnimationDurationScaleMode::ZERO_DURATION);
+    gfx::ScopedAnimationDurationScaleMode disable_animation(
+        gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION);
     DCHECK(browser());
 
     SignInWithAccount(GetParam().account_management_status,
@@ -285,7 +284,7 @@ class SyncConfirmationUIDialogPixelTest
         views::test::AnyWidgetTestPasskey{},
         "SigninViewControllerDelegateViews");
 
-    auto* controller = browser()->signin_view_controller();
+    auto* controller = browser()->GetFeatures().signin_view_controller();
     controller->ShowModalSyncConfirmationDialog(
         GetParam().sync_style == SyncConfirmationStyle::kSigninInterceptModal,
         GetParam().is_sync_promo);
@@ -347,18 +346,20 @@ class SyncConfirmationUITest
   // LoginUIService::Observer:
   void OnSyncConfirmationUIClosed(
       LoginUIService::SyncConfirmationUIClosedResult result) override {
-    browser()->signin_view_controller()->CloseModalSignin();
+    browser()->GetFeatures().signin_view_controller()->CloseModalSignin();
   }
 
   [[nodiscard]] AccountInfo FillAccountInfoWithEscapedHtmlCharacters(
       const AccountInfo& account_info) {
-    AccountInfo new_account_info = account_info;
     // The account name contains characters that are escaped in HTML.
-    new_account_info.full_name = "The name's <>&\"', James\u00a0<>&\"'";
-    new_account_info.given_name = new_account_info.full_name;
-    //  Fill all required fields to make `AccountInfo` valid.
-    new_account_info.hosted_domain = kNoHostedDomainFound;
-    new_account_info.picture_url = "https://example.org/avatar";
+    std::string name = "The name's <>&\"', James\u00a0<>&\"'";
+    AccountInfo new_account_info =
+        AccountInfo::Builder(account_info)
+            .SetFullName(name)
+            .SetGivenName(name)
+            .SetHostedDomain(std::string())
+            .SetAvatarUrl("https://example.org/avatar")
+            .Build();
     CHECK(new_account_info.IsValid());
     return new_account_info;
   }
@@ -417,8 +418,11 @@ IN_PROC_BROWSER_TEST_P(SyncConfirmationUITest,
   account_info = FillAccountInfoWithEscapedHtmlCharacters(account_info);
   identity_test_env()->UpdateAccountInfoForAccount(account_info);
 
-  browser()->signin_view_controller()->ShowModalSyncConfirmationDialog(
-      IsSigninIntercept(), /*is_sync_promo=*/true);
+  browser()
+      ->GetFeatures()
+      .signin_view_controller()
+      ->ShowModalSyncConfirmationDialog(IsSigninIntercept(),
+                                        /*is_sync_promo=*/true);
   switch (GetAction()) {
     case SyncConfirmationUIAction::kTurnSyncOn:
       EXPECT_TRUE(

@@ -8,14 +8,19 @@
 #include "ash/webui/file_manager/resource_loader.h"
 #include "ash/webui/file_manager/resources/grit/file_manager_swa_resources_map.h"
 #include "ash/webui/file_manager/url_constants.h"
+#include "base/check_deref.h"
 #include "base/lazy_instance.h"
 #include "base/path_service.h"
+#include "base/strings/strcat.h"
 #include "chrome/browser/ash/file_manager/file_manager_string_util.h"
 #include "chrome/browser/ash/file_manager/file_manager_test_util.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/test/base/test_switches.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_controller.h"
 #include "content/public/browser/web_ui_data_source.h"
@@ -57,8 +62,13 @@ class TestWebUIProvider
     ash::file_manager::AddFilesAppResources(files_swa_source,
                                             kFileManagerGenResources);
 
-    dict_ = GetFileManagerStrings();
-    AddFileManagerFeatureStrings("en-US", Profile::FromWebUI(web_ui), &dict_);
+    const std::string& application_locale =
+        g_browser_process->GetFeatures()->application_locale_storage()->Get();
+    dict_ = GetFileManagerStrings(application_locale);
+    AddFileManagerFeatureStrings(
+        "en-US", application_locale,
+        CHECK_DEREF(g_browser_process->variations_service()),
+        Profile::FromWebUI(web_ui), &dict_);
     files_swa_source->AddLocalizedStrings(dict_);
     files_swa_source->UseStringsJs();
 
@@ -91,7 +101,7 @@ class TestWebUIProvider
   }
 
  private:
-  base::Value::Dict dict_;
+  base::DictValue dict_;
 };
 
 base::LazyInstance<TestWebUIProvider>::DestructorAtExit test_webui_provider_ =
@@ -161,7 +171,7 @@ void FileManagerJsTestBase::SetUpOnMainThread() {
       std::make_unique<content::ScopedWebUIControllerFactoryRegistration>(
           webui_controller_factory_.get(),
           ChromeWebUIControllerFactory::GetInstance());
-  webui_controller_factory_->AddFactoryOverride(TestResourceUrl().host(),
+  webui_controller_factory_->AddFactoryOverride(TestResourceUrl().GetHost(),
                                                 test_webui_provider_.Pointer());
   Profile* profile = browser()->profile();
   file_manager::test::AddDefaultComponentExtensionsOnMainThread(profile);
@@ -175,7 +185,7 @@ void FileManagerJsTestBase::SetUpOnMainThread() {
       // Only connect to the DevToolsAgentHost backing the test, others are
       // spawned during the test that are not relevant and cause crashes when
       // attached.
-      return host->GetURL().host() == "webui-test";
+      return host->GetURL().GetHost() == "webui-test";
     });
     coverage_handler_ = std::make_unique<DevToolsAgentCoverageObserver>(
         devtools_code_coverage_dir, std::move(callback));
@@ -185,5 +195,5 @@ void FileManagerJsTestBase::SetUpOnMainThread() {
 void FileManagerJsTestBase::TearDownOnMainThread() {
   InProcessBrowserTest::TearDownOnMainThread();
 
-  webui_controller_factory_->RemoveFactoryOverride(TestResourceUrl().host());
+  webui_controller_factory_->RemoveFactoryOverride(TestResourceUrl().GetHost());
 }

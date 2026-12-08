@@ -13,10 +13,14 @@ import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static org.hamcrest.CoreMatchers.allOf;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.verify;
 
+import static org.chromium.base.test.transit.ViewFinder.waitForNoView;
 import static org.chromium.base.test.util.Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE;
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
 import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 
 import android.view.View;
@@ -26,7 +30,6 @@ import androidx.test.filters.MediumTest;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
-import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -38,6 +41,7 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.omnibox.LocationBarCoordinator;
 import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionHandler;
@@ -45,10 +49,10 @@ import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionHandler.VoiceIn
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarStatePredictor;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
 import org.chromium.chrome.test.R;
-import org.chromium.chrome.test.batch.BlankCTATabInitialStateRule;
-import org.chromium.components.embedder_support.util.UrlConstants;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
@@ -62,13 +66,9 @@ import org.chromium.ui.test.util.ViewUtils;
 public final class VoiceToolbarButtonControllerTest {
     private static final String TEST_PAGE = "/chrome/test/data/android/navigate/simple.html";
 
-    @ClassRule
-    public static final ChromeTabbedActivityTestRule sActivityTestRule =
-            new ChromeTabbedActivityTestRule();
-
     @Rule
-    public final BlankCTATabInitialStateRule mInitialStateRule =
-            new BlankCTATabInitialStateRule(sActivityTestRule, true);
+    public final AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.autoResetCtaActivityRule();
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -76,6 +76,7 @@ public final class VoiceToolbarButtonControllerTest {
     private String mButtonString;
 
     @Mock VoiceRecognitionHandler mVoiceRecognitionHandler;
+    private WebPageStation mPage;
 
     @BeforeClass
     public static void setUpBeforeActivityLaunched() {
@@ -89,9 +90,10 @@ public final class VoiceToolbarButtonControllerTest {
 
     @Before
     public void setUp() {
+        mPage = mActivityTestRule.startOnBlankPage();
         doReturn(true).when(mVoiceRecognitionHandler).isVoiceSearchEnabled();
         ((LocationBarCoordinator)
-                        sActivityTestRule
+                        mActivityTestRule
                                 .getActivity()
                                 .getToolbarManager()
                                 .getToolbarLayoutForTesting()
@@ -100,24 +102,23 @@ public final class VoiceToolbarButtonControllerTest {
 
         // Now that we've replaced the handler with a mock, load another page so the button provider
         // is updated (and shown) based on the mocked isVoiceSearchEnabled().
-        mTestPageUrl = sActivityTestRule.getTestServer().getURL(TEST_PAGE);
-        sActivityTestRule.loadUrl(mTestPageUrl);
+        mTestPageUrl = mActivityTestRule.getTestServer().getURL(TEST_PAGE);
+        mPage = mPage.loadWebPageProgrammatically(mTestPageUrl);
 
         mButtonString =
-                sActivityTestRule
+                mActivityTestRule
                         .getActivity()
                         .getResources()
                         .getString(R.string.accessibility_toolbar_btn_mic);
     }
 
-    private void assertButtonMissingOrNonVoice() {
-        ViewUtils.waitForViewCheckingState(
+    private void assertButtonMissingOrNonVoice(ChromeTabbedActivity activity) {
+        waitForNoView(
+                activity,
                 allOf(
                         withId(R.id.optional_toolbar_button),
-                        isDisplayed(),
                         isEnabled(),
-                        withContentDescription(mButtonString)),
-                ViewUtils.VIEW_GONE | ViewUtils.VIEW_NULL);
+                        withContentDescription(mButtonString)));
     }
 
     @Test
@@ -132,9 +133,9 @@ public final class VoiceToolbarButtonControllerTest {
                         isEnabled(),
                         withContentDescription(mButtonString)));
 
-        sActivityTestRule.loadUrl(UrlConstants.NTP_URL);
+        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
 
-        assertButtonMissingOrNonVoice();
+        assertButtonMissingOrNonVoice(mActivityTestRule.getActivity());
     }
 
     @Test
@@ -143,9 +144,9 @@ public final class VoiceToolbarButtonControllerTest {
         doReturn(false).when(mVoiceRecognitionHandler).isVoiceSearchEnabled();
 
         // Reload the page so the button provider is updated based on the mock.
-        sActivityTestRule.loadUrl(mTestPageUrl);
+        mActivityTestRule.loadUrl(mTestPageUrl);
 
-        assertButtonMissingOrNonVoice();
+        assertButtonMissingOrNonVoice(mActivityTestRule.getActivity());
     }
 
     @Test
@@ -160,9 +161,9 @@ public final class VoiceToolbarButtonControllerTest {
                         isEnabled(),
                         withContentDescription(mButtonString)));
 
-        sActivityTestRule.newIncognitoTabFromMenu();
+        var incognitoNtp = mPage.openNewIncognitoTabOrWindowFast();
 
-        assertButtonMissingOrNonVoice();
+        assertButtonMissingOrNonVoice(incognitoNtp.getActivity());
     }
 
     @Test
@@ -178,7 +179,7 @@ public final class VoiceToolbarButtonControllerTest {
                         withContentDescription(mButtonString)));
 
         // Get a reference to the button before the modal is opened as it's harder to get after.
-        View button = sActivityTestRule.getActivity().findViewById(R.id.optional_toolbar_button);
+        View button = mActivityTestRule.getActivity().findViewById(R.id.optional_toolbar_button);
 
         ModalDialogProperties.Controller controller =
                 new ModalDialogProperties.Controller() {
@@ -199,7 +200,7 @@ public final class VoiceToolbarButtonControllerTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    sActivityTestRule
+                    mActivityTestRule
                             .getActivity()
                             .getModalDialogManager()
                             .showDialog(dialogModel, ModalDialogType.APP);
@@ -211,7 +212,7 @@ public final class VoiceToolbarButtonControllerTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    sActivityTestRule
+                    mActivityTestRule
                             .getActivity()
                             .getModalDialogManager()
                             .dismissDialog(dialogModel, DialogDismissalCause.UNKNOWN);
@@ -236,6 +237,7 @@ public final class VoiceToolbarButtonControllerTest {
                                 withContentDescription(mButtonString)))
                 .perform(click());
 
-        verify(mVoiceRecognitionHandler).startVoiceRecognition(VoiceInteractionSource.TOOLBAR);
+        verify(mVoiceRecognitionHandler)
+                .startVoiceRecognition(eq(VoiceInteractionSource.TOOLBAR), any());
     }
 }

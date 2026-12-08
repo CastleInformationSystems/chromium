@@ -78,6 +78,7 @@ struct EnterpriseProfileCreationDialogParams {
   EnterpriseProfileCreationDialogParams(
       AccountInfo account_info,
       bool is_oidc_account,
+      bool user_already_signed_in,
       bool profile_creation_required_by_policy,
       bool show_link_data_option,
       SigninChoiceCallbackVariant process_user_choice_callback,
@@ -91,6 +92,11 @@ struct EnterpriseProfileCreationDialogParams {
 
   AccountInfo account_info;
   bool is_oidc_account;
+  bool user_already_signed_in;
+  // True if the user was already signed in before
+  // starting the sync flow. Used by UIs to decide whether the signin
+  // proposition value should be shown, and what state should the user be in if
+  // they cancel.
   bool profile_creation_required_by_policy;
   bool show_link_data_option;
   SigninChoiceCallbackVariant process_user_choice_callback;
@@ -120,7 +126,7 @@ base::TimeDelta GetMinorModeRestrictionsDeadline();
 // needed to better accomodate different locales' text heights.
 void SetInitializedModalHeight(Browser* browser,
                                content::WebUI* web_ui,
-                               const base::Value::List& args);
+                               const base::ListValue& args);
 
 #if !BUILDFLAG(IS_CHROMEOS)
 // Helps clear Profile info, mainly for managed accounts.

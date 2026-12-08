@@ -37,7 +37,6 @@
 #include "third_party/blink/renderer/core/dom/events/event_listener.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_state_observer.h"
 #include "third_party/blink/renderer/modules/modules_export.h"
-#include "third_party/blink/renderer/modules/webaudio/async_audio_decoder.h"
 #include "third_party/blink/renderer/modules/webaudio/audio_destination_node.h"
 #include "third_party/blink/renderer/modules/webaudio/deferred_task_handler.h"
 #include "third_party/blink/renderer/modules/webaudio/inspector_helper_mixin.h"
@@ -120,7 +119,11 @@ class MODULES_EXPORT BaseAudioContext
   float sampleRate() const { return destination_handler_->SampleRate(); }
   double currentTime() const { return destination_handler_->CurrentTime(); }
   AudioListener* listener() { return listener_.Get(); }
-  V8AudioContextState state() const;
+  // Virtual so AudioContext::state() can add UseCounters.
+  virtual V8AudioContextState state() const;
+  uint32_t renderQuantumSize() const {
+    return deferred_task_handler_->RenderQuantumFrames();
+  }
   AudioWorklet* audioWorklet() const;
   DEFINE_ATTRIBUTE_EVENT_LISTENER(statechange, kStatechange)
   AnalyserNode* createAnalyser(ExceptionState&);
@@ -204,6 +207,9 @@ class MODULES_EXPORT BaseAudioContext
   // does nothing useful because the context is closed.
   void WarnForConnectionIfContextClosed() const;
 
+  void SetAllocationFailed() { has_allocation_failed_ = true; }
+  bool HasAllocationFailed() const { return has_allocation_failed_; }
+
   // Return true if the destination is pulling on the audio graph.  Otherwise
   // return false.
   virtual bool IsPullingAudioGraph() const = 0;
@@ -213,9 +219,7 @@ class MODULES_EXPORT BaseAudioContext
   void HandleDecodeAudioData(AudioBuffer*,
                              ScriptPromiseResolver<AudioBuffer>*,
                              V8DecodeSuccessCallback*,
-                             V8DecodeErrorCallback*,
-                             ExceptionContext);
-
+                             V8DecodeErrorCallback*);
 
   virtual bool HasRealtimeConstraint() = 0;
 
@@ -328,9 +332,11 @@ class MODULES_EXPORT BaseAudioContext
   bool CheckExecutionContextAndThrowIfNecessary(ExceptionState&);
 
  protected:
-  enum ContextType { kRealtimeContext, kOfflineContext };
+  enum class ContextType { kRealtimeContext, kOfflineContext };
 
-  explicit BaseAudioContext(LocalDOMWindow*, enum ContextType);
+  explicit BaseAudioContext(LocalDOMWindow*,
+                            ContextType,
+                            uint32_t render_quantum_frames);
 
   void Initialize();
   virtual void Uninitialize();
@@ -404,10 +410,11 @@ class MODULES_EXPORT BaseAudioContext
   // thread. Cleared by the main thread task once it has run.
   bool has_posted_cleanup_task_ = false;
 
+  // Set to `true` if initial memory allocation for the context fails.
+  bool has_allocation_failed_ = false;
+
   // Graph locking.
   scoped_refptr<DeferredTaskHandler> deferred_task_handler_;
-
-  AsyncAudioDecoder audio_decoder_;
 
   // Vector of promises created by decodeAudioData.  This keeps the resolvers
   // alive until decodeAudioData finishes decoding and can tell the main thread

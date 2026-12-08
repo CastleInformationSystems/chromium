@@ -17,6 +17,7 @@
 #include "base/memory/ref_counted_memory.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/strings/string_view_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/timer/elapsed_timer.h"
@@ -173,8 +174,12 @@ void StartURLLoader(
   resource_response->parsed_headers = network::PopulateParsedHeaders(
       resource_response->headers.get(), request.url);
   resource_response->mime_type = source->source()->GetMimeType(request.url);
-  // TODO: fill all the time related field i.e. request_time response_time
-  // request_start response_start
+  auto now_time = base::Time::Now();
+  auto now_ticks = base::TimeTicks::Now();
+  resource_response->request_time = now_time;
+  resource_response->request_start = now_ticks;
+  resource_response->load_timing.request_start_time = now_time;
+  resource_response->load_timing.request_start = now_ticks;
 
   WebContents::Getter wc_getter;
 
@@ -276,9 +281,10 @@ class WebUIURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
       return;
     }
 
-    if (request.url.scheme() != scheme_) {
-      DVLOG(1) << "Bad scheme: " << request.url.scheme();
-      SCOPED_CRASH_KEY_STRING32("WebUI", "actual_scheme", request.url.scheme());
+    if (request.url.GetScheme() != scheme_) {
+      DVLOG(1) << "Bad scheme: " << request.url.GetScheme();
+      SCOPED_CRASH_KEY_STRING32("WebUI", "actual_scheme",
+                                request.url.GetScheme());
       SCOPED_CRASH_KEY_STRING32("WebUI", "expected_scheme", scheme_);
       SCOPED_CRASH_KEY_STRING64("WebUI", "requested_url", request.url.spec());
       SCOPED_CRASH_KEY_STRING64(
@@ -294,10 +300,10 @@ class WebUIURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
 
     CHECK(allowed_hosts_.empty() ||
           (request.url.has_host() &&
-           allowed_hosts_.find(request.url.host()) != allowed_hosts_.end()))
-        << "Incorrect host: " << request.url.host();
+           allowed_hosts_.find(request.url.GetHost()) != allowed_hosts_.end()))
+        << "Incorrect host: " << request.url.GetHost();
 
-    if (request.url.host_piece() == kChromeUIBlobInternalsHost) {
+    if (request.url.host() == kChromeUIBlobInternalsHost) {
       GetIOThreadTaskRunner({})->PostTask(
           FROM_HERE,
           base::BindOnce(
@@ -310,8 +316,8 @@ class WebUIURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
     // This path is entered on user-trigger navigations (e.g. from omnibox or
     // links) to chrome://network-error or chrome://dino. Actual network error
     // does not trigger this path.
-    if (request.url.host_piece() == kChromeUINetworkErrorHost ||
-        request.url.host_piece() == kChromeUIDinoHost) {
+    if (request.url.host() == kChromeUINetworkErrorHost ||
+        request.url.host() == kChromeUIDinoHost) {
       // Simulate a network error.
       StartNetworkErrorsURLLoader(request, std::move(client));
       // Logs WebUI usage. These WebUIs don't create a WebUI object.

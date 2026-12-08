@@ -16,6 +16,7 @@
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/trusted_vault/trusted_vault_encryption_keys_tab_helper.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -45,24 +46,6 @@ const char kGpmPasskeyResetSuccessUrl[] =
     "https://passwords.google.com/embedded/passkeys/reset/done";
 const char kGpmPasskeyResetFailUrl[] =
     "https://passwords.google.com/embedded/passkeys/reset/error";
-
-// The kdi parameter here was generated from the following protobuf:
-//
-// {
-//   operation: RETRIEVAL
-//   retrieval_inputs: {
-//     security_domain_name: "hw_protected"
-//   }
-// }
-//
-// And then converted to bytes with:
-//
-// % gqui --outfile=rawproto:/tmp/out.pb from textproto:/tmp/input \
-//       proto gaia_frontend.ClientDecryptableKeyDataInputs
-//
-// Then the contents of `/tmp/out.pb` need to be base64url-encoded to produce
-// the "kdi" parameter's value.
-const char kKdi[] = "CAESDgoMaHdfcHJvdGVjdGVk";
 
 GURL GetGpmResetPinUrl() {
   std::string command_line_url =
@@ -149,13 +132,13 @@ class PasskeyResetWebContentsObserver : public content::WebContentsObserver {
       return;
     }
     status_ = Status::kStarted;
-    if (url.path() == GURL(kGpmPasskeyResetSuccessUrl).path()) {
+    if (url.GetPath() == GURL(kGpmPasskeyResetSuccessUrl).GetPath()) {
       status_ = Status::kSuccess;
-    } else if (url.path() == GURL(kGpmPasskeyResetFailUrl).path()) {
+    } else if (url.GetPath() == GURL(kGpmPasskeyResetFailUrl).GetPath()) {
       status_ = Status::kFail;
     }
 
-    MaybeRunCallback(url.has_ref() ? url.ref() : "");
+    MaybeRunCallback(url.has_ref() ? url.GetRef() : "");
   }
 
   Status status() const { return status_; }
@@ -230,9 +213,8 @@ class AuthenticatorRequestWindow
 
     GURL url;
     switch (step_) {
-      case AuthenticatorRequestDialogModel::Step::kRecoverSecurityDomain:
-        url = GaiaUrls::GetInstance()->gaia_url().Resolve(
-            base::StrCat({"/encryption/unlock/desktop?kdi=", kKdi}));
+      case AuthenticatorRequestDialogModel::Step::kGPMRecoverSecurityDomain:
+        url = GaiaUrls::GetInstance()->signin_chrome_passkey_unlock_url();
         device::enclave::RecordEvent(device::enclave::Event::kRecoveryShown);
         webauthn::user_actions::RecordRecoveryShown(model_->request_type);
         passkey_reset_observer_ =
@@ -259,8 +241,22 @@ class AuthenticatorRequestWindow
     }
 
     content::NavigationController::LoadURLParams load_params(url);
-    web_contents->GetController().LoadURLWithParams(load_params);
+    base::WeakPtr<content::NavigationHandle> navigation_handle =
+        web_contents->GetController().LoadURLWithParams(load_params);
     web_contents_weak_ptr_ = web_contents->GetWeakPtr();
+
+    if (navigation_handle &&
+        step_ ==
+            AuthenticatorRequestDialogModel::Step::kGPMRecoverSecurityDomain) {
+      TrustedVaultEncryptionKeysTabHelper* encryption_keys_tab_helper =
+          TrustedVaultEncryptionKeysTabHelper::FromWebContents(
+              navigation_handle->GetWebContents());
+      if (encryption_keys_tab_helper) {
+        encryption_keys_tab_helper->SetUserActionTrigger(
+            trusted_vault::TrustedVaultUserActionTriggerForUMA::
+                kPasskeyBootstrappingFlow);
+      }
+    }
 
     browser->tab_strip_model()->AddWebContents(
         std::move(web_contents), /*index=*/0,
@@ -292,7 +288,7 @@ class AuthenticatorRequestWindow
     }
     if (model_->step() == step_) {
       webauthn::user_actions::RecordRecoveryCancelled();
-      model_->OnRecoverSecurityDomainClosed();
+      model_->OnGPMRecoverSecurityDomainClosed();
     }
   }
 
@@ -319,13 +315,13 @@ class AuthenticatorRequestWindow
 
   void OnHaveToken(std::string rapt) {
     if (model_) {
-      model_->OnReauthComplete(std::move(rapt));
+      model_->OnGPMReauthComplete(std::move(rapt));
     }
   }
 
   void OnPasskeysReset(bool success) {
     if (model_) {
-      model_->OnGpmPasskeysReset(success);
+      model_->OnGPMPasskeysReset(success);
     }
   }
 
@@ -346,5 +342,7 @@ void ShowAuthenticatorRequestWindow(content::WebContents* web_contents,
 
 bool IsAuthenticatorRequestWindowUrl(const GURL& url) {
   std::string kdi;
-  return net::GetValueForKeyInQuery(url, "kdi", &kdi) && kdi == kKdi;
+  return net::GetValueForKeyInQuery(url, "kdi", &kdi) &&
+         kdi == GaiaUrls::GetInstance()
+                    ->signin_chrome_passkey_unlock_kdi_parameter();
 }

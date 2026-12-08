@@ -19,6 +19,7 @@
 #include "base/location.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
@@ -39,6 +40,7 @@
 #include "content/services/auction_worklet/public/mojom/auction_shared_storage_host.mojom.h"
 #include "content/services/auction_worklet/public/mojom/auction_worklet_service.mojom.h"
 #include "content/services/auction_worklet/public/mojom/bidder_worklet.mojom.h"
+#include "content/services/auction_worklet/public/mojom/in_progress_auction_download.mojom.h"
 #include "content/services/auction_worklet/public/mojom/seller_worklet.mojom.h"
 #include "content/services/auction_worklet/public/mojom/trusted_signals_cache.mojom.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -318,6 +320,7 @@ class MockBidderWorklet : public auction_worklet::mojom::BidderWorklet {
       base::Time auction_start_time,
       const std::optional<blink::AdSize>& requested_ad_size,
       uint16_t multi_bid_limit,
+      uint64_t group_by_origin_id,
       uint64_t trace_id,
       mojo::PendingAssociatedRemote<auction_worklet::mojom::GenerateBidClient>
           generate_bid_client,
@@ -350,8 +353,7 @@ class MockBidderWorklet : public auction_worklet::mojom::BidderWorklet {
       const std::optional<std::string>&
           direct_from_seller_auction_signals_header_ad_slot,
       const std::string& seller_signals_json,
-      auction_worklet::mojom::KAnonymityBidMode kanon_mode,
-      bool bid_is_kanon,
+      auction_worklet::mojom::KAnonymityStatus kanon_status,
       const GURL& browser_signal_render_url,
       double browser_signal_bid,
       const std::optional<blink::AdCurrency>& browser_signal_bid_currency,
@@ -508,6 +510,8 @@ class MockSellerWorklet : public auction_worklet::mojom::SellerWorklet {
       bool browser_signal_for_debugging_only_in_cooldown_or_lockout,
       bool browser_signal_for_debugging_only_sampling,
       const std::optional<base::TimeDelta> seller_timeout,
+      uint64_t group_by_origin_id,
+      bool allow_group_by_origin_mode,
       uint64_t trace_id,
       const url::Origin& bidder_joining_origin,
       mojo::PendingRemote<auction_worklet::mojom::ScoreAdClient>
@@ -701,8 +705,8 @@ class MockAuctionProcessManager
           pending_url_loader_factory,
       mojo::PendingRemote<auction_worklet::mojom::AuctionNetworkEventsHandler>
           auction_network_events_handler,
-      const GURL& script_source_url,
-      const std::optional<GURL>& bidding_wasm_helper_url,
+      auction_worklet::mojom::InProgressAuctionDownloadPtr script_load,
+      auction_worklet::mojom::InProgressAuctionDownloadPtr wasm_load,
       const std::optional<GURL>& trusted_bidding_signals_url,
       const std::string& trusted_bidding_signals_slot_size_param,
       const url::Origin& top_window_origin,
@@ -716,13 +720,13 @@ class MockAuctionProcessManager
     EXPECT_EQ(receiver_set_.current_context().worklet_type,
               AuctionProcessManager::WorkletType::kBidder);
     EXPECT_EQ(receiver_set_.current_context().origin,
-              url::Origin::Create(script_source_url));
+              url::Origin::Create(script_load->url));
 
     bidder_worklet_ = std::make_unique<MockBidderWorklet>(
         std::move(bidder_worklet_receiver),
-        std::move(pending_url_loader_factory), script_source_url,
-        bidding_wasm_helper_url, trusted_bidding_signals_url, top_window_origin,
-        std::move(public_key),
+        std::move(pending_url_loader_factory), std::move(script_load->url),
+        (wasm_load ? std::move(wasm_load->url) : std::optional<GURL>()),
+        trusted_bidding_signals_url, top_window_origin, std::move(public_key),
         enable_bidder_worklet_dtor_pending_signals_check_);
 
     if (bidder_worklet_run_loop_) {
@@ -741,7 +745,7 @@ class MockAuctionProcessManager
           pending_url_loader_factory,
       mojo::PendingRemote<auction_worklet::mojom::AuctionNetworkEventsHandler>
           auction_network_events_handler,
-      const GURL& script_source_url,
+      auction_worklet::mojom::InProgressAuctionDownloadPtr script_load,
       const std::optional<GURL>& trusted_scoring_signals_url,
       const url::Origin& top_window_origin,
       auction_worklet::mojom::AuctionWorkletPermissionsPolicyStatePtr
@@ -765,11 +769,11 @@ class MockAuctionProcessManager
     EXPECT_EQ(receiver_set_.current_context().worklet_type,
               AuctionProcessManager::WorkletType::kSeller);
     EXPECT_EQ(receiver_set_.current_context().origin,
-              url::Origin::Create(script_source_url));
+              url::Origin::Create(script_load->url));
 
     seller_worklet_ = std::make_unique<MockSellerWorklet>(
         std::move(seller_worklet_receiver),
-        std::move(pending_url_loader_factory), script_source_url,
+        std::move(pending_url_loader_factory), std::move(script_load->url),
         trusted_scoring_signals_url, top_window_origin, std::move(public_key));
 
     if (seller_worklet_run_loop_) {
@@ -950,10 +954,7 @@ class AuctionWorkletManagerTest : public RenderViewHostTestHarness,
   network::mojom::ClientSecurityStatePtr GetClientSecurityState() override {
     return network::mojom::ClientSecurityState::New();
   }
-  std::optional<std::string> GetCookieDeprecationLabel() override {
-    return std::nullopt;
-  }
-  void GetBiddingAndAuctionServerKey(
+  void GetTrustedKeyValueServerKey(
       const url::Origin& scope_origin,
       const std::optional<url::Origin>& coordinator,
       base::OnceCallback<void(base::expected<BiddingAndAuctionServerKey,
@@ -1010,7 +1011,8 @@ TEST_F(AuctionWorkletManagerTest, SingleBidderWorklet) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(), handle,
+      /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available.Wait());
   EXPECT_TRUE(handle->GetBidderWorklet());
@@ -1176,7 +1178,8 @@ TEST_F(AuctionWorkletManagerTest,
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(), handle,
+      /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available.Wait());
   EXPECT_TRUE(handle->GetBidderWorklet());
@@ -1239,8 +1242,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletAsync) {
         /*experiment_group_id=*/std::nullopt,
         /*trusted_bidding_signals_slot_size_param=*/"",
         /*trusted_bidding_signals_coordinator=*/std::nullopt,
-        worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(),
-        handle,
+        /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+        NeverInvokedFatalErrorCallback(), handle,
         auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
     ASSERT_TRUE(worklet_available.Wait());
     EXPECT_TRUE(handle->GetBidderWorklet());
@@ -1276,8 +1279,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletAsync) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available2.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle,
+      /*contextual_data=*/std::nullopt, worklet_available2.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   EXPECT_EQ(AuctionProcessManager::kMaxBidderProcesses,
             auction_process_manager_->GetBidderProcessCountForTesting());
@@ -1409,8 +1412,8 @@ TEST_F(AuctionWorkletManagerTest, ReuseBidderWorklet) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available1.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle1,
+      /*contextual_data=*/std::nullopt, worklet_available1.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle1,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available1.Wait());
   EXPECT_TRUE(handle1->GetBidderWorklet());
@@ -1437,8 +1440,8 @@ TEST_F(AuctionWorkletManagerTest, ReuseBidderWorklet) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available2.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle2,
+      /*contextual_data=*/std::nullopt, worklet_available2.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle2,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available2.Wait());
   EXPECT_EQ(handle1->GetBidderWorklet(), handle2->GetBidderWorklet());
@@ -1469,8 +1472,8 @@ TEST_F(AuctionWorkletManagerTest, ReuseBidderWorklet) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available3.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle3,
+      /*contextual_data=*/std::nullopt, worklet_available3.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle3,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available3.Wait());
   EXPECT_EQ(handle2->GetBidderWorklet(), handle3->GetBidderWorklet());
@@ -1499,8 +1502,8 @@ TEST_F(AuctionWorkletManagerTest, ReuseBidderWorklet) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available4.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle4,
+      /*contextual_data=*/std::nullopt, worklet_available4.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle4,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available4.Wait());
   EXPECT_TRUE(handle4->GetBidderWorklet());
@@ -1644,8 +1647,8 @@ TEST_F(AuctionWorkletManagerTest, DifferentBidderWorklets) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available1.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle1,
+      /*contextual_data=*/std::nullopt, worklet_available1.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle1,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available1.Wait());
   EXPECT_TRUE(handle1->GetBidderWorklet());
@@ -1672,8 +1675,8 @@ TEST_F(AuctionWorkletManagerTest, DifferentBidderWorklets) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available2.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle2,
+      /*contextual_data=*/std::nullopt, worklet_available2.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle2,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available2.Wait());
   EXPECT_TRUE(handle1->GetBidderWorklet());
@@ -1700,8 +1703,8 @@ TEST_F(AuctionWorkletManagerTest, DifferentBidderWorklets) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available3.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle3,
+      /*contextual_data=*/std::nullopt, worklet_available3.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle3,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available3.Wait());
   EXPECT_TRUE(handle3->GetBidderWorklet());
@@ -1729,9 +1732,10 @@ TEST_F(AuctionWorkletManagerTest, DifferentBidderWorklets) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available4.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle4,
+      /*contextual_data=*/std::nullopt, worklet_available4.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle4,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
+  ASSERT_TRUE(worklet_available4.Wait());
   EXPECT_TRUE(handle4->GetBidderWorklet());
   EXPECT_NE(handle1->GetBidderWorklet(), handle4->GetBidderWorklet());
   EXPECT_NE(handle2->GetBidderWorklet(), handle4->GetBidderWorklet());
@@ -1760,8 +1764,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletExperimentIDs) {
       /*needs_cors_for_additional_bid=*/false, kExperiment1,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available1.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle1,
+      /*contextual_data=*/std::nullopt, worklet_available1.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle1,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available1.Wait());
   EXPECT_TRUE(handle1->GetBidderWorklet());
@@ -1777,8 +1781,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletExperimentIDs) {
       /*needs_cors_for_additional_bid=*/false, kExperiment2,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available2.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle2,
+      /*contextual_data=*/std::nullopt, worklet_available2.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle2,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available2.Wait());
   EXPECT_TRUE(handle2->GetBidderWorklet());
@@ -1794,8 +1798,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletExperimentIDs) {
       /*needs_cors_for_additional_bid=*/false, kExperiment1,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available3.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle3,
+      /*contextual_data=*/std::nullopt, worklet_available3.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle3,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available3.Wait());
   EXPECT_TRUE(handle3->GetBidderWorklet());
@@ -1814,8 +1818,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletExperimentIDs) {
       /*needs_cors_for_additional_bid=*/false, kExperiment1,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available4.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle4,
+      /*contextual_data=*/std::nullopt, worklet_available4.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle4,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available4.Wait());
   EXPECT_TRUE(handle4->GetBidderWorklet());
@@ -1834,8 +1838,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletExperimentIDs) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available5.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle5,
+      /*contextual_data=*/std::nullopt, worklet_available5.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle5,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available5.Wait());
   EXPECT_TRUE(handle5->GetBidderWorklet());
@@ -1854,8 +1858,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletCORSForAdditionalBid) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available1.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle1,
+      /*contextual_data=*/std::nullopt, worklet_available1.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle1,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available1.Wait());
   EXPECT_TRUE(handle1->GetBidderWorklet());
@@ -1872,8 +1876,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletCORSForAdditionalBid) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available2.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle2,
+      /*contextual_data=*/std::nullopt, worklet_available2.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle2,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available2.Wait());
   EXPECT_TRUE(handle2->GetBidderWorklet());
@@ -2135,7 +2139,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletLoadError) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available.GetCallback(), load_error_helper.Callback(), handle,
+      /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+      load_error_helper.Callback(), handle,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available.Wait());
   EXPECT_TRUE(handle->GetBidderWorklet());
@@ -2167,8 +2172,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletLoadError) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available2.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle2,
+      /*contextual_data=*/std::nullopt, worklet_available2.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle2,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available2.Wait());
   EXPECT_TRUE(handle2->GetBidderWorklet());
@@ -2202,6 +2207,7 @@ TEST_F(AuctionWorkletManagerTest, LoadErrorWithoutProcessAssigned) {
         /*experiment_group_id=*/std::nullopt,
         /*trusted_bidding_signals_slot_size_param=*/"",
         /*trusted_bidding_signals_coordinator=*/std::nullopt,
+        /*contextual_data=*/std::nullopt,
         base::BindOnce(
             [](size_t* success_callbacks_ptr, size_t worklet_index) {
               // Successes must be invoked in order, starting from the one for
@@ -2250,6 +2256,7 @@ TEST_F(AuctionWorkletManagerTest, LoadSuccessOrder) {
         /*experiment_group_id=*/std::nullopt,
         /*trusted_bidding_signals_slot_size_param=*/"",
         /*trusted_bidding_signals_coordinator=*/std::nullopt,
+        /*contextual_data=*/std::nullopt,
         base::BindOnce(
             [](size_t* success_callbacks_ptr, size_t limit,
                base::RunLoop* run_loop, size_t worklet_index) {
@@ -2392,7 +2399,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletCrash) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available.GetCallback(), load_error_helper.Callback(), handle,
+      /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+      load_error_helper.Callback(), handle,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available.Wait());
   EXPECT_TRUE(handle->GetBidderWorklet());
@@ -2426,8 +2434,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletCrash) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available2.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle2,
+      /*contextual_data=*/std::nullopt, worklet_available2.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle2,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available2.Wait());
   EXPECT_TRUE(handle2->GetBidderWorklet());
@@ -2506,7 +2514,7 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletDeleteOnError) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available.GetCallback(),
+      /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
       base::BindLambdaForTesting(
           [&](AuctionWorkletManager::FatalErrorType fatal_error_type,
               const std::vector<std::string>& errors) {
@@ -2551,6 +2559,7 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletDeleteOnSuccess) {
         /*experiment_group_id=*/std::nullopt,
         /*trusted_bidding_signals_slot_size_param=*/"",
         /*trusted_bidding_signals_coordinator=*/std::nullopt,
+        /*contextual_data=*/std::nullopt,
         base::BindOnce(
             [](int worklet_index, int* worklets_received_ptr,
                std::vector<std::unique_ptr<
@@ -2640,7 +2649,8 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletUrlRequestProtection) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(), handle,
+      /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available.Wait());
   EXPECT_TRUE(handle->GetBidderWorklet());
@@ -2661,6 +2671,12 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletUrlRequestProtection) {
        "application/json"},
   });
 
+  // kDecisionLogicUrl and kWasmURL were already requested in
+  // RequestBidderWorklet.
+  size_t kRequestsStartedWithWorklet = 2;
+  ASSERT_EQ(kRequestsStartedWithWorklet,
+            url_loader_factory_.pending_requests()->size());
+
   for (size_t i = 0; i < std::size(kAllowedUrls); ++i) {
     network::ResourceRequest request;
     request.url = kAllowedUrls[i].url;
@@ -2674,9 +2690,12 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletUrlRequestProtection) {
         net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
     bidder_worklet->url_loader_factory().FlushForTesting();
     EXPECT_TRUE(bidder_worklet->url_loader_factory().is_connected());
-    ASSERT_EQ(i + 1, url_loader_factory_.pending_requests()->size());
+    ASSERT_EQ(i + kRequestsStartedWithWorklet + 1,
+              url_loader_factory_.pending_requests()->size());
     EXPECT_EQ(kAllowedUrls[i].url,
-              (*url_loader_factory_.pending_requests())[i].request.url);
+              (*url_loader_factory_
+                    .pending_requests())[i + kRequestsStartedWithWorklet]
+                  .request.url);
   }
 
   // Other URLs should be rejected.
@@ -2692,36 +2711,9 @@ TEST_F(AuctionWorkletManagerTest, BidderWorkletUrlRequestProtection) {
       net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
   bidder_worklet->url_loader_factory().FlushForTesting();
   EXPECT_FALSE(bidder_worklet->url_loader_factory().is_connected());
-  EXPECT_EQ(std::size(kAllowedUrls),
+  EXPECT_EQ(std::size(kAllowedUrls) + kRequestsStartedWithWorklet,
             url_loader_factory_.pending_requests()->size());
   EXPECT_EQ("Unexpected request", TakeBadMessage());
-}
-
-// Test a bidder worklet can be correctly requested with a valid coordinator
-// when `kFledgeTrustedSignalsKVv2Support` is disabled. It depends on
-// `GetBiddingAndAuctionServerKey()` to cause a crash if it is called
-// unexpectedly.
-TEST_F(AuctionWorkletManagerTest, BidderWorkletWithKVv2FeatureDisabled) {
-  std::unique_ptr<AuctionWorkletManager::WorkletHandle> handle;
-  base::test::TestFuture<void> worklet_available;
-
-  auction_worklet_manager_->RequestBidderWorklet(
-      kAuction1, kDecisionLogicUrl, kWasmUrl, kTrustedSignalsUrl,
-      /*needs_cors_for_additional_bid=*/false,
-      /*experiment_group_id=*/std::nullopt,
-      /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_bidding_signals_coordinator=*/
-      url::Origin::Create(GURL("https://origin.test/")),
-      worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(), handle,
-      auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
-
-  ASSERT_TRUE(worklet_available.Wait());
-  EXPECT_TRUE(handle->GetBidderWorklet());
-  std::unique_ptr<MockBidderWorklet> bidder_worklet =
-      auction_process_manager_->WaitForBidderWorklet();
-  EXPECT_EQ(kDecisionLogicUrl, bidder_worklet->script_source_url());
-  EXPECT_EQ(kTrustedSignalsUrl, bidder_worklet->trusted_bidding_signals_url());
-  EXPECT_TRUE(!bidder_worklet->public_key());
 }
 
 // Minimal test that seller worklets' AuctionURLLoaderFactoryProxies are
@@ -2758,6 +2750,11 @@ TEST_F(AuctionWorkletManagerTest, SellerWorkletUrlRequestProtection) {
        "application/json"},
   });
 
+  // kDecisionLogicUrl was already requested in RequestBidderWorklet.
+  size_t kRequestsStartedWithWorklet = 1;
+  ASSERT_EQ(kRequestsStartedWithWorklet,
+            url_loader_factory_.pending_requests()->size());
+
   for (size_t i = 0; i < std::size(kAllowedUrls); ++i) {
     network::ResourceRequest request;
     request.url = kAllowedUrls[i].url;
@@ -2771,9 +2768,12 @@ TEST_F(AuctionWorkletManagerTest, SellerWorkletUrlRequestProtection) {
         net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
     seller_worklet->url_loader_factory().FlushForTesting();
     EXPECT_TRUE(seller_worklet->url_loader_factory().is_connected());
-    ASSERT_EQ(i + 1, url_loader_factory_.pending_requests()->size());
+    ASSERT_EQ(i + kRequestsStartedWithWorklet + 1,
+              url_loader_factory_.pending_requests()->size());
     EXPECT_EQ(kAllowedUrls[i].url,
-              (*url_loader_factory_.pending_requests())[i].request.url);
+              (*url_loader_factory_
+                    .pending_requests())[i + kRequestsStartedWithWorklet]
+                  .request.url);
   }
 
   // Other URLs should be rejected.
@@ -2789,35 +2789,9 @@ TEST_F(AuctionWorkletManagerTest, SellerWorkletUrlRequestProtection) {
       net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
   seller_worklet->url_loader_factory().FlushForTesting();
   EXPECT_FALSE(seller_worklet->url_loader_factory().is_connected());
-  EXPECT_EQ(std::size(kAllowedUrls),
+  EXPECT_EQ(std::size(kAllowedUrls) + 1,
             url_loader_factory_.pending_requests()->size());
   EXPECT_EQ("Unexpected request", TakeBadMessage());
-}
-
-// Test a seller worklet can be correctly requested with a valid coordinator
-// when `kFledgeTrustedSignalsKVv2Support` is disabled. It depends on
-// `GetBiddingAndAuctionServerKey()` to cause a crash if it is called
-// unexpectedly.
-TEST_F(AuctionWorkletManagerTest, SellerWorkletWithKVv2FeatureDisabled) {
-  SellerWorkletHelper seller_helper;
-
-  auction_worklet_manager_->RequestSellerWorklet(
-      kAuction1, kDecisionLogicUrl, kTrustedSignalsUrl,
-      /*experiment_group_id=*/std::nullopt,
-      /*trusted_scoring_signals_coordinator=*/
-      url::Origin::Create(GURL("https://origin.test/")),
-      /*send_creative_scanning_metadata=*/std::nullopt,
-      seller_helper.ProcessAssignedCallback(),
-      seller_helper.WorkletAvailableCallback(),
-      NeverInvokedFatalErrorCallback(), seller_helper.handle(),
-      auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
-
-  seller_helper.WaitForWorklet();
-  EXPECT_TRUE(seller_helper.handle()->GetSellerWorklet());
-  std::unique_ptr<MockSellerWorklet> seller_worklet =
-      auction_process_manager_->WaitForSellerWorklet();
-  EXPECT_EQ(kDecisionLogicUrl, seller_worklet->script_source_url());
-  EXPECT_EQ(kTrustedSignalsUrl, seller_worklet->trusted_scoring_signals_url());
 }
 
 TEST(WorkletKeyTest, HashConsistentForEqualKeys) {
@@ -2829,7 +2803,9 @@ TEST(WorkletKeyTest, HashConsistentForEqualKeys) {
       /*needs_cors_for_additional_bid=*/
       false, /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -2839,7 +2815,9 @@ TEST(WorkletKeyTest, HashConsistentForEqualKeys) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_FALSE(key1 < key2);
   EXPECT_FALSE(key2 < key1);
@@ -2855,7 +2833,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentType) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kSeller,
@@ -2865,7 +2845,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentType) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -2880,7 +2862,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentScriptUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -2890,7 +2874,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentScriptUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -2905,7 +2891,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentWasmUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -2915,7 +2903,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentWasmUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -2930,7 +2920,9 @@ TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptWasmUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -2939,7 +2931,9 @@ TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptWasmUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -2954,7 +2948,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentSignalsUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -2964,7 +2960,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentSignalsUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -2979,7 +2977,9 @@ TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptSignalsUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -2988,7 +2988,9 @@ TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptSignalsUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -3003,7 +3005,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentExperiment) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -3013,7 +3017,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentExperiment) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x48u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -3028,7 +3034,9 @@ TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptExperiment) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -3038,7 +3046,9 @@ TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptExperiment) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -3053,7 +3063,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentCORSForAdditionalBid) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -3063,7 +3075,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentCORSForAdditionalBid) {
       /*needs_cors_for_additional_bid=*/true,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -3077,7 +3091,9 @@ TEST(WorkletKeyTest, HashIsSameForDifferentSlotSizeParamWhenNoSignalsUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -3086,7 +3102,9 @@ TEST(WorkletKeyTest, HashIsSameForDifferentSlotSizeParamWhenNoSignalsUrl) {
       /*needs_cors_for_additional_bid=*/true,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"foo=bar",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -3101,7 +3119,9 @@ TEST(WorkletKeyTest, HashIsDifferentForDifferentSlotSizeParamWithSignalsUrl) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -3111,7 +3131,9 @@ TEST(WorkletKeyTest, HashIsDifferentForDifferentSlotSizeParamWithSignalsUrl) {
       /*needs_cors_for_additional_bid=*/true,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"foo=bar",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -3126,7 +3148,8 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentCoordinator) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      url::Origin::Create(GURL("https://foo.test")));
+      url::Origin::Create(GURL("https://foo.test")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -3136,7 +3159,8 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithDifferentCoordinator) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      url::Origin::Create(GURL("https://bar.test")));
+      url::Origin::Create(GURL("https://bar.test")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -3151,7 +3175,8 @@ TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptCoordinator) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      url::Origin::Create(GURL("https://foo.test")));
+      url::Origin::Create(GURL("https://foo.test")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -3161,7 +3186,8 @@ TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptCoordinator) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/std::nullopt,
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -3176,7 +3202,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithCreativeScanning) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/true, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -3186,7 +3214,9 @@ TEST(WorkletKeyTest, HashIsDifferentForKeysWithCreativeScanning) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/false, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -3201,7 +3231,9 @@ TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptCreativeScanning) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/true, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   AuctionWorkletManager::WorkletKey key2(
       AuctionWorkletManager::WorkletType::kBidder,
@@ -3211,7 +3243,67 @@ TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptCreativeScanning) {
       /*needs_cors_for_additional_bid=*/false,
       /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
       /*trusted_bidding_signals_slot_size_param=*/"",
-      /*trusted_signals_coordinator=*/std::nullopt);
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
+
+  EXPECT_TRUE(key1 < key2 || key2 < key1);
+  EXPECT_NE(key1.GetHash(), key2.GetHash());
+}
+
+TEST(WorkletKeyTest, HashIsDifferentForKeysWithContexualData) {
+  AuctionWorkletManager::WorkletKey key1(
+      AuctionWorkletManager::WorkletType::kBidder,
+      GURL("https://example.test/script_url"),
+      GURL("https://example.test/wasm_url"),
+      GURL("https://example.test/signals_url"),
+      /*needs_cors_for_additional_bid=*/false,
+      /*send_creative_scanning_metadata=*/false, 0x85u,
+      /*trusted_bidding_signals_slot_size_param=*/"",
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"buyer_signals");
+
+  AuctionWorkletManager::WorkletKey key2(
+      AuctionWorkletManager::WorkletType::kBidder,
+      GURL("https://example.test/script_url"),
+      GURL("https://example.test/wasm_url"),
+      GURL("https://example.test/signals_url"),
+      /*needs_cors_for_additional_bid=*/false,
+      /*send_creative_scanning_metadata=*/false, 0x85u,
+      /*trusted_bidding_signals_slot_size_param=*/"",
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"seller_signals");
+
+  EXPECT_TRUE(key1 < key2 || key2 < key1);
+  EXPECT_NE(key1.GetHash(), key2.GetHash());
+}
+
+TEST(WorkletKeyTest, HashIsDifferentWhenGivenNullOptContextualData) {
+  AuctionWorkletManager::WorkletKey key1(
+      AuctionWorkletManager::WorkletType::kBidder,
+      GURL("https://example.test/script_url"),
+      GURL("https://example.test/wasm_url"),
+      GURL("https://example.test/signals_url"),
+      /*needs_cors_for_additional_bid=*/false,
+      /*send_creative_scanning_metadata=*/true, 0x85u,
+      /*trusted_bidding_signals_slot_size_param=*/"",
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/std::nullopt);
+
+  AuctionWorkletManager::WorkletKey key2(
+      AuctionWorkletManager::WorkletType::kBidder,
+      GURL("https://example.test/script_url"),
+      GURL("https://example.test/wasm_url"),
+      GURL("https://example.test/signals_url"),
+      /*needs_cors_for_additional_bid=*/false,
+      /*send_creative_scanning_metadata=*/std::nullopt, 0x85u,
+      /*trusted_bidding_signals_slot_size_param=*/"",
+      /*trusted_signals_coordinator=*/
+      url::Origin::Create(GURL("https://example.test/coordinator")),
+      /*contextual_data=*/"tkv_signals");
 
   EXPECT_TRUE(key1 < key2 || key2 < key1);
   EXPECT_NE(key1.GetHash(), key2.GetHash());
@@ -3229,7 +3321,8 @@ TEST_F(AuctionWorkletManagerTest,
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(), handle,
+      /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available.Wait());
   EXPECT_TRUE(handle->GetBidderWorklet());
@@ -3254,7 +3347,7 @@ class AuctionWorkletManagerKVv2Test : public AuctionWorkletManagerTest {
 
   ~AuctionWorkletManagerKVv2Test() override { DCHECK(!fetch_key_callback_); }
 
-  void GetBiddingAndAuctionServerKey(
+  void GetTrustedKeyValueServerKey(
       const url::Origin& scope_origin,
       const std::optional<url::Origin>& coordinator,
       base::OnceCallback<void(base::expected<BiddingAndAuctionServerKey,
@@ -3298,8 +3391,8 @@ TEST_F(AuctionWorkletManagerKVv2Test,
         /*needs_cors_for_additional_bid=*/false,
         /*experiment_group_id=*/std::nullopt,
         /*trusted_bidding_signals_slot_size_param=*/"", coordinator_,
-        worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(),
-        handle,
+        /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+        NeverInvokedFatalErrorCallback(), handle,
         auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
 
     ASSERT_TRUE(worklet_available.Wait());
@@ -3331,8 +3424,8 @@ TEST_F(AuctionWorkletManagerKVv2Test,
         /*needs_cors_for_additional_bid=*/false,
         /*experiment_group_id=*/std::nullopt,
         /*trusted_bidding_signals_slot_size_param=*/"", coordinator_,
-        worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(),
-        handle,
+        /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+        NeverInvokedFatalErrorCallback(), handle,
         auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
     std::move(fetch_key_callback_).Run(key_);
     auction_process_manager_->CallOnLaunchedWithPidForAllHandles();
@@ -3366,8 +3459,8 @@ TEST_F(AuctionWorkletManagerKVv2Test,
         /*needs_cors_for_additional_bid=*/false,
         /*experiment_group_id=*/std::nullopt,
         /*trusted_bidding_signals_slot_size_param=*/"", coordinator_,
-        worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(),
-        handle,
+        /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+        NeverInvokedFatalErrorCallback(), handle,
         auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
     auction_process_manager_->CallOnLaunchedWithPidForAllHandles();
     std::move(fetch_key_callback_).Run(key_);
@@ -3396,8 +3489,8 @@ TEST_F(AuctionWorkletManagerKVv2Test,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/
       url::Origin::Create(GURL("https://a.test/")),
-      worklet_available1.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle1,
+      /*contextual_data=*/std::nullopt, worklet_available1.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle1,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available1.Wait());
   EXPECT_TRUE(handle1->GetBidderWorklet());
@@ -3423,8 +3516,8 @@ TEST_F(AuctionWorkletManagerKVv2Test,
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       url::Origin::Create(GURL("https://b.test/")),
-      worklet_available2.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle2,
+      /*contextual_data=*/std::nullopt, worklet_available2.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle2,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available2.Wait());
   EXPECT_TRUE(handle1->GetBidderWorklet());
@@ -3451,8 +3544,8 @@ TEST_F(AuctionWorkletManagerKVv2Test, ReuseBidderWorklet) {
       /*needs_cors_for_additional_bid=*/false,
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"", coordinator_,
-      worklet_available1.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle1,
+      /*contextual_data=*/std::nullopt, worklet_available1.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle1,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
 
   ASSERT_TRUE(worklet_available1.Wait());
@@ -3479,8 +3572,8 @@ TEST_F(AuctionWorkletManagerKVv2Test, ReuseBidderWorklet) {
       /*needs_cors_for_additional_bid=*/false,
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"", coordinator_,
-      worklet_available2.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle2,
+      /*contextual_data=*/std::nullopt, worklet_available2.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle2,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
 
   ASSERT_TRUE(worklet_available2.Wait());
@@ -3511,8 +3604,8 @@ TEST_F(AuctionWorkletManagerKVv2Test, ReuseBidderWorklet) {
       /*needs_cors_for_additional_bid=*/false,
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"", coordinator_,
-      worklet_available3.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle3,
+      /*contextual_data=*/std::nullopt, worklet_available3.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle3,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
 
   ASSERT_TRUE(worklet_available3.Wait());
@@ -3541,8 +3634,8 @@ TEST_F(AuctionWorkletManagerKVv2Test, ReuseBidderWorklet) {
       /*needs_cors_for_additional_bid=*/false,
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"", coordinator_,
-      worklet_available4.GetCallback(), NeverInvokedFatalErrorCallback(),
-      handle4,
+      /*contextual_data=*/std::nullopt, worklet_available4.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle4,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(worklet_available4.Wait());
   EXPECT_TRUE(handle4->GetBidderWorklet());
@@ -3570,7 +3663,8 @@ TEST_F(AuctionWorkletManagerKVv2Test, BidderWorkletWithoutCoordinator) {
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"",
       /*trusted_bidding_signals_coordinator=*/std::nullopt,
-      worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(), handle,
+      /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
 
   ASSERT_TRUE(worklet_available.Wait());
@@ -3897,8 +3991,8 @@ TEST_F(AuctionWorkletManagerKVv2Test, KVv2SignalsCacheEnabled) {
       /*needs_cors_for_additional_bid=*/false,
       /*experiment_group_id=*/std::nullopt,
       /*trusted_bidding_signals_slot_size_param=*/"", coordinator_,
-      bidder_worklet_available.GetCallback(), NeverInvokedFatalErrorCallback(),
-      bidder_handle,
+      /*contextual_data=*/std::nullopt, bidder_worklet_available.GetCallback(),
+      NeverInvokedFatalErrorCallback(), bidder_handle,
       auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
   ASSERT_TRUE(bidder_worklet_available.Wait());
   EXPECT_TRUE(bidder_handle->GetBidderWorklet());
@@ -4160,6 +4254,75 @@ TEST_F(AuctionWorkletManagerKVv2Test, ProcessAssignedReentrancy) {
     // Destroy the seller worklet.
     auction_process_manager_->WaitForSellerWorklet();
   }
+}
+
+class AuctionWorkletManagerKVv2DisableTest : public AuctionWorkletManagerTest {
+ public:
+  AuctionWorkletManagerKVv2DisableTest() {
+    feature_list_.InitWithFeatures(
+        /*enabled_features=*/{},
+        /*disabled_features=*/
+        {blink::features::kFledgeTrustedSignalsKVv2Support});
+  }
+
+ protected:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Test a bidder worklet can be correctly requested with a valid coordinator
+// when `kFledgeTrustedSignalsKVv2Support` is disabled. It depends on
+// `GetBiddingAndAuctionServerKey()` to cause a crash if it is called
+// unexpectedly.
+TEST_F(AuctionWorkletManagerKVv2DisableTest,
+       BidderWorkletWithKVv2FeatureDisabled) {
+  std::unique_ptr<AuctionWorkletManager::WorkletHandle> handle;
+  base::test::TestFuture<void> worklet_available;
+
+  auction_worklet_manager_->RequestBidderWorklet(
+      kAuction1, kDecisionLogicUrl, kWasmUrl, kTrustedSignalsUrl,
+      /*needs_cors_for_additional_bid=*/false,
+      /*experiment_group_id=*/std::nullopt,
+      /*trusted_bidding_signals_slot_size_param=*/"",
+      /*trusted_bidding_signals_coordinator=*/
+      url::Origin::Create(GURL("https://origin.test/")),
+      /*contextual_data=*/std::nullopt, worklet_available.GetCallback(),
+      NeverInvokedFatalErrorCallback(), handle,
+      auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
+
+  ASSERT_TRUE(worklet_available.Wait());
+  EXPECT_TRUE(handle->GetBidderWorklet());
+  std::unique_ptr<MockBidderWorklet> bidder_worklet =
+      auction_process_manager_->WaitForBidderWorklet();
+  EXPECT_EQ(kDecisionLogicUrl, bidder_worklet->script_source_url());
+  EXPECT_EQ(kTrustedSignalsUrl, bidder_worklet->trusted_bidding_signals_url());
+  EXPECT_TRUE(!bidder_worklet->public_key());
+}
+
+// Test a seller worklet can be correctly requested with a valid coordinator
+// when `kFledgeTrustedSignalsKVv2Support` is disabled. It depends on
+// `GetBiddingAndAuctionServerKey()` to cause a crash if it is called
+// unexpectedly.
+TEST_F(AuctionWorkletManagerKVv2DisableTest,
+       SellerWorkletWithKVv2FeatureDisabled) {
+  SellerWorkletHelper seller_helper;
+
+  auction_worklet_manager_->RequestSellerWorklet(
+      kAuction1, kDecisionLogicUrl, kTrustedSignalsUrl,
+      /*experiment_group_id=*/std::nullopt,
+      /*trusted_scoring_signals_coordinator=*/
+      url::Origin::Create(GURL("https://origin.test/")),
+      /*send_creative_scanning_metadata=*/std::nullopt,
+      seller_helper.ProcessAssignedCallback(),
+      seller_helper.WorkletAvailableCallback(),
+      NeverInvokedFatalErrorCallback(), seller_helper.handle(),
+      auction_metrics_recorder_manager_->CreateAuctionMetricsRecorder());
+
+  seller_helper.WaitForWorklet();
+  EXPECT_TRUE(seller_helper.handle()->GetSellerWorklet());
+  std::unique_ptr<MockSellerWorklet> seller_worklet =
+      auction_process_manager_->WaitForSellerWorklet();
+  EXPECT_EQ(kDecisionLogicUrl, seller_worklet->script_source_url());
+  EXPECT_EQ(kTrustedSignalsUrl, seller_worklet->trusted_scoring_signals_url());
 }
 
 }  // namespace

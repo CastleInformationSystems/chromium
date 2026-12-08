@@ -23,9 +23,7 @@ class ViewTransitionTypeIterationSource
     ViewTransitionTypeSet::IterationSource::Trace(visitor);
   }
 
-  bool FetchNextItem(ScriptState*,
-                     String& out_value,
-                     ExceptionState&) override {
+  bool FetchNextItem(ScriptState*, String& out_value) override {
     if (index_ >= types_->size()) {
       return false;
     }
@@ -48,7 +46,7 @@ class ViewTransitionTypeIterationSource
 
 bool ViewTransitionTypeSet::IsValidType(const String& value) {
   String lower = value.LowerASCII();
-  return lower != "none" && !lower.StartsWith("-ua-");
+  return lower != "none" && !lower.starts_with("-ua-");
 }
 
 ViewTransitionTypeSet::ViewTransitionTypeSet(
@@ -92,8 +90,7 @@ void ViewTransitionTypeSet::InvalidateStyle() {
   }
 
   Document* document = view_transition_->DomWindow()->document();
-  if (ViewTransitionSupplement::From(*document)->GetTransition() !=
-      view_transition_) {
+  if (document->GetViewTransitions().GetTransition() != view_transition_) {
     return;
   }
 
@@ -114,7 +111,7 @@ bool ViewTransitionTypeSet::deleteForBinding(ScriptState*,
                                              const String& value,
                                              ExceptionState&) {
   wtf_size_t index = types_.Find(value);
-  if (index == WTF::kNotFound) {
+  if (index == kNotFound) {
     return false;
   }
   types_.EraseAt(index);
@@ -126,7 +123,7 @@ bool ViewTransitionTypeSet::deleteForBinding(ScriptState*,
 }
 
 ViewTransitionTypeSet::IterationSource*
-ViewTransitionTypeSet::CreateIterationSource(ScriptState*, ExceptionState&) {
+ViewTransitionTypeSet::CreateIterationSource(ScriptState*) {
   auto* iterator =
       MakeGarbageCollected<ViewTransitionTypeIterationSource>(*this);
   iterators_.insert(iterator);

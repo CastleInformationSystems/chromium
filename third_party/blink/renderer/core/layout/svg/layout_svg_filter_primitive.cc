@@ -41,7 +41,7 @@ LayoutSVGFilterPrimitive::LayoutSVGFilterPrimitive(
     : LayoutObject(filter_primitive_element) {}
 
 static bool CurrentColorChanged(StyleDifference diff, const StyleColor& color) {
-  return diff.TextDecorationOrColorChanged() && color.IsCurrentColor();
+  return diff.text_decoration_or_color_changed && color.IsCurrentColor();
 }
 
 static void CheckForColorChange(SVGFilterPrimitiveStandardAttributes& element,
@@ -67,8 +67,10 @@ void LayoutSVGFilterPrimitive::WillBeDestroyed() {
   LayoutObject::WillBeDestroyed();
 }
 
-void LayoutSVGFilterPrimitive::StyleDidChange(StyleDifference diff,
-                                              const ComputedStyle* old_style) {
+void LayoutSVGFilterPrimitive::StyleDidChange(
+    StyleDifference diff,
+    const ComputedStyle* old_style,
+    const StyleChangeContext& style_change_context) {
   NOT_DESTROYED();
   if (!old_style)
     return;

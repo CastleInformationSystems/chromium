@@ -7,21 +7,29 @@
 #include "base/callback_list.h"
 #include "base/feature_list.h"
 #include "base/test/scoped_feature_list.h"
-#include "chrome/browser/commerce/product_specifications/product_specifications_service_factory.h"
 #include "chrome/browser/commerce/shopping_service_factory.h"
 #include "chrome/browser/feed/web_feed_tab_helper.h"
+#include "chrome/browser/glic/host/glic.mojom-shared.h"
+#include "chrome/browser/glic/host/glic_features.mojom.h"
+#include "chrome/browser/glic/public/glic_keyed_service.h"
+#include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+#include "chrome/browser/glic/test_support/glic_test_environment.h"
+#include "chrome/browser/glic/widget/glic_window_controller.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/tabs/existing_base_sub_menu_model.h"
 #include "chrome/browser/ui/tabs/organization/tab_organization_utils.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
+#include "chrome/browser/ui/tabs/split_tab_metrics.h"
+#include "chrome/browser/ui/tabs/split_tab_swap_menu_model.h"
 #include "chrome/browser/ui/tabs/tab_menu_model_delegate.h"
 #include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
-#include "chrome/browser/ui/tabs/test_util.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/menu_model_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -29,7 +37,6 @@
 #include "components/commerce/core/feature_utils.h"
 #include "components/commerce/core/mock_account_checker.h"
 #include "components/commerce/core/mock_shopping_service.h"
-#include "components/commerce/core/product_specifications/mock_product_specifications_service.h"
 #include "components/commerce/core/shopping_service.h"
 #include "components/commerce/core/test_utils.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
@@ -42,6 +49,7 @@
 #include "ui/base/models/menu_model.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/menus/simple_menu_model.h"
 
 class TabMenuModelBrowserTest : public MenuModelTest,
                                 public InProcessBrowserTest {
@@ -55,14 +63,29 @@ class TabMenuModelBrowserTest : public MenuModelTest,
 
   Profile* profile() { return browser()->profile(); }
 
+  void ActivateSwapWithSplitSubmenuCommand(
+      int tab_index,
+      SplitTabSwapMenuModel::CommandId command_id) {
+    TabMenuModel menu(&delegate_,
+                      browser()->GetFeatures().tab_menu_model_delegate(),
+                      browser()->tab_strip_model(), tab_index);
+    size_t submenu_index =
+        menu.GetIndexOfCommandId(TabStripModel::CommandSwapWithActiveSplit)
+            .value();
+    ui::SimpleMenuModel* submenu = static_cast<ui::SimpleMenuModel*>(
+        menu.GetSubmenuModelAt(submenu_index));
+    submenu->ActivatedAt(static_cast<size_t>(
+        submenu->GetIndexOfCommandId(static_cast<int>(command_id)).value()));
+  }
+
  private:
-  tabs::PreventTabFeatureInitialization prevent_;
   base::test::ScopedFeatureList feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, Basics) {
   chrome::NewTab(browser());
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
+  TabMenuModel model(&delegate_,
+                     browser()->GetFeatures().tab_menu_model_delegate(),
                      browser()->tab_strip_model(), 0);
 
   // Verify it has items. The number varies by platform, so we don't check
@@ -78,7 +101,8 @@ IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, Basics) {
 
 IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, OrganizeTabs) {
   chrome::NewTab(browser());
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
+  TabMenuModel model(&delegate_,
+                     browser()->GetFeatures().tab_menu_model_delegate(),
                      browser()->tab_strip_model(), 0);
 
   // Verify that CommandOrganizeTabs is in the menu.
@@ -88,7 +112,8 @@ IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, OrganizeTabs) {
 
 IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, MoveToNewWindow) {
   chrome::NewTab(browser());
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
+  TabMenuModel model(&delegate_,
+                     browser()->GetFeatures().tab_menu_model_delegate(),
                      browser()->tab_strip_model(), 0);
 
   // Verify that CommandMoveTabsToNewWindow is in the menu.
@@ -98,12 +123,6 @@ IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, MoveToNewWindow) {
 }
 
 IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, AddToExistingGroupSubmenu) {
-  // Prevents flakes by ensuring the TabGroupSyncService is initialized before
-  // creating any tab groups.
-  tab_groups::TabGroupSyncService* service =
-      tab_groups::SavedTabGroupUtils::GetServiceForProfile(profile());
-  service->SetIsInitializedForTesting(true);
-
   chrome::NewTab(browser());
   chrome::NewTab(browser());
   chrome::NewTab(browser());
@@ -115,7 +134,8 @@ IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, AddToExistingGroupSubmenu) {
   tab_strip_model->AddToNewGroup({1});
   tab_strip_model->AddToNewGroup({2});
 
-  TabMenuModel menu(&delegate_, browser()->tab_menu_model_delegate(),
+  TabMenuModel menu(&delegate_,
+                    browser()->GetFeatures().tab_menu_model_delegate(),
                     tab_strip_model, 3);
 
   size_t submenu_index =
@@ -138,12 +158,6 @@ IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, AddToExistingGroupSubmenu) {
 
 IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest,
                        AddToExistingGroupSubmenu_DoesNotIncludeCurrentGroup) {
-  // Prevents flakes by ensuring the TabGroupSyncService is initialized before
-  // creating any tab groups.
-  tab_groups::TabGroupSyncService* service =
-      tab_groups::SavedTabGroupUtils::GetServiceForProfile(profile());
-  service->SetIsInitializedForTesting(true);
-
   chrome::NewTab(browser());
   chrome::NewTab(browser());
   chrome::NewTab(browser());
@@ -155,7 +169,8 @@ IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest,
   tab_strip_model->AddToNewGroup({1});
   tab_strip_model->AddToNewGroup({2});
 
-  TabMenuModel menu(&delegate_, browser()->tab_menu_model_delegate(),
+  TabMenuModel menu(&delegate_,
+                    browser()->GetFeatures().tab_menu_model_delegate(),
                     tab_strip_model, 1);
 
   size_t submenu_index =
@@ -181,19 +196,14 @@ IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest,
 // Regression test for crbug.com/1197875
 IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest,
                        AddToExistingGroupAfterGroupDestroyed) {
-  // Prevents flakes by ensuring the TabGroupSyncService is initialized before
-  // creating any tab groups.
-  tab_groups::TabGroupSyncService* service =
-      tab_groups::SavedTabGroupUtils::GetServiceForProfile(profile());
-  service->SetIsInitializedForTesting(true);
-
   chrome::NewTab(browser());
   chrome::NewTab(browser());
 
   TabStripModel* tab_strip_model = browser()->tab_strip_model();
   tab_strip_model->AddToNewGroup({0});
 
-  TabMenuModel menu(&delegate_, browser()->tab_menu_model_delegate(),
+  TabMenuModel menu(&delegate_,
+                    browser()->GetFeatures().tab_menu_model_delegate(),
                     tab_strip_model, 1);
 
   size_t submenu_index =
@@ -213,583 +223,305 @@ IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest,
   EXPECT_FALSE(tab_strip_model->GetTabGroupForTab(1).has_value());
 }
 
-class TabMenuModelTestTabStripModelDelegate : public TestTabStripModelDelegate {
+IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, ActiveTabNotSplit) {
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+
+  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  EXPECT_EQ(tab_strip_model->count(), 4);
+  EXPECT_EQ(tab_strip_model->active_index(), 3);
+
+  tab_strip_model->ExecuteContextMenuCommand(2,
+                                             TabStripModel::CommandAddToSplit);
+  tab_strip_model->ActivateTabAt(0);
+
+  // Active tab is not split, context menu index is active tab
+  {
+    TabMenuModel menu_model(&delegate_,
+                            browser()->GetFeatures().tab_menu_model_delegate(),
+                            tab_strip_model, 0);
+
+    EXPECT_TRUE(menu_model.GetIndexOfCommandId(TabStripModel::CommandAddToSplit)
+                    .has_value());
+    EXPECT_FALSE(
+        menu_model
+            .GetIndexOfCommandId(TabStripModel::CommandSwapWithActiveSplit)
+            .has_value());
+    EXPECT_FALSE(
+        menu_model.GetIndexOfCommandId(TabStripModel::CommandArrangeSplit)
+            .has_value());
+  }
+
+  // Active tab is not split, context menu index is on inactive tab
+  {
+    TabMenuModel menu_model(&delegate_,
+                            browser()->GetFeatures().tab_menu_model_delegate(),
+                            tab_strip_model, 1);
+
+    EXPECT_TRUE(menu_model.GetIndexOfCommandId(TabStripModel::CommandAddToSplit)
+                    .has_value());
+    EXPECT_FALSE(
+        menu_model
+            .GetIndexOfCommandId(TabStripModel::CommandSwapWithActiveSplit)
+            .has_value());
+    EXPECT_FALSE(
+        menu_model.GetIndexOfCommandId(TabStripModel::CommandArrangeSplit)
+            .has_value());
+  }
+
+  // Active tab is not split, context menu index is on inactive split tab
+  {
+    TabMenuModel menu_model(&delegate_,
+                            browser()->GetFeatures().tab_menu_model_delegate(),
+                            tab_strip_model, 2);
+
+    EXPECT_FALSE(
+        menu_model.GetIndexOfCommandId(TabStripModel::CommandAddToSplit)
+            .has_value());
+    EXPECT_FALSE(
+        menu_model
+            .GetIndexOfCommandId(TabStripModel::CommandSwapWithActiveSplit)
+            .has_value());
+    EXPECT_TRUE(
+        menu_model.GetIndexOfCommandId(TabStripModel::CommandArrangeSplit)
+            .has_value());
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, SplitActiveTab) {
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+
+  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  EXPECT_EQ(tab_strip_model->count(), 4);
+  EXPECT_EQ(tab_strip_model->active_index(), 3);
+
+  tab_strip_model->ExecuteContextMenuCommand(2,
+                                             TabStripModel::CommandAddToSplit);
+
+  // Active tab is split, context menu index is active tab
+  {
+    TabMenuModel menu_model(&delegate_,
+                            browser()->GetFeatures().tab_menu_model_delegate(),
+                            tab_strip_model, 3);
+
+    EXPECT_FALSE(
+        menu_model.GetIndexOfCommandId(TabStripModel::CommandAddToSplit)
+            .has_value());
+    EXPECT_FALSE(
+        menu_model
+            .GetIndexOfCommandId(TabStripModel::CommandSwapWithActiveSplit)
+            .has_value());
+    EXPECT_TRUE(
+        menu_model.GetIndexOfCommandId(TabStripModel::CommandArrangeSplit)
+            .has_value());
+  }
+
+  // Active tab is split, context menu index is on inactive tab
+  {
+    TabMenuModel menu_model(&delegate_,
+                            browser()->GetFeatures().tab_menu_model_delegate(),
+                            tab_strip_model, 1);
+
+    EXPECT_FALSE(
+        menu_model.GetIndexOfCommandId(TabStripModel::CommandAddToSplit)
+            .has_value());
+    EXPECT_TRUE(
+        menu_model
+            .GetIndexOfCommandId(TabStripModel::CommandSwapWithActiveSplit)
+            .has_value());
+    EXPECT_FALSE(
+        menu_model.GetIndexOfCommandId(TabStripModel::CommandArrangeSplit)
+            .has_value());
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, MultiSelectTabs) {
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+
+  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  EXPECT_EQ(tab_strip_model->count(), 4);
+  EXPECT_EQ(tab_strip_model->active_index(), 3);
+
+  tab_strip_model->ActivateTabAt(1);
+  tab_strip_model->AddSelectionFromAnchorTo(2);
+
+  {
+    TabMenuModel menu_model(&delegate_,
+                            browser()->GetFeatures().tab_menu_model_delegate(),
+                            tab_strip_model, 2);
+
+    auto index =
+        menu_model.GetIndexOfCommandId(TabStripModel::CommandAddToSplit);
+
+    EXPECT_TRUE(index.has_value());
+    EXPECT_TRUE(menu_model.IsEnabledAt(index.value()));
+  }
+
+  tab_strip_model->ActivateTabAt(0);
+  tab_strip_model->AddSelectionFromAnchorTo(2);
+
+  {
+    TabMenuModel menu_model(&delegate_,
+                            browser()->GetFeatures().tab_menu_model_delegate(),
+                            tab_strip_model, 2);
+
+    auto index =
+        menu_model.GetIndexOfCommandId(TabStripModel::CommandAddToSplit);
+
+    EXPECT_TRUE(index.has_value());
+    EXPECT_FALSE(menu_model.IsEnabledAt(index.value()));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, SwapWithActiveTab) {
+  // Add 3 tabs to the browser.
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  EXPECT_EQ(tab_strip_model->count(), 3);
+
+  // Create a split. Assert that the last two tabs are split with the rightmost
+  // tab active.
+  tab_strip_model->ActivateTabAt(0);
+  tab_strip_model->AddToNewSplit(
+      {1},
+      split_tabs::SplitTabVisualData(split_tabs::SplitTabLayout::kVertical),
+      split_tabs::SplitTabCreatedSource::kToolbarButton);
+  EXPECT_TRUE(tab_strip_model->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(tab_strip_model->GetSplitForTab(1).has_value());
+  EXPECT_FALSE(tab_strip_model->GetSplitForTab(2).has_value());
+  EXPECT_EQ(tab_strip_model->active_index(), 0);
+
+  // Trigger the swap start tab command.
+  ActivateSwapWithSplitSubmenuCommand(
+      2, SplitTabSwapMenuModel::CommandId::kSwapStartTab);
+
+  // Check that now the left two tabs are in a split and the left (swapped) tab
+  // in the split is active.
+  EXPECT_TRUE(tab_strip_model->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(tab_strip_model->GetSplitForTab(1).has_value());
+  EXPECT_FALSE(tab_strip_model->GetSplitForTab(2).has_value());
+  EXPECT_EQ(tab_strip_model->active_index(), 0);
+}
+
+IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, SwapWithInactiveTab) {
+  // Add 3 tabs to the browser.
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  EXPECT_EQ(tab_strip_model->count(), 3);
+
+  // Create a split. Assert that the last two tabs are split with the rightmost
+  // tab active.
+  tab_strip_model->AddToNewSplit(
+      {1},
+      split_tabs::SplitTabVisualData(split_tabs::SplitTabLayout::kVertical),
+      split_tabs::SplitTabCreatedSource::kToolbarButton);
+  EXPECT_FALSE(tab_strip_model->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(tab_strip_model->GetSplitForTab(1).has_value());
+  EXPECT_TRUE(tab_strip_model->GetSplitForTab(2).has_value());
+  EXPECT_EQ(tab_strip_model->active_index(), 2);
+
+  // Trigger the swap start tab command.
+  ActivateSwapWithSplitSubmenuCommand(
+      0, SplitTabSwapMenuModel::CommandId::kSwapStartTab);
+
+  // Check that now the right two tabs are in a split and the right (swapped)
+  // tab in the split is active.
+  EXPECT_FALSE(tab_strip_model->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(tab_strip_model->GetSplitForTab(1).has_value());
+  EXPECT_TRUE(tab_strip_model->GetSplitForTab(2).has_value());
+  EXPECT_EQ(tab_strip_model->active_index(), 2);
+}
+
+class TabMenuModelGlicMultiTabTest : public TabMenuModelBrowserTest {
  public:
-  bool IsForWebApp() override { return true; }
-
-  bool SupportsReadLater() override { return false; }
-};
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, TabbedWebApp) {
-  // Create a tabbed web app window without home tab
-  TabMenuModelTestTabStripModelDelegate delegate;
-  TabStripModel tab_strip_model(&delegate, profile());
-
-  tab_strip_model.AppendWebContents(
-      content::WebContents::Create(
-          content::WebContents::CreateParams(browser()->profile())),
-      true);
-
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     &tab_strip_model, 0);
-
-  // When adding/removing a menu item, either update this count and add it to
-  // the list below or disable it for tabbed web apps.
-  EXPECT_EQ(model.GetItemCount(), 7u);
-
-  EXPECT_TRUE(
-      model.GetIndexOfCommandId(TabStripModel::CommandCopyURL).has_value());
-  EXPECT_TRUE(
-      model.GetIndexOfCommandId(TabStripModel::CommandReload).has_value());
-  EXPECT_TRUE(
-      model.GetIndexOfCommandId(TabStripModel::CommandGoBack).has_value());
-  EXPECT_TRUE(
-      model.GetIndexOfCommandId(TabStripModel::CommandMoveTabsToNewWindow)
-          .has_value());
-
-  EXPECT_EQ(model.GetTypeAt(4), ui::MenuModel::TYPE_SEPARATOR);
-
-  EXPECT_TRUE(
-      model.GetIndexOfCommandId(TabStripModel::CommandCloseTab).has_value());
-  EXPECT_TRUE(model.GetIndexOfCommandId(TabStripModel::CommandCloseOtherTabs)
-                  .has_value());
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelBrowserTest, TabbedWebAppHomeTab) {
-  TabMenuModelTestTabStripModelDelegate delegate;
-  TabStripModel tab_strip_model(&delegate, profile());
-  tab_strip_model.AppendWebContents(
-      content::WebContents::Create(
-          content::WebContents::CreateParams(browser()->profile())),
-      true);
-
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     browser()->tab_strip_model(), 0);
-  // Pin the first tab so we get the pinned home tab menu.
-  tab_strip_model.SetTabPinned(0, true);
-
-  TabMenuModel home_tab_model(&delegate_, browser()->tab_menu_model_delegate(),
-                              &tab_strip_model, 0);
-
-  // When adding/removing a menu item, either update this count and add it to
-  // the list below or disable it for tabbed web apps.
-  EXPECT_EQ(home_tab_model.GetItemCount(), 5u);
-
-  EXPECT_TRUE(home_tab_model.GetIndexOfCommandId(TabStripModel::CommandCopyURL)
-                  .has_value());
-  EXPECT_TRUE(home_tab_model.GetIndexOfCommandId(TabStripModel::CommandReload)
-                  .has_value());
-  EXPECT_TRUE(home_tab_model.GetIndexOfCommandId(TabStripModel::CommandGoBack)
-                  .has_value());
-
-  EXPECT_EQ(home_tab_model.GetTypeAt(3), ui::MenuModel::TYPE_SEPARATOR);
-
-  EXPECT_TRUE(
-      home_tab_model.GetIndexOfCommandId(TabStripModel::CommandCloseAllTabs)
-          .has_value());
-
-  tab_strip_model.AppendWebContents(
-      content::WebContents::Create(
-          content::WebContents::CreateParams(browser()->profile())),
-      true);
-  EXPECT_EQ(tab_strip_model.count(), 2);
-  EXPECT_FALSE(tab_strip_model.IsTabSelected(0));
-  EXPECT_TRUE(tab_strip_model.IsTabSelected(1));
-
-  TabMenuModel regular_tab_model(
-      &delegate_, browser()->tab_menu_model_delegate(), &tab_strip_model, 1);
-
-  // When adding/removing a menu item, either update this count and add it to
-  // the list below or disable it for tabbed web apps.
-  EXPECT_EQ(regular_tab_model.GetItemCount(), 8u);
-
-  EXPECT_TRUE(
-      regular_tab_model.GetIndexOfCommandId(TabStripModel::CommandCopyURL)
-          .has_value());
-  EXPECT_TRUE(
-      regular_tab_model.GetIndexOfCommandId(TabStripModel::CommandReload)
-          .has_value());
-  EXPECT_TRUE(
-      regular_tab_model.GetIndexOfCommandId(TabStripModel::CommandGoBack)
-          .has_value());
-  EXPECT_TRUE(
-      regular_tab_model
-          .GetIndexOfCommandId(TabStripModel::CommandMoveTabsToNewWindow)
-          .has_value());
-
-  EXPECT_EQ(regular_tab_model.GetTypeAt(4), ui::MenuModel::TYPE_SEPARATOR);
-
-  EXPECT_TRUE(
-      regular_tab_model.GetIndexOfCommandId(TabStripModel::CommandCloseTab)
-          .has_value());
-  EXPECT_TRUE(regular_tab_model
-                  .GetIndexOfCommandId(TabStripModel::CommandCloseOtherTabs)
-                  .has_value());
-  EXPECT_TRUE(
-      regular_tab_model.GetIndexOfCommandId(TabStripModel::CommandCloseAllTabs)
-          .has_value());
-}
-
-class TabMenuModelCommerceProductSpecsTest : public TabMenuModelBrowserTest {
- public:
-  TabMenuModelCommerceProductSpecsTest()
-      : account_checker_(std::make_unique<commerce::MockAccountChecker>()),
-        prefs_(std::make_unique<TestingPrefServiceSimple>()) {
-    feature_list_.InitWithFeatures({commerce::kProductSpecifications}, {});
-
-    dependency_manager_subscription_ =
-        BrowserContextDependencyManager::GetInstance()
-            ->RegisterCreateServicesCallbackForTesting(base::BindRepeating(
-                &TabMenuModelCommerceProductSpecsTest::SetTestingFactory,
-                base::Unretained(this)));
-  }
-
-  void SetUpOnMainThread() override {
-    TabMenuModelBrowserTest::SetUpOnMainThread();
-    commerce::MockAccountChecker::RegisterCommercePrefs(prefs_->registry());
-    account_checker_->SetPrefs(prefs_.get());
-    auto* shopping_service = static_cast<commerce::MockShoppingService*>(
-        commerce::ShoppingServiceFactory::GetForBrowserContext(profile()));
-    shopping_service->SetAccountChecker(account_checker_.get());
-    // By default, the account checker and prefs are set up to enable product
-    // specifications.
-    commerce::EnableProductSpecificationsDataFetch(account_checker_.get(),
-                                                   prefs_.get());
-  }
-
-  void SetTestingFactory(content::BrowserContext* context) {
-    commerce::ShoppingServiceFactory::GetInstance()->SetTestingFactory(
-        context, base::BindRepeating([](content::BrowserContext* context)
-                                         -> std::unique_ptr<KeyedService> {
-          return commerce::MockShoppingService::Build();
-        }));
-  }
-
- protected:
-  std::unique_ptr<commerce::MockAccountChecker> account_checker_;
-
- private:
-  base::CallbackListSubscription dependency_manager_subscription_;
-  std::unique_ptr<TestingPrefServiceSimple> prefs_;
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelCommerceProductSpecsTest,
-                       MenuShowForNormalWindow) {
-  ASSERT_TRUE(
-      commerce::CanFetchProductSpecificationsData(account_checker_.get()));
-
-  ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("https://example.com"),
-      WindowOpenDisposition::NEW_BACKGROUND_TAB,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-  ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("https://example2.com"),
-      WindowOpenDisposition::NEW_BACKGROUND_TAB,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-
-  // Close about:blank tab since we don't need it.
-  browser()->tab_strip_model()->CloseWebContentsAt(0,
-                                                   TabCloseTypes::CLOSE_NONE);
-
-  TabStripModel* tab_strip = browser()->tab_strip_model();
-  tab_strip->ActivateTabAt(
-      0, TabStripUserGestureDetails(
-             TabStripUserGestureDetails::GestureType::kOther));
-  tab_strip->AddSelectionFromAnchorTo(1);
-
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     browser()->tab_strip_model(), 0);
-  EXPECT_TRUE(model
-                  .GetIndexOfCommandId(
-                      TabStripModel::CommandCommerceProductSpecifications)
-                  .has_value());
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelCommerceProductSpecsTest,
-                       MenuNotShowForIncognitoWindow) {
-  ASSERT_TRUE(
-      commerce::CanFetchProductSpecificationsData(account_checker_.get()));
-
-  Browser* incognito_browser = CreateIncognitoBrowser(profile());
-
-  ui_test_utils::NavigateToURLWithDisposition(
-      incognito_browser, GURL("https://example.com"),
-      WindowOpenDisposition::NEW_BACKGROUND_TAB,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-  ui_test_utils::NavigateToURLWithDisposition(
-      incognito_browser, GURL("https://example2.com"),
-      WindowOpenDisposition::NEW_BACKGROUND_TAB,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-
-  // Close about:blank tab since we don't need it.
-  incognito_browser->tab_strip_model()->CloseWebContentsAt(
-      0, TabCloseTypes::CLOSE_NONE);
-
-  TabStripModel* tab_strip = incognito_browser->tab_strip_model();
-  tab_strip->ActivateTabAt(
-      0, TabStripUserGestureDetails(
-             TabStripUserGestureDetails::GestureType::kOther));
-  tab_strip->AddSelectionFromAnchorTo(1);
-
-  TabMenuModel model(&delegate_, incognito_browser->tab_menu_model_delegate(),
-                     incognito_browser->tab_strip_model(), 0);
-  EXPECT_FALSE(model
-                   .GetIndexOfCommandId(
-                       TabStripModel::CommandCommerceProductSpecifications)
-                   .has_value());
-
-  // All tabs must be closed before the object is destroyed.
-  incognito_browser->tab_strip_model()->CloseAllTabs();
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelCommerceProductSpecsTest,
-                       MenuNotShowForInvalidScheme) {
-  ASSERT_TRUE(
-      commerce::CanFetchProductSpecificationsData(account_checker_.get()));
-  TabStripModel* tab_strip = browser()->tab_strip_model();
-
-  ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("chrome://bookmarks"),
-      WindowOpenDisposition::NEW_BACKGROUND_TAB,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-  ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("chrome://history"),
-      WindowOpenDisposition::NEW_BACKGROUND_TAB,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-
-  // Close about:blank tab since we don't need it.
-  browser()->tab_strip_model()->CloseWebContentsAt(0,
-                                                   TabCloseTypes::CLOSE_NONE);
-
-  tab_strip->ActivateTabAt(
-      0, TabStripUserGestureDetails(
-             TabStripUserGestureDetails::GestureType::kOther));
-  tab_strip->AddSelectionFromAnchorTo(1);
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     browser()->tab_strip_model(), 0);
-
-  EXPECT_FALSE(model
-                   .GetIndexOfCommandId(
-                       TabStripModel::CommandCommerceProductSpecifications)
-                   .has_value());
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelCommerceProductSpecsTest, MenuShowForHttp) {
-  ASSERT_TRUE(
-      commerce::CanFetchProductSpecificationsData(account_checker_.get()));
-  TabStripModel* tab_strip = browser()->tab_strip_model();
-
-  ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("http://example.com"),
-      WindowOpenDisposition::NEW_BACKGROUND_TAB,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-  ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("http://example2.com"),
-      WindowOpenDisposition::NEW_BACKGROUND_TAB,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-
-  // Close about:blank tab since we don't need it.
-  browser()->tab_strip_model()->CloseWebContentsAt(0,
-                                                   TabCloseTypes::CLOSE_NONE);
-
-  tab_strip->ActivateTabAt(
-      0, TabStripUserGestureDetails(
-             TabStripUserGestureDetails::GestureType::kOther));
-
-  tab_strip->AddSelectionFromAnchorTo(1);
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     browser()->tab_strip_model(), 0);
-
-  EXPECT_TRUE(model
-                  .GetIndexOfCommandId(
-                      TabStripModel::CommandCommerceProductSpecifications)
-                  .has_value());
-}
-
-class TabMenuModelCommerceProductSpecsDisabledTest
-    : public TabMenuModelCommerceProductSpecsTest {
- public:
-  TabMenuModelCommerceProductSpecsDisabledTest() {
-    feature_list_.InitWithFeatures({}, {commerce::kProductSpecifications});
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelCommerceProductSpecsDisabledTest,
-                       MenuNotShowForFeatureDisable) {
-  ASSERT_FALSE(
-      commerce::CanFetchProductSpecificationsData(account_checker_.get()));
-  TabStripModel* tab_strip = browser()->tab_strip_model();
-  chrome::NewTab(browser());
-
-  tab_strip->AddSelectionFromAnchorTo(1);
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     browser()->tab_strip_model(), 0);
-
-  EXPECT_FALSE(model
-                   .GetIndexOfCommandId(
-                       TabStripModel::CommandCommerceProductSpecifications)
-                   .has_value());
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelCommerceProductSpecsTest,
-                       MenuNotShowForFetchDisable) {
-  // Update account checker to disable product specifications data fetch.
-  account_checker_->SetIsSubjectToParentalControls(true);
-  ASSERT_FALSE(
-      commerce::CanFetchProductSpecificationsData(account_checker_.get()));
-
-  TabStripModel* tab_strip = browser()->tab_strip_model();
-  chrome::NewTab(browser());
-  chrome::NewTab(browser());
-
-  // Close about:blank tab since we don't need it.
-  browser()->tab_strip_model()->CloseWebContentsAt(0,
-                                                   TabCloseTypes::CLOSE_NONE);
-
-  tab_strip->AddSelectionFromAnchorTo(1);
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     browser()->tab_strip_model(), 0);
-
-  EXPECT_FALSE(model
-                   .GetIndexOfCommandId(
-                       TabStripModel::CommandCommerceProductSpecifications)
-                   .has_value());
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelCommerceProductSpecsTest,
-                       MenuNotShowForInsuffcientSelection) {
-  ASSERT_TRUE(
-      commerce::CanFetchProductSpecificationsData(account_checker_.get()));
-  chrome::NewTab(browser());
-  chrome::NewTab(browser());
-
-  // Close about:blank tab since we don't need it.
-  browser()->tab_strip_model()->CloseWebContentsAt(0,
-                                                   TabCloseTypes::CLOSE_NONE);
-
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     browser()->tab_strip_model(), 0);
-
-  EXPECT_FALSE(model
-                   .GetIndexOfCommandId(
-                       TabStripModel::CommandCommerceProductSpecifications)
-                   .has_value());
-}
-
-class TabMenuModelComparisonTableTest : public TabMenuModelBrowserTest {
- public:
-  TabMenuModelComparisonTableTest() {
-    dependency_manager_subscription_ =
-        BrowserContextDependencyManager::GetInstance()
-            ->RegisterCreateServicesCallbackForTesting(base::BindRepeating(
-                &TabMenuModelComparisonTableTest::SetTestingFactory,
-                base::Unretained(this)));
-
-    feature_list_.InitWithFeatures({commerce::kProductSpecifications,
-                                    commerce::kCompareManagementInterface},
-                                   {});
-  }
-
-  void SetTestingFactory(content::BrowserContext* context) {
-    commerce::ProductSpecificationsServiceFactory::GetInstance()
-        ->SetTestingFactory(
-            context, base::BindRepeating([](content::BrowserContext* context)
-                                             -> std::unique_ptr<KeyedService> {
-              return commerce::MockProductSpecificationsService::Build();
-            }));
+  TabMenuModelGlicMultiTabTest() {
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{glic::mojom::features::kGlicMultiTab},
+        /*disabled_features=*/{});
   }
 
  protected:
   TabStripModel* tab_strip() { return browser()->tab_strip_model(); }
 
-  void AddAndSelectTab(Browser* browser, const GURL& url) {
-    // ASSERT_TRUE(
-    // AddTabAtIndex(0, url, ui::PageTransition::PAGE_TRANSITION_TYPED));
-    ui_test_utils::NavigateToURLWithDisposition(
-        browser, url, WindowOpenDisposition::NEW_BACKGROUND_TAB,
-        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-    browser->tab_strip_model()->ToggleSelectionAt(
-        browser->tab_strip_model()->count() - 1);
+  glic::GlicSharingManager& sharing_manager() {
+    return glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile())
+        ->sharing_manager();
   }
 
-  void SelectAllTabs() {
-    tab_strip()->AddSelectionFromAnchorTo(tab_strip()->count() - 1);
+  tabs::TabHandle TabHandleAtIndex(int index) {
+    return tab_strip()->GetTabAtIndex(index)->GetHandle();
   }
 
-  void SetProductSpecs(
-      const std::vector<commerce::ProductSpecificationsSet>& sets) {
-    auto* product_specs_service =
-        static_cast<commerce::MockProductSpecificationsService*>(
-            commerce::ProductSpecificationsServiceFactory::GetForBrowserContext(
-                browser()->profile()));
-    ON_CALL(*product_specs_service, GetAllProductSpecifications())
-        .WillByDefault(testing::Return(sets));
-  }
-
-  base::CallbackListSubscription dependency_manager_subscription_;
-  base::test::ScopedFeatureList feature_list_;
+  glic::GlicTestEnvironment glic_test_environment_;
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
-class TabMenuModelComparisonTableDisabledTest
-    : public TabMenuModelComparisonTableTest {
- public:
-  TabMenuModelComparisonTableDisabledTest() {
-    feature_list_.InitWithFeatures({}, {commerce::kProductSpecifications,
-                                        commerce::kCompareManagementInterface});
+IN_PROC_BROWSER_TEST_F(TabMenuModelGlicMultiTabTest, NotShared) {
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+
+  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  TabMenuModel model(&delegate_,
+                     browser()->GetFeatures().tab_menu_model_delegate(),
+                     tab_strip_model, 1);
+  EXPECT_TRUE(
+      model.GetIndexOfCommandId(TabStripModel::CommandGlicShare).has_value());
+}
+
+IN_PROC_BROWSER_TEST_F(TabMenuModelGlicMultiTabTest, SomeShared) {
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+  chrome::NewTab(browser());
+
+  auto* service = glic::GlicKeyedService::Get(profile());
+  service->ToggleUI(browser(), true,
+                    glic::mojom::InvocationSource::kOsButtonMenu);
+  auto* instance =
+      service->GetInstanceForTab(browser()->GetActiveTabInterface());
+  ASSERT_TRUE(instance);
+  instance->BindTabForTesting(tab_strip()->GetTabAtIndex(0));
+
+  TabMenuModel model(&delegate_,
+                     browser()->GetFeatures().tab_menu_model_delegate(),
+                     tab_strip(), 1);
+  EXPECT_TRUE(
+      model.GetIndexOfCommandId(TabStripModel::CommandGlicShare).has_value());
+  EXPECT_FALSE(
+      model.GetIndexOfCommandId(TabStripModel::CommandGlicUnshare).has_value());
+}
+
+
+IN_PROC_BROWSER_TEST_F(TabMenuModelGlicMultiTabTest, TooManyShared) {
+  auto* service = glic::GlicKeyedService::Get(profile());
+  service->ToggleUI(browser(), true,
+                    glic::mojom::InvocationSource::kOsButtonMenu);
+  auto* instance =
+      service->GetInstanceForTab(browser()->GetActiveTabInterface());
+  ASSERT_TRUE(instance);
+  const int limit = sharing_manager().GetMaxPinnedTabs();
+  for (int i = 0; i < limit; ++i) {
+    chrome::NewTab(browser());
+    instance->BindTabForTesting(tab_strip()->GetTabAtIndex(i));
   }
+  chrome::NewTab(browser());
+  tab_strip()->SelectTabAt(limit);
+  instance->BindTabForTesting(tab_strip()->GetTabAtIndex(limit));
+  EXPECT_FALSE(sharing_manager().IsTabPinned(TabHandleAtIndex(limit)));
 
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelComparisonTableDisabledTest,
-                       MenuNotShownWhenFeatureDisabled) {
-  AddAndSelectTab(browser(), GURL("https://example.com"));
-
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     tab_strip(), 0);
-  EXPECT_FALSE(
-      model.GetIndexOfCommandId(TabStripModel::CommandAddToNewComparisonTable)
-          .has_value());
-  EXPECT_FALSE(model
-                   .GetIndexOfCommandId(
-                       TabStripModel::CommandAddToExistingComparisonTable)
+  // No change in the menu when sharing too many.
+  TabMenuModel model(&delegate_,
+                     browser()->GetFeatures().tab_menu_model_delegate(),
+                     tab_strip(), limit);
+  EXPECT_FALSE(model.GetIndexOfCommandId(TabStripModel::CommandGlicStartShare)
                    .has_value());
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelComparisonTableTest,
-                       MenuShownForNormalWindow) {
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     tab_strip(), 0);
-
-  // No existing tables, so only the option for adding to a new table should be
-  // visible.
-  auto index =
-      model.GetIndexOfCommandId(TabStripModel::CommandAddToNewComparisonTable);
-  ASSERT_TRUE(index.has_value());
-  EXPECT_TRUE(model.IsEnabledAt(index.value()));
-  EXPECT_FALSE(model
-                   .GetIndexOfCommandId(
-                       TabStripModel::CommandAddToExistingComparisonTable)
-                   .has_value());
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelComparisonTableTest,
-                       MenuNotShownForIncognitoWindow) {
-  Browser* incognito_browser = CreateIncognitoBrowser(profile());
-
-  AddAndSelectTab(incognito_browser, GURL("https://example.com"));
-
-  TabMenuModel model(&delegate_, incognito_browser->tab_menu_model_delegate(),
-                     incognito_browser->tab_strip_model(), 0);
-  EXPECT_FALSE(
-      model.GetIndexOfCommandId(TabStripModel::CommandAddToNewComparisonTable)
-          .has_value());
-  EXPECT_FALSE(model
-                   .GetIndexOfCommandId(
-                       TabStripModel::CommandAddToExistingComparisonTable)
-                   .has_value());
-
-  // All tabs must be closed before the object is destroyed.
-  incognito_browser->tab_strip_model()->CloseAllTabs();
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelComparisonTableTest,
-                       MenuNotShownWhenMultipleTabsSelected) {
-  AddAndSelectTab(browser(), GURL("https://example.com"));
-  AddAndSelectTab(browser(), GURL("https://sample.com"));
-
-  // Close about:blank tab since we don't need it.
-  browser()->tab_strip_model()->CloseWebContentsAt(0,
-                                                   TabCloseTypes::CLOSE_NONE);
-
-  SelectAllTabs();
-
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     tab_strip(), 0);
-
-  EXPECT_FALSE(
-      model.GetIndexOfCommandId(TabStripModel::CommandAddToNewComparisonTable)
-          .has_value());
-  EXPECT_FALSE(model
-                   .GetIndexOfCommandId(
-                       TabStripModel::CommandAddToExistingComparisonTable)
-                   .has_value());
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelComparisonTableTest,
-                       MenuShownForExistingTables_SetsDoNotContainUrl) {
-  const std::vector<commerce::ProductSpecificationsSet> sets = {
-      commerce::ProductSpecificationsSet(
-          base::Uuid::GenerateRandomV4().AsLowercaseString(), 0, 0,
-          {
-              GURL("https://example1.com"),
-          },
-          "Set 1"),
-      commerce::ProductSpecificationsSet(
-          base::Uuid::GenerateRandomV4().AsLowercaseString(), 0, 0,
-          {
-              GURL("https://example2.com"),
-          },
-          "Set 2")};
-  SetProductSpecs(sets);
-
-  AddAndSelectTab(browser(), GURL("https://example.com"));
-  // Close about:blank tab since we don't need it.
-  browser()->tab_strip_model()->CloseWebContentsAt(0,
-                                                   TabCloseTypes::CLOSE_NONE);
-
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     tab_strip(), 0);
-
-  // There are existing tables, so the submenu for adding to an existing table
-  // should be visible.
-  EXPECT_FALSE(
-      model.GetIndexOfCommandId(TabStripModel::CommandAddToNewComparisonTable)
-          .has_value());
-  auto index = model.GetIndexOfCommandId(
-      TabStripModel::CommandAddToExistingComparisonTable);
-  EXPECT_TRUE(index.has_value());
-  EXPECT_TRUE(model.IsEnabledAt(index.value()));
-}
-
-IN_PROC_BROWSER_TEST_F(TabMenuModelComparisonTableTest,
-                       MenuShownForExistingTables_SetsContainUrl) {
-  const std::vector<commerce::ProductSpecificationsSet> sets = {
-      commerce::ProductSpecificationsSet(
-          base::Uuid::GenerateRandomV4().AsLowercaseString(), 0, 0,
-          {
-              GURL("https://example.com"),
-          },
-          "Set 1"),
-      commerce::ProductSpecificationsSet(
-          base::Uuid::GenerateRandomV4().AsLowercaseString(), 0, 0,
-          {
-              GURL("https://example.com"),
-          },
-          "Set 2")};
-  SetProductSpecs(sets);
-
-  AddAndSelectTab(browser(), GURL("https://example.com"));
-  // Close about:blank tab since we don't need it.
-  browser()->tab_strip_model()->CloseWebContentsAt(0,
-                                                   TabCloseTypes::CLOSE_NONE);
-
-  TabMenuModel model(&delegate_, browser()->tab_menu_model_delegate(),
-                     tab_strip(), 0);
-
-  // All existing tables contain the URL, so only the option for adding to a new
-  // table should be visible.
-  auto index =
-      model.GetIndexOfCommandId(TabStripModel::CommandAddToNewComparisonTable);
-  EXPECT_TRUE(index.has_value());
-  EXPECT_TRUE(model.IsEnabledAt(index.value()));
-  EXPECT_FALSE(model
-                   .GetIndexOfCommandId(
-                       TabStripModel::CommandAddToExistingComparisonTable)
+  EXPECT_FALSE(model.GetIndexOfCommandId(TabStripModel::CommandGlicStopShare)
                    .has_value());
 }

@@ -8,8 +8,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,15 +17,18 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
+#include "base/sequence_checker.h"
 #include "build/build_config.h"
 #include "chrome/browser/media/webrtc/rtp_dump_type.h"
 #include "chrome/browser/media/webrtc/webrtc_log_uploader.h"
 #include "chrome/browser/media/webrtc/webrtc_text_log_handler.h"
 #include "chrome/common/media/webrtc_logging.mojom.h"
+#include "components/webrtc_logging/browser/text_log_list.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_process_host.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "url/origin.h"
 
 class WebRtcLogUploader;
 class WebRtcRtpDumpHandler;
@@ -61,6 +64,11 @@ class WebRtcLoggingController
       void(bool, const std::string&, const std::string&)>
       StartEventLoggingCallback;
 
+  struct WebApiSettings {
+    bool should_upload_on_stop = false;
+    url::Origin origin;
+  };
+
   static void AttachToRenderProcessHost(content::RenderProcessHost* host);
   static WebRtcLoggingController* FromRenderProcessHost(
       content::RenderProcessHost* host);
@@ -75,7 +83,9 @@ class WebRtcLoggingController
                    GenericDoneCallback callback);
 
   // Opens a log and starts logging. Must be called on the IO thread.
-  void StartLogging(GenericDoneCallback callback);
+  void StartLogging(
+      GenericDoneCallback callback,
+      std::optional<WebApiSettings> web_api_settings = std::nullopt);
 
   // Stops logging. Log will remain open until UploadLog or DiscardLog is
   // called. Must be called on the IO thread.
@@ -85,22 +95,24 @@ class WebRtcLoggingController
   // be called after text logging has stopped. Must be called on the IO thread.
   void UploadLog(UploadDoneCallback callback);
 
-  // Uploads a log that was previously saved via a call to StoreLog().
-  // Otherwise operates in the same way as UploadLog.
-  void UploadStoredLog(const std::string& log_id, UploadDoneCallback callback);
-
   // Discards the log and the RTP dumps. May only be called after logging has
   // stopped. Must be called on the IO thread.
   void DiscardLog(GenericDoneCallback callback);
 
   // Stores the log locally using a hash of log_id + security origin.
   void StoreLog(const std::string& log_id, GenericDoneCallback callback);
-
-  // May be called on any thread. |upload_log_on_render_close_| is used
-  // for decision making and it's OK if it changes before the execution based
-  // on that decision has finished.
+  // |upload_log_on_render_close_| is used for decision making and it's OK if
+  // it changes before the execution based on that decision has finished.
   void set_upload_log_on_render_close(bool should_upload) {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     upload_log_on_render_close_ = should_upload;
+  }
+
+  void set_should_upload_on_stop(bool should_upload) {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    if (web_api_settings_.has_value()) {
+      web_api_settings_->should_upload_on_stop = should_upload;
+    }
   }
 
   // Starts dumping the RTP headers for the specified direction. Must be called
@@ -133,13 +145,19 @@ class WebRtcLoggingController
                          size_t web_app_id,
                          const StartEventLoggingCallback& callback);
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  base::RepeatingCallback<void(const std::string&)> GetLogMessageCallback();
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
   // Ensures that the WebRTC Logs directory exists and then grants render
   // process access to the 'WebRTC Logs' directory, and invokes |callback| with
   // the ids necessary to create a DirectoryEntry object.
   void GetLogsDirectory(LogsDirectoryCallback callback,
                         LogsDirectoryErrorCallback error_callback);
-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#endif
+
+  const std::optional<WebApiSettings>& web_api_settings() {
+    return web_api_settings_;
+  }
 
   // chrome::mojom::WebRtcLoggingClient methods:
   void OnAddMessages(
@@ -147,8 +165,12 @@ class WebRtcLoggingController
   void OnStopped() override;
 
   // Checks whether WebRTC text-logs is permitted by
-  // the relevant policy (prefs::kWebRtcTextLogCollectionAllowed).
-  static bool IsWebRtcTextLogAllowed(content::BrowserContext* browser_context);
+  // the relevant policies (prefs::kWebRtcTextLogCollectionAllowed and
+  // prefs::kWebRTCDiagnosticLogCollectionAllowedForOrigins).
+  static bool IsWebRtcTextLogAllowed(
+      content::BrowserContext* browser_context,
+      webrtc_logging::ApiType api_type = webrtc_logging::ApiType::kExtension,
+      const url::Origin& origin = url::Origin());
 
  private:
   friend class base::RefCounted<WebRtcLoggingController>;
@@ -162,7 +184,6 @@ class WebRtcLoggingController
   // Called after stopping RTP dumps.
   void StoreLogContinue(const std::string& log_id,
                         GenericDoneCallback callback);
-
   // Writes a formatted log |message| to the |circular_buffer_|.
   void LogToCircularBuffer(const std::string& message);
 
@@ -173,7 +194,6 @@ class WebRtcLoggingController
                            std::unique_ptr<WebRtcLogPaths> log_paths,
                            GenericDoneCallback done_callback,
                            const base::FilePath& directory);
-
   // A helper for TriggerUpload to do the real work.
   void DoUploadLogAndRtpDumps(const base::FilePath& log_directory,
                               UploadDoneCallback callback);
@@ -197,7 +217,16 @@ class WebRtcLoggingController
 
   content::BrowserContext* GetBrowserContext() const;
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  webrtc_logging::ApiType GetApiType() const;
+  std::string GetContentName() const;
+  bool CanOperationProceedInWebApiMode() const;
+
+  // Returns true if the operation can proceed in Web API mode. If not, it
+  // runs the callback with an error and returns false.
+  bool CheckCanOperationProceed(GenericDoneCallback& callback);
+  bool CheckCanOperationProceed(UploadDoneCallback& callback);
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
   // Grants the render process access to the 'WebRTC Logs' directory, and
   // invokes |callback| with the ids necessary to create a DirectoryEntry
   // object. If the |logs_path| couldn't be created or found, |error_callback|
@@ -205,10 +234,11 @@ class WebRtcLoggingController
   void GrantLogsDirectoryAccess(LogsDirectoryCallback callback,
                                 LogsDirectoryErrorCallback error_callback,
                                 const base::FilePath& logs_path);
-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#endif
 
   static base::FilePath GetLogDirectoryAndEnsureExists(
-      const base::FilePath& browser_context_directory_path);
+      const base::FilePath& browser_context_directory_path,
+      webrtc_logging::ApiType api_type);
 
   SEQUENCE_CHECKER(sequence_checker_);
 
@@ -220,7 +250,8 @@ class WebRtcLoggingController
 
   // A callback that needs to be run from a blocking worker pool and returns
   // the browser context directory path associated with our renderer process.
-  base::RepeatingCallback<base::FilePath(void)> log_directory_getter_;
+  base::RepeatingCallback<base::FilePath(webrtc_logging::ApiType)>
+      log_directory_getter_;
 
   // True if we should upload whatever log we have when the renderer closes.
   bool upload_log_on_render_close_;
@@ -234,6 +265,8 @@ class WebRtcLoggingController
 
   // The callback to call when StopRtpDump is called.
   content::RenderProcessHost::WebRtcStopRtpDumpCallback stop_rtp_dump_callback_;
+
+  std::optional<WebApiSettings> web_api_settings_;
 
   // Web app id used for statistics. Created as the hash of the value of a
   // "client" meta data key, if exists. 0 means undefined, and is the hash of

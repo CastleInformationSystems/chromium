@@ -15,7 +15,6 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/accessibility/accessibility_manager.h"
-#include "chrome/browser/ash/login/lock/screen_locker.h"
 #include "extensions/browser/extensions_browser_client.h"
 #endif
 
@@ -155,7 +154,7 @@ BrailleDisplayPrivateGetDisplayStateFunction::Run() {
 }
 
 void BrailleDisplayPrivateGetDisplayStateFunction::ReplyWithState(
-    base::Value::Dict state) {
+    base::DictValue state) {
   Respond(WithArguments(std::move(state)));
 }
 

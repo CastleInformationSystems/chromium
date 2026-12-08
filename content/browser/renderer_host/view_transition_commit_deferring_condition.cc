@@ -19,11 +19,6 @@ namespace content {
 std::unique_ptr<CommitDeferringCondition>
 ViewTransitionCommitDeferringCondition::MaybeCreate(
     NavigationRequest& navigation_request) {
-  if (!base::FeatureList::IsEnabled(
-          blink::features::kViewTransitionOnNavigation)) {
-    return nullptr;
-  }
-
   // If we already have a transition animation, we should skip the view
   // transition.
   if (navigation_request.was_initiated_by_animated_transition()) {
@@ -50,11 +45,6 @@ ViewTransitionCommitDeferringCondition::MaybeCreate(
       navigation_request.frame_tree_node()->current_frame_host();
 
   if (!navigation_request.IsInMainFrame()) {
-    if (!base::FeatureList::IsEnabled(
-            blink::features::kViewTransitionOnNavigationForIframes)) {
-      return nullptr;
-    }
-
     // We will not have a RFH if this navigation is not committing a new
     // Document.
     auto* new_rfh = navigation_request.GetRenderFrameHost();
@@ -156,9 +146,14 @@ ViewTransitionCommitDeferringCondition::WillCommitNavigation(
       navigation_request->WillDispatchPageSwap();
   CHECK(page_swap_event_params);
 
+  RenderProcessHost* const render_process_host =
+      render_frame_host->GetProcess();
+  CHECK(render_process_host);
+
   blink::ViewTransitionToken transition_token;
-  resources_ =
-      std::make_unique<ScopedViewTransitionResources>(transition_token);
+  resources_ = std::make_unique<ScopedViewTransitionResources>(
+      transition_token, *render_process_host,
+      /*delay_layer_tree_view_deletion=*/false);
   resume_navigation_ = std::move(resume);
   old_rfh_ = render_frame_host->GetWeakPtr();
 
@@ -233,6 +228,8 @@ void ViewTransitionCommitDeferringCondition::OnSnapshotAckFromRenderer(
   }
 
   if (view_transition_state.IsValid()) {
+    resources_->set_delay_layer_tree_view_deletion(
+        view_transition_state.IsDelayLayerTreeViewDeletionEnabled());
     NavigationRequest::From(&GetNavigationHandle())
         ->SetViewTransitionState(std::move(resources_),
                                  std::move(view_transition_state));

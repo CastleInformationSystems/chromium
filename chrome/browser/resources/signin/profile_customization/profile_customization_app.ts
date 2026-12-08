@@ -5,8 +5,10 @@
 import 'chrome://resources/cr_components/theme_color_picker/theme_color_picker.js';
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
+import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import 'chrome://resources/cr_elements/cr_input/cr_input.js';
 import 'chrome://resources/cr_elements/cr_profile_avatar_selector/cr_profile_avatar_selector.js';
+import 'chrome://resources/cr_elements/cr_tooltip/cr_tooltip.js';
 import 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
 import 'chrome://resources/cr_elements/icons.html.js';
 import 'chrome://resources/cr_elements/policy/cr_policy_indicator.js';
@@ -79,26 +81,38 @@ export class ProfileCustomizationAppElement extends
       selectedAvatar_: {type: Object},
 
       isLocalProfileCreation_: {type: Boolean},
+
+      shouldShowInputLabels_: {type: Boolean},
+
+      /** Exposed to CSS as 'is-refreshed-ui_'. */
+      isRefreshedUI_: {type: Boolean, reflect: true},
     };
   }
 
-  protected isManaged_: boolean = false;
+  protected accessor isManaged_: boolean = false;
   protected hasEnterpriseLabel: boolean = false;
-  protected profileName_: string = '';
-  protected pictureUrl_: string = '';
-  protected welcomeTitle_: string = '';
-  protected availableIcons_: AvatarIcon[] = [];
-  protected selectedAvatar_: AvatarIcon|null = null;
+  protected accessor profileName_: string = '';
+  protected accessor pictureUrl_: string = '';
+  protected accessor welcomeTitle_: string = '';
+  protected accessor availableIcons_: AvatarIcon[] = [];
+  protected accessor selectedAvatar_: AvatarIcon|null = null;
   private confirmedAvatar_: AvatarIcon|null = null;
-  protected isLocalProfileCreation_: boolean =
+  protected accessor isLocalProfileCreation_: boolean =
       loadTimeData.getBoolean('isLocalProfileCreation');
+  protected accessor isRefreshedUI_: boolean =
+      loadTimeData.getBoolean('isRefreshedUI');
+  protected accessor shouldShowInputLabels_: boolean = this.isRefreshedUI_ ||
+      loadTimeData.getBoolean('shouldShowDefaultProfileName');
+  protected shouldPrefillProfileName_: boolean =
+      loadTimeData.getBoolean('shouldShowDefaultProfileName');
   private profileCustomizationBrowserProxy_: ProfileCustomizationBrowserProxy =
       ProfileCustomizationBrowserProxyImpl.getInstance();
 
   override firstUpdated() {
     // profileName_ is only set now, because it triggers a validation of the
     // input which crashes if it's done too early.
-    if (!this.isLocalProfileCreation_) {
+    // set profileName_ for local profiles in friction reduction experiment.
+    if (!this.isLocalProfileCreation_ || this.shouldPrefillProfileName_) {
       this.profileName_ = loadTimeData.getString('profileName');
     }
     this.addWebUiListener(
@@ -119,7 +133,7 @@ export class ProfileCustomizationAppElement extends
    * Called when the Done button is clicked. Sends the profile name back to
    * native.
    */
-  protected onDoneCustomizationClicked_() {
+  protected onDoneCustomizationClick_() {
     this.profileCustomizationBrowserProxy_.done(this.profileName_);
   }
 
@@ -138,15 +152,21 @@ export class ProfileCustomizationAppElement extends
         this.i18n('profileCustomizationTitle');
   }
 
+  protected getNameInputPlaceHolder_(): string {
+    return this.shouldShowInputLabels_ ?
+        '' :
+        this.i18n('profileCustomizationInputPlaceholder');
+  }
+
   protected shouldShowCancelButton_(): boolean {
     return !this.isLocalProfileCreation_;
   }
 
-  protected onSkipCustomizationClicked_() {
+  protected onSkipCustomizationClick_() {
     this.profileCustomizationBrowserProxy_.skip();
   }
 
-  protected onDeleteProfileClicked_() {
+  protected onDeleteProfileClick_() {
     this.profileCustomizationBrowserProxy_.deleteProfile();
   }
 
@@ -172,7 +192,7 @@ export class ProfileCustomizationAppElement extends
     this.availableIcons_ = icons;
   }
 
-  protected onSelectAvatarConfirmClicked_() {
+  protected onSelectAvatarConfirmClick_() {
     assert(this.isLocalProfileCreation_);
     assert(this.selectedAvatar_);
     this.profileCustomizationBrowserProxy_.setAvatarIcon(
@@ -181,7 +201,7 @@ export class ProfileCustomizationAppElement extends
     this.closeSelectAvatar_();
   }
 
-  protected onSelectAvatarBackClicked_() {
+  protected onSelectAvatarBackClick_() {
     assert(this.isLocalProfileCreation_);
     this.closeSelectAvatar_();
     this.selectedAvatar_ = this.confirmedAvatar_;
@@ -191,11 +211,11 @@ export class ProfileCustomizationAppElement extends
     this.$.viewManager.switchView('customizeDialog', 'fade-in', 'fade-out');
   }
 
-  protected validateInputOnBlur_() {
+  protected onNameInputBlur_() {
     this.$.nameInput.validate();
   }
 
-  protected onProfileNameChanged_(e: CustomEvent<{value: string}>) {
+  protected onProfileNameValueChanged_(e: CustomEvent<{value: string}>) {
     this.profileName_ = e.detail.value;
   }
 

@@ -25,7 +25,7 @@
 #include "third_party/metrics_proto/omnibox_focus_type.pb.h"
 
 #if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
-#include "components/optimization_guide/core/test_model_info_builder.h"
+#include "components/optimization_guide/core/delivery/test_model_info_builder.h"
 #endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 
 using testing::_;
@@ -261,7 +261,7 @@ TEST_F(OnDeviceHeadProviderTest, HasTailMatches) {
   }
 }
 
-#if !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 TEST_F(OnDeviceHeadProviderTest, LaunchEnglishTailModel) {
   SetupTestOnDeviceTailModel();
   AutocompleteInput input(u"Facebook l", metrics::OmniboxEventProto::OTHER,
@@ -290,8 +290,8 @@ TEST_F(OnDeviceHeadProviderTest, LaunchEnglishTailModel) {
   {
     SCOPED_TRACE("disable tail model for English locales");
     base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndEnableFeature(
-        omnibox::kDisableOnDeviceTailEnglishModel);
+    scoped_feature_list.InitAndDisableFeature(
+        omnibox::kOnDeviceTailEnableEnglishModel);
     provider_->Start(input, false);
     task_environment_.RunUntilIdle();
 
@@ -299,7 +299,7 @@ TEST_F(OnDeviceHeadProviderTest, LaunchEnglishTailModel) {
     EXPECT_TRUE(provider_->matches().empty());
   }
 }
-#endif  // !BUILDFLAG(IS_IOS)
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
 #endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 

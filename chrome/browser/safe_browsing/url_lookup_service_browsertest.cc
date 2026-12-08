@@ -4,7 +4,6 @@
 
 #include "components/safe_browsing/core/browser/realtime/url_lookup_service.h"
 
-#include "base/test/metrics/histogram_tester.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/safe_browsing/url_lookup_service_factory.h"
@@ -26,10 +25,7 @@ constexpr std::string_view kRealtimeEndpoint = "/realtime_endpoint";
 
 class SafeBrowsingUrlLookupServiceTest : public InProcessBrowserTest {
  public:
-  SafeBrowsingUrlLookupServiceTest() {
-    scoped_feature_list_.InitAndDisableFeature(
-        kSafeBrowsingRemoveCookiesInAuthRequests);
-  }
+  SafeBrowsingUrlLookupServiceTest() = default;
   SafeBrowsingUrlLookupServiceTest(const SafeBrowsingUrlLookupServiceTest&) =
       delete;
   SafeBrowsingUrlLookupServiceTest& operator=(
@@ -92,7 +88,6 @@ class SafeBrowsingUrlLookupServiceTest : public InProcessBrowserTest {
         SetIdentityTestEnvironmentFactoriesOnBrowserContext(context);
   }
 
-  base::test::ScopedFeatureList scoped_feature_list_;
   std::unique_ptr<net::EmbeddedTestServer> secure_embedded_test_server_;
   base::CallbackListSubscription create_services_subscription_;
   std::unique_ptr<IdentityTestEnvironmentProfileAdaptor>
@@ -124,7 +119,7 @@ IN_PROC_BROWSER_TEST_F(SafeBrowsingUrlLookupServiceTest,
 
 IN_PROC_BROWSER_TEST_F(SafeBrowsingUrlLookupServiceTest, LookupWithToken) {
   identity_test_env()->SetPrimaryAccount("test@example.com",
-                                         signin::ConsentLevel::kSync);
+                                         signin::ConsentLevel::kSignin);
   identity_test_env()->SetRefreshTokenForPrimaryAccount();
   identity_test_env()->SetAutomaticIssueOfAccessTokens(true);
 
@@ -138,7 +133,6 @@ IN_PROC_BROWSER_TEST_F(SafeBrowsingUrlLookupServiceTest, LookupWithToken) {
       RealTimeUrlLookupServiceFactory::GetForProfile(browser()->profile());
 
   base::RunLoop run_loop;
-  base::HistogramTester histogram_tester;
   url_lookup_service->StartLookup(
       secure_embedded_test_server()->GetURL("/"),
       base::IgnoreArgs<bool, bool, std::unique_ptr<RTLookupResponse>>(
@@ -147,12 +141,8 @@ IN_PROC_BROWSER_TEST_F(SafeBrowsingUrlLookupServiceTest, LookupWithToken) {
       /*referring_app_info=*/std::nullopt);
   run_loop.Run();
 
-  EXPECT_TRUE(base::Contains(last_realtime_request().headers,
-                             net::HttpRequestHeaders::kAuthorization));
-
-  histogram_tester.ExpectUniqueSample(
-      "SafeBrowsing.AuthenticatedCookieResetEndpoint",
-      SafeBrowsingAuthenticatedEndpoint::kRealtimeUrlLookup, 1);
+  EXPECT_TRUE(last_realtime_request().headers.contains(
+      net::HttpRequestHeaders::kAuthorization));
 }
 
 IN_PROC_BROWSER_TEST_F(SafeBrowsingUrlLookupServiceTest, LookupWithoutToken) {
@@ -166,7 +156,6 @@ IN_PROC_BROWSER_TEST_F(SafeBrowsingUrlLookupServiceTest, LookupWithoutToken) {
       RealTimeUrlLookupServiceFactory::GetForProfile(browser()->profile());
 
   base::RunLoop run_loop;
-  base::HistogramTester histogram_tester;
   url_lookup_service->StartLookup(
       secure_embedded_test_server()->GetURL("/"),
       base::IgnoreArgs<bool, bool, std::unique_ptr<RTLookupResponse>>(
@@ -175,12 +164,8 @@ IN_PROC_BROWSER_TEST_F(SafeBrowsingUrlLookupServiceTest, LookupWithoutToken) {
       /*referring_app_info=*/std::nullopt);
   run_loop.Run();
 
-  EXPECT_FALSE(base::Contains(last_realtime_request().headers,
-                              net::HttpRequestHeaders::kAuthorization));
-
-  histogram_tester.ExpectUniqueSample(
-      "SafeBrowsing.AuthenticatedCookieResetEndpoint",
-      SafeBrowsingAuthenticatedEndpoint::kRealtimeUrlLookup, 0);
+  EXPECT_FALSE(last_realtime_request().headers.contains(
+      net::HttpRequestHeaders::kAuthorization));
 }
 
 }  // namespace

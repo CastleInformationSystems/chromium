@@ -12,7 +12,6 @@
 
 #include "base/component_export.h"
 #include "base/containers/linked_list.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
@@ -23,12 +22,8 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/isolation_info.h"
-#include "net/cookies/canonical_cookie.h"
-#include "net/cookies/cookie_change_dispatcher.h"
-#include "net/cookies/cookie_inclusion_status.h"
 #include "net/cookies/cookie_partition_key_collection.h"
 #include "net/cookies/cookie_setting_override.h"
-#include "net/cookies/cookie_store.h"
 #include "net/first_party_sets/first_party_set_metadata.h"
 #include "net/storage_access_api/status.h"
 #include "services/network/public/mojom/cookie_access_observer.mojom.h"
@@ -37,16 +32,25 @@
 #include "url/origin.h"
 
 namespace net {
+class CanonicalCookie;
+class CookieInclusionStatus;
 class CookieStore;
 class SiteForCookies;
+class RefUniqueCookieKey;
 }  // namespace net
 
 namespace network {
 
 struct CookieWithAccessResultComparer {
+  using is_transparent = std::true_type;
   bool operator()(
       const net::CookieWithAccessResult& cookie_with_access_result1,
       const net::CookieWithAccessResult& cookie_with_access_result2) const;
+  bool operator()(
+      const net::RefUniqueCookieKey& key1,
+      const net::CookieWithAccessResult& cookie_with_access_result2) const;
+  bool operator()(const net::CookieWithAccessResult& cookie_with_access_result1,
+                  const net::RefUniqueCookieKey& key2) const;
 };
 
 using CookieAccesses =
@@ -130,14 +134,15 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) RestrictedCookieManager
                     bool force_disable_third_party_cookies,
                     GetAllForUrlCallback callback) override;
 
-  void SetCanonicalCookie(const net::CanonicalCookie& cookie,
-                          const GURL& url,
-                          const net::SiteForCookies& site_for_cookies,
-                          const url::Origin& top_frame_origin,
-                          net::StorageAccessApiStatus storage_access_api_status,
-                          net::CookieInclusionStatus status,
-                          bool apply_devtools_overrides,
-                          SetCanonicalCookieCallback callback) override;
+  void SetCanonicalCookie(
+      mojom::RestrictedCanonicalCookieParamsPtr cookie_params,
+      const GURL& url,
+      const net::SiteForCookies& site_for_cookies,
+      const url::Origin& top_frame_origin,
+      net::StorageAccessApiStatus storage_access_api_status,
+      bool is_ad_tagged,
+      bool apply_devtools_overrides,
+      SetCanonicalCookieCallback callback) override;
 
   void AddChangeListener(
       const GURL& url,
@@ -152,6 +157,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) RestrictedCookieManager
       const net::SiteForCookies& site_for_cookies,
       const url::Origin& top_frame_origin,
       net::StorageAccessApiStatus storage_access_api_status,
+      bool get_version_shared_memory,
+      bool is_ad_tagged,
       bool apply_devtools_overrides,
       const std::string& cookie,
       SetCookieFromStringCallback callback) override;
@@ -196,6 +203,12 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) RestrictedCookieManager
  private:
   using SharedVersionType = std::atomic<uint64_t>;
 
+  // Returns the shared memory region where a cookies version is stored and
+  // registers a callback that increments the version when the cookie store has
+  // changes.
+  base::ReadOnlySharedMemoryRegion GetAndPrepareSharedMemoryRegion(
+      const GURL& url);
+
   // Function to be called when an event is known to potentially invalidate
   // cookies the other side could have cached.
   void IncrementSharedVersion();
@@ -225,6 +238,19 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) RestrictedCookieManager
   void UpdateSharedMemoryVersionInvalidationTimer(
       const std::vector<net::CookieWithAccessResult>& cookies);
 
+  // Callers must ensure that `status.IsInclude()` returns true; and that
+  // `cookie` is either unpartitioned or is partitioned with the appropriate
+  // key.
+  void SetCanonicalCookie(const net::CanonicalCookie& cookie,
+                          const GURL& url,
+                          const net::SiteForCookies& site_for_cookies,
+                          const url::Origin& top_frame_origin,
+                          net::StorageAccessApiStatus storage_access_api_status,
+                          net::CookieInclusionStatus status,
+                          bool is_ad_tagged,
+                          bool apply_devtools_overrides,
+                          SetCanonicalCookieCallback callback);
+
   // Reports the result of setting the cookie to |network_context_client_|, and
   // invokes the user callback.
   void SetCanonicalCookieResult(
@@ -233,6 +259,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) RestrictedCookieManager
       const net::CookieSettingOverrides& cookie_setting_overrides,
       const net::SiteForCookies& site_for_cookies,
       const net::CanonicalCookie& cookie,
+      bool is_ad_tagged,
       SetCanonicalCookieCallback user_callback,
       net::CookieAccessResult access_result);
 
@@ -284,6 +311,16 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) RestrictedCookieManager
       bool is_ad_tagged,
       bool apply_devtools_overrides,
       bool force_disable_third_party_cookies) const;
+
+  void GetCookiesAfterSet(const GURL& url,
+                          const net::SiteForCookies& site_for_cookies,
+                          const url::Origin& top_frame_origin,
+                          net::StorageAccessApiStatus storage_access_api_status,
+                          bool is_ad_tagged,
+                          bool apply_devtools_overrides,
+                          SetCookieFromStringCallback callback,
+                          base::ReadOnlySharedMemoryRegion shared_memory_region,
+                          bool succeeded);
 
   void OnCookiesAccessed(network::mojom::CookieAccessDetailsPtr details);
 

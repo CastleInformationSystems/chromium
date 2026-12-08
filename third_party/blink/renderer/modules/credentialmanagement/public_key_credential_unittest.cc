@@ -43,7 +43,6 @@ using testing::Matcher;
 using testing::Pointee;
 using testing::Pointwise;
 using testing::Property;
-using WTF::String;
 
 #define SUBTEST(F)                                          \
   {                                                         \
@@ -248,12 +247,12 @@ PublicKeyCredentialRequestOptionsJSON* MakeRequestOptionsJSON(
   return json;
 }
 
-// Matches a blink WTF::String and a std::string for byte equality.
+// Matches a blink String and a std::string for byte equality.
 MATCHER_P(StrEq, str, "") {
   return ExplainMatchResult(Eq(String(str)), arg, result_listener);
 }
 
-// Matches a pair of (WTF::String, std::string) for equality (used with
+// Matches a pair of (String, std::string) for equality (used with
 // `testing::Pointwise`).
 MATCHER(StrEq, "") {
   const String& s1 = std::get<0>(arg);
@@ -267,23 +266,12 @@ Matcher<Member<T>> MemberField(Matcher<T*> matcher) {
   return Property("Get", &Member<T>::Get, matcher);
 }
 
-// Performs WebAuthn Base64URL encoding, which is always unpadded.
-WTF::String Base64URLEncode(DOMArrayPiece buffer) {
-  // WTF::Base64URLEncode always pads, so we strip trailing '='.
-  String encoded = WTF::Base64URLEncode(buffer.ByteSpan());
-  unsigned padding_start = encoded.length();
-  for (; padding_start > 0; --padding_start) {
-    if (encoded[padding_start - 1] != '=') {
-      break;
-    }
-  }
-  encoded.Truncate(padding_start);
-  return encoded;
-}
-
 // Matches the Base64URL-encoding of the byte contents of a DOMArrayPiece.
 MATCHER_P(Base64URL, matcher, "") {
-  String encoded = Base64URLEncode(arg);
+  const DOMArrayPiece buffer(arg);
+  // WebAuthn Base64URL encoding is always unpadded.
+  String encoded =
+      Base64UrlEncode(buffer.ByteSpan(), Base64UrlEncodePolicy::kOmitPadding);
   return ExplainMatchResult(matcher, encoded, result_listener);
 }
 

@@ -31,6 +31,7 @@
 #import "ios/chrome/browser/download/model/download_directory_util.h"
 #import "ios/chrome/browser/download/model/download_manager_metric_names.h"
 #import "ios/chrome/browser/download/model/download_manager_tab_helper.h"
+#import "ios/chrome/browser/download/model/download_record_service_factory.h"
 #import "ios/chrome/browser/download/model/external_app_util.h"
 #import "ios/chrome/browser/download/model/installation_notifier.h"
 #import "ios/chrome/browser/download/ui/download_manager_view_controller.h"
@@ -40,6 +41,8 @@
 #import "ios/chrome/browser/drive/model/drive_service_factory.h"
 #import "ios/chrome/browser/drive/model/upload_task.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
+#import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/overlays/model/public/common/confirmation/confirmation_overlay_response.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_callback_manager.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue.h"
@@ -53,12 +56,14 @@
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list_observer.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/auto_deletion_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
+#import "ios/chrome/browser/shared/public/commands/bwg_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/download_list_commands.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
 #import "ios/chrome/browser/shared/public/commands/save_to_drive_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/store_kit/model/store_kit_coordinator.h"
@@ -91,6 +96,8 @@
   // in progress.
   // Restart when the animation ends.
   BOOL _restartPending;
+  // Handler for Gemini commands.
+  __weak id<BWGCommands> _geminiHandler;
 }
 @end
 
@@ -108,6 +115,10 @@
 - (void)restart {
   DCHECK(self.presenter);
   DCHECK(self.browser);
+  if (IsGeminiCopresenceEnabled()) {
+    _geminiHandler =
+        HandlerForProtocol(self.browser->GetCommandDispatcher(), BWGCommands);
+  }
 
   if (_stopped && self.presenter.presentedViewController) {
     // Stopping animation is still in progress. Wait until it is done to
@@ -122,7 +133,7 @@
                         name:UIApplicationDidEnterBackgroundNotification
                       object:nil];
 
-  BOOL isIncognito = self.browser->GetProfile()->IsOffTheRecord();
+  BOOL isIncognito = self.isOffTheRecord;
   _viewController = [[DownloadManagerViewController alloc] init];
   _viewController.delegate = self;
   _viewController.layoutGuideCenter = LayoutGuideCenterForBrowser(self.browser);
@@ -135,10 +146,14 @@
   }
 
   _mediator.SetIsIncognito(isIncognito);
-  ProfileIOS* profile = self.browser->GetProfile();
+  ProfileIOS* profile = self.profile;
   _mediator.SetIdentityManager(IdentityManagerFactory::GetForProfile(profile));
   _mediator.SetDriveService(drive::DriveServiceFactory::GetForProfile(profile));
   _mediator.SetPrefService(profile->GetPrefs());
+  if (IsDownloadListEnabled()) {
+    _mediator.SetDownloadRecordService(
+        DownloadRecordServiceFactory::GetForProfile(profile));
+  }
 
   _mediator.SetDownloadTask(_downloadTask);
   _mediator.SetConsumer(_viewController);
@@ -159,13 +174,21 @@
 
 - (void)stop {
   [self pause];
+  _geminiHandler = nil;
 }
 
 // Similar to stop, but the coordinator can be restarted later.
 - (void)pause {
+  if (_stopped) {
+    return;
+  }
+
   _mediator.SetDriveService(nullptr);
   _mediator.SetPrefService(nullptr);
   _mediator.SetIdentityManager(nullptr);
+  if (IsDownloadListEnabled()) {
+    _mediator.SetDownloadRecordService(nullptr);
+  }
   if (base::FeatureList::IsEnabled(kIOSDownloadNoUIUpdateInBackground)) {
     _mediator.StopObservingNotifications();
   }
@@ -181,9 +204,7 @@
   _shouldObserveFullscreen = NO;
   _downloadTask = nullptr;
 
-  if (self.browser) {
-    (self.browser->GetWebStateList())->RemoveObserver(&_unopenedDownloads);
-  }
+  self.browser->GetWebStateList()->RemoveObserver(&_unopenedDownloads);
 
   [self stopStoreKitCoordinator];
 
@@ -276,7 +297,7 @@
 }
 
 - (void)downloadManagerTabHelper:(DownloadManagerTabHelper*)tabHelper
-               didCancelDownload:(web::DownloadTask*)download {
+              didCleanupDownload:(web::DownloadTask*)download {
   if (!_downloadTask) {
     // If the task was initially cancelled from this coordinator, it may already
     // be stopped. Test if the `_downloadTask` was already cleaned before this
@@ -309,6 +330,14 @@
 
 #pragma mark - ContainedPresenterDelegate
 
+- (void)containedPresenterWillPresent:(id<ContainedPresenter>)presenter {
+  if (IsGeminiCopresenceEnabled()) {
+    [_geminiHandler
+        hideFloatyIfInvokedAnimated:NO
+                         fromSource:gemini::FloatyUpdateSource::Banner];
+  }
+}
+
 - (void)containedPresenterDidPresent:(id<ContainedPresenter>)presenter {
   DCHECK(presenter == self.presenter);
 }
@@ -321,17 +350,25 @@
     _restartPending = NO;
     [self start];
   }
+
+  if (IsGeminiCopresenceEnabled()) {
+    [_geminiHandler
+        updateFloatyVisibilityIfEligibleAnimated:NO
+                                      fromSource:gemini::FloatyUpdateSource::
+                                                     Banner];
+  }
 }
 
 #pragma mark - DownloadManagerViewControllerDelegate
 
 - (void)downloadManagerViewControllerDidClose:(UIViewController*)controller {
-  if (_mediator.GetDownloadManagerState() != kDownloadManagerStateInProgress) {
+  if (_mediator.GetDownloadManagerState() !=
+      DownloadManagerState::kInProgress) {
     base::UmaHistogramEnumeration("Download.IOSDownloadFileResult",
                                   DownloadFileResult::NotStarted,
                                   DownloadFileResult::Count);
     base::RecordAction(base::UserMetricsAction("IOSDownloadClose"));
-    [self cancelDownload];
+    [self cleanupCurrentDownload];
     return;
   }
   base::RecordAction(
@@ -398,7 +435,10 @@
   base::RecordAction(base::UserMetricsAction("IOSDownloadOpenInDriveApp"));
   std::optional<GURL> openFileInDriveURL =
       uploadTask->GetResponseLink(/* add_user_identifier= */ true);
-  CHECK(openFileInDriveURL);
+  if (!openFileInDriveURL) {
+    // TODO(crbug.com/324897399): investigate and remove early return.
+    return;
+  }
   [UIApplication.sharedApplication
                 openURL:net::NSURLWithGURL(*openFileInDriveURL)
                 options:@{UIApplicationOpenURLOptionUniversalLinksOnly : @YES}
@@ -407,6 +447,12 @@
 
 - (void)presentOpenInForDownloadManagerViewController:
     (UIViewController*)controller {
+  if (IsDownloadListEnabled()) {
+    id<DownloadListCommands> downloadListHandler = HandlerForProtocol(
+        self.browser->GetCommandDispatcher(), DownloadListCommands);
+    [downloadListHandler showDownloadList];
+    return;
+  }
   base::RecordAction(base::UserMetricsAction("IOSDownloadOpenIn"));
   base::FilePath path = _mediator.GetDownloadPath();
   NSURL* URL = [NSURL fileURLWithPath:base::SysUTF8ToNSString(path.value())];
@@ -446,16 +492,16 @@
   GURL virtualFilePathURL = GURL(
       base::StringPrintf("%s://%s/%s", kChromeUIScheme, kChromeUIDownloadsHost,
                          filePathURL.ExtractFileName().c_str()));
-  OpenNewTabCommand* command = [[OpenNewTabCommand alloc]
-       initWithURL:filePathURL
-        virtualURL:virtualFilePathURL
-          referrer:web::Referrer()
-       inIncognito:self.browser->GetProfile()->IsOffTheRecord()
-      inBackground:NO
-          appendTo:OpenPosition::kCurrentTab];
-  id<ApplicationCommands> applicationHandler = HandlerForProtocol(
-      self.browser->GetCommandDispatcher(), ApplicationCommands);
-  [applicationHandler openURLInNewTab:command];
+  OpenNewTabCommand* command =
+      [[OpenNewTabCommand alloc] initWithURL:filePathURL
+                                  virtualURL:virtualFilePathURL
+                                    referrer:web::Referrer()
+                                 inIncognito:self.isOffTheRecord
+                                inBackground:NO
+                                    appendTo:OpenPosition::kCurrentTab];
+  id<SceneCommands> sceneHandler =
+      HandlerForProtocol(self.browser->GetCommandDispatcher(), SceneCommands);
+  [sceneHandler openURLInNewTab:command];
 }
 
 #pragma mark - Private
@@ -484,9 +530,22 @@
   _storeKitCoordinator = nil;
 }
 
+- (void)cleanupCurrentDownload {
+  if (!_downloadTask) {
+    return;
+  }
+  // Copy the task pointer before pause nullifies _downloadTask.
+  web::DownloadTask* downloadTask = _downloadTask;
+  [self pause];
+
+  DownloadManagerTabHelper* tabHelper =
+      DownloadManagerTabHelper::FromWebState(downloadTask->GetWebState());
+  tabHelper->CleanupCurrentDownload();
+}
+
 // Cancels the download task and stops the coordinator.
 - (void)cancelDownload {
-  // `stop` nulls-our _downloadTask and `Cancel` destroys the task. Call `stop`
+  // `pause` nulls-our _downloadTask and `Cancel` destroys the task. Call `stop`
   // first to perform all coordinator cleanups, but copy `_downloadTask`
   // pointer to destroy the task.
   web::DownloadTask* downloadTask = _downloadTask;

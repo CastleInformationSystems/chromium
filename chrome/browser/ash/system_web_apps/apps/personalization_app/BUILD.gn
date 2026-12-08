@@ -63,6 +63,7 @@ static_library("personalization_app") {
     "//chrome/browser/profiles:profile",
     "//chromeos/ash/components/camera_presence_notifier",
     "//chromeos/ash/components/settings",
+    "//chromeos/ash/components/system",
     "//chromeos/ash/experiences/system_web_apps/types",
     "//components/account_id",
     "//components/keyed_service/core",
@@ -103,12 +104,14 @@ static_library("personalization_app") {
     "//chrome/browser/web_applications/mojom:mojom_web_apps_enum_shared",
     "//chrome/browser/web_applications/mojom:mojom_web_apps_enum_shared_cpp_sources",
     "//chromeos/ash/components/browser_context_helper",
+    "//chromeos/ash/components/demo_mode",
     "//chromeos/ash/components/geolocation",
     "//chromeos/ash/components/local_search_service/public/cpp",
     "//chromeos/constants",
     "//chromeos/strings",
     "//components/feedback",
     "//components/user_manager:common",
+    "//components/variations/service",
     "//google_apis",
     "//mojo/public/cpp/bindings:bindings_base",
     "//third_party/blink/public/mojom:mojom_platform_shared",
@@ -188,7 +191,6 @@ source_set("browser_tests") {
     "//base:i18n",
     "//base/test:test_support",
     "//chrome/browser:browser_process",
-    "//chrome/browser/apps/app_service:constants",
     "//chrome/browser/ash/system_web_apps/test_support:test_support_ui",
     "//chrome/browser/ash/wallpaper_handlers:test_support",
     "//chrome/browser/profiles:profile",
@@ -198,6 +200,7 @@ source_set("browser_tests") {
     "//chromeos/ash/components/geolocation",
     "//chromeos/constants",
     "//chromeos/ui/base",
+    "//components/services/app_service",
     "//components/viz/common",
     "//content/public/browser",
     "//content/test:test_support",
@@ -252,11 +255,11 @@ source_set("unit_tests") {
     "//chrome/browser/ash/login/users/avatar",
     "//chrome/browser/ash/login/users/avatar:test_support",
     "//chrome/browser/ash/login/users/default_user_image",
-    "//chrome/browser/ash/policy/external_data/handlers",
     "//chrome/browser/ash/settings",
     "//chrome/browser/ash/settings:test_support",
     "//chrome/browser/ash/wallpaper_handlers:test_support",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/signin",
     "//chrome/browser/ui/ash/wallpaper",
     "//chrome/browser/ui/ash/wallpaper:test_support",
     "//chrome/common:constants",
@@ -295,4 +298,8 @@ source_set("unit_tests") {
     "//ui/gfx/codec",
     "//url",
   ]
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }

@@ -50,7 +50,6 @@ public class TabGroupSyncUtilsUnitTest {
     private static final int TAB_ID_1 = 1;
     private static final int TAB_ID_2 = 2;
     private static final int TAB_ID_3 = 2;
-    private static final int ROOT_ID_1 = 1;
     private static final Token TOKEN_1 = new Token(2, 3);
     private static final Token TOKEN_2 = new Token(5, 8);
     private static final LocalTabGroupId LOCAL_TAB_GROUP_ID_1 = new LocalTabGroupId(TOKEN_1);
@@ -69,11 +68,11 @@ public class TabGroupSyncUtilsUnitTest {
     public void setUp() {
         mTabModel = spy(new MockTabModel(mProfile, null));
         when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
-        when(mTabGroupModelFilter.isIncognito()).thenReturn(false);
+        when(mTabModel.isIncognito()).thenReturn(false);
 
         mTab1 = mTabModel.addTab(TAB_ID_1);
         mTab2 = mTabModel.addTab(TAB_ID_2);
-        createTabGroup(List.of(mTab1, mTab2), ROOT_ID_1, TOKEN_1);
+        createTabGroup(List.of(mTab1, mTab2), TOKEN_1);
     }
 
     @Test
@@ -98,7 +97,8 @@ public class TabGroupSyncUtilsUnitTest {
                 .thenReturn(new String[] {SYNC_GROUP_ID1, SYNC_GROUP_ID2});
         when(mTabGroupSyncService.getGroup(SYNC_GROUP_ID1)).thenReturn(group1);
         when(mTabGroupSyncService.getGroup(SYNC_GROUP_ID2)).thenReturn(group2);
-        when(mTabGroupModelFilter.getRootIdFromTabGroupId(TOKEN_2)).thenReturn(Tab.INVALID_TAB_ID);
+        when(mTabGroupModelFilter.tabGroupExists(TOKEN_1)).thenReturn(true);
+        when(mTabGroupModelFilter.tabGroupExists(TOKEN_2)).thenReturn(false);
 
         TabGroupSyncUtils.unmapLocalIdsNotInTabGroupModelFilter(
                 mTabGroupSyncService, mTabGroupModelFilter);
@@ -129,7 +129,7 @@ public class TabGroupSyncUtilsUnitTest {
                 mTabGroupSyncService, mTabGroupModelFilter);
 
         // Shouldn't crash and never called.
-        verify(mTabGroupModelFilter, never()).getRootIdFromTabGroupId(any());
+        verify(mTabGroupModelFilter, never()).tabGroupExists(any());
         verify(mTabGroupSyncService, never())
                 .removeLocalTabGroupMapping(eq(LOCAL_TAB_GROUP_ID_1), anyInt());
     }
@@ -170,13 +170,11 @@ public class TabGroupSyncUtilsUnitTest {
                 TabGroupSyncUtils.getFilteredUrlAndTitle(new GURL(inputUrl), inputTitle));
     }
 
-    private void createTabGroup(List<Tab> tabs, int rootId, Token tabGroupId) {
+    private void createTabGroup(List<Tab> tabs, Token tabGroupId) {
         for (Tab tab : tabs) {
-            tab.setRootId(rootId);
             tab.setTabGroupId(tabGroupId);
         }
-        when(mTabGroupModelFilter.getRelatedTabListForRootId(eq(rootId))).thenReturn(tabs);
-        when(mTabGroupModelFilter.getRootIdFromTabGroupId(eq(tabGroupId))).thenReturn(rootId);
-        when(mTabGroupModelFilter.getTabGroupIdFromRootId(eq(rootId))).thenReturn(tabGroupId);
+        when(mTabGroupModelFilter.getTabsInGroup(eq(tabGroupId))).thenReturn(tabs);
+        when(mTabGroupModelFilter.tabGroupExists(tabGroupId)).thenReturn(true);
     }
 }

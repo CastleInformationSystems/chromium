@@ -8,7 +8,6 @@
 
 #include <memory>
 
-#include "base/containers/contains.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
@@ -26,11 +25,14 @@
 #include "content/browser/service_worker/service_worker_test_utils.h"
 #include "content/browser/service_worker/service_worker_version.h"
 #include "content/public/browser/service_worker_context_observer.h"
+#include "content/public/browser/service_worker_registration_information.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/service_worker/service_worker_types.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "third_party/blink/public/mojom/frame/policy_container.mojom.h"
+#include "third_party/blink/public/mojom/loader/fetch_client_settings_object.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_event_status.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_registration.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_registration_options.mojom.h"
@@ -193,7 +195,9 @@ class ServiceWorkerContextTest : public ServiceWorkerContextCoreObserver,
   }
   void OnRegistrationStored(int64_t registration_id,
                             const GURL& scope,
-                            const blink::StorageKey& key) override {
+                            const blink::StorageKey& key,
+                            const ServiceWorkerRegistrationInformation&
+                                service_worker_info) override {
     NotificationLog log;
     log.type = REGISTRATION_STORED;
     log.scope = scope;
@@ -314,7 +318,9 @@ class TestServiceWorkerContextObserver : public ServiceWorkerContextObserver {
   }
 
   void OnRegistrationStored(int64_t registration_id,
-                            const GURL& scope) override {
+                            const GURL& scope,
+                            const ServiceWorkerRegistrationInformation&
+                                service_worker_info) override {
     EventLog log;
     log.type = EventType::RegistrationStored;
     log.registration_id = registration_id;
@@ -420,7 +426,7 @@ TEST_F(ServiceWorkerContextTest, RegistrationCompletedObserver) {
   int64_t registration_id = blink::mojom::kInvalidServiceWorkerRegistrationId;
   bool called = false;
   context()->RegisterServiceWorker(
-      script_url, key, options, blink::mojom::FetchClientSettingsObject::New(),
+      script_url, key, options, CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -594,7 +600,7 @@ TEST_F(ServiceWorkerContextTest, OnVersionRunningStatusChangedObserver) {
   TestServiceWorkerContextObserver observer(context_wrapper());
   base::RunLoop run_loop;
   context()->RegisterServiceWorker(
-      script_url, key, options, blink::mojom::FetchClientSettingsObject::New(),
+      script_url, key, options, CreateFetchClientSettingsObject(),
       base::BindOnce(&RegisteredCallback, run_loop.QuitClosure()),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -655,7 +661,7 @@ TEST_F(ServiceWorkerContextTest, Register) {
   int64_t registration_id = blink::mojom::kInvalidServiceWorkerRegistrationId;
   bool called = false;
   context()->RegisterServiceWorker(
-      script_url, key, options, blink::mojom::FetchClientSettingsObject::New(),
+      script_url, key, options, CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -681,7 +687,7 @@ TEST_F(ServiceWorkerContextTest, Register) {
   EXPECT_EQ(scope, notifications_[1].scope);
   EXPECT_EQ(registration_id, notifications_[1].registration_id);
 
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id,
       blink::StorageKey::CreateFirstParty(url::Origin::Create(scope)),
       base::BindOnce(&ExpectRegisteredWorkers,
@@ -712,7 +718,7 @@ TEST_F(ServiceWorkerContextTest, Register_RejectInstall) {
   int64_t registration_id = blink::mojom::kInvalidServiceWorkerRegistrationId;
   bool called = false;
   context()->RegisterServiceWorker(
-      script_url, key, options, blink::mojom::FetchClientSettingsObject::New(),
+      script_url, key, options, CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -736,7 +742,7 @@ TEST_F(ServiceWorkerContextTest, Register_RejectInstall) {
   EXPECT_EQ(scope, notifications_[0].scope);
   EXPECT_EQ(registration_id, notifications_[0].registration_id);
 
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id,
       blink::StorageKey::CreateFirstParty(url::Origin::Create(scope)),
       base::BindOnce(&ExpectRegisteredWorkers,
@@ -766,7 +772,7 @@ TEST_F(ServiceWorkerContextTest, Register_RejectActivate) {
   int64_t registration_id = blink::mojom::kInvalidServiceWorkerRegistrationId;
   bool called = false;
   context()->RegisterServiceWorker(
-      script_url, key, options, blink::mojom::FetchClientSettingsObject::New(),
+      script_url, key, options, CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -792,7 +798,7 @@ TEST_F(ServiceWorkerContextTest, Register_RejectActivate) {
   EXPECT_EQ(scope, notifications_[1].scope);
   EXPECT_EQ(registration_id, notifications_[1].registration_id);
 
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id,
       blink::StorageKey::CreateFirstParty(url::Origin::Create(scope)),
       base::BindOnce(&ExpectRegisteredWorkers,
@@ -813,7 +819,7 @@ TEST_F(ServiceWorkerContextTest, Unregister) {
   int64_t registration_id = blink::mojom::kInvalidServiceWorkerRegistrationId;
   context()->RegisterServiceWorker(
       GURL("https://www.example.com/service_worker.js"), key, options,
-      blink::mojom::FetchClientSettingsObject::New(),
+      CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -824,14 +830,16 @@ TEST_F(ServiceWorkerContextTest, Unregister) {
   EXPECT_NE(blink::mojom::kInvalidServiceWorkerRegistrationId, registration_id);
 
   called = false;
-  context()->UnregisterServiceWorker(scope, key, /*is_immediate=*/false,
-                                     MakeUnregisteredCallback(&called));
+  context()->UnregisterServiceWorker(
+      scope, key, /*is_immediate=*/false,
+      ServiceWorkerRegistration::DeleteInitiator::kTest,
+      MakeUnregisteredCallback(&called));
 
   ASSERT_FALSE(called);
   base::RunLoop().RunUntilIdle();
   ASSERT_TRUE(called);
 
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id,
       blink::StorageKey::CreateFirstParty(url::Origin::Create(scope)),
       base::BindOnce(&ExpectRegisteredWorkers,
@@ -878,7 +886,7 @@ TEST_F(ServiceWorkerContextTest, UnregisterMultiple) {
     options.scope = origin1_s1;
     context()->RegisterServiceWorker(
         GURL("https://www.example.com/service_worker.js"), key1, options,
-        blink::mojom::FetchClientSettingsObject::New(),
+        CreateFetchClientSettingsObject(),
         MakeRegisteredCallback(&called, &registration_id1),
         /*requesting_frame_id=*/GlobalRenderFrameHostId(),
         PolicyContainerPolicies());
@@ -893,7 +901,7 @@ TEST_F(ServiceWorkerContextTest, UnregisterMultiple) {
     options.scope = origin1_s2;
     context()->RegisterServiceWorker(
         GURL("https://www.example.com/service_worker2.js"), key1, options,
-        blink::mojom::FetchClientSettingsObject::New(),
+        CreateFetchClientSettingsObject(),
         MakeRegisteredCallback(&called, &registration_id2),
         /*requesting_frame_id=*/GlobalRenderFrameHostId(),
         PolicyContainerPolicies());
@@ -908,7 +916,7 @@ TEST_F(ServiceWorkerContextTest, UnregisterMultiple) {
     options.scope = origin2_s1;
     context()->RegisterServiceWorker(
         GURL("https://www.example.com:8080/service_worker3.js"), key2, options,
-        blink::mojom::FetchClientSettingsObject::New(),
+        CreateFetchClientSettingsObject(),
         MakeRegisteredCallback(&called, &registration_id3),
         /*requesting_frame_id=*/GlobalRenderFrameHostId(),
         PolicyContainerPolicies());
@@ -923,7 +931,7 @@ TEST_F(ServiceWorkerContextTest, UnregisterMultiple) {
     options.scope = origin3_s1;
     context()->RegisterServiceWorker(
         GURL("https://www.other.com/service_worker4.js"), key3, options,
-        blink::mojom::FetchClientSettingsObject::New(),
+        CreateFetchClientSettingsObject(),
         MakeRegisteredCallback(&called, &registration_id4),
         /*requesting_frame_id=*/GlobalRenderFrameHostId(),
         PolicyContainerPolicies());
@@ -948,23 +956,23 @@ TEST_F(ServiceWorkerContextTest, UnregisterMultiple) {
   base::RunLoop().RunUntilIdle();
   ASSERT_TRUE(called);
 
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id1, key1,
       base::BindOnce(&ExpectRegisteredWorkers,
                      blink::ServiceWorkerStatusCode::kErrorNotFound,
                      false /* expect_waiting */, false /* expect_active */));
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id2, key1,
       base::BindOnce(&ExpectRegisteredWorkers,
                      blink::ServiceWorkerStatusCode::kErrorNotFound,
                      false /* expect_waiting */, false /* expect_active */));
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id3, key2,
       base::BindOnce(&ExpectRegisteredWorkers,
                      blink::ServiceWorkerStatusCode::kOk,
                      false /* expect_waiting */, true /* expect_active */));
 
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id4, key3,
       base::BindOnce(&ExpectRegisteredWorkers,
                      blink::ServiceWorkerStatusCode::kOk,
@@ -1018,7 +1026,7 @@ TEST_F(ServiceWorkerContextTest, RegisterNewScript) {
       blink::mojom::kInvalidServiceWorkerRegistrationId;
   context()->RegisterServiceWorker(
       GURL("https://www.example.com/service_worker.js"), key, options,
-      blink::mojom::FetchClientSettingsObject::New(),
+      CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &old_registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -1034,7 +1042,7 @@ TEST_F(ServiceWorkerContextTest, RegisterNewScript) {
       blink::mojom::kInvalidServiceWorkerRegistrationId;
   context()->RegisterServiceWorker(
       GURL("https://www.example.com/service_worker_new.js"), key, options,
-      blink::mojom::FetchClientSettingsObject::New(),
+      CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &new_registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -1076,7 +1084,7 @@ TEST_F(ServiceWorkerContextTest, RegisterDuplicateScript) {
   int64_t old_registration_id =
       blink::mojom::kInvalidServiceWorkerRegistrationId;
   context()->RegisterServiceWorker(
-      script_url, key, options, blink::mojom::FetchClientSettingsObject::New(),
+      script_url, key, options, CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &old_registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -1091,7 +1099,7 @@ TEST_F(ServiceWorkerContextTest, RegisterDuplicateScript) {
   int64_t new_registration_id =
       blink::mojom::kInvalidServiceWorkerRegistrationId;
   context()->RegisterServiceWorker(
-      script_url, key, options, blink::mojom::FetchClientSettingsObject::New(),
+      script_url, key, options, CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &new_registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -1168,8 +1176,8 @@ TEST_F(ServiceWorkerContextTest, ContainerHostIterator) {
     results.insert(&*it);
   }
   EXPECT_EQ(2u, results.size());
-  EXPECT_TRUE(base::Contains(results, service_worker_client1.get()));
-  EXPECT_TRUE(base::Contains(results, service_worker_client3.get()));
+  EXPECT_TRUE(results.contains(service_worker_client1.get()));
+  EXPECT_TRUE(results.contains(service_worker_client3.get()));
 
   // Iterate over the container hosts that belong to kOrigin2. This should not
   // include worker_host4->service_worker_client() as it's not for controllee.
@@ -1182,7 +1190,7 @@ TEST_F(ServiceWorkerContextTest, ContainerHostIterator) {
     results.insert(&*it);
   }
   EXPECT_EQ(1u, results.size());
-  EXPECT_TRUE(base::Contains(results, service_worker_client2.get()));
+  EXPECT_TRUE(results.contains(service_worker_client2.get()));
 }
 
 class ServiceWorkerContextRecoveryTest
@@ -1215,7 +1223,7 @@ TEST_P(ServiceWorkerContextRecoveryTest, DeleteAndStartOver) {
   int64_t registration_id = blink::mojom::kInvalidServiceWorkerRegistrationId;
   bool called = false;
   context()->RegisterServiceWorker(
-      script_url, key, options, blink::mojom::FetchClientSettingsObject::New(),
+      script_url, key, options, CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -1224,7 +1232,7 @@ TEST_P(ServiceWorkerContextRecoveryTest, DeleteAndStartOver) {
   content::RunAllTasksUntilIdle();
   EXPECT_TRUE(called);
 
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id, key,
       base::BindOnce(&ExpectRegisteredWorkers,
                      blink::ServiceWorkerStatusCode::kOk,
@@ -1242,7 +1250,7 @@ TEST_P(ServiceWorkerContextRecoveryTest, DeleteAndStartOver) {
 
   // The storage is disabled while the recovery process is running, so the
   // operation should be aborted.
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id, key,
       base::BindOnce(&ExpectRegisteredWorkers,
                      blink::ServiceWorkerStatusCode::kErrorAbort,
@@ -1251,7 +1259,7 @@ TEST_P(ServiceWorkerContextRecoveryTest, DeleteAndStartOver) {
 
   // The context started over and the storage was re-initialized, so the
   // registration should not be found.
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id, key,
       base::BindOnce(&ExpectRegisteredWorkers,
                      blink::ServiceWorkerStatusCode::kErrorNotFound,
@@ -1283,7 +1291,7 @@ TEST_P(ServiceWorkerContextRecoveryTest, DeleteAndStartOver) {
 
   called = false;
   context()->RegisterServiceWorker(
-      script_url, key, options, blink::mojom::FetchClientSettingsObject::New(),
+      script_url, key, options, CreateFetchClientSettingsObject(),
       MakeRegisteredCallback(&called, &registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -1292,7 +1300,7 @@ TEST_P(ServiceWorkerContextRecoveryTest, DeleteAndStartOver) {
   content::RunAllTasksUntilIdle();
   EXPECT_TRUE(called);
 
-  context()->registry()->FindRegistrationForId(
+  context()->registry().FindRegistrationForId(
       registration_id, key,
       base::BindOnce(&ExpectRegisteredWorkers,
                      blink::ServiceWorkerStatusCode::kOk,

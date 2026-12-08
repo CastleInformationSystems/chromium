@@ -8,6 +8,7 @@
 
 #include <memory>
 
+#include "base/debug/crash_logging.h"
 #import "base/mac/mac_util.h"
 #include "base/metrics/histogram_macros.h"
 #include "content/browser/web_contents/web_contents_impl.h"
@@ -16,11 +17,23 @@
 
 namespace content {
 
-namespace {
+class BrowserAccessibilityStateImplMac : public BrowserAccessibilityStateImpl {
+ public:
+  BrowserAccessibilityStateImplMac();
+  ~BrowserAccessibilityStateImplMac() override {}
 
-bool g_voiceover = false;
+ protected:
+  void RefreshAssistiveTech() override;
+};
 
-void SetUpAccessibilityNotifications() {
+BrowserAccessibilityStateImplMac::BrowserAccessibilityStateImplMac() {
+  // Set up accessibility notifications.
+
+  // Skip this in tests that don't set up a task runner on the main thread.
+  if (!base::SingleThreadTaskRunner::HasCurrentDefault()) {
+    return;
+  }
+
   // We need to call into gfx::Animation and WebContentsImpl on the UI thread,
   // so ensure that we setup the notification on the correct thread.
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
@@ -37,8 +50,7 @@ void SetUpAccessibilityNotifications() {
                    queue:nil
               usingBlock:^(NSNotification* notification) {
                 gfx::Animation::UpdatePrefersReducedMotion();
-                BrowserAccessibilityStateImpl::GetInstance()
-                    ->NotifyWebContentsPreferencesChanged();
+                NotifyWebContentsPreferencesChanged();
               }];
 
   // Set up KVO monitoring of VoiceOver state changes. KVO best practices
@@ -46,69 +58,28 @@ void SetUpAccessibilityNotifications() {
   // static variable within the class". This allows observers to disambiguate
   // notifications (where a class and its superclass, say, are observing the
   // same property). We'll use the global accessibility object.
-  [[NSWorkspace sharedWorkspace]
-      addObserver:NSApp
-       forKeyPath:@"voiceOverEnabled"
-          options:(NSKeyValueObservingOptionInitial |
-                   NSKeyValueObservingOptionNew)
-          context:BrowserAccessibilityStateImpl::GetInstance()];
-}
-}  // namespace
-
-class BrowserAccessibilityStateImplMac : public BrowserAccessibilityStateImpl {
- public:
-  BrowserAccessibilityStateImplMac() = default;
-  ~BrowserAccessibilityStateImplMac() override {}
-
- protected:
-  void InitBackgroundTasks() override;
-  void UpdateHistogramsOnOtherThread() override;
-  void UpdateUniqueUserHistograms() override;
-  void SetKnownScreenReaderAppActive(bool is_active) override;
-  bool IsKnownScreenReaderAppActive() override;
-};
-
-void BrowserAccessibilityStateImplMac::InitBackgroundTasks() {
-  BrowserAccessibilityStateImpl::InitBackgroundTasks();
-
-  GetUIThreadTaskRunner({})->PostTask(
-      FROM_HERE, base::BindOnce(&SetUpAccessibilityNotifications));
+  [[NSWorkspace sharedWorkspace] addObserver:NSApp
+                                  forKeyPath:@"voiceOverEnabled"
+                                     options:(NSKeyValueObservingOptionInitial |
+                                              NSKeyValueObservingOptionNew)
+                                     context:this];
 }
 
-void BrowserAccessibilityStateImplMac::UpdateHistogramsOnOtherThread() {
-  BrowserAccessibilityStateImpl::UpdateHistogramsOnOtherThread();
+void BrowserAccessibilityStateImplMac::RefreshAssistiveTech() {
+  bool is_active = GetAccessibilityMode().has_mode(ui::AXMode::kScreenReader);
 
-  // Screen reader metric.
-  ui::AXMode mode =
-      BrowserAccessibilityStateImpl::GetInstance()->GetAccessibilityMode();
-  UMA_HISTOGRAM_BOOLEAN("Accessibility.Mac.ScreenReader",
-                        mode.has_mode(ui::AXMode::kScreenReader));
-}
-
-void BrowserAccessibilityStateImplMac::SetKnownScreenReaderAppActive(
-    bool is_active) {
   static auto* ax_voiceover_crash_key = base::debug::AllocateCrashKeyString(
       "ax_voiceover", base::debug::CrashKeySize::Size32);
   if (is_active) {
     base::debug::SetCrashKeyString(ax_voiceover_crash_key, "true");
-  } else if (g_voiceover) {
+  } else {
     base::debug::ClearCrashKeyString(ax_voiceover_crash_key);
   }
-  g_voiceover = is_active;
-  UMA_HISTOGRAM_BOOLEAN("Accessibility.Mac.VoiceOver", g_voiceover);
-}
 
-bool BrowserAccessibilityStateImplMac::IsKnownScreenReaderAppActive() {
-  return g_voiceover;
-}
+  UMA_HISTOGRAM_BOOLEAN("Accessibility.Mac.VoiceOver", is_active);
 
-void BrowserAccessibilityStateImplMac::UpdateUniqueUserHistograms() {
-  BrowserAccessibilityStateImpl::UpdateUniqueUserHistograms();
-
-  ui::AXMode mode = GetAccessibilityMode();
-  UMA_HISTOGRAM_BOOLEAN("Accessibility.Mac.ScreenReader.EveryReport",
-                        mode.has_mode(ui::AXMode::kScreenReader));
-  UMA_HISTOGRAM_BOOLEAN("Accessibility.Mac.VoiceOver.EveryReport", g_voiceover);
+  OnAssistiveTechFound(is_active ? ui::AssistiveTech::kVoiceOver
+                                 : ui::AssistiveTech::kNone);
 }
 
 // static

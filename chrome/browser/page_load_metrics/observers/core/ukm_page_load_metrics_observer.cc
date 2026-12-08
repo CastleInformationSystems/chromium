@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "chrome/browser/page_load_metrics/observers/core/ukm_page_load_metrics_observer.h"
 
 #include <cmath>
@@ -15,17 +10,17 @@
 #include <vector>
 
 #include "base/feature_list.h"
-#include "base/hash/sha1.h"
 #include "base/metrics/histogram.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/strings/string_util.h"
 #include "base/trace_event/common/trace_event_common.h"
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/trace_id_helper.h"
 #include "base/trace_event/typed_macros.h"
+#include "build/buildflag.h"
 #include "cc/base/features.h"
 #include "cc/metrics/ukm_dropped_frames_data.h"
-#include "cc/metrics/ukm_smoothness_data.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/cookie_settings_factory.h"
 #include "chrome/browser/history_clusters/history_clusters_tab_helper.h"
@@ -33,6 +28,7 @@
 #include "chrome/browser/preloading/prefetch/no_state_prefetch/no_state_prefetch_manager_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/ui/waap/waap_utils.h"
 #include "chrome/common/pref_names.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
 #include "components/content_settings/core/common/features.h"
@@ -53,6 +49,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/site_engagement/content/site_engagement_service.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/storage_partition.h"
@@ -79,19 +76,6 @@
 
 using page_load_metrics::PageVisitFinalStatus;
 
-namespace internal {
-
-const char
-    kHistogramLayoutInstabilityMaxCumulativeShiftScoreSessionWindowGap1000msMax5000ms2
-        [] = "PageLoad.LayoutInstability.MaxCumulativeShiftScore.SessionWindow."
-             "Gap1000ms.Max5000ms2";
-const char
-    kHistogramLayoutInstabilityMaxCumulativeShiftScoreSessionWindowGap1000msMax5000ms2Incognito
-        [] = "PageLoad.LayoutInstability.MaxCumulativeShiftScore.SessionWindow."
-             "Gap1000ms.Max5000ms2.Incognito";
-
-}  // namespace internal
-
 namespace {
 
 const char kOfflinePreviewsMimeType[] = "multipart/related";
@@ -99,24 +83,7 @@ const char kOfflinePreviewsMimeType[] = "multipart/related";
 static constexpr uint64_t kInstantPageLoadEventsTraceTrackId = 14878427190820;
 
 const char kHistogramSoftNavigationCount[] =
-    "PageLoad.Expermental.SoftNavigations.Count";
-
-template <size_t N>
-uint64_t PackBytes(base::span<const uint8_t, N> bytes) {
-  static_assert(N <= 8u,
-                "Error: Can't pack more than 8 bytes into a uint64_t.");
-  uint64_t result = 0;
-  for (auto byte : bytes) {
-    result = (result << 8) | byte;
-  }
-  return result;
-}
-
-uint64_t StrToHash64Bit(std::string_view str) {
-  auto bytes = base::as_byte_span(str);
-  const base::SHA1Digest digest = base::SHA1Hash(bytes);
-  return PackBytes(base::span(digest).first<8>());
-}
+    "PageLoad.Experimental.SoftNavigations.Count";
 
 bool IsSupportedProtocol(page_load_metrics::NetworkProtocol protocol) {
   switch (protocol) {
@@ -156,7 +123,7 @@ bool IsValidSearchURL(content::BrowserContext* browser_context,
     return false;
 
   const TemplateURL* template_url =
-      template_service->GetTemplateURLForHost(url.host());
+      template_service->GetTemplateURLForHost(url.GetHost());
   const SearchTermsData& search_terms_data =
       template_service->search_terms_data();
 
@@ -227,23 +194,36 @@ int64_t CalculateLCPEntropyBucket(double bpp) {
 
 // static
 std::unique_ptr<page_load_metrics::PageLoadMetricsObserver>
-UkmPageLoadMetricsObserver::CreateIfNeeded(bool is_incognito) {
+UkmPageLoadMetricsObserver::CreateIfNeeded() {
   if (!ukm::UkmRecorder::Get()) {
     return nullptr;
   }
   return std::make_unique<UkmPageLoadMetricsObserver>(
-      g_browser_process->network_quality_tracker(), is_incognito);
+      g_browser_process->network_quality_tracker());
 }
 
 UkmPageLoadMetricsObserver::UkmPageLoadMetricsObserver(
-    network::NetworkQualityTracker* network_quality_tracker,
-    bool is_incognito)
-    : network_quality_tracker_(network_quality_tracker),
-      is_incognito_(is_incognito) {
+    network::NetworkQualityTracker* network_quality_tracker)
+    : network_quality_tracker_(network_quality_tracker) {
   DCHECK(network_quality_tracker_);
 }
 
 UkmPageLoadMetricsObserver::~UkmPageLoadMetricsObserver() = default;
+
+const char* UkmPageLoadMetricsObserver::GetObserverName() const {
+  static constexpr std::string_view kName = "UkmPageLoadMetricsObserver";
+  return kName.data();
+}
+
+page_load_metrics::PageLoadMetricsObserver::ObservePolicy
+UkmPageLoadMetricsObserver::ShouldObserveScheme(const GURL& url) const {
+#if !BUILDFLAG(IS_ANDROID)
+  if (waap::IsForInitialWebUI(url)) {
+    return CONTINUE_OBSERVING;
+  }
+#endif
+  return page_load_metrics::PageLoadMetricsObserver::ShouldObserveScheme(url);
+}
 
 UkmPageLoadMetricsObserver::ObservePolicy UkmPageLoadMetricsObserver::OnStart(
     content::NavigationHandle* navigation_handle,
@@ -390,6 +370,8 @@ UkmPageLoadMetricsObserver::ObservePolicy UkmPageLoadMetricsObserver::OnCommit(
 
   // The PageTransition for the navigation may be updated on commit.
   page_transition_ = navigation_handle->GetPageTransition();
+  UMA_HISTOGRAM_BOOLEAN("Actor.MayOriginGatePageTransition",
+                        PageLoadMayOriginGate(navigation_handle));
   was_cached_ = navigation_handle->WasResponseCached();
   navigation_handle_timing_ = navigation_handle->GetNavigationHandleTiming();
   prerender::NoStatePrefetchManager* const no_state_prefetch_manager =
@@ -414,6 +396,22 @@ UkmPageLoadMetricsObserver::ObservePolicy UkmPageLoadMetricsObserver::OnCommit(
   return CONTINUE_OBSERVING;
 }
 
+bool UkmPageLoadMetricsObserver::PageLoadMayOriginGate(
+    content::NavigationHandle* navigation_handle) const {
+  // Actor only uses origin gating for cross-origin navigations.
+  if (navigation_handle->IsSameOrigin()) {
+    return false;
+  }
+  // Cross-origin client redirects would trigger origin gating.
+  if (page_transition_ & ui::PageTransition::PAGE_TRANSITION_CLIENT_REDIRECT) {
+    return true;
+  }
+  // Otherwise, only if it's the last chain in a redirect.
+  return (page_transition_ &
+          ui::PageTransition::PAGE_TRANSITION_SERVER_REDIRECT) &&
+         (page_transition_ & ui::PageTransition::PAGE_TRANSITION_CHAIN_END);
+}
+
 UkmPageLoadMetricsObserver::ObservePolicy
 UkmPageLoadMetricsObserver::FlushMetricsOnAppEnterBackground(
     const page_load_metrics::mojom::PageLoadTiming& timing) {
@@ -426,9 +424,9 @@ UkmPageLoadMetricsObserver::FlushMetricsOnAppEnterBackground(
   }
   if (GetDelegate().StartedInForeground())
     RecordTimingMetrics(timing);
+  RecordLastSoftNavigation();
   ReportLayoutStability();
   RecordDroppedFramesMetrics();
-  RecordSmoothnessMetrics();
   RecordResponsivenessMetrics();
   // Assume that page ends on this method, as the app could be evicted right
   // after.
@@ -506,9 +504,9 @@ void UkmPageLoadMetricsObserver::OnComplete(
   }
   if (GetDelegate().StartedInForeground())
     RecordTimingMetrics(timing);
+  RecordLastSoftNavigation();
   ReportLayoutStability();
   RecordDroppedFramesMetrics();
-  RecordSmoothnessMetrics();
   RecordResponsivenessMetrics();
   RecordPageEndMetrics(&timing, current_time,
                        /* app_entered_background */ false);
@@ -659,22 +657,34 @@ void UkmPageLoadMetricsObserver::RecordSiteEngagement() const {
 
 void UkmPageLoadMetricsObserver::RecordSoftNavigationMetrics(
     ukm::SourceId ukm_source_id,
-    page_load_metrics::mojom::SoftNavigationMetrics& soft_navigation_metrics) {
+    const page_load_metrics::mojom::SoftNavigationMetrics&
+        soft_navigation_metrics) {
+  if (ukm_source_id == ukm::kInvalidSourceId) {
+    return;
+  }
   ukm::builders::SoftNavigation builder(ukm_source_id);
-  builder.SetNavigationId(
-      StrToHash64Bit(soft_navigation_metrics.navigation_id));
 
   builder.SetStartTime(soft_navigation_metrics.start_time.InMillisecondsF());
+  PAGE_LOAD_HISTOGRAM("PageLoad.SoftNavigation.StartTime",
+                      soft_navigation_metrics.start_time);
+  builder.SetNavigationType(
+      static_cast<int>(soft_navigation_metrics.navigation_type));
 
+  // All loading performance timings within the soft LCP object are relative to
+  // the (hard) navigation start. Therefore, when we record the metric values
+  // for the soft navigation's LCP below, we need to subtract the soft
+  // navigation's start time (which is also relative to the (hard) navigation
+  // start) from these values.
   auto largest_contentful_paint = GetSoftNavigationLargestContentfulPaint();
 
   if (largest_contentful_paint.ContainsValidTime() &&
       WasStartedInForegroundOptionalEventInForeground(
           largest_contentful_paint.Time(), GetDelegate())) {
-    builder.SetPaintTiming_LargestContentfulPaint(
-        largest_contentful_paint.Time().value().InMilliseconds());
+    base::TimeDelta soft_lcp = (largest_contentful_paint.Time().value() -
+                                soft_navigation_metrics.start_time);
+    builder.SetPaintTiming_LargestContentfulPaint(soft_lcp.InMilliseconds());
     PAGE_LOAD_HISTOGRAM("PageLoad.SoftNavigation.LargestContentfulPaint",
-                        largest_contentful_paint.Time().value());
+                        soft_lcp);
 
     builder.SetPaintTiming_LargestContentfulPaintType(
         LargestContentfulPaintTypeToUKMFlags(largest_contentful_paint.Type()));
@@ -693,50 +703,49 @@ void UkmPageLoadMetricsObserver::RecordSoftNavigationMetrics(
 
       if (largest_contentful_paint.ImageDiscoveryTime().has_value()) {
         builder.SetPaintTiming_LargestContentfulPaintImageDiscoveryTime(
-            largest_contentful_paint.ImageDiscoveryTime()
-                .value()
+            (largest_contentful_paint.ImageDiscoveryTime().value() -
+             soft_navigation_metrics.start_time)
                 .InMilliseconds());
       }
 
       if (largest_contentful_paint.ImageLoadStart().has_value()) {
         builder.SetPaintTiming_LargestContentfulPaintImageLoadStart(
-            largest_contentful_paint.ImageLoadStart().value().InMilliseconds());
+            (largest_contentful_paint.ImageLoadStart().value() -
+             soft_navigation_metrics.start_time)
+                .InMilliseconds());
       }
 
       if (largest_contentful_paint.ImageLoadEnd().has_value()) {
         builder.SetPaintTiming_LargestContentfulPaintImageLoadEnd(
-            largest_contentful_paint.ImageLoadEnd().value().InMilliseconds());
+            (largest_contentful_paint.ImageLoadEnd().value() -
+             soft_navigation_metrics.start_time)
+                .InMilliseconds());
       }
     }
   }
 
-  const page_load_metrics::ResponsivenessMetricsNormalization&
-      soft_nav_responsiveness_metrics_normalization =
+  const page_load_metrics::InteractionToNextPaintCalculator&
+      soft_nav_interaction_to_next_paint_calculator =
           GetDelegate()
-              .GetSoftNavigationIntervalResponsivenessMetricsNormalization();
+              .GetSoftNavigationIntervalInteractionToNextPaintCalculator();
 
-  std::optional<page_load_metrics::mojom::UserInteractionLatency> inp =
-      soft_nav_responsiveness_metrics_normalization.ApproximateHighPercentile();
-  if (inp.has_value()) {
+  std::optional<
+      page_load_metrics::InteractionToNextPaintCalculator::InteractionData>
+      inp_data = soft_nav_interaction_to_next_paint_calculator
+                     .ApproximateHighPercentile();
+  if (inp_data.has_value()) {
+    const page_load_metrics::mojom::EventTiming& inp = inp_data->max_event;
     builder
         .SetInteractiveTiming_UserInteractionLatency_HighPercentile2_MaxEventDuration(
-            inp->interaction_latency.InMilliseconds());
+            inp.duration.InMilliseconds());
 
     UmaHistogramCustomTimes("PageLoad.SoftNavigation.InteractionToNextPaint",
-                            inp->interaction_latency, base::Milliseconds(1),
+                            inp.duration, base::Milliseconds(1),
                             base::Seconds(60), 50);
 
     // For soft navigations, the interaction offset is the offset _after_ the
-    // soft navigation occurred. So we want to start the offset at the number
-    // of interactions which had occurred before this soft navigation.
-    const page_load_metrics::ResponsivenessMetricsNormalization&
-        responsiveness_metrics_normalization =
-            GetDelegate().GetResponsivenessMetricsNormalization();
-    uint64_t previous_interaction_count =
-        (responsiveness_metrics_normalization.num_user_interactions() -
-         soft_nav_responsiveness_metrics_normalization.num_user_interactions());
-    builder.SetInteractiveTiming_INPOffset(inp->interaction_offset -
-                                           previous_interaction_count);
+    // soft navigation occurred.
+    builder.SetInteractiveTiming_INPOffset(inp_data->interaction_offset);
     // For soft navigations, the interaction time should be reported as the
     // TimeDelta between the interaction and the soft navigation start. Since
     // the interaction time is a TimeTicks and the soft navigation start_time is
@@ -744,12 +753,12 @@ void UkmPageLoadMetricsObserver::RecordSoftNavigationMetrics(
     // TimeTicks to the soft_navigation start_time TimeDeltat and then subtract
     // that from the interaction_time TimeTicks.
     base::TimeDelta interaction_time =
-        inp->interaction_time - (GetDelegate().GetNavigationStart() +
-                                 soft_navigation_metrics.start_time);
+        inp.start_time - (GetDelegate().GetNavigationStart() +
+                          soft_navigation_metrics.start_time);
     builder.SetInteractiveTiming_INPTime(interaction_time.InMilliseconds());
     builder.SetInteractiveTiming_NumInteractions(
         ukm::GetExponentialBucketMinForCounts1000(
-            soft_nav_responsiveness_metrics_normalization
+            soft_nav_interaction_to_next_paint_calculator
                 .num_user_interactions()));
   }
 
@@ -775,31 +784,48 @@ void UkmPageLoadMetricsObserver::RecordSoftNavigationMetrics(
 }
 
 void UkmPageLoadMetricsObserver::
+    RecordLargestContentfulPaintBeforeSoftNavigation() {
+  ukm::builders::PageLoad builder(GetDelegate().GetPageUkmSourceId());
+  const page_load_metrics::ContentfulPaintTimingInfo& largest_contentful_paint =
+      GetCoreWebVitalsLcpTimingInfo();
+  if (largest_contentful_paint.ContainsValidTime() &&
+      WasStartedInForegroundOptionalEventInForeground(
+          largest_contentful_paint.Time(), GetDelegate())) {
+    builder
+        .SetPaintTimingBeforeSoftNavigation_NavigationToLargestContentfulPaint2(
+            largest_contentful_paint.Time().value().InMilliseconds());
+    PAGE_LOAD_HISTOGRAM("PageLoad.BeforeSoftNavigation.LargestContentfulPaint2",
+                        largest_contentful_paint.Time().value());
+  }
+  builder.Record(ukm::UkmRecorder::Get());
+}
+
+void UkmPageLoadMetricsObserver::
     RecordResponsivenessMetricsBeforeSoftNavigationForMainFrame() {
   ukm::builders::PageLoad builder(GetDelegate().GetPageUkmSourceId());
-  const page_load_metrics::ResponsivenessMetricsNormalization&
-      responsiveness_metrics_normalization_before_soft_nav =
+  const page_load_metrics::InteractionToNextPaintCalculator&
+      interaction_to_next_paint_calculator_before_soft_nav =
           GetDelegate()
-              .GetSoftNavigationIntervalResponsivenessMetricsNormalization();
-  std::optional<page_load_metrics::mojom::UserInteractionLatency> inp =
-      responsiveness_metrics_normalization_before_soft_nav
-          .ApproximateHighPercentile();
-  if (inp.has_value()) {
+              .GetSoftNavigationIntervalInteractionToNextPaintCalculator();
+  std::optional<
+      page_load_metrics::InteractionToNextPaintCalculator::InteractionData>
+      inp_data = interaction_to_next_paint_calculator_before_soft_nav
+                     .ApproximateHighPercentile();
+  if (inp_data.has_value()) {
+    const page_load_metrics::mojom::EventTiming& inp = inp_data->max_event;
     builder
         .SetInteractiveTimingBeforeSoftNavigation_UserInteractionLatency_HighPercentile2_MaxEventDuration(
-            inp->interaction_latency.InMilliseconds());
+            inp.duration.InMilliseconds());
     UmaHistogramCustomTimes(
-        "PageLoad.BeforeSoftNavigation.InteractionToNextPaint",
-        inp->interaction_latency, base::Milliseconds(1), base::Seconds(60), 50);
+        "PageLoad.BeforeSoftNavigation.InteractionToNextPaint", inp.duration,
+        base::Milliseconds(1), base::Seconds(60), 50);
     builder.SetInteractiveTimingBeforeSoftNavigation_INPOffset(
-        inp->interaction_offset);
-    base::TimeDelta interaction_time =
-        inp->interaction_time - GetDelegate().GetNavigationStart();
+        inp_data->interaction_offset);
     builder.SetInteractiveTimingBeforeSoftNavigation_INPTime(
-        interaction_time.InMilliseconds());
+        (inp.start_time - GetDelegate().GetNavigationStart()).InMilliseconds());
     builder.SetInteractiveTimingBeforeSoftNavigation_NumInteractions(
         ukm::GetExponentialBucketMinForCounts1000(
-            responsiveness_metrics_normalization_before_soft_nav
+            interaction_to_next_paint_calculator_before_soft_nav
                 .num_user_interactions()));
   }
   builder.Record(ukm::UkmRecorder::Get());
@@ -832,40 +858,35 @@ void UkmPageLoadMetricsObserver::
   builder.Record(ukm::UkmRecorder::Get());
 }
 
-void UkmPageLoadMetricsObserver::OnSoftNavigationUpdated(
-    const page_load_metrics::mojom::SoftNavigationMetrics&
-        new_soft_navigation_metrics) {
-  auto current_soft_navigation_metrics =
-      GetDelegate().GetSoftNavigationMetrics().Clone();
+void UkmPageLoadMetricsObserver::OnSoftNavigation() {
+  const auto& current_soft_navigation_metrics =
+      GetDelegate().GetSoftNavigationMetrics();
 
   // When the 1st soft navigation comes in, we record the
   // soft_navigation_interval_responsiveness_metrics_normalization_ as INP
   // before soft nav.
-  if (current_soft_navigation_metrics->count == 0 &&
-      new_soft_navigation_metrics.count == 1) {
+  if (current_soft_navigation_metrics.soft_navigation_offset == 0) {
+    RecordLargestContentfulPaintBeforeSoftNavigation();
     RecordResponsivenessMetricsBeforeSoftNavigationForMainFrame();
     RecordLayoutShiftBeforeSoftNavigationForMainFrame();
+  } else if (current_soft_navigation_metrics.soft_navigation_offset > 0) {
+    // We only want to record metrics once for each soft navigation. So we flush
+    // the current soft navigation metrics when the next soft navigation starts.
+    // So the first soft navigation metrics are recorded when the second soft
+    // navigation starts, and the second soft navigation metrics are recorded
+    // when the third soft navigation starts, etc. The final soft navigation
+    // metrics are recorded in `RecordTimingMetrics` at the end of the page
+    // load.
+    RecordSoftNavigationMetrics(
+        GetDelegate().GetUkmSourceIdForSameDocumentNavigation(
+            current_soft_navigation_metrics.same_document_metrics_token),
+        current_soft_navigation_metrics);
   }
-
-  // Record current soft navigation metrics into Ukm when a new soft navigation
-  // comes in. For example, when 2nd soft navigation with a larger count comes
-  // in, the 1st(current) soft metrics are recorded. The initial soft
-  // navigation metrics that have default values should not reported.
-  if (current_soft_navigation_metrics->count == 0 ||
-      current_soft_navigation_metrics->count >=
-          new_soft_navigation_metrics.count) {
-    return;
-  }
-
-  RecordSoftNavigationMetrics(
-      GetDelegate().GetPreviousUkmSourceIdForSoftNavigation(),
-      *current_soft_navigation_metrics);
 }
 
 const page_load_metrics::ContentfulPaintTimingInfo&
 UkmPageLoadMetricsObserver::GetSoftNavigationLargestContentfulPaint() const {
   return GetDelegate()
-      .GetLargestContentfulPaintHandler()
       .GetSoftNavigationLargestContentfulPaint();
 }
 
@@ -1029,40 +1050,49 @@ void UkmPageLoadMetricsObserver::RecordTimingMetrics(
   builder.SetCpuTime(total_foreground_cpu_time_.InMilliseconds());
 
   builder.SetNet_CacheBytes2(
-      ukm::GetExponentialBucketMinForBytes(cache_bytes_));
+      ukm::GetExponentialBucketMinForBytes(cache_bytes_.InBytes()));
   builder.SetNet_NetworkBytes2(
-      ukm::GetExponentialBucketMinForBytes(network_bytes_));
+      ukm::GetExponentialBucketMinForBytes(network_bytes_.InBytes()));
 
   builder.SetNet_JavaScriptBytes2(
-      ukm::GetExponentialBucketMinForBytes(js_decoded_bytes_));
+      ukm::GetExponentialBucketMinForBytes(js_decoded_bytes_.InBytes()));
   builder.SetNet_JavaScriptMaxBytes2(
-      ukm::GetExponentialBucketMinForBytes(js_max_decoded_bytes_));
+      ukm::GetExponentialBucketMinForBytes(js_max_decoded_bytes_.InBytes()));
 
   builder.SetNet_ImageBytes2(
-      ukm::GetExponentialBucketMinForBytes(image_total_bytes_));
+      ukm::GetExponentialBucketMinForBytes(image_total_bytes_.InBytes()));
   builder.SetNet_ImageSubframeBytes2(
-      ukm::GetExponentialBucketMinForBytes(image_subframe_bytes_));
+      ukm::GetExponentialBucketMinForBytes(image_subframe_bytes_.InBytes()));
   builder.SetNet_MediaBytes2(
-      ukm::GetExponentialBucketMinForBytes(media_bytes_));
+      ukm::GetExponentialBucketMinForBytes(media_bytes_.InBytes()));
 
-  builder.SetSoftNavigationCount(
-      GetDelegate().GetSoftNavigationMetrics().count);
-
-  if (main_frame_timing_)
+  if (main_frame_timing_) {
     ReportMainResourceTimingMetrics(builder);
-
-  builder.Record(ukm::UkmRecorder::Get());
-
-  // Record last soft navigation metrics.
-  if (GetDelegate().GetSoftNavigationMetrics().count >= 1 &&
-      !GetDelegate().GetSoftNavigationMetrics().navigation_id.empty()) {
-    RecordSoftNavigationMetrics(GetDelegate().GetUkmSourceIdForSoftNavigation(),
-                                GetDelegate().GetSoftNavigationMetrics());
   }
+  builder.Record(ukm::UkmRecorder::Get());
+}
+
+void UkmPageLoadMetricsObserver::RecordLastSoftNavigation() {
+  ukm::builders::PageLoad builder(GetDelegate().GetPageUkmSourceId());
+
+  const auto& soft_navigation_metrics =
+      GetDelegate().GetSoftNavigationMetrics();
+  builder.SetSoftNavigationCount(
+      soft_navigation_metrics.soft_navigation_offset);
+
+  // Record last soft navigation metrics. The smallest count that would be set
+  // for an actual soft navigation metric is 1.
+  if (soft_navigation_metrics.soft_navigation_offset) {
+    RecordSoftNavigationMetrics(
+        GetDelegate().GetUkmSourceIdForSameDocumentNavigation(
+            soft_navigation_metrics.same_document_metrics_token),
+        soft_navigation_metrics);
+  }
+  builder.Record(ukm::UkmRecorder::Get());
 
   // Record soft navigation count histogram to UMA.
   base::UmaHistogramCounts100(kHistogramSoftNavigationCount,
-                              GetDelegate().GetSoftNavigationMetrics().count);
+                              soft_navigation_metrics.soft_navigation_offset);
 }
 
 void UkmPageLoadMetricsObserver::RecordInternalTimingMetrics(
@@ -1330,19 +1360,11 @@ void UkmPageLoadMetricsObserver::ReportLayoutStability() {
     builder
         .SetLayoutInstability_MaxCumulativeShiftScore_SessionWindow_Gap1000ms_Max5000ms(
             page_load_metrics::LayoutShiftUkmValue(*cwv_cls_value));
-    auto sample = page_load_metrics::LayoutShiftUmaValue10000(*cwv_cls_value);
     base::UmaHistogramCustomCounts(
-        internal::
-            kHistogramLayoutInstabilityMaxCumulativeShiftScoreSessionWindowGap1000msMax5000ms2,
-        sample, 1, 24000, 50);
-
-    if (is_incognito_) {
-      base::UmaHistogramCustomCounts(
-          internal::
-              kHistogramLayoutInstabilityMaxCumulativeShiftScoreSessionWindowGap1000msMax5000ms2Incognito,
-          sample, 1, 24000, 50);
-    }
-
+        "PageLoad.LayoutInstability.MaxCumulativeShiftScore.SessionWindow."
+        "Gap1000ms.Max5000ms2",
+        page_load_metrics::LayoutShiftUmaValue10000(*cwv_cls_value), 1, 24000,
+        50);
     // The pseudo metric of PageLoad.LayoutInstability.MaxCumulativeShiftScore.
     // SessionWindow.Gap1000ms.Max5000ms2.
     // Only used to assess field trial data quality.
@@ -1376,11 +1398,6 @@ void UkmPageLoadMetricsObserver::ReportLayoutStability() {
                            GetDelegate()
                                .GetPageRenderData()
                                .layout_shift_score_before_input_or_scroll));
-
-  base::UmaHistogramCounts100(
-      "PageLoad.LayoutInstability.CumulativeShiftScore.MainFrame",
-      page_load_metrics::LayoutShiftUmaValue(
-          GetDelegate().GetMainFrameRenderData().layout_shift_score));
 }
 
 void UkmPageLoadMetricsObserver::ReportLayoutInstabilityAfterFirstForeground() {
@@ -1441,27 +1458,29 @@ void UkmPageLoadMetricsObserver::ReportResponsivenessAfterFirstForeground() {
   DCHECK(!last_time_shown_.is_null());
 
   ukm::builders::PageLoad builder(GetDelegate().GetPageUkmSourceId());
-  const page_load_metrics::ResponsivenessMetricsNormalization&
-      responsiveness_metrics_normalization =
-          GetDelegate().GetResponsivenessMetricsNormalization();
+  const page_load_metrics::InteractionToNextPaintCalculator&
+      interaction_to_next_paint_calculator =
+          GetDelegate().GetInteractionToNextPaintCalculator();
 
-  std::optional<page_load_metrics::mojom::UserInteractionLatency> inp =
-      responsiveness_metrics_normalization.ApproximateHighPercentile();
-  if (inp.has_value()) {
+  std::optional<
+      page_load_metrics::InteractionToNextPaintCalculator::InteractionData>
+      inp_data =
+          interaction_to_next_paint_calculator.ApproximateHighPercentile();
+  if (inp_data.has_value()) {
+    const page_load_metrics::mojom::EventTiming& inp = inp_data->max_event;
     builder
         .SetInteractiveTiming_UserInteractionLatencyAtFirstOnHidden_HighPercentile2_MaxEventDuration(
-            inp->interaction_latency.InMilliseconds());
+            inp.duration.InMilliseconds());
 
-    builder.SetInteractiveTiming_INPOffset(inp->interaction_offset);
-    base::TimeDelta interaction_time =
-        inp->interaction_time - GetDelegate().GetNavigationStart();
-    builder.SetInteractiveTiming_INPTime(interaction_time.InMilliseconds());
+    builder.SetInteractiveTiming_INPOffset(inp_data->interaction_offset);
+    builder.SetInteractiveTiming_INPTime(
+        (inp.start_time - GetDelegate().GetNavigationStart()).InMilliseconds());
 
     UmaHistogramCustomTimes(
         "PageLoad.InteractiveTiming.UserInteractionLatencyAtFirstOnHidden."
         "HighPercentile2."
         "MaxEventDuration",
-        inp->interaction_latency, base::Milliseconds(1), base::Seconds(60), 50);
+        inp.duration, base::Milliseconds(1), base::Seconds(60), 50);
   }
   builder.Record(ukm::UkmRecorder::Get());
 }
@@ -1545,64 +1564,6 @@ void UkmPageLoadMetricsObserver::RecordDroppedFramesMetrics() {
   builder.Record(ukm::UkmRecorder::Get());
 }
 
-void UkmPageLoadMetricsObserver::RecordSmoothnessMetrics() {
-  auto* smoothness =
-      ukm_smoothness_data_.GetMemoryAs<cc::UkmSmoothnessDataShared>();
-  if (!smoothness) {
-    return;
-  }
-
-  cc::UkmSmoothnessData smoothness_data;
-  bool success = smoothness->Read(smoothness_data);
-
-  if (!success)
-    return;
-
-  ukm::builders::Graphics_Smoothness_NormalizedPercentDroppedFrames builder(
-      GetDelegate().GetPageUkmSourceId());
-  if (features::StopExportDFCMetrics()) {
-    builder.SetAverage(smoothness_data.avg_smoothness)
-        .SetMedian(smoothness_data.median_smoothness)
-        .SetCompositorFocusedMedian(smoothness_data.compositor_focused_median);
-  } else {
-    builder.SetAverage(smoothness_data.avg_smoothness)
-        .SetMedian(smoothness_data.median_smoothness)
-        .SetPercentile95(smoothness_data.percentile_95)
-        .SetAboveThreshold(smoothness_data.above_threshold)
-        .SetWorstCase(smoothness_data.worst_smoothness)
-        .SetVariance(smoothness_data.variance)
-        .SetSmoothnessVeryGood(smoothness_data.buckets[0])
-        .SetSmoothnessGood(smoothness_data.buckets[1])
-        .SetSmoothnessOkay(smoothness_data.buckets[2])
-        .SetSmoothnessBad(smoothness_data.buckets[3])
-        .SetSmoothnessVeryBad25to50(smoothness_data.buckets[4])
-        .SetSmoothnessVeryBad50to75(smoothness_data.buckets[5])
-        .SetSmoothnessVeryBad75to100(smoothness_data.buckets[6])
-        .SetMainFocusedMedian(smoothness_data.main_focused_median)
-        .SetMainFocusedPercentile95(smoothness_data.main_focused_percentile_95)
-        .SetMainFocusedVariance(smoothness_data.main_focused_variance)
-        .SetCompositorFocusedMedian(smoothness_data.compositor_focused_median)
-        .SetCompositorFocusedPercentile95(
-            smoothness_data.compositor_focused_percentile_95)
-        .SetCompositorFocusedVariance(
-            smoothness_data.compositor_focused_variance)
-        .SetScrollFocusedMedian(smoothness_data.scroll_focused_median)
-        .SetScrollFocusedPercentile95(
-            smoothness_data.scroll_focused_percentile_95)
-        .SetScrollFocusedVariance(smoothness_data.scroll_focused_variance);
-    if (smoothness_data.worst_smoothness_after1sec >= 0) {
-      builder.SetWorstCaseAfter1Sec(smoothness_data.worst_smoothness_after1sec);
-    }
-    if (smoothness_data.worst_smoothness_after2sec >= 0) {
-      builder.SetWorstCaseAfter2Sec(smoothness_data.worst_smoothness_after2sec);
-    }
-    if (smoothness_data.worst_smoothness_after5sec >= 0) {
-      builder.SetWorstCaseAfter5Sec(smoothness_data.worst_smoothness_after5sec);
-    }
-  }
-  builder.Record(ukm::UkmRecorder::Get());
-}
-
 void UkmPageLoadMetricsObserver::RecordPageEndMetrics(
     const page_load_metrics::mojom::PageLoadTiming* timing,
     base::TimeTicks page_end_time,
@@ -1682,28 +1643,31 @@ UkmPageLoadMetricsObserver::GetThirdPartyCookieBlockingEnabled() const {
 
 void UkmPageLoadMetricsObserver::RecordResponsivenessMetrics() {
   ukm::builders::PageLoad builder(GetDelegate().GetPageUkmSourceId());
-  const page_load_metrics::ResponsivenessMetricsNormalization&
-      responsiveness_metrics_normalization =
-          GetDelegate().GetResponsivenessMetricsNormalization();
-  std::optional<page_load_metrics::mojom::UserInteractionLatency> inp =
-      responsiveness_metrics_normalization.ApproximateHighPercentile();
-  if (inp.has_value()) {
+  const page_load_metrics::InteractionToNextPaintCalculator&
+      interaction_to_next_paint_calculator =
+          GetDelegate().GetInteractionToNextPaintCalculator();
+  std::optional<
+      page_load_metrics::InteractionToNextPaintCalculator::InteractionData>
+      inp_data =
+          interaction_to_next_paint_calculator.ApproximateHighPercentile();
+  if (inp_data.has_value()) {
+    const page_load_metrics::mojom::EventTiming& inp = inp_data->max_event;
     builder.SetInteractiveTiming_WorstUserInteractionLatency_MaxEventDuration(
-        responsiveness_metrics_normalization.worst_latency()
+        interaction_to_next_paint_calculator.worst_latency()
             .value()
-            .interaction_latency.InMilliseconds());
+            .max_event.duration.InMilliseconds());
     builder
         .SetInteractiveTiming_UserInteractionLatency_HighPercentile2_MaxEventDuration(
-            inp->interaction_latency.InMilliseconds());
+            inp.duration.InMilliseconds());
 
-    builder.SetInteractiveTiming_INPOffset(inp->interaction_offset);
+    builder.SetInteractiveTiming_INPOffset(inp_data->interaction_offset);
     base::TimeDelta interaction_time =
-        inp->interaction_time - GetDelegate().GetNavigationStart();
+        inp.start_time - GetDelegate().GetNavigationStart();
     builder.SetInteractiveTiming_INPTime(interaction_time.InMilliseconds());
 
     builder.SetInteractiveTiming_NumInteractions(
         ukm::GetExponentialBucketMinForCounts1000(
-            responsiveness_metrics_normalization.num_user_interactions()));
+            interaction_to_next_paint_calculator.num_user_interactions()));
   }
   builder.Record(ukm::UkmRecorder::Get());
 }
@@ -1796,10 +1760,8 @@ void UkmPageLoadMetricsObserver::OnTimingUpdate(
   }
 }
 
-void UkmPageLoadMetricsObserver::SetUpSharedMemoryForUkms(
-    const base::ReadOnlySharedMemoryRegion& smoothness_memory,
+void UkmPageLoadMetricsObserver::SetUpSharedMemoryForDroppedFrames(
     const base::ReadOnlySharedMemoryRegion& dropped_frames_memory) {
-  ukm_smoothness_data_ = smoothness_memory.Map();
   ukm_dropped_frames_data_ = dropped_frames_memory.Map();
 }
 

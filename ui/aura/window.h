@@ -41,10 +41,16 @@
 #include "ui/events/event_targeter.h"
 #include "ui/events/gestures/gesture_types.h"
 #include "ui/gfx/geometry/rect.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 
 #if BUILDFLAG(IS_APPLE)
 #error "This file must not be included on macOS; Chromium Mac doesn't use Aura."
+#endif
+
+#if BUILDFLAG(IS_CHROMEOS)
+// TODO(crbug.com/376575664): Remove this include directive when the
+// ADVANCED_MEMORY_SAFETY_CHECKS macro is removed.
+#include "base/memory/advanced_memory_safety_checks.h"
 #endif
 
 namespace cc {
@@ -110,6 +116,11 @@ class AURA_EXPORT Window : public ui::LayerDelegate,
                            public ui::PropertyHandler,
                            public ui::metadata::MetaDataProvider,
                            public viz::HostFrameSinkClient {
+#if BUILDFLAG(IS_CHROMEOS)
+  // TODO(crbug.com/376575664): Remove this macro once the bug gets fixed.
+  ADVANCED_MEMORY_SAFETY_CHECKS();
+#endif
+
  public:
   METADATA_HEADER_BASE(Window);
 
@@ -260,7 +271,7 @@ class AURA_EXPORT Window : public ui::LayerDelegate,
   //
   // Note that this should only be called for non-root windows. Root windows are
   // already capturable by the capturer as they're identifiable by their
-  // |viz::FrameSinkId| and thei associated root render pass, so there's no need
+  // |viz::FrameSinkId| and the associated root render pass, so there's no need
   // to call this.
   //
   // This returns a scoped object associated with this request to make the
@@ -389,7 +400,7 @@ class AURA_EXPORT Window : public ui::LayerDelegate,
                                   const Window* target,
                                   gfx::Rect* rect);
 
-  // Convert the native |point| in pixels to the target's host's coordiantes if
+  // Convert the native |point| in pixels to the target's host's coordinates if
   // source and target have different hosts.
   static void ConvertNativePointToTargetHost(const Window* source,
                                              const Window* target,
@@ -525,12 +536,17 @@ class AURA_EXPORT Window : public ui::LayerDelegate,
   // See comment for |frame_sink_id_| below for more details.
   void SetEmbedFrameSinkId(const viz::FrameSinkId& embed_frame_sink_id);
 
-  // Starts occlusion state tracking.
+  // Starts/Ends occlusion state tracking.
   void TrackOcclusionState();
+  void UntrackOcclusionState();
 
   // Notifies observers of the state of a resize loop.
   void NotifyResizeLoopStarted();
   void NotifyResizeLoopEnded();
+
+  // Notifies observers of the state of a move loop.
+  void NotifyMoveLoopStarted();
+  void NotifyMoveLoopEnded();
 
   // ui::GestureConsumer:
   bool RequiresDoubleTapGestureEvents() const override;

@@ -12,9 +12,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "chrome/browser/ui/views/webauthn/ambient/ambient_signin_bubble_view.h"
 #include "chrome/browser/webauthn/authenticator_request_dialog_model.h"
-#include "components/password_manager/core/browser/password_manager_client.h"
 #include "content/public/browser/document_user_data.h"
 #include "ui/views/widget/widget_observer.h"
 
@@ -39,6 +37,8 @@ class TabInterface;
 
 namespace ambient_signin {
 
+class AmbientSigninBubbleView;
+
 // This class is responsible for displaying sign-in methods such as passkeys in
 // a bubble like view over the document. Its lifetime is bound to the blink
 // document that it is tied to. It will be gone when the RenderFrameHost is
@@ -52,20 +52,17 @@ class AmbientSigninController
  public:
   using PasskeyCredentialSelectionCallback =
       base::OnceCallback<void(const std::vector<uint8_t>)>;
+  using PasswordCredentialSelectionCallback =
+      base::OnceCallback<void(PasswordCredentialPair)>;
 
   ~AmbientSigninController() override;
 
-  // Adds and shows the WebAuthn credentials in the Ambient UI.
-  void AddAndShowWebAuthnMethods(
-      AuthenticatorRequestDialogModel* model,
-      const std::vector<password_manager::PasskeyCredential>& credentials,
-      int expected_credential_type_flags,
-      PasskeyCredentialSelectionCallback callback);
-
-  void AddAndShowPasswordMethods(
-      std::vector<std::unique_ptr<password_manager::PasswordForm>> forms,
-      int expected_credential_type_flags,
-      password_manager::PasswordManagerClient::CredentialsCallback callback);
+  // Shows the Ambient UI with the provided credentials.
+  void Show(AuthenticatorRequestDialogModel* model,
+            std::vector<password_manager::PasskeyCredential> credentials,
+            std::vector<std::unique_ptr<password_manager::PasswordForm>> forms,
+            PasskeyCredentialSelectionCallback passkey_callback,
+            PasswordCredentialSelectionCallback password_callback);
 
   // Called when the user selects a passkey shown in the bubble.
   void OnPasskeySelected(const std::vector<uint8_t>& account_id);
@@ -73,7 +70,7 @@ class AmbientSigninController
   // Called when the user selects a password shown in the bubble.
   void OnPasswordSelected(const password_manager::PasswordForm* form);
 
-  std::u16string GetRpId() const;
+  std::u16string GetRpIdForDisplay() const;
   base::OnceClosure GetSignInCallback();
 
   base::WeakPtr<AmbientSigninController> GetWeakPtr();
@@ -83,13 +80,6 @@ class AmbientSigninController
   explicit AmbientSigninController(content::RenderFrameHost* render_frame_host);
   friend class content::DocumentUserData<AmbientSigninController>;
   DOCUMENT_USER_DATA_KEY_DECL();
-
-  enum class CredentialsReceived {
-    kNone,
-    kPasskeys,
-    kPasswords,
-    kPasswordsAndPasskeys,
-  };
 
   void ShowBubble();
 
@@ -107,9 +97,7 @@ class AmbientSigninController
   std::vector<base::CallbackListSubscription> tab_subscriptions_;
   raw_ptr<AmbientSigninBubbleView> ambient_signin_bubble_view_;
   PasskeyCredentialSelectionCallback passkey_selection_callback_;
-  password_manager::PasswordManagerClient::CredentialsCallback
-      password_selection_callback_;
-  CredentialsReceived credentials_received_state_ = CredentialsReceived::kNone;
+  PasswordCredentialSelectionCallback password_selection_callback_;
   std::vector<std::unique_ptr<password_manager::PasswordForm>> password_forms_;
   std::vector<password_manager::PasskeyCredential> passkey_credentials_;
 

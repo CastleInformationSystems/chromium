@@ -42,6 +42,27 @@
 
 namespace blink {
 
+namespace {
+
+const LayoutBlockFlow* GetInlineFormattingContext(const Node& node) {
+  const LayoutBlockFlow* block_flow =
+      OffsetMapping::GetInlineFormattingContextOf(*node.GetLayoutObject());
+  // For <textarea>, ignore internal anonymous IFCs for backward compatibility.
+  if (RuntimeEnabledFeatures::FindAcrossParagraphsInTextareaEnabled() &&
+      block_flow && block_flow->IsAnonymous() &&
+      node.IsInUserAgentShadowRoot()) {
+    for (const LayoutBlock* parent = block_flow->ContainingBlock(); parent;
+         parent = parent->ContainingBlock()) {
+      if (!parent->IsAnonymous() && parent->IsLayoutBlockFlow()) {
+        return To<LayoutBlockFlow>(parent);
+      }
+    }
+  }
+  return block_flow;
+}
+
+}  // namespace
+
 // Returns true if the search should ignore the given |node|'s contents. In
 // other words, we don't need to recurse into the node's children.
 bool FindBuffer::ShouldIgnoreContents(const Node& node) {
@@ -76,9 +97,9 @@ std::optional<UChar> FindBuffer::CharConstantForNode(const Node& node) {
     return std::nullopt;
   }
   if (IsA<HTMLBRElement>(To<HTMLElement>(node))) {
-    return kNewlineCharacter;
+    return uchar::kLineFeed;
   }
-  return kNonCharacter;
+  return uchar::kNonCharacter;
 }
 
 namespace {
@@ -132,21 +153,33 @@ bool VisibleForStyle(const ComputedStyle* style) {
   return !style->IsInert();
 }
 
-// Returns the next/previous node after |start_node| (including start node) that
-// is a text node and is searchable and visible.
+// Returns the next/previous node after |start_node| (including start node and
+// in the search range) that is a text node and is searchable and visible.
 template <class Direction>
-Node* GetVisibleTextNode(Node& start_node) {
+Node* GetVisibleTextNode(Node& start_node, Node* past_last_node = nullptr) {
   Node* node = &start_node;
+
+  // Move the end node to a visible subtree. Since we'll be testing node against
+  // it, it must be searchable otherwise node might skip past it.
+  if (past_last_node) {
+    while (Node* ancestor =
+               GetOutermostNonSearchableAncestor(*past_last_node)) {
+      past_last_node = Direction::NextSkippingSubtree(*ancestor);
+      if (!past_last_node) {
+        break;
+      }
+    }
+  }
+
   // Move to outside display none subtree if we're inside one.
   while (Node* ancestor = GetOutermostNonSearchableAncestor(*node)) {
-    if (!ancestor)
-      return nullptr;
     node = Direction::NextSkippingSubtree(*ancestor);
     if (!node)
       return nullptr;
   }
+
   // Move to first text node that's visible.
-  while (node) {
+  while (node && node != past_last_node) {
     const ComputedStyle* style = EnsureComputedStyleForFind(*node);
     if (FindBuffer::ShouldIgnoreContents(*node) ||
         (style && style->Display() == EDisplay::kNone)) {
@@ -178,6 +211,9 @@ bool AreInOrder(const Node& start, const Node& end) {
   const Node* node = &start;
   while (node && !node->isSameNode(&end)) {
     node = FlatTreeTraversal::Next(*node);
+  }
+  if (!node) {
+    return false;
   }
   return node->isSameNode(&end);
 }
@@ -294,6 +330,11 @@ const Node& FindBuffer::GetFirstBlockLevelAncestorInclusive(const Node& node) {
   for (const Node& ancestor : FlatTreeTraversal::InclusiveAncestorsOf(node)) {
     if (!ancestor.GetLayoutObject())
       continue;
+    if (RuntimeEnabledFeatures::FindAcrossParagraphsInTextareaEnabled() &&
+        ancestor.GetLayoutObject()->IsAnonymous() &&
+        node.IsInUserAgentShadowRoot()) {
+      continue;
+    }
     if (!IsInSameUninterruptedBlock(ancestor, node))
       return ancestor;
   }
@@ -313,11 +354,9 @@ bool FindBuffer::IsInSameUninterruptedBlock(const Node& start_node,
   if (IsExplicitFindBoundary(start_node) || IsExplicitFindBoundary(end_node))
     return false;
 
-  LayoutBlockFlow& start_block_flow =
-      *OffsetMapping::GetInlineFormattingContextOf(
-          *start_node.GetLayoutObject());
-  LayoutBlockFlow& end_block_flow =
-      *OffsetMapping::GetInlineFormattingContextOf(*end_node.GetLayoutObject());
+  const LayoutBlockFlow* start_block_flow =
+      GetInlineFormattingContext(start_node);
+  const LayoutBlockFlow* end_block_flow = GetInlineFormattingContext(end_node);
   if (start_block_flow != end_block_flow)
     return false;
 
@@ -332,8 +371,7 @@ bool FindBuffer::IsInSameUninterruptedBlock(const Node& start_node,
     }
 
     if (node->GetLayoutObject() &&
-        *OffsetMapping::GetInlineFormattingContextOf(
-            *node->GetLayoutObject()) != start_block_flow) {
+        GetInlineFormattingContext(*node) != start_block_flow) {
       return false;
     }
   }
@@ -341,7 +379,8 @@ bool FindBuffer::IsInSameUninterruptedBlock(const Node& start_node,
   return true;
 }
 
-Node* FindBuffer::ForwardVisibleTextNode(Node& start_node) {
+Node* FindBuffer::ForwardVisibleTextNode(Node& start_node,
+                                         Node* past_last_node) {
   struct ForwardDirection {
     static Node* Next(const Node& node) {
       return FlatTreeTraversal::Next(node);
@@ -350,7 +389,7 @@ Node* FindBuffer::ForwardVisibleTextNode(Node& start_node) {
       return FlatTreeTraversal::NextSkippingChildren(node);
     }
   };
-  return GetVisibleTextNode<ForwardDirection>(start_node);
+  return GetVisibleTextNode<ForwardDirection>(start_node, past_last_node);
 }
 
 Node* FindBuffer::BackwardVisibleTextNode(Node& start_node) {
@@ -394,9 +433,12 @@ void FindBuffer::CollectTextUntilBlockBoundary(
   const Node* const first_node = range.StartPosition().NodeAsRangeFirstNode();
   if (!first_node)
     return;
+
   // Get first visible text node from |start_position|.
-  Node* node =
-      ForwardVisibleTextNode(*range.StartPosition().NodeAsRangeFirstNode());
+  // Make sure the node stays within the search range.
+  Node* past_last_node = range.EndPosition().NodeAsRangePastLastNode();
+  Node* node = ForwardVisibleTextNode(
+      *range.StartPosition().NodeAsRangeFirstNode(), past_last_node);
   if (!node || !node->isConnected())
     return;
 
@@ -410,10 +452,12 @@ void FindBuffer::CollectTextUntilBlockBoundary(
   // Will try to collect all text in outer div but will actually
   // stop when it encounters the inner div. So buffer will be "abc".
 
+  // Exception: <textarea> is treated differently. A <textarea> contains
+  // multiple blocks, but text nodes in these blocks are collected at once
+  // for backward compatibility.  See crbug.com/438220615.
+
   // Used for checking if we reached a new block.
   Node* last_added_text_node = nullptr;
-
-  // We will also stop if we encountered/passed |end_node|.
   Node* end_node = range.EndPosition().NodeAsRangeLastNode();
 
   if (ruby_support == RubySupport::kEnabledForcefully ||
@@ -528,7 +572,7 @@ PositionInFlatTree FindBuffer::PositionAtStartOfCharacterAtIndex(
   const BufferNodeMapping* entry = MappingForIndex(index);
   if (!entry)
     return PositionInFlatTree();
-  return ToPositionInFlatTree(offset_mapping_->GetLastPosition(
+  return ToPositionInFlatTree(entry->offset_mapping->GetLastPosition(
       index - entry->offset_in_buffer + entry->offset_in_mapping));
 }
 
@@ -539,7 +583,7 @@ PositionInFlatTree FindBuffer::PositionAtEndOfCharacterAtIndex(
   const BufferNodeMapping* entry = MappingForIndex(index);
   if (!entry)
     return PositionInFlatTree();
-  return ToPositionInFlatTree(offset_mapping_->GetFirstPosition(
+  return ToPositionInFlatTree(entry->offset_mapping->GetFirstPosition(
       index - entry->offset_in_buffer + entry->offset_in_mapping + 1));
 }
 
@@ -547,7 +591,7 @@ Vector<UChar> FindBuffer::SerializeLevelInGraph(
     const HeapVector<Member<CorpusChunk>>& chunk_list,
     const String& level,
     const EphemeralRangeInFlatTree& range) {
-  Vector<BufferNodeMapping>* mappings =
+  HeapVector<BufferNodeMapping>* mappings =
       level.empty() ? &buffer_node_mappings_ : nullptr;
   Vector<UChar> buffer;
   const CorpusChunk* chunk = chunk_list[0];
@@ -581,10 +625,12 @@ Vector<UChar> FindBuffer::SerializeLevelInGraph(
 void FindBuffer::AddTextToBuffer(const Text& text_node,
                                  const EphemeralRangeInFlatTree& range,
                                  Vector<UChar>& buffer,
-                                 Vector<BufferNodeMapping>* mappings) {
+                                 HeapVector<BufferNodeMapping>* mappings) {
   LayoutBlockFlow& block_flow = *OffsetMapping::GetInlineFormattingContextOf(
       *text_node.GetLayoutObject());
-  if (!offset_mapping_) {
+  if (!offset_mapping_ ||
+      (RuntimeEnabledFeatures::FindAcrossParagraphsInTextareaEnabled() &&
+       text_node.IsInUserAgentShadowRoot())) {
     offset_mapping_ = InlineNode::GetOffsetMapping(&block_flow);
 
     if (!offset_mapping_) [[unlikely]] {
@@ -613,8 +659,8 @@ void FindBuffer::AddTextToBuffer(const Text& text_node,
       if (mappings) {
         // This is the first unit, or the units are not consecutive, so we need
         // to insert a new BufferNodeMapping.
-        mappings->push_back(
-            BufferNodeMapping({buffer.size(), unit.TextContentStart()}));
+        mappings->push_back(BufferNodeMapping(
+            {offset_mapping_, buffer.size(), unit.TextContentStart()}));
       }
       first_unit = false;
     }
@@ -622,7 +668,7 @@ void FindBuffer::AddTextToBuffer(const Text& text_node,
         mapped_text.Substring(unit.TextContentStart(),
                               unit.TextContentEnd() - unit.TextContentStart());
     text_for_unit.Ensure16Bit();
-    buffer.AppendSpan(text_for_unit.Span16());
+    buffer.append_range(text_for_unit.Span16());
     last_unit_end = unit.TextContentEnd();
   }
 }
@@ -635,6 +681,10 @@ Vector<String> FindBuffer::BuffersForTesting() const {
     result.push_back(String(buffer));
   }
   return result;
+}
+
+void FindBuffer::BufferNodeMapping::Trace(Visitor* visitor) const {
+  visitor->Trace(offset_mapping);
 }
 
 }  // namespace blink

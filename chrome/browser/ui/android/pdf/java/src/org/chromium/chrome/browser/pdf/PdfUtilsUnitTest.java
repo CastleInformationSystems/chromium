@@ -4,9 +4,16 @@
 
 package org.chromium.chrome.browser.pdf;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.when;
 
+import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNonNativeHistoryUrl;
+
+import android.content.ContentResolver;
+import android.content.Context;
 import android.net.Uri;
+import android.text.TextUtils;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -20,13 +27,15 @@ import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.ui.native_page.NativePage;
 import org.chromium.chrome.browser.util.ChromeFileProvider;
-import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.ui.base.MimeTypeUtils;
 
 @RunWith(BaseRobolectricTestRunner.class)
 public class PdfUtilsUnitTest {
     @Mock private LoadUrlParams mLoadUrlParams;
     @Mock private NativePage mNativePage;
+    @Mock private Context mContext;
+    @Mock private ContentResolver mContentResolver;
     private AutoCloseable mCloseableMocks;
     private String mPdfPageUrl;
     private String mPdfPageBlobUrl;
@@ -40,6 +49,8 @@ public class PdfUtilsUnitTest {
     private static final String PDF_BLOB_URL = "blob:https://www.foo.com/abc";
     private static final String PDF_LINK_ENCODED =
             "chrome-native://pdf/link?url=https%3A%2F%2Fwww.foo.com%2Ftestfiles%2Fpdf%2Fsample.pdf";
+    private static final String PDF_LINK_ENCODED_INVALID =
+            "chrome-native://pdf/link?url=chrome%3A%2F%2Fversion";
     private static final String FILE_PATH = "/media/external/downloads/sample.pdf";
     private static final String FILE_NAME = "sample.pdf";
     private static final String IMAGE_FILE_URL = "file:///media/external/downloads/sample.jpg";
@@ -51,6 +62,7 @@ public class PdfUtilsUnitTest {
         ChromeFileProvider.setGeneratedUriForTesting(Uri.parse(CONTENT_URL));
         mPdfPageUrl = PdfUtils.encodePdfPageUrl(PDF_LINK);
         mPdfPageBlobUrl = PdfUtils.encodePdfPageUrl(PDF_BLOB_URL);
+        when(mContext.getContentResolver()).thenReturn(mContentResolver);
     }
 
     @After
@@ -131,7 +143,8 @@ public class PdfUtilsUnitTest {
     @Test
     public void testIsPdfNavigation_SchemeNotMatch() {
         boolean result =
-                PdfUtils.isPdfNavigation(PdfUtils.encodePdfPageUrl(UrlConstants.HISTORY_URL), null);
+                PdfUtils.isPdfNavigation(
+                        PdfUtils.encodePdfPageUrl(getOriginalNonNativeHistoryUrl()), null);
         Assert.assertFalse(
                 "It is not pdf navigation when the scheme is not one of content/file/http/https.",
                 result);
@@ -227,10 +240,42 @@ public class PdfUtilsUnitTest {
     }
 
     @Test
+    public void testGetPdfReDownloadUrl_Https() {
+        String downloadUrl = PdfUtils.getPdfReDownloadUrl(PDF_LINK_ENCODED);
+        Assert.assertEquals("The re-download url should match", PDF_LINK, downloadUrl);
+    }
+
+    @Test
+    public void testGetPdfReDownloadUrl_Invalid() {
+        String downloadUrl = PdfUtils.getPdfReDownloadUrl(PDF_LINK_ENCODED_INVALID);
+        Assert.assertNull("The re-download url should be null", downloadUrl);
+    }
+
+    @Test
     public void testEncodeDecodeUrlWithSpecialCharacter() {
         String encodedUrl = PdfUtils.encodePdfPageUrl(CONTENT_URL_SPECIAL_CHARACTER);
         String decodedUrl = PdfUtils.decodePdfPageUrl(encodedUrl);
         Assert.assertEquals(
                 "The decoded url should match", CONTENT_URL_SPECIAL_CHARACTER, decodedUrl);
+    }
+
+    @Test
+    public void testGetEncodedContentUri_PDF() {
+        when(mContentResolver.getType(any())).thenReturn(MimeTypeUtils.PDF_MIME_TYPE);
+        String encodedUrl = PdfUtils.getEncodedContentUri(CONTENT_URL, mContext);
+        Assert.assertFalse("The encoded url should exist", TextUtils.isEmpty(encodedUrl));
+    }
+
+    @Test
+    public void testGetEncodedContentUri_Image() {
+        when(mContentResolver.getType(any())).thenReturn("image/jpeg");
+        String encodedUrl = PdfUtils.getEncodedContentUri(CONTENT_URL, mContext);
+        Assert.assertTrue("The encoded url should not exist", TextUtils.isEmpty(encodedUrl));
+    }
+
+    @Test
+    public void testGetEncodedContentUri_Https() {
+        String encodedUrl = PdfUtils.getEncodedContentUri(PDF_LINK, mContext);
+        Assert.assertTrue("The encoded url should not exist", TextUtils.isEmpty(encodedUrl));
     }
 }

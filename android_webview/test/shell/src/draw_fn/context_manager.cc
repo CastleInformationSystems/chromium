@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "android_webview/test/shell/src/draw_fn/context_manager.h"
 
 #include <EGL/egl.h>
@@ -15,12 +10,14 @@
 #include "android_webview/public/browser/draw_fn.h"
 #include "android_webview/test/shell/src/draw_fn/allocator.h"
 #include "base/android/jni_array.h"
+#include "base/compiler_specific.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/native_library.h"
 #include "base/threading/thread_restrictions.h"
-#include "gpu/vulkan/init/skia_vk_memory_allocator_impl.h"
 #include "gpu/vulkan/init/vulkan_factory.h"
+#include "gpu/vulkan/skia_vk_memory_allocator_impl.h"
 #include "gpu/vulkan/vulkan_device_queue.h"
 #include "gpu/vulkan/vulkan_function_pointers.h"
 #include "gpu/vulkan/vulkan_implementation.h"
@@ -176,8 +173,8 @@ class ContextManagerGL : public ContextManager {
   }
 
   int rgbaToArgb(GLubyte* bytes) {
-    return (bytes[3] & 0xff) << 24 | (bytes[0] & 0xff) << 16 |
-           (bytes[1] & 0xff) << 8 | (bytes[2] & 0xff);
+    return (UNSAFE_TODO(bytes[3]) & 0xff) << 24 | (bytes[0] & 0xff) << 16 |
+           (UNSAFE_TODO(bytes[1]) & 0xff) << 8 | (UNSAFE_TODO(bytes[2]) & 0xff);
   }
 
   EGLConfig GetConfig(bool* out_use_es3) {
@@ -240,7 +237,7 @@ class ContextManagerGL : public ContextManager {
       int height,
       int scroll_x,
       int scroll_y,
-      jboolean readback_quadrants) override;
+      bool readback_quadrants) override;
   void DoCreateContext(JNIEnv* env, int width, int height) override;
   void DestroyContext() override;
   void CurrentFunctorChanged() override {}
@@ -266,7 +263,7 @@ base::android::ScopedJavaLocalRef<jintArray> ContextManagerGL::Draw(
     int height,
     int scroll_x,
     int scroll_y,
-    jboolean readback_quadrants) {
+    bool readback_quadrants) {
   int results[] = {0, 0, 0, 0};
   if (!current_functor_ || !gl_context_) {
     LOG(ERROR) << "Draw failed. context:" << gl_context_
@@ -500,7 +497,7 @@ class ContextManagerVulkan : public ContextManager {
       int height,
       int scroll_x,
       int scroll_y,
-      jboolean readback_quadrants) override;
+      bool readback_quadrants) override;
   void DoCreateContext(JNIEnv* env, int width, int height) override;
   void DestroyContext() override;
   void CurrentFunctorChanged() override;
@@ -549,7 +546,7 @@ base::android::ScopedJavaLocalRef<jintArray> ContextManagerVulkan::Draw(
     int height,
     int scroll_x,
     int scroll_y,
-    jboolean readback_quadrants) {
+    bool readback_quadrants) {
   int results[] = {0, 0, 0, 0};
   if (!current_functor_) {
     LOG(ERROR) << "Draw failed no functor:" << current_functor_;
@@ -671,8 +668,7 @@ void ContextManagerVulkan::DoCreateContext(JNIEnv* env, int width, int height) {
   backend_context.fMaxAPIVersion = vulkan_implementation_->GetVulkanInstance()
                                        ->vulkan_info()
                                        .used_api_version;
-  backend_context.fMemoryAllocator =
-      gpu::CreateSkiaVulkanMemoryAllocator(device_queue_.get());
+  backend_context.fMemoryAllocator = device_queue_->GetSkiaVkMemoryAllocator();
 
   skgpu::VulkanGetProc get_proc = [](const char* proc_name, VkInstance instance,
                                      VkDevice device) {
@@ -824,13 +820,13 @@ void ContextManager::CreateContext(
   DoCreateContext(env, width, height);
 }
 
-static jlong JNI_ContextManager_GetDrawFnFunctionTable(JNIEnv* env,
-                                                       jboolean use_vulkan) {
+static int64_t JNI_ContextManager_GetDrawFnFunctionTable(JNIEnv* env,
+                                                         bool use_vulkan) {
   draw_fn::SetDrawFnUseVulkan(use_vulkan);
   return reinterpret_cast<intptr_t>(draw_fn::GetDrawFnFunctionTable());
 }
 
-static jlong JNI_ContextManager_Init(JNIEnv* env, jboolean use_vulkan) {
+static int64_t JNI_ContextManager_Init(JNIEnv* env, bool use_vulkan) {
   ContextManager* manager = nullptr;
   if (use_vulkan) {
     manager = new draw_fn::ContextManagerVulkan;
@@ -841,3 +837,5 @@ static jlong JNI_ContextManager_Init(JNIEnv* env, jboolean use_vulkan) {
 }
 
 }  // namespace draw_fn
+
+DEFINE_JNI(ContextManager)

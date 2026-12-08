@@ -144,9 +144,16 @@ class FeedServiceDelegateImpl : public FeedService::Delegate {
         "FeedUserSettings", group);
   }
   const Experiments& GetExperiments() const override { return experiments_; }
+  const std::string& GetFeedLaunchCuiMetadata() const override {
+    return feed_launch_cui_metadata_;
+  }
+  void SetFeedLaunchCuiMetadata(const std::string& metadata) override {
+    feed_launch_cui_metadata_ = metadata;
+  }
 
  private:
   Experiments experiments_;
+  std::string feed_launch_cui_metadata_;
 };
 
 // static
@@ -187,7 +194,6 @@ FeedServiceFactory::FeedServiceFactory()
               .Build()) {
   DependsOn(IdentityManagerFactory::GetInstance());
   DependsOn(HistoryServiceFactory::GetInstance());
-  DependsOn(background_task::BackgroundTaskSchedulerFactory::GetInstance());
   DependsOn(TemplateURLServiceFactory::GetInstance());
 
 #if BUILDFLAG(IS_ANDROID)
@@ -236,8 +242,7 @@ FeedServiceFactory::BuildServiceInstanceForBrowserContext(
       std::make_unique<FeedServiceDelegateImpl>(),
 #if BUILDFLAG(IS_ANDROID)
       std::make_unique<RefreshTaskSchedulerImpl>(
-          background_task::BackgroundTaskSchedulerFactory::GetForKey(
-              profile->GetProfileKey())),
+          background_task::BackgroundTaskSchedulerFactory::GetScheduler()),
 #else
       std::make_unique<internal::NoOpRefreshTaskScheduler>(),
 #endif

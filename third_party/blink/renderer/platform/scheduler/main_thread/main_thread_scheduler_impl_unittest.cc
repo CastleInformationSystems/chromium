@@ -4,7 +4,10 @@
 
 #include "third_party/blink/renderer/platform/scheduler/main_thread/main_thread_scheduler_impl.h"
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -16,6 +19,7 @@
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/synchronization/lock.h"
 #include "base/task/common/task_annotator.h"
 #include "base/task/sequence_manager/test/fake_task.h"
 #include "base/task/sequence_manager/test/sequence_manager_for_test.h"
@@ -25,8 +29,13 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "base/test/test_mock_time_task_runner.h"
+#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "cc/base/features.h"
+#include "components/performance_manager/scenario_api/performance_scenario_observer.h"
+#include "components/performance_manager/scenario_api/performance_scenario_test_support.h"
+#include "components/performance_manager/scenario_api/performance_scenarios.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -38,11 +47,13 @@
 #include "third_party/blink/public/platform/web_input_event_result.h"
 #include "third_party/blink/renderer/platform/scheduler/common/auto_advancing_virtual_time_domain.h"
 #include "third_party/blink/renderer/platform/scheduler/common/features.h"
+#include "third_party/blink/renderer/platform/scheduler/common/idle_helper.h"
 #include "third_party/blink/renderer/platform/scheduler/common/task_priority.h"
 #include "third_party/blink/renderer/platform/scheduler/common/throttling/budget_pool.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/find_in_page_budget_pool_controller.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/frame_scheduler_impl.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/frame_task_queue_controller.h"
+#include "third_party/blink/renderer/platform/scheduler/main_thread/use_case.h"
 #include "third_party/blink/renderer/platform/scheduler/public/frame_scheduler.h"
 #include "third_party/blink/renderer/platform/scheduler/public/web_scheduling_priority.h"
 #include "third_party/blink/renderer/platform/scheduler/public/web_scheduling_queue_type.h"
@@ -92,7 +103,7 @@ std::unique_ptr<FrameSchedulerImpl> CreateFrameScheduler(
     bool is_in_embedded_frame_tree,
     FrameScheduler::FrameType frame_type) {
   auto frame_scheduler = page_scheduler->CreateFrameScheduler(
-      delegate, is_in_embedded_frame_tree, frame_type);
+      delegate, LocalFrameToken(), is_in_embedded_frame_tree, frame_type);
   std::unique_ptr<FrameSchedulerImpl> frame_scheduler_impl(
       static_cast<FrameSchedulerImpl*>(frame_scheduler.release()));
   return frame_scheduler_impl;
@@ -116,6 +127,16 @@ class MockFrameDelegate : public FrameScheduler::Delegate {
   base::UnguessableToken agent_cluster_id_ = base::UnguessableToken::Create();
 };
 
+class MockWidgetSchedulerDelegate : public WidgetScheduler::Delegate {
+ public:
+  MockWidgetSchedulerDelegate() = default;
+  ~MockWidgetSchedulerDelegate() override = default;
+
+  MOCK_METHOD(void, RequestBeginMainFrameNotExpected, (bool));
+  MOCK_METHOD(bool, AreMainFramesPausedOrDeferred, (), (const, override));
+  MOCK_METHOD(void, RequestEfficientScheduling, (bool), (const, override));
+};
+
 }  // namespace
 
 class FakeInputEvent : public blink::WebInputEvent {
@@ -123,6 +144,8 @@ class FakeInputEvent : public blink::WebInputEvent {
   explicit FakeInputEvent(blink::WebInputEvent::Type event_type,
                           int modifiers = WebInputEvent::kNoModifiers)
       : WebInputEvent(event_type,
+                      blink::WebInputEvent::Type::kTypeFirst,
+                      blink::WebInputEvent::Type::kTypeLast,
                       modifiers,
                       WebInputEvent::GetStaticTimeStampForTests()) {}
 
@@ -277,7 +300,6 @@ class MockPageSchedulerImpl : public PageSchedulerImpl {
         .WillByDefault(Return(false));
     ON_CALL(*this, IsWaitingForMainFrameMeaningfulPaint)
         .WillByDefault(Return(false));
-    ON_CALL(*this, IsMainFrameLoading).WillByDefault(Return(false));
     ON_CALL(*this, IsMainFrameLocal).WillByDefault(Return(true));
     ON_CALL(*this, IsOrdinary).WillByDefault(Return(true));
 
@@ -292,7 +314,6 @@ class MockPageSchedulerImpl : public PageSchedulerImpl {
   MOCK_METHOD(bool, RequestBeginMainFrameNotExpected, (bool));
   MOCK_METHOD(bool, IsWaitingForMainFrameContentfulPaint, (), (const));
   MOCK_METHOD(bool, IsWaitingForMainFrameMeaningfulPaint, (), (const));
-  MOCK_METHOD(bool, IsMainFrameLoading, (), (const));
   MOCK_METHOD(bool, IsMainFrameLocal, (), (const));
   MOCK_METHOD(bool, IsOrdinary, (), (const));
 };
@@ -308,13 +329,16 @@ class MainThreadSchedulerImplForTest : public MainThreadSchedulerImpl {
       std::unique_ptr<base::sequence_manager::SequenceManager> manager)
       : MainThreadSchedulerImpl(std::move(manager)), update_policy_count_(0) {}
 
-  void UpdatePolicyLocked(UpdateType update_type) override {
+  void UpdatePolicyLocked(UpdateType update_type) override
+      EXCLUSIVE_LOCKS_REQUIRED(any_thread_lock_) {
     update_policy_count_++;
     MainThreadSchedulerImpl::UpdatePolicyLocked(update_type);
 
-    String use_case = UseCaseToString(main_thread_only().current_use_case);
+    String use_case =
+        UseCaseToString(main_thread_only().current_use_case).value;
     if (main_thread_only().blocking_input_expected_soon) {
-      use_cases_.push_back(use_case + " blocking input expected");
+      use_cases_.push_back((use_case ? use_case : "none") +
+                           " blocking input expected");
     } else {
       use_cases_.push_back(use_case);
     }
@@ -340,13 +364,25 @@ class MainThreadSchedulerImplForTest : public MainThreadSchedulerImpl {
       std::move(on_microtask_checkpoint_).Run();
   }
 
-  void SetCurrentUseCase(UseCase use_case) {
-    SetCurrentUseCaseForTest(use_case);
+  UseCase ComputeCurrentUseCase(base::TimeTicks now,
+                                base::TimeDelta* expected_use_case_duration)
+      const override EXCLUSIVE_LOCKS_REQUIRED(any_thread_lock_) {
+    if (use_case_override_) {
+      return use_case_override_.value();
+    }
+    return MainThreadSchedulerImpl::ComputeCurrentUseCase(
+        now, expected_use_case_duration);
+  }
+
+  void UpdatePolicyForTesting() { UpdatePolicy(); }
+  const MainThreadOnly& main_thread_only_for_testing() const {
+    return main_thread_only();
   }
 
   int update_policy_count_;
   Vector<String> use_cases_;
   base::OnceClosure on_microtask_checkpoint_;
+  std::optional<UseCase> use_case_override_;
 };
 
 // Lets gtest print human readable Policy values.
@@ -376,18 +412,29 @@ class MainThreadSchedulerImplTest : public testing::Test {
   ~MainThreadSchedulerImplTest() override = default;
 
   void SetUp() override {
+    // Used to reset the thread type, since tests can change it.
+    thread_type_ = base::PlatformThread::GetCurrentThreadType();
     CreateTestTaskRunner();
     Initialize(std::make_unique<MainThreadSchedulerImplForTest>(
         base::sequence_manager::SequenceManagerForTest::Create(
             nullptr, test_task_runner_, test_task_runner_->GetMockTickClock(),
             base::sequence_manager::SequenceManager::Settings::Builder()
+                .SetShouldSampleCPUTime(true)
                 .SetPrioritySettings(CreatePrioritySettings())
                 .Build())));
 
+#if BUILDFLAG(IS_ANDROID)
+    if (base::IsEligibleForBigCoreAffinityChange() &&
+        base::FeatureList::IsEnabled(kRestrictMainThreadBigCoreAffinity)) {
+      // Checking early, as the forced update below will reset it.
+      EXPECT_TRUE(scheduler_->main_thread_only_for_testing().affinity_boost);
+    }
+#endif
     EXPECT_EQ(ForceUpdatePolicyAndGetCurrentUseCase(), UseCase::kNone);
     // Don't count the above policy change.
     scheduler_->update_policy_count_ = 0;
     scheduler_->use_cases_.clear();
+    scheduler_->use_case_override_ = std::nullopt;
   }
 
   void CreateTestTaskRunner() {
@@ -425,7 +472,10 @@ class MainThreadSchedulerImplTest : public testing::Test {
                              /*is_in_embedded_frame_tree=*/false,
                              FrameScheduler::FrameType::kMainFrame);
 
-    widget_scheduler_ = scheduler_->CreateWidgetScheduler();
+    widget_scheduler_delegate_ =
+        std::make_unique<NiceMock<MockWidgetSchedulerDelegate>>();
+    widget_scheduler_ =
+        scheduler_->CreateWidgetScheduler(widget_scheduler_delegate_.get());
     input_task_runner_ = widget_scheduler_->InputTaskRunner();
 
     loading_control_task_runner_ =
@@ -480,13 +530,24 @@ class MainThreadSchedulerImplTest : public testing::Test {
   }
 
   void TearDown() override {
-    widget_scheduler_.reset();
+    ShutdownWidgetScheduler();
     main_frame_scheduler_.reset();
     page_scheduler_.reset();
     agent_group_scheduler_ = nullptr;
     scheduler_->Shutdown();
     base::RunLoop().RunUntilIdle();
     scheduler_.reset();
+    base::PlatformThread::SetCurrentThreadType(thread_type_);
+  }
+
+  void ShutdownWidgetScheduler() {
+    if (!widget_scheduler_) {
+      return;
+    }
+    widget_scheduler_->WillShutdown();
+    widget_scheduler_delegate_.reset();
+    widget_scheduler_->Shutdown();
+    widget_scheduler_.reset();
   }
 
   virtual base::TimeTicks Now() {
@@ -506,21 +567,23 @@ class MainThreadSchedulerImplTest : public testing::Test {
     test_task_runner_->AdvanceMockTickClock(delta);
   }
 
-  void DoMainFrame() {
+  void DoMainFrame(WidgetScheduler* widget_scheduler) {
     viz::BeginFrameArgs begin_frame_args = viz::BeginFrameArgs::Create(
         BEGINFRAME_FROM_HERE, 0, next_begin_frame_number_++, Now(),
         base::TimeTicks(), base::Milliseconds(16), viz::BeginFrameArgs::NORMAL);
     begin_frame_args.on_critical_path = false;
-    scheduler_->WillBeginFrame(begin_frame_args);
-    scheduler_->DidCommitFrameToCompositor();
+    widget_scheduler->WillBeginFrame(begin_frame_args);
+    widget_scheduler->DidCommitFrameToCompositor();
   }
+
+  void DoMainFrame() { DoMainFrame(widget_scheduler_.get()); }
 
   void DoMainFrameOnCriticalPath() {
     viz::BeginFrameArgs begin_frame_args = viz::BeginFrameArgs::Create(
         BEGINFRAME_FROM_HERE, 0, next_begin_frame_number_++, Now(),
         base::TimeTicks(), base::Milliseconds(16), viz::BeginFrameArgs::NORMAL);
     begin_frame_args.on_critical_path = true;
-    scheduler_->WillBeginFrame(begin_frame_args);
+    widget_scheduler_->WillBeginFrame(begin_frame_args);
   }
 
   void ForceBlockingInputToBeExpectedSoon() {
@@ -661,7 +724,7 @@ class MainThreadSchedulerImplTest : public testing::Test {
       scheduler_->DidHandleInputEventOnMainThread(
           FakeTouchEvent(blink::WebInputEvent::Type::kTouchStart),
           WebInputEventResult::kHandledSystem,
-          /*frame_requested=*/true);
+          /*is_frame_expected=*/true);
 
       scheduler_->DidHandleInputEventOnCompositorThread(
           FakeInputEvent(blink::WebInputEvent::Type::kTouchMove),
@@ -669,7 +732,7 @@ class MainThreadSchedulerImplTest : public testing::Test {
       scheduler_->DidHandleInputEventOnMainThread(
           FakeInputEvent(blink::WebInputEvent::Type::kTouchMove),
           WebInputEventResult::kHandledSystem,
-          /*frame_requested=*/true);
+          /*is_frame_expected=*/true);
 
       scheduler_->DidHandleInputEventOnCompositorThread(
           FakeInputEvent(blink::WebInputEvent::Type::kTouchMove),
@@ -677,7 +740,7 @@ class MainThreadSchedulerImplTest : public testing::Test {
       scheduler_->DidHandleInputEventOnMainThread(
           FakeInputEvent(blink::WebInputEvent::Type::kTouchMove),
           WebInputEventResult::kHandledSystem,
-          /*frame_requested=*/true);
+          /*is_frame_expected=*/true);
     }
     if (gesture_type != blink::WebInputEvent::Type::kUndefined) {
       scheduler_->DidHandleInputEventOnCompositorThread(
@@ -685,7 +748,7 @@ class MainThreadSchedulerImplTest : public testing::Test {
           InputEventState::EVENT_FORWARDED_TO_MAIN_THREAD);
       scheduler_->DidHandleInputEventOnMainThread(
           FakeInputEvent(gesture_type), WebInputEventResult::kHandledSystem,
-          /*frame_requested=*/true);
+          /*is_frame_expected=*/true);
     }
   }
 
@@ -698,7 +761,7 @@ class MainThreadSchedulerImplTest : public testing::Test {
     scheduler_->DidHandleInputEventOnMainThread(
         FakeInputEvent(blink::WebInputEvent::Type::kTouchMove),
         WebInputEventResult::kHandledApplication,
-        /*frame_requested=*/true);
+        /*is_frame_expected=*/true);
     scheduler_->DidCommitFrameToCompositor();
   }
 
@@ -717,6 +780,23 @@ class MainThreadSchedulerImplTest : public testing::Test {
   void SimulateThrottleableTask(base::TimeDelta duration) {
     test_task_runner_->AdvanceMockTickClock(duration);
     simulate_throttleable_task_ran_ = true;
+  }
+
+  void SimulateInitializingCompositingWithTask(
+      scoped_refptr<WidgetScheduler>* widget_scheduler,
+      WidgetScheduler::Delegate* delegate) {
+    scheduler_->DefaultTaskQueue()
+        ->GetTaskRunnerWithDefaultTaskType()
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(
+                       [](scoped_refptr<WidgetScheduler>* widget_scheduler,
+                          WidgetScheduler::Delegate* delegate,
+                          MainThreadSchedulerImpl* scheduler) {
+                         *widget_scheduler =
+                             scheduler->CreateWidgetScheduler(delegate);
+                       },
+                       widget_scheduler, delegate, scheduler_.get()));
+    base::RunLoop().RunUntilIdle();
   }
 
   void EnableIdleTasks() { DoMainFrame(); }
@@ -795,7 +875,7 @@ class MainThreadSchedulerImplTest : public testing::Test {
     scheduler_->DidHandleInputEventOnMainThread(
         FakeInputEvent(WebInputEvent::Type::kMouseMove),
         WebInputEventResult::kHandledApplication,
-        /*frame_requested=*/true);
+        /*is_frame_expected=*/true);
     AppendToVectorBeginMainFrameTask(vector, value);
   }
 
@@ -804,7 +884,7 @@ class MainThreadSchedulerImplTest : public testing::Test {
                                     String value) {
     scheduler_->DidHandleInputEventOnMainThread(
         FakeInputEvent(event_type), WebInputEventResult::kHandledApplication,
-        /*frame_requested=*/true);
+        /*is_frame_expected=*/true);
     AppendToVectorTestTask(vector, value);
   }
 
@@ -928,6 +1008,15 @@ class MainThreadSchedulerImplTest : public testing::Test {
     }
   }
 
+  void SetUseCaseAndUpdatePolicy(UseCase use_case) {
+    scheduler_->use_case_override_ = use_case;
+    scheduler_->UpdatePolicyForTesting();
+  }
+
+  float BusyLoopScaleFactor() const {
+    return scheduler_->main_thread_only().busy_loop_scale_factor;
+  }
+
  protected:
   static base::TimeDelta maximum_idle_period_duration() {
     return IdleHelper::kMaximumIdlePeriodDuration;
@@ -960,6 +1049,7 @@ class MainThreadSchedulerImplTest : public testing::Test {
   Persistent<AgentGroupSchedulerImpl> agent_group_scheduler_;
   std::unique_ptr<MockPageSchedulerImpl> page_scheduler_;
   std::unique_ptr<FrameSchedulerImpl> main_frame_scheduler_;
+  std::unique_ptr<MockWidgetSchedulerDelegate> widget_scheduler_delegate_;
   scoped_refptr<WidgetScheduler> widget_scheduler_;
 
   scoped_refptr<base::SingleThreadTaskRunner> default_task_runner_;
@@ -975,30 +1065,8 @@ class MainThreadSchedulerImplTest : public testing::Test {
   scoped_refptr<base::SingleThreadTaskRunner> render_blocking_task_runner_;
   bool simulate_throttleable_task_ran_;
   uint64_t next_begin_frame_number_ = viz::BeginFrameArgs::kStartingFrameNumber;
+  base::ThreadType thread_type_;
 };
-
-class
-    MainThreadSchedulerImplWithLoadingPhaseBufferTimeAfterFirstMeaningfulPaintTest
-    : public MainThreadSchedulerImplTest,
-      public ::testing::WithParamInterface<bool> {
- public:
-  MainThreadSchedulerImplWithLoadingPhaseBufferTimeAfterFirstMeaningfulPaintTest() {
-    if (GetParam()) {
-      feature_list_.Reset();
-      feature_list_.InitWithFeaturesAndParameters(
-          {base::test::FeatureRefAndParams(
-              features::kLoadingPhaseBufferTimeAfterFirstMeaningfulPaint,
-              {{"LoadingPhaseBufferTimeAfterFirstMeaningfulPaintMillis",
-                "5000"}})},
-          {});
-    }
-  }
-};
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    MainThreadSchedulerImplWithLoadingPhaseBufferTimeAfterFirstMeaningfulPaintTest,
-    testing::Bool());
 
 TEST_F(MainThreadSchedulerImplTest, TestPostDefaultTask) {
   Vector<String> run_order;
@@ -1269,7 +1337,7 @@ TEST_F(MainThreadSchedulerImplTest,
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kGestureFlingStart),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
 }
 
 TEST_F(MainThreadSchedulerImplTest,
@@ -1288,7 +1356,7 @@ TEST_F(MainThreadSchedulerImplTest,
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kGestureFlingStart),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
 }
 
 TEST_F(MainThreadSchedulerImplTest,
@@ -1303,7 +1371,7 @@ TEST_F(MainThreadSchedulerImplTest,
   scheduler_->DidHandleInputEventOnMainThread(
       FakeTouchEvent(blink::WebInputEvent::Type::kTouchStart),
       WebInputEventResult::kHandledApplication,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   base::RunLoop().RunUntilIdle();
   // Because the main thread is performing custom input handling, we let all
   // tasks run. However compositing tasks are still given priority.
@@ -1325,7 +1393,7 @@ TEST_F(
   scheduler_->DidHandleInputEventOnMainThread(
       FakeTouchEvent(blink::WebInputEvent::Type::kTouchStart),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   base::RunLoop().RunUntilIdle();
   // Because we are still waiting for the touchstart to be processed,
   // non-essential tasks like loading tasks are blocked.
@@ -1400,7 +1468,7 @@ TEST_F(MainThreadSchedulerImplTest, TestTouchstartPolicy_MainThread) {
   scheduler_->DidHandleInputEventOnMainThread(
       FakeTouchEvent(blink::WebInputEvent::Type::kTouchStart),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   EnableIdleTasks();
   base::RunLoop().RunUntilIdle();
   EXPECT_THAT(run_order, testing::ElementsAre("C1", "C2", "D1", "D2"));
@@ -1413,14 +1481,14 @@ TEST_F(MainThreadSchedulerImplTest, TestTouchstartPolicy_MainThread) {
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kGestureFlingCancel),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   scheduler_->DidHandleInputEventOnCompositorThread(
       FakeInputEvent(blink::WebInputEvent::Type::kGestureTapDown),
       InputEventState::EVENT_FORWARDED_TO_MAIN_THREAD);
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kGestureTapDown),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   base::RunLoop().RunUntilIdle();
   EXPECT_THAT(run_order, testing::ElementsAre());
 
@@ -1433,22 +1501,19 @@ TEST_F(MainThreadSchedulerImplTest, TestTouchstartPolicy_MainThread) {
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kGestureScrollBegin),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   base::RunLoop().RunUntilIdle();
 
   EXPECT_THAT(run_order, testing::ElementsAre("L1", "T1", "T2"));
 }
 
-TEST_P(
-    MainThreadSchedulerImplWithLoadingPhaseBufferTimeAfterFirstMeaningfulPaintTest,
-    InitiallyInEarlyLoadingUseCase) {
+TEST_F(MainThreadSchedulerImplTest, InitiallyInEarlyLoadingUseCase) {
   // `IsWaitingForMainFrame(Contentful|Meaningful)Paint return true for a new
   // page scheduler in production.
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameContentfulPaint)
       .WillByDefault(Return(true));
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameMeaningfulPaint)
       .WillByDefault(Return(true));
-  ON_CALL(*page_scheduler_, IsMainFrameLoading).WillByDefault(Return(true));
 
   scheduler_->OnMainFramePaint();
 
@@ -1462,21 +1527,18 @@ TEST_P(
 
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameMeaningfulPaint)
       .WillByDefault(Return(false));
-  ON_CALL(*page_scheduler_, IsMainFrameLoading).WillByDefault(Return(false));
   scheduler_->OnMainFramePaint();
   EXPECT_EQ(UseCase::kNone, CurrentUseCase());
 }
 
-TEST_P(
-    MainThreadSchedulerImplWithLoadingPhaseBufferTimeAfterFirstMeaningfulPaintTest,
-    NonOrdinaryPageDoesNotTriggerLoadingUseCase) {
+TEST_F(MainThreadSchedulerImplTest,
+       NonOrdinaryPageDoesNotTriggerLoadingUseCase) {
   // `IsWaitingForMainFrame(Contentful|Meaningful)Paint return true for a new
   // page scheduler in production.
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameContentfulPaint)
       .WillByDefault(Return(true));
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameMeaningfulPaint)
       .WillByDefault(Return(true));
-  ON_CALL(*page_scheduler_, IsMainFrameLoading).WillByDefault(Return(true));
 
   // Make the page non-ordinary.
   ON_CALL(*page_scheduler_, IsOrdinary).WillByDefault(Return(false));
@@ -1558,7 +1620,7 @@ TEST_F(MainThreadSchedulerImplTest,
       FakeInputEvent(blink::WebInputEvent::Type::kMouseMove,
                      blink::WebInputEvent::kLeftButtonDown),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
 }
 
 TEST_F(MainThreadSchedulerImplTest,
@@ -1734,7 +1796,7 @@ TEST_F(MainThreadSchedulerImplTest,
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kKeyDown),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
 }
 
 TEST_F(MainThreadSchedulerImplTest,
@@ -1895,7 +1957,7 @@ TEST_F(MainThreadSchedulerImplTest, SlowMainThreadInputEvent) {
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kGestureFlingStart),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   base::RunLoop().RunUntilIdle();
 
   // Even though we exceeded the input priority escalation period, we should
@@ -1946,7 +2008,7 @@ TEST_F(MainThreadSchedulerImplTest, UpdatePolicyCountTriggeredByOneInputEvent) {
   scheduler_->DidHandleInputEventOnMainThread(
       FakeTouchEvent(blink::WebInputEvent::Type::kTouchStart),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   EXPECT_EQ(1, scheduler_->update_policy_count_);
 
   test_task_runner_->AdvanceMockTickClock(base::Seconds(1));
@@ -1970,7 +2032,7 @@ TEST_F(MainThreadSchedulerImplTest,
   scheduler_->DidHandleInputEventOnMainThread(
       FakeTouchEvent(blink::WebInputEvent::Type::kTouchStart),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   EXPECT_EQ(1, scheduler_->update_policy_count_);
 
   // The second call to DidHandleInputEventOnCompositorThread should not post
@@ -1985,7 +2047,7 @@ TEST_F(MainThreadSchedulerImplTest,
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kTouchMove),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   EXPECT_EQ(1, scheduler_->update_policy_count_);
 
   // The third call to DidHandleInputEventOnCompositorThread should post a
@@ -2001,7 +2063,7 @@ TEST_F(MainThreadSchedulerImplTest,
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kTouchMove),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   EXPECT_EQ(2, scheduler_->update_policy_count_);
   test_task_runner_->FastForwardBy(base::Seconds(1));
   // We finally expect a delayed policy update.
@@ -2023,7 +2085,7 @@ TEST_F(MainThreadSchedulerImplTest,
   scheduler_->DidHandleInputEventOnMainThread(
       FakeTouchEvent(blink::WebInputEvent::Type::kTouchStart),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   EXPECT_EQ(1, scheduler_->update_policy_count_);
   test_task_runner_->FastForwardBy(base::Seconds(1));
   // We expect a delayed policy update.
@@ -2041,7 +2103,7 @@ TEST_F(MainThreadSchedulerImplTest,
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kTouchMove),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   EXPECT_EQ(3, scheduler_->update_policy_count_);
   test_task_runner_->FastForwardBy(base::Seconds(1));
   // We finally expect a delayed policy update.
@@ -2076,19 +2138,19 @@ TEST_F(MainThreadSchedulerImplTest, EnsureUpdatePolicyNotTriggeredTooOften) {
   scheduler_->DidHandleInputEventOnMainThread(
       FakeTouchEvent(blink::WebInputEvent::Type::kTouchStart),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kTouchMove),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kTouchMove),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kTouchEnd),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
 
   EXPECT_EQ(2, scheduler_->update_policy_count_);
 
@@ -2097,9 +2159,9 @@ TEST_F(MainThreadSchedulerImplTest, EnsureUpdatePolicyNotTriggeredTooOften) {
   // transitions from 'not_scrolling touchstart expected' to 'not_scrolling'.
   test_task_runner_->FastForwardUntilNoTasksRemain();
   EXPECT_THAT(scheduler_->use_cases_,
-              testing::ElementsAre("none", "compositor_gesture",
+              testing::ElementsAre(nullptr, "compositor_gesture",
                                    "compositor_gesture blocking input expected",
-                                   "none blocking input expected", "none"));
+                                   "none blocking input expected", nullptr));
 }
 
 TEST_F(MainThreadSchedulerImplTest,
@@ -2377,7 +2439,7 @@ TEST_F(MainThreadSchedulerImplTest, MismatchedDidHandleInputEventOnMainThread) {
   scheduler_->DidHandleInputEventOnMainThread(
       FakeInputEvent(blink::WebInputEvent::Type::kGestureFlingStart),
       WebInputEventResult::kHandledSystem,
-      /*frame_requested=*/true);
+      /*is_frame_expected=*/true);
 }
 
 TEST_F(MainThreadSchedulerImplTest, BeginMainFrameOnCriticalPath) {
@@ -2659,9 +2721,7 @@ TEST_F(MainThreadSchedulerImplTest, TestDefaultRAILMode) {
   scheduler_->RemoveRAILModeObserver(&observer);
 }
 
-TEST_P(
-    MainThreadSchedulerImplWithLoadingPhaseBufferTimeAfterFirstMeaningfulPaintTest,
-    TestLoadRAILMode) {
+TEST_F(MainThreadSchedulerImplTest, TestLoadRAILMode) {
   InSequence s;
   MockRAILModeObserver observer;
   EXPECT_CALL(observer, OnRAILModeChanged(RAILMode::kDefault));
@@ -2673,7 +2733,6 @@ TEST_P(
       .WillByDefault(Return(true));
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameMeaningfulPaint)
       .WillByDefault(Return(true));
-  ON_CALL(*page_scheduler_, IsMainFrameLoading).WillByDefault(Return(true));
   scheduler_->DidStartProvisionalLoad(true);
   EXPECT_EQ(RAILMode::kLoad, GetRAILMode());
   EXPECT_EQ(UseCase::kEarlyLoading, ForceUpdatePolicyAndGetCurrentUseCase());
@@ -2683,16 +2742,13 @@ TEST_P(
   EXPECT_EQ(UseCase::kLoading, ForceUpdatePolicyAndGetCurrentUseCase());
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameMeaningfulPaint)
       .WillByDefault(Return(false));
-  ON_CALL(*page_scheduler_, IsMainFrameLoading).WillByDefault(Return(false));
   scheduler_->OnMainFramePaint();
   EXPECT_EQ(UseCase::kNone, ForceUpdatePolicyAndGetCurrentUseCase());
   EXPECT_EQ(RAILMode::kDefault, GetRAILMode());
   scheduler_->RemoveRAILModeObserver(&observer);
 }
 
-TEST_P(
-    MainThreadSchedulerImplWithLoadingPhaseBufferTimeAfterFirstMeaningfulPaintTest,
-    TestLoadRAILModeWhileHidden) {
+TEST_F(MainThreadSchedulerImplTest, TestLoadRAILModeWhileHidden) {
   InSequence s;
   MockRAILModeObserver observer;
   EXPECT_CALL(observer, OnRAILModeChanged(RAILMode::kDefault));
@@ -2703,7 +2759,6 @@ TEST_P(
       .WillByDefault(Return(true));
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameMeaningfulPaint)
       .WillByDefault(Return(true));
-  ON_CALL(*page_scheduler_, IsMainFrameLoading).WillByDefault(Return(true));
 
   // Because the widget is hidden, the mode should still be kDefault while
   // loading.
@@ -2716,16 +2771,13 @@ TEST_P(
   EXPECT_EQ(UseCase::kLoading, ForceUpdatePolicyAndGetCurrentUseCase());
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameMeaningfulPaint)
       .WillByDefault(Return(false));
-  ON_CALL(*page_scheduler_, IsMainFrameLoading).WillByDefault(Return(false));
   scheduler_->OnMainFramePaint();
   EXPECT_EQ(UseCase::kNone, ForceUpdatePolicyAndGetCurrentUseCase());
   EXPECT_EQ(RAILMode::kDefault, GetRAILMode());
   scheduler_->RemoveRAILModeObserver(&observer);
 }
 
-TEST_P(
-    MainThreadSchedulerImplWithLoadingPhaseBufferTimeAfterFirstMeaningfulPaintTest,
-    InputTerminatesLoadRAILMode) {
+TEST_F(MainThreadSchedulerImplTest, InputTerminatesLoadRAILMode) {
   InSequence s;
   MockRAILModeObserver observer;
   EXPECT_CALL(observer, OnRAILModeChanged(RAILMode::kDefault));
@@ -2737,7 +2789,6 @@ TEST_P(
       .WillByDefault(Return(true));
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameMeaningfulPaint)
       .WillByDefault(Return(true));
-  ON_CALL(*page_scheduler_, IsMainFrameLoading).WillByDefault(Return(true));
   scheduler_->DidStartProvisionalLoad(true);
   EXPECT_EQ(RAILMode::kLoad, GetRAILMode());
   EXPECT_EQ(UseCase::kEarlyLoading, ForceUpdatePolicyAndGetCurrentUseCase());
@@ -3003,20 +3054,27 @@ TEST_F(MainThreadSchedulerImplTest, LoadingControlTasks) {
 
 TEST_F(MainThreadSchedulerImplTest, RequestBeginMainFrameNotExpected) {
   scheduler_->OnPendingTasksChanged(true);
+  EXPECT_CALL(*widget_scheduler_delegate_,
+              RequestBeginMainFrameNotExpected(true))
+      .Times(1);
+  base::RunLoop().RunUntilIdle();
   EXPECT_CALL(*page_scheduler_, RequestBeginMainFrameNotExpected(true))
-      .Times(1)
-      .WillRepeatedly(testing::Return(true));
+      .Times(0);
   base::RunLoop().RunUntilIdle();
 
   Mock::VerifyAndClearExpectations(page_scheduler_.get());
+  Mock::VerifyAndClearExpectations(widget_scheduler_delegate_.get());
 
   scheduler_->OnPendingTasksChanged(false);
+  EXPECT_CALL(*widget_scheduler_delegate_,
+              RequestBeginMainFrameNotExpected(false))
+      .Times(1);
   EXPECT_CALL(*page_scheduler_, RequestBeginMainFrameNotExpected(false))
-      .Times(1)
-      .WillRepeatedly(testing::Return(true));
+      .Times(0);
   base::RunLoop().RunUntilIdle();
 
   Mock::VerifyAndClearExpectations(page_scheduler_.get());
+  Mock::VerifyAndClearExpectations(widget_scheduler_delegate_.get());
 }
 
 TEST_F(MainThreadSchedulerImplTest,
@@ -3024,12 +3082,142 @@ TEST_F(MainThreadSchedulerImplTest,
   scheduler_->OnPendingTasksChanged(true);
   scheduler_->OnPendingTasksChanged(true);
   // Multiple calls should result in only one call.
+  EXPECT_CALL(*widget_scheduler_delegate_,
+              RequestBeginMainFrameNotExpected(true))
+      .Times(1);
   EXPECT_CALL(*page_scheduler_, RequestBeginMainFrameNotExpected(true))
-      .Times(1)
-      .WillRepeatedly(testing::Return(true));
+      .Times(0);
   base::RunLoop().RunUntilIdle();
 
   Mock::VerifyAndClearExpectations(page_scheduler_.get());
+  Mock::VerifyAndClearExpectations(widget_scheduler_delegate_.get());
+}
+
+TEST_F(MainThreadSchedulerImplTest,
+       IdleTasksPostedBeforeWidgetSchedulerCreated) {
+  // Start without any `WidgetScheduler`s registered.
+  ShutdownWidgetScheduler();
+
+  scheduler_->OnPendingTasksChanged(true);
+  base::RunLoop().RunUntilIdle();
+  // Simulate initializing compositing after an idle task has been posted.
+  auto delegate = std::make_unique<NiceMock<MockWidgetSchedulerDelegate>>();
+  scoped_refptr<WidgetScheduler> widget_scheduler;
+  EXPECT_CALL(*delegate, RequestBeginMainFrameNotExpected(true)).Times(1);
+  SimulateInitializingCompositingWithTask(&widget_scheduler, delegate.get());
+  Mock::VerifyAndClearExpectations(delegate.get());
+
+  widget_scheduler->WillShutdown();
+  widget_scheduler->Shutdown();
+}
+
+TEST_F(MainThreadSchedulerImplTest,
+       RequestBeginMainFrameNotExpected_MultipleWidgets) {
+  auto delegate1 = std::make_unique<NiceMock<MockWidgetSchedulerDelegate>>();
+  scoped_refptr<WidgetScheduler> widget_scheduler1;
+
+  // This shouldn't be called since no idle tasks are pending.
+  EXPECT_CALL(*delegate1, RequestBeginMainFrameNotExpected(true)).Times(0);
+  SimulateInitializingCompositingWithTask(&widget_scheduler1, delegate1.get());
+  Mock::VerifyAndClearExpectations(delegate1.get());
+
+  scheduler_->OnPendingTasksChanged(true);
+  EXPECT_CALL(*widget_scheduler_delegate_,
+              RequestBeginMainFrameNotExpected(true))
+      .Times(1);
+  EXPECT_CALL(*delegate1, RequestBeginMainFrameNotExpected(true)).Times(1);
+  base::RunLoop().RunUntilIdle();
+
+  Mock::VerifyAndClearExpectations(widget_scheduler_delegate_.get());
+  Mock::VerifyAndClearExpectations(delegate1.get());
+
+  // Add another delegate while there are idle tasks pending. The signals should
+  // be requested from the new delegate immediately.
+  auto delegate2 = std::make_unique<NiceMock<MockWidgetSchedulerDelegate>>();
+  scoped_refptr<WidgetScheduler> widget_scheduler2;
+  EXPECT_CALL(*widget_scheduler_delegate_,
+              RequestBeginMainFrameNotExpected(true))
+      .Times(0);
+  EXPECT_CALL(*delegate1, RequestBeginMainFrameNotExpected(true)).Times(0);
+  EXPECT_CALL(*delegate2, RequestBeginMainFrameNotExpected(true)).Times(1);
+
+  SimulateInitializingCompositingWithTask(&widget_scheduler2, delegate2.get());
+  Mock::VerifyAndClearExpectations(widget_scheduler_delegate_.get());
+  Mock::VerifyAndClearExpectations(delegate1.get());
+  Mock::VerifyAndClearExpectations(delegate2.get());
+
+  widget_scheduler1->WillShutdown();
+  widget_scheduler1->Shutdown();
+  widget_scheduler2->WillShutdown();
+  widget_scheduler2->Shutdown();
+}
+
+TEST_F(MainThreadSchedulerImplTest, LongIdlePeriodAfterWidgetShutdown) {
+  // Simulate creating a popup window, which has a separate widget scheduler.
+  auto delegate = std::make_unique<NiceMock<MockWidgetSchedulerDelegate>>();
+  scoped_refptr<WidgetScheduler> popup_widget_scheduler;
+  SimulateInitializingCompositingWithTask(&popup_widget_scheduler,
+                                          delegate.get());
+
+  // Simulate queuing an idle task so the compositor signals are requested.
+  scheduler_->OnPendingTasksChanged(true);
+  base::RunLoop().RunUntilIdle();
+
+  // The user is idle, both widgets stop pumping frames.
+  const IdleHelper& idle_helper = scheduler_->GetIdleHelperForTesting();
+  EXPECT_FALSE(idle_helper.IsInIdlePeriod());
+  widget_scheduler_->BeginFrameNotExpectedSoon();
+  EXPECT_TRUE(idle_helper.IsInLongIdlePeriod());
+  popup_widget_scheduler->BeginFrameNotExpectedSoon();
+  EXPECT_TRUE(idle_helper.IsInLongIdlePeriod());
+
+  // The user makes a selection on the popup, which triggers frames, followed by
+  // the popup closing.
+  DoMainFrame(popup_widget_scheduler.get());
+  EXPECT_TRUE(idle_helper.IsInIdlePeriod());
+  EXPECT_FALSE(idle_helper.IsInLongIdlePeriod());
+
+  // The popup closes, but the main frame doesn't need to repaint. The scheduler
+  // should be in a long idle period since the remaining widget scheduler is
+  // idle.
+  popup_widget_scheduler->WillShutdown();
+  popup_widget_scheduler->Shutdown();
+  EXPECT_TRUE(idle_helper.IsInIdlePeriod());
+  EXPECT_TRUE(idle_helper.IsInLongIdlePeriod());
+}
+
+TEST_F(MainThreadSchedulerImplTest, LongIdlePeriodAfterWidgetShutdown_Hidden) {
+  // Simulate creating a second page, which has a separate widget scheduler.
+  auto delegate = std::make_unique<NiceMock<MockWidgetSchedulerDelegate>>();
+  scoped_refptr<WidgetScheduler> second_widget_scheduler;
+  SimulateInitializingCompositingWithTask(&second_widget_scheduler,
+                                          delegate.get());
+
+  // Simulate queuing an idle task so the compositor signals are requested.
+  scheduler_->OnPendingTasksChanged(true);
+  base::RunLoop().RunUntilIdle();
+
+  // Simulate both widgets going idle.
+  const IdleHelper& idle_helper = scheduler_->GetIdleHelperForTesting();
+  EXPECT_FALSE(idle_helper.IsInIdlePeriod());
+  widget_scheduler_->BeginFrameNotExpectedSoon();
+  second_widget_scheduler->BeginFrameNotExpectedSoon();
+  EXPECT_TRUE(idle_helper.IsInLongIdlePeriod());
+
+  // Both pages become hidden, which starts a limited-duration long idle period.
+  scheduler_->SetAllRenderWidgetsHidden(true);
+  EXPECT_TRUE(idle_helper.IsInLongIdlePeriod());
+  test_task_runner_->FastForwardBy(end_idle_when_hidden_delay() +
+                                   base::Milliseconds(10));
+  EXPECT_FALSE(idle_helper.IsInIdlePeriod());
+  EXPECT_FALSE(idle_helper.IsInLongIdlePeriod());
+
+  // Close one of the pages while in the background, which shouldn't restart
+  // long idle periods because the renderer is still backgrounded.
+  second_widget_scheduler->WillShutdown();
+  second_widget_scheduler->Shutdown();
+  EXPECT_FALSE(idle_helper.IsInIdlePeriod());
+  EXPECT_FALSE(idle_helper.IsInLongIdlePeriod());
 }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -3098,6 +3286,10 @@ class MainThreadSchedulerImplWithInitalVirtualTimeTest
     : public MainThreadSchedulerImplTest {
  public:
   void SetUp() override {
+    // NOTE: The code below partially duplicates code in the parent class,
+    // because the setup has to be partially different, and is
+    // incompatible. This is brittle, because, TearDown() is still called from
+    // the parent class.
     CreateTestTaskRunner();
     auto main_thread_scheduler =
         std::make_unique<MainThreadSchedulerImplForTest>(
@@ -3105,6 +3297,7 @@ class MainThreadSchedulerImplWithInitalVirtualTimeTest
                 nullptr, test_task_runner_,
                 test_task_runner_->GetMockTickClock(),
                 base::sequence_manager::SequenceManager::Settings::Builder()
+                    .SetShouldSampleCPUTime(true)
                     .SetPrioritySettings(CreatePrioritySettings())
                     .Build()));
     main_thread_scheduler->EnableVirtualTime(
@@ -3113,6 +3306,8 @@ class MainThreadSchedulerImplWithInitalVirtualTimeTest
     main_thread_scheduler->SetVirtualTimePolicy(
         VirtualTimeController::VirtualTimePolicy::kPause);
     Initialize(std::move(main_thread_scheduler));
+    // Used to reset the thread type, since tests can change it.
+    thread_type_ = base::PlatformThread::GetCurrentThreadType();
   }
 };
 
@@ -3179,7 +3374,7 @@ TEST_F(MainThreadSchedulerImplTest,
         scheduler_->DidHandleInputEventOnMainThread(
             FakeInputEvent(WebInputEvent::Type::kMouseLeave),
             WebInputEventResult::kHandledApplication,
-            /*frame_requested=*/true);
+            /*is_frame_expected=*/true);
         run_order.push_back("I1");
       }));
   PostTestTasks(&run_order, "D1 D2 CM1");
@@ -3193,7 +3388,7 @@ TEST_F(MainThreadSchedulerImplTest,
         scheduler_->DidHandleInputEventOnMainThread(
             FakeInputEvent(WebInputEvent::Type::kTouchMove),
             WebInputEventResult::kHandledApplication,
-            /*frame_requested=*/true);
+            /*is_frame_expected=*/true);
         run_order.push_back("I1");
       }));
   PostTestTasks(&run_order, "D1 D2 CM1");
@@ -3232,11 +3427,11 @@ TEST_F(MainThreadSchedulerImplTest, MicrotaskCheckpointTiming) {
   const base::TimeDelta kMicrotaskTime = base::Milliseconds(200);
   default_task_runner_->PostTask(
       FROM_HERE,
-      WTF::BindOnce(&MainThreadSchedulerImplTest::AdvanceMockTickClockBy,
-                    base::Unretained(this), kTaskTime));
+      blink::BindOnce(&MainThreadSchedulerImplTest::AdvanceMockTickClockBy,
+                      base::Unretained(this), kTaskTime));
   scheduler_->on_microtask_checkpoint_ =
-      WTF::BindOnce(&MainThreadSchedulerImplTest::AdvanceMockTickClockBy,
-                    base::Unretained(this), kMicrotaskTime);
+      blink::BindOnce(&MainThreadSchedulerImplTest::AdvanceMockTickClockBy,
+                      base::Unretained(this), kMicrotaskTime);
 
   scheduler_->AddTaskTimeObserver(&observer);
   base::RunLoop().RunUntilIdle();
@@ -3294,27 +3489,6 @@ TEST_F(MainThreadSchedulerImplTest, NonWakingTaskQueue) {
                std::make_pair("regular (immediate)", start),
                std::make_pair("non-waking", start + base::Seconds(5)),
                std::make_pair("regular (delayed)", start + base::Seconds(5))));
-}
-
-class BestEffortPriorityForFindInPageExperimentTest
-    : public MainThreadSchedulerImplTest {
- public:
-  BestEffortPriorityForFindInPageExperimentTest()
-      : MainThreadSchedulerImplTest({kBestEffortPriorityForFindInPage}, {}) {}
-};
-
-TEST_F(BestEffortPriorityForFindInPageExperimentTest,
-       FindInPageTasksAreBestEffortPriorityUnderExperiment) {
-  Vector<String> run_order;
-  PostTestTasks(&run_order, "F1 D1 F2 D2 F3 D3");
-  EnableIdleTasks();
-  EXPECT_EQ(scheduler_->find_in_page_priority(),
-            TaskPriority::kBestEffortPriority);
-  base::RunLoop().RunUntilIdle();
-  // Find-in-page tasks have "best-effort" priority, so they will be done after
-  // the default tasks (which have normal priority).
-  EXPECT_THAT(run_order,
-              testing::ElementsAre("D1", "D2", "D3", "F1", "F2", "F3"));
 }
 
 TEST_F(MainThreadSchedulerImplTest, FindInPageTasksAreVeryHighPriority) {
@@ -3431,20 +3605,14 @@ TEST_F(MainThreadSchedulerImplTest, ThrottleHandleThrottlesQueue) {
 }
 
 class ThreadedScrollPreventRenderingStarvationTest
-    : public MainThreadSchedulerImplTest,
-      public ::testing::WithParamInterface<int> {
+    : public MainThreadSchedulerImplTest {
  public:
-  ThreadedScrollPreventRenderingStarvationTest() {
-    feature_list_.Reset();
-    feature_list_.InitWithFeaturesAndParameters(
-        {{features::kThreadedScrollPreventRenderingStarvation,
-          base::FieldTrialParams(
-              {{"threshold_ms", base::NumberToString(GetParam())}})}},
-        {});
+  static constexpr base::TimeDelta StarvationThreshold() {
+    return MainThreadSchedulerImpl::kDefaultRenderingStarvationThreshold;
   }
 };
 
-TEST_P(ThreadedScrollPreventRenderingStarvationTest, CompositorPriority) {
+TEST_F(ThreadedScrollPreventRenderingStarvationTest, CompositorPriority) {
   SimulateEnteringCompositorGestureUseCase();
 
   // Compositor task queues should initially have low priority.
@@ -3455,7 +3623,7 @@ TEST_P(ThreadedScrollPreventRenderingStarvationTest, CompositorPriority) {
   EXPECT_EQ(UseCase::kCompositorGesture, CurrentUseCase());
 
   // The priority should remain low up to the timeout.
-  AdvanceTimeWithTask(base::Milliseconds(GetParam() - 1));
+  AdvanceTimeWithTask(StarvationThreshold() - base::Milliseconds(1));
   // The policy has a max duration, so simulate a longer scroll (multiple
   // updates) with another scroll start.
   SimulateEnteringCompositorGestureUseCase();
@@ -3487,7 +3655,7 @@ TEST_P(ThreadedScrollPreventRenderingStarvationTest, CompositorPriority) {
   EXPECT_EQ(UseCase::kCompositorGesture, CurrentUseCase());
 }
 
-TEST_P(ThreadedScrollPreventRenderingStarvationTest,
+TEST_F(ThreadedScrollPreventRenderingStarvationTest,
        CompositorPriorityWithRenderBlockingTaskStarvation) {
   // The starved-by-render-blocking-tasks bit isn't cleared when we change use
   // cases, so start out in scrolling use case.
@@ -3504,29 +3672,8 @@ TEST_P(ThreadedScrollPreventRenderingStarvationTest,
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(UseCase::kCompositorGesture, CurrentUseCase());
 
-  if (base::Milliseconds(GetParam()) >
-      MainThreadSchedulerImpl::kRenderBlockingStarvationThreshold) {
-    // No anti-starvation should kick in.
-    EXPECT_THAT(run_order, testing::ElementsAre("R1", "D1", "D2", "C1", "C2"));
-
-    // Advance far enough to trigger the render-blocking anti-starvation.
-    run_order.clear();
-    SimulateRenderBlockingTask(
-        base::Milliseconds(GetParam()) -
-        MainThreadSchedulerImpl::kRenderBlockingStarvationThreshold);
-    SimulateEnteringCompositorGestureUseCase();
-
-    PostTestTasks(&run_order, "D1 C1 D2 R1 C2");
-    base::RunLoop().RunUntilIdle();
-    EXPECT_EQ(UseCase::kCompositorGesture, CurrentUseCase());
-  }
-
   EXPECT_THAT(run_order, testing::ElementsAre("C1", "R1", "C2", "D1", "D2"));
 }
-
-INSTANTIATE_TEST_SUITE_P(,
-                         ThreadedScrollPreventRenderingStarvationTest,
-                         testing::Values(100, 250, 500, 600));
 
 TEST_F(MainThreadSchedulerImplTest, RenderBlockingTaskPriority) {
   Vector<String> run_order;
@@ -3634,6 +3781,263 @@ TEST_F(MainThreadSchedulerImplTest, UrgentMessageAndCompositorPriority) {
   base::RunLoop().RunUntilIdle();
   EXPECT_THAT(run_order, testing::ElementsAre("PD1", "C1", "CM", "D1", "D2",
                                               "T1", "T2", "C2", "C3"));
+}
+
+class MainThreadSchedulerPerformanceScenarioTest
+    : public MainThreadSchedulerImplTest {
+ protected:
+  // Convenience aliases
+  using PerformanceScenarioObserverList =
+      performance_scenarios::PerformanceScenarioObserverList;
+  using PerformanceScenarioTestHelper =
+      performance_scenarios::PerformanceScenarioTestHelper;
+
+  using PerformanceScenarioObserver =
+      performance_scenarios::PerformanceScenarioObserver;
+  using MatchingScenarioObserver =
+      performance_scenarios::MatchingScenarioObserver;
+
+  using ScenarioScope = performance_scenarios::ScenarioScope;
+  using ScenarioPattern = performance_scenarios::ScenarioPattern;
+  using LoadingScenario = performance_scenarios::LoadingScenario;
+  using InputScenario = performance_scenarios::InputScenario;
+
+  class MockPerformanceScenarioObserver : public PerformanceScenarioObserver {
+   public:
+    MockPerformanceScenarioObserver() {
+      PerformanceScenarioObserverList::GetForScope(
+          ScenarioScope::kCurrentProcess)
+          ->AddObserver(this);
+    }
+
+    ~MockPerformanceScenarioObserver() override {
+      PerformanceScenarioObserverList::GetForScope(
+          ScenarioScope::kCurrentProcess)
+          ->RemoveObserver(this);
+    }
+
+    MOCK_METHOD(void,
+                OnLoadingScenarioChanged,
+                (ScenarioScope scope,
+                 LoadingScenario old_scenario,
+                 LoadingScenario new_scenario),
+                (override));
+    MOCK_METHOD(void,
+                OnInputScenarioChanged,
+                (ScenarioScope scope,
+                 InputScenario old_scenario,
+                 InputScenario new_scenario),
+                (override));
+  };
+  using StrictMockPerformanceScenarioObserver =
+      ::testing::StrictMock<MockPerformanceScenarioObserver>;
+
+  class MockMatchingScenarioObserver : public MatchingScenarioObserver {
+   public:
+    explicit MockMatchingScenarioObserver(ScenarioPattern pattern)
+        : MatchingScenarioObserver(pattern) {
+      PerformanceScenarioObserverList::GetForScope(
+          ScenarioScope::kCurrentProcess)
+          ->AddMatchingObserver(this);
+    }
+
+    ~MockMatchingScenarioObserver() override {
+      PerformanceScenarioObserverList::GetForScope(
+          ScenarioScope::kCurrentProcess)
+          ->RemoveMatchingObserver(this);
+    }
+
+    MOCK_METHOD(void,
+                OnScenarioMatchChanged,
+                (ScenarioScope scope, bool matches_pattern),
+                (override));
+  };
+  using StrictMockMatchingScenarioObserver =
+      ::testing::StrictMock<MockMatchingScenarioObserver>;
+
+  void SetUp() override {
+    MainThreadSchedulerImplTest::SetUp();
+
+    // Ensure scenarios start in a known state.
+    ASSERT_EQ(performance_scenarios::GetLoadingScenario(
+                  ScenarioScope::kCurrentProcess)
+                  ->load(std::memory_order_relaxed),
+              LoadingScenario::kNoPageLoading);
+    ASSERT_EQ(
+        performance_scenarios::GetInputScenario(ScenarioScope::kCurrentProcess)
+            ->load(std::memory_order_relaxed),
+        InputScenario::kNoInput);
+    ASSERT_TRUE(performance_scenarios::CurrentScenariosMatch(
+        ScenarioScope::kCurrentProcess,
+        performance_scenarios::kDefaultIdleScenarios));
+  }
+
+  void SetLoadingScenario(LoadingScenario scenario) {
+    // Don't notify from the test helper. MainThreadSchedulerImpl should notice
+    // the change and notify observers.
+    performance_scenario_helper_->SetLoadingScenario(
+        ScenarioScope::kCurrentProcess, scenario,
+        /*notify=*/false);
+  }
+
+  void SetInputScenario(InputScenario scenario) {
+    // Don't notify from the test helper. MainThreadSchedulerImpl should notice
+    // the change and notify observers.
+    performance_scenario_helper_->SetInputScenario(
+        ScenarioScope::kCurrentProcess, scenario,
+        /*notify=*/false);
+  }
+
+ private:
+  std::unique_ptr<PerformanceScenarioTestHelper> performance_scenario_helper_ =
+      PerformanceScenarioTestHelper::Create();
+};
+
+TEST_F(MainThreadSchedulerPerformanceScenarioTest, NoChange) {
+  StrictMockPerformanceScenarioObserver mock_scenario_observer;
+  StrictMockMatchingScenarioObserver mock_matching_observer(
+      performance_scenarios::kDefaultIdleScenarios);
+
+  // Posting a task without updating any scenarios shouldn't notify observers.
+  Vector<String> run_order;
+  PostTestTasks(&run_order, "D1");
+  base::RunLoop().RunUntilIdle();
+}
+
+TEST_F(MainThreadSchedulerPerformanceScenarioTest, LoadingScenario) {
+  StrictMockPerformanceScenarioObserver mock_scenario_observer;
+  StrictMockMatchingScenarioObserver mock_matching_observer(
+      performance_scenarios::kDefaultIdleScenarios);
+
+  // kVisiblePageLoading doesn't match the "idle" scenario.
+  EXPECT_CALL(mock_scenario_observer,
+              OnLoadingScenarioChanged(ScenarioScope::kCurrentProcess,
+                                       LoadingScenario::kNoPageLoading,
+                                       LoadingScenario::kVisiblePageLoading));
+  EXPECT_CALL(mock_matching_observer,
+              OnScenarioMatchChanged(ScenarioScope::kCurrentProcess, false));
+
+  SetLoadingScenario(LoadingScenario::kVisiblePageLoading);
+
+  // Observers should be notified when the next task is processed.
+  Vector<String> run_order;
+  PostTestTasks(&run_order, "D1");
+  base::RunLoop().RunUntilIdle();
+  ::testing::Mock::VerifyAndClearExpectations(&mock_scenario_observer);
+  ::testing::Mock::VerifyAndClearExpectations(&mock_matching_observer);
+
+  // kFocusedPageLoading also doesn't match the "idle" scenario so the matching
+  // observer shouldn't be notified again.
+  EXPECT_CALL(mock_scenario_observer,
+              OnLoadingScenarioChanged(ScenarioScope::kCurrentProcess,
+                                       LoadingScenario::kVisiblePageLoading,
+                                       LoadingScenario::kFocusedPageLoading));
+
+  SetLoadingScenario(LoadingScenario::kFocusedPageLoading);
+
+  // Observers should be notified when the next task is processed.
+  PostTestTasks(&run_order, "D1");
+  base::RunLoop().RunUntilIdle();
+}
+
+TEST_F(MainThreadSchedulerPerformanceScenarioTest, InputScenario) {
+  StrictMockPerformanceScenarioObserver mock_scenario_observer;
+  StrictMockMatchingScenarioObserver mock_matching_observer(
+      performance_scenarios::kDefaultIdleScenarios);
+
+  // Any input doesn't match the "idle" scenario.
+  EXPECT_CALL(
+      mock_scenario_observer,
+      OnInputScenarioChanged(ScenarioScope::kCurrentProcess,
+                             InputScenario::kNoInput, InputScenario::kScroll));
+  EXPECT_CALL(mock_matching_observer,
+              OnScenarioMatchChanged(ScenarioScope::kCurrentProcess, false));
+
+  SetInputScenario(InputScenario::kScroll);
+
+  // Observers should be notified when the next task is processed.
+  Vector<String> run_order;
+  PostTestTasks(&run_order, "D1");
+  base::RunLoop().RunUntilIdle();
+  ::testing::Mock::VerifyAndClearExpectations(&mock_scenario_observer);
+  ::testing::Mock::VerifyAndClearExpectations(&mock_matching_observer);
+
+  // Returning to kNoInput matches the "idle" scenario again.
+  EXPECT_CALL(
+      mock_scenario_observer,
+      OnInputScenarioChanged(ScenarioScope::kCurrentProcess,
+                             InputScenario::kScroll, InputScenario::kNoInput));
+  EXPECT_CALL(mock_matching_observer,
+              OnScenarioMatchChanged(ScenarioScope::kCurrentProcess, true));
+
+  SetInputScenario(InputScenario::kNoInput);
+
+  // Observers should be notified when the next task is processed.
+  PostTestTasks(&run_order, "D1");
+  base::RunLoop().RunUntilIdle();
+}
+
+TEST_F(MainThreadSchedulerPerformanceScenarioTest, MultipleScenarios) {
+  StrictMockPerformanceScenarioObserver mock_scenario_observer;
+
+  StrictMockMatchingScenarioObserver mock_idle_observer(
+      performance_scenarios::kDefaultIdleScenarios);
+
+  StrictMockMatchingScenarioObserver mock_scroll_while_loading_observer(
+      performance_scenarios::ScenarioPattern{
+          .loading = {LoadingScenario::kFocusedPageLoading},
+          .input = {InputScenario::kScroll}});
+
+  // Make multiple updates between tasks. Only the final notification of each
+  // type should be sent.
+  EXPECT_CALL(mock_scenario_observer,
+              OnLoadingScenarioChanged(ScenarioScope::kCurrentProcess,
+                                       LoadingScenario::kNoPageLoading,
+                                       LoadingScenario::kVisiblePageLoading));
+  EXPECT_CALL(
+      mock_scenario_observer,
+      OnInputScenarioChanged(ScenarioScope::kCurrentProcess,
+                             InputScenario::kNoInput, InputScenario::kScroll));
+  EXPECT_CALL(mock_idle_observer,
+              OnScenarioMatchChanged(ScenarioScope::kCurrentProcess, false));
+
+  SetLoadingScenario(LoadingScenario::kVisiblePageLoading);
+  // The state no longer matches kDefaultIdleScenarios.
+  SetInputScenario(InputScenario::kTap);
+  SetLoadingScenario(LoadingScenario::kBackgroundPageLoading);
+  SetInputScenario(InputScenario::kNoInput);
+  // The state now matches kDefaultIdleScenarios again.
+  SetLoadingScenario(LoadingScenario::kFocusedPageLoading);
+  // The state no longer matches kDefaultIdleScenarios.
+  SetInputScenario(InputScenario::kScroll);
+  // The state now matches the `scroll_while_loading` pattern.
+  SetLoadingScenario(LoadingScenario::kVisiblePageLoading);
+  // The state no longer matches the `scroll_while_loading` pattern.
+
+  // Observers should be notified when the next task is processed.
+  Vector<String> run_order;
+  PostTestTasks(&run_order, "D1");
+  base::RunLoop().RunUntilIdle();
+  ::testing::Mock::VerifyAndClearExpectations(&mock_scenario_observer);
+  ::testing::Mock::VerifyAndClearExpectations(&mock_idle_observer);
+  ::testing::Mock::VerifyAndClearExpectations(
+      &mock_scroll_while_loading_observer);
+
+  // Changing to kFocusedPageLoading should now notify
+  // `mock_scroll_while_loading_observer`. `mock_idle_observer` isn't notified
+  // again since it didn't change.
+  EXPECT_CALL(mock_scenario_observer,
+              OnLoadingScenarioChanged(ScenarioScope::kCurrentProcess,
+                                       LoadingScenario::kVisiblePageLoading,
+                                       LoadingScenario::kFocusedPageLoading));
+  EXPECT_CALL(mock_scroll_while_loading_observer,
+              OnScenarioMatchChanged(ScenarioScope::kCurrentProcess, true));
+
+  SetLoadingScenario(LoadingScenario::kFocusedPageLoading);
+
+  // Observers should be notified when the next task is processed.
+  PostTestTasks(&run_order, "D1");
+  base::RunLoop().RunUntilIdle();
 }
 
 class DeferRendererTasksAfterInputTest
@@ -3841,7 +4245,7 @@ TEST_P(DeferRendererTasksAfterInputTest,
         scheduler_->DidHandleInputEventOnMainThread(
             FakeInputEvent(WebInputEvent::Type::kMouseUp),
             WebInputEventResult::kHandledApplication,
-            /*frame_requested=*/false);
+            /*is_frame_expected=*/false);
       }));
   EXPECT_EQ(CurrentUseCase(), UseCase::kNone);
   base::RunLoop().RunUntilIdle();
@@ -3852,7 +4256,7 @@ TEST_P(DeferRendererTasksAfterInputTest,
         scheduler_->DidHandleInputEventOnMainThread(
             FakeInputEvent(WebInputEvent::Type::kMouseUp),
             WebInputEventResult::kHandledApplication,
-            /*frame_requested=*/true);
+            /*is_frame_expected=*/true);
       }));
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(CurrentUseCase(), UseCase::kDiscreteInputResponse);
@@ -3865,7 +4269,7 @@ TEST_P(DeferRendererTasksAfterInputTest,
         scheduler_->DidHandleInputEventOnMainThread(
             FakeInputEvent(WebInputEvent::Type::kMouseMove),
             WebInputEventResult::kHandledApplication,
-            /*frame_requested=*/false);
+            /*is_frame_expected=*/false);
       }));
   EXPECT_EQ(CurrentUseCase(), UseCase::kNone);
   base::RunLoop().RunUntilIdle();
@@ -3918,7 +4322,7 @@ TEST_P(DeferRendererTasksAfterInputTest, DiscreteInputDuringContinuousGesture) {
             FakeInputEvent(WebInputEvent::Type::kMouseDown,
                            blink::WebInputEvent::kLeftButtonDown),
             WebInputEventResult::kHandledApplication,
-            /*frame_requested=*/true);
+            /*is_frame_expected=*/true);
       }));
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(CurrentUseCase(), UseCase::kDiscreteInputResponse);
@@ -3932,7 +4336,7 @@ TEST_P(DeferRendererTasksAfterInputTest, DiscreteInputDuringContinuousGesture) {
             FakeInputEvent(WebInputEvent::Type::kMouseMove,
                            blink::WebInputEvent::kLeftButtonDown),
             WebInputEventResult::kHandledApplication,
-            /*frame_requested=*/true);
+            /*is_frame_expected=*/true);
       }));
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(CurrentUseCase(), UseCase::kDiscreteInputResponse);
@@ -3960,7 +4364,6 @@ TEST_P(DeferRendererTasksAfterInputTest, DiscreteInputDoesNotChangeRAILMode) {
       .WillByDefault(Return(true));
   ON_CALL(*page_scheduler_, IsWaitingForMainFrameMeaningfulPaint)
       .WillByDefault(Return(true));
-  ON_CALL(*page_scheduler_, IsMainFrameLoading).WillByDefault(Return(true));
   scheduler_->DidStartProvisionalLoad(true);
   EXPECT_EQ(ForceUpdatePolicyAndGetCurrentUseCase(), UseCase::kEarlyLoading);
   EXPECT_EQ(GetRAILMode(), RAILMode::kLoad);
@@ -3975,6 +4378,70 @@ TEST_P(DeferRendererTasksAfterInputTest, DiscreteInputDoesNotChangeRAILMode) {
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(CurrentUseCase(), UseCase::kEarlyLoading);
   EXPECT_EQ(GetRAILMode(), RAILMode::kLoad);
+}
+
+TEST_P(DeferRendererTasksAfterInputTest, TasksAreNotDeferredIfRenderingPaused) {
+  // Simulate pausing or deferring rendering.
+  ON_CALL(*widget_scheduler_delegate_, AreMainFramesPausedOrDeferred)
+      .WillByDefault(Return(true));
+
+  // Post potentially deferrable tasks.
+  Vector<String> run_order;
+  Vector<TestTaskSpecEntry> test_spec = {
+      {.descriptor = "F1", .type_info = TaskType::kDOMManipulation},
+      {.descriptor = "F2", .type_info = TaskType::kPostedMessage},
+      {.descriptor = "F3", .type_info = TaskType::kInternalMediaRealTime},
+      {.descriptor = "F4", .type_info = TaskType::kJavascriptTimerImmediate},
+      {.descriptor = "BG1",
+       .type_info = WebSchedulingParams(
+           {.queue_type = WebSchedulingQueueType::kTaskQueue,
+            .priority = WebSchedulingPriority::kBackgroundPriority})},
+      {.descriptor = "UV1",
+       .type_info = WebSchedulingParams(
+           {.queue_type = WebSchedulingQueueType::kTaskQueue,
+            .priority = WebSchedulingPriority::kUserVisiblePriority})},
+      {.descriptor = "UB1",
+       .type_info = WebSchedulingParams(
+           {.queue_type = WebSchedulingQueueType::kTaskQueue,
+            .priority = WebSchedulingPriority::kUserBlockingPriority})}};
+  web_scheduling_test_helper_->PostTestTasks(&run_order, test_spec);
+
+  // The input task will run first, but the UseCase shouldn't change because
+  // rendering is paused, so all of the tasks should run.
+  input_task_runner_->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&]() {
+        widget_scheduler_->DidHandleInputEventOnMainThread(
+            FakeInputEvent(WebInputEvent::Type::kMouseDown,
+                           blink::WebInputEvent::kLeftButtonDown),
+            WebInputEventResult::kHandledApplication,
+            /*frame_requested=*/true);
+        run_order.push_back("PD1");
+      }));
+
+  EXPECT_EQ(CurrentUseCase(), UseCase::kNone);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(CurrentUseCase(), UseCase::kNone);
+  EXPECT_THAT(run_order, testing::ElementsAre("PD1", "UB1", "F1", "F2", "F3",
+                                              "F4", "UV1", "BG1"));
+}
+
+TEST_P(DeferRendererTasksAfterInputTest, TasksAreDeferredIfRenderingNotPaused) {
+  // Test that when going through the `widget_scheduler_`, tasks the UseCase
+  // changes as expected, which controls task deferral.
+  ON_CALL(*widget_scheduler_delegate_, AreMainFramesPausedOrDeferred)
+      .WillByDefault(Return(false));
+
+  EXPECT_EQ(CurrentUseCase(), UseCase::kNone);
+  input_task_runner_->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&]() {
+        widget_scheduler_->DidHandleInputEventOnMainThread(
+            FakeInputEvent(WebInputEvent::Type::kMouseDown,
+                           blink::WebInputEvent::kLeftButtonDown),
+            WebInputEventResult::kHandledApplication,
+            /*frame_requested=*/true);
+      }));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(CurrentUseCase(), UseCase::kDiscreteInputResponse);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -4000,6 +4467,432 @@ INSTANTIATE_TEST_SUITE_P(
           return "AllTypes";
       }
     });
+
+TEST_F(MainThreadSchedulerImplTest, ThreadPriorityUseCaseChangesScrolling) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kLowerPriorityForCompositorGestures);
+
+  // Compositor gesture, lower priority.
+  SimulateCompositorGestureStart(TouchEventPolicy::kDontSendTouchStart);
+  ForceUpdatePolicyAndGetCurrentUseCase();
+  EXPECT_EQ(base::PlatformThread::GetCurrentThreadType(),
+            base::ThreadType::kDefault);
+
+  // Which gets reset.
+  test_task_runner_->AdvanceMockTickClock(base::Seconds(1));
+  ForceUpdatePolicyAndGetCurrentUseCase();
+  EXPECT_EQ(base::PlatformThread::GetCurrentThreadType(),
+            base::ThreadType::kPresentation);
+
+  // Compositor gesture, lower priority.
+  SimulateCompositorGestureStart(TouchEventPolicy::kDontSendTouchStart);
+  ForceUpdatePolicyAndGetCurrentUseCase();
+  EXPECT_EQ(base::PlatformThread::GetCurrentThreadType(),
+            base::ThreadType::kDefault);
+
+  // As soon as there is another use case, go back to kPresentation.
+  SimulateMainThreadGestureStart(
+      TouchEventPolicy::kSendTouchStart,
+      blink::WebInputEvent::Type::kGestureScrollBegin);
+  test_task_runner_->FastForwardBy(base::TimeDelta());
+  EXPECT_EQ(UseCase::kMainThreadCustomInputHandling, CurrentUseCase());
+
+  EXPECT_NE(ForceUpdatePolicyAndGetCurrentUseCase(),
+            UseCase::kCompositorGesture);
+  EXPECT_EQ(base::PlatformThread::GetCurrentThreadType(),
+            base::ThreadType::kPresentation);
+}
+
+TEST_F(MainThreadSchedulerImplTest,
+       ThreadPriorityUseCaseChangesMainThreadScrolling) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kLowerPriorityForCompositorGestures);
+
+  // Main thread scrolling without preventDefault is also a compositor-driven
+  // one.
+  SimulateMainThreadGestureWithoutPreventDefault();
+  ForceUpdatePolicyAndGetCurrentUseCase();
+  EXPECT_EQ(base::PlatformThread::GetCurrentThreadType(),
+            base::ThreadType::kDefault);
+}
+
+#if BUILDFLAG(IS_ANDROID)
+class MainThreadSchedulerImplAffinityBoostTest
+    : public MainThreadSchedulerImplTest {
+ public:
+  MainThreadSchedulerImplAffinityBoostTest()
+      : MainThreadSchedulerImplTest({kRestrictMainThreadBigCoreAffinity}, {}) {}
+
+ protected:
+  void SetUp() override {
+    MainThreadSchedulerImplTest::SetUp();
+    // Need at least 3 different core types to become eligible.
+    base::SetMaxFrequencyPerProcessorOverrideForTesting(
+        &fake_cpu_max_frequencies);
+    ThreadAffinityBoost::SetTaskRunnerForTesting(task_runner_.get());
+    ThreadAffinityBoost::SetCanRunOnBigCoreOverrideForTesting(&override_);
+    calls_count_ = 0;
+    can_run_ = false;
+  }
+
+  void TearDown() override {
+    base::SetMaxFrequencyPerProcessorOverrideForTesting(
+        &fake_cpu_max_frequencies);
+    ThreadAffinityBoost::SetCanRunOnBigCoreOverrideForTesting(nullptr);
+    ThreadAffinityBoost::SetTaskRunnerForTesting(nullptr);
+    base::SetMaxFrequencyPerProcessorOverrideForTesting(nullptr);
+    MainThreadSchedulerImplTest::TearDown();
+  }
+
+  scoped_refptr<base::TestMockTimeTaskRunner> task_runner_ =
+      base::WrapRefCounted(new base::TestMockTimeTaskRunner(
+          base::TestMockTimeTaskRunner::Type::kStandalone));
+  bool can_run_;
+  size_t calls_count_;
+  ThreadAffinityBoost::SetCanRunOnBigCoreFn override_ =
+      base::BindLambdaForTesting(
+          [&](base::PlatformThreadId thread_id, bool allowed) {
+            calls_count_++;
+            can_run_ = allowed;
+          });
+  std::vector<uint64_t> fake_cpu_max_frequencies = {1000000000, 2000000000,
+                                                    3000000000ull};
+};
+
+TEST_F(MainThreadSchedulerImplAffinityBoostTest, Simple) {
+  // Can run on big cores when in a compositor gesture.
+  SetUseCaseAndUpdatePolicy(UseCase::kCompositorGesture);
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+
+  // Synchronously come back when back to kNone.
+  SetUseCaseAndUpdatePolicy(UseCase::kNone);
+  EXPECT_EQ(2u, calls_count_);
+  EXPECT_FALSE(can_run_);
+}
+
+TEST_F(MainThreadSchedulerImplAffinityBoostTest, Multiple) {
+  // A single call as long as the use case matches.
+  SetUseCaseAndUpdatePolicy(UseCase::kMainThreadCustomInputHandling);
+  SetUseCaseAndUpdatePolicy(UseCase::kMainThreadGesture);
+  SetUseCaseAndUpdatePolicy(UseCase::kCompositorGesture);
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+
+  // Synchronously come back when back to kNone.
+  SetUseCaseAndUpdatePolicy(UseCase::kNone);
+  EXPECT_EQ(2u, calls_count_);
+  EXPECT_FALSE(can_run_);
+}
+
+TEST_F(MainThreadSchedulerImplAffinityBoostTest, Loading) {
+  // Can run on big cores when in a compositor gesture.
+  SetUseCaseAndUpdatePolicy(UseCase::kLoading);
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+
+  // Does not go back synchronously.
+  SetUseCaseAndUpdatePolicy(UseCase::kNone);
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+
+  // Posted on the task runner.
+  EXPECT_EQ(1u, task_runner_->GetPendingTaskCount());
+  task_runner_->FastForwardUntilNoTasksRemain();
+  EXPECT_EQ(2u, calls_count_);
+  EXPECT_FALSE(can_run_);
+}
+
+TEST_F(MainThreadSchedulerImplAffinityBoostTest, LoadingMultiple) {
+  SetUseCaseAndUpdatePolicy(UseCase::kEarlyLoading);
+  SetUseCaseAndUpdatePolicy(UseCase::kLoading);
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+
+  // Does not go back synchronously.
+  SetUseCaseAndUpdatePolicy(UseCase::kNone);
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+
+  // Posted on the task runner.
+  EXPECT_EQ(1u, task_runner_->GetPendingTaskCount());
+  task_runner_->FastForwardUntilNoTasksRemain();
+  EXPECT_EQ(2u, calls_count_);
+  EXPECT_FALSE(can_run_);
+}
+
+TEST_F(MainThreadSchedulerImplAffinityBoostTest, Stacking) {
+  SetUseCaseAndUpdatePolicy(UseCase::kEarlyLoading);
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+
+  SetUseCaseAndUpdatePolicy(UseCase::kNone);
+
+  // Posted on the task runner.
+  EXPECT_EQ(1u, task_runner_->GetPendingTaskCount());
+  base::TimeDelta delay = task_runner_->NextPendingTaskDelay();
+  // Before the task runs, we get another boost.
+  task_runner_->FastForwardBy(base::Milliseconds(10));
+  SetUseCaseAndUpdatePolicy(UseCase::kLoading);
+  // No new boost call, because one is already active.
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+  // A new task is posted.
+  SetUseCaseAndUpdatePolicy(UseCase::kNone);
+  EXPECT_EQ(2u, task_runner_->GetPendingTaskCount());
+
+  // Run the first task.
+  task_runner_->FastForwardBy(delay - base::Milliseconds(10));
+  EXPECT_EQ(1u, task_runner_->GetPendingTaskCount());
+  // Nothing happens, the next task will reset the boost.
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+
+  task_runner_->FastForwardBy(base::Milliseconds(10));
+  EXPECT_EQ(2u, calls_count_);
+  EXPECT_FALSE(can_run_);
+}
+
+TEST_F(MainThreadSchedulerImplAffinityBoostTest, DidCommitProvisionalLoad) {
+  // Parameters do not matter here.
+  scheduler_->DidCommitProvisionalLoad(false, false, true);
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+  // The stop boost task is immediately posted.
+  EXPECT_EQ(1u, task_runner_->GetPendingTaskCount());
+  task_runner_->FastForwardUntilNoTasksRemain();
+  EXPECT_EQ(2u, calls_count_);
+  EXPECT_FALSE(can_run_);
+}
+
+TEST_F(MainThreadSchedulerImplAffinityBoostTest,
+       NultipleDidCommitProvisionalLoad) {
+  // Parameters do not matter here.
+  scheduler_->DidCommitProvisionalLoad(false, false, true);
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+  // The stop boost task is immediately posted.
+  EXPECT_EQ(1u, task_runner_->GetPendingTaskCount());
+  base::TimeDelta delay = task_runner_->NextPendingTaskDelay();
+
+  task_runner_->FastForwardBy(base::Milliseconds(10));
+  scheduler_->DidCommitProvisionalLoad(false, false, true);
+  task_runner_->FastForwardBy(base::Milliseconds(10));
+  scheduler_->DidCommitProvisionalLoad(false, false, true);
+  // Each new commit posts a new task.
+  EXPECT_EQ(3u, task_runner_->GetPendingTaskCount());
+  // But calls are deduplicated.
+  EXPECT_EQ(1u, calls_count_);
+
+  task_runner_->FastForwardBy(delay - 2 * base::Milliseconds(10));
+  // Only the last task will remove the boost.
+  EXPECT_EQ(1u, calls_count_);
+  EXPECT_TRUE(can_run_);
+  task_runner_->FastForwardBy(2 * base::Milliseconds(10));
+  EXPECT_EQ(2u, calls_count_);
+  EXPECT_FALSE(can_run_);
+}
+
+#endif  // BUILDFLAG(IS_ANDROID)
+
+struct BusyLoopOnRendererMainTestConfig {
+  bool is_feature_enabled;
+  bool is_120hz_display;
+
+  // Used to generate test names
+  struct PrintToStringParamName {
+    std::string operator()(
+        const testing::TestParamInfo<BusyLoopOnRendererMainTestConfig>& info)
+        const {
+      std::stringstream ss;
+      ss << "Feature"
+         << (info.param.is_feature_enabled ? "Enabled" : "Disabled") << "On"
+         << (info.param.is_120hz_display ? "120" : "60") << "HzDisplay";
+      return ss.str();
+    }
+  };
+};
+
+class BusyLoopOnRendererMainTest
+    : public MainThreadSchedulerImplTest,
+      public ::testing::WithParamInterface<BusyLoopOnRendererMainTestConfig> {
+ protected:
+  BusyLoopOnRendererMainTest() = default;
+
+  void SetUp() override {
+    feature_list_.Reset();
+    if (IsFeatureEnabled()) {
+      feature_list_.InitAndEnableFeature(kBusyLoopOnRendererMain);
+    } else {
+      feature_list_.InitAndDisableFeature(kBusyLoopOnRendererMain);
+    }
+    ::features::SetIsEligibleForThrottleMainFrameTo60Hz(Is120HzDisplay());
+
+    MainThreadSchedulerImplTest::SetUp();
+  }
+
+  void CheckScaleFactor(
+      base::FunctionRef<::testing::AssertionResult(UseCase, float)>
+          check_scale_factor) {
+    for (UseCase use_case : kAllUseCases) {
+      SetUseCaseAndUpdatePolicy(use_case);
+      EXPECT_TRUE(check_scale_factor(use_case, BusyLoopScaleFactor()));
+    }
+    SetUseCaseAndUpdatePolicy(UseCase::kNone);
+  }
+
+  void CheckScaleFactorIsAlwaysZero() {
+    CheckScaleFactor([](UseCase use_case, float scale_factor) {
+      if (scale_factor == 0.f) {
+        return ::testing::AssertionSuccess();
+      }
+      return ::testing::AssertionFailure()
+             << "scale factor is " << scale_factor << "for use case "
+             << UseCaseToString(use_case).value;
+    });
+  }
+
+  void SetRendererBackgrounded(bool is_background) {
+    scheduler_->SetRendererBackgrounded(is_background);
+    SetUseCaseAndUpdatePolicy(UseCase::kNone);
+  }
+
+  bool IsFeatureEnabled() const { return GetParam().is_feature_enabled; }
+  bool Is120HzDisplay() const { return GetParam().is_120hz_display; }
+
+ private:
+  static constexpr auto kAllUseCases =
+      base::EnumSet<UseCase, UseCase::kNone, UseCase::kMaxValue>::All();
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    ,  // Empty to simplify gtest output
+    BusyLoopOnRendererMainTest,
+    ::testing::ValuesIn(std::vector<BusyLoopOnRendererMainTestConfig>(
+        {{.is_feature_enabled = true, .is_120hz_display = true},
+         {.is_feature_enabled = true, .is_120hz_display = false},
+         {.is_feature_enabled = false, .is_120hz_display = true},
+         {.is_feature_enabled = false, .is_120hz_display = false}})),
+    BusyLoopOnRendererMainTestConfig::PrintToStringParamName());
+
+TEST_P(BusyLoopOnRendererMainTest, BackgroundRendererDoesNotBusyLoop) {
+  SetRendererBackgrounded(true);
+  CheckScaleFactorIsAlwaysZero();
+
+  SetRendererBackgrounded(false);
+  if (!IsFeatureEnabled() || !Is120HzDisplay()) {
+    CheckScaleFactorIsAlwaysZero();
+  } else {
+    CheckScaleFactor([](UseCase use_case, float scale_factor) {
+      if (scale_factor > 0.f) {
+        return ::testing::AssertionSuccess();
+      }
+      return ::testing::AssertionFailure()
+             << "scale factor is " << scale_factor << ", "
+             << "expected non-zero value for use case "
+             << UseCaseToString(use_case).value;
+    });
+  }
+
+  SetRendererBackgrounded(true);
+  CheckScaleFactorIsAlwaysZero();
+}
+
+TEST_P(BusyLoopOnRendererMainTest,
+       ForegroundRendererBusyLoopingScalesBasedOnUseCase) {
+  SetRendererBackgrounded(false);
+  if (!IsFeatureEnabled() || !Is120HzDisplay()) {
+    CheckScaleFactorIsAlwaysZero();
+  } else {
+    CheckScaleFactor([](UseCase use_case, float scale_factor) {
+      const float expected_scale_factor =
+          (use_case == UseCase::kNone ? .5f : 1.f);
+      if (scale_factor == expected_scale_factor) {
+        return ::testing::AssertionSuccess();
+      }
+      return ::testing::AssertionFailure()
+             << "scale factor is " << scale_factor << ", "
+             << "expected " << expected_scale_factor << " "
+             << "for use case " << UseCaseToString(use_case).value;
+    });
+  }
+}
+
+TEST_P(BusyLoopOnRendererMainTest, BusyLoopLessWhenCompositorGesture) {
+  if (!IsFeatureEnabled() || !Is120HzDisplay()) {
+    GTEST_SKIP() << "The BusyLoopLessWhenCompositorGesture feature only impacts"
+                 << "clients that busy loop.";
+  }
+
+  feature_list_.Reset();
+  feature_list_.InitWithFeatures(
+      {kBusyLoopOnRendererMain, kBusyLoopLessWhenCompositorGesture}, {});
+
+  CheckScaleFactor([](UseCase use_case, float scale_factor) {
+    const float expected_scale_factor =
+        (use_case == UseCase::kNone || use_case == UseCase::kCompositorGesture)
+            ? .5f
+            : 1.f;
+    if (scale_factor == expected_scale_factor) {
+      return ::testing::AssertionSuccess();
+    }
+    return ::testing::AssertionFailure()
+           << "scale factor is " << scale_factor << ", "
+           << "expected " << expected_scale_factor << " "
+           << "for use case " << UseCaseToString(use_case).value;
+  });
+}
+
+namespace {
+
+::testing::AssertionResult Report(UseCase use_case,
+                                  float expected_scale_factor,
+                                  float scale_factor) {
+  if (scale_factor == expected_scale_factor) {
+    return ::testing::AssertionSuccess();
+  }
+  return ::testing::AssertionFailure()
+         << "scale factor is " << scale_factor << ", "
+         << "expected " << expected_scale_factor << " "
+         << "for use case " << UseCaseToString(use_case).value;
+}
+
+}  // namespace
+
+TEST_P(BusyLoopOnRendererMainTest, BusyLoopAggressiveAfterCommittedLoad) {
+  if (!IsFeatureEnabled() || !Is120HzDisplay()) {
+    GTEST_SKIP() << "The BusyLoopLessWhenCompositorGesture feature only impacts"
+                 << "clients that busy loop.";
+  }
+
+  auto expect_regular_factor = [](UseCase use_case, float scale_factor) {
+    const float expected_scale_factor = use_case == UseCase::kNone ? .5f : 1.f;
+    return Report(use_case, scale_factor, expected_scale_factor);
+  };
+
+  auto expect_boosted_factor = [](UseCase use_case, float scale_factor) {
+    return Report(use_case, scale_factor, 1.5f);
+  };
+
+  feature_list_.Reset();
+  feature_list_.InitWithFeatures(
+      {kBusyLoopOnRendererMain, kBusyLoopAggressiveAfterCommittedLoad}, {});
+
+  CheckScaleFactor(expect_regular_factor);
+
+  // Close to a provisional load, factor is increased.
+  scheduler_->DidCommitProvisionalLoad(false, false, true);
+  CheckScaleFactor(expect_boosted_factor);
+
+  // It persists for some time.
+  scheduler_->DidCommitProvisionalLoad(false, false, true);
+  test_task_runner_->FastForwardBy(base::Milliseconds(100));
+  CheckScaleFactor(expect_boosted_factor);
+
+  // Back to the normal factor since it's been too long.
+  test_task_runner_->FastForwardBy(base::Seconds(1));
+  CheckScaleFactor(expect_regular_factor);
+}
 
 }  // namespace main_thread_scheduler_impl_unittest
 }  // namespace scheduler

@@ -7,6 +7,9 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -22,6 +25,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/sequence_checker.h"
+#include "base/strings/string_view_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
@@ -39,6 +43,7 @@
 #include "net/base/net_errors.h"
 #include "net/base/request_priority.h"
 #include "net/http/http_request_headers.h"
+#include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/data_element.h"
 #include "services/network/public/cpp/record_ontransfersizeupdate_utils.h"
@@ -56,7 +61,6 @@ constexpr size_t SimpleURLLoader::kMaxBoundedStringDownloadSize;
 constexpr size_t SimpleURLLoader::kMaxUploadStringSizeToCopy;
 
 BASE_FEATURE(kSimpleURLLoaderUseReadAndDiscardBodyOption,
-             "SimpleURLLoaderUseReadAndDiscardBodyOption",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 namespace {
@@ -65,18 +69,6 @@ constexpr int64_t kReceivedBodySizeUnknown = -1;
 
 // Used by tests to override the tick clock for the timeout timer.
 const base::TickClock* timeout_tick_clock_ = nullptr;
-
-// A temporary util adapter to wrap the download callback with the response
-// body, and to hop the string content from a unique_ptr<string> into a
-// optional<string>.
-void GetFromUniquePtrToOptional(
-    SimpleURLLoader::BodyAsStringCallback body_as_string_callback,
-    std::unique_ptr<std::string> response_body) {
-  std::move(body_as_string_callback)
-      .Run(response_body
-               ? std::make_optional<std::string>(std::move(*response_body))
-               : std::nullopt);
-}
 
 // This file contains SimpleURLLoaderImpl, several BodyHandler implementations,
 // BodyReader, and StringUploadDataPipeGetter.
@@ -224,32 +216,33 @@ class SimpleURLLoaderImpl : public SimpleURLLoader,
                       const net::NetworkTrafficAnnotationTag& annotation_tag,
                       const base::Location& created_from);
 
+  SimpleURLLoaderImpl(
+      GURL original_url,
+      network::mojom::URLLoaderClientEndpointsPtr url_loader_client_endpoints,
+      const base::Location& created_from);
+
   SimpleURLLoaderImpl(const SimpleURLLoaderImpl&) = delete;
   SimpleURLLoaderImpl& operator=(const SimpleURLLoaderImpl&) = delete;
 
   ~SimpleURLLoaderImpl() override;
 
   // SimpleURLLoader implementation.
-  void DownloadToString(mojom::URLLoaderFactory* url_loader_factory,
-                        BodyAsStringCallbackDeprecated body_as_string_callback,
-                        size_t max_body_size) override;
+
   void DownloadToString(mojom::URLLoaderFactory* url_loader_factory,
                         BodyAsStringCallback body_as_string_callback,
                         size_t max_body_size) override;
-  void DownloadToStringOfUnboundedSizeUntilCrashAndDie(
-      mojom::URLLoaderFactory* url_loader_factory,
-      BodyAsStringCallbackDeprecated body_as_string_callback) override;
+
   void DownloadToStringOfUnboundedSizeUntilCrashAndDie(
       mojom::URLLoaderFactory* url_loader_factory,
       BodyAsStringCallback body_as_string_callback) override;
   void DownloadHeadersOnly(mojom::URLLoaderFactory* url_loader_factory,
                            HeadersOnlyCallback headers_only_callback) override;
-  void DownloadToFile(
+  void DownloadToFileInternal(
       mojom::URLLoaderFactory* url_loader_factory,
       DownloadToFileCompleteCallback download_to_file_complete_callback,
       const base::FilePath& file_path,
       int64_t max_body_size) override;
-  void DownloadToTempFile(
+  void DownloadToTempFileInternal(
       mojom::URLLoaderFactory* url_loader_factory,
       DownloadToFileCompleteCallback download_to_file_complete_callback,
       int64_t max_body_size) override;
@@ -275,15 +268,11 @@ class SimpleURLLoaderImpl : public SimpleURLLoader,
   void AttachStringForUpload(std::string&& upload_data,
                              std::string_view upload_content_type) override;
   void AttachStringForUpload(std::string&& upload_data) override;
-  void AttachFileForUpload(
+  void AttachFileForUploadInternal(
       const base::FilePath& upload_file_path,
-      const std::string& upload_content_type,
-      uint64_t offset = 0,
-      uint64_t length = std::numeric_limits<uint64_t>::max()) override;
-  void AttachFileForUpload(
-      const base::FilePath& upload_file_path,
-      uint64_t offset = 0,
-      uint64_t length = std::numeric_limits<uint64_t>::max()) override;
+      std::optional<std::string_view> upload_content_type,
+      uint64_t offset,
+      uint64_t length) override;
   void SetRetryOptions(int max_retries, int retry_mode) override;
   void SetURLLoaderFactoryOptions(uint32_t options) override;
   void SetRequestID(int32_t request_id) override;
@@ -361,12 +350,6 @@ class SimpleURLLoaderImpl : public SimpleURLLoader,
       std::string&& upload_data,
       base::optional_ref<std::string_view> upload_content_type);
 
-  void AttachFileForUpload(
-      const base::FilePath& upload_file_path,
-      const std::string* const upload_content_type,
-      uint64_t offset = 0,
-      uint64_t length = std::numeric_limits<uint64_t>::max());
-
   // Prepares internal state to start a request, and then calls StartRequest().
   // Only used for the initial request (Not retries).
   void Start(mojom::URLLoaderFactory* url_loader_factory);
@@ -376,8 +359,15 @@ class SimpleURLLoaderImpl : public SimpleURLLoader,
   // Starts a request. Used for both the initial request and retries, if any.
   void StartRequest(mojom::URLLoaderFactory* url_loader_factory);
 
+  void AdoptRequest();
+
+  void SetPipesAndStartTimeoutTimer(
+      mojo::PendingRemote<mojom::URLLoader>&& url_loader,
+      mojo::PendingReceiver<mojom::URLLoaderClient>&& url_loader_client);
+
   // Re-initializes state of |this| and |body_handler_| prior to retrying a
-  // request.
+  // request. Only SimpeURLLoaders that are created with valid ResourceRequests
+  // can retry.
   void Retry();
 
   // mojom::URLLoaderClient implementation;
@@ -397,6 +387,9 @@ class SimpleURLLoaderImpl : public SimpleURLLoader,
   // Choose the TaskPriority based on |resource_request_|'s net priority.
   // TODO(mmenke): Can something better be done here?
   base::TaskPriority GetTaskPriority() const {
+    if (!resource_request_) {
+      return base::TaskPriority::BEST_EFFORT;
+    }
     base::TaskPriority task_priority;
     if (resource_request_->priority >= net::MEDIUM) {
       task_priority = base::TaskPriority::USER_BLOCKING;
@@ -437,7 +430,8 @@ class SimpleURLLoaderImpl : public SimpleURLLoader,
   // Populated in the constructor, and cleared once no longer needed, when no
   // more retries are possible.
   std::unique_ptr<ResourceRequest> resource_request_;
-  const net::NetworkTrafficAnnotationTag annotation_tag_;
+  const std::optional<net::NetworkTrafficAnnotationTag> annotation_tag_;
+  network::mojom::URLLoaderClientEndpointsPtr url_loader_client_endpoints_;
   const base::Location created_from_;
   // Cloned from the input URLLoaderFactory if it may be needed to follow
   // redirects.
@@ -720,7 +714,7 @@ class SaveToStringBodyHandler : public BodyHandler,
   SaveToStringBodyHandler(
       SimpleURLLoaderImpl* simple_url_loader,
       bool want_download_progress,
-      SimpleURLLoader::BodyAsStringCallbackDeprecated body_as_string_callback,
+      SimpleURLLoader::BodyAsStringCallback body_as_string_callback,
       int64_t max_body_size)
       : BodyHandler(simple_url_loader, want_download_progress),
         max_body_size_(max_body_size),
@@ -739,7 +733,7 @@ class SaveToStringBodyHandler : public BodyHandler,
     DCHECK(!body_);
     DCHECK(!body_reader_);
 
-    body_ = std::make_unique<std::string>();
+    body_ = std::string();
     body_reader_ = std::make_unique<BodyReader>(this, max_body_size_,
                                                 url_loader_created_from_);
     body_reader_->Start(std::move(body_data_pipe));
@@ -747,10 +741,11 @@ class SaveToStringBodyHandler : public BodyHandler,
 
   void NotifyConsumerOfCompletion(bool destroy_results) override {
     body_reader_.reset();
-    if (destroy_results)
-      body_.reset();
+    std::optional<std::string> body =
+        destroy_results ? std::nullopt : std::move(body_);
+    body_ = std::nullopt;
 
-    std::move(body_as_string_callback_).Run(std::move(body_));
+    std::move(body_as_string_callback_).Run(std::move(body));
   }
 
   void PrepareToRetry(base::OnceClosure retry_callback) override {
@@ -775,8 +770,8 @@ class SaveToStringBodyHandler : public BodyHandler,
 
   const int64_t max_body_size_;
 
-  std::unique_ptr<std::string> body_;
-  SimpleURLLoader::BodyAsStringCallbackDeprecated body_as_string_callback_;
+  std::optional<std::string> body_;
+  SimpleURLLoader::BodyAsStringCallback body_as_string_callback_;
 
   const base::Location url_loader_created_from_;
 
@@ -1294,11 +1289,24 @@ SimpleURLLoaderImpl::SimpleURLLoaderImpl(
 #endif  // DCHECK_IS_ON()
 }
 
+SimpleURLLoaderImpl::SimpleURLLoaderImpl(
+    GURL original_url,
+    network::mojom::URLLoaderClientEndpointsPtr url_loader_client_endpoints,
+    const base::Location& created_from)
+    : url_loader_client_endpoints_(std::move(url_loader_client_endpoints)),
+      created_from_(created_from),
+      request_state_(std::make_unique<RequestState>()),
+      final_url_(std::move(original_url)),
+      timeout_timer_(timeout_tick_clock_) {
+  CHECK(url_loader_client_endpoints_->url_loader_client.is_valid());
+  CHECK(url_loader_client_endpoints_->url_loader.is_valid());
+}
+
 SimpleURLLoaderImpl::~SimpleURLLoaderImpl() {}
 
 void SimpleURLLoaderImpl::DownloadToString(
     mojom::URLLoaderFactory* url_loader_factory,
-    BodyAsStringCallbackDeprecated body_as_string_callback,
+    BodyAsStringCallback body_as_string_callback,
     size_t max_body_size) {
   DCHECK_LE(max_body_size, kMaxBoundedStringDownloadSize);
   body_handler_ = std::make_unique<SaveToStringBodyHandler>(
@@ -1307,19 +1315,9 @@ void SimpleURLLoaderImpl::DownloadToString(
   Start(url_loader_factory);
 }
 
-void SimpleURLLoaderImpl::DownloadToString(
-    mojom::URLLoaderFactory* url_loader_factory,
-    BodyAsStringCallback body_as_string_callback,
-    size_t max_body_size) {
-  DownloadToString(url_loader_factory,
-                   base::BindOnce(GetFromUniquePtrToOptional,
-                                  std::move(body_as_string_callback)),
-                   max_body_size);
-}
-
 void SimpleURLLoaderImpl::DownloadToStringOfUnboundedSizeUntilCrashAndDie(
     mojom::URLLoaderFactory* url_loader_factory,
-    BodyAsStringCallbackDeprecated body_as_string_callback) {
+    BodyAsStringCallback body_as_string_callback) {
   body_handler_ = std::make_unique<SaveToStringBodyHandler>(
       this, !on_download_progress_callback_.is_null(),
       std::move(body_as_string_callback),
@@ -1327,14 +1325,6 @@ void SimpleURLLoaderImpl::DownloadToStringOfUnboundedSizeUntilCrashAndDie(
       // is an int64_t, not a size_t.
       std::numeric_limits<int64_t>::max());
   Start(url_loader_factory);
-}
-
-void SimpleURLLoaderImpl::DownloadToStringOfUnboundedSizeUntilCrashAndDie(
-    mojom::URLLoaderFactory* url_loader_factory,
-    BodyAsStringCallback body_as_string_callback) {
-  DownloadToStringOfUnboundedSizeUntilCrashAndDie(
-      url_loader_factory, base::BindOnce(GetFromUniquePtrToOptional,
-                                         std::move(body_as_string_callback)));
 }
 
 void SimpleURLLoaderImpl::DownloadHeadersOnly(
@@ -1350,7 +1340,7 @@ void SimpleURLLoaderImpl::DownloadHeadersOnly(
   Start(url_loader_factory);
 }
 
-void SimpleURLLoaderImpl::DownloadToFile(
+void SimpleURLLoaderImpl::DownloadToFileInternal(
     mojom::URLLoaderFactory* url_loader_factory,
     DownloadToFileCompleteCallback download_to_file_complete_callback,
     const base::FilePath& file_path,
@@ -1363,7 +1353,7 @@ void SimpleURLLoaderImpl::DownloadToFile(
   Start(url_loader_factory);
 }
 
-void SimpleURLLoaderImpl::DownloadToTempFile(
+void SimpleURLLoaderImpl::DownloadToTempFileInternal(
     mojom::URLLoaderFactory* url_loader_factory,
     DownloadToFileCompleteCallback download_to_file_complete_callback,
     int64_t max_body_size) {
@@ -1401,6 +1391,8 @@ void SimpleURLLoaderImpl::SetOnResponseStartedCallback(
 
 void SimpleURLLoaderImpl::SetOnUploadProgressCallback(
     UploadProgressCallback on_upload_progress_callback) {
+  // Uploads only work for a SimpleURLLoaderImpl created with a ResourceRequest.
+  DCHECK(resource_request_);
   // Check if a request has not yet been started.
   DCHECK(!body_handler_);
 
@@ -1433,6 +1425,9 @@ void SimpleURLLoaderImpl::SetAllowHttpErrorResults(
 void SimpleURLLoaderImpl::AttachStringForUploadInternal(
     std::string_view upload_data,
     base::optional_ref<std::string_view> upload_content_type) {
+  // Do not allow file upload if this SimpleURLLoader is working with an
+  // in-progress request.
+  DCHECK(resource_request_);
   // Currently only allow a single string to be attached.
   DCHECK(!resource_request_->request_body);
   DCHECK(resource_request_->method != net::HttpRequestHeaders::kGetMethod &&
@@ -1460,6 +1455,7 @@ void SimpleURLLoaderImpl::AttachStringForUploadInternal(
 void SimpleURLLoaderImpl::AttachStringForUploadInternal(
     std::string&& upload_data,
     base::optional_ref<std::string_view> upload_content_type) {
+  DCHECK(resource_request_);
   // Currently only allow a single string to be attached.
   DCHECK(!resource_request_->request_body);
   DCHECK(resource_request_->method != net::HttpRequestHeaders::kGetMethod &&
@@ -1514,12 +1510,16 @@ void SimpleURLLoaderImpl::AttachStringForUpload(std::string&& upload_data) {
   AttachStringForUploadInternal(std::move(upload_data), std::nullopt);
 }
 
-void SimpleURLLoaderImpl::AttachFileForUpload(
+void SimpleURLLoaderImpl::AttachFileForUploadInternal(
     const base::FilePath& upload_file_path,
-    const std::string* const upload_content_type,
+    std::optional<std::string_view> upload_content_type,
     uint64_t offset,
     uint64_t length) {
   DCHECK(!upload_file_path.empty());
+
+  // Do not allow file upload if this SimpleURLLoader is working with an
+  // in-progress request.
+  DCHECK(resource_request_);
 
   // Currently only allow a single file to be attached.
   DCHECK(!resource_request_->request_body);
@@ -1528,7 +1528,7 @@ void SimpleURLLoaderImpl::AttachFileForUpload(
 
   // Create an empty body to make DCHECKing that there's no upload body yet
   // simpler.
-  resource_request_->request_body = new ResourceRequestBody();
+  resource_request_->request_body = base::MakeRefCounted<ResourceRequestBody>();
   // TODO(mmenke): Open the file in the current process and append the file
   // handle instead of the file path.
   resource_request_->request_body->AppendFileRange(upload_file_path, offset,
@@ -1540,24 +1540,10 @@ void SimpleURLLoaderImpl::AttachFileForUpload(
   }
 }
 
-void SimpleURLLoaderImpl::AttachFileForUpload(
-    const base::FilePath& upload_file_path,
-    const std::string& upload_content_type,
-    uint64_t offset,
-    uint64_t length) {
-  AttachFileForUpload(upload_file_path, &upload_content_type, offset, length);
-}
-
-void SimpleURLLoaderImpl::AttachFileForUpload(
-    const base::FilePath& upload_file_path,
-    uint64_t offset,
-    uint64_t length) {
-  AttachFileForUpload(upload_file_path, nullptr, offset, length);
-}
-
 void SimpleURLLoaderImpl::SetRetryOptions(int max_retries, int retry_mode) {
   // Check if a request has not yet been started.
   DCHECK(!body_handler_);
+  DCHECK(resource_request_);
   DCHECK_GE(max_retries, 0);
   // Non-zero |max_retries| makes no sense when retries are disabled.
   DCHECK(max_retries > 0 || retry_mode == RETRY_NEVER);
@@ -1582,12 +1568,14 @@ void SimpleURLLoaderImpl::SetRetryOptions(int max_retries, int retry_mode) {
 void SimpleURLLoaderImpl::SetURLLoaderFactoryOptions(uint32_t options) {
   // Check if a request has not yet been started.
   DCHECK(!body_handler_);
+  DCHECK(resource_request_);
   url_loader_factory_options_ = options;
 }
 
 void SimpleURLLoaderImpl::SetRequestID(int32_t request_id) {
   // Check if a request has not yet been started.
   DCHECK(!body_handler_);
+  DCHECK(resource_request_);
   request_id_ = request_id;
 }
 
@@ -1731,11 +1719,16 @@ void SimpleURLLoaderImpl::FinishWithResult(int net_error) {
 
 void SimpleURLLoaderImpl::Start(mojom::URLLoaderFactory* url_loader_factory) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(resource_request_);
   // It's illegal to use a single SimpleURLLoaderImpl to make multiple requests.
   DCHECK(!request_state_->finished);
   DCHECK(!url_loader_);
   DCHECK(!request_state_->body_started);
+
+  if (url_loader_client_endpoints_) {
+    DCHECK(!url_loader_factory);
+    AdoptRequest();
+    return;
+  }
 
   // Stash the information if retries are enabled.
   if (remaining_retries_ > 0) {
@@ -1757,8 +1750,12 @@ void SimpleURLLoaderImpl::OnReadyToStart() {
 
 void SimpleURLLoaderImpl::StartRequest(
     mojom::URLLoaderFactory* url_loader_factory) {
-  DCHECK(resource_request_);
-  DCHECK(url_loader_factory);
+  CHECK(resource_request_);
+  CHECK(annotation_tag_);
+  CHECK(url_loader_factory);
+  CHECK(!url_loader_client_endpoints_);
+  CHECK(!client_receiver_.is_bound());
+  CHECK(!url_loader_.is_bound());
 
   final_url_ = resource_request_->url;
 
@@ -1773,26 +1770,49 @@ void SimpleURLLoaderImpl::StartRequest(
     resource_request_->request_body->AppendDataPipe(
         string_upload_data_pipe_getter_->GetRemoteForNewUpload());
   }
+  mojo::PendingRemote<mojom::URLLoader> url_loader;
+  mojo::PendingReceiver<mojom::URLLoaderClient> url_loader_client;
   url_loader_factory->CreateLoaderAndStart(
-      url_loader_.BindNewPipeAndPassReceiver(), request_id_,
+      url_loader.InitWithNewPipeAndPassReceiver(), request_id_,
       url_loader_factory_options_, *resource_request_,
-      client_receiver_.BindNewPipeAndPassRemote(),
-      net::MutableNetworkTrafficAnnotationTag(annotation_tag_));
-  client_receiver_.set_disconnect_handler(base::BindOnce(
-      &SimpleURLLoaderImpl::OnMojoDisconnect, base::Unretained(this)));
+      url_loader_client.InitWithNewPipeAndPassRemote(),
+      net::MutableNetworkTrafficAnnotationTag(annotation_tag_.value()));
 
-  // Note that this ends up restarting the timer on each retry.
-  if (!timeout_duration_.is_zero()) {
-    timeout_timer_.Start(
-        FROM_HERE, timeout_duration_,
-        base::BindOnce(&SimpleURLLoaderImpl::FinishWithResult,
-                       weak_ptr_factory_.GetWeakPtr(), net::ERR_TIMED_OUT));
-  }
+  SetPipesAndStartTimeoutTimer(std::move(url_loader),
+                               std::move(url_loader_client));
 
   // If no more retries left, can clean up a little.
   if (remaining_retries_ == 0) {
     resource_request_.reset();
     url_loader_factory_remote_.reset();
+  }
+}
+
+void SimpleURLLoaderImpl::AdoptRequest() {
+  CHECK(url_loader_client_endpoints_);
+  CHECK(url_loader_client_endpoints_->url_loader_client.is_valid());
+  CHECK(url_loader_client_endpoints_->url_loader.is_valid());
+  CHECK(!resource_request_);
+
+  SetPipesAndStartTimeoutTimer(
+      std::move(url_loader_client_endpoints_->url_loader),
+      std::move(url_loader_client_endpoints_->url_loader_client));
+  url_loader_client_endpoints_.reset();
+}
+
+void SimpleURLLoaderImpl::SetPipesAndStartTimeoutTimer(
+    mojo::PendingRemote<mojom::URLLoader>&& url_loader,
+    mojo::PendingReceiver<mojom::URLLoaderClient>&& url_loader_client) {
+  client_receiver_.Bind(std::move(url_loader_client));
+  url_loader_.Bind(std::move(url_loader));
+  client_receiver_.set_disconnect_handler(base::BindOnce(
+      &SimpleURLLoaderImpl::OnMojoDisconnect, base::Unretained(this)));
+
+  if (!timeout_duration_.is_zero()) {
+    timeout_timer_.Start(
+        FROM_HERE, timeout_duration_,
+        base::BindOnce(&SimpleURLLoaderImpl::FinishWithResult,
+                       weak_ptr_factory_.GetWeakPtr(), net::ERR_TIMED_OUT));
   }
 }
 
@@ -2045,6 +2065,15 @@ std::unique_ptr<SimpleURLLoader> SimpleURLLoader::Create(
   DCHECK(resource_request);
   return std::make_unique<SimpleURLLoaderImpl>(std::move(resource_request),
                                                annotation_tag, created_from);
+}
+
+std::unique_ptr<SimpleURLLoader> SimpleURLLoader::Create(
+    GURL original_url,
+    network::mojom::URLLoaderClientEndpointsPtr url_loader_client_endpoints,
+    base::Location created_from) {
+  return std::make_unique<SimpleURLLoaderImpl>(
+      std::move(original_url), std::move(url_loader_client_endpoints),
+      created_from);
 }
 
 void SimpleURLLoader::SetTimeoutTickClockForTest(

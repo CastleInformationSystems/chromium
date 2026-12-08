@@ -10,7 +10,6 @@
 #include "base/check_op.h"
 #include "base/containers/map_util.h"
 #include "base/containers/queue.h"
-#include "base/functional/callback_forward.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
 #include "content/browser/navigation_or_document_handle.h"
@@ -20,14 +19,16 @@
 #include "content/public/browser/document_service.h"
 #include "content/public/browser/document_service_internal.h"
 #include "content/public/browser/render_frame_host.h"
+#include "net/cookies/cookie_setting_override.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
 
 namespace content {
 
 namespace {
 auto& GetDocumentTokenMap() {
-  static base::NoDestructor<std::unordered_map<
-      blink::DocumentToken, RenderFrameHostImpl*, blink::DocumentToken::Hasher>>
+  static base::NoDestructor<
+      absl::flat_hash_map<blink::DocumentToken, RenderFrameHostImpl*>>
       map;
   return *map;
 }
@@ -42,7 +43,9 @@ RenderFrameHostImpl* DocumentAssociatedData::GetDocumentFromToken(
 DocumentAssociatedData::DocumentAssociatedData(
     RenderFrameHostImpl& document,
     const blink::DocumentToken& token)
-    : token_(token), weak_factory_(&document) {
+    : token_(token),
+      network_restrictions_id_(std::nullopt),
+      weak_factory_(&document) {
   auto [_, inserted] = GetDocumentTokenMap().insert({token_, &document});
   CHECK(inserted);
 
@@ -78,6 +81,15 @@ DocumentAssociatedData::~DocumentAssociatedData() {
   // from RenderFrameHost interface while its page user data is being destroyed.
   if (owned_page_) {
     owned_page_->ClearAllUserData();
+  }
+
+  // Remove any network restrictions for this document from the network service
+  if (network_restrictions_id_.has_value()) {
+    StoragePartitionImpl* storage_partition =
+        GetWeakPtr()->GetStoragePartition();
+    storage_partition->ClearNoncesInNetworkContextAfterDelay({
+        network_restrictions_id_.value(),
+    });
   }
 
   // Last in case any DocumentService / DocumentUserData service destructors try
@@ -116,6 +128,21 @@ void DocumentAssociatedData::RunPostPrerenderingActivationSteps() {
     std::move(post_prerendering_activation_callbacks_.front()).Run();
     post_prerendering_activation_callbacks_.pop();
   }
+}
+
+void DocumentAssociatedData::PutCookieSettingOverride(
+    net::CookieSettingOverride cookie_setting_override) {
+  cookie_setting_overrides_.Put(cookie_setting_override);
+}
+
+void DocumentAssociatedData::SetCrashReportContextRegion(
+    base::UnsafeSharedMemoryRegion region) {
+  crash_report_storage_region_ = std::move(region);
+}
+
+void DocumentAssociatedData::RemoveCookieSettingOverride(
+    net::CookieSettingOverride cookie_setting_override) {
+  cookie_setting_overrides_.Remove(cookie_setting_override);
 }
 
 }  // namespace content

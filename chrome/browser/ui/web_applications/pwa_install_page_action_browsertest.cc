@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/web_applications/pwa_install_page_action.h"
+
 #include <stddef.h>
 
 #include <memory>
@@ -30,16 +32,23 @@
 #include "chrome/browser/banners/test_app_banner_manager_desktop.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/omnibox/omnibox_controller.h"
+#include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/page_action/page_action_icon_view.h"
+#include "chrome/browser/ui/views/page_action/page_action_view.h"
 #include "chrome/browser/ui/web_applications/web_app_dialog_utils.h"
 #include "chrome/browser/web_applications/install_bounce_metric.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
@@ -56,8 +65,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/feature_engagement/public/feature_list.h"
-#include "components/omnibox/browser/omnibox_edit_model.h"
-#include "components/omnibox/browser/omnibox_view.h"
+#include "components/feature_engagement/test/scoped_iph_feature_list.h"
 #include "components/site_engagement/content/site_engagement_service.h"
 #include "components/webapps/browser/banners/app_banner_manager.h"
 #include "components/webapps/browser/banners/installable_web_app_check_result.h"
@@ -87,7 +95,9 @@
 #include "ui/color/color_provider.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/animation/ink_drop.h"
 #include "ui/views/test/dialog_test.h"
+#include "ui/views/test/views_test_utils.h"
 #include "ui/views/test/widget_test.h"
 #include "ui/views/view.h"
 #include "ui/views/view_observer.h"
@@ -128,7 +138,8 @@ class PwaInstallIconChangeWaiter : public views::ViewObserver {
 
   // ViewObserver
   void OnViewVisibilityChanged(views::View* observation_view,
-                               views::View* starting_view) override {
+                               views::View* starting_view,
+                               bool visible) override {
     run_loop_.Quit();
   }
 
@@ -143,9 +154,20 @@ void PwaInstallIconChangeWaiter::VerifyIconVisibility(views::View* iconView,
   if (visible != iconView->GetVisible()) {
     PwaInstallIconChangeWaiter(iconView).run_loop_.Run();
   }
-
   EXPECT_EQ(visible, iconView->GetVisible());
 }
+
+class MockRecordIgnoreDelegate : public page_actions::RecordIgnoreDelegate {
+ public:
+  MockRecordIgnoreDelegate() = default;
+  void RecordIgnore(const webapps::AppId& app_id, base::Time time) override {
+    ignore_was_called_ = true;
+  }
+  bool GetIgnoreWasCalled() { return ignore_was_called_; }
+
+ private:
+  bool ignore_was_called_ = false;
+};
 
 }  // namespace
 
@@ -157,13 +179,12 @@ class PwaInstallViewBrowserTest : public extensions::ExtensionBrowserTest {
       : https_server_(net::EmbeddedTestServer::TYPE_HTTPS) {
     // kIPHDemoMode will bypass IPH framework's triggering validation so that
     // we can test PWA specific triggering logic.
-    std::vector<base::test::FeatureRefAndParams> enabled_features{
-        {feature_engagement::kIPHDemoMode,
-         {{feature_engagement::kIPHDemoModeFeatureChoiceParam,
-           feature_engagement::kIPHDesktopPwaInstallFeature.name}}},
-        {feature_engagement::kIPHDesktopPwaInstallFeature, {}}};
-
-    features_.InitWithFeaturesAndParameters(enabled_features, {});
+    features_.InitAndEnableFeaturesWithParameters(
+        {{feature_engagement::kIPHDemoMode,
+          {{feature_engagement::kIPHDemoModeFeatureChoiceParam,
+            feature_engagement::kIPHDesktopPwaInstallFeature.name}}},
+         {feature_engagement::kIPHDesktopPwaInstallFeature, {}}},
+        {});
   }
 
   PwaInstallViewBrowserTest(const PwaInstallViewBrowserTest&) = delete;
@@ -203,12 +224,7 @@ class PwaInstallViewBrowserTest : public extensions::ExtensionBrowserTest {
 
   void SetUpOnMainThread() override {
     extensions::ExtensionBrowserTest::SetUpOnMainThread();
-
-    pwa_install_view_ =
-        BrowserView::GetBrowserViewForBrowser(browser())
-            ->toolbar_button_provider()
-            ->GetPageActionIconView(PageActionIconType::kPwaInstall);
-    EXPECT_FALSE(pwa_install_view_->GetVisible());
+    EXPECT_FALSE(GetPageActionView()->GetVisible());
 
     web_contents_ = GetCurrentTab();
     app_banner_manager_ =
@@ -348,17 +364,42 @@ class PwaInstallViewBrowserTest : public extensions::ExtensionBrowserTest {
     views::NamedWidgetShownWaiter pwa_confirmation_bubble_id_waiter(
         views::test::AnyWidgetTestPasskey(), "WebAppSimpleInstallDialog");
 
-    pwa_install_view_->ExecuteForTesting();
+    ExecuteForTesting();
     return pwa_confirmation_bubble_id_waiter.WaitIfNeededAndGet();
   }
 
  protected:
+  IconLabelBubbleView* GetPageActionView() {
+    return BrowserView::GetBrowserViewForBrowser(browser())
+        ->toolbar_button_provider()
+        ->GetPageActionView(kActionInstallPwa);
+  }
+  void ExecuteForTesting() {
+    web_app::ShowPwaInstallDialog(browser());
+  }
+  void FastForwardAnimation(IconLabelBubbleView* view) {
+    auto animation = std::make_unique<gfx::AnimationTestApi>(
+        &view->slide_animation_for_testing());
+    auto now = base::TimeTicks::Now();
+    animation->SetStartTime(now);
+    animation->Step(now + base::Minutes(1));
+    EnsureLayout();
+  }
+  void EnsureLayout() {
+    views::test::RunScheduledLayout(
+        BrowserView::GetBrowserViewForBrowser(browser()));
+  }
+  void VerifyLabelVisibility(bool isVisible) {
+    auto* page_action_view = GetPageActionView();
+
+    FastForwardAnimation(page_action_view);
+    EXPECT_EQ(page_action_view->ShouldShowLabel(), isVisible);
+  }
+
   net::EmbeddedTestServer https_server_;
   std::string intercept_request_path_;
   std::string intercept_request_response_;
 
-  raw_ptr<PageActionIconView, AcrossTasksDanglingUntriaged> pwa_install_view_ =
-      nullptr;
   raw_ptr<content::WebContents, AcrossTasksDanglingUntriaged> web_contents_ =
       nullptr;
   raw_ptr<webapps::TestAppBannerManagerDesktop, AcrossTasksDanglingUntriaged>
@@ -366,7 +407,7 @@ class PwaInstallViewBrowserTest : public extensions::ExtensionBrowserTest {
 
  private:
   web_app::OsIntegrationManager::ScopedSuppressForTesting os_hooks_suppress_;
-  base::test::ScopedFeatureList features_;
+  feature_engagement::test::ScopedIphFeatureList features_;
 };
 
 // Tests that the plus icon is not shown when an existing app is installed and
@@ -382,7 +423,7 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
 
   EXPECT_EQ(result.app_banner_manager->GetInstallableWebAppCheckResult(),
             webapps::InstallableWebAppCheckResult::kNo_AlreadyInstalled);
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
 }
 
 // Tests that the plus icon is not shown when an outer app is installed and we
@@ -392,7 +433,7 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
   // When nothing is installed, the nested PWA should be installable.
   StartNavigateToUrl(GetNestedInstallableAppURL());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
 
   // Install the outer PWA.
   ASSERT_TRUE(OpenTab(GetInstallableAppURL()).installable);
@@ -404,7 +445,7 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
   // The nested PWA should now not be installable.
   EXPECT_EQ(result.app_banner_manager->GetInstallableWebAppCheckResult(),
             webapps::InstallableWebAppCheckResult::kNo_AlreadyInstalled);
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
 }
 
 // Tests that the install icon is shown when an existing app is installed and
@@ -426,7 +467,7 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
 
   EXPECT_EQ(result.app_banner_manager->GetInstallableWebAppCheckResult(),
             webapps::InstallableWebAppCheckResult::kYes_Promotable);
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
 }
 
 // Tests that the plus icon updates its visibility when switching between
@@ -449,11 +490,11 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
 
   chrome::SelectPreviousTab(browser());
   ASSERT_EQ(installable_web_contents, GetCurrentTab());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
 
   chrome::SelectNextTab(browser());
   ASSERT_EQ(non_installable_web_contents, GetCurrentTab());
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
 }
 
 // Tests that the plus icon updates its visibility when the PWA install bubble
@@ -475,7 +516,7 @@ IN_PROC_BROWSER_TEST_F(
   }
   chrome::SelectPreviousTab(browser());
   ASSERT_EQ(installable_web_contents, GetCurrentTab());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
 
   views::Widget* pwa_install_widget =
       ClickPWAInstallIconAndWaitForBubbleShown();
@@ -487,7 +528,38 @@ IN_PROC_BROWSER_TEST_F(
   destroy_waiter.Wait();
 
   ASSERT_EQ(non_installable_web_contents, GetCurrentTab());
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
+}
+
+// Tests that the icon's highlight is updated when the dialog is shown and
+// hidden.
+IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, IconHighlightUpdated) {
+  auto scoped_mode = gfx::AnimationTestApi::SetRichAnimationRenderMode(
+      gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
+  content::WebContents* installable_web_contents;
+  {
+    OpenTabResult result = OpenTab(GetInstallableAppURL());
+    installable_web_contents = result.web_contents;
+    ASSERT_TRUE(result.installable);
+  }
+
+  views::InkDropHost* const ink_drop =
+      views::InkDrop::Get(GetPageActionView()->ink_drop_view());
+
+  ASSERT_EQ(installable_web_contents, GetCurrentTab());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
+  EXPECT_FALSE(ink_drop->GetHighlighted());
+
+  views::Widget* pwa_install_widget =
+      ClickPWAInstallIconAndWaitForBubbleShown();
+  EXPECT_NE(pwa_install_widget, nullptr);
+  EXPECT_TRUE(ink_drop->GetHighlighted());
+
+  views::test::WidgetDestroyedWaiter destroy_waiter(pwa_install_widget);
+  pwa_install_widget->CloseWithReason(
+      views::Widget::ClosedReason::kEscKeyPressed);
+  destroy_waiter.Wait();
+  EXPECT_FALSE(ink_drop->GetHighlighted());
 }
 
 // Tests that the install icon updates its visibility when tab crashes.
@@ -495,7 +567,7 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
                        IconVisibilityAfterTabCrashed) {
   StartNavigateToUrl(GetInstallableAppURL());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
 
   {
     content::ScopedAllowRendererCrashes scoped_allow_renderer_crashes;
@@ -505,7 +577,7 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
     crash_observer.WaitUntilDeleted();
   }
   ASSERT_TRUE(web_contents_->IsCrashed());
-  PwaInstallIconChangeWaiter::VerifyIconVisibility(pwa_install_view_, false);
+  PwaInstallIconChangeWaiter::VerifyIconVisibility(GetPageActionView(), false);
 }
 
 // Tests that the plus icon updates its visibility once the installability check
@@ -513,14 +585,14 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
 IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
                        IconVisibilityAfterInstallabilityCheck) {
   StartNavigateToUrl(GetInstallableAppURL());
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
 
   StartNavigateToUrl(GetNonInstallableAppURL());
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   ASSERT_FALSE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
 }
 
 // Tests that the plus icon updates its visibility after installation.
@@ -528,33 +600,34 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
                        IconVisibilityAfterInstallation) {
   StartNavigateToUrl(GetInstallableAppURL());
   content::WebContents* first_tab = GetCurrentTab();
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
 
   OpenTabResult result = OpenTab(GetInstallableAppURL());
   EXPECT_TRUE(result.installable);
   EXPECT_NE(first_tab, GetCurrentTab());
   StartPwaInstallFromPageActionViewAndGetInstalledApp();
   EXPECT_EQ(first_tab, GetCurrentTab());
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
 }
 
 // Tests that the plus icon animates its label when the installability check
 // passes but doesn't animate more than once for the same installability check.
 IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, LabelAnimation) {
   StartNavigateToUrl(GetInstallableAppURL());
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
-  EXPECT_TRUE(pwa_install_view_->is_animating_label());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
+  FastForwardAnimation(GetPageActionView());
+  EXPECT_TRUE(GetPageActionView()->ShouldShowLabel());
 
   chrome::NewTab(browser());
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
 
   chrome::SelectPreviousTab(browser());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
-  EXPECT_FALSE(pwa_install_view_->is_animating_label());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->ShouldShowLabel());
 }
 
 // Tests that the plus icon becomes invisible when the user is typing in the
@@ -562,29 +635,27 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, LabelAnimation) {
 IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, InputInOmnibox) {
   StartNavigateToUrl(GetInstallableAppURL());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
 
   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
   LocationBar* location_bar = browser_view->GetLocationBarView();
-  OmniboxView* omnibox_view = location_bar->GetOmniboxView();
-  omnibox_view->model()->SetInputInProgress(true);
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  location_bar->GetOmniboxController()->edit_model()->SetInputInProgress(true);
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
 }
 
 // Tests that the icon persists while loading the same scope and omits running
 // the label animation again.
 IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, NavigateToSameScope) {
   StartNavigateToUrl(https_server_.GetURL("/banners/scope_a/page_1.html"));
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
-  EXPECT_TRUE(pwa_install_view_->is_animating_label());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
+  VerifyLabelVisibility(true);
 
   StartNavigateToUrl(https_server_.GetURL("/banners/scope_a/page_2.html"));
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
-  EXPECT_FALSE(pwa_install_view_->is_animating_label());
+  VerifyLabelVisibility(false);
 }
 
 // Tests that the icon persists while loading the same scope but goes away when
@@ -592,17 +663,17 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, NavigateToSameScope) {
 IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
                        NavigateToSameScopeNonInstallable) {
   StartNavigateToUrl(https_server_.GetURL("/banners/scope_a/page_1.html"));
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
-  EXPECT_TRUE(pwa_install_view_->is_animating_label());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
+  VerifyLabelVisibility(true);
 
   StartNavigateToUrl(
       https_server_.GetURL("/banners/scope_a/bad_manifest.html"));
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
   ASSERT_FALSE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
-  EXPECT_FALSE(pwa_install_view_->is_animating_label());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
+  VerifyLabelVisibility(false);
 }
 
 // Tests that the icon updates its state after uninstallation.
@@ -620,29 +691,29 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
   // Validate that state is set to already installed.
   EXPECT_EQ(result.app_banner_manager->GetInstallableWebAppCheckResult(),
             webapps::InstallableWebAppCheckResult::kNo_AlreadyInstalled);
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
 
   // Uninstall app and wait for completion.
   UninstallWebApp(app_id);
 
   // Validate that state got changed to installable.
   ASSERT_TRUE(result.app_banner_manager->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
 }
 
 // Tests that the icon and animation resets while loading a different scope.
 IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, NavigateToDifferentScope) {
   StartNavigateToUrl(https_server_.GetURL("/banners/scope_a/page_1.html"));
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
-  EXPECT_TRUE(pwa_install_view_->is_animating_label());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
+  VerifyLabelVisibility(true);
 
   StartNavigateToUrl(https_server_.GetURL("/banners/scope_b/scope_b.html"));
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
-  EXPECT_TRUE(pwa_install_view_->is_animating_label());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
+  VerifyLabelVisibility(true);
 }
 
 // Tests that the icon and animation resets while loading a different empty
@@ -650,16 +721,16 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, NavigateToDifferentScope) {
 IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
                        NavigateToDifferentEmptyScope) {
   StartNavigateToUrl(https_server_.GetURL("/banners/scope_a/page_1.html"));
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
-  EXPECT_TRUE(pwa_install_view_->is_animating_label());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
+  VerifyLabelVisibility(true);
 
   StartNavigateToUrl(https_server_.GetURL("/banners/manifest_test_page.html"));
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
-  EXPECT_TRUE(pwa_install_view_->is_animating_label());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
+  VerifyLabelVisibility(true);
 }
 
 // Tests that the animation is suppressed for navigations within the same scope
@@ -676,28 +747,8 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, AnimationSuppression) {
 
     StartNavigateToUrl(GetInstallableAppURL());
     ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-    EXPECT_EQ(pwa_install_view_->is_animating_label(),
-              animation_shown_for_day[day]);
+    VerifyLabelVisibility(animation_shown_for_day[day]);
   }
-}
-
-// Tests that the icon label is visible against the omnibox background after the
-// native widget becomes active.
-IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, TextContrast) {
-  StartNavigateToUrl(GetInstallableAppURL());
-  ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
-  EXPECT_TRUE(pwa_install_view_->is_animating_label());
-
-  pwa_install_view_->GetWidget()->OnNativeWidgetActivationChanged(true);
-
-  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-  SkColor omnibox_background = browser_view->GetColorProvider()->GetColor(
-      kColorToolbarBackgroundSubtleEmphasis);
-  SkColor label_color = pwa_install_view_->GetLabelColorForTesting();
-  EXPECT_EQ(SkColorGetA(label_color), SK_AlphaOPAQUE);
-  EXPECT_GT(color_utils::GetContrastRatio(omnibox_background, label_color),
-            color_utils::kMinimumReadableContrastRatio);
 }
 
 IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, BouncedInstallMeasured) {
@@ -716,7 +767,7 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, PreferRelatedAppUnknown) {
                            "manifest_prefer_related_apps_unknown.json"));
   ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
 
-  EXPECT_TRUE(pwa_install_view_->GetVisible());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
 }
 
 // Omnibox install promotion should not show if prefer_related_applications is
@@ -727,7 +778,7 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, PreferRelatedChromeApp) {
                            "manifest_prefer_related_chrome_app.json"));
   ASSERT_FALSE(app_banner_manager_->WaitForInstallableCheck());
 
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   EXPECT_TRUE(base::EqualsASCII(
       webapps::AppBannerManager::GetInstallableWebAppName(web_contents_),
       "Manifest prefer related chrome app"));
@@ -769,7 +820,7 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
       "/banners/manifest_test_page.html?manifest=" + intercept_request_path_));
   ASSERT_FALSE(app_banner_manager_->WaitForInstallableCheck());
 
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   EXPECT_TRUE(base::EqualsASCII(
       webapps::AppBannerManager::GetInstallableWebAppName(web_contents_),
       "Manifest listing related chrome app"));
@@ -782,16 +833,22 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
   bool installable = OpenTab(app_url).installable;
   ASSERT_TRUE(installable);
 
+  auto* const user_education = BrowserUserEducationInterface::From(browser());
+
   // IPH is not shown when the site is not highly engaged.
-  EXPECT_FALSE(browser()->window()->IsFeaturePromoActive(
+  EXPECT_FALSE(user_education->IsFeaturePromoActive(
       feature_engagement::kIPHDesktopPwaInstallFeature));
 
   // Manually set engagement score to be above IPH triggering threshold.
   site_engagement::SiteEngagementService::Get(profile())->AddPointsForTesting(
       app_url, web_app::kIphFieldTrialParamDefaultSiteEngagementThreshold + 1);
   OpenTab(app_url);
-  EXPECT_TRUE(browser()->window()->IsFeaturePromoActive(
-      feature_engagement::kIPHDesktopPwaInstallFeature));
+  EXPECT_TRUE(user_education->IsFeaturePromoQueued(
+                  feature_engagement::kIPHDesktopPwaInstallFeature) ||
+              user_education->IsFeaturePromoActive(
+                  feature_engagement::kIPHDesktopPwaInstallFeature));
+  // TODO(crbug.com/40796769): Once the above logic is deflaked, we should also
+  // check that the highlights on the icon are appropriately set.
 }
 
 IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, PwaIntallIphIgnored) {
@@ -807,18 +864,53 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, PwaIntallIphIgnored) {
   bool installable = OpenTab(app_url).installable;
   ASSERT_TRUE(installable);
 
+  auto* const user_education = BrowserUserEducationInterface::From(browser());
+
   // IPH is not shown when the IPH is ignored recently.
-  EXPECT_FALSE(browser()->window()->IsFeaturePromoActive(
-      feature_engagement::kIPHDesktopPwaInstallFeature));
+  EXPECT_FALSE(user_education->IsFeaturePromoQueued(
+                   feature_engagement::kIPHDesktopPwaInstallFeature) ||
+               user_education->IsFeaturePromoActive(
+                   feature_engagement::kIPHDesktopPwaInstallFeature));
+}
+
+IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
+                       OnCloseDoesntRecordIgnoreIfExecuting) {
+  PwaInstallPageActionController* pwa_install_controller =
+      browser()
+          ->GetActiveTabInterface()
+          ->GetTabFeatures()
+          ->pwa_install_page_action_controller();
+  pwa_install_controller->SetIsExecuting(true);
+
+  MockRecordIgnoreDelegate record_ignore;
+  pwa_install_controller->ExecuteOnIphClosedForTesting(
+      webapps::ManifestId(GetInstallableAppURL()), &record_ignore);
+  EXPECT_FALSE(record_ignore.GetIgnoreWasCalled());
+}
+
+IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
+                       OnCloseRecordsIgnoreIfNotExecuting) {
+  PwaInstallPageActionController* pwa_install_controller =
+      browser()
+          ->GetActiveTabInterface()
+          ->GetTabFeatures()
+          ->pwa_install_page_action_controller();
+  ASSERT_FALSE(pwa_install_controller->GetIsExecuting());
+
+  MockRecordIgnoreDelegate record_ignore;
+  pwa_install_controller->ExecuteOnIphClosedForTesting(
+      webapps::ManifestId(GetInstallableAppURL()), &record_ignore);
+  EXPECT_TRUE(record_ignore.GetIgnoreWasCalled());
 }
 
 IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest, IconViewAccessibleName) {
+  StartNavigateToUrl(GetNestedInstallableAppURL());
+  ASSERT_TRUE(app_banner_manager_->WaitForInstallableCheck());
+  EXPECT_TRUE(GetPageActionView()->GetVisible());
+
   const std::u16string& web_app_name =
       webapps::AppBannerManager::GetInstallableWebAppName(web_contents_);
-  EXPECT_EQ(pwa_install_view_->GetViewAccessibility().GetCachedName(),
-            l10n_util::GetStringFUTF16(IDS_OMNIBOX_PWA_INSTALL_ICON_TOOLTIP,
-                                       web_app_name));
-  EXPECT_EQ(pwa_install_view_->GetTextForTooltipAndAccessibleName(),
+  EXPECT_EQ(GetPageActionView()->GetViewAccessibility().GetCachedName(),
             l10n_util::GetStringFUTF16(IDS_OMNIBOX_PWA_INSTALL_ICON_TOOLTIP,
                                        web_app_name));
 }
@@ -846,7 +938,7 @@ IN_PROC_BROWSER_TEST_F(PwaInstallViewBrowserTest,
                            "manifest_listing_related_android_app.json"));
   ASSERT_FALSE(app_banner_manager_->WaitForInstallableCheck());
 
-  EXPECT_FALSE(pwa_install_view_->GetVisible());
+  EXPECT_FALSE(GetPageActionView()->GetVisible());
   EXPECT_TRUE(base::EqualsASCII(
       webapps::AppBannerManager::GetInstallableWebAppName(web_contents_),
       "Manifest listing related android app"));

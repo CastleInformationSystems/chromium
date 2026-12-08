@@ -36,7 +36,7 @@ namespace ash {
 namespace {
 
 display::Display GetDisplayForWindow(aura::Window* window) {
-  return display::Screen::GetScreen()->GetDisplayNearestWindow(window);
+  return display::Screen::Get()->GetDisplayNearestWindow(window);
 }
 
 gfx::Rect ConvertToScreenForWindow(aura::Window* window,
@@ -87,7 +87,8 @@ TEST_F(CollisionDetectionUtilsTest, AvoidObstaclesAvoidsUnifiedSystemTray) {
 
 TEST_F(CollisionDetectionUtilsTest, AvoidObstaclesAvoidsPopupNotification) {
   UpdateDisplay("1000x900");
-  auto* window = CreateTestWindowInShellWithId(kShellWindowId_ShelfContainer);
+  auto* window =
+      CreateTestWindowInShell({.window_id = kShellWindowId_ShelfContainer});
   window->SetName(AshMessagePopupCollection::kMessagePopupWidgetName);
   window->Show();
 
@@ -150,6 +151,7 @@ class CollisionDetectionUtilsDisplayTest
 
   void TearDown() override {
     scoped_display_.reset();
+    root_window_ = nullptr;
     AshTestBase::TearDown();
   }
 
@@ -195,7 +197,7 @@ class CollisionDetectionUtilsDisplayTest
 
  private:
   std::unique_ptr<display::ScopedDisplayForNewWindows> scoped_display_;
-  raw_ptr<aura::Window, DanglingUntriaged> root_window_;
+  raw_ptr<aura::Window> root_window_;
 };
 
 TEST_P(CollisionDetectionUtilsDisplayTest, MovementAreaIsInset) {

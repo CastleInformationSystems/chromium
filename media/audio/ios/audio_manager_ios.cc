@@ -6,7 +6,8 @@
 
 #include <memory>
 
-#include "media/audio/apple/audio_input.h"
+#include "base/notimplemented.h"
+#include "base/notreached.h"
 #include "media/audio/apple/audio_low_latency_input.h"
 #include "media/audio/apple/audio_manager_apple.h"
 #include "media/audio/ios/audio_session_manager_ios.h"
@@ -76,7 +77,7 @@ std::string AudioManagerIOS::GetAssociatedOutputDeviceID(
   return std::string();
 }
 
-const char* media::AudioManagerIOS::GetName() {
+const std::string_view media::AudioManagerIOS::GetName() {
   return "iOS";
 }
 
@@ -101,9 +102,8 @@ AudioInputStream* AudioManagerIOS::MakeLinearInputStream(
     const AudioParameters& params,
     const std::string& device_id,
     const LogCallback& log_callback) {
-  DCHECK(GetTaskRunner()->BelongsToCurrentThread());
-  AudioInputStream* stream = new PCMQueueInAudioInputStream(this, params);
-  return stream;
+  DUMP_WILL_BE_NOTREACHED();
+  return nullptr;
 }
 
 AudioInputStream* AudioManagerIOS::MakeLowLatencyInputStream(

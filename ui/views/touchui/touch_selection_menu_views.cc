@@ -39,14 +39,17 @@ struct MenuCommand {
 };
 
 MenuCommand kMenuCommands[] = {
-    {ui::TouchEditable::kCut, IDS_APP_CUT},
-    {ui::TouchEditable::kCopy, IDS_APP_COPY},
-    {ui::TouchEditable::kPaste, IDS_APP_PASTE},
+    {std::to_underlying(ui::TouchEditable::MenuCommands::kCut), IDS_APP_CUT},
+    {std::to_underlying(ui::TouchEditable::MenuCommands::kCopy), IDS_APP_COPY},
+    {std::to_underlying(ui::TouchEditable::MenuCommands::kPaste),
+     IDS_APP_PASTE},
 };
 
 MenuCommand kMenuSelectCommands[] = {
-    {ui::TouchEditable::kSelectWord, IDS_APP_SELECT},
-    {ui::TouchEditable::kSelectAll, IDS_APP_SELECT_ALL},
+    {std::to_underlying(ui::TouchEditable::MenuCommands::kSelectWord),
+     IDS_APP_SELECT},
+    {std::to_underlying(ui::TouchEditable::MenuCommands::kSelectAll),
+     IDS_APP_SELECT_ALL},
 };
 
 constexpr int kMenuCornerRadius = 8;
@@ -104,7 +107,7 @@ void TouchSelectionMenuViews::ShowMenu(const gfx::Rect& anchor_rect,
   BubbleDialogDelegateView::CreateBubble(this);
   Widget* widget = GetWidget();
   gfx::Rect bounds = widget->GetWindowBoundsInScreen();
-  gfx::Rect work_area = display::Screen::GetScreen()
+  gfx::Rect work_area = display::Screen::Get()
                             ->GetDisplayNearestPoint(bounds.origin())
                             .work_area();
   if (!work_area.IsEmpty()) {

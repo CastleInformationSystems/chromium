@@ -10,6 +10,7 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/metrics/metrics_hashes.h"
 #include "base/metrics/sparse_histogram.h"
+#include "base/strings/stringprintf.h"
 #include "components/back_forward_cache/disabled_reason_id.h"
 #include "content/browser/devtools/devtools_instrumentation.h"
 #include "content/browser/renderer_host/back_forward_cache_impl.h"
@@ -33,6 +34,16 @@
 #include "url/origin.h"
 
 namespace content {
+
+// When enabled, we check that DSNs have a value other than -1.
+// This is enforced at several points in the navigation flow.
+BASE_FEATURE(kCheckDocumentSequenceNumber, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// When enabled, we reset the browsing instance swap result on same-document
+// navigations. This prevents stale "no swap" reasons from persisting and
+// causing inconsistencies on future BFCache restores.
+BASE_FEATURE(kResetBrowsingInstanceSwapResultOnSameDocument,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 namespace {
 
@@ -80,6 +91,12 @@ BackForwardCacheMetrics::CreateOrReuseBackForwardCacheMetricsForNavigation(
     NavigationEntryImpl* previous_entry,
     bool is_main_frame_navigation,
     int64_t committing_document_sequence_number) {
+  // TODO(https://crbug.com/445585641): Make this enforceable on Android.
+#if !BUILDFLAG(IS_ANDROID)
+  if (base::FeatureList::IsEnabled(kCheckDocumentSequenceNumber)) {
+    CHECK_NE(committing_document_sequence_number, -1);
+  }
+#endif
   if (!previous_entry) {
     // There is no previous NavigationEntry, so we must create a new metrics
     // object.
@@ -130,8 +147,22 @@ void BackForwardCacheMetrics::DidCommitNavigation(
     bool back_forward_cache_allowed) {
   // Back-forward cache in enabled only for primary frame trees, so we need to
   // record metrics only for primary main frame navigations.
-  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument())
+  if (!navigation->IsInPrimaryMainFrame()) {
     return;
+  }
+
+  // Same-document navigations usually return early to skip metric recording,
+  // but this bypasses the state cleanup at the end of the function, allowing
+  // stale state (e.g., from session restores) to persist.
+  //
+  // To ensure that the metrics object is in a clean state for the next time
+  // the page is navigated away from, we proceed to the cleanup logic below
+  // when the feature is enabled.
+  if (navigation->IsSameDocument() &&
+      !base::FeatureList::IsEnabled(
+          kResetBrowsingInstanceSwapResultOnSameDocument)) {
+    return;
+  }
 
   // Record metrics for history navigation, if applicable.
   if (IsCrossDocumentMainFrameHistoryNavigation(navigation)) {
@@ -214,6 +245,8 @@ void BackForwardCacheMetrics::DidCommitNavigation(
       SCOPED_CRASH_KEY_STRING256(
           "BFCacheMismatch", "previous_url",
           navigation->GetPreviousPrimaryMainFrameURL().spec());
+      // TODO(https://crbug.com/40229455): Reenable this when known cases are
+      // fixed.
       // base::debug::DumpWithoutCrashing();
     }
 
@@ -233,8 +266,10 @@ void BackForwardCacheMetrics::DidCommitNavigation(
   }
   // Save the information about the last cross-document main frame navigation
   // that uses this metrics object.
-  last_committed_cross_document_main_frame_navigation_id_ =
-      navigation->GetNavigationId();
+  if (!navigation->IsSameDocument()) {
+    last_committed_cross_document_main_frame_navigation_id_ =
+        navigation->GetNavigationId();
+  }
 
   // BackForwardCacheMetrics can be reused in some cases. Reset fields for UKM
   // for the next navigation.
@@ -563,11 +598,14 @@ void BackForwardCacheMetrics::RecordHistoryNavigationUMA(
         "BackForwardCache.AllSites.HistoryNavigationOutcome.NotRestoredReason",
         reason);
     if (reason == NotRestoredReason::kRendererProcessKilled) {
-      DCHECK(renderer_killed_timestamp_);
-      DCHECK(navigated_away_from_main_document_timestamp_);
+      CHECK(renderer_killed_timestamp_);
+      // It's possible (https://crbug.com/427426299) for the renderer to be
+      // killed before we record this timestamp. In that case, record 0.
       base::TimeDelta time =
-          renderer_killed_timestamp_.value() -
-          navigated_away_from_main_document_timestamp_.value();
+          navigated_away_from_main_document_timestamp_
+              ? (renderer_killed_timestamp_.value() -
+                 navigated_away_from_main_document_timestamp_.value())
+              : base::Seconds(0);
       UMA_HISTOGRAM_LONG_TIMES(
           "BackForwardCache.Eviction.TimeUntilProcessKilled", time);
     }
@@ -688,11 +726,7 @@ void BackForwardCacheMetrics::SetRelatedActiveContentsInfo(
                                                  RenderFrameHost* rfh) {
     const SiteInfo& site_info = static_cast<RenderFrameHostImpl*>(rfh)
                                     ->last_committed_url_derived_site_info();
-    if (doc_count_in_page.contains(site_info)) {
-      doc_count_in_page[site_info]++;
-    } else {
-      doc_count_in_page[site_info] = 1;
-    }
+    ++doc_count_in_page[site_info];
   });
 
   // Determine if any document in the navigating page is potentially

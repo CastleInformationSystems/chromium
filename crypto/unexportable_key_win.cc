@@ -15,7 +15,6 @@
 
 #include "base/base64.h"
 #include "base/containers/span.h"
-#include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/checked_math.h"
@@ -29,9 +28,10 @@
 #include "base/threading/scoped_thread_priority.h"
 #include "base/types/expected.h"
 #include "base/types/optional_util.h"
-#include "crypto/features.h"
+#include "crypto/hash.h"
+#include "crypto/keypair.h"
 #include "crypto/random.h"
-#include "crypto/sha2.h"
+#include "crypto/sign.h"
 #include "crypto/unexportable_key.h"
 #include "crypto/unexportable_key_metrics.h"
 #include "third_party/boringssl/src/include/openssl/bn.h"
@@ -80,17 +80,23 @@ std::u16string KeyIdToWindowsLabel(base::span<const uint8_t> key_id) {
 void LogTPMOperationError(
     TPMOperation operation,
     SECURITY_STATUS status,
-    std::optional<SignatureVerifier::SignatureAlgorithm> selected_algorithm) {
-  static constexpr char kCreateKeyErrorStatusHistogramFormat[] =
+    std::optional<SignatureVerifier::SignatureAlgorithm> selected_algorithm,
+    bool open_storage_provider_error = false) {
+  static constexpr char kTPMOperationErrorHistogramFormat[] =
       "Crypto.TPMOperation.Win.%s%s.Error";
-  // Only `kWrappedKeyCreation` could and should be recorded without
-  // `selected_algorithm`.
-  CHECK_EQ(!selected_algorithm.has_value(),
-           operation == TPMOperation::kWrappedKeyCreation);
+  // There are two cases that can be recorded without a `selected_algorithm`:
+  //    1- OpenStorageProvider errors because these happen before an algorithm
+  //       is chosen.
+  //    2- Errors during `kWrappedKeyCreation` TPM operation.
+  if (!open_storage_provider_error) {
+    CHECK_EQ(!selected_algorithm.has_value(),
+             operation == TPMOperation::kWrappedKeyCreation);
+  }
+
   std::string algorithm_string =
       selected_algorithm ? AlgorithmToString(*selected_algorithm) : "";
   base::UmaHistogramSparse(
-      base::StringPrintf(kCreateKeyErrorStatusHistogramFormat,
+      base::StringPrintf(kTPMOperationErrorHistogramFormat,
                          OperationToString(operation).c_str(),
                          algorithm_string.c_str()),
       status);
@@ -129,10 +135,20 @@ std::optional<SignatureVerifier::SignatureAlgorithm> GetBestSupported(
     }
 
     SCOPED_MAY_LOAD_LIBRARY_AT_BACKGROUND_PRIORITY();
-    if (!FAILED(NCryptIsAlgSupported(provider, *bcrypto_algo_name,
-                                     /*flags=*/0))) {
-      return algo;
+    SECURITY_STATUS status = NCryptIsAlgSupported(provider, *bcrypto_algo_name,
+                                                  /*flags=*/0);
+    if (FAILED(status)) {
+      // `NTE_NOT_SUPPORTED` is expected when an algorithm is not supported.
+      // Avoid recording it as an error as it may unnecessarily clutter the
+      // metrics.
+      //
+      // https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptisalgsupported#return-value
+      if (status != NTE_NOT_SUPPORTED) {
+        LogTPMOperationError(TPMOperation::kSelectAlgorithm, status, algo);
+      }
+      continue;
     }
+    return algo;
   }
 
   return std::nullopt;
@@ -295,7 +311,7 @@ base::expected<std::vector<uint8_t>, SECURITY_STATUS> SignECDSA(
   base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
                                                 base::BlockingType::WILL_BLOCK);
 
-  std::array<uint8_t, kSHA256Length> digest = SHA256Hash(data);
+  std::array<uint8_t, hash::kSha256Size> digest = hash::Sha256(data);
   // The signature is written as a pair of big-endian field elements for P-256
   // ECDSA.
   std::vector<uint8_t> sig(64);
@@ -329,7 +345,7 @@ base::expected<std::vector<uint8_t>, SECURITY_STATUS> SignRSA(
   base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
                                                 base::BlockingType::WILL_BLOCK);
 
-  std::array<uint8_t, kSHA256Length> digest = SHA256Hash(data);
+  std::array<uint8_t, hash::kSha256Size> digest = hash::Sha256(data);
   BCRYPT_PKCS1_PADDING_INFO padding_info = {0};
   padding_info.pszAlgId = NCRYPT_SHA256_ALGORITHM;
 
@@ -354,32 +370,33 @@ base::expected<std::vector<uint8_t>, SECURITY_STATUS> SignRSA(
   return sig;
 }
 
-bool LoadWrappedKey(base::span<const uint8_t> wrapped,
-                    ScopedNCryptProvider& provider,
-                    ProviderType provider_type,
-                    ScopedNCryptKey& key) {
+ScopedNCryptKey LoadWrappedKey(base::span<const uint8_t> wrapped,
+                               ProviderType provider_type) {
   SCOPED_MAY_LOAD_LIBRARY_AT_BACKGROUND_PRIORITY();
-  if (FAILED(NCryptOpenStorageProvider(
-          ScopedNCryptProvider::Receiver(provider).get(),
-          GetWindowsIdentifierForProvider(provider_type),
-          /*flags=*/0))) {
-    return false;
+  ScopedNCryptProvider provider;
+  SECURITY_STATUS status =
+      NCryptOpenStorageProvider(ScopedNCryptProvider::Receiver(provider).get(),
+                                GetWindowsIdentifierForProvider(provider_type),
+                                /*flags=*/0);
+  if (FAILED(status)) {
+    LogTPMOperationError(TPMOperation::kWrappedKeyCreation, status,
+                         std::nullopt, /*open_storage_provider_error=*/true);
+    return ScopedNCryptKey();
   }
 
+  ScopedNCryptKey key;
   SECURITY_STATUS import_status = -1;
-  if (base::FeatureList::IsEnabled(features::kLabelWindowsUnexportableKeys)) {
-    // Current versions of Chrome label keys with a random identifier. Attempt
-    // to obtain a handle from the identifier.
+  if (provider_type == ProviderType::kSoftware) {
+    // Software keys are labelled with a random identifier. Attempt to obtain a
+    // handle from the identifier.
     std::u16string key_label = KeyIdToWindowsLabel(wrapped);
     import_status =
         NCryptOpenKey(provider.get(), ScopedNCryptKey::Receiver(key).get(),
                       base::as_wcstr(key_label),
                       /*dwLegacyKeySpec=*/0, /*dwFlags=*/0);
-  }
-  if (FAILED(import_status)) {
-    // Previous versions of Chrome used an undocumented Windows feature to
-    // export a wrapped key. Attempt to obtain a handle from the wrapped key to
-    // continue to support old keys.
+  } else {
+    // TPM keys use an undocumented Windows feature to export a wrapped key.
+    // Attempt to obtain a handle from the wrapped key.
     import_status = NCryptImportKey(
         provider.get(), /*hImportKey=*/NULL, BCRYPT_OPAQUE_KEY_BLOB,
         /*pParameterList=*/nullptr, ScopedNCryptKey::Receiver(key).get(),
@@ -389,18 +406,20 @@ bool LoadWrappedKey(base::span<const uint8_t> wrapped,
   if (FAILED(import_status)) {
     LogTPMOperationError(TPMOperation::kWrappedKeyCreation, import_status,
                          std::nullopt);
-    return false;
+    return ScopedNCryptKey();
   }
-  return true;
+  return key;
 }
 
-// ECDSAKey wraps a TPM-stored P-256 ECDSA key.
+// ECDSAKey wraps a P-256 ECDSA key stored in the given provider.
 class ECDSAKey : public UnexportableSigningKey {
  public:
-  ECDSAKey(ScopedNCryptKey key,
+  ECDSAKey(ProviderType provider_type,
+           ScopedNCryptKey key,
            std::vector<uint8_t> key_id,
            std::vector<uint8_t> spki)
-      : key_(std::move(key)),
+      : provider_type_(provider_type),
+        key_(std::move(key)),
         key_id_(std::move(key_id)),
         spki_(std::move(spki)) {}
 
@@ -426,21 +445,32 @@ class ECDSAKey : public UnexportableSigningKey {
     return base::OptionalFromExpected(signature);
   }
 
-  bool IsHardwareBacked() const override { return true; }
+  bool IsHardwareBacked() const override {
+    return provider_type_ == ProviderType::kTPM;
+  }
+
+  bool SupportsTls13() override { return true; }
+
+  StatefulUnexportableSigningKey* AsStatefulUnexportableSigningKey() override {
+    return nullptr;
+  }
 
  private:
+  const ProviderType provider_type_;
   ScopedNCryptKey key_;
   const std::vector<uint8_t> key_id_;
   const std::vector<uint8_t> spki_;
 };
 
-// RSAKey wraps a TPM-stored RSA key.
+// RSAKey wraps a RSA key stored in the given provider.
 class RSAKey : public UnexportableSigningKey {
  public:
-  RSAKey(ScopedNCryptKey key,
+  RSAKey(ProviderType provider_type,
+         ScopedNCryptKey key,
          std::vector<uint8_t> wrapped,
          std::vector<uint8_t> spki)
-      : key_(std::move(key)),
+      : provider_type_(provider_type),
+        key_(std::move(key)),
         wrapped_(std::move(wrapped)),
         spki_(std::move(spki)) {}
 
@@ -466,12 +496,67 @@ class RSAKey : public UnexportableSigningKey {
     return base::OptionalFromExpected(signature);
   }
 
-  bool IsHardwareBacked() const override { return true; }
+  bool IsHardwareBacked() const override {
+    return provider_type_ == ProviderType::kTPM;
+  }
+
+  bool SupportsTls13() override {
+    if (!is_compatible_with_tls13.has_value()) {
+      is_compatible_with_tls13 = CanSignPssWithExpectedSaltLength();
+    }
+
+    return is_compatible_with_tls13.value();
+  }
+
+  StatefulUnexportableSigningKey* AsStatefulUnexportableSigningKey() override {
+    return nullptr;
+  }
 
  private:
+  bool CanSignPssWithExpectedSaltLength() {
+    // TLS 1.3 requires support of RSA-PSS algorithm with Salt Length == Hash
+    // Length (32 bytes for SHA-256).
+    BCRYPT_PSS_PADDING_INFO padding_info = {0};
+    padding_info.pszAlgId = BCRYPT_SHA256_ALGORITHM;
+    padding_info.cbSalt = 32;
+
+    constexpr auto dummy_data = std::to_array<uint8_t>({
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a,
+        0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15,
+        0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    });
+
+    auto dummy_hash = hash::Sha256(dummy_data);
+    DWORD cb_signature = 0;
+
+    if (FAILED(NCryptSignHash(key_.get(), &padding_info, dummy_hash.data(),
+                              dummy_hash.size(), nullptr, 0, &cb_signature,
+                              NCRYPT_SILENT_FLAG | NCRYPT_PAD_PSS_FLAG))) {
+      return false;
+    }
+
+    std::vector<uint8_t> signature(cb_signature);
+    if (FAILED(NCryptSignHash(key_.get(), &padding_info, dummy_hash.data(),
+                              dummy_hash.size(), signature.data(),
+                              signature.size(), &cb_signature,
+                              NCRYPT_SILENT_FLAG | NCRYPT_PAD_PSS_FLAG))) {
+      return false;
+    }
+
+    auto public_key = keypair::PublicKey::FromSubjectPublicKeyInfo(spki_);
+    if (!public_key) {
+      return false;
+    }
+
+    return sign::Verify(sign::SignatureKind::RSA_PSS_SHA256, public_key.value(),
+                        dummy_data, signature);
+  }
+
+  const ProviderType provider_type_;
   ScopedNCryptKey key_;
   const std::vector<uint8_t> wrapped_;
   const std::vector<uint8_t> spki_;
+  std::optional<bool> is_compatible_with_tls13;
 };
 
 // UnexportableKeyProviderWin uses NCrypt and the Platform Crypto
@@ -488,9 +573,13 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
     ScopedNCryptProvider provider;
     {
       SCOPED_MAY_LOAD_LIBRARY_AT_BACKGROUND_PRIORITY();
-      if (FAILED(NCryptOpenStorageProvider(
-              ScopedNCryptProvider::Receiver(provider).get(),
-              GetWindowsIdentifierForProvider(provider_type_), /*flags=*/0))) {
+      SECURITY_STATUS status = NCryptOpenStorageProvider(
+          ScopedNCryptProvider::Receiver(provider).get(),
+          GetWindowsIdentifierForProvider(provider_type_), /*flags=*/0);
+      if (FAILED(status)) {
+        LogTPMOperationError(TPMOperation::kSelectAlgorithm, status,
+                             std::nullopt,
+                             /*open_storage_provider_error=*/true);
         return std::nullopt;
       }
     }
@@ -507,9 +596,13 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
     ScopedNCryptProvider provider;
     {
       SCOPED_MAY_LOAD_LIBRARY_AT_BACKGROUND_PRIORITY();
-      if (FAILED(NCryptOpenStorageProvider(
-              ScopedNCryptProvider::Receiver(provider).get(),
-              GetWindowsIdentifierForProvider(provider_type_), /*flags=*/0))) {
+      SECURITY_STATUS status = NCryptOpenStorageProvider(
+          ScopedNCryptProvider::Receiver(provider).get(),
+          GetWindowsIdentifierForProvider(provider_type_), /*flags=*/0);
+      if (FAILED(status)) {
+        LogTPMOperationError(TPMOperation::kNewKeyCreation, status,
+                             std::nullopt,
+                             /*open_storage_provider_error=*/true);
         return nullptr;
       }
     }
@@ -526,8 +619,7 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
       SCOPED_MAY_LOAD_LIBRARY_AT_BACKGROUND_PRIORITY();
 
       SECURITY_STATUS creation_status;
-      if (base::FeatureList::IsEnabled(
-              features::kLabelWindowsUnexportableKeys)) {
+      if (provider_type_ == ProviderType::kSoftware) {
         // Windows support for wrapped keys is undocumented, and doesn't seem to
         // work for the software backend. The API wants Chrome to provide a
         // label for the key, so we assign one randomly.
@@ -539,6 +631,7 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
             /*dwLegacyKeySpec=*/0, /*dwFlags=*/0);
       } else {
         // An empty key name stops the key being persisted to disk.
+        // TODO(crbug.com/398125799): assign labels to these keys instead.
         creation_status = NCryptCreatePersistedKey(
             provider.get(), ScopedNCryptKey::Receiver(key).get(),
             BCryptAlgorithmFor(*algo).value(),
@@ -555,9 +648,7 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
         return nullptr;
       }
     }
-
-    if (!base::FeatureList::IsEnabled(
-            features::kLabelWindowsUnexportableKeys)) {
+    if (provider_type_ == ProviderType::kTPM) {
       base::expected<std::vector<uint8_t>, SECURITY_STATUS> wrapped_key =
           ExportKey(key.get(), BCRYPT_OPAQUE_KEY_BLOB);
       if (!wrapped_key.has_value()) {
@@ -575,14 +666,16 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
         if (!spki) {
           return nullptr;
         }
-        return std::make_unique<ECDSAKey>(std::move(key), std::move(key_id),
+        return std::make_unique<ECDSAKey>(provider_type_, std::move(key),
+                                          std::move(key_id),
                                           std::move(spki.value()));
       case SignatureVerifier::SignatureAlgorithm::RSA_PKCS1_SHA256:
         spki = GetRSASPKI(key.get());
         if (!spki) {
           return nullptr;
         }
-        return std::make_unique<RSAKey>(std::move(key), std::move(key_id),
+        return std::make_unique<RSAKey>(provider_type_, std::move(key),
+                                        std::move(key_id),
                                         std::move(spki.value()));
       default:
         return nullptr;
@@ -594,9 +687,8 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
     base::ScopedBlockingCall scoped_blocking_call(
         FROM_HERE, base::BlockingType::WILL_BLOCK);
 
-    ScopedNCryptProvider provider;
-    ScopedNCryptKey key;
-    if (!LoadWrappedKey(wrapped, provider, provider_type_, key)) {
+    ScopedNCryptKey key = LoadWrappedKey(wrapped, provider_type_);
+    if (!key.is_valid()) {
       return nullptr;
     }
 
@@ -627,7 +719,8 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
         return nullptr;
       }
       return std::make_unique<ECDSAKey>(
-          std::move(key), std::vector<uint8_t>(wrapped.begin(), wrapped.end()),
+          provider_type_, std::move(key),
+          std::vector<uint8_t>(wrapped.begin(), wrapped.end()),
           std::move(spki.value()));
     } else if (algo_bytes == kRSA) {
       spki = GetRSASPKI(key.get());
@@ -635,16 +728,18 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
         return nullptr;
       }
       return std::make_unique<RSAKey>(
-          std::move(key), std::vector<uint8_t>(wrapped.begin(), wrapped.end()),
+          provider_type_, std::move(key),
+          std::vector<uint8_t>(wrapped.begin(), wrapped.end()),
           std::move(spki.value()));
     }
 
     return nullptr;
   }
 
-  bool DeleteSigningKeySlowly(base::span<const uint8_t> wrapped) override {
+  StatefulUnexportableKeyProvider* AsStatefulUnexportableKeyProvider()
+      override {
     // Unexportable keys are stateless on Windows.
-    return true;
+    return nullptr;
   }
 
  private:
@@ -903,10 +998,10 @@ class VirtualUnexportableKeyProviderWin
 
 }  // namespace
 
-bool LoadWrappedTPMKey(base::span<const uint8_t> wrapped,
-                       ScopedNCryptProvider& provider,
-                       ScopedNCryptKey& key) {
-  return LoadWrappedKey(wrapped, provider, ProviderType::kTPM, key);
+ScopedNCryptKey DuplicatePlatformKeyHandle(const UnexportableSigningKey& key) {
+  return LoadWrappedKey(key.GetWrappedKey(), key.IsHardwareBacked()
+                                                 ? ProviderType::kTPM
+                                                 : ProviderType::kSoftware);
 }
 
 std::unique_ptr<UnexportableKeyProvider> GetUnexportableKeyProviderWin() {
@@ -915,10 +1010,6 @@ std::unique_ptr<UnexportableKeyProvider> GetUnexportableKeyProviderWin() {
 
 std::unique_ptr<UnexportableKeyProvider>
 GetMicrosoftSoftwareUnexportableKeyProviderWin() {
-  if (!base::FeatureList::IsEnabled(features::kLabelWindowsUnexportableKeys)) {
-    // The software provider requires kLabelWindowsUnexportableKeys to work.
-    return nullptr;
-  }
   return std::make_unique<UnexportableKeyProviderWin>(ProviderType::kSoftware);
 }
 

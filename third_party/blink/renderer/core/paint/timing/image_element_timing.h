@@ -9,7 +9,9 @@
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/paint/timing/container_timing.h"
 #include "third_party/blink/renderer/core/paint/timing/media_record_id.h"
+#include "third_party/blink/renderer/core/timing/window_performance.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/supplementable.h"
@@ -38,7 +40,7 @@ class CORE_EXPORT ImageElementTiming final
   explicit ImageElementTiming(LocalDOMWindow&);
   ImageElementTiming(const ImageElementTiming&) = delete;
   ImageElementTiming& operator=(const ImageElementTiming&) = delete;
-  virtual ~ImageElementTiming() = default;
+  ~ImageElementTiming() = default;
 
   static ImageElementTiming& From(LocalDOMWindow&);
 
@@ -72,6 +74,12 @@ class CORE_EXPORT ImageElementTiming final
 
  private:
   friend class ImageElementTimingTest;
+
+  bool ContributesToContainerTiming(const Element*);
+  bool NeededForTiming(const LayoutObject&);
+
+  void EnsureContainerTiming();
+  bool IsContainerTimingEnabled();
 
   void NotifyImagePaintedInternal(
       Node&,
@@ -115,7 +123,7 @@ class CORE_EXPORT ImageElementTiming final
 
   // Vector containing the element timing infos that will be reported during the
   // next presentation promise callback.
-  Member<HeapVector<Member<ElementTimingInfo>>> element_timings_;
+  Member<GCedHeapVector<Member<ElementTimingInfo>>> element_timings_;
   struct ImageInfo {
     ImageInfo() {}
 
@@ -129,12 +137,14 @@ class CORE_EXPORT ImageElementTiming final
   // background images whose paint has been observed. For background images,
   // only the |is_painted_| bit is used, as the timestamp needs to be tracked by
   // |background_image_timestamps_|.
-  WTF::HashMap<MediaRecordIdHash, ImageInfo> images_notified_;
+  HashMap<MediaRecordIdHash, ImageInfo> images_notified_;
 
   // Hashmap of background images which contain information about the load time
   // of the background image.
   HeapHashMap<WeakMember<const StyleImage>, base::TimeTicks>
       background_image_timestamps_;
+
+  Member<ContainerTiming> container_timing_;
 };
 
 }  // namespace blink

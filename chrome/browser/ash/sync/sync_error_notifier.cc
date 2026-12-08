@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ash/sync/sync_error_notifier.h"
 
+#include "ash/constants/chrome_webui_url_constants.h"
 #include "ash/constants/notifier_catalogs.h"
 #include "ash/public/cpp/notification_utils.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
@@ -11,7 +12,6 @@
 #include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/notifications/notification_common.h"
 #include "chrome/browser/notifications/notification_display_service.h"
 #include "chrome/browser/notifications/notification_display_service_factory.h"
@@ -22,7 +22,6 @@
 #include "chrome/browser/ui/scoped_tabbed_browser_displayer.h"
 #include "chrome/browser/ui/webui/signin/login_ui_service.h"
 #include "chrome/browser/ui/webui/signin/login_ui_service_factory.h"
-#include "chrome/common/url_constants.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/theme_resources.h"
@@ -53,19 +52,20 @@ void ShowSyncSetup(Profile* profile) {
   LoginUIService* login_ui = LoginUIServiceFactory::GetForProfile(profile);
   if (login_ui->current_login_ui()) {
     // TODO(michaelpg): The LoginUI might be on an inactive desktop.
-    // See crbug.com/354280.
+    // See crbug.com/41095891.
     login_ui->current_login_ui()->FocusUI();
     return;
   }
 
-  chrome::ShowSettingsSubPageForProfile(profile, chrome::kSyncSetupSubPage);
+  chrome::ShowSettingsSubPageForProfile(profile,
+                                        ash::chrome_urls::kSyncSetupSubPage);
 }
 
 void TriggerSyncKeyRetrieval(Profile* profile) {
   chrome::ScopedTabbedBrowserDisplayer displayer(profile);
   OpenTabForSyncKeyRetrieval(
       displayer.browser(),
-      syncer::TrustedVaultUserActionTriggerForUMA::kNotification);
+      trusted_vault::TrustedVaultUserActionTriggerForUMA::kNotification);
 }
 
 void TriggerSyncRecoverabilityDegradedFix(Profile* profile) {
@@ -73,7 +73,7 @@ void TriggerSyncRecoverabilityDegradedFix(Profile* profile) {
   chrome::ScopedTabbedBrowserDisplayer displayer(profile);
   OpenTabForSyncKeyRecoverabilityDegraded(
       displayer.browser(),
-      syncer::TrustedVaultUserActionTriggerForUMA::kNotification);
+      trusted_vault::TrustedVaultUserActionTriggerForUMA::kNotification);
 }
 
 BubbleViewParameters GetBubbleViewParameters(
@@ -197,6 +197,11 @@ void SyncErrorNotifier::OnStateChanged(syncer::SyncService* service) {
   display_service->Display(NotificationHandler::Type::TRANSIENT, notification,
                            /*metadata=*/nullptr);
   notification_displayed_ = true;
+}
+
+void SyncErrorNotifier::OnSyncShutdown(syncer::SyncService*) {
+  // Unreachable, since this service is Shutdown() before the SyncService.
+  NOTREACHED();
 }
 
 }  // namespace ash

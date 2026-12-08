@@ -9,13 +9,15 @@
 #import "components/policy/policy_constants.h"
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_confirmation/account_picker_confirmation_screen_constants.h"
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_screen/account_picker_screen_constants.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey_ui_test_util.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_matchers.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/authentication/test/signin_matchers.h"
 #import "ios/chrome/browser/authentication/ui_bundled/views/views_constants.h"
 #import "ios/chrome/browser/download/ui/download_manager_constants.h"
 #import "ios/chrome/browser/drive/model/drive_policy.h"
 #import "ios/chrome/browser/drive/model/test_constants.h"
+#import "ios/chrome/browser/google_one/test/constants.h"
+#import "ios/chrome/browser/google_one/test/google_one_app_interface.h"
 #import "ios/chrome/browser/policy/model/policy_earl_grey_utils.h"
 #import "ios/chrome/browser/policy/model/scoped_policy_list.h"
 #import "ios/chrome/browser/save_to_drive/ui_bundled/file_destination_picker_constants.h"
@@ -26,6 +28,7 @@
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
+#import "ios/public/provider/chrome/browser/google_one/google_one_api.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ios/testing/embedded_test_server_handlers.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
@@ -33,15 +36,6 @@
 #import "ui/base/l10n/l10n_util.h"
 
 namespace {
-
-id<GREYMatcher> IdentityButtonMatcherForIdentity(id<SystemIdentity> identity) {
-  NSString* accessibility_label = l10n_util::GetNSStringF(
-      IDS_IOS_SIGNIN_ACCOUNT_PICKER_DESCRIPTION_WITH_NAME_AND_EMAIL,
-      base::SysNSStringToUTF16(identity.userFullName),
-      base::SysNSStringToUTF16(identity.userEmail));
-  return grey_allOf(grey_accessibilityID(kIdentityButtonControlIdentifier),
-                    grey_accessibilityLabel(accessibility_label), nil);
-}
 
 // Matcher for "SAVE..." button on Download Manager UI, which is presented
 // instead of the "DOWNLOAD" button when multiple destinations are available for
@@ -109,6 +103,20 @@ id<GREYMatcher> AccountPickerPrimaryButton() {
       grey_interactable(), nil);
 }
 
+// Matcher for "Manage storage" button in the alert
+id<GREYMatcher> ManageStorageButton() {
+  // For some reason, the alert buttons are not buttons. Use "interactable
+  // labels" instead.
+  return grey_allOf(grey_text(l10n_util::GetNSString(
+                        IDS_IOS_MANAGE_STORAGE_ALERT_MANAGE_STORAGE_BUTTON)),
+                    grey_interactable(), nil);
+}
+
+// Matcher for "GoogleOne" view (or at least a mock of it).
+id<GREYMatcher> G1View() {
+  return grey_accessibilityID(kTestGoogleOneControllerAccessibilityID);
+}
+
 // Provides downloads landing page with download link.
 std::unique_ptr<net::test_server::HttpResponse> GetResponse(
     const net::test_server::HttpRequest& request) {
@@ -140,13 +148,29 @@ std::unique_ptr<net::test_server::HttpResponse> GetResponse(
   GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
 }
 
+- (void)tearDownHelper {
+  [GoogleOneAppInterface restoreGoogleOneController];
+  [super tearDownHelper];
+}
+
 - (AppLaunchConfiguration)appConfigurationForTestCase {
-  AppLaunchConfiguration configuration;
+  AppLaunchConfiguration configuration = [super appConfigurationForTestCase];
+  if ([self isRunningTest:@selector(testSaveToDriveDisplayedWhenSignedOut)]) {
+    configuration.features_enabled.push_back(kIOSSaveToDriveSignedOut);
+  }
   if ([self isRunningTest:@selector(testCanRetryDownloadToDrive)]) {
     const std::string commandLineSwitch =
         std::string(kTestDriveFileUploaderCommandLineSwitch);
     const std::string commandLineValue =
         std::string(kTestDriveFileUploaderCommandLineSwitchFailAndThenSucceed);
+    configuration.additional_args.push_back(base::StringPrintf(
+        "--%s=%s", commandLineSwitch.c_str(), commandLineValue.c_str()));
+  }
+  if ([self isRunningTest:@selector(testDriveFullStorage)]) {
+    const std::string commandLineSwitch =
+        std::string(kTestDriveFileUploaderCommandLineSwitch);
+    const std::string commandLineValue =
+        std::string(kTestDriveFileUploaderCommandLineSwitchFullStorage);
     configuration.additional_args.push_back(base::StringPrintf(
         "--%s=%s", commandLineSwitch.c_str(), commandLineValue.c_str()));
   }
@@ -161,6 +185,41 @@ std::unique_ptr<net::test_server::HttpResponse> GetResponse(
   // Sign-in.
   FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
   [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
+  // Load a page with a download button and tap the download button.
+  [ChromeEarlGrey loadURL:self.testServer->GetURL("/")];
+  [ChromeEarlGrey waitForWebStateContainingText:"Download"];
+  [ChromeEarlGrey tapWebStateElementWithID:@"download"];
+  // Check that the "Drive" button is presented and tap it.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:SaveEllipsisButton()];
+  [[EarlGrey selectElementWithMatcher:SaveEllipsisButton()]
+      performAction:grey_tap()];
+  // Wait for the account picker to appear, select "Files" and tap "Save".
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:AccountPicker()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:FileDestinationFilesButton()];
+  [[EarlGrey selectElementWithMatcher:FileDestinationFilesButton()]
+      performAction:grey_tap()];
+  [[EarlGrey selectElementWithMatcher:AccountPickerPrimaryButton()]
+      performAction:grey_tap()];
+  // Wait for the account picker to disappear.
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:AccountPicker()];
+  // Check that after a few seconds, the "OPEN IN..." button appears.
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:chrome_test_util::OpenInButton()
+                                  timeout:base::test::ios::
+                                              kWaitForDownloadTimeout];
+}
+
+// Tests that when the user is signed-in with an invalid auth, they can choose
+// "Files" as destination for their download in the file destination picker, tap
+// "Save" in the account picker. Tests that after a few seconds, the file has
+// been downloaded successfully and a "OPEN IN..." button is displayed.
+- (void)testCanDownloadToFilesWithInvalidAuth {
+  // Sign-in.
+  FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
+  [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
+  [SigninEarlGrey setPersistentAuthErrorForAccount:CoreAccountId::FromGaiaId(
+                                                       fakeIdentity.gaiaId)];
   // Load a page with a download button and tap the download button.
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/")];
   [ChromeEarlGrey waitForWebStateContainingText:"Download"];
@@ -242,6 +301,39 @@ std::unique_ptr<net::test_server::HttpResponse> GetResponse(
                                               kWaitForDownloadTimeout];
 }
 
+// Tests that if the storage is full, an alert is displayed and user can open G1
+// settings to manage their storage.
+- (void)testDriveFullStorage {
+  [GoogleOneAppInterface overrideGoogleOneController];
+  // Sign-in.
+  FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
+  [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
+  // Load a page with a download button and tap the download button.
+  [ChromeEarlGrey loadURL:self.testServer->GetURL("/")];
+  [ChromeEarlGrey waitForWebStateContainingText:"Download"];
+  [ChromeEarlGrey tapWebStateElementWithID:@"download"];
+  // Check that the "Drive" button is presented and tap it.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:SaveEllipsisButton()];
+  [[EarlGrey selectElementWithMatcher:SaveEllipsisButton()]
+      performAction:grey_tap()];
+  // Wait for the account picker to appear, select "Drive" and tap "Save".
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:AccountPicker()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:FileDestinationDriveButton()];
+  [[EarlGrey selectElementWithMatcher:FileDestinationDriveButton()]
+      performAction:grey_tap()];
+  [[EarlGrey selectElementWithMatcher:AccountPickerPrimaryButton()]
+      performAction:grey_tap()];
+
+  // Wait for the alert to appear and tap it.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ManageStorageButton()];
+  [[EarlGrey selectElementWithMatcher:ManageStorageButton()]
+      performAction:grey_tap()];
+
+  // Wait for the G1 view to appear.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:G1View()];
+}
+
 // Tests that when the user is signed-in, they can choose Drive as destination
 // for their download, tap "Save" in the account picker. Tests that after a few
 // seconds, if the file upload fails, the user can tap "TRY AGAIN..." in the
@@ -288,6 +380,8 @@ std::unique_ptr<net::test_server::HttpResponse> GetResponse(
                                               kWaitForDownloadTimeout];
 }
 
+// TODO(crbug.com/481988302): Remove this test once the "Save to Drive for
+// signed out users" experiment is fully launched.
 // Tests that "DOWNLOAD" button is presented instead of "SAVE..." if signed-out.
 - (void)testSignedOutDisablesSaveToDrive {
   // Load a page with a download button and tap the download button.
@@ -296,6 +390,22 @@ std::unique_ptr<net::test_server::HttpResponse> GetResponse(
   [ChromeEarlGrey tapWebStateElementWithID:@"download"];
   // Check that the "DOWNLOAD" button is presented instead of "SAVE...".
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:DownloadButton()];
+}
+
+// Test that the account picker is displayed when signed out.
+- (void)testSaveToDriveDisplayedWhenSignedOut {
+  // Load a page with a download button and tap the download button.
+  [ChromeEarlGrey loadURL:self.testServer->GetURL("/")];
+  [ChromeEarlGrey waitForWebStateContainingText:"Download"];
+  [ChromeEarlGrey tapWebStateElementWithID:@"download"];
+  // Check that the "SAVE..." button is presented instead of the "DOWNLOAD"
+  // button.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:SaveEllipsisButton()];
+  // Tap that the "SAVE..." button.
+  [[EarlGrey selectElementWithMatcher:SaveEllipsisButton()]
+      performAction:grey_tap()];
+  // Wait for the account picker to appear.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:AccountPicker()];
 }
 
 // Tests that "DOWNLOAD" button is presented instead of "SAVE..." in Incognito.
@@ -353,7 +463,8 @@ std::unique_ptr<net::test_server::HttpResponse> GetResponse(
       performAction:grey_tap()];
   // Check that the identity button is hidden.
   [[EarlGrey
-      selectElementWithMatcher:IdentityButtonMatcherForIdentity(fakeIdentity1)]
+      selectElementWithMatcher:chrome_test_util::AccountChooserButtonMatcher(
+                                   fakeIdentity1)]
       assertWithMatcher:grey_notVisible()];
   // Select "Drive" as destination.
   [ChromeEarlGrey
@@ -362,19 +473,21 @@ std::unique_ptr<net::test_server::HttpResponse> GetResponse(
       performAction:grey_tap()];
   // Check that the selected identity is initially the signed-in identity.
   [[EarlGrey
-      selectElementWithMatcher:IdentityButtonMatcherForIdentity(fakeIdentity1)]
+      selectElementWithMatcher:chrome_test_util::AccountChooserButtonMatcher(
+                                   fakeIdentity1)]
       assertWithMatcher:grey_interactable()];
   // Tap the identity button and select the second account.
   [[EarlGrey
-      selectElementWithMatcher:IdentityButtonMatcherForIdentity(fakeIdentity1)]
-      performAction:grey_tap()];
+      selectElementWithMatcher:chrome_test_util::AccountChooserButtonMatcher(
+                                   fakeIdentity1)] performAction:grey_tap()];
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::IdentityCellMatcherForEmail(
                                    fakeIdentity2.userEmail)]
       performAction:grey_tap()];
   // Check that the second identity is now selected.
   [[EarlGrey
-      selectElementWithMatcher:IdentityButtonMatcherForIdentity(fakeIdentity2)]
+      selectElementWithMatcher:chrome_test_util::AccountChooserButtonMatcher(
+                                   fakeIdentity2)]
       assertWithMatcher:grey_interactable()];
   // Tap "Save".
   [[EarlGrey selectElementWithMatcher:AccountPickerPrimaryButton()]
@@ -393,7 +506,8 @@ std::unique_ptr<net::test_server::HttpResponse> GetResponse(
       performAction:grey_tap()];
   // Check that the second identity is now selected by default.
   [[EarlGrey
-      selectElementWithMatcher:IdentityButtonMatcherForIdentity(fakeIdentity2)]
+      selectElementWithMatcher:chrome_test_util::AccountChooserButtonMatcher(
+                                   fakeIdentity2)]
       assertWithMatcher:grey_interactable()];
 }
 

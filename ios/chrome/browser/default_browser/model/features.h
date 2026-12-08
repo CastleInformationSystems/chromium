@@ -7,16 +7,15 @@
 
 #import "base/feature_list.h"
 
-// Feature flag to enable non-modal promo migration.
-BASE_DECLARE_FEATURE(kNonModalPromoMigration);
+// Feature to enable sharing default browser status with 1P apps.
+BASE_DECLARE_FEATURE(kShareDefaultBrowserStatus);
 
-// Returns true if the non-modal promo migration is enabled.
-bool IsNonModalPromoMigrationEnabled();
+// Returns whether `kShareDefaultBrowserStatus` is enabled.
+bool IsShareDefaultBrowserStatusEnabled();
 
-// Feature to enable different text for the non-modal DB promo.
-BASE_DECLARE_FEATURE(kTailoredNonModalDBPromo);
+BASE_DECLARE_FEATURE(kPersistentDefaultBrowserPromo);
 
-// Returns whether `kTailoredNonModalDBPromo` is enabled.
-bool IsTailoredNonModalDBPromoEnabled();
+// Returns whether `kPersistentDefaultBrowserPromo` is enabled.
+bool IsPersistentDefaultBrowserPromoEnabled();
 
 #endif  // IOS_CHROME_BROWSER_DEFAULT_BROWSER_MODEL_FEATURES_H_

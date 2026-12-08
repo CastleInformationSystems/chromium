@@ -21,6 +21,10 @@
 #include "base/trace_event/trace_event.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "components/headless/console_message_logger/headless_console_message_logger.h"
+#include "components/optimization_guide/content/browser/page_content_proto_provider.h"
+#include "components/optimization_guide/proto/features/common_quality_data.pb.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/child_process_termination_info.h"
 #include "content/public/browser/navigation_controller.h"
@@ -39,10 +43,12 @@
 #include "headless/lib/browser/headless_browser_context_impl.h"
 #include "headless/lib/browser/headless_browser_impl.h"
 #include "headless/lib/browser/headless_browser_main_parts.h"
+#include "headless/lib/browser/headless_platform_delegate.h"
 #include "headless/public/switches.h"
 #include "printing/buildflags/buildflags.h"
 #include "third_party/blink/public/common/peerconnection/webrtc_ip_handling_policy.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+#include "third_party/blink/public/mojom/content_extraction/ai_page_content.mojom.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -61,9 +67,7 @@ namespace features {
 
 // Enables prerendering (Speculation Rules API) in the headless mode. This is
 // enabled by default but kept as a kill-switch.
-BASE_FEATURE(kPrerender2InHeadlessMode,
-             "Prerender2InHeadlessMode",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kPrerender2InHeadlessMode, base::FEATURE_ENABLED_BY_DEFAULT);
 
 }  // namespace features
 
@@ -127,6 +131,27 @@ class HeadlessWebContentsImpl::Delegate : public content::WebContentsDelegate {
     headless_contents.Close();
   }
 
+  void GetAIPageContent(
+      content::WebContents* web_contents,
+      bool include_actionable_elements,
+      base::OnceCallback<void(const std::string&)> callback) override {
+    auto options = include_actionable_elements
+                       ? optimization_guide::ActionableAIPageContentOptions(
+                             /*on_critical_path=*/false)
+                       : optimization_guide::DefaultAIPageContentOptions(
+                             /*on_critical_path=*/false);
+
+    optimization_guide::GetAIPageContent(
+        web_contents, std::move(options),
+        base::BindOnce([](optimization_guide::AIPageContentResultOrError result)
+                           -> std::string {
+          if (!result.has_value()) {
+            return "";
+          }
+          return result->proto.SerializeAsString();
+        }).Then(std::move(callback)));
+  }
+
   content::WebContents* AddNewContents(
       content::WebContents* source,
       std::unique_ptr<content::WebContents> new_contents,
@@ -151,7 +176,7 @@ class HeadlessWebContentsImpl::Delegate : public content::WebContentsDelegate {
                                  ? default_bounds
                                  : window_features.bounds;
     raw_child_contents->SetBounds(bounds);
-    return nullptr;
+    return raw_child_contents->web_contents();
   }
 
   content::WebContents* OpenURLFromTab(
@@ -203,6 +228,7 @@ class HeadlessWebContentsImpl::Delegate : public content::WebContentsDelegate {
   }
 
   bool IsWebContentsCreationOverridden(
+      content::RenderFrameHost* opener,
       content::SiteInstance* source_site_instance,
       content::mojom::WindowContainerType window_container_type,
       const GURL& opener_url,
@@ -242,6 +268,11 @@ class HeadlessWebContentsImpl::Delegate : public content::WebContentsDelegate {
   void RequestPointerLock(content::WebContents* web_contents,
                           bool user_gesture,
                           bool last_unlocked_by_target) override {
+    if (!user_gesture) {
+      web_contents->GotResponseToPointerLockRequest(
+          blink::mojom::PointerLockResult::kRequiresUserGesture);
+      return;
+    }
     web_contents->GotResponseToPointerLockRequest(
         blink::mojom::PointerLockResult::kSuccess);
   }
@@ -249,18 +280,19 @@ class HeadlessWebContentsImpl::Delegate : public content::WebContentsDelegate {
   void EnterFullscreenModeForTab(
       content::RenderFrameHost* requesting_frame,
       const blink::mojom::FullscreenOptions& options) override {
-    SetFullscreenModeForTab(
-        content::WebContents::FromRenderFrameHost(requesting_frame),
-        /*fullscreen=*/true);
+    headless_web_contents_->SetWindowState(HeadlessWindowState::kFullscreen);
   }
 
   void ExitFullscreenModeForTab(content::WebContents* web_contents) override {
-    SetFullscreenModeForTab(web_contents, /*fullscreen=*/false);
+    if (IsFullscreenForTabOrPending(web_contents)) {
+      headless_web_contents_->SetWindowState(HeadlessWindowState::kNormal);
+    }
   }
 
   bool IsFullscreenForTabOrPending(
       const content::WebContents* web_contents) override {
-    return is_fullscreen_;
+    return headless_web_contents_->GetWindowState() ==
+           HeadlessWindowState::kFullscreen;
   }
 
   blink::mojom::DisplayMode GetDisplayMode(
@@ -275,40 +307,20 @@ class HeadlessWebContentsImpl::Delegate : public content::WebContentsDelegate {
     headless_web_contents_->SetBounds(bounds);
   }
 
+  bool DidAddMessageToConsole(content::WebContents* source,
+                              blink::mojom::ConsoleMessageLevel log_level,
+                              const std::u16string& message,
+                              int32_t line_no,
+                              const std::u16string& source_id) override {
+    LogConsoleMessage(log_level, message, line_no,
+                      /*is_builtin_component=*/false, source_id);
+    return true;
+  }
+
  private:
   HeadlessBrowserImpl* browser() { return headless_web_contents_->browser(); }
 
-  void SetFullscreenModeForTab(content::WebContents* web_contents,
-                               bool fullscreen) {
-    if (is_fullscreen_ == fullscreen) {
-      return;
-    }
-
-    is_fullscreen_ = fullscreen;
-
-    content::RenderWidgetHost* rwh =
-        web_contents->GetPrimaryMainFrame()->GetRenderViewHost()->GetWidget();
-    CHECK(rwh);
-
-    if (content::RenderWidgetHostView* view = rwh->GetView()) {
-      if (fullscreen) {
-        before_fullscreen_bounds_ = view->GetViewBounds();
-        gfx::Rect bounds = rwh->GetScreenInfo().rect;
-        view->SetBounds(bounds);
-      } else {
-        CHECK(before_fullscreen_bounds_);
-        view->SetBounds(before_fullscreen_bounds_.value());
-        before_fullscreen_bounds_.reset();
-      }
-    }
-
-    rwh->SynchronizeVisualProperties();
-  }
-
   raw_ptr<HeadlessWebContentsImpl> headless_web_contents_;  // Not owned.
-
-  bool is_fullscreen_ = false;
-  std::optional<gfx::Rect> before_fullscreen_bounds_;
 };
 
 namespace {
@@ -330,15 +342,15 @@ class HeadlessWebContentsImpl::PendingFrame final
     has_damage_ = ack.has_damage;
   }
 
-  void OnReadbackComplete(const SkBitmap& bitmap) {
+  void OnReadbackComplete(const content::CopyFromSurfaceResult& result) {
     TRACE_EVENT2(
         "headless", "HeadlessWebContentsImpl::PendingFrame::OnReadbackComplete",
-        "sequence_number", sequence_number_, "success", !bitmap.drawsNothing());
-    if (bitmap.drawsNothing()) {
+        "sequence_number", sequence_number_, "success", result.has_value());
+    if (!result.has_value()) {
       LOG(WARNING) << "Readback from surface failed.";
       return;
     }
-    bitmap_ = std::make_unique<SkBitmap>(bitmap);
+    bitmap_ = std::make_unique<SkBitmap>(result->bitmap);
   }
 
   base::WeakPtr<PendingFrame> AsWeakPtr() {
@@ -399,32 +411,32 @@ void HeadlessWebContentsImpl::InitializeWindow(
   static int window_id = 1;
   window_id_ = window_id++;
 
-  browser()->PlatformInitializeWebContents(this);
+  browser()->InitializeWebContents(this);
+  SetVisible(/*visible=*/true);
   SetBounds(bounds);
   SetWindowState(window_state);
 }
 
+void HeadlessWebContentsImpl::SetVisible(bool visible) {
+  headless_window_->SetVisible(visible);
+}
+
 void HeadlessWebContentsImpl::SetWindowState(HeadlessWindowState window_state) {
-  switch (window_state) {
-    case HeadlessWindowState::kNormal:
-    case HeadlessWindowState::kMaximized:
-    case HeadlessWindowState::kFullscreen:
-      web_contents_->WasShown();
-      break;
-    case HeadlessWindowState::kMinimized:
-      web_contents_->WasHidden();
-      break;
-  }
-  window_state_ = window_state;
+  headless_window_->SetWindowState(window_state);
+}
+
+HeadlessWindowState HeadlessWebContentsImpl::GetWindowState() const {
+  return headless_window_->window_state();
 }
 
 void HeadlessWebContentsImpl::SetBounds(const gfx::Rect& bounds) {
-  browser()->PlatformSetWebContentsBounds(this, bounds);
+  headless_window_->SetBounds(bounds);
 }
 
 HeadlessWebContentsImpl::HeadlessWebContentsImpl(
     std::unique_ptr<content::WebContents> web_contents)
     : web_contents_delegate_(new HeadlessWebContentsImpl::Delegate(this)),
+      headless_window_(std::make_unique<HeadlessWindow>(this)),
       web_contents_(std::move(web_contents)) {
 #if BUILDFLAG(ENABLE_PRINTING)
   HeadlessPrintManager::CreateForWebContents(web_contents_.get());
@@ -509,7 +521,7 @@ void HeadlessWebContentsImpl::BeginFrame(
         web_contents()->GetRenderWidgetHostView();
     if (view && view->IsSurfaceAvailableForCopy()) {
       view->CopyFromSurface(
-          gfx::Rect(), gfx::Size(),
+          gfx::Rect(), gfx::Size(), base::TimeDelta(),
           base::BindOnce(&PendingFrame::OnReadbackComplete, pending_frame));
     } else {
       LOG(WARNING) << "Surface not ready for screenshot.";
@@ -521,12 +533,48 @@ void HeadlessWebContentsImpl::BeginFrame(
       frame_timeticks, deadline, interval, viz::BeginFrameArgs::NORMAL);
   args.animate_only = animate_only;
 
-  ui::Compositor* compositor = browser()->PlatformGetCompositor(this);
+  ui::Compositor* compositor = browser()->GetCompositor(this);
   CHECK(compositor);
   compositor->IssueExternalBeginFrame(
       args, /*force=*/true,
       base::BindOnce(&PendingFrame::OnFrameComplete, pending_frame));
 }
+
+void HeadlessWebContentsImpl::OnVisibilityChanged() {
+  headless_window_->visible() ? web_contents_->WasShown()
+                              : web_contents_->WasHidden();
+}
+
+void HeadlessWebContentsImpl::OnBoundsChanged(const gfx::Rect& old_bounds) {
+  const gfx::Rect bounds = headless_window_->bounds();
+  browser()->SetWebContentsBounds(this, bounds);
+}
+
+void HeadlessWebContentsImpl::OnWindowStateChanged(
+    HeadlessWindowState old_window_state) {
+  if (headless_window_->window_state() == HeadlessWindowState::kMinimized) {
+    SetFocus(/*focus=*/false);
+    restore_minimized_window_focus_ = true;
+  } else if (restore_minimized_window_focus_) {
+    CHECK_EQ(old_window_state, HeadlessWindowState::kMinimized);
+    restore_minimized_window_focus_ = false;
+    SetFocus(/*focus=*/true);
+  }
+}
+
+void HeadlessWebContentsImpl::SetFocus(bool focus) {
+  if (content::RenderWidgetHost* rwh = web_contents_->GetPrimaryMainFrame()
+                                           ->GetRenderViewHost()
+                                           ->GetWidget()) {
+    if (focus) {
+      rwh->Focus();
+    } else {
+      rwh->Blur();
+    }
+  }
+}
+
+// HeadlessWebContents::Builder ----------------------------------------------
 
 HeadlessWebContents::Builder::Builder(
     HeadlessBrowserContextImpl* browser_context)

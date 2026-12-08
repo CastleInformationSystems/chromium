@@ -27,6 +27,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_HTML_HTML_DIALOG_ELEMENT_H_
 
 #include "third_party/blink/renderer/core/core_export.h"
+#include "third_party/blink/renderer/core/events/pointer_event_factory.h"
 #include "third_party/blink/renderer/core/events/toggle_event.h"
 #include "third_party/blink/renderer/core/html/closewatcher/close_watcher.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
@@ -56,18 +57,24 @@ class CORE_EXPORT HTMLDialogElement final : public HTMLElement {
   // open_attribute_being_removed should only be true when `close()` is being
   // run from the attribute change steps for the `open` attribute.
   void close(const String& return_value = String(),
+             Element* invoker = nullptr,
              bool open_attribute_being_removed = false);
   void requestClose(ExceptionState& exception_state) {
-    requestClose(String(), exception_state);
+    RequestCloseInternal(/*return_value=*/String(), /*invoker=*/nullptr,
+                         exception_state);
   }
-  void requestClose(const String& return_value, ExceptionState&);
+  void requestClose(const String& return_value,
+                    ExceptionState& exception_state) {
+    RequestCloseInternal(return_value, /*invoker=*/nullptr, exception_state);
+  }
   void show(ExceptionState&);
-  void showModal(ExceptionState&);
+  void showModal(ExceptionState&, Element* invoker = nullptr);
   InsertionNotificationRequest InsertedInto(ContainerNode&) override;
   void RemovedFrom(ContainerNode&) override;
 
   bool IsModal() const { return is_modal_; }
   bool IsOpen() const { return FastHasAttribute(html_names::kOpenAttr); }
+  bool IsOpenAndActive() const { return IsOpen() && InActiveDocument(); }
 
   String returnValue() const { return return_value_; }
   void setReturnValue(const String& return_value) {
@@ -78,8 +85,19 @@ class CORE_EXPORT HTMLDialogElement final : public HTMLElement {
   String closedBy() const;
   void setClosedBy(const String& return_value);
 
+  // HandleDialogLightDismiss is only called when the LightDismissFromClick flag
+  // is disabled, and HandleDialogLightDismissForClick is only called when
+  // LightDismissFromClick is enabled.
+  // HandleDialogLightDismiss is called twice for each click, once for
+  // pointerdown and once for pointerup.
+  // HandleDialogLightDismissForClick is only called once for each click and
+  // contains the relevant information from the corresponding pointerdown and
+  // pointerup events.
   static void HandleDialogLightDismiss(const PointerEvent& pointer_event,
                                        const Node& target_node);
+  static void HandleDialogLightDismissForClick(
+      const PointerEventFactory::PointerTarget& pointer_down_target,
+      const PointerEventFactory::PointerTarget& pointer_up_target);
 
   void CloseWatcherFiredCancel(Event*);
   void CloseWatcherFiredClose();
@@ -120,8 +138,14 @@ class CORE_EXPORT HTMLDialogElement final : public HTMLElement {
   void SetIsModal(bool is_modal);
   void ScheduleCloseEvent();
 
-  bool DispatchToggleEvents(bool opening, bool asModal = false);
+  bool DispatchToggleEvents(bool opening,
+                            Element* source,
+                            bool asModal = false);
   void DispatchPendingToggleEvent();
+
+  void RequestCloseInternal(const String& return_value,
+                            Element* invoker,
+                            ExceptionState&);
 
   bool is_modal_;
   // is_closing_ is set to true at the beginning of close() and is reset to
@@ -129,6 +153,7 @@ class CORE_EXPORT HTMLDialogElement final : public HTMLElement {
   bool is_closing_ = false;
   String return_value_;
   String request_close_return_value_;
+  WeakMember<Element> request_close_source_element_;
   WeakMember<Element> previously_focused_element_;
 
   Member<CloseWatcher> close_watcher_;

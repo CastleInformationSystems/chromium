@@ -15,11 +15,9 @@
 
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
-#include "base/not_fatal_until.h"
 #include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -58,10 +56,12 @@
 #include "content/public/browser/desktop_media_id.h"
 #include "content/public/browser/desktop_streams_registry.h"
 #include "content/public/browser/media_observer.h"
+#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/web_contents_media_capture_id.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
@@ -94,7 +94,6 @@
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chromeos/ash/components/audio/cras_audio_handler.h"
 #include "content/browser/gpu/chromeos/video_capture_dependencies.h"
-#include "content/browser/gpu/gpu_memory_buffer_manager_singleton.h"
 #include "media/capture/video/chromeos/camera_hal_dispatcher_impl.h"
 #include "media/capture/video/chromeos/jpeg_accelerator_provider.h"
 #include "media/capture/video/chromeos/public/cros_features.h"
@@ -123,6 +122,11 @@ using ::blink::mojom::MediaStreamRequestResult;
 using ::blink::mojom::MediaStreamType;
 using ::blink::mojom::StreamSelectionInfo;
 using ::blink::mojom::StreamSelectionInfoPtr;
+
+// If enabled, the device name is also used when comparing devices in
+// FindExistingRequestedDevice.
+BASE_FEATURE(kEnumerateDevicesUseNameInDeviceComparison,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 // Turns off available audio effects (removes the flag) if the options
@@ -270,48 +274,6 @@ const char* RequestStateToString(MediaRequestState state) {
   }
 }
 
-const char* RequestResultToString(
-    blink::mojom::MediaStreamRequestResult result) {
-  switch (result) {
-    case blink::mojom::MediaStreamRequestResult::OK:
-      return "OK";
-    case blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED:
-      return "PERMISSION_DENIED";
-    case blink::mojom::MediaStreamRequestResult::PERMISSION_DISMISSED:
-      return "PERMISSION_DISMISSED";
-    case blink::mojom::MediaStreamRequestResult::INVALID_STATE:
-      return "INVALID_STATE";
-    case blink::mojom::MediaStreamRequestResult::NO_HARDWARE:
-      return "NO_HARDWARE";
-    case blink::mojom::MediaStreamRequestResult::INVALID_SECURITY_ORIGIN:
-      return "INVALID_SECURITY_ORIGIN";
-    case blink::mojom::MediaStreamRequestResult::TAB_CAPTURE_FAILURE:
-      return "INVALID_STATE";
-    case blink::mojom::MediaStreamRequestResult::SCREEN_CAPTURE_FAILURE:
-      return "TAB_CAPTURE_FAILURE";
-    case blink::mojom::MediaStreamRequestResult::CAPTURE_FAILURE:
-      return "CAPTURE_FAILURE";
-    case blink::mojom::MediaStreamRequestResult::CONSTRAINT_NOT_SATISFIED:
-      return "CONSTRAINT_NOT_SATISFIED";
-    case blink::mojom::MediaStreamRequestResult::TRACK_START_FAILURE_AUDIO:
-      return "TRACK_START_FAILURE_AUDIO";
-    case blink::mojom::MediaStreamRequestResult::TRACK_START_FAILURE_VIDEO:
-      return "TRACK_START_FAILURE_VIDEO";
-    case blink::mojom::MediaStreamRequestResult::NOT_SUPPORTED:
-      return "NOT_SUPPORTED";
-    case blink::mojom::MediaStreamRequestResult::FAILED_DUE_TO_SHUTDOWN:
-      return "FAILED_DUE_TO_SHUTDOWN";
-    case blink::mojom::MediaStreamRequestResult::KILL_SWITCH_ON:
-      return "KILL_SWITCH_ON";
-    case blink::mojom::MediaStreamRequestResult::SYSTEM_PERMISSION_DENIED:
-      return "SYSTEM_PERMISSION_DENIED";
-    case blink::mojom::MediaStreamRequestResult::NUM_MEDIA_REQUEST_RESULTS:
-      return "NUM_MEDIA_REQUEST_RESULTS";
-    default:
-      NOTREACHED();
-  }
-}
-
 std::string GetGenerateStreamsLogString(
     GlobalRenderFrameHostId render_frame_host_id,
     int requester_id,
@@ -319,8 +281,8 @@ std::string GetGenerateStreamsLogString(
   return base::StringPrintf(
       "GenerateStreams({render_process_id=%d}, {render_frame_id=%d}, "
       "{requester_id=%d}, {page_request_id=%d})",
-      render_frame_host_id.child_id, render_frame_host_id.frame_routing_id,
-      requester_id, page_request_id);
+      render_frame_host_id.child_id.value(),
+      render_frame_host_id.frame_routing_id, requester_id, page_request_id);
 }
 
 std::string GetOpenDeviceLogString(GlobalRenderFrameHostId render_frame_host_id,
@@ -331,9 +293,9 @@ std::string GetOpenDeviceLogString(GlobalRenderFrameHostId render_frame_host_id,
   return base::StringPrintf(
       "OpenDevice({render_process_id=%d}, {render_frame_id=%d}, "
       "{requester_id=%d}, {page_request_id=%d}, {device_id=%s}, {type=%s})",
-      render_frame_host_id.child_id, render_frame_host_id.frame_routing_id,
-      requester_id, page_request_id, device_id.c_str(),
-      StreamTypeToString(type));
+      render_frame_host_id.child_id.value(),
+      render_frame_host_id.frame_routing_id, requester_id, page_request_id,
+      device_id.c_str(), StreamTypeToString(type));
 }
 
 std::string GetStopStreamDeviceLogString(
@@ -344,8 +306,9 @@ std::string GetStopStreamDeviceLogString(
   return base::StringPrintf(
       "StopStreamDevice({render_process_id=%d}, {render_frame_id=%d}, "
       "{requester_id=%d}, {device_id=%s}, {session_id=%s})",
-      render_frame_host_id.child_id, render_frame_host_id.frame_routing_id,
-      requester_id, device_id.c_str(), session_id.ToString().c_str());
+      render_frame_host_id.child_id.value(),
+      render_frame_host_id.frame_routing_id, requester_id, device_id.c_str(),
+      session_id.ToString().c_str());
 }
 
 void SendLogMessage(const std::string& message) {
@@ -413,9 +376,10 @@ MediaStreamDevices DisplayMediaDevicesFromFakeDeviceConfig(
         case media::FakeVideoCaptureDevice::DisplayMediaType::BROWSER:
           desktop_media_type = DesktopMediaID::TYPE_WEB_CONTENTS;
           display_surface = media::mojom::DisplayCaptureSurfaceType::BROWSER;
-          web_contents_id = captured_tab_id.value_or(
-              WebContentsMediaCaptureId{render_frame_host_id.child_id,
-                                        render_frame_host_id.frame_routing_id});
+          // TODO(crbug.com/379869738) Remove GetUnsafeValue.
+          web_contents_id = captured_tab_id.value_or(WebContentsMediaCaptureId{
+              render_frame_host_id.child_id.GetUnsafeValue(),
+              render_frame_host_id.frame_routing_id});
           break;
       }
     }
@@ -438,9 +402,10 @@ MediaStreamDevices DisplayMediaDevicesFromFakeDeviceConfig(
     case blink::mojom::PreferredDisplaySurface::BROWSER:
       desktop_media_type = DesktopMediaID::TYPE_WEB_CONTENTS;
       display_surface = media::mojom::DisplayCaptureSurfaceType::BROWSER;
-      web_contents_id = captured_tab_id.value_or(
-          WebContentsMediaCaptureId{render_frame_host_id.child_id,
-                                    render_frame_host_id.frame_routing_id});
+      // TODO(crbug.com/379869738) Remove GetUnsafeValue.
+      web_contents_id = captured_tab_id.value_or(WebContentsMediaCaptureId{
+          render_frame_host_id.child_id.GetUnsafeValue(),
+          render_frame_host_id.frame_routing_id});
       break;
   }
   DesktopMediaID media_id(desktop_media_type, desktop_media_id_id,
@@ -481,28 +446,15 @@ bool ChangeSourceSupported(const MediaStreamDevices& devices) {
     }
   }
 
-  if (!base::FeatureList::IsEnabled(
-          media::kShareThisTabInsteadButtonGetDisplayMedia)) {
-    return false;  // Killswitch engaged.
-  }
-
-  if (!base::Contains(devices, MediaStreamType::DISPLAY_VIDEO_CAPTURE,
-                      &MediaStreamDevice::type) &&
-      !base::Contains(devices, MediaStreamType::DISPLAY_VIDEO_CAPTURE_THIS_TAB,
-                      &MediaStreamDevice::type)) {
+  if (!std::ranges::contains(devices, MediaStreamType::DISPLAY_VIDEO_CAPTURE,
+                             &MediaStreamDevice::type) &&
+      !std::ranges::contains(devices,
+                             MediaStreamType::DISPLAY_VIDEO_CAPTURE_THIS_TAB,
+                             &MediaStreamDevice::type)) {
     return false;  // Not an API call that supports share-this-tab-instead.
   }
 
-  if (!base::FeatureList::IsEnabled(
-          media::kShareThisTabInsteadButtonGetDisplayMediaAudio) &&
-      base::Contains(devices, MediaStreamType::DISPLAY_AUDIO_CAPTURE,
-                     &MediaStreamDevice::type)) {
-    // The user chose to capture audio, but the killswitch against
-    // share-this-tab-instead with audio is engaged.
-    return false;
-  }
-
-  return true;  // getDisplayMedia() and killswitches did not trigger.
+  return true;  // getDisplayMedia() now supported by default.
 }
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
@@ -534,6 +486,11 @@ const blink::MediaStreamDevice* GetStreamDevice(
     }
   }
   return nullptr;
+}
+
+bool IsApplicationLoopbackAudioDevice(MediaStreamDevice* device) {
+  return blink::IsAudioInputMediaType(device->type) &&
+         media::AudioDeviceDescription::IsApplicationLoopbackDevice(device->id);
 }
 
 }  // namespace
@@ -579,10 +536,12 @@ class MediaStreamManager::DeviceRequest {
         audio_type_(MediaStreamType::NO_SERVICE),
         video_type_(MediaStreamType::NO_SERVICE),
         target_render_frame_host_id_(-1, -1) {
+    // Note: The label will be an empty string at this point. It is set in
+    // AddRequest().
     SendLogMessage(base::StringPrintf(
-        "DR::DeviceRequest({requesting_process_id=%d}, "
+        "DR::DeviceRequest({label=%s}, {requesting_process_id=%d}, "
         "{requesting_frame_id=%d}, {requester_id=%d}, {request_type=%s})",
-        requesting_render_frame_host_id.child_id,
+        label_.c_str(), requesting_render_frame_host_id.child_id.value(),
         requesting_render_frame_host_id.frame_routing_id, requester_id,
         RequestTypeToString(request_type)));
   }
@@ -598,8 +557,8 @@ class MediaStreamManager::DeviceRequest {
     DCHECK(blink::IsAudioInputMediaType(audio_type) ||
            audio_type == MediaStreamType::NO_SERVICE);
     SendLogMessage(base::StringPrintf(
-        "DR::SetAudioType([requester_id=%d] {audio_type=%s})", requester_id,
-        StreamTypeToString(audio_type)));
+        "DR::SetAudioType({label=%s}, [requester_id=%d], {audio_type=%s})",
+        label_.c_str(), requester_id, StreamTypeToString(audio_type)));
     audio_type_ = audio_type;
   }
 
@@ -608,6 +567,9 @@ class MediaStreamManager::DeviceRequest {
   void SetVideoType(MediaStreamType video_type) {
     DCHECK(blink::IsVideoInputMediaType(video_type) ||
            video_type == MediaStreamType::NO_SERVICE);
+    SendLogMessage(base::StringPrintf(
+        "DR::SetVideoType({label=%s}, [requester_id=%d], {video_type=%s})",
+        label_.c_str(), requester_id, StreamTypeToString(video_type)));
     video_type_ = video_type;
   }
 
@@ -630,13 +592,15 @@ class MediaStreamManager::DeviceRequest {
       const std::vector<std::string>& requested_video_device_ids) {
     DCHECK(!ui_request_);
     SendLogMessage(base::StringPrintf(
-        "DR::CreateUIRequest([requester_id=%d] {requested_audio_device_id=%s}, "
-        "{requested_video_device_id=%s})",
-        requester_id, base::JoinString(requested_audio_device_ids, ",").c_str(),
+        "DR::CreateUIRequest({label=%s}, [requester_id=%d], "
+        "{requested_audio_device_id=%s}, {requested_video_device_id=%s})",
+        label_.c_str(), requester_id,
+        base::JoinString(requested_audio_device_ids, ",").c_str(),
         base::JoinString(requested_video_device_ids, "").c_str()));
     target_render_frame_host_id_ = requesting_render_frame_host_id;
+    // TODO(crbug.com/379869738) Remove GetUnsafeValue.
     ui_request_ = std::make_unique<MediaStreamRequest>(
-        requesting_render_frame_host_id.child_id,
+        requesting_render_frame_host_id.child_id.GetUnsafeValue(),
         requesting_render_frame_host_id.frame_routing_id, page_request_id,
         salt_and_origin.origin(), user_gesture, request_type_,
         requested_audio_device_ids, requested_video_device_ids, audio_type_,
@@ -645,7 +609,10 @@ class MediaStreamManager::DeviceRequest {
         captured_surface_control_active_);
     ui_request_->suppress_local_audio_playback =
         stream_controls_.suppress_local_audio_playback;
+    ui_request_->restrict_own_audio = stream_controls_.restrict_own_audio;
     ui_request_->exclude_system_audio = stream_controls_.exclude_system_audio;
+    ui_request_->window_audio_preference =
+        stream_controls_.window_audio_preference;
     ui_request_->exclude_self_browser_surface =
         stream_controls_.exclude_self_browser_surface;
     ui_request_->preferred_display_surface =
@@ -660,8 +627,9 @@ class MediaStreamManager::DeviceRequest {
       GlobalRenderFrameHostId target_render_frame_host_id) {
     DCHECK(!ui_request_);
     target_render_frame_host_id_ = target_render_frame_host_id;
+    // TODO(crbug.com/379869738) Remove GetUnsafeValue.
     ui_request_ = std::make_unique<MediaStreamRequest>(
-        target_render_frame_host_id_.child_id,
+        target_render_frame_host_id_.child_id.GetUnsafeValue(),
         target_render_frame_host_id_.frame_routing_id, page_request_id,
         salt_and_origin.origin(), user_gesture, request_type_,
         std::vector<std::string>{}, std::vector<std::string>{}, audio_type_,
@@ -669,6 +637,8 @@ class MediaStreamManager::DeviceRequest {
         /*request_pan_tilt_zoom_permission=*/false,
         captured_surface_control_active_);
     ui_request_->exclude_system_audio = stream_controls_.exclude_system_audio;
+    ui_request_->window_audio_preference =
+        stream_controls_.window_audio_preference;
   }
 
   bool HasUIRequest() const { return ui_request_.get() != nullptr; }
@@ -679,8 +649,9 @@ class MediaStreamManager::DeviceRequest {
   // Update the request state and notify observers.
   void SetState(MediaStreamType stream_type, MediaRequestState new_state) {
     SendLogMessage(base::StringPrintf(
-        "DR::SetState([requester_id=%d] {stream_type=%s}, {new_state=%s})",
-        requester_id, StreamTypeToString(stream_type),
+        "DR::SetState({label=%s}, [requester_id=%d], {stream_type=%s}, "
+        "{new_state=%s})",
+        label_.c_str(), requester_id, StreamTypeToString(stream_type),
         RequestStateToString(new_state)));
 
     if (stream_type == MediaStreamType::NUM_MEDIA_TYPES) {
@@ -705,15 +676,17 @@ class MediaStreamManager::DeviceRequest {
     if (stream_type == MediaStreamType::NUM_MEDIA_TYPES) {
       for (int i = static_cast<int>(MediaStreamType::NO_SERVICE) + 1;
            i < static_cast<int>(MediaStreamType::NUM_MEDIA_TYPES); ++i) {
+        // TODO(crbug.com/379869738) Remove GetUnsafeValue.
         media_observer->OnMediaRequestStateChanged(
-            target_render_frame_host_id_.child_id,
+            target_render_frame_host_id_.child_id.GetUnsafeValue(),
             target_render_frame_host_id_.frame_routing_id, page_request_id,
             salt_and_origin.origin().GetURL(), static_cast<MediaStreamType>(i),
             new_state);
       }
     } else {
+      // TODO(crbug.com/379869738) Remove GetUnsafeValue.
       media_observer->OnMediaRequestStateChanged(
-          target_render_frame_host_id_.child_id,
+          target_render_frame_host_id_.child_id.GetUnsafeValue(),
           target_render_frame_host_id_.frame_routing_id, page_request_id,
           salt_and_origin.origin().GetURL(), stream_type, new_state);
     }
@@ -781,8 +754,9 @@ class MediaStreamManager::DeviceRequest {
       return;
     }
 
+    // TODO(crbug.com/379869738) Remove GetUnsafeValue.
     media_observer->OnSetCapturingLinkSecured(
-        target_render_frame_host_id_.child_id,
+        target_render_frame_host_id_.child_id.GetUnsafeValue(),
         target_render_frame_host_id_.frame_routing_id, page_request_id,
         video_type_, is_secure);
   }
@@ -801,7 +775,10 @@ class MediaStreamManager::DeviceRequest {
     stream_controls_.hotword_enabled = false;
     stream_controls_.disable_local_echo = false;
     stream_controls_.suppress_local_audio_playback = false;
+    stream_controls_.restrict_own_audio = false;
     stream_controls_.exclude_system_audio = false;
+    stream_controls_.window_audio_preference =
+        blink::mojom::WindowAudioPreference::kExclude;
   }
 
   // TODO(crbug.com/40247147): Remove this method from DeviceRequest when
@@ -1316,7 +1293,11 @@ class MediaStreamManager::GenerateStreamsRequest
 
   void PanTiltZoomPermissionChecked(const std::string& label,
                                     bool pan_tilt_zoom_allowed) override {
+    DCHECK_CURRENTLY_ON(BrowserThread::IO);
     DCHECK(generate_streams_callback_);
+
+    MaybeConferTransientActivation();
+
     std::move(generate_streams_callback_)
         .Run(MediaStreamRequestResult::OK, label, stream_devices_set.Clone(),
              pan_tilt_zoom_allowed);
@@ -1332,6 +1313,37 @@ class MediaStreamManager::GenerateStreamsRequest
   }
 
  private:
+  void MaybeConferTransientActivation() {
+    DCHECK_CURRENTLY_ON(BrowserThread::IO);
+
+    if (!base::FeatureList::IsEnabled(
+            media::kGetDisplayMediaConfersActivation)) {
+      return;
+    }
+
+    // We consciously avoid `IsVideoDesktopCaptureMediaType(video_type())`,
+    // choosing instead to confer transient activation only if screen-sharing is
+    // initiated through getDisplayMedia(). Extending to other screen-sharing
+    // APIs is possible as a series of follow-ups.
+    if (video_type() != MediaStreamType::DISPLAY_VIDEO_CAPTURE &&
+        video_type() != MediaStreamType::DISPLAY_VIDEO_CAPTURE_THIS_TAB) {
+      return;
+    }
+
+    GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](GlobalRenderFrameHostId rfh_id) {
+              RenderFrameHost* const rfh = RenderFrameHost::FromID(rfh_id);
+              if (!rfh) {
+                return;
+              }
+              rfh->NotifyUserActivation(
+                  blink::mojom::UserActivationNotificationType::kInteraction);
+            },
+            requesting_render_frame_host_id));
+  }
+
   base::WeakPtr<DeviceRequest> GetWeakPtr() override {
     return weak_factory_.GetWeakPtr();
   }
@@ -1514,9 +1526,7 @@ MediaStreamManager* MediaStreamManager::GetInstance() {
 }
 
 MediaStreamManager::MediaStreamManager(media::AudioSystem* audio_system)
-    : MediaStreamManager(audio_system, nullptr) {
-  SendLogMessage(base::StringPrintf("MediaStreamManager([this=%p]))", this));
-}
+    : MediaStreamManager(audio_system, nullptr) {}
 
 MediaStreamManager::MediaStreamManager(
     media::AudioSystem* audio_system,
@@ -1591,8 +1601,6 @@ MediaStreamManager::MediaStreamManager(
               base::BindRepeating(
                   &VideoCaptureDependencies::CreateJpegEncodeAccelerator));
       system_event_monitor_ = std::make_unique<media::SystemEventMonitorImpl>();
-      media::VideoCaptureDeviceFactoryChromeOS::SetGpuBufferManager(
-          GpuMemoryBufferManagerSingleton::GetInstance());
       media::CameraHalDispatcherImpl::GetInstance()->Start();
     }
 #endif
@@ -2220,8 +2228,17 @@ bool MediaStreamManager::GetEligibleCaptureDeviceids(
 void MediaStreamManager::TranslateDeviceIdToSourceId(
     const DeviceRequest* request,
     MediaStreamDevice* device) const {
+  // If the device id contains sensitive information, we replace it with a hash
+  // so that it is not exposed to the Renderer. This happens in the following
+  // cases:
+  // * If the MediaStreamDevice represents a video or audio OS input device
+  // (such as a webcam or microphone), the device id may contain an identifier
+  // supplied by the OS.
+  // * If it is an application loopback device, it may contain an identifier
+  // (such as a process id) supplied by the OS.
   if (blink::IsDeviceMediaType(request->audio_type()) ||
-      blink::IsDeviceMediaType(request->video_type())) {
+      blink::IsDeviceMediaType(request->video_type()) ||
+      IsApplicationLoopbackAudioDevice(device)) {
     device->id =
         GetHMACForRawMediaDeviceID(request->salt_and_origin, device->id);
     if (device->group_id) {
@@ -2243,10 +2260,18 @@ void MediaStreamManager::StartEnumeration(DeviceRequest* request,
   bool request_video_input =
       request->video_type() != MediaStreamType::NO_SERVICE;
 
+  MediaDevicesManager::DeviceStartMonitoringMode start_mode =
+      MediaDevicesManager::DeviceStartMonitoringMode::kNone;
+  if (request_audio_input && request_video_input) {
+    start_mode =
+        MediaDevicesManager::DeviceStartMonitoringMode::kStartAudioAndVideo;
+  } else if (request_audio_input) {
+    start_mode = MediaDevicesManager::DeviceStartMonitoringMode::kStartAudio;
+  } else if (request_video_input) {
+    start_mode = MediaDevicesManager::DeviceStartMonitoringMode::kStartVideo;
+  }
   // Start monitoring the requested devices when doing the first enumeration.
-  media_devices_manager_->StartMonitoring(
-      MediaDevicesManager::DeviceMonitoringMode(request_audio_input),
-      MediaDevicesManager::DeviceMonitoringMode(request_video_input));
+  media_devices_manager_->StartMonitoring(0, start_mode);
 
   // Start enumeration for devices of all requested device types.
   if (request_audio_input) {
@@ -2490,7 +2515,7 @@ void MediaStreamManager::CancelRequest(
 void MediaStreamManager::DeleteRequest(
     DeviceRequests::const_iterator request_it) {
   DCHECK_CURRENTLY_ON(BrowserThread::IO);
-  CHECK(request_it != requests_.end(), base::NotFatalUntil::M130);
+  CHECK(request_it != requests_.end());
 
   SendLogMessage(base::StringPrintf("DeleteRequest([label=%s])",
                                     request_it->first.c_str()));
@@ -2606,8 +2631,9 @@ void MediaStreamManager::SetUpRequest(const std::string& label) {
       request->video_type() == MediaStreamType::DISPLAY_VIDEO_CAPTURE_SET ||
       request->audio_type() == MediaStreamType::DISPLAY_AUDIO_CAPTURE;
   if (is_display_capture && !SetUpDisplayCaptureRequest(request)) {
-    FinalizeRequestFailed(request_it,
-                          MediaStreamRequestResult::SCREEN_CAPTURE_FAILURE);
+    FinalizeRequestFailed(
+        request_it,
+        MediaStreamRequestResult::INVALID_DISPLAY_CAPTURE_CONSTRAINTS);
     return;
   }
 
@@ -2616,8 +2642,9 @@ void MediaStreamManager::SetUpRequest(const std::string& label) {
       request->video_type() == MediaStreamType::GUM_TAB_VIDEO_CAPTURE;
   if (is_tab_capture) {
     if (!SetUpTabCaptureRequest(request, label)) {
-      FinalizeRequestFailed(request_it,
-                            MediaStreamRequestResult::TAB_CAPTURE_FAILURE);
+      FinalizeRequestFailed(
+          request_it,
+          MediaStreamRequestResult::INVALID_GUM_TAB_CAPTURE_CONSTRAINTS);
     }
     return;
   }
@@ -2625,8 +2652,9 @@ void MediaStreamManager::SetUpRequest(const std::string& label) {
   const bool is_screen_capture =
       request->video_type() == MediaStreamType::GUM_DESKTOP_VIDEO_CAPTURE;
   if (is_screen_capture && !SetUpScreenCaptureRequest(request)) {
-    FinalizeRequestFailed(request_it,
-                          MediaStreamRequestResult::SCREEN_CAPTURE_FAILURE);
+    FinalizeRequestFailed(
+        request_it,
+        MediaStreamRequestResult::INVALID_GUM_SCREEN_CAPTURE_CONSTRAINTS);
     return;
   }
 
@@ -2769,8 +2797,10 @@ DesktopMediaID MediaStreamManager::ResolveTabCaptureDeviceIdOnUIThread(
     const GURL& origin) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   // Resolve DesktopMediaID for the specified device id.
+  // TODO(crbug.com/379869738) Remove GetUnsafeValue.
   return DesktopStreamsRegistry::GetInstance()->RequestMediaForStreamId(
-      capture_device_id, requesting_render_frame_host_id.child_id,
+      capture_device_id,
+      requesting_render_frame_host_id.child_id.GetUnsafeValue(),
       requesting_render_frame_host_id.frame_routing_id,
       url::Origin::Create(origin), kRegistryStreamTypeTab);
 }
@@ -2789,8 +2819,8 @@ void MediaStreamManager::FinishTabCaptureRequestSetupWithDeviceId(
 
   // Received invalid device id.
   if (device_id.type != content::DesktopMediaID::TYPE_WEB_CONTENTS) {
-    FinalizeRequestFailed(request_it,
-                          MediaStreamRequestResult::TAB_CAPTURE_FAILURE);
+    FinalizeRequestFailed(
+        request_it, MediaStreamRequestResult::STREAM_NOT_FOUND_IN_REGISTRY);
     return;
   }
 
@@ -2963,8 +2993,12 @@ bool MediaStreamManager::FindExistingRequestedDevice(
             continue;
           }
           const blink::MediaStreamDevice& device = device_ptr->value();
-          const bool is_same_device =
+          bool is_same_device =
               device.id == hashed_source_id && device.type == new_device.type;
+          if (base::FeatureList::IsEnabled(
+                  kEnumerateDevicesUseNameInDeviceComparison)) {
+            is_same_device = is_same_device && device.name == new_device.name;
+          }
           // If `audio_stream_selection_info` is `search_only_by_device_id`, the
           // search is performed only based on the `device.id`. If, however,
           // `audio_stream_selection_info` is `session_id_map`, the
@@ -3040,12 +3074,14 @@ void MediaStreamManager::FinalizeGenerateStreams(const std::string& label,
   // owned by BrowserMainLoop and so outlives the IO thread.
   // TODO(crbug.com/40833062): Avoid using PTZ permission checks for non-gUM
   // tracks.
+  // TODO(crbug.com/379869738) Remove GetUnsafeValue.
   GetUIThreadTaskRunner({})->PostTaskAndReplyWithResult(
       FROM_HERE,
-      base::BindOnce(&MediaDevicesPermissionChecker::
-                         HasPanTiltZoomPermissionGrantedOnUIThread,
-                     request->requesting_render_frame_host_id.child_id,
-                     request->requesting_render_frame_host_id.frame_routing_id),
+      base::BindOnce(
+          &MediaDevicesPermissionChecker::
+              HasPanTiltZoomPermissionGrantedOnUIThread,
+          request->requesting_render_frame_host_id.child_id.GetUnsafeValue(),
+          request->requesting_render_frame_host_id.frame_routing_id),
       base::BindOnce(
           &MediaStreamManager::PanTiltZoomPermissionChecked,
           base::Unretained(this), label,
@@ -3074,12 +3110,14 @@ void MediaStreamManager::FinalizeGetOpenDevice(const std::string& label,
   // owned by BrowserMainLoop and so outlives the IO thread.
   // TODO(crbug.com/40833063): Avoid this check once you have this permission
   // value from original context.
+  // TODO(crbug.com/379869738) Remove GetUnsafeValue.
   GetUIThreadTaskRunner({})->PostTaskAndReplyWithResult(
       FROM_HERE,
-      base::BindOnce(&MediaDevicesPermissionChecker::
-                         HasPanTiltZoomPermissionGrantedOnUIThread,
-                     request->requesting_render_frame_host_id.child_id,
-                     request->requesting_render_frame_host_id.frame_routing_id),
+      base::BindOnce(
+          &MediaDevicesPermissionChecker::
+              HasPanTiltZoomPermissionGrantedOnUIThread,
+          request->requesting_render_frame_host_id.child_id.GetUnsafeValue(),
+          request->requesting_render_frame_host_id.frame_routing_id),
       base::BindOnce(
           &MediaStreamManager::PanTiltZoomPermissionChecked,
           base::Unretained(this), label,
@@ -3146,14 +3184,14 @@ void MediaStreamManager::FinalizeRequestFailed(
     DeviceRequests::const_iterator request_it,
     MediaStreamRequestResult result) {
   DCHECK_CURRENTLY_ON(BrowserThread::IO);
-  CHECK(request_it != requests_.end(), base::NotFatalUntil::M130);
+  CHECK(request_it != requests_.end());
 
   DeviceRequest* const request = request_it->second.get();
 
   SendLogMessage(base::StringPrintf(
       "FinalizeRequestFailed({label=%s}, {requester_id=%d}, {result=%s})",
       request_it->first.c_str(), request->requester_id,
-      RequestResultToString(result)));
+      base::ToString(result)));
 
   switch (request->request_type()) {
     case blink::MEDIA_DEVICE_ACCESS:
@@ -3208,7 +3246,7 @@ void MediaStreamManager::FinalizeMediaAccessRequest(
     DeviceRequests::const_iterator request_it,
     const blink::mojom::StreamDevicesSet& stream_devices_set) {
   DCHECK_CURRENTLY_ON(BrowserThread::IO);
-  CHECK(request_it != requests_.end(), base::NotFatalUntil::M130);
+  CHECK(request_it != requests_.end());
   DeviceRequest* const request = request_it->second.get();
 
   request->FinalizeMediaAccessRequest(request_it->first, stream_devices_set);
@@ -3241,7 +3279,6 @@ void MediaStreamManager::InitializeMaybeAsync(
                                   std::move(video_capture_provider)));
     return;
   }
-  SendLogMessage(base::StringPrintf("InitializeMaybeAsync([this=%p])", this));
 
   // Store a pointer to |this| on the IO thread to avoid having to jump to
   // the UI thread to fetch a pointer to the MSM. In particular on Android,
@@ -3514,8 +3551,7 @@ void MediaStreamManager::HandleAccessRequestResponse(
   SendLogMessage(base::StringPrintf(
       "HandleAccessRequestResponse({label=%s}, {request=%s}, {result=%s})",
       label.c_str(), RequestTypeToString(request->request_type()),
-      RequestResultToString(result)));
-
+      base::ToString(result)));
   media_stream_metrics::RecordMediaStreamRequestResponseMetric(
       request->video_type(), request->request_type(), result);
 
@@ -3654,7 +3690,10 @@ void MediaStreamManager::HandleAccessRequestResponse(
   // Check whether we've received all stream types requested.
   if (!found_audio && blink::IsAudioInputMediaType(request->audio_type())) {
     request->SetState(request->audio_type(), MEDIA_REQUEST_STATE_ERROR);
-    DVLOG(1) << "Set no audio found label " << label;
+    SendLogMessage(base::StringPrintf(
+        "HandleAccessRequestResponse({label=%s}) => (Failing gUM "
+        "request: No audio devices authorized/found)",
+        label.c_str()));
   }
 
   if (!found_video && blink::IsVideoInputMediaType(request->video_type())) {
@@ -3821,6 +3860,19 @@ void MediaStreamManager::WillDestroyCurrentMessageLoop() {
   if (audio_input_device_manager_) {
     audio_input_device_manager_->UnregisterListener(this);
   }
+
+#if BUILDFLAG(IS_CHROMEOS)
+  // SystemEventMonitorImpl and JpegAcceleratorProviderImpl are created on the
+  // UI thread and must be destroyed there before the UI message loop stops.
+  if (system_event_monitor_) {
+    GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE,
+                                          std::move(system_event_monitor_));
+  }
+  if (jpeg_accelerator_provider_) {
+    GetUIThreadTaskRunner({})->DeleteSoon(
+        FROM_HERE, std::move(jpeg_accelerator_provider_));
+  }
+#endif
 
   audio_input_device_manager_ = nullptr;
   video_capture_manager_ = nullptr;
@@ -3997,7 +4049,8 @@ void MediaStreamManager::SetCapturingLinkSecured(
   DCHECK_CURRENTLY_ON(BrowserThread::IO);
   for (LabeledDeviceRequest& labeled_request : requests_) {
     DeviceRequest* request = labeled_request.second.get();
-    if (request->requesting_render_frame_host_id.child_id !=
+    // TODO(crbug.com/379869738) Remove GetUnsafeValue.
+    if (request->requesting_render_frame_host_id.child_id.GetUnsafeValue() !=
         render_process_id) {
       continue;
     }
@@ -4187,7 +4240,7 @@ void MediaStreamManager::OnRegionCaptureRectChanged(
   }
 }
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#if BUILDFLAG(ENABLE_SCREEN_CAPTURE)
 void MediaStreamManager::SetCapturedDisplaySurfaceFocus(
     const std::string& label,
     bool focus,
@@ -4233,7 +4286,9 @@ void MediaStreamManager::SetCapturedDisplaySurfaceFocus(
   request->ui_proxy->SetFocus(media_id, focus, is_from_microtask,
                               is_from_timer);
 }
+#endif  // BUILDFLAG(ENABLE_SCREEN_CAPTURE)
 
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 void MediaStreamManager::SendWheel(
     GlobalRenderFrameHostId capturer_rfh_id,
     const base::UnguessableToken& session_id,
@@ -4252,10 +4307,10 @@ void MediaStreamManager::SendWheel(
   controller->SendWheel(std::move(action), std::move(callback));
 }
 
-void MediaStreamManager::SetZoomLevel(
+void MediaStreamManager::UpdateZoomLevel(
     GlobalRenderFrameHostId capturer_rfh_id,
     const base::UnguessableToken& session_id,
-    int zoom_level,
+    blink::mojom::ZoomLevelAction action,
     base::OnceCallback<void(blink::mojom::CapturedSurfaceControlResult)>
         callback) {
   DCHECK_CURRENTLY_ON(BrowserThread::IO);
@@ -4280,7 +4335,7 @@ void MediaStreamManager::SetZoomLevel(
     return;
   }
 
-  controller->SetZoomLevel(zoom_level, std::move(callback));
+  controller->UpdateZoomLevel(action, std::move(callback));
 }
 
 void MediaStreamManager::RequestCapturedSurfaceControlPermission(
@@ -4388,8 +4443,9 @@ void MediaStreamManager::SubscribeToPermissionControllerOnUIThread(
   if (is_audio_request) {
     // It is safe to bind base::Unretained(this) because MediaStreamManager is
     // owned by BrowserMainLoop.
-    audio_subscription_id = controller->SubscribeToPermissionStatusChange(
-        blink::PermissionType::AUDIO_CAPTURE,
+    audio_subscription_id = controller->SubscribeToPermissionResultChange(
+        PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
+            blink::PermissionType::AUDIO_CAPTURE),
         /*render_process_host=*/nullptr,
         RenderFrameHost::FromID(requesting_render_frame_host_id), origin,
         /*should_include_device_status=*/false,
@@ -4402,8 +4458,9 @@ void MediaStreamManager::SubscribeToPermissionControllerOnUIThread(
   if (is_video_request) {
     // It is safe to bind base::Unretained(this) because MediaStreamManager is
     // owned by BrowserMainLoop.
-    video_subscription_id = controller->SubscribeToPermissionStatusChange(
-        blink::PermissionType::VIDEO_CAPTURE,
+    video_subscription_id = controller->SubscribeToPermissionResultChange(
+        PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
+            blink::PermissionType::VIDEO_CAPTURE),
         /*render_process_host=*/nullptr,
         RenderFrameHost::FromID(requesting_render_frame_host_id), origin,
         /*should_include_device_status=*/false,
@@ -4463,16 +4520,16 @@ void MediaStreamManager::UnsubscribeFromPermissionControllerOnUIThread(
     return;
   }
 
-  controller->UnsubscribeFromPermissionStatusChange(audio_subscription_id);
-  controller->UnsubscribeFromPermissionStatusChange(video_subscription_id);
+  controller->UnsubscribeFromPermissionResultChange(audio_subscription_id);
+  controller->UnsubscribeFromPermissionResultChange(video_subscription_id);
 }
 
 void MediaStreamManager::PermissionChangedCallback(
     GlobalRenderFrameHostId requesting_render_frame_host_id,
     int requester_id,
     int page_request_id,
-    blink::mojom::PermissionStatus status) {
-  if (status == blink::mojom::PermissionStatus::GRANTED) {
+    PermissionResult permission_result) {
+  if (permission_result.status == blink::mojom::PermissionStatus::GRANTED) {
     return;
   }
 
@@ -4483,7 +4540,7 @@ void MediaStreamManager::PermissionChangedCallback(
         FROM_HERE,
         base::BindOnce(&MediaStreamManager::PermissionChangedCallback,
                        base::Unretained(this), requesting_render_frame_host_id,
-                       requester_id, page_request_id, status));
+                       requester_id, page_request_id, permission_result));
 
     return;
   }
@@ -4620,7 +4677,7 @@ std::unique_ptr<MediaStreamUIProxy> MediaStreamManager::MakeFakeUIProxy(
   }
 
   std::unique_ptr<FakeMediaStreamUIProxy> fake_ui = fake_ui_factory_.Run();
-  fake_ui->SetAvailableDevices(devices);
+  fake_ui->AddAvailableDevices(devices);
 
   return fake_ui;
 }

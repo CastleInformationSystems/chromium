@@ -18,12 +18,18 @@
 
 #include <cstdint>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/check_op.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/i18n/encoding_detection.h"
+#include "base/i18n/icu_string_conversions.h"
 #include "base/lazy_instance.h"
 #include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
@@ -36,6 +42,7 @@
 #include "base/task/current_thread.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "base/types/optional_util.h"
 #include "base/win/message_window.h"
 #include "base/win/scoped_gdi_object.h"
 #include "base/win/scoped_hdc.h"
@@ -90,6 +97,10 @@ class ScopedClipboard {
   }
 
   bool Acquire(HWND owner) {
+    // On UI thread, an owner HWND is expected for proper clipboard ownership.
+    // On worker threads, nullptr is acceptable for read-only clipboard access.
+    CHECK(!base::CurrentUIThread::IsSet() || owner != nullptr);
+
     const int kMaxAttemptsToOpenClipboard = 5;
 
     CHECK(!opened_);
@@ -159,6 +170,9 @@ bool ClipboardOwnerWndProc(UINT message,
     break;
   case WM_CHANGECBCHAIN:
     break;
+  case WM_CLIPBOARDUPDATE:
+    ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+    break;
   default:
     return false;
   }
@@ -221,6 +235,23 @@ bool ReadFilenamesAvailable() {
              ClipboardFormatType::FilenameAType().ToFormatEtc().cfFormat);
 }
 
+// Limit the size of clipboard data to 256 MiB to prevent allocation failures.
+// See https://crbug.com/1164680.
+constexpr auto kMaxClipboardSize = base::MiBU(256);
+
+HANDLE GetClipboardDataWithLimit(UINT format) {
+  HANDLE data = ::GetClipboardData(format);
+  if (!data) {
+    return nullptr;
+  }
+
+  if (::GlobalSize(data) > kMaxClipboardSize.InBytes()) {
+    return nullptr;
+  }
+
+  return data;
+}
+
 }  // namespace
 
 // Clipboard factory method.
@@ -233,26 +264,43 @@ Clipboard* Clipboard::Create() {
 ClipboardWin::ClipboardWin() {
   if (base::CurrentUIThread::IsSet())
     clipboard_owner_ = std::make_unique<base::win::MessageWindow>();
+
+  if (base::FeatureList::IsEnabled(features::kPlatformClipboardMonitor)) {
+    ui::ClipboardMonitor::GetInstance()->SetNotifier(this);
+  }
+
+  if (base::FeatureList::IsEnabled(features::kNonBlockingOsClipboardReads)) {
+    worker_task_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_BLOCKING});
+  }
 }
 
 ClipboardWin::~ClipboardWin() {
+  if (ui::ClipboardMonitor::GetInstance()->GetNotifier() == this) {
+    ui::ClipboardMonitor::GetInstance()->SetNotifier(nullptr);
+  }
+  if (monitoring_clipboard_changes_) {
+    StopNotifying();
+  }
 }
 
 void ClipboardWin::OnPreShutdown() {}
 
-std::optional<DataTransferEndpoint> ClipboardWin::GetSource(
-    ClipboardBuffer buffer) const {
+void ClipboardWin::GetSource(ClipboardBuffer buffer,
+                             GetSourceCallback callback) const {
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
 
   ScopedClipboard clipboard;
   if (!clipboard.Acquire(GetClipboardWindow())) {
-    return std::nullopt;
+    std::move(callback).Run(std::nullopt);
+    return;
   }
 
-  HANDLE data = ::GetClipboardData(
+  HANDLE data = GetClipboardDataWithLimit(
       ClipboardFormatType::InternalSourceUrlType().ToFormatEtc().cfFormat);
   if (!data) {
-    return std::nullopt;
+    std::move(callback).Run(std::nullopt);
+    return;
   }
 
   std::string source_string;
@@ -263,10 +311,11 @@ std::optional<DataTransferEndpoint> ClipboardWin::GetSource(
 
   GURL source_url(source_string);
   if (!source_url.is_valid()) {
-    return std::nullopt;
+    std::move(callback).Run(std::nullopt);
+    return;
   }
 
-  return DataTransferEndpoint(std::move(source_url));
+  std::move(callback).Run(DataTransferEndpoint(std::move(source_url)));
 }
 
 const ClipboardSequenceNumberToken& ClipboardWin::GetSequenceNumber(
@@ -287,6 +336,16 @@ bool ClipboardWin::IsFormatAvailable(
     const ClipboardFormatType& format,
     ClipboardBuffer buffer,
     const DataTransferEndpoint* data_dst) const {
+  return IsFormatAvailableInternal(format, buffer,
+                                   base::OptionalFromPtr(data_dst));
+}
+
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+bool ClipboardWin::IsFormatAvailableInternal(
+    const ClipboardFormatType& format,
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst) {
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
   if (format == ClipboardFormatType::FilenameType())
     return ReadFilenamesAvailable();
@@ -314,125 +373,266 @@ void ClipboardWin::Clear(ClipboardBuffer buffer) {
 
     ::EmptyClipboard();
   }
-  // This call must happen after `clipboard`'s destructor so that observers are
-  // notified after the seqno has changed.
-  ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+
+  // When monitoring clipboard from OS, upon clipboard change, the platform
+  // sends WM_CLIPBOARDUPDATE message during which we already notify
+  // the ClipboardMonitor of the clipboard data change.
+  if (!monitoring_clipboard_changes_) {
+    // This call must happen after `clipboard`'s destructor so that observers
+    // are notified after the seqno has changed.
+    ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+  }
 }
 
-std::vector<std::u16string> ClipboardWin::GetStandardFormats(
+void ClipboardWin::GetStandardFormats(
     ClipboardBuffer buffer,
-    const DataTransferEndpoint* data_dst) const {
+    const std::optional<DataTransferEndpoint>& data_dst,
+    GetStandardFormatsCallback callback) const {
+  ReadAsync(base::BindOnce(
+                [](ClipboardBuffer buffer,
+                   const std::optional<DataTransferEndpoint>& data_dst,
+                   HWND owner_window) {
+                  return GetStandardFormatsInternal(buffer, data_dst);
+                },
+                buffer, data_dst),
+            std::move(callback));
+}
+
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+std::vector<std::u16string> ClipboardWin::GetStandardFormatsInternal(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst) {
   std::vector<std::u16string> types;
   if (::IsClipboardFormatAvailable(
-          ClipboardFormatType::PlainTextAType().ToFormatEtc().cfFormat))
-    types.push_back(base::UTF8ToUTF16(kMimeTypeText));
+          ClipboardFormatType::PlainTextAType().ToFormatEtc().cfFormat)) {
+    types.push_back(kMimeTypePlainText16);
+  }
   if (::IsClipboardFormatAvailable(
-          ClipboardFormatType::HtmlType().ToFormatEtc().cfFormat))
-    types.push_back(base::UTF8ToUTF16(kMimeTypeHTML));
+          ClipboardFormatType::HtmlType().ToFormatEtc().cfFormat)) {
+    types.push_back(kMimeTypeHtml16);
+  }
   if (::IsClipboardFormatAvailable(
-          ClipboardFormatType::SvgType().ToFormatEtc().cfFormat))
-    types.push_back(base::UTF8ToUTF16(kMimeTypeSvg));
+          ClipboardFormatType::SvgType().ToFormatEtc().cfFormat)) {
+    types.push_back(kMimeTypeSvg16);
+  }
   if (::IsClipboardFormatAvailable(
-          ClipboardFormatType::RtfType().ToFormatEtc().cfFormat))
-    types.push_back(base::UTF8ToUTF16(kMimeTypeRTF));
-  if (::IsClipboardFormatAvailable(CF_DIB))
-    types.push_back(base::UTF8ToUTF16(kMimeTypePNG));
-  if (ReadFilenamesAvailable())
-    types.push_back(base::UTF8ToUTF16(kMimeTypeURIList));
+          ClipboardFormatType::RtfType().ToFormatEtc().cfFormat)) {
+    types.push_back(kMimeTypeRtf16);
+  }
+  if (::IsClipboardFormatAvailable(CF_DIB)) {
+    types.push_back(kMimeTypePng16);
+  }
+  if (ReadFilenamesAvailable()) {
+    types.push_back(kMimeTypeUriList16);
+  }
   return types;
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
+void ClipboardWin::ReadText(ClipboardBuffer buffer,
+                            const std::optional<DataTransferEndpoint>& data_dst,
+                            ReadTextCallback callback) const {
+  ReadAsync(base::BindOnce(&ClipboardWin::ReadTextInternal, buffer, data_dst),
+            std::move(callback));
+}
+
+// |data_dst| is not used. It's only passed to be consistent with other
+// platforms.
+void ClipboardWin::ReadAsciiText(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadAsciiTextCallback callback) const {
+  ReadAsync(
+      base::BindOnce(&ClipboardWin::ReadAsciiTextInternal, buffer, data_dst),
+      std::move(callback));
+}
+
 void ClipboardWin::ReadAvailableTypes(
     ClipboardBuffer buffer,
-    const DataTransferEndpoint* data_dst,
-    std::vector<std::u16string>* types) const {
-  DCHECK(types);
-
-  types->clear();
-  *types = GetStandardFormats(buffer, data_dst);
-
-  // Read the custom type only if it's present on the clipboard.
-  // See crbug.com/1477344 for details.
-  if (!IsFormatAvailable(ClipboardFormatType::DataTransferCustomType(), buffer,
-                         data_dst)) {
-    return;
-  }
-  // Acquire the clipboard to read DataTransferCustomType types.
-  ScopedClipboard clipboard;
-  if (!clipboard.Acquire(GetClipboardWindow()))
-    return;
-
-  HANDLE hdata = ::GetClipboardData(
-      ClipboardFormatType::DataTransferCustomType().ToFormatEtc().cfFormat);
-  if (!hdata)
-    return;
-
-  base::win::ScopedHGlobal<const uint8_t*> locked_data(hdata);
-  ReadCustomDataTypes(locked_data, types);
-}
-
-// |data_dst| is not used. It's only passed to be consistent with other
-// platforms.
-void ClipboardWin::ReadText(ClipboardBuffer buffer,
-                            const DataTransferEndpoint* data_dst,
-                            std::u16string* result) const {
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-  RecordRead(ClipboardFormatMetric::kText);
-  CHECK(result);
-
-  result->clear();
-
-  // Acquire the clipboard.
-  ScopedClipboard clipboard;
-  if (!clipboard.Acquire(GetClipboardWindow()))
-    return;
-
-  HANDLE data = ::GetClipboardData(CF_UNICODETEXT);
-  if (!data)
-    return;
-
-  result->assign(static_cast<const char16_t*>(::GlobalLock(data)),
-                 ::GlobalSize(data) / sizeof(char16_t));
-  ::GlobalUnlock(data);
-  TrimAfterNull(result);
-}
-
-// |data_dst| is not used. It's only passed to be consistent with other
-// platforms.
-void ClipboardWin::ReadAsciiText(ClipboardBuffer buffer,
-                                 const DataTransferEndpoint* data_dst,
-                                 std::string* result) const {
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-  RecordRead(ClipboardFormatMetric::kText);
-  CHECK(result);
-
-  result->clear();
-
-  // Acquire the clipboard.
-  ScopedClipboard clipboard;
-  if (!clipboard.Acquire(GetClipboardWindow()))
-    return;
-
-  HANDLE data = ::GetClipboardData(CF_TEXT);
-  if (!data)
-    return;
-
-  result->assign(static_cast<const char*>(::GlobalLock(data)),
-                 ::GlobalSize(data));
-  ::GlobalUnlock(data);
-  TrimAfterNull(result);
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadAvailableTypesCallback callback) const {
+  ReadAsync(base::BindOnce(&ClipboardWin::ReadAvailableTypesInternal, buffer,
+                           data_dst),
+            std::move(callback));
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
 void ClipboardWin::ReadHTML(ClipboardBuffer buffer,
-                            const DataTransferEndpoint* data_dst,
-                            std::u16string* markup,
-                            std::string* src_url,
-                            uint32_t* fragment_start,
-                            uint32_t* fragment_end) const {
+                            const std::optional<DataTransferEndpoint>& data_dst,
+                            ReadHtmlCallback callback) const {
+  ReadAsync(base::BindOnce(
+                [](ClipboardBuffer buffer,
+                   const std::optional<DataTransferEndpoint>& data_dst,
+                   HWND owner_window) {
+                  ReadHTMLResult result;
+                  ReadHTMLInternal(owner_window, buffer, data_dst,
+                                   &result.markup, &result.src_url,
+                                   &result.fragment_start,
+                                   &result.fragment_end);
+                  return result;
+                },
+                buffer, data_dst),
+            base::BindOnce(
+                [](ReadHtmlCallback callback, ReadHTMLResult result) {
+                  std::move(callback).Run(
+                      std::move(result.markup), GURL(result.src_url),
+                      result.fragment_start, result.fragment_end);
+                },
+                std::move(callback)));
+}
+
+// |data_dst| is not used. It's only passed to be consistent with other
+// platforms.
+void ClipboardWin::ReadSvg(ClipboardBuffer buffer,
+                           const std::optional<DataTransferEndpoint>& data_dst,
+                           ReadSvgCallback callback) const {
+  ReadAsync(base::BindOnce(&ClipboardWin::ReadSvgInternal, buffer, data_dst),
+            std::move(callback));
+}
+
+// |data_dst| is not used. It's only passed to be consistent with other
+// platforms.
+void ClipboardWin::ReadRTF(ClipboardBuffer buffer,
+                           const std::optional<DataTransferEndpoint>& data_dst,
+                           ReadRTFCallback callback) const {
+  ReadAsync(base::BindOnce(&ClipboardWin::ReadRTFInternal, buffer, data_dst),
+            std::move(callback));
+}
+
+// |data_dst| is not used. It's only passed to be consistent with other
+// platforms.
+void ClipboardWin::ReadDataTransferCustomData(
+    ClipboardBuffer buffer,
+    const std::u16string& type,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadDataTransferCustomDataCallback callback) const {
+  ReadAsync(base::BindOnce(&ClipboardWin::ReadDataTransferCustomDataInternal,
+                           buffer, type, data_dst),
+            std::move(callback));
+}
+
+// |data_dst| is not used. It's only passed to be consistent with other
+// platforms.
+void ClipboardWin::ReadData(const ClipboardFormatType& format,
+                            const std::optional<DataTransferEndpoint>& data_dst,
+                            ReadDataCallback callback) const {
+  ReadAsync(base::BindOnce(&ClipboardWin::ReadDataInternal, format, data_dst),
+            std::move(callback));
+}
+
+// |data_dst| is not used. It's only passed to be consistent with other
+// platforms.
+void ClipboardWin::ReadFilenames(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadFilenamesCallback callback) const {
+  ReadAsync(
+      base::BindOnce(ClipboardWin::ReadFilenamesInternal, buffer, data_dst),
+      std::move(callback));
+}
+
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+std::vector<std::u16string> ClipboardWin::ReadAvailableTypesInternal(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    HWND owner_window) {
+  std::vector<std::u16string> types =
+      GetStandardFormatsInternal(buffer, data_dst);
+
+  // Read the custom type only if it's present on the clipboard.
+  // See crbug.com/1477344 for details.
+  if (!IsFormatAvailableInternal(ClipboardFormatType::DataTransferCustomType(),
+                                 buffer, data_dst)) {
+    return types;
+  }
+  // Acquire the clipboard to read DataTransferCustomType types.
+  ScopedClipboard clipboard;
+  if (!clipboard.Acquire(owner_window)) {
+    return types;
+  }
+
+  HANDLE hdata = GetClipboardDataWithLimit(
+      ClipboardFormatType::DataTransferCustomType().ToFormatEtc().cfFormat);
+  if (!hdata) {
+    return types;
+  }
+
+  base::win::ScopedHGlobal<const uint8_t*> locked_data(hdata);
+  ReadCustomDataTypes(locked_data, &types);
+
+  return types;
+}
+
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+std::u16string ClipboardWin::ReadTextInternal(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    HWND owner_window) {
+  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  RecordRead(ClipboardFormatMetric::kText);
+
+  std::u16string result;
+
+  // Acquire the clipboard.
+  ScopedClipboard clipboard;
+  if (!clipboard.Acquire(owner_window)) {
+    return result;
+  }
+
+  HANDLE data = GetClipboardDataWithLimit(CF_UNICODETEXT);
+  if (!data) {
+    return result;
+  }
+
+  result.assign(static_cast<const char16_t*>(::GlobalLock(data)),
+                ::GlobalSize(data) / sizeof(char16_t));
+  ::GlobalUnlock(data);
+  TrimAfterNull(&result);
+  return result;
+}
+
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+std::string ClipboardWin::ReadAsciiTextInternal(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    HWND owner_window) {
+  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  RecordRead(ClipboardFormatMetric::kText);
+  std::string result;
+
+  // Acquire the clipboard.
+  ScopedClipboard clipboard;
+  if (!clipboard.Acquire(owner_window)) {
+    return result;
+  }
+
+  HANDLE data = GetClipboardDataWithLimit(CF_TEXT);
+  if (!data)
+    return result;
+
+  result.assign(static_cast<const char*>(::GlobalLock(data)),
+                ::GlobalSize(data));
+  ::GlobalUnlock(data);
+  TrimAfterNull(&result);
+  return result;
+}
+
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+void ClipboardWin::ReadHTMLInternal(
+    HWND owner_window,
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    std::u16string* markup,
+    std::string* src_url,
+    uint32_t* fragment_start,
+    uint32_t* fragment_end) {
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
   RecordRead(ClipboardFormatMetric::kHtml);
 
@@ -446,10 +646,11 @@ void ClipboardWin::ReadHTML(ClipboardBuffer buffer,
 
   // Acquire the clipboard.
   ScopedClipboard clipboard;
-  if (!clipboard.Acquire(GetClipboardWindow()))
+  if (!clipboard.Acquire(owner_window)) {
     return;
+  }
 
-  HANDLE data = ::GetClipboardData(
+  HANDLE data = GetClipboardDataWithLimit(
       ClipboardFormatType::HtmlType().ToFormatEtc().cfFormat);
   if (!data)
     return;
@@ -485,130 +686,142 @@ void ClipboardWin::ReadHTML(ClipboardBuffer buffer,
   *fragment_end = base::checked_cast<uint32_t>(end);
 }
 
-// |data_dst| is not used. It's only passed to be consistent with other
-// platforms.
-void ClipboardWin::ReadSvg(ClipboardBuffer buffer,
-                           const DataTransferEndpoint* data_dst,
-                           std::u16string* result) const {
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+std::u16string ClipboardWin::ReadSvgInternal(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    HWND owner_window) {
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
   RecordRead(ClipboardFormatMetric::kSvg);
 
-  std::string data;
-  ReadData(ClipboardFormatType::SvgType(), data_dst, &data);
+  std::string data =
+      ReadDataInternal(ClipboardFormatType::SvgType(), data_dst, owner_window);
+  std::u16string result;
   if (base::FeatureList::IsEnabled(features::kUseUtf8EncodingForSvgImage)) {
-    *result = base::UTF8ToUTF16(data);
+    result = base::UTF8ToUTF16(data);
   } else {
-    result->assign(reinterpret_cast<const char16_t*>(data.data()),
-                   data.size() / sizeof(char16_t));
+    result.assign(reinterpret_cast<const char16_t*>(data.data()),
+                  data.size() / sizeof(char16_t));
   }
-  TrimAfterNull(result);
+  TrimAfterNull(&result);
+  return result;
 }
 
-// |data_dst| is not used. It's only passed to be consistent with other
-// platforms.
-void ClipboardWin::ReadRTF(ClipboardBuffer buffer,
-                           const DataTransferEndpoint* data_dst,
-                           std::string* result) const {
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+std::string ClipboardWin::ReadRTFInternal(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    HWND owner_window) {
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
   RecordRead(ClipboardFormatMetric::kRtf);
 
-  ReadData(ClipboardFormatType::RtfType(), data_dst, result);
-  TrimAfterNull(result);
+  std::string result =
+      ReadDataInternal(ClipboardFormatType::RtfType(), data_dst, owner_window);
+  std::string encoding;
+  if (base::DetectEncoding(result, &encoding)) {
+    std::string normalized;
+    if (base::ConvertToUtf8AndNormalize(result, encoding, &normalized)) {
+      result = normalized;
+    }
+  }
+
+  TrimAfterNull(&result);
+  return result;
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
 void ClipboardWin::ReadPng(ClipboardBuffer buffer,
-                           const DataTransferEndpoint* data_dst,
+                           const std::optional<DataTransferEndpoint>& data_dst,
                            ReadPngCallback callback) const {
-  RecordRead(ClipboardFormatMetric::kPng);
-  std::vector<uint8_t> data = ReadPngInternal(buffer);
-  // On Windows, PNG and bitmap are separate formats. Read PNG if possible,
-  // otherwise fall back to reading as a bitmap.
-  if (!data.empty()) {
-    std::move(callback).Run(data);
-    return;
-  }
-
-  SkBitmap bitmap = ReadBitmapInternal(buffer);
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
-      base::BindOnce(&clipboard_util::EncodeBitmapToPng, bitmap),
-      std::move(callback));
+  ReadAsync(base::BindOnce(&ClipboardWin::ReadPngInternal, buffer, data_dst),
+            base::BindOnce(
+                [](ReadPngCallback callback, ReadPngResult result) {
+                  if (!result.first.empty()) {
+                    std::move(callback).Run(std::move(result.first));
+                    return;
+                  }
+                  if (result.second.drawsNothing()) {
+                    std::move(callback).Run(std::vector<uint8_t>());
+                    return;
+                  }
+                  base::ThreadPool::PostTaskAndReplyWithResult(
+                      FROM_HERE,
+                      {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+                      base::BindOnce(&clipboard_util::EncodeBitmapToPng,
+                                     std::move(result.second)),
+                      std::move(callback));
+                },
+                std::move(callback)));
 }
 
-// |data_dst| is not used. It's only passed to be consistent with other
-// platforms.
-void ClipboardWin::ReadDataTransferCustomData(
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+std::u16string ClipboardWin::ReadDataTransferCustomDataInternal(
     ClipboardBuffer buffer,
     const std::u16string& type,
-    const DataTransferEndpoint* data_dst,
-    std::u16string* result) const {
+    const std::optional<DataTransferEndpoint>& data_dst,
+    HWND owner_window) {
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
   RecordRead(ClipboardFormatMetric::kCustomData);
 
+  std::u16string result;
   // Acquire the clipboard.
   ScopedClipboard clipboard;
-  if (!clipboard.Acquire(GetClipboardWindow()))
-    return;
+  if (!clipboard.Acquire(owner_window)) {
+    return result;
+  }
 
-  HANDLE hdata = ::GetClipboardData(
+  HANDLE hdata = GetClipboardDataWithLimit(
       ClipboardFormatType::DataTransferCustomType().ToFormatEtc().cfFormat);
-  if (!hdata)
-    return;
+  if (!hdata) {
+    return result;
+  }
 
   base::win::ScopedHGlobal<const uint8_t*> locked_data(hdata);
   if (std::optional<std::u16string> maybe_result =
           ReadCustomDataForType(locked_data, type);
       maybe_result) {
-    *result = std::move(*maybe_result);
+    result = std::move(maybe_result.value());
   }
+  return result;
 }
 
-// |data_dst| is not used. It's only passed to be consistent with other
-// platforms.
-void ClipboardWin::ReadFilenames(ClipboardBuffer buffer,
-                                 const DataTransferEndpoint* data_dst,
-                                 std::vector<ui::FileInfo>* result) const {
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+std::vector<ui::FileInfo> ClipboardWin::ReadFilenamesInternal(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    HWND owner_window) {
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-  DCHECK(result);
   RecordRead(ClipboardFormatMetric::kFilenames);
 
-  result->clear();
-  if (!ReadFilenamesAvailable())
-    return;
+  std::vector<ui::FileInfo> result;
+  if (!ReadFilenamesAvailable()) {
+    return result;
+  }
 
   // Acquire the clipboard.
   ScopedClipboard clipboard;
-  if (!clipboard.Acquire(GetClipboardWindow()))
-    return;
+  if (!clipboard.Acquire(owner_window)) {
+    return result;
+  }
 
-  // TODO(crbug.com/40749279): Refactor similar code in clipboard_utils_win:
-  // clipboard_util::GetFilenames() and reuse rather than duplicate.
-  HANDLE data = ::GetClipboardData(
+  HANDLE data = GetClipboardDataWithLimit(
       ClipboardFormatType::CFHDropType().ToFormatEtc().cfFormat);
   if (data) {
     {
       base::win::ScopedHGlobal<HDROP> hdrop(data);
-      if (!hdrop.data()) {
-        return;
-      }
-
-      const int kMaxFilenameLen = 4096;
-      const unsigned num_files = DragQueryFileW(hdrop.data(), 0xffffffff, 0, 0);
-      for (unsigned int i = 0; i < num_files; ++i) {
-        wchar_t filename[kMaxFilenameLen];
-        if (!DragQueryFileW(hdrop.data(), i, filename, kMaxFilenameLen)) {
-          continue;
-        }
-        base::FilePath path(filename);
-        result->push_back(ui::FileInfo(path, base::FilePath()));
+      for (const auto& filename : clipboard_util::GetFilenames(hdrop.data())) {
+        result.emplace_back(base::FilePath(filename), base::FilePath());
       }
     }
-    return;
+    return result;
   }
 
-  data = ::GetClipboardData(
+  data = GetClipboardDataWithLimit(
       ClipboardFormatType::FilenameType().ToFormatEtc().cfFormat);
   if (data) {
     {
@@ -616,13 +829,13 @@ void ClipboardWin::ReadFilenames(ClipboardBuffer buffer,
       base::win::ScopedHGlobal<wchar_t*> filename(data);
       if (filename.data() && filename.data()[0]) {
         base::FilePath path(filename.data());
-        result->push_back(ui::FileInfo(path, base::FilePath()));
+        result.emplace_back(path, base::FilePath());
       }
     }
-    return;
+    return result;
   }
 
-  data = ::GetClipboardData(
+  data = GetClipboardDataWithLimit(
       ClipboardFormatType::FilenameAType().ToFormatEtc().cfFormat);
   if (data) {
     {
@@ -630,61 +843,70 @@ void ClipboardWin::ReadFilenames(ClipboardBuffer buffer,
       base::win::ScopedHGlobal<char*> filename(data);
       if (filename.data() && filename.data()[0]) {
         base::FilePath path(base::SysNativeMBToWide(filename.data()));
-        result->push_back(ui::FileInfo(path, base::FilePath()));
+        result.emplace_back(path, base::FilePath());
       }
     }
   }
+
+  return result;
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
-void ClipboardWin::ReadBookmark(const DataTransferEndpoint* data_dst,
-                                std::u16string* title,
-                                std::string* url) const {
+void ClipboardWin::ReadBookmark(
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadBookmarkCallback callback) const {
   RecordRead(ClipboardFormatMetric::kBookmark);
-  if (title)
-    title->clear();
 
-  if (url)
-    url->clear();
+  std::u16string title;
+  std::string url;
 
   // Acquire the clipboard.
   ScopedClipboard clipboard;
-  if (!clipboard.Acquire(GetClipboardWindow()))
+  if (!clipboard.Acquire(GetClipboardWindow())) {
+    std::move(callback).Run(std::move(title), GURL(url));
     return;
+  }
 
-  HANDLE data =
-      ::GetClipboardData(ClipboardFormatType::UrlType().ToFormatEtc().cfFormat);
-  if (!data)
+  HANDLE data = GetClipboardDataWithLimit(
+      ClipboardFormatType::UrlType().ToFormatEtc().cfFormat);
+  if (!data) {
+    std::move(callback).Run(std::move(title), GURL(url));
     return;
+  }
 
   std::u16string bookmark(static_cast<const char16_t*>(::GlobalLock(data)),
                           ::GlobalSize(data) / sizeof(char16_t));
   ::GlobalUnlock(data);
   TrimAfterNull(&bookmark);
 
-  *url = base::UTF16ToUTF8(bookmark);
+  url = base::UTF16ToUTF8(bookmark);
+  std::move(callback).Run(std::move(title), GURL(url));
 }
 
-// |data_dst| is not used. It's only passed to be consistent with other
-// platforms.
-void ClipboardWin::ReadData(const ClipboardFormatType& format,
-                            const DataTransferEndpoint* data_dst,
-                            std::string* result) const {
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+std::string ClipboardWin::ReadDataInternal(
+    const ClipboardFormatType& format,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    HWND owner_window) {
   RecordRead(ClipboardFormatMetric::kData);
-  CHECK(result);
+  std::string result;
 
   ScopedClipboard clipboard;
-  if (!clipboard.Acquire(GetClipboardWindow()))
-    return;
+  if (!clipboard.Acquire(owner_window)) {
+    return result;
+  }
 
-  HANDLE data = ::GetClipboardData(format.ToFormatEtc().cfFormat);
-  if (!data)
-    return;
+  HANDLE data = GetClipboardDataWithLimit(format.ToFormatEtc().cfFormat);
+  if (!data) {
+    return result;
+  }
 
-  result->assign(static_cast<const char*>(::GlobalLock(data)),
-                 ::GlobalSize(data));
+  result.assign(static_cast<const char*>(::GlobalLock(data)),
+                ::GlobalSize(data));
   ::GlobalUnlock(data);
+  return result;
 }
 
 void ClipboardWin::WritePortableAndPlatformRepresentations(
@@ -727,9 +949,15 @@ void ClipboardWin::WritePortableAndPlatformRepresentations(
       }
     }
   }
-  // This call must happen after `clipboard`'s destructor so that observers are
-  // notified after the seqno has changed.
-  ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+
+  // When monitoring clipboard from OS, upon clipboard change, the platform
+  // sends WM_CLIPBOARDUPDATE message during which we already notify
+  // the ClipboardMonitor of the clipboard data change.
+  if (!monitoring_clipboard_changes_) {
+    // This call must happen after `clipboard`'s destructor so that observers
+    // are notified after the seqno has changed.
+    ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+  }
 }
 
 void ClipboardWin::WriteText(std::string_view text) {
@@ -857,17 +1085,55 @@ void ClipboardWin::WriteConfidentialDataForPassword() {
       base::span(reinterpret_cast<const uint8_t*>(&value), sizeof(value)));
 }
 
-std::vector<uint8_t> ClipboardWin::ReadPngInternal(
-    ClipboardBuffer buffer) const {
+template <typename Result>
+void ClipboardWin::ReadAsync(
+    base::OnceCallback<Result(HWND)> read_func,
+    base::OnceCallback<void(Result)> reply_func) const {
+  if (!base::FeatureList::IsEnabled(features::kNonBlockingOsClipboardReads)) {
+    Result result =
+        std::move(read_func).Run(/*owner_window=*/GetClipboardWindow());
+    std::move(reply_func).Run(std::move(result));
+    return;
+  }
+  CHECK(worker_task_runner_);
+  worker_task_runner_->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(std::move(read_func), /*owner_window=*/nullptr),
+      std::move(reply_func));
+}
+
+// static
+// |data_dst| is not used, but is kept as it may be used in the future.
+ClipboardWin::ReadPngResult ClipboardWin::ReadPngInternal(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    HWND owner_window) {
+  ReadPngResult result;
+  RecordRead(ClipboardFormatMetric::kPng);
+  result.first = ReadPngTypeDataInternal(buffer, owner_window);
+  // On Windows, PNG and bitmap are separate formats. Read PNG if possible,
+  // otherwise fall back to reading as a bitmap.
+  if (!result.first.empty()) {
+    return result;
+  }
+
+  result.second = ReadBitmapInternal(buffer, owner_window);
+  return result;
+}
+
+// static
+std::vector<uint8_t> ClipboardWin::ReadPngTypeDataInternal(
+    ClipboardBuffer buffer,
+    HWND owner_window) {
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
 
   // Acquire the clipboard.
   ScopedClipboard clipboard;
-  if (!clipboard.Acquire(GetClipboardWindow()))
+  if (!clipboard.Acquire(owner_window)) {
     return std::vector<uint8_t>();
+  }
 
-  HANDLE data =
-      ::GetClipboardData(ClipboardFormatType::PngType().ToFormatEtc().cfFormat);
+  HANDLE data = GetClipboardDataWithLimit(
+      ClipboardFormatType::PngType().ToFormatEtc().cfFormat);
 
   if (!data)
     return std::vector<uint8_t>();
@@ -878,25 +1144,30 @@ std::vector<uint8_t> ClipboardWin::ReadPngInternal(
   return std::vector<uint8_t>(result.begin(), result.end());
 }
 
-SkBitmap ClipboardWin::ReadBitmapInternal(ClipboardBuffer buffer) const {
+// static
+SkBitmap ClipboardWin::ReadBitmapInternal(ClipboardBuffer buffer,
+                                          HWND owner_window) {
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
 
   // Acquire the clipboard.
   ScopedClipboard clipboard;
-  if (!clipboard.Acquire(GetClipboardWindow()))
+  if (!clipboard.Acquire(owner_window)) {
     return SkBitmap();
+  }
 
   // We use a DIB rather than a DDB here since ::GetObject() with the
   // HBITMAP returned from ::GetClipboardData(CF_BITMAP) always reports a color
   // depth of 32bpp.
-  BITMAPINFO* bitmap = static_cast<BITMAPINFO*>(::GetClipboardData(CF_DIB));
+  HANDLE hdata = ::GetClipboardData(CF_DIB);
+  if (!hdata) {
+    return SkBitmap();
+  }
+  base::win::ScopedHGlobal<BITMAPINFO*> locked(hdata);
+  BITMAPINFO* bitmap = locked.data();
   if (!bitmap)
     return SkBitmap();
   int color_table_length = 0;
 
-  // Image is too large, and may cause an allocation failure.
-  // See https://crbug.com/1164680.
-  constexpr size_t kMaxImageSizeBytes = 1 << 27;  // 128 MiB
   size_t image_size_bytes;
   // Estimate the number of bytes per pixel. For images with fewer than one byte
   // pixel we will over-estimate the size. For compressed images we will
@@ -916,8 +1187,9 @@ SkBitmap ClipboardWin::ReadBitmapInternal(ClipboardBuffer buffer) const {
            .AssignIfValid(&image_size_bytes))
     return SkBitmap();
   // If the image size is too big then return an empty image.
-  if (image_size_bytes > kMaxImageSizeBytes)
+  if (image_size_bytes > kMaxClipboardSize.InBytes()) {
     return SkBitmap();
+  }
 
   // For more information on BITMAPINFOHEADER and biBitCount definition,
   // see https://docs.microsoft.com/en-us/windows/win32/wmdm/-bitmapinfoheader
@@ -937,7 +1209,8 @@ SkBitmap ClipboardWin::ReadBitmapInternal(ClipboardBuffer buffer) const {
     case 24:
       break;
     default:
-      NOTREACHED();
+      // Return an empty image for unsupported bit depths.
+      return SkBitmap();
   }
   const void* bitmap_bits = reinterpret_cast<const char*>(bitmap) +
                             bitmap->bmiHeader.biSize +
@@ -998,6 +1271,16 @@ void ClipboardWin::WriteToClipboard(ClipboardFormatType format, HANDLE handle) {
               static_cast<unsigned long>(ERROR_CLIPBOARD_NOT_OPEN));
     ::GlobalFree(handle);
   }
+}
+
+void ClipboardWin::StartNotifying() {
+  ::AddClipboardFormatListener(GetClipboardWindow());
+  monitoring_clipboard_changes_ = true;
+}
+
+void ClipboardWin::StopNotifying() {
+  ::RemoveClipboardFormatListener(GetClipboardWindow());
+  monitoring_clipboard_changes_ = false;
 }
 
 HWND ClipboardWin::GetClipboardWindow() const {

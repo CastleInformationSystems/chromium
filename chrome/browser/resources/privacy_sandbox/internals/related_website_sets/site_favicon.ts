@@ -50,9 +50,9 @@ export class SiteFaviconElement extends CrLitElement {
     };
   }
 
-  domain: string = '';
-  url: string = '';
-  protected showDownloadedIcon_: boolean = false;
+  accessor domain: string = '';
+  accessor url: string = '';
+  protected accessor showDownloadedIcon_: boolean = false;
   private faviconDownloadTimeout_: number|null = null;
 
   override disconnectedCallback() {
@@ -80,18 +80,16 @@ export class SiteFaviconElement extends CrLitElement {
     return getFaviconForPageURL(url, false);
   }
 
-  protected onLoadSuccess_() {
+  protected onLoad_() {
     this.showDownloadedIcon_ = true;
     this.faviconDownloadTimeout_ && clearTimeout(this.faviconDownloadTimeout_);
     this.faviconDownloadTimeout_ = null;
-    this.dispatchEvent(new CustomEvent(
-        'site-favicon-loaded', {bubbles: true, composed: true}));
+    this.fire('site-favicon-loaded');
   }
 
   protected onLoadError_() {
     this.showDownloadedIcon_ = false;
-    this.dispatchEvent(
-        new CustomEvent('site-favicon-error', {bubbles: true, composed: true}));
+    this.fire('site-favicon-error');
   }
 
   protected onUrlChanged_() {

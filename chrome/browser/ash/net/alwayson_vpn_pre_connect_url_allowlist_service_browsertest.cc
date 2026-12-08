@@ -15,7 +15,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chromeos/ash/components/dbus/shill/shill_service_client.h"
 #include "chromeos/ash/components/network/network_handler_test_helper.h"
@@ -110,7 +109,7 @@ class AlwaysOnVpnPreConnectUrlAllowlistServiceTest
         ash::NetworkHandler::Get()->network_state_handler()->DefaultNetwork();
     EXPECT_NE(network->GetNetworkTechnologyType(),
               ash::NetworkState::NetworkTechnologyType::kVPN);
-    base::Value::List list;
+    base::ListValue list;
     list.Append(kTestUrl);
     browser()->profile()->GetPrefs()->SetList(
         policy::policy_prefs::kAlwaysOnVpnPreConnectUrlAllowlist,
@@ -186,7 +185,7 @@ IN_PROC_BROWSER_TEST_F(AlwaysOnVpnPreConnectUrlAllowlistServiceTest,
   EXPECT_TRUE(IsPreConnectListEnforced());
 
   // Create and set an empty list.
-  base::Value::List list;
+  base::ListValue list;
   browser()->profile()->GetPrefs()->SetList(
       policy::policy_prefs::kAlwaysOnVpnPreConnectUrlAllowlist, list.Clone());
   EXPECT_FALSE(IsPreConnectListEnforced());

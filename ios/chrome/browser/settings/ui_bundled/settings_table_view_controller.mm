@@ -21,13 +21,13 @@
 #import "components/feature_engagement/public/feature_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/keyed_service/core/service_access_type.h"
+#import "components/omnibox/browser/omnibox_pref_names.h"
 #import "components/password_manager/core/browser/manage_passwords_referrer.h"
 #import "components/password_manager/core/browser/ui/password_check_referrer.h"
 #import "components/password_manager/core/common/password_manager_pref_names.h"
 #import "components/prefs/ios/pref_observer_bridge.h"
 #import "components/prefs/pref_member.h"
 #import "components/prefs/pref_service.h"
-#import "components/regional_capabilities/regional_capabilities_service.h"
 #import "components/safe_browsing/core/common/features.h"
 #import "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #import "components/search_engines/search_engines_pref_names.h"
@@ -40,9 +40,11 @@
 #import "components/strings/grit/components_strings.h"
 #import "components/sync/service/sync_service.h"
 #import "components/sync/service/sync_user_settings.h"
-#import "ios/chrome/app/application_delegate/app_state.h"
-#import "ios/chrome/app/profile/profile_state.h"
+#import "ios/chrome/browser/authentication/ui_bundled/authentication_constants.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_account_item.h"
+#import "ios/chrome/browser/authentication/ui_bundled/change_profile/change_profile_settings_continuation.h"
+#import "ios/chrome/browser/authentication/ui_bundled/continuation.h"
+#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin_presenter.h"
 #import "ios/chrome/browser/bubble/ui_bundled/bubble_constants.h"
@@ -50,10 +52,14 @@
 #import "ios/chrome/browser/commerce/model/push_notification/push_notification_feature.h"
 #import "ios/chrome/browser/content_notification/model/content_notification_util.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
+#import "ios/chrome/browser/discover_feed/model/discover_feed_visibility_browser_agent.h"
+#import "ios/chrome/browser/discover_feed/model/discover_feed_visibility_observer.h"
+#import "ios/chrome/browser/discover_feed/model/feed_constants.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
+#import "ios/chrome/browser/jatter/settings/jatter_ai_settings_table_view_controller.h"
 #import "ios/chrome/browser/language/model/language_model_manager_factory.h"
 #import "ios/chrome/browser/net/model/crurl.h"
-#import "ios/chrome/browser/ntp/model/new_tab_page_util.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_password_check_manager.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_password_check_manager_factory.h"
@@ -63,28 +69,30 @@
 #import "ios/chrome/browser/photos/model/photos_service_factory.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_client_id.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_settings_util.h"
-#import "ios/chrome/browser/regional_capabilities/model/regional_capabilities_service_factory.h"
+#import "ios/chrome/browser/safari_data_import/model/features.h"
+#import "ios/chrome/browser/safari_data_import/public/safari_data_import_entry_point.h"
+#import "ios/chrome/browser/safari_data_import/public/safari_data_import_ui_handler.h"
 #import "ios/chrome/browser/search_engines/model/search_engine_observer_bridge.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/settings/model/sync/utils/identity_error_util.h"
-#import "ios/chrome/browser/settings/model/sync/utils/sync_state.h"
 #import "ios/chrome/browser/settings/model/sync/utils/sync_util.h"
 #import "ios/chrome/browser/settings/ui_bundled/about_chrome_table_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/address_bar_preference/address_bar_preference_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_credit_card_table_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_profile_table_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/bandwidth/bandwidth_management_table_view_controller.h"
-#import "ios/chrome/browser/settings/ui_bundled/cells/account_sign_in_item.h"
+#import "ios/chrome/browser/settings/ui_bundled/button_catalog_view_controller.h"
+#import "ios/chrome/browser/settings/ui_bundled/bwg/coordinator/gemini_settings_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/enhanced_safe_browsing_inline_promo_item.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/settings_check_item.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/settings_image_detail_text_item.h"
+#import "ios/chrome/browser/settings/ui_bundled/content_settings/content_settings_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/content_settings/content_settings_table_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/default_browser/default_browser_settings_table_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/downloads/downloads_settings_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/downloads/downloads_settings_coordinator_delegate.h"
 #import "ios/chrome/browser/settings/ui_bundled/elements/enterprise_info_popover_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/google_services/google_services_settings_coordinator.h"
-#import "ios/chrome/browser/settings/ui_bundled/google_services/manage_accounts/manage_accounts_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/google_services/manage_sync_settings_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/language/language_settings_mediator.h"
 #import "ios/chrome/browser/settings/ui_bundled/language/language_settings_table_view_controller.h"
@@ -101,7 +109,6 @@
 #import "ios/chrome/browser/settings/ui_bundled/table_cell_catalog_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/tabs/tabs_settings_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/voice_search_table_view_controller.h"
-#import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_backed_boolean.h"
@@ -111,21 +118,20 @@
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/profile_manager_ios.h"
 #import "ios/chrome/browser/shared/model/utils/first_run_util.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
+#import "ios/chrome/browser/shared/public/commands/picture_in_picture_commands.h"
 #import "ios/chrome/browser/shared/public/commands/popup_menu_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
 #import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/features/system_flags.h"
-#import "ios/chrome/browser/shared/ui/symbols/buildflags.h"
+#import "ios/chrome/browser/shared/ui/buildflags.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_detail_icon_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_image_item.h"
-#import "ios/chrome/browser/shared/ui/table_view/cells/table_view_info_button_cell.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_info_button_item.h"
-#import "ios/chrome/browser/shared/ui/table_view/cells/table_view_switch_cell.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_switch_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/table_view_model.h"
@@ -133,15 +139,14 @@
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
+#import "ios/chrome/browser/signin/model/avatar/avatar_provider.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
-#import "ios/chrome/browser/signin/model/chrome_account_manager_service_observer_bridge.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
 #import "ios/chrome/browser/sync/model/enterprise_utils.h"
 #import "ios/chrome/browser/sync/model/sync_observer_bridge.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
-#import "ios/chrome/browser/tabs/model/inactive_tabs/features.h"
 #import "ios/chrome/browser/upgrade/model/upgrade_utils.h"
 #import "ios/chrome/browser/voice/model/speech_input_locale_config.h"
 #import "ios/chrome/browser/voice/model/voice_search_prefs.h"
@@ -162,15 +167,24 @@ const NSInteger kMaxShowCountNewIPHBadge = 3;
 const base::TimeDelta kFreshInstallTimeDelta = base::Days(1);
 
 #if BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
-NSString* kDevViewSourceKey = @"DevViewSource";
+NSString* const kDevViewSourceKey = @"DevViewSource";
 #endif  // BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
 
 // Returns the branded version of the Google Services symbol.
 UIImage* GetBrandedGoogleServicesSymbol() {
-#if BUILDFLAG(IOS_USE_BRANDED_SYMBOLS)
+#if BUILDFLAG(IOS_USE_BRANDED_ASSETS)
   return CustomSettingsRootMulticolorSymbol(kGoogleIconSymbol);
 #else
-  return DefaultSettingsRootSymbol(@"gearshape.2");
+  return DefaultSettingsRootSymbol(kGearshape2Symbol);
+#endif
+}
+
+// Returns the branded version of the Gemini symbol.
+UIImage* GetBrandedGeminiSymbol() {
+#if BUILDFLAG(IOS_USE_BRANDED_ASSETS)
+  return CustomSettingsRootSymbol(kGeminiBrandedLogoSymbol);
+#else
+  return DefaultSettingsRootSymbol(kGeminiNonBrandedLogoSymbol);
 #endif
 }
 
@@ -191,8 +205,11 @@ struct EnhancedSafeBrowsingActivePromoData
 #pragma mark - SettingsTableViewController
 
 @interface SettingsTableViewController () <
+    AddressBarPreferenceCoordinatorDelegate,
     BooleanObserver,
-    ChromeAccountManagerServiceObserver,
+    GeminiSettingsCoordinatorDelegate,
+    ContentSettingsCoordinatorDelegate,
+    DiscoverFeedVisibilityObserver,
     DownloadsSettingsCoordinatorDelegate,
     EnhancedSafeBrowsingInlinePromoDelegate,
     GoogleServicesSettingsCoordinatorDelegate,
@@ -205,9 +222,11 @@ struct EnhancedSafeBrowsingActivePromoData
     PrefObserverDelegate,
     NotificationsCoordinatorDelegate,
     PrivacyCoordinatorDelegate,
+    SafariDataImportUIHandler,
     SafetyCheckCoordinatorDelegate,
     SearchEngineObserving,
-    SyncObserverModelBridge> {
+    SyncObserverModelBridge,
+    TabsSettingsCoordinatorDelegate> {
   // The browser where the settings are being displayed.
   raw_ptr<Browser> _browser;
   // The profile for `_browser`. Never off the record.
@@ -226,21 +245,21 @@ struct EnhancedSafeBrowsingActivePromoData
   BOOL _hasRecordedSigninImpression;
   // PrefBackedBoolean for ShowMemoryDebugTools switch.
   PrefBackedBoolean* _showMemoryDebugToolsEnabled;
-  // PrefBackedBoolean for ArticlesForYou switch.
-  PrefBackedBoolean* _articlesEnabled;
   // Preference value for the "Allow Chrome Sign-in" feature.
   PrefBackedBoolean* _allowChromeSigninPreference;
-  // PrefBackedBoolean for ArticlesForYou switch enabling.
-  PrefBackedBoolean* _contentSuggestionPolicyEnabled;
-  // PrefBackedBoolean that overrides ArticlesForYou switch for supervised
-  // users.
-  PrefBackedBoolean* _contentSuggestionForSupervisedUsersEnabled;
   // PrefBackedBoolean for BottomOmnibox switch.
   PrefBackedBoolean* _bottomOmniboxEnabled;
   // The item related to the switch for the show suggestions setting.
   TableViewSwitchItem* _showMemoryDebugToolsItem;
   // The item related to the safety check.
   SettingsCheckItem* _safetyCheckItem;
+  SigninCoordinator* _signinAndHistorySyncCoordinator;
+
+  // Gemini settings coordinator.
+  GeminiSettingsCoordinator* _geminiSettingsCoordinator;
+
+  // Content settings coordinator.
+  ContentSettingsCoordinator* _contentSettingsCoordinator;
 
   GoogleServicesSettingsCoordinator* _googleServicesSettingsCoordinator;
   ManageSyncSettingsCoordinator* _manageSyncSettingsCoordinator;
@@ -257,18 +276,18 @@ struct EnhancedSafeBrowsingActivePromoData
   // Passwords coordinator.
   PasswordsCoordinator* _passwordsCoordinator;
 
-  // Accounts coordinator.
-  ManageAccountsCoordinator* _manageAccountsCoordinator;
-
   // Feature engagement tracker for the signin IPH.
-  raw_ptr<feature_engagement::Tracker> _featureEngagementTracker;
+  raw_ptr<feature_engagement::Tracker>
+      _featureEngagementTracker;
   // Presenter for the signin IPH.
   BubbleViewControllerPresenter* _bubblePresenter;
 
-  // Identity object and observer used for Account Item refresh.
+  // Discover feed visibility browser agent.
+  raw_ptr<DiscoverFeedVisibilityBrowserAgent>
+      _discoverFeedVisibilityBrowserAgent;
+
+  // Identity object.
   id<SystemIdentity> _identity;
-  std::unique_ptr<ChromeAccountManagerServiceObserverBridge>
-      _accountManagerServiceObserver;
 
   // PrefMember for voice locale code.
   StringPrefMember _voiceLocaleCode;
@@ -289,9 +308,13 @@ struct EnhancedSafeBrowsingActivePromoData
   TableViewDetailIconItem* _autoFillCreditCardDetailItem;
   TableViewDetailIconItem* _notificationsItem;
   TableViewDetailIconItem* _defaultBrowserCellItem;
+  TableViewDetailIconItem* _BWGDetailItem;
 
   // Whether Settings have been dismissed.
   BOOL _settingsAreDismissed;
+
+  // Whether Gemini user consented.
+  BOOL _geminiUserConsented;
 
   // Tabs settings coordinator.
   TabsSettingsCoordinator* _tabsCoordinator;
@@ -313,9 +336,6 @@ struct EnhancedSafeBrowsingActivePromoData
 // dot.
 @property(nonatomic, assign) BOOL showingDefaultBrowserNotificationDot;
 
-// YES if the sign-in is in progress.
-@property(nonatomic, assign) BOOL isSigninInProgress;
-
 // Account manager service to retrieve Chrome identities.
 @property(nonatomic, assign) ChromeAccountManagerService* accountManagerService;
 
@@ -334,8 +354,8 @@ struct EnhancedSafeBrowsingActivePromoData
 
 - (instancetype)initWithBrowser:(Browser*)browser
        hasDefaultBrowserBlueDot:(BOOL)hasDefaultBrowserBlueDot {
-  DCHECK(browser);
-  DCHECK(!browser->GetProfile()->IsOffTheRecord());
+  CHECK(browser, base::NotFatalUntil::M151);
+  CHECK_EQ(browser->type(), Browser::Type::kRegular, base::NotFatalUntil::M151);
 
   self = [super initWithStyle:ChromeTableViewStyle()];
   if (self) {
@@ -351,7 +371,7 @@ struct EnhancedSafeBrowsingActivePromoData
         ChromeAccountManagerServiceFactory::GetForProfile(_profile);
     // It is expected that `identityManager` should never be nil except in
     // tests. In that case, the tests should be fixed.
-    DCHECK(identityManager);
+    CHECK(identityManager, base::NotFatalUntil::M151);
     _identityObserverBridge.reset(
         new signin::IdentityManagerObserverBridge(identityManager, self));
     syncer::SyncService* syncService =
@@ -367,13 +387,13 @@ struct EnhancedSafeBrowsingActivePromoData
     AuthenticationService* authService =
         AuthenticationServiceFactory::GetForProfile(_profile);
     _identity = authService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
-    _accountManagerServiceObserver.reset(
-        new ChromeAccountManagerServiceObserverBridge(self,
-                                                      _accountManagerService));
+
     _featureEngagementTracker =
         feature_engagement::TrackerFactory::GetForProfile(_profile);
 
     PrefService* prefService = _profile->GetPrefs();
+
+    _geminiUserConsented = prefService->GetBoolean(prefs::kIOSBwgConsent);
 
     _passwordCheckManager =
         IOSChromePasswordCheckManagerFactory::GetForProfile(_profile);
@@ -385,26 +405,14 @@ struct EnhancedSafeBrowsingActivePromoData
                                               prefName:prefs::kSigninAllowed];
     _allowChromeSigninPreference.observer = self;
 
-    _articlesEnabled = [[PrefBackedBoolean alloc]
-        initWithPrefService:prefService
-                   prefName:prefs::kArticlesForYouEnabled];
-    [_articlesEnabled setObserver:self];
-
-    _bottomOmniboxEnabled =
-        [[PrefBackedBoolean alloc] initWithPrefService:localState
-                                              prefName:prefs::kBottomOmnibox];
+    _bottomOmniboxEnabled = [[PrefBackedBoolean alloc]
+        initWithPrefService:localState
+                   prefName:omnibox::kIsOmniboxInBottomPosition];
     [_bottomOmniboxEnabled setObserver:self];
 
-    _contentSuggestionPolicyEnabled = [[PrefBackedBoolean alloc]
-        initWithPrefService:prefService
-                   prefName:prefs::kNTPContentSuggestionsEnabled];
-    [_contentSuggestionPolicyEnabled setObserver:self];
-
-    _contentSuggestionForSupervisedUsersEnabled = [[PrefBackedBoolean alloc]
-        initWithPrefService:prefService
-                   prefName:prefs::
-                                kNTPContentSuggestionsForSupervisedUserEnabled];
-    [_contentSuggestionForSupervisedUsersEnabled setObserver:self];
+    _discoverFeedVisibilityBrowserAgent =
+        DiscoverFeedVisibilityBrowserAgent::FromBrowser(browser);
+    _discoverFeedVisibilityBrowserAgent->AddObserver(self);
 
     _voiceLocaleCode.Init(prefs::kVoiceSearchLocale, prefService);
 
@@ -430,16 +438,12 @@ struct EnhancedSafeBrowsingActivePromoData
         [[NotificationsSettingsObserver alloc] initWithPrefService:prefService
                                                         localState:localState];
     _notificationsObserver.delegate = self;
-
-    // TODO(crbug.com/41344225): -loadModel should not be called from
-    // initializer. A possible fix is to move this call to -viewDidLoad.
-    [self loadModel];
   }
   return self;
 }
 
 - (void)dealloc {
-  DCHECK(_settingsAreDismissed)
+  CHECK(_settingsAreDismissed, base::NotFatalUntil::M151)
       << "-settingsWillBeDismissed must be called before -dealloc";
 }
 
@@ -447,6 +451,9 @@ struct EnhancedSafeBrowsingActivePromoData
 
 - (void)viewDidLoad {
   [super viewDidLoad];
+  if (_settingsAreDismissed) {
+    return;
+  }
 
   self.tableView.accessibilityIdentifier = kSettingsTableViewId;
 
@@ -457,10 +464,16 @@ struct EnhancedSafeBrowsingActivePromoData
 
   self.navigationItem.largeTitleDisplayMode =
       UINavigationItemLargeTitleDisplayModeAlways;
+
+  [self loadModel];
 }
 
-- (void)viewWillAppear:(BOOL)animated {
-  [super viewWillAppear:animated];
+- (void)viewIsAppearing:(BOOL)animated {
+  [super viewIsAppearing:animated];
+  if (_settingsAreDismissed) {
+    return;
+  }
+
   // Update the `_safetyCheckItem` icon when returning to this view controller.
   [self updateSafetyCheckItemTrailingIcon];
   if (IsBottomOmniboxAvailable()) {
@@ -468,10 +481,22 @@ struct EnhancedSafeBrowsingActivePromoData
     // time it's shown.
     [self updateAddressBarNewIPHBadge];
   }
+
+  // Update the BWG new IPH badge here as it depends on the number of times it's
+  // shown.
+  if (IsPageActionMenuEnabled() && _geminiUserConsented) {
+    [self updateBWGNewIPHBadge];
+  }
+
+  [self updateNotificationsDetailText];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
+  if (_settingsAreDismissed) {
+    return;
+  }
+
   [self maybeShowSigninIPH];
 }
 
@@ -514,12 +539,14 @@ struct EnhancedSafeBrowsingActivePromoData
 
   // Advanced Section
   [model addSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
-  if ([self shouldShowNotificationsSettings]) {
-    _notificationsItem = [self notificationsItem];
-    [self updateNotificationsDetailText];
-    [model addItem:_notificationsItem
+
+  if (IsPageActionMenuEnabled() && _geminiUserConsented) {
+    [model addItem:[self BWGSettingsDetailItem]
         toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
   }
+  _notificationsItem = [self notificationsItem];
+  [model addItem:_notificationsItem
+      toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
   [model addItem:[self voiceSearchDetailItem]
       toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
   [model addItem:[self safetyCheckDetailItem]
@@ -527,63 +554,44 @@ struct EnhancedSafeBrowsingActivePromoData
   [model addItem:[self privacyDetailItem]
       toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
 
-  // Feed is disabled in safe mode.
-  SceneState* sceneState = _browser->GetSceneState();
-  BOOL isSafeMode = [sceneState.profileState.appState resumingFromSafeMode];
-  TemplateURLService* templateURLService =
-      ios::TemplateURLServiceFactory::GetForProfile(_profile);
-  regional_capabilities::RegionalCapabilitiesService* regionalCapabilities =
-      ios::RegionalCapabilitiesServiceFactory::GetForProfile(_profile);
-
-  if (!IsFeedAblationEnabled() && !isSafeMode &&
-      IsContentSuggestionsForSupervisedUserEnabled(_profile->GetPrefs()) &&
-      !ShouldHideFeedWithSearchChoice(templateURLService,
-                                      regionalCapabilities)) {
-    if ([_contentSuggestionPolicyEnabled value]) {
+  DiscoverFeedEligibility discoverFeedEligiblity =
+      _discoverFeedVisibilityBrowserAgent->GetEligibility();
+  switch (discoverFeedEligiblity) {
+    case DiscoverFeedEligibility::kEligible:
       [model addItem:self.feedSettingsItem
           toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
-
-    } else {
+      break;
+    case DiscoverFeedEligibility::kDisabledByEnterprisePolicy:
       [model addItem:self.managedFeedSettingsItem
           toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
-    }
+      break;
+    case DiscoverFeedEligibility::kIneligibleReasonUnknown:
+      break;
   }
 
   PhotosService* photosService = PhotosServiceFactory::GetForProfile(_profile);
   bool shouldShowDownloadsSettings =
       (photosService && photosService->IsSupported()) ||
       IsDownloadAutoDeletionFeatureEnabled();
-  if (IsInactiveTabsAvailable()) {
-    [model addItem:[self tabsSettingsDetailItem]
-        toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
+  [model addItem:[self tabsSettingsDetailItem]
+      toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
 
-    // Info Section
-    [model addSectionWithIdentifier:SettingsSectionIdentifierInfo];
-    [model addItem:[self languageSettingsDetailItem]
+  // Info Section
+  [model addSectionWithIdentifier:SettingsSectionIdentifierInfo];
+  [model addItem:[self languageSettingsDetailItem]
+      toSectionWithIdentifier:SettingsSectionIdentifierInfo];
+  [model addItem:[self contentSettingsDetailItem]
+      toSectionWithIdentifier:SettingsSectionIdentifierInfo];
+  if (shouldShowDownloadsSettings) {
+    [model addItem:[self downloadsSettingsDetailItem]
         toSectionWithIdentifier:SettingsSectionIdentifierInfo];
-    [model addItem:[self contentSettingsDetailItem]
-        toSectionWithIdentifier:SettingsSectionIdentifierInfo];
-    if (shouldShowDownloadsSettings) {
-      [model addItem:[self downloadsSettingsDetailItem]
-          toSectionWithIdentifier:SettingsSectionIdentifierInfo];
-    }
-    [model addItem:[self bandwidthManagementDetailItem]
-        toSectionWithIdentifier:SettingsSectionIdentifierInfo];
-  } else {
-    [model addItem:[self languageSettingsDetailItem]
-        toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
-    [model addItem:[self contentSettingsDetailItem]
-        toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
-    if (shouldShowDownloadsSettings) {
-      [model addItem:[self downloadsSettingsDetailItem]
-          toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
-    }
-    [model addItem:[self bandwidthManagementDetailItem]
-        toSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
-
-    // Info Section
-    [model addSectionWithIdentifier:SettingsSectionIdentifierInfo];
   }
+  if (ShouldShowSafariDataImportEntryPoint(_profile->GetPrefs())) {
+    [model addItem:[self safariDataImportSettingsDetailItem]
+        toSectionWithIdentifier:SettingsSectionIdentifierInfo];
+  }
+  [model addItem:[self bandwidthManagementDetailItem]
+      toSectionWithIdentifier:SettingsSectionIdentifierInfo];
   [model addItem:[self aboutChromeDetailItem]
       toSectionWithIdentifier:SettingsSectionIdentifierInfo];
 
@@ -601,9 +609,14 @@ struct EnhancedSafeBrowsingActivePromoData
 #if BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
   [model addItem:[self viewSourceSwitchItem]
       toSectionWithIdentifier:SettingsSectionIdentifierDebug];
-  [model addItem:[self tableViewCatalogDetailItem]
-      toSectionWithIdentifier:SettingsSectionIdentifierDebug];
 #endif  // BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
+
+  if (experimental_flags::ShouldShowCatalogItems()) {
+    [model addItem:[self tableViewCatalogDetailItem]
+        toSectionWithIdentifier:SettingsSectionIdentifierDebug];
+    [model addItem:[self buttonCatalogDetailItem]
+        toSectionWithIdentifier:SettingsSectionIdentifierDebug];
+  }
 }
 
 - (void)updateSigninSection {
@@ -657,8 +670,7 @@ struct EnhancedSafeBrowsingActivePromoData
       _hasRecordedSigninImpression = YES;
     }
 
-    // The user is signed-in and syncing, exit early since the promo is not
-    // required.
+    // The user is signed-in, exit early since the promo is not required.
     return;
   }
 
@@ -680,6 +692,8 @@ struct EnhancedSafeBrowsingActivePromoData
 
   // Google Services item.
   [model addItem:[self googleServicesCellItem]
+      toSectionWithIdentifier:SettingsSectionIdentifierAccount];
+  [model addItem:[self jatterAiCellItem]
       toSectionWithIdentifier:SettingsSectionIdentifierAccount];
 }
 
@@ -713,13 +727,19 @@ struct EnhancedSafeBrowsingActivePromoData
 #pragma mark - Model Items
 
 - (TableViewItem*)accountSignInItem {
-  AccountSignInItem* signInTextItem =
-      [[AccountSignInItem alloc] initWithType:SettingsItemTypeSignInButton];
+  SettingsImageDetailTextItem* signInTextItem =
+      [[SettingsImageDetailTextItem alloc]
+          initWithType:SettingsItemTypeSignInButton];
   signInTextItem.accessibilityIdentifier = kSettingsSignInCellId;
-  // TODO(crbug.com/40064662): Make detailText private when the feature is
-  // launched.
+  signInTextItem.accessibilityTraits |= UIAccessibilityTraitButton;
+  signInTextItem.text =
+      l10n_util::GetNSString(IDS_IOS_SIGNIN_PROMO_SIGNIN_WITH_UNO);
   signInTextItem.detailText =
       l10n_util::GetNSString(IDS_IOS_IDENTITY_DISC_SIGN_IN_PROMO_LABEL);
+  signInTextItem.image = DefaultSymbolTemplateWithPointSize(
+      kPersonCropCircleSymbol, kAccountProfilePhotoDimension);
+  signInTextItem.imageViewTintColor = [UIColor colorNamed:kBlue600Color];
+
   return signInTextItem;
 }
 
@@ -734,7 +754,8 @@ struct EnhancedSafeBrowsingActivePromoData
                 accessibilityHint:
                     l10n_util::GetNSString(
                         IDS_IOS_TOGGLE_SETTING_MANAGED_ACCESSIBILITY_HINT)
-          accessibilityIdentifier:kSettingsSignInDisabledCellId];
+          accessibilityIdentifier:kSettingsSignInDisabledCellId
+                         selector:@selector(didTapSigninDisabledInfoButton:)];
   signinDisabledItem.textColor = [UIColor colorNamed:kTextSecondaryColor];
   return signinDisabledItem;
 }
@@ -747,6 +768,15 @@ struct EnhancedSafeBrowsingActivePromoData
                            symbol:GetBrandedGoogleServicesSymbol()
             symbolBackgroundColor:nil
           accessibilityIdentifier:kSettingsGoogleServicesCellId];
+}
+
+- (TableViewItem*)jatterAiCellItem {
+  return [self detailItemWithType:SettingsItemTypeJatterAi
+                             text:@"Jatter AI"
+                       detailText:nil
+                           symbol:[UIImage imageNamed:@"jatter_mascot_settings_24dp"]
+            symbolBackgroundColor:nil
+          accessibilityIdentifier:@"kSettingsJatterAiCellId"];
 }
 
 - (TableViewItem*)defaultBrowserCellItem {
@@ -762,8 +792,6 @@ struct EnhancedSafeBrowsingActivePromoData
   _defaultBrowserCellItem.iconBackgroundColor =
       [UIColor colorNamed:kPurple500Color];
   _defaultBrowserCellItem.iconTintColor = UIColor.whiteColor;
-  _defaultBrowserCellItem.iconCornerRadius =
-      kColorfulBackgroundSymbolCornerRadius;
 
   [self updateDefaultBrowserSettingsBlueDot];
 
@@ -824,7 +852,8 @@ struct EnhancedSafeBrowsingActivePromoData
                 accessibilityHint:
                     l10n_util::GetNSString(
                         IDS_IOS_TOGGLE_SETTING_MANAGED_ACCESSIBILITY_HINT)
-          accessibilityIdentifier:kSettingsManagedSearchEngineCellId];
+          accessibilityIdentifier:kSettingsManagedSearchEngineCellId
+                         selector:@selector(didTapManagedUIInfoButton:)];
 
   return _managedSearchEngineItem;
 }
@@ -924,8 +953,6 @@ struct EnhancedSafeBrowsingActivePromoData
   _safetyCheckItem.leadingIconBackgroundColor =
       [UIColor colorNamed:kBlue500Color];
   _safetyCheckItem.leadingIconTintColor = UIColor.whiteColor;
-  _safetyCheckItem.leadingIconCornerRadius =
-      kColorfulBackgroundSymbolCornerRadius;
   _safetyCheckItem.accessibilityIdentifier = kSettingsSafetyCheckCellId;
   // Check if an issue state should be shown for updates.
   if (!IsAppUpToDate() && PreviousSafetyCheckIssueFound()) {
@@ -967,7 +994,9 @@ struct EnhancedSafeBrowsingActivePromoData
                              symbol:DefaultSettingsRootSymbol(kDiscoverSymbol)
               symbolBackgroundColor:[UIColor colorNamed:kOrange500Color]
             accessibilityIdentifier:kSettingsArticleSuggestionsCellId];
-    _feedSettingsItem.on = [_articlesEnabled value];
+    _feedSettingsItem.on = _discoverFeedVisibilityBrowserAgent->IsEnabled();
+    _feedSettingsItem.target = self;
+    _feedSettingsItem.selector = @selector(articlesForYouSwitchToggled:);
   }
   return _feedSettingsItem;
 }
@@ -983,7 +1012,8 @@ struct EnhancedSafeBrowsingActivePromoData
                   accessibilityHint:
                       l10n_util::GetNSString(
                           IDS_IOS_TOGGLE_SETTING_MANAGED_ACCESSIBILITY_HINT)
-            accessibilityIdentifier:kSettingsArticleSuggestionsCellId];
+            accessibilityIdentifier:kSettingsArticleSuggestionsCellId
+                           selector:@selector(didTapManagedUIInfoButton:)];
   }
 
   return _managedFeedSettingsItem;
@@ -1020,10 +1050,22 @@ struct EnhancedSafeBrowsingActivePromoData
           accessibilityIdentifier:kSettingsDownloadsSettingsCellId];
 }
 
+- (TableViewItem*)safariDataImportSettingsDetailItem {
+  return [self
+           detailItemWithType:SettingsItemTypeSafariDataImport
+                         text:l10n_util::GetNSString(
+                                  IDS_IOS_SETTINGS_SAFARI_IMPORT_TITLE)
+                   detailText:nil
+                       symbol:DefaultSettingsRootSymbol(kSaveImageActionSymbol)
+        symbolBackgroundColor:[UIColor colorNamed:kGrey400Color]
+      accessibilityIdentifier:kSettingsSafariDataImportSettingsCellId];
+}
+
 - (TableViewItem*)tabsSettingsDetailItem {
+  NSString* title =
+      l10n_util::GetNSString(IDS_IOS_TABS_AND_TAB_GROUPS_MANAGEMENT_SETTINGS);
   return [self detailItemWithType:SettingsItemTypeTabs
-                             text:l10n_util::GetNSString(
-                                      IDS_IOS_TABS_MANAGEMENT_SETTINGS)
+                             text:title
                        detailText:nil
                            symbol:DefaultSettingsRootSymbol(kTabsSymbol)
             symbolBackgroundColor:[UIColor colorNamed:kOrange500Color]
@@ -1057,7 +1099,8 @@ struct EnhancedSafeBrowsingActivePromoData
             symbolBackgroundColor:[UIColor colorNamed:kGrey400Color]
           accessibilityIdentifier:nil];
   showMemoryDebugSwitchItem.on = [_showMemoryDebugToolsEnabled value];
-
+  showMemoryDebugSwitchItem.target = self;
+  showMemoryDebugSwitchItem.selector = @selector(memorySwitchToggled:);
   return showMemoryDebugSwitchItem;
 }
 
@@ -1067,6 +1110,19 @@ struct EnhancedSafeBrowsingActivePromoData
           initWithType:SettingsItemTypeESBPromo];
   item.delegate = self;
   return item;
+}
+
+- (TableViewItem*)BWGSettingsDetailItem {
+  UIImage* geminiLogo = [self createGeminiLogo];
+  _BWGDetailItem = [self
+           detailItemWithType:SettingsItemTypeBWGSettings
+                         text:l10n_util::GetNSString(IDS_IOS_BWG_SETTINGS_TITLE)
+                   detailText:nil
+                       symbol:geminiLogo
+        symbolBackgroundColor:nil
+      accessibilityIdentifier:kSettingsBWGSettingsCellId];
+
+  return _BWGDetailItem;
 }
 
 #if BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
@@ -1083,8 +1139,12 @@ struct EnhancedSafeBrowsingActivePromoData
 
   NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
   viewSourceItem.on = [defaults boolForKey:kDevViewSourceKey];
+  viewSourceItem.target = self;
+  viewSourceItem.selector = @selector(viewSourceSwitchToggled:);
   return viewSourceItem;
 }
+
+#endif  // BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
 
 - (TableViewDetailIconItem*)tableViewCatalogDetailItem {
   return [self detailItemWithType:SettingsItemTypeTableCellCatalog
@@ -1094,7 +1154,15 @@ struct EnhancedSafeBrowsingActivePromoData
             symbolBackgroundColor:[UIColor colorNamed:kGrey400Color]
           accessibilityIdentifier:nil];
 }
-#endif  // BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
+
+- (TableViewDetailIconItem*)buttonCatalogDetailItem {
+  return [self detailItemWithType:SettingsItemTypeButtonCatalog
+                             text:@"Button Catalog"
+                       detailText:nil
+                           symbol:DefaultSettingsRootSymbol(kCartSymbol)
+            symbolBackgroundColor:[UIColor colorNamed:kGrey400Color]
+          accessibilityIdentifier:nil];
+}
 
 #pragma mark Item Constructors
 
@@ -1117,7 +1185,6 @@ struct EnhancedSafeBrowsingActivePromoData
     detailItem.iconBackgroundColor = backgroundColor;
     detailItem.iconTintColor = UIColor.whiteColor;
   }
-  detailItem.iconCornerRadius = kColorfulBackgroundSymbolCornerRadius;
   return detailItem;
 }
 
@@ -1132,7 +1199,6 @@ struct EnhancedSafeBrowsingActivePromoData
   switchItem.iconImage = symbol;
   switchItem.iconTintColor = UIColor.whiteColor;
   switchItem.iconBackgroundColor = backgroundColor;
-  switchItem.iconCornerRadius = kColorfulBackgroundSymbolCornerRadius;
   switchItem.accessibilityIdentifier = accessibilityIdentifier;
 
   return switchItem;
@@ -1145,97 +1211,23 @@ struct EnhancedSafeBrowsingActivePromoData
                                imageBackground:(UIColor*)imageBackground
                              accessibilityHint:(NSString*)accessibilityHint
                        accessibilityIdentifier:
-                           (NSString*)accessibilityIdentifier {
+                           (NSString*)accessibilityIdentifier
+                                      selector:(SEL)selector {
   TableViewInfoButtonItem* infoButton =
       [[TableViewInfoButtonItem alloc] initWithType:type];
   infoButton.text = text;
   infoButton.statusText = status;
   if (image) {
     infoButton.iconImage = image;
-    DCHECK(imageBackground);
+    CHECK(imageBackground, base::NotFatalUntil::M151);
     infoButton.iconBackgroundColor = imageBackground;
     infoButton.iconTintColor = UIColor.whiteColor;
-    infoButton.iconCornerRadius = kColorfulBackgroundSymbolCornerRadius;
   }
   infoButton.accessibilityHint = accessibilityHint;
   infoButton.accessibilityIdentifier = accessibilityIdentifier;
+  infoButton.target = self;
+  infoButton.selector = selector;
   return infoButton;
-}
-
-#pragma mark - UITableViewDataSource
-
-- (UITableViewCell*)tableView:(UITableView*)tableView
-        cellForRowAtIndexPath:(NSIndexPath*)indexPath {
-  UITableViewCell* cell = [super tableView:tableView
-                     cellForRowAtIndexPath:indexPath];
-  if (_settingsAreDismissed) {
-    return cell;
-  }
-  NSInteger itemType = [self.tableViewModel itemTypeForIndexPath:indexPath];
-
-  switch (itemType) {
-    case SettingsItemTypeMemoryDebugging: {
-      TableViewSwitchCell* switchCell =
-          base::apple::ObjCCastStrict<TableViewSwitchCell>(cell);
-      [switchCell.switchView addTarget:self
-                                action:@selector(memorySwitchToggled:)
-                      forControlEvents:UIControlEventValueChanged];
-      break;
-    }
-    case SettingsItemTypeArticlesForYou: {
-      TableViewSwitchCell* switchCell =
-          base::apple::ObjCCastStrict<TableViewSwitchCell>(cell);
-      [switchCell.switchView addTarget:self
-                                action:@selector(articlesForYouSwitchToggled:)
-                      forControlEvents:UIControlEventValueChanged];
-      break;
-    }
-    case SettingsItemTypeViewSource: {
-#if BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
-      TableViewSwitchCell* switchCell =
-          base::apple::ObjCCastStrict<TableViewSwitchCell>(cell);
-      [switchCell.switchView addTarget:self
-                                action:@selector(viewSourceSwitchToggled:)
-                      forControlEvents:UIControlEventValueChanged];
-      break;
-#else
-      NOTREACHED();
-#endif  // BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
-    }
-    case SettingsItemTypeManagedDefaultSearchEngine: {
-      TableViewInfoButtonCell* managedCell =
-          base::apple::ObjCCastStrict<TableViewInfoButtonCell>(cell);
-      [managedCell.trailingButton
-                 addTarget:self
-                    action:@selector(didTapManagedUIInfoButton:)
-          forControlEvents:UIControlEventTouchUpInside];
-      break;
-    }
-    case SettingsItemTypeSigninDisabled: {
-      // Adds a trailing button with more information when the sign-in policy
-      // has been enabled by the organization.
-      TableViewInfoButtonCell* managedCell =
-          base::apple::ObjCCastStrict<TableViewInfoButtonCell>(cell);
-      [managedCell.trailingButton
-                 addTarget:self
-                    action:@selector(didTapSigninDisabledInfoButton:)
-          forControlEvents:UIControlEventTouchUpInside];
-      break;
-    }
-    case SettingsItemTypeManagedArticlesForYou: {
-      TableViewInfoButtonCell* managedCell =
-          base::apple::ObjCCastStrict<TableViewInfoButtonCell>(cell);
-      [managedCell.trailingButton
-                 addTarget:self
-                    action:@selector(didTapManagedUIInfoButton:)
-          forControlEvents:UIControlEventTouchUpInside];
-      break;
-    }
-    default:
-      break;
-  }
-
-  return cell;
 }
 
 #pragma mark - UITableViewDelegate
@@ -1271,6 +1263,10 @@ struct EnhancedSafeBrowsingActivePromoData
       base::RecordAction(base::UserMetricsAction("Settings.GoogleServices"));
       [self showGoogleServices];
       break;
+    case SettingsItemTypeJatterAi:
+      base::RecordAction(base::UserMetricsAction("Settings.JatterAi"));
+      controller = [[JatterAiSettingsTableViewController alloc] initWithProfile:_profile];
+      break;
     case SettingsItemTypeDefaultBrowser: {
       base::RecordAction(
           base::UserMetricsAction("Settings.ShowDefaultBrowser"));
@@ -1291,7 +1287,13 @@ struct EnhancedSafeBrowsingActivePromoData
         [self reloadData];
       }
 
-      controller = [[DefaultBrowserSettingsTableViewController alloc] init];
+      DefaultBrowserSettingsTableViewController* defaultBrowserController =
+          [[DefaultBrowserSettingsTableViewController alloc] init];
+      defaultBrowserController.PIPHandler = HandlerForProtocol(
+          _browser->GetCommandDispatcher(), PictureInPictureCommands);
+      defaultBrowserController.settingsHandler = HandlerForProtocol(
+          _browser->GetCommandDispatcher(), SettingsCommands);
+      controller = defaultBrowserController;
       break;
     }
     case SettingsItemTypeSearchEngine:
@@ -1325,7 +1327,6 @@ struct EnhancedSafeBrowsingActivePromoData
           [[AutofillProfileTableViewController alloc] initWithBrowser:_browser];
       break;
     case SettingsItemTypeNotifications:
-      CHECK([self shouldShowNotificationsSettings]);
       base::RecordAction(base::UserMetricsAction("Settings.Notifications"));
       [self showNotifications];
       break;
@@ -1359,8 +1360,7 @@ struct EnhancedSafeBrowsingActivePromoData
     }
     case SettingsItemTypeContentSettings:
       base::RecordAction(base::UserMetricsAction("Settings.ContentSettings"));
-      controller =
-          [[ContentSettingsTableViewController alloc] initWithBrowser:_browser];
+      [self showContentSettings];
       break;
     case SettingsItemTypeDownloadsSettings:
       base::RecordAction(base::UserMetricsAction("Settings.DownloadsSettings"));
@@ -1370,6 +1370,16 @@ struct EnhancedSafeBrowsingActivePromoData
       base::RecordAction(base::UserMetricsAction("Settings.Tabs"));
       [self showTabsSettings];
       break;
+    case SettingsItemTypeSafariDataImport: {
+      CHECK(ShouldShowSafariDataImportEntryPoint(_profile->GetPrefs()));
+      base::RecordAction(base::UserMetricsAction("Settings.SafariImport"));
+      id<SceneCommands> handler =
+          HandlerForProtocol(_browser->GetCommandDispatcher(), SceneCommands);
+      [handler displaySafariDataImportFromEntryPoint:
+                   SafariDataImportEntryPoint::kSetting
+                                       withUIHandler:self];
+      break;
+    }
     case SettingsItemTypeBandwidth:
       base::RecordAction(base::UserMetricsAction("Settings.Bandwidth"));
       controller = [[BandwidthManagementTableViewController alloc]
@@ -1389,14 +1399,28 @@ struct EnhancedSafeBrowsingActivePromoData
       break;
     case SettingsItemTypeTableCellCatalog:
       [self.navigationController
-          pushViewController:[[TableCellCatalogViewController alloc] init]
+          pushViewController:[[TableCellCatalogViewController alloc]
+                                 initWithBrowser:_browser]
                     animated:YES];
+      break;
+    case SettingsItemTypeButtonCatalog:
+      [self.navigationController
+          pushViewController:[[ButtonCatalogViewController alloc] init]
+                    animated:YES];
+      break;
+    case SettingsItemTypeBWGSettings:
+      base::RecordAction(base::UserMetricsAction("Settings.BWGSettings"));
+      [self showGeminiSettings];
+      // Sets the "new" IPH badge shown count to max so it's not shown again.
+      GetApplicationContext()->GetLocalState()->SetInteger(
+          prefs::kBWGSettingsNewBadgeShownCount, INT_MAX);
       break;
     default:
       break;
   }
 
   if (controller) {
+    CHECK(self.navigationController);
     [self configureHandlersForRootViewController:controller];
     [self.navigationController pushViewController:controller animated:YES];
   }
@@ -1476,7 +1500,7 @@ struct EnhancedSafeBrowsingActivePromoData
 
   BOOL newSwitchValue = sender.isOn;
   switchItem.on = newSwitchValue;
-  [_articlesEnabled setValue:newSwitchValue];
+  _discoverFeedVisibilityBrowserAgent->SetEnabled(newSwitchValue);
 }
 
 #if BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
@@ -1497,16 +1521,46 @@ struct EnhancedSafeBrowsingActivePromoData
 
 #pragma mark - Private methods
 
+- (void)stopSigninCoordinator {
+  [_signinAndHistorySyncCoordinator stop];
+  _signinAndHistorySyncCoordinator = nil;
+}
+
 - (void)stopManageSyncSettingsCoordinator {
   [_manageSyncSettingsCoordinator stop];
   _manageSyncSettingsCoordinator.delegate = nil;
   _manageSyncSettingsCoordinator = nil;
 }
 
-- (void)handleIdentityUpdated:(id<SystemIdentity>)identity {
-  if ([_identity isEqual:identity]) {
-    [self reloadAccountCell];
+// Stops and cleans up the TabsSettingsCoordinator.
+- (void)stopTabsCoordinator {
+  [_tabsCoordinator stop];
+  _tabsCoordinator.delegate = nil;
+  _tabsCoordinator = nil;
+}
+
+// Show Gemini settings.
+- (void)showGeminiSettings {
+  // Stop the coordinator before restarting it, if it exists.
+  [_geminiSettingsCoordinator stop];
+  _geminiSettingsCoordinator = [[GeminiSettingsCoordinator alloc]
+      initWithBaseNavigationController:self.navigationController
+                               browser:_browser];
+  _geminiSettingsCoordinator.delegate = self;
+  [_geminiSettingsCoordinator start];
+}
+
+- (void)showContentSettings {
+  if (_contentSettingsCoordinator &&
+      self.navigationController.topViewController != self) {
+    base::debug::DumpWithoutCrashing();
   }
+
+  _contentSettingsCoordinator = [[ContentSettingsCoordinator alloc]
+      initWithBaseNavigationController:self.navigationController
+                               browser:_browser];
+  _contentSettingsCoordinator.delegate = self;
+  [_contentSettingsCoordinator start];
 }
 
 - (void)showGoogleServices {
@@ -1514,6 +1568,9 @@ struct EnhancedSafeBrowsingActivePromoData
       self.navigationController.topViewController != self) {
     base::debug::DumpWithoutCrashing();
   }
+
+  // Stop the coordinator before restarting it, if it exists.
+  [_googleServicesSettingsCoordinator stop];
 
   _googleServicesSettingsCoordinator =
       [[GoogleServicesSettingsCoordinator alloc]
@@ -1528,9 +1585,13 @@ struct EnhancedSafeBrowsingActivePromoData
     base::debug::DumpWithoutCrashing();
   }
 
+  // Stop the coordinator before restarting it, if it exists.
+  [_tabsCoordinator stop];
+
   _tabsCoordinator = [[TabsSettingsCoordinator alloc]
       initWithBaseNavigationController:self.navigationController
                                browser:_browser];
+  _tabsCoordinator.delegate = self;
   [_tabsCoordinator start];
 }
 
@@ -1540,9 +1601,13 @@ struct EnhancedSafeBrowsingActivePromoData
     base::debug::DumpWithoutCrashing();
   }
 
+  // Stop the coordinator before restarting it, if it exists.
+  [_addressBarPreferenceCoordinator stop];
+
   _addressBarPreferenceCoordinator = [[AddressBarPreferenceCoordinator alloc]
       initWithBaseNavigationController:self.navigationController
                                browser:_browser];
+  _addressBarPreferenceCoordinator.delegate = self;
   [_addressBarPreferenceCoordinator start];
 }
 
@@ -1551,6 +1616,9 @@ struct EnhancedSafeBrowsingActivePromoData
       self.navigationController.topViewController != self) {
     base::debug::DumpWithoutCrashing();
   }
+
+  // Stop the coordinator before restarting it, if it exists.
+  [_manageSyncSettingsCoordinator stop];
 
   _manageSyncSettingsCoordinator = [[ManageSyncSettingsCoordinator alloc]
       initWithBaseNavigationController:self.navigationController
@@ -1565,6 +1633,9 @@ struct EnhancedSafeBrowsingActivePromoData
     base::debug::DumpWithoutCrashing();
   }
 
+  // Stop the coordinator before restarting it, if it exists.
+  [_passwordsCoordinator stop];
+
   _passwordsCoordinator = [[PasswordsCoordinator alloc]
       initWithBaseNavigationController:self.navigationController
                                browser:_browser];
@@ -1578,6 +1649,9 @@ struct EnhancedSafeBrowsingActivePromoData
       self.navigationController.topViewController != self) {
     base::debug::DumpWithoutCrashing();
   }
+
+  // Stop the coordinator before restarting it, if it exists.
+  [_safetyCheckCoordinator stop];
 
   _safetyCheckCoordinator = [[SafetyCheckCoordinator alloc]
       initWithBaseNavigationController:self.navigationController
@@ -1636,6 +1710,9 @@ struct EnhancedSafeBrowsingActivePromoData
     base::debug::DumpWithoutCrashing();
   }
 
+  // Stop the coordinator before restarting it, if it exists.
+  [_notificationsCoordinator stop];
+
   _notificationsCoordinator = [[NotificationsCoordinator alloc]
       initWithBaseNavigationController:self.navigationController
                                browser:_browser];
@@ -1649,6 +1726,9 @@ struct EnhancedSafeBrowsingActivePromoData
       self.navigationController.topViewController != self) {
     base::debug::DumpWithoutCrashing();
   }
+
+  // Stop the coordinator before restarting it, if it exists.
+  [_privacyCoordinator stop];
 
   _privacyCoordinator = [[PrivacyCoordinator alloc]
       initWithBaseNavigationController:self.navigationController
@@ -1671,10 +1751,8 @@ struct EnhancedSafeBrowsingActivePromoData
 #if BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
   return YES;
 #else
-  if (experimental_flags::IsMemoryDebuggingEnabled()) {
-    return YES;
-  }
-  return NO;
+  return experimental_flags::IsMemoryDebuggingEnabled() ||
+         experimental_flags::ShouldShowCatalogItems();
 #endif  // BUILDFLAG(CHROMIUM_BRANDING) && !defined(NDEBUG)
 }
 
@@ -1689,16 +1767,17 @@ struct EnhancedSafeBrowsingActivePromoData
     return;
   }
   identityAccountItem.image =
-      self.accountManagerService->GetIdentityAvatarWithIdentity(
+      GetApplicationContext()->GetIdentityAvatarProvider()->GetIdentityAvatar(
           _identity, IdentityAvatarSize::TableViewIcon);
   identityAccountItem.text = _identity.userFullName;
   identityAccountItem.detailText = _identity.userEmail;
 
   syncer::SyncService* syncService =
       SyncServiceFactory::GetForProfile(_profile);
-  DCHECK(syncService);
-  identityAccountItem.shouldDisplayError =
-      GetAccountErrorUIInfo(syncService) != nil;
+  CHECK(syncService, base::NotFatalUntil::M151);
+  if (GetAccountErrorUIInfo(syncService) != nil) {
+    identityAccountItem.detailImage = TableViewAccountDetailImage::kError;
+  }
 }
 
 - (void)reloadAccountCell {
@@ -1730,9 +1809,11 @@ struct EnhancedSafeBrowsingActivePromoData
   }
 
   UITableViewCell* accountCell = nil;
-  for (UITableViewCell* cell in [self.tableView visibleCells]) {
-    if ([cell isKindOfClass:[TableViewAccountCell class]]) {
-      accountCell = cell;
+  for (NSIndexPath* visibleIndexPath in self.tableView
+           .indexPathsForVisibleRows) {
+    if ([self.tableViewModel itemTypeForIndexPath:visibleIndexPath] ==
+        SettingsItemTypeAccount) {
+      accountCell = [self.tableView cellForRowAtIndexPath:visibleIndexPath];
       break;
     }
   }
@@ -1742,8 +1823,7 @@ struct EnhancedSafeBrowsingActivePromoData
 
   __weak __typeof(self) weakSelf = self;
   CallbackWithIPHDismissalReasonType dismissalCallback =
-      ^(IPHDismissalReasonType dismissReason,
-        feature_engagement::Tracker::SnoozeAction snoozeAction) {
+      ^(IPHDismissalReasonType dismissReason) {
         [weakSelf signinIPHDismissed];
       };
   _bubblePresenter = [[BubbleViewControllerPresenter alloc]
@@ -1752,6 +1832,7 @@ struct EnhancedSafeBrowsingActivePromoData
          arrowDirection:BubbleArrowDirectionUp
               alignment:BubbleAlignmentCenter
              bubbleType:BubbleViewTypeDefault
+        pageControlPage:BubblePageControlPageNone
       dismissalCallback:dismissalCallback];
   CGPoint anchorPointInCell = CGPointMake(CGRectGetMidX(accountCell.bounds),
                                           CGRectGetMaxY(accountCell.bounds));
@@ -1774,6 +1855,7 @@ struct EnhancedSafeBrowsingActivePromoData
 }
 
 - (void)signinIPHDismissed {
+  // TODO(crbug.com/427478234): This event should be fired by the mediator.
   _featureEngagementTracker->Dismissed(
       feature_engagement::kIPHiOSReplaceSyncPromosWithSignInPromos);
   _bubblePresenter = nil;
@@ -1781,7 +1863,7 @@ struct EnhancedSafeBrowsingActivePromoData
 
 // Check if the default search engine is managed by policy.
 - (BOOL)isDefaultSearchEngineManagedByPolicy {
-  const base::Value::Dict& dict = _profile->GetPrefs()->GetDict(
+  const base::DictValue& dict = _profile->GetPrefs()->GetDict(
       DefaultSearchManager::kDefaultSearchProviderDataPrefName);
 
   if (dict.FindBoolByDottedPath(DefaultSearchManager::kDisabledByPolicy) ||
@@ -1793,7 +1875,7 @@ struct EnhancedSafeBrowsingActivePromoData
 
 // Returns the text to be displayed by the managed Search Engine item.
 - (NSString*)managedSearchEngineDetailText {
-  const base::Value::Dict& dict = _profile->GetPrefs()->GetDict(
+  const base::DictValue& dict = _profile->GetPrefs()->GetDict(
       DefaultSearchManager::kDefaultSearchProviderDataPrefName);
   if (dict.FindBoolByDottedPath(DefaultSearchManager::kDisabledByPolicy)) {
     // Default search engine is disabled by policy.
@@ -1803,18 +1885,15 @@ struct EnhancedSafeBrowsingActivePromoData
   // Default search engine is enabled and set by policy.
   const std::string* status =
       dict.FindStringByDottedPath(DefaultSearchManager::kShortName);
+  if (!status) {
+    return @"";
+  }
   return base::SysUTF8ToNSString(*status);
 }
 
 // Returns the appropriate text to update the title for the feed item.
 - (NSString*)feedItemTitle {
-  AuthenticationService* authService =
-      AuthenticationServiceFactory::GetForProfile(_browser->GetProfile());
-  BOOL isSignedIn =
-      authService->HasPrimaryIdentity(signin::ConsentLevel::kSignin);
-  return (isSignedIn && IsWebChannelsEnabled())
-             ? l10n_util::GetNSString(IDS_IOS_DISCOVER_AND_FOLLOWING_FEED_TITLE)
-             : l10n_util::GetNSString(IDS_IOS_DISCOVER_FEED_TITLE);
+  return l10n_util::GetNSString(IDS_IOS_DISCOVER_FEED_TITLE);
 }
 
 // Decides whether the default browser blue dot promo should be active, and adds
@@ -1853,11 +1932,34 @@ struct EnhancedSafeBrowsingActivePromoData
   }
 }
 
+// Add or remove the "new" IPH badge from the BWG settings row. The
+// badge is shown a maximum of `kMaxShowCountNewIPHBadge` times.
+- (void)updateBWGNewIPHBadge {
+  CHECK(_BWGDetailItem);
+
+  PrefService* prefService = GetApplicationContext()->GetLocalState();
+  NSInteger showCount =
+      prefService->GetInteger(prefs::kBWGSettingsNewBadgeShownCount);
+
+  BadgeType badgeType = BadgeType::kNone;
+
+  const BOOL isFreshInstall = IsFirstRunRecent(kFreshInstallTimeDelta);
+
+  if (!isFreshInstall && showCount < kMaxShowCountNewIPHBadge) {
+    badgeType = BadgeType::kNew;
+    prefService->SetInteger(prefs::kBWGSettingsNewBadgeShownCount,
+                            showCount + 1);
+  }
+
+  if (badgeType != _BWGDetailItem.badgeType) {
+    _BWGDetailItem.badgeType = badgeType;
+    [self reconfigureCellsForItems:@[ _BWGDetailItem ]];
+  }
+}
+
 // Updates the state of the Safety Check notifications button based on whether
 // the user has Safety Check notifications enabled.
 - (void)updateSafetyCheckNotificationsButtonState {
-  CHECK(IsSafetyCheckNotificationsEnabled());
-
   // Safety Check notifications are controlled by app-wide notification
   // settings, not profile-specific ones. No Gaia ID is required below in
   // `GetMobileNotificationPermissionStatusForClient()`.
@@ -1870,7 +1972,7 @@ struct EnhancedSafeBrowsingActivePromoData
 
 // Updates the string indicating the push notification state.
 - (void)updateNotificationsDetailText {
-  if (!_notificationsItem) {
+  if (!_notificationsItem || !self.tableView.window) {
     return;
   }
 
@@ -1880,10 +1982,9 @@ struct EnhancedSafeBrowsingActivePromoData
   id<SystemIdentity> identity =
       authService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
   PrefService* prefService = _profile->GetPrefs();
-  const GaiaId gaiaID(identity.gaiaID);
   push_notification_settings::ClientPermissionState permission_state =
-      push_notification_settings::GetNotificationPermissionState(gaiaID,
-                                                                 prefService);
+      push_notification_settings::GetNotificationPermissionState(
+          identity.gaiaId, prefService);
   if (permission_state ==
       push_notification_settings::ClientPermissionState::ENABLED) {
     detailText = l10n_util::GetNSString(IDS_IOS_SETTING_ON);
@@ -1902,21 +2003,14 @@ struct EnhancedSafeBrowsingActivePromoData
     base::debug::DumpWithoutCrashing();
   }
 
+  // Stop the coordinator before restarting it, if it exists.
+  [_downloadsSettingsCoordinator stop];
+
   _downloadsSettingsCoordinator = [[DownloadsSettingsCoordinator alloc]
       initWithBaseNavigationController:self.navigationController
                                browser:_browser];
   _downloadsSettingsCoordinator.delegate = self;
   [_downloadsSettingsCoordinator start];
-}
-
-// Returns YES if the Notifications settings should show.
-- (BOOL)shouldShowNotificationsSettings {
-  return base::FeatureList::IsEnabled(kNotificationSettingsMenuItem) &&
-         (IsPriceTrackingEnabled(_profile) ||
-          IsContentNotificationEnabled(_profile) ||
-          IsIOSTipsNotificationsEnabled() ||
-          base::FeatureList::IsEnabled(
-              send_tab_to_self::kSendTabToSelfIOSPushNotifications));
 }
 
 // Records that the user has reached the impression limit for the enhanced safe
@@ -1964,7 +2058,7 @@ struct EnhancedSafeBrowsingActivePromoData
   //   5.) Not have their Safe Browsing preferences enterprise-managed.
   AuthenticationService* authService =
       AuthenticationServiceFactory::GetForProfile(_profile);
-  bool isSignedInAndSynced =
+  bool isSignedIn =
       authService->HasPrimaryIdentity(signin::ConsentLevel::kSignin);
   bool isDefaultBrowser = IsChromeLikelyDefaultBrowser();
   bool isStandardProtectionEnabled =
@@ -1975,15 +2069,15 @@ struct EnhancedSafeBrowsingActivePromoData
   bool isEnterpriseManaged =
       safe_browsing::IsSafeBrowsingPolicyManaged(*_profile->GetPrefs());
 
-  if (!isSignedInAndSynced || !isDefaultBrowser ||
-      !isStandardProtectionEnabled || !triggerCriteriaMet ||
-      isEnterpriseManaged) {
+  if (!isSignedIn || !isDefaultBrowser || !isStandardProtectionEnabled ||
+      !triggerCriteriaMet || isEnterpriseManaged) {
     return NO;
   }
 
+  // TODO(crbug.com/427478234): This event should be fired by the mediator.
   bool promoIsTriggered = tracker->ShouldTriggerHelpUI(
       feature_engagement::kIPHiOSInlineEnhancedSafeBrowsingPromoFeature);
-  CHECK(promoIsTriggered, base::NotFatalUntil::M131);
+  CHECK(promoIsTriggered);
 
   std::unique_ptr<EnhancedSafeBrowsingActivePromoData> new_data =
       std::make_unique<EnhancedSafeBrowsingActivePromoData>();
@@ -1997,7 +2091,7 @@ struct EnhancedSafeBrowsingActivePromoData
 // Check if this is the last active Enhanced Safe Browsing promo shown and
 // dismisses the FET if so.
 - (void)removeEnhancedSafeBrowsingPromoFETDataIfNeeded {
-  CHECK(_profile, base::NotFatalUntil::M131);
+  CHECK(_profile);
   feature_engagement::Tracker* tracker =
       feature_engagement::TrackerFactory::GetForProfile(_profile);
   EnhancedSafeBrowsingActivePromoData* data =
@@ -2015,39 +2109,87 @@ struct EnhancedSafeBrowsingActivePromoData
   }
 }
 
+// Creates a gradient gemini logo.
+- (UIImage*)createGeminiLogo {
+  UITraitCollection* lightTraitCollection = [UITraitCollection
+      traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleLight];
+  NSArray<UIColor*>* colors = @[
+    [[UIColor colorNamed:kBlue700Color]
+        resolvedColorWithTraitCollection:lightTraitCollection],
+    [[UIColor colorNamed:kBlue300Color]
+        resolvedColorWithTraitCollection:lightTraitCollection]
+  ];
+
+  NSMutableArray<id>* gradientColorArray = [[NSMutableArray alloc] init];
+  for (UIColor* color in colors) {
+    [gradientColorArray addObject:static_cast<id>(color.CGColor)];
+  }
+
+  UIImage* geminiIcon = GetBrandedGeminiSymbol();
+  CGSize iconSize = [geminiIcon size];
+  CGRect iconFrame = CGRectMake(0, 0, iconSize.width, iconSize.height);
+
+  CAGradientLayer* gradientLayer = [CAGradientLayer layer];
+  gradientLayer.colors = gradientColorArray;
+  gradientLayer.startPoint = CGPointMake(0, 0.5);
+  gradientLayer.endPoint = CGPointMake(0.5, 0.0);
+  gradientLayer.frame = iconFrame;
+
+  UIGraphicsImageRenderer* renderer =
+      [[UIGraphicsImageRenderer alloc] initWithSize:iconSize];
+  UIImage* gradientImage = [renderer
+      imageWithActions:^(UIGraphicsImageRendererContext* rendererContext) {
+        CGContextClipToMask(rendererContext.CGContext, iconFrame,
+                            geminiIcon.CGImage);
+        [gradientLayer renderInContext:rendererContext.CGContext];
+      }];
+
+  return gradientImage;
+}
+
 #pragma mark - Sign in
 
 - (void)showSignIn {
-  if (self.isSigninInProgress) {
-    // According to crbug.com/1498153, it is possible for the user to tap twice
-    // on the sign-in cell from the settings to open the sign-in dialog.
-    // If this happens, the second tap should ignored.
+  if (_signinAndHistorySyncCoordinator.viewWillPersist) {
     return;
   }
-  self.isSigninInProgress = YES;
+  [_signinAndHistorySyncCoordinator stop];
   __weak __typeof(self) weakSelf = self;
-  ShowSigninCommand* command = [[ShowSigninCommand alloc]
-      initWithOperation:AuthenticationOperation::kSheetSigninAndHistorySync
-               identity:nil
-            accessPoint:signin_metrics::AccessPoint::kSettings
-            promoAction:signin_metrics::PromoAction::
-                            PROMO_ACTION_NO_SIGNIN_PROMO
-             completion:^(SigninCoordinatorResult result,
-                          id<SystemIdentity> completionIdentity) {
-               [weakSelf didFinishSignin];
-             }];
-  [self.applicationHandler showSignin:command baseViewController:self];
+  ChangeProfileContinuationProvider provider =
+      base::BindRepeating(&CreateChangeProfileSettingsContinuation);
+
+  SigninContextStyle contextStyle = SigninContextStyle::kDefault;
+  signin_metrics::AccessPoint accessPoint =
+      signin_metrics::AccessPoint::kSettings;
+  signin_metrics::PromoAction promoAction =
+      signin_metrics::PromoAction::PROMO_ACTION_NO_SIGNIN_PROMO;
+  _signinAndHistorySyncCoordinator = [SigninCoordinator
+      signinAndHistorySyncCoordinatorWithBaseViewController:self
+                                                    browser:_browser
+                                               contextStyle:contextStyle
+                                                accessPoint:accessPoint
+                                                promoAction:promoAction
+                                        optionalHistorySync:YES
+                                            fullscreenPromo:NO
+                                       continuationProvider:provider];
+  _signinAndHistorySyncCoordinator.signinCompletion =
+      ^(SigninCoordinator* coordinator, SigninCoordinatorResult result,
+        id<SystemIdentity> identity) {
+        [weakSelf didFinishSigninWithCoordinator:coordinator];
+      };
+  [_signinAndHistorySyncCoordinator start];
 }
 
-- (void)didFinishSignin {
+- (void)didFinishSigninWithCoordinator:(SigninCoordinator*)coordinator {
+  CHECK_EQ(_signinAndHistorySyncCoordinator, coordinator,
+           base::NotFatalUntil::M151);
+  [self stopSigninCoordinator];
   if (_settingsAreDismissed) {
     return;
   }
 
   // The sign-in is done. The sign-in promo cell or account cell can be
   // reloaded.
-  DCHECK(self.isSigninInProgress);
-  self.isSigninInProgress = NO;
   [self reloadData];
 
   // Post the task to show signin IPH so that the UI has had time to refresh
@@ -2071,12 +2213,21 @@ struct EnhancedSafeBrowsingActivePromoData
 }
 
 - (void)settingsWillBeDismissed {
-  DCHECK(!_settingsAreDismissed);
+  CHECK(!_settingsAreDismissed, base::NotFatalUntil::M151);
+  if (_settingsAreDismissed) {
+    return;
+  }
 
   // Remove Enhanced Safe Browsing Promo.
   [self removeEnhancedSafeBrowsingPromoFETDataIfNeeded];
 
   // Stop children coordinators.
+  [_geminiSettingsCoordinator stop];
+  _geminiSettingsCoordinator = nil;
+
+  [_contentSettingsCoordinator stop];
+  _contentSettingsCoordinator = nil;
+
   [_googleServicesSettingsCoordinator stop];
   _googleServicesSettingsCoordinator.delegate = nil;
   _googleServicesSettingsCoordinator = nil;
@@ -2088,9 +2239,6 @@ struct EnhancedSafeBrowsingActivePromoData
   _passwordsCoordinator.delegate = nil;
   _passwordsCoordinator = nil;
 
-  [_manageAccountsCoordinator stop];
-  _manageAccountsCoordinator = nil;
-
   [_notificationsCoordinator stop];
   _notificationsCoordinator = nil;
 
@@ -2099,10 +2247,10 @@ struct EnhancedSafeBrowsingActivePromoData
 
   [self stopManageSyncSettingsCoordinator];
 
-  [_tabsCoordinator stop];
-  _tabsCoordinator = nil;
+  [self stopTabsCoordinator];
 
   [_addressBarPreferenceCoordinator stop];
+  _addressBarPreferenceCoordinator.delegate = nil;
   _addressBarPreferenceCoordinator = nil;
 
   [_downloadsSettingsCoordinator stop];
@@ -2113,10 +2261,6 @@ struct EnhancedSafeBrowsingActivePromoData
   [_showMemoryDebugToolsEnabled setObserver:nil];
   _showMemoryDebugToolsEnabled = nil;
 
-  [_articlesEnabled stop];
-  [_articlesEnabled setObserver:nil];
-  _articlesEnabled = nil;
-
   [_allowChromeSigninPreference stop];
   [_allowChromeSigninPreference setObserver:nil];
   _allowChromeSigninPreference = nil;
@@ -2125,13 +2269,8 @@ struct EnhancedSafeBrowsingActivePromoData
   [_bottomOmniboxEnabled setObserver:nil];
   _bottomOmniboxEnabled = nil;
 
-  [_contentSuggestionPolicyEnabled stop];
-  [_contentSuggestionPolicyEnabled setObserver:nil];
-  _contentSuggestionPolicyEnabled = nil;
-
-  [_contentSuggestionForSupervisedUsersEnabled stop];
-  [_contentSuggestionForSupervisedUsersEnabled setObserver:nil];
-  _contentSuggestionForSupervisedUsersEnabled = nil;
+  _discoverFeedVisibilityBrowserAgent->RemoveObserver(self);
+  _discoverFeedVisibilityBrowserAgent = nullptr;
 
   // Remove pref changes registrations.
   _prefChangeRegistrar.RemoveAll();
@@ -2142,16 +2281,17 @@ struct EnhancedSafeBrowsingActivePromoData
   _searchEngineObserverBridge.reset();
   _syncObserverBridge.reset();
   _identityObserverBridge.reset();
-  _accountManagerServiceObserver.reset();
 
   // Remove PrefObserverDelegates.
   _notificationsObserver.delegate = nil;
   [_notificationsObserver disconnect];
   _notificationsObserver = nil;
+  [self stopSigninCoordinator];
 
   // Clear C++ ivars.
   _voiceLocaleCode.Destroy();
   _passwordCheckManager.reset();
+  _featureEngagementTracker = nullptr;
   _browser = nullptr;
   _profile = nullptr;
 
@@ -2161,10 +2301,6 @@ struct EnhancedSafeBrowsingActivePromoData
 #pragma mark SyncObserverModelBridge
 
 - (void)onSyncStateChanged {
-  // Feed settings are subject to sign-in status and account type, ensure
-  // that these sections are updated as necessary.
-  [self booleanDidChange:_contentSuggestionPolicyEnabled];
-
   [self updateSigninSection];
   // The Identity section may be added or removed depending on sign-in is
   // allowed. Reload all sections in the model to account for the change.
@@ -2174,6 +2310,11 @@ struct EnhancedSafeBrowsingActivePromoData
 #pragma mark - SearchEngineObserverBridge
 
 - (void)searchEngineChanged {
+  // If the model hasn't been created yet, no need to update anything.
+  if (!self.tableViewModel) {
+    return;
+  }
+
   if (_managedSearchEngineItem) {
     _managedSearchEngineItem.statusText = [self managedSearchEngineDetailText];
     [self reconfigureCellsForItems:@[ _managedSearchEngineItem ]];
@@ -2186,22 +2327,15 @@ struct EnhancedSafeBrowsingActivePromoData
   }
 }
 
-#pragma mark - ChromeAccountManagerServiceObserver
+#pragma mark - AddressBarPreferenceCoordinatorDelegate
 
-- (void)identityUpdated:(id<SystemIdentity>)identity {
-  if (IsUseAccountListFromIdentityManagerEnabled()) {
-    // Listening to `onExtendedAccountInfoUpdated` instead.
-    return;
-  }
-  [self handleIdentityUpdated:identity];
-}
-
-- (void)onChromeAccountManagerServiceShutdown:
-    (ChromeAccountManagerService*)accountManagerService {
-  // TODO(crbug.com/40926211): settingsWillBeDismissed must be called before the
-  // AccountManagerService is destroyed. Switch to DCHECK if the number of
-  // reports is low.
-  DUMP_WILL_BE_CHECK(!_accountManagerServiceObserver.get());
+- (void)addressBarPreferenceCoordinatorViewControllerWasRemoved:
+    (AddressBarPreferenceCoordinator*)coordinator {
+  CHECK_EQ(_addressBarPreferenceCoordinator, coordinator,
+           base::NotFatalUntil::M139);
+  [_addressBarPreferenceCoordinator stop];
+  _addressBarPreferenceCoordinator.delegate = nil;
+  _addressBarPreferenceCoordinator = nil;
 }
 
 #pragma mark - BooleanObserver
@@ -2217,57 +2351,6 @@ struct EnhancedSafeBrowsingActivePromoData
     // The Identity section may be added or removed depending on sign-in is
     // allowed. Reload all sections in the model to account for the change.
     [self.tableView reloadData];
-  } else if (observableBoolean == _articlesEnabled) {
-    self.feedSettingsItem.on = [_articlesEnabled value];
-    [self reconfigureCellsForItems:@[ self.feedSettingsItem ]];
-  } else if (observableBoolean == _contentSuggestionPolicyEnabled) {
-    NSIndexPath* itemIndexPath;
-    NSInteger itemTypeToRemove;
-    TableViewItem* itemToAdd;
-    if ([_contentSuggestionPolicyEnabled value]) {
-      if (![self.tableViewModel hasItem:self.managedFeedSettingsItem]) {
-        return;
-      }
-      itemIndexPath =
-          [self.tableViewModel indexPathForItem:self.managedFeedSettingsItem];
-      itemTypeToRemove = SettingsItemTypeManagedArticlesForYou;
-      itemToAdd = self.feedSettingsItem;
-    } else {
-      if (![self.tableViewModel hasItem:self.feedSettingsItem]) {
-        return;
-      }
-      itemIndexPath =
-          [self.tableViewModel indexPathForItem:self.feedSettingsItem];
-      itemTypeToRemove = SettingsItemTypeArticlesForYou;
-      itemToAdd = self.managedFeedSettingsItem;
-    }
-    [self.tableViewModel removeItemWithType:itemTypeToRemove
-                  fromSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
-    [self.tableViewModel insertItem:itemToAdd
-            inSectionWithIdentifier:SettingsSectionIdentifierAdvanced
-                            atIndex:itemIndexPath.row];
-    [self.tableView reloadRowsAtIndexPaths:@[ itemIndexPath ]
-                          withRowAnimation:UITableViewRowAnimationAutomatic];
-  } else if (observableBoolean == _contentSuggestionForSupervisedUsersEnabled) {
-    if ([_contentSuggestionForSupervisedUsersEnabled value]) {
-      // Reset Feed settings back on the content suggestion policy.
-      [self booleanDidChange:_contentSuggestionPolicyEnabled];
-      return;
-    }
-    NSInteger itemTypeToRemove;
-    if ([self.tableViewModel hasItem:self.feedSettingsItem]) {
-      itemTypeToRemove = SettingsItemTypeArticlesForYou;
-    } else if ([self.tableViewModel hasItem:self.managedFeedSettingsItem]) {
-      itemTypeToRemove = SettingsItemTypeManagedArticlesForYou;
-    } else {
-      return;
-    }
-    [self.tableViewModel removeItemWithType:itemTypeToRemove
-                  fromSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
-    NSUInteger index = [self.tableViewModel
-        sectionForSectionIdentifier:SettingsSectionIdentifierAdvanced];
-    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:index]
-                  withRowAnimation:UITableViewRowAnimationAutomatic];
   } else if (observableBoolean == _bottomOmniboxEnabled) {
     _addressBarPreferenceItem.detailText =
         [_bottomOmniboxEnabled value]
@@ -2276,6 +2359,66 @@ struct EnhancedSafeBrowsingActivePromoData
     [self reconfigureCellsForItems:@[ _addressBarPreferenceItem ]];
   } else {
     NOTREACHED();
+  }
+}
+
+#pragma mark - DiscoverFeedVisibilityObserver
+
+- (void)didChangeDiscoverFeedEligibility {
+  TableViewItem* itemToRemove;
+  TableViewItem* itemToAdd;
+
+  DiscoverFeedEligibility eligibility =
+      _discoverFeedVisibilityBrowserAgent->GetEligibility();
+  switch (eligibility) {
+    case DiscoverFeedEligibility::kEligible:
+      itemToRemove = self.managedFeedSettingsItem;
+      itemToAdd = self.feedSettingsItem;
+      break;
+    case DiscoverFeedEligibility::kDisabledByEnterprisePolicy:
+      itemToRemove = self.feedSettingsItem;
+      itemToAdd = self.managedFeedSettingsItem;
+      break;
+    case DiscoverFeedEligibility::kIneligibleReasonUnknown:
+      if ([self.tableViewModel hasItem:self.feedSettingsItem]) {
+        itemToRemove = self.feedSettingsItem;
+      } else {
+        itemToRemove = self.managedFeedSettingsItem;
+      }
+      break;
+  }
+
+  if (![self.tableViewModel hasItem:itemToRemove]) {
+    if (itemToAdd) {
+      // User used to be ineligible for the feed for unknown reasons (e.g.,
+      // non-Google in DSE) and then becomes eligible. Since there is no
+      // sustainable way to retrieve the index to insert the item, just reload
+      // the whole table.
+      [self reloadData];
+    }
+    return;
+  }
+
+  // Simply remove the feed item, or replace it by a new feed item.
+  NSIndexPath* itemIndexPath =
+      [self.tableViewModel indexPathForItem:itemToRemove];
+  [self.tableViewModel removeItemWithType:itemToRemove.type
+                fromSectionWithIdentifier:SettingsSectionIdentifierAdvanced];
+  if (itemToAdd) {
+    [self.tableViewModel insertItem:itemToAdd
+            inSectionWithIdentifier:SettingsSectionIdentifierAdvanced
+                            atIndex:itemIndexPath.row];
+  }
+  NSUInteger index = [self.tableViewModel
+      sectionForSectionIdentifier:SettingsSectionIdentifierAdvanced];
+  [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:index]
+                withRowAnimation:UITableViewRowAnimationAutomatic];
+}
+
+- (void)didChangeDiscoverFeedVisibility {
+  if ([self.tableViewModel hasItem:self.feedSettingsItem]) {
+    self.feedSettingsItem.on = _discoverFeedVisibilityBrowserAgent->IsEnabled();
+    [self reconfigureCellsForItems:@[ self.feedSettingsItem ]];
   }
 }
 
@@ -2296,6 +2439,10 @@ struct EnhancedSafeBrowsingActivePromoData
 #pragma mark - PrefObserverDelegate
 
 - (void)onPreferenceChanged:(const std::string&)preferenceName {
+  // If the model hasn't been created yet, no need to update anything.
+  if (!self.tableViewModel) {
+    return;
+  }
   if (preferenceName == prefs::kVoiceSearchLocale) {
     voice::SpeechInputLocaleConfig* localeConfig =
         voice::SpeechInputLocaleConfig::GetInstance();
@@ -2345,20 +2492,49 @@ struct EnhancedSafeBrowsingActivePromoData
   }
 }
 
+#pragma mark - GeminiSettingsCoordinatorDelegate
+
+- (void)geminiSettingsCoordinatorViewControllerWasRemoved:
+    (GeminiSettingsCoordinator*)coordinator {
+  CHECK_EQ(_geminiSettingsCoordinator, coordinator, base::NotFatalUntil::M151);
+  [_geminiSettingsCoordinator stop];
+  _geminiSettingsCoordinator = nil;
+}
+
+#pragma mark - ContentSettingsCoordinatorDelegate
+
+- (void)contentSettingsCoordinatorViewControllerWasRemoved:
+    (ContentSettingsCoordinator*)coordinator {
+  CHECK_EQ(_contentSettingsCoordinator, coordinator, base::NotFatalUntil::M151);
+  [_contentSettingsCoordinator stop];
+  _contentSettingsCoordinator = nil;
+}
+
 #pragma mark - GoogleServicesSettingsCoordinatorDelegate
 
 - (void)googleServicesSettingsCoordinatorDidRemove:
     (GoogleServicesSettingsCoordinator*)coordinator {
-  DCHECK_EQ(_googleServicesSettingsCoordinator, coordinator);
+  CHECK_EQ(_googleServicesSettingsCoordinator, coordinator,
+           base::NotFatalUntil::M151);
   [_googleServicesSettingsCoordinator stop];
   _googleServicesSettingsCoordinator.delegate = nil;
   _googleServicesSettingsCoordinator = nil;
 }
 
+#pragma mark - SafariDataImportUIHandler
+
+- (void)safariDataImportDidDismiss {
+  NSIndexPath* indexPath = [self.tableView indexPathForSelectedRow];
+  if (indexPath && [self.tableViewModel itemTypeForIndexPath:indexPath] ==
+                       SettingsItemTypeSafariDataImport) {
+    [self.tableView deselectRowAtIndexPath:indexPath animated:YES];
+  }
+}
+
 #pragma mark - SafetyCheckCoordinatorDelegate
 
 - (void)safetyCheckCoordinatorDidRemove:(SafetyCheckCoordinator*)coordinator {
-  DCHECK_EQ(_safetyCheckCoordinator, coordinator);
+  CHECK_EQ(_safetyCheckCoordinator, coordinator, base::NotFatalUntil::M151);
   [_safetyCheckCoordinator stop];
   _safetyCheckCoordinator.delegate = nil;
   _safetyCheckCoordinator = nil;
@@ -2367,7 +2543,7 @@ struct EnhancedSafeBrowsingActivePromoData
 #pragma mark - PasswordsCoordinatorDelegate
 
 - (void)passwordsCoordinatorDidRemove:(PasswordsCoordinator*)coordinator {
-  DCHECK_EQ(_passwordsCoordinator, coordinator);
+  CHECK_EQ(_passwordsCoordinator, coordinator, base::NotFatalUntil::M151);
   [_passwordsCoordinator stop];
   _passwordsCoordinator.delegate = nil;
   _passwordsCoordinator = nil;
@@ -2398,7 +2574,7 @@ struct EnhancedSafeBrowsingActivePromoData
 
 - (void)notificationsCoordinatorDidRemove:
     (NotificationsCoordinator*)coordinator {
-  DCHECK_EQ(_notificationsCoordinator, coordinator);
+  CHECK_EQ(_notificationsCoordinator, coordinator, base::NotFatalUntil::M151);
   [_notificationsCoordinator stop];
   _notificationsCoordinator = nil;
 }
@@ -2407,7 +2583,7 @@ struct EnhancedSafeBrowsingActivePromoData
 
 - (void)privacyCoordinatorViewControllerWasRemoved:
     (PrivacyCoordinator*)coordinator {
-  DCHECK_EQ(_privacyCoordinator, coordinator);
+  CHECK_EQ(_privacyCoordinator, coordinator, base::NotFatalUntil::M151);
   [_privacyCoordinator stop];
   _privacyCoordinator = nil;
 }
@@ -2421,7 +2597,7 @@ struct EnhancedSafeBrowsingActivePromoData
   // in UI is appearing or disappearing. The TableView will be reloaded once
   // the animation is finished.
   // See: -[SettingsTableViewController didFinishSignin].
-  if (self.isSigninInProgress) {
+  if (_signinAndHistorySyncCoordinator) {
     return;
   }
   // Sign in state changes are rare. Just reload the entire table when
@@ -2435,13 +2611,11 @@ struct EnhancedSafeBrowsingActivePromoData
 }
 
 - (void)onExtendedAccountInfoUpdated:(const AccountInfo&)info {
-  if (!IsUseAccountListFromIdentityManagerEnabled()) {
-    // Listening to `identityUpdated` instead.
-    return;
-  }
   id<SystemIdentity> identity =
       _accountManagerService->GetIdentityOnDeviceWithGaiaID(info.gaia);
-  [self handleIdentityUpdated:identity];
+  if ([_identity isEqual:identity]) {
+    [self reloadAccountCell];
+  }
 }
 
 #pragma mark - UIAdaptivePresentationControllerDelegate
@@ -2461,8 +2635,16 @@ struct EnhancedSafeBrowsingActivePromoData
 
 - (void)manageSyncSettingsCoordinatorWasRemoved:
     (ManageSyncSettingsCoordinator*)coordinator {
-  DCHECK_EQ(_manageSyncSettingsCoordinator, coordinator);
+  CHECK_EQ(_manageSyncSettingsCoordinator, coordinator,
+           base::NotFatalUntil::M151);
   [self stopManageSyncSettingsCoordinator];
+}
+
+#pragma mark - TabsSettingsCoordinatorDelegate
+
+- (void)tabsSettingsCoordinatorDidRemove:(TabsSettingsCoordinator*)coordinator {
+  CHECK_EQ(coordinator, _tabsCoordinator, base::NotFatalUntil::M151);
+  [self stopTabsCoordinator];
 }
 
 #pragma mark - NotificationsSettingsObserverDelegate
@@ -2471,8 +2653,7 @@ struct EnhancedSafeBrowsingActivePromoData
     (PushNotificationClientId)clientID {
   [self updateNotificationsDetailText];
 
-  if (IsSafetyCheckNotificationsEnabled() &&
-      clientID == PushNotificationClientId::kSafetyCheck) {
+  if (clientID == PushNotificationClientId::kSafetyCheck) {
     [self updateSafetyCheckNotificationsButtonState];
   }
 }

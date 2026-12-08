@@ -4,7 +4,6 @@
 
 import 'chrome://resources/cr_components/help_bubble/help_bubble.js';
 
-import type {HelpBubbleElement} from 'chrome://resources/cr_components/help_bubble/help_bubble.js';
 import type {HelpBubbleClientRemote, HelpBubbleHandlerInterface, HelpBubbleParams} from 'chrome://resources/cr_components/help_bubble/help_bubble.mojom-webui.js';
 import {HelpBubbleArrowPosition, HelpBubbleClientCallbackRouter, HelpBubbleClosedReason} from 'chrome://resources/cr_components/help_bubble/help_bubble.mojom-webui.js';
 import type {HelpBubbleController} from 'chrome://resources/cr_components/help_bubble/help_bubble_controller.js';
@@ -14,6 +13,7 @@ import type {HelpBubbleProxy} from 'chrome://resources/cr_components/help_bubble
 import {HelpBubbleProxyImpl} from 'chrome://resources/cr_components/help_bubble/help_bubble_proxy.js';
 import {assert} from 'chrome://resources/js/assert.js';
 import {CrLitElement, html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import type {TrackedElementHandlerInterface, TrackedElementHandlerPendingReceiver, TrackedElementManagerRemote} from 'chrome://resources/mojo/ui/webui/resources/js/tracked_element/tracked_element.mojom-webui.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertThrows, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 import {isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
@@ -35,7 +35,6 @@ interface HelpBubbleMixinTestElement {
   $: {
     bulletList: HTMLElement,
     container: HTMLElement,
-    helpBubble: HelpBubbleElement,
     p1: HTMLElement,
     title: HTMLElement,
   };
@@ -105,38 +104,59 @@ customElements.define(
     HelpBubbleMixinTestContainerElement.is,
     HelpBubbleMixinTestContainerElement);
 
-class TestHelpBubbleHandler extends TestBrowserProxy implements
-    HelpBubbleHandlerInterface {
+class TestTrackedElementHandler extends TestBrowserProxy implements
+    TrackedElementHandlerInterface {
   // Records the current visibility of all known elements.
   // Simply looking at the call logs can produce extraneous results, as
   // visible=true may be generated multiple times if an element e.g. changes
   // position on the page.
   visibility: Map<string, boolean> = new Map();
-
   constructor() {
     super([
-      'helpBubbleAnchorVisibilityChanged',
-      'helpBubbleAnchorActivated',
-      'helpBubbleAnchorCustomEvent',
+      'setManager',
+      'trackedElementVisibilityChanged',
+      'trackedElementActivated',
+      'trackedElementCustomEvent',
+      'trackedElementCanHighlightChanged',
+    ]);
+  }
+
+  setManager(_: TrackedElementManagerRemote) {
+    this.methodCalled('setManager');
+  }
+
+  trackedElementVisibilityChanged(nativeIdentifier: string, visible: boolean) {
+    this.visibility.set(nativeIdentifier, visible);
+    this.methodCalled(
+        'trackedElementVisibilityChanged', nativeIdentifier, visible);
+  }
+
+  trackedElementActivated(nativeIdentifier: string) {
+    this.methodCalled('trackedElementActivated', nativeIdentifier);
+  }
+
+  trackedElementCustomEvent(nativeIdentifier: string, eventName: string) {
+    this.methodCalled('trackedElementCustomEvent', nativeIdentifier, eventName);
+  }
+
+  trackedElementCanHighlightChanged(
+      nativeIdentifier: string, canHighlight: boolean) {
+    this.methodCalled(
+        'trackedElementCanHighlightChanged', nativeIdentifier, canHighlight);
+  }
+}
+
+class TestHelpBubbleHandler extends TestBrowserProxy implements
+    HelpBubbleHandlerInterface {
+  constructor() {
+    super([
       'helpBubbleButtonPressed',
       'helpBubbleClosed',
     ]);
   }
 
-  helpBubbleAnchorVisibilityChanged(
-      nativeIdentifier: string, visible: boolean) {
-    this.visibility.set(nativeIdentifier, visible);
-    this.methodCalled(
-        'helpBubbleAnchorVisibilityChanged', nativeIdentifier, visible);
-  }
-
-  helpBubbleAnchorActivated(nativeIdentifier: string) {
-    this.methodCalled('helpBubbleAnchorActivated', nativeIdentifier);
-  }
-
-  helpBubbleAnchorCustomEvent(nativeIdentifier: string, eventName: string) {
-    this.methodCalled(
-        'helpBubbleAnchorCustomEvent', nativeIdentifier, eventName);
+  bindTrackedElementHandler(handler: TrackedElementHandlerPendingReceiver) {
+    this.methodCalled('bindTrackedElementHandler', handler);
   }
 
   helpBubbleButtonPressed(nativeIdentifier: string, button: number) {
@@ -149,6 +169,7 @@ class TestHelpBubbleHandler extends TestBrowserProxy implements
 }
 
 class TestHelpBubbleProxy extends TestBrowserProxy implements HelpBubbleProxy {
+  private testTrackedElementHandler_ = new TestTrackedElementHandler();
   private testHandler_ = new TestHelpBubbleHandler();
   private callbackRouter_: HelpBubbleClientCallbackRouter =
       new HelpBubbleClientCallbackRouter();
@@ -159,6 +180,10 @@ class TestHelpBubbleProxy extends TestBrowserProxy implements HelpBubbleProxy {
 
     this.callbackRouterRemote_ =
         this.callbackRouter_.$.bindNewPipeAndPassRemote();
+  }
+
+  getTrackedElementHandler(): TestTrackedElementHandler {
+    return this.testTrackedElementHandler_;
   }
 
   getHandler(): TestHelpBubbleHandler {
@@ -503,7 +528,7 @@ suite('CrComponentsHelpBubbleMixinLitTest', () => {
           [SPAN_NATIVE_ID, true],
           [NESTED_CHILD_NATIVE_ID, true],
         ]),
-        testProxy.getHandler().visibility);
+        testProxy.getTrackedElementHandler().visibility);
   });
 
   test('help bubble mixin sends event on lost visibility', async () => {
@@ -518,7 +543,7 @@ suite('CrComponentsHelpBubbleMixinLitTest', () => {
           [SPAN_NATIVE_ID, false],
           [NESTED_CHILD_NATIVE_ID, false],
         ]),
-        testProxy.getHandler().visibility);
+        testProxy.getTrackedElementHandler().visibility);
   });
 
   test('help bubble mixin sends event on element activated', async () => {
@@ -528,10 +553,13 @@ suite('CrComponentsHelpBubbleMixinLitTest', () => {
     container.notifyHelpBubbleAnchorActivated(bulletListBubble.getNativeId());
     container.notifyHelpBubbleAnchorActivated(titleBubble.getNativeId());
     assertEquals(
-        2, testProxy.getHandler().getCallCount('helpBubbleAnchorActivated'));
+        2,
+        testProxy.getTrackedElementHandler().getCallCount(
+            'trackedElementActivated'));
     assertDeepEquals(
         [LIST_NATIVE_ID, TITLE_NATIVE_ID],
-        testProxy.getHandler().getArgs('helpBubbleAnchorActivated'));
+        testProxy.getTrackedElementHandler().getArgs(
+            'trackedElementActivated'));
   });
 
   test('help bubble mixin sends custom events', async () => {
@@ -543,13 +571,16 @@ suite('CrComponentsHelpBubbleMixinLitTest', () => {
     container.notifyHelpBubbleAnchorCustomEvent(
         titleBubble.getNativeId(), EVENT2_NAME);
     assertEquals(
-        2, testProxy.getHandler().getCallCount('helpBubbleAnchorCustomEvent'));
+        2,
+        testProxy.getTrackedElementHandler().getCallCount(
+            'trackedElementCustomEvent'));
     assertDeepEquals(
         [
           [PARAGRAPH_NATIVE_ID, EVENT1_NAME],
           [TITLE_NATIVE_ID, EVENT2_NAME],
         ],
-        testProxy.getHandler().getArgs('helpBubbleAnchorCustomEvent'));
+        testProxy.getTrackedElementHandler().getArgs(
+            'trackedElementCustomEvent'));
   });
 
   test(

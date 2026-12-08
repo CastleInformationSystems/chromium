@@ -7,22 +7,21 @@
 #include <cstddef>
 
 #include "base/metrics/histogram_functions.h"
+#include "base/strings/strcat.h"
 #include "base/time/time.h"
 
 namespace update_client::metrics {
 
-void RecordCRXDownloadComplete(bool had_error) {
-  base::UmaHistogramBoolean(
-      "UpdateClient.CrxDownloader.DownloadCompleteSuccess", !had_error);
+void RecordCRXDownloadTime(base::TimeDelta time, const std::string& app_id) {
+  base::UmaHistogramLongTimes(
+      base::StrCat({"UpdateClient.DownloadTime2.", app_id}), time);
+  base::UmaHistogramLongTimes("UpdateClient.DownloadTime2", time);
 }
 
-void RecordUpdateCheckResult(UpdateCheckResult result) {
-  base::UmaHistogramEnumeration("UpdateClient.Component.UpdateCheckResult",
-                                result);
-}
-
-void RecordComponentUpdated() {
-  base::UmaHistogramBoolean("UpdateClient.Component.Updated", true);
+void RecordCRXUnzipTime(base::TimeDelta time, const std::string& app_id) {
+  base::UmaHistogramMediumTimes(
+      base::StrCat({"UpdateClient.UnzipTime.", app_id}), time);
+  base::UmaHistogramMediumTimes("UpdateClient.UnzipTime", time);
 }
 
 }  // namespace update_client::metrics

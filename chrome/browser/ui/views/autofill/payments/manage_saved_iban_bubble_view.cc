@@ -4,7 +4,7 @@
 
 #include "chrome/browser/ui/views/autofill/payments/manage_saved_iban_bubble_view.h"
 
-#include "chrome/browser/ui/browser_dialogs.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/views/autofill/autofill_location_bar_bubble.h"
 #include "chrome/browser/ui/views/autofill/payments/dialog_view_ids.h"
 #include "chrome/browser/ui/views/autofill/payments/payments_view_util.h"
@@ -26,7 +26,7 @@
 namespace autofill {
 
 ManageSavedIbanBubbleView::ManageSavedIbanBubbleView(
-    views::View* anchor_view,
+    views::BubbleAnchor anchor_view,
     content::WebContents* web_contents,
     IbanBubbleController* controller)
     : AutofillLocationBarBubble(anchor_view, web_contents),

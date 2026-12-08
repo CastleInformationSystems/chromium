@@ -39,7 +39,6 @@ namespace content {
 
 struct AttributionInfo;
 class AttributionResolverDelegate;
-class AttributionTrigger;
 class CommonSourceInfo;
 class StorableSource;
 
@@ -139,10 +138,18 @@ class CONTENT_EXPORT RateLimitTable {
       Scope scope);
 
   // Returns a negative value on failure.
-  int64_t CountUniqueReportingOriginsPerSiteForAttribution(
+  int64_t CountUniqueDailyReportingOriginsPerReportingSiteForSource(
       sql::Database* db,
-      const AttributionTrigger&,
-      base::Time trigger_time);
+      const net::SchemefulSite& reporting_site,
+      base::Time source_time);
+
+  // Returns a negative value on failure.
+  int64_t
+  CountUniqueDailyReportingOriginsPerDestinationAndReportingSiteForSource(
+      sql::Database* db,
+      const net::SchemefulSite& destination_site,
+      const net::SchemefulSite& reporting_site,
+      base::Time source_time);
 
   [[nodiscard]] bool DeleteAttributionRateLimit(sql::Database* db,
                                                 Scope scope,

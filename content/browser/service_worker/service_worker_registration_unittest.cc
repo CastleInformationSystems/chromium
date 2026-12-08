@@ -82,6 +82,7 @@ class ServiceWorkerTestContentBrowserClient : public TestContentBrowserClient {
       const GURL& scope,
       const net::SiteForCookies& site_for_cookies,
       const std::optional<url::Origin>& top_frame_origin,
+      const blink::StorageKey& storage_key,
       const GURL& script_url,
       content::BrowserContext* context) override {
     return AllowServiceWorkerResult::No();
@@ -188,7 +189,7 @@ class ServiceWorkerRegistrationTest : public testing::Test {
   }
 
   ServiceWorkerContextCore* context() { return helper_->context(); }
-  ServiceWorkerRegistry* registry() { return helper_->context()->registry(); }
+  ServiceWorkerRegistry& registry() { return helper_->context()->registry(); }
 
   class RegistrationListener : public ServiceWorkerRegistration::Listener {
    public:
@@ -426,7 +427,7 @@ class ServiceWorkerActivationTest : public ServiceWorkerRegistrationTest,
         EmbeddedWorkerTestHelper::CreateMainScriptResponse());
     std::optional<blink::ServiceWorkerStatusCode> status;
     base::RunLoop run_loop;
-    context()->registry()->StoreRegistration(
+    context()->registry().StoreRegistration(
         registration_.get(), version_1.get(),
         ReceiveServiceWorkerStatus(&status, run_loop.QuitClosure()));
     run_loop.Run();
@@ -830,8 +831,12 @@ class ServiceWorkerRegistrationObjectHostTest
       std::string* out_error_msg) {
     blink::mojom::ServiceWorkerErrorType out_error =
         blink::mojom::ServiceWorkerErrorType::kUnknown;
+    auto fetch_client_settings_object =
+        blink::mojom::FetchClientSettingsObject::New();
+    fetch_client_settings_object->policy_container_policies =
+        blink::mojom::PolicyContainerPolicies::New();
     registration_host->Update(
-        blink::mojom::FetchClientSettingsObject::New(),
+        std::move(fetch_client_settings_object),
         base::BindLambdaForTesting(
             [&out_error, &out_error_msg](
                 blink::mojom::ServiceWorkerErrorType error,
@@ -850,8 +855,13 @@ class ServiceWorkerRegistrationObjectHostTest
       ServiceWorkerVersion& version) {
     std::optional<blink::mojom::ServiceWorkerErrorType> error;
     base::RunLoop run_loop;
+    auto fetch_client_settings_object =
+        blink::mojom::FetchClientSettingsObject::New();
+    fetch_client_settings_object->policy_container_policies =
+        blink::mojom::PolicyContainerPolicies::New();
     registration->DelayUpdate(
-        version, blink::mojom::FetchClientSettingsObject::New(),
+        version, std::move(fetch_client_settings_object),
+
         base::BindOnce(
             [](std::optional<blink::mojom::ServiceWorkerErrorType>* out_error,
                base::OnceClosure callback,
@@ -882,7 +892,7 @@ class ServiceWorkerRegistrationObjectHostTest
       int64_t registration_id,
       const blink::StorageKey& key) {
     std::optional<blink::ServiceWorkerStatusCode> status;
-    registry()->FindRegistrationForId(
+    registry().FindRegistrationForId(
         registration_id, key,
         base::BindOnce(
             [](std::optional<blink::ServiceWorkerStatusCode>* out_status,
@@ -935,7 +945,7 @@ class ServiceWorkerRegistrationObjectHostTest
     bool called = false;
     blink::ServiceWorkerStatusCode status =
         blink::ServiceWorkerStatusCode::kErrorFailed;
-    registry()->StoreRegistration(
+    registry().StoreRegistration(
         registration.get(), version.get(),
         base::BindOnce(&SaveStatusCallback, &called, &status));
     base::RunLoop().RunUntilIdle();

@@ -15,8 +15,9 @@
 #include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/not_fatal_until.h"
+#include "base/notimplemented.h"
 #include "base/rand_util.h"
 #include "base/time/clock.h"
 #include "base/time/default_clock.h"
@@ -66,7 +67,12 @@ const struct {
     {ERR_NAME_RESOLUTION_FAILED, kDnsPhase, "dns.failed"},
     {ERR_DNS_TIMED_OUT, kDnsPhase, "dns.timed_out"},
     {ERR_DNS_MALFORMED_RESPONSE, kDnsPhase, "dns.protocol"},
-    {ERR_DNS_SERVER_FAILED, kDnsPhase, "dns.server"},
+    // The following were all historically mapped to "dns.server".
+    {ERR_DNS_FORMAT_ERROR, kDnsPhase, "dns.server"},
+    {ERR_DNS_SERVER_FAILURE, kDnsPhase, "dns.server"},
+    {ERR_DNS_NOT_IMPLEMENTED, kDnsPhase, "dns.server"},
+    {ERR_DNS_REFUSED, kDnsPhase, "dns.server"},
+    {ERR_DNS_OTHER_FAILURE, kDnsPhase, "dns.server"},
 
     {ERR_TIMED_OUT, kConnectionPhase, "tcp.timed_out"},
     {ERR_CONNECTION_TIMED_OUT, kConnectionPhase, "tcp.timed_out"},
@@ -249,14 +255,14 @@ class NetworkErrorLoggingServiceImpl : public NetworkErrorLoggingService {
   }
 
   base::Value StatusAsValue() const override {
-    base::Value::Dict dict;
-    base::Value::List policy_list;
+    base::DictValue dict;
+    base::ListValue policy_list;
     // We wanted sorted (or at least reproducible) output; luckily, policies_ is
     // a std::map, and therefore already sorted.
     for (const auto& key_and_policy : policies_) {
       const NelPolicyKey& key = key_and_policy.first;
       const NelPolicy& policy = key_and_policy.second;
-      base::Value::Dict policy_dict;
+      base::DictValue policy_dict;
       policy_dict.Set("NetworkAnonymizationKey",
                       key.network_anonymization_key.ToDebugString());
       policy_dict.Set("origin", key.origin.Serialize());
@@ -358,6 +364,13 @@ class NetworkErrorLoggingServiceImpl : public NetworkErrorLoggingService {
 
     if (!initialized_) {
       task_backlog_.push_back(std::move(task));
+      // TODO(crbug.com/450428442): Remove this UMA after we investigate OOM.
+      // Sample with a 0.001 probability to reduce metrics overhead.
+      if (sampler_.ShouldSample(0.001)) {
+        base::UmaHistogramCounts1000(
+            "Net.NetworkErrorLoggingService.TaskBacklogSize",
+            task_backlog_.size());
+      }
       return;
     }
 
@@ -573,7 +586,7 @@ class NetworkErrorLoggingServiceImpl : public NetworkErrorLoggingService {
     DCHECK(initialized_);
     if (PoliciesArePersisted()) {
       // TODO(chlily): Add a DeleteAllNelPolicies command to PersistentNelStore.
-      for (auto origin_and_policy : policies_) {
+      for (const auto& origin_and_policy : policies_) {
         store_->DeleteNelPolicy(origin_and_policy.second);
       }
       store_->Flush();
@@ -599,7 +612,7 @@ class NetworkErrorLoggingServiceImpl : public NetworkErrorLoggingService {
     if (!value)
       return false;
 
-    base::Value::Dict* dict = value->GetIfDict();
+    base::DictValue* dict = value->GetIfDict();
     if (!dict)
       return false;
 
@@ -719,7 +732,7 @@ class NetworkErrorLoggingServiceImpl : public NetworkErrorLoggingService {
   // Removes the policy pointed to by |policy_it|. Invalidates |policy_it|.
   // Returns the iterator to the next element.
   PolicyMap::iterator RemovePolicy(PolicyMap::iterator policy_it) {
-    CHECK(policy_it != policies_.end(), base::NotFatalUntil::M130);
+    CHECK(policy_it != policies_.end());
     NelPolicy* policy = &policy_it->second;
     MaybeRemoveWildcardPolicy(policy);
 
@@ -740,7 +753,7 @@ class NetworkErrorLoggingServiceImpl : public NetworkErrorLoggingService {
 
     auto wildcard_it =
         wildcard_policies_.find(WildcardNelPolicyKey(origin_key));
-    CHECK(wildcard_it != wildcard_policies_.end(), base::NotFatalUntil::M130);
+    CHECK(wildcard_it != wildcard_policies_.end());
 
     size_t erased = wildcard_it->second.erase(policy);
     DCHECK_EQ(1u, erased);
@@ -773,16 +786,16 @@ class NetworkErrorLoggingServiceImpl : public NetworkErrorLoggingService {
 
     // This should only be called if we have hit the max policy limit, so there
     // should be at least one policy.
-    CHECK(stalest_it != policies_.end(), base::NotFatalUntil::M130);
+    CHECK(stalest_it != policies_.end());
 
     RemovePolicy(stalest_it);
   }
 
-  static base::Value::Dict CreateReportBody(const std::string& phase,
-                                            const std::string& type,
-                                            double sampling_fraction,
-                                            const RequestDetails& details) {
-    base::Value::Dict body;
+  static base::DictValue CreateReportBody(const std::string& phase,
+                                          const std::string& type,
+                                          double sampling_fraction,
+                                          const RequestDetails& details) {
+    base::DictValue body;
 
     body.Set(kReferrerKey, details.referrer.spec());
     body.Set(kSamplingFractionKey, sampling_fraction);
@@ -798,10 +811,10 @@ class NetworkErrorLoggingServiceImpl : public NetworkErrorLoggingService {
     return body;
   }
 
-  static base::Value::Dict CreateSignedExchangeReportBody(
+  static base::DictValue CreateSignedExchangeReportBody(
       const SignedExchangeReportDetails& details,
       double sampling_fraction) {
-    base::Value::Dict body;
+    base::DictValue body;
     body.Set(kPhaseKey, kSignedExchangePhaseValue);
     body.Set(kTypeKey, details.type);
     body.Set(kSamplingFractionKey, sampling_fraction);
@@ -813,12 +826,12 @@ class NetworkErrorLoggingServiceImpl : public NetworkErrorLoggingService {
     body.Set(kElapsedTimeKey,
              static_cast<int>(details.elapsed_time.InMilliseconds()));
 
-    base::Value::Dict sxg_body;
+    base::DictValue sxg_body;
     sxg_body.Set(kOuterUrlKey, details.outer_url.spec());
     if (details.inner_url.is_valid())
       sxg_body.Set(kInnerUrlKey, details.inner_url.spec());
 
-    base::Value::List cert_url_list;
+    base::ListValue cert_url_list;
     if (details.cert_url.is_valid())
       cert_url_list.Append(details.cert_url.spec());
     sxg_body.Set(kCertUrlKey, std::move(cert_url_list));
@@ -899,23 +912,6 @@ NetworkErrorLoggingService::NelPolicyKey::NelPolicyKey(
 
 NetworkErrorLoggingService::NelPolicyKey::NelPolicyKey(
     const NelPolicyKey& other) = default;
-
-bool NetworkErrorLoggingService::NelPolicyKey::operator<(
-    const NelPolicyKey& other) const {
-  return std::tie(network_anonymization_key, origin) <
-         std::tie(other.network_anonymization_key, other.origin);
-}
-
-bool NetworkErrorLoggingService::NelPolicyKey::operator==(
-    const NelPolicyKey& other) const {
-  return std::tie(network_anonymization_key, origin) ==
-         std::tie(other.network_anonymization_key, other.origin);
-}
-
-bool NetworkErrorLoggingService::NelPolicyKey::operator!=(
-    const NelPolicyKey& other) const {
-  return !(*this == other);
-}
 
 NetworkErrorLoggingService::NelPolicyKey::~NelPolicyKey() = default;
 

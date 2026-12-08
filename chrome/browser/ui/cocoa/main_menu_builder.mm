@@ -5,21 +5,39 @@
 #import "chrome/browser/ui/cocoa/main_menu_builder.h"
 
 #include "base/feature_list.h"
+#include "base/i18n/rtl.h"
 #include "base/mac/mac_util.h"
 #include "build/branding_buildflags.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/browser_features.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/feedback/report_unsafe_site_dialog.h"
 #include "chrome/browser/ui/cocoa/accelerators_cocoa.h"
 #include "chrome/browser/ui/cocoa/history_menu_bridge.h"
+#include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/dom_distiller/core/dom_distiller_features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/strings/grit/components_strings.h"
 #include "ui/base/accelerators/platform_accelerator_cocoa.h"
 #include "ui/base/l10n/l10n_util.h"
 #import "ui/base/l10n/l10n_util_mac.h"
 #include "ui/strings/grit/ui_strings.h"
+
+@interface NSImage (SPI)
+
+// Creates a system symbol image from SF Symbols with the specified name and
+// value. Differs from +imageWithSystemSymbolName:accessibilityDescription: in
+// that it allows instantiation of private symbols, those intended for
+// Apple-only usage (see the SFSymbols.framework's bundles CoreGlyphs vs
+// CoreGlyphsPrivate).
++ (instancetype)imageWithPrivateSystemSymbolName:(NSString*)name
+                        accessibilityDescription:(NSString*)description;
+
+@end
 
 namespace chrome {
 namespace {
@@ -29,7 +47,8 @@ using Item = internal::MenuItemBuilder;
 NSMenuItem* BuildAppMenu(NSApplication* nsapp,
                          id app_delegate,
                          const std::u16string& product_name,
-                         bool is_pwa) {
+                         bool is_pwa,
+                         bool is_rtl) {
   // clang-format off
   NSMenuItem* item =
       // NB: The IDS_APP_MENU_PRODUCT_NAME string is not actually used to
@@ -100,7 +119,8 @@ NSMenuItem* BuildAppMenu(NSApplication* nsapp,
 NSMenuItem* BuildFileMenu(NSApplication* nsapp,
                           id app_delegate,
                           const std::u16string& product_name,
-                          bool is_pwa) {
+                          bool is_pwa,
+                          bool is_rtl) {
   // clang-format off
   NSMenuItem* item =
       Item(IDS_FILE_MENU_MAC)
@@ -158,7 +178,8 @@ NSMenuItem* BuildFileMenu(NSApplication* nsapp,
 NSMenuItem* BuildEditMenu(NSApplication* nsapp,
                           id app_delegate,
                           const std::u16string& product_name,
-                          bool is_pwa) {
+                          bool is_pwa,
+                          bool is_rtl) {
   // clang-format off
   NSMenuItem* item =
       Item(IDS_EDIT_MENU_MAC)
@@ -268,7 +289,8 @@ NSMenuItem* BuildEditMenu(NSApplication* nsapp,
 NSMenuItem* BuildViewMenu(NSApplication* nsapp,
                           id app_delegate,
                           const std::u16string& product_name,
-                          bool is_pwa) {
+                          bool is_pwa,
+                          bool is_rtl) {
   // clang-format off
   NSMenuItem* item =
       Item(IDS_VIEW_MENU_MAC)
@@ -283,6 +305,19 @@ NSMenuItem* BuildViewMenu(NSApplication* nsapp,
                   .command_id(IDC_SHOW_FULL_URLS),
               Item(IDS_CONTEXT_MENU_SHOW_GOOGLE_LENS_SHORTCUT)
                   .command_id(IDC_SHOW_GOOGLE_LENS_SHORTCUT),
+              Item(IDS_CONTEXT_MENU_SHOW_AI_MODE_OMNIBOX_BUTTON)
+                  .command_id(IDC_SHOW_AI_MODE_OMNIBOX_BUTTON)
+                  // JATTER(omnibox-ask): replaced by the item below.
+                  .remove_if(jatter::IsOmniboxAskRowEnabled()),
+              // JATTER(omnibox-ask): the same item, for the Ask Jatter button.
+              Item(IDS_JATTER_CONTEXT_MENU_SHOW_OMNIBOX_BUTTON)
+                  .command_id(IDC_SHOW_AI_MODE_OMNIBOX_BUTTON)
+                  .remove_if(!jatter::IsOmniboxAskRowEnabled()),
+              Item(IDS_CONTEXT_MENU_SHOW_SEARCH_TOOLS)
+                  .command_id(IDC_SHOW_SEARCH_TOOLS),
+              Item(IDS_SWITCH_TO_VERTICAL_TAB)
+                  .command_id(IDC_TOGGLE_VERTICAL_TABS)
+                  .remove_if(!tabs::IsVerticalTabsFeatureEnabled()),
               Item(IDS_CUSTOMIZE_TOUCH_BAR)
                   .tag(IDC_CUSTOMIZE_TOUCH_BAR)
                   .action(@selector(toggleTouchBarCustomizationPalette:))
@@ -337,7 +372,8 @@ NSMenuItem* BuildViewMenu(NSApplication* nsapp,
 NSMenuItem* BuildHistoryMenu(NSApplication* nsapp,
                              id app_delegate,
                              const std::u16string& product_name,
-                             bool is_pwa) {
+                             bool is_pwa,
+                             bool is_rtl) {
   // clang-format off
   NSMenuItem* item =
       Item(IDS_HISTORY_MENU_MAC)
@@ -369,6 +405,8 @@ NSMenuItem* BuildHistoryMenu(NSApplication* nsapp,
                   .remove_if(is_pwa),
               Item(IDS_HISTORY_SHOWFULLHISTORY_LINK)
                   .command_id(IDC_SHOW_HISTORY)
+                  .sf_symbol(
+                      @"clock.arrow.trianglehead.counterclockwise.rotate.90")
                   .remove_if(is_pwa),
           })
           .Build();
@@ -379,7 +417,8 @@ NSMenuItem* BuildHistoryMenu(NSApplication* nsapp,
 NSMenuItem* BuildBookmarksMenu(NSApplication* nsapp,
                                id app_delegate,
                                const std::u16string& product_name,
-                               bool is_pwa) {
+                               bool is_pwa,
+                               bool is_rtl) {
   if (is_pwa) {
     return nil;
   }
@@ -405,10 +444,37 @@ NSMenuItem* BuildBookmarksMenu(NSApplication* nsapp,
   return item;
 }
 
+NSMenuItem* BuildGroupsMenu(NSApplication* nsapp,
+                            id app_delegate,
+                            const std::u16string& product_name,
+                            bool is_pwa,
+                            bool is_rtl) {
+  if (!base::FeatureList::IsEnabled(features::kShowTabGroupsMacSystemMenu)) {
+    return nil;
+  }
+
+  if (is_pwa) {
+    return nil;
+  }
+
+  // clang-format off
+  NSMenuItem* item =
+      Item(IDS_SAVED_TAB_GROUPS_MENU)
+          .tag(IDC_SAVED_TAB_GROUPS_MENU)
+          .submenu({
+              Item(IDS_CREATE_NEW_TAB_GROUP)
+                  .command_id(IDC_CREATE_NEW_TAB_GROUP),
+          })
+          .Build();
+  // clang-format on
+  return item;
+}
+
 NSMenuItem* BuildPeopleMenu(NSApplication* nsapp,
                             id app_delegate,
                             const std::u16string& product_name,
-                            bool is_pwa) {
+                            bool is_pwa,
+                            bool is_rtl) {
   // clang-format off
   NSMenuItem* item =
       Item(IDS_PROFILES_MENU_NAME)
@@ -422,7 +488,8 @@ NSMenuItem* BuildPeopleMenu(NSApplication* nsapp,
 NSMenuItem* BuildWindowMenu(NSApplication* nsapp,
                             id app_delegate,
                             const std::u16string& product_name,
-                            bool is_pwa) {
+                            bool is_pwa,
+                            bool is_rtl) {
   // clang-format off
   NSMenuItem* item =
       Item(IDS_WINDOW_MENU_MAC)
@@ -468,7 +535,8 @@ NSMenuItem* BuildWindowMenu(NSApplication* nsapp,
 NSMenuItem* BuildTabMenu(NSApplication* nsapp,
                          id app_delegate,
                          const std::u16string& product_name,
-                         bool is_pwa) {
+                         bool is_pwa,
+                         bool is_rtl) {
   if (is_pwa) {
     return nil;
   }
@@ -478,7 +546,8 @@ NSMenuItem* BuildTabMenu(NSApplication* nsapp,
       Item(IDS_TAB_MENU_MAC)
           .tag(IDC_TAB_MENU)
           .submenu({
-              Item(IDS_TAB_CXMENU_NEWTABTORIGHT)
+              Item(is_rtl ? IDS_TAB_CXMENU_NEWTABTOLEFT
+                          : IDS_TAB_CXMENU_NEWTABTORIGHT)
                   .command_id(IDC_NEW_TAB_TO_RIGHT),
               Item(IDS_NEXT_TAB_MAC)
                   .command_id(IDC_SELECT_NEXT_TAB),
@@ -510,7 +579,8 @@ NSMenuItem* BuildTabMenu(NSApplication* nsapp,
                   .key_equivalent(@"", NSEventModifierFlagOption),
               Item(IDS_TAB_CXMENU_CLOSEOTHERTABS)
                   .command_id(IDC_WINDOW_CLOSE_OTHER_TABS),
-              Item(IDS_TAB_CXMENU_CLOSETABSTORIGHT)
+              Item(is_rtl ? IDS_TAB_CXMENU_CLOSETABSTOLEFT
+                          : IDS_TAB_CXMENU_CLOSETABSTORIGHT)
                   .command_id(IDC_WINDOW_CLOSE_TABS_TO_RIGHT),
               Item(IDS_MOVE_TAB_TO_NEW_WINDOW)
                   .command_id(IDC_MOVE_TAB_TO_NEW_WINDOW),
@@ -526,23 +596,32 @@ NSMenuItem* BuildTabMenu(NSApplication* nsapp,
 NSMenuItem* BuildHelpMenu(NSApplication* nsapp,
                           id app_delegate,
                           const std::u16string& product_name,
-                          bool is_pwa) {
+                          bool is_pwa,
+                          bool is_rtl) {
   if (is_pwa) {
     return nil;
   }
 
   // clang-format off
+  std::vector<Item> items = {};
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  items.push_back(Item(IDS_FEEDBACK_MAC).command_id(IDC_FEEDBACK));
+  bool is_profile_loaded =
+      g_browser_process && g_browser_process->profile_manager() &&
+      g_browser_process->profile_manager()->GetLastUsedProfileIfLoaded();
+  if (is_profile_loaded && feedback::ReportUnsafeSiteDialog::IsEnabled(
+                               *(g_browser_process->profile_manager()
+                                     ->GetLastUsedProfileIfLoaded()))) {
+    items.push_back(Item(IDS_REPORT_UNSAFE_SITE)
+                        .command_id(IDC_REPORT_UNSAFE_SITE));
+  }
+#endif
+  items.push_back(Item(IDS_HELP_MAC)
+                      .string_format_1(product_name)
+                      .command_id(IDC_HELP_PAGE_VIA_MENU));
   NSMenuItem* item =
       Item(IDS_HELP_MENU_MAC)
-          .submenu({
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-              Item(IDS_FEEDBACK_MAC)
-                  .command_id(IDC_FEEDBACK),
-#endif
-              Item(IDS_HELP_MAC)
-                  .string_format_1(product_name)
-                  .command_id(IDC_HELP_PAGE_VIA_MENU),
-          })
+          .submenu(items)
           .Build();
   // clang-format on
 
@@ -555,7 +634,8 @@ NSMenuItem* BuildHelpMenu(NSApplication* nsapp,
 NSMenu* BuildMainMenu(NSApplication* nsapp,
                       id<NSApplicationDelegate> app_delegate,
                       const std::u16string& product_name,
-                      bool is_pwa) {
+                      bool is_pwa,
+                      bool is_rtl) {
   AcceleratorsCocoa::CreateForPWA(is_pwa);
 
   NSMenu* main_menu = [[NSMenu alloc] initWithTitle:@""];
@@ -566,12 +646,13 @@ NSMenu* BuildMainMenu(NSApplication* nsapp,
            &BuildViewMenu,
            &BuildHistoryMenu,
            &BuildBookmarksMenu,
+           &BuildGroupsMenu,
            &BuildPeopleMenu,
            &BuildTabMenu,
            &BuildWindowMenu,
            &BuildHelpMenu,
        }) {
-    auto item = builder(nsapp, app_delegate, product_name, is_pwa);
+    auto item = builder(nsapp, app_delegate, product_name, is_pwa, is_rtl);
     if (item) {
       [main_menu addItem:item];
     }
@@ -583,7 +664,7 @@ NSMenu* BuildMainMenu(NSApplication* nsapp,
 }
 
 NSMenuItem* BuildFileMenuForTesting(bool is_pwa) {
-  NSMenu* mainMenu = BuildMainMenu(nil, nil, u"", is_pwa);
+  NSMenu* mainMenu = BuildMainMenu(nil, nil, u"", is_pwa, /*is_rtl=*/false);
 
   // First is the App menu, then the File menu.
   const int kFileMenuItemIndex = 1;
@@ -664,6 +745,14 @@ NSMenuItem* MenuItemBuilder::Build() const {
   item.keyEquivalentModifierMask = key_equivalent_flags;
   item.alternate = is_alternate_;
   item.hidden = is_hidden_;
+  if (@available(macOS 26, *)) {
+    if (sf_symbol_name_) {
+      // Some action images that macOS uses by default are private and aren't
+      // accessible via normal lookup, so use SPI.
+      item.image = [NSImage imageWithPrivateSystemSymbolName:sf_symbol_name_
+                                    accessibilityDescription:nil];
+    }
+  }
 
   if (submenu_.has_value()) {
     NSMenu* menu = [[NSMenu alloc] initWithTitle:title];

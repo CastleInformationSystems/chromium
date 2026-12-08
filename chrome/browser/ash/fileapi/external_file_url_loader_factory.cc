@@ -2,22 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/377326291): Fix and remove.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "chrome/browser/ash/fileapi/external_file_url_loader_factory.h"
 
 #include <algorithm>
 
+#include "base/compiler_specific.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/ash/file_manager/fileapi_util.h"
 #include "chrome/browser/ash/fileapi/external_file_resolver.h"
 #include "chrome/browser/ash/fileapi/external_file_url_util.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -53,7 +48,8 @@ constexpr size_t kDefaultPipeSize = 65536;
 class MojoPipeIOBuffer : public net::IOBuffer {
  public:
   MojoPipeIOBuffer(void* data, size_t size)
-      : net::IOBuffer(base::span(static_cast<char*>(data), size)) {}
+      : net::IOBuffer(UNSAFE_TODO(base::span(static_cast<char*>(data), size))) {
+  }
 
   MojoPipeIOBuffer(const MojoPipeIOBuffer&) = delete;
   MojoPipeIOBuffer& operator=(const MojoPipeIOBuffer&) = delete;

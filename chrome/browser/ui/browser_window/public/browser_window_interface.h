@@ -7,9 +7,13 @@
 
 #include <vector>
 
-#include "base/callback_list.h"
+#include "base/memory/raw_ptr.h"
+#include "build/build_config.h"
 #include "content/public/browser/page_navigator.h"
+
+#if !BUILDFLAG(IS_ANDROID)
 #include "ui/base/window_open_disposition.h"
+#endif
 
 // This is the public interface for a browser window. Most features in
 // //chrome/browser depend on this interface, and thus to prevent circular
@@ -17,19 +21,19 @@
 // Ping erikchen for assistance if this class does not have the functionality
 // your feature needs. This comment will be deleted after there are 10+ features
 // in BrowserWindowFeatures.
+//
+// This interface is shared between desktop platforms and the experimental
+// desktop android platform. As such, the features exposed directly on this
+// class should only be those that apply to all these platforms, and should only
+// be features that are core to the concept of a browser window. Classes related
+// to specific features should likely instead be stored either as an entry in
+// the UnownedUserData (via BrowserWindowInterface::GetUnownedUserDataHost())
+// or on DesktopBrowserWindowCapabilities.
 
+#if !BUILDFLAG(IS_ANDROID)
 namespace tabs {
 class TabInterface;
 }  // namespace tabs
-
-namespace views {
-class WebView;
-class View;
-}  // namespace views
-
-namespace web_app {
-class AppBrowserController;
-}  // namespace web_app
 
 namespace web_modal {
 class WebContentsModalDialogHost;
@@ -37,37 +41,192 @@ class WebContentsModalDialogHost;
 
 class Browser;
 class BrowserActions;
-class BrowserUserEducationInterface;
 class BrowserWindowFeatures;
+class DesktopBrowserWindowCapabilities;
 class ExclusiveAccessManager;
 class GURL;
+class TabStripModel;
+#endif  // BUILDFLAG(IS_ANDROID)
+
+namespace base {
+class CallbackListSubscription;
+}  // namespace base
+
+namespace ui {
+class BaseWindow;
+class UnownedUserDataHost;
+}  // namespace ui
+
 class Profile;
 class SessionID;
-class TabStripModel;
-class ImmersiveModeController;
 
 class BrowserWindowInterface : public content::PageNavigator {
  public:
-  // The contents of the active tab is rendered in a views::WebView. When the
-  // active tab switches, the contents of the views::WebView is modified, but
-  // the instance itself remains the same.
-  virtual views::WebView* GetWebView() = 0;
+  // TODO(crbug.com/421758609): Hoist other enums above method declarations.
+  enum class ClosingStatus {
+    kPermitted,
+    kDeniedByUser,
+    kDeniedByPolicy,
+    kDeniedUnloadHandlersNeedTime
+  };
 
-  // Returns the profile that semantically owns this browser window. This value
-  // is never null, and never changes for the lifetime of a given browser
-  // window. All tabs contained in a browser window have the same
-  // profile/BrowserContext as the browser window itself.
+  // Returns the UnownedUserDataHost associated with this browser window. This
+  // is used to retrieve arbitrary features from the browser window without
+  // requiring BrowserWindowInterface to have knowledge of them.
+  virtual ui::UnownedUserDataHost& GetUnownedUserDataHost() = 0;
+  virtual const ui::UnownedUserDataHost& GetUnownedUserDataHost() const = 0;
+
+  // Returns the ui::BaseWindow for this browser window. This allows for
+  // generic window actions, such as activation, querying minimize/maximized
+  // state, etc.
+  virtual ui::BaseWindow* GetWindow() = 0;
+  virtual const ui::BaseWindow* GetWindow() const = 0;
+
+  // Returns the profile that semantically owns this browser window.
+  // On most desktop platforms, there is only one profile per browser window.
+  // This will never be null and never changes for the lifetime of a given
+  // browser window. All tabs contained in a browser window have the same
+  // Profile / BrowserContext as the browser window itself.
+  // On mobile platforms, this is not the case -- browser windows may have
+  // multiple profiles. Since this is currently not needed on mobile platforms,
+  // this is okay.
+  // On the experimental desktop android platform, we are adapting the mobile
+  // version to have the same guarantees as existing desktop platforms. Thus,
+  // when implemented, this will return a single Profile for the given browser
+  // window.
   virtual Profile* GetProfile() = 0;
+  virtual const Profile* GetProfile() const = 0;
+
+  // Returns a session-unique ID.
+  virtual const SessionID& GetSessionID() const = 0;
+
+  // Returns true if the browser window is currently scheduled for deletion. At
+  // this stage, the browser window will definitely be closed, and it cannot be
+  // stopped. This is true after all the various tab unload handlers and similar
+  // have ran.
+  virtual bool IsDeleteScheduled() const = 0;
+
+  // Register callbacks invoked when browser has successfully processed its
+  // close request and has been scheduled for deletion.
+  using BrowserDidCloseCallback =
+      base::RepeatingCallback<void(BrowserWindowInterface*)>;
+  virtual base::CallbackListSubscription RegisterBrowserDidClose(
+      BrowserDidCloseCallback callback) = 0;
+
+  // SessionService::WindowType mirrors these values.  If you add to this
+  // enum, look at SessionService::WindowType to see if it needs to be
+  // updated.
+  //
+  // TODO(https://crbug.com/331031753): Several of these existing Window Types
+  // likely should not have been using Browser as a base to begin with and
+  // should be migrated. Other types are not available on all platforms.
+  // Please refrain from adding new types.
+  //
+  // GENERATED_JAVA_ENUM_PACKAGE: (
+  //   org.chromium.chrome.browser.ui.browser_window)
+  // GENERATED_JAVA_CLASS_NAME_OVERRIDE: BrowserWindowType
+  // GENERATED_JAVA_PREFIX_TO_STRIP: TYPE_
+  enum Type {
+    // Normal tabbed non-app browser (previously TYPE_TABBED).
+    TYPE_NORMAL,
+    // Popup browser.
+    TYPE_POPUP,
+    // App browser. Specifically, one of these:
+    // * Web app; comes in different flavors but is backed by the same code:
+    //   - Progressive Web App (PWA)
+    //   - Shortcut app (from 3-dot menu > More tools > Create shortcut)
+    //   - System web app (Chrome OS only)
+    // * Legacy packaged app ("v1 packaged app")
+    // * Hosted app (e.g. the Web Store "app" preinstalled on Chromebooks)
+    TYPE_APP,
+#if !BUILDFLAG(IS_ANDROID)
+    // Devtools browser.
+    TYPE_DEVTOOLS,
+#endif
+    // App popup browser. It behaves like an app browser (e.g. it should have an
+    // AppBrowserController) but looks like a popup (e.g. it never has a tab
+    // strip).
+    TYPE_APP_POPUP,
+#if !BUILDFLAG(IS_ANDROID)
+    // Document picture-in-picture browser.  It's mostly the same as a
+    // TYPE_POPUP, except that it floats above other windows.  It also has some
+    // additional restrictions, like it cannot navigated, to prevent misuse.
+    TYPE_PICTURE_IN_PICTURE,
+#endif
+    // If you add a new type, consider updating the test
+    // BrowserTest.StartMaximized.
+  };
+  virtual Type GetType() const = 0;
+
+  // Represents the result of a check for whether a new browser window can be
+  // created. See also CreateBrowserWindow().
+  // TODO(devlin): The naming here implies that this is the *result* of a
+  // creation request, but this is only used to indicate *whether* a new request
+  // is allowed. Tweak to "CreationAllowed" or similar?
+  enum class CreationStatus {
+    // A new browser window can be created.
+    kOk,
+
+    // Indicates that the browser is shutting down.
+    kErrorShuttingDown,
+
+    // Indicates the profile is unsuitable for a new window. This can happen for
+    // profiles that don't allow new windows, like certain incognito profiles or
+    // other special profiles (signin screen, etc) or if the profile is shutting
+    // down.
+    kErrorProfileUnsuitable,
+
+#if BUILDFLAG(IS_CHROMEOS)
+    // Indicates the profile is currently loading kiosk mode, so no new windows
+    // should be allowed.
+    kErrorLoadingKiosk,
+#endif
+  };
+
+  // WARNING: Many uses of base::WeakPtr are inappropriate and lead to bugs.
+  // An appropriate use case is as a variable passed to an asynchronously
+  // invoked PostTask.
+  // An inappropriate use case is to store as a member of an object that can
+  // outlive BrowserWindowInterface. This leads to inconsistent state machines.
+  // For example (don't do this):
+  // class FooOutlivesBrowser {
+  //   base::WeakPtr<BrowserWindowInterface> bwi_;
+  //   // Conceptually, this member should only be set if bwi_ is set.
+  //   std::optional<SkColor> color_of_browser_;
+  // };
+  // For example (do this):
+  // class FooOutlivesBrowser {
+  //   // Use RegisterBrowserDidClose() to clear both bwi_ and
+  //   // color_of_browser_ prior to bwi_ destruction.
+  //   raw_ptr<BrowserWindowInterface> bwi_;
+  //   std::optional<SkColor> color_of_browser_;
+  // };
+  virtual base::WeakPtr<BrowserWindowInterface> GetWeakPtr() = 0;
+
+  // S T O P
+  // Please do not add new features here without consulting desktop leads
+  // (erikchen@) and Clank leads (twellington@, dtrainor@). See comment at the
+  // top of this file.
+  //
+  // As alternatives, consider:
+  // Tab/Navigation: `TabListInterface::From(BrowserWindowInterface*)`.
+  // Windowing: `base::Window* GetWindow()`.
+  //
+  // For other methods, consult the leads above for guidance.
+  //
+  // The following methods will be removed in the future.
+
+#if !BUILDFLAG(IS_ANDROID)
+  // Returns nullptr if no browser window with the given session ID exists.
+  static BrowserWindowInterface* FromSessionID(const SessionID& session_id);
 
   // Opens a URL, with the given disposition. This is a convenience wrapper
   // around OpenURL from content::PageNavigator.
   virtual void OpenGURL(const GURL& gurl,
                         WindowOpenDisposition disposition) = 0;
 
-  // Returns a session-unique ID.
-  virtual const SessionID& GetSessionID() = 0;
-
   virtual TabStripModel* GetTabStripModel() = 0;
+  virtual const TabStripModel* GetTabStripModel() const = 0;
 
   // Returns true if the tab strip is currently visible for this browser window.
   // Will return false on browser initialization before the tab strip is
@@ -77,18 +236,12 @@ class BrowserWindowInterface : public content::PageNavigator {
   // Returns true if the browser controls are hidden due to being in fullscreen.
   virtual bool ShouldHideUIForFullscreen() const = 0;
 
-  // See Browser::IsAttemptingToCloseBrowser() for more details.
-  virtual bool IsAttemptingToCloseBrowser() const = 0;
-
-  // Register callbacks invoked when browser has successfully processed its
-  // close request and has been scheduled for deletion.
-  using BrowserDidCloseCallback =
-      base::RepeatingCallback<void(BrowserWindowInterface*)>;
-  virtual base::CallbackListSubscription RegisterBrowserDidClose(
-      BrowserDidCloseCallback callback) = 0;
-
-  // Returns the top container view.
-  virtual views::View* TopContainer() = 0;
+  // Register callbacks invoked when browser attempted to close but the close
+  // operation was cancelled.
+  using BrowserCloseCancelledCallback =
+      base::RepeatingCallback<void(BrowserWindowInterface*, ClosingStatus)>;
+  virtual base::CallbackListSubscription RegisterBrowserCloseCancelled(
+      BrowserCloseCancelledCallback callback) = 0;
 
   using ActiveTabChangeCallback =
       base::RepeatingCallback<void(BrowserWindowInterface*)>;
@@ -112,20 +265,27 @@ class BrowserWindowInterface : public content::PageNavigator {
   //   that is conceptually a BrowserWindowFeature and needs access to other
   //   BrowserWindowFeature.
   virtual BrowserWindowFeatures& GetFeatures() = 0;
+  virtual const BrowserWindowFeatures& GetFeatures() const = 0;
 
   // Returns the web contents modal dialog host pertaining to this
   // BrowserWindow.
   virtual web_modal::WebContentsModalDialogHost*
   GetWebContentsModalDialogHostForWindow() = 0;
 
+  // Returns the web contents modal dialog host for the `tab_interface`.
+  virtual web_modal::WebContentsModalDialogHost*
+  GetWebContentsModalDialogHostForTab(tabs::TabInterface* tab_interface) = 0;
+
   // Whether the window is active.
   // The definition of "active" aligns with the window being painted as active
   // instead of the top level widget having focus.
-  // Note this is different from "active" for BrowserList which is based on if
-  // the top level widget has focus and doesn't account for child widgets.
-  // Note that this does not work correctly for mac PWA windows, as those are
-  // hosted in a separate application with a stub in the browser process.
-  virtual bool IsActive() = 0;
+  // Note that on platforms other than Windows, this might not reflect the
+  // actual OS level window activation status, as Chrome internally marks any
+  // browser window as "active" as soon as it starts the (asynchronous) process
+  // to activate the window. However there is no guarantee that the window will
+  // actually be activated on the OS level, so this field can easily get out of
+  // sync with reality.
+  virtual bool IsActive() const = 0;
 
   // Register for these two callbacks to detect changes to IsActive().
   using DidBecomeActiveCallback =
@@ -140,62 +300,9 @@ class BrowserWindowInterface : public content::PageNavigator {
   // This class is responsible for controlling fullscreen and pointer lock.
   virtual ExclusiveAccessManager* GetExclusiveAccessManager() = 0;
 
-  // This class is responsible for controlling the top chrome reveal state while
-  // in immersive fullscreen.
-  virtual ImmersiveModeController* GetImmersiveModeController() = 0;
-
   // This class manages actions that a user can take that are scoped to a
   // browser window (e.g. most of the 3-dot menu actions).
   virtual BrowserActions* GetActions() = 0;
-
-  // SessionService::WindowType mirrors these values.  If you add to this
-  // enum, look at SessionService::WindowType to see if it needs to be
-  // updated.
-  // TODO(https://crbug.com/331031753): Several of these existing Window Types
-  // likely should not have been using Browser as a base to begin with and
-  // should be migrated. Please refrain from adding new types.
-  enum Type {
-    // Normal tabbed non-app browser (previously TYPE_TABBED).
-    TYPE_NORMAL,
-    // Popup browser.
-    TYPE_POPUP,
-    // App browser. Specifically, one of these:
-    // * Web app; comes in different flavors but is backed by the same code:
-    //   - Progressive Web App (PWA)
-    //   - Shortcut app (from 3-dot menu > More tools > Create shortcut)
-    //   - System web app (Chrome OS only)
-    // * Legacy packaged app ("v1 packaged app")
-    // * Hosted app (e.g. the Web Store "app" preinstalled on Chromebooks)
-    TYPE_APP,
-    // Devtools browser.
-    TYPE_DEVTOOLS,
-    // App popup browser. It behaves like an app browser (e.g. it should have an
-    // AppBrowserController) but looks like a popup (e.g. it never has a tab
-    // strip).
-    TYPE_APP_POPUP,
-#if BUILDFLAG(IS_CHROMEOS)
-    // Browser for ARC++ Chrome custom tabs.
-    // It's an enhanced version of TYPE_POPUP, and is used to show the Chrome
-    // Custom Tab toolbar for ARC++ apps. It has UI customizations like using
-    // the Android app's theme color, and the three dot menu in
-    // CustomTabToolbarview.
-    TYPE_CUSTOM_TAB,
-#endif
-    // Document picture-in-picture browser.  It's mostly the same as a
-    // TYPE_POPUP, except that it floats above other windows.  It also has some
-    // additional restrictions, like it cannot navigated, to prevent misuse.
-    TYPE_PICTURE_IN_PICTURE,
-    // If you add a new type, consider updating the test
-    // BrowserTest.StartMaximized.
-  };
-  virtual Type GetType() const = 0;
-
-  // Gets an object that provides common per-browser-window functionality for
-  // user education. The remainder of functionality is provided directly by the
-  // UserEducationService, which can be retrieved directly from the profile.
-  virtual BrowserUserEducationInterface* GetUserEducationInterface() = 0;
-
-  virtual web_app::AppBrowserController* GetAppBrowserController() = 0;
 
   // This is used by features that need to operate on most or all tabs in the
   // browser window. Do not use this method to find a specific tab.
@@ -205,17 +312,20 @@ class BrowserWindowInterface : public content::PageNavigator {
   // migrating a large chunk of code to BrowserWindowInterface, to allow
   // incremental migration.
   virtual Browser* GetBrowserForMigrationOnly() = 0;
+  virtual const Browser* GetBrowserForMigrationOnly() const = 0;
 
-  // Changes the blocked state of |web_contents|. WebContentses are considered
-  // blocked while displaying a web contents modal dialog. During that time
-  // renderer host will ignore any UI interaction within WebContents outside of
-  // the currently displaying dialog.
-  // Note that this is a duplicate of the same method in
-  // WebContentsModalDialogManagerDelegate. This is because there are two ways
-  // to open tab-modal dialogs, either via TabDialogManager or via
-  // //components/web_modal. See crbug.com/377820808.
-  virtual void SetWebContentsBlocked(content::WebContents* web_contents,
-                                     bool blocked) = 0;
+  // Checks if the browser popup is tab modal dialog.
+  virtual bool IsTabModalPopupDeprecated() const = 0;
+
+  virtual DesktopBrowserWindowCapabilities* capabilities() = 0;
+  virtual const DesktopBrowserWindowCapabilities* capabilities() const = 0;
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+  // S T O P
+  // Please do not add new features here without consulting desktop leads
+  // (erikchen@) and Clank leads (twellington@, dtrainor@). See comment at the
+  // top of this file.
+  // The following methods will be removed in the future.
 };
 
 #endif  // CHROME_BROWSER_UI_BROWSER_WINDOW_PUBLIC_BROWSER_WINDOW_INTERFACE_H_

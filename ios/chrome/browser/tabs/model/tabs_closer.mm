@@ -27,7 +27,6 @@
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list_delegate.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/web/public/web_state.h"
 
 namespace {
@@ -174,7 +173,7 @@ void TabsCloser::UndoStorage::CloseTabs(int start, int count) {
   for (int index = 0; index < web_state_list->count(); ++index) {
     WebStateOpener opener = web_state_list->GetOpenerOfWebStateAt(index);
     if (opener.opener) {
-      DCHECK(base::Contains(web_state_map, opener.opener));
+      DCHECK(web_state_map.contains(opener.opener));
       openers_.push_back(Opener{
           .opener_index = web_state_map[opener.opener],
           .opener_navigation_index = opener.navigation_index,
@@ -220,7 +219,7 @@ void TabsCloser::UndoStorage::Undo() {
 
 void TabsCloser::UndoStorage::Drop() {
   CloseAllWebStates(*temporary_browser_->GetWebStateList(),
-                    WebStateList::CLOSE_USER_ACTION);
+                    WebStateList::ClosingReason::kUserAction);
 
   openers_.clear();
 }
@@ -262,21 +261,19 @@ int TabsCloser::CloseTabs() {
       break;
   }
 
-  if (IsTabGroupSyncEnabled()) {
-    tab_groups::TabGroupSyncService* sync_service =
-        tab_groups::TabGroupSyncServiceFactory::GetForProfile(
-            browser_->GetProfile());
-    CHECK(sync_service);
-    for (const TabGroup* tab_group : web_state_list->GetGroups()) {
-      tab_groups::TabGroupId local_id = tab_group->tab_group_id();
-      std::optional<tab_groups::SavedTabGroup> saved_group =
-          sync_service->GetGroup(local_id);
-      if (saved_group) {
-        local_to_saved_group_ids_.insert(
-            std::make_pair(local_id, saved_group->saved_guid()));
-        sync_service->RemoveLocalTabGroupMapping(
-            local_id, tab_groups::ClosingSource::kCloseAllTabs);
-      }
+  tab_groups::TabGroupSyncService* sync_service =
+      tab_groups::TabGroupSyncServiceFactory::GetForProfile(
+          browser_->GetProfile());
+  CHECK(sync_service);
+  for (const TabGroup* tab_group : web_state_list->GetGroups()) {
+    tab_groups::TabGroupId local_id = tab_group->tab_group_id();
+    std::optional<tab_groups::SavedTabGroup> saved_group =
+        sync_service->GetGroup(local_id);
+    if (saved_group) {
+      local_to_saved_group_ids_.insert(
+          std::make_pair(local_id, saved_group->saved_guid()));
+      sync_service->RemoveLocalTabGroupMapping(
+          local_id, tab_groups::ClosingSource::kCloseAllTabs);
     }
   }
 
@@ -301,10 +298,6 @@ int TabsCloser::UndoCloseTabs() {
   // Invalidate `state_` before performing the "undo" operation.
   std::unique_ptr<UndoStorage> state = std::exchange(state_, {});
   const int result = state->count();
-  if (!IsTabGroupSyncEnabled()) {
-    state->Undo();
-    return result;
-  }
 
   tab_groups::TabGroupSyncService* sync_service =
       tab_groups::TabGroupSyncServiceFactory::GetForProfile(
@@ -320,8 +313,7 @@ int TabsCloser::UndoCloseTabs() {
   for (const TabGroup* tab_group : web_state_list->GetGroups()) {
     tab_groups::LocalTabGroupID local_id = tab_group->tab_group_id();
     auto iterator = local_to_saved_group_ids_.find(local_id);
-    CHECK(iterator != local_to_saved_group_ids_.end(),
-          base::NotFatalUntil::M132);
+    CHECK(iterator != local_to_saved_group_ids_.end());
 
     base::Uuid saved_id = iterator->second;
     std::optional<tab_groups::SavedTabGroup> saved_group =

@@ -6,59 +6,46 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
+
+#if BUILDFLAG(IS_IOS)
+namespace {
+
+// The default time offset used to pre-populate the date/time picker when the
+// 'Set a Reminder' UI half-sheet is first shown.
+const base::TimeDelta kReminderNotificationsDefaultOffset = base::Hours(24);
+
+}  // namespace
+#endif  // BUILDFLAG(IS_IOS)
 
 namespace send_tab_to_self {
 
 BASE_FEATURE(kSendTabToSelfEnableNotificationTimeOut,
-             "SendTabToSelfEnableNotificationTimeOut",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-BASE_FEATURE(kSendTabToSelfV2,
-             "SendTabToSelfV2",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-
-BASE_FEATURE(kSendTabToSelfIOSPushNotifications,
-             "SendTabToSelfIOSPushNotifications",
+BASE_FEATURE(kSendTabToSelfPropagateFormFields,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-const char kSendTabIOSPushNotificationsURLImageParam[] =
-    "variant_with_URL_image";
-
-bool IsSendTabIOSPushNotificationsEnabledWithURLImage() {
-  if (base::FeatureList::IsEnabled(kSendTabToSelfIOSPushNotifications)) {
-    return base::GetFieldTrialParamByFeatureAsBool(
-        kSendTabToSelfIOSPushNotifications,
-        kSendTabIOSPushNotificationsURLImageParam, false);
-  }
-  return false;
-}
+BASE_FEATURE(kSendTabToSelfPropagateScrollPosition,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_IOS)
-const char kSendTabIOSPushNotificationsWithMagicStackCardParam[] =
-    "variant_with_magic_stack_card";
 
-bool IsSendTabIOSPushNotificationsEnabledWithMagicStackCard() {
-  if (base::FeatureList::IsEnabled(kSendTabToSelfIOSPushNotifications)) {
-    return base::GetFieldTrialParamByFeatureAsBool(
-        kSendTabToSelfIOSPushNotifications,
-        kSendTabIOSPushNotificationsWithMagicStackCardParam, false);
-  }
-  return false;
+BASE_FEATURE(kIOSTabReminders, base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool AreIOSTabRemindersEnabled() {
+  return base::FeatureList::IsEnabled(kIOSTabReminders);
 }
 
-const char kSendTabIOSPushNotificationsWithTabRemindersParam[] =
-    "variant_with_tab_reminders";
+const char kReminderNotificationsDefaultTimeOffset[] =
+    "ReminderNotificationsDefaultTimeOffset";
 
-bool IsSendTabIOSPushNotificationsEnabledWithTabReminders() {
-  if (base::FeatureList::IsEnabled(kSendTabToSelfIOSPushNotifications)) {
-    return base::GetFieldTrialParamByFeatureAsBool(
-        kSendTabToSelfIOSPushNotifications,
-        kSendTabIOSPushNotificationsWithTabRemindersParam, false);
-  }
-  return false;
+const base::TimeDelta GetReminderNotificationsDefaultTimeOffset() {
+  // Default to 24 hours.
+  return base::GetFieldTrialParamByFeatureAsTimeDelta(
+      kIOSTabReminders, kReminderNotificationsDefaultTimeOffset,
+      kReminderNotificationsDefaultOffset);
 }
 #endif  // BUILDFLAG(IS_IOS)
 

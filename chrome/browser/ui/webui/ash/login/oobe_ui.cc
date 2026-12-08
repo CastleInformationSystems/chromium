@@ -12,10 +12,14 @@
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/constants/chrome_webui_url_constants.h"
+#include "ash/constants/webui_url_constants.h"
 #include "ash/public/cpp/esim_manager.h"
 #include "ash/public/cpp/network_config_service.h"
 #include "ash/public/cpp/resources/grit/ash_public_unscaled_resources.h"
 #include "ash/shell.h"
+#include "ash/webui/common/backend/webui_syslog_emitter.h"
+#include "ash/webui/common/mojom/webui_syslog_emitter.mojom.h"
 #include "ash/webui/common/trusted_types_util.h"
 #include "base/command_line.h"
 #include "base/containers/fixed_flat_set.h"
@@ -28,6 +32,7 @@
 #include "chrome/browser/ash/drive/file_system_util.h"
 #include "chrome/browser/ash/login/enrollment/auto_enrollment_check_screen_view.h"
 #include "chrome/browser/ash/login/enrollment/enrollment_screen_view.h"
+#include "chrome/browser/ash/login/fjord_oobe/fjord_oobe_util.h"
 #include "chrome/browser/ash/login/quick_unlock/pin_backend.h"
 #include "chrome/browser/ash/login/quick_unlock/quick_unlock_factory.h"
 #include "chrome/browser/ash/login/quick_unlock/quick_unlock_utils.h"
@@ -35,6 +40,7 @@
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/ash/multidevice_setup/multidevice_setup_service_factory.h"
 #include "chrome/browser/ash/policy/enrollment/enrollment_requisition_manager.h"
+#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/ash/system/input_device_settings.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
@@ -49,7 +55,6 @@
 #include "chrome/browser/ui/webui/ash/login/app_downloading_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/app_launch_splash_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/arc_vm_data_migration_screen_handler.h"
-#include "chrome/browser/ui/webui/ash/login/assistant_optin_flow_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/auto_enrollment_check_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/base_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/categories_selection_screen_handler.h"
@@ -73,6 +78,9 @@
 #include "chrome/browser/ui/webui/ash/login/error_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/family_link_notice_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/fingerprint_setup_screen_handler.h"
+#include "chrome/browser/ui/webui/ash/login/fjord_fw_update_screen_handler.h"
+#include "chrome/browser/ui/webui/ash/login/fjord_station_setup_screen_handler.h"
+#include "chrome/browser/ui/webui/ash/login/fjord_touch_controller_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/gaia_info_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/gaia_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/gemini_intro_screen_handler.h"
@@ -129,15 +137,11 @@
 #include "chrome/browser/ui/webui/ash/login/welcome_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/wrong_hwid_screen_handler.h"
 #include "chrome/browser/ui/webui/metrics_handler.h"
-#include "chrome/browser/ui/webui/test_files_request_filter.h"
 #include "chrome/browser/ui/webui/theme_source.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/common/url_constants.h"
-#include "chrome/grit/assistant_optin_resources.h"
-#include "chrome/grit/assistant_optin_resources_map.h"
 #include "chrome/grit/browser_resources.h"
 #include "chrome/grit/chrome_unscaled_resources.h"
 #include "chrome/grit/component_extension_resources.h"
@@ -146,7 +150,6 @@
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/oobe_resources.h"
 #include "chrome/grit/oobe_resources_map.h"
-#include "chromeos/ash/components/assistant/buildflags.h"
 #include "chromeos/ash/experiences/arc/arc_features.h"
 #include "chromeos/ash/services/auth_factor_config/in_process_instances.h"
 #include "chromeos/ash/services/cellular_setup/public/mojom/esim_manager.mojom.h"
@@ -171,7 +174,6 @@
 #include "ui/display/screen.h"
 #include "ui/events/devices/device_data_manager.h"
 #include "ui/events/devices/input_device.h"
-#include "ui/webui/color_change_listener/color_change_handler.h"
 #include "ui/webui/resources/grit/webui_resources.h"
 
 namespace ash {
@@ -230,7 +232,7 @@ void AddSyncConsentResources(content::WebUIDataSource* source) {
 #endif
 }
 
-// Adds resources for ARC-dependent screens (PlayStore ToS, Assistant, etc...)
+// Adds resources for ARC-dependent screens (PlayStore ToS, etc...)
 void AddArcScreensResources(content::WebUIDataSource* source) {
   // Required for postprocessing of Goolge PlayStore Terms and Overlay help.
   source->AddResourcePath(kArcOverlayCSSPath, IDR_ARC_SUPPORT_OVERLAY_CSS);
@@ -238,13 +240,6 @@ void AddArcScreensResources(content::WebUIDataSource* source) {
   source->AddResourcePath(kArcPlaystoreJSPath, IDR_ARC_SUPPORT_PLAYSTORE_JS);
   source->AddResourcePath(kArcPlaystoreLogoPath,
                           IDR_ARC_SUPPORT_PLAYSTORE_LOGO);
-}
-
-void AddAssistantScreensResources(content::WebUIDataSource* source) {
-  source->AddResourcePaths(kAssistantOptinResources);
-  source->OverrideContentSecurityPolicy(
-      network::mojom::CSPDirectiveName::WorkerSrc,
-      "worker-src blob: chrome://resources 'self';");
 }
 
 void AddMultiDeviceSetupResources(content::WebUIDataSource* source) {
@@ -290,12 +285,12 @@ void AddTestAPIResources(content::WebUIDataSource* source) {
 
 // Creates a WebUIDataSource for chrome://oobe
 void CreateAndAddOobeUIDataSource(Profile* profile,
-                                  const base::Value::Dict& localized_strings,
+                                  const base::DictValue& localized_strings,
                                   const std::string& display_type) {
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
 
-  content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
-      profile, chrome::kChromeUIOobeHost);
+  content::WebUIDataSource* source =
+      content::WebUIDataSource::CreateAndAdd(profile, ash::kChromeUIOobeHost);
   ash::EnableTrustedTypesCSP(source);
   source->AddLocalizedStrings(localized_strings);
   source->UseStringsJs();
@@ -317,8 +312,6 @@ void CreateAndAddOobeUIDataSource(Profile* profile,
 
   source->AddBoolean("isOsInstallAllowed", switches::IsOsInstallAllowed());
   source->AddBoolean("isOobeFlow", is_oobe_flow);
-  source->AddBoolean("isOobeLazyLoadingEnabled",
-                     features::IsOobeLazyLoadingEnabled());
   source->AddBoolean("isOobeAiIntroEnabled", features::IsOobeAiIntroEnabled());
   source->AddBoolean("isJellyEnabled", features::IsOobeJellyEnabled());
   source->AddBoolean("isOobeJellyEnabled", features::IsOobeJellyEnabled());
@@ -326,10 +319,6 @@ void CreateAndAddOobeUIDataSource(Profile* profile,
                      features::IsOobeJellyModalEnabled());
   source->AddBoolean("isBootAnimationEnabled",
                      features::IsBootAnimationEnabled());
-  source->AddBoolean("isOobeAssistantEnabled",
-                     !features::IsOobeSkipAssistantEnabled());
-  source->AddBoolean("isOobeGaiaInfoScreenEnabled",
-                     features::IsOobeGaiaInfoScreenEnabled());
   source->AddBoolean("isChoobeEnabled", features::IsOobeChoobeEnabled());
   source->AddBoolean("isSoftwareUpdateEnabled",
                      features::IsOobeSoftwareUpdateEnabled());
@@ -342,6 +331,7 @@ void CreateAndAddOobeUIDataSource(Profile* profile,
 
   source->AddBoolean("isDrivePinningEnabled",
                      drive::util::IsOobeDrivePinningScreenEnabled());
+  source->AddBoolean("isFjordOobeEnabled", fjord_util::ShouldShowFjordOobe());
 
   // Whether the timings in oobe_trace.js will be output to the console.
   source->AddBoolean(
@@ -359,13 +349,6 @@ void CreateAndAddOobeUIDataSource(Profile* profile,
 
   source->AddBoolean("isOobeSoftwareUpdateEnabled",
                      features::IsOobeSoftwareUpdateEnabled());
-
-  source->AddBoolean("isPasswordlessGaiaEnabledForConsumers",
-                     features::IsPasswordlessGaiaEnabledForConsumers());
-
-  source->AddBoolean("isRemoteActivityNotificationEnabled",
-                     base::FeatureList::IsEnabled(
-                         remoting::features::kEnableCrdAdminRemoteAccessV2));
 
   source->AddBoolean("isSplitModifierKeyboardInfoEnabled",
                      features::IsOobeSplitModifierKeyboardInfoEnabled());
@@ -385,7 +368,6 @@ void CreateAndAddOobeUIDataSource(Profile* profile,
   quick_unlock::AddFingerprintResources(source);
   AddSyncConsentResources(source);
   AddArcScreensResources(source);
-  AddAssistantScreensResources(source);
   AddMultiDeviceSetupResources(source);
 
   AddDebuggerResources(source);
@@ -396,18 +378,10 @@ void CreateAndAddOobeUIDataSource(Profile* profile,
       "script-src chrome://resources chrome://webui-test 'self';");
   source->OverrideContentSecurityPolicy(
       network::mojom::CSPDirectiveName::ObjectSrc, "object-src chrome:;");
-
-  // Only add a filter when runing as test.
-  const bool is_running_test = command_line->HasSwitch(::switches::kTestName) ||
-                               command_line->HasSwitch(::switches::kTestType);
-  if (is_running_test) {
-    source->SetRequestFilter(::test::GetTestShouldHandleRequest(),
-                             ::test::GetTestFilesRequestFilter());
-  }
 }
 
 std::string GetDisplayType(const GURL& url) {
-  std::string path = url.path().size() ? url.path().substr(1) : "";
+  std::string path = url.GetPath().size() ? url.GetPath().substr(1) : "";
 
   constexpr auto kKnownDisplayTypes = base::MakeFixedFlatSet<std::string_view>(
       {OobeUI::kAppLaunchSplashDisplay, OobeUI::kGaiaSigninDisplay,
@@ -541,9 +515,6 @@ void OobeUI::ConfigureOobeDisplay() {
 
   AddScreenHandler(std::make_unique<UpdateRequiredScreenHandler>());
 
-  AddScreenHandler(
-      std::make_unique<AssistantOptInFlowScreenHandler>(/*is_oobe=*/true));
-
   AddScreenHandler(std::make_unique<MultiDeviceSetupScreenHandler>());
 
   AddScreenHandler(std::make_unique<PackagedLicenseScreenHandler>());
@@ -584,9 +555,7 @@ void OobeUI::ConfigureOobeDisplay() {
     AddScreenHandler(std::make_unique<TouchpadScrollScreenHandler>());
   }
 
-  if (features::IsOobeGaiaInfoScreenEnabled()) {
-    AddScreenHandler(std::make_unique<GaiaInfoScreenHandler>());
-  }
+  AddScreenHandler(std::make_unique<GaiaInfoScreenHandler>());
 
   if (features::IsOobeDisplaySizeEnabled()) {
     AddScreenHandler(std::make_unique<DisplaySizeScreenHandler>());
@@ -613,10 +582,12 @@ void OobeUI::ConfigureOobeDisplay() {
     AddScreenHandler(std::make_unique<AccountSelectionScreenHandler>());
   }
 
-  if (base::FeatureList::IsEnabled(
-          remoting::features::kEnableCrdAdminRemoteAccessV2)) {
-    AddScreenHandler(
-        std::make_unique<RemoteActivityNotificationScreenHandler>());
+  AddScreenHandler(std::make_unique<RemoteActivityNotificationScreenHandler>());
+
+  if (fjord_util::ShouldShowFjordOobe()) {
+    AddScreenHandler(std::make_unique<FjordTouchControllerScreenHandler>());
+    AddScreenHandler(std::make_unique<FjordStationSetupScreenHandler>());
+    AddScreenHandler(std::make_unique<FjordFwUpdateScreenHandler>());
   }
 
   Profile* const profile = Profile::FromWebUI(web_ui());
@@ -625,8 +596,8 @@ void OobeUI::ConfigureOobeDisplay() {
 
   // Set up the chrome://terms/ data source, for EULA content.
   content::URLDataSource::Add(
-      profile,
-      std::make_unique<AboutUIHTMLSource>(chrome::kChromeUITermsHost, profile));
+      profile, std::make_unique<AboutUIHTMLSource>(
+                   ash::chrome_urls::kChromeUITermsHost, profile));
 
   content::WebContents* contents = web_ui()->GetWebContents();
 
@@ -643,17 +614,16 @@ void OobeUI::ConfigureOobeDisplay() {
 }
 
 bool OobeUI::ShouldUpScaleOobe() {
-  const int64_t display_id =
-      display::Screen::GetScreen()->GetPrimaryDisplay().id();
+  const int64_t display_id = display::Screen::Get()->GetPrimaryDisplay().id();
   return upscaled_display_id_ != display_id && switches::ShouldScaleOobe() &&
          policy::EnrollmentRequisitionManager::IsMeetDevice();
 }
 
 void OobeUI::UpScaleOobe() {
-  upscaled_display_id_ = display::Screen::GetScreen()->GetPrimaryDisplay().id();
+  upscaled_display_id_ = display::Screen::Get()->GetPrimaryDisplay().id();
   display::DisplayManager* display_manager = Shell::Get()->display_manager();
   const gfx::Size size =
-      display::Screen::GetScreen()->GetPrimaryDisplay().work_area_size();
+      display::Screen::Get()->GetPrimaryDisplay().work_area_size();
   const int longest_side = std::max(size.width(), size.height());
   if (longest_side >= k4KDisplay.longest_side) {
     display_manager->UpdateZoomFactor(upscaled_display_id_,
@@ -704,9 +674,9 @@ void OobeUI::BindInterface(
 }
 
 void OobeUI::BindInterface(
-    mojo::PendingReceiver<color_change_listener::mojom::PageHandler> receiver) {
-  color_provider_handler_ = std::make_unique<ui::ColorChangeHandler>(
-      web_ui()->GetWebContents(), std::move(receiver));
+    mojo::PendingReceiver<common::mojom::WebUiSyslogEmitter> receiver) {
+  webui_syslog_emitter_ = std::make_unique<WebUiSyslogEmitter>();
+  webui_syslog_emitter_->BindInterface(std::move(receiver));
 }
 
 void OobeUI::BindInterface(
@@ -760,7 +730,7 @@ OobeUI::OobeUI(content::WebUI* web_ui, const GURL& url)
     AddWebUIHandler(std::make_unique<OobeTestAPIHandler>());
   }
 
-  base::Value::Dict localized_strings = GetLocalizedStrings();
+  base::DictValue localized_strings = GetLocalizedStrings();
 
   // Set up the chrome://oobe/ source.
   CreateAndAddOobeUIDataSource(Profile::FromWebUI(web_ui), localized_strings,
@@ -796,7 +766,8 @@ void OobeUI::AddOobeComponents(content::WebUIDataSource* source) {
   // Add Gaia Authenticator resources
   source->AddResourcePaths(kGaiaAuthHostResources);
 
-  if (policy::EnrollmentRequisitionManager::IsMeetDevice()) {
+  if (policy::EnrollmentRequisitionManager::IsMeetDevice() &&
+      !fjord_util::ShouldShowFjordOobe()) {
     source->AddResourcePath(
         kOobeCustomVarsCssJs,
         IDR_OOBE_COMPONENTS_OOBE_VARS_OOBE_CUSTOM_VARS_REMORA_CSS_JS);
@@ -823,8 +794,8 @@ OobeScreensHandlerFactory* OobeUI::GetOobeScreensHandlerFactory() {
   return oobe_screens_handler_factory_.get();
 }
 
-base::Value::Dict OobeUI::GetLocalizedStrings() {
-  base::Value::Dict localized_strings;
+base::DictValue OobeUI::GetLocalizedStrings() {
+  base::DictValue localized_strings;
   core_handler_->GetLocalizedStrings(&localized_strings);
   for (BaseWebUIHandler* handler : webui_handlers_) {
     handler->GetLocalizedStrings(&localized_strings);

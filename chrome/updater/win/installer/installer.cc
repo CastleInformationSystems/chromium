@@ -18,6 +18,7 @@
 
 #include <optional>
 #include <string>
+#include <typeinfo>
 
 #include "base/check.h"
 #include "base/command_line.h"
@@ -32,6 +33,7 @@
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/waitable_event.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/threading/platform_thread.h"
@@ -44,12 +46,13 @@
 #include "base/win/scoped_localalloc.h"
 #include "base/win/windows_version.h"
 #include "chrome/installer/util/lzma_util.h"
+#include "chrome/updater/branded_constants.h"
 #include "chrome/updater/constants.h"
 #include "chrome/updater/ping_configurator.h"
 #include "chrome/updater/tag.h"
-#include "chrome/updater/update_usage_stats_task.h"
 #include "chrome/updater/updater_branding.h"
 #include "chrome/updater/updater_scope.h"
+#include "chrome/updater/usage_stats_permissions.h"
 #include "chrome/updater/util/util.h"
 #include "chrome/updater/util/win_util.h"
 #include "chrome/updater/win/installer/configuration.h"
@@ -186,7 +189,7 @@ ProcessExitResult RunProcessAndWait(const wchar_t* exe_path, wchar_t* cmdline) {
     // Split specific failure modes. If the process couldn't be launched because
     // its file/path couldn't be found, report its attributes in ExtraCode1.
     // This will help diagnose the prevalence of launch failures due to Image
-    // File Execution Options tampering. See https://crbug.com/672813 for more
+    // File Execution Options tampering. See https://crbug.com/41290422 for more
     // details.
     const DWORD last_error = ::GetLastError();
     const DWORD attributes = ::GetFileAttributes(exe_path);
@@ -411,14 +414,19 @@ ProcessExitResult HandleRunDeElevated(const base::CommandLine& command_line) {
   CHECK(com_initializer.Succeeded());
 
   // De-elevate the metainstaller.
-  const base::Process process = base::win::RunDeElevated([&] {
-    base::CommandLine de_elevate_command_line = command_line;
-    de_elevate_command_line.AppendSwitch(kCmdLineExpectDeElevated);
-    return de_elevate_command_line;
-  }());
+  ASSIGN_OR_RETURN(
+      const base::Process process, base::win::RunDeElevated([&] {
+        base::CommandLine de_elevate_command_line = command_line;
+        de_elevate_command_line.AppendSwitch(kCmdLineExpectDeElevated);
+        return de_elevate_command_line;
+      }()),
+      [](DWORD error_code) {
+        return ProcessExitResult(FAILED_TO_DE_ELEVATE_METAINSTALLER,
+                                 HRESULT_FROM_WIN32(error_code));
+      });
 
   int result = 0;
-  return process.IsValid() && process.WaitForExit(&result)
+  return process.WaitForExit(&result)
              ? ProcessExitResult(UPDATER_EXIT_CODE, result)
              : ProcessExitResult(FAILED_TO_DE_ELEVATE_METAINSTALLER,
                                  HRESULTFromLastError());
@@ -455,7 +463,7 @@ ProcessExitResult InstallerMain(HMODULE module,
            L" ", cmd_line_args.get()}));
 
   const UpdaterScope scope = GetUpdaterScopeForCommandLine(command_line);
-  usage_stats_enable = AnyAppUsageStatsAllowed(scope);
+  usage_stats_enable = AnyAppEnablesUsageStats(scope);
   const std::optional<tagging::TagArgs> tag_args =
       GetTagArgsForCommandLine(command_line).tag_args;
   if (tag_args) {
@@ -617,9 +625,7 @@ int WMain(HMODULE module) {
                      ui::GetInstallerDisplayName(bundle_name, lang).c_str(),
                      MB_OK | MB_ICONERROR | MB_SETFOREGROUND, 0);
     }
-    if (usage_stats_enable) {
-      SendPing(result.exit_code, result.windows_error);
-    }
+    SendPing(result.exit_code, result.windows_error);
   }
   base::ThreadPoolInstance::Get()->Shutdown();
   return wmain_exit_code;

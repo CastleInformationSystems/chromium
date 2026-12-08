@@ -44,7 +44,7 @@ class CORE_EXPORT ElementInternals : public ScriptWrappable,
   void setFormValue(const V8ControlValue* value,
                     const V8ControlValue* state,
                     ExceptionState& exception_state);
-  HTMLFormElement* form(ExceptionState& exception_state) const;
+  HTMLElement* formForBinding(ExceptionState& exception_state) const;
   void setValidity(ValidityStateFlags* flags, ExceptionState& exception_state);
   void setValidity(ValidityStateFlags* flags,
                    const String& message,
@@ -61,6 +61,9 @@ class CORE_EXPORT ElementInternals : public ScriptWrappable,
   LabelsNodeList* labels(ExceptionState& exception_state);
   CustomStateSet* states();
 
+  String ToolParamSchema() const;
+  void setToolParamSchema(const String& schema);
+
   bool HasState(const AtomicString& state) const;
 
   ShadowRoot* shadowRoot() const;
@@ -76,24 +79,27 @@ class CORE_EXPORT ElementInternals : public ScriptWrappable,
   Element* GetElementAttribute(const QualifiedName& attribute) const;
   void SetElementArrayAttribute(
       const QualifiedName& attribute,
-      const HeapVector<Member<Element>>* given_elements);
+      const GCedHeapVector<Member<Element>>* given_elements);
   const FrozenArray<Element>* GetElementArrayAttribute(
       const QualifiedName& attribute) const;
 
   const FrozenArray<Element>* ariaControlsElements() const;
-  void setAriaControlsElements(HeapVector<Member<Element>>* given_elements);
+  void setAriaControlsElements(GCedHeapVector<Member<Element>>* given_elements);
   const FrozenArray<Element>* ariaDescribedByElements() const;
-  void setAriaDescribedByElements(HeapVector<Member<Element>>* given_elements);
+  void setAriaDescribedByElements(
+      GCedHeapVector<Member<Element>>* given_elements);
   const FrozenArray<Element>* ariaDetailsElements() const;
-  void setAriaDetailsElements(HeapVector<Member<Element>>* given_elements);
+  void setAriaDetailsElements(GCedHeapVector<Member<Element>>* given_elements);
   const FrozenArray<Element>* ariaErrorMessageElements() const;
-  void setAriaErrorMessageElements(HeapVector<Member<Element>>* given_elements);
+  void setAriaErrorMessageElements(
+      GCedHeapVector<Member<Element>>* given_elements);
   const FrozenArray<Element>* ariaFlowToElements() const;
-  void setAriaFlowToElements(HeapVector<Member<Element>>* given_elements);
+  void setAriaFlowToElements(GCedHeapVector<Member<Element>>* given_elements);
   const FrozenArray<Element>* ariaLabelledByElements() const;
-  void setAriaLabelledByElements(HeapVector<Member<Element>>* given_elements);
+  void setAriaLabelledByElements(
+      GCedHeapVector<Member<Element>>* given_elements);
   const FrozenArray<Element>* ariaOwnsElements() const;
-  void setAriaOwnsElements(HeapVector<Member<Element>>* given_elements);
+  void setAriaOwnsElements(GCedHeapVector<Member<Element>>* given_elements);
 
   bool HasAttribute(const QualifiedName& attribute) const;
   bool HasAnyAttribute() const { return !accessibility_semantics_map_.empty(); }
@@ -125,6 +131,8 @@ class CORE_EXPORT ElementInternals : public ScriptWrappable,
   bool ShouldSaveAndRestoreFormControlState() const override;
   FormControlState SaveFormControlState() const override;
   void RestoreFormControlState(const FormControlState& state) override;
+  // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#barred-from-constraint-validation
+  bool ReadOnlyPreventsConstraintValidation() const final { return true; }
 
   Member<HTMLElement> target_;
 
@@ -133,7 +141,7 @@ class CORE_EXPORT ElementInternals : public ScriptWrappable,
   bool is_disabled_ = false;
   Member<ValidityStateFlags> validity_flags_;
   Member<Element> validation_anchor_;
-
+  String tool_param_schema_;
   Member<CustomStateSet> custom_states_;
 
   HashMap<QualifiedName, AtomicString> accessibility_semantics_map_;

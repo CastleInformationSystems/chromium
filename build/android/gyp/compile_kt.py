@@ -73,7 +73,7 @@ def _RunCompiler(args,
     # Pass source paths as response files to avoid extremely long command
     # lines that are tedius to debug.
     source_files_rsp_path = os.path.join(temp_dir, 'files_list.txt')
-    with open(source_files_rsp_path, 'w') as f:
+    with open(source_files_rsp_path, 'w', encoding='utf-8') as f:
       f.write(' '.join(source_files))
     cmd += ['@' + source_files_rsp_path]
 
@@ -147,6 +147,8 @@ def main(argv):
   kotlinc_cmd = [build_utils.KOTLINC_PATH]
 
   kotlinc_cmd += [
+      "-jvm-target",
+      "11",
       '-no-jdk',  # Avoid depending on the bundled JDK.
       # Avoid depending on the bundled Kotlin stdlib. This may have a version
       # skew with the one in //third_party/android_deps (which is the one we

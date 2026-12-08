@@ -2317,6 +2317,33 @@ TEST_F(LayerTreeImplTest, DebugRectHistoryLayoutShiftWithoutHud) {
   EXPECT_EQ(0u, history->debug_rects().size());
 }
 
+TEST_F(LayerTreeImplTest, DebugRectHistoryLayoutShiftWithHud) {
+  LayerTreeDebugState state;
+  state.show_layout_shift_regions = true;
+
+  auto* hud = AddLayerInActiveTree<HeadsUpDisplayLayerImpl>(std::string());
+  hud->SetBounds(gfx::Size(200, 200));
+  hud->SetWebVitalsDebugRects(
+      {{WebVitalMetricType::kLayoutShift, gfx::Rect(10, 10, 50, 50)}});
+
+  host_impl().active_tree()->set_hud_layer(hud);
+  CopyProperties(root_layer(), hud);
+  UpdateDrawProperties(host_impl().active_tree());
+
+  // HUD rects should start with one value
+  EXPECT_EQ(1u, hud->WebVitalsDebugRects().size());
+
+  auto history = DebugRectHistory::Create();
+  history->SaveDebugRectsForCurrentFrame(host_impl().active_tree(), hud,
+                                         RenderSurfaceList{}, state);
+
+  // HUD rects should be moved to debug rect history after saving current frame
+  EXPECT_EQ(0u, hud->WebVitalsDebugRects().size());
+  ASSERT_EQ(1u, history->debug_rects().size());
+  EXPECT_EQ(DebugRectType::kLayoutShift, history->debug_rects()[0].type);
+  EXPECT_EQ(gfx::Rect(10, 10, 50, 50), history->debug_rects()[0].rect);
+}
+
 namespace {
 
 class PersistentSwapPromise final : public SwapPromise {
@@ -2571,6 +2598,48 @@ TEST_F(LayerTreeImplOcclusionTest, Occlusion) {
   EXPECT_TRUE(active_tree->UnoccludedScreenSpaceRegion().IsEmpty());
   EXPECT_TRUE(bottom_layer->draw_properties()
                   .occlusion_in_content_space.HasOcclusion());
+}
+
+TEST_F(LayerTreeImplTest, TotalScrollOffsetForElement) {
+  LayerImpl* root = root_layer();
+  root->SetBounds(gfx::Size(100, 100));
+
+  LayerImpl* scroller = AddLayerInActiveTree<LayerImpl>();
+  scroller->SetBounds(gfx::Size(50, 50));
+  scroller->SetElementId(ElementId(100));
+  CopyProperties(root, scroller);
+  CreateTransformNode(scroller);
+  // Create a scroll node. The content is larger than the container.
+  CreateScrollNode(scroller, gfx::Size(50, 50));
+  GetScrollNode(scroller)->bounds = gfx::Size(100, 200);
+
+  host_impl().active_tree()->SetDeviceViewportRect(gfx::Rect(root->bounds()));
+  UpdateDrawProperties(host_impl().active_tree());
+
+  // Initial state, no scroll.
+  EXPECT_POINTF_EQ(
+      gfx::PointF(0, 0),
+      host_impl().active_tree()->TotalScrollOffset(scroller->element_id()));
+  EXPECT_POINTF_EQ(
+      gfx::PointF(50, 150),
+      host_impl().active_tree()->TotalMaxScrollOffset(scroller->element_id()));
+
+  // Apply some scroll.
+  SetScrollOffset(scroller, gfx::PointF(10, 20));
+  host_impl().active_tree()->SetDeviceViewportRect(gfx::Rect(root->bounds()));
+  UpdateDrawProperties(host_impl().active_tree());
+
+  EXPECT_POINTF_EQ(
+      gfx::PointF(10, 20),
+      host_impl().active_tree()->TotalScrollOffset(scroller->element_id()));
+
+  // Test with invalid ElementId.
+  EXPECT_POINTF_EQ(
+      gfx::PointF(0, 0),
+      host_impl().active_tree()->TotalScrollOffset(ElementId(999)));
+  EXPECT_POINTF_EQ(
+      gfx::PointF(0, 0),
+      host_impl().active_tree()->TotalMaxScrollOffset(ElementId(999)));
 }
 
 }  // namespace

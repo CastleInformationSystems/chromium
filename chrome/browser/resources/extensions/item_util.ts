@@ -4,7 +4,7 @@
 
 import '/strings.m.js';
 
-import {assertNotReached} from 'chrome://resources/js/assert.js';
+import {assertNotReached, assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 
 import {Mv2ExperimentStage} from './mv2_deprecation_util.js';
@@ -35,28 +35,8 @@ export enum EnableControl {
   ENABLE_TOGGLE = 'ENABLE_TOGGLE',
 }
 
-// TODO(tjudkins): This should be extracted to a shared metrics module.
-export enum UserAction {
-  ALL_TOGGLED_ON = 'Extensions.Settings.HostList.AllHostsToggledOn',
-  ALL_TOGGLED_OFF = 'Extensions.Settings.HostList.AllHostsToggledOff',
-  SPECIFIC_TOGGLED_ON = 'Extensions.Settings.HostList.SpecificHostToggledOn',
-  SPECIFIC_TOGGLED_OFF = 'Extensions.Settings.HostList.SpecificHostToggledOff',
-  LEARN_MORE = 'Extensions.Settings.HostList.LearnMoreActivated',
-}
-
 // Duration of the toast shown.
 export const TOAST_DURATION_MS = 3000;
-
-// Values for logging Extension Safety Hub metrics.
-export const SAFETY_HUB_EXTENSION_KEPT_HISTOGRAM_NAME =
-    'SafeBrowsing.ExtensionSafetyHub.Trigger.Kept';
-export const SAFETY_HUB_EXTENSION_REMOVED_HISTOGRAM_NAME =
-    'SafeBrowsing.ExtensionSafetyHub.Trigger.Removed';
-export const SAFETY_HUB_EXTENSION_SHOWN_HISTOGRAM_NAME =
-    `SafeBrowsing.ExtensionSafetyHub.Trigger.Shown`;
-// This number should match however many entries are defined in the
-// `SafetyCheckWarningReason` defined in the `enums.xml` file.
-export const SAFETY_HUB_WARNING_REASON_MAX_SIZE = 7;
 
 /**
  * Returns true if the extension is enabled, including terminated
@@ -72,7 +52,7 @@ export function isEnabled(state: chrome.developerPrivate.ExtensionState):
     case chrome.developerPrivate.ExtensionState.DISABLED:
       return false;
     default:
-      assertNotReached();
+      assertNotReachedCase(state);
   }
 }
 
@@ -133,7 +113,7 @@ export function getItemSource(item: chrome.developerPrivate.ExtensionInfo):
     case chrome.developerPrivate.Location.INSTALLED_BY_DEFAULT:
       return SourceType.INSTALLED_BY_DEFAULT;
     default:
-      assertNotReached(item.location);
+      assertNotReachedCase(item.location);
   }
 }
 
@@ -154,7 +134,7 @@ export function getItemSourceString(source: SourceType): string {
       // chrome.developerPrivate.ExtensionInfo's |locationText| instead.
       return '';
     default:
-      assertNotReached();
+      assertNotReachedCase(source);
   }
 }
 
@@ -185,7 +165,7 @@ export function convertSafetyCheckReason(
       return SafetyCheckWarningReason.NO_PRIVACY_PRACTICE;
     }
     default: {
-      assertNotReached();
+      assertNotReachedCase(reason);
     }
   }
 }
@@ -241,8 +221,12 @@ export function getEnableToggleAriaLabel(
     case ExtensionType.EXTENSION:
     case ExtensionType.SHARED_MODULE:
       return extensionEnabled;
+    case ExtensionType.THEME:
+      assertNotReached('Don\'t send themes to the chrome://extensions page');
+    default:
+      assertNotReachedCase(
+          extensionsDataType, 'Item type is not App or Extension.');
   }
-  assertNotReached('Item type is not App or Extension.');
 }
 
 /**
@@ -287,21 +271,6 @@ export function getEnableControl(data: chrome.developerPrivate.ExtensionInfo):
   return EnableControl.ENABLE_TOGGLE;
 }
 
-/**
- * @return The tooltip to show for an extension's enable toggle.
- */
-export function getEnableToggleTooltipText(
-    data: chrome.developerPrivate.ExtensionInfo): string {
-  if (!isEnabled(data.state)) {
-    return loadTimeData.getString('enableToggleTooltipDisabled');
-  }
-
-  return loadTimeData.getString(
-      data.permissions.canAccessSiteData ?
-          'enableToggleTooltipEnabledWithSiteAccess' :
-          'enableToggleTooltipEnabled');
-}
-
 export function createDummyExtensionInfo():
     chrome.developerPrivate.ExtensionInfo {
   return {
@@ -323,11 +292,13 @@ export function createDummyExtensionInfo():
     },
     errorCollection: {isEnabled: false, isActive: false},
     fileAccess: {isEnabled: false, isActive: false},
+    fileAccessPendingChange: false,
     homePage: {url: '', specified: false},
     iconUrl: '',
     id: '',
     incognitoAccess: {isEnabled: false, isActive: false},
     userScriptsAccess: {isEnabled: false, isActive: false},
+    incognitoAccessPendingChange: false,
     installWarnings: [],
     location: chrome.developerPrivate.Location.UNKNOWN,
     manifestErrors: [],
@@ -335,7 +306,7 @@ export function createDummyExtensionInfo():
     mustRemainInstalled: false,
     name: '',
     offlineEnabled: false,
-    permissions: {simplePermissions: [], canAccessSiteData: false},
+    permissions: {simplePermissions: []},
     runtimeErrors: [],
     runtimeWarnings: [],
     state: chrome.developerPrivate.ExtensionState.ENABLED,

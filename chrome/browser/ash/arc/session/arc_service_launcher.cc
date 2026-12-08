@@ -4,10 +4,13 @@
 
 #include "chrome/browser/ash/arc/session/arc_service_launcher.h"
 
+#include <memory>
 #include <string>
 #include <utility>
 
 #include "ash/constants/ash_features.h"
+#include "base/check_deref.h"
+#include "base/check_is_test.h"
 #include "base/check_op.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -19,6 +22,7 @@
 #include "chrome/browser/ash/app_restore/app_restore_arc_task_handler.h"
 #include "chrome/browser/ash/app_restore/app_restore_arc_task_handler_factory.h"
 #include "chrome/browser/ash/apps/apk_web_app_service.h"
+#include "chrome/browser/ash/apps/webapk/webapk_manager.h"
 #include "chrome/browser/ash/arc/accessibility/arc_accessibility_helper_bridge.h"
 #include "chrome/browser/ash/arc/adbd/arc_adbd_monitor_bridge.h"
 #include "chrome/browser/ash/arc/arc_util.h"
@@ -39,6 +43,7 @@
 #include "chrome/browser/ash/arc/instance_throttle/arc_instance_throttle.h"
 #include "chrome/browser/ash/arc/intent_helper/arc_settings_service.h"
 #include "chrome/browser/ash/arc/intent_helper/chrome_arc_intent_helper_delegate.h"
+#include "chrome/browser/ash/arc/locked_fullscreen/arc_locked_fullscreen_manager.h"
 #include "chrome/browser/ash/arc/metrics/arc_metrics_service_proxy.h"
 #include "chrome/browser/ash/arc/nearby_share/arc_nearby_share_bridge.h"
 #include "chrome/browser/ash/arc/net/browser_url_opener_impl.h"
@@ -68,7 +73,9 @@
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/multi_user/multi_user_util.h"
-#include "chrome/common/channel_info.h"
+#include "chrome/browser/web_applications/web_app_utils.h"
+#include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
+#include "chromeos/ash/components/channel/channel_info.h"
 #include "chromeos/ash/components/memory/swap_configuration.h"
 #include "chromeos/ash/experiences/arc/app/arc_app_launch_notifier.h"
 #include "chromeos/ash/experiences/arc/appfuse/arc_appfuse_bridge.h"
@@ -80,6 +87,7 @@
 #include "chromeos/ash/experiences/arc/compat_mode/arc_resize_lock_manager.h"
 #include "chromeos/ash/experiences/arc/crash_collector/arc_crash_collector_bridge.h"
 #include "chromeos/ash/experiences/arc/disk_space/arc_disk_space_bridge.h"
+#include "chromeos/ash/experiences/arc/dlc_installer/arc_dlc_installer.h"
 #include "chromeos/ash/experiences/arc/ime/arc_ime_service.h"
 #include "chromeos/ash/experiences/arc/intent_helper/arc_icon_cache_delegate.h"
 #include "chromeos/ash/experiences/arc/intent_helper/arc_intent_helper_bridge.h"
@@ -108,6 +116,7 @@
 #include "chromeos/ash/experiences/arc/video/gpu_arc_video_service_host.h"
 #include "chromeos/ash/experiences/arc/volume_mounter/arc_volume_mounter_bridge.h"
 #include "chromeos/ash/experiences/arc/wake_lock/arc_wake_lock_bridge.h"
+#include "components/account_id/account_id.h"
 #include "components/prefs/pref_member.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 
@@ -118,7 +127,6 @@
 #include "chromeos/dbus/tpm_manager/tpm_manager_client.h"
 #else
 #include "ash/constants/ash_switches.h"
-#include "base/files/file_path.h"
 #endif
 
 namespace arc {
@@ -136,10 +144,15 @@ constexpr base::TimeDelta kDaemonWaitTimeoutSec = base::Seconds(30);
 ArcServiceLauncher* g_arc_service_launcher = nullptr;
 ArcSessionRunner* g_arc_session_runner_for_testing = nullptr;
 
+// `local_state` and `application_locale_storage` must be non-null and must
+// outlive the returned object.
 std::unique_ptr<ArcSessionManager> CreateArcSessionManager(
+    PrefService* local_state,
+    const ApplicationLocaleStorage* application_locale_storage,
     ArcBridgeService* arc_bridge_service,
     version_info::Channel channel,
-    ash::SchedulerConfigurationManagerBase* scheduler_configuration_manager) {
+    ash::SchedulerConfigurationManagerBase* scheduler_configuration_manager,
+    ArcDlcInstaller* arc_dlc_installer) {
   auto delegate = std::make_unique<AdbSideloadingAvailabilityDelegateImpl>();
   std::unique_ptr<ArcSessionRunner> runner(
       std::exchange(g_arc_session_runner_for_testing, nullptr));
@@ -148,34 +161,29 @@ std::unique_ptr<ArcSessionManager> CreateArcSessionManager(
         base::BindRepeating(ArcSession::Create, arc_bridge_service, channel,
                             scheduler_configuration_manager, delegate.get()));
   }
-  return std::make_unique<ArcSessionManager>(std::move(runner),
-                                             std::move(delegate));
+  return std::make_unique<ArcSessionManager>(
+      local_state, application_locale_storage, std::move(runner),
+      std::move(delegate), arc_dlc_installer);
 }
-
-#if !BUILDFLAG(USE_ARC_PROTECTED_MEDIA)
-void CheckArcvmDlcImageStatus() {
-  base::FilePath arc_vm_dlc_image_path(
-      "/opt/google/vms/android/system.raw.img");
-  // Check if the ARCVM DLC image exists before calling
-  // GetArcStatusForProfile(). This blocks the main thread but is necessary to
-  // ensure arc availability is consistent, especially during Ash Chrome
-  // restarts. The check only occurs when the arcvm_dlc USE flag is enabled,
-  // which is currently specific to the Reven board.
-  bool is_arcvm_dlc_image_available = base::PathExists(arc_vm_dlc_image_path);
-  arc::SetArcvmDlcImageStatus(is_arcvm_dlc_image_available);
-}
-#endif  //! BUILDFLAG(USE_ARC_PROTECTED_MEDIA)
 
 }  // namespace
 
 ArcServiceLauncher::ArcServiceLauncher(
+    PrefService* local_state,
+    const ApplicationLocaleStorage* application_locale_storage,
     ash::SchedulerConfigurationManagerBase* scheduler_configuration_manager)
-    : arc_service_manager_(std::make_unique<ArcServiceManager>()),
+    : local_state_(CHECK_DEREF(local_state)),
+      application_locale_storage_(CHECK_DEREF(application_locale_storage)),
+      arc_service_manager_(std::make_unique<ArcServiceManager>()),
+      scheduler_configuration_manager_(scheduler_configuration_manager),
+      arc_dlc_installer_(std::make_unique<ArcDlcInstaller>()),
       arc_session_manager_(
-          CreateArcSessionManager(arc_service_manager_->arc_bridge_service(),
-                                  chrome::GetChannel(),
-                                  scheduler_configuration_manager)),
-      scheduler_configuration_manager_(scheduler_configuration_manager) {
+          CreateArcSessionManager(&local_state_.get(),
+                                  &application_locale_storage_.get(),
+                                  arc_service_manager_->arc_bridge_service(),
+                                  ash::GetChannel(),
+                                  scheduler_configuration_manager,
+                                  arc_dlc_installer_.get())) {
   DCHECK(g_arc_service_launcher == nullptr);
   g_arc_service_launcher = this;
 
@@ -210,14 +218,25 @@ void ArcServiceLauncher::Initialize() {
                      weak_factory_.GetWeakPtr()),
       kTpmOwnershipCheckDelay);
 #else
-  if (arc::IsArcVmDlcEnabled() &&
-      base::CommandLine::ForCurrentProcess()->HasSwitch(
-          ash::switches::kLoginUser)) {
-    CheckArcvmDlcImageStatus();
+  if (!arc::IsArcVmDlcRequired()) {
+    arc_session_manager_->ExpandPropertyFilesAndReadSalt();
+    return;
   }
 
-  arc_session_manager_->ExpandPropertyFilesAndReadSalt();
+  // This should not be called for the board where ARC+DLC is not supported.
+  arc_dlc_installer_->PrepareArc(
+      base::BindOnce(&ArcServiceLauncher::OnDlcImageBindMountArcPath,
+                     weak_factory_.GetWeakPtr()));
+
 #endif  // BUILDFLAG(USE_ARC_PROTECTED_MEDIA)
+}
+
+void ArcServiceLauncher::OnDlcImageBindMountArcPath(bool result) {
+  if (!result) {
+    LOG(ERROR) << "Failed to bind mount the ARC DLC image.";
+    return;
+  }
+  arc_session_manager_->ExpandPropertyFilesAndReadSalt();
 }
 
 void ArcServiceLauncher::MaybeSetProfile(Profile* profile) {
@@ -243,6 +262,10 @@ void ArcServiceLauncher::MaybeSetProfile(Profile* profile) {
 void ArcServiceLauncher::OnPrimaryUserProfilePrepared(Profile* profile) {
   DCHECK(arc_service_manager_);
   DCHECK(arc_session_manager_);
+
+  // Initialize the locked fullscreen manager with the primary user profile.
+  arc_locked_fullscreen_manager_ =
+      std::make_unique<ArcLockedFullscreenManager>(profile);
 
   // We usually want to configure swap exactly once for the session. We wait for
   // after the user profile is prepared to make sure policy has been loaded. The
@@ -369,8 +392,7 @@ void ArcServiceLauncher::OnPrimaryUserProfilePrepared(Profile* profile) {
       arc_vm_data_migration_notifier_ =
           std::make_unique<ArcVmDataMigrationNotifier>(profile);
     }
-    if (base::FeatureList::IsEnabled(kEnableArcIdleManager))
-      ArcIdleManager::GetForBrowserContext(profile);
+    ArcIdleManager::GetForBrowserContext(profile);
     if (ShouldUseArcKeyMint()) {
       auto serial_number = arc_session_manager_->GetSerialNumberForKeyMint();
       ArcKeyMintBridge::GetForBrowserContext(profile)->SetSerialNumberInKeyMint(
@@ -381,6 +403,10 @@ void ArcServiceLauncher::OnPrimaryUserProfilePrepared(Profile* profile) {
     ArcTimerBridge::GetForBrowserContext(profile);
     ArcAppfuseBridge::GetForBrowserContext(profile);
     ArcObbMounterBridge::GetForBrowserContext(profile);
+  }
+
+  if (web_app::AreWebAppsEnabled(profile)) {
+    web_apk_manager_ = std::make_unique<apps::WebApkManager>(profile);
   }
 
   arc_session_manager_->Initialize();
@@ -398,6 +424,7 @@ void ArcServiceLauncher::Shutdown() {
 
   arc_play_store_enabled_preference_handler_.reset();
   arc_session_manager_->Shutdown();
+  web_apk_manager_.reset();
   arc_net_url_opener_.reset();
   arc_icon_cache_delegate_provider_.reset();
 }
@@ -408,12 +435,15 @@ void ArcServiceLauncher::ResetForTesting() {
   Shutdown();
   arc_session_manager_.reset();
 
+  arc_dlc_installer_ = std::make_unique<ArcDlcInstaller>();
+
   // No recreation of arc_service_manager. Pointers to its ArcBridgeService
   // may be referred from existing KeyedService, so destoying it would cause
   // unexpected behavior, specifically on test teardown.
   arc_session_manager_ = CreateArcSessionManager(
-      arc_service_manager_->arc_bridge_service(), chrome::GetChannel(),
-      scheduler_configuration_manager_);
+      &local_state_.get(), &application_locale_storage_.get(),
+      arc_service_manager_->arc_bridge_service(), ash::GetChannel(),
+      scheduler_configuration_manager_, arc_dlc_installer_.get());
 }
 
 #if BUILDFLAG(USE_ARC_PROTECTED_MEDIA)

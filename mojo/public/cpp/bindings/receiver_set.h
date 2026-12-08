@@ -13,7 +13,6 @@
 
 #include "base/compiler_specific.h"
 #include "base/component_export.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/ptr_util.h"
@@ -27,6 +26,7 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/runtime_features.h"
 #include "mojo/public/cpp/bindings/unique_ptr_impl_ref_traits.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
 namespace mojo {
 
@@ -102,7 +102,7 @@ class COMPONENT_EXPORT(MOJO_CPP_BINDINGS) ReceiverSetState {
     const std::unique_ptr<ReceiverState> receiver_;
   };
 
-  using EntryMap = std::map<ReceiverId, std::unique_ptr<Entry>>;
+  using EntryMap = absl::flat_hash_map<ReceiverId, std::unique_ptr<Entry>>;
 
   ReceiverSetState();
   ReceiverSetState(const ReceiverSetState&) = delete;
@@ -340,6 +340,24 @@ class ReceiverSetBase {
     return pending_receivers;
   }
 
+  // Similar to the method above, but it also includes the receiver's context.
+  std::vector<std::pair<PendingType, Context>> TakeReceiversWithContext() {
+    static_assert(ContextTraits::SupportsContext(),
+                  "TakeReceiversWithContext() requires non-void context type.");
+
+    ReceiverSetState::EntryMap entries;
+    std::swap(state_.entries(), entries);
+    std::vector<std::pair<PendingType, Context>> pending_receivers;
+    for (auto& entry : entries) {
+      ReceiverEntry& receiver =
+          static_cast<ReceiverEntry&>(entry.second->receiver());
+      pending_receivers.emplace_back(
+          receiver.Unbind(),
+          std::move(*static_cast<Context*>(receiver.GetContext())));
+    }
+    return pending_receivers;
+  }
+
   // Removes all receivers from the set, effectively closing all of them. This
   // ReceiverSet will not schedule or execute any further method invocations or
   // disconnection notifications until a new receiver is added to the set.
@@ -347,8 +365,9 @@ class ReceiverSetBase {
   // Similar to the method above, but also specifies a disconnect reason.
   void ClearWithReason(uint32_t custom_reason_code,
                        const std::string& description) {
-    for (auto& entry : state_.entries())
+    for (auto& entry : state_.entries()) {
       entry.second->receiver().ResetWithReason(custom_reason_code, description);
+    }
 
     Clear();
   }
@@ -357,7 +376,7 @@ class ReceiverSetBase {
   //
   // Returns |true| if the receiver is in the set and |false| if not.
   bool HasReceiver(ReceiverId id) const {
-    return base::Contains(state_.entries(), id);
+    return state_.entries().contains(id);
   }
 
   // Returns a pointer to the context associated with a receiver.
@@ -461,8 +480,9 @@ class ReceiverSetBase {
   [[nodiscard]] ImplPointerType SwapImplForTesting(ReceiverId id,
                                                    ImplPointerType new_impl) {
     auto it = state_.entries().find(id);
-    if (it == state_.entries().end())
+    if (it == state_.entries().end()) {
       return nullptr;
+    }
 
     ReceiverEntry& entry = static_cast<ReceiverEntry&>(it->second->receiver());
     return entry.SwapImplForTesting(std::move(new_impl));

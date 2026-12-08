@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/strings/string_util.h"
 
@@ -31,13 +32,18 @@ inline int vsnprintf(char* buffer,
                      size_t size,
                      const char* format,
                      va_list arguments) {
-  int length = vsnprintf_s(buffer, size, size - 1, format, arguments);
+  int length =
+      UNSAFE_TODO(vsnprintf_s(buffer, size, size - 1, format, arguments));
   if (length < 0) {
     return _vscprintf(format, arguments);
   }
   return length;
 }
 
+// TODO(crbug.com/40284755): implement spanified version.
+// inline int vswprintf(base::span<wchar_t> buffer,
+//                      const wchar_t* format,
+//                      va_list arguments);
 inline int vswprintf(wchar_t* buffer,
                      size_t size,
                      const wchar_t* format,
@@ -178,6 +184,11 @@ BASE_EXPORT bool StartsWith(
 BASE_EXPORT bool EndsWith(
     std::wstring_view str,
     std::wstring_view search_for,
+    CompareCase case_sensitivity = CompareCase::SENSITIVE);
+
+BASE_EXPORT std::optional<std::wstring_view> RemovePrefix(
+    std::wstring_view string,
+    std::wstring_view prefix,
     CompareCase case_sensitivity = CompareCase::SENSITIVE);
 
 BASE_EXPORT void ReplaceFirstSubstringAfterOffset(

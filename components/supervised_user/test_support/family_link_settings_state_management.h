@@ -24,7 +24,7 @@
 #include "components/supervised_user/core/browser/proto_fetcher.h"
 #include "components/supervised_user/core/browser/supervised_user_service.h"
 #include "components/supervised_user/core/browser/supervised_user_service_observer.h"
-#include "components/supervised_user/core/browser/supervised_user_url_filter.h"
+#include "components/supervised_user/core/browser/supervised_user_url_filtering_service.h"
 
 namespace supervised_user {
 
@@ -56,9 +56,13 @@ class FamilyLinkSettingsState {
   // Groups services that might be used to verify if seeding is successful.
   struct Services {
     Services(const SupervisedUserService& supervised_user_service,
+             const SupervisedUserUrlFilteringService&
+                 supervised_user_url_filtering_service,
              const PrefService& pref_service,
              const HostContentSettingsMap& host_content_settings_map);
     raw_ref<const SupervisedUserService> supervised_user_service;
+    raw_ref<const SupervisedUserUrlFilteringService>
+        supervised_user_url_filtering_service;
     raw_ref<const PrefService> pref_service;
     raw_ref<const HostContentSettingsMap> host_content_settings_map;
   };
@@ -155,7 +159,7 @@ class FamilyLinkSettingsState {
   // Sets the Advanced Setting toggles (Permissions, Extensions, Cookies) to
   // their default values.
   static FamilyLinkSettingsState SetAdvancedSettingsDefault();
-  // LINT.ThenChange(/ios/chrome/browser/ui/settings/supervised_user_family_link_app_interface.mm:TestFamilyLinkFamilyLinkSettingsStateHelper)
+  // LINT.ThenChange(/ios/chrome/browser/settings/ui_bundled/supervised_user_family_link_app_interface.mm)
   // After issuing, Permissions, Extensions and Cookies toggles are set to the
   // given values, if such a value is provided on the input list.
   static FamilyLinkSettingsState AdvancedSettingsToggles(

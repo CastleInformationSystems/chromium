@@ -8,10 +8,13 @@
  * Autofill keyboard accessory.
  */
 
-// Requires functions from fill.ts, form.ts, autofill_form_features.ts and
-// child_frame_registration_lib.ts.
-
-import {gCrWeb} from '//ios/web/public/js_messaging/resources/gcrweb.js';
+import {processChildFrameMessage} from '//components/autofill/ios/form_util/resources/child_frame_registration_lib.js';
+import {HAS_BEEN_PASSWORD_SYMBOL} from '//components/autofill/ios/form_util/resources/fill_constants.js';
+import {isAutofillableElement} from '//components/autofill/ios/form_util/resources/fill_element_inference_util.js';
+import * as fillUtil from '//components/autofill/ios/form_util/resources/fill_util.js';
+import {formSubmitted, reportFormSubmissionError, wasEditedByUser} from '//components/autofill/ios/form_util/resources/fill_web_form.js';
+import {getFieldIdentifier, getFormIdentifier, reportDetectedFormSubmission} from '//components/autofill/ios/form_util/resources/form_utils.js';
+import {CrWebApi, gCrWeb} from '//ios/web/public/js_messaging/resources/gcrweb.js';
 import {sendWebKitMessage} from '//ios/web/public/js_messaging/resources/utils.js';
 
 /**
@@ -30,6 +33,14 @@ interface FormMsgBatchMetadata {
 }
 
 /**
+ * An HTMLInputElement that can be tracked with a Symbol property to indicate
+ * it has been a password field.
+ */
+interface PasswordTrackedElement extends HTMLInputElement {
+  [key: symbol]: boolean;
+}
+
+/**
  * The MutationObserver tracking form related changes.
  */
 let formMutationObserver: MutationObserver|null = null;
@@ -45,12 +56,6 @@ let messageToSend: object|null = null;
 let lastFocusedElement: Element|null = null;
 
 /**
- * The original implementation of HTMLFormElement.submit that will be called by
- * the hook.
- */
-let formSubmitOriginalFunction: Function|null = null;
-
-/**
  * The number of messages scheduled to be sent to browser.
  */
 let numberOfPendingMessages: number = 0;
@@ -61,6 +66,51 @@ let numberOfPendingMessages: number = 0;
  */
 let formMsgBatchMetadata: FormMsgBatchMetadata = {dropCount: 0};
 
+/**
+ * Retrieves the registered 'autofill_form_features' CrWebApi
+ * instance for use in this file.
+ */
+const autofillFormFeaturesApi =
+  gCrWeb.getRegisteredApi('autofill_form_features');
+
+/**
+ * Parses a string to a boolean.
+ * @param boolStr The string to parse as a boolean.
+ * @returns The boolean value if parsing worked, null otherwise.
+ */
+function stringAsBool(boolStr: string): boolean | null {
+  switch (boolStr) {
+    case 'true':
+      return true;
+    case 'false':
+      return false;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Returns true if form submission events should be listened to in capture mode.
+ */
+function shouldListenToFormSubmissionEventsInCaptureMode(): boolean {
+  // Interpolate the placeholder and parse its string content to the desired
+  // boolean value. It is an error to not be able to parse the placeholder.
+  return stringAsBool('{{PlaceholderFormSubmissionListenerCapture}}')!;
+}
+
+/**
+ * Returns true if autofill optimization form search is enabled.
+ */
+function isAutofillOptimizationFormSearchEnabled(): boolean {
+  return (window as any).gCrWebPlaceholderAutofillOptimizationFormSearch;
+}
+
+/**
+ * Returns true if the password fields tracking feature is enabled.
+ */
+function isTrackPasswordFieldsEnabled(): boolean {
+  return (window as any).gCrWebPlaceholderAutofillTrackPasswordFieldsIos;
+}
 
 /**
  * Schedule `mesg` to be sent on next runloop.
@@ -123,9 +173,8 @@ function formActivity(evt: Event): void {
   if (evt.type !== 'blur') {
     lastFocusedElement = document.activeElement;
   }
-  if (['change', 'input'].includes(evt.type) &&
-      gCrWeb.form.wasEditedByUser !== null) {
-    gCrWeb.form.wasEditedByUser.set(target, evt.isTrusted);
+  if (['change', 'input'].includes(evt.type) && wasEditedByUser !== null) {
+    wasEditedByUser.set(target, evt.isTrusted);
   }
 
   if (evt.target !== lastFocusedElement) {
@@ -135,18 +184,18 @@ function formActivity(evt: Event): void {
       target.tagName === 'FORM' ? target : (target as HTMLFormElement)['form'];
   const field = target.tagName === 'FORM' ? null : target;
 
-  const formRendererID = gCrWeb.fill.getUniqueID(form);
-  const fieldRendererID = gCrWeb.fill.getUniqueID(field);
+  const formRendererID = fillUtil.getUniqueID(form);
+  const fieldRendererID = fillUtil.getUniqueID(field);
 
   const fieldType = 'type' in target ? target.type : '';
   const fieldValue = 'value' in target ? target.value : '';
 
   const msg = {
     'command': 'form.activity',
-    'frameID': gCrWeb.message.getFrameId(),
-    'formName': gCrWeb.form.getFormIdentifier(form),
+    'frameID': gCrWeb.getFrameId(),
+    'formName': getFormIdentifier(form),
     'formRendererID': formRendererID,
-    'fieldIdentifier': gCrWeb.form.getFieldIdentifier(field),
+    'fieldIdentifier': getFieldIdentifier(field),
     'fieldRendererID': fieldRendererID,
     'fieldType': fieldType,
     'type': evt.type,
@@ -158,18 +207,47 @@ function formActivity(evt: Event): void {
 
 
 /**
- * Capture form submit actions.
+ * Capture form submit actions. Allow default prevented events (when the feature
+ * is enabled) since handling form submission doesn't interfere with the web
+ * content.
  */
 function submitHandler(evt: Event): void {
-  if (evt['defaultPrevented']) return;
+  const allowDefaultPrevented = autofillFormFeaturesApi.getFunction('isAutofillAllowDefaultPreventedSubmission')();
+  // Ignore the submission if it was preventDefault()ed by the content AND
+  // `defaultPrevented` isn't allowed as a feature by Autofill.
+  if (evt['defaultPrevented'] && !allowDefaultPrevented) {
+    return;
+  }
+
   if (!evt.target || (evt.target as Element).tagName !== 'FORM') {
     return;
   }
 
-  gCrWeb.form.formSubmitted(
+  formSubmitted(
       evt.target as HTMLFormElement,
       /* messageHandler= */ NATIVE_MESSAGE_HANDLER,
       /* programmaticSubmission= */ false);
+}
+
+/**
+ * A wrapper around `submitHandler()` that catches and reports errors that
+ * happen before calling utility function formSubmitted().
+ */
+function submitHandlerWithErrorWrapper(evt: Event): void {
+  reportDetectedFormSubmission(
+      /*isProgrammatic=*/ false, /*handler=*/ NATIVE_MESSAGE_HANDLER);
+  try {
+    submitHandler(evt);
+  } catch (error) {
+    if (autofillFormFeaturesApi.getFunction('isAutofillReportFormSubmissionErrorsEnabled')()) {
+      reportFormSubmissionError(
+          error, /*programmaticSubmission=*/ false,
+          /*handler=*/ NATIVE_MESSAGE_HANDLER);
+    } else {
+      // Just let the error go through if not reported.
+      throw error;
+    }
+  }
 }
 
 /**
@@ -221,8 +299,8 @@ function sendFormMutationMessagesAfterDelay(
  * the Child Frame Registration lib.
  */
 function processInboundMessage(event: MessageEvent<any>): void {
-  if (gCrWeb.autofill_form_features.isAutofillAcrossIframesEnabled()) {
-    gCrWeb.remoteFrameRegistration.processChildFrameMessage(event);
+  if (autofillFormFeaturesApi.getFunction('isAutofillAcrossIframesEnabled')()) {
+    processChildFrameMessage(event);
   }
 }
 
@@ -244,36 +322,25 @@ function attachListeners(): void {
    * practice and it is less obtrusive to page scripts than capture phase.
    */
   document.addEventListener('keyup', formActivity, false);
-  document.addEventListener('submit', submitHandler, false);
+  document.addEventListener(
+      'submit', submitHandlerWithErrorWrapper,
+      shouldListenToFormSubmissionEventsInCaptureMode());
 
   /**
    * Receipt of cross-frame messages for Child Frame Registration don't use the
    * `formActivity` handler, but need to be attached under the same conditions.
    */
   window.addEventListener('message', processInboundMessage);
+}
 
-  // Per specification, SubmitEvent is not triggered when calling
-  // form.submit(). Hook the method to call the handler in that case.
-  if (formSubmitOriginalFunction === null) {
-    formSubmitOriginalFunction = HTMLFormElement.prototype.submit;
-    HTMLFormElement.prototype.submit = function() {
-      if (!gCrWeb.autofill_form_features
-               .isAutofillIsolatedContentWorldEnabled()) {
-        // If an error happens in formSubmitted, this will cancel the form
-        // submission which can lead to usability issue for the user.
-        // Put the formSubmitted in a try catch to ensure the original function
-        // is always called.
-
-        try {
-          gCrWeb.form.formSubmitted(
-              this,
-              /* messageHandler= */ NATIVE_MESSAGE_HANDLER,
-              /* programmaticSubmission= */ true);
-        } catch (e) {
-        }
-      }
-      formSubmitOriginalFunction!.call(this);
-    };
+/**
+ * Scan the page for password fields and set the HAS_BEEN_PASSWORD_SYMBOL on
+ * them.
+ */
+function markPasswordFields(): void {
+  const passwordFields = document.querySelectorAll('input[type="password"]');
+  for (const passwordField of passwordFields) {
+    (passwordField as PasswordTrackedElement)[HAS_BEEN_PASSWORD_SYMBOL] = true;
   }
 }
 
@@ -281,7 +348,7 @@ function attachListeners(): void {
 attachListeners();
 
 // Initial page loading can remove the listeners. Schedule a reattach after page
-// build.
+// build. This won't double attach listeners.
 setTimeout(attachListeners, 1000);
 
 /**
@@ -292,15 +359,41 @@ setTimeout(attachListeners, 1000);
  *     match.
  */
 function findAllFormElementsInNodes(nodeList: NodeList): Element[] {
-  return [...nodeList]
-             .filter(n => n.nodeType === Node.ELEMENT_NODE)
-             .map(n => [n, ...(n as Element).getElementsByTagName('*')])
-             .map(
-                 elems => elems.filter(
-                     e => (e as Element)
-                              .tagName.match(
-                                  /^(FORM|INPUT|SELECT|OPTION|TEXTAREA)$/)))
-             .flat() as Element[];
+  // The feature should give the same result in both case.
+  // The only difference should be performance.
+  if (isAutofillOptimizationFormSearchEnabled()) {
+    const elements: Element[] = [];
+    const tagNames = new Set(['FORM', 'INPUT', 'SELECT', 'OPTION', 'TEXTAREA']);
+
+    // Filter using a single for-loop instead of array functions
+    // to minimize intermediate memory allocations that affect performance.
+    for (const node of nodeList) {
+      if (node.nodeType !== Node.ELEMENT_NODE) {
+        continue;
+      }
+
+      const element = node as Element;
+      if (tagNames.has(element.tagName)) {
+        elements.push(element);
+      }
+      const descendants =
+          element.querySelectorAll('FORM, INPUT, SELECT, OPTION, TEXTAREA');
+      for (const descendant of descendants) {
+        elements.push(descendant);
+      }
+    }
+    return elements;
+  } else {
+    return [...nodeList]
+               .filter(n => n.nodeType === Node.ELEMENT_NODE)
+               .map(n => [n, ...(n as Element).getElementsByTagName('*')])
+               .map(
+                   elems => elems.filter(
+                       e => (e as Element)
+                                .tagName.match(
+                                    /^(FORM|INPUT|SELECT|OPTION|TEXTAREA)$/)))
+               .flat() as Element[];
+  }
 }
 
 /**
@@ -311,11 +404,19 @@ function findAllFormElementsInNodes(nodeList: NodeList): Element[] {
  * @return Renderer ids of the formless fields.
  */
 function findFormlessFieldsIds(elements: Element[]): string[] {
-  return elements
-      .filter(
-          e => gCrWeb.fill.isAutofillableElement(e) &&
-              !(e as HTMLInputElement).form)
-      .map(gCrWeb.fill.getUniqueID);
+  if (isAutofillOptimizationFormSearchEnabled()) {
+    const result: string[] = [];
+    for (const e of elements) {
+      if (isAutofillableElement(e) && !(e as HTMLInputElement).form) {
+        result.push(fillUtil.getUniqueID(e));
+      }
+    }
+    return result;
+  } else {
+    return elements
+        .filter(e => isAutofillableElement(e) && !(e as HTMLInputElement).form)
+        .map(fillUtil.getUniqueID);
+  }
 }
 
 /**
@@ -334,6 +435,10 @@ function trackFormMutations(delay: number): void {
 
   if (!delay) return;
 
+  if (isTrackPasswordFieldsEnabled()) {
+    markPasswordFields();
+  }
+
   formMutationObserver = new MutationObserver(function(mutations) {
     // Message for the first added form found in the mutations, if there is.
     let addedFormMessage: object|null = null;
@@ -341,97 +446,117 @@ function trackFormMutations(delay: number): void {
     let removedFormMessage: object|null = null;
 
     for (const mutation of mutations) {
-      // Only process mutations to the tree of nodes.
-      if (mutation.type !== 'childList') {
-        continue;
-      }
+      // Process mutations to the tree of nodes.
+      if (mutation.type === 'childList') {
+        const addedFormElements =
+            findAllFormElementsInNodes(mutation.addedNodes);
 
-      // Handle added nodes.
-      const formWasAdded =
-          findAllFormElementsInNodes(mutation.addedNodes).length > 0;
-      if (!addedFormMessage && formWasAdded) {
-        addedFormMessage = {
-          'command': 'form.activity',
-          'frameID': gCrWeb.message.getFrameId(),
-          'formName': '',
-          'formRendererID': '',
-          'fieldIdentifier': '',
-          'fieldRendererID': '',
-          'fieldType': '',
-          'type': 'form_changed',
-          'value': '',
-          'hasUserGesture': false,
-        };
-      } else if (formWasAdded) {
-        ++formMsgBatchMetadata.dropCount;
-      }
+        // For all password field in the added nodes, set
+        // HAS_BEEN_PASSWORD_SYMBOL.
+        if (isTrackPasswordFieldsEnabled()) {
+          for (const element of addedFormElements) {
+            if (element.tagName === 'INPUT' &&
+                (element as HTMLInputElement).type === 'password') {
+              (element as PasswordTrackedElement)[HAS_BEEN_PASSWORD_SYMBOL] =
+                  true;
+            }
+          }
+        }
 
-      // Handle removed nodes by starting from the specific removal cases down
-      // to the generic form modification case.
-
-      const removedFormElements =
-          findAllFormElementsInNodes(mutation.removedNodes);
-
-      if (removedFormElements.length === 0) {
-        continue;
-      }
-
-      const forms = removedFormElements.filter(e => e.tagName === 'FORM');
-
-      const removedFormlessFieldsIds =
-          findFormlessFieldsIds(removedFormElements);
-      const formlessFieldsWereRemoved = removedFormlessFieldsIds.length > 0;
-
-      // Send removed forms and unowned field id's in the same message.
-      if (forms.length > 0 || formlessFieldsWereRemoved) {
-        // Drop removed form message if there is one scheduled.
-        if (removedFormMessage) {
-          ++formMsgBatchMetadata.dropCount;
-          continue;
-        } else {
-          // Send the removed forms identifiers to the browser.
-          const filteredFormIDs =
-              forms.map(form => gCrWeb.fill.getUniqueID(form));
-          removedFormMessage = {
-            'command': 'form.removal',
-            'frameID': gCrWeb.message.getFrameId(),
-            'removedFormIDs': gCrWeb.stringify(filteredFormIDs),
-            'removedFieldIDs': gCrWeb.stringify(removedFormlessFieldsIds),
+        // Handle added nodes.
+        const formWasAdded = addedFormElements.length > 0;
+        if (!addedFormMessage && formWasAdded) {
+          addedFormMessage = {
+            'command': 'form.activity',
+            'frameID': gCrWeb.getFrameId(),
+            'formName': '',
+            'formRendererID': '',
+            'fieldIdentifier': '',
+            'fieldRendererID': '',
+            'fieldType': '',
+            'type': 'form_changed',
+            'value': '',
+            'hasUserGesture': false,
           };
+        } else if (formWasAdded) {
+          ++formMsgBatchMetadata.dropCount;
+        }
+
+        // Handle removed nodes by starting from the specific removal cases down
+        // to the generic form modification case.
+
+        const removedFormElements =
+            findAllFormElementsInNodes(mutation.removedNodes);
+
+        if (removedFormElements.length === 0) {
           continue;
         }
-      }
 
-      if (!removedFormMessage && formlessFieldsWereRemoved) {
-        // Handle the removed formless field case.
-        removedFormMessage = {
-          'command': 'form.removal',
-          'frameID': gCrWeb.message.getFrameId(),
-          'removedFieldIDs': gCrWeb.stringify(removedFormlessFieldsIds),
-        };
-        continue;
-      } else if (formlessFieldsWereRemoved) {
-        ++formMsgBatchMetadata.dropCount;
-        continue;
-      }
+        const forms = removedFormElements.filter(e => e.tagName === 'FORM');
 
-      if (!addedFormMessage) {
-        // Handle the removed form control element case as a form changed
-        // mutation that is treated the same way as adding a new form.
-        addedFormMessage = {
-          'command': 'form.activity',
-          'frameID': gCrWeb.message.getFrameId(),
-          'formName': '',
-          'formRendererID': '',
-          'fieldIdentifier': '',
-          'fieldRendererID': '',
-          'fieldType': '',
-          'type': 'form_changed',
-          'value': '',
-          'hasUserGesture': false,
-        };
-      } else {
-        ++formMsgBatchMetadata.dropCount;
+        const removedFormlessFieldsIds =
+            findFormlessFieldsIds(removedFormElements);
+        const formlessFieldsWereRemoved = removedFormlessFieldsIds.length > 0;
+
+        // Send removed forms and unowned field id's in the same message.
+        if (forms.length > 0 || formlessFieldsWereRemoved) {
+          // Drop removed form message if there is one scheduled.
+          if (removedFormMessage) {
+            ++formMsgBatchMetadata.dropCount;
+            continue;
+          } else {
+            // Send the removed forms identifiers to the browser.
+            const filteredFormIDs =
+                forms.map(form => fillUtil.getUniqueID(form));
+            removedFormMessage = {
+              'command': 'form.removal',
+              'frameID': gCrWeb.getFrameId(),
+              'removedFormIDs': fillUtil.stringify(filteredFormIDs),
+              'removedFieldIDs': fillUtil.stringify(removedFormlessFieldsIds),
+            };
+            continue;
+          }
+        }
+
+        if (!removedFormMessage && formlessFieldsWereRemoved) {
+          // Handle the removed formless field case.
+          removedFormMessage = {
+            'command': 'form.removal',
+            'frameID': gCrWeb.getFrameId(),
+            'removedFieldIDs': fillUtil.stringify(removedFormlessFieldsIds),
+          };
+          continue;
+        } else if (formlessFieldsWereRemoved) {
+          ++formMsgBatchMetadata.dropCount;
+          continue;
+        }
+
+        if (!addedFormMessage) {
+          // Handle the removed form control element case as a form changed
+          // mutation that is treated the same way as adding a new form.
+          addedFormMessage = {
+            'command': 'form.activity',
+            'frameID': gCrWeb.getFrameId(),
+            'formName': '',
+            'formRendererID': '',
+            'fieldIdentifier': '',
+            'fieldRendererID': '',
+            'fieldType': '',
+            'type': 'form_changed',
+            'value': '',
+            'hasUserGesture': false,
+          };
+        } else {
+          ++formMsgBatchMetadata.dropCount;
+        }
+      } else if (
+          // Monitors password fields that changes type during its lifetime.
+          isTrackPasswordFieldsEnabled() && mutation.type === 'attributes' &&
+          mutation.attributeName === 'type') {
+        const target = mutation.target as HTMLInputElement;
+        if (target.tagName === 'INPUT' && target.type === 'password') {
+          (target as PasswordTrackedElement)[HAS_BEEN_PASSWORD_SYMBOL] = true;
+        }
       }
     }
     const messagesToSend: object[] =
@@ -442,7 +567,34 @@ function trackFormMutations(delay: number): void {
       formMsgBatchMetadata.dropCount += messagesToSend.length;
     }
   });
-  formMutationObserver.observe(document, {childList: true, subtree: true});
+
+  // There is a small performance cost when adding attributes and
+  // attributesFilter.
+  if (isTrackPasswordFieldsEnabled()) {
+    formMutationObserver.observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['type'],
+    });
+  } else {
+    formMutationObserver.observe(document, {childList: true, subtree: true});
+  }
 }
 
-gCrWeb.formHandlers = {trackFormMutations};
+const formHandlersApi = new CrWebApi('formHandlers');
+
+formHandlersApi.addFunction('trackFormMutations', trackFormMutations);
+
+try {
+  gCrWeb.registerApi(formHandlersApi);
+} catch (error) {
+  if (error instanceof Error && error.name === 'CrWebError' &&
+      error.message === 'API formHandlers already registered.') {
+    // TODO(crbug.com/483452015): Refactor this script to stop registering an
+    // API in a script which is reinjected with `FeatureScript::
+    // ReinjectionBehavior::kReinjectOnDocumentRecreation`.
+  } else {
+    throw error;
+  }
+}

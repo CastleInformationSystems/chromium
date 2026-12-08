@@ -76,6 +76,12 @@ struct PaintBenchmarkResult {
   size_t painter_memory_usage = 0;
 };
 
+// Under certain circumstances, the client may request BeginMainFrame to be
+// scheduled whenever a relevant property change happens in the compositor.
+// This mechanism covers changes to *any* layer; in the future it might be
+// useful to add a filter mechanism to limit the effect to specific layers.
+enum class PropertyChangeForcesCommitCriteria { kNone, kTransform, kAny };
+
 // A LayerTreeHost is bound to a LayerTreeHostClient. The main rendering
 // loop (in ProxyMain or SingleThreadProxy) calls methods on the
 // LayerTreeHost, which then handles them and also calls into the equivalent
@@ -111,6 +117,10 @@ class CC_EXPORT LayerTreeHostClient {
 
   virtual void BeginMainFrameNotExpectedSoon() = 0;
   virtual void BeginMainFrameNotExpectedUntil(base::TimeTicks time) = 0;
+  // This is called just prior to notifying the impl thread that main is ready
+  // do commit. This gives the client a chance to do any final work that needs
+  // to happen before the commit starts.
+  virtual void WillBeginImplCommit() = 0;
   // This is called immediately after notifying the impl thread that it should
   // do a commit, possibly before the commit has finished. It is meant for work
   // that must happen prior to returning control to the main thread event loop.

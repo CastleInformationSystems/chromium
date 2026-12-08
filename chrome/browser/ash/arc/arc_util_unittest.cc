@@ -154,7 +154,7 @@ class ChromeArcUtilTest : public testing::Test {
 
     ASSERT_TRUE(data_dir_.CreateUniqueTempDir());
     profile_manager_ = std::make_unique<TestingProfileManager>(
-        TestingBrowserProcess::GetGlobal(), &local_state_);
+        TestingBrowserProcess::GetGlobal());
     ASSERT_TRUE(profile_manager_->SetUp());
 
     profile_ = profile_manager_->CreateTestingProfile(kTestProfileName);
@@ -163,8 +163,6 @@ class ChromeArcUtilTest : public testing::Test {
   void TearDown() override {
     // Avoid retries, let the next test start safely.
     ResetArcAllowedCheckForTesting(profile_);
-    SetArcvmDlcImageStatusForTesting(
-        /*arcvm dlc image availability=*/std::nullopt);
     profile_manager_->DeleteTestingProfile(kTestProfileName);
     profile_ = nullptr;
     profile_manager_.reset();
@@ -189,7 +187,6 @@ class ChromeArcUtilTest : public testing::Test {
   ash::ScopedCrosSettingsTestHelper cros_settings_test_helper_;
 
  private:
-  ScopedTestingLocalState local_state_{TestingBrowserProcess::GetGlobal()};
   std::unique_ptr<base::test::ScopedCommandLine> command_line_;
   content::BrowserTaskEnvironment task_environment_;
   base::ScopedTempDir data_dir_;
@@ -269,59 +266,20 @@ TEST_F(ChromeArcUtilTest, IsArcAllowedForProfile_GuestAccount) {
   EXPECT_TRUE(IsArcAllowedForProfileOnFirstCall(profile()));
 }
 
-// The reven devices enable ignore-device-flex-arc-enabled-policy
-// flag is not allowed to use arc.
-TEST_F(ChromeArcUtilTest, IsArcAllowedForProfile_EnableIgnoreFlag_Reven) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatureState(
-      ash::features::kIgnoreDeviceFlexArcEnabledPolicy,
-      /*ignore VPN apps enable policy=*/true);
-  base::CommandLine::ForCurrentProcess()->InitFromArgv(
-      {"", "--arc-availability=officially-supported", "--reven-branding"});
-
-  SetArcvmDlcImageStatusForTesting(/*arcvm dlc image availability=*/true);
-  EXPECT_FALSE(IsArcAllowedForProfileOnFirstCall(profile()));
-}
-
-// The reven devices without the ARCVM DLC image is not allowed to
-// use arc.
-TEST_F(ChromeArcUtilTest, IsArcAllowedForProfile_NoArcvmDlcImage_Reven) {
-  base::CommandLine::ForCurrentProcess()->InitFromArgv(
-      {"", "--arc-availability=officially-supported", "--reven-branding"});
-  SetArcvmDlcImageStatusForTesting(/*arcvm dlc image availability=*/false);
-  EXPECT_FALSE(IsArcAllowedForProfileOnFirstCall(profile()));
-}
-
 // Unmanaged account on managed device is not allowed to
 // use arc on reven board.
 TEST_F(ChromeArcUtilTest, IsArcAllowedForProfile_UnmanagedAccount_Reven) {
   base::CommandLine::ForCurrentProcess()->InitFromArgv(
       {"", "--arc-availability=officially-supported", "--reven-branding"});
-  SetArcvmDlcImageStatusForTesting(/*arcvm dlc image availability=*/true);
   cros_settings_test_helper_.InstallAttributes()->SetCloudManaged(
       "example.com", "fake-device-id");
   EXPECT_FALSE(IsArcAllowedForProfileOnFirstCall(profile()));
 }
 
-// Managed account on unmanaged device is not allowed to
-// use arc on reven board.
-TEST_F(ChromeArcUtilTest, IsArcAllowedForProfile_UnmanagedDevice_Reven) {
-  base::CommandLine::ForCurrentProcess()->InitFromArgv(
-      {"", "--arc-availability=officially-supported", "--reven-branding"});
-  SetArcvmDlcImageStatusForTesting(/*arcvm dlc image availability=*/true);
-  ScopedLogIn login(GetFakeUserManager(),
-                    AccountId::FromUserEmailGaiaId(
-                        profile()->GetProfileUserName(), kTestGaiaId));
-  SetProfileIsManagedForTesting(profile());
-  EXPECT_FALSE(IsArcAllowedForProfileOnFirstCall(profile()));
-}
-
-// Managed account on managed device is allowed to use arc
-// on reven board.
+// Managed account is allowed to use arc on reven board.
 TEST_F(ChromeArcUtilTest, IsArcAllowedForProfile_ManagedDeviceAccount_Reven) {
   base::CommandLine::ForCurrentProcess()->InitFromArgv(
       {"", "--arc-availability=officially-supported", "--reven-branding"});
-  SetArcvmDlcImageStatusForTesting(/*arcvm dlc image availability=*/true);
   ScopedLogIn login(GetFakeUserManager(),
                     AccountId::FromUserEmailGaiaId(
                         profile()->GetProfileUserName(), kTestGaiaId));

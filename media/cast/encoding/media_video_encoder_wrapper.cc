@@ -4,6 +4,7 @@
 
 #include "media/cast/encoding/media_video_encoder_wrapper.h"
 
+#include <memory>
 #include <utility>
 
 #include "base/check.h"
@@ -12,13 +13,14 @@
 #include "base/functional/callback_helpers.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
-#include "base/types/cxx23_to_underlying.h"
 #include "media/base/async_destroy_video_encoder.h"
 #include "media/base/encoder_status.h"
 #include "media/base/media_util.h"
 #include "media/base/video_codecs.h"
+#include "media/base/video_encoder.h"
 #include "media/base/video_encoder_metrics_provider.h"
 #include "media/base/video_frame.h"
+#include "media/cast/cast_config.h"
 #include "media/cast/common/openscreen_conversion_helpers.h"
 #include "media/cast/common/sender_encoded_frame.h"
 #include "media/cast/constants.h"
@@ -66,7 +68,7 @@ std::unique_ptr<media::VideoEncoder> CreateSoftwareEncoder(VideoCodec codec) {
       return std::make_unique<media::Av1VideoEncoder>();
 #endif  // BUILDFLAG(ENABLE_LIBAOM)
     default:
-      NOTREACHED() << "Unhandled codec. value=" << base::to_underlying(codec);
+      NOTREACHED() << "Unhandled codec. value=" << std::to_underlying(codec);
   }
 }
 
@@ -84,7 +86,7 @@ VideoCodecProfile ToProfile(VideoCodec codec) {
     case VideoCodec::kAV1:
       return AV1PROFILE_PROFILE_MAIN;
     default:
-      NOTREACHED() << "Unhandled codec. value=" << base::to_underlying(codec);
+      NOTREACHED() << "Unhandled codec. value=" << std::to_underlying(codec);
   }
 }
 
@@ -177,7 +179,10 @@ MediaVideoEncoderWrapper::MediaVideoEncoderWrapper(
       status_change_cb_(std::move(status_change_cb)),
       gpu_factories_(gpu_factories),
       is_hardware_encoder_(video_config.use_hardware_encoder),
-      codec_(video_config.video_codec()) {
+      codec_(video_config.video_codec()),
+      encoder_(nullptr,
+               base::OnTaskRunnerDeleter(cast_environment_->GetTaskRunner(
+                   CastEnvironment::ThreadId::kVideo))) {
   CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
   CHECK(metrics_provider_);
   CHECK(status_change_cb_);
@@ -185,6 +190,12 @@ MediaVideoEncoderWrapper::MediaVideoEncoderWrapper(
   encode_options_.key_frame = true;
   options_.bitrate = Bitrate::ConstantBitrate(
       base::checked_cast<uint32_t>(video_config.start_bitrate));
+
+  // NOTE: the H264 encoder can produce either AVC or annexb formatted frames.
+  // Annexb is better supported by Cast receivers.
+  if (codec_ == media::VideoCodec::kH264) {
+    options_.avc.produce_annexb = true;
+  }
 
   // NOTE: since we don't actually know the frame size until the first
   // frame, the encoder will not get created until the first call to
@@ -194,11 +205,6 @@ MediaVideoEncoderWrapper::MediaVideoEncoderWrapper(
 
 MediaVideoEncoderWrapper::~MediaVideoEncoderWrapper() {
   CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
-
-  if (encoder_) {
-    cast_environment_->GetTaskRunner(CastEnvironment::ThreadId::kVideo)
-        ->DeleteSoon(FROM_HERE, encoder_.release());
-  }
   weak_factory_.InvalidateWeakPtrs();
 }
 
@@ -212,7 +218,7 @@ bool MediaVideoEncoderWrapper::EncodeVideoFrame(
   // TODO(crbug.com/282984511): consider adding optimization to store frames
   // that are queued for encoding and sending them once updating options is
   // complete.
-  if (is_updating_options_) {
+  if (num_pending_updates_ > 0) {
     return false;
   }
 
@@ -225,6 +231,7 @@ bool MediaVideoEncoderWrapper::EncodeVideoFrame(
     // encoder at a different frame size. For example, software VP8, VP9, and
     // AV1 allow re-use if the new frame size is smaller.
   }
+  CHECK(encoder_);
 
   recent_metadata_.emplace(CachedMetadata{
       video_frame->metadata().capture_begin_time,
@@ -335,7 +342,7 @@ void MediaVideoEncoderWrapper::OnEncoderInfo(
 void MediaVideoEncoderWrapper::SetEncoderForTesting(
     std::unique_ptr<media::VideoEncoder> encoder) {
   encoder_is_overridden_for_testing_ = true;
-  encoder_ = std::move(encoder);
+  SetEncoder(std::move(encoder));
 }
 
 MediaVideoEncoderWrapper::CachedMetadata::CachedMetadata(
@@ -366,13 +373,13 @@ void MediaVideoEncoderWrapper::ConstructEncoder() {
 
   if (is_hardware_encoder_) {
     CHECK(gpu_factories_);
-    encoder_ = CreateHardwareEncoder(
+    SetEncoder(CreateHardwareEncoder(
         *gpu_factories_,
-        cast_environment_->GetTaskRunner(CastEnvironment::ThreadId::kMain));
+        cast_environment_->GetTaskRunner(CastEnvironment::ThreadId::kMain)));
   } else if (encoder_is_overridden_for_testing_) {
     // Don't construct a new encoder if it is overridden for testing.
   } else {
-    encoder_ = CreateSoftwareEncoder(codec_);
+    SetEncoder(CreateSoftwareEncoder(codec_));
   }
   CHECK(encoder_);
 
@@ -385,6 +392,13 @@ void MediaVideoEncoderWrapper::ConstructEncoder() {
       CreateCallback(&MediaVideoEncoderWrapper::OnEncoderInfo),
       CreateCallback(&MediaVideoEncoderWrapper::OnEncodedFrame),
       CreateCallback(&MediaVideoEncoderWrapper::OnEncoderStatus)));
+}
+
+void MediaVideoEncoderWrapper::SetEncoder(
+    std::unique_ptr<media::VideoEncoder> encoder) {
+  // This unusual syntax unwraps `encoder`, which has a default deleter, and
+  // transfers ownership to `encoder_`, which has a base::OnTaskRunnerDeleter.
+  encoder_.reset(encoder.release());
 }
 
 base::TimeDelta MediaVideoEncoderWrapper::GetFrameDuration(
@@ -407,8 +421,7 @@ base::TimeDelta MediaVideoEncoderWrapper::GetFrameDuration(
 // ChangeOptions(). This results in this annoying set of nested callbacks.
 void MediaVideoEncoderWrapper::UpdateEncoderOptions() {
   CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
-  CHECK(!is_updating_options_);
-  is_updating_options_ = true;
+  num_pending_updates_++;
 
   // Once the Flush() call is complete, we can safely call ChangeOptions() on
   // the encoder.
@@ -460,11 +473,7 @@ void MediaVideoEncoderWrapper::OnFrameEncodeDone(base::TimeTicks reference_time,
 
 void MediaVideoEncoderWrapper::OnOptionsUpdated(EncoderStatus status) {
   CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
-  // Now that we are done updating options we can begin encoding frames
-  // again.
-  is_updating_options_ = false;
-
-  // Call the more generic encode status method as well.
+  --num_pending_updates_;
   OnEncoderStatus(status);
 }
 

@@ -22,7 +22,6 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_split.h"
-#include "base/strings/utf_string_conversions.h"
 #include "base/system/sys_info.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
@@ -37,30 +36,25 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/common/webplugininfo.h"
+#include "content/public/common/buildflags.h"
 #include "gpu/config/gpu_info.h"
 #include "mojo/public/cpp/bindings/remote.h"
-#include "ppapi/buildflags/buildflags.h"
 #include "ui/display/display.h"
 #include "ui/display/display_util.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
-#if BUILDFLAG(ENABLE_PLUGINS)
-#include "content/public/browser/plugin_service.h"
-#endif
-
 namespace autofill {
 namespace risk {
 
 namespace {
 
-const int32_t kFingerprinterVersion = 1;
+constexpr int32_t kFingerprinterVersion = 1;
 
 // Maximum amount of time, in seconds, to wait for loading asynchronous
 // fingerprint data.
-const int kTimeoutSeconds = 4;
+constexpr base::TimeDelta kTimeout = base::Seconds(4);
 
 // Returns the delta between the local timezone and UTC.
 base::TimeDelta GetTimezoneOffset() {
@@ -84,7 +78,7 @@ std::string GetOperatingSystemVersion() {
 }
 
 // Adds the list of |fonts| to the |machine|.
-void AddFontsToFingerprint(const base::Value::List& fonts,
+void AddFontsToFingerprint(const base::ListValue& fonts,
                            Fingerprint::MachineCharacteristics* machine) {
   for (const auto& it : fonts) {
     // Each item in the list is a two-element list such that the first element
@@ -94,19 +88,6 @@ void AddFontsToFingerprint(const base::Value::List& fonts,
     std::string font_name = it.GetList()[1].GetString();
 
     machine->add_font(font_name);
-  }
-}
-
-// Adds the list of |plugins| to the |machine|.
-void AddPluginsToFingerprint(const std::vector<content::WebPluginInfo>& plugins,
-                             Fingerprint::MachineCharacteristics* machine) {
-  for (const content::WebPluginInfo& it : plugins) {
-    Fingerprint::MachineCharacteristics::Plugin* plugin = machine->add_plugin();
-    plugin->set_name(base::UTF16ToUTF8(it.name));
-    plugin->set_description(base::UTF16ToUTF8(it.desc));
-    for (const content::WebPluginMimeType& mime_type : it.mime_types)
-      plugin->add_mime_type(mime_type.mime_type);
-    plugin->set_version(base::UTF16ToUTF8(it.version));
   }
 }
 
@@ -129,10 +110,10 @@ void AddAcceptLanguagesToFingerprint(
 // into the |machine|.
 void AddScreenInfoToFingerprint(const display::ScreenInfo& screen_info,
                                 Fingerprint::MachineCharacteristics* machine) {
-  machine->set_screen_count(display::Screen::GetScreen()->GetNumDisplays());
+  machine->set_screen_count(display::Screen::Get()->GetNumDisplays());
 
   const gfx::Size screen_size =
-      display::Screen::GetScreen()->GetPrimaryDisplay().GetSizeInPixel();
+      display::Screen::Get()->GetPrimaryDisplay().GetSizeInPixel();
   machine->mutable_screen_size()->set_width(screen_size.width());
   machine->mutable_screen_size()->set_height(screen_size.height());
 
@@ -199,8 +180,7 @@ class FingerprintDataLoader : public content::GpuDataManagerObserver {
   void OnGpuInfoUpdate() override;
 
   // Callbacks for asynchronously loaded data.
-  void OnGotFonts(base::Value::List fonts);
-  void OnGotPlugins(const std::vector<content::WebPluginInfo>& plugins);
+  void OnGotFonts(base::ListValue fonts);
 
   // If all of the asynchronous data has been loaded, calls |callback_| with
   // the fingerprint data.
@@ -233,9 +213,7 @@ class FingerprintDataLoader : public content::GpuDataManagerObserver {
   const base::Time install_time_;
 
   // Data that will be loaded asynchronously.
-  std::unique_ptr<base::Value::List> fonts_;
-  std::vector<content::WebPluginInfo> plugins_;
-  bool waiting_on_plugins_ = true;
+  std::unique_ptr<base::ListValue> fonts_;
 
   // Timer to enforce a maximum timeout before the |callback_| is called, even
   // if not all asynchronous data has been loaded.
@@ -288,14 +266,6 @@ FingerprintDataLoader::FingerprintDataLoader(
     OnGpuInfoUpdate();
   }
 
-#if BUILDFLAG(ENABLE_PLUGINS)
-  // Load plugin data.
-  content::PluginService::GetInstance()->GetPlugins(base::BindOnce(
-      &FingerprintDataLoader::OnGotPlugins, weak_ptr_factory_.GetWeakPtr()));
-#else
-  waiting_on_plugins_ = false;
-#endif
-
   // Load font data.
   content::GetFontListAsync(base::BindOnce(&FingerprintDataLoader::OnGotFonts,
                                            weak_ptr_factory_.GetWeakPtr()));
@@ -310,17 +280,9 @@ void FingerprintDataLoader::OnGpuInfoUpdate() {
   MaybeFillFingerprint();
 }
 
-void FingerprintDataLoader::OnGotFonts(base::Value::List fonts) {
+void FingerprintDataLoader::OnGotFonts(base::ListValue fonts) {
   DCHECK(!fonts_);
-  fonts_ = std::make_unique<base::Value::List>(std::move(fonts));
-  MaybeFillFingerprint();
-}
-
-void FingerprintDataLoader::OnGotPlugins(
-    const std::vector<content::WebPluginInfo>& plugins) {
-  DCHECK(waiting_on_plugins_);
-  waiting_on_plugins_ = false;
-  plugins_ = plugins;
+  fonts_ = std::make_unique<base::ListValue>(std::move(fonts));
   MaybeFillFingerprint();
 }
 
@@ -330,14 +292,14 @@ void FingerprintDataLoader::MaybeFillFingerprint() {
   if (!timeout_timer_.IsRunning() ||
       ((!gpu_data_manager_->GpuAccessAllowed(nullptr) ||
         gpu_data_manager_->IsEssentialGpuInfoAvailable()) &&
-       fonts_ && !waiting_on_plugins_)) {
+       fonts_)) {
     FillFingerprint();
     delete this;
   }
 }
 
 void FingerprintDataLoader::FillFingerprint() {
-  std::unique_ptr<Fingerprint> fingerprint(new Fingerprint);
+  auto fingerprint = std::make_unique<Fingerprint>();
   Fingerprint::MachineCharacteristics* machine =
       fingerprint->mutable_machine_characteristics();
 
@@ -349,13 +311,13 @@ void FingerprintDataLoader::FillFingerprint() {
   machine->set_browser_language(app_locale_);
   machine->set_charset(charset_);
   machine->set_user_agent(user_agent_);
-  machine->set_ram(base::SysInfo::AmountOfPhysicalMemory());
+  machine->set_ram(base::SysInfo::AmountOfPhysicalMemory().InBytes());
   machine->set_browser_build(version_);
   machine->set_browser_feature(
       Fingerprint::MachineCharacteristics::FEATURE_REQUEST_AUTOCOMPLETE);
-  if (fonts_)
+  if (fonts_) {
     AddFontsToFingerprint(*fonts_, machine);
-  AddPluginsToFingerprint(plugins_, machine);
+  }
   AddAcceptLanguagesToFingerprint(accept_languages_, machine);
   AddScreenInfoToFingerprint(screen_info_, machine);
   AddCpuInfoToFingerprint(machine);
@@ -443,8 +405,8 @@ void GetFingerprint(
 
   internal::GetFingerprintInternal(
       obfuscated_gaia_id, window_bounds, content_bounds, screen_info, version,
-      charset, accept_languages, install_time, app_locale, user_agent,
-      base::Seconds(kTimeoutSeconds), std::move(callback));
+      charset, accept_languages, install_time, app_locale, user_agent, kTimeout,
+      std::move(callback));
 }
 
 }  // namespace risk

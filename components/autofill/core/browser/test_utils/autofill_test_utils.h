@@ -7,13 +7,13 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/time/time.h"
-#include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
-#include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/data_model/payments/autofill_offer_data.h"
 #include "components/autofill/core/browser/data_model/payments/autofill_wallet_usage_data.h"
 #include "components/autofill/core/browser/data_model/payments/bnpl_issuer.h"
@@ -26,12 +26,14 @@
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics_utils.h"
 #include "components/autofill/core/browser/payments/card_unmask_challenge_option.h"
+#include "components/autofill/core/browser/payments/constants.h"
 #include "components/autofill/core/browser/proto/api_v1.pb.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
 #include "components/autofill/core/browser/test_utils/autofill_testing_pref_service.h"
 #include "components/autofill/core/common/autofill_test_utils.h"
+#include "components/signin/public/identity_manager/account_info.h"
 #include "components/sync/protocol/autofill_specifics.pb.h"
 
 class PrefService;
@@ -104,6 +106,14 @@ std::unique_ptr<PrefService> PrefServiceForTesting(
 // Returns a `FormData` corresponding to a simple address form. Use `unique_id`
 // to ensure that the form has its own signature.
 [[nodiscard]] FormData CreateTestAddressFormData(
+    std::string_view unique_id = "");
+
+// Returns a `FormData` corresponding to a simple one-time-password form.
+[[nodiscard]] FormData CreateTestOtpFormData(const char* unique_id = nullptr);
+
+// Returns a `FormData` corresponding to a simple sign-up form that also
+// accepts a passkey.
+[[nodiscard]] FormData CreateTestHybridSignUpFormData(
     const char* unique_id = nullptr);
 
 // Returns a full profile with valid info according to rules for Canada.
@@ -178,10 +188,16 @@ CreditCard GetVirtualCard();
 
 // Returns a randomly generated credit card of |record_type|. Note that the
 // card is not guaranteed to be valid/sane from a card validation standpoint.
-CreditCard GetRandomCreditCard(CreditCard::RecordType record_Type);
+CreditCard GetRandomCreditCard(CreditCard::RecordType record_type);
 
 // Returns a copy of `credit_card` with `cvc` set as specified.
 CreditCard WithCvc(CreditCard credit_card, std::u16string cvc = u"123");
+
+// Returns a `credit_card` with its record type set to full server card.
+CreditCard AsFullServerCard(CreditCard credit_card);
+
+// Returns a `credit_card` with its record type set to virtual card.
+CreditCard AsVirtualCard(CreditCard credit_card);
 
 // Returns a credit card cloud token data full of dummy info.
 CreditCardCloudTokenData GetCreditCardCloudTokenData1();
@@ -230,76 +246,83 @@ CreditCardMerchantBenefit GetActiveCreditCardMerchantBenefit();
 // benefit.
 base::flat_set<url::Origin> GetOriginsForMerchantBenefit();
 
-// Adds `card` with a set `benefit` and `issuer_id` to `personal_data`. Also
-// configures a category benefit with the `optimization_guide`.
+// Prevents kAccountNameEmail profile from being created.
+void HideAccountNameEmailProfile(PrefService* pref_service,
+                                 const AccountInfo& info);
+
+// Adds `card` with a set `issuer_id`, `benefit` and `benefit_source` to
+// `personal_data`. Also configures a category benefit with the
+// `optimization_guide`.
 void SetUpCreditCardAndBenefitData(
     CreditCard& card,
-    const CreditCardBenefit& benefit,
     const std::string& issuer_id,
+    const CreditCardBenefit& benefit,
+    const std::string& benefit_source,
     TestPersonalDataManager& personal_data,
-    AutofillOptimizationGuide* optimization_guide);
+    AutofillOptimizationGuideDecider* optimization_guide);
+
+struct SetProfileInfoOptions {
+  SetProfileInfoOptions();
+  SetProfileInfoOptions(const SetProfileInfoOptions&);
+  SetProfileInfoOptions(SetProfileInfoOptions&&);
+  SetProfileInfoOptions& operator=(const SetProfileInfoOptions&);
+  SetProfileInfoOptions& operator=(SetProfileInfoOptions&&);
+  ~SetProfileInfoOptions();
+
+  std::string guid;
+  std::string first_name;
+  std::string middle_name;
+  std::string last_name;
+  std::string full_name;
+  std::string email;
+  std::string company;
+  std::string address1;
+  std::string address2;
+  std::string dependent_locality;
+  std::string city;
+  std::string state;
+  std::string zipcode;
+  std::string country;
+  std::string phone;
+  VerificationStatus status = VerificationStatus::kObserved;
+};
+
+class SetProfileInfoOptionsBuilder {
+ public:
+  SetProfileInfoOptionsBuilder();
+  SetProfileInfoOptionsBuilder(const SetProfileInfoOptionsBuilder&);
+  SetProfileInfoOptionsBuilder& operator=(const SetProfileInfoOptionsBuilder&);
+  ~SetProfileInfoOptionsBuilder();
+
+  SetProfileInfoOptionsBuilder& with_guid(std::string_view guid);
+  SetProfileInfoOptionsBuilder& with_first_name(std::string_view first_name);
+  SetProfileInfoOptionsBuilder& with_middle_name(std::string_view middle_name);
+  SetProfileInfoOptionsBuilder& with_last_name(std::string_view last_name);
+  SetProfileInfoOptionsBuilder& with_full_name(std::string_view full_name);
+  SetProfileInfoOptionsBuilder& with_email(std::string_view email);
+  SetProfileInfoOptionsBuilder& with_company(std::string_view company);
+  SetProfileInfoOptionsBuilder& with_address1(std::string_view address1);
+  SetProfileInfoOptionsBuilder& with_address2(std::string_view address2);
+  SetProfileInfoOptionsBuilder& with_dependent_locality(
+      std::string_view dependent_locality);
+  SetProfileInfoOptionsBuilder& with_city(std::string_view city);
+  SetProfileInfoOptionsBuilder& with_state(std::string_view state);
+  SetProfileInfoOptionsBuilder& with_zipcode(std::string_view zipcode);
+  SetProfileInfoOptionsBuilder& with_country(std::string_view country);
+  SetProfileInfoOptionsBuilder& with_phone(std::string_view phone);
+  SetProfileInfoOptionsBuilder& with_status(VerificationStatus status);
+
+  [[nodiscard]] SetProfileInfoOptions Build();
+
+ private:
+  SetProfileInfoOptions options_;
+};
 
 // A unit testing utility that is common to a number of the Autofill unit
-// tests.  |SetProfileInfo| provides a quick way to populate a profile with
-// c-strings.
+// tests.  |SetProfileInfo| provides a quick way to populate a profile.
 void SetProfileInfo(AutofillProfile* profile,
-                    const char* first_name,
-                    const char* middle_name,
-                    const char* last_name,
-                    const char* email,
-                    const char* company,
-                    const char* address1,
-                    const char* address2,
-                    const char* dependent_locality,
-                    const char* city,
-                    const char* state,
-                    const char* zipcode,
-                    const char* country,
-                    const char* phone,
-                    bool finalize = true,
-                    VerificationStatus status = VerificationStatus::kObserved);
-
-// This one doesn't require the |dependent_locality|.
-void SetProfileInfo(AutofillProfile* profile,
-                    const char* first_name,
-                    const char* middle_name,
-                    const char* last_name,
-                    const char* email,
-                    const char* company,
-                    const char* address1,
-                    const char* address2,
-                    const char* city,
-                    const char* state,
-                    const char* zipcode,
-                    const char* country,
-                    const char* phone,
-                    bool finalize = true,
-                    VerificationStatus status = VerificationStatus::kObserved);
-
-void SetProfileInfo(AutofillProfile* profile,
-                    const char* first_name,
-                    const char* middle_name,
-                    const char* last_name,
-                    const char* country,
-                    bool finalize = true,
-                    VerificationStatus status = VerificationStatus::kObserved);
-
-void SetProfileInfoWithGuid(AutofillProfile* profile,
-                            const char* guid,
-                            const char* first_name,
-                            const char* middle_name,
-                            const char* last_name,
-                            const char* email,
-                            const char* company,
-                            const char* address1,
-                            const char* address2,
-                            const char* city,
-                            const char* state,
-                            const char* zipcode,
-                            const char* country,
-                            const char* phone,
-                            bool finalize = true,
-                            VerificationStatus = VerificationStatus::kObserved);
+                    SetProfileInfoOptions options,
+                    bool finalize = true);
 
 // A unit testing utility that is common to a number of the Autofill unit
 // tests.  |SetCreditCardInfo| provides a quick way to populate a credit card
@@ -326,38 +349,6 @@ CreditCard CreateCreditCardWithInfo(const char* name_on_card,
 void SetServerCreditCards(PaymentsAutofillTable* table,
                           const std::vector<CreditCard>& cards);
 
-struct PassportEntityOptions {
-  const char16_t* name = u"Pippi Långstrump";
-  const char16_t* number = u"123";
-  const char16_t* country = u"Sweden";
-  const char16_t* expiry_date = u"2019-08-30";
-  const char16_t* issue_date = u"2010-09-01";
-  std::string_view guid = "00000000-0000-4000-8000-000000000000";
-  std::string_view nickname = "Passie";
-  base::Time date_modified = kJune2017;
-};
-
-// Creates a test passport instance with the values from `options`.
-// Attributes whose value in `options` is `nullptr` are left absent.
-// `options.date_modified` is rounded to seconds so that writing and reading the
-// entity from the database obtains the original entity (the resolution of
-// base::Time in the database is seconds).
-EntityInstance GetPassportEntityInstance(PassportEntityOptions options = {});
-
-struct DriversLicenseOptions {
-  const char16_t* name = u"Knecht Ruprecht";
-  const char16_t* region = u"California";
-  const char16_t* number = u"12312345";
-  const char16_t* expiration_date = u"01/12/2019";
-  const char16_t* issue_date = u"01/01/2010";
-  std::string_view guid = "00000000-0000-4000-8000-100000000000";
-  std::string_view nickname = "License";
-  base::Time date_modified = kJune2017;
-};
-
-EntityInstance GetDriversLicenseEntityInstance(
-    DriversLicenseOptions options = {});
-
 // Adds `possible_types` at the end of `possible_field_types`.
 void InitializePossibleTypes(std::vector<FieldTypeSet>& possible_field_types,
                              const std::vector<FieldType>& possible_types);
@@ -373,18 +364,19 @@ void FillUploadField(AutofillUploadContents::Field* field,
 
 // Creates the structure of signatures that would be encoded by
 // `EncodeUploadRequest()` and `EncodeAutofillPageQueryRequest()`
-// and consumed by `ParseServerPredictionsQueryResponse()` and
-// `ProcessServerPredictionsQueryResponse()`.
+// and consumed by `ParseServerPredictionsFromQueryResponse()`.
 //
 // Perhaps a neater way would be to move this to TestFormStructure.
 std::vector<FormSignature> GetEncodedSignatures(const FormStructure& form);
 std::vector<FormSignature> GetEncodedSignatures(
-    const std::vector<raw_ptr<FormStructure, VectorExperimental>>& forms);
+    const std::vector<raw_ref<FormStructure>>& forms);
+std::vector<FormSignature> GetEncodedSignatures(
+    base::span<const FormData> forms);
 
 std::vector<FormSignature> GetEncodedAlternativeSignatures(
     const FormStructure& form);
 std::vector<FormSignature> GetEncodedAlternativeSignatures(
-    const std::vector<raw_ptr<FormStructure, VectorExperimental>>& forms);
+    const std::vector<raw_ref<FormStructure>>& forms);
 
 // Calls the required functions on the given external delegate to cause the
 // delegate to display a popup.
@@ -432,7 +424,8 @@ Suggestion CreateAutofillSuggestion(
     const std::u16string& main_text_value = std::u16string(),
     const Suggestion::Payload& payload = Suggestion::Payload());
 
-Suggestion CreateAutofillSuggestion(const std::u16string& main_text_value,
+Suggestion CreateAutofillSuggestion(SuggestionType type,
+                                    const std::u16string& main_text_value,
                                     const std::u16string& minor_text_value,
                                     bool has_deactivated_style);
 
@@ -461,10 +454,16 @@ sync_pb::PaymentInstrument CreatePaymentInstrumentWithLinkedBnplIssuer(
     std::string issuer_id,
     std::string currency,
     uint64_t min_price_in_micros,
-    uint64_t max_price_in_micros);
+    uint64_t max_price_in_micros,
+    std::vector<sync_pb::PaymentInstrument_ActionRequired> actions_required =
+        {});
 
 // Returns a linked BNPL issuer with fake data.
-BnplIssuer GetTestLinkedBnplIssuer();
+BnplIssuer GetTestLinkedBnplIssuer(
+    autofill::BnplIssuer::IssuerId issuer_id =
+        autofill::BnplIssuer::IssuerId::kBnplAffirm,
+    DenseSet<PaymentInstrument::ActionRequired> actions_required =
+        DenseSet<PaymentInstrument::ActionRequired>());
 
 // Returns an unlinked BNPL issuer with fake data.
 BnplIssuer GetTestUnlinkedBnplIssuer();
@@ -473,6 +472,21 @@ BnplIssuer GetTestUnlinkedBnplIssuer();
 // fake data using `id` as the `PaymentInstrumentCreationOption.id`.
 sync_pb::PaymentInstrumentCreationOption
 CreatePaymentInstrumentCreationOptionWithBnplIssuer(const std::string& id);
+
+// For the key metrics as used for different data types, this struct allows to
+// define expectations. The values are marked optional. `std::nullopt` means
+// that no value was recorded to the histogram.
+struct SingleSubmissionKeyMetricExpectations {
+  std::optional<bool> readiness;
+  std::optional<bool> acceptance;
+  std::optional<bool> assistance;
+  std::optional<bool> correctness;
+};
+
+void VerifySingleSubmissionKeyMetricExpectations(
+    const base::HistogramTester& histogram_tester,
+    std::string_view form_type_name,
+    const SingleSubmissionKeyMetricExpectations& expectations);
 
 }  // namespace test
 }  // namespace autofill

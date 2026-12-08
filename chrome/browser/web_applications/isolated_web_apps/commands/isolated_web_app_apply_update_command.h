@@ -26,9 +26,9 @@
 #include "chrome/browser/web_applications/locks/app_lock.h"
 #include "chrome/browser/web_applications/web_app.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
-#include "chrome/browser/web_applications/web_app_sync_bridge.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/webapps/common/web_app_id.h"
+#include "components/webapps/isolated_web_apps/types/iwa_version.h"
 
 class Profile;
 
@@ -42,6 +42,9 @@ enum class InstallResultCode;
 
 namespace web_app {
 
+class FinalizeUpdateJob;
+
+// Represents an error during the application of a pending IWA update.
 struct IsolatedWebAppApplyUpdateCommandError {
   std::string message;
 };
@@ -49,14 +52,15 @@ struct IsolatedWebAppApplyUpdateCommandError {
 std::ostream& operator<<(std::ostream& os,
                          const IsolatedWebAppApplyUpdateCommandError& error);
 
+using IsolatedWebAppApplyUpdateCommandResult =
+    base::expected<void, IsolatedWebAppApplyUpdateCommandError>;
+
 // This command applies a pending update of an Isolated Web App. Information
 // about the pending update is read from
 // `IsolationData::pending_update_info`. Both on success, and on
 // failure, the pending update info is removed from the Web App database.
 class IsolatedWebAppApplyUpdateCommand
-    : public WebAppCommand<
-          AppLock,
-          base::expected<void, IsolatedWebAppApplyUpdateCommandError>> {
+    : public WebAppCommand<AppLock, IsolatedWebAppApplyUpdateCommandResult> {
  public:
   // This command is safe to run even if the IWA is not installed or already
   // updated, in which case it will gracefully fail.
@@ -65,9 +69,7 @@ class IsolatedWebAppApplyUpdateCommand
       std::unique_ptr<content::WebContents> web_contents,
       std::unique_ptr<ScopedKeepAlive> optional_keep_alive,
       std::unique_ptr<ScopedProfileKeepAlive> optional_profile_keep_alive,
-      base::OnceCallback<
-          void(base::expected<void, IsolatedWebAppApplyUpdateCommandError>)>
-          callback,
+      base::OnceCallback<void(IsolatedWebAppApplyUpdateCommandResult)> callback,
       std::unique_ptr<IsolatedWebAppInstallCommandHelper> command_helper);
 
   IsolatedWebAppApplyUpdateCommand(const IsolatedWebAppApplyUpdateCommand&) =
@@ -80,6 +82,16 @@ class IsolatedWebAppApplyUpdateCommand
       IsolatedWebAppApplyUpdateCommand&&) = delete;
 
   ~IsolatedWebAppApplyUpdateCommand() override;
+
+  void OverrideUpdateJobForTesting(
+      base::OnceCallback<
+          std::pair<webapps::AppId, webapps::InstallResultCode>()> callback) {
+    on_finalize_before_job_callback_for_testing_ = std::move(callback);
+  }
+
+  base::WeakPtr<IsolatedWebAppApplyUpdateCommand> AsWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
 
  protected:
   // WebAppCommand:
@@ -137,6 +149,9 @@ class IsolatedWebAppApplyUpdateCommand
   const std::unique_ptr<IsolatedWebAppInstallCommandHelper> command_helper_;
 
   std::unique_ptr<PrepareInstallInfoJob> prepare_install_info_job_;
+  std::unique_ptr<FinalizeUpdateJob> install_update_job_;
+  base::OnceCallback<std::pair<webapps::AppId, webapps::InstallResultCode>()>
+      on_finalize_before_job_callback_for_testing_;
 
   base::WeakPtrFactory<IsolatedWebAppApplyUpdateCommand> weak_factory_{this};
 };

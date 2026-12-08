@@ -15,7 +15,6 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test.pb.h"
-#include "base/types/cxx23_to_underlying.h"
 #include "components/optimization_guide/core/feature_registry/feature_registration.h"
 #include "components/optimization_guide/core/model_execution/feature_keys.h"
 #include "components/optimization_guide/core/model_execution/model_execution_prefs.h"
@@ -24,6 +23,7 @@
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/core/optimization_guide_switches.h"
 #include "components/optimization_guide/core/optimization_guide_util.h"
+#include "components/optimization_guide/optimization_guide_buildflags.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "components/optimization_guide/proto/model_execution.pb.h"
 #include "components/prefs/testing_pref_service.h"
@@ -98,12 +98,6 @@ class ModelQualityLogsUploaderServiceTest : public testing::Test {
     model_execution::prefs::RegisterProfilePrefs(pref_service_.registry());
   }
 
-  void WritePerformanceClassToPref(OnDeviceModelPerformanceClass perf_class) {
-    pref_service_.SetInteger(
-        model_execution::prefs::localstate::kOnDevicePerformanceClass,
-        base::to_underlying(OnDeviceModelPerformanceClass::kVeryHigh));
-  }
-
   void UploadModelQualityLogs(
       std::unique_ptr<proto::LogAiDataRequest> log_ai_data_request) {
     model_quality_logs_uploader_service_->UploadModelQualityLogs(
@@ -128,15 +122,13 @@ class ModelQualityLogsUploaderServiceTest : public testing::Test {
             model_quality_logs_uploader_service_->GetWeakPtr());
     switch (feature) {
       case UserVisibleFeatureKey::kCompose:
-        log_entry->log_ai_data_request()->mutable_compose()->mutable_quality()->set_user_feedback(
-            feedback);
+        log_entry->log_ai_data_request()
+            ->mutable_compose()
+            ->mutable_quality()
+            ->set_user_feedback(feedback);
         break;
       case UserVisibleFeatureKey::kTabOrganization:
-        log_entry->log_ai_data_request()
-            ->mutable_tab_organization()
-            ->mutable_quality()
-            ->add_organizations()
-            ->set_user_feedback(feedback);
+        // No longer used.
         break;
       case UserVisibleFeatureKey::kWallpaperSearch:
         log_entry->log_ai_data_request()
@@ -203,7 +195,7 @@ class ModelQualityLogsUploaderServiceTest : public testing::Test {
     base::RunLoop().RunUntilIdle();
   }
 
-  variations::ScopedVariationsIdsProvider scoped_variations_ids_provider_{
+  variations::test::ScopedVariationsIdsProvider scoped_variations_ids_provider_{
       variations::VariationsIdsProvider::Mode::kUseSignedInState};
   base::test::TaskEnvironment task_environment_;
   std::unique_ptr<ModelQualityLogsUploaderService>
@@ -217,8 +209,6 @@ class ModelQualityLogsUploaderServiceTest : public testing::Test {
 };
 
 TEST_F(ModelQualityLogsUploaderServiceTest, TestSuccessfulResponse) {
-  WritePerformanceClassToPref(OnDeviceModelPerformanceClass::kVeryHigh);
-
   auto ai_data_request = BuildComposeLogAiDataReuqest();
   UploadModelQualityLogs(std::move(ai_data_request));
   VerifyHasPendingLogsUploadRequest();
@@ -229,11 +219,6 @@ TEST_F(ModelQualityLogsUploaderServiceTest, TestSuccessfulResponse) {
   auto pending_request = GetPendingLogsUploadRequest();
   EXPECT_EQ(proto::LogAiDataRequest::FeatureCase::kCompose,
             pending_request->feature_case());
-  // Performance class should be attached.
-  EXPECT_EQ(proto::PERFORMANCE_CLASS_VERY_HIGH,
-            pending_request->logging_metadata()
-                .on_device_system_profile()
-                .performance_class());
   EXPECT_EQ(
       12345,
       pending_request->logging_metadata().system_profile().build_timestamp());
@@ -340,6 +325,8 @@ TEST_F(ModelQualityLogsUploaderServiceTest, WallpaperSearchUserFeedbackUMA) {
 }
 
 TEST_F(ModelQualityLogsUploaderServiceTest, TabOrganizationUserFeedbackUMA) {
+  // Nothing gets recorded since the per-organization feedback logic has been
+  // removed.
   std::unique_ptr<ModelQualityLogEntry> log_entry_1 =
       GetModelQualityLogEntryAndSetFeedback(
           UserVisibleFeatureKey::kTabOrganization,
@@ -348,7 +335,7 @@ TEST_F(ModelQualityLogsUploaderServiceTest, TabOrganizationUserFeedbackUMA) {
 
   histogram_tester_.ExpectBucketCount(
       "OptimizationGuide.ModelQuality.UserFeedback.TabOrganization",
-      proto::USER_FEEDBACK_THUMBS_UP, 1);
+      proto::USER_FEEDBACK_THUMBS_UP, 0);
 
   std::unique_ptr<ModelQualityLogEntry> log_entry_2 =
       GetModelQualityLogEntryAndSetFeedback(
@@ -357,7 +344,7 @@ TEST_F(ModelQualityLogsUploaderServiceTest, TabOrganizationUserFeedbackUMA) {
   UploadModelQualityLogsWithLogEntry(std::move(log_entry_2));
   histogram_tester_.ExpectBucketCount(
       "OptimizationGuide.ModelQuality.UserFeedback.TabOrganization",
-      proto::USER_FEEDBACK_THUMBS_DOWN, 1);
+      proto::USER_FEEDBACK_THUMBS_DOWN, 0);
 }
 
 TEST_F(ModelQualityLogsUploaderServiceTest,
@@ -398,10 +385,11 @@ TEST_F(ModelQualityLogsUploaderServiceTest,
 
   UploadModelQualityLogsWithLogEntry(std::move(log_entry));
 
-  // We only record the first user feedback value.
+  // Nothing gets recorded since the per-organization feedback logic has been
+  // removed.
   histogram_tester_.ExpectBucketCount(
       "OptimizationGuide.ModelQuality.UserFeedback.TabOrganization",
-      proto::USER_FEEDBACK_THUMBS_UP, 1);
+      proto::USER_FEEDBACK_THUMBS_UP, 0);
   histogram_tester_.ExpectBucketCount(
       "OptimizationGuide.ModelQuality.UserFeedback.TabOrganization",
       proto::USER_FEEDBACK_THUMBS_DOWN, 0);

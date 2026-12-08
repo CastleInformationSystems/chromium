@@ -4,6 +4,9 @@
 
 package org.chromium.chrome.browser.price_tracking;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
 import android.content.res.Resources;
 import android.view.View;
@@ -11,17 +14,20 @@ import android.view.View;
 import androidx.appcompat.content.res.AppCompatResources;
 
 import org.chromium.base.Callback;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.NullableObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 import org.chromium.chrome.browser.bookmarks.PowerBookmarkUtils;
 import org.chromium.chrome.browser.bookmarks.TabBookmarker;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.toolbar.BaseButtonDataProvider;
-import org.chromium.chrome.browser.toolbar.ButtonData.ButtonSpec;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
+import org.chromium.chrome.browser.toolbar.optional_button.BaseButtonDataProvider;
+import org.chromium.chrome.browser.toolbar.optional_button.ButtonData.ButtonSpec;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.user_education.IphCommandBuilder;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
@@ -32,19 +38,21 @@ import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Responsible for providing UI resources for showing price tracking action on optional toolbar
  * button.
  */
+@NullMarked
 public class PriceTrackingButtonController extends BaseButtonDataProvider {
 
     private final SnackbarManager mSnackbarManager;
     private final Supplier<TabBookmarker> mTabBookmarkerSupplier;
     private final BottomSheetController mBottomSheetController;
-    private final ObservableSupplier<Boolean> mPriceTrackingCurrentTabStateSupplier;
-    private final ObservableSupplier<BookmarkModel> mBookmarkModelSupplier;
-    private final ObservableSupplier<Profile> mProfileSupplier;
+    private final NonNullObservableSupplier<Boolean> mPriceTrackingCurrentTabStateSupplier;
+    private final NullableObservableSupplier<BookmarkModel> mBookmarkModelSupplier;
+    private final MonotonicObservableSupplier<Profile> mProfileSupplier;
     private final BottomSheetObserver mBottomSheetObserver;
     private final Callback<Boolean> mPriceTrackingStateChangedCallback = this::updateButtonIcon;
     private final ButtonSpec mFilledButtonSpec;
@@ -54,14 +62,14 @@ public class PriceTrackingButtonController extends BaseButtonDataProvider {
     /** Constructor. */
     public PriceTrackingButtonController(
             Context context,
-            ObservableSupplier<Tab> tabSupplier,
+            Supplier<@Nullable Tab> tabSupplier,
             ModalDialogManager modalDialogManager,
             BottomSheetController bottomSheetController,
             SnackbarManager snackbarManager,
             Supplier<TabBookmarker> tabBookmarkerSupplier,
-            ObservableSupplier<Profile> profileSupplier,
-            ObservableSupplier<BookmarkModel> bookmarkModelSupplier,
-            ObservableSupplier<Boolean> priceTrackingCurrentTabStateSupplier) {
+            MonotonicObservableSupplier<Profile> profileSupplier,
+            NullableObservableSupplier<BookmarkModel> bookmarkModelSupplier,
+            NonNullObservableSupplier<Boolean> priceTrackingCurrentTabStateSupplier) {
         super(
                 tabSupplier,
                 modalDialogManager,
@@ -71,8 +79,7 @@ public class PriceTrackingButtonController extends BaseButtonDataProvider {
                 /* supportsTinting= */ true,
                 /* iphCommandBuilder= */ null,
                 AdaptiveToolbarButtonVariant.PRICE_TRACKING,
-                /* tooltipTextResId= */ Resources.ID_NULL,
-                /* showHoverHighlight= */ false);
+                /* tooltipTextResId= */ Resources.ID_NULL);
         mSnackbarManager = snackbarManager;
         mTabBookmarkerSupplier = tabBookmarkerSupplier;
         mBottomSheetController = bottomSheetController;
@@ -96,7 +103,8 @@ public class PriceTrackingButtonController extends BaseButtonDataProvider {
                         /* buttonVariant= */ AdaptiveToolbarButtonVariant.PRICE_TRACKING,
                         /* actionChipLabelResId= */ Resources.ID_NULL,
                         /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverHighlight= */ false);
+                        /* hasErrorBadge= */ false,
+                        /* isChecked= */ true);
 
         mBottomSheetObserver =
                 new EmptyBottomSheetObserver() {
@@ -108,7 +116,7 @@ public class PriceTrackingButtonController extends BaseButtonDataProvider {
                 };
         mBottomSheetController.addObserver(mBottomSheetObserver);
 
-        mPriceTrackingCurrentTabStateSupplier.addObserver(mPriceTrackingStateChangedCallback);
+        mPriceTrackingCurrentTabStateSupplier.addSyncObserver(mPriceTrackingStateChangedCallback);
     }
 
     private void updateButtonIcon(boolean isCurrentTabPriceTracked) {
@@ -132,14 +140,16 @@ public class PriceTrackingButtonController extends BaseButtonDataProvider {
     @Override
     public void onClick(View view) {
         if (mIsCurrentTabPriceTracked) {
+            Profile profile = assertNonNull(mProfileSupplier.get());
             PowerBookmarkUtils.setPriceTrackingEnabledWithSnackbars(
-                    mBookmarkModelSupplier.get(),
-                    mBookmarkModelSupplier.get().getUserBookmarkIdForTab(mActiveTabSupplier.get()),
+                    assumeNonNull(mBookmarkModelSupplier.get())
+                            .getUserBookmarkIdForTab(assertNonNull(mActiveTabSupplier.get())),
                     /* enabled= */ false,
                     mSnackbarManager,
                     view.getResources(),
-                    mProfileSupplier.get(),
-                    (success) -> {});
+                    profile,
+                    (success) -> {},
+                    PriceDropNotificationManagerFactory.create(profile));
         } else {
             mTabBookmarkerSupplier.get().startOrModifyPriceTracking(mActiveTabSupplier.get());
         }

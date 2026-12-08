@@ -5,6 +5,7 @@
 #include "content/browser/accessibility/accessibility_tree_formatter_android.h"
 
 #include <string>
+#include <string_view>
 
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
@@ -27,7 +28,6 @@ namespace {
 // clang-format off
 const char* const BOOL_ATTRIBUTES[] = {
     "checkable",
-    "checked",
     "clickable",
     "collapsed",
     "collection",
@@ -58,7 +58,11 @@ const char* const BOOL_ATTRIBUTES[] = {
 const char* const STRING_ATTRIBUTES[] = {
     "name",
     "hint",
+    "tooltip_text",
     "state_description",
+    "container_title",
+    "content_description",
+    "supplemental_description",
 };
 
 const char* const INT_ATTRIBUTES[] = {
@@ -77,6 +81,9 @@ const char* const INT_ATTRIBUTES[] = {
     "range_current_value",
     "text_change_added_count",
     "text_change_removed_count",
+    "selection_mode",
+    "expanded_state",
+    "checked",
 };
 
 const char* const ACTION_ATTRIBUTES[] = {
@@ -90,27 +97,27 @@ AccessibilityTreeFormatterAndroid::AccessibilityTreeFormatterAndroid() {}
 
 AccessibilityTreeFormatterAndroid::~AccessibilityTreeFormatterAndroid() {}
 
-base::Value::Dict AccessibilityTreeFormatterAndroid::BuildTree(
+base::DictValue AccessibilityTreeFormatterAndroid::BuildTree(
     ui::AXPlatformNodeDelegate* root) const {
   if (!root) {
-    return base::Value::Dict();
+    return base::DictValue();
   }
 
   // XXX: Android formatter should walk native Android tree (not internal one).
-  base::Value::Dict dict;
+  base::DictValue dict;
   RecursiveBuildTree(*root, &dict);
   return dict;
 }
 
-base::Value::Dict AccessibilityTreeFormatterAndroid::BuildTreeForSelector(
+base::DictValue AccessibilityTreeFormatterAndroid::BuildTreeForSelector(
     const AXTreeSelector& selector) const {
   NOTREACHED();
 }
 
-base::Value::Dict AccessibilityTreeFormatterAndroid::BuildNode(
+base::DictValue AccessibilityTreeFormatterAndroid::BuildNode(
     ui::AXPlatformNodeDelegate* node) const {
   CHECK(node);
-  base::Value::Dict dict;
+  base::DictValue dict;
   AddProperties(*node, &dict);
   return dict;
 }
@@ -125,7 +132,7 @@ void AccessibilityTreeFormatterAndroid::AddDefaultFilters(
 
 void AccessibilityTreeFormatterAndroid::RecursiveBuildTree(
     const ui::AXPlatformNodeDelegate& node,
-    base::Value::Dict* dict) const {
+    base::DictValue* dict) const {
   if (!ShouldDumpNode(node)) {
     return;
   }
@@ -135,7 +142,7 @@ void AccessibilityTreeFormatterAndroid::RecursiveBuildTree(
     return;
   }
 
-  base::Value::List children;
+  base::ListValue children;
 
   const BrowserAccessibilityAndroid* android_node =
       static_cast<const BrowserAccessibilityAndroid*>(&node);
@@ -143,7 +150,7 @@ void AccessibilityTreeFormatterAndroid::RecursiveBuildTree(
   for (size_t i = 0; i < android_node->PlatformChildCount(); ++i) {
     ui::BrowserAccessibility* child_node = android_node->PlatformGetChild(i);
     CHECK(child_node);
-    base::Value::Dict child_dict;
+    base::DictValue child_dict;
     RecursiveBuildTree(*child_node, &child_dict);
     children.Append(std::move(child_dict));
   }
@@ -152,7 +159,7 @@ void AccessibilityTreeFormatterAndroid::RecursiveBuildTree(
 
 void AccessibilityTreeFormatterAndroid::AddProperties(
     const ui::AXPlatformNodeDelegate& node,
-    base::Value::Dict* dict) const {
+    base::DictValue* dict) const {
   dict->Set("id", node.GetId());
 
   const BrowserAccessibilityAndroid* android_node =
@@ -163,7 +170,6 @@ void AccessibilityTreeFormatterAndroid::AddProperties(
 
   // Bool attributes.
   dict->Set("checkable", android_node->IsCheckable());
-  dict->Set("checked", android_node->IsChecked());
   dict->Set("clickable", android_node->IsClickable());
   dict->Set("collapsed", android_node->IsCollapsed());
   dict->Set("collection", android_node->IsCollection());
@@ -191,10 +197,16 @@ void AccessibilityTreeFormatterAndroid::AddProperties(
   dict->Set("table_header", android_node->IsTableHeader());
 
   // String attributes.
-  dict->Set("name", android_node->GetTextContentUTF16());
-  dict->Set("hint", android_node->GetHint());
-  dict->Set("role_description", android_node->GetRoleDescription());
-  dict->Set("state_description", android_node->GetStateDescription());
+  dict->Set("name", android_node->GetAndroidText());
+  dict->Set("hint", android_node->GetAndroidHint());
+  dict->Set("tooltip_text", android_node->GetAndroidTooltipText());
+  dict->Set("role_description", android_node->GetAndroidRoleDescription());
+  dict->Set("state_description", android_node->GetAndroidStateDescription());
+  dict->Set("container_title", android_node->GetAndroidContainerTitle());
+  dict->Set("content_description",
+            android_node->GetAndroidContentDescription());
+  dict->Set("supplemental_description",
+            android_node->GetAndroidSupplementalDescription());
 
   // Int attributes.
   dict->Set("item_index", android_node->GetItemIndex());
@@ -214,6 +226,9 @@ void AccessibilityTreeFormatterAndroid::AddProperties(
   dict->Set("text_change_added_count", android_node->GetTextChangeAddedCount());
   dict->Set("text_change_removed_count",
             android_node->GetTextChangeRemovedCount());
+  dict->Set("selection_mode", android_node->GetSelectionMode());
+  dict->Set("expanded_state", android_node->ExpandedState());
+  dict->Set("checked", android_node->GetChecked());
 
   // Actions.
   dict->Set("action_expand", android_node->IsCollapsed());
@@ -221,7 +236,7 @@ void AccessibilityTreeFormatterAndroid::AddProperties(
 }
 
 std::string AccessibilityTreeFormatterAndroid::ProcessTreeForOutput(
-    const base::Value::Dict& dict) const {
+    const base::DictValue& dict) const {
   const std::string* error_value = dict.FindString("error");
   if (error_value) {
     return *error_value;
@@ -261,10 +276,23 @@ std::string AccessibilityTreeFormatterAndroid::ProcessTreeForOutput(
         true, StringPrintf("%s='%s'", attribute_name, value->c_str()), &line);
   }
 
+  // TODO(crbug.com/489414511): Move empty value filtering upstream into
+  // AccessibilityTreeFormatterAndroid::AddProperties. Instead of globally
+  // dropping 0s here to reduce dump test noise, properties should be added
+  // conditionally (e.g., using std::optional for indices). Until then,
+  // hardcoded exceptions are required below to preserve valid 0-based
+  // coordinates.
+  bool is_collection_item = dict.FindBool("collection_item").value_or(false);
   for (const char* attribute_name : INT_ATTRIBUTES) {
     int value = dict.FindInt(attribute_name).value_or(0);
     if (value == 0) {
-      continue;
+      std::string_view attr_view(attribute_name);
+      bool is_zero_based_index = attr_view == "item_index" ||
+                                 attr_view == "row_index" ||
+                                 attr_view == "column_index";
+      if (!is_zero_based_index || !is_collection_item) {
+        continue;
+      }
     }
     WriteAttribute(true, StringPrintf("%s=%d", attribute_name, value), &line);
   }

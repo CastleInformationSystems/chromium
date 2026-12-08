@@ -30,13 +30,13 @@ public class WebContentsObserverProxyTest {
     @Mock private WebContentsObserverProxy.Natives mWebContentsObserverProxyJni;
 
     private WebContentsImpl mWebContentsImpl;
-    private final long mNativeWebContentsAndroid = 1;
+    private static final long M_NATIVE_WEB_CONTENTS_ANDROID = 1;
 
     @Before
     public void setUp() {
         MockitoAnnotations.initMocks(this);
         WebContentsObserverProxyJni.setInstanceForTesting(mWebContentsObserverProxyJni);
-        when(mWebContentsObserverProxyJni.init(any(), any())).thenReturn(1L);
+        when(mWebContentsObserverProxyJni.init(any())).thenReturn(1L);
     }
 
     @Test

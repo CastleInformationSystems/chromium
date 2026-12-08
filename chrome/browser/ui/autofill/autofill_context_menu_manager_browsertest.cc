@@ -40,23 +40,22 @@
 #include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_data_test_api.h"
-#include "components/autofill_ai/core/browser/autofill_ai_features.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/password_manager/content/browser/content_password_manager_driver.h"
-#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/manage_passwords_referrer.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_manager_test_utils.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
-#include "components/plus_addresses/blocked_facets.pb.h"
-#include "components/plus_addresses/features.h"
-#include "components/plus_addresses/grit/plus_addresses_strings.h"
-#include "components/plus_addresses/plus_address_blocklist_data.h"
-#include "components/plus_addresses/plus_address_service.h"
-#include "components/plus_addresses/plus_address_test_utils.h"
-#include "components/plus_addresses/plus_address_types.h"
+#include "components/plus_addresses/core/browser/blocked_facets.pb.h"
+#include "components/plus_addresses/core/browser/grit/plus_addresses_strings.h"
+#include "components/plus_addresses/core/browser/plus_address_blocklist_data.h"
+#include "components/plus_addresses/core/browser/plus_address_service.h"
+#include "components/plus_addresses/core/browser/plus_address_test_utils.h"
+#include "components/plus_addresses/core/browser/plus_address_types.h"
+#include "components/plus_addresses/core/common/features.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/sync/test/test_sync_service.h"
@@ -88,21 +87,6 @@ MATCHER(ContainsAnyPlusAddressFallbackEntries, "") {
         arg->GetLabelAt(i) ==
             l10n_util::GetStringUTF16(
                 IDS_PLUS_ADDRESS_FALLBACK_LABEL_CONTEXT_MENU)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Checks if the context menu model contains the prediction improvement
-// entry with correct UI strings. `arg` must be of type `ui::SimpleMenuModel`.
-MATCHER(ContainsAutofillAiEntry, "") {
-  for (size_t i = 0; i < arg->GetItemCount(); i++) {
-    if (arg->GetCommandIdAt(i) ==
-            IDC_CONTENT_CONTEXT_AUTOFILL_PREDICTION_IMPROVEMENTS &&
-        arg->GetLabelAt(i) ==
-            l10n_util::GetStringUTF16(
-                IDS_CONTENT_CONTEXT_AUTOFILL_PREDICTION_IMPROVEMENTS)) {
       return true;
     }
   }
@@ -185,6 +169,21 @@ MATCHER_P3(OnlyPasswordsFallbackAdded,
             ui::MenuModel::ItemType::TYPE_SEPARATOR);
   ++current_context_menu_position;
   return arg->GetItemCount() == current_context_menu_position;
+}
+
+// Checks if the context menu model contains the @memory manual fallback entries
+// with correct UI strings. `arg` must be of type `ui::SimpleMenuModel`.
+MATCHER(AtMemoryFallbackAdded, "") {
+  for (size_t i = 0; i < arg->GetItemCount(); i++) {
+    if (arg->GetCommandIdAt(i) ==
+        IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY) {
+      EXPECT_EQ(arg->GetLabelAt(i),
+                l10n_util::GetStringUTF16(
+                    IDS_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY));
+      return true;
+    }
+  }
+  return false;
 }
 
 // Generates a ContextMenuParams for the Autofill context menu options.
@@ -367,87 +366,6 @@ class BaseAutofillContextMenuManagerTest : public InProcessBrowserTest {
   std::unique_ptr<AutofillContextMenuManager> autofill_context_menu_manager_;
 };
 
-// Tests if the prediction improvements entry is not added based on
-// `IsFormAndFieldEligibleForAutofillAi()` returning `false`.
-class AutofillAiDisabledTest : public BaseAutofillContextMenuManagerTest {
- public:
-  void SetUpOnMainThread() override {
-    BaseAutofillContextMenuManagerTest::SetUpOnMainThread();
-    ON_CALL(*autofill_client()->GetAutofillAiDelegate(),
-            IsFormAndFieldEligibleForAutofillAi)
-        .WillByDefault(::testing::Return(false));
-  }
-};
-
-// Tests that when triggering the context menu on any form field, the improved
-// predictions fallback is not added when the feature is disabled.
-IN_PROC_BROWSER_TEST_F(AutofillAiDisabledTest, AutofillAiEntryNotAdded) {
-  FormData form = CreateAndAttachUnclassifiedForm();
-  autofill_context_menu_manager()->set_params_for_testing(
-      CreateContextMenuParams(form.renderer_id(),
-                              form.fields()[0].renderer_id()));
-  autofill_context_menu_manager()->AppendItems();
-  EXPECT_THAT(menu_model(), Not(ContainsAutofillAiEntry()));
-}
-
-// Tests if the prediction improvements entry is added based on
-// `IsFormAndFieldEligibleForAutofillAi()` returning `true`.
-class AutofillAiEnabledTest : public BaseAutofillContextMenuManagerTest {
- public:
-  void SetUpOnMainThread() override {
-    BaseAutofillContextMenuManagerTest::SetUpOnMainThread();
-    ON_CALL(*autofill_client()->GetAutofillAiDelegate(),
-            IsFormAndFieldEligibleForAutofillAi)
-        .WillByDefault(::testing::Return(true));
-  }
-};
-
-// Tests that when triggering the context menu on any form field, the improved
-// prediction entry point is added.
-// TODO(crbug.com/372158654): Implement suitable criteria or remove the entry.
-IN_PROC_BROWSER_TEST_F(AutofillAiEnabledTest, AutofillAiEntryAdded) {
-  FormData form = CreateAndAttachUnclassifiedForm();
-  autofill_context_menu_manager()->set_params_for_testing(
-      CreateContextMenuParams(form.renderer_id(),
-                              form.fields()[0].renderer_id()));
-  autofill_context_menu_manager()->AppendItems();
-  EXPECT_THAT(menu_model(), Not(ContainsAutofillAiEntry()));
-}
-
-// Tests that when triggering the context menu on a text area, the improved
-// prediction entry point is added.
-// TODO(crbug.com/372158654): Implement suitable criteria or remove the entry.
-IN_PROC_BROWSER_TEST_F(AutofillAiEnabledTest,
-                       TriggeredOnTextArea_AutofillAiEntryAdded) {
-  FormData form = CreateAndAttachUnclassifiedForm();
-  autofill_context_menu_manager()->set_params_for_testing(
-      CreateContextMenuParams(form.renderer_id(),
-                              form.fields()[0].renderer_id(),
-                              blink::mojom::FormControlType::kTextArea));
-
-  autofill_context_menu_manager()->AppendItems();
-  EXPECT_THAT(menu_model(), Not(ContainsAutofillAiEntry()));
-}
-
-// Tests that selecting the improved predictions triggers the right command.
-IN_PROC_BROWSER_TEST_F(AutofillAiEnabledTest, ActionTriggersSuggestions) {
-  FormData form = CreateAndAttachUnclassifiedForm();
-  autofill_context_menu_manager()->set_params_for_testing(
-      CreateContextMenuParams(form.renderer_id(),
-                              form.fields()[0].renderer_id()));
-  autofill_context_menu_manager()->AppendItems();
-
-  EXPECT_CALL(
-      *driver(),
-      RendererShouldTriggerSuggestions(
-          FieldGlobalId{LocalFrameToken(main_rfh()->GetFrameToken().value()),
-                        form.fields()[0].renderer_id()},
-          AutofillSuggestionTriggerSource::kAutofillAi));
-
-  autofill_context_menu_manager()->ExecuteCommand(
-      IDC_CONTENT_CONTEXT_AUTOFILL_PREDICTION_IMPROVEMENTS);
-}
-
 class PasswordsFallbackTestBase : public BaseAutofillContextMenuManagerTest {
  public:
   void SetUpInProcessBrowserTestFixture() override {
@@ -509,15 +427,13 @@ class PasswordManualFallbackTest : public PasswordsFallbackTestBase,
   PasswordManualFallbackTest() {
     if (GetParam()) {
       feature_list_.InitWithFeatures(
-          {password_manager::features::kPasswordManualFallbackAvailable,
-           password_manager::features::
+          {password_manager::features::
                kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu},
           {});
     } else {
       feature_list_.InitWithFeatures(
-          {password_manager::features::kPasswordManualFallbackAvailable},
-          {password_manager::features::
-               kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu});
+          {}, {password_manager::features::
+                   kWebAuthnUsePasskeyFromAnotherDeviceInContextMenu});
     }
   }
 
@@ -597,12 +513,19 @@ IN_PROC_BROWSER_TEST_P(
 
 IN_PROC_BROWSER_TEST_P(PasswordManualFallbackTest,
                        SelectPasswordTriggersSuggestions) {
-  // Faking the pref value so that the context menu believes the user has
-  // passwords saved.
-  password_manager_client()->GetPrefs()->SetBoolean(
-      password_manager::prefs::
-          kAutofillableCredentialsProfileStoreLoginDatabase,
-      true);
+  password_manager::PasswordStoreInterface* password_store =
+      ProfilePasswordStoreFactory::GetForProfile(
+          browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS)
+          .get();
+  password_manager::PasswordStoreWaiter add_waiter(password_store);
+  password_manager::PasswordForm existing_form;
+  existing_form.username_value = u"username";
+  existing_form.password_value = u"password";
+  existing_form.signon_realm = "http://test.com";
+  existing_form.url = GURL(existing_form.signon_realm);
+  password_store->AddLogin(existing_form);
+  add_waiter.WaitOrReturn();
+
   autofill_context_menu_manager()->AppendItems();
 
   EXPECT_CALL(
@@ -665,6 +588,10 @@ class PasswordsFallbackWithUIInteractionsTest
     autofill_context_menu_manager_ =
         std::make_unique<AutofillContextMenuManager>(
             render_view_context_menu_.get(), menu_model_.get());
+    autofill_client()
+        ->GetPersonalDataManager()
+        .test_address_data_manager()
+        .SetAutofillProfileEnabled(false);
 
     FormData form = CreateAndAttachPasswordForm();
     autofill_context_menu_manager()->set_params_for_testing(
@@ -672,10 +599,6 @@ class PasswordsFallbackWithUIInteractionsTest
                                 form.fields()[0].renderer_id(),
                                 blink::mojom::FormControlType::kInputPassword));
   }
-
- private:
-  base::test::ScopedFeatureList feature_{
-      password_manager::features::kPasswordManualFallbackAvailable};
 };
 
 IN_PROC_BROWSER_TEST_F(
@@ -761,26 +684,9 @@ class PasswordsFallbackWithPasswordDatabaseEntriesTest
         break;
     }
 
-    const std::string pref =
-        use_profile_store()
-            ? password_manager::prefs::
-                  kAutofillableCredentialsProfileStoreLoginDatabase
-            : password_manager::prefs::
-                  kAutofillableCredentialsAccountStoreLoginDatabase;
-
-    if (!has_autofillable_credentials()) {
-      // `base::test::RunUntil()` can detect whether a change in the prefs
-      // occur, but cannot detect anything if the prefs don't change. The pref
-      // is set to `true`, because it is expected to turn to `false` when
-      // `PasswordStoreInterface::AddLogin()` is called.
-      password_manager_client()->GetPrefs()->SetBoolean(pref, true);
-    }
-
+    password_manager::PasswordStoreWaiter add_waiter(password_store);
     password_store->AddLogin(password_form);
-    ASSERT_TRUE(base::test::RunUntil([&]() {
-      return password_manager_client()->GetPrefs()->GetBoolean(pref) ==
-             has_autofillable_credentials();
-    })) << "Adding the login timed out.";
+    add_waiter.WaitOrReturn();
   }
 
   // If false, then use account store.
@@ -793,10 +699,6 @@ class PasswordsFallbackWithPasswordDatabaseEntriesTest
   bool has_autofillable_credentials() {
     return password_database_entry_type() == PasswordDatabaseEntryType::kNormal;
   }
-
- private:
-  base::test::ScopedFeatureList feature_{
-      password_manager::features::kPasswordManualFallbackAvailable};
 };
 
 IN_PROC_BROWSER_TEST_P(
@@ -898,8 +800,6 @@ class PasswordsFallbackWithGuestProfileTest : public PasswordsFallbackTestBase {
 #endif
 
  private:
-  base::test::ScopedFeatureList feature_{
-      password_manager::features::kPasswordManualFallbackAvailable};
   raw_ptr<Browser> guest_browser_ = nullptr;
 };
 
@@ -930,12 +830,19 @@ class SelectPasswordFallbackMetricsTest
  public:
   void SetUpOnMainThread() override {
     BaseAutofillContextMenuManagerTest::SetUpOnMainThread();
-    // Faking the pref value so that the context menu believes the user has
-    // passwords saved.
-    password_manager_client()->GetPrefs()->SetBoolean(
-        password_manager::prefs::
-            kAutofillableCredentialsProfileStoreLoginDatabase,
-        true);
+    // Add a saved password so the manual fallback option shows.
+    password_manager::PasswordStoreInterface* password_store =
+        ProfilePasswordStoreFactory::GetForProfile(
+            browser()->profile(), ServiceAccessType::IMPLICIT_ACCESS)
+            .get();
+    password_manager::PasswordStoreWaiter add_waiter(password_store);
+    password_manager::PasswordForm form;
+    form.username_value = u"username";
+    form.password_value = u"password";
+    form.signon_realm = "http://example.com";
+    form.url = GURL(form.signon_realm);
+    password_store->AddLogin(form);
+    add_waiter.WaitOrReturn();
   }
 
   // Returns the expected metric that should be emitted depending on the
@@ -948,10 +855,6 @@ class SelectPasswordFallbackMetricsTest
                          classified_or_unclassified_field_metric_name_substr,
                          ".Password"});
   }
-
- private:
-  base::test::ScopedFeatureList feature_{
-      password_manager::features::kPasswordManualFallbackAvailable};
 };
 
 IN_PROC_BROWSER_TEST_P(SelectPasswordFallbackMetricsTest,
@@ -1213,6 +1116,37 @@ IN_PROC_BROWSER_TEST_F(PlusAddressContextMenuManagerTest,
   EXPECT_EQ(user_action_tester_.GetActionCount(
                 kUserActionPlusAddressesFallbackSelected),
             1);
+}
+
+class AtMemoryContextMenuManagerTest
+    : public BaseAutofillContextMenuManagerTest {
+ public:
+  AtMemoryContextMenuManagerTest() {
+    scoped_feature_list_.InitAndEnableFeature(features::kAutofillAtMemory);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(AtMemoryContextMenuManagerTest, AddAtMemoryFallback) {
+  autofill_context_menu_manager()->AppendItems();
+  EXPECT_THAT(menu_model(), AtMemoryFallbackAdded());
+}
+
+IN_PROC_BROWSER_TEST_F(AtMemoryContextMenuManagerTest,
+                       ExecuteAtMemoryFallbackCommand) {
+  autofill_context_menu_manager()->AppendItems();
+
+  EXPECT_CALL(
+      *driver(),
+      RendererShouldTriggerSuggestions(
+          FieldGlobalId{LocalFrameToken(main_rfh()->GetFrameToken().value()),
+                        FieldRendererId(0)},
+          AutofillSuggestionTriggerSource::kAtMemory));
+
+  autofill_context_menu_manager()->ExecuteCommand(
+      IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY);
 }
 
 }  // namespace

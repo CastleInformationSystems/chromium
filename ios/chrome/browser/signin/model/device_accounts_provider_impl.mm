@@ -24,47 +24,61 @@ using signin::constants::kNoHostedDomainFound;
 namespace {
 
 using AccessTokenResult = DeviceAccountsProvider::AccessTokenResult;
-using AccountInfo = DeviceAccountsProvider::AccountInfo;
+using DeviceAccountInfo = DeviceAccountsProvider::DeviceAccountInfo;
 
-// Helper function converting `error` for `identity` to an
-// AuthenticationErrorCategory.
-AuthenticationErrorCategory AuthenticationErrorCategoryFromError(
+// Helper function converting `error` for `identity` to a
+// GoogleServiceAuthError.
+GoogleServiceAuthError GoogleServiceAuthErrorFromError(
     id<SystemIdentity> identity,
     NSError* error) {
   DCHECK(error);
+  SystemIdentityManager* system_identity_manager =
+      GetApplicationContext()->GetSystemIdentityManager();
+
+  if (system_identity_manager->IsMDMError(identity, error)) {
+    // TODO (crbug.com/448358350): This is temporary as there are changes
+    // ongoing to improve the way MDM errors are handled.
+    return GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+        GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+            CREDENTIALS_REJECTED_BY_SERVER);
+  }
+
   if ([error.domain isEqualToString:kSystemIdentityManagerErrorDomain]) {
     SystemIdentityManagerErrorCode error_code =
         static_cast<SystemIdentityManagerErrorCode>(error.code);
     switch (error_code) {
       case SystemIdentityManagerErrorCode::kNoAuthenticatedIdentity:
-        return kAuthenticationErrorCategoryUnknownIdentityErrors;
+        return GoogleServiceAuthError(
+            GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND);
       case SystemIdentityManagerErrorCode::kClientIDMismatch:
-        return kAuthenticationErrorCategoryUnknownIdentityErrors;
+        return GoogleServiceAuthError(
+            GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND);
       case SystemIdentityManagerErrorCode::kInvalidTokenIdentity:
-        return kAuthenticationErrorCategoryAuthorizationErrors;
+        return GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+            GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+                CREDENTIALS_REJECTED_BY_SERVER);
     }
-  }
-
-  SystemIdentityManager* system_identity_manager =
-      GetApplicationContext()->GetSystemIdentityManager();
-  if (system_identity_manager->IsMDMError(identity, error)) {
-    return kAuthenticationErrorCategoryAuthorizationErrors;
   }
 
   switch (ios::provider::GetSigninErrorCategory(error)) {
     case ios::provider::SigninErrorCategory::kUnknownError:
-      return kAuthenticationErrorCategoryUnknownErrors;
+      return GoogleServiceAuthError(
+          GoogleServiceAuthError::State::UNEXPECTED_SERVICE_RESPONSE);
     case ios::provider::SigninErrorCategory::kAuthorizationError:
-      return kAuthenticationErrorCategoryAuthorizationErrors;
+      return GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER);
     case ios::provider::SigninErrorCategory::kAuthorizationForbiddenError:
-      return kAuthenticationErrorCategoryAuthorizationForbiddenErrors;
+      return GoogleServiceAuthError(
+          GoogleServiceAuthError::SERVICE_UNAVAILABLE);
     case ios::provider::SigninErrorCategory::kNetworkError:
-      return kAuthenticationErrorCategoryNetworkServerErrors;
+      return GoogleServiceAuthError::FromConnectionError(net::ERR_FAILED);
     case ios::provider::SigninErrorCategory::kUserCancellationError:
-      return kAuthenticationErrorCategoryUserCancellationErrors;
+      return GoogleServiceAuthError(
+          GoogleServiceAuthError::State::REQUEST_CANCELED);
   }
 
-  NOTREACHED() << "unexpected error: "
+  NOTREACHED() << "Unexpected error: "
                << base::SysNSStringToUTF8([error description]);
 }
 
@@ -76,8 +90,7 @@ AccessTokenResult AccessTokenResultFrom(
     std::optional<SystemIdentityManager::AccessTokenInfo> access_token,
     NSError* error) {
   if (error) {
-    return base::unexpected(
-        AuthenticationErrorCategoryFromError(identity, error));
+    return base::unexpected(GoogleServiceAuthErrorFromError(identity, error));
   } else {
     DCHECK(access_token.has_value());
     DeviceAccountsProvider::AccessTokenInfo info = {
@@ -88,34 +101,33 @@ AccessTokenResult AccessTokenResultFrom(
   }
 }
 
-DeviceAccountsProvider::AccountInfo ConvertSystemIdentityToAccountInfo(
+DeviceAccountsProvider::DeviceAccountInfo ConvertSystemIdentityToAccountInfo(
     id<SystemIdentity> identity) {
   CHECK(identity);
 
   SystemIdentityManager* system_identity_manager =
       GetApplicationContext()->GetSystemIdentityManager();
-
-  AccountInfo account_info;
-  account_info.gaia = GaiaId(identity.gaiaID);
-  account_info.email = base::SysNSStringToUTF8(identity.userEmail);
-
   // If hosted domain is nil, then it means the information has not been
   // fetched from gaia; in that case, set account_info.hosted_domain to
   // an empty string. Otherwise, set it to the value of the hostedDomain
   // or kNoHostedDomainFound if the string is empty.
-  NSString* hosted_domain =
+  NSString* cached_hosted_domain =
       system_identity_manager->GetCachedHostedDomainForIdentity(identity);
-  if (hosted_domain) {
-    account_info.hosted_domain = hosted_domain.length
-                                     ? base::SysNSStringToUTF8(hosted_domain)
-                                     : kNoHostedDomainFound;
+  std::string hosted_domain;
+  if (cached_hosted_domain) {
+    hosted_domain = cached_hosted_domain.length
+                        ? base::SysNSStringToUTF8(cached_hosted_domain)
+                        : kNoHostedDomainFound;
   }
-  return account_info;
+  bool has_persistent_auth_error = !identity.hasValidAuth;
+  return DeviceAccountInfo(identity.gaiaId,
+                           base::SysNSStringToUTF8(identity.userEmail),
+                           std::move(hosted_domain), has_persistent_auth_error);
 }
 
-std::vector<DeviceAccountsProvider::AccountInfo>
+std::vector<DeviceAccountsProvider::DeviceAccountInfo>
 ConvertSystemIdentitiesToAccountInfos(NSArray<id<SystemIdentity>>* identities) {
-  std::vector<AccountInfo> result;
+  std::vector<DeviceAccountInfo> result;
   result.reserve(identities.count);
 
   for (id<SystemIdentity> identity : identities) {
@@ -161,11 +173,11 @@ void DeviceAccountsProviderImpl::GetAccessToken(
   // If the identity is unknown, there is no need to try to fetch the access
   // token as it will fail immediately. Post the callback with a failure.
   if (!identity) {
+    GoogleServiceAuthError auth_error(
+        GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND);
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
-        base::BindOnce(std::move(callback),
-                       base::unexpected(
-                           kAuthenticationErrorCategoryUnknownIdentityErrors)));
+        base::BindOnce(std::move(callback), base::unexpected(auth_error)));
     return;
   }
 
@@ -175,14 +187,14 @@ void DeviceAccountsProviderImpl::GetAccessToken(
           .Then(std::move(callback)));
 }
 
-std::vector<DeviceAccountsProvider::AccountInfo>
+std::vector<DeviceAccountsProvider::DeviceAccountInfo>
 DeviceAccountsProviderImpl::GetAccountsForProfile() const {
   NSArray<id<SystemIdentity>>* identities =
       account_manager_service_->GetAllIdentities();
   return ConvertSystemIdentitiesToAccountInfos(identities);
 }
 
-std::vector<DeviceAccountsProvider::AccountInfo>
+std::vector<DeviceAccountsProvider::DeviceAccountInfo>
 DeviceAccountsProviderImpl::GetAccountsOnDevice() const {
   NSArray<id<SystemIdentity>>* identities =
       account_manager_service_->GetAllIdentitiesOnDevice(
@@ -198,7 +210,7 @@ void DeviceAccountsProviderImpl::OnIdentitiesOnDeviceChanged() {
 
 void DeviceAccountsProviderImpl::OnIdentityOnDeviceUpdated(
     id<SystemIdentity> identity) {
-  AccountInfo info = ConvertSystemIdentityToAccountInfo(identity);
+  DeviceAccountInfo info = ConvertSystemIdentityToAccountInfo(identity);
   for (auto& observer : observer_list_) {
     observer.OnAccountOnDeviceUpdated(info);
   }

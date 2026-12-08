@@ -17,7 +17,7 @@ namespace safe_browsing::visual_utils {
 // Enum used to represent the result of the function |CanExtractVisualFeatures|.
 enum class CanExtractVisualFeaturesResult {
   kCanExtractVisualFeatures = 0,
-  kNotExtendedReporting = 1,
+  kUserNotOptedIn = 1,
   kOffTheRecord = 2,
   kBelowMinFrame = 3,
   kAboveZoomLevel = 4,
@@ -30,6 +30,10 @@ enum class CanExtractVisualFeaturesResult {
 bool GetBlurredImage(const SkBitmap& image,
                      VisualFeatures::BlurredImage* blurred_image);
 
+// Generates VisualFeatures::Screenshot for the passed-in `screenshot`.
+void EncodeScreenshot(const SkBitmap& screenshot,
+                      VisualFeatures::Screenshot* encoded_screenshot);
+
 // Downsizes an image by averaging all the pixels in the source image that
 // contribute to the target image. Groups pixels into squares of size
 // |block_size|, potentially with partial blocks at the edge. The output
@@ -38,18 +42,18 @@ std::unique_ptr<SkBitmap> BlockMeanAverage(const SkBitmap& image,
                                            int block_size);
 
 // Whether we can extract visual features from a page with a given size and zoom
-// level.
+// level. For password protection, the safe browsing preference that allows the
+// extraction are extended reporting and enhanced safe browsing, whereas for
+// client side detection, it's just enhanced safe browsing.
 #if BUILDFLAG(IS_ANDROID)
-CanExtractVisualFeaturesResult CanExtractVisualFeatures(
-    bool is_extended_reporting,
-    bool is_off_the_record,
-    gfx::Size size);
+CanExtractVisualFeaturesResult CanExtractVisualFeatures(bool is_user_opted_in,
+                                                        bool is_off_the_record,
+                                                        gfx::Size size);
 #else
-CanExtractVisualFeaturesResult CanExtractVisualFeatures(
-    bool is_extended_reporting,
-    bool is_off_the_record,
-    gfx::Size size,
-    double zoom_level);
+CanExtractVisualFeaturesResult CanExtractVisualFeatures(bool is_user_opted_in,
+                                                        bool is_off_the_record,
+                                                        gfx::Size size,
+                                                        double zoom_level);
 #endif
 
 // Extract a VisualFeatures proto from the given `bitmap`.

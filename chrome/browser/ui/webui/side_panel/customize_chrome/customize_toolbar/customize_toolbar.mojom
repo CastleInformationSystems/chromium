@@ -31,6 +31,9 @@ enum ActionId {
   kDevTools,
   kShowChromeLabs,
   kCopyLink,
+  kTabSearch,
+  kSplitTab,
+  kContextualTasks,
 };
 
 // Unique identifiers for categories the actions can belong to.

@@ -16,6 +16,7 @@ static_library("privacy_hub") {
     "//ash/webui/settings/public/constants:mojom",
     "//chrome/browser/profiles",
     "//chromeos/ash/components/camera_presence_notifier",
+    "//chromeos/ash/experiences/settings_ui",
     "//components/session_manager/core",
   ]
 
@@ -34,11 +35,15 @@ source_set("browser_tests") {
   sources = [ "privacy_hub_geolocation_browsertest.cc" ]
 
   deps = [
+    ":privacy_hub",
     "//ash",
     "//chrome/browser",
     "//chrome/browser:browser_process",
     "//chrome/browser/ash/login:test_support",
+    "//chrome/browser/ash/system_web_apps",
     "//chrome/browser/ui/ash/login",
+    "//chrome/browser/ui/webui/ash/settings/pages/privacy",
+    "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/components/geolocation",
     "//testing/gtest",
   ]

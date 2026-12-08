@@ -6,6 +6,7 @@
 #include "base/test/bind.h"
 #include "base/test/test_mock_time_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_test.h"
 #include "chrome/browser/ui/views/exclusive_access_bubble_views.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -26,6 +27,11 @@ class ExclusiveAccessBubbleViewsTest : public ExclusiveAccessTest,
       delete;
   ExclusiveAccessBubbleViewsTest& operator=(
       const ExclusiveAccessBubbleViewsTest&) = delete;
+
+  ExclusiveAccessBubbleViewsContext* GetContext() {
+    return BrowserView::GetBrowserViewForBrowser(browser())
+        ->GetExclusiveAccessBubbleViewsContextForTesting();
+  }
 
   void ClearSnooze() {
     GetExclusiveAccessBubbleView()->snooze_until_ = base::TimeTicks::Min();
@@ -74,16 +80,15 @@ IN_PROC_BROWSER_TEST_F(ExclusiveAccessBubbleViewsTest, NativeClose) {
 // despite the type being EXCLUSIVE_ACCESS_BUBBLE_TYPE_NONE. See
 // crbug.com/1472150.
 IN_PROC_BROWSER_TEST_F(ExclusiveAccessBubbleViewsTest, CreateForDownload) {
-  ExclusiveAccessBubbleViews bubble(
-      BrowserView::GetBrowserViewForBrowser(browser()), {.has_download = true},
-      base::NullCallback());
+  ExclusiveAccessBubbleViews bubble(GetContext(), {.has_download = true},
+                                    base::NullCallback());
   EXPECT_TRUE(IsBubbleDownloadNotification(&bubble));
 }
 
 // Ensure the bubble reshows on mouse move events after a suppression period.
 // TODO(crbug.com/336399260): Enable on macOS
 // TODO(crbug.com/372814576): Enable on Wayland
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_OZONE_WAYLAND)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
 #define MAYBE_ReshowOnMove DISABLED_ReshowOnMove
 #else
 #define MAYBE_ReshowOnMove ReshowOnMove
@@ -103,7 +108,7 @@ IN_PROC_BROWSER_TEST_F(ExclusiveAccessBubbleViewsTest, MAYBE_ReshowOnMove) {
           EXPECT_EQ(reason, ExclusiveAccessBubbleHideReason::kTimeout);
         });
     GetExclusiveAccessManager()->context()->UpdateExclusiveAccessBubble(
-        {.url = GURL("http://example.com"),
+        {.origin = url::Origin::Create(GURL("http://example.com")),
          .type = EXCLUSIVE_ACCESS_BUBBLE_TYPE_FULLSCREEN_EXIT_INSTRUCTION},
         std::move(callback));
     EXPECT_TRUE(IsExclusiveAccessBubbleDisplayed());
@@ -129,7 +134,7 @@ IN_PROC_BROWSER_TEST_F(ExclusiveAccessBubbleViewsTest, MAYBE_ReshowOnMove) {
 // Ensure the bubble reshows on mouse click events after a suppression period.
 // TODO(crbug.com/336399260): Enable on macOS
 // TODO(crbug.com/372814576): Enable on Wayland
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_OZONE_WAYLAND)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
 #define MAYBE_ReshowOnClick DISABLED_ReshowOnClick
 #else
 #define MAYBE_ReshowOnClick ReshowOnClick
@@ -150,7 +155,7 @@ IN_PROC_BROWSER_TEST_F(ExclusiveAccessBubbleViewsTest, MAYBE_ReshowOnClick) {
         });
 
     GetExclusiveAccessManager()->context()->UpdateExclusiveAccessBubble(
-        {.url = GURL("http://example.com"),
+        {.origin = url::Origin::Create(GURL("http://example.com")),
          .type = EXCLUSIVE_ACCESS_BUBBLE_TYPE_FULLSCREEN_EXIT_INSTRUCTION},
         std::move(callback));
     EXPECT_TRUE(IsExclusiveAccessBubbleDisplayed());

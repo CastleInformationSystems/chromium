@@ -11,6 +11,7 @@
 
 #include "base/check.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
@@ -40,7 +41,7 @@
 #include "components/browsing_data/content/shared_worker_info.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
-#include "components/network_session_configurator/common/network_switches.h"
+#include "components/performance_manager/public/features.h"
 #include "components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.h"
 #include "components/privacy_sandbox/privacy_sandbox_settings.h"
 #include "components/services/storage/public/mojom/local_storage_control.mojom.h"
@@ -443,12 +444,8 @@ void AddLocalStorageUsage(content::RenderFrameHost* render_frame_host,
 }
 
 void WaitForModelUpdate(BrowsingDataModel* model, size_t expected_size) {
-  while (model->size() != expected_size) {
-    base::RunLoop run_loop;
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE, run_loop.QuitClosure(), TestTimeouts::tiny_timeout());
-    run_loop.Run();
-  }
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return model->size() == expected_size; }));
 }
 
 void RemoveBrowsingDataForDataOwner(BrowsingDataModel* model,
@@ -466,7 +463,7 @@ void EnsurePageAccessedStorage(content::WebContents* web_contents) {
         EXPECT_TRUE(
             content::EvalJs(frame,
                             "(async () => { return await accessStorage();})()")
-                .value.GetBool());
+                .ExtractBool());
       });
 }
 }  // namespace
@@ -494,25 +491,27 @@ class BrowsingDataModelBrowserTest
         {blink::features::kFencedFrames, {}},
         {network::features::kBrowsingTopics, {}},
         {net::features::kThirdPartyStoragePartitioning, {}},
-        {network::features::kCompressionDictionaryTransportBackend, {}},
         {network::features::kCompressionDictionaryTransport, {}},
-        // Need to enable CompressionDictionaryTransportOverHttp1 because
-        // EmbeddedTestServer uses HTTP/1.1 by default.
-        {net::features::kCompressionDictionaryTransportOverHttp1, {}},
     };
 
     std::vector<FeatureRef> disabled_features = {
         // Need to disable kCompressionDictionaryTransportRequireKnownRootCert
         // because EmbeddedTestServer's certificate is not rooted at a standard
         // CA root.
-        net::features::kCompressionDictionaryTransportRequireKnownRootCert};
+        net::features::kCompressionDictionaryTransportRequireKnownRootCert,
+
+        // Model update success is sensitive to how quickly some best effort
+        // tasks are run so the test is not compatible with delaying
+        // them through EnableBestEffortTaskInhibitingPolicy.
+        performance_manager::features::kEnableBestEffortTaskInhibitingPolicy};
 
 #if BUILDFLAG(ENABLE_LIBRARY_CDMS)
     enabled_features.push_back({media::kExternalClearKeyForTesting, {}});
 #endif
 
 #if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
-    enabled_features.push_back({net::features::kDeviceBoundSessions, {}});
+    enabled_features.push_back({net::features::kDeviceBoundSessions,
+                                {{"RequireOriginTrialTokens", "false"}}});
     enabled_features.push_back(
         {unexportable_keys::
              kEnableBoundSessionCredentialsSoftwareKeysForManualTesting,
@@ -535,7 +534,7 @@ class BrowsingDataModelBrowserTest
     host_resolver()->AddRule("*", "127.0.0.1");
     https_server_ = std::make_unique<net::EmbeddedTestServer>(
         net::test_server::EmbeddedTestServer::TYPE_HTTPS);
-    https_server_->SetSSLConfig(net::EmbeddedTestServer::CERT_TEST_NAMES);
+    https_server_->SetCertHostnames({kTestHost, kTestHost2, kTestHost3});
     https_server_->AddDefaultHandlers(
         base::FilePath(FILE_PATH_LITERAL("content/test/data")));
     network::test::RegisterTrustTokenTestHandlers(https_test_server(),
@@ -562,7 +561,6 @@ class BrowsingDataModelBrowserTest
     RegisterClearKeyCdm(command_line);
 #endif
     // These switches are needed to run FedCM and auto-select the first account.
-    command_line->AppendSwitch(switches::kIgnoreCertificateErrors);
     command_line->AppendSwitchASCII(switches::kUseFakeUIForFedCM, kAccountId);
   }
 
@@ -615,8 +613,7 @@ class BrowsingDataModelBrowserTest
   privacy_sandbox::PrivacySandboxAttestationsMixin
       privacy_sandbox_attestations_mixin_{&mixin_host_};
 
-  // Stop test from installing OS hooks.
-  web_app::OsIntegrationManager::ScopedSuppressForTesting os_hooks_suppress_;
+  web_app::OsIntegrationTestOverrideBlockingRegistration faked_os_integration_;
   base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<IdpTestServer> idp_server_;
 };

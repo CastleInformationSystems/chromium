@@ -29,10 +29,16 @@
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_SHAPING_NG_SHAPE_CACHE_H_
 
 #include "base/hash/hash.h"
-#include "base/memory/weak_ptr.h"
+#include "base/memory_coordinator/memory_consumer.h"
+#include "base/memory_coordinator/memory_consumer_registry.h"
+#include "base/memory_coordinator/traits.h"
+#include "base/task/single_thread_task_runner.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/shape_result.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+#include "third_party/blink/renderer/platform/heap/prefinalizer.h"
+#include "third_party/blink/renderer/platform/instrumentation/memory_coordinator/memory_consumer_registration.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/text_direction.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "third_party/blink/renderer/platform/wtf/hash_functions.h"
@@ -41,14 +47,38 @@
 
 namespace blink {
 
-class NGShapeCache : public GarbageCollected<NGShapeCache> {
+// The `can_cache` flag is used to indicate if this shape-result can be
+// inserted into the cache.
+// In certain circumstances the shape call isn't guaranteed to be idempotent,
+// e.g. when reusing previous shape-results.
+struct ShaperResult {
+  STACK_ALLOCATED();
+
+ public:
+  const ShapeResult* shape_result;
+  bool can_cache;
+};
+
+class NGShapeCache : public GarbageCollected<NGShapeCache>,
+                     public base::MemoryConsumer {
+  USING_PRE_FINALIZER(NGShapeCache, Dispose);
+
  public:
   static constexpr unsigned kMaxTextLengthOfEntries = 30;
   static constexpr unsigned kMaxSize = 2048;
 
   explicit NGShapeCache(const SimpleFontData* primary_font)
       : primary_font_(primary_font) {
-    DCHECK(RuntimeEnabledFeatures::LayoutNGShapeCacheEnabled());
+    if (RuntimeEnabledFeatures::MemoryConsumerForNGShapeCacheEnabled() &&
+        base::MemoryConsumerRegistry::Exists() &&
+        (!base::SingleThreadTaskRunner::HasMainThreadDefault() ||
+         base::SingleThreadTaskRunner::GetMainThreadDefault()
+             ->RunsTasksInCurrentSequence())) {
+      memory_consumer_registration_ =
+          std::make_unique<MemoryConsumerRegistration>(
+              kConsumerId, kNGShapeCacheTraits, this,
+              MemoryConsumerRegistration::CheckUnregister::kDisabled);
+    }
   }
   NGShapeCache(const NGShapeCache&) = delete;
   NGShapeCache& operator=(const NGShapeCache&) = delete;
@@ -56,7 +86,23 @@ class NGShapeCache : public GarbageCollected<NGShapeCache> {
   void Trace(Visitor* visitor) const {
     visitor->Trace(ltr_string_map_);
     visitor->Trace(rtl_string_map_);
+    visitor->Trace(ltr_string_map_strong_);
+    visitor->Trace(rtl_string_map_strong_);
     visitor->Trace(primary_font_);
+  }
+
+  void Dispose() {
+    if (memory_consumer_registration_) {
+      memory_consumer_registration_->Dispose();
+    }
+  }
+
+  void OnUpdateMemoryLimit() override {}
+  void OnReleaseMemory() override {
+    ltr_string_map_.clear();
+    rtl_string_map_.clear();
+    ltr_string_map_strong_.clear();
+    rtl_string_map_strong_.clear();
   }
 
   template <typename ShapeResultFunc>
@@ -64,38 +110,101 @@ class NGShapeCache : public GarbageCollected<NGShapeCache> {
                                  TextDirection direction,
                                  const ShapeResultFunc& shape_result_func) {
     if (text.length() > kMaxTextLengthOfEntries) {
-      return shape_result_func();
+      return shape_result_func().shape_result;
     }
 
-    auto& map = IsLtr(direction) ? ltr_string_map_ : rtl_string_map_;
-    if (map.size() >= kMaxSize) [[unlikely]] {
-      const auto it = map.find(text);
-      return (it != map.end() && it->value) ? it->value.Get()
-                                            : shape_result_func();
+    if (RuntimeEnabledFeatures::MemoryConsumerForNGShapeCacheEnabled()) {
+      return GetOrCreateImpl(
+          IsLtr(direction) ? ltr_string_map_strong_ : rtl_string_map_strong_,
+          text, shape_result_func);
+    } else {
+      return GetOrCreateImpl(
+          IsLtr(direction) ? ltr_string_map_ : rtl_string_map_, text,
+          shape_result_func);
     }
-
-    const auto add_result = map.insert(text, nullptr);
-    if (add_result.stored_value->value) {
-      return add_result.stored_value->value;
-    }
-
-    const ShapeResult* result = shape_result_func();
-
-    // Only shape-results without font-fallback are valid, because the cache is
-    // in the `primary_font_`.
-    if (!result->HasFallbackFonts(primary_font_)) {
-      add_result.stored_value->value = result;
-    }
-
-    return result;
   }
 
  private:
   typedef HeapHashMap<String, WeakMember<const ShapeResult>> SmallStringMap;
+  typedef HeapHashMap<String, Member<const ShapeResult>> SmallStringMapStrong;
+
+  static constexpr char kConsumerId[] = "NGShapeCache";
+  static constexpr base::MemoryConsumerTraits kNGShapeCacheTraits = {
+      .supports_memory_limit =
+          base::MemoryConsumerTraits::SupportsMemoryLimit::kNo,
+      .in_process = base::MemoryConsumerTraits::InProcess::kYes,
+      .estimated_memory_usage =
+          base::MemoryConsumerTraits::EstimatedMemoryUsage::kSmall,
+      .release_memory_cost =
+          base::MemoryConsumerTraits::ReleaseMemoryCost::kRequiresTraversal,
+      .recreate_memory_cost =
+          base::MemoryConsumerTraits::RecreateMemoryCost::kCheap,
+      .information_retention =
+          base::MemoryConsumerTraits::InformationRetention::kLossless,
+      .memory_release_behavior =
+          base::MemoryConsumerTraits::MemoryReleaseBehavior::kIdempotent,
+      .execution_type = base::MemoryConsumerTraits::ExecutionType::kSynchronous,
+      .release_gc_references =
+          base::MemoryConsumerTraits::ReleaseGCReferences::kYes,
+      .garbage_collects_v8_heap =
+          base::MemoryConsumerTraits::GarbageCollectsV8Heap::kNo,
+  };
+
+  template <typename StringMap, typename ShapeResultFunc>
+  const ShapeResult* GetOrCreateImpl(StringMap& map,
+                                     const String& text,
+                                     const ShapeResultFunc& shape_result_func) {
+    if (map.size() >= kMaxSize) [[unlikely]] {
+      const auto it = map.find(text);
+      return (it != map.end() && it->value) ? it->value.Get()
+                                            : shape_result_func().shape_result;
+    }
+
+    const auto add_result = map.insert(text, nullptr);
+    if (const auto* cached_result = add_result.stored_value->value.Get()) {
+      // Verify that the cache is consistent.
+#if EXPENSIVE_DCHECKS_ARE_ON()
+      const auto [other_shape_result, can_cache_other] = shape_result_func();
+      const bool has_private_or_non_characters =
+          !text.Is8Bit() && std::ranges::any_of(text.Span16(), [](UChar32 c) {
+            return Character::IsPrivateUse(c) || Character::IsNonCharacter(c);
+          });
+      // The shape-result call might try and reuse previous shape-results, we
+      // can't check for equality in this case.
+      //
+      // TODO(crbug.com/486945341): We currently incorrectly cache shape-results
+      // which contain PUA or non-characters.
+      //
+      // Specifically `FontCache::FallbackFontForCharacter` has different
+      // fallback logic for these characters; for the same primary-font, and
+      // different fallback lists we may produce two different shape-results.
+      //
+      // We should avoid the cache for this case.
+      if (can_cache_other && !has_private_or_non_characters) {
+        DCHECK_EQ(*cached_result, *other_shape_result);
+      }
+#endif
+      return cached_result;
+    }
+
+    const auto [shape_result, can_cache] = shape_result_func();
+
+    // Only shape-results without font-fallback are valid, because the cache is
+    // in the `primary_font_`.
+    if (can_cache && !shape_result->HasFallbackFonts(primary_font_)) {
+      add_result.stored_value->value = shape_result;
+    }
+
+    return shape_result;
+  }
 
   SmallStringMap ltr_string_map_;
   SmallStringMap rtl_string_map_;
+  SmallStringMapStrong ltr_string_map_strong_;
+  SmallStringMapStrong rtl_string_map_strong_;
   Member<const SimpleFontData> primary_font_;
+
+  std::unique_ptr<MemoryConsumerRegistration> memory_consumer_registration_;
 };
 
 }  // namespace blink

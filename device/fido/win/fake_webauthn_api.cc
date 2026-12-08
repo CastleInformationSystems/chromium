@@ -24,26 +24,62 @@
 #include "base/strings/utf_string_conversions.h"
 #include "components/cbor/values.h"
 #include "components/cbor/writer.h"
+#include "crypto/hash.h"
+#include "crypto/random.h"
 #include "crypto/sha2.h"
 #include "device/fido/attestation_statement.h"
 #include "device/fido/attested_credential_data.h"
 #include "device/fido/authenticator_data.h"
-#include "device/fido/fido_constants.h"
 #include "device/fido/fido_parsing_utils.h"
 #include "device/fido/fido_test_data.h"
+#include "device/fido/prf_input.h"
+#include "device/fido/public/fido_constants.h"
+#include "device/fido/public/public_key_credential_rp_entity.h"
+#include "device/fido/public/public_key_credential_user_entity.h"
 #include "device/fido/public_key.h"
-#include "device/fido/public_key_credential_rp_entity.h"
-#include "device/fido/public_key_credential_user_entity.h"
 #include "device/fido/virtual_fido_device.h"
-#include "third_party/microsoft_webauthn/webauthn.h"
+#include "third_party/microsoft_webauthn/src/webauthn.h"
 
 namespace device {
 
 namespace {
 
-constexpr std::array<uint8_t, kAaguidLength> kTestWindowsAaguid = {
-    {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
-     0x0d, 0x0e, 0x0f, 0x10}};
+// Convenience function to evaluate an HMAC given a Windows
+// WEBAUTHN_HMAC_SECRET_SALT struct.
+// `prf_output_storage` should not be moved as the returned value will point to
+// its contents.
+// `flags` should contain the assertion or make credential dwFlags member.
+WEBAUTHN_HMAC_SECRET_SALT EvaluateHmac(
+    std::vector<uint8_t>* prf_output_storage,
+    const WEBAUTHN_HMAC_SECRET_SALT& inputs,
+    DWORD flags,
+    const std::array<uint8_t, 32>& hmac_key) {
+  CHECK(flags & WEBAUTHN_AUTHENTICATOR_HMAC_SECRET_VALUES_FLAG)
+      << "Only raw hashes are supported";
+  PRFInput prf_input;
+  base::span(prf_input.salt1)
+      .copy_from(base::span(inputs.pbFirst, inputs.cbFirst));
+  if (inputs.cbSecond > 0) {
+    prf_input.salt2.emplace();
+    base::span(prf_input.salt1)
+        .copy_from(base::span(inputs.pbSecond, inputs.cbSecond));
+  }
+  WEBAUTHN_HMAC_SECRET_SALT hmac_secret_salt;
+  *prf_output_storage = prf_input.EvaluateHMAC(hmac_key);
+  CHECK(prf_output_storage->size() == crypto::hash::kSha256Size * 2 ||
+        prf_output_storage->size() == crypto::hash::kSha256Size);
+  // `prf_output_storage` must not be moved after this point.
+  if (prf_output_storage->size() > crypto::hash::kSha256Size) {
+    hmac_secret_salt.pbSecond =
+        prf_output_storage->data() + crypto::hash::kSha256Size;
+    hmac_secret_salt.cbSecond = crypto::hash::kSha256Size;
+  } else {
+    hmac_secret_salt.cbSecond = 0;
+  }
+  hmac_secret_salt.pbFirst = prf_output_storage->data();
+  hmac_secret_salt.cbFirst = crypto::hash::kSha256Size;
+  return hmac_secret_salt;
+}
 
 std::unique_ptr<VirtualFidoDevice::PrivateKey> MakePrivateKey(
     PCWEBAUTHN_COSE_CREDENTIAL_PARAMETERS cose_credential_parameters,
@@ -119,6 +155,8 @@ struct FakeWinWebAuthnApi::WebAuthnAttestation {
   std::vector<uint8_t> attestation;
   std::vector<uint8_t> attestation_object;
   std::vector<uint8_t> credential_id;
+  std::vector<uint8_t> prf_results;
+  WEBAUTHN_HMAC_SECRET_SALT hmac_secret_salt;
 
   WEBAUTHN_CREDENTIAL_ATTESTATION win_attestation;
 };
@@ -137,6 +175,9 @@ struct FakeWinWebAuthnApi::WebAuthnAssertionEx {
   std::vector<uint8_t> authenticator_data;
   std::vector<uint8_t> signature;
   std::optional<std::vector<uint8_t>> large_blob;
+  std::vector<uint8_t> prf_results;
+  WEBAUTHN_HMAC_SECRET_SALT hmac_secret_salt;
+
   WEBAUTHN_ASSERTION assertion;
 };
 
@@ -155,7 +196,7 @@ bool FakeWinWebAuthnApi::InjectNonDiscoverableCredential(
   std::tie(std::ignore, was_inserted) = registrations_.insert(
       {fido_parsing_utils::Materialize(credential_id),
        RegistrationData(VirtualFidoDevice::PrivateKey::FreshP256Key(),
-                        fido_parsing_utils::CreateSHA256Hash(rp_id),
+                        crypto::hash::Sha256(rp_id),
                         /*counter=*/0)});
   return was_inserted;
 }
@@ -166,7 +207,7 @@ bool FakeWinWebAuthnApi::InjectDiscoverableCredential(
     device::PublicKeyCredentialUserEntity user,
     std::optional<std::string> provider_name) {
   RegistrationData registration(VirtualFidoDevice::PrivateKey::FreshP256Key(),
-                                fido_parsing_utils::CreateSHA256Hash(rp.id),
+                                crypto::hash::Sha256(rp.id),
                                 /*counter=*/0);
   registration.is_resident = true;
   registration.user = std::move(user);
@@ -180,7 +221,7 @@ bool FakeWinWebAuthnApi::InjectDiscoverableCredential(
   return was_inserted;
 }
 
-bool FakeWinWebAuthnApi::IsAvailable() const {
+bool FakeWinWebAuthnApi::IsAvailable() {
   return is_available_;
 }
 
@@ -207,6 +248,12 @@ HRESULT FakeWinWebAuthnApi::AuthenticatorMakeCredential(
   last_make_credential_options_ =
       std::make_unique<WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS>(
           *options);
+  last_hints_.clear();
+  last_hints_.reserve(options->cCredentialHints);
+  for (size_t i = 0; i < options->cCredentialHints; ++i) {
+    last_hints_.push_back(options->ppwszCredentialHints[i]);
+  }
+
   if (result_override_ != S_OK) {
     return result_override_;
   }
@@ -250,7 +297,7 @@ HRESULT FakeWinWebAuthnApi::AuthenticatorMakeCredential(
       crypto::SHA256Hash(public_key->cose_key_bytes));
   std::string rp_id = base::WideToUTF8(rp->pwszId);
   std::array<uint8_t, crypto::kSHA256Length> rp_id_hash =
-      fido_parsing_utils::CreateSHA256Hash(rp_id);
+      crypto::hash::Sha256(rp_id);
   std::vector<uint8_t> user_id =
       fido_parsing_utils::Materialize(base::span(user->pbId, user->cbId));
 
@@ -267,16 +314,23 @@ HRESULT FakeWinWebAuthnApi::AuthenticatorMakeCredential(
                                       base::WideToUTF8(user->pwszDisplayName));
   }
 
+  if ((version_ >= WEBAUTHN_API_VERSION_6 && options->bEnablePrf) ||
+      (version_ >= WEBAUTHN_API_VERSION_8 && options->pPRFGlobalEval)) {
+    registration.hmac_key.emplace();
+    registration.hmac_key->first = crypto::RandBytesAsArray<32>();
+    registration.hmac_key->second = crypto::RandBytesAsArray<32>();
+  }
+
   std::array<uint8_t, 2> credential_id_length = {0, crypto::kSHA256Length};
   AttestedCredentialData credential_data(
       kTestWindowsAaguid, credential_id_length, credential_id,
       registration.private_key->GetPublicKey());
   auto attestation = std::make_unique<WebAuthnAttestation>();
+  bool performed_uv = options->dwUserVerificationRequirement !=
+                      WEBAUTHN_USER_VERIFICATION_REQUIREMENT_DISCOURAGED;
   attestation->authenticator_data =
       AuthenticatorData(registration.application_parameter,
-                        /*user_present=*/true,
-                        options->dwUserVerificationRequirement !=
-                            WEBAUTHN_USER_VERIFICATION_REQUIREMENT_DISCOURAGED,
+                        /*user_present=*/true, performed_uv,
                         /*backup_eligible=*/false, /*backup_state=*/false,
                         registration.counter, std::move(credential_data),
                         /*extensions=*/std::nullopt)
@@ -287,7 +341,7 @@ HRESULT FakeWinWebAuthnApi::AuthenticatorMakeCredential(
       *cbor::Writer::Write(NoneAttestationStatement().AsCBOR());
 
   attestation->win_attestation.dwVersion =
-      WEBAUTHN_CREDENTIAL_ATTESTATION_VERSION_4;
+      WEBAUTHN_CREDENTIAL_ATTESTATION_VERSION_7;
   attestation->win_attestation.pwszFormatType = WEBAUTHN_ATTESTATION_TYPE_NONE;
   attestation->win_attestation.cbAuthenticatorData =
       attestation->authenticator_data.size();
@@ -299,10 +353,21 @@ HRESULT FakeWinWebAuthnApi::AuthenticatorMakeCredential(
   attestation->win_attestation.bLargeBlobSupported =
       options->dwLargeBlobSupport != WEBAUTHN_LARGE_BLOB_SUPPORT_NONE &&
       version_ >= WEBAUTHN_API_VERSION_3 && large_blob_supported_;
-  attestation->win_attestation.dwUsedTransport =
-      attachment == WEBAUTHN_AUTHENTICATOR_ATTACHMENT_PLATFORM
-          ? WEBAUTHN_CTAP_TRANSPORT_INTERNAL
-          : transport_;
+  if (version_ >= WEBAUTHN_API_VERSION_6) {
+    attestation->win_attestation.dwUsedTransport =
+        attachment == WEBAUTHN_AUTHENTICATOR_ATTACHMENT_PLATFORM
+            ? WEBAUTHN_CTAP_TRANSPORT_INTERNAL
+            : transport_;
+  }
+
+  attestation->win_attestation.bPrfEnabled = registration.hmac_key.has_value();
+  if (version_ >= WEBAUTHN_API_VERSION_8 && options->pPRFGlobalEval) {
+    attestation->hmac_secret_salt = EvaluateHmac(
+        &attestation->prf_results, *options->pPRFGlobalEval, options->dwFlags,
+        performed_uv ? registration.hmac_key->second
+                     : registration.hmac_key->first);
+    attestation->win_attestation.pHmacSecret = &attestation->hmac_secret_salt;
+  }
 
   *credential_attestation_ptr = &attestation->win_attestation;
   returned_attestations_.push_back(std::move(attestation));
@@ -321,13 +386,17 @@ HRESULT FakeWinWebAuthnApi::AuthenticatorGetAssertion(
     PWEBAUTHN_ASSERTION* assertion_ptr) {
   // TODO(martinkr): support AppID extension
   DCHECK(is_available_);
+  last_hints_.clear();
+  last_hints_.reserve(options->cCredentialHints);
+  for (size_t i = 0; i < options->cCredentialHints; ++i) {
+    last_hints_.push_back(options->ppwszCredentialHints[i]);
+  }
 
   if (result_override_ != S_OK) {
     return result_override_;
   }
 
-  const auto rp_id_hash =
-      fido_parsing_utils::CreateSHA256Hash(base::WideToUTF8(rp_id));
+  const auto rp_id_hash = crypto::hash::Sha256(base::WideToUTF8(rp_id));
 
   RegistrationData* registration = nullptr;
   base::span<const uint8_t> credential_id;
@@ -369,16 +438,17 @@ HRESULT FakeWinWebAuthnApi::AuthenticatorGetAssertion(
 
   auto result = std::make_unique<WebAuthnAssertionEx>();
   result->credential_id = fido_parsing_utils::Materialize(credential_id);
+  bool performed_uv =
+      /*user_verified=*/options->dwUserVerificationRequirement !=
+      WEBAUTHN_USER_VERIFICATION_REQUIREMENT_DISCOURAGED;
   result->authenticator_data =
-      AuthenticatorData(
-          registration->application_parameter,
-          /*user_present=*/true,
-          /*user_verified=*/options->dwUserVerificationRequirement !=
-              WEBAUTHN_USER_VERIFICATION_REQUIREMENT_DISCOURAGED,
-          /*backup_eligible=*/false, /*backup_state=*/false,
-          registration->counter++,
-          /*attested_credential_data=*/std::nullopt,
-          /*extensions=*/std::nullopt)
+      AuthenticatorData(registration->application_parameter,
+                        /*user_present=*/true,
+                        /*user_verified=*/performed_uv,
+                        /*backup_eligible=*/false, /*backup_state=*/false,
+                        registration->counter++,
+                        /*attested_credential_data=*/std::nullopt,
+                        /*extensions=*/std::nullopt)
           .SerializeToByteArray();
 
   // Create the assertion signature.
@@ -402,6 +472,21 @@ HRESULT FakeWinWebAuthnApi::AuthenticatorGetAssertion(
       break;
     case WEBAUTHN_API_VERSION_4:
       result->assertion.dwVersion = WEBAUTHN_ASSERTION_VERSION_3;
+      break;
+    case WEBAUTHN_API_VERSION_5:
+      result->assertion.dwVersion = WEBAUTHN_ASSERTION_VERSION_3;
+      break;
+    case WEBAUTHN_API_VERSION_6:
+      result->assertion.dwVersion = WEBAUTHN_ASSERTION_VERSION_4;
+      break;
+    case WEBAUTHN_API_VERSION_7:
+      result->assertion.dwVersion = WEBAUTHN_ASSERTION_VERSION_5;
+      break;
+    case WEBAUTHN_API_VERSION_8:
+      result->assertion.dwVersion = WEBAUTHN_ASSERTION_VERSION_5;
+      break;
+    case WEBAUTHN_API_VERSION_9:
+      result->assertion.dwVersion = WEBAUTHN_ASSERTION_VERSION_6;
       break;
     default:
       NOTREACHED() << "Unknown webauthn version " << version_;
@@ -464,6 +549,18 @@ HRESULT FakeWinWebAuthnApi::AuthenticatorGetAssertion(
     }
   }
 
+  if (version_ >= WEBAUTHN_API_VERSION_6 && options->pHmacSecretSaltValues) {
+    CHECK(options->pHmacSecretSaltValues->pGlobalHmacSalt &&
+          options->pHmacSecretSaltValues->cCredWithHmacSecretSaltList == 0)
+        << "Only global PRF is supported";
+    result->hmac_secret_salt = EvaluateHmac(
+        &result->prf_results, *options->pHmacSecretSaltValues->pGlobalHmacSalt,
+        options->dwFlags,
+        performed_uv ? registration->hmac_key->second
+                     : registration->hmac_key->first);
+    result->assertion.pHmacSecret = &result->hmac_secret_salt;
+  }
+
   // The real API hands out results in naked pointers and asks callers
   // to call FreeAssertion() when they're done. We maintain ownership
   // of the pointees in |returned_assertions_|.
@@ -486,6 +583,9 @@ HRESULT FakeWinWebAuthnApi::GetPlatformCredentialList(
       std::make_unique<WEBAUTHN_GET_CREDENTIALS_OPTIONS>(*options);
   if (result_override_ != S_OK) {
     return result_override_;
+  }
+  if (simulate_rdp_) {
+    return NTE_NOT_FOUND;
   }
   auto credential_list = std::make_unique<CredentialInfoList>();
   for (const auto& registration : registrations_) {

@@ -22,7 +22,6 @@ TEST(NetErrorsTest, IsCertificateError) {
   EXPECT_TRUE(IsCertificateError(ERR_CERT_NON_UNIQUE_NAME));
   EXPECT_TRUE(IsCertificateError(ERR_CERT_NO_REVOCATION_MECHANISM));
   EXPECT_TRUE(IsCertificateError(ERR_CERT_REVOKED));
-  EXPECT_TRUE(IsCertificateError(ERR_CERT_SYMANTEC_LEGACY));
   EXPECT_TRUE(IsCertificateError(ERR_CERT_UNABLE_TO_CHECK_REVOCATION));
   EXPECT_TRUE(IsCertificateError(ERR_CERT_VALIDITY_TOO_LONG));
   EXPECT_TRUE(IsCertificateError(ERR_CERT_WEAK_KEY));
@@ -74,6 +73,16 @@ TEST(NetErrorsTest, IsClientCertificateError) {
   EXPECT_FALSE(IsClientCertificateError(ERR_CERT_REVOKED));
   EXPECT_FALSE(IsClientCertificateError(ERR_SSL_PROTOCOL_ERROR));
   EXPECT_FALSE(IsClientCertificateError(ERR_CERT_WEAK_KEY));
+}
+
+TEST(NetErrorsTest, IsOkOrDefinedError) {
+  EXPECT_TRUE(IsOkOrDefinedError(OK));
+#define NET_ERROR(label, value) EXPECT_TRUE(IsOkOrDefinedError(value));
+#include "net/base/net_error_list.h"
+#undef NET_ERROR
+
+  // Error -813 was removed and is not defined.
+  EXPECT_FALSE(IsOkOrDefinedError(-813));
 }
 
 }  // namespace

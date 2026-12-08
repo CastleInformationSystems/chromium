@@ -139,19 +139,23 @@ class DragWindowFromShelfController::WindowsHider
       : dragged_window_(dragged_window) {
     std::vector<raw_ptr<aura::Window, VectorExperimental>> windows =
         Shell::Get()->mru_window_tracker()->BuildMruWindowList(kActiveDesk);
+    auto* split_view_controller = SplitViewController::Get(dragged_window);
+
     for (aura::Window* window : windows) {
-      if (window == dragged_window_ || window == other_window) {
+      if (window == dragged_window_ || window == other_window ||
+          window == split_view_controller->primary_window() ||
+          window == split_view_controller->secondary_window()) {
         continue;
       }
-      if (wm::HasTransientAncestor(window, dragged_window_))
-        continue;
-      if (other_window && wm::HasTransientAncestor(window, other_window)) {
+
+      if (::wm::GetTransientParent(window)) {
         continue;
       }
-      if (!window->IsVisible())
+
+      if (!window->IsVisible()) {
         continue;
-      if (SplitViewController::Get(window)->IsWindowInSplitView(window))
-        continue;
+      }
+
       auto* overview_controller = Shell::Get()->overview_controller();
       if (overview_controller->InOverviewSession() &&
           overview_controller->overview_session()->IsWindowInOverview(window)) {
@@ -571,7 +575,7 @@ void DragWindowFromShelfController::UpdateDraggedWindow(
   // minimum scale |kMinimumWindowScaleDuringDragging|. Calculate the desired
   // scale based on the current y position.
   const gfx::Rect display_bounds =
-      display::Screen::GetScreen()
+      display::Screen::Get()
           ->GetDisplayNearestPoint(gfx::ToRoundedPoint(location_in_screen))
           .bounds();
   const float min_y = display_bounds.y() +
@@ -673,7 +677,7 @@ bool DragWindowFromShelfController::ShouldRestoreToOriginalBounds(
     const gfx::PointF& location_in_screen,
     std::optional<float> velocity_y) const {
   const gfx::Rect display_bounds =
-      display::Screen::GetScreen()
+      display::Screen::Get()
           ->GetDisplayNearestPoint(gfx::ToRoundedPoint(location_in_screen))
           .bounds();
   gfx::RectF transformed_window_bounds =
@@ -805,8 +809,7 @@ void DragWindowFromShelfController::ScaleDownWindowAfterDrag() {
   // home screen and shelf start updating their state as the window is
   // minimizing.
   Shell::Get()->app_list_controller()->OnHomeLauncherPositionChanged(
-      /*percent_shown=*/100,
-      display::Screen::GetScreen()->GetPrimaryDisplay().id());
+      /*percent_shown=*/100, display::Screen::Get()->GetPrimaryDisplay().id());
 
   (new WindowScaleAnimation(
        WindowScaleAnimation::WindowScaleType::kScaleDownToShelf,
@@ -823,7 +826,7 @@ void DragWindowFromShelfController::OnWindowScaledDownAfterDrag() {
     return;
 
   app_list_controller->OnHomeLauncherAnimationComplete(
-      /*shown=*/true, display::Screen::GetScreen()->GetPrimaryDisplay().id());
+      /*shown=*/true, display::Screen::Get()->GetPrimaryDisplay().id());
 }
 
 void DragWindowFromShelfController::ScaleUpToRestoreWindowAfterDrag() {

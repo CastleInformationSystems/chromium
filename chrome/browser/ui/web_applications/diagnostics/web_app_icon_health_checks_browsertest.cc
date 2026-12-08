@@ -166,6 +166,7 @@ IN_PROC_BROWSER_TEST_F(WebAppIconHealthChecksBrowserTest, PRE_EmptyIconFile) {
       WebAppProvider::GetForTest(profile())
           ->icon_manager()
           .GetIconFilePathForTesting(app_id, IconPurpose::ANY, 32);
+  ASSERT_FALSE(icon_path.empty());
   base::RunLoop run_loop;
   base::ThreadPool::CreateSequencedTaskRunner(
       {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
@@ -193,6 +194,7 @@ IN_PROC_BROWSER_TEST_F(WebAppIconHealthChecksBrowserTest, PRE_CorruptIconFile) {
       WebAppProvider::GetForTest(profile())
           ->icon_manager()
           .GetIconFilePathForTesting(app_id, IconPurpose::ANY, 32);
+  ASSERT_FALSE(icon_path.empty());
   base::RunLoop run_loop;
   base::ThreadPool::CreateSequencedTaskRunner(
       {base::MayBlock(), base::TaskPriority::USER_VISIBLE,

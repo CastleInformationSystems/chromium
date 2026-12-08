@@ -82,6 +82,7 @@
 #include "third_party/blink/renderer/core/inspector/inspector_resource_container.h"
 #include "third_party/blink/renderer/core/inspector/inspector_resource_content_loader.h"
 #include "third_party/blink/renderer/core/inspector/inspector_task_runner.h"
+#include "third_party/blink/renderer/core/inspector/inspector_web_mcp_agent.h"
 #include "third_party/blink/renderer/core/inspector/main_thread_debugger.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/page/focus_controller.h"
@@ -355,6 +356,9 @@ void WebDevToolsAgentImpl::AttachSession(DevToolsSession* session,
                                                     session->V8Session());
 
   session->CreateAndAppend<InspectorMemoryAgent>(inspected_frames);
+  if (base::FeatureList::IsEnabled(features::kDevToolsWebMCPSupport)) {
+    session->CreateAndAppend<InspectorWebMCPAgent>(inspected_frames);
+  }
 
   auto* page_agent = session->CreateAndAppend<InspectorPageAgent>(
       inspected_frames, this, resource_content_loader_.Get(),
@@ -499,11 +503,17 @@ void WebDevToolsAgentImpl::InspectElement(
   if (!node && web_local_frame_impl_->GetFrame()->GetDocument())
     node = web_local_frame_impl_->GetFrame()->GetDocument()->documentElement();
 
+  // There could be multiple sessions and the current ones are not
+  // necessarily interested in inspecting an element. Therefore, we
+  // set the node to inspect for the next created session as well.
+  // With this we cover scenarios like inspecting an element while
+  // running a ChromeDriver or Puppeteer session in the background. The drawback
+  // is that the next session might not be a DevTools frontend one, so it will
+  // get the event when/if the overlay domain is enabled.
+  node_to_inspect_ = node;
   if (!overlay_agents_.empty()) {
     for (auto& it : overlay_agents_)
       it.value->Inspect(node);
-  } else {
-    node_to_inspect_ = node;
   }
 }
 

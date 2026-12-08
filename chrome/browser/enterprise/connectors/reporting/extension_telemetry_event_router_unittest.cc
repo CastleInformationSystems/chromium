@@ -6,6 +6,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/strings/stringprintf.h"
+#include "base/test/protobuf_matchers.h"
 #include "base/test/values_test_util.h"
 #include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client_factory.h"
 #include "chrome/browser/enterprise/connectors/test/deep_scanning_test_utils.h"
@@ -17,6 +18,7 @@
 #include "components/enterprise/connectors/core/reporting_constants.h"
 #include "components/enterprise/connectors/core/reporting_service_settings.h"
 #include "components/policy/core/common/cloud/mock_cloud_policy_client.h"
+#include "components/policy/core/common/cloud/realtime_reporting_job_configuration.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "content/public/test/browser_task_environment.h"
 #include "extensions/browser/extension_registry.h"
@@ -45,6 +47,10 @@ using RemoteHostContactedInfo = safe_browsing::
     ExtensionTelemetryReportRequest_SignalInfo_RemoteHostContactedInfo;
 using TabsApiInfo =
     safe_browsing::ExtensionTelemetryReportRequest_SignalInfo_TabsApiInfo;
+using DOMAccessInfo =
+    safe_browsing::ExtensionTelemetryReportRequest_SignalInfo_DOMAccessInfo;
+using ScriptInjectionInfo = safe_browsing::
+    ExtensionTelemetryReportRequest_SignalInfo_ScriptInjectionInfo;
 
 constexpr const char kFakeProfileUsername[] = "fake-profile";
 constexpr const char kFakeExtensionId[] = "fake-extension-id";
@@ -59,6 +65,11 @@ constexpr const char kCookieURL[] = "www.example1.com/";
 constexpr const char kRemoteHostContactedURL[] = "www.youtube.com/";
 constexpr const char kTabsNewURL[] = "www.gogle.com/";
 constexpr const char kTabsCurrentURL[] = "www.google.com/";
+constexpr const char kDOMAccessApiName[] = "dom-api";
+constexpr const char kDOMAccessURL[] = "www.dom.com/";
+constexpr const char kScriptInjectionApiName[] = "script-api";
+constexpr const char kScriptInjectionURL[] = "www.script.com/";
+constexpr const char kScriptInjectionArgUrl[] = "www.arg.com/";
 
 }  // namespace
 
@@ -119,6 +130,7 @@ class ExtensionTelemetryEventRouterTest : public testing::Test {
     extension_info->set_name(kFakeExtensionName);
     extension_info->set_version(kFakeExtensionVersion);
     extension_info->set_install_location(install_location);
+    extension_info->set_is_from_store(false);
     if (install_location == ExtensionInfo::UNPACKED) {
       extension_info->add_file_infos();
     }
@@ -171,6 +183,31 @@ class ExtensionTelemetryEventRouterTest : public testing::Test {
     call_details->set_current_url(kTabsCurrentURL);
     call_details->set_count(4);
 
+    // DOM Access signal
+    safe_browsing::ExtensionTelemetryReportRequest_SignalInfo*
+        dom_access_signal = telemetry_report->add_signals();
+    DOMAccessInfo::DOMAccess* dom_access =
+        dom_access_signal->mutable_dom_access_info()->add_dom_accesses();
+    dom_access->set_api_name(kDOMAccessApiName);
+    dom_access->set_url(kDOMAccessURL);
+    dom_access->set_access_type(DOMAccessInfo::DOMAccess::READ);
+    dom_access->set_count(5);
+    dom_access->set_timestamp_ms(1718811019088);
+
+    // Script Injection signal
+    safe_browsing::ExtensionTelemetryReportRequest_SignalInfo*
+        script_injection_signal = telemetry_report->add_signals();
+    ScriptInjectionInfo::ScriptInjection* script_injection =
+        script_injection_signal->mutable_script_injection_info()
+            ->add_script_injections();
+    script_injection->set_api_name(kScriptInjectionApiName);
+    script_injection->set_url(kScriptInjectionURL);
+    script_injection->set_count(6);
+    script_injection->set_timestamp_ms(1718811019088);
+    script_injection->add_args_list("arg1");
+    script_injection->add_args_list("arg2");
+    script_injection->set_arg_url(kScriptInjectionArgUrl);
+
     return telemetry_report_request;
   }
 
@@ -187,21 +224,45 @@ class ExtensionTelemetryEventRouterTest : public testing::Test {
 
 class ExtensionTelemetryEventInstallLocationTest
     : public ExtensionTelemetryEventRouterTest,
-      public testing::WithParamInterface<ExtensionInfo::InstallLocation> {
+      public testing::WithParamInterface<
+          std::tuple<ExtensionInfo::InstallLocation, bool>> {
  public:
-  ExtensionTelemetryEventInstallLocationTest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        safe_browsing::kExtensionTelemetryForEnterprise);
-  }
+  ExtensionTelemetryEventInstallLocationTest() = default;
+
+  bool use_proto_format() const { return std::get<1>(GetParam()); }
 
  protected:
-  ExtensionInfo::InstallLocation install_location_ = GetParam();
+  ExtensionInfo::InstallLocation install_location_ = std::get<0>(GetParam());
 };
 
 TEST_P(ExtensionTelemetryEventInstallLocationTest,
        CheckTelemetryEventReported) {
-  const std::string event_json = base::StringPrintf(
-      R"({
+  // Initialize the dictionary outside of the if/else block below, so that the
+  // variable won't be destroyed by the time the `EXPECT_CALL` is executed.
+  base::DictValue expected_event;
+
+  if (use_proto_format()) {
+    scoped_feature_list_.InitAndEnableFeature(
+        policy::kUploadRealtimeReportingEventsUsingProto);
+
+    chrome::cros::reporting::proto::Event expected_proto_event;
+    auto* extension_telemetry_event =
+        expected_proto_event.mutable_extension_telemetry_event();
+    *extension_telemetry_event->mutable_extension_telemetry_report() =
+        *GenerateTelemetryReportRequest(install_location_);
+    extension_telemetry_event->set_profile_user_name(
+        profile_->GetProfileUserName());
+    extension_telemetry_event->set_profile_identifier(
+        profile_->GetPath().AsUTF8Unsafe());
+
+    EXPECT_CALL(*mock_realtime_reporting_client_,
+                ReportEvent(base::test::EqualsProto(expected_proto_event), _));
+  } else {
+    scoped_feature_list_.InitAndDisableFeature(
+        policy::kUploadRealtimeReportingEventsUsingProto);
+
+    const std::string event_json = base::StringPrintf(
+        R"({
     "extension_telemetry_report": {
       "creation_timestamp_msec": "1718811019088",
       "reports": [{
@@ -248,24 +309,45 @@ TEST_P(ExtensionTelemetryEventInstallLocationTest,
                 "current_url": "www.google.com/",
                 "method": "UPDATE"
             } ]
+          },
+          "dom_access_info": {
+            "dom_accesses": [ {
+              "api_name": "dom-api",
+              "url": "www.dom.com/",
+              "access_type": "READ",
+              "count": 5,
+              "timestamp_ms": "1718811019088"
+            } ]
+          },
+          "script_injection_info": {
+            "script_injections": [ {
+              "api_name": "script-api",
+              "url": "www.script.com/",
+              "count": 6,
+              "timestamp_ms": "1718811019088",
+              "args_list": [ "arg1", "arg2" ],
+              "arg_url": "www.arg.com/"
+            } ]
           }
         }
       }]
     }
   })",
-      install_location_ == ExtensionInfo::UNPACKED ? R"(
-        "file_info": [ {
+        install_location_ == ExtensionInfo::UNPACKED ? R"(
+        "file_infos": [ {
           "hash": "",
           "name": ""
         } ],
       )"
-                                                   : "",
-      ExtensionInfo::InstallLocation_Name(install_location_).c_str());
-  base::Value::Dict expected_event = base::test::ParseJsonDict(event_json);
+                                                     : "",
+        ExtensionInfo::InstallLocation_Name(install_location_).c_str());
+    expected_event = base::test::ParseJsonDict(event_json);
 
-  EXPECT_CALL(*mock_realtime_reporting_client_,
-              ReportRealtimeEvent(kExtensionTelemetryEvent, _,
-                                  Eq(ByRef(expected_event))));
+    EXPECT_CALL(*mock_realtime_reporting_client_,
+                ReportRealtimeEvent(kExtensionTelemetryEvent, _,
+                                    Eq(ByRef(expected_event))));
+  }
+
   extension_telemetry_event_router_->UploadTelemetryReport(
       GenerateTelemetryReportRequest(install_location_));
 }
@@ -273,17 +355,18 @@ TEST_P(ExtensionTelemetryEventInstallLocationTest,
 INSTANTIATE_TEST_SUITE_P(
     ExtensionTelemetryEventInstallLocationTest,
     ExtensionTelemetryEventInstallLocationTest,
-    testing::Values(ExtensionInfo::UNKNOWN_LOCATION,
-                    ExtensionInfo::INTERNAL,
-                    ExtensionInfo::EXTERNAL_PREF,
-                    ExtensionInfo::EXTERNAL_REGISTRY,
-                    ExtensionInfo::UNPACKED,
-                    ExtensionInfo::COMPONENT,
-                    ExtensionInfo::EXTERNAL_PREF_DOWNLOAD,
-                    ExtensionInfo::EXTERNAL_POLICY_DOWNLOAD,
-                    ExtensionInfo::COMMAND_LINE,
-                    ExtensionInfo::EXTERNAL_POLICY,
-                    ExtensionInfo::EXTERNAL_COMPONENT));
+    testing::Combine(testing::Values(ExtensionInfo::UNKNOWN_LOCATION,
+                                     ExtensionInfo::INTERNAL,
+                                     ExtensionInfo::EXTERNAL_PREF,
+                                     ExtensionInfo::EXTERNAL_REGISTRY,
+                                     ExtensionInfo::UNPACKED,
+                                     ExtensionInfo::COMPONENT,
+                                     ExtensionInfo::EXTERNAL_PREF_DOWNLOAD,
+                                     ExtensionInfo::EXTERNAL_POLICY_DOWNLOAD,
+                                     ExtensionInfo::COMMAND_LINE,
+                                     ExtensionInfo::EXTERNAL_POLICY,
+                                     ExtensionInfo::EXTERNAL_COMPONENT),
+                     testing::Bool()));
 
 TEST_F(ExtensionTelemetryEventRouterTest, CheckIsPolicyEnabled) {
   // Feature disabled by default, and set reportiing to false.
@@ -291,10 +374,6 @@ TEST_F(ExtensionTelemetryEventRouterTest, CheckIsPolicyEnabled) {
 
   // Expect policy disabled.
   EXPECT_FALSE(extension_telemetry_event_router_->IsPolicyEnabled());
-
-  // Enable feature.
-  scoped_feature_list_.InitAndEnableFeature(
-      safe_browsing::kExtensionTelemetryForEnterprise);
 
   // Expect policy still disabled due to reporting disabled.
   EXPECT_FALSE(extension_telemetry_event_router_->IsPolicyEnabled());

@@ -23,6 +23,7 @@
 #include "base/version.h"
 #include "build/build_config.h"
 #include "chrome/updater/constants.h"
+#include "chrome/updater/external_constants.h"
 #include "chrome/updater/persisted_data.h"
 #include "chrome/updater/prefs.h"
 #include "chrome/updater/registration_data.h"
@@ -54,21 +55,24 @@ std::string BoolToString(const bool value) {
 
 std::string RegistrationRequestToString(
     const RegistrationRequest& registration) {
-  base::Value::Dict value;
+  base::DictValue value;
   value.Set("app_id", registration.app_id);
   value.Set("brand_code", registration.brand_code);
-  value.Set("brand_path", registration.brand_path.MaybeAsASCII());
+  value.Set("brand_path", registration.brand_path.AsUTF8Unsafe());
   value.Set("ap", registration.ap);
-  value.Set("ap_path", registration.ap_path.MaybeAsASCII());
-  value.Set("ap_key", registration.ap_key);
-  value.Set("version", registration.version.GetString());
-  value.Set("version_path", registration.version_path.MaybeAsASCII());
-  value.Set("version_key", registration.version_key);
+  value.Set("ap_path",
+            registration.ap_path.value_or(base::FilePath()).AsUTF8Unsafe());
+  value.Set("ap_key", registration.ap_key.value_or(""));
+  value.Set("version", registration.version);
+  value.Set(
+      "version_path",
+      registration.version_path.value_or(base::FilePath()).AsUTF8Unsafe());
+  value.Set("version_key", registration.version_key.value_or(""));
   value.Set("existence_checker_path",
-            registration.existence_checker_path.MaybeAsASCII());
-  value.Set("cohort", registration.cohort);
-  value.Set("cohort_name", registration.cohort_name);
-  value.Set("cohort_hint", registration.cohort_hint);
+            registration.existence_checker_path.AsUTF8Unsafe());
+  value.Set("cohort", registration.cohort.value_or(""));
+  value.Set("cohort_name", registration.cohort_name.value_or(""));
+  value.Set("cohort_hint", registration.cohort_hint.value_or(""));
   return StringFromValue(base::Value(value.Clone()));
 }
 
@@ -104,7 +108,7 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
     updater::test::ExpectClean(UpdaterScope::kUser);
   }
 
-  void Install(const base::Value::List& switches) const override {
+  void Install(const base::ListValue& switches) const override {
     RunCommand(
         "install",
         {Param("switches", StringFromValue(base::Value(switches.Clone())))});
@@ -119,7 +123,7 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                             const bool expect_success,
                             const bool wait_for_the_installer,
                             const int expected_exit_code,
-                            const base::Value::List& additional_switches,
+                            const base::ListValue& additional_switches,
                             const base::FilePath& updater_path) const override {
     RunCommand(
         "install_updater_and_app",
@@ -134,7 +138,7 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
          Param("expected_exit_code", base::NumberToString(expected_exit_code)),
          Param("additional_switches",
                StringFromValue(base::Value(additional_switches.Clone()))),
-         Param("updater_path", updater_path.MaybeAsASCII())});
+         Param("updater_path", updater_path.AsUTF8Unsafe())});
   }
 
   void ExpectInstalled() const override { RunCommand("expect_installed"); }
@@ -147,17 +151,29 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
 
   void EnterTestMode(const GURL& update_url,
                      const GURL& crash_upload_url,
-                     const GURL& device_management_url,
                      const GURL& app_logo_url,
+                     const GURL& event_logging_url,
                      base::TimeDelta idle_timeout,
                      base::TimeDelta server_keep_alive_time,
-                     base::TimeDelta ceca_connection_timeout) const override {
+                     base::TimeDelta ceca_connection_timeout,
+                     std::optional<EventLoggingPermissionProvider>
+                         event_logging_permission_provider) const override {
     RunCommand(
         "enter_test_mode",
         {Param("update_url", update_url.spec()),
          Param("crash_upload_url", crash_upload_url.spec()),
-         Param("device_management_url", device_management_url.spec()),
          Param("app_logo_url", app_logo_url.spec()),
+         Param("event_logging_url", event_logging_url.spec()),
+         Param("event_logging_permission_provider_app_id",
+               event_logging_permission_provider
+                   ? event_logging_permission_provider->app_id
+                   : ""),
+#if BUILDFLAG(IS_MAC)
+         Param("event_logging_permission_provider_directory_name",
+               event_logging_permission_provider
+                   ? event_logging_permission_provider->directory_name
+                   : ""),
+#endif
          Param("idle_timeout", base::NumberToString(idle_timeout.InSeconds())),
          Param("server_keep_alive_time",
                base::NumberToString(server_keep_alive_time.InSeconds())),
@@ -167,12 +183,12 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
 
   void ExitTestMode() const override { RunCommand("exit_test_mode"); }
 
-  void SetDictPolicies(const base::Value::Dict& values) const override {
+  void SetDictPolicies(const base::DictValue& values) const override {
     RunCommand("set_dict_policies",
                {Param("values", StringFromValue(base::Value(values.Clone())))});
   }
 
-  void SetPlatformPolicies(const base::Value::Dict& values) const override {
+  void SetPlatformPolicies(const base::DictValue& values) const override {
     RunCommand("set_platform_policies",
                {Param("values", StringFromValue(base::Value(values.Clone())))});
   }
@@ -182,35 +198,43 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                {Param("managed", BoolToString(is_managed_device))});
   }
 
-  void ExpectSelfUpdateSequence(ScopedServer* test_server) const override {
+  void ExpectSelfUpdateSequence(ScopedServer& test_server) const override {
     updater::test::ExpectSelfUpdateSequence(updater_scope_, test_server);
   }
 
-  void ExpectPing(ScopedServer* test_server,
+  void ExpectPing(ScopedServer& test_server,
                   int event_type,
                   std::optional<GURL> target_url) const override {
     updater::test::ExpectPing(updater_scope_, test_server, event_type,
                               target_url);
   }
 
-  void ExpectAppCommandPing(ScopedServer* test_server,
-                            const std::string& appid,
-                            const std::string& appcommandid,
-                            int errorcode,
-                            int eventresult,
-                            int event_type,
-                            const base::Version& version) const override {
-    updater::test::ExpectAppCommandPing(updater_scope_, test_server, appid,
-                                        appcommandid, errorcode, eventresult,
-                                        event_type, version);
+  void ExpectInstallSource(ScopedServer& test_server,
+                           const std::string& install_source) const override {
+    updater::test::ExpectInstallSource(updater_scope_, test_server,
+                                       install_source);
   }
 
-  void ExpectUpdateCheckRequest(ScopedServer* test_server) const override {
+  void ExpectAppCommandPing(
+      ScopedServer& test_server,
+      const std::string& appid,
+      const std::string& appcommandid,
+      int errorcode,
+      int eventresult,
+      int event_type,
+      const base::Version& version,
+      const base::Version& updater_version) const override {
+    updater::test::ExpectAppCommandPing(updater_scope_, test_server, appid,
+                                        appcommandid, errorcode, eventresult,
+                                        event_type, version, updater_version);
+  }
+
+  void ExpectUpdateCheckRequest(ScopedServer& test_server) const override {
     updater::test::ExpectUpdateCheckRequest(updater_scope_, test_server);
   }
 
   void ExpectUpdateCheckSequence(
-      ScopedServer* test_server,
+      ScopedServer& test_server,
       const std::string& app_id,
       UpdateService::Priority priority,
       const base::Version& from_version,
@@ -221,7 +245,7 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                                              to_version, updater_version);
   }
 
-  void ExpectUpdateSequence(ScopedServer* test_server,
+  void ExpectUpdateSequence(ScopedServer& test_server,
                             const std::string& app_id,
                             const std::string& install_data_index,
                             UpdateService::Priority priority,
@@ -230,15 +254,16 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                             bool do_fault_injection,
                             bool skip_download,
                             const base::Version& updater_version,
-                            const std::string& event_regex) const override {
+                            const std::string& event_regex,
+                            bool use_xz) const override {
     updater::test::ExpectUpdateSequence(
         updater_scope_, test_server, app_id, install_data_index, priority,
         from_version, to_version, do_fault_injection, skip_download,
-        updater_version, event_regex);
+        updater_version, event_regex, use_xz);
   }
 
   void ExpectUpdateSequenceBadHash(
-      ScopedServer* test_server,
+      ScopedServer& test_server,
       const std::string& app_id,
       const std::string& install_data_index,
       UpdateService::Priority priority,
@@ -249,7 +274,7 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
         from_version, to_version);
   }
 
-  void ExpectInstallSequence(ScopedServer* test_server,
+  void ExpectInstallSequence(ScopedServer& test_server,
                              const std::string& app_id,
                              const std::string& install_data_index,
                              UpdateService::Priority priority,
@@ -266,7 +291,7 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
   }
 
   void ExpectEnterpriseCompanionAppOTAInstallSequence(
-      ScopedServer* test_server) const override {
+      ScopedServer& test_server) const override {
     updater::test::ExpectEnterpriseCompanionAppOTAInstallSequence(test_server);
   }
 
@@ -295,15 +320,18 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
     RunCommand("setup_fake_updater_lower_version");
   }
 
-  void SetupRealUpdater(const base::FilePath& updater_path) const override {
-    RunCommand("setup_real_updater",
-               {Param("updater_path", updater_path.MaybeAsASCII())});
+  void SetupRealUpdater(const base::FilePath& updater_path,
+                        const base::ListValue& switches) const override {
+    RunCommand(
+        "setup_real_updater",
+        {Param("updater_path", updater_path.AsUTF8Unsafe()),
+         Param("switches", StringFromValue(base::Value(switches.Clone())))});
   }
 
   void SetExistenceCheckerPath(const std::string& app_id,
                                const base::FilePath& path) const override {
     RunCommand("set_existence_checker_path",
-               {Param("app_id", app_id), Param("path", path.MaybeAsASCII())});
+               {Param("app_id", app_id), Param("path", path.AsUTF8Unsafe())});
   }
 
   void SetServerStarts(int value) const override {
@@ -366,6 +394,13 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                 Param("exit_code", base::NumberToString(expected_exit_code))});
   }
 
+  void RunUpdateApps(int expected_exit_code,
+                     const base::Version& version) const override {
+    RunCommand("run_update_apps",
+               {Param("exit_code", base::NumberToString(expected_exit_code)),
+                Param("version", version.GetString())});
+  }
+
   void RegisterApp(const RegistrationRequest& registration) const override {
     RunCommand(
         "register_app",
@@ -390,8 +425,7 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
 
   void UpdateAll() const override { RunCommand("update_all", {}); }
 
-  void GetAppStates(
-      const base::Value::Dict& expected_app_states) const override {
+  void GetAppStates(const base::DictValue& expected_app_states) const override {
     RunCommand(
         "get_app_states",
         {Param("expected_app_states",
@@ -407,7 +441,7 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
   }
 
   void DeleteFile(const base::FilePath& path) const override {
-    RunCommand("delete_file", {Param("path", path.MaybeAsASCII())});
+    RunCommand("delete_file", {Param("path", path.AsUTF8Unsafe())});
   }
 
   void InstallApp(const std::string& app_id,
@@ -448,10 +482,14 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
     RunCommand("expect_legacy_process_launcher_succeeds");
   }
 
+  void ExpectProcessLauncherLaunchCmdLineSucceeds() const override {
+    RunCommand("expect_process_launcher_launch_cmd_line_succeeds");
+  }
+
   void ExpectLegacyAppCommandWebSucceeds(
       const std::string& app_id,
       const std::string& command_id,
-      const base::Value::List& parameters,
+      const base::ListValue& parameters,
       int expected_exit_code) const override {
     RunCommand(
         "expect_legacy_app_command_web_succeeds",
@@ -461,8 +499,10 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                base::NumberToString(expected_exit_code))});
   }
 
-  void ExpectLegacyPolicyStatusSucceeds() const override {
-    RunCommand("expect_legacy_policy_status_succeeds");
+  void ExpectLegacyPolicyStatusSucceeds(
+      const base::Version& updater_version) const override {
+    RunCommand("expect_legacy_policy_status_succeeds",
+               {Param("updater_version", updater_version.GetString())});
   }
 
   void LegacyInstallApp(const std::string& app_id,
@@ -479,11 +519,36 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
   void RunHandoff(const std::string& app_id) const override {
     RunCommand("run_handoff", {Param("app_id", app_id)});
   }
+
+  void InstallScheduledTask(bool run_elevated,
+                            const std::string& task_name,
+                            bool use_task_subfolders) const override {
+    RunCommand(
+        run_elevated, "install_scheduled_task",
+        {Param("task_name", task_name),
+         Param("use_task_subfolders", BoolToString(use_task_subfolders))});
+  }
+  void IsScheduledTaskRegistered(bool run_elevated,
+                                 const std::string& task_name,
+                                 bool use_task_subfolders) const override {
+    RunCommand(
+        run_elevated, "is_scheduled_task_registered",
+        {Param("task_name", task_name),
+         Param("use_task_subfolders", BoolToString(use_task_subfolders))});
+  }
+  void DeleteScheduledTask(bool run_elevated,
+                           const std::string& task_name,
+                           bool use_task_subfolders) const override {
+    RunCommand(
+        run_elevated, "delete_scheduled_task",
+        {Param("task_name", task_name),
+         Param("use_task_subfolders", BoolToString(use_task_subfolders))});
+  }
 #endif  // BUILDFLAG(IS_WIN)
 
   void InstallAppViaService(
       const std::string& app_id,
-      const base::Value::Dict& expected_final_values) const override {
+      const base::DictValue& expected_final_values) const override {
     RunCommand(
         "install_app_via_service",
         {Param("app_id", app_id),
@@ -537,7 +602,7 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
   void ExpectPrepareToRunBundleSuccess(
       const base::FilePath& bundle_path) const override {
     RunCommand("expect_prepare_to_run_bundle_success",
-               {Param("bundle_path", bundle_path.MaybeAsASCII())});
+               {Param("bundle_path", bundle_path.AsUTF8Unsafe())});
   }
 
   void ExpectKSAdminFetchTag(
@@ -547,7 +612,16 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
       std::optional<UpdaterScope> store_flag,
       std::optional<std::string> want_tag) const override {
     updater::test::ExpectKSAdminFetchTag(updater_scope_, elevate, product_id,
-                                         xc_path, store_flag, want_tag);
+                                         xc_path, store_flag,
+                                         std::move(want_tag));
+  }
+
+  void ExpectKSAdminXattrBrand(
+      bool elevate,
+      const base::FilePath& path,
+      std::optional<std::string> want_brand) const override {
+    updater::test::ExpectKSAdminXattrBrand(updater_scope_, elevate, path,
+                                           std::move(want_brand));
   }
 #endif  // BUILDFLAG(IS_MAC)
 
@@ -578,10 +652,16 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
   }
 
   void RunOfflineInstall(bool is_legacy_install,
-                         bool is_silent_install) override {
+                         bool is_silent_install,
+                         int installer_result,
+                         int installer_error,
+                         const std::string& install_source) override {
     RunCommand("run_offline_install",
                {Param("legacy_install", BoolToString(is_legacy_install)),
-                Param("silent", BoolToString(is_silent_install))});
+                Param("silent", BoolToString(is_silent_install)),
+                Param("installer_result", base::ToString(installer_result)),
+                Param("installer_error", base::ToString(installer_error)),
+                Param("install_source", install_source)});
   }
 
   void RunOfflineInstallOsNotSupported(bool is_legacy_install,
@@ -593,6 +673,34 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                 Param("language", language)});
   }
 
+  void RunMockOfflineMetaInstall(const std::string& app_id,
+                                 const base::Version& version,
+                                 const std::string& tag,
+                                 const base::FilePath& installer_path,
+                                 const std::string& arguments,
+                                 bool is_silent_install,
+                                 const std::string& platform,
+                                 const std::string& installer_text,
+                                 const bool always_launch_cmd,
+                                 const int expected_exit_code,
+                                 bool expect_success) override {
+    RunCommand(
+        "run_mock_offline_meta_install",
+        {
+            Param("app_id", app_id),
+            Param("version", version.GetString()),
+            Param("tag", tag),
+            Param("installer_path", installer_path.AsUTF8Unsafe()),
+            Param("arguments", arguments),
+            Param("is_silent_install", BoolToString(is_silent_install)),
+            Param("platform", platform),
+            Param("installer_text", installer_text),
+            Param("always_launch_cmd", BoolToString(always_launch_cmd)),
+            Param("expected_exit_code", base::ToString(expected_exit_code)),
+            Param("expect_success", BoolToString(expect_success)),
+        });
+  }
+
   void DMPushEnrollmentToken(const std::string& enrollment_token) override {
     RunCommand("dm_push_enrollment_token",
                {Param("enrollment_token", enrollment_token)});
@@ -602,14 +710,8 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
   void InstallEnterpriseCompanionApp() override {
     RunCommand("install_enterprise_companion_app");
   }
-  void InstallBrokenEnterpriseCompanionApp() override {
-    RunCommand("install_broken_enterprise_companion_app");
-  }
-  void UninstallBrokenEnterpriseCompanionApp() override {
-    RunCommand("uninstall_broken_enterprise_companion_app");
-  }
   void InstallEnterpriseCompanionAppOverrides(
-      const base::Value::Dict& external_overrides) override {
+      const base::DictValue& external_overrides) override {
     RunCommand(
         "install_enterprise_companion_app_overrides",
         {Param("external_overrides",
@@ -622,6 +724,18 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
     RunCommand("uninstall_enterprise_companion_app");
   }
 
+  void SetAppAllowsUsageStats(const std::string& identifier,
+                              bool allowed) override {
+    RunCommand("set_app_allows_usage_stats",
+               {Param("identifier", identifier),
+                Param("allowed", BoolToString(allowed))});
+  }
+
+  void ClearAppAllowsUsageStats(const std::string& identifier) override {
+    RunCommand("clear_app_allows_usage_stats",
+               {Param("identifier", identifier)});
+  }
+
  private:
   ~IntegrationTestCommandsSystem() override = default;
 
@@ -632,11 +746,9 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
     std::string value;
   };
 
-  // Invokes the test helper command by running a unit test from the
-  // "updater_integration_tests_helper" program. The program returns 0 if
-  // the unit test passes.
-  void RunCommand(const std::string& command_switch,
-                  const std::vector<Param>& params) const {
+  base::CommandLine GenerateHelperCommand(
+      const std::string& command_switch,
+      const std::vector<Param>& params) const {
     const base::CommandLine command_line =
         *base::CommandLine::ForCurrentProcess();
     base::FilePath path(command_line.GetProgram());
@@ -673,9 +785,17 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                                           command_line.GetSwitchValueNative(s));
       }
     }
+    return helper_command;
+  }
 
+  // Invokes the test helper command by running a unit test from the
+  // "updater_integration_tests_helper" program. The program returns 0 if
+  // the unit test passes.
+  void RunCommand(const std::string& command_switch,
+                  const std::vector<Param>& params) const {
     int exit_code = -1;
-    Run(updater_scope_, helper_command, &exit_code);
+    Run(updater_scope_, GenerateHelperCommand(command_switch, params),
+        &exit_code);
 
     // A failure here indicates that the integration test helper
     // process ran but the invocation of the test helper command was not
@@ -689,6 +809,22 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
 
   void RunCommand(const std::string& command_switch) const {
     RunCommand(command_switch, {});
+  }
+
+  // Similar to `RunCommand` above, but runs the test helper de-elevated.
+  void RunCommandDeElevated(const std::string& command_switch,
+                            const std::vector<Param>& params) const {
+    int exit_code = -1;
+    RunDeElevated(updater_scope_, GenerateHelperCommand(command_switch, params),
+                  &exit_code);
+    ASSERT_EQ(exit_code, 0);
+  }
+
+  void RunCommand(bool run_elevated,
+                  const std::string& command_switch,
+                  const std::vector<Param>& params) const {
+    run_elevated ? RunCommand(command_switch, params)
+                 : RunCommandDeElevated(command_switch, params);
   }
 
   const UpdaterScope updater_scope_;

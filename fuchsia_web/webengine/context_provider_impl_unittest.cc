@@ -24,7 +24,6 @@
 
 #include "base/base_switches.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
@@ -84,7 +83,7 @@ class FakeRealm {
   // Saves copies of `child_decl` and `args` for subsequent validation by tests.
   void CreateChild(const fuchsia::component::decl::Child& child_decl,
                    const fuchsia::component::CreateChildArgs& args) {
-    ASSERT_TRUE(!base::Contains(instances_, child_decl.name()));
+    ASSERT_TRUE(!instances_.contains(child_decl.name()));
 
     auto& child = instances_[child_decl.name()];
     child.decl = std::make_unique<fuchsia::component::decl::Child>();
@@ -144,12 +143,12 @@ class FakeRealm {
 
   // Returns true if the realm has a child with the same name as `child`.
   bool HasChild(const fuchsia::component::decl::Child& child) {
-    return base::Contains(instances_, child.name());
+    return instances_.contains(child.name());
   }
 
   // Returns true if the realm has a child with the same name as `child`.
   bool HasChild(const fuchsia::component::decl::ChildRef& child) {
-    return base::Contains(instances_, child.name);
+    return instances_.contains(child.name);
   }
 
   // Returns the component declaration used to create the child named `name`.
@@ -222,8 +221,8 @@ MATCHER_P2(HasDynamicDirectoryOffer, name, rights, "") {
 // context.
 fuchsia::web::CreateContextParams BuildCreateContextParams() {
   fuchsia::web::CreateContextParams output;
-  zx_status_t result = fdio_service_connect(
-      base::kServiceDirectoryPath,
+  zx_status_t result = fdio_open3(
+      base::kServiceDirectoryPath, uint64_t{fuchsia::io::PERM_READABLE},
       output.mutable_service_directory()->NewRequest().TakeChannel().release());
   EXPECT_EQ(result, ZX_OK) << "Failed to open /svc";
   return output;
@@ -232,9 +231,10 @@ fuchsia::web::CreateContextParams BuildCreateContextParams() {
 // Returns a handle to the test component's `/cache` directory.
 fidl::InterfaceHandle<fuchsia::io::Directory> OpenCacheDirectory() {
   fidl::InterfaceHandle<fuchsia::io::Directory> cache_handle;
-  zx_status_t result =
-      fdio_service_connect(base::kPersistedCacheDirectoryPath,
-                           cache_handle.NewRequest().TakeChannel().release());
+  zx_status_t result = fdio_open3(
+      base::kPersistedCacheDirectoryPath,
+      uint64_t{fuchsia::io::PERM_READABLE | fuchsia::io::PERM_WRITABLE},
+      cache_handle.NewRequest().TakeChannel().release());
   EXPECT_EQ(result, ZX_OK) << "Failed to open /cache";
   return cache_handle;
 }

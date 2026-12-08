@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 
+#include "base/containers/fixed_flat_set.h"
 #include "base/containers/to_vector.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
@@ -59,6 +60,7 @@
 #include "ui/base/window_open_disposition.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/color/color_id.h"
+#include "ui/gfx/image/image_skia_operations.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/resources/grit/ui_resources.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -67,6 +69,7 @@
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/menu/menu_separator.h"
 #include "ui/views/controls/menu/submenu_view.h"
+#include "ui/views/view_class_properties.h"
 #include "ui/views/widget/tooltip_manager.h"
 #include "ui/views/widget/widget.h"
 
@@ -97,8 +100,27 @@ size_t SubmenuIndexOf(const MenuItemView* parent, const views::View* child) {
 ui::ImageModel GetFaviconForNode(BookmarkModel* model,
                                  const BookmarkNode* node) {
   const gfx::Image& image = model->GetFavicon(node);
-  return image.IsEmpty() ? favicon::GetDefaultFaviconModel()
-                         : ui::ImageModel::FromImage(image);
+  if (image.IsEmpty()) {
+    return favicon::GetDefaultFaviconModel();
+  }
+
+  // Only URL nodes reach here. Folders would have returned empty above.
+  DCHECK(node->is_url());
+  if (favicon::ShouldThemifyFavicon(node->url())) {
+    gfx::ImageSkia favicon_skia = *image.ToImageSkia();
+    return ui::ImageModel::FromImageGenerator(
+        base::BindRepeating(
+            [](const gfx::ImageSkia& favicon,
+               const ui::ColorProvider* provider) {
+              SkColor favicon_color = provider->GetColor(ui::kColorMenuIcon);
+              return gfx::ImageSkiaOperations::CreateColorMask(favicon,
+                                                               favicon_color);
+            },
+            favicon_skia),
+        image.Size());
+  }
+
+  return ui::ImageModel::FromImage(image);
 }
 
 // The current behavior is that the menu gets closed (see MenuController) after
@@ -188,6 +210,31 @@ class BookmarkModelDropObserver : public BookmarkMergedSurfaceServiceObserver {
       bookmark_merged_service_observation_{this};
 };
 
+int IsInvalidDragOrDropCommand(int command_id) {
+  static constexpr auto kInvalidCommandIds = base::MakeFixedFlatSet<int>(
+      {IDC_SHOW_BOOKMARK_SIDE_PANEL, IDC_BOOKMARK_BAR_OPEN_ALL,
+       IDC_BOOKMARK_BAR_OPEN_ALL_NEW_TAB_GROUP});
+  return kInvalidCommandIds.contains(command_id);
+}
+
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOpenAllCommandSeperator);
+
+int GetOpenAllCommandsOffset(MenuItemView* menu) {
+  if (!menu->HasSubmenu()) {
+    return 0;
+  }
+
+  views::View* child =
+      menu->GetSubmenu()->GetViewByElementId(kOpenAllCommandSeperator);
+  if (child) {
+    const std::optional<size_t> index = menu->GetSubmenu()->GetIndexOf(child);
+    if (index.has_value()) {
+      return index.value() + 1;
+    }
+  }
+
+  return 0;
+}
 }  // namespace
 
 BookmarkMenuDelegate::BookmarkFolderOrURL::BookmarkFolderOrURL(
@@ -394,9 +441,13 @@ bool BookmarkMenuDelegate::IsTriggerableEvent(views::MenuItemView* menu,
                         event_utils::IsPossibleDispositionEvent(e);
   const bool is_command_click = is_click && (e.flags() & ui::EF_COMMAND_DOWN);
 
-  // Cmd+Click (or Win+Click) to open all bookmark pages in a submenu.
+  // To open all bookmark pages in a submenu:
+  // 1. Cmd+Click (or Win+Click on Windows) on the submenu.
+  // 2. middle-mouse click the submenu.
   if (menu->GetType() == MenuItemView::Type::kSubMenu) {
-    return is_command_click;
+    const bool is_middle_mouse =
+        e.IsMouseEvent() && (e.flags() & ui::EF_MIDDLE_MOUSE_BUTTON);
+    return is_command_click || is_middle_mouse;
   }
 
   return is_click;
@@ -410,15 +461,26 @@ void BookmarkMenuDelegate::ExecuteCommand(int id, int mouse_event_flags) {
 
   DCHECK(menu_id_to_node_map_.find(id) != menu_id_to_node_map_.end());
 
+  bookmarks::OpenAllBookmarksContext context =
+      bookmarks::OpenAllBookmarksContext::kNone;
+  WindowOpenDisposition initial_disposition =
+      ui::DispositionFromEventFlags(mouse_event_flags);
+
+  if (id == IDC_BOOKMARK_BAR_OPEN_ALL) {
+    initial_disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+  } else if (id == IDC_BOOKMARK_BAR_OPEN_ALL_NEW_TAB_GROUP) {
+    context = bookmarks::OpenAllBookmarksContext::kInGroup;
+    initial_disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+  }
+
   RecordBookmarkLaunch(location_,
                        profile_metrics::GetBrowserProfileType(profile_));
 
   std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> selection =
       menu_id_to_node_map_.find(id)->second.GetUnderlyingNodes(
           GetBookmarkMergedSurfaceService());
-  chrome::OpenAllIfAllowed(browser_, selection,
-                           ui::DispositionFromEventFlags(mouse_event_flags),
-                           false);
+  bookmarks::OpenAllIfAllowed(browser_, selection, initial_disposition,
+                              context);
 }
 
 bool BookmarkMenuDelegate::ShouldExecuteCommandWithoutClosingMenu(
@@ -511,7 +573,7 @@ ui::mojom::DragOperation BookmarkMenuDelegate::GetDropOperation(
   // Should only get here if we have drop data.
   DCHECK(drop_data_.is_valid());
 
-  if (item->GetCommand() == IDC_SHOW_BOOKMARK_SIDE_PANEL) {
+  if (IsInvalidDragOrDropCommand(item->GetCommand())) {
     return ui::mojom::DragOperation::kNone;
   }
 
@@ -564,13 +626,13 @@ bool BookmarkMenuDelegate::ShowContextMenu(
   context_menu_ = std::make_unique<BookmarkContextMenu>(
       parent_, browser_, profile_, location_, nodes,
       ShouldCloseOnRemove(folder_or_url));
-  context_menu_->set_observer(this);
+  bookmark_context_menu_observation_.Observe(context_menu_.get());
   context_menu_->RunMenuAt(p, source_type);
   return true;
 }
 
 bool BookmarkMenuDelegate::CanDrag(MenuItemView* menu) {
-  if (menu->GetCommand() == IDC_SHOW_BOOKMARK_SIDE_PANEL) {
+  if (IsInvalidDragOrDropCommand(menu->GetCommand())) {
     return false;
   }
   // Don't let users drag permanent nodes (managed, other or mobile folder).
@@ -634,6 +696,9 @@ void BookmarkMenuDelegate::BookmarkNodeMoved(
     MenuItemView* moved_menu = node_to_menu->second;
     old_parent_menu = moved_menu->GetParentMenuItem();
     RemoveBookmarkNode(moved_node.GetIfNonPermanentNode(), moved_menu);
+    if (old_parent_menu && features::IsTabGroupMenuImprovementsEnabled()) {
+      UpdateOpenAllCommands(old_parent_menu, old_parent);
+    }
   }
 
   GetAndUpdateStaleMenuArtifacts();
@@ -654,6 +719,9 @@ void BookmarkMenuDelegate::BookmarkNodeMoved(
     if (built_nodes_.contains(new_parent)) {
       AddBookmarkNode(moved_node.GetIfNonPermanentNode(), new_parent_menu,
                       new_index);
+    }
+    if (features::IsTabGroupMenuImprovementsEnabled()) {
+      UpdateOpenAllCommands(new_parent_menu, new_parent);
     }
   }
 
@@ -806,6 +874,9 @@ void BookmarkMenuDelegate::AddBookmarkNode(const bookmarks::BookmarkNode* node,
         SubmenuIndexOf(new_parent_menu, other_node_menu_separator_) + 1;
   }
 
+  // The menu may start with 'open all' and 'open all as tab group' items
+  // and we insert the |node| relative to these.
+  insertion_idx += GetOpenAllCommandsOffset(new_parent_menu);
   BuildNodeMenuItemAt(node, new_parent_menu, insertion_idx);
 }
 
@@ -836,6 +907,20 @@ void BookmarkMenuDelegate::DidRemoveBookmarks() {
 
   std::vector<raw_ref<MenuItemView>> updated_menus =
       GetAndUpdateStaleMenuArtifacts();
+
+  // Update "open all" commands. Only the root menu (menu_) can have these
+  // commands since they're only added to direct children of the bookmark bar.
+  if (menu_ && features::IsTabGroupMenuImprovementsEnabled()) {
+    const auto iter = menu_id_to_node_map_.find(menu_->GetCommand());
+    if (iter != menu_id_to_node_map_.end()) {
+      if (const BookmarkParentFolder* folder =
+              iter->second.GetIfBookmarkFolder()) {
+        UpdateOpenAllCommands(menu_, *folder);
+        updated_menus.emplace_back(*menu_);
+      }
+    }
+  }
+
   for (raw_ref<MenuItemView> updated_menu : updated_menus) {
     updated_menu->ChildrenChanged();
   }
@@ -844,6 +929,7 @@ void BookmarkMenuDelegate::DidRemoveBookmarks() {
 }
 
 void BookmarkMenuDelegate::OnContextMenuClosed() {
+  bookmark_context_menu_observation_.Reset();
   context_menu_.reset();
 }
 
@@ -968,12 +1054,34 @@ bool BookmarkMenuDelegate::ShouldCloseOnRemove(
           BookmarkParentFolder::OtherFolder()) == 1u;
   const bool is_child_of_bookmark_bar =
       node->parent()->type() == BookmarkNode::BOOKMARK_BAR;
+
+  // Fast-path for non-bookmark-bar nodes.
+  if (!is_child_of_bookmark_bar) {
+    return is_only_child_of_other_folder;
+  }
+
+  bool is_shown_from_bookmark_bar_overflow = false;
+  if (menu_) {
+    auto active_menu = menu_id_to_node_map_.find(menu_->GetCommand());
+    if (active_menu != menu_id_to_node_map_.end()) {
+      if (const BookmarkParentFolder* active_folder =
+              active_menu->second.GetIfBookmarkFolder();
+          active_folder &&
+          active_folder->as_permanent_folder() ==
+              BookmarkParentFolder::PermanentFolderType::kBookmarkBarNode) {
+        auto menu_start_idx = node_start_child_idx_map_.find(*active_folder);
+        is_shown_from_bookmark_bar_overflow =
+            menu_start_idx != node_start_child_idx_map_.end() &&
+            menu_start_idx->second > 0;
+      }
+    }
+  }
   // The 'other' bookmarks folder hides when it has no more items, so we need
   // to exit the menu when the last node is removed.
-  // If the parent is the bookmark bar, then the menu is showing for an item on
-  // the bookmark bar. When removing this item we need to close the menu (as
-  // there is no longer anything to anchor the menu to).
-  return is_only_child_of_other_folder || is_child_of_bookmark_bar;
+  // If the parent is the bookmark bar and we're not in the overflow menu, then
+  // the menu is anchored to an individual bookmark button. Removing it requires
+  // closing the menu because there is no longer a stable anchor.
+  return is_only_child_of_other_folder || !is_shown_from_bookmark_bar_overflow;
 }
 
 MenuItemView* BookmarkMenuDelegate::CreateMenu(
@@ -983,6 +1091,7 @@ MenuItemView* BookmarkMenuDelegate::CreateMenu(
   menu->SetCommand(GetAndIncrementNextMenuID());
   AddMenuToMaps(menu, BookmarkFolderOrURL(folder));
   node_start_child_idx_map_[folder] = start_child_index;
+
   BuildMenu(folder, start_child_index, menu);
   return menu;
 }
@@ -1089,6 +1198,14 @@ void BookmarkMenuDelegate::BuildMenu(const BookmarkParentFolder& folder,
   if (folder.as_permanent_folder() ==
       BookmarkParentFolder::PermanentFolderType::kOtherNode) {
     BuildOtherNodeMenuHeader(menu);
+  } else if (features::IsTabGroupMenuImprovementsEnabled()) {
+    const BookmarkNode* node = folder.as_non_permanent_folder();
+    if (node && node->parent() &&
+        node->parent()->type() == BookmarkNode::Type::BOOKMARK_BAR) {
+      if (parent_menu_item_ == nullptr) {
+        MaybeAppendOpenAllCommandItems(menu, folder);
+      }
+    }
   }
   const ui::ImageModel folder_icon = chrome::GetBookmarkFolderIcon(
       chrome::BookmarkFolderIconType::kNormal, ui::kColorMenuIcon);
@@ -1226,7 +1343,12 @@ MenuItemView* BookmarkMenuDelegate::UpdateOtherNodeSeparator() {
 }
 
 void BookmarkMenuDelegate::BuildOtherNodeMenuHeader(MenuItemView* menu) {
-  CHECK(!menu->HasSubmenu() || menu->GetSubmenu()->children().empty());
+  // This menu can be in an inconsistent state when dragging bookmarks, so
+  // enforce that it's empty before building its contents.
+  other_node_menu_separator_ = nullptr;
+  if (menu->HasSubmenu()) {
+    menu->RemoveAllMenuItems();
+  }
   ui::ImageModel bookmarks_side_panel_icon = ui::ImageModel::FromVectorIcon(
       kBookmarksSidePanelIcon, ui::kColorMenuIcon,
       ui::SimpleMenuModel::kDefaultIconSize);
@@ -1240,5 +1362,80 @@ void BookmarkMenuDelegate::BuildOtherNodeMenuHeader(MenuItemView* menu) {
   if (other_folder_children_count) {
     menu->AppendSeparator();
     other_node_menu_separator_ = menu->GetSubmenu()->children().back().get();
+  }
+}
+
+void BookmarkMenuDelegate::InsertOpenAllCommandItems(
+    views::MenuItemView* menu,
+    const BookmarkParentFolder& folder,
+    int open_count) {
+  CHECK_GT(open_count, 0);
+  size_t index = 0;
+  menu->AddMenuItemAt(index++, IDC_BOOKMARK_BAR_OPEN_ALL,
+                      l10n_util::GetPluralStringFUTF16(
+                          IDS_BOOKMARK_BAR_OPEN_ALL_COUNT, open_count),
+                      std::u16string(), std::u16string(), ui::ImageModel(),
+                      ui::ImageModel(), MenuItemView::Type::kNormal,
+                      ui::NORMAL_SEPARATOR);
+
+  menu->AddMenuItemAt(
+      index++, IDC_BOOKMARK_BAR_OPEN_ALL_NEW_TAB_GROUP,
+      l10n_util::GetPluralStringFUTF16(
+          IDS_BOOKMARK_BAR_OPEN_ALL_COUNT_NEW_TAB_GROUP, open_count),
+      std::u16string(), std::u16string(), ui::ImageModel(), ui::ImageModel(),
+      MenuItemView::Type::kNormal, ui::NORMAL_SEPARATOR);
+
+  menu_id_to_node_map_.insert_or_assign(IDC_BOOKMARK_BAR_OPEN_ALL,
+                                        BookmarkFolderOrURL(folder));
+  menu_id_to_node_map_.insert_or_assign(IDC_BOOKMARK_BAR_OPEN_ALL_NEW_TAB_GROUP,
+                                        BookmarkFolderOrURL(folder));
+
+  menu->AddSeparatorAt(index);
+  menu->GetSubmenu()->children()[index]->SetProperty(
+      views::kElementIdentifierKey, kOpenAllCommandSeperator);
+}
+
+void BookmarkMenuDelegate::MaybeAppendOpenAllCommandItems(
+    views::MenuItemView* menu,
+    const BookmarkParentFolder& folder) {
+  CHECK_EQ(GetSubmenuChildCount(menu), 0u);
+  const bookmarks::BookmarkNode* node =
+      GetBookmarkMergedSurfaceService()->GetUnderlyingNodes(folder)[0];
+  int count = bookmarks::OpenCount(node);
+
+  if (count > 0) {
+    InsertOpenAllCommandItems(menu, folder, count);
+  }
+}
+
+void BookmarkMenuDelegate::UpdateOpenAllCommands(
+    MenuItemView* menu,
+    const BookmarkParentFolder& folder) {
+  const bookmarks::BookmarkNode* node =
+      GetBookmarkMergedSurfaceService()->GetUnderlyingNodes(folder)[0];
+  int open_count = bookmarks::OpenCount(node);
+
+  if (GetOpenAllCommandsOffset(menu) > 0) {
+    std::vector<MenuItemView*> menu_items = menu->GetSubmenu()->GetMenuItems();
+    bool enable_items = open_count > 0;
+
+    // Update the first two items
+    if (enable_items) {
+      menu_items[0]->SetTitle(l10n_util::GetPluralStringFUTF16(
+          IDS_BOOKMARK_BAR_OPEN_ALL_COUNT, open_count));
+      menu_items[1]->SetTitle(l10n_util::GetPluralStringFUTF16(
+          IDS_BOOKMARK_BAR_OPEN_ALL_COUNT_NEW_TAB_GROUP, open_count));
+    }
+
+    menu_items[0]->SetEnabled(enable_items);
+    menu_items[1]->SetEnabled(enable_items);
+  } else if (open_count > 0 && parent_menu_item_ == nullptr) {
+    // "Open all" commands should be created for direct children of the
+    // bookmark bar, but not when embedded in the App menu.
+    const BookmarkNode* folder_node = folder.as_non_permanent_folder();
+    if (folder_node && folder_node->parent() &&
+        folder_node->parent()->type() == BookmarkNode::Type::BOOKMARK_BAR) {
+      InsertOpenAllCommandItems(menu, folder, open_count);
+    }
   }
 }

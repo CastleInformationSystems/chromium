@@ -7,6 +7,7 @@
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/media/router/chrome_media_router_factory.h"
@@ -23,12 +24,14 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
+#include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/global_media_controls/public/views/media_item_ui_list_view.h"
 #include "components/global_media_controls/public/views/media_item_ui_updated_view.h"
+#include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/live_caption/caption_util.h"
 #include "components/live_caption/pref_names.h"
 #include "components/media_router/browser/media_routes_observer.h"
@@ -130,11 +133,8 @@ class MediaDialogViewBrowserTest : public InProcessBrowserTest {
  public:
   MediaDialogViewBrowserTest() {
     feature_list_.InitWithFeatures(
-        {media::kGlobalMediaControls,
-         feature_engagement::kIPHLiveCaptionFeature,
-         media::kFeatureManagementLiveTranslateCrOS,
-         media::kLiveCaptionMultiLanguage, media::kLiveTranslate,
-         media::kGlobalMediaControlsUpdatedUI},
+        {feature_engagement::kIPHLiveCaptionFeature,
+         media::kFeatureManagementLiveTranslateCrOS, media::kLiveTranslate},
         {});
   }
 
@@ -182,14 +182,14 @@ class MediaDialogViewBrowserTest : public InProcessBrowserTest {
   }
 
   void OpenTestURL() {
-    GURL url = ui_test_utils::GetTestUrl(
+    GURL url = chrome_test_utils::GetTestUrl(
         base::FilePath(FILE_PATH_LITERAL("media/session")),
         base::FilePath(FILE_PATH_LITERAL("video-with-metadata.html")));
     ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   }
 
   void OpenDifferentMetadataURLInNewTab() {
-    GURL url = ui_test_utils::GetTestUrl(
+    GURL url = chrome_test_utils::GetTestUrl(
         base::FilePath(FILE_PATH_LITERAL("media/session")),
         base::FilePath(
             FILE_PATH_LITERAL("video-with-different-metadata.html")));
@@ -405,8 +405,8 @@ class MediaDialogViewBrowserTest : public InProcessBrowserTest {
   // Finds a global_media_controls::MediaItemUIUpdatedView by title.
   global_media_controls::MediaItemUIUpdatedView* GetViewByTitle(
       const std::u16string& title) {
-    for (const auto& item_pair : MediaDialogView::GetDialogViewForTesting()
-                                     ->GetUpdatedItemsForTesting()) {
+    for (const auto& item_pair :
+         MediaDialogView::GetDialogViewForTesting()->GetItemsForTesting()) {
       if (item_pair.second->GetTitleLabelForTesting()->GetText() == title) {
         return item_pair.second;
       }
@@ -1032,12 +1032,9 @@ class MediaDialogViewWithBackForwardCacheBrowserTest
         content::GetBasicBackForwardCacheFeatureForTesting({
 #if BUILDFLAG(IS_ANDROID)
             {features::kBackForwardCache,
-             {
-               { "process_binding_strength",
-                 "NORMAL" }
-             }},
+             { {"process_binding_strength", "NORMAL"} }},
 #endif
-            {features::kBackForwardCacheMediaSessionService, {{}}}}),
+        }),
         content::GetDefaultDisabledBackForwardCacheFeaturesForTesting());
   }
 

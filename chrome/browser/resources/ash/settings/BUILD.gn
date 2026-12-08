@@ -8,7 +8,7 @@ import("//ui/webui/resources/tools/generate_grd.gni")
 import("//ui/webui/webui_features.gni")
 import("./os_settings.gni")
 
-assert(is_chromeos_ash, "ChromeOS Settings is ChromeOS only")
+assert(is_chromeos, "ChromeOS Settings is ChromeOS only")
 
 nearby_share_tsc_dir =
     "$root_gen_dir/chrome/browser/resources/chromeos/nearby_share/shared/tsc"
@@ -60,8 +60,6 @@ build_webui("build") {
     "crostini_page/crostini_disk_resize_confirmation_dialog.ts",
     "crostini_page/crostini_disk_resize_dialog.ts",
     "crostini_page/crostini_export_import.ts",
-    "crostini_page/crostini_extra_containers.ts",
-    "crostini_page/crostini_extra_containers_create_dialog.ts",
     "crostini_page/crostini_import_confirmation_dialog.ts",
     "crostini_page/crostini_port_forwarding.ts",
     "crostini_page/crostini_port_forwarding_add_port_dialog.ts",
@@ -103,6 +101,7 @@ build_webui("build") {
     "device_page/per_device_touchpad_subsection.ts",
     "device_page/pointers.ts",
     "device_page/power.ts",
+    "device_page/power_optimized_charging_dialog.ts",
     "device_page/storage.ts",
     "device_page/storage_external.ts",
     "device_page/storage_external_entry.ts",
@@ -202,8 +201,6 @@ build_webui("build") {
     "os_about_page/channel_switcher_dialog.ts",
     "os_about_page/consumer_auto_update_toggle_dialog.ts",
     "os_about_page/detailed_build_info_subpage.ts",
-    "os_about_page/edit_hostname_dialog.ts",
-    "os_about_page/eol_offer_section.ts",
     "os_about_page/os_about_page.ts",
     "os_about_page/update_warning_dialog.ts",
     "os_apps_page/android_apps_subpage.ts",
@@ -335,7 +332,6 @@ build_webui("build") {
     "os_reset_page/os_powerwash_dialog_esim_item.ts",
     "os_reset_page/os_sanitize_dialog.ts",
     "os_reset_page/reset_settings_card.ts",
-    "os_search_page/google_assistant_subpage.ts",
     "os_search_page/magic_boost_review_terms_banner.ts",
     "os_search_page/search_and_assistant_settings_card.ts",
     "os_search_page/search_engine.ts",
@@ -361,7 +357,7 @@ build_webui("build") {
     "system_preferences_page/system_preferences_page.ts",
   ]
 
-  non_web_component_files = [
+  ts_files = [
     "assert_extras.ts",
     "common/app_management/actions.ts",
     "common/app_management/api_listener.ts",
@@ -430,8 +426,6 @@ build_webui("build") {
     "os_a11y_page/text_to_speech_subpage_browser_proxy.ts",
     "os_a11y_page/tts_voice_subpage_browser_proxy.ts",
     "os_about_page/about_page_browser_proxy.ts",
-    "os_about_page/device_name_browser_proxy.ts",
-    "os_about_page/device_name_util.ts",
     "os_apps_page/android_apps_browser_proxy.ts",
     "os_apps_page/app_management_page/plugin_vm_page/plugin_vm_browser_proxy.ts",
     "os_apps_page/app_management_page/privacy_hub_mixin.ts",
@@ -443,8 +437,9 @@ build_webui("build") {
     "os_bluetooth_page/settings_fast_pair_constants.ts",
     "os_files_page/google_drive_browser_proxy.ts",
     "os_files_page/one_drive_browser_proxy.ts",
+    "os_languages_page/input_method_prefs_consts.ts",
+    "os_languages_page/input_method_prefs_defaults.ts",
     "os_languages_page/input_method_settings.ts",
-    "os_languages_page/input_method_types.ts",
     "os_languages_page/input_method_util.ts",
     "os_languages_page/languages.ts",
     "os_languages_page/languages_browser_proxy.ts",
@@ -455,6 +450,7 @@ build_webui("build") {
     "os_people_page/account_manager_browser_proxy.ts",
     "os_people_page/fingerprint_browser_proxy.ts",
     "os_people_page/graduation/mojo_interface_provider.ts",
+    "os_people_page/lock_screen_subpage_constants.ts",
     "os_people_page/os_sync_browser_proxy.ts",
     "os_printing_page/cups_printer_dialog_util.ts",
     "os_printing_page/cups_printer_types.ts",
@@ -468,7 +464,6 @@ build_webui("build") {
     "os_privacy_page/privacy_hub_browser_proxy.ts",
     "os_privacy_page/privacy_hub_metrics_util.ts",
     "os_reset_page/os_reset_browser_proxy.ts",
-    "os_search_page/google_assistant_browser_proxy.ts",
     "os_search_page/magic_boost_browser_proxy.ts",
     "os_search_page/search_engines_browser_proxy.ts",
     "os_settings.ts",
@@ -485,7 +480,6 @@ build_webui("build") {
 
   icons_html_files = [
     "app_management_icons.html",
-    "icons.html",
     "os_a11y_page/facegaze_icons.html",
     "os_settings_icons.html",
   ]
@@ -553,7 +547,6 @@ build_webui("build") {
     "$root_gen_dir/chromeos/ash/components/drivefs/mojom/pinning_manager_types.mojom-webui.ts",
     "$root_gen_dir/chromeos/ash/services/ime/public/mojom/input_method_user_data.mojom-webui.ts",
     "$root_gen_dir/chromeos/ash/services/ime/public/mojom/user_data_japanese_dictionary.mojom-webui.ts",
-    "$root_gen_dir/chromeos/ash/services/ime/public/mojom/user_data_japanese_legacy_config.mojom-webui.ts",
     "$root_gen_dir/ui/events/ash/mojom/extended_fkeys_modifier.mojom-webui.ts",
     "$root_gen_dir/ui/events/ash/mojom/meta_key.mojom-webui.ts",
     "$root_gen_dir/ui/events/ash/mojom/modifier_key.mojom-webui.ts",
@@ -563,7 +556,6 @@ build_webui("build") {
   ]
   mojo_base_path = "mojom-webui"
 
-  ts_tsconfig_base = "tsconfig_base.json"
   ts_composite = true
   ts_definitions = ts_definition_files  # Defined in os_settings.gni
   ts_deps = [

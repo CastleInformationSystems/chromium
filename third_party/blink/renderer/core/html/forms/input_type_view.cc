@@ -49,8 +49,7 @@ void InputTypeView::Trace(Visitor* visitor) const {
   visitor->Trace(element_);
 }
 
-bool InputTypeView::SizeShouldIncludeDecoration(int,
-                                                int& preferred_size) const {
+bool InputTypeView::GetSizeWithDecoration(int, int& preferred_size) const {
   preferred_size = GetElement().size();
   return false;
 }
@@ -188,11 +187,12 @@ void InputTypeView::MinOrMaxAttributeChanged() {}
 
 void InputTypeView::StepAttributeChanged() {}
 
-ClickHandlingState* InputTypeView::WillDispatchClick() {
+ClickHandlingState* InputTypeView::LegacyPreActivationBehavior() {
   return nullptr;
 }
 
-void InputTypeView::DidDispatchClick(Event&, const ClickHandlingState&) {}
+void InputTypeView::RunInputActivationBehavior(Event&,
+                                               const ClickHandlingState&) {}
 
 void InputTypeView::UpdateView() {}
 

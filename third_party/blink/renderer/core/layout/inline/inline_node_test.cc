@@ -27,6 +27,7 @@
 #include "third_party/blink/renderer/core/svg_names.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/core/testing/mock_hyphenation.h"
+#include "third_party/blink/renderer/platform/fonts/shaping/ng_shape_cache.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/shape_result_spacing.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
@@ -50,7 +51,7 @@ class InlineNodeForTest : public InlineNode {
   bool IsNGShapeCacheAllowed(const String& text_content,
                              const Font* override_font,
                              const InlineItems& items,
-                             ShapeResultSpacing<String>& spacing) const {
+                             ShapeResultSpacing& spacing) const {
     return InlineNode::IsNGShapeCacheAllowed(text_content, override_font, items,
                                              spacing);
   }
@@ -176,7 +177,6 @@ class InlineNodeTest : public RenderingTest {
 
   Persistent<LayoutBlockFlow> layout_block_flow_;
   Persistent<LayoutObject> layout_object_;
-  FontCachePurgePreventer purge_preventer_;
 };
 
 #define TEST_ITEM_TYPE_OFFSET(item, type, start, end) \
@@ -233,15 +233,15 @@ TEST_F(InlineNodeTest, CollectInlinesFloat) {
             "</div>");
   InlineNodeForTest node = CreateInlineNode();
   node.CollectInlines();
-  EXPECT_EQ("abc\uFFFCghi\uFFFCmno", node.Text())
+  EXPECT_EQ("abcghimno", node.Text())
       << "floats are appeared as an object replacement character";
   InlineItems& items = node.Items();
   ASSERT_EQ(5u, items.size());
   TEST_ITEM_TYPE_OFFSET(items[0], kText, 0u, 3u);
-  TEST_ITEM_TYPE_OFFSET(items[1], kFloating, 3u, 4u);
-  TEST_ITEM_TYPE_OFFSET(items[2], kText, 4u, 7u);
-  TEST_ITEM_TYPE_OFFSET(items[3], kFloating, 7u, 8u);
-  TEST_ITEM_TYPE_OFFSET(items[4], kText, 8u, 11u);
+  TEST_ITEM_TYPE_OFFSET(items[1], kFloating, 3u, 3u);
+  TEST_ITEM_TYPE_OFFSET(items[2], kText, 3u, 6u);
+  TEST_ITEM_TYPE_OFFSET(items[3], kFloating, 6u, 6u);
+  TEST_ITEM_TYPE_OFFSET(items[4], kText, 6u, 9u);
 }
 
 TEST_F(InlineNodeTest, CollectInlinesInlineBlock) {
@@ -359,7 +359,7 @@ TEST_F(InlineNodeTest, CollectInlinesTextCombineBR) {
 TEST_F(InlineNodeTest, CollectInlinesTextCombineListItemMarker) {
   InsertStyleElement(
       "#t { text-combine-upright: all; writing-mode: vertical-rl; }");
-  SetupHtml("t", u"<li id=t>ab</li>");
+  SetupHtml("t", u"<ul><li id=t>ab</li></ul>");
   // LayoutListItem {LI}
   //   LayoutOutsideListMarker {::marker}
   //      LayoutTextCombine (anonymous)
@@ -369,10 +369,10 @@ TEST_F(InlineNodeTest, CollectInlinesTextCombineListItemMarker) {
   InlineNodeForTest node =
       CreateInlineNode(To<LayoutTextCombine>(layout_object_->SlowFirstChild()));
   node.CollectInlines();
-  EXPECT_EQ("\u2022", node.Text());
+  EXPECT_EQ("\u2022 ", node.Text());
   InlineItems& items = node.Items();
   ASSERT_EQ(1u, items.size());
-  TEST_ITEM_TYPE_OFFSET(items[0], kText, 0u, 1u);
+  TEST_ITEM_TYPE_OFFSET(items[0], kText, 0u, 2u);
   EXPECT_TRUE(items[0]->IsSymbolMarker());
 }
 
@@ -452,9 +452,9 @@ TEST_F(InlineNodeTest, SegmentSplit3To4) {
 TEST_F(InlineNodeTest, SegmentBidiOverride) {
   InlineNodeForTest node = CreateInlineNode();
   node.Append("Hello ", layout_object_);
-  node.Append(kRightToLeftOverrideCharacter);
+  node.Append(uchar::kRightToLeftOverride);
   node.Append("ABC", layout_object_);
-  node.Append(kPopDirectionalFormattingCharacter);
+  node.Append(uchar::kPopDirectionalFormatting);
   node.SegmentText();
   InlineItems& items = node.Items();
   ASSERT_EQ(4u, items.size());
@@ -467,13 +467,13 @@ TEST_F(InlineNodeTest, SegmentBidiOverride) {
 static InlineNodeForTest CreateBidiIsolateNode(InlineNodeForTest node,
                                                LayoutObject* layout_object) {
   node.Append("Hello ", layout_object);
-  node.Append(kRightToLeftIsolateCharacter);
+  node.Append(uchar::kRightToLeftIsolate);
   node.Append(u"\u05E2\u05D1\u05E8\u05D9\u05EA ", layout_object);
-  node.Append(kLeftToRightIsolateCharacter);
+  node.Append(uchar::kLeftToRightIsolate);
   node.Append("A", layout_object);
-  node.Append(kPopDirectionalIsolateCharacter);
+  node.Append(uchar::kPopDirectionalIsolate);
   node.Append(u"\u05E2\u05D1\u05E8\u05D9\u05EA", layout_object);
-  node.Append(kPopDirectionalIsolateCharacter);
+  node.Append(uchar::kPopDirectionalIsolate);
   node.Append(" World", layout_object);
   node.SegmentText();
   return node;
@@ -568,20 +568,20 @@ TEST_P(MinMaxTest, Data) {
   const MinMaxData& data = GetParam();
   LoadAhem();
   StringBuilder html;
-  html.AppendFormat(R"HTML("
+  UNSAFE_TODO(html.AppendFormat(R"HTML("
     <!DOCTYPE html>
     <style>
     #target { font: 10px Ahem;%s }
     %s
     </style>
     <div id="target")HTML",
-                    data.target_style, data.style);
+                                data.target_style, data.style));
   if (data.lang) {
-    html.AppendFormat(" lang='%s'", data.lang);
+    UNSAFE_TODO(html.AppendFormat(" lang='%s'", data.lang));
     LayoutLocale::SetHyphenationForTesting(AtomicString(data.lang),
                                            MockHyphenation::Create());
   }
-  html.AppendFormat(">%s</div>", data.content);
+  UNSAFE_TODO(html.AppendFormat(">%s</div>", data.content));
   SetupHtml("target", html.ToString());
   InlineNodeForTest node = CreateInlineNode();
   const MinMaxSizes actual_sizes = ComputeMinMaxSizes(node);
@@ -1182,7 +1182,7 @@ TEST_F(InlineNodeTest, RemoveInlineNodeDataIfBlockBecomesEmpty2) {
   SetupHtml("container", "<div id=container><b><i>foo</i></b></div>");
   ASSERT_TRUE(layout_block_flow_->GetInlineNodeData());
 
-  GetElementById("container")->setInnerHTML("");
+  GetElementById("container")->SetInnerHTMLWithoutTrustedTypes("");
   UpdateAllLifecyclePhasesForTest();
 
   EXPECT_FALSE(layout_block_flow_->GetInlineNodeData());
@@ -1288,9 +1288,7 @@ TEST_F(InlineNodeTest, PreservedNewlineWithRemovedBidiAndRelayout) {
             "<pre id=container>foo<span dir=rtl>\nbar</span></pre>");
   EXPECT_EQ(String(u"foo\u2067\u2069\n\u2067bar\u2069"), GetText());
 
-  GetDocument()
-      .QuerySelector(AtomicString("span"))
-      ->removeAttribute(html_names::kDirAttr);
+  QuerySelector("span")->removeAttribute(html_names::kDirAttr);
   UpdateAllLifecyclePhasesForTest();
 
   // The bidi control characters around '\n' should not preserve
@@ -1302,9 +1300,7 @@ TEST_F(InlineNodeTest, PreservedNewlineWithRemovedLtrDirAndRelayout) {
             "<pre id=container>foo<span dir=ltr>\nbar</span></pre>");
   EXPECT_EQ(String(u"foo\u2066\u2069\n\u2066bar\u2069"), GetText());
 
-  GetDocument()
-      .QuerySelector(AtomicString("span"))
-      ->removeAttribute(html_names::kDirAttr);
+  QuerySelector("span")->removeAttribute(html_names::kDirAttr);
   UpdateAllLifecyclePhasesForTest();
 
   // The bidi control characters around '\n' should not preserve
@@ -1329,9 +1325,7 @@ TEST_F(InlineNodeTest, CollapsibleSpaceFollowingBRWithNoWrapStyle) {
   SetupHtml("t", "<div id=t><span style=white-space:pre><br></span> </div>");
   EXPECT_EQ("\n", GetText());
 
-  GetDocument()
-      .QuerySelector(AtomicString("span"))
-      ->removeAttribute(html_names::kStyleAttr);
+  QuerySelector("span")->removeAttribute(html_names::kStyleAttr);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ("\n", GetText());
 }
@@ -1340,9 +1334,7 @@ TEST_F(InlineNodeTest, CollapsibleSpaceFollowingNewlineWithPreStyle) {
   SetupHtml("t", "<div id=t><span style=white-space:pre>\n</span> </div>");
   EXPECT_EQ("\n", GetText());
 
-  GetDocument()
-      .QuerySelector(AtomicString("span"))
-      ->removeAttribute(html_names::kStyleAttr);
+  QuerySelector("span")->removeAttribute(html_names::kStyleAttr);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ("", GetText());
 }
@@ -1484,7 +1476,7 @@ TEST_F(InlineNodeTest, ReusingWithCollapsed) {
             "</div>");
   GetElementById("remove")->remove();
   UpdateAllLifecyclePhasesForTest();
-  EXPECT_EQ(String(u"abc \uFFFCx"), GetText());
+  EXPECT_EQ(String(u"abc x"), GetText());
 }
 
 // https://crbug.com/109654
@@ -1730,54 +1722,7 @@ TEST_F(InlineNodeTest, FontFeaturesInitial) {
   EXPECT_FALSE(is_initial("no-kern"));
 }
 
-TEST_F(InlineNodeTest, ShapeCacheDisabled) {
-  ScopedLayoutNGShapeCacheForTest scoped_feature(false);
-
-  SetupHtml("t",
-            "<style>div { font-family: serif; }</style>"
-            "<div id=t>abc</div>");
-  InlineNodeForTest node = CreateInlineNode();
-  node.CollectInlines();
-  EXPECT_EQ("abc", node.Text());
-
-  const String& text_content(node.Text().c_str());
-  InlineItems& items = node.Items();
-  ShapeResultSpacing<String> spacing(text_content, node.IsSvgText());
-
-  EXPECT_FALSE(
-      node.IsNGShapeCacheAllowed(text_content, nullptr, items, spacing));
-}
-
-TEST_F(InlineNodeTest, ShapeCacheLongString) {
-  ScopedLayoutNGShapeCacheForTest scoped_feature(true);
-
-  for (const unsigned text_length :
-       {NGShapeCache::kMaxTextLengthOfEntries - 1,
-        NGShapeCache::kMaxTextLengthOfEntries,
-        NGShapeCache::kMaxTextLengthOfEntries + 1}) {
-    StringBuilder builder;
-    builder.Append("<div id=t>");
-    for (unsigned i = 0; i < text_length; ++i) {
-      builder.Append(static_cast<LChar>((i % 10) + '0'));
-    }
-    builder.Append("</div>");
-
-    SetupHtml("t", builder.ToString());
-    InlineNodeForTest node = CreateInlineNode();
-    node.CollectInlines();
-
-    const String& text_content(node.Text().c_str());
-    InlineItems& items = node.Items();
-    ShapeResultSpacing<String> spacing(text_content, node.IsSvgText());
-
-    EXPECT_EQ(node.IsNGShapeCacheAllowed(text_content, nullptr, items, spacing),
-              text_length <= NGShapeCache::kMaxTextLengthOfEntries);
-  }
-}
-
 TEST_F(InlineNodeTest, ShapeCacheMultiItems) {
-  ScopedLayoutNGShapeCacheForTest scoped_feature(true);
-
   SetupHtml("t", "<div id=t>abc<span>def</span>ghi</div>");
   InlineNodeForTest node = CreateInlineNode();
   node.CollectInlines();
@@ -1785,15 +1730,13 @@ TEST_F(InlineNodeTest, ShapeCacheMultiItems) {
   const String& text_content(node.Text().c_str());
   InlineItems& items = node.Items();
   EXPECT_EQ(5u, items.size());
-  ShapeResultSpacing<String> spacing(text_content, node.IsSvgText());
+  ShapeResultSpacing spacing(text_content, node.IsSvgText());
 
   EXPECT_FALSE(
       node.IsNGShapeCacheAllowed(text_content, nullptr, items, spacing));
 }
 
 TEST_F(InlineNodeTest, ShapeCacheSpacingRequired) {
-  ScopedLayoutNGShapeCacheForTest scoped_feature(true);
-
   SetupHtml("t",
             "<style>div { letter-spacing: 5px; }</style>"
             "<div id=t>abc</div>");
@@ -1802,10 +1745,19 @@ TEST_F(InlineNodeTest, ShapeCacheSpacingRequired) {
 
   const String& text_content(node.Text().c_str());
   InlineItems& items = node.Items();
-  ShapeResultSpacing<String> spacing(text_content, node.IsSvgText());
+  ShapeResultSpacing spacing(text_content, node.IsSvgText());
 
   EXPECT_FALSE(
       node.IsNGShapeCacheAllowed(text_content, nullptr, items, spacing));
+}
+
+// crbug.com/437612643
+TEST_F(InlineNodeTest, NestedRubyMinMaxCrash) {
+  SetBodyInnerHTML(R"HTML(<div style="display: inline-block;">foo
+<ruby><ruby><span style="display:inline-block">ib</span><rt>test</rt></ruby>
+<rt>test</rt></ruby>bar</div>)HTML");
+  UpdateAllLifecyclePhasesForTest();
+  // Pass if no crash in ComputeContentSize().
 }
 
 }  // namespace blink

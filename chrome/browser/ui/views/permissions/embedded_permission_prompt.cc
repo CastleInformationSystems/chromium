@@ -4,6 +4,8 @@
 
 #include "chrome/browser/ui/views/permissions/embedded_permission_prompt.h"
 
+#include <variant>
+
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/content_settings/chrome_content_settings_utils.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -21,6 +23,7 @@
 #include "chrome/common/pref_names.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/permissions/embedded_permission_prompt_flow_model.h"
 #include "components/permissions/permission_uma_util.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/color/color_id.h"
@@ -68,7 +71,7 @@ void EmbeddedPermissionPrompt::CloseCurrentViewAndMaybeShowNext(
         prompt_view = new EmbeddedPermissionPromptPreviouslyGrantedView(
             browser(), weak_factory_.GetWeakPtr());
       } else {
-        delegate()->FinalizeCurrentRequests();
+        FinalizePrompt();
         return;
       }
       break;
@@ -108,6 +111,14 @@ void EmbeddedPermissionPrompt::CloseCurrentViewAndMaybeShowNext(
   if (prompt_view) {
     prompt_view_tracker_.SetView(prompt_view);
     if (!content_scrim_widget_) {
+      scoped_ignore_input_events_ =
+          web_contents()->IgnoreInputEvents(std::nullopt);
+      // Creating the widget will display it. That's why we create it only if
+      // the tab can show modal UI.
+      tabs::TabInterface* tab =
+          tabs::TabInterface::GetFromContents(web_contents());
+      scoped_tab_modal_ui_ = tab->ShowModalUI();
+
       content_scrim_widget_ =
           EmbeddedPermissionPromptContentScrimView::CreateScrimWidget(
               weak_factory_.GetWeakPtr(),
@@ -163,12 +174,31 @@ EmbeddedPermissionPrompt::GetPromptPosition() const {
   return std::nullopt;
 }
 
+std::optional<gfx::Rect> EmbeddedPermissionPrompt::GetViewBoundsInScreen()
+    const {
+  if (prompt_view_tracker_.view()) {
+    // This is a modal prompt, the view bounds will cover the whole content
+    // view.
+    return web_contents()->GetContainerBounds();
+  }
+  return std::nullopt;
+}
+
 void EmbeddedPermissionPrompt::Allow() {
   prompt_model_->PrecalculateVariantsForMetrics();
   prompt_model_->RecordPermissionActionUKM(
       permissions::ElementAnchoredBubbleAction::kGranted);
+
+  // GEOLOCATION_WITH_OPTIONS is currently not supported on desktop.
+  //
+  // TODO(crbug.com/430494523): Plumb through the selected PromptOptions once it
+  // is.
+  CHECK_NE(delegate()->Requests()[0]->GetContentSettingsType(),
+           ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
+
   prompt_model_->SetDelegateAction(
-      permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::kAllow);
+      permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::kAllow,
+      /*prompt_options=*/std::monostate());
   CloseCurrentViewAndMaybeShowNext(/*first_prompt=*/false);
 }
 
@@ -176,23 +206,40 @@ void EmbeddedPermissionPrompt::AllowThisTime() {
   prompt_model_->PrecalculateVariantsForMetrics();
   prompt_model_->RecordPermissionActionUKM(
       permissions::ElementAnchoredBubbleAction::kGrantedOnce);
+
+  // GEOLOCATION_WITH_OPTIONS is currently not supported on desktop.
+  //
+  // TODO(crbug.com/430494523): Plumb through the selected PromptOptions once it
+  // is.
+  CHECK_NE(delegate()->Requests()[0]->GetContentSettingsType(),
+           ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
+
   prompt_model_->SetDelegateAction(
       permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::
-          kAllowThisTime);
+          kAllowThisTime,
+      /*prompt_options=*/std::monostate());
   CloseCurrentViewAndMaybeShowNext(/*first_prompt=*/false);
 }
 
 void EmbeddedPermissionPrompt::Dismiss() {
   prompt_model_->PrecalculateVariantsForMetrics();
   permissions::PermissionUmaUtil::RecordElementAnchoredBubbleDismiss(
-      delegate()->Requests(), permissions::DismissedReason::DISMISSED_X_BUTTON);
+      delegate()->Requests(), permissions::DismissedReason::kDismissedXButton);
   prompt_model_->RecordOsMetrics(
-      permissions::OsScreenAction::DISMISSED_X_BUTTON);
+      permissions::OsScreenAction::kDismissedXButton);
   prompt_model_->RecordPermissionActionUKM(
       permissions::ElementAnchoredBubbleAction::kDismissedXButton);
 
+  // GEOLOCATION_WITH_OPTIONS is currently not supported on desktop.
+  //
+  // TODO(crbug.com/430494523): Plumb through the selected PromptOptions once it
+  // is.
+  CHECK_NE(delegate()->Requests()[0]->GetContentSettingsType(),
+           ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
+
   prompt_model_->SetDelegateAction(
-      permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::kDismiss);
+      permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::kDismiss,
+      /*prompt_options=*/std::monostate());
   FinalizePrompt();
 }
 
@@ -200,8 +247,16 @@ void EmbeddedPermissionPrompt::Acknowledge() {
   prompt_model_->RecordPermissionActionUKM(
       permissions::ElementAnchoredBubbleAction::kOk);
 
+  // GEOLOCATION_WITH_OPTIONS is currently not supported on desktop.
+  //
+  // TODO(crbug.com/430494523): Plumb through the selected PromptOptions once it
+  // is.
+  CHECK_NE(delegate()->Requests()[0]->GetContentSettingsType(),
+           ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
+
   prompt_model_->SetDelegateAction(
-      permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::kDismiss);
+      permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::kDismiss,
+      /*prompt_options=*/std::monostate());
   FinalizePrompt();
 }
 
@@ -210,23 +265,47 @@ void EmbeddedPermissionPrompt::StopAllowing() {
   prompt_model_->RecordPermissionActionUKM(
       permissions::ElementAnchoredBubbleAction::kDenied);
 
+  // GEOLOCATION_WITH_OPTIONS is currently not supported on desktop.
+  //
+  // TODO(crbug.com/430494523): Plumb through the selected PromptOptions once it
+  // is.
+  CHECK_NE(delegate()->Requests()[0]->GetContentSettingsType(),
+           ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
+
   prompt_model_->SetDelegateAction(
-      permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::kDeny);
+      permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::kDeny,
+      /*prompt_options=*/std::monostate());
   FinalizePrompt();
 }
 
 void EmbeddedPermissionPrompt::ShowSystemSettings() {
   const auto& requests = delegate()->Requests();
   CHECK_GT(requests.size(), 0U);
-  // TODO(crbug.com/40275129) Chrome always shows the first permission in a
-  // group, as it is not possible to open multiple System Setting pages. Figure
-  // out a better way to handle this scenario.
-  prompt_model_->RecordOsMetrics(permissions::OsScreenAction::SYSTEM_SETTINGS);
+
+  prompt_model_->RecordOsMetrics(permissions::OsScreenAction::kSystemSettings);
   prompt_model_->RecordPermissionActionUKM(
       permissions::ElementAnchoredBubbleAction::kSystemSettings);
-  system_permission_settings::OpenSystemSettings(
-      delegate()->GetAssociatedWebContents(),
-      Requests()[0]->GetContentSettingsType());
+  for (const auto& request : requests) {
+    if (system_permission_settings::IsDenied(
+            request->GetContentSettingsType())) {
+      system_permission_settings::OpenSystemSettings(
+          delegate()->GetAssociatedWebContents(),
+          request->GetContentSettingsType());
+      return;
+    }
+  }
+
+  // Since we don't observe system level permission status changes, there is a
+  // possibility that all permission settings have been granted at this point.
+  SystemPermissionsNoLongerDenied();
+}
+
+void EmbeddedPermissionPrompt::SystemPermissionsNoLongerDenied() {
+  CHECK(prompt_model_->prompt_variant() ==
+        permissions::EmbeddedPermissionPromptFlowModel::Variant::
+            kOsSystemSettings);
+  prompt_model_->PrecalculateVariantsForMetrics();
+  CloseCurrentViewAndMaybeShowNext(/*first_prompt=*/false);
 }
 
 base::WeakPtr<permissions::PermissionPrompt::Delegate>
@@ -234,21 +313,30 @@ EmbeddedPermissionPrompt::GetPermissionPromptDelegate() const {
   return delegate_->GetWeakPtr();
 }
 
-const std::vector<raw_ptr<permissions::PermissionRequest, VectorExperimental>>&
+const std::vector<base::WeakPtr<permissions::PermissionRequest>>&
 EmbeddedPermissionPrompt::Requests() const {
   return prompt_model_->requests();
 }
 
 void EmbeddedPermissionPrompt::DismissScrim() {
   permissions::PermissionUmaUtil::RecordElementAnchoredBubbleDismiss(
-      delegate()->Requests(), permissions::DismissedReason::DISMISSED_SCRIM);
-  prompt_model_->RecordOsMetrics(permissions::OsScreenAction::DISMISSED_SCRIM);
+      delegate()->Requests(), permissions::DismissedReason::kDismissedScrim);
+  prompt_model_->RecordOsMetrics(permissions::OsScreenAction::kDismissedScrim);
   prompt_model_->RecordPermissionActionUKM(
       permissions::ElementAnchoredBubbleAction::kDismissedScrim);
 
   prompt_model_->PrecalculateVariantsForMetrics();
+
+  // GEOLOCATION_WITH_OPTIONS is currently not supported on desktop.
+  //
+  // TODO(crbug.com/430494523): Plumb through the selected PromptOptions once it
+  // is.
+  CHECK_NE(delegate()->Requests()[0]->GetContentSettingsType(),
+           ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
+
   prompt_model_->SetDelegateAction(
-      permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::kDismiss);
+      permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::kDismiss,
+      /*prompt_options=*/std::monostate());
   FinalizePrompt();
 }
 
@@ -278,6 +366,12 @@ void EmbeddedPermissionPrompt::OnRequestSystemPermissionResponse(
   bool permission_determined =
       !system_permission_settings::CanPrompt(request_type);
 
+  // Note, system permission determination is not guaranteed. We just exit and
+  // take no action
+  if (!permission_determined) {
+    return;
+  }
+
   // `other_permission_determined` is left with true in non-grouped scenario,
   // which would make the final logic fully rely on `permission_determined`.
   auto other_permission_determined = true;
@@ -286,33 +380,29 @@ void EmbeddedPermissionPrompt::OnRequestSystemPermissionResponse(
         !system_permission_settings::CanPrompt(other_request_type);
   }
 
-  if (permission_determined) {
 #if BUILDFLAG(IS_MAC)
-    system_permission_settings::SystemPermission permission;
-
-    if (request_type == ContentSettingsType::MEDIASTREAM_MIC) {
-      permission =
-          system_permission_settings::CheckSystemAudioCapturePermission();
-    }
-    if (request_type == ContentSettingsType::MEDIASTREAM_CAMERA) {
-      permission =
-          system_permission_settings::CheckSystemVideoCapturePermission();
-    }
+  if (request_type == ContentSettingsType::MEDIASTREAM_MIC ||
+      request_type == ContentSettingsType::MEDIASTREAM_CAMERA) {
+    system_permission_settings::SystemPermission permission =
+        request_type == ContentSettingsType::MEDIASTREAM_MIC
+            ? system_permission_settings::CheckSystemAudioCapturePermission()
+            : system_permission_settings::CheckSystemVideoCapturePermission();
 
     switch (permission) {
       case system_permission_settings::SystemPermission::kRestricted:
         break;
       case system_permission_settings::SystemPermission::kDenied:
         prompt_model_->RecordOsMetrics(
-            permissions::OsScreenAction::OS_PROMPT_DENIED);
+            permissions::OsScreenAction::kOsPromptDenied);
         break;
       case system_permission_settings::SystemPermission::kAllowed:
         prompt_model_->RecordOsMetrics(
-            permissions::OsScreenAction::OS_PROMPT_ALLOWED);
+            permissions::OsScreenAction::kOsPromptAllowed);
         break;
       case system_permission_settings::SystemPermission::kNotDetermined:
         NOTREACHED();
     }
+  }
 #endif  // BUILDFLAG(IS_MAC)
 
     // Do not finalize request until all the necessary system permissions are
@@ -320,9 +410,6 @@ void EmbeddedPermissionPrompt::OnRequestSystemPermissionResponse(
     if (other_permission_determined) {
       FinalizePrompt();
     }
-  } else {
-    NOTREACHED();
-  }
 }
 
 void EmbeddedPermissionPrompt::CloseView() {
@@ -341,18 +428,26 @@ void EmbeddedPermissionPrompt::CloseViewAndScrim() {
   if (content_scrim_widget_) {
     content_scrim_widget_->Close();
     content_scrim_widget_ = nullptr;
+    scoped_ignore_input_events_.reset();
   }
+
+  scoped_tab_modal_ui_.reset();
 }
 
 void EmbeddedPermissionPrompt::FinalizePrompt() {
   CloseViewAndScrim();
+
+  if (web_contents()) {
+    web_contents()->Focus();
+  }
 
   // If by this point we've not sent an action to the delegate, send a dismiss
   // action.
   if (!prompt_model_->HasDelegateActionSet()) {
     prompt_model_->SetDelegateAction(
         permissions::EmbeddedPermissionPromptFlowModel::DelegateAction::
-            kDismiss);
+            kDismiss,
+        /*prompt_options=*/std::monostate());
   }
   delegate_->FinalizeCurrentRequests();
 }

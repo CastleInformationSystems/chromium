@@ -29,31 +29,36 @@
 
 #include "third_party/blink/renderer/core/css/media_query_evaluator.h"
 
+#include "base/functional/function_ref.h"
+#include "base/notreached.h"
 #include "third_party/blink/public/common/css/forced_colors.h"
 #include "third_party/blink/public/common/css/navigation_controls.h"
 #include "third_party/blink/public/common/css/scripting.h"
-#include "third_party/blink/public/common/privacy_budget/identifiability_metric_builder.h"
-#include "third_party/blink/public/common/privacy_budget/identifiability_study_settings.h"
-#include "third_party/blink/public/common/privacy_budget/identifiable_surface.h"
 #include "third_party/blink/public/mojom/device_posture/device_posture_provider.mojom-blink.h"
-#include "third_party/blink/public/mojom/manifest/display_mode.mojom-shared.h"
+#include "third_party/blink/public/mojom/manifest/display_mode.mojom-blink.h"
 #include "third_party/blink/public/mojom/webpreferences/web_preferences.mojom-blink.h"
+#include "third_party/blink/renderer/core/css/auto_registration.h"
 #include "third_party/blink/renderer/core/css/css_container_values.h"
 #include "third_party/blink/renderer/core/css/css_primitive_value.h"
 #include "third_party/blink/renderer/core/css/css_resolution_units.h"
 #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
 #include "third_party/blink/renderer/core/css/css_unparsed_declaration_value.h"
-#include "third_party/blink/renderer/core/css/media_eval_utils.h"
+#include "third_party/blink/renderer/core/css/css_variable_data.h"
 #include "third_party/blink/renderer/core/css/media_feature_names.h"
 #include "third_party/blink/renderer/core/css/media_features.h"
 #include "third_party/blink/renderer/core/css/media_list.h"
 #include "third_party/blink/renderer/core/css/media_query.h"
+#include "third_party/blink/renderer/core/css/media_query_exp.h"
 #include "third_party/blink/renderer/core/css/media_values.h"
 #include "third_party/blink/renderer/core/css/media_values_dynamic.h"
+#include "third_party/blink/renderer/core/css/parser/css_parser_context.h"
 #include "third_party/blink/renderer/core/css/parser/css_tokenizer.h"
 #include "third_party/blink/renderer/core/css/parser/css_variable_parser.h"
 #include "third_party/blink/renderer/core/css/properties/longhands/custom_property.h"
+#include "third_party/blink/renderer/core/css/resolver/cascade_resolver.h"
 #include "third_party/blink/renderer/core/css/resolver/media_query_result.h"
+#include "third_party/blink/renderer/core/css/resolver/style_builder_converter.h"
+#include "third_party/blink/renderer/core/css/resolver/style_cascade.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/css_value_keywords.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -73,25 +78,14 @@ namespace blink {
 
 namespace {
 
-template <class T>
-void MaybeRecordMediaFeatureValue(
-    const MediaValues& media_values,
-    const IdentifiableSurface::MediaFeatureName feature_name,
-    T value) {
-  Document* document = nullptr;
-  if ((document = media_values.GetDocument()) &&
-      (IdentifiabilityStudySettings::Get()->ShouldSampleType(
-          IdentifiableSurface::Type::kMediaFeature)) &&
-      !document->WasMediaFeatureEvaluated(static_cast<int>(feature_name))) {
-    IdentifiableSurface surface = IdentifiableSurface::FromTypeAndToken(
-        IdentifiableSurface::Type::kMediaFeature,
-        IdentifiableToken(feature_name));
-
-    IdentifiabilityMetricBuilder(document->UkmSourceID())
-        .Add(surface, IdentifiableToken(value))
-        .Record(document->UkmRecorder());
-    document->SetMediaFeatureEvaluated(static_cast<int>(feature_name));
-  }
+// Supported types: <number> | <percentage> | <length> | <angle> | <time> |
+// <resolution>
+bool TypesMatch(const CSSNumericLiteralValue& a,
+                const CSSNumericLiteralValue& b) {
+  return (a.IsNumber() && b.IsNumber()) ||
+         (a.IsPercentage() && b.IsPercentage()) ||
+         (a.IsLength() && b.IsLength()) || (a.IsAngle() && b.IsAngle()) ||
+         (a.IsTime() && b.IsTime()) || (a.IsResolution() && b.IsResolution());
 }
 
 }  // namespace
@@ -121,6 +115,13 @@ void MediaQueryEvaluator::Trace(Visitor* visitor) const {
   visitor->Trace(media_values_);
 }
 
+const Document* MediaQueryEvaluator::GetDocument() const {
+  if (!media_values_) {
+    return nullptr;
+  }
+  return media_values_->GetDocument();
+}
+
 const String MediaQueryEvaluator::MediaType() const {
   // If a static mediaType was given by the constructor, we use it here.
   if (!media_type_.empty()) {
@@ -136,8 +137,8 @@ const String MediaQueryEvaluator::MediaType() const {
 bool MediaQueryEvaluator::MediaTypeMatch(
     const String& media_type_to_match) const {
   return media_type_to_match.empty() ||
-         EqualIgnoringASCIICase(media_type_to_match, media_type_names::kAll) ||
-         EqualIgnoringASCIICase(media_type_to_match, MediaType());
+         EqualIgnoringAsciiCase(media_type_to_match, media_type_names::kAll) ||
+         EqualIgnoringAsciiCase(media_type_to_match, MediaType());
 }
 
 static bool ApplyRestrictor(MediaQuery::RestrictorType r, KleeneValue value) {
@@ -186,17 +187,36 @@ bool MediaQueryEvaluator::Eval(const MediaQuerySet& query_set,
   return result;
 }
 
-KleeneValue MediaQueryEvaluator::Eval(const MediaQueryExpNode& node) const {
+KleeneValue MediaQueryEvaluator::Eval(const ConditionalExpNode& node) const {
   return Eval(node, nullptr /* result_flags */);
 }
 
 KleeneValue MediaQueryEvaluator::Eval(
-    const MediaQueryExpNode& node,
+    const ConditionalExpNode& node,
     MediaQueryResultFlags* result_flags) const {
-  return MediaEval(
-      node, [this, result_flags](const MediaQueryFeatureExpNode& feature) {
-        return EvalFeature(feature, result_flags);
-      });
+  class Handler : public ConditionalExpNodeVisitor {
+   public:
+    using EvaluateMediaFunc =
+        base::FunctionRef<KleeneValue(const MediaQueryFeatureExpNode&)>;
+
+    explicit Handler(EvaluateMediaFunc evaluate_media_func)
+        : evaluate_media_func_(evaluate_media_func) {}
+
+    KleeneValue EvaluateMediaQueryFeatureExpNode(
+        const MediaQueryFeatureExpNode& feature) override {
+      return evaluate_media_func_(feature);
+    }
+
+   private:
+    EvaluateMediaFunc evaluate_media_func_;
+  };
+
+  auto callback = [&](const MediaQueryFeatureExpNode& feature) {
+    return EvalFeature(feature, result_flags);
+  };
+
+  Handler evaluation_context(callback);
+  return node.Evaluate(evaluation_context);
 }
 
 bool MediaQueryEvaluator::DidResultsChange(
@@ -306,12 +326,9 @@ static bool ColorMediaFeatureEval(const MediaQueryExpValue& value,
                                   const MediaValues& media_values) {
   float number;
   int bits_per_component = media_values.ColorBitsPerComponent();
-  MaybeRecordMediaFeatureValue(media_values,
-                               IdentifiableSurface::MediaFeatureName::kColor,
-                               bits_per_component);
   if (value.IsValid()) {
     return NumberValue(value, number, media_values) &&
-           CompareValue(bits_per_component, static_cast<int>(number), op);
+           CompareValue(bits_per_component, ClampTo<int>(number), op);
   }
 
   return bits_per_component != 0;
@@ -331,7 +348,7 @@ static bool ColorIndexMediaFeatureEval(const MediaQueryExpValue& value,
   // value is zero.
   float number;
   return NumberValue(value, number, media_values) &&
-         CompareValue(0, static_cast<int>(number), op);
+         CompareValue(0, ClampTo<int>(number), op);
 }
 
 static bool MonochromeMediaFeatureEval(const MediaQueryExpValue& value,
@@ -339,12 +356,9 @@ static bool MonochromeMediaFeatureEval(const MediaQueryExpValue& value,
                                        const MediaValues& media_values) {
   float number;
   int bits_per_component = media_values.MonochromeBitsPerComponent();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kMonochrome,
-      bits_per_component);
   if (value.IsValid()) {
     return NumberValue(value, number, media_values) &&
-           CompareValue(bits_per_component, static_cast<int>(number), op);
+           CompareValue(bits_per_component, ClampTo<int>(number), op);
   }
   return bits_per_component != 0;
 }
@@ -366,28 +380,28 @@ static bool DisplayModeMediaFeatureEval(const MediaQueryExpValue& value,
     return false;
   }
 
-  blink::mojom::DisplayMode mode = media_values.DisplayMode();
-
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kDisplayMode, mode);
+  mojom::blink::DisplayMode mode = media_values.DisplayMode();
 
   switch (value.Id()) {
     case CSSValueID::kFullscreen:
-      return mode == blink::mojom::DisplayMode::kFullscreen;
+      return mode == mojom::blink::DisplayMode::kFullscreen;
     case CSSValueID::kStandalone:
-      return mode == blink::mojom::DisplayMode::kStandalone;
+      return mode == mojom::blink::DisplayMode::kStandalone;
     case CSSValueID::kMinimalUi:
-      return mode == blink::mojom::DisplayMode::kMinimalUi;
+      return mode == mojom::blink::DisplayMode::kMinimalUi;
     case CSSValueID::kBrowser:
-      return mode == blink::mojom::DisplayMode::kBrowser;
+      return mode == mojom::blink::DisplayMode::kBrowser;
     case CSSValueID::kWindowControlsOverlay:
-      return mode == blink::mojom::DisplayMode::kWindowControlsOverlay;
+      return mode == mojom::blink::DisplayMode::kWindowControlsOverlay;
+    // TODO(crbug.com/466441366): Stop accepting "borderless".
     case CSSValueID::kBorderless:
-      return mode == blink::mojom::DisplayMode::kBorderless;
+      return mode == mojom::blink::DisplayMode::kUnframed;
     case CSSValueID::kTabbed:
-      return mode == blink::mojom::DisplayMode::kTabbed;
+      return mode == mojom::blink::DisplayMode::kTabbed;
     case CSSValueID::kPictureInPicture:
-      return mode == blink::mojom::DisplayMode::kPictureInPicture;
+      return mode == mojom::blink::DisplayMode::kPictureInPicture;
+    case CSSValueID::kUnframed:
+      return mode == mojom::blink::DisplayMode::kUnframed;
     default:
       NOTREACHED();
   }
@@ -408,9 +422,6 @@ static bool DisplayStateMediaFeatureEval(const MediaQueryExpValue& value,
   }
 
   ui::mojom::blink::WindowShowState state = media_values.WindowShowState();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kDisplayState,
-      state);
 
   switch (value.Id()) {
     case CSSValueID::kFullscreen:
@@ -442,9 +453,6 @@ static bool ResizableMediaFeatureEval(const MediaQueryExpValue& value,
   }
 
   bool resizable = media_values.Resizable();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kResizable,
-      resizable);
 
   return (resizable && value.Id() == CSSValueID::kTrue) ||
          (!resizable && value.Id() == CSSValueID::kFalse);
@@ -453,20 +461,14 @@ static bool ResizableMediaFeatureEval(const MediaQueryExpValue& value,
 static bool OrientationMediaFeatureEval(const MediaQueryExpValue& value,
                                         MediaQueryOperator,
                                         const MediaValues& media_values) {
-  int width = *media_values.Width();
-  int height = *media_values.Height();
+  double width = *media_values.Width();
+  double height = *media_values.Height();
 
   if (value.IsId()) {
     if (width > height) {  // Square viewport is portrait.
-      MaybeRecordMediaFeatureValue(
-          media_values, IdentifiableSurface::MediaFeatureName::kOrientation,
-          CSSValueID::kLandscape);
       return CSSValueID::kLandscape == value.Id();
     }
 
-    MaybeRecordMediaFeatureValue(
-        media_values, IdentifiableSurface::MediaFeatureName::kOrientation,
-        CSSValueID::kPortrait);
     return CSSValueID::kPortrait == value.Id();
   }
 
@@ -477,13 +479,6 @@ static bool OrientationMediaFeatureEval(const MediaQueryExpValue& value,
 static bool AspectRatioMediaFeatureEval(const MediaQueryExpValue& value,
                                         MediaQueryOperator op,
                                         const MediaValues& media_values) {
-  double aspect_ratio =
-      std::max(*media_values.Width(), *media_values.Height()) /
-      std::min(*media_values.Width(), *media_values.Height());
-  MaybeRecordMediaFeatureValue(
-      media_values,
-      IdentifiableSurface::MediaFeatureName::kAspectRatioNormalized,
-      aspect_ratio);
   if (value.IsValid()) {
     return CompareAspectRatioValue(value, *media_values.Width(),
                                    *media_values.Height(), op, media_values);
@@ -520,15 +515,9 @@ static bool DynamicRangeMediaFeatureEval(const MediaQueryExpValue& value,
 
   switch (value.Id()) {
     case CSSValueID::kStandard:
-      MaybeRecordMediaFeatureValue(
-          media_values, IdentifiableSurface::MediaFeatureName::kDynamicRange,
-          CSSValueID::kStandard);
       return true;
 
     case CSSValueID::kHigh:
-      MaybeRecordMediaFeatureValue(
-          media_values, IdentifiableSurface::MediaFeatureName::kDynamicRange,
-          media_values.DeviceSupportsHDR());
       return media_values.DeviceSupportsHDR();
 
     default:
@@ -556,20 +545,16 @@ static bool EvalResolution(const MediaQueryExpValue& value,
   // this method only got called if this media type matches the one defined
   // in the query. Thus, if if the document's media type is "print", the
   // media type of the query will either be "print" or "all".
-  if (EqualIgnoringASCIICase(media_values.MediaType(),
+  if (EqualIgnoringAsciiCase(media_values.MediaType(),
                              media_type_names::kScreen)) {
     actual_resolution = ClampTo<float>(media_values.DevicePixelRatio());
-  } else if (EqualIgnoringASCIICase(media_values.MediaType(),
+  } else if (EqualIgnoringAsciiCase(media_values.MediaType(),
                                     media_type_names::kPrint)) {
     // The resolution of images while printing should not depend on the DPI
     // of the screen. Until we support proper ways of querying this info
     // we use 300px which is considered minimum for current printers.
     actual_resolution = 300 / kCssPixelsPerInch;
   }
-
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kResolution,
-      actual_resolution);
 
   if (!value.IsValid()) {
     return !!actual_resolution;
@@ -624,7 +609,7 @@ static bool GridMediaFeatureEval(const MediaQueryExpValue& value,
   // assume we have bitmap device
   float number;
   if (value.IsValid() && NumberValue(value, number, media_values)) {
-    return CompareValue(static_cast<int>(number), 0, op);
+    return CompareValue(ClampTo<int>(number), 0, op);
   }
   return false;
 }
@@ -923,9 +908,6 @@ static bool Transform3dMediaFeatureEval(const MediaQueryExpValue& value,
   int have3d_rendering;
 
   bool three_d_enabled = media_values.ThreeDEnabled();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kTransform3d,
-      three_d_enabled);
 
   return_value_if_no_parameter = three_d_enabled;
   have3d_rendering = three_d_enabled ? 1 : 0;
@@ -933,7 +915,7 @@ static bool Transform3dMediaFeatureEval(const MediaQueryExpValue& value,
   if (value.IsValid()) {
     float number;
     return NumberValue(value, number, media_values) &&
-           CompareValue(have3d_rendering, static_cast<int>(number), op);
+           CompareValue(have3d_rendering, ClampTo<int>(number), op);
   }
   return return_value_if_no_parameter;
 }
@@ -942,8 +924,6 @@ static bool HoverMediaFeatureEval(const MediaQueryExpValue& value,
                                   MediaQueryOperator,
                                   const MediaValues& media_values) {
   HoverType hover = media_values.PrimaryHoverType();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kHover, hover);
 
   if (!value.IsValid()) {
     return hover != HoverType::kHoverNone;
@@ -962,9 +942,6 @@ static bool AnyHoverMediaFeatureEval(const MediaQueryExpValue& value,
                                      MediaQueryOperator,
                                      const MediaValues& media_values) {
   int available_hover_types = media_values.AvailableHoverTypes();
-  MaybeRecordMediaFeatureValue(media_values,
-                               IdentifiableSurface::MediaFeatureName::kAnyHover,
-                               available_hover_types);
 
   if (!value.IsValid()) {
     return available_hover_types & ~static_cast<int>(HoverType::kHoverNone);
@@ -998,8 +975,6 @@ static bool PointerMediaFeatureEval(const MediaQueryExpValue& value,
                                     MediaQueryOperator,
                                     const MediaValues& media_values) {
   PointerType pointer = media_values.PrimaryPointerType();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kPointer, pointer);
 
   if (!value.IsValid()) {
     return pointer != PointerType::kPointerNone;
@@ -1024,11 +999,6 @@ static bool PrefersReducedMotionMediaFeatureEval(
   UseCounter::Count(media_values.GetDocument(),
                     WebFeature::kPrefersReducedMotionMediaFeature);
 
-  MaybeRecordMediaFeatureValue(
-      media_values,
-      IdentifiableSurface::MediaFeatureName::kPrefersReducedMotion,
-      media_values.PrefersReducedMotion());
-
   // If the value is not valid, this was passed without an argument. In that
   // case, it implicitly resolves to 'reduce'.
   if (!value.IsValid()) {
@@ -1049,9 +1019,6 @@ static bool PrefersReducedDataMediaFeatureEval(
     const MediaValues& media_values) {
   UseCounter::Count(media_values.GetDocument(),
                     WebFeature::kPrefersReducedDataMediaFeature);
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kPrefersReducedData,
-      media_values.PrefersReducedData());
 
   if (!value.IsValid()) {
     return media_values.PrefersReducedData();
@@ -1071,10 +1038,6 @@ static bool PrefersReducedTransparencyMediaFeatureEval(
     const MediaValues& media_values) {
   UseCounter::Count(media_values.GetDocument(),
                     WebFeature::kPrefersReducedTransparencyMediaFeature);
-  MaybeRecordMediaFeatureValue(
-      media_values,
-      IdentifiableSurface::MediaFeatureName::kPrefersReducedTransparency,
-      media_values.PrefersReducedTransparency());
 
   if (!value.IsValid()) {
     return media_values.PrefersReducedTransparency();
@@ -1092,9 +1055,6 @@ static bool AnyPointerMediaFeatureEval(const MediaQueryExpValue& value,
                                        MediaQueryOperator,
                                        const MediaValues& media_values) {
   int available_pointers = media_values.AvailablePointerTypes();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kAnyPointer,
-      available_pointers);
 
   if (!value.IsValid()) {
     return available_pointers & ~static_cast<int>(PointerType::kPointerNone);
@@ -1121,12 +1081,8 @@ static bool AnyPointerMediaFeatureEval(const MediaQueryExpValue& value,
 static bool ScanMediaFeatureEval(const MediaQueryExpValue& value,
                                  MediaQueryOperator,
                                  const MediaValues& media_values) {
-  MaybeRecordMediaFeatureValue(media_values,
-                               IdentifiableSurface::MediaFeatureName::kScan,
-                               media_values.MediaType().Utf8());
-
   // Scan only applies to 'tv' media.
-  if (!EqualIgnoringASCIICase(media_values.MediaType(),
+  if (!EqualIgnoringAsciiCase(media_values.MediaType(),
                               media_type_names::kTv)) {
     return false;
   }
@@ -1163,8 +1119,6 @@ static bool ColorGamutMediaFeatureEval(const MediaQueryExpValue& value,
          value.Id() == CSSValueID::kRec2020);
 
   ColorSpaceGamut gamut = media_values.ColorGamut();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kColorGamut, gamut);
 
   switch (gamut) {
     case ColorSpaceGamut::kUnknown:
@@ -1197,9 +1151,6 @@ static bool PrefersColorSchemeMediaFeatureEval(
                     WebFeature::kPrefersColorSchemeMediaFeature);
 
   auto preferred_scheme = media_values.GetPreferredColorScheme();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kPrefersColorScheme,
-      preferred_scheme);
 
   if (!value.IsValid()) {
     return true;
@@ -1222,9 +1173,6 @@ static bool PrefersContrastMediaFeatureEval(const MediaQueryExpValue& value,
                     WebFeature::kPrefersContrastMediaFeature);
 
   auto preferred_contrast = media_values.GetPreferredContrast();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kPrefersContrast,
-      preferred_contrast);
 
   if (!value.IsValid()) {
     return preferred_contrast != mojom::blink::PreferredContrast::kNoPreference;
@@ -1256,9 +1204,6 @@ static bool ForcedColorsMediaFeatureEval(const MediaQueryExpValue& value,
                     WebFeature::kForcedColorsMediaFeature);
 
   ForcedColors forced_colors = media_values.GetForcedColors();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kForcedColors,
-      forced_colors);
 
   if (!value.IsValid()) {
     return forced_colors != ForcedColors::kNone;
@@ -1280,9 +1225,6 @@ static bool NavigationControlsMediaFeatureEval(
     MediaQueryOperator,
     const MediaValues& media_values) {
   NavigationControls navigation_controls = media_values.GetNavigationControls();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kNavigationControls,
-      navigation_controls);
 
   if (!value.IsValid()) {
     return navigation_controls != NavigationControls::kNone;
@@ -1309,19 +1251,13 @@ static bool HorizontalViewportSegmentsMediaFeatureEval(
   int horizontal_viewport_segments =
       media_values.GetHorizontalViewportSegments();
 
-  MaybeRecordMediaFeatureValue(
-      media_values,
-      IdentifiableSurface::MediaFeatureName::kHorizontalViewportSegments,
-      horizontal_viewport_segments);
-
   if (!value.IsValid()) {
     return true;
   }
 
   float number;
   return NumberValue(value, number, media_values) &&
-         CompareValue(horizontal_viewport_segments, static_cast<int>(number),
-                      op);
+         CompareValue(horizontal_viewport_segments, ClampTo<int>(number), op);
 }
 
 static bool VerticalViewportSegmentsMediaFeatureEval(
@@ -1333,18 +1269,13 @@ static bool VerticalViewportSegmentsMediaFeatureEval(
   UseCounter::Count(media_values.GetDocument(), WebFeature::kFoldableAPIs);
   int vertical_viewport_segments = media_values.GetVerticalViewportSegments();
 
-  MaybeRecordMediaFeatureValue(
-      media_values,
-      IdentifiableSurface::MediaFeatureName::kVerticalViewportSegments,
-      vertical_viewport_segments);
-
   if (!value.IsValid()) {
     return true;
   }
 
   float number;
   return NumberValue(value, number, media_values) &&
-         CompareValue(vertical_viewport_segments, static_cast<int>(number), op);
+         CompareValue(vertical_viewport_segments, ClampTo<int>(number), op);
 }
 
 static bool OverflowInlineMediaFeatureEval(const MediaQueryExpValue& value,
@@ -1353,7 +1284,7 @@ static bool OverflowInlineMediaFeatureEval(const MediaQueryExpValue& value,
   UseCounter::Count(media_values.GetDocument(),
                     WebFeature::kOverflowMediaQuery);
 
-  bool can_scroll = !EqualIgnoringASCIICase(media_values.MediaType(),
+  bool can_scroll = !EqualIgnoringAsciiCase(media_values.MediaType(),
                                             media_type_names::kPrint);
   // No value = boolean context:
   // https://w3c.github.io/csswg-drafts/mediaqueries/#mq-boolean-context
@@ -1377,7 +1308,7 @@ static bool OverflowBlockMediaFeatureEval(const MediaQueryExpValue& value,
   UseCounter::Count(media_values.GetDocument(),
                     WebFeature::kOverflowMediaQuery);
 
-  bool can_scroll = !EqualIgnoringASCIICase(media_values.MediaType(),
+  bool can_scroll = !EqualIgnoringAsciiCase(media_values.MediaType(),
                                             media_type_names::kPrint);
   // No value = boolean context:
   // https://w3c.github.io/csswg-drafts/mediaqueries/#mq-boolean-context
@@ -1413,9 +1344,6 @@ static bool DevicePostureMediaFeatureEval(const MediaQueryExpValue& value,
   DCHECK(value.IsId());
 
   DevicePostureType device_posture = media_values.GetDevicePosture();
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kDevicePosture,
-      device_posture);
 
   switch (value.Id()) {
     case CSSValueID::kContinuous:
@@ -1432,7 +1360,7 @@ static bool UpdateMediaFeatureEval(const MediaQueryExpValue& value,
                                    const MediaValues& media_values) {
   UseCounter::Count(media_values.GetDocument(), WebFeature::kUpdateMediaQuery);
 
-  bool can_update = !EqualIgnoringASCIICase(media_values.MediaType(),
+  bool can_update = !EqualIgnoringAsciiCase(media_values.MediaType(),
                                             media_type_names::kPrint);
   // No value = boolean context:
   // https://w3c.github.io/csswg-drafts/mediaqueries/#mq-boolean-context
@@ -1558,14 +1486,50 @@ static bool ScrollableMediaFeatureEval(const MediaQueryExpValue& value,
   }
 }
 
+static bool ScrolledMediaFeatureEval(const MediaQueryExpValue& value,
+                                     MediaQueryOperator op,
+                                     const MediaValues& media_values) {
+  if (!value.IsValid()) {
+    return media_values.Scrolled();
+  }
+
+  switch (value.Id()) {
+    case CSSValueID::kNone:
+      return !media_values.Scrolled();
+    case CSSValueID::kTop:
+      return media_values.ScrolledVertical() == ContainerScrolled::kStart;
+    case CSSValueID::kLeft:
+      return media_values.ScrolledHorizontal() == ContainerScrolled::kStart;
+    case CSSValueID::kBottom:
+      return media_values.ScrolledVertical() == ContainerScrolled::kEnd;
+    case CSSValueID::kRight:
+      return media_values.ScrolledHorizontal() == ContainerScrolled::kEnd;
+    case CSSValueID::kBlockStart:
+      return media_values.ScrolledBlock() == ContainerScrolled::kStart;
+    case CSSValueID::kBlockEnd:
+      return media_values.ScrolledBlock() == ContainerScrolled::kEnd;
+    case CSSValueID::kInlineStart:
+      return media_values.ScrolledInline() == ContainerScrolled::kStart;
+    case CSSValueID::kInlineEnd:
+      return media_values.ScrolledInline() == ContainerScrolled::kEnd;
+    case CSSValueID::kX:
+      return media_values.ScrolledHorizontal() != ContainerScrolled::kNone;
+    case CSSValueID::kY:
+      return media_values.ScrolledVertical() != ContainerScrolled::kNone;
+    case CSSValueID::kBlock:
+      return media_values.ScrolledBlock() != ContainerScrolled::kNone;
+    case CSSValueID::kInline:
+      return media_values.ScrolledInline() != ContainerScrolled::kNone;
+    default:
+      NOTREACHED();
+  }
+}
+
 static bool InvertedColorsMediaFeatureEval(const MediaQueryExpValue& value,
                                            MediaQueryOperator,
                                            const MediaValues& media_values) {
   UseCounter::Count(media_values.GetDocument(),
                     WebFeature::kInvertedColorsMediaFeature);
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kInvertedColors,
-      media_values.InvertedColors());
 
   if (!value.IsValid()) {
     return media_values.InvertedColors();
@@ -1583,9 +1547,6 @@ static bool ScriptingMediaFeatureEval(const MediaQueryExpValue& value,
                                       const MediaValues& media_values) {
   UseCounter::Count(media_values.GetDocument(),
                     WebFeature::kScriptingMediaFeature);
-  MaybeRecordMediaFeatureValue(
-      media_values, IdentifiableSurface::MediaFeatureName::kScripting,
-      media_values.GetScripting());
 
   if (!value.IsValid()) {
     return media_values.GetScripting() == Scripting::kEnabled;
@@ -1605,6 +1566,46 @@ static bool ScriptingMediaFeatureEval(const MediaQueryExpValue& value,
     default:
       NOTREACHED();
   }
+}
+
+namespace {
+
+PositionTryFallback ToPhysicalFallback(const PositionTryFallback& fallback,
+                                       const MediaValues& media_values) {
+  if (fallback.GetPositionArea().IsNone()) {
+    return fallback;
+  }
+  return PositionTryFallback(fallback.GetPositionArea().ToPhysical(
+      media_values.AbsContainerWritingDirection(),
+      media_values.GetWritingDirection()));
+}
+
+}  // namespace
+
+static bool FallbackMediaFeatureEval(const MediaQueryExpValue& value,
+                                     MediaQueryOperator op,
+                                     const MediaValues& media_values) {
+  PositionTryFallback fallback = media_values.AnchoredFallback();
+  if (!value.IsValid()) {
+    return !fallback.IsNone();
+  }
+  if (value.IsId()) {
+    CHECK(value.Id() == CSSValueID::kNone);
+    return fallback.IsNone();
+  }
+  if (fallback.IsNone()) {
+    return false;
+  }
+  Element* container = media_values.ContainerElement();
+  CHECK(container);
+  StyleResolverState state(container->GetDocument(), *container);
+  PositionTryFallback query_fallback =
+      StyleBuilderConverter::ConvertSinglePositionTryFallback(
+          state, value.GetCSSValue(),
+          /*allow_any_keyword_in_position_area=*/true);
+  query_fallback = ToPhysicalFallback(query_fallback, media_values);
+  fallback = ToPhysicalFallback(fallback, media_values);
+  return fallback.Matches(query_fallback);
 }
 
 static MediaQueryOperator ReverseOperator(MediaQueryOperator op) {
@@ -1660,7 +1661,15 @@ KleeneValue MediaQueryEvaluator::EvalFeature(
     return KleeneValue::kUnknown;
   }
 
-  if (CSSVariableParser::IsValidVariableName(feature.Name())) {
+  if (RuntimeEnabledFeatures::CSSCustomMediaEnabled() &&
+      feature.IsCustomMedia() &&
+      CSSVariableParser::IsValidVariableName(feature.Name())) {
+    // TODO(crbug.com/40781325): Support evaluation of custom-media queries.
+    return KleeneValue::kUnknown;
+  }
+
+  if (feature.HasStyleRange() ||
+      CSSVariableParser::IsValidVariableName(feature.Name())) {
     return EvalStyleFeature(feature, result_flags);
   }
 
@@ -1700,6 +1709,42 @@ KleeneValue MediaQueryEvaluator::EvalFeature(
   return result ? KleeneValue::kTrue : KleeneValue::kFalse;
 }
 
+namespace {
+
+unsigned ConversionFlagsToUnitFlags(
+    CSSToLengthConversionData::Flags conversion_flags) {
+  unsigned unit_flags = 0;
+
+  using Flags = CSSToLengthConversionData::Flags;
+  using Flag = CSSToLengthConversionData::Flag;
+  using UnitFlags = MediaQueryExpValue::UnitFlags;
+
+  if (conversion_flags & (static_cast<Flags>(Flag::kEm) |
+                          static_cast<Flags>(Flag::kGlyphRelative))) {
+    unit_flags |= UnitFlags::kFontRelative;
+  }
+  if (conversion_flags & (static_cast<Flags>(Flag::kRootFontRelative))) {
+    unit_flags |= UnitFlags::kRootFontRelative;
+  }
+  if (conversion_flags & static_cast<Flags>(Flag::kDynamicViewport)) {
+    unit_flags |= UnitFlags::kDynamicViewport;
+  }
+  if (conversion_flags & (static_cast<Flags>(Flag::kViewport) |
+                          static_cast<Flags>(Flag::kSmallLargeViewport))) {
+    unit_flags |= UnitFlags::kStaticViewport;
+  }
+  if (conversion_flags & static_cast<Flags>(Flag::kContainerRelative)) {
+    unit_flags |= UnitFlags::kContainer;
+  }
+  if (conversion_flags & static_cast<Flags>(Flag::kSiblingRelative)) {
+    unit_flags |= UnitFlags::kTreeCounting;
+  }
+
+  return unit_flags;
+}
+
+}  // namespace
+
 KleeneValue MediaQueryEvaluator::EvalStyleFeature(
     const MediaQueryFeatureExpNode& feature,
     MediaQueryResultFlags* result_flags) const {
@@ -1710,8 +1755,58 @@ KleeneValue MediaQueryEvaluator::EvalStyleFeature(
 
   const MediaQueryExpBounds& bounds = feature.Bounds();
 
-  // Style features do not support the range syntax.
-  DCHECK(!bounds.IsRange());
+  if (bounds.IsRange()) {
+    DCHECK(feature.HasStyleRange());
+    if (!RuntimeEnabledFeatures::CSSContainerStyleQueriesRangeEnabled()) {
+      return KleeneValue::kFalse;
+    }
+    KleeneValue result = KleeneValue::kTrue;
+    Element* container = media_values_->ContainerElement();
+    Document* document = media_values_->GetDocument();
+
+    StyleResolverState state(*document, *container);
+    state.CreateNewClonedStyle(container->ComputedStyleRef());
+    const auto* context = MakeGarbageCollected<CSSParserContext>(*document);
+
+    const CSSValue* reference = StyleCascade::CoerceIntoNumericValue(
+        state, feature.ReferenceValue(), document, *context);
+    if (!reference) {
+      return KleeneValue::kFalse;
+    }
+
+    if (bounds.left.IsValid()) {
+      const CSSUnparsedDeclarationValue* left =
+          DynamicTo<CSSUnparsedDeclarationValue>(
+              bounds.left.value.GetCSSValue());
+      DCHECK(left);
+      const CSSValue* left_resolved = StyleCascade::CoerceIntoNumericValue(
+          state, *left, document, *context);
+      if (!left_resolved) {
+        return KleeneValue::kFalse;
+      }
+      result = KleeneAnd(result,
+                         MediaQueryEvaluator::EvalStyleRange(
+                             *reference, *left_resolved, bounds.left.op, true));
+    }
+
+    if (bounds.right.IsValid()) {
+      const CSSUnparsedDeclarationValue* right =
+          DynamicTo<CSSUnparsedDeclarationValue>(
+              bounds.right.value.GetCSSValue());
+      DCHECK(right);
+      const CSSValue* right_resolved = StyleCascade::CoerceIntoNumericValue(
+          state, *right, document, *context);
+      if (!right_resolved) {
+        return KleeneValue::kFalse;
+      }
+      result = KleeneAnd(
+          result, MediaQueryEvaluator::EvalStyleRange(
+                      *reference, *right_resolved, bounds.right.op, false));
+    }
+
+    return result;
+  }
+
   DCHECK(bounds.right.op == MediaQueryOperator::kNone);
 
   Element* container = media_values_->ContainerElement();
@@ -1723,12 +1818,16 @@ KleeneValue MediaQueryEvaluator::EvalStyleFeature(
                                         ? bounds.right.value.GetCSSValue()
                                         : *CSSInitialValue::Create();
 
-  if (query_specified.IsRevertValue() || query_specified.IsRevertLayerValue()) {
+  // https://drafts.csswg.org/css-conditional-5/#style-container
+  // https://drafts.csswg.org/css-cascade-5/#cascade-dependent-keyword
+  if (query_specified.IsCascadeDependentKeyword()) {
     return KleeneValue::kFalse;
   }
 
-  const CSSValue* query_value = StyleResolver::ComputeValue(
-      container, CSSPropertyName(property_name), query_specified);
+  CSSToLengthConversionData::Flags conversion_flags = 0;
+  const CSSValue* query_value =
+      StyleResolver::ComputeValue(container, CSSPropertyName(property_name),
+                                  query_specified, conversion_flags);
 
   if (const auto* decl_value =
           DynamicTo<CSSUnparsedDeclarationValue>(query_value)) {
@@ -1745,6 +1844,10 @@ KleeneValue MediaQueryEvaluator::EvalStyleFeature(
     return KleeneValue::kFalse;
   }
 
+  if (result_flags && conversion_flags != 0) {
+    result_flags->unit_flags |= ConversionFlagsToUnitFlags(conversion_flags);
+  }
+
   const CSSValue* computed_value =
       CustomProperty(property_name, *media_values_->GetDocument())
           .CSSValueFromComputedStyle(
@@ -1754,6 +1857,42 @@ KleeneValue MediaQueryEvaluator::EvalStyleFeature(
     return KleeneValue::kTrue;
   }
   return KleeneValue::kFalse;
+}
+
+KleeneValue MediaQueryEvaluator::EvalStyleRange(const CSSValue& reference_value,
+                                                const CSSValue& query_value,
+                                                MediaQueryOperator op,
+                                                bool reverse_op) {
+  const CSSNumericLiteralValue* reference_numeric =
+      DynamicTo<CSSNumericLiteralValue>(reference_value);
+  const CSSNumericLiteralValue* query_numeric =
+      DynamicTo<CSSNumericLiteralValue>(query_value);
+
+  if (reference_numeric->IsNumber() && !reference_numeric->DoubleValue() &&
+      query_numeric->IsLength()) {
+    reference_numeric =
+        CSSNumericLiteralValue::Create(0, query_numeric->GetType());
+  }
+
+  if (query_numeric->IsNumber() && !query_numeric->DoubleValue() &&
+      reference_numeric->IsLength()) {
+    query_numeric =
+        CSSNumericLiteralValue::Create(0, reference_numeric->GetType());
+  }
+
+  if (!reference_numeric || !query_numeric ||
+      !TypesMatch(*reference_numeric, *query_numeric)) {
+    return KleeneValue::kFalse;
+  }
+
+  if (reverse_op) {
+    op = ReverseOperator(op);
+  }
+
+  return CompareDoubleValue(reference_numeric->DoubleValue(),
+                            query_numeric->DoubleValue(), op)
+             ? KleeneValue::kTrue
+             : KleeneValue::kFalse;
 }
 
 }  // namespace blink

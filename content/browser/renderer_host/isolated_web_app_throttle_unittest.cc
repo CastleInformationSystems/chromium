@@ -26,6 +26,7 @@
 #include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/mojom/navigation/navigation_params.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "url/origin.h"
 
@@ -46,7 +47,7 @@ class IsolatedWebAppContentBrowserClient : public ContentBrowserClient {
  public:
   bool ShouldUrlUseApplicationIsolationLevel(BrowserContext* browser_context,
                                              const GURL& url) override {
-    return url.host() == GURL(kAppUrl).host();
+    return url.GetHost() == GURL(kAppUrl).GetHost();
   }
 
   bool HandleExternalProtocol(
@@ -96,17 +97,6 @@ class IsolatedWebAppContentBrowserClient : public ContentBrowserClient {
   }
 
   bool AreIsolatedWebAppsEnabled(BrowserContext*) override { return true; }
-
-  std::optional<network::ParsedPermissionsPolicy>
-  GetPermissionsPolicyForIsolatedWebApp(
-      WebContents* web_contents,
-      const url::Origin& app_origin) override {
-    return {{network::ParsedPermissionsPolicyDeclaration(
-        network::mojom::PermissionsPolicyFeature::kCrossOriginIsolated,
-        /*allowed_origins=*/{},
-        /*self_if_matches=*/std::nullopt,
-        /*matches_all_origins=*/true, /*matches_opaque_src=*/false)}};
-  }
 
  private:
   unsigned int external_protocol_call_count_ = 0;
@@ -228,8 +218,17 @@ class IsolatedWebAppThrottleTest : public RenderViewHostTestHarness {
     auto start_result = simulator->GetLastThrottleCheckResult();
     CHECK_EQ(NavigationThrottle::PROCEED, start_result.action());
 
-    if (response_headers)
+    if (response_headers) {
       simulator->SetResponseHeaders(response_headers);
+      // Simulate policies merging result.
+      simulator->SetPermissionsPolicyHeader(
+          {network::ParsedPermissionsPolicyDeclaration(
+              network::mojom::PermissionsPolicyFeature::kCrossOriginIsolated,
+              /*allowed_origins=*/{},
+              /*self_if_matches=*/std::nullopt,
+              /*matches_all_origins=*/true,
+              /*matches_opaque_src=*/false)});
+    }
     simulator->Commit();
 
     RenderFrameHost* rfh = FrameTreeNode::GloballyFindByID(frame_tree_node_id)
@@ -286,11 +285,7 @@ TEST_F(IsolatedWebAppThrottleTest, CancelCrossOriginNavigation) {
 
   auto start_result = simulator->GetLastThrottleCheckResult();
   EXPECT_EQ(NavigationThrottle::CANCEL, start_result.action());
-#if BUILDFLAG(IS_CHROMEOS)
   EXPECT_EQ(1u, GetBrowserClient().GetOpenUrlCallCount());
-#else
-  EXPECT_EQ(1u, GetBrowserClient().GetExternalProtocolCallCount());
-#endif
   EXPECT_TRUE(ui::PageTransitionTypeIncludingQualifiersIs(
       GetBrowserClient().GetLastPageTransition(),
       ui::PageTransition::PAGE_TRANSITION_LINK));
@@ -298,11 +293,7 @@ TEST_F(IsolatedWebAppThrottleTest, CancelCrossOriginNavigation) {
   simulator = StartRendererInitiatedNavigation(main_frame_id(), kNonAppUrl2);
   start_result = simulator->GetLastThrottleCheckResult();
   EXPECT_EQ(NavigationThrottle::CANCEL, start_result.action());
-#if BUILDFLAG(IS_CHROMEOS)
   EXPECT_EQ(2u, GetBrowserClient().GetOpenUrlCallCount());
-#else
-  EXPECT_EQ(2u, GetBrowserClient().GetExternalProtocolCallCount());
-#endif
   EXPECT_TRUE(ui::PageTransitionTypeIncludingQualifiersIs(
       GetBrowserClient().GetLastPageTransition(),
       ui::PageTransition::PAGE_TRANSITION_LINK));
@@ -322,14 +313,10 @@ TEST_F(IsolatedWebAppThrottleTest, BlockRedirectOutOfIsolatedWebApp) {
 
   auto redirect_result = simulator->GetLastThrottleCheckResult();
   EXPECT_EQ(NavigationThrottle::CANCEL, redirect_result.action());
-#if BUILDFLAG(IS_CHROMEOS)
   EXPECT_EQ(1u, GetBrowserClient().GetOpenUrlCallCount());
-#else
-  EXPECT_EQ(1u, GetBrowserClient().GetExternalProtocolCallCount());
-#endif
   EXPECT_TRUE(ui::PageTransitionTypeIncludingQualifiersIs(
       GetBrowserClient().GetLastPageTransition(),
-      ui::PageTransition::PAGE_TRANSITION_SERVER_REDIRECT));
+      ui::PageTransition::PAGE_TRANSITION_LINK));
 }
 
 TEST_F(IsolatedWebAppThrottleTest, AllowIframeNavigationOutOfApp) {
@@ -384,6 +371,14 @@ TEST_F(IsolatedWebAppThrottleTest,
   simulator = NavigationSimulatorImpl::CreateFromPendingInFrame(
       FrameTreeNode::GloballyFindByID(iframe_id));
   simulator->SetResponseHeaders(corp_coep_headers());
+  // Simulate policies merging result.
+  simulator->SetPermissionsPolicyHeader(
+      {network::ParsedPermissionsPolicyDeclaration(
+          network::mojom::PermissionsPolicyFeature::kCrossOriginIsolated,
+          /*allowed_origins=*/{},
+          /*self_if_matches=*/std::nullopt,
+          /*matches_all_origins=*/true,
+          /*matches_opaque_src=*/false)});
   simulator->Commit();
 
   auto commit_result = simulator->GetLastThrottleCheckResult();
@@ -454,6 +449,14 @@ TEST_F(IsolatedWebAppThrottleTest, AllowHistoryNavigationFromErrorPage) {
       -1, web_contents(), false /* is_renderer_initiated */);
   simulator->Start();
   simulator->SetResponseHeaders(coop_coep_headers());
+  // Simulate policies merging result.
+  simulator->SetPermissionsPolicyHeader(
+      {network::ParsedPermissionsPolicyDeclaration(
+          network::mojom::PermissionsPolicyFeature::kCrossOriginIsolated,
+          /*allowed_origins=*/{},
+          /*self_if_matches=*/std::nullopt,
+          /*matches_all_origins=*/true,
+          /*matches_opaque_src=*/false)});
   simulator->Commit();
 
   auto* app_rfh = simulator->GetFinalRenderFrameHost();

@@ -12,6 +12,7 @@
 #include "base/format_macros.h"
 #include "base/functional/bind.h"
 #include "base/notreached.h"
+#include "base/strings/escape.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/optional_util.h"
@@ -408,8 +409,7 @@ ExtensionFunction::ResponseAction UserScriptsGetScriptsFunction::Run() {
     }
 
     std::string id_without_prefix = script->GetIDWithoutPrefix();
-    if (filter && filter->ids &&
-        !base::Contains(id_filter, id_without_prefix)) {
+    if (filter && filter->ids && !id_filter.contains(id_without_prefix)) {
       continue;
     }
 
@@ -726,7 +726,8 @@ ExtensionFunction::ResponseAction UserScriptsExecuteFunction::Run() {
     // JS files don't require localization.
     constexpr bool kRequiresLocalization = false;
     scripting::CheckAndLoadFiles(
-        std::move(file_sources), *extension(), kRequiresLocalization,
+        std::move(file_sources), script_parsing::ContentScriptType::kJs,
+        *extension(), kRequiresLocalization,
         base::BindOnce(&UserScriptsExecuteFunction::DidLoadResources, this,
                        script_executor, frame_scope, std::move(frame_ids),
                        std::move(sources)),
@@ -761,8 +762,9 @@ void UserScriptsExecuteFunction::DidLoadResources(
     if (!source.has_value()) {
       CHECK_LT(file_index, static_cast<int>(file_sources.size()));
       source = mojom::JSSource::New(
-          std::move(*file_sources[file_index].data),
-          extension()->GetResourceURL(file_sources[file_index].file_name));
+          std::move(file_sources[file_index].data),
+          extension()->GetResourceURL(
+              base::EscapePath(file_sources[file_index].file_name)));
       file_index++;
     }
   }

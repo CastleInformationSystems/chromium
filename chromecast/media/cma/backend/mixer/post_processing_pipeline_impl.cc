@@ -60,7 +60,7 @@ PostProcessingPipelineImpl::PostProcessingPipelineImpl(
   for (const base::Value& processor_description_value :
        filter_description_list->GetList()) {
     DCHECK(processor_description_value.is_dict());
-    const base::Value::Dict& processor_description_dict =
+    const base::DictValue& processor_description_dict =
         processor_description_value.GetDict();
 
     std::string processor_name;
@@ -102,7 +102,8 @@ PostProcessingPipelineImpl::PostProcessingPipelineImpl(
     if (processor_config_val) {
       DCHECK(processor_config_val->is_dict() ||
              processor_config_val->is_string());
-      base::JSONWriter::Write(*processor_config_val, &processor_config_string);
+      processor_config_string =
+          base::WriteJson(*processor_config_val).value_or("");
     }
 
     LOG(INFO) << "Creating '" << processor_name << "', an instance of "

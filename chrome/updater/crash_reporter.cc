@@ -14,6 +14,7 @@
 
 #include "base/check.h"
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/files/file_path.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
@@ -23,10 +24,12 @@
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/updater/constants.h"
+#include "chrome/updater/event_history.h"
 #include "chrome/updater/external_constants.h"
 #include "chrome/updater/updater_branding.h"
 #include "chrome/updater/updater_scope.h"
 #include "chrome/updater/util/util.h"
+#include "components/update_client/utils.h"
 #include "third_party/crashpad/crashpad/client/crashpad_client.h"
 #include "third_party/crashpad/crashpad/client/crashpad_info.h"
 #include "third_party/crashpad/crashpad/handler/handler_main.h"
@@ -94,7 +97,7 @@ void StartCrashReporter(UpdaterScope updater_scope,
   // Save dereferenced memory from all registers on the crashing thread.
   // Crashpad saves up to 512 bytes per CPU register, and in the worst case,
   // ARM64 has 32 registers.
-  constexpr uint32_t kIndirectMemoryLimit = 32 * 512;
+  static constexpr uint32_t kIndirectMemoryLimit = 32 * 512;
   crashpad::CrashpadInfo::GetCrashpadInfo()
       ->set_gather_indirectly_referenced_memory(crashpad::TriState::kEnabled,
                                                 kIndirectMemoryLimit);
@@ -105,6 +108,12 @@ void StartCrashReporter(UpdaterScope updater_scope,
   if (log_file) {
     attachments.push_back(*log_file);
   }
+  std::optional<base::FilePath> history_log_path =
+      GetHistoryLogFilePath(updater_scope);
+  if (history_log_path) {
+    attachments.push_back(*history_log_path);
+  }
+
 #endif
   if (!client.StartHandler(
           handler_path, *database_path,
@@ -139,14 +148,10 @@ int CrashReporterMain() {
   auto argv_as_utf8 = std::make_unique<char*[]>(argv.size() + 1);
   storage.reserve(argv.size());
   for (size_t i = 0; i < argv.size(); ++i) {
-#if BUILDFLAG(IS_WIN)
-    storage.push_back(base::WideToUTF8(argv[i]));
-#else
-    storage.push_back(argv[i]);
-#endif
-    argv_as_utf8[i] = &storage[i][0];
+    storage.push_back(update_client::StringTypeToUTF8(argv[i]));
+    UNSAFE_TODO(argv_as_utf8[i]) = &storage[i][0];
   }
-  argv_as_utf8[argv.size()] = nullptr;
+  UNSAFE_TODO(argv_as_utf8[argv.size()]) = nullptr;
 
   return crashpad::HandlerMain(argv.size(), argv_as_utf8.get(),
                                /*user_stream_sources=*/nullptr);

@@ -11,7 +11,6 @@
 
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
-#include "base/containers/contains.h"
 #include "base/containers/span.h"
 #include "base/debug/debugging_buildflags.h"
 #include "base/files/file_path.h"
@@ -281,6 +280,19 @@ bool CommandLine::Init(int argc, const char* const* argv) {
 }
 
 // static
+bool CommandLine::Init(const StringVector& argv) {
+  if (current_process_commandline_) {
+    // If this is intentional, Reset() must be called first. If we are using
+    // the shared build mode, we have to share a single object across multiple
+    // shared libraries.
+    return false;
+  }
+
+  current_process_commandline_ = new CommandLine(argv);
+  return true;
+}
+
+// static
 void CommandLine::Reset() {
   DCHECK(current_process_commandline_);
   delete current_process_commandline_;
@@ -352,8 +364,8 @@ void CommandLine::SetProgram(const FilePath& program) {
 }
 
 bool CommandLine::HasSwitch(std::string_view switch_string) const {
-  CHECK(IsSwitchNameValid(switch_string), base::NotFatalUntil::M134);
-  return Contains(switches_, switch_string);
+  CHECK(IsSwitchNameValid(switch_string));
+  return switches_.contains(switch_string);
 }
 
 bool CommandLine::HasSwitch(const char switch_constant[]) const {
@@ -401,7 +413,7 @@ FilePath CommandLine::GetSwitchValuePath(std::string_view switch_string) const {
 
 CommandLine::StringType CommandLine::GetSwitchValueNative(
     std::string_view switch_string) const {
-  CHECK(IsSwitchNameValid(switch_string), base::NotFatalUntil::M134);
+  CHECK(IsSwitchNameValid(switch_string));
 
   auto result = switches_.find(switch_string);
   return result == switches_.end() ? StringType() : result->second;
@@ -473,8 +485,7 @@ void CommandLine::RemoveSwitch(std::string_view switch_key_without_prefix) {
 #if BUILDFLAG(ENABLE_COMMANDLINE_SEQUENCE_CHECKS)
   sequence_checker_.Check();
 #endif
-  CHECK(IsSwitchNameValid(switch_key_without_prefix),
-        base::NotFatalUntil::M134);
+  CHECK(IsSwitchNameValid(switch_key_without_prefix));
 
 #if BUILDFLAG(IS_WIN)
   StringType switch_key_native = UTF8ToWide(switch_key_without_prefix);

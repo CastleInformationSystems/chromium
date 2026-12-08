@@ -23,12 +23,13 @@
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
+#import "ios/chrome/browser/shared/public/commands/bwg_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/lens_commands.h"
 #import "ios/chrome/browser/shared/public/commands/lens_overlay_commands.h"
-#import "ios/chrome/browser/shared/public/commands/load_query_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
+#import "ios/chrome/browser/shared/public/commands/toolbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
@@ -36,7 +37,11 @@
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/snapshots/model/fake_snapshot_generator_delegate.h"
+#import "ios/chrome/browser/snapshots/model/snapshot_source_tab_helper.h"
 #import "ios/chrome/browser/snapshots/model/snapshot_tab_helper.h"
+#import "ios/chrome/browser/toolbar/legacy/ui_bundled/fullscreen/toolbars_size_browser_agent.h"
+#import "ios/chrome/browser/web/model/web_view_proxy/web_view_proxy_tab_helper.h"
+#import "ios/chrome/test/app/uikit_test_util.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/chrome/test/scoped_key_window.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
@@ -46,15 +51,28 @@
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "ui/base/device_form_factor.h"
+#import "ui/base/test/ios/ui_image_test_utils.h"
 
 using base::test::ios::kWaitForUIElementTimeout;
 using base::test::ios::WaitUntilConditionOrTimeout;
 
 @interface LensOverlayCoordinator ()
 - (BOOL)isUICreated;
+- (BOOL)isLensOverlayVisible;
 @end
 
 namespace {
+
+// A fake WebState that overrides `TakeSnapshot` to instantly return a solid
+// blue UIImage.
+class LensOverlayFakeWebState : public web::FakeWebState {
+ public:
+  void TakeSnapshot(const CGRect rect, SnapshotCallback callback) override {
+    std::move(callback).Run(
+        ui::test::uiimage_utils::UIImageWithSizeAndSolidColor(
+            CGSizeMake(1, 1), [UIColor whiteColor]));
+  }
+};
 
 class LensOverlayCoordinatorTest : public PlatformTest {
  public:
@@ -64,8 +82,6 @@ class LensOverlayCoordinatorTest : public PlatformTest {
     if (ui::GetDeviceFormFactor() != ui::DEVICE_FORM_FACTOR_PHONE) {
       GTEST_SKIP() << "Feature unsupported on iPad";
     }
-
-    feature_list_.InitAndEnableFeature(kEnableLensOverlay);
 
     root_view_controller_ = [[UIViewController alloc] init];
     root_view_controller_.definesPresentationContext = YES;
@@ -83,8 +99,9 @@ class LensOverlayCoordinatorTest : public PlatformTest {
         AuthenticationServiceFactory::GetForProfile(profile_);
 
     SceneState* mock_scene_state = OCMClassMock([SceneState class]);
-    UIWindow* window =
-        [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 320, 520)];
+    UIWindow* window = [[UIWindow alloc]
+        initWithWindowScene:chrome_test_util::GetAnyWindowScene()];
+    window.frame = CGRectMake(0, 0, 320, 520);
     OCMStub([mock_scene_state window]).andReturn(window);
     profile_state_ = [[ProfileState alloc] initWithAppState:nil];
     profile_state_.profile = profile_.get();
@@ -100,6 +117,10 @@ class LensOverlayCoordinatorTest : public PlatformTest {
     base_view_controller_ = [[UIViewController alloc] init];
 
     OmniboxPositionBrowserAgent::CreateForBrowser(browser_.get());
+    // FullscreenController depends on ToolbarsSizeBrowserAgent, so the agent
+    // must be created first. Please maintain this order.
+    ToolbarsSizeBrowserAgent::CreateForBrowser(browser_.get());
+    FullscreenController::CreateForBrowser(browser_.get());
 
     // LensOverlayCoordinator
     coordinator_ = [[LensOverlayCoordinator alloc]
@@ -114,15 +135,10 @@ class LensOverlayCoordinatorTest : public PlatformTest {
         startDispatchingToTarget:lens_commands_handler_
                      forProtocol:@protocol(LensCommands)];
 
-    application_handler_ = OCMProtocolMock(@protocol(ApplicationCommands));
+    application_handler_ = OCMProtocolMock(@protocol(SceneCommands));
     [browser_->GetCommandDispatcher()
         startDispatchingToTarget:application_handler_
-                     forProtocol:@protocol(ApplicationCommands)];
-
-    load_query_handler_ = OCMProtocolMock(@protocol(LoadQueryCommands));
-    [browser_->GetCommandDispatcher()
-        startDispatchingToTarget:load_query_handler_
-                     forProtocol:@protocol(LoadQueryCommands)];
+                     forProtocol:@protocol(SceneCommands)];
 
     browser_coordinator_commands_handler_ =
         OCMProtocolMock(@protocol(BrowserCoordinatorCommands));
@@ -131,12 +147,27 @@ class LensOverlayCoordinatorTest : public PlatformTest {
         startDispatchingToTarget:browser_coordinator_commands_handler_
                      forProtocol:@protocol(BrowserCoordinatorCommands)];
 
+    toolbar_commands_handler_ = OCMProtocolMock(@protocol(ToolbarCommands));
+
+    [browser_->GetCommandDispatcher()
+        startDispatchingToTarget:toolbar_commands_handler_
+                     forProtocol:@protocol(ToolbarCommands)];
+
+    gemini_commands_handler_ = OCMProtocolMock(@protocol(BWGCommands));
+
+    [browser_->GetCommandDispatcher()
+        startDispatchingToTarget:gemini_commands_handler_
+                     forProtocol:@protocol(BWGCommands)];
+
     // Tab helper
-    std::unique_ptr<web::FakeWebState> web_state =
-        std::make_unique<web::FakeWebState>();
+    std::unique_ptr<LensOverlayFakeWebState> web_state =
+        std::make_unique<LensOverlayFakeWebState>();
     web_state->SetBrowserState(profile_.get());
+    web_state->SetCanTakeSnapshot(true);
     LensOverlayTabHelper::CreateForWebState(web_state.get());
     SnapshotTabHelper::CreateForWebState(web_state.get());
+    SnapshotSourceTabHelper::CreateForWebState(web_state.get());
+    WebViewProxyTabHelper::CreateForWebState(web_state.get());
     tab_helper_ = LensOverlayTabHelper::FromWebState(web_state.get());
 
     // Attach SnapshotTabHelper to allow snapshot generation.
@@ -147,6 +178,7 @@ class LensOverlayCoordinatorTest : public PlatformTest {
     CGRect frame = {CGPointZero, CGSizeMake(300, 400)};
     delegate_.view = [[UIView alloc] initWithFrame:frame];
     delegate_.view.backgroundColor = [UIColor blueColor];
+    [scoped_window_.Get() addSubview:delegate_.view];
 
     // Mark the only web state as active.
     browser_.get()->GetWebStateList()->InsertWebState(std::move(web_state));
@@ -164,7 +196,7 @@ class LensOverlayCoordinatorTest : public PlatformTest {
             GetApplicationContext()->GetSystemIdentityManager());
     fake_system_identity_manager->AddIdentity(identity);
     authentication_service->SignIn(identity,
-                                   signin_metrics::AccessPoint::kUnknown);
+                                   signin_metrics::AccessPoint::kStartPage);
 
     // Wait for the base view controller to be presented.
     base_view_controller_.modalPresentationStyle =
@@ -180,7 +212,11 @@ class LensOverlayCoordinatorTest : public PlatformTest {
     }));
   }
 
+  ~LensOverlayCoordinatorTest() override { profile_state_.profile = nullptr; }
+
   void TearDown() override {
+    [delegate_.view removeFromSuperview];
+
     if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_PHONE) {
       // Dismisses `base_view_controller_` and waits for the dismissal to
       // finish.
@@ -194,12 +230,16 @@ class LensOverlayCoordinatorTest : public PlatformTest {
       }));
     }
 
+    [coordinator_ stop];
+
     PlatformTest::TearDown();
   }
 
  protected:
   web::WebTaskEnvironment task_environment_{
       web::WebTaskEnvironment::IOThreadType::REAL_THREAD};
+  variations::test::ScopedVariationsIdsProvider scoped_variations_ids_provider_{
+      variations::VariationsIdsProvider::Mode::kUseSignedInState};
   base::RunLoop run_loop_;
   FakeSnapshotGeneratorDelegate* delegate_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
@@ -214,12 +254,11 @@ class LensOverlayCoordinatorTest : public PlatformTest {
   UIViewController* root_view_controller_ = nil;
   id dispatcher_;
   raw_ptr<LensOverlayTabHelper> tab_helper_;
-  id<ApplicationCommands> application_handler_;
-  id<LoadQueryCommands> load_query_handler_;
+  id<SceneCommands> application_handler_;
   id<LensCommands> lens_commands_handler_;
   id<BrowserCoordinatorCommands> browser_coordinator_commands_handler_;
-  variations::ScopedVariationsIdsProvider scoped_variations_ids_provider_{
-      variations::VariationsIdsProvider::Mode::kUseSignedInState};
+  id<ToolbarCommands> toolbar_commands_handler_;
+  id<BWGCommands> gemini_commands_handler_;
 
   void DeliverMemoryWarningNotification() {
     [[NSNotificationCenter defaultCenter]
@@ -278,7 +317,7 @@ TEST_F(LensOverlayCoordinatorTest, ShouldNotShowTheOverlayWhenUIIsNotCreated) {
   [HandlerForProtocol(dispatcher_, LensOverlayCommands) showLensUI:NO];
 
   // Then nothing should be presented.
-  EXPECT_TRUE(base_view_controller_.presentedViewController == nil);
+  EXPECT_FALSE(coordinator_.isLensOverlayVisible);
 }
 
 // Showing the overlay should present the container view controller.
@@ -287,7 +326,7 @@ TEST_F(LensOverlayCoordinatorTest, ShouldPresentVCOnShowCommandDispatched) {
   [coordinator_ start];
 
   // Before showing anything nothing should appear presented.
-  EXPECT_TRUE(base_view_controller_.presentedViewController == nil);
+  EXPECT_FALSE(coordinator_.isLensOverlayVisible);
 
   // Dispatch the create & show command.
   [HandlerForProtocol(dispatcher_, LensOverlayCommands)
@@ -299,7 +338,7 @@ TEST_F(LensOverlayCoordinatorTest, ShouldPresentVCOnShowCommandDispatched) {
   // appear presented.
   EXPECT_TRUE(
       WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, true, ^bool {
-        return base_view_controller_.presentedViewController != nil;
+        return coordinator_.isLensOverlayVisible;
       }));
 }
 
@@ -318,7 +357,7 @@ TEST_F(LensOverlayCoordinatorTest, ShouldDismissVCOnHideCommandDispatched) {
   // appear presented.
   EXPECT_TRUE(
       WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, true, ^bool {
-        return base_view_controller_.presentedViewController != nil;
+        return coordinator_.isLensOverlayVisible;
       }));
 
   __block BOOL completion_called = NO;
@@ -330,7 +369,7 @@ TEST_F(LensOverlayCoordinatorTest, ShouldDismissVCOnHideCommandDispatched) {
 
   // The presented view controller is set to `nil` when the dismiss is over.
   EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, ^bool {
-    return base_view_controller_.presentedViewController == nil;
+    return !coordinator_.isLensOverlayVisible;
   }));
 
   // The completion is called.
@@ -348,17 +387,20 @@ TEST_F(LensOverlayCoordinatorTest,
   [coordinator_ start];
 
   // When the coordinator is asked to create and show the UI.
+  __block BOOL presentation_success = NO;
   [HandlerForProtocol(dispatcher_, LensOverlayCommands)
       createAndShowLensUI:NO
                entrypoint:LensOverlayEntrypoint::kOverflowMenu
                completion:^(BOOL success) {
+                 presentation_success = success;
                  run_loop_.Quit();
                }];
   run_loop_.Run();
+  EXPECT_TRUE(presentation_success);
 
   EXPECT_TRUE(
       WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, true, ^bool {
-        return base_view_controller_.presentedViewController != nil;
+        return coordinator_.isLensOverlayVisible;
       }));
 
   // Then the UI should appear created.
@@ -373,7 +415,7 @@ TEST_F(LensOverlayCoordinatorTest,
                                                               YES;
                                                         }];
   EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, ^bool {
-    return base_view_controller_.presentedViewController == nil;
+    return !coordinator_.isLensOverlayVisible;
   }));
 
   EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, ^bool {
@@ -395,17 +437,19 @@ TEST_F(LensOverlayCoordinatorTest,
   [coordinator_ start];
 
   // When the coordinator is asked to create and show the UI.
+  __block BOOL presentation_success = NO;
   [HandlerForProtocol(dispatcher_, LensOverlayCommands)
       createAndShowLensUI:NO
                entrypoint:LensOverlayEntrypoint::kOverflowMenu
                completion:^(BOOL success) {
+                 presentation_success = success;
                  run_loop_.Quit();
                }];
-
   run_loop_.Run();
+  EXPECT_TRUE(presentation_success);
   EXPECT_TRUE(
       WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, true, ^bool {
-        return base_view_controller_.presentedViewController != nil;
+        return coordinator_.isLensOverlayVisible;
       }));
 
   // Then the UI should appear created and shown to the user.
@@ -429,26 +473,28 @@ TEST_F(LensOverlayCoordinatorTest, ShouldPresentConsentDialog) {
   [coordinator_ start];
 
   // When the coordinator is asked to create and show the UI.
+  __block BOOL presentation_success = NO;
   [HandlerForProtocol(dispatcher_, LensOverlayCommands)
       createAndShowLensUI:NO
                entrypoint:LensOverlayEntrypoint::kOverflowMenu
                completion:^(BOOL success) {
+                 presentation_success = success;
                  run_loop_.Quit();
                }];
-
   run_loop_.Run();
+  EXPECT_TRUE(presentation_success);
 
   EXPECT_TRUE(
       WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, true, ^bool {
-        return base_view_controller_.presentedViewController != nil;
+        return coordinator_.isLensOverlayVisible;
       }));
 
   // After the overlay is displayed, wait once more for the constent dialog to
   // be presented.
-  UIViewController* containerVC = base_view_controller_.presentedViewController;
   EXPECT_TRUE(
       WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, true, ^bool {
-        return [containerVC.presentedViewController
+        return [base_view_controller_.childViewControllers.firstObject
+                    .presentedViewController
             isKindOfClass:[LensOverlayConsentViewController class]];
       }));
 }
@@ -462,18 +508,20 @@ TEST_F(LensOverlayCoordinatorTest, DoesntPromptForConsentWhenAlreadyReceived) {
   [coordinator_ start];
 
   // When the coordinator is asked to create and show the UI.
+  __block BOOL presentation_success = NO;
   [HandlerForProtocol(dispatcher_, LensOverlayCommands)
       createAndShowLensUI:NO
                entrypoint:LensOverlayEntrypoint::kOverflowMenu
                completion:^(BOOL success) {
+                 presentation_success = success;
                  run_loop_.Quit();
                }];
-
   run_loop_.Run();
+  EXPECT_TRUE(presentation_success);
 
   EXPECT_TRUE(
       WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, true, ^bool {
-        return base_view_controller_.presentedViewController != nil;
+        return coordinator_.isLensOverlayVisible;
       }));
 
   EXPECT_TRUE([coordinator_ isUICreated]);
@@ -500,13 +548,15 @@ TEST_F(LensOverlayCoordinatorTest, TimingMetricsRecorded) {
       HandlerForProtocol(dispatcher_, LensOverlayCommands);
 
   // Create and show lens UI.
+  __block BOOL presentation_success = NO;
   [lens_overlay_handler createAndShowLensUI:NO
                                  entrypoint:LensOverlayEntrypoint::kOverflowMenu
                                  completion:^(BOOL success) {
+                                   presentation_success = success;
                                    run_loop_.Quit();
                                  }];
-
   run_loop_.Run();
+  EXPECT_TRUE(presentation_success);
 
   // Destroy Lens UI.
   [lens_overlay_handler

@@ -6,12 +6,17 @@
 #define CHROME_BROWSER_FACILITATED_PAYMENTS_UI_ANDROID_FACILITATED_PAYMENTS_CONTROLLER_H_
 
 #include <memory>
+#include <string_view>
 
+#include "base/android/scoped_java_ref.h"
 #include "base/containers/span.h"
 #include "base/functional/callback_forward.h"
+#include "base/gtest_prod_util.h"
 #include "chrome/browser/facilitated_payments/ui/android/facilitated_payments_bottom_sheet_bridge.h"
 #include "components/autofill/core/browser/data_model/payments/bank_account.h"
 #include "components/autofill/core/browser/data_model/payments/ewallet.h"
+#include "components/facilitated_payments/core/browser/facilitated_payments_app_info_list.h"
+#include "components/facilitated_payments/core/browser/payment_link_manager.h"
 #include "components/facilitated_payments/core/utils/facilitated_payments_ui_utils.h"
 
 namespace content {
@@ -39,10 +44,13 @@ class FacilitatedPaymentsController {
       base::span<const autofill::BankAccount> bank_account_suggestions,
       base::OnceCallback<void(int64_t)> on_payment_account_selected);
 
-  // Shows the eWallet FOP selector.
-  virtual void ShowForEwallet(
+  // Shows the payment link FOP selector.
+  virtual void ShowForPaymentLink(
       base::span<const autofill::Ewallet> ewallet_suggestions,
-      base::OnceCallback<void(int64_t)> on_payment_account_selected);
+      std::unique_ptr<payments::facilitated::FacilitatedPaymentsAppInfoList>
+          app_suggestions,
+      base::OnceCallback<void(payments::facilitated::SelectedFopData)>
+          on_fop_selected);
 
   // Asks the `view_` to show the progress screen. Virtual for overriding in
   // tests.
@@ -62,11 +70,30 @@ class FacilitatedPaymentsController {
           ui_event_listener);
 
   // Called by the Java view to communicate `payments::facilitated::UiEvent`.
-  void OnUiEvent(JNIEnv* env, jint event);
+  void OnUiEvent(JNIEnv* env, int32_t event);
 
-  void OnBankAccountSelected(JNIEnv* env, jlong instrument_id);
+  void OnBankAccountSelected(JNIEnv* env, int64_t instrument_id);
 
-  void OnEwalletSelected(JNIEnv* env, jlong instrument_id);
+  void OnEwalletSelected(JNIEnv* env, int64_t instrument_id);
+
+  void OnPaymentAppSelected(
+      JNIEnv* env,
+      const base::android::JavaRef<jstring>& package_name,
+      const base::android::JavaRef<jstring>& activity_name);
+
+  // Asks the `view_` to show the PIX account linking prompt. Virtual for
+  // overriding in tests.
+  virtual void ShowPixAccountLinkingPrompt(
+      base::OnceCallback<void()> on_accepted,
+      base::OnceCallback<void()> on_declined);
+
+  // Called by the Java view to communicate acceptance of Pix account linking
+  // prompt.
+  void OnPixAccountLinkingPromptAccepted(JNIEnv* env);
+
+  // Called by the Java view to communicate that the Pix account linking prompt
+  // was declined.
+  void OnPixAccountLinkingPromptDeclined(JNIEnv* env);
 
   base::android::ScopedJavaLocalRef<jobject> GetJavaObject();
 
@@ -92,9 +119,16 @@ class FacilitatedPaymentsController {
   // Called when user selects the payment account to pay with.
   base::OnceCallback<void(int64_t)> on_payment_account_selected_;
 
+  // Called when an eWallet or payment app is selected.
+  base::OnceCallback<void(payments::facilitated::SelectedFopData)>
+      on_fop_selected_;
+
   // Callback used to communicate view events to the feature.
   base::RepeatingCallback<void(payments::facilitated::UiEvent)>
       ui_event_listener_;
+
+  base::OnceCallback<void()> on_pix_account_linking_prompt_accepted_;
+  base::OnceCallback<void()> on_pix_account_linking_prompt_declined_;
 };
 
 #endif  // CHROME_BROWSER_FACILITATED_PAYMENTS_UI_ANDROID_FACILITATED_PAYMENTS_CONTROLLER_H_

@@ -9,12 +9,10 @@
 #include <string>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/metrics/histogram_base.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/not_fatal_until.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/observer_list.h"
 #include "base/one_shot_event.h"
@@ -22,15 +20,13 @@
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
+#include "chrome/browser/extensions/managed_toolbar_pin_mode.h"
 #include "chrome/browser/extensions/profile_util.h"
 #include "chrome/browser/extensions/tab_helper.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/extensions/extension_action_view_controller.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/toolbar/toolbar_action_view_controller.h"
+#include "chrome/browser/ui/extensions/extension_action_view_model.h"
+#include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model_factory.h"
-#include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/extension_action_manager.h"
@@ -38,10 +34,15 @@
 #include "extensions/browser/extension_util.h"
 #include "extensions/browser/permissions_manager.h"
 #include "extensions/browser/pref_names.h"
+#include "extensions/browser/uninstall_reason.h"
 #include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/extension_set.h"
 #include "extensions/common/manifest_constants.h"
 #include "extensions/common/permissions/permissions_data.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/ui/web_applications/app_browser_controller.h"
+#endif
 
 ToolbarActionsModel::ToolbarActionsModel(
     Profile* profile,
@@ -89,6 +90,34 @@ void ToolbarActionsModel::OnExtensionActionUpdated(
   NotifyToolbarActionUpdated(extension_action->extension_id());
 }
 
+void ToolbarActionsModel::OnExtensionInstalled(
+    content::BrowserContext* browser_context,
+    const extensions::Extension* extension,
+    bool is_update) {
+  // We want to pin the extension to the toolbar if the `default_pinned` policy
+  // is set, but only during installation, not updates.
+  if (is_update) {
+    return;
+  }
+
+  // Skip pinning for incognito and guest profiles.
+  if (profile_->IsOffTheRecord()) {
+    return;
+  }
+
+  // We can only pin extensions that have a toolbar action.
+  if (!ShouldAddExtension(extension)) {
+    return;
+  }
+
+  auto* extension_management =
+      extensions::ExtensionManagementFactory::GetForBrowserContext(profile_);
+  if (extension_management->GetToolbarPinMode(extension->id()) ==
+      extensions::ManagedToolbarPinMode::kDefaultPinned) {
+    SetActionVisibility(extension->id(), true);
+  }
+}
+
 void ToolbarActionsModel::OnExtensionLoaded(
     content::BrowserContext* browser_context,
     const extensions::Extension* extension) {
@@ -115,6 +144,14 @@ void ToolbarActionsModel::OnExtensionUninstalled(
     // The on-the-record version will update the prefs; incognito is read-only.
     return;
   }
+  if (reason == extensions::UNINSTALL_REASON_INTERNAL_MANAGEMENT) {
+    // If the extension is uninstalled by policy, keep it in the pinned list.
+    // The "pinned extensions" pref field is synced, so removing it here would
+    // be treated as a sync event, unpinning the extension on other devices
+    // where it might still be installed. The extension will be filtered out of
+    // the local toolbar while uninstalled.
+    return;
+  }
 
   // Remove the extension id from the ordered list, if it exists (the extension
   // might not be represented in the list because it might not have an icon).
@@ -122,7 +159,54 @@ void ToolbarActionsModel::OnExtensionUninstalled(
 }
 
 void ToolbarActionsModel::OnExtensionManagementSettingsChanged() {
+  // First, update the force-pinned actions. This can notify observers.
   UpdatePinnedActionIds();
+
+  // After that, check for any newly-applied `default_pinned` settings.
+  // This can happen if policies are loaded after an extension is installed,
+  // which is common for extensions installed via the registry.
+  if (profile_->IsOffTheRecord()) {
+    return;
+  }
+
+  auto* extension_management =
+      extensions::ExtensionManagementFactory::GetForBrowserContext(profile_);
+
+  // To avoid multiple preference writes and notifications, calculate all
+  // changes and then commit them once.
+  extensions::ExtensionIdList new_pinned_list =
+      extension_prefs_->GetPinnedExtensions();
+  std::vector<ActionId> actions_to_notify;
+
+  // action_ids() is a sorted flat_set, so iteration order is deterministic.
+  for (const auto& action_id : action_ids_) {
+    // Force-pinned actions are handled by `UpdatePinnedActionIds()` and are not
+    // stored in the user-facing pref.
+    if (IsActionForcePinned(action_id)) {
+      continue;
+    }
+
+    const bool is_pinned = std::ranges::contains(new_pinned_list, action_id);
+    const extensions::ManagedToolbarPinMode pin_mode =
+        extension_management->GetToolbarPinMode(action_id);
+
+    if (pin_mode == extensions::ManagedToolbarPinMode::kDefaultPinned &&
+        !is_pinned) {
+      // Pinning adds the extension to the end of the list.
+      new_pinned_list.push_back(action_id);
+      actions_to_notify.push_back(action_id);
+    }
+  }
+
+  if (!actions_to_notify.empty()) {
+    // This will trigger a single pref change notification, which in turn will
+    // call UpdatePinnedActionIds() and notify observers once.
+    extension_prefs_->SetPinnedExtensions(new_pinned_list);
+
+    for (const auto& action_id : actions_to_notify) {
+      extension_action_dispatcher_->OnActionPinnedStateChanged(action_id, true);
+    }
+  }
 }
 
 void ToolbarActionsModel::OnExtensionPermissionsUpdated(
@@ -221,12 +305,20 @@ const std::u16string ToolbarActionsModel::GetExtensionName(
 }
 
 bool ToolbarActionsModel::HasAction(const ActionId& action_id) const {
-  return base::Contains(action_ids_, action_id);
+  return action_ids_.contains(action_id);
 }
 
-bool ToolbarActionsModel::CanShowActionsInToolbar(const Browser& browser) {
+bool ToolbarActionsModel::CanShowActionsInToolbar(
+    const BrowserWindowInterface& browser) {
+#if BUILDFLAG(IS_ANDROID)
+  // On Desktop Android, we show actions in the toolbar as long as the rest of
+  // the extensions UI is enabled in the browser.
+  // TODO(crbug.com/460554584): Make sure this is the intended behavior.
+  return true;
+#else   // BUILDFLAG(IS_ANDROID)
   // Pinning extensions is not available in PWAs.
   return !web_app::AppBrowserController::IsWebApp(&browser);
+#endif  // BUILDFLAG(IS_ANDROID)
 }
 
 bool ToolbarActionsModel::IsRestrictedUrl(const GURL& url) const {
@@ -235,9 +327,15 @@ bool ToolbarActionsModel::IsRestrictedUrl(const GURL& url) const {
   // installed - if the user has an extension that can execute script
   // everywhere and has an icon in the toolbar (like the non-ChromeOS version
   // of ChromeVox), then otherwise-restricted sites may not be.
-  // If nay extension has access, we want to properly message that (since
+  // If any extension has access, we want to properly message that (since
   // saying "No extensions can run..." is inaccurate). Other extensions
   // will still be properly attributed in UI.
+
+  // A site is NOT restricted when there are no extensions installed.
+  if (action_ids().empty()) {
+    return false;
+  }
+
   return std::ranges::all_of(action_ids(), [this, url](ActionId id) {
     // action_ids() could include disabled extensions that haven't been removed
     // yet from the set due to race conditions. Thus, we don't consider them in
@@ -287,13 +385,13 @@ bool ToolbarActionsModel::IsPolicyBlockedHost(const GURL& url) const {
 }
 
 bool ToolbarActionsModel::IsActionPinned(const ActionId& action_id) const {
-  return base::Contains(pinned_action_ids_, action_id);
+  return std::ranges::contains(pinned_action_ids_, action_id);
 }
 
 bool ToolbarActionsModel::IsActionForcePinned(const ActionId& action_id) const {
   auto* management =
       extensions::ExtensionManagementFactory::GetForBrowserContext(profile_);
-  return base::Contains(management->GetForcePinnedList(), action_id);
+  return management->GetForcePinnedList().contains(action_id);
 }
 
 void ToolbarActionsModel::MovePinnedAction(const ActionId& action_id,
@@ -314,8 +412,7 @@ void ToolbarActionsModel::MovePinnedAction(const ActionId& action_id,
 
   auto current_position_on_toolbar =
       std::ranges::find(pinned_action_ids_, action_id);
-  CHECK(current_position_on_toolbar != pinned_action_ids_.end(),
-        base::NotFatalUntil::M130);
+  CHECK(current_position_on_toolbar != pinned_action_ids_.end());
   size_t current_index_on_toolbar =
       current_position_on_toolbar - pinned_action_ids_.begin();
 
@@ -388,8 +485,7 @@ void ToolbarActionsModel::MovePinnedAction(const ActionId& action_id,
 
   auto current_position_in_prefs =
       std::ranges::find(stored_pinned_actions, action_id);
-  CHECK(current_position_in_prefs != stored_pinned_actions.end(),
-        base::NotFatalUntil::M130);
+  CHECK(current_position_in_prefs != stored_pinned_actions.end());
 
   // Rotate |action_id| to be in the target position.
   if (is_left_to_right_move) {
@@ -427,8 +523,8 @@ void ToolbarActionsModel::InitializeActionList() {
   pinned_action_ids_ = GetFilteredPinnedActionIds();
 
   if (!profile_->IsOffTheRecord()) {
-    // Prefixed with "ExtensionToolbarModel" rather than
-    // "Extensions.Toolbar" for historical reasons.
+    // Prefixed with "ExtensionToolbarModel" rather than "Extensions.Toolbar"
+    // for historical reasons.
     base::UmaHistogramCounts100("ExtensionToolbarModel.BrowserActionsCount",
                                 action_ids_.size());
     if (extensions::profile_util::ProfileCanUseNonComponentExtensions(
@@ -487,7 +583,7 @@ void ToolbarActionsModel::SetActionVisibility(const ActionId& action_id,
 
   auto stored_pinned_action_ids = extension_prefs_->GetPinnedExtensions();
   DCHECK_NE(is_now_visible,
-            base::Contains(stored_pinned_action_ids, action_id));
+            std::ranges::contains(stored_pinned_action_ids, action_id));
   if (is_now_visible) {
     stored_pinned_action_ids.push_back(action_id);
   } else {
@@ -528,12 +624,15 @@ std::vector<ToolbarActionsModel::ActionId>
 ToolbarActionsModel::GetFilteredPinnedActionIds() const {
   // Force-pinned extensions should always be present in the output vector.
   extensions::ExtensionIdList pinned = extension_prefs_->GetPinnedExtensions();
+
   auto* management =
       extensions::ExtensionManagementFactory::GetForBrowserContext(profile_);
   // O(n^2), but there are typically very few force-pinned extensions.
-  std::ranges::copy_if(
-      management->GetForcePinnedList(), std::back_inserter(pinned),
-      [&pinned](const std::string& id) { return !base::Contains(pinned, id); });
+  std::ranges::copy_if(management->GetForcePinnedList(),
+                       std::back_inserter(pinned),
+                       [&pinned](const std::string& id) {
+                         return !std::ranges::contains(pinned, id);
+                       });
 
   // TODO(pbos): Make sure that the pinned IDs are pruned from ExtensionPrefs on
   // startup so that we don't keep saving stale IDs.

@@ -4,7 +4,10 @@
 
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload_dialog.h"
 
+#include <utility>
+
 #include "ash/constants/web_app_id_constants.h"
+#include "ash/constants/webui_url_constants.h"
 #include "ash/public/cpp/new_window_delegate.h"
 #include "ash/resources/vector_icons/vector_icons.h"
 #include "base/containers/enum_set.h"
@@ -20,12 +23,17 @@
 #include "base/strings/escape.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
-#include "base/types/cxx23_to_underlying.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/ash/arc/fileapi/arc_documents_provider_util.h"
+#include "chrome/browser/ash/browser_delegate/browser_controller.h"
+#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
+#include "chrome/browser/ash/drive/drive_integration_service.h"
+#include "chrome/browser/ash/drive/drive_integration_service_factory.h"
 #include "chrome/browser/ash/extensions/file_manager/event_router_factory.h"
 #include "chrome/browser/ash/file_manager/file_tasks.h"
 #include "chrome/browser/ash/file_manager/io_task.h"
@@ -34,14 +42,11 @@
 #include "chrome/browser/ash/file_manager/open_with_browser.h"
 #include "chrome/browser/ash/file_manager/volume_manager.h"
 #include "chrome/browser/ash/file_system_provider/mount_path_util.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/chromeos/upload_office_to_cloud/upload_office_to_cloud.h"
 #include "chrome/browser/notifications/notification_display_service.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload.mojom-forward.h"
-#include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload.mojom-shared.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload.mojom.h"
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload_ui.h"
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload_util.h"
@@ -51,7 +56,6 @@
 #include "chrome/browser/ui/webui/ash/office_fallback/office_fallback_ui.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/extensions/extension_constants.h"
-#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/constants/chromeos_features.h"
@@ -465,7 +469,7 @@ bool CloudOpenTask::Execute(
       LOG(ERROR) << "File already being opened";
       // If a cloud upload dialog already exists, bring it to the front to
       // prompt the user to keep going.
-      BringDialogToFrontIfItExists(chrome::kChromeUICloudUploadURL);
+      BringDialogToFrontIfItExists(ash::kChromeUICloudUploadURL);
       // Notify the user that a file is already being opened. Nothing is wrong
       // when the file is already being opened, so use a normal level
       // notification
@@ -481,8 +485,17 @@ bool CloudOpenTask::Execute(
     LOG(ERROR) << "Cannot get EventRouter";
   }
 
-  scoped_refptr<CloudOpenTask> upload_task = WrapRefCounted(new CloudOpenTask(
-      profile, file_urls, task, cloud_provider, std::move(cloud_open_metrics)));
+  std::optional<SourceType> source_type =
+      GetSourceType(profile, file_urls.front());
+  if (!source_type.has_value()) {
+    LOG(ERROR) << "Cannot get source type";
+    cloud_open_metrics->LogTaskResult(OfficeTaskResult::kCannotGetSourceType);
+    return false;
+  }
+
+  scoped_refptr<CloudOpenTask> upload_task = WrapRefCounted(
+      new CloudOpenTask(profile, file_urls, task, source_type.value(),
+                        cloud_provider, std::move(cloud_open_metrics)));
   // Keep `upload_task` alive until `TaskFinished` executes.
   bool status = upload_task->ExecuteInternal();
   return status;
@@ -492,14 +505,17 @@ CloudOpenTask::CloudOpenTask(
     Profile* profile,
     std::vector<storage::FileSystemURL> file_urls,
     const fm_tasks::TaskDescriptor& task,
+    const SourceType source_type,
     const CloudProvider cloud_provider,
     std::unique_ptr<CloudOpenMetrics> cloud_open_metrics)
     : profile_(profile),
       file_urls_(file_urls),
       task_(task),
+      source_type_(source_type),
       cloud_provider_(cloud_provider),
       cloud_open_metrics_(std::move(cloud_open_metrics)) {
-  BrowserList::AddObserver(this);
+  browser_collection_observation_.Observe(
+      GlobalBrowserCollection::GetInstance());
 }
 
 CloudOpenTask::~CloudOpenTask() {
@@ -511,7 +527,6 @@ CloudOpenTask::~CloudOpenTask() {
   } else {
     LOG(ERROR) << "Cannot get EventRouter";
   }
-  BrowserList::RemoveObserver(this);
 }
 
 // Runs setup if it's never been completed. Runs the fixup version of setup if
@@ -618,10 +633,9 @@ bool CloudOpenTask::OpenOrMoveFiles() {
   }
 
   // The files need to be moved.
-  auto operation =
-      GetUploadType(profile_, file_urls_.front()) == UploadType::kCopy
-          ? OfficeFilesTransferRequired::kCopy
-          : OfficeFilesTransferRequired::kMove;
+  auto operation = SourceTypeToUploadType(source_type_) == UploadType::kCopy
+                       ? OfficeFilesTransferRequired::kCopy
+                       : OfficeFilesTransferRequired::kMove;
   // Set as WARNING as INFO is not allowed.
   LOG(WARNING) << (operation == OfficeFilesTransferRequired::kCopy ? "Copy"
                                                                    : "Mov")
@@ -691,10 +705,10 @@ void CloudOpenTask::OnGoogleDriveGetMetadata(
     } else if (!hosted_url.is_valid()) {
       LOG(ERROR) << "Invalid URL";
       open_result = OfficeDriveOpenErrors::kInvalidAlternateUrl;
-    } else if (hosted_url.host() == "drive.google.com") {
+    } else if (hosted_url.GetHost() == "drive.google.com") {
       LOG(ERROR) << "URL was from drive.google.com";
       open_result = OfficeDriveOpenErrors::kDriveAlternateUrl;
-    } else if (hosted_url.host() != "docs.google.com") {
+    } else if (hosted_url.GetHost() != "docs.google.com") {
       LOG(ERROR) << "URL was not from docs.google.com";
       open_result = OfficeDriveOpenErrors::kUnexpectedAlternateUrl;
     } else {
@@ -733,10 +747,8 @@ void CloudOpenTask::OpenODFSUrls(const OfficeTaskResult task_result_uma) {
 // file to a cloud location and opening it.
 bool CloudOpenTask::ShouldShowConfirmationDialog() {
   bool force_show_confirmation_dialog = false;
-  SourceType source_type = GetSourceType(profile_, file_urls_[0]);
-
   if (cloud_provider_ == CloudProvider::kGoogleDrive) {
-    switch (source_type) {
+    switch (source_type_) {
       case SourceType::READ_ONLY:
         force_show_confirmation_dialog =
             !fm_tasks::GetOfficeMoveConfirmationShownForLocalToDrive(
@@ -755,7 +767,7 @@ bool CloudOpenTask::ShouldShowConfirmationDialog() {
     return force_show_confirmation_dialog ||
            !fm_tasks::GetAlwaysMoveOfficeFilesToDrive(profile_);
   } else if (cloud_provider_ == CloudProvider::kOneDrive) {
-    switch (source_type) {
+    switch (source_type_) {
       case SourceType::READ_ONLY:
         force_show_confirmation_dialog =
             !fm_tasks::GetOfficeMoveConfirmationShownForLocalToOneDrive(
@@ -947,6 +959,7 @@ void CloudOpenTask::StartNextGoogleDriveUpload() {
   DCHECK_LT(file_urls_idx_, file_urls_.size());
   drive_upload_handler_ = std::make_unique<DriveUploadHandler>(
       profile_, file_urls_[file_urls_idx_],
+      SourceTypeToUploadType(source_type_),
       base::BindOnce(&CloudOpenTask::FinishedDriveUpload, this),
       cloud_open_metrics_->GetSafeRef());
   drive_upload_handler_->Run();
@@ -956,6 +969,7 @@ void CloudOpenTask::StartNextOneDriveUpload() {
   DCHECK_LT(file_urls_idx_, file_urls_.size());
   one_drive_upload_handler_ = std::make_unique<OneDriveUploadHandler>(
       profile_, file_urls_[file_urls_idx_],
+      SourceTypeToUploadType(source_type_),
       base::BindOnce(&CloudOpenTask::FinishedOneDriveUpload, this,
                      profile_->GetWeakPtr()),
       cloud_open_metrics_->GetSafeRef());
@@ -1075,7 +1089,7 @@ bool CloudOpenTask::InitAndShowSetupOrMoveDialog(
   // bring it to the front to prompt the user to keep going. In the case of
   // multiple upload requests, they should either be handled simultaneously or
   // queued.
-  if (BringDialogToFrontIfItExists(chrome::kChromeUICloudUploadURL)) {
+  if (BringDialogToFrontIfItExists(ash::kChromeUICloudUploadURL)) {
     LOG(WARNING) << "Another cloud upload dialog is already being shown";
     if (dialog_page == SetupOrMoveDialogPage::kMoveConfirmationGoogleDrive ||
         dialog_page == SetupOrMoveDialogPage::kMoveConfirmationOneDrive) {
@@ -1136,7 +1150,7 @@ mojom::DialogArgsPtr CloudOpenTask::CreateDialogArgs(
       auto move_confirmation_one_drive_dialog_args =
           mojom::MoveConfirmationOneDriveDialogArgs::New();
       move_confirmation_one_drive_dialog_args->operation_type =
-          UploadTypeToOperationType(GetUploadType(profile_, file_urls_[0]));
+          UploadTypeToOperationType(SourceTypeToUploadType(source_type_));
       args->dialog_specific_args =
           mojom::DialogSpecificArgs::NewMoveConfirmationOneDriveDialogArgs(
               std::move(move_confirmation_one_drive_dialog_args));
@@ -1146,7 +1160,7 @@ mojom::DialogArgsPtr CloudOpenTask::CreateDialogArgs(
       auto move_confirmation_google_drive_dialog_args =
           mojom::MoveConfirmationGoogleDriveDialogArgs::New();
       move_confirmation_google_drive_dialog_args->operation_type =
-          UploadTypeToOperationType(GetUploadType(profile_, file_urls_[0]));
+          UploadTypeToOperationType(SourceTypeToUploadType(source_type_));
       args->dialog_specific_args =
           mojom::DialogSpecificArgs::NewMoveConfirmationGoogleDriveDialogArgs(
               std::move(move_confirmation_google_drive_dialog_args));
@@ -1169,7 +1183,7 @@ void CloudOpenTask::ShowDialog(
   if (resulting_tasks) {
     SetTaskArgs(args, std::move(resulting_tasks));
 
-    if (chromeos::features::IsUploadOfficeToCloudForEnterpriseEnabled()) {
+    if (chromeos::features::IsUploadOfficeToCloudEnabled()) {
       const auto& file_handler_dialog_args =
           args->dialog_specific_args->get_file_handler_dialog_args();
       // When there is only one possible task (Microsoft or Google) and no
@@ -1215,12 +1229,17 @@ void CloudOpenTask::ShowDialog(
                             office_move_confirmation_shown);
 
   // Get Files App window, if it exists.
-  files_app_browser_ =
-      FindSystemWebAppBrowser(profile_, ash::SystemWebAppType::FILE_MANAGER);
+  files_app_browser_ = FindSystemWebAppBrowser(
+      profile_, ash::SystemWebAppType::FILE_MANAGER, ash::BrowserType::kApp);
   gfx::NativeWindow modal_parent =
-      files_app_browser_ ? files_app_browser_->window()->GetNativeWindow()
-                         : nullptr;
+      files_app_browser_ ? files_app_browser_->GetNativeWindow() : nullptr;
 
+  if (files_app_browser_) {
+    files_app_close_subscription_ =
+        files_app_browser_->GetBrowser().RegisterBrowserDidClose(
+            base::BindRepeating(&CloudOpenTask::OnBrowserDidClose,
+                                base::Unretained(this)));
+  }
   if (!modal_parent) {
     need_new_files_app_ = true;
     DCHECK(!pending_dialog_);
@@ -1266,7 +1285,7 @@ void CloudOpenTask::SetTaskArgs(
   }
 }
 
-void CloudOpenTask::OnBrowserAdded(Browser* browser) {
+void CloudOpenTask::OnBrowserCreated(BrowserWindowInterface* browser) {
   if (!need_new_files_app_) {
     return;
   }
@@ -1279,19 +1298,21 @@ void CloudOpenTask::OnBrowserAdded(Browser* browser) {
     return;
   }
   need_new_files_app_ = false;
-  files_app_browser_ = browser;
-  pending_dialog_->ShowSystemDialog(
-      files_app_browser_->window()->GetNativeWindow());
+  files_app_browser_ = BrowserController::GetInstance()->GetDelegate(browser);
+
+  files_app_close_subscription_ =
+      browser->RegisterBrowserDidClose(base::BindRepeating(
+          &CloudOpenTask::OnBrowserDidClose, base::Unretained(this)));
+  pending_dialog_->ShowSystemDialog(files_app_browser_->GetNativeWindow());
   // The dialog is deleted in `SystemWebDialogDelegate::OnDialogClosed`.
   pending_dialog_ = nullptr;
 }
 
-void CloudOpenTask::OnBrowserClosing(Browser* browser) {
-  if (browser == files_app_browser_) {
-    // The Files app that the dialog is modal to is closed. This will close the
-    // dialog with an empty user response.
-    files_app_closed_ = true;
-  }
+void CloudOpenTask::OnBrowserDidClose(
+    BrowserWindowInterface* browser_window_interface) {
+  // The Files app that the dialog is modal to is closed. This will close the
+  // dialog with an empty user response.
+  files_app_closed_ = true;
 }
 
 // Receive user's setup dialog response and acts accordingly. `user_response` is
@@ -1370,8 +1391,7 @@ void CloudOpenTask::OnMoveConfirmationComplete(
   // (and for StartUpload?).
   if (user_response == kUserActionUploadToGoogleDrive) {
     fm_tasks::SetOfficeMoveConfirmationShownForDrive(profile_, true);
-    SourceType source_type = GetSourceType(profile_, file_urls_[0]);
-    switch (source_type) {
+    switch (source_type_) {
       case SourceType::LOCAL:
         fm_tasks::SetOfficeMoveConfirmationShownForLocalToDrive(profile_, true);
         break;
@@ -1385,8 +1405,7 @@ void CloudOpenTask::OnMoveConfirmationComplete(
     StartUpload();
   } else if (user_response == kUserActionUploadToOneDrive) {
     fm_tasks::SetOfficeMoveConfirmationShownForOneDrive(profile_, true);
-    SourceType source_type = GetSourceType(profile_, file_urls_[0]);
-    switch (source_type) {
+    switch (source_type_) {
       case SourceType::LOCAL:
         fm_tasks::SetOfficeMoveConfirmationShownForLocalToOneDrive(profile_,
                                                                    true);
@@ -1461,7 +1480,7 @@ void CloudOpenTask::LocalTaskExecuted(
     LOG(ERROR) << "Execution of local file task with app id " << task.app_id
                << " to open office files. Led to error message: "
                << error_message
-               << " and result: " << base::to_underlying(result);
+               << " and result: " << std::to_underlying(result);
     return;
   }
 
@@ -1545,7 +1564,7 @@ void CloudUploadDialog::OnDialogClosed(const std::string& json_retval) {
 CloudUploadDialog::CloudUploadDialog(mojom::DialogArgsPtr args,
                                      UploadRequestCallback callback,
                                      bool office_move_confirmation_shown)
-    : SystemWebDialogDelegate(GURL(chrome::kChromeUICloudUploadURL),
+    : SystemWebDialogDelegate(GURL(ash::kChromeUICloudUploadURL),
                               std::u16string() /* title */),
       dialog_args_(std::move(args)),
       callback_(std::move(callback)),
@@ -1628,7 +1647,7 @@ bool ShowConnectOneDriveDialog(gfx::NativeWindow modal_parent) {
   // bring it to the front to prompt the user to keep going. Only one of either
   // this dialog, or CloudOpenTask can be shown at a time because they use the
   // same WebUI for dialogs.
-  if (BringDialogToFrontIfItExists(chrome::kChromeUICloudUploadURL)) {
+  if (BringDialogToFrontIfItExists(ash::kChromeUICloudUploadURL)) {
     LOG(WARNING) << "Another cloud upload dialog is already being shown";
     return false;
   }

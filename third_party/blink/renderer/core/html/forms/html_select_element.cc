@@ -33,7 +33,6 @@
 #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/public/strings/grit/blink_strings.h"
-#include "third_party/blink/renderer/bindings/core/v8/v8_mutation_observer_init.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_htmlelement_long.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_htmloptgroupelement_htmloptionelement.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
@@ -46,8 +45,6 @@
 #include "third_party/blink/renderer/core/dom/events/scoped_event_queue.h"
 #include "third_party/blink/renderer/core/dom/events/simulated_click_options.h"
 #include "third_party/blink/renderer/core/dom/focus_params.h"
-#include "third_party/blink/renderer/core/dom/mutation_observer.h"
-#include "third_party/blink/renderer/core/dom/mutation_record.h"
 #include "third_party/blink/renderer/core/dom/node_lists_node_data.h"
 #include "third_party/blink/renderer/core/dom/node_traversal.h"
 #include "third_party/blink/renderer/core/events/keyboard_event.h"
@@ -55,41 +52,32 @@
 #include "third_party/blink/renderer/core/html/forms/form_controller.h"
 #include "third_party/blink/renderer/core/html/forms/form_data.h"
 #include "third_party/blink/renderer/core/html/forms/html_button_element.h"
-#include "third_party/blink/renderer/core/html/forms/html_data_list_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
-#include "third_party/blink/renderer/core/html/forms/html_legend_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_opt_group_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_option_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_options_collection.h"
 #include "third_party/blink/renderer/core/html/forms/html_selected_content_element.h"
+#include "third_party/blink/renderer/core/html/forms/select_mutation_observer.h"
 #include "third_party/blink/renderer/core/html/forms/select_type.h"
 #include "third_party/blink/renderer/core/html/html_div_element.h"
 #include "third_party/blink/renderer/core/html/html_hr_element.h"
-#include "third_party/blink/renderer/core/html/html_no_script_element.h"
-#include "third_party/blink/renderer/core/html/html_object_element.h"
-#include "third_party/blink/renderer/core/html/html_script_element.h"
-#include "third_party/blink/renderer/core/html/html_slot_element.h"
-#include "third_party/blink/renderer/core/html/html_span_element.h"
-#include "third_party/blink/renderer/core/html/html_template_element.h"
 #include "third_party/blink/renderer/core/html/parser/html_parser_idioms.h"
 #include "third_party/blink/renderer/core/html/shadow/shadow_element_names.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
-#include "third_party/blink/renderer/core/inspector/inspector_audits_issue.h"
 #include "third_party/blink/renderer/core/layout/flex/layout_flexible_box.h"
 #include "third_party/blink/renderer/core/layout/hit_test_request.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/layout/layout_block_flow.h"
 #include "third_party/blink/renderer/core/layout/layout_theme.h"
-#include "third_party/blink/renderer/core/mathml_names.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/spatial_navigation.h"
-#include "third_party/blink/renderer/core/svg_names.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/blink/renderer/platform/text/platform_locale.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
 #include "ui/base/ui_base_features.h"
 
 namespace blink {
@@ -103,412 +91,9 @@ static const unsigned kMaxListItems = 100000;
 // absent.
 const int kDefaultListBoxSize = 4;
 
-class SelectDescendantsObserver : public MutationObserver::Delegate {
- public:
-  explicit SelectDescendantsObserver(HTMLSelectElement& select)
-      : select_(select), observer_(MutationObserver::Create(this)) {
-    CHECK(HTMLSelectElement::CustomizableSelectEnabled(&select));
-    DCHECK(select_->IsAppearanceBaseButton());
-
-    MutationObserverInit* init = MutationObserverInit::Create();
-    init->setChildList(true);
-    init->setSubtree(true);
-    init->setAttributes(true);
-    observer_->observe(select_, init, ASSERT_NO_EXCEPTION);
-    // Traverse descendants that have been added to the select so far.
-    TraverseNodeDescendants(select_);
-  }
-
-  ExecutionContext* GetExecutionContext() const override {
-    return select_->GetExecutionContext();
-  }
-
-  void Deliver(const MutationRecordVector& records,
-               MutationObserver&) override {
-    for (const auto& record : records) {
-      if (record->type() == "childList") {
-        CheckAddedNodes(record);
-        CheckRemovedNodes(record);
-      } else if ((record->type() == "attributes") &&
-                 (record->attributeName() == html_names::kTabindexAttr ||
-                  record->attributeName() ==
-                      html_names::kContenteditableAttr)) {
-        AddDescendantDisallowedErrorToNode(*record->target());
-      }
-    }
-  }
-
-  void Disconnect() { observer_->disconnect(); }
-
-  void Trace(Visitor* visitor) const override {
-    visitor->Trace(select_);
-    visitor->Trace(observer_);
-    MutationObserver::Delegate::Trace(visitor);
-  }
-
- private:
-  void CheckAddedNodes(MutationRecord* record) {
-    DCHECK(record);
-    auto* added_nodes = record->addedNodes();
-    for (unsigned i = 0; i < added_nodes->length(); ++i) {
-      auto* descendant = added_nodes->item(i);
-      DCHECK(descendant);
-      if (IsWhitespaceOrEmpty(*descendant)) {
-        continue;
-      }
-      AddDescendantDisallowedErrorToNode(*descendant);
-      // Check the added node's descendants, if any.
-      TraverseNodeDescendants(descendant);
-    }
-  }
-
-  void CheckRemovedNodes(MutationRecord* record) {
-    DCHECK(record);
-    auto* removed_nodes = record->removedNodes();
-    DCHECK(removed_nodes);
-    for (unsigned i = 0; i < removed_nodes->length(); ++i) {
-      auto* descendant = removed_nodes->item(i);
-      DCHECK(descendant);
-      if (IsWhitespaceOrEmpty(*descendant)) {
-        continue;
-      }
-      if (!IsAllowedInteractiveElement(*descendant)) {
-        select_->DecreaseContentModelViolationCount();
-      }
-      // Check the removed node's descendants, if any.
-      for (Node* nested_descendant = NodeTraversal::FirstWithin(*descendant);
-           nested_descendant; nested_descendant = NodeTraversal::Next(
-                                  *nested_descendant, descendant)) {
-        if (!IsWhitespaceOrEmpty(*nested_descendant) &&
-            !IsAllowedInteractiveElement(*nested_descendant)) {
-          select_->DecreaseContentModelViolationCount();
-        }
-      }
-    }
-  }
-
-  void TraverseNodeDescendants(const Node* node) {
-    for (Node* descendant = NodeTraversal::FirstWithin(*node); descendant;
-         descendant = NodeTraversal::Next(*descendant, node)) {
-      if (!IsWhitespaceOrEmpty(*descendant)) {
-        AddDescendantDisallowedErrorToNode(*descendant);
-      }
-    }
-  }
-
-  void AddDescendantDisallowedErrorToNode(Node& node) {
-    SelectElementAccessibilityIssueReason issue_reason = CheckForIssue(node);
-    if (issue_reason != SelectElementAccessibilityIssueReason::kValidChild) {
-      if (!IsAllowedInteractiveElement(node)) {
-        select_->IncreaseContentModelViolationCount();
-      }
-      if (RuntimeEnabledFeatures::
-              CustomizableSelectElementAccessibilityIssuesEnabled()) {
-        Document& document = select_->GetDocument();
-        AuditsIssue::ReportSelectElementAccessibilityIssue(
-            &document, node.GetDomNodeId(), issue_reason,
-            /* has_disallowed_attributes = */ HasTabIndexAttribute(node) ||
-                IsContenteditable(node));
-      }
-      node.AddConsoleMessage(
-          mojom::blink::ConsoleMessageSource::kRecommendation,
-          mojom::blink::ConsoleMessageLevel::kError,
-          GetMessageForReason(issue_reason));
-    }
-  }
-
-  String GetMessageForReason(
-      SelectElementAccessibilityIssueReason issue_reason) {
-    switch (issue_reason) {
-      case SelectElementAccessibilityIssueReason::kDisallowedSelectChild:
-        return FormatElementMessage(
-            "<select>", "a ",
-            "an <optgroup> with a <legend> element or <option> elements");
-      case SelectElementAccessibilityIssueReason::kDisallowedOptGroupChild:
-        return FormatElementMessage("<optgroup>", "an ",
-                                    "the <legend> or <option> elements");
-      case SelectElementAccessibilityIssueReason::
-          kNonPhrasingContentOptionChild:
-        return "Non-phrasing content was found within an <option> element. The "
-               "<option> element allows only non-interactive phrasing content, "
-               "text, and <div> elements as its children. The semantics of "
-               "non-phrasing content elements do not make sense as children of "
-               "an <option>, and such semantics will largely be ignored by "
-               "assistive technology since they are inappropriate in this "
-               "context. Consider removing or changing such elements to one of "
-               "the allowed phrasing content elements.";
-      case SelectElementAccessibilityIssueReason::
-          kInteractiveContentOptionChild:
-        return FormatInteractiveElementMessage("<option>", "an ",
-                                               g_empty_string);
-      case SelectElementAccessibilityIssueReason::
-          kInteractiveContentLegendChild:
-        return FormatInteractiveElementMessage(
-            "<legend>", "a ",
-            "Interactive elements are not allowed children of a <legend> "
-            "element when used within an <optgroup> element. ");
-      case SelectElementAccessibilityIssueReason::kValidChild:
-      default:
-        NOTREACHED();
-    }
-  }
-
-  String FormatElementMessage(const String& element,
-                              const String& article,
-                              const String& example) {
-    return "An element which is not allowed in the content model of the " +
-           element + " element was found within " + article + element +
-           " element. These elements will not consistently be accessible to "
-           "people navigating by keyboard or using assistive technology. If "
-           "using disallowed elements for layout structure and styling, "
-           "consider using the allowed <div> element instead. Any text "
-           "existing within the " +
-           element +
-           " element should either be removed or relocated to a valid element "
-           "that allows text descendants, e.g., " +
-           example + ".";
-  }
-
-  String FormatInteractiveElementMessage(const String& element,
-                                         const String& article,
-                                         const String& context) {
-    return "An interactive element which is not allowed in the content model "
-           "of the " +
-           element + " element was found within " + article + element +
-           " element. " + context +
-           "These elements will not consistently be accessible to people "
-           "navigating by keyboard or using assistive technology.";
-  }
-
-  bool IsAllowedInteractiveElement(const Node& node) {
-    if (IsA<HTMLButtonElement>(node)) {
-      // The <button> must have a parent (not being inserted as a child of
-      // `HTMLSelectedContentElement`) and must be the first child of the
-      // <select>.
-      const Node* parent = node.parentNode();
-      return parent && IsA<HTMLSelectElement>(*parent) &&
-             !ElementTraversal::PreviousSibling(node);
-    }
-    // If the node isn't a <button> but it is an interactive element, we return
-    // false as interactive elements are disallowed.
-    return !IsInteractiveElement(node);
-  }
-
-  bool IsInteractiveElement(const Node& node) {
-    if (HasTabIndexAttribute(node)) {
-      return true;
-    }
-    if (auto* html_element = DynamicTo<HTMLElement>(node)) {
-      return IsContenteditable(node) || html_element->IsInteractiveContent();
-    }
-    return false;
-  }
-
-  SelectElementAccessibilityIssueReason CheckForIssue(const Node& descendant) {
-    // Get the parent of the descendant.
-    const Node* parent = descendant.parentNode();
-    // If the node has no parent, assume it is being appended to a
-    // `HTMLSelectedContentElement`.
-    if (!parent) {
-      return CheckDescedantOfOption(descendant);
-    }
-    if (!IsA<HTMLElement>(*parent)) {
-      if (parent->IsSVGElement()) {
-        return SelectElementAccessibilityIssueReason::kValidChild;
-      }
-      return SelectElementAccessibilityIssueReason::kDisallowedSelectChild;
-    }
-    if (IsA<HTMLSelectElement>(*parent)) {
-      if (IsAllowedDescendantOfSelect(descendant)) {
-        return SelectElementAccessibilityIssueReason::kValidChild;
-      }
-      return SelectElementAccessibilityIssueReason::kDisallowedSelectChild;
-    }
-    if (IsA<HTMLOptGroupElement>(*parent)) {
-      if (IsAllowedDescendantOfOptgroup(descendant)) {
-        return SelectElementAccessibilityIssueReason::kValidChild;
-      }
-      return SelectElementAccessibilityIssueReason::kDisallowedOptGroupChild;
-    }
-    if (IsA<HTMLOptionElement>(*parent) ||
-        IsA<HTMLSelectedContentElement>(*parent) ||
-        (IsAllowedPhrasingContent(*parent) && !IsA<HTMLSpanElement>(*parent))) {
-      return CheckDescedantOfOption(descendant);
-    }
-    if (IsA<HTMLDivElement>(*parent) || IsA<HTMLSpanElement>(*parent)) {
-      return TraverseAncestorsAndCheckDescendant(descendant);
-    }
-    if ((IsA<HTMLNoScriptElement>(*parent) || IsA<HTMLScriptElement>(*parent) ||
-         IsA<HTMLTemplateElement>(*parent)) &&
-        !descendant.IsTextNode()) {
-      return TraverseAncestorsAndCheckDescendant(descendant);
-    }
-    if (IsA<HTMLButtonElement>(*parent)) {
-      if (IsA<HTMLSelectedContentElement>(descendant)) {
-        return SelectElementAccessibilityIssueReason::kValidChild;
-      }
-      return CheckDescedantOfOption(descendant);
-    }
-    if (IsA<HTMLLegendElement>(*parent)) {
-      if (IsAllowedPhrasingContent(descendant) &&
-          !HasTabIndexAttribute(descendant) && !IsContenteditable(descendant)) {
-        return SelectElementAccessibilityIssueReason::kValidChild;
-      }
-      return SelectElementAccessibilityIssueReason::
-          kInteractiveContentLegendChild;
-    }
-    return SelectElementAccessibilityIssueReason::kDisallowedSelectChild;
-  }
-
-  bool IsAllowedDescendantOfSelect(const Node& descendant) {
-    // <button> has to be the first child of <select>.
-    return (IsA<HTMLButtonElement>(descendant) &&
-            !ElementTraversal::PreviousSibling(descendant)) ||
-           IsA<HTMLOptionElement>(descendant) ||
-           IsA<HTMLOptGroupElement>(descendant) ||
-           IsA<HTMLHRElement>(descendant) || IsA<HTMLDivElement>(descendant) ||
-           IsA<HTMLSpanElement>(descendant) ||
-           IsA<HTMLNoScriptElement>(descendant) ||
-           IsA<HTMLScriptElement>(descendant) ||
-           IsA<HTMLTemplateElement>(descendant);
-  }
-
-  bool IsAllowedDescendantOfOptgroup(const Node& descendant) {
-    // <legend> has to be the first child of <select>.
-    return (IsA<HTMLLegendElement>(descendant) &&
-            !ElementTraversal::PreviousSibling(descendant)) ||
-           IsA<HTMLOptionElement>(descendant) ||
-           IsA<HTMLDivElement>(descendant) ||
-           IsA<HTMLSpanElement>(descendant) ||
-           IsA<HTMLNoScriptElement>(descendant) ||
-           IsA<HTMLScriptElement>(descendant) ||
-           IsA<HTMLTemplateElement>(descendant);
-  }
-
-  SelectElementAccessibilityIssueReason CheckDescedantOfOption(
-      const Node& descendant) {
-    if (!IsA<HTMLDivElement>(descendant) &&
-        !IsAllowedPhrasingContent(descendant)) {
-      return SelectElementAccessibilityIssueReason::
-          kNonPhrasingContentOptionChild;
-    }
-    // Check tabindex and contenteditable attributes of the descendant as well.
-    if (!HasTabIndexAttribute(descendant) && !IsContenteditable(descendant)) {
-      return SelectElementAccessibilityIssueReason::kValidChild;
-    }
-    return SelectElementAccessibilityIssueReason::
-        kInteractiveContentOptionChild;
-  }
-
-  bool HasTabIndexAttribute(const Node& node) {
-    if (auto* element = DynamicTo<Element>(node)) {
-      return element->FastHasAttribute(html_names::kTabindexAttr);
-    }
-    return false;
-  }
-
-  bool IsContenteditable(const Node& node) {
-    if (auto* html_element = DynamicTo<HTMLElement>(node)) {
-      ContentEditableType normalized_value =
-          html_element->contentEditableNormalized();
-      return normalized_value == ContentEditableType::kContentEditable ||
-             normalized_value == ContentEditableType::kPlaintextOnly;
-    }
-    return false;
-  }
-
-  SelectElementAccessibilityIssueReason TraverseAncestorsAndCheckDescendant(
-      const Node& descendant) {
-    // As we've already checked the descendant's parent, we can directly look at
-    // the grandparent.
-    for (const Node* ancestor = descendant.parentNode()->parentNode(); ancestor;
-         ancestor = ancestor->parentNode()) {
-      if (IsA<HTMLOptionElement>(*ancestor) ||
-          IsA<HTMLSelectedContentElement>(*ancestor)) {
-        return CheckDescedantOfOption(descendant);
-      }
-      if (IsA<HTMLOptGroupElement>(*ancestor)) {
-        if (IsAllowedDescendantOfOptgroup(descendant)) {
-          return SelectElementAccessibilityIssueReason::kValidChild;
-        }
-        return SelectElementAccessibilityIssueReason::kDisallowedOptGroupChild;
-      }
-      if (IsA<HTMLSelectElement>(*ancestor) &&
-          IsAllowedDescendantOfSelect(descendant)) {
-        return SelectElementAccessibilityIssueReason::kValidChild;
-      }
-    }
-    return SelectElementAccessibilityIssueReason::kDisallowedSelectChild;
-  }
-
-  bool IsWhitespaceOrEmpty(const Node& node) {
-    return node.IsTextNode() &&
-           node.textContent().ContainsOnlyWhitespaceOrEmpty();
-  }
-
-  // Phrasing content that isn't Interactive content. <datalist>, <object>
-  // elements are excluded as well.
-  bool IsAllowedPhrasingContent(const Node& node) {
-    DEFINE_STATIC_LOCAL(HashSet<QualifiedName>, phrasing_content_names,
-                        ({
-                            html_names::kATag,        html_names::kAbbrTag,
-                            html_names::kAreaTag,     html_names::kAudioTag,
-                            html_names::kBTag,        html_names::kBdiTag,
-                            html_names::kBdoTag,      html_names::kBrTag,
-                            html_names::kButtonTag,   html_names::kCanvasTag,
-                            html_names::kCiteTag,     html_names::kCodeTag,
-                            html_names::kDataTag,     html_names::kDatalistTag,
-                            html_names::kDelTag,      html_names::kDfnTag,
-                            html_names::kEmTag,       html_names::kEmbedTag,
-                            html_names::kITag,        html_names::kIFrameTag,
-                            html_names::kImgTag,      html_names::kInputTag,
-                            html_names::kInsTag,      html_names::kKbdTag,
-                            html_names::kLabelTag,    html_names::kLinkTag,
-                            html_names::kMapTag,      html_names::kMarkTag,
-                            mathml_names::kMathTag,   html_names::kMetaTag,
-                            html_names::kMeterTag,    html_names::kNoscriptTag,
-                            html_names::kObjectTag,   html_names::kOutputTag,
-                            html_names::kPictureTag,  html_names::kProgressTag,
-                            html_names::kQTag,        html_names::kRubyTag,
-                            html_names::kSTag,        html_names::kSampTag,
-                            html_names::kScriptTag,   html_names::kSelectTag,
-                            html_names::kSlotTag,     html_names::kSmallTag,
-                            html_names::kSpanTag,     html_names::kStrongTag,
-                            html_names::kSubTag,      html_names::kSupTag,
-                            svg_names::kSVGTag,       html_names::kTemplateTag,
-                            html_names::kTextareaTag, html_names::kTimeTag,
-                            html_names::kUTag,        html_names::kVarTag,
-                            html_names::kVideoTag,    html_names::kWbrTag,
-                        }));
-    if (node.IsTextNode()) {
-      return true;
-    }
-    if (IsA<HTMLDataListElement>(node) || IsA<HTMLObjectElement>(node)) {
-      return false;
-    }
-    if (const auto* element = DynamicTo<Element>(node)) {
-      if (phrasing_content_names.Contains(element->TagQName())) {
-        if (auto* html_element = DynamicTo<HTMLElement>(element)) {
-          return !html_element->IsInteractiveContent();
-        }
-        return element->IsSVGElement();
-      }
-    }
-    return false;
-  }
-
-  Member<HTMLSelectElement> select_;
-  Member<MutationObserver> observer_;
-};
-
 HTMLSelectElement::HTMLSelectElement(Document& document)
     : HTMLFormControlElementWithState(html_names::kSelectTag, document),
-      type_ahead_(this),
-      size_(0),
-      last_on_change_option_(nullptr),
-      is_multiple_(false),
-      should_recalc_list_items_(false),
-      index_to_select_on_cancel_(-1) {
+      type_ahead_(this) {
   // Make sure SelectType is created after initializing |uses_menu_list_|.
   select_type_ = SelectType::Create(*this);
   SetHasCustomStyleCallbacks();
@@ -588,9 +173,7 @@ String HTMLSelectElement::DefaultToolTip() const {
   return validationMessage();
 }
 
-void HTMLSelectElement::SelectMultipleOptionsByPopup(
-    const Vector<int>& list_indices) {
-  DCHECK(UsesMenuList());
+void HTMLSelectElement::SelectMultipleOptions(const Vector<int>& list_indices) {
   DCHECK(IsMultiple());
 
   HeapHashSet<Member<HTMLOptionElement>> old_selection;
@@ -631,10 +214,21 @@ unsigned HTMLSelectElement::ListBoxSize() const {
 }
 
 void HTMLSelectElement::UpdateUsesMenuList() {
-  if (LayoutTheme::GetTheme().DelegatesMenuListRendering())
-    uses_menu_list_ = true;
-  else
-    uses_menu_list_ = !is_multiple_ && size_ <= 1;
+  // Choose MenuList or ListBox the same regardless of the platform:
+  // <select>                  MenuList (popup)
+  // <select size=1>           MenuList (popup)
+  // <select multiple size=1>  MenuList (popup)
+  // <select multiple>         ListBox  (in-page)
+  // <select size=4>           ListBox  (in-page)
+  // <select multiple size=4>  ListBox  (in-page)
+  if (is_multiple_) {
+    // <select multiple> does not use MenuList by default. The author must
+    // specify <select multiple size=1> to get MenuList.
+    uses_menu_list_ =
+        FastHasAttribute(html_names::kSizeAttr) ? size_ == 1 : false;
+  } else {
+    uses_menu_list_ = size_ <= 1;
+  }
 }
 
 int HTMLSelectElement::ActiveSelectionEndListIndex() const {
@@ -700,18 +294,19 @@ void HTMLSelectElement::setValueForBinding(const String& value) {
   String old_value = this->Value();
   bool was_autofilled = IsAutofilled();
   bool value_changed = old_value != value;
-  SetValue(value, false,
-           was_autofilled && !value_changed ? WebAutofillState::kAutofilled
-                                            : WebAutofillState::kNotFilled);
+  SelectOptionByValue(value, false,
+                      was_autofilled && !value_changed
+                          ? WebAutofillState::kAutofilled
+                          : WebAutofillState::kNotFilled);
   if (Page* page = GetDocument().GetPage(); page && value_changed) {
     page->GetChromeClient().JavaScriptChangedValue(*this, old_value,
                                                    was_autofilled);
   }
 }
 
-void HTMLSelectElement::SetValue(const String& value,
-                                 bool send_events,
-                                 WebAutofillState autofill_state) {
+void HTMLSelectElement::SelectOptionByValue(const String& value,
+                                            bool send_events,
+                                            WebAutofillState autofill_state) {
   HTMLOptionElement* option = nullptr;
   // Find the option with value() matching the given parameter and make it the
   // current selection.
@@ -722,6 +317,12 @@ void HTMLSelectElement::SetValue(const String& value,
     }
   }
 
+  SelectOptionByElement(option, send_events, autofill_state);
+}
+
+void HTMLSelectElement::SelectOptionByElement(HTMLOptionElement* option,
+                                              bool send_events,
+                                              WebAutofillState autofill_state) {
   HTMLOptionElement* previous_selected_option = SelectedOption();
   SetSuggestedOption(nullptr);
   SelectOptionFlags flags = kDeselectOtherOptionsFlag | kMakeOptionDirtyFlag;
@@ -736,7 +337,14 @@ void HTMLSelectElement::SetValue(const String& value,
 void HTMLSelectElement::SetAutofillValue(const String& value,
                                          WebAutofillState autofill_state) {
   auto interacted_state = interacted_state_;
-  SetValue(value, true, autofill_state);
+  SelectOptionByValue(value, true, autofill_state);
+  interacted_state_ = interacted_state;
+}
+
+void HTMLSelectElement::SetAutofillOption(HTMLOptionElement* option,
+                                          WebAutofillState autofill_state) {
+  auto interacted_state = interacted_state_;
+  SelectOptionByElement(option, true, autofill_state);
   interacted_state_ = interacted_state;
 }
 
@@ -760,6 +368,23 @@ void HTMLSelectElement::SetSuggestedValue(const String& value) {
   SetSuggestedOption(nullptr);
 }
 
+void HTMLSelectElement::SetSuggestedOption(HTMLOptionElement* option) {
+  if (RuntimeEnabledFeatures::CanvasDrawElementEnabled() &&
+      IsInCanvasSubtree()) {
+    // Hide suggested values when under canvas, to prevent leaking this
+    // information to javascript.
+    option = nullptr;
+  }
+  if (suggested_option_ == option) {
+    return;
+  }
+  SetAutofillState(option ? WebAutofillState::kPreviewed
+                          : WebAutofillState::kNotFilled);
+  suggested_option_ = option;
+
+  select_type_->DidSetSuggestedOption(option);
+}
+
 bool HTMLSelectElement::IsPresentationAttribute(
     const QualifiedName& name) const {
   if (name == html_names::kAlignAttr) {
@@ -770,6 +395,15 @@ bool HTMLSelectElement::IsPresentationAttribute(
 
   return HTMLFormControlElementWithState::IsPresentationAttribute(name);
 }
+
+namespace {
+void MaybeUseCountMultipleSizeOne(HTMLSelectElement& select) {
+  if (select.IsMultiple() && select.FastHasAttribute(html_names::kSizeAttr) &&
+      select.size() == 1) {
+    UseCounter::Count(select.GetDocument(), WebFeature::kSelectMultipleSizeOne);
+  }
+}
+}  // namespace
 
 void HTMLSelectElement::ParseAttribute(
     const AttributeModificationParams& params) {
@@ -787,8 +421,10 @@ void HTMLSelectElement::ParseAttribute(
       select_type_->UpdateTextStyleAndContent();
       select_type_->SaveListboxActiveSelection();
     }
+    MaybeUseCountMultipleSizeOne(*this);
   } else if (params.name == html_names::kMultipleAttr) {
     ParseMultipleAttribute(params.new_value);
+    MaybeUseCountMultipleSizeOne(*this);
   } else if (params.name == html_names::kAccesskeyAttr) {
     // FIXME: ignore for the moment.
     //
@@ -800,15 +436,8 @@ void HTMLSelectElement::ParseAttribute(
       HTMLSelectedContentElement* new_selectedcontent =
           DynamicTo<HTMLSelectedContentElement>(
               getElementByIdIncludingDisconnected(*this, params.new_value));
-      if (old_selectedcontent != new_selectedcontent) {
-        if (old_selectedcontent) {
-          // Clear out the contents of any <selectedcontent> which we are
-          // removing the association from.
-          old_selectedcontent->CloneContentsFromOptionElement(nullptr);
-        }
-        if (new_selectedcontent) {
-          new_selectedcontent->CloneContentsFromOptionElement(SelectedOption());
-        }
+      if (old_selectedcontent != new_selectedcontent && new_selectedcontent) {
+        new_selectedcontent->CloneContentsFromOptionElement(SelectedOption());
       }
     }
   } else {
@@ -817,7 +446,7 @@ void HTMLSelectElement::ParseAttribute(
 }
 
 bool HTMLSelectElement::MayTriggerVirtualKeyboard() const {
-  return !IsAppearanceBaseButton();
+  return !IsAppearanceBase();
 }
 
 bool HTMLSelectElement::ShouldHaveFocusAppearance() const {
@@ -832,6 +461,8 @@ bool HTMLSelectElement::CanSelectAll() const {
   return !UsesMenuList();
 }
 
+// This method returns hard-coded layout object types in order to enforce flex
+// layout despite the standardized inline-block display property.
 LayoutObject* HTMLSelectElement::CreateLayoutObject(
     const ComputedStyle& style) {
   if (style.IsVerticalWritingMode()) {
@@ -839,6 +470,12 @@ LayoutObject* HTMLSelectElement::CreateLayoutObject(
   }
 
   if (UsesMenuList()) {
+    if (SupportsBaseAppearance(style.EffectiveAppearance())) {
+      // Don't hard code the layout object type for customizable select. The UA
+      // stylesheet has flex in it and authors should be able to change it if
+      // they want.
+      return HTMLFormControlElementWithState::CreateLayoutObject(style);
+    }
     return MakeGarbageCollected<LayoutFlexibleBox>(this);
   }
   return MakeGarbageCollected<LayoutBlockFlow>(this);
@@ -945,7 +582,7 @@ void HTMLSelectElement::setLength(unsigned new_len,
         break;
     } while (++diff);
   } else {
-    // Removing children fires mutation events, which might mutate the DOM
+    // Removing children fires synchronous events, which might mutate the DOM
     // further, so we first copy out a list of elements that we intend to
     // remove then attempt to remove them one at a time.
     HeapVector<Member<HTMLOptionElement>> items_to_remove;
@@ -1035,10 +672,7 @@ void HTMLSelectElement::RecalcListItems() const {
        current_element && list_items_.size() < kMaxListItems;) {
     auto* current_html_element = DynamicTo<HTMLElement>(current_element);
     if (!current_html_element) {
-      current_element =
-          SelectParserRelaxationEnabled(this)
-              ? ElementTraversal::Next(*current_element, this)
-              : ElementTraversal::NextSkippingChildren(*current_element, this);
+      current_element = ElementTraversal::Next(*current_element, this);
       continue;
     }
 
@@ -1050,82 +684,48 @@ void HTMLSelectElement::RecalcListItems() const {
       continue;
     }
 
-    if (SelectParserRelaxationEnabled(this)) {
-      bool skip_children = false;
-      // If the parser is allowed to have more than just <option>s and
-      // <optgroup>s, then we need to iterate over all descendants.
-      if (auto* current_optgroup =
-              DynamicTo<HTMLOptGroupElement>(*current_html_element)) {
-        if (current_ancestor_optgroup) {
-          // For compat, don't look at descendants of a nested <optgroup>.
-          skip_children = true;
-        } else {
-          current_ancestor_optgroup = current_optgroup;
-          list_items_.push_back(current_html_element);
-        }
-      } else if (IsA<HTMLOptionElement>(*current_html_element) ||
-                 IsA<HTMLHRElement>(*current_html_element)) {
-        // Don't look for nested <option>s to match other option element
-        // traversals.
+    bool skip_children = false;
+    // If the parser is allowed to have more than just <option>s and
+    // <optgroup>s, then we need to iterate over all descendants.
+    if (auto* current_optgroup =
+            DynamicTo<HTMLOptGroupElement>(*current_html_element)) {
+      if (current_ancestor_optgroup) {
+        // For compat, don't look at descendants of a nested <optgroup>.
         skip_children = true;
+      } else {
+        current_ancestor_optgroup = current_optgroup;
         list_items_.push_back(current_html_element);
       }
+    } else if (ShouldIgnoreDescendantsForOptionTraversals(
+                   current_html_element)) {
+      skip_children = true;
+    }
 
-      Element* (*next_element_fn)(const Node&, const Node*) =
-          &ElementTraversal::Next;
-      if (skip_children) {
-        next_element_fn = &ElementTraversal::NextSkippingChildren;
-      }
-      if (current_ancestor_optgroup) {
-        // In order to keep current_ancestor_optgroup up to date, try traversing
-        // to the next element within it. If we can't, then we have reached the
-        // end of the optgroup and should set it to nullptr.
-        auto* next_within_optgroup =
-            next_element_fn(*current_element, current_ancestor_optgroup);
-        if (!next_within_optgroup) {
-          current_ancestor_optgroup = nullptr;
-          current_element = next_element_fn(*current_element, this);
-        } else {
-          current_element = next_within_optgroup;
-        }
-      } else {
+    if (IsA<HTMLHRElement>(current_html_element) ||
+        IsA<HTMLOptionElement>(current_html_element)) {
+      list_items_.push_back(current_html_element);
+    }
+
+    Element* (*next_element_fn)(const Node&, const Node*) =
+        &ElementTraversal::Next;
+    if (skip_children) {
+      next_element_fn = &ElementTraversal::NextSkippingChildren;
+    }
+    if (current_ancestor_optgroup) {
+      // In order to keep current_ancestor_optgroup up to date, try traversing
+      // to the next element within it. If we can't, then we have reached the
+      // end of the optgroup and should set it to nullptr.
+      auto* next_within_optgroup =
+          next_element_fn(*current_element, current_ancestor_optgroup);
+      if (!next_within_optgroup) {
+        current_ancestor_optgroup = nullptr;
         current_element = next_element_fn(*current_element, this);
+      } else {
+        current_element = next_within_optgroup;
       }
-
-      continue;
+    } else {
+      current_element = next_element_fn(*current_element, this);
     }
-
-    // We should ignore nested optgroup elements. The HTML parser flatten
-    // them. However we need to ignore nested optgroups built by DOM APIs.
-    // This behavior matches to IE and Firefox.
-    if (IsA<HTMLOptGroupElement>(*current_html_element)) {
-      if (current_html_element->parentNode() != this) {
-        current_element =
-            ElementTraversal::NextSkippingChildren(*current_html_element, this);
-        continue;
-      }
-      list_items_.push_back(current_html_element);
-      if (Element* next_element =
-              ElementTraversal::FirstWithin(*current_html_element)) {
-        current_element = next_element;
-        continue;
-      }
-    }
-
-    if (IsA<HTMLOptionElement>(*current_html_element))
-      list_items_.push_back(current_html_element);
-
-    if (IsA<HTMLHRElement>(*current_html_element))
-      list_items_.push_back(current_html_element);
-
-    // In conforming HTML code, only <optgroup> and <option> will be found
-    // within a <select>. We call NodeTraversal::nextSkippingChildren so
-    // that we only step into those tags that we choose to. For web-compat,
-    // we should cope with the case where odd tags like a <div> have been
-    // added but we handle this because such tags have already been removed
-    // from the <select>'s subtree at this point.
-    current_element =
-        ElementTraversal::NextSkippingChildren(*current_element, this);
   }
 }
 
@@ -1180,13 +780,11 @@ HTMLOptionElement* HTMLSelectElement::SelectedOption() const {
 }
 
 bool HTMLSelectElement::IsInDialogMode() const {
-  return HTMLSelectElement::CustomizableSelectEnabled(this) &&
-         IsAppearanceBaseButton() && content_model_violations_count_ > 0U;
+  return IsAppearanceBase() && content_model_violations_count_ > 0U;
 }
 
 void HTMLSelectElement::IncreaseContentModelViolationCount() {
-  CHECK(HTMLSelectElement::CustomizableSelectEnabled(this));
-  DCHECK(IsAppearanceBaseButton());
+  DCHECK(IsAppearanceBase());
   bool dialog_mode_changed = !content_model_violations_count_;
   ++content_model_violations_count_;
   if (dialog_mode_changed) {
@@ -1197,8 +795,7 @@ void HTMLSelectElement::IncreaseContentModelViolationCount() {
 }
 
 void HTMLSelectElement::DecreaseContentModelViolationCount() {
-  CHECK(HTMLSelectElement::CustomizableSelectEnabled(this));
-  DCHECK(IsAppearanceBaseButton());
+  DCHECK(IsAppearanceBase());
   bool dialog_mode_changed = content_model_violations_count_ == 1;
   if (content_model_violations_count_ > 0U) {
     --content_model_violations_count_;
@@ -1239,14 +836,13 @@ int HTMLSelectElement::SelectedListIndex() const {
   return -1;
 }
 
-void HTMLSelectElement::SetSuggestedOption(HTMLOptionElement* option) {
-  if (suggested_option_ == option)
-    return;
-  SetAutofillState(option ? WebAutofillState::kPreviewed
-                          : WebAutofillState::kNotFilled);
-  suggested_option_ = option;
-
-  select_type_->DidSetSuggestedOption(option);
+void HTMLSelectElement::DidChangeIsCanvasOrInCanvasSubtree() {
+  if (RuntimeEnabledFeatures::CanvasDrawElementEnabled() &&
+      IsInCanvasSubtree()) {
+    // Hide suggested values when under canvas, to prevent leaking this
+    // information to javascript.
+    SetSuggestedOption(nullptr);
+  }
 }
 
 void HTMLSelectElement::OptionSelectionStateChanged(HTMLOptionElement* option,
@@ -1258,37 +854,6 @@ void HTMLSelectElement::OptionSelectionStateChanged(HTMLOptionElement* option,
     SelectOption(nullptr, IsMultiple() ? 0 : kDeselectOtherOptionsFlag);
   else
     ResetToDefaultSelection();
-}
-
-void HTMLSelectElement::ChildrenChanged(const ChildrenChange& change) {
-  HTMLFormControlElementWithState::ChildrenChanged(change);
-  if (change.type ==
-      ChildrenChangeType::kFinishedBuildingDocumentFragmentTree) {
-    for (Node& node : NodeTraversal::ChildrenOf(*this)) {
-      ElementInserted(node);
-    }
-  } else if (change.type == ChildrenChangeType::kElementInserted) {
-    ElementInserted(*change.sibling_changed);
-  } else if (change.type == ChildrenChangeType::kElementRemoved) {
-    if (auto* option = DynamicTo<HTMLOptionElement>(change.sibling_changed)) {
-      OptionRemoved(*option);
-    } else if (auto* optgroup =
-                   DynamicTo<HTMLOptGroupElement>(change.sibling_changed)) {
-      for (auto& child_option :
-           Traversal<HTMLOptionElement>::ChildrenOf(*optgroup))
-        OptionRemoved(child_option);
-    }
-  } else if (change.type == ChildrenChangeType::kAllChildrenRemoved) {
-    for (Node* node : change.removed_nodes) {
-      if (auto* option = DynamicTo<HTMLOptionElement>(node)) {
-        OptionRemoved(*option);
-      } else if (auto* optgroup = DynamicTo<HTMLOptGroupElement>(node)) {
-        for (auto& child_option :
-             Traversal<HTMLOptionElement>::ChildrenOf(*optgroup))
-          OptionRemoved(child_option);
-      }
-    }
-  }
 }
 
 bool HTMLSelectElement::ChildrenChangedAllChildrenRemovedNeedsList() const {
@@ -1308,15 +873,7 @@ void HTMLSelectElement::ElementInserted(Node& node) {
 
 void HTMLSelectElement::OptionInserted(HTMLOptionElement& option,
                                        bool option_is_selected) {
-  if (SelectParserRelaxationEnabled(this)) {
-    // During parsing, ChildrenChanged (which calls this) on the parent is
-    // called before InsertedInto on the child; during DOM mutation the reverse
-    // is true. Thus we need to set the owner select in both places.
-    option.SetOwnerSelectElement(this);
-  }
-
   DCHECK_EQ(option.OwnerSelectElement(), this);
-  option.SetWasOptionInsertedCalled(true);
   SetRecalcListItems();
   if (option_is_selected) {
     SelectOption(&option, IsMultiple() ? 0 : kDeselectOtherOptionsFlag);
@@ -1350,7 +907,6 @@ void HTMLSelectElement::OptionInserted(HTMLOptionElement& option,
 }
 
 void HTMLSelectElement::OptionRemoved(HTMLOptionElement& option) {
-  option.SetWasOptionInsertedCalled(false);
   SetRecalcListItems();
   if (option.Selected())
     ResetToDefaultSelection(kResetReasonSelectedOptionRemoved);
@@ -1402,7 +958,14 @@ void HTMLSelectElement::SelectOption(HTMLOptionElement* element,
   if (element) {
     if (!element->Selected())
       should_update_popup = true;
-    element->SetSelectedState(true);
+    // skip_mutation_observer_update is set to true here because
+    // last_on_change_option_ isn't set to the new option element yet, which
+    // results in a DCHECK being hit in MenuListSelectType::OptionToBeShown when
+    // copying the option's text content to this select element's InnerElement
+    // which requires that SelectedOption() matches last_on_change_option_.
+    // Instead, UpdateMutationObserver is explicitly called after
+    // DidSelectOption later in this method.
+    element->SetSelectedState(true, /*skip_mutation_observer_update=*/true);
     if (flags & kMakeOptionDirtyFlag)
       element->SetDirty(true);
   }
@@ -1418,6 +981,13 @@ void HTMLSelectElement::SelectOption(HTMLOptionElement* element,
   // Note that DidSelectOption fires change events, which can invoke script
   // and then change the selected option again.
   select_type_->DidSelectOption(element, flags, should_update_popup);
+
+  if (element) {
+    // Now that last_on_change_option_ has been updated by DidSelectOption, we
+    // can update the select's MutationObserver and update text.
+    element->UpdateMutationObserver(/*in_style_recalc=*/false);
+  }
+
   NotifyFormStateChanged();
   if (GetDocument().IsActive()) {
     GetDocument()
@@ -1432,6 +1002,31 @@ void HTMLSelectElement::SelectOption(HTMLOptionElement* element,
   // from control element's content during the autofill operation, we want the
   // state to show as as autofilled.
   SetAutofillState(element ? autofill_state : WebAutofillState::kNotFilled);
+}
+
+void HTMLSelectElement::SelectOptionFromPopoverPickerOrListbox(
+    HTMLOptionElement* option) {
+  if (!UsesMenuList() || IsMultiple()) {
+    option->SetSelectedState(!option->Selected());
+    option->SetDirty(true);
+    if (!IsMultiple()) {
+      // TODO(crbug.com/357649033): Consider using last_on_change_option_ to
+      // avoid needing to iterate options here. It currently only works for
+      // MenuList selects. Also consider using DeselectItemsWithoutValidation().
+      for (HTMLOptionElement& option_from_list : GetOptionList()) {
+        if (option != option_from_list) {
+          option_from_list.SetSelectedState(false);
+        }
+      }
+    }
+    DispatchInputEvent();
+    DispatchChangeEvent();
+    // TODO call UpdateAllSelectedcontents()
+    select_type_->UpdateTextStyleAndContent();
+  } else {
+    SelectOptionByPopup(option);
+    HidePopup(SelectPopupHideBehavior::kNormal);
+  }
 }
 
 bool HTMLSelectElement::DispatchFocusEvent(
@@ -1469,7 +1064,7 @@ bool HTMLSelectElement::DeselectItemsWithoutValidation(
     if (&option == exclude_element) {
       continue;
     }
-    if (!option.WasOptionInsertedCalled()) {
+    if (!option.OwnerSelectElement()) {
       continue;
     }
     if (option.Selected()) {
@@ -1525,7 +1120,7 @@ void HTMLSelectElement::RestoreFormControlState(const FormControlState& state) {
   // The saved state should have at least one value and an index.
   DCHECK_GE(state.ValueSize(), 2u);
   if (!IsMultiple()) {
-    unsigned index = state[1].ToUInt();
+    unsigned index = StringToUintLoose(state[1]).value_or(0);
     HTMLOptionElement* option_element =
         index < items_size ? DynamicTo<HTMLOptionElement>(items[index].Get())
                            : nullptr;
@@ -1541,15 +1136,19 @@ void HTMLSelectElement::RestoreFormControlState(const FormControlState& state) {
         option_element->SetDirty(true);
         last_on_change_option_ = option_element;
       } else {
+        // If we couldn't restore any option, then reset to default selection
+        // instead of leaving this select in a broken state where no option is
+        // selected. See http://crbug.com/41360677
+        ResetToDefaultSelection();
         option_element = nullptr;
       }
     }
-    UpdateAllSelectedcontents(option_element);
+    UpdateAllSelectedcontents(last_on_change_option_);
   } else {
     wtf_size_t start_index = 0;
     for (wtf_size_t i = 0; i < state.ValueSize(); i += 2) {
       const String& value = state[i];
-      const unsigned index = state[i + 1].ToUInt();
+      const unsigned index = StringToUintLoose(state[i + 1]).value_or(0);
       HTMLOptionElement* option_element =
           index < items_size ? DynamicTo<HTMLOptionElement>(items[index].Get())
                              : nullptr;
@@ -1603,13 +1202,12 @@ void HTMLSelectElement::ParseMultipleAttribute(const AtomicString& value) {
 }
 
 void HTMLSelectElement::UpdateMutationObserver() {
-  if (!HTMLSelectElement::CustomizableSelectEnabled(this)) {
-    return;
-  }
-  if (UsesMenuList() && isConnected() && IsAppearanceBaseButton()) {
+  if ((UsesMenuList() ||
+       RuntimeEnabledFeatures::CustomizableSelectListboxEnabled()) &&
+      isConnected() && IsAppearanceBase()) {
     if (!descendants_observer_) {
       descendants_observer_ =
-          MakeGarbageCollected<SelectDescendantsObserver>(*this);
+          MakeGarbageCollected<SelectMutationObserver>(*this);
     }
   } else if (descendants_observer_) {
     descendants_observer_->Disconnect();
@@ -1693,13 +1291,57 @@ void HTMLSelectElement::DefaultEventHandler(Event& event) {
   if (event.type() == event_type_names::kKeypress && keyboard_event) {
     if (!keyboard_event->ctrlKey() && !keyboard_event->altKey() &&
         !keyboard_event->metaKey() &&
-        WTF::unicode::IsPrintableChar(keyboard_event->charCode())) {
+        unicode::IsPrintableChar(keyboard_event->charCode())) {
       TypeAheadFind(*keyboard_event);
       event.SetDefaultHandled();
       return;
     }
   }
   HTMLFormControlElementWithState::DefaultEventHandler(event);
+}
+
+void HTMLSelectElement::ChildrenChanged(const ChildrenChange& change) {
+  HTMLFormControlElementWithState::ChildrenChanged(change);
+  bool button_changed = false;
+  if (change.type ==
+      ChildrenChangeType::kFinishedBuildingDocumentFragmentTree) {
+    for (Node& node : NodeTraversal::ChildrenOf(*this)) {
+      if (IsA<HTMLButtonElement>(node)) {
+        button_changed = true;
+      }
+    }
+  } else if (change.type == ChildrenChangeType::kElementInserted) {
+    if (IsA<HTMLButtonElement>(change.sibling_changed)) {
+      button_changed = true;
+    }
+  } else if (change.type == ChildrenChangeType::kElementRemoved) {
+    if (IsA<HTMLButtonElement>(change.sibling_changed)) {
+      button_changed = true;
+    } else if (auto* option =
+                   DynamicTo<HTMLOptionElement>(change.sibling_changed)) {
+      if (RuntimeEnabledFeatures::SelectChildrenRemovedFixEnabled()) {
+        // OptionRemoved is normally called in HTMLOptionElement::RemovedFrom,
+        // but as a direct child we call OptionRemoved here in order to avoid
+        // https://issues.chromium.org/issues/444330901
+        OptionRemoved(*option);
+      }
+    }
+  } else if (change.type == ChildrenChangeType::kAllChildrenRemoved) {
+    for (Node* node : change.removed_nodes) {
+      if (IsA<HTMLButtonElement>(node)) {
+        button_changed = true;
+      } else if (auto* option = DynamicTo<HTMLOptionElement>(node)) {
+        if (RuntimeEnabledFeatures::SelectChildrenRemovedFixEnabled()) {
+          // See comment in kElementRemoved case.
+          OptionRemoved(*option);
+        }
+      }
+    }
+  }
+
+  if (button_changed) {
+    PseudoStateChanged(CSSSelector::kPseudoSelectHasSlottedButton);
+  }
 }
 
 HTMLOptionElement* HTMLSelectElement::LastSelectedOption() const {
@@ -1739,9 +1381,13 @@ void HTMLSelectElement::TypeAheadFind(const KeyboardEvent& event) {
 
   HTMLOptionElement* option_at_index = OptionAtListIndex(index);
 
-  if (HTMLSelectElement::CustomizableSelectEnabled(this) &&
-      select_type_->IsAppearanceBasePicker() &&
-      select_type_->PopupIsVisible()) {
+  const bool customizable_select_popup =
+      select_type_->IsAppearanceBasePicker() && select_type_->PopupIsVisible();
+  const bool customizable_select_in_page =
+      RuntimeEnabledFeatures::CustomizableSelectListboxEnabled() &&
+      !UsesMenuList() && IsAppearanceBase();
+
+  if (customizable_select_popup || customizable_select_in_page) {
     option_at_index->Focus(FocusParams(FocusTrigger::kScript));
     return;
   }
@@ -1774,6 +1420,12 @@ void HTMLSelectElement::SelectOptionByAccessKey(HTMLOptionElement* option) {
     SelectOption(option, flags);
   }
   option->SetDirty(true);
+
+  // Whether the option was selected or de-selected, we need to set it as the
+  // active descendant by calling SetListBoxActiveSelection here. Otherwise,
+  // screen readers will unexpectedly move their cursor to another option.
+  select_type_->SetListBoxActiveSelection(option);
+
   select_type_->ListBoxOnChange();
   select_type_->ScrollToSelection();
 }
@@ -1807,14 +1459,20 @@ bool HTMLSelectElement::IsInteractiveContent() const {
   return true;
 }
 
+FocusgroupFlags HTMLSelectElement::NativeArrowKeyAxes() const {
+  // Select elements use arrow keys for option navigation (up/down and
+  // left/right both cycle through options in Chromium).
+  return FocusgroupFlags::kInline | FocusgroupFlags::kBlock;
+}
+
 void HTMLSelectElement::Trace(Visitor* visitor) const {
   visitor->Trace(list_items_);
-  visitor->Trace(option_slot_);
   visitor->Trace(last_on_change_option_);
   visitor->Trace(suggested_option_);
   visitor->Trace(descendant_selectedcontents_);
   visitor->Trace(select_type_);
   visitor->Trace(descendants_observer_);
+  visitor->Trace(active_option_);
   HTMLFormControlElementWithState::Trace(visitor);
 }
 
@@ -1837,34 +1495,6 @@ void HTMLSelectElement::UpdateUserAgentShadowTree(ShadowRoot& root) {
     will_be_removed->remove();
   }
   select_type_->CreateShadowSubtree(root);
-}
-
-// static
-bool HTMLSelectElement::SelectParserRelaxationEnabled(
-    const Document* document) {
-  return RuntimeEnabledFeatures::SelectParserRelaxationEnabled() &&
-         (!document ||
-          !RuntimeEnabledFeatures::SelectParserRelaxationOptOutEnabled(
-              document->GetExecutionContext()));
-}
-// static
-bool HTMLSelectElement::SelectParserRelaxationEnabled(const Node* node) {
-  return SelectParserRelaxationEnabled(node ? &node->GetDocument() : nullptr);
-}
-// static
-bool HTMLSelectElement::CustomizableSelectEnabled(const Document* document) {
-  return RuntimeEnabledFeatures::CustomizableSelectEnabled() &&
-         (!document ||
-          !RuntimeEnabledFeatures::SelectParserRelaxationOptOutEnabled(
-              document->GetExecutionContext()));
-}
-// static
-bool HTMLSelectElement::CustomizableSelectEnabled(const Node* node) {
-  return CustomizableSelectEnabled(node ? &node->GetDocument() : nullptr);
-}
-// static
-bool HTMLSelectElement::CustomizableSelectEnabledNoDocument() {
-  return CustomizableSelectEnabled(static_cast<const Document*>(nullptr));
 }
 
 Element& HTMLSelectElement::InnerElement() const {
@@ -2048,6 +1678,7 @@ void HTMLSelectElement::ChangeRendering() {
   if (UsesMenuList() != old_uses_menu_list) {
     select_type_->WillBeDestroyed();
     select_type_ = SelectType::Create(*this);
+    PseudoStateChanged(CSSSelector::kPseudoListBox);
   }
   if (!InActiveDocument())
     return;
@@ -2179,20 +1810,20 @@ bool HTMLSelectElement::IsSlottedButton(const Node* node) {
   return false;
 }
 
-HTMLElement* HTMLSelectElement::PopoverForAppearanceBase() const {
-  return select_type_->PopoverForAppearanceBase();
+HTMLElement* HTMLSelectElement::PopoverPickerElement() const {
+  return select_type_->PopoverPickerElement();
 }
 
 // static
-bool HTMLSelectElement::IsPopoverForAppearanceBase(const Node* node) {
+bool HTMLSelectElement::IsPopoverPickerElement(const Node* node) {
   if (auto* element = DynamicTo<Element>(node)) {
-    return IsPopoverForAppearanceBase(element);
+    return IsPopoverPickerElement(element);
   }
   return false;
 }
 
 // static
-bool HTMLSelectElement::IsPopoverForAppearanceBase(const Element* element) {
+bool HTMLSelectElement::IsPopoverPickerElement(const Element* element) {
   if (auto* root = DynamicTo<ShadowRoot>(element->parentNode())) {
     return IsA<HTMLSelectElement>(root->host()) &&
            element->ShadowPseudoId() == shadow_element_names::kPickerSelect;
@@ -2200,12 +1831,12 @@ bool HTMLSelectElement::IsPopoverForAppearanceBase(const Element* element) {
   return false;
 }
 
-bool HTMLSelectElement::IsAppearanceBaseButton() const {
-  return select_type_->IsAppearanceBaseButton();
-}
-
 bool HTMLSelectElement::IsAppearanceBasePicker() const {
   return select_type_->IsAppearanceBasePicker();
+}
+
+bool HTMLSelectElement::PickerIsPopover() const {
+  return select_type_->PickerIsPopover();
 }
 
 void HTMLSelectElement::SetIsAppearanceBasePickerForDisplayNone(bool value) {
@@ -2213,7 +1844,15 @@ void HTMLSelectElement::SetIsAppearanceBasePickerForDisplayNone(bool value) {
 }
 
 void HTMLSelectElement::SelectedContentElementInserted(
+    HTMLSelectedContentElement* inserted_selectedcontent) {
+  CHECK(RuntimeEnabledFeatures::SelectedcontentSpecEnabled());
+  DCHECK(!descendant_selectedcontents_.Contains(inserted_selectedcontent));
+  descendant_selectedcontents_.Add(inserted_selectedcontent);
+}
+
+void HTMLSelectElement::SelectedContentElementInsertedLegacy(
     HTMLSelectedContentElement* selectedcontent) {
+  CHECK(!RuntimeEnabledFeatures::SelectedcontentSpecEnabled());
   descendant_selectedcontents_.Add(selectedcontent);
   auto iter = descendant_selectedcontents_.begin();
   if (*iter == selectedcontent) {
@@ -2225,12 +1864,17 @@ void HTMLSelectElement::SelectedContentElementInserted(
 }
 
 void HTMLSelectElement::SelectedContentElementRemoved(
-    HTMLSelectedContentElement* selectedcontent) {
-  bool was_first = *descendant_selectedcontents_.begin() == selectedcontent;
-  descendant_selectedcontents_.Remove(selectedcontent);
-  if (was_first && !descendant_selectedcontents_.IsEmpty()) {
-    (*descendant_selectedcontents_.begin())
-        ->CloneContentsFromOptionElement(SelectedOption());
+    HTMLSelectedContentElement* removed_selectedcontent) {
+  if (RuntimeEnabledFeatures::SelectedcontentSpecEnabled()) {
+    descendant_selectedcontents_.Remove(removed_selectedcontent);
+  } else {
+    bool was_first =
+        *descendant_selectedcontents_.begin() == removed_selectedcontent;
+    descendant_selectedcontents_.Remove(removed_selectedcontent);
+    if (was_first && !descendant_selectedcontents_.IsEmpty()) {
+      (*descendant_selectedcontents_.begin())
+          ->CloneContentsFromOptionElement(SelectedOption());
+    }
   }
 }
 
@@ -2287,19 +1931,6 @@ HTMLSelectElement::SelectAutofillPreviewElement::CustomStyleForLayoutObject(
   return style_builder.TakeStyle();
 }
 
-Node::InsertionNotificationRequest
-HTMLSelectElement::SelectAutofillPreviewElement::InsertedInto(
-    ContainerNode& container) {
-  select_->IncrementImplicitlyAnchoredElementCount();
-  return HTMLDivElement::InsertedInto(container);
-}
-
-void HTMLSelectElement::SelectAutofillPreviewElement::RemovedFrom(
-    ContainerNode& container) {
-  HTMLDivElement::RemovedFrom(container);
-  select_->DecrementImplicitlyAnchoredElementCount();
-}
-
 void HTMLSelectElement::SelectAutofillPreviewElement::Trace(
     Visitor* visitor) const {
   visitor->Trace(select_);
@@ -2307,8 +1938,7 @@ void HTMLSelectElement::SelectAutofillPreviewElement::Trace(
 }
 
 HTMLSelectedContentElement* HTMLSelectElement::selectedContentElement() const {
-  if (!RuntimeEnabledFeatures::SelectedcontentelementAttributeEnabled() ||
-      !HTMLSelectElement::SelectParserRelaxationEnabled(this)) {
+  if (!RuntimeEnabledFeatures::SelectedcontentelementAttributeEnabled()) {
     return nullptr;
   }
   return DynamicTo<HTMLSelectedContentElement>(
@@ -2317,40 +1947,37 @@ HTMLSelectedContentElement* HTMLSelectElement::selectedContentElement() const {
 
 void HTMLSelectElement::setSelectedContentElement(
     HTMLSelectedContentElement* new_selectedcontent) {
-  if (!RuntimeEnabledFeatures::SelectedcontentelementAttributeEnabled() ||
-      !HTMLSelectElement::SelectParserRelaxationEnabled(this)) {
+  if (!RuntimeEnabledFeatures::SelectedcontentelementAttributeEnabled()) {
     return;
   }
   auto* old_selectedcontent = selectedContentElement();
   SetElementAttribute(html_names::kSelectedcontentelementAttr,
                       new_selectedcontent);
 
-  if (old_selectedcontent != new_selectedcontent) {
-    if (old_selectedcontent) {
-      // Clear out the contents of any <selectedcontent> which we are removing
-      // the association from.
-      old_selectedcontent->CloneContentsFromOptionElement(nullptr);
-    }
-    if (new_selectedcontent) {
-      new_selectedcontent->CloneContentsFromOptionElement(SelectedOption());
-    }
+  if (old_selectedcontent != new_selectedcontent && new_selectedcontent) {
+    new_selectedcontent->CloneContentsFromOptionElement(SelectedOption());
   }
 }
 
 void HTMLSelectElement::UpdateAllSelectedcontents(
     HTMLOptionElement* selected_option) {
   DCHECK(!IsMultiple());
-  if (!HTMLSelectElement::CustomizableSelectEnabled(this)) {
-    return;
-  }
-
   // SelectedOption() can be slow, so callers are required to pass it in, and
   // we have a DCHECK() that they did so correctly.
   DCHECK_EQ(selected_option, SelectedOption());
 
-  if (!descendant_selectedcontents_.IsEmpty()) {
-    (*descendant_selectedcontents_.begin())
-        ->CloneContentsFromOptionElement(selected_option);
+  if (RuntimeEnabledFeatures::SelectedcontentSpecEnabled()) {
+    VectorOf<HTMLSelectedContentElement> descendant_selectedcontents_copy(
+        descendant_selectedcontents_);
+    for (HTMLSelectedContentElement* selectedcontent :
+         descendant_selectedcontents_copy) {
+      selectedcontent->CloneContentsFromOptionElement(selected_option);
+    }
+  } else {
+    if (!descendant_selectedcontents_.IsEmpty()) {
+      (*descendant_selectedcontents_.begin())
+          ->CloneContentsFromOptionElement(selected_option);
+    }
   }
   if (RuntimeEnabledFeatures::SelectedcontentelementAttributeEnabled()) {
     if (auto* attr_selectedcontent = selectedContentElement()) {
@@ -2360,36 +1987,147 @@ void HTMLSelectElement::UpdateAllSelectedcontents(
 }
 
 // static
-HTMLSelectElement* HTMLSelectElement::NearestAncestorSelectNoNesting(
-    const Element& element,
-    ContainerNode* insertion_point,
-    bool* passed_insertion_point) {
-  CHECK(HTMLSelectElement::SelectParserRelaxationEnabled(&element));
-  unsigned num_ancestor_optgroups = 0;
+HTMLSelectElement::SelectOptgroupDatalist
+HTMLSelectElement::AssociatedSelectAndOptgroupAndDatalist(
+    const Element& element) {
+  HTMLOptGroupElement* ancestor_optgroup = nullptr;
   for (Node& ancestor : NodeTraversal::AncestorsOf(element)) {
-    if (passed_insertion_point && insertion_point &&
-        ancestor == insertion_point) {
-      *passed_insertion_point = true;
-    }
     if (IsA<HTMLOptionElement>(ancestor)) {
       // Elements nested inside of an <option> are not associated with the
       // <select>.
-      return nullptr;
-    } else if (IsA<HTMLOptGroupElement>(ancestor)) {
-      if (num_ancestor_optgroups || IsA<HTMLOptGroupElement>(element)) {
+      return {nullptr, ancestor_optgroup, nullptr};
+    } else if (auto* new_ancestor_optgroup =
+                   DynamicTo<HTMLOptGroupElement>(ancestor)) {
+      if (ancestor_optgroup || IsA<HTMLOptGroupElement>(element)) {
         // Doubly-nested <optgroup>s and their descendants are not <select>
         // associated.
-        return nullptr;
+        return {nullptr, ancestor_optgroup, nullptr};
       }
-      num_ancestor_optgroups++;
+      ancestor_optgroup = new_ancestor_optgroup;
     } else if (IsA<HTMLHRElement>(ancestor)) {
       // Descendants of <hr> elements are not <select> associated.
-      return nullptr;
+      return {nullptr, ancestor_optgroup, nullptr};
+    } else if (auto* datalist = DynamicTo<HTMLDataListElement>(ancestor)) {
+      // Descendants of <datalist> elements are not <select> associated.
+      return {nullptr, ancestor_optgroup, datalist};
     } else if (auto* select = DynamicTo<HTMLSelectElement>(ancestor)) {
-      return select;
+      return {select, ancestor_optgroup, nullptr};
     }
   }
-  return nullptr;
+  return {nullptr, ancestor_optgroup, nullptr};
+}
+
+FocusableState HTMLSelectElement::SupportsFocus(
+    UpdateBehavior update_behavior) const {
+  // Run SupportsFocus from the parent class first so it can do a style update
+  // if appropriate, which we will make use of here.
+  FocusableState superclass_focusable =
+      HTMLFormControlElementWithState::SupportsFocus(update_behavior);
+  if (RuntimeEnabledFeatures::CustomizableSelectListboxEnabled() &&
+      !UsesMenuList() && IsAppearanceBase()) {
+    // In this case, the child option elements are focusable and keyboard
+    // navigating to this element should just go straight to the options. Call
+    // HTMLElement::SupportsFocus instead of
+    // HTMLFormControlElement::SupportsFocus because the HTMLFormControlElement
+    // one will just make it focusable again.
+    // TODO(crbug.com/357649033): solicit feedback about this behavior.
+    return IsDisabledFormControl()
+               ? FocusableState::kNotFocusable
+               : HTMLElement::SupportsFocus(update_behavior);
+  }
+  return superclass_focusable;
+}
+
+String HTMLSelectElement::MultipleOptionsSelectedText(
+    unsigned selected_count) const {
+  Locale& locale = GetLocale();
+  String localized_number_string =
+      locale.ConvertToLocalizedNumber(String::Number(selected_count));
+  return locale.QueryString(IDS_FORM_SELECT_MENU_LIST_TEXT,
+                            localized_number_string);
+}
+
+bool HTMLSelectElement::SupportsBaseAppearanceInternal(
+    BaseAppearanceValue appearance_value) const {
+  if (!RuntimeEnabledFeatures::AppearanceBaseEnabled() &&
+      appearance_value == BaseAppearanceValue::kBase) {
+    return false;
+  }
+  if (RuntimeEnabledFeatures::CustomizableSelectMultiplePopupEnabled()) {
+    return true;
+  }
+  if (RuntimeEnabledFeatures::CustomizableSelectListboxEnabled()) {
+    if (UsesMenuList() && IsMultiple()) {
+      return false;
+    }
+    return true;
+  }
+  return !IsMultiple() && UsesMenuList();
+}
+
+// static
+bool HTMLSelectElement::ShouldIgnoreDescendantsForOptionTraversals(
+    Element* element) {
+  // Nested <optgroup>s also should be ignored in places that call this, but
+  // this method doesn't have enough context to handle that case.
+  return IsA<HTMLDataListElement>(element) || IsA<HTMLSelectElement>(element) ||
+         IsA<HTMLOptionElement>(element) || IsA<HTMLHRElement>(element);
+}
+
+void HTMLSelectElement::StartFiltering() {
+  CHECK(RuntimeEnabledFeatures::FilterableSelectEnabled());
+  CHECK(!UsesMenuList());
+  CHECK(!active_option_);
+  for (HTMLOptionElement& option : GetOptionList()) {
+    if (option.SupportsActiveOptionPseudo()) {
+      active_option_ = option;
+      active_option_->PseudoStateChanged(CSSSelector::kPseudoActiveOption);
+      break;
+    }
+  }
+}
+
+void HTMLSelectElement::StopFiltering() {
+  CHECK(RuntimeEnabledFeatures::FilterableSelectEnabled());
+  CHECK(!UsesMenuList());
+  if (active_option_) {
+    HTMLOptionElement* old_active_option = active_option_;
+    active_option_ = nullptr;
+    old_active_option->PseudoStateChanged(CSSSelector::kPseudoActiveOption);
+  }
+}
+
+namespace {
+
+bool SupportsActive(HTMLOptionElement& option) {
+  return option.SupportsActiveOptionPseudo();
+}
+
+}  // namespace
+
+void HTMLSelectElement::MoveActiveOptionForwards() {
+  CHECK(RuntimeEnabledFeatures::FilterableSelectEnabled());
+  CHECK(!UsesMenuList());
+  CHECK(active_option_);
+  if (HTMLOptionElement* new_option =
+          GetOptionList().FindNextOption(*active_option_, &SupportsActive)) {
+    active_option_ = new_option;
+  }
+}
+
+void HTMLSelectElement::MoveActiveOptionBackwards() {
+  CHECK(RuntimeEnabledFeatures::FilterableSelectEnabled());
+  CHECK(!UsesMenuList());
+  CHECK(active_option_);
+  if (HTMLOptionElement* new_option = GetOptionList().FindPreviousOption(
+          *active_option_, &SupportsActive)) {
+    active_option_ = new_option;
+  }
+}
+
+void HTMLSelectElement::ToggleActiveOption(Event& event) {
+  CHECK(active_option_);
+  active_option_->ChooseOption(event);
 }
 
 }  // namespace blink

@@ -111,6 +111,8 @@ class WidgetBaseClient {
       base::TimeTicks first_scroll_timestamp) {}
 
   virtual void WillBeginMainFrame() {}
+  // Called immediately before the commit task is posted to the impl thread.
+  virtual void WillBeginImplCommit() {}
   virtual void DidCompletePageScaleAnimation() {}
 
   // Allocates a LayerTreeFrameSink to submit CompositorFrames to. Only
@@ -151,7 +153,7 @@ class WidgetBaseClient {
   virtual void FocusChanged(mojom::blink::FocusState focus_state) {}
 
   // Call to request an animation frame from the compositor.
-  virtual void ScheduleAnimation() {}
+  virtual void ScheduleAnimation(bool urgent) {}
 
   // TODO(bokan): Temporary to unblock synthetic gesture events running under
   // VR. https://crbug.com/940063

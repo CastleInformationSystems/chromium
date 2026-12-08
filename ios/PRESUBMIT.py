@@ -8,6 +8,7 @@ for more details about the presubmit API built into depot_tools.
 """
 
 import os
+import subprocess
 import xml.etree.ElementTree as ElementTree
 
 NULLABILITY_PATTERN = r'(nonnull|nullable|_Nullable|_Nonnull)'
@@ -19,6 +20,9 @@ PIPE_IN_COMMENT_PATTERN = r'//.*[^|]\|(?!\|)'
 IOS_PACKAGE_PATTERN = r'^ios'
 BOXED_BOOL_PATTERN = r'@\((YES|NO)\)'
 USER_DEFAULTS_PATTERN = r'\[NSUserDefaults standardUserDefaults]'
+UMBRELLA_HEADER_PATTERN = r'#import\s+<([\w]+)\/(?!\1\.h)[^>]+>'
+UNITTEST_FILE_PATTERN = r'_unittests?\.(mm|cc)$'
+SYSTEM_COLORS_PATTERN = r'\[UIColor (?!white|black|clear)[a-z][a-zA-Z]*Color\]|UIColor\.(?!white|black|clear)[a-z][a-zA-Z]*Color'
 
 # Color management constants
 COLOR_SHARED_DIR = 'ios/chrome/common/ui/colors/'
@@ -50,7 +54,8 @@ def _CheckNullabilityAnnotations(input_api, output_api):
 
     errors = []
     for f in input_api.AffectedFiles():
-        if f.LocalPath().startswith('ios/web_view/public/'):
+        if (f.LocalPath().startswith('ios/web_view/public/') or
+            f.LocalPath().startswith('ios/third_party/')):
             # ios/web_view/public tries to mimic an existing API that
             # might have nullability in it and that is acceptable.
             continue
@@ -305,7 +310,7 @@ def _IsAlphabeticallySortedXML(file):
 def _CheckOrderedStringFile(input_api, output_api):
     """ Checks that the string files are alphabetically ordered"""
     errors = []
-    for f in input_api.AffectedFiles():
+    for f in input_api.AffectedFiles(include_deletes=False):
         if not f.LocalPath().endswith("_strings.grd"):
             continue
         if not _IsAlphabeticallySortedXML(f.AbsoluteLocalPath()):
@@ -318,6 +323,35 @@ def _CheckOrderedStringFile(input_api, output_api):
         ['Files not alphabetically sorted, try running:'] + errors) + '\n'
 
     return [output_api.PresubmitPromptWarning(warning_message)]
+
+
+def _CheckOrderedFlagsFile(input_api, output_api):
+    """ Checks that the flag description files are alphabetically ordered"""
+    h_file = None
+    cc_file = None
+    for f in input_api.AffectedFiles(include_deletes=False):
+        if f.LocalPath().endswith('ios_chrome_flag_descriptions.h'):
+            h_file = f.LocalPath()
+        elif f.LocalPath().endswith('ios_chrome_flag_descriptions.cc'):
+            cc_file = f.LocalPath()
+
+    if h_file or cc_file:
+        try:
+            command = [
+                input_api.python3_executable, 'tools/order_flags.py', '--check'
+            ]
+            if h_file:
+                command.extend(['--h-file', h_file])
+            if cc_file:
+                command.extend(['--cc-file', cc_file])
+            subprocess.check_output(command, stderr=subprocess.STDOUT)
+        except subprocess.CalledProcessError as e:
+            message = 'Flag description files not alphabetically sorted.\n'
+            message += e.output.decode('utf-8')
+            message += '\nPlease run: python3 ios/tools/order_flags.py'
+            return [output_api.PresubmitError(message)]
+
+    return []
 
 
 def _CheckNotUsingNSUserDefaults(input_api, output_api):
@@ -415,19 +449,143 @@ def _CheckNewColorIntroduction(input_api, output_api):
     return output
 
 def _CheckStyleESLint(input_api, output_api):
-  results = []
+    results = []
 
-  try:
-    import sys
-    old_sys_path = sys.path[:]
-    cwd = input_api.PresubmitLocalPath()
-    sys.path += [input_api.os_path.join(cwd, '..', 'tools')]
-    from web_dev_style import presubmit_support
-    results += presubmit_support.CheckStyleESLint(input_api, output_api)
-  finally:
-    sys.path = old_sys_path
+    try:
+        import sys
+        old_sys_path = sys.path[:]
+        cwd = input_api.PresubmitLocalPath()
+        sys.path += [input_api.os_path.join(cwd, '..', 'tools')]
+        from web_dev_style import presubmit_support
+        results += presubmit_support.CheckStyleESLint(input_api, output_api)
+    finally:
+        sys.path = old_sys_path
 
-  return results
+    return results
+
+def _CheckUIGraphicsBeginImageContextWithOptions(input_api, output_api):
+    """ Checks that UIGraphicsBeginImageContextWithOptions is not used"""
+    deprecated_regex = input_api.re.compile(
+        r'UIGraphicsBeginImageContextWithOptions\(')
+
+    errors = []
+    for f in input_api.AffectedFiles():
+        if (not f.LocalPath().endswith('.mm')):
+            continue
+        for line_num, line in f.ChangedContents():
+            if deprecated_regex.search(line):
+                errors.append('%s:%s' % (f.LocalPath(), line_num))
+
+    if not errors:
+        return []
+    error_message = '\n'.join([
+        'UIGraphicsBeginImageContextWithOptions is deprecated, use '
+        'UIGraphicsImageRenderer instead.'
+    ] + errors) + '\n'
+
+    return [output_api.PresubmitError(error_message)]
+
+
+def _CheckOmniboxTextInEgtest(input_api, output_api):
+    """Checks use of OmniboxText or chrome_test_util::OmniboxText in egtests.
+    """
+    pattern = input_api.re.compile(r'(OmniboxText)')
+
+    errors = []
+    for f in input_api.AffectedFiles():
+        if not f.LocalPath().endswith('_egtest.mm'):
+            continue
+        for line_num, line in f.ChangedContents():
+            if pattern.search(line):
+                errors.append('%s:%s' % (f.LocalPath(), line_num))
+
+    if not errors:
+        return []
+    warning_message = '\n'.join([
+        'Please use [ChromeEarlGrey waitForWebStateVisibleURL:] to check for '
+        'URL load in the browser'
+    ] + errors) + '\n'
+
+    return [output_api.PresubmitPromptWarning(warning_message)]
+
+def _CheckUmbrellaHeaderUsage(input_api, output_api):
+    """Checks for individual system header imports instead of umbrella headers.
+    """
+    umbrella_regex = input_api.re.compile(UMBRELLA_HEADER_PATTERN)
+
+    errors = []
+    file_filter = lambda f: f.LocalPath().endswith(('.mm', '.h'))
+
+    for f in input_api.AffectedSourceFiles(file_filter):
+        for line_num, line in f.ChangedContents():
+            match = umbrella_regex.search(line)
+            if match:
+                framework_name = match.group(1)
+                errors.append('%s:%s (Found: %s. Use <%s/%s.h> instead)' %
+                              (f.LocalPath(), line_num, line.strip(),
+                               framework_name, framework_name))
+    if not errors:
+        return []
+
+    warning_message = (
+        'Always use Umbrella Headers for system frameworks. Importing '
+        'individual headers increases compilation time and breaks module '
+        'optimization.'
+    )
+
+    return [
+        output_api.PresubmitPromptWarning(warning_message, items=errors)
+    ]
+
+def _CheckNoFlakyUnitTest(input_api, output_api):
+    """ Checks that there are no tests with FLAKY_ prefix."""
+    flaky_specifier_pattern = input_api.re.compile(r'\bFLAKY_')
+
+    unittest_regex = input_api.re.compile(UNITTEST_FILE_PATTERN)
+    errors = []
+    for f in input_api.AffectedFiles():
+        if not unittest_regex.search(f.LocalPath()):
+            continue
+        for line_num, line in f.ChangedContents():
+            if line.lstrip().startswith('//'):
+                continue
+            if flaky_specifier_pattern.search(line):
+                errors.append('%s:%s' % (f.LocalPath(), line_num))
+
+    if not errors:
+        return []
+    error_message = '\n'.join([
+        'Unit tests must not be marked as FLAKY_. If a test is flaky, use '
+        'DISABLED_ instead.'
+    ] + errors) + '\n'
+
+    return [output_api.PresubmitError(error_message)]
+
+def _CheckUsageOfSystemColors(input_api, output_api):
+    """ Checks whether there are forbidden system color used in ios code.
+
+    Only white, black and clear colors are accepted.
+    """
+    system_colors_regex = input_api.re.compile(SYSTEM_COLORS_PATTERN)
+
+    errors = []
+    file_filter = lambda f: f.LocalPath().endswith(('.mm', '.h'))
+    for f in input_api.AffectedSourceFiles(file_filter):
+        for line_num, line in f.ChangedContents():
+            if system_colors_regex.search(line):
+                errors.append('%s:%s' % (f.LocalPath(), line_num))
+    if not errors:
+        return []
+
+    plural_suffix = '' if len(errors) == 1 else 's'
+    warning_message = ('Found forbidden usage%(plural)s of system colors. '
+                       'Only white, black and clear colors are accepted. '
+                     'Prefer semantic colors in ios code instead of the system ones:' % {
+                         'plural': plural_suffix
+                     })
+
+    return [output_api.PresubmitPromptWarning(warning_message, items=errors)]
+
 
 def CheckChange(input_api, output_api):
     results = []
@@ -439,13 +597,20 @@ def CheckChange(input_api, output_api):
     results.extend(_CheckNoTearDownEGTest(input_api, output_api))
     results.extend(_CheckCanImproveTestUsingExpectNSEQ(input_api, output_api))
     results.extend(_CheckOrderedStringFile(input_api, output_api))
+    results.extend(_CheckOrderedFlagsFile(input_api, output_api))
     results.extend(_CheckNotUsingNSUserDefaults(input_api, output_api))
     results.extend(_CheckNewColorIntroduction(input_api, output_api))
     results.extend(_CheckStyleESLint(input_api, output_api))
+    results.extend(
+        _CheckUIGraphicsBeginImageContextWithOptions(input_api, output_api))
+    results.extend(_CheckOmniboxTextInEgtest(input_api, output_api))
+    results.extend(_CheckUmbrellaHeaderUsage(input_api, output_api))
+    results.extend(_CheckNoFlakyUnitTest(input_api, output_api))
+    results.extend(_CheckUsageOfSystemColors(input_api, output_api))
     return results
 
 def CheckChangeOnUpload(input_api, output_api):
-  return CheckChange(input_api, output_api)
+    return CheckChange(input_api, output_api)
 
 def CheckChangeOnCommit(input_api, output_api):
-  return CheckChange(input_api, output_api)
+    return CheckChange(input_api, output_api)

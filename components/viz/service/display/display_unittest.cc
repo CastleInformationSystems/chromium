@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "components/viz/service/display/display.h"
 
@@ -33,6 +29,7 @@
 #include "cc/base/math_util.h"
 #include "cc/test/scheduler_test_common.h"
 #include "components/viz/common/features.h"
+#include "components/viz/common/frame_sinks/begin_frame_args.h"
 #include "components/viz/common/frame_sinks/begin_frame_source.h"
 #include "components/viz/common/frame_sinks/copy_output_request.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
@@ -75,8 +72,10 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkRect.h"
 #include "ui/gfx/delegated_ink_metadata.h"
 #include "ui/gfx/delegated_ink_point.h"
+#include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/mojom/delegated_ink_point_renderer.mojom.h"
 #include "ui/gfx/overlay_transform.h"
 
@@ -139,12 +138,6 @@ class StubDisplayClient : public DisplayClient {
   void DisplayAddChildWindowToBrowser(
       gpu::SurfaceHandle child_window) override {}
   void SetWideColorEnabled(bool enabled) override {}
-  void SetPreferredFrameInterval(base::TimeDelta interval) override {}
-  base::TimeDelta GetPreferredFrameIntervalForFrameSinkId(
-      const FrameSinkId& id,
-      mojom::CompositorFrameSinkType* type) override {
-    return BeginFrameArgs::MinInterval();
-  }
 };
 
 void CopyCallback(bool* called,
@@ -157,10 +150,6 @@ void CopyCallback(bool* called,
 gfx::SwapTimings GetTestSwapTimings() {
   base::TimeTicks now = base::TimeTicks::Now();
   return gfx::SwapTimings{now, now};
-}
-
-std::string PostTestCaseName(const ::testing::TestParamInfo<bool>& info) {
-  return info.param ? "UseMapRect" : "RectExpansion";
 }
 
 }  // namespace
@@ -192,7 +181,8 @@ class DisplayTest : public testing::Test {
   }
 
   void SetUpGpuDisplay(const RendererSettings& settings) {
-    scoped_refptr<TestContextProvider> provider = TestContextProvider::Create();
+    scoped_refptr<TestContextProvider> provider =
+        TestContextProvider::CreateGLES();
     provider->BindToCurrentSequence();
     std::unique_ptr<FakeSkiaOutputSurface> skia_output_surface =
         FakeSkiaOutputSurface::Create3d(std::move(provider));
@@ -239,7 +229,8 @@ class DisplayTest : public testing::Test {
 
   bool ShouldSendBeginFrame(CompositorFrameSinkSupport* support,
                             base::TimeTicks frame_time) {
-    return support->ShouldSendBeginFrame(frame_time, base::Seconds(0));
+    return support->ShouldSendBeginFrame(BeginFrameId(999, 999), frame_time,
+                                         base::Seconds(0));
   }
 
   void UpdateBeginFrameTime(CompositorFrameSinkSupport* support,
@@ -325,7 +316,9 @@ TEST_F(DisplayTest, DisplayDamaged) {
   EXPECT_FALSE(scheduler_->swapped());
   EXPECT_EQ(0u, output_surface_->num_sent_frames());
   EXPECT_EQ(gfx::ColorSpace(), output_surface_->last_reshape_color_space());
-  display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+  DrawAndSwapParams params1;
+  params1.expected_display_time = base::TimeTicks::Now();
+  display_->DrawAndSwap(params1);
   EXPECT_EQ(color_space_1, output_surface_->last_reshape_color_space());
   EXPECT_TRUE(scheduler_->swapped());
   EXPECT_EQ(1u, output_surface_->num_sent_frames());
@@ -349,7 +342,9 @@ TEST_F(DisplayTest, DisplayDamaged) {
     scheduler_->reset_swapped_for_test();
     EXPECT_EQ(color_space_1, output_surface_->last_reshape_color_space());
     display_->SetDisplayColorSpaces(color_spaces_2);
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams params2;
+    params2.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(params2);
     EXPECT_EQ(color_space_2, output_surface_->last_reshape_color_space());
     EXPECT_TRUE(scheduler_->swapped());
     EXPECT_EQ(2u, output_surface_->num_sent_frames());
@@ -377,7 +372,9 @@ TEST_F(DisplayTest, DisplayDamaged) {
     scheduler_->reset_swapped_for_test();
     EXPECT_EQ(color_space_2, output_surface_->last_reshape_color_space());
     display_->SetDisplayColorSpaces(color_spaces_2);
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams params3;
+    params3.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(params3);
     EXPECT_EQ(color_space_2, output_surface_->last_reshape_color_space());
     EXPECT_TRUE(scheduler_->swapped());
     EXPECT_EQ(3u, output_surface_->num_sent_frames());
@@ -401,7 +398,9 @@ TEST_F(DisplayTest, DisplayDamaged) {
     EXPECT_TRUE(scheduler_->damaged());
 
     scheduler_->reset_swapped_for_test();
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams params4;
+    params4.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(params4);
     EXPECT_TRUE(scheduler_->swapped());
     EXPECT_EQ(3u, output_surface_->num_sent_frames());
   }
@@ -426,7 +425,9 @@ TEST_F(DisplayTest, DisplayDamaged) {
     EXPECT_TRUE(scheduler_->damaged());
 
     scheduler_->reset_swapped_for_test();
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams params5;
+    params5.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(params5);
     EXPECT_TRUE(scheduler_->swapped());
     EXPECT_EQ(3u, output_surface_->num_sent_frames());
   }
@@ -447,7 +448,9 @@ TEST_F(DisplayTest, DisplayDamaged) {
     EXPECT_TRUE(scheduler_->damaged());
 
     scheduler_->reset_swapped_for_test();
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams params6;
+    params6.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(params6);
     EXPECT_TRUE(scheduler_->swapped());
     EXPECT_EQ(4u, output_surface_->num_sent_frames());
     EXPECT_EQ(gfx::Rect(0, 0, 100, 100),
@@ -476,7 +479,9 @@ TEST_F(DisplayTest, DisplayDamaged) {
     EXPECT_TRUE(scheduler_->damaged());
 
     scheduler_->reset_swapped_for_test();
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams params7;
+    params7.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(params7);
     EXPECT_TRUE(scheduler_->swapped());
     EXPECT_EQ(5u, output_surface_->num_sent_frames());
     copy_run_loop.Run();
@@ -501,7 +506,9 @@ TEST_F(DisplayTest, DisplayDamaged) {
     EXPECT_TRUE(scheduler_->damaged());
 
     scheduler_->reset_swapped_for_test();
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams params8;
+    params8.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(params8);
     EXPECT_TRUE(scheduler_->swapped());
     EXPECT_EQ(5u, output_surface_->num_sent_frames());
   }
@@ -550,7 +557,9 @@ TEST_F(DisplayTest, DisplayDamaged) {
     EXPECT_TRUE(scheduler_->damaged());
 
     scheduler_->reset_swapped_for_test();
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams params9;
+    params9.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(params9);
     EXPECT_TRUE(scheduler_->swapped());
     EXPECT_EQ(7u, output_surface_->num_sent_frames());
     EXPECT_EQ(gfx::Size(100, 100),
@@ -580,7 +589,9 @@ void DisplayTest::LatencyInfoCapTest(bool over_capacity) {
       CompositorFrameBuilder().AddRenderPass(kOutputRect, kDamageRect).Build();
   support_->SubmitCompositorFrame(local_surface_id, std::move(frame1));
 
-  display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+  DrawAndSwapParams cap_params1;
+  cap_params1.expected_display_time = base::TimeTicks::Now();
+  display_->DrawAndSwap(cap_params1);
   EXPECT_EQ(1u, output_surface_->num_sent_frames());
   EXPECT_EQ(0u, output_surface_->last_sent_frame()->latency_info.size());
 
@@ -601,8 +612,9 @@ void DisplayTest::LatencyInfoCapTest(bool over_capacity) {
                                .Build();
   support_->SubmitCompositorFrame(local_surface_id, std::move(frame2));
 
-  EXPECT_TRUE(
-      display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()}));
+  DrawAndSwapParams cap_params2;
+  cap_params2.expected_display_time = base::TimeTicks::Now();
+  EXPECT_TRUE(display_->DrawAndSwap(cap_params2));
   EXPECT_EQ(1u, output_surface_->num_sent_frames());
   EXPECT_EQ(0u, output_surface_->last_sent_frame()->latency_info.size());
 
@@ -611,8 +623,9 @@ void DisplayTest::LatencyInfoCapTest(bool over_capacity) {
   CompositorFrame frame3 =
       CompositorFrameBuilder().AddRenderPass(kOutputRect, kDamageRect).Build();
   support_->SubmitCompositorFrame(local_surface_id, std::move(frame3));
-  EXPECT_TRUE(
-      display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()}));
+  DrawAndSwapParams cap_params3;
+  cap_params3.expected_display_time = base::TimeTicks::Now();
+  EXPECT_TRUE(display_->DrawAndSwap(cap_params3));
 
   // Verify whether or not LatencyInfo was dropped.
   size_t expected_size = 0;
@@ -693,7 +706,9 @@ TEST_F(DisplayTest, DisableSwapUntilResize) {
   }
 
   // DrawAndSwap() should trigger a swap at current size.
-  display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+  DrawAndSwapParams swap_until_resize_params;
+  swap_until_resize_params.expected_display_time = base::TimeTicks::Now();
+  display_->DrawAndSwap(swap_until_resize_params);
   EXPECT_TRUE(scheduler_->swapped());
   scheduler_->reset_swapped_for_test();
 
@@ -756,7 +771,7 @@ TEST_F(DisplayTest, BackdropFilterTest) {
       bd_pass->SetAll(
           render_pass_id_generator.GenerateNextId(), sub_surface_rect,
           no_damage, gfx::Transform(), cc::FilterOperations(), backdrop_filters,
-          gfx::RRectF(gfx::RectF(sub_surface_rect), 0), SubtreeCaptureId(),
+          SkPath::Rect(gfx::RectToSkRect(sub_surface_rect)), SubtreeCaptureId(),
           sub_surface_rect.size(), ViewTransitionElementResourceId(), false,
           false, false, false, false);
       pass_list.push_back(std::move(bd_pass));
@@ -831,7 +846,9 @@ TEST_F(DisplayTest, BackdropFilterTest) {
       SubmitCompositorFrame(&pass_list, local_surface_id);
 
       scheduler_->reset_swapped_for_test();
-      display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+      DrawAndSwapParams backdrop_params;
+      backdrop_params.expected_display_time = base::TimeTicks::Now();
+      display_->DrawAndSwap(backdrop_params);
       EXPECT_TRUE(scheduler_->swapped());
       EXPECT_EQ(frame_num, output_surface_->num_sent_frames());
       EXPECT_EQ(display_size, software_output_device_->viewport_pixel_size());
@@ -906,31 +923,7 @@ TEST_F(DisplayTest, CompositorFrameDamagesCorrectDisplay) {
   manager_.UnregisterBeginFrameSource(begin_frame_source2.get());
 }
 
-// Supports testing features::OnBeginFrameAcks, which changes the expectations
-// of what IPCs are sent to the CompositorFrameSinkClient. When enabled
-// OnBeginFrame also handles ReturnResources as well as
-// DidReceiveCompositorFrameAck.
-class OnBeginFrameAcksDisplayTest : public DisplayTest,
-                                    public testing::WithParamInterface<bool> {
- public:
-  OnBeginFrameAcksDisplayTest();
-  ~OnBeginFrameAcksDisplayTest() override = default;
-
-  bool BeginFrameAcksEnabled() const { return GetParam(); }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-OnBeginFrameAcksDisplayTest::OnBeginFrameAcksDisplayTest() {
-  if (BeginFrameAcksEnabled()) {
-    scoped_feature_list_.InitAndEnableFeature(features::kOnBeginFrameAcks);
-  } else {
-    scoped_feature_list_.InitAndDisableFeature(features::kOnBeginFrameAcks);
-  }
-}
-
-TEST_P(OnBeginFrameAcksDisplayTest, CompositorFrameWithPresentationToken) {
+TEST_F(DisplayTest, CompositorFrameWithPresentationToken) {
   RendererSettings settings;
   id_allocator_.GenerateId();
   const LocalSurfaceId local_surface_id(
@@ -950,9 +943,6 @@ TEST_P(OnBeginFrameAcksDisplayTest, CompositorFrameWithPresentationToken) {
 
   auto sub_support = std::make_unique<CompositorFrameSinkSupport>(
       &sub_client, &manager_, kAnotherFrameSinkId, false /* is_root */);
-  if (BeginFrameAcksEnabled()) {
-    sub_support->SetWantsBeginFrameAcks();
-  }
 
   const gfx::Size display_size(100, 100);
   display_->Resize(display_size);
@@ -966,8 +956,7 @@ TEST_P(OnBeginFrameAcksDisplayTest, CompositorFrameWithPresentationToken) {
             .AddRenderPass(gfx::Rect(sub_surface_size), gfx::Rect())
             .SetBeginFrameSourceId(kBeginFrameSourceId)
             .Build();
-    EXPECT_CALL(sub_client, DidReceiveCompositorFrameAck(_))
-        .Times(BeginFrameAcksEnabled() ? 0 : 1);
+    EXPECT_CALL(sub_client, DidReceiveCompositorFrameAck(_));
     frame_token_1 = frame.metadata.frame_token;
     sub_support->SubmitCompositorFrame(sub_local_surface_id, std::move(frame));
   }
@@ -1011,7 +1000,9 @@ TEST_P(OnBeginFrameAcksDisplayTest, CompositorFrameWithPresentationToken) {
 
     pass_list.push_back(std::move(pass));
     SubmitCompositorFrame(&pass_list, local_surface_id);
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams presentation_params1;
+    presentation_params1.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(presentation_params1);
     RunUntilIdle();
   }
 
@@ -1023,11 +1014,12 @@ TEST_P(OnBeginFrameAcksDisplayTest, CompositorFrameWithPresentationToken) {
                                 .Build();
     frame_token_2 = frame.metadata.frame_token;
 
-    EXPECT_CALL(sub_client, DidReceiveCompositorFrameAck(_))
-        .Times(BeginFrameAcksEnabled() ? 0 : 1);
+    EXPECT_CALL(sub_client, DidReceiveCompositorFrameAck(_));
     sub_support->SubmitCompositorFrame(sub_local_surface_id, std::move(frame));
 
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams presentation_params2;
+    presentation_params2.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(presentation_params2);
     RunUntilIdle();
 
     // Both frames with frame-tokens 1 and 2 requested presentation-feedback.
@@ -1043,24 +1035,19 @@ TEST_P(OnBeginFrameAcksDisplayTest, CompositorFrameWithPresentationToken) {
             .SetBeginFrameSourceId(kBeginFrameSourceId)
             .Build();
 
-    EXPECT_CALL(sub_client, DidReceiveCompositorFrameAck(_))
-        .Times(BeginFrameAcksEnabled() ? 0 : 1);
+    EXPECT_CALL(sub_client, DidReceiveCompositorFrameAck(_));
     sub_support->SubmitCompositorFrame(sub_local_surface_id, std::move(frame));
 
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams presentation_params3;
+    presentation_params3.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(presentation_params3);
     RunUntilIdle();
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(,
-                         OnBeginFrameAcksDisplayTest,
-                         testing::Bool(),
-                         [](auto& info) {
-                           return info.param ? "BeginFrameAcks"
-                                             : "CompositoFrameAcks";
-                         });
-
 TEST_F(DisplayTest, BeginFrameThrottling) {
+  base::test::ScopedFeatureList scoped_features;
+  scoped_features.InitAndDisableFeature(features::kNoCompositorFrameAcks);
   id_allocator_.GenerateId();
   SetUpGpuDisplay(RendererSettings());
   display_->Initialize(client_.get(), manager_.surface_manager());
@@ -1102,7 +1089,9 @@ TEST_F(DisplayTest, BeginFrameThrottling) {
   UpdateBeginFrameTime(support_.get(), frame_time);
 
   // Drawing should unthrottle begin-frames.
-  display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+  DrawAndSwapParams throttle_params;
+  throttle_params.expected_display_time = base::TimeTicks::Now();
+  display_->DrawAndSwap(throttle_params);
   frame_time = base::TimeTicks::Now();
   EXPECT_TRUE(ShouldSendBeginFrame(support_.get(), frame_time));
   UpdateBeginFrameTime(support_.get(), frame_time);
@@ -1136,6 +1125,8 @@ TEST_F(DisplayTest, BeginFrameThrottling) {
 }
 
 TEST_F(DisplayTest, BeginFrameThrottlingMultipleSurfaces) {
+  base::test::ScopedFeatureList scoped_features;
+  scoped_features.InitAndDisableFeature(features::kNoCompositorFrameAcks);
   id_allocator_.GenerateId();
   SetUpGpuDisplay(RendererSettings());
   display_->Initialize(client_.get(), manager_.surface_manager());
@@ -1172,7 +1163,9 @@ TEST_F(DisplayTest, BeginFrameThrottlingMultipleSurfaces) {
 
   // This only draws the first surface, so we should only be able to send one
   // more BeginFrame.
-  display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+  DrawAndSwapParams throttle_multi_params1;
+  throttle_multi_params1.expected_display_time = base::TimeTicks::Now();
+  display_->DrawAndSwap(throttle_multi_params1);
   frame_time = base::TimeTicks::Now();
   EXPECT_TRUE(ShouldSendBeginFrame(support_.get(), frame_time));
   UpdateBeginFrameTime(support_.get(), frame_time);
@@ -1186,7 +1179,9 @@ TEST_F(DisplayTest, BeginFrameThrottlingMultipleSurfaces) {
   // Now the last surface is drawn. This should unblock us to submit
   // kUndrawnFrameLimit+1 frames again.
   display_->SetLocalSurfaceId(id_allocator_.GetCurrentLocalSurfaceId(), 1.f);
-  display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+  DrawAndSwapParams throttle_multi_params2;
+  throttle_multi_params2.expected_display_time = base::TimeTicks::Now();
+  display_->DrawAndSwap(throttle_multi_params2);
   id_allocator_.GenerateId();
   for (uint32_t i = 0; i < CompositorFrameSinkSupport::kUndrawnFrameLimit + 1;
        ++i) {
@@ -1335,7 +1330,9 @@ TEST_F(DisplayTest, DisplayTransformHint) {
     frame.metadata.display_transform_hint = test.display_transform_hint;
     support_->SubmitCompositorFrame(local_surface_id, std::move(frame));
 
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams transform_params;
+    transform_params.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(transform_params);
     EXPECT_EQ(++expected_frame_sent, output_surface_->num_sent_frames());
     EXPECT_EQ(test.expected_size,
               software_output_device_->viewport_pixel_size());
@@ -1374,7 +1371,9 @@ TEST_F(DisplayTest, DisplaySizeMismatch) {
     SubmitCompositorFrame(&pass_list, id_allocator_.GetCurrentLocalSurfaceId());
     EXPECT_TRUE(scheduler_->damaged());
 
-    display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+    DrawAndSwapParams mismatch_params;
+    mismatch_params.expected_display_time = base::TimeTicks::Now();
+    display_->DrawAndSwap(mismatch_params);
 
     copy_run_loop.Run();
 
@@ -1389,27 +1388,7 @@ TEST_F(DisplayTest, DisplaySizeMismatch) {
   }
 }
 
-class UseMapRectDisplayTest : public DisplayTest,
-                              public testing::WithParamInterface<bool> {
- public:
-  UseMapRectDisplayTest();
-  ~UseMapRectDisplayTest() override = default;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-UseMapRectDisplayTest::UseMapRectDisplayTest() {
-  if (GetParam()) {
-    scoped_feature_list_.InitAndEnableFeature(
-        features::kUseMapRectForPixelMovement);
-  } else {
-    scoped_feature_list_.InitAndDisableFeature(
-        features::kUseMapRectForPixelMovement);
-  }
-}
-
-TEST_P(UseMapRectDisplayTest, PixelMovingForegroundFilterTest) {
+TEST_F(DisplayTest, PixelMovingForegroundFilterTest) {
   RendererSettings settings;
   settings.partial_swap_enabled = true;
   id_allocator_.GenerateId();
@@ -1456,12 +1435,13 @@ TEST_P(UseMapRectDisplayTest, PixelMovingForegroundFilterTest) {
       cc::FilterOperations foreground_filters;
       foreground_filters.Append(cc::FilterOperation::CreateDropShadowFilter(
           gfx::Point(5, 10), 2.f, SkColors::kTransparent));
-      bd_pass->SetAll(
-          render_pass_id_generator.GenerateNextId(), sub_surface_rect,
-          no_damage, gfx::Transform(), foreground_filters,
-          cc::FilterOperations(), gfx::RRectF(gfx::RectF(sub_surface_rect), 0),
-          SubtreeCaptureId(), sub_surface_rect.size(),
-          ViewTransitionElementResourceId(), false, false, false, false, false);
+      bd_pass->SetAll(render_pass_id_generator.GenerateNextId(),
+                      sub_surface_rect, no_damage, gfx::Transform(),
+                      foreground_filters, cc::FilterOperations(),
+                      SkPath::Rect(gfx::RectToSkRect(sub_surface_rect)),
+                      SubtreeCaptureId(), sub_surface_rect.size(),
+                      ViewTransitionElementResourceId(), false, false, false,
+                      false, false);
       pass_list.push_back(std::move(bd_pass));
 
       CompositorFrame frame = CompositorFrameBuilder()
@@ -1504,7 +1484,9 @@ TEST_P(UseMapRectDisplayTest, PixelMovingForegroundFilterTest) {
       support_->SubmitCompositorFrame(local_surface_id, std::move(frame));
 
       scheduler_->reset_swapped_for_test();
-      display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+      DrawAndSwapParams pixel_params;
+      pixel_params.expected_display_time = base::TimeTicks::Now();
+      display_->DrawAndSwap(pixel_params);
       EXPECT_TRUE(scheduler_->swapped());
       EXPECT_EQ(frame_num, output_surface_->num_sent_frames());
       EXPECT_EQ(display_size, software_output_device_->viewport_pixel_size());
@@ -1514,9 +1496,8 @@ TEST_P(UseMapRectDisplayTest, PixelMovingForegroundFilterTest) {
       EXPECT_EQ(expected_damage, software_output_device_->damage_rect());
       // The scissor rect is expanded by direct_renderer to include the
       // overlapping pixel-moving foreground filter surface.
-      auto expected_scissor_rect = first_frame  ? gfx::Rect(display_size)
-                                   : GetParam() ? gfx::Rect(4, 5, 56, 55)
-                                                : gfx::Rect(0, 0, 60, 60);
+      auto expected_scissor_rect =
+          first_frame ? gfx::Rect(display_size) : gfx::Rect(4, 5, 56, 55);
       EXPECT_EQ(
           expected_scissor_rect,
           display_->renderer_for_testing()->GetLastRootScissorRectForTesting());
@@ -1588,7 +1569,9 @@ TEST_F(DisplayTest, CanSkipRenderPass) {
       support_->SubmitCompositorFrame(local_surface_id, std::move(frame));
 
       scheduler_->reset_swapped_for_test();
-      display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+      DrawAndSwapParams skip_params;
+      skip_params.expected_display_time = base::TimeTicks::Now();
+      display_->DrawAndSwap(skip_params);
       EXPECT_TRUE(scheduler_->swapped());
 
       // Number of skipped non-root render passes.
@@ -1677,7 +1660,7 @@ class SkiaDelegatedInkRendererTest : public DisplayTest {
   }
 
   void StoreAlreadyCreatedDelegatedInkPoints() {
-    DCHECK_EQ(static_cast<int>(ink_points_.size()), 1);
+    DCHECK_EQ(ink_points_.size(), 1u);
     StoreAlreadyCreatedDelegatedInkPoints(ink_points_.begin()->first);
   }
 
@@ -1697,7 +1680,7 @@ class SkiaDelegatedInkRendererTest : public DisplayTest {
       float diameter,
       SkColor4f color,
       const gfx::RectF& presentation_area) {
-    DCHECK_EQ(static_cast<int>(ink_points_.size()), 1);
+    DCHECK_EQ(ink_points_.size(), 1u);
     return MakeAndSendMetadataFromStoredInkPoint(
         ink_points_.begin()->first, index, diameter, color, presentation_area);
   }
@@ -1762,7 +1745,7 @@ class SkiaDelegatedInkRendererTest : public DisplayTest {
   }
 
   const gfx::DelegatedInkPoint& ink_point(int index) {
-    DCHECK_EQ(static_cast<int>(ink_points_.size()), 1);
+    DCHECK_EQ(ink_points_.size(), 1u);
     return ink_point(ink_points_.begin()->first, index);
   }
 
@@ -1779,7 +1762,7 @@ class SkiaDelegatedInkRendererTest : public DisplayTest {
   }
 
   int ink_points_size() {
-    DCHECK_EQ(static_cast<int>(ink_points_.size()), 1);
+    DCHECK_EQ(ink_points_.size(), 1u);
     return ink_points_.begin()->second.size();
   }
 
@@ -2251,7 +2234,8 @@ class DelegatedInkDisplayTest
       public testing::WithParamInterface<DelegatedInkType> {
  public:
   void SetUpGpuDisplaySkiaWithPlatformInk(const RendererSettings& settings) {
-    scoped_refptr<TestContextProvider> provider = TestContextProvider::Create();
+    scoped_refptr<TestContextProvider> provider =
+        TestContextProvider::CreateGLES();
     provider->BindToCurrentSequence();
     std::unique_ptr<FakeSkiaOutputSurface> skia_output_surface =
         FakeSkiaOutputSurface::Create3d(std::move(provider));
@@ -2331,7 +2315,9 @@ TEST_P(DelegatedInkDisplayTest, MetadataOnlySentToSkiaRendererOrOutputSurface) {
 
   SubmitCompositorFrameWithInkMetadata(
       &pass_list, id_allocator_.GetCurrentLocalSurfaceId(), metadata);
-  display_->DrawAndSwap({base::TimeTicks::Now(), base::TimeTicks::Now()});
+  DrawAndSwapParams ink_trail_params;
+  ink_trail_params.expected_display_time = base::TimeTicks::Now();
+  display_->DrawAndSwap(ink_trail_params);
 
   // Confirm that the metadata correctly made it to either the skia output
   // surface, or the delegated ink renderer.
@@ -2395,10 +2381,5 @@ TEST_F(UnsupportedRendererDelegatedInkTest,
   display_->InitDelegatedInkPointRendererReceiver(
       ink_renderer_remote.BindNewPipeAndPassReceiver());
 }
-
-INSTANTIATE_TEST_SUITE_P(,
-                         UseMapRectDisplayTest,
-                         testing::Bool(),
-                         &PostTestCaseName);
 
 }  // namespace viz

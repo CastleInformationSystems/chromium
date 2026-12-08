@@ -2,10 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "cc/trees/layer_tree_host.h"
-
 #include <stdint.h>
+
 #include <climits>
+#include <memory>
 
 #include "base/functional/bind.h"
 #include "base/metrics/statistics_recorder.h"
@@ -29,6 +29,7 @@
 #include "cc/test/fake_picture_layer.h"
 #include "cc/test/layer_tree_test.h"
 #include "cc/trees/effect_node.h"
+#include "cc/trees/layer_tree_host.h"
 #include "cc/trees/layer_tree_impl.h"
 #include "cc/trees/target_property.h"
 #include "cc/trees/transform_node.h"
@@ -86,12 +87,13 @@ class LayerTreeHostAnimationTest : public LayerTreeTest {
     EXPECT_TRUE(animation_child_impl_);
   }
 
-  void CleanupBeforeDestroy() override {
+  void AfterTest() override {
     // This needs to happen on the main thread (so can't happen in
     // EndTest()), and needs to happen before DestroyLayerTreeHost()
     // (which will trigger assertions if we don't do this), so it can't
     // happen in AfterTest().
     DetachAnimationsFromTimeline();
+    LayerTreeTest::AfterTest();
   }
 
   AnimationHost* GetImplAnimationHost(
@@ -219,7 +221,10 @@ class LayerTreeHostAnimationTestAddKeyframeModel
     EndTest();
   }
 
-  void AfterTest() override { EXPECT_TRUE(update_animation_state_was_called_); }
+  void AfterTest() override {
+    EXPECT_TRUE(update_animation_state_was_called_);
+    LayerTreeHostAnimationTest::AfterTest();
+  }
 
  private:
   bool update_animation_state_was_called_;
@@ -302,7 +307,7 @@ class LayerTreeHostAnimationTestCheckerboardDoesNotStarveDraws
   }
 
   DrawResult PrepareToDrawOnThread(LayerTreeHostImpl* host_impl,
-                                   LayerTreeHostImpl::FrameData* frame,
+                                   FrameData* frame,
                                    DrawResult draw_result) override {
     return DrawResult::kAbortedCheckerboardAnimations;
   }
@@ -476,6 +481,7 @@ class LayerTreeHostAnimationTestSynchronizeAnimationStartTimes
   void AfterTest() override {
     EXPECT_EQ(impl_start_time_, main_start_time_);
     EXPECT_LT(base::TimeTicks(), impl_start_time_);
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
  private:
@@ -554,6 +560,7 @@ class LayerTreeHostAnimationTestDoNotSkipLayersWithAnimatedOpacity
 
     // clear update_check_layer_ so LayerTreeHost dies.
     update_check_layer_ = nullptr;
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
  private:
@@ -581,7 +588,7 @@ class LayerTreeHostAnimationTestLayerAddedWithAnimation
       animation_->set_animation_delegate(this);
 
       // Any valid AnimationCurve will do here.
-      std::unique_ptr<gfx::AnimationCurve> curve(new FakeFloatAnimationCurve());
+      auto curve = std::make_unique<FakeFloatAnimationCurve>();
       std::unique_ptr<KeyframeModel> keyframe_model(KeyframeModel::Create(
           std::move(curve), 1, 1,
           KeyframeModel::TargetPropertyId(TargetProperty::OPACITY)));
@@ -635,6 +642,7 @@ class LayerTreeHostAnimationTestCancelAnimateCommit
     EXPECT_EQ(2, num_begin_frames_);
     EXPECT_EQ(1, num_commit_calls_);
     EXPECT_EQ(1, num_draw_calls_);
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
  private:
@@ -672,6 +680,7 @@ class LayerTreeHostAnimationTestForceRedraw
     // by the animation was not cancelled.
     EXPECT_EQ(2, num_draw_layers_);
     EXPECT_EQ(2, num_animate_);
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
  private:
@@ -706,6 +715,7 @@ class LayerTreeHostAnimationTestAnimateAfterSetNeedsCommit
     // by the SetNeedsCommit was not cancelled.
     EXPECT_EQ(2, num_draw_layers_);
     EXPECT_GE(num_animate_, 2);
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
  private:
@@ -739,7 +749,7 @@ class LayerTreeHostAnimationTestCheckerboardDoesntStartAnimations
   }
 
   DrawResult PrepareToDrawOnThread(LayerTreeHostImpl* host_impl,
-                                   LayerTreeHostImpl::FrameData* frame_data,
+                                   FrameData* frame_data,
                                    DrawResult draw_result) override {
     // Don't checkerboard when the first animation wants to start.
     if (host_impl->active_tree()->source_frame_number() < 2)
@@ -781,6 +791,7 @@ class LayerTreeHostAnimationTestCheckerboardDoesntStartAnimations
     // The first animation should be started, but the second should not because
     // of checkerboard.
     EXPECT_EQ(1, started_times_);
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
   int prevented_draw_;
@@ -1081,9 +1092,8 @@ class LayerTreeHostPresentationDuringAnimation
     EXPECT_GT(received_token_, request_token_);
     EXPECT_GE(received_token_, 5u);
     EXPECT_TRUE(base::StatisticsRecorder::FindHistogram(
-        "CompositorLatency.TotalLatency"));
-    EXPECT_FALSE(base::StatisticsRecorder::FindHistogram(
-        "CompositorLatency.Universal.TotalLatency"));
+        "CompositorLatency2.TotalLatency"));
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
  private:
@@ -1189,6 +1199,7 @@ class LayerTreeHostAnimationTestScrollOffsetAnimationRemoval
 
   void AfterTest() override {
     EXPECT_EQ(final_postion_, scroll_layer_->scroll_offset());
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
  private:
@@ -1291,9 +1302,10 @@ class LayerTreeHostAnimationTestScrollOffsetAnimationCompletion
     }
     KeyframeModel* keyframe_model =
         animation_child_impl_->GetKeyframeModel(TargetProperty::SCROLL_OFFSET);
-    if (!keyframe_model || keyframe_model->run_state() ==
-                               KeyframeModel::RunState::WAITING_FOR_DELETION)
+    if (!keyframe_model) {
+      impl_animation_cleaned_up_ = true;
       EndTest();
+    }
   }
 
   void DidFinishImplFrameOnThread(LayerTreeHostImpl* host_impl) override {
@@ -1311,15 +1323,17 @@ class LayerTreeHostAnimationTestScrollOffsetAnimationCompletion
     // The animation should have run for some frames.
     EXPECT_TRUE(ran_animation_);
 
-    // The finished KeyframeModel should have been removed from both the
-    // main and impl side animations.
+    // The finished KeyframeModel should have been removed from the
+    // main side animation.
     EXPECT_EQ(nullptr, animation_child_->GetKeyframeModel(
                            TargetProperty::SCROLL_OFFSET));
-    EXPECT_EQ(nullptr, animation_child_impl_->GetKeyframeModel(
-                           TargetProperty::SCROLL_OFFSET));
+
+    // The impl-side animation should have been completely cleaned up.
+    EXPECT_TRUE(impl_animation_cleaned_up_);
 
     // The scroll should have been completed.
     EXPECT_EQ(final_position_, scroll_layer_->scroll_offset());
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
  private:
@@ -1327,6 +1341,7 @@ class LayerTreeHostAnimationTestScrollOffsetAnimationCompletion
   scoped_refptr<FakePictureLayer> scroll_layer_;
   const gfx::PointF final_position_;
   bool ran_animation_ = false;
+  bool impl_animation_cleaned_up_ = false;
 };
 
 MULTI_THREAD_TEST_F(LayerTreeHostAnimationTestScrollOffsetAnimationCompletion);
@@ -2135,6 +2150,7 @@ class LayerTreeHostAnimationTestNotifyAnimationFinished
   void AfterTest() override {
     EXPECT_TRUE(called_animation_started_);
     EXPECT_TRUE(called_animation_finished_);
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
  private:
@@ -2187,7 +2203,7 @@ class LayerTreeHostAnimationTestSetPotentiallyAnimatingOnLacDestruction
   }
 
   DrawResult PrepareToDrawOnThread(LayerTreeHostImpl* host_impl,
-                                   LayerTreeHostImpl::FrameData* frame_data,
+                                   FrameData* frame_data,
                                    DrawResult draw_result) override {
     const bool screen_space_transform_is_animating =
         host_impl->active_tree()
@@ -2220,6 +2236,7 @@ class LayerTreeHostAnimationTestSetPotentiallyAnimatingOnLacDestruction
 
   void AfterTest() override {
     EXPECT_TRUE(screen_space_transform_animation_stopped_);
+    LayerTreeHostAnimationTest::AfterTest();
   }
 
   bool prev_screen_space_transform_is_animating_;

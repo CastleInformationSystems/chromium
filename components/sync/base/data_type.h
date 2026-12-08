@@ -6,7 +6,6 @@
 #define COMPONENTS_SYNC_BASE_DATA_TYPE_H_
 
 #include <iosfwd>
-#include <map>
 #include <memory>
 #include <string>
 
@@ -92,7 +91,7 @@ enum DataType {
   // These preferences are synced before other user types and are never
   // encrypted.
   PRIORITY_PREFERENCES,
-  // Supervised user settings. Cannot be encrypted.
+  // Family Link supervised user settings. Cannot be encrypted.
   SUPERVISED_USER_SETTINGS,
   // App List items, used by the ChromeOS app launcher.
   APP_LIST,
@@ -134,10 +133,6 @@ enum DataType {
   // (Linux, Mac, Windows, ChromeOS) and Android.
   SAVED_TAB_GROUP,
 
-  // Power bookmarks are features associated with bookmarks(i.e. notes, price
-  // tracking). Their life cycle are synced with bookmarks.
-  POWER_BOOKMARK,
-
   // WebAuthn credentials, more commonly known as passkeys.
   WEBAUTHN_CREDENTIAL,
 
@@ -168,11 +163,44 @@ enum DataType {
   // standard syncable prefs.
   PLUS_ADDRESS_SETTING,
 
-  // Loyalty cards stored in the Google Wallet.
+  // Valuables stored in the Google Wallet.
   // Read-only on the client.
-  AUTOFILL_LOYALTY_CARD,
+  AUTOFILL_VALUABLE,
 
-  LAST_USER_DATA_TYPE = AUTOFILL_LOYALTY_CARD,
+  // Account-local metadata for shared tab groups.
+  SHARED_TAB_GROUP_ACCOUNT_DATA,
+
+  // Comments for shared contexts.
+  SHARED_COMMENT,
+
+  // ACCOUNT_SETTING(s) forwarded from the user's account. Since the
+  // settings originate from the user account, this is not reusing any of the
+  // standard syncable prefs.
+  // Read-only on the client.
+  ACCOUNT_SETTING,
+
+  // A user thread when interacting with AI features.
+  AI_THREAD,
+
+  // Information about a contextual task.
+  CONTEXTUAL_TASK,
+
+  // Usage metadata for `AUTOFILL_VALUABLE`.
+  AUTOFILL_VALUABLE_METADATA,
+
+  // A skill that the user has saved.
+  SKILL,
+
+  // A gemini thread.
+  GEMINI_THREAD,
+
+  // A theme object specifically for iOS devices.
+  THEMES_IOS,
+
+  // An accessibility annotation.
+  ACCESSIBILITY_ANNOTATION,
+
+  LAST_USER_DATA_TYPE = ACCESSIBILITY_ANNOTATION,
 
   // ---- Control Types ----
   // An object representing a set of Nigori keys.
@@ -258,7 +286,7 @@ enum class DataTypeForHistograms {
   kAutofillWalletUsage = 54,
   // kDeprecatedSegmentation = 55,
   kSavedTabGroups = 56,
-  kPowerBookmark = 57,
+  // kDeprecatedPowerBookmark = 57,
   kWebAuthnCredentials = 58,
   kIncomingPasswordSharingInvitations = 59,
   kOutgoingPasswordSharingInvitations = 60,
@@ -270,8 +298,18 @@ enum class DataTypeForHistograms {
   kProductComparison = 66,
   kCookies = 67,
   kPlusAddressSettings = 68,
-  kAutofillLoyaltyCard = 69,
-  kMaxValue = kAutofillLoyaltyCard,
+  kAutofillValuable = 69,
+  kSharedTabGroupAccountData = 70,
+  kSharedComment = 71,
+  kAccountSetting = 72,
+  kAIThread = 73,
+  kContextualTask = 74,
+  kAutofillValuableMetadata = 75,
+  kSkill = 76,
+  kGeminiThread = 77,
+  kThemesIos = 78,
+  kAccessibilityAnnotation = 79,
+  kMaxValue = kAccessibilityAnnotation,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/sync/enums.xml:SyncDataTypes)
 
@@ -299,16 +337,7 @@ constexpr DataTypeSet UserTypes() {
 }
 
 // User types which are not user-controlled.
-constexpr DataTypeSet AlwaysPreferredUserTypes() {
-  return {DEVICE_INFO,
-          USER_CONSENTS,
-          PLUS_ADDRESS,
-          PLUS_ADDRESS_SETTING,
-          SECURITY_EVENTS,
-          SEND_TAB_TO_SELF,
-          SUPERVISED_USER_SETTINGS,
-          SHARING_MESSAGE};
-}
+DataTypeSet AlwaysPreferredUserTypes();
 
 // User types which are always encrypted.
 constexpr DataTypeSet AlwaysEncryptedUserTypes() {
@@ -340,7 +369,12 @@ constexpr DataTypeSet HighPriorityUserTypes() {
       // in the creation flow for a new profile. If the user has no theme in
       // their sync data, the browser offers a theme customization bubble which
       // should appear soon after opening the browser.
-      THEMES};
+      THEMES,
+      // This guarantees that sync will process updates for collaboration groups
+      // before other data types during initial sync download and during
+      // uploads, which is critical for remote clients to correctly detect the
+      // start of a passive migration.
+      COLLABORATION_GROUP};
 }
 
 // This is the subset of UserTypes() that have a *lower* priority than other
@@ -399,17 +433,18 @@ constexpr DataTypeSet SharedTypes() {
 }
 
 // Types triggering a warning when the user signs out and the types have
-// unsynced data. The warning offers the user to either save the data locally or
-// abort sign-out, depending on the platform.
+// unsynced data. The warning offers the user to proceed with sign-out deleting
+// any pending account data or abort, depending on the platform.
 constexpr DataTypeSet TypesRequiringUnsyncedDataCheckOnSignout() {
   static_assert(
-      54 == GetNumDataTypes(),
+      63 == GetNumDataTypes(),
       "Add new types to `TypesRequiringUnsyncedDataCheckOnSignout()` if there "
       "should be a warning when the user signs out and the types have unsynced "
-      "data. The warning offers the user to either save the data locally or "
-      "abort sign-out, depending on the platform");
-  return {syncer::BOOKMARKS, syncer::CONTACT_INFO, syncer::PASSWORDS,
-          syncer::READING_LIST, syncer::SAVED_TAB_GROUP};
+      "data. The warning offers the user to either proceed with sign-out "
+      "deleting any pending account data or abort, depending on the platform");
+  return {syncer::BOOKMARKS,    syncer::CONTACT_INFO,    syncer::PASSWORDS,
+          syncer::READING_LIST, syncer::SAVED_TAB_GROUP, syncer::THEMES,
+          syncer::EXTENSIONS};
 }
 
 // User types that can be encrypted, which is a subset of UserTypes() and a
@@ -468,6 +503,9 @@ const char* DataTypeToStableLowerCaseString(DataType data_type);
 
 // Returns the comma-separated string representation of `data_types`.
 std::string DataTypeSetToDebugString(DataTypeSet data_types);
+
+// Necessary for compatibility with EXPECT_EQ and the like.
+std::ostream& operator<<(std::ostream& out, DataType data_type);
 
 // Necessary for compatibility with EXPECT_EQ and the like.
 std::ostream& operator<<(std::ostream& out, DataTypeSet data_type_set);

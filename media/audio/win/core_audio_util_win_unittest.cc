@@ -2,24 +2,24 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/audio/win/core_audio_util_win.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include <string_view>
+
+#include "base/compiler_specific.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/win/scoped_co_mem.h"
 #include "base/win/scoped_com_initializer.h"
 #include "base/win/scoped_handle.h"
 #include "media/audio/audio_device_description.h"
 #include "media/audio/audio_unittest_util.h"
+#include "media/base/media_switches.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -162,9 +162,11 @@ TEST_F(CoreAudioUtilWinTest, CreateDefaultDevice) {
   ComPtr<IMMDevice> audio_device;
   for (size_t i = 0; i < std::size(data); ++i) {
     audio_device = CoreAudioUtil::CreateDevice(
-        AudioDeviceDescription::kDefaultDeviceId, data[i].flow, data[i].role);
+        AudioDeviceDescription::kDefaultDeviceId, UNSAFE_TODO(data[i]).flow,
+        UNSAFE_TODO(data[i]).role);
     EXPECT_TRUE(audio_device.Get());
-    EXPECT_EQ(data[i].flow, CoreAudioUtil::GetDataFlow(audio_device.Get()));
+    EXPECT_EQ(UNSAFE_TODO(data[i]).flow,
+              CoreAudioUtil::GetDataFlow(audio_device.Get()));
   }
 
   // Only eRender and eCapture are allowed as flow parameter.
@@ -215,7 +217,8 @@ TEST_F(CoreAudioUtilWinTest, GetDefaultDeviceName) {
   AudioDeviceName device_name;
   for (size_t i = 0; i < std::size(data); ++i) {
     audio_device = CoreAudioUtil::CreateDevice(
-        AudioDeviceDescription::kDefaultDeviceId, data[i].flow, data[i].role);
+        AudioDeviceDescription::kDefaultDeviceId, UNSAFE_TODO(data[i]).flow,
+        UNSAFE_TODO(data[i]).role);
     EXPECT_TRUE(SUCCEEDED(
         CoreAudioUtil::GetDeviceName(audio_device.Get(), &device_name)));
     EXPECT_FALSE(device_name.device_name.empty());
@@ -236,14 +239,14 @@ TEST_F(CoreAudioUtilWinTest, GetAudioControllerID) {
   for (size_t i = 0; i < std::size(flows); ++i) {
     ComPtr<IMMDeviceCollection> collection;
     ASSERT_TRUE(SUCCEEDED(enumerator->EnumAudioEndpoints(
-        flows[i], DEVICE_STATE_ACTIVE, &collection)));
+        UNSAFE_TODO(flows[i]), DEVICE_STATE_ACTIVE, &collection)));
     UINT count = 0;
     collection->GetCount(&count);
     for (UINT j = 0; j < count; ++j) {
       ComPtr<IMMDevice> device;
       collection->Item(j, &device);
       std::string controller_id(
-          CoreAudioUtil::GetAudioControllerID(device.Get(), enumerator.Get()));
+          CoreAudioUtil::GetAudioControllerID(device.Get()));
       EXPECT_FALSE(controller_id.empty());
     }
   }
@@ -281,9 +284,11 @@ TEST_F(CoreAudioUtilWinTest, CreateClient) {
   EDataFlow data[] = {eRender, eCapture};
 
   for (size_t i = 0; i < std::size(data); ++i) {
-    ComPtr<IAudioClient> client = CoreAudioUtil::CreateClient(
-        AudioDeviceDescription::kDefaultDeviceId, data[i], eConsole);
+    ComPtr<IAudioClient> client =
+        CoreAudioUtil::CreateClient(AudioDeviceDescription::kDefaultDeviceId,
+                                    UNSAFE_TODO(data[i]), eConsole);
     EXPECT_TRUE(client.Get());
+    EXPECT_FALSE(CoreAudioUtil::IsClientInitialized(client.Get()));
   }
 }
 
@@ -293,8 +298,9 @@ TEST_F(CoreAudioUtilWinTest, CreateClient3) {
   EDataFlow data[] = {eRender, eCapture};
 
   for (size_t i = 0; i < std::size(data); ++i) {
-    ComPtr<IAudioClient3> client3 = CoreAudioUtil::CreateClient3(
-        AudioDeviceDescription::kDefaultDeviceId, data[i], eConsole);
+    ComPtr<IAudioClient3> client3 =
+        CoreAudioUtil::CreateClient3(AudioDeviceDescription::kDefaultDeviceId,
+                                     UNSAFE_TODO(data[i]), eConsole);
     EXPECT_TRUE(client3.Get());
   }
 
@@ -302,8 +308,9 @@ TEST_F(CoreAudioUtilWinTest, CreateClient3) {
   // QueryInterface calls on existing COM objects. In this case we use an
   // existing IAudioClient to obtain the IAudioClient3 interface.
   for (size_t i = 0; i < std::size(data); ++i) {
-    ComPtr<IAudioClient> client = CoreAudioUtil::CreateClient(
-        AudioDeviceDescription::kDefaultDeviceId, data[i], eConsole);
+    ComPtr<IAudioClient> client =
+        CoreAudioUtil::CreateClient(AudioDeviceDescription::kDefaultDeviceId,
+                                    UNSAFE_TODO(data[i]), eConsole);
     EXPECT_TRUE(client.Get());
     ComPtr<IAudioClient3> client3;
     EXPECT_TRUE(SUCCEEDED(client.As(&client3)));
@@ -372,8 +379,9 @@ TEST_F(CoreAudioUtilWinTest, GetDevicePeriod) {
     ComPtr<IAudioClient> client;
     REFERENCE_TIME shared_time_period = 0;
     REFERENCE_TIME exclusive_time_period = 0;
-    client = CoreAudioUtil::CreateClient(
-        AudioDeviceDescription::kDefaultDeviceId, data[i], eConsole);
+    client =
+        CoreAudioUtil::CreateClient(AudioDeviceDescription::kDefaultDeviceId,
+                                    UNSAFE_TODO(data[i]), eConsole);
     EXPECT_TRUE(client.Get());
     EXPECT_TRUE(SUCCEEDED(CoreAudioUtil::GetDevicePeriod(
         client.Get(), AUDCLNT_SHAREMODE_SHARED, &shared_time_period)));
@@ -389,21 +397,66 @@ TEST_F(CoreAudioUtilWinTest, GetPreferredAudioParameters) {
   ABORT_AUDIO_TEST_IF_NOT(DevicesAvailable());
 
   EDataFlow data[] = {eRender, eCapture};
+  const char* loopbackDevices[] = {
+      AudioDeviceDescription::kLoopbackInputDeviceId,
+      AudioDeviceDescription::kLoopbackWithMuteDeviceId,
+      AudioDeviceDescription::kLoopbackWithoutChromeId,
+      AudioDeviceDescription::kLoopbackAllDevicesId,
+      AudioDeviceDescription::kApplicationLoopbackDeviceId};
 
   // Verify that the preferred audio parameters are OK for the default render
   // and capture devices.
   for (size_t i = 0; i < std::size(data); ++i) {
     AudioParameters params;
-    const bool is_output_device = (data[i] == eRender);
-    EXPECT_TRUE(SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
-        AudioDeviceDescription::kDefaultDeviceId, is_output_device, &params)));
+    const bool is_output_device = (UNSAFE_TODO(data[i]) == eRender);
+    EXPECT_HRESULT_SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
+        AudioDeviceDescription::kDefaultDeviceId, is_output_device, &params));
     EXPECT_TRUE(params.IsValid());
     if (!is_output_device) {
-      // Loopack devices are supported for input streams.
-      EXPECT_TRUE(SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
-          AudioDeviceDescription::kLoopbackInputDeviceId, is_output_device,
-          &params)));
-      EXPECT_TRUE(params.IsValid());
+      for (const char* loopbackDevice : loopbackDevices) {
+        // Loopack devices are supported for input streams.
+        EXPECT_HRESULT_SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
+            loopbackDevice, is_output_device, &params));
+        EXPECT_TRUE(params.IsValid());
+      }
+      {
+        base::test::ScopedFeatureList feature_list;
+        base::HistogramTester histogram_tester;
+        // Use a default device to trigger check if system AEC is supported. We
+        // can't set expectations on the outcome here since it depends on the OS
+        // version and device hardware. This code is behind a flag currently.
+        feature_list.InitAndEnableFeature(
+            media::kEnforceSystemEchoCancellation);
+        EXPECT_HRESULT_SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
+            AudioDeviceDescription::kDefaultDeviceId, is_output_device, &params,
+            false /*is_offload_stream*/));
+        EXPECT_TRUE(params.IsValid());
+        // If GetPreferredAudioParameters() runs we know that at least one
+        // sample is created since, even if the method fails or if the device
+        // supports no effects, at least on sample should be added corresponding
+        // to NO_EFFECTS. We can't use HistogramTester::ExpectTotalCount() here
+        // since we don't know the exact number of supported effects in advance.
+        // Hence, the test below verifies that at least one sample is created.
+        EXPECT_THAT(histogram_tester.GetTotalCountsForPrefix(
+                        "Media.Audio.Capture.Win.VoiceProcessingEffects"),
+                    ::testing::Contains(::testing::Pair(
+                        "Media.Audio.Capture.Win.VoiceProcessingEffects",
+                        ::testing::Gt(0))));
+      }
+      {
+        // Ask for input parameters with system AEC flag disabled and verify
+        // that no histogram is triggered.
+        base::test::ScopedFeatureList feature_list;
+        feature_list.InitAndDisableFeature(
+            media::kEnforceSystemEchoCancellation);
+        base::HistogramTester histogram_tester;
+        EXPECT_HRESULT_SUCCEEDED(CoreAudioUtil::GetPreferredAudioParameters(
+            AudioDeviceDescription::kDefaultDeviceId, is_output_device, &params,
+            false /*is_offload_stream*/));
+        EXPECT_TRUE(params.IsValid());
+        histogram_tester.ExpectTotalCount(
+            "Media.Audio.Capture.Win.VoiceProcessingEffects", 0);
+      }
     }
   }
 }
@@ -451,6 +504,7 @@ TEST_F(CoreAudioUtilWinTest, SharedModeInitializeWithoutOffload) {
       client.Get(), &format, NULL, 0, &endpoint_buffer_size, NULL);
   EXPECT_TRUE(SUCCEEDED(hr));
   EXPECT_GT(endpoint_buffer_size, 0u);
+  EXPECT_TRUE(CoreAudioUtil::IsClientInitialized(client.Get()));
 
   // It is only possible to create a client once.
   hr = CoreAudioUtil::SharedModeInitialize(client.Get(), &format, NULL, 0,
@@ -466,6 +520,7 @@ TEST_F(CoreAudioUtilWinTest, SharedModeInitializeWithoutOffload) {
                                            &endpoint_buffer_size, NULL);
   EXPECT_TRUE(SUCCEEDED(hr));
   EXPECT_GT(endpoint_buffer_size, 0u);
+  EXPECT_TRUE(CoreAudioUtil::IsClientInitialized(client.Get()));
 
   // Use a non-supported format and verify that initialization fails.
   // A simple way to emulate an invalid format is to use the shared-mode
@@ -480,6 +535,7 @@ TEST_F(CoreAudioUtilWinTest, SharedModeInitializeWithoutOffload) {
                                            &endpoint_buffer_size, NULL);
   EXPECT_TRUE(FAILED(hr));
   EXPECT_EQ(hr, E_INVALIDARG);
+  EXPECT_FALSE(CoreAudioUtil::IsClientInitialized(client.Get()));
 
   // Finally, perform a shared-mode initialization using event-driven buffer
   // handling. The event handle will be signaled when an audio buffer is ready
@@ -498,6 +554,7 @@ TEST_F(CoreAudioUtilWinTest, SharedModeInitializeWithoutOffload) {
                                            &endpoint_buffer_size, NULL);
   EXPECT_TRUE(SUCCEEDED(hr));
   EXPECT_GT(endpoint_buffer_size, 0u);
+  EXPECT_TRUE(CoreAudioUtil::IsClientInitialized(client.Get()));
 }
 
 TEST_F(CoreAudioUtilWinTest, SharedModeInitializeWithOffload) {
@@ -583,12 +640,13 @@ TEST_F(CoreAudioUtilWinTest, CreateRenderAndCaptureClients) {
     ComPtr<IAudioRenderClient> render_client;
     ComPtr<IAudioCaptureClient> capture_client;
 
-    client = CoreAudioUtil::CreateClient(
-        AudioDeviceDescription::kDefaultDeviceId, data[i], eConsole);
+    client =
+        CoreAudioUtil::CreateClient(AudioDeviceDescription::kDefaultDeviceId,
+                                    UNSAFE_TODO(data[i]), eConsole);
     EXPECT_TRUE(client.Get());
     EXPECT_TRUE(SUCCEEDED(
         CoreAudioUtil::GetSharedModeMixFormat(client.Get(), &format)));
-    if (data[i] == eRender) {
+    if (UNSAFE_TODO(data[i]) == eRender) {
       // It is not possible to create a render client using an uninitialized
       // client interface.
       render_client = CoreAudioUtil::CreateRenderClient(client.Get());
@@ -600,7 +658,7 @@ TEST_F(CoreAudioUtilWinTest, CreateRenderAndCaptureClients) {
       render_client = CoreAudioUtil::CreateRenderClient(client.Get());
       EXPECT_TRUE(render_client.Get());
       EXPECT_GT(endpoint_buffer_size, 0u);
-    } else if (data[i] == eCapture) {
+    } else if (UNSAFE_TODO(data[i]) == eCapture) {
       // It is not possible to create a capture client using an uninitialized
       // client interface.
       capture_client = CoreAudioUtil::CreateCaptureClient(client.Get());

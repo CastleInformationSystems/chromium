@@ -4,18 +4,28 @@
 
 package org.chromium.chrome.browser.ui.signin.account_picker;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+
 import android.accounts.AccountManager;
 import android.app.Activity;
 import android.content.Intent;
 import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 
-import org.chromium.base.BuildInfo;
 import org.chromium.base.Callback;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.DeviceInfo;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.signin.services.ProfileDataCache;
+import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger;
+import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger.Event;
+import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger.FlowVariant;
+import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninMetricsUtils;
 import org.chromium.chrome.browser.signin.services.SigninPreferencesManager;
 import org.chromium.chrome.browser.ui.signin.SigninUtils;
@@ -25,84 +35,198 @@ import org.chromium.components.signin.AccountManagerFacade;
 import org.chromium.components.signin.AccountManagerFacadeProvider;
 import org.chromium.components.signin.AccountUtils;
 import org.chromium.components.signin.AccountsChangeObserver;
-import org.chromium.components.signin.base.CoreAccountId;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.base.CoreAccountInfo;
+import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.AccountConsistencyPromoAction;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
+import org.chromium.components.signin.metrics.SignoutReason;
+import org.chromium.google_apis.gaia.CoreAccountId;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyObservable.PropertyObserver;
 
 import java.util.List;
+import java.util.Objects;
 
 /** Mediator of the account picker bottom sheet in web sign-in flow. */
+@NullMarked
 public class AccountPickerBottomSheetMediator
         implements AccountPickerCoordinator.Listener,
                 AccountPickerBottomSheetView.BackPressListener,
+                AccountPickerDelegate.SigninStateController,
                 AccountsChangeObserver,
                 ProfileDataCache.Observer {
+
     private final WindowAndroid mWindowAndroid;
     private final Activity mActivity;
+    private final IdentityManager mIdentityManager;
+    private final SigninManager mSigninManager;
     private final AccountPickerDelegate mAccountPickerDelegate;
-    private final ProfileDataCache mProfileDataCache;
-    private final PropertyModel mModel;
-    private final AccountManagerFacade mAccountManagerFacade;
+    private final Runnable mDismissBottomSheet;
     private final DeviceLockActivityLauncher mDeviceLockActivityLauncher;
     private final @ViewState int mInitialViewState;
     // TODO(crbug.com/328747528): The web sign-in specific logic should be moved out of the bottom
     // sheet MVC.
     private final boolean mIsWebSignin;
     private final @SigninAccessPoint int mSigninAccessPoint;
+    private final ProfileDataCache mProfileDataCache;
+    private final PropertyModel mModel;
+    private final AccountManagerFacade mAccountManagerFacade;
+    private final boolean mIsSeamlessSignin;
 
-    // TODO(crbug.com/41487829): Use CoreAccountInfo here instead.
-    private @Nullable String mSelectedAccountEmail;
-    private @Nullable String mDefaultAccountEmail;
-    private @Nullable String mAddedAccountEmail;
+    private @Nullable Runnable mRequestDisplayBottomSheet;
+    private @Nullable SigninFlowTimestampsLogger mSigninTimestampsLogger;
+    private @Nullable CoreAccountInfo mSelectedAccount;
+    private @Nullable CoreAccountInfo mDefaultAccount;
+    private @Nullable CoreAccountInfo mAddedAccount;
     // This field is used to save the added account email while the account info becomes available
     // in AccountManagerFacade for sign-in.
-    private @Nullable String mPendingSelectedAccountEmail;
+    private @Nullable String mPendingAddedAccountEmail;
     private boolean mAcceptedAccountManagement;
 
     private final PropertyObserver<PropertyKey> mModelPropertyChangedObserver;
-    private final ObservableSupplierImpl<Boolean> mBackPressStateChangedSupplier =
-            new ObservableSupplierImpl<>();
+    private final SettableNonNullObservableSupplier<Boolean> mBackPressStateChangedSupplier =
+            ObservableSuppliers.createNonNull(false);
+    private final AccountPickerDismissalLogger mDismissalLogger;
 
-    AccountPickerBottomSheetMediator(
+    static AccountPickerBottomSheetMediator create(
             WindowAndroid windowAndroid,
+            IdentityManager identityManager,
+            SigninManager signinManager,
             AccountPickerDelegate accountPickerDelegate,
-            Runnable onDismissButtonClicked,
+            Runnable dismissBottomSheet,
             AccountPickerBottomSheetStrings accountPickerBottomSheetStrings,
             DeviceLockActivityLauncher deviceLockActivityLauncher,
             @AccountPickerLaunchMode int launchMode,
             boolean isWebSignin,
             @SigninAccessPoint int signinAccessPoint,
             @Nullable CoreAccountId accountId) {
+
+        final @ViewState int initialView;
+        switch (launchMode) {
+            case AccountPickerLaunchMode.CHOOSE_ACCOUNT:
+                initialView = ViewState.EXPANDED_ACCOUNT_LIST;
+                break;
+            case AccountPickerLaunchMode.DEFAULT:
+                initialView = ViewState.COLLAPSED_ACCOUNT_LIST;
+                break;
+            case AccountPickerLaunchMode.SEAMLESS_SIGNIN:
+                throw new IllegalStateException("Should be handled by createForSeamlessSignin()");
+            default:
+                throw new IllegalStateException(
+                        "All values of AccountPickerLaunchMode should be handled.");
+        }
+
+        return new AccountPickerBottomSheetMediator(
+                windowAndroid,
+                identityManager,
+                signinManager,
+                accountPickerDelegate,
+                /* requestDisplayBottomSheet= */ null,
+                dismissBottomSheet,
+                accountPickerBottomSheetStrings,
+                deviceLockActivityLauncher,
+                launchMode,
+                initialView,
+                isWebSignin,
+                signinAccessPoint,
+                accountId);
+    }
+
+    static AccountPickerBottomSheetMediator createForSeamlessSignin(
+            WindowAndroid windowAndroid,
+            IdentityManager identityManager,
+            SigninManager signinManager,
+            AccountPickerDelegate accountPickerDelegate,
+            Runnable requestDisplayBottomSheet,
+            Runnable dismissBottomSheet,
+            AccountPickerBottomSheetStrings accountPickerBottomSheetStrings,
+            DeviceLockActivityLauncher deviceLockActivityLauncher,
+            @SigninAccessPoint int signinAccessPoint,
+            CoreAccountId accountId) {
+        return new AccountPickerBottomSheetMediator(
+                windowAndroid,
+                identityManager,
+                signinManager,
+                accountPickerDelegate,
+                requestDisplayBottomSheet,
+                dismissBottomSheet,
+                accountPickerBottomSheetStrings,
+                deviceLockActivityLauncher,
+                AccountPickerLaunchMode.SEAMLESS_SIGNIN,
+                ViewState.NONE,
+                /* isWebSignin= */ false,
+                signinAccessPoint,
+                accountId);
+    }
+
+    private AccountPickerBottomSheetMediator(
+            WindowAndroid windowAndroid,
+            IdentityManager identityManager,
+            SigninManager signinManager,
+            AccountPickerDelegate accountPickerDelegate,
+            @Nullable Runnable requestDisplayBottomSheet,
+            Runnable dismissBottomSheet,
+            AccountPickerBottomSheetStrings accountPickerBottomSheetStrings,
+            DeviceLockActivityLauncher deviceLockActivityLauncher,
+            @AccountPickerLaunchMode int launchMode,
+            @ViewState int initialViewState,
+            boolean isWebSignin,
+            @SigninAccessPoint int signinAccessPoint,
+            @Nullable CoreAccountId accountId) {
         mWindowAndroid = windowAndroid;
-        mActivity = windowAndroid.getActivity().get();
+        mActivity = assertNonNull(windowAndroid.getActivity().get());
+        mIdentityManager = identityManager;
+        mSigninManager = signinManager;
         mAccountPickerDelegate = accountPickerDelegate;
-        mProfileDataCache = ProfileDataCache.createWithDefaultImageSizeAndNoBadge(mActivity);
+        mRequestDisplayBottomSheet = requestDisplayBottomSheet;
+        mDismissBottomSheet = dismissBottomSheet;
+        mProfileDataCache =
+                ProfileDataCache.createWithDefaultImageSizeAndNoBadge(mActivity, identityManager);
         mDeviceLockActivityLauncher = deviceLockActivityLauncher;
+        mInitialViewState = initialViewState;
         mIsWebSignin = isWebSignin;
         mSigninAccessPoint = signinAccessPoint;
+        mDismissalLogger = new AccountPickerDismissalLogger(mSigninAccessPoint, mIsWebSignin);
+
+        mAccountManagerFacade = AccountManagerFacadeProvider.getInstance();
 
         switch (launchMode) {
             case AccountPickerLaunchMode.CHOOSE_ACCOUNT:
-                mInitialViewState = ViewState.EXPANDED_ACCOUNT_LIST;
-                break;
             case AccountPickerLaunchMode.DEFAULT:
-                mInitialViewState = ViewState.COLLAPSED_ACCOUNT_LIST;
+                mIsSeamlessSignin = false;
+                mModel =
+                        AccountPickerBottomSheetProperties.createModel(
+                                this::onSelectedAccountClicked,
+                                this::onContinueAsClicked,
+                                this::onAccountPickerDismissClicked,
+                                this::onConfirmManagementCancelClicked,
+                                accountPickerBottomSheetStrings);
+                initializeAccountPickerAccountAndModel(accountId);
+                break;
+            case AccountPickerLaunchMode.SEAMLESS_SIGNIN:
+                assert requestDisplayBottomSheet != null
+                        : "Seamless sign-in requires a display request callback.";
+                assert accountId != null : "Seamless sign-in requires an initial account ID.";
+                mIsSeamlessSignin = true;
+                mModel =
+                        AccountPickerBottomSheetProperties.createModelForSeamlessSignin(
+                                this::onContinueAsClicked,
+                                this::onConfirmManagementCancelClicked,
+                                accountPickerBottomSheetStrings);
+                mDefaultAccount =
+                        assertNonNull(
+                                identityManager.findExtendedAccountInfoByAccountId(accountId));
+                setSelectedAccount(mDefaultAccount);
                 break;
             default:
                 throw new IllegalStateException(
                         "All values of AccountPickerLaunchMode should be handled.");
         }
-        mModel =
-                AccountPickerBottomSheetProperties.createModel(
-                        this::onSelectedAccountClicked,
-                        this::onContinueAsClicked,
-                        view -> onDismissButtonClicked.run(),
-                        accountPickerBottomSheetStrings);
+
         mModelPropertyChangedObserver =
                 (source, propertyKey) -> {
                     if (AccountPickerBottomSheetProperties.VIEW_STATE == propertyKey) {
@@ -111,43 +235,29 @@ public class AccountPickerBottomSheetMediator
                 };
         mModel.addObserver(mModelPropertyChangedObserver);
         mProfileDataCache.addObserver(this);
-
-        mAccountManagerFacade = AccountManagerFacadeProvider.getInstance();
-        mAddedAccountEmail = null;
-        initializeViewState(
-                AccountUtils.getCoreAccountInfosIfFulfilledOrEmpty(
-                        mAccountManagerFacade.getCoreAccountInfos()),
-                accountId);
         mAccountManagerFacade.addObserver(this);
     }
 
     /** Implements {@link AccountPickerCoordinator.Listener}. */
     @Override
-    public void onAccountSelected(String accountName) {
-        if (mPendingSelectedAccountEmail != null) {
-            mPendingSelectedAccountEmail = null;
+    public void onAccountSelected(CoreAccountInfo account) {
+        assert !mIsSeamlessSignin
+                : "Account selection is not supported in the seamless sign-in flow.";
+        if (mPendingAddedAccountEmail != null) {
+            // If another account is selected before the added account is available in account
+            // manager facade then clear the pending added account email so that it doesn't get
+            // selected automatically in #updateAccounts().
+            mPendingAddedAccountEmail = null;
         }
-
-        var coreAccountInfos =
-                AccountUtils.getCoreAccountInfosIfFulfilledOrEmpty(
-                        mAccountManagerFacade.getCoreAccountInfos());
-        @Nullable
-        CoreAccountInfo selectedAccount =
-                AccountUtils.findCoreAccountInfoByEmail(coreAccountInfos, accountName);
-        if (selectedAccount == null) {
-            // #updateAccounts() will call #onAccountSelected() when the account is available in
-            // AccountManagerFacade.
-            mPendingSelectedAccountEmail = accountName;
-            return;
-        }
-
-        setSelectedAccountName(accountName);
+        setSelectedAccount(account);
         launchDeviceLockIfNeededAndSignIn();
     }
 
     /** Implements {@link AccountPickerCoordinator.Listener}. */
     @Override
     public void addAccount() {
+        assert !mIsSeamlessSignin
+                : "Adding an account is not supported in the seamless sign-in flow.";
         SigninMetricsUtils.logAccountConsistencyPromoAction(
                 AccountConsistencyPromoAction.ADD_ACCOUNT_STARTED, mSigninAccessPoint);
 
@@ -157,17 +267,18 @@ public class AccountPickerBottomSheetMediator
         }
 
         final WindowAndroid.IntentCallback onAddAccountCompleted =
-                (int resultCode, Intent data) -> {
-                    if (resultCode != Activity.RESULT_OK) {
+                (int resultCode, @Nullable Intent data) -> {
+                    @Nullable String addedAccountEmail =
+                            data == null
+                                    ? null
+                                    : data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME);
+                    if (resultCode != Activity.RESULT_OK || addedAccountEmail == null) {
                         return;
                     }
-                    SigninMetricsUtils.logAccountConsistencyPromoAction(
-                            AccountConsistencyPromoAction.ADD_ACCOUNT_COMPLETED,
-                            mSigninAccessPoint);
-                    mAddedAccountEmail = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME);
-                    onAccountSelected(mAddedAccountEmail);
+                    onAccountAddedInternal(addedAccountEmail);
                 };
         mAccountManagerFacade.createAddAccountIntent(
+                null,
                 intent -> {
                     if (intent == null) {
                         // AccountManagerFacade couldn't create intent, use SigninUtils to open
@@ -185,11 +296,26 @@ public class AccountPickerBottomSheetMediator
      * user.
      */
     public void onAccountAdded(@NonNull String accountEmail) {
+        assert !mIsSeamlessSignin
+                : "Signing in an added account is not supported in the seamless sign-in flow.";
+        assert mAccountPickerDelegate.canHandleAddAccount();
+        onAccountAddedInternal(accountEmail);
+    }
+
+    private void onAccountAddedInternal(String accountEmail) {
         SigninMetricsUtils.logAccountConsistencyPromoAction(
                 AccountConsistencyPromoAction.ADD_ACCOUNT_COMPLETED, mSigninAccessPoint);
 
-        assert mAccountPickerDelegate.canHandleAddAccount();
-        onAccountSelected(accountEmail);
+        var accounts =
+                AccountUtils.getAccountsIfFulfilledOrEmpty(mAccountManagerFacade.getAccounts());
+        mAddedAccount = AccountUtils.findAccountByEmail(accounts, accountEmail);
+        if (mAddedAccount == null) {
+            // #updateAccounts() will call #onAccountSelected() when the account is available in
+            // AccountManagerFacade.
+            mPendingAddedAccountEmail = accountEmail;
+            return;
+        }
+        onAccountSelected(mAddedAccount);
     }
 
     /**
@@ -207,20 +333,57 @@ public class AccountPickerBottomSheetMediator
     }
 
     @Override
-    public ObservableSupplierImpl<Boolean> getBackPressStateChangedSupplier() {
+    public NonNullObservableSupplier<Boolean> getBackPressStateChangedSupplier() {
         return mBackPressStateChangedSupplier;
     }
 
     /** Implements {@link AccountsChangeObserver}. */
     @Override
     public void onCoreAccountInfosChanged() {
-        mAccountManagerFacade.getCoreAccountInfos().then(this::updateAccounts);
+        mAccountManagerFacade.getAccounts().then(this::updateAccounts);
     }
 
     /** Implements {@link ProfileDataCache.Observer}. */
     @Override
-    public void onProfileDataUpdated(String accountEmail) {
-        updateSelectedAccountData(accountEmail);
+    public void onProfileDataUpdated(DisplayableProfileData profileData) {
+        updateSelectedAccountData(profileData);
+    }
+
+    /** Implements {@link AccountPickerDelegate.SigninStateController controller}. */
+    @Override
+    public void showGenericError() {
+        assertNonNull(mSigninTimestampsLogger).recordTimestamp(Event.SIGNIN_ABORTED);
+        // Switches the bottom sheet to the general error view that allows the user to try again.
+        if (mAcceptedAccountManagement) {
+            // Clear acceptance on failed signin, but do not clear |mAcceptedAccountManagement| so
+            // that if the user chooses to retry, we don't confirm account management again.
+            mSigninManager.setUserAcceptedAccountManagement(false);
+        }
+        mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.SIGNIN_GENERAL_ERROR);
+        if (mIsSeamlessSignin && mRequestDisplayBottomSheet != null) {
+            mRequestDisplayBottomSheet.run();
+        }
+    }
+
+    /** Implements {@link AccountPickerDelegate.SigninStateController controller}. */
+    @Override
+    public void showAuthError() {
+        assert !mIsSeamlessSignin
+                : "Showing auth error is not supported for seamless sign-in flow.";
+        // Switches the bottom sheet to the auth error view that asks the user to reauth.
+        assertNonNull(mSigninTimestampsLogger).recordTimestamp(Event.SIGNIN_ABORTED);
+        if (mAcceptedAccountManagement) {
+            // Clear acceptance on failed signin.
+            mAcceptedAccountManagement = false;
+            mSigninManager.setUserAcceptedAccountManagement(false);
+        }
+        mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.SIGNIN_AUTH_ERROR);
+    }
+
+    /** Implements {@link AccountPickerDelegate.ResultHandler}. */
+    @Override
+    public void onSigninComplete() {
+        assertNonNull(mSigninTimestampsLogger).recordTimestamp(Event.SIGNIN_COMPLETED);
     }
 
     PropertyModel getModel() {
@@ -234,27 +397,11 @@ public class AccountPickerBottomSheetMediator
         mModel.removeObserver(mModelPropertyChangedObserver);
     }
 
-    /** Switches the bottom sheet to the general error view that allows the user to try again. */
-    public void switchToTryAgainView() {
-        if (mAcceptedAccountManagement) {
-            // Clear acceptance on failed signin, but do not clear |mAcceptedAccountManagement| so
-            // that if the user chooses to retry, we don't confirm account management again.
-            mAccountPickerDelegate.setUserAcceptedAccountManagement(false);
-        }
-        mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.SIGNIN_GENERAL_ERROR);
-    }
-
-    /** Switches the bottom sheet to the auth error view that asks the user to sign in again. */
-    public void switchToAuthErrorView() {
-        if (mAcceptedAccountManagement) {
-            // Clear acceptance on failed signin.
-            mAcceptedAccountManagement = false;
-            mAccountPickerDelegate.setUserAcceptedAccountManagement(false);
-        }
-        mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.SIGNIN_AUTH_ERROR);
-    }
-
     private boolean shouldHandleBackPress() {
+        if (mIsSeamlessSignin) {
+            // Seamless sign-in always dismisses the bottom sheet on back press
+            return false;
+        }
         boolean hasExpandedAccountList =
                 mModel.get(AccountPickerBottomSheetProperties.VIEW_STATE)
                                 == ViewState.EXPANDED_ACCOUNT_LIST
@@ -270,9 +417,10 @@ public class AccountPickerBottomSheetMediator
         return hasExpandedAccountList || isOnConfirmManagement || isOnErrorScreen;
     }
 
-    private void initializeViewState(
-            List<CoreAccountInfo> coreAccountInfos, @Nullable CoreAccountId accountId) {
-        if (coreAccountInfos.isEmpty()) {
+    private void initializeAccountPickerAccountAndModel(@Nullable CoreAccountId accountId) {
+        List<AccountInfo> accounts =
+                AccountUtils.getAccountsIfFulfilledOrEmpty(mAccountManagerFacade.getAccounts());
+        if (accounts.isEmpty()) {
             // If all accounts disappeared, no matter if the account list initial state, we will go
             // to the zero account screen.
             setNoAccountState();
@@ -280,73 +428,88 @@ public class AccountPickerBottomSheetMediator
         }
 
         if (accountId != null) {
-            mDefaultAccountEmail =
-                    AccountUtils.findCoreAccountInfoByGaiaId(coreAccountInfos, accountId.getId())
-                            .getEmail();
-            setSelectedAccountName(mDefaultAccountEmail);
+            mDefaultAccount =
+                    assertNonNull(AccountUtils.findAccountByGaiaId(accounts, accountId.getId()));
+            setSelectedAccount(mDefaultAccount);
             mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, mInitialViewState);
             return;
         }
-        mDefaultAccountEmail = coreAccountInfos.get(0).getEmail();
-        setSelectedAccountName(mDefaultAccountEmail);
+        mDefaultAccount = accounts.get(0);
+        setSelectedAccount(mDefaultAccount);
         mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, mInitialViewState);
     }
 
-    private void updateAccounts(List<CoreAccountInfo> coreAccountInfos) {
-        if (coreAccountInfos.isEmpty()) {
+    private void updateAccounts(List<AccountInfo> accounts) {
+        if (mIsSeamlessSignin) {
+            if (mSelectedAccount != null
+                    && AccountUtils.findAccountByAccountId(accounts, mSelectedAccount.getId())
+                            == null) {
+                // Account has been removed.
+                abandonSeamlessSignin();
+            }
+            return;
+        }
+
+        if (accounts.isEmpty()) {
             // If all accounts disappeared, no matter if the account list is collapsed or expanded,
             // we will go to the zero account screen.
             setNoAccountState();
             return;
         }
 
-        if (mPendingSelectedAccountEmail != null
-                && AccountUtils.findCoreAccountInfoByEmail(
-                                coreAccountInfos, mPendingSelectedAccountEmail)
-                        != null) {
-            onAccountSelected(mPendingSelectedAccountEmail);
+        @Nullable AccountInfo pendingAddedAccount =
+                mPendingAddedAccountEmail == null
+                        ? null
+                        : AccountUtils.findAccountByEmail(accounts, mPendingAddedAccountEmail);
+        if (pendingAddedAccount != null) {
+            mPendingAddedAccountEmail = null;
+            mAddedAccount = pendingAddedAccount;
+            onAccountSelected(mAddedAccount);
             return;
         }
 
-        mDefaultAccountEmail = coreAccountInfos.get(0).getEmail();
+        mDefaultAccount = accounts.get(0);
+        mSelectedAccount =
+                mSelectedAccount == null
+                        ? null
+                        : AccountUtils.findAccountByEmail(accounts, mSelectedAccount.getEmail());
         @ViewState int viewState = mModel.get(AccountPickerBottomSheetProperties.VIEW_STATE);
         if (viewState == ViewState.NO_ACCOUNTS) {
             // When a non-empty account list appears while it is currently zero-account screen,
             // we should change the screen to collapsed account list and set the selected account
             // to the first account of the account list
-            setSelectedAccountName(mDefaultAccountEmail);
+            setSelectedAccount(mDefaultAccount);
             mModel.set(
                     AccountPickerBottomSheetProperties.VIEW_STATE,
                     ViewState.COLLAPSED_ACCOUNT_LIST);
-        } else if (viewState == ViewState.COLLAPSED_ACCOUNT_LIST
-                && AccountUtils.findCoreAccountInfoByEmail(coreAccountInfos, mSelectedAccountEmail)
-                        == null) {
+        } else if (viewState == ViewState.COLLAPSED_ACCOUNT_LIST && mSelectedAccount == null) {
             // When it is already collapsed account list, we update the selected account only
             // when the current selected account name is no longer in the new account list
-            setSelectedAccountName(mDefaultAccountEmail);
+            setSelectedAccount(mDefaultAccount);
         }
     }
 
     private void setNoAccountState() {
+        assert !mIsSeamlessSignin;
         mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.NO_ACCOUNTS);
-        mSelectedAccountEmail = null;
-        mDefaultAccountEmail = null;
+        mSelectedAccount = null;
+        mDefaultAccount = null;
         mModel.set(AccountPickerBottomSheetProperties.SELECTED_ACCOUNT_DATA, null);
     }
 
-    private void setSelectedAccountName(String accountName) {
-        mSelectedAccountEmail = accountName;
-        updateSelectedAccountData(mSelectedAccountEmail);
+    private void setSelectedAccount(CoreAccountInfo account) {
+        mSelectedAccount = account;
+        final var profileData = mProfileDataCache.getProfileDataOrDefault(account.getEmail());
+        updateSelectedAccountData(profileData);
     }
 
-    private void updateSelectedAccountData(String accountEmail) {
-        if (TextUtils.equals(mSelectedAccountEmail, accountEmail)) {
-            mModel.set(
-                    AccountPickerBottomSheetProperties.SELECTED_ACCOUNT_DATA,
-                    mProfileDataCache.getProfileDataOrDefault(accountEmail));
+    private void updateSelectedAccountData(DisplayableProfileData profileData) {
+        if (mSelectedAccount != null
+                && TextUtils.equals(mSelectedAccount.getEmail(), profileData.getAccountEmail())) {
+            mModel.set(AccountPickerBottomSheetProperties.SELECTED_ACCOUNT_DATA, profileData);
             mModel.set(
                     AccountPickerBottomSheetProperties.SELECTED_ACCOUNT_DOMAIN,
-                    mAccountPickerDelegate.extractDomainName(accountEmail));
+                    mSigninManager.extractDomainName(profileData.getAccountEmail()));
         }
     }
 
@@ -355,6 +518,8 @@ public class AccountPickerBottomSheetMediator
      * {@link AccountPickerBottomSheetProperties#ON_SELECTED_ACCOUNT_CLICKED}.
      */
     private void onSelectedAccountClicked() {
+        assert !mIsSeamlessSignin;
+
         // Clicking on the selected account when the account list is collapsed will expand the
         // account list and make the account list visible
         mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.EXPANDED_ACCOUNT_LIST);
@@ -367,37 +532,75 @@ public class AccountPickerBottomSheetMediator
     private void onContinueAsClicked() {
         @ViewState int viewState = mModel.get(AccountPickerBottomSheetProperties.VIEW_STATE);
         if (viewState == ViewState.COLLAPSED_ACCOUNT_LIST) {
+            assert !mIsSeamlessSignin;
             launchDeviceLockIfNeededAndSignIn();
         } else if (viewState == ViewState.SIGNIN_GENERAL_ERROR) {
             if (mAcceptedAccountManagement) {
                 // User already accepted account management and is re-trying login, so the
                 // management status check & confirmation sheet can be skipped.
+                startSigninTimestampLogging();
                 signInAfterCheckingManagement();
             } else {
                 launchDeviceLockIfNeededAndSignIn();
             }
         } else if (viewState == ViewState.NO_ACCOUNTS) {
+            assert !mIsSeamlessSignin;
             addAccount();
         } else if (viewState == ViewState.SIGNIN_AUTH_ERROR) {
+            assert !mIsSeamlessSignin;
             updateCredentials();
         } else if (viewState == ViewState.CONFIRM_MANAGEMENT) {
             mAcceptedAccountManagement = true;
+            assertNonNull(mSigninTimestampsLogger).onManagementNoticeAccepted();
             SigninMetricsUtils.logAccountConsistencyPromoAction(
                     AccountConsistencyPromoAction.CONFIRM_MANAGEMENT_ACCEPTED, mSigninAccessPoint);
             signInAfterCheckingManagement();
         }
     }
 
-    private void launchDeviceLockIfNeededAndSignIn() {
-        if (BuildInfo.getInstance().isAutomotive) {
+    /**
+     * Callback for the PropertyKey {@link
+     * AccountPickerBottomSheetProperties#ON_CONFIRM_MANAGEMENT_CANCEL_CLICKED}.
+     */
+    private void onConfirmManagementCancelClicked() {
+        if (mIsSeamlessSignin) {
+            mDismissalLogger.logDismissedButtonClick();
+            // Seamless sign-in does not have an initial account picker view. Hide the bottom sheet.
+            mDismissBottomSheet.run();
+            mAccountPickerDelegate.onSignInCancel();
+        } else {
+            mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, mInitialViewState);
+        }
+    }
+
+    /**
+     * Callback for the PropertyKey {@link
+     * AccountPickerBottomSheetProperties#ON_ACCOUNT_PICKER_DISMISS_CLICKED}
+     */
+    private void onAccountPickerDismissClicked() {
+        assert !mIsSeamlessSignin : "Account picker sheet is not supported for seamless sign-in";
+        mDismissalLogger.logDismissedButtonClick();
+        mDismissBottomSheet.run();
+        mAccountPickerDelegate.onSignInCancel();
+    }
+
+    void launchDeviceLockIfNeededAndSignIn() {
+        if (DeviceInfo.isAutomotive()) {
+            var selectedAccountId =
+                    mSelectedAccount == null ? null : assertNonNull(mSelectedAccount).getId();
             mDeviceLockActivityLauncher.launchDeviceLockActivity(
                     mActivity,
-                    mSelectedAccountEmail,
+                    selectedAccountId,
                     /* requireDeviceLockReauthentication= */ true,
                     mWindowAndroid,
                     (resultCode, data) -> {
                         if (resultCode == Activity.RESULT_OK) {
                             signIn();
+                        } else if (mIsSeamlessSignin) {
+                            // Act like the sign-in has been cancelled.
+                            // In non seamless mode, a bottomsheet should still be shown on the
+                            // screen and sign-in is not yet cancelled at this stage.
+                            abandonSeamlessSignin();
                         }
                     },
                     DeviceLockActivityLauncher.Source.ACCOUNT_PICKER);
@@ -407,44 +610,52 @@ public class AccountPickerBottomSheetMediator
     }
 
     private void signIn() {
-        mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.SIGNIN_IN_PROGRESS);
-        CoreAccountInfo accountInfo =
-                AccountUtils.findCoreAccountInfoByEmail(
-                        mAccountManagerFacade.getCoreAccountInfos().getResult(),
-                        mSelectedAccountEmail);
-        // If the account is not available or disappears right after the user adds it, the sign-in
-        // can't be done and a general error view with retry button is shown.
-        if (accountInfo == null) {
-            mModel.set(
-                    AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.SIGNIN_GENERAL_ERROR);
+        if (mSelectedAccount == null) {
+            handleMissingSelectedAccountForSignIn();
             return;
         }
 
-        mAccountPickerDelegate.isAccountManaged(
-                accountInfo,
+        startSigninTimestampLogging();
+        mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.SIGNIN_IN_PROGRESS);
+        mSigninManager.isAccountManaged(
+                mSelectedAccount,
                 (Boolean isAccountManaged) -> {
+                    assertNonNull(mSigninTimestampsLogger)
+                            .recordTimestamp(Event.MANAGEMENT_STATUS_LOADED);
                     if (isAccountManaged) {
                         SigninMetricsUtils.logAccountConsistencyPromoAction(
                                 AccountConsistencyPromoAction.CONFIRM_MANAGEMENT_SHOWN,
                                 mSigninAccessPoint);
-                        mModel.set(
-                                AccountPickerBottomSheetProperties.VIEW_STATE,
-                                ViewState.CONFIRM_MANAGEMENT);
+                        shownConfirmManagementSheet();
+                        assertNonNull(mSigninTimestampsLogger).onManagementNoticeShown();
                     } else {
                         signInAfterCheckingManagement();
                     }
                 });
     }
 
+    private void shownConfirmManagementSheet() {
+        mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.CONFIRM_MANAGEMENT);
+        if (mIsSeamlessSignin && mRequestDisplayBottomSheet != null) {
+            mRequestDisplayBottomSheet.run();
+        }
+    }
+
     private void signInAfterCheckingManagement() {
+        if (mSelectedAccount == null) {
+            handleMissingSelectedAccountForSignIn();
+            return;
+        }
+
         if (mAcceptedAccountManagement) {
-            mAccountPickerDelegate.setUserAcceptedAccountManagement(true);
+            mSigninManager.setUserAcceptedAccountManagement(true);
         }
         mModel.set(AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.SIGNIN_IN_PROGRESS);
-        if (TextUtils.equals(mSelectedAccountEmail, mAddedAccountEmail)) {
+
+        if (Objects.equals(mSelectedAccount, mAddedAccount)) {
             SigninMetricsUtils.logAccountConsistencyPromoAction(
                     AccountConsistencyPromoAction.SIGNED_IN_WITH_ADDED_ACCOUNT, mSigninAccessPoint);
-        } else if (TextUtils.equals(mSelectedAccountEmail, mDefaultAccountEmail)) {
+        } else if (Objects.equals(mSelectedAccount, mDefaultAccount)) {
             SigninMetricsUtils.logAccountConsistencyPromoAction(
                     AccountConsistencyPromoAction.SIGNED_IN_WITH_DEFAULT_ACCOUNT,
                     mSigninAccessPoint);
@@ -459,18 +670,58 @@ public class AccountPickerBottomSheetMediator
                     .clearWebSigninAccountPickerActiveDismissalCount();
         }
 
-        CoreAccountInfo accountInfo =
-                AccountUtils.findCoreAccountInfoByEmail(
-                        mAccountManagerFacade.getCoreAccountInfos().getResult(),
-                        mSelectedAccountEmail);
-        // If the account is not available or disappears right after the user adds it, the sign-in
-        // can't be done and a general error view with retry button is shown.
-        if (accountInfo == null) {
+        if (mIdentityManager.hasPrimaryAccount(ConsentLevel.SIGNIN)) {
+            // Signout before sign-in is from web sign-in traffic (crbug.com/435381574)
+            mSigninManager.signOut(SignoutReason.SIGNIN_RETRIGGERED);
+        }
+
+        CoreAccountInfo selectedAccount = mSelectedAccount;
+        mSigninManager.signin(
+                selectedAccount,
+                mSigninAccessPoint,
+                new SigninManager.SignInCallback() {
+                    @Override
+                    public void onSignInComplete() {
+                        mAccountPickerDelegate.onSignInComplete(
+                                selectedAccount, AccountPickerBottomSheetMediator.this);
+                    }
+
+                    @Override
+                    public void onSignInAborted() {
+                        showGenericError();
+                    }
+                });
+    }
+
+    /** Handles a missing selected account during sign-in. */
+    private void handleMissingSelectedAccountForSignIn() {
+        if (mIsSeamlessSignin) {
+            abandonSeamlessSignin();
+        } else {
             mModel.set(
                     AccountPickerBottomSheetProperties.VIEW_STATE, ViewState.SIGNIN_GENERAL_ERROR);
+        }
+    }
+
+    private void abandonSeamlessSignin() {
+        assert mIsSeamlessSignin;
+
+        if (mSelectedAccount == null) {
+            // The seamless sign-in flow has already been abandoned.
             return;
         }
-        mAccountPickerDelegate.signIn(accountInfo, this);
+        // Permanently hide the bottom sheet and prevent any further sign-in attempts with the
+        // now-invalid account.
+        mSelectedAccount = null;
+        mDefaultAccount = null;
+        mRequestDisplayBottomSheet = null;
+        if (mSigninTimestampsLogger != null) {
+            mSigninTimestampsLogger.recordTimestamp(Event.SIGNIN_ABORTED);
+        }
+
+        // Dismisses the bottom sheet, if shown.
+        mDismissBottomSheet.run();
+        mAccountPickerDelegate.onSignInCancel();
     }
 
     private void updateCredentials() {
@@ -482,9 +733,13 @@ public class AccountPickerBottomSheetMediator
                                 ViewState.COLLAPSED_ACCOUNT_LIST);
                     }
                 };
+        assertNonNull(mSelectedAccount);
         mAccountManagerFacade.updateCredentials(
-                AccountUtils.createAccountFromName(mSelectedAccountEmail),
-                mActivity,
-                onUpdateCredentialsCompleted);
+                mSelectedAccount, mActivity, onUpdateCredentialsCompleted);
+    }
+
+    private void startSigninTimestampLogging() {
+        @FlowVariant String flowVariant = mAccountPickerDelegate.getSigninFlowVariant();
+        mSigninTimestampsLogger = SigninFlowTimestampsLogger.startLogging(flowVariant);
     }
 }

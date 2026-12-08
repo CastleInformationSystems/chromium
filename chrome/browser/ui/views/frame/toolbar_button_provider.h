@@ -9,24 +9,24 @@
 
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "ui/actions/action_id.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
 
 class AppMenuButton;
 class AvatarToolbarButton;
 class PinnedToolbarActionsContainer;
-class ExtensionsToolbarContainer;
+class ExtensionsToolbarDesktop;
+class IconLabelBubbleView;
 class IntentChipButton;
 class PageActionIconView;
 class ReloadButton;
+class ReloadControl;
 class ToolbarButton;
+class WebUIToolbarWebView;
 
 namespace gfx {
 class Rect;
 class Size;
 }  // namespace gfx
-
-namespace page_actions {
-class PageActionView;
-}  // namespace page_actions
 
 namespace views {
 class AccessiblePaneView;
@@ -37,8 +37,8 @@ class View;
 // buttons in a BrowserView.
 class ToolbarButtonProvider {
  public:
-  // Gets the ExtensionsToolbarContainer.
-  virtual ExtensionsToolbarContainer* GetExtensionsToolbarContainer() = 0;
+  // Gets the ExtensionsToolbarDesktop.
+  virtual ExtensionsToolbarDesktop* GetExtensionsToolbarDesktop() = 0;
 
   // Gets the PinnedToolbarActionsContainer.
   virtual PinnedToolbarActionsContainer* GetPinnedToolbarActionsContainer() = 0;
@@ -50,14 +50,15 @@ class ToolbarButtonProvider {
   // ToolbarActionView is not visible or available.
   virtual views::View* GetDefaultExtensionDialogAnchorView() = 0;
 
-  // Gets the specified page action icon.
+  // Gets the specified page action icon. This function should only be used
+  // if you need functionality for the legacy page action icon view. This
+  // method will be removed after the migration is complete.
   virtual PageActionIconView* GetPageActionIconView(
       PageActionIconType type) = 0;
 
-  // Page actions are currently undergoing a migration. The following method
-  // should be used for the new path, and will eventually replace
-  // `GetPageActionIconView`.
-  virtual page_actions::PageActionView* GetPageActionView(
+  // Gets the specified page action icon. This function can be used to retrieve
+  // either the legacy page action icon view or the migrated page action view.
+  virtual IconLabelBubbleView* GetPageActionView(
       actions::ActionId action_id) = 0;
 
   // Gets the app menu button.
@@ -73,8 +74,8 @@ class ToolbarButtonProvider {
   // Returns the toolbar as an AccessiblePaneView.
   virtual views::AccessiblePaneView* GetAsAccessiblePaneView() = 0;
 
-  // Returns the appropriate anchor view for the action id.
-  virtual views::View* GetAnchorView(
+  // Returns the appropriate BubbleAnchor for the action id.
+  virtual views::BubbleAnchor GetBubbleAnchor(
       std::optional<actions::ActionId> action_id) = 0;
 
   // See comment in browser_window.h for more info.
@@ -86,14 +87,18 @@ class ToolbarButtonProvider {
   // Returns the back button.
   virtual ToolbarButton* GetBackButton() = 0;
 
-  // Returns the reload button.
-  virtual ReloadButton* GetReloadButton() = 0;
+  // Returns the reload button delegate, it can be either `ReloadButton` or
+  // `WebUIToolbarWebView` depending on the enabled features.
+  virtual ReloadControl* GetReloadButton() = 0;
 
   // Returns the intent chip button, if present.
   virtual IntentChipButton* GetIntentChipButton() = 0;
 
   // Returns the download button.
   virtual ToolbarButton* GetDownloadButton() = 0;
+
+  // Returns the WebUIToolbarWebView (if any) for testing.
+  virtual WebUIToolbarWebView* GetWebUIToolbarViewForTesting() = 0;
 
   // TODO(calamity): Move other buttons and button actions into here.
  protected:

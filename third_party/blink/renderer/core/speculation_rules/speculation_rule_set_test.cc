@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "base/compiler_specific.h"
 #include "base/run_loop.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -17,8 +18,10 @@
 #include "third_party/blink/public/mojom/speculation_rules/speculation_rules.mojom-blink.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_microtasks_scope.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_urlpatterninit_usvstring.h"
 #include "third_party/blink/renderer/core/css/style_rule.h"
+#include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -154,6 +157,37 @@ MATCHER_P(ReferrerPolicyIs,
   return arg->referrer_policy() == policy;
 }
 
+MATCHER_P(HasRuleLevelTag, tag, "has rule level tag " + std::string(tag)) {
+  return arg->rule_tag() == tag;
+}
+
+MATCHER_P(HasTags, tags, "") {
+  if (arg->tags.size() != tags.size()) {
+    return false;
+  }
+
+  for (auto& tag : tags) {
+    bool found = false;
+    for (auto& tag_ : arg->tags) {
+      if (tag_ == tag) {
+        found = true;
+        break;
+      }
+    }
+
+    if (!found) {
+      return false;
+    }
+  }
+  return true;
+}
+
+MATCHER_P(HasRulesetLevelTag,
+          tag,
+          "has ruleset level tag " + std::string(tag)) {
+  return arg->ruleset_tag() == tag;
+}
+
 class SpeculationRuleSetTest : public ::testing::Test {
  public:
   SpeculationRuleSetTest()
@@ -173,13 +207,8 @@ class SpeculationRuleSetTest : public ::testing::Test {
 
   SpeculationRuleSet* CreateSpeculationRuleSetWithTargetHint(
       const char* target_hint) {
-    return CreateRuleSet(String::Format(R"({
+    return CreateRuleSet(UNSAFE_TODO(String::Format(R"({
         "prefetch": [{
-          "source": "list",
-          "urls": ["https://example.com/hint.html"],
-          "target_hint": "%s"
-        }],
-        "prefetch_with_subresources": [{
           "source": "list",
           "urls": ["https://example.com/hint.html"],
           "target_hint": "%s"
@@ -190,7 +219,7 @@ class SpeculationRuleSetTest : public ::testing::Test {
           "target_hint": "%s"
         }]
       })",
-                                        target_hint, target_hint, target_hint),
+                                                    target_hint, target_hint)),
                          KURL("https://example.com/"), execution_context_);
   }
 
@@ -205,7 +234,6 @@ class SpeculationRuleSetTest : public ::testing::Test {
   }
 
  private:
-  ScopedPrerender2ForTest enable_prerender2_{true};
   test::TaskEnvironment task_environment_;
   Persistent<ExecutionContext> execution_context_;
 };
@@ -303,15 +331,30 @@ TEST_F(SpeculationRuleSetTest, Empty) {
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(), SpeculationRuleSetErrorType::kNoError);
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
 }
 
 void AssertParseError(const SpeculationRuleSet* rule_set) {
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kSourceIsNotJsonObject);
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(), ElementsAre());
+}
+
+TEST_F(SpeculationRuleSetTest, PrerenderUntilScript) {
+  auto* rule_set = CreateRuleSet(
+      R"({
+        "prerender_until_script": [{
+        "source": "list",
+        "urls": ["https://example.com/index2.html"]
+      }]
+    })",
+      KURL("https://example.com/"), execution_context());
+
+  EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
+  EXPECT_THAT(rule_set->prerender_rules(), ElementsAre());
+  EXPECT_THAT(
+      rule_set->prerender_until_script_rules(),
+      ElementsAre(MatchesListOfURLs("https://example.com/index2.html")));
 }
 
 TEST_F(SpeculationRuleSetTest, RejectsInvalidJSON) {
@@ -319,7 +362,7 @@ TEST_F(SpeculationRuleSetTest, RejectsInvalidJSON) {
                                  execution_context());
   ASSERT_TRUE(rule_set);
   AssertParseError(rule_set);
-  EXPECT_TRUE(rule_set->error_message().Contains("Syntax error"))
+  EXPECT_TRUE(rule_set->error_message().contains("Syntax error"))
       << rule_set->error_message();
 }
 
@@ -328,7 +371,7 @@ TEST_F(SpeculationRuleSetTest, RejectsNonObject) {
       CreateRuleSet("42", KURL("https://example.com"), execution_context());
   ASSERT_TRUE(rule_set);
   AssertParseError(rule_set);
-  EXPECT_TRUE(rule_set->error_message().Contains("must be an object"))
+  EXPECT_TRUE(rule_set->error_message().contains("must be an object"))
       << rule_set->error_message();
 }
 
@@ -337,25 +380,24 @@ TEST_F(SpeculationRuleSetTest, RejectsComments) {
       "{ /* comments! */ }", KURL("https://example.com/"), execution_context());
   ASSERT_TRUE(rule_set);
   AssertParseError(rule_set);
-  EXPECT_TRUE(rule_set->error_message().Contains("Syntax error"))
+  EXPECT_TRUE(rule_set->error_message().contains("Syntax error"))
       << rule_set->error_message();
 }
 
 TEST_F(SpeculationRuleSetTest, SimplePrefetchRule) {
   auto* rule_set = CreateRuleSet(
-      R"({
-        "prefetch": [{
-          "source": "list",
-          "urls": ["https://example.com/index2.html"]
-        }]
-      })",
+    R"({
+      "prefetch": [{
+        "source": "list",
+        "urls": ["https://example.com/index2.html"]
+      }]
+    })",
       KURL("https://example.com/"), execution_context());
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(), SpeculationRuleSetErrorType::kNoError);
   EXPECT_THAT(
       rule_set->prefetch_rules(),
       ElementsAre(MatchesListOfURLs("https://example.com/index2.html")));
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(), ElementsAre());
 }
 
@@ -375,25 +417,6 @@ TEST_F(SpeculationRuleSetTest, SimplePrerenderRule) {
       rule_set->prerender_rules(),
       ElementsAre(MatchesListOfURLs("https://example.com/index2.html")));
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
-}
-
-TEST_F(SpeculationRuleSetTest, SimplePrefetchWithSubresourcesRule) {
-  auto* rule_set = CreateRuleSet(
-      R"({
-        "prefetch_with_subresources": [{
-          "source": "list",
-          "urls": ["https://example.com/index2.html"]
-        }]
-      })",
-      KURL("https://example.com/"), execution_context());
-  ASSERT_TRUE(rule_set);
-  EXPECT_EQ(rule_set->error_type(), SpeculationRuleSetErrorType::kNoError);
-  EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(
-      rule_set->prefetch_with_subresources_rules(),
-      ElementsAre(MatchesListOfURLs("https://example.com/index2.html")));
-  EXPECT_THAT(rule_set->prerender_rules(), ElementsAre());
 }
 
 TEST_F(SpeculationRuleSetTest, ResolvesURLs) {
@@ -495,15 +518,13 @@ TEST_F(SpeculationRuleSetTest, IgnoresUnknownOrDifferentlyTypedTopLevelKeys) {
   auto* rule_set = CreateRuleSet(
       R"({
         "unrecognized_key": true,
-        "prefetch": 42,
-        "prefetch_with_subresources": false
+        "prefetch": 42
       })",
       KURL("https://example.com/"), execution_context());
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
 }
 
 TEST_F(SpeculationRuleSetTest, DropUnrecognizedRules) {
@@ -594,11 +615,10 @@ TEST_F(SpeculationRuleSetTest, RulesWithTargetHint_Blank) {
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
-  EXPECT_TRUE(rule_set->error_message().Contains(
+  EXPECT_TRUE(rule_set->error_message().contains(
       "\"target_hint\" may not be set for prefetch"))
       << rule_set->error_message();
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(),
               ElementsAre(MatchesListOfURLs("https://example.com/hint.html")));
   EXPECT_EQ(rule_set->prerender_rules()[0]->target_browsing_context_name_hint(),
@@ -611,11 +631,10 @@ TEST_F(SpeculationRuleSetTest, RulesWithTargetHint_Self) {
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
-  EXPECT_TRUE(rule_set->error_message().Contains(
+  EXPECT_TRUE(rule_set->error_message().contains(
       "\"target_hint\" may not be set for prefetch"))
       << rule_set->error_message();
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(),
               ElementsAre(MatchesListOfURLs("https://example.com/hint.html")));
   EXPECT_EQ(rule_set->prerender_rules()[0]->target_browsing_context_name_hint(),
@@ -631,11 +650,10 @@ TEST_F(SpeculationRuleSetTest, RulesWithTargetHint_Parent) {
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
-  EXPECT_TRUE(rule_set->error_message().Contains(
+  EXPECT_TRUE(rule_set->error_message().contains(
       "\"target_hint\" may not be set for prefetch"))
       << rule_set->error_message();
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(),
               ElementsAre(MatchesListOfURLs("https://example.com/hint.html")));
   EXPECT_EQ(rule_set->prerender_rules()[0]->target_browsing_context_name_hint(),
@@ -651,11 +669,10 @@ TEST_F(SpeculationRuleSetTest, RulesWithTargetHint_Top) {
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
-  EXPECT_TRUE(rule_set->error_message().Contains(
+  EXPECT_TRUE(rule_set->error_message().contains(
       "\"target_hint\" may not be set for prefetch"))
       << rule_set->error_message();
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(),
               ElementsAre(MatchesListOfURLs("https://example.com/hint.html")));
   EXPECT_EQ(rule_set->prerender_rules()[0]->target_browsing_context_name_hint(),
@@ -668,10 +685,9 @@ TEST_F(SpeculationRuleSetTest, RulesWithTargetHint_EmptyString) {
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
-  EXPECT_TRUE(rule_set->error_message().Contains("invalid \"target_hint\""))
+  EXPECT_TRUE(rule_set->error_message().contains("invalid \"target_hint\""))
       << rule_set->error_message();
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(), ElementsAre());
 }
 
@@ -683,11 +699,10 @@ TEST_F(SpeculationRuleSetTest, RulesWithTargetHint_ValidBrowsingContextName) {
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
-  EXPECT_TRUE(rule_set->error_message().Contains(
+  EXPECT_TRUE(rule_set->error_message().contains(
       "\"target_hint\" may not be set for prefetch"))
       << rule_set->error_message();
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(),
               ElementsAre(MatchesListOfURLs("https://example.com/hint.html")));
   EXPECT_EQ(rule_set->prerender_rules()[0]->target_browsing_context_name_hint(),
@@ -701,10 +716,9 @@ TEST_F(SpeculationRuleSetTest, RulesWithTargetHint_InvalidBrowsingContextName) {
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
-  EXPECT_TRUE(rule_set->error_message().Contains("invalid \"target_hint\""))
+  EXPECT_TRUE(rule_set->error_message().contains("invalid \"target_hint\""))
       << rule_set->error_message();
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(), ElementsAre());
 }
 
@@ -716,7 +730,6 @@ TEST_F(SpeculationRuleSetTest, RulesWithTargetHint_CaseInsensitive) {
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(),
               ElementsAre(MatchesListOfURLs("https://example.com/hint.html")));
   EXPECT_EQ(rule_set->prerender_rules()[0]->target_browsing_context_name_hint(),
@@ -734,11 +747,6 @@ TEST_F(SpeculationRuleSetTest,
           "urls": ["https://example.com/requires-proxy.html"],
           "requires": ["anonymous-client-ip-when-cross-origin"]
         }],
-        "prefetch_with_subresources": [{
-          "source": "list",
-          "urls": ["https://example.com/requires-proxy.html"],
-          "requires": ["anonymous-client-ip-when-cross-origin"]
-        }],
         "prerender": [{
           "source": "list",
           "urls": ["https://example.com/requires-proxy.html"],
@@ -751,14 +759,58 @@ TEST_F(SpeculationRuleSetTest,
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
   EXPECT_EQ(rule_set->error_message(),
             "requirement \"anonymous-client-ip-when-cross-origin\" for "
-            "\"prefetch_with_subresources\" is not supported.");
+            "\"prerender\" is not supported.");
   EXPECT_THAT(rule_set->prefetch_rules(),
               ElementsAre(MatchesListOfURLs(
                   "https://example.com/requires-proxy.html")));
   EXPECT_TRUE(rule_set->prefetch_rules()[0]
                   ->requires_anonymous_client_ip_when_cross_origin());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(), ElementsAre());
+}
+
+// Test that only prerender rule supports "form-submission".
+TEST_F(SpeculationRuleSetTest, RulesWithFormSubmission) {
+  auto* rule_set =
+      CreateRuleSet(R"({
+        "prefetch": [{
+          "urls": ["https://example.com/index2.html"],
+          "form_submission": true
+        }],
+        "prerender": [{
+          "urls": ["https://example.com/index2.html"],
+          "form_submission": true
+        }],
+        "prerender_until_script": [{
+          "urls": ["https://example.com/index2.html"],
+          "form_submission": true
+        }]
+      })",
+                    KURL("https://example.com/"), execution_context());
+  ASSERT_TRUE(rule_set);
+  EXPECT_EQ(rule_set->error_type(),
+            SpeculationRuleSetErrorType::kInvalidRulesSkipped);
+  EXPECT_EQ(rule_set->error_message(),
+            "\"form_submission\" may not be set for prefetch rules.");
+  EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
+  EXPECT_THAT(
+      rule_set->prerender_rules(),
+      ElementsAre(MatchesListOfURLs("https://example.com/index2.html")));
+  EXPECT_THAT(
+      rule_set->prerender_until_script_rules(),
+      ElementsAre(MatchesListOfURLs("https://example.com/index2.html")));
+}
+
+TEST_F(SpeculationRuleSetTest, ParseFormSubmission) {
+  auto* rule_set = CreateRuleSet(
+      R"({
+        "prerender": [{
+          "urls": ["https://example.com/index2.html"],
+          "form_submission": true
+        }]
+      })",
+      KURL("https://example.com/"), execution_context());
+  EXPECT_EQ(rule_set->prerender_rules().size(), 1);
+  EXPECT_EQ(rule_set->prerender_rules()[0]->form_submission().value(), true);
 }
 
 TEST_F(SpeculationRuleSetTest, ReferrerPolicy) {
@@ -815,7 +867,7 @@ TEST_F(SpeculationRuleSetTest, PropagatesToDocument) {
   HTMLScriptElement* script =
       MakeGarbageCollected<HTMLScriptElement>(document, CreateElementFlags());
   script->setAttribute(html_names::kTypeAttr, AtomicString("SpEcUlAtIoNrUlEs"));
-  script->setText(
+  script->setTextWithoutTrustedTypes(
       R"({"prefetch": [
            {"source": "list", "urls": ["https://example.com/foo"]}
          ],
@@ -840,7 +892,7 @@ HTMLScriptElement* InsertSpeculationRules(Document& document,
   HTMLScriptElement* script =
       MakeGarbageCollected<HTMLScriptElement>(document, CreateElementFlags());
   script->setAttribute(html_names::kTypeAttr, AtomicString("SpEcUlAtIoNrUlEs"));
-  script->setText(speculation_script);
+  script->setTextWithoutTrustedTypes(speculation_script);
   document.head()->appendChild(script);
   return script;
 }
@@ -865,18 +917,15 @@ void PropagateRulesToStubSpeculationHost(
   frame.GetSettings()->SetScriptEnabled(true);
 
   auto& broker = frame.DomWindow()->GetBrowserInterfaceBroker();
-  broker.SetBinderForTesting(
-      mojom::blink::SpeculationHost::Name_,
-      WTF::BindRepeating(&StubSpeculationHost::BindUnsafe,
-                         WTF::Unretained(&speculation_host)));
+  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_,
+                             BindRepeating(&StubSpeculationHost::BindUnsafe,
+                                           Unretained(&speculation_host)));
 
   base::RunLoop run_loop;
   speculation_host.SetDoneClosure(run_loop.QuitClosure());
   {
     auto* script_state = ToScriptStateForMainWorld(&frame);
-    v8::MicrotasksScope microtasks_scope(script_state->GetIsolate(),
-                                         ToMicrotaskQueue(script_state),
-                                         v8::MicrotasksScope::kRunMicrotasks);
+    V8RunMicrotasksScope microtasks_scope(script_state);
     functor();
     if (includes_style_update) {
       page_holder.GetFrameView().UpdateAllLifecyclePhasesForTest();
@@ -903,10 +952,9 @@ testing::AssertionResult NoRulesPropagatedToStubSpeculationHost(
     IncludesStyleUpdate includes_style_update = IncludesStyleUpdate{true}) {
   LocalFrame& frame = page_holder.GetFrame();
   auto& broker = frame.DomWindow()->GetBrowserInterfaceBroker();
-  broker.SetBinderForTesting(
-      mojom::blink::SpeculationHost::Name_,
-      WTF::BindRepeating(&StubSpeculationHost::BindUnsafe,
-                         WTF::Unretained(&speculation_host)));
+  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_,
+                             BindRepeating(&StubSpeculationHost::BindUnsafe,
+                                           Unretained(&speculation_host)));
 
   bool done_was_called = false;
 
@@ -915,9 +963,7 @@ testing::AssertionResult NoRulesPropagatedToStubSpeculationHost(
       [&done_was_called] { done_was_called = true; }));
   {
     auto* script_state = ToScriptStateForMainWorld(&frame);
-    v8::MicrotasksScope microtasks_scope(script_state->GetIsolate(),
-                                         ToMicrotaskQueue(script_state),
-                                         v8::MicrotasksScope::kRunMicrotasks);
+    V8RunMicrotasksScope microtasks_scope(script_state);
     functor();
     if (includes_style_update) {
       page_holder.GetFrameView().UpdateAllLifecyclePhasesForTest();
@@ -967,58 +1013,6 @@ TEST_F(SpeculationRuleSetTest, PropagatesAllRulesToBrowser) {
   }
 }
 
-// Tests that prefetch rules are ignored unless SpeculationRulesPrefetchProxy
-// is enabled.
-TEST_F(SpeculationRuleSetTest, PrerenderIgnorePrefetchRules) {
-  DummyPageHolder page_holder;
-  StubSpeculationHost speculation_host;
-  const String speculation_script =
-      R"({"prefetch_with_subresources": [
-           {"source": "list",
-            "urls": ["https://example.com/foo", "https://example.com/bar"],
-            "requires": ["anonymous-client-ip-when-cross-origin"]}
-         ],
-          "prerender": [
-           {"source": "list", "urls": ["https://example.com/prerender"]}
-         ]
-         })";
-  PropagateRulesToStubSpeculationHost(page_holder, speculation_host,
-                                      speculation_script);
-
-  const auto& candidates = speculation_host.candidates();
-  EXPECT_EQ(candidates.size(), 1u);
-  EXPECT_FALSE(std::ranges::any_of(candidates, [](const auto& candidate) {
-    return candidate->action ==
-           mojom::blink::SpeculationAction::kPrefetchWithSubresources;
-  }));
-}
-
-// Tests that prerender rules are ignored unless Prerender2 is enabled.
-TEST_F(SpeculationRuleSetTest, PrefetchIgnorePrerenderRules) {
-  // Overwrite the kPrerender2 flag.
-  ScopedPrerender2ForTest enable_prerender{false};
-
-  DummyPageHolder page_holder;
-  StubSpeculationHost speculation_host;
-  const String speculation_script =
-      R"({"prefetch": [
-           {"source": "list",
-            "urls": ["https://example.com/foo", "https://example.com/bar"],
-            "requires": ["anonymous-client-ip-when-cross-origin"]}
-         ],
-          "prerender": [
-           {"source": "list", "urls": ["https://example.com/prerender"]}
-         ]
-         })";
-  PropagateRulesToStubSpeculationHost(page_holder, speculation_host,
-                                      speculation_script);
-
-  const auto& candidates = speculation_host.candidates();
-  EXPECT_EQ(candidates.size(), 2u);
-  EXPECT_FALSE(std::ranges::any_of(candidates, [](const auto& candidate) {
-    return candidate->action == mojom::blink::SpeculationAction::kPrerender;
-  }));
-}
 
 // Tests that the presence of a speculationrules script is recorded.
 TEST_F(SpeculationRuleSetTest, UseCounter) {
@@ -1085,7 +1079,7 @@ TEST_F(SpeculationRuleSetTest, ExcludesFragmentLinksWithBase) {
   DummyPageHolder page_holder;
   StubSpeculationHost speculation_host;
   page_holder.GetDocument().SetURL(KURL("https://example.com/"));
-  page_holder.GetDocument().head()->setInnerHTML(
+  page_holder.GetDocument().head()->SetInnerHTMLWithoutTrustedTypes(
       "<base href=\"https://not-example.com/\">");
 
   PropagateRulesToStubSpeculationHost(page_holder, speculation_host,
@@ -1184,18 +1178,18 @@ TEST_F(SpeculationRuleSetTest, RemoveInMicrotask) {
     ::testing::InSequence sequence;
     EXPECT_CALL(mock_callback, Run(::testing::SizeIs(2)));
     EXPECT_CALL(mock_callback, Run(::testing::SizeIs(1)));
-    EXPECT_CALL(mock_callback, Run(::testing::SizeIs(2)))
-        .WillOnce(::testing::Invoke([&]() { run_loop.Quit(); }));
+    EXPECT_CALL(mock_callback, Run(::testing::SizeIs(2))).WillOnce([&]() {
+      run_loop.Quit();
+    });
   }
   speculation_host.SetCandidatesUpdatedCallback(mock_callback.Get());
 
   LocalFrame& frame = page_holder.GetFrame();
   frame.GetSettings()->SetScriptEnabled(true);
   auto& broker = frame.DomWindow()->GetBrowserInterfaceBroker();
-  broker.SetBinderForTesting(
-      mojom::blink::SpeculationHost::Name_,
-      WTF::BindRepeating(&StubSpeculationHost::BindUnsafe,
-                         WTF::Unretained(&speculation_host)));
+  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_,
+                             BindRepeating(&StubSpeculationHost::BindUnsafe,
+                                           Unretained(&speculation_host)));
 
   // First simulated task adds the rule sets.
   InsertSpeculationRules(page_holder.GetDocument(),
@@ -1252,12 +1246,12 @@ TEST_F(SpeculationRuleSetTest, ConsoleWarning) {
   HTMLScriptElement* script =
       MakeGarbageCollected<HTMLScriptElement>(document, CreateElementFlags());
   script->setAttribute(html_names::kTypeAttr, AtomicString("speculationrules"));
-  script->setText("[invalid]");
+  script->setTextWithoutTrustedTypes("[invalid]");
   document.head()->appendChild(script);
 
   EXPECT_TRUE(std::ranges::any_of(
       chrome_client->ConsoleMessages(),
-      [](const String& message) { return message.Contains("Syntax error"); }));
+      [](const String& message) { return message.contains("Syntax error"); }));
 }
 
 // Tests that errors of individual rules which cause them to be ignored are
@@ -1271,7 +1265,7 @@ TEST_F(SpeculationRuleSetTest, ConsoleWarningForInvalidRule) {
   HTMLScriptElement* script =
       MakeGarbageCollected<HTMLScriptElement>(document, CreateElementFlags());
   script->setAttribute(html_names::kTypeAttr, AtomicString("speculationrules"));
-  script->setText(
+  script->setTextWithoutTrustedTypes(
       R"({
         "prefetch": [{
           "source": "list",
@@ -1282,24 +1276,26 @@ TEST_F(SpeculationRuleSetTest, ConsoleWarningForInvalidRule) {
 
   EXPECT_TRUE(std::ranges::any_of(
       chrome_client->ConsoleMessages(), [](const String& message) {
-        return message.Contains("URLs must be given as strings");
+        return message.contains("URLs must be given as strings");
       }));
 }
 
 // Tests that a warning is shown when speculation rules are added using the
 // innerHTML setter, which doesn't currently do what the author meant.
-TEST_F(SpeculationRuleSetTest, ConsoleWarningForSetInnerHTML) {
+TEST_F(SpeculationRuleSetTest,
+       ConsoleWarningForSetInnerHTMLWithoutTrustedTypes) {
   auto* chrome_client = MakeGarbageCollected<ConsoleCapturingChromeClient>();
   DummyPageHolder page_holder(/*initial_view_size=*/{}, chrome_client);
   page_holder.GetFrame().GetSettings()->SetScriptEnabled(true);
 
   Document& document = page_holder.GetDocument();
-  document.head()->setInnerHTML("<script type=speculationrules>{}</script>");
+  document.head()->SetInnerHTMLWithoutTrustedTypes(
+      "<script type=speculationrules>{}</script>");
 
   EXPECT_TRUE(std::ranges::any_of(
       chrome_client->ConsoleMessages(), [](const String& message) {
-        return message.Contains("speculation rule") &&
-               message.Contains("will be ignored");
+        return message.contains("speculation rule") &&
+               message.contains("will be ignored");
       }));
 }
 
@@ -1314,15 +1310,15 @@ TEST_F(SpeculationRuleSetTest, ConsoleWarningForChildModification) {
   HTMLScriptElement* script =
       MakeGarbageCollected<HTMLScriptElement>(document, CreateElementFlags());
   script->setAttribute(html_names::kTypeAttr, AtomicString("speculationrules"));
-  script->setText("{}");
+  script->setTextWithoutTrustedTypes("{}");
   document.head()->appendChild(script);
 
-  script->setText(R"({"prefetch": [{"urls": "/2"}]})");
+  script->setTextWithoutTrustedTypes(R"({"prefetch": [{"urls": "/2"}]})");
 
   EXPECT_TRUE(std::ranges::any_of(
       chrome_client->ConsoleMessages(), [](const String& message) {
-        return message.Contains("speculation rule") &&
-               message.Contains("modified");
+        return message.contains("speculation rule") &&
+               message.contains("modified");
       }));
 }
 
@@ -1336,7 +1332,7 @@ TEST_F(SpeculationRuleSetTest, ConsoleWarningForDuplicateKey) {
   HTMLScriptElement* script =
       MakeGarbageCollected<HTMLScriptElement>(document, CreateElementFlags());
   script->setAttribute(html_names::kTypeAttr, AtomicString("speculationrules"));
-  script->setText(
+  script->setTextWithoutTrustedTypes(
       R"({
         "prefetch": [{"urls": ["a.html"]}],
         "prefetch": [{"urls": ["b.html"]}]
@@ -1345,9 +1341,9 @@ TEST_F(SpeculationRuleSetTest, ConsoleWarningForDuplicateKey) {
 
   EXPECT_TRUE(std::ranges::any_of(
       chrome_client->ConsoleMessages(), [](const String& message) {
-        return message.Contains("speculation rule") &&
-               message.Contains("more than one") &&
-               message.Contains("prefetch");
+        return message.contains("speculation rule") &&
+               message.contains("more than one") &&
+               message.contains("prefetch");
       }));
 }
 TEST_F(SpeculationRuleSetTest, DropNotArrayAtRuleSetPosition) {
@@ -1359,12 +1355,11 @@ TEST_F(SpeculationRuleSetTest, DropNotArrayAtRuleSetPosition) {
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
-  EXPECT_TRUE(rule_set->error_message().Contains(
+  EXPECT_TRUE(rule_set->error_message().contains(
       "A rule set for a key must be an array: path = [\"prefetch\"]"))
       << rule_set->error_message();
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
 }
 
 TEST_F(SpeculationRuleSetTest, DropNotObjectAtRulePosition) {
@@ -1376,12 +1371,11 @@ TEST_F(SpeculationRuleSetTest, DropNotObjectAtRulePosition) {
   ASSERT_TRUE(rule_set);
   EXPECT_EQ(rule_set->error_type(),
             SpeculationRuleSetErrorType::kInvalidRulesSkipped);
-  EXPECT_TRUE(rule_set->error_message().Contains(
+  EXPECT_TRUE(rule_set->error_message().contains(
       "A rule must be an object: path = [\"prefetch\"][0]"))
       << rule_set->error_message();
   EXPECT_THAT(rule_set->prefetch_rules(), ElementsAre());
   EXPECT_THAT(rule_set->prerender_rules(), ElementsAre());
-  EXPECT_THAT(rule_set->prefetch_with_subresources_rules(), ElementsAre());
 }
 
 MATCHER_P(MatchesPredicate,
@@ -1896,7 +1890,7 @@ TEST_F(DocumentRulesTest, ConsoleWarningForInvalidRule) {
   HTMLScriptElement* script =
       MakeGarbageCollected<HTMLScriptElement>(document, CreateElementFlags());
   script->setAttribute(html_names::kTypeAttr, AtomicString("speculationrules"));
-  script->setText(
+  script->setTextWithoutTrustedTypes(
       R"({
         "prefetch": [{
           "source": "document",
@@ -1907,7 +1901,7 @@ TEST_F(DocumentRulesTest, ConsoleWarningForInvalidRule) {
 
   EXPECT_TRUE(std::ranges::any_of(
       chrome_client->ConsoleMessages(), [](const String& message) {
-        return message.Contains("Document rule predicate type is ambiguous");
+        return message.contains("Document rule predicate type is ambiguous");
       }));
 }
 
@@ -2099,20 +2093,22 @@ TEST_F(DocumentRulesTest, EvaluateHrefMatches) {
   EXPECT_TRUE(pass_fail->Matches(*link));
 }
 
-HTMLAnchorElement* AddAnchor(ContainerNode& parent, const String& href) {
-  HTMLAnchorElement* link =
-      MakeGarbageCollected<HTMLAnchorElement>(parent.GetDocument());
+template <typename T = HTMLAnchorElement>
+T* AddAnchor(ContainerNode& parent,
+             const String& href,
+             const Vector<std::pair<const QualifiedName&, AtomicString>>&
+                 attributes = {}) {
+  auto* link = MakeGarbageCollected<T>(parent.GetDocument());
   link->setHref(href);
+  for (const auto& [attribute, value] : attributes) {
+    link->setAttribute(attribute, value);
+  }
   parent.appendChild(link);
   return link;
 }
 
 HTMLAreaElement* AddAreaElement(ContainerNode& parent, const String& href) {
-  HTMLAreaElement* area =
-      MakeGarbageCollected<HTMLAreaElement>(parent.GetDocument());
-  area->setHref(href);
-  parent.appendChild(area);
-  return area;
+  return AddAnchor<HTMLAreaElement>(parent, href);
 }
 
 // Tests that speculation candidates based of existing links are reported after
@@ -2894,7 +2890,7 @@ TEST_F(DocumentRulesTest, SelectorMatchesAddsCandidates) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
     <div id="unimportant-section"></div>
   )HTML");
@@ -2926,7 +2922,7 @@ TEST_F(DocumentRulesTest, SelectorMatchesIsDynamic) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
     <div id="unimportant-section"></div>
   )HTML");
@@ -2974,7 +2970,7 @@ TEST_F(DocumentRulesTest, AddingDocumentRulesInvalidatesStyle) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
     <div id="unimportant-section"></div>
   )HTML");
@@ -3033,7 +3029,7 @@ TEST_F(DocumentRulesTest, BasicStyleInvalidation) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
     <div id="unimportant-section"></div>
   )HTML");
@@ -3066,7 +3062,7 @@ TEST_F(DocumentRulesTest, IrrelevantDOMChangeShouldNotInvalidateCandidateList) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
     <div id="unimportant-section"></div>
   )HTML");
@@ -3103,7 +3099,7 @@ TEST_F(DocumentRulesTest, SelectorMatchesInsideShadowTree) {
 
   ShadowRoot& shadow_root =
       document.body()->AttachShadowRootForTesting(ShadowRootMode::kOpen);
-  shadow_root.setInnerHTML(R"HTML(
+  shadow_root.SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
     <div id="unimportant-section"></div>
   )HTML");
@@ -3133,7 +3129,7 @@ TEST_F(DocumentRulesTest, SelectorMatchesWithScopePseudoSelector) {
   Document& document = page_holder.GetDocument();
 
   document.body()->setAttribute(html_names::kClassAttr, AtomicString("foo"));
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <a href="https://foo.com/fizz"></a>
     <div class="foo">
       <a href="https://foo.com/buzz"></a>
@@ -3160,7 +3156,7 @@ TEST_F(DocumentRulesTest, UpdateQueueingWithSelectorMatches_1) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
     <div id="unimportant-section"></div>
   )HTML");
@@ -3240,7 +3236,7 @@ TEST_F(DocumentRulesTest, UpdateQueueingWithSelectorMatches_2) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
   )HTML");
   auto* important_section =
@@ -3283,7 +3279,7 @@ TEST_F(DocumentRulesTest, UpdateQueueingWithSelectorMatches_3) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
   )HTML");
   auto* important_section =
@@ -3314,7 +3310,7 @@ TEST_F(DocumentRulesTest, UpdateQueueingWithSelectorMatches_4) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
   )HTML");
   auto* important_section =
@@ -3351,7 +3347,7 @@ TEST_F(DocumentRulesTest, UpdateQueueingWithSelectorMatches_5) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
   )HTML");
   auto* important_section =
@@ -3385,7 +3381,7 @@ TEST_F(DocumentRulesTest, LinksWithoutComputedStyle) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
   )HTML");
   auto* important_section =
@@ -3431,7 +3427,7 @@ TEST_F(DocumentRulesTest, LinksWithoutComputedStyle_HrefMatches) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
   )HTML");
   auto* important_section =
@@ -3461,7 +3457,7 @@ TEST_F(DocumentRulesTest, LinkInsideDisplayLockedElement) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
   )HTML");
   auto* important_section =
@@ -3497,7 +3493,7 @@ TEST_F(DocumentRulesTest, LinkInsideNestedDisplayLockedElement) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section">
       <div id="links"></div>
     </div>
@@ -3625,7 +3621,7 @@ TEST_F(DocumentRulesTest, DisplayLockedLink) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
   )HTML");
   auto* important_section =
@@ -3661,7 +3657,7 @@ TEST_F(DocumentRulesTest, AddLinkToDisplayLockedContainer) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section">
     </div>
   )HTML");
@@ -3703,7 +3699,7 @@ TEST_F(DocumentRulesTest, DisplayLockedContainerTracking) {
   StubSpeculationHost speculation_host;
   Document& document = page_holder.GetDocument();
 
-  document.body()->setInnerHTML(R"HTML(
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
     <div id="important-section"></div>
     <div id="irrelevant-section"><span></span></div>
   )HTML");
@@ -3789,8 +3785,9 @@ TEST_F(DocumentRulesTest, RemoveForcesStyleUpdate) {
   {
     ::testing::InSequence sequence;
     EXPECT_CALL(mock_callback, Run(::testing::SizeIs(2)));
-    EXPECT_CALL(mock_callback, Run(::testing::SizeIs(3)))
-        .WillOnce(::testing::Invoke([&]() { run_loop.Quit(); }));
+    EXPECT_CALL(mock_callback, Run(::testing::SizeIs(3))).WillOnce([&]() {
+      run_loop.Quit();
+    });
   }
   speculation_host.SetCandidatesUpdatedCallback(mock_callback.Get());
 
@@ -3798,10 +3795,9 @@ TEST_F(DocumentRulesTest, RemoveForcesStyleUpdate) {
   Document& doc = page_holder.GetDocument();
   frame.GetSettings()->SetScriptEnabled(true);
   auto& broker = frame.DomWindow()->GetBrowserInterfaceBroker();
-  broker.SetBinderForTesting(
-      mojom::blink::SpeculationHost::Name_,
-      WTF::BindRepeating(&StubSpeculationHost::BindUnsafe,
-                         WTF::Unretained(&speculation_host)));
+  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_,
+                             BindRepeating(&StubSpeculationHost::BindUnsafe,
+                                           Unretained(&speculation_host)));
 
   for (StringView path : {"/baz", "/quux"}) {
     AddAnchor(*doc.body(), "https://example.com" + path);
@@ -3852,18 +3848,18 @@ TEST_F(DocumentRulesTest, RemoveWhileWaitingForStyle) {
   ::testing::StrictMock<base::MockCallback<base::RepeatingCallback<void(
       const Vector<mojom::blink::SpeculationCandidatePtr>&)>>>
       mock_callback;
-  EXPECT_CALL(mock_callback, Run(::testing::SizeIs(1)))
-      .WillOnce(::testing::Invoke([&]() { run_loop.Quit(); }));
+  EXPECT_CALL(mock_callback, Run(::testing::SizeIs(1))).WillOnce([&]() {
+    run_loop.Quit();
+  });
   speculation_host.SetCandidatesUpdatedCallback(mock_callback.Get());
 
   LocalFrame& frame = page_holder.GetFrame();
   Document& doc = page_holder.GetDocument();
   frame.GetSettings()->SetScriptEnabled(true);
   auto& broker = frame.DomWindow()->GetBrowserInterfaceBroker();
-  broker.SetBinderForTesting(
-      mojom::blink::SpeculationHost::Name_,
-      WTF::BindRepeating(&StubSpeculationHost::BindUnsafe,
-                         WTF::Unretained(&speculation_host)));
+  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_,
+                             BindRepeating(&StubSpeculationHost::BindUnsafe,
+                                           Unretained(&speculation_host)));
   auto event_loop = frame.DomWindow()->GetAgent()->event_loop();
 
   // First, add the rule set and matching links. Style is not yet clean for the
@@ -3987,17 +3983,17 @@ TEST_F(SpeculationRuleSetTest, Eagerness) {
           AllOf(HasURL(kUrl4),
                 HasEagerness(blink::mojom::SpeculationEagerness::kEager)),
           AllOf(HasURL(kUrl5),
-                HasEagerness(blink::mojom::SpeculationEagerness::kEager)),
+                HasEagerness(blink::mojom::SpeculationEagerness::kImmediate)),
           AllOf(
               HasURL(kUrl6),
               HasEagerness(blink::mojom::SpeculationEagerness::kConservative)),
           AllOf(HasURL(kUrl7),
-                HasEagerness(blink::mojom::SpeculationEagerness::kEager)),
+                HasEagerness(blink::mojom::SpeculationEagerness::kImmediate)),
           AllOf(
               HasURL(kUrl8),
               HasEagerness(blink::mojom::SpeculationEagerness::kConservative)),
           AllOf(HasURL(kUrl9),
-                HasEagerness(blink::mojom::SpeculationEagerness::kEager))));
+                HasEagerness(blink::mojom::SpeculationEagerness::kImmediate))));
 }
 
 TEST_F(SpeculationRuleSetTest, InvalidUseOfEagerness1) {
@@ -4181,7 +4177,7 @@ TEST_F(SpeculationRuleSetTest, ConsoleWarningForNoVarySearchHintNotAString) {
   HTMLScriptElement* script =
       MakeGarbageCollected<HTMLScriptElement>(document, CreateElementFlags());
   script->setAttribute(html_names::kTypeAttr, AtomicString("speculationrules"));
-  script->setText(
+  script->setTextWithoutTrustedTypes(
       R"({
     "prefetch": [{
         "source": "list",
@@ -4193,7 +4189,7 @@ TEST_F(SpeculationRuleSetTest, ConsoleWarningForNoVarySearchHintNotAString) {
 
   EXPECT_TRUE(std::ranges::any_of(
       chrome_client->ConsoleMessages(), [](const String& message) {
-        return message.Contains(
+        return message.contains(
             "expects_no_vary_search's value must be a string");
       }));
 }
@@ -4351,7 +4347,7 @@ TEST_F(SpeculationRuleSetTest, DocumentReportsSuccessMetric) {
   HTMLScriptElement* script =
       MakeGarbageCollected<HTMLScriptElement>(document, CreateElementFlags());
   script->setAttribute(html_names::kTypeAttr, AtomicString("speculationrules"));
-  script->setText("{}");
+  script->setTextWithoutTrustedTypes("{}");
   document.head()->appendChild(script);
   histogram_tester.ExpectUniqueSample("Blink.SpeculationRules.LoadOutcome",
                                       SpeculationRulesLoadOutcome::kSuccess, 1);
@@ -4365,7 +4361,7 @@ TEST_F(SpeculationRuleSetTest, DocumentReportsParseErrorFromScript) {
   HTMLScriptElement* script =
       MakeGarbageCollected<HTMLScriptElement>(document, CreateElementFlags());
   script->setAttribute(html_names::kTypeAttr, AtomicString("speculationrules"));
-  script->setText("{---}");
+  script->setTextWithoutTrustedTypes("{---}");
   document.head()->appendChild(script);
   histogram_tester.ExpectUniqueSample(
       "Blink.SpeculationRules.LoadOutcome",
@@ -4415,6 +4411,189 @@ TEST_F(SpeculationRuleSetTest, ImplicitSource) {
                           MatchesListOfURLs("https://example.com/bar")));
 }
 
+TEST_F(SpeculationRuleSetTest, ParseValidTag) {
+  auto* rule_set = CreateRuleSet(
+      R"({
+        "tag": "example/foo",
+        "prefetch": [{
+          "where": {"href_matches": "/foo"}
+        }, {
+          "where": {"href_matches": "/bar"}
+        }]
+      })",
+      KURL("https://example.com/"), execution_context());
+  EXPECT_THAT(rule_set->prefetch_rules(),
+              ElementsAre(HasRulesetLevelTag("example/foo"),
+                          HasRulesetLevelTag("example/foo")));
+
+  // \"null\" string is valid.
+  auto* rule_set2 = CreateRuleSet(
+      R"({
+        "tag": "null",
+        "prefetch": [{
+          "where": {"href_matches": "/foo"}
+        }]
+      })",
+      KURL("https://example.com/"), execution_context());
+  EXPECT_THAT(rule_set2->prefetch_rules(),
+              ElementsAre(HasRulesetLevelTag("null")));
+
+  // Verify rule level tag and an empty string as tag.
+  auto* rule_set3 = CreateRuleSet(
+      R"({
+        "prefetch": [{
+          "tag": "",
+          "where": {"href_matches": "/foo"}
+        }]
+      })",
+      KURL("https://example.com/"), execution_context());
+  EXPECT_THAT(rule_set3->prefetch_rules(), ElementsAre(HasRuleLevelTag("")));
+}
+
+TEST_F(SpeculationRuleSetTest, InvalidTag) {
+  auto* rule_set = CreateRuleSet(
+      R"({
+        "tag": null,
+        "prefetch": [{
+          "where": {"href_matches": "/foo"}
+        }]
+      })",
+      KURL("https://example.com/"), execution_context());
+  EXPECT_EQ(rule_set->error_type(),
+            SpeculationRuleSetErrorType::kInvalidRulesetLevelTag);
+  EXPECT_TRUE(rule_set->error_message().contains("Tag value"))
+      << rule_set->error_message();
+
+  const char* tag =
+      "Qu\xe9"
+      "bec";
+  rule_set = CreateRuleSet(UNSAFE_TODO(String::Format(R"({
+        "tag": "%s",
+        "prefetch": [{
+          "where": {"href_matches": "/foo"}
+        }]
+      })",
+                                                      tag)),
+                           KURL("https://example.com/"), execution_context());
+  EXPECT_EQ(rule_set->error_type(),
+            SpeculationRuleSetErrorType::kInvalidRulesetLevelTag);
+  EXPECT_TRUE(rule_set->error_message().contains("Tag value"))
+      << rule_set->error_message();
+}
+
+TEST_F(SpeculationRuleSetTest, CandidatesSharesTheSameTag) {
+  DummyPageHolder page_holder;
+  StubSpeculationHost speculation_host;
+  Document& document = page_holder.GetDocument();
+
+  AddAnchor(*document.body(), "https://example.com/foo",
+            {{html_names::kClassAttr, AtomicString("bar")}});
+  AddAnchor(*document.body(), "https://example.com/baz",
+            {{html_names::kClassAttr, AtomicString("bar")}});
+
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host, String(R"({
+        "tag": "example/foo",
+        "prefetch": [{
+          "where": {"href_matches": "https://example.com/foo"}
+        }, {
+          "where": {"selector_matches": ".bar"},
+          "eagerness": "moderate"
+        }]
+      })"));
+
+  const auto& candidates = speculation_host.candidates();
+  EXPECT_THAT(
+      candidates,
+      UnorderedElementsAre(
+          AllOf(HasURL(KURL("https://example.com/foo")),
+                HasEagerness(blink::mojom::SpeculationEagerness::kConservative),
+                HasTags(Vector<AtomicString>({AtomicString("example/foo")}))),
+          AllOf(HasURL(KURL("https://example.com/foo")),
+                HasEagerness(blink::mojom::SpeculationEagerness::kModerate),
+                HasTags(Vector<AtomicString>({AtomicString("example/foo")}))),
+          AllOf(HasURL(KURL("https://example.com/baz")),
+                HasEagerness(blink::mojom::SpeculationEagerness::kModerate),
+                HasTags(Vector<AtomicString>({AtomicString("example/foo")})))));
+}
+
+TEST_F(SpeculationRuleSetTest, RuleLevelTags) {
+  DummyPageHolder page_holder;
+  StubSpeculationHost speculation_host;
+  Document& document = page_holder.GetDocument();
+
+  AddAnchor(*document.body(), "https://example.com/foo",
+            {{html_names::kClassAttr, AtomicString("bar")}});
+  AddAnchor(*document.body(), "https://example.com/baz",
+            {{html_names::kClassAttr, AtomicString("bar")}});
+
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host, String(R"({
+        "prefetch": [{
+          "tag": "example/foo",
+          "where": {"href_matches": "https://example.com/foo"}
+        }, {
+          "where": {"selector_matches": ".bar"},
+          "eagerness": "moderate"
+        }]
+      })"));
+
+  const auto& candidates = speculation_host.candidates();
+
+  EXPECT_THAT(
+      candidates,
+      UnorderedElementsAre(
+          AllOf(HasURL(KURL("https://example.com/foo")),
+                HasEagerness(blink::mojom::SpeculationEagerness::kConservative),
+                HasTags(Vector<AtomicString>({AtomicString("example/foo")}))),
+          AllOf(HasURL(KURL("https://example.com/foo")),
+                HasEagerness(blink::mojom::SpeculationEagerness::kModerate),
+                HasTags(Vector<AtomicString>({g_null_atom}))),
+          AllOf(HasURL(KURL("https://example.com/baz")),
+                HasEagerness(blink::mojom::SpeculationEagerness::kModerate),
+                HasTags(Vector<AtomicString>({g_null_atom})))));
+}
+
+TEST_F(SpeculationRuleSetTest, BothLevelTags) {
+  DummyPageHolder page_holder;
+  StubSpeculationHost speculation_host;
+  Document& document = page_holder.GetDocument();
+
+  AddAnchor(*document.body(), "https://example.com/foo",
+            {{html_names::kClassAttr, AtomicString("bar")}});
+  AddAnchor(*document.body(), "https://example.com/baz",
+            {{html_names::kClassAttr, AtomicString("bar")}});
+
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host, String(R"({
+        "tag": "example/foo",
+        "prefetch": [{
+          "tag": "",
+          "where": {"href_matches": "https://example.com/foo"}
+        }, {
+          "where": {"selector_matches": ".bar"},
+          "tag": "example/bar1",
+          "eagerness": "moderate"
+        }]
+      })"));
+
+  const auto& candidates = speculation_host.candidates();
+
+  EXPECT_THAT(
+      candidates,
+      UnorderedElementsAre(
+          AllOf(HasURL(KURL("https://example.com/foo")),
+                HasEagerness(blink::mojom::SpeculationEagerness::kConservative),
+                HasTags(Vector<AtomicString>(
+                    {AtomicString("example/foo"), g_empty_atom}))),
+          AllOf(HasURL(KURL("https://example.com/foo")),
+                HasEagerness(blink::mojom::SpeculationEagerness::kModerate),
+                HasTags(Vector<AtomicString>({AtomicString("example/foo"),
+                                              AtomicString("example/bar1")}))),
+          AllOf(
+              HasURL(KURL("https://example.com/baz")),
+              HasEagerness(blink::mojom::SpeculationEagerness::kModerate),
+              HasTags(Vector<AtomicString>({AtomicString("example/foo"),
+                                            AtomicString("example/bar1")})))));
+}
+
 // Regression test for crbug.com/386547460.
 // This test will hit a DCHECK if we use document.scripts() when iterating
 // through scripts in |Document::UpdateBaseURL()| as the HTMLCollection's cached
@@ -4426,7 +4605,7 @@ TEST_F(SpeculationRuleSetTest, Crbug386547460) {
   Document& document = page_holder.GetDocument();
   page_holder.GetFrame().GetSettings()->SetScriptEnabled(true);
 
-  document.documentElement()->setInnerHTML(R"html(
+  document.documentElement()->SetInnerHTMLWithoutTrustedTypes(R"html(
     <head>
       <script></script>
     </head>
@@ -4437,7 +4616,49 @@ TEST_F(SpeculationRuleSetTest, Crbug386547460) {
   )html");
 
   document.scripts()->item(2);
-  document.body()->setOuterHTML("<body>42</body>");
+  document.body()->SetOuterHTMLWithoutTrustedTypes("<body>42</body>");
+}
+
+// Regression test for crbug.com/411367105.
+// This test will force update a display locked link. The link shall be
+// excluded from the speculation rule matches when the force update ends.
+TEST_F(DocumentRulesTest, DisplayLockedLinkForceUpdated) {
+  DummyPageHolder page_holder;
+  StubSpeculationHost speculation_host;
+  Document& document = page_holder.GetDocument();
+
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <details id="test-details">
+      <summary>Summary</summary>
+      <div id="important-section"></div>
+    </details>
+  )HTML");
+  auto* important_section =
+      document.getElementById(AtomicString("important-section"));
+  AddAnchor(*important_section, "https://foo.com/bar");
+
+  String speculation_script = R"(
+    {"prefetch": [{
+      "source": "document",
+      "where": {"selector_matches": "#important-section a"}
+    }]}
+  )";
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host,
+                                      speculation_script);
+  const auto& candidates = speculation_host.candidates();
+  EXPECT_THAT(candidates, HasURLs());
+
+  // Force a style update including display locked elements.
+  document.AddViewportUnitFlags(
+      static_cast<unsigned>(ViewportUnitFlag::kStatic));
+  document.AddViewportUnitFlags(
+      static_cast<unsigned>(ViewportUnitFlag::kDynamic));
+  document.MarkViewportUnitsDirty();
+  document.UpdateStyleAndLayoutTreeForElement(
+      important_section, DocumentUpdateReason::kComputedStyle);
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host,
+                                      speculation_script);
+  EXPECT_THAT(candidates, HasURLs());
 }
 
 }  // namespace

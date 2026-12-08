@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
@@ -21,6 +22,7 @@
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "content/services/auction_worklet/public/cpp/auction_worklet_features.h"
+#include "content/services/auction_worklet/public/mojom/in_progress_auction_download.mojom.h"
 #include "content/services/auction_worklet/worklet_test_util.h"
 #include "net/base/isolation_info.h"
 #include "net/base/load_flags.h"
@@ -29,8 +31,9 @@
 #include "net/http/http_util.h"
 #include "services/network/public/cpp/devtools_observer_util.h"
 #include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/resource_request_body.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
-#include "services/network/public/mojom/url_response_head.mojom-forward.h"
+#include "services/network/public/mojom/url_loader.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -69,11 +72,17 @@ network::mojom::URLResponseHeadPtr CreateResponseHead() {
   return response_head;
 }
 
+enum class ConstructorChoice {
+  kStartLoadInWorklet,
+  kStartLoadInBrowser,
+  kAdoptInProgressLoad
+};
+
 // The bool parameter is true if the constructor that takes an initiator should
 // be used.
 class AuctionDownloaderTest
     : public testing::TestWithParam<
-          std::tuple<AuctionDownloader::DownloadMode, bool>> {
+          std::tuple<AuctionDownloader::DownloadMode, ConstructorChoice>> {
  public:
   AuctionDownloaderTest() = default;
   ~AuctionDownloaderTest() override = default;
@@ -81,21 +90,22 @@ class AuctionDownloaderTest
   AuctionDownloader::DownloadMode download_mode() const {
     return std::get<AuctionDownloader::DownloadMode>(GetParam());
   }
-  bool use_request_initiator_constructor() const {
-    return std::get<bool>(GetParam());
+
+  ConstructorChoice constructor_choice() const {
+    return std::get<ConstructorChoice>(GetParam());
   }
 
-  // Returns the request initiator to use. `use_request_initiator_constructor()`
-  // must be true.
+  // Returns the request initiator to use.
+  // ConstructorChoice::kStartLoadInBrowser must be used.
   url::Origin RequestInitiator() const {
-    CHECK(use_request_initiator_constructor());
+    CHECK_EQ(constructor_choice(), ConstructorChoice::kStartLoadInBrowser);
     return url::Origin::Create(GURL("https://initiator.test"));
   }
 
-  // Returns the TrustedParams to use. `use_request_initiator_constructor()`
-  // must be true.
+  // Returns the TrustedParams to use. ConstructorChoice::kStartLoadInBrowser
+  // must be used.
   network::ResourceRequest::TrustedParams TrustedParams() const {
-    CHECK(use_request_initiator_constructor());
+    CHECK_EQ(constructor_choice(), ConstructorChoice::kStartLoadInBrowser);
     network::ResourceRequest::TrustedParams trusted_params;
     trusted_params.isolation_info =
         net::IsolationInfo::CreateForInternalRequest(
@@ -143,10 +153,62 @@ class AuctionDownloaderTest
     raw_ref<network::URLLoaderCompletionStatus> completetion_status_ref_;
   };
 
+  std::unique_ptr<AuctionDownloader> MakeDownloader(
+      std::optional<std::string> post_body = std::nullopt,
+      std::optional<std::string> content_type = std::nullopt) {
+    auto test_network_events_delegate = std::make_unique<TestDelegate>(
+        observed_completion_status_, observed_response_url_,
+        observed_request_id_, observed_request_url_, observed_response_head_);
+    std::unique_ptr<AuctionDownloader> downloader;
+    switch (constructor_choice()) {
+      case ConstructorChoice::kAdoptInProgressLoad: {
+        TestAuctionNetworkEventsHandler test_auction_network_events_handler;
+        auto in_progress_load = AuctionDownloader::StartDownload(
+            url_loader_factory_, url_, mime_type_,
+            test_auction_network_events_handler, post_body, content_type);
+        observed_request_url_ = in_progress_load->url;
+        observed_request_id_ = in_progress_load->devtools_request_id;
+        downloader = std::make_unique<AuctionDownloader>(
+            &url_loader_factory_, std::move(in_progress_load), download_mode(),
+            mime_type_, num_igs_for_trusted_bidding_signals_kvv1_,
+            response_started_callback_,
+            base::BindOnce(&AuctionDownloaderTest::DownloadCompleteCallback,
+                           base::Unretained(this)),
+            std::move(test_network_events_delegate));
+        break;
+      }
+      case ConstructorChoice::kStartLoadInWorklet: {
+        downloader = std::make_unique<AuctionDownloader>(
+            &url_loader_factory_, url_, download_mode(), mime_type_,
+            std::move(post_body), std::move(content_type),
+            num_igs_for_trusted_bidding_signals_kvv1_,
+            response_started_callback_,
+            base::BindOnce(&AuctionDownloaderTest::DownloadCompleteCallback,
+                           base::Unretained(this)),
+            std::move(test_network_events_delegate));
+        break;
+      }
+      case ConstructorChoice::kStartLoadInBrowser: {
+        // This constructor doesn't take a ResponseStarted callback, or take
+        // `num_igs_for_trusted_bidding_signals_kvv1_`.
+        CHECK(!response_started_callback_);
+        CHECK(!num_igs_for_trusted_bidding_signals_kvv1_);
+        downloader = std::make_unique<AuctionDownloader>(
+            &url_loader_factory_, url_, download_mode(), mime_type_,
+            std::move(post_body), std::move(content_type), RequestInitiator(),
+            TrustedParams(),
+            base::BindOnce(&AuctionDownloaderTest::DownloadCompleteCallback,
+                           base::Unretained(this)),
+            std::move(test_network_events_delegate));
+      }
+    }
+    return downloader;
+  }
+
   // `trusted_params` may only be non-null if
-  // use_request_initiator_constructor() is true, since only the constructor
+  // ConstructorChoice::kStartLoadInBrowser is used, since only the constructor
   // that takes an initiator takes a TrustedParams argument.
-  std::unique_ptr<std::string> RunRequest(
+  std::optional<std::string> RunRequest(
       std::optional<std::string> post_body = std::nullopt,
       std::optional<std::string> content_type = std::nullopt) {
     DCHECK(!run_loop_);
@@ -160,10 +222,6 @@ class AuctionDownloaderTest
         network::URLLoaderCompletionStatus(net::Error());
     observed_response_head_ = std::nullopt;
 
-    auto test_network_events_delegate = std::make_unique<TestDelegate>(
-        observed_completion_status_, observed_response_url_,
-        observed_request_id_, observed_request_url_, observed_response_head_);
-
     url_loader_factory_.SetInterceptor(base::BindLambdaForTesting(
         [this](const network::ResourceRequest& request) {
           EXPECT_TRUE(request.devtools_request_id);
@@ -176,7 +234,7 @@ class AuctionDownloaderTest
               AuctionDownloader::MimeTypeToStringForTesting(mime_type_),
               request.headers.GetHeader(net::HttpRequestHeaders::kAccept));
 
-          if (!use_request_initiator_constructor()) {
+          if (constructor_choice() != ConstructorChoice::kStartLoadInBrowser) {
             EXPECT_FALSE(request.request_initiator);
             EXPECT_EQ(request.mode, network::mojom::RequestMode::kNoCors);
             EXPECT_FALSE(request.trusted_params);
@@ -195,37 +253,18 @@ class AuctionDownloaderTest
           observed_request_method_ = request.method;
         }));
 
-    std::unique_ptr<AuctionDownloader> downloader;
-    // Use presence of `request_initiator` to determine which constructor to
-    // use.
-    if (!use_request_initiator_constructor()) {
-      downloader = std::make_unique<AuctionDownloader>(
-          &url_loader_factory_, url_, download_mode(), mime_type_,
-          std::move(post_body), std::move(content_type),
-          num_igs_for_trusted_bidding_signals_kvv1_, response_started_callback_,
-          base::BindOnce(&AuctionDownloaderTest::DownloadCompleteCallback,
-                         base::Unretained(this)),
-          std::move(test_network_events_delegate));
-    } else {
-      // This constructor doesn't take a ResponseStarted callback, or take
-      // `is_trusted_bidding_signals_kvv1_download_`.
-      CHECK(!response_started_callback_);
-      CHECK(!num_igs_for_trusted_bidding_signals_kvv1_);
-      downloader = std::make_unique<AuctionDownloader>(
-          &url_loader_factory_, url_, download_mode(), mime_type_,
-          std::move(post_body), std::move(content_type), RequestInitiator(),
-          TrustedParams(),
-          base::BindOnce(&AuctionDownloaderTest::DownloadCompleteCallback,
-                         base::Unretained(this)),
-          std::move(test_network_events_delegate));
-    }
+    std::unique_ptr<AuctionDownloader> downloader =
+        MakeDownloader(post_body, content_type);
 
     // Populate `run_loop_` after starting the download, since API guarantees
     // callback will not be invoked synchronously.
     run_loop_ = std::make_unique<base::RunLoop>();
     run_loop_->Run();
     run_loop_.reset();
-    return std::move(body_);
+
+    std::optional<std::string> ret = std::move(body_);
+    body_ = std::nullopt;
+    return ret;
   }
 
   std::string EmptyIfSimulated(std::string in) {
@@ -240,7 +279,7 @@ class AuctionDownloaderTest
     return error_.value_or("Not an error.");
   }
 
-  void DownloadCompleteCallback(std::unique_ptr<std::string> body,
+  void DownloadCompleteCallback(std::optional<std::string> body,
                                 scoped_refptr<net::HttpResponseHeaders> headers,
                                 std::optional<std::string> error) {
     DCHECK(!body_);
@@ -262,7 +301,7 @@ class AuctionDownloaderTest
       AuctionDownloader::MimeType::kJavascript;
 
   std::unique_ptr<base::RunLoop> run_loop_;
-  std::unique_ptr<std::string> body_;
+  std::optional<std::string> body_;
   scoped_refptr<net::HttpResponseHeaders> headers_;
   std::optional<std::string> error_;
 
@@ -345,13 +384,7 @@ TEST_P(AuctionDownloaderTest, Timeout) {
   // Set up and start the downloader inline, since can't use RunRequest() in
   // this test.
   run_loop_ = std::make_unique<base::RunLoop>();
-  AuctionDownloader downloader(
-      &url_loader_factory_, url_, download_mode(), mime_type_,
-      /*post_body=*/std::nullopt, /*content_type=*/std::nullopt,
-      num_igs_for_trusted_bidding_signals_kvv1_, response_started_callback_,
-      base::BindOnce(&AuctionDownloaderTest::DownloadCompleteCallback,
-                     base::Unretained(this)),
-      /*test_network_events_delegate=*/nullptr);
+  std::unique_ptr<AuctionDownloader> downloader = MakeDownloader();
 
   // Run until just before the timeout duration. The request should not time
   // out.
@@ -489,9 +522,8 @@ TEST_P(AuctionDownloaderTest, PassesHeaders) {
 }
 
 TEST_P(AuctionDownloaderTest, ResponseStartedCallback) {
-  // ResponseStartedCallback is only supported by the constructor that doesn't
-  // take an initiator.
-  if (use_request_initiator_constructor()) {
+  // ResponseStartedCallback is only supported by the other constructors.
+  if (constructor_choice() == ConstructorChoice::kStartLoadInBrowser) {
     return;
   }
   bool called = false;
@@ -549,7 +581,7 @@ TEST_P(AuctionDownloaderTest, Redirect) {
 TEST_P(AuctionDownloaderTest, Success) {
   AddResponse(&url_loader_factory_, url_, kJavascriptMimeType, kUtf8Charset,
               kAsciiResponseBody);
-  std::unique_ptr<std::string> body = RunRequest();
+  std::optional<std::string> body = RunRequest();
   ASSERT_TRUE(body);
   EXPECT_EQ(EmptyIfSimulated(kAsciiResponseBody), *body);
 }
@@ -559,8 +591,7 @@ TEST_P(AuctionDownloaderTest, SuccessWithPostBody) {
               kAsciiResponseBody);
   const std::string kPostBody = "TEST BODY";
   const std::string kContentType = "text/javascript";
-  std::unique_ptr<std::string> body =
-      RunRequest(std::move(kPostBody), std::move(kContentType));
+  std::optional<std::string> body = RunRequest(kPostBody, kContentType);
   ASSERT_TRUE(body);
   ASSERT_TRUE(observed_request_post_body_);
   ASSERT_EQ(1u, observed_request_post_body_->elements()->size());
@@ -652,7 +683,7 @@ TEST_P(AuctionDownloaderTest, MimeType) {
   mime_type_ = AuctionDownloader::MimeType::kJson;
   AddResponse(&url_loader_factory_, url_, kJsonMimeType, kUtf8Charset,
               kAsciiResponseBody);
-  std::unique_ptr<std::string> body = RunRequest();
+  std::optional<std::string> body = RunRequest();
   ASSERT_TRUE(body);
   EXPECT_EQ(EmptyIfSimulated(kAsciiResponseBody), *body);
 }
@@ -690,7 +721,7 @@ TEST_P(AuctionDownloaderTest, MimeTypeWasm) {
   // WASM request, WASM response type.
   AddResponse(&url_loader_factory_, url_, kWasmMimeType,
               /*charset=*/std::nullopt, kNonUtf8ResponseBody);
-  std::unique_ptr<std::string> body = RunRequest();
+  std::optional<std::string> body = RunRequest();
   ASSERT_TRUE(body);
   EXPECT_EQ(EmptyIfSimulated(kNonUtf8ResponseBody), *body);
 
@@ -754,7 +785,7 @@ TEST_P(AuctionDownloaderTest, MimeTypeTrustedSignals) {
   // AdAuctionTrustedSignals request, AdAuctionTrustedSignals response type.
   AddResponse(&url_loader_factory_, url_, kAdAuctionTrustedSignalsMimeType,
               /*charset=*/std::nullopt, kUtf8ResponseBody);
-  std::unique_ptr<std::string> body = RunRequest();
+  std::optional<std::string> body = RunRequest();
   ASSERT_TRUE(body);
   EXPECT_EQ(EmptyIfSimulated(kUtf8ResponseBody), *body);
 }
@@ -792,7 +823,7 @@ TEST_P(AuctionDownloaderTest, MimeTypeVariants) {
     mime_type_ = AuctionDownloader::MimeType::kJavascript;
     AddResponse(&url_loader_factory_, url_, javascript_type, kUtf8Charset,
                 kAsciiResponseBody);
-    std::unique_ptr<std::string> body = RunRequest();
+    std::optional<std::string> body = RunRequest();
     ASSERT_TRUE(body);
     EXPECT_EQ(EmptyIfSimulated(kAsciiResponseBody), *body);
 
@@ -819,7 +850,7 @@ TEST_P(AuctionDownloaderTest, MimeTypeVariants) {
     mime_type_ = AuctionDownloader::MimeType::kJson;
     AddResponse(&url_loader_factory_, url_, json_type, kUtf8Charset,
                 kAsciiResponseBody);
-    std::unique_ptr<std::string> body = RunRequest();
+    std::optional<std::string> body = RunRequest();
     ASSERT_TRUE(body);
     EXPECT_EQ(EmptyIfSimulated(kAsciiResponseBody), *body);
   }
@@ -857,7 +888,7 @@ TEST_P(AuctionDownloaderTest, Charset) {
 
   AddResponse(&url_loader_factory_, url_, kJavascriptMimeType, kAsciiCharset,
               kAsciiResponseBody);
-  std::unique_ptr<std::string> body = RunRequest();
+  std::optional<std::string> body = RunRequest();
   ASSERT_TRUE(body);
   EXPECT_EQ(EmptyIfSimulated(kAsciiResponseBody), *body);
 
@@ -950,9 +981,9 @@ TEST_P(AuctionDownloaderTest, Charset) {
 }
 
 TEST_P(AuctionDownloaderTest, HttpCachedTrustedBiddingSignalsAge2_Cached) {
-  // `is_trusted_bidding_signals_kvv1_download_` is only supported by the
-  // constructor that doesn't take an initiator.
-  if (use_request_initiator_constructor()) {
+  // `num_igs_for_trusted_bidding_signals_kvv1_` is only supported by the
+  // other constructors.
+  if (constructor_choice() == ConstructorChoice::kStartLoadInBrowser) {
     return;
   }
   network::URLLoaderCompletionStatus status;
@@ -964,7 +995,7 @@ TEST_P(AuctionDownloaderTest, HttpCachedTrustedBiddingSignalsAge2_Cached) {
   response_head->original_response_time = base::Time::Now() - base::Minutes(2);
   url_loader_factory_.AddResponse(url_, std::move(response_head),
                                   kAsciiResponseBody, status);
-  std::unique_ptr<std::string> body = RunRequest();
+  std::optional<std::string> body = RunRequest();
   histogram_tester.ExpectUniqueSample(kCachedTrustedBiddingSignalsAge,
                                       base::Minutes(2).InMilliseconds(), 1);
   histogram_tester.ExpectTotalCount(kBiddingSignalsResponseDownloadTime, 1);
@@ -975,9 +1006,9 @@ TEST_P(AuctionDownloaderTest, HttpCachedTrustedBiddingSignalsAge2_Cached) {
 }
 
 TEST_P(AuctionDownloaderTest, HttpCachedTrustedBiddingSignalsAge2_NotCached) {
-  // `is_trusted_bidding_signals_kvv1_download_` is only supported by the
-  // constructor that doesn't take an initiator.
-  if (use_request_initiator_constructor()) {
+  // `num_igs_for_trusted_bidding_signals_kvv1_` is only supported by the
+  // other constructors.
+  if (constructor_choice() == ConstructorChoice::kStartLoadInBrowser) {
     return;
   }
   network::URLLoaderCompletionStatus status;
@@ -987,7 +1018,7 @@ TEST_P(AuctionDownloaderTest, HttpCachedTrustedBiddingSignalsAge2_NotCached) {
   auto response_head = CreateResponseHead();
   url_loader_factory_.AddResponse(url_, std::move(response_head),
                                   kAsciiResponseBody, status);
-  std::unique_ptr<std::string> body = RunRequest();
+  std::optional<std::string> body = RunRequest();
   histogram_tester.ExpectTotalCount(kCachedTrustedBiddingSignalsAge, 0);
   histogram_tester.ExpectTotalCount(kBiddingSignalsResponseDownloadTime, 1);
   histogram_tester.ExpectTotalCount(kBiddingSignalsResponseDownloadTimePerIG,
@@ -1006,7 +1037,7 @@ TEST_P(AuctionDownloaderTest, HttpCachedTrustedBiddingSignalsAge2_NotKVV1) {
   response_head->original_response_time = base::Time::Now() - base::Minutes(2);
   url_loader_factory_.AddResponse(url_, std::move(response_head),
                                   kAsciiResponseBody, status);
-  std::unique_ptr<std::string> body = RunRequest();
+  std::optional<std::string> body = RunRequest();
   histogram_tester.ExpectTotalCount(kCachedTrustedBiddingSignalsAge, 0);
   histogram_tester.ExpectTotalCount(kBiddingSignalsResponseDownloadTime, 0);
   histogram_tester.ExpectTotalCount(kBiddingSignalsResponseDownloadTimePerIG,
@@ -1016,9 +1047,8 @@ TEST_P(AuctionDownloaderTest, HttpCachedTrustedBiddingSignalsAge2_NotKVV1) {
 }
 
 TEST_P(AuctionDownloaderTest, StaleWhileRevalidate) {
-  // Stale-while-revalidate is only supported by the constructor that doesn't
-  // take an initiator.
-  if (use_request_initiator_constructor()) {
+  // Stale-while-revalidate is only supported by the other constructors.
+  if (constructor_choice() == ConstructorChoice::kStartLoadInBrowser) {
     return;
   }
   base::test::ScopedFeatureList scoped_feature_list;
@@ -1033,13 +1063,7 @@ TEST_P(AuctionDownloaderTest, StaleWhileRevalidate) {
 
   url_loader_factory_.ClearResponses();
   run_loop_ = std::make_unique<base::RunLoop>();
-  AuctionDownloader downloader(
-      &url_loader_factory_, url_, download_mode(), mime_type_,
-      /*post_body=*/std::nullopt, /*content_type=*/std::nullopt,
-      num_igs_for_trusted_bidding_signals_kvv1_, response_started_callback_,
-      base::BindOnce(&AuctionDownloaderTest::DownloadCompleteCallback,
-                     base::Unretained(this)),
-      /*test_network_events_delegate=*/nullptr);
+  std::unique_ptr<AuctionDownloader> downloader = MakeDownloader();
 
   EXPECT_EQ(url_loader_factory_.total_requests(), 1u);
   EXPECT_EQ(url_loader_factory_.NumPending(), 1);
@@ -1078,13 +1102,8 @@ TEST_P(AuctionDownloaderTest, DoNotSupportRevalidateOnPostRequest) {
 
   url_loader_factory_.ClearResponses();
   run_loop_ = std::make_unique<base::RunLoop>();
-  AuctionDownloader downloader(
-      &url_loader_factory_, url_, download_mode(), mime_type_,
-      /*post_body=*/"post_body", /*content_type=*/"text/javascript",
-      num_igs_for_trusted_bidding_signals_kvv1_, response_started_callback_,
-      base::BindOnce(&AuctionDownloaderTest::DownloadCompleteCallback,
-                     base::Unretained(this)),
-      /*test_network_events_delegate=*/nullptr);
+  std::unique_ptr<AuctionDownloader> downloader =
+      MakeDownloader("post_body", "text/javascript");
 
   // The LOAD_SUPPORT_ASYNC_REVALIDATION flag was not used.
   EXPECT_EQ(url_loader_factory_.total_requests(), 1u);
@@ -1105,13 +1124,7 @@ TEST_P(AuctionDownloaderTest, DoNotSupportStaleWhileRevalidateWhenDisabled) {
 
   url_loader_factory_.ClearResponses();
   run_loop_ = std::make_unique<base::RunLoop>();
-  AuctionDownloader downloader(
-      &url_loader_factory_, url_, download_mode(), mime_type_,
-      /*post_body=*/std::nullopt, /*content_type=*/std::nullopt,
-      num_igs_for_trusted_bidding_signals_kvv1_, response_started_callback_,
-      base::BindOnce(&AuctionDownloaderTest::DownloadCompleteCallback,
-                     base::Unretained(this)),
-      /*test_network_events_delegate=*/nullptr);
+  std::unique_ptr<AuctionDownloader> downloader = MakeDownloader();
 
   // The LOAD_SUPPORT_ASYNC_REVALIDATION flag was not used.
   EXPECT_EQ(url_loader_factory_.total_requests(), 1u);
@@ -1125,11 +1138,13 @@ INSTANTIATE_TEST_SUITE_P(
     AuctionDownloaderTest,
     testing::Values(
         std::make_tuple(AuctionDownloader::DownloadMode::kActualDownload,
-                        /*use_request_initiator_constructor=*/false),
-        std::make_tuple(AuctionDownloader::DownloadMode::kSimulatedDownload,
-                        /*use_request_initiator_constructor=*/false),
+                        ConstructorChoice::kAdoptInProgressLoad),
         std::make_tuple(AuctionDownloader::DownloadMode::kActualDownload,
-                        /*use_request_initiator_constructor=*/true)));
+                        ConstructorChoice::kStartLoadInWorklet),
+        std::make_tuple(AuctionDownloader::DownloadMode::kActualDownload,
+                        ConstructorChoice::kStartLoadInBrowser),
+        std::make_tuple(AuctionDownloader::DownloadMode::kSimulatedDownload,
+                        ConstructorChoice::kStartLoadInWorklet)));
 
 }  // namespace
 }  // namespace auction_worklet

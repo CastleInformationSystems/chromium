@@ -20,7 +20,9 @@ enum class FormType {
   kCreditCardForm = 2,
   kPasswordForm = 3,
   kStandaloneCvcForm = 4,
-  kMaxValue = kStandaloneCvcForm
+  kLoyaltyCardForm = 5,
+  kOneTimePasswordForm = 6,
+  kMaxValue = kOneTimePasswordForm
 };
 
 // Enum for UMA metrics of the style
@@ -45,7 +47,11 @@ enum class FormTypeNameForLogging {
   // locator forms with 3 fields (postal code, city, zip) are not included. This
   // describes a subset of `kAddressForm` forms.
   kPostalAddressForm = 6,
-  kMaxValue = kPostalAddressForm
+  // Forms that contain a loyalty card field.
+  kLoyaltyCardForm = 7,
+  // Forms that contain a one time password field.
+  kOneTimePasswordForm = 8,
+  kMaxValue = kOneTimePasswordForm
 };
 
 // The strings returned by this function are persisted to logs. Don't change the
@@ -58,6 +64,8 @@ std::string_view FormTypeNameForLoggingToStringView(
 bool FormHasAllCreditCardFields(const FormStructure& form_structure);
 
 FormType FieldTypeGroupToFormType(FieldTypeGroup field_type_group);
+
+std::ostream& operator<<(std::ostream& o, DenseSet<FormType> form_type_set);
 
 std::string_view FormTypeToStringView(FormType form_type);
 

@@ -23,19 +23,16 @@
  *
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/platform/wtf/text/string_impl.h"
 
 #include <algorithm>
 #include <memory>
 
+#include "base/compiler_specific.h"
 #include "base/functional/callback.h"
 #include "base/i18n/string_search.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/strings/string_view_util.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/partitions.h"
 #include "third_party/blink/renderer/platform/wtf/dynamic_annotations.h"
 #include "third_party/blink/renderer/platform/wtf/leak_annotations.h"
@@ -48,6 +45,7 @@
 #include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_internal.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
 #include "third_party/blink/renderer/platform/wtf/text/unicode.h"
 #include "third_party/blink/renderer/platform/wtf/text/unicode_string.h"
@@ -55,7 +53,7 @@
 
 using std::numeric_limits;
 
-namespace WTF {
+namespace blink {
 
 namespace {
 
@@ -135,22 +133,24 @@ void CopyStringFragment(const StringView& fragment,
 
 void* StringImpl::operator new(size_t size) {
   DCHECK_EQ(size, sizeof(StringImpl));
-  return Partitions::BufferMalloc(size, "WTF::StringImpl");
+  return Partitions::BufferMalloc(size, "blink::StringImpl");
 }
 
-void StringImpl::operator delete(void* ptr) {
-  Partitions::BufferFree(ptr);
+void StringImpl::operator delete(StringImpl* impl, std::destroying_delete_t) {
+  size_t size = impl->GetAllocatedSize();
+  impl->~StringImpl();
+  // Use sized deallocation. We explicitly pass `GetAllocatedSize()` because
+  // StringImpl instances are allocated with a dynamic size
+  Partitions::BufferFreeWithSize(impl, size);
 }
 
 inline StringImpl::~StringImpl() {
   DCHECK(!IsStatic());
 }
 
-void StringImpl::DestroyIfNeeded() const {
+void StringImpl::DestroyIfNeeded() {
   if (hash_and_flags_.load(std::memory_order_acquire) & kIsAtomic) {
-    // TODO: Remove const_cast
-    if (AtomicStringTable::Instance().ReleaseAndRemoveIfNeeded(
-            const_cast<StringImpl*>(this))) {
+    if (AtomicStringTable::Instance().ReleaseAndRemoveIfNeeded(this)) {
       delete this;
     } else {
       // AtomicStringTable::Add() revived this before we started really
@@ -167,10 +167,9 @@ void StringImpl::DestroyIfNeeded() const {
 }
 
 unsigned StringImpl::ComputeASCIIFlags() const {
-  ASCIIStringAttributes ascii_attributes =
-      Is8Bit() ? CharacterAttributes(Characters8(), length())
-               : CharacterAttributes(Characters16(), length());
-  uint32_t new_flags = ASCIIStringAttributesToFlags(ascii_attributes);
+  AsciiStringAttributes ascii_attributes = VisitCharacters(
+      *this, [](auto chars) { return CharacterAttributes(chars); });
+  uint32_t new_flags = AsciiStringAttributesToFlags(ascii_attributes);
   const uint32_t previous_flags =
       hash_and_flags_.fetch_or(new_flags, std::memory_order_relaxed);
   static constexpr uint32_t mask =
@@ -198,7 +197,7 @@ scoped_refptr<StringImpl> StringImpl::CreateUninitialized(
   // struct as well as the data which it contains. This removes one
   // heap allocation from this call.
   StringImpl* string = new (Partitions::BufferMalloc(
-      AllocationSize<LChar>(narrowed_length), "WTF::StringImpl"))
+      AllocationSize<LChar>(narrowed_length), "blink::StringImpl"))
       StringImpl(narrowed_length, kForce8BitConstructor);
 
   data = string->CharacterBuffer<LChar>();
@@ -218,7 +217,7 @@ scoped_refptr<StringImpl> StringImpl::CreateUninitialized(
   // struct as well as the data which it contains. This removes one
   // heap allocation from this call.
   StringImpl* string = new (Partitions::BufferMalloc(
-      AllocationSize<UChar>(narrowed_length), "WTF::StringImpl"))
+      AllocationSize<UChar>(narrowed_length), "blink::StringImpl"))
       StringImpl(narrowed_length);
 
   data = string->CharacterBuffer<UChar>();
@@ -277,7 +276,8 @@ StringImpl* StringImpl::CreateStatic(base::span<const char> string) {
 
   StaticStringsTable::const_iterator it = StaticStrings().find(hash);
   if (it != StaticStrings().end()) {
-    DCHECK_EQ(it->value->Span8(), base::as_bytes(string));
+    DCHECK_EQ(base::as_string_view(it->value->Span8()),
+              base::as_string_view(string));
     return it->value;
   }
   const wtf_size_t narrowed_length = static_cast<wtf_size_t>(string.size());
@@ -287,7 +287,7 @@ StringImpl* StringImpl::CreateStatic(base::span<const char> string) {
   // heap allocation from this call.
   WTF_INTERNAL_LEAK_SANITIZER_DISABLED_SCOPE;
   StringImpl* impl = new (Partitions::BufferMalloc(
-      AllocationSize<LChar>(narrowed_length), "WTF::StringImpl"))
+      AllocationSize<LChar>(narrowed_length), "blink::StringImpl"))
       StringImpl(narrowed_length, hash, kStaticString);
 
   impl->CharacterBuffer<LChar>().copy_from(base::as_bytes(string));
@@ -339,12 +339,12 @@ scoped_refptr<StringImpl> StringImpl::Create(
 
 scoped_refptr<StringImpl> StringImpl::Create(
     base::span<const LChar> characters,
-    ASCIIStringAttributes ascii_attributes) {
+    AsciiStringAttributes ascii_attributes) {
   scoped_refptr<StringImpl> ret = Create(characters);
   if (!characters.empty()) {
     // If length is 0 then `ret` is empty_ and should not have its
     // attributes calculated or changed.
-    uint32_t new_flags = ASCIIStringAttributesToFlags(ascii_attributes);
+    uint32_t new_flags = AsciiStringAttributesToFlags(ascii_attributes);
     ret->hash_and_flags_.fetch_or(new_flags, std::memory_order_relaxed);
   }
 
@@ -375,22 +375,9 @@ bool StringImpl::ContainsOnlyWhitespaceOrEmpty() {
   // FIXME: The definition of whitespace here includes a number of characters
   // that are not whitespace from the point of view of LayoutText; I wonder if
   // that's a problem in practice.
-  if (Is8Bit()) {
-    for (wtf_size_t i = 0; i < length_; ++i) {
-      UChar c = Characters8()[i];
-      if (!IsASCIISpace(c))
-        return false;
-    }
-
-    return true;
-  }
-
-  for (wtf_size_t i = 0; i < length_; ++i) {
-    UChar c = Characters16()[i];
-    if (!IsASCIISpace(c))
-      return false;
-  }
-  return true;
+  return VisitCharacters(*this, [](const auto& str) {
+    return std::ranges::all_of(str, [](auto ch) { return IsASCIISpace(ch); });
+  });
 }
 
 scoped_refptr<StringImpl> StringImpl::Substring(wtf_size_t start,
@@ -446,11 +433,11 @@ class StringImplAllocator {
 };
 
 scoped_refptr<StringImpl> StringImpl::LowerASCII() {
-  return ConvertASCIICase(*this, LowerConverter(), StringImplAllocator());
+  return ConvertAsciiCase(*this, LowerConverter(), StringImplAllocator());
 }
 
 scoped_refptr<StringImpl> StringImpl::UpperASCII() {
-  return ConvertASCIICase(*this, UpperConverter(), StringImplAllocator());
+  return ConvertAsciiCase(*this, UpperConverter(), StringImplAllocator());
 }
 
 scoped_refptr<StringImpl> StringImpl::Fill(UChar character) {
@@ -532,55 +519,20 @@ scoped_refptr<StringImpl> StringImpl::Truncate(wtf_size_t length) {
   return Create(Span16().first(length));
 }
 
-namespace {
-
-using CharacterRange = std::pair<size_t, size_t>;
-
-template <class UCharPredicate>
-inline CharacterRange StrippedMatchedCharactersRange(const StringImpl& impl,
-                                                     UCharPredicate predicate) {
-  return WTF::VisitCharacters(
-      impl, [predicate](auto characters) -> CharacterRange {
-        if (characters.empty()) {
-          return {0, 0};
-        }
-
-        size_t start = 0;
-        size_t end = characters.size() - 1;
-
-        // Skip white space from the start.
-        while (start <= end && predicate(characters[start])) {
-          ++start;
-        }
-
-        // String only contains matching characters.
-        if (start > end) {
-          return {0, 0};
-        }
-
-        // Skip white space from the end.
-        while (end && predicate(characters[end])) {
-          --end;
-        }
-        return {start, end + 1};
-      });
-}
-
-}  // namespace
-
 template <class UCharPredicate>
 inline scoped_refptr<StringImpl> StringImpl::StripMatchedCharacters(
     UCharPredicate predicate) {
-  const auto [start, end] = StrippedMatchedCharactersRange(*this, predicate);
-  if (start == end) {
-    return empty_;
-  }
-  if (start == 0 && end == length_) {
-    return this;
-  }
-  if (Is8Bit())
-    return Create(Span8().subspan(start, end - start));
-  return Create(Span16().subspan(start, end - start));
+  return VisitCharacters(*this, [&](auto chars) -> scoped_refptr<StringImpl> {
+    const auto [start, len] =
+        internal::StrippedMatchedCharactersRange(chars, predicate);
+    if (len == 0) {
+      return empty_;
+    }
+    if (start == 0 && len == length_) {
+      return this;
+    }
+    return Create(chars.subspan(start, len));
+  });
 }
 
 class UCharPredicate final {
@@ -600,13 +552,17 @@ class SpaceOrNewlinePredicate final {
   STACK_ALLOCATED();
 
  public:
-  inline bool operator()(UChar ch) const { return IsSpaceOrNewline(ch); }
+  inline bool operator()(UChar ch) const {
+    return unicode::IsSpaceOrNewline(ch);
+  }
 };
 
 wtf_size_t StringImpl::LengthWithStrippedWhiteSpace() const {
-  const auto [start, end] =
-      StrippedMatchedCharactersRange(*this, SpaceOrNewlinePredicate());
-  return static_cast<wtf_size_t>(end - start);
+  const auto [start, len] = VisitCharacters(*this, [](auto chars) {
+    return internal::StrippedMatchedCharactersRange(chars,
+                                                    SpaceOrNewlinePredicate());
+  });
+  return len;
 }
 
 scoped_refptr<StringImpl> StringImpl::StripWhiteSpace() {
@@ -755,58 +711,6 @@ scoped_refptr<StringImpl> StringImpl::SimplifyWhiteSpace(
   });
 }
 
-int StringImpl::ToInt(NumberParsingOptions options, bool* ok) const {
-  if (Is8Bit())
-    return CharactersToInt(Span8(), options, ok);
-  return CharactersToInt(Span16(), options, ok);
-}
-
-wtf_size_t StringImpl::ToUInt(NumberParsingOptions options, bool* ok) const {
-  if (Is8Bit())
-    return CharactersToUInt(Span8(), options, ok);
-  return CharactersToUInt(Span16(), options, ok);
-}
-
-wtf_size_t StringImpl::HexToUIntStrict(bool* ok) {
-  constexpr auto kStrict = NumberParsingOptions::Strict();
-  if (Is8Bit()) {
-    return HexCharactersToUInt(Span8(), kStrict, ok);
-  }
-  return HexCharactersToUInt(Span16(), kStrict, ok);
-}
-
-uint64_t StringImpl::HexToUInt64Strict(bool* ok) {
-  constexpr auto kStrict = NumberParsingOptions::Strict();
-  if (Is8Bit()) {
-    return HexCharactersToUInt64(Span8(), kStrict, ok);
-  }
-  return HexCharactersToUInt64(Span16(), kStrict, ok);
-}
-
-int64_t StringImpl::ToInt64(NumberParsingOptions options, bool* ok) const {
-  if (Is8Bit())
-    return CharactersToInt64(Span8(), options, ok);
-  return CharactersToInt64(Span16(), options, ok);
-}
-
-uint64_t StringImpl::ToUInt64(NumberParsingOptions options, bool* ok) const {
-  if (Is8Bit())
-    return CharactersToUInt64(Span8(), options, ok);
-  return CharactersToUInt64(Span16(), options, ok);
-}
-
-double StringImpl::ToDouble(bool* ok) {
-  if (Is8Bit())
-    return CharactersToDouble(Span8(), ok);
-  return CharactersToDouble(Span16(), ok);
-}
-
-float StringImpl::ToFloat(bool* ok) {
-  if (Is8Bit())
-    return CharactersToFloat(Span8(), ok);
-  return CharactersToFloat(Span16(), ok);
-}
-
 // Table is based on ftp://ftp.unicode.org/Public/UNIDATA/CaseFolding.txt
 const std::array<UChar, 256> StringImpl::kLatin1CaseFoldTable = {
     0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008,
@@ -892,8 +796,8 @@ bool DeprecatedEqualIgnoringCase(base::span<const UChar> a,
 wtf_size_t StringImpl::Find(CharacterMatchFunctionPtr match_function,
                             wtf_size_t start) const {
   if (Is8Bit())
-    return WTF::Find(Span8(), match_function, start);
-  return WTF::Find(Span16(), match_function, start);
+    return blink::Find(Span8(), match_function, start);
+  return blink::Find(Span16(), match_function, start);
 }
 
 wtf_size_t StringImpl::Find(base::RepeatingCallback<bool(UChar)> match_callback,
@@ -909,81 +813,9 @@ wtf_size_t StringImpl::Find(base::RepeatingCallback<bool(UChar)> match_callback,
   });
 }
 
-template <typename SearchCharacterType, typename MatchCharacterType>
-ALWAYS_INLINE static wtf_size_t FindInternal(
-    base::span<const SearchCharacterType> search,
-    base::span<const MatchCharacterType> match,
-    wtf_size_t index) {
-  // Optimization: keep a running hash of the strings,
-  // only call equal() if the hashes match.
-
-  wtf_size_t match_length = base::checked_cast<wtf_size_t>(match.size());
-  // delta is the number of additional times to test; delta == 0 means test only
-  // once.
-  wtf_size_t delta =
-      base::checked_cast<wtf_size_t>(search.size() - match.size());
-
-  wtf_size_t search_hash = 0;
-  wtf_size_t match_hash = 0;
-
-  for (size_t i = 0; i < match_length; ++i) {
-    search_hash += search[i];
-    match_hash += match[i];
-  }
-
-  wtf_size_t i = 0;
-  // Keep looping until we match.
-  //
-  // We don't use base::span methods for better performance.
-  const SearchCharacterType* search_data = search.data();
-  while (search_hash != match_hash ||
-         !std::equal(match.begin(), match.end(), search_data)) {
-    if (i == delta)
-      return kNotFound;
-    // SAFETY: This function ensures `search_data[match_length]` and
-    // `search_data[0]` are safe.
-    search_hash += UNSAFE_BUFFERS(search_data[match_length]);
-    search_hash -= UNSAFE_BUFFERS(search_data[0]);
-    ++i;
-    UNSAFE_BUFFERS(++search_data);
-  }
-  return index + i;
-}
-
 wtf_size_t StringImpl::Find(const StringView& match_string,
                             wtf_size_t index) const {
-  if (match_string.IsNull()) [[unlikely]] {
-    return kNotFound;
-  }
-
-  wtf_size_t match_length = match_string.length();
-
-  // Optimization 1: fast case for strings of length 1.
-  if (match_length == 1) {
-    if (Is8Bit())
-      return WTF::Find(Span8(), match_string[0], index);
-    return WTF::Find(Span16(), match_string[0], index);
-  }
-
-  if (!match_length) [[unlikely]] {
-    return std::min(index, length());
-  }
-
-  // Check index & matchLength are in range.
-  if (index > length())
-    return kNotFound;
-  wtf_size_t search_length = length() - index;
-  if (match_length > search_length)
-    return kNotFound;
-
-  if (Is8Bit()) {
-    if (match_string.Is8Bit())
-      return FindInternal(Span8().subspan(index), match_string.Span8(), index);
-    return FindInternal(Span8().subspan(index), match_string.Span16(), index);
-  }
-  if (match_string.Is8Bit())
-    return FindInternal(Span16().subspan(index), match_string.Span8(), index);
-  return FindInternal(Span16().subspan(index), match_string.Span16(), index);
+  return internal::Find(*this, match_string, index);
 }
 
 template <typename SearchCharacterType, typename MatchCharacterType>
@@ -1039,7 +871,7 @@ wtf_size_t StringImpl::DeprecatedFindIgnoringCase(
 }
 
 template <typename SearchCharacterType, typename MatchCharacterType>
-ALWAYS_INLINE static wtf_size_t FindIgnoringASCIICaseInternal(
+ALWAYS_INLINE static wtf_size_t FindIgnoringAsciiCaseInternal(
     base::span<const SearchCharacterType> search,
     base::span<const MatchCharacterType> match,
     wtf_size_t index) {
@@ -1051,7 +883,7 @@ ALWAYS_INLINE static wtf_size_t FindIgnoringASCIICaseInternal(
   const SearchCharacterType* search_data = search.data();
   // Keep looping until we match.
   // SAFETY: The `i == delta` check below guarantees the span is in `search`.
-  while (!EqualIgnoringASCIICase(
+  while (!EqualIgnoringAsciiCase(
       UNSAFE_BUFFERS(
           base::span(search_data + i, search_data + i + match.size())),
       match)) {
@@ -1062,7 +894,7 @@ ALWAYS_INLINE static wtf_size_t FindIgnoringASCIICaseInternal(
   return index + i;
 }
 
-wtf_size_t StringImpl::FindIgnoringASCIICase(const StringView& match_string,
+wtf_size_t StringImpl::FindIgnoringAsciiCase(const StringView& match_string,
                                              wtf_size_t index) const {
   if (match_string.IsNull()) [[unlikely]] {
     return kNotFound;
@@ -1081,57 +913,17 @@ wtf_size_t StringImpl::FindIgnoringASCIICase(const StringView& match_string,
 
   return VisitCharacters(*this, [&](auto chars) {
     auto sub_span = chars.subspan(index);
-    return match_string.Is8Bit() ? FindIgnoringASCIICaseInternal(
+    return match_string.Is8Bit() ? FindIgnoringAsciiCaseInternal(
                                        sub_span, match_string.Span8(), index)
-                                 : FindIgnoringASCIICaseInternal(
+                                 : FindIgnoringAsciiCaseInternal(
                                        sub_span, match_string.Span16(), index);
   });
 }
 
 wtf_size_t StringImpl::ReverseFind(UChar c, wtf_size_t index) const {
   if (Is8Bit())
-    return WTF::ReverseFind(Span8(), c, index);
-  return WTF::ReverseFind(Span16(), c, index);
-}
-
-template <typename SearchCharacterType, typename MatchCharacterType>
-ALWAYS_INLINE static wtf_size_t ReverseFindInternal(
-    base::span<const SearchCharacterType> search,
-    base::span<const MatchCharacterType> match,
-    wtf_size_t index) {
-  // Optimization: keep a running hash of the strings,
-  // only call equal if the hashes match.
-
-  wtf_size_t match_length = base::checked_cast<wtf_size_t>(match.size());
-  // delta is the number of additional times to test; delta == 0 means test only
-  // once.
-  wtf_size_t delta = std::min(
-      index, base::checked_cast<wtf_size_t>(search.size() - match_length));
-
-  wtf_size_t search_hash = 0;
-  wtf_size_t match_hash = 0;
-  for (wtf_size_t i = 0; i < match_length; ++i) {
-    search_hash += search[delta + i];
-    match_hash += match[i];
-  }
-
-  // Keep looping until we match.
-  //
-  // We don't use base::span methods for better performance.
-  // SAFETY: This function ensures `search.data() + delta` and
-  // `search.data() + delta + match_length` are safe.
-  const SearchCharacterType* search_data =
-      UNSAFE_BUFFERS(search.data() + delta);
-  while (search_hash != match_hash ||
-         !std::equal(match.begin(), match.end(), search_data)) {
-    if (!delta)
-      return kNotFound;
-    --delta;
-    UNSAFE_BUFFERS(--search_data);
-    search_hash -= UNSAFE_BUFFERS(search_data[match_length]);
-    search_hash += UNSAFE_BUFFERS(search_data[0]);
-  }
-  return delta;
+    return blink::ReverseFind(Span8(), c, index);
+  return blink::ReverseFind(Span16(), c, index);
 }
 
 wtf_size_t StringImpl::ReverseFind(const StringView& match_string,
@@ -1148,8 +940,8 @@ wtf_size_t StringImpl::ReverseFind(const StringView& match_string,
   // Optimization 1: fast case for strings of length 1.
   if (match_length == 1) {
     if (Is8Bit())
-      return WTF::ReverseFind(Span8(), match_string[0], index);
-    return WTF::ReverseFind(Span16(), match_string[0], index);
+      return blink::ReverseFind(Span8(), match_string[0], index);
+    return blink::ReverseFind(Span16(), match_string[0], index);
   }
 
   // Check index & matchLength are in range.
@@ -1158,12 +950,12 @@ wtf_size_t StringImpl::ReverseFind(const StringView& match_string,
 
   if (Is8Bit()) {
     if (match_string.Is8Bit())
-      return ReverseFindInternal(Span8(), match_string.Span8(), index);
-    return ReverseFindInternal(Span8(), match_string.Span16(), index);
+      return internal::ReverseFind(Span8(), match_string.Span8(), index);
+    return internal::ReverseFind(Span8(), match_string.Span16(), index);
   }
   if (match_string.Is8Bit())
-    return ReverseFindInternal(Span16(), match_string.Span8(), index);
-  return ReverseFindInternal(Span16(), match_string.Span16(), index);
+    return internal::ReverseFind(Span16(), match_string.Span8(), index);
+  return internal::ReverseFind(Span16(), match_string.Span16(), index);
 }
 
 bool StringImpl::StartsWith(UChar character) const {
@@ -1196,7 +988,7 @@ bool StringImpl::DeprecatedStartsWithIgnoringCase(
 bool StringImpl::StartsWithIgnoringCaseAndAccents(
     const StringView& prefix) const {
   std::u16string s = ToU16String();
-  std::u16string p = ::WTF::ToU16String(prefix);
+  std::u16string p = blink::ToU16String(prefix);
   size_t match_index = 1U;
 
   if (base::i18n::StringSearchIgnoringCaseAndAccents(
@@ -1209,16 +1001,16 @@ bool StringImpl::StartsWithIgnoringCaseAndAccents(
 }
 
 std::u16string StringImpl::ToU16String() const {
-  return ::WTF::ToU16String(StringView(*this));
+  return blink::ToU16String(StringView(*this));
 }
 
-bool StringImpl::StartsWithIgnoringASCIICase(const StringView& prefix) const {
+bool StringImpl::StartsWithIgnoringAsciiCase(const StringView& prefix) const {
   if (prefix.length() > length())
     return false;
   return VisitCharacters(*this, [&prefix](auto chars) {
     auto sub_span = chars.first(prefix.length());
-    return prefix.Is8Bit() ? EqualIgnoringASCIICase(sub_span, prefix.Span8())
-                           : EqualIgnoringASCIICase(sub_span, prefix.Span16());
+    return prefix.Is8Bit() ? EqualIgnoringAsciiCase(sub_span, prefix.Span8())
+                           : EqualIgnoringAsciiCase(sub_span, prefix.Span16());
   });
 }
 
@@ -1250,14 +1042,14 @@ bool StringImpl::DeprecatedEndsWithIgnoringCase(
   });
 }
 
-bool StringImpl::EndsWithIgnoringASCIICase(const StringView& suffix) const {
+bool StringImpl::EndsWithIgnoringAsciiCase(const StringView& suffix) const {
   if (suffix.length() > length())
     return false;
   wtf_size_t start_offset = length() - suffix.length();
   return VisitCharacters(*this, [&](auto chars) {
     auto sub_span = chars.subspan(start_offset);
-    return suffix.Is8Bit() ? EqualIgnoringASCIICase(sub_span, suffix.Span8())
-                           : EqualIgnoringASCIICase(sub_span, suffix.Span16());
+    return suffix.Is8Bit() ? EqualIgnoringAsciiCase(sub_span, suffix.Span8())
+                           : EqualIgnoringAsciiCase(sub_span, suffix.Span16());
   });
 }
 
@@ -1311,27 +1103,25 @@ scoped_refptr<StringImpl> StringImpl::Replace(wtf_size_t position,
     base::span<LChar> data8;
     scoped_refptr<StringImpl> new_impl = CreateUninitialized(new_length, data8);
 
-    auto [data8_before, data8_rest] = data8.split_at(position);
-    data8_before.copy_from(source8.first(position));
-    auto [data8_replaced, data8_after] = data8_rest.split_at(string.length());
+    data8.take_first(position).copy_from(source8.first(position));
+    auto data8_replaced = data8.take_first(string.length());
     if (!string.IsNull()) {
       data8_replaced.copy_from(string.Span8());
     }
-    data8_after.copy_from(source8.subspan(position + length_to_replace));
+    data8.copy_from(source8.subspan(position + length_to_replace));
     return new_impl;
   }
 
   base::span<UChar> data16;
   scoped_refptr<StringImpl> new_impl = CreateUninitialized(new_length, data16);
 
-  auto [data16_before, data16_rest] = data16.split_at(position);
-  CopyStringFragment(StringView(*this, 0, position), data16_before);
-  auto [data16_replaced, data16_after] = data16_rest.split_at(string.length());
+  CopyStringFragment(StringView(*this, 0, position),
+                     data16.take_first(position));
+  auto data16_replaced = data16.take_first(string.length());
   if (!string.IsNull()) {
     CopyStringFragment(string, data16_replaced);
   }
-  CopyStringFragment(StringView(*this, position + length_to_replace),
-                     data16_after);
+  CopyStringFragment(StringView(*this, position + length_to_replace), data16);
   return new_impl;
 }
 
@@ -1391,12 +1181,8 @@ void StringImpl::DoReplace(base::span<const SrcCharType> src,
     auto src_before =
         src.subspan(src_segment_start, src_segment_end - src_segment_start);
 
-    auto [dest_before, rest] = dest.split_at(src_before.size());
-    CopyChars(dest_before, src_before);
-
-    auto [dest_replaced, dest_after] = rest.split_at(replacement.size());
-    CopyChars(dest_replaced, replacement);
-    dest = dest_after;
+    CopyChars(dest.take_first(src_before.size()), src_before);
+    CopyChars(dest.take_first(replacement.size()), replacement);
 
     src_segment_start = src_segment_end + 1;
   }
@@ -1459,12 +1245,8 @@ void StringImpl::DoReplace(const StringView& pattern,
     const StringView source_before(*this, src_segment_start,
                                    src_segment_end - src_segment_start);
 
-    auto [dest_before, rest] = dest.split_at(source_before.length());
-    CopyStringFragment(source_before, dest_before);
-
-    auto [dest_replaced, dest_after] = rest.split_at(replacement.length());
-    CopyStringFragment(replacement, dest_replaced);
-    dest = dest_after;
+    CopyStringFragment(source_before, dest.take_first(source_before.length()));
+    CopyStringFragment(replacement, dest.take_first(replacement.length()));
 
     src_segment_start = src_segment_end + pattern.length();
   }
@@ -1526,45 +1308,33 @@ bool Equal(const StringImpl* a, base::span<const UChar> b) {
   return EqualInternal(a, b);
 }
 
+// SAFETY: Safe only when latin1 is null-terminated cstring.
 template <typename StringType>
-bool EqualToCString(const StringType* a, const LChar* b) {
+UNSAFE_BUFFER_USAGE bool EqualToCString(const StringType* a, const LChar* b) {
   DCHECK(b);
-  wtf_size_t length = a->length();
-
-  if (a->Is8Bit()) {
-    const LChar* a_ptr = a->Characters8();
-    for (wtf_size_t i = 0; i != length; ++i) {
-      LChar bc = b[i];
-      LChar ac = a_ptr[i];
-      if (!bc)
+  return VisitCharacters(*a, [b](auto chars) {
+    for (wtf_size_t i = 0; auto ac : chars) {
+      LChar bc = b[i++];
+      if (!bc || ac != bc) {
         return false;
-      if (ac != bc)
-        return false;
+      }
     }
-
-    return !b[length];
-  }
-
-  const UChar* a_ptr = a->Characters16();
-  for (wtf_size_t i = 0; i != length; ++i) {
-    LChar bc = b[i];
-    if (!bc)
-      return false;
-    if (a_ptr[i] != bc)
-      return false;
-  }
-
-  return !b[length];
+    return !b[chars.size()];
+  });
 }
 
-bool EqualToCString(const StringImpl* a, const char* latin1) {
+// SAFETY: Safe only when latin1 is null-terminated cstring.
+UNSAFE_BUFFER_USAGE bool EqualToCString(const StringImpl* a,
+                                        const char* latin1) {
   if (!a) {
     return !latin1;
   }
   return EqualToCString(a, reinterpret_cast<const LChar*>(latin1));
 }
 
-bool EqualToCString(const StringView& a, const char* latin1) {
+// SAFETY: Safe only when latin1 is null-terminated cstring.
+UNSAFE_BUFFER_USAGE bool EqualToCString(const StringView& a,
+                                        const char* latin1) {
   return EqualToCString(&a, reinterpret_cast<const LChar*>(latin1));
 }
 
@@ -1585,12 +1355,6 @@ bool EqualIgnoringNullity(StringImpl* a, StringImpl* b) {
   return Equal(a, b);
 }
 
-template <typename CharacterType1, typename CharacterType2>
-int CodeUnitCompareIgnoringASCIICase(base::span<const CharacterType1> c1,
-                                     base::span<const CharacterType2> c2) {
-  return CodeUnitCompare(c1, c2, [](auto c) { return ToASCIILower(c); });
-}
-
 template <typename CharacterType>
 int CodeUnitCompareIgnoringASCIICase(const StringImpl* string1,
                                      base::span<const CharacterType> string2) {
@@ -1598,7 +1362,7 @@ int CodeUnitCompareIgnoringASCIICase(const StringImpl* string1,
     return !string2.empty() ? -1 : 0;
   }
   return VisitCharacters(*string1, [string2](auto string1_chars) {
-    return CodeUnitCompareIgnoringASCIICase(string1_chars, string2);
+    return CodeUnitCompareIgnoringAsciiCase(string1_chars, string2);
   });
 }
 
@@ -1621,4 +1385,4 @@ int CodeUnitCompareIgnoringASCIICase(const StringImpl* string1,
   });
 }
 
-}  // namespace WTF
+}  // namespace blink

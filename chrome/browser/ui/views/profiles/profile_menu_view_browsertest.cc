@@ -11,25 +11,30 @@
 #include "base/callback_list.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
-#include "base/files/file_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/escape.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/metrics/user_action_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/with_feature_override.h"
 #include "base/threading/thread_restrictions.h"
-#include "build/branding_buildflags.h"
+#include "base/time/time.h"
+#include "base/version.h"
+#include "base/version_info/version_info.h"
 #include "build/build_config.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
+#include "chrome/browser/profiles/batch_upload/batch_upload_service_test_helper.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -39,11 +44,16 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_browser_test_base.h"
 #include "chrome/browser/signin/signin_promo.h"
+#include "chrome/browser/signin/signin_promo_util.h"
 #include "chrome/browser/signin/signin_ui_delegate.h"
 #include "chrome/browser/signin/signin_ui_util.h"
+#include "chrome/browser/signin/signin_util.h"
+#include "chrome/browser/sync/account_bookmark_sync_service_factory.h"
+#include "chrome/browser/sync/local_or_syncable_bookmark_sync_service_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/sync/sync_ui_util.h"
 #include "chrome/browser/sync/test/integration/secondary_account_helper.h"
+#include "chrome/browser/sync/test/integration/single_client_status_change_checker.h"
 #include "chrome/browser/sync/test/integration/status_change_checker.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
@@ -53,6 +63,11 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/hats/hats_service_factory.h"
+#include "chrome/browser/ui/hats/mock_hats_service.h"
+#include "chrome/browser/ui/hats/survey_config.h"
+#include "chrome/browser/ui/signin/signin_view_controller.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
 #include "chrome/browser/ui/ui_features.h"
@@ -70,6 +85,8 @@
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
+#include "chrome/browser/webauthn/passkey_unlock_manager.h"
+#include "chrome/browser/webauthn/passkey_unlock_manager_factory.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
@@ -78,6 +95,9 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/user_education/interactive_feature_promo_test.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/bookmark_node.h"
+#include "components/bookmarks/test/bookmark_test_helpers.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/google/core/common/google_util.h"
 #include "components/password_manager/core/common/password_manager_features.h"
@@ -85,15 +105,19 @@
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/base/signin_switches.h"
+#include "components/signin/public/identity_manager/accounts_in_cookie_jar_info.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
+#include "components/signin/public/identity_manager/identity_utils.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/supervised_user/core/browser/family_link_user_capabilities.h"
 #include "components/supervised_user/test_support/supervised_user_signin_test_utils.h"
+#include "components/sync/base/features.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_user_settings.h"
-#include "components/sync/test/fake_server_network_resources.h"
+#include "components/sync_bookmarks/bookmark_sync_service.h"
 #include "components/user_education/common/feature_promo/feature_promo_controller.h"
 #include "components/user_education/common/feature_promo/feature_promo_result.h"
 #include "components/webapps/common/web_app_id.h"
@@ -101,7 +125,9 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
+#include "device/fido/public/features.h"
 #include "extensions/browser/extension_registry.h"
+#include "google_apis/gaia/gaia_auth_util.h"
 #include "google_apis/gaia/gaia_switches.h"
 #include "google_apis/gaia/gaia_urls.h"
 #include "google_apis/gaia/google_service_auth_error.h"
@@ -120,24 +146,20 @@
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 #include "chrome/browser/ui/webui/signin/signout_confirmation/signout_confirmation_ui.h"
+#include "chrome/browser/ui/webui/signin/signout_confirmation/test_signout_confirmation_handler_waiter.h"
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 namespace {
+using testing::_;
+using testing::Eq;
+using testing::Pair;
+using ::testing::StrictMock;
+using testing::UnorderedElementsAre;
 
 constexpr char kTestEmail[] = "foo@example.com";
 
 class MockSigninUiDelegate : public signin_ui_util::SigninUiDelegate {
  public:
-  MOCK_METHOD(void,
-              ShowTurnSyncOnUI,
-              (Profile*,
-               signin_metrics::AccessPoint,
-               signin_metrics::PromoAction,
-               const CoreAccountId&,
-               TurnSyncOnHelper::SigninAbortedMode,
-               bool),
-              (override));
-
   MOCK_METHOD(void,
               ShowSigninUI,
               (Profile*,
@@ -153,24 +175,34 @@ class MockSigninUiDelegate : public signin_ui_util::SigninUiDelegate {
                signin_metrics::AccessPoint,
                signin_metrics::PromoAction),
               (override));
+  MOCK_METHOD(void,
+              ShowTurnSyncOnUI,
+              (Profile*,
+               signin_metrics::AccessPoint,
+               signin_metrics::PromoAction,
+               const CoreAccountId&,
+               TurnSyncOnHelper::SigninAbortedMode,
+               bool,
+               bool),
+              (override));
+  MOCK_METHOD(void,
+              ShowHistorySyncOptinUI,
+              (Profile*, const CoreAccountId&, signin_metrics::AccessPoint),
+              (override));
 };
 
-class UnconsentedPrimaryAccountChecker
-    : public StatusChangeChecker,
-      public signin::IdentityManager::Observer {
+class PrimaryAccountChecker : public StatusChangeChecker,
+                              public signin::IdentityManager::Observer {
  public:
-  explicit UnconsentedPrimaryAccountChecker(
-      signin::IdentityManager* identity_manager)
+  explicit PrimaryAccountChecker(signin::IdentityManager* identity_manager)
       : identity_manager_(identity_manager) {
     identity_manager_->AddObserver(this);
   }
-  ~UnconsentedPrimaryAccountChecker() override {
-    identity_manager_->RemoveObserver(this);
-  }
+  ~PrimaryAccountChecker() override { identity_manager_->RemoveObserver(this); }
 
   // StatusChangeChecker overrides:
   bool IsExitConditionSatisfied(std::ostream* os) override {
-    *os << "Waiting for unconsented primary account";
+    *os << "Waiting for primary account";
     return identity_manager_->HasPrimaryAccount(signin::ConsentLevel::kSignin);
   }
 
@@ -203,18 +235,51 @@ const char kPasswordManagerPWAUrl[] = "chrome://password-manager/?source=pwa";
 
 std::unique_ptr<web_app::WebAppInstallInfo> CreatePasswordManagerWebAppInfo() {
   auto web_app_info = std::make_unique<web_app::WebAppInstallInfo>(
-      webapps::ManifestId(kPasswordManagerId), GURL(kPasswordManagerPWAUrl));
+      webapps::ManifestId(GURL(kPasswordManagerId)), GURL(kPasswordManagerPWAUrl));
   web_app_info->title = u"Password Manager";
   return web_app_info;
 }
 
 #endif
 
+void Click(views::View* clickable_view) {
+  // Simulate a mouse click. Note: Buttons are either fired when pressed or
+  // when released, so the corresponding methods need to be called.
+  clickable_view->OnMousePressed(
+      ui::MouseEvent(ui::EventType::kMousePressed, gfx::Point(), gfx::Point(),
+                     ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON, 0));
+  clickable_view->OnMouseReleased(
+      ui::MouseEvent(ui::EventType::kMouseReleased, gfx::Point(), gfx::Point(),
+                     ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON, 0));
+}
+
+void WaitForMenuToBeActive(ProfileMenuViewBase* profile_menu_view) {
+  ASSERT_TRUE(profile_menu_view);
+  profile_menu_view->set_close_on_deactivate(false);
+#if BUILDFLAG(IS_MAC)
+  base::RunLoop().RunUntilIdle();
+#else
+  views::Widget* menu_widget = profile_menu_view->GetWidget();
+  ASSERT_TRUE(menu_widget);
+  if (menu_widget->CanActivate()) {
+    views::test::WaitForWidgetActive(menu_widget, /*active=*/true);
+  } else {
+    LOG(ERROR) << "menu_widget can not be activated";
+  }
+#endif
+}
+
 }  // namespace
 
 class ProfileMenuViewTestBase {
- public:
  protected:
+  ProfileMenuViewTestBase()
+      : dependency_manager_subscription_(
+            BrowserContextDependencyManager::GetInstance()
+                ->RegisterCreateServicesCallbackForTesting(base::BindRepeating(
+                    &ProfileMenuViewTestBase::SetTestingFactories,
+                    base::Unretained(this)))) {}
+
   void OpenProfileMenu() {
     BrowserView* browser_view =
         BrowserView::GetBrowserViewForBrowser(target_browser_);
@@ -224,62 +289,100 @@ class ProfileMenuViewTestBase {
   void OpenProfileMenuFromToolbar(ToolbarButtonProvider* toolbar) {
     // Click the avatar button to open the menu.
     views::View* avatar_button = toolbar->GetAvatarToolbarButton();
+    views::test::WidgetVisibleWaiter(avatar_button->GetWidget()).Wait();
     ASSERT_TRUE(avatar_button);
     Click(avatar_button);
+    ASSERT_NO_FATAL_FAILURE(WaitForMenuToBeActive(profile_menu_view()));
 
-    ASSERT_TRUE(profile_menu_view());
-    profile_menu_view()->set_close_on_deactivate(false);
-
-#if BUILDFLAG(IS_MAC)
-    base::RunLoop().RunUntilIdle();
-#else
-    // If possible wait until the menu is active.
-    views::Widget* menu_widget = profile_menu_view()->GetWidget();
-    ASSERT_TRUE(menu_widget);
-    if (menu_widget->CanActivate()) {
-      views::test::WaitForWidgetActive(menu_widget, /*active=*/true);
-    } else {
-      LOG(ERROR) << "menu_widget can not be activated";
-    }
-#endif
-
-    LOG(INFO) << "Opening profile menu was successful";
+    // A HoverButton may have focused itself if the mouse happened to be over it
+    // when it became visible. Clear the focus now to ensure that we advance to
+    // the right item.
+    profile_menu_view()->GetFocusManager()->ClearFocus();
   }
 
   ProfileMenuViewBase* profile_menu_view() {
-    auto* coordinator = ProfileMenuCoordinator::FromBrowser(target_browser_);
+    auto* coordinator =
+        target_browser_->GetFeatures().profile_menu_coordinator();
     return coordinator ? coordinator->GetProfileMenuViewBaseForTesting()
                        : nullptr;
   }
   void SetTargetBrowser(Browser* browser) { target_browser_ = browser; }
 
-  void Click(views::View* clickable_view) {
-    // Simulate a mouse click. Note: Buttons are either fired when pressed or
-    // when released, so the corresponding methods need to be called.
-    clickable_view->OnMousePressed(
-        ui::MouseEvent(ui::EventType::kMousePressed, gfx::Point(), gfx::Point(),
-                       ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON, 0));
-    clickable_view->OnMouseReleased(ui::MouseEvent(
-        ui::EventType::kMouseReleased, gfx::Point(), gfx::Point(),
-        ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON, 0));
+  BatchUploadServiceTestHelper& batch_upload_test_helper() {
+    return batch_upload_test_helper_;
   }
 
  private:
+  void SetTestingFactories(content::BrowserContext* context) {
+    batch_upload_test_helper_.SetupBatchUploadTestingFactoryInProfile(
+        Profile::FromBrowserContext(context));
+  }
+
+  base::CallbackListSubscription dependency_manager_subscription_;
+
   raw_ptr<Browser, AcrossTasksDanglingUntriaged> target_browser_ = nullptr;
+
+  BatchUploadServiceTestHelper batch_upload_test_helper_;
 };
 
-class ProfileMenuViewExtensionsTest
-    : public ProfileMenuViewTestBase,
-      public InteractiveFeaturePromoTestT<extensions::ExtensionBrowserTest> {
+class ProfileMenuViewBrowserTest : public ProfileMenuViewTestBase,
+                                   public InProcessBrowserTest {
+ public:
+  // InProcessBrowserTest:
+  void SetUpOnMainThread() override {
+    InProcessBrowserTest::SetUpOnMainThread();
+    SetTargetBrowser(browser());
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(ProfileMenuViewBrowserTest,
+                       ProfileMenuDoesNotOutliveBrowser) {
+  // Observer that asserts the profile menu widget does not outlive the host
+  // browser.
+  class WidgetDestroyedObserver : public views::WidgetObserver {
+   public:
+    WidgetDestroyedObserver(views::Widget* widget,
+                            BrowserWindowInterface* host_browser)
+        : widget_(widget->GetWeakPtr()),
+          host_browser_(host_browser->GetWeakPtr()) {
+      widget_->AddObserver(this);
+    }
+    ~WidgetDestroyedObserver() override { CHECK(!widget_); }
+
+   private:
+    // WidgetObserver:
+    void OnWidgetDestroyed(views::Widget* widget) override {
+      EXPECT_EQ(widget, widget_.get());
+      // `widget_` should not outlive its host browser.
+      EXPECT_TRUE(host_browser_);
+    }
+
+    base::WeakPtr<views::Widget> widget_;
+    base::WeakPtr<BrowserWindowInterface> host_browser_;
+  };
+
+  ASSERT_NO_FATAL_FAILURE(OpenProfileMenu());
+
+  auto* coordinator = browser()->GetFeatures().profile_menu_coordinator();
+  EXPECT_TRUE(coordinator->IsShowing());
+
+  WidgetDestroyedObserver destroyed_observer(
+      coordinator->GetProfileMenuViewBaseForTesting()->GetWidget(), browser());
+  CloseBrowserSynchronously(browser());
+}
+
+class ProfileMenuViewExtensionsTest : public ProfileMenuViewTestBase,
+                                      public InteractiveFeaturePromoTestMixin<
+                                          extensions::ExtensionBrowserTest> {
  public:
   ProfileMenuViewExtensionsTest()
-      : InteractiveFeaturePromoTestT(UseDefaultTrackerAllowingPromos(
+      : InteractiveFeaturePromoTestMixin(UseDefaultTrackerAllowingPromos(
             {feature_engagement::kIPHProfileSwitchFeature,
              feature_engagement::kIPHSupervisedUserProfileSigninFeature})) {}
 
-  // InteractiveFeaturePromoTestT:
+  // InteractiveFeaturePromoTestMixin:
   void SetUpOnMainThread() override {
-    InteractiveFeaturePromoTestT::SetUpOnMainThread();
+    InteractiveFeaturePromoTestMixin::SetUpOnMainThread();
     SetTargetBrowser(browser());
   }
 };
@@ -294,7 +397,7 @@ IN_PROC_BROWSER_TEST_F(ProfileMenuViewExtensionsTest, RootViewAccessibleName) {
   InstallExtension(test_data_dir_.AppendASCII("theme"), 1);
   waiter.WaitForThemeChanged();
 
-  auto* coordinator = ProfileMenuCoordinator::FromBrowser(browser());
+  auto* coordinator = browser()->GetFeatures().profile_menu_coordinator();
   EXPECT_TRUE(coordinator->IsShowing());
 
   ui::AXNodeData root_view_data;
@@ -320,7 +423,7 @@ IN_PROC_BROWSER_TEST_F(ProfileMenuViewExtensionsTest, ThemeChanged) {
   InstallExtension(test_data_dir_.AppendASCII("theme"), 1);
   waiter.WaitForThemeChanged();
 
-  auto* coordinator = ProfileMenuCoordinator::FromBrowser(browser());
+  auto* coordinator = browser()->GetFeatures().profile_menu_coordinator();
   EXPECT_TRUE(coordinator->IsShowing());
   profile_menu_view()->GetWidget()->Close();
   base::RunLoop().RunUntilIdle();
@@ -339,7 +442,8 @@ IN_PROC_BROWSER_TEST_F(ProfileMenuViewExtensionsTest, CloseBubbleOnTadAdded) {
                              ui::PageTransition::PAGE_TRANSITION_LINK));
   EXPECT_EQ(1, tab_strip->active_index());
   base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(ProfileMenuCoordinator::FromBrowser(browser())->IsShowing());
+  EXPECT_FALSE(
+      browser()->GetFeatures().profile_menu_coordinator()->IsShowing());
 }
 
 // Profile chooser view should close when active tab is changed.
@@ -355,7 +459,8 @@ IN_PROC_BROWSER_TEST_F(ProfileMenuViewExtensionsTest,
   ASSERT_NO_FATAL_FAILURE(OpenProfileMenu());
   tab_strip->ActivateTabAt(0);
   base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(ProfileMenuCoordinator::FromBrowser(browser())->IsShowing());
+  EXPECT_FALSE(
+      browser()->GetFeatures().profile_menu_coordinator()->IsShowing());
 }
 
 // Profile chooser view should close when active tab is closed.
@@ -371,21 +476,9 @@ IN_PROC_BROWSER_TEST_F(ProfileMenuViewExtensionsTest,
   ASSERT_NO_FATAL_FAILURE(OpenProfileMenu());
   tab_strip->CloseWebContentsAt(1, TabCloseTypes::CLOSE_NONE);
   base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(ProfileMenuCoordinator::FromBrowser(browser())->IsShowing());
+  EXPECT_FALSE(
+      browser()->GetFeatures().profile_menu_coordinator()->IsShowing());
 }
-
-// Used to test that the bubble widget is destroyed before the browser.
-class BubbleWidgetDestroyedObserver : public views::WidgetObserver {
- public:
-  explicit BubbleWidgetDestroyedObserver(views::Widget* bubble_widget) {
-    bubble_widget->AddObserver(this);
-  }
-
-  // views::WidgetObserver:
-  void OnWidgetDestroying(views::Widget* widget) override {
-    ASSERT_EQ(BrowserList::GetInstance()->size(), 1UL);
-  }
-};
 
 // Profile chooser view should close when the last tab is closed.
 // Regression test for http://crbug.com/792845
@@ -396,10 +489,12 @@ IN_PROC_BROWSER_TEST_F(ProfileMenuViewExtensionsTest,
   ASSERT_EQ(0, tab_strip->active_index());
 
   ASSERT_NO_FATAL_FAILURE(OpenProfileMenu());
-  auto widget_destroyed_observer =
-      BubbleWidgetDestroyedObserver(profile_menu_view()->GetWidget());
+
+  // Wait for browser widget destruction. Below will crash due to raw_ptr
+  // detection if the profile bubble outlives the browser.
   tab_strip->CloseWebContentsAt(0, TabCloseTypes::CLOSE_NONE);
-  base::RunLoop().RunUntilIdle();
+  views::test::WidgetDestroyedWaiter(browser()->GetBrowserView().GetWidget())
+      .Wait();
 }
 
 // Opening the profile menu dismisses any existing IPH.
@@ -434,15 +529,16 @@ IN_PROC_BROWSER_TEST_P(ProfileMenuViewExtensionsIphDismissTest, CloseIPH) {
         ASSERT_TRUE(result);
         run_loop.Quit();
       });
-  browser()->window()->MaybeShowFeaturePromo(std::move(params));
+  auto* const user_ed = BrowserUserEducationInterface::From(browser());
+  user_ed->MaybeShowFeaturePromo(std::move(params));
   run_loop.Run();
-  EXPECT_TRUE(browser()->window()->IsFeaturePromoActive(GetIphFeature()));
+  EXPECT_TRUE(user_ed->IsFeaturePromoActive(GetIphFeature()));
 
   // Open the menu.
   ASSERT_NO_FATAL_FAILURE(OpenProfileMenu());
 
   // Check the IPH is no longer showing.
-  EXPECT_FALSE(browser()->window()->IsFeaturePromoActive(GetIphFeature()));
+  EXPECT_FALSE(user_ed->IsFeaturePromoActive(GetIphFeature()));
 }
 
 // Test that sets up a primary account (without sync) and simulates a click on
@@ -465,11 +561,9 @@ class ProfileMenuViewSignoutTest : public ProfileMenuViewTestBase,
     // Note: the signout dialog is only meant to be shown for DICE enabled
     // users. See SigninViewController::ShowSignoutConfirmationPrompt.
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-    if (switches::IsImprovedSigninUIOnDesktopEnabled()) {
-      auto url = GURL(chrome::kChromeUISignoutConfirmationURL);
-      observer = std::make_unique<content::TestNavigationObserver>(url);
-      observer->StartWatchingNewWebContents();
-    }
+    auto url = GURL(chrome::kChromeUISignoutConfirmationURL);
+    observer = std::make_unique<content::TestNavigationObserver>(url);
+    observer->StartWatchingNewWebContents();
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
     static_cast<ProfileMenuView*>(profile_menu_view())
@@ -478,12 +572,19 @@ class ProfileMenuViewSignoutTest : public ProfileMenuViewTestBase,
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
     if (observer.get()) {
       observer->Wait();
-      auto* signin_view_controller = browser()->signin_view_controller();
+      auto* signin_view_controller =
+          browser()->GetFeatures().signin_view_controller();
       auto* signout_ui = SignoutConfirmationUI::GetForTesting(
           signin_view_controller->GetModalDialogWebContentsForTesting());
       if (!signout_ui) {
         return false;
       }
+
+      // TODO(crbug.com/469344442): Explore using a standard widget observer
+      // checking for the widget's visibility, instead of custom ui observer.
+      TestSignoutConfirmationHandlerWaiter handler_observer(signout_ui);
+      handler_observer.Wait();
+
       // Click "Sign Out Anyway".
       signout_ui->AcceptDialogForTesting();
     }
@@ -587,7 +688,7 @@ class ProfileMenuViewSignoutTestWithNetwork
       bool has_network_error,
       const net::test_server::HttpRequest& request) {
     if (!net::test_server::ShouldHandle(
-            request, GaiaUrls::GetInstance()->service_logout_url().path())) {
+            request, GaiaUrls::GetInstance()->service_logout_url().GetPath())) {
       return nullptr;
     }
 
@@ -686,7 +787,8 @@ class ProfileMenuViewSyncErrorButtonTest : public ProfileMenuViewTestBase,
     // but this is tested in ProfileMenuClickTest.
     base::HistogramTester histogram_tester;
     static_cast<ProfileMenuView*>(profile_menu_view())
-        ->OnSyncErrorButtonClicked(AvatarSyncErrorType::kSyncPaused);
+        ->OnSyncErrorButtonClicked(
+            syncer::SyncService::UserActionableError::kSignInNeedsUpdate);
     histogram_tester.ExpectUniqueSample(
         "Profile.Menu.ClickedActionableItem",
         ProfileMenuViewBase::ActionableItem::kSyncErrorButton,
@@ -755,6 +857,10 @@ class ProfileMenuViewWebOnlyTest : public ProfileMenuViewTestBase,
 
     ASSERT_FALSE(
         identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+    signin::AccountsInCookieJarInfo cookie_info =
+        identity_manager->GetAccountsInCookieJar();
+    ASSERT_EQ(cookie_info.GetAllAccounts().size(), 1u);
+
     ASSERT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(), 1u);
   }
 
@@ -775,25 +881,101 @@ class ProfileMenuViewWebOnlyTest : public ProfileMenuViewTestBase,
         /*expected_bucket_count=*/1);
   }
 
-  base::test::ScopedFeatureList feature_list_{
-      switches::kImprovedSigninUIOnDesktop};
   CoreAccountInfo account_info_;
 };
 
 // Checks that the signin flow starts in one click.
 IN_PROC_BROWSER_TEST_F(ProfileMenuViewWebOnlyTest, ContinueAs) {
-  testing::StrictMock<MockSigninUiDelegate> mock_signin_ui_delegate;
+  StrictMock<MockSigninUiDelegate> mock_signin_ui_delegate;
   base::AutoReset<signin_ui_util::SigninUiDelegate*> delegate_auto_reset =
       signin_ui_util::SetSigninUiDelegateForTesting(&mock_signin_ui_delegate);
-  EXPECT_CALL(mock_signin_ui_delegate,
-              ShowTurnSyncOnUI(
-                  browser()->profile(),
-                  signin_metrics::AccessPoint::kAvatarBubbleSignInWithSyncPromo,
-                  signin_metrics::PromoAction::PROMO_ACTION_WITH_DEFAULT,
-                  account_info_.account_id,
-                  TurnSyncOnHelper::SigninAbortedMode::KEEP_ACCOUNT,
-                  /*is_sync_promo=*/true));
+  base::HistogramTester histogram_tester;
+  const signin_metrics::AccessPoint expected_access_point =
+      signin_metrics::AccessPoint::kAvatarBubbleSignInWithSyncPromo;
+
+  if (base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    EXPECT_CALL(
+        mock_signin_ui_delegate,
+        ShowHistorySyncOptinUI(browser()->profile(), account_info_.account_id,
+                               expected_access_point));
+  } else {
+    EXPECT_CALL(
+        mock_signin_ui_delegate,
+        ShowTurnSyncOnUI(browser()->profile(), expected_access_point,
+                         signin_metrics::PromoAction::PROMO_ACTION_WITH_DEFAULT,
+                         account_info_.account_id,
+                         TurnSyncOnHelper::SigninAbortedMode::KEEP_ACCOUNT,
+                         /*is_sync_promo=*/true,
+                         /*user_already_signed_in=*/false));
+  }
+
   ClickSigninButton();
+  EXPECT_EQ(IdentityManagerFactory::GetForProfile(browser()->profile())
+                ->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
+            account_info_.account_id);
+
+  // `Signin.SyncOptIn.Offered` should NOT be recorded if the sync opt-in is
+  // not directly offered from the profile menu.
+  histogram_tester.ExpectUniqueSample("Signin.SyncOptIn.Offered",
+                                      expected_access_point,
+                                      /*expected_bucket_count=*/0);
+  // `Signin.SignIn.Offered*` should be recorded if the sign-in is offered from
+  // the profile menu.
+  histogram_tester.ExpectUniqueSample("Signin.SignIn.Offered",
+                                      expected_access_point,
+                                      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample("Signin.SignIn.Offered.WithDefault",
+                                      expected_access_point,
+                                      /*expected_bucket_count=*/1);
+}
+
+// The user has a primary web account that cannot be used to sign in due to a
+// policy pattern, but they have a secondary account that can be used. The
+// "Continue as" button is shown, and clicking it uses the secondary account.
+IN_PROC_BROWSER_TEST_F(ProfileMenuViewWebOnlyTest,
+                       SigninPatternDisallowedSecondaryAllowed) {
+  // Check that the setup was successful.
+  PrefService* local_state = g_browser_process->local_state();
+  constexpr char kAccountAllowed[] = "foo@signinallowed.com";
+  const CoreAccountInfo& disallowed_account = account_info_;
+  ASSERT_TRUE(signin::IsUsernameAllowedByPatternFromPrefs(local_state,
+                                                          kAccountAllowed));
+  ASSERT_FALSE(signin::IsUsernameAllowedByPatternFromPrefs(
+      local_state, disallowed_account.email));
+
+  // Add an account, not signed in, and allowed to sign in.
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->profile());
+  AccountInfo allowed_account = signin::MakeAccountAvailable(
+      identity_manager,
+      signin::AccountAvailabilityOptionsBuilder()
+          .WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build(kAccountAllowed));
+  signin::SetCookieAccounts(
+      identity_manager, test_url_loader_factory(),
+      {{disallowed_account.email, disallowed_account.gaia},
+       {allowed_account.email, allowed_account.gaia}});
+  ASSERT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  ASSERT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(), 2u);
+  signin::AccountsInCookieJarInfo cookie_info =
+      identity_manager->GetAccountsInCookieJar();
+  ASSERT_EQ(cookie_info.GetAllAccounts().size(), 2u);
+  // Disallowed account is the first in cookies.
+  ASSERT_EQ(cookie_info.GetAllAccounts()[0].email, disallowed_account.email);
+
+  ClickSigninButton();
+
+  EXPECT_EQ(
+      identity_manager->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
+      allowed_account.account_id);
+}
+
+IN_PROC_BROWSER_TEST_F(ProfileMenuViewWebOnlyTest,
+                       PRE_SigninPatternDisallowedSecondaryAllowed) {
+  g_browser_process->local_state()->SetString(
+      prefs::kGoogleServicesUsernamePattern, "*@signinallowed.com");
 }
 
 class ProfileMenuViewSigninPendingTest : public ProfileMenuViewTestBase,
@@ -822,7 +1004,6 @@ class ProfileMenuViewSigninPendingTest : public ProfileMenuViewTestBase,
     ASSERT_TRUE(
         identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
             account_info_.account_id));
-    ASSERT_TRUE(profile->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
     ASSERT_FALSE(
         identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync));
     ASSERT_TRUE(
@@ -830,20 +1011,20 @@ class ProfileMenuViewSigninPendingTest : public ProfileMenuViewTestBase,
   }
 
   void ClickReauthButton() {
-    base::HistogramTester histogram_tester;
     OpenProfileMenu();
     static_cast<ProfileMenuView*>(profile_menu_view())
         ->OnSigninButtonClicked(
             account_info(),
             ProfileMenuViewBase::ActionableItem::kSigninReauthButton,
             signin_metrics::AccessPoint::kAvatarBubbleSignIn);
-    histogram_tester.ExpectUniqueSample(
+    histogram_tester_.ExpectUniqueSample(
         "Profile.Menu.ClickedActionableItem",
         ProfileMenuViewBase::ActionableItem::kSigninReauthButton,
         /*expected_bucket_count=*/1);
   }
 
  protected:
+  base::HistogramTester histogram_tester_;
   CoreAccountInfo account_info_;
 };
 
@@ -863,6 +1044,9 @@ IN_PROC_BROWSER_TEST_F(ProfileMenuViewSigninPendingTest, OpenReauthTab) {
   // The email is pre-filled.
   EXPECT_THAT(reauth_url, testing::HasSubstr(base::EscapeQueryParamValue(
                               account_info_.email, true)));
+  histogram_tester_.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kAvatarBubbleSignIn, 1);
 }
 
 #endif  // !BUILDFLAG(IS_CHROMEOS)
@@ -909,6 +1093,7 @@ class ProfileMenuClickTest : public SyncTest,
   ~ProfileMenuClickTest() override = default;
 
   void SetUpInProcessBrowserTestFixture() override {
+    SyncTest::SetUpInProcessBrowserTestFixture();
     test_signin_client_subscription_ =
         secondary_account_helper::SetUpSigninClient(&test_url_loader_factory_);
   }
@@ -931,12 +1116,8 @@ class ProfileMenuClickTest : public SyncTest,
       return sync_harness_.get();
     }
 
-    sync_service()->OverrideNetworkForTest(
-        fake_server::CreateFakeServerHttpPostProviderFactory(
-            GetFakeServer()->AsWeakPtr()));
     sync_harness_ = SyncServiceImplHarness::Create(
-        GetProfile(), "user@example.com", "password",
-        SyncServiceImplHarness::SigninType::FAKE_SIGNIN);
+        GetProfile(), SyncServiceImplHarness::SigninType::FAKE_SIGNIN);
     return sync_harness_.get();
   }
 
@@ -970,11 +1151,6 @@ class ProfileMenuClickTest : public SyncTest,
   // This should be called in the test body.
   void RunTest() {
     ASSERT_NO_FATAL_FAILURE(OpenProfileMenu());
-
-    // A HoverButton may have focused itself if the mouse happened to be over it
-    // when it became visible. Clear the focus now to ensure that we advance to
-    // the right item.
-    profile_menu_view()->GetFocusManager()->ClearFocus();
 
     // These tests don't care about performing the actual menu actions, only
     // about the histogram recorded.
@@ -1060,6 +1236,133 @@ class ProfileMenuClickTest : public SyncTest,
   PROFILE_MENU_CLICK_WITH_FEATURE_TEST(actionable_item_list, test_case_name, \
                                        {}, {})
 
+class BookmarksLimitExceededChecker : public StatusChangeChecker {
+ public:
+  explicit BookmarksLimitExceededChecker(syncer::SyncServiceImpl* service)
+      : service_(service) {}
+
+  bool IsExitConditionSatisfied(std::ostream* os) override {
+    *os << "Waiting for kBookmarksLimitExceeded error";
+    return service_->GetUserActionableError() ==
+           syncer::SyncService::UserActionableError::kBookmarksLimitExceeded;
+  }
+
+ private:
+  raw_ptr<syncer::SyncServiceImpl> service_;
+};
+
+// TODO(crbug.com/452968646): Consider migrating this test to an
+// InProcessBrowserTest to simplify the interaction with Sync.
+class ProfileMenuViewBookmarksLimitExceededTest
+    : public SyncTest,
+      public ProfileMenuViewTestBase,
+      public testing::WithParamInterface<SyncTest::SetupSyncMode> {
+ public:
+  ProfileMenuViewBookmarksLimitExceededTest() : SyncTest(SINGLE_CLIENT) {
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{
+            syncer::kSyncShowBookmarksLimitExceededError,
+            // This is needed to be able to test bookmarks in transport-mode.
+            syncer::kReplaceSyncPromosWithSignInPromos},
+        /*disabled_features=*/{});
+  }
+
+  void SetUpOnMainThread() override {
+    SyncTest::SetUpOnMainThread();
+    ASSERT_TRUE(SetupClients());
+    if (GetSetupSyncMode() == SyncTest::SetupSyncMode::kSyncTransportOnly) {
+      bookmark_sync_service_ =
+          AccountBookmarkSyncServiceFactory::GetForProfile(GetProfile(0));
+    } else {
+      bookmark_sync_service_ =
+          LocalOrSyncableBookmarkSyncServiceFactory::GetForProfile(
+              GetProfile(0));
+    }
+  }
+
+  void TearDownOnMainThread() override {
+    bookmark_sync_service_ = nullptr;
+    ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
+    SyncTest::TearDownOnMainThread();
+  }
+
+  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
+    return GetParam();
+  }
+
+  void EnableSync() {
+    ASSERT_TRUE(SetupSync());
+    SetTargetBrowser(GetBrowser(0));
+    GetBrowser(0)->window()->Show();
+    ProfileAttributesEntry* entry =
+        g_browser_process->profile_manager()
+            ->GetProfileAttributesStorage()
+            .GetProfileAttributesWithPath(GetProfile(0)->GetPath());
+    ASSERT_TRUE(entry);
+    entry->SetLocalProfileName(u"TestName", /*is_default_name=*/false);
+  }
+
+  void SimulateBookmarksLimitExceededError() {
+    bookmark_sync_service_->SetLocalBookmarksLimitForTesting(0);
+
+    // Add a bookmark to trigger the check.
+    bookmarks::BookmarkModel* model =
+        BookmarkModelFactory::GetForBrowserContext(GetProfile(0));
+    const bookmarks::BookmarkNode* parent_node = model->bookmark_bar_node();
+    if (GetSetupSyncMode() == SyncTest::SetupSyncMode::kSyncTransportOnly) {
+      parent_node = model->account_bookmark_bar_node();
+      ASSERT_TRUE(parent_node);
+    }
+    bookmarks::test::AddNodesFromModelString(model, parent_node, "1 ");
+
+    // Wait for the error to appear in SyncService.
+    BookmarksLimitExceededChecker checker(GetSyncService(0));
+    checker.Wait();
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+  raw_ptr<sync_bookmarks::BookmarkSyncService> bookmark_sync_service_ = nullptr;
+};
+
+IN_PROC_BROWSER_TEST_P(ProfileMenuViewBookmarksLimitExceededTest,
+                       ResolveBookmarksLimitExceededError) {
+  EnableSync();
+  SimulateBookmarksLimitExceededError();
+
+  OpenProfileMenu();
+  ASSERT_TRUE(profile_menu_view());
+
+  // Find the error button in the menu.
+  profile_menu_view()->GetFocusManager()->AdvanceFocus(/*reverse=*/false);
+  views::View* focused_item =
+      profile_menu_view()->GetFocusManager()->GetFocusedView();
+  ASSERT_TRUE(focused_item);
+
+  // Store the tab count.
+  int tab_count = GetBrowser(0)->tab_strip_model()->count();
+
+  // Click the focused item (which should be the error button).
+  ui_test_utils::TabAddedWaiter tab_waiter(GetBrowser(0));
+  Click(focused_item);
+  tab_waiter.Wait();
+
+  // Check that a new tab was opened.
+  EXPECT_EQ(GetBrowser(0)->tab_strip_model()->count(), tab_count + 1);
+  EXPECT_EQ(
+      GetBrowser(0)->tab_strip_model()->GetActiveWebContents()->GetVisibleURL(),
+      GURL(kBookmarksLimitExceededHelpCenter));
+
+  // Check that the error is cleared.
+  EXPECT_NE(GetSyncService(0)->GetUserActionableError(),
+            syncer::SyncService::UserActionableError::kBookmarksLimitExceeded);
+}
+
+INSTANTIATE_TEST_SUITE_P(,
+                         ProfileMenuViewBookmarksLimitExceededTest,
+                         GetSyncTestModes(),
+                         testing::PrintToStringParamName());
+
 // List of actionable items in the correct order as they appear in the menu. If
 // a new button is added to the menu, it should also be added to this list.
 constexpr std::array kActionableItems_SingleProfileWithCustomName = {
@@ -1073,37 +1376,8 @@ constexpr std::array kActionableItems_SingleProfileWithCustomName = {
     // there are no other buttons at the end.
     ProfileMenuViewBase::ActionableItem::kSigninButton};
 
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_SingleProfileWithCustomName,
-    ProfileMenuClickTest_SingleProfileWithCustomName,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
-    /*disabled_features=*/{}) {
-  profiles::UpdateProfileName(browser()->profile(), u"Custom name");
-  RunTest();
-}
-
-// List of actionable items in the correct order as they appear in the menu with
-// Uno enabled. If a new button is added to the menu, it should also be added
-// to this list.
-constexpr std::array kActionableItems_SingleProfileWithCustomName_UnoEnabled = {
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton,
-    ProfileMenuViewBase::ActionableItem::kCreditCardsButton,
-    ProfileMenuViewBase::ActionableItem::kAddressesButton,
-    ProfileMenuViewBase::ActionableItem::kSigninButton,
-    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-    ProfileMenuViewBase::ActionableItem::kExitProfileButton,
-    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
-    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
-    // The first button is added again to finish the cycle and test that
-    // there are no other buttons at the end.
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton};
-
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_SingleProfileWithCustomName_UnoEnabled,
-    ProfileMenuClickTest_SingleProfileWithCustomName_UnoEnabled,
-    /*enabled_features=*/{},
-    /*disabled_features=*/{switches::kImprovedSigninUIOnDesktop}) {
+PROFILE_MENU_CLICK_TEST(kActionableItems_SingleProfileWithCustomName,
+                        ProfileMenuClickTest_SingleProfileWithCustomName) {
   profiles::UpdateProfileName(browser()->profile(), u"Custom name");
   RunTest();
 }
@@ -1125,9 +1399,7 @@ constexpr std::array kActionableItems_ManagedProfile = {
 PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
     kActionableItems_ManagedProfile,
     ProfileMenuClickTest_ManagedProfile,
-    std::vector<base::test::FeatureRef>(
-        {switches::kImprovedSigninUIOnDesktop,
-         features::kEnterpriseProfileBadgingForMenu}),
+    /*enabled_features=*/{features::kEnterpriseProfileBadgingForMenu},
     /*disabled_features=*/{}) {
   enterprise_util::SetUserAcceptedAccountManagement(browser()->profile(), true);
   std::unique_ptr<policy::ScopedManagementServiceOverrideForTesting>
@@ -1135,40 +1407,7 @@ PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
           std::make_unique<policy::ScopedManagementServiceOverrideForTesting>(
               policy::ManagementServiceFactory::GetForProfile(
                   browser()->profile()),
-              policy::EnterpriseManagementAuthority::COMPUTER_LOCAL);
-  RunTest();
-}
-
-// List of actionable items in the correct order as they appear in the menu with
-// Uno enabled. If a new button is added to the menu, it should also be added
-// to this list.
-constexpr std::array kActionableItems_MultipleProfiles_UnoEnabled = {
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton,
-    ProfileMenuViewBase::ActionableItem::kCreditCardsButton,
-    ProfileMenuViewBase::ActionableItem::kAddressesButton,
-    ProfileMenuViewBase::ActionableItem::kSigninButton,
-    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-    ProfileMenuViewBase::ActionableItem::kExitProfileButton,
-    ProfileMenuViewBase::ActionableItem::kOtherProfileButton,
-    ProfileMenuViewBase::ActionableItem::kOtherProfileButton,
-    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
-    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
-    // The first button is added again to finish the cycle and test that
-    // there are no other buttons at the end.
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton};
-
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_MultipleProfiles_UnoEnabled,
-    ProfileMenuClickTest_MultipleProfiles_UnoEnabled,
-    /*enabled_features=*/{},
-    /*disabled_features=*/{switches::kImprovedSigninUIOnDesktop}) {
-  // Add two additional profiles.
-  CreateAdditionalProfile();
-  CreateAdditionalProfile();
-  // Open a second browser window for the current profile, so the
-  // ExitProfileButton is shown.
-  SetTargetBrowser(CreateBrowser(browser()->profile()));
+              policy::EnterpriseManagementAuthority::CLOUD);
   RunTest();
 }
 
@@ -1188,11 +1427,8 @@ constexpr std::array kActionableItems_MultipleProfiles = {
     // there are no other buttons at the end.
     ProfileMenuViewBase::ActionableItem::kSigninButton};
 
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_MultipleProfiles,
-    ProfileMenuClickTest_MultipleProfiles,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
-    /*disabled_features=*/{}) {
+PROFILE_MENU_CLICK_TEST(kActionableItems_MultipleProfiles,
+                        ProfileMenuClickTest_MultipleProfiles) {
   // Add two additional profiles.
   Profile* other_profile = CreateAdditionalProfile();
   CreateAdditionalProfile();
@@ -1205,7 +1441,42 @@ PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
 
 // List of actionable items in the correct order as they appear in the menu. If
 // a new button is added to the menu, it should also be added to this list.
-constexpr std::array kActionableItems_WebOnly = {
+constexpr std::array kActionableItems_WebOnly_ReplaceSyncPromosEnabled = {
+    ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
+    ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+    // The first button is added again to finish the cycle and test that
+    // there are no other buttons at the end.
+    ProfileMenuViewBase::ActionableItem::kSigninAccountButton};
+
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_WebOnly_ReplaceSyncPromosEnabled,
+    ProfileMenuClickTest_WebOnly_ReplaceSyncPromosEnabled,
+    {syncer::kReplaceSyncPromosWithSignInPromos},
+    /*disabled_features=*/{}) {
+  // Add an account, not signed in.
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->profile());
+  signin::AccountAvailabilityOptionsBuilder builder;
+  AccountInfo account_info = signin::MakeAccountAvailable(
+      identity_manager,
+      builder.WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build(kTestEmail));
+  signin::SetCookieAccounts(identity_manager, &test_url_loader_factory_,
+                            {{account_info.email, account_info.gaia}});
+  ASSERT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  ASSERT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(), 1u);
+
+  RunTest();
+}
+
+// List of actionable items in the correct order as they appear in the menu. If
+// a new button is added to the menu, it should also be added to this list.
+constexpr std::array kActionableItems_WebOnly_ReplaceSyncPromosDisabled = {
     ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
     ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
     ProfileMenuViewBase::ActionableItem::kEditProfileButton,
@@ -1218,10 +1489,10 @@ constexpr std::array kActionableItems_WebOnly = {
     ProfileMenuViewBase::ActionableItem::kSigninAccountButton};
 
 PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_WebOnly,
-    ProfileMenuClickTest_WebOnly,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
-    /*disabled_features=*/{}) {
+    kActionableItems_WebOnly_ReplaceSyncPromosDisabled,
+    ProfileMenuClickTest_WebOnly_ReplaceSyncPromosDisabled,
+    /*enabled_features=*/{},
+    {syncer::kReplaceSyncPromosWithSignInPromos}) {
   // Add an account, not signed in.
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(browser()->profile());
@@ -1230,45 +1501,12 @@ PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
       identity_manager,
       builder.WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
           .Build(kTestEmail));
+  signin::SetCookieAccounts(identity_manager, &test_url_loader_factory_,
+                            {{account_info.email, account_info.gaia}});
   ASSERT_FALSE(
       identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
   ASSERT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(), 1u);
 
-  RunTest();
-}
-
-// List of actionable items in the correct order as they appear in the menu with
-// Uno enabled. If a new button is added to the menu, it should also be added to
-// this list.
-constexpr std::array kActionableItems_SyncEnabled_UnoEnabled = {
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton,
-    ProfileMenuViewBase::ActionableItem::kCreditCardsButton,
-    ProfileMenuViewBase::ActionableItem::kAddressesButton,
-    ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
-    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
-    ProfileMenuViewBase::ActionableItem::kExitProfileButton,
-    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
-    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
-    // The first button is added again to finish the cycle and test that
-    // there are no other buttons at the end.
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton};
-
-// TODO(crbug.com/341975308): re-enable test.
-#if BUILDFLAG(IS_WIN)
-#define MAYBE_ProfileMenuClickTest_SyncEnabled_UnoEnabled \
-  DISABLED_ProfileMenuClickTest_SyncEnabled_UnoEnabled
-#else
-#define MAYBE_ProfileMenuClickTest_SyncEnabled_UnoEnabled \
-  ProfileMenuClickTest_SyncEnabled_UnoEnabled
-#endif
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_SyncEnabled_UnoEnabled,
-    MAYBE_ProfileMenuClickTest_SyncEnabled_UnoEnabled,
-    /*enabled_features=*/{},
-    /*disabled_features=*/{switches::kImprovedSigninUIOnDesktop}) {
-  EnableSync();
   RunTest();
 }
 
@@ -1286,52 +1524,9 @@ constexpr std::array kActionableItems_SyncEnabled = {
     // there are no other buttons at the end.
     ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton};
 
-// TODO(crbug.com/341975308): re-enable test.
-#if BUILDFLAG(IS_WIN)
-#define MAYBE_ProfileMenuClickTest_SyncEnabled \
-  DISABLED_ProfileMenuClickTest_SyncEnabled
-#else
-#define MAYBE_ProfileMenuClickTest_SyncEnabled ProfileMenuClickTest_SyncEnabled
-#endif
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_SyncEnabled,
-    MAYBE_ProfileMenuClickTest_SyncEnabled,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
-    /*disabled_features=*/{}) {
+PROFILE_MENU_CLICK_TEST(kActionableItems_SyncEnabled,
+                        ProfileMenuClickTest_SyncEnabled) {
   EnableSync();
-  RunTest();
-}
-
-// List of actionable items in the correct order as they appear in the menu with
-// Uno enabled. If a new button is added to the menu, it should also be added
-// to this list.
-constexpr std::array kActionableItems_SyncError_UnoEnabled = {
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton,
-    ProfileMenuViewBase::ActionableItem::kCreditCardsButton,
-    ProfileMenuViewBase::ActionableItem::kAddressesButton,
-    ProfileMenuViewBase::ActionableItem::kSyncErrorButton,
-    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
-    ProfileMenuViewBase::ActionableItem::kExitProfileButton,
-    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
-    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
-    // The first button is added again to finish the cycle and test that
-    // there are no other buttons at the end.
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton};
-
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_SyncError_UnoEnabled,
-    ProfileMenuClickTest_SyncError_UnoEnabled,
-    /*enabled_features=*/{},
-    /*disabled_features=*/{switches::kImprovedSigninUIOnDesktop}) {
-  ASSERT_TRUE(
-      sync_harness()->SignInPrimaryAccount(signin::ConsentLevel::kSync));
-  // Check that the setup was successful.
-  ASSERT_TRUE(
-      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
-  ASSERT_FALSE(sync_service()->IsSyncFeatureEnabled());
-
   RunTest();
 }
 
@@ -1351,58 +1546,20 @@ constexpr std::array kActionableItems_SyncError = {
     // there are no other buttons at the end.
     ProfileMenuViewBase::ActionableItem::kSyncErrorButton};
 
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_SyncError,
-    ProfileMenuClickTest_SyncError,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
-    /*disabled_features=*/{}) {
-  ASSERT_TRUE(
-      sync_harness()->SignInPrimaryAccount(signin::ConsentLevel::kSync));
-  // Check that the setup was successful.
+PROFILE_MENU_CLICK_TEST(kActionableItems_SyncError,
+                        ProfileMenuClickTest_SyncError) {
+  ASSERT_TRUE(sync_harness()->SetupSyncWithCustomSettingsNoWaitForCompletion(
+      /*user_settings_callback=*/base::BindOnce(
+          [](syncer::SyncUserSettings* user_settings) {
+            // Do not invoke SetInitialSyncFeatureSetupComplete(), meaning that
+            // the user didn't confirm the sync settings.
+          })));
+
+  // Check that the setup was successful, but sync the feature is disabled
+  // because SetInitialSyncFeatureSetupComplete() wasn't invoked.
   ASSERT_TRUE(
       identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
   ASSERT_FALSE(sync_service()->IsSyncFeatureEnabled());
-
-  RunTest();
-}
-
-// List of actionable items in the correct order as they appear in the menu with
-// Uno enabled. If a new button is added to the menu, it should also be added
-// to this list.
-constexpr std::array kActionableItems_SyncPaused_UnoEnabled = {
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton,
-    ProfileMenuViewBase::ActionableItem::kCreditCardsButton,
-    ProfileMenuViewBase::ActionableItem::kAddressesButton,
-    ProfileMenuViewBase::ActionableItem::kSyncErrorButton,
-    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-    ProfileMenuViewBase::ActionableItem::kExitProfileButton,
-    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
-    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
-    // The first button is added again to finish the cycle and test that
-    // there are no other buttons at the end.
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton};
-
-// TODO(crbug.com/40822972): flaky on Windows and Mac
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-#define MAYBE_ProfileMenuClickTest_SyncPaused_UnoEnabled \
-  DISABLED_ProfileMenuClickTest_SyncPaused_UnoEnabled
-#else
-#define MAYBE_ProfileMenuClickTest_SyncPaused_UnoEnabled \
-  ProfileMenuClickTest_SyncPaused_UnoEnabled
-#endif
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_SyncPaused_UnoEnabled,
-    MAYBE_ProfileMenuClickTest_SyncPaused_UnoEnabled,
-    /*enabled_features=*/{},
-    /*disabled_features=*/{switches::kImprovedSigninUIOnDesktop}) {
-  EnableSync();
-  sync_harness()->EnterSyncPausedStateForPrimaryAccount();
-  // Check that the setup was successful.
-  ASSERT_TRUE(
-      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
-  ASSERT_EQ(syncer::SyncService::TransportState::PAUSED,
-            sync_service()->GetTransportState());
 
   RunTest();
 }
@@ -1422,18 +1579,8 @@ constexpr std::array kActionableItems_SyncPaused = {
     // there are no other buttons at the end.
     ProfileMenuViewBase::ActionableItem::kSyncErrorButton};
 
-// TODO(crbug.com/40822972): flaky on Windows and Mac
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-#define MAYBE_ProfileMenuClickTest_SyncPaused \
-  DISABLED_ProfileMenuClickTest_SyncPaused
-#else
-#define MAYBE_ProfileMenuClickTest_SyncPaused ProfileMenuClickTest_SyncPaused
-#endif
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_SyncPaused,
-    MAYBE_ProfileMenuClickTest_SyncPaused,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
-    /*disabled_features=*/{}) {
+PROFILE_MENU_CLICK_TEST(kActionableItems_SyncPaused,
+                        ProfileMenuClickTest_SyncPaused) {
   EnableSync();
   sync_harness()->EnterSyncPausedStateForPrimaryAccount();
   // Check that the setup was successful.
@@ -1446,57 +1593,24 @@ PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
 }
 
 // List of actionable items in the correct order as they appear in the menu with
-// Uno enabled. If a new button is added to the menu, it should also be added
-// to this list.
-constexpr std::array kActionableItems_SigninDisallowed_UnoEnabled = {
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton,
-    ProfileMenuViewBase::ActionableItem::kCreditCardsButton,
-    ProfileMenuViewBase::ActionableItem::kAddressesButton,
-    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-    ProfileMenuViewBase::ActionableItem::kExitProfileButton,
-    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
-    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
-    // The first button is added again to finish the cycle and test that
-    // there are no other buttons at the end.
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton};
-
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_SigninDisallowed_UnoEnabled,
-    ProfileMenuClickTest_SigninDisallowed_UnoEnabled,
-    /*enabled_features=*/{},
-    /*disabled_features=*/{switches::kImprovedSigninUIOnDesktop}) {
-  // Check that the setup was successful.
-  ASSERT_FALSE(
-      browser()->profile()->GetPrefs()->GetBoolean(prefs::kSigninAllowed));
-
-  RunTest();
-}
-
-IN_PROC_BROWSER_TEST_P(ProfileMenuClickTest_SigninDisallowed_UnoEnabled,
-                       PRE_ProfileMenuClickTest_SigninDisallowed_UnoEnabled) {
-  browser()->profile()->GetPrefs()->SetBoolean(
-      prefs::kSigninAllowedOnNextStartup, false);
-}
-
-// List of actionable items in the correct order as they appear in the menu with
 // signin disallowed. If a new button is added to the menu, it should also be
 // added to this list.
-constexpr std::array kActionableItems_SigninDisallowed = {
-    ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
-    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-    ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
-    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
-    // The first button is added again to finish the cycle and test that
-    // there are no other buttons at the end.
-    ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton};
+constexpr std::array
+    kActionableItems_SigninDisallowed_ReplaceSyncPromosEnabled = {
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+        ProfileMenuViewBase::ActionableItem::kGoogleServicesSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+        ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+        ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+        // The first button is added again to finish the cycle and test that
+        // there are no other buttons at the end.
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton};
 
 PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_SigninDisallowed,
-    ProfileMenuClickTest_SigninDisallowed,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
+    kActionableItems_SigninDisallowed_ReplaceSyncPromosEnabled,
+    ProfileMenuClickTest_SigninDisallowed_ReplaceSyncPromosEnabled,
+    {syncer::kReplaceSyncPromosWithSignInPromos},
     /*disabled_features=*/{}) {
   // Check that the setup was successful.
   ASSERT_FALSE(
@@ -1505,40 +1619,333 @@ PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
   RunTest();
 }
 
-IN_PROC_BROWSER_TEST_P(ProfileMenuClickTest_SigninDisallowed,
-                       PRE_ProfileMenuClickTest_SigninDisallowed) {
+IN_PROC_BROWSER_TEST_P(
+    ProfileMenuClickTest_SigninDisallowed_ReplaceSyncPromosEnabled,
+    PRE_ProfileMenuClickTest_SigninDisallowed_ReplaceSyncPromosEnabled) {
   browser()->profile()->GetPrefs()->SetBoolean(
       prefs::kSigninAllowedOnNextStartup, false);
 }
 
 // List of actionable items in the correct order as they appear in the menu with
-// Uno enabled. If a new button is added to the menu, it should also be added
-// to this list.
-constexpr std::array kActionableItems_WithUnconsentedPrimaryAccount_UnoEnabled =
-    {ProfileMenuViewBase::ActionableItem::kPasswordsButton,
-     ProfileMenuViewBase::ActionableItem::kCreditCardsButton,
-     ProfileMenuViewBase::ActionableItem::kAddressesButton,
-     ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
-     ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-     ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
-     ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
-     ProfileMenuViewBase::ActionableItem::kExitProfileButton,
-     ProfileMenuViewBase::ActionableItem::kSignoutButton,
-     ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
-     ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-     ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
-     // The first button is added again to finish the cycle and test that
-     // there are no other buttons at the end.
-     ProfileMenuViewBase::ActionableItem::kPasswordsButton};
+// signin disallowed. If a new button is added to the menu, it should also be
+// added to this list.
+constexpr std::array
+    kActionableItems_SigninDisallowed_ReplaceSyncPromosDisabled = {
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+        ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+        ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+        ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+        // The first button is added again to finish the cycle and test that
+        // there are no other buttons at the end.
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton};
 
 PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_WithUnconsentedPrimaryAccount_UnoEnabled,
-    ProfileMenuClickTest_WithUnconsentedPrimaryAccount_UnoEnabled,
+    kActionableItems_SigninDisallowed_ReplaceSyncPromosDisabled,
+    ProfileMenuClickTest_SigninDisallowed_ReplaceSyncPromosDisabled,
     /*enabled_features=*/{},
-    /*disabled_features=*/{switches::kImprovedSigninUIOnDesktop}) {
+    {syncer::kReplaceSyncPromosWithSignInPromos}) {
+  // Check that the setup was successful.
+  ASSERT_FALSE(
+      browser()->profile()->GetPrefs()->GetBoolean(prefs::kSigninAllowed));
+
+  RunTest();
+}
+
+IN_PROC_BROWSER_TEST_P(
+    ProfileMenuClickTest_SigninDisallowed_ReplaceSyncPromosDisabled,
+    PRE_ProfileMenuClickTest_SigninDisallowed_ReplaceSyncPromosDisabled) {
+  browser()->profile()->GetPrefs()->SetBoolean(
+      prefs::kSigninAllowedOnNextStartup, false);
+}
+
+// List of actionable items in the correct order as they appear in the menu when
+// the web account is disallowed by pattern. If a new button is added to the
+// menu, it should also be added to this list.
+constexpr std::array
+    kActionableItems_SigninPatternDisallowed_ReplaceSyncPromosEnabled = {
+        // Non-personalized signin button.
+        ProfileMenuViewBase::ActionableItem::kSigninButton,
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+        ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+        ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+        ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+        // The first button is added again to finish the cycle and test that
+        // there are no other buttons at the end.
+        ProfileMenuViewBase::ActionableItem::kSigninButton};
+
+// In this test, the user has an account on the web, but this account is not
+// allowed to be signed in due to a pattern set by policy.
+// The test checks that a generic non-personalized button is shown in the menu
+// -- as opposed to a personalized "Continue as" button. This is checked by
+// verifying that the first item in the menu is `kSigninButton`, and not
+// `kSigninAccountButton`.
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_SigninPatternDisallowed_ReplaceSyncPromosEnabled,
+    ProfileMenuClickTest_SigninPatternDisallowed_ReplaceSyncPromosEnabled,
+    {syncer::kReplaceSyncPromosWithSignInPromos},
+    /*disabled_features=*/{}) {
+  // Check that the setup was successful.
+  PrefService* local_state = g_browser_process->local_state();
+  constexpr char kAccountNotAllowed[] = "foo@notallowed.com";
+  ASSERT_TRUE(signin::IsUsernameAllowedByPatternFromPrefs(
+      local_state, "foo@signinallowed.com"));
+  ASSERT_FALSE(signin::IsUsernameAllowedByPatternFromPrefs(local_state,
+                                                           kAccountNotAllowed));
+
+  // Add an account, not signed in.
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->profile());
+  signin::AccountAvailabilityOptionsBuilder builder;
+  AccountInfo account_info = signin::MakeAccountAvailable(
+      identity_manager,
+      builder.WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build(kAccountNotAllowed));
+  signin::SetCookieAccounts(identity_manager, &test_url_loader_factory_,
+                            {{account_info.email, account_info.gaia}});
+  ASSERT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  ASSERT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(), 1u);
+
+  RunTest();
+}
+
+IN_PROC_BROWSER_TEST_P(
+    ProfileMenuClickTest_SigninPatternDisallowed_ReplaceSyncPromosEnabled,
+    PRE_ProfileMenuClickTest_SigninPatternDisallowed_ReplaceSyncPromosEnabled) {
+  g_browser_process->local_state()->SetString(
+      prefs::kGoogleServicesUsernamePattern, "*@signinallowed.com");
+}
+
+// List of actionable items in the correct order as they appear in the menu when
+// the web account is disallowed by pattern. If a new button is added to the
+// menu, it should also be added to this list.
+constexpr std::array
+    kActionableItems_SigninPatternDisallowed_ReplaceSyncPromosDisabled = {
+        // Non-personalized signin button.
+        ProfileMenuViewBase::ActionableItem::kSigninButton,
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+        ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+        ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+        ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+        // The first button is added again to finish the cycle and test that
+        // there are no other buttons at the end.
+        ProfileMenuViewBase::ActionableItem::kSigninButton};
+
+// In this test, the user has an account on the web, but this account is not
+// allowed to be signed in due to a pattern set by policy.
+// The test checks that a generic non-personalized button is shown in the menu
+// -- as opposed to a personalized "Continue as" button. This is checked by
+// verifying that the first item in the menu is `kSigninButton`, and not
+// `kSigninAccountButton`.
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_SigninPatternDisallowed_ReplaceSyncPromosDisabled,
+    ProfileMenuClickTest_SigninPatternDisallowed_ReplaceSyncPromosDisabled,
+    /*enabled_features=*/{},
+    {syncer::kReplaceSyncPromosWithSignInPromos}) {
+  // Check that the setup was successful.
+  PrefService* local_state = g_browser_process->local_state();
+  constexpr char kAccountNotAllowed[] = "foo@notallowed.com";
+  ASSERT_TRUE(signin::IsUsernameAllowedByPatternFromPrefs(
+      local_state, "foo@signinallowed.com"));
+  ASSERT_FALSE(signin::IsUsernameAllowedByPatternFromPrefs(local_state,
+                                                           kAccountNotAllowed));
+
+  // Add an account, not signed in.
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->profile());
+  signin::AccountAvailabilityOptionsBuilder builder;
+  AccountInfo account_info = signin::MakeAccountAvailable(
+      identity_manager,
+      builder.WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build(kAccountNotAllowed));
+  signin::SetCookieAccounts(identity_manager, &test_url_loader_factory_,
+                            {{account_info.email, account_info.gaia}});
+  ASSERT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  ASSERT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(), 1u);
+
+  RunTest();
+}
+
+IN_PROC_BROWSER_TEST_P(
+    ProfileMenuClickTest_SigninPatternDisallowed_ReplaceSyncPromosDisabled,
+    PRE_ProfileMenuClickTest_SigninPatternDisallowed_ReplaceSyncPromosDisabled) {
+  g_browser_process->local_state()->SetString(
+      prefs::kGoogleServicesUsernamePattern, "*@signinallowed.com");
+}
+
+// List of actionable items in the correct order as they appear in the menu when
+// the web account is disallowed by pattern, but a secondary account is allowed.
+// If a new button is added to the menu, it should also be added to this list.
+constexpr std::array
+    kActionableItems_SigninPatternDisallowedSecondaryAllowed_ReplaceSyncPromosEnabled =
+        {
+            // Personalized signin button.
+            ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
+            ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+            ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+            ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+            ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+            ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+            // The first button is added again to finish the cycle and test that
+            // there are no other buttons at the end.
+            ProfileMenuViewBase::ActionableItem::kSigninAccountButton};
+
+// This test is similar to the previous one, but the user has a secondary
+// account that is allowed. The first button is now `kSigninAccountButton` which
+// is "Continue as". Clicking the button would sign the user in with the allowed
+// account, but this test does not actually check that.
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_SigninPatternDisallowedSecondaryAllowed_ReplaceSyncPromosEnabled,
+    ProfileMenuClickTest_SigninPatternDisallowedSecondaryAllowed_ReplaceSyncPromosEnabled,
+    /*enabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos},
+    /*disabled_features=*/{}) {
+  // Check that the setup was successful.
+  PrefService* local_state = g_browser_process->local_state();
+  constexpr char kAccountNotAllowed[] = "foo@notallowed.com";
+  constexpr char kAccountAllowed[] = "foo@signinallowed.com";
+  ASSERT_TRUE(signin::IsUsernameAllowedByPatternFromPrefs(local_state,
+                                                          kAccountAllowed));
+  ASSERT_FALSE(signin::IsUsernameAllowedByPatternFromPrefs(local_state,
+                                                           kAccountNotAllowed));
+
+  // Add an account, not signed in.
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->profile());
+  AccountInfo disallowed_account = signin::MakeAccountAvailable(
+      identity_manager,
+      signin::AccountAvailabilityOptionsBuilder()
+          .WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build(kAccountNotAllowed));
+  AccountInfo allowed_account = signin::MakeAccountAvailable(
+      identity_manager,
+      signin::AccountAvailabilityOptionsBuilder()
+          .WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build(kAccountAllowed));
+  signin::SetCookieAccounts(
+      identity_manager, &test_url_loader_factory_,
+      {{disallowed_account.email, disallowed_account.gaia},
+       {allowed_account.email, allowed_account.gaia}});
+  ASSERT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  ASSERT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(), 2u);
+  signin::AccountsInCookieJarInfo cookie_info =
+      identity_manager->GetAccountsInCookieJar();
+  ASSERT_EQ(cookie_info.GetAllAccounts().size(), 2u);
+  // Disallowed account is the first in cookies.
+  ASSERT_EQ(cookie_info.GetAllAccounts()[0].email, kAccountNotAllowed);
+
+  RunTest();
+}
+
+IN_PROC_BROWSER_TEST_P(
+    ProfileMenuClickTest_SigninPatternDisallowedSecondaryAllowed_ReplaceSyncPromosEnabled,
+    PRE_ProfileMenuClickTest_SigninPatternDisallowedSecondaryAllowed_ReplaceSyncPromosEnabled) {
+  g_browser_process->local_state()->SetString(
+      prefs::kGoogleServicesUsernamePattern, "*@signinallowed.com");
+}
+
+// List of actionable items in the correct order as they appear in the menu when
+// the web account is disallowed by pattern, but a secondary account is allowed.
+// If a new button is added to the menu, it should also be added to this list.
+constexpr std::array
+    kActionableItems_SigninPatternDisallowedSecondaryAllowed_ReplaceSyncPromosDisabled =
+        {
+            // Personalized signin button.
+            ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
+            ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+            ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+            ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
+            ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+            ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+            ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+            // The first button is added again to finish the cycle and test that
+            // there are no other buttons at the end.
+            ProfileMenuViewBase::ActionableItem::kSigninAccountButton};
+
+// This test is similar to the previous one, but the user has a secondary
+// account that is allowed. The first button is now `kSigninAccountButton` which
+// is "Continue as". Clicking the button would sign the user in with the allowed
+// account, but this test does not actually check that.
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_SigninPatternDisallowedSecondaryAllowed_ReplaceSyncPromosDisabled,
+    ProfileMenuClickTest_SigninPatternDisallowedSecondaryAllowed_ReplaceSyncPromosDisabled,
+    /*enabled_features=*/{},
+    /*disabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos}) {
+  // Check that the setup was successful.
+  PrefService* local_state = g_browser_process->local_state();
+  constexpr char kAccountNotAllowed[] = "foo@notallowed.com";
+  constexpr char kAccountAllowed[] = "foo@signinallowed.com";
+  ASSERT_TRUE(signin::IsUsernameAllowedByPatternFromPrefs(local_state,
+                                                          kAccountAllowed));
+  ASSERT_FALSE(signin::IsUsernameAllowedByPatternFromPrefs(local_state,
+                                                           kAccountNotAllowed));
+
+  // Add an account, not signed in.
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->profile());
+  AccountInfo disallowed_account = signin::MakeAccountAvailable(
+      identity_manager,
+      signin::AccountAvailabilityOptionsBuilder()
+          .WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build(kAccountNotAllowed));
+  AccountInfo allowed_account = signin::MakeAccountAvailable(
+      identity_manager,
+      signin::AccountAvailabilityOptionsBuilder()
+          .WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build(kAccountAllowed));
+  signin::SetCookieAccounts(
+      identity_manager, &test_url_loader_factory_,
+      {{disallowed_account.email, disallowed_account.gaia},
+       {allowed_account.email, allowed_account.gaia}});
+  ASSERT_FALSE(
+      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  ASSERT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(), 2u);
+  signin::AccountsInCookieJarInfo cookie_info =
+      identity_manager->GetAccountsInCookieJar();
+  ASSERT_EQ(cookie_info.GetAllAccounts().size(), 2u);
+  // Disallowed account is the first in cookies.
+  ASSERT_EQ(cookie_info.GetAllAccounts()[0].email, kAccountNotAllowed);
+
+  RunTest();
+}
+
+IN_PROC_BROWSER_TEST_P(
+    ProfileMenuClickTest_SigninPatternDisallowedSecondaryAllowed_ReplaceSyncPromosDisabled,
+    PRE_ProfileMenuClickTest_SigninPatternDisallowedSecondaryAllowed_ReplaceSyncPromosDisabled) {
+  g_browser_process->local_state()->SetString(
+      prefs::kGoogleServicesUsernamePattern, "*@signinallowed.com");
+}
+
+// List of actionable items in the correct order as they appear in the menu. If
+// a new button is added to the menu, it should also be added to this list.
+constexpr std::array kActionableItems_SignedIn_ReplaceSyncPromosEnabled = {
+    ProfileMenuViewBase::ActionableItem::kHistorySyncButton,
+    ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+    ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
+    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+    ProfileMenuViewBase::ActionableItem::kAccountSettingsButton,
+    ProfileMenuViewBase::ActionableItem::kSignoutButton,
+    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+    // The first button is added again to finish the cycle and test that
+    // there are no other buttons at the end.
+    ProfileMenuViewBase::ActionableItem::kHistorySyncButton};
+
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_SignedIn_ReplaceSyncPromosEnabled,
+    ProfileMenuClickTest_SignedIn_ReplaceSyncPromosEnabled,
+    /*enabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos},
+    /*disabled_features=*/{}) {
   secondary_account_helper::SignInUnconsentedAccount(
       GetProfile(), &test_url_loader_factory_, "user@example.com");
-  UnconsentedPrimaryAccountChecker(identity_manager()).Wait();
+  PrimaryAccountChecker(identity_manager()).Wait();
   // Check that the setup was successful.
   ASSERT_FALSE(
       identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
@@ -1550,28 +1957,29 @@ PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
 
 // List of actionable items in the correct order as they appear in the menu. If
 // a new button is added to the menu, it should also be added to this list.
-constexpr std::array kActionableItems_WithUnconsentedPrimaryAccount = {
-    ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
-    ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
-    ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
-    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-    ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
-    ProfileMenuViewBase::ActionableItem::kSignoutButton,
-    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
-    // The first button is added again to finish the cycle and test that
-    // there are no other buttons at the end.
-    ProfileMenuViewBase::ActionableItem::kSigninAccountButton};
+constexpr std::array
+    kActionableItems_WithUnconsentedPrimaryAccount_ReplaceSyncPromosDisabled = {
+        ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
+        ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+        ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kSignoutButton,
+        ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+        ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+        ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+        // The first button is added again to finish the cycle and test that
+        // there are no other buttons at the end.
+        ProfileMenuViewBase::ActionableItem::kSigninAccountButton};
 
 PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_WithUnconsentedPrimaryAccount,
-    ProfileMenuClickTest_WithUnconsentedPrimaryAccount,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
-    /*disabled_features=*/{}) {
+    kActionableItems_WithUnconsentedPrimaryAccount_ReplaceSyncPromosDisabled,
+    ProfileMenuClickTest_WithUnconsentedPrimaryAccount_ReplaceSyncPromosDisabled,
+    /*enabled_features=*/{},
+    /*disabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos}) {
   secondary_account_helper::SignInUnconsentedAccount(
       GetProfile(), &test_url_loader_factory_, "user@example.com");
-  UnconsentedPrimaryAccountChecker(identity_manager()).Wait();
+  PrimaryAccountChecker(identity_manager()).Wait();
   // Check that the setup was successful.
   ASSERT_FALSE(
       identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
@@ -1581,57 +1989,176 @@ PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
   RunTest();
 }
 
-// List of actionable items in the correct order as they appear in the menu with
-// Uno enabled in signin pending state. If a new button is added to the menu,
-// it should also be added to this list.
-constexpr std::array kActionableItems_WithPendingAccount_UnoEnabled = {
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton,
-    ProfileMenuViewBase::ActionableItem::kCreditCardsButton,
-    ProfileMenuViewBase::ActionableItem::kAddressesButton,
-    ProfileMenuViewBase::ActionableItem::kSigninReauthButton,
-    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-    ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
+// List of actionable items in the correct order as they appear in the menu. If
+// a new button is added to the menu, it should also be added to this list.
+constexpr std::array kActionableItems_WithBatchUploadPromoButton = {
+    ProfileMenuViewBase::ActionableItem::kHistorySyncButton,
+    ProfileMenuViewBase::ActionableItem::kBatchUploadButton,
+    ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
     ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
-    ProfileMenuViewBase::ActionableItem::kExitProfileButton,
+    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+    ProfileMenuViewBase::ActionableItem::kAccountSettingsButton,
     ProfileMenuViewBase::ActionableItem::kSignoutButton,
-    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
     ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
     ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
     // The first button is added again to finish the cycle and test that
     // there are no other buttons at the end.
-    ProfileMenuViewBase::ActionableItem::kPasswordsButton};
+    ProfileMenuViewBase::ActionableItem::kHistorySyncButton};
 
-// TODO(crbug.com/40822972): flaky on Windows and Mac
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-#define MAYBE_ProfileMenuClickTest_WithPendingAccount_UnoEnabled \
-  DISABLED_ProfileMenuClickTest_WithPendingAccount_UnoEnabled
-#else
-#define MAYBE_ProfileMenuClickTest_WithPendingAccount_UnoEnabled \
-  ProfileMenuClickTest_WithPendingAccount_UnoEnabled
-#endif
 PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_WithPendingAccount_UnoEnabled,
-    MAYBE_ProfileMenuClickTest_WithPendingAccount_UnoEnabled,
-    /*enabled_features=*/{},
-    /*disabled_features=*/{switches::kImprovedSigninUIOnDesktop}) {
-  AccountInfo account_info = signin::MakePrimaryAccountAvailable(
-      identity_manager(), "user@example.com", signin::ConsentLevel::kSignin);
-  signin::UpdatePersistentErrorOfRefreshTokenForAccount(
-      identity_manager(), account_info.account_id,
-      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
-          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
-              CREDENTIALS_REJECTED_BY_SERVER));
-  UnconsentedPrimaryAccountChecker(identity_manager()).Wait();
+    kActionableItems_WithBatchUploadPromoButton,
+    ProfileMenuClickTest_WithBatchUploadPromoButton,
+    /*enabled_features=*/
+    std::vector<base::test::FeatureRef>(
+        {syncer::kReplaceSyncPromosWithSignInPromos,
+         switches::kSigninWindows10DepreciationStateBypassForTesting}),
+    /*disabled_features=*/{}) {
+  secondary_account_helper::SignInUnconsentedAccount(
+      GetProfile(), &test_url_loader_factory_, "user@example.com");
+  PrimaryAccountChecker(identity_manager()).Wait();
   // Check that the setup was successful.
-  ASSERT_TRUE(
-      GetProfile()->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
   ASSERT_FALSE(
       identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
   ASSERT_TRUE(
       identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+
+  // Regular local data type.
+  batch_upload_test_helper().SetReturnDescriptions(syncer::PASSWORDS,
+                                                   /*item_count=*/5);
+
+  RunTest();
+}
+
+// List of actionable items in the correct order as they appear in the menu. If
+// a new button is added to the menu, it should also be added to this list.
+constexpr std::array kActionableItems_WithBatchUploadPrimaryPromoButton = {
+    ProfileMenuViewBase::ActionableItem::kBatchUploadAsPrimaryButton,
+    ProfileMenuViewBase::ActionableItem::kBatchUploadButton,
+    ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+    ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
+    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+    ProfileMenuViewBase::ActionableItem::kAccountSettingsButton,
+    ProfileMenuViewBase::ActionableItem::kSignoutButton,
+    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+    // The first button is added again to finish the cycle and test that
+    // there are no other buttons at the end.
+    ProfileMenuViewBase::ActionableItem::kBatchUploadAsPrimaryButton};
+
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_WithBatchUploadPrimaryPromoButton,
+    ProfileMenuClickTest_WithBatchUploadPrimaryPromoButton,
+    /*enabled_features=*/
+    std::vector<base::test::FeatureRef>(
+        {syncer::kReplaceSyncPromosWithSignInPromos,
+         switches::kSigninWindows10DepreciationStateBypassForTesting}),
+    /*disabled_features=*/{}) {
+  secondary_account_helper::SignInUnconsentedAccount(
+      GetProfile(), &test_url_loader_factory_, "user@example.com");
+  PrimaryAccountChecker(identity_manager()).Wait();
+  // Check that the setup was successful.
+  ASSERT_FALSE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
   ASSERT_TRUE(
-      identity_manager()->HasAccountWithRefreshTokenInPersistentErrorState(
-          account_info.account_id));
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+
+  signin_util::EnableHistorySync(sync_service());
+  batch_upload_test_helper().SetReturnDescriptions(syncer::PASSWORDS,
+                                                   /*item_count=*/5);
+
+  RunTest();
+}
+
+// List of actionable items in the correct order as they appear in the menu. If
+// a new button is added to the menu, it should also be added to this list.
+constexpr std::array
+    kActionableItems_WithBatchUploadWindows10DepreciationPrimaryPromoButton = {
+        ProfileMenuViewBase::ActionableItem::
+            kBatchUploadWindows10DepreciationAsPrimaryButton,
+        ProfileMenuViewBase::ActionableItem::kBatchUploadButton,
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
+        ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+        ProfileMenuViewBase::ActionableItem::kAccountSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kSignoutButton,
+        ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+        ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+        ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+        // The first button is added again to finish the cycle and test that
+        // there are no other buttons at the end.
+        ProfileMenuViewBase::ActionableItem::
+            kBatchUploadWindows10DepreciationAsPrimaryButton};
+
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_WithBatchUploadWindows10DepreciationPrimaryPromoButton,
+    ProfileMenuClickTest_WithBatchUploadWindows10DepreciationPrimaryPromoButton,
+    /*enabled_features=*/
+    std::vector<base::test::FeatureRef>(
+        {syncer::kReplaceSyncPromosWithSignInPromos,
+         switches::kSigninWindows10DepreciationStateForTesting}),
+    /*disabled_features=*/{}) {
+  secondary_account_helper::SignInUnconsentedAccount(
+      GetProfile(), &test_url_loader_factory_, "user@example.com");
+  PrimaryAccountChecker(identity_manager()).Wait();
+  // Check that the setup was successful.
+  ASSERT_FALSE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
+  ASSERT_TRUE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+
+  // Any (local/account storage) valid data type.
+  batch_upload_test_helper().SetReturnDescriptions(syncer::PASSWORDS,
+                                                   /*item_count=*/5);
+
+  RunTest();
+}
+
+// List of actionable items in the correct order as they appear in the menu. If
+// a new button is added to the menu, it should also be added to this list.
+constexpr std::array
+    kActionableItems_WithBatchUploadBookmarksPrimaryPromoButton = {
+        ProfileMenuViewBase::ActionableItem::
+            kBatchUploadWithBookmarksAsPrimaryButton,
+        ProfileMenuViewBase::ActionableItem::kBatchUploadButton,
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
+        ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+        ProfileMenuViewBase::ActionableItem::kAccountSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kSignoutButton,
+        ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+        ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+        ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+        // The first button is added again to finish the cycle and test that
+        // there are no other buttons at the end.
+        ProfileMenuViewBase::ActionableItem::
+            kBatchUploadWithBookmarksAsPrimaryButton};
+
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_WithBatchUploadBookmarksPrimaryPromoButton,
+    ProfileMenuClickTest_WithBatchUploadBookmarksPrimaryPromoButton,
+    /*enabled_features=*/
+    std::vector<base::test::FeatureRef>(
+        {syncer::kReplaceSyncPromosWithSignInPromos,
+         switches::kSigninWindows10DepreciationStateBypassForTesting}),
+    /*disabled_features=*/{}) {
+  AccountInfo primary_account =
+      secondary_account_helper::SignInUnconsentedAccount(
+          GetProfile(), &test_url_loader_factory_, "user@example.com");
+  PrimaryAccountChecker(identity_manager()).Wait();
+  // Check that the setup was successful.
+  ASSERT_FALSE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
+  ASSERT_TRUE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+
+  // Bookmarks with previously syncing account creates a different type of promo
+  // to be shown.
+  browser()->profile()->GetPrefs()->SetString(
+      prefs::kGoogleServicesLastSyncingGaiaId, primary_account.gaia.ToString());
+  batch_upload_test_helper().SetReturnDescriptions(syncer::BOOKMARKS,
+                                                   /*item_count=*/5);
 
   RunTest();
 }
@@ -1639,32 +2166,25 @@ PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
 // List of actionable items in the correct order as they appear in the menu in
 // signin pending state. If a new button is added to the menu, it should also be
 // added to this list.
-constexpr std::array kActionableItems_WithPendingAccount = {
-    ProfileMenuViewBase::ActionableItem::kSigninReauthButton,
-    ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
-    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
-    ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
-    ProfileMenuViewBase::ActionableItem::kSignoutButton,
-    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
-    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
-    // The first button is added again to finish the cycle and test that
-    // there are no other buttons at the end.
-    ProfileMenuViewBase::ActionableItem::kSigninReauthButton};
+constexpr std::array
+    kActionableItems_WithPendingAccount_ReplaceSyncPromosEnabled = {
+        ProfileMenuViewBase::ActionableItem::kSigninReauthButton,
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+        ProfileMenuViewBase::ActionableItem::kAccountSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kSignoutButton,
+        ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+        ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+        ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+        // The first button is added again to finish the cycle and test that
+        // there are no other buttons at the end.
+        ProfileMenuViewBase::ActionableItem::kSigninReauthButton};
 
-// TODO(crbug.com/40822972): flaky on Windows and Mac
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-#define MAYBE_ProfileMenuClickTest_WithPendingAccount \
-  DISABLED_ProfileMenuClickTest_WithPendingAccount
-#else
-#define MAYBE_ProfileMenuClickTest_WithPendingAccount \
-  ProfileMenuClickTest_WithPendingAccount
-#endif
 PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_WithPendingAccount,
-    MAYBE_ProfileMenuClickTest_WithPendingAccount,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
-    /*disabled_features=*/{}) {
+    kActionableItems_WithPendingAccount_ReplaceSyncPromosEnabled,
+    ProfileMenuClickTest_WithPendingAccount_ReplaceSyncPromosEnabled,
+    {syncer::kReplaceSyncPromosWithSignInPromos},
+    {}) {
   AccountInfo account_info = signin::MakePrimaryAccountAvailable(
       identity_manager(), "user@example.com", signin::ConsentLevel::kSignin);
   signin::UpdatePersistentErrorOfRefreshTokenForAccount(
@@ -1672,10 +2192,8 @@ PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
       GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
           GoogleServiceAuthError::InvalidGaiaCredentialsReason::
               CREDENTIALS_REJECTED_BY_SERVER));
-  UnconsentedPrimaryAccountChecker(identity_manager()).Wait();
+  PrimaryAccountChecker(identity_manager()).Wait();
   // Check that the setup was successful.
-  ASSERT_TRUE(
-      GetProfile()->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
   ASSERT_FALSE(
       identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
   ASSERT_TRUE(
@@ -1688,31 +2206,115 @@ PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
 }
 
 constexpr std::array
-    kActionableItems_GuestProfileButtonNotAvailable_SignedInSupervised = {
-        ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
+    kActionableItems_WithPendingAccount_ReplaceSyncPromosDisabled = {
+        ProfileMenuViewBase::ActionableItem::kSigninReauthButton,
         ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
-        ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
         ProfileMenuViewBase::ActionableItem::kEditProfileButton,
         ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
         ProfileMenuViewBase::ActionableItem::kSignoutButton,
         ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
-        // The kGuestProfileButton entry is not present.
+        ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
         ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
         // The first button is added again to finish the cycle and test that
         // there are no other buttons at the end.
-        ProfileMenuViewBase::ActionableItem::kSigninAccountButton};
+        ProfileMenuViewBase::ActionableItem::kSigninReauthButton};
 
 PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_GuestProfileButtonNotAvailable_SignedInSupervised,
-    ProfileMenuClickTest_GuestProfileButtonNotAvailable_SignedInSupervised,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
+    kActionableItems_WithPendingAccount_ReplaceSyncPromosDisabled,
+    ProfileMenuClickTest_WithPendingAccount_ReplaceSyncPromosDisabled,
+    {},
+    {syncer::kReplaceSyncPromosWithSignInPromos}) {
+  AccountInfo account_info = signin::MakePrimaryAccountAvailable(
+      identity_manager(), "user@example.com", signin::ConsentLevel::kSignin);
+  signin::UpdatePersistentErrorOfRefreshTokenForAccount(
+      identity_manager(), account_info.account_id,
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER));
+  PrimaryAccountChecker(identity_manager()).Wait();
+  ASSERT_FALSE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
+  ASSERT_TRUE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+  ASSERT_TRUE(
+      identity_manager()->HasAccountWithRefreshTokenInPersistentErrorState(
+          account_info.account_id));
+
+  RunTest();
+}
+
+constexpr std::array
+    kActionableItems_GuestProfileButtonNotAvailable_SignedInSupervised_ReplaceSyncPromosEnabled =
+        {
+            ProfileMenuViewBase::ActionableItem::kProfileManagementLabel,
+            ProfileMenuViewBase::ActionableItem::kHistorySyncButton,
+            ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+            ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
+            ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+            ProfileMenuViewBase::ActionableItem::kAccountSettingsButton,
+            ProfileMenuViewBase::ActionableItem::kSignoutButton,
+            ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+            // The kGuestProfileButton entry is not present.
+            ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+            // The first button is added again to finish the cycle and test that
+            // there are no other buttons at the end.
+            ProfileMenuViewBase::ActionableItem::kProfileManagementLabel,
+};
+
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_GuestProfileButtonNotAvailable_SignedInSupervised_ReplaceSyncPromosEnabled,
+    ProfileMenuClickTest_GuestProfileButtonNotAvailable_SignedInSupervised_ReplaceSyncPromosEnabled,
+    /*enabled_features=*/
+    std::vector<base::test::FeatureRef>(
+        {features::kEnterpriseProfileBadgingForMenu,
+         syncer::kReplaceSyncPromosWithSignInPromos}),
     /*disabled_features=*/{}) {
   AccountInfo account_info = signin::MakePrimaryAccountAvailable(
       identity_manager(), "child@gmail.com", signin::ConsentLevel::kSignin);
   supervised_user::UpdateSupervisionStatusForAccount(
       account_info, identity_manager(),
       /*is_subject_to_parental_controls=*/true);
-  UnconsentedPrimaryAccountChecker(identity_manager()).Wait();
+  PrimaryAccountChecker(identity_manager()).Wait();
+
+  // Check setup.
+  ASSERT_EQ(account_info.account_id, identity_manager()->GetPrimaryAccountId(
+                                         signin::ConsentLevel::kSignin));
+  ASSERT_FALSE(profiles::IsGuestModeEnabled(*GetProfile()));
+
+  RunTest();
+}
+
+constexpr std::array
+    kActionableItems_GuestProfileButtonNotAvailable_SignedInSupervised_ReplaceSyncPromosDisabled =
+        {
+            ProfileMenuViewBase::ActionableItem::kProfileManagementLabel,
+            ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
+            ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+            ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
+            ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+            ProfileMenuViewBase::ActionableItem::kSyncSettingsButton,
+            ProfileMenuViewBase::ActionableItem::kSignoutButton,
+            ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+            // The kGuestProfileButton entry is not present.
+            ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+            // The first button is added again to finish the cycle and test that
+            // there are no other buttons at the end.
+            ProfileMenuViewBase::ActionableItem::kProfileManagementLabel,
+};
+
+PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
+    kActionableItems_GuestProfileButtonNotAvailable_SignedInSupervised_ReplaceSyncPromosDisabled,
+    ProfileMenuClickTest_GuestProfileButtonNotAvailable_SignedInSupervised_ReplaceSyncPromosDisabled,
+    /*enabled_features=*/
+    std::vector<base::test::FeatureRef>(
+        {features::kEnterpriseProfileBadgingForMenu}),
+    /*disabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos}) {
+  AccountInfo account_info = signin::MakePrimaryAccountAvailable(
+      identity_manager(), "child@gmail.com", signin::ConsentLevel::kSignin);
+  supervised_user::UpdateSupervisionStatusForAccount(
+      account_info, identity_manager(),
+      /*is_subject_to_parental_controls=*/true);
+  PrimaryAccountChecker(identity_manager()).Wait();
 
   // Check setup.
   ASSERT_EQ(account_info.account_id, identity_manager()->GetPrimaryAccountId(
@@ -1750,22 +2352,125 @@ constexpr std::array kActionableItems_GuestProfile = {
     // this array triggers the same action as the first one.
     ProfileMenuViewBase::ActionableItem::kExitProfileButton};
 
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_GuestProfile,
-    ProfileMenuClickTest_GuestProfile_UnoEnabled,
-    /*enabled_features=*/{},
-    /*disabled_features=*/{switches::kImprovedSigninUIOnDesktop}) {
+PROFILE_MENU_CLICK_TEST(kActionableItems_GuestProfile,
+                        ProfileMenuClickTest_GuestProfile) {
   SetTargetBrowser(CreateGuestBrowser());
 
   RunTest();
 }
 
-PROFILE_MENU_CLICK_WITH_FEATURE_TEST(
-    kActionableItems_GuestProfile,
-    ProfileMenuClickTest_GuestProfile,
-    /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
+class MockPasskeyUnlockManager : public webauthn::PasskeyUnlockManager {
+ public:
+  MOCK_METHOD(bool, ShouldDisplayErrorUi, (), (const, override));
+};
+
+class ProfileMenuClickTestWithPasskeyError : public ProfileMenuClickTest {
+ public:
+  void SetUpInProcessBrowserTestFixture() override {
+    ProfileMenuClickTest::SetUpInProcessBrowserTestFixture();
+    create_services_subscription_ =
+        BrowserContextDependencyManager::GetInstance()
+            ->RegisterCreateServicesCallbackForTesting(
+                base::BindRepeating(&ProfileMenuClickTestWithPasskeyError::
+                                        OnWillCreateBrowserContextServices,
+                                    base::Unretained(this)));
+  }
+
+ private:
+  void OnWillCreateBrowserContextServices(content::BrowserContext* context) {
+    webauthn::PasskeyUnlockManagerFactory::GetInstance()->SetTestingFactory(
+        context, base::BindRepeating([](content::BrowserContext* context)
+                                         -> std::unique_ptr<KeyedService> {
+          auto passkey_unlock_manager =
+              std::make_unique<MockPasskeyUnlockManager>();
+          ON_CALL(*passkey_unlock_manager, ShouldDisplayErrorUi())
+              .WillByDefault(testing::Return(true));
+          return passkey_unlock_manager;
+        }));
+  }
+
+  base::CallbackListSubscription create_services_subscription_;
+};
+
+// List of actionable items in the correct order as they appear in the menu with
+// Passkey unlock error. If a new button is added to the menu, it should also be
+// added to this list.
+constexpr std::array kActionableItems_PasskeyUnlockError = {
+    ProfileMenuViewBase::ActionableItem::kPasskeyUnlockButton,
+    ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+    ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
+    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+    ProfileMenuViewBase::ActionableItem::kAccountSettingsButton,
+    ProfileMenuViewBase::ActionableItem::kSignoutButton,
+    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+    // The first button is added again to finish the cycle and test that
+    // there are no other buttons at the end.
+    ProfileMenuViewBase::ActionableItem::kPasskeyUnlockButton};
+
+PROFILE_MENU_CLICK_TEST_WITH_FEATURE_STATES_F(
+    ProfileMenuClickTestWithPasskeyError,
+    kActionableItems_PasskeyUnlockError,
+    ProfileMenuClickTest_PasskeyUnlockError,
+    /*enabled_features=*/
+    std::vector<base::test::FeatureRef>(
+        {device::kPasskeyUnlockErrorUi, device::kPasskeyUnlockManager,
+         device::kWebAuthnOpportunisticRetrieval,
+         // Enabling the feature `ReplaceSyncPromosWithSignInPromos` because it
+         // will be fully rolled-out it soon.
+         syncer::kReplaceSyncPromosWithSignInPromos}),
     /*disabled_features=*/{}) {
-  SetTargetBrowser(CreateGuestBrowser());
+  // For ensuring that the Passkey unlock card will be displayed we need to
+  // ensure that we are in signed-in state, and that the sync history is
+  // enabled.
+  signin::MakePrimaryAccountAvailable(identity_manager(), "user@example.com",
+                                      signin::ConsentLevel::kSignin);
+  signin_util::EnableHistorySync(sync_service());
+  RunTest();
+}
+
+// List of actionable items in the correct order as they appear in the menu with
+// Passkey unlock error. If a new button is added to the menu, it should also be
+// added to this list.
+constexpr std::array
+    kActionableItems_PasskeyUnlockError_WhenUnconsentedAccountSignedIn = {
+        ProfileMenuViewBase::ActionableItem::kPasskeyUnlockButton,
+        ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kManageGoogleAccountButton,
+        ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+        ProfileMenuViewBase::ActionableItem::kAccountSettingsButton,
+        ProfileMenuViewBase::ActionableItem::kSignoutButton,
+        ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+        ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+        ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+        // The first button is added again to finish the cycle and test that
+        // there are no other buttons at the end.
+        ProfileMenuViewBase::ActionableItem::kPasskeyUnlockButton};
+
+PROFILE_MENU_CLICK_TEST_WITH_FEATURE_STATES_F(
+    ProfileMenuClickTestWithPasskeyError,
+    kActionableItems_PasskeyUnlockError_WhenUnconsentedAccountSignedIn,
+    ProfileMenuClickTest_PasskeyUnlockError_WhenUnconsentedAccountSignedIn,
+    /*enabled_features=*/
+    std::vector<base::test::FeatureRef>(
+        {device::kPasskeyUnlockErrorUi, device::kPasskeyUnlockManager,
+         device::kWebAuthnOpportunisticRetrieval,
+         // Enabling the feature `ReplaceSyncPromosWithSignInPromos` because it
+         // will be fully rolled-out it soon.
+         syncer::kReplaceSyncPromosWithSignInPromos}),
+    /*disabled_features=*/{}) {
+  // Ensuring that we are in the state when sync-the-transport is enabled but
+  // sync-the-feature is not enabled. In this case we can already display a
+  // passkey promo.
+  secondary_account_helper::SignInUnconsentedAccount(
+      GetProfile(), &test_url_loader_factory_, "user@example.com");
+  PrimaryAccountChecker(identity_manager()).Wait();
+  // Check that the setup was successful.
+  ASSERT_FALSE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
+  ASSERT_TRUE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 
   RunTest();
 }
@@ -1848,6 +2553,223 @@ PROFILE_MENU_CLICK_TEST_F(ProfileMenuClickTestWebApp,
   RunTest();
 }
 #endif
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+class ProfileMenuHatsSurveyTest : public ProfileMenuViewTestBase,
+                                  public InProcessBrowserTest {
+ public:
+  ProfileMenuHatsSurveyTest() {
+    feature_list_.InitWithFeaturesAndParameters(
+        /*enabled_features=*/
+        {{switches::kChromeIdentitySurveySwitchProfileFromProfileMenu, {}},
+         {switches::kChromeIdentitySurveyProfileMenuDismissed, {}},
+         {switches::kChromeIdentitySurveyLaunchWithDelay,
+          {{switches::kChromeIdentitySurveyLaunchWithDelayDuration.name,
+            base::NumberToString(kLaunchDelayDuration.InMilliseconds()) +
+                "ms"}}}},
+        /*disabled_features=*/{});
+  }
+
+  static constexpr base::TimeDelta kLaunchDelayDuration =
+      base::Milliseconds(5000);
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// List of actionable items in the correct order as they appear in the menu. If
+// a new button is added to the menu, it should also be added to this list.
+// This list is NOT for setting up a click test, and rather for anchoring the
+// "Other Profile" item for selection.
+constexpr std::array kActionableItems_WithAnotherProfile = {
+    ProfileMenuViewBase::ActionableItem::kSigninButton,
+    ProfileMenuViewBase::ActionableItem::kAutofillSettingsButton,
+    ProfileMenuViewBase::ActionableItem::kEditProfileButton,
+    ProfileMenuViewBase::ActionableItem::kOtherProfileButton,
+    ProfileMenuViewBase::ActionableItem::kAddNewProfileButton,
+    ProfileMenuViewBase::ActionableItem::kGuestProfileButton,
+    ProfileMenuViewBase::ActionableItem::kManageProfilesButton,
+    // The first button is added again to finish the cycle and test that
+    // there are no other buttons at the end.
+    ProfileMenuViewBase::ActionableItem::kSigninButton};
+
+// Tests that the HaTS service will attempt to launch a survey when users
+// switch profile from the profile menu.
+IN_PROC_BROWSER_TEST_F(ProfileMenuHatsSurveyTest,
+                       SurveyLaunchedOnSwitchingProfile) {
+  // Setup a new profile and its mock HatsService.
+  Profile* other_profile = CreateAdditionalProfile();
+  MockHatsService* other_profile_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          other_profile, base::BindRepeating(&BuildMockHatsService)));
+  Browser::Create(Browser::CreateParams(other_profile, /*user_gesture=*/true));
+
+  // The survey should be launched for the other profile after switching.
+  EXPECT_CALL(
+      *other_profile_hats_service,
+      LaunchDelayedSurvey(
+          kHatsSurveyTriggerIdentitySwitchProfileFromProfileMenu,
+          kLaunchDelayDuration.InMilliseconds(), _,
+          UnorderedElementsAre(
+              Pair("Channel", _),
+              Pair("Chrome Version", version_info::GetVersion().GetString()),
+              Pair("Number of Chrome Profiles", "2"),
+              Pair("Number of Google Accounts", "0"),
+              Pair("Sign-in Status", "Signed Out"))));
+
+  // Open the profile menu and select the other profile.
+  SetTargetBrowser(browser());
+  OpenProfileMenu();
+  ASSERT_TRUE(profile_menu_view());
+  static_cast<ProfileMenuView*>(profile_menu_view())
+      ->set_skip_window_active_check_for_testing(true);
+  for (const auto& item : kActionableItems_WithAnotherProfile) {
+    profile_menu_view()->GetFocusManager()->AdvanceFocus(/*reverse=*/false);
+    if (item == ProfileMenuViewBase::ActionableItem::kOtherProfileButton) {
+      break;
+    }
+  }
+  views::View* focused_item =
+      profile_menu_view()->GetFocusManager()->GetFocusedView();
+  ASSERT_TRUE(focused_item);
+  Click(focused_item);
+  base::RunLoop().RunUntilIdle();
+}
+
+// Tests that the HaTS service will attempt to launch a survey when users
+// dismiss the profile menu without clicking any buttons.
+IN_PROC_BROWSER_TEST_F(ProfileMenuHatsSurveyTest,
+                       SurveyLaunchedOnProfileMenuDismissed) {
+  MockHatsService* hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          GetProfile(), base::BindRepeating(&BuildMockHatsService)));
+
+  EXPECT_CALL(
+      *hats_service,
+      LaunchDelayedSurvey(
+          kHatsSurveyTriggerIdentityProfileMenuDismissed,
+          kLaunchDelayDuration.InMilliseconds(), _,
+          UnorderedElementsAre(
+              Pair("Channel", _),
+              Pair("Chrome Version", version_info::GetVersion().GetString()),
+              Pair("Number of Chrome Profiles", "1"),
+              Pair("Number of Google Accounts", "0"),
+              Pair("Sign-in Status", "Signed Out"))));
+
+  // Open the profile menu.
+  SetTargetBrowser(browser());
+  OpenProfileMenu();
+  ASSERT_TRUE(profile_menu_view());
+  static_cast<ProfileMenuView*>(profile_menu_view())
+      ->set_skip_window_active_check_for_testing(true);
+
+  // Dismiss the profile menu.
+  profile_menu_view()->GetWidget()->Close();
+  base::RunLoop().RunUntilIdle();
+  auto* coordinator = browser()->GetFeatures().profile_menu_coordinator();
+  EXPECT_FALSE(coordinator->IsShowing());
+}
+
+// Tests that when the number of profiles or accounts is larger than 5, the
+// data sent to the HaTS service is bucketed to "5+" for privacy.
+IN_PROC_BROWSER_TEST_F(ProfileMenuHatsSurveyTest, SurveyProductDataBucketed) {
+  // Create 5 extra profiles.
+  CreateAdditionalProfile();
+  CreateAdditionalProfile();
+  CreateAdditionalProfile();
+  CreateAdditionalProfile();
+  CreateAdditionalProfile();
+
+  // Add 6 accounts to the current profile.
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(browser()->profile());
+  signin::MakePrimaryAccountAvailable(identity_manager, kTestEmail,
+                                      signin::ConsentLevel::kSignin);
+  signin::MakeAccountAvailable(identity_manager, "test1@example.com");
+  signin::MakeAccountAvailable(identity_manager, "test2@example.com");
+  signin::MakeAccountAvailable(identity_manager, "test3@example.com");
+  signin::MakeAccountAvailable(identity_manager, "test4@example.com");
+  signin::MakeAccountAvailable(identity_manager, "test5@example.com");
+
+  MockHatsService* hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          GetProfile(), base::BindRepeating(&BuildMockHatsService)));
+
+  EXPECT_CALL(
+      *hats_service,
+      LaunchDelayedSurvey(
+          kHatsSurveyTriggerIdentityProfileMenuDismissed,
+          kLaunchDelayDuration.InMilliseconds(), _,
+          UnorderedElementsAre(
+              Pair("Channel", _),
+              Pair("Chrome Version", version_info::GetVersion().GetString()),
+              Pair("Number of Chrome Profiles", "5+"),
+              Pair("Number of Google Accounts", "5+"),
+              Pair("Sign-in Status", "Signed In"))));
+
+  // Open the profile menu.
+  SetTargetBrowser(browser());
+  OpenProfileMenu();
+  ASSERT_TRUE(profile_menu_view());
+  static_cast<ProfileMenuView*>(profile_menu_view())
+      ->set_skip_window_active_check_for_testing(true);
+
+  // Dismiss the profile menu.
+  profile_menu_view()->GetWidget()->Close();
+  base::RunLoop().RunUntilIdle();
+  auto* coordinator = browser()->GetFeatures().profile_menu_coordinator();
+  EXPECT_FALSE(coordinator->IsShowing());
+}
+
+// Tests that the HaTS service will NOT attempt to launch a survey when a user
+// clicks an actionable item within the profile menu, causing it to close.
+IN_PROC_BROWSER_TEST_F(ProfileMenuHatsSurveyTest,
+                       SurveyNotLaunchedOnActionableItemClick) {
+  MockHatsService* hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          GetProfile(), base::BindRepeating(&BuildMockHatsService)));
+
+  // Set up another profile.
+  Profile* other_profile = CreateAdditionalProfile();
+  Browser::Create(Browser::CreateParams(other_profile, /*user_gesture=*/true));
+
+  // Attempt to select every actionable item in the menu.
+  for (const auto& selected_item : kActionableItems_WithAnotherProfile) {
+    EXPECT_CALL(*hats_service,
+                LaunchDelayedSurvey(
+                    kHatsSurveyTriggerIdentityProfileMenuDismissed, _, _, _))
+        .Times(0);
+
+    SetTargetBrowser(browser());
+
+    // Open the profile menu.
+    OpenProfileMenu();
+    ASSERT_TRUE(profile_menu_view());
+    static_cast<ProfileMenuView*>(profile_menu_view())
+        ->set_skip_window_active_check_for_testing(true);
+    profile_menu_view()->set_perform_menu_actions_for_testing(false);
+
+    // Click on the selected item.
+    for (const auto& item : kActionableItems_WithAnotherProfile) {
+      profile_menu_view()->GetFocusManager()->AdvanceFocus(/*reverse=*/false);
+      if (item == selected_item) {
+        break;
+      }
+    }
+    views::View* focused_item =
+        profile_menu_view()->GetFocusManager()->GetFocusedView();
+    ASSERT_TRUE(focused_item);
+    Click(focused_item);
+
+    // Make sure that the profile menu is closed.
+    profile_menu_view()->GetWidget()->Close();
+    base::RunLoop().RunUntilIdle();
+    auto* coordinator = browser()->GetFeatures().profile_menu_coordinator();
+    EXPECT_FALSE(coordinator->IsShowing());
+  }
+}
+
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 #if !BUILDFLAG(IS_CHROMEOS)
 class ProfileMenuViewWebAppTest : public ProfileMenuViewTestBase,
@@ -1978,3 +2900,173 @@ IN_PROC_BROWSER_TEST_F(ProfileMenuViewWebAppTest, ProfileMenuVisibility) {
   EXPECT_TRUE(toolbar_profile2->GetAvatarToolbarButton()->GetVisible());
 }
 #endif  // BUILDFLAG(IS_MAC)
+
+class ProfileMenuSigninAccessPointTest : public SigninBrowserTestBase {
+ public:
+  // SigninBrowserTestBase:
+  void SetUpOnMainThread() override {
+    SigninBrowserTestBase::SetUpOnMainThread();
+    // Add a signed in account.
+    signin::IdentityManager* identity_manager =
+        IdentityManagerFactory::GetForProfile(browser()->profile());
+    account_info_ = identity_test_env()->MakeAccountAvailable(
+        kTestEmail,
+        {.primary_account_consent_level = signin::ConsentLevel::kSignin,
+         .set_cookie = true});
+    ASSERT_TRUE(
+        identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+    ASSERT_EQ(identity_manager->GetAccountsWithRefreshTokens().size(), 1u);
+  }
+
+ protected:
+  ProfileMenuSigninAccessPointTest()
+      : delegate_auto_reset_(signin_ui_util::SetSigninUiDelegateForTesting(
+            &mock_signin_ui_delegate_)) {}
+
+  void OpenProfileMenuFromCoordinator(bool from_avatar_promo = false) {
+    auto* coordinator = browser()->GetFeatures().profile_menu_coordinator();
+    ASSERT_TRUE(coordinator);
+    coordinator->Show(/*is_source_accelerator=*/false, from_avatar_promo);
+    ASSERT_TRUE(base::test::RunUntil(
+        [coordinator]() { return coordinator->IsShowing(); }));
+    ASSERT_NO_FATAL_FAILURE(
+        WaitForMenuToBeActive(coordinator->GetProfileMenuViewBaseForTesting()));
+  }
+
+  void ClickSyncButton() {
+    auto* coordinator = browser()->GetFeatures().profile_menu_coordinator();
+    ASSERT_TRUE(coordinator);
+    ProfileMenuViewBase* profile_menu_view =
+        coordinator->GetProfileMenuViewBaseForTesting();
+    ASSERT_TRUE(profile_menu_view);
+    profile_menu_view->GetFocusManager()->ClearFocus();
+    profile_menu_view->GetFocusManager()->AdvanceFocus(/*reverse=*/false);
+    views::View* focused_view =
+        profile_menu_view->GetFocusManager()->GetFocusedView();
+    ASSERT_TRUE(focused_view);
+    Click(focused_view);
+  }
+
+  CoreAccountInfo account_info_;
+
+  StrictMock<MockSigninUiDelegate> mock_signin_ui_delegate_;
+
+ private:
+  base::AutoReset<signin_ui_util::SigninUiDelegate*> delegate_auto_reset_;
+};
+
+IN_PROC_BROWSER_TEST_F(ProfileMenuSigninAccessPointTest,
+                       DefaultSigninAccessPoint) {
+  base::HistogramTester histogram_tester;
+  const signin_metrics::AccessPoint default_access_point =
+      signin_metrics::AccessPoint::kAvatarBubbleSignIn;
+  ASSERT_NO_FATAL_FAILURE(OpenProfileMenuFromCoordinator());
+  // `Signin.SignIn.Offered` should NOT be recorded if the sign-in is not
+  // directly offered from the profile menu.
+  histogram_tester.ExpectUniqueSample("Signin.SignIn.Offered",
+                                      default_access_point,
+                                      /*expected_bucket_count=*/0);
+  if (base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    // `Signin.SyncOptIn.Offered` should be not recorded if
+    // `syncer::kReplaceSyncPromosWithSignInPromos` is enabled. Instead,
+    // `Signin.HistorySyncOptIn.Offered` should be.
+    histogram_tester.ExpectTotalCount("Signin.SyncOptIn.Offered",
+                                      /*expected_count=*/0);
+    histogram_tester.ExpectUniqueSample("Signin.HistorySyncOptIn.Offered",
+                                        default_access_point,
+                                        /*expected_bucket_count=*/1);
+
+    EXPECT_CALL(
+        mock_signin_ui_delegate_,
+        ShowHistorySyncOptinUI(browser()->profile(), account_info_.account_id,
+                               default_access_point));
+    ASSERT_NO_FATAL_FAILURE(ClickSyncButton());
+    histogram_tester.ExpectUniqueSample(
+        "Profile.Menu.ClickedActionableItem",
+        ProfileMenuViewBase::ActionableItem::kHistorySyncButton,
+        /*expected_bucket_count=*/1);
+  } else {
+    // `Signin.SyncOptIn.Offered` should be recorded if the sync opt-in is
+    // offered from the profile menu. `Signin.HistorySyncOptIn.Offered` should
+    // not be recorded.
+    histogram_tester.ExpectUniqueSample("Signin.SyncOptIn.Offered",
+                                        default_access_point,
+                                        /*expected_bucket_count=*/1);
+    histogram_tester.ExpectTotalCount("Signin.HistorySyncOptIn.Offered",
+                                      /*expected_count=*/0);
+
+    EXPECT_CALL(
+        mock_signin_ui_delegate_,
+        ShowTurnSyncOnUI(browser()->profile(), default_access_point,
+                         signin_metrics::PromoAction::PROMO_ACTION_WITH_DEFAULT,
+                         account_info_.account_id,
+                         TurnSyncOnHelper::SigninAbortedMode::KEEP_ACCOUNT,
+                         /*is_sync_promo=*/false,
+                         /*user_already_signed_in=*/true));
+    ASSERT_NO_FATAL_FAILURE(ClickSyncButton());
+    histogram_tester.ExpectUniqueSample(
+        "Profile.Menu.ClickedActionableItem",
+        ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
+        /*expected_bucket_count=*/1);
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(ProfileMenuSigninAccessPointTest,
+                       SigninAccessPointFromAvatarPromo) {
+  base::HistogramTester histogram_tester;
+  const signin_metrics::AccessPoint history_sync_avatar_promo_access_point =
+      signin::kHistoryOptinAvatarPromoAccessPoint;
+  ASSERT_NO_FATAL_FAILURE(
+      OpenProfileMenuFromCoordinator(/*from_avatar_promo=*/true));
+  // `Signin.SignIn.Offered` should NOT be recorded if the sign-in is not
+  // directly offered from the profile menu.
+  histogram_tester.ExpectUniqueSample("Signin.SignIn.Offered",
+                                      history_sync_avatar_promo_access_point,
+                                      /*expected_bucket_count=*/0);
+
+  if (base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    // `Signin.SyncOptIn.Offered` should be not recorded if
+    // `syncer::kReplaceSyncPromosWithSignInPromos` is enabled. Instead,
+    // `Signin.HistorySyncOptIn.Offered` should be.
+    histogram_tester.ExpectTotalCount("Signin.SyncOptIn.Offered",
+                                      /*expected_count=*/0);
+    histogram_tester.ExpectUniqueSample("Signin.HistorySyncOptIn.Offered",
+                                        history_sync_avatar_promo_access_point,
+                                        /*expected_bucket_count=*/1);
+    EXPECT_CALL(
+        mock_signin_ui_delegate_,
+        ShowHistorySyncOptinUI(browser()->profile(), account_info_.account_id,
+                               history_sync_avatar_promo_access_point));
+    ASSERT_NO_FATAL_FAILURE(ClickSyncButton());
+    histogram_tester.ExpectUniqueSample(
+        "Profile.Menu.ClickedActionableItem",
+        ProfileMenuViewBase::ActionableItem::kHistorySyncButton,
+        /*expected_bucket_count=*/1);
+  } else {
+    // `Signin.SyncOptIn.Offered` should be recorded if the sync opt-in is
+    // offered from the profile menu. `Signin.HistorySyncOptIn.Offered` should
+    // not be recorded.
+    histogram_tester.ExpectUniqueSample("Signin.SyncOptIn.Offered",
+                                        history_sync_avatar_promo_access_point,
+                                        /*expected_bucket_count=*/1);
+    histogram_tester.ExpectTotalCount("Signin.HistorySyncOptIn.Offered",
+                                      /*expected_count=*/0);
+
+    EXPECT_CALL(
+        mock_signin_ui_delegate_,
+        ShowTurnSyncOnUI(browser()->profile(),
+                         history_sync_avatar_promo_access_point,
+                         signin_metrics::PromoAction::PROMO_ACTION_WITH_DEFAULT,
+                         account_info_.account_id,
+                         TurnSyncOnHelper::SigninAbortedMode::KEEP_ACCOUNT,
+                         /*is_sync_promo=*/false,
+                         /*user_already_signed_in=*/true));
+    ASSERT_NO_FATAL_FAILURE(ClickSyncButton());
+    histogram_tester.ExpectUniqueSample(
+        "Profile.Menu.ClickedActionableItem",
+        ProfileMenuViewBase::ActionableItem::kSigninAccountButton,
+        /*expected_bucket_count=*/1);
+  }
+}

@@ -78,6 +78,7 @@ constexpr auto kAtomsToCache = std::to_array<const char* const>({
     "Touch Timestamp",
     "UTF8_STRING",
     "Undesired",
+    "WM_CHANGE_STATE",
     "WM_DELETE_WINDOW",
     "WM_PROTOCOLS",
     "WM_WINDOW_ROLE",
@@ -156,15 +157,16 @@ constexpr auto kAtomsToCache = std::to_array<const char* const>({
     "application/octet-stream",
     "application/vnd.chromium.test",
     "chromium/filename",
+    "chromium/from-privileged",
     "chromium/x-bookmark-entries",
     "chromium/x-browser-actions",
     "chromium/x-file-system-files",
-    "chromium/x-pepper-custom-data",
+    "chromium/x-internal-source-rfh-token",
     "chromium/x-renderer-taint",
-    "chromium/x-source-rfh-token",
     "chromium/x-source-url",
     "chromium/x-web-custom-data",
     "chromium/x-webkit-paste",
+    "chromium/x-window-drag",
     "image/png",
     "image/svg+xml",
     "marker_event",
@@ -211,6 +213,7 @@ AtomCache::AtomCache(Connection* connection) : connection_(connection) {
 AtomCache::~AtomCache() = default;
 
 Atom AtomCache::GetAtom(const char* name) {
+  CHECK(name);
   const auto it = cached_atoms_.find(name);
   if (it != cached_atoms_.end()) {
     return it->second;

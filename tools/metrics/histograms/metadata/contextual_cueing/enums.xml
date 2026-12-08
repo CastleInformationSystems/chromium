@@ -66,8 +66,42 @@ chromium-metrics-reviews@google.com.
   </int>
   <int value="10"
       label="The nudge was not shown as the user already has the feature
-             window open.">
-    The page was eligible for the nudge, but the user was currently
+             window open">
+    The page was eligible for the nudge, but the user already has the feature
+    window open.
+  </int>
+  <int value="11"
+      label="User closes the tab/window as a nudge decision is being computed">
+    User closes the tab/window as a nudge decision is being computed.
+  </int>
+  <int value="12"
+      label="Not enough time has elapsed since last time nudge was shown">
+    The page was eligible for the nudge, but not enough time has elapsed since
+    the last nudge shown to the user.
+  </int>
+  <int value="13"
+      label="The nudge was not shown as the user has another window level call
+             to action UI shown in this window.">
+    The page was eligible for the nudge, but the user already has a window modal
+    UI showing.
+  </int>
+  <int value="14"
+      label="The nudge was not shown as the user already has the feature side
+             panel open in the tab">
+    The page was eligible for the nudge, but the user already has the feature
+    side panel open in the tab.
+  </int>
+  <int value="15"
+      label="The nudge was not shown as the browser actor was active on the
+             tab">
+    The page was eligible for the nudge, but the browser actor is currently
+    active on the tab.
+  </int>
+  <int value="16"
+      label="The nudge was not shown as the contextual tasks side panel was
+             open for the tab">
+    The page was eligible for the nudge, but the contextual tasks side panel was
+    open for the tab.
   </int>
 </enum>
 
@@ -93,9 +127,32 @@ chromium-metrics-reviews@google.com.
   <int value="6" label="Closed via new navigation">
     The nudge was dismissed by the navigation changing.
   </int>
+  <int value="7" label="Not Shown due to existing call to action in window">
+    The server sent data, but another window level call to action UI was already
+    shown.&quot;&gt;
+  </int>
+  <int value="8" label="Closed due to contextual tasks side panel opening">
+    The nudge was dismissed by the contextual tasks side panel opening.
+  </int>
+  <int value="9" label="Closed due to omnibox context menu interaction">
+    The nudge was dismissed by an interaction with the context menu in the
+    omnibox.
+  </int>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/contextual_cueing/contextual_cueing_enums.h:NudgeInteraction) -->
+
+<enum name="ContextualCueingZeroStateSuggestionsPageContextIneligibilityType">
+  <int value="0" label="None"/>
+  <int value="1" label="Optimization Metadata">
+    The optimization metadata returned for the page (or all pages, if a pinned
+    tabs request) deemed the request ineligible.
+  </int>
+  <int value="2" label="Page context">
+    The page context fetched for the page (or all pages, if a pinned tabs
+    request) was invalid.
+  </int>
+</enum>
 
 </enums>
 

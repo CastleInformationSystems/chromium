@@ -20,7 +20,6 @@
 #include "cc/trees/layer_tree_settings.h"
 #include "components/viz/common/features.h"
 #include "components/viz/common/switches.h"
-#include "gpu/command_buffer/service/gpu_switches.h"
 #include "gpu/config/gpu_finch_features.h"
 #include "media/base/media_switches.h"
 #include "third_party/blink/public/common/features.h"
@@ -30,24 +29,18 @@
 #include "third_party/blink/renderer/platform/web_test_support.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/base/ui_base_switches.h"
-#include "ui/native_theme/native_theme_features.h"
-#include "ui/native_theme/native_theme_utils.h"
-#include "ui/native_theme/overlay_scrollbar_constants_aura.h"
+#include "ui/native_theme/features/native_theme_features.h"
+#include "ui/native_theme/native_theme.h"
+#include "ui/native_theme/overlay_scrollbar_constants.h"
 
 namespace blink {
 
 namespace {
 
-BASE_FEATURE(kUnpremultiplyAndDitherLowBitDepthTiles,
-             "UnpremultiplyAndDitherLowBitDepthTiles",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 // When enabled, scrollbar fade animations' delay and duration are scaled
 // according to `kFadeDelayScalingFactor` and `kFadeDurationScalingFactor`
 // below, respectively. For more context, please see https://crbug.com/1245964.
-BASE_FEATURE(kScaleScrollbarAnimationTiming,
-             "ScaleScrollbarAnimationTiming",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kScaleScrollbarAnimationTiming, base::FEATURE_DISABLED_BY_DEFAULT);
 
 constexpr base::FeatureParam<double> kFadeDelayScalingFactor{
     &kScaleScrollbarAnimationTiming, "fade_delay_scaling_factor",
@@ -57,24 +50,25 @@ constexpr base::FeatureParam<double> kFadeDurationScalingFactor{
     &kScaleScrollbarAnimationTiming, "fade_duration_scaling_factor",
     /*default_value=*/1.0};
 
+bool ShouldUseDesktopOverlayScrollbars() {
+#if BUILDFLAG(IS_ANDROID)
+  return base::CommandLine::ForCurrentProcess()->HasSwitch(
+      switches::kEnableDesktopAndroidScrollbars);
+#else
+  return ui::NativeTheme::GetInstanceForWeb()->use_overlay_scrollbar();
+#endif  // BUILDFLAG(IS_ANDROID)
+}
+
 void InitializeScrollbarFadeAndDelay(cc::LayerTreeSettings& settings) {
   // Default settings that may be overridden below for specific platforms.
   settings.scrollbar_fade_delay = base::Milliseconds(300);
   settings.scrollbar_fade_duration = base::Milliseconds(300);
 
-#if !BUILDFLAG(IS_ANDROID)
-  if (ui::IsOverlayScrollbarEnabled()) {
+  if (ShouldUseDesktopOverlayScrollbars()) {
     settings.idle_thickness_scale = ui::kOverlayScrollbarIdleThicknessScale;
-    if (ui::IsFluentOverlayScrollbarEnabled()) {
-      settings.scrollbar_fade_delay = ui::kFluentOverlayScrollbarFadeDelay;
-      settings.scrollbar_fade_duration =
-          ui::kFluentOverlayScrollbarFadeDuration;
-    } else {
-      settings.scrollbar_fade_delay = ui::kOverlayScrollbarFadeDelay;
-      settings.scrollbar_fade_duration = ui::kOverlayScrollbarFadeDuration;
-    }
+    settings.scrollbar_fade_delay = ui::GetOverlayScrollbarFadeDelay();
+    settings.scrollbar_fade_duration = ui::GetOverlayScrollbarFadeDuration();
   }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
   if (base::FeatureList::IsEnabled(kScaleScrollbarAnimationTiming)) {
     settings.scrollbar_fade_delay *= kFadeDelayScalingFactor.Get();
@@ -122,9 +116,7 @@ std::pair<int, int> GetTilingInterestAreaSizes() {
 #if !BUILDFLAG(IS_ANDROID)
 // Adjusting tile memory size in case a lot more websites need more tile
 // memory than the current calculation.
-BASE_FEATURE(kAdjustTileGpuMemorySize,
-             "AdjustTileGpuMemorySize",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kAdjustTileGpuMemorySize, base::FEATURE_DISABLED_BY_DEFAULT);
 
 constexpr size_t kLargeResolutionMemoryMB = 1152;
 constexpr size_t kDefaultMemoryMB = 512;
@@ -163,23 +155,26 @@ cc::ManagedMemoryPolicy GetGpuMemoryPolicy(
     float initial_device_scale_factor) {
   cc::ManagedMemoryPolicy actual = default_policy;
   actual.bytes_limit_when_visible = 0;
+  actual.priority_cutoff_when_visible =
+      gpu::MemoryAllocation::CUTOFF_ALLOW_NICE_TO_HAVE;
 
   // If the value was overridden on the command line, use the specified value.
   static bool client_hard_limit_bytes_overridden =
       base::CommandLine::ForCurrentProcess()->HasSwitch(
-          ::switches::kForceGpuMemAvailableMb);
+          switches::kForceGpuMemAvailableMb);
   if (client_hard_limit_bytes_overridden) {
     if (base::StringToSizeT(
             base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-                ::switches::kForceGpuMemAvailableMb),
-            &actual.bytes_limit_when_visible))
+                switches::kForceGpuMemAvailableMb),
+            &actual.bytes_limit_when_visible)) {
       actual.bytes_limit_when_visible *= 1024 * 1024;
+    }
     return actual;
   }
 
 #if BUILDFLAG(IS_ANDROID)
   if (base::SysInfo::IsLowEndDevice() ||
-      base::SysInfo::AmountOfPhysicalMemoryMB() < 2000) {
+      base::SysInfo::AmountOfPhysicalMemory().InMiB() < 2000) {
     actual.bytes_limit_when_visible = 96 * 1024 * 1024;
   } else {
     actual.bytes_limit_when_visible = 256 * 1024 * 1024;
@@ -208,7 +203,7 @@ cc::ManagedMemoryPolicy GetGpuMemoryPolicy(
   // consume too much of the system memory. Still keep the minimum to the
   // default of 512MB.
   size_t default_memory_mb = GetDefaultMemoryMB();
-  size_t memory_cap_mb = base::SysInfo::AmountOfPhysicalMemoryMB() / 4;
+  size_t memory_cap_mb = base::SysInfo::AmountOfPhysicalMemory().InMiB() / 4;
   if (mb_limit_when_visible > memory_cap_mb) {
     mb_limit_when_visible = memory_cap_mb;
   } else if (mb_limit_when_visible < default_memory_mb) {
@@ -217,9 +212,6 @@ cc::ManagedMemoryPolicy GetGpuMemoryPolicy(
 
   actual.bytes_limit_when_visible = mb_limit_when_visible * 1024 * 1024;
 #endif
-  actual.priority_cutoff_when_visible =
-      gpu::MemoryAllocation::CUTOFF_ALLOW_NICE_TO_HAVE;
-
   return actual;
 }
 
@@ -250,11 +242,6 @@ cc::LayerTreeSettings GenerateLayerTreeSettings(
       !cmd.HasSwitch(::switches::kDisableCheckerImaging) && is_threaded;
 
 #if BUILDFLAG(IS_ANDROID)
-  // WebView should always raster in the default color space.
-  // Synchronous compositing indicates WebView.
-  if (!platform->IsSynchronousCompositingEnabledForAndroidWebView())
-    settings.prefer_raster_in_srgb = ::features::IsDynamicColorGamutEnabled();
-
   // We can use a more aggressive limit on Android since decodes tend to take
   // longer on these devices.
   settings.min_image_bytes_to_checker = 512 * 1024;  // 512kB
@@ -364,7 +351,17 @@ cc::LayerTreeSettings GenerateLayerTreeSettings(
   settings.use_partial_raster = !cmd.HasSwitch(switches::kDisablePartialRaster);
   // Partial raster is not supported with RawDraw
   settings.use_partial_raster &= !::features::IsUsingRawDraw();
-  settings.enable_elastic_overscroll = platform->IsElasticOverscrollEnabled();
+
+  // Overscroll effect on the root scroller.
+  settings.enable_elastic_overscroll_on_root =
+      platform->IsElasticOverscrollEnabledOnRoot();
+
+  // Overscroll effect on non-root scrollers.
+  settings.enable_elastic_overscroll_for_subscroll =
+      base::FeatureList::IsEnabled(
+          ::features::kOverscrollEffectOnNonRootScrollers) &&
+      platform->IsElasticOverscrollSupported();
+
   settings.use_gpu_memory_buffer_resources =
       cmd.HasSwitch(switches::kEnableGpuMemoryBufferCompositorResources);
   settings.use_painted_device_scale_factor = true;
@@ -414,6 +411,8 @@ cc::LayerTreeSettings GenerateLayerTreeSettings(
       cmd.HasSwitch(::switches::kShowFPSCounter);
   settings.initial_debug_state.show_layer_animation_bounds_rects =
       cmd.HasSwitch(::switches::kShowLayerAnimationBounds);
+  settings.initial_debug_state.show_contentful_paint_rects =
+      cmd.HasSwitch(switches::kShowContentfulPaintRects);
   settings.initial_debug_state.show_paint_rects =
       cmd.HasSwitch(switches::kShowPaintRects);
   settings.initial_debug_state.show_layout_shift_regions =
@@ -424,8 +423,6 @@ cc::LayerTreeSettings GenerateLayerTreeSettings(
       cmd.HasSwitch(::switches::kShowSurfaceDamageRects);
   settings.initial_debug_state.show_screen_space_rects =
       cmd.HasSwitch(::switches::kShowScreenSpaceRects);
-  settings.initial_debug_state.highlight_non_lcd_text_layers =
-      cmd.HasSwitch(::switches::kHighlightNonLCDTextLayers);
 
   settings.initial_debug_state.SetRecordRenderingStats(
       cmd.HasSwitch(::switches::kEnableGpuBenchmarking));
@@ -438,8 +435,6 @@ cc::LayerTreeSettings GenerateLayerTreeSettings(
         kMaxSlowDownScaleFactor,
         &settings.initial_debug_state.slow_down_raster_scale_factor);
   }
-
-  settings.scrollbar_animator = cc::LayerTreeSettings::ANDROID_OVERLAY;
 
   InitializeScrollbarFadeAndDelay(settings);
 
@@ -466,18 +461,6 @@ cc::LayerTreeSettings GenerateLayerTreeSettings(
       !platform->IsSynchronousCompositingEnabledForAndroidWebView();
 
   settings.using_synchronous_renderer_compositor = use_synchronous_compositor;
-  if (use_synchronous_compositor) {
-    // Root frame in Android WebView uses system scrollbars, so make ours
-    // invisible. http://crbug.com/677348: This can't be done using
-    // hide_scrollbars setting because supporting -webkit custom scrollbars is
-    // still desired on sublayers.
-    settings.scrollbar_animator = cc::LayerTreeSettings::NO_ANIMATOR;
-    // Rendering of scrollbars will be disabled in cc::SolidColorScrollbarLayer.
-
-    // Early damage check works in combination with synchronous compositor.
-    settings.enable_early_damage_check =
-        cmd.HasSwitch(::switches::kCheckDamageEarly);
-  }
   if (using_low_memory_policy) {
     // On low-end we want to be very careful about killing other
     // apps. So initially we use 50% more memory to avoid flickering
@@ -490,36 +473,51 @@ cc::LayerTreeSettings GenerateLayerTreeSettings(
     settings.max_memory_for_prepaint_percentage = 50;
   }
 
-  // TODO(danakj): Only do this on low end devices.
-  settings.create_low_res_tiling = true;
-
 #else   // BUILDFLAG(IS_ANDROID)
+  const bool use_synchronous_compositor = false;
   const bool using_low_memory_policy = base::SysInfo::IsLowEndDevice();
+#endif  // BUILDFLAG(IS_ANDROID)
 
   settings.enable_fluent_scrollbar = ui::IsFluentScrollbarEnabled();
   settings.enable_fluent_overlay_scrollbar =
       ui::IsFluentOverlayScrollbarEnabled();
 
-  if (ui::IsOverlayScrollbarEnabled()) {
+  if (use_synchronous_compositor) {
+    // Root frame in Android WebView uses system scrollbars, so make ours
+    // invisible. http://crbug.com/677348: This can't be done using
+    // hide_scrollbars setting because supporting -webkit custom scrollbars is
+    // still desired on sublayers.
+    settings.scrollbar_animator = cc::LayerTreeSettings::NO_ANIMATOR;
+    // Rendering of scrollbars will be disabled in cc::SolidColorScrollbarLayer.
+
+    // Early damage check works in combination with synchronous compositor.
+    settings.enable_early_damage_check =
+        cmd.HasSwitch(::switches::kCheckDamageEarly);
+  } else if (ShouldUseDesktopOverlayScrollbars()) {
     settings.scrollbar_animator = cc::LayerTreeSettings::AURA_OVERLAY;
     settings.scrollbar_thinning_duration =
-        ui::kOverlayScrollbarThinningDuration;
-    settings.scrollbar_flash_after_any_scroll_update =
-        !settings.enable_fluent_overlay_scrollbar;
-    // Avoid animating in web tests to improve reliability.
-    if (settings.enable_fluent_overlay_scrollbar) {
-      settings.scrollbar_thinning_duration =
-          ui::kFluentOverlayScrollbarThinningDuration;
-      if (WebTestSupport::IsRunningWebTest()) {
-        settings.scrollbar_thinning_duration = base::Milliseconds(0);
-        settings.scrollbar_fade_delay = base::TimeDelta::Max();
-        settings.scrollbar_fade_duration = base::Milliseconds(0);
-      }
+        settings.enable_fluent_overlay_scrollbar
+            ? base::Milliseconds(100)
+            // TODO(crbug.com/40487528): This value is still undetermined.
+            : base::Milliseconds(200);
+    if (!settings.enable_fluent_overlay_scrollbar) {
+      // Set scrollbar flash behavior based on feature flags
+      const bool flash_once_enabled = base::FeatureList::IsEnabled(
+          ::features::kOverlayScrollbarFlashOnlyOnceVisibleOnViewport);
+      settings.scrollbar_flash_once_after_scroll_update = flash_once_enabled;
+      settings.scrollbar_flash_after_any_scroll_update = !flash_once_enabled;
+      settings.scrollbar_flash_once_visible_on_viewport =
+          settings.scrollbar_flash_once_after_scroll_update;
+      settings.scrollbar_flash_when_mouse_enter = base::FeatureList::IsEnabled(
+          ::features::kOverlayScrollbarFlashWhenMouseEnter);
     }
+  } else {
+    settings.scrollbar_animator = cc::LayerTreeSettings::ANDROID_OVERLAY;
   }
-#endif  // BUILDFLAG(IS_ANDROID)
 
-  if (!base::FeatureList::IsEnabled(::features::kScrollbarAnimations)) {
+  // Avoid animating in web tests to improve reliability.
+  if (WebTestSupport::IsRunningWebTest() ||
+      !base::FeatureList::IsEnabled(::features::kScrollbarAnimations)) {
     settings.scrollbar_thinning_duration = base::TimeDelta();
     settings.scrollbar_fade_delay = base::TimeDelta::Max();
     settings.scrollbar_fade_duration = base::TimeDelta();
@@ -541,29 +539,18 @@ cc::LayerTreeSettings GenerateLayerTreeSettings(
     // TODO(crbug.com/398868042): Instead of Graphite/Vulkan feature checks, add
     // appropriate shared image capability and check for its support.
     if (!cmd.HasSwitch(switches::kDisableRGBA4444Textures) &&
-        base::SysInfo::AmountOfPhysicalMemoryMB() <= 512 &&
+        base::SysInfo::AmountOfPhysicalMemory().InMiB() <= 512 &&
         !::features::IsUsingVulkan() &&
         !::features::IsSkiaGraphiteEnabled(
             base::CommandLine::ForCurrentProcess())) {
       settings.use_rgba_4444 = true;
 
-      // If we are going to unpremultiply and dither these tiles, we need to
-      // allocate an additional RGBA_8888 intermediate for each tile
-      // rasterization when rastering to RGBA_4444 to allow for dithering.
-      // Setting a reasonable sized max tile size allows this intermediate to
-      // be consistently reused.
-      if (base::FeatureList::IsEnabled(
-              kUnpremultiplyAndDitherLowBitDepthTiles)) {
-        settings.max_gpu_raster_tile_size = gfx::Size(512, 256);
-        settings.unpremultiply_and_dither_low_bit_depth_tiles = true;
-      }
+      // TODO(crbug.com/40042400): Determine whether this is actually necessary;
+      // its purpose was to support unpremultiply-and-dither, but it ended up
+      // being always set for RGBA4444.
+      settings.max_gpu_raster_tile_size = gfx::Size(512, 256);
     }
   }
-
-  if (cmd.HasSwitch(switches::kEnableLowResTiling))
-    settings.create_low_res_tiling = true;
-  if (cmd.HasSwitch(switches::kDisableLowResTiling))
-    settings.create_low_res_tiling = false;
 
   if (cmd.HasSwitch(switches::kEnableRGBA4444Textures) &&
       !cmd.HasSwitch(switches::kDisableRGBA4444Textures)) {
@@ -608,8 +595,6 @@ cc::LayerTreeSettings GenerateLayerTreeSettings(
            settings.skewport_extrapolation_limit_in_screen_pixels) =
       GetTilingInterestAreaSizes();
 
-  settings.dynamic_safe_area_insets_on_scroll_enabled =
-      RuntimeEnabledFeatures::DynamicSafeAreaInsetsOnScrollEnabled();
   return settings;
 }
 

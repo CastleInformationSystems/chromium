@@ -7,8 +7,7 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
-#include "base/notreached.h"
+#include "base/notimplemented.h"
 #include "base/strings/stringprintf.h"
 #include "chrome/browser/extensions/api/document_scan/document_scan_test_utils.h"
 
@@ -27,35 +26,6 @@ FakeDocumentScanAsh::OpenScannerState::OpenScannerState(
       connection_string(connection_string),
       cancelled(false) {}
 
-void FakeDocumentScanAsh::GetScannerNames(GetScannerNamesCallback callback) {
-  // Implementation removed because it isn't used by the extension API.
-  NOTIMPLEMENTED();
-}
-
-void FakeDocumentScanAsh::GetScannerList(
-    const std::string& client_id,
-    crosapi::mojom::ScannerEnumFilterPtr filter,
-    GetScannerListCallback callback) {
-  auto response = crosapi::mojom::GetScannerListResponse::New();
-  response->result = crosapi::mojom::ScannerOperationResult::kSuccess;
-  for (const auto& scanner : scanners_) {
-    response->scanners.emplace_back(scanner.Clone());
-
-    // Since this scanner will be listed, also create an entry that allows
-    // callers to open it.
-    if (!base::Contains(open_responses_, scanner->id)) {
-      auto open_response = crosapi::mojom::OpenScannerResponse::New();
-      open_response->result = crosapi::mojom::ScannerOperationResult::kSuccess;
-      open_response->scanner_id = scanner->id;
-      open_response->scanner_handle = scanner->id + "-handle-" + client_id;
-      open_response->options.emplace();
-      open_response->options.value()["option1"] =
-          CreateTestScannerOption("option1", 5);
-      SetOpenScannerResponse(scanner->id, std::move(open_response));
-    }
-  }
-  std::move(callback).Run(std::move(response));
-}
 
 void FakeDocumentScanAsh::OpenScanner(const std::string& client_id,
                                       const std::string& scanner_id,
@@ -63,7 +33,7 @@ void FakeDocumentScanAsh::OpenScanner(const std::string& client_id,
   // If a response for scanner_id hasn't been set, this is the equivalent
   // of trying to open a device that has been unplugged or disappeared off the
   // network.
-  if (!base::Contains(open_responses_, scanner_id)) {
+  if (!open_responses_.contains(scanner_id)) {
     auto response = crosapi::mojom::OpenScannerResponse::New();
     response->scanner_id = scanner_id;
     response->result = crosapi::mojom::ScannerOperationResult::kDeviceMissing;
@@ -96,7 +66,7 @@ void FakeDocumentScanAsh::OpenScanner(const std::string& client_id,
 
 void FakeDocumentScanAsh::GetOptionGroups(const std::string& scanner_handle,
                                           GetOptionGroupsCallback callback) {
-  if (!base::Contains(open_scanners_, scanner_handle)) {
+  if (!open_scanners_.contains(scanner_handle)) {
     auto response = crosapi::mojom::GetOptionGroupsResponse::New();
     response->scanner_handle = scanner_handle;
     response->result = crosapi::mojom::ScannerOperationResult::kInvalid;
@@ -122,7 +92,7 @@ void FakeDocumentScanAsh::CloseScanner(const std::string& scanner_handle,
                                        CloseScannerCallback callback) {
   auto response = crosapi::mojom::CloseScannerResponse::New();
   response->scanner_handle = scanner_handle;
-  if (base::Contains(open_scanners_, scanner_handle)) {
+  if (open_scanners_.contains(scanner_handle)) {
     response->result = crosapi::mojom::ScannerOperationResult::kSuccess;
   } else {
     response->result = crosapi::mojom::ScannerOperationResult::kInvalid;
@@ -135,7 +105,7 @@ void FakeDocumentScanAsh::StartPreparedScan(
     const std::string& scanner_handle,
     crosapi::mojom::StartScanOptionsPtr options,
     StartPreparedScanCallback callback) {
-  if (!base::Contains(open_scanners_, scanner_handle)) {
+  if (!open_scanners_.contains(scanner_handle)) {
     auto response = crosapi::mojom::StartPreparedScanResponse::New();
     response->scanner_handle = scanner_handle;
     response->result = crosapi::mojom::ScannerOperationResult::kInvalid;
@@ -151,8 +121,8 @@ void FakeDocumentScanAsh::StartPreparedScan(
     std::move(callback).Run(std::move(response));
     return;
   }
-  if (base::Contains(start_responses_,
-                     open_scanners_.at(scanner_handle).connection_string)) {
+  if (start_responses_.contains(
+          open_scanners_.at(scanner_handle).connection_string)) {
     const auto& template_response = start_responses_.at(
         open_scanners_.at(scanner_handle).connection_string);
     response->result = template_response->result;
@@ -217,7 +187,7 @@ void FakeDocumentScanAsh::SetOptions(
   response->scanner_handle = scanner_handle;
   response->results.reserve(options.size());
 
-  if (!base::Contains(open_scanners_, scanner_handle)) {
+  if (!open_scanners_.contains(scanner_handle)) {
     for (const auto& setting : options) {
       response->results.emplace_back(crosapi::mojom::SetOptionResult::New(
           setting->name,
@@ -254,7 +224,7 @@ void FakeDocumentScanAsh::SetOptions(
     // can look up the value.  The real backend doesn't behave this way, but
     // this avoids a ton of boilerplate in tests without changing the handler
     // code coverage that can be achieved with the fake.
-    if (!base::Contains(response->options.value(), setting->name)) {
+    if (!response->options.value().contains(setting->name)) {
       auto option = crosapi::mojom::ScannerOption::New();
       option->name = setting->name;
       option->type = setting->type;
@@ -365,10 +335,6 @@ void FakeDocumentScanAsh::SetReadScanDataResponses(
     crosapi::mojom::ScannerOperationResult final_result) {
   scan_data_ = scan_data;
   scan_data_result_ = final_result;
-}
-
-void FakeDocumentScanAsh::AddScanner(crosapi::mojom::ScannerInfoPtr scanner) {
-  scanners_.emplace_back(std::move(scanner));
 }
 
 void FakeDocumentScanAsh::SetOpenScannerResponse(

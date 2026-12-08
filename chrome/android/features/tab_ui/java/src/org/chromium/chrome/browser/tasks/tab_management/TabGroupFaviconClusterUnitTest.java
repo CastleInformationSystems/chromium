@@ -4,17 +4,19 @@
 
 package org.chromium.chrome.browser.tasks.tab_management;
 
+import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
+import android.view.LayoutInflater;
 
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
-import androidx.test.filters.SmallTest;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -25,10 +27,11 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
+import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.ui.base.TestActivity;
@@ -63,7 +66,6 @@ public class TabGroupFaviconClusterUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testCreateBitmapFrom() {
         SavedTabGroup savedTabGroup = new SavedTabGroup();
         newTab(savedTabGroup, JUnitTestGURLs.URL_1);
@@ -86,18 +88,16 @@ public class TabGroupFaviconClusterUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testCreateBitmapFrom_NoTabs() {
         SavedTabGroup savedTabGroup = new SavedTabGroup();
 
         TabGroupFaviconCluster.createBitmapFrom(
                 savedTabGroup, mActivity, mFaviconResolver, mBitmapCallback);
-        ShadowLooper.idleMainLooper();
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mBitmapCallback).onResult(any());
     }
 
     @Test
-    @SmallTest
     public void testCreateBitmapFrom_FourTabs() {
         SavedTabGroup savedTabGroup = new SavedTabGroup();
         newTab(savedTabGroup, JUnitTestGURLs.URL_1);
@@ -111,7 +111,6 @@ public class TabGroupFaviconClusterUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testCreateBitmapFrom_FiveTabs() {
         SavedTabGroup savedTabGroup = new SavedTabGroup();
         newTab(savedTabGroup, JUnitTestGURLs.URL_1);
@@ -123,5 +122,28 @@ public class TabGroupFaviconClusterUnitTest {
         TabGroupFaviconCluster.createBitmapFrom(
                 savedTabGroup, mActivity, mFaviconResolver, mBitmapCallback);
         verify(mFaviconResolver, times(3)).resolve(any(), any());
+    }
+
+    @Test
+    public void testSetContainmentEnabled() {
+        TabGroupFaviconCluster cluster =
+                (TabGroupFaviconCluster)
+                        LayoutInflater.from(mActivity)
+                                .inflate(R.layout.tab_group_favicon_cluster, null, false);
+        cluster.setContainmentEnabled(true);
+        ColorStateList tint = cluster.getBackgroundTintList();
+        assertEquals(SemanticColorUtils.getColorSurfaceBright(mActivity), tint.getDefaultColor());
+    }
+
+    @Test
+    public void testSetContainmentDefault() {
+        TabGroupFaviconCluster cluster =
+                (TabGroupFaviconCluster)
+                        LayoutInflater.from(mActivity)
+                                .inflate(R.layout.tab_group_favicon_cluster, null, false);
+        cluster.setContainmentEnabled(false);
+        ColorStateList tint = cluster.getBackgroundTintList();
+        assertEquals(
+                SemanticColorUtils.getColorSurfaceContainer(mActivity), tint.getDefaultColor());
     }
 }

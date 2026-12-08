@@ -19,7 +19,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/win/win_util.h"
 #include "chrome/browser/signin/signin_promo.h"
-#include "chrome/browser/ui/browser_dialogs.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/startup/credential_provider_signin_info_fetcher_win.h"
 #include "chrome/browser/ui/webui/chrome_web_contents_handler.h"
 #include "chrome/common/chrome_switches.h"
@@ -29,6 +29,7 @@
 #include "components/signin/public/base/signin_metrics.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_message_handler.h"
 #include "net/base/url_util.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
@@ -49,7 +50,7 @@ bool g_enable_gcpw_signin_during_tests = false;
 // sendLSTFetchResults.
 constexpr char kLSTFetchResultsMessage[] = "lstFetchResults";
 
-void WriteResultToHandle(const base::Value::Dict& result) {
+void WriteResultToHandle(const base::DictValue& result) {
   std::string json_result;
   if (base::JSONWriter::Write(result, &json_result) && !json_result.empty()) {
     // The caller of this Chrome process must provide a stdout handle  to
@@ -70,7 +71,7 @@ void WriteResultToHandle(const base::Value::Dict& result) {
 
 void WriteResultToHandleWithKeepAlive(
     std::unique_ptr<ScopedKeepAlive> keep_alive,
-    base::Value::Dict signin_result) {
+    base::DictValue signin_result) {
   WriteResultToHandle(signin_result);
 
   // Release the keep_alive implicitly and allow the dialog to die.
@@ -79,8 +80,8 @@ void WriteResultToHandleWithKeepAlive(
 void HandleAllGcpwInfoFetched(
     std::unique_ptr<ScopedKeepAlive> keep_alive,
     std::unique_ptr<CredentialProviderSigninInfoFetcher> fetcher,
-    base::Value::Dict signin_result,
-    base::Value::Dict fetch_result) {
+    base::DictValue signin_result,
+    base::DictValue fetch_result) {
   if (!signin_result.empty() && !fetch_result.empty()) {
     signin_result.Merge(std::move(fetch_result));
     WriteResultToHandle(std::move(signin_result));
@@ -97,7 +98,7 @@ void HandleAllGcpwInfoFetched(
 
 void HandleSigninCompleteForGcpwLogin(
     std::unique_ptr<ScopedKeepAlive> keep_alive,
-    base::Value::Dict signin_result,
+    base::DictValue signin_result,
     const std::string& additional_mdm_oauth_scopes,
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory) {
   DCHECK(!signin_result.empty());
@@ -163,7 +164,7 @@ class CredentialProviderWebUIMessageHandler
     // there will be a DCHECK failure in web_ui about an unhandled message.
     web_ui()->RegisterMessageCallback(
         "updatePasswordAttributes",
-        base::BindRepeating([](const base::Value::List& args) {}));
+        base::BindRepeating([](const base::ListValue& args) {}));
   }
 
   void AbortIfPossible() {
@@ -174,34 +175,33 @@ class CredentialProviderWebUIMessageHandler
 
     // Build a result for the credential provider that includes only the abort
     // exit code.
-    base::Value::Dict result;
+    base::DictValue result;
     result.Set(credential_provider::kKeyExitCode,
                base::Value(credential_provider::kUiecAbort));
-    base::Value::List args;
+    base::ListValue args;
     args.Append(std::move(result));
     OnSigninComplete(args);
   }
 
  private:
-  base::Value::Dict ParseArgs(const base::Value::List& args,
-                              int* out_exit_code) {
+  base::DictValue ParseArgs(const base::ListValue& args, int* out_exit_code) {
     DCHECK(out_exit_code);
 
     if (args.empty()) {
       *out_exit_code = credential_provider::kUiecMissingSigninData;
-      return base::Value::Dict();
+      return base::DictValue();
     }
-    const base::Value::Dict* dict_result = args[0].GetIfDict();
+    const base::DictValue* dict_result = args[0].GetIfDict();
     if (!dict_result) {
       *out_exit_code = credential_provider::kUiecMissingSigninData;
-      return base::Value::Dict();
+      return base::DictValue();
     }
     std::optional<int> exit_code =
         dict_result->FindInt(credential_provider::kKeyExitCode);
 
     if (exit_code && *exit_code != credential_provider::kUiecSuccess) {
       *out_exit_code = *exit_code;
-      return base::Value::Dict();
+      return base::DictValue();
     }
 
     const std::string* email =
@@ -219,14 +219,14 @@ class CredentialProviderWebUIMessageHandler
         id->empty() || !access_token || access_token->empty() ||
         !refresh_token || refresh_token->empty()) {
       *out_exit_code = credential_provider::kUiecMissingSigninData;
-      return base::Value::Dict();
+      return base::DictValue();
     }
 
     *out_exit_code = credential_provider::kUiecSuccess;
     return dict_result->Clone();
   }
 
-  void OnSigninComplete(const base::Value::List& args) {
+  void OnSigninComplete(const base::ListValue& args) {
     // If the callback was already called, ignore.  This may happen if the
     // user presses Escape right after finishing the signin process, the
     // Escape is processed first by AbortIfPossible(), and the signin then
@@ -236,7 +236,7 @@ class CredentialProviderWebUIMessageHandler
     }
 
     int exit_code;
-    base::Value::Dict signin_result = ParseArgs(args, &exit_code);
+    base::DictValue signin_result = ParseArgs(args, &exit_code);
 
     signin_result.Set(credential_provider::kKeyExitCode, exit_code);
 
@@ -446,7 +446,7 @@ bool StartGCPWSignin(const base::CommandLine& command_line,
   // If we are prevented from showing gcpw signin, return false and write our
   // result so that the launch fails and the process can exit gracefully.
   if (!CanStartGCPWSignin()) {
-    base::Value::Dict failure_result;
+    base::DictValue failure_result;
     failure_result.Set(
         credential_provider::kKeyExitCode,
         static_cast<int>(credential_provider::kUiecMissingSigninData));
@@ -489,6 +489,7 @@ class CredentialProviderWebDialogView : public views::WebDialogView {
 
   // Indicates intent to interfere with window creations.
   bool IsWebContentsCreationOverridden(
+      content::RenderFrameHost* opener,
       content::SiteInstance* source_site_instance,
       content::mojom::WindowContainerType window_container_type,
       const GURL& opener_url,
@@ -505,10 +506,12 @@ class CredentialProviderWebDialogView : public views::WebDialogView {
       const GURL& opener_url,
       const std::string& frame_name,
       const GURL& target_url,
+      WindowOpenDisposition disposition,
+      const blink::mojom::WindowFeatures& window_features,
       const content::StoragePartitionConfig& partition_config,
       content::SessionStorageNamespace* session_storage_namespace) override {
-    VLOG(0) << "Suppressed window creation for  " << target_url.host()
-            << target_url.path();
+    VLOG(0) << "Suppressed window creation for  " << target_url.GetHost()
+            << target_url.GetPath();
     return nullptr;
   }
 };

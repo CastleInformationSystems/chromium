@@ -11,9 +11,17 @@ source_set("notifications") {
   public_deps = [
     "//chrome/browser/notifications/proto",
     "//chrome/browser/notifications/scheduler",
+    "//chrome/browser/profiles:profile",
+    "//components/keyed_service/core",
+    "//url",
   ]
 
-  sources = []
+  sources = [
+    "notification_common.h",
+    "notification_display_service.h",
+    "notification_display_service_factory.h",
+    "notification_handler.h",
+  ]
 
   if (is_android) {
     deps = [
@@ -35,6 +43,22 @@ source_set("notifications") {
       "notification_channels_provider_android.h",
     ]
   }
+}
+
+source_set("system_notification_helper") {
+  sources = [ "system_notification_helper.h" ]
+
+  public_deps = [ "//ui/message_center/public/cpp" ]
+}
+
+source_set("system_notification_helper_impl") {
+  sources = [ "system_notification_helper.cc" ]
+
+  deps = [
+    ":system_notification_helper",
+    "//chrome/browser:browser_public_dependencies",
+    "//ui/message_center/public/cpp",
+  ]
 }
 
 group("unit_tests") {
@@ -61,7 +85,6 @@ if (is_android) {
       "android/java/src/org/chromium/chrome/browser/notifications/channels/SiteChannelsManager.java",
       "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionChangeReceiver.java",
       "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionController.java",
-      "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionRationaleBottomSheet.java",
       "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionRationaleDialogController.java",
     ]
 
@@ -82,6 +105,7 @@ if (is_android) {
       "//components/content_settings/android:content_settings_enums_java",
       "//components/url_formatter/android:url_formatter_java",
       "//content/public/android:content_full_java",
+      "//content/public/android:content_main_dex_java",
       "//third_party/androidx:androidx_annotation_annotation_java",
       "//third_party/androidx:androidx_core_core_java",
       "//third_party/jni_zero:jni_zero_java",
@@ -122,7 +146,6 @@ if (is_android) {
       "android/java/src/org/chromium/chrome/browser/notifications/channels/ChromeChannelDefinitionsTest.java",
       "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionChangeReceiverTest.java",
       "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionControllerTest.java",
-      "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionRationaleBottomSheetTest.java",
       "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionRationaleDialogControllerTest.java",
       "android/java/src/org/chromium/chrome/browser/notifications/permissions/TestRationaleDelegate.java",
     ]
@@ -141,13 +164,12 @@ if (is_android) {
       "//components/browser_ui/bottomsheet/android:java",
       "//components/browser_ui/notifications/android:java",
       "//components/browser_ui/notifications/android:utils_java",
-      "//components/embedder_support/android:junit_test_support",
       "//components/url_formatter/android:url_formatter_java",
       "//third_party/android_deps:espresso_java",
       "//third_party/androidx:androidx_annotation_annotation_java",
       "//third_party/androidx:androidx_test_core_java",
-      "//third_party/androidx:androidx_test_core_java",
       "//third_party/androidx:androidx_test_ext_junit_java",
+      "//third_party/google-truth:google_truth_java",
       "//third_party/hamcrest:hamcrest_core_java",
       "//third_party/hamcrest:hamcrest_library_java",
       "//third_party/jni_zero:jni_zero_java",
@@ -221,7 +243,6 @@ if (is_android) {
     sources = [
       "android/java/res/drawable-ldrtl/notification_permission_rationale_dialog_header.xml",
       "android/java/res/drawable/notification_permission_rationale_dialog_header.xml",
-      "android/java/res/layout/notification_permission_rationale_bottom_sheet.xml",
       "android/java/res/layout/notification_permission_rationale_dialog.xml",
       "android/java/res/layout/notification_trampoline.xml",
       "android/java/res/values-night/colors.xml",

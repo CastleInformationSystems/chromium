@@ -207,6 +207,10 @@ String DOMSelection::direction() const {
       DocumentUpdateReason::kSelection);
 
   if (!Selection().IsDirectional() ||
+      (RuntimeEnabledFeatures::SelectionCollapsedDirectionNoneEnabled() &&
+       // Use IsCaret() instead of isCollapsed() so that directionality is still
+       // reported for selections that cross shadow boundaries.
+       Selection().GetSelectionInDOMTree().IsCaret()) ||
       Selection().ComputeVisibleSelectionInDOMTree().IsNone()) {
     return "none";
   }
@@ -370,14 +374,31 @@ void DOMSelection::setBaseAndExtent(Node* base_node,
 
   // TODO(editing-dev): Behavior on where base or extent is null is still
   // under discussion: https://github.com/w3c/selection-api/issues/72
-  if (!base_node) {
-    UseCounter::Count(DomWindow(), WebFeature::kSelectionSetBaseAndExtentNull);
-    Selection().Clear();
-    return;
-  }
-  if (!extent_node) {
-    UseCounter::Count(DomWindow(), WebFeature::kSelectionSetBaseAndExtentNull);
-    extent_offset = 0;
+  if (RuntimeEnabledFeatures::SelectionSetBaseAndExtentNonNullNodeEnabled()) {
+    if (!base_node) {
+      UseCounter::Count(DomWindow(),
+                        WebFeature::kSelectionSetBaseAndExtentNull);
+      exception_state.ThrowTypeError("anchorNode is null");
+      return;
+    }
+    if (!extent_node) {
+      UseCounter::Count(DomWindow(),
+                        WebFeature::kSelectionSetBaseAndExtentNull);
+      exception_state.ThrowTypeError("focusNode is null");
+      return;
+    }
+  } else {
+    if (!base_node) {
+      UseCounter::Count(DomWindow(),
+                        WebFeature::kSelectionSetBaseAndExtentNull);
+      Selection().Clear();
+      return;
+    }
+    if (!extent_node) {
+      UseCounter::Count(DomWindow(),
+                        WebFeature::kSelectionSetBaseAndExtentNull);
+      extent_offset = 0;
+    }
   }
 
   // 1. If anchorOffset is longer than anchorNode's length or if focusOffset is
@@ -433,46 +454,49 @@ void DOMSelection::modify(const String& alter_string,
     return;
 
   SelectionModifyAlteration alter;
-  if (EqualIgnoringASCIICase(alter_string, "extend"))
+  if (EqualIgnoringAsciiCase(alter_string, "extend")) {
     alter = SelectionModifyAlteration::kExtend;
-  else if (EqualIgnoringASCIICase(alter_string, "move"))
+  } else if (EqualIgnoringAsciiCase(alter_string, "move")) {
     alter = SelectionModifyAlteration::kMove;
-  else
+  } else {
     return;
+  }
 
   SelectionModifyDirection direction;
-  if (EqualIgnoringASCIICase(direction_string, "forward"))
+  if (EqualIgnoringAsciiCase(direction_string, "forward")) {
     direction = SelectionModifyDirection::kForward;
-  else if (EqualIgnoringASCIICase(direction_string, "backward"))
+  } else if (EqualIgnoringAsciiCase(direction_string, "backward")) {
     direction = SelectionModifyDirection::kBackward;
-  else if (EqualIgnoringASCIICase(direction_string, "left"))
+  } else if (EqualIgnoringAsciiCase(direction_string, "left")) {
     direction = SelectionModifyDirection::kLeft;
-  else if (EqualIgnoringASCIICase(direction_string, "right"))
+  } else if (EqualIgnoringAsciiCase(direction_string, "right")) {
     direction = SelectionModifyDirection::kRight;
-  else
+  } else {
     return;
+  }
 
   TextGranularity granularity;
-  if (EqualIgnoringASCIICase(granularity_string, "character"))
+  if (EqualIgnoringAsciiCase(granularity_string, "character")) {
     granularity = TextGranularity::kCharacter;
-  else if (EqualIgnoringASCIICase(granularity_string, "word"))
+  } else if (EqualIgnoringAsciiCase(granularity_string, "word")) {
     granularity = TextGranularity::kWord;
-  else if (EqualIgnoringASCIICase(granularity_string, "sentence"))
+  } else if (EqualIgnoringAsciiCase(granularity_string, "sentence")) {
     granularity = TextGranularity::kSentence;
-  else if (EqualIgnoringASCIICase(granularity_string, "line"))
+  } else if (EqualIgnoringAsciiCase(granularity_string, "line")) {
     granularity = TextGranularity::kLine;
-  else if (EqualIgnoringASCIICase(granularity_string, "paragraph"))
+  } else if (EqualIgnoringAsciiCase(granularity_string, "paragraph")) {
     granularity = TextGranularity::kParagraph;
-  else if (EqualIgnoringASCIICase(granularity_string, "lineboundary"))
+  } else if (EqualIgnoringAsciiCase(granularity_string, "lineboundary")) {
     granularity = TextGranularity::kLineBoundary;
-  else if (EqualIgnoringASCIICase(granularity_string, "sentenceboundary"))
+  } else if (EqualIgnoringAsciiCase(granularity_string, "sentenceboundary")) {
     granularity = TextGranularity::kSentenceBoundary;
-  else if (EqualIgnoringASCIICase(granularity_string, "paragraphboundary"))
+  } else if (EqualIgnoringAsciiCase(granularity_string, "paragraphboundary")) {
     granularity = TextGranularity::kParagraphBoundary;
-  else if (EqualIgnoringASCIICase(granularity_string, "documentboundary"))
+  } else if (EqualIgnoringAsciiCase(granularity_string, "documentboundary")) {
     granularity = TextGranularity::kDocumentBoundary;
-  else
+  } else {
     return;
+  }
 
   // TODO(editing-dev): The use of UpdateStyleAndLayout
   // needs to be audited.  See http://crbug.com/590369 for more details.
@@ -515,7 +539,13 @@ void DOMSelection::extend(Node* node,
 
   // 3. Let oldAnchor and oldFocus be the context object's anchor and focus, and
   // let newFocus be the boundary point (node, offset).
-  const Position old_anchor(anchorNode(), anchorOffset());
+  Position old_anchor(anchorNode(), anchorOffset());
+  if (RuntimeEnabledFeatures::
+          UseSelectionInDOMTreeAnchorInExtendSelectionEnabled()) {
+    old_anchor =
+        Selection().GetSelectionInDOMTree().Anchor().ToOffsetInAnchor();
+  }
+
   DCHECK(!old_anchor.IsNull());
   const Position new_focus(node, offset);
 
@@ -565,7 +595,7 @@ Range* DOMSelection::getRangeAt(unsigned index,
   if (index >= rangeCount()) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kIndexSizeError,
-        String::Number(index) + " is not a valid index.");
+        StrCat({String::Number(index), " is not a valid index."}));
     return nullptr;
   }
 
@@ -695,11 +725,16 @@ void DOMSelection::ClearCachedRangeIfSelectionOfDocument() {
     Selection().ClearDocumentCachedRange();
 }
 
-void DOMSelection::removeRange(Range* range) {
+void DOMSelection::removeRange(Range* range, ExceptionState& exception_state) {
   DCHECK(range);
   TemporaryRange temp_range(this, PrimaryRangeOrNull());
   if (IsAvailable() && range == temp_range.GetRange()) {
     Selection().Clear();
+  } else {
+    if (RuntimeEnabledFeatures::SelectionRemoveRangeNotFoundErrorEnabled()) {
+      exception_state.ThrowDOMException(DOMExceptionCode::kNotFoundError,
+                                        "Range not found.");
+    }
   }
 }
 
@@ -755,19 +790,14 @@ void DOMSelection::deleteFromDocument() {
   DomWindow()->document()->UpdateStyleAndLayout(
       DocumentUpdateReason::kSelection);
 
-  // The following code is necessary for
-  // editing/selection/deleteFromDocument-crash.html, which assumes
-  // deleteFromDocument() for text selection in a TEXTAREA deletes the TEXTAREA
-  // value.
-
-  if (Selection().ComputeVisibleSelectionInDOMTree().IsNone())
-    return;
-
   Range* selected_range = CreateRange(Selection()
                                           .ComputeVisibleSelectionInDOMTree()
                                           .ToNormalizedEphemeralRange());
   if (!selected_range)
     return;
+  if (selected_range->startContainer()->IsInUserAgentShadowRoot()) {
+    return;
+  }
 
   // |selectedRange| may point nodes in a different root.
   selected_range->deleteContents(ASSERT_NO_EXCEPTION);
@@ -856,9 +886,15 @@ String DOMSelection::toString() {
   const EphemeralRange range = Selection()
                                    .ComputeVisibleSelectionInDOMTree()
                                    .ToNormalizedEphemeralRange();
-  return PlainText(
-      range,
-      TextIteratorBehavior::Builder().SetForSelectionToString(true).Build());
+
+  TextIteratorBehavior::Builder behavior_builder;
+  behavior_builder.SetForSelectionToString(true);
+
+  if (RuntimeEnabledFeatures::SelectionToStringSkipsUserSelectNoneEnabled()) {
+    behavior_builder.SetSkipsUnselectableContent(true);
+  }
+
+  return PlainText(range, behavior_builder.Build());
 }
 
 Node* DOMSelection::ShadowAdjustedNode(const Position& position) const {

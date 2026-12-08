@@ -9,8 +9,8 @@
 #include <string>
 
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/memory/raw_ptr.h"
-#include "base/not_fatal_until.h"
 #include "base/run_loop.h"
 #include "build/chromeos_buildflags.h"
 #include "components/keep_alive_registry/keep_alive_registry.h"
@@ -29,7 +29,7 @@
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/wm/core/base_focus_rules.h"
 #include "ui/wm/core/compound_event_filter.h"
 #include "ui/wm/core/cursor_loader.h"
@@ -212,15 +212,14 @@ void ShellDesktopControllerAura::AddAppWindow(AppWindow* app_window,
                                               gfx::NativeWindow window) {
   // Find the closest display to the specified bounds.
   const display::Display& display =
-      display::Screen::GetScreen()->GetDisplayMatching(
-          window->GetBoundsInScreen());
+      display::Screen::Get()->GetDisplayMatching(window->GetBoundsInScreen());
 
   // Create a RootWindowController for the display if necessary.
-  if (root_window_controllers_.count(display.id()) == 0) {
-    root_window_controllers_[display.id()] =
-        CreateRootWindowControllerForDisplay(display);
+  auto [it, inserted] = root_window_controllers_.try_emplace(display.id());
+  if (inserted) {
+    it->second = CreateRootWindowControllerForDisplay(display);
   }
-  root_window_controllers_[display.id()]->AddAppWindow(app_window, window);
+  it->second->AddAppWindow(app_window, window);
 }
 
 void ShellDesktopControllerAura::CloseAppWindows() {
@@ -233,7 +232,7 @@ void ShellDesktopControllerAura::CloseRootWindowController(
   const auto it = std::ranges::find(
       root_window_controllers_, root_window_controller,
       [](const auto& candidate_pair) { return candidate_pair.second.get(); });
-  CHECK(it != root_window_controllers_.end(), base::NotFatalUntil::M130);
+  CHECK(it != root_window_controllers_.end());
   TearDownRootWindowController(it->second.get());
   root_window_controllers_.erase(it);
 
@@ -295,10 +294,11 @@ aura::WindowTreeHost* ShellDesktopControllerAura::GetPrimaryHost() {
   if (root_window_controllers_.empty())
     return nullptr;
 
-  const display::Display& display =
-      display::Screen::GetScreen()->GetPrimaryDisplay();
-  if (root_window_controllers_.count(display.id()) == 1)
-    return root_window_controllers_[display.id()]->host();
+  const display::Display& display = display::Screen::Get()->GetPrimaryDisplay();
+  if (auto it = root_window_controllers_.find(display.id());
+      it != root_window_controllers_.end()) {
+    return it->second->host();
+  }
 
   // Fall back to an existing host.
   return root_window_controllers_.begin()->second->host();
@@ -314,18 +314,19 @@ aura::Window::Windows ShellDesktopControllerAura::GetAllRootWindows() {
 void ShellDesktopControllerAura::SetWindowBoundsInScreen(
     AppWindow* app_window,
     const gfx::Rect& bounds) {
-  display::Display display =
-      display::Screen::GetScreen()->GetDisplayMatching(bounds);
+  display::Display display = display::Screen::Get()->GetDisplayMatching(bounds);
 
   // Create a RootWindowController for the display if necessary.
-  if (root_window_controllers_.count(display.id()) == 0) {
-    root_window_controllers_[display.id()] =
+  auto [root_window_controllers_it, inserted] =
+      root_window_controllers_.try_emplace(display.id());
+  if (inserted) {
+    root_window_controllers_it->second =
         CreateRootWindowControllerForDisplay(display);
   }
 
   // Check if the window is parented to a different RootWindowController.
   if (app_window->GetNativeWindow()->GetRootWindow() !=
-      root_window_controllers_[display.id()]->host()->window()) {
+      root_window_controllers_it->second->host()->window()) {
     // Move the window to the appropriate RootWindowController for the display.
     for (const auto& it : root_window_controllers_) {
       if (it.second->host()->window() ==
@@ -334,7 +335,7 @@ void ShellDesktopControllerAura::SetWindowBoundsInScreen(
         break;
       }
     }
-    root_window_controllers_[display.id()]->AddAppWindow(
+    root_window_controllers_it->second->AddAppWindow(
         app_window, app_window->GetNativeWindow());
   }
 
@@ -345,7 +346,7 @@ void ShellDesktopControllerAura::InitWindowManager() {
   root_window_event_filter_ = std::make_unique<wm::CompoundEventFilter>();
 
   // Screen may be initialized in tests.
-  if (!display::Screen::GetScreen()) {
+  if (!display::Screen::Get()) {
 #if BUILDFLAG(IS_CHROMEOS)
     screen_ = std::make_unique<ShellScreen>(this, GetStartingWindowSize());
     // TODO(pkasting): Make ShellScreen() call SetScreenInstance() as the
@@ -361,8 +362,7 @@ void ShellDesktopControllerAura::InitWindowManager() {
       std::make_unique<wm::FocusController>(new AppsFocusRules());
   cursor_manager_ = std::make_unique<wm::CursorManager>(
       std::make_unique<ShellNativeCursorManager>(this));
-  cursor_manager_->SetDisplay(
-      display::Screen::GetScreen()->GetPrimaryDisplay());
+  cursor_manager_->SetDisplay(display::Screen::Get()->GetPrimaryDisplay());
   cursor_manager_->SetCursor(ui::mojom::CursorType::kPointer);
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -443,7 +443,8 @@ gfx::Size ShellDesktopControllerAura::GetStartingWindowSize() {
     const std::string size_str =
         command_line->GetSwitchValueASCII(switches::kAppShellHostWindowSize);
     int width, height;
-    CHECK_EQ(2, sscanf(size_str.c_str(), "%dx%d", &width, &height));
+    CHECK_EQ(2,
+             UNSAFE_TODO(sscanf(size_str.c_str(), "%dx%d", &width, &height)));
     size = gfx::Size(width, height);
   }
   return size.IsEmpty() ? gfx::Size(1920, 1080) : size;

@@ -13,11 +13,9 @@
 #include "chrome/browser/apps/app_service/app_install/app_install.pb.h"
 #include "chrome/browser/apps/app_service/app_install/app_install_service_ash.h"
 #include "chrome/browser/apps/app_service/app_install/test_app_install_server.h"
-#include "chrome/browser/apps/app_service/app_launch_params.h"
 #include "chrome/browser/apps/app_service/app_registry_cache_waiter.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
-#include "chrome/browser/apps/browser_instance/browser_app_instance_tracker.h"
 #include "chrome/browser/apps/link_capturing/link_capturing_feature_test_support.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_navigator.h"
@@ -34,6 +32,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chromeos/constants/chromeos_features.h"
+#include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/package_id.h"
 #include "components/webapps/common/web_app_id.h"
 #include "content/public/test/browser_test.h"
@@ -139,8 +138,7 @@ IN_PROC_BROWSER_TEST_F(AppInstallNavigationThrottleBrowserTest,
       PackageId(PackageType::kGeForceNow, "1234"),
       GURL("https://play.geforcenow.com/games?game-id=1234"));
 
-  ui_test_utils::BrowserChangeObserver browser_observer(
-      nullptr, ui_test_utils::BrowserChangeObserver::ChangeType::kAdded);
+  ui_test_utils::BrowserCreatedObserver browser_created_observer;
 
   // Open install-app URI with gfn package.
   EXPECT_EQ(browser()->tab_strip_model()->count(), 1);
@@ -150,7 +148,7 @@ IN_PROC_BROWSER_TEST_F(AppInstallNavigationThrottleBrowserTest,
 
   // Expect GeForce NOW app to be opened.
   EXPECT_TRUE(web_app::AppBrowserController::IsForWebApp(
-      browser_observer.Wait(), app_id));
+      browser_created_observer.Wait(), app_id));
 }
 
 IN_PROC_BROWSER_TEST_F(AppInstallNavigationThrottleBrowserTest,

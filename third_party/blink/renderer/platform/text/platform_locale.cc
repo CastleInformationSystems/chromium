@@ -330,28 +330,16 @@ String Locale::ConvertToLocalizedNumber(const String& input) {
   return builder.ToString();
 }
 
-static bool Matches(const String& text, unsigned position, const String& part) {
-  if (part.empty())
-    return true;
-  if (position + part.length() > text.length())
-    return false;
-  for (unsigned i = 0; i < part.length(); ++i) {
-    if (text[position + i] != part[i])
-      return false;
-  }
-  return true;
-}
-
 bool Locale::DetectSignAndGetDigitRange(const String& input,
                                         bool& is_negative,
                                         unsigned& start_index,
                                         unsigned& end_index) {
-  DCHECK_EQ(input.Find(IsASCIISpace), WTF::kNotFound);
+  DCHECK_EQ(input.Find(IsASCIISpace), kNotFound);
   start_index = 0;
   end_index = input.length();
   const auto adjust_for_affixes = [&](const String& prefix,
                                       const String& suffix) {
-    if (!input.StartsWith(prefix) || !input.EndsWith(suffix)) {
+    if (!input.starts_with(prefix) || !input.ends_with(suffix)) {
       return false;
     }
     start_index = prefix.length();
@@ -384,11 +372,12 @@ bool Locale::DetectSignAndGetDigitRange(const String& input,
 
 unsigned Locale::MatchedDecimalSymbolIndex(const String& input,
                                            unsigned& position) {
+  const StringView input_view(input, position);
   for (unsigned symbol_index = 0; symbol_index < kDecimalSymbolsSize;
        ++symbol_index) {
-    if (decimal_symbols_[symbol_index].length() &&
-        Matches(input, position, decimal_symbols_[symbol_index])) {
-      position += decimal_symbols_[symbol_index].length();
+    const String& symbol = decimal_symbols_[symbol_index];
+    if (input_view.starts_with(symbol)) {
+      position += symbol.length();
       return symbol_index;
     }
   }
@@ -446,10 +435,11 @@ String Locale::StripInvalidNumberCharacters(const String& input,
   builder.ReserveCapacity(input.length());
   for (unsigned i = 0; i < input.length(); ++i) {
     UChar ch = input[i];
-    if (standard_chars.find(ch) != kNotFound)
+    if (standard_chars.contains(ch)) {
       builder.Append(ch);
-    else if (acceptable_number_characters_.find(ch) != kNotFound)
+    } else if (acceptable_number_characters_.contains(ch)) {
       builder.Append(ch);
+    }
   }
   return builder.ToString();
 }
@@ -480,20 +470,17 @@ bool Locale::IsSignPrefix(UChar ch) {
 
 bool Locale::HasTwoSignChars(const String& str) {
   // Unretained is safe because callback executes synchronously in Find().
-  auto pos = str.Find(
-      WTF::BindRepeating(&Locale::IsSignPrefix, WTF::Unretained(this)));
+  auto pos = str.Find(BindRepeating(&Locale::IsSignPrefix, Unretained(this)));
   if (pos == kNotFound)
     return false;
   // Unretained is safe because callback executes synchronously in Find().
-  return str.Find(
-             WTF::BindRepeating(&Locale::IsSignPrefix, WTF::Unretained(this)),
-             pos + 1) != kNotFound;
+  return str.Find(BindRepeating(&Locale::IsSignPrefix, Unretained(this)),
+                  pos + 1) != kNotFound;
 }
 
 bool Locale::HasSignNotAfterE(const String& str) {
   // Unretained is safe because callback executes synchronously in Find().
-  auto pos = str.Find(
-      WTF::BindRepeating(&Locale::IsSignPrefix, WTF::Unretained(this)));
+  auto pos = str.Find(BindRepeating(&Locale::IsSignPrefix, Unretained(this)));
   if (pos == kNotFound)
     return false;
   return pos == 0 || !IsE(str[pos - 1]);
@@ -522,8 +509,8 @@ bool Locale::IsDecimalSeparator(UChar ch) {
 // Is there a decimal separator in a string?
 bool Locale::HasDecimalSeparator(const String& str) {
   // Unretained is safe because callback executes synchronously in Find().
-  return str.Find(WTF::BindRepeating(&Locale::IsDecimalSeparator,
-                                     WTF::Unretained(this))) != kNotFound;
+  return str.Find(BindRepeating(&Locale::IsDecimalSeparator,
+                                Unretained(this))) != kNotFound;
 }
 
 String Locale::FormatDateTime(const DateComponents& date,

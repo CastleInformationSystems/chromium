@@ -8,12 +8,15 @@
 
 #include "base/command_line.h"
 #include "base/debug/dump_without_crashing.h"
+#include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/task/single_thread_task_runner.h"
+#include "base/task/common/task_annotator.h"
+#include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "cc/animation/animation_host.h"
 #include "cc/animation/animation_id_provider.h"
+#include "cc/base/features.h"
 #include "cc/mojo_embedder/async_layer_tree_frame_sink.h"
 #include "cc/raster/categorized_worker_pool.h"
 #include "cc/trees/layer_tree_host.h"
@@ -55,6 +58,7 @@
 #include "third_party/blink/renderer/platform/widget/input/main_thread_event_queue.h"
 #include "third_party/blink/renderer/platform/widget/input/widget_input_handler_manager.h"
 #include "third_party/blink/renderer/platform/widget/widget_base_client.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 #include "ui/base/ime/mojom/text_input_state.mojom-blink.h"
 #include "ui/base/mojom/menu_source_type.mojom-blink-forward.h"
 #include "ui/display/display.h"
@@ -184,7 +188,7 @@ void WidgetBase::InitializeCompositing(
     WidgetBase* previous_widget) {
   DCHECK(!initialized_);
 
-  widget_scheduler_ = page_scheduler.CreateWidgetScheduler();
+  widget_scheduler_ = page_scheduler.CreateWidgetScheduler(this);
   widget_scheduler_->SetHidden(is_hidden_);
 
   main_thread_compositor_task_runner_ =
@@ -277,11 +281,10 @@ void WidgetBase::InitializeNonCompositing() {
   initialized_ = true;
 }
 
-void WidgetBase::DidFirstVisuallyNonEmptyPaint(
-    base::TimeTicks& first_paint_time) {
+void WidgetBase::OnFirstContentfulPaint(
+    const base::TimeTicks& first_paint_time) {
   if (widget_input_handler_manager_) {
-    widget_input_handler_manager_->DidFirstVisuallyNonEmptyPaint(
-        first_paint_time);
+    widget_input_handler_manager_->OnFirstContentfulPaint(first_paint_time);
   }
 }
 
@@ -302,10 +305,16 @@ void WidgetBase::Shutdown(bool delay_release) {
   // `LayerTreeHost` destruction is synchronous and will join with the
   // compositor thread
   if (widget_scheduler_) {
+    widget_scheduler_->WillShutdown();
+
     scoped_refptr<base::SingleThreadTaskRunner> cleanup_runner =
         base::SingleThreadTaskRunner::GetCurrentDefault();
     base::TimeDelta task_delay(base::Seconds(0));
     if (delay_release) {
+#if BUILDFLAG(IS_ANDROID)
+      CHECK(!Platform::Current()
+                 ->IsSynchronousCompositingEnabledForAndroidWebView());
+#endif
       CHECK(base::FeatureList::IsEnabled(
           blink::features::kDelayLayerTreeViewDeletionOnLocalSwap));
       task_delay =
@@ -361,6 +370,10 @@ void WidgetBase::DisconnectLayerTreeView(WidgetBase* new_widget,
     new_widget->layer_tree_view_ = std::move(layer_tree_view_);
     layer_tree_view_ = nullptr;
   } else if (delay_release) {
+#if BUILDFLAG(IS_ANDROID)
+    CHECK(!Platform::Current()
+               ->IsSynchronousCompositingEnabledForAndroidWebView());
+#endif
     CHECK(base::FeatureList::IsEnabled(
         blink::features::kDelayLayerTreeViewDeletionOnLocalSwap));
     // Detach the LayerTreeView now without attaching it to anything else. The
@@ -375,8 +388,7 @@ void WidgetBase::DisconnectLayerTreeView(WidgetBase* new_widget,
 }
 
 cc::LayerTreeHost* WidgetBase::LayerTreeHost() const {
-  CHECK(layer_tree_view_);
-  return layer_tree_view_->layer_tree_host();
+  return layer_tree_view_ ? layer_tree_view_->layer_tree_host() : nullptr;
 }
 
 cc::AnimationHost* WidgetBase::AnimationHost() const {
@@ -407,29 +419,34 @@ void WidgetBase::ForceRedraw(
 
 void WidgetBase::GetWidgetInputHandler(
     mojo::PendingReceiver<mojom::blink::WidgetInputHandler> request,
-    mojo::PendingRemote<mojom::blink::WidgetInputHandlerHost> host) {
-  widget_input_handler_manager_->SetHost(std::move(host));
-  widget_input_handler_manager_->AddInterface(std::move(request));
+    mojo::PendingRemote<mojom::blink::WidgetInputHandlerHost> host,
+    bool from_viz) {
+  // Viz-initiated request.
+  if (from_viz) {
+    widget_input_handler_manager_->SetVizHost(std::move(host));
 
-  // Bind the Viz side receiver that might have come before Browser side
-  // GetWidgetInputHandler request.
-  if (pending_widget_input_handler_.has_value()) {
-    widget_input_handler_manager_->AddInterface(
-        std::move(*pending_widget_input_handler_));
-    pending_widget_input_handler_.reset();
+    // Hold back binding Viz side receiver until we have processed Browser side
+    // `GetWidgetInputHandler` request.
+    if (!widget_input_handler_manager_->GetWidgetInputHandlerHost()) {
+      pending_viz_widget_input_handler_.emplace(std::move(request));
+      return;
+    }
+    // Proceed with immediate binding since the browser-side
+    // WidgetInputHandlerHost has been bounded.
+    widget_input_handler_manager_->AddInterface(std::move(request));
+  } else {
+    // Browser initiated request.
+    widget_input_handler_manager_->SetHost(std::move(host));
+    widget_input_handler_manager_->AddInterface(std::move(request));
+
+    // If there's a pending Viz-side receiver, bind it now that the browser-side
+    // host is available.
+    if (pending_viz_widget_input_handler_.has_value()) {
+      widget_input_handler_manager_->AddInterface(
+          std::move(*pending_viz_widget_input_handler_));
+      pending_viz_widget_input_handler_.reset();
+    }
   }
-}
-
-void WidgetBase::GetWidgetInputHandlerForInputOnViz(
-    mojo::PendingReceiver<mojom::blink::WidgetInputHandler> request) {
-  // Hold back binding Viz side receiver until we have processed Browser side
-  // `GetWidgetInputHandler` request.
-  if (!widget_input_handler_manager_->GetWidgetInputHandlerHost()) {
-    pending_widget_input_handler_.emplace(std::move(request));
-    return;
-  }
-
-  widget_input_handler_manager_->AddInterface(std::move(request));
 }
 
 void WidgetBase::ShowContextMenu(ui::mojom::blink::MenuSourceType source_type,
@@ -501,6 +518,15 @@ void WidgetBase::UpdateVisualProperties(
   VisualProperties visual_properties = visual_properties_from_browser;
   auto& screen_info = visual_properties.screen_infos.mutable_current();
 
+  // Update the handwriting radius on the input thread since the value read in
+  // the browser proc could have potentially changed.
+  if (screen_info.handwriting_radius > 0) {
+    // TODO(crbug.com/355578906): Turn ScreenInfo::handwriting_radius into an
+    // optional. There's currently no way to differentiate 0 from uninitialized.
+    widget_input_handler_manager_->PostHandwritingRadiusToInputThread(
+        screen_info.handwriting_radius);
+  }
+
   // Web tests can override the device scale factor in the renderer.
   if (auto scale_factor = client_->GetTestingDeviceScaleFactorOverride()) {
     screen_info.device_scale_factor = scale_factor;
@@ -558,8 +584,8 @@ void WidgetBase::WasShown(bool was_evicted,
   // provisional) before changing visibility.
   DCHECK(!IsForProvisionalFrame());
 
-  TRACE_EVENT_WITH_FLOW0("renderer", "WidgetBase::WasShown", this,
-                         TRACE_EVENT_FLAG_FLOW_IN);
+  TRACE_EVENT("renderer", "WidgetBase::WasShown",
+              perfetto::TerminatingFlow::FromPointer(this));
 
   SetHidden(false);
 
@@ -665,6 +691,10 @@ void WidgetBase::OnCommitRequested() {
   client_->OnCommitRequested();
 }
 
+void WidgetBase::WillBeginImplCommit() {
+  client_->WillBeginImplCommit();
+}
+
 void WidgetBase::DidBeginMainFrame() {
   UpdateTextInputState();
   client_->DidBeginMainFrame();
@@ -684,11 +714,6 @@ void WidgetBase::RequestNewLayerTreeFrameSink(
     return;
   }
 
-  KURL url = client_->GetURLForDebugTrace();
-  // The |url| is not always available, fallback to a fixed string.
-  if (url.IsEmpty())
-    url = KURL("chrome://gpu/WidgetBase::RequestNewLayerTreeFrameSink");
-
   const bool for_web_tests = WebTestMode();
   // Misconfigured bots (eg. crbug.com/780757) could run web tests on a
   // machine where gpu compositing doesn't work. LOG(FATAL) in that case.
@@ -698,45 +723,55 @@ void WidgetBase::RequestNewLayerTreeFrameSink(
                   "but it is disabled.";
   }
 
+  NewLayerTreeFrameSinkParams params{
+      .url = client_->GetURLForDebugTrace(),
+      .embedder_params = std::make_unique<
+          cc::mojo_embedder::AsyncLayerTreeFrameSink::InitParams>(),
+      .callback = std::move(callback),
+  };
+
+  // The |url| is not always available, fallback to a fixed string.
+  if (params.url.IsEmpty()) {
+    params.url = KURL("chrome://gpu/WidgetBase::RequestNewLayerTreeFrameSink");
+  }
+
   // TODO(jonross): Have this generated by the LayerTreeFrameSink itself, which
   // would then handle binding.
-  mojo::PendingRemote<cc::mojom::blink::RenderFrameMetadataObserver>
-      render_frame_metadata_observer_remote;
   mojo::PendingRemote<cc::mojom::blink::RenderFrameMetadataObserverClient>
       render_frame_metadata_client_remote;
-  mojo::PendingReceiver<cc::mojom::blink::RenderFrameMetadataObserverClient>
-      render_frame_metadata_observer_client_receiver =
-          render_frame_metadata_client_remote.InitWithNewPipeAndPassReceiver();
-  auto render_frame_metadata_observer =
+  params.render_frame_metadata_observer_client_receiver =
+      render_frame_metadata_client_remote.InitWithNewPipeAndPassReceiver();
+  params.render_frame_metadata_observer =
       std::make_unique<RenderFrameMetadataObserverImpl>(
-          render_frame_metadata_observer_remote
+          params.render_frame_metadata_observer_remote
               .InitWithNewPipeAndPassReceiver(),
           std::move(render_frame_metadata_client_remote));
 
-  auto params = std::make_unique<
-      cc::mojo_embedder::AsyncLayerTreeFrameSink::InitParams>();
-  params->io_thread_id = Platform::Current()->GetIOThreadId();
+  params.embedder_params->io_thread_id = Platform::Current()->GetIOThreadId();
   if (base::FeatureList::IsEnabled(::features::kEnableADPFRendererMain)) {
-    params->main_thread_id = main_thread_id_;
+    params.embedder_params->main_thread_id = main_thread_id_;
   }
 
-  params->compositor_task_runner =
+  params.embedder_params->compositor_task_runner =
       Platform::Current()->CompositorThreadTaskRunner();
-  if (for_web_tests && !params->compositor_task_runner) {
+  if (for_web_tests && !params.embedder_params->compositor_task_runner) {
     // The frame sink provider expects a compositor task runner, but we might
     // not have that if we're running web tests in single threaded mode.
     // Set it to be our thread's task runner instead.
-    params->compositor_task_runner = main_thread_compositor_task_runner_;
+    params.embedder_params->compositor_task_runner =
+        main_thread_compositor_task_runner_;
   }
 
   if (base::FeatureList::IsEnabled(features::kDirectCompositorThreadIpc) &&
-      !for_web_tests && params->compositor_task_runner &&
+      !for_web_tests && params.embedder_params->compositor_task_runner &&
       mojo::IsDirectReceiverSupported()) {
-    params->use_direct_client_receiver = true;
+    params.embedder_params->use_direct_client_receiver = true;
   }
 
   // The renderer runs animations and layout for animate_only BeginFrames.
-  params->wants_animate_only_begin_frames = true;
+  params.embedder_params->wants_animate_only_begin_frames = true;
+  params.embedder_params->no_compositor_frame_acks =
+      base::FeatureList::IsEnabled(::features::kNoCompositorFrameAcks);
 
   // In disable frame rate limit mode, also let the renderer tick as fast as it
   // can. The top level begin frame source will also be running as a back to
@@ -748,64 +783,64 @@ void WidgetBase::RequestNewLayerTreeFrameSink(
   const cc::LayerTreeSettings& settings = LayerTreeHost()->GetSettings();
   if (settings.disable_frame_rate_limit ||
       settings.enable_variable_refresh_rate) {
-    params->use_begin_frame_presentation_feedback =
+    params.embedder_params->use_begin_frame_presentation_feedback =
         base::FeatureList::IsEnabled(
             features::kUseBeginFramePresentationFeedback);
-    params->synthetic_begin_frame_source = CreateSyntheticBeginFrameSource();
+    params.embedder_params->synthetic_begin_frame_source =
+        CreateSyntheticBeginFrameSource();
   }
 
-  mojo::PendingReceiver<viz::mojom::blink::CompositorFrameSink>
-      compositor_frame_sink_receiver = CrossVariantMojoReceiver<
-          viz::mojom::blink::CompositorFrameSinkInterfaceBase>(
-          params->pipes.compositor_frame_sink_remote
-              .InitWithNewPipeAndPassReceiver());
-  mojo::PendingRemote<viz::mojom::blink::CompositorFrameSinkClient>
-      compositor_frame_sink_client;
-  params->pipes.client_receiver = CrossVariantMojoReceiver<
+  // Don't enable the cc side internal begin frame source if using headless,
+  // since cc won't receive ExternalBeginFrame issued by headless tests when
+  // internal begin frame source is started.
+  const base::CommandLine& command_line =
+      *base::CommandLine::ForCurrentProcess();
+  if (base::FeatureList::IsEnabled(
+          ::features::kInternalBeginFrameSourceOnManyDidNotProduceFrame) &&
+      !params.embedder_params->synthetic_begin_frame_source &&
+      !settings.single_thread_proxy_scheduler &&
+      !settings.using_synchronous_renderer_compositor &&
+      !command_line.HasSwitch(switches::kAllowPreCommitInput)) {
+    static const uint64_t num_did_not_produce_frame = static_cast<uint64_t>(
+        ::features::kNumDidNotProduceFrameBeforeInternalBeginFrameSource.Get());
+    params.embedder_params
+        ->num_did_not_produce_frame_before_internal_begin_frame_source =
+        num_did_not_produce_frame;
+    params.embedder_params->auto_needs_begin_frame = true;
+  }
+
+  if (base::FeatureList::IsEnabled(::features::kManualBeginFrame) &&
+      !command_line.HasSwitch(switches::kAllowPreCommitInput)) {
+    params.embedder_params->auto_needs_begin_frame = true;
+    params.embedder_params->manual_begin_frame = true;
+  }
+
+  params.compositor_frame_sink_receiver = CrossVariantMojoReceiver<
+      viz::mojom::blink::CompositorFrameSinkInterfaceBase>(
+      params.embedder_params->pipes.compositor_frame_sink_remote
+          .InitWithNewPipeAndPassReceiver());
+  params.embedder_params->pipes.client_receiver = CrossVariantMojoReceiver<
       viz::mojom::blink::CompositorFrameSinkClientInterfaceBase>(
-      compositor_frame_sink_client.InitWithNewPipeAndPassReceiver());
+      params.compositor_frame_sink_client.InitWithNewPipeAndPassReceiver());
 
   Platform::EstablishGpuChannelCallback finish_callback =
       base::BindOnce(&WidgetBase::FinishRequestNewLayerTreeFrameSink,
-                     weak_ptr_factory_.GetWeakPtr(), url,
-                     std::move(compositor_frame_sink_receiver),
-                     std::move(compositor_frame_sink_client),
-                     std::move(render_frame_metadata_observer_client_receiver),
-                     std::move(render_frame_metadata_observer_remote),
-                     std::move(render_frame_metadata_observer),
-                     std::move(params), std::move(callback));
-  bool needs_sync_composite_for_test =
-      layer_tree_view_ && LayerTreeHost()->in_composite_for_test();
-  if (base::FeatureList::IsEnabled(features::kEstablishGpuChannelAsync) &&
-      !needs_sync_composite_for_test) {
-    Platform::Current()->EstablishGpuChannel(std::move(finish_callback));
+                     weak_ptr_factory_.GetWeakPtr(), std::move(params));
+  if (layer_tree_view_ && LayerTreeHost()->in_composite_for_test()) {
+    std::move(finish_callback)
+        .Run(Platform::Current()->EstablishGpuChannelSync());
   } else {
-    scoped_refptr<gpu::GpuChannelHost> gpu_channel_host =
-        Platform::Current()->EstablishGpuChannelSync();
-    std::move(finish_callback).Run(gpu_channel_host);
+    Platform::Current()->EstablishGpuChannel(std::move(finish_callback));
   }
 }
 
 void WidgetBase::FinishRequestNewLayerTreeFrameSink(
-    const KURL& url,
-    mojo::PendingReceiver<viz::mojom::blink::CompositorFrameSink>
-        compositor_frame_sink_receiver,
-    mojo::PendingRemote<viz::mojom::blink::CompositorFrameSinkClient>
-        compositor_frame_sink_client,
-    mojo::PendingReceiver<cc::mojom::blink::RenderFrameMetadataObserverClient>
-        render_frame_metadata_observer_client_receiver,
-    mojo::PendingRemote<cc::mojom::blink::RenderFrameMetadataObserver>
-        render_frame_metadata_observer_remote,
-    std::unique_ptr<RenderFrameMetadataObserverImpl>
-        render_frame_metadata_observer,
-    std::unique_ptr<cc::mojo_embedder::AsyncLayerTreeFrameSink::InitParams>
-        params,
-    LayerTreeFrameSinkCallback callback,
+    NewLayerTreeFrameSinkParams params,
     scoped_refptr<gpu::GpuChannelHost> gpu_channel_host) {
   if (!gpu_channel_host) {
     // Wait and try again. We may hear that the compositing mode has switched
     // to software in the meantime.
-    std::move(callback).Run(nullptr, nullptr);
+    std::move(params.callback).Run(nullptr, nullptr);
     return;
   }
 
@@ -813,37 +848,36 @@ void WidgetBase::FinishRequestNewLayerTreeFrameSink(
 
   if (Platform::Current()->IsGpuCompositingDisabled()) {
     widget_host_->CreateFrameSink(
-        std::move(compositor_frame_sink_receiver),
-        std::move(compositor_frame_sink_client),
+        std::move(params.compositor_frame_sink_receiver),
+        std::move(params.compositor_frame_sink_client),
         viz_input_receiver_.BindNewPipeAndPassRemote(task_runner_));
     widget_host_->RegisterRenderFrameMetadataObserver(
-        std::move(render_frame_metadata_observer_client_receiver),
-        std::move(render_frame_metadata_observer_remote));
-    std::move(callback).Run(
-        std::make_unique<cc::mojo_embedder::AsyncLayerTreeFrameSink>(
-            /*context_provider=*/nullptr, /*worker_context_provider=*/nullptr,
-            gpu_channel_host->CreateClientSharedImageInterface(), params.get()),
-        std::move(render_frame_metadata_observer));
+        std::move(params.render_frame_metadata_observer_client_receiver),
+        std::move(params.render_frame_metadata_observer_remote));
+    std::move(params.callback)
+        .Run(std::make_unique<cc::mojo_embedder::AsyncLayerTreeFrameSink>(
+                 /*context_provider=*/nullptr,
+                 /*worker_context_provider=*/nullptr,
+                 gpu_channel_host->CreateClientSharedImageInterface(),
+                 params.embedder_params.get()),
+             std::move(params.render_frame_metadata_observer));
     return;
   }
 
-  scoped_refptr<cc::RasterContextProviderWrapper>
-      worker_context_provider_wrapper =
-          Platform::Current()->SharedCompositorWorkerContextProvider(
-              &RasterDarkModeFilterImpl::Instance());
-  if (!worker_context_provider_wrapper) {
+  scoped_refptr<viz::RasterContextProvider> worker_context_provider =
+      Platform::Current()->SharedCompositorWorkerContextProvider(
+          &RasterDarkModeFilterImpl::Instance());
+  if (!worker_context_provider) {
     // Cause the compositor to wait and try again.
-    std::move(callback).Run(nullptr, nullptr);
+    std::move(params.callback).Run(nullptr, nullptr);
     return;
   }
 
   {
     viz::RasterContextProvider::ScopedRasterContextLock scoped_context(
-        worker_context_provider_wrapper->GetContext().get());
+        worker_context_provider.get());
     max_render_buffer_bounds_gpu_ =
-        worker_context_provider_wrapper->GetContext()
-            ->ContextCapabilities()
-            .max_texture_size;
+        worker_context_provider->ContextCapabilities().max_texture_size;
   }
 
   // The renderer compositor context doesn't do a lot of stuff, so we don't
@@ -851,27 +885,15 @@ void WidgetBase::FinishRequestNewLayerTreeFrameSink(
   // uploads happen on the worker context instead.
   gpu::SharedMemoryLimits limits = gpu::SharedMemoryLimits::ForMailboxContext();
 
-  // This is for an offscreen context for the compositor. So the default
-  // framebuffer doesn't need alpha, depth, stencil, antialiasing.
-  gpu::ContextCreationAttribs attributes;
-  attributes.bind_generates_resource = false;
-  attributes.lose_context_when_out_of_memory = true;
-  // VideoResourceUpdater was the only usage of gles2 interface from this
-  // RasterContextProvider and now we use RasterInterface in
-  // VideoResourceUpdater.
-  attributes.enable_gles2_interface = false;
-  attributes.enable_grcontext = false;
-  attributes.enable_raster_interface = true;
-  attributes.enable_oop_rasterization = false;
-
   constexpr bool automatic_flushes = false;
   constexpr bool support_locking = false;
+  constexpr bool lose_context_when_out_of_memory = true;
 
-  auto context_provider =
-      base::MakeRefCounted<viz::ContextProviderCommandBuffer>(
-          gpu_channel_host, kGpuStreamIdDefault, kGpuStreamPriorityDefault,
-          GURL(url), automatic_flushes, support_locking, limits, attributes,
-          viz::command_buffer_metrics::ContextType::RENDER_COMPOSITOR);
+  auto context_provider = viz::ContextProviderCommandBuffer::CreateForRaster(
+      gpu_channel_host, kGpuStreamIdDefault, kGpuStreamPriorityDefault,
+      GURL(params.url), automatic_flushes, support_locking, limits,
+      viz::command_buffer_metrics::ContextType::RENDERER_COMPOSITOR,
+      lose_context_when_out_of_memory);
 
 #if BUILDFLAG(IS_ANDROID)
   if (Platform::Current()->IsSynchronousCompositingEnabledForAndroidWebView() &&
@@ -879,53 +901,53 @@ void WidgetBase::FinishRequestNewLayerTreeFrameSink(
     // TODO(ericrk): Collapse with non-webview registration below.
     if (::features::IsUsingVizFrameSubmissionForWebView()) {
       widget_host_->CreateFrameSink(
-          std::move(compositor_frame_sink_receiver),
-          std::move(compositor_frame_sink_client),
+          std::move(params.compositor_frame_sink_receiver),
+          std::move(params.compositor_frame_sink_client),
           viz_input_receiver_.BindNewPipeAndPassRemote(task_runner_));
     }
     widget_host_->RegisterRenderFrameMetadataObserver(
-        std::move(render_frame_metadata_observer_client_receiver),
-        std::move(render_frame_metadata_observer_remote));
+        std::move(params.render_frame_metadata_observer_client_receiver),
+        std::move(params.render_frame_metadata_observer_remote));
 
-    std::move(callback).Run(
-        std::make_unique<SynchronousLayerTreeFrameSink>(
-            std::move(context_provider),
-            std::move(worker_context_provider_wrapper),
-            Platform::Current()->CompositorThreadTaskRunner(),
-            g_next_layer_tree_frame_sink_id++,
-            std::move(params->synthetic_begin_frame_source),
-            widget_input_handler_manager_->GetSynchronousCompositorRegistry(),
-            CrossVariantMojoRemote<
-                viz::mojom::blink::CompositorFrameSinkInterfaceBase>(
-                std::move(params->pipes.compositor_frame_sink_remote)),
-            CrossVariantMojoReceiver<
-                viz::mojom::blink::CompositorFrameSinkClientInterfaceBase>(
-                std::move(params->pipes.client_receiver))),
-        std::move(render_frame_metadata_observer));
+    std::move(params.callback)
+        .Run(
+            std::make_unique<SynchronousLayerTreeFrameSink>(
+                std::move(context_provider), std::move(worker_context_provider),
+                Platform::Current()->CompositorThreadTaskRunner(),
+                g_next_layer_tree_frame_sink_id++,
+                std::move(params.embedder_params->synthetic_begin_frame_source),
+                widget_input_handler_manager_
+                    ->GetSynchronousCompositorRegistry(),
+                CrossVariantMojoRemote<
+                    viz::mojom::blink::CompositorFrameSinkInterfaceBase>(
+                    std::move(params.embedder_params->pipes
+                                  .compositor_frame_sink_remote)),
+                CrossVariantMojoReceiver<
+                    viz::mojom::blink::CompositorFrameSinkClientInterfaceBase>(
+                    std::move(params.embedder_params->pipes.client_receiver))),
+            std::move(params.render_frame_metadata_observer));
     return;
   }
 #endif
   widget_host_->CreateFrameSink(
-      std::move(compositor_frame_sink_receiver),
-      std::move(compositor_frame_sink_client),
+      std::move(params.compositor_frame_sink_receiver),
+      std::move(params.compositor_frame_sink_client),
       viz_input_receiver_.BindNewPipeAndPassRemote(task_runner_));
   widget_host_->RegisterRenderFrameMetadataObserver(
-      std::move(render_frame_metadata_observer_client_receiver),
-      std::move(render_frame_metadata_observer_remote));
-  std::move(callback).Run(
-      std::make_unique<cc::mojo_embedder::AsyncLayerTreeFrameSink>(
-          std::move(context_provider),
-          std::move(worker_context_provider_wrapper),
-          gpu_channel_host->CreateClientSharedImageInterface(), params.get()),
-      std::move(render_frame_metadata_observer));
+      std::move(params.render_frame_metadata_observer_client_receiver),
+      std::move(params.render_frame_metadata_observer_remote));
+  std::move(params.callback)
+      .Run(std::make_unique<cc::mojo_embedder::AsyncLayerTreeFrameSink>(
+               std::move(context_provider), std::move(worker_context_provider),
+               gpu_channel_host->CreateClientSharedImageInterface(),
+               params.embedder_params.get()),
+           std::move(params.render_frame_metadata_observer));
 }
 
 void WidgetBase::DidCommitAndDrawCompositorFrame() {
   // NOTE: Tests may break if this event is renamed or moved. See
   // tab_capture_performancetest.cc.
   TRACE_EVENT0("gpu", "WidgetBase::DidCommitAndDrawCompositorFrame");
-
-  client_->DidCommitAndDrawCompositorFrame();
 }
 
 void WidgetBase::DidObserveFirstScrollDelay(
@@ -1262,10 +1284,13 @@ void WidgetBase::ClearTextInputState() {
 }
 
 void WidgetBase::ShowVirtualKeyboardOnElementFocus() {
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_IOS_TVOS)
   // On ChromeOS, virtual keyboard is triggered only when users leave the
   // mouse button or the finger and a text input element is focused at that
   // time. Focus event itself shouldn't trigger virtual keyboard.
+  // On tvOS, the system keyboard takes the entire screen, so we want to show
+  // it only when an input field is explicitly tapped rather than when an
+  // element is focused.
   UpdateTextInputState();
 #else
   ShowVirtualKeyboard();
@@ -1332,7 +1357,7 @@ void WidgetBase::UpdateCompositionInfo(bool immediate_request) {
   // If the new pipeline for CursorAnchorInfo data is available, send data from
   // the frame widget instead.
   if (frame_widget->HasImeRenderWidgetHost()) {
-    frame_widget->UpdateCursorAnchorInfo();
+    frame_widget->UpdateCursorAnchorInfo(/*update_requested=*/true);
     return;
   }
   if (mojom::blink::WidgetInputHandlerHost* host =
@@ -1484,7 +1509,8 @@ void WidgetBase::ImeSetComposition(
     const Vector<ui::ImeTextSpan>& ime_text_spans,
     const gfx::Range& replacement_range,
     int selection_start,
-    int selection_end) {
+    int selection_end,
+    mojom::blink::ImeState ime_state) {
   if (!ShouldHandleImeEvents())
     return;
 
@@ -1500,7 +1526,8 @@ void WidgetBase::ImeSetComposition(
 
   ImeEventGuard guard(weak_ptr_factory_.GetWeakPtr());
   if (!frame_widget->SetComposition(text, ime_text_spans, replacement_range,
-                                    selection_start, selection_end)) {
+                                    selection_start, selection_end,
+                                    ime_state)) {
     // If we failed to set the composition text, then we need to let the browser
     // process to cancel the input method's ongoing composition session, to make
     // sure we are in a consistent state.
@@ -1597,7 +1624,7 @@ void WidgetBase::FlushInputProcessedCallback() {
   widget_input_handler_manager_->InvokeInputProcessedCallback();
 }
 
-void WidgetBase::CancelCompositionForPepper() {
+void WidgetBase::CancelComposition() {
   if (mojom::blink::WidgetInputHandlerHost* host =
           widget_input_handler_manager_->GetWidgetInputHandlerHost()) {
     host->ImeCancelComposition();
@@ -1629,9 +1656,16 @@ void WidgetBase::OnImeEventGuardFinish(ImeEventGuard* guard) {
 #endif
 }
 
-void WidgetBase::RequestAnimationAfterDelay(const base::TimeDelta& delay) {
+void WidgetBase::RequestAnimationAfterDelay(const base::TimeDelta& delay,
+                                            bool urgent) {
   if (delay.is_zero()) {
-    client_->ScheduleAnimation();
+    // See the comment in MainThreadEventQueue::QueueEvent() explaining why we
+    // use "IsEligibleForThrottleMainFrameTo60Hz()".
+    bool urgent_for_input =
+        input_handler_.handling_input_event() &&
+        ::features::IsEligibleForThrottleMainFrameTo60Hz() &&
+        base::FeatureList::IsEnabled(features::kUrgentMainFrameForInput);
+    client_->ScheduleAnimation(urgent || urgent_for_input);
     return;
   }
 
@@ -1647,7 +1681,10 @@ void WidgetBase::RequestAnimationAfterDelay(const base::TimeDelta& delay) {
 }
 
 void WidgetBase::RequestAnimationAfterDelayTimerFired(TimerBase*) {
-  client_->ScheduleAnimation();
+  bool urgent_for_input =
+      input_handler_.handling_input_event() &&
+      base::FeatureList::IsEnabled(features::kUrgentMainFrameForInput);
+  client_->ScheduleAnimation(/*urgent=*/urgent_for_input);
 }
 
 float WidgetBase::GetOriginalDeviceScaleFactor() const {
@@ -1876,6 +1913,23 @@ std::optional<int> WidgetBase::GetMaxRenderBufferBounds() const {
 void WidgetBase::OnDevToolsSessionConnectionChanged(bool attached) {
   if (widget_input_handler_manager_) {
     widget_input_handler_manager_->OnDevToolsSessionConnectionChanged(attached);
+  }
+}
+
+void WidgetBase::RequestBeginMainFrameNotExpected(bool requested) {
+  LayerTreeHost()->RequestBeginMainFrameNotExpected(requested);
+}
+
+bool WidgetBase::AreMainFramesPausedOrDeferred() const {
+  cc::LayerTreeHost* host = LayerTreeHost();
+  CHECK(host);
+  return host->MainFrameUpdatesAreDeferred() || host->IsRenderingPaused();
+}
+
+void WidgetBase::RequestEfficientScheduling(
+    const bool prefer_efficient_scheduling) const {
+  if (LayerTreeHost()) [[likely]] {
+    LayerTreeHost()->RequestEfficientScheduling(prefer_efficient_scheduling);
   }
 }
 

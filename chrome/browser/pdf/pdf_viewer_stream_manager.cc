@@ -10,13 +10,17 @@
 #include <tuple>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/to_string.h"
+#include "base/supports_user_data.h"
+#include "components/crash/core/common/crash_key.h"
 #include "components/pdf/browser/pdf_frame_util.h"
 #include "components/pdf/common/pdf_util.h"
+#include "components/zoom/zoom_controller.h"
 #include "content/public/browser/global_routing_id.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
@@ -24,6 +28,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "extensions/browser/guest_view/mime_handler_view/mime_handler_view_guest.h"
 #include "extensions/common/api/mime_handler.mojom.h"
+#include "extensions/common/constants.h"
 #include "extensions/common/mojom/guest_view.mojom.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
@@ -74,6 +79,64 @@ GetMimeHandlerViewContainerManager(content::RenderFrameHost* container_host) {
   return container_manager;
 }
 
+// Debugging data for crbug.com/391459596.
+// TODO(crbug.com/391459596): Remove once fixed.
+struct PdfNavigationDebugData : public base::SupportsUserData::Data {
+  bool did_start_navigation = false;
+  bool did_start_navigation_with_parent = false;
+};
+
+static int g_debug_manager_instances = 0;
+static int g_debug_ongoing_content_navigations = 0;
+
+// Manager crash keys.
+static crash_reporter::CrashKeyString<32> crash_key_manager_instances(
+    "pdf-manager-instances");
+static crash_reporter::CrashKeyString<32> crash_key_stream_count(
+    "pdf-stream-count");
+static crash_reporter::CrashKeyString<32> crash_key_ongoing_content_navigations(
+    "pdf-ongoing-content-navigations");
+
+// PDF extension navigation-specific crash key.
+static crash_reporter::CrashKeyString<256> crash_key_did_finish_navigation_url(
+    "pdf-did-finish-navigation-url");
+
+// PDF content navigation-specific crash keys.
+static crash_reporter::CrashKeyString<6> crash_key_did_start_navigation(
+    "pdf-did-start-navigation");
+static crash_reporter::CrashKeyString<6>
+    crash_key_did_start_navigation_with_parent(
+        "pdf-did-start-navigation-with-parent");
+
+void SetManagerCrashKeys(size_t stream_count) {
+  crash_key_manager_instances.Set(base::ToString(g_debug_manager_instances));
+  crash_key_stream_count.Set(base::ToString(stream_count));
+  crash_key_ongoing_content_navigations.Set(
+      base::ToString(g_debug_ongoing_content_navigations));
+}
+
+void SetContentNavigationCrashKeys(
+    const content::NavigationHandle* navigation_handle,
+    const void* key) {
+  auto* data = navigation_handle->GetUserData(key);
+  if (!data) {
+    // Can be nullptr in tests.
+    return;
+  }
+
+  auto* debug_data = static_cast<PdfNavigationDebugData*>(data);
+
+  crash_key_did_start_navigation.Set(
+      base::ToString(debug_data->did_start_navigation));
+  crash_key_did_start_navigation_with_parent.Set(
+      base::ToString(debug_data->did_start_navigation_with_parent));
+}
+
+void ClearContentNavigationCrashKeys() {
+  crash_key_did_start_navigation.Clear();
+  crash_key_did_start_navigation_with_parent.Clear();
+}
+
 }  // namespace
 
 bool PdfViewerStreamManager::EmbedderHostInfo::operator<(
@@ -110,9 +173,13 @@ bool PdfViewerStreamManager::StreamInfo::DidPdfContentNavigate() const {
 
 PdfViewerStreamManager::PdfViewerStreamManager(content::WebContents* contents)
     : content::WebContentsObserver(contents),
-      content::WebContentsUserData<PdfViewerStreamManager>(*contents) {}
+      content::WebContentsUserData<PdfViewerStreamManager>(*contents) {
+  ++g_debug_manager_instances;
+}
 
-PdfViewerStreamManager::~PdfViewerStreamManager() = default;
+PdfViewerStreamManager::~PdfViewerStreamManager() {
+  --g_debug_manager_instances;
+}
 
 // static
 void PdfViewerStreamManager::Create(content::WebContents* contents) {
@@ -260,6 +327,12 @@ void PdfViewerStreamManager::SetPluginCanSave(
   stream_info->set_plugin_can_save(plugin_can_save);
 }
 
+bool PdfViewerStreamManager::ContainsUnclaimedStreamInfo(
+    content::FrameTreeNodeId frame_tree_node_id) const {
+  return stream_infos_.contains(
+      GetUnclaimedEmbedderHostInfo(frame_tree_node_id));
+}
+
 void PdfViewerStreamManager::DeleteUnclaimedStreamInfo(
     content::FrameTreeNodeId frame_tree_node_id) {
   CHECK(stream_infos_.erase(GetUnclaimedEmbedderHostInfo(frame_tree_node_id)));
@@ -373,12 +446,26 @@ void PdfViewerStreamManager::DidStartNavigation(
   // `ChromePdfStreamDelegate::ShouldAllowPdfFrameNavigation()` can properly
   // check that the navigation is allowed.
   if (navigation_handle->IsPdf()) {
+    ++g_debug_ongoing_content_navigations;
+    auto debug_data = std::make_unique<PdfNavigationDebugData>();
+    debug_data->did_start_navigation = true;
+    debug_data->did_start_navigation_with_parent =
+        navigation_handle->GetParentFrame();
+    navigation_handle->SetUserData(UserDataKey(), std::move(debug_data));
+    SetManagerCrashKeys(stream_infos_.size());
+    SetContentNavigationCrashKeys(navigation_handle, UserDataKey());
+
     SetStreamContentHostFrameTreeNodeId(navigation_handle);
   }
 }
 
 void PdfViewerStreamManager::ReadyToCommitNavigation(
     content::NavigationHandle* navigation_handle) {
+  if (navigation_handle->IsPdf()) {
+    SetManagerCrashKeys(stream_infos_.size());
+    SetContentNavigationCrashKeys(navigation_handle, UserDataKey());
+  }
+
   // Maybe register a PDF subresource override in the PDF content host.
   if (MaybeRegisterPdfSubresourceOverride(navigation_handle)) {
     return;
@@ -406,6 +493,12 @@ void PdfViewerStreamManager::ReadyToCommitNavigation(
 
 void PdfViewerStreamManager::DidFinishNavigation(
     content::NavigationHandle* navigation_handle) {
+  if (navigation_handle->IsPdf()) {
+    --g_debug_ongoing_content_navigations;
+    SetManagerCrashKeys(stream_infos_.size());
+    ClearContentNavigationCrashKeys();
+  }
+
   // Maybe set up postMessage support after the PDF content host finishes
   // navigating.
   if (MaybeSetUpPostMessage(navigation_handle)) {
@@ -426,13 +519,36 @@ void PdfViewerStreamManager::DidFinishNavigation(
     return;
   }
 
-  // If the extension host has already started its navigation to the PDF
-  // extension URL, set the extension as finished navigating, ignoring other
-  // children of the embedder host.
+  const GURL& url = navigation_handle->GetURL();
   if (stream_info->DidPdfExtensionStartNavigation()) {
-    if (stream_info->extension_host_frame_tree_node_id() ==
-        navigation_handle->GetFrameTreeNodeId()) {
+    // If the extension host has already started its navigation to the PDF
+    // extension URL, set the extension as finished navigating. Ignore
+    // navigations in other children of the embedder host. Ignore all other
+    // URLs, which was shown to be possible in crbug.com/432497344.
+    const GURL pdf_extension_url = stream_info->stream()->handler_url();
+    if (url == pdf_extension_url &&
+        stream_info->extension_host_frame_tree_node_id() ==
+            navigation_handle->GetFrameTreeNodeId() &&
+        navigation_handle->HasCommitted() &&
+        !navigation_handle->IsErrorPage()) {
+      // TODO(crbug.com/432497344, crbug.com/479589477): Remove debugging data.
+      crash_reporter::ScopedCrashKeyString
+          scoped_crash_key_did_finish_navigation_url(
+              &crash_key_did_finish_navigation_url, url.spec());
       stream_info->SetDidExtensionFinishNavigation();
+
+      // Setup zoom level for the PDF extension. Zoom level 0 corresponds
+      // to zoom factor of 1, or 100%. This is done so the PDF viewer UI
+      // does not change if the page zoom does. This is analogous to page
+      // zoom not affecting the browser UI.
+      content::HostZoomMap::Get(
+          navigation_handle->GetRenderFrameHost()->GetSiteInstance())
+          ->SetZoomLevelForHostAndScheme(pdf_extension_url.GetScheme(),
+                                         pdf_extension_url.GetHost(), 0);
+      // Set ZoomController on the extension host.
+      zoom::ZoomController::CreateForWebContentsAndRenderFrameHost(
+          web_contents(),
+          navigation_handle->GetRenderFrameHost()->GetGlobalId());
     }
     return;
   }
@@ -441,7 +557,7 @@ void PdfViewerStreamManager::DidFinishNavigation(
   // inserted in a synthetic HTML document as a placeholder for the PDF
   // extension. Navigate the about:blank embed to the PDF extension URL to load
   // the PDF extension.
-  if (!navigation_handle->GetURL().IsAboutBlank()) {
+  if (!url.IsAboutBlank()) {
     return;
   }
 
@@ -529,12 +645,6 @@ PdfViewerStreamManager::GetClaimedStreamInfoFromPdfContentNavigation(
   CHECK(embedder_host);
 
   return GetClaimedStreamInfo(embedder_host);
-}
-
-bool PdfViewerStreamManager::ContainsUnclaimedStreamInfo(
-    content::FrameTreeNodeId frame_tree_node_id) const {
-  return base::Contains(stream_infos_,
-                        GetUnclaimedEmbedderHostInfo(frame_tree_node_id));
 }
 
 PdfViewerStreamManager::StreamInfo* PdfViewerStreamManager::ClaimStreamInfo(
@@ -643,11 +753,20 @@ bool PdfViewerStreamManager::MaybeRegisterPdfSubresourceOverride(
 
 bool PdfViewerStreamManager::MaybeSetUpPostMessage(
     content::NavigationHandle* navigation_handle) {
-  // Only set up postMessage if `navigation_handle` is for the PDF content
-  // frame.
+  // Only set up postMessage if `navigation_handle` is for a PDF content frame.
   auto* claimed_stream_info =
       GetClaimedStreamInfoFromPdfContentNavigation(navigation_handle);
   if (!claimed_stream_info) {
+    return false;
+  }
+
+  // If the user reloads the PDF URL before the PDF content frame finishes
+  // loading, the initial PDF content frame navigation might reach
+  // `MaybeSetUpPostMessage()` during the new PDF load and incorrectly set up
+  // the stream info. Only continue PDF setup if the PDF content navigation is
+  // for the new PDF load.
+  if (navigation_handle->GetFrameTreeNodeId() !=
+      claimed_stream_info->content_host_frame_tree_node_id()) {
     return false;
   }
 

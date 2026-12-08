@@ -6,29 +6,45 @@
 #define ASH_WEBUI_BOCA_UI_BOCA_APP_PAGE_HANDLER_H_
 
 #include <memory>
+#include <optional>
+#include <string>
+#include <utility>
 
-#include "ash/webui/boca_ui/mojom/boca.mojom-forward.h"
-#include "ash/webui/boca_ui/mojom/boca.mojom-shared.h"
 #include "ash/webui/boca_ui/mojom/boca.mojom.h"
 #include "ash/webui/boca_ui/provider/classroom_page_handler_impl.h"
 #include "ash/webui/boca_ui/provider/content_settings_handler.h"
 #include "ash/webui/boca_ui/provider/network_info_provider.h"
 #include "ash/webui/boca_ui/provider/tab_info_collector.h"
 #include "ash/webui/boca_ui/webview_auth_handler.h"
+#include "base/containers/queue.h"
 #include "base/functional/callback_forward.h"
+#include "base/memory/raw_ptr.h"
+#include "base/sequence_checker.h"
+#include "base/thread_annotations.h"
+#include "base/timer/timer.h"
 #include "chromeos/ash/components/boca/boca_session_manager.h"
 #include "chromeos/ash/components/boca/on_task/on_task_system_web_app_manager.h"
 #include "chromeos/ash/components/boca/proto/roster.pb.h"
 #include "chromeos/ash/components/boca/proto/session.pb.h"
 #include "chromeos/ash/components/boca/session_api/session_client_impl.h"
+#include "chromeos/ash/components/boca/session_api/update_session_request.h"
+#include "chromeos/ash/components/boca/spotlight/spotlight_constants.h"
 #include "chromeos/ash/components/boca/spotlight/spotlight_service.h"
 #include "components/account_id/account_id.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/web_ui.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+
+namespace webrtc {
+class DesktopFrame;
+}
 
 namespace ash::boca {
+
+class StudentScreenPresenter;
+class TeacherScreenPresenter;
 
 // TODO(crbug.com/399923859): Remove `mojom::Page` implementation.
 class BocaAppHandler : public mojom::PageHandler,
@@ -51,7 +67,7 @@ class BocaAppHandler : public mojom::PageHandler,
 
   ~BocaAppHandler() override;
   // Static
-  static void SetFloatModeAndBoundsForWindow(bool isFloatMode,
+  static void SetFloatModeAndBoundsForWindow(bool is_float_mode,
                                              aura::Window* window,
                                              SetFloatModeCallback callback);
 
@@ -71,6 +87,10 @@ class BocaAppHandler : public mojom::PageHandler,
                              ExtendSessionDurationCallback callback) override;
   void RemoveStudent(const std::string& id,
                      RemoveStudentCallback callback) override;
+  void RenotifyStudent(const std::string& id,
+                       RenotifyStudentCallback callback) override;
+  void AddStudents(const std::vector<mojom::IdentityPtr> students,
+                   AddStudentsCallback callback) override;
   void UpdateOnTaskConfig(mojom::OnTaskConfigPtr config,
                           UpdateOnTaskConfigCallback callback) override;
   void UpdateCaptionConfig(mojom::CaptionConfigPtr config,
@@ -99,6 +119,20 @@ class BocaAppHandler : public mojom::PageHandler,
   void CloseTab(const SessionID::id_type tab_id,
                 CloseTabCallback callback) override;
   void OpenFeedbackDialog(OpenFeedbackDialogCallback callback) override;
+  void RefreshWorkbook(RefreshWorkbookCallback callback) override;
+  void GetSpeechRecognitionInstallationStatus(
+      GetSpeechRecognitionInstallationStatusCallback callback) override;
+  void StartSpotlight(const std::string& crd_connection_code,
+                      StartSpotlightCallback callback) override;
+  void PresentStudentScreen(mojom::IdentityPtr student,
+                            const std::string& receiver_id,
+                            PresentStudentScreenCallback callback) override;
+  void StopPresentingStudentScreen(
+      StopPresentingStudentScreenCallback callback) override;
+  void PresentOwnScreen(const std::string& receiver_id,
+                        PresentOwnScreenCallback callback) override;
+  void StopPresentingOwnScreen(
+      StopPresentingOwnScreenCallback callback) override;
 
   // mojom::Page:
   void OnStudentActivityUpdated(
@@ -107,6 +141,13 @@ class BocaAppHandler : public mojom::PageHandler,
   void OnActiveNetworkStateChanged(
       std::vector<mojom::NetworkInfoPtr> active_networks) override;
   void OnLocalCaptionDisabled() override;
+  void OnSpeechRecognitionInstallStateUpdated(
+      mojom::SpeechRecognitionInstallState state) override;
+  void OnSessionCaptionDisabled(bool is_error) override;
+  void OnFrameDataReceived(const SkBitmap& frame_data) override;
+  void OnSpotlightCrdSessionStatusUpdated(
+      mojom::CrdConnectionState state) override;
+  void OnPresentStudentScreenEnded() override;
 
   // BocaSessionManager::Observer
   void OnConsumerActivityUpdated(
@@ -122,6 +163,20 @@ class BocaAppHandler : public mojom::PageHandler,
       const ::boca::CaptionsConfig& config,
       const std::string& tachyon_group_id) override;
   void OnSessionRosterUpdated(const ::boca::Roster& roster) override;
+  void OnLocalCaptionClosed() override;
+  void OnSodaStatusUpdate(BocaSessionManager::SodaStatus status) override;
+  void OnSessionCaptionClosed(bool is_error) override;
+  void OnReceiverInvalidation() override;
+  void OnPresentStudentScreenDisconnected() override;
+
+  // Receives a `webrtc::Desktopframe` and an `SkBitmap` containing the 2D-array
+  // representation of the frame. `SkBitmap` requires the caller to keep the
+  // pixel data alive, so this method owns the frame and releases it after
+  // the Boca UI has processed the frame.
+  void OnCrdFrameReceived(SkBitmap bitmap,
+                          std::unique_ptr<webrtc::DesktopFrame> frame);
+
+  void OnCrdConnectionStateUpdated(CrdConnectionState state);
 
   void NotifyLocalCaptionConfigUpdate(mojom::CaptionConfigPtr config);
 
@@ -137,21 +192,105 @@ class BocaAppHandler : public mojom::PageHandler,
   }
 
  private:
+  using UpdateSessionCallback =
+      base::OnceCallback<void(std::optional<mojom::UpdateSessionError>)>;
+
   void UpdateSessionConfig();
-  void OnUpdatedOnTaskConfig(UpdateOnTaskConfigCallback callback,
-                             base::expected<std::unique_ptr<::boca::Session>,
-                                            google_apis::ApiErrorCode> result);
-  void OnUpdatedCaptionConfig(UpdateCaptionConfigCallback callback,
+
+  void OnGetSession(GetSessionCallback callback,
+                    base::expected<std::unique_ptr<::boca::Session>,
+                                   google_apis::ApiErrorCode> result);
+
+  void OnUpdatedCaptionConfig(const std::string& session_id,
+                              UpdateCaptionConfigCallback callback,
+                              ::boca::CaptionsConfig captions_config,
                               base::expected<std::unique_ptr<::boca::Session>,
                                              google_apis::ApiErrorCode> result);
+  void OnUpdatedSession(const std::string& session_id,
+                        UpdateSessionCallback callback,
+                        base::expected<std::unique_ptr<::boca::Session>,
+                                       google_apis::ApiErrorCode> result);
+
   void OnStudentRemoved(RemoveStudentCallback callback,
                         ::boca::Session* current_session,
                         std::string id,
                         base::expected<bool, google_apis::ApiErrorCode> result);
 
+  void OnRenotifiedStudent(
+      RenotifyStudentCallback callback,
+      base::expected<bool, google_apis::ApiErrorCode> result);
+
+  void OnStudentsAdded(AddStudentsCallback callback,
+                       ::boca::Session* current_session,
+                       base::expected<bool, google_apis::ApiErrorCode> result);
+
   void OnAccessCodeSubmitted(SubmitAccessCodeCallback callback,
                              base::expected<std::unique_ptr<::boca::Session>,
                                             google_apis::ApiErrorCode> result);
+
+  void OnCreateSessionResponse(
+      CreateSessionCallback callback,
+      base::expected<std::unique_ptr<::boca::Session>,
+                     std::pair<google_apis::ApiErrorCode, std::string>> result);
+
+  void OnEndSessionResponse(EndSessionCallback callback,
+                            base::expected<std::unique_ptr<::boca::Session>,
+                                           google_apis::ApiErrorCode> result);
+
+  void UpdateCaptionConfigInternal(const std::string& session_id,
+                                   mojom::CaptionConfigPtr config,
+                                   UpdateCaptionConfigCallback callback,
+                                   bool can_proceed);
+
+  void ResetProducerSessionCaptionConfig();
+
+  void SendUpdateSessionRequestForExtendSession(
+      const std::string& session_id,
+      base::TimeDelta extended_duration,
+      ExtendSessionDurationCallback callback);
+
+  void SendUpdateSessionRequestForOnTaskConfig(
+      const std::string& session_id,
+      mojom::OnTaskConfigPtr config,
+      UpdateOnTaskConfigCallback callback);
+
+  void SendUpdateSessionRequestForCaptionConfig(
+      const std::string& session_id,
+      mojom::CaptionConfigPtr config,
+      UpdateCaptionConfigCallback callback);
+
+  void SendUpdateSessionRequestAndBlock(
+      std::unique_ptr<UpdateSessionRequest> request);
+
+  bool IsActiveSession(const std::string& session_id);
+
+  void OnUpdateSessionBlockingRequestCompleted();
+
+  BocaSessionManager* GetSessionManager();
+
+  void SetAccountImage(user_manager::User* user);
+
+  // TODO(crbug.com/399923859): remove only the override keyword when the
+  // inheritance from `mojom::Page` is removed.
+  void OnPresentOwnScreenEnded() override;
+
+  void EndViewScreenSessionInternal(const std::string& id,
+                                    EndViewScreenSessionCallback callback);
+
+  void PresentStudentScreenInternal(const std::string& session_id,
+                                    mojom::IdentityPtr student,
+                                    const std::string& receiver_id,
+                                    PresentStudentScreenCallback callback);
+
+  void OnEndViewScreenResponseForPresentStudentScreen(
+      const std::string& session_id,
+      mojom::IdentityPtr student,
+      const std::string& receiver_id,
+      PresentStudentScreenCallback callback,
+      std::optional<mojom::EndViewScreenSessionError> end_view_screen_error);
+
+  TeacherScreenPresenter* teacher_screen_presenter();
+  StudentScreenPresenter* student_screen_presenter();
 
   SEQUENCE_CHECKER(sequence_checker_);
   const bool is_producer_;
@@ -160,12 +299,11 @@ class BocaAppHandler : public mojom::PageHandler,
   std::unique_ptr<WebviewAuthHandler> auth_handler_;
   std::unique_ptr<ClassroomPageHandlerImpl> class_room_page_handler_;
   const std::unique_ptr<ContentSettingsHandler> content_settings_handler_;
-  // Latest config is not always the same as the instance maintained in
-  // boca_session_manager as it contains the async config that hasn't been
-  // committed yet. OnTask and caption config use the same server endpoint. We
-  // keep track of pending config to avoid override in race.
-  std::unique_ptr<::boca::OnTaskConfig> latest_ontask_config_;
-  std::unique_ptr<::boca::CaptionsConfig> latest_caption_config_;
+  // Update session requests should run in sequence to avoid race conditions
+  // between different updates.
+  base::queue<base::OnceClosure> pending_update_requests_
+      GUARDED_BY_CONTEXT(sequence_checker_);
+  bool has_blocking_request_ GUARDED_BY_CONTEXT(sequence_checker_) = false;
   std::unique_ptr<NetworkInfoProvider> network_info_provider_;
   // Track the identity of the current app user.
   ::boca::UserIdentity user_identity_;
@@ -176,6 +314,8 @@ class BocaAppHandler : public mojom::PageHandler,
   raw_ptr<SessionClientImpl> session_client_impl_;
   raw_ptr<content::WebUI> web_ui_;
   raw_ptr<PrefService> pref_service_;
+  mojom::CaptionConfigPtr producer_current_session_caption_config_;
+  raw_ptr<BocaSessionManager> session_manager_;
   base::WeakPtrFactory<BocaAppHandler> weak_ptr_factory_{this};
 };
 

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <string_view>
 
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/views/accessibility/non_accessible_image_view.h"
@@ -65,7 +66,7 @@ std::u16string_view StarRatingView::GetTextForTesting() const {
 }
 
 ui::ImageModel StarRatingView::GetImageModel(double rating, int index) {
-  const int icon_size = GetLayoutConstant(STAR_RATING_ICON_SIZE);
+  const int icon_size = GetLayoutConstant(LayoutConstant::kStarRatingIconSize);
   double rest;
   if (rating >= index + 1) {
     // Full icon.

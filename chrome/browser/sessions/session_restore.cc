@@ -29,6 +29,8 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/observer_list.h"
 #include "base/run_loop.h"
+#include "base/scoped_observation.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
@@ -51,24 +53,29 @@
 #include "chrome/browser/sessions/session_service_log.h"
 #include "chrome/browser/sessions/session_service_lookup.h"
 #include "chrome/browser/sessions/session_service_utils.h"
+#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_list_observer.h"
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/startup/startup_browser_creator.h"
 #include "chrome/browser/ui/startup/startup_tab.h"
 #include "chrome/browser/ui/startup/startup_types.h"
+#include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
-#include "chrome/browser/ui/tabs/tab_group.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/waap/initial_webui_window_metrics_manager.h"
 #include "chrome/browser/ui/webui/whats_new/whats_new_util.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/common/extensions/extension_metrics.h"
@@ -81,6 +88,9 @@
 #include "components/saved_tab_groups/public/types.h"
 #include "components/sessions/core/session_types.h"
 #include "components/tab_groups/tab_group_id.h"
+#include "components/tabs/public/tab_collection.h"
+#include "components/tabs/public/tab_group.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/child_process_security_policy.h"
 #include "content/public/browser/dom_storage_context.h"
 #include "content/public/browser/navigation_controller.h"
@@ -131,6 +141,10 @@ bool HasSingleNewTabPage(Browser* browser) {
 
 // Pointers to SessionRestoreImpls which are currently restoring the session.
 std::set<SessionRestoreImpl*>* active_session_restorers = nullptr;
+
+// Tracks whether any session has been restored during the current process
+// lifetime.
+static bool g_is_any_session_restored = false;
 
 #if BUILDFLAG(IS_CHROMEOS)
 // Helper to pause occlusion tracking while it is alive and updates occlusion
@@ -224,7 +238,7 @@ void ReportRestoredWindowCreated(aura::Window* window) {
 // SessionRestoreImpl is responsible for fetching the set of tabs to create
 // from SessionService. SessionRestoreImpl deletes itself when done.
 
-class SessionRestoreImpl : public BrowserListObserver {
+class SessionRestoreImpl : public BrowserCollectionObserver {
  public:
   SessionRestoreImpl(Profile* profile,
                      Browser* browser,
@@ -317,7 +331,8 @@ class SessionRestoreImpl : public BrowserListObserver {
     }
 
     if (browser_) {
-      BrowserList::AddObserver(this);
+      browser_collection_observation_.Observe(
+          ProfileBrowserCollection::GetForProfile(profile_));
     }
 
     return browser_;
@@ -345,9 +360,9 @@ class SessionRestoreImpl : public BrowserListObserver {
       // Restore and show the browser.
       const int initial_tab_count = 0;
       bool did_show_browser = false;
-      RestoreTabsToBrowser(*(*i), browser, /*is_active_browser=*/false,
-                           initial_tab_count, restored_tabs, &new_group_ids,
-                           did_show_browser);
+      RestoreTabsToBrowser(*(*i), browser, initial_tab_count,
+                           /*is_active_browser=*/false, restored_tabs,
+                           &new_group_ids, did_show_browser);
       NotifySessionServiceOfRestoredTabs(browser, initial_tab_count);
     }
 
@@ -424,7 +439,6 @@ class SessionRestoreImpl : public BrowserListObserver {
   SessionRestoreImpl& operator=(const SessionRestoreImpl&) = delete;
 
   ~SessionRestoreImpl() override {
-    BrowserList::RemoveObserver(this);
     active_session_restorers->erase(this);
     if (active_session_restorers->empty()) {
       delete active_session_restorers;
@@ -432,8 +446,8 @@ class SessionRestoreImpl : public BrowserListObserver {
     }
   }
 
-  // BrowserListObserver:
-  void OnBrowserRemoved(Browser* browser) override {
+  // BrowserCollectionObserver:
+  void OnBrowserClosed(BrowserWindowInterface* browser) override {
     if (browser == browser_) {
       if (log_event_) {
         LogSessionServiceRestoreCanceledEvent(profile_);
@@ -495,7 +509,7 @@ class SessionRestoreImpl : public BrowserListObserver {
       // if the browser is deleted. Don't listen to anything. This avoid a
       // possible double delete too (if browser is closed before DeleteSoon() is
       // processed).
-      BrowserList::RemoveObserver(this);
+      browser_collection_observation_.Reset();
     }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -535,7 +549,14 @@ class SessionRestoreImpl : public BrowserListObserver {
     // Copy windows into windows_ so that we can combine both app and browser
     // windows together before doing a one-pass restore.
     std::ranges::move(windows, std::back_inserter(windows_));
-    SessionRestore::OnGotSession(profile(), for_apps, windows.size());
+
+    // Build a read-only view of the windows for the observers.
+    std::vector<const sessions::SessionWindow*> windows_view;
+    windows_view.reserve(windows_.size());
+    for (const auto& w : windows_) {
+      windows_view.push_back(w.get());
+    }
+    SessionRestore::OnGotSession(profile(), for_apps, windows_view);
     windows.clear();
 
     // Since we could now be possibly waiting for two |GetSession|s, we need
@@ -759,12 +780,12 @@ class SessionRestoreImpl : public BrowserListObserver {
         browser->SetWindowUserTitle(window->user_title);
       }
 
-      // Track TYPE_APP browsers.
+      // 3. Track TYPE_APP browsers.
       if (window->type == sessions::SessionWindow::TYPE_APP) {
         last_app_browser = browser;
       }
 
-      // 3. Determine whether the currently active tab should be closed.
+      // 4. Determine whether the currently active tab should be closed.
       WebContents* active_tab =
           browser->tab_strip_model()->GetActiveWebContents();
       int initial_tab_count = browser->tab_strip_model()->count();
@@ -786,6 +807,7 @@ class SessionRestoreImpl : public BrowserListObserver {
       // but unminimized.
       base::flat_map<tab_groups::TabGroupId, tab_groups::TabGroupId>
           new_group_ids;
+
       bool did_show_browser = false;
       RestoreTabsToBrowser(*window, browser, initial_tab_count,
                            browser == browser_to_activate, restored_tabs,
@@ -799,18 +821,22 @@ class SessionRestoreImpl : public BrowserListObserver {
       (*tab_count) += (browser->tab_strip_model()->count() - initial_tab_count);
 
       // 6. Tabs will be grouped appropriately in RestoreTabsToBrowser. Now
+      // restore the visual data.
+      RestoreSplitTabVisualData(browser, window->split_tabs);
+
+      // 7. Tabs will be grouped appropriately in RestoreTabsToBrowser. Now
       //    restore the groups' visual data.
       //    Note, this may delete some of the WebContents created earlier.
       RestoreTabGroupMetadata(browser, new_group_ids, window->tab_groups);
 
-      // 7. Notify SessionService of restored tabs, so they can be saved to the
+      // 8. Notify SessionService of restored tabs, so they can be saved to the
       //    current session.
       // TODO(fdoray): This seems redundant with the call to
       // SessionService::TabRestored() at the end of chrome::AddRestoredTab().
       // Consider removing it.
       NotifySessionServiceOfRestoredTabs(browser, initial_tab_count);
 
-      // 8. Close the tab that was active in the window prior to session
+      // 9. Close the tab that was active in the window prior to session
       //    restore, if needed.
       if (close_active_tab) {
         chrome::CloseWebContents(browser, active_tab, true);
@@ -899,6 +925,10 @@ class SessionRestoreImpl : public BrowserListObserver {
     const int selected_tab_index = std::clamp(
         window.selected_tab_index, 0, static_cast<int>(window.tabs.size() - 1));
 
+    // Capture all the splits and all tabs to split.
+    std::map<split_tabs::SplitTabId, std::vector<tabs::TabInterface*>>
+        tabs_by_split_id;
+
     const base::Time epoch_time = base::Time::UnixEpoch();
     const base::TimeTicks epoch_time_ticks = base::TimeTicks::UnixEpoch();
     for (int i = 0; i < static_cast<int>(window.tabs.size()); ++i) {
@@ -918,9 +948,27 @@ class SessionRestoreImpl : public BrowserListObserver {
       // windows or when launching a hosted app from the app launcher.
       int tab_index = i + initial_tab_count;
       RestoreTab(tab, browser, is_active_browser, restored_tabs, new_group_ids,
-                 tab_index, is_selected_tab, last_active_time_ticks,
-                 tab.last_active_time, did_show_browser);
+                 &tabs_by_split_id, tab_index, is_selected_tab,
+                 last_active_time_ticks, tab.last_active_time,
+                 did_show_browser);
     }
+
+      for (const auto& pair : tabs_by_split_id) {
+        const split_tabs::SplitTabId split_id = pair.first;
+        const std::vector<tabs::TabInterface*> tab_contents_list = pair.second;
+        std::vector<int> tab_index_list;
+        for (auto* tab : tab_contents_list) {
+          tab_index_list.push_back(
+              browser->GetTabStripModel()->GetIndexOfTab(tab));
+        }
+
+        // The number of supported split tabs is 2. Do not attempt to restore
+        // more than this to future proof it.
+        if (tab_contents_list.size() == 2) {
+          browser->tab_strip_model()->RestoreSplit(
+              split_id, tab_index_list, split_tabs::SplitTabVisualData());
+        }
+      }
   }
 
   // |tab_index| is ignored for pinned tabs which will always be pushed behind
@@ -933,6 +981,8 @@ class SessionRestoreImpl : public BrowserListObserver {
                   std::vector<RestoredTab>& restored_tabs,
                   base::flat_map<tab_groups::TabGroupId,
                                  tab_groups::TabGroupId>* new_group_ids,
+                  std::map<split_tabs::SplitTabId,
+                           std::vector<tabs::TabInterface*>>* tabs_by_split_id,
                   const int tab_index,
                   bool is_selected_tab,
                   base::TimeTicks last_active_time_ticks,
@@ -940,7 +990,7 @@ class SessionRestoreImpl : public BrowserListObserver {
                   bool& did_show_browser) {
     // It's possible (particularly for foreign sessions) to receive a tab
     // without valid navigations. In that case, just skip it.
-    // See crbug.com/154129.
+    // See crbug.com/40290475.
     if (tab.navigations.empty()) {
       return;
     }
@@ -982,8 +1032,16 @@ class SessionRestoreImpl : public BrowserListObserver {
 
     RestoredTab restored_tab(web_contents, is_selected_tab,
                              tab.extension_app_id.empty(), tab.pinned,
-                             new_group);
+                             new_group, tab.split_id);
     restored_tabs.push_back(restored_tab);
+
+    if (tab.split_id) {
+      // add tab to tabs_by_split_id.
+      tabs::TabInterface* tab_interface =
+          browser->GetTabStripModel()->GetTabForWebContents(
+              restored_tab.contents());
+      (*tabs_by_split_id)[*tab.split_id].push_back(tab_interface);
+    }
 
     // If this isn't the selected tab, there's nothing else to do.
     if (!is_selected_tab) {
@@ -995,6 +1053,26 @@ class SessionRestoreImpl : public BrowserListObserver {
     }
     ShowBrowser(browser, browser->tab_strip_model()->GetIndexOfWebContents(
                              web_contents));
+  }
+
+  void RestoreSplitTabVisualData(
+      const Browser* browser,
+      const std::vector<std::unique_ptr<sessions::SessionSplitTab>>&
+          split_tabs) {
+    for (const std::unique_ptr<sessions::SessionSplitTab>& session_split_tab :
+         split_tabs) {
+      if (!browser->tab_strip_model()->ContainsSplit(session_split_tab->id_)) {
+        continue;
+      }
+
+      CHECK(browser->tab_strip_model()->GetSplitData(session_split_tab->id_));
+      browser->tab_strip_model()->UpdateSplitLayout(
+          session_split_tab->id_,
+          session_split_tab->split_visual_data_.split_layout());
+      browser->tab_strip_model()->UpdateSplitRatio(
+          session_split_tab->id_,
+          session_split_tab->split_visual_data_.split_ratio());
+    }
   }
 
   void RestoreTabGroupMetadata(
@@ -1016,10 +1094,10 @@ class SessionRestoreImpl : public BrowserListObserver {
       const tab_groups::TabGroupId& new_tab_group_id =
           new_group_ids.at(session_tab_group->id);
       if (session_tab_group->saved_guid) {
-        // We add this mapping to ensure the call to TabGroup::SetVisualData
-        // results in writing the saved guid to disk. This ensures we do not
-        // duplicate saved tab groups if there is a crash prior to or during
-        // model initialization.
+        // We add this mapping to ensure the call to
+        // TabStripModel::ChangeTabGroupVisuals results in writing the saved
+        // guid to disk. This ensures we do not duplicate saved tab groups if
+        // there is a crash prior to or during model initialization.
         session_service->AddSavedTabGroupsMapping(
             new_tab_group_id, session_tab_group->saved_guid.value());
       }
@@ -1028,7 +1106,8 @@ class SessionRestoreImpl : public BrowserListObserver {
           browser->tab_strip_model()->group_model()->GetTabGroup(
               new_tab_group_id);
       CHECK(model_tab_group);
-      model_tab_group->SetVisualData(session_tab_group->visual_data);
+      browser->tab_strip_model()->ChangeTabGroupVisuals(
+          new_tab_group_id, session_tab_group->visual_data);
 
       ProcessSavedGroup(browser->profile(), new_tab_group_id,
                         session_tab_group->saved_guid);
@@ -1039,7 +1118,7 @@ class SessionRestoreImpl : public BrowserListObserver {
                          const tab_groups::LocalTabGroupID& local_id,
                          std::optional<std::string> sync_id) {
     tab_groups::TabGroupSyncService* service =
-        tab_groups::SavedTabGroupUtils::GetServiceForProfile(profile);
+        tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
     if (!service) {
       return;
     }
@@ -1049,7 +1128,7 @@ class SessionRestoreImpl : public BrowserListObserver {
       service->ConnectLocalTabGroup(
           sync_guid, local_id,
           tab_groups::OpeningSource::kConnectOnSessionRestore);
-    } else if (tab_groups::IsTabGroupsSaveV2Enabled()) {
+    } else {
       // Default save any groups that are not saved yet. This happens when
       // a user goes from V1 of SavedTabGroups to V2 through an update.
       service->SaveGroup(
@@ -1083,7 +1162,7 @@ class SessionRestoreImpl : public BrowserListObserver {
           /*user_gesture=*/false);
     }
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_OZONE)
     params.restore_id = restore_id;
 #endif
 
@@ -1091,8 +1170,34 @@ class SessionRestoreImpl : public BrowserListObserver {
     params.initial_workspace = workspace;
     params.initial_visible_on_all_workspaces_state = visible_on_all_workspaces;
     params.creation_source = Browser::CreationSource::kSessionRestore;
-    Browser* browser = Browser::Create(params);
 
+    if (tabs::IsVerticalTabsFeatureEnabled()) {
+      if (extra_data.contains(
+              tabs::VerticalTabStripStateController::kCollapsedKey)) {
+        params.vertical_tab_strip_collapsed =
+            extra_data.at(
+                tabs::VerticalTabStripStateController::kCollapsedKey) == "true";
+      }
+
+      if (extra_data.contains(
+              tabs::VerticalTabStripStateController::kUncollapsedWidthKey)) {
+        int uncollapsed_width = 0;
+        if (base::StringToInt(
+                extra_data.at(tabs::VerticalTabStripStateController::
+                                  kUncollapsedWidthKey),
+                &uncollapsed_width)) {
+          params.vertical_tab_strip_uncollapsed_width = uncollapsed_width;
+        }
+      }
+    }
+
+    base::TimeTicks now = base::TimeTicks::Now();
+    Browser* browser = Browser::Create(params);
+    if (auto* manager = InitialWebUIWindowMetricsManager::From(browser)) {
+      manager->SetWindowCreationInfo(
+          waap::NewWindowCreationSource::kSessionRestore, now);
+    }
+    g_is_any_session_restored = true;
     return browser;
   }
 
@@ -1132,7 +1237,6 @@ class SessionRestoreImpl : public BrowserListObserver {
                                ? WindowOpenDisposition::NEW_FOREGROUND_TAB
                                : WindowOpenDisposition::NEW_BACKGROUND_TAB;
       params.tabstrip_add_types = add_types;
-      params.suggested_system_entropy = blink::mojom::SystemEntropy::kHigh;
       is_first_tab = false;
       Navigate(&params);
     }
@@ -1175,10 +1279,16 @@ class SessionRestoreImpl : public BrowserListObserver {
     if (!service) {
       return;
     }
-    TabStripModel* tab_strip = browser->tab_strip_model();
-    for (int i = initial_count; i < tab_strip->count(); ++i) {
-      service->TabRestored(tab_strip->GetWebContentsAt(i),
-                           tab_strip->IsTabPinned(i));
+
+    TabStripModel* model = browser->tab_strip_model();
+    if (initial_count >= model->count()) {
+      return;
+    }
+
+    for (tabs::TabCollection::TabIterator it(
+             model->GetTabAtIndex(initial_count));
+         it != model->end(); ++it) {
+      service->TabRestored(it->GetContents(), it->IsPinned());
     }
   }
 
@@ -1252,6 +1362,9 @@ class SessionRestoreImpl : public BrowserListObserver {
   // Same as |keep_alive_|, but also prevent |profile_| from getting deleted
   // (when DestroyProfileOnBrowserClose is enabled).
   std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive_;
+
+  base::ScopedObservation<ProfileBrowserCollection, BrowserCollectionObserver>
+      browser_collection_observation_{this};
 
   // The time we started the restore.
   base::TimeTicks restore_started_;
@@ -1347,16 +1460,22 @@ void SessionRestore::OpenStartupPagesAfterCrash(Browser* browser) {
 }
 
 // static
-std::vector<Browser*> SessionRestore::RestoreForeignSessionWindows(
+void SessionRestore::RestoreForeignSessionWindows(
     Profile* profile,
     std::vector<const sessions::SessionWindow*>::const_iterator begin,
-    std::vector<const sessions::SessionWindow*>::const_iterator end) {
+    std::vector<const sessions::SessionWindow*>::const_iterator end,
+    base::OnceCallback<void(std::vector<BrowserWindowInterface*>)> callback) {
   StartupTabs startup_tabs;
   SessionRestoreImpl restorer(
       profile, static_cast<Browser*>(nullptr), true, false, true,
       /* restore_apps */ false, /* restore_browser */ true,
       /* log_event */ false, startup_tabs);
-  return restorer.RestoreForeignSession(begin, end);
+  std::vector<Browser*> browsers = restorer.RestoreForeignSession(begin, end);
+  std::vector<BrowserWindowInterface*> windows;
+  for (Browser* browser : browsers) {
+    windows.push_back(browser);
+  }
+  std::move(callback).Run(std::move(windows));
 }
 
 // static
@@ -1387,6 +1506,11 @@ bool SessionRestore::IsRestoring(const Profile* profile) {
     }
   }
   return false;
+}
+
+// static
+bool SessionRestore::IsAnySessionRestored() {
+  return g_is_any_session_restored;
 }
 
 // static
@@ -1445,18 +1569,12 @@ void SessionRestore::NotifySessionRestoreStartedLoadingTabs() {
 }
 
 // static
-void SessionRestore::OnWillRestoreTab(content::WebContents* web_contents) {
+void SessionRestore::OnGotSession(
+    Profile* profile,
+    bool for_apps,
+    const std::vector<const sessions::SessionWindow*>& windows) {
   for (auto& observer : *observers()) {
-    observer.OnWillRestoreTab(web_contents);
-  }
-}
-
-// static
-void SessionRestore::OnGotSession(Profile* profile,
-                                  bool for_apps,
-                                  int window_count) {
-  for (auto& observer : *observers()) {
-    observer.OnGotSession(profile, for_apps, window_count);
+    observer.OnGotSession(profile, for_apps, windows);
   }
 }
 

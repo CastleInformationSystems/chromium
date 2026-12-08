@@ -6,8 +6,10 @@
 
 #import <WebKit/WebKit.h>
 
+#import <string_view>
+
 #import "base/apple/foundation_util.h"
-#import "base/containers/contains.h"
+#import "base/check.h"
 #import "base/feature_list.h"
 #import "base/functional/bind.h"
 #import "base/ios/block_types.h"
@@ -19,20 +21,19 @@
 #import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
 #import "build/branding_buildflags.h"
+#import "build/config/ios/buildflags.h"
 #import "ios/web/common/annotations_utils.h"
 #import "ios/web/common/crw_edit_menu_builder.h"
 #import "ios/web/common/crw_input_view_provider.h"
-#import "ios/web/common/crw_web_view_content_view.h"
 #import "ios/web/common/features.h"
-#import "ios/web/common/uikit_ui_util.h"
 #import "ios/web/common/url_util.h"
 #import "ios/web/download/crw_web_view_download.h"
-#import "ios/web/find_in_page/java_script_find_in_page_manager_impl.h"
 #import "ios/web/history_state_util.h"
 #import "ios/web/js_features/scroll_helper/scroll_helper_java_script_feature.h"
 #import "ios/web/js_messaging/java_script_feature_util_impl.h"
 #import "ios/web/js_messaging/web_view_js_utils.h"
 #import "ios/web/js_messaging/web_view_web_state_map.h"
+#import "ios/web/navigation/back_forward_navigation_type.h"
 #import "ios/web/navigation/crw_error_page_helper.h"
 #import "ios/web/navigation/crw_js_navigation_handler.h"
 #import "ios/web/navigation/crw_navigation_item_holder.h"
@@ -53,10 +54,12 @@
 #import "ios/web/security/crw_ssl_status_updater.h"
 #import "ios/web/util/content_type_util.h"
 #import "ios/web/util/wk_web_view_util.h"
+#import "ios/web/web_state/crw_data_controls_delegate.h"
 #import "ios/web/web_state/crw_web_view.h"
 #import "ios/web/web_state/ui/crw_context_menu_controller.h"
 #import "ios/web/web_state/ui/crw_web_controller_container_view.h"
 #import "ios/web/web_state/ui/crw_web_request_controller.h"
+#import "ios/web/web_state/ui/crw_web_view_content_view.h"
 #import "ios/web/web_state/ui/crw_web_view_proxy_impl.h"
 #import "ios/web/web_state/ui/crw_wk_ui_handler.h"
 #import "ios/web/web_state/ui/crw_wk_ui_handler_delegate.h"
@@ -67,6 +70,10 @@
 #import "net/base/apple/url_conversions.h"
 #import "services/metrics/public/cpp/ukm_builders.h"
 #import "url/gurl.h"
+
+#if !BUILDFLAG(IOS_IS_APP_EXTENSION)
+#import "ios/web/common/uikit_ui_util.h"  // nogncheck
+#endif
 
 using web::NavigationManager;
 using web::NavigationManagerImpl;
@@ -79,19 +86,73 @@ char const kFullScreenStateHistogram[] = "IOS.Fullscreen.State";
 // Disables logic to update CRWWebController's `_currentURLLoadWasTriggered`
 // when setting a WKWebView's interaction state.
 BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
-             "IOSSessionRestoreLoadTriggerKillSwitch",
              base::FEATURE_DISABLED_BY_DEFAULT);
-}  // namespace
 
-// TODO(crbug.com/40746865): Allow usage of iOS15 interactionState on iOS 14 SDK
-// based builds.
-#if !defined(__IPHONE_15_0) || __IPHONE_OS_VERSION_MAX_ALLOWED < __IPHONE_15_0
-@interface WKWebView (Additions)
-@property(nonatomic, nullable, copy) id interactionState;
-@end
+// Returns the bounds of the screen (or at least of one screen).
+CGRect GetScreenBounds() {
+#if !BUILDFLAG(IOS_IS_APP_EXTENSION)
+  // GetAnyKeyWindow() is not available when building an app extension.
+  if (UIWindow* window = GetAnyKeyWindow()) {
+    return window.bounds;
+  }
 #endif
 
-@interface CRWWebController () <CRWWKNavigationHandlerDelegate,
+  // Fall back to UIScreen's -mainScreen if no key window is available.
+  return UIScreen.mainScreen.bounds;
+}
+
+// For readability.
+using ConstBytesSpan = base::span<const uint8_t>;
+
+// Returns whether `span` starts by `prefix`.
+bool StartsWith(ConstBytesSpan span, ConstBytesSpan prefix) {
+  return span.size() >= prefix.size() && span.first(prefix.size()) == prefix;
+}
+
+// Old versions of chrome wrapped `interactionState` in a keyed archiver,
+// which was unnecessary (as it is an NSData* which can be serialized as
+// is).
+//
+// This helper function checks whether the NSData* starts by the keyed
+// archiver signature ("bplist00") and if this is the case, unwraps the
+// `interactionState` from the archive.
+//
+// Returns whether the operation was a success sets `interactionState`
+// to the extracted value.
+BOOL ExtractInteractionState(NSData* data, NSData** interactionState) {
+  constexpr std::string_view kArchiveHeader = "bplist00";
+  const auto data_span = base::apple::NSDataToSpan(data);
+  if (!StartsWith(data_span, base::as_byte_span(kArchiveHeader))) {
+    *interactionState = data;
+    return YES;
+  }
+
+  NSError* error = nil;
+  NSKeyedUnarchiver* unarchiver =
+      [[NSKeyedUnarchiver alloc] initForReadingFromData:data error:&error];
+  if (!unarchiver || error) {
+    DLOG(WARNING) << "Error creating unarchiver for session state data: "
+                  << base::SysNSStringToUTF8([error description]);
+    return NO;
+  }
+
+  unarchiver.requiresSecureCoding = YES;
+  NSData* unarchived =
+      [unarchiver decodeObjectOfClass:[NSData class]
+                               forKey:NSKeyedArchiveRootObjectKey];
+  if (!unarchived) {
+    DLOG(WARNING) << "Error decoding interactionState.";
+    return NO;
+  }
+
+  *interactionState = unarchived;
+  return YES;
+}
+
+}  // namespace
+
+@interface CRWWebController () <CRWDataControlsDelegate,
+                                CRWWKNavigationHandlerDelegate,
                                 CRWEditMenuBuilder,
                                 CRWInputViewProvider,
                                 CRWSSLStatusUpdaterDataSource,
@@ -150,7 +211,7 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
 
 // If `contentView_` contains a web view, this is the web view it contains.
 // If not, it's nil. When setting the property, it performs basic setup.
-@property(weak, nonatomic) WKWebView* webView;
+@property(weak, nonatomic) CRWWebView* webView;
 // The scroll view of `webView`.
 @property(weak, nonatomic, readonly) UIScrollView* webScrollView;
 
@@ -229,6 +290,7 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
     _webUsageEnabled = YES;
 
     _allowsBackForwardNavigationGestures = YES;
+    _allowsLinkPreview = YES;
 
     DCHECK(_webStateImpl);
     // Content area is lazily instantiated.
@@ -241,7 +303,6 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
     web::BrowserState* browserState = _webStateImpl->GetBrowserState();
     _certVerificationController = [[CRWCertVerificationController alloc]
         initWithBrowserState:browserState];
-    web::JavaScriptFindInPageManagerImpl::CreateForWebState(_webStateImpl);
 
     if (!browserState->IsOffTheRecord()) {
       web::AnnotationsTextManager::CreateForWebState(_webStateImpl);
@@ -336,9 +397,17 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
       allowsBackForwardNavigationGestures;
 }
 
+- (void)setAllowsLinkPreview:(BOOL)allowsLinkPreview {
+  // Store it to an instance variable as well as
+  // self.webView.allowsLinkPreview because self.webView may be nil. When
+  // self.webView is nil, it will be set later in -setWebView:.
+  _allowsLinkPreview = allowsLinkPreview;
+  self.webView.allowsLinkPreview = allowsLinkPreview;
+}
+
 #pragma mark - Private properties accessors
 
-- (void)setWebView:(WKWebView*)webView {
+- (void)setWebView:(CRWWebView*)webView {
   DCHECK_NE(_webView, webView);
 
   // Unwind the old web view.
@@ -381,6 +450,7 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
 
     _webView.allowsBackForwardNavigationGestures =
         _allowsBackForwardNavigationGestures;
+    _webView.allowsLinkPreview = _allowsLinkPreview;
   }
   self.webViewNavigationObserver.webView = _webView;
 
@@ -399,8 +469,6 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
         @"title" : @"webViewTitleDidChange",
         @"cameraCaptureState" : @"webViewCameraCaptureStateDidChange",
         @"microphoneCaptureState" : @"webViewMicrophoneCaptureStateDidChange",
-        @"underPageBackgroundColor" :
-            @"webViewUnderPageBackgroundColorDidChange",
       }];
 
   if (web::GetWebClient()->EnableFullscreenAPI()) {
@@ -666,21 +734,34 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
 
 - (void)goToBackForwardListItem:(WKBackForwardListItem*)wk_item
                  navigationItem:(web::NavigationItem*)item
-       navigationInitiationType:(web::NavigationInitiationType)type
+      backForwardNavigationType:(web::BackForwardNavigationType)navigationType
+       navigationInitiationType:(web::NavigationInitiationType)initiationType
                  hasUserGesture:(BOOL)hasUserGesture {
-  WKNavigation* navigation;
-  // Where possible, call `goBack` or `goForward` since WebKit has logic
-  // specific to those functions for skipping over maliciously-added items. See
-  // crbug.com/40072465 for an example.
-  if (wk_item == self.webView.backForwardList.backItem) {
-    navigation = [self.webView goBack];
-  } else if (wk_item == self.webView.backForwardList.forwardItem) {
-    navigation = [self.webView goForward];
-  } else {
-    navigation = [self.webView goToBackForwardListItem:wk_item];
-  }
+  // Save the URL of the target item.
+  const GURL URL = net::GURLWithNSURL(wk_item.URL);
 
-  GURL URL = net::GURLWithNSURL(wk_item.URL);
+  // Respect the `BackForwardNavigationType` value as this allow the user to
+  // go to a specific entry in the BackForwardList even if it would be skipped
+  // by the function skipping over automatically inserted items (this could be
+  // desirable if they are not maliciously added).
+  //
+  // See https://crbug.com/40072465 and https://crbug.com/464261378 for some
+  // context on why we want to skip those with Back/Forward event, but still
+  // want to have the possibility to go to a specific entry.
+  WKNavigation* navigation;
+  switch (navigationType) {
+    case web::BackForwardNavigationType::kBackward:
+      navigation = [self.webView goBack];
+      break;
+
+    case web::BackForwardNavigationType::kForward:
+      navigation = [self.webView goForward];
+      break;
+
+    case web::BackForwardNavigationType::kToEntry:
+      navigation = [self.webView goToBackForwardListItem:wk_item];
+      break;
+  }
 
   self.webStateImpl->ClearWebUI();
 
@@ -693,7 +774,7 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
           static_cast<ui::PageTransition>(
               item->GetTransitionType() |
               ui::PageTransition::PAGE_TRANSITION_FORWARD_BACK),
-          type == web::NavigationInitiationType::RENDERER_INITIATED);
+          initiationType == web::NavigationInitiationType::RENDERER_INITIATED);
   context->SetNavigationItemUniqueID(item->GetUniqueID());
   bool isSameDocument = web::GURLByRemovingRefFromGURL(URL) ==
                         web::GURLByRemovingRefFromGURL(_documentURL);
@@ -737,6 +818,13 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
   WKSnapshotConfiguration* configuration =
       [[WKSnapshotConfiguration alloc] init];
   CGRect convertedRect = [self.webView convertRect:rect fromView:self.view];
+  if (self.webView.scrollView.contentSize.height < convertedRect.size.height) {
+    // Adjust the area of the web view to capture, otherwise the snapshot image
+    // outside the content will be black. See crbug.com/399702753 as an example
+    // case.
+    convertedRect.size.height =
+        floorf(self.webView.scrollView.contentSize.height);
+  }
   configuration.rect = convertedRect;
   __weak CRWWebController* weakSelf = self;
   [self.webView
@@ -807,32 +895,11 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
 }
 
 - (BOOL)setSessionStateData:(NSData*)data {
-  NSData* interactionState = data;
-
-  // Old versions of chrome wrapped interactionState in a keyed unarchiver.
-  // This step was unnecessary. Rather than migrate all blobs over, simply
-  // check for an unarchiver here. NSKeyed data will start with 'bplist00',
-  // which differs from the header of a WebKit session coding (0x00000002).
-  // This logic can be removed after this change has gone live for a while.
-  constexpr char kArchiveHeader[] = "bplist00";
-  if (data.length > strlen(kArchiveHeader) &&
-      memcmp(data.bytes, kArchiveHeader, strlen(kArchiveHeader)) == 0) {
-    NSError* error = nil;
-    NSKeyedUnarchiver* unarchiver =
-        [[NSKeyedUnarchiver alloc] initForReadingFromData:data error:&error];
-    if (!unarchiver || error) {
-      DLOG(WARNING) << "Error creating unarchiver for session state data: "
-                    << base::SysNSStringToUTF8([error description]);
-      return NO;
-    }
-    unarchiver.requiresSecureCoding = NO;
-    interactionState =
-        [unarchiver decodeObjectForKey:NSKeyedArchiveRootObjectKey];
-    if (!interactionState) {
-      DLOG(WARNING) << "Error decoding interactionState.";
-      return NO;
-    }
+  NSData* interactionState = nil;
+  if (!ExtractInteractionState(data, &interactionState)) {
+    return NO;
   }
+
   [self ensureWebViewCreated];
   DCHECK_EQ(self.webView.backForwardList.currentItem, nil);
   self.navigationHandler.blockUniversalLinksOnNextDecidePolicy = true;
@@ -917,7 +984,7 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
   [self.jsNavigationHandler handleNavigationWillChangeState];
 }
 
-- (void)handleNavigationDidPushStateMessage:(base::Value::Dict*)dict {
+- (void)handleNavigationDidPushStateMessage:(base::DictValue*)dict {
   [self.jsNavigationHandler
       handleNavigationDidPushStateMessage:dict
                                  webState:_webStateImpl
@@ -927,7 +994,7 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
   [self updateSSLStatusForCurrentNavigationItem];
 }
 
-- (void)handleNavigationDidReplaceStateMessage:(base::Value::Dict*)dict {
+- (void)handleNavigationDidReplaceStateMessage:(base::DictValue*)dict {
   [self.jsNavigationHandler
       handleNavigationDidReplaceStateMessage:dict
                                     webState:_webStateImpl
@@ -954,7 +1021,9 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
                                        webview:self.webView
                                       delegate:delegate];
   [download startDownload];
-  handler(download);
+  if (handler) {
+    handler(download);
+  }
 }
 
 - (BOOL)findInteractionSupported {
@@ -1020,6 +1089,12 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
       DLOG(WARNING) << "Script execution failed with error: "
                     << base::SysNSStringToUTF16(
                            error.userInfo[NSLocalizedDescriptionKey]);
+
+      if (base::FeatureList::IsEnabled(
+              web::features::kAssertOnJavaScriptErrors)) {
+        CHECK(false) << "JavaScript error occurred with "
+                        "kAssertOnJavaScriptErrors enabled.";
+      }
     }
     if (stack_completion_block) {
       stack_completion_block(value, error);
@@ -1164,6 +1239,9 @@ BASE_FEATURE(kIOSSessionRestoreLoadTriggerKillSwitch,
     _webView.allowsBackForwardNavigationGestures =
         _allowsBackForwardNavigationGestures;
   }
+  if (_webView.allowsLinkPreview != _allowsLinkPreview) {
+    _webView.allowsLinkPreview = _allowsLinkPreview;
+  }
 
   BOOL success = !context || !context->GetError();
   [self loadCompleteWithSuccess:success forContext:context];
@@ -1298,7 +1376,7 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
                                       navigationManager:navManager];
     [_SSLStatusUpdater setDelegate:self];
   }
-  NSString* host = base::SysUTF8ToNSString(_documentURL.host());
+  NSString* host = base::SysUTF8ToNSString(_documentURL.GetHost());
   BOOL hasOnlySecureContent = [self.webView hasOnlySecureContent];
   base::apple::ScopedCFTypeRef<SecTrustRef> trust;
   trust.reset([self.webView serverTrust], base::scoped_policy::RETAIN);
@@ -1326,14 +1404,13 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
 
   // This will be resized later, but matching the final frame will minimize
   // re-rendering.
-  UIView* browserContainer = self.webStateImpl->GetWebViewContainer();
-  if (browserContainer) {
-    _containerView.frame = browserContainer.bounds;
+  UIView* browserContent = self.webStateImpl->GetWebViewContainer();
+  if (browserContent) {
+    _containerView.frame = browserContent.bounds;
   } else {
     // Use the screen size because the application's key window and the
     // container may still be nil.
-    _containerView.frame = GetAnyKeyWindow() ? GetAnyKeyWindow().bounds
-                                             : UIScreen.mainScreen.bounds;
+    _containerView.frame = GetScreenBounds();
   }
 
   DCHECK(!CGRectIsEmpty(_containerView.frame));
@@ -1383,7 +1460,7 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
 }
 
 // Returns a new autoreleased web view created with given configuration.
-- (WKWebView*)webViewWithConfiguration:(WKWebViewConfiguration*)config {
+- (CRWWebView*)webViewWithConfiguration:(WKWebViewConfiguration*)config {
   // Do not attach the context menu controller immediately as the JavaScript
   // delegate must be specified.
   web::UserAgentType defaultUserAgent = web::UserAgentType::AUTOMATIC;
@@ -1397,7 +1474,7 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
 
   return web::BuildWKWebView(CGRectZero, config,
                              self.webStateImpl->GetBrowserState(),
-                             userAgentType, self, self);
+                             userAgentType, self, self, self);
 }
 
 // Wraps the web view in a CRWWebViewContentView and adds it to the container
@@ -1412,6 +1489,7 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
     fullScreenState =
         CrFullscreenStateFromWKFullscreenState(self.webView.fullscreenState);
   }
+
   CRWWebViewContentView* webViewContentView =
       [[CRWWebViewContentView alloc] initWithWebView:self.webView
                                           scrollView:self.webScrollView
@@ -1586,11 +1664,6 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
   self.webStateImpl->OnStateChangedForPermission(web::PermissionMicrophone);
 }
 
-// Called when WKWebView underPageBackgroundColor property has changed.
-- (void)webViewUnderPageBackgroundColorDidChange {
-  self.webStateImpl->OnUnderPageBackgroundColorChanged();
-}
-
 - (void)fullscreenStateDidChange {
   if (@available(iOS 16.0, *)) {
     CrFullscreenState fullScreenState =
@@ -1669,10 +1742,9 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
                                             webView:self.webView];
   newContext->SetHasCommitted(!isSameDocumentNavigation);
   self.webStateImpl->OnNavigationFinished(newContext.get());
-  // TODO(crbug.com/41359661): It is OK, but very brittle, to call
-  // `didFinishNavigation:` here because the gating condition is mutually
-  // exclusive with the condition below. Refactor this method after
-  // deprecating self.navigationHandler.pendingNavigationInfo.
+  // It is OK, but very brittle, to call `didFinishNavigation:` here because the
+  // gating condition is mutually exclusive with the condition below. A planned
+  // refactoring was abandoned. See crbug.com/41359661 for context.
   if (newContext->GetWKNavigationType() == WKNavigationTypeBackForward) {
     [self didFinishNavigation:newContext.get()];
   }
@@ -1686,9 +1758,9 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
           web::features::kCrashOnUnexpectedURLChange)) {
     if (_documentURL.DeprecatedGetOriginAsURL() !=
         newURL.DeprecatedGetOriginAsURL()) {
-      if (!_documentURL.host().empty() &&
-          (base::Contains(newURL.username(), _documentURL.host()) ||
-           base::Contains(newURL.password(), _documentURL.host()))) {
+      if (!_documentURL.GetHost().empty() &&
+          (newURL.GetUsername().contains(_documentURL.GetHost()) ||
+           newURL.GetPassword().contains(_documentURL.GetHost()))) {
         NOTREACHED();
       }
     }
@@ -1842,6 +1914,44 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
   return self.navigationHandler;
 }
 
+#pragma mark - CRWDataControlsDelegate
+
+- (void)shouldAllowCopyWithDecisionHandler:(void (^)(BOOL))completionHandler {
+  web::WebState* webState = self.webStateImpl;
+  if (webState && webState->GetDelegate()) {
+    webState->GetDelegate()->ShouldAllowCopy(webState,
+                                             base::BindOnce(^(bool allowed) {
+                                               completionHandler(allowed);
+                                             }));
+  } else {
+    completionHandler(YES);
+  }
+}
+
+- (void)shouldAllowPasteWithDecisionHandler:(void (^)(BOOL))completionHandler {
+  web::WebState* webState = self.webStateImpl;
+  if (webState && webState->GetDelegate()) {
+    webState->GetDelegate()->ShouldAllowPaste(webState,
+                                              base::BindOnce(^(bool allowed) {
+                                                completionHandler(allowed);
+                                              }));
+  } else {
+    completionHandler(YES);
+  }
+}
+
+- (void)shouldAllowCutWithDecisionHandler:(void (^)(BOOL))completionHandler {
+  web::WebState* webState = self.webStateImpl;
+  if (webState && webState->GetDelegate()) {
+    webState->GetDelegate()->ShouldAllowCut(webState,
+                                            base::BindOnce(^(bool allowed) {
+                                              completionHandler(allowed);
+                                            }));
+  } else {
+    completionHandler(YES);
+  }
+}
+
 #pragma mark -  CRWEditMenuBuilder
 
 - (void)buildMenuWithBuilder:(id<UIMenuBuilder>)builder {
@@ -1899,7 +2009,7 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
   [self removeWebView];
 
   [_containerView displayWebViewContentView:webViewContentView];
-  [self setWebView:static_cast<WKWebView*>(webViewContentView.webView)];
+  [self setWebView:static_cast<CRWWebView*>(webViewContentView.webView)];
 }
 
 - (void)resetInjectedWebViewContentView {

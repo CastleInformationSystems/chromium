@@ -37,185 +37,6 @@ namespace autofill {
 
 namespace {
 
-// Helper method to normalize the `admin_area` for the given `country_code`.
-// The value in `admin_area` will be overwritten.
-bool NormalizeAdminAreaForCountryCode(std::u16string& admin_area,
-                                      const std::string& country_code,
-                                      AddressNormalizer& address_normalizer) {
-  if (admin_area.empty() || country_code.empty()) {
-    return false;
-  }
-
-  AutofillProfile tmp_profile((AddressCountryCode(country_code)));
-  tmp_profile.SetRawInfo(ADDRESS_HOME_STATE, admin_area);
-  if (!address_normalizer.NormalizeAddressSync(&tmp_profile)) {
-    return false;
-  }
-
-  admin_area = tmp_profile.GetRawInfo(ADDRESS_HOME_STATE);
-  return true;
-}
-
-// Returns the SelectOption::value of `field_options` that best matches the
-// normalized `value`. Returns an empty string if no match is found.
-// Normalization is relative to the `country_code` and to `address_normalizer`.
-std::u16string GetNormalizedStateSelectControlValue(
-    std::u16string value,
-    base::span<const SelectOption> field_options,
-    const std::string& country_code,
-    AddressNormalizer& address_normalizer,
-    std::string* failure_to_fill) {
-  // We attempt to normalize `value`. If normalization was not successful, it
-  // means the rules were probably not loaded. Give up. Note that the normalizer
-  // will fetch the rule next time it's called.
-  // TODO(crbug.com/40551524): We should probably sanitize |value| before
-  // normalizing.
-  if (!NormalizeAdminAreaForCountryCode(value, country_code,
-                                        address_normalizer)) {
-    if (failure_to_fill) {
-      *failure_to_fill += "Could not normalize admin area for country code. ";
-    }
-    return {};
-  }
-
-  // If successful, try filling the normalized value with the existing field
-  // |options|.
-  if (std::optional<std::u16string> select_control_value =
-          GetSelectControlValue(value, field_options, failure_to_fill)) {
-    return *select_control_value;
-  }
-
-  // Normalize `field_options` using a copy.
-  // TODO(crbug.com/40551524): We should probably sanitize the values in
-  // `field_options_copy` before normalizing.
-  bool normalized = false;
-  std::vector<SelectOption> field_options_copy(field_options.begin(),
-                                               field_options.end());
-  for (SelectOption& option : field_options_copy) {
-    normalized |= NormalizeAdminAreaForCountryCode(option.value, country_code,
-                                                   address_normalizer);
-    normalized |= NormalizeAdminAreaForCountryCode(option.text, country_code,
-                                                   address_normalizer);
-  }
-
-  // Try filling the normalized value with the existing `field_options_copy`.
-  size_t best_match_index = 0;
-  if (normalized && GetSelectControlValue(value, field_options_copy,
-                                          failure_to_fill, &best_match_index)) {
-    // `best_match_index` now points to the option in `field->options`
-    // that corresponds to our best match.
-    return field_options[best_match_index].value;
-  }
-  if (failure_to_fill) {
-    *failure_to_fill += "Could not set normalized state in control element. ";
-  }
-  return {};
-}
-
-// Gets the state value to fill in a select control.
-// Returns an empty string if no value for filling was found.
-std::u16string GetStateSelectControlValue(
-    const std::u16string& value,
-    base::span<const SelectOption> field_options,
-    const std::string& country_code,
-    AddressNormalizer* address_normalizer,
-    std::string* failure_to_fill) {
-  std::vector<std::u16string> abbreviations;
-  std::vector<std::u16string> full_names;
-
-  // Fetch the corresponding entry from AlternativeStateNameMap.
-  std::optional<StateEntry> state_entry =
-      AlternativeStateNameMap::GetInstance()->GetEntry(
-          AlternativeStateNameMap::CountryCode(country_code),
-          AlternativeStateNameMap::StateName(value));
-
-  // State abbreviations will be empty for non-US countries.
-  if (state_entry) {
-    for (const std::string& abbreviation : state_entry->abbreviations()) {
-      if (!abbreviation.empty()) {
-        abbreviations.push_back(base::UTF8ToUTF16(abbreviation));
-      }
-    }
-    if (state_entry->has_canonical_name()) {
-      full_names.push_back(base::UTF8ToUTF16(state_entry->canonical_name()));
-    }
-    for (const std::string& alternative_name :
-         state_entry->alternative_names()) {
-      full_names.push_back(base::UTF8ToUTF16(alternative_name));
-    }
-  } else {
-    if (value.size() > 2) {
-      full_names.push_back(value);
-    } else if (!value.empty()) {
-      abbreviations.push_back(value);
-    }
-  }
-
-  std::u16string state_name;
-  std::u16string state_abbreviation;
-  state_names::GetNameAndAbbreviation(value, &state_name, &state_abbreviation);
-
-  full_names.push_back(std::move(state_name));
-  if (!state_abbreviation.empty()) {
-    abbreviations.push_back(std::move(state_abbreviation));
-  }
-
-  // Remove `abbreviations` from the `full_names` as a precautionary measure in
-  // case the `AlternativeStateNameMap` contains bad data.
-  std::ranges::sort(abbreviations);
-  std::erase_if(full_names, [&](const std::u16string& full_name) {
-    return full_name.empty() ||
-           std::ranges::binary_search(abbreviations, full_name);
-  });
-
-  // Try an exact match of the abbreviation first.
-  for (const std::u16string& abbreviation : abbreviations) {
-    if (std::optional<std::u16string> select_control_value =
-            GetSelectControlValue(abbreviation, field_options,
-                                  failure_to_fill)) {
-      return *select_control_value;
-    }
-  }
-
-  // Try an exact match of the full name.
-  for (const std::u16string& full : full_names) {
-    if (std::optional<std::u16string> select_control_value =
-            GetSelectControlValue(full, field_options, failure_to_fill)) {
-      return *select_control_value;
-    }
-  }
-
-  // Try an inexact match of the full name.
-  for (const std::u16string& full : full_names) {
-    if (std::optional<std::u16string> select_control_value =
-            GetSelectControlValueSubstringMatch(
-                full, /*ignore_whitespace=*/false, field_options,
-                failure_to_fill)) {
-      return *select_control_value;
-    }
-  }
-
-  // Try an inexact match of the abbreviation name.
-  for (const std::u16string& abbreviation : abbreviations) {
-    if (std::optional<std::u16string> select_control_value =
-            GetSelectControlValueTokenMatch(abbreviation, field_options,
-                                            failure_to_fill)) {
-      return *select_control_value;
-    }
-  }
-
-  if (!address_normalizer) {
-    if (failure_to_fill) {
-      *failure_to_fill += "Could not fill state in select control element. ";
-    }
-    return {};
-  }
-
-  // Try to match a normalized `value` of the state and the `field_options`.
-  return GetNormalizedStateSelectControlValue(
-      value, field_options, country_code, *address_normalizer, failure_to_fill);
-}
-
 // Returns appropriate street address for `field`. Translates newlines into
 // equivalent separators when necessary, i.e. when filling a single-line field.
 // The separators depend on `address_language_code`.
@@ -236,59 +57,6 @@ std::u16string GetStreetAddressForInput(
   return base::UTF8ToUTF16(line);
 }
 
-// Returns appropriate state value that matches `field`.
-// The canonical state is checked if it fits in the field and at last the
-// abbreviations are tried. Does not return a state if neither |state_value| nor
-// the canonical state name nor its abbreviation fit into the field.
-std::u16string GetStateTextForInput(const std::u16string& state_value,
-                                    const std::string& country_code,
-                                    uint64_t field_max_length,
-                                    std::string* failure_to_fill) {
-  if (field_max_length == 0 || field_max_length >= state_value.size()) {
-    // Return the state value directly.
-    return state_value;
-  }
-  std::optional<StateEntry> state =
-      AlternativeStateNameMap::GetInstance()->GetEntry(
-          AlternativeStateNameMap::CountryCode(country_code),
-          AlternativeStateNameMap::StateName(state_value));
-  if (state) {
-    // Return the canonical state name if possible.
-    if (state->has_canonical_name() && !state->canonical_name().empty() &&
-        field_max_length >= state->canonical_name().size()) {
-      return base::UTF8ToUTF16(state->canonical_name());
-    }
-    // Return the abbreviation if possible.
-    for (const auto& abbreviation : state->abbreviations()) {
-      if (!abbreviation.empty() && field_max_length >= abbreviation.size()) {
-        return base::i18n::ToUpper(base::UTF8ToUTF16(abbreviation));
-      }
-    }
-  }
-  // Return with the state abbreviation.
-  std::u16string abbreviation;
-  state_names::GetNameAndAbbreviation(state_value, nullptr, &abbreviation);
-  if (!abbreviation.empty() && field_max_length >= abbreviation.size()) {
-    return base::i18n::ToUpper(abbreviation);
-  }
-  if (failure_to_fill) {
-    *failure_to_fill += "Could not fit raw state nor abbreviation. ";
-  }
-  return {};
-}
-
-// Returns true if there is at least one Katakana character present in the
-// `label`.
-bool AreKatakanaCharactersPresent(const std::u16string& label) {
-  UErrorCode error = U_ZERO_ERROR;
-  for (base::i18n::UTF16CharIterator iter(label); !iter.end(); iter.Advance()) {
-    if (uscript_getScript(iter.get(), &error) == USCRIPT_KATAKANA) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // If `country_code` is set to "JP" and Katakana characters are present in the
 // field label, the `value` will be transliterated from Hiragana to
 // Katakana. For other countries/characters nothing will change.
@@ -301,7 +69,7 @@ std::u16string GetAlternativeNameForInput(
           features::kAutofillSupportPhoneticNameForJP)) {
     return value;
   }
-  bool requires_conversion = AreKatakanaCharactersPresent(field_data.label());
+  bool requires_conversion = data_util::HasKatakanaCharacter(field_data.label());
   // TODO(crbug.com/359768803): Remove this metric once the feature is launched.
   base::UmaHistogramBoolean(
       "Autofill.Filling.DidAlternativeNameFieldRequireConversion",
@@ -324,8 +92,6 @@ std::u16string GetAlternativeNameForInput(
 //
 // If kAutofillEnableFillingPhoneCountryCodesByAddressCountryCodes is enabled,
 // Autofill will
-// - pick an option whose value or content MATCHES EXACTLY the phone country
-//   code (e.g. "1" for US) (old behavior as above), else
 // - pick an option whose value or content CONTAINS with prefix (e.g. "+1" or
 //   "001" for US) the phone country code if it's unambiguous, else
 // - pick an option whose value or content MATCHES the address country code or
@@ -337,9 +103,12 @@ std::u16string GetAlternativeNameForInput(
 //   else
 // - pick the FIRST option whose value or content CONTAINS the phone country
 //   code with prefix (old behavior).
+// - pick the FIRST option whose value or content exactly matches the phone
+//   country code (e.g. "1" for US), this is picked
+//   (e.g. <option value="1">+1</option>) (old behavior).
 // TODO(crbug.com/40249216) Clean up the comment above when the feature is
 // launched.
-std::u16string GetPhoneCountryCodeSelectControlValue(
+std::optional<SelectOption> GetPhoneCountryCodeSelectControlValue(
     const std::u16string& phone_country_code,
     base::span<const SelectOption> field_options,
     const std::string& country_code,
@@ -348,10 +117,14 @@ std::u16string GetPhoneCountryCodeSelectControlValue(
     return {};
   }
   // Find the option that exactly matches the |phone_country_code|.
-  if (std::optional<std::u16string> select_control_value =
-          GetSelectControlValue(phone_country_code, field_options,
-                                failure_to_fill)) {
-    return *select_control_value;
+  if (std::optional<SelectOption> select_control_option =
+          GetSelectControlOption(phone_country_code, field_options,
+                                 failure_to_fill);
+      select_control_option &&
+      !base::FeatureList::IsEnabled(
+          features::
+              kAutofillEnableFillingPhoneCountryCodesByAddressCountryCodes)) {
+    return select_control_option;
   }
 
   auto value_or_content_matches = [&](const SelectOption& option) {
@@ -370,36 +143,47 @@ std::u16string GetPhoneCountryCodeSelectControlValue(
     if (first_match != field_options.end() &&
         std::ranges::none_of(first_match + 1, field_options.end(),
                              value_or_content_matches)) {
-      return first_match->value;
+      return *first_match;
     }
 
     // Either more than one option matched the country code (this is common for
     // +1, which is associated with Canada the USA and several other countries)
     // or none matched the country code. Try to match by address country code or
     // name.
-    if (std::u16string option = GetCountrySelectControlValue(
-            base::UTF8ToUTF16(country_code), field_options);
-        !option.empty()) {
+    if (std::optional<SelectOption> country_option =
+            GetCountrySelectControlOption(base::UTF8ToUTF16(country_code),
+                                          field_options)) {
       // If the <option>s don't contain phone country codes, the country name
       // is the best insight we have, so we go with it.
       if (first_match == field_options.end()) {
-        return option;
+        return country_option;
       }
-      // If the <option>s do contain phone country codes, we pick the current
-      // option only if the phone country code matches.
-      auto selected_option = std::ranges::find_if(
-          field_options,
-          [&](const SelectOption& o) { return o.value == option; });
-      if (value_or_content_matches(*selected_option)) {
-        return option;
+      // If two or more <option>s do contain the phone country code, we pick
+      // the option matching the address country code only if it also matches
+      // the phone country code.
+      if (value_or_content_matches(*country_option)) {
+        return country_option;
       }
     }
-
     // Matching by country name failed, so return the first entry containing
     // the phone country code if that exists.
   }
   if (first_match != field_options.end()) {
-    return first_match->value;
+    return *first_match;
+  }
+
+  // If all previous matching failed, it could be the case that the options are
+  // not presented in a common format (e.g. <option value="1">USA (1)</option>)
+  // In that case and as a last resort, try matching with the exact numerical
+  // country code.
+  if (std::optional<SelectOption> select_control_option =
+          GetSelectControlOption(phone_country_code, field_options,
+                                 failure_to_fill);
+      select_control_option &&
+      base::FeatureList::IsEnabled(
+          features::
+              kAutofillEnableFillingPhoneCountryCodesByAddressCountryCodes)) {
+    return select_control_option;
   }
 
   if (failure_to_fill) {
@@ -412,35 +196,36 @@ std::u16string GetPhoneCountryCodeSelectControlValue(
 // into the input `field`.
 std::u16string GetValueForProfileForInput(const AutofillProfile& profile,
                                           const std::string& app_locale,
-                                          const AutofillType& field_type,
+                                          const AutofillType& autofill_type,
                                           const FormFieldData& field_data,
                                           std::string* failure_to_fill) {
-  const std::u16string value = profile.GetInfo(field_type, app_locale);
+  const std::u16string value = profile.GetInfo(autofill_type, app_locale);
   if (value.empty()) {
     return {};
   }
-  if (field_type.group() == FieldTypeGroup::kPhone) {
+  const FieldType field_type = autofill_type.GetAddressType();
+  if (GroupTypeOfFieldType(field_type) == FieldTypeGroup::kPhone) {
     return GetPhoneNumberValueForInput(
         field_data.max_length(), value,
         profile.GetInfo(PHONE_HOME_CITY_AND_NUMBER, app_locale));
   }
-  if (field_type.GetStorableType() == ADDRESS_HOME_STREET_ADDRESS) {
+  if (field_type == ADDRESS_HOME_STREET_ADDRESS) {
     return GetStreetAddressForInput(value, profile.language_code(),
                                     field_data.form_control_type());
   }
-  if (field_type.GetStorableType() == ADDRESS_HOME_STATE) {
+  if (field_type == ADDRESS_HOME_STATE) {
     return GetStateTextForInput(
         value, data_util::GetCountryCodeWithFallback(profile, app_locale),
         field_data.max_length(), failure_to_fill);
   }
-  if (IsAlternativeNameType(field_type.GetStorableType())) {
+  if (IsAlternativeNameType(field_type)) {
     return GetAlternativeNameForInput(value, profile.GetAddressCountryCode(),
                                       field_data);
   }
   return value;
 }
 
-std::u16string GetValueForProfileSelectControl(
+std::optional<SelectOption> GetOptionForProfileSelectControl(
     const AutofillProfile& profile,
     const std::u16string& value,
     const std::string& app_locale,
@@ -450,10 +235,10 @@ std::u16string GetValueForProfileSelectControl(
     std::string* failure_to_fill) {
   switch (field_type) {
     case ADDRESS_HOME_COUNTRY:
-      return GetCountrySelectControlValue(value, field_options,
-                                          failure_to_fill);
+      return GetCountrySelectControlOption(value, field_options,
+                                           failure_to_fill);
     case ADDRESS_HOME_STATE:
-      return GetStateSelectControlValue(
+      return GetStateSelectControlOption(
           value, field_options,
           data_util::GetCountryCodeWithFallback(profile, app_locale),
           address_normalizer, failure_to_fill);
@@ -463,31 +248,41 @@ std::u16string GetValueForProfileSelectControl(
           data_util::GetCountryCodeWithFallback(profile, app_locale),
           failure_to_fill);
     default:
-      return GetSelectControlValue(value, field_options, failure_to_fill)
-          .value_or(u"");
+      return GetSelectControlOption(value, field_options, failure_to_fill);
   }
 }
 
 }  // namespace
 
-std::pair<std::u16string, FieldType> GetFillingValueAndTypeForProfile(
+FillingValueAndType GetFillingValueAndTypeForProfile(
     const AutofillProfile& profile,
     const std::string& app_locale,
-    const AutofillType& field_type,
+    const AutofillType& autofill_type,
     const FormFieldData& field_data,
     AddressNormalizer* address_normalizer,
     std::string* failure_to_fill) {
-  CHECK(IsAddressType(field_type.GetStorableType()));
-  std::u16string value = GetValueForProfileForInput(
-      profile, app_locale, field_type, field_data, failure_to_fill);
+  const FieldType field_type = autofill_type.GetAddressType();
+  CHECK_NE(field_type, UNKNOWN_TYPE);
+  FillingValueAndType filling_value_and_type(
+      GetValueForProfileForInput(profile, app_locale, autofill_type, field_data,
+                                 failure_to_fill),
+      field_type);
 
-  if (field_data.IsSelectElement() && !value.empty()) {
-    value = GetValueForProfileSelectControl(
-        profile, value, app_locale, field_data.options(),
-        field_type.GetStorableType(), address_normalizer, failure_to_fill);
+  if (field_data.IsSelectElement() && !filling_value_and_type.value.empty()) {
+    std::optional<SelectOption> select_control_option =
+        GetOptionForProfileSelectControl(profile, filling_value_and_type.value,
+                                         app_locale, field_data.options(),
+                                         field_type, address_normalizer,
+                                         failure_to_fill);
+    filling_value_and_type.value =
+        select_control_option ? std::move(select_control_option->value) : u"";
+    filling_value_and_type.select_text =
+        select_control_option
+            ? std::optional(std::move(select_control_option->text))
+            : std::nullopt;
   }
 
-  return {value, field_type.GetStorableType()};
+  return filling_value_and_type;
 }
 
 std::u16string GetPhoneNumberValueForInput(

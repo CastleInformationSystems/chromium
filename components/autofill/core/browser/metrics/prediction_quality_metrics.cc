@@ -6,17 +6,22 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/check_op.h"
+#include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
+#include "base/strings/stringprintf.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/data_quality/validation.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_parsing/autofill_parsing_utils.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/metrics/form_interactions_ukm_logger.h"
+#include "components/autofill/core/common/autofill_features.h"
+#include "components/autofill/core/common/autofill_util.h"
 #include "components/autofill/core/common/dense_set.h"
 #include "components/autofill/core/common/label_source_util.h"
 
@@ -84,6 +89,9 @@ enum FieldTypeGroupForMetrics {
   GROUP_ADDRESS_HOME_HOUSE_NUMBER_AND_APT = 46,
   GROUP_STANDALONE_CREDIT_CARD_VERIFICATION = 47,
   GROUP_AUTOFILL_AI = 48,
+  GROUP_LOYALTY_CARD = 49,
+  GROUP_ONE_TIME_PASSWORD = 50,
+  GROUP_ADDRESS_HOME_ZIP_AND_CITY = 51,
   // Note: if adding an enum value here, run
   // tools/metrics/histograms/update_autofill_enums.py
   NUM_FIELD_TYPE_GROUPS_FOR_METRICS
@@ -171,6 +179,20 @@ FieldPredictionOverlapSourcesSuperset GetFieldPredictionOverlapSample(
   return FieldPredictionOverlapSourcesSuperset::kNoneCorrect;
 }
 
+// Encodes `field_type` and `prediction_source` into a bucket of
+// AutofillPredictionSourceByFieldType enum in
+// `tools/metrics/histograms/metadata/autofill/enums.xml`.
+int GetFieldTypePredictionSourceBucket(
+    FieldType field_type,
+    AutofillPredictionSource prediction_source) {
+  static_assert(
+      std::to_underlying(AutofillPredictionSource::kMaxValue) < (1 << 4),
+      "autofill::AutofillPredictionSource value needs more than 4 bits.");
+
+  return (std::to_underlying(field_type) << 4) |
+         std::to_underlying(prediction_source);
+}
+
 }  // namespace
 
 // First, translates |field_type| to the corresponding logical |group| from
@@ -224,6 +246,10 @@ int GetFieldTypeGroupPredictionQualityMetric(FieldType field_type,
       group = GROUP_AUTOFILL_AI;
       break;
 
+    case FieldTypeGroup::kLoyaltyCard:
+      group = GROUP_LOYALTY_CARD;
+      break;
+
     case FieldTypeGroup::kAddress:
       switch (field_type) {
         case ADDRESS_HOME_LINE1:
@@ -253,6 +279,8 @@ int GetFieldTypeGroupPredictionQualityMetric(FieldType field_type,
           group = GROUP_ADDRESS_STATE;
           break;
         case ADDRESS_HOME_ZIP:
+        case ADDRESS_HOME_ZIP_PREFIX:
+        case ADDRESS_HOME_ZIP_SUFFIX:
           group = GROUP_ADDRESS_ZIP;
           break;
         case ADDRESS_HOME_COUNTRY:
@@ -317,6 +345,9 @@ int GetFieldTypeGroupPredictionQualityMetric(FieldType field_type,
         case ADDRESS_HOME_DEPENDENT_LOCALITY_AND_LANDMARK:
           group = GROUP_ADDRESS_HOME_DEPENDENT_LOCALITY_AND_LANDMARK;
           break;
+        case ADDRESS_HOME_ZIP_AND_CITY:
+          group = GROUP_ADDRESS_HOME_ZIP_AND_CITY;
+          break;
         case DELIVERY_INSTRUCTIONS:
           group = GROUP_DELIVERY_INSTRUCTIONS;
           break;
@@ -354,7 +385,6 @@ int GetFieldTypeGroupPredictionQualityMetric(FieldType field_type,
         case CREDIT_CARD_TYPE:
         case CREDIT_CARD_VERIFICATION_CODE:
         case COMPANY_NAME:
-        case FIELD_WITH_DEFAULT_VALUE:
         case MERCHANT_EMAIL_SIGNUP:
         case MERCHANT_PROMO_CODE:
         case PASSWORD:
@@ -388,25 +418,44 @@ int GetFieldTypeGroupPredictionQualityMetric(FieldType field_type,
         case CREDIT_CARD_STANDALONE_VERIFICATION_CODE:
         case SINGLE_USERNAME_FORGOT_PASSWORD:
         case SINGLE_USERNAME_WITH_INTERMEDIATE_VALUES:
-        case IMPROVED_PREDICTION:
-        case PASSPORT_NAME_TAG:
         case PASSPORT_NUMBER:
-        case PASSPORT_ISSUING_COUNTRY_TAG:
-        case PASSPORT_EXPIRATION_DATE_TAG:
-        case PASSPORT_ISSUE_DATE_TAG:
+        case PASSPORT_ISSUING_COUNTRY:
+        case PASSPORT_EXPIRATION_DATE:
+        case PASSPORT_ISSUE_DATE:
         case LOYALTY_MEMBERSHIP_PROGRAM:
         case LOYALTY_MEMBERSHIP_PROVIDER:
         case LOYALTY_MEMBERSHIP_ID:
-        case VEHICLE_OWNER_TAG:
         case VEHICLE_LICENSE_PLATE:
         case VEHICLE_VIN:
         case VEHICLE_MAKE:
         case VEHICLE_MODEL:
-        case DRIVERS_LICENSE_NAME_TAG:
+        case VEHICLE_YEAR:
+        case VEHICLE_PLATE_STATE:
         case DRIVERS_LICENSE_REGION:
         case DRIVERS_LICENSE_NUMBER:
-        case DRIVERS_LICENSE_EXPIRATION_DATE_TAG:
-        case DRIVERS_LICENSE_ISSUE_DATE_TAG:
+        case DRIVERS_LICENSE_EXPIRATION_DATE:
+        case DRIVERS_LICENSE_ISSUE_DATE:
+        case EMAIL_OR_LOYALTY_MEMBERSHIP_ID:
+        case NATIONAL_ID_CARD_NUMBER:
+        case NATIONAL_ID_CARD_EXPIRATION_DATE:
+        case NATIONAL_ID_CARD_ISSUE_DATE:
+        case NATIONAL_ID_CARD_ISSUING_COUNTRY:
+        case REDRESS_NUMBER:
+        case KNOWN_TRAVELER_NUMBER:
+        case KNOWN_TRAVELER_NUMBER_EXPIRATION_DATE:
+        case FLIGHT_RESERVATION_FLIGHT_NUMBER:
+        case FLIGHT_RESERVATION_TICKET_NUMBER:
+        case FLIGHT_RESERVATION_CONFIRMATION_CODE:
+        case FLIGHT_RESERVATION_ARRIVAL_AIRPORT:
+        case FLIGHT_RESERVATION_DEPARTURE_AIRPORT:
+        case FLIGHT_RESERVATION_DEPARTURE_DATE:
+        case ORDER_ID:
+        case ORDER_DATE:
+        case ORDER_MERCHANT_NAME:
+        case ORDER_MERCHANT_DOMAIN:
+        case ORDER_PRODUCT_NAMES:
+        case ORDER_ACCOUNT:
+        case ORDER_GRAND_TOTAL:
           NOTREACHED() << field_type << " type is not in that group.";
       }
       break;
@@ -463,6 +512,10 @@ int GetFieldTypeGroupPredictionQualityMetric(FieldType field_type,
       group = GROUP_UNFILLABLE;
       break;
 
+    case FieldTypeGroup::kOneTimePassword:
+      group = GROUP_ONE_TIME_PASSWORD;
+      break;
+
     case FieldTypeGroup::kTransaction:
       NOTREACHED();
   }
@@ -488,8 +541,6 @@ const char* GetQualityMetricPredictionSource(
       return "Server";
     case PREDICTION_SOURCE_OVERALL:
       return "Overall";
-    case PREDICTION_SOURCE_ML_PREDICTIONS:
-      return "ML";
   }
 }
 
@@ -520,7 +571,7 @@ bool DuplicatedFilling(const FormStructure& form, const AutofillField& field) {
           return false;
         }
         return field.value_for_import() == form_field->value_for_import() &&
-               form_field->is_autofilled();
+               form_field->last_modifier() == FieldModifier::kAutofill;
       };
   return std::ranges::any_of(form, is_autofilled_with_same_value);
 }
@@ -674,7 +725,8 @@ void LogPredictionQualityMetrics(
     const FormStructure& form,
     const AutofillField& field,
     QualityMetricType metric_type,
-    bool log_rationalization_metrics) {
+    bool log_rationalization_metrics,
+    base::TimeTicks now) {
   // Generate histogram names.
   const char* source = GetQualityMetricPredictionSource(prediction_source);
   const char* suffix = GetQualityMetricTypeSuffix(metric_type);
@@ -687,7 +739,8 @@ void LogPredictionQualityMetrics(
 
   const FieldTypeSet& possible_types =
       metric_type == TYPE_AUTOCOMPLETE_BASED
-          ? FieldTypeSet{AutofillType(field.html_type()).GetStorableType()}
+          ? FieldTypeSet{HtmlFieldTypeToBestCorrespondingFieldType(
+                field.html_type())}
           : field.possible_types();
 
   // Get the best type classification we can for the field.
@@ -701,7 +754,7 @@ void LogPredictionQualityMetrics(
   form_interactions_ukm_logger.LogFieldType(
       source_id, form.form_parsed_timestamp(), form.form_signature(),
       field.GetFieldSignature(), prediction_source, metric_type, predicted_type,
-      actual_type);
+      actual_type, now);
 
   // NO_SERVER_DATA is the equivalent of predicting UNKNOWN.
   if (predicted_type == NO_SERVER_DATA) {
@@ -741,11 +794,12 @@ void LogHeuristicPredictionQualityMetrics(
     ukm::SourceId source_id,
     const FormStructure& form,
     const AutofillField& field,
-    QualityMetricType metric_type) {
+    QualityMetricType metric_type,
+    base::TimeTicks now) {
   LogPredictionQualityMetrics(
       PREDICTION_SOURCE_HEURISTIC, field.heuristic_type(),
       form_interactions_ukm_logger, source_id, form, field, metric_type,
-      /*log_rationalization_metrics=*/false);
+      /*log_rationalization_metrics=*/false, now);
   if (metric_type == TYPE_SUBMISSION) {
     LogHeuristicPredictionQualityPerLabelSourceMetric(field);
   }
@@ -771,43 +825,32 @@ void LogHeuristicPredictionQualityPerLabelSourceMetric(
   }
 }
 
-void LogMlPredictionQualityMetrics(
-    FormInteractionsUkmLogger& form_interactions_ukm_logger,
-    ukm::SourceId source_id,
-    const FormStructure& form,
-    const AutofillField& field,
-    QualityMetricType metric_type) {
-  LogPredictionQualityMetrics(
-      PREDICTION_SOURCE_ML_PREDICTIONS,
-      field.heuristic_type(HeuristicSource::kAutofillMachineLearning),
-      form_interactions_ukm_logger, source_id, form, field, metric_type,
-      /*log_rationalization_metrics=*/false);
-}
-
-// static
 void LogServerPredictionQualityMetrics(
     FormInteractionsUkmLogger& form_interactions_ukm_logger,
     ukm::SourceId source_id,
     const FormStructure& form,
     const AutofillField& field,
-    QualityMetricType metric_type) {
+    QualityMetricType metric_type,
+    base::TimeTicks now) {
   LogPredictionQualityMetrics(PREDICTION_SOURCE_SERVER, field.server_type(),
                               form_interactions_ukm_logger, source_id, form,
                               field, metric_type,
-                              /*log_rationalization_metrics=*/false);
+                              /*log_rationalization_metrics=*/false, now);
 }
 
-// static
 void LogOverallPredictionQualityMetrics(
     FormInteractionsUkmLogger& form_interactions_ukm_logger,
     ukm::SourceId source_id,
     const FormStructure& form,
     const AutofillField& field,
-    QualityMetricType metric_type) {
-  LogPredictionQualityMetrics(
-      PREDICTION_SOURCE_OVERALL, field.Type().GetStorableType(),
-      form_interactions_ukm_logger, source_id, form, field, metric_type,
-      /*log_rationalization_metrics=*/true);
+    QualityMetricType metric_type,
+    base::TimeTicks now) {
+  for (FieldType field_type : field.Type().GetTypes()) {
+    LogPredictionQualityMetrics(PREDICTION_SOURCE_OVERALL, field_type,
+                                form_interactions_ukm_logger, source_id, form,
+                                field, metric_type,
+                                /*log_rationalization_metrics=*/true, now);
+  }
 }
 
 void LogEmailFieldPredictionMetrics(const AutofillField& field) {
@@ -818,7 +861,7 @@ void LogEmailFieldPredictionMetrics(const AutofillField& field) {
   }
 
   bool is_valid_email = IsValidEmailAddress(value);
-  bool is_email_prediction = field.Type().GetStorableType() == EMAIL_ADDRESS;
+  bool is_email_prediction = field.Type().GetTypes().contains(EMAIL_ADDRESS);
 
   if (is_email_prediction) {
     EmailPredictionConfusionMatrix prediction_precision =
@@ -907,16 +950,27 @@ void LogFieldPredictionOverlapMetrics(const AutofillField& field) {
                                       autocomplete_agrees);
 
   std::string_view field_type_str = FieldTypeToStringView(submitted_field_type);
+  std::string prediction_source =
+      field.PredictionSource().has_value()
+          ? base::StrCat({AutofillPredictionSourceToStringView(
+                              *field.PredictionSource()),
+                          "Active."})
+          : "NoPredictionExists.";
 
-  // TODO(crbug.com/376432267): Add per active source histogram as well.
+  // Autocomplete-aggreated histograms:
   {
-    // Autocomplete-aggreated histograms:
     std::string prefix =
         base::StrCat({kFieldPredictionOverlapPrefix, kAutocompleteAggregate});
+    // Sources aggregated:
     base::UmaHistogramEnumeration(
         base::StrCat({prefix, kSourcesOverall, kAllTypes}), sample);
     base::UmaHistogramEnumeration(
         base::StrCat({prefix, kSourcesOverall, field_type_str}), sample);
+    // Source-specific:
+    base::UmaHistogramEnumeration(
+        base::StrCat({prefix, prediction_source, kAllTypes}), sample);
+    base::UmaHistogramEnumeration(
+        base::StrCat({prefix, prediction_source, field_type_str}), sample);
   }
 
   // Autocomplete-specific histograms:
@@ -924,10 +978,125 @@ void LogFieldPredictionOverlapMetrics(const AutofillField& field) {
     std::string prefix = base::StrCat(
         {kFieldPredictionOverlapPrefix,
          autocomplete_present ? kAutocompletePresent : kAutocompleteAbsent});
+    // Sources aggregated:
     base::UmaHistogramEnumeration(
         base::StrCat({prefix, kSourcesOverall, kAllTypes}), sample);
     base::UmaHistogramEnumeration(
         base::StrCat({prefix, kSourcesOverall, field_type_str}), sample);
+    // Source-specific:
+    base::UmaHistogramEnumeration(
+        base::StrCat({prefix, prediction_source, kAllTypes}), sample);
+    base::UmaHistogramEnumeration(
+        base::StrCat({prefix, prediction_source, field_type_str}), sample);
+  }
+}
+
+void LogFieldTypeAtSubmissionMetrics(const AutofillField& field) {
+  constexpr std::string_view kFieldTypeAtSubmissionHistogramName =
+      "Autofill.FieldTypeAtSubmission.%s%s";
+  const FieldType overall_type = *field.Type().GetTypes().begin();
+  const FieldType html_type =
+      HtmlFieldTypeToBestCorrespondingFieldType(field.html_type());
+
+  auto is_type_relevant = [](FieldType type) {
+    return !FieldTypeSet{UNKNOWN_TYPE, NO_SERVER_DATA, EMPTY_TYPE}.contains(
+        type);
+  };
+
+  if (is_type_relevant(field.heuristic_type())) {
+    base::UmaHistogramExactLinear(
+        base::StringPrintf(kFieldTypeAtSubmissionHistogramName, "HeuristicType",
+                           ""),
+        field.heuristic_type(), MAX_VALID_FIELD_TYPE);
+  }
+
+  if (is_type_relevant(field.server_type())) {
+    base::UmaHistogramExactLinear(
+        base::StringPrintf(kFieldTypeAtSubmissionHistogramName, "ServerType",
+                           ""),
+        field.server_type(), MAX_VALID_FIELD_TYPE);
+  }
+
+  if (is_type_relevant(html_type)) {
+    base::UmaHistogramExactLinear(
+        base::StringPrintf(kFieldTypeAtSubmissionHistogramName, "HtmlType", ""),
+        html_type, MAX_VALID_FIELD_TYPE);
+  }
+
+  if (is_type_relevant(overall_type)) {
+    base::UmaHistogramExactLinear(
+        base::StringPrintf(kFieldTypeAtSubmissionHistogramName, "OverallType",
+                           ""),
+        overall_type, MAX_VALID_FIELD_TYPE);
+  }
+
+  for (FieldType voted_type : field.possible_types()) {
+    if (is_type_relevant(voted_type)) {
+      base::UmaHistogramExactLinear(
+          base::StringPrintf(kFieldTypeAtSubmissionHistogramName, "VotedType",
+                             ""),
+          voted_type, MAX_VALID_FIELD_TYPE);
+    }
+  }
+
+  if (field.PredictionSource() && is_type_relevant(overall_type)) {
+    base::UmaHistogramEnumeration(
+        base::StringPrintf(kFieldTypeAtSubmissionHistogramName,
+                           "PreferredSource.", "Aggregate"),
+        *field.PredictionSource());
+
+    base::UmaHistogramSparse(
+        base::StringPrintf(kFieldTypeAtSubmissionHistogramName,
+                           "PreferredSource.", "ByFieldType"),
+        GetFieldTypePredictionSourceBucket(overall_type,
+                                           *field.PredictionSource()));
+  }
+}
+
+void LogPhoneNumberDetectionExperimentMetrics(const AutofillField& field) {
+  const bool is_heuristics_country_code =
+      field.heuristic_type() == PHONE_HOME_COUNTRY_CODE;
+  const bool is_overall_country_code =
+      field.Type().GetAddressType() == PHONE_HOME_COUNTRY_CODE;
+  const bool is_computed_country_code =
+      field.ComputedType().GetAddressType() == PHONE_HOME_COUNTRY_CODE;
+  const bool is_possible_country_code =
+      std::ranges::contains(field.possible_types(), PHONE_HOME_COUNTRY_CODE);
+
+  if (field.IsSelectElement() &&
+      (is_heuristics_country_code || is_overall_country_code)) {
+    const bool is_augmented_country_code_field =
+        LikelyAugmentedPhoneCountryCode(
+            field, base::FeatureList::IsEnabled(
+                       features::kAutofillNewAugmentedPhoneCountryCodeRegex));
+    if (is_heuristics_country_code) {
+      base::UmaHistogramBoolean(
+          "Autofill.FieldPrediction.AugmentedPhoneCountryCode.Heuristics",
+          is_augmented_country_code_field);
+    }
+    if (is_overall_country_code) {
+      base::UmaHistogramBoolean(
+          "Autofill.FieldPrediction.AugmentedPhoneCountryCode.Overall",
+          is_augmented_country_code_field);
+    }
+  }
+
+  if (is_computed_country_code) {
+    const bool reset_by_rationalization =
+        field.Type().GetAddressType() == UNKNOWN_TYPE &&
+        field.PredictionSource() == AutofillPredictionSource::kRationalization;
+    if (reset_by_rationalization || is_overall_country_code) {
+      base::UmaHistogramBoolean(
+          "Autofill.FieldPrediction.PhoneCountryCodeRationalizedToUnknown",
+          reset_by_rationalization);
+    }
+  }
+
+  if (is_overall_country_code && is_possible_country_code &&
+      field.PredictionSource()) {
+    base::UmaHistogramEnumeration(
+        "Autofill.FieldPrediction.PhoneCountryCode.CorrectPredictionSource",
+        *field.PredictionSource());
   }
 }
 

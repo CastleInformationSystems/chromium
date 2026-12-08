@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/time/time.h"
+#include "content/public/browser/prerender_host_id.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
@@ -99,6 +100,10 @@ class WebContentsTester {
   // main frame of |opener|.
   virtual void SetOpener(WebContents* opener) = 0;
 
+  // Simulate this WebContents' main frame having a live original opener chain
+  // where the root of the chain points to the main frame of `opener`.
+  virtual void SetOriginalOpener(WebContents* opener) = 0;
+
   // Sets the process state for the primary main frame renderer.
   virtual void SetIsCrashed(base::TerminationStatus status, int error_code) = 0;
 
@@ -120,6 +125,14 @@ class WebContentsTester {
       int http_status_code,
       const std::vector<SkBitmap>& bitmaps,
       const std::vector<gfx::Size>& original_bitmap_sizes) = 0;
+
+  // Simulates a console message event and notifies web contents observers.
+  virtual bool TestDidAddMessageToConsole(
+      blink::mojom::ConsoleMessageLevel log_level,
+      const std::u16string& message,
+      int32_t line_no,
+      const std::u16string& source_id,
+      const std::optional<std::u16string>& untrusted_stack_trace) = 0;
 
   // Simulates initial favicon urls set.
   virtual void TestSetFaviconURL(
@@ -191,10 +204,10 @@ class WebContentsTester {
   // SetPageFrozen().
   virtual bool IsPageFrozen() = 0;
 
-  // Starts prerendering a page with |url|, and returns the root frame tree node
-  // id of the page. The page has a pending navigation in the root frame tree
-  // node when this method returns.
-  virtual FrameTreeNodeId AddPrerender(const GURL& url) = 0;
+  // Starts prerendering a page with |url|, and returns the PrerenderHostId of
+  // the page. The page has a pending navigation in the root frame tree node
+  // when this method returns.
+  virtual PrerenderHostId AddPrerender(const GURL& url) = 0;
   // Starts prerendering a page, simulates a navigation to |url| in the main
   // frame and returns the main frame of the page after the navigation is
   // complete.
@@ -220,6 +233,9 @@ class WebContentsTester {
   virtual void SetMediaCaptureRawDeviceIdsOpened(
       blink::mojom::MediaStreamType type,
       std::vector<std::string> ids) = 0;
+
+  // Sets the return value for GetCurrentlyPlayingVideoCount().
+  virtual void SetCurrentlyPlayingVideoCount(int count) = 0;
 };
 
 }  // namespace content

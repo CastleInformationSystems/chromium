@@ -13,15 +13,6 @@ export class DeprecatedAppsLinkElement extends CrLitElement {
     return 'deprecated-apps-link';
   }
 
-  static override get properties() {
-    return {
-      deprecationLinkString: {type: String},
-    };
-  }
-
-  deprecationLinkString: string = '';
-  display: boolean = false;
-
   static override get styles() {
     return getCss();
   }
@@ -29,6 +20,15 @@ export class DeprecatedAppsLinkElement extends CrLitElement {
   override render() {
     return getHtml.bind(this)();
   }
+
+  static override get properties() {
+    return {
+      deprecationLinkString: {type: String},
+    };
+  }
+
+  accessor deprecationLinkString: string = '';
+  display: boolean = false;
 
   constructor() {
     super();

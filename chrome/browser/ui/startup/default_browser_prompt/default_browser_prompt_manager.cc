@@ -6,40 +6,69 @@
 
 #include <memory>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/startup/default_browser_prompt/default_browser_infobar_delegate.h"
-#include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_prefs.h"
+#include "chrome/browser/default_browser/default_browser_controller.h"
+#include "chrome/browser/default_browser/default_browser_manager.h"
+#include "chrome/browser/ui/startup/default_browser_prompt/default_browser_bubble_dialog_manager.h"
+#include "chrome/browser/ui/startup/default_browser_prompt/default_browser_infobar_manager.h"
+#include "chrome/browser/ui/startup/default_browser_prompt/default_browser_modal_dialog_manager.h"
+#include "chrome/browser/ui/startup/default_browser_prompt/default_browser_surface_manager.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/pref_names.h"
-#include "components/infobars/core/confirm_infobar_delegate.h"
-#include "components/infobars/core/infobar.h"
 #include "components/prefs/pref_service.h"
-#include "content/public/browser/web_contents.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "chrome/browser/win/taskbar_manager.h"
+#include "chrome/installer/util/install_util.h"
+#include "chrome/installer/util/shell_util.h"
+#endif
 
 namespace {
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+
+using default_browser::DefaultBrowserManager;
+using default_browser::DefaultBrowserPromptSurface;
+
 bool ShouldShowPrompts() {
   PrefService* local_state = g_browser_process->local_state();
 
-  const int declined_count =
-      local_state->GetInteger(prefs::kDefaultBrowserDeclinedCount);
-  const base::Time last_declined_time =
-      local_state->GetTime(prefs::kDefaultBrowserLastDeclinedTime);
-  const int max_prompt_count = features::kMaxPromptCount.Get();
+  int declined_count =
+      local_state->GetInteger(prefs::kDefaultBrowserInfobarDeclinedCount);
+  base::Time last_declined_time =
+      local_state->GetTime(prefs::kDefaultBrowserInfobarLastDeclinedTime);
 
-  // A negative value for the max prompt count indicates that the prompt
-  // should be shown indefinitely. Otherwise, don't show the prompt if
-  // declined count equals or exceeds the max prompt count. A max prompt count
-  // of zero should mean that the prompt is never shown.
-  if (max_prompt_count >= 0 && declined_count >= max_prompt_count) {
+  constexpr int kMaxPromptCount = 5;
+  constexpr int kRepromptDurationDays = 21;
+
+  int max_prompt_count = kMaxPromptCount;
+  int reprompt_duration_days = kRepromptDurationDays;
+
+  if (default_browser::IsDefaultBrowserPromptSurfacesEnabled()) {
+    declined_count =
+        local_state->GetInteger(prefs::kDefaultBrowserDeclinedCount);
+    last_declined_time =
+        local_state->GetTime(prefs::kDefaultBrowserLastDeclinedTime);
+
+    constexpr int kFrameworkMaxPromptCount = 5;
+    constexpr int kFrameworkRepromptDurationDays = 14;
+
+    max_prompt_count = kFrameworkMaxPromptCount;
+    reprompt_duration_days = kFrameworkRepromptDurationDays;
+  }
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+  if (base::FeatureList::IsEnabled(features::kSeparateDefaultAndPinPrompt)) {
+    max_prompt_count =
+        features::kSeparateDefaultAndPinPromptDefaultMaxCount.Get();
+    reprompt_duration_days =
+        features::kSeparateDefaultAndPinPromptDefaultCooldownDays.Get();
+  }
+#endif
+
+  if (declined_count >= max_prompt_count) {
     return false;
   }
 
@@ -50,9 +79,22 @@ bool ShouldShowPrompts() {
 
   // Show if it has been long enough since the last declined time
   return (base::Time::Now() - last_declined_time) >
-         features::kRepromptDuration.Get();
+         base::Days(reprompt_duration_days);
 }
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+
+DefaultBrowserPromptSurface GetPromptSurface() {
+  constexpr int kExperimentSurfaceMaxDeclines = 3;
+
+  PrefService* local_state = g_browser_process->local_state();
+  const int decline_count =
+      local_state->GetInteger(prefs::kDefaultBrowserDeclinedCount);
+
+  if (decline_count >= kExperimentSurfaceMaxDeclines) {
+    return DefaultBrowserPromptSurface::kInfobar;
+  }
+  return default_browser::GetDefaultBrowserPromptSurface();
+}
+
 }  // namespace
 
 // static
@@ -60,130 +102,84 @@ DefaultBrowserPromptManager* DefaultBrowserPromptManager::GetInstance() {
   return base::Singleton<DefaultBrowserPromptManager>::get();
 }
 
-void DefaultBrowserPromptManager::MaybeShowPrompt() {
-  CHECK(base::FeatureList::IsEnabled(features::kDefaultBrowserPromptRefresh));
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
-  NOTREACHED() << "Unsupported platforms for showing default browser prompts.";
-#else
-  if (features::kShowDefaultBrowserAppMenuItem.Get()) {
-    SetAppMenuItemVisibility(true);
-  }
-
-  if (!ShouldShowPrompts()) {
-    return;
-  }
-
-  if (features::kShowDefaultBrowserInfoBar.Get()) {
-    browser_tab_strip_tracker_ =
-        std::make_unique<BrowserTabStripTracker>(this, this);
-    browser_tab_strip_tracker_->Init();
-  }
-#endif
-}
-
-void DefaultBrowserPromptManager::CloseAllPrompts(CloseReason close_reason) {
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
-  NOTREACHED() << "Unsupported platforms for showing default browser prompts.";
-#else
-  CloseAllInfoBars();
-
-  if (close_reason == CloseReason::kAccept) {
-    SetAppMenuItemVisibility(false);
-  }
-#endif
-}
-
 DefaultBrowserPromptManager::DefaultBrowserPromptManager() = default;
 
 DefaultBrowserPromptManager::~DefaultBrowserPromptManager() = default;
 
-void DefaultBrowserPromptManager::CreateInfoBarForWebContents(
-    content::WebContents* web_contents,
-    Profile* profile) {
-  // Ensure that an infobar hasn't already been created.
-  CHECK(!infobars_.contains(web_contents));
+bool DefaultBrowserPromptManager::MaybeShowPrompt() {
+  SetAppMenuItemVisibility(true);
 
-  infobars::InfoBar* infobar = DefaultBrowserInfoBarDelegate::Create(
-      infobars::ContentInfoBarManager::FromWebContents(web_contents), profile);
-
-  if (infobar == nullptr) {
-    // Infobar may be null if `InfoBarManager::ShouldShowInfoBar` returns false,
-    // in which case this function should do nothing. One case where this can
-    // happen is if the --headless command  line switch is present.
-    return;
+  if (!ShouldShowPrompts()) {
+    return false;
   }
 
-  infobars_[web_contents] = infobar;
+#if BUILDFLAG(IS_WIN)
+  // If the experiment to separate the default browser prompt and the pin to
+  // taskbar prompt is enabled, do not offer to pin to taskbar.
+  if (base::FeatureList::IsEnabled(features::kSeparateDefaultAndPinPrompt)) {
+    ShowPrompts(/*can_pin_to_taskbar=*/false);
+    return true;
+  }
 
-  static_cast<ConfirmInfoBarDelegate*>(infobar->delegate())->AddObserver(this);
-
-  auto* infobar_manager =
-      infobars::ContentInfoBarManager::FromWebContents(web_contents);
-  infobar_manager->AddObserver(this);
+  // On Windows, before showing the info bar, determine whether or not to
+  // offer to pin to taskbar, and store that result in `this`.
+  // base::Unretained is safe because DefaultBrowserInfobarManager is owned by
+  // global singleton - DefaultBrowserPromptManager.
+  browser_util::ShouldOfferToPin(
+      ShellUtil::GetBrowserModelId(InstallUtil::IsPerUserInstall()),
+      browser_util::PinAppToTaskbarChannel::kDefaultBrowserInfoBar,
+      base::BindOnce(&DefaultBrowserPromptManager::OnCanPinToTaskbarResult,
+                     base::Unretained(this)));
+  return true;
+#else
+  ShowPrompts(/*can_pin_to_taskbar=*/false);
+  return true;
+#endif  // BUILDFLAG(IS_WIN)
 }
 
-void DefaultBrowserPromptManager::CloseAllInfoBars() {
-  browser_tab_strip_tracker_.reset();
+void DefaultBrowserPromptManager::OnCanPinToTaskbarResult(
+    bool should_offer_to_pin) {
+  ShowPrompts(/*can_pin_to_taskbar=*/should_offer_to_pin);
+}
 
-  for (const auto& infobars_entry : infobars_) {
-    infobars_entry.second->owner()->RemoveObserver(this);
-    infobars_entry.second->RemoveSelf();
+void DefaultBrowserPromptManager::ShowPrompts(bool can_pin_to_taskbar) {
+  DefaultBrowserPromptSurface prompt_surface = GetPromptSurface();
+
+  switch (prompt_surface) {
+    case DefaultBrowserPromptSurface::kInfobar:
+      prompt_surface_manager_ =
+          std::make_unique<DefaultBrowserInfoBarManager>();
+      break;
+    case DefaultBrowserPromptSurface::kBubbleDialog:
+      prompt_surface_manager_ =
+          std::make_unique<DefaultBrowserBubbleDialogManager>();
+      break;
+    case DefaultBrowserPromptSurface::kModalDialogWithSettingsIllustration:
+      prompt_surface_manager_ =
+          std::make_unique<default_browser::DefaultBrowserModalDialogManager>(
+              /*use_settings_illustration=*/true);
+      break;
+    case DefaultBrowserPromptSurface::kModalDialogWithoutSettingsIllustration:
+      prompt_surface_manager_ =
+          std::make_unique<default_browser::DefaultBrowserModalDialogManager>(
+              /*use_settings_illustration=*/false);
+      break;
   }
+  CHECK(prompt_surface_manager_);
 
-  infobars_.clear();
+  prompt_surface_manager_->Show(can_pin_to_taskbar);
+}
+
+void DefaultBrowserPromptManager::CloseAllPrompts(CloseReason close_reason) {
+  if (prompt_surface_manager_) {
+    prompt_surface_manager_->CloseAll();
+    prompt_surface_manager_.reset();
+  }
+  if (close_reason == CloseReason::kAccept) {
+    SetAppMenuItemVisibility(false);
+  }
 }
 
 void DefaultBrowserPromptManager::SetAppMenuItemVisibility(bool show) {
   show_app_menu_item_ = show;
-}
-
-bool DefaultBrowserPromptManager::ShouldTrackBrowser(Browser* browser) {
-  return browser->is_type_normal() &&
-         !browser->profile()->IsIncognitoProfile() &&
-         !browser->profile()->IsGuestSession();
-}
-
-void DefaultBrowserPromptManager::OnTabStripModelChanged(
-    TabStripModel* tab_strip_model,
-    const TabStripModelChange& change,
-    const TabStripSelectionChange& selection) {
-  if (change.type() == TabStripModelChange::kInserted) {
-    for (const auto& contents : change.GetInsert()->contents) {
-      if (!base::Contains(infobars_, contents.contents)) {
-        CreateInfoBarForWebContents(contents.contents,
-                                    tab_strip_model->profile());
-      }
-    }
-  }
-}
-
-void DefaultBrowserPromptManager::OnInfoBarRemoved(infobars::InfoBar* infobar,
-                                                   bool animate) {
-  auto infobars_entry = std::ranges::find(
-      infobars_, infobar, &decltype(infobars_)::value_type::second);
-  if (infobars_entry == infobars_.end()) {
-    return;
-  }
-
-  infobar->owner()->RemoveObserver(this);
-  infobars_.erase(infobars_entry);
-  static_cast<ConfirmInfoBarDelegate*>(infobar->delegate())
-      ->RemoveObserver(this);
-
-  if (user_initiated_info_bar_close_pending_.has_value()) {
-    CloseAllPrompts(user_initiated_info_bar_close_pending_.value());
-    user_initiated_info_bar_close_pending_.reset();
-  }
-}
-
-void DefaultBrowserPromptManager::OnAccept() {
-  base::UmaHistogramCounts100("DefaultBrowser.InfoBar.TimesShownBeforeAccept",
-                              g_browser_process->local_state()->GetInteger(
-                                  prefs::kDefaultBrowserDeclinedCount) +
-                                  1);
-  user_initiated_info_bar_close_pending_ = CloseReason::kAccept;
-}
-
-void DefaultBrowserPromptManager::OnDismiss() {
-  user_initiated_info_bar_close_pending_ = CloseReason::kDismiss;
 }

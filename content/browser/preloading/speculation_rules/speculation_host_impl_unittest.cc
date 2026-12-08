@@ -77,6 +77,7 @@ class SpeculationHostImplTest : public RenderViewHostImplTestHarness {
     candidate->action = blink::mojom::SpeculationAction::kPrerender;
     candidate->url = url;
     candidate->referrer = blink::mojom::Referrer::New();
+    candidate->tags = {std::nullopt};
     return candidate;
   }
 
@@ -111,7 +112,9 @@ class ScopedPreloadingDeciderObserver
     }
   }
   void OnPointerDown(const GURL& url) override {}
-  void OnPointerHover(const GURL& url) override {}
+  void OnPointerHover(
+      const GURL& url,
+      blink::mojom::SpeculationEagerness target_eagerness) override {}
 
   std::vector<blink::mojom::SpeculationCandidatePtr> candidates_;
 
@@ -133,7 +136,9 @@ TEST_F(SpeculationHostImplTest, StartPrerender) {
   std::vector<blink::mojom::SpeculationCandidatePtr> candidates;
   candidates.push_back(CreatePrerenderCandidate(kPrerenderingUrl));
 
-  remote->UpdateSpeculationCandidates(std::move(candidates));
+  remote->UpdateSpeculationCandidates(
+      std::move(candidates),
+      /*enable_cross_origin_prerender_iframes=*/false);
   remote.FlushForTesting();
   EXPECT_EQ(1u, observer.candidates_.size());
   EXPECT_EQ(kPrerenderingUrl, observer.candidates_[0]->url);
@@ -161,7 +166,9 @@ TEST_F(SpeculationHostImplTest, ReportNonHttpMessage) {
   const GURL kPrerenderingUrl = GURL("blob:https://bar");
   candidates.push_back(CreatePrerenderCandidate(kPrerenderingUrl));
 
-  remote->UpdateSpeculationCandidates(std::move(candidates));
+  remote->UpdateSpeculationCandidates(
+      std::move(candidates),
+      /*enable_cross_origin_prerender_iframes=*/false);
   remote.FlushForTesting();
   EXPECT_EQ(bad_message_error, "SH_NON_HTTP");
   EXPECT_FALSE(registry->FindHostByUrlForTesting(kPrerenderingUrl));
@@ -196,7 +203,9 @@ TEST_F(SpeculationHostImplTest,
   std::vector<blink::mojom::SpeculationCandidatePtr> candidates;
   candidates.push_back(std::move(candidate));
 
-  remote->UpdateSpeculationCandidates(std::move(candidates));
+  remote->UpdateSpeculationCandidates(
+      std::move(candidates),
+      /*enable_cross_origin_prerender_iframes=*/false);
   remote.FlushForTesting();
   EXPECT_EQ(bad_message_error, "SH_TARGET_HINT_ON_PREFETCH");
 }
@@ -226,70 +235,43 @@ TEST_F(SpeculationHostImplTest,
   std::vector<blink::mojom::SpeculationCandidatePtr> candidates;
   candidates.push_back(std::move(candidate));
 
-  remote->UpdateSpeculationCandidates(std::move(candidates));
+  remote->UpdateSpeculationCandidates(
+      std::move(candidates),
+      /*enable_cross_origin_prerender_iframes=*/false);
   remote.FlushForTesting();
   EXPECT_EQ("SH_INVALID_REQUIRES_ANONYMOUS_CLIENT_IP_WHEN_CROSS_ORIGIN",
             bad_message_error);
 }
 
-class TestSpeculationHostDelegate : public SpeculationHostDelegate {
- public:
-  TestSpeculationHostDelegate() = default;
-  ~TestSpeculationHostDelegate() override = default;
-
-  // Disallows copy and move operations.
-  TestSpeculationHostDelegate(const TestSpeculationHostDelegate&) = delete;
-  TestSpeculationHostDelegate& operator=(const TestSpeculationHostDelegate&) =
-      delete;
-
-  // SpeculationRulesDelegate implementation.
-  void ProcessCandidates(
-      std::vector<blink::mojom::SpeculationCandidatePtr>& candidates) override {
-    candidates.clear();
-  }
-};
-
-class ScopedSpeculationHostImplContentBrowserClient
-    : public TestContentBrowserClient {
- public:
-  ScopedSpeculationHostImplContentBrowserClient() {
-    old_browser_client_ = SetBrowserClientForTesting(this);
-  }
-
-  ~ScopedSpeculationHostImplContentBrowserClient() override {
-    EXPECT_EQ(this, SetBrowserClientForTesting(old_browser_client_));
-  }
-
-  // ContentBrowserClient implementation.
-  std::unique_ptr<SpeculationHostDelegate> CreateSpeculationHostDelegate(
-      RenderFrameHost& render_frame_host) override {
-    return std::make_unique<TestSpeculationHostDelegate>();
-  }
-
- private:
-  raw_ptr<ContentBrowserClient> old_browser_client_;
-};
-
-// Tests that SpeculationHostDelegate can take the process candidates away and
-// SpeculationHostImpl cannot handle the processed ones.
-TEST_F(SpeculationHostImplTest, AllCandidatesProcessedByDelegate) {
-  ScopedSpeculationHostImplContentBrowserClient test_browser_client;
+// Tests that SpeculationHostImpl crashes the renderer process if it receives
+// candidates whose speculation rules tags are empty.
+TEST_F(SpeculationHostImplTest, ReportEmptySpeculationRulesTags) {
   RenderFrameHostImpl* render_frame_host = GetRenderFrameHost();
-  PrerenderHostRegistry* registry = GetPrerenderHostRegistry();
   mojo::Remote<blink::mojom::SpeculationHost> remote;
   SpeculationHostImpl::Bind(render_frame_host,
                             remote.BindNewPipeAndPassReceiver());
 
-  const GURL kPrerenderingUrl = GetSameOriginUrl("/empty.html");
+  // Set up the error handler for bad mojo messages.
+  std::string bad_message_error;
+  mojo::SetDefaultProcessErrorHandler(
+      base::BindLambdaForTesting([&](const std::string& error) {
+        EXPECT_FALSE(error.empty());
+        EXPECT_TRUE(bad_message_error.empty());
+        bad_message_error = error;
+      }));
+
+  auto candidate =
+      CreatePrerenderCandidate(GetSameOriginUrl("/same-origin.html"));
+  candidate->tags = {};
+
   std::vector<blink::mojom::SpeculationCandidatePtr> candidates;
-  candidates.push_back(CreatePrerenderCandidate(kPrerenderingUrl));
+  candidates.push_back(std::move(candidate));
 
-  remote->UpdateSpeculationCandidates(std::move(candidates));
+  remote->UpdateSpeculationCandidates(
+      std::move(candidates),
+      /*enable_cross_origin_prerender_iframes=*/false);
   remote.FlushForTesting();
-
-  // Since SpeculationHostDelegate has removed all candidates,
-  // SpeculationHostImpl cannot start prerendering for the prerender candidate.
-  EXPECT_FALSE(registry->FindHostByUrlForTesting(kPrerenderingUrl));
+  EXPECT_EQ("SH_EMPTY_TAGS", bad_message_error);
 }
 
 class SpeculationHostImplLinkPreviewTest : public SpeculationHostImplTest {
@@ -305,8 +287,6 @@ class SpeculationHostImplLinkPreviewTest : public SpeculationHostImplTest {
 };
 
 TEST_F(SpeculationHostImplLinkPreviewTest, BasicLinkPreview) {
-  ScopedSpeculationHostImplContentBrowserClient test_browser_client;
-
   // Get the RenderFrameHost.
   RenderFrameHostImpl* render_frame_host = GetRenderFrameHost();
   mojo::Remote<blink::mojom::SpeculationHost> remote;
@@ -327,8 +307,6 @@ TEST_F(SpeculationHostImplLinkPreviewTest, BasicLinkPreview) {
 
 // Verify link preview works in fenced frame.
 TEST_F(SpeculationHostImplLinkPreviewTest, FencedFrameLinkPreview) {
-  ScopedSpeculationHostImplContentBrowserClient test_browser_client;
-
   // Add a fenced frame RenderFrameHost.
   TestRenderFrameHost* fenced_frame_rfh =
       static_cast<TestRenderFrameHost*>(GetRenderFrameHost())
@@ -353,8 +331,6 @@ TEST_F(SpeculationHostImplLinkPreviewTest, FencedFrameLinkPreview) {
 // access.
 TEST_F(SpeculationHostImplLinkPreviewTest,
        FencedFrameNetworkCutoffDisablesLinkPreview) {
-  ScopedSpeculationHostImplContentBrowserClient test_browser_client;
-
   // Add a fenced frame RenderFrameHost.
   TestRenderFrameHost* fenced_frame_rfh =
       static_cast<TestRenderFrameHost*>(GetRenderFrameHost())

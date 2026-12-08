@@ -4,9 +4,8 @@
 
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings_app_interface.h"
 
-#import <MaterialComponents/MaterialSnackbar.h>
-
 #import "base/apple/foundation_util.h"
+#import "base/functional/callback_helpers.h"
 #import "base/location.h"
 #import "base/rand_util.h"
 #import "base/strings/stringprintf.h"
@@ -26,11 +25,14 @@
 #import "ios/chrome/browser/passwords/model/ios_chrome_account_password_store_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_bulk_leak_check_service_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
+#import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
+#import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/webauthn/model/ios_passkey_model_factory.h"
+#import "ios/chrome/common/ui/reauthentication/mock_reauthentication_module.h"
 #import "ios/chrome/test/app/chrome_test_util.h"
-#import "ios/chrome/test/app/mock_reauthentication_module.h"
 #import "ios/chrome/test/app/password_test_util.h"
 #import "ios/public/provider/chrome/browser/passcode_settings/passcode_settings_api.h"
 #import "url/gurl.h"
@@ -238,26 +240,41 @@ bool ClearPasswordStores() {
 
 }  // namespace
 
-@implementation PasswordSettingsAppInterface
+@implementation PasswordSettingsAppInterface {
+  std::unique_ptr<ScopedPasswordSettingsReauthModuleOverride>
+      _scopedReauthOverride;
+}
 
-static std::unique_ptr<ScopedPasswordSettingsReauthModuleOverride>
-    _scopedReauthOverride;
++ (instancetype)sharedInstance {
+  static PasswordSettingsAppInterface* sharedInstance = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    sharedInstance = [[PasswordSettingsAppInterface alloc] init];
+  });
+  return sharedInstance;
+}
 
 // Helper for accessing the scoped override's module.
 + (MockReauthenticationModule*)mockModule {
-  DCHECK(_scopedReauthOverride);
+  PasswordSettingsAppInterface* shared =
+      [PasswordSettingsAppInterface sharedInstance];
+  DCHECK(shared->_scopedReauthOverride);
 
   return base::apple::ObjCCastStrict<MockReauthenticationModule>(
-      _scopedReauthOverride->module);
+      shared->_scopedReauthOverride->module);
 }
 
 + (void)setUpMockReauthenticationModule {
-  _scopedReauthOverride =
+  PasswordSettingsAppInterface* shared =
+      [PasswordSettingsAppInterface sharedInstance];
+  shared->_scopedReauthOverride =
       SetUpAndReturnMockReauthenticationModuleForPasswordManager();
 }
 
 + (void)removeMockReauthenticationModule {
-  _scopedReauthOverride = nullptr;
+  PasswordSettingsAppInterface* shared =
+      [PasswordSettingsAppInterface sharedInstance];
+  shared->_scopedReauthOverride = nullptr;
 }
 
 + (void)mockReauthenticationModuleExpectedResult:
@@ -266,7 +283,7 @@ static std::unique_ptr<ScopedPasswordSettingsReauthModuleOverride>
 }
 
 + (void)mockReauthenticationModuleCanAttempt:(BOOL)canAttempt {
-  DCHECK(_scopedReauthOverride);
+  DCHECK([PasswordSettingsAppInterface sharedInstance]->_scopedReauthOverride);
 
   [self mockModule].canAttempt = canAttempt;
 }
@@ -280,8 +297,10 @@ static std::unique_ptr<ScopedPasswordSettingsReauthModuleOverride>
 }
 
 + (void)dismissSnackBar {
-  [MDCSnackbarManager.defaultManager
-      dismissAndCallCompletionBlocksWithCategory:@"PasswordsSnackbarCategory"];
+  id<SnackbarCommands> handler = HandlerForProtocol(
+      chrome_test_util::GetCurrentBrowser()->GetCommandDispatcher(),
+      SnackbarCommands);
+  [handler dismissAllSnackbars];
 }
 
 + (void)saveExamplePasswordToProfileWithCount:(NSInteger)count {
@@ -392,6 +411,23 @@ static std::unique_ptr<ScopedPasswordSettingsReauthModuleOverride>
   GetPasskeyStore()->AddNewPasskeyForTesting(passkey);
 }
 
+// Creates a hidden passkey in the passkey store.
++ (void)saveHiddenPasskeyToStore:(NSString*)rpId
+                          userId:(NSString*)userId
+                        username:(NSString*)username
+                 userDisplayName:(NSString*)userDisplayName {
+  sync_pb::WebauthnCredentialSpecifics passkey;
+  passkey.set_sync_id(base::RandBytesAsString(16));
+  passkey.set_credential_id(base::RandBytesAsString(16));
+  passkey.set_rp_id(base::SysNSStringToUTF8(rpId));
+  passkey.set_user_id(base::SysNSStringToUTF8(userId));
+  passkey.set_user_name(base::SysNSStringToUTF8(username));
+  passkey.set_user_display_name(base::SysNSStringToUTF8(userDisplayName));
+  passkey.set_encrypted(kEncrypted);
+  passkey.set_hidden(true);
+  GetPasskeyStore()->AddNewPasskeyForTesting(passkey);
+}
+
 + (NSInteger)passwordProfileStoreResultsCount {
   FakeStoreConsumer consumer;
   if (!consumer.FetchProfileStoreResults()) {
@@ -420,10 +456,20 @@ static std::unique_ptr<ScopedPasswordSettingsReauthModuleOverride>
   return ClearPasswordStores();
 }
 
++ (void)clearPasskeyStore {
+  GetPasskeyStore()->DeleteAllPasskeys();
+}
+
 + (BOOL)isCredentialsServiceEnabled {
   ProfileIOS* profile = chrome_test_util::GetOriginalProfile();
   return profile->GetPrefs()->GetBoolean(
       password_manager::prefs::kCredentialsEnableService);
+}
+
++ (BOOL)isAutomaticPasskeyUpgradesEnabled {
+  ProfileIOS* profile = chrome_test_util::GetOriginalProfile();
+  return profile->GetPrefs()->GetBoolean(
+      password_manager::prefs::kAutomaticPasskeyUpgrades);
 }
 
 + (void)setFakeBulkLeakCheckBufferedState:
@@ -433,6 +479,16 @@ static std::unique_ptr<ScopedPasswordSettingsReauthModuleOverride>
           IOSChromeBulkLeakCheckServiceFactory::GetForProfile(
               chrome_test_util::GetOriginalProfile()));
   fakeBulkLeakCheckService->SetBufferedState(state);
+}
+
++ (void)setFakeBulkLeakCheckBufferedStateAndNotifyObservers:
+    (password_manager::BulkLeakCheckServiceInterface::State)state {
+  FakeBulkLeakCheckService* fakeBulkLeakCheckService =
+      static_cast<FakeBulkLeakCheckService*>(
+          IOSChromeBulkLeakCheckServiceFactory::GetForProfile(
+              chrome_test_util::GetOriginalProfile()));
+  fakeBulkLeakCheckService->SetBufferedState(state);
+  fakeBulkLeakCheckService->SetStateToBufferedState();
 }
 
 + (BOOL)isPasscodeSettingsAvailable {

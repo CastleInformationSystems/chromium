@@ -6,7 +6,9 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/notimplemented.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/app/vector_icons/vector_icons.h"
@@ -14,10 +16,13 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/extensions/extensions_container.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+#include "chrome/browser/ui/web_applications/web_app_browser_controller.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
@@ -25,6 +30,8 @@
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
 #include "components/webapps/browser/installable/installable_metrics.h"
+#include "content/public/common/content_features.h"
+#include "third_party/blink/public/common/features.h"
 #include "ui/base/accelerators/menu_label_accelerator_util.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
@@ -43,13 +50,22 @@ namespace {
 bool ShouldAllowOpenInChrome(Browser* browser) {
   // Isolated Web Apps shouldn't be opened in Chrome.
   const bool is_isolated_web_app =
-      browser->app_controller() &&
-      browser->app_controller()->IsIsolatedWebApp();
+      web_app::AppBrowserController::IsIsolatedWebApp(browser);
   // Web Apps with enabled prevent close shouldn't be opened in Chrome.
   const bool prevent_close_enabled =
       browser->app_controller() &&
       browser->app_controller()->IsPreventCloseEnabled();
   return !is_isolated_web_app && !prevent_close_enabled;
+}
+
+void AddItemWithStringIdAndVectorIcon(ui::SimpleMenuModel* model,
+                                      int command_id,
+                                      int string_id,
+                                      const gfx::VectorIcon& vector_icon) {
+  return model->AddItemWithStringIdAndIcon(
+      command_id, string_id,
+      ui::ImageModel::FromVectorIcon(vector_icon, ui::kColorMenuIcon,
+                                     ui::SimpleMenuModel::kDefaultIconSize));
 }
 
 }  // namespace
@@ -68,39 +84,16 @@ bool WebAppMenuModel::IsCommandIdEnabled(int command_id) const {
     case kUninstallAppCommandId:
       return browser()->app_controller()->CanUserUninstall();
     case kExtensionsMenuCommandId:
-      return base::FeatureList::IsEnabled(
-                 features::kDesktopPWAsElidedExtensionsMenu) &&
-             browser()->window()->GetExtensionsContainer() &&
-             browser()
-                 ->window()
-                 ->GetExtensionsContainer()
-                 ->HasAnyExtensions() &&
-             // Extensions are not supported inside Isolated Web Apps.
-             !browser()->app_controller()->IsIsolatedWebApp();
-    case IDC_OPEN_IN_CHROME: {
-      return ShouldAllowOpenInChrome(browser());
-    }
+    case IDC_OPEN_IN_CHROME:
+    case IDC_WEB_APP_UPGRADE_DIALOG:
 #if BUILDFLAG(IS_CHROMEOS)
     case chromeos::MoveToDesksMenuModel::kMenuCommandId:
-      return chromeos::MoveToDesksMenuDelegate::ShouldShowMoveToDesksMenu(
-          browser()->window()->GetNativeWindow());
 #endif
+      // These commands only exist in the menu model if they should be visible
+      // and enabled.
+      return true;
     default:
       return AppMenuModel::IsCommandIdEnabled(command_id);
-  }
-}
-
-bool WebAppMenuModel::IsCommandIdVisible(int command_id) const {
-  switch (command_id) {
-    case IDC_OPEN_IN_CHROME:
-      return ShouldAllowOpenInChrome(browser());
-#if BUILDFLAG(IS_CHROMEOS)
-    case chromeos::MoveToDesksMenuModel::kMenuCommandId:
-      return chromeos::MoveToDesksMenuDelegate::ShouldShowMoveToDesksMenu(
-          browser()->window()->GetNativeWindow());
-#endif
-    default:
-      return AppMenuModel::IsCommandIdVisible(command_id);
   }
 }
 
@@ -112,12 +105,20 @@ void WebAppMenuModel::ExecuteCommand(int command_id, int event_flags) {
           webapps::WebappUninstallSource::kAppMenu);
       break;
     case kExtensionsMenuCommandId:
-      browser()->window()->GetExtensionsContainer()->ToggleExtensionsMenu();
+      ExtensionsContainer::From(*browser())->ToggleExtensionsMenu();
       break;
     case IDC_OPEN_IN_CHROME:
       if (ShouldAllowOpenInChrome(browser())) {
         AppMenuModel::ExecuteCommand(command_id, event_flags);
       }
+      break;
+    case IDC_WEB_APP_UPGRADE_DIALOG:
+      CHECK(base::FeatureList::IsEnabled(
+                features::kWebAppPredictableAppUpdating) ||
+            base::FeatureList::IsEnabled(blink::features::kWebAppMigrationApi));
+      LogMenuAction(MENU_ACTION_TRIGGER_APP_UPDATE_DIALOG);
+      browser()->app_controller()->TriggerAppUpdateOrMigrationDialog(
+          base::TimeTicks::Now());
       break;
     default:
       AppMenuModel::ExecuteCommand(command_id, event_flags);
@@ -126,16 +127,45 @@ void WebAppMenuModel::ExecuteCommand(int command_id, int event_flags) {
 }
 
 void WebAppMenuModel::Build() {
-  AddItemWithStringId(IDC_WEB_APP_MENU_APP_INFO,
-                      IDS_APP_CONTEXT_MENU_SHOW_INFO);
+  CHECK(browser()->app_controller());
+  web_app::WebAppBrowserController* app_controller =
+      browser()->app_controller()->AsWebAppBrowserController();
+  if (app_controller && (app_controller->HasPendingUpdate() ||
+                         app_controller->HasPendingMigration())) {
+    if (app_controller->HasPendingUpdate()) {
+      CHECK(base::FeatureList::IsEnabled(
+          features::kWebAppPredictableAppUpdating));
+    }
+    if (app_controller->HasPendingMigration()) {
+      CHECK(base::FeatureList::IsEnabled(blink::features::kWebAppMigrationApi));
+    }
+    AddSeparator(ui::SPACING_SEPARATOR);
+    gfx::ImageSkia icon = app_controller->GetAppMenuIcon();
+    ui::ImageModel update_icon;
+    if (!icon.isNull()) {
+      update_icon = ui::ImageModel::FromImageSkia(icon);
+    }
+    if (update_icon.IsEmpty()) {
+      update_icon = ui::ImageModel::FromVectorIcon(
+          kBrowserToolsUpdateChromeRefreshIcon,
+          ui::kColorMenuIconOnEmphasizedBackground, kDefaultIconSize);
+    }
+    AddItemWithStringIdAndIcon(IDC_WEB_APP_UPGRADE_DIALOG,
+                               IDS_REVIEW_APP_UPDATE, update_icon);
+    AddSeparator(ui::SPACING_SEPARATOR);
+  }
+
+  AddItemWithStringIdAndVectorIcon(
+      this, IDC_WEB_APP_MENU_APP_INFO, IDS_APP_CONTEXT_MENU_SHOW_INFO,
+      browser()->GetFeatures().location_bar_model()->GetVectorIcon());
   size_t app_info_index = GetItemCount() - 1;
 
   CHECK(browser());
   content::WebContents* web_contents =
       browser()->tab_strip_model()->GetActiveWebContents();
 
-  bool is_isolated_web_app = browser()->app_controller() &&
-                             browser()->app_controller()->IsIsolatedWebApp();
+  bool is_isolated_web_app =
+      web_app::AppBrowserController::IsIsolatedWebApp(browser());
 
   if (web_contents) {
     std::u16string display_text =
@@ -150,33 +180,42 @@ void WebAppMenuModel::Build() {
           browser()->app_controller()->GetAppShortName();
       // For Isolated Web Apps, |GetAppShortName()| must be non-empty.
       display_text = short_name;
+    } else {
+      SetMinorTextIsUrlAt(app_info_index, true);
     }
     SetMinorText(app_info_index, display_text);
   }
 
-  SetIcon(app_info_index,
-          ui::ImageModel::FromVectorIcon(
-              browser()->location_bar_model()->GetVectorIcon()));
-
   AddSeparator(ui::NORMAL_SEPARATOR);
 
-  if (IsCommandIdEnabled(kExtensionsMenuCommandId)) {
-    AddItemWithStringId(kExtensionsMenuCommandId, IDS_SHOW_EXTENSIONS);
+  ExtensionsContainer* container = ExtensionsContainer::From(*browser());
+  if (base::FeatureList::IsEnabled(
+          features::kDesktopPWAsElidedExtensionsMenu) &&
+      container && container->HasAnyExtensions() &&
+      // Extensions are not supported inside Isolated Web Apps.
+      !is_isolated_web_app) {
+    AddItemWithStringIdAndVectorIcon(this, kExtensionsMenuCommandId,
+                                     IDS_SHOW_EXTENSIONS,
+                                     vector_icons::kExtensionChromeRefreshIcon);
     AddSeparator(ui::NORMAL_SEPARATOR);
   }
 
   if (browser()->app_controller() &&
       browser()->app_controller()->has_tab_strip() &&
       !browser()->app_controller()->ShouldHideNewTabButton()) {
-    AddItemWithStringId(IDC_NEW_TAB, IDS_NEW_TAB);
+    AddItemWithStringIdAndVectorIcon(this, IDC_NEW_TAB, IDS_NEW_TAB,
+                                     kNewTabRefreshIcon);
   }
-  AddItemWithStringId(IDC_COPY_URL, IDS_COPY_URL);
+  AddItemWithStringIdAndVectorIcon(this, IDC_COPY_URL, IDS_COPY_URL,
+                                   kLinkChromeRefreshIcon);
 
-  AddItemWithStringId(IDC_OPEN_IN_CHROME, IDS_OPEN_IN_CHROME);
+  if (ShouldAllowOpenInChrome(browser())) {
+    AddItemWithStringIdAndVectorIcon(this, IDC_OPEN_IN_CHROME,
+                                     IDS_OPEN_IN_CHROME, kBrowserLogoIcon);
+  }
 
 #if BUILDFLAG(IS_CHROMEOS)
-  if (chromeos::MoveToDesksMenuDelegate::ShouldShowMoveToDesksMenu(
-          browser()->window()->GetNativeWindow())) {
+  if (chromeos::MoveToDesksMenuDelegate::ShouldShowMoveToDesksMenu()) {
     AddSeparator(ui::NORMAL_SEPARATOR);
     move_to_desks_submenu_ = std::make_unique<chromeos::MoveToDesksMenuModel>(
         std::make_unique<chromeos::MoveToDesksMenuDelegate>(
@@ -194,31 +233,23 @@ void WebAppMenuModel::Build() {
   DCHECK(browser()->app_controller());
   if (browser()->app_controller()->IsInstalled()) {
     AddSeparator(ui::NORMAL_SEPARATOR);
-    AddItem(kUninstallAppCommandId,
-            l10n_util::GetStringFUTF16(
-                IDS_UNINSTALL_FROM_OS_LAUNCH_SURFACE,
-                ui::EscapeMenuLabelAmpersands(
-                    browser()->app_controller()->GetAppShortName())));
+    AddItemWithIcon(kUninstallAppCommandId,
+                    l10n_util::GetStringFUTF16(
+                        IDS_UNINSTALL_FROM_OS_LAUNCH_SURFACE,
+                        ui::EscapeMenuLabelAmpersands(
+                            browser()->app_controller()->GetAppShortName())),
+                    ui::ImageModel::FromVectorIcon(kTrashCanRefreshIcon));
   }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
   AddSeparator(ui::NORMAL_SEPARATOR);
   CreateZoomMenu();
   AddSeparator(ui::NORMAL_SEPARATOR);
-  AddItemWithStringId(IDC_PRINT, IDS_PRINT);
+  AddItemWithStringIdAndVectorIcon(this, IDC_PRINT, IDS_PRINT, kPrintMenuIcon);
   CreateFindAndEditSubMenu();
 
   if (media_router::MediaRouterEnabled(browser()->profile())) {
-    AddItemWithStringId(IDC_ROUTE_MEDIA, IDS_MEDIA_ROUTER_MENU_ITEM_TITLE);
+    AddItemWithStringIdAndVectorIcon(this, IDC_ROUTE_MEDIA,
+                                     IDS_MEDIA_ROUTER_MENU_ITEM_TITLE,
+                                     kCastChromeRefreshIcon);
   }
-
-  SetCommandIcon(this, kExtensionsMenuCommandId,
-                 vector_icons::kExtensionChromeRefreshIcon);
-  SetCommandIcon(this, kUninstallAppCommandId, kTrashCanRefreshIcon);
-  SetCommandIcon(this, IDC_NEW_TAB, kNewTabRefreshIcon);
-  SetCommandIcon(this, IDC_COPY_URL, kLinkChromeRefreshIcon);
-  SetCommandIcon(this, IDC_OPEN_IN_CHROME, kBrowserLogoIcon);
-  SetCommandIcon(this, IDC_ZOOM_MENU, kZoomInIcon);
-  SetCommandIcon(this, IDC_PRINT, kPrintMenuIcon);
-  SetCommandIcon(this, IDC_FIND_AND_EDIT_MENU, kSearchMenuIcon);
-  SetCommandIcon(this, IDC_ROUTE_MEDIA, kCastChromeRefreshIcon);
 }

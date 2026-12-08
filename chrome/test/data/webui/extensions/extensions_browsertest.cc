@@ -3,11 +3,13 @@
 // found in the LICENSE file.
 
 #include "base/strings/stringprintf.h"
+#include "build/buildflag.h"
 #include "chrome/browser/ui/webui/extensions/extension_settings_test_base.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/web_ui_mocha_browser_test.h"
 #include "content/public/test/browser_test.h"
+#include "extensions/buildflags/buildflags.h"
 
 class ExtensionsBrowserTest : public WebUIMochaBrowserTest {
  protected:
@@ -42,6 +44,10 @@ IN_PROC_BROWSER_TEST_F(CrExtensionsTest, AsyncMapDirective) {
   RunTest("extensions/async_map_directive_test.js", "mocha.run()");
 }
 
+IN_PROC_BROWSER_TEST_F(CrExtensionsTest, DragAndDropHandler) {
+  RunTest("extensions/drag_and_drop_handler_test.js", "mocha.run()");
+}
+
 IN_PROC_BROWSER_TEST_F(CrExtensionsTest, ToggleRow) {
   RunTest("extensions/toggle_row_test.js", "mocha.run()");
 }
@@ -64,6 +70,8 @@ IN_PROC_BROWSER_TEST_F(CrExtensionsTest, HostPermissionsToggleList) {
 #define MAYBE(test) test
 #endif
 
+// V2 is not supported on desktop android, so tests are disabled.
+#if !BUILDFLAG(IS_ANDROID)
 IN_PROC_BROWSER_TEST_F(CrExtensionsTest,
                        MAYBE(ExtensionsMV2DeprecationPanelWarningStage)) {
   RunTest("extensions/mv2_deprecation_panel_warning_test.js", "mocha.run()");
@@ -79,6 +87,7 @@ IN_PROC_BROWSER_TEST_F(CrExtensionsTest,
   RunTest("extensions/mv2_deprecation_panel_unsupported_test.js",
           "mocha.run()");
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 IN_PROC_BROWSER_TEST_F(CrExtensionsTest, SafetyCheckReviewPanel) {
   RunTest("extensions/review_panel_test.js", "mocha.run()");
@@ -245,12 +254,12 @@ IN_PROC_BROWSER_TEST_F(CrExtensionsItemsTest, InspectableViewSortOrder) {
   RunTestCase("InspectableViewSortOrder");
 }
 
-IN_PROC_BROWSER_TEST_F(CrExtensionsItemsTest, EnableExtensionToggleTooltips) {
-  RunTestCase("EnableExtensionToggleTooltips");
-}
-
 IN_PROC_BROWSER_TEST_F(CrExtensionsItemsTest, CanUploadAsAccountExtension) {
   RunTestCase("CanUploadAsAccountExtension");
+}
+
+IN_PROC_BROWSER_TEST_F(CrExtensionsItemsTest, ShowErrorAsWarningsButtonLabel) {
+  RunTestCase("ShowErrorAsWarningsButtonLabel");
 }
 
 class CrExtensionsDetailViewTest : public ExtensionsBrowserTest {
@@ -265,6 +274,10 @@ class CrExtensionsDetailViewTest : public ExtensionsBrowserTest {
 
 IN_PROC_BROWSER_TEST_F(CrExtensionsDetailViewTest, Layout) {
   RunTestCase("Layout");
+}
+
+IN_PROC_BROWSER_TEST_F(CrExtensionsDetailViewTest, BackButton) {
+  RunTestCase("BackButton");
 }
 
 IN_PROC_BROWSER_TEST_F(CrExtensionsDetailViewTest, LayoutSource) {
@@ -513,7 +526,11 @@ IN_PROC_BROWSER_TEST_F(CrExtensionsManagerUnitTest, Uninstall) {
   RunTestCase("Uninstall");
 }
 
-// Flaky since r621915: https://crbug.com/922490
+IN_PROC_BROWSER_TEST_F(CrExtensionsManagerUnitTest, UninstallRaceCondition) {
+  RunTestCase("UninstallRaceCondition");
+}
+
+// Flaky since r621915: https://crbug.com/41435924
 IN_PROC_BROWSER_TEST_F(CrExtensionsManagerUnitTest,
                        DISABLED_UninstallFromDetails) {
   RunTestCase("UninstallFromDetails");
@@ -525,6 +542,11 @@ IN_PROC_BROWSER_TEST_F(CrExtensionsManagerUnitTest, ToggleIncognito) {
 
 IN_PROC_BROWSER_TEST_F(CrExtensionsManagerUnitTest, EnableAndDisable) {
   RunTestCase("EnableAndDisable");
+}
+
+IN_PROC_BROWSER_TEST_F(CrExtensionsManagerUnitTest,
+                       CheckDrawerSitePermissionsVisibility) {
+  RunTestCase("CheckDrawerSitePermissionsVisibility");
 }
 
 class CrExtensionsManagerTestWithMultipleExtensionTypesInstalled
@@ -710,18 +732,14 @@ class CrExtensionsErrorConsoleTest : public ExtensionSettingsTestBase {
   }
 };
 
-IN_PROC_BROWSER_TEST_F(CrExtensionsErrorConsoleTest, TestUpDownErrors) {
+IN_PROC_BROWSER_TEST_F(CrExtensionsErrorConsoleTest, SingleErrorLayout) {
   SetDevModeEnabled(true);
-  // TODO(crbug.com/40804030): Update the associated extensions to
-  // Manifest V3 and stop ignoring deprecated manifest version warnings.
-  SetSilenceDeprecatedManifestVersionWarnings(true);
   InstallErrorsExtension();
 
   RunTest("extensions/error_console_test.js", "mocha.run()");
 
   // Return settings to default.
   SetDevModeEnabled(false);
-  SetSilenceDeprecatedManifestVersionWarnings(false);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -763,7 +781,7 @@ IN_PROC_BROWSER_TEST_F(CrExtensionsPackDialogTest, Interaction) {
 }
 
 // Disabling on Windows due to flaky timeout on some build bots.
-// http://crbug.com/832885
+// http://crbug.com/41383244
 #if BUILDFLAG(IS_WIN)
 #define MAYBE_PackSuccess DISABLED_PackSuccess
 #else
@@ -778,7 +796,7 @@ IN_PROC_BROWSER_TEST_F(CrExtensionsPackDialogTest, PackError) {
 }
 
 // Temporarily disabling on Mac due to flakiness.
-// http://crbug.com/877109
+// http://crbug.com/40590678
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_PackWarning DISABLED_PackWarning
 #else
@@ -819,6 +837,14 @@ IN_PROC_BROWSER_TEST_F(CrExtensionsErrorPageTest, InvalidUrl) {
 
 IN_PROC_BROWSER_TEST_F(CrExtensionsErrorPageTest, ReloadItem) {
   RunTestCase("ReloadItem");
+}
+
+IN_PROC_BROWSER_TEST_F(CrExtensionsErrorPageTest, DevToolsButtonContentScript) {
+  RunTestCase("DevToolsButtonContentScript");
+}
+
+IN_PROC_BROWSER_TEST_F(CrExtensionsErrorPageTest, DevToolsButtonServiceWorker) {
+  RunTestCase("DevToolsButtonServiceWorker");
 }
 
 ////////////////////////////////////////////////////////////////////////////////

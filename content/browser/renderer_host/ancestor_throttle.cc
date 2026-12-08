@@ -30,7 +30,6 @@
 #include "net/http/http_response_headers.h"
 #include "services/network/public/cpp/content_security_policy/content_security_policy.h"
 #include "services/network/public/cpp/content_security_policy/csp_context.h"
-#include "third_party/blink/public/mojom/devtools/console_message.mojom-shared.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
 
@@ -94,11 +93,10 @@ RenderFrameHostImpl* GetParentForFrameAncestors(NavigationRequest* request,
 }  // namespace
 
 // static
-std::unique_ptr<NavigationThrottle> AncestorThrottle::MaybeCreateThrottleFor(
-    NavigationHandle* handle) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+void AncestorThrottle::CreateAndAdd(NavigationThrottleRegistry& registry) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
 
-  return base::WrapUnique(new AncestorThrottle(handle));
+  registry.AddThrottle(base::WrapUnique(new AncestorThrottle(registry)));
 }
 
 AncestorThrottle::~AncestorThrottle() {}
@@ -164,8 +162,8 @@ const char* AncestorThrottle::GetNameForLogging() {
   return "AncestorThrottle";
 }
 
-AncestorThrottle::AncestorThrottle(NavigationHandle* handle)
-    : NavigationThrottle(handle) {}
+AncestorThrottle::AncestorThrottle(NavigationThrottleRegistry& registry)
+    : NavigationThrottle(registry) {}
 
 void AncestorThrottle::ParseXFrameOptionsError(
     const net::HttpResponseHeaders* headers,
@@ -370,7 +368,7 @@ AncestorThrottle::CheckResult AncestorThrottle::EvaluateFrameAncestors(
             GURL(),  // url_before_redirects is ignored for frame-ancestors
             navigation_handle()->WasServerRedirect(), empty_source_location,
             network::CSPContext::CheckCSPDisposition::CHECK_ALL_CSP,
-            navigation_handle()->IsFormSubmission());
+            /*is_opaque_fenced_frame=*/false);
     if (result.WouldBlockIfWildcardDoesNotMatchWs()) {
       GetContentClient()->browser()->LogWebFeatureForCurrentPage(
           parent,

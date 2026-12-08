@@ -1,8 +1,9 @@
 Name: Metrics Protos
 Short Name: metrics_proto
 URL: This is the canonical public repository
-Version: 723988642
-Date: 2025-02-06
+Update Mechanism: Manual
+Version: 868825129
+Date: 2026-02-11
 License: BSD-3-Clause
 License File: LICENSE
 Shipped: yes
@@ -10,6 +11,7 @@ Security Critical: Yes
 
 Description:
 This package contains the protos that are used to upload metrics data to Google.
+
 Updates to this code should be made by changing the internal copies, and then
 running the export script.
 

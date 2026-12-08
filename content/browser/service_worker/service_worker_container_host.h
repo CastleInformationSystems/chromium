@@ -11,8 +11,9 @@
 
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/sequence_checker.h"
 #include "base/types/pass_key.h"
 #include "content/browser/renderer_host/policy_container_host.h"
 #include "content/common/content_export.h"
@@ -270,8 +271,8 @@ class CONTENT_EXPORT ServiceWorkerContainerHostForClient final
   blink::mojom::ControllerServiceWorkerInfoPtr
   CreateControllerServiceWorkerInfo();
 
-  // Dispatches message event to the client (document, dedicated worker when
-  // PlzDedicatedWorker is enabled, or shared worker).
+  // Dispatches message event to the client (document, dedicated worker, or
+  // shared worker).
   void PostMessageToClient(ServiceWorkerVersion& version,
                            blink::TransferableMessage message);
 

@@ -4,6 +4,7 @@
 
 #include "components/enterprise/client_certificates/core/certificate_provisioning_service.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -64,6 +65,8 @@ class CertificateProvisioningServiceImpl
 
   // CertificateProvisioningService:
   void GetManagedIdentity(GetManagedIdentityCallback callback) override;
+  void DeleteManagedIdentities(
+      base::OnceCallback<void(bool)> callback) override;
   Status GetCurrentStatus() const override;
 
  private:
@@ -88,11 +91,13 @@ class CertificateProvisioningServiceImpl
       HttpCodeOrClientError upload_code,
       scoped_refptr<net::X509Certificate> certificate);
 
-  void OnKeyUploadResponse(HttpCodeOrClientError upload_code);
-
   void OnCertificateCommitted(scoped_refptr<PrivateKey> private_key,
                               scoped_refptr<net::X509Certificate> certificate,
                               std::optional<StoreError> commit_error);
+
+  void OnIdentitiesDeleted(const std::vector<std::string>& identity_names,
+                           base::OnceCallback<void(bool)> callback,
+                           std::optional<StoreError> error);
 
   void OnProvisioningError(
       ProvisioningError error,
@@ -110,6 +115,10 @@ class CertificateProvisioningServiceImpl
 
   const std::string policy_pref() const {
     return context_delegate_->GetPolicyPref();
+  }
+
+  const std::string logging_context() const {
+    return context_delegate_->GetLoggingContext();
   }
 
   PrefChangeRegistrar pref_observer_;
@@ -189,6 +198,21 @@ void CertificateProvisioningServiceImpl::GetManagedIdentity(
   }
 }
 
+void CertificateProvisioningServiceImpl::DeleteManagedIdentities(
+    base::OnceCallback<void(bool)> callback) {
+  if (IsProvisioning()) {
+    std::move(callback).Run(false);
+    return;
+  }
+  std::vector<std::string> identity_names = {identity_name(),
+                                             temporary_identity_name()};
+  certificate_store_->DeleteIdentities(
+      identity_names,
+      base::BindOnce(&CertificateProvisioningServiceImpl::OnIdentitiesDeleted,
+                     weak_factory_.GetWeakPtr(), identity_names,
+                     std::move(callback)));
+}
+
 CertificateProvisioningService::Status
 CertificateProvisioningServiceImpl::GetCurrentStatus() const {
   Status status(IsProvisioning());
@@ -228,18 +252,30 @@ void CertificateProvisioningServiceImpl::OnPermanentIdentityLoaded(
     LOG_POLICY(ERROR, DEVICE_TRUST)
         << "Permanent identity loading failed: "
         << StoreErrorToString(expected_permanent_identity.error());
-    OnProvisioningError(ProvisioningError::kIdentityLoadingFailed,
-                        expected_permanent_identity.error());
-    return;
+
+    // Loading the private key can fail if, somehow, the private key was lost.
+    // This can happen in some backup and restore scenarios. If that happens,
+    // simply treat the failure as if no permanent identity existed in the
+    // first place.
+    if (expected_permanent_identity.error() != StoreError::kLoadKeyFailed) {
+      OnProvisioningError(ProvisioningError::kIdentityLoadingFailed,
+                          expected_permanent_identity.error());
+      return;
+    }
+
+    LOG_POLICY(INFO, DEVICE_TRUST)
+        << "Failed to load the serialized private key, provisioning a new "
+           "identity as fallback...";
   }
 
   // Setting as certificate creation by default, more specific scenarios will
   // overwrite this value later.
   provisioning_context_->scenario = ProvisioningScenario::kCertificateCreation;
 
-  std::optional<ClientIdentity>& permanent_identity_optional =
-      expected_permanent_identity.value();
-  if (permanent_identity_optional.has_value()) {
+  if (expected_permanent_identity.has_value() &&
+      expected_permanent_identity->has_value()) {
+    std::optional<ClientIdentity>& permanent_identity_optional =
+        expected_permanent_identity.value();
     if (permanent_identity_optional->is_valid()) {
       // Already have a full identity, so cache it.
       cached_identity_ = permanent_identity_optional.value();
@@ -247,15 +283,9 @@ void CertificateProvisioningServiceImpl::OnPermanentIdentityLoaded(
       // If the certificate has expired (or is close to), then update it before
       // responding to pending callbacks.
       if (!IsCertExpiringSoon(*permanent_identity_optional->certificate)) {
-        // No need to block on key syncs, the scenario can therefore be
-        // automatically completed.
-        provisioning_context_->scenario = ProvisioningScenario::kPublicKeySync;
+        provisioning_context_->scenario =
+            ProvisioningScenario::kExistingIdentity;
         OnFinishedProvisioning(/*success=*/true);
-        upload_client_->SyncKey(
-            cached_identity_->private_key,
-            base::BindOnce(
-                &CertificateProvisioningServiceImpl::OnKeyUploadResponse,
-                weak_factory_.GetWeakPtr()));
         return;
       }
 
@@ -359,7 +389,7 @@ void CertificateProvisioningServiceImpl::OnPrivateKeyCreated(
   scoped_refptr<PrivateKey> private_key =
       std::move(expected_private_key.value());
   if (private_key) {
-    LogPrivateKeyCreationSource(private_key->GetSource());
+    LogPrivateKeyCreationSource(logging_context(), private_key->GetSource());
   }
 
   LOG_POLICY(INFO, DEVICE_TRUST) << "Fetching a certificate from the server...";
@@ -377,7 +407,7 @@ void CertificateProvisioningServiceImpl::OnCertificateCreatedResponse(
     HttpCodeOrClientError upload_code,
     scoped_refptr<net::X509Certificate> certificate) {
   last_upload_code_ = upload_code;
-  LogCertificateCreationResponse(upload_code, !!certificate);
+  LogCertificateCreationResponse(logging_context(), upload_code, !!certificate);
 
   if (!certificate) {
     if (last_upload_code_->has_value()) {
@@ -429,12 +459,6 @@ void CertificateProvisioningServiceImpl::OnCertificateCreatedResponse(
   }
 }
 
-void CertificateProvisioningServiceImpl::OnKeyUploadResponse(
-    HttpCodeOrClientError upload_code) {
-  last_upload_code_ = upload_code;
-  LogKeySyncResponse(upload_code);
-}
-
 void CertificateProvisioningServiceImpl::OnCertificateCommitted(
     scoped_refptr<PrivateKey> private_key,
     scoped_refptr<net::X509Certificate> certificate,
@@ -459,15 +483,44 @@ void CertificateProvisioningServiceImpl::OnCertificateCommitted(
   OnFinishedProvisioning(/*success=*/true);
 }
 
+void CertificateProvisioningServiceImpl::OnIdentitiesDeleted(
+    const std::vector<std::string>& identity_names,
+    base::OnceCallback<void(bool)> callback,
+    std::optional<StoreError> error) {
+  if (error.has_value()) {
+    LOG_POLICY(ERROR, DEVICE_TRUST)
+        << "Failed to delete identities from store: "
+        << StoreErrorToString(error.value());
+    std::move(callback).Run(false);
+    return;
+  }
+
+  LOG_POLICY(INFO, DEVICE_TRUST)
+      << "Identities successfully deleted from store.";
+
+  if (cached_identity_ &&
+      std::ranges::contains(identity_names, cached_identity_->name)) {
+    if (cached_identity_->certificate) {
+      context_delegate_->OnClientCertificateDeleted(
+          cached_identity_->certificate);
+    }
+    cached_identity_ = std::nullopt;
+  }
+
+  std::move(callback).Run(true);
+}
+
 void CertificateProvisioningServiceImpl::OnProvisioningError(
     ProvisioningError provisioning_error,
     std::optional<StoreError> store_error) {
-  LogProvisioningError(provisioning_error, std::move(store_error));
+  LogProvisioningError(logging_context(), provisioning_error,
+                       std::move(store_error));
   OnFinishedProvisioning(/*success=*/false);
 }
 
 void CertificateProvisioningServiceImpl::OnFinishedProvisioning(bool success) {
-  LogProvisioningContext(provisioning_context_.value(), success);
+  LogProvisioningContext(logging_context(), provisioning_context_.value(),
+                         success);
   provisioning_context_.reset();
 
   std::optional<ClientIdentity> identity =

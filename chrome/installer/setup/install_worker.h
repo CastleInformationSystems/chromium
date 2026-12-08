@@ -45,7 +45,11 @@ void AddUpdateBrandCodeWorkItem(const InstallerState& installer_state,
 // Checks to see if the given brand code is one that should be updated if
 // the current install is considered an enterprise install.  If so the updated
 // brand code is returned, otherwise an empty string is returned.
-std::wstring GetUpdatedBrandCode(const std::wstring& brand_code);
+// Depending on the `to_enterprise` flag the mapping is done in the forward
+// direction to the enterprise code or in the reverse direction to a
+// non-enterprise brand code.
+std::wstring GetUpdatedBrandCode(const std::wstring& brand_code,
+                                 bool to_enterprise);
 
 // Does forward and backword transformation of brand codes between the CBE w/o
 // and CBE with CBCM codes. The `to_cbcm` parameter defines which direction is
@@ -79,15 +83,16 @@ void AddNativeNotificationWorkItems(
     const base::FilePath& notification_helper_path,
     WorkItemList* list);
 
-// Adds work items to `list` to delete all previous WER runtime exception helper
-// module registrations. Registry values that fit the following pattern are
-// deleted: target_path.value()\<valid version>\kWerDll
+// Adds best-effort work items to `list` to delete all previous WER runtime
+// exception helper module registrations. Registry values that fit the following
+// pattern are deleted: target_path.value()\<valid version>\kWerDll
 void AddOldWerHelperRegistrationCleanupItems(HKEY root,
                                              const base::FilePath& target_path,
                                              WorkItemList* list);
 
-// Adds work items to `list` to register a WER runtime exception helper module
-// in the registry. The wer module should be located at `wer_helper_path`.
+// Adds best-effort work items to `list` to register a WER runtime exception
+// helper module in the registry. The wer module should be located at
+// `wer_helper_path`.
 void AddWerHelperRegistration(HKEY root,
                               const base::FilePath& wer_helper_path,
                               WorkItemList* list);

@@ -18,18 +18,22 @@
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/chrome_switches.h"
+#include "components/guest_view/buildflags/buildflags.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
-#include "extensions/browser/guest_view/web_view/web_view_guest.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/common/error_utils.h"
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
 #include "extensions/common/permissions/permissions_data.h"
+#endif
+
+#if BUILDFLAG(ENABLE_GUEST_VIEW)
+#include "extensions/browser/guest_view/web_view/web_view_guest.h"
 #endif
 
 namespace {
@@ -37,7 +41,7 @@ namespace {
 bool CanEnableAudioDebugRecordingsFromExtension(
     const extensions::Extension* extension) {
   bool enabled_by_permissions = false;
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
   if (extension) {
     enabled_by_permissions =
         extension->permissions_data()->active_permissions().HasAPIPermission(
@@ -67,7 +71,6 @@ namespace Stop = api::webrtc_logging_private::Stop;
 namespace StopRtpDump = api::webrtc_logging_private::StopRtpDump;
 namespace Store = api::webrtc_logging_private::Store;
 namespace Upload = api::webrtc_logging_private::Upload;
-namespace UploadStored = api::webrtc_logging_private::UploadStored;
 namespace StartAudioDebugRecordings =
     api::webrtc_logging_private::StartAudioDebugRecordings;
 namespace StopAudioDebugRecordings =
@@ -83,7 +86,7 @@ std::string HashIdWithOrigin(const std::string& security_origin,
 }  // namespace
 
 // TODO(hlundin): Consolidate with WebrtcAudioPrivateFunction and improve.
-// http://crbug.com/710371
+// http://crbug.com/40515008
 content::RenderProcessHost* WebrtcLoggingPrivateFunction::RphFromRequest(
     const api::webrtc_logging_private::RequestInfo& request,
     const std::string& security_origin,
@@ -99,7 +102,7 @@ content::RenderProcessHost* WebrtcLoggingPrivateFunction::RphFromRequest(
   //  2. From an allowlisted app that hosts a page in a webview. In this case,
   //  the app should call these API functions with the |target_webview| flag
   //  set, from a web contents that has exactly 1 webview .
-
+#if BUILDFLAG(ENABLE_GUEST_VIEW)
   // If |target_webview| is set, lookup the guest content's render process in
   // the sender's web contents. There should be exactly 1 guest.
   if (request.target_webview && *request.target_webview) {
@@ -131,6 +134,7 @@ content::RenderProcessHost* WebrtcLoggingPrivateFunction::RphFromRequest(
     }
     return target_host;
   }
+#endif  // BUILDFLAG(ENABLE_GUEST_VIEW)
 
   // If |guest_process_id| is defined, directly use this id to find the
   // corresponding RenderProcessHost.
@@ -258,12 +262,14 @@ WebrtcLoggingPrivateSetMetaDataFunction::Run() {
   std::string error;
   WebRtcLoggingController* webrtc_logging_controller =
       PrepareTask(params->request, params->security_origin, &callback, &error);
-  if (!webrtc_logging_controller)
+  if (!webrtc_logging_controller) {
     return RespondNow(Error(std::move(error)));
+  }
 
   std::unique_ptr<WebRtcLogMetaDataMap> meta_data(new WebRtcLogMetaDataMap());
-  for (const MetaDataEntry& entry : params->meta_data)
+  for (const MetaDataEntry& entry : params->meta_data) {
     (*meta_data)[entry.key] = entry.value;
+  }
 
   webrtc_logging_controller->SetMetaData(std::move(meta_data),
                                          std::move(callback));
@@ -278,8 +284,9 @@ ExtensionFunction::ResponseAction WebrtcLoggingPrivateStartFunction::Run() {
   std::string error;
   WebRtcLoggingController* webrtc_logging_controller =
       PrepareTask(params->request, params->security_origin, &callback, &error);
-  if (!webrtc_logging_controller)
+  if (!webrtc_logging_controller) {
     return RespondNow(Error(std::move(error)));
+  }
 
   webrtc_logging_controller->StartLogging(std::move(callback));
   return RespondLater();
@@ -295,8 +302,9 @@ WebrtcLoggingPrivateSetUploadOnRenderCloseFunction::Run() {
   WebRtcLoggingController* webrtc_logging_controller(
       LoggingControllerFromRequest(params->request, params->security_origin,
                                    &error));
-  if (!webrtc_logging_controller)
+  if (!webrtc_logging_controller) {
     return RespondNow(Error(std::move(error)));
+  }
 
   webrtc_logging_controller->set_upload_log_on_render_close(
       params->should_upload);
@@ -312,8 +320,9 @@ ExtensionFunction::ResponseAction WebrtcLoggingPrivateStopFunction::Run() {
   std::string error;
   WebRtcLoggingController* webrtc_logging_controller =
       PrepareTask(params->request, params->security_origin, &callback, &error);
-  if (!webrtc_logging_controller)
+  if (!webrtc_logging_controller) {
     return RespondNow(Error(std::move(error)));
+  }
 
   webrtc_logging_controller->StopLogging(std::move(callback));
   return RespondLater();
@@ -327,35 +336,14 @@ ExtensionFunction::ResponseAction WebrtcLoggingPrivateStoreFunction::Run() {
   std::string error;
   WebRtcLoggingController* webrtc_logging_controller =
       PrepareTask(params->request, params->security_origin, &callback, &error);
-  if (!webrtc_logging_controller)
+  if (!webrtc_logging_controller) {
     return RespondNow(Error(std::move(error)));
+  }
 
   const std::string local_log_id(HashIdWithOrigin(params->security_origin,
                                                   params->log_id));
 
   webrtc_logging_controller->StoreLog(local_log_id, std::move(callback));
-  return RespondLater();
-}
-
-ExtensionFunction::ResponseAction
-WebrtcLoggingPrivateUploadStoredFunction::Run() {
-  std::optional<UploadStored::Params> params =
-      UploadStored::Params::Create(args());
-  EXTENSION_FUNCTION_VALIDATE(params);
-
-  std::string error;
-  WebRtcLoggingController* logging_controller = LoggingControllerFromRequest(
-      params->request, params->security_origin, &error);
-  if (!logging_controller)
-    return RespondNow(Error(std::move(error)));
-
-  WebRtcLoggingController::UploadDoneCallback callback = base::BindOnce(
-      &WebrtcLoggingPrivateUploadStoredFunction::FireCallback, this);
-
-  const std::string local_log_id(HashIdWithOrigin(params->security_origin,
-                                                  params->log_id));
-
-  logging_controller->UploadStoredLog(local_log_id, std::move(callback));
   return RespondLater();
 }
 
@@ -366,8 +354,9 @@ ExtensionFunction::ResponseAction WebrtcLoggingPrivateUploadFunction::Run() {
   std::string error;
   WebRtcLoggingController* logging_controller = LoggingControllerFromRequest(
       params->request, params->security_origin, &error);
-  if (!logging_controller)
+  if (!logging_controller) {
     return RespondNow(Error(std::move(error)));
+  }
 
   WebRtcLoggingController::UploadDoneCallback callback =
       base::BindOnce(&WebrtcLoggingPrivateUploadFunction::FireCallback, this);
@@ -384,8 +373,9 @@ ExtensionFunction::ResponseAction WebrtcLoggingPrivateDiscardFunction::Run() {
   std::string error;
   WebRtcLoggingController* webrtc_logging_controller =
       PrepareTask(params->request, params->security_origin, &callback, &error);
-  if (!webrtc_logging_controller)
+  if (!webrtc_logging_controller) {
     return RespondNow(Error(std::move(error)));
+  }
 
   webrtc_logging_controller->DiscardLog(std::move(callback));
   return RespondLater();
@@ -575,7 +565,7 @@ void WebrtcLoggingPrivateStartEventLoggingFunction::FireCallback(
 
 ExtensionFunction::ResponseAction
 WebrtcLoggingPrivateGetLogsDirectoryFunction::Run() {
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
   // Unlike other WebrtcLoggingPrivate functions that take a RequestInfo object,
   // this function shouldn't be called by a component extension on behalf of
   // some web code. It returns a DirectoryEntry for use directly in the calling
@@ -598,16 +588,16 @@ WebrtcLoggingPrivateGetLogsDirectoryFunction::Run() {
           &WebrtcLoggingPrivateGetLogsDirectoryFunction::FireErrorCallback,
           this));
   return RespondLater();
-#else   // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#else
   return RespondNow(Error("Not supported on the current OS"));
-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+#endif
 }
 
 void WebrtcLoggingPrivateGetLogsDirectoryFunction::FireCallback(
     const std::string& filesystem_id,
     const std::string& base_name) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("fileSystemId", filesystem_id);
   dict.Set("baseName", base_name);
   Respond(WithArguments(std::move(dict)));

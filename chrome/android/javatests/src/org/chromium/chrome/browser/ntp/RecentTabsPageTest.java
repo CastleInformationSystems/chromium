@@ -5,33 +5,40 @@
 package org.chromium.chrome.browser.ntp;
 
 import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.action.ViewActions.longClick;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withParent;
+import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
 import static org.hamcrest.CoreMatchers.instanceOf;
+import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.AllOf.allOf;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.MockitoAnnotations.initMocks;
 
-import android.app.Activity;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.graphics.drawable.GradientDrawable;
+import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.annotation.StringRes;
+import androidx.test.espresso.UiController;
+import androidx.test.espresso.ViewAction;
 import androidx.test.filters.LargeTest;
 import androidx.test.filters.MediumTest;
 import androidx.test.filters.SmallTest;
 
+import org.hamcrest.Matcher;
 import org.hamcrest.Matchers;
 import org.junit.After;
 import org.junit.Before;
@@ -39,55 +46,72 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Spy;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.TimeUtils;
 import org.chromium.base.Token;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
-import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
+import org.chromium.chrome.browser.RecentlyClosedEntriesManager;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModel;
-import org.chromium.chrome.browser.tasks.tab_management.ColorPickerUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
 import org.chromium.chrome.test.R;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
 import org.chromium.chrome.test.util.RecentTabsPageTestUtils;
 import org.chromium.chrome.test.util.browser.signin.SigninTestRule;
 import org.chromium.chrome.test.util.browser.signin.SigninTestUtil;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.embedder_support.util.UrlUtilities;
+import org.chromium.components.messages.MessageDispatcher;
+import org.chromium.components.messages.MessageDispatcherProvider;
+import org.chromium.components.messages.MessageIdentifier;
+import org.chromium.components.messages.MessageStateHandler;
+import org.chromium.components.messages.MessagesTestHelper;
 import org.chromium.components.policy.test.annotations.Policies;
 import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
 import org.chromium.content_public.common.ContentUrlConstants;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.mojom.WindowOpenDisposition;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 /** Instrumentation tests for {@link RecentTabsPage}. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-@EnableFeatures({ChromeFeatureList.UNO_PHASE_2_FOLLOW_UP})
+@DoNotBatch(reason = "Tests manipulate UI which can interfere between tests.")
 public class RecentTabsPageTest {
     private static final int COLOR_ID = TabGroupColorId.YELLOW;
     private static final int COLOR_ID_2 = TabGroupColorId.RED;
 
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
+
     @Rule
-    public ChromeTabbedActivityTestRule mActivityTestRule = new ChromeTabbedActivityTestRule();
+    public FreshCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
     // FakeAccountInfoService is required to create the ProfileDataCache entry with sync_off badge
     // for Sync promo.
@@ -96,7 +120,7 @@ public class RecentTabsPageTest {
     @Rule
     public final ChromeRenderTestRule mRenderTestRule =
             ChromeRenderTestRule.Builder.withPublicCorpus()
-                    .setRevision(9)
+                    .setRevision(10)
                     .setBugComponent(ChromeRenderTestRule.Component.UI_BROWSER_MOBILE_RECENT_TABS)
                     .build();
 
@@ -108,13 +132,11 @@ public class RecentTabsPageTest {
 
     @Before
     public void setUp() throws Exception {
-        initMocks(this);
-
-        RecentTabsManager.setRecentlyClosedTabManagerForTests(mManager);
-        mActivityTestRule.startMainActivityOnBlankPage();
+        RecentlyClosedEntriesManager.setRecentlyClosedTabManagerForTests(mManager);
+        mActivityTestRule.startOnBlankPage();
         mActivity = mActivityTestRule.getActivity();
         mTabModel = mActivity.getTabModelSelector().getModel(false);
-        mTab = mActivity.getActivityTab();
+        mTab = mActivityTestRule.getActivityTab();
     }
 
     @After
@@ -139,7 +161,7 @@ public class RecentTabsPageTest {
         final View view = waitForView(title);
 
         openContextMenuAndInvokeItem(
-                mActivity, view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_OPEN_IN_NEW_TAB);
+                view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_OPEN_IN_NEW_TAB);
         verify(mManager, times(1))
                 .openRecentlyClosedTab(mTabModel, tab, WindowOpenDisposition.NEW_BACKGROUND_TAB);
 
@@ -153,9 +175,40 @@ public class RecentTabsPageTest {
 
         // Clear the recently closed tabs with the context menu and confirm the view is gone.
         openContextMenuAndInvokeItem(
-                mActivity, view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
+                view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
         assertEquals(0, mManager.getRecentlyClosedEntries(1).size());
         waitForViewToDisappear(title);
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"RecentTabsPage"})
+    public void testRecentlyClosedTabs_specialUrls() throws ExecutionException {
+        mPage = loadRecentTabsPage();
+
+        final RecentlyClosedTab aboutTab =
+                new RecentlyClosedTab(0, 0, "About", new GURL("about:blank"), null);
+        final RecentlyClosedTab chromeTab =
+                new RecentlyClosedTab(1, 0, "Chrome", new GURL("chrome://version"), null);
+        final RecentlyClosedTab chromeNativeTab =
+                new RecentlyClosedTab(
+                        2, 0, "Chrome-Native", new GURL("chrome-native://newtab"), null);
+
+        setRecentlyClosedEntries(Arrays.asList(aboutTab, chromeTab, chromeNativeTab));
+        assertEquals(3, mManager.getRecentlyClosedEntries(3).size());
+
+        // For special URLs, the domain part should show the full URL spec.
+        View aboutDomainView = waitForView("about:blank");
+        assertThat(aboutDomainView, instanceOf(TextView.class));
+        assertEquals(View.VISIBLE, aboutDomainView.getVisibility());
+
+        View chromeDomainView = waitForView("chrome://version");
+        assertThat(chromeDomainView, instanceOf(TextView.class));
+        assertEquals(View.VISIBLE, chromeDomainView.getVisibility());
+
+        View chromeNativeDomainView = waitForView("chrome-native://newtab");
+        assertThat(chromeNativeDomainView, instanceOf(TextView.class));
+        assertEquals(View.VISIBLE, chromeNativeDomainView.getVisibility());
     }
 
     @Test
@@ -169,7 +222,7 @@ public class RecentTabsPageTest {
         setRecentlyClosedEntries(Collections.singletonList(group));
         assertEquals(1, mManager.getRecentlyClosedEntries(1).size());
         final String title = group.getTitle();
-        final View view = waitForView(title);
+        waitForView(title);
 
         ImageView iconView = (ImageView) mPage.getView().findViewById(R.id.row_icon);
         assertNotNull(iconView.getBackground());
@@ -180,7 +233,7 @@ public class RecentTabsPageTest {
         assertEquals(GradientDrawable.OVAL, bgDrawable.getShape());
         assertEquals(
                 ColorStateList.valueOf(
-                        ColorPickerUtils.getTabGroupColorPickerItemColor(
+                        TabGroupColorPickerUtils.getTabGroupColorPickerItemColor(
                                 mActivity, COLOR_ID, /* isIncognito= */ false)),
                 bgDrawable.getColor());
     }
@@ -216,7 +269,7 @@ public class RecentTabsPageTest {
 
         // Clear the recently closed tabs with the context menu and confirm the view is gone.
         openContextMenuAndInvokeItem(
-                mActivity, view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
+                view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
         assertEquals(0, mManager.getRecentlyClosedEntries(1).size());
         waitForViewToDisappear(groupString);
 
@@ -267,7 +320,7 @@ public class RecentTabsPageTest {
                         () -> {
                             Resources res = mActivity.getResources();
                             final @StringRes int colorDesc =
-                                    ColorPickerUtils
+                                    TabGroupColorPickerUtils
                                             .getTabGroupColorPickerItemColorAccessibilityString(
                                                     group.getColor());
                             return res.getString(
@@ -290,7 +343,7 @@ public class RecentTabsPageTest {
 
         // Clear the recently closed tabs with the context menu and confirm the view is gone.
         openContextMenuAndInvokeItem(
-                mActivity, view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
+                view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
         assertEquals(0, mManager.getRecentlyClosedEntries(1).size());
         waitForViewToDisappear(groupString);
     }
@@ -302,7 +355,7 @@ public class RecentTabsPageTest {
     @Policies.Add(@Policies.Item(key = "BrowserSignin", string = "0"))
     public void testRecentlyClosedGroup_WithoutTitle() throws Exception {
         mPage = loadRecentTabsPage();
-        long time = 904881600000L;
+        long time = getValidTimestampForEntry();
         // Set a recently closed group and confirm a view is rendered for it.
         final RecentlyClosedGroup group = new RecentlyClosedGroup(2, time, null, COLOR_ID);
         Token tabGroupId = new Token(798L, 4389L);
@@ -339,7 +392,7 @@ public class RecentTabsPageTest {
                         () -> {
                             Resources res = mActivity.getResources();
                             final @StringRes int colorDesc =
-                                    ColorPickerUtils
+                                    TabGroupColorPickerUtils
                                             .getTabGroupColorPickerItemColorAccessibilityString(
                                                     group.getColor());
                             return res.getQuantityString(
@@ -381,7 +434,7 @@ public class RecentTabsPageTest {
 
         // Clear the recently closed tabs with the context menu and confirm the view is gone.
         openContextMenuAndInvokeItem(
-                mActivity, view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
+                view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
         assertEquals(0, mManager.getRecentlyClosedEntries(1).size());
         waitForViewToDisappear(groupString);
     }
@@ -393,7 +446,7 @@ public class RecentTabsPageTest {
     @Policies.Add(@Policies.Item(key = "BrowserSignin", string = "0"))
     public void testRecentlyClosedBulkEvent() throws Exception {
         mPage = loadRecentTabsPage();
-        long time = 904881600000L;
+        long time = getValidTimestampForEntry();
         // Set a recently closed bulk event and confirm a view is rendered for it.
         final RecentlyClosedBulkEvent event = new RecentlyClosedBulkEvent(3, time);
         Token tabGroupId = new Token(1L, 2L);
@@ -463,9 +516,217 @@ public class RecentTabsPageTest {
 
         // Clear the recently closed tabs with the context menu and confirm the view is gone.
         openContextMenuAndInvokeItem(
-                mActivity, view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
+                view, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
         assertEquals(0, mManager.getRecentlyClosedEntries(1).size());
         waitForViewToDisappear(eventString);
+    }
+
+    @Test
+    @LargeTest
+    @EnableFeatures(ChromeFeatureList.RECENTLY_CLOSED_TABS_AND_WINDOWS)
+    @Feature({"RecentTabsPage", "RenderTest"})
+    // Disable sign-in to suppress sign-in promo, as it's unrelated to this render test.
+    @Policies.Add(@Policies.Item(key = "BrowserSignin", string = "0"))
+    public void testRecentlyClosedWindows() throws Exception {
+        mPage = loadRecentTabsPage();
+        long time = getValidTimestampForEntry();
+        String title1 = "Window 1";
+        String activeTabTitle1 = "Google";
+        String activeTabUrl1 = "https://www.google.com";
+        String title2 = "Window 2";
+        String activeTabTitle2 = "Experiments";
+        String activeTabUrl2 = "chrome://flags";
+        int tabCount = 3;
+        // Set recently closed window events and confirm views are rendered for them.
+        final RecentlyClosedWindow window1 =
+                new RecentlyClosedWindow(
+                        time,
+                        /* instanceId= */ 0,
+                        activeTabUrl1,
+                        title1,
+                        activeTabTitle1,
+                        tabCount);
+        final RecentlyClosedWindow window2 =
+                new RecentlyClosedWindow(
+                        time,
+                        /* instanceId= */ 1,
+                        activeTabUrl2,
+                        title2,
+                        activeTabTitle2,
+                        tabCount);
+        RecentlyClosedEntriesManager recentlyClosedEntriesManager =
+                mActivity.getRecentlyClosedEntriesManagerForTesting();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    recentlyClosedEntriesManager.onWindowsClosed(
+                            Collections.singletonList(window2), /* isPermanentDeletion= */ false);
+                    recentlyClosedEntriesManager.onWindowsClosed(
+                            Collections.singletonList(window1), /* isPermanentDeletion= */ false);
+                });
+        assertEquals(2, recentlyClosedEntriesManager.getRecentlyClosedEntries().size());
+
+        final String eventDescriptionString1 = "google.com and " + (tabCount - 1) + " other tabs";
+        final String eventDescriptionString2 =
+                activeTabUrl2 + " and " + (tabCount - 1) + " other tabs";
+        waitForView(title1);
+        waitForView(eventDescriptionString1);
+        waitForView(title2);
+        waitForView(eventDescriptionString2);
+
+        mRenderTestRule.render(mPage.getView(), "recently_closed_windows");
+
+        // Simulate restoration of a window.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> recentlyClosedEntriesManager.onWindowRestored(window1.getInstanceId()));
+
+        // Verify that the entry for the restored window is removed.
+        assertEquals(1, recentlyClosedEntriesManager.getRecentlyClosedEntries().size());
+        waitForViewToDisappear(eventDescriptionString1);
+    }
+
+    @Test
+    @LargeTest
+    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
+    @EnableFeatures(ChromeFeatureList.RECENTLY_CLOSED_TABS_AND_WINDOWS)
+    public void testRecentlyClosedWindows_reachInstanceLimit_showInstanceCreationLimitMessage()
+            throws Exception {
+        // Simulate reaching the instance limit.
+        MultiWindowUtils.setInstanceCountForTesting(3);
+        MultiWindowUtils.setMaxInstancesForTesting(3);
+
+        mPage = loadRecentTabsPage();
+        long time = getValidTimestampForEntry();
+        String title1 = "Window 1";
+        String activeTabTitle1 = "Google";
+        String activeTabUrl1 = "https://www.google.com";
+        int tabCount = 3;
+
+        // Create a recently closed window.
+        final RecentlyClosedWindow window1 =
+                new RecentlyClosedWindow(
+                        time,
+                        /* instanceId= */ 0,
+                        activeTabUrl1,
+                        title1,
+                        activeTabTitle1,
+                        tabCount);
+        RecentlyClosedEntriesManager recentlyClosedEntriesManager =
+                mActivity.getRecentlyClosedEntriesManagerForTesting();
+
+        // Simulate open a recently closed window.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> recentlyClosedEntriesManager.openRecentlyClosedEntry(window1));
+
+        // Verify the instance creation limit message is shown and entry is not removed.
+        mActivityTestRule.waitForActivityCompletelyLoaded();
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    MessageDispatcher messageDispatcher =
+                            MessageDispatcherProvider.from(mActivity.getWindowAndroid());
+                    List<MessageStateHandler> messages =
+                            MessagesTestHelper.getEnqueuedMessages(
+                                    messageDispatcher,
+                                    MessageIdentifier.MULTI_INSTANCE_CREATION_LIMIT);
+                    return !messages.isEmpty();
+                });
+    }
+
+    @Test
+    @LargeTest
+    @EnableFeatures(ChromeFeatureList.RECENTLY_CLOSED_TABS_AND_WINDOWS)
+    @Feature({"RecentTabsPage", "RenderTest"})
+    // Disable sign-in to suppress sign-in promo, as it's unrelated to this render test.
+    @Policies.Add(@Policies.Item(key = "BrowserSignin", string = "0"))
+    public void testRemoveAllRecentlyClosedEntries() throws Exception {
+        mPage = loadRecentTabsPage();
+        String windowTitle = "Window 1";
+        String activeTabTitle = "Google";
+        String activeTabUrl = "https://www.google.com";
+        int tabCount = 3;
+        // Set a recently closed tab and a window event and confirm views are rendered.
+        final RecentlyClosedWindow window =
+                new RecentlyClosedWindow(
+                        904881600000L, 0, activeTabUrl, windowTitle, activeTabTitle, tabCount);
+        final RecentlyClosedTab tab =
+                new RecentlyClosedTab(
+                        0, 0, "Tab Title", new GURL("https://www.example.com/"), null);
+        RecentlyClosedEntriesManager recentlyClosedEntriesManager =
+                mActivity.getRecentlyClosedEntriesManagerForTesting();
+        setRecentlyClosedEntries(List.of(tab));
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        recentlyClosedEntriesManager.onWindowsClosed(
+                                Collections.singletonList(window),
+                                /* isPermanentDeletion= */ false));
+        assertEquals(2, recentlyClosedEntriesManager.getRecentlyClosedEntries().size());
+
+        final String windowDescriptionString = "google.com and " + (tabCount - 1) + " other tabs";
+        View windowView = waitForView(windowTitle);
+        waitForView(windowDescriptionString);
+        waitForView(tab.getTitle());
+
+        mRenderTestRule.render(mPage.getView(), "recently_closed_entries");
+
+        // Confirm the recently closed entries are all gone after "Remove all" is clicked.
+        openContextMenuAndInvokeItem(
+                windowView, RecentTabsRowAdapter.RecentlyClosedTabsGroup.ID_REMOVE_ALL);
+        assertEquals(0, recentlyClosedEntriesManager.getRecentlyClosedEntries().size());
+        waitForViewToDisappear(windowDescriptionString);
+    }
+
+    @Test
+    @LargeTest
+    @Feature({"RecentTabsPage", "RenderTest"})
+    @Policies.Add(@Policies.Item(key = "BrowserSignin", string = "0"))
+    public void testListItem_PressedState() throws Exception {
+        mPage = loadRecentTabsPage();
+        final RecentlyClosedTab tab =
+                new RecentlyClosedTab(
+                        0, 0, "Tab Title", new GURL("https://www.example.com/"), null);
+        setRecentlyClosedEntries(Collections.singletonList(tab));
+        final View view = waitForView(tab.getTitle());
+
+        // Perform a press action to activate the pressed state for the screenshot.
+        onView(is(view)).perform(pressDown());
+
+        mRenderTestRule.render(view, "recent_tabs_list_item_pressed");
+    }
+
+    @Test
+    @LargeTest
+    @Feature({"RecentTabsPage", "RenderTest"})
+    @Policies.Add(@Policies.Item(key = "BrowserSignin", string = "0"))
+    public void testListItem_HoverState() throws Exception {
+        mPage = loadRecentTabsPage();
+        final RecentlyClosedTab tab =
+                new RecentlyClosedTab(
+                        0, 0, "Tab Title", new GURL("https://www.example.com/"), null);
+        setRecentlyClosedEntries(Collections.singletonList(tab));
+        final View view = waitForView(tab.getTitle());
+
+        // Perform a hover action to activate the hover state for the screenshot.
+        onView(is(view)).perform(hover());
+
+        mRenderTestRule.render(view, "recent_tabs_list_item_hovered");
+    }
+
+    @Test
+    @LargeTest
+    @Feature({"RecentTabsPage", "RenderTest"})
+    @Policies.Add(@Policies.Item(key = "BrowserSignin", string = "0"))
+    public void testCollapseIcon_HoverState() throws Exception {
+        mPage = loadRecentTabsPage();
+        final RecentlyClosedTab tab =
+                new RecentlyClosedTab(
+                        0, 0, "Tab Title", new GURL("https://www.example.com/"), null);
+        setRecentlyClosedEntries(Collections.singletonList(tab));
+        final View groupView = mPage.getView().findViewById(R.id.recent_tabs_group_view);
+        final View expandCollapseIcon = groupView.findViewById(R.id.expand_collapse_icon);
+
+        // Perform a hover action to activate the hover state for the screenshot.
+        onView(is(expandCollapseIcon)).perform(hover());
+
+        mRenderTestRule.render(groupView, "recent_tabs_collapse_icon_hovered");
     }
 
     @Test
@@ -496,7 +757,6 @@ public class RecentTabsPageTest {
 
     @Test
     @SmallTest
-    @DisableFeatures(ChromeFeatureList.TAB_STRIP_LAYOUT_OPTIMIZATION)
     public void testTabStripHeightChangeCallback() {
         mPage = loadRecentTabsPage();
         var tabStripHeightChangeCallback = mPage.getTabStripHeightChangeCallbackForTesting();
@@ -582,13 +842,71 @@ public class RecentTabsPageTest {
     }
 
     private static void openContextMenuAndInvokeItem(
-            final Activity activity, final View view, final int itemId) {
-        // IMPLEMENTATION NOTE: Instrumentation.invokeContextMenuAction would've been much simpler,
-        // but it requires the View to be focused which is hard to achieve in touch mode.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    view.performLongClick();
-                    activity.getWindow().performContextMenuIdentifierAction(itemId, 0);
-                });
+            final View view, final @StringRes int stringId) {
+        onView(is(view)).perform(longClick());
+        onView(withText(stringId)).check(matches(isDisplayed())).perform(click());
+    }
+
+    /**
+     * A custom ViewAction to simulate a hover event. This is necessary because Espresso does not
+     * have a built-in hover action.
+     */
+    private static ViewAction hover() {
+        return new ViewAction() {
+            @Override
+            public Matcher<View> getConstraints() {
+                return isDisplayed();
+            }
+
+            @Override
+            public String getDescription() {
+                return "Simulate a hover event.";
+            }
+
+            @Override
+            public void perform(UiController uiController, View view) {
+                MotionEvent hoverEvent =
+                        MotionEvent.obtain(
+                                SystemClock.uptimeMillis(),
+                                SystemClock.uptimeMillis(),
+                                MotionEvent.ACTION_HOVER_ENTER,
+                                view.getLeft() + view.getWidth() / 2,
+                                view.getTop() + view.getHeight() / 2,
+                                0);
+                view.dispatchTouchEvent(hoverEvent);
+            }
+        };
+    }
+
+    /** A custom ViewAction to simulate a press event. */
+    private static ViewAction pressDown() {
+        return new ViewAction() {
+            @Override
+            public Matcher<View> getConstraints() {
+                return isDisplayed();
+            }
+
+            @Override
+            public String getDescription() {
+                return "Simulate a press event.";
+            }
+
+            @Override
+            public void perform(UiController uiController, View view) {
+                MotionEvent downEvent =
+                        MotionEvent.obtain(
+                                SystemClock.uptimeMillis(),
+                                SystemClock.uptimeMillis(),
+                                MotionEvent.ACTION_DOWN,
+                                view.getLeft() + view.getWidth() / 2,
+                                view.getTop() + view.getHeight() / 2,
+                                0);
+                view.dispatchTouchEvent(downEvent);
+            }
+        };
+    }
+
+    private static long getValidTimestampForEntry() {
+        return TimeUtils.currentTimeMillis() - TimeUnit.DAYS.toMillis(/* duration= */ 2);
     }
 }

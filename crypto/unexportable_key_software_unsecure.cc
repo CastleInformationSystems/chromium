@@ -2,14 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "base/check.h"
+#include "base/compiler_specific.h"
 #include "build/build_config.h"
-#include "crypto/sha2.h"
+#include "crypto/hash.h"
 #include "crypto/signature_verifier.h"
 #include "crypto/unexportable_key.h"
 #include "third_party/boringssl/src/include/openssl/bn.h"
@@ -21,16 +17,17 @@
 #include "third_party/boringssl/src/include/openssl/obj.h"
 #include "third_party/boringssl/src/include/openssl/rsa.h"
 
-#if BUILDFLAG(IS_MAC)
+#if BUILDFLAG(IS_APPLE)
 #include "base/notreached.h"
-#endif  // BUILDFLAG(IS_MAC)
+#endif  // BUILDFLAG(IS_APPLE)
 
 namespace crypto {
 
 namespace {
 
 std::vector<uint8_t> CBBToVector(const CBB* cbb) {
-  return std::vector<uint8_t>(CBB_data(cbb), CBB_data(cbb) + CBB_len(cbb));
+  return std::vector<uint8_t>(CBB_data(cbb),
+                              UNSAFE_TODO(CBB_data(cbb) + CBB_len(cbb)));
 }
 
 class SoftwareECDSA : public UnexportableSigningKey {
@@ -64,7 +61,7 @@ class SoftwareECDSA : public UnexportableSigningKey {
   std::optional<std::vector<uint8_t>> SignSlowly(
       base::span<const uint8_t> data) override {
     std::vector<uint8_t> ret(ECDSA_size(key_.get()));
-    std::array<uint8_t, kSHA256Length> digest = SHA256Hash(data);
+    std::array<uint8_t, hash::kSha256Size> digest = hash::Sha256(data);
     unsigned int ret_size;
     CHECK(ECDSA_sign(0, digest.data(), digest.size(), ret.data(), &ret_size,
                      key_.get()));
@@ -72,9 +69,15 @@ class SoftwareECDSA : public UnexportableSigningKey {
     return ret;
   }
 
-#if BUILDFLAG(IS_MAC)
+  StatefulUnexportableSigningKey* AsStatefulUnexportableSigningKey() override {
+    return nullptr;
+  }
+
+#if BUILDFLAG(IS_APPLE)
   SecKeyRef GetSecKeyRef() const override { NOTREACHED(); }
-#endif  // BUILDFLAG(IS_MAC)
+#elif BUILDFLAG(IS_WIN)
+  bool SupportsTls13() override { return true; }
+#endif  // BUILDFLAG(IS_APPLE)
 
  private:
   bssl::UniquePtr<EC_KEY> key_;
@@ -109,7 +112,7 @@ class SoftwareRSA : public UnexportableSigningKey {
   std::optional<std::vector<uint8_t>> SignSlowly(
       base::span<const uint8_t> data) override {
     std::vector<uint8_t> ret(RSA_size(key_.get()));
-    std::array<uint8_t, kSHA256Length> digest = SHA256Hash(data);
+    std::array<uint8_t, hash::kSha256Size> digest = hash::Sha256(data);
     unsigned int ret_size;
     CHECK(RSA_sign(NID_sha256, digest.data(), digest.size(), ret.data(),
                    &ret_size, key_.get()));
@@ -117,9 +120,15 @@ class SoftwareRSA : public UnexportableSigningKey {
     return ret;
   }
 
-#if BUILDFLAG(IS_MAC)
+#if BUILDFLAG(IS_APPLE)
   SecKeyRef GetSecKeyRef() const override { NOTREACHED(); }
-#endif  // BUILDFLAG(IS_MAC)
+#elif BUILDFLAG(IS_WIN)
+  bool SupportsTls13() override { return true; }
+#endif  // BUILDFLAG(IS_APPLE)
+
+  StatefulUnexportableSigningKey* AsStatefulUnexportableSigningKey() override {
+    return nullptr;
+  }
 
  private:
   bssl::UniquePtr<RSA> key_;
@@ -203,9 +212,10 @@ class SoftwareProvider : public UnexportableKeyProvider {
     return nullptr;
   }
 
-  bool DeleteSigningKeySlowly(base::span<const uint8_t> wrapped_key) override {
+  StatefulUnexportableKeyProvider* AsStatefulUnexportableKeyProvider()
+      override {
     // Unexportable software keys are stateless.
-    return true;
+    return nullptr;
   }
 };
 

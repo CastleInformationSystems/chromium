@@ -5,97 +5,27 @@
 #include "chrome/browser/ui/search_engines/template_url_table_model.h"
 
 #include <algorithm>
-#include <memory>
 #include <string>
-#include <tuple>
-#include <utility>
 
-#include "base/containers/contains.h"
-#include "base/functional/bind.h"
 #include "base/i18n/rtl.h"
-#include "base/i18n/string_compare.h"
 #include "base/strings/string_util.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
+#include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_starter_pack_data.h"
-#include "third_party/icu/source/common/unicode/locid.h"
-#include "third_party/icu/source/i18n/unicode/coll.h"
-#include "third_party/icu/source/i18n/unicode/ucol.h"
+#include "components/search_engines/ui_utils.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/table_model_observer.h"
 
-namespace {
-
-// Allows sorting site search engines by group (either created by the
-// SiteSearchSettings policy, or not created by policy) and alphabetically
-// inside each group.
-//
-// Alphabetical comparison is case-insensitive according to the current locale.
-// In case of loading errors for ICU, fallback to regular string comparison.
-class OrderByManagedAndAlphabetically {
- public:
-  OrderByManagedAndAlphabetically();
-  OrderByManagedAndAlphabetically(const OrderByManagedAndAlphabetically& other)
-      : collator_(other.collator_->clone()) {}
-
-  bool operator()(const TemplateURL* lhs, const TemplateURL* rhs) const;
-
- private:
-  std::string GetShortNameSortKey(const std::u16string& short_name) const;
-
-  std::unique_ptr<icu::Collator> collator_;
-};
-
-OrderByManagedAndAlphabetically::OrderByManagedAndAlphabetically() {
-  UErrorCode error_code = U_ZERO_ERROR;
-  collator_.reset(
-      icu::Collator::createInstance(icu::Locale::getDefault(), error_code));
-  if (!U_SUCCESS(error_code)) {
-    collator_.reset();
-  }
-  if (collator_) {
-    // Case-insensitive, ignoring diacriticals.
-    collator_->setStrength(icu::Collator::PRIMARY);
-  }
-}
-
-bool OrderByManagedAndAlphabetically::operator()(const TemplateURL* lhs,
-                                                 const TemplateURL* rhs) const {
-  auto get_sort_key = [this](const TemplateURL* engine) {
-    return std::make_tuple(
-        // Enterprise search engines are shown before other engines.
-        !engine->CreatedByNonDefaultSearchProviderPolicy(),
-        // Try to compare short names ignoring case and diacriticals.
-        collator_ ? GetShortNameSortKey(engine->short_name()) : std::string(),
-        // If a collator is not available, fallback to regular string
-        // comparison.
-        engine->short_name());
-  };
-  return get_sort_key(lhs) < get_sort_key(rhs);
-}
-
-std::string OrderByManagedAndAlphabetically::GetShortNameSortKey(
-    const std::u16string& short_name) const {
-  CHECK(collator_);
-
-  constexpr int32_t kBufferSize = 1000;
-  uint8_t buffer[kBufferSize];
-  icu::UnicodeString icu_str(short_name.c_str(), short_name.length());
-  // Sort keys may be truncated for very long names, but that is expected to
-  // happen so rarely that simply ignoring those cases seems to be a
-  // reasonable compromise.
-  collator_->getSortKey(icu_str, buffer, kBufferSize);
-  return std::string(reinterpret_cast<const char*>(buffer));
-}
-
-}  // namespace
-
 TemplateURLTableModel::TemplateURLTableModel(
-    TemplateURLService* template_url_service)
-    : observer_(nullptr), template_url_service_(template_url_service) {
+    TemplateURLService* template_url_service,
+    bool ai_mode_enabled)
+    : observer_(nullptr),
+      template_url_service_(template_url_service),
+      ai_mode_enabled_(ai_mode_enabled) {
   DCHECK(template_url_service);
   template_url_service_->AddObserver(this);
   template_url_service_->Load();
@@ -114,10 +44,27 @@ void TemplateURLTableModel::Reload() {
       extension_entries;
   // Keywords that can be made the default first.
   for (TemplateURL* template_url : urls) {
-    // Don't include the expanded set of starter pack keywords if the expansion
-    // feature flag is not enabled.
-    if (!OmniboxFieldTrial::IsStarterPackExpansionEnabled() &&
-        template_url->starter_pack_id() > TemplateURLStarterPackData::kTabs) {
+    // Skip @gemini if feature disabled.
+    if (template_url->starter_pack_id() ==
+            template_url_starter_pack_data::StarterPackId::kGemini &&
+        !OmniboxFieldTrial::IsStarterPackExpansionEnabled()) {
+      continue;
+    }
+    // Skip @page if feature disabled.
+    if (template_url->starter_pack_id() ==
+            template_url_starter_pack_data::StarterPackId::kPage &&
+        !omnibox_feature_configs::ContextualSearch::Get().starter_pack_page) {
+      continue;
+    }
+    // Skip @aimode if feature disabled.
+    if (template_url->starter_pack_id() ==
+            template_url_starter_pack_data::StarterPackId::kAiMode &&
+        !ai_mode_enabled_) {
+      continue;
+    }
+    // JATTER(omnibox-ask): skip @jatter if its feature is off.
+    if (template_url_starter_pack_data::IsDisabledByJatterFeature(
+            template_url->starter_pack_id())) {
       continue;
     }
 
@@ -134,8 +81,10 @@ void TemplateURLTableModel::Reload() {
     }
   }
 
-  std::ranges::sort(active_entries, OrderByManagedAndAlphabetically());
-  std::ranges::sort(other_entries, OrderByManagedAndAlphabetically());
+  std::ranges::sort(active_entries,
+                    internal::OrderTemplateUrlsByManagedAndAlphabetically());
+  std::ranges::sort(other_entries,
+                    internal::OrderTemplateUrlsByManagedAndAlphabetically());
 
   last_search_engine_index_ = default_entries.size();
   last_active_engine_index_ = last_search_engine_index_ + active_entries.size();
@@ -187,14 +136,6 @@ void TemplateURLTableModel::SetObserver(ui::TableModelObserver* observer) {
   observer_ = observer;
 }
 
-std::u16string TemplateURLTableModel::GetKeywordToDisplay(size_t row) {
-  std::u16string keyword =
-      GetText(row, IDS_SEARCH_ENGINES_EDITOR_KEYWORD_COLUMN);
-  return template_url_service_->BothPolicySetKeywordsNotOverriden(entries_[row])
-             ? base::JoinString({keyword, std::u16string(keyword, 1)}, u", ")
-             : keyword;
-}
-
 void TemplateURLTableModel::Remove(size_t index) {
   TemplateURL* template_url = GetTemplateURL(index);
   template_url_service_->Remove(template_url);
@@ -232,8 +173,8 @@ void TemplateURLTableModel::ModifyTemplateURL(size_t index,
 TemplateURL* TemplateURLTableModel::GetTemplateURL(size_t index) {
   // Sanity checks for https://crbug.com/781703.
   CHECK_LT(index, entries_.size());
-  CHECK(
-      base::Contains(template_url_service_->GetTemplateURLs(), entries_[index]))
+  CHECK(std::ranges::contains(template_url_service_->GetTemplateURLs(),
+                              entries_[index]))
       << "TemplateURLTableModel is returning a pointer to a TemplateURL "
          "that has already been freed by TemplateURLService.";
 

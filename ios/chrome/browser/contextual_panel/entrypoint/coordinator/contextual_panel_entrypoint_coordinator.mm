@@ -62,8 +62,7 @@
       HandlerForProtocol(dispatcher, ContextualPanelEntrypointIPHCommands);
 
   feature_engagement::Tracker* engagementTracker =
-      feature_engagement::TrackerFactory::GetForProfile(
-          self.browser->GetProfile());
+      feature_engagement::TrackerFactory::GetForProfile(self.profile);
 
   _mediator = [[ContextualPanelEntrypointMediator alloc]
         initWithWebStateList:webStateList
@@ -71,6 +70,7 @@
       contextualSheetHandler:contextualSheetHandler
        entrypointHelpHandler:entrypointHelpHandler];
   _mediator.delegate = self;
+  _mediator.visibilityDelegate = self.visibilityDelegate;
 
   _mediator.consumer = _viewController;
   _viewController.mutator = _mediator;
@@ -139,6 +139,10 @@
 - (void)notifyContextualPanelEntrypointIPHDismissed {
   [self enableFullscreen];
   [_mediator.consumer setEntrypointColored:NO];
+}
+
+- (void)cancelContextualPanelEntrypointLoudMoment {
+  [_mediator cancelContextualPanelEntrypointLoudMoment];
 }
 
 @end

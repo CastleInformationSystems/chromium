@@ -10,8 +10,11 @@
 #include <utility>
 #include <vector>
 
+#include "base/check_deref.h"
+#include "base/containers/flat_set.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/files/scoped_temp_file.h"
 #include "base/functional/bind.h"
@@ -21,8 +24,11 @@
 #include "base/json/json_file_value_serializer.h"
 #include "base/json/json_reader.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/no_destructor.h"
+#include "base/numerics/checked_math.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -43,14 +49,18 @@
 #include "chrome/enterprise_companion/device_management_storage/dm_storage.h"
 #include "chrome/enterprise_companion/global_constants.h"
 #include "chrome/enterprise_companion/installer_paths.h"
+#include "chrome/enterprise_companion/telemetry_logger/proto/log_request.pb.h"
+#include "chrome/updater/branded_constants.h"
 #include "chrome/updater/constants.h"
-#include "chrome/updater/device_management/dm_policy_builder_for_testing.h"
+#include "chrome/updater/external_constants.h"
 #include "chrome/updater/ipc/ipc_support.h"
 #include "chrome/updater/ping_configurator.h"
 #include "chrome/updater/policy/dm_policy_manager.h"
 #include "chrome/updater/protos/omaha_settings.pb.h"
 #include "chrome/updater/registration_data.h"
 #include "chrome/updater/service_proxy_factory.h"
+#include "chrome/updater/test/dm_policy_builder.h"
+#include "chrome/updater/test/http_request.h"
 #include "chrome/updater/test/integration_test_commands.h"
 #include "chrome/updater/test/integration_tests_impl.h"
 #include "chrome/updater/test/request_matcher.h"
@@ -64,7 +74,10 @@
 #include "components/policy/proto/device_management_backend.pb.h"
 #include "components/update_client/protocol_definition.h"
 #include "components/update_client/update_client.h"
+#include "components/update_client/utils.h"
+#include "net/http/http_status_code.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "url/gurl.h"
@@ -73,7 +86,6 @@
 #include <unistd.h>
 
 #include "base/environment.h"
-#include "base/strings/strcat.h"
 #include "chrome/updater/util/posix_util.h"
 #endif
 
@@ -110,34 +122,54 @@ using enterprise_management::ApplicationSettings;
 using enterprise_management::OmahaSettingsClientProto;
 
 void ExpectNoUpdateSequence(
-    ScopedServer* test_server,
+    ScopedServer& test_server,
     const std::string& app_id,
     const base::Version& version = base::Version(kUpdaterVersion)) {
-  test_server->ExpectOnce({request::GetUpdaterUserAgentMatcher(version),
-                           request::GetContentMatcher({base::StringPrintf(
-                               R"(.*"appid":"%s".*)", app_id.c_str())})},
-                          base::StringPrintf(")]}'\n"
-                                             R"({"response":{)"
-                                             R"(  "protocol":"3.1",)"
-                                             R"(  "app":[)"
-                                             R"(    {)"
-                                             R"(      "appid":"%s",)"
-                                             R"(      "status":"ok",)"
-                                             R"(      "updatecheck":{)"
-                                             R"(        "status":"noupdate")"
-                                             R"(      })"
-                                             R"(    })"
-                                             R"(  ])"
-                                             R"(}})",
-                                             app_id.c_str()));
+  test_server.ExpectOnce({request::GetUpdaterUserAgentMatcher(version),
+                          request::GetContentMatcher({base::StringPrintf(
+                              R"(.*"appid":"%s".*)", app_id)})},
+                         base::BindRepeating(
+                             [](const std::string& app_id, bool v4) {
+                               return v4 ? base::StringPrintf(
+                                               ")]}'\n"
+                                               R"({"response":{)"
+                                               R"(  "protocol":"4.0",)"
+                                               R"(  "apps":[)"
+                                               R"(    {)"
+                                               R"(      "appid":"%s",)"
+                                               R"(      "status":"ok",)"
+                                               R"(      "updatecheck":{)"
+                                               R"(        "status":"noupdate")"
+                                               R"(      })"
+                                               R"(    })"
+                                               R"(  ])"
+                                               R"(}})",
+                                               app_id)
+                                         : base::StringPrintf(
+                                               ")]}'\n"
+                                               R"({"response":{)"
+                                               R"(  "protocol":"3.1",)"
+                                               R"(  "app":[)"
+                                               R"(    {)"
+                                               R"(      "appid":"%s",)"
+                                               R"(      "status":"ok",)"
+                                               R"(      "updatecheck":{)"
+                                               R"(        "status":"noupdate")"
+                                               R"(      })"
+                                               R"(    })"
+                                               R"(  ])"
+                                               R"(}})",
+                                               app_id);
+                             },
+                             app_id));
 }
 
 void ExpectPingRequest(
-    ScopedServer* test_server,
+    ScopedServer& test_server,
     const std::string& app_id,
     const update_client::UpdateClient::PingParams& ping_params,
     const base::Version& version = base::Version(kUpdaterVersion)) {
-  test_server->ExpectOnce(
+  test_server.ExpectOnce(
       {request::GetUpdaterUserAgentMatcher(version),
        request::GetContentMatcher({base::StringPrintf(
            R"(.*"appid":"%s".*"errorcode":%d,"eventresult":%d,"eventtype":%d,)"
@@ -150,8 +182,8 @@ void ExpectPingRequest(
                                    : "")})},
       base::StringPrintf(")]}'\n"
                          R"({"response":{)"
-                         R"(  "protocol":"3.1",)"
-                         R"(  "app":[)"
+                         R"(  "protocol":"4.0",)"
+                         R"(  "apps":[)"
                          R"(    {)"
                          R"(      "appid":"%s",)"
                          R"(      "status":"ok")"
@@ -161,8 +193,59 @@ void ExpectPingRequest(
                          app_id.c_str()));
 }
 
+void ExpectInstallEvent(ScopedServer& test_server, const std::string& app_id) {
+  test_server.ExpectOnce({request::GetContentMatcher({base::StringPrintf(
+                             R"(.*"appid":"%s".*"eventtype":2.*)", app_id)})},
+                         base::StringPrintf(")]}'\n"
+                                            R"({"response":{)"
+                                            R"(  "protocol":"3.1",)"
+                                            R"(  "app":[)"
+                                            R"(    {)"
+                                            R"(      "appid":"%s",)"
+                                            R"(      "status":"ok")"
+                                            R"(    })"
+                                            R"(  ])"
+                                            R"(}})",
+                                            app_id));
+}
+
+#if BUILDFLAG(IS_WIN)
+void ExpectAppErrorEvent(ScopedServer& test_server,
+                         const std::string& app_id,
+                         const int error_code,
+                         const int event_type) {
+  test_server.ExpectOnce({request::GetPathMatcher(test_server.update_path()),
+                          request::GetUpdaterUserAgentMatcher(),
+                          request::GetContentMatcher({base::StringPrintf(
+                              R"(.*"appid":"%s",.*)"
+                              R"(.*"errorcode":%d,)"
+                              R"("eventresult":0,"eventtype":%d,.*)",
+                              app_id, error_code, event_type)})},
+                         ")]}'\n");
+}
+
+void ExpectUninstallPingPreviousVersion(ScopedServer& test_server,
+                                        const base::Version& previous_version) {
+  test_server.ExpectOnce(
+      {request::GetContentMatcher({base::StringPrintf(
+          R"(.*"appid":"%s".*"eventtype":4,"previousversion":"%s".*)",
+          kUpdaterAppId, previous_version.GetString())})},
+      base::StringPrintf(")]}'\n"
+                         R"({"response":{)"
+                         R"(  "protocol":"3.1",)"
+                         R"(  "app":[)"
+                         R"(    {)"
+                         R"(      "appid":"%s",)"
+                         R"(      "status":"ok")"
+                         R"(    })"
+                         R"(  ])"
+                         R"(}})",
+                         kUpdaterAppId));
+}
+#endif  // BUILDFLAG(IS_WIN)
+
 base::FilePath GetInstallerPath(const std::string& installer) {
-  return base::FilePath::FromASCII("test_installer").AppendASCII(installer);
+  return base::FilePath::FromUTF8Unsafe("test_installer").AppendUTF8(installer);
 }
 
 struct TestApp {
@@ -185,12 +268,8 @@ struct TestApp {
   }
 
   std::string GetInstallCommandLineArgs(bool install_v1) const {
-#if BUILDFLAG(IS_WIN)
-    return base::WideToUTF8(
+    return update_client::StringTypeToUTF8(
         GetInstallCommandSwitches(install_v1).GetCommandLineString());
-#else
-    return GetInstallCommandSwitches(install_v1).GetCommandLineString();
-#endif
   }
 
   base::CommandLine GetInstallCommandLine(bool install_v1) const {
@@ -204,11 +283,19 @@ struct TestApp {
         installer_path.ReplaceExtension(FILE_PATH_LITERAL(".exe"))));
 #else
     command.SetProgram(exe_path.Append(
-        installer_path.DirName().AppendASCII("test_app_setup.sh")));
+        installer_path.DirName().AppendUTF8("test_app_setup.sh")));
 #endif
     return command;
   }
 };
+
+base::ListValue SetToList(const base::flat_set<std::string>& set) {
+  base::ListValue list;
+  for (const auto& elem : set) {
+    list.Append(elem);
+  }
+  return list;
+}
 
 }  // namespace
 
@@ -233,7 +320,7 @@ class IntegrationTest : public ::testing::Test {
     ASSERT_NO_FATAL_FAILURE(ExpectClean());
     ASSERT_NO_FATAL_FAILURE(EnterTestMode(
         GURL("http://localhost:1234"), GURL("http://localhost:1235"),
-        GURL("http://localhost:1236"), {}, base::Minutes(5)));
+        /*app_logo_url=*/{}, /*event_logging_url=*/{}, base::Minutes(5)));
     ASSERT_NO_FATAL_FAILURE(SetMachineManaged(false));
 #if BUILDFLAG(IS_LINUX)
     // On LUCI the XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS environment
@@ -292,9 +379,8 @@ class IntegrationTest : public ::testing::Test {
 
   void PrintLog() { test_commands_->PrintLog(); }
 
-  void Install(const base::Value::List& switches =
-                   base::Value::List().Append(kEnableCecaExperimentSwitch)) {
-    test_commands_->Install(switches);
+  void Install(const base::flat_set<std::string>& switches = {}) {
+    test_commands_->Install(SetToList(switches));
   }
 
   void InstallUpdaterAndApp(
@@ -307,14 +393,13 @@ class IntegrationTest : public ::testing::Test {
       const bool expect_success = true,
       const bool wait_for_the_installer = true,
       const int expected_exit_code = 0,
-      const base::Value::List& additional_switches =
-          base::Value::List().Append(kEnableCecaExperimentSwitch),
+      const base::flat_set<std::string>& additional_switches = {},
       const base::FilePath& updater_path = GetSetupExecutablePath()) {
     test_commands_->InstallUpdaterAndApp(
         app_id, is_silent_install, tag, child_window_text_to_find,
         always_launch_cmd, verify_app_logo_loaded, expect_success,
-        wait_for_the_installer, expected_exit_code, additional_switches,
-        updater_path);
+        wait_for_the_installer, expected_exit_code,
+        SetToList(additional_switches), updater_path);
   }
 
   void ExpectInstalled() { test_commands_->ExpectInstalled(); }
@@ -339,23 +424,26 @@ class IntegrationTest : public ::testing::Test {
   void EnterTestMode(
       const GURL& update_url,
       const GURL& crash_upload_url,
-      const GURL& device_management_url,
       const GURL& app_logo_url,
+      const GURL& event_logging_url,
       base::TimeDelta idle_timeout,
       base::TimeDelta server_keep_alive_time = base::Seconds(2),
-      base::TimeDelta ceca_connection_timeout = base::Seconds(10)) {
+      base::TimeDelta ceca_connection_timeout = base::Seconds(10),
+      std::optional<EventLoggingPermissionProvider>
+          event_logging_permission_provider = std::nullopt) {
     test_commands_->EnterTestMode(
-        update_url, crash_upload_url, device_management_url, app_logo_url,
-        idle_timeout, server_keep_alive_time, ceca_connection_timeout);
+        update_url, crash_upload_url, app_logo_url, event_logging_url,
+        idle_timeout, server_keep_alive_time, ceca_connection_timeout,
+        event_logging_permission_provider);
   }
 
   void ExitTestMode() { test_commands_->ExitTestMode(); }
 
-  void SetDictPolicies(const base::Value::Dict& values) {
+  void SetDictPolicies(const base::DictValue& values) {
     test_commands_->SetDictPolicies(values);
   }
 
-  void SetPlatformPolicies(const base::Value::Dict& values) {
+  void SetPlatformPolicies(const base::DictValue& values) {
     test_commands_->SetPlatformPolicies(values);
   }
 
@@ -395,16 +483,21 @@ class IntegrationTest : public ::testing::Test {
     test_commands_->ExpectLegacyProcessLauncherSucceeds();
   }
 
+  void ExpectProcessLauncherLaunchCmdLineSucceeds() {
+    test_commands_->ExpectProcessLauncherLaunchCmdLineSucceeds();
+  }
+
   void ExpectLegacyAppCommandWebSucceeds(const std::string& app_id,
                                          const std::string& command_id,
-                                         const base::Value::List& parameters,
+                                         const base::ListValue& parameters,
                                          int expected_exit_code) {
     test_commands_->ExpectLegacyAppCommandWebSucceeds(
         app_id, command_id, parameters, expected_exit_code);
   }
 
-  void ExpectLegacyPolicyStatusSucceeds() {
-    test_commands_->ExpectLegacyPolicyStatusSucceeds();
+  void ExpectLegacyPolicyStatusSucceeds(
+      const base::Version& updater_version = base::Version(kUpdaterVersion)) {
+    test_commands_->ExpectLegacyPolicyStatusSucceeds(updater_version);
   }
 
   void LegacyInstallApp(const std::string& app_id,
@@ -418,11 +511,29 @@ class IntegrationTest : public ::testing::Test {
     test_commands_->RunHandoff(app_id);
   }
 
+  void InstallScheduledTask(bool run_elevated,
+                            const std::string& task_name,
+                            bool use_task_subfolders) {
+    test_commands_->InstallScheduledTask(run_elevated, task_name,
+                                         use_task_subfolders);
+  }
+  void IsScheduledTaskRegistered(bool run_elevated,
+                                 const std::string& task_name,
+                                 bool use_task_subfolders) {
+    test_commands_->IsScheduledTaskRegistered(run_elevated, task_name,
+                                              use_task_subfolders);
+  }
+  void DeleteScheduledTask(bool run_elevated,
+                           const std::string& task_name,
+                           bool use_task_subfolders) {
+    test_commands_->DeleteScheduledTask(run_elevated, task_name,
+                                        use_task_subfolders);
+  }
+
 #endif  // BUILDFLAG(IS_WIN)
 
-  void InstallAppViaService(
-      const std::string& app_id,
-      const base::Value::Dict& expected_final_values = {}) {
+  void InstallAppViaService(const std::string& app_id,
+                            const base::DictValue& expected_final_values = {}) {
     test_commands_->InstallAppViaService(app_id, expected_final_values);
   }
 
@@ -434,8 +545,9 @@ class IntegrationTest : public ::testing::Test {
     test_commands_->SetupFakeUpdaterLowerVersion();
   }
 
-  void SetupRealUpdater(const base::FilePath& updater_path) {
-    test_commands_->SetupRealUpdater(updater_path);
+  void SetupRealUpdater(const base::FilePath& updater_path,
+                        const base::flat_set<std::string>& switches = {}) {
+    test_commands_->SetupRealUpdater(updater_path, SetToList(switches));
   }
 
   void SetActive(const std::string& app_id) {
@@ -514,6 +626,13 @@ class IntegrationTest : public ::testing::Test {
     test_commands_->RunServer(exit_code, internal);
   }
 
+  void RunUpdateApps(
+      int exit_code,
+      const base::Version& version = base::Version(kUpdaterVersion)) {
+    ASSERT_TRUE(WaitForUpdaterExit());
+    test_commands_->RunUpdateApps(exit_code, version);
+  }
+
   void CheckForUpdate(const std::string& app_id) {
     test_commands_->CheckForUpdate(app_id);
   }
@@ -529,7 +648,7 @@ class IntegrationTest : public ::testing::Test {
 
   void UpdateAll() { test_commands_->UpdateAll(); }
 
-  void GetAppStates(const base::Value::Dict& expected_app_states) {
+  void GetAppStates(const base::DictValue& expected_app_states) {
     test_commands_->GetAppStates(expected_app_states);
   }
 
@@ -547,12 +666,12 @@ class IntegrationTest : public ::testing::Test {
     return test_commands_->GetDifferentUserPath();
   }
 
-  void ExpectUpdateCheckRequest(ScopedServer* test_server) {
+  void ExpectUpdateCheckRequest(ScopedServer& test_server) {
     test_commands_->ExpectUpdateCheckRequest(test_server);
   }
 
   void ExpectUpdateCheckSequence(
-      ScopedServer* test_server,
+      ScopedServer& test_server,
       const std::string& app_id,
       UpdateService::Priority priority,
       const base::Version& from_version,
@@ -563,27 +682,34 @@ class IntegrationTest : public ::testing::Test {
                                               updater_version);
   }
 
-  void ExpectUninstallPing(ScopedServer* test_server,
+  void ExpectUninstallPing(ScopedServer& test_server,
                            std::optional<GURL> target_url = {}) {
     test_commands_->ExpectPing(test_server,
                                update_client::protocol_request::kEventUninstall,
                                target_url);
   }
 
-  void ExpectAppCommandPing(ScopedServer* test_server,
-                            const std::string& appid,
-                            const std::string& appcommandid,
-                            int errorcode,
-                            int eventresult,
-                            int event_type,
-                            const base::Version& version) {
+  void ExpectInstallSource(ScopedServer& test_server,
+                           const std::string& install_source) {
+    test_commands_->ExpectInstallSource(test_server, install_source);
+  }
+
+  void ExpectAppCommandPing(
+      ScopedServer& test_server,
+      const std::string& appid,
+      const std::string& appcommandid,
+      int errorcode,
+      int eventresult,
+      int event_type,
+      const base::Version& version,
+      const base::Version& updater_version = base::Version(kUpdaterVersion)) {
     test_commands_->ExpectAppCommandPing(test_server, appid, appcommandid,
                                          errorcode, eventresult, event_type,
-                                         version);
+                                         version, updater_version);
   }
 
   void ExpectUpdateSequence(
-      ScopedServer* test_server,
+      ScopedServer& test_server,
       const std::string& app_id,
       const std::string& install_data_index,
       UpdateService::Priority priority,
@@ -592,14 +718,15 @@ class IntegrationTest : public ::testing::Test {
       bool do_fault_injection = false,
       bool skip_download = false,
       const base::Version& updater_version = base::Version(kUpdaterVersion),
-      const std::string& event_regex = ".*") {
+      const std::string& event_regex = ".*",
+      bool use_xz = false) {
     test_commands_->ExpectUpdateSequence(
         test_server, app_id, install_data_index, priority, from_version,
         to_version, do_fault_injection, skip_download, updater_version,
-        event_regex);
+        event_regex, use_xz);
   }
 
-  void ExpectUpdateSequenceBadHash(ScopedServer* test_server,
+  void ExpectUpdateSequenceBadHash(ScopedServer& test_server,
                                    const std::string& app_id,
                                    const std::string& install_data_index,
                                    UpdateService::Priority priority,
@@ -610,12 +737,12 @@ class IntegrationTest : public ::testing::Test {
                                                 from_version, to_version);
   }
 
-  void ExpectSelfUpdateSequence(ScopedServer* test_server) {
+  void ExpectSelfUpdateSequence(ScopedServer& test_server) {
     test_commands_->ExpectSelfUpdateSequence(test_server);
   }
 
   void ExpectInstallSequence(
-      ScopedServer* test_server,
+      ScopedServer& test_server,
       const std::string& app_id,
       const std::string& install_data_index,
       UpdateService::Priority priority,
@@ -663,6 +790,13 @@ class IntegrationTest : public ::testing::Test {
                                           store_flag, want_tag);
   }
 
+  void ExpectKSAdminXattrBrand(bool elevate,
+                               const base::FilePath& path,
+                               std::optional<std::string> want_brand) {
+    test_commands_->ExpectKSAdminXattrBrand(elevate, path,
+                                            std::move(want_brand));
+  }
+
 #endif  // BUILDFLAG(IS_MAC)
 
   void ExpectAppInstalled(const std::string& appid,
@@ -682,8 +816,8 @@ class IntegrationTest : public ::testing::Test {
     const base::FilePath app_json_path =
         GetInstallDirectory(GetUpdaterScopeForTesting())
             ->DirName()
-            .AppendASCII(appid)
-            .AppendASCII("app.json");
+            .AppendUTF8(appid)
+            .AppendUTF8("app.json");
     JSONFileValueDeserializer parser(app_json_path,
                                      base::JSON_ALLOW_TRAILING_COMMAS);
     int error_code = 0;
@@ -694,7 +828,7 @@ class IntegrationTest : public ::testing::Test {
         << "Failed to load app json file at: " << app_json_path;
     EXPECT_TRUE(app_data);
     EXPECT_TRUE(app_data->is_dict());
-    const base::Value::Dict& app_info = app_data->GetDict();
+    const base::DictValue& app_info = app_data->GetDict();
     EXPECT_EQ(*app_info.FindString("app"), appid);
     EXPECT_EQ(*app_info.FindString("company"), COMPANY_SHORTNAME_STRING);
     EXPECT_EQ(*app_info.FindString("pv"), expected_version.GetString());
@@ -723,7 +857,7 @@ class IntegrationTest : public ::testing::Test {
     SetExistenceCheckerPath(app.appid,
                             GetInstallDirectory(GetUpdaterScopeForTesting())
                                 ->DirName()
-                                .AppendASCII(app.appid));
+                                .AppendUTF8(app.appid));
 #endif
 
     ExpectAppInstalled(app.appid, version);
@@ -744,8 +878,14 @@ class IntegrationTest : public ::testing::Test {
 
   void ExpectLastStarted() { test_commands_->ExpectLastStarted(); }
 
-  void RunOfflineInstall(bool is_legacy_install, bool is_silent_install) {
-    test_commands_->RunOfflineInstall(is_legacy_install, is_silent_install);
+  void RunOfflineInstall(bool is_legacy_install,
+                         bool is_silent_install,
+                         int installer_result = 0,
+                         int installer_error = 0,
+                         const std::string& install_source = "") {
+    test_commands_->RunOfflineInstall(is_legacy_install, is_silent_install,
+                                      installer_result, installer_error,
+                                      install_source);
   }
 
   void RunOfflineInstallOsNotSupported(bool is_legacy_install,
@@ -753,6 +893,23 @@ class IntegrationTest : public ::testing::Test {
                                        const std::string& language = "en") {
     test_commands_->RunOfflineInstallOsNotSupported(
         is_legacy_install, is_silent_install, language);
+  }
+
+  void RunMockOfflineMetaInstall(const std::string& app_id,
+                                 const base::Version& version,
+                                 const std::string& tag,
+                                 const base::FilePath& installer_path,
+                                 const std::string& arguments,
+                                 bool is_silent_install,
+                                 const std::string& platform,
+                                 const std::string& installer_text,
+                                 const bool always_launch_cmd,
+                                 const int expected_exit_code,
+                                 bool expect_success) {
+    test_commands_->RunMockOfflineMetaInstall(
+        app_id, version, tag, installer_path, arguments, is_silent_install,
+        platform, installer_text, always_launch_cmd, expected_exit_code,
+        expect_success);
   }
 
   void DMPushEnrollmentToken(const std::string& enrollment_token) {
@@ -767,16 +924,8 @@ class IntegrationTest : public ::testing::Test {
     test_commands_->InstallEnterpriseCompanionApp();
   }
 
-  void InstallBrokenEnterpriseCompanionApp() {
-    test_commands_->InstallBrokenEnterpriseCompanionApp();
-  }
-
-  void UninstallBrokenEnterpriseCompanionApp() {
-    test_commands_->UninstallBrokenEnterpriseCompanionApp();
-  }
-
   void InstallEnterpriseCompanionAppOverrides(
-      const base::Value::Dict& external_overrides) {
+      const base::DictValue& external_overrides) {
     test_commands_->InstallEnterpriseCompanionAppOverrides(external_overrides);
   }
 
@@ -886,19 +1035,20 @@ TEST_P(IntegrationLowerVersionTest, OverinstallWorking) {
 
   // After two wakes, the new updater is active.
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kQualificationAppId);
   ASSERT_NO_FATAL_FAILURE(
-      ExpectUpdateSequence(&test_server, kQualificationAppId, "",
+      ExpectUpdateSequence(test_server, kQualificationAppId, "",
                            UpdateService::Priority::kBackground,
                            base::Version("0.1"), base::Version("0.2")));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
-  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(&test_server, kUpdaterAppId));
+  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(test_server, kUpdaterAppId));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectVersionActive(kUpdaterVersion));
   ASSERT_NO_FATAL_FAILURE(ExpectRegistered("test"));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -924,6 +1074,91 @@ TEST_P(IntegrationLowerVersionTest, OverinstallBroken) {
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
+
+#if BUILDFLAG(IS_WIN)
+TEST_P(IntegrationLowerVersionTest,
+       ForceInstallWorkingAndInstallUpdaterAndApp) {
+  const std::string kAppId("test");
+  ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(GetParam().updater_setup_path));
+  ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
+  ASSERT_TRUE(WaitForUpdaterExit());
+
+  ScopedServer test_server(test_commands_);
+  ExpectUninstallPingPreviousVersion(test_server, GetParam().version);
+  const base::Version v1("1");
+  ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
+      base::Version("0.1"), v1));
+
+  // With "--force-install", the new version should install and become active.
+  ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
+      kAppId, /*is_silent_install=*/true,
+      /*tag=*/
+      base::StrCat(
+          {"appguid=", kAppId, "&needsadmin=",
+           IsSystemInstall(GetUpdaterScopeForTesting()) ? "true" : "false",
+           "&usagestats=1"}),
+      /*child_window_text_to_find=*/{},
+      /*always_launch_cmd=*/false,
+      /*verify_app_logo_loaded=*/false, /*expect_success=*/true,
+      /*wait_for_the_installer=*/true,
+      /*expected_exit_code=*/0,
+      /*additional_switches=*/{"force-install"}));
+  ASSERT_TRUE(WaitForUpdaterExit());
+
+  ASSERT_NO_FATAL_FAILURE(ExpectVersionActive(kUpdaterVersion));
+  ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_P(IntegrationLowerVersionTest, ForceInstallBrokenAndInstallUpdaterAndApp) {
+  const std::string kAppId("test");
+  ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(GetParam().updater_setup_path));
+  ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
+  ASSERT_TRUE(WaitForUpdaterExit());
+  ASSERT_NO_FATAL_FAILURE(DeleteActiveUpdaterExecutable());
+
+  ScopedServer test_server(test_commands_);
+  ExpectUninstallPingPreviousVersion(test_server, GetParam().version);
+  const base::Version v1("1");
+  ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
+      base::Version("0.1"), v1));
+
+  // With "--force-install", the new version should install and become active.
+  ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
+      kAppId, /*is_silent_install=*/true,
+      /*tag=*/
+      base::StrCat(
+          {"appguid=", kAppId, "&needsadmin=",
+           IsSystemInstall(GetUpdaterScopeForTesting()) ? "true" : "false",
+           "&usagestats=1"}),
+      /*child_window_text_to_find=*/{},
+      /*always_launch_cmd=*/false,
+      /*verify_app_logo_loaded=*/false, /*expect_success=*/true,
+      /*wait_for_the_installer=*/true,
+      /*expected_exit_code=*/0,
+      /*additional_switches=*/{"force-install"}));
+  ASSERT_TRUE(WaitForUpdaterExit());
+
+  ASSERT_NO_FATAL_FAILURE(ExpectVersionActive(kUpdaterVersion));
+  ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+
+  // Cleanup the broken older version by reinstalling and uninstalling.
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(GetParam().updater_setup_path));
+  ASSERT_TRUE(WaitForUpdaterExit());
+  ASSERT_NO_FATAL_FAILURE(Install());
+  ASSERT_TRUE(WaitForUpdaterExit());
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 TEST_F(IntegrationTest, OverinstallBrokenSameVersion) {
   ASSERT_NO_FATAL_FAILURE(Install());
@@ -975,14 +1210,16 @@ TEST_F(IntegrationTest, SelfUninstallOutdatedUpdater) {
 
 TEST_F(IntegrationTest, QualifyUpdater) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(SetupFakeUpdaterLowerVersion());
   ASSERT_NO_FATAL_FAILURE(ExpectVersionNotActive(kUpdaterVersion));
 
+  ExpectInstallEvent(test_server, kQualificationAppId);
   ASSERT_NO_FATAL_FAILURE(
-      ExpectUpdateSequence(&test_server, kQualificationAppId, "",
+      ExpectUpdateSequence(test_server, kQualificationAppId, "",
                            UpdateService::Priority::kBackground,
                            base::Version("0.1"), base::Version("0.2")));
 
@@ -999,7 +1236,7 @@ TEST_F(IntegrationTest, QualifyUpdater) {
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectVersionActive(kUpdaterVersion));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1035,7 +1272,7 @@ TEST_P(IntegrationCleanupOldVersionTest, VariousArchitectures) {
   int dirs = 0;
   base::FileEnumerator(*path, false, base::FileEnumerator::DIRECTORIES)
       .ForEach([&dirs](const base::FilePath& path) {
-        if (base::Version(path.BaseName().MaybeAsASCII()).IsValid()) {
+        if (base::Version(path.BaseName().AsUTF8Unsafe()).IsValid()) {
           ++dirs;
         }
       });
@@ -1048,13 +1285,14 @@ TEST_P(IntegrationCleanupOldVersionTest, VariousArchitectures) {
 }
 
 TEST_F(IntegrationTest, SelfUpdate) {
-  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(InstallApp("test"));
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
+  ScopedServer test_server(test_commands_);
   base::Version next_version(base::StringPrintf("%s1", kUpdaterVersion));
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
+      test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
       base::Version(kUpdaterVersion), next_version));
 
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
@@ -1062,18 +1300,18 @@ TEST_F(IntegrationTest, SelfUpdate) {
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kUpdaterAppId, next_version));
   ASSERT_NO_FATAL_FAILURE(ExpectRegistered("test"));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, SelfUpdateWithWakeAll) {
-  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(InstallApp("test"));
 
   base::Version next_version(base::StringPrintf("%s1", kUpdaterVersion));
+  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
+      test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
       base::Version(kUpdaterVersion), next_version));
 
   ASSERT_NO_FATAL_FAILURE(RunWakeAll());
@@ -1081,14 +1319,13 @@ TEST_F(IntegrationTest, SelfUpdateWithWakeAll) {
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kUpdaterAppId, next_version));
   ASSERT_NO_FATAL_FAILURE(ExpectRegistered("test"));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, NoSelfUpdateIfNoEula) {
   ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(
-      Install(base::Value::List().Append(kEulaRequiredSwitch)));
+  ASSERT_NO_FATAL_FAILURE(Install({kEulaRequiredSwitch}));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(
@@ -1099,8 +1336,7 @@ TEST_F(IntegrationTest, NoSelfUpdateIfNoEula) {
 #if BUILDFLAG(IS_WIN)
 TEST_F(IntegrationTest, UninstallWithoutPingIfNoEula) {
   ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(
-      Install(base::Value::List().Append(kEulaRequiredSwitch)));
+  ASSERT_NO_FATAL_FAILURE(Install({kEulaRequiredSwitch}));
   ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/false,
                                             /*is_silent_install=*/false));
   ASSERT_TRUE(WaitForUpdaterExit());
@@ -1117,8 +1353,7 @@ TEST_F(IntegrationTest, SelfUpdateAfterEulaAcceptedViaRegistry) {
     GTEST_SKIP() << "HKLM/CSM only exists in system scope.";
   }
   ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(
-      Install(base::Value::List().Append(kEulaRequiredSwitch)));
+  ASSERT_NO_FATAL_FAILURE(Install({kEulaRequiredSwitch}));
 
   // Set EULA accepted on the updater app itself.
   ASSERT_EQ(
@@ -1132,26 +1367,43 @@ TEST_F(IntegrationTest, SelfUpdateAfterEulaAcceptedViaRegistry) {
 
   base::Version next_version(base::StringPrintf("%s1", kUpdaterVersion));
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
+      test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
       base::Version(kUpdaterVersion), next_version));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kUpdaterAppId, next_version));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
+
+TEST_F(IntegrationTest, TaskSchedulerHighToMedium) {
+  if (!IsSystemInstall(GetUpdaterScopeForTesting())) {
+    GTEST_SKIP();
+  }
+
+  // Install the scheduled task at high integrity, then test that the task is
+  // visible and can be deleted from medium integrity.
+  ASSERT_NO_FATAL_FAILURE(
+      InstallScheduledTask(/*run_elevated=*/true, "Task1", true));
+  ASSERT_NO_FATAL_FAILURE(
+      IsScheduledTaskRegistered(/*run_elevated=*/false, "Task1", true));
+  ASSERT_NO_FATAL_FAILURE(
+      DeleteScheduledTask(/*run_elevated=*/false, "Task1", true));
+  ASSERT_NO_FATAL_FAILURE(
+      DeleteScheduledTask(/*run_elevated=*/true, "Task1", true));
+}
+
 #endif  // BUILDFLAG(IS_WIN)
 
 #if !BUILDFLAG(IS_LINUX)
 // InstallAppViaService does not work on Linux.
 TEST_F(IntegrationTest, SelfUpdateAfterEulaAcceptedViaInstall) {
   ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(
-      Install(base::Value::List().Append(kEulaRequiredSwitch)));
+  ASSERT_NO_FATAL_FAILURE(Install({kEulaRequiredSwitch}));
 
   // Installing an app implies EULA accepted.
   ASSERT_NO_FATAL_FAILURE(ExpectAppsUpdateSequence(
-      GetUpdaterScopeForTesting(), &test_server,
+      GetUpdaterScopeForTesting(), test_server,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation(
@@ -1166,13 +1418,13 @@ TEST_F(IntegrationTest, SelfUpdateAfterEulaAcceptedViaInstall) {
 
   base::Version next_version(base::StringPrintf("%s1", kUpdaterVersion));
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
+      test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
       base::Version(kUpdaterVersion), next_version));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kUpdaterAppId, next_version));
   ASSERT_NO_FATAL_FAILURE(ExpectRegistered(kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 #endif  // !BUILDFLAG(IS_LINUX)
@@ -1185,13 +1437,16 @@ TEST_F(IntegrationTest, ReportsActive) {
   ASSERT_GE(TestTimeouts::action_timeout(), base::Seconds(18));
   base::test::ScopedRunLoopTimeout timeout(FROM_HERE,
                                            TestTimeouts::action_timeout());
-
   ScopedServer test_server(test_commands_);
+
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
   // Register apps test1 and test2. Expect pings for each.
+  ExpectInstallEvent(test_server, "test1");
   ASSERT_NO_FATAL_FAILURE(InstallApp("test1"));
+  ExpectInstallEvent(test_server, "test2");
   ASSERT_NO_FATAL_FAILURE(InstallApp("test2"));
 
   // Set test1 to be active and do a background updatecheck.
@@ -1205,8 +1460,8 @@ TEST_F(IntegrationTest, ReportsActive) {
             R"("ping":{"ad":-1,.*)"})},
       R"()]}')"
       "\n"
-      R"({"response":{"protocol":"3.1","daystart":{"elapsed_)"
-      R"(days":5098}},"app":[{"appid":"test1","status":"ok",)"
+      R"({"response":{"protocol":"4.0","daystart":{"elapsed_)"
+      R"(days":5098}},"apps":[{"appid":"test1","status":"ok",)"
       R"("updatecheck":{"status":"noupdate"}},{"appid":"test2",)"
       R"("status":"ok","updatecheck":{"status":"noupdate"}}]})");
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
@@ -1215,7 +1470,7 @@ TEST_F(IntegrationTest, ReportsActive) {
   ASSERT_NO_FATAL_FAILURE(ExpectNotActive("test1"));
   ASSERT_NO_FATAL_FAILURE(ExpectNotActive("test2"));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1239,46 +1494,250 @@ TEST_F(IntegrationTest, CheckForUpdate_UpdaterNotInstalled) {
 
 TEST_F(IntegrationTest, CheckForUpdate) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
 
   const std::string kAppId("test");
+  ExpectInstallEvent(test_server, kAppId);
   ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
-      &test_server, kAppId, UpdateService::Priority::kForeground,
+      test_server, kAppId, UpdateService::Priority::kForeground,
       base::Version("0.1"), base::Version("1")));
   ASSERT_NO_FATAL_FAILURE(CheckForUpdate(kAppId));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+#if BUILDFLAG(IS_WIN)
+TEST_F(IntegrationTest, CheckForUpdateAndInstallAppViaMojo) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
+
+  const std::string kAppId("test");
+  ExpectInstallEvent(test_server, kAppId);
+  ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
+  ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
+      test_server, kAppId, UpdateService::Priority::kForeground,
+      base::Version("0.1"), base::Version("1")));
+
+  {
+    scoped_refptr<UpdateService> update_service =
+        CreateUpdateServiceProxyMojo(GetUpdaterScopeForTesting());
+    {
+      base::RunLoop loop;
+      update_service->CheckForUpdate(
+          "test", UpdateService::Priority::kForeground,
+          UpdateService::PolicySameVersionUpdate::kNotAllowed,
+          /*language=*/{}, base::DoNothing(),
+          base::BindLambdaForTesting([&](UpdateService::Result result) {
+            EXPECT_EQ(result, UpdateService::Result::kSuccess)
+                << "result == " << result;
+            loop.Quit();
+          }));
+      loop.Run();
+    }
+
+    {
+      if (!IsSystemInstall(GetUpdaterScopeForTesting())) {
+        ASSERT_NO_FATAL_FAILURE(ExpectAppsUpdateSequence(
+            GetUpdaterScopeForTesting(), test_server,
+            /*request_attributes=*/{},
+            {
+                AppUpdateExpectation(
+                    kApp1.GetInstallCommandLineArgs(/*install_v1=*/true),
+                    kApp1.appid, base::Version({0, 0, 0, 0}), kApp1.v1,
+                    /*is_install=*/true,
+                    /*should_update=*/true, false, "", "",
+                    GetInstallerPath(kApp1.v1_crx)),
+            }));
+      }
+
+      RegistrationRequest registration;
+      registration.app_id = kApp1.appid;
+      registration.version = kNullVersion;
+      base::RunLoop loop;
+      update_service->Install(
+          registration, /*client_install_data=*/"", /*install_data_index=*/"",
+          UpdateService::Priority::kForeground,
+          /*language=*/{}, base::DoNothing(),
+          base::BindLambdaForTesting([&](UpdateService::Result result) {
+            if (IsSystemInstall(GetUpdaterScopeForTesting())) {
+              // TODO(crbug.com/456542123): the system case will change after
+              // the client proxy allows impersonation and the server stub gates
+              // method calls based on the client's integrity levels.
+              EXPECT_EQ(result, UpdateService::Result::kPermissionDenied)
+                  << "result == " << result;
+            } else {
+              EXPECT_EQ(result, UpdateService::Result::kSuccess)
+                  << "result == " << result;
+            }
+            loop.Quit();
+          }));
+      loop.Run();
+    }
+  }
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+#endif  // BUILDFLAG(IS_WIN)
+
+TEST_F(IntegrationTest, GetUpdaterState) {
+#if !BUILDFLAG(IS_MAC)
+  ASSERT_NO_FATAL_FAILURE(SetupFakeUpdaterLowerVersion());
+  ASSERT_NO_FATAL_FAILURE(SetupFakeUpdaterHigherVersion());
+#endif  // !BUILDFLAG(IS_MAC)
+
+  ASSERT_NO_FATAL_FAILURE(SetLastChecked(base::Time::Now() - base::Minutes(1)));
+  ASSERT_NO_FATAL_FAILURE(Install());
+
+  {
+    scoped_refptr<UpdateService> update_service =
+#if BUILDFLAG(IS_WIN)
+        CreateUpdateServiceProxyMojo(GetUpdaterScopeForTesting());
+#else   // BUILDFLAG(IS_WIN)
+        CreateUpdateServiceProxy(GetUpdaterScopeForTesting());
+#endif  // BUILDFLAG(IS_WIN)
+    base::RunLoop loop;
+    update_service->GetUpdaterState(base::BindLambdaForTesting(
+        [&](const UpdateService::UpdaterState& result) {
+          EXPECT_EQ(result.active_version, kUpdaterVersion);
+
+#if !BUILDFLAG(IS_MAC)
+          std::vector<uint32_t> components =
+              base::Version(kUpdaterVersion).components();
+          const base::CheckedNumeric<uint32_t> new_version = components[0] + 1;
+          ASSERT_TRUE(new_version.AssignIfValid(&components[0]));
+
+          EXPECT_THAT(result.inactive_versions,
+                      testing::UnorderedElementsAre(
+                          "100.0.0.0",
+                          base::Version(std::move(components)).GetString()));
+#endif  // !BUILDFLAG(IS_MAC)
+
+          EXPECT_THAT(result.last_checked,
+                      testing::AllOf(
+                          testing::Lt(base::Time::Now()),
+                          testing::Gt(base::Time::Now() - base::Minutes(2))));
+          EXPECT_GE(base::Time::Now(), result.last_started);
+          loop.Quit();
+        }));
+    loop.Run();
+  }
+
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, GetPoliciesJson) {
+  base::DictValue dict_policies;
+  dict_policies.Set("autoupdatecheckperiodminutes",
+                    base::Seconds(64800).InMinutes());
+  dict_policies.Set("updatessuppressedstarthour", 15);
+  dict_policies.Set("updatessuppressedstartmin", 0);
+  dict_policies.Set("updatessuppresseddurationmin", 120);
+
+  // Set app policy for `test1` to force install.
+  dict_policies.Set("installtest1", 6);
+
+  // Set app policy for `test2` to allow automatic updates only.
+  dict_policies.Set("updatetest2", 3);
+  ASSERT_NO_FATAL_FAILURE(SetDictPolicies(dict_policies));
+  ASSERT_NO_FATAL_FAILURE(Install());
+
+  {
+    scoped_refptr<UpdateService> update_service =
+#if BUILDFLAG(IS_WIN)
+        CreateUpdateServiceProxyMojo(GetUpdaterScopeForTesting());
+#else   // BUILDFLAG(IS_WIN)
+        CreateUpdateServiceProxy(GetUpdaterScopeForTesting());
+#endif  // BUILDFLAG(IS_WIN)
+    base::RunLoop loop;
+    update_service->GetPoliciesJson(
+        base::BindLambdaForTesting([&](const std::string& result) {
+          const auto root = base::JSONReader::Read(
+              result, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+          ASSERT_TRUE(root);
+          const base::DictValue& app_policies = CHECK_DEREF(
+              CHECK_DEREF(root).GetDict().FindDict("policiesByAppId"));
+          const base::DictValue& test1_install_policy = CHECK_DEREF(
+              CHECK_DEREF(app_policies.FindDict("test1")).FindDict("Install"));
+          EXPECT_EQ(
+              CHECK_DEREF(test1_install_policy.FindString("prevailingSource")),
+              "DictValuePolicy");
+          EXPECT_EQ(CHECK_DEREF(CHECK_DEREF(test1_install_policy.FindDict(
+                                                "valuesBySource"))
+                                    .FindInt("DictValuePolicy")),
+                    6);
+          const base::DictValue& test2_update_policy = CHECK_DEREF(
+              CHECK_DEREF(app_policies.FindDict("test2")).FindDict("Update"));
+          EXPECT_EQ(
+              CHECK_DEREF(test2_update_policy.FindString("prevailingSource")),
+              "DictValuePolicy");
+          EXPECT_EQ(CHECK_DEREF(CHECK_DEREF(test2_update_policy.FindDict(
+                                                "valuesBySource"))
+                                    .FindInt("DictValuePolicy")),
+                    3);
+
+          const base::DictValue& updater_policies = CHECK_DEREF(
+              CHECK_DEREF(root).GetDict().FindDict("policiesByName"));
+          const base::DictValue& last_check_period_policy =
+              CHECK_DEREF(updater_policies.FindDict("LastCheckPeriod"));
+          EXPECT_EQ(CHECK_DEREF(last_check_period_policy.FindString(
+                        "prevailingSource")),
+                    "DictValuePolicy");
+          EXPECT_EQ(CHECK_DEREF(CHECK_DEREF(last_check_period_policy.FindDict(
+                                                "valuesBySource"))
+                                    .FindString("DictValuePolicy")),
+                    "64800000000");
+          const base::DictValue& updates_suppressed_policy =
+              CHECK_DEREF(updater_policies.FindDict("UpdatesSuppressed"));
+          EXPECT_EQ(CHECK_DEREF(updates_suppressed_policy.FindString(
+                        "prevailingSource")),
+                    "DictValuePolicy");
+          EXPECT_EQ(CHECK_DEREF(CHECK_DEREF(updates_suppressed_policy.FindDict(
+                                                "valuesBySource"))
+                                    .FindDict("DictValuePolicy")),
+                    base::DictValue()
+                        .Set("Duration", 120)
+                        .Set("StartHour", 15)
+                        .Set("StartMinute", 0));
+          loop.Quit();
+        }));
+    loop.Run();
+  }
+
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, UpdateBadHash) {
-  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(Install());
-
   const std::string kAppId("test");
   ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequenceBadHash(
-      &test_server, kAppId, "", UpdateService::Priority::kBackground,
+      test_server, kAppId, "", UpdateService::Priority::kBackground,
       base::Version("0.1"), base::Version("1")));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, UpdateErrorStatus) {
-  ScopedServer test_server(test_commands_);
-
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/true));
 
+  ScopedServer test_server(test_commands_);
   for (const char* app_response_status :
        {"noupdate", "error-internal", "error-hash", "error-osnotsupported",
         "error-hwnotsupported", "error-unsupportedprotocol"}) {
     ExpectAppsUpdateSequence(
-        GetUpdaterScopeForTesting(), &test_server, {},
+        GetUpdaterScopeForTesting(), test_server, {},
         {
             AppUpdateExpectation(
                 kApp1.GetInstallCommandLineArgs(/*install_v1=*/false),
@@ -1301,20 +1760,20 @@ TEST_F(IntegrationTest, UpdateErrorStatus) {
         << "Failed to set last-checked to force next update check.";
   }
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, UpdateApp) {
-  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(Install());
 
   const std::string kAppId("test");
   ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
   base::Version v1("1");
+  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kBackground,
+      test_server, kAppId, "", UpdateService::Priority::kBackground,
       base::Version("0.1"), v1));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
 
@@ -1323,7 +1782,7 @@ TEST_F(IntegrationTest, UpdateApp) {
   // Skip the download in this case, because it is already in cache from the
   // previous update sequence. A real update would use a different CRX for v2.
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kAppId, kInstallDataIndex,
+      test_server, kAppId, kInstallDataIndex,
       UpdateService::Priority::kForeground, v1, v2, false, true));
   ASSERT_NO_FATAL_FAILURE(Update(kAppId, kInstallDataIndex));
 
@@ -1332,7 +1791,53 @@ TEST_F(IntegrationTest, UpdateApp) {
   ASSERT_NO_FATAL_FAILURE(ExpectLastChecked());
   ASSERT_NO_FATAL_FAILURE(ExpectLastStarted());
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, UpdateAppXZ) {
+  ASSERT_NO_FATAL_FAILURE(Install());
+
+  const std::string kAppId("test");
+  ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
+  base::Version v1("1");
+  ScopedServer test_server(test_commands_);
+  ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
+      test_server, kAppId, "", UpdateService::Priority::kBackground,
+      base::Version("0.1"), v1, false, false, base::Version(kUpdaterVersion),
+      ".*", true));
+  ASSERT_NO_FATAL_FAILURE(RunWake(0));
+  ASSERT_TRUE(WaitForUpdaterExit());
+  ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, UpdateApps) {
+  ASSERT_NO_FATAL_FAILURE(Install());
+
+  const std::string kAppId("test");
+  ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
+  base::Version v1("1");
+  ScopedServer test_server(test_commands_);
+  ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
+      base::Version("0.1"), v1));
+  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(test_server, kUpdaterAppId));
+  ASSERT_NO_FATAL_FAILURE(RunUpdateApps(0));
+
+  base::Version v2("2");
+  ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
+      test_server, kAppId, "", UpdateService::Priority::kForeground, v1, v2,
+      false, true));
+  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(test_server, kUpdaterAppId));
+  ASSERT_NO_FATAL_FAILURE(RunUpdateApps(0));
+
+  ASSERT_TRUE(WaitForUpdaterExit());
+  ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v2));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1349,7 +1854,7 @@ TEST_F(IntegrationTest, SendPing) {
       .error_code = 111,
       .extra_code1 = 222,
   };
-  ASSERT_NO_FATAL_FAILURE(ExpectPingRequest(&test_server, kAppId, ping_params));
+  ASSERT_NO_FATAL_FAILURE(ExpectPingRequest(test_server, kAppId, ping_params));
 
   base::WaitableEvent ping_complete_event;
   base::ThreadPool::CreateSequencedTaskRunner(
@@ -1381,20 +1886,22 @@ TEST_F(IntegrationTest, SendPing) {
 TEST_F(IntegrationTest, GZipUpdateResponses) {
   ScopedServer test_server(test_commands_);
   test_server.set_gzip_response(true);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
 
   const std::string kAppId("test");
+  ExpectInstallEvent(test_server, kAppId);
   ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
   base::Version v1("1");
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kBackground,
+      test_server, kAppId, "", UpdateService::Priority::kBackground,
       base::Version("0.1"), v1));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
 
   base::Version v2("2");
   const std::string kInstallDataIndex("test_install_data_index");
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kAppId, kInstallDataIndex,
+      test_server, kAppId, kInstallDataIndex,
       UpdateService::Priority::kForeground, v1, v2, false, true));
   ASSERT_NO_FATAL_FAILURE(Update(kAppId, kInstallDataIndex));
 
@@ -1403,12 +1910,13 @@ TEST_F(IntegrationTest, GZipUpdateResponses) {
   ASSERT_NO_FATAL_FAILURE(ExpectLastChecked());
   ASSERT_NO_FATAL_FAILURE(ExpectLastStarted());
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, UpdateAppSucceedsEvenAfterDeletingInterfaces) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_TRUE(WaitForUpdaterExit());
 
@@ -1446,10 +1954,11 @@ TEST_F(IntegrationTest, UpdateAppSucceedsEvenAfterDeletingInterfaces) {
   ASSERT_FALSE(AreComInterfacesPresent(scope, false));
 
   const std::string kAppId("test");
+  ExpectInstallEvent(test_server, kAppId);
   ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
   base::Version v1("1");
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kBackground,
+      test_server, kAppId, "", UpdateService::Priority::kBackground,
       base::Version("0.1"), v1));
 
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
@@ -1457,7 +1966,7 @@ TEST_F(IntegrationTest, UpdateAppSucceedsEvenAfterDeletingInterfaces) {
   base::Version v2("2");
   const std::string kInstallDataIndex("test_install_data_index");
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kAppId, kInstallDataIndex,
+      test_server, kAppId, kInstallDataIndex,
       UpdateService::Priority::kForeground, v1, v2, false, true));
   ASSERT_NO_FATAL_FAILURE(Update(kAppId, kInstallDataIndex));
 
@@ -1466,12 +1975,12 @@ TEST_F(IntegrationTest, UpdateAppSucceedsEvenAfterDeletingInterfaces) {
   ASSERT_NO_FATAL_FAILURE(ExpectLastChecked());
   ASSERT_NO_FATAL_FAILURE(ExpectLastStarted());
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 class IntegrationMetainstallerTest
-    : public ::testing::WithParamInterface<std::tuple<int, std::string>>,
+    : public ::testing::WithParamInterface<std::string>,
       public IntegrationTest {
  protected:
   void SetUp() override {
@@ -1480,49 +1989,44 @@ class IntegrationMetainstallerTest
   }
 
   void TearDown() override {
+    ExpectInstallEvent(*test_server_, kUpdaterAppId);
     ASSERT_NO_FATAL_FAILURE(Install());
-    ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+    ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
     ASSERT_NO_FATAL_FAILURE(Uninstall());
 
     IntegrationTest::TearDown();
   }
 
-  int usagestats() const { return std::get<0>(GetParam()); }
-  std::string appname() const { return std::get<1>(GetParam()); }
+  std::string appname() const { return GetParam(); }
 
   std::unique_ptr<ScopedServer> test_server_;
   static constexpr char kAppId[] = "test1";
 };
 
-INSTANTIATE_TEST_SUITE_P(
-    IntegrationMetainstallerTestCases,
-    IntegrationMetainstallerTest,
-    ::testing::Combine(::testing::Values(1, 0),
-                       ::testing::Values("&appname=MetainstallerUI%20Test",
-                                         "")));
+INSTANTIATE_TEST_SUITE_P(IntegrationMetainstallerTestCases,
+                         IntegrationMetainstallerTest,
+                         ::testing::Values("&appname=MetainstallerUI%20Test",
+                                           ""));
 
 TEST_P(IntegrationMetainstallerTest, UIAndPings) {
-  if (usagestats()) {
-    ASSERT_NO_FATAL_FAILURE(ExpectPingRequest(
-        test_server_.get(), kUpdaterAppId,
-        {
-            .event_type = update_client::protocol_request::kEventInstall,
-            .result = 0,
-            .error_code = 73118,  // ExitCode::INVALID_OPTION
-            .extra_code1 = 0,
-        }));
-  }
+  ASSERT_NO_FATAL_FAILURE(ExpectPingRequest(
+      *test_server_, kUpdaterAppId,
+      {
+          .event_type = update_client::protocol_request::kEventInstall,
+          .result = 0,
+          .error_code = 73118,  // ExitCode::INVALID_OPTION
+          .extra_code1 = 0,
+      }));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kAppId, /*is_silent_install=*/appname().empty(),
       /*tag=*/
-      base::StrCat({"appguid=", kAppId, appname(),
-                    "&usagestats=", base::NumberToString(usagestats())}),
+      base::StrCat({"appguid=", kAppId, appname(), "&usagestats=0"}),
       /*child_window_text_to_find=*/appname().empty() ? "" : "INVALID_OPTION",
       /*always_launch_cmd=*/false,
       /*verify_app_logo_loaded=*/false, /*expect_success=*/false,
       /*wait_for_the_installer=*/true,
       /*expected_exit_code=*/73118,
-      /*additional_switches=*/base::Value::List().Append("invalid-switch")));
+      /*additional_switches=*/{"invalid-switch"}));
 }
 
 class IntegrationMetainstallerLangTest
@@ -1535,8 +2039,9 @@ class IntegrationMetainstallerLangTest
   }
 
   void TearDown() override {
+    ExpectInstallEvent(*test_server_, kUpdaterAppId);
     ASSERT_NO_FATAL_FAILURE(Install());
-    ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+    ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
     ASSERT_NO_FATAL_FAILURE(Uninstall());
 
     IntegrationTest::TearDown();
@@ -1553,6 +2058,14 @@ INSTANTIATE_TEST_SUITE_P(IntegrationMetainstallerLangTestCases,
                          ::testing::Values("en", "de", "ar", "hi"));
 
 TEST_P(IntegrationMetainstallerLangTest, Test) {
+  ASSERT_NO_FATAL_FAILURE(ExpectPingRequest(
+      *test_server_, kUpdaterAppId,
+      {
+          .event_type = update_client::protocol_request::kEventInstall,
+          .result = 0,
+          .error_code = 73118,  // ExitCode::INVALID_OPTION
+          .extra_code1 = 0,
+      }));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kAppId, /*is_silent_install=*/false,
       /*tag=*/
@@ -1565,30 +2078,34 @@ TEST_P(IntegrationMetainstallerLangTest, Test) {
       /*verify_app_logo_loaded=*/false, /*expect_success=*/false,
       /*wait_for_the_installer=*/true,
       /*expected_exit_code=*/73118,
-      /*additional_switches=*/base::Value::List().Append("invalid-switch")));
+      /*additional_switches=*/{"invalid-switch"}));
 }
 #endif  // BUILDFLAG(IS_WIN)
 
 TEST_F(IntegrationTest, NoCheckWhenLastCheckedRecently) {
   ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(SetLastChecked(base::Time::Now() - base::Minutes(5)));
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
+  ExpectInstallEvent(test_server, "test");
   ASSERT_NO_FATAL_FAILURE(InstallApp("test"));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, NoCheckWhenLastCheckedRecentlyPolicy) {
   ScopedServer test_server(test_commands_);
-  base::Value::Dict dict_policies;
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  base::DictValue dict_policies;
   dict_policies.Set("autoupdatecheckperiodminutes", 60 * 18);
   ASSERT_NO_FATAL_FAILURE(SetLastChecked(base::Time::Now() - base::Hours(12)));
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(SetDictPolicies(dict_policies));
+  ExpectInstallEvent(test_server, "test");
   ASSERT_NO_FATAL_FAILURE(InstallApp("test"));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1596,15 +2113,17 @@ TEST_F(IntegrationTest, NoCheckWhenSuppressed) {
   ScopedServer test_server(test_commands_);
   base::Time::Exploded now;
   base::Time::Now().LocalExplode(&now);
-  base::Value::Dict dict_policies;
+  base::DictValue dict_policies;
   dict_policies.Set("updatessuppressedstarthour", (now.hour - 1 + 24) % 24);
   dict_policies.Set("updatessuppressedstartmin", 0);
   dict_policies.Set("updatessuppresseddurationmin", 120);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(SetDictPolicies(dict_policies));
+  ExpectInstallEvent(test_server, "test");
   ASSERT_NO_FATAL_FAILURE(InstallApp("test"));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1612,8 +2131,9 @@ TEST_F(IntegrationTest, InstallUpdaterAndApp) {
   ScopedServer test_server(test_commands_);
   const std::string kAppId("test");
   const base::Version v1("1");
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1));
 
   ASSERT_NO_FATAL_FAILURE(
@@ -1622,7 +2142,15 @@ TEST_F(IntegrationTest, InstallUpdaterAndApp) {
 
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+#if BUILDFLAG(IS_WIN)
+  // TODO(crbug.com/445972566): call `ExpectCleanUpdateClientTempDirectories`
+  // from `ExpectClean` for all integration tests once the older updater
+  // versions are revised to a version higher than `142.0.7420.0`.
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectCleanUpdateClientTempDirectories(GetUpdaterScopeForTesting()));
+#endif  // BUILDFLAG(IS_WIN)
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1631,15 +2159,18 @@ TEST_F(IntegrationTest, InstallUpdaterAndTwoApps) {
   const std::string kAppId("test");
   const std::string kAppId2("test2");
   const base::Version v1("1");
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kAppId, /*is_silent_install=*/true,
       base::StrCat({"appguid=", kAppId, "&ap=foo&usagestats=1"})));
+  // The download is skipped because the CRX was cached when installing the
+  // first app.
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId2, "", UpdateService::Priority::kForeground,
-      base::Version({0, 0, 0, 0}), v1));
+      test_server, kAppId2, "", UpdateService::Priority::kForeground,
+      base::Version({0, 0, 0, 0}), v1, false, true));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kAppId2, /*is_silent_install=*/true,
       base::StrCat({"appguid=", kAppId2, "&ap=foo2&usagestats=1"})));
@@ -1650,7 +2181,37 @@ TEST_F(IntegrationTest, InstallUpdaterAndTwoApps) {
   ASSERT_NO_FATAL_FAILURE(ExpectAppTag(kAppId, "foo"));
   ASSERT_NO_FATAL_FAILURE(ExpectAppTag(kAppId2, "foo2"));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, ReferralId) {
+  ScopedServer test_server(test_commands_);
+  const std::string kAppId("test");
+  const base::Version v1("1");
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
+      base::Version({0, 0, 0, 0}), v1));
+
+  ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
+      kAppId, /*is_silent_install=*/true, "referral=foobar&usagestats=1"));
+  ASSERT_TRUE(WaitForUpdaterExit());
+
+  ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
+
+#if BUILDFLAG(IS_WIN)
+  std::wstring referral_id;
+  EXPECT_EQ(
+      ERROR_SUCCESS,
+      base::win::RegKey(UpdaterScopeToHKeyRoot(GetUpdaterScopeForTesting()),
+                        GetAppClientStateKey(base::UTF8ToWide(kAppId)).c_str(),
+                        Wow6432(KEY_READ))
+          .ReadValue(kRegValueReferralId, &referral_id));
+  EXPECT_EQ(referral_id, L"foobar");
+#endif  // BUILDFLAG(IS_WIN)
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1658,14 +2219,15 @@ TEST_F(IntegrationTest, ChangeTag) {
   ScopedServer test_server(test_commands_);
   const std::string kAppId("test");
   const base::Version v1("1");
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kAppId, /*is_silent_install=*/true,
       base::StrCat({"appguid=", kAppId, "&ap=foo&usagestats=1"})));
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({1}), v1, false, true));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kAppId, /*is_silent_install=*/true,
@@ -1675,7 +2237,7 @@ TEST_F(IntegrationTest, ChangeTag) {
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
   ASSERT_NO_FATAL_FAILURE(ExpectAppTag(kAppId, "foo2"));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1691,17 +2253,100 @@ TEST_F(IntegrationTest, SetTagRoundTrip) {
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
+#if BUILDFLAG(IS_MAC)
+TEST_F(IntegrationTest, XattrTagWriteRead) {
+  base::ScopedTempFile tag_me;
+  ASSERT_TRUE(tag_me.Create());
+  EXPECT_TRUE(tagging::WriteTagStringToApplicationInstanceXattr(
+      tag_me.path(),
+      "brand=TEST&iid=TestInstallId&appguid=org.chromium.test&ap=example"));
+
+  base::expected<tagging::TagArgs, tagging::ErrorCode> read_result =
+      tagging::ReadTagFromApplicationInstanceXattr(tag_me.path());
+  ASSERT_TRUE(read_result.has_value())
+      << "couldn't read tag: " << read_result.error();
+
+  EXPECT_EQ(read_result->brand_code, "TEST");
+  EXPECT_EQ(read_result->installation_id, "TestInstallId");
+
+  ASSERT_EQ(read_result->apps.size(), 1u);
+  const tagging::AppArgs& app_args = read_result->apps[0];
+  EXPECT_EQ(app_args.app_id, "org.chromium.test");
+  EXPECT_EQ(app_args.ap, "example");
+}
+
+TEST_F(IntegrationTest, NoTagXattrRead) {
+  base::ScopedTempFile dont_tag_me;
+  ASSERT_TRUE(dont_tag_me.Create());
+  base::expected<tagging::TagArgs, tagging::ErrorCode> read_result =
+      tagging::ReadTagFromApplicationInstanceXattr(dont_tag_me.path());
+  ASSERT_FALSE(read_result.has_value());
+  EXPECT_EQ(read_result.error(), tagging::ErrorCode::kTagNotFound);
+}
+
+TEST_F(IntegrationTest, EmptyTagXattrRead) {
+  base::ScopedTempFile tag_me;
+  ASSERT_TRUE(tag_me.Create());
+  EXPECT_TRUE(
+      tagging::WriteTagStringToApplicationInstanceXattr(tag_me.path(), ""));
+
+  base::expected<tagging::TagArgs, tagging::ErrorCode> read_result =
+      tagging::ReadTagFromApplicationInstanceXattr(tag_me.path());
+
+  ASSERT_FALSE(read_result.has_value());
+  EXPECT_EQ(read_result.error(), tagging::ErrorCode::kTagNotFound);
+}
+
+TEST_F(IntegrationTest, NoXattrReadPath) {
+  base::expected<tagging::TagArgs, tagging::ErrorCode> read_result =
+      tagging::ReadTagFromApplicationInstanceXattr({});
+  ASSERT_FALSE(read_result.has_value());
+  EXPECT_EQ(read_result.error(), tagging::ErrorCode::kTagNotFound);
+}
+
+TEST_F(IntegrationTest, KSAdminXattrTagReadBrandSuccess) {
+  ASSERT_NO_FATAL_FAILURE(Install());
+  base::ScopedTempFile tag_me;
+  ASSERT_TRUE(tag_me.Create());
+  EXPECT_TRUE(tagging::WriteTagStringToApplicationInstanceXattr(
+      tag_me.path(),
+      "brand=TEST&iid=TestInstallId&appguid=org.chromium.test&ap=example"));
+  ExpectKSAdminXattrBrand(false, tag_me.path(), "TEST");
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, KSAdminXattrTagReadNoBrandSuccess) {
+  ASSERT_NO_FATAL_FAILURE(Install());
+  base::ScopedTempFile tag_me_without_brand;
+  ASSERT_TRUE(tag_me_without_brand.Create());
+  EXPECT_TRUE(tagging::WriteTagStringToApplicationInstanceXattr(
+      tag_me_without_brand.path(),
+      "iid=TestInstallId&appguid=org.chromium.test&ap=example"));
+  ExpectKSAdminXattrBrand(false, tag_me_without_brand.path(), "");
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, KSAdminXattrTagBrandNoXattrFailure) {
+  ASSERT_NO_FATAL_FAILURE(Install());
+  base::ScopedTempFile dont_tag_me;
+  ASSERT_TRUE(dont_tag_me.Create());
+  ExpectKSAdminXattrBrand(false, dont_tag_me.path(), std::nullopt);
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+#endif
+
 TEST_F(IntegrationTest, InstallId) {
   ScopedServer test_server(test_commands_);
   const std::string kAppId("test");
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), base::Version("1"), false, false,
       base::Version(kUpdaterVersion), "\"iid\":\"my_install_id\""));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kAppId, /*is_silent_install=*/true,
       base::StrCat({"appguid=", kAppId, "&iid=my_install_id"})));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1720,11 +2365,14 @@ TEST_P(IntegrationSansInstallIdTest, Test) {
                  << GetParam().updater_setup_path << " is not valid";
   }
 
+  ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(GetParam().updater_setup_path));
+  ASSERT_TRUE(WaitForUpdaterExit());
+
   ScopedServer test_server(test_commands_);
   const std::string kAppId("test");
 
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), base::Version("1"), false, false,
       GetParam().version, ".*"));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
@@ -1734,9 +2382,9 @@ TEST_P(IntegrationSansInstallIdTest, Test) {
       /*verify_app_logo_loaded=*/false, /*expect_success=*/true,
       /*wait_for_the_installer=*/true,
       /*expected_exit_code=*/{},
-      /*additional_switches=*/{}, GetParam().updater_setup_path));
+      /*additional_switches=*/{}));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
 
   // Cleanup by overinstalling the current version and uninstalling.
   ASSERT_NO_FATAL_FAILURE(Install());
@@ -1745,27 +2393,31 @@ TEST_P(IntegrationSansInstallIdTest, Test) {
 
 TEST_F(IntegrationTest, MultipleWakesOneNetRequest) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
   // Only one sequence visible to the server despite multiple wakes.
-  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(&test_server, kUpdaterAppId));
+  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(test_server, kUpdaterAppId));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, MultipleUpdateAllsMultipleNetRequests) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
-  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(&test_server, kUpdaterAppId));
+  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(test_server, kUpdaterAppId));
   ASSERT_NO_FATAL_FAILURE(UpdateAll());
-  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(&test_server, kUpdaterAppId));
+  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(test_server, kUpdaterAppId));
   ASSERT_NO_FATAL_FAILURE(UpdateAll());
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1797,17 +2449,21 @@ INSTANTIATE_TEST_SUITE_P(UseLegacyInstallApp,
 
 TEST_P(IntegrationGetAppStatesTest, Test) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
 
   const std::string kAppId("test");
   const base::Version v1("0.1");
+  if (!UseLegacyInstallApp()) {
+    ExpectInstallEvent(test_server, kAppId);
+  }
   ASSERT_NO_FATAL_FAILURE(InstallAppId(kAppId));
 
   if (!UseLegacyInstallApp()) {
     ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
   }
 
-  base::Value::Dict expected_app_state;
+  base::DictValue expected_app_state;
   expected_app_state.Set("app_id", kAppId);
   expected_app_state.Set("version", v1.GetString());
   expected_app_state.Set("ap", "");
@@ -1815,29 +2471,31 @@ TEST_P(IntegrationGetAppStatesTest, Test) {
   expected_app_state.Set("brand_path", "");
   expected_app_state.Set("ecp", "");
   expected_app_state.Set("cohort", "");
-  base::Value::Dict expected_app_states;
+  base::DictValue expected_app_states;
   expected_app_states.Set(kAppId, std::move(expected_app_state));
 
   ASSERT_NO_FATAL_FAILURE(GetAppStates(expected_app_states));
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, GetAppStates_AppIdsAlwaysLowercase) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
 
-  base::Value::Dict expected_app_states;
+  base::DictValue expected_app_states;
   for (const std::string appid :
        {"test1", "TEST2", "Test3", "TeSt4", "tEsT5"}) {
     const base::Version v1("0.1");
+    ExpectInstallEvent(test_server, appid);
     ASSERT_NO_FATAL_FAILURE(InstallApp(appid));
 
     ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(appid, v1));
 
-    base::Value::Dict expected_app_state;
+    base::DictValue expected_app_state;
     expected_app_state.Set("app_id", base::ToLowerASCII(appid));
     expected_app_state.Set("version", v1.GetString());
     expected_app_state.Set("ap", "");
@@ -1849,12 +2507,11 @@ TEST_F(IntegrationTest, GetAppStates_AppIdsAlwaysLowercase) {
   }
 
   ASSERT_NO_FATAL_FAILURE(GetAppStates(expected_app_states));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, CreateCorrectAndIncorrectScopeProxies) {
-  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(Install());
 
   const std::string kAppId("test");
@@ -1863,8 +2520,9 @@ TEST_F(IntegrationTest, CreateCorrectAndIncorrectScopeProxies) {
 
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
 
+  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
-      &test_server, kAppId, UpdateService::Priority::kForeground, v1,
+      test_server, kAppId, UpdateService::Priority::kForeground, v1,
       base::Version("1")));
 
   // Proxy created with the correct scope.
@@ -1873,7 +2531,7 @@ TEST_F(IntegrationTest, CreateCorrectAndIncorrectScopeProxies) {
   // Proxy created with the opposite scope.
   ASSERT_NO_FATAL_FAILURE(ExpectCheckForUpdateOppositeScopeFails(kAppId));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -1936,16 +2594,18 @@ TEST_F(IntegrationTest, RotateLog) {
 TEST_P(IntegrationLowerVersionTest, SelfUpdateFromOldReal) {
   ScopedServer test_server(test_commands_);
 
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(GetParam().updater_setup_path));
   ASSERT_NO_FATAL_FAILURE(ExpectVersionNotActive(kUpdaterVersion));
 
   // Trigger an old instance update check.
-  ASSERT_NO_FATAL_FAILURE(ExpectSelfUpdateSequence(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectSelfUpdateSequence(test_server));
   ASSERT_NO_FATAL_FAILURE(RunWakeActive(0));
 
   // Qualify the new instance.
+  ExpectInstallEvent(test_server, kQualificationAppId);
   ASSERT_NO_FATAL_FAILURE(
-      ExpectUpdateSequence(&test_server, kQualificationAppId, "",
+      ExpectUpdateSequence(test_server, kQualificationAppId, "",
                            UpdateService::Priority::kBackground,
                            base::Version("0.1"), base::Version("0.2")));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
@@ -1956,23 +2616,25 @@ TEST_P(IntegrationLowerVersionTest, SelfUpdateFromOldReal) {
   ASSERT_TRUE(WaitForUpdaterExit());
 
   ASSERT_NO_FATAL_FAILURE(ExpectVersionActive(kUpdaterVersion));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_P(IntegrationLowerVersionTest, UninstallIfUnusedSelfAndOldReal) {
   ScopedServer test_server(test_commands_);
 
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(GetParam().updater_setup_path));
   ASSERT_NO_FATAL_FAILURE(ExpectVersionNotActive(kUpdaterVersion));
 
   // Trigger an old instance update check.
-  ASSERT_NO_FATAL_FAILURE(ExpectSelfUpdateSequence(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectSelfUpdateSequence(test_server));
   ASSERT_NO_FATAL_FAILURE(RunWakeActive(0));
 
   // Qualify the new instance.
+  ExpectInstallEvent(test_server, kQualificationAppId);
   ASSERT_NO_FATAL_FAILURE(
-      ExpectUpdateSequence(&test_server, kQualificationAppId, "",
+      ExpectUpdateSequence(test_server, kQualificationAppId, "",
                            UpdateService::Priority::kBackground,
                            base::Version("0.1"), base::Version("0.2")));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
@@ -1984,7 +2646,7 @@ TEST_P(IntegrationLowerVersionTest, UninstallIfUnusedSelfAndOldReal) {
 
   ASSERT_NO_FATAL_FAILURE(ExpectVersionActive(kUpdaterVersion));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(SetServerStarts(24));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
@@ -2028,7 +2690,7 @@ TEST_F(IntegrationTest, IdleServerExits) {
 #endif
   ASSERT_NO_FATAL_FAILURE(EnterTestMode(
       GURL("http://localhost:1234"), GURL("http://localhost:1234"),
-      GURL("http://localhost:1234"), {}, base::Seconds(1)));
+      /*app_logo_url=*/{}, /*event_logging_url=*/{}, base::Seconds(1)));
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_NO_FATAL_FAILURE(RunServer(kErrorIdle, true));
@@ -2038,16 +2700,18 @@ TEST_F(IntegrationTest, IdleServerExits) {
 
 TEST_F(IntegrationTest, SameVersionUpdate) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
   const std::string app_id = "test-appid";
+  ExpectInstallEvent(test_server, app_id);
   ASSERT_NO_FATAL_FAILURE(InstallApp(app_id));
 
   const std::string response = base::StringPrintf(
       ")]}'\n"
       R"({"response":{)"
-      R"(  "protocol":"3.1",)"
+      R"(  "protocol":"4.0",)"
       R"(  "app":[)"
       R"(    {)"
       R"(      "appid":"%s",)"
@@ -2073,25 +2737,27 @@ TEST_F(IntegrationTest, SameVersionUpdate) {
                          response);
   ASSERT_NO_FATAL_FAILURE(CallServiceUpdate(
       app_id, "", UpdateService::PolicySameVersionUpdate::kNotAllowed));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, InstallDataIndex) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
   const std::string app_id = "test-appid";
   const std::string install_data_index = "test-install-data-index";
 
+  ExpectInstallEvent(test_server, app_id);
   ASSERT_NO_FATAL_FAILURE(InstallApp(app_id));
 
   const std::string response = base::StringPrintf(
       ")]}'\n"
       R"({"response":{)"
-      R"(  "protocol":"3.1",)"
-      R"(  "app":[)"
+      R"(  "protocol":"4.0",)"
+      R"(  "apps":[)"
       R"(    {)"
       R"(      "appid":"%s",)"
       R"(      "status":"ok",)"
@@ -2114,7 +2780,7 @@ TEST_F(IntegrationTest, InstallDataIndex) {
       CallServiceUpdate(app_id, install_data_index,
                         UpdateService::PolicySameVersionUpdate::kAllowed));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -2148,14 +2814,14 @@ TEST_F(IntegrationTest, RegisterApp) {
   RegistrationRequest registration;
   registration.app_id = "e595682b-02d5-46d1-b7ab-90034bd6be0f";
   registration.brand_code = "TSBD";
-  registration.brand_path = base::FilePath::FromASCII("/bp");
+  registration.brand_path = base::FilePath::FromUTF8Unsafe("/bp");
   registration.ap = "TestAp";
-  registration.version = base::Version("11.22.33.44");
-  registration.existence_checker_path = base::FilePath::FromASCII("/tmp");
+  registration.version = "11.22.33.44";
+  registration.existence_checker_path = base::FilePath::FromUTF8Unsafe("/tmp");
   registration.cohort = "cohort_test";
   test_commands_->RegisterApp(registration);
 
-  base::Value::Dict expected_app_state;
+  base::DictValue expected_app_state;
   expected_app_state.Set("app_id", "e595682b-02d5-46d1-b7ab-90034bd6be0f");
   expected_app_state.Set("brand_code", "TSBD");
   expected_app_state.Set("brand_path", "/bp");
@@ -2166,7 +2832,7 @@ TEST_F(IntegrationTest, RegisterApp) {
   // Cohort is only communicated over IPC on POSIX. Refer to crbug.com/40283110.
   expected_app_state.Set("cohort", "cohort_test");
 #endif
-  base::Value::Dict expected_app_states;
+  base::DictValue expected_app_states;
   expected_app_states.Set("e595682b-02d5-46d1-b7ab-90034bd6be0f",
                           std::move(expected_app_state));
   ASSERT_NO_FATAL_FAILURE(GetAppStates(expected_app_states));
@@ -2177,11 +2843,11 @@ TEST_F(IntegrationTest, CrashUsageStatsEnabled) {
 #if BUILDFLAG(IS_WIN) && defined(ADDRESS_SANITIZER)
   GTEST_SKIP() << "Crash tests disabled for Win ASAN.";
 #else
-  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_TRUE(WaitForUpdaterExit());
 
+  ScopedServer test_server(test_commands_);
   const std::string response;
   test_server.ExpectOnce(
       {
@@ -2201,7 +2867,7 @@ TEST_F(IntegrationTest, CrashUsageStatsEnabled) {
           }),
       },
       response);
-  ExpectUninstallPing(&test_server);
+  ExpectUninstallPing(test_server);
   RunCrashMe();
   ASSERT_TRUE(WaitForUpdaterExit());
 
@@ -2222,23 +2888,23 @@ TEST_F(IntegrationTest, CrashUsageStatsEnabled) {
 #endif
 }
 
-class IntegrationTestDeviceManagementBase : public IntegrationTest {
+class IntegrationTestDeviceManagement : public IntegrationTest {
  protected:
   void SetUp() override {
-    IntegrationTest::SetUp();
     if (IsSkipped()) {
       return;
     }
-    test_server_ = std::make_unique<ScopedServer>(test_commands_);
+    IntegrationTest::SetUp();
     if (!IsSystemInstall(GetUpdaterScopeForTesting())) {
       GTEST_SKIP();
     }
+    test_server_ = std::make_unique<ScopedServer>(test_commands_);
     DMCleanup();
     UninstallEnterpriseCompanionApp();
     ASSERT_NO_FATAL_FAILURE(SetMachineManaged(true));
     ASSERT_TRUE(vapid_test_server_.Start());
     InstallEnterpriseCompanionAppOverrides(
-        base::Value::Dict()
+        base::DictValue()
             .Set("crash_upload_url", test_server_->crash_upload_url().spec())
             .Set("dm_encrypted_reporting_url",
                  vapid_test_server_.base_url().spec())
@@ -2269,62 +2935,8 @@ class IntegrationTestDeviceManagementBase : public IntegrationTest {
 #endif  // BUILDFLAG(IS_WIN)
   }
 
-  void ExpectDeviceManagementRegistrationRequestFromDefaultPolicyAgent(
-      ScopedServer* test_server,
-      const std::string& enrollment_token,
-      const std::string& dm_token) {
-    if (ceca_experiment_enabled_) {
-      ExpectDeviceManagementRegistrationRequestViaCompanionApp(
-          test_server, enrollment_token, dm_token);
-    } else {
-      ExpectDeviceManagementRegistrationRequest(test_server, enrollment_token,
-                                                dm_token);
-    }
-  }
-
-  void ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      ScopedServer* test_server,
-      const std::string& dm_token,
-      const ::wireless_android_enterprise_devicemanagement::
-          OmahaSettingsClientProto& omaha_settings,
-      bool first_request = true,
-      bool rotate_public_key = false,
-      std::optional<GURL> target_url = std::nullopt) {
-    if (ceca_experiment_enabled_) {
-      ExpectDeviceManagementPolicyFetchRequestViaCompanionApp(
-          test_server, dm_token, omaha_settings, first_request,
-          rotate_public_key, target_url);
-    } else {
-      ExpectDeviceManagementPolicyFetchRequest(test_server, dm_token,
-                                               omaha_settings, first_request,
-                                               rotate_public_key, target_url);
-    }
-  }
-
-  void ExpectDeviceManagementPolicyValidationRequestFromDefaultPolicyAgent(
-      ScopedServer* test_server,
-      const std::string& dm_token,
-      const ::wireless_android_enterprise_devicemanagement::
-          OmahaSettingsClientProto& omaha_settings) {
-    if (ceca_experiment_enabled_) {
-      ExpectDeviceManagementPolicyValidationRequestViaCompanionApp(test_server,
-                                                                   dm_token);
-    } else {
-      ExpectDeviceManagementPolicyValidationRequest(test_server, dm_token);
-    }
-  }
-
-  // It is difficult to create a valid app registration when installing the
-  // broken enterprise companion app, especially before the updater is
-  // installed. Instead, provide the 'do nothing' CRX for the OTA installation.
-  void ExpectBrokenEnterpriseCompanionAppOTAInstallSequence() {
-    ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-        test_server_.get(), enterprise_companion::kCompanionAppId,
-        /*install_data_index=*/{}, UpdateService::Priority::kForeground,
-        base::Version({0, 0, 0, 0}), base::Version({0, 1, 0, 0})));
-  }
-
   std::unique_ptr<ScopedServer> test_server_;
+
   // A test server that is not configured with any expectations or interesting
   // responses. This is useful for providing addresses to the enterprise
   // companion app for interactions not intended to be covered by these tests.
@@ -2332,7 +2944,6 @@ class IntegrationTestDeviceManagementBase : public IntegrationTest {
   static constexpr char kEnrollmentToken[] =
       "00001111-beef-f00d-2222-333344445555";
   static constexpr char kDMToken[] = "integration-dm-token";
-  bool ceca_experiment_enabled_ = false;
 
 #if BUILDFLAG(IS_WIN)
   static constexpr char kGlobalPolicyKey[] = "";
@@ -2341,58 +2952,37 @@ class IntegrationTestDeviceManagementBase : public IntegrationTest {
 #endif  // BUILDFLAG(IS_WIN)
 };
 
-class IntegrationTestDeviceManagement
-    : public IntegrationTestDeviceManagementBase,
-      public ::testing::WithParamInterface<bool> {
- public:
-  IntegrationTestDeviceManagement() { ceca_experiment_enabled_ = GetParam(); }
-
-  base::Value::List GetInstallSwitches() {
-    base::Value::List switches;
-    if (ceca_experiment_enabled_) {
-      switches.Append(kEnableCecaExperimentSwitch);
-    }
-    return switches;
-  }
-};
-
-INSTANTIATE_TEST_SUITE_P(CecaExperimentFlag,
-                         IntegrationTestDeviceManagement,
-                         ::testing::Bool());
-
 // Tests the setup and teardown of the fixture.
-TEST_P(IntegrationTestDeviceManagement, Nothing) {}
+TEST_F(IntegrationTestDeviceManagement, Nothing) {}
 
-TEST_P(IntegrationTestDeviceManagement, PolicyFetchBeforeInstall) {
-  ASSERT_NO_FATAL_FAILURE(Install(GetInstallSwitches()));
+TEST_F(IntegrationTestDeviceManagement, PolicyFetchBeforeInstall) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
   DMPushEnrollmentToken(kEnrollmentToken);
 
-  if (ceca_experiment_enabled_) {
-    ASSERT_NO_FATAL_FAILURE(
-        ExpectEnterpriseCompanionAppOTAInstallSequence(test_server_.get()));
-  }
-  ExpectDeviceManagementRegistrationRequestFromDefaultPolicyAgent(
-      test_server_.get(), kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, [&]() {
-        OmahaSettingsClientProto omaha_settings;
-        omaha_settings.set_install_default(
-            enterprise_management::INSTALL_DEFAULT_DISABLED);
-        omaha_settings.set_download_preference("not-cacheable");
-        omaha_settings.set_proxy_mode("system");
-        omaha_settings.set_proxy_server("test.proxy.server");
-        ApplicationSettings app;
-        app.set_app_guid(kApp1.appid);
-        app.set_update(enterprise_management::AUTOMATIC_UPDATES_ONLY);
-        app.set_target_version_prefix("0.1");
-        app.set_rollback_to_target_version(
-            enterprise_management::ROLLBACK_TO_TARGET_VERSION_ENABLED);
-        omaha_settings.mutable_application_settings()->Add(std::move(app));
-        return omaha_settings;
-      }());
-  ExpectUpdateCheckRequest(test_server_.get());
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_));
+  ExpectDeviceManagementRegistrationRequest(*test_server_, kEnrollmentToken,
+                                            kDMToken);
+  ExpectDeviceManagementPolicyFetchRequest(*test_server_, kDMToken, [&] {
+    OmahaSettingsClientProto omaha_settings;
+    omaha_settings.set_install_default(
+        enterprise_management::INSTALL_DEFAULT_DISABLED);
+    omaha_settings.set_download_preference("not-cacheable");
+    omaha_settings.set_proxy_mode("system");
+    omaha_settings.set_proxy_server("test.proxy.server");
+    ApplicationSettings app;
+    app.set_app_guid(kApp1.appid);
+    app.set_update(enterprise_management::AUTOMATIC_UPDATES_ONLY);
+    app.set_target_version_prefix("0.1");
+    app.set_rollback_to_target_version(
+        enterprise_management::ROLLBACK_TO_TARGET_VERSION_ENABLED);
+    omaha_settings.mutable_application_settings()->Add(std::move(app));
+    return omaha_settings;
+  }());
+  ExpectUpdateCheckRequest(*test_server_);
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
 
   scoped_refptr<device_management_storage::DMStorage> dm_storage =
@@ -2412,113 +3002,57 @@ TEST_P(IntegrationTestDeviceManagement, PolicyFetchBeforeInstall) {
   EXPECT_EQ(app_policy.target_version_prefix(), "0.1");
   EXPECT_EQ(app_policy.rollback_to_target_version(),
             enterprise_management::ROLLBACK_TO_TARGET_VERSION_ENABLED);
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-#if BUILDFLAG(IS_MAC)
-TEST_F(IntegrationTestDeviceManagementBase,
-       FallbackToOutOfProcessNetworkFetcher) {
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Install(/*switches=*/{}));
+TEST_F(IntegrationTestDeviceManagement,
+       PolicyFetchFailedButAppInstalledAnyway) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
   DMPushEnrollmentToken(kEnrollmentToken);
+  ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_);
+  ExpectDeviceManagementRequest(*test_server_, "register_policy_agent",
+                                "GoogleEnrollmentToken", kEnrollmentToken,
+                                net::HTTP_INTERNAL_SERVER_ERROR,
+                                [] { return "Test server error"; }());
 
-  // Verify that a single HTTP error from DM server is recovered by the
-  // fallback fetcher.
-  test_server_->ExpectOnce({}, "", net::HTTP_INTERNAL_SERVER_ERROR);
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  test_server_->ExpectOnce({}, "", net::HTTP_INTERNAL_SERVER_ERROR);
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken, [&]() {
-    OmahaSettingsClientProto omaha_settings;
-    omaha_settings.set_install_default(
-        enterprise_management::INSTALL_DEFAULT_DISABLED);
-    omaha_settings.set_download_preference("not-cacheable");
-    ApplicationSettings app;
-    app.set_app_guid(kApp1.appid);
-    app.set_update(enterprise_management::AUTOMATIC_UPDATES_ONLY);
-    omaha_settings.mutable_application_settings()->Add(std::move(app));
-    return omaha_settings;
-  }());
-  ExpectUpdateCheckRequest(test_server_.get());
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-
-  scoped_refptr<device_management_storage::DMStorage> dm_storage =
-      device_management_storage::GetDefaultDMStorage();
-  ASSERT_NE(dm_storage, nullptr);
-  std::optional<OmahaSettingsClientProto> omaha_policy =
-      GetOmahaPolicySettings(dm_storage);
-  ASSERT_TRUE(omaha_policy);
-  EXPECT_EQ(omaha_policy->download_preference(), "not-cacheable");
-  ASSERT_GT(omaha_policy->application_settings_size(), 0);
-  const ApplicationSettings& app_policy =
-      omaha_policy->application_settings()[0];
-  EXPECT_EQ(app_policy.app_guid(), kApp1.appid);
-  EXPECT_EQ(app_policy.update(), enterprise_management::AUTOMATIC_UPDATES_ONLY);
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
-}
-#endif  // BUILDFLAG(IS_MAC)
-
-TEST_F(IntegrationTestDeviceManagementBase, PolicyFetchFailedNoAppInstall) {
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
-  DMPushEnrollmentToken(kEnrollmentToken);
-
-  // Policy fetch errors.
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken,
-                                           OmahaSettingsClientProto());
-  ASSERT_NO_FATAL_FAILURE(Install(/*switches=*/{}));
-
-  // Verify that policy fetch failure blocks the app installation.
-  test_server_->ExpectOnce({}, "", net::HTTP_INTERNAL_SERVER_ERROR);
-#if BUILDFLAG(IS_MAC)
-  // Mac has an out-of-process fallback fetcher.
-  test_server_->ExpectOnce({}, "", net::HTTP_INTERNAL_SERVER_ERROR);
-#endif  // BUILDFLAG(IS_MAC)
-  ExpectAppsUpdateSequence(UpdaterScope::kSystem, test_server_.get(),
-                           /*request_attributes=*/{}, {});
+  ASSERT_NO_FATAL_FAILURE(ExpectAppsUpdateSequence(
+      UpdaterScope::kSystem, *test_server_,
+      /*request_attributes=*/{},
+      {
+          AppUpdateExpectation(
+              kApp1.GetInstallCommandLineArgs(/*install_v1=*/true), kApp1.appid,
+              base::Version({0, 0, 0, 0}), kApp1.v1,
+              /*is_install=*/true,
+              /*should_update=*/true, false, "", "",
+              GetInstallerPath(kApp1.v1_crx)),
+      }));
   ASSERT_NO_FATAL_FAILURE(InstallAppViaService(kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(ExpectNotRegistered(kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
+  ASSERT_NO_FATAL_FAILURE(ExpectRegistered(kApp1.appid));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-TEST_F(IntegrationTestDeviceManagementBase, PolicyFetchFailedNoAppUpdate) {
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
-
-  ASSERT_NO_FATAL_FAILURE(Install(/*switches=*/{}));
+TEST_F(IntegrationTestDeviceManagement, PolicyFetchFailedButAppUpdatedAnyway) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+  ExpectInstallEvent(*test_server_, kApp1.appid);
   ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/true));
   ExpectAppInstalled(kApp1.appid, kApp1.v1);
 
-  // Policy fetch failure should block app update. There's still an update
-  // check request for updater itself.
   DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  test_server_->ExpectOnce({}, "", net::HTTP_INTERNAL_SERVER_ERROR);
-#if BUILDFLAG(IS_MAC)
-  // Mac has an out-of-process fallback fetcher.
-  test_server_->ExpectOnce({}, "", net::HTTP_INTERNAL_SERVER_ERROR);
-#endif  // BUILDFLAG(IS_MAC)
-  ExpectUpdateCheckRequest(test_server_.get());
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-  ExpectAppInstalled(kApp1.appid, kApp1.v1);
+  ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_);
+  ExpectDeviceManagementRequest(*test_server_, "register_policy_agent",
+                                "GoogleEnrollmentToken", kEnrollmentToken,
+                                net::HTTP_INTERNAL_SERVER_ERROR,
+                                [] { return "Test server error"; }());
 
-  // Update should perform normally if subsequent policy fetch succeeds.
-  ASSERT_NO_FATAL_FAILURE(SetLastChecked(base::Time::Now() - base::Hours(9)))
-      << "Failed to set last-checked to force next update check.";
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken,
-                                           OmahaSettingsClientProto());
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {AppUpdateExpectation(
           kApp1.GetInstallCommandLineArgs(/*install_v1=*/false), kApp1.appid,
@@ -2530,13 +3064,13 @@ TEST_F(IntegrationTestDeviceManagementBase, PolicyFetchFailedNoAppUpdate) {
   ASSERT_TRUE(WaitForUpdaterExit());
 
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kApp1.appid, kApp1.v2));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-TEST_P(IntegrationTestDeviceManagement, AppInstall) {
-  ASSERT_NO_FATAL_FAILURE(Install(GetInstallSwitches()));
+TEST_F(IntegrationTestDeviceManagement, AppInstall) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
   OmahaSettingsClientProto omaha_settings;
@@ -2548,16 +3082,14 @@ TEST_P(IntegrationTestDeviceManagement, AppInstall) {
   omaha_settings.mutable_application_settings()->Add(std::move(app));
 
   DMPushEnrollmentToken(kEnrollmentToken);
-  if (ceca_experiment_enabled_) {
-    ASSERT_NO_FATAL_FAILURE(
-        ExpectEnterpriseCompanionAppOTAInstallSequence(test_server_.get()));
-  }
-  ExpectDeviceManagementRegistrationRequestFromDefaultPolicyAgent(
-      test_server_.get(), kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, omaha_settings);
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_));
+  ExpectDeviceManagementRegistrationRequest(*test_server_, kEnrollmentToken,
+                                            kDMToken);
+  ExpectDeviceManagementPolicyFetchRequest(*test_server_, kDMToken,
+                                           omaha_settings);
   ASSERT_NO_FATAL_FAILURE(ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation(
@@ -2570,67 +3102,50 @@ TEST_P(IntegrationTestDeviceManagement, AppInstall) {
 
   ASSERT_NO_FATAL_FAILURE(InstallAppViaService(kApp1.appid));
 
-  // Current policy cache has the new public key. Sign the policy response with
-  // the pinned key, and this leads to policy validation error and a policy
-  // cache reset.
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, omaha_settings);
-  ExpectDeviceManagementPolicyValidationRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, omaha_settings);
-  if (ceca_experiment_enabled_) {
-    // Handle the updater falling back to its own DM client implementation. It
-    // should also fail to validate the fetched policies and upload a policy
-    // validation report.
-    ExpectDeviceManagementPolicyFetchRequest(
-        test_server_.get(), kDMToken, omaha_settings, /*first_request=*/true,
-        /*rotate_public_key=*/false, /*target_url=*/std::nullopt);
-    ExpectDeviceManagementPolicyValidationRequest(test_server_.get(), kDMToken);
-  }
+  ExpectDeviceManagementPolicyFetchRequest(
+      *test_server_, kDMToken, omaha_settings, /*first_request=*/false);
   ASSERT_NO_FATAL_FAILURE(InstallAppViaService(kApp2.appid));
 
-  // Repeat App2 installation again, policy validation should pass after the
-  // policy cache reset.
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, omaha_settings);
+  // Repeat App2 installation again.
+  ExpectDeviceManagementPolicyFetchRequest(
+      *test_server_, kDMToken, omaha_settings, /*first_request=*/false);
   ASSERT_NO_FATAL_FAILURE(InstallAppViaService(kApp2.appid));
 
   ExpectAppInstalled(kApp1.appid, kApp1.v1);
   ASSERT_NO_FATAL_FAILURE(ExpectNotRegistered(kApp2.appid));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-TEST_P(IntegrationTestDeviceManagement, ForceInstall) {
-  ASSERT_NO_FATAL_FAILURE(Install(GetInstallSwitches()));
+TEST_F(IntegrationTestDeviceManagement, ForceInstall) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
   DMPushEnrollmentToken(kEnrollmentToken);
-  if (ceca_experiment_enabled_) {
-    ASSERT_NO_FATAL_FAILURE(
-        ExpectEnterpriseCompanionAppOTAInstallSequence(test_server_.get()));
-  }
-  ExpectDeviceManagementRegistrationRequestFromDefaultPolicyAgent(
-      test_server_.get(), kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, [&]() {
-        // Force-install app1, enable install app2.
-        OmahaSettingsClientProto omaha_settings;
-        omaha_settings.set_install_default(
-            enterprise_management::INSTALL_DEFAULT_DISABLED);
-        ApplicationSettings app1;
-        app1.set_app_guid(kApp1.appid);
-        app1.set_install(enterprise_management::INSTALL_FORCED);
-        omaha_settings.mutable_application_settings()->Add(std::move(app1));
-        ApplicationSettings app2;
-        app2.set_app_guid(kApp2.appid);
-        app2.set_install(enterprise_management::INSTALL_ENABLED);
-        omaha_settings.mutable_application_settings()->Add(std::move(app2));
-        return omaha_settings;
-      }());
-  ExpectUpdateCheckRequest(test_server_.get());
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_));
+  ExpectDeviceManagementRegistrationRequest(*test_server_, kEnrollmentToken,
+                                            kDMToken);
+  ExpectDeviceManagementPolicyFetchRequest(*test_server_, kDMToken, [&] {
+    // Force-install app1, enable install app2.
+    OmahaSettingsClientProto omaha_settings;
+    omaha_settings.set_install_default(
+        enterprise_management::INSTALL_DEFAULT_DISABLED);
+    ApplicationSettings app1;
+    app1.set_app_guid(kApp1.appid);
+    app1.set_install(enterprise_management::INSTALL_FORCED);
+    omaha_settings.mutable_application_settings()->Add(std::move(app1));
+    ApplicationSettings app2;
+    app2.set_app_guid(kApp2.appid);
+    app2.set_install(enterprise_management::INSTALL_ENABLED);
+    omaha_settings.mutable_application_settings()->Add(std::move(app2));
+    return omaha_settings;
+  }());
+  ExpectUpdateCheckRequest(*test_server_);
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation(
@@ -2646,15 +3161,25 @@ TEST_P(IntegrationTestDeviceManagement, ForceInstall) {
   ExpectAppInstalled(kApp1.appid, kApp1.v1);
   ASSERT_NO_FATAL_FAILURE(ExpectNotRegistered(kApp2.appid));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-TEST_P(IntegrationTestDeviceManagement, QualifyUpdaterWhenUpdateDisabled) {
-  ASSERT_NO_FATAL_FAILURE(Install(GetInstallSwitches()));
+TEST_F(IntegrationTestDeviceManagement, QualifyUpdaterWhenUpdateDisabled) {
+  // This test depends on the companion app to provide CBCM policies. On macOS
+  // the companion app requires a valid ksadmin to install, which the fake
+  // updater does not provide.
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(
+      GetRealUpdaterLowerVersions().back().updater_setup_path));
+  // Install an app to ensure that when the real updater is overinstalled, it
+  // does not uninstall all updaters due to appearing unused.
+  ExpectInstallEvent(*test_server_, kApp1.appid);
+  ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/true));
+
+  ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_TRUE(WaitForUpdaterExit());
-  ASSERT_NO_FATAL_FAILURE(SetupFakeUpdaterLowerVersion());
   ASSERT_NO_FATAL_FAILURE(ExpectVersionNotActive(kUpdaterVersion));
 
   OmahaSettingsClientProto omaha_settings;
@@ -2663,26 +3188,23 @@ TEST_P(IntegrationTestDeviceManagement, QualifyUpdaterWhenUpdateDisabled) {
 
   // Disable global update via CBCM.
   DMPushEnrollmentToken(kEnrollmentToken);
-
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken,
+  ExpectInstallEvent(*test_server_, kQualificationAppId);
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_));
+  ExpectDeviceManagementRegistrationRequest(*test_server_, kEnrollmentToken,
+                                            kDMToken);
+  ExpectDeviceManagementPolicyFetchRequest(*test_server_, kDMToken,
                                            omaha_settings);
   ASSERT_NO_FATAL_FAILURE(
-      ExpectUpdateSequence(test_server_.get(), kQualificationAppId, "",
+      ExpectUpdateSequence(*test_server_, kQualificationAppId, "",
                            UpdateService::Priority::kBackground,
                            base::Version("0.1"), base::Version("0.2")));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
 
-  if (ceca_experiment_enabled_) {
-    ASSERT_NO_FATAL_FAILURE(
-        ExpectEnterpriseCompanionAppOTAInstallSequence(test_server_.get()));
-  }
-
   // Verify the new instance is qualified and activated itself.
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, omaha_settings, /*first_request=*/false);
+  ExpectDeviceManagementPolicyFetchRequest(
+      *test_server_, kDMToken, omaha_settings, /*first_request=*/false);
   test_server_->ExpectOnce({request::GetUpdaterUserAgentMatcher(),
                             request::GetContentMatcher(
                                 {base::StringPrintf(".*%s.*", kUpdaterAppId)})},
@@ -2690,16 +3212,26 @@ TEST_P(IntegrationTestDeviceManagement, QualifyUpdaterWhenUpdateDisabled) {
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectVersionActive(kUpdaterVersion));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-TEST_P(IntegrationTestDeviceManagement,
+TEST_F(IntegrationTestDeviceManagement,
        QualifyUpdaterWhenNextCheckDelayIsZero) {
-  ASSERT_NO_FATAL_FAILURE(Install(GetInstallSwitches()));
+  // This test depends on the companion app to provide CBCM policies. On macOS
+  // the companion app requires a valid ksadmin to install, which the fake
+  // updater does not provide.
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(
+      GetRealUpdaterLowerVersions().back().updater_setup_path));
+  // Install an app to ensure that when the real updater is overinstalled, it
+  // does not uninstall all updaters due to appearing unused.
+  ExpectInstallEvent(*test_server_, kApp1.appid);
+  ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/true));
+
+  ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_TRUE(WaitForUpdaterExit());
-  ASSERT_NO_FATAL_FAILURE(SetupFakeUpdaterLowerVersion());
   ASSERT_NO_FATAL_FAILURE(ExpectVersionNotActive(kUpdaterVersion));
 
   OmahaSettingsClientProto omaha_settings;
@@ -2708,142 +3240,57 @@ TEST_P(IntegrationTestDeviceManagement,
 
   // Set update check period to zero via CBCM.
   DMPushEnrollmentToken(kEnrollmentToken);
-
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken,
+  ExpectInstallEvent(*test_server_, kQualificationAppId);
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_));
+  ExpectDeviceManagementRegistrationRequest(*test_server_, kEnrollmentToken,
+                                            kDMToken);
+  ExpectDeviceManagementPolicyFetchRequest(*test_server_, kDMToken,
                                            omaha_settings);
   ASSERT_NO_FATAL_FAILURE(
-      ExpectUpdateSequence(test_server_.get(), kQualificationAppId, "",
+      ExpectUpdateSequence(*test_server_, kQualificationAppId, "",
                            UpdateService::Priority::kBackground,
                            base::Version("0.1"), base::Version("0.2")));
 
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
 
-  if (ceca_experiment_enabled_) {
-    ASSERT_NO_FATAL_FAILURE(
-        ExpectEnterpriseCompanionAppOTAInstallSequence(test_server_.get()));
-  }
-
   // Verify the new instance is qualified and activated itself.
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, omaha_settings, /*first_request=*/false);
+  ExpectDeviceManagementPolicyFetchRequest(
+      *test_server_, kDMToken, omaha_settings, /*first_request=*/false);
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectVersionActive(kUpdaterVersion));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 // During the updater's installation and periodic tasks, the enterprise
 // companion app should not be installed if the device is not cloud managed.
-TEST_P(IntegrationTestDeviceManagement, FetchPolicy_SkipCompanionAppInstall) {
-  ASSERT_NO_FATAL_FAILURE(Install(GetInstallSwitches()));
+TEST_F(IntegrationTestDeviceManagement, FetchPolicy_SkipCompanionAppInstall) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_TRUE(WaitForUpdaterExit());
 
   ASSERT_NO_FATAL_FAILURE(ExpectEnterpriseCompanionAppNotInstalled());
 
-  ExpectUpdateCheckRequest(test_server_.get());
+  ExpectUpdateCheckRequest(*test_server_);
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
 
   ASSERT_NO_FATAL_FAILURE(ExpectEnterpriseCompanionAppNotInstalled());
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
-}
-
-TEST_F(IntegrationTestDeviceManagementBase,
-       LongLivedUpdaterIsHealthyWithBrokenCompanionApp) {
-  EnterTestMode(test_server_->update_url(), test_server_->crash_upload_url(),
-                test_server_->device_management_url(), {},
-                /*idle_timeout=*/base::Minutes(5),
-                /*server_keep_alive_time=*/base::Seconds(3),
-                /*ceca_connection_timeout=*/base::Seconds(1));
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(
-      ExpectBrokenEnterpriseCompanionAppOTAInstallSequence());
-
-  ASSERT_NO_FATAL_FAILURE(Install());
-  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
-  ASSERT_TRUE(WaitForUpdaterExit());
-
-  DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken, [&]() {
-    ApplicationSettings app;
-    app.set_app_guid(kApp1.appid);
-    app.set_update(enterprise_management::AUTOMATIC_UPDATES_ONLY);
-    OmahaSettingsClientProto omaha_settings;
-    omaha_settings.mutable_application_settings()->Add(std::move(app));
-    return omaha_settings;
-  }());
-  ExpectUpdateCheckRequest(test_server_.get());
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
-}
-
-// During the updater's installation, the updater should fall back to it's own
-// policy fetching implementation if the enterprise companion app is broken.
-TEST_F(IntegrationTestDeviceManagementBase,
-       FetchPolicy_FallbackFromCompanionApp) {
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(
-      ExpectBrokenEnterpriseCompanionAppOTAInstallSequence());
-
-  ASSERT_NO_FATAL_FAILURE(Install());
-  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
-  ASSERT_TRUE(WaitForUpdaterExit());
-
-  DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken, [&]() {
-    OmahaSettingsClientProto omaha_settings;
-    omaha_settings.set_install_default(
-        enterprise_management::INSTALL_DEFAULT_DISABLED);
-    omaha_settings.set_download_preference("not-cacheable");
-    ApplicationSettings app;
-    app.set_app_guid(kApp1.appid);
-    app.set_update(enterprise_management::AUTOMATIC_UPDATES_ONLY);
-    omaha_settings.mutable_application_settings()->Add(std::move(app));
-    return omaha_settings;
-  }());
-  ExpectUpdateCheckRequest(test_server_.get());
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-
-  // Verify the policies downloaded by the updater.
-  scoped_refptr<device_management_storage::DMStorage> dm_storage =
-      device_management_storage::GetDefaultDMStorage();
-  ASSERT_NE(dm_storage, nullptr);
-  std::optional<OmahaSettingsClientProto> omaha_policy =
-      GetOmahaPolicySettings(dm_storage);
-  ASSERT_TRUE(omaha_policy);
-  EXPECT_EQ(omaha_policy->install_default(),
-            enterprise_management::INSTALL_DEFAULT_DISABLED);
-  EXPECT_EQ(omaha_policy->download_preference(), "not-cacheable");
-  ASSERT_GT(omaha_policy->application_settings_size(), 0);
-  const ApplicationSettings& app_policy =
-      omaha_policy->application_settings()[0];
-  EXPECT_EQ(app_policy.app_guid(), kApp1.appid);
-  EXPECT_EQ(app_policy.update(), enterprise_management::AUTOMATIC_UPDATES_ONLY);
-
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 #if !defined(ADDRESS_SANITIZER)
-TEST_F(IntegrationTestDeviceManagementBase,
+TEST_F(IntegrationTestDeviceManagement,
        UninstallCompanionAppWhenUninstallUpdater) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      test_server_.get(), kApp1.appid, "", UpdateService::Priority::kForeground,
+      *test_server_, kApp1.appid, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), kApp1.v1));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kApp1.appid, /*is_silent_install=*/true,
@@ -2854,36 +3301,34 @@ TEST_F(IntegrationTestDeviceManagementBase,
       /*expected_exit_code=*/{},
       /*additional_switches=*/{}));
   ASSERT_TRUE(WaitForUpdaterExit());
-
   ASSERT_NO_FATAL_FAILURE(InstallEnterpriseCompanionApp());
 
   // Uninstall ping for the app.
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   // Expect an update check and then the uninstall ping for the updater itself.
-  ExpectUpdateCheckRequest(test_server_.get());
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ExpectUpdateCheckRequest(*test_server_);
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectEnterpriseCompanionAppNotInstalled());
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 #endif
 
 #if BUILDFLAG(IS_WIN)
 // RuntimeEnrollmentToken is supported on Windows only.
-TEST_P(IntegrationTestDeviceManagement, RuntimeEnrollmentToken) {
-  if (ceca_experiment_enabled_) {
-    ASSERT_NO_FATAL_FAILURE(
-        ExpectEnterpriseCompanionAppOTAInstallSequence(test_server_.get()));
-  }
-  ExpectDeviceManagementRegistrationRequestFromDefaultPolicyAgent(
-      test_server_.get(), kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, OmahaSettingsClientProto());
+TEST_F(IntegrationTestDeviceManagement, RuntimeEnrollmentToken) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_));
+  ExpectDeviceManagementRegistrationRequest(*test_server_, kEnrollmentToken,
+                                            kDMToken);
+  ExpectDeviceManagementPolicyFetchRequest(*test_server_, kDMToken,
+                                           OmahaSettingsClientProto());
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      test_server_.get(), kApp1.appid, "", UpdateService::Priority::kForeground,
+      *test_server_, kApp1.appid, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), kApp1.v1));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kApp1.appid, /*is_silent_install=*/true,
@@ -2893,35 +3338,37 @@ TEST_P(IntegrationTestDeviceManagement, RuntimeEnrollmentToken) {
       /*verify_app_logo_loaded=*/false, /*expect_success=*/true,
       /*wait_for_the_installer=*/true,
       /*expected_exit_code=*/{},
-      /*additional_switches=*/GetInstallSwitches()));
+      /*additional_switches=*/{}));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kApp1.appid, kApp1.v1));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 // This test depends on platform policy overriding cloud policy, which is not
 // the default on POSIX. Therefore, this test is Windows only.
-TEST_P(IntegrationTestDeviceManagement, AppUpdateConflictPolicies) {
-  if (ceca_experiment_enabled_) {
-    ASSERT_NO_FATAL_FAILURE(
-        ExpectEnterpriseCompanionAppOTAInstallSequence(test_server_.get()));
-  }
-  ASSERT_NO_FATAL_FAILURE(Install(GetInstallSwitches()));
+TEST_F(IntegrationTestDeviceManagement, AppUpdateConflictPolicies) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ExpectInstallEvent(*test_server_, kApp1.appid);
+  ExpectInstallEvent(*test_server_, kApp2.appid);
+  ExpectInstallEvent(*test_server_, kApp3.appid);
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_));
+  ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/true));
   ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp2, /*install_v1=*/true));
   ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp3, /*install_v1=*/true));
 
-  base::Value::Dict policies;
-  policies.Set(kApp2.appid, base::Value::Dict().Set("Update", kPolicyEnabled));
+  base::DictValue policies;
+  policies.Set(kApp2.appid, base::DictValue().Set("Update", kPolicyEnabled));
   ASSERT_NO_FATAL_FAILURE(SetPlatformPolicies(policies));
 
   // Cloud policy sets update default to disabled, app1 to auto-update, and
   // app2 to manual-update.
   DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequestFromDefaultPolicyAgent(
-      test_server_.get(), kEnrollmentToken, kDMToken);
+  ExpectDeviceManagementRegistrationRequest(*test_server_, kEnrollmentToken,
+                                            kDMToken);
   OmahaSettingsClientProto omaha_settings;
   omaha_settings.set_update_default(enterprise_management::UPDATES_DISABLED);
   ApplicationSettings app1;
@@ -2932,11 +3379,11 @@ TEST_P(IntegrationTestDeviceManagement, AppUpdateConflictPolicies) {
   app2.set_app_guid(kApp2.appid);
   app2.set_update(enterprise_management::MANUAL_UPDATES_ONLY);
   omaha_settings.mutable_application_settings()->Add(std::move(app2));
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, omaha_settings);
+  ExpectDeviceManagementPolicyFetchRequest(*test_server_, kDMToken,
+                                           omaha_settings);
 
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation(
@@ -2963,28 +3410,28 @@ TEST_P(IntegrationTestDeviceManagement, AppUpdateConflictPolicies) {
   ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp1.appid, kApp1.v2));
   ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp2.appid, kApp2.v2));
   ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp3.appid, kApp3.v1));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
   ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp2.appid));
   ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp3.appid));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-TEST_P(IntegrationTestDeviceManagement, IPolicyStatus) {
-  if (ceca_experiment_enabled_) {
-    ASSERT_NO_FATAL_FAILURE(
-        ExpectEnterpriseCompanionAppOTAInstallSequence(test_server_.get()));
-  }
-  ASSERT_NO_FATAL_FAILURE(Install(GetInstallSwitches()));
+TEST_F(IntegrationTestDeviceManagement, IPolicyStatus) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ExpectInstallEvent(*test_server_, kApp1.appid);
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_));
+  ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/true));
 
-  base::Value::Dict policies;
-  policies.Set(kApp2.appid, base::Value::Dict().Set("Update", kPolicyEnabled));
+  base::DictValue policies;
+  policies.Set(kApp2.appid, base::DictValue().Set("Update", kPolicyEnabled));
   ASSERT_NO_FATAL_FAILURE(SetPlatformPolicies(policies));
   DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequestFromDefaultPolicyAgent(
-      test_server_.get(), kEnrollmentToken, kDMToken);
+  ExpectDeviceManagementRegistrationRequest(*test_server_, kEnrollmentToken,
+                                            kDMToken);
   OmahaSettingsClientProto omaha_settings;
   omaha_settings.set_download_preference("cacheable");
   omaha_settings.set_update_default(enterprise_management::UPDATES_DISABLED);
@@ -2997,10 +3444,10 @@ TEST_P(IntegrationTestDeviceManagement, IPolicyStatus) {
       enterprise_management::ROLLBACK_TO_TARGET_VERSION_ENABLED);
   app1.set_target_version_prefix("2.0.");
   omaha_settings.mutable_application_settings()->Add(std::move(app1));
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, omaha_settings);
+  ExpectDeviceManagementPolicyFetchRequest(*test_server_, kDMToken,
+                                           omaha_settings);
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation(
@@ -3090,7 +3537,7 @@ TEST_P(IntegrationTestDeviceManagement, IPolicyStatus) {
   ASSERT_TRUE(WaitForUpdaterExit());
 
   // Uninstall
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
@@ -3098,33 +3545,38 @@ TEST_P(IntegrationTestDeviceManagement, IPolicyStatus) {
 
 class IntegrationTestCloudPolicyOverridesPlatformPolicy
     : public ::testing::WithParamInterface<bool>,
-      public IntegrationTestDeviceManagementBase {};
+      public IntegrationTestDeviceManagement {};
 
 TEST_P(IntegrationTestCloudPolicyOverridesPlatformPolicy, UseCloudPolicy) {
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install(/*switches=*/{}));
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+  ExpectInstallEvent(*test_server_, kApp1.appid);
+  ExpectInstallEvent(*test_server_, kApp2.appid);
+  ExpectInstallEvent(*test_server_, kApp3.appid);
   ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/true));
   ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp2, /*install_v1=*/true));
   ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp3, /*install_v1=*/true));
 
-  base::Value::Dict policies;
-  policies.Set(kGlobalPolicyKey, base::Value::Dict()
+  base::DictValue policies;
+  policies.Set(kGlobalPolicyKey, base::DictValue()
                                      .Set("UpdateDefault", kPolicyDisabled)
                                      .Set("DownloadPreference", "cacheable"));
-  policies.Set(kApp1.appid, base::Value::Dict()
+  policies.Set(kApp1.appid, base::DictValue()
                                 .Set("Update", kPolicyDisabled)
                                 .Set("TargetChannel", "beta"));
-  policies.Set(kApp2.appid, base::Value::Dict().Set("Update", kPolicyEnabled));
-  policies.Set(kApp3.appid, base::Value::Dict()
+  policies.Set(kApp2.appid, base::DictValue().Set("Update", kPolicyEnabled));
+  policies.Set(kApp3.appid, base::DictValue()
                                 .Set("Update", kPolicyEnabled)
                                 .Set("TargetChannel", "canary"));
   ASSERT_NO_FATAL_FAILURE(SetPlatformPolicies(policies));
 
   // Overrides app1 to auto-update, app2 to manual-update with cloud policy.
   DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_));
+  ExpectDeviceManagementRegistrationRequest(*test_server_, kEnrollmentToken,
+                                            kDMToken);
   OmahaSettingsClientProto omaha_settings;
   ApplicationSettings app1;
   app1.set_app_guid(kApp1.appid);
@@ -3141,11 +3593,11 @@ TEST_P(IntegrationTestCloudPolicyOverridesPlatformPolicy, UseCloudPolicy) {
     ASSERT_NO_FATAL_FAILURE(SetCloudPolicyOverridesPlatformPolicy());
   }
 
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken,
+  ExpectDeviceManagementPolicyFetchRequest(*test_server_, kDMToken,
                                            omaha_settings);
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
-      /*request_attributes=*/base::Value::Dict().Set("dlpref", "cacheable"),
+      UpdaterScope::kSystem, *test_server_,
+      /*request_attributes=*/base::DictValue().Set("dlpref", "cacheable"),
       {
           AppUpdateExpectation(
               kApp1.GetInstallCommandLineArgs(/*install_v1=*/false),
@@ -3171,11 +3623,10 @@ TEST_P(IntegrationTestCloudPolicyOverridesPlatformPolicy, UseCloudPolicy) {
   ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp1.appid, kApp1.v2));
   ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp2.appid, kApp2.v1));
   ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp3.appid, kApp3.v2));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
   ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp2.appid));
   ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp3.appid));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -3184,22 +3635,22 @@ INSTANTIATE_TEST_SUITE_P(
     IntegrationTestCloudPolicyOverridesPlatformPolicy,
     ::testing::Bool());
 
-TEST_P(IntegrationTestDeviceManagement, RollbackToTargetVersion) {
+TEST_F(IntegrationTestDeviceManagement, RollbackToTargetVersion) {
   constexpr char kTargetVersionPrefix[] = "1.0.";
-
-  if (ceca_experiment_enabled_) {
-    ASSERT_NO_FATAL_FAILURE(
-        ExpectEnterpriseCompanionAppOTAInstallSequence(test_server_.get()));
-  }
-  ASSERT_NO_FATAL_FAILURE(Install(GetInstallSwitches()));
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
+  ExpectInstallEvent(*test_server_, kApp1.appid);
   ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/false));
 
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp1.appid, kApp1.v2));
 
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectEnterpriseCompanionAppOTAInstallSequence(*test_server_));
+
   DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequestFromDefaultPolicyAgent(
-      test_server_.get(), kEnrollmentToken, kDMToken);
+  ExpectDeviceManagementRegistrationRequest(*test_server_, kEnrollmentToken,
+                                            kDMToken);
   OmahaSettingsClientProto omaha_settings;
   ApplicationSettings app;
   app.set_app_guid(kApp1.appid);
@@ -3207,11 +3658,11 @@ TEST_P(IntegrationTestDeviceManagement, RollbackToTargetVersion) {
   app.set_rollback_to_target_version(
       enterprise_management::ROLLBACK_TO_TARGET_VERSION_ENABLED);
   omaha_settings.mutable_application_settings()->Add(std::move(app));
-  ExpectDeviceManagementPolicyFetchRequestFromDefaultPolicyAgent(
-      test_server_.get(), kDMToken, omaha_settings);
+  ExpectDeviceManagementPolicyFetchRequest(*test_server_, kDMToken,
+                                           omaha_settings);
 
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {AppUpdateExpectation(
           kApp1.GetInstallCommandLineArgs(/*install_v1=*/true), kApp1.appid,
@@ -3223,133 +3674,8 @@ TEST_P(IntegrationTestDeviceManagement, RollbackToTargetVersion) {
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp1.appid, kApp1.v1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
-}
-
-TEST_F(IntegrationTestDeviceManagementBase, DMTokenDeletion) {
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Install(/*switches=*/{}));
-  ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/true));
-  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
-  ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp1.appid, kApp1.v1));
-
-  // Do a policy fetch to update the DM token.
-  DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken, {});
-  ASSERT_NO_FATAL_FAILURE(
-      ExpectNoUpdateSequence(test_server_.get(), kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-  EXPECT_EQ(device_management_storage::GetDefaultDMStorage()->GetDmToken(),
-            kDMToken);
-
-  // Run a second policy fetch and delete the DM token.
-  ExpectDeviceManagementTokenDeletionRequest(test_server_.get(), kDMToken,
-                                             /*invalidate_token=*/false);
-#if BUILDFLAG(IS_MAC)
-  // A second response for fallback fetcher.
-  ExpectDeviceManagementTokenDeletionRequest(test_server_.get(), kDMToken,
-                                             /*invalidate_token=*/false);
-#endif
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-  EXPECT_TRUE(
-      device_management_storage::GetDefaultDMStorage()->GetDmToken().empty());
-
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
-  ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
-}
-
-TEST_F(IntegrationTestDeviceManagementBase, DMTokenInvalidation) {
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Install(/*switches=*/{}));
-  ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/true));
-  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
-  ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp1.appid, kApp1.v1));
-
-  // Do a policy fetch to update the DM token.
-  DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken, {});
-  ASSERT_NO_FATAL_FAILURE(
-      ExpectNoUpdateSequence(test_server_.get(), kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-  EXPECT_EQ(device_management_storage::GetDefaultDMStorage()->GetDmToken(),
-            kDMToken);
-
-  // Run a second policy fetch and invalidate the DM token.
-  ExpectDeviceManagementTokenDeletionRequest(test_server_.get(), kDMToken,
-                                             /*invalidate_token=*/true);
-#if BUILDFLAG(IS_MAC)
-  // A second response for fallback fetcher.
-  ExpectDeviceManagementTokenDeletionRequest(test_server_.get(), kDMToken,
-                                             /*invalidate_token=*/true);
-#endif  // BUILDFLAG(IS_MAC)
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-  EXPECT_TRUE(
-      device_management_storage::GetDefaultDMStorage()->IsDeviceDeregistered());
-
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
-  ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
-}
-
-TEST_F(IntegrationTestDeviceManagementBase, PublicKeyRotation) {
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Install(/*switches=*/{}));
-  ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/false));
-
-  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
-  ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp1.appid, kApp1.v2));
-
-  // Do a policy fetch to download the policy info with the initial public key.
-  DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  OmahaSettingsClientProto omaha_settings;
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken,
-                                           omaha_settings);
-  ASSERT_NO_FATAL_FAILURE(
-      ExpectNoUpdateSequence(test_server_.get(), kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-
-  scoped_refptr<device_management_storage::DMStorage> dm_storage =
-      device_management_storage::GetDefaultDMStorage();
-  std::unique_ptr<device_management_storage::CachedPolicyInfo> cached_info =
-      dm_storage->GetCachedPolicyInfo();
-  ASSERT_NE(cached_info, nullptr);
-  int64_t initial_key_timestamp = cached_info->timestamp();
-
-  // Run a second policy fetch and verify the cached policy info is updated
-  // to the one with the new public key.
-  ApplicationSettings app;
-  app.set_app_guid(kApp1.appid);
-  app.set_target_version_prefix("1.0");
-  app.set_rollback_to_target_version(
-      enterprise_management::ROLLBACK_TO_TARGET_VERSION_ENABLED);
-  omaha_settings.mutable_application_settings()->Add(std::move(app));
-  ExpectDeviceManagementPolicyFetchWithNewPublicKeyRequest(
-      test_server_.get(), kDMToken, omaha_settings);
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-  cached_info = dm_storage->GetCachedPolicyInfo();
-  ASSERT_NE(cached_info, nullptr);
-  ASSERT_GT(cached_info->timestamp(), initial_key_timestamp);
-
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
-  ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -3363,23 +3689,31 @@ class IntegrationTestUserInSystem : public IntegrationTest {
     }
 
     IntegrationTest::SetUp();
-    if (IsSkipped()) {
-      return;
+
+    for (auto commands : {test_commands_, user_test_commands_}) {
+      commands->EnterTestMode(
+          test_server_->update_url(), test_server_->crash_upload_url(),
+          /*app_logo_url=*/{},
+          /*event_logging_url=*/{}, base::Minutes(5), base::Seconds(2),
+          base::Seconds(10),
+          /*event_logging_permission_provider=*/std::nullopt);
+      commands->EnterTestMode(
+          test_server_->update_url(), test_server_->crash_upload_url(),
+          /*app_logo_url=*/{},
+          /*event_logging_url=*/{}, base::Minutes(5), base::Seconds(2),
+          base::Seconds(10),
+          /*event_logging_permission_provider=*/std::nullopt);
     }
-    test_server_ = std::make_unique<ScopedServer>();
-    test_server_->ConfigureTestMode(user_test_commands_.get());
-    test_server_->ConfigureTestMode(test_commands_.get());
   }
 
   void TearDown() override {
-    if (!SkipTest()) {
-      IntegrationTest::TearDown();
+    if (SkipTest()) {
+      return;
     }
+    IntegrationTest::TearDown();
   }
 
-  void InstallUserUpdater(const base::Value::List& switches = {}) {
-    user_test_commands_->Install(switches);
-  }
+  void InstallUserUpdater() { user_test_commands_->Install(base::ListValue()); }
 
   void UninstallUserUpdater() {
     ASSERT_TRUE(WaitForUpdaterExit());
@@ -3418,14 +3752,14 @@ class IntegrationTestUserInSystem : public IntegrationTest {
 
   void CopyUserLog() { user_test_commands_->CopyLog("user"); }
 
-  void ExpectUserUninstallPing(ScopedServer* test_server,
+  void ExpectUserUninstallPing(ScopedServer& test_server,
                                std::optional<GURL> target_url = {}) {
     user_test_commands_->ExpectPing(
         test_server, update_client::protocol_request::kEventUninstall,
         target_url);
   }
 
-  void ExpectUserInstallSequence(ScopedServer* test_server,
+  void ExpectUserInstallSequence(ScopedServer& test_server,
                                  const std::string& app_id,
                                  const std::string& install_data_index,
                                  UpdateService::Priority priority,
@@ -3457,7 +3791,8 @@ class IntegrationTestUserInSystem : public IntegrationTest {
 
   scoped_refptr<IntegrationTestCommands> user_test_commands_ =
       CreateIntegrationTestCommandsUser(UpdaterScope::kUser);
-  std::unique_ptr<ScopedServer> test_server_;
+  std::unique_ptr<ScopedServer> test_server_ =
+      std::make_unique<ScopedServer>(test_commands_);
 
  private:
   // Even though the updater itself supports installing per-user applications at
@@ -3484,8 +3819,9 @@ class IntegrationTestUserInSystem : public IntegrationTest {
 TEST_F(IntegrationTestUserInSystem, ElevatedInstallOfUserUpdaterAndApp) {
   const std::string kAppId("test");
   const base::Version v1("1");
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectUserInstallSequence(
-      test_server_.get(), kAppId, "", UpdateService::Priority::kForeground,
+      *test_server_, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1));
 
   ASSERT_NO_FATAL_FAILURE(InstallUserUpdaterAndApp(
@@ -3494,20 +3830,24 @@ TEST_F(IntegrationTestUserInSystem, ElevatedInstallOfUserUpdaterAndApp) {
 
   ASSERT_NO_FATAL_FAILURE(ExpectUserAppVersion(kAppId, v1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUserUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUserUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(UninstallUserUpdater());
 }
 
 TEST_F(IntegrationTestUserInSystem, TagNonInterference) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(InstallUserUpdater());
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   ASSERT_NO_FATAL_FAILURE(ExpectUserUpdaterInstalled());
 
+  ExpectInstallEvent(*test_server_, "test_app");
   base::Version v("1.0.0.0");
   ASSERT_NO_FATAL_FAILURE(InstallApp("test_app", v));
   ExpectAppVersion("test_app", v);
   ExpectAppTag("test_app", "");
+  ExpectInstallEvent(*test_server_, "test_app");
   ASSERT_NO_FATAL_FAILURE(InstallUserApp("test_app", v));
   ExpectUserAppVersion("test_app", v);
   ExpectUserAppTag("test_app", "");
@@ -3519,9 +3859,9 @@ TEST_F(IntegrationTestUserInSystem, TagNonInterference) {
   ExpectUserAppTag("test_app", "user");
   ExpectAppTag("test_app", "system");
 
-  ExpectUninstallPing(test_server_.get());
+  ExpectUninstallPing(*test_server_);
   Uninstall();
-  ExpectUserUninstallPing(test_server_.get());
+  ExpectUserUninstallPing(*test_server_);
   UninstallUserUpdater();
 }
 
@@ -3583,8 +3923,9 @@ TEST_F(IntegrationTest, CRURegistrationFindsTag) {
   base::ScopedTempFile xc_path;
   ASSERT_TRUE(xc_path.Create());
 
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kAppId, /*is_silent_install=*/true,
@@ -3595,7 +3936,7 @@ TEST_F(IntegrationTest, CRURegistrationFindsTag) {
   EXPECT_NO_FATAL_FAILURE(
       ExpectCRURegistrationFetchesTag(kAppId, xc_path.path(), "tagvalue"));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 #endif  // !defined(ADDRESS_SANITIZER)
@@ -3687,8 +4028,9 @@ TEST_F(IntegrationTest, FallbackToOutOfProcessFetcher) {
   // Injects an HTTP error before each network fetch to activate the fallback
   // fetcher. The installation should still succeed.
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId1, "", UpdateService::Priority::kForeground,
+      test_server, kAppId1, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1, /*do_fault_injection=*/true));
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
       kAppId1, /*is_silent_install=*/true,
@@ -3714,7 +4056,7 @@ TEST_F(IntegrationTest, FallbackToOutOfProcessFetcher) {
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId2, base::Version()));
   ASSERT_NO_FATAL_FAILURE(ExpectAppTag(kAppId2, ""));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -3769,10 +4111,11 @@ TEST_F(IntegrationTest, CRURegistrationInstallsUpdater) {
     GTEST_SKIP();
   }
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectRegistrationTestAppUserUpdaterInstallSuccess());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
-  ExpectUninstallPing(&test_server);
+  ExpectUninstallPing(test_server);
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -3781,13 +4124,14 @@ TEST_F(IntegrationTest, CRURegistrationIdempotentInstallSuccess) {
     GTEST_SKIP();
   }
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
   ASSERT_NO_FATAL_FAILURE(ExpectRegistrationTestAppUserUpdaterInstallSuccess());
   ExpectInstalled();
 
-  ExpectUninstallPing(&test_server);
+  ExpectUninstallPing(test_server);
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -3796,14 +4140,17 @@ TEST_F(IntegrationTest, CRURegistrationRegister) {
     GTEST_SKIP();
   }
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
+  ExpectInstallEvent(test_server,
+                     "org.chromium.CRURegistration.testing.RegisterMe");
   ASSERT_NO_FATAL_FAILURE(ExpectRegistrationTestAppRegisterSuccess());
   ExpectAppVersion("org.chromium.CRURegistration.testing.RegisterMe",
                    base::Version({1, 0, 0, 0}));
 
-  ExpectUninstallPing(&test_server);
+  ExpectUninstallPing(test_server);
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -3812,12 +4159,15 @@ TEST_F(IntegrationTest, CRURegistrationInstallAndRegister) {
     GTEST_SKIP();
   }
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ExpectInstallEvent(test_server,
+                     "org.chromium.CRURegistration.testing.RegisterMe");
   ASSERT_NO_FATAL_FAILURE(ExpectRegistrationTestAppInstallAndRegisterSuccess());
   ExpectInstalled();
   ExpectAppVersion("org.chromium.CRURegistration.testing.RegisterMe",
                    base::Version({2, 0, 0, 0}));
 
-  ExpectUninstallPing(&test_server);
+  ExpectUninstallPing(test_server);
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -3836,7 +4186,6 @@ TEST_F(IntegrationTest, CRURegistrationReportsActive) {
   base::test::ScopedRunLoopTimeout timeout(FROM_HERE,
                                            TestTimeouts::action_timeout());
 
-  ScopedServer test_server(test_commands_);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
@@ -3848,6 +4197,7 @@ TEST_F(IntegrationTest, CRURegistrationReportsActive) {
   ASSERT_NO_FATAL_FAILURE(ExpectCRURegistrationMarksActive("test1"));
   ASSERT_NO_FATAL_FAILURE(ExpectActive("test1"));
   ASSERT_NO_FATAL_FAILURE(ExpectNotActive("test2"));
+  ScopedServer test_server(test_commands_);
   test_server.ExpectOnce(
       {request::GetUpdaterUserAgentMatcher(),
        request::GetContentMatcher(
@@ -3855,8 +4205,8 @@ TEST_F(IntegrationTest, CRURegistrationReportsActive) {
             R"("ping":{"ad":-1,.*)"})},
       R"()]}')"
       "\n"
-      R"({"response":{"protocol":"3.1","daystart":{"elapsed_)"
-      R"(days":5098}},"app":[{"appid":"test1","status":"ok",)"
+      R"({"response":{"protocol":"4.0","daystart":{"elapsed_)"
+      R"(days":5098}},"apps":[{"appid":"test1","status":"ok",)"
       R"("updatecheck":{"status":"noupdate"}},{"appid":"test2",)"
       R"("status":"ok","updatecheck":{"status":"noupdate"}}]})");
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
@@ -3865,14 +4215,16 @@ TEST_F(IntegrationTest, CRURegistrationReportsActive) {
   ASSERT_NO_FATAL_FAILURE(ExpectNotActive("test1"));
   ASSERT_NO_FATAL_FAILURE(ExpectNotActive("test2"));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 #if !defined(ADDRESS_SANITIZER)
 
 TEST_F(IntegrationTestUserInSystem, CRURegistrationRegistersApp) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(InstallUserUpdater());
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
@@ -3880,18 +4232,21 @@ TEST_F(IntegrationTestUserInSystem, CRURegistrationRegistersApp) {
   base::ScopedTempFile xc_file;
   ASSERT_TRUE(xc_file.Create());
 
+  ExpectInstallEvent(*test_server_, "test");
   ExpectCRURegistrationRegisters("test", xc_file.path(), "0.0.0.1");
   ExpectUserAppVersion("test", base::Version({0, 0, 0, 1}));
   ExpectNotRegistered("test");
 
-  ExpectUserUninstallPing(test_server_.get());
+  ExpectUserUninstallPing(*test_server_);
   ASSERT_NO_FATAL_FAILURE(UninstallUserUpdater());
-  ExpectUninstallPing(test_server_.get());
+  ExpectUninstallPing(*test_server_);
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTestUserInSystem, CRURegistrationUpdatesVersion) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(InstallUserUpdater());
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
@@ -3899,19 +4254,22 @@ TEST_F(IntegrationTestUserInSystem, CRURegistrationUpdatesVersion) {
   base::ScopedTempFile xc_file;
   ASSERT_TRUE(xc_file.Create());
 
+  ExpectInstallEvent(*test_server_, "test");
   InstallUserApp("test", base::Version({0, 0, 0, 1}));
   ExpectCRURegistrationRegisters("test", xc_file.path(), "0.0.0.2");
   ExpectUserAppVersion("test", base::Version({0, 0, 0, 2}));
   ExpectNotRegistered("test");
 
-  ExpectUserUninstallPing(test_server_.get());
+  ExpectUserUninstallPing(*test_server_);
   ASSERT_NO_FATAL_FAILURE(UninstallUserUpdater());
-  ExpectUninstallPing(test_server_.get());
+  ExpectUninstallPing(*test_server_);
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTestUserInSystem, CRURegistrationCannotRegisterMissingAppID) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(InstallUserUpdater());
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
@@ -3921,9 +4279,9 @@ TEST_F(IntegrationTestUserInSystem, CRURegistrationCannotRegisterMissingAppID) {
 
   ExpectCRURegistrationCannotRegister("", xc_file.path(), "0.0.0.1");
 
-  ExpectUserUninstallPing(test_server_.get());
+  ExpectUserUninstallPing(*test_server_);
   ASSERT_NO_FATAL_FAILURE(UninstallUserUpdater());
-  ExpectUninstallPing(test_server_.get());
+  ExpectUninstallPing(*test_server_);
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -3957,7 +4315,9 @@ class IntegrationTestKSAdminUserInSystem : public IntegrationTestUserInSystem {
 };
 
 TEST_F(IntegrationTestKSAdminUserInSystem, KSAdminNoAppNoTagNoMatterWhat) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(InstallUserUpdater());
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
@@ -3966,9 +4326,9 @@ TEST_F(IntegrationTestKSAdminUserInSystem, KSAdminNoAppNoTagNoMatterWhat) {
   ExpectBothKSAdminFetchTag(false, "no.such.app", {}, {}, {});
   ExpectBothKSAdminFetchTag(true, "no.such.app", {}, {}, {});
 
-  ExpectUserUninstallPing(test_server_.get());
+  ExpectUserUninstallPing(*test_server_);
   ASSERT_NO_FATAL_FAILURE(UninstallUserUpdater());
-  ExpectUninstallPing(test_server_.get());
+  ExpectUninstallPing(*test_server_);
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -3996,7 +4356,9 @@ class IntegrationTestKSAdminFourApps
       return;
     }
 
+    ExpectInstallEvent(*test_server_, kUpdaterAppId);
     ASSERT_NO_FATAL_FAILURE(Install());
+    ExpectInstallEvent(*test_server_, kUpdaterAppId);
     ASSERT_NO_FATAL_FAILURE(InstallUserUpdater());
     ASSERT_TRUE(WaitForUpdaterExit());
     ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
@@ -4004,24 +4366,28 @@ class IntegrationTestKSAdminFourApps
 
     base::Version v("1.0.0.0");
 
+    ExpectInstallEvent(*test_server_, kSystemAppID);
     ASSERT_NO_FATAL_FAILURE(InstallApp(kSystemAppID, v));
     ASSERT_NO_FATAL_FAILURE(SetAppTag(kSystemAppID, kSystemAppTag));
     ASSERT_TRUE(system_app_xcfile_.Create());
     ASSERT_NO_FATAL_FAILURE(
         SetExistenceCheckerPath(kSystemAppID, system_app_xcfile_.path()));
 
+    ExpectInstallEvent(*test_server_, kRepeatAppID);
     ASSERT_NO_FATAL_FAILURE(InstallApp(kRepeatAppID, v));
     ASSERT_NO_FATAL_FAILURE(SetAppTag(kRepeatAppID, kRepeatAppSystemTag));
     ASSERT_TRUE(repeat_app_system_xcfile_.Create());
     ASSERT_NO_FATAL_FAILURE(SetExistenceCheckerPath(
         kRepeatAppID, repeat_app_system_xcfile_.path()));
 
+    ExpectInstallEvent(*test_server_, kUserAppID);
     ASSERT_NO_FATAL_FAILURE(InstallUserApp(kUserAppID, v));
     ASSERT_NO_FATAL_FAILURE(SetUserAppTag(kUserAppID, kUserAppTag));
     ASSERT_TRUE(user_app_xcfile_.Create());
     ASSERT_NO_FATAL_FAILURE(
         SetUserAppExistenceCheckerPath(kUserAppID, user_app_xcfile_.path()));
 
+    ExpectInstallEvent(*test_server_, kRepeatAppID);
     ASSERT_NO_FATAL_FAILURE(InstallUserApp(kRepeatAppID, v));
     ASSERT_NO_FATAL_FAILURE(SetUserAppTag(kRepeatAppID, kRepeatAppUserTag));
     ASSERT_TRUE(repeat_app_user_xcfile_.Create());
@@ -4036,15 +4402,10 @@ class IntegrationTestKSAdminFourApps
       // Did not set up; no setup actions to reverse.
       return;
     }
-    if (test_server_) {
-      ExpectUserUninstallPing(test_server_.get());
-    }
+    ExpectUserUninstallPing(*test_server_);
     ASSERT_NO_FATAL_FAILURE(UninstallUserUpdater());
-    if (test_server_) {
-      ExpectUninstallPing(test_server_.get());
-    }
+    ExpectUninstallPing(*test_server_);
     ASSERT_NO_FATAL_FAILURE(Uninstall());
-
     IntegrationTestKSAdminUserInSystem::TearDown();
   }
 
@@ -4292,12 +4653,13 @@ TEST_F(IntegrationTest, NoSelfUpdateIfOemMode) {
   };
 
   ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(Install(base::Value::List().Append(kOemSwitch)));
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install({kOemSwitch}));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(
       ExpectAppVersion(kUpdaterAppId, base::Version(kUpdaterVersion)));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -4306,15 +4668,16 @@ TEST_F(IntegrationTest, SelfUpdateIfNoAuditModeWithOemSwitch) {
     GTEST_SKIP();
   }
   ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(Install(base::Value::List().Append(kOemSwitch)));
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install({kOemSwitch}));
   base::Version next_version(base::StringPrintf("%s1", kUpdaterVersion));
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
+      test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
       base::Version(kUpdaterVersion), next_version));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kUpdaterAppId, next_version));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -4328,16 +4691,17 @@ TEST_F(IntegrationTest, SelfUpdateIfOemModeMoreThan72Hours) {
   };
 
   ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(Install(base::Value::List().Append(kOemSwitch)));
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install({kOemSwitch}));
   ASSERT_NO_FATAL_FAILURE(RewindOemState72PlusHours());
   base::Version next_version(base::StringPrintf("%s1", kUpdaterVersion));
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
+      test_server, kUpdaterAppId, "", UpdateService::Priority::kBackground,
       base::Version(kUpdaterVersion), next_version));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kUpdaterAppId, next_version));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -4352,8 +4716,7 @@ TEST_F(IntegrationTest,
   };
 
   ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(Install(
-      base::Value::List().Append(kOemSwitch).Append(kEulaRequiredSwitch)));
+  ASSERT_NO_FATAL_FAILURE(Install({kOemSwitch, kEulaRequiredSwitch}));
   ASSERT_NO_FATAL_FAILURE(RewindOemState72PlusHours());
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
@@ -4364,44 +4727,46 @@ TEST_F(IntegrationTest,
 
 TEST_F(IntegrationTest, Handoff) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
 
   const std::string kAppId("test");
   const base::Version v1("1");
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1));
   ASSERT_NO_FATAL_FAILURE(RunHandoff(kAppId));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, ForceInstallApp) {
   ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
 
-  base::Value::Dict dict_policies;
+  base::DictValue dict_policies;
   dict_policies.Set("installtest1", IsSystemInstall(GetUpdaterScopeForTesting())
                                         ? kPolicyForceInstallMachine
                                         : kPolicyForceInstallUser);
   ASSERT_NO_FATAL_FAILURE(SetDictPolicies(dict_policies));
 
-  ExpectUpdateCheckRequest(&test_server);
+  ExpectUpdateCheckRequest(test_server);
 
   const std::string kAppId("test1");
   base::Version v0point1("0.1");
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version("0.0.0.0"), v0point1));
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
 
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v0point1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -4413,8 +4778,9 @@ TEST_F(IntegrationTest, NeedsAdminPrefers) {
   ScopedServer test_server(test_commands_);
   const std::string kAppId("test");
   const base::Version v1("1");
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1));
 
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
@@ -4424,7 +4790,7 @@ TEST_F(IntegrationTest, NeedsAdminPrefers) {
 
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -4434,47 +4800,62 @@ TEST_F(IntegrationTest, MarshalInterface) {
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-TEST_F(IntegrationTest, LegacyProcessLauncher) {
-  if (!IsSystemInstall(GetUpdaterScopeForTesting())) {
-    GTEST_SKIP() << "Process launcher is only registered for system installs.";
+class IntegrationLegacyAppCommandWebTest
+    : public ::testing::WithParamInterface<TestUpdaterVersion>,
+      public IntegrationTest {
+ protected:
+  void SetUp() override {
+    IntegrationTest::SetUp();
+    if (IsSkipped()) {
+      return;
+    }
+    test_server_ = std::make_unique<ScopedServer>(test_commands_);
+    if (GetParam().version > base::Version("137.0.0.0")) {
+      ExpectInstallEvent(*test_server_, kUpdaterAppId);
+    }
+    ASSERT_NO_FATAL_FAILURE(
+        SetupRealUpdater(GetParam().updater_setup_path, /*switches=*/{}));
   }
-  ScopedServer test_server(test_commands_);
 
-  ASSERT_NO_FATAL_FAILURE(Install());
+  void TearDown() override {
+    if (IsSkipped()) {
+      return;
+    }
+    ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
 
-  // `ExpectLegacyProcessLauncherSucceeds` runs the process launcher once with
-  // usagestats enabled, and twice without, so only a single ping is expected.
-  ASSERT_NO_FATAL_FAILURE(ExpectAppCommandPing(
-      &test_server, "{831EF4D0-B729-4F61-AA34-91526481799D}", "cmd", 5420, 1,
-      update_client::protocol_request::kEventAppCommandComplete, {}));
-  ASSERT_NO_FATAL_FAILURE(ExpectLegacyProcessLauncherSucceeds());
+    // Cleanup by overinstalling the current version and uninstalling.
+    ASSERT_NO_FATAL_FAILURE(Install());
+    ASSERT_NO_FATAL_FAILURE(Uninstall());
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
-}
+    IntegrationTest::TearDown();
+  }
 
-TEST_F(IntegrationTest, LegacyAppCommandWeb_NoUsageStats_NoPing) {
-  ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(Install());
+  std::unique_ptr<ScopedServer> test_server_;
+};
 
+INSTANTIATE_TEST_SUITE_P(IntegrationLegacyAppCommandWebTestCases,
+                         IntegrationLegacyAppCommandWebTest,
+                         ::testing::ValuesIn(GetRealUpdaterVersions()));
+
+TEST_P(IntegrationLegacyAppCommandWebTest, NoUsageStats_NoPing) {
   const char kAppId[] = "test1";
+  if (GetParam().version > base::Version("137.0.0.0")) {
+    ExpectInstallEvent(*test_server_, kAppId);
+  }
   ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
 
-  base::Value::List parameters;
+  base::ListValue parameters;
   parameters.Append("5432");
   ASSERT_NO_FATAL_FAILURE(
       ExpectLegacyAppCommandWebSucceeds(kAppId, "command1", parameters, 5432));
-
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-TEST_F(IntegrationTest, LegacyAppCommandWeb_UsageStatsEnabled_ExpectPing) {
-  ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(Install());
-
+TEST_P(IntegrationLegacyAppCommandWebTest, UsageStatsEnabled_ExpectPing) {
   const std::string kAppId("test");
   // Enable usagestats.
+  if (GetParam().version > base::Version("137.0.0.0")) {
+    ExpectInstallEvent(*test_server_, kAppId);
+  }
   InstallApp(kAppId, base::Version("0.1"));
   ASSERT_EQ(
       base::win::RegKey(
@@ -4486,41 +4867,43 @@ TEST_F(IntegrationTest, LegacyAppCommandWeb_UsageStatsEnabled_ExpectPing) {
 
   base::Version v1("1");
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kBackground,
-      base::Version("0.1"), v1));
+      *test_server_, kAppId, "", UpdateService::Priority::kBackground,
+      base::Version("0.1"), v1, {}, {}, GetParam().version));
 
   // Run wake to pick up the usage stats.
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
+  ASSERT_NO_FATAL_FAILURE(RunWake(0, GetParam().version));
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
 
   // The test runs the appcommand twice, so two pings of
   // `kEventAppCommandComplete`.
   for (int i = 0; i <= 1; ++i) {
     ASSERT_NO_FATAL_FAILURE(ExpectAppCommandPing(
-        &test_server, kAppId, "command1", 5432, 1,
-        update_client::protocol_request::kEventAppCommandComplete, v1));
+        *test_server_, kAppId, "command1", 5432, 1,
+        update_client::protocol_request::kEventAppCommandComplete, v1,
+        GetParam().version));
   }
 
-  base::Value::List parameters;
+  base::ListValue parameters;
   parameters.Append("5432");
   ASSERT_NO_FATAL_FAILURE(
       ExpectLegacyAppCommandWebSucceeds(kAppId, "command1", parameters, 5432));
-
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-TEST_F(IntegrationTest,
-       LegacyAppCommandWeb_InstallUpdaterAndApp_UsageStatsEnabled_ExpectPings) {
-  ScopedServer test_server(test_commands_);
+TEST_P(IntegrationLegacyAppCommandWebTest,
+       InstallUpdaterAndApp_UsageStatsEnabled_ExpectPings) {
   const std::string kAppId("test");
   const base::Version v1("1");
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
-      base::Version({0, 0, 0, 0}), v1));
+      *test_server_, kAppId, "", UpdateService::Priority::kForeground,
+      base::Version({0, 0, 0, 0}), v1, {}, {}, GetParam().version));
 
-  ASSERT_NO_FATAL_FAILURE(
-      InstallUpdaterAndApp(kAppId, /*is_silent_install=*/true, "usagestats=1"));
+  ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
+      kAppId, /*is_silent_install=*/true, "usagestats=1",
+      /*child_window_text_to_find=*/{}, /*always_launch_cmd=*/false,
+      /*verify_app_logo_loaded=*/false, /*expect_success=*/true,
+      /*wait_for_the_installer=*/true,
+      /*expected_exit_code=*/{},
+      /*additional_switches=*/{}, GetParam().updater_setup_path));
   ASSERT_TRUE(WaitForUpdaterExit());
 
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
@@ -4529,36 +4912,81 @@ TEST_F(IntegrationTest,
   // `kEventAppCommandComplete`.
   for (int i = 0; i <= 1; ++i) {
     ASSERT_NO_FATAL_FAILURE(ExpectAppCommandPing(
-        &test_server, kAppId, "command1", 5432, 1,
-        update_client::protocol_request::kEventAppCommandComplete, v1));
+        *test_server_, kAppId, "command1", 5432, 1,
+        update_client::protocol_request::kEventAppCommandComplete, v1,
+        GetParam().version));
   }
 
-  base::Value::List parameters;
+  base::ListValue parameters;
   parameters.Append("5432");
   ASSERT_NO_FATAL_FAILURE(
       ExpectLegacyAppCommandWebSucceeds(kAppId, "command1", parameters, 5432));
-
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
-TEST_F(IntegrationTest, LegacyPolicyStatus) {
-  ScopedServer test_server(test_commands_);
-  ASSERT_NO_FATAL_FAILURE(Install());
+class IntegrationLegacyProcessLauncherTest
+    : public IntegrationLegacyAppCommandWebTest {
+ protected:
+  void SetUp() override {
+    // `IProcessLauncher::LaunchCmdElevated` takes a `ULONG_PTR` process handle,
+    // which does not marshal correctly cross-architecture. So these tests will
+    // crash if for instance the tests are compiled for `x86`, and run against a
+    // lower version that is `x64`. So these tests skips the cross-arch versions
+    // for now, and will be enabled at a later date if/when the cross-arch
+    // marshaling is fixed for the `IProcessLauncher*` interfaces.
+    if (GetParam().version != base::Version(kUpdaterVersion)) {
+      GTEST_SKIP();
+    }
 
+    if (!IsSystemInstall(GetUpdaterScopeForTesting())) {
+      GTEST_SKIP()
+          << "Process launcher is only registered for system installs.";
+    }
+
+    IntegrationLegacyAppCommandWebTest::SetUp();
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(IntegrationLegacyProcessLauncherTestCases,
+                         IntegrationLegacyProcessLauncherTest,
+                         ::testing::ValuesIn(GetRealUpdaterVersions()));
+
+TEST_P(IntegrationLegacyProcessLauncherTest, LaunchCmdElevated) {
+  // `ExpectLegacyProcessLauncherSucceeds` runs the process launcher once with
+  // usagestats enabled, and twice without, so only a single ping is expected.
+  ASSERT_NO_FATAL_FAILURE(ExpectAppCommandPing(
+      *test_server_, "{831EF4D0-B729-4F61-AA34-91526481799D}", "cmd", 5420, 1,
+      update_client::protocol_request::kEventAppCommandComplete, {},
+      GetParam().version));
+  ASSERT_NO_FATAL_FAILURE(ExpectLegacyProcessLauncherSucceeds());
+}
+
+// TODO(crbug.com/465095657): re-enable this test after fixing
+// `IProcessLauncher::LaunchCmdLine`.
+TEST_P(IntegrationLegacyProcessLauncherTest, DISABLED_LaunchCmdLine) {
+  ASSERT_NO_FATAL_FAILURE(ExpectProcessLauncherLaunchCmdLineSucceeds());
+}
+
+class IntegrationLegacyPolicyStatusTest
+    : public IntegrationLegacyAppCommandWebTest {};
+
+INSTANTIATE_TEST_SUITE_P(IntegrationLegacyPolicyStatusTestCases,
+                         IntegrationLegacyPolicyStatusTest,
+                         ::testing::ValuesIn(GetRealUpdaterVersions()));
+
+TEST_P(IntegrationLegacyPolicyStatusTest, Test) {
   const std::string kAppId("test");
+  if (GetParam().version > base::Version("137.0.0.0")) {
+    ExpectInstallEvent(*test_server_, kAppId);
+  }
   ASSERT_NO_FATAL_FAILURE(InstallApp(kAppId));
   base::Version v1("1");
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kBackground,
-      base::Version("0.1"), v1));
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
+      *test_server_, kAppId, "", UpdateService::Priority::kBackground,
+      base::Version("0.1"), v1, {}, {}, GetParam().version));
+  ASSERT_NO_FATAL_FAILURE(RunWake(0, GetParam().version));
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectLegacyPolicyStatusSucceeds());
-
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
+  ASSERT_NO_FATAL_FAILURE(ExpectLegacyPolicyStatusSucceeds(GetParam().version));
 }
 
 TEST_F(IntegrationTest, UninstallCmdLine) {
@@ -4617,19 +5045,20 @@ TEST_F(IntegrationTest, AppLogoUrl) {
   ScopedServer test_logo_server(test_commands_);
   EnterTestMode(test_update_server.update_url(),
                 test_update_server.crash_upload_url(),
-                test_update_server.device_management_url(),
-                test_logo_server.app_logo_url(), base::Minutes(5));
+                test_logo_server.app_logo_url(), /*event_logging_url=*/{},
+                base::Minutes(5));
 
   const std::string kAppId("googletest");
   const base::Version v1("1");
+  ExpectInstallEvent(test_update_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_update_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_update_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1));
 
   std::string app_logo_bytes;
   ASSERT_TRUE(base::ReadFileToString(
       test::GetTestFilePath("app_logos")
-          .AppendASCII(base::StringPrintf("%s.bmp", kAppId.c_str())),
+          .AppendUTF8(base::StringPrintf("%s.bmp", kAppId.c_str())),
       &app_logo_bytes));
   test_logo_server.ExpectOnce(
       {
@@ -4648,7 +5077,7 @@ TEST_F(IntegrationTest, AppLogoUrl) {
 
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_update_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_update_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -4657,8 +5086,9 @@ TEST_F(IntegrationTest, BundleNameShowsUpInUI) {
   const std::string kAppId("test");
   const std::string kAppName("Test%20App");
   const base::Version v1("1");
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1));
 
   ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
@@ -4671,24 +5101,124 @@ TEST_F(IntegrationTest, BundleNameShowsUpInUI) {
 
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, OfflineInstall) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  ExpectInstallEvent(test_server, "{CDABE316-39CD-43BA-8440-6D1E0547AEE6}");
   ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/false,
                                             /*is_silent_install=*/false));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, OfflineInstallAndWake) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  ExpectInstallEvent(test_server, "{CDABE316-39CD-43BA-8440-6D1E0547AEE6}");
+  ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/false,
+                                            /*is_silent_install=*/false));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectNoUpdateSequence(
+      test_server, "{CDABE316-39CD-43BA-8440-6D1E0547AEE6}"));
+  ASSERT_NO_FATAL_FAILURE(RunWake(0));
+  ASSERT_TRUE(WaitForUpdaterExit());
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, OfflineOverInstall) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  ExpectInstallEvent(test_server, "{CDABE316-39CD-43BA-8440-6D1E0547AEE6}");
+  ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/false,
+                                            /*is_silent_install=*/false));
+
+  ExpectInstallEvent(test_server, "{CDABE316-39CD-43BA-8440-6D1E0547AEE6}");
+  ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/false,
+                                            /*is_silent_install=*/false));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, OfflineInstallOsNotSupported) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  // OS not supported is handled by the client, hence no ping.
   ASSERT_NO_FATAL_FAILURE(
       RunOfflineInstallOsNotSupported(/*is_legacy_install=*/false,
                                       /*is_silent_install=*/false));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, OfflineInstallerError) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  // The install fails, and an error ping is sent.
+  ExpectAppErrorEvent(test_server,
+                      /*app_id=*/"{CDABE316-39CD-43BA-8440-6D1E0547AEE6}",
+                      /*error_code=*/99,
+                      /*event_type=*/2);
+  ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/false,
+                                            /*is_silent_install=*/true,
+                                            /*installer_result=*/1,
+                                            /*installer_error=*/99));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, OfflineInstallProvidedInstallSource) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+  ASSERT_NO_FATAL_FAILURE(ExpectInstallSource(test_server, "enterprisemsi"));
+  ASSERT_NO_FATAL_FAILURE(
+      RunOfflineInstall(/*is_legacy_install=*/false,
+                        /*is_silent_install=*/false,
+                        /*installer_result=*/0,
+                        /*installer_error=*/0,
+                        /*install_source=*/kInstallSourceEnterpriseMsi));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTest, OfflineInstallInferredInstallSource) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install());
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectInstallSource(test_server, updater::kInstallSourceOffline));
+  ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/false,
+                                            /*is_silent_install=*/false));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -4713,45 +5243,71 @@ TEST_P(IntegrationOfflineInstallOsNotSupportedTest, Lang) {
 }
 
 TEST_F(IntegrationTest, OfflineInstallSilent) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  ExpectInstallEvent(test_server, "{CDABE316-39CD-43BA-8440-6D1E0547AEE6}");
   ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/false,
                                             /*is_silent_install=*/true));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, OfflineInstallOsNotSupportedSilent) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  // OS not supported is handled by the client, hence no ping.
   ASSERT_NO_FATAL_FAILURE(
       RunOfflineInstallOsNotSupported(/*is_legacy_install=*/false,
                                       /*is_silent_install=*/true));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, OfflineInstallSilentLegacy) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  ExpectInstallEvent(test_server, "{CDABE316-39CD-43BA-8440-6D1E0547AEE6}");
   ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/true,
                                             /*is_silent_install=*/true));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, OfflineInstallOsNotSupportedSilentLegacy) {
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  // OS not supported is handled by the client, hence no ping.
   ASSERT_NO_FATAL_FAILURE(
       RunOfflineInstallOsNotSupported(/*is_legacy_install=*/true,
                                       /*is_silent_install=*/true));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, OfflineInstallEulaRequired) {
-  ASSERT_NO_FATAL_FAILURE(
-      Install(base::Value::List().Append(kEulaRequiredSwitch)));
+  ScopedServer test_server(test_commands_);
+  ASSERT_NO_FATAL_FAILURE(Install({kEulaRequiredSwitch}));
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
   ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/false,
                                             /*is_silent_install=*/false));
+
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -4764,19 +5320,26 @@ TEST_F(IntegrationTest, OfflineInstallOemMode) {
     ASSERT_NO_FATAL_FAILURE(ResetOemMode());
   };
 
-  ASSERT_NO_FATAL_FAILURE(Install(base::Value::List().Append(kOemSwitch)));
+  ScopedServer test_server(test_commands_);
+  ExpectInstallEvent(test_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(Install({kOemSwitch}));
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+
+  ExpectInstallEvent(test_server, "{CDABE316-39CD-43BA-8440-6D1E0547AEE6}");
   ASSERT_NO_FATAL_FAILURE(RunOfflineInstall(/*is_legacy_install=*/false,
                                             /*is_silent_install=*/false));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTest, ExpectPingAndErrorUIWhenGetSetupLockFails) {
-  ScopedServer test_update_server(test_commands_);
+  ScopedServer test_server(test_commands_);
   const std::string kAppId("googletest");
   const base::Version v1("1");
+  ExpectInstallEvent(test_server, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      &test_update_server, kAppId, "", UpdateService::Priority::kForeground,
+      test_server, kAppId, "", UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), v1));
 
   const update_client::UpdateClient::PingParams ping_params{
@@ -4785,7 +5348,7 @@ TEST_F(IntegrationTest, ExpectPingAndErrorUIWhenGetSetupLockFails) {
       .error_code = kErrorFailedToLockSetupMutex,
   };
   ASSERT_NO_FATAL_FAILURE(
-      ExpectPingRequest(&test_update_server, kUpdaterAppId, ping_params));
+      ExpectPingRequest(test_server, kUpdaterAppId, ping_params));
 
   // The test runs the installer twice. One installer succeeds, and the other
   // installer times out on the setup lock.
@@ -4811,7 +5374,7 @@ TEST_F(IntegrationTest, ExpectPingAndErrorUIWhenGetSetupLockFails) {
 
   ASSERT_NO_FATAL_FAILURE(ExpectAppVersion(kAppId, v1));
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(&test_update_server));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -4830,6 +5393,9 @@ class IntegrationLegacyUpdate3WebNewInstallTest
     }
 
     test_server_ = std::make_unique<ScopedServer>(test_commands_);
+    if (GetParam().version > base::Version("137.0.0.0")) {
+      ExpectInstallEvent(*test_server_, kUpdaterAppId);
+    }
     ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(GetParam().updater_setup_path));
   }
 
@@ -4837,7 +5403,7 @@ class IntegrationLegacyUpdate3WebNewInstallTest
     if (IsSkipped()) {
       return;
     }
-    ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+    ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
 
     // Cleanup by overinstalling the current version and uninstalling.
     ASSERT_NO_FATAL_FAILURE(Install());
@@ -4856,7 +5422,7 @@ INSTANTIATE_TEST_SUITE_P(IntegrationLegacyUpdate3WebNewInstallTestCases,
 
 TEST_P(IntegrationLegacyUpdate3WebNewInstallTest, CheckForInstall) {
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
-      test_server_.get(), kAppId, UpdateService::Priority::kForeground,
+      *test_server_, kAppId, UpdateService::Priority::kForeground,
       base::Version(kNullVersion), base::Version("0.1"), GetParam().version));
   ASSERT_NO_FATAL_FAILURE(
       ExpectLegacyUpdate3WebSucceeds(kAppId, AppBundleWebCreateMode::kCreateApp,
@@ -4866,13 +5432,13 @@ TEST_P(IntegrationLegacyUpdate3WebNewInstallTest, CheckForInstall) {
 TEST_P(IntegrationLegacyUpdate3WebNewInstallTest, Install) {
   const base::Version v1("0.1");
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
-      test_server_.get(), kAppId, UpdateService::Priority::kForeground,
+      *test_server_, kAppId, UpdateService::Priority::kForeground,
       base::Version(kNullVersion), v1, GetParam().version));
 
   // "expected_install_data_index" is set in `integration_tests_win.cc`,
   // `DoUpdate`.
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      test_server_.get(), kAppId, "expected_install_data_index",
+      *test_server_, kAppId, "expected_install_data_index",
       UpdateService::Priority::kForeground, base::Version(kNullVersion), v1,
       /*do_fault_injection=*/false,
       /*skip_download=*/false, GetParam().version));
@@ -4880,7 +5446,7 @@ TEST_P(IntegrationLegacyUpdate3WebNewInstallTest, Install) {
   ASSERT_NO_FATAL_FAILURE(
       ExpectLegacyUpdate3WebSucceeds(kAppId, AppBundleWebCreateMode::kCreateApp,
                                      STATE_INSTALL_COMPLETE, S_OK));
-  base::Value::Dict expected_app_state;
+  base::DictValue expected_app_state;
   expected_app_state.Set("app_id", kAppId);
   expected_app_state.Set("version", v1.GetString());
 
@@ -4891,7 +5457,7 @@ TEST_P(IntegrationLegacyUpdate3WebNewInstallTest, Install) {
 
   expected_app_state.Set("brand_path", "");
   expected_app_state.Set("ecp", "");
-  base::Value::Dict expected_app_states;
+  base::DictValue expected_app_states;
   expected_app_states.Set(kAppId, std::move(expected_app_state));
 
   ASSERT_NO_FATAL_FAILURE(GetAppStates(expected_app_states));
@@ -4916,6 +5482,12 @@ class IntegrationLegacyUpdate3WebTest
     }
 
     test_server_ = std::make_unique<ScopedServer>(test_commands_);
+    if (GetSetup().version > base::Version("137.0.0.0")) {
+      ExpectInstallEvent(*test_server_, kUpdaterAppId);
+      if (!UseLegacyInstallApp()) {
+        ExpectInstallEvent(*test_server_, kAppId);
+      }
+    }
     ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(GetSetup().updater_setup_path));
     ASSERT_NO_FATAL_FAILURE(UseLegacyInstallApp() ? LegacyInstallApp(kAppId)
                                                   : InstallApp(kAppId));
@@ -4925,7 +5497,7 @@ class IntegrationLegacyUpdate3WebTest
     if (IsSkipped()) {
       return;
     }
-    ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+    ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
 
     // Cleanup by overinstalling the current version and uninstalling.
     ASSERT_NO_FATAL_FAILURE(Install());
@@ -4949,7 +5521,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST_P(IntegrationLegacyUpdate3WebTest, NoUpdate) {
   ASSERT_NO_FATAL_FAILURE(
-      ExpectNoUpdateSequence(test_server_.get(), kAppId, GetSetup().version));
+      ExpectNoUpdateSequence(*test_server_, kAppId, GetSetup().version));
   ASSERT_NO_FATAL_FAILURE(ExpectLegacyUpdate3WebSucceeds(
       kAppId, AppBundleWebCreateMode::kCreateInstalledApp, STATE_NO_UPDATE,
       S_OK));
@@ -4957,7 +5529,7 @@ TEST_P(IntegrationLegacyUpdate3WebTest, NoUpdate) {
 
 TEST_P(IntegrationLegacyUpdate3WebTest, DisabledPolicyManual) {
   ASSERT_TRUE(WaitForUpdaterExit());
-  base::Value::Dict dict_policies;
+  base::DictValue dict_policies;
   dict_policies.Set("updatetest1", kPolicyAutomaticUpdatesOnly);
   ASSERT_NO_FATAL_FAILURE(SetDictPolicies(dict_policies));
   ASSERT_NO_FATAL_FAILURE(ExpectLegacyUpdate3WebSucceeds(
@@ -4967,7 +5539,7 @@ TEST_P(IntegrationLegacyUpdate3WebTest, DisabledPolicyManual) {
 
 TEST_P(IntegrationLegacyUpdate3WebTest, DisabledPolicy) {
   ASSERT_TRUE(WaitForUpdaterExit());
-  base::Value::Dict dict_policies;
+  base::DictValue dict_policies;
   dict_policies.Set("updatetest1", kPolicyDisabled);
   ASSERT_NO_FATAL_FAILURE(SetDictPolicies(dict_policies));
   ExpectLegacyUpdate3WebSucceeds(
@@ -4977,7 +5549,7 @@ TEST_P(IntegrationLegacyUpdate3WebTest, DisabledPolicy) {
 
 TEST_P(IntegrationLegacyUpdate3WebTest, CheckForUpdate) {
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
-      test_server_.get(), kAppId, UpdateService::Priority::kForeground,
+      *test_server_, kAppId, UpdateService::Priority::kForeground,
       base::Version("0.1"), base::Version("0.2"), GetSetup().version));
   ASSERT_NO_FATAL_FAILURE(ExpectLegacyUpdate3WebSucceeds(
       kAppId, AppBundleWebCreateMode::kCreateInstalledApp,
@@ -4986,10 +5558,10 @@ TEST_P(IntegrationLegacyUpdate3WebTest, CheckForUpdate) {
 
 TEST_P(IntegrationLegacyUpdate3WebTest, Update) {
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
-      test_server_.get(), kAppId, UpdateService::Priority::kForeground,
+      *test_server_, kAppId, UpdateService::Priority::kForeground,
       base::Version("0.1"), base::Version("0.2"), GetSetup().version));
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateSequence(
-      test_server_.get(), kAppId, "", UpdateService::Priority::kForeground,
+      *test_server_, kAppId, "", UpdateService::Priority::kForeground,
       base::Version("0.1"), base::Version("0.2"), /*do_fault_injection=*/false,
       /*skip_download=*/false, GetSetup().version));
   ASSERT_NO_FATAL_FAILURE(ExpectLegacyUpdate3WebSucceeds(
@@ -4999,7 +5571,7 @@ TEST_P(IntegrationLegacyUpdate3WebTest, Update) {
 
 TEST_P(IntegrationLegacyUpdate3WebTest, CheckForInstall) {
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
-      test_server_.get(), kAppId, UpdateService::Priority::kForeground,
+      *test_server_, kAppId, UpdateService::Priority::kForeground,
       base::Version("0.1"), base::Version("0.1"), GetSetup().version));
   ASSERT_NO_FATAL_FAILURE(
       ExpectLegacyUpdate3WebSucceeds(kAppId, AppBundleWebCreateMode::kCreateApp,
@@ -5008,10 +5580,10 @@ TEST_P(IntegrationLegacyUpdate3WebTest, CheckForInstall) {
 
 TEST_P(IntegrationLegacyUpdate3WebTest, Install) {
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
-      test_server_.get(), kAppId, UpdateService::Priority::kForeground,
+      *test_server_, kAppId, UpdateService::Priority::kForeground,
       base::Version("0.1"), base::Version("0.1"), GetSetup().version));
   ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
-      test_server_.get(), kAppId, "", UpdateService::Priority::kForeground,
+      *test_server_, kAppId, "", UpdateService::Priority::kForeground,
       base::Version("0.1"), base::Version("0.1"), /*do_fault_injection=*/false,
       /*skip_download=*/false, GetSetup().version));
   ASSERT_NO_FATAL_FAILURE(
@@ -5045,14 +5617,20 @@ class IntegrationTestMsi : public IntegrationTest {
     IntegrationTest::TearDown();
   }
 
-  void InstallMsiWithVersion(const base::Version& version) {
-    InstallApp(kMsiAppId, version);
-    base::FilePath msi_path;
+  void GetMsiPathForVersion(const base::Version& version,
+                            base::FilePath& msi_path) {
     ASSERT_TRUE(base::PathService::Get(base::DIR_EXE, &msi_path));
     msi_path = msi_path.Append(
         GetInstallerPath(base::StrCat({kMsiAppId, ".", version.GetString()}))
-            .AppendASCII(kMsiCrx)
+            .AppendUTF8(kMsiCrx)
             .RemoveExtension());
+  }
+
+  void InstallMsiWithVersion(const base::Version& version) {
+    ExpectInstallEvent(*test_server_, kMsiAppId);
+    InstallApp(kMsiAppId, version);
+    base::FilePath msi_path;
+    ASSERT_NO_FATAL_FAILURE(GetMsiPathForVersion(version, msi_path));
     const std::wstring command = BuildMsiCommandLine({}, {}, msi_path);
     base::Process process = base::LaunchProcess(command, {});
     if (!process.IsValid()) {
@@ -5091,12 +5669,13 @@ class IntegrationTestMsi : public IntegrationTest {
 };
 
 TEST_F(IntegrationTestMsi, Install) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
 
   const base::FilePath crx_path = GetInstallerPath(kMsiCrx);
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation({}, kMsiAppId, base::Version({0, 0, 0, 0}),
@@ -5107,14 +5686,15 @@ TEST_F(IntegrationTestMsi, Install) {
 
   ASSERT_NO_FATAL_FAILURE(InstallAppViaService(kMsiAppId));
   ExpectAppInstalled(kMsiAppId, kMsiUpdatedVersion);
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTestMsi, InstallViaCommandLine) {
   const base::FilePath crx_path = GetInstallerPath(kMsiCrx);
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation({}, kMsiAppId, base::Version({0, 0, 0, 0}),
@@ -5129,18 +5709,48 @@ TEST_F(IntegrationTestMsi, InstallViaCommandLine) {
 
   ExpectAppInstalled(kMsiAppId, kMsiUpdatedVersion);
 
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTestMsi, InstallViaCommandLineTwice) {
+  const base::FilePath crx_path = GetInstallerPath(kMsiCrx);
+
+  for (int i = 0; i < 2; ++i) {
+    if (!i) {
+      // The updater only sends a ping for the first install.
+      ExpectInstallEvent(*test_server_, kUpdaterAppId);
+    }
+    ExpectAppsUpdateSequence(
+        UpdaterScope::kSystem, *test_server_,
+        /*request_attributes=*/{},
+        {
+            AppUpdateExpectation(
+                {}, kMsiAppId,
+                i ? kMsiUpdatedVersion : base::Version(kNullVersion),
+                kMsiUpdatedVersion,
+                /*is_install=*/true,
+                /*should_update=*/true, false, "", "", crx_path),
+        });
+    ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
+        kMsiAppId, /*is_silent_install=*/true, "usagestats=1"));
+  }
+
+  ExpectAppInstalled(kMsiAppId, kMsiUpdatedVersion);
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
 TEST_F(IntegrationTestMsi, Upgrade) {
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   InstallMsiWithVersion(kMsiInitialVersion);
 
   const base::FilePath crx_path = GetInstallerPath(kMsiCrx);
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation({}, kMsiAppId, kMsiInitialVersion,
@@ -5151,7 +5761,103 @@ TEST_F(IntegrationTestMsi, Upgrade) {
   ASSERT_NO_FATAL_FAILURE(RunWake(0));
   ASSERT_TRUE(WaitForUpdaterExit());
   ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kMsiAppId, kMsiUpdatedVersion));
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTestMsi, RunMockOfflineMetaInstall) {
+  base::FilePath msi_path;
+  ASSERT_NO_FATAL_FAILURE(GetMsiPathForVersion(kMsiInitialVersion, msi_path));
+
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ExpectInstallEvent(*test_server_, kMsiAppId);
+  RunMockOfflineMetaInstall(kMsiAppId, kMsiInitialVersion, /*tag=*/{},
+                            /*installer_path=*/msi_path,
+                            /*arguments=*/"INSTALLER_RESULT=0",
+                            /*is_silent_install=*/true,
+                            /*platform=*/"win",
+                            /*installer_text=*/{},
+                            /*always_launch_cmd=*/{},
+                            /*expected_exit_code=*/{},
+                            /*expect_success=*/true);
+
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+  ExpectAppInstalled(kMsiAppId, kMsiInitialVersion);
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTestMsi, RunOfflineMetaInstall) {
+  base::FilePath exe_path;
+  ASSERT_TRUE(base::PathService::Get(base::DIR_EXE, &exe_path));
+  const base::FilePath test_metainstaller =
+      exe_path.Append(L"test_installer")
+          .Append(L"TestSystemMsiInstallerStandaloneSetup.exe");
+  if (!base::PathExists(test_metainstaller)) {
+    // The `//chrome/updater/test/test_installer:test_standalone_msi_installer`
+    // target is only built if the host OS is Windows.
+    GTEST_SKIP();
+  }
+
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  ExpectInstallEvent(*test_server_, kMsiAppId);
+  ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
+      kMsiAppId, /*is_silent_install=*/true,
+      /*tag=*/
+      base::StrCat(
+          {"appguid=", kMsiAppId, "&needsadmin=",
+           IsSystemInstall(GetUpdaterScopeForTesting()) ? "true" : "false"}),
+      /*string_resource_id_to_find=*/{},
+      /*always_launch_cmd=*/false,
+      /*verify_app_logo_loaded=*/false, /*expect_success=*/true,
+      /*wait_for_the_installer=*/true,
+      /*expected_exit_code=*/0,
+      /*additional_switches=*/{}, test_metainstaller));
+
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+  ExpectAppInstalled(kMsiAppId, kMsiUpdatedVersion);
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(IntegrationTestMsi, RunOfflineMetaInstallTwice) {
+  base::FilePath exe_path;
+  ASSERT_TRUE(base::PathService::Get(base::DIR_EXE, &exe_path));
+  const base::FilePath test_metainstaller =
+      exe_path.Append(L"test_installer")
+          .Append(L"TestSystemMsiInstallerStandaloneSetup.exe");
+  if (!base::PathExists(test_metainstaller)) {
+    // The `//chrome/updater/test/test_installer:test_standalone_msi_installer`
+    // target is only built if the host OS is Windows.
+    GTEST_SKIP();
+  }
+
+  for (int i = 0; i < 2; ++i) {
+    if (!i) {
+      // The updater only sends a ping for the first install.
+      ExpectInstallEvent(*test_server_, kUpdaterAppId);
+    }
+    ExpectInstallEvent(*test_server_, kMsiAppId);
+    ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
+        kMsiAppId, /*is_silent_install=*/true,
+        /*tag=*/
+        base::StrCat(
+            {"appguid=", kMsiAppId, "&needsadmin=",
+             IsSystemInstall(GetUpdaterScopeForTesting()) ? "true" : "false"}),
+        /*string_resource_id_to_find=*/{},
+        /*always_launch_cmd=*/false,
+        /*verify_app_logo_loaded=*/false, /*expect_success=*/true,
+        /*wait_for_the_installer=*/true,
+        /*expected_exit_code=*/0,
+        /*additional_switches=*/{}, test_metainstaller));
+  }
+
+  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
+  ExpectAppInstalled(kMsiAppId, kMsiUpdatedVersion);
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
 
@@ -5367,7 +6073,7 @@ INSTANTIATE_TEST_SUITE_P(
                 true,
                 "INSTALLER_RESULT=0",
                 UpdateService::ErrorCategory::kInstall,
-                static_cast<int>(
+                std::to_underlying(
                     update_client::ProtocolError::UNKNOWN_APPLICATION),
                 "Kan nie installeer nie, die app is onbekend aan die bediener.",
                 {},
@@ -5383,7 +6089,7 @@ INSTANTIATE_TEST_SUITE_P(
                 true,
                 "INSTALLER_RESULT=0",
                 UpdateService::ErrorCategory::kInstall,
-                static_cast<int>(
+                std::to_underlying(
                     update_client::ProtocolError::OS_NOT_SUPPORTED),
                 base::WideToUTF8(GetLocalizedString(IDS_OS_NOT_SUPPORTED_BASE)),
                 {},
@@ -5397,7 +6103,7 @@ INSTANTIATE_TEST_SUITE_P(
                 true,
                 "INSTALLER_RESULT=0",
                 UpdateService::ErrorCategory::kInstall,
-                static_cast<int>(
+                std::to_underlying(
                     update_client::ProtocolError::HW_NOT_SUPPORTED),
                 base::WideToUTF8(GetLocalizedString(IDS_HW_NOT_SUPPORTED_BASE)),
                 {},
@@ -5411,7 +6117,7 @@ INSTANTIATE_TEST_SUITE_P(
                 true,
                 "INSTALLER_RESULT=0",
                 UpdateService::ErrorCategory::kInstall,
-                static_cast<int>(update_client::ProtocolError::NO_HASH),
+                std::to_underlying(update_client::ProtocolError::NO_HASH),
                 base::WideToUTF8(GetLocalizedString(IDS_NO_HASH_BASE)),
                 {},
                 base::StrCat({"{\"appid\":\"", IntegrationTestMsi::kMsiAppId,
@@ -5424,7 +6130,7 @@ INSTANTIATE_TEST_SUITE_P(
                 true,
                 "INSTALLER_RESULT=0",
                 UpdateService::ErrorCategory::kInstall,
-                static_cast<int>(
+                std::to_underlying(
                     update_client::ProtocolError::UNSUPPORTED_PROTOCOL),
                 base::WideToUTF8(
                     GetLocalizedString(IDS_UNSUPPORTED_PROTOCOL_BASE)),
@@ -5439,7 +6145,7 @@ INSTANTIATE_TEST_SUITE_P(
                 true,
                 "INSTALLER_RESULT=0",
                 UpdateService::ErrorCategory::kInstall,
-                static_cast<int>(update_client::ProtocolError::INTERNAL),
+                std::to_underlying(update_client::ProtocolError::INTERNAL),
                 base::WideToUTF8(GetLocalizedString(IDS_INTERNAL_BASE)),
                 {},
                 base::StrCat({"{\"appid\":\"", IntegrationTestMsi::kMsiAppId,
@@ -5459,13 +6165,16 @@ TEST_P(IntegrationInstallerResultsTest, TestCases) {
   const bool always_launch_cmd =
       GetTestCase().always_launch_cmd.value_or(false);
 
+  if (GetSetup().version > base::Version("137.0.0.0")) {
+    ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  }
   if (!GetTestCase().interactive_install && !always_launch_cmd) {
     ASSERT_NO_FATAL_FAILURE(Install());
     ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
   }
 
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation(
@@ -5477,7 +6186,7 @@ TEST_P(IntegrationInstallerResultsTest, TestCases) {
               GetTestCase().error_category, GetTestCase().error_code,
               /*EVENT_INSTALL_COMPLETE=*/2, GetTestCase().custom_app_response),
       });
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
 
   if (GetTestCase().interactive_install || always_launch_cmd) {
     ASSERT_NO_FATAL_FAILURE(
@@ -5500,13 +6209,13 @@ TEST_P(IntegrationInstallerResultsTest, TestCases) {
     }
     ASSERT_NO_FATAL_FAILURE(InstallAppViaService(
         kMsiAppId,
-        base::Value::Dict()
+        base::DictValue()
             .Set(
                 "expected_update_state",
-                base::Value::Dict()
+                base::DictValue()
                     .Set("app_id", kMsiAppId)
                     .Set("state",
-                         static_cast<int>(
+                         std::to_underlying(
                              should_install_successfully
                                  ? UpdateService::UpdateState::State::kUpdated
                                  : UpdateService::UpdateState::State::
@@ -5519,7 +6228,7 @@ TEST_P(IntegrationInstallerResultsTest, TestCases) {
                     .Set("error_category",
                          should_install_successfully
                              ? 0
-                             : static_cast<int>(GetTestCase().error_category))
+                             : std::to_underlying(GetTestCase().error_category))
                     .Set("error_code", GetTestCase().error_code)
                     .Set("extra_code1", 0)
                     .Set("installer_text", GetTestCase().installer_text)
@@ -5564,15 +6273,18 @@ TEST_P(IntegrationInstallerResultsTest, OnDemandTestCases) {
       !GetTestCase().error_code ||
       GetTestCase().error_code == ERROR_SUCCESS_REBOOT_REQUIRED;
 
+  if (GetSetup().version > base::Version("137.0.0.0")) {
+    ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  }
   ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(GetSetup().updater_setup_path));
   ASSERT_NO_FATAL_FAILURE(InstallApp(kMsiAppId, base::Version({0, 0, 0, 0})));
 
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
-      test_server_.get(), kMsiAppId, UpdateService::Priority::kForeground,
+      *test_server_, kMsiAppId, UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), kMsiUpdatedVersion, GetSetup().version));
 
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation(
@@ -5585,7 +6297,7 @@ TEST_P(IntegrationInstallerResultsTest, OnDemandTestCases) {
               /*EVENT_UPDATE_COMPLETE=*/3, GetTestCase().custom_app_response),
       },
       GetSetup().version);
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
 
   ASSERT_NO_FATAL_FAILURE(ExpectLegacyUpdate3WebSucceeds(
       kMsiAppId, AppBundleWebCreateMode::kCreateInstalledApp,
@@ -5595,6 +6307,56 @@ TEST_P(IntegrationInstallerResultsTest, OnDemandTestCases) {
   // Cleanup by overinstalling the current version and uninstalling.
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_P(IntegrationInstallerResultsTest, RunMockOfflineMetaInstall) {
+  if (GetSetup().version != base::Version(kUpdaterVersion) ||
+      !GetTestCase().custom_app_response.empty() ||
+      !GetTestCase().interactive_install) {
+    GTEST_SKIP();
+  }
+
+  base::FilePath msi_path;
+  ASSERT_NO_FATAL_FAILURE(GetMsiPathForVersion(kMsiInitialVersion, msi_path));
+
+  ExpectInstallEvent(*test_server_, kUpdaterAppId);
+
+  // This can be either a success or a failure, but is always an install event.
+  ExpectInstallEvent(*test_server_, kMsiAppId);
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
+
+  const bool always_launch_cmd =
+      GetTestCase().always_launch_cmd.value_or(false);
+  const bool expect_success =
+      !GetTestCase().error_code ||
+      GetTestCase().error_code == ERROR_SUCCESS_REBOOT_REQUIRED;
+
+  RunMockOfflineMetaInstall(
+      kMsiAppId, kMsiInitialVersion, GetTestCase().tag.value_or("usagestats=1"),
+      /*installer_path=*/msi_path,
+      /*arguments=*/GetTestCase().command_line_args,
+      /*is_silent_install=*/!GetTestCase().interactive_install,
+      /*platform=*/"win", GetTestCase().installer_text, always_launch_cmd,
+      /*expected_exit_code=*/GetTestCase().error_code, expect_success);
+
+  if (expect_success) {
+    ExpectAppInstalled(kMsiAppId, kMsiInitialVersion);
+    if (!GetTestCase().installer_cmd_line.empty()) {
+      const std::wstring post_install_launch_command_line =
+          base::UTF8ToWide(GetTestCase().installer_cmd_line);
+      EXPECT_EQ(test::IsProcessRunning(post_install_launch_command_line),
+                GetTestCase().interactive_install || always_launch_cmd);
+      EXPECT_TRUE(test::KillProcesses(post_install_launch_command_line, 0));
+    }
+    ASSERT_NO_FATAL_FAILURE(Uninstall());
+  } else {
+    ASSERT_NO_FATAL_FAILURE(ExpectNotRegistered(kMsiAppId));
+
+    // Wait for the updater to uninstall itself automatically since the app
+    // failed to install, and there are now no apps to manage.
+    ASSERT_TRUE(WaitForUpdaterExit());
+  }
 }
 
 class IntegrationInstallerResultsNewInstallsTest
@@ -5611,15 +6373,18 @@ TEST_P(IntegrationInstallerResultsNewInstallsTest, OnDemandCancel) {
 
   const base::FilePath crx_relative_path = GetInstallerPath(kMsiCrx);
 
+  if (GetParam().version > base::Version("137.0.0.0")) {
+    ExpectInstallEvent(*test_server_, kUpdaterAppId);
+  }
   ASSERT_NO_FATAL_FAILURE(SetupRealUpdater(GetParam().updater_setup_path));
   ASSERT_NO_FATAL_FAILURE(InstallApp(kMsiAppId, base::Version({0, 0, 0, 0})));
 
   ASSERT_NO_FATAL_FAILURE(ExpectUpdateCheckSequence(
-      test_server_.get(), kMsiAppId, UpdateService::Priority::kForeground,
+      *test_server_, kMsiAppId, UpdateService::Priority::kForeground,
       base::Version({0, 0, 0, 0}), kMsiUpdatedVersion, GetParam().version));
 
   ExpectAppsUpdateSequence(
-      UpdaterScope::kSystem, test_server_.get(),
+      UpdaterScope::kSystem, *test_server_,
       /*request_attributes=*/{},
       {
           AppUpdateExpectation(
@@ -5630,102 +6395,145 @@ TEST_P(IntegrationInstallerResultsNewInstallsTest, OnDemandCancel) {
               /*target_version_prefix=*/{}, /*target_channel=*/{},
               crx_relative_path,
               /*always_serve_crx=*/true, UpdateService::ErrorCategory::kService,
-              static_cast<int>(update_client::ServiceError::CANCELLED),
+              std::to_underlying(update_client::ServiceError::CANCELLED),
               /*EVENT_INSTALL_COMPLETE=*/2, {}),
       },
       GetParam().version);
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(*test_server_));
 
   ASSERT_NO_FATAL_FAILURE(ExpectLegacyUpdate3WebSucceeds(
       kMsiAppId, AppBundleWebCreateMode::kCreateApp, STATE_ERROR,
-      static_cast<int>(update_client::ServiceError::CANCELLED),
+      std::to_underlying(update_client::ServiceError::CANCELLED),
       /*cancel_when_downloading=*/true));
 
   // Cleanup by overinstalling the current version and uninstalling.
   ASSERT_NO_FATAL_FAILURE(Install());
   ASSERT_NO_FATAL_FAILURE(Uninstall());
 }
-
-TEST_F(IntegrationTestDeviceManagementBase, NamedProxy) {
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Install(/*switches=*/{}));
-  ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/false));
-
-  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
-  ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp1.appid, kApp1.v2));
-
-  // Fetch proxy settings policy.
-  DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  OmahaSettingsClientProto omaha_settings;
-  omaha_settings.set_proxy_mode("fixed_servers");
-  omaha_settings.set_proxy_server(
-      base::StrCat({test_server_->proxy_url_no_path(), ";DIRECT"}));
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken,
-                                           omaha_settings);
-  ASSERT_NO_FATAL_FAILURE(
-      ExpectNoUpdateSequence(test_server_.get(), kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-
-  // Redirect network traffic to remote hosts to engage the proxy.
-  const GURL update_check_url = GURL("http://not_exist/update");
-  const GURL dm_server_url = GURL("http://not_exist/dmapi");
-  EnterTestMode(update_check_url, test_server_->crash_upload_url(),
-                dm_server_url, {}, base::Minutes(5));
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken,
-                                           omaha_settings, false, false,
-                                           dm_server_url);
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-  ASSERT_NO_FATAL_FAILURE(
-      ExpectUninstallPing(test_server_.get(), update_check_url));
-  ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
-}
-
-TEST_F(IntegrationTestDeviceManagementBase, PacScript) {
-  ASSERT_NO_FATAL_FAILURE(InstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Install(/*switches=*/{}));
-  ASSERT_NO_FATAL_FAILURE(InstallTestApp(kApp1, /*install_v1=*/false));
-
-  ASSERT_NO_FATAL_FAILURE(ExpectInstalled());
-  ASSERT_NO_FATAL_FAILURE(ExpectAppInstalled(kApp1.appid, kApp1.v2));
-
-  // Fetch proxy settings policy.
-  DMPushEnrollmentToken(kEnrollmentToken);
-  ExpectDeviceManagementRegistrationRequest(test_server_.get(),
-                                            kEnrollmentToken, kDMToken);
-  OmahaSettingsClientProto omaha_settings;
-  omaha_settings.set_proxy_mode("pac_script");
-  omaha_settings.set_proxy_pac_url(test_server_->proxy_pac_url().spec());
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken,
-                                           omaha_settings);
-  ExpectProxyPacScriptRequest(test_server_.get());
-  ASSERT_NO_FATAL_FAILURE(
-      ExpectNoUpdateSequence(test_server_.get(), kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-
-  // Redirect network traffic to remote hosts to engage the proxy.
-  // Note the test server won't receive additional PAC script download requests
-  // because Windows caches it.
-  const GURL update_check_url = GURL("http://not_exist/update");
-  const GURL dm_server_url = GURL("http://not_exist/dmapi");
-  EnterTestMode(update_check_url, test_server_->crash_upload_url(),
-                dm_server_url, {}, base::Minutes(5));
-  ExpectDeviceManagementPolicyFetchRequest(test_server_.get(), kDMToken,
-                                           omaha_settings, false, false,
-                                           dm_server_url);
-  ASSERT_NO_FATAL_FAILURE(RunWake(0));
-  ASSERT_TRUE(WaitForUpdaterExit());
-  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_server_.get()));
-  ASSERT_NO_FATAL_FAILURE(UninstallApp(kApp1.appid));
-  ASSERT_NO_FATAL_FAILURE(UninstallBrokenEnterpriseCompanionApp());
-  ASSERT_NO_FATAL_FAILURE(Uninstall());
-}
 #endif  // BUILDFLAG(IS_WIN)
+
+// Event logging is only implemented on Mac and Windows.
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+
+class EventLoggingIntegrationTest : public IntegrationTest {
+ public:
+  void SetUp() override {
+    IntegrationTest::SetUp();
+    ClearPermissionProviderAllowsUsageStats();
+  }
+
+  void TearDown() override {
+    ClearPermissionProviderAllowsUsageStats();
+    IntegrationTest::TearDown();
+  }
+
+ protected:
+  // Configures whether the provided event logging permission provider enables
+  // usage stats.
+  void SetPermissionProviderAllowsUsageStats(bool allowed) {
+#if BUILDFLAG(IS_MAC)
+    test_commands_->SetAppAllowsUsageStats(provider().directory_name, allowed);
+#else
+    test_commands_->SetAppAllowsUsageStats(provider().app_id, allowed);
+#endif
+  }
+
+  void ClearPermissionProviderAllowsUsageStats() {
+#if BUILDFLAG(IS_MAC)
+    test_commands_->ClearAppAllowsUsageStats(provider().directory_name);
+#else
+    test_commands_->ClearAppAllowsUsageStats(provider().app_id);
+#endif
+  }
+
+  const EventLoggingPermissionProvider& provider() {
+    static base::NoDestructor<EventLoggingPermissionProvider> provider({
+        .app_id = "googletest",
+#if BUILDFLAG(IS_MAC)
+        .directory_name = "googletest",
+#endif
+    });
+    return *provider.get();
+  }
+};
+
+TEST_F(EventLoggingIntegrationTest, SendsLogs) {
+  const base::Version v1("1");
+
+  ScopedServer test_update_server(test_commands_);
+  ScopedServer test_event_logging_server(test_commands_);
+  EnterTestMode(
+      test_update_server.update_url(), test_update_server.crash_upload_url(),
+      /*app_logo_url=*/{}, test_event_logging_server.event_logging_url(),
+      base::Minutes(5), /*server_keep_alive_time=*/base::Seconds(2),
+      /*ceca_connection_timeout=*/base::Seconds(10), provider());
+
+  ExpectInstallEvent(test_update_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
+      test_update_server, provider().app_id, /*install_data_index=*/"",
+      UpdateService::Priority::kForeground, base::Version({0, 0, 0, 0}), v1));
+  ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
+      provider().app_id, /*is_silent_install=*/true, /*tag=*/""));
+  ASSERT_TRUE(WaitForUpdaterExit());
+
+  ASSERT_NO_FATAL_FAILURE(
+      SetPermissionProviderAllowsUsageStats(/*allowed=*/true));
+
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectUpdateCheckSequence(test_update_server, provider().app_id,
+                                UpdateService::Priority::kForeground, v1, v1));
+  test_event_logging_server.ExpectOnce(
+      {request::GetPathMatcher(test_event_logging_server.event_logging_path()),
+       base::BindRepeating([](const HttpRequest& request) {
+         enterprise_companion::telemetry_logger::proto::LogRequest log_request;
+         if (!log_request.ParseFromString(request.decoded_content)) {
+           ADD_FAILURE() << "Failed to parse log request";
+           return false;
+         }
+         return true;
+       })},
+      enterprise_companion::telemetry_logger::proto::LogResponse()
+          .SerializeAsString(),
+      net::HTTP_OK);
+  ASSERT_NO_FATAL_FAILURE(CheckForUpdate(provider().app_id));
+  ASSERT_TRUE(WaitForUpdaterExit());
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_update_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+TEST_F(EventLoggingIntegrationTest, SkipsLoggingWhenDisallowed) {
+  const base::Version v1("1");
+
+  ScopedServer test_update_server(test_commands_);
+  ScopedServer test_event_logging_server(test_commands_);
+  EnterTestMode(
+      test_update_server.update_url(), test_update_server.crash_upload_url(),
+      /*app_logo_url=*/{}, test_event_logging_server.event_logging_url(),
+      base::Minutes(5), /*server_keep_alive_time=*/base::Seconds(2),
+      /*ceca_connection_timeout=*/base::Seconds(10), provider());
+
+  ExpectInstallEvent(test_update_server, kUpdaterAppId);
+  ASSERT_NO_FATAL_FAILURE(ExpectInstallSequence(
+      test_update_server, provider().app_id, /*install_data_index=*/"",
+      UpdateService::Priority::kForeground, base::Version({0, 0, 0, 0}), v1));
+  ASSERT_NO_FATAL_FAILURE(InstallUpdaterAndApp(
+      provider().app_id, /*is_silent_install=*/true, /*tag=*/""));
+  ASSERT_TRUE(WaitForUpdaterExit());
+
+  ASSERT_NO_FATAL_FAILURE(
+      SetPermissionProviderAllowsUsageStats(/*allowed=*/false));
+
+  ASSERT_NO_FATAL_FAILURE(
+      ExpectUpdateCheckSequence(test_update_server, provider().app_id,
+                                UpdateService::Priority::kForeground, v1, v1));
+  ASSERT_NO_FATAL_FAILURE(CheckForUpdate(provider().app_id));
+  ASSERT_TRUE(WaitForUpdaterExit());
+
+  ASSERT_NO_FATAL_FAILURE(ExpectUninstallPing(test_update_server));
+  ASSERT_NO_FATAL_FAILURE(Uninstall());
+}
+
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 
 }  // namespace updater::test

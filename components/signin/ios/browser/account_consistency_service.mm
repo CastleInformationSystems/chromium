@@ -2,36 +2,39 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "components/signin/ios/browser/account_consistency_service.h"
+#import "components/signin/ios/browser/account_consistency_service.h"
 
 #import <WebKit/WebKit.h>
 
 #import "base/apple/foundation_util.h"
-#include "base/command_line.h"
-#include "base/functional/bind.h"
-#include "base/logging.h"
+#import "base/command_line.h"
+#import "base/functional/bind.h"
+#import "base/logging.h"
 #import "base/memory/raw_ptr.h"
-#include "base/metrics/histogram_functions.h"
-#include "base/strings/string_number_conversions.h"
-#include "base/strings/sys_string_conversions.h"
-#include "components/google/core/common/google_util.h"
-#include "components/signin/core/browser/account_reconcilor.h"
-#include "components/signin/core/browser/chrome_connected_header_helper.h"
-#include "components/signin/core/browser/signin_header_helper.h"
-#include "components/signin/ios/browser/features.h"
-#include "components/signin/public/identity_manager/accounts_cookie_mutator.h"
-#include "components/signin/public/identity_manager/accounts_in_cookie_jar_info.h"
-#include "google_apis/gaia/gaia_constants.h"
-#include "google_apis/gaia/gaia_urls.h"
-#include "ios/web/common/web_view_creation_util.h"
-#include "ios/web/public/browser_state.h"
+#import "base/metrics/histogram_functions.h"
+#import "base/strings/string_number_conversions.h"
+#import "base/strings/string_util.h"
+#import "base/strings/sys_string_conversions.h"
+#import "components/google/core/common/google_util.h"
+#import "components/policy/core/common/policy_pref_names.h"
+#import "components/prefs/pref_service.h"
+#import "components/signin/core/browser/account_reconcilor.h"
+#import "components/signin/core/browser/chrome_connected_header_helper.h"
+#import "components/signin/core/browser/signin_header_helper.h"
+#import "components/signin/ios/browser/features.h"
+#import "components/signin/public/identity_manager/accounts_cookie_mutator.h"
+#import "components/signin/public/identity_manager/accounts_in_cookie_jar_info.h"
+#import "google_apis/gaia/gaia_constants.h"
+#import "google_apis/gaia/gaia_urls.h"
+#import "ios/web/common/web_view_creation_util.h"
+#import "ios/web/public/browser_state.h"
 #import "ios/web/public/navigation/web_state_policy_decider.h"
 #import "ios/web/public/web_state.h"
-#include "ios/web/public/web_state_observer.h"
-#include "net/base/apple/url_conversions.h"
-#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
-#include "net/cookies/canonical_cookie.h"
-#include "url/gurl.h"
+#import "ios/web/public/web_state_observer.h"
+#import "net/base/apple/url_conversions.h"
+#import "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#import "net/cookies/canonical_cookie.h"
+#import "url/gurl.h"
 
 namespace {
 
@@ -162,7 +165,9 @@ class AccountConsistencyService::AccountConsistencyHandler
   void WebStateDestroyed() override;
 
   // Handles the AddAccount request depending on |has_cookie_changed|.
-  void HandleAddAccountRequest(GURL url, BOOL has_cookie_changed);
+  void HandleAddAccountRequest(GURL url,
+                               const std::string& email,
+                               BOOL has_cookie_changed);
 
   // The consistency web sign-in needs to be shown once the page is loaded.
   // It is required to avoid having the keyboard showing up on top of the web
@@ -257,11 +262,11 @@ void AccountConsistencyService::AccountConsistencyHandler::ShouldAllowResponse(
   base::UmaHistogramEnumeration("Signin.ManageAccountsResponse.ServiceType",
                                 params.service_type);
 
+  GURL continue_url = GURL(params.continue_url);
+  DLOG_IF(ERROR, !params.continue_url.empty() && !continue_url.is_valid())
+      << "Invalid continuation URL: \"" << continue_url << "\"";
   switch (params.service_type) {
     case signin::GAIA_SERVICE_TYPE_INCOGNITO: {
-      GURL continue_url = GURL(params.continue_url);
-      DLOG_IF(ERROR, !params.continue_url.empty() && !continue_url.is_valid())
-          << "Invalid continuation URL: \"" << continue_url << "\"";
       if (delegate_) {
         delegate_->OnGoIncognito(continue_url);
       }
@@ -274,25 +279,22 @@ void AccountConsistencyService::AccountConsistencyHandler::ShouldAllowResponse(
       if (identity_manager_->HasPrimaryAccount(signin::ConsentLevel::kSignin)) {
         LogIOSGaiaCookiesState(GaiaCookieStateOnSignedInNavigation::
                                    kGaiaCookieAbsentOnAddSessionNavigation);
-        GURL continue_url = GURL(params.continue_url);
-        DLOG_IF(ERROR, !params.continue_url.empty() && !continue_url.is_valid())
-            << "Invalid continuation URL: \"" << continue_url << "\"";
         if (account_consistency_service_->RestoreGaiaCookies(base::BindOnce(
                 &AccountConsistencyHandler::HandleAddAccountRequest,
-                weak_ptr_factory_.GetWeakPtr(), continue_url))) {
+                weak_ptr_factory_.GetWeakPtr(), continue_url, params.email))) {
           // Continue URL will be processed in a callback once Gaia cookies
           // have been restored.
           return;
         }
       }
       if (delegate_) {
-        delegate_->OnAddAccount();
+        delegate_->OnAddAccount(continue_url, params.email);
       }
       break;
     case signin::GAIA_SERVICE_TYPE_SIGNOUT:
     case signin::GAIA_SERVICE_TYPE_DEFAULT:
       if (delegate_) {
-        delegate_->OnManageAccounts();
+        delegate_->OnManageAccounts(continue_url);
       }
       break;
     case signin::GAIA_SERVICE_TYPE_NONE:
@@ -310,15 +312,15 @@ void AccountConsistencyService::AccountConsistencyHandler::ShouldAllowResponse(
 }
 
 void AccountConsistencyService::AccountConsistencyHandler::
-    HandleAddAccountRequest(GURL url, BOOL has_cookie_changed) {
-  if (!has_cookie_changed) {
+    HandleAddAccountRequest(GURL url,
+                            const std::string& email,
+                            BOOL has_cookie_changed) {
+  if (!has_cookie_changed && delegate_ && delegate_->SigninEnabled()) {
     // If the cookies on the device did not need to be updated then the user
     // is not in an inconsistent state (where the identities on the device
     // are different than those on the web). Fallback to asking the user to
     // add an account.
-    if (delegate_) {
-      delegate_->OnAddAccount();
-    }
+    delegate_->OnAddAccount(url, email);
     return;
   }
   web_state_->OpenURL(web::WebState::OpenURLParams(
@@ -344,9 +346,8 @@ void AccountConsistencyService::AccountConsistencyHandler::PageLoaded(
 
   const bool is_gaia = gaia::HasGaiaSchemeHostPort(url);
   if (is_gaia) {
-    base::UmaHistogramEnumeration(
-        "Signin.GaiaPageVisited",
-        DetermineGaiaPageForMetrics(url.path_piece()));
+    base::UmaHistogramEnumeration("Signin.GaiaPageVisited",
+                                  DetermineGaiaPageForMetrics(url.path()));
   }
 
   if (delegate_ && show_consistency_web_signin_ && is_gaia) {
@@ -365,10 +366,12 @@ void AccountConsistencyService::AccountConsistencyHandler::WebStateDestroyed() {
 AccountConsistencyService::AccountConsistencyService(
     CookieManagerCallback cookie_manager_cb,
     AccountReconcilor* account_reconcilor,
-    signin::IdentityManager* identity_manager)
+    signin::IdentityManager* identity_manager,
+    PrefService* prefs)
     : cookie_manager_cb_(std::move(cookie_manager_cb)),
       account_reconcilor_(account_reconcilor),
       identity_manager_(identity_manager),
+      prefs_(prefs),
       active_cookie_manager_requests_for_testing_(0) {
   DCHECK(!cookie_manager_cb_.is_null());
   identity_manager_->AddObserver(this);
@@ -506,6 +509,13 @@ void AccountConsistencyService::Shutdown() {
 void AccountConsistencyService::SetChromeConnectedCookieWithUrl(
     const GURL& url) {
   const std::string domain = GetDomainFromUrl(url);
+
+  int profile_mode_mask = signin::PROFILE_MODE_DEFAULT;
+  if (prefs_->GetInteger(policy::policy_prefs::kIncognitoModeAvailability) ==
+      static_cast<int>(policy::IncognitoModeAvailability::kDisabled)) {
+    profile_mode_mask |= signin::PROFILE_MODE_INCOGNITO_DISABLED;
+  }
+
   std::string cookie_value = signin::BuildMirrorRequestCookieIfPossible(
       url,
       identity_manager_->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
@@ -513,7 +523,7 @@ void AccountConsistencyService::SetChromeConnectedCookieWithUrl(
       signin::AccountConsistencyMethod::kMirror,
       // We pass in `nullptr` for CookieSettings as iOS users cannot set any
       // prefs or content settings related to cookies.
-      /*cookie_settings=*/nullptr, signin::PROFILE_MODE_DEFAULT);
+      /*cookie_settings=*/nullptr, profile_mode_mask);
   if (cookie_value.empty()) {
     return;
   }

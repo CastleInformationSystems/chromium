@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/test/with_feature_override.h"
 #include "build/build_config.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/commerce/shopping_service_factory.h"
@@ -21,7 +22,6 @@
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/commerce/mock_commerce_ui_tab_helper.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
-#include "chrome/browser/ui/tabs/public/tab_interface.h"
 #include "chrome/browser/ui/views/commerce/price_tracking_view.h"
 #include "chrome/browser/ui/views/commerce/shopping_collection_iph_view.h"
 #include "chrome/test/base/browser_with_test_window_test.h"
@@ -36,7 +36,9 @@
 #include "components/feature_engagement/test/mock_tracker.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
+#include "components/sync/base/features.h"
 #include "components/sync/test/test_sync_service.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "ui/base/interaction/element_identifier.h"
@@ -94,6 +96,8 @@ class BookmarkBubbleViewTestBase : public BrowserWithTestWindowTest {
         BookmarkBubbleView::bookmark_bubble()->GetWidget());
     BookmarkBubbleView::bookmark_bubble()->GetWidget()->Close();
     destroyed_waiter.Wait();
+
+    bookmark_model_ = nullptr;
 
     anchor_widget_.reset();
 
@@ -161,8 +165,7 @@ class BookmarkBubbleViewTestBase : public BrowserWithTestWindowTest {
  private:
   raw_ptr<const bookmarks::BookmarkNode> bookmark_node_;
   views::UniqueWidgetPtr anchor_widget_;
-  raw_ptr<BookmarkModel, DanglingUntriaged> bookmark_model_;
-  raw_ptr<MockCommerceUiTabHelper, DanglingUntriaged> mock_tab_helper_;
+  raw_ptr<BookmarkModel> bookmark_model_;
 };
 
 class BookmarkBubbleViewTest : public BookmarkBubbleViewTestBase {
@@ -173,6 +176,9 @@ class BookmarkBubbleViewTest : public BookmarkBubbleViewTestBase {
 };
 
 // Verifies that the sync promo is not displayed for a signed in user.
+// TODO(crbug.com/40066949): Remove once kSync becomes unreachable or is
+// deleted from the codebase. See ConsentLevel::kSync documentation for
+// details.
 TEST_F(BookmarkBubbleViewTest, SyncPromoSignedIn) {
   signin::MakePrimaryAccountAvailable(
       IdentityManagerFactory::GetForProfile(profile()),
@@ -278,7 +284,7 @@ class PriceTrackingViewFeatureFlagTest
       public testing::WithParamInterface<bool> {
  public:
   PriceTrackingViewFeatureFlagTest() {
-    MockCommerceUiTabHelper::ReplaceFactory();
+    commerce_ui_override_ = MockCommerceUiTabHelper::ReplaceFactory();
     const bool is_feature_enabled = GetParam();
     if (is_feature_enabled) {
       test_features_.InitAndEnableFeature(commerce::kShoppingList);
@@ -290,6 +296,9 @@ class PriceTrackingViewFeatureFlagTest
       const ::testing::TestParamInfo<ParamType>& info) {
     return info.param ? "ShoppingListEnabled" : "ShoppingListDisabled";
   }
+
+ private:
+  ui::UserDataFactory::ScopedOverride commerce_ui_override_;
 };
 
 INSTANTIATE_TEST_SUITE_P(All,
@@ -308,15 +317,15 @@ TEST_P(PriceTrackingViewFeatureFlagTest, PriceTrackingViewCreation) {
   const bool is_feature_enabled = GetParam();
   mock_shopping_service->SetIsShoppingListEligible(is_feature_enabled);
 
-  auto* mock_tab_helper_ =
+  auto* mock_tab_helper =
       static_cast<MockCommerceUiTabHelper*>(browser()
                                                 ->GetActiveTabInterface()
                                                 ->GetTabFeatures()
                                                 ->commerce_ui_tab_helper());
-  const gfx::Image image = mock_tab_helper_->GetValidProductImage();
-  ON_CALL(*mock_tab_helper_, GetProductImage)
+  const gfx::Image image = mock_tab_helper->GetValidProductImage();
+  ON_CALL(*mock_tab_helper, GetProductImage)
       .WillByDefault(
-          testing::ReturnRef(mock_tab_helper_->GetValidProductImage()));
+          testing::ReturnRef(mock_tab_helper->GetValidProductImage()));
 
   CreateBubbleView();
 
@@ -330,14 +339,23 @@ TEST_P(PriceTrackingViewFeatureFlagTest, PriceTrackingViewCreation) {
 }
 
 class BookmarkBubbleViewShoppingCollectionTest
-    : public BookmarkBubbleViewTestBase {
+    : public base::test::WithFeatureOverride,
+      public BookmarkBubbleViewTestBase {
  public:
+  BookmarkBubbleViewShoppingCollectionTest()
+      : base::test::WithFeatureOverride(
+            syncer::kReplaceSyncPromosWithSignInPromos) {}
+
   void SetUp() override {
     BookmarkBubbleViewTestBase::SetUp();
 
     signin::MakePrimaryAccountAvailable(
         IdentityManagerFactory::GetForProfile(profile()), "test@example.com",
-        signin::ConsentLevel::kSync);
+        IsParamFeatureEnabled() ? signin::ConsentLevel::kSignin
+                                : signin::ConsentLevel::kSync);
+    if (IsParamFeatureEnabled()) {
+      GetBookmarkModel()->CreateAccountPermanentFolders();
+    }
   }
 
   TestingProfile::TestingFactories GetTestingFactories() override {
@@ -375,7 +393,7 @@ class BookmarkBubbleViewShoppingCollectionTest
   }
 };
 
-TEST_F(BookmarkBubbleViewShoppingCollectionTest, IPHShown) {
+TEST_P(BookmarkBubbleViewShoppingCollectionTest, IPHShown) {
   AddProductInfoToBookmark();
   MoveBookmarkToShoppingCollection();
 
@@ -394,7 +412,7 @@ TEST_F(BookmarkBubbleViewShoppingCollectionTest, IPHShown) {
       BookmarkBubbleView::bookmark_bubble()->GetFootnoteViewForTesting());
 }
 
-TEST_F(BookmarkBubbleViewShoppingCollectionTest, IPHNotShown_NotInCollection) {
+TEST_P(BookmarkBubbleViewShoppingCollectionTest, IPHNotShown_NotInCollection) {
   AddProductInfoToBookmark();
 
   CreateBubbleView();
@@ -412,7 +430,7 @@ TEST_F(BookmarkBubbleViewShoppingCollectionTest, IPHNotShown_NotInCollection) {
       BookmarkBubbleView::bookmark_bubble()->GetFootnoteViewForTesting());
 }
 
-TEST_F(BookmarkBubbleViewShoppingCollectionTest, IPHNotShown_NotAProduct) {
+TEST_P(BookmarkBubbleViewShoppingCollectionTest, IPHNotShown_NotAProduct) {
   MoveBookmarkToShoppingCollection();
 
   CreateBubbleView();
@@ -429,6 +447,17 @@ TEST_F(BookmarkBubbleViewShoppingCollectionTest, IPHNotShown_NotAProduct) {
   EXPECT_FALSE(
       BookmarkBubbleView::bookmark_bubble()->GetFootnoteViewForTesting());
 }
+
+#if BUILDFLAG(IS_CHROMEOS)
+// The feature `switches::kSyncEnableBookmarksInTransportMode`, prerequisite of
+// `syncer::kReplaceSyncPromosWithSignInPromos`, is disabled for ChromeOS.
+INSTANTIATE_TEST_SUITE_P(All,
+                         BookmarkBubbleViewShoppingCollectionTest,
+                         testing::Values(false));
+#else
+INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(
+    BookmarkBubbleViewShoppingCollectionTest);
+#endif
 
 class BookmarkBubbleViewWithAccountBookmarksTest
     : public BookmarkBubbleViewTestBase {

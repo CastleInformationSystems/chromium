@@ -43,15 +43,8 @@ public class MessagesMetrics {
     static final String STACKING_HIDING_NAME = "Android.Messages.Stacking.Hiding";
     static final String STACKING_REQUEST_TO_SHOW_NAME =
             "Android.Messages.Stacking.RequestToFullyShow";
-    static final String STACKING_BLOCKED_BY_BROWSER_CONTROL_NAME =
-            "Android.Messages.Stacking.BlockedByBrowserControl";
-    static final String STACKING_BLOCKED_BY_CONTAINER_INITING_NAME =
-            "Android.Messages.Stacking.BlockedByContainerInitializing";
-    static final String STACKING_BLOCKED_BY_CONTAINER_NOT_INITED_NAME =
-            "Android.Messages.Stacking.BlockedByContainerNotInitialized";
     static final String STACKING_TIME_TO_FULLY_SHOW_PREFIX = "Android.Messages.TimeToFullyShow.";
     static final String STACKING_ACTION_HISTOGRAM_PREFIX = "Android.Messages.Stacking.";
-    static final String THREE_STACKED_HISTOGRAM_NAME = "Android.Messages.Stacking.ThreeStacked";
 
     @IntDef({
         StackingAnimationType.SHOW_ALL,
@@ -93,17 +86,6 @@ public class MessagesMetrics {
         int REMOVE_FRONT = 4;
         int REMOVE_BACK = 5;
         int MAX_VALUE = 6;
-    }
-
-    @IntDef({
-        ThreeStackedScenario.HIGH_PRIORITY,
-        ThreeStackedScenario.IN_SEQUENCE,
-        ThreeStackedScenario.MAX_VALUE
-    })
-    public @interface ThreeStackedScenario {
-        int HIGH_PRIORITY = 0;
-        int IN_SEQUENCE = 1;
-        int MAX_VALUE = 2;
     }
 
     /** Records metrics when a message is being enqueued. */
@@ -182,45 +164,6 @@ public class MessagesMetrics {
                 STACKING_REQUEST_TO_SHOW_NAME, messageIdentifier, MessageIdentifier.COUNT);
     }
 
-    /**
-     * Record the id of candidate which will be displayed in the foreground but now is waiting for
-     * browser control to be ready.
-     *
-     * @param messageIdentifier The id of the next front message.
-     */
-    static void recordBlockedByBrowserControl(@MessageIdentifier int messageIdentifier) {
-        RecordHistogram.recordEnumeratedHistogram(
-                STACKING_BLOCKED_BY_BROWSER_CONTROL_NAME,
-                messageIdentifier,
-                MessageIdentifier.COUNT);
-    }
-
-    /**
-     * Record the id of candidate which will be displayed in the foreground but now is waiting for
-     * message container to finishing initialization.
-     *
-     * @param messageIdentifier The id of the next front message.
-     */
-    static void recordBlockedByContainerInitializing(@MessageIdentifier int messageIdentifier) {
-        RecordHistogram.recordEnumeratedHistogram(
-                STACKING_BLOCKED_BY_CONTAINER_INITING_NAME,
-                messageIdentifier,
-                MessageIdentifier.COUNT);
-    }
-
-    /**
-     * Record the id of candidate which will be displayed in the foreground but container has not
-     * been initialized.
-     *
-     * @param messageIdentifier The id of the next front message.
-     */
-    static void recordBlockedByContainerNotInitialized(@MessageIdentifier int messageIdentifier) {
-        RecordHistogram.recordEnumeratedHistogram(
-                STACKING_BLOCKED_BY_CONTAINER_NOT_INITED_NAME,
-                messageIdentifier,
-                MessageIdentifier.COUNT);
-    }
-
     static void recordTimeToFullyShow(@MessageIdentifier int messageIdentifier, long durationMs) {
         String histogramSuffix = messageIdentifierToHistogramSuffix(messageIdentifier);
         RecordHistogram.deprecatedRecordMediumTimesHistogram(
@@ -258,11 +201,6 @@ public class MessagesMetrics {
                 STACKING_ACTION_HISTOGRAM_PREFIX + suffix,
                 messageIdentifier,
                 MessageIdentifier.COUNT);
-    }
-
-    static void recordThreeStackedScenario(@ThreeStackedScenario int scenario) {
-        RecordHistogram.recordEnumeratedHistogram(
-                THREE_STACKED_HISTOGRAM_NAME, scenario, ThreeStackedScenario.MAX_VALUE);
     }
 
     /** Record the message has been fully visible. */
@@ -326,8 +264,6 @@ public class MessagesMetrics {
                 return "SaveAddressProfile";
             case MessageIdentifier.MERCHANT_TRUST:
                 return "MerchantTrust";
-            case MessageIdentifier.SEND_TAB_TO_SELF:
-                return "SendTabToSelf";
             case MessageIdentifier.READER_MODE:
                 return "ReaderMode";
             case MessageIdentifier.SAVE_CARD:
@@ -400,10 +336,6 @@ public class MessagesMetrics {
                 return "SaveCardFailure";
             case MessageIdentifier.VIRTUAL_CARD_ENROLL_FAILURE:
                 return "VirtualCardEnrollFailure";
-            case MessageIdentifier.PROMPT_HATS_QUICK_DELETE:
-                return "PromptHatsQuickDelete";
-            case MessageIdentifier.PROMPT_HATS_SAFETY_HUB:
-                return "PromptHatsSafetyHub";
             case MessageIdentifier.DEFAULT_BROWSER_PROMO:
                 return "DefaultBrowserPromo";
             case MessageIdentifier.TAB_REMOVED_THROUGH_COLLABORATION:
@@ -416,8 +348,24 @@ public class MessagesMetrics {
                 return "CollaborationRemoved";
             case MessageIdentifier.CCT_ACCOUNT_MISMATCH_NOTICE:
                 return "CctAccountMismatchNotice";
-            case MessageIdentifier.PROMPT_HATS_CLEAR_BROWSING_DATA:
-                return "PromptHatsClearBrowsingData";
+            case MessageIdentifier.OS_ADVANCED_PROTECTION_SETTING_CHANGED_MESSAGE:
+                return "OsAdvancedProtectionSettingChangedMessage";
+            case MessageIdentifier.MULTI_INSTANCE_RESTORATION_ON_DOWNGRADED_LIMIT:
+                return "MultiInstanceRestorationOnDowngradedLimit";
+            case MessageIdentifier.UPDATE_CHROME_FOR_TAB_GROUP_SHARE:
+                return "UpdateChromeForTabGroupShare";
+            case MessageIdentifier.MODE_B_ROLLBACK_MESSAGE:
+                return "ModeBRollbackMessage";
+            case MessageIdentifier.RELOAD_PAGE:
+                return "ReloadPage";
+            case MessageIdentifier.MULTI_INSTANCE_CREATION_LIMIT:
+                return "MultiInstanceCreationLimit";
+            case MessageIdentifier.PERMISSION_PROMPT_LOUD:
+                return "PermissionPromptLoud";
+            case MessageIdentifier.SAVE_UPDATE_ENTITY:
+                return "SaveUpdateEntity";
+            case MessageIdentifier.SIGNIN_SURVEY:
+                return "SigninSurvey";
             default:
                 return "Unknown";
         }

@@ -24,11 +24,11 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.LooperMode;
 
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -51,9 +51,7 @@ import org.chromium.components.sync.SyncService;
  */
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
-@LooperMode(LooperMode.Mode.LEGACY)
 public class FirstRunFlowSequencerTest {
-    private static final String ADULT_ACCOUNT_NAME = "adult.account@gmail.com";
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -79,7 +77,7 @@ public class FirstRunFlowSequencerTest {
     }
 
     private static class TestFirstRunFlowSequencer extends FirstRunFlowSequencer {
-        public Bundle returnedBundle;
+        public Bundle bundle;
         public boolean calledOnFlowIsKnown;
 
         public TestFirstRunFlowSequencer(
@@ -88,14 +86,15 @@ public class FirstRunFlowSequencerTest {
                     profileSupplier,
                     new ChildAccountStatusSupplier(
                             AccountManagerFacadeProvider.getInstance(),
-                            AppRestrictionSupplier.takeMaybeInitialized()));
+                            new AppRestrictionSupplier()));
         }
 
         @Override
-        public void onFlowIsKnown(Bundle freProperties) {
+        public void onFlowIsKnown(boolean isChild) {
             calledOnFlowIsKnown = true;
-            if (freProperties != null) updateFirstRunProperties(freProperties);
-            returnedBundle = freProperties;
+            Bundle freProperties = new Bundle();
+            updateFirstRunProperties(freProperties);
+            bundle = freProperties;
         }
     }
 
@@ -116,7 +115,6 @@ public class FirstRunFlowSequencerTest {
         when(IdentityServicesProvider.get().getIdentityManager(profile))
                 .thenReturn(mIdentityManagerMock);
         when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SIGNIN)).thenReturn(false);
-        when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SYNC)).thenReturn(false);
 
         SyncServiceFactory.setInstanceForTesting(mSyncServiceMock);
         HistorySyncHelper.setInstanceForTesting(mHistorySyncHelperMock);
@@ -153,15 +151,15 @@ public class FirstRunFlowSequencerTest {
         TestFirstRunFlowSequencer sequencer =
                 new TestFirstRunFlowSequencer(mActivity, mProfileSupplier);
         sequencer.start();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         numberOfAccountsHistogram.assertExpected();
         assertTrue(sequencer.calledOnFlowIsKnown);
 
-        Bundle bundle = sequencer.returnedBundle;
+        Bundle bundle = sequencer.bundle;
         assertTrue(bundle.getBoolean(FirstRunActivityBase.SHOW_HISTORY_SYNC_PAGE));
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_SEARCH_ENGINE_PAGE));
-        assertTrue(bundle.getBoolean(SyncConsentFirstRunFragment.IS_CHILD_ACCOUNT));
-        assertEquals(3, bundle.size());
+        assertEquals(2, bundle.size());
     }
 
     @Test
@@ -177,15 +175,15 @@ public class FirstRunFlowSequencerTest {
         TestFirstRunFlowSequencer sequencer =
                 new TestFirstRunFlowSequencer(mActivity, mProfileSupplier);
         sequencer.start();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         numberOfAccountsHistogram.assertExpected();
         assertTrue(sequencer.calledOnFlowIsKnown);
 
-        Bundle bundle = sequencer.returnedBundle;
+        Bundle bundle = sequencer.bundle;
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_HISTORY_SYNC_PAGE));
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_SEARCH_ENGINE_PAGE));
-        assertTrue(bundle.getBoolean(SyncConsentFirstRunFragment.IS_CHILD_ACCOUNT));
-        assertEquals(3, bundle.size());
+        assertEquals(2, bundle.size());
     }
 
     @Test
@@ -199,15 +197,15 @@ public class FirstRunFlowSequencerTest {
         TestFirstRunFlowSequencer sequencer =
                 new TestFirstRunFlowSequencer(mActivity, mProfileSupplier);
         sequencer.start();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         numberOfAccountsHistogram.assertExpected();
         assertTrue(sequencer.calledOnFlowIsKnown);
 
-        Bundle bundle = sequencer.returnedBundle;
+        Bundle bundle = sequencer.bundle;
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_HISTORY_SYNC_PAGE));
         assertTrue(bundle.getBoolean(FirstRunActivityBase.SHOW_SEARCH_ENGINE_PAGE));
-        assertFalse(bundle.getBoolean(SyncConsentFirstRunFragment.IS_CHILD_ACCOUNT));
-        assertEquals(3, bundle.size());
+        assertEquals(2, bundle.size());
     }
 
     @Test
@@ -221,20 +219,20 @@ public class FirstRunFlowSequencerTest {
         TestFirstRunFlowSequencer sequencer =
                 new TestFirstRunFlowSequencer(mActivity, mProfileSupplier);
         sequencer.start();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         numberOfAccountsHistogram.assertExpected();
         assertTrue(sequencer.calledOnFlowIsKnown);
-        final Bundle bundle = sequencer.returnedBundle;
+        final Bundle bundle = sequencer.bundle;
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_HISTORY_SYNC_PAGE));
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_SEARCH_ENGINE_PAGE));
-        assertFalse(bundle.getBoolean(SyncConsentFirstRunFragment.IS_CHILD_ACCOUNT));
-        assertEquals(3, bundle.size());
+        assertEquals(2, bundle.size());
     }
 
     @Test
     @Feature({"FirstRun"})
     public void testFlowShowHistorySyncPageWhenUserIsSignedIn() {
-        mAccountManagerTestRule.addAccount(ADULT_ACCOUNT_NAME);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SIGNIN)).thenReturn(true);
         setDelegateFactory(false);
         HistogramWatcher numberOfAccountsHistogram =
@@ -244,21 +242,21 @@ public class FirstRunFlowSequencerTest {
         TestFirstRunFlowSequencer sequencer =
                 new TestFirstRunFlowSequencer(mActivity, mProfileSupplier);
         sequencer.start();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         numberOfAccountsHistogram.assertExpected();
         assertTrue(sequencer.calledOnFlowIsKnown);
-        final Bundle bundle = sequencer.returnedBundle;
+        final Bundle bundle = sequencer.bundle;
         assertTrue(bundle.getBoolean(FirstRunActivityBase.SHOW_HISTORY_SYNC_PAGE));
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_SEARCH_ENGINE_PAGE));
-        assertFalse(bundle.getBoolean(SyncConsentFirstRunFragment.IS_CHILD_ACCOUNT));
-        assertEquals(3, bundle.size());
+        assertEquals(2, bundle.size());
     }
 
     @Test
     @Feature({"FirstRun"})
     public void testFlowUserIsSignedIn_historySyncDisabledByPolicy() {
         when(mHistorySyncHelperMock.isHistorySyncDisabledByPolicy()).thenReturn(true);
-        mAccountManagerTestRule.addAccount(ADULT_ACCOUNT_NAME);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SIGNIN)).thenReturn(true);
         setDelegateFactory(false);
         HistogramWatcher numberOfAccountsHistogram =
@@ -268,21 +266,21 @@ public class FirstRunFlowSequencerTest {
         TestFirstRunFlowSequencer sequencer =
                 new TestFirstRunFlowSequencer(mActivity, mProfileSupplier);
         sequencer.start();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         numberOfAccountsHistogram.assertExpected();
         assertTrue(sequencer.calledOnFlowIsKnown);
-        final Bundle bundle = sequencer.returnedBundle;
+        final Bundle bundle = sequencer.bundle;
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_HISTORY_SYNC_PAGE));
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_SEARCH_ENGINE_PAGE));
-        assertFalse(bundle.getBoolean(SyncConsentFirstRunFragment.IS_CHILD_ACCOUNT));
-        assertEquals(3, bundle.size());
+        assertEquals(2, bundle.size());
     }
 
     @Test
     @Feature({"FirstRun"})
     public void testFlowUserIsSignedIn_userAlreadySyncsHistory() {
         when(mHistorySyncHelperMock.didAlreadyOptIn()).thenReturn(true);
-        mAccountManagerTestRule.addAccount(ADULT_ACCOUNT_NAME);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         when(mIdentityManagerMock.hasPrimaryAccount(ConsentLevel.SIGNIN)).thenReturn(true);
         setDelegateFactory(false);
         HistogramWatcher numberOfAccountsHistogram =
@@ -292,13 +290,13 @@ public class FirstRunFlowSequencerTest {
         TestFirstRunFlowSequencer sequencer =
                 new TestFirstRunFlowSequencer(mActivity, mProfileSupplier);
         sequencer.start();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         numberOfAccountsHistogram.assertExpected();
         assertTrue(sequencer.calledOnFlowIsKnown);
-        final Bundle bundle = sequencer.returnedBundle;
+        final Bundle bundle = sequencer.bundle;
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_HISTORY_SYNC_PAGE));
         assertFalse(bundle.getBoolean(FirstRunActivityBase.SHOW_SEARCH_ENGINE_PAGE));
-        assertFalse(bundle.getBoolean(SyncConsentFirstRunFragment.IS_CHILD_ACCOUNT));
-        assertEquals(3, bundle.size());
+        assertEquals(2, bundle.size());
     }
 }

@@ -36,6 +36,15 @@ chromium-metrics-reviews@google.com.
       label="Assessment Assistant (gndmhdcefbhlchkhipcnnbkcmicncehk)"/>
 </enum>
 
+<enum name="BackingStoreRestoreStatus">
+  <int value="0" label="RESTORE_NONE"/>
+  <int value="1" label="DB_RESTORE_DELETE_SUCCESS"/>
+  <int value="2" label="DB_RESTORE_DELETE_FAILURE"/>
+  <int value="3" label="DB_RESTORE_REPAIR_SUCCESS"/>
+  <int value="4" label="VALUE_RESTORE_DELETE_SUCCESS"/>
+  <int value="5" label="VALUE_RESTORE_DELETE_FAILURE"/>
+</enum>
+
 <enum name="BadSyncDataReason">
   <int value="0" label="Bad extension ID"/>
   <int value="1" label="Bad version"/>
@@ -87,6 +96,25 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="Extensions Menu Entry"/>
   <int value="3" label="Legacy Overflow Menu Entry"/>
   <int value="4" label="Programmatic API Call"/>
+</enum>
+
+<enum name="ExtensionAlarmsNameLength">
+  <int value="0" label="Up to 10"/>
+  <int value="1" label="From 11 to 25"/>
+  <int value="2" label="From 26 to 50"/>
+  <int value="3" label="From 51 to 75"/>
+  <int value="4" label="From 76 to 100"/>
+  <int value="5" label="From 101 to 125"/>
+  <int value="6" label="From 126 to 250"/>
+  <int value="7" label="From 251 to 500"/>
+  <int value="8" label="From 501 to 1000"/>
+  <int value="9" label="From 1001 to 2000"/>
+  <int value="10" label="From 2001 to 5000"/>
+  <int value="11" label="From 5001 to 10K"/>
+  <int value="12" label="From 10K+1 to 100K"/>
+  <int value="13" label="From 100K+1 to 1M"/>
+  <int value="14" label="From 1M+1 to 100M"/>
+  <int value="15" label="Over 100M"/>
 </enum>
 
 <enum name="ExtensionAllowlistOmahaAttributeValue">
@@ -768,6 +796,16 @@ Called by update_extension_histograms.py.-->
   <int value="562" label="TTS_ENGINE_ON_UNINSTALL_LANGUAGE_REQUEST"/>
   <int value="563" label="PDF_VIEWER_PRIVATE_ON_SHOULD_UPDATE_VIEWPORT"/>
   <int value="564" label="OMNIBOX_ON_ACTION_EXECUTED"/>
+  <int value="565" label="AUTOFILL_PRIVATE_ON_ENTITY_INSTANCES_CHANGED"/>
+  <int value="566"
+      label="ENTERPRISE_REPORTING_PRIVATE_ON_DATA_MASKING_RULES_TRIGGERED"/>
+  <int value="567"
+      label="PASSWORDS_PRIVATE_ON_SHOULD_SHOW_ACCOUNT_STORAGE_SETTING_TOGGLE_CHANGED"/>
+  <int value="568" label="PDF_VIEWER_PRIVATE_ON_SAVE_TO_DRIVE_PROGRESS"/>
+  <int value="569" label="SIDE_PANEL_ON_OPENED"/>
+  <int value="570" label="SIDE_PANEL_ON_CLOSED"/>
+  <int value="571" label="ACCESSIBILITY_PRIVATE_ON_KEY_DOWN"/>
+  <int value="572" label="ACCESSIBILITY_PRIVATE_ON_KEY_UP"/>
 </enum>
 
 <!-- LINT.ThenChange(//extensions/browser/extension_event_histogram_value.h:HistogramValue) -->
@@ -1355,7 +1393,7 @@ Called by update_extension_histograms.py.-->
   <int value="555" label="SYNCFILESYSTEM_GETSERVICESTATUS"/>
   <int value="556" label="ECHOPRIVATE_SETOFFERINFO"/>
   <int value="557" label="ECHOPRIVATE_GETOFFERINFO"/>
-  <int value="558" label="DEVELOPERPRIVATE_ISPROFILEMANAGED"/>
+  <int value="558" label="DELETED_DEVELOPERPRIVATE_ISPROFILEMANAGED"/>
   <int value="559" label="DELETED_FILEMANAGERPRIVATE_INSTALLWEBSTOREITEM"/>
   <int value="560" label="FILEMANAGERPRIVATEINTERNAL_STARTCOPY"/>
   <int value="561" label="FILEMANAGERPRIVATE_CANCELCOPY"/>
@@ -1786,7 +1824,7 @@ Called by update_extension_histograms.py.-->
   <int value="966" label="DELETED_AUDIOMODEM_RECEIVE"/>
   <int value="967" label="DELETED_AUDIOMODEM_STOPRECEIVE"/>
   <int value="968" label="WEBRTCLOGGINGPRIVATE_STORE"/>
-  <int value="969" label="WEBRTCLOGGINGPRIVATE_UPLOADSTORED"/>
+  <int value="969" label="DELETED_WEBRTCLOGGINGPRIVATE_UPLOADSTORED"/>
   <int value="970" label="FILEMANAGERPRIVATEINTERNAL_SETENTRYTAG"/>
   <int value="971" label="INPUTMETHODPRIVATE_FETCHALLDICTIONARYWORDS"/>
   <int value="972" label="INPUTMETHODPRIVATE_ADDWORDTODICTIONARY"/>
@@ -2288,7 +2326,7 @@ Called by update_extension_histograms.py.-->
   <int value="1440" label="DELETED_AUTOFILLASSISTANTPRIVATE_GETSTATE"/>
   <int value="1441" label="DELETED_AUTOFILLASSISTANTPRIVATE_PERFORMACTION"/>
   <int value="1442" label="DELETED_AUTOFILLASSISTANTPRIVATE_PROVIDEUSERDATA"/>
-  <int value="1443" label="PASSWORDSPRIVATE_ISACCOUNTSTORAGEENABLED"/>
+  <int value="1443" label="PASSWORDSPRIVATE_ISACCOUNTSTORAGEACTIVE"/>
   <int value="1444" label="AUTOTESTPRIVATE_PINSHELFICON"/>
   <int value="1445" label="AUTOTESTPRIVATE_WAITFOROVERVIEWSTATE"/>
   <int value="1446" label="AUTOTESTPRIVATE_GETSCROLLABLESHELFINFOFORSTATE"/>
@@ -2784,9 +2822,9 @@ Called by update_extension_histograms.py.-->
   <int value="1906" label="ACCESSIBILITY_PRIVATE_UPDATEFACEGAZEBUBBLE"/>
   <int value="1907" label="DELETED_AUTOFILLPRIVATE_HASUSERANNOTATIONSENTRIES"/>
   <int value="1908"
-      label="AUTOFILLPRIVATE_ISUSERELIGIBLEFORAUTOFILLIMPROVEMENTS"/>
+      label="DELETED_AUTOFILLPRIVATE_ISUSERELIGIBLEFORAUTOFILLIMPROVEMENTS"/>
   <int value="1909"
-      label="AUTOFILLPRIVATE_PREDICTIONIMPROVEMENTSIPHFFEATUREUSED"/>
+      label="DELETED_AUTOFILLPRIVATE_PREDICTIONIMPROVEMENTSIPHFFEATUREUSED"/>
   <int value="1910"
       label="DELETED_AUTOFILLPRIVATE_TRIGGERANNOTATIONSBOOTSTRAPPING"/>
   <int value="1911" label="ACCESSIBILITY_PRIVATE_ENABLEDRAGEVENTREWRITER"/>
@@ -2806,10 +2844,48 @@ Called by update_extension_histograms.py.-->
   <int value="1925" label="AUTOFILLPRIVATE_ADDORUPDATEENTITYINSTANCE"/>
   <int value="1926" label="AUTOFILLPRIVATE_REMOVEENTITYINSTANCE"/>
   <int value="1927" label="ACCESSIBILITY_PRIVATE_ENABLELIVECAPTION"/>
-  <int value="1928" label="AUTOFILLPRIVATE_GETALLENTITYTYPES"/>
-  <int value="1929" label="AUTOFILLPRIVATE_GETALLATTRIBUTETYPESFORENTITY"/>
+  <int value="1928" label="AUTOFILLPRIVATE_GETWRITABLEENTITYTYPES"/>
+  <int value="1929"
+      label="AUTOFILLPRIVATE_GETALLATTRIBUTETYPESFORENTITYTYPENAME"/>
   <int value="1930" label="AUTOFILLPRIVATE_GETENTITYINSTANCEBYGUID"/>
   <int value="1931" label="AUTOFILLPRIVATE_GETPAYOVERTIMEISSUERLIST"/>
+  <int value="1932" label="AUTOFILLPRIVATE_SETAUTOFILLAIOPTINSTATUS"/>
+  <int value="1933" label="AUTOFILLPRIVATE_GETAUTOFILLAIOPTINSTATUS"/>
+  <int value="1934" label="DELETED_EXPERIMENTALACTOR_STARTTASK"/>
+  <int value="1935" label="DELETED_EXPERIMENTALACTOR_EXECUTEACTION"/>
+  <int value="1936" label="EXPERIMENTALACTOR_STOPTASK"/>
+  <int value="1937" label="BOOKMARKMANAGERPRIVATE_OPENINNEWTABGROUP"/>
+  <int value="1938" label="CONTROLLEDFRAMEINTERNAL_CONTEXTMENUSUPDATE"/>
+  <int value="1939" label="BOOKMARKMANAGERPRIVATE_ISACTIVETABINSPLIT"/>
+  <int value="1940" label="ENTERPRISE_LOGIN_EXITCURRENTMANAGEDGUESTSESSION"/>
+  <int value="1941"
+      label="PASSWORDSPRIVATE_SHOULDSHOWACCOUNTSTORAGESETTINGTOGGLE"/>
+  <int value="1942" label="EXPERIMENTALACTOR_PERFORMACTIONS"/>
+  <int value="1943" label="EXPERIMENTALACTOR_CREATETASK"/>
+  <int value="1944" label="EXPERIMENTALACTOR_REQUESTTABOBSERVATION"/>
+  <int value="1945" label="PDFVIEWERPRIVATE_SAVETODRIVE"/>
+  <int value="1946" label="SIDEPANEL_GETLAYOUT"/>
+  <int value="1947" label="SIDEPANEL_CLOSE"/>
+  <int value="1948" label="DEVELOPERPRIVATE_SHOWSITESETTINGS"/>
+  <int value="1949"
+      label="ACCESSIBILITY_PRIVATE_PROCESSPENDINGSPOKENFEEDBACKEVENT"/>
+  <int value="1950"
+      label="ACCESSIBILITY_PRIVATE_ENABLESPOKENFEEDBACKMV3KEYHANDLING"/>
+  <int value="1951"
+      label="AUTOFILLPRIVATE_GETWALLETABLEPASSDETECTIONOPTINSTATUS"/>
+  <int value="1952"
+      label="AUTOFILLPRIVATE_SETWALLETABLEPASSDETECTIONOPTINSTATUS"/>
+  <int value="1953" label="METRICSPRIVATE_RECORDEXTENSIONUSAGEUKM"/>
+  <int value="1954"
+      label="WEBSTOREPRIVATE_SHOULDSHOWENTERPRISEPROMOTIONBANNER"/>
+  <int value="1955" label="WEBSTOREPRIVATE_LOGENTERPRISEPROMOSHOWN"/>
+  <int value="1956" label="WEBSTOREPRIVATE_ONENTERPRISEPROMOCLICK"/>
+  <int value="1957"
+      label="AUTOFILLPRIVATE_AUTHENTICATEUSERBEFOREVIEWINGENTITYDATA"/>
+  <int value="1958" label="AUTOFILLPRIVATE_TOGGLEAUTOFILLAIREAUTHREQUIREMENT"/>
+  <int value="1959"
+      label="AUTOFILLPRIVATE_GETREQUIREDATTRIBUTETYPESFORENTITYTYPENAME"/>
+  <int value="1960" label="PDFVIEWERPRIVATE_GLICSUMMARIZE"/>
 </enum>
 
 <!-- LINT.ThenChange(//extensions/browser/extension_function_histogram_value.h:HistogramValue) -->
@@ -2840,6 +2916,7 @@ Called by update_extension_histograms.py.-->
   <int value="22" label="USER_CANCELED"/>
   <int value="23" label="USER_ABORTED"/>
   <int value="24" label="UPDATE_NON_EXISTING_EXTENSION"/>
+  <int value="25" label="PROFILE_SHUTTING_DOWN"/>
 </enum>
 
 <enum name="ExtensionInstallationDownloadingCacheStatus">
@@ -3193,9 +3270,12 @@ Called by update_extension_permission.py.-->
   <int value="256" label="kOdfsConfigPrivate"/>
   <int value="257" label="kChromeOSManagementAudio"/>
   <int value="258" label="kChromeOSDiagnosticsNetworkInfoForMlab"/>
-  <int value="259" label="kAILanguageModelOriginTrial"/>
+  <int value="259" label="kDeleted_AILanguageModelOriginTrial"/>
   <int value="260" label="kExperimentalAiData"/>
   <int value="261" label="kOmniboxDirectInput"/>
+  <int value="262" label="kExperimentalActor"/>
+  <int value="263" label="kEnterpriseLogin"/>
+  <int value="264" label="kProxyOverrideRulesPrivate"/>
 </enum>
 
 <enum name="ExtensionPolicyReinstallReason">
@@ -3203,6 +3283,13 @@ Called by update_extension_permission.py.-->
   <int value="1" label="Corrupted Chrome Web Store extension"/>
   <int value="2" label="Corrupted non-webstore extension"/>
   <int value="4" label="Non-webstore extension without hashes skipped"/>
+</enum>
+
+<enum name="ExtensionsDatabaseOperation">
+  <int value="0" label="get"/>
+  <int value="1" label="set"/>
+  <int value="2" label="remove"/>
+  <int value="3" label="clear"/>
 </enum>
 
 <enum name="ExtensionType">
@@ -3292,6 +3379,19 @@ Called by update_extension_permission.py.-->
   <int value="3" label="Policy Violation"/>
 </enum>
 
+<!-- LINT.IfChange(ExtensionUsageAction) -->
+
+<enum name="ExtensionUsageAction">
+  <int value="0" label="Extension Pinned"/>
+  <int value="1" label="Extension Unpinned"/>
+  <int value="2" label="Extension Context Menu Init"/>
+  <int value="3" label="Extension Action Clicked"/>
+  <int value="4" label="Extension Enabled"/>
+  <int value="5" label="Extension Disabled"/>
+</enum>
+
+<!-- LINT.ThenChange(//extensions/common/extension_usage.h:ExtensionUsageAction,//extensions/common/api/metrics_private.json) -->
+
 <enum name="ExternalItemState">
   <int value="0" label="DEPRECATED_DISABLED"/>
   <int value="1" label="DEPRECATED_ENABLED"/>
@@ -3317,6 +3417,7 @@ Called by update_extension_permission.py.-->
   <int value="3" label="extension options"/>
   <int value="4" label="app view"/>
   <int value="5" label="controlled frame"/>
+  <int value="6" label="slim webview"/>
 </enum>
 
 <enum name="HostPermissionsAccess">
@@ -3334,6 +3435,18 @@ Called by update_extension_permission.py.-->
   <int value="1" label="User is in the developer mode"/>
 </enum>
 
+<enum name="IsExtensionAllowedResult">
+  <int value="0" label="Unspecified"/>
+  <int value="1" label="Extension install cloud policy checks disabled"/>
+  <int value="2" label="Has non-default installation mode"/>
+  <int value="3" label="Policy not ready"/>
+  <int value="4" label="No policy service"/>
+  <int value="5" label="Extension allowed"/>
+  <int value="6" label="Extension blocked"/>
+  <int value="7" label="No policy for extension"/>
+  <int value="8" label="No cloud policy manager"/>
+</enum>
+
 <enum name="IsForceInstalledExtensionFailedWithCrxHeaderInvalidFromCWSBoolean">
   <summary>
     A boolean for whether a force installed extension which failed with error
@@ -3342,6 +3455,15 @@ Called by update_extension_permission.py.-->
   <int value="0" label="Offstore"/>
   <int value="1" label="Chrome Web Store"/>
 </enum>
+
+<!-- LINT.IfChange(LoadExtensionFlag) -->
+
+<enum name="LoadExtensionFlag">
+  <int value="0" label="LoadExtension"/>
+  <int value="1" label="DisableExtensionsExcept"/>
+</enum>
+
+<!-- LINT.ThenChange(/chrome/browser/extensions/extension_service.h:LoadExtensionFlag) -->
 
 <enum name="LoadRulesetResult">
   <int value="0" label="Load succeeded"/>
@@ -3376,15 +3498,16 @@ Called by update_extension_permission.py.-->
   <int value="13" label="Bad App Status"/>
 </enum>
 
-<enum name="ManifestVersion">
-  <int value="1" label="Manifest Version 1"/>
-  <int value="2" label="Manifest Version 2"/>
-  <int value="3" label="Manifest Version 3"/>
-  <int value="4" label="Manifest Version 4"/>
-  <int value="5" label="Manifest Version 5"/>
-  <int value="6" label="Manifest Version 6"/>
-  <int value="7" label="Manifest Version 7"/>
+<!-- LINT.IfChange(ManifestSettingsOverrideType) -->
+
+<enum name="ManifestSettingsOverrideType">
+  <int value="0" label="NoOverride"/>
+  <int value="1" label="SearchEngine"/>
+  <int value="2" label="NewTabPage"/>
+  <int value="3" label="SearchEngineAndNewTabPage"/>
 </enum>
+
+<!-- LINT.ThenChange(/chrome/browser/extensions/chrome_extensions_browser_client.h:ManifestSettingsOverrideType) -->
 
 <enum name="ManifestVersionPopulationSplit">
   <int value="0" label="No extensions"/>
@@ -3410,7 +3533,7 @@ Called by update_extension_permission.py.-->
   <int value="5" label="Channel not opened (not externally connectable)"/>
   <int value="6" label="Worker started for channel open"/>
   <int value="7"
-      label="Channel not opened (source channel invalid, opener port invaid,
+      label="Channel not opened (source channel invalid, opener port invalid,
              no receiver port, or receiver port invalid)"/>
   <int value="8" label="Channel not opened (receiver port isn't valid)"/>
   <int value="9"
@@ -3431,6 +3554,9 @@ Called by update_extension_permission.py.-->
   <int value="17"
       label="Channel not opened (extension uninstalled/disabled while channel
              open in-flight)"/>
+  <int value="18"
+      label="Channel not opened (opener port using different message
+             serialization format)"/>
 </enum>
 
 <enum name="ReadDynamicRulesJSONStatus">
@@ -3485,6 +3611,7 @@ Called by update_extension_permission.py.-->
   <int value="8" label="Active Directory"/>
   <int value="9" label="Web App Kiosk"/>
   <int value="10" label="Isolated Web App Kiosk"/>
+  <int value="11" label="ARCVM App Kiosk"/>
 </enum>
 
 <enum name="SettingsOverriddenDialogResult">
@@ -3514,6 +3641,14 @@ Called by update_extension_permission.py.-->
   <int value="16" label="kErrorSerializeToJson"/>
   <int value="17" label="kErrorWriteJson"/>
   <int value="18" label="kErrorWriteFlatbuffer"/>
+</enum>
+
+<enum name="ValueStoreStatusCode">
+  <int value="0" label="OK"/>
+  <int value="1" label="CORRUPTION"/>
+  <int value="2" label="READ_ONLY"/>
+  <int value="3" label="QUOTA_EXCEEDED"/>
+  <int value="4" label="OTHER_ERROR"/>
 </enum>
 
 <enum name="VerifiedFileType">
@@ -3676,6 +3811,8 @@ Called by update_extension_permission.py.-->
   <int value="5" label="asyncBlocking"/>
   <int value="6" label="requestBody"/>
   <int value="7" label="extraHeaders"/>
+  <int value="8" label="securityInfo"/>
+  <int value="9" label="securityInfoRawDer"/>
 </enum>
 
 <enum name="WebStoreInstallAllowlistParameter">
@@ -3683,6 +3820,18 @@ Called by update_extension_permission.py.-->
   <int value="1" label="Allowlisted"/>
   <int value="2" label="Not allowlisted"/>
 </enum>
+
+<!-- LINT.IfChange(WebStoreLinkClicked) -->
+
+<enum name="WebStoreLinkClicked">
+  <int value="0" label="'Discover Extensions' link"/>
+  <int value="1" label="'Find Coupons' link"/>
+  <int value="2" label="'Write Better' link"/>
+  <int value="3" label="'Boost Productivity' link"/>
+  <int value="4" label="'Enhance with AI' link"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/ui/webui/extensions_zero_state_promo/zero_state_promo.mojom:WebStoreLinkClicked) -->
 
 </enums>
 

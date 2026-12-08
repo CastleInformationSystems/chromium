@@ -9,7 +9,8 @@
 
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/not_fatal_until.h"
+#include "base/memory/raw_ptr.h"
+#include "base/strings/strcat.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/trace_event/trace_event.h"
 #include "base/unguessable_token.h"
@@ -18,10 +19,14 @@
 #include "media/base/media_switches.h"
 #include "services/audio/input_stream.h"
 #include "services/audio/local_muter.h"
+#include "services/audio/loopback_mixin.h"
 #include "services/audio/loopback_stream.h"
 #include "services/audio/output_stream.h"
+#include "services/audio/reference_signal_provider.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 #if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+#include "services/audio/loopback_reference_manager.h"
 #include "services/audio/output_device_mixer.h"
 #endif
 
@@ -38,6 +43,15 @@ std::unique_ptr<OutputDeviceMixerManager> MaybeCreateOutputDeviceMixerManager(
   return std::make_unique<OutputDeviceMixerManager>(
       audio_manager, base::BindRepeating(&OutputDeviceMixer::Create));
 }
+
+std::unique_ptr<LoopbackReferenceManager> MaybeCreateLoopbackReferenceManager(
+    media::AudioManager* audio_manager) {
+  if (!media::IsSystemLoopbackAsAecReferenceEnabled()) {
+    return nullptr;
+  }
+
+  return std::make_unique<LoopbackReferenceManager>(audio_manager);
+}
 #endif  // BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
 
 // Ideally, this would be based on the incoming audio's buffer durations.
@@ -50,12 +64,16 @@ constexpr base::TimeDelta kReatimeThreadPeriod = base::Milliseconds(10);
 
 StreamFactory::StreamFactory(
     media::AudioManager* audio_manager,
-    media::AecdumpRecordingManager* aecdump_recording_manager)
+    media::AecdumpRecordingManager* aecdump_recording_manager,
+    raw_ptr<MlModelManager> ml_model_manager)
     : audio_manager_(audio_manager),
       aecdump_recording_manager_(aecdump_recording_manager),
+      ml_model_manager_(ml_model_manager),
 #if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
       output_device_mixer_manager_(
           MaybeCreateOutputDeviceMixerManager(audio_manager)),
+      loopback_reference_manager_(
+          MaybeCreateLoopbackReferenceManager(audio_manager)),
 #endif
       loopback_worker_thread_("Loopback Worker", kReatimeThreadPeriod) {
 }
@@ -77,28 +95,53 @@ void StreamFactory::CreateInputStream(
     mojo::PendingRemote<media::mojom::AudioLog> pending_log,
     const std::string& device_id,
     const media::AudioParameters& params,
+    const base::UnguessableToken& group_id,
     uint32_t shared_memory_count,
     bool enable_agc,
     media::mojom::AudioProcessingConfigPtr processing_config,
     CreateInputStreamCallback created_callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(owning_sequence_);
-  TRACE_EVENT_NESTABLE_ASYNC_INSTANT2("audio", "CreateInputStream", this,
-                                      "device id", device_id, "params",
-                                      params.AsHumanReadableString());
+  TRACE_EVENT_INSTANT("audio", "CreateInputStream",
+                      perfetto::Track::FromPointer(this), "device id",
+                      device_id, "params", params.AsHumanReadableString());
 
   // Unretained is safe since |this| indirectly owns the InputStream.
   auto deleter_callback = base::BindOnce(&StreamFactory::DestroyInputStream,
                                          base::Unretained(this));
 
+  // The `pending_log` parameter is a `mojo::PendingRemote`, which represents
+  // the client end of a Mojo IPC pipe. Here, we bind it directly into a
+  // `mojo::SharedRemote` to allow immediate use of the interface methods (e.g.,
+  // OnLogMessage) while also enabling safe ownership transfer to the
+  // InputStream.
+  //
+  // `SharedRemote` allows multiple components to safely share access to the
+  // same remote endpoint. By binding once here and passing the shared remote
+  // directly to the `InputStream` constructor, we avoid having to unbind and
+  // rebind, simplifying lifetime management and reducing risk of IPC misuse.
+  mojo::SharedRemote<media::mojom::AudioLog> shared_log(std::move(pending_log));
+  if (shared_log) {
+    shared_log->OnLogMessage(
+        base::StrCat({"SF::CreateInputStream(device_id=", device_id,
+                      ", params=[", params.AsHumanReadableString(), "])"}));
+  }
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  auto reference_provider =
+      GetNewReferenceSignalProvider(processing_config, shared_log);
+#endif
+
   input_streams_.insert(std::make_unique<InputStream>(
       std::move(created_callback), std::move(deleter_callback),
       std::move(stream_receiver), std::move(client), std::move(observer),
-      std::move(pending_log), audio_manager_, aecdump_recording_manager_,
+      std::move(shared_log), audio_manager_, aecdump_recording_manager_,
+      ml_model_manager_,
 #if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
-      output_device_mixer_manager_.get(), std::move(processing_config),
+      std::move(reference_provider), std::move(processing_config),
 #else
       nullptr, nullptr,
 #endif
+      base::BindOnce(&LoopbackMixin::MaybeCreateRestrictOwnAudioLoopbackMixin,
+                     &coordinator_, group_id),
       device_id, params, shared_memory_count, enable_agc));
 }
 
@@ -124,9 +167,9 @@ void StreamFactory::CreateOutputStream(
     const base::UnguessableToken& group_id,
     CreateOutputStreamCallback created_callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(owning_sequence_);
-  TRACE_EVENT_NESTABLE_ASYNC_INSTANT2("audio", "CreateOutputStream", this,
-                                      "device id", output_device_id, "params",
-                                      params.AsHumanReadableString());
+  TRACE_EVENT_INSTANT(
+      "audio", "CreateOutputStream", perfetto::Track::FromPointer(this),
+      "device id", output_device_id, "params", params.AsHumanReadableString());
 
   CreateOutputStreamInternal(std::move(stream_receiver), mojo::NullReceiver(),
                              std::move(observer), std::move(log),
@@ -146,9 +189,10 @@ void StreamFactory::CreateSwitchableOutputStream(
     const base::UnguessableToken& group_id,
     CreateOutputStreamCallback created_callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(owning_sequence_);
-  TRACE_EVENT_NESTABLE_ASYNC_INSTANT2("audio", "CreateSwitchableOutputStream",
-                                      this, "device id", output_device_id,
-                                      "params", params.AsHumanReadableString());
+  TRACE_EVENT_INSTANT("audio", "CreateSwitchableOutputStream",
+                      perfetto::Track::FromPointer(this), "device id",
+                      output_device_id, "params",
+                      params.AsHumanReadableString());
   DCHECK(device_switch_receiver.is_valid());
 
   CreateOutputStreamInternal(
@@ -161,8 +205,8 @@ void StreamFactory::BindMuter(
     mojo::PendingAssociatedReceiver<media::mojom::LocalMuter> receiver,
     const base::UnguessableToken& group_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(owning_sequence_);
-  TRACE_EVENT_NESTABLE_ASYNC_INSTANT1("audio", "BindMuter", this, "group id",
-                                      group_id);
+  TRACE_EVENT_INSTANT("audio", "BindMuter", perfetto::Track::FromPointer(this),
+                      "group id", group_id);
 
   // Find the existing LocalMuter for this group, or create one on-demand.
   auto it = std::ranges::find(muters_, group_id, &LocalMuter::group_id);
@@ -191,9 +235,9 @@ void StreamFactory::CreateLoopbackStream(
     const base::UnguessableToken& group_id,
     CreateLoopbackStreamCallback created_callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(owning_sequence_);
-  TRACE_EVENT_NESTABLE_ASYNC_INSTANT2("audio", "CreateLoopbackStream", this,
-                                      "group id", group_id, "params",
-                                      params.AsHumanReadableString());
+  TRACE_EVENT_INSTANT("audio", "CreateLoopbackStream",
+                      perfetto::Track::FromPointer(this), "group id", group_id,
+                      "params", params.AsHumanReadableString());
 
   // All LoopbackStreams share a single realtime worker thread. This is because
   // the execution timing of scheduled tasks must be precise, and top priority
@@ -279,7 +323,7 @@ void StreamFactory::DestroyLoopbackStream(LoopbackStream* stream) {
 
   const auto it =
       std::ranges::find_if(loopback_streams_, base::MatchesUniquePtr(stream));
-  CHECK(it != loopback_streams_.end(), base::NotFatalUntil::M130);
+  CHECK(it != loopback_streams_.end());
   loopback_streams_.erase(it);
 
   // If all LoopbackStreams have ended, stop and join the worker thread.
@@ -301,9 +345,9 @@ void StreamFactory::CreateOutputStreamInternal(
     const base::UnguessableToken& group_id,
     CreateOutputStreamCallback created_callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(owning_sequence_);
-  TRACE_EVENT_NESTABLE_ASYNC_INSTANT2("audio", "CreateOutputStream", this,
-                                      "device id", output_device_id, "params",
-                                      params.AsHumanReadableString());
+  TRACE_EVENT_INSTANT(
+      "audio", "CreateOutputStream", perfetto::Track::FromPointer(this),
+      "device id", output_device_id, "params", params.AsHumanReadableString());
 
   // Unretained is safe since |this| indirectly owns the OutputStream.
   auto deleter_callback = base::BindOnce(&StreamFactory::DestroyOutputStream,
@@ -323,6 +367,11 @@ void StreamFactory::CreateOutputStreamInternal(
           : group_id.ToString();
 #else
       output_device_id;
+#endif
+
+#if !BUILDFLAG(ENABLE_PASSTHROUGH_AUDIO_CODECS)
+  // This is forbidden by IPC validation.
+  CHECK(!params.IsBitstreamFormat());
 #endif
 
   // base::Unretained() is safe since |this| owns both |output_mixer_manager_|
@@ -345,5 +394,40 @@ void StreamFactory::CreateOutputStreamInternal(
       std::move(observer), std::move(log), audio_manager_,
       device_id_or_group_id, params, &coordinator_, group_id));
 }
+
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+std::unique_ptr<ReferenceSignalProvider>
+StreamFactory::GetNewReferenceSignalProvider(
+    const media::mojom::AudioProcessingConfigPtr& processing_config,
+    const mojo::SharedRemote<media::mojom::AudioLog>& audio_log) {
+  if (audio_log) {
+    audio_log->OnLogMessage("SF::GetNewReferenceSignalProvider()");
+  }
+  if (!processing_config) {
+    if (audio_log) {
+      audio_log->OnLogMessage("SF::GetNewReferenceSignalProvider: No config!");
+    }
+    return nullptr;
+  }
+  if (processing_config->settings.use_loopback_aec_reference) {
+    CHECK(loopback_reference_manager_);
+    if (audio_log) {
+      audio_log->OnLogMessage(
+          "SF::GetNewReferenceSignalProvider: using "
+          "LoopbackReferenceManager");
+    }
+    return loopback_reference_manager_->GetReferenceSignalProvider();
+  }
+  if (output_device_mixer_manager_) {
+    if (audio_log) {
+      audio_log->OnLogMessage(
+          "SF::GetNewReferenceSignalProvider: using "
+          "OutputDeviceMixerManager");
+    }
+    return output_device_mixer_manager_->GetReferenceSignalProvider();
+  }
+  return nullptr;
+}
+#endif
 
 }  // namespace audio

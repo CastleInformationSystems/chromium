@@ -2,11 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
-import 'chrome://resources/cr_elements/cr_shared_vars.css.js';
-import 'chrome://resources/cr_elements/mwb_element_shared_style.css.js';
 import 'chrome://resources/cr_elements/cr_auto_img/cr_auto_img.js';
+import 'chrome://resources/cr_elements/cr_button/cr_button.js';
+import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
+import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
+import 'chrome://resources/cr_elements/cr_shared_vars.css.js';
 import 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
+import 'chrome://resources/cr_elements/mwb_element_shared_style.css.js';
 import './icons.html.js';
 
 import type {PriceTrackingBrowserProxy} from '//resources/cr_components/commerce/price_tracking_browser_proxy.js';
@@ -65,9 +67,9 @@ export class ShoppingListElement extends PolymerElement {
     };
   }
 
-  productInfos: BookmarkProductInfo[];
-  private untrackedItems_: BookmarkProductInfo[];
-  private open_: boolean;
+  declare productInfos: BookmarkProductInfo[];
+  declare private untrackedItems_: BookmarkProductInfo[];
+  declare private open_: boolean;
   private bookmarksApi_: BookmarksApiProxy =
       BookmarksApiProxyImpl.getInstance();
   private priceTrackingProxy_: PriceTrackingBrowserProxy =
@@ -234,7 +236,7 @@ export class ShoppingListElement extends PolymerElement {
       itemA: BookmarkProductInfo, itemB: BookmarkProductInfo) {
     // Only compare the user-visible properties.
     if (itemA.info.title !== itemB.info.title ||
-        itemA.info.imageUrl.url !== itemB.info.imageUrl.url ||
+        itemA.info.imageUrl !== itemB.info.imageUrl ||
         itemA.info.currentPrice !== itemB.info.currentPrice ||
         itemA.info.previousPrice !== itemB.info.previousPrice) {
       return false;
@@ -253,7 +255,7 @@ export class ShoppingListElement extends PolymerElement {
   }
 
   private onImageLoadError_(event: DomRepeatEvent<BookmarkProductInfo>) {
-    this.set('productInfos.' + event.model.index + '.info.imageUrl.url', '');
+    this.set('productInfos.' + event.model.index + '.info.imageUrl', '');
     chrome.metricsPrivate.recordBoolean(
         'Commerce.PriceTracking.SidePanelImageLoad', false);
   }

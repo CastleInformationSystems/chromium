@@ -6,19 +6,29 @@
 
 #include <memory>
 
+#include "base/containers/to_vector.h"
+#include "base/memory/ptr_util.h"
 #include "base/strings/escape.h"
+#include "base/types/expected_macros.h"
 #include "components/unexportable_keys/unexportable_key_id.h"
+#include "net/base/features.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "net/base/schemeful_site.h"
 #include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_access_params.h"
 #include "net/cookies/cookie_constants.h"
 #include "net/cookies/cookie_options.h"
 #include "net/cookies/cookie_store.h"
 #include "net/cookies/cookie_util.h"
 #include "net/device_bound_sessions/cookie_craving.h"
+#include "net/device_bound_sessions/host_patterns.h"
+#include "net/device_bound_sessions/inclusion_result.h"
 #include "net/device_bound_sessions/proto/storage.pb.h"
 #include "net/device_bound_sessions/session_binding_utils.h"
+#include "net/device_bound_sessions/session_display.h"
 #include "net/device_bound_sessions/session_error.h"
 #include "net/device_bound_sessions/session_inclusion_rules.h"
+#include "net/device_bound_sessions/session_usage.h"
 #include "net/url_request/url_request.h"
 #include "net/url_request/url_request_context.h"
 
@@ -53,12 +63,12 @@ constexpr net::BackoffEntry::Policy kBackoffPolicy = {
     // Don't use initial delay unless the last request was an error.
     false,
 };
-}
+}  // namespace
 
-Session::Session(Id id, url::Origin origin, GURL refresh)
+Session::Session(Id id, SessionInclusionRules inclusion_rules, GURL refresh)
     : id_(id),
       refresh_url_(refresh),
-      inclusion_rules_(origin),
+      inclusion_rules_(std::move(inclusion_rules)),
       backoff_(&kBackoffPolicy) {}
 
 Session::Session(Id id,
@@ -67,7 +77,8 @@ Session::Session(Id id,
                  std::vector<CookieCraving> cookie_cravings,
                  bool should_defer_when_expired,
                  base::Time creation_date,
-                 base::Time expiry_date)
+                 base::Time expiry_date,
+                 std::vector<std::string> allowed_refresh_initiators)
     : id_(id),
       refresh_url_(refresh),
       inclusion_rules_(std::move(inclusion_rules)),
@@ -75,39 +86,45 @@ Session::Session(Id id,
       should_defer_when_expired_(should_defer_when_expired),
       creation_date_(creation_date),
       expiry_date_(expiry_date),
-      backoff_(&kBackoffPolicy) {}
+      backoff_(&kBackoffPolicy),
+      allowed_refresh_initiators_(std::move(allowed_refresh_initiators)) {}
 
 Session::~Session() = default;
 
 // static
 base::expected<std::unique_ptr<Session>, SessionError> Session::CreateIfValid(
     const SessionParams& params) {
+  CHECK(!params.session_id.empty());
   if (!params.fetcher_url.is_valid()) {
-    return base::unexpected(
-        SessionError{SessionError::ErrorType::kInvalidFetcherUrl,
-                     net::SchemefulSite(), /*session_id=*/std::nullopt});
-  } else if (params.refresh_url.empty()) {
-    return base::unexpected(
-        SessionError{SessionError::ErrorType::kInvalidRefreshUrl,
-                     net::SchemefulSite(), /*session_id=*/std::nullopt});
-  } else if (params.session_id.empty()) {
-    return base::unexpected(
-        SessionError{SessionError::ErrorType::kInvalidSessionId,
-                     net::SchemefulSite(), /*session_id=*/std::nullopt});
+    return base::unexpected(SessionError{SessionError::kInvalidFetcherUrl});
+  }
+
+  // If there is an origin in the scope, verify it is valid. Default to the
+  // fetcher URL if the origin is missing from the scope.
+  GURL scope_origin_as_url = params.scope.origin.empty()
+                                 ? params.fetcher_url
+                                 : GURL(params.scope.origin);
+  url::Origin scope_origin = url::Origin::Create(scope_origin_as_url);
+  if (scope_origin.opaque()) {
+    return base::unexpected(SessionError{SessionError::kInvalidScopeOrigin});
+  }
+
+  // If there is an origin in the scope, verify it has no path (including '/').
+  if (!params.scope.origin.empty()) {
+    std::string_view origin_view =
+        base::TrimWhitespaceASCII(params.scope.origin, base::TRIM_ALL);
+    if ((scope_origin_as_url.has_path() && scope_origin_as_url.path() != "/") ||
+        base::EndsWith(origin_view, "/")) {
+      return base::unexpected(
+          SessionError{SessionError::kScopeOriginContainsPath});
+    }
   }
 
   // Check if the scope-origin is samesite with fetcher URL.
-  if (!params.scope.origin.empty() && !params.fetcher_url.host().empty() &&
-      params.fetcher_url.host() != params.scope.origin &&
-      net::registry_controlled_domains::GetDomainAndRegistry(
-          params.fetcher_url,
-          net::registry_controlled_domains::EXCLUDE_PRIVATE_REGISTRIES) !=
-          net::registry_controlled_domains::GetDomainAndRegistry(
-              params.scope.origin,
-              net::registry_controlled_domains::EXCLUDE_PRIVATE_REGISTRIES)) {
+  if (net::SchemefulSite(scope_origin_as_url) !=
+      net::SchemefulSite(params.fetcher_url)) {
     return base::unexpected(
-        SessionError{SessionError::ErrorType::kScopeOriginSameSiteMismatch,
-                     net::SchemefulSite(), /*session_id=*/std::nullopt});
+        SessionError{SessionError::kScopeOriginSameSiteMismatch});
   }
 
   // The refresh endpoint can be a full URL (samesite with request origin)
@@ -123,53 +140,45 @@ base::expected<std::unique_ptr<Session>, SessionError> Session::CreateIfValid(
   // Check if the refresh URL is valid, secure.
   if (!candidate_refresh_endpoint.is_valid() ||
       !IsSecure(candidate_refresh_endpoint)) {
-    return base::unexpected(
-        SessionError{SessionError::ErrorType::kInvalidRefreshUrl,
-                     net::SchemefulSite(), /*session_id=*/std::nullopt});
+    return base::unexpected(SessionError{SessionError::kInvalidRefreshUrl});
   }
 
   // Check if the refresh URL is same-site with the fetcher URL.
   if (net::SchemefulSite(candidate_refresh_endpoint) !=
       net::SchemefulSite(params.fetcher_url)) {
     return base::unexpected(
-        SessionError{SessionError::ErrorType::kRefreshUrlSameSiteMismatch,
-                     net::SchemefulSite(), /*session_id=*/std::nullopt});
+        SessionError{SessionError::kRefreshUrlSameSiteMismatch});
   }
 
-  std::unique_ptr<Session> session(new Session(
-      Id(params.session_id), url::Origin::Create(params.fetcher_url),
-      candidate_refresh_endpoint));
-  for (const auto& spec : params.scope.specifications) {
-    if (!spec.domain.empty() && !spec.path.empty()) {
-      const auto inclusion_result =
-          spec.type == SessionParams::Scope::Specification::Type::kExclude
-              ? SessionInclusionRules::InclusionResult::kExclude
-              : SessionInclusionRules::InclusionResult::kInclude;
-      session->inclusion_rules_.AddUrlRuleIfValid(inclusion_result, spec.domain,
-                                                  spec.path);
-    }
-  }
-
-  // Sessions should never include the refresh endpoint, since that would
-  // prevent them from ever refreshing when a cookie expires.
-  session->inclusion_rules_.AddUrlRuleIfValid(
-      SessionInclusionRules::InclusionResult::kExclude,
-      candidate_refresh_endpoint.host(), candidate_refresh_endpoint.path());
+  ASSIGN_OR_RETURN(SessionInclusionRules session_inclusion_rules,
+                   SessionInclusionRules::Create(scope_origin, params.scope,
+                                                 candidate_refresh_endpoint));
+  std::unique_ptr<Session> session(
+      new Session(Id(params.session_id), std::move(session_inclusion_rules),
+                  candidate_refresh_endpoint));
 
   for (const auto& cred : params.credentials) {
-    if (!cred.name.empty()) {
-      std::optional<CookieCraving> craving =
-          CookieCraving::Create(params.fetcher_url, cred.name, cred.attributes,
-                                base::Time::Now(), std::nullopt);
-      if (craving) {
-        session->cookie_cravings_.push_back(*craving);
-      }
+    base::expected<CookieCraving, SessionError> craving = CookieCraving::Create(
+        params.fetcher_url, cred.name, cred.attributes, base::Time::Now());
+    if (craving.has_value()) {
+      session->cookie_cravings_.push_back(craving.value());
+    } else {
+      return base::unexpected(SessionError{std::move(craving.error())});
     }
   }
 
   session->set_creation_date(base::Time::Now());
   session->set_expiry_date(base::Time::Now() + kSessionTtl);
   session->set_unexportable_key_id(std::move(params.key_id));
+
+  for (const std::string& initiator : params.allowed_refresh_initiators) {
+    if (!IsValidHostPattern(initiator)) {
+      return base::unexpected(
+          SessionError{SessionError::kRefreshInitiatorInvalidHostPattern});
+    }
+  }
+  session->set_allowed_refresh_initiators(
+      std::move(params.allowed_refresh_initiators));
 
   return base::ok(std::move(session));
 }
@@ -191,7 +200,7 @@ std::unique_ptr<Session> Session::CreateFromProto(const proto::Session& proto) {
     return nullptr;
   }
 
-  std::unique_ptr<SessionInclusionRules> inclusion_rules =
+  std::optional<SessionInclusionRules> inclusion_rules =
       SessionInclusionRules::CreateFromProto(proto.session_inclusion_rules());
   if (!inclusion_rules) {
     return nullptr;
@@ -219,12 +228,19 @@ std::unique_ptr<Session> Session::CreateFromProto(const proto::Session& proto) {
     return nullptr;
   }
 
-  std::unique_ptr<Session> result(new Session(
+  std::vector<std::string> allowed_refresh_initiators;
+  allowed_refresh_initiators.reserve(proto.allowed_refresh_initiators_size());
+  for (const std::string& initiator : proto.allowed_refresh_initiators()) {
+    if (!IsValidHostPattern(initiator)) {
+      return nullptr;
+    }
+    allowed_refresh_initiators.emplace_back(initiator);
+  }
+
+  return base::WrapUnique(new Session(
       Id(proto.id()), std::move(refresh), std::move(*inclusion_rules),
       std::move(cravings), proto.should_defer_when_expired(), creation_date,
-      expiry_date));
-
-  return result;
+      expiry_date, std::move(allowed_refresh_initiators)));
 }
 
 proto::Session Session::ToProto() const {
@@ -239,32 +255,50 @@ proto::Session Session::ToProto() const {
 
   *session_proto.mutable_session_inclusion_rules() = inclusion_rules_.ToProto();
 
-  for (auto& craving : cookie_cravings_) {
+  for (const auto& craving : cookie_cravings_) {
     session_proto.mutable_cookie_cravings()->Add(craving.ToProto());
+  }
+
+  for (const std::string& initiator : allowed_refresh_initiators_) {
+    *session_proto.add_allowed_refresh_initiators() = initiator;
   }
 
   return session_proto;
 }
 
-bool Session::ShouldDeferRequest(
-    URLRequest* request,
-    const net::FirstPartySetMetadata& first_party_set_metadata) const {
-  if (backoff_.ShouldRejectRequest()) {
-    return false;
+SessionDisplay Session::ToDisplay() const {
+  std::vector<CookieCravingDisplay> display_cravings =
+      base::ToVector(cookie_cravings_,
+                     [](const auto& craving) { return craving.ToDisplay(); });
+  return SessionDisplay(SessionKey(SchemefulSite(origin()), id_), refresh_url_,
+                        inclusion_rules_.ToDisplay(),
+                        std::move(display_cravings), expiry_date_,
+                        cached_challenge_, allowed_refresh_initiators_);
+}
+
+bool Session::IsInScope(DbscRequest& request) {
+  SchemefulSite session_site = SchemefulSite(this->origin());
+  SessionKey session_key{session_site, id()};
+  if (SchemefulSite(request.url()) == session_site) {
+    MaybeIncreaseSessionUsage(session_key, request,
+                              SessionUsage::kSiteMatchNotInScope);
   }
 
-  if (!IncludesUrl(request->url())) {
+  if (!IncludesUrl(request.url())) {
     // Request is not in scope for this session.
     return false;
   }
 
-  request->net_log().AddEvent(
+  MaybeIncreaseSessionUsage(session_key, request,
+                            SessionUsage::kInScopeRefreshNotYetNeeded);
+
+  request.net_log().AddEvent(
       net::NetLogEventType::DBSC_REQUEST, [&](NetLogCaptureMode capture_mode) {
-        base::Value::Dict dict;
+        base::DictValue dict;
         dict.Set("refresh_url", refresh_url_.spec());
         dict.Set("scope", inclusion_rules_.DebugString());
 
-        base::Value::List credentials;
+        base::ListValue credentials;
         for (const CookieCraving& craving : cookie_cravings_) {
           credentials.Append(craving.DebugString());
         }
@@ -278,26 +312,48 @@ bool Session::ShouldDeferRequest(
         return dict;
       });
 
-  // TODO(crbug.com/353766029): Refactor this.
+  if (!AllowedToInitiateRefresh(request.initiator())) {
+    MaybeIncreaseSessionUsage(session_key, request,
+                              SessionUsage::kInScopeRefreshNotAllowed);
+    request.net_log().AddEvent(
+        net::NetLogEventType::CHECK_DBSC_REFRESH_REQUIRED,
+        [&](NetLogCaptureMode capture_mode) {
+          base::DictValue dict;
+          dict.Set("refresh_required_reason",
+                   "refresh_not_allowed_for_initiator");
+          return dict;
+        });
+    return false;
+  }
+
+  return true;
+}
+
+base::TimeDelta Session::MinimumBoundCookieLifetime(
+    DbscRequest& request,
+    const FirstPartySetMetadata& first_party_set_metadata,
+    const SessionKey& session_key) {
+  // TODO(crbug.com/438783631): Refactor this.
   // The below is all copied from AddCookieHeaderAndStart. We should refactor
   // it.
-  CookieStore* cookie_store = request->context()->cookie_store();
-  bool force_ignore_site_for_cookies = request->force_ignore_site_for_cookies();
+  CookieStore* cookie_store = request.context()->cookie_store();
+  bool force_ignore_site_for_cookies = request.force_ignore_site_for_cookies();
   if (cookie_store->cookie_access_delegate() &&
       cookie_store->cookie_access_delegate()->ShouldIgnoreSameSiteRestrictions(
-          request->url(), request->site_for_cookies())) {
+          request.url(), request.site_for_cookies())) {
     force_ignore_site_for_cookies = true;
   }
 
   bool is_main_frame_navigation =
       IsolationInfo::RequestType::kMainFrame ==
-          request->isolation_info().request_type() ||
-      request->force_main_frame_for_same_site_cookies();
+          request.isolation_info().request_type() ||
+      request.force_main_frame_for_same_site_cookies();
   CookieOptions::SameSiteCookieContext same_site_context =
       net::cookie_util::ComputeSameSiteContextForRequest(
-          request->method(), request->url_chain(), request->site_for_cookies(),
-          request->initiator(), is_main_frame_navigation,
-          force_ignore_site_for_cookies);
+          request.method(), request.url_chain(), request.site_for_cookies(),
+          request.initiator(), is_main_frame_navigation,
+          force_ignore_site_for_cookies,
+          request.ignore_unsafe_method_for_same_site_lax());
 
   CookieOptions options;
   options.set_same_site_cookie_context(same_site_context);
@@ -312,6 +368,8 @@ bool Session::ShouldDeferRequest(
 
   // The main logic. This checks every CookieCraving against every (real)
   // CanonicalCookie.
+  base::Time current_timestamp = base::Time::Now();
+  base::TimeDelta minimum_remaining_lifetime = base::TimeDelta::Max();
   for (const CookieCraving& cookie_craving : cookie_cravings_) {
     if (!cookie_craving.ShouldIncludeForRequest(
             request, first_party_set_metadata, options, params)) {
@@ -320,7 +378,7 @@ bool Session::ShouldDeferRequest(
 
     bool satisfied = false;
     for (const CookieWithAccessResult& request_cookie :
-         request->maybe_sent_cookies()) {
+         request.maybe_sent_cookies()) {
       // Note that any request_cookie that satisfies the craving is fine, even
       // if it does not ultimately get included when sending the request. We
       // only need to ensure the cookie is present in the store.
@@ -333,19 +391,22 @@ bool Session::ShouldDeferRequest(
       // request is insecure, then the CookieCraving will be excluded, but the
       // CanonicalCookie will be included. DBSC only applies to secure context
       // but there might be similar cases.
-      //
-      // TODO: think about edge cases here...
       if (cookie_craving.IsSatisfiedBy(request_cookie.cookie)) {
         satisfied = true;
+        if (!request_cookie.cookie.ExpiryDate().is_null()) {
+          minimum_remaining_lifetime =
+              std::min(minimum_remaining_lifetime,
+                       request_cookie.cookie.ExpiryDate() - current_timestamp);
+        }
         break;
       }
     }
 
     if (!satisfied) {
-      request->net_log().AddEvent(
+      request.net_log().AddEvent(
           net::NetLogEventType::CHECK_DBSC_REFRESH_REQUIRED,
           [&](NetLogCaptureMode capture_mode) {
-            base::Value::Dict dict;
+            base::DictValue dict;
             dict.Set("refresh_required_reason", "missing_cookie");
 
             if (NetLogCaptureIncludesSensitive(capture_mode)) {
@@ -356,20 +417,25 @@ bool Session::ShouldDeferRequest(
           });
 
       // There's an unsatisfied craving. Defer the request.
-      return true;
+      MaybeIncreaseSessionUsage(session_key, request, SessionUsage::kDeferred);
+      return base::TimeDelta();
     }
   }
 
-  request->net_log().AddEvent(net::NetLogEventType::CHECK_DBSC_REFRESH_REQUIRED,
-                              [&](NetLogCaptureMode capture_mode) {
-                                base::Value::Dict dict;
-                                dict.Set("refresh_required_reason",
-                                         "refresh_not_required");
-                                return dict;
-                              });
+  last_proactive_refresh_opportunity_ = current_timestamp;
+  last_proactive_refresh_opportunity_minimum_cookie_lifetime_ =
+      minimum_remaining_lifetime;
+
+  request.net_log().AddEvent(net::NetLogEventType::CHECK_DBSC_REFRESH_REQUIRED,
+                             [&](NetLogCaptureMode capture_mode) {
+                               base::DictValue dict;
+                               dict.Set("refresh_required_reason",
+                                        "refresh_not_required");
+                               return dict;
+                             });
 
   // All cookiecravings satisfied.
-  return false;
+  return minimum_remaining_lifetime;
 }
 
 bool Session::IsEqualForTesting(const Session& other) const {
@@ -387,7 +453,8 @@ bool Session::IsEqualForTesting(const Session& other) const {
          creation_date_ == other.creation_date_ &&
          expiry_date_ == other.expiry_date_ &&
          key_id_or_error_ == other.key_id_or_error_ &&
-         cached_challenge_ == other.cached_challenge_;
+         cached_challenge_ == other.cached_challenge_ &&
+         allowed_refresh_initiators_ == other.allowed_refresh_initiators_;
 }
 
 void Session::RecordAccess() {
@@ -395,11 +462,34 @@ void Session::RecordAccess() {
 }
 
 bool Session::IncludesUrl(const GURL& url) const {
-  return inclusion_rules_.EvaluateRequestUrl(url) ==
-         SessionInclusionRules::kInclude;
+  return inclusion_rules_.EvaluateRequestUrl(url) == InclusionResult::kInclude;
 }
 
-void Session::InformOfRefreshResult(SessionError::ErrorType error_type) {
+bool Session::AllowedToInitiateRefresh(
+    const std::optional<url::Origin>& initiator) const {
+  // The initiator is missing only for browser-initiated requests.
+  if (!initiator.has_value()) {
+    return true;
+  }
+
+  if (inclusion_rules_.AllowsRefreshForInitiator(initiator.value())) {
+    return true;
+  }
+
+  for (const std::string& initiator_pattern : allowed_refresh_initiators_) {
+    if (MatchesHostPattern(initiator_pattern, initiator->host())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Session::ShouldBackoff() const {
+  return backoff_.ShouldRejectRequest();
+}
+
+void Session::InformOfRefreshResult(bool was_proactive,
+                                    SessionError::ErrorType error_type) {
   using enum SessionError::ErrorType;
 
   switch (error_type) {
@@ -412,7 +502,16 @@ void Session::InformOfRefreshResult(SessionError::ErrorType error_type) {
     case kServerRequestedTermination:
     case kInvalidConfigJson:
     case kInvalidSessionId:
-    case kInvalidCredentials:
+    case kInvalidCredentialsConfig:
+    case kInvalidCredentialsType:
+    case kInvalidCredentialsEmptyName:
+    case kInvalidCredentialsCookie:
+    case kInvalidCredentialsCookieCreationTime:
+    case kInvalidCredentialsCookieName:
+    case kInvalidCredentialsCookieParsing:
+    case kInvalidCredentialsCookieUnpermittedAttribute:
+    case kInvalidCredentialsCookieInvalidDomain:
+    case kInvalidCredentialsCookiePrefix:
     case kInvalidChallenge:
     case kTooManyChallenges:
     case kInvalidFetcherUrl:
@@ -420,17 +519,128 @@ void Session::InformOfRefreshResult(SessionError::ErrorType error_type) {
     case kPersistentHttpError:
     case kScopeOriginSameSiteMismatch:
     case kRefreshUrlSameSiteMismatch:
+    case kInvalidScopeOrigin:
+    case kScopeOriginContainsPath:
+    case kMismatchedSessionId:
+    case kRefreshInitiatorNotString:
+    case kRefreshInitiatorInvalidHostPattern:
+    case kInvalidScopeRulePath:
+    case kInvalidScopeRuleHostPattern:
+    case kScopeRuleOriginScopedHostPatternMismatch:
+    case kScopeRuleSiteScopedHostPatternMismatch:
+    case kInvalidScopeSpecification:
+    case kMissingScopeSpecificationType:
+    case kEmptyScopeSpecificationDomain:
+    case kEmptyScopeSpecificationPath:
+    case kInvalidScopeSpecificationType:
+    case kMissingScope:
+    case kNoCredentials:
+    case kInvalidScopeIncludeSite:
+    case kMissingScopeIncludeSite:
+    case kFederatedKeyThumbprintMismatch:
+    case kInvalidFederatedSessionUrl:
+    case kInvalidFederatedSessionProviderSessionMissing:
+    case kInvalidFederatedSessionWrongProviderOrigin:
+    case kInvalidFederatedKey:
+    case kSessionDeletedDuringRefresh:
 
     // We do not want to back off on many network connection errors
     // (e.g. internet disconnected), so we do not hit our maximum
     // backoff whenever the machine goes offline while the browser is
-    // running.
+    // running. Proxy errors (407) count as net errors.
     case kNetError:
+    case kProxyError:
+      break;
+    // There is no need to increment backoff because the signing quota
+    // prevents a network request.
+    case kSigningQuotaExceeded:
       break;
     case kTransientHttpError:
+    case kBoundCookieSetForbidden:
       backoff_.InformOfRequest(/*succeeded=*/false);
       break;
+    // Registration-only errors
+    case kSubdomainRegistrationWellKnownUnavailable:
+    case kSubdomainRegistrationUnauthorized:
+    case kSubdomainRegistrationWellKnownMalformed:
+    case kFederatedNotAuthorizedByProvider:
+    case kFederatedNotAuthorizedByRelyingParty:
+    case kSessionProviderWellKnownUnavailable:
+    case kSessionProviderWellKnownMalformed:
+    case kSessionProviderWellKnownHasProviderOrigin:
+    case kRelyingPartyWellKnownUnavailable:
+    case kRelyingPartyWellKnownMalformed:
+    case kRelyingPartyWellKnownHasRelyingOrigins:
+    case kTooManyRelyingOriginLabels:
+    case kEmptySessionConfig:
+    case kRegistrationAttemptedChallenge:
+    case kInvalidFederatedSessionProviderFailedToRestoreKey:
+    case kFailedToUnwrapKey:
+      NOTREACHED();
   }
+
+  if (error_type == kSuccess) {
+    attempted_proactive_refresh_since_last_success_ = false;
+  }
+
+  if (was_proactive && error_type != kSuccess) {
+    attempted_proactive_refresh_since_last_success_ = true;
+  }
+}
+
+bool Session::CanSetBoundCookie(
+    DbscRequest& request,
+    const FirstPartySetMetadata& first_party_set_metadata) const {
+  // TODO(crbug.com/438783631): Refactor this.
+  // The below is all copied from
+  // UrlRequestHttpJob::SaveCookiesAndNotifyHeadersComplete. We should refactor
+  // it.
+  CookieStore* cookie_store = request.context()->cookie_store();
+  if ((request.load_flags() & LOAD_DO_NOT_SAVE_COOKIES) || !cookie_store) {
+    return false;
+  }
+
+  bool force_ignore_site_for_cookies = request.force_ignore_site_for_cookies();
+  if (cookie_store->cookie_access_delegate() &&
+      cookie_store->cookie_access_delegate()->ShouldIgnoreSameSiteRestrictions(
+          request.url(), request.site_for_cookies())) {
+    force_ignore_site_for_cookies = true;
+  }
+  bool is_main_frame_navigation =
+      IsolationInfo::RequestType::kMainFrame ==
+          request.isolation_info().request_type() ||
+      request.force_main_frame_for_same_site_cookies();
+  CookieOptions::SameSiteCookieContext same_site_context =
+      cookie_util::ComputeSameSiteContextForResponse(
+          request.url_chain(), request.site_for_cookies(), request.initiator(),
+          is_main_frame_navigation, force_ignore_site_for_cookies);
+
+  CookieOptions options;
+  options.set_return_excluded_cookies();
+  options.set_include_httponly();
+  options.set_same_site_cookie_context(same_site_context);
+
+  for (const CookieCraving& cookie_craving : cookie_cravings_) {
+    if (cookie_craving.CanSetBoundCookie(request, first_party_set_metadata,
+                                         &options)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+std::optional<base::Time> Session::TakeLastProactiveRefreshOpportunity() {
+  std::optional<base::Time> time = last_proactive_refresh_opportunity_;
+  last_proactive_refresh_opportunity_.reset();
+  return time;
+}
+std::optional<base::TimeDelta>
+Session::TakeLastProactiveRefreshOpportunityMinimumCookieLifetime() {
+  std::optional<base::TimeDelta> time_delta =
+      last_proactive_refresh_opportunity_minimum_cookie_lifetime_;
+  last_proactive_refresh_opportunity_minimum_cookie_lifetime_.reset();
+  return time_delta;
 }
 
 }  // namespace net::device_bound_sessions

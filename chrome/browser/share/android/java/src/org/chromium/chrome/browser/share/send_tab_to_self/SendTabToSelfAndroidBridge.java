@@ -4,17 +4,16 @@
 
 package org.chromium.chrome.browser.share.send_tab_to_self;
 
-import androidx.annotation.Nullable;
-
 import org.jni_zero.JNINamespace;
 import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.content_public.browser.WebContents;
 
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Bridge to interface with send_tab_to_self_android_bridge which interacts with the corresponding
@@ -22,6 +21,7 @@ import java.util.Optional;
  * bridge is created and destroyed within the same method call.
  */
 @JNINamespace("send_tab_to_self")
+@NullMarked
 public class SendTabToSelfAndroidBridge {
     // TODO(crbug.com/40618597): Add logic back in to track whether model is loaded.
     // private boolean mIsNativeSendTabToSelfModelLoaded;
@@ -32,14 +32,44 @@ public class SendTabToSelfAndroidBridge {
      * @param profile Profile of the user to add entry for.
      * @param url URL to be shared
      * @param title Title of the page
+     * @param targetDeviceSyncCacheGuid The GUID of the target device
+     * @param pageContext The page context to be shared, or null if none.
      * @return If the persistent entry in the bridge was created.
      */
     public static boolean addEntry(
-            Profile profile, String url, String title, String targetDeviceSyncCacheGuid) {
+            Profile profile,
+            String url,
+            String title,
+            String targetDeviceSyncCacheGuid,
+            @Nullable PageContext pageContext) {
         // TODO(crbug.com/40618597): Add this assertion back in once the code to load is in
         // place. assert mIsNativeSendTabToSelfModelLoaded;
         return SendTabToSelfAndroidBridgeJni.get()
-                .addEntry(profile, url, title, targetDeviceSyncCacheGuid);
+                .addEntry(profile, url, title, targetDeviceSyncCacheGuid, pageContext);
+    }
+
+    /**
+     * Updates the given PageContext with the scroll position.
+     *
+     * @param pageContext The PageContext to update.
+     * @param selector The scroll-to-text selector.
+     * @return The updated PageContext.
+     */
+    public static @Nullable PageContext addScrollPositionToPageContext(
+            @Nullable PageContext pageContext, String selector) {
+        return SendTabToSelfAndroidBridgeJni.get()
+                .addScrollPositionToPageContext(pageContext, selector);
+    }
+
+    /**
+     * Extracts PageContext from the given WebContents.
+     *
+     * @param webContents WebContents to extract PageContext from.
+     * @return The extracted PageContext, or null if it couldn't be extracted.
+     */
+    public static @Nullable PageContext createPageContext(@Nullable WebContents webContents) {
+        if (webContents == null) return null;
+        return SendTabToSelfAndroidBridgeJni.get().createPageContext(webContents);
     }
 
     /**
@@ -80,12 +110,9 @@ public class SendTabToSelfAndroidBridge {
         SendTabToSelfAndroidBridgeJni.get().updateActiveWebContents(webContents);
     }
 
-    public static Optional</*@EntryPointDisplayReason*/ Integer> getEntryPointDisplayReason(
+    public static @Nullable @EntryPointDisplayReason Integer getEntryPointDisplayReason(
             Profile profile, String url) {
-        @Nullable
-        Integer reason =
-                SendTabToSelfAndroidBridgeJni.get().getEntryPointDisplayReason(profile, url);
-        return reason == null ? Optional.empty() : Optional.of(reason.intValue());
+        return SendTabToSelfAndroidBridgeJni.get().getEntryPointDisplayReason(profile, url);
     }
 
     @NativeMethods
@@ -94,7 +121,15 @@ public class SendTabToSelfAndroidBridge {
                 @JniType("Profile*") Profile profile,
                 String url,
                 String title,
-                String targetDeviceSyncCacheGuid);
+                String targetDeviceSyncCacheGuid,
+                @JniType("PageContext") @Nullable PageContext pageContext);
+
+        @JniType("PageContext")
+        @Nullable PageContext addScrollPositionToPageContext(
+                @JniType("PageContext") @Nullable PageContext pageContext, String selector);
+
+        @JniType("PageContext")
+        @Nullable PageContext createPageContext(@Nullable WebContents webContents);
 
         void deleteEntry(@JniType("Profile*") Profile profile, String guid);
 
@@ -105,7 +140,7 @@ public class SendTabToSelfAndroidBridge {
 
         void updateActiveWebContents(WebContents webContents);
 
-        @Nullable
-        Integer getEntryPointDisplayReason(@JniType("Profile*") Profile profile, String url);
+        @Nullable Integer getEntryPointDisplayReason(
+                @JniType("Profile*") Profile profile, String url);
     }
 }

@@ -41,6 +41,7 @@ include_rules = [
   "+components/user_education/views",
   "+components/variations",
   "+components/vector_icons",
+  "+components/webapps/isolated_web_apps",
   "+components/version_info",
   "+components/viz/common",
   "+components/viz/host",
@@ -50,6 +51,11 @@ include_rules = [
   "+extensions/common/constants.h",
   "+google_apis/gaia/gaia_auth_util.h",
   "+google_apis/gaia/gaia_id.h",
+  "+gpu/command_buffer/client/client_shared_image.h",
+  "+gpu/command_buffer/client/shared_image_interface.h",
+  "+gpu/command_buffer/common/shared_image_usage.h",
+  "+gpu/command_buffer/common/mailbox.h",
+  "+gpu/command_buffer/common/sync_token.h",
   "+gpu/config",
   "+media",
   "+mojo/public",
@@ -91,14 +97,15 @@ include_rules = [
   "+chromeos/ash/components/editor_menu",
   "+chromeos/ash/components/emoji",
   "+chromeos/ash/components/feature_usage",
+  "+chromeos/ash/components/geolocation",
   "+chromeos/ash/components/human_presence",
+  "+chromeos/ash/components/install_attributes",
   "+chromeos/ash/components/local_search_service",
   "+chromeos/ash/components/login/auth",
   "+chromeos/ash/components/mojo_service_manager",
   "+chromeos/ash/components/multidevice",
   "+chromeos/ash/components/osauth",
   "+chromeos/ash/components/peripheral_notification",
-  "+chromeos/ash/components/phonehub",
   "+chromeos/ash/components/proximity_auth",
   "+chromeos/ash/components/string_matching",
   "+chromeos/ash/components/system",
@@ -125,13 +132,11 @@ include_rules = [
   # //ash can use resources from the internal ash resources repo.
   "+chromeos/ash/resources/internal",
   # //ash can use the public interfaces of various services.
-  "+chromeos/ash/services/assistant/public/cpp" ,
+  "+chromeos/ash/services/assistant/public/cpp",
   "+chromeos/ash/services/assistant/test_support",
   "+chromeos/ash/services/bluetooth_config",
   "+chromeos/ash/services/coral/public",
   "+chromeos/ash/services/hotspot_config",
-  "+chromeos/ash/services/federated/public",
-  "+chromeos/ash/services/libassistant/public",
   "+chromeos/ash/services/nearby/public",
   "+chromeos/ash/services/multidevice_setup/public",
   "+chromeos/ash/services/secure_channel/public",
@@ -142,6 +147,11 @@ include_rules = [
   "+chromeos/strings",
   "+chromeos/ui",
   "+chromeos/utils",
+
+  # ash/ should not depend on chromeos/ash/experiences, because ash is
+  # expected to provide basic UI functions to implement OS specific features
+  # (in chromeos/ash/experiences).
+  "-chromeos/ash/experiences",
 
   # ui/base/idle depends on SessionManagerClient so disallow it.
   "-ui/base/idle",

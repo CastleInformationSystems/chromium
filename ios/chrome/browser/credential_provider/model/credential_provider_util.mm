@@ -7,6 +7,7 @@
 #import <CommonCrypto/CommonDigest.h>
 
 #import "base/apple/foundation_util.h"
+#import "base/strings/string_number_conversions.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/task/thread_pool.h"
@@ -135,7 +136,7 @@ void ContinueFetchingFavicon(base::WeakPtr<FaviconLoader> weak_favicon_loader,
   // Fallback to Google server for synced user only.
   favicon_loader->FaviconForPageUrl(
       site_url, kDesiredMediumFaviconSizePt, kMinFaviconSizePt,
-      fallback_to_google_server, ^(FaviconAttributes* attributes) {
+      fallback_to_google_server, ^(FaviconAttributes* attributes, bool cached) {
         SaveFaviconToSharedAppContainer(attributes, filename);
       });
 }

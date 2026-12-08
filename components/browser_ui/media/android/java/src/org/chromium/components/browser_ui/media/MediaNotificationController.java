@@ -4,6 +4,7 @@
 
 package org.chromium.components.browser_ui.media;
 
+import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.app.PendingIntent;
@@ -23,7 +24,6 @@ import android.util.SparseArray;
 
 import androidx.annotation.VisibleForTesting;
 import androidx.core.app.NotificationCompat;
-import androidx.core.app.NotificationManagerCompat;
 
 import org.chromium.base.CollectionUtil;
 import org.chromium.base.ContextUtils;
@@ -101,7 +101,7 @@ public class MediaNotificationController {
 
     @VisibleForTesting public Delegate mDelegate;
 
-    private SparseArray<MediaButtonInfo> mActionToButtonInfo;
+    private final SparseArray<MediaButtonInfo> mActionToButtonInfo;
 
     @VisibleForTesting public @Nullable NotificationWrapperBuilder mNotificationBuilder;
 
@@ -397,7 +397,7 @@ public class MediaNotificationController {
 
     @VisibleForTesting
     public PendingIntentProvider createPendingIntent(String action) {
-        Intent intent = mDelegate.createServiceIntent().setAction(action);
+        Intent intent = assumeNonNull(mDelegate.createServiceIntent()).setAction(action);
         return PendingIntentProvider.getService(
                 getContext(),
                 0,
@@ -412,16 +412,16 @@ public class MediaNotificationController {
      */
     private static final class MediaButtonInfo {
         /** The resource ID of this media button icon. */
-        public int iconResId;
+        public final int iconResId;
 
         /** The resource ID of this media button description. */
-        public int descriptionResId;
+        public final int descriptionResId;
 
         /** The intent string to be fired when this media button is clicked. */
-        public String intentString;
+        public final String intentString;
 
         /** The ID to identify the notification button. */
-        public int buttonId;
+        public final int buttonId;
 
         public MediaButtonInfo(
                 int buttonResId, int descriptionResId, String intentString, int buttonId) {
@@ -435,7 +435,7 @@ public class MediaNotificationController {
     /** An interface for separating embedder-specific logic. */
     public interface Delegate {
         /** Returns an intent that will start a Service which listens to notification actions. */
-        Intent createServiceIntent();
+        @Nullable Intent createServiceIntent();
 
         /** Returns the name of the embedding app. */
         String getAppName();
@@ -532,7 +532,7 @@ public class MediaNotificationController {
         mService = null;
     }
 
-    public boolean processIntent(Service service, Intent intent) {
+    public boolean processIntent(Service service, @Nullable Intent intent) {
         if (intent == null || mMediaNotificationInfo == null) return false;
 
         if (intent.getAction() == null) {
@@ -585,7 +585,22 @@ public class MediaNotificationController {
         // is no longer available. It's unclear if it is a Support Library issue
         // or something that isn't properly cleaned up but given that the
         // crashes are rare and the fix is simple, null check was enough.
-        if (mMediaNotificationInfo == null || mMediaNotificationInfo.isPaused) return;
+        if (mMediaNotificationInfo == null) return;
+
+        if (mMediaNotificationInfo.isPaused) {
+            // If already paused, receiving a PAUSE command from the MediaSession indicates
+            // the external controller is out of sync (e.g. it believes the audio stream is active).
+            // We interpret this redundant PAUSE as a user intent to resume playback.
+            //
+            // We specifically check for ACTION_SOURCE_MEDIA_SESSION to avoid side effects from
+            // other pause sources, such as unplugging headphones (ACTION_SOURCE_HEADSET_UNPLUG),
+            // which should never trigger playback.
+            if (actionSource == MediaNotificationListener.ACTION_SOURCE_MEDIA_SESSION) {
+                onPlay(actionSource);
+            }
+            return;
+        }
+
         mMediaNotificationInfo.listener.onPause(actionSource);
     }
 
@@ -640,7 +655,7 @@ public class MediaNotificationController {
             // catch the exception, and `mService` will remain null for us to try again later.
             try {
                 ForegroundServiceUtils.getInstance()
-                        .startForegroundService(mDelegate.createServiceIntent());
+                        .startForegroundService(assertNonNull(mDelegate.createServiceIntent()));
             } catch (RuntimeException e) {
             }
         } else {
@@ -666,7 +681,7 @@ public class MediaNotificationController {
         mThrottler.clearPendingNotifications();
         if (mMediaNotificationInfo == null) return;
 
-        NotificationManagerCompat.from(getContext()).cancel(mMediaNotificationInfo.id);
+        BaseNotificationManagerProxyFactory.create().cancel(mMediaNotificationInfo.id);
 
         if (mMediaSession != null) {
             mMediaSession.setCallback(null);

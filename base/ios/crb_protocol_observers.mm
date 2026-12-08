@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/notreached.h"
 
 @interface CRBProtocolObservers () {
@@ -107,7 +106,7 @@ id Iterator::GetNext() {
   DCHECK(observer);
   DCHECK([observer conformsToProtocol:self.protocol]);
 
-  if (base::Contains(_observers, observer)) {
+  if (std::ranges::contains(_observers, observer)) {
     return;
   }
 
@@ -127,13 +126,24 @@ id Iterator::GetNext() {
 }
 
 - (BOOL)empty {
-  int count = 0;
   for (id observer : _observers) {
     if (observer != nil) {
-      ++count;
+      return NO;
     }
   }
-  return count == 0;
+  return YES;
+}
+
+- (void)executeOnObservers:(ExecutionWithObserverBlock)callback {
+  DCHECK(callback);
+  if (_observers.empty()) {
+    return;
+  }
+  Iterator it(self);
+  id observer;
+  while ((observer = it.GetNext()) != nil) {
+    callback(observer);
+  }
 }
 
 #pragma mark - NSObject
@@ -181,24 +191,11 @@ id Iterator::GetNext() {
   }
 }
 
-- (void)executeOnObservers:(ExecutionWithObserverBlock)callback {
-  DCHECK(callback);
-  if (_observers.empty()) {
-    return;
-  }
-  Iterator it(self);
-  id observer;
-  while ((observer = it.GetNext()) != nil) {
-    callback(observer);
-  }
-}
-
 #pragma mark - Private
 
 - (void)compact {
   DCHECK(!_invocationDepth);
-  _observers.erase(std::remove(_observers.begin(), _observers.end(), nil),
-                   _observers.end());
+  std::erase(_observers, nil);
 }
 
 @end

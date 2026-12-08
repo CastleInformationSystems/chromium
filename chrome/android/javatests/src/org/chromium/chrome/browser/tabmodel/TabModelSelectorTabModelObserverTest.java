@@ -4,10 +4,11 @@
 
 package org.chromium.chrome.browser.tabmodel;
 
+import static org.junit.Assert.assertTrue;
+
 import androidx.test.annotation.UiThreadTest;
 import androidx.test.filters.SmallTest;
 
-import org.junit.Assert;
 import org.junit.Before;
 import org.junit.ClassRule;
 import org.junit.Test;
@@ -70,8 +71,8 @@ public class TabModelSelectorTabModelObserverTest {
                     public void requestToShowTab(Tab tab, int type) {}
 
                     @Override
-                    public boolean isSessionRestoreInProgress() {
-                        return false;
+                    public boolean isTabModelRestored() {
+                        return true;
                     }
 
                     @Override
@@ -91,11 +92,10 @@ public class TabModelSelectorTabModelObserverTest {
                         registrationCompleteCallback.notifyCalled();
                     }
                 };
-        TabUngrouperFactory factory =
-                (isIncognitoBranded, tabGroupModelFilterSupplier) ->
-                        new PassthroughTabUngrouper(tabGroupModelFilterSupplier);
         mSelector.initialize(
-                sTestRule.getNormalTabModel(), sTestRule.getIncognitoTabModel(), factory);
+                TabModelHolderFactory.createTabModelHolderForTesting(sTestRule.getNormalTabModel()),
+                TabModelHolderFactory.createIncognitoTabModelHolderForTesting(
+                        sTestRule.getIncognitoTabModel()));
         registrationCompleteCallback.waitForCallback(0);
         assertAllModelsHaveObserver(mSelector, observer);
     }
@@ -104,8 +104,8 @@ public class TabModelSelectorTabModelObserverTest {
             TabModelSelector selector, TabModelObserver observer) {
         List<TabModel> models = selector.getModels();
         for (int i = 0; i < models.size(); i++) {
-            Assert.assertTrue(models.get(i) instanceof TabModelSelectorTestTabModel);
-            Assert.assertTrue(
+            assertTrue(models.get(i) instanceof TabModelSelectorTestTabModel);
+            assertTrue(
                     ((TabModelSelectorTestTabModel) models.get(i))
                             .getObservers()
                             .contains(observer));

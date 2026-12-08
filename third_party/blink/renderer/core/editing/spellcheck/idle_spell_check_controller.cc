@@ -8,7 +8,9 @@
 
 #include "base/check_deref.h"
 #include "base/debug/crash_logging.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/time/time.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_idle_request_options.h"
 #include "third_party/blink/renderer/core/editing/commands/undo_stack.h"
@@ -67,7 +69,7 @@ IdleSpellCheckController::~IdleSpellCheckController() = default;
 
 void IdleSpellCheckController::Trace(Visitor* visitor) const {
   visitor->Trace(cold_mode_requester_);
-  visitor->Trace(spell_check_requeseter_);
+  visitor->Trace(spell_check_requester_);
   ExecutionContextLifecycleObserver::Trace(visitor);
 }
 
@@ -78,7 +80,7 @@ IdleSpellCheckController::IdleSpellCheckController(
       idle_callback_handle_(kInvalidHandle),
       cold_mode_requester_(
           MakeGarbageCollected<ColdModeSpellCheckRequester>(window)),
-      spell_check_requeseter_(requester) {}
+      spell_check_requester_(requester) {}
 
 LocalDOMWindow& IdleSpellCheckController::GetWindow() const {
   DCHECK(GetExecutionContext());
@@ -110,7 +112,7 @@ void IdleSpellCheckController::Deactivate() {
     cold_mode_timer_.Cancel();
   cold_mode_requester_->Deactivate();
   DisposeIdleCallback();
-  spell_check_requeseter_->Deactivate();
+  spell_check_requester_->Deactivate();
 }
 
 void IdleSpellCheckController::RespondToChangedSelection() {
@@ -118,6 +120,21 @@ void IdleSpellCheckController::RespondToChangedSelection() {
     Deactivate();
     return;
   }
+
+  // We can skip this pass if the selection isn't the result of a user gesture.
+  // For more see:
+  // https://explainers-by-googlers.github.io/user-dictionary-leaks/
+  const Element* focused_element = GetDocument().FocusedElement();
+  if (focused_element && !focused_element->WasLastFocusFromUserGesture() &&
+      !base::FeatureList::IsEnabled(
+          features::kUnrestrictSpellingAndGrammarForTesting)) {
+    Deactivate();
+    base::UmaHistogramBoolean(
+        "WebCore.Editing.SpellCheckUserActionLimitation.Hot.Selection", true);
+    return;
+  }
+  base::UmaHistogramBoolean(
+      "WebCore.Editing.SpellCheckUserActionLimitation.Hot.Selection", false);
 
   if (IsInInvocation())
     return;
@@ -132,6 +149,22 @@ void IdleSpellCheckController::RespondToChangedContents() {
     return;
   }
 
+  // We can skip this pass if the page isn't being interacted with.
+  // This isn't the ideal signal, as it has a 5 second timeout, but it's
+  // enough to prevent a user focused field from being taken advantage of.
+  // For more see:
+  // https://explainers-by-googlers.github.io/user-dictionary-leaks/
+  if (!LocalFrame::HasTransientUserActivation(GetWindow().GetFrame()) &&
+      !base::FeatureList::IsEnabled(
+          features::kUnrestrictSpellingAndGrammarForTesting)) {
+    Deactivate();
+    base::UmaHistogramBoolean(
+        "WebCore.Editing.SpellCheckUserActionLimitation.Hot.Contents", true);
+    return;
+  }
+  base::UmaHistogramBoolean(
+      "WebCore.Editing.SpellCheckUserActionLimitation.Hot.Contents", false);
+
   if (IsInInvocation())
     return;
 
@@ -144,6 +177,19 @@ void IdleSpellCheckController::RespondToChangedEnablement() {
     Deactivate();
     return;
   }
+
+  // We can skip this pass as it must be the result of a script.
+  // For more see:
+  // https://explainers-by-googlers.github.io/user-dictionary-leaks/
+  if (!base::FeatureList::IsEnabled(
+          features::kUnrestrictSpellingAndGrammarForTesting)) {
+    Deactivate();
+    base::UmaHistogramBoolean(
+        "WebCore.Editing.SpellCheckUserActionLimitation.Hot.Enablement", true);
+    return;
+  }
+  base::UmaHistogramBoolean(
+      "WebCore.Editing.SpellCheckUserActionLimitation.Hot.Enablement", false);
 
   if (IsInInvocation())
     return;
@@ -188,8 +234,8 @@ void IdleSpellCheckController::SetNeedsColdModeInvocation() {
                                  : kColdModeTimerInterval;
   cold_mode_timer_ = PostDelayedCancellableTask(
       *GetWindow().GetTaskRunner(TaskType::kInternalDefault), FROM_HERE,
-      WTF::BindOnce(&IdleSpellCheckController::ColdModeTimerFired,
-                    WrapPersistent(this)),
+      BindOnce(&IdleSpellCheckController::ColdModeTimerFired,
+               WrapPersistent(this)),
       interval);
   state_ = State::kColdModeTimerStarted;
 }
@@ -233,7 +279,7 @@ void IdleSpellCheckController::HotModeInvocation(IdleDeadline* deadline) {
   // TODO(xiaochengh): Figure out if this has any performance impact.
   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
 
-  HotModeSpellCheckRequester requester(*spell_check_requeseter_);
+  HotModeSpellCheckRequester requester(*spell_check_requester_);
 
   if (NeedsHotModeCheckingUnderCurrentSelection()) {
     requester.CheckSpellingAt(
@@ -271,6 +317,22 @@ void IdleSpellCheckController::Invoke(IdleDeadline* deadline) {
     return;
   }
 
+  // If focus node has canonical position null then spellcheck should not
+  // be executed.
+  if (RuntimeEnabledFeatures::
+          CheckForCanonicalPositionInIdleSpellCheckEnabled()) {
+    Position selection_focus =
+        GetWindow().GetFrame()->Selection().GetSelectionInDOMTree().Focus();
+    if (selection_focus) {
+      GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+      if (CanonicalPositionOf(EphemeralRange(selection_focus).StartPosition())
+              .IsNull()) {
+        Deactivate();
+        return;
+      }
+    }
+  }
+
   if (state_ == State::kHotModeRequested) {
     state_ = State::kInHotModeInvocation;
     HotModeInvocation(deadline);
@@ -303,9 +365,8 @@ void IdleSpellCheckController::ForceInvocationForTesting() {
     return;
 
   bool cross_origin_isolated_capability =
-      GetExecutionContext()
-          ? GetExecutionContext()->CrossOriginIsolatedCapability()
-          : false;
+      GetExecutionContext() &&
+      GetExecutionContext()->CrossOriginIsolatedCapability();
 
   auto* deadline = MakeGarbageCollected<IdleDeadline>(
       base::TimeTicks::Now() + kIdleSpellcheckTestTimeout,
@@ -328,6 +389,7 @@ void IdleSpellCheckController::ForceInvocationForTesting() {
       Invoke(deadline);
       break;
     case State::kInactive:
+      break;
     case State::kInHotModeInvocation:
     case State::kInColdModeInvocation:
       NOTREACHED();

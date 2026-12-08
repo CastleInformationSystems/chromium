@@ -41,8 +41,8 @@ namespace blink {
 namespace {
 
 std::optional<DOMArrayBuffer*> WebAuthnBase64UrlDecode(const String& in) {
-  VectorOf<char> out;
-  if (!Base64UnpaddedURLDecode(in, out)) {
+  VectorOf<uint8_t> out;
+  if (!Base64UnpaddedUrlDecode(in, out)) {
     return std::nullopt;
   }
   return DOMArrayBuffer::Create(base::as_byte_span(out));
@@ -240,17 +240,10 @@ AuthenticationExtensionsClientInputsFromJSON(
 
 }  // namespace
 
-WTF::String WebAuthnBase64UrlEncode(DOMArrayPiece buffer) {
-  // WTF::Base64URLEncode always pads, so we strip trailing '='.
-  String encoded = WTF::Base64URLEncode(buffer.ByteSpan());
-  unsigned padding_start = encoded.length();
-  for (; padding_start > 0; --padding_start) {
-    if (encoded[padding_start - 1] != '=') {
-      break;
-    }
-  }
-  encoded.Truncate(padding_start);
-  return encoded;
+String WebAuthnBase64UrlEncode(DOMArrayPiece buffer) {
+  // Tell Base64URLEncode to not include padding (trailing '=').
+  return Base64UrlEncode(buffer.ByteSpan(),
+                         Base64UrlEncodePolicy::kOmitPadding);
 }
 
 AuthenticationExtensionsClientOutputsJSON*

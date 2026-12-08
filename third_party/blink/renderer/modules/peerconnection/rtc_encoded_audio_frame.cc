@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "base/time/time.h"
+#include "base/types/expected.h"
 #include "base/unguessable_token.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_encoded_audio_frame_metadata.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_encoded_audio_frame_options.h"
@@ -34,8 +35,6 @@ struct SetMetadataValidationOutcome {
 SetMetadataValidationOutcome IsAllowedSetMetadataChange(
     const RTCEncodedAudioFrameMetadata* current_metadata,
     const RTCEncodedAudioFrameMetadata* new_metadata) {
-  // Only changing the RTP Timestamp is supported.
-
   if (new_metadata->hasSynchronizationSource() !=
           current_metadata->hasSynchronizationSource() ||
       (new_metadata->hasSynchronizationSource() &&
@@ -50,26 +49,13 @@ SetMetadataValidationOutcome IsAllowedSetMetadataChange(
            new_metadata->contributingSources())) {
     return SetMetadataValidationOutcome{false, "Bad contributingSources"};
   }
-  if (new_metadata->hasPayloadType() != current_metadata->hasPayloadType() ||
-      (new_metadata->hasPayloadType() &&
-       current_metadata->payloadType() != new_metadata->payloadType())) {
-    return SetMetadataValidationOutcome{false, "Bad payloadType"};
-  }
   if (new_metadata->hasSequenceNumber() !=
           current_metadata->hasSequenceNumber() ||
       (new_metadata->hasSequenceNumber() &&
        current_metadata->sequenceNumber() != new_metadata->sequenceNumber())) {
     return SetMetadataValidationOutcome{false, "Bad sequenceNumber"};
   }
-  if (RuntimeEnabledFeatures::RTCEncodedAudioFrameAbsCaptureTimeEnabled()) {
-    if (new_metadata->hasAbsCaptureTime() !=
-            current_metadata->hasAbsCaptureTime() ||
-        (new_metadata->hasAbsCaptureTime() &&
-         current_metadata->absCaptureTime() !=
-             new_metadata->absCaptureTime())) {
-      return SetMetadataValidationOutcome{false, "Bad absoluteCaptureTime"};
-    }
-  }
+  // TODO(https://crbug.com/420408159): Make rtpTimestamp optional.
   if (!new_metadata->hasRtpTimestamp()) {
     return SetMetadataValidationOutcome{false, "Bad rtpTimestamp"};
   }
@@ -78,6 +64,13 @@ SetMetadataValidationOutcome IsAllowedSetMetadataChange(
         (new_metadata->hasReceiveTime() &&
          current_metadata->receiveTime() != new_metadata->receiveTime())) {
       return SetMetadataValidationOutcome{false, "Bad receiveTime"};
+    }
+    if (new_metadata->hasSenderCaptureTimeOffset() !=
+            current_metadata->hasSenderCaptureTimeOffset() ||
+        (new_metadata->hasSenderCaptureTimeOffset() &&
+         current_metadata->senderCaptureTimeOffset() !=
+             new_metadata->senderCaptureTimeOffset())) {
+      return SetMetadataValidationOutcome{false, "Bad senderCaptureTimeOffset"};
     }
   }
   return SetMetadataValidationOutcome{true, String()};
@@ -114,7 +107,7 @@ RTCEncodedAudioFrame* RTCEncodedAudioFrame::Create(
     if (!set_metadata.has_value()) {
       exception_state.ThrowDOMException(
           DOMExceptionCode::kInvalidModificationError,
-          "Cannot create a new AudioFrame: " + set_metadata.error());
+          StrCat({"Cannot create a new AudioFrame: ", set_metadata.error()}));
       return nullptr;
     }
   }
@@ -171,31 +164,29 @@ RTCEncodedAudioFrameMetadata* RTCEncodedAudioFrame::getMetadata(
   if (delegate_->SequenceNumber()) {
     metadata->setSequenceNumber(*delegate_->SequenceNumber());
   }
-  if (RuntimeEnabledFeatures::RTCEncodedAudioFrameAbsCaptureTimeEnabled()) {
-    if (delegate_->AbsCaptureTime()) {
-      metadata->setAbsCaptureTime(*delegate_->AbsCaptureTime());
-    }
-  }
   metadata->setRtpTimestamp(delegate_->RtpTimestamp());
   if (delegate_->MimeType()) {
-    metadata->setMimeType(WTF::String::FromUTF8(*delegate_->MimeType()));
+    metadata->setMimeType(String::FromUTF8(*delegate_->MimeType()));
   }
   if (RuntimeEnabledFeatures::RTCEncodedFrameTimestampsEnabled()) {
     if (std::optional<base::TimeTicks> receive_time =
             delegate_->ReceiveTime()) {
       metadata->setReceiveTime(
-          CalculateRTCEncodedFrameTimestamp(execution_context, *receive_time));
+          RTCTimeStampFromTimeTicks(execution_context, *receive_time));
     }
-    if (std::optional<base::TimeTicks> capture_time =
+    if (std::optional<CaptureTimeInfo> capture_time_info =
             delegate_->CaptureTime()) {
-      metadata->setCaptureTime(
-          CalculateRTCEncodedFrameTimestamp(execution_context, *capture_time));
+      metadata->setCaptureTime(RTCEncodedFrameTimestampFromCaptureTimeInfo(
+          execution_context, *capture_time_info));
     }
     if (std::optional<base::TimeDelta> sender_capture_time_offset =
             delegate_->SenderCaptureTimeOffset()) {
-      metadata->setSenderCaptureTimeOffset(CalculateRTCEncodedFrameTimestamp(
-          execution_context, base::TimeTicks() + *sender_capture_time_offset));
+      metadata->setSenderCaptureTimeOffset(CalculateRTCEncodedFrameTimeDelta(
+          execution_context, *sender_capture_time_offset));
     }
+  }
+  if (std::optional<double> audio_level_dbov = delegate_->AudioLevel()) {
+    metadata->setAudioLevel(*audio_level_dbov);
   }
   return metadata;
 }
@@ -207,11 +198,11 @@ base::expected<void, String> RTCEncodedAudioFrame::SetMetadata(
       IsAllowedSetMetadataChange(getMetadata(execution_context), metadata);
   if (!validation.allowed) {
     return base::unexpected(
-        "Invalid modification of RTCEncodedAudioFrameMetadata. " +
-        validation.error_msg);
+        StrCat({"Invalid modification of RTCEncodedAudioFrameMetadata. ",
+                validation.error_msg}));
   }
 
-  return delegate_->SetRtpTimestamp(metadata->rtpTimestamp());
+  return delegate_->SetWebRtcFrameMetadata(execution_context, metadata);
 }
 
 void RTCEncodedAudioFrame::setMetadata(ExecutionContext* execution_context,
@@ -222,7 +213,7 @@ void RTCEncodedAudioFrame::setMetadata(ExecutionContext* execution_context,
   if (!set_metadata.has_value()) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kInvalidModificationError,
-        "Cannot setMetadata: " + set_metadata.error());
+        StrCat({"Cannot setMetadata: ", set_metadata.error()}));
   }
 }
 

@@ -62,7 +62,8 @@ bool StructTraits<blink::mojom::RendererPreferencesDataView,
   if (!data.ReadWebrtcIpHandlingUrls(&out->webrtc_ip_handling_urls)) {
     return false;
   }
-
+  out->webrtc_post_quantum_key_agreement =
+      data.webrtc_post_quantum_key_agreement();
   out->webrtc_udp_min_port = data.webrtc_udp_min_port();
   out->webrtc_udp_max_port = data.webrtc_udp_max_port();
 
@@ -116,6 +117,9 @@ bool StructTraits<blink::mojom::RendererPreferencesDataView,
   out->selection_clipboard_buffer_available =
       data.selection_clipboard_buffer_available();
 #endif
+#if BUILDFLAG(IS_LINUX)
+  out->middle_click_paste_allowed = data.middle_click_paste_allowed();
+#endif
   out->plugin_fullscreen_allowed = data.plugin_fullscreen_allowed();
   out->caret_browsing_enabled = data.caret_browsing_enabled();
 
@@ -127,6 +131,8 @@ bool StructTraits<blink::mojom::RendererPreferencesDataView,
           &out->explicitly_allowed_network_ports)) {
     return false;
   }
+
+  out->view_source_line_wrap_enabled = data.view_source_line_wrap_enabled();
 
   return true;
 }

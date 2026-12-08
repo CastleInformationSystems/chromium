@@ -27,6 +27,7 @@ typedef NS_ENUM(NSInteger, SettingsItemType) {
   SettingsItemTypeSigninPromo,
   SettingsItemTypeAccount,
   SettingsItemTypeGoogleServices,
+  SettingsItemTypeJatterAi,
   SettingsItemTypeHeader,
   SettingsItemTypeSearchEngine,
   SettingsItemTypeManagedDefaultSearchEngine,
@@ -40,18 +41,21 @@ typedef NS_ENUM(NSInteger, SettingsItemType) {
   SettingsItemTypeLanguageSettings,
   SettingsItemTypeContentSettings,
   SettingsItemTypeDownloadsSettings,
+  SettingsItemTypeSafariDataImport,
   SettingsItemTypeBandwidth,
   SettingsItemTypeAboutChrome,
   SettingsItemTypeMemoryDebugging,
   SettingsItemTypeViewSource,
   SettingsItemTypeTableCellCatalog,
+  SettingsItemTypeButtonCatalog,
   SettingsItemTypeArticlesForYou,
   SettingsItemTypeManagedArticlesForYou,
   SettingsItemTypeSafetyCheck,
   SettingsItemTypeDefaultBrowser,
   SettingsItemTypeSigninDisabled,
   SettingsItemTypeTabs,
-  SettingsItemTypeESBPromo
+  SettingsItemTypeESBPromo,
+  SettingsItemTypeBWGSettings,
 };
 
 // The accessibility identifier of the settings TableView.
@@ -112,8 +116,14 @@ extern NSString* const kSettingsLanguagesCellId;
 // The accessibility identifier of the Content Settings cell.
 extern NSString* const kSettingsContentSettingsCellId;
 
+// The accessibility identifier of the BWG Settings cell.
+extern NSString* const kSettingsBWGSettingsCellId;
+
 // The accessibility identifier of the Downloads Settings cell.
 extern NSString* const kSettingsDownloadsSettingsCellId;
+
+// The accessibility identifier of the Safari import Settings cell.
+extern NSString* const kSettingsSafariDataImportSettingsCellId;
 
 // The accessibility identifier of the Bandwidth cell.
 extern NSString* const kSettingsBandwidthCellId;
@@ -139,8 +149,14 @@ extern NSString* const kSettingsBlockPopupsCellId;
 // The accessibility identifier of the Show Link Preview cell.
 extern NSString* const kSettingsShowLinkPreviewCellId;
 
+// The accessibility identifier of the Show Reading Mode Available cell.
+extern NSString* const kSettingsShowReadingModeAvailableCellId;
+
 // The accessibility identifier of the Detect Addresses cell.
 extern NSString* const kSettingsDetectAddressesCellId;
+
+// The accessibility identifier of the Mini map native cell.
+extern NSString* const kSettingsMimiMapNativeCellId;
 
 // The accessibility identifier of the Default Apps cell.
 extern NSString* const kSettingsDefaultAppsCellId;
@@ -162,6 +178,9 @@ extern NSString* const kSettingsDefaultSiteModeCellId;
 
 // The accessibility identifier of the Web Inspector cell.
 extern NSString* const kSettingsWebInspectorCellId;
+
+// The accessibility identifier of the Reader Mode cell.
+extern NSString* const kSettingsReaderModeCellId;
 
 // The accessibility identifier of the Safety Check cell.
 extern NSString* const kSettingsSafetyCheckCellId;
@@ -191,8 +210,9 @@ extern NSString* const kSettingsTabsCellId;
 // The accessibility identifier of the move inactive tabs settings cell.
 extern NSString* const kSettingsMoveInactiveTabsCellId;
 
-// The accessibility identifier of the Privacy Guide settings cell.
-extern NSString* const kSettingsPrivacyGuideCellId;
+// The accessibility identifier of the Automatically open tab groups from other
+// devices settings cell.
+extern NSString* const kSettingsAutomaticallyOpenTabGroupsCellId;
 
 // The accessibility identifier of the Detect Units cell.
 extern NSString* const kSettingsDetectUnitsCellId;

@@ -4,9 +4,11 @@
 
 #include "third_party/blink/renderer/modules/ml/webnn/ml_graph.h"
 
+#include "base/task/single_thread_task_runner.h"
 #include "base/types/expected_macros.h"
 #include "services/webnn/public/mojom/webnn_graph.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_ml_device_type.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer_view.h"
 #include "third_party/blink/renderer/modules/ml/ml_context.h"
@@ -25,19 +27,14 @@ namespace {
 
 #define THROW_AND_RETURN_IF_ERROR(func, msg)                      \
   RETURN_IF_ERROR(func, [&exception_state](const String& error) { \
-    exception_state.ThrowTypeError(msg + error);                  \
+    exception_state.ThrowTypeError(StrCat({msg, error}));         \
     return;                                                       \
   });
 
 template <typename T>
 void AppendVectorOfNumbers(const std::vector<T>& vector,
                            StringBuilder& builder) {
-  String delimiter = "";
-  for (const T& value : vector) {
-    builder.Append(delimiter);
-    builder.AppendNumber(value);
-    delimiter = ", ";
-  }
+  builder.AppendRange(vector, ", ");
 }
 
 base::expected<void, String> ValidateNamedMLTensors(
@@ -58,12 +55,12 @@ base::expected<void, String> ValidateNamedMLTensors(
     }
     const auto& info = expected_named_descriptors.at(name);
     if (tensor->DataType() != info->data_type()) {
-      return base::unexpected(String::Format(
+      return base::unexpected(UNSAFE_TODO(String::Format(
           "The data type \"%s\""
           ", of the MLTensor with name \"%s\" "
           "doesn't match the expected data type (%s).",
           tensor->dataType().AsCStr(), name.Utf8().c_str(),
-          V8MLOperandDataType(ToBlinkDataType(info->data_type())).AsCStr()));
+          V8MLOperandDataType(ToBlinkDataType(info->data_type())).AsCStr())));
     }
     if (tensor->Shape() != info->shape()) {
       StringBuilder message;
@@ -118,17 +115,19 @@ MLGraph::MLGraph(ExecutionContext* execution_context,
                      pending_graph_remote,
                  NamedOperandDescriptors input_constraints,
                  NamedOperandDescriptors output_constraints,
+                 Vector<V8MLDeviceType> devices,
                  base::PassKey<MLGraphBuilder> /*pass_key*/)
     : input_constraints_(std::move(input_constraints)),
       output_constraints_(std::move(output_constraints)),
       ml_context_(context),
-      remote_graph_(execution_context) {
+      remote_graph_(execution_context),
+      devices_(std::move(devices)) {
   // Bind the end point of `WebNNGraph` mojo interface in the blink side.
   remote_graph_.Bind(
       std::move(pending_graph_remote),
       execution_context->GetTaskRunner(TaskType::kMachineLearning));
   remote_graph_.set_disconnect_handler(
-      WTF::BindOnce(&MLGraph::OnConnectionError, WrapWeakPersistent(this)));
+      BindOnce(&MLGraph::OnConnectionError, WrapWeakPersistent(this)));
 }
 
 MLGraph::~MLGraph() = default;
@@ -143,6 +142,10 @@ void MLGraph::destroy() {
   if (remote_graph_.is_bound()) {
     OnConnectionError();
   }
+}
+
+Vector<V8MLDeviceType> MLGraph::devices() const {
+  return devices_;
 }
 
 const MLGraph::NamedOperandDescriptors& MLGraph::GetInputConstraints() const {
@@ -186,6 +189,17 @@ void MLGraph::Dispatch(webnn::ScopedTrace scoped_trace,
       return;
     }
 
+    if (input_tensor->Usage().Has(webnn::MLTensorUsageFlags::kGraphConstant)) {
+      exception_state.ThrowTypeError("Invalid input tensor usage");
+      return;
+    }
+
+    if (input_tensor->is_exported_to_webgpu()) {
+      exception_state.ThrowTypeError(
+          "Input tensor has been exported to WebGPU");
+      return;
+    }
+
     mojo_inputs.insert(name, input_tensor->handle());
   }
 
@@ -194,6 +208,17 @@ void MLGraph::Dispatch(webnn::ScopedTrace scoped_trace,
     if (!output_tensor->IsValid()) {
       exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                         "Invalid output tensor state");
+      return;
+    }
+
+    if (output_tensor->Usage().Has(webnn::MLTensorUsageFlags::kGraphConstant)) {
+      exception_state.ThrowTypeError("Invalid output tensor usage");
+      return;
+    }
+
+    if (output_tensor->is_exported_to_webgpu()) {
+      exception_state.ThrowTypeError(
+          "Output tensor has been exported to WebGPU");
       return;
     }
 

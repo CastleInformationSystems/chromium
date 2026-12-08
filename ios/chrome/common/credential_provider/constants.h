@@ -18,6 +18,10 @@ NSString* AppGroupUserDefaultsCredentialProviderManagedUserID();
 // Key for the app group user defaults containing the current user ID.
 NSString* AppGroupUserDefaultsCredentialProviderUserID();
 
+// Key for the app group user defaults containing whether multiple profiles are
+// currently in use.
+NSString* AppGroupUserDefaultsCredentialProviderMultiProfileSetting();
+
 // Key for the app group user defaults containing the current user email.
 NSString* AppGroupUserDefaultsCredentialProviderUserEmail();
 
@@ -52,9 +56,18 @@ NSString* AppGroupUserDefaulsCredentialProviderAutomaticPasskeyUpgradeEnabled();
 // currently enabled.
 NSString* AppGroupUserDefaulsCredentialProviderPasskeyPRFEnabled();
 
-// Key for the app group user defaults containing whether the passkeys M2
-// feature is currently enabled.
-NSString* AppGroupUserDefaultsCredentialProviderPasskeysM2Enabled();
+// Key for the app group user defaults containing whether passkey Large Blob
+// support is currently enabled.
+NSString* AppGroupUserDefaulsCredentialProviderPasskeyLargeBlobEnabled();
+
+// Key for the app group user defaults containing whether signal API is
+// currently enabled.
+NSString* AppGroupUserDefaulsCredentialProviderSignalAPIEnabled();
+
+// Key for the app group user defaults containing whether the button order in
+// the confirmation alerts should be swapped.
+NSString*
+AppGroupUserDefaulsCredentialProviderConfirmationButtonSwapOrderEnabled();
 
 // Key for the app group user defaults indicating if the credentials have been
 // synced with iOS via AuthenticationServices.

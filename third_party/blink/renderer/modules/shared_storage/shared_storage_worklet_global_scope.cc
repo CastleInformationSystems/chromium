@@ -11,6 +11,7 @@
 
 #include "base/check.h"
 #include "base/check_op.h"
+#include "base/containers/span.h"
 #include "base/functional/callback.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/timer/elapsed_timer.h"
@@ -27,12 +28,14 @@
 #include "third_party/blink/public/mojom/interest_group/interest_group_types.mojom-blink.h"
 #include "third_party/blink/public/mojom/private_aggregation/private_aggregation_host.mojom-blink.h"
 #include "third_party/blink/public/mojom/shared_storage/shared_storage_worklet_service.mojom-blink.h"
+#include "third_party/blink/public/mojom/tokens/tokens.mojom-blink.h"
 #include "third_party/blink/public/platform/cross_variant_mojo_util.h"
 #include "third_party/blink/public/platform/web_url_response.h"
 #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
 #include "third_party/blink/renderer/bindings/core/v8/native_value_traits_impl.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_function.h"
 #include "third_party/blink/renderer/bindings/core/v8/serialization/unpacked_serialized_script_value.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_microtasks_scope.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_no_argument_constructor.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
 #include "third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.h"
@@ -43,6 +46,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_run_function_for_shared_storage_select_url_operation.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_storage_interest_group.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_union_auctionad_longlong.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_view_or_click_counts.h"
 #include "third_party/blink/renderer/core/context_features/context_feature_settings.h"
 #include "third_party/blink/renderer/core/script/classic_script.h"
 #include "third_party/blink/renderer/core/workers/global_scope_creation_params.h"
@@ -54,8 +58,10 @@
 #include "third_party/blink/renderer/modules/shared_storage/shared_storage_worklet_navigator.h"
 #include "third_party/blink/renderer/modules/shared_storage/shared_storage_worklet_thread.h"
 #include "third_party/blink/renderer/platform/bindings/callback_method_retriever.h"
+#include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/loader/fetch/script_cached_metadata_handler.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/code_cache_fetcher.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/text/base64.h"
 #include "v8/include/v8-context.h"
@@ -160,6 +166,16 @@ HeapVector<Member<AuctionAd>> ConvertMojomAdsToIDLAds(
   return ads;
 }
 
+void ConvertMojomViewOrClickCountsToIDL(
+    const mojom::blink::ViewOrClickCounts& in,
+    ViewOrClickCounts* out) {
+  out->setPastHour(in.past_hour);
+  out->setPastDay(in.past_day);
+  out->setPastWeek(in.past_week);
+  out->setPast30Days(in.past_30_days);
+  out->setPast90Days(in.past_90_days);
+}
+
 std::optional<ScriptValue> Deserialize(
     v8::Isolate* isolate,
     ExecutionContext* execution_context,
@@ -198,10 +214,15 @@ String ExceptionToString(ScriptState* script_state,
 
 struct UnresolvedSelectURLRequest final
     : public GarbageCollected<UnresolvedSelectURLRequest> {
-  UnresolvedSelectURLRequest(size_t urls_size,
-                             blink::mojom::blink::SharedStorageWorkletService::
-                                 RunURLSelectionOperationCallback callback)
-      : urls_size(urls_size), callback(std::move(callback)) {}
+  UnresolvedSelectURLRequest(
+      size_t urls_size,
+      blink::mojom::blink::SharedStorageWorkletService::
+          RunURLSelectionOperationCallback callback,
+      base::OnceCallback<void(PrivateAggregation::TerminationStatus)>
+          operation_completion_cb)
+      : urls_size(urls_size),
+        callback(std::move(callback)),
+        operation_completion_cb(std::move(operation_completion_cb)) {}
   ~UnresolvedSelectURLRequest() = default;
 
   void Trace(Visitor* visitor) const {}
@@ -209,20 +230,27 @@ struct UnresolvedSelectURLRequest final
   size_t urls_size;
   blink::mojom::blink::SharedStorageWorkletService::
       RunURLSelectionOperationCallback callback;
+  base::OnceCallback<void(PrivateAggregation::TerminationStatus)>
+      operation_completion_cb;
 };
 
 struct UnresolvedRunRequest final
     : public GarbageCollected<UnresolvedRunRequest> {
   explicit UnresolvedRunRequest(
       blink::mojom::blink::SharedStorageWorkletService::RunOperationCallback
-          callback)
-      : callback(std::move(callback)) {}
+          callback,
+      base::OnceCallback<void(PrivateAggregation::TerminationStatus)>
+          operation_completion_cb)
+      : callback(std::move(callback)),
+        operation_completion_cb(std::move(operation_completion_cb)) {}
   ~UnresolvedRunRequest() = default;
 
   void Trace(Visitor* visitor) const {}
 
   blink::mojom::blink::SharedStorageWorkletService::RunOperationCallback
       callback;
+  base::OnceCallback<void(PrivateAggregation::TerminationStatus)>
+      operation_completion_cb;
 };
 
 class SelectURLResolutionSuccessCallback final
@@ -261,6 +289,8 @@ class SelectURLResolutionSuccessCallback final
                  /*error_message=*/g_empty_string, result_index);
       }
     }
+    std::move(request_->operation_completion_cb)
+        .Run(PrivateAggregation::TerminationStatus::kNoUncaughtError);
   }
 
  private:
@@ -285,6 +315,8 @@ class SelectURLResolutionFailureCallback final
     std::move(request_->callback)
         .Run(/*success=*/false, ExceptionToString(script_state, v8_value),
              /*index=*/0);
+    std::move(request_->operation_completion_cb)
+        .Run(PrivateAggregation::TerminationStatus::kUncaughtError);
   }
 
  private:
@@ -306,6 +338,8 @@ class RunResolutionSuccessCallback final
     std::move(request_->callback)
         .Run(/*success=*/true,
              /*error_message=*/g_empty_string);
+    std::move(request_->operation_completion_cb)
+        .Run(PrivateAggregation::TerminationStatus::kNoUncaughtError);
   }
 
  private:
@@ -328,6 +362,8 @@ class RunResolutionFailureCallback final
     v8::Local<v8::Value> v8_value = value.V8Value();
     std::move(request_->callback)
         .Run(/*success=*/false, ExceptionToString(script_state, v8_value));
+    std::move(request_->operation_completion_cb)
+        .Run(PrivateAggregation::TerminationStatus::kUncaughtError);
   }
 
  private:
@@ -433,12 +469,14 @@ void SharedStorageWorkletGlobalScope::Initialize(
         mojom::blink::SharedStorageWorkletServiceClient> client,
     mojom::blink::SharedStorageWorkletPermissionsPolicyStatePtr
         permissions_policy_state,
-    const String& embedder_context) {
+    const String& embedder_context,
+    InitializeCallback callback) {
   client_.Bind(std::move(client),
                GetTaskRunner(blink::TaskType::kMiscPlatformAPI));
 
   permissions_policy_state_ = std::move(permissions_policy_state);
   embedder_context_ = embedder_context;
+  std::move(callback).Run(token_);
 }
 
 void SharedStorageWorkletGlobalScope::AddModule(
@@ -452,9 +490,9 @@ void SharedStorageWorkletGlobalScope::AddModule(
 
   module_script_downloader_ = std::make_unique<ModuleScriptDownloader>(
       url_loader_factory.get(), GURL(script_source_url),
-      WTF::BindOnce(&SharedStorageWorkletGlobalScope::OnModuleScriptDownloaded,
-                    WrapWeakPersistent(this), script_source_url,
-                    std::move(callback)));
+      blink::BindOnce(
+          &SharedStorageWorkletGlobalScope::OnModuleScriptDownloaded,
+          WrapWeakPersistent(this), script_source_url, std::move(callback)));
 
   // Create a ResourceRequest and populate only the fields needed by
   // `CodeCacheFetcher`.
@@ -468,12 +506,13 @@ void SharedStorageWorkletGlobalScope::AddModule(
   resource_request->destination =
       network::mojom::RequestDestination::kSharedStorageWorklet;
 
-  CHECK(GetCodeCacheHost());
-  code_cache_fetcher_ = CodeCacheFetcher::TryCreateAndStart(
-      *resource_request, GetCodeCacheHost(),
-      GetTaskRunner(blink::TaskType::kMiscPlatformAPI),
-      WTF::BindOnce(&SharedStorageWorkletGlobalScope::DidReceiveCachedCode,
-                    WrapWeakPersistent(this)));
+  if (auto* code_cache_host = GetCodeCacheHost(); code_cache_host) {
+    code_cache_fetcher_ = CodeCacheFetcher::TryCreateAndStart(
+        *resource_request, code_cache_host,
+        GetTaskRunner(blink::TaskType::kMiscPlatformAPI),
+        BindOnce(&SharedStorageWorkletGlobalScope::DidReceiveCachedCode,
+                 WrapWeakPersistent(this)));
+  }
 }
 
 void SharedStorageWorkletGlobalScope::RunURLSelectionOperation(
@@ -492,10 +531,8 @@ void SharedStorageWorkletGlobalScope::RunURLSelectionOperation(
     return;
   }
 
-  base::OnceClosure operation_completion_cb =
-      StartOperation(std::move(pa_operation_details));
-  RunURLSelectionOperationCallback combined_operation_completion_cb =
-      std::move(callback).Then(std::move(operation_completion_cb));
+  base::OnceCallback<void(PrivateAggregation::TerminationStatus)>
+      operation_completion_cb = StartOperation(std::move(pa_operation_details));
 
   DCHECK(operation_definition);
 
@@ -520,9 +557,11 @@ void SharedStorageWorkletGlobalScope::RunURLSelectionOperation(
   std::optional<ScriptValue> data_param =
       Deserialize(isolate, /*execution_context=*/this, serialized_data);
   if (!data_param) {
-    std::move(combined_operation_completion_cb)
-        .Run(/*success=*/false, kSharedStorageCannotDeserializeDataErrorMessage,
-             /*index=*/0);
+    std::move(callback).Run(/*success=*/false,
+                            kSharedStorageCannotDeserializeDataErrorMessage,
+                            /*index=*/0);
+    std::move(operation_completion_cb)
+        .Run(PrivateAggregation::TerminationStatus::kNoUncaughtError);
     return;
   }
 
@@ -535,21 +574,25 @@ void SharedStorageWorkletGlobalScope::RunURLSelectionOperation(
 
   if (try_catch.HasCaught()) {
     v8::Local<v8::Value> exception = try_catch.Exception();
-    std::move(combined_operation_completion_cb)
-        .Run(/*success=*/false, ExceptionToString(script_state, exception),
-             /*index=*/0);
+    std::move(callback).Run(/*success=*/false,
+                            ExceptionToString(script_state, exception),
+                            /*index=*/0);
+    std::move(operation_completion_cb)
+        .Run(PrivateAggregation::TerminationStatus::kUncaughtError);
     return;
   }
 
   if (result.IsNothing()) {
-    std::move(combined_operation_completion_cb)
-        .Run(/*success=*/false, kSharedStorageEmptyScriptResultErrorMessage,
-             /*index=*/0);
+    std::move(callback).Run(/*success=*/false,
+                            kSharedStorageEmptyScriptResultErrorMessage,
+                            /*index=*/0);
+    std::move(operation_completion_cb)
+        .Run(PrivateAggregation::TerminationStatus::kNoUncaughtError);
     return;
   }
 
   auto* unresolved_request = MakeGarbageCollected<UnresolvedSelectURLRequest>(
-      urls.size(), std::move(combined_operation_completion_cb));
+      urls.size(), std::move(callback), std::move(operation_completion_cb));
 
   ScriptPromise<IDLAny> promise = result.FromJust();
 
@@ -577,11 +620,8 @@ void SharedStorageWorkletGlobalScope::RunOperation(
     return;
   }
 
-  base::OnceClosure operation_completion_cb =
-      StartOperation(std::move(pa_operation_details));
-  mojom::blink::SharedStorageWorkletService::RunOperationCallback
-      combined_operation_completion_cb =
-          std::move(callback).Then(std::move(operation_completion_cb));
+  base::OnceCallback<void(PrivateAggregation::TerminationStatus)>
+      operation_completion_cb = StartOperation(std::move(pa_operation_details));
 
   DCHECK(operation_definition);
 
@@ -602,9 +642,10 @@ void SharedStorageWorkletGlobalScope::RunOperation(
   std::optional<ScriptValue> data_param =
       Deserialize(isolate, /*execution_context=*/this, serialized_data);
   if (!data_param) {
-    std::move(combined_operation_completion_cb)
-        .Run(/*success=*/false,
-             kSharedStorageCannotDeserializeDataErrorMessage);
+    std::move(callback).Run(/*success=*/false,
+                            kSharedStorageCannotDeserializeDataErrorMessage);
+    std::move(operation_completion_cb)
+        .Run(PrivateAggregation::TerminationStatus::kNoUncaughtError);
     return;
   }
 
@@ -616,19 +657,23 @@ void SharedStorageWorkletGlobalScope::RunOperation(
 
   if (try_catch.HasCaught()) {
     v8::Local<v8::Value> exception = try_catch.Exception();
-    std::move(combined_operation_completion_cb)
-        .Run(/*success=*/false, ExceptionToString(script_state, exception));
+    std::move(callback).Run(/*success=*/false,
+                            ExceptionToString(script_state, exception));
+    std::move(operation_completion_cb)
+        .Run(PrivateAggregation::TerminationStatus::kUncaughtError);
     return;
   }
 
   if (result.IsNothing()) {
-    std::move(combined_operation_completion_cb)
-        .Run(/*success=*/false, kSharedStorageEmptyScriptResultErrorMessage);
+    std::move(callback).Run(/*success=*/false,
+                            kSharedStorageEmptyScriptResultErrorMessage);
+    std::move(operation_completion_cb)
+        .Run(PrivateAggregation::TerminationStatus::kNoUncaughtError);
     return;
   }
 
   auto* unresolved_request = MakeGarbageCollected<UnresolvedRunRequest>(
-      std::move(combined_operation_completion_cb));
+      std::move(callback), std::move(operation_completion_cb));
 
   ScriptPromise<IDLAny> promise = result.FromJust();
 
@@ -711,7 +756,7 @@ SharedStorageWorkletGlobalScope::interestGroups(
   auto promise = resolver->Promise();
 
   GetSharedStorageWorkletServiceClient()->GetInterestGroups(
-      resolver->WrapCallbackInScriptScope(WTF::BindOnce(
+      resolver->WrapCallbackInScriptScope(blink::BindOnce(
           [](base::ElapsedTimer timer,
              ScriptPromiseResolver<IDLSequence<StorageInterestGroup>>* resolver,
              mojom::blink::GetInterestGroupsResultPtr result) {
@@ -876,20 +921,36 @@ SharedStorageWorkletGlobalScope::interestGroups(
                         ->trusted_bidding_signals_coordinator->ToString());
               }
 
-              if (mojom_group->interest_group
-                      ->view_and_click_counts_providers) {
-                Vector<String> view_and_click_counts_providers;
-                view_and_click_counts_providers.reserve(
-                    mojom_group->interest_group->view_and_click_counts_providers
-                        ->size());
-                for (const scoped_refptr<const blink::SecurityOrigin>& origin :
-                     *mojom_group->interest_group
-                          ->view_and_click_counts_providers) {
-                  view_and_click_counts_providers.emplace_back(
-                      origin->ToString());
+              if (RuntimeEnabledFeatures::FledgeClickinessEnabled()) {
+                if (mojom_group->interest_group
+                        ->view_and_click_counts_providers) {
+                  Vector<String> view_and_click_counts_providers;
+                  view_and_click_counts_providers.reserve(
+                      mojom_group->interest_group
+                          ->view_and_click_counts_providers->size());
+                  for (const scoped_refptr<const blink::SecurityOrigin>&
+                           origin : *mojom_group->interest_group
+                                         ->view_and_click_counts_providers) {
+                    view_and_click_counts_providers.emplace_back(
+                        origin->ToString());
+                  }
+                  group->setViewAndClickCountsProviders(
+                      std::move(view_and_click_counts_providers));
                 }
-                group->setViewAndClickCountsProviders(
-                    std::move(view_and_click_counts_providers));
+
+                auto* view_counts = ViewOrClickCounts::Create();
+                ConvertMojomViewOrClickCountsToIDL(
+                    *mojom_group->bidding_browser_signals->view_and_click_counts
+                         ->view_counts,
+                    view_counts);
+                group->setViewCounts(view_counts);
+
+                auto* click_counts = ViewOrClickCounts::Create();
+                ConvertMojomViewOrClickCountsToIDL(
+                    *mojom_group->bidding_browser_signals->view_and_click_counts
+                         ->click_counts,
+                    click_counts);
+                group->setClickCounts(click_counts);
               }
 
               if (mojom_group->interest_group->user_bidding_signals) {
@@ -963,7 +1024,7 @@ SharedStorageWorkletGlobalScope::interestGroups(
 
               if (mojom_group->interest_group->additional_bid_key) {
                 Vector<char> original_additional_bid_key;
-                WTF::Base64Encode(
+                Base64Encode(
                     base::span(
                         *mojom_group->interest_group->additional_bid_key),
                     original_additional_bid_key);
@@ -1014,8 +1075,8 @@ SharedStorageWorkletGlobalScope::interestGroups(
                         resolver->GetScriptState(),
                         String(gin::V8ToString(isolate, v8_metadata_string)));
 
-                    v8::MicrotasksScope microtasks(
-                        context, v8::MicrotasksScope::kDoNotRunMicrotasks);
+                    V8DoNotRunMicrotasksScope microtasks(
+                        resolver->GetScriptState());
 
                     std::ignore = ad_dict->Set(
                         context, V8AtomicString(isolate, "metadata"),
@@ -1083,26 +1144,27 @@ int64_t SharedStorageWorkletGlobalScope::GetCurrentOperationId() {
   ScriptState* script_state = ScriptController()->GetScriptState();
   DCHECK(script_state);
 
-  v8::Local<v8::Value> data =
-      script_state->GetIsolate()->GetContinuationPreservedEmbedderData();
+  v8::Local<v8::Data> data =
+      script_state->GetIsolate()->GetContinuationPreservedEmbedderDataV2();
   return data.As<v8::BigInt>()->Int64Value();
 }
 
 void SharedStorageWorkletGlobalScope::OnModuleScriptDownloaded(
     const KURL& script_source_url,
     mojom::blink::SharedStorageWorkletService::AddModuleCallback callback,
-    std::unique_ptr<std::string> response_body,
+    std::optional<std::string> response_body,
     std::string error_message,
     network::mojom::URLResponseHeadPtr response_head) {
   module_script_downloader_.reset();
 
   // If we haven't received the code cache data, defer handing the response.
   if (code_cache_fetcher_ && code_cache_fetcher_->IsWaiting()) {
-    handle_script_download_response_after_code_cache_response_ = WTF::BindOnce(
-        &SharedStorageWorkletGlobalScope::OnModuleScriptDownloaded,
-        WrapPersistent(this), script_source_url, std::move(callback),
-        std::move(response_body), std::move(error_message),
-        std::move(response_head));
+    handle_script_download_response_after_code_cache_response_ =
+        blink::BindOnce(
+            &SharedStorageWorkletGlobalScope::OnModuleScriptDownloaded,
+            WrapPersistent(this), script_source_url, std::move(callback),
+            std::move(response_body), std::move(error_message),
+            std::move(response_head));
     return;
   }
 
@@ -1118,11 +1180,11 @@ void SharedStorageWorkletGlobalScope::OnModuleScriptDownloaded(
   code_cache_fetcher_.reset();
 
   mojom::blink::SharedStorageWorkletService::AddModuleCallback
-      add_module_finished_callback = std::move(callback).Then(WTF::BindOnce(
-          &SharedStorageWorkletGlobalScope::RecordAddModuleFinished,
-          WrapPersistent(this)));
+      add_module_finished_callback = std::move(callback).Then(
+          BindOnce(&SharedStorageWorkletGlobalScope::RecordAddModuleFinished,
+                   WrapPersistent(this)));
 
-  if (!response_body) {
+  if (!response_body.has_value()) {
     std::move(add_module_finished_callback)
         .Run(false, String(error_message.c_str()));
     return;
@@ -1150,13 +1212,14 @@ void SharedStorageWorkletGlobalScope::OnModuleScriptDownloaded(
   // schemes.
   ScriptCachedMetadataHandler* cached_metadata_handler = nullptr;
 
-  if (script_source_url.ProtocolIsInHTTPFamily()) {
+  if (script_source_url.ProtocolIsInHttpFamily()) {
     std::unique_ptr<CachedMetadataSender> sender = CachedMetadataSender::Create(
         resource_response, mojom::blink::CodeCacheType::kJavascript,
         GetSecurityOrigin());
 
     cached_metadata_handler = MakeGarbageCollected<ScriptCachedMetadataHandler>(
-        WTF::TextEncoding(response_head->charset.c_str()), std::move(sender));
+        TextEncoding(StringView(base::as_byte_span(response_head->charset))),
+        std::move(sender));
 
     if (cached_metadata) {
       cached_metadata_handler->SetSerializedCachedMetadata(
@@ -1170,7 +1233,7 @@ void SharedStorageWorkletGlobalScope::OnModuleScriptDownloaded(
   ClassicScript* worker_script = ClassicScript::Create(
       String(*response_body),
       /*source_url=*/script_source_url,
-      /*base_url=*/KURL(), ScriptFetchOptions(),
+      /*base_url=*/NullUrl(), ScriptFetchOptions(),
       ScriptSourceLocationType::kUnknown, SanitizeScriptErrors::kSanitize,
       cached_metadata_handler);
 
@@ -1247,7 +1310,8 @@ bool SharedStorageWorkletGlobalScope::PerformCommonOperationChecks(
   return true;
 }
 
-base::OnceClosure SharedStorageWorkletGlobalScope::StartOperation(
+base::OnceCallback<void(PrivateAggregation::TerminationStatus)>
+SharedStorageWorkletGlobalScope::StartOperation(
     mojom::blink::PrivateAggregationOperationDetailsPtr pa_operation_details) {
   CHECK(add_module_finished_);
   CHECK_EQ(!!pa_operation_details,
@@ -1261,7 +1325,7 @@ base::OnceClosure SharedStorageWorkletGlobalScope::StartOperation(
   v8::Isolate* isolate = script_state->GetIsolate();
   v8::HandleScope handle_scope(isolate);
 
-  isolate->SetContinuationPreservedEmbedderData(
+  isolate->SetContinuationPreservedEmbedderDataV2(
       v8::BigInt::New(isolate, operation_id));
 
   if (ShouldDefinePrivateAggregationInSharedStorage()) {
@@ -1269,14 +1333,17 @@ base::OnceClosure SharedStorageWorkletGlobalScope::StartOperation(
         operation_id, std::move(pa_operation_details));
   }
 
-  return WTF::BindOnce(&SharedStorageWorkletGlobalScope::FinishOperation,
-                       WrapPersistent(this), operation_id);
+  return BindOnce(&SharedStorageWorkletGlobalScope::FinishOperation,
+                  WrapPersistent(this), operation_id);
 }
 
-void SharedStorageWorkletGlobalScope::FinishOperation(int64_t operation_id) {
+void SharedStorageWorkletGlobalScope::FinishOperation(
+    int64_t operation_id,
+    PrivateAggregation::TerminationStatus termination_status) {
   if (ShouldDefinePrivateAggregationInSharedStorage()) {
     CHECK(private_aggregation_);
-    private_aggregation_->OnOperationFinished(operation_id);
+
+    private_aggregation_->OnOperationFinished(operation_id, termination_status);
   }
 }
 

@@ -19,8 +19,8 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "content/browser/devtools/devtools_instrumentation.h"
-#include "content/browser/devtools/network_service_devtools_observer.h"
 #include "content/browser/interest_group/interest_group_features.h"
+#include "content/browser/interest_group/protected_audience_network_util.h"
 #include "content/browser/interest_group/subresource_url_authorizations.h"
 #include "content/browser/interest_group/subresource_url_builder.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
@@ -79,7 +79,6 @@ AuctionURLLoaderFactoryProxy::AuctionURLLoaderFactoryProxy(
     GetUrlLoaderFactoryCallback get_frame_url_loader_factory,
     GetUrlLoaderFactoryCallback get_trusted_url_loader_factory,
     PreconnectSocketCallback preconnect_socket_callback,
-    GetCookieDeprecationLabelCallback get_cookie_deprecation_label,
     GetDevtoolsAuctionIdsCallback get_devtools_auction_ids,
     bool force_reload,
     const url::Origin& top_frame_origin,
@@ -96,7 +95,6 @@ AuctionURLLoaderFactoryProxy::AuctionURLLoaderFactoryProxy(
       get_frame_url_loader_factory_(std::move(get_frame_url_loader_factory)),
       get_trusted_url_loader_factory_(
           std::move(get_trusted_url_loader_factory)),
-      get_cookie_deprecation_label_(std::move(get_cookie_deprecation_label)),
       get_devtools_auction_ids_(std::move(get_devtools_auction_ids)),
       top_frame_origin_(top_frame_origin),
       frame_origin_(frame_origin),
@@ -240,13 +238,6 @@ void AuctionURLLoaderFactoryProxy::CreateLoaderAndStart(
   }
 
   if (is_trusted_signals_request) {
-    std::optional<std::string> maybe_deprecation_label =
-        get_cookie_deprecation_label_.Run();
-    if (maybe_deprecation_label) {
-      new_request.headers.SetHeader("Sec-Cookie-Deprecation",
-                                    *maybe_deprecation_label);
-    }
-
     // For cross-origin trusted signals request, the principal is the origin
     // of the script.
     new_request.request_initiator = url::Origin::Create(script_url_);
@@ -329,41 +320,18 @@ void AuctionURLLoaderFactoryProxy::CreateLoaderAndStart(
         client_security_state_.Clone();
   }
 
-  bool network_instrumentation_enabled = false;
   if (owner_frame_tree_node_id_) {
     FrameTreeNode* owner_frame_tree_node =
         FrameTreeNode::GloballyFindByID(owner_frame_tree_node_id_);
-    new_request.throttling_profile_id =
-        owner_frame_tree_node->current_frame_host()->devtools_frame_token();
-    if (base::FeatureList::IsEnabled(
-            features::kFledgeEnableUserAgentOverrides) &&
-        owner_frame_tree_node != nullptr) {
-      const bool override_user_agent =
-          owner_frame_tree_node->navigator()
-              .GetDelegate()
-              ->ShouldOverrideUserAgentForRendererInitiatedNavigation();
-      if (override_user_agent) {
-        std::string maybe_user_agent =
-            owner_frame_tree_node->navigator()
-                .GetDelegate()
-                ->GetUserAgentOverride(owner_frame_tree_node->frame_tree())
-                .ua_string_override;
-        if (!maybe_user_agent.empty()) {
-          new_request.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
-                                        std::move(maybe_user_agent));
-        }
-      }
+
+    std::optional<std::string> user_agent_override =
+        GetUserAgentOverrideForProtectedAudience(owner_frame_tree_node);
+    if (user_agent_override) {
+      new_request.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                                    std::move(user_agent_override).value());
     }
 
-    devtools_instrumentation::ApplyAuctionNetworkRequestOverrides(
-        owner_frame_tree_node, &new_request, &network_instrumentation_enabled);
-  }
-
-  if (network_instrumentation_enabled) {
-    new_request.enable_load_timing = true;
-    if (new_request.trusted_params.has_value()) {
-      new_request.trusted_params->devtools_observer = CreateDevtoolsObserver();
-    }
+    SetUpDevtoolsForRequest(owner_frame_tree_node, new_request);
   }
 
   url_loader_factory_getter.Run()->CreateLoaderAndStart(
@@ -456,20 +424,6 @@ bool AuctionURLLoaderFactoryProxy::CouldBeTrustedSignalsUrl(
   } else {
     return url.spec() == trusted_signals_base_url_->spec();
   }
-}
-
-mojo::PendingRemote<network::mojom::DevToolsObserver>
-AuctionURLLoaderFactoryProxy::CreateDevtoolsObserver() {
-  if (owner_frame_tree_node_id_) {
-    FrameTreeNode* initiator_frame_tree_node =
-        FrameTreeNode::GloballyFindByID(owner_frame_tree_node_id_);
-
-    if (initiator_frame_tree_node) {
-      return NetworkServiceDevToolsObserver::MakeSelfOwned(
-          initiator_frame_tree_node);
-    }
-  }
-  return mojo::PendingRemote<network::mojom::DevToolsObserver>();
 }
 
 }  // namespace content

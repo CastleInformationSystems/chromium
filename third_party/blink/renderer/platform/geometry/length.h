@@ -20,11 +20,6 @@
     Boston, MA 02110-1301, USA.
 */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_GEOMETRY_LENGTH_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_GEOMETRY_LENGTH_H_
 
@@ -33,22 +28,25 @@
 #include <optional>
 
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/memory/stack_allocated.h"
 #include "base/notreached.h"
-#include "third_party/blink/renderer/platform/geometry/evaluation_input.h"
 #include "third_party/blink/renderer/platform/geometry/layout_unit.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+#include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
-
-namespace WTF {
-class String;
-}  // namespace WTF
 
 namespace blink {
 
+struct EvaluationInput;
+
 struct PixelsAndPercent {
   DISALLOW_NEW();
+
+  // The default constructor places this in an invalid state.
+  PixelsAndPercent() = default;
+
   explicit PixelsAndPercent(float pixels)
       : pixels(pixels),
         percent(0.0f),
@@ -88,17 +86,16 @@ struct PixelsAndPercent {
     return *this;
   }
 
-  float pixels;
-  float percent;
-  bool has_explicit_pixels;
-  bool has_explicit_percent;
+  float pixels = 0.f;
+  float percent = 0.f;
+  bool has_explicit_pixels = false;
+  bool has_explicit_percent = false;
 };
 
 class CalculationValue;
 class Length;
 
 PLATFORM_EXPORT extern const Length& g_auto_length;
-PLATFORM_EXPORT extern const Length& g_fill_available_length;
 PLATFORM_EXPORT extern const Length& g_stretch_length;
 PLATFORM_EXPORT extern const Length& g_fit_content_length;
 PLATFORM_EXPORT extern const Length& g_max_content_length;
@@ -123,14 +120,10 @@ class PLATFORM_EXPORT Length {
     kMinContent,
     kMaxContent,
     kMinIntrinsic,
-    kFillAvailable,
     kStretch,
     kFitContent,
     kCalculated,
     kFlex,
-    kExtendToZoom,
-    kDeviceWidth,
-    kDeviceHeight,
     kNone,    // only valid for max-width, max-height, or contain-intrinsic-size
     kContent  // only valid for flex-basis
   };
@@ -160,26 +153,26 @@ class PLATFORM_EXPORT Length {
     value_ = ClampTo<float>(v);
   }
 
-  explicit Length(scoped_refptr<const CalculationValue>);
+  explicit Length(const CalculationValue*);
 
   Length(const Length& length) {
-    memcpy(this, &length, sizeof(Length));
+    UNSAFE_TODO(memcpy(this, &length, sizeof(Length)));
     if (IsCalculated())
-      IncrementCalculatedRef();
+      IncrementCalculatedCount();
   }
 
   Length& operator=(const Length& length) {
     if (length.IsCalculated())
-      length.IncrementCalculatedRef();
+      length.IncrementCalculatedCount();
     if (IsCalculated())
-      DecrementCalculatedRef();
-    memcpy(this, &length, sizeof(Length));
+      DecrementCalculatedCount();
+    UNSAFE_TODO(memcpy(this, &length, sizeof(Length)));
     return *this;
   }
 
   ~Length() {
     if (IsCalculated())
-      DecrementCalculatedRef();
+      DecrementCalculatedCount();
   }
 
   bool operator==(const Length& o) const {
@@ -194,10 +187,8 @@ class PLATFORM_EXPORT Length {
       return value_ == o.value_;
     }
   }
-  bool operator!=(const Length& o) const { return !(*this == o); }
 
   static const Length& Auto() { return g_auto_length; }
-  static const Length& FillAvailable() { return g_fill_available_length; }
   static const Length& Stretch() { return g_stretch_length; }
   static const Length& FitContent() { return g_fit_content_length; }
   static const Length& MaxContent() { return g_max_content_length; }
@@ -207,10 +198,6 @@ class PLATFORM_EXPORT Length {
   static Length Content() { return Length(kContent); }
   static Length Fixed() { return Length(kFixed); }
   static Length None() { return Length(kNone); }
-
-  static Length ExtendToZoom() { return Length(kExtendToZoom); }
-  static Length DeviceWidth() { return Length(kDeviceWidth); }
-  static Length DeviceHeight() { return Length(kDeviceHeight); }
 
   template <typename NUMBER_TYPE>
   static Length Fixed(NUMBER_TYPE number) {
@@ -222,28 +209,16 @@ class PLATFORM_EXPORT Length {
   }
   static Length Flex(float value) { return Length(value, kFlex); }
 
-  // FIXME: Make this private (if possible) or at least rename it
-  // (http://crbug.com/432707).
-  inline float Value() const {
-    DCHECK(!IsCalculated());
-    return GetFloatValue();
-  }
-
-  int IntValue() const {
-    if (IsCalculated()) {
-      NOTREACHED();
-    }
-    DCHECK(!IsNone());
-    return static_cast<int>(value_);
-  }
-
   float Pixels() const {
     DCHECK_EQ(GetType(), kFixed);
     return GetFloatValue();
   }
-
   float Percent() const {
     DCHECK_EQ(GetType(), kPercent);
+    return GetFloatValue();
+  }
+  float Flex() const {
+    DCHECK_EQ(GetType(), kFlex);
     return GetFloatValue();
   }
 
@@ -254,7 +229,7 @@ class PLATFORM_EXPORT Length {
   // If |this| is calculated, returns the underlying |CalculationValue|. If not,
   // returns a |CalculationValue| constructed from |GetPixelsAndPercent()|. Hits
   // a DCHECK if |this| is not a specified value (e.g., 'auto').
-  scoped_refptr<const CalculationValue> AsCalculationValue() const;
+  const CalculationValue* AsCalculationValue() const;
 
   Length::Type GetType() const { return static_cast<Length::Type>(type_); }
   bool Quirk() const { return quirk_; }
@@ -300,10 +275,28 @@ class PLATFORM_EXPORT Length {
   bool HasMinIntrinsic() const { return IsMinIntrinsic(); }
   bool HasFitContent() const;
 
-  bool IsSpecified() const {
+  // CanConvertToCalculation() is true for any Lengths that are a fixed length,
+  // a percent, or a calc() expression.  Note that this *includes* calc-size()
+  // expressions that contain sizing keywords, which may not be what you want.
+  //
+  // Compare to HasOnlyFixedAndPercent.  (The difference is relevant only when
+  // sizing keywords may be present.)
+  //
+  // Note that in some contexts sizing keywords can be converted to
+  // calculation expressions, but this function does *not* return true for
+  // those cases; the caller is required to convert appropriately.
+  bool CanConvertToCalculation() const {
     return GetType() == kFixed || GetType() == kPercent ||
            GetType() == kCalculated;
   }
+
+  // HasOnlyFixedAndPercent() is true for any Lengths that are a fixed length,
+  // a percent, or calc() expressions that consist only of those.  (This
+  // excludes calc() expressions with calc-size() that depend on sizing
+  // keywords.)
+  // Compare to CanConvertToCalculation.  (The difference is relevant only
+  // when sizing keywords may be present.)
+  bool HasOnlyFixedAndPercent() const;
 
   bool IsCalculated() const { return GetType() == kCalculated; }
   bool IsCalculatedEqual(const Length&) const;
@@ -314,7 +307,6 @@ class PLATFORM_EXPORT Length {
   bool IsMinContent() const { return GetType() == kMinContent; }
   bool IsMaxContent() const { return GetType() == kMaxContent; }
   bool IsMinIntrinsic() const { return GetType() == kMinIntrinsic; }
-  bool IsFillAvailable() const { return GetType() == kFillAvailable; }
   bool IsStretch() const { return GetType() == kStretch; }
   bool IsFitContent() const { return GetType() == kFitContent; }
   bool IsPercent() const { return GetType() == kPercent; }
@@ -340,13 +332,10 @@ class PLATFORM_EXPORT Length {
     return GetType() == kPercent || GetType() == kCalculated;
   }
   bool IsFlex() const { return GetType() == kFlex; }
-  bool IsExtendToZoom() const { return GetType() == kExtendToZoom; }
-  bool IsDeviceWidth() const { return GetType() == kDeviceWidth; }
-  bool IsDeviceHeight() const { return GetType() == kDeviceHeight; }
 
   Length Blend(const Length& from, double progress, ValueRange range) const {
-    DCHECK(IsSpecified());
-    DCHECK(from.IsSpecified());
+    DCHECK(CanConvertToCalculation());
+    DCHECK(from.CanConvertToCalculation());
 
     if (progress == 0.0)
       return from;
@@ -366,12 +355,6 @@ class PLATFORM_EXPORT Length {
     return BlendSameTypes(from, progress, range);
   }
 
-  float GetFloatValue() const {
-    DCHECK(!IsNone());
-    DCHECK(!IsCalculated());
-    return value_;
-  }
-
   float NonNanCalculatedValue(float max_value, const EvaluationInput&) const;
 
   Length SubtractFromOneHundredPercent() const;
@@ -380,9 +363,25 @@ class PLATFORM_EXPORT Length {
 
   Length Zoom(double factor) const;
 
-  WTF::String ToString() const;
+  // Multiply the value by the factor, also percentages. If the value is
+  // kCalculated, it will be resolved to kFixed and then multiplied.
+  Length Multiplied(float max_value, double factor) const;
+
+  unsigned GetCalculatedCountForTest() const;
+
+  static wtf_size_t GetCalcHandleMapSizeForTest();
+
+  String ToString() const;
+
+  unsigned GetHash() const;
 
  private:
+  float GetFloatValue() const {
+    DCHECK(!IsNone());
+    DCHECK(!IsCalculated());
+    return value_;
+  }
+
   Length BlendMixedTypes(const Length& from, double progress, ValueRange) const;
 
   Length BlendSameTypes(const Length& from, double progress, ValueRange) const;
@@ -391,8 +390,8 @@ class PLATFORM_EXPORT Length {
     DCHECK(IsCalculated());
     return calculation_handle_;
   }
-  void IncrementCalculatedRef() const;
-  void DecrementCalculatedRef() const;
+  void IncrementCalculatedCount() const;
+  void DecrementCalculatedCount() const;
 
   union {
     // If kType == kCalculated.
@@ -408,5 +407,7 @@ class PLATFORM_EXPORT Length {
 PLATFORM_EXPORT std::ostream& operator<<(std::ostream&, const Length&);
 
 }  // namespace blink
+
+WTF_ALLOW_CLEAR_UNUSED_SLOTS_WITH_MEM_FUNCTIONS(blink::Length)
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_GEOMETRY_LENGTH_H_

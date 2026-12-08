@@ -10,7 +10,6 @@ import org.jni_zero.JNINamespace;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.UserDataHost;
-import org.chromium.base.supplier.Supplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.content_public.browser.navigation_controller.LoadURLType;
@@ -24,11 +23,11 @@ import org.chromium.url.Origin;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
- * Holds parameters for NavigationController.LoadUrl. Parameters should match
- * counterparts in NavigationController::LoadURLParams, including default
- * values.
+ * Holds parameters for NavigationController.LoadUrl. Parameters should match counterparts in
+ * NavigationController::LoadURLParams, including default values.
  */
 @JNINamespace("content")
 @NullMarked
@@ -57,6 +56,7 @@ public class LoadUrlParams {
     private @Nullable AdditionalNavigationParams mAdditionalNavigationParams;
     private @Nullable Supplier<Long> mNavigationUIDataSupplier;
     private boolean mIsPdf;
+    private boolean mRemoveExtraHeadersOnCrossOriginRedirect;
 
     /**
      * Creates an instance with default page transition type.
@@ -133,6 +133,8 @@ public class LoadUrlParams {
         copy.mHasUserGesture = other.mHasUserGesture;
         copy.mShouldClearHistoryList = other.mShouldClearHistoryList;
         copy.mAdditionalNavigationParams = other.mAdditionalNavigationParams;
+        copy.mRemoveExtraHeadersOnCrossOriginRedirect =
+                other.mRemoveExtraHeadersOnCrossOriginRedirect;
         return copy;
     }
 
@@ -302,7 +304,7 @@ public class LoadUrlParams {
     }
 
     /** Sets the referrer of this load. */
-    public void setReferrer(Referrer referrer) {
+    public void setReferrer(@Nullable Referrer referrer) {
         mReferrer = referrer;
     }
 
@@ -387,10 +389,10 @@ public class LoadUrlParams {
     }
 
     /**
-     * Sets the verbatim extra headers string. This is an alternative to storing the headers in
-     * a map (setExtraHeaders()) for the embedders that use collapsed headers strings.
+     * Sets the verbatim extra headers string. This is an alternative to storing the headers in a
+     * map (setExtraHeaders()) for the embedders that use collapsed headers strings.
      */
-    public void setVerbatimHeaders(String headers) {
+    public void setVerbatimHeaders(@Nullable String headers) {
         mVerbatimHeaders = headers;
         verifyHeaders();
     }
@@ -605,7 +607,7 @@ public class LoadUrlParams {
      * @param additionalNavigationParams Additional navigation params associated with the load.
      */
     public void setAdditionalNavigationParams(
-            AdditionalNavigationParams additionalNavigationParams) {
+            @Nullable AdditionalNavigationParams additionalNavigationParams) {
         mAdditionalNavigationParams = additionalNavigationParams;
     }
 
@@ -645,6 +647,18 @@ public class LoadUrlParams {
     /** Sets whether the URL is a pdf file. */
     public void setIsPdf(boolean isPdf) {
         mIsPdf = isPdf;
+    }
+
+    /** Sets whether extra headers are removed on cross-origin redirect. */
+    public void setRemoveExtraHeadersOnCrossOriginRedirect(boolean remove) {
+        mRemoveExtraHeadersOnCrossOriginRedirect = remove;
+    }
+
+    /**
+     * @return Whether extra headers are removed on cross-origin redirect.
+     */
+    public boolean getRemoveExtraHeadersOnCrossOriginRedirect() {
+        return mRemoveExtraHeadersOnCrossOriginRedirect;
     }
 
     @NativeMethods

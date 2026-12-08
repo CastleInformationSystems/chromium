@@ -19,4 +19,10 @@ found in the LICENSE file.
         android:order="1"
         android:title="@string/toolbar_shortcut" />
 
+    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
+        android:key="bookmark_bar"
+        android:order="2"
+        android:title="@string/bookmark_bar_setting"
+        android:summary="@string/bookmark_bar_setting_subtitle" />
+
 </PreferenceScreen>

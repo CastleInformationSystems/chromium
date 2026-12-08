@@ -3,9 +3,20 @@
 # found in the LICENSE file.
 
 import("//base/win/embedded_i18n/generate_embedded_i18n.gni")
+import("//build/buildflag_header.gni")
 import("//build/config/chrome_build.gni")
+import("//build/config/jatter_args.gni")
 
 import("//testing/test.gni")
+
+_is_jatter_prod = jatter_build_environment == "prod"
+
+buildflag_header("jatter_buildflags") {
+  header = "jatter_buildflags.h"
+  flags = [
+    "IS_JATTER_PROD=$_is_jatter_prod",
+  ]
+}
 
 if (is_win) {
   source_set("metainstaller_utils") {
@@ -16,6 +27,8 @@ if (is_win) {
       "lzma_util.h",
       "self_cleaning_temp_dir.cc",
       "self_cleaning_temp_dir.h",
+      "unbuffered_file_writer.cc",
+      "unbuffered_file_writer.h",
     ]
     deps = [ "//third_party/lzma_sdk/google:seven_zip_reader" ]
     public_deps = [
@@ -28,8 +41,8 @@ if (is_win) {
     sources = [
       "callback_work_item.cc",
       "callback_work_item.h",
-      "conditional_work_item_list.cc",
-      "conditional_work_item_list.h",
+      "conditional_work_item.cc",
+      "conditional_work_item.h",
       "copy_tree_work_item.cc",
       "copy_tree_work_item.h",
       "create_dir_work_item.cc",
@@ -44,6 +57,8 @@ if (is_win) {
       "delete_tree_work_item.h",
       "duplicate_tree_detector.cc",
       "duplicate_tree_detector.h",
+      "file_conductor.cc",
+      "file_conductor.h",
       "install_service_work_item.cc",
       "install_service_work_item.h",
       "install_service_work_item_impl.cc",
@@ -243,7 +258,7 @@ source_set("strings") {
 source_set("constants") {
   public = [ "initial_preferences_constants.h" ]
 
-  sources = [ "initial_preferences_constants.cc" ]
+  sources = []
 
   if (is_win) {
     public += [
@@ -257,10 +272,22 @@ source_set("constants") {
     ]
 
     public_deps = [ "//base" ]
+
+    deps = [ ":jatter_buildflags" ]
   }
 }
 
 if (is_win) {
+  source_set("isolation_support") {
+    public = [ "isolation_support.h" ]
+    sources = [ "isolation_support.cc" ]
+
+    deps = [
+      "//base",
+      "//chrome/install_static:install_static_util",
+    ]
+  }
+
   source_set("did_run_support") {
     public = [ "update_did_run_state.h" ]
 
@@ -296,19 +323,26 @@ if (is_win) {
     deps = [
       ":with_no_strings",
       "//base",
+      "//base/test:test_support",
       "//chrome/install_static:install_static_util",
       "//chrome/install_static/test:test_support",
+      "//testing/gmock",
       "//testing/gtest",
     ]
+
+    # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+    # enable the diagnostic by removing this line.
+    configs += [ "//build/config/compiler:no_exit_time_destructors" ]
   }
 
   test("installer_util_unittests") {
     sources = [
       "additional_parameters_unittest.cc",
       "advanced_firewall_manager_win_unittest.cc",
+      "auto_launch_util_unittest.cc",
       "beacons_unittest.cc",
       "callback_work_item_unittest.cc",
-      "conditional_work_item_list_unittest.cc",
+      "conditional_work_item_unittest.cc",
       "copy_tree_work_item_unittest.cc",
       "create_dir_work_item_unittest.cc",
       "create_reg_key_work_item_unittest.cc",
@@ -318,11 +352,13 @@ if (is_win) {
       "delete_reg_value_work_item_unittest.cc",
       "delete_tree_work_item_unittest.cc",
       "duplicate_tree_detector_unittest.cc",
+      "file_conductor_unittest.cc",
       "google_update_settings_unittest.cc",
       "helper_unittest.cc",
       "initial_preferences_unittest.cc",
       "install_util_unittest.cc",
       "installation_state_unittest.cc",
+      "isolation_support_unittest.cc",
       "l10n_string_util_unittest.cc",
       "logging_installer_unittest.cc",
       "lzma_util_unittest.cc",
@@ -338,6 +374,7 @@ if (is_win) {
       "self_cleaning_temp_dir_unittest.cc",
       "set_reg_value_work_item_unittest.cc",
       "shell_util_unittest.cc",
+      "unbuffered_file_writer_unittest.cc",
       "work_item_list_unittest.cc",
       "work_item_mocks.cc",
       "work_item_mocks.h",
@@ -345,6 +382,7 @@ if (is_win) {
     ]
 
     deps = [
+      ":isolation_support",
       ":test_support",
       ":with_rc_strings",
       "//base",

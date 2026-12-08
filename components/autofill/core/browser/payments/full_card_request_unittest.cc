@@ -7,6 +7,7 @@
 #include "base/command_line.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
@@ -42,6 +43,7 @@ using PaymentsRpcCardType = PaymentsAutofillClient::PaymentsRpcCardType;
 using PaymentsRpcResult = PaymentsAutofillClient::PaymentsRpcResult;
 using UnmaskCardReason = payments::PaymentsAutofillClient::UnmaskCardReason;
 
+namespace {
 // The consumer of the full card request API.
 class MockResultDelegate : public FullCardRequest::ResultDelegate {
  public:
@@ -101,6 +103,7 @@ class MockPaymentsDataManager : public TestPaymentsDataManager {
               (const CreditCard& credit_card),
               (override));
 };
+}  // namespace
 
 // TODO(crbug.com/41412501): Simplify this test setup.
 // The test fixture for full card request.
@@ -125,10 +128,10 @@ class FullCardRequestTest : public testing::Test {
       : test_shared_loader_factory_(
             base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
                 &test_url_loader_factory_)) {
-    autofill_client().SetPrefs(test::PrefServiceForTesting());
     personal_data().set_payments_data_manager(
         std::make_unique<MockPaymentsDataManager>());
-    personal_data().SetPrefService(autofill_client().GetPrefs());
+    personal_data().test_payments_data_manager().SetPrefService(
+        autofill_client().GetPrefs());
     personal_data().SetSyncServiceForTest(&sync_service_);
     autofill_client()
         .GetPaymentsAutofillClient()
@@ -140,7 +143,7 @@ class FullCardRequestTest : public testing::Test {
     request_ = std::make_unique<FullCardRequest>(&autofill_client());
     personal_data().test_payments_data_manager().SetAccountInfoForPayments(
         autofill_client_.GetIdentityManager()->GetPrimaryAccountInfo(
-            signin::ConsentLevel::kSync));
+            signin::ConsentLevel::kSignin));
     // Silence the warning from PaymentsNetworkInterface about matching sync and
     // Payments server types.
     base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
@@ -203,7 +206,7 @@ class FullCardRequestTest : public testing::Test {
 
  private:
   base::test::SingleThreadTaskEnvironment task_environment_;
-  variations::ScopedVariationsIdsProvider scoped_variations_ids_provider_{
+  variations::test::ScopedVariationsIdsProvider scoped_variations_ids_provider_{
       variations::VariationsIdsProvider::Mode::kUseSignedInState};
   syncer::TestSyncService sync_service_;
   MockResultDelegate result_delegate_;
@@ -288,7 +291,7 @@ TEST_F(FullCardRequestTest, GetFullCardPanAndCvcForMaskedServerCardViaFido) {
   request().GetFullCardViaFIDO(
       CreditCard(CreditCard::RecordType::kMaskedServerCard, "server_id"),
       UnmaskCardReason::kAutofill, result_delegate().AsWeakPtr(),
-      base::Value::Dict());
+      base::DictValue());
   OnDidGetRealPan(PaymentsRpcResult::kSuccess, "4111");
 }
 
@@ -746,38 +749,26 @@ TEST_F(FullCardRequestTest, UnmaskForPaymentRequest) {
 // Params of the FullCardRequestCardMetadataTest:
 // -- bool card_name_available;
 // -- bool card_art_available;
-// -- bool metadata_enabled;
 class FullCardRequestCardMetadataTest
     : public FullCardRequestTest,
-      public testing::WithParamInterface<std::tuple<bool, bool, bool>> {
+      public testing::WithParamInterface<std::tuple<bool, bool>> {
  public:
   FullCardRequestCardMetadataTest() = default;
   ~FullCardRequestCardMetadataTest() override = default;
 
   bool CardNameAvailable() { return std::get<0>(GetParam()); }
   bool CardArtAvailable() { return std::get<1>(GetParam()); }
-  bool MetadataEnabled() { return std::get<2>(GetParam()); }
 };
 
 INSTANTIATE_TEST_SUITE_P(,
                          FullCardRequestCardMetadataTest,
                          testing::Combine(testing::Bool(),
-                                          testing::Bool(),
                                           testing::Bool()));
 
 // Verify the metadata signal is correctly set in the unmask request.
 TEST_P(FullCardRequestCardMetadataTest, MetadataSignal) {
   base::test::ScopedFeatureList metadata_feature_list;
   CreditCard card = test::GetMaskedServerCard();
-  if (MetadataEnabled()) {
-    metadata_feature_list.InitWithFeatures(
-        /*enabled_features=*/{features::kAutofillEnableCardProductName},
-        /*disabled_features=*/{});
-  } else {
-    metadata_feature_list.InitWithFeaturesAndParameters(
-        /*enabled_features=*/{},
-        /*disabled_features=*/{features::kAutofillEnableCardProductName});
-  }
   if (CardNameAvailable()) {
     card.set_product_description(u"fake product description");
   }
@@ -790,7 +781,7 @@ TEST_P(FullCardRequestCardMetadataTest, MetadataSignal) {
   EXPECT_TRUE(request().GetShouldUnmaskCardForTesting());
   std::vector<ClientBehaviorConstants> signals =
       request().GetUnmaskRequestDetailsForTesting()->client_behavior_signals;
-  if (MetadataEnabled() && CardNameAvailable() && CardArtAvailable()) {
+  if (CardNameAvailable() && CardArtAvailable()) {
     EXPECT_NE(
         signals.end(),
         std::ranges::find(
@@ -805,7 +796,7 @@ TEST_P(FullCardRequestCardMetadataTest, MetadataSignal) {
 // 1. Function reference to call which creates the appropriate credit card
 // benefit for the unittest.
 // 2. Whether the flag to render benefits is enabled.
-// 3. Issuer ID which is set for the credit card with benefits.
+// 3. Benefit source which is set for the credit card with benefits.
 class FullCardRequestCardBenefitsTest
     : public FullCardRequestTest,
       public ::testing::WithParamInterface<
@@ -818,21 +809,34 @@ class FullCardRequestCardBenefitsTest
         {{features::kAutofillEnableCardBenefitsForAmericanExpress,
           IsCreditCardBenefitsEnabled()},
          {features::kAutofillEnableCardBenefitsForBmo,
+          IsCreditCardBenefitsEnabled()},
+         {features::kAutofillEnableFlatRateCardBenefitsFromCurinos,
           IsCreditCardBenefitsEnabled()}});
-
     card_ = test::GetMaskedServerCard();
     autofill_client().set_last_committed_primary_main_frame_url(
         test::GetOriginsForMerchantBenefit().begin()->GetURL());
     test::SetUpCreditCardAndBenefitData(
-        card_, GetBenefit(), GetIssuerId(), personal_data(),
-        autofill_client().GetAutofillOptimizationGuide());
+        card_, /*issuer_id=*/"", GetBenefit(), GetBenefitSource(),
+        personal_data(),
+        autofill_client().GetAutofillOptimizationGuideDecider());
   }
 
   CreditCardBenefit GetBenefit() const { return std::get<0>(GetParam())(); }
 
   bool IsCreditCardBenefitsEnabled() const { return std::get<1>(GetParam()); }
 
-  const std::string& GetIssuerId() const { return std::get<2>(GetParam()); }
+  const std::string& GetBenefitSource() const {
+    return std::get<2>(GetParam());
+  }
+
+  bool ShouldShowCardBenefits() const {
+    // Benefits sourced from Curinos currently only supports flat rate benefits.
+    if (GetBenefitSource() == "curinos") {
+      return IsCreditCardBenefitsEnabled() &&
+             std::holds_alternative<CreditCardFlatRateBenefit>(GetBenefit());
+    }
+    return IsCreditCardBenefitsEnabled();
+  }
 
   const CreditCard& card() { return card_; }
 
@@ -849,7 +853,7 @@ INSTANTIATE_TEST_SUITE_P(
                           &test::GetActiveCreditCardCategoryBenefit,
                           &test::GetActiveCreditCardMerchantBenefit),
         ::testing::Bool(),
-        ::testing::Values("amex", "bmo")));
+        ::testing::Values("amex", "bmo", "curinos")));
 
 // Checks that ClientBehaviorConstants::kShowingCardBenefits is populated as a
 // signal if a card benefit was shown when unmasking a credit card suggestion
@@ -862,7 +866,7 @@ TEST_P(FullCardRequestCardBenefitsTest, Benefits_ClientBehaviorConstants) {
   EXPECT_EQ(std::ranges::find(signals,
                               ClientBehaviorConstants::kShowingCardBenefits) !=
                 signals.end(),
-            IsCreditCardBenefitsEnabled());
+            ShouldShowCardBenefits());
 }
 
 }  // namespace autofill::payments

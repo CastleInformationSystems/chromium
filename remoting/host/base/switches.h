@@ -30,21 +30,29 @@ extern const char kVersionSwitchName[];
 extern const char kProcessTypeController[];
 extern const char kProcessTypeDaemon[];
 extern const char kProcessTypeDesktop[];
-extern const char kProcessTypeHost[];
+extern const char kProcessTypeNetwork[];
+extern const char kProcessTypeSingleProcessHost[];
 extern const char kProcessTypeRdpDesktopSession[];
 extern const char kProcessTypeEvaluateCapability[];
 extern const char kProcessTypeFileChooser[];
 extern const char kProcessTypeUrlForwarderConfigurator[];
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 extern const char kProcessTypeXSessionChooser[];
+extern const char kProcessTypeUserSystemdEnv[];
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
 extern const char kEvaluateCapabilitySwitchName[];
 
 #if BUILDFLAG(IS_LINUX)
-// Used to record client sessions to utmp/wtmp.
-extern const char kEnableUtempter[];
+// Used to record client sessions to wtmpd.
+extern const char kEnableWtmpdb[];
+
+// Username of the user to query the systemd environment variables for.
+extern const char kSystemdUserEnvUsernameSwitchName[];
 #endif
+
+// Indicates whether Corp Messaging should be enabled for signaling.
+extern const char kEnableCorpMessaging[];
 
 // Values for kEvaluateCapabilitySwitchName.
 #if BUILDFLAG(IS_WIN)

@@ -24,10 +24,10 @@
   },
   "accessibilityServicePrivate": {
     "dependencies": ["permission:accessibilityServicePrivate"],
-    "channel": "stable",
     "contexts": ["privileged_extension"],
     "platforms": ["chromeos"]
   },
+  // NOTE: C++ source is under api/extension_action not api/action.
   "action": {
     "dependencies": ["manifest:action"],
     "contexts": ["privileged_extension"]
@@ -60,10 +60,13 @@
       "chrome://extensions/*"
     ]
   }],
+  "experimentalActor": {
+    "contexts": ["privileged_extension"],
+    "dependencies": ["permission:experimentalActor"]
+  },
   "experimentalAiData": {
     "contexts": ["privileged_extension"],
-    "dependencies": ["permission:experimentalAiData"],
-    "channel": "dev"
+    "dependencies": ["permission:experimentalAiData"]
   },
   "app": {
     "blocklist": [
@@ -101,7 +104,9 @@
     "contexts": ["webui"],
     "matches": [
       "chrome://settings/*"
-    ]
+    ],
+    // "desktop_android" is not supported.
+    "platforms": ["chromeos", "linux", "mac", "win"]
   }],
   "autotestPrivate": {
     "dependencies": ["permission:autotestPrivate"],
@@ -114,7 +119,9 @@
       "chrome://bookmarks/*",
       "chrome://bookmarks-side-panel.top-chrome/*",
       "chrome://read-later.top-chrome/*"
-    ]
+    ],
+    // "desktop_android" is not supported.
+    "platforms": ["chromeos", "linux", "mac", "win"]
   },
   "bookmarks": [{
     "dependencies": ["permission:bookmarks"],
@@ -216,9 +223,9 @@
     "channel": "stable",
     "contexts": ["webui"],
     "matches": [
-      "chrome://assistant-optin/*",
       "chrome://add-supervision/*",
       "chrome://chrome-signin/*",
+      "chrome://contextual-tasks/*",
       "chrome://glic/*",
       "chrome://glic-fre/*",
       "chrome://graduation/*",
@@ -236,7 +243,8 @@
       "webui_untrusted"
     ],
     "matches": [
-      "chrome-untrusted://boca-app/*"
+      "chrome-untrusted://boca-app/*",
+      "chrome-untrusted://lens/*"
     ]
   }],
   "chromeWebViewInternal": [{
@@ -258,7 +266,8 @@
       "webui_untrusted"
     ],
     "matches": [
-      "chrome-untrusted://boca-app/*"
+      "chrome-untrusted://boca-app/*",
+      "chrome-untrusted://lens/*"
     ]
   }, {
     // This feature is used by the Controlled Frame API and is specifically
@@ -388,7 +397,6 @@
   },
   "downloadsInternal": {
     "internal": true,
-    "channel": "stable",
     "contexts": ["privileged_extension"],
     "dependencies": ["permission:downloads"]
   },
@@ -406,6 +414,10 @@
   },
   "enterprise.kioskInput": {
     "dependencies": ["permission:enterprise.kioskInput"],
+    "contexts": ["privileged_extension"]
+  },
+  "enterprise.login": {
+    "dependencies": ["permission:enterprise.login"],
     "contexts": ["privileged_extension"]
   },
   "enterprise.networkingAttributes": {
@@ -440,6 +452,14 @@
   },
   "enterprise.reportingPrivate.getHotfixes": {
     "platforms": ["win"]
+  },
+  "enterprise.reportingPrivate.onDataMaskingRulesTriggered": {
+    "feature_flag": "ApiEnterpriseReportingPrivateOnDataMaskingRulesTriggered"
+  },
+  "proxyOverrideRulesPrivate": {
+    "dependencies": ["permission:proxyOverrideRulesPrivate"],
+    "contexts": ["privileged_extension"],
+    "feature_flag": "ApiProxyOverrideRulesPrivate"
   },
   "experimental.devtools.audits": {
     "nocompile": true,
@@ -668,7 +688,11 @@
     "allowlist": [
       "93B7178E8C275515C38D4F43D9DF4648F0EA9B03", // Identity Card Connector
       "7FE4A999359A456C4B0FB7B7AD85CEA29CA50519", // Login screen APIs test extension
-      "3F5995FE79A861F019C6F093BEF98D73FA9D3A5F"  // Login screen APIs in-session test extension
+      "3F5995FE79A861F019C6F093BEF98D73FA9D3A5F", // Login screen APIs in-session test extension
+      // https://crbug.com/433867146
+      "4B7E9789426EBD1BB3F99D72690DAE303FC042DF", // AuthX Secure for ChromeOS
+      // https://crbug.com/485245112
+      "36F5326E7683E204CE9CE1532093D8BB9CD5D280"  // AuthX in-session extension
     ]
   }],
   "login.exitCurrentSession": [{
@@ -680,9 +704,21 @@
       "93B7178E8C275515C38D4F43D9DF4648F0EA9B03", // Identity Card Connector
       "7FE4A999359A456C4B0FB7B7AD85CEA29CA50519", // Login screen APIs test extension
       "3F5995FE79A861F019C6F093BEF98D73FA9D3A5F", // Login screen APIs in-session test extension
+      // https://crbug.com/433867146
+      "4B7E9789426EBD1BB3F99D72690DAE303FC042DF", // AuthX Secure for ChromeOS
+      // https://crbug.com/485245112
+      "36F5326E7683E204CE9CE1532093D8BB9CD5D280", // AuthX in-session extension
       // Only has access to login.exitCurrentSession
       "8ECFC754A70BE499325FA4BB705E62EFEEC1BC80", // b/314208017
-      "ECD28F2B60BDB3B4E566D6C60BD88BE0774044C1"  // b/314208017
+      "ECD28F2B60BDB3B4E566D6C60BD88BE0774044C1",  // b/314208017
+      "C03440D5E6161ED58738ABA11586B1DB4B4DCA8A"  // b/379564028#comment27
+    ]
+  }, {
+    "channel": "stable",
+    "contexts": ["webui_untrusted"],
+    "dependencies": [],
+    "matches": [
+      "chrome-untrusted://class-tools-remote-display/*"
     ]
   }],
   "loginScreenStorage": {
@@ -1072,7 +1108,6 @@
   }],
   "webviewTag": {
     "internal": true,
-    "channel": "stable",
     "dependencies": ["permission:webview"],
     "contexts": ["privileged_extension"]
   },
@@ -1091,7 +1126,8 @@
     "contexts": ["webui_untrusted"],
     "matches": [
       "chrome-untrusted://crosh/*",
-      "chrome-untrusted://terminal/*"
+      "chrome-untrusted://terminal/*",
+      "chrome-untrusted://boca-app/*"
     ],
     "platforms": ["chromeos"]
   }],

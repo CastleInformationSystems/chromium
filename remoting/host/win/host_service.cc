@@ -15,6 +15,7 @@
 #include "base/base_paths.h"
 #include "base/base_switches.h"
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/message_loop/message_pump_type.h"
@@ -26,11 +27,11 @@
 #include "base/win/message_window.h"
 #include "base/win/scoped_com_initializer.h"
 #include "remoting/base/auto_thread.h"
+#include "remoting/base/branding.h"
 #include "remoting/base/cpu_utils.h"
 #include "remoting/base/logging.h"
 #include "remoting/base/scoped_sc_handle_win.h"
 #include "remoting/host/base/host_exit_codes.h"
-#include "remoting/host/branding.h"
 #include "remoting/host/daemon_process.h"
 #include "remoting/host/win/com_security.h"
 #include "remoting/host/win/core_resource.h"
@@ -252,7 +253,7 @@ void HostService::RunAsServiceImpl() {
 
   // Report running status of the service.
   SERVICE_STATUS service_status;
-  ZeroMemory(&service_status, sizeof(service_status));
+  UNSAFE_TODO(ZeroMemory(&service_status, sizeof(service_status)));
   service_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
   service_status.dwCurrentState = SERVICE_RUNNING;
   service_status.dwControlsAccepted = SERVICE_ACCEPT_SHUTDOWN |

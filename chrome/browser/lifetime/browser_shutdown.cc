@@ -15,6 +15,7 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notimplemented.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/scoped_blocking_call.h"
 #include "base/threading/thread.h"
@@ -64,7 +65,7 @@
 #include "components/rlz/rlz_tracker.h"  // nogncheck crbug.com/1125897
 #endif
 
-#if BUILDFLAG(CLANG_PROFILING_INSIDE_SANDBOX) && BUILDFLAG(CLANG_PGO)
+#if BUILDFLAG(CLANG_PROFILING_INSIDE_SANDBOX) && BUILDFLAG(CLANG_PGO_PROFILING)
 #include "base/run_loop.h"
 #include "content/public/browser/profiling_utils.h"
 #endif
@@ -77,8 +78,6 @@ bool g_trying_to_quit = false;
 
 base::Time* g_shutdown_started = nullptr;
 ShutdownType g_shutdown_type = ShutdownType::kNotValid;
-int g_shutdown_num_processes;
-int g_shutdown_num_processes_slow;
 
 const char* ToShutdownTypeString(ShutdownType type) {
   switch (type) {
@@ -130,29 +129,26 @@ void OnShutdownStarting(ShutdownType type) {
   DCHECK(!g_shutdown_started);
   g_shutdown_started = new base::Time(base::Time::Now());
 
-  // TODO(crbug.com/40685224): Check if this should also be enabled for
-  // coverage builds.
-#if BUILDFLAG(CLANG_PROFILING_INSIDE_SANDBOX) && BUILDFLAG(CLANG_PGO)
+  // TODO(crbug.com/469788783):  Coverage builds appear to work without this. Check
+  // if this is still needed for PGO.
+#if BUILDFLAG(CLANG_PROFILING_INSIDE_SANDBOX) && BUILDFLAG(CLANG_PGO_PROFILING)
   // Wait for all the child processes to dump their profiling data without
   // blocking the main thread.
-  base::RunLoop nested_run_loop(base::RunLoop::Type::kNestableTasksAllowed);
-  content::AskAllChildrenToDumpProfilingData(nested_run_loop.QuitClosure());
-  nested_run_loop.Run();
-#endif  // BUILDFLAG(CLANG_PROFILING_INSIDE_SANDBOX) && BUILDFLAG(CLANG_PGO)
+  if (base::SingleThreadTaskRunner::HasCurrentDefault()) {
+    base::RunLoop nested_run_loop(base::RunLoop::Type::kNestableTasksAllowed);
+    content::AskAllChildrenToDumpProfilingData(nested_run_loop.QuitClosure());
+    nested_run_loop.Run();
+  }
+#endif
 
   // Call FastShutdown on all of the RenderProcessHosts.  This will be
   // a no-op in some cases, so we still need to go through the normal
   // shutdown path for the ones that didn't exit here.
   if (g_browser_process) {
-    g_shutdown_num_processes = 0;
-    g_shutdown_num_processes_slow = 0;
     for (content::RenderProcessHost::iterator i(
              content::RenderProcessHost::AllHostsIterator());
          !i.IsAtEnd(); i.Advance()) {
-      ++g_shutdown_num_processes;
-      if (!i.GetCurrentValue()->FastShutdownIfPossible()) {
-        ++g_shutdown_num_processes_slow;
-      }
+      i.GetCurrentValue()->FastShutdownIfPossible();
     }
   }
 }
@@ -235,11 +231,6 @@ void RecordShutdownMetrics() {
     base::TimeDelta shutdown_delta = base::Time::Now() - *g_shutdown_started;
     base::UmaHistogramMediumTimes(time_metric_name, shutdown_delta);
   }
-
-  base::UmaHistogramCounts100("Shutdown.Renderers.Total2",
-                              g_shutdown_num_processes);
-  base::UmaHistogramCounts100("Shutdown.Renderers.Slow2",
-                              g_shutdown_num_processes_slow);
 }
 
 bool RecordShutdownInfoPrefs() {

@@ -5,7 +5,9 @@
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 
 #import "base/strings/sys_string_conversions.h"
-#import "ios/chrome/browser/browser_container/ui_bundled/edit_menu_app_interface.h"
+#import "base/strings/utf_string_conversions.h"
+#import "components/url_formatter/elide_url.h"
+#import "ios/chrome/browser/browser_content/ui_bundled/edit_menu_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers_app_interface.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
@@ -50,8 +52,20 @@ id<GREYMatcher> ButtonWithForegroundColor(NSString* colorName) {
   return [ChromeMatchersAppInterface buttonWithForegroundColor:colorName];
 }
 
+id<GREYMatcher> ButtonWithPrimaryColor() {
+  return [ChromeMatchersAppInterface buttonWithPrimaryColor];
+}
+
+id<GREYMatcher> ButtonWithSecondaryColor() {
+  return [ChromeMatchersAppInterface buttonWithSecondaryColor];
+}
+
+id<GREYMatcher> ButtonWithEqualWeightColor() {
+  return [ChromeMatchersAppInterface buttonWithEqualWeightColor];
+}
+
 id<GREYMatcher> ButtonWithBackgroundColor(NSString* colorName) {
-  return [ChromeMatchersAppInterface buttonWithBackgroundColor:colorName];
+  return [ChromeMatchersAppInterface buttonWithBackgroundColorNamed:colorName];
 }
 
 id<GREYMatcher> ContextMenuItemWithAccessibilityLabel(NSString* label) {
@@ -62,6 +76,21 @@ id<GREYMatcher> ContextMenuItemWithAccessibilityLabel(NSString* label) {
 id<GREYMatcher> ContextMenuItemWithAccessibilityLabelId(int message_id) {
   return [ChromeMatchersAppInterface
       contextMenuItemWithAccessibilityLabelID:message_id];
+}
+
+id<GREYMatcher> ActionSheetItemWithAccessibilityLabel(NSString* label) {
+  return
+      [ChromeMatchersAppInterface actionSheetItemWithAccessibilityLabel:label];
+}
+
+id<GREYMatcher> ActionSheetItemWithAccessibilityLabelId(int message_id) {
+  return [ChromeMatchersAppInterface
+      actionSheetItemWithAccessibilityLabelID:message_id];
+}
+
+id<GREYMatcher> AlertItemWithAccessibilityLabelId(int message_id) {
+  return
+      [ChromeMatchersAppInterface alertItemWithAccessibilityLabelId:message_id];
 }
 
 id<GREYMatcher> ImageViewWithImageNamed(NSString* imageName) {
@@ -140,6 +169,14 @@ id<GREYMatcher> CancelButton() {
   return [ChromeMatchersAppInterface cancelButton];
 }
 
+id<GREYMatcher> ActionSheetCancelButton() {
+  return [ChromeMatchersAppInterface actionSheetCancelButton];
+}
+
+id<GREYMatcher> CloseButton() {
+  return [ChromeMatchersAppInterface closeButton];
+}
+
 id<GREYMatcher> NavigationBarCancelButton() {
   return [ChromeMatchersAppInterface navigationBarCancelButton];
 }
@@ -164,6 +201,10 @@ id<GREYMatcher> StopButton() {
   return [ChromeMatchersAppInterface stopButton];
 }
 
+id<GREYMatcher> SearchBarClearTextButton() {
+  return [ChromeMatchersAppInterface searchBarClearTextButton];
+}
+
 id<GREYMatcher> Omnibox() {
   return [ChromeMatchersAppInterface omnibox];
 }
@@ -182,6 +223,10 @@ id<GREYMatcher> OmniboxPopupRow() {
 
 id<GREYMatcher> OmniboxPopupRowWithString(NSString* string) {
   return [ChromeMatchersAppInterface omniboxPopupRowWithString:string];
+}
+
+id<GREYMatcher> OmniboxPopupRowVisibleWithString(NSString* string) {
+  return [ChromeMatchersAppInterface omniboxPopupRowVisibleWithString:string];
 }
 
 id<GREYMatcher> OmniboxPopupList() {
@@ -218,6 +263,10 @@ id<GREYMatcher> LocationViewContainingText(const std::string& text) {
       locationViewContainingText:base::SysUTF8ToNSString(text)];
 }
 
+id<GREYMatcher> LocationViewEmpty() {
+  return [ChromeMatchersAppInterface locationViewEmpty];
+}
+
 id<GREYMatcher> ToolsMenuButton() {
   return [ChromeMatchersAppInterface toolsMenuButton];
 }
@@ -240,6 +289,10 @@ id<GREYMatcher> TabShareButton() {
 
 id<GREYMatcher> ShowTabsButton() {
   return [ChromeMatchersAppInterface showTabsButton];
+}
+
+id<GREYMatcher> BlueDotOnShowTabsButton() {
+  return [ChromeMatchersAppInterface blueDotOnShowTabsButton];
 }
 
 id<GREYMatcher> AddToReadingListButton() {
@@ -288,6 +341,10 @@ id<GREYMatcher> OpenLinkInNewWindowButton() {
   return [ChromeMatchersAppInterface openLinkInNewWindowButton];
 }
 
+id<GREYMatcher> NavigationBarCloseButton() {
+  return [ChromeMatchersAppInterface navigationBarCloseButton];
+}
+
 id<GREYMatcher> NavigationBarDoneButton() {
   return [ChromeMatchersAppInterface navigationBarDoneButton];
 }
@@ -298,6 +355,11 @@ id<GREYMatcher> BookmarksNavigationBarDoneButton() {
 
 id<GREYMatcher> BookmarksNavigationBarBackButton() {
   return [ChromeMatchersAppInterface bookmarksNavigationBarBackButton];
+}
+
+id<GREYMatcher> ManagedProfileCreationNavigationBarBackButton() {
+  return [ChromeMatchersAppInterface
+      managedProfileCreationNavigationBarBackButton];
 }
 
 id<GREYMatcher> AddAccountButton() {
@@ -378,14 +440,6 @@ id<GREYMatcher> IdentityChooserScrim() {
 
 id<GREYMatcher> FakeAddAccountScreenCancelButton() {
   return [ChromeMatchersAppInterface fakeFakeAddAccountScreenCancelButton];
-}
-
-id<GREYMatcher> PromoScreenPrimaryButtonMatcher() {
-  return [ChromeMatchersAppInterface promoScreenPrimaryButtonMatcher];
-}
-
-id<GREYMatcher> PromoScreenSecondaryButtonMatcher() {
-  return [ChromeMatchersAppInterface promoScreenSecondaryButtonMatcher];
 }
 
 id<GREYMatcher> SettingsAccountButton() {
@@ -473,14 +527,6 @@ id<GREYMatcher> SettingsMenuSafetyCheckButton() {
   return [ChromeMatchersAppInterface settingsMenuSafetyCheckButton];
 }
 
-id<GREYMatcher> PaymentRequestView() {
-  return [ChromeMatchersAppInterface paymentRequestView];
-}
-
-id<GREYMatcher> PaymentRequestErrorView() {
-  return [ChromeMatchersAppInterface paymentRequestErrorView];
-}
-
 id<GREYMatcher> VoiceSearchButton() {
   return [ChromeMatchersAppInterface voiceSearchButton];
 }
@@ -497,8 +543,14 @@ id<GREYMatcher> BrowsingDataButtonMatcher() {
   return [ChromeMatchersAppInterface browsingDataButtonMatcher];
 }
 
+// TODO(crbug.com/487269108): Delete the BrowsingDataConfirmButtonMatcher()
+// once the feature flag `kPasswordRemovalFromDeleteBrowsingData` is enabled.
 id<GREYMatcher> BrowsingDataConfirmButtonMatcher() {
   return [ChromeMatchersAppInterface browsingDataConfirmButtonMatcher];
+}
+
+id<GREYMatcher> BrowsingDataDoneButtonMatcher() {
+  return [ChromeMatchersAppInterface browsingDataDoneButtonMatcher];
 }
 
 id<GREYMatcher> ClearBrowsingHistoryButton() {
@@ -545,20 +597,12 @@ id<GREYMatcher> NTPFeedMenuDisableButton() {
   return [ChromeMatchersAppInterface ntpFeedMenuDisableButton];
 }
 
-id<GREYMatcher> WarningMessageView() {
-  return [ChromeMatchersAppInterface warningMessageView];
-}
-
-id<GREYMatcher> PaymentRequestPickerRow() {
-  return [ChromeMatchersAppInterface paymentRequestPickerRow];
-}
-
-id<GREYMatcher> PaymentRequestPickerSearchBar() {
-  return [ChromeMatchersAppInterface paymentRequestPickerSearchBar];
-}
-
 id<GREYMatcher> OpenNewWindowMenuButton() {
   return [ChromeMatchersAppInterface openNewWindowMenuButton];
+}
+
+id<GREYMatcher> SearchBar() {
+  return [ChromeMatchersAppInterface searchBar];
 }
 
 id<GREYMatcher> SystemSelectionCallout() {
@@ -613,6 +657,10 @@ id<GREYMatcher> DeleteButton() {
   return [ChromeMatchersAppInterface deleteButton];
 }
 
+id<GREYMatcher> SwipeActionDeleteButton() {
+  return [ChromeMatchersAppInterface swipeActionDeleteButton];
+}
+
 id<GREYMatcher> ContextMenuCopyButton() {
   return [ChromeMatchersAppInterface contextMenuCopyButton];
 }
@@ -623,6 +671,10 @@ id<GREYMatcher> NewTabPageOmnibox() {
 
 id<GREYMatcher> FakeOmnibox() {
   return [ChromeMatchersAppInterface fakeOmnibox];
+}
+
+id<GREYMatcher> SnackbarViewMatcher() {
+  return [ChromeMatchersAppInterface snackbarViewMatcher];
 }
 
 id<GREYMatcher> DiscoverHeaderLabel() {
@@ -680,22 +732,52 @@ id<GREYMatcher> TabStripGroupCellAtIndex(unsigned int index) {
   return [ChromeMatchersAppInterface tabStripGroupCellAtIndex:index];
 }
 
+id<GREYMatcher> BlueDotOnTabStripCellAtIndex(unsigned int index) {
+  return [ChromeMatchersAppInterface blueDotOnTabStripCellAtIndex:index];
+}
+
+id<GREYMatcher> NotificationDotOnTabStripGroupCellAtIndex(unsigned int index) {
+  return [ChromeMatchersAppInterface
+      notificationDotOnTabStripGroupCellAtIndex:index];
+}
+
+id<GREYMatcher> TabGroupsPanelNotificationCellAtIndex(unsigned int index) {
+  return
+      [ChromeMatchersAppInterface tabGroupsPanelNotificationCellAtIndex:index];
+}
+
 id<GREYMatcher> TabGroupsPanelCellAtIndex(unsigned int index) {
   return [ChromeMatchersAppInterface tabGroupsPanelCellAtIndex:index];
 }
 
 id<GREYMatcher> TabGroupsPanelCellWithName(NSString* group_name,
-                                           NSInteger tab_count) {
+                                           NSInteger tab_count,
+                                           bool shared) {
   return [ChromeMatchersAppInterface tabGroupsPanelCellWithName:group_name
-                                                          count:tab_count];
+                                                          count:tab_count
+                                                         shared:shared];
+}
+
+id<GREYMatcher> TabGroupRecentActivityCellAtIndex(unsigned int index) {
+  return [ChromeMatchersAppInterface tabGroupRecentActivityCellAtIndex:index];
+}
+
+id<GREYMatcher> TabGroupActivityLabelOnGroupCellAtIndex(unsigned int index) {
+  return [ChromeMatchersAppInterface
+      tabGroupActivityLabelOnGroupCellAtIndex:index];
+}
+
+id<GREYMatcher> TabGroupActivityLabelOnGridCellAtIndex(unsigned int index) {
+  return
+      [ChromeMatchersAppInterface tabGroupActivityLabelOnGridCellAtIndex:index];
 }
 
 id<GREYMatcher> TabGridDoneButton() {
   return [ChromeMatchersAppInterface tabGridDoneButton];
 }
 
-id<GREYMatcher> TabGridCloseAllButton() {
-  return [ChromeMatchersAppInterface tabGridCloseAllButton];
+id<GREYMatcher> TabGridOverflowMenuButton() {
+  return [ChromeMatchersAppInterface tabGridOverflowMenuButton];
 }
 
 id<GREYMatcher> TabGridUndoCloseAllButton() {
@@ -742,10 +824,6 @@ id<GREYMatcher> TabGridTabGroupsPanelButton() {
   return [ChromeMatchersAppInterface tabGridTabGroupsPanelButton];
 }
 
-id<GREYMatcher> TabGridThirdPanelButton() {
-  return [ChromeMatchersAppInterface tabGridThirdPanelButton];
-}
-
 id<GREYMatcher> TabGridNormalModePageControl() {
   return [ChromeMatchersAppInterface tabGridNormalModePageControl];
 }
@@ -764,6 +842,10 @@ id<GREYMatcher> RegularTabGrid() {
 
 id<GREYMatcher> IncognitoTabGrid() {
   return [ChromeMatchersAppInterface incognitoTabGrid];
+}
+
+id<GREYMatcher> InactiveTabGrid() {
+  return [ChromeMatchersAppInterface inactiveTabGrid];
 }
 
 id<GREYMatcher> TabGridCloseButtonForCellAtIndex(unsigned int index) {
@@ -812,9 +894,19 @@ id<GREYMatcher> ContentViewSmallerThanScrollView() {
 }
 
 id<GREYMatcher> HistoryEntry(const std::string& url, const std::string& title) {
-  return [ChromeMatchersAppInterface
-      historyEntryForURL:base::SysUTF8ToNSString(url)
-                   title:base::SysUTF8ToNSString(title)];
+  return grey_allOf(
+      grey_accessibilityLabel(
+          [NSString stringWithFormat:@"%@, %@", base::SysUTF8ToNSString(title),
+                                     base::SysUTF8ToNSString(url)]),
+      grey_sufficientlyVisible(), nil);
+}
+
+id<GREYMatcher> HistoryEntry(const GURL& url, const std::string& title) {
+  std::string url_string = base::UTF16ToUTF8(
+      url_formatter::
+          FormatUrlForDisplayOmitSchemePathTrivialSubdomainsAndMobilePrefix(
+              url));
+  return HistoryEntry(url_string, title);
 }
 
 id<GREYMatcher> SettingsToolbarAddButton() {
@@ -844,6 +936,7 @@ id<GREYMatcher> SafetyCheckTableViewMatcher() {
 id<GREYMatcher> AlertAction(NSString* title) {
   return grey_allOf(
       grey_accessibilityID([title stringByAppendingString:@"AlertAction"]),
+      grey_kindOfClassName(@"_UIAlertControllerActionView"),
       grey_interactable(), nil);
 }
 
@@ -854,6 +947,10 @@ id<GREYMatcher> ActivityViewHeader(NSString* url_host, NSString* page_title) {
 
 id<GREYMatcher> UseSuggestedPasswordMatcher() {
   return [ChromeMatchersAppInterface useSuggestedPasswordMatcher];
+}
+
+id<GREYMatcher> ToolbarButtonWithID(NSString* button_id) {
+  return [ChromeMatchersAppInterface toolbarButtonWithID:button_id];
 }
 
 #pragma mark - Overflow Menu Destinations
@@ -894,6 +991,10 @@ id<GREYMatcher> SettingsDestinationButton() {
   return [ChromeMatchersAppInterface settingsDestinationButton];
 }
 
+id<GREYMatcher> TranslateDestinationButton() {
+  return [ChromeMatchersAppInterface translateDestinationButton];
+}
+
 id<GREYMatcher> WhatsNewDestinationButton() {
   return [ChromeMatchersAppInterface whatsNewDestinationButton];
 }
@@ -902,16 +1003,6 @@ id<GREYMatcher> WhatsNewDestinationButton() {
 
 id<GREYMatcher> SettingsActionButton() {
   return [ChromeMatchersAppInterface settingsActionButton];
-}
-
-#pragma mark - Promo style view controller
-
-id<GREYMatcher> PromoStylePrimaryActionButtonMatcher() {
-  return [ChromeMatchersAppInterface promoStylePrimaryActionButtonMatcher];
-}
-
-id<GREYMatcher> PromoStyleSecondaryActionButtonMatcher() {
-  return [ChromeMatchersAppInterface promoStyleSecondaryActionButtonMatcher];
 }
 
 #pragma mark - Incognito Interstitial
@@ -1022,8 +1113,16 @@ id<GREYMatcher> TabGroupOverflowMenuButton() {
   return [ChromeMatchersAppInterface tabGroupOverflowMenuButton];
 }
 
-id<GREYMatcher> TabGroupBackButton() {
-  return [ChromeMatchersAppInterface tabGroupBackButton];
+id<GREYMatcher> CloseTabGroupButton() {
+  return [ChromeMatchersAppInterface closeTabGroupButton];
+}
+
+id<GREYMatcher> TabGroupActivitySummaryCell() {
+  return [ChromeMatchersAppInterface tabGroupActivitySummaryCell];
+}
+
+id<GREYMatcher> TabGroupActivitySummaryCellCloseButton() {
+  return [ChromeMatchersAppInterface tabGroupActivitySummaryCellCloseButton];
 }
 
 #pragma mark - Tab Groups Context Menus
@@ -1068,6 +1167,10 @@ id<GREYMatcher> ManageGroupButton() {
   return [ChromeMatchersAppInterface manageGroupButton];
 }
 
+id<GREYMatcher> RecentActivityButton() {
+  return [ChromeMatchersAppInterface recentActivityButton];
+}
+
 id<GREYMatcher> LeaveSharedGroupButton() {
   return [ChromeMatchersAppInterface leaveSharedGroupButton];
 }
@@ -1104,6 +1207,24 @@ id<GREYMatcher> FakeJoinFlowView() {
 
 id<GREYMatcher> TabGroupsPanel() {
   return [ChromeMatchersAppInterface tabGroupsPanel];
+}
+
+#pragma mark - Button Stack
+
+id<GREYMatcher> ButtonStackPrimaryButton() {
+  return [ChromeMatchersAppInterface buttonStackPrimaryButton];
+}
+
+id<GREYMatcher> ButtonStackSecondaryButton() {
+  return [ChromeMatchersAppInterface buttonStackSecondaryButton];
+}
+
+id<GREYMatcher> ButtonStackTertiaryButton() {
+  return [ChromeMatchersAppInterface buttonStackTertiaryButton];
+}
+
+id<GREYMatcher> ButtonStackCheckmarkSymbol() {
+  return [ChromeMatchersAppInterface buttonStackCheckmarkSymbol];
 }
 
 }  // namespace chrome_test_util

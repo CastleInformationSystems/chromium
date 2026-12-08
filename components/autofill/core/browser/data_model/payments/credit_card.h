@@ -6,6 +6,7 @@
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_DATA_MODEL_PAYMENTS_CREDIT_CARD_H_
 
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,6 +20,7 @@
 #include "components/autofill/core/browser/data_model/usage_history_information.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
+#include "components/autofill/core/common/autofill_payments_features.h"
 #include "url/gurl.h"
 
 namespace autofill {
@@ -81,6 +83,16 @@ class CreditCard : public FormGroup {
     kExternalIssuer = 2,
   };
 
+  // The source of the card benefits. This must stay in sync with the proto
+  // enum in autofill_specifics.proto.
+  enum class BenefitSource {
+    kSourceUnknown = 0,
+    kSourceAmex = 1,
+    kSourceBmo = 2,
+    kSourceCurinos = 3,
+    kMaxValue = kSourceCurinos,
+  };
+
   // Whether the card has been enrolled in the virtual card feature. This must
   // stay in sync with the proto enum in autofill_specifics.proto. A java
   // IntDef@ is generated from this.
@@ -140,6 +152,19 @@ class CreditCard : public FormGroup {
     kRetrievalUnenrolledAndEligible = 3,
   };
 
+  // The source of the card creation, indicating whether the card was added
+  // through a Chrome-related service, or through an external service (which
+  // includes Android Autofill). This must stay in sync with the proto enum in
+  // autofill_specifics.proto.
+  enum class CardCreationSource {
+    // State unspecified. This is the default value of this enum.
+    kCreationSourceUnspecified = 0,
+    // The card was added through Chrome.
+    kCreationSourceChromePayments = 1,
+    // The card was added outside of Chrome.
+    kCreationSourceNonChromePayments = 2,
+  };
+
   // Creates a copy of the passed in credit card, and sets its `record_type` to
   // `CreditCard::RecordType::kVirtualCard`. This is used to differentiate
   // virtual cards from their real counterpart on the UI layer.
@@ -158,6 +183,15 @@ class CreditCard : public FormGroup {
   static std::u16string GetObfuscatedStringForCardDigits(
       int obfuscation_length,
       const std::u16string& digits);
+
+  // Conversion between benefit source enum and benefit source in string.
+  // Benefit source in string can be fully migrated to the enum after
+  // feature flag `AutofillEnableCardBenefitsSourceSync` is default-enabled
+  // and cleaned up.
+  static std::string_view GetBenefitSourceStringFromEnum(
+      BenefitSource benefit_source_enum);
+  static BenefitSource GetEnumFromBenefitSourceString(
+      std::string_view benefit_source);
 
   CreditCard(const std::string& guid, const std::string& origin);
 
@@ -215,18 +249,19 @@ class CreditCard : public FormGroup {
   bool IsDeletable() const;
 
   // FormGroup:
-  void GetMatchingTypes(const std::u16string& text,
-                        const std::string& app_locale,
+  void GetMatchingTypes(std::u16string_view text,
+                        std::string_view app_locale,
                         FieldTypeSet* matching_types) const override;
+  using FormGroup::GetInfo;
   std::u16string GetInfo(const AutofillType& type,
-                         const std::string& app_locale) const override;
+                         std::string_view app_locale) const override;
   std::u16string GetRawInfo(FieldType type) const override;
   void SetRawInfoWithVerificationStatus(FieldType type,
-                                        const std::u16string& value,
+                                        std::u16string_view value,
                                         VerificationStatus status) override;
   bool SetInfoWithVerificationStatus(const AutofillType& type,
-                                     const std::u16string& value,
-                                     const std::string& app_locale,
+                                     std::u16string_view value,
+                                     std::string_view app_locale,
                                      VerificationStatus status) override;
   VerificationStatus GetVerificationStatus(FieldType type) const override;
 
@@ -268,14 +303,14 @@ class CreditCard : public FormGroup {
     issuer_id_ = std::string(issuer_id);
   }
 
-  // If the card numbers for |this| and |imported_card| match, and merging the
+  // If the card numbers for `this` and `imported_card` match, and merging the
   // two wouldn't result in unverified data overwriting verified data,
-  // overwrites |this| card's data with the data in |imported_card|. Returns
+  // overwrites `this` card's data with the data in `imported_card`. Returns
   // true if the card numbers match, false otherwise.
   [[nodiscard]] bool UpdateFromImportedCard(const CreditCard& imported_card,
                                             const std::string& app_locale);
 
-  // Comparison for Sync.  Returns 0 if the card is the same as |this|, or < 0,
+  // Comparison for Sync.  Returns 0 if the card is the same as `this`, or < 0,
   // or > 0 if it is different.  The implied ordering can be used for culling
   // duplicates.  The ordering is based on collation order of the textual
   // contents of the fields.
@@ -304,16 +339,13 @@ class CreditCard : public FormGroup {
   // Returns true if expiration date for `this` card is the same as `other`.
   [[nodiscard]] bool HasSameExpirationDateAs(const CreditCard& other) const;
 
-  // Calculates the ranking score used for ranking the card suggestion. If
-  // `use_frecency` is true we use the new ranking algorithm.
-  double GetRankingScore(base::Time current_time,
-                         bool use_frecency = false) const;
+  // Calculates the ranking score used for ranking the card suggestion.
+  double GetRankingScore(base::Time current_time) const;
 
   // Compares two credit cards and returns if the current card has a greater
   // ranking score than `other`.
   bool HasGreaterRankingThan(const CreditCard& other,
-                             base::Time comparison_time,
-                             bool use_frecency = false) const;
+                             base::Time comparison_time) const;
 
   // Equality operators compare GUIDs, origins, and the contents.
   // Usage metadata (use count, use date, modification date) are NOT compared.
@@ -349,14 +381,14 @@ class CreditCard : public FormGroup {
 
   // Returns the card number.
   const std::u16string& number() const { return number_; }
-  // Sets |number_| to |number| and computes the appropriate card issuer
-  // |network_|.
-  void SetNumber(const std::u16string& number);
+  // Sets `number_` to `number` and computes the appropriate card issuer
+  // `network_`.
+  void SetNumber(std::u16string number);
 
   // Logs the number of days since the card was last used and records its use.
   void RecordAndLogUse();
 
-  // Returns whether the card is expired based on |current_time|.
+  // Returns whether the card is expired based on `current_time`.
   bool IsExpired(base::Time current_time) const;
 
   // Returns whether the card is a masked card. Such cards will only have
@@ -375,20 +407,20 @@ class CreditCard : public FormGroup {
     billing_address_id_ = id;
   }
 
-  // Sets |expiration_month_| to the integer conversion of |text| and returns
+  // Sets `expiration_month_` to the integer conversion of `text` and returns
   // whether the operation was successful.
-  bool SetExpirationMonthFromString(const std::u16string& text,
-                                    const std::string& app_locale);
+  bool SetExpirationMonthFromString(std::u16string_view text,
+                                    std::string_view app_locale);
 
-  // Sets |expiration_year_| to the integer conversion of |text|. Will handle
+  // Sets `expiration_year_` to the integer conversion of `text`. Will handle
   // 4-digit year or 2-digit year (eventually converted to 4-digit year).
   // Returns whether the operation was successful.
-  bool SetExpirationYearFromString(const std::u16string& text);
+  bool SetExpirationYearFromString(std::u16string_view text);
 
-  // Sets |expiration_year_| and |expiration_month_| to the integer conversion
-  // of |text|. Will handle mmyy, mmyyyy, mm-yyyy and mm-yy as well as single
+  // Sets `expiration_year_` and `expiration_month_` to the integer conversion
+  // of `text`. Will handle mmyy, mmyyyy, mm-yyyy and mm-yy as well as single
   // digit months, with various separators.
-  void SetExpirationDateFromString(const std::u16string& text);
+  void SetExpirationDateFromString(std::u16string_view text);
 
   // Various display functions.
 
@@ -425,7 +457,7 @@ class CreditCard : public FormGroup {
   // digits of the card.
   std::u16string NetworkAndLastFourDigits(int obfuscation_length = 4) const;
   // A label for this card formatted as 'CardName ****2345', where the name is
-  // that returned by |CardNameForAutofillDisplay|. If the last four digits are
+  // that returned by `CardNameForAutofillDisplay`. If the last four digits are
   // unavailable returns just the card name, and vice-versa.
   std::u16string CardNameAndLastFourDigits(
       std::u16string customized_nickname = std::u16string(),
@@ -449,6 +481,12 @@ class CreditCard : public FormGroup {
   std::u16string CardIdentifierStringAndDescriptiveExpiration(
       const std::string& app_locale,
       std::u16string customized_nickname = std::u16string()) const;
+
+  // A name to identify this card. It is the nickname if available, or the
+  // product description. If neither are available, returns nullopt.
+  std::optional<std::u16string> CardIdentifierForAutofillDisplay(
+      const std::u16string& customized_nickname = std::u16string()) const;
+
   // A label for this card formatted as 'Expires on MM/YY'.
   // This label is used as a second line label when the autofill dropdown
   // uses a two line layout and the credit card number is selected.
@@ -468,7 +506,7 @@ class CreditCard : public FormGroup {
   bool HasNameOnCard() const;
 
   // Returns whether the card has a non-empty nickname that also
-  // passes |IsNicknameValid| checks.
+  // passes `IsNicknameValid` checks.
   bool HasNonEmptyValidNickname() const;
 
   // Should be used ONLY by tests.
@@ -511,6 +549,12 @@ class CreditCard : public FormGroup {
     product_terms_url_ = product_terms_url;
   }
 
+  const std::string& benefit_source() const { return benefit_source_; }
+
+  void set_benefit_source(std::string_view benefit_source) {
+    benefit_source_ = std::string(benefit_source);
+  }
+
   const std::u16string& cvc() const { return cvc_; }
   void clear_cvc() { cvc_.clear(); }
   void set_cvc(const std::u16string& cvc) { cvc_ = cvc; }
@@ -530,8 +574,18 @@ class CreditCard : public FormGroup {
         card_info_retrieval_enrollment_state;
   }
 
+  CardCreationSource card_creation_source() const {
+    return card_creation_source_;
+  }
+  void set_card_creation_source(CardCreationSource card_creation_source) {
+    card_creation_source_ = card_creation_source;
+  }
+
   UsageHistoryInformation& usage_history();
   const UsageHistoryInformation& usage_history() const;
+
+  bool is_bnpl_card() const { return is_bnpl_card_; }
+  void set_is_bnpl_card(bool is_bnpl_card) { is_bnpl_card_ = is_bnpl_card; }
 
  private:
   friend class CreditCardTestApi;
@@ -621,10 +675,11 @@ class CreditCard : public FormGroup {
 
   // The issuer id of the card. This is set for server cards only (both actual
   // cards and virtual cards).
+  // TODO(crbug.com/412749171): Change issuer_id_ to use an enum.
   std::string issuer_id_;
 
   // For masked server cards, this is the ID assigned by the server to uniquely
-  // identify this card. |server_id_| is the legacy version of this.
+  // identify this card. `server_id_` is the legacy version of this.
   // TODO(crbug.com/40146355): remove server_id_ after full deprecation
   int64_t instrument_id_;
 
@@ -652,6 +707,10 @@ class CreditCard : public FormGroup {
   // page.
   GURL product_terms_url_;
 
+  // The source of the card benefits. This is set for server cards with
+  // benefits available only (both actual cards and virtual cards).
+  std::string benefit_source_;
+
   // The card verification code of the card. May be empty.
   std::u16string cvc_;
 
@@ -665,7 +724,16 @@ class CreditCard : public FormGroup {
   CardInfoRetrievalEnrollmentState card_info_retrieval_enrollment_state_ =
       CardInfoRetrievalEnrollmentState::kRetrievalUnspecified;
 
+  // The source of the card creation, indicating whether the card was added
+  // through a Chrome-related service, or through an external service (which
+  // includes Android Autofill).
+  CardCreationSource card_creation_source_ =
+      CardCreationSource::kCreationSourceUnspecified;
+
   UsageHistoryInformation usage_history_information_;
+
+  // True if this card was created during the BNPL flow, false otherwise.
+  bool is_bnpl_card_ = false;
 };
 
 // So we can compare CreditCards with EXPECT_EQ().

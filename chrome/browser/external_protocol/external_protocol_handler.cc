@@ -20,7 +20,6 @@
 #include "base/strings/string_util.h"
 #include "base/types/optional_util.h"
 #include "build/build_config.h"
-#include "build/chromeos_buildflags.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/external_protocol/auto_launch_protocols_policy_handler.h"
 #include "chrome/browser/external_protocol/constants.h"
@@ -39,7 +38,7 @@
 #include "url/gurl.h"
 #include "url/origin.h"
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS_ASH)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/sharing/click_to_call/click_to_call_ui_controller.h"
 #include "chrome/browser/sharing/click_to_call/click_to_call_utils.h"
 #endif
@@ -178,7 +177,7 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   g_browser_process->safe_browsing_service()->ReportExternalAppRedirect(
-      web_contents, url.scheme(), url.possibly_invalid_spec());
+      web_contents, url.GetScheme(), url.possibly_invalid_spec());
 #endif
 
   // |web_contents| is only passed in to find browser context. Do not assume
@@ -191,12 +190,12 @@ void LaunchUrlWithoutSecurityCheckWithDelegate(
       "Launched external handler for '" + url.possibly_invalid_spec() + "'.");
 
   platform_util::OpenExternal(
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
       Profile::FromBrowserContext(web_contents->GetBrowserContext()),
 #endif
       url);
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS_ASH)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
   // If the protocol navigation occurs in a new tab, close it.
   // Avoid calling CloseContents if the tab is not in this browser's tab strip
   // model; this can happen if the protocol was initiated by something
@@ -244,7 +243,7 @@ void OnDefaultSchemeClientWorkerFinished(
   bool chrome_is_default_handler = state == shell_integration::IS_DEFAULT;
 
   // On ChromeOS, Click to Call is integrated into the external protocol dialog.
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS_ASH)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
   if (web_contents && ShouldOfferClickToCallForURL(
                           web_contents->GetBrowserContext(), escaped_url)) {
     // Handle tel links by opening the Click to Call dialog. This will call back
@@ -308,12 +307,12 @@ bool IsSchemeOriginPairAllowedByPolicy(const std::string& scheme,
   if (!initiating_origin)
     return false;
 
-  const base::Value::List& exempted_protocols =
+  const base::ListValue& exempted_protocols =
       prefs->GetList(prefs::kAutoLaunchProtocolsFromOrigins);
 
-  const base::Value::List* origin_patterns = nullptr;
+  const base::ListValue* origin_patterns = nullptr;
   for (const base::Value& entry : exempted_protocols) {
-    const base::Value::Dict& protocol_origins_map = entry.GetDict();
+    const base::DictValue& protocol_origins_map = entry.GetDict();
     const std::string* protocol = protocol_origins_map.FindString(
         policy::external_protocol::kProtocolNameKey);
     DCHECK(protocol);
@@ -429,10 +428,10 @@ ExternalProtocolHandler::BlockState ExternalProtocolHandler::GetBlockState(
 
     if (MayRememberAllowDecisionsForThisOrigin(initiating_origin)) {
       // Check if there is a matching {Origin+Protocol} pair exemption:
-      const base::Value::Dict& allowed_origin_protocol_pairs =
+      const base::DictValue& allowed_origin_protocol_pairs =
           profile_prefs->GetDict(
               prefs::kProtocolHandlerPerOriginAllowedProtocols);
-      const base::Value::Dict* allowed_protocols_for_origin =
+      const base::DictValue* allowed_protocols_for_origin =
           allowed_origin_protocol_pairs.FindDict(
               initiating_origin->Serialize());
       if (allowed_protocols_for_origin) {
@@ -471,11 +470,11 @@ void ExternalProtocolHandler::SetBlockState(
           profile_prefs, prefs::kProtocolHandlerPerOriginAllowedProtocols);
 
       const std::string serialized_origin = initiating_origin.Serialize();
-      base::Value::Dict* allowed_protocols_for_origin =
+      base::DictValue* allowed_protocols_for_origin =
           update_allowed_origin_protocol_pairs->FindDict(serialized_origin);
       if (!allowed_protocols_for_origin) {
         update_allowed_origin_protocol_pairs->Set(serialized_origin,
-                                                  base::Value::Dict());
+                                                  base::DictValue());
         allowed_protocols_for_origin =
             update_allowed_origin_protocol_pairs->FindDict(serialized_origin);
       }
@@ -526,7 +525,7 @@ void ExternalProtocolHandler::LaunchUrl(
   // TODO(mgiuca): This essentially amounts to "remove illegal characters from
   // the URL", something that probably should be done by the GURL constructor
   // itself. The GURL constructor does do it in some cases (e.g., mailto) but
-  // not in general. https://crbug.com/788244.
+  // not in general. https://crbug.com/40551459.
   std::string escaped_url_string = base::EscapeExternalHandlerValue(url.spec());
   GURL escaped_url(escaped_url_string);
 
@@ -535,7 +534,7 @@ void ExternalProtocolHandler::LaunchUrl(
   if (web_contents)  // Maybe NULL during testing.
     profile = Profile::FromBrowserContext(web_contents->GetBrowserContext());
   BlockState block_state = GetBlockStateWithDelegate(
-      escaped_url.scheme(), base::OptionalToPtr(initiating_origin),
+      escaped_url.GetScheme(), base::OptionalToPtr(initiating_origin),
       g_external_protocol_handler_delegate, profile);
   if (block_state == BLOCK) {
     AddMessageToConsole(

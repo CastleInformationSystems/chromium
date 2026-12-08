@@ -66,6 +66,7 @@
 #include "net/third_party/quiche/src/quiche/quic/core/crypto/crypto_protocol.h"
 #include "net/third_party/quiche/src/quiche/quic/core/crypto/quic_decrypter.h"
 #include "net/third_party/quiche/src/quiche/quic/core/crypto/quic_encrypter.h"
+#include "net/third_party/quiche/src/quiche/quic/core/http/http_constants.h"
 #include "net/third_party/quiche/src/quiche/quic/core/quic_connection_id.h"
 #include "net/third_party/quiche/src/quiche/quic/core/quic_packet_writer.h"
 #include "net/third_party/quiche/src/quiche/quic/core/quic_tag.h"
@@ -99,6 +100,23 @@ const size_t kMaxReadersPerQuicSession = 5;
 const handles::NetworkHandle kDefaultNetworkForTests = 1;
 const handles::NetworkHandle kNewNetworkForTests = 2;
 
+class TestingQuicConnection : public quic::QuicConnection {
+ public:
+  using quic::QuicConnection::QuicConnection;
+
+  void OnKeepAliveTimeout() override {
+    keep_alive_timeout_callback_.Run();
+    quic::QuicConnection::OnKeepAliveTimeout();
+  }
+
+  void SetKeepAliveTimeoutCallback(base::RepeatingCallback<void()> callback) {
+    keep_alive_timeout_callback_ = std::move(callback);
+  }
+
+ private:
+  base::RepeatingCallback<void()> keep_alive_timeout_callback_;
+};
+
 // A subclass of QuicChromiumClientSession that allows OnPathDegrading to be
 // mocked.
 class TestingQuicChromiumClientSession : public QuicChromiumClientSession {
@@ -106,6 +124,8 @@ class TestingQuicChromiumClientSession : public QuicChromiumClientSession {
   using QuicChromiumClientSession::QuicChromiumClientSession;
 
   MOCK_METHOD(void, OnPathDegrading, (), (override));
+  MOCK_METHOD(void, RegisterQuicConnectionClosePayload, (), (override));
+  MOCK_METHOD(void, UnregisterQuicConnectionClosePayload, (), (override));
 
   void ReallyOnPathDegrading() { QuicChromiumClientSession::OnPathDegrading(); }
 };
@@ -134,7 +154,8 @@ class QuicChromiumClientSessionTest
                      SocketTag(),
                      NetworkAnonymizationKey(),
                      SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false),
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false),
         destination_(url::kHttpsScheme, kServerHostname, kServerPort),
         default_network_(handles::kInvalidNetworkHandle),
         client_maker_(version_,
@@ -172,11 +193,16 @@ class QuicChromiumClientSessionTest
     socket->Connect(kIpEndPoint);
     QuicChromiumPacketWriter* writer = new net::QuicChromiumPacketWriter(
         socket.get(), base::SingleThreadTaskRunner::GetCurrentDefault().get());
-    quic::QuicConnection* connection = new quic::QuicConnection(
+    auto* connection = new TestingQuicConnection(
         quic::QuicUtils::CreateRandomConnectionId(&random_),
         quic::QuicSocketAddress(), ToQuicSocketAddress(kIpEndPoint), &helper_,
         &alarm_factory_, writer, true, quic::Perspective::IS_CLIENT,
         quic::test::SupportedVersions(version_), connection_id_generator_);
+    ping_alarm_ = quic::test::QuicTestAlarmProxy(
+        quic::test::QuicConnectionPeer::GetPingAlarm(connection));
+    connection->SetKeepAliveTimeoutCallback(
+        base::BindRepeating(&QuicChromiumClientSessionTest::OnKeepAliveTimeout,
+                            base::Unretained(this)));
     session_ = std::make_unique<TestingQuicChromiumClientSession>(
         connection, std::move(socket),
         /*stream_factory=*/nullptr, &crypto_client_stream_factory_, &clock_,
@@ -201,8 +227,7 @@ class QuicChromiumClientSessionTest
         base::DefaultTickClock::GetInstance(),
         base::SingleThreadTaskRunner::GetCurrentDefault().get(),
         /*socket_performance_watcher=*/nullptr, ConnectionEndpointMetadata(),
-        /*report_ecn=*/true, /*enable_origin_frame=*/true,
-        /*allow_server_preferred_address=*/true,
+        /*enable_origin_frame=*/true, /*allow_server_preferred_address=*/true,
         MultiplexedSessionCreationInitiator::kUnknown,
         NetLogWithSource::Make(NetLogSourceType::NONE));
     if (connectivity_monitor_) {
@@ -227,6 +252,9 @@ class QuicChromiumClientSessionTest
       if (connectivity_monitor_) {
         session_->RemoveConnectivityObserver(connectivity_monitor_.get());
       }
+      if (session_->connection()->connected()) {
+        EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
+      }
       session_->CloseSessionOnError(
           ERR_ABORTED, quic::QUIC_INTERNAL_ERROR,
           quic::ConnectionCloseBehavior::SILENT_CLOSE);
@@ -236,6 +264,8 @@ class QuicChromiumClientSessionTest
   void CompleteCryptoHandshake() {
     ASSERT_THAT(session_->CryptoConnect(callback_.callback()), IsOk());
   }
+
+  void OnKeepAliveTimeout() { keep_alive_timeouts_++; }
 
   std::unique_ptr<QuicChromiumPacketWriter> CreateQuicChromiumPacketWriter(
       DatagramClientSocket* socket,
@@ -291,6 +321,8 @@ class QuicChromiumClientSessionTest
   bool allow_port_migration_ = false;
   quic::test::MockConnectionIdGenerator connection_id_generator_;
   quic::test::NoopQpackStreamSenderDelegate noop_qpack_stream_sender_delegate_;
+  int keep_alive_timeouts_ = 0;
+  std::optional<quic::test::QuicTestAlarmProxy> ping_alarm_;
 };
 
 INSTANTIATE_TEST_SUITE_P(VersionIncludeStreamDependencySequence,
@@ -477,6 +509,7 @@ TEST_P(QuicChromiumClientSessionTest, Handle) {
                                       TRAFFIC_ANNOTATION_FOR_TESTS));
   EXPECT_TRUE(handle->ReleaseStream() != nullptr);
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   quic_data.Resume();
   EXPECT_TRUE(quic_data.AllReadDataConsumed());
   EXPECT_TRUE(quic_data.AllWriteDataConsumed());
@@ -544,6 +577,7 @@ TEST_P(QuicChromiumClientSessionTest, StreamRequest) {
                                       TRAFFIC_ANNOTATION_FOR_TESTS));
   EXPECT_TRUE(handle->ReleaseStream() != nullptr);
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   quic_data.Resume();
   EXPECT_TRUE(quic_data.AllReadDataConsumed());
   EXPECT_TRUE(quic_data.AllWriteDataConsumed());
@@ -568,6 +602,7 @@ TEST_P(QuicChromiumClientSessionTest, ConfirmationRequiredStreamRequest) {
                                       TRAFFIC_ANNOTATION_FOR_TESTS));
   EXPECT_TRUE(handle->ReleaseStream() != nullptr);
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   quic_data.Resume();
   EXPECT_TRUE(quic_data.AllReadDataConsumed());
   EXPECT_TRUE(quic_data.AllWriteDataConsumed());
@@ -597,6 +632,7 @@ TEST_P(QuicChromiumClientSessionTest, StreamRequestBeforeConfirmation) {
 
   EXPECT_TRUE(handle->ReleaseStream() != nullptr);
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   quic_data.Resume();
   EXPECT_TRUE(quic_data.AllReadDataConsumed());
   EXPECT_TRUE(quic_data.AllWriteDataConsumed());
@@ -631,6 +667,7 @@ TEST_P(QuicChromiumClientSessionTest, CancelStreamRequestBeforeRelease) {
                                       TRAFFIC_ANNOTATION_FOR_TESTS));
   handle.reset();
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   quic_data.Resume();
   EXPECT_TRUE(quic_data.AllReadDataConsumed());
   EXPECT_TRUE(quic_data.AllWriteDataConsumed());
@@ -744,6 +781,7 @@ TEST_P(QuicChromiumClientSessionTest, AsyncStreamRequest) {
   EXPECT_THAT(callback2.WaitForResult(), IsOk());
   EXPECT_TRUE(handle2->ReleaseStream() != nullptr);
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   quic_data.Resume();
   EXPECT_TRUE(quic_data.AllReadDataConsumed());
   EXPECT_TRUE(quic_data.AllWriteDataConsumed());
@@ -812,6 +850,7 @@ TEST_P(QuicChromiumClientSessionTest, ReadAfterConnectionClose) {
                                    callback2.callback(),
                                    TRAFFIC_ANNOTATION_FOR_TESTS));
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   session_->connection()->CloseConnection(
       quic::QUIC_NETWORK_IDLE_TIMEOUT, "Timed out",
       quic::ConnectionCloseBehavior::SILENT_CLOSE);
@@ -879,6 +918,7 @@ TEST_P(QuicChromiumClientSessionTest, ClosedWithAsyncStreamRequest) {
                                    callback2.callback(),
                                    TRAFFIC_ANNOTATION_FOR_TESTS));
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload);
   session_->connection()->CloseConnection(
       quic::QUIC_NETWORK_IDLE_TIMEOUT, "Timed out",
       quic::ConnectionCloseBehavior::SILENT_CLOSE);
@@ -952,6 +992,7 @@ TEST_P(QuicChromiumClientSessionTest, CancelPendingStreamRequest) {
   session_->OnStopSendingFrame(stop_sending);
   EXPECT_EQ(kMaxOpenStreams - 1, session_->GetNumActiveStreams());
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload);
   quic_data.Resume();
   EXPECT_TRUE(quic_data.AllReadDataConsumed());
   EXPECT_TRUE(quic_data.AllWriteDataConsumed());
@@ -979,6 +1020,7 @@ TEST_P(QuicChromiumClientSessionTest, ConnectionCloseBeforeStreamRequest) {
   session_->connection()->SendPing();
 
   // Pump the message loop to read the connection close packet.
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload);
   base::RunLoop().RunUntilIdle();
 
   // Request a stream and verify that it failed.
@@ -995,7 +1037,7 @@ TEST_P(QuicChromiumClientSessionTest, ConnectionCloseBeforeStreamRequest) {
 }
 
 TEST_P(QuicChromiumClientSessionTest, ConnectionCloseBeforeHandshakeConfirmed) {
-  if (version_.UsesTls()) {
+  if (version_.IsIetfQuic()) {
     // TODO(nharper, b/112643533): Figure out why this test fails when TLS is
     // enabled and fix it.
     return;
@@ -1081,6 +1123,7 @@ TEST_P(QuicChromiumClientSessionTest, ConnectionCloseWithPendingStreamRequest) {
 
   // Close the connection and verify that the StreamRequest completes with
   // an error.
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   quic_data.Resume();
   base::RunLoop().RunUntilIdle();
 
@@ -1316,19 +1359,22 @@ TEST_P(QuicChromiumClientSessionTest, CanPool) {
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
   EXPECT_FALSE(session_->CanPool(
       "www.example.org",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_ENABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
   EXPECT_FALSE(session_->CanPool(
       "www.example.org",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kDisable,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
 #if BUILDFLAG(IS_ANDROID)
   SocketTag tag1(SocketTag::UNSET_UID, 0x12345678);
   SocketTag tag2(getuid(), 0x87654321);
@@ -1337,13 +1383,15 @@ TEST_P(QuicChromiumClientSessionTest, CanPool) {
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, tag1,
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
   EXPECT_FALSE(session_->CanPool(
       "www.example.org",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, tag2,
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
 #endif
   EXPECT_FALSE(session_->CanPool(
       "www.example.org",
@@ -1352,32 +1400,41 @@ TEST_P(QuicChromiumClientSessionTest, CanPool) {
                                                        "bar", 443),
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
+  // Note that this isn't a session key we would actually use because if the
+  // session usage is `kProxy` then `disable_cert_verification_network_fetches`
+  // should be true to prevent possible deadlocks, but we use it here for
+  // testing.
   EXPECT_FALSE(session_->CanPool(
       "www.example.org",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kProxy, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
 
   EXPECT_TRUE(session_->CanPool(
       "mail.example.org",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
   EXPECT_TRUE(session_->CanPool(
       "mail.example.com",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
   EXPECT_FALSE(session_->CanPool(
       "mail.google.com",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
 
   const SchemefulSite kSiteFoo(GURL("http://foo.test/"));
 
@@ -1392,7 +1449,8 @@ TEST_P(QuicChromiumClientSessionTest, CanPool) {
                        SessionUsage::kDestination, SocketTag(),
                        NetworkAnonymizationKey::CreateSameSite(kSiteFoo),
                        SecureDnsPolicy::kAllow,
-                       /*require_dns_https_alpn=*/false)));
+                       /*require_dns_https_alpn=*/false,
+                       /*disable_cert_verification_network_fetches=*/false)));
   }
   {
     base::test::ScopedFeatureList feature_list;
@@ -1404,8 +1462,31 @@ TEST_P(QuicChromiumClientSessionTest, CanPool) {
                        SessionUsage::kDestination, SocketTag(),
                        NetworkAnonymizationKey::CreateSameSite(kSiteFoo),
                        SecureDnsPolicy::kAllow,
-                       /*require_dns_https_alpn=*/false)));
+                       /*require_dns_https_alpn=*/false,
+                       /*disable_cert_verification_network_fetches=*/false)));
   }
+
+  EXPECT_FALSE(session_->CanPool(
+      "www.example.org",
+      QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                     SessionUsage::kDestination, SocketTag(),
+                     NetworkAnonymizationKey(), SecureDnsPolicy::kDisable,
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
+  EXPECT_FALSE(session_->CanPool(
+      "www.example.org",
+      QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                     SessionUsage::kDestination, SocketTag(),
+                     NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                     /*require_dns_https_alpn=*/true,
+                     /*disable_cert_verification_network_fetches=*/false)));
+  EXPECT_FALSE(session_->CanPool(
+      "www.example.org",
+      QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                     SessionUsage::kDestination, SocketTag(),
+                     NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/true)));
 }
 
 // Much as above, but uses a non-empty NetworkAnonymizationKey.
@@ -1425,7 +1506,8 @@ TEST_P(QuicChromiumClientSessionTest, CanPoolWithNetworkAnonymizationKey) {
       kServerHostname, kServerPort, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
       SessionUsage::kDestination, SocketTag(), kNetworkAnonymizationKey1,
       SecureDnsPolicy::kAllow,
-      /*require_dns_https_alpn=*/false);
+      /*require_dns_https_alpn=*/false,
+      /*disable_cert_verification_network_fetches=*/false);
 
   MockQuicData quic_data(version_);
   quic_data.AddWrite(SYNCHRONOUS, client_maker_.MakeInitialSettingsPacket(1));
@@ -1451,13 +1533,35 @@ TEST_P(QuicChromiumClientSessionTest, CanPoolWithNetworkAnonymizationKey) {
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
   EXPECT_FALSE(session_->CanPool(
       "www.example.org",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_ENABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
+  EXPECT_FALSE(session_->CanPool(
+      "www.example.org",
+      QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED,
+                     ProxyChain::FromSchemeHostAndPort(ProxyServer::SCHEME_QUIC,
+                                                       "bar", 443),
+                     SessionUsage::kDestination, SocketTag(),
+                     kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
+  // Note that this isn't a session key we would actually use because if the
+  // session usage is `kProxy` then `disable_cert_verification_network_fetches`
+  // should be true to prevent possible deadlocks, but we use it here for
+  // testing.
+  EXPECT_FALSE(session_->CanPool(
+      "www.example.org",
+      QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                     SessionUsage::kProxy, SocketTag(),
+                     kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
 #if BUILDFLAG(IS_ANDROID)
   SocketTag tag1(SocketTag::UNSET_UID, 0x12345678);
   SocketTag tag2(getuid(), 0x87654321);
@@ -1466,45 +1570,74 @@ TEST_P(QuicChromiumClientSessionTest, CanPoolWithNetworkAnonymizationKey) {
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, tag1,
                      kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
   EXPECT_FALSE(session_->CanPool(
       "www.example.org",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, tag2,
                      kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
 #endif
   EXPECT_TRUE(session_->CanPool(
       "mail.example.org",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
   EXPECT_TRUE(session_->CanPool(
       "mail.example.com",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
   EXPECT_FALSE(session_->CanPool(
       "mail.google.com",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
 
   EXPECT_FALSE(session_->CanPool(
       "mail.example.com",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      kNetworkAnonymizationKey2, SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
   EXPECT_FALSE(session_->CanPool(
       "mail.example.com",
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
+
+  EXPECT_FALSE(session_->CanPool(
+      "www.example.org",
+      QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                     SessionUsage::kDestination, SocketTag(),
+                     kNetworkAnonymizationKey1, SecureDnsPolicy::kDisable,
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
+  EXPECT_FALSE(session_->CanPool(
+      "www.example.org",
+      QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                     SessionUsage::kDestination, SocketTag(),
+                     kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
+                     /*require_dns_https_alpn=*/true,
+                     /*disable_cert_verification_network_fetches=*/false)));
+  EXPECT_FALSE(session_->CanPool(
+      "www.example.org",
+      QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                     SessionUsage::kDestination, SocketTag(),
+                     kNetworkAnonymizationKey1, SecureDnsPolicy::kAllow,
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/true)));
 }
 
 TEST_P(QuicChromiumClientSessionTest, ConnectionNotPooledWithDifferentPin) {
@@ -1552,7 +1685,8 @@ TEST_P(QuicChromiumClientSessionTest, ConnectionNotPooledWithDifferentPin) {
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
 }
 
 TEST_P(QuicChromiumClientSessionTest, ConnectionPooledWithMatchingPin) {
@@ -1572,9 +1706,10 @@ TEST_P(QuicChromiumClientSessionTest, ConnectionPooledWithMatchingPin) {
       ImportCertFromFile(GetTestCertsDirectory(), "spdy_pooling.pem");
   details.cert_verify_result.is_issued_by_known_root = true;
   HashValue primary_pin(HASH_VALUE_SHA256);
-  EXPECT_TRUE(primary_pin.FromString(
+  ASSERT_TRUE(primary_pin.FromString(
       "sha256/Nn8jk5By4Vkq6BeOVZ7R7AC6XUUBZsWmUbJR1f1Y5FY="));
-  details.cert_verify_result.public_key_hashes.push_back(primary_pin);
+  details.cert_verify_result.public_key_hashes.push_back(
+      primary_pin.sha256hashvalue());
 
   ASSERT_TRUE(details.cert_verify_result.verified_cert.get());
 
@@ -1587,7 +1722,8 @@ TEST_P(QuicChromiumClientSessionTest, ConnectionPooledWithMatchingPin) {
       QuicSessionKey("foo", 1234, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*require_dns_https_alpn=*/false)));
+                     /*require_dns_https_alpn=*/false,
+                     /*disable_cert_verification_network_fetches=*/false)));
 }
 
 TEST_P(QuicChromiumClientSessionTest, MigrateToSocket) {
@@ -1645,7 +1781,7 @@ TEST_P(QuicChromiumClientSessionTest, MigrateToSocket) {
       kQuicYieldAfterPacketsRead,
       quic::QuicTime::Delta::FromMilliseconds(
           kQuicYieldAfterDurationMilliseconds),
-      /*report_ecn=*/true, net_log_with_source_);
+      net_log_with_source_);
   new_reader->StartReading();
   std::unique_ptr<QuicChromiumPacketWriter> new_writer(
       CreateQuicChromiumPacketWriter(new_reader->socket(), session_.get()));
@@ -1655,6 +1791,8 @@ TEST_P(QuicChromiumClientSessionTest, MigrateToSocket) {
   IPEndPoint peer_address;
   new_reader->socket()->GetPeerAddress(&peer_address);
   // Migrate session.
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
+  EXPECT_CALL(*session_, RegisterQuicConnectionClosePayload());
   EXPECT_TRUE(session_->MigrateToSocket(
       ToQuicSocketAddress(local_address), ToQuicSocketAddress(peer_address),
       std::move(new_reader), std::move(new_writer)));
@@ -1741,7 +1879,7 @@ TEST_P(QuicChromiumClientSessionTest, MigrateToSocketMaxReaders) {
         kQuicYieldAfterPacketsRead,
         quic::QuicTime::Delta::FromMilliseconds(
             kQuicYieldAfterDurationMilliseconds),
-        /*report_ecn=*/true, net_log_with_source_);
+        net_log_with_source_);
     new_reader->StartReading();
     std::unique_ptr<QuicChromiumPacketWriter> new_writer(
         CreateQuicChromiumPacketWriter(new_reader->socket(), session_.get()));
@@ -1751,11 +1889,14 @@ TEST_P(QuicChromiumClientSessionTest, MigrateToSocketMaxReaders) {
     IPEndPoint peer_address;
     new_reader->socket()->GetPeerAddress(&peer_address);
     // Migrate session.
+    EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
+    EXPECT_CALL(*session_, RegisterQuicConnectionClosePayload());
     EXPECT_TRUE(session_->MigrateToSocket(
         ToQuicSocketAddress(local_address), ToQuicSocketAddress(peer_address),
         std::move(new_reader), std::move(new_writer)));
     // Spin message loop to complete migration.
     base::RunLoop().RunUntilIdle();
+    EXPECT_CALL(*session_, RegisterQuicConnectionClosePayload());
     alarm_factory_.FireAlarm(
         quic::test::QuicConnectionPeer::GetRetirePeerIssuedConnectionIdAlarm(
             session_->connection()));
@@ -1782,7 +1923,7 @@ TEST_P(QuicChromiumClientSessionTest, MigrateToSocketMaxReaders) {
       kQuicYieldAfterPacketsRead,
       quic::QuicTime::Delta::FromMilliseconds(
           kQuicYieldAfterDurationMilliseconds),
-      /*report_ecn=*/true, net_log_with_source_);
+      net_log_with_source_);
   new_reader->StartReading();
   std::unique_ptr<QuicChromiumPacketWriter> new_writer(
       CreateQuicChromiumPacketWriter(new_reader->socket(), session_.get()));
@@ -1852,7 +1993,7 @@ TEST_P(QuicChromiumClientSessionTest, MigrateToSocketReadError) {
       kQuicYieldAfterPacketsRead,
       quic::QuicTime::Delta::FromMilliseconds(
           kQuicYieldAfterDurationMilliseconds),
-      /*report_ecn=*/true, net_log_with_source_);
+      net_log_with_source_);
   new_reader->StartReading();
   std::unique_ptr<QuicChromiumPacketWriter> new_writer(
       CreateQuicChromiumPacketWriter(new_reader->socket(), session_.get()));
@@ -1862,6 +2003,8 @@ TEST_P(QuicChromiumClientSessionTest, MigrateToSocketReadError) {
   IPEndPoint peer_address;
   new_reader->socket()->GetPeerAddress(&peer_address);
   // Store old socket and migrate session.
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
+  EXPECT_CALL(*session_, RegisterQuicConnectionClosePayload());
   EXPECT_TRUE(session_->MigrateToSocket(
       ToQuicSocketAddress(local_address), ToQuicSocketAddress(peer_address),
       std::move(new_reader), std::move(new_writer)));
@@ -1878,6 +2021,7 @@ TEST_P(QuicChromiumClientSessionTest, MigrateToSocketReadError) {
   quic_data2.Resume();
 
   // Read error on new socket causes session close.
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   EXPECT_TRUE(session_->connection()->connected());
   quic_data2.Resume();
   EXPECT_FALSE(session_->connection()->connected());
@@ -1934,6 +2078,7 @@ TEST_P(QuicChromiumClientSessionTest, RetransmittableOnWireTimeout) {
   alarm.Fire();
   base::RunLoop().RunUntilIdle();
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   quic_data.Resume();
   EXPECT_TRUE(quic_data.AllReadDataConsumed());
   EXPECT_TRUE(quic_data.AllWriteDataConsumed());
@@ -1990,6 +2135,7 @@ TEST_P(QuicChromiumClientSessionTest, ResetOnEmptyResponseHeaders) {
                                              CompletionOnceCallback());
   EXPECT_THAT(rv, IsError(net::ERR_QUIC_PROTOCOL_ERROR));
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   base::RunLoop().RunUntilIdle();
   quic_data.Resume();
   EXPECT_TRUE(quic_data.AllReadDataConsumed());
@@ -2021,6 +2167,7 @@ TEST_P(QuicChromiumClientSessionTest,
 
   // Close the session but keep the session around, the connectivity monitor
   // will not remove the tracking immediately.
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   session_->CloseSessionOnError(ERR_ABORTED, quic::QUIC_INTERNAL_ERROR,
                                 quic::ConnectionCloseBehavior::SILENT_CLOSE);
   EXPECT_EQ(1u, connectivity_monitor_->GetNumDegradingSessions());
@@ -2092,6 +2239,7 @@ TEST_P(QuicChromiumClientSessionTest, DegradingWithIPAddressChange) {
   session_->ReallyOnPathDegrading();
   EXPECT_EQ(0u, connectivity_monitor_->GetNumDegradingSessions());
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   session_->CloseSessionOnError(ERR_ABORTED, quic::QUIC_INTERNAL_ERROR,
                                 quic::ConnectionCloseBehavior::SILENT_CLOSE);
   EXPECT_EQ(0u, connectivity_monitor_->GetNumDegradingSessions());
@@ -2122,8 +2270,10 @@ TEST_P(QuicChromiumClientSessionTest,
 
   session_->ReallyOnPathDegrading();
   EXPECT_EQ(1u, connectivity_monitor_->GetNumDegradingSessions());
+
   // Close the session but keep the session around, the connectivity monitor
   // should not remove the count immediately.
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   session_->CloseSessionOnError(ERR_ABORTED, quic::QUIC_INTERNAL_ERROR,
                                 quic::ConnectionCloseBehavior::SILENT_CLOSE);
   EXPECT_EQ(1u, connectivity_monitor_->GetNumDegradingSessions());
@@ -2180,6 +2330,7 @@ TEST_P(QuicChromiumClientSessionTest,
   session_->ReallyOnPathDegrading();
   EXPECT_EQ(1u, connectivity_monitor_->GetNumDegradingSessions());
 
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   session_->CloseSessionOnError(ERR_ABORTED, quic::QUIC_INTERNAL_ERROR,
                                 quic::ConnectionCloseBehavior::SILENT_CLOSE);
   EXPECT_EQ(1u, connectivity_monitor_->GetNumDegradingSessions());
@@ -2206,6 +2357,7 @@ TEST_P(QuicChromiumClientSessionTest, WriteErrorDuringCryptoConnect) {
   quic_data.AddSocketDataToFactory(&socket_factory_);
 
   Initialize();
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   ASSERT_THAT(session_->CryptoConnect(callback_.callback()),
               IsError(ERR_QUIC_HANDSHAKE_FAILED));
   // Verify error count is properly recorded.
@@ -2240,6 +2392,7 @@ TEST_P(QuicChromiumClientSessionTest, WriteErrorAfterHandshakeConfirmed) {
   CompleteCryptoHandshake();
 
   // Send a ping so that client has outgoing traffic before receiving packets.
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
   session_->connection()->SendPing();
 
   // Verify error count is properly recorded.
@@ -2261,9 +2414,6 @@ TEST_P(QuicChromiumClientSessionTest, WriteErrorAfterHandshakeConfirmed) {
 
 // Much like above, but checking that ECN marks are reported.
 TEST_P(QuicChromiumClientSessionTest, ReportsReceivedEcn) {
-  base::test::ScopedFeatureList scoped_feature_list_;
-  scoped_feature_list_.InitAndEnableFeature(net::features::kReportEcn);
-
   MockQuicData mock_quic_data(version_);
   int write_packet_num = 1, read_packet_num = 0;
   quic::QuicEcnCounts ecn(1, 0, 0);  // 1 ECT(0) packet received
@@ -2345,6 +2495,154 @@ TEST_P(QuicChromiumClientSessionTest, OnOriginFrame) {
   EXPECT_TRUE(session_->received_origins().count(origin2));
   EXPECT_TRUE(session_->received_origins().count(origin3));
   EXPECT_TRUE(session_->received_origins().count(origin4));
+}
+
+TEST_P(QuicChromiumClientSessionTest, SettingEcn) {
+  quic::QuicTagVector copt;
+  copt.push_back(quic::kPRGC);  // Prague Cubic congestion control, uses ECT(1).
+  config_.SetClientConnectionOptions(copt);
+  MockQuicData quic_data(version_);
+  char packet[] = {
+      0x40, 0x72, 0x72, 0x72, 0x72, 0x72, 0x72, 0x72, 0x72, 0x01,
+      0x00, 0x00, 0x01, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a,
+      0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a,
+  };
+  quic_data.AddReadPause();
+  quic_data.AddWrite(ASYNC, std::make_unique<quic::QuicEncryptedPacket>(
+                                packet, sizeof(packet)));
+  quic_data.AddSocketDataToFactory(&socket_factory_);
+  Initialize();
+  auto* mock_socket = reinterpret_cast<const MockUDPClientSocket*>(
+      session_->GetDefaultSocket());
+
+  // The first packet write changes the socket ECN setting.
+  EXPECT_EQ(mock_socket->outgoing_ecn(), ECN_NOT_ECT);
+  session_->connection()->SetEncrypter(
+      quic::ENCRYPTION_FORWARD_SECURE,
+      std::make_unique<quic::test::TaggingEncrypter>(0x0a));
+  session_->connection()->SendPing();
+  EXPECT_EQ(mock_socket->outgoing_ecn(), ECN_ECT1);
+}
+
+TEST_P(QuicChromiumClientSessionTest,
+       RegisterQuicConnectionClosePayloadOnTlsHandshakeConfirmed) {
+  Initialize();
+
+  // Call OnTlsHandshakeConfirmed and verify RegisterQuicConnectionClosePayload
+  // is called.
+  // Since it's not easy to trigger OnTlsHandshakeConfirmed by injecting read
+  // data, this test directly calls OnTlsHandshakeConfirmed().
+  EXPECT_CALL(*session_, RegisterQuicConnectionClosePayload());
+  session_->OnTlsHandshakeConfirmed();
+}
+
+TEST_P(QuicChromiumClientSessionTest,
+       RegisterQuicConnectionClosePayloadOnServerConnectionIdRetired) {
+  MockQuicData quic_data(version_);
+  int packet_num = 1;
+  quic_data.AddRead(ASYNC, ERR_IO_PENDING);
+  quic_data.AddWrite(ASYNC,
+                     client_maker_.MakeInitialSettingsPacket(packet_num++));
+  // Set retire_prior_to=1 to retire the currently active connection ID.
+  quic::QuicConnectionId new_cid = quic::test::TestConnectionId(123456);
+  quic_data.AddRead(ASYNC, server_maker_.Packet(1)
+                               .AddNewConnectionIdFrame(new_cid,
+                                                        /*sequence_number=*/1u,
+                                                        /*retire_prior_to=*/1u)
+                               .Build());
+
+  client_maker_.set_connection_id(new_cid);
+  quic_data.AddWrite(SYNCHRONOUS, client_maker_.Packet(packet_num++)
+                                      .AddAckFrame(/*first_received=*/1,
+                                                   /*largest_received=*/1,
+                                                   /*smallest_received=*/1)
+                                      .AddRetireConnectionIdFrame(
+                                          /*sequence_number=*/0)
+                                      .Build());
+
+  quic_data.AddRead(ASYNC, ERR_IO_PENDING);
+  quic_data.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+  quic_data.AddSocketDataToFactory(&socket_factory_);
+  Initialize();
+  CompleteCryptoHandshake();
+
+  // Make new connection ID available
+  quic_data.Resume();
+  base::RunLoop().RunUntilIdle();
+
+  // Retire server connection ID and verify that
+  // RegisterQuicConnectionClosePayload is called.
+  EXPECT_CALL(*session_, RegisterQuicConnectionClosePayload());
+  alarm_factory_.FireAlarm(
+      quic::test::QuicConnectionPeer::GetRetirePeerIssuedConnectionIdAlarm(
+          session_->connection()));
+
+  // Close the connection and verify that UnregisterQuicConnectionClosePayload
+  // is called.
+  EXPECT_CALL(*session_, UnregisterQuicConnectionClosePayload());
+  quic_data.Resume();
+  EXPECT_TRUE(quic_data.AllReadDataConsumed());
+  EXPECT_TRUE(quic_data.AllWriteDataConsumed());
+}
+
+// Test whether we arm pings after send a ping for periodic keep alive.
+TEST_P(QuicChromiumClientSessionTest, SendPeriodicPings) {
+  MockQuicData quic_data(version_);
+  int packet_num = 1;
+  quic_data.AddWrite(SYNCHRONOUS,
+                     client_maker_.MakeInitialSettingsPacket(packet_num++));
+  quic_data.AddWrite(SYNCHRONOUS,
+                     client_maker_.Packet(packet_num++).AddPingFrame().Build());
+  quic_data.AddRead(ASYNC, ERR_IO_PENDING);
+  quic_data.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+  quic_data.AddSocketDataToFactory(&socket_factory_);
+
+  Initialize();
+  // Set the keep alive ping to a relatively short timeout.
+  session_->connection()->set_keep_alive_ping_timeout(
+      quic::QuicTime::Delta::FromSeconds(10));
+  // Set connection keep alive true.
+  session_->SetPeriodicConnectionKeepAlive(true);
+
+  EXPECT_TRUE(ping_alarm_.has_value());
+  EXPECT_FALSE(ping_alarm_->IsSet());
+  CompleteCryptoHandshake();
+
+  // Check that we do not have any outstanding streams, but have the alarm set.
+  EXPECT_EQ(0u, session_->GetNumActiveStreams());
+  EXPECT_TRUE(ping_alarm_->IsSet());
+
+  EXPECT_EQ(quic::QuicTime::Delta::FromSeconds(10),
+            ping_alarm_->deadline() - clock_.ApproximateNow());
+  clock_.AdvanceTime(quic::QuicTime::Delta::FromSeconds(10));
+  ping_alarm_->Fire();
+
+  // Check if we call keep alive timeout even without any outstanding packets.
+  CHECK_EQ(1, keep_alive_timeouts_);
+}
+
+// Tests that allow_extended_connect() returns false initially (before server
+// sends SETTINGS_ENABLE_CONNECT_PROTOCOL=1), and returns true after receiving
+// the setting. Extended CONNECT is required for WebTransport and WebSocket
+// support over HTTP/3.
+TEST_P(QuicChromiumClientSessionTest, AllowExtendedConnect) {
+  MockQuicData quic_data(version_);
+  quic_data.AddWrite(SYNCHRONOUS, client_maker_.MakeInitialSettingsPacket(1));
+  quic_data.AddRead(ASYNC, ERR_IO_PENDING);
+  quic_data.AddRead(ASYNC, ERR_CONNECTION_CLOSED);
+  quic_data.AddSocketDataToFactory(&socket_factory_);
+  Initialize();
+  CompleteCryptoHandshake();
+
+  // Initially, allow_extended_connect() should return false because the server
+  // hasn't sent SETTINGS_ENABLE_CONNECT_PROTOCOL=1 yet.
+  EXPECT_FALSE(session_->allow_extended_connect());
+
+  // Simulate receiving SETTINGS_ENABLE_CONNECT_PROTOCOL=1 from the server.
+  session_->OnSetting(quic::SETTINGS_ENABLE_CONNECT_PROTOCOL, 1);
+
+  // Now allow_extended_connect() should return true.
+  EXPECT_TRUE(session_->allow_extended_connect());
 }
 
 }  // namespace

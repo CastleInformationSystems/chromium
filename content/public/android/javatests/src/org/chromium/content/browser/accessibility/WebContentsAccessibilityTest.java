@@ -20,7 +20,6 @@ import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.Acces
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_COPY;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CUT;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_FOCUS;
-import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_NEXT_AT_MOVEMENT_GRANULARITY;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_NEXT_HTML_ELEMENT;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_PAGE_UP;
@@ -39,6 +38,7 @@ import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.Acces
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_SHOW_ON_SCREEN;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX;
+import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXTRA_DATA_TEXT_CHARACTER_LOCATION_IN_WINDOW_KEY;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.MOVEMENT_GRANULARITY_CHARACTER;
 import static androidx.core.view.accessibility.AccessibilityNodeInfoCompat.MOVEMENT_GRANULARITY_PARAGRAPH;
@@ -51,6 +51,7 @@ import static org.chromium.content.browser.accessibility.AccessibilityContentShe
 import static org.chromium.content.browser.accessibility.AccessibilityContentShellTestUtils.sTextMatcher;
 import static org.chromium.content.browser.accessibility.AccessibilityContentShellTestUtils.sViewIdResourceNameMatcher;
 import static org.chromium.content.browser.accessibility.AccessibilityHistogramRecorder.ACCESSIBILITY_CREATE_ACCESSIBILITY_NODE_INFO_TOTAL_TIME;
+import static org.chromium.content.browser.accessibility.AccessibilityHistogramRecorder.ACCESSIBILITY_FAKE_CACHE_PERCENTAGE_STALE_NODES;
 import static org.chromium.content.browser.accessibility.AccessibilityHistogramRecorder.ACCESSIBILITY_INLINE_TEXT_BOXES_BUNDLE;
 import static org.chromium.content.browser.accessibility.AccessibilityHistogramRecorder.ACCESSIBILITY_INLINE_TEXT_BOXES_COUNT;
 import static org.chromium.content.browser.accessibility.AccessibilityHistogramRecorder.ACCESSIBILITY_TIME_UNTIL_FIRST_ACCESSIBILITY_FOCUS;
@@ -82,24 +83,41 @@ import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBu
 import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBuilder.EXTRAS_KEY_OFFSCREEN;
 import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBuilder.EXTRAS_KEY_UNCLIPPED_BOTTOM;
 import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBuilder.EXTRAS_KEY_UNCLIPPED_TOP;
+import static org.chromium.content.browser.accessibility.WebContentsAccessibilityImpl.EXTRA_DATA_ABSOLUTE_DRAWING_ORDER_KEY;
 import static org.chromium.ui.accessibility.AccessibilityState.EVENT_TYPE_MASK_NONE;
+import static org.chromium.ui.accessibility.AccessibilityState.KNOWN_SCREEN_READER_SERVICE_IDS;
 import static org.chromium.ui.accessibility.AccessibilityState.StateIdentifierForTesting.EVENT_TYPE_MASK;
-import static org.chromium.ui.accessibility.AccessibilityState.TALKBACK_SERVICE_ID;
 
 import android.annotation.SuppressLint;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.text.ParcelableSpan;
 import android.text.Spannable;
+import android.text.SpannableString;
+import android.text.style.AbsoluteSizeSpan;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.LocaleSpan;
+import android.text.style.StrikethroughSpan;
+import android.text.style.StyleSpan;
+import android.text.style.SubscriptSpan;
 import android.text.style.SuggestionSpan;
+import android.text.style.SuperscriptSpan;
+import android.text.style.TypefaceSpan;
+import android.text.style.UnderlineSpan;
+import android.view.View;
 
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.test.filters.LargeTest;
 import androidx.test.filters.SmallTest;
+
+import com.google.common.truth.Expect;
 
 import org.hamcrest.Matchers;
 import org.junit.Assert;
@@ -107,7 +125,9 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import org.chromium.base.Log;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableIf;
@@ -115,15 +135,25 @@ import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.base.test.util.TestAnimations;
 import org.chromium.base.test.util.UrlUtils;
-import org.chromium.content_public.browser.ContentFeatureList;
 import org.chromium.content_public.browser.test.ContentJUnit4ClassRunner;
+import org.chromium.content_public.common.ContentFeatures;
+import org.chromium.ui.accessibility.AccessibilityFeatures;
 import org.chromium.ui.accessibility.AccessibilityState;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.DeviceRestriction;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 
@@ -137,6 +167,8 @@ import java.util.concurrent.ExecutionException;
 @Restriction(DeviceRestriction.RESTRICTION_TYPE_NON_AUTO)
 @TestAnimations.EnableAnimations
 public class WebContentsAccessibilityTest {
+    private static final String TAG = "WebContentsAXTest";
+
     // Test output error messages
     private static final String DISABLED_COMBOBOX_ERROR =
             "disabled combobox child elements should not be clickable";
@@ -154,6 +186,7 @@ public class WebContentsAccessibilityTest {
     private static final String CACHING_ERROR = "AccessibilityNodeInfo cache has stale data";
     private static final String NODE_EXTRAS_UNCLIPPED_ERROR =
             "AccessibilityNodeInfo object should have unclipped bounds in extras bundle";
+    private static final String TEXT_TRAVERSAL_ERROR = "Expected to receive a traversal event";
     private static final String TEXT_SELECTION_AND_TRAVERSAL_ERROR =
             "Expected to receive both a traversal and selection text event";
     private static final String BOUNDING_BOX_ERROR =
@@ -170,6 +203,8 @@ public class WebContentsAccessibilityTest {
             "AccessibilityNodeInfo object does not have Bundle extra containing image data.";
     private static final String FOCUSING_ERROR =
             "Expected focus to be on a different node than it is.";
+    private static final String WINDOW_CONTENT_CHANGED_EVENT_ERROR =
+            "Did not receive enough WindowContentChanged events.";
 
     // Constant values for unit tests
     private static final int UNSUPPRESSED_EXPECTED_COUNT = 15;
@@ -181,59 +216,70 @@ public class WebContentsAccessibilityTest {
     public AccessibilityContentShellActivityTestRule mActivityTestRule =
             new AccessibilityContentShellActivityTestRule();
 
+    @Rule public final Expect expect = Expect.create();
+
     /**
      * Helper methods for setup of a basic web contents accessibility unit test.
      *
-     * These methods replace the usual setUp() method annotated with @Before because we wish to
+     * <p>These methods replace the usual setUp() method annotated with @Before because we wish to
      * load different data with each test, but the process is the same for all tests.
      *
-     * Leaving a commented @Before annotation on each method as a reminder/context clue.
+     * <p>Leaving a commented @Before annotation on each method as a reminder/context clue.
      */
     /* @Before */
     protected void setupTestWithHTML(String html) {
+        // To prevent flakes, suppress window content change events from page load.
+        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting();
+
         mActivityTestRule.launchContentShellWithUrl(UrlUtils.encodeHtmlDataUri(html));
         mActivityTestRule.waitForActiveShellToBeDoneLoading();
         mActivityTestRule.setupTestFramework();
-        mActivityTestRule.setAccessibilityDelegate();
-
-        // To prevent flakes, do not disable accessibility mid tests.
-        mActivityTestRule.mWcax.setIsAutoDisableAccessibilityCandidateForTesting(false);
-
-        mTestData = AccessibilityContentShellTestData.getInstance();
-        mActivityTestRule.sendReadyForTestSignal();
+        setupTestBase();
     }
 
-    protected void setupTestWithHTMLForFormControlsMode(String html) {
+    /* @Before */
+    protected void setupTestWithHTMLForFormControlsMode(
+            String html, boolean includeEventMaskByDefault) {
+        // To prevent flakes, suppress window content change events from page load.
+        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting();
+
         mActivityTestRule.launchContentShellWithUrl(UrlUtils.encodeHtmlDataUri(html));
         mActivityTestRule.waitForActiveShellToBeDoneLoading();
-        mActivityTestRule.setupTestFrameworkForFormControlsMode();
-        mActivityTestRule.setAccessibilityDelegate();
-
-        // To prevent flakes, do not disable accessibility mid tests.
-        mActivityTestRule.mWcax.setIsAutoDisableAccessibilityCandidateForTesting(false);
-
-        mTestData = AccessibilityContentShellTestData.getInstance();
-        mActivityTestRule.sendReadyForTestSignal();
+        mActivityTestRule.setupTestFrameworkForFormControlsMode(includeEventMaskByDefault);
+        setupTestBase();
     }
 
-    protected void setupTestWithHTMLForBasicMode(String html) {
+    /* @Before */
+    protected void setupTestWithHTMLForBasicMode(String html, boolean includeEventMaskByDefault) {
+        // To prevent flakes, suppress window content change events from page load.
+        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting();
+
         mActivityTestRule.launchContentShellWithUrl(UrlUtils.encodeHtmlDataUri(html));
         mActivityTestRule.waitForActiveShellToBeDoneLoading();
-        mActivityTestRule.setupTestFrameworkForBasicMode();
-        mActivityTestRule.setAccessibilityDelegate();
+        mActivityTestRule.setupTestFrameworkForBasicMode(includeEventMaskByDefault);
+        setupTestBase();
+    }
 
-        // To prevent flakes, do not disable accessibility mid tests.
-        mActivityTestRule.mWcax.setIsAutoDisableAccessibilityCandidateForTesting(false);
+    /* @Before */
+    protected void setupTestWithHTMLForCompleteMode(
+            String html, boolean includeEventMaskByDefault) {
+        // To prevent flakes, suppress window content change events from page load.
+        WebContentsAccessibilityImpl.suppressLoadCompleteEventForTesting();
 
-        mTestData = AccessibilityContentShellTestData.getInstance();
-        mActivityTestRule.sendReadyForTestSignal();
+        mActivityTestRule.launchContentShellWithUrl(UrlUtils.encodeHtmlDataUri(html));
+        mActivityTestRule.waitForActiveShellToBeDoneLoading();
+        mActivityTestRule.setupTestFrameworkForCompleteMode(includeEventMaskByDefault);
+        setupTestBase();
     }
 
     /* @Before */
     protected void setupTestFromFile(String filepath) {
-        mActivityTestRule.launchContentShellWithUrl(UrlUtils.getIsolatedTestFileUrl(filepath));
-        mActivityTestRule.waitForActiveShellToBeDoneLoading();
+        mActivityTestRule.launchContentShellWithUrlSync(filepath);
         mActivityTestRule.setupTestFramework();
+        setupTestBase();
+    }
+
+    private void setupTestBase() {
         mActivityTestRule.setAccessibilityDelegate();
 
         // To prevent flakes, do not disable accessibility mid tests.
@@ -272,19 +318,43 @@ public class WebContentsAccessibilityTest {
         mActivityTestRule.focusNode(virtualViewId);
     }
 
+    /**
+     * Set focus to the node and wait until a selection event is received.
+     *
+     * <p>When focus is changed, native eventually sends a selection update event to the focused
+     * node. Tests that rely on receiving one selection event may become flaky if this event is not
+     * received before they start waiting for their own event.
+     *
+     * @param virtualViewId int virtualViewId of the node to focus.
+     */
+    private void focusNodeAndWaitForSelection(int virtualViewId) throws Throwable {
+        mTestData.setReceivedSelectionEvent(false);
+        mActivityTestRule.focusNode(virtualViewId);
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    return mTestData.hasReceivedSelectionEvent();
+                },
+                NODE_TIMEOUT_ERROR);
+    }
+
     public AccessibilityNodeInfoCompat createAccessibilityNodeInfo(int virtualViewId) {
         return ThreadUtils.runOnUiThreadBlocking(
                 () -> mActivityTestRule.mNodeProvider.createAccessibilityNodeInfo(virtualViewId));
+    }
+
+    private void clearNodeInfoCacheForGivenId(int virtualViewId) {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mActivityTestRule.mWcax.clearNodeInfoCacheForGivenId(virtualViewId));
     }
 
     /**
      * Helper method for sending text related events and confirming that the associated text
      * selection and traversal events have been dispatched before continuing with test.
      *
-     * @param viewId            int virtualViewId of the text field
-     * @param action            AccessibilityActionCompat action to perform
-     * @param args              Bundle optional arguments
-     * @throws ExecutionException   Error
+     * @param viewId int virtualViewId of the text field
+     * @param action AccessibilityActionCompat action to perform
+     * @param args Bundle optional arguments
+     * @throws ExecutionException Error
      */
     private void performTextActionOnUiThread(
             int viewId, AccessibilityNodeInfoCompat.AccessibilityActionCompat action, Bundle args)
@@ -305,24 +375,59 @@ public class WebContentsAccessibilityTest {
                 TEXT_SELECTION_AND_TRAVERSAL_ERROR);
     }
 
+    /**
+     * Helper method for sending text related events and confirming that the associated traversal
+     * event have been dispatched before continuing with test.
+     *
+     * @param viewId int virtualViewId of the text field
+     * @param action AccessibilityActionCompat action to perform
+     * @param args Bundle optional arguments
+     * @throws ExecutionException Error
+     */
+    private void performTextActionOnUiThreadAndWaitForTraversalEvent(
+            int viewId, AccessibilityNodeInfoCompat.AccessibilityActionCompat action, Bundle args)
+            throws ExecutionException {
+        // Reset values for traversal event.
+        mTestData.setReceivedTraversalEvent(false);
+
+        // Perform our text action.
+        mActivityTestRule.performActionOnUiThread(viewId, action.getId(), args);
+
+        // Poll until the event has been confirmed as received.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    return mTestData.hasReceivedTraversalEvent();
+                },
+                TEXT_TRAVERSAL_ERROR);
+    }
+
+    private void printAccessibilityNodeInfoTree() {
+        Log.d(TAG, "AccessibilityNodeInfo tree:");
+        String tree = mActivityTestRule.generateAccessibilityNodeInfoTree();
+        for (String line : tree.split("\n")) {
+            Log.d(TAG, line);
+        }
+    }
+
     // ------------------ Tests of WebContentsAccessibilityImpl methods ------------------ //
 
     /** Ensure we throttle TYPE_WINDOW_CONTENT_CHANGED events for large tree updates. */
     @Test
     @SmallTest
     @Restriction(DeviceFormFactor.PHONE)
+    @DisabledTest(message = "https://crbug.com/406871375")
     public void testMaxContentChangedEventsFired_default() throws Throwable {
         // Build a simple web page with complex visibility change.
         setupTestFromFile("content/test/data/android/type_window_content_changed_events.html");
 
-        // Determine the current max events to fire
+        // Determine the current max events to fire.
         int maxEvents = mActivityTestRule.mWcax.getMaxContentChangedEventsToFireForTesting();
 
         // Find the button node.
         int vvid = waitForNodeMatching(sClassNameMatcher, "android.widget.Button");
         mNodeInfo = createAccessibilityNodeInfo(vvid);
         Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
-        Assert.assertEquals(NODE_TIMEOUT_ERROR, "Expand All", mNodeInfo.getText());
+        Assert.assertEquals(NODE_TIMEOUT_ERROR, "Expand All", mNodeInfo.getText().toString());
 
         // Run JS code to expand comboboxes.
         executeJS("expandComboboxes()");
@@ -359,7 +464,7 @@ public class WebContentsAccessibilityTest {
         int vvid = waitForNodeMatching(sClassNameMatcher, "android.widget.Button");
         mNodeInfo = createAccessibilityNodeInfo(vvid);
         Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
-        Assert.assertEquals(NODE_TIMEOUT_ERROR, "Expand All", mNodeInfo.getText());
+        Assert.assertEquals(NODE_TIMEOUT_ERROR, "Expand All", mNodeInfo.getText().toString());
 
         // Run JS code to expand comboboxes.
         executeJS("expandComboboxes()");
@@ -379,20 +484,80 @@ public class WebContentsAccessibilityTest {
         Assert.assertTrue(lowThresholdError(eventCount), eventCount > UNSUPPRESSED_EXPECTED_COUNT);
     }
 
+    @Test
+    @SmallTest
+    @DisabledTest(message = "crbug.com/490529464")
+    @MinAndroidSdkLevel(Build.VERSION_CODES.TIRAMISU)
+    @EnableFeatures(ContentFeatures.ACCESSIBILITY_REQUEST_SCOPED_CONTENT_CHANGED_EVENTS)
+    public void testStaleNode_LabeledBy() throws Throwable {
+        // HTML from description.
+        String html =
+                "<html><body> <span id=\"label1\">Add Item</span>  <div"
+                    + " id=\"info_panel_1\">Status:OK</div>  <div id=\"info_panel_2\">Items:"
+                    + " 5</div>  <div id=\"info_panel_3\">Ready</div>  <div id=\"button1\""
+                    + " role=\"button\" aria-labelledby=\"label1\"></div>  <button"
+                    + " id=\"trigger\"onclick=\"update()\"></button>  <script>  function update() {"
+                    + "    document.getElementById('label1').textContent = 'Remove Item';   "
+                    + " document.getElementById('info_panel_1').textContent = 'Status: Done';   "
+                    + " document.getElementById('info_panel_2').textContent = 'Items: 6';   "
+                    + " document.getElementById('info_panel_3').textContent = 'Processing...'; }  "
+                    + " </script></body></html>";
+        setupTestWithHTML(html);
+
+        // To avoid targeting root node
+        mActivityTestRule.mWcax.setMaxContentChangedEventsToFireForTesting(10);
+
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(ACCESSIBILITY_FAKE_CACHE_PERCENTAGE_STALE_NODES, 0)
+                        .build();
+
+        int label1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "label1");
+        int infoPanel1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "info_panel_1");
+        int infoPanel2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "info_panel_2");
+        int infoPanel3Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "info_panel_3");
+        int buttonVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "button1");
+        int triggerVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "trigger");
+
+        mNodeInfo = createAccessibilityNodeInfo(buttonVvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+
+        performActionOnUiThread(triggerVvid, ACTION_CLICK, null);
+
+        // Poll until all events have been confirmed as received
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    // we expect to receive 5 events (1 for each node, even for button because of
+                    // its dependency to the label)
+                    return mTestData.getTypeWindowContentChangedCount() == 5;
+                },
+                WINDOW_CONTENT_CHANGED_EVENT_ERROR);
+
+        // Signal end of test to trigger validation.
+        mActivityTestRule.sendEndOfTestSignal();
+
+        // Record histograms.
+        mActivityTestRule.mWcax.forceRecordFakeCacheHistogramsForTesting();
+
+        // Assert histogram was recorded.
+        histogramWatcher.assertExpected();
+    }
+
     /** Test that UMA histograms are recorded for AX Mode Complete. */
     @Test
     @SmallTest
     public void testUMAHistograms_AXModeComplete() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
-        setupTestWithHTML(
+        setupTestWithHTMLForCompleteMode(
                 "<p>This is a test 1</p>\n"
                         + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>");
+                        + "<p>This is a test 3</p>",
+                true);
 
         // Set the relevant features and accessibility state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(true);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
                     AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
@@ -421,12 +586,13 @@ public class WebContentsAccessibilityTest {
         setupTestWithHTMLForFormControlsMode(
                 "<p>This is a test 1</p>\n"
                         + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>");
+                        + "<p>This is a test 3</p>",
+                true);
 
         // Set the relevant features and accessibility state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(false);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
                     AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(true);
                 });
 
@@ -456,12 +622,13 @@ public class WebContentsAccessibilityTest {
         setupTestWithHTMLForBasicMode(
                 "<p>This is a test 1</p>\n"
                         + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>");
+                        + "<p>This is a test 3</p>",
+                true);
 
         // Set the relevant features and screen reader state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(false);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
                     AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
@@ -490,17 +657,18 @@ public class WebContentsAccessibilityTest {
     @SmallTest
     public void testUMAHistograms_AXModeComplete_100Percent() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
-        setupTestWithHTML(
+        setupTestWithHTMLForCompleteMode(
                 "<p>This is a test 1</p>\n"
                         + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>");
+                        + "<p>This is a test 3</p>",
+                false);
 
         // Set the relevant features and screen reader state, set event type masks to empty.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     AccessibilityState.setStateMaskForTesting(
                             EVENT_TYPE_MASK, EVENT_TYPE_MASK_NONE);
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(true);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
                     AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
@@ -533,14 +701,15 @@ public class WebContentsAccessibilityTest {
         setupTestWithHTMLForFormControlsMode(
                 "<p>This is a test 1</p>\n"
                         + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>");
+                        + "<p>This is a test 3</p>",
+                false);
 
         // Set the relevant features and screen reader state, set event type masks to empty.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     AccessibilityState.setStateMaskForTesting(
                             EVENT_TYPE_MASK, EVENT_TYPE_MASK_NONE);
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(false);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
                     AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(true);
                 });
 
@@ -570,14 +739,15 @@ public class WebContentsAccessibilityTest {
         setupTestWithHTMLForBasicMode(
                 "<p>This is a test 1</p>\n"
                         + "<p>This is a test 2</p>\n"
-                        + "<p>This is a test 3</p>");
+                        + "<p>This is a test 3</p>",
+                false);
 
         // Set the relevant features and screen reader state, set event type masks to empty.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     AccessibilityState.setStateMaskForTesting(
                             EVENT_TYPE_MASK, EVENT_TYPE_MASK_NONE);
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(false);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
                     AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
@@ -605,6 +775,8 @@ public class WebContentsAccessibilityTest {
      */
     @Test
     @SmallTest
+    @DisableFeatures(ContentFeatures.ACCESSIBILITY_DEPRECATE_JAVA_NODE_CACHE)
+    @DisabledTest(message = "Flaky, see crbug.com/457725708")
     public void testUMAHistograms_Cache() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
         setupTestWithHTML(
@@ -655,7 +827,7 @@ public class WebContentsAccessibilityTest {
                 () -> {
                     mActivityTestRule.mWcax.forceAutoDisableAccessibilityForTesting();
                     AccessibilityState.setIsAnyAccessibilityServiceEnabledForTesting(false);
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(false);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
                 });
 
         // Assert that we record initial enabled time and that disabled was called once.
@@ -676,7 +848,7 @@ public class WebContentsAccessibilityTest {
         // To re-enable native accessibility, we need to make a request from the framework.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(true);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
                     AccessibilityState.setIsAnyAccessibilityServiceEnabledForTesting(true);
                     mActivityTestRule.mWcax.getAccessibilityNodeProvider();
                 });
@@ -699,7 +871,7 @@ public class WebContentsAccessibilityTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mActivityTestRule.mWcax.forceAutoDisableAccessibilityForTesting();
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(false);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(false);
                     AccessibilityState.setIsAnyAccessibilityServiceEnabledForTesting(false);
                 });
         histogramWatcher.assertExpected();
@@ -718,7 +890,7 @@ public class WebContentsAccessibilityTest {
                         .build();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(true);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
                     AccessibilityState.setIsAnyAccessibilityServiceEnabledForTesting(true);
                     mActivityTestRule.mWcax.getAccessibilityNodeProvider();
                 });
@@ -742,7 +914,7 @@ public class WebContentsAccessibilityTest {
         // Set the relevant features and accessibility state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(true);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
                     AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
@@ -780,7 +952,7 @@ public class WebContentsAccessibilityTest {
         // Set the relevant features and accessibility state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(true);
+                    AccessibilityState.setIsComplexUserInteractionServiceEnabledForTesting(true);
                     AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
                 });
 
@@ -821,9 +993,10 @@ public class WebContentsAccessibilityTest {
         // Set the relevant features and accessibility state.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AccessibilityState.setIsScreenReaderEnabledForTesting(true);
+                    AccessibilityState.setIsKnownScreenReaderEnabledForTesting(true);
                     AccessibilityState.setIsOnlyPasswordManagersEnabledForTesting(false);
-                    AccessibilityState.setServiceIdsForTesting(TALKBACK_SERVICE_ID);
+                    AccessibilityState.setServiceIdsForTesting(
+                            KNOWN_SCREEN_READER_SERVICE_IDS, true);
                 });
 
         var histogramWatcher =
@@ -1120,7 +1293,7 @@ public class WebContentsAccessibilityTest {
         mNodeInfo = createAccessibilityNodeInfo(editTextVirtualViewId);
         Assert.assertNotEquals(mNodeInfo, null);
 
-        focusNode(editTextVirtualViewId);
+        focusNodeAndWaitForSelection(editTextVirtualViewId);
 
         // Set granularity to CHARACTER, with selection FALSE
         Bundle args = new Bundle();
@@ -1166,7 +1339,7 @@ public class WebContentsAccessibilityTest {
         mNodeInfo = createAccessibilityNodeInfo(editTextVirtualViewId);
         Assert.assertNotEquals(mNodeInfo, null);
 
-        focusNode(editTextVirtualViewId);
+        focusNodeAndWaitForSelection(editTextVirtualViewId);
 
         // Set granularity to CHARACTER, with selection TRUE
         Bundle args = new Bundle();
@@ -1229,6 +1402,75 @@ public class WebContentsAccessibilityTest {
     }
 
     /**
+     * Ensure traverse events are properly indexed when navigating a non-editable node by character.
+     */
+    @Test
+    @LargeTest
+    public void testEvent_NonEditableNode_CharacterGranularity() throws Throwable {
+        setupTestWithHTML("<p id='id1'>Text1</p>");
+
+        // Find the text node.
+        int nodeVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
+        mNodeInfo = createAccessibilityNodeInfo(nodeVirtualViewId);
+        Assert.assertNotEquals(mNodeInfo, null);
+
+        focusNode(nodeVirtualViewId);
+
+        // Set granularity to CHARACTER.
+        Bundle args = new Bundle();
+        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_CHARACTER);
+
+        for (int selection = 0; selection < 2; selection++) {
+            // Movement with granularity on non-editable nodes does not update selection, hene
+            // the argument should have no effect on the result.
+            args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, selection != 0);
+            for (int i = 0; i < 5; i++) {
+                performTextActionOnUiThreadAndWaitForTraversalEvent(
+                        nodeVirtualViewId, ACTION_NEXT_AT_MOVEMENT_GRANULARITY, args);
+
+                Assert.assertEquals(i, mTestData.getTraverseFromIndex());
+                Assert.assertEquals(i + 1, mTestData.getTraverseToIndex());
+            }
+
+            for (int i = 5; i > 0; i--) {
+                performTextActionOnUiThreadAndWaitForTraversalEvent(
+                        nodeVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
+
+                Assert.assertEquals(i - 1, mTestData.getTraverseFromIndex());
+                Assert.assertEquals(i, mTestData.getTraverseToIndex());
+            }
+        }
+    }
+
+    /**
+     * Ensure traverse events are properly indexed when navigating backward on a non-editable node
+     * by character.
+     */
+    @Test
+    @LargeTest
+    public void testEvent_SelectionOFF_NonEditableNode_CharacterGranularity_BackwardInitilization()
+            throws Throwable {
+        setupTestWithHTML("<p id='id1'>Text1</p>");
+
+        // Find the text node.
+        int nodeVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
+        mNodeInfo = createAccessibilityNodeInfo(nodeVirtualViewId);
+        Assert.assertNotEquals(mNodeInfo, null);
+
+        focusNode(nodeVirtualViewId);
+
+        // Set granularity to CHARACTER.
+        Bundle args = new Bundle();
+        args.putInt(ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, MOVEMENT_GRANULARITY_CHARACTER);
+        args.putBoolean(ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false);
+
+        performTextActionOnUiThreadAndWaitForTraversalEvent(
+                nodeVirtualViewId, ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY, args);
+        Assert.assertEquals(4, mTestData.getTraverseFromIndex());
+        Assert.assertEquals(5, mTestData.getTraverseToIndex());
+    }
+
+    /**
      * Ensure traverse events and selection events are properly indexed when navigating an edit
      * field by word with selection mode off
      */
@@ -1245,7 +1487,7 @@ public class WebContentsAccessibilityTest {
         mNodeInfo = createAccessibilityNodeInfo(editTextVirtualViewId);
         Assert.assertNotEquals(mNodeInfo, null);
 
-        focusNode(editTextVirtualViewId);
+        focusNodeAndWaitForSelection(editTextVirtualViewId);
 
         // Set granularity to WORD, with selection FALSE
         Bundle args = new Bundle();
@@ -1294,7 +1536,7 @@ public class WebContentsAccessibilityTest {
         mNodeInfo = createAccessibilityNodeInfo(editTextVirtualViewId);
         Assert.assertNotEquals(mNodeInfo, null);
 
-        focusNode(editTextVirtualViewId);
+        focusNodeAndWaitForSelection(editTextVirtualViewId);
 
         // Set granularity to WORD, with selection TRUE
         Bundle args = new Bundle();
@@ -1375,7 +1617,7 @@ public class WebContentsAccessibilityTest {
         mNodeInfo = createAccessibilityNodeInfo(contentEditableVirtualViewId);
         Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
 
-        focusNode(contentEditableVirtualViewId);
+        focusNodeAndWaitForSelection(contentEditableVirtualViewId);
 
         // Send an end of test signal to ensure test page has fully started since some bots
         // seem to flake when the page has not fully loaded before testing begins.
@@ -1661,12 +1903,12 @@ public class WebContentsAccessibilityTest {
     }
 
     /**
-     * Test |AccessibilityNodeInfo| object for node with spelling error, and ensure the
-     * spelling error is encoded as a Spannable.
-     **/
+     * Test |AccessibilityNodeInfo| object for node with spelling error, and ensure the spelling
+     * error is encoded as a Spannable.
+     */
     @Test
     @SmallTest
-    public void testNodeInfo_spellingError() {
+    public void testNodeInfo_spellingError() throws Throwable {
         setupTestWithHTML("<input type='text' value='one wordd has an error'>");
 
         // Call a test API to explicitly add a spelling error in the same format as
@@ -1677,7 +1919,10 @@ public class WebContentsAccessibilityTest {
                 () -> {
                     mActivityTestRule.mWcax.addSpellingErrorForTesting(textNodeVirtualViewId, 4, 9);
                 });
-        mActivityTestRule.mWcax.clearNodeInfoCacheForGivenId(textNodeVirtualViewId);
+        clearNodeInfoCacheForGivenId(textNodeVirtualViewId);
+
+        // Focus on the node so the suggestions get populated.
+        focusNode(textNodeVirtualViewId);
 
         // Get |AccessibilityNodeInfo| object and confirm it is not null.
         mNodeInfo = createAccessibilityNodeInfo(textNodeVirtualViewId);
@@ -1788,6 +2033,170 @@ public class WebContentsAccessibilityTest {
         Assert.assertTrue(result[2].left < result[3].left);
     }
 
+    /** Test |AccessibilityNodeInfo| object for character bounds for a text field node. */
+    @Test
+    @SmallTest
+    public void testNodeInfo_extraDataAdded_characterLocationsInTextField() {
+        final String text = "Some text that is long so it wraps";
+        final int linebreakIndex = 18;
+        setupTestWithHTML("<textarea rows=\"2\" cols=\"20\">" + text + "</textarea>");
+
+        // Wait until we find a node in the accessibility tree with the text "Text".
+        int textNodeVirtualViewId = waitForNodeMatching(sTextMatcher, text);
+        mNodeInfo = createAccessibilityNodeInfo(textNodeVirtualViewId);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+
+        // Call the API we want to test - addExtraDataToAccessibilityNodeInfo.
+        final Bundle arguments = new Bundle();
+        arguments.putInt(EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, 0);
+        arguments.putInt(EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, text.length());
+
+        // addExtraDataToAccessibilityNodeInfo() will end up calling RenderFrameHostImpl's method
+        // AccessibilityPerformAction() in the C++ code, which needs to be run from the UI thread.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mNodeProvider.addExtraDataToAccessibilityNodeInfo(
+                            textNodeVirtualViewId,
+                            mNodeInfo,
+                            EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY,
+                            arguments);
+                });
+
+        // The data needed for text character locations loads asynchronously. Block until
+        // it successfully returns the character bounds.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    AccessibilityNodeInfoCompat textNode =
+                            createAccessibilityNodeInfo(textNodeVirtualViewId);
+                    mActivityTestRule.mNodeProvider.addExtraDataToAccessibilityNodeInfo(
+                            textNodeVirtualViewId,
+                            textNode,
+                            EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY,
+                            arguments);
+                    Bundle textNodeExtras = textNode.getExtras();
+                    RectF[] textNodeResults =
+                            (RectF[])
+                                    textNodeExtras.getParcelableArray(
+                                            EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY);
+                    Criteria.checkThat(textNodeResults, Matchers.arrayWithSize(text.length()));
+                    Criteria.checkThat(textNodeResults[0], Matchers.not(textNodeResults[1]));
+                });
+
+        // The final result should be the separate bounding box of all four characters.
+        mNodeInfo = createAccessibilityNodeInfo(textNodeVirtualViewId);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mNodeProvider.addExtraDataToAccessibilityNodeInfo(
+                            textNodeVirtualViewId,
+                            mNodeInfo,
+                            EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY,
+                            arguments);
+                });
+
+        Bundle extras = mNodeInfo.getExtras();
+        // The role string should be a camel cased programmatic identifier.
+        CharSequence roleString = extras.getCharSequence(EXTRAS_KEY_CHROME_ROLE);
+        Assert.assertEquals("textField", roleString.toString());
+
+        RectF[] result =
+                (RectF[]) extras.getParcelableArray(EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY);
+        Assert.assertNotEquals(result, null);
+        Assert.assertEquals(text.length(), result.length);
+
+        StringBuilder sb = new StringBuilder();
+        for (RectF rect : result) {
+            sb.append(rect.toString());
+            sb.append(" ");
+        }
+        Log.d(TAG, "result: [%s]", sb.toString());
+
+        for (int i = 1; i < text.length(); i++) {
+            Assert.assertNotEquals("For index=" + i, result[0], result[i]);
+        }
+
+        // All bounds should have nonzero left, top, width, and height
+        for (RectF rect : result) {
+            String msg = "For RectF=" + rect.toString();
+            Assert.assertTrue(msg, rect.left > 0);
+            Assert.assertTrue(msg, rect.top > 0);
+            Assert.assertTrue(msg, rect.width() > 0);
+            Assert.assertTrue(msg, rect.height() > 0);
+        }
+
+        // They should be in order.
+        float prevX = result[0].left;
+        float prevY = result[0].top;
+        for (int i = 1; i < result.length; i++) {
+            String msg = "For index=" + i + " char=\"" + text.charAt(i) + "\"";
+            if (i == linebreakIndex) {
+                Assert.assertTrue(msg, prevX > result[i].left);
+                Assert.assertTrue(msg, prevY < result[i].top);
+                prevX = result[i].left;
+                prevY = result[i].top;
+                continue;
+            }
+            Assert.assertTrue(msg, prevX < result[i].left);
+            Assert.assertEquals(msg, prevY, result[i].top, /* delta= */ 0);
+            prevX = result[i].left;
+        }
+    }
+
+    /**
+     * Test |AccessibilityNodeInfo| object for character bounds in screen coordinates should be
+     * different in window coordinates.
+     */
+    @Test
+    @SmallTest
+    public void testNodeInfo_extraDataAdded_characterLocationsInScreenDiffersFromInWindow() {
+        setupTestWithHTML("<h1>Simple test page</h1><section><p>Text</p></section>");
+
+        // Wait until we find a node in the accessibility tree with the text "Text".
+        int textNodeVirtualViewId = waitForNodeMatching(sTextMatcher, "Text");
+        mNodeInfo = createAccessibilityNodeInfo(textNodeVirtualViewId);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+
+        // Call the API we want to test - addExtraDataToAccessibilityNodeInfo.
+        final Bundle arguments = new Bundle();
+        arguments.putInt(EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, 0);
+        arguments.putInt(EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, 4);
+
+        // Load bounds in screen coordinates.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mNodeProvider.addExtraDataToAccessibilityNodeInfo(
+                            textNodeVirtualViewId,
+                            mNodeInfo,
+                            EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY,
+                            arguments);
+                });
+
+        Bundle extrasInScreen = mNodeInfo.getExtras();
+        RectF[] resultInScreen =
+                (RectF[]) extrasInScreen.getParcelableArray(EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY);
+        RectF boundsInScreen = resultInScreen[0];
+
+        // Load bounds in window coordinates.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mNodeProvider.addExtraDataToAccessibilityNodeInfo(
+                            textNodeVirtualViewId,
+                            mNodeInfo,
+                            EXTRA_DATA_TEXT_CHARACTER_LOCATION_IN_WINDOW_KEY,
+                            arguments);
+                });
+        Bundle extrasInWindow = mNodeInfo.getExtras();
+        RectF[] resultInWindow =
+                (RectF[])
+                        extrasInWindow.getParcelableArray(
+                                EXTRA_DATA_TEXT_CHARACTER_LOCATION_IN_WINDOW_KEY);
+        RectF boundsInWindow = resultInWindow[0];
+
+        // Bounds in window should be no larger than bounds in screen, since coordinates in screen
+        // is the coordinates in window plus the location of the window.
+        Assert.assertTrue(boundsInWindow.left <= boundsInScreen.left);
+        Assert.assertTrue(boundsInWindow.top <= boundsInScreen.top);
+    }
+
     /** Test |AccessibilityNodeInfo| object for image data for a node in Android O. */
     @Test
     @SmallTest
@@ -1828,6 +2237,102 @@ public class WebContentsAccessibilityTest {
         Assert.assertTrue(
                 IMAGE_DATA_BUNDLE_EXTRA_ERROR,
                 mNodeInfo.getExtras().getByteArray(EXTRAS_KEY_IMAGE_DATA).length > 50);
+    }
+
+    private int getAbsoluteDrawingOrderForId(String id) {
+        // Wait until we find a node in the accessibility tree with the specified text.
+        int textNodeVirtualViewId = waitForNodeMatching(sViewIdResourceNameMatcher, id);
+        mNodeInfo = createAccessibilityNodeInfo(textNodeVirtualViewId);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+
+        // Call the API we want to test - addExtraDataToAccessibilityNodeInfo.
+        // This needs to run on the UI thread.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mNodeProvider.addExtraDataToAccessibilityNodeInfo(
+                            textNodeVirtualViewId,
+                            mNodeInfo,
+                            EXTRA_DATA_ABSOLUTE_DRAWING_ORDER_KEY,
+                            null);
+                });
+
+        Bundle extras = mNodeInfo.getExtras();
+        return extras.getInt(EXTRA_DATA_ABSOLUTE_DRAWING_ORDER_KEY);
+    }
+
+    /** Test |AccessibilityNodeInfo| object for correct paint order values. */
+    @Test
+    @SmallTest
+    @EnableFeatures("XrDevice") // Paint order only available on XR devices for performance reasons
+    @CommandLineFlags.Add({"force-renderer-accessibility"})
+    public void testNodeInfo_extraDataAdded_paintOrder() {
+        // Green box with a red box on top of it, and a blue box on top of both.
+        // We include JS handlers in case we optimize out non-interactable regions in the future.
+        setupTestWithHTML(
+                """
+                <div id="red" style="position: absolute; top: 10px;
+                                     left: 10px; width: 60px; height: 60px;
+                                     background: red; z-index: 1;">red</div>
+                <div id="blue" style="position: absolute; top: 30px;
+                                      left: 30px; width: 60px; height: 60px;
+                                      background: blue; z-index: 1;">blue</div>
+                <div id="green" style="width: 100px; height: 100px;
+                                       background: lightgreen;">green</div>
+                <script>
+                    red.onclick = () => alert('red');
+                    blue.onclick = () => alert('blue');
+                    green.onclick = () => alert('green');
+                </script>
+                """);
+
+        int resultRed = getAbsoluteDrawingOrderForId("red");
+        int resultBlue = getAbsoluteDrawingOrderForId("blue");
+        int resultGreen = getAbsoluteDrawingOrderForId("green");
+
+        // They should be in correct order.
+        Assert.assertTrue(resultGreen < resultRed);
+        Assert.assertTrue(resultRed < resultBlue);
+    }
+
+    /**
+     * Test |AccessibilityNodeInfo| object for correct paint order values, this time adding
+     * "will-change: transform" to each of the divs to force Chromium to put them on different
+     * cc::Layers.
+     */
+    @Test
+    @SmallTest
+    @EnableFeatures("XrDevice") // Paint order only available on XR devices for performance reasons
+    @CommandLineFlags.Add({"force-renderer-accessibility"})
+    public void testNodeInfo_extraDataAdded_paintOrderWillChangeTransform() {
+        // Green box with a red box on top of it, and a blue box on top of both.
+        // We include JS handlers in case we optimize out non-interactable regions in the future.
+        setupTestWithHTML(
+                """
+                <div id="red" style="position: absolute; top: 10px;
+                                     left: 10px; width: 60px; height: 60px;
+                                     background: red; z-index: 1;
+                                     will-change: transform;">red</div>
+                <div id="blue" style="position: absolute; top: 30px;
+                                      left: 30px; width: 60px; height: 60px;
+                                      background: blue; z-index: 1;
+                                      will-change: transform;">blue</div>
+                <div id="green" style="width: 100px; height: 100px;
+                                       background: lightgreen;
+                                       will-change: transform;">green</div>
+                <script>
+                    red.onclick = () => alert('red');
+                    blue.onclick = () => alert('blue');
+                    green.onclick = () => alert('green');
+                </script>
+                """);
+
+        int resultRed = getAbsoluteDrawingOrderForId("red");
+        int resultBlue = getAbsoluteDrawingOrderForId("blue");
+        int resultGreen = getAbsoluteDrawingOrderForId("green");
+
+        // They should be in correct order.
+        Assert.assertTrue(resultGreen < resultRed);
+        Assert.assertTrue(resultRed < resultBlue);
     }
 
     @Test
@@ -2019,32 +2524,112 @@ public class WebContentsAccessibilityTest {
                 mNodeInfo3.getExtras().getBoolean(EXTRAS_KEY_OFFSCREEN));
     }
 
-    /** Test that ACTION_LONG_CLICK is included when experiment is running. */
+    /** Test that occluded views are not visible to accessibility. */
     @Test
     @SmallTest
-    @EnableFeatures(ContentFeatureList.ACCESSIBILITY_INCLUDE_LONG_CLICK_ACTION)
-    public void testNodeInfo_Actions_longClickIncluded() throws Throwable {
-        setupTestWithHTML("<p id='id1'>Example</p>");
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_HANDLE_OCCLUDING_VIEWS)
+    public void testOcclusion() throws Throwable {
+        setupTestWithHTML(
+                "<button id='button1' style='position:absolute; left:10px; top:10px; "
+                        + "width:100px; height:50px;'>Button 1</button>"
+                        + "<button id='button2' style='position:absolute; left:10px; top:70px; "
+                        + "width:100px; height:50px;'>Button 2</button>");
 
-        int vvId = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
-        mNodeInfo = createAccessibilityNodeInfo(vvId);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+        // Find the buttons.
+        int button1VvId = waitForNodeMatching(sViewIdResourceNameMatcher, "button1");
+        int button2VvId = waitForNodeMatching(sViewIdResourceNameMatcher, "button2");
 
-        Assert.assertTrue(mNodeInfo.getActionList().contains(ACTION_LONG_CLICK));
+        AccessibilityNodeInfoCompat button1NodeInfo = createAccessibilityNodeInfo(button1VvId);
+        AccessibilityNodeInfoCompat button2NodeInfo = createAccessibilityNodeInfo(button2VvId);
+
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, button1NodeInfo);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, button2NodeInfo);
+
+        // Both buttons should be visible initially.
+        Assert.assertTrue(VISIBLE_TO_USER_ERROR, button1NodeInfo.isVisibleToUser());
+        Assert.assertTrue(VISIBLE_TO_USER_ERROR, button2NodeInfo.isVisibleToUser());
+
+        // Get bounds for button 1 to occlude it.
+        Rect button1Bounds = new Rect();
+        button1NodeInfo.getBoundsInScreen(button1Bounds);
+
+        int occluderViewId = 1;
+
+        // Occlude button 1.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mWcax.setOccludingRect(button1Bounds, occluderViewId);
+                });
+
+        // Button 1 should now be invisible, button 2 should still be visible.
+        button1NodeInfo = createAccessibilityNodeInfo(button1VvId);
+        button2NodeInfo = createAccessibilityNodeInfo(button2VvId);
+        Assert.assertFalse(VISIBLE_TO_USER_ERROR, button1NodeInfo.isVisibleToUser());
+        Assert.assertTrue(VISIBLE_TO_USER_ERROR, button2NodeInfo.isVisibleToUser());
+
+        // Remove occlusion.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mWcax.setOccludingRect(null, occluderViewId);
+                });
+
+        // Button 1 should be visible again.
+        button1NodeInfo = createAccessibilityNodeInfo(button1VvId);
+        Assert.assertTrue(VISIBLE_TO_USER_ERROR, button1NodeInfo.isVisibleToUser());
     }
 
-    /** Test that ACTION_LONG_CLICK is excluded when experiment is paused. */
+    /** Test that partially occluded views are handled correctly by accessibility. */
     @Test
     @SmallTest
-    @DisableFeatures(ContentFeatureList.ACCESSIBILITY_INCLUDE_LONG_CLICK_ACTION)
-    public void testNodeInfo_Actions_longClickExcluded() throws Throwable {
-        setupTestWithHTML("<p id='id1'>Example</p>");
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_HANDLE_OCCLUDING_VIEWS)
+    public void testPartialOcclusion() throws Throwable {
+        setupTestWithHTML(
+                "<button id='button1' style='position:absolute; left:10px; top:10px; "
+                        + "width:100px; height:50px;'>Button 1</button>");
 
-        int vvId = waitForNodeMatching(sViewIdResourceNameMatcher, "id1");
-        mNodeInfo = createAccessibilityNodeInfo(vvId);
-        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+        int button1VvId = waitForNodeMatching(sViewIdResourceNameMatcher, "button1");
+        AccessibilityNodeInfoCompat button1NodeInfo = createAccessibilityNodeInfo(button1VvId);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, button1NodeInfo);
 
-        Assert.assertFalse(mNodeInfo.getActionList().contains(ACTION_LONG_CLICK));
+        // Button should be visible initially.
+        Assert.assertTrue(VISIBLE_TO_USER_ERROR, button1NodeInfo.isVisibleToUser());
+
+        // Get bounds for button 1 to occlude it.
+        Rect button1Bounds = new Rect();
+        button1NodeInfo.getBoundsInScreen(button1Bounds);
+
+        // Occlude 50% of the button.
+        Rect partialOcclusionRect = new Rect(button1Bounds);
+        partialOcclusionRect.right = partialOcclusionRect.left + (partialOcclusionRect.width() / 2);
+
+        int minorOccluderViewId = 1;
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActivityTestRule.mWcax.setOccludingRect(
+                            partialOcclusionRect, minorOccluderViewId);
+                });
+
+        // Button 1 should not be visible despite partial occlusion.
+        button1NodeInfo = createAccessibilityNodeInfo(button1VvId);
+        Assert.assertFalse(VISIBLE_TO_USER_ERROR, button1NodeInfo.isVisibleToUser());
+
+        // Now occlude 80% of the button.
+        Rect largeOcclusionRect = new Rect(button1Bounds);
+        largeOcclusionRect.right =
+                largeOcclusionRect.left + (int) (largeOcclusionRect.width() * 0.8);
+
+        int majorOccluderViewId = 1;
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    // First remove the old rect, then add the new one.
+                    mActivityTestRule.mWcax.setOccludingRect(null, minorOccluderViewId);
+                    mActivityTestRule.mWcax.setOccludingRect(
+                            largeOcclusionRect, majorOccluderViewId);
+                });
+
+        // Button 1 should still be invisible.
+        button1NodeInfo = createAccessibilityNodeInfo(button1VvId);
+        Assert.assertFalse(VISIBLE_TO_USER_ERROR, button1NodeInfo.isVisibleToUser());
     }
 
     // ------------------ Tests of performAction method ------------------ //
@@ -2671,6 +3256,629 @@ public class WebContentsAccessibilityTest {
         Assert.assertFalse(
                 OFFSCREEN_BUNDLE_EXTRA_ERROR,
                 mNodeInfo.getExtras().containsKey(EXTRAS_KEY_OFFSCREEN));
+    }
+
+    // ------------------ Misc tests that cannot be done as tree/event tests ------------------ //
+
+    /** Container class to hold a span and its range over a spannable text. */
+    private static class SpanRange {
+        // Placeholder value for the end of a range.
+        // This should be replaced with the actual text's length before using.
+        public static final int UNSPECIFIED_RANGE = -1;
+
+        public final ParcelableSpan span;
+        public final int start;
+        public int end;
+
+        public SpanRange(ParcelableSpan span) {
+            this(span, 0, UNSPECIFIED_RANGE);
+        }
+
+        public SpanRange(ParcelableSpan span, int start, int end) {
+            this.span = span;
+            this.start = start;
+            this.end = end;
+        }
+
+        @Override
+        public String toString() {
+            StringBuilder sb = new StringBuilder(getClass().getSimpleName());
+            sb.append("{");
+            sb.append("from=");
+            sb.append(start);
+            sb.append(", to=");
+            sb.append(end);
+            sb.append(", span=");
+            if (span != null) {
+                sb.append(span.toString());
+            } else {
+                sb.append("null");
+            }
+            sb.append("}");
+            return sb.toString();
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof SpanRange && compareSpanRanges((SpanRange) obj, this);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(span, start, end);
+        }
+    }
+
+    private static boolean compareSpanRanges(SpanRange actual, SpanRange expected) {
+        if (actual == null && expected == null) {
+            return true;
+        }
+        if (actual == null || expected == null) {
+            return false;
+        }
+        if (actual.start != expected.start || actual.end != expected.end) {
+            return false;
+        }
+        return compareSpans(actual.span, expected.span);
+    }
+
+    /** Compares subclasses of ParcelableSpans using the attributes that are actually used. */
+    private static boolean compareSpans(ParcelableSpan actual, ParcelableSpan expected) {
+        if (actual == null && expected == null) {
+            return true;
+        }
+        if (actual == null || expected == null) {
+            return false;
+        }
+        if (!expected.getClass().isInstance(actual)) {
+            return false;
+        }
+
+        if (expected instanceof StyleSpan) {
+            StyleSpan actualSpan = (StyleSpan) actual;
+            StyleSpan expectedSpan = (StyleSpan) expected;
+            return actualSpan.getStyle() == expectedSpan.getStyle();
+        }
+        for (Class<?> cls :
+                List.of(
+                        UnderlineSpan.class,
+                        StrikethroughSpan.class,
+                        SubscriptSpan.class,
+                        SuperscriptSpan.class)) {
+            if (cls.isInstance(expected)) {
+                return true;
+            }
+        }
+        if (expected instanceof TypefaceSpan) {
+            TypefaceSpan actualSpan = (TypefaceSpan) actual;
+            TypefaceSpan expectedSpan = (TypefaceSpan) expected;
+            return actualSpan.getFamily().startsWith(expectedSpan.getFamily());
+        }
+        if (expected instanceof ForegroundColorSpan) {
+            ForegroundColorSpan actualSpan = (ForegroundColorSpan) actual;
+            ForegroundColorSpan expectedSpan = (ForegroundColorSpan) expected;
+            return actualSpan.getForegroundColor() == expectedSpan.getForegroundColor();
+        }
+        if (expected instanceof BackgroundColorSpan) {
+            BackgroundColorSpan actualSpan = (BackgroundColorSpan) actual;
+            BackgroundColorSpan expectedSpan = (BackgroundColorSpan) expected;
+            return actualSpan.getBackgroundColor() == expectedSpan.getBackgroundColor();
+        }
+        if (expected instanceof AbsoluteSizeSpan) {
+            AbsoluteSizeSpan actualSpan = (AbsoluteSizeSpan) actual;
+            AbsoluteSizeSpan expectedSpan = (AbsoluteSizeSpan) expected;
+            return actualSpan.getSize() == expectedSpan.getSize();
+        }
+        if (expected instanceof LocaleSpan) {
+            LocaleSpan actualSpan = (LocaleSpan) actual;
+            LocaleSpan expectedSpan = (LocaleSpan) expected;
+            return actualSpan.getLocale().equals(expectedSpan.getLocale());
+        }
+
+        return actual.equals(expected);
+    }
+
+    private static <T> void addSpansToList(
+            List<SpanRange> spanRanges, SpannableString spannableString, Class<T> spanClass) {
+        Arrays.asList(spannableString.getSpans(0, spannableString.length(), spanClass))
+                .forEach(
+                        (span) -> {
+                            spanRanges.add(
+                                    new SpanRange(
+                                            (ParcelableSpan) span,
+                                            spannableString.getSpanStart(span),
+                                            spannableString.getSpanEnd(span)));
+                        });
+    }
+
+    @Test
+    @SmallTest
+    @DisabledTest(message = "Flaky, see https://crbug.com/491123600")
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_TEXT_FORMATTING)
+    public void testAccessibilityNodeInfo_textFormatting() throws Throwable {
+        // Build a web page with a variety of text formatting options.
+        setupTestFromFile("content/test/data/android/accessibility_text_formatting_examples.html");
+
+        // This page has a lot of content, so it needs more time to render.
+        mActivityTestRule.waitForNodeMatching(
+                sTextMatcher,
+                "Accessibility Text Formatting Examples",
+                CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL * 5,
+                CriteriaHelper.DEFAULT_POLLING_INTERVAL * 4);
+
+        String serifFont = "Noto Serif";
+        String sansSerifFont = "Roboto";
+        String monospaceFont = "Droid Sans Mono";
+
+        // Define test cases
+        Map<String, List<SpanRange>> testCases = new LinkedHashMap<>();
+        testCases.put(
+                "Example Text - Serif Font", List.of(new SpanRange(new TypefaceSpan(serifFont))));
+        testCases.put(
+                "Example Text - Sans-Serif Font",
+                List.of(new SpanRange(new TypefaceSpan(sansSerifFont))));
+        testCases.put(
+                "Example Text - Monospace Font",
+                List.of(new SpanRange(new TypefaceSpan(monospaceFont))));
+
+        testCases.put(
+                "Example Text - Small Font Size", List.of(new SpanRange(new AbsoluteSizeSpan(13))));
+        testCases.put(
+                "Example Text - Large Font Size", List.of(new SpanRange(new AbsoluteSizeSpan(24))));
+        testCases.put(
+                "Example Text - Font Size in Pixels",
+                List.of(new SpanRange(new AbsoluteSizeSpan(20))));
+
+        testCases.put(
+                "Example Text - Red Text Color",
+                List.of(new SpanRange(new ForegroundColorSpan(0xFFFF0000))));
+        testCases.put(
+                "Example Text - Hex Code Text Color",
+                List.of(new SpanRange(new ForegroundColorSpan(0xFF008000))));
+        testCases.put(
+                "Example Text - RGBA Text Color",
+                // Expect the final blended color.
+                List.of(new SpanRange(new ForegroundColorSpan(0xFF0000E8))));
+
+        testCases.put(
+                "Example Text - Yellow Background Color",
+                List.of(new SpanRange(new BackgroundColorSpan(0xFFFFFF00))));
+        testCases.put(
+                "Example Text - Yellow Background Color (Hex)",
+                List.of(new SpanRange(new BackgroundColorSpan(0xFFFFFF00))));
+
+        testCases.put(
+                "Example Text - Bold Text", List.of(new SpanRange(new StyleSpan(Typeface.BOLD))));
+        testCases.put(
+                "Example Text - Italic Text",
+                List.of(new SpanRange(new StyleSpan(Typeface.ITALIC))));
+
+        testCases.put(
+                "Example Text - Underlined Text", List.of(new SpanRange(new UnderlineSpan())));
+        testCases.put(
+                "Example Text - Strikethrough Text",
+                List.of(new SpanRange(new StrikethroughSpan())));
+        testCases.put("Superscripted Text", List.of(new SpanRange(new SuperscriptSpan())));
+        testCases.put("Subscripted Text", List.of(new SpanRange(new SubscriptSpan())));
+        // TODO: aluh - Super/Sub-scripted nodes are not being merged yet.
+        // testCases.put(
+        //         "Example Text - Superscripted Text",
+        //         List.of(new SpanRange(new SuperscriptSpan(), 15, 33)));
+        // testCases.put(
+        //         "Example Text - Subscripted Text",
+        //         List.of(new SpanRange(new SuperscriptSpan(), 15, 31)));
+
+        testCases.put(
+                "Example Text - Bold and Italic",
+                List.of(
+                        new SpanRange(new StyleSpan(Typeface.BOLD)),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC))));
+        testCases.put(
+                "Example Text - Underline and Strikethrough",
+                List.of(
+                        new SpanRange(new UnderlineSpan()),
+                        new SpanRange(new StrikethroughSpan())));
+        testCases.put(
+                "Example Text - Red and Bold",
+                List.of(
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000)),
+                        new SpanRange(new StyleSpan(Typeface.BOLD))));
+        testCases.put(
+                "Example Text - Sans-Serif, Large, Blue",
+                List.of(
+                        new SpanRange(new TypefaceSpan(sansSerifFont)),
+                        new SpanRange(new ForegroundColorSpan(0xFF0000FF))));
+        testCases.put(
+                "Example Text - Yellow Background, Bold, Italic",
+                List.of(
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFF00)),
+                        new SpanRange(new StyleSpan(Typeface.BOLD)),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC))));
+        testCases.put(
+                "Example Text - Monospace, RGBA, BG Hex, Bold",
+                List.of(
+                        new SpanRange(new TypefaceSpan(monospaceFont)),
+                        new SpanRange(new ForegroundColorSpan(0xFF0000E8)),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFF00)),
+                        new SpanRange(new StyleSpan(Typeface.BOLD))));
+        // TODO: aluh - URL nodes are not being merged yet.
+        // testCases.put(
+        //         "Example Text - An example link",
+        //         List.of(new SpanRange(new URLSpan("https://www.example.com/"), 18, 25)));
+        testCases.put(
+                "Example Text - Nested bolded text",
+                List.of(new SpanRange(new StyleSpan(Typeface.BOLD), 22, 28)));
+        testCases.put(
+                "Example Text - Overlapping text styling",
+                List.of(
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 15, 27),
+                        new SpanRange(new StyleSpan(Typeface.BOLD), 27, 31),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 27, 31),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 31, 39)));
+        testCases.put(
+                "Example Text - Same style multiple times",
+                List.of(
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 15, 19),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 26, 34)));
+        testCases.put(
+                "Example Text - Consecutive same style not merged",
+                List.of(
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 27, 31),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 31, 37)));
+        testCases.put(
+                "Example Text - Mixed italic, underline, and strikethrough styles",
+                List.of(
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 21, 29),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 29, 44),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 44, 57),
+                        new SpanRange(new UnderlineSpan(), 29, 44),
+                        new SpanRange(new UnderlineSpan(), 44, 57),
+                        new SpanRange(new StrikethroughSpan(), 44, 57)));
+        testCases.put(
+                "Example Text - Nested monospace font text",
+                List.of(new SpanRange(new TypefaceSpan(monospaceFont), 22, 36)));
+        testCases.put(
+                "Example Text - Nested pixel font size text",
+                List.of(new SpanRange(new AbsoluteSizeSpan(20), 22, 37)));
+        testCases.put(
+                "Example Text - Nested red color text",
+                List.of(new SpanRange(new ForegroundColorSpan(0xFFFF0000), 22, 31)));
+        testCases.put(
+                "Example Text - Nested yellow background color text",
+                List.of(new SpanRange(new BackgroundColorSpan(0xFFFFFF00), 22, 45)));
+
+        testCases.put(
+                "Example Text - Nested 繁體中文 text",
+                List.of(new SpanRange(new LocaleSpan(Locale.TRADITIONAL_CHINESE), 22, 26)));
+
+        // TODO: crbug.com/421462039 - Update wrong background color span after fix.
+        testCases.put(
+                "Example Text - Nested foreground and background colors with font sizes and styles",
+                List.of(
+                        new SpanRange(new ForegroundColorSpan(0xFF000000), 0, 22),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 22, 37),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 37, 48),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 48, 55),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 55, 59),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 59, 64),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 64, 65),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 65, 70),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 70, 81),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFFFF), 0, 22),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFFFF), 22, 37),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFF00), 37, 48),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFFFF), 48, 55),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFFFF), 55, 59),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFF00), 59, 64),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFFFF), 64, 65),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFFFF), 65, 70),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFFFF), 70, 81),
+                        new SpanRange(new AbsoluteSizeSpan(16), 0, 22),
+                        new SpanRange(new AbsoluteSizeSpan(16), 22, 37),
+                        new SpanRange(new AbsoluteSizeSpan(16), 37, 48),
+                        new SpanRange(new AbsoluteSizeSpan(16), 48, 55),
+                        new SpanRange(new AbsoluteSizeSpan(20), 55, 59),
+                        new SpanRange(new AbsoluteSizeSpan(16), 59, 64),
+                        new SpanRange(new AbsoluteSizeSpan(16), 64, 65),
+                        new SpanRange(new AbsoluteSizeSpan(16), 65, 70),
+                        new SpanRange(new AbsoluteSizeSpan(16), 70, 81),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 48, 55),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 55, 59),
+                        new SpanRange(new StyleSpan(Typeface.BOLD), 65, 70)));
+
+        // TODO: crbug.com/421462039 - Update wrong background color span after fix.
+        testCases.put(
+                "Example Text - Some background color and italic text",
+                List.of(
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFFFF), 0, 20),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFF00), 20, 41),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFFFF), 41, 47),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFF00), 47, 52),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 41, 47)));
+
+        // TODO: crbug.com/426007976 - Add back missing span once zero font size nodes are fixed.
+        testCases.put(
+                "Example Text - Nested invisible text",
+                List.of(
+                        new SpanRange(new AbsoluteSizeSpan(16), 0, 22),
+                        // new SpanRange(new AbsoluteSizeSpan(0), 22, 31),
+                        new SpanRange(new AbsoluteSizeSpan(16), 31, 36)));
+
+        testCases.put("Italic text field", List.of(new SpanRange(new StyleSpan(Typeface.ITALIC))));
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("Simple contenteditable example with bold, italic, and underline text.\n");
+        sb.append("Also monospace, big, and red text with yellow background and bold style.");
+        String simpleContentEditableText = sb.toString();
+        testCases.put(
+                simpleContentEditableText,
+                List.of(
+                        new SpanRange(new StyleSpan(Typeface.BOLD), 36, 40),
+                        new SpanRange(new StyleSpan(Typeface.ITALIC), 42, 48),
+                        new SpanRange(new UnderlineSpan(), 54, 63),
+                        new SpanRange(new TypefaceSpan(monospaceFont), 75, 86),
+                        new SpanRange(new TypefaceSpan(monospaceFont), 86, 89),
+                        new SpanRange(new AbsoluteSizeSpan(20), 86, 89),
+                        new SpanRange(new TypefaceSpan(monospaceFont), 95, 109),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 95, 109),
+                        new SpanRange(new TypefaceSpan(monospaceFont), 109, 131),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 109, 131),
+                        new SpanRange(new BackgroundColorSpan(0xFFFFFF00), 109, 131),
+                        new SpanRange(new StyleSpan(Typeface.BOLD), 131, 135),
+                        new SpanRange(new TypefaceSpan(monospaceFont), 131, 135),
+                        new SpanRange(new ForegroundColorSpan(0xFFFF0000), 131, 135)
+                        // TODO: crbug.com/421462039 - Update wrong background color span after fix.
+                        // new SpanRange(new BackgroundColorSpan(0xFFFFFF00), 131, 135)
+                        ));
+
+        // TODO: crbug.com/399652531 - Add contenteditable test cases.
+        sb.setLength(0);
+        sb.append("Example ContentEditable - Monospace Font\n");
+        sb.append("Example ContentEditable - Bold Text\n");
+        sb.append("Example ContentEditable - Small red superscript\n");
+        sb.append("Example ContentEditable - Large bold italic strikethrough underlined serif");
+        String complexContentEditableText = sb.toString();
+        testCases.put(complexContentEditableText, List.of());
+
+        // Iterate over test cases
+        for (Entry<String, List<SpanRange>> entry : testCases.entrySet()) {
+            String testString = entry.getKey();
+            List<SpanRange> expectedSpans = entry.getValue();
+            expectedSpans.forEach(
+                    (spanRange) -> {
+                        if (spanRange != null && spanRange.end == SpanRange.UNSPECIFIED_RANGE) {
+                            spanRange.end = testString.length();
+                        }
+                    });
+
+            // Find node matching test string for this test case
+            int vvid = waitForNodeMatching(sTextMatcher, testString);
+            expect.withMessage("Could not find node for: %s", testString)
+                    .that(vvid)
+                    .isNotEqualTo(View.NO_ID);
+            if (vvid == View.NO_ID) {
+                // Don't stop other test cases.
+                continue;
+            }
+            focusNode(vvid);
+            mNodeInfo = createAccessibilityNodeInfo(vvid);
+            expect.withMessage("Could not create ANI for: %s", testString)
+                    .that(mNodeInfo)
+                    .isNotNull();
+            if (mNodeInfo == null) {
+                // Don't stop other test cases.
+                continue;
+            }
+            SpannableString spannableUnderTest = new SpannableString(mNodeInfo.getText());
+
+            // Get all the spans we care about.
+            List<SpanRange> actualSpans = new ArrayList<>();
+            addSpansToList(actualSpans, spannableUnderTest, StyleSpan.class);
+            addSpansToList(actualSpans, spannableUnderTest, UnderlineSpan.class);
+            addSpansToList(actualSpans, spannableUnderTest, StrikethroughSpan.class);
+            addSpansToList(actualSpans, spannableUnderTest, SubscriptSpan.class);
+            addSpansToList(actualSpans, spannableUnderTest, SuperscriptSpan.class);
+            addSpansToList(actualSpans, spannableUnderTest, TypefaceSpan.class);
+            addSpansToList(actualSpans, spannableUnderTest, ForegroundColorSpan.class);
+            addSpansToList(actualSpans, spannableUnderTest, BackgroundColorSpan.class);
+            addSpansToList(actualSpans, spannableUnderTest, AbsoluteSizeSpan.class);
+            addSpansToList(actualSpans, spannableUnderTest, LocaleSpan.class);
+
+            expect.withMessage("Verify spans on text: %s", testString)
+                    .that(actualSpans)
+                    .containsAtLeastElementsIn(expectedSpans);
+            expect.withMessage("Duplicate spans on text: %s", testString)
+                    .that(actualSpans)
+                    .containsNoDuplicates();
+        }
+
+        if (expect.hasFailures()) {
+            printAccessibilityNodeInfoTree();
+        }
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_TEXT_FORMATTING)
+    public void testAccessibilityNodeInfo_textFormatting_histogramsWithStyleData()
+            throws Throwable {
+        setupTestWithHTML("<div>Some text with <b>bold</b> styling.</div>");
+        String expectedString = "Some text with bold styling.";
+        int expectedRangeCount = 16;
+
+        int vvid = waitForNodeMatching(sTextMatcher, expectedString);
+        focusNode(vvid);
+        clearNodeInfoCacheForGivenId(vvid);
+
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.TotalDuration")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.TotalDuration.NoStyleData")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration.NoStyleData")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration.NoStyleData")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration.NoStyleData")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration.NoStyleData")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.DurationForRangeCount.11To20")
+                        .expectIntRecord(
+                                "Accessibility.Android.TextFormatting.Ranges.TotalCount",
+                                expectedRangeCount)
+                        .expectIntRecord(
+                                "Accessibility.Android.TextFormatting.Ranges.CountForTextLength.26To50",
+                                expectedRangeCount)
+                        .expectIntRecord(
+                                "Accessibility.Android.TextFormatting.TextLength",
+                                expectedString.length())
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.TextLength.NoStyleData")
+                        .build();
+
+        mNodeInfo = createAccessibilityNodeInfo(vvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_TEXT_FORMATTING)
+    public void testAccessibilityNodeInfo_textFormatting_histogramsWithoutStyleData() {
+        setupTestWithHTML("<p>Example Text</p>");
+        String expectedText = "Example Text";
+
+        int vvid = waitForNodeMatching(sTextMatcher, expectedText);
+        clearNodeInfoCacheForGivenId(vvid);
+
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.TotalDuration")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.TotalDuration.NoStyleData")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration.NoStyleData")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration.NoStyleData")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration.NoStyleData")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration.NoStyleData")
+                        .expectNoRecords("Accessibility.Android.TextFormatting.TextLength")
+                        .expectIntRecord(
+                                "Accessibility.Android.TextFormatting.TextLength.NoStyleData",
+                                expectedText.length())
+                        .build();
+
+        mNodeInfo = createAccessibilityNodeInfo(vvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
+    @SmallTest
+    @DisableFeatures(AccessibilityFeatures.ACCESSIBILITY_TEXT_FORMATTING)
+    public void testAccessibilityNodeInfo_textFormatting_histogramsWithFeatureOff()
+            throws Throwable {
+        setupTestWithHTML("<p>Example <b>bold</b> text</p>");
+        String expectedText = "Example bold text";
+
+        int vvid = waitForNodeMatching(sTextMatcher, expectedText);
+        focusNode(vvid);
+        clearNodeInfoCacheForGivenId(vvid);
+
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.TotalDuration")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.TotalDuration.NoStyleData")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.CheckAXFocusDuration.NoStyleData")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.ToJavaDataDuration.NoStyleData")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.GetTextContentDuration.NoStyleData")
+                        .expectAnyRecord(
+                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration")
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.Performance.SetAniTextDuration.NoStyleData")
+                        .expectIntRecord(
+                                "Accessibility.Android.TextFormatting.TextLength",
+                                expectedText.length())
+                        .expectNoRecords(
+                                "Accessibility.Android.TextFormatting.TextLength.NoStyleData")
+                        .build();
+
+        mNodeInfo = createAccessibilityNodeInfo(vvid);
+        Assert.assertNotNull(NODE_TIMEOUT_ERROR, mNodeInfo);
+
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
+    @SmallTest
+    public void testAccessibilityTreeSizeWithIframe() throws Throwable {
+        // Iframe content with 12 additional nodes
+        final String iframeContent =
+                "<html><body><h1>Iframe content</h1>"
+                        + "<p>Node 1</p><p>Node 2</p><p>Node 3</p>"
+                        + "<p>Node 4</p><p>Node 5</p><p>Node 6</p>"
+                        + "<p>Node 7</p><p>Node 8</p><p>Node 9</p>"
+                        + "<p>Node 10</p><p>Node 11</p>"
+                        + "</body></html>";
+        // Main page content with an iframe
+        final String html =
+                "<html><body><p>Main content</p>"
+                        + "<iframe src='data:text/html,"
+                        + iframeContent
+                        + "'></iframe>"
+                        + "</body></html>";
+
+        setupTestWithHTML(html);
+
+        // Wait for a node in the main frame to ensure it's loaded.
+        waitForNodeMatching(sTextMatcher, "Main content");
+
+        // Wait for nodes in the iframe to ensure it's loaded.
+        waitForNodeMatching(sTextMatcher, "Iframe content");
+        waitForNodeMatching(sTextMatcher, "Node 11");
+
+        // Get the total size of the accessibility tree.
+        long treeSize =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> mActivityTestRule.mWcax.getAccessibilityTreeSizeForExperiment());
+        // 28 nodes in the iframe + 5 node in the main frame = 33 nodes.
+        Assert.assertTrue(
+                "Tree size should be greater than 15, but was " + treeSize, treeSize == 33L);
     }
 
     private void assertActionsContainNoScrolls(AccessibilityNodeInfoCompat nodeInfo) {

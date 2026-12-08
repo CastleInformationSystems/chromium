@@ -5,110 +5,28 @@
 #include "components/optimization_guide/core/model_execution/model_execution_features_controller.h"
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
-#include "components/component_updater/pref_names.h"
 #include "components/optimization_guide/core/feature_registry/mqls_feature_registry.h"
 #include "components/optimization_guide/core/feature_registry/settings_ui_registry.h"
 #include "components/optimization_guide/core/model_execution/feature_keys.h"
 #include "components/optimization_guide/core/model_execution/model_execution_features.h"
 #include "components/optimization_guide/core/model_execution/model_execution_prefs.h"
-#include "components/optimization_guide/core/model_execution/performance_class.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/core/optimization_guide_prefs.h"
 #include "components/optimization_guide/core/optimization_guide_switches.h"
 #include "components/optimization_guide/core/optimization_guide_util.h"
+#include "components/policy/core/common/management/management_service.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/identity_manager/account_info.h"
-#include "third_party/tflite/buildflags.h"
 
 namespace optimization_guide {
 
 namespace {
-
-// Util class for recording the construction and validation of Settings
-// Visibility histogram.
-class ScopedSettingsVisibilityResultHistogramRecorder {
- public:
-  explicit ScopedSettingsVisibilityResultHistogramRecorder() = default;
-
-  ~ScopedSettingsVisibilityResultHistogramRecorder() {
-    CHECK(is_valid_);
-    base::UmaHistogramEnumeration(
-        base::StrCat(
-            {"OptimizationGuide.ModelExecution.SettingsVisibilityResult.",
-             GetStringNameForModelExecutionFeature(feature_)}),
-        result_);
-  }
-
-  void SetValid() { is_valid_ = true; }
-
-  void SetResult(
-      UserVisibleFeatureKey feature,
-      ModelExecutionFeaturesController::SettingsVisibilityResult result) {
-    is_valid_ = true;
-    feature_ = feature;
-    result_ = result;
-  }
-
- private:
-  bool is_valid_ = false;
-  UserVisibleFeatureKey feature_;
-  ModelExecutionFeaturesController::SettingsVisibilityResult result_;
-};
-
-enum class FeatureCurrentlyEnabledResult {
-  kUnknown = 0,
-  // Not enabled because user is not signed-in.
-  kNotEnabledUnsignedUser = 1,
-  // Returned result as enabled because feature was enabled at startup.
-  kEnabledAtStartup = 2,
-  // Returned result as not enabled because feature was not enabled at startup.
-  kNotEnabledAtStartup = 3,
-  // Returned result as not enabled because feature was disabled by enterprise
-  // policy.
-  kNotEnabledEnterprisePolicy = 4,
-  // Returned result as not enabled because model execution capability was
-  // disabled for the user account.
-  kNotEnabledModelExecutionCapability = 5,
-  // Returned result as enabled because the feature has graduated from
-  // experimental AI settings.
-  kEnabledByGraduation = 6,
-  // Updates should match with FeatureCurrentlyEnabledResult enum in enums.xml.
-  kMaxValue = kEnabledByGraduation
-};
-
-// Util class for recording the construction and validation of Settings
-// Visibility histogram.
-class ScopedFeatureCurrentlyEnabledHistogramRecorder {
- public:
-  explicit ScopedFeatureCurrentlyEnabledHistogramRecorder() = default;
-
-  ~ScopedFeatureCurrentlyEnabledHistogramRecorder() {
-    CHECK(is_valid_);
-    base::UmaHistogramEnumeration(
-        base::StrCat(
-            {"OptimizationGuide.ModelExecution.FeatureCurrentlyEnabledResult.",
-             GetStringNameForModelExecutionFeature(feature_)}),
-        result_);
-  }
-
-  void SetResult(UserVisibleFeatureKey feature,
-                 FeatureCurrentlyEnabledResult result) {
-    is_valid_ = true;
-    feature_ = feature;
-    result_ = result;
-  }
-
- private:
-  bool is_valid_ = false;
-  UserVisibleFeatureKey feature_;
-  FeatureCurrentlyEnabledResult result_;
-};
 
 // Returns whether the model execution capability is enabled. Use this whenever
 // the `AccountInfo` is available which has more recent data, instead of
@@ -147,14 +65,19 @@ bool CanUseModelExecutionFeatures(signin::IdentityManager* identity_manager) {
 ModelExecutionFeaturesController::ModelExecutionFeaturesController(
     PrefService* browser_context_profile_service,
     signin::IdentityManager* identity_manager,
-    PrefService* local_state,
-    DogfoodStatus dogfood_status)
+    policy::ManagementService* management_service,
+    DogfoodStatus dogfood_status,
+    bool is_official_build,
+    HistorySearchVisibilityCallback history_search_visibility_callback)
     : browser_context_profile_service_(browser_context_profile_service),
       identity_manager_(identity_manager),
-      local_state_(local_state),
       features_allowed_for_unsigned_user_(
           features::internal::GetAllowedFeaturesForUnsignedUser()),
-      dogfood_status_(dogfood_status) {
+      management_service_(management_service),
+      history_search_visibility_callback_(
+          std::move(history_search_visibility_callback)),
+      dogfood_status_(dogfood_status),
+      is_official_build_(is_official_build) {
   CHECK(browser_context_profile_service_);
 
   pref_change_registrar_.Init(browser_context_profile_service_);
@@ -177,39 +100,17 @@ ModelExecutionFeaturesController::~ModelExecutionFeaturesController() = default;
 bool ModelExecutionFeaturesController::ShouldFeatureBeCurrentlyEnabledForUser(
     UserVisibleFeatureKey feature) const {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  ScopedFeatureCurrentlyEnabledHistogramRecorder metrics_recorder;
 
-  if (features::internal::IsGraduatedFeature(feature)) {
-    UserValidityResult user_validity =
-        GetCurrentUserValidityResult(feature, /*skip_enterprise_check=*/false);
-    // TODO(b/328523679): also report the FeatureCurrentlyEnabledResult values
-    // below for non-graduated features.
-    FeatureCurrentlyEnabledResult fcer;
-    switch (user_validity) {
-      case UserValidityResult::kValid:
-        fcer = FeatureCurrentlyEnabledResult::kEnabledByGraduation;
-        break;
-      case UserValidityResult::kInvalidUnsignedUser:
-        fcer = FeatureCurrentlyEnabledResult::kNotEnabledUnsignedUser;
-        break;
-      case UserValidityResult::kInvalidEnterprisePolicy:
-        fcer = FeatureCurrentlyEnabledResult::kNotEnabledEnterprisePolicy;
-        break;
-      case UserValidityResult::kInvalidModelExecutionCapability:
-        fcer =
-            FeatureCurrentlyEnabledResult::kNotEnabledModelExecutionCapability;
-        break;
-    };
-    metrics_recorder.SetResult(feature, fcer);
-    return user_validity == UserValidityResult::kValid;
-  }
+  const FeatureCurrentlyEnabledResult result = GetFeatureEnabledState(feature);
 
-  bool is_enabled = GetPrefState(feature) == prefs::FeatureOptInState::kEnabled;
-  metrics_recorder.SetResult(
-      feature, is_enabled
-                   ? FeatureCurrentlyEnabledResult::kEnabledAtStartup
-                   : FeatureCurrentlyEnabledResult::kNotEnabledAtStartup);
-  return is_enabled;
+  base::UmaHistogramEnumeration(
+      base::StrCat(
+          {"OptimizationGuide.ModelExecution.FeatureCurrentlyEnabledResult.",
+           GetStringNameForModelExecutionFeature(feature)}),
+      result);
+
+  return result == FeatureCurrentlyEnabledResult::kEnabledByGraduation ||
+         result == FeatureCurrentlyEnabledResult::kEnabledAtStartup;
 }
 
 bool ModelExecutionFeaturesController::
@@ -230,17 +131,28 @@ bool ModelExecutionFeaturesController::
     ShouldFeatureBeCurrentlyAllowedForLogging(
         const MqlsFeatureMetadata* metadata) const {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  // For dogfood users only, allow the relevant chrome://flags option to
-  // override the default enterprise policy.
+  // For dogfood users and developer builds only, allow the relevant
+  // chrome://flags option to override the default enterprise policy.
+  bool is_eligible_for_override =
+      dogfood_status_ == DogfoodStatus::DOGFOOD || !is_official_build_;
   bool has_logging_force_enabled =
       base::CommandLine::ForCurrentProcess()->HasSwitch(
           switches::kEnableModelQualityDogfoodLogging);
-  if (dogfood_status_ == DogfoodStatus::DOGFOOD && has_logging_force_enabled) {
+  if (is_eligible_for_override && has_logging_force_enabled) {
     return true;
   }
 
-  return metadata->enterprise_policy().GetValue(
-             browser_context_profile_service_) ==
+  std::optional<EnterprisePolicyPref> enterprise_policy =
+      metadata->enterprise_policy();
+  if (!enterprise_policy) {
+    if (!management_service_) {
+      return false;
+    }
+    // If the user is managed, logging is disabled by default.
+    return !management_service_->IsManaged();
+  }
+
+  return enterprise_policy->GetValue(browser_context_profile_service_) ==
          model_execution::prefs::ModelExecutionEnterprisePolicyValue::kAllow;
 }
 
@@ -252,13 +164,36 @@ prefs::FeatureOptInState ModelExecutionFeaturesController::GetPrefState(
           prefs::GetSettingEnabledPrefName(feature)));
 }
 
+ModelExecutionFeaturesController::FeatureCurrentlyEnabledResult
+ModelExecutionFeaturesController::GetFeatureEnabledState(
+    UserVisibleFeatureKey feature) const {
+  if (features::internal::IsGraduatedFeature(feature)) {
+    UserValidityResult user_validity =
+        GetCurrentUserValidityResult(feature, /*skip_enterprise_check=*/false);
+    switch (user_validity) {
+      case UserValidityResult::kValid:
+        return FeatureCurrentlyEnabledResult::kEnabledByGraduation;
+      case UserValidityResult::kInvalidUnsignedUser:
+        return FeatureCurrentlyEnabledResult::kNotEnabledUnsignedUser;
+      case UserValidityResult::kInvalidEnterprisePolicy:
+        return FeatureCurrentlyEnabledResult::kNotEnabledEnterprisePolicy;
+      case UserValidityResult::kInvalidModelExecutionCapability:
+        return FeatureCurrentlyEnabledResult::
+            kNotEnabledModelExecutionCapability;
+    };
+  }
+
+  return GetPrefState(feature) == prefs::FeatureOptInState::kEnabled
+             ? FeatureCurrentlyEnabledResult::kEnabledAtStartup
+             : FeatureCurrentlyEnabledResult::kNotEnabledAtStartup;
+}
+
 ModelExecutionFeaturesController::UserValidityResult
 ModelExecutionFeaturesController::GetCurrentUserValidityResult(
     UserVisibleFeatureKey feature,
     bool skip_enterprise_check) const {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  bool require_account =
-      !base::Contains(features_allowed_for_unsigned_user_, feature);
+  bool require_account = !features_allowed_for_unsigned_user_.contains(feature);
 
   if (require_account) {
     UserValidityResult signin_checks_result = PerformSigninChecks();
@@ -302,89 +237,53 @@ bool ModelExecutionFeaturesController::ShouldModelExecutionBeAllowedForUser()
   return PerformSigninChecks() == UserValidityResult::kValid;
 }
 
-ModelExecutionFeaturesController::SettingsVisibilityResult
-ModelExecutionFeaturesController::ShouldHideHistorySearch() const {
-#if !BUILDFLAG(BUILD_TFLITE_WITH_XNNPACK)
-  return SettingsVisibilityResult::kNotVisibleHardwareUnsupported;
-#else
-  // Component updates policy check.
-  if (!local_state_->GetBoolean(::prefs::kComponentUpdatesEnabled)) {
-    return SettingsVisibilityResult::kNotVisibleEnterprisePolicy;
-  }
-
-  // Performance class check.
-  if (!IsPerformanceClassCompatible(
-          features::internal::kPerformanceClassListForHistorySearch.Get(),
-          PerformanceClassFromPref(*local_state_))) {
-    return SettingsVisibilityResult::kNotVisibleHardwareUnsupported;
-  }
-  return SettingsVisibilityResult::kUnknown;
-#endif
+// static
+ModelExecutionFeaturesController::HistorySearchVisibilityCallback
+ModelExecutionFeaturesController::HistorySearchNotSupported() {
+  return base::BindRepeating([]() {
+    return ModelExecutionFeaturesController::SettingsVisibilityResult::
+        kNotVisibleHardwareUnsupported;
+  });
 }
 
-bool ModelExecutionFeaturesController::IsSettingVisible(
+ModelExecutionFeaturesController::SettingsVisibilityResult
+ModelExecutionFeaturesController::GetSettingsVisibility(
     UserVisibleFeatureKey feature) const {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
-  ScopedSettingsVisibilityResultHistogramRecorder metrics_recorder;
-
-  switch (GetCurrentUserValidityResult(
-      feature, /*skip_enterprise_check=*/base::FeatureList::IsEnabled(
-          features::kAiSettingsPageEnterpriseDisabledUi))) {
+  switch (
+      GetCurrentUserValidityResult(feature, /*skip_enterprise_check=*/true)) {
     case ModelExecutionFeaturesController::UserValidityResult::
         kInvalidUnsignedUser:
-      metrics_recorder.SetResult(
-          feature, SettingsVisibilityResult::kNotVisibleUnsignedUser);
-      return false;
+      return SettingsVisibilityResult::kNotVisibleUnsignedUser;
     case ModelExecutionFeaturesController::UserValidityResult::
         kInvalidEnterprisePolicy:
-      metrics_recorder.SetResult(
-          feature, SettingsVisibilityResult::kNotVisibleEnterprisePolicy);
-      return false;
+      return SettingsVisibilityResult::kNotVisibleEnterprisePolicy;
     case ModelExecutionFeaturesController::UserValidityResult::
         kInvalidModelExecutionCapability:
-      metrics_recorder.SetResult(
-          feature,
-          SettingsVisibilityResult::kNotVisibleModelExecutionCapability);
-      return false;
+      return SettingsVisibilityResult::kNotVisibleModelExecutionCapability;
     case ModelExecutionFeaturesController::UserValidityResult::kValid:
       break;
   }
 
-  // Graduated feature should never be visible in settings.
-  // TODO(crbug.com/362225975): This code can be removed when the settings
-  // refresh is launched.
-  if (features::internal::IsGraduatedFeature(feature) &&
-      !features::IsAiSettingsPageRefreshEnabled()) {
-    metrics_recorder.SetResult(
-        feature, SettingsVisibilityResult::kNotVisibleGraduatedFeature);
-    return false;
-  }
-
   // Check feature-specific requirements.
   if (feature == UserVisibleFeatureKey::kHistorySearch) {
-    SettingsVisibilityResult result = ShouldHideHistorySearch();
+    SettingsVisibilityResult result = history_search_visibility_callback_.Run();
     if (result != SettingsVisibilityResult::kUnknown) {
-      metrics_recorder.SetResult(feature, result);
-      return false;
+      return result;
     }
   }
 
   // If the setting is currently enabled by user, then we should show the
   // setting to the user regardless of any other checks.
   if (ShouldFeatureBeCurrentlyEnabledForUser(feature)) {
-    metrics_recorder.SetResult(
-        feature, SettingsVisibilityResult::kVisibleFeatureAlreadyEnabled);
-    return true;
+    return SettingsVisibilityResult::kVisibleFeatureAlreadyEnabled;
   }
 
   bool result = base::FeatureList::IsEnabled(
       *features::internal::GetFeatureToUseToCheckSettingsVisibility(feature));
-  SettingsVisibilityResult visibility_result =
-      result ? SettingsVisibilityResult::kVisibleFieldTrialEnabled
-             : SettingsVisibilityResult::kNotVisibleFieldTrialDisabled;
-  metrics_recorder.SetResult(feature, visibility_result);
-  return result;
+  return result ? SettingsVisibilityResult::kVisibleFieldTrialEnabled
+                : SettingsVisibilityResult::kNotVisibleFieldTrialDisabled;
 }
 
 void ModelExecutionFeaturesController::AddObserver(
@@ -421,10 +320,9 @@ void ModelExecutionFeaturesController::OnFeatureSettingPrefChanged(
   // When the feature is enabled, check the user is valid to enable the
   // feature.
   CHECK(!is_enabled ||
-            GetCurrentUserValidityResult(feature,
-                                         /*skip_enterprise_check=*/false) ==
-                ModelExecutionFeaturesController::UserValidityResult::kValid,
-        base::NotFatalUntil::M125);
+        GetCurrentUserValidityResult(feature,
+                                     /*skip_enterprise_check=*/false) ==
+            ModelExecutionFeaturesController::UserValidityResult::kValid);
 
   if (pref_value != prefs::FeatureOptInState::kNotInitialized) {
     base::UmaHistogramBoolean(

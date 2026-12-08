@@ -34,6 +34,8 @@
 #include "third_party/blink/renderer/core/css/css_color.h"
 #include "third_party/blink/renderer/core/css/css_color_mix_value.h"
 #include "third_party/blink/renderer/core/css/css_content_distribution_value.h"
+#include "third_party/blink/renderer/core/css/css_contrast_color_value.h"
+#include "third_party/blink/renderer/core/css/css_counter_content_value.h"
 #include "third_party/blink/renderer/core/css/css_counter_value.h"
 #include "third_party/blink/renderer/core/css/css_crossfade_value.h"
 #include "third_party/blink/renderer/core/css/css_cursor_image_value.h"
@@ -72,6 +74,7 @@
 #include "third_party/blink/renderer/core/css/css_pending_system_font_value.h"
 #include "third_party/blink/renderer/core/css/css_primitive_value.h"
 #include "third_party/blink/renderer/core/css/css_progress_value.h"
+#include "third_party/blink/renderer/core/css/css_property_name.h"
 #include "third_party/blink/renderer/core/css/css_quad_value.h"
 #include "third_party/blink/renderer/core/css/css_ratio_value.h"
 #include "third_party/blink/renderer/core/css/css_ray_value.h"
@@ -80,6 +83,7 @@
 #include "third_party/blink/renderer/core/css/css_repeat_style_value.h"
 #include "third_party/blink/renderer/core/css/css_repeat_value.h"
 #include "third_party/blink/renderer/core/css/css_revert_layer_value.h"
+#include "third_party/blink/renderer/core/css/css_revert_rule_value.h"
 #include "third_party/blink/renderer/core/css/css_revert_value.h"
 #include "third_party/blink/renderer/core/css/css_scoped_keyword_value.h"
 #include "third_party/blink/renderer/core/css/css_scroll_value.h"
@@ -88,11 +92,13 @@
 #include "third_party/blink/renderer/core/css/css_string_value.h"
 #include "third_party/blink/renderer/core/css/css_superellipse_value.h"
 #include "third_party/blink/renderer/core/css/css_timing_function_value.h"
+#include "third_party/blink/renderer/core/css/css_trigger_attachment_value.h"
 #include "third_party/blink/renderer/core/css/css_unicode_range_value.h"
 #include "third_party/blink/renderer/core/css/css_unparsed_declaration_value.h"
 #include "third_party/blink/renderer/core/css/css_unresolved_color_value.h"
 #include "third_party/blink/renderer/core/css/css_unset_value.h"
 #include "third_party/blink/renderer/core/css/css_uri_value.h"
+#include "third_party/blink/renderer/core/css/css_url_pattern_value.h"
 #include "third_party/blink/renderer/core/css/css_value_list.h"
 #include "third_party/blink/renderer/core/css/css_value_pair.h"
 #include "third_party/blink/renderer/core/css/css_view_value.h"
@@ -112,19 +118,15 @@ CSSValue* CSSValue::Create(const Length& value, float zoom) {
     case Length::kAuto:
     case Length::kMinContent:
     case Length::kMaxContent:
-    case Length::kFillAvailable:
     case Length::kStretch:
     case Length::kFitContent:
     case Length::kContent:
-    case Length::kExtendToZoom:
       return CSSIdentifierValue::Create(value);
     case Length::kPercent:
     case Length::kFixed:
     case Length::kCalculated:
     case Length::kFlex:
       return CSSPrimitiveValue::CreateFromLength(value, zoom);
-    case Length::kDeviceWidth:
-    case Length::kDeviceHeight:
     case Length::kMinIntrinsic:
     case Length::kNone:
       NOTREACHED();
@@ -210,11 +212,15 @@ bool CSSValue::operator==(const CSSValue& other) const {
         return CompareCSSValues<cssvalue::CSSColor>(*this, other);
       case kColorMixClass:
         return CompareCSSValues<cssvalue::CSSColorMixValue>(*this, other);
+      case kContrastColorClass:
+        return CompareCSSValues<cssvalue::CSSContrastColorValue>(*this, other);
       case kUnresolvedColorClass:
         return CompareCSSValues<cssvalue::CSSUnresolvedColorValue>(*this,
                                                                    other);
       case kCounterClass:
         return CompareCSSValues<cssvalue::CSSCounterValue>(*this, other);
+      case kCounterContentClass:
+        return CompareCSSValues<cssvalue::CSSCounterContentValue>(*this, other);
       case kCursorImageClass:
         return CompareCSSValues<cssvalue::CSSCursorImageValue>(*this, other);
       case kDynamicRangeLimitMixClass:
@@ -263,6 +269,8 @@ bool CSSValue::operator==(const CSSValue& other) const {
         return CompareCSSValues<cssvalue::CSSRevertValue>(*this, other);
       case kRevertLayerClass:
         return CompareCSSValues<cssvalue::CSSRevertLayerValue>(*this, other);
+      case kRevertRuleClass:
+        return CompareCSSValues<cssvalue::CSSRevertRuleValue>(*this, other);
       case kGridAutoRepeatClass:
         return CompareCSSValues<cssvalue::CSSGridAutoRepeatValue>(*this, other);
       case kGridIntegerRepeatClass:
@@ -316,6 +324,8 @@ bool CSSValue::operator==(const CSSValue& other) const {
         return CompareCSSValues<cssvalue::CSSUnicodeRangeValue>(*this, other);
       case kURIClass:
         return CompareCSSValues<cssvalue::CSSURIValue>(*this, other);
+      case kURLPatternClass:
+        return CompareCSSValues<CSSURLPatternValue>(*this, other);
       case kValueListClass:
         return CompareCSSValues<CSSValueList>(*this, other);
       case kValuePairClass:
@@ -347,6 +357,9 @@ bool CSSValue::operator==(const CSSValue& other) const {
         return CompareCSSValues<CSSLightDarkValuePair>(*this, other);
       case kScrollClass:
         return CompareCSSValues<cssvalue::CSSScrollValue>(*this, other);
+      case kTriggerAttachmentClass:
+        return CompareCSSValues<cssvalue::CSSTriggerAttachmentValue>(*this,
+                                                                     other);
       case kViewClass:
         return CompareCSSValues<cssvalue::CSSViewValue>(*this, other);
       case kRatioClass:
@@ -387,10 +400,14 @@ String CSSValue::CssText() const {
       return To<cssvalue::CSSColor>(this)->CustomCSSText();
     case kColorMixClass:
       return To<cssvalue::CSSColorMixValue>(this)->CustomCSSText();
+    case kContrastColorClass:
+      return To<cssvalue::CSSContrastColorValue>(this)->CustomCSSText();
     case kUnresolvedColorClass:
       return To<cssvalue::CSSUnresolvedColorValue>(this)->CustomCSSText();
     case kCounterClass:
       return To<cssvalue::CSSCounterValue>(this)->CustomCSSText();
+    case kCounterContentClass:
+      return To<cssvalue::CSSCounterContentValue>(this)->CustomCSSText();
     case kCursorImageClass:
       return To<cssvalue::CSSCursorImageValue>(this)->CustomCSSText();
     case kDynamicRangeLimitMixClass:
@@ -435,6 +452,8 @@ String CSSValue::CssText() const {
       return To<cssvalue::CSSRevertValue>(this)->CustomCSSText();
     case kRevertLayerClass:
       return To<cssvalue::CSSRevertLayerValue>(this)->CustomCSSText();
+    case kRevertRuleClass:
+      return To<cssvalue::CSSRevertRuleValue>(this)->CustomCSSText();
     case kInitialClass:
       return To<CSSInitialValue>(this)->CustomCSSText();
     case kGridAutoRepeatClass:
@@ -486,6 +505,8 @@ String CSSValue::CssText() const {
       return To<cssvalue::CSSUnicodeRangeValue>(this)->CustomCSSText();
     case kURIClass:
       return To<cssvalue::CSSURIValue>(this)->CustomCSSText();
+    case kURLPatternClass:
+      return To<CSSURLPatternValue>(this)->CustomCSSText();
     case kValuePairClass:
       return To<CSSValuePair>(this)->CustomCSSText();
     case kValueListClass:
@@ -526,6 +547,8 @@ String CSSValue::CssText() const {
       return To<cssvalue::CSSRelativeColorValue>(this)->CustomCSSText();
     case kRepeatClass:
       return To<cssvalue::CSSRepeatValue>(this)->CustomCSSText();
+    case kTriggerAttachmentClass:
+      return To<cssvalue::CSSTriggerAttachmentValue>(this)->CustomCSSText();
   }
   NOTREACHED();
 }
@@ -533,53 +556,53 @@ String CSSValue::CssText() const {
 unsigned CSSValue::Hash() const {
   switch (GetClassType()) {
     case kColorClass:
-      return WTF::HashInts(GetClassType(),
-                           To<cssvalue::CSSColor>(this)->CustomHash());
+      return HashInts(GetClassType(),
+                      To<cssvalue::CSSColor>(this)->CustomHash());
     case kCSSContentDistributionClass:
-      return WTF::HashInts(
+      return HashInts(
           GetClassType(),
           To<cssvalue::CSSContentDistributionValue>(this)->CustomHash());
     case kCustomIdentClass:
-      return WTF::HashInts(GetClassType(),
-                           To<CSSCustomIdentValue>(this)->CustomHash());
+      return HashInts(GetClassType(),
+                      To<CSSCustomIdentValue>(this)->CustomHash());
     case kIdentifierClass:
-      return WTF::HashInts(GetClassType(),
-                           To<CSSIdentifierValue>(this)->CustomHash());
+      return HashInts(GetClassType(),
+                      To<CSSIdentifierValue>(this)->CustomHash());
     case kNumericLiteralClass:
-      return WTF::HashInts(GetClassType(),
-                           To<CSSNumericLiteralValue>(this)->CustomHash());
+      return HashInts(GetClassType(),
+                      To<CSSNumericLiteralValue>(this)->CustomHash());
     case kPathClass:
-      return WTF::HashInts(GetClassType(),
-                           To<cssvalue::CSSPathValue>(this)->CustomHash());
+      return HashInts(GetClassType(),
+                      To<cssvalue::CSSPathValue>(this)->CustomHash());
     case kStringClass:
-      return WTF::HashInts(GetClassType(),
-                           To<CSSStringValue>(this)->CustomHash());
+      return HashInts(GetClassType(), To<CSSStringValue>(this)->CustomHash());
     case kUnparsedDeclarationClass:
-      return WTF::HashInts(GetClassType(),
-                           To<CSSUnparsedDeclarationValue>(this)->CustomHash());
+      return HashInts(GetClassType(),
+                      To<CSSUnparsedDeclarationValue>(this)->CustomHash());
     case kValueListClass:
-      return WTF::HashInts(GetClassType(),
-                           To<CSSValueList>(this)->CustomHash());
+      return HashInts(GetClassType(), To<CSSValueList>(this)->CustomHash());
     case kValuePairClass:
-      return WTF::HashInts(GetClassType(),
-                           To<CSSValuePair>(this)->CustomHash());
+      return HashInts(GetClassType(), To<CSSValuePair>(this)->CustomHash());
     case kSuperellipseClass:
-      return WTF::HashInts(
-          GetClassType(),
-          To<cssvalue::CSSSuperellipseValue>(this)->CustomHash());
+      return HashInts(GetClassType(),
+                      To<cssvalue::CSSSuperellipseValue>(this)->CustomHash());
     // These don't have any values.
     case kInheritedClass:
     case kInitialClass:
     case kUnsetClass:
     case kRevertClass:
     case kRevertLayerClass:
-      return WTF::HashInt(GetClassType());
+    case kRevertRuleClass:
+      return HashInt(GetClassType());
     case kMathFunctionClass:
     case kScopedKeywordClass:
     case kColorMixClass:
+    case kContrastColorClass:
     case kCounterClass:
+    case kCounterContentClass:
     case kQuadClass:
     case kURIClass:
+    case kURLPatternClass:
     case kLightDarkValuePairClass:
     case kScrollClass:
     case kViewClass:
@@ -637,6 +660,7 @@ unsigned CSSValue::Hash() const {
     case kAxisClass:
     case kRepeatClass:
     case kUnresolvedColorClass:
+    case kTriggerAttachmentClass:
       // For rare or complicated CSSValue types, we simply use the pointer value
       // as hash; it will definitely give false negatives, but those are fine.
       // The lower 32 bits should be fine, as we live inside a 4G Oilpan cage
@@ -651,8 +675,8 @@ const CSSValue& CSSValue::PopulateWithTreeScope(
     case kScopedKeywordClass:
       return To<cssvalue::CSSScopedKeywordValue>(this)->PopulateWithTreeScope(
           tree_scope);
-    case kCounterClass:
-      return To<cssvalue::CSSCounterValue>(this)->PopulateWithTreeScope(
+    case kCounterContentClass:
+      return To<cssvalue::CSSCounterContentValue>(this)->PopulateWithTreeScope(
           tree_scope);
     case kCustomIdentClass:
       return To<CSSCustomIdentValue>(this)->PopulateWithTreeScope(tree_scope);
@@ -660,6 +684,9 @@ const CSSValue& CSSValue::PopulateWithTreeScope(
       return To<CSSMathFunctionValue>(this)->PopulateWithTreeScope(tree_scope);
     case kValueListClass:
       return To<CSSValueList>(this)->PopulateWithTreeScope(tree_scope);
+    case kTriggerAttachmentClass:
+      return To<cssvalue::CSSTriggerAttachmentValue>(this)
+          ->PopulateWithTreeScope(tree_scope);
     default:
       NOTREACHED();
   }
@@ -699,11 +726,17 @@ void CSSValue::Trace(Visitor* visitor) const {
     case kColorMixClass:
       To<cssvalue::CSSColorMixValue>(this)->TraceAfterDispatch(visitor);
       return;
+    case kContrastColorClass:
+      To<cssvalue::CSSContrastColorValue>(this)->TraceAfterDispatch(visitor);
+      return;
     case kUnresolvedColorClass:
       To<cssvalue::CSSUnresolvedColorValue>(this)->TraceAfterDispatch(visitor);
       return;
     case kCounterClass:
       To<cssvalue::CSSCounterValue>(this)->TraceAfterDispatch(visitor);
+      return;
+    case kCounterContentClass:
+      To<cssvalue::CSSCounterContentValue>(this)->TraceAfterDispatch(visitor);
       return;
     case kCursorImageClass:
       To<cssvalue::CSSCursorImageValue>(this)->TraceAfterDispatch(visitor);
@@ -774,6 +807,9 @@ void CSSValue::Trace(Visitor* visitor) const {
       return;
     case kRevertLayerClass:
       To<cssvalue::CSSRevertLayerValue>(this)->TraceAfterDispatch(visitor);
+      return;
+    case kRevertRuleClass:
+      To<cssvalue::CSSRevertRuleValue>(this)->TraceAfterDispatch(visitor);
       return;
     case kGridAutoRepeatClass:
       To<cssvalue::CSSGridAutoRepeatValue>(this)->TraceAfterDispatch(visitor);
@@ -852,6 +888,9 @@ void CSSValue::Trace(Visitor* visitor) const {
     case kURIClass:
       To<cssvalue::CSSURIValue>(this)->TraceAfterDispatch(visitor);
       return;
+    case kURLPatternClass:
+      To<CSSURLPatternValue>(this)->TraceAfterDispatch(visitor);
+      return;
     case kValueListClass:
       To<CSSValueList>(this)->TraceAfterDispatch(visitor);
       return;
@@ -915,6 +954,10 @@ void CSSValue::Trace(Visitor* visitor) const {
     case kRepeatClass:
       To<cssvalue::CSSRepeatValue>(this)->TraceAfterDispatch(visitor);
       return;
+    case kTriggerAttachmentClass:
+      To<cssvalue::CSSTriggerAttachmentValue>(this)->TraceAfterDispatch(
+          visitor);
+      return;
   }
   NOTREACHED();
 }
@@ -934,10 +977,14 @@ String CSSValue::ClassTypeToString() const {
       return "ColorClass";
     case kColorMixClass:
       return "ColorMixClass";
+    case kContrastColorClass:
+      return "ContrastColorClass";
     case kUnresolvedColorClass:
       return "UnresolvedColorClass";
     case kCounterClass:
       return "CounterClass";
+    case kCounterContentClass:
+      return "CounterContentClass";
     case kQuadClass:
       return "QuadClass";
     case kCustomIdentClass:
@@ -946,6 +993,8 @@ String CSSValue::ClassTypeToString() const {
       return "StringClass";
     case kURIClass:
       return "URIClass";
+    case kURLPatternClass:
+      return "URLPatternClass";
     case kValuePairClass:
       return "ValuePairClass";
     case kLightDarkValuePairClass:
@@ -1016,6 +1065,8 @@ String CSSValue::ClassTypeToString() const {
       return "RevertClass";
     case kRevertLayerClass:
       return "RevertLayerClass";
+    case kRevertRuleClass:
+      return "RevertRuleClass";
     case kReflectClass:
       return "ReflectClass";
     case kShadowClass:
@@ -1080,9 +1131,155 @@ String CSSValue::ClassTypeToString() const {
       return "kPaletteMixClass";
     case kRepeatStyleClass:
       return "kRepeatStyleClass";
+    case kTriggerAttachmentClass:
+      return "kTriggerAttachmentClass";
   }
   NOTREACHED();
 }
 #endif
+
+bool CSSValue::HasRandomFunctions() const {
+  switch (GetClassType()) {
+    case kMathFunctionClass:
+      return To<CSSMathFunctionValue>(this)->HasRandomFunctions();
+    case kUnresolvedColorClass:
+      return To<cssvalue::CSSUnresolvedColorValue>(this)->HasRandomFunctions();
+    case kColorMixClass:
+      return To<cssvalue::CSSColorMixValue>(this)->HasRandomFunctions();
+    case kRelativeColorClass:
+      return To<cssvalue::CSSRelativeColorValue>(this)->HasRandomFunctions();
+    case kContrastColorClass:
+      return To<cssvalue::CSSContrastColorValue>(this)->HasRandomFunctions();
+    case kPaletteMixClass:
+      return To<cssvalue::CSSPaletteMixValue>(this)->HasRandomFunctions();
+    case kCustomIdentClass:
+      return To<CSSCustomIdentValue>(this)->HasRandomFunctions();
+    case kValueListClass:
+    case kAxisClass:
+    case kFunctionClass:
+    case kGridLineNamesClass:
+      return To<CSSValueList>(this)->HasRandomFunctions();
+    case kRepeatClass:
+      return To<cssvalue::CSSRepeatValue>(this)->HasRandomFunctions();
+    case kValuePairClass:
+    case kLightDarkValuePairClass:
+      return To<CSSValuePair>(this)->HasRandomFunctions();
+    case kGridIntegerRepeatClass:
+      return To<cssvalue::CSSGridIntegerRepeatValue>(this)
+          ->HasRandomFunctions();
+    case kFontFeatureClass:
+      return To<cssvalue::CSSFontFeatureValue>(this)->HasRandomFunctions();
+    case kFontStyleRangeClass:
+      return To<cssvalue::CSSFontStyleRangeValue>(this)->HasRandomFunctions();
+    case kFontVariationClass:
+      return To<cssvalue::CSSFontVariationValue>(this)->HasRandomFunctions();
+    case kLayoutFunctionClass:
+      return To<cssvalue::CSSLayoutFunctionValue>(this)->HasRandomFunctions();
+    case kAlternateClass:
+      return To<cssvalue::CSSAlternateValue>(this)->HasRandomFunctions();
+    case kTriggerAttachmentClass:
+      return To<cssvalue::CSSTriggerAttachmentValue>(this)
+          ->HasRandomFunctions();
+    case kSuperellipseClass:
+      return To<cssvalue::CSSSuperellipseValue>(this)->HasRandomFunctions();
+    case kPaintClass:
+      return To<CSSPaintValue>(this)->HasRandomFunctions();
+    case kCounterClass:
+      return To<cssvalue::CSSCounterValue>(this)->HasRandomFunctions();
+    case kCounterContentClass:
+      return To<cssvalue::CSSCounterContentValue>(this)->HasRandomFunctions();
+    case kQuadClass:
+      return To<CSSQuadValue>(this)->HasRandomFunctions();
+    case kScrollClass:
+      return To<cssvalue::CSSScrollValue>(this)->HasRandomFunctions();
+    case kViewClass:
+      return To<cssvalue::CSSViewValue>(this)->HasRandomFunctions();
+    case kRatioClass:
+      return To<cssvalue::CSSRatioValue>(this)->HasRandomFunctions();
+    case kCrossfadeClass:
+      return To<cssvalue::CSSCrossfadeValue>(this)->HasRandomFunctions();
+    case kBorderImageSliceClass:
+      return To<cssvalue::CSSBorderImageSliceValue>(this)->HasRandomFunctions();
+    case kReflectClass:
+      return To<cssvalue::CSSReflectValue>(this)->HasRandomFunctions();
+    case kImageSetOptionClass:
+      return To<CSSImageSetOptionValue>(this)->HasRandomFunctions();
+    case kImageSetClass:
+      return To<CSSImageSetValue>(this)->HasRandomFunctions();
+    case kRepeatStyleClass:
+      return To<CSSRepeatStyleValue>(this)->HasRandomFunctions();
+    case kDynamicRangeLimitMixClass:
+      return To<cssvalue::CSSDynamicRangeLimitMixValue>(this)
+          ->HasRandomFunctions();
+    case kBasicShapeCircleClass:
+      return To<cssvalue::CSSBasicShapeCircleValue>(this)->HasRandomFunctions();
+    case kBasicShapeEllipseClass:
+      return To<cssvalue::CSSBasicShapeEllipseValue>(this)
+          ->HasRandomFunctions();
+    case kBasicShapePolygonClass:
+      return To<cssvalue::CSSBasicShapePolygonValue>(this)
+          ->HasRandomFunctions();
+    case kBasicShapeInsetClass:
+      return To<cssvalue::CSSBasicShapeInsetValue>(this)->HasRandomFunctions();
+    case kBasicShapeRectClass:
+      return To<cssvalue::CSSBasicShapeRectValue>(this)->HasRandomFunctions();
+    case kBasicShapeXYWHClass:
+      return To<cssvalue::CSSBasicShapeXYWHValue>(this)->HasRandomFunctions();
+    case kShapeClass:
+      return To<cssvalue::CSSShapeValue>(this)->HasRandomFunctions();
+    case kLinearGradientClass:
+      return To<cssvalue::CSSLinearGradientValue>(this)->HasRandomFunctions();
+    case kRadialGradientClass:
+      return To<cssvalue::CSSRadialGradientValue>(this)->HasRandomFunctions();
+    case kConicGradientClass:
+      return To<cssvalue::CSSConicGradientValue>(this)->HasRandomFunctions();
+    case kConstantGradientClass:
+      return To<cssvalue::CSSConstantGradientValue>(this)->HasRandomFunctions();
+    case kStepsTimingFunctionClass:
+      return To<cssvalue::CSSStepsTimingFunctionValue>(this)
+          ->HasRandomFunctions();
+    case kShadowClass:
+      return To<CSSShadowValue>(this)->HasRandomFunctions();
+    case kRayClass:
+      return To<cssvalue::CSSRayValue>(this)->HasRandomFunctions();
+
+    case kInheritedClass:
+    case kInitialClass:
+    case kUnsetClass:
+    case kRevertClass:
+    case kRevertLayerClass:
+    case kRevertRuleClass:
+    case kURIClass:
+    case kURLPatternClass:
+    case kColorClass:
+    case kStringClass:
+    case kPathClass:
+    case kCSSContentDistributionClass:
+    case kUnparsedDeclarationClass:
+    case kImageClass:
+    case kCursorImageClass:
+    case kProgressClass:
+    case kLinearTimingFunctionClass:
+    case kCubicBezierTimingFunctionClass:
+    case kFontFaceSrcClass:
+    case kFontFamilyClass:
+    case kUnicodeRangeClass:
+    case kGridTemplateAreasClass:
+    case kPendingSubstitutionValueClass:
+    case kPendingSystemFontValueClass:
+    case kInvalidVariableValueClass:
+    case kCyclicVariableValueClass:
+    case kFlipRevertClass:
+    case kKeyframeShorthandClass:
+    case kInitialColorValueClass:
+    case kImageSetTypeClass:
+    case kGridAutoRepeatClass:
+    case kScopedKeywordClass:
+    case kNumericLiteralClass:
+    case kIdentifierClass:
+      return false;
+  }
+  NOTREACHED();
+}
 
 }  // namespace blink

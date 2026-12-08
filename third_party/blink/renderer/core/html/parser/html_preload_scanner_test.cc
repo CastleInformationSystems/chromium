@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "third_party/blink/renderer/core/html/parser/html_preload_scanner.h"
 
 #include <memory>
@@ -276,7 +271,7 @@ class HTMLMockHTMLResourcePreloader : public ResourcePreloader {
     if (preload_request_) {
       IntegrityMetadataSet test_set =
           preload_request_->IntegrityMetadataForTestingOnly();
-      actual = test_set.hashes.size() + test_set.signatures.size();
+      actual = test_set.hashes.size() + test_set.public_keys.size();
       EXPECT_EQ(expected, actual);
     }
   }
@@ -377,8 +372,7 @@ class HTMLPreloadScannerTest : public PageTestBase {
                 network::mojom::ReferrerPolicy document_referrer_policy =
                     network::mojom::ReferrerPolicy::kDefault,
                 bool use_secure_document_url = false,
-                Vector<ElementLocator> locators = {},
-                bool disable_preload_scanning = false) {
+                Vector<ElementLocator> locators = {}) {
     HTMLParserOptions options(&GetDocument());
     KURL document_url = KURL("http://whatever.test/");
     if (use_secure_document_url)
@@ -397,8 +391,7 @@ class HTMLPreloadScannerTest : public PageTestBase {
         CreateMediaValuesData(),
         TokenPreloadScanner::ScannerType::kMainDocument,
         /* script_token_scanner=*/nullptr,
-        /* take_preload=*/HTMLPreloadScanner::TakePreloadFn(), locators,
-        disable_preload_scanning);
+        /* take_preload=*/HTMLPreloadScanner::TakePreloadFn(), locators);
   }
 
   void SetUp() override {
@@ -475,7 +468,7 @@ class HTMLPreloadScannerTest : public PageTestBase {
     KURL base_url(test_case.base_url);
     scanner_->AppendToEnd(String(test_case.input_html));
     auto data = scanner_->Scan(base_url);
-    EXPECT_EQ(test_case.should_see_csp_tag, data->has_csp_meta_tag);
+    EXPECT_EQ(test_case.should_see_csp_tag, data->csp_meta_tag_count > 0);
   }
 
   void Test(NonceTestCase test_case) {
@@ -1521,23 +1514,42 @@ TEST_F(HTMLPreloadScannerTest, Integrity) {
     Test(test_case);
 }
 
+class MetaCspNoPreloadsAfterTest : public HTMLPreloadScannerTest,
+                                   public ::testing::WithParamInterface<bool> {
+ public:
+  MetaCspNoPreloadsAfterTest() : scopedAllow(GetParam()) {}
+
+  bool ExpectPreloads() const { return GetParam(); }
+
+ private:
+  blink::RuntimeEnabledFeaturesTestHelpers::ScopedAllowPreloadingWithCSPMetaTag
+      scopedAllow;
+};
+
+INSTANTIATE_TEST_SUITE_P(MetaCspNoPreloadsAfterTests,
+                         MetaCspNoPreloadsAfterTest,
+                         testing::Bool());
+
 // Regression test for http://crbug.com/898795 where preloads after a
 // dynamically inserted meta csp tag are dispatched on subsequent calls to the
 // HTMLPreloadScanner, after they had been parsed.
-TEST_F(HTMLPreloadScannerTest, MetaCsp_NoPreloadsAfter) {
+TEST_P(MetaCspNoPreloadsAfterTest, NoPreloadsAfter) {
   PreloadScannerTestCase test_cases[] = {
       {"http://example.test",
        "<meta http-equiv='Content-Security-Policy'><link rel=preload href=bla "
        "as=SCRIPT>",
-       nullptr, "http://example.test/", ResourceType::kScript, 0},
-      // The buffered text referring to the preload above should be cleared, so
-      // make sure it is not preloaded on subsequent calls to Scan.
+       ExpectPreloads() ? "bla" : nullptr, "http://example.test/",
+       ResourceType::kScript, 0},
+      // The buffered text referring to the preload above should be
+      // cleared, so make sure it is not preloaded on subsequent calls to
+      // Scan.
       {"http://example.test", "", nullptr, "http://example.test/",
        ResourceType::kScript, 0},
   };
 
-  for (const auto& test_case : test_cases)
+  for (const auto& test_case : test_cases) {
     Test(test_case);
+  }
 }
 
 TEST_F(HTMLPreloadScannerTest, LazyLoadImage) {
@@ -1549,6 +1561,20 @@ TEST_F(HTMLPreloadScannerTest, LazyLoadImage) {
   };
   for (const auto& test_case : test_cases)
     Test(test_case);
+}
+
+TEST_F(HTMLPreloadScannerTest, LazyLoadVideoPoster) {
+  ScopedLazyLoadVideoAndAudioForTest scoped_feature(true);
+  RunSetUp(kViewportEnabled);
+  LazyLoadImageTestCase test_cases[] = {
+      {"<video poster='foo.jpg'>", true},
+      {"<video poster='foo.jpg' loading='lazy'>", false},
+      {"<video poster='foo.jpg' loading='eager'>", true},
+      {"<video poster='foo.jpg' loading='auto'>", true},
+  };
+  for (const auto& test_case : test_cases) {
+    Test(test_case);
+  }
 }
 
 // https://crbug.com/1087854
@@ -1988,22 +2014,6 @@ TEST_P(HTMLPreloadScannerLCPPLazyLoadImageTest,
         )HTML",
                                       nullptr, false});
       break;
-  }
-}
-
-TEST_F(HTMLPreloadScannerTest, PreloadScanDisabled_NoPreloads) {
-  PreloadScannerTestCase test_cases[] = {
-      {"http://example.test", "<img src='bla.gif'>", /* preloaded_url=*/nullptr,
-       "http://example.test/", ResourceType::kImage, 0},
-      {"http://example.test", "<script src='test.js'></script>",
-       /* preloaded_url=*/nullptr, "http://example.test/",
-       ResourceType::kScript, 0}};
-
-  for (const auto& test_case : test_cases) {
-    RunSetUp(kViewportDisabled, kPreloadEnabled,
-             network::mojom::ReferrerPolicy::kDefault, true, {},
-             /* disable_preload_scanning=*/true);
-    Test(test_case);
   }
 }
 

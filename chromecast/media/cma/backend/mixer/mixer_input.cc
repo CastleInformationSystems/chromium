@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "chromecast/media/cma/backend/mixer/mixer_input.h"
 
 #include <stdint.h>
@@ -15,6 +10,7 @@
 #include <cmath>
 #include <utility>
 
+#include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
@@ -26,6 +22,7 @@
 #include "chromecast/media/cma/backend/mixer/filter_group.h"
 #include "chromecast/media/cma/backend/mixer/post_processing_pipeline.h"
 #include "media/base/audio_bus.h"
+#include "media/base/audio_sample_types.h"
 #include "media/base/audio_timestamp_helper.h"
 #include "media/base/multi_channel_resampler.h"
 
@@ -80,10 +77,10 @@ MixerInput::MixerInput(Source* source, FilterGroup* filter_group)
       // Round up to nearest multiple of SincResampler::kMaxKernelSize. The read
       // size must be > kMaxKernelSize, so we round up to at least 2 *
       // kMaxKernelSize.
-      source_read_size_ =
-          RoundUpMultiple(std::max(source_->desired_read_size(),
-                                   ::media::SincResampler::kMaxKernelSize + 1),
-                          ::media::SincResampler::kMaxKernelSize);
+      source_read_size_ = RoundUpMultiple(
+          std::max(static_cast<size_t>(source_->desired_read_size()),
+                   ::media::SincResampler::kMaxKernelSize + 1),
+          ::media::SincResampler::kMaxKernelSize);
     }
     resample_ratio_ = static_cast<double>(input_samples_per_second_) /
                       output_samples_per_second_;
@@ -214,10 +211,7 @@ void MixerInput::RemoveAudioOutputRedirector(
                   << ")";
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(redirector);
-  audio_output_redirectors_.erase(
-      std::remove(audio_output_redirectors_.begin(),
-                  audio_output_redirectors_.end(), redirector),
-      audio_output_redirectors_.end());
+  std::erase(audio_output_redirectors_, redirector);
 }
 
 bool MixerInput::Render(
@@ -280,7 +274,8 @@ void MixerInput::RenderInterleaved(int num_output_frames) {
     // Keep only the samples from the selected channel.
     float* dest = interleaved_.data();
     for (int f = 0; f < num_output_frames; ++f) {
-      dest[f] = data[f * num_channels_ + playout_channel_];
+      UNSAFE_TODO(dest[f]) =
+          UNSAFE_TODO(data[f * num_channels_ + playout_channel_]);
     }
     data = dest;
   }
@@ -317,7 +312,7 @@ int MixerInput::FillAudioData(int num_frames,
   CHECK_LE(num_channels_, kMaxChannels);
   float* channels[kMaxChannels];
   for (int c = 0; c < num_channels_; ++c) {
-    channels[c] = dest->channel(c);
+    UNSAFE_TODO(channels[c]) = dest->channel(c).data();
   }
   if (first_buffer_ && redirected) {
     // If the first buffer is redirected, don't provide any data to the mixer

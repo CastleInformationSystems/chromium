@@ -89,6 +89,11 @@ class CORE_EXPORT LayoutReplaced : public LayoutBox {
            ComputedStyleInitialValues::InitialObjectFit();
   }
 
+  bool NodeAtPoint(HitTestResult&,
+                   const HitTestLocation&,
+                   const PhysicalOffset& accumulated_offset,
+                   HitTestPhase) override;
+
   void Paint(const PaintInfo&) const override;
 
   // Compute the natural dimensions of the replaced content. Should not apply
@@ -124,6 +129,11 @@ class CORE_EXPORT LayoutReplaced : public LayoutBox {
     return true;
   }
 
+  virtual bool HitTestChildren(HitTestResult&,
+                               const HitTestLocation&,
+                               const PhysicalOffset& accumulated_offset,
+                               HitTestPhase) const;
+
   bool IsInSelfHitTestingPhase(HitTestPhase phase) const override {
     NOT_DESTROYED();
     if (LayoutBox::IsInSelfHitTestingPhase(phase))
@@ -134,8 +144,6 @@ class CORE_EXPORT LayoutReplaced : public LayoutBox {
            phase == HitTestPhase::kSelfBlockBackground;
   }
 
-  void WillBeDestroyed() override;
-
   // This function calculates the placement of the replaced contents. It takes
   // natural dimensions of the replaced contents, stretch to fit CSS content
   // box according to object-fit, object-position and object-view-box.
@@ -143,11 +151,18 @@ class CORE_EXPORT LayoutReplaced : public LayoutBox {
       const PhysicalRect& base_content_rect,
       const PhysicalNaturalSizingInfo& sizing_info) const;
 
-  void StyleDidChange(StyleDifference, const ComputedStyle* old_style) override;
+  void StyleDidChange(StyleDifference,
+                      const ComputedStyle* old_style,
+                      const StyleChangeContext&) override;
 
   PositionWithAffinity PositionForPoint(const PhysicalOffset&) const override;
 
   bool IsLayoutReplaced() const final {
+    NOT_DESTROYED();
+    return true;
+  }
+
+  bool IsMonolithic() const final {
     NOT_DESTROYED();
     return true;
   }
@@ -159,7 +174,7 @@ class CORE_EXPORT LayoutReplaced : public LayoutBox {
   }
 
   // ImageResourceObserver
-  gfx::Size GetSpeculativeDecodeSize() const override;
+  gfx::Size ComputeSpeculativeDecodeSize() const override;
 
  private:
   // Computes a rect, relative to the element's content's natural size, that

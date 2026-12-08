@@ -18,8 +18,6 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/unguessable_token.h"
 #include "chrome/browser/ash/borealis/borealis_prefs.h"
-#include "chrome/browser/ash/crosapi/crosapi_ash.h"
-#include "chrome/browser/ash/crosapi/crosapi_manager.h"
 #include "chrome/browser/ash/crostini/crostini_pref_names.h"
 #include "chrome/browser/ash/plugin_vm/plugin_vm_pref_names.h"
 #include "chrome/browser/ash/video_conference/video_conference_manager_ash.h"
@@ -72,23 +70,12 @@ class VideoConferenceAshfeatureClientTest : public InProcessBrowserTest {
   }
 
   std::vector<crosapi::mojom::VideoConferenceMediaAppInfoPtr> GetMediaApps() {
-    std::vector<crosapi::mojom::VideoConferenceMediaAppInfoPtr> media_app_info;
-
-    VideoConferenceAshFeatureClient::Get()->GetMediaApps(
-        base::BindLambdaForTesting(
-            [&media_app_info](
-                std::vector<crosapi::mojom::VideoConferenceMediaAppInfoPtr>
-                    result) { media_app_info = std::move(result); }));
-
-    return media_app_info;
+    return VideoConferenceAshFeatureClient::Get()->GetMediaApps();
   }
 
   // Returns current VideoConferenceMediaState in the VideoConferenceManagerAsh
   VideoConferenceMediaState GetMediaStateInVideoConferenceManagerAsh() {
-    return crosapi::CrosapiManager::Get()
-        ->crosapi_ash()
-        ->video_conference_manager_ash()
-        ->GetAggregatedState();
+    return VideoConferenceManagerAsh::Get()->GetAggregatedState();
   }
 
  protected:
@@ -238,18 +225,12 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAshfeatureClientTest,
                        HandleDeviceUsedWhileDisabled) {
   // Notify disabling state of camera and microphone from
   // video_conference_manager_ash.
-  crosapi::CrosapiManager::Get()
-      ->crosapi_ash()
-      ->video_conference_manager_ash()
-      ->SetSystemMediaDeviceStatus(
-          crosapi::mojom::VideoConferenceMediaDevice::kCamera,
-          /*disabled=*/true);
-  crosapi::CrosapiManager::Get()
-      ->crosapi_ash()
-      ->video_conference_manager_ash()
-      ->SetSystemMediaDeviceStatus(
-          crosapi::mojom::VideoConferenceMediaDevice::kMicrophone,
-          /*disabled=*/true);
+  VideoConferenceManagerAsh::Get()->SetSystemMediaDeviceStatus(
+      VideoConferenceMediaDevice::kCamera,
+      /*enabled=*/false);
+  VideoConferenceManagerAsh::Get()->SetSystemMediaDeviceStatus(
+      VideoConferenceMediaDevice::kMicrophone,
+      /*enabled=*/false);
 
   FakeVideoConferenceTrayController* fake_try_controller =
       static_cast<FakeVideoConferenceTrayController*>(
@@ -264,10 +245,9 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAshfeatureClientTest,
   // FakeVideoConferenceTrayController.
   ASSERT_EQ(fake_try_controller->device_used_while_disabled_records().size(),
             1u);
-  EXPECT_THAT(
-      fake_try_controller->device_used_while_disabled_records().back(),
-      testing::Pair(crosapi::mojom::VideoConferenceMediaDevice::kMicrophone,
-                    base::UTF8ToUTF16(std::string(kCrostiniVmId))));
+  EXPECT_THAT(fake_try_controller->device_used_while_disabled_records().back(),
+              testing::Pair(VideoConferenceMediaDevice::kMicrophone,
+                            base::UTF8ToUTF16(std::string(kCrostiniVmId))));
 
   // Notifying PluginVm is using Camera.
   VideoConferenceAshFeatureClient::Get()->OnVmDeviceUpdated(
@@ -279,7 +259,7 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAshfeatureClientTest,
   ASSERT_EQ(fake_try_controller->device_used_while_disabled_records().size(),
             2u);
   EXPECT_THAT(fake_try_controller->device_used_while_disabled_records().back(),
-              testing::Pair(crosapi::mojom::VideoConferenceMediaDevice::kCamera,
+              testing::Pair(VideoConferenceMediaDevice::kCamera,
                             base::UTF8ToUTF16(std::string(kPluginVmId))));
 }
 

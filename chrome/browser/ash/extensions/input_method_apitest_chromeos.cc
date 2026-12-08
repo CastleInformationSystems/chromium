@@ -5,6 +5,7 @@
 #include <optional>
 #include <vector>
 
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "base/command_line.h"
 #include "base/memory/ref_counted.h"
@@ -13,7 +14,7 @@
 #include "chrome/browser/extensions/extension_apitest.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
-#include "chrome/common/pref_names.h"
+#include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/common/content_switches.h"
@@ -111,7 +112,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionInputMethodApiTest, DISABLED_Typing) {
   InputMethodManager::Get()->GetActiveIMEState()->SetEnabledExtensionImes(
       extension_ime_ids);
 
-  GURL test_url = ui_test_utils::GetTestUrl(
+  GURL test_url = chrome_test_utils::GetTestUrl(
       base::FilePath("extensions/api_test/input_method/typing/"),
       base::FilePath("test_page.html"));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), test_url));
@@ -125,8 +126,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionInputMethodApiTest, ImeMenuActivation) {
   // Listener for IME menu event ready.
   ExtensionTestMessageListener event_listener("event_ready");
 
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLanguageImeMenuActivated,
-                                               true);
+  browser()->profile()->GetPrefs()->SetBoolean(
+      ash::prefs::kLanguageImeMenuActivated, true);
 
   // Test the initial state and add listener for IME menu activation change.
   ASSERT_TRUE(
@@ -134,8 +135,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionInputMethodApiTest, ImeMenuActivation) {
   ASSERT_TRUE(config_listener.WaitUntilSatisfied()) << message_;
 
   // Trigger chrome.inputMethodPrivate.onImeMenuActivationChanged() event.
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLanguageImeMenuActivated,
-                                               false);
+  browser()->profile()->GetPrefs()->SetBoolean(
+      ash::prefs::kLanguageImeMenuActivated, false);
   // Test that the extension gets the IME activation change event properly.
   ASSERT_TRUE(event_listener.WaitUntilSatisfied()) << message_;
 }
@@ -144,8 +145,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionInputMethodApiTest, ImeMenuAPITest) {
   ExtensionTestMessageListener activated_listener("activated");
   ExtensionTestMessageListener menu_listener("get_menu_update");
   ExtensionTestMessageListener list_listenter("list_change");
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kLanguageImeMenuActivated,
-                                               true);
+  browser()->profile()->GetPrefs()->SetBoolean(
+      ash::prefs::kLanguageImeMenuActivated, true);
   ASSERT_TRUE(
       LoadExtension(test_data_dir_.AppendASCII("input_method/ime_menu2")));
 

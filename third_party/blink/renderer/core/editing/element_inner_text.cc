@@ -164,24 +164,17 @@ bool ElementInnerTextCollector::IsBeingRendered(const Node& node) {
 // static
 bool ElementInnerTextCollector::IsDisplayBlockLevel(const Node& node) {
   const LayoutObject* const layout_object = node.GetLayoutObject();
-  if (!layout_object)
+  if (!layout_object) {
     return false;
+  }
+  if (layout_object->IsInline()) {
+    return false;
+  }
   if (layout_object->IsTableSection()) {
     // Note: |LayoutTableSection::IsInline()| returns false, but it is not
     // block-level.
     return false;
   }
-  if (!layout_object->IsLayoutBlock()) {
-    // Note: Block-level replaced elements, e.g. <img style=display:block>,
-    // reach here. Unlike |LayoutBlockFlow::AddChild()|, innerText considers
-    // floats and absolutely-positioned elements as block-level node.
-    return !layout_object->IsInline();
-  }
-  // TODO(crbug.com/567964): Due by the issue, |IsAtomicInlineLevel()| is always
-  // true for replaced elements event if it has display:block, once it is fixed
-  // we should check at first.
-  if (layout_object->IsAtomicInlineLevel())
-    return false;
   // Note: CAPTION is associated to |LayoutTableCaption| in LayoutNG or
   // |LayoutBlockFlow| in legacy layout.
   return true;
@@ -430,7 +423,6 @@ void ElementInnerTextCollector::ProcessOptionElement(
 
 void ElementInnerTextCollector::ProcessOptGroupElement(
     const HTMLOptGroupElement& optgroup) {
-  CHECK(HTMLSelectElement::SelectParserRelaxationEnabled(&optgroup));
   // Note: We should emit newline for OPTGROUP even if it has no OPTION.
   // e.g. <div>a<select><optgroup></select>b</div>.innerText == "a\nb"
   result_.EmitRequiredLineBreak(1);
@@ -458,52 +450,25 @@ void ElementInnerTextCollector::ProcessOptGroupElement(
 
 void ElementInnerTextCollector::ProcessSelectElement(
     const HTMLSelectElement& select_element) {
-  if (HTMLSelectElement::SelectParserRelaxationEnabled(&select_element)) {
-    // TODO(crbug.com/40271842): Consider Handling display:none on various
-    // elements here, especially options.
-    Element* descendant = ElementTraversal::FirstChild(select_element);
-    while (descendant) {
-      if (visitor_) {
-        visitor_->WillVisit(*descendant, result_.length());
-      }
-      // TODO(crbug.com/389573453): Consider handling <hr> elements here.
-      if (auto* option = DynamicTo<HTMLOptionElement>(descendant)) {
-        ProcessOptionElement(*option);
-        descendant = ElementTraversal::NextSkippingChildren(*descendant,
-                                                            &select_element);
-      } else if (auto* optgroup = DynamicTo<HTMLOptGroupElement>(descendant)) {
-        ProcessOptGroupElement(*optgroup);
-        descendant = ElementTraversal::NextSkippingChildren(*descendant,
-                                                            &select_element);
-      } else {
-        descendant = ElementTraversal::Next(*descendant, &select_element);
-      }
-    }
-    return;
-  }
-  for (const Node& child : NodeTraversal::ChildrenOf(select_element)) {
+  // TODO(crbug.com/40271842): Consider Handling display:none on various
+  // elements here, especially options.
+  Element* descendant = ElementTraversal::FirstChild(select_element);
+  while (descendant) {
     if (visitor_) {
-      visitor_->WillVisit(child, result_.length());
+      visitor_->WillVisit(*descendant, result_.length());
     }
-    if (auto* option_element = DynamicTo<HTMLOptionElement>(child)) {
-      ProcessOptionElement(*option_element);
-      continue;
+    // TODO(crbug.com/389573453): Consider handling <hr> elements here.
+    if (auto* option = DynamicTo<HTMLOptionElement>(descendant)) {
+      ProcessOptionElement(*option);
+      descendant =
+          ElementTraversal::NextSkippingChildren(*descendant, &select_element);
+    } else if (auto* optgroup = DynamicTo<HTMLOptGroupElement>(descendant)) {
+      ProcessOptGroupElement(*optgroup);
+      descendant =
+          ElementTraversal::NextSkippingChildren(*descendant, &select_element);
+    } else {
+      descendant = ElementTraversal::Next(*descendant, &select_element);
     }
-    if (!IsA<HTMLOptGroupElement>(child)) {
-      continue;
-    }
-    // Note: We should emit newline for OPTGROUP even if it has no OPTION.
-    // e.g. <div>a<select><optgroup></select>b</div>.innerText == "a\nb"
-    result_.EmitRequiredLineBreak(1);
-    for (const Node& maybe_option : NodeTraversal::ChildrenOf(child)) {
-      if (visitor_) {
-        visitor_->WillVisit(maybe_option, result_.length());
-      }
-      if (auto* option_element = DynamicTo<HTMLOptionElement>(maybe_option)) {
-        ProcessOptionElement(*option_element);
-      }
-    }
-    result_.EmitRequiredLineBreak(1);
   }
 }
 
@@ -529,7 +494,7 @@ void ElementInnerTextCollector::ProcessTextNode(const Text& node) {
 
 void ElementInnerTextCollector::Result::EmitNewline() {
   FlushRequiredLineBreak();
-  builder_.Append(kNewlineCharacter);
+  builder_.Append(uchar::kLineFeed);
 }
 
 void ElementInnerTextCollector::Result::EmitRequiredLineBreak(
@@ -551,7 +516,7 @@ void ElementInnerTextCollector::Result::EmitRequiredLineBreak(
 
 void ElementInnerTextCollector::Result::EmitTab() {
   FlushRequiredLineBreak();
-  builder_.Append(kTabulationCharacter);
+  builder_.Append(uchar::kTab);
 }
 
 void ElementInnerTextCollector::Result::EmitText(const StringView& text) {

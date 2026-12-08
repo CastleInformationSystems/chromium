@@ -16,11 +16,11 @@ namespace media {
 
 VideoToolboxVP9Accelerator::VideoToolboxVP9Accelerator(
     std::unique_ptr<MediaLog> media_log,
-    std::optional<gfx::HDRMetadata> hdr_metadata,
+    const gfx::HDRMetadata& hdr_metadata,
     DecodeCB decode_cb,
     OutputCB output_cb)
     : media_log_(std::move(media_log)),
-      hdr_metadata_(std::move(hdr_metadata)),
+      hdr_metadata_(hdr_metadata),
       decode_cb_(std::move(decode_cb)),
       output_cb_(std::move(output_cb)) {
   DVLOG(1) << __func__;
@@ -71,12 +71,6 @@ bool VideoToolboxVP9Accelerator::OutputPicture(scoped_refptr<VP9Picture> pic) {
   output_cb_.Run(std::move(pic));
 
   return true;
-}
-
-bool VideoToolboxVP9Accelerator::NeedsCompressedHeaderParsed() const {
-  DVLOG(4) << __func__;
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return false;
 }
 
 bool VideoToolboxVP9Accelerator::ProcessFrame(scoped_refptr<VP9Picture> pic) {
@@ -131,6 +125,11 @@ bool VideoToolboxVP9Accelerator::ProcessFormat(scoped_refptr<VP9Picture> pic,
   DVLOG(4) << __func__;
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
+  if (pic->frame_hdr->show_existing_frame) {
+    *format_changed = false;
+    return true;
+  }
+
   // TODO(crbug.com/40227557): Consider merging with CreateFormatExtensions() to
   // avoid converting back and forth.
   VideoColorSpace color_space = pic->get_colorspace();
@@ -154,13 +153,17 @@ bool VideoToolboxVP9Accelerator::ProcessFormat(scoped_refptr<VP9Picture> pic,
       break;
   }
 
-  std::optional<gfx::HDRMetadata> hdr_metadata = pic->hdr_metadata();
-  if (!hdr_metadata) {
+  gfx::HDRMetadata hdr_metadata = pic->hdr_metadata();
+  if (hdr_metadata.IsEmpty()) {
     hdr_metadata = hdr_metadata_;
   }
 
   gfx::Size coded_size(static_cast<int>(pic->frame_hdr->frame_width),
                        static_cast<int>(pic->frame_hdr->frame_height));
+  if (coded_size.IsEmpty()) {
+    DLOG(ERROR) << "Invalid frame size";
+    return false;
+  }
 
   // If the parameters have changed, generate a new format.
   if (color_space != active_color_space_ || profile != active_profile_ ||

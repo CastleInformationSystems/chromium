@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "chrome/browser/ui/lens/lens_overlay_untrusted_ui.h"
 
 #include "base/strings/strcat.h"
@@ -15,6 +10,9 @@
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/lens/lens_overlay_controller.h"
 #include "chrome/browser/ui/lens/lens_overlay_theme_utils.h"
+#include "chrome/browser/ui/lens/lens_search_controller.h"
+#include "chrome/browser/ui/lens/lens_search_feature_flag_utils.h"
+#include "chrome/browser/ui/lens/lens_searchbox_controller.h"
 #include "chrome/browser/ui/webui/searchbox/lens_searchbox_handler.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
@@ -25,20 +23,32 @@
 #include "chrome/grit/lens_untrusted_resources.h"
 #include "chrome/grit/lens_untrusted_resources_map.h"
 #include "components/lens/lens_features.h"
+#include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
-#include "ui/webui/color_change_listener/color_change_handler.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/webui/webui_util.h"
 
 namespace lens {
 
 // The number of times to show cursor tooltips.
 constexpr int kNumTimesToShowCursorTooltips = 5;
+// Time to wait for Lens text response before displaying the selected region
+// context menu, in milliseconds.
+constexpr int kTextReceivedTimeoutMs = 2000;
+// Time to wait for text in the interaction response before falling back to
+// using the full image response to copy text from a region.
+constexpr int kCopyTextTimeoutMs = 500;
+// Time to wait for text in the interaction response before falling back to
+// using the full image response to translate text from a region.
+constexpr int kTranslateTextTimeoutMs = 500;
 
 LensOverlayUntrustedUI::LensOverlayUntrustedUI(content::WebUI* web_ui)
-    : UntrustedTopChromeWebUIController(web_ui) {
+    : UntrustedTopChromeWebUIController(web_ui,
+                                        /*enable_chrome_send=*/false,
+                                        /*enable_chrome_histograms=*/true) {
   // Set up the chrome-untrusted://lens-overlay source.
   content::WebUIDataSource* html_source =
       content::WebUIDataSource::CreateAndAdd(
@@ -77,6 +87,9 @@ LensOverlayUntrustedUI::LensOverlayUntrustedUI(content::WebUI* web_ui)
   html_source->AddLocalizedString("translate", IDS_LENS_OVERLAY_TRANSLATE);
   html_source->AddLocalizedString("translateButtonLabel",
                                   IDS_LENS_OVERLAY_TRANSLATE_BUTTON_LABEL);
+  html_source->AddLocalizedString(
+      "searchScreenshot",
+      IDS_LENS_OVERLAY_SEARCH_SCREENSHOT_ACCESSIBILITY_LABEL);
   html_source->AddLocalizedString("selectText", IDS_LENS_OVERLAY_SELECT_TEXT);
   html_source->AddLocalizedString(
       "networkErrorPageTopLine",
@@ -84,6 +97,12 @@ LensOverlayUntrustedUI::LensOverlayUntrustedUI(content::WebUI* web_ui)
   html_source->AddLocalizedString(
       "networkErrorPageBottomLine",
       IDS_SIDE_PANEL_COMPANION_ERROR_PAGE_SECOND_LINE);
+  html_source->AddLocalizedString(
+      "protectedErrorPageTopLine",
+      IDS_SIDE_PANEL_LENS_OVERLAY_PROTECTED_PAGE_ERROR_FIRST_LINE);
+  html_source->AddLocalizedString(
+      "protectedErrorPageBottomLine",
+      IDS_SIDE_PANEL_LENS_OVERLAY_PROTECTED_PAGE_ERROR_SECOND_LINE);
   html_source->AddLocalizedString("detectLanguage",
                                   IDS_LENS_OVERLAY_DETECT_LANGUAGE_LABEL);
   html_source->AddLocalizedString(
@@ -106,10 +125,14 @@ LensOverlayUntrustedUI::LensOverlayUntrustedUI(content::WebUI* web_ui)
       IDS_LENS_OVERLAY_TARGET_LANGUAGE_ACCESSIBILITY_LABEL);
   html_source->AddLocalizedString(
       "searchboxGhostLoaderHintTextPrimaryDefault",
-      IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_PRIMARY);
+      lens::features::ShouldUseAltLoadingHintWeb()
+          ? IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_PRIMARY_ALT
+          : IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_PRIMARY);
   html_source->AddLocalizedString(
       "searchboxGhostLoaderHintTextPrimaryPdf",
-      IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_PRIMARY_PDF);
+      lens::features::ShouldUseAltLoadingHintPdf()
+          ? IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_PRIMARY_ALT
+          : IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_PRIMARY_PDF);
   html_source->AddLocalizedString(
       "searchboxGhostLoaderHintTextSecondary",
       IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_LOADING_HINT_SECONDARY);
@@ -120,6 +143,37 @@ LensOverlayUntrustedUI::LensOverlayUntrustedUI(content::WebUI* web_ui)
       IDS_GOOGLE_SEARCH_BOX_CONTEXTUAL_NO_SUGGEST_TEXT);
   html_source->AddLocalizedString(
       "searchButton", IDS_LENS_OVERLAY_SEARCH_LANGUAGE_PICKER_LABEL);
+  html_source->AddLocalizedString(
+      "topLeftSliderAriaLabel",
+      IDS_LENS_OVERLAY_TOP_LEFT_CORNER_SLIDER_ACCESSIBILITY_LABEL);
+  html_source->AddLocalizedString(
+      "topRightSliderAriaLabel",
+      IDS_LENS_OVERLAY_TOP_RIGHT_CORNER_SLIDER_ACCESSIBILITY_LABEL);
+  html_source->AddLocalizedString(
+      "bottomRightSliderAriaLabel",
+      IDS_LENS_OVERLAY_BOTTOM_RIGHT_CORNER_SLIDER_ACCESSIBILITY_LABEL);
+  html_source->AddLocalizedString(
+      "bottomLeftSliderAriaLabel",
+      IDS_LENS_OVERLAY_BOTTOM_LEFT_CORNER_SLIDER_ACCESSIBILITY_LABEL);
+  html_source->AddLocalizedString("privacyNoticeHeader",
+                                  IDS_LENS_PERMISSION_BUBBLE_DIALOG_TITLE);
+  html_source->AddString(
+      "privacyNoticeBody",
+      l10n_util::GetStringFUTF16(
+          IDS_LENS_PERMISSION_BUBBLE_DIALOG_NON_BLOCKING_DESCRIPTION,
+          base::StrCat(
+              {u"<a href=\"#\" on-click=\"onLearnMoreClick\" "
+               u"on-keydown=\"onLearnMoreClick\" aria-label=\"",
+               l10n_util::GetStringUTF16(
+                   IDS_LENS_PERMISSION_BUBBLE_DIALOG_LEARN_MORE_ABOUT_GOOGLE_LENS_LINK),
+               u"\">", l10n_util::GetStringUTF16(IDS_LENS_OVERLAY_LEARN_MORE),
+               u"</a>"})));
+  html_source->AddLocalizedString(
+      "privacyNoticeCancel", IDS_LENS_PERMISSION_BUBBLE_DIALOG_REMIND_ME_LATER);
+  html_source->AddLocalizedString("privacyNoticeContinue",
+                                  IDS_LENS_PERMISSION_BUBBLE_DIALOG_GOT_IT);
+  html_source->AddLocalizedString(
+      "tabToContinue", IDS_LENS_PERMISSION_BUBBLE_DIALOG_TAB_TO_CONTINUE);
 
   // Add default theme colors.
   const auto& palette = lens::kPaletteColors.at(lens::PaletteId::kFallback);
@@ -178,17 +232,19 @@ LensOverlayUntrustedUI::LensOverlayUntrustedUI(content::WebUI* web_ui)
                           lens::features::IsLensOverlayCopyAsImageEnabled());
   html_source->AddBoolean("enableSaveAsImage",
                           lens::features::IsLensOverlaySaveAsImageEnabled());
-  html_source->AddInteger(
-      "textReceivedTimeout",
-      lens::features::
-          GetLensOverlayImageContextMenuActionsTextReceivedTimeout());
+  html_source->AddInteger("textReceivedTimeout", kTextReceivedTimeoutMs);
+  html_source->AddInteger("copyTextTimeout", kCopyTextTimeoutMs);
+  html_source->AddInteger("translateTextTimeout", kTranslateTextTimeoutMs);
   html_source->AddBoolean(
       "darkMode",
       lens::LensOverlayShouldUseDarkMode(
           ThemeServiceFactory::GetForProfile(Profile::FromWebUI(web_ui))));
+  html_source->AddBoolean("enableOverlayContextualSearchbox",
+                          lens::IsLensOverlayContextualSearchboxEnabled(
+                              Profile::FromWebUI(web_ui)));
   html_source->AddBoolean(
-      "enableOverlayContextualSearchbox",
-      lens::features::IsLensOverlayContextualSearchboxEnabled());
+      "enableGhostLoader",
+      lens::features::EnableContextualSearchboxGhostLoader());
   html_source->AddBoolean(
       "showContextualSearchboxLoadingState",
       lens::features::ShowContextualSearchboxGhostLoaderLoadingState());
@@ -208,10 +264,33 @@ LensOverlayUntrustedUI::LensOverlayUntrustedUI(content::WebUI* web_ui)
   html_source->AddInteger(
       "recentLanguagesAmount",
       lens::features::GetLensOverlayTranslateRecentLanguagesAmount());
-  html_source->AddBoolean("simplifiedSelectionEnabled",
-                          lens::features::IsSimplifiedSelectionEnabled());
+  html_source->AddBoolean(
+      "enableBorderGlow",
+      lens::features::GetVisualSelectionUpdatesEnableBorderGlow());
+  html_source->AddBoolean(
+      "enableGradientRegionStroke",
+      lens::features::GetVisualSelectionUpdatesEnableGradientRegionStroke());
+  html_source->AddBoolean(
+      "enableWhiteRegionStroke",
+      lens::features::GetVisualSelectionUpdatesEnableWhiteRegionStroke());
+  html_source->AddBoolean(
+      "enableRegionSelectedGlow",
+      lens::features::GetVisualSelectionUpdatesEnableRegionSelectedGlow());
   html_source->AddBoolean("autoFocusSearchbox",
                           lens::features::ShouldAutoFocusSearchbox());
+  html_source->AddBoolean("cornerSlidersEnabled",
+                          lens::features::AreLensOverlayCornerSlidersEnabled());
+  html_source->AddInteger("sliderChangedTimeout",
+                          lens::features::GetLensOverlaySliderChangedTimeout());
+  html_source->AddBoolean(
+      "enableCloseButtonTweaks",
+      lens::features::GetVisualSelectionUpdatesEnableCloseButtonTweaks());
+  html_source->AddBoolean(
+      "enableSummarizeSuggestionHint",
+      lens::features::ShouldEnableSummarizeHintForContextualSuggest());
+  html_source->AddBoolean(
+      "enableKeyboardSelection",
+      lens::features::IsLensOverlayKeyboardSelectionEnabled());
 
   LensOverlayController& controller = GetLensOverlayController();
   html_source->AddDouble("invocationTime",
@@ -249,22 +328,44 @@ LensOverlayUntrustedUI::LensOverlayUntrustedUI(content::WebUI* web_ui)
                                          Profile::FromWebUI(web_ui));
   html_source->AddString(
       "searchboxDefaultIcon",
-      "//resources/cr_components/searchbox/icons/google_g_cr23.svg");
+      lens::features::GetVisualSelectionUpdatesEnableGradientSuperG()
+          ? "//resources/cr_components/searchbox/icons/google_g_gradient.svg"
+          : "//resources/cr_components/searchbox/icons/google_g_cr23.svg");
+  html_source->AddBoolean(
+      "enableCsbMotionTweaks",
+      lens::features::GetVisualSelectionUpdatesEnableCsbMotionTweaks());
+  html_source->AddBoolean(
+      "enableVisualSelectionUpdates",
+      lens::features::IsLensOverlayVisualSelectionUpdatesEnabled());
   html_source->AddBoolean("reportMetrics", false);
   html_source->AddLocalizedString("searchBoxHintDefault",
                                   IDS_GOOGLE_SEARCH_BOX_EMPTY_HINT_CONTEXTUAL);
   html_source->AddLocalizedString(
       "searchBoxHintPdf", IDS_GOOGLE_SEARCH_BOX_EMPTY_HINT_CONTEXTUAL_PDF);
   html_source->AddBoolean("isLensSearchbox", true);
-  html_source->AddBoolean("queryAutocompleteOnEmptyInput", true);
+  html_source->AddBoolean(
+      "forceHideEllipsis",
+      lens::features::GetVisualSelectionUpdatesHideCsbEllipsis());
+  html_source->AddBoolean(
+    "enableThumbnailSizingTweaks",
+    lens::features::GetVisualSelectionUpdatesEnableThumbnailSizingTweaks());
+  html_source->AddBoolean("steadyComposeboxShowVoiceSearch", false);
+  html_source->AddBoolean("expandedComposeboxShowVoiceSearch", false);
+  html_source->AddBoolean("composeboxContextDragAndDropEnabled", false);
+  html_source->AddBoolean("composeboxShowRecentTabChip", false);
 
   // Determine if the cursor tooltip should appear.
   Profile* profile = Profile::FromWebUI(web_ui);
   int lens_overlay_start_count =
-      profile->GetPrefs()->GetInteger(prefs::kLensOverlayStartCount);
+      profile->GetPrefs()->GetInteger(::prefs::kLensOverlayStartCount);
   html_source->AddBoolean(
       "canShowTooltipFromPrefs",
       lens_overlay_start_count <= kNumTimesToShowCursorTooltips);
+
+  html_source->AddBoolean(
+      "enablePrivacyNotice",
+      lens::features::IsLensOverlayNonBlockingPrivacyNoticeEnabled() &&
+          !MaybeIncrementPrivacyNoticeShownCountAndGrantPermissions(profile));
 }
 
 void LensOverlayUntrustedUI::BindInterface(
@@ -282,19 +383,13 @@ void LensOverlayUntrustedUI::BindInterface(
 
 void LensOverlayUntrustedUI::BindInterface(
     mojo::PendingReceiver<searchbox::mojom::PageHandler> receiver) {
-  LensOverlayController& controller = GetLensOverlayController();
+  LensSearchboxController* controller =
+      GetLensSearchController().lens_searchbox_controller();
 
   auto handler = std::make_unique<LensSearchboxHandler>(
       std::move(receiver), Profile::FromWebUI(web_ui()),
-      web_ui()->GetWebContents(),
-      /*metrics_reporter=*/nullptr, /*lens_searchbox_client=*/&controller);
-  controller.SetContextualSearchboxHandler(std::move(handler));
-}
-
-void LensOverlayUntrustedUI::BindInterface(
-    mojo::PendingReceiver<color_change_listener::mojom::PageHandler> receiver) {
-  color_provider_handler_ = std::make_unique<ui::ColorChangeHandler>(
-      web_ui()->GetWebContents(), std::move(receiver));
+      web_ui()->GetWebContents(), /*lens_searchbox_client=*/controller);
+  controller->SetContextualSearchboxHandler(std::move(handler));
 }
 
 void LensOverlayUntrustedUI::BindInterface(
@@ -306,9 +401,16 @@ void LensOverlayUntrustedUI::BindInterface(
   help_bubble_handler_factory_receiver_.Bind(std::move(pending_receiver));
 }
 
+LensSearchController& LensOverlayUntrustedUI::GetLensSearchController() {
+  LensSearchController* controller =
+      LensSearchController::FromWebUIWebContents(web_ui()->GetWebContents());
+  CHECK(controller);
+  return *controller;
+}
+
 LensOverlayController& LensOverlayUntrustedUI::GetLensOverlayController() {
   LensOverlayController* controller =
-      LensOverlayController::GetController(web_ui()->GetWebContents());
+      LensOverlayController::FromWebUIWebContents(web_ui()->GetWebContents());
   CHECK(controller);
   return *controller;
 }
@@ -318,6 +420,7 @@ void LensOverlayUntrustedUI::CreatePageHandler(
     mojo::PendingRemote<lens::mojom::LensPage> page) {
   LensOverlayController& controller = GetLensOverlayController();
 
+  controller.SetInvocationTimeForWebUIBinding(base::TimeTicks::Now());
   // Once the interface is bound, we want to connect this instance with the
   // appropriate instance of LensOverlayController.
   controller.BindOverlay(std::move(receiver), std::move(page));
@@ -325,11 +428,12 @@ void LensOverlayUntrustedUI::CreatePageHandler(
 
 void LensOverlayUntrustedUI::CreateGhostLoaderPage(
     mojo::PendingRemote<lens::mojom::LensGhostLoaderPage> page) {
-  LensOverlayController& controller = GetLensOverlayController();
+  LensSearchboxController* controller =
+      GetLensSearchController().lens_searchbox_controller();
 
   // Once the interface is bound, we want to connect this instance with the
   // appropriate instance of LensOverlayController.
-  controller.BindOverlayGhostLoader(std::move(page));
+  controller->BindOverlayGhostLoader(std::move(page));
 }
 
 void LensOverlayUntrustedUI::CreateHelpBubbleHandler(

@@ -8,7 +8,6 @@
 #include <memory>
 #include <string>
 
-#include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/read_only_shared_memory_region.h"
@@ -16,7 +15,6 @@
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/printing/print_job.h"
 #include "chrome/browser/ui/webui/print_preview/printer_handler.h"
@@ -48,10 +46,6 @@ namespace printing {
 class PrintQueriesQueue;
 class PrinterQuery;
 
-// TODO(crbug.com/41487419): Remove this emergency off switch after a safe
-// rollout.
-BASE_DECLARE_FEATURE(kCheckPrintRfhIsActive);
-
 // Base class for managing the print commands for a WebContents.
 class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
  public:
@@ -79,11 +73,6 @@ class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
 
   ~PrintViewManagerBase() override;
 
-#if BUILDFLAG(IS_WIN) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  // Disables the blocking of third-party modules in the browser process.
-  static void DisableThirdPartyBlocking();
-#endif
-
   // Prints the current document immediately. Since the rendering is
   // asynchronous, the actual printing will not be completed on the return of
   // this function. Returns false if printing is impossible at the moment.
@@ -98,7 +87,7 @@ class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
   // `job_settings`. Runs `callback` with an error string on failure and with an
   // empty string if the print job is started successfully. `rfh` is the render
   // frame host for the preview initiator contents respectively.
-  void PrintForPrintPreview(base::Value::Dict job_settings,
+  void PrintForPrintPreview(base::DictValue job_settings,
                             scoped_refptr<base::RefCountedMemory> print_data,
                             content::RenderFrameHost* rfh,
                             PrinterHandler::PrintCallback callback);
@@ -132,7 +121,7 @@ class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
   void GetDefaultPrintSettings(
       GetDefaultPrintSettingsCallback callback) override;
 #if BUILDFLAG(ENABLE_PRINT_PREVIEW)
-  void UpdatePrintSettings(base::Value::Dict job_settings,
+  void UpdatePrintSettings(base::DictValue job_settings,
                            UpdatePrintSettingsCallback callback) override;
   void SetAccessibilityTree(
       int32_t cookie,
@@ -287,13 +276,13 @@ class PrintViewManagerBase : public PrintManager, public PrintJob::Observer {
   // Helpers for UpdatePrintSettings().
 #if BUILDFLAG(IS_WIN)
   void OnDidUpdatePrintableArea(std::unique_ptr<PrinterQuery> printer_query,
-                                base::Value::Dict job_settings,
+                                base::DictValue job_settings,
                                 std::unique_ptr<PrintSettings> print_settings,
                                 UpdatePrintSettingsCallback callback,
                                 bool success);
 #endif
   void CompleteUpdatePrintSettings(
-      base::Value::Dict job_settings,
+      base::DictValue job_settings,
       std::unique_ptr<PrintSettings> print_settings,
       UpdatePrintSettingsCallback callback);
 

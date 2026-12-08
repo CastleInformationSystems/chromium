@@ -10,7 +10,6 @@
 #include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
-#include "base/not_fatal_until.h"
 #include "base/supports_user_data.h"
 #include "components/domain_reliability/util.h"
 #include "net/base/elements_upload_data_stream.h"
@@ -131,7 +130,7 @@ class DomainReliabilityUploaderImpl : public DomainReliabilityUploader,
             upload_url, net::RequestPriority::IDLE, this /* delegate */,
             traffic_annotation);
     request->set_method("POST");
-    request->set_allow_credentials(false);
+    request->set_disallow_credentials();
     request->SetExtraRequestHeaderByName(net::HttpRequestHeaders::kContentType,
                                          kJsonMimeType, true /* overwrite */);
     CHECK_EQ(isolation_info.request_type(),
@@ -179,7 +178,7 @@ class DomainReliabilityUploaderImpl : public DomainReliabilityUploader,
     DCHECK(!shutdown_);
 
     auto request_it = uploads_.find(request);
-    CHECK(request_it != uploads_.end(), base::NotFatalUntil::M130);
+    CHECK(request_it != uploads_.end());
 
     int http_response_code = -1;
     base::TimeDelta retry_after;

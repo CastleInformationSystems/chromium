@@ -12,6 +12,7 @@
 #include "base/callback_list.h"
 #include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/sequence_checker.h"
 #include "base/time/clock.h"
@@ -37,6 +38,7 @@
 
 class HostContentSettingsMap;
 class OneTimePermissionsTracker;
+class FileSystemAccessPageActionController;
 enum ContentSetting;
 
 namespace content {
@@ -125,6 +127,69 @@ class ChromeFileSystemAccessPermissionContext
     kMaxValue = kDismissed
   };
 
+  // Represents the blocking behavior for the certain `BlockPathRule`.
+  enum class BlockType {
+    // All children of the given path are blocked as well.
+    kBlockAllChildren,
+    // Access is allowed to individual files in the directory, but nested
+    // directories are still blocked.
+    kBlockNestedDirectories,
+    // Only the given path and its parents are blocked.
+    kDontBlockChildren
+  };
+
+  // The initialization status of `block_path_rules_`.
+  // `block_path_rules_` is initialized asynchronously on the first call to
+  // `CheckPathAgainstBlocklist`.
+  enum class BlockPathRulesStatus {
+    kNotInitialized,
+    kInitializationStarted,
+    kInitialized
+  };
+
+  // Describes a rule for blocking a directory, which can be
+  // - constructed dynamically based on the profile path
+  // - provided by the caller
+  // - or constructed statically during `UpdateBlockPaths()`.
+  struct BlockPathRule {
+    base::FilePath path;
+    BlockType type;
+  };
+
+  // Describes a rule for blocking a directory, but the file path will be
+  // determined during the check time when profile path is provided.
+  struct ProfileBasedBlockPathRule {
+    // Path that will be appended to the profile path.
+    const base::FilePath::CharType* path;
+    BlockType type;
+  };
+
+  // Contains two lists of the block rules: one for `BlockPathRule`s which has
+  // the path set and normalized, and another for `ProfileBasedBlockPathRule`s
+  // which can only be determined when performing the checks.
+  class BlockPathRules {
+   public:
+    BlockPathRules();
+    ~BlockPathRules();
+    BlockPathRules(const BlockPathRules& other);
+    BlockPathRules& operator=(const BlockPathRules& other);
+
+    std::vector<BlockPathRule> block_path_rules_;
+    std::vector<ProfileBasedBlockPathRule> profile_based_block_path_rules_;
+  };
+
+  struct BlockPath {
+    // base::BasePathKey value (or one of the platform specific extensions to
+    // it) for a path that should be blocked. Specify kNoBasePathKey if |path|
+    // should be used instead.
+    int base_path_key;
+    // Explicit path to block instead of using |base_path_key|. Set to nullptr
+    // to use |base_path_key| on its own. If both |base_path_key| and |path| are
+    // set, |path| is treated relative to the path |base_path_key| resolves to.
+    const base::FilePath::CharType* path;
+    BlockType type;
+  };
+
   explicit ChromeFileSystemAccessPermissionContext(
       content::BrowserContext* context,
       const base::Clock* clock = base::DefaultClock::GetInstance());
@@ -138,9 +203,9 @@ class ChromeFileSystemAccessPermissionContext
   std::vector<std::unique_ptr<Object>> GetGrantedObjects(
       const url::Origin& origin) override;
   std::vector<std::unique_ptr<Object>> GetAllGrantedObjects() override;
-  std::string GetKeyForObject(const base::Value::Dict& object) override;
-  bool IsValidObject(const base::Value::Dict& object) override;
-  std::u16string GetObjectDisplayName(const base::Value::Dict& object) override;
+  std::string GetKeyForObject(const base::DictValue& object) override;
+  bool IsValidObject(const base::DictValue& object) override;
+  std::u16string GetObjectDisplayName(const base::DictValue& object) override;
   std::set<url::Origin> GetOriginsWithGrants() override;
 
   // OneTimePermissionsTrackerObserver:
@@ -202,6 +267,10 @@ class ChromeFileSystemAccessPermissionContext
   void NotifyEntryMoved(const url::Origin& origin,
                         const content::PathInfo& old_path,
                         const content::PathInfo& new_path) override;
+  void NotifyEntryModified(const url::Origin& origin,
+                           const content::PathInfo& path) override;
+  void NotifyEntryRemoved(const url::Origin& origin,
+                          const content::PathInfo& path) override;
   void OnFileCreatedFromShowSaveFilePicker(
       const GURL& file_picker_binding_context,
       const storage::FileSystemURL& url) override;
@@ -340,6 +409,16 @@ class ChromeFileSystemAccessPermissionContext
   // KeyedService:
   void Shutdown() override;
 
+  // This is needed when updating path with ScopedPathOverride.
+  void ResetBlockPathsForTesting();
+
+  BlockPathRulesStatus GetBlockPathRulesStatusForTesting() {
+    return block_path_rules_status_;
+  }
+
+  bool IsPathInDowngradedReadPathsForTesting(const url::Origin& origin,
+                                             const base::FilePath& path);
+
  protected:
   SEQUENCE_CHECKER(sequence_checker_);
 
@@ -359,6 +438,11 @@ class ChromeFileSystemAccessPermissionContext
 
   void PermissionGrantDestroyed(PermissionGrantImpl* grant);
 
+  // Restores the read permission for `path` if it was previously downgraded,
+  // e.g. by a `remove()` call.
+  void MaybeRestoreReadPermission(const url::Origin& origin,
+                                  const base::FilePath& path);
+
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
   void OnContentAnalysisComplete(
       std::vector<content::PathInfo> entries,
@@ -366,6 +450,13 @@ class ChromeFileSystemAccessPermissionContext
       std::vector<base::FilePath> paths,
       std::vector<bool> allowed);
 #endif
+
+  void CheckShouldBlockAccessToPathAndReply(
+      base::FilePath path,
+      HandleType handle_type,
+      std::vector<BlockPathRule> extra_rules,
+      base::OnceCallback<void(bool)> callback,
+      BlockPathRules block_path_rules);
 
   // Checks whether the file or directory at `path` corresponds to a directory
   // Chrome considers sensitive (i.e. system files). Calls `callback` with
@@ -379,13 +470,14 @@ class ChromeFileSystemAccessPermissionContext
       HandleType handle_type,
       UserAction user_action,
       content::GlobalRenderFrameHostId frame_id,
+      const base::TimeTicks start_time,
       base::OnceCallback<void(SensitiveEntryResult)> callback,
       bool should_block);
 
   // An origin can only specify up to `max_ids_per_origin_` custom IDs per
   // origin (not including the default ID). If this limit is exceeded, evict
   // using LRU.
-  void MaybeEvictEntries(base::Value::Dict& dict);
+  void MaybeEvictEntries(base::DictValue& dict);
 
   // Schedules triggering all open windows to update their File System Access
   // usage indicator icon. Multiple calls to this method can result in only a
@@ -467,7 +559,7 @@ class ChromeFileSystemAccessPermissionContext
                                GrantType grant_type);
 
   // Returns whether a permission object value has matching fields.
-  bool HasMatchingValue(const base::Value::Dict& value,
+  bool HasMatchingValue(const base::DictValue& value,
                         const base::FilePath& file_path,
                         HandleType handle_type,
                         GrantType grant_type);
@@ -513,6 +605,10 @@ class ChromeFileSystemAccessPermissionContext
   bool RevokeActiveGrants(const url::Origin& origin,
                           base::FilePath file_path = base::FilePath());
 
+  void InitializeBlockPaths();
+  void InitializeBlockPathsInternal();
+  void UpdateBlockPaths(std::unique_ptr<BlockPathRules> block_path_rules);
+
   base::WeakPtr<ChromeFileSystemAccessPermissionContext> GetWeakPtr();
 
   const raw_ptr<content::BrowserContext, DanglingUntriaged> profile_;
@@ -532,6 +628,9 @@ class ChromeFileSystemAccessPermissionContext
   base::ScopedObservation<web_app::WebAppInstallManager,
                           web_app::WebAppInstallManagerObserver>
       install_manager_observation_{this};
+
+  // Updates the File System Access page action icon for the given tab.
+  void UpdatePageAction(FileSystemAccessPageActionController* controller);
 #endif
 
   // Number of custom IDs an origin can specify.
@@ -545,6 +644,20 @@ class ChromeFileSystemAccessPermissionContext
       file_created_from_show_save_file_picker_callback_list_;
 
   std::optional<base::FilePath> profile_path_override_;
+
+  // The normalization flag should be consistent during the initialization and
+  // checking, so we store is as a member variable.
+  bool should_normalize_file_path_ = false;
+
+  // The initialization of `block_path_rules_` needs to be done in a blocking
+  // sequence so it's asynchronous. When we need to check if a path should be
+  // blocked, we need to wait until the initialization completes, hence the
+  // `CallbackListSubscription` and `OnceCallbackList`.
+  std::unique_ptr<BlockPathRules> block_path_rules_;
+  BlockPathRulesStatus block_path_rules_status_ =
+      BlockPathRulesStatus::kNotInitialized;
+  std::vector<base::CallbackListSubscription> block_rules_check_subscription_;
+  base::OnceCallbackList<void(BlockPathRules)> block_rules_check_callbacks_;
 
   base::WeakPtrFactory<ChromeFileSystemAccessPermissionContext> weak_factory_{
       this};

@@ -1,9 +1,10 @@
 Name: log
 URL: https://crates.io/crates/log
-Version: 0.4.25
-Revision: 22be810729014e1e43267fc62fe6df0d7a29aaf7
+Version: 0.4.29
+Revision: b1e2df7bce7a1b685aa9bfd1db0a5cac1f0fc27d
+Update Mechanism: Manual (https://crbug.com/449898466)
 License: Apache-2.0
-License File: //third_party/rust/chromium_crates_io/vendor/log-0.4.25/LICENSE-APACHE
+License File: //third_party/rust/chromium_crates_io/vendor/log-v0_4/LICENSE-APACHE
 Shipped: yes
 Security Critical: yes
 

@@ -14,7 +14,6 @@ import {PriceInsightsInfo_PriceBucket} from '//resources/cr_components/commerce/
 import type {ShoppingServiceBrowserProxy} from '//resources/cr_components/commerce/shopping_service_browser_proxy.js';
 import {ShoppingServiceBrowserProxyImpl} from '//resources/cr_components/commerce/shopping_service_browser_proxy.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import type {String16} from 'chrome://resources/mojo/mojo/public/mojom/base/string16.mojom-webui.js';
 import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 
 import {getTemplate} from './price_tracking_section.html.js';
@@ -25,10 +24,6 @@ export interface PriceTrackingSection {
     toggleAnnotation: HTMLElement,
     toggle: HTMLElement,
   };
-}
-
-function decodeString16(arr: String16) {
-  return arr.data.map(ch => String.fromCodePoint(ch)).join('');
 }
 
 export class PriceTrackingSection extends PolymerElement {
@@ -48,19 +43,25 @@ export class PriceTrackingSection extends PolymerElement {
         type: Boolean,
         value: false,
       },
+
+      folderName_: String,
+      saveLocationEndText_: String,
+      saveLocationStartText_: String,
+      showSaveLocationText_: Boolean,
+      toggleAnnotationText_: String,
     };
   }
 
-  productInfo: ProductInfo;
-  priceInsightsInfo: PriceInsightsInfo;
-  isProductTracked: boolean;
-  private listenerIds_: number[] = [];
-  private toggleAnnotationText_: string;
-  private saveLocationStartText_: string;
-  private saveLocationEndText_: string;
-  private showSaveLocationText_: boolean;
-  private folderName_: string;
+  declare productInfo: ProductInfo;
+  declare isProductTracked: boolean;
+  declare private folderName_: string;
+  declare private saveLocationStartText_: string;
+  declare private saveLocationEndText_: string;
+  declare private showSaveLocationText_: boolean;
+  declare private toggleAnnotationText_: string;
 
+  priceInsightsInfo: PriceInsightsInfo;
+  private listenerIds_: number[] = [];
   private shoppingApi_: ShoppingServiceBrowserProxy =
       ShoppingServiceBrowserProxyImpl.getInstance();
   private priceTrackingProxy_: PriceTrackingBrowserProxy =
@@ -94,9 +95,9 @@ export class PriceTrackingSection extends PolymerElement {
       this.toggleAnnotationText_ =
           loadTimeData.getString('trackPriceDescription');
     } else {
-      const {name} = await this.priceTrackingProxy_
-                         .getParentBookmarkFolderNameForCurrentUrl();
-      this.folderName_ = decodeString16(name);
+      this.folderName_ = (await this.priceTrackingProxy_
+                              .getParentBookmarkFolderNameForCurrentUrl())
+                             .name;
 
       this.toggleAnnotationText_ =
           loadTimeData.getString('trackPriceSaveDescription');
@@ -178,9 +179,9 @@ export class PriceTrackingSection extends PolymerElement {
   private async onProductBookmarkMoved(product: BookmarkProductInfo) {
     if (product.info.clusterId === this.productInfo.clusterId &&
         this.isProductTracked) {
-      const {name} = await this.priceTrackingProxy_
-                         .getParentBookmarkFolderNameForCurrentUrl();
-      this.folderName_ = decodeString16(name);
+      this.folderName_ = (await this.priceTrackingProxy_
+                              .getParentBookmarkFolderNameForCurrentUrl())
+                             .name;
     }
   }
 }

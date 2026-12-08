@@ -7,7 +7,6 @@
 #include <set>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
@@ -143,7 +142,8 @@ class PrintersSyncBridge::StoreProxy {
 
     if (parse_error) {
       owner_->change_processor()->ReportError(
-          {FROM_HERE, "Failed to deserialize all specifics."});
+          {FROM_HERE,
+           syncer::ModelError::Type::kPrintersFailedToDeserializeSpecifics});
       return;
     }
 
@@ -225,14 +225,13 @@ std::optional<syncer::ModelError> PrintersSyncBridge::MergeFullSyncData(
     for (const auto& entry : all_data_) {
       const std::string& local_entity_id = entry.first;
 
-      // Migrate old schema to new combined one (crbug.com/737809).
+      // Migrate old schema to new combined one (crbug.com/172216087).
       bool migrated = MigrateMakeAndModel(entry.second.get());
 
-      // Clean up invalid ppd references (crbug.com/987869).
+      // Clean up invalid ppd references (crbug.com/172225630).
       bool resolved = ResolveInvalidPpdReference(entry.second.get());
 
-      if (migrated || resolved ||
-          !base::Contains(sync_entity_ids, local_entity_id)) {
+      if (migrated || resolved || !sync_entity_ids.contains(local_entity_id)) {
         // Only local objects which were not updated are uploaded.  Objects for
         // which there was a remote copy are overwritten.
         change_processor()->Put(local_entity_id,
@@ -311,14 +310,21 @@ PrintersSyncBridge::GetAllDataForDebugging() {
   return batch;
 }
 
-std::string PrintersSyncBridge::GetClientTag(const EntityData& entity_data) {
-  // Printers were never synced prior to USS so this can match GetStorageKey.
+std::string PrintersSyncBridge::GetClientTag(
+    const EntityData& entity_data) const {
   return GetStorageKey(entity_data);
 }
 
-std::string PrintersSyncBridge::GetStorageKey(const EntityData& entity_data) {
+std::string PrintersSyncBridge::GetStorageKey(
+    const EntityData& entity_data) const {
   DCHECK(entity_data.specifics.has_printer());
   return entity_data.specifics.printer().id();
+}
+
+bool PrintersSyncBridge::IsEntityDataValid(
+    const syncer::EntityData& entity_data) const {
+  DCHECK(entity_data.specifics.has_printer());
+  return !entity_data.specifics.printer().id().empty();
 }
 
 // Picks the entity with the most recent updated time as the canonical version.

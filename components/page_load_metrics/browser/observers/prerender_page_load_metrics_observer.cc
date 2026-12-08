@@ -5,6 +5,7 @@
 #include "components/page_load_metrics/browser/observers/prerender_page_load_metrics_observer.h"
 
 #include "base/metrics/histogram_functions.h"
+#include "base/no_destructor.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/trace_id_helper.h"
@@ -28,7 +29,7 @@ void RecordShiftedTimeHistogram(const std::string& histogram_name,
   // Generated with Histogram::InitializeBucketRanges. Firstly generate an array
   // by `Histogram::InitializeBucketRanges(0, 60000, ranges)`, and then expand
   // the array to two sides of the axis of 60000.
-  static const std::vector<int> ranges = {
+  static const int ranges[] = {
       0,     11600, 20957, 28505, 34594, 39506, 43468, 46664,  49242, 51322,
       53000, 54353, 55445, 56326, 57036, 57609, 58071, 58444,  58745, 58988,
       59184, 59342, 59469, 59572, 59655, 59722, 59776, 59819,  59854, 59882,
@@ -40,7 +41,8 @@ void RecordShiftedTimeHistogram(const std::string& histogram_name,
       61255, 61556, 61929, 62391, 62964, 63674, 64555, 65647,  67000, 68678,
       70758, 73336, 76532, 80494, 85406, 91495, 99043, 108400, 120000};
   base::HistogramBase* time_histogram = base::CustomHistogram::FactoryGet(
-      histogram_name, ranges, base::HistogramBase::kUmaTargetedHistogramFlag);
+      histogram_name, base::CustomHistogram::ArrayToCustomEnumRanges(ranges),
+      base::HistogramBase::kUmaTargetedHistogramFlag);
   time_histogram->Add(time.InMilliseconds());
 }
 
@@ -77,10 +79,6 @@ const char
     kHistogramPrerenderUserInteractionLatencyHighPercentile2MaxEventDuration[] =
         "PageLoad.InteractiveTiming.UserInteractionLatency."
         "HighPercentile2.MaxEventDuration.Prerender";
-const char
-    kHistogramPrerenderUserInteractionLatencyHighPercentile2MaxEventDurationIncognito
-        [] = "PageLoad.InteractiveTiming.UserInteractionLatency."
-             "HighPercentile2.MaxEventDuration.Prerender.Incognito";
 const char kHistogramPrerenderWorstUserInteractionLatencyMaxEventDuration[] =
     "PageLoad.InteractiveTiming.WorstUserInteractionLatency.MaxEventDuration."
     "Prerender";
@@ -95,11 +93,12 @@ const char kDomContentLoadedToActivation[] =
 const char kMainResourceParseStartToActivation[] =
     "PageLoad.Internal.Prerender2.MainResourceParseStartToActivation";
 
+// Prewarm prerender metrics
+const char kHistogramHostReused[] = "PageLoad.Clients.Prerender.HostReused";
+
 }  // namespace internal
 
-PrerenderPageLoadMetricsObserver::PrerenderPageLoadMetricsObserver(
-    bool is_incognito)
-    : is_incognito_(is_incognito) {}
+PrerenderPageLoadMetricsObserver::PrerenderPageLoadMetricsObserver() = default;
 PrerenderPageLoadMetricsObserver::~PrerenderPageLoadMetricsObserver() = default;
 
 enum PrerenderPageLoadMetricsObserver::PaintingTimeType : uint8_t {
@@ -184,6 +183,9 @@ void PrerenderPageLoadMetricsObserver::DidActivatePrerenderedPage(
       .SetNavigation_InitiatorLocation(
           static_cast<int>(prerender_trigger_type));
   builder.Record(ukm::UkmRecorder::Get());
+
+  base::UmaHistogramBoolean(AppendSuffix(internal::kHistogramHostReused),
+                            navigation_handle->IsPrerenderHostReused());
 }
 
 void PrerenderPageLoadMetricsObserver::OnFirstPaintInPage(
@@ -400,54 +402,39 @@ void PrerenderPageLoadMetricsObserver::RecordLayoutShiftScoreMetrics(
 void PrerenderPageLoadMetricsObserver::RecordNormalizedResponsivenessMetrics() {
   DCHECK(GetDelegate().WasPrerenderedThenActivatedInForeground());
 
-  const page_load_metrics::ResponsivenessMetricsNormalization&
-      responsiveness_metrics_normalization =
-          GetDelegate().GetResponsivenessMetricsNormalization();
-  if (!responsiveness_metrics_normalization.num_user_interactions()) {
+  const page_load_metrics::InteractionToNextPaintCalculator& inp_calculator =
+      GetDelegate().GetInteractionToNextPaintCalculator();
+  if (!inp_calculator.num_user_interactions()) {
     return;
   }
 
   base::TimeDelta high_percentile2_max_event_duration =
-      responsiveness_metrics_normalization.ApproximateHighPercentile()
-          .value()
-          .interaction_latency;
+      inp_calculator.ApproximateHighPercentile().value().max_event.duration;
 
   UmaHistogramCustomTimes(
       internal::kHistogramPrerenderWorstUserInteractionLatencyMaxEventDuration,
-      responsiveness_metrics_normalization.worst_latency()
-          .value()
-          .interaction_latency,
+      inp_calculator.worst_latency().value().max_event.duration,
       base::Milliseconds(1), base::Seconds(60), 50);
   UmaHistogramCustomTimes(
       internal::
           kHistogramPrerenderUserInteractionLatencyHighPercentile2MaxEventDuration,
       high_percentile2_max_event_duration, base::Milliseconds(1),
       base::Seconds(60), 50);
-
-  if (is_incognito_) {
-    UmaHistogramCustomTimes(
-        internal::
-            kHistogramPrerenderUserInteractionLatencyHighPercentile2MaxEventDurationIncognito,
-        high_percentile2_max_event_duration, base::Milliseconds(1),
-        base::Seconds(60), 50);
-  }
-
-  base::UmaHistogramCounts1000(
-      internal::kHistogramPrerenderNumInteractions,
-      responsiveness_metrics_normalization.num_user_interactions());
+  base::UmaHistogramCounts1000(internal::kHistogramPrerenderNumInteractions,
+                               inp_calculator.num_user_interactions());
 
   ukm::builders::PrerenderPageLoad builder(GetDelegate().GetPageUkmSourceId());
   builder.SetInteractiveTiming_WorstUserInteractionLatency_MaxEventDuration(
-      responsiveness_metrics_normalization.worst_latency()
+      inp_calculator.worst_latency()
           .value()
-          .interaction_latency.InMilliseconds());
+          .max_event.duration.InMilliseconds());
 
   builder
       .SetInteractiveTiming_UserInteractionLatency_HighPercentile2_MaxEventDuration(
           high_percentile2_max_event_duration.InMilliseconds());
   builder.SetInteractiveTiming_NumInteractions(
       ukm::GetExponentialBucketMinForCounts1000(
-          responsiveness_metrics_normalization.num_user_interactions()));
+          inp_calculator.num_user_interactions()));
 
   builder.Record(ukm::UkmRecorder::Get());
 }

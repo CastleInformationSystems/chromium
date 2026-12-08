@@ -85,8 +85,10 @@ TEST_F(MessageEventTest, AccountForArrayBufferMemory) {
   int64_t initial = V8ExternalMemoryAccounterBase::
       GetTotalAmountOfExternalAllocatedMemoryForTesting(scope.GetIsolate());
 
-  MessagePortArray* ports = MakeGarbageCollected<MessagePortArray>(0);
-  MessageEvent::Create(ports, serialized_script_value);
+  GCedMessagePortArray* ports = MakeGarbageCollected<GCedMessagePortArray>(0);
+  MessageEvent::Create(ports, serialized_script_value, /* origin=*/nullptr,
+                       MessageEvent::kMessageIsSameOrigin,
+                       /* last_event_id=*/{}, /* source=*/nullptr);
 
   int64_t size_with_event = V8ExternalMemoryAccounterBase::
       GetTotalAmountOfExternalAllocatedMemoryForTesting(scope.GetIsolate());
@@ -101,4 +103,24 @@ TEST_F(MessageEventTest, AccountForArrayBufferMemory) {
 
   scope.GetIsolate()->Exit();
 }
+
+TEST_F(MessageEventTest, OriginSerializationFile) {
+  {
+    scoped_refptr<const SecurityOrigin> origin =
+        SecurityOrigin::CreateFromString("file:///");
+    MessageEvent* event = MessageEvent::Create("", std::move(origin));
+    // TODO(40554285): This should be `file://`.
+    EXPECT_EQ("null", event->originForBindings());
+  }
+
+  {
+    scoped_refptr<SecurityOrigin> origin_local_blocked =
+        SecurityOrigin::CreateFromString("file:///");
+    origin_local_blocked->BlockLocalAccessFromLocalOrigin();
+    MessageEvent* event =
+        MessageEvent::Create("", std::move(origin_local_blocked));
+    EXPECT_EQ("null", event->originForBindings());
+  }
+}
+
 }  // namespace blink

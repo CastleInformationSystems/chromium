@@ -15,6 +15,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "base/functional/callback.h"
@@ -44,8 +45,6 @@
 #include "net/dns/system_dns_config_change_notifier.h"
 #include "net/log/net_log_with_source.h"
 #include "net/socket/datagram_client_socket.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
-#include "url/gurl.h"
 #include "url/scheme_host_port.h"
 
 namespace base {
@@ -153,7 +152,7 @@ class NET_EXPORT HostResolverManager
   // `host_cache()` coming from a ContextHostResolver that owns
   // `resolve_context`.
   std::unique_ptr<HostResolver::ResolveHostRequest> CreateRequest(
-      absl::variant<url::SchemeHostPort, HostPortPair> host,
+      std::variant<url::SchemeHostPort, HostPortPair> host,
       NetworkAnonymizationKey network_anonymization_key,
       NetLogWithSource net_log,
       std::optional<ResolveHostParameters> optional_parameters,
@@ -174,7 +173,7 @@ class NET_EXPORT HostResolverManager
   // Creates a service endpoint resolution request.
   std::unique_ptr<HostResolver::ServiceEndpointRequest>
   CreateServiceEndpointRequest(
-      url::SchemeHostPort scheme_host_port,
+      HostResolver::Host host,
       NetworkAnonymizationKey network_anonymization_key,
       NetLogWithSource net_log,
       ResolveHostParameters parameters,
@@ -191,13 +190,16 @@ class NET_EXPORT HostResolverManager
   virtual void SetInsecureDnsClientEnabled(bool enabled,
                                            bool additional_dns_types_enabled);
 
-  base::Value::Dict GetDnsConfigAsValue() const;
+  base::DictValue GetDnsConfigAsValue() const;
 
   // Sets overriding configuration that will replace or add to configuration
   // read from the system for DnsClient resolution.
   void SetDnsConfigOverrides(DnsConfigOverrides overrides);
 
   void SetIPv6ReachabilityOverride(bool reachability_override);
+
+  void SetIsHappyEyeballsV3Enabled(bool enabled);
+  bool IsHappyEyeballsV3Enabled() const;
 
   // Support for invalidating cached per-context data on changes to network or
   // DNS configuration. ContextHostResolvers should register/deregister
@@ -278,6 +280,12 @@ class NET_EXPORT HostResolverManager
                       SystemDnsConfigChangeNotifier* system_dns_config_notifier,
                       handles::NetworkHandle target_network,
                       NetLog* net_log);
+
+  bool InvalidationInProgress() const { return invalidation_in_progress_; }
+
+  void SetInvalidationInProgressForTesting() {
+    invalidation_in_progress_ = true;
+  }
 
  protected:
   // Callback from HaveOnlyLoopbackAddresses probe.
@@ -506,7 +514,8 @@ class NET_EXPORT HostResolverManager
   void TryServingAllJobsFromHosts();
 
   // NetworkChangeNotifier::IPAddressObserver:
-  void OnIPAddressChanged() override;
+  void OnIPAddressChanged(
+      NetworkChangeNotifier::IPAddressChangeType change_type) override;
 
   // NetworkChangeNotifier::ConnectionTypeObserver:
   void OnConnectionTypeChanged(
@@ -575,6 +584,9 @@ class NET_EXPORT HostResolverManager
   // When true, query AAAA even when the globally reachable check failed.
   bool ipv6_reachability_override_ = false;
 
+  // Enables or disables the HappyEyeballsV3 feature.
+  bool is_happy_eyeballs_v3_enabled_;
+
   // Any resolver flags that should be added to a request by default.
   HostResolverFlags additional_resolver_flags_ = 0;
 
@@ -590,8 +602,10 @@ class NET_EXPORT HostResolverManager
   // For per-context cache invalidation notifications.
   base::ObserverList<ResolveContext,
                      true /* check_empty */,
-                     false /* allow_reentrancy */>
+                     base::ObserverListReentrancyPolicy::kDisallowReentrancy>
       registered_contexts_;
+
+  // True while invalidating caches.
   bool invalidation_in_progress_ = false;
 
   // An experimental flag for features::kUseDnsHttpsSvcb.

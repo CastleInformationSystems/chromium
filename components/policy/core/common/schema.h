@@ -7,11 +7,11 @@
 
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
-#include "absl/types/variant.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/types/expected.h"
 #include "base/values.h"
 #include "components/policy/policy_export.h"
@@ -29,7 +29,7 @@ struct POLICY_EXPORT PropertiesNode;
 // The error path, which leads to an error occurred. Members of the
 // error path can either be ints in case of list items or strings in case of
 // dictionary keys.
-using PolicyErrorPath = std::vector<absl::variant<int, std::string>>;
+using PolicyErrorPath = std::vector<std::variant<int, std::string>>;
 
 // Returns a formatted string for a given error path |error_path|, consisting
 // of list indices and dict keys.
@@ -125,14 +125,14 @@ class POLICY_EXPORT Schema {
   static base::expected<Schema, std::string> Parse(const std::string& content);
 
   // Verifies if |schema| is a valid JSON v3 schema. When this validation passes
-  // then |schema| is valid JSON that can be parsed into a Value::Dict which can
-  // be used to build a |Schema|. Returns the parsed Value::Dict when |schema|
-  // validated, otherwise returns an error description. For performance reasons,
-  // currently IsValidSchema() won't check the correctness of regular
+  // then |schema| is valid JSON that can be parsed into a base::DictValue which
+  // can be used to build a |Schema|. Returns the parsed base::DictValue when
+  // |schema| validated, otherwise returns an error description. For performance
+  // reasons, currently IsValidSchema() won't check the correctness of regular
   // expressions used in "pattern" and "patternProperties" and in Validate()
   // invalid regular expression don't accept any strings. |options| is a
   // bitwise-OR combination of the options above (see |kSchemaOptions*| above).
-  static base::expected<base::Value::Dict, std::string> ParseToDictAndValidate(
+  static base::expected<base::DictValue, std::string> ParseToDictAndValidate(
       const std::string& schema,
       int options);
 

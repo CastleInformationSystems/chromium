@@ -6,31 +6,30 @@ package org.chromium.chrome.browser.educational_tip;
 
 import android.content.Context;
 
-import androidx.annotation.NonNull;
-
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.hub.PaneId;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig;
+import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoordinator;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.signin.metrics.SigninAccessPoint;
 
 /** The delegate to provide actions for the educational tips module. */
+@NullMarked
 public interface EducationTipModuleActionDelegate {
 
     /** Gets the application context. */
-    @NonNull
     Context getContext();
 
     /** Gets the profile supplier. */
-    @NonNull
-    ObservableSupplier<Profile> getProfileSupplier();
+    MonotonicObservableSupplier<Profile> getProfileSupplier();
 
     /** Gets the tab model selector. */
-    @NonNull
     TabModelSelector getTabModelSelector();
 
     /** Gets the instance of {@link BottomSheetController}. */
-    @NonNull
     BottomSheetController getBottomSheetController();
 
     /**
@@ -47,8 +46,53 @@ public interface EducationTipModuleActionDelegate {
     void openAndHighlightQuickDeleteMenuItem();
 
     /**
-     * Returns the total number of tabs for relaunch across both regular and incognito browsing
-     * modes through shared preference key.
+     * Opens the the history sync opt in page.
+     *
+     * @deprecated Use {@link #createBottomSheetSigninAndHistorySyncCoordinator()} and {@link
+     *     BottomSheetSigninAndHistorySyncCoordinator#startSigninFlow} instead.
      */
-    int getTabCountForRelaunchFromSharedPrefs();
+    void showHistorySyncOptInLegacy(Runnable removeModuleCallback);
+
+    /**
+     * Opens the the sign-in page.
+     *
+     * @deprecated Use {@link #createBottomSheetSigninAndHistorySyncCoordinator()} and {@link
+     *     BottomSheetSigninAndHistorySyncCoordinator#startSigninFlow} instead.
+     */
+    void showSignInLegacy();
+
+    /** Opens the settings page for the Tips Notifications channel. */
+    void showTipsNotificationsChannelSettings();
+
+    /** Opens the Password Checkup UI. */
+    void showPasswordCheckup();
+
+    /**
+     * Returns the total number of tabs for relaunch across both regular and incognito browsing
+     * modes from persisted state.
+     */
+    int getTabCountForRelaunchFromPersistentStore();
+
+    /**
+     * Creates a coordinator for the history sync opt in and sign-in pages.
+     *
+     * @param delegate The delegate to notify when the flow is complete.
+     * @param accessPoint The access point from which the sign-in was triggered.
+     */
+    BottomSheetSigninAndHistorySyncCoordinator createBottomSheetSigninAndHistorySyncCoordinator(
+            BottomSheetSigninAndHistorySyncCoordinator.Delegate delegate,
+            @SigninAccessPoint int accessPoint);
+
+    /** Creates a configuration for the history sync opt in page. */
+    BottomSheetSigninAndHistorySyncConfig createHistorySyncBottomSheetConfig();
+
+    /** Creates a configuration for the sign-in page. */
+    BottomSheetSigninAndHistorySyncConfig createSigninBottomSheetConfig();
+
+    /**
+     * Launch the Role Manager for the Setup list default browser promo if eligible.
+     *
+     * @return True if the Role Manager was shown.
+     */
+    boolean maybeShowDefaultBrowserPromoWithRoleManager();
 }

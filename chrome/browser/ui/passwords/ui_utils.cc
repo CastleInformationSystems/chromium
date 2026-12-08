@@ -22,8 +22,10 @@
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/affiliations/core/browser/affiliation_utils.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "components/password_manager/core/browser/leak_detection_dialog_utils.h"
 #include "components/password_manager/core/browser/manage_passwords_referrer.h"
+#include "components/password_manager/core/browser/origin_credential_store.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_client.h"
 #include "components/password_manager/core/browser/password_manager_constants.h"
@@ -48,8 +50,9 @@
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/hats/hats_service.h"          // nogncheck
+#include "chrome/browser/ui/hats/hats_service_factory.h"  // nogncheck
 #include "chrome/browser/ui/user_education/show_promo_in_page.h"
-#include "chrome/browser/ui/webui/password_manager/password_manager_ui.h"
 #endif
 
 namespace {
@@ -192,8 +195,15 @@ std::u16string GetDisplayPassword(const password_manager::PasswordForm& form) {
 bool IsSyncingAutosignSetting(Profile* profile) {
   const syncer::SyncService* sync_service =
       SyncServiceFactory::GetForProfile(profile);
-  return (sync_service &&
-          sync_service->GetActiveDataTypes().Has(syncer::PRIORITY_PREFERENCES));
+  return (
+      sync_service &&
+      sync_service->GetActiveDataTypes().Has(syncer::PRIORITY_PREFERENCES) &&
+      // With `kSyncSupportAlwaysSyncingPriorityPreferences` feature enabled,
+      // PRIORITY_PREFERENCES will always be active (decoupled from sync user
+      // toggle). Thus, the preferences user toggle should be checked
+      // separately.
+      sync_service->GetUserSettings()->GetSelectedTypes().Has(
+          syncer::UserSelectableType::kPreferences));
 }
 
 std::string GetGooglePasswordManagerSubPageURLStr() {
@@ -203,16 +213,46 @@ std::string GetGooglePasswordManagerSubPageURLStr() {
 
 // Navigation is handled differently on Android.
 #if !BUILDFLAG(IS_ANDROID)
+void TriggerManagePasswordsPerceptionSurvey(Browser* browser,
+                                            ManagePasswordsReferrer referrer) {
+  Profile* profile = browser->profile();
+  if (!base::FeatureList::IsEnabled(
+          autofill::features::kManagePasswordsPerceptionSurvey) ||
+      !base::FeatureList::IsEnabled(
+          autofill::features::kYourSavedInfoSettingsPage) ||
+      profile->IsOffTheRecord()) {
+    return;
+  }
+  HatsService* hats_service =
+      HatsServiceFactory::GetForProfile(profile, /*create_if_necessary=*/false);
+  if (!hats_service) {
+    return;
+  }
+  const SurveyBitsData product_specific_bits_data = {
+      {"Visit from Your saved info",
+       referrer == ManagePasswordsReferrer::kChromeSettings},
+  };
+  hats_service->LaunchDelayedSurvey(kHatsSurveyTriggerManagePasswordsPerception,
+                                    10000, product_specific_bits_data);
+}
+
 void NavigateToManagePasswordsPage(Browser* browser,
                                    ManagePasswordsReferrer referrer) {
+  if (!browser) {
+    return;
+  }
   base::UmaHistogramEnumeration("PasswordManager.ManagePasswordsReferrer",
                                 referrer);
+  TriggerManagePasswordsPerceptionSurvey(browser, referrer);
   chrome::ShowPasswordManager(browser);
 }
 
 void NavigateToPasswordDetailsPage(Browser* browser,
                                    const std::string& password_domain_name,
                                    ManagePasswordsReferrer referrer) {
+  if (!browser) {
+    return;
+  }
   base::UmaHistogramEnumeration("PasswordManager.ManagePasswordsReferrer",
                                 referrer);
   chrome::ShowPasswordDetailsPage(browser, password_domain_name);
@@ -257,6 +297,6 @@ std::string GetDisplayableAccountName(
     return "";
   }
   return account_info->CanHaveEmailAddressDisplayed()
-             ? account_info.value().email
-             : account_info.value().full_name;
+             ? std::string(account_info->GetEmail())
+             : std::string(account_info->GetFullName().value_or(""));
 }

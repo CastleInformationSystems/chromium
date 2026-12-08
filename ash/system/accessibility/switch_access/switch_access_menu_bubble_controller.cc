@@ -55,7 +55,7 @@ void SwitchAccessMenuBubbleController::ShowMenu(
 
     menu_view_ = new SwitchAccessMenuView();
     menu_view_->SetBorder(views::CreateEmptyBorder(kBubbleMenuPadding));
-    bubble_view_->AddChildView(menu_view_.get());
+    bubble_view_->AddChildViewRaw(menu_view_.get());
 
     widget_ = views::BubbleDialogDelegateView::CreateBubble(bubble_view_);
     TrayBackgroundView::InitializeBubbleAnimations(widget_);
@@ -76,12 +76,12 @@ void SwitchAccessMenuBubbleController::ShowMenu(
 
   // Adjust the bounds to fit entirely within the screen.
   gfx::Rect display_bounds =
-      display::Screen::GetScreen()->GetDisplayMatching(new_bounds).bounds();
+      display::Screen::Get()->GetDisplayMatching(new_bounds).bounds();
   new_bounds.AdjustToFit(display_bounds);
 
   // Update the preferred bounds based on other system windows.
   gfx::Rect resting_bounds = CollisionDetectionUtils::AvoidObstacles(
-      display::Screen::GetScreen()->GetDisplayNearestWindow(
+      display::Screen::Get()->GetDisplayNearestWindow(
           widget_->GetNativeWindow()),
       new_bounds, CollisionDetectionUtils::RelativePriority::kSwitchAccessMenu);
 

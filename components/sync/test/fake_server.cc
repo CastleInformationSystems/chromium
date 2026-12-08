@@ -63,7 +63,8 @@ RemoveFullUpdateTypeProgressMarkerIfExists(
     DataType data_type,
     sync_pb::ClientToServerMessage* message) {
   DCHECK(data_type == syncer::AUTOFILL_WALLET_DATA ||
-         data_type == syncer::AUTOFILL_WALLET_OFFER);
+         data_type == syncer::AUTOFILL_WALLET_OFFER ||
+         data_type == syncer::AUTOFILL_VALUABLE);
   google::protobuf::RepeatedPtrField<sync_pb::DataTypeProgressMarker>*
       progress_markers =
           message->mutable_get_updates()->mutable_from_progress_marker();
@@ -79,6 +80,36 @@ RemoveFullUpdateTypeProgressMarkerIfExists(
   return nullptr;
 }
 
+bool ClearProgressTokenIfExists(DataType data_type,
+                                sync_pb::ClientToServerMessage* message) {
+  google::protobuf::RepeatedPtrField<sync_pb::DataTypeProgressMarker>*
+      progress_markers =
+          message->mutable_get_updates()->mutable_from_progress_marker();
+  for (int index = 0; index < progress_markers->size(); ++index) {
+    if (syncer::GetDataTypeFromSpecificsFieldNumber(
+            progress_markers->Get(index).data_type_id()) == data_type) {
+      progress_markers->at(index).clear_token();
+      return true;
+    }
+  }
+  return false;
+}
+
+DataTypeSet ClearProgressTokensForTypes(
+    DataTypeSet data_types,
+    sync_pb::ClientToServerMessage* message) {
+  syncer::DataTypeSet removed_token_types;
+  if (message->message_contents() ==
+      sync_pb::ClientToServerMessage::GET_UPDATES) {
+    for (const syncer::DataType type : data_types) {
+      if (ClearProgressTokenIfExists(type, message)) {
+        removed_token_types.Put(type);
+      }
+    }
+  }
+  return removed_token_types;
+}
+
 void VerifyNoProgressMarkerExistsInResponseForFullUpdateType(
     sync_pb::GetUpdatesResponse* gu_response) {
   for (const sync_pb::DataTypeProgressMarker& marker :
@@ -88,7 +119,8 @@ void VerifyNoProgressMarkerExistsInResponseForFullUpdateType(
     // Verified there is no progress marker for the full sync type we cared
     // about.
     DCHECK(type != syncer::AUTOFILL_WALLET_DATA &&
-           type != syncer::AUTOFILL_WALLET_OFFER);
+           type != syncer::AUTOFILL_WALLET_OFFER &&
+           type != syncer::AUTOFILL_VALUABLE);
   }
 }
 
@@ -169,6 +201,18 @@ void PopulateFullUpdateTypeResults(
     new_marker->mutable_gc_directive()->set_type(
         sync_pb::GarbageCollectionDirective::VERSION_WATERMARK);
     new_marker->mutable_gc_directive()->set_version_watermark(version - 1);
+  }
+}
+
+void AddClearAllGCDirectives(syncer::DataTypeSet data_types,
+                             sync_pb::GetUpdatesResponse* gu_response) {
+  google::protobuf::RepeatedPtrField<sync_pb::DataTypeProgressMarker>*
+      progress_markers = gu_response->mutable_new_progress_marker();
+  for (sync_pb::DataTypeProgressMarker& progress_marker : *progress_markers) {
+    if (data_types.Has(syncer::GetDataTypeFromSpecificsFieldNumber(
+            progress_marker.data_type_id()))) {
+      progress_marker.mutable_gc_directive()->set_version_watermark(0);
+    }
   }
 }
 
@@ -271,15 +315,27 @@ net::HttpStatusCode FakeServer::HandleParsedCommand(
   // loopback server has a strong expectations about how progress tokens are
   // structured. To not interfere with this, we remove progress markers for
   // full-update types before passing the request to the loopback server.
-  sync_pb::ClientToServerMessage message_without_full_update_type = message;
+  sync_pb::ClientToServerMessage message_for_loopback_server = message;
   std::unique_ptr<sync_pb::DataTypeProgressMarker> wallet_marker =
-      RemoveFullUpdateTypeProgressMarkerIfExists(
-          syncer::AUTOFILL_WALLET_DATA, &message_without_full_update_type);
+      RemoveFullUpdateTypeProgressMarkerIfExists(syncer::AUTOFILL_WALLET_DATA,
+                                                 &message_for_loopback_server);
   std::unique_ptr<sync_pb::DataTypeProgressMarker> offer_marker =
-      RemoveFullUpdateTypeProgressMarkerIfExists(
-          syncer::AUTOFILL_WALLET_OFFER, &message_without_full_update_type);
+      RemoveFullUpdateTypeProgressMarkerIfExists(syncer::AUTOFILL_WALLET_OFFER,
+                                                 &message_for_loopback_server);
+  std::unique_ptr<sync_pb::DataTypeProgressMarker> valuable_marker =
+      RemoveFullUpdateTypeProgressMarkerIfExists(syncer::AUTOFILL_VALUABLE,
+                                                 &message_for_loopback_server);
+
+  // If any of the data type progress markers are (simulated to be) too old,
+  // drop them from the message to the loopback server, so it'll respond with a
+  // full update.
+  syncer::DataTypeSet send_clear_all_directive_types =
+      ClearProgressTokensForTypes(old_progress_marker_types_,
+                                  &message_for_loopback_server);
+  old_progress_marker_types_.RemoveAll(send_clear_all_directive_types);
+
   net::HttpStatusCode http_status_code =
-      SendToLoopbackServer(message_without_full_update_type, response);
+      SendToLoopbackServer(message_for_loopback_server, response);
 
   if (response->has_get_updates() && disallow_sending_encryption_keys_) {
     response->mutable_get_updates()->clear_encryption_keys();
@@ -304,6 +360,17 @@ net::HttpStatusCode FakeServer::HandleParsedCommand(
                                     response->mutable_get_updates());
     }
 
+    if (valuable_marker != nullptr) {
+      PopulateFullUpdateTypeResults(valuable_entities_, *valuable_marker,
+                                    response->mutable_get_updates());
+    }
+
+    if (!send_clear_all_directive_types.empty()) {
+      AddClearAllGCDirectives(send_clear_all_directive_types,
+                              response->mutable_get_updates());
+    }
+
+    // Populate `active_collaboration_ids`.
     for (sync_pb::DataTypeProgressMarker& progress_marker :
          *response->mutable_get_updates()->mutable_new_progress_marker()) {
       DataType type = syncer::GetDataTypeFromSpecificsFieldNumber(
@@ -314,8 +381,9 @@ net::HttpStatusCode FakeServer::HandleParsedCommand(
       sync_pb::GarbageCollectionDirective::CollaborationGarbageCollection*
           collaboration_gc = progress_marker.mutable_gc_directive()
                                  ->mutable_collaboration_gc();
-      for (const std::string& collaboration_id : collaborations_) {
-        collaboration_gc->add_active_collaboration_ids(collaboration_id);
+      for (const syncer::CollaborationId& collaboration_id : collaborations_) {
+        collaboration_gc->add_active_collaboration_ids(
+            collaboration_id.value());
       }
     }
   }
@@ -370,7 +438,7 @@ void FakeServer::FlushToDisk() {
   loopback_server_->FlushToDisk();
 }
 
-base::Value::Dict FakeServer::GetEntitiesAsDictForTesting() {
+base::DictValue FakeServer::GetEntitiesAsDictForTesting() {
   DCHECK(thread_checker_.CalledOnValidThread());
   return loopback_server_->GetEntitiesAsDictForTesting();
 }
@@ -409,14 +477,20 @@ void FakeServer::TriggerKeystoreKeyRotation() {
 void FakeServer::InjectEntity(std::unique_ptr<LoopbackServerEntity> entity) {
   DCHECK(thread_checker_.CalledOnValidThread());
   DCHECK(entity->GetDataType() != syncer::AUTOFILL_WALLET_DATA &&
-         entity->GetDataType() != syncer::AUTOFILL_WALLET_OFFER)
-      << "Wallet/Offer data must be injected via "
-         "SetWalletData()/SetOfferData().";
+         entity->GetDataType() != syncer::AUTOFILL_WALLET_OFFER &&
+         entity->GetDataType() != syncer::AUTOFILL_VALUABLE)
+      << "Wallet/Offer/Valuable data must be injected via "
+         "SetWalletData()/SetOfferData()/SetValuableData().";
 
   const DataType data_type = entity->GetDataType();
 
   OnWillCommit();
-  loopback_server_->SaveEntity(std::move(entity));
+
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    loopback_server_->SaveEntity(std::move(entity));
+    loopback_server_->ScheduleSaveStateToFile();
+  }
 
   // Notify observers so invalidations are mimic-ed.
   OnCommit(/*committed_data_types=*/{data_type});
@@ -426,7 +500,7 @@ base::Time FakeServer::SetWalletData(
     const std::vector<sync_pb::SyncEntity>& wallet_entities) {
   DCHECK(!wallet_entities.empty());
   DataType data_type = GetDataTypeFromSpecifics(wallet_entities[0].specifics());
-  DCHECK(data_type == syncer::AUTOFILL_WALLET_DATA);
+  CHECK_EQ(data_type, syncer::AUTOFILL_WALLET_DATA);
 
   OnWillCommit();
   wallet_entities_ = wallet_entities;
@@ -453,7 +527,7 @@ base::Time FakeServer::SetOfferData(
     const std::vector<sync_pb::SyncEntity>& offer_entities) {
   DCHECK(!offer_entities.empty());
   DataType data_type = GetDataTypeFromSpecifics(offer_entities[0].specifics());
-  DCHECK(data_type == syncer::AUTOFILL_WALLET_OFFER);
+  CHECK_EQ(data_type, syncer::AUTOFILL_WALLET_OFFER);
 
   OnWillCommit();
   offer_entities_ = offer_entities;
@@ -472,6 +546,35 @@ base::Time FakeServer::SetOfferData(
   }
 
   OnCommit(/*committed_data_types=*/{syncer::AUTOFILL_WALLET_OFFER});
+
+  return now;
+}
+
+base::Time FakeServer::SetValuableData(
+    const std::vector<sync_pb::SyncEntity>& valuable_entities) {
+  CHECK(!valuable_entities.empty());
+  DataType data_type =
+      GetDataTypeFromSpecifics(valuable_entities[0].specifics());
+  CHECK_EQ(data_type, syncer::AUTOFILL_VALUABLE);
+
+  OnWillCommit();
+  valuable_entities_ = valuable_entities;
+
+  const base::Time now = base::Time::Now();
+  const int64_t version = (now - base::Time::UnixEpoch()).InMilliseconds();
+
+  for (sync_pb::SyncEntity& entity : valuable_entities_) {
+    CHECK(!entity.has_client_tag_hash())
+        << "The sync server doesn not provide a client tag for valuable "
+           "entries.";
+    CHECK(!entity.id_string().empty()) << "server id required!";
+
+    // The version is overridden during serving of the entities, but is useful
+    // here to influence the entities' hash.
+    entity.set_version(version);
+  }
+
+  OnCommit(/*committed_data_types=*/{syncer::AUTOFILL_VALUABLE});
 
   return now;
 }
@@ -579,12 +682,11 @@ void FakeServer::TriggerActionableProtocolError(
   DCHECK(thread_checker_.CalledOnValidThread());
   DCHECK(!HasTriggeredError());
 
-  sync_pb::ClientToServerResponse_Error* error =
-      new sync_pb::ClientToServerResponse_Error();
+  auto error = std::make_unique<sync_pb::ClientToServerResponse_Error>();
   error->set_error_type(error_type);
   error->set_error_description(description);
   error->set_action(action);
-  triggered_actionable_error_.reset(error);
+  triggered_actionable_error_ = std::move(error);
 }
 
 void FakeServer::ClearActionableProtocolError() {
@@ -603,6 +705,10 @@ bool FakeServer::EnableAlternatingTriggeredErrors() {
   // Reset the counter so that the the first request yields a triggered error.
   request_counter_ = 0;
   return true;
+}
+
+void FakeServer::SetRejectOldProgressMarkerForType(syncer::DataType data_type) {
+  old_progress_marker_types_.Put(data_type);
 }
 
 void FakeServer::DisallowSendingEncryptionKeys() {
@@ -671,12 +777,13 @@ void FakeServer::TriggerMigrationDoneError(syncer::DataTypeSet types) {
   loopback_server_->TriggerMigrationForTesting(types);
 }
 
-void FakeServer::AddCollaboration(const std::string& collaboration_id) {
-  collaborations_.insert(collaboration_id);
+void FakeServer::AddCollaboration(syncer::CollaborationId collaboration_id) {
+  collaborations_.insert(std::move(collaboration_id));
   // TODO(b/325917757): update collaboration data type.
 }
 
-void FakeServer::RemoveCollaboration(const std::string& collaboration_id) {
+void FakeServer::RemoveCollaboration(
+    const syncer::CollaborationId& collaboration_id) {
   collaborations_.erase(collaboration_id);
   // TODO(b/325917757): update collaboration data type.
 }

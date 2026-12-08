@@ -22,7 +22,6 @@
 #include "ash/wallpaper/wallpaper_pref_manager.h"
 #include "ash/webui/personalization_app/personalization_app_url_constants.h"
 #include "ash/webui/personalization_app/proto/backdrop_wallpaper.pb.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
@@ -38,6 +37,7 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chromeos/constants/chromeos_features.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/scoped_web_ui_controller_factory_registration.h"
 #include "ui/gfx/image/image_unittest_util.h"
@@ -58,7 +58,7 @@ void PutWallpaperInfoInPrefs(AccountId account_id,
                              const std::string& pref_name) {
   DCHECK(pref_service);
   ScopedDictPrefUpdate wallpaper_update(pref_service, pref_name);
-  base::Value::Dict wallpaper_info_dict = info.ToDict();
+  base::DictValue wallpaper_info_dict = info.ToDict();
   wallpaper_update->Set(account_id.GetUserEmail(),
                         std::move(wallpaper_info_dict));
 }

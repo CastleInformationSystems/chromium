@@ -5,7 +5,6 @@
 #ifndef CONTENT_BROWSER_PICTURE_IN_PICTURE_VIDEO_PICTURE_IN_PICTURE_WINDOW_CONTROLLER_IMPL_H_
 #define CONTENT_BROWSER_PICTURE_IN_PICTURE_VIDEO_PICTURE_IN_PICTURE_WINDOW_CONTROLLER_IMPL_H_
 
-#include <map>
 #include <set>
 
 #include "components/viz/common/surfaces/parent_local_surface_id_allocator.h"
@@ -45,12 +44,6 @@ class CONTENT_EXPORT VideoPictureInPictureWindowControllerImpl
       public WebContentsUserData<VideoPictureInPictureWindowControllerImpl>,
       public WebContentsObserver {
  public:
-  // Gets a reference to the controller associated with |web_contents| and
-  // creates one if it does not exist. The returned pointer is guaranteed to be
-  // non-null.
-  static VideoPictureInPictureWindowControllerImpl* GetOrCreateForWebContents(
-      WebContents* web_contents);
-
   VideoPictureInPictureWindowControllerImpl(
       const VideoPictureInPictureWindowControllerImpl&) = delete;
   VideoPictureInPictureWindowControllerImpl& operator=(
@@ -92,7 +85,7 @@ class CONTENT_EXPORT VideoPictureInPictureWindowControllerImpl
       int minimum_size_px,
       int desired_size_px,
       MediaSession::GetMediaImageBitmapCallback callback) override;
-  std::optional<gfx::Rect> GetWindowBounds() override;
+  std::optional<gfx::Rect> GetWindowBoundsInScreen() override;
 
   std::optional<url::Origin> GetOrigin() override;
   void SetOrigin(std::optional<url::Origin> origin);
@@ -129,6 +122,11 @@ class CONTENT_EXPORT VideoPictureInPictureWindowControllerImpl
                     const gfx::Size& natural_size);
 
   void SetShowPlayPauseButton(bool show_play_pause_button);
+
+  void SetMediaPosition(const media_session::MediaPosition& media_position);
+
+  // Called to show or hide the playback controls.
+  void SetPlaybackControlsVisibility(bool is_visible);
 
   // Called by PictureInPictureServiceImpl when a session request is received.
   // The call should return the |session_remote| and |window_size| as out
@@ -168,6 +166,8 @@ class CONTENT_EXPORT VideoPictureInPictureWindowControllerImpl
   // Recompute the playback state and update the window accordingly.
   void UpdatePlaybackState();
 
+  void UpdateMediaPosition();
+
   // Signal to the media player that |this| is leaving Picture-in-Picture mode.
   void OnLeavingPictureInPicture(bool should_pause_video);
 
@@ -175,10 +175,16 @@ class CONTENT_EXPORT VideoPictureInPictureWindowControllerImpl
   // the system or by the browser.
   void CloseInternal(bool should_pause_video);
 
-  // Allow play/pause button to be visible if Media Session actions "play" and
+  // Shows or hides the play/pause button.
+  void UpdatePlayPauseButtonVisibility();
+
+  // Play/pause button should be visible if Media Session actions "play" and
   // "pause" are both handled by the website or if
   // always_hide_play_pause_button_ is false.
-  void UpdatePlayPauseButtonVisibility();
+  bool ShouldShowPlayPauseButton();
+
+  // Shows or hides the button for hiding the picture-in-picture window.
+  void UpdateHidePictureInPictureButtonVisibility();
 
   // Returns the web_contents() as a WebContentsImpl*.
   WebContentsImpl* GetWebContentsImpl();
@@ -188,6 +194,9 @@ class CONTENT_EXPORT VideoPictureInPictureWindowControllerImpl
 
   // Returns true if the player is active after this call.
   bool PauseInternal();
+
+  const std::optional<media_session::MediaPosition>& GetEffectiveMediaPosition()
+      const;
 
   std::unique_ptr<VideoOverlayWindow> window_;
 
@@ -225,7 +234,11 @@ class CONTENT_EXPORT VideoPictureInPictureWindowControllerImpl
   std::unique_ptr<PictureInPictureSession> active_session_;
 
   // The media position info as last reported to us by MediaSessionImpl.
-  std::optional<media_session::MediaPosition> media_position_;
+  std::optional<media_session::MediaPosition> media_session_media_position_;
+
+  // The media position info as last reported to us by the
+  // PictureInPictureSession.
+  std::optional<media_session::MediaPosition> pip_session_media_position_;
 
   // The media metadata's source title as last reported to us by
   // MediaSessionImpl.

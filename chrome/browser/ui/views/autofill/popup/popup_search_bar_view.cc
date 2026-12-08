@@ -17,12 +17,14 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/views/border.h"
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/image_button_factory.h"
 #include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/layout/flex_layout.h"
+#include "ui/views/metadata/view_factory.h"
 
 namespace autofill {
 
@@ -44,7 +46,7 @@ PopupSearchBarView::PopupSearchBarView(const std::u16string& placeholder,
       std::make_unique<views::ImageView>(ui::ImageModel::FromVectorIcon(
           vector_icons::kSearchChromeRefreshIcon, ui::kColorIcon,
           layout_provider->GetDistanceMetric(
-              DISTANCE_BUBBLE_HEADER_VECTOR_ICON_SIZE))));
+              views::DISTANCE_BUBBLE_HEADER_VECTOR_ICON_SIZE))));
 
   input_ = AddChildView(
       views::Builder<views::Textfield>()
@@ -108,6 +110,10 @@ bool PopupSearchBarView::HandleKeyEvent(views::Textfield* sender,
 
 void PopupSearchBarView::Focus() {
   input_->RequestFocus();
+}
+
+std::u16string PopupSearchBarView::GetText() const {
+  return input_ ? std::u16string(input_->GetText()) : std::u16string();
 }
 
 void PopupSearchBarView::SetInputTextForTesting(const std::u16string& text) {

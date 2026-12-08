@@ -4,15 +4,17 @@
 
 #include "chrome/browser/extensions/api/language_settings_private/language_settings_private_api.h"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "base/check_deref.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/values.h"
 #include "build/build_config.h"
@@ -22,7 +24,7 @@
 #include "chrome/browser/extensions/extension_service_test_base.h"
 #include "chrome/browser/spellchecker/spellcheck_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_service.h"
-#include "chrome/common/pref_names.h"
+#include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/test/base/test_browser_window.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/crx_file/id_util.h"
@@ -30,12 +32,14 @@
 #include "components/prefs/pref_member.h"
 #include "components/spellcheck/common/spellcheck_features.h"
 #include "components/translate/core/browser/translate_download_manager.h"
+#include "components/translate/core/browser/translate_prefs.h"
 #include "extensions/browser/api_test_utils.h"
 #include "extensions/browser/event_router_factory.h"
 #include "extensions/browser/extension_prefs.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "ui/base/ime/ash/component_extension_ime_manager.h"
 #include "ui/base/ime/ash/extension_ime_util.h"
 #include "ui/base/ime/ash/fake_input_method_delegate.h"
@@ -113,8 +117,6 @@ class LanguageSettingsPrivateApiTest : public ExtensionServiceTestBase {
  protected:
   void RunGetLanguageListTest();
 
-  virtual void InitFeatures() {}
-
 #if BUILDFLAG(IS_WIN)
   virtual void AddSpellcheckLanguagesForTesting(
       const std::vector<std::string>& spellcheck_languages_for_testing) {
@@ -132,8 +134,6 @@ class LanguageSettingsPrivateApiTest : public ExtensionServiceTestBase {
     ExtensionServiceTestBase::InitializeEmptyExtensionService();
     EventRouterFactory::GetInstance()->SetTestingFactory(
         profile(), base::BindRepeating(&BuildEventRouter));
-
-    InitFeatures();
 
     LanguageSettingsPrivateDelegateFactory::GetInstance()->SetTestingFactory(
         profile(), base::BindRepeating(&BuildLanguageSettingsPrivateDelegate));
@@ -179,8 +179,8 @@ TEST_F(LanguageSettingsPrivateApiTest, GetSpellcheckDictionaryStatusesTest) {
                                                        profile());
   ASSERT_TRUE(actual) << function->GetError();
 
-  base::Value::List expected;
-  base::Value::Dict expected_status;
+  base::ListValue expected;
+  base::DictValue expected_status;
   expected_status.Set("languageCode", "fr");
   expected_status.Set("isReady", false);
   expected_status.Set("isDownloading", true);
@@ -292,28 +292,6 @@ TEST_F(LanguageSettingsPrivateApiTest, GetNeverTranslateLanguagesListTest) {
   }
 }
 
-class LanguageSettingsPrivateApiGetLanguageListTest
-    : public LanguageSettingsPrivateApiTest {
- public:
-  LanguageSettingsPrivateApiGetLanguageListTest() = default;
-  ~LanguageSettingsPrivateApiGetLanguageListTest() override = default;
-
- protected:
-  void InitFeatures() override {
-#if BUILDFLAG(IS_WIN)
-    // Disable the delayed init feature since that case is tested in
-    // LanguageSettingsPrivateApiTestDelayInit below.
-    feature_list_.InitAndDisableFeature(
-        spellcheck::kWinDelaySpellcheckServiceInit);
-#endif  // BUILDFLAG(IS_WIN)
-  }
-};
-
-TEST_F(LanguageSettingsPrivateApiGetLanguageListTest, GetLanguageList) {
-  translate::TranslateDownloadManager::GetInstance()->ResetForTesting();
-  RunGetLanguageListTest();
-}
-
 void LanguageSettingsPrivateApiTest::RunGetLanguageListTest() {
   struct LanguageToTest {
     std::string accept_language;
@@ -332,7 +310,7 @@ void LanguageSettingsPrivateApiTest::RunGetLanguageListTest() {
       {"de", "de-DE", false, true},
       {"es-MX", "", true, true},
       {"fa", "", false, true},
-      {"gl", "", true, false},
+      {"gl", "", true, true},
       {"zu", "", false, false},
       // Finnish with Filipino language pack (string in string).
       {"fi", "fil", true, false},
@@ -484,8 +462,9 @@ class TestInputMethodManager : public input_method::MockInputMethodManager {
 
     void GetInputMethodExtensions(
         input_method::InputMethodDescriptors* descriptors) override {
-      for (const auto& descriptor : input_methods_)
+      for (const auto& descriptor : input_methods_) {
         descriptors->push_back(descriptor);
+      }
     }
 
     input_method::InputMethodDescriptors input_methods_;
@@ -531,9 +510,10 @@ TEST_F(LanguageSettingsPrivateApiTest, GetInputMethodListsTest) {
 
   // Initialize relevant prefs.
   StringPrefMember enabled_imes;
-  enabled_imes.Init(prefs::kLanguageEnabledImes, profile()->GetPrefs());
+  enabled_imes.Init(ash::prefs::kLanguageEnabledImes, profile()->GetPrefs());
   StringPrefMember preload_engines;
-  preload_engines.Init(prefs::kLanguagePreloadEngines, profile()->GetPrefs());
+  preload_engines.Init(ash::prefs::kLanguagePreloadEngines,
+                       profile()->GetPrefs());
 
   enabled_imes.SetValue(
       base::JoinString({GetExtensionImeId(), GetArcImeId()}, ","));
@@ -548,23 +528,24 @@ TEST_F(LanguageSettingsPrivateApiTest, GetInputMethodListsTest) {
   ASSERT_TRUE(result_val) << function->GetError();
   ASSERT_TRUE(result_val->is_dict());
 
-  const base::Value::Dict& result = result_val->GetDict();
-  const base::Value::List* input_methods =
+  const base::DictValue& result = result_val->GetDict();
+  const base::ListValue* input_methods =
       result.FindList("thirdPartyExtensionImes");
   ASSERT_NE(input_methods, nullptr);
   EXPECT_EQ(3u, input_methods->size());
 
   for (auto& input_method_val : *input_methods) {
-    const base::Value::Dict& input_method = input_method_val.GetDict();
-    const base::Value::List* ime_tags_ptr = input_method.FindList("tags");
+    const base::DictValue& input_method = input_method_val.GetDict();
+    const base::ListValue* ime_tags_ptr = input_method.FindList("tags");
     ASSERT_NE(nullptr, ime_tags_ptr);
 
     // Check tags contain input method's display name
     const base::Value* ime_name_ptr = input_method.Find("displayName");
-    EXPECT_TRUE(base::Contains(*ime_tags_ptr, CHECK_DEREF(ime_name_ptr)));
+    EXPECT_TRUE(
+        std::ranges::contains(*ime_tags_ptr, CHECK_DEREF(ime_name_ptr)));
 
     // Check tags contain input method's language codes' display names
-    const base::Value::List* ime_language_codes_ptr =
+    const base::ListValue* ime_language_codes_ptr =
         input_method.FindList("languageCodes");
     ASSERT_NE(nullptr, ime_language_codes_ptr);
     for (auto& language_code : *ime_language_codes_ptr) {
@@ -572,7 +553,7 @@ TEST_F(LanguageSettingsPrivateApiTest, GetInputMethodListsTest) {
           language_code.GetString(), "en", true);
       if (!language_display_name.empty()) {
         EXPECT_TRUE(
-            base::Contains(*ime_tags_ptr, base::Value(language_display_name)));
+            ime_tags_ptr->contains(base::UTF16ToUTF8(language_display_name)));
       }
     }
   }
@@ -587,11 +568,12 @@ TEST_F(LanguageSettingsPrivateApiTest, AddInputMethodTest) {
   profile()->GetPrefs()->SetString(language::prefs::kPreferredLanguages,
                                    "en-US");
   StringPrefMember enabled_imes;
-  enabled_imes.Init(prefs::kLanguageEnabledImes, profile()->GetPrefs());
+  enabled_imes.Init(ash::prefs::kLanguageEnabledImes, profile()->GetPrefs());
   StringPrefMember preload_engines;
-  preload_engines.Init(prefs::kLanguagePreloadEngines, profile()->GetPrefs());
+  preload_engines.Init(ash::prefs::kLanguagePreloadEngines,
+                       profile()->GetPrefs());
   BooleanPrefMember language_menu_enabled;
-  language_menu_enabled.Init(prefs::kLanguageImeMenuActivated,
+  language_menu_enabled.Init(ash::prefs::kLanguageImeMenuActivated,
                              profile()->GetPrefs());
   enabled_imes.SetValue(std::string());
   preload_engines.SetValue(std::string());
@@ -670,9 +652,10 @@ TEST_F(LanguageSettingsPrivateApiTest, RemoveInputMethodTest) {
 
   // Initialize relevant prefs.
   StringPrefMember enabled_imes;
-  enabled_imes.Init(prefs::kLanguageEnabledImes, profile()->GetPrefs());
+  enabled_imes.Init(ash::prefs::kLanguageEnabledImes, profile()->GetPrefs());
   StringPrefMember preload_engines;
-  preload_engines.Init(prefs::kLanguagePreloadEngines, profile()->GetPrefs());
+  preload_engines.Init(ash::prefs::kLanguagePreloadEngines,
+                       profile()->GetPrefs());
 
   enabled_imes.SetValue(
       base::JoinString({GetExtensionImeId(), GetArcImeId()}, ","));
@@ -723,13 +706,6 @@ class LanguageSettingsPrivateApiTestDelayInit
   LanguageSettingsPrivateApiTestDelayInit() = default;
 
  protected:
-  void InitFeatures() override {
-    // Force Windows hybrid spellcheck and delayed initialization of the
-    // spellcheck service to be enabled.
-    feature_list_.InitAndEnableFeature(
-        spellcheck::kWinDelaySpellcheckServiceInit);
-  }
-
   void AddSpellcheckLanguagesForTesting(
       const std::vector<std::string>& spellcheck_languages_for_testing)
       override {

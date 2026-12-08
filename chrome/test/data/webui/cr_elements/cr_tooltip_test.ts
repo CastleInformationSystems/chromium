@@ -103,6 +103,36 @@ suite('cr-tooltip', function() {
     assertTrue(tooltip.$.tooltip.hidden);
   });
 
+  test('can hover over tooltip', async () => {
+    const text = parent.shadowRoot.querySelector<HTMLElement>('#tooltip-text');
+    assertTrue(!!text);
+    text.textContent = 'test';
+    tooltip.show();
+    await eventToPromise('animationend', tooltip.$.tooltip);
+    assertFalse(tooltip.$.tooltip.hidden);
+
+    // Pointer leaves the target, but not enough time has passed to hide the
+    // tooltip.
+    const hideDelayMs = 100;
+    tooltip.hideDelay = hideDelayMs;
+    parent.dispatchEvent(
+        new CustomEvent('pointerleave', {bubbles: true, composed: true}));
+    await new Promise(resolve => setTimeout(resolve, hideDelayMs / 2));
+    assertFalse(tooltip.$.tooltip.hidden);
+
+    // Pointer enters the tooltip, which cancels the hide.
+    tooltip.dispatchEvent(
+        new CustomEvent('pointerenter', {bubbles: true, composed: true}));
+    await new Promise(resolve => setTimeout(resolve, hideDelayMs));
+    assertFalse(tooltip.$.tooltip.hidden);
+
+    // Pointer leaves tooltip, which should eventually hide the tooltip.
+    tooltip.dispatchEvent(
+        new CustomEvent('pointerleave', {bubbles: true, composed: true}));
+    await eventToPromise('animationend', tooltip.$.tooltip);
+    assertTrue(tooltip.$.tooltip.hidden);
+  });
+
   test('positioning', async () => {
     const text = parent.shadowRoot.querySelector<HTMLElement>('#tooltip-text');
     assertTrue(!!text);
@@ -125,11 +155,13 @@ suite('cr-tooltip', function() {
     let expectedTop = targetTop + targetRect.height + 14;  // default offset 14
 
     assertEquals(
-        expectedLeft,
-        (tooltip.computedStyleMap().get('left') as CSSUnitValue).value);
+        Math.round(expectedLeft),
+        Math.round(
+            (tooltip.computedStyleMap().get('left') as CSSUnitValue).value));
     assertEquals(
-        expectedTop,
-        (tooltip.computedStyleMap().get('top') as CSSUnitValue).value);
+        Math.round(expectedTop),
+        Math.round(
+            (tooltip.computedStyleMap().get('top') as CSSUnitValue).value));
 
     // Check that setting a new offset and updating position works as expected.
     tooltip.offset = 6;
@@ -137,11 +169,13 @@ suite('cr-tooltip', function() {
     await microtasksFinished();
     expectedTop = expectedTop - 8;  // 14 - 6
     assertEquals(
-        expectedLeft,
-        (tooltip.computedStyleMap().get('left') as CSSUnitValue).value);
+        Math.round(expectedLeft),
+        Math.round(
+            (tooltip.computedStyleMap().get('left') as CSSUnitValue).value));
     assertEquals(
-        expectedTop,
-        (tooltip.computedStyleMap().get('top') as CSSUnitValue).value);
+        Math.round(expectedTop),
+        Math.round(
+            (tooltip.computedStyleMap().get('top') as CSSUnitValue).value));
 
     // Check that a different tooltip position works as expected.
     tooltip.position = TooltipPosition.LEFT;
@@ -150,11 +184,13 @@ suite('cr-tooltip', function() {
     expectedLeft = targetLeft - tooltipRect.width - 6;  // Offset 6
     expectedTop = targetTop + verticalCenterOffset;
     assertEquals(
-        expectedLeft,
-        (tooltip.computedStyleMap().get('left') as CSSUnitValue).value);
+        Math.round(expectedLeft),
+        Math.round(
+            (tooltip.computedStyleMap().get('left') as CSSUnitValue).value));
     assertEquals(
-        expectedTop,
-        (tooltip.computedStyleMap().get('top') as CSSUnitValue).value);
+        Math.round(expectedTop),
+        Math.round(
+            (tooltip.computedStyleMap().get('top') as CSSUnitValue).value));
   });
 });
 
@@ -208,10 +244,12 @@ suite('cr-tooltip in dialog', function() {
     const expectedLeft = targetLeft + horizontalCenterOffset;
     const expectedTop = targetTop + targetRect.height + 14;  // default offset
     assertEquals(
-        expectedLeft,
-        (tooltip.computedStyleMap().get('left') as CSSUnitValue).value);
+        Math.round(expectedLeft),
+        Math.round(
+            (tooltip.computedStyleMap().get('left') as CSSUnitValue).value));
     assertEquals(
-        expectedTop,
-        (tooltip.computedStyleMap().get('top') as CSSUnitValue).value);
+        Math.round(expectedTop),
+        Math.round(
+            (tooltip.computedStyleMap().get('top') as CSSUnitValue).value));
   });
 });

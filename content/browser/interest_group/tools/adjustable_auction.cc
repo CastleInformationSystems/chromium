@@ -13,6 +13,7 @@
 #include "base/functional/bind.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/stringprintf.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/gtest_util.h"
@@ -25,7 +26,9 @@
 #include "content/browser/interest_group/ad_auction_service_impl.h"
 #include "content/browser/interest_group/interest_group_manager_impl.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/common/content_client.h"
+#include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/content_browser_test.h"
@@ -40,7 +43,12 @@
 #include "net/dns/mock_host_resolver.h"
 #include "services/network/public/cpp/features.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/interest_group/test_interest_group_builder.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "base/win/win_util.h"
+#endif  // BUILDFLAG(IS_WIN)
 
 namespace content {
 
@@ -181,7 +189,7 @@ function generateBid(
 
   bool RequestHandler(URLLoaderInterceptor::RequestParams* params) {
     base::AutoLock auto_lock(response_map_lock_);
-    const auto it = response_map_.find(params->url_request.url.path());
+    const auto it = response_map_.find(params->url_request.url.GetPath());
     if (it == response_map_.end()) {
       return false;
     }
@@ -254,8 +262,7 @@ class AdjustableAuction : public ContentBrowserTest {
          blink::features::kAllowURNsInIframes,
          blink::features::kFledgeDirectFromSellerSignalsHeaderAdSlot},
         /*disabled_features=*/
-        {blink::features::kFledgeEnforceKAnonymity,
-         features::kCookieDeprecationFacilitatedTesting});
+        {blink::features::kFledgeEnforceKAnonymity});
   }
 
   ~AdjustableAuction() override { content_browser_client_.reset(); }
@@ -375,7 +382,7 @@ IN_PROC_BROWSER_TEST_F(AdjustableAuction, RunAdjustableAuction) {
   // Join interest groups before running any auctions.
   // Keep the buyers in a Value so that we can put this directly into the
   // auction config.
-  base::Value::List buyers_for_auction;
+  base::ListValue buyers_for_auction;
   for (size_t owner_i = 0; owner_i < kOwners; ++owner_i) {
     std::string owner_str =
         base::StrCat({"origin", base::NumberToString(owner_i), ".b.test"});
@@ -472,7 +479,7 @@ IN_PROC_BROWSER_TEST_F(AdjustableAuction, RunAdjustableAuction) {
   histogram_tester.ExpectBucketCount(
       "Ads.InterestGroup.Auction.NumInterestGroups",
       kInterestGroupsPerOwner * kOwners * kSellers, kAuctions);
-  histogram_tester.ExpectTotalCount("Ads.InterestGroup.Auction.Result",
+  histogram_tester.ExpectTotalCount("Ads.InterestGroup.Auction.Result2",
                                     kAuctions);
   histogram_tester.ExpectTotalCount(
       "Ads.InterestGroup.Auction.AuctionWithWinnerTime", kAuctions);

@@ -21,6 +21,10 @@ bool IsSearchResultsPage(
 bool IsOtherWebPage(
     ::metrics::OmniboxEventProto::PageClassification classification);
 
+// Return true, if supplied page classification is an omnibox on the NTP.
+bool IsNtpOmnibox(
+    ::metrics::OmniboxEventProto::PageClassification classification);
+
 // Return true, if supplied page classification is a Lens contextual searchbox.
 bool IsLensContextualSearchbox(
     ::metrics::OmniboxEventProto::PageClassification classification);
@@ -47,6 +51,23 @@ bool IsWebUISearchbox(
 // Checks (and asserts in development builds) if Page Classification is
 // obsolete and should not be used.
 void CheckObsoletePageClass(
+    ::metrics::OmniboxEventProto::PageClassification classification);
+
+// Return true, if supplied page classification supports most visited sites
+// provider.
+bool SupportsMostVisitedSites(
+    ::metrics::OmniboxEventProto::PageClassification classification);
+
+// Return true, if supplied page classification is an omnibox composebox.
+bool IsOmniboxComposebox(
+    ::metrics::OmniboxEventProto::PageClassification classification);
+
+// Return true, if page classification is a composebox.
+bool IsComposebox(
+    ::metrics::OmniboxEventProto::PageClassification classification);
+
+// Return true, if page classification is the NTP realbox.
+bool IsNTPRealbox(
     ::metrics::OmniboxEventProto::PageClassification classification);
 
 }  // namespace omnibox

@@ -24,13 +24,12 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.drawable.Icon;
 import android.net.Uri;
-import android.os.Bundle;
+import android.os.Build;
 import android.os.Parcelable;
+import android.service.chooser.ChooserAction;
 import android.text.TextUtils;
 
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.StringRes;
 import androidx.lifecycle.Lifecycle.State;
@@ -49,35 +48,25 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
-import org.robolectric.annotation.RealObject;
-import org.robolectric.shadows.ShadowLooper;
 
-import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
-import org.chromium.base.task.TaskTraits;
-import org.chromium.base.task.test.ShadowPostTask;
-import org.chromium.base.task.test.ShadowPostTask.TestImpl;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.PayloadCallbackHelper;
-import org.chromium.build.BuildConfig;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.share.ChromeShareExtras;
 import org.chromium.chrome.browser.share.ChromeShareExtras.DetailedContentType;
-import org.chromium.chrome.browser.share.ShareHelper;
 import org.chromium.chrome.browser.share.ShareMetricsUtils.ShareCustomAction;
-import org.chromium.chrome.browser.share.android_share_sheet.AndroidShareSheetControllerUnitTest.ShadowShareImageFileUtils;
 import org.chromium.chrome.browser.share.link_to_text.LinkToTextCoordinator;
 import org.chromium.chrome.browser.share.long_screenshots.LongScreenshotsCoordinator;
 import org.chromium.chrome.browser.share.qrcode.QrCodeDialog;
 import org.chromium.chrome.browser.share.send_tab_to_self.SendTabToSelfAndroidBridgeJni;
-import org.chromium.chrome.browser.share.share_sheet.ChromeOptionShareCallback;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
@@ -92,22 +81,19 @@ import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefsJni;
-import org.chromium.ui.InsetObserver;
 import org.chromium.ui.base.ActivityWindowAndroid;
 import org.chromium.ui.base.Clipboard;
 import org.chromium.ui.base.IntentRequestTracker;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.insets.InsetObserver;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
 /** Test for {@link AndroidShareSheetController} and {@link AndroidCustomActionProvider}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(shadows = {ShadowShareImageFileUtils.class, ShadowPostTask.class})
+@Config(sdk = 34)
 public class AndroidShareSheetControllerUnitTest {
-    private static final String KEY_CHOOSER_ACTION_ICON = "icon";
-    private static final String KEY_CHOOSER_ACTION_NAME = "name";
-    private static final String KEY_CHOOSER_ACTION_ACTION = "action";
     private static final String SELECTOR_FOR_LINK_TO_TEXT = "selector";
 
     private static final Uri TEST_WEB_FAVICON_PREVIEW_URI =
@@ -158,24 +144,21 @@ public class AndroidShareSheetControllerUnitTest {
         FaviconHelperJni.setInstanceForTesting(mMockFaviconHelperJni);
         doReturn(1L).when(mMockFaviconHelperJni).init();
         mTestWebFavicon = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
-        ShadowShareImageFileUtils.sExpectedWebBitmap = mTestWebFavicon;
+        ShareImageFileUtils.setGenerateTemporaryUriFromBitmapHookForTesting(
+                bitmap ->
+                        mTestWebFavicon.equals(bitmap)
+                                ? TEST_WEB_FAVICON_PREVIEW_URI
+                                : TEST_FALLBACK_FAVICON_PREVIEW_URI);
         setFaviconToFetchForTest(mTestWebFavicon);
         // Set up mMockDomDistillerUrlUtilsJni. Needed for link-to-text sharing.
         DomDistillerUrlUtilsJni.setInstanceForTesting(mMockDomDistillerUrlUtilsJni);
         doAnswer(invocation -> new GURL(invocation.getArgument(0)))
                 .when(mMockDomDistillerUrlUtilsJni)
                 .getOriginalUrlFromDistillerUrl(anyString());
-        // Setup shadow post task for clipboard actions.
-        ShadowPostTask.setTestImpl(
-                new TestImpl() {
-                    @Override
-                    public void postDelayedTask(
-                            @TaskTraits int taskTraits, Runnable task, long delay) {
-                        task.run();
-                    }
-                });
 
         doReturn(true).when(mTabGroupSharingController).isAvailableForTab(any());
+
+        LinkToTextCoordinator.setForceSelectorForTesting(SELECTOR_FOR_LINK_TO_TEXT);
 
         mActivityScenario.getScenario().onActivity((activity) -> mActivity = activity);
         mActivityScenario.getScenario().moveToState(State.RESUMED);
@@ -189,13 +172,14 @@ public class AndroidShareSheetControllerUnitTest {
         mPrintCallback = new PayloadCallbackHelper<>();
         // Set up mock tab
         doReturn(mWindow).when(mTab).getWindowAndroid();
+        doReturn(ContextUtils.getApplicationContext()).when(mTab).getContext();
 
         mController =
                 new AndroidShareSheetController(
                         mBottomSheetController,
                         () -> mTab,
                         () -> mTabModelSelector,
-                        () -> mProfile,
+                        mProfile,
                         mPrintCallback::notifyCalled,
                         mTabGroupSharingController,
                         null);
@@ -203,17 +187,12 @@ public class AndroidShareSheetControllerUnitTest {
 
     @After
     public void tearDown() {
-        ShadowLinkToTextCoordinator.setForceToFail(null);
-        ShadowQrCodeDialog.sLastUrl = null;
         mWindow.destroy();
     }
 
     /** Test whether custom actions are attached to the intent. */
     @Test
     @RequiresApi(api = 34)
-    @Config(
-            sdk = 34,
-            shadows = {ShadowChooserActionHelper.class})
     public void shareWithCustomAction() {
         ShareParams params =
                 new ShareParams.Builder(mWindow, "", JUnitTestGURLs.EXAMPLE_URL.getSpec())
@@ -229,7 +208,7 @@ public class AndroidShareSheetControllerUnitTest {
                 "Custom action is empty.",
                 intent.getParcelableArrayExtra(Intent.EXTRA_CHOOSER_CUSTOM_ACTIONS));
 
-        if (BuildConfig.IS_DESKTOP_ANDROID) {
+        if (DeviceInfo.isDesktop()) {
             assertCustomActions(
                     intent,
                     R.string.sharing_long_screenshot,
@@ -248,7 +227,6 @@ public class AndroidShareSheetControllerUnitTest {
 
     @Test
     @RequiresApi(api = 34)
-    @Config(sdk = 34)
     public void shareWithoutCustomAction() {
         ShareParams params =
                 new ShareParams.Builder(mWindow, "", "")
@@ -264,14 +242,11 @@ public class AndroidShareSheetControllerUnitTest {
     }
 
     @Test
-    @Config(
-            sdk = 34,
-            shadows = {ShadowChooserActionHelper.class})
     public void choosePrintAction() throws CanceledException {
         Assume.assumeFalse(
                 "Test ignored in the desktop mode because the Print action is not showed in the"
-                    + " Share UI.",
-                BuildConfig.IS_DESKTOP_ANDROID);
+                        + " Share UI.",
+                DeviceInfo.isDesktop());
 
         CallbackHelper callbackHelper = new CallbackHelper();
         TargetChosenCallback callback =
@@ -299,7 +274,7 @@ public class AndroidShareSheetControllerUnitTest {
                 mBottomSheetController,
                 () -> mTab,
                 () -> mTabModelSelector,
-                () -> mProfile,
+                mProfile,
                 mPrintCallback::notifyCalled,
                 mTabGroupSharingController,
                 mDeviceLockActivityLauncher);
@@ -362,9 +337,6 @@ public class AndroidShareSheetControllerUnitTest {
     }
 
     @Test
-    @Config(
-            sdk = 34,
-            shadows = {ShadowChooserActionHelper.class})
     public void shareImageWithCustomActions() {
         Uri testImageUri = Uri.parse("content://test.image.uri");
         ShareParams params =
@@ -390,9 +362,6 @@ public class AndroidShareSheetControllerUnitTest {
     }
 
     @Test
-    @Config(
-            sdk = 34,
-            shadows = {ShadowChooserActionHelper.class})
     public void shareImageLinkThenCopyImageAndLink() throws CanceledException {
         Uri testImageUri = Uri.parse("content://test.image.uri");
         ShareParams params =
@@ -443,7 +412,11 @@ public class AndroidShareSheetControllerUnitTest {
                 HistogramWatcher.newSingleRecordWatcher("Sharing.PreparePreviewFaviconDuration");
 
         Bitmap testBitmap = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888);
-        ShadowShareImageFileUtils.sExpectedWebBitmap = testBitmap;
+        ShareImageFileUtils.setGenerateTemporaryUriFromBitmapHookForTesting(
+                bitmap ->
+                        testBitmap.equals(bitmap)
+                                ? TEST_WEB_FAVICON_PREVIEW_URI
+                                : TEST_FALLBACK_FAVICON_PREVIEW_URI);
 
         ShareParams params =
                 new ShareParams.Builder(mWindow, "title", JUnitTestGURLs.EXAMPLE_URL.getSpec())
@@ -460,15 +433,12 @@ public class AndroidShareSheetControllerUnitTest {
                 TEST_WEB_FAVICON_PREVIEW_URI,
                 intent.getClipData().getItemAt(0).getUri());
         watcher.assertExpected();
-
-        ShadowShareImageFileUtils.sExpectedWebBitmap = null;
     }
 
     @Test
     public void shareUrlWithPreviewImageUri() {
         Bitmap testBitmap = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888);
         // This testBitmap is unused since preview URI was set.
-        ShadowShareImageFileUtils.sExpectedWebBitmap = null;
         Uri testUri = Uri.parse("content://test.web.favicon.preview.shareUrlWithPreviewImageUri");
 
         ShareParams params =
@@ -546,9 +516,6 @@ public class AndroidShareSheetControllerUnitTest {
     }
 
     @Test
-    @Config(
-            sdk = 34,
-            shadows = {ShadowLinkToTextCoordinator.class, ShadowChooserActionHelper.class})
     public void shareLinkToHighlightText() throws CanceledException {
         ShareParams params =
                 new ShareParams.Builder(mWindow, "", JUnitTestGURLs.EXAMPLE_URL.getSpec())
@@ -566,7 +533,7 @@ public class AndroidShareSheetControllerUnitTest {
                 mBottomSheetController,
                 () -> mTab,
                 () -> mTabModelSelector,
-                () -> mProfile,
+                mProfile,
                 mPrintCallback::notifyCalled,
                 mTabGroupSharingController,
                 mDeviceLockActivityLauncher);
@@ -599,11 +566,8 @@ public class AndroidShareSheetControllerUnitTest {
 
     @Test
     @RequiresApi(34)
-    @Config(
-            sdk = 34,
-            shadows = {ShadowLinkToTextCoordinator.class, ShadowChooserActionHelper.class})
     public void shareLinkToHighlightTextFailed() {
-        ShadowLinkToTextCoordinator.setForceToFail(true);
+        LinkToTextCoordinator.setForceSelectorForTesting("");
 
         ShareParams params =
                 new ShareParams.Builder(mWindow, "", JUnitTestGURLs.EXAMPLE_URL.getSpec())
@@ -621,7 +585,7 @@ public class AndroidShareSheetControllerUnitTest {
                 mBottomSheetController,
                 () -> mTab,
                 () -> mTabModelSelector,
-                () -> mProfile,
+                mProfile,
                 mPrintCallback::notifyCalled,
                 mTabGroupSharingController,
                 mDeviceLockActivityLauncher);
@@ -640,10 +604,8 @@ public class AndroidShareSheetControllerUnitTest {
     }
 
     @Test
-    @Config(
-            sdk = 34,
-            shadows = {ShadowChooserActionHelper.class, ShadowQrCodeDialog.class})
     public void shareQrCodeForImage() throws CanceledException {
+        QrCodeDialog.setInstanceForTesting(Mockito.mock(QrCodeDialog.class));
         Uri testImageUri = Uri.parse("content://test.image.uri");
         ShareParams params =
                 new ShareParams.Builder(mWindow, "", "")
@@ -671,13 +633,10 @@ public class AndroidShareSheetControllerUnitTest {
         Assert.assertEquals(
                 "Image source URL should be used for QR Code.",
                 JUnitTestGURLs.GOOGLE_URL_DOGS.getSpec(),
-                ShadowQrCodeDialog.sLastUrl);
+                QrCodeDialog.getLastUrlForTesting());
     }
 
     @Test
-    @Config(
-            sdk = 34,
-            shadows = {ShadowChooserActionHelper.class})
     public void webShareImageLink() throws CanceledException {
         Uri testImageUri = Uri.parse("content://test.image.uri/image.png");
         ShareParams params =
@@ -702,8 +661,8 @@ public class AndroidShareSheetControllerUnitTest {
 
         Intent shareIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT);
         Assert.assertEquals(
-                "Sharing text should be the URL.",
-                JUnitTestGURLs.EXAMPLE_URL.getSpec(),
+                "Sharing text should be the URL and Text.",
+                "text" + " " + JUnitTestGURLs.EXAMPLE_URL.getSpec(),
                 shareIntent.getStringExtra(Intent.EXTRA_TEXT));
 
         // Attempt to do the copy image action.
@@ -713,14 +672,11 @@ public class AndroidShareSheetControllerUnitTest {
     }
 
     @Test
-    @Config(
-            sdk = 34,
-            shadows = {ShadowChooserActionHelper.class})
     public void webShareImageOnly() {
         Uri testImageUri = Uri.parse("content://test.image.uri");
         ShareParams params =
                 new ShareParams.Builder(mWindow, "title", "")
-                        .setText("text")
+                        .setText("")
                         .setBypassFixingDomDistillerUrl(true)
                         .setSingleImageUri(testImageUri)
                         .setFileContentType("image/png")
@@ -734,17 +690,15 @@ public class AndroidShareSheetControllerUnitTest {
         assertCustomActions(intent, R.string.sharing_copy_image, R.string.sharing_send_tab_to_self);
 
         Intent shareIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-        Assert.assertNull(
-                "Sharing text should be empty.", shareIntent.getStringExtra(Intent.EXTRA_TEXT));
+        Assert.assertTrue(
+                "Sharing text should be empty.",
+                TextUtils.isEmpty(shareIntent.getStringExtra(Intent.EXTRA_TEXT)));
     }
 
     @Test
-    @Config(
-            sdk = 34,
-            shadows = {ShadowChooserActionHelper.class, ShadowLongScreenshotsCoordinator.class})
     public void chooseLongScreenShot() throws CanceledException {
-        ShadowLongScreenshotsCoordinator.sMockInstance =
-                Mockito.mock(LongScreenshotsCoordinator.class);
+        LongScreenshotsCoordinator mockCoordinator = Mockito.mock(LongScreenshotsCoordinator.class);
+        LongScreenshotsCoordinator.setInstanceForTesting(mockCoordinator);
 
         ShareParams params =
                 new ShareParams.Builder(mWindow, "", JUnitTestGURLs.EXAMPLE_URL.getSpec())
@@ -756,7 +710,7 @@ public class AndroidShareSheetControllerUnitTest {
         mController.showShareSheet(params, chromeShareExtras, 1L);
 
         Intent intent = Shadows.shadowOf((Activity) mActivity).peekNextStartedActivity();
-        if (BuildConfig.IS_DESKTOP_ANDROID) {
+        if (DeviceInfo.isDesktop()) {
             assertCustomActions(
                     intent,
                     R.string.sharing_long_screenshot,
@@ -775,15 +729,10 @@ public class AndroidShareSheetControllerUnitTest {
                 intent, R.string.sharing_long_screenshot, ShareCustomAction.LONG_SCREENSHOT);
 
         verify(mTracker).notifyEvent(EventConstants.SHARE_SCREENSHOT_SELECTED);
-        verify(ShadowLongScreenshotsCoordinator.sMockInstance).captureScreenshot();
-
-        ShadowLongScreenshotsCoordinator.sMockInstance = null;
+        verify(mockCoordinator).captureScreenshot();
     }
 
     @Test
-    @Config(
-            sdk = 34,
-            shadows = {ShadowChooserActionHelper.class})
     public void shareScreenshot() {
         Uri testImageUri = Uri.parse("content://test.screenshot.uri");
         // Build the same params and share extras as sharing a long screenshot
@@ -815,6 +764,7 @@ public class AndroidShareSheetControllerUnitTest {
                 .getLocalFaviconImageForURL(anyLong(), eq(mProfile), any(), anyInt(), any());
     }
 
+    @RequiresApi(api = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private void assertCustomActions(Intent chooserIntent, Integer... expectedStringRes) {
         Parcelable[] actions =
                 chooserIntent.getParcelableArrayExtra(Intent.EXTRA_CHOOSER_CUSTOM_ACTIONS);
@@ -826,8 +776,7 @@ public class AndroidShareSheetControllerUnitTest {
 
         StringBuilder actualStringBuilder = new StringBuilder();
         for (Parcelable action : actions) {
-            String name = ((Bundle) action).getString(KEY_CHOOSER_ACTION_NAME);
-            actualStringBuilder.append(",").append(name);
+            actualStringBuilder.append(",").append(((ChooserAction) action).getLabel());
         }
 
         StringBuilder expectedStringBuilder = new StringBuilder();
@@ -842,6 +791,7 @@ public class AndroidShareSheetControllerUnitTest {
                 "Actions and/or the order does not match.", expectedString, actualString);
     }
 
+    @RequiresApi(api = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private void chooseCustomAction(
             Intent chooserIntent, @StringRes int iconLabel, @ShareCustomAction int shareAction)
             throws CanceledException {
@@ -850,13 +800,13 @@ public class AndroidShareSheetControllerUnitTest {
         Assert.assertTrue("More than one action is provided.", actions.length > 0);
 
         // Find the print callback, since we mocked that out during this test.
-        Bundle expectAction = null;
+        ChooserAction expectAction = null;
         for (Parcelable parcelable : actions) {
-            Bundle bundle = (Bundle) parcelable;
+            ChooserAction chooserAction = (ChooserAction) parcelable;
             if (TextUtils.equals(
                     ContextUtils.getApplicationContext().getString(iconLabel),
-                    bundle.getString(KEY_CHOOSER_ACTION_NAME))) {
-                expectAction = bundle;
+                    chooserAction.getLabel())) {
+                expectAction = chooserAction;
                 break;
             }
         }
@@ -868,97 +818,10 @@ public class AndroidShareSheetControllerUnitTest {
                         .expectIntRecord("Sharing.SharingHubAndroid.CustomAction", shareAction)
                         .expectAnyRecord("Sharing.SharingHubAndroid.TimeToCustomAction")
                         .build();
-        PendingIntent action = expectAction.getParcelable(KEY_CHOOSER_ACTION_ACTION);
+        PendingIntent action = expectAction.getAction();
         action.send();
-        ShadowLooper.idleMainLooper();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         histogramWatcher.assertExpected();
-    }
-
-    /** Test implementation to build a ChooserAction. */
-    @Implements(ShareHelper.ChooserActionHelper.class)
-    static class ShadowChooserActionHelper {
-        @Implementation
-        protected static boolean isSupported() {
-            return true;
-        }
-
-        @Implementation
-        protected static Parcelable newChooserAction(Icon icon, String name, PendingIntent action) {
-            Bundle bundle = new Bundle();
-            bundle.putParcelable(KEY_CHOOSER_ACTION_ICON, icon);
-            bundle.putString(KEY_CHOOSER_ACTION_NAME, name);
-            bundle.putParcelable(KEY_CHOOSER_ACTION_ACTION, action);
-            return bundle;
-        }
-    }
-
-    // Shadow class to bypass actually saving the image as URL for this test.
-    @Implements(ShareImageFileUtils.class)
-    static class ShadowShareImageFileUtils {
-        static @Nullable Bitmap sExpectedWebBitmap;
-
-        @Implementation
-        public static void generateTemporaryUriFromBitmap(
-                String fileName, Bitmap bitmap, Callback<Uri> callback) {
-            if (bitmap != null && bitmap.equals(sExpectedWebBitmap)) {
-                callback.onResult(TEST_WEB_FAVICON_PREVIEW_URI);
-            } else {
-                callback.onResult(TEST_FALLBACK_FAVICON_PREVIEW_URI);
-            }
-        }
-    }
-
-    /**
-     * Shadow implementation of the real LinkToTextCoordinator but bypassing the selector process.
-     */
-    @Implements(LinkToTextCoordinator.class)
-    public static class ShadowLinkToTextCoordinator {
-        @RealObject private LinkToTextCoordinator mRealObj;
-
-        public ShadowLinkToTextCoordinator() {}
-
-        static Boolean sForceToFail;
-
-        static void setForceToFail(Boolean forceToFail) {
-            sForceToFail = forceToFail;
-        }
-
-        @Implementation
-        protected void shareLinkToText() {
-            boolean fail = sForceToFail != null && sForceToFail;
-            mRealObj.onSelectorReady(fail ? "" : SELECTOR_FOR_LINK_TO_TEXT);
-        }
-
-        @Implementation
-        protected String getTitle() {
-            return "Include link: <link>";
-        }
-    }
-
-    @Implements(QrCodeDialog.class)
-    static class ShadowQrCodeDialog {
-        static @Nullable String sLastUrl;
-
-        @Implementation
-        protected static QrCodeDialog newInstance(String url, WindowAndroid windowAndroid) {
-            sLastUrl = url;
-            return Mockito.mock(QrCodeDialog.class);
-        }
-    }
-
-    @Implements(LongScreenshotsCoordinator.class)
-    static class ShadowLongScreenshotsCoordinator {
-        static LongScreenshotsCoordinator sMockInstance;
-
-        @Implementation
-        public static LongScreenshotsCoordinator create(
-                Activity activity,
-                Tab tab,
-                String shareUrl,
-                ChromeOptionShareCallback chromeOptionShareCallback,
-                BottomSheetController sheetController) {
-            return sMockInstance;
-        }
     }
 }

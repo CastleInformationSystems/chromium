@@ -12,6 +12,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "chrome/browser/enterprise/identifiers/profile_id_service_factory.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
@@ -24,6 +25,7 @@
 #include "chrome/test/base/testing_profile_manager.h"
 #include "components/account_id/account_id.h"
 #include "components/enterprise/browser/identifiers/profile_id_service.h"
+#include "components/enterprise/browser/reporting/report_generation_config.h"
 #include "components/enterprise/browser/reporting/report_type.h"
 #include "components/policy/core/common/mock_policy_service.h"
 #include "components/policy/core/common/policy_map.h"
@@ -142,14 +144,18 @@ class ProfileReportGeneratorTest : public ::testing::Test {
   }
 
   std::unique_ptr<em::ChromeUserProfileInfo> GenerateReport(
-      const base::FilePath& path) {
-    std::unique_ptr<em::ChromeUserProfileInfo> report =
-        generator_.MaybeGenerate(path, ReportType::kFull);
-    return report;
+      const base::FilePath& path,
+      const SecuritySignalsMode signals_mode) {
+    base::test::TestFuture<std::unique_ptr<em::ChromeUserProfileInfo>>
+        test_future;
+    generator_.MaybeGenerate(path, ReportType::kFull, signals_mode,
+                             test_future.GetCallback());
+    return test_future.Take();
   }
 
   std::unique_ptr<em::ChromeUserProfileInfo> GenerateReport() {
-    auto report = GenerateReport(profile()->GetPath());
+    auto report =
+        GenerateReport(profile()->GetPath(), SecuritySignalsMode::kNoSignals);
     EXPECT_TRUE(report);
     EXPECT_EQ(GetProfileName(), report->name());
     EXPECT_EQ(profile()->GetPath().AsUTF8Unsafe(), report->id());
@@ -160,11 +166,11 @@ class ProfileReportGeneratorTest : public ::testing::Test {
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   void SetExtensionToPendingList(const std::vector<std::string>& ids) {
-    base::Value::Dict id_values;
+    base::DictValue id_values;
     for (const auto& id : ids) {
       id_values.Set(
           id,
-          base::Value::Dict()
+          base::DictValue()
               .Set(extension_misc::kExtensionRequestTimestamp,
                    ::base::TimeToValue(
                        base::Time::FromMillisecondsSinceUnixEpoch(kFakeTime)))
@@ -176,8 +182,8 @@ class ProfileReportGeneratorTest : public ::testing::Test {
   }
 
   void SetExtensionSettings(const std::string& settings_string) {
-    std::optional<base::Value> settings =
-        base::JSONReader::Read(settings_string);
+    std::optional<base::Value> settings = base::JSONReader::Read(
+        settings_string, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
     ASSERT_TRUE(settings.has_value());
     profile()->GetTestingPrefService()->SetManagedPref(
         extensions::pref_names::kExtensionManagement,
@@ -217,9 +223,12 @@ TEST_F(ProfileReportGeneratorTest, ProfileNotActivated) {
   params.profile_name = kIdleProfile16;
   testing_profile_manager()->profile_attributes_storage()->AddProfile(
       std::move(params));
-  std::unique_ptr<em::ChromeUserProfileInfo> response =
-      generator_.MaybeGenerate(profile_path, ReportType::kFull);
-  ASSERT_FALSE(response.get());
+  base::test::TestFuture<std::unique_ptr<em::ChromeUserProfileInfo>>
+      test_future;
+  generator_.MaybeGenerate(profile_path, ReportType::kFull,
+                           SecuritySignalsMode::kSignalsAttached,
+                           test_future.GetCallback());
+  ASSERT_FALSE(test_future.Get().get());
 }
 
 TEST_F(ProfileReportGeneratorTest, UnsignedInProfile) {
@@ -259,27 +268,148 @@ TEST_F(ProfileReportGeneratorTest,
             report->chrome_signed_in_user().obfuscated_gaia_id());
 }
 
-TEST_F(ProfileReportGeneratorTest, ProfileIdObfuscate) {
-  auto report = generator_.MaybeGenerate(profile()->GetPath(),
-                                         ReportType::kProfileReport);
+TEST_F(ProfileReportGeneratorTest,
+       SignalsOnlyMode_IncludesPoliciesAndExcludesExtensions) {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  profile()->GetTestingPrefService()->SetManagedPref(
+      prefs::kCloudExtensionRequestEnabled,
+      std::make_unique<base::Value>(true));
+  SetExtensionSettings(kBlockedExtensionSettings);
+  extensions::ExtensionBuilder builder(
+      "Test Extension", extensions::ExtensionBuilder::Type::EXTENSION);
+  auto extension = builder.SetID(kExtensionId).Build();
+  extensions::ExtensionRegistry::Get(profile())->AddEnabled(extension);
+#endif
+  base::test::TestFuture<std::unique_ptr<em::ChromeUserProfileInfo>>
+      test_future;
+  generator_.MaybeGenerate(profile()->GetPath(), ReportType::kProfileReport,
+                           SecuritySignalsMode::kSignalsOnly,
+                           test_future.GetCallback());
+
+  auto report = test_future.Take();
+  ASSERT_TRUE(report);
+  EXPECT_GT(report->chrome_policies_size(), 0);
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  EXPECT_EQ(report->extensions_size(), 0);
+#endif
+
+  EXPECT_TRUE(report->has_affiliation());
+}
+
+TEST_F(ProfileReportGeneratorTest,
+       NoSignalsAndSignalsAttachedMode_IncludesPoliciesAndExtensions) {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  profile()->GetTestingPrefService()->SetManagedPref(
+      prefs::kCloudExtensionRequestEnabled,
+      std::make_unique<base::Value>(true));
+  SetExtensionSettings(kBlockedExtensionSettings);
+  extensions::ExtensionBuilder builder(
+      "Test Extension", extensions::ExtensionBuilder::Type::EXTENSION);
+  auto extension = builder.SetID(kExtensionId).Build();
+  extensions::ExtensionRegistry::Get(profile())->AddEnabled(extension);
+#endif
+  base::test::TestFuture<std::unique_ptr<em::ChromeUserProfileInfo>>
+      test_future;
+  generator_.MaybeGenerate(profile()->GetPath(), ReportType::kProfileReport,
+                           SecuritySignalsMode::kSignalsAttached,
+                           test_future.GetCallback());
+
+  auto report = test_future.Take();
+  ASSERT_TRUE(report);
+  EXPECT_GT(report->chrome_policies_size(), 0);
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  EXPECT_GT(report->extensions_size(), 0);
+#endif
+
+  test_future.Clear();
+  generator_.MaybeGenerate(profile()->GetPath(), ReportType::kProfileReport,
+                           SecuritySignalsMode::kNoSignals,
+                           test_future.GetCallback());
+
+  auto report2 = test_future.Take();
+  ASSERT_TRUE(report2);
+  EXPECT_GT(report2->chrome_policies_size(), 0);
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  EXPECT_GT(report2->extensions_size(), 0);
+#endif
+}
+
+TEST_F(ProfileReportGeneratorTest, ProfileIdObfuscateByDefault) {
+  base::test::TestFuture<std::unique_ptr<em::ChromeUserProfileInfo>>
+      test_future;
+  generator_.MaybeGenerate(profile()->GetPath(), ReportType::kProfileReport,
+                           SecuritySignalsMode::kSignalsAttached,
+                           test_future.GetCallback());
+
+  auto report = test_future.Take();
   ASSERT_TRUE(report);
   EXPECT_EQ(GetProfileName(), report->name());
   EXPECT_NE(profile()->GetPath().AsUTF8Unsafe(), report->id());
   EXPECT_TRUE(report->is_detail_available());
 
-  auto report2 = generator_.MaybeGenerate(profile()->GetPath(),
-                                          ReportType::kProfileReport);
+  test_future.Clear();
+  generator_.MaybeGenerate(profile()->GetPath(), ReportType::kProfileReport,
+                           SecuritySignalsMode::kSignalsAttached,
+                           test_future.GetCallback());
+
   // Profile id is obfuscated with `kProfileReport` type, but the obfuscated
   // result is consistent.
+  auto report2 = test_future.Take();
   EXPECT_EQ(report->id(), report2->id());
 
   TestingProfile* another_profile =
       testing_profile_manager()->CreateTestingProfile("another_profile");
-  auto report3 = generator_.MaybeGenerate(another_profile->GetPath(),
-                                          ReportType::kProfileReport);
+
+  test_future.Clear();
+  generator_.MaybeGenerate(
+      another_profile->GetPath(), ReportType::kProfileReport,
+      SecuritySignalsMode::kSignalsAttached, test_future.GetCallback());
   // Different profiles' id will be different even after obfuscation.
+  auto report3 = test_future.Take();
   EXPECT_NE(report->id(), report3->id());
 }
+
+#if !BUILDFLAG(IS_CHROMEOS)
+
+TEST_F(ProfileReportGeneratorTest, ProfileIdNotObfuscatedInAffiliatedProfile) {
+  profile()->GetProfilePolicyConnector()->SetUserAffiliationIdsForTesting(
+      {kAffiliationId1});
+  g_browser_process->browser_policy_connector()
+      ->SetDeviceAffiliatedIdsForTesting({kAffiliationId1});
+
+  base::test::TestFuture<std::unique_ptr<em::ChromeUserProfileInfo>>
+      test_future;
+  generator_.MaybeGenerate(profile()->GetPath(), ReportType::kProfileReport,
+                           SecuritySignalsMode::kSignalsAttached,
+                           test_future.GetCallback());
+
+  auto report = test_future.Take();
+  ASSERT_TRUE(report);
+  EXPECT_EQ(GetProfileName(), report->name());
+  EXPECT_EQ(profile()->GetPath().AsUTF8Unsafe(), report->id());
+  EXPECT_TRUE(report->is_detail_available());
+}
+
+TEST_F(ProfileReportGeneratorTest, ProfileIdObfuscatedInUnaffiliatedProfile) {
+  profile()->GetProfilePolicyConnector()->SetUserAffiliationIdsForTesting(
+      {kAffiliationId1});
+  g_browser_process->browser_policy_connector()
+      ->SetDeviceAffiliatedIdsForTesting({kAffiliationId2});
+
+  base::test::TestFuture<std::unique_ptr<em::ChromeUserProfileInfo>>
+      test_future;
+  generator_.MaybeGenerate(profile()->GetPath(), ReportType::kProfileReport,
+                           SecuritySignalsMode::kSignalsAttached,
+                           test_future.GetCallback());
+
+  auto report = test_future.Take();
+  ASSERT_TRUE(report);
+  EXPECT_EQ(GetProfileName(), report->name());
+  EXPECT_NE(profile()->GetPath().AsUTF8Unsafe(), report->id());
+  EXPECT_TRUE(report->is_detail_available());
+}
+
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 TEST_F(ProfileReportGeneratorTest, PoliciesDisabled) {
   // Users' profile info is collected by default.

@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/views/location_bar/merchant_trust_chip_button_controller.h"
 
+#include <memory>
 #include <optional>
 
 #include "base/functional/bind.h"
@@ -12,14 +13,16 @@
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/page_info/page_info_dialog.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/views/location_bar/location_icon_view.h"
 #include "chrome/browser/ui/views/location_bar/omnibox_chip_button.h"
+#include "chrome/browser/ui/views/page_info/page_info_bubble_specification.h"
 #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
-#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/page_info/core/merchant_trust_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
@@ -118,7 +121,8 @@ bool MerchantTrustChipButtonController::ShouldBeVisible() {
 }
 
 void MerchantTrustChipButtonController::Show() {
-  const int radius = GetLayoutConstant(LOCATION_BAR_CHILD_CORNER_RADIUS);
+  const int radius =
+      GetLayoutConstant(LayoutConstant::kLocationBarChildCornerRadius);
   location_icon_view_->SetCornerRadii(
       gfx::RoundedCornersF(radius, 0, 0, radius));
   chip_button_->SetCornerRadii(gfx::RoundedCornersF(0, radius, radius, 0));
@@ -160,34 +164,35 @@ void MerchantTrustChipButtonController::OpenPageInfoSubpage() {
     return;
   }
 
-  auto initialized_callback =
-      GetPageInfoDialogCreatedCallbackForTesting()
-          ? std::move(GetPageInfoDialogCreatedCallbackForTesting())
-          : base::DoNothing();
+  std::unique_ptr<PageInfoBubbleSpecification> specification =
+      PageInfoBubbleSpecification::Builder(
+          location_icon_view_, chip_button_->GetWidget()->GetNativeWindow(),
+          web_contents(), entry->GetVirtualURL())
+          .AddInitializedCallback(
+              GetPageInfoDialogCreatedCallbackForTesting()
+                  ? std::move(GetPageInfoDialogCreatedCallbackForTesting())
+                  : base::DoNothing())
+          .ShowMerchantTrustPage()
+          .Build();
 
   // TODO(crbug.com/378854462): Prevent bubble from reopening when clicking on
   // the button while the bubble is open. Anchor by the main location bar icon
   // and set chip_button_ as highlighted button.
-  views::BubbleDialogDelegateView* bubble =
-      PageInfoBubbleView::CreatePageInfoBubble(
-          location_icon_view_, gfx::Rect(),
-          chip_button_->GetWidget()->GetNativeWindow(), web_contents(),
-          entry->GetVirtualURL(), std::move(initialized_callback),
-          base::DoNothing(),
-          /*allow_extended_site_info=*/true, std::nullopt, true);
-  bubble->SetHighlightedButton(chip_button_);
+  views::BubbleDialogDelegateView* const bubble =
+      PageInfoBubbleView::CreatePageInfoBubble(std::move(specification));
+  bubble->SetHighlightedElement(kMerchantTrustChipElementId);
   bubble->GetWidget()->Show();
 }
 
 void MerchantTrustChipButtonController::MaybeShowMerchantTrustFeaturePromo() {
+  if (!web_contents()) {
+    return;
+  }
+
   if (auto* interface =
           BrowserUserEducationInterface::MaybeGetForWebContentsInTab(
               web_contents())) {
-    bool can_show_promo = interface->CanShowFeaturePromo(
+    interface->MaybeShowFeaturePromo(
         feature_engagement::kIPHMerchantTrustFeature);
-    if (can_show_promo) {
-      interface->MaybeShowFeaturePromo(
-          feature_engagement::kIPHMerchantTrustFeature);
-    }
   }
 }

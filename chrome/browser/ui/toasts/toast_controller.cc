@@ -19,21 +19,24 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
-#include "chrome/browser/ui/tabs/public/tab_interface.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/api/toast_registry.h"
 #include "chrome/browser/ui/toasts/api/toast_specification.h"
-#include "chrome/browser/ui/toasts/toast_dismiss_menu_model.h"
 #include "chrome/browser/ui/toasts/toast_features.h"
 #include "chrome/browser/ui/toasts/toast_metrics.h"
 #include "chrome/browser/ui/toasts/toast_view.h"
+#include "chrome/browser/ui/views/interaction/browser_elements_views.h"
+#include "chrome/browser/ui/webui_browser/webui_browser.h"
 #include "chrome/common/pref_names.h"
 #include "components/omnibox/common/omnibox_focus_state.h"
 #include "components/prefs/pref_service.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
@@ -44,14 +47,6 @@
 #if BUILDFLAG(IS_MAC)
 #include "chrome/browser/ui/fullscreen_util_mac.h"
 #endif
-
-namespace {
-bool ShouldAddDismissMenuOptions(const ToastSpecification* spec) {
-  return base::FeatureList::IsEnabled(toast_features::kToastRefinements) &&
-         !spec->has_close_button() && !spec->has_menu();
-}
-
-}  // namespace
 
 ToastParams::ToastParams(ToastId id) : toast_id(id) {}
 ToastParams::ToastParams(ToastParams&& other) noexcept = default;
@@ -66,6 +61,27 @@ ToastController::ToastController(
 
 ToastController::~ToastController() = default;
 
+// static.
+ToastController* ToastController::MaybeGetForWebContents(
+    content::WebContents* web_contents) {
+  if (!web_contents) {
+    return nullptr;
+  }
+
+  auto* tab_interface = tabs::TabInterface::MaybeGetFromContents(web_contents);
+  if (!tab_interface) {
+    return nullptr;
+  }
+
+  BrowserWindowInterface* bwi = tab_interface->GetBrowserWindowInterface();
+
+  if (!bwi) {
+    return nullptr;
+  }
+
+  return bwi->GetFeatures().toast_controller();
+}
+
 void ToastController::Init() {
   CHECK(browser_window_interface_);
   CHECK(browser_subscriptions_.empty());
@@ -79,17 +95,13 @@ bool ToastController::IsShowingToast() const {
 }
 
 bool ToastController::CanShowToast(ToastId toast_id) const {
-  if (!base::FeatureList::IsEnabled(toast_features::kToastFramework)) {
-    return false;
-  }
-  if (base::FeatureList::IsEnabled(toast_features::kToastRefinements) &&
-      static_cast<toasts::ToastAlertLevel>(
+  if (static_cast<toasts::ToastAlertLevel>(
           g_browser_process->local_state()->GetInteger(
               prefs::kToastAlertLevel)) ==
-          toasts::ToastAlertLevel::kActionable) {
+      toasts::ToastAlertLevel::kActionable) {
     const ToastSpecification* toast_spec =
         toast_registry_->GetToastSpecification(toast_id);
-    return toast_spec->has_close_button() || toast_spec->has_menu();
+    return toast_spec->is_actionable();
   }
   return true;
 }
@@ -127,8 +139,8 @@ void ToastController::OnWidgetActivationChanged(views::Widget* widget,
     // On Mac, traversing out of the toast widget and into the browser causes
     // the browser to advance focus twice so we clear the focus to achieve the
     // expected focus behavior.
-    browser_window_interface_->TopContainer()
-        ->GetWidget()
+    BrowserElementsViews::From(browser_window_interface_)
+        ->GetPrimaryWindowWidget()
         ->GetFocusManager()
         ->ClearFocus();
   }
@@ -136,6 +148,12 @@ void ToastController::OnWidgetActivationChanged(views::Widget* widget,
 #endif
 
 void ToastController::OnWidgetDestroyed(views::Widget* widget) {
+  currently_showing_toast_close_callback_.RunAndReset();
+
+  // Inform subscribers that Widget was destroyed. Pass in toast_id_ before it
+  // is set to null.
+  on_widget_destroyed_callbacks_.Notify(currently_showing_toast_id_.value());
+
   currently_showing_toast_id_ = std::nullopt;
   toast_view_ = nullptr;
   toast_widget_ = nullptr;
@@ -144,7 +162,7 @@ void ToastController::OnWidgetDestroyed(views::Widget* widget) {
   toast_close_timer_.Stop();
 
   if (browser_window_interface_ &&
-      browser_window_interface_->IsAttemptingToCloseBrowser()) {
+      browser_window_interface_->capabilities()->IsAttemptingToCloseBrowser()) {
     // Clear any queued toasts to prevent them from showing
     // after an existing toast is destroyed while the browser is trying to
     // close.
@@ -156,6 +174,11 @@ void ToastController::OnWidgetDestroyed(views::Widget* widget) {
     ShowToast(std::move(next_toast_params_.value()));
     next_toast_params_ = std::nullopt;
   }
+}
+
+base::CallbackListSubscription ToastController::RegisterOnWidgetDestroyed(
+    WidgetDestroyedCallback callback) {
+  return on_widget_destroyed_callbacks_.Add(std::move(callback));
 }
 
 void ToastController::PrimaryPageChanged(content::Page& page) {
@@ -234,15 +257,19 @@ void ToastController::ShowToast(ToastParams params) {
       toast_registry_->GetToastSpecification(params.toast_id);
   CHECK(current_toast_spec);
   CHECK_EQ(current_toast_spec->has_menu(), !!params.menu_model);
+  CHECK(current_toast_spec->body_string_id() != 0 ||
+        params.body_string_override.has_value());
+  CHECK(params.body_string_replacement_params.empty() ||
+        !params.body_string_cardinality_param.has_value());
 
   currently_showing_toast_id_ = params.toast_id;
+  currently_showing_toast_close_callback_ =
+      std::move(params.toast_close_callback);
   const bool is_actionable =
       current_toast_spec->action_button_string_id().has_value() ||
-      current_toast_spec->has_menu() ||
-      ShouldAddDismissMenuOptions(current_toast_spec);
+      current_toast_spec->has_menu();
   base::TimeDelta timeout =
-      is_actionable ? toast_features::kToastTimeout.Get()
-                    : toast_features::kToastWithoutActionTimeout.Get();
+      is_actionable ? kToastWithActionTimeout : kToastDefaultTimeout;
 
   toast_close_timer_.Start(
       FROM_HERE, timeout,
@@ -261,23 +288,33 @@ void ToastController::CreateToast(ToastParams params,
                                   const ToastSpecification* spec) {
   // TODO(crbug.com/364730656): Replace this logic when improving
   // ToastController testability.
-  if (browser_window_interface_ == nullptr ||
-      !browser_window_interface_->TopContainer()) {
+  views::View* anchor_view = nullptr;
+  if (browser_window_interface_) {
+    anchor_view = BrowserElementsViews::From(browser_window_interface_)
+                      ->GetView(kTopContainerElementId);
+  }
+  if (!anchor_view) {
     // Don't actually create the toast in unit tests
-    CHECK_IS_TEST();
+    // TODO(webium): show toast in webui browser.
+    if (!webui_browser::IsWebUIBrowserEnabled()) {
+      CHECK_IS_TEST();
+    }
     return;
   }
 
-  views::View* const anchor_view = browser_window_interface_->TopContainer();
-  CHECK(anchor_view);
   const ui::ImageModel* image_override = params.image_override.has_value()
                                              ? &params.image_override.value()
                                              : nullptr;
+
+  const std::u16string body_string =
+      params.body_string_override.has_value()
+          ? params.body_string_override.value()
+          : FormatString(spec->body_string_id(),
+                         params.body_string_replacement_params,
+                         params.body_string_cardinality_param);
   auto toast_view = std::make_unique<toasts::ToastView>(
-      anchor_view,
-      FormatString(spec->body_string_id(),
-                   params.body_string_replacement_params),
-      spec->icon(), image_override, ShouldRenderToastOverWebContents(),
+      anchor_view, body_string, spec->icon(), image_override,
+      ShouldRenderToastOverWebContents(),
       base::BindRepeating(&RecordToastDismissReason, params.toast_id));
 
   if (spec->has_close_button()) {
@@ -288,18 +325,14 @@ void ToastController::CreateToast(ToastParams params,
   if (spec->action_button_string_id().has_value()) {
     toast_view->AddActionButton(
         FormatString(spec->action_button_string_id().value(),
-                     params.action_button_string_replacement_params),
+                     params.action_button_string_replacement_params,
+                     std::nullopt),
         spec->action_button_callback().Then(base::BindRepeating(
             &RecordToastActionButtonClicked, params.toast_id)));
   }
 
   if (spec->has_menu()) {
     toast_view->AddMenu(std::move(params.menu_model));
-  }
-
-  if (ShouldAddDismissMenuOptions(spec)) {
-    toast_view->AddMenu(
-        std::make_unique<ToastDismissMenuModel>(params.toast_id));
   }
 
   toast_view_ = toast_view.get();
@@ -335,8 +368,13 @@ void ToastController::CreateToast(ToastParams params,
 
 std::u16string ToastController::FormatString(
     int string_id,
-    std::vector<std::u16string> replacements) {
-  return l10n_util::GetStringFUTF16(string_id, replacements, nullptr);
+    std::vector<std::u16string> replacements,
+    std::optional<int> cardinality) {
+  if (cardinality.has_value()) {
+    return l10n_util::GetPluralStringFUTF16(string_id, cardinality.value());
+  } else {
+    return l10n_util::GetStringFUTF16(string_id, replacements, nullptr);
+  }
 }
 
 void ToastController::OnFullscreenStateChanged() {

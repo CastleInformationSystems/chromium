@@ -23,6 +23,58 @@ namespace {
 // Used in the IDS_ space as a placeholder for resources that don't exist.
 constexpr int kResourceNotFoundId = 0;
 
+bool ShouldUseNewFopDisplay() {
+#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
+  return false;
+#else
+  return true;
+#endif
+}
+
+constexpr auto kOldDataResources = base::MakeFixedFlatMap<Suggestion::Icon,
+                                                          int>({
+    {Suggestion::Icon::kCardAmericanExpress, IDR_AUTOFILL_METADATA_CC_AMEX_OLD},
+    {Suggestion::Icon::kCardDiners, IDR_AUTOFILL_METADATA_CC_DINERS_OLD},
+    {Suggestion::Icon::kCardDiscover, IDR_AUTOFILL_METADATA_CC_DISCOVER_OLD},
+    {Suggestion::Icon::kCardElo, IDR_AUTOFILL_METADATA_CC_ELO_OLD},
+    {Suggestion::Icon::kCardGeneric, IDR_AUTOFILL_METADATA_CC_GENERIC_OLD},
+    {Suggestion::Icon::kCardJCB, IDR_AUTOFILL_METADATA_CC_JCB_OLD},
+    {Suggestion::Icon::kCardMasterCard,
+     IDR_AUTOFILL_METADATA_CC_MASTERCARD_OLD},
+    {Suggestion::Icon::kCardMir, IDR_AUTOFILL_METADATA_CC_MIR_OLD},
+    {Suggestion::Icon::kCardTroy, IDR_AUTOFILL_METADATA_CC_TROY_OLD},
+    {Suggestion::Icon::kCardUnionPay, IDR_AUTOFILL_METADATA_CC_UNIONPAY_OLD},
+    {Suggestion::Icon::kCardVerve, IDR_AUTOFILL_METADATA_CC_VERVE_OLD},
+    {Suggestion::Icon::kCardVisa, IDR_AUTOFILL_METADATA_CC_VISA_OLD},
+    {Suggestion::Icon::kIban, IDR_AUTOFILL_IBAN_OLD},
+    {Suggestion::Icon::kBnplGeneric, IDR_AUTOFILL_METADATA_BNPL_GENERIC_OLD},
+    {Suggestion::Icon::kBnplAffirmUnlinked,
+     IDR_AUTOFILL_METADATA_AFFIRM_UNLINKED},
+    {Suggestion::Icon::kBnplAffirmLinked, IDR_AUTOFILL_METADATA_AFFIRM_LINKED},
+    {Suggestion::Icon::kBnplAfterpayUnlinked,
+     IDR_AUTOFILL_METADATA_AFTERPAY_UNLINKED},
+    {Suggestion::Icon::kBnplAfterpayLinked,
+     IDR_AUTOFILL_METADATA_AFTERPAY_LINKED},
+    {Suggestion::Icon::kBnplZipUnlinked, IDR_AUTOFILL_METADATA_ZIP_UNLINKED},
+    {Suggestion::Icon::kBnplZipLinked, IDR_AUTOFILL_METADATA_ZIP_LINKED},
+    {Suggestion::Icon::kBnplKlarnaUnlinked,
+     IDR_AUTOFILL_METADATA_KLARNA_UNLINKED},
+    {Suggestion::Icon::kBnplKlarnaLinked, IDR_AUTOFILL_METADATA_KLARNA_LINKED},
+#if BUILDFLAG(IS_ANDROID)
+    {Suggestion::Icon::kHome, IDR_ANDROID_AUTOFILL_HOME},
+    {Suggestion::Icon::kScanCreditCard, IDR_ANDROID_AUTOFILL_CC_SCAN_NEW},
+    {Suggestion::Icon::kOfferTag, IDR_ANDROID_AUTOFILL_OFFER_TAG_GREEN},
+    {Suggestion::Icon::kPlusAddress, IDR_AUTOFILL_PLUS_ADDRESS},
+    {Suggestion::Icon::kWork, IDR_ANDROID_AUTOFILL_WORK},
+    {Suggestion::Icon::kAndroidMessages, IDR_ANDROID_AUTOFILL_ANDROID_MESSAGES},
+    {Suggestion::Icon::kRecoveryPassword, IDR_ANDROID_PASSWORD_HISTORY},
+    {Suggestion::Icon::kIdCard, IDR_ANDROID_AUTOFILL_ID_CARD},
+    {Suggestion::Icon::kFlight, IDR_ANDROID_AUTOFILL_FLIGHT},
+    {Suggestion::Icon::kPersonCheck, IDR_ANDROID_AUTOFILL_PERSON_CHECK},
+    {Suggestion::Icon::kVehicle, IDR_ANDROID_AUTOFILL_VEHICLE},
+#endif  // BUILDFLAG(IS_ANDROID)
+});
+
 constexpr auto kDataResources = base::MakeFixedFlatMap<Suggestion::Icon, int>({
     {Suggestion::Icon::kCardAmericanExpress, IDR_AUTOFILL_METADATA_CC_AMEX},
     {Suggestion::Icon::kCardDiners, IDR_AUTOFILL_METADATA_CC_DINERS},
@@ -37,36 +89,49 @@ constexpr auto kDataResources = base::MakeFixedFlatMap<Suggestion::Icon, int>({
     {Suggestion::Icon::kCardVerve, IDR_AUTOFILL_METADATA_CC_VERVE},
     {Suggestion::Icon::kCardVisa, IDR_AUTOFILL_METADATA_CC_VISA},
     {Suggestion::Icon::kIban, IDR_AUTOFILL_IBAN},
-    {Suggestion::Icon::kBnpl, IDR_AUTOFILL_METADATA_BNPL_GENERIC},
+    {Suggestion::Icon::kBnplGeneric, IDR_AUTOFILL_METADATA_BNPL_GENERIC},
+    {Suggestion::Icon::kBnplAffirmUnlinked,
+     IDR_AUTOFILL_METADATA_AFFIRM_UNLINKED},
+    {Suggestion::Icon::kBnplAffirmLinked, IDR_AUTOFILL_METADATA_AFFIRM_LINKED},
+    {Suggestion::Icon::kBnplAfterpayUnlinked,
+     IDR_AUTOFILL_METADATA_AFTERPAY_UNLINKED},
+    {Suggestion::Icon::kBnplAfterpayLinked,
+     IDR_AUTOFILL_METADATA_AFTERPAY_LINKED},
+    {Suggestion::Icon::kBnplZipUnlinked, IDR_AUTOFILL_METADATA_ZIP_UNLINKED},
+    {Suggestion::Icon::kBnplZipLinked, IDR_AUTOFILL_METADATA_ZIP_LINKED},
+    {Suggestion::Icon::kBnplKlarnaUnlinked,
+     IDR_AUTOFILL_METADATA_KLARNA_UNLINKED},
+    {Suggestion::Icon::kBnplKlarnaLinked, IDR_AUTOFILL_METADATA_KLARNA_LINKED},
 #if BUILDFLAG(IS_ANDROID)
-    {Suggestion::Icon::kHttpWarning, IDR_ANDROID_AUTOFILL_HTTP_WARNING},
-    {Suggestion::Icon::kHttpsInvalid,
-     IDR_ANDROID_AUTOFILL_HTTPS_INVALID_WARNING},
+    {Suggestion::Icon::kHome, IDR_ANDROID_AUTOFILL_HOME},
     {Suggestion::Icon::kScanCreditCard, IDR_ANDROID_AUTOFILL_CC_SCAN_NEW},
-    {Suggestion::Icon::kSettingsAndroid, IDR_ANDROID_AUTOFILL_SETTINGS},
-    {Suggestion::Icon::kCreate, IDR_ANDROID_AUTOFILL_CREATE},
     {Suggestion::Icon::kOfferTag, IDR_ANDROID_AUTOFILL_OFFER_TAG_GREEN},
     {Suggestion::Icon::kPlusAddress, IDR_AUTOFILL_PLUS_ADDRESS},
+    {Suggestion::Icon::kWork, IDR_ANDROID_AUTOFILL_WORK},
+    {Suggestion::Icon::kAndroidMessages, IDR_ANDROID_AUTOFILL_ANDROID_MESSAGES},
+    {Suggestion::Icon::kRecoveryPassword, IDR_ANDROID_PASSWORD_HISTORY},
+    {Suggestion::Icon::kIdCard, IDR_ANDROID_AUTOFILL_ID_CARD},
+    {Suggestion::Icon::kFlight, IDR_ANDROID_AUTOFILL_FLIGHT},
+    {Suggestion::Icon::kPersonCheck, IDR_ANDROID_AUTOFILL_PERSON_CHECK},
+    {Suggestion::Icon::kVehicle, IDR_ANDROID_AUTOFILL_VEHICLE},
 #endif  // BUILDFLAG(IS_ANDROID)
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-    {Suggestion::Icon::kGooglePay, IDR_AUTOFILL_GOOGLE_PAY},
-#if !BUILDFLAG(IS_ANDROID)
-    {Suggestion::Icon::kGooglePayDark, IDR_AUTOFILL_GOOGLE_PAY_DARK},
-#endif  // !BUILDFLAG(IS_ANDROID)
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 });
 
 }  // namespace
 
 int GetIconResourceID(Suggestion::Icon resource_name) {
-#if !BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  if (resource_name == Suggestion::Icon::kGooglePay ||
-      resource_name == Suggestion::Icon::kGooglePayDark) {
-    return 0;
+  if ((resource_name == Suggestion::Icon::kCardAmericanExpress) &&
+      base::FeatureList::IsEnabled(
+          features::kAutofillEnableNewAmexNetworkArt)) {
+    return IDR_AUTOFILL_METADATA_CC_AMEX_NEW;
   }
-#endif
-  auto it = kDataResources.find(resource_name);
-  return it == kDataResources.end() ? kResourceNotFoundId : it->second;
+
+  if (ShouldUseNewFopDisplay()) {
+    auto it = kDataResources.find(resource_name);
+    return it == kDataResources.end() ? kResourceNotFoundId : it->second;
+  }
+  auto it = kOldDataResources.find(resource_name);
+  return it == kOldDataResources.end() ? kResourceNotFoundId : it->second;
 }
 
 }  // namespace autofill

@@ -10,6 +10,7 @@
 #include "third_party/blink/renderer/core/css/css_color.h"
 #include "third_party/blink/renderer/core/css/css_color_channel_keywords.h"
 #include "third_party/blink/renderer/core/css/css_color_mix_value.h"
+#include "third_party/blink/renderer/core/css/css_contrast_color_value.h"
 #include "third_party/blink/renderer/core/css/css_identifier_value.h"
 #include "third_party/blink/renderer/core/css/css_math_function_value.h"
 #include "third_party/blink/renderer/core/css/css_numeric_literal_value.h"
@@ -20,6 +21,7 @@
 #include "third_party/blink/renderer/core/layout/layout_theme.h"
 #include "third_party/blink/renderer/platform/geometry/calculation_expression_node.h"
 #include "third_party/blink/renderer/platform/geometry/calculation_value.h"
+#include "ui/gfx/color_utils.h"
 
 namespace blink {
 
@@ -79,9 +81,54 @@ CORE_EXPORT bool StyleColor::UnresolvedColorFunction::operator==(
     case StyleColor::UnresolvedColorFunction::Type::kRelativeColor:
       return *To<UnresolvedRelativeColor>(this) ==
              To<UnresolvedRelativeColor>(other);
+    case StyleColor::UnresolvedColorFunction::Type::kContrastColor:
+      return *To<UnresolvedContrastColor>(this) ==
+             To<UnresolvedContrastColor>(other);
   }
 
   NOTREACHED();
+}
+
+StyleColor::UnresolvedContrastColor::UnresolvedContrastColor(
+    const StyleColor& param_color)
+    : UnresolvedColorFunction(UnresolvedColorFunction::Type::kContrastColor),
+      param_color_(param_color.color_or_unresolved_color_function_),
+      param_color_type_(ResolveColorOperandType(param_color)) {}
+
+Color StyleColor::UnresolvedContrastColor::Resolve(
+    const Color& current_color) const {
+  const SkColor resolved_param =
+      ResolveColorOperand(param_color_, param_color_type_, current_color)
+          .toSkColor4f()
+          .toSkColor();
+  float white_contrast =
+      color_utils::GetContrastRatio(SK_ColorWHITE, resolved_param);
+  float black_contrast =
+      color_utils::GetContrastRatio(SK_ColorBLACK, resolved_param);
+  // https://www.w3.org/TR/css-color-5/#contrast-color :
+  //
+  // contrast-color() resolves to either white or black, whichever produces
+  // maximum color contrast for text when the input color is used as a solid
+  // background. If both white and black produce the same contrast, it resolves
+  // to white.
+  return black_contrast > white_contrast ? Color::kBlack : Color::kWhite;
+}
+
+CSSValue* StyleColor::UnresolvedContrastColor::ToCSSValue() const {
+  return MakeGarbageCollected<cssvalue::CSSContrastColorValue>(
+      ConvertColorOperandToCSSValue(param_color_, param_color_type_));
+}
+
+bool StyleColor::UnresolvedContrastColor::operator==(
+    const UnresolvedContrastColor& other) const {
+  return param_color_type_ == other.param_color_type_ &&
+         ColorOrUnresolvedColorFunction::Equals(
+             param_color_, other.param_color_, param_color_type_);
+}
+
+void StyleColor::UnresolvedContrastColor::Trace(Visitor* visitor) const {
+  UnresolvedColorFunction::Trace(visitor);
+  visitor->Trace(param_color_);
 }
 
 StyleColor::UnresolvedColorMix::UnresolvedColorMix(
@@ -130,23 +177,29 @@ StyleColor::UnresolvedRelativeColor::UnresolvedRelativeColor(
     const CSSValue& channel0,
     const CSSValue& channel1,
     const CSSValue& channel2,
-    const CSSValue* alpha)
+    const CSSValue* alpha,
+    const CSSLengthResolver& length_resolver)
     : UnresolvedColorFunction(UnresolvedColorFunction::Type::kRelativeColor),
       origin_color_(origin_color.color_or_unresolved_color_function_),
       origin_color_type_(ResolveColorOperandType(origin_color)),
       color_interpolation_space_(color_interpolation_space) {
   auto to_channel =
-      [](const CSSValue& value) -> scoped_refptr<const CalculationValue> {
+      [&length_resolver](const CSSValue& value) -> const CalculationValue* {
     if (const CSSNumericLiteralValue* numeric =
             DynamicTo<CSSNumericLiteralValue>(value)) {
+      if (numeric->IsAngle()) {
+        return MakeGarbageCollected<CalculationValue>(
+            PixelsAndPercent(numeric->ComputeDegrees()),
+            Length::ValueRange::kAll);
+      }
       if (numeric->IsPercentage()) {
-        return CalculationValue::Create(
+        return MakeGarbageCollected<CalculationValue>(
             PixelsAndPercent(0., numeric->DoubleValue(), false, true),
             Length::ValueRange::kAll);
       } else {
         // It's not actually a "pixels" value, but treating it as one simplifies
         // storage and resolution.
-        return CalculationValue::Create(
+        return MakeGarbageCollected<CalculationValue>(
             PixelsAndPercent(numeric->DoubleValue()), Length::ValueRange::kAll);
       }
     } else if (const CSSIdentifierValue* identifier =
@@ -154,15 +207,20 @@ StyleColor::UnresolvedRelativeColor::UnresolvedRelativeColor(
       if (identifier->GetValueID() == CSSValueID::kNone) {
         return nullptr;
       }
-      scoped_refptr<CalculationExpressionNode> expression =
-          base::MakeRefCounted<CalculationExpressionColorChannelKeywordNode>(
+      const CalculationExpressionNode* expression =
+          MakeGarbageCollected<CalculationExpressionColorChannelKeywordNode>(
               CSSValueIDToColorChannelKeyword(identifier->GetValueID()));
-      return CalculationValue::CreateSimplified(std::move(expression),
+      return CalculationValue::CreateSimplified(expression,
                                                 Length::ValueRange::kAll);
     } else if (const CSSMathFunctionValue* function =
                    DynamicTo<CSSMathFunctionValue>(value)) {
-      return function->ToCalcValue(
-          CSSToLengthConversionData(/*element=*/nullptr));
+      // TODO(crbug.com/487357825): ToCalcValue() should know when to not
+      // apply zoom.
+      float saved_zoom = length_resolver.Zoom();
+      const_cast<CSSLengthResolver&>(length_resolver).SetZoom(1.0f);
+      auto* result = function->ToCalcValue(length_resolver);
+      const_cast<CSSLengthResolver&>(length_resolver).SetZoom(saved_zoom);
+      return result;
     } else {
       NOTREACHED();
     }
@@ -180,8 +238,8 @@ StyleColor::UnresolvedRelativeColor::UnresolvedRelativeColor(
     // of the origin color (rather than defaulting to 100%, as it does in the
     // absolute syntax).
     alpha_was_specified_ = false;
-    scoped_refptr<CalculationExpressionNode> expression =
-        base::MakeRefCounted<CalculationExpressionColorChannelKeywordNode>(
+    const CalculationExpressionNode* expression =
+        MakeGarbageCollected<CalculationExpressionColorChannelKeywordNode>(
             ColorChannelKeyword::kAlpha);
     alpha_ = CalculationValue::CreateSimplified(std::move(expression),
                                                 Length::ValueRange::kAll);
@@ -191,11 +249,15 @@ StyleColor::UnresolvedRelativeColor::UnresolvedRelativeColor(
 void StyleColor::UnresolvedRelativeColor::Trace(Visitor* visitor) const {
   UnresolvedColorFunction::Trace(visitor);
   visitor->Trace(origin_color_);
+  visitor->Trace(channel0_);
+  visitor->Trace(channel1_);
+  visitor->Trace(channel2_);
+  visitor->Trace(alpha_);
 }
 
 CSSValue* StyleColor::UnresolvedRelativeColor::ToCSSValue() const {
-  auto to_css_value = [](const scoped_refptr<const CalculationValue>& channel)
-      -> const CSSValue* {
+  auto to_css_value =
+      [](const Member<const CalculationValue>& channel) -> const CSSValue* {
     if (channel == nullptr) {
       return CSSIdentifierValue::Create(CSSValueID::kNone);
     }
@@ -208,11 +270,11 @@ CSSValue* StyleColor::UnresolvedRelativeColor::ToCSSValue() const {
             channel->Pixels(), CSSPrimitiveValue::UnitType::kNumber);
       }
     }
-    scoped_refptr<const CalculationExpressionNode> expression =
+    const CalculationExpressionNode* expression =
         channel->GetOrCreateExpression();
     if (expression->IsColorChannelKeyword()) {
       return CSSIdentifierValue::Create(ColorChannelKeywordToCSSValueID(
-          To<CalculationExpressionColorChannelKeywordNode>(expression.get())
+          To<CalculationExpressionColorChannelKeywordNode>(expression)
               ->Value()));
     } else {
       return CSSMathFunctionValue::Create(
@@ -284,25 +346,20 @@ Color StyleColor::UnresolvedRelativeColor::Resolve(
   };
 
   std::array<std::optional<double>, 3> params = {
-      to_channel_value(channel0_.get(),
+      to_channel_value(channel0_.Get(),
                        function_metadata.channel_percentage[0]),
-      to_channel_value(channel1_.get(),
+      to_channel_value(channel1_.Get(),
                        function_metadata.channel_percentage[1]),
-      to_channel_value(channel2_.get(),
+      to_channel_value(channel2_.Get(),
                        function_metadata.channel_percentage[2])};
-  std::optional<double> param_alpha = to_channel_value(alpha_.get(), 1.f);
+  std::optional<double> param_alpha = to_channel_value(alpha_.Get(), 1.f);
   ColorFunctionParser::MakePerColorSpaceAdjustments(
       /*is_relative_color=*/true,
       /*is_legacy_syntax=*/false, color_interpolation_space_, params,
       param_alpha);
 
-  Color result = Color::FromColorSpace(color_interpolation_space_, params[0],
-                                       params[1], params[2], param_alpha);
-  if (Color::IsLegacyColorSpace(result.GetColorSpace()) &&
-      !RuntimeEnabledFeatures::CSSRelativeColorPreserveNoneEnabled()) {
-    result.ConvertToColorSpace(Color::ColorSpace::kSRGB);
-  }
-  return result;
+  return Color::FromColorSpace(color_interpolation_space_, params[0], params[1],
+                               params[2], param_alpha);
 }
 
 bool StyleColor::UnresolvedRelativeColor::operator==(
@@ -332,7 +389,9 @@ Color StyleColor::Resolve(const Color& current_color,
     Color result =
         color_or_unresolved_color_function_.unresolved_color_function->Resolve(
             current_color);
-    if (Color::IsLegacyColorSpace(result.GetColorSpace())) {
+    if (Color::IsLegacyColorSpace(result.GetColorSpace()) &&
+        color_or_unresolved_color_function_.unresolved_color_function
+                ->GetType() != UnresolvedColorFunction::Type::kContrastColor) {
       result.ConvertToColorSpace(Color::ColorSpace::kSRGB);
     }
     return result;
@@ -353,15 +412,6 @@ Color StyleColor::Resolve(const Color& current_color,
                             /*is_in_web_app_scope=*/false);
   }
   return GetColor();
-}
-
-Color StyleColor::ResolveWithAlpha(Color current_color,
-                                   mojom::blink::ColorScheme color_scheme,
-                                   int alpha,
-                                   bool* is_current_color) const {
-  Color color = Resolve(current_color, color_scheme, is_current_color);
-  // TODO(crbug.com/1333988) This looks unfriendly to CSS Color 4.
-  return Color(color.Red(), color.Green(), color.Blue(), alpha);
 }
 
 StyleColor StyleColor::ResolveSystemColor(

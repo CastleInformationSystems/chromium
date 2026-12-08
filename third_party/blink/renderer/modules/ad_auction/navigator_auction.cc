@@ -10,7 +10,6 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/checked_math.h"
@@ -74,6 +73,7 @@
 #include "third_party/blink/renderer/core/frame/navigator.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+#include "third_party/blink/renderer/core/geolocation/geolocation_coordinates.h"
 #include "third_party/blink/renderer/core/html/fenced_frame/fenced_frame_config.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/page/page.h"
@@ -81,7 +81,6 @@
 #include "third_party/blink/renderer/modules/ad_auction/join_leave_queue.h"
 #include "third_party/blink/renderer/modules/ad_auction/protected_audience.h"
 #include "third_party/blink/renderer/modules/ad_auction/validate_blink_interest_group.h"
-#include "third_party/blink/renderer/modules/geolocation/geolocation_coordinates.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/heap_traits.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
@@ -89,7 +88,7 @@
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/wtf/text/base64.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
-#include "third_party/blink/renderer/platform/wtf/text/string_operators.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "third_party/boringssl/src/include/openssl/curve25519.h"
@@ -159,9 +158,17 @@ class NavigatorAuction::AuctionHandle final : public AbortSignal::Algorithm {
       visitor->Trace(promise_);
     }
 
-    void Attach(ScriptState* script_state, Rejected* rejected) final {
+    // The default Attach() implementation uses `this` to handle resolved
+    // promises, and the passed in shared Rejected handle to handle rejected
+    // promises. Subclasses may override Attach() to provide their own handler
+    // for rejected promises.
+    void Attach(ScriptState* script_state, Rejected* rejected) override {
       promise_.Unwrap().Then(script_state, this, rejected);
     }
+
+   protected:
+    // Exposed for classes that override Attach().
+    MemberScriptPromise<IDLType>& promise() { return promise_; }
 
    private:
     MemberScriptPromise<IDLType> promise_;
@@ -203,6 +210,61 @@ class NavigatorAuction::AuctionHandle final : public AbortSignal::Algorithm {
                    HeapVector<std::pair<String, blink::ScriptValue>>>&);
 
    private:
+    const mojom::blink::AuctionAdConfigAuctionIdPtr auction_id_;
+    const String seller_name_;
+  };
+
+  // Handles resolution of a single promise in perBuyerTkvSignals.
+  //
+  // Overrides common reject handler to treat rejection as a promise resolution,
+  // with no data passed in, so the auction will continue, but with empty TKV
+  // signals for the affected buyer.
+  class BuyerTkvSignalsResolved
+      : public AuctionHandleFunctionImpl<IDLAny, BuyerTkvSignalsResolved> {
+   public:
+    BuyerTkvSignalsResolved(
+        AuctionHandle* auction_handle,
+        scoped_refptr<const SecurityOrigin> buyer,
+        const MemberScriptPromise<IDLAny>& promise,
+        mojom::blink::AuctionAdConfigAuctionIdPtr auction_id,
+        const String& seller_name);
+
+    void React(ScriptState* script_state, ScriptValue value);
+
+    // Override default reject handler, to instead continue the auction (with no
+    // signals for the current buyer) on promise rejection.
+    void Attach(ScriptState* script_state, Rejected* rejected) override {
+      auto* rejected_buyer_tkv_signals =
+          MakeGarbageCollected<BuyerTkvSignalsRejected>(this);
+      promise().Unwrap().Then(script_state, this, rejected_buyer_tkv_signals);
+    }
+
+   private:
+    // Reject handler that calls into the BuyerTkvSignalsResolved's React()
+    // method to continue the auction, but passing in no contextual signals to
+    // the affected buyer.
+    class BuyerTkvSignalsRejected
+        : public ThenCallable<IDLAny, BuyerTkvSignalsRejected> {
+     public:
+      explicit BuyerTkvSignalsRejected(
+          BuyerTkvSignalsResolved* buyer_tkv_signals_resolved)
+          : buyer_tkv_signals_resolved_(buyer_tkv_signals_resolved) {}
+
+      void Trace(Visitor* visitor) const override {
+        ThenCallable<IDLAny, BuyerTkvSignalsRejected>::Trace(visitor);
+        visitor->Trace(buyer_tkv_signals_resolved_);
+      }
+
+      void React(ScriptState* script_state, ScriptValue) {
+        // Call into the resolution handler, with no data.
+        buyer_tkv_signals_resolved_->React(script_state, ScriptValue());
+      }
+
+     private:
+      const Member<BuyerTkvSignalsResolved> buyer_tkv_signals_resolved_;
+    };
+
+    scoped_refptr<const SecurityOrigin> buyer_;
     const mojom::blink::AuctionAdConfigAuctionIdPtr auction_id_;
     const String seller_name_;
   };
@@ -472,20 +534,18 @@ String ErrorInvalidInterestGroup(const AuctionAdInterestGroup& group,
 
 String ErrorInvalidInterestGroupJson(const AuctionAdInterestGroup& group,
                                      const String& field_name) {
-  return String::Format(
-      "%s for AuctionAdInterestGroup with owner '%s' and name '%s' must be a "
-      "JSON-serializable object.",
-      field_name.Utf8().c_str(), group.owner().Utf8().c_str(),
-      group.name().Utf8().c_str());
+  return StrCat({field_name, " for AuctionAdInterestGroup with owner '",
+                 group.owner(), "' and name '", group.name(),
+                 "' must be a JSON-serializable object."});
 }
 
 String ErrorInvalidAuctionConfigSeller(const String& seller_name,
                                        const String& field_name,
                                        const String& field_value,
                                        const String& error) {
-  return String::Format("%s '%s' for AuctionAdConfig with seller '%s' %s",
-                        field_name.Utf8().c_str(), field_value.Utf8().c_str(),
-                        seller_name.Utf8().c_str(), error.Utf8().c_str());
+  return StrCat({field_name, " '", field_value,
+                 "' for AuctionAdConfig with seller '", seller_name, "' ",
+                 error});
 }
 
 String ErrorInvalidAuctionConfig(const AuctionAdConfig& config,
@@ -498,43 +558,37 @@ String ErrorInvalidAuctionConfig(const AuctionAdConfig& config,
 
 String ErrorInvalidAuctionConfigSellerJson(const String& seller_name,
                                            const String& field_name) {
-  return String::Format(
-      "%s for AuctionAdConfig with seller '%s' must be a JSON-serializable "
-      "object.",
-      field_name.Utf8().c_str(), seller_name.Utf8().c_str());
+  return StrCat({field_name, " for AuctionAdConfig with seller '", seller_name,
+                 "' must be a JSON-serializable object."});
 }
 
 String ErrorInvalidAdRequestConfig(const AdRequestConfig& config,
                                    const String& field_name,
                                    const String& field_value,
                                    const String& error) {
-  return String::Format("%s '%s' for AdRequestConfig with URL '%s' %s",
-                        field_name.Utf8().c_str(), field_value.Utf8().c_str(),
-                        config.adRequestUrl().Utf8().c_str(),
-                        error.Utf8().c_str());
+  return StrCat({field_name, " '", field_value,
+                 "' for AdRequestConfig with URL '", config.adRequestUrl(),
+                 "' ", error});
 }
 
 String ErrorInvalidAuctionConfigUint(const AuctionAdConfig& config,
                                      const String& field_name,
                                      const String& error) {
-  return String::Format("%s for AuctionAdConfig with seller '%s': %s",
-                        field_name.Utf8().c_str(),
-                        config.seller().Utf8().c_str(), error.Utf8().c_str());
+  return StrCat({field_name, " for AuctionAdConfig with seller '",
+                 config.seller(), "': ", error});
 }
 
 String ErrorRenameMismatch(const String& old_field_name,
                            const String& old_field_value,
                            const String& new_field_name,
                            const String& new_field_value) {
-  return String::Format(
-      "%s doesn't have the same value as %s ('%s' vs '%s')",
-      old_field_name.Utf8().c_str(), new_field_name.Utf8().c_str(),
-      old_field_value.Utf8().c_str(), new_field_value.Utf8().c_str());
+  return StrCat({old_field_name, " doesn't have the same value as ",
+                 new_field_name, " ('", old_field_value, "' vs '",
+                 new_field_value, "')"});
 }
 
 String ErrorMissingRequired(const String& required_field_name) {
-  return String::Format("Missing required field %s",
-                        required_field_name.Utf8().c_str());
+  return StrCat({"Missing required field ", required_field_name});
 }
 
 // Console warnings.
@@ -554,10 +608,9 @@ void ConsoleWarnDeprecatedEnum(const ExecutionContext& execution_context,
                                String deprecated_value) {
   AddWarningMessageToConsole(
       execution_context,
-      String::Format("Enum %s used deprecated value %s -- \"dashed-naming\" "
-                     "should be used instead of \"camelCase\".",
-                     enum_name.Utf8().c_str(),
-                     deprecated_value.Utf8().c_str()));
+      StrCat(
+          {"Enum ", enum_name, " used deprecated value ", deprecated_value,
+           " -- \"dashed-naming\" should be used instead of \"camelCase\"."}));
 }
 
 // JSON and Origin conversion helpers.
@@ -657,10 +710,9 @@ bool CopyOwnerFromIdlToMojo(const ExecutionContext& execution_context,
                             mojom::blink::InterestGroup& output) {
   scoped_refptr<const SecurityOrigin> owner = ParseOrigin(input.owner());
   if (!owner) {
-    exception_state.ThrowTypeError(String::Format(
-        "owner '%s' for AuctionAdInterestGroup with name '%s' must be a valid "
-        "https origin.",
-        input.owner().Utf8().c_str(), input.name().Utf8().c_str()));
+    exception_state.ThrowTypeError(StrCat(
+        {"owner '", input.owner(), "' for AuctionAdInterestGroup with name '",
+         input.name(), "' must be a valid https origin."}));
     return false;
   }
 
@@ -669,11 +721,11 @@ bool CopyOwnerFromIdlToMojo(const ExecutionContext& execution_context,
 }
 
 // Converts a sparse vector used in `priority_vector` and
-// `priority_signals_overrides` to a WTF::HashMap, as is used in mojom structs.
+// `priority_signals_overrides` to a HashMap, as is used in mojom structs.
 // Has no failure cases.
-WTF::HashMap<WTF::String, double> ConvertSparseVectorIdlToMojo(
-    const Vector<std::pair<WTF::String, double>>& priority_signals_in) {
-  WTF::HashMap<WTF::String, double> priority_signals_out;
+HashMap<String, double> ConvertSparseVectorIdlToMojo(
+    const Vector<std::pair<String, double>>& priority_signals_in) {
+  HashMap<String, double> priority_signals_out;
   for (const auto& key_value_pair : priority_signals_in) {
     priority_signals_out.insert(key_value_pair.first, key_value_pair.second);
   }
@@ -739,32 +791,34 @@ bool CopySellerCapabilitiesFromIdlToMojo(
   return true;
 }
 
-bool CopyExecutionModeFromIdlToMojo(const ExecutionContext& execution_context,
-                                    ExceptionState& exception_state,
-                                    const AuctionAdInterestGroup& input,
-                                    mojom::blink::InterestGroup& output) {
-  if (!input.hasExecutionMode()) {
-    return true;
-  }
-  const bool used_deprecated_names = input.executionMode() == "groupByOrigin";
-  base::UmaHistogramBoolean(
-      "Ads.InterestGroup.EnumNaming.Renderer.WorkletExecutionMode",
-      used_deprecated_names);
-  if (used_deprecated_names) {
-    ConsoleWarnDeprecatedEnum(execution_context, "executionMode",
-                              input.executionMode());
+bool CopyExecutionModeFromIdlToMojo(
+    const ExecutionContext& execution_context,
+    ExceptionState& exception_state,
+    const String& execution_mode,
+    const bool check_deprecated_names,
+    mojom::blink::InterestGroup::ExecutionMode& output) {
+  if (check_deprecated_names) {
+    const bool used_deprecated_names = execution_mode == "groupByOrigin";
+    base::UmaHistogramBoolean(
+        "Ads.InterestGroup.EnumNaming.Renderer.WorkletExecutionMode",
+        used_deprecated_names);
+    if (used_deprecated_names) {
+      ConsoleWarnDeprecatedEnum(execution_context, "executionMode",
+                                execution_mode);
+    }
   }
 
-  if (input.executionMode() == "compatibility") {
-    output.execution_mode =
-        mojom::blink::InterestGroup::ExecutionMode::kCompatibilityMode;
-  } else if (input.executionMode() == "group-by-origin" ||
-             input.executionMode() == "groupByOrigin") {
-    output.execution_mode =
-        mojom::blink::InterestGroup::ExecutionMode::kGroupedByOriginMode;
-  } else if (input.executionMode() == "frozen-context") {
-    output.execution_mode =
-        mojom::blink::InterestGroup::ExecutionMode::kFrozenContext;
+  if (execution_mode == "compatibility") {
+    output = mojom::blink::InterestGroup::ExecutionMode::kCompatibilityMode;
+    return true;
+  } else if (execution_mode == "group-by-origin" ||
+             (check_deprecated_names && execution_mode == "groupByOrigin")) {
+    output = mojom::blink::InterestGroup::ExecutionMode::kGroupedByOriginMode;
+    return true;
+
+  } else if (execution_mode == "frozen-context") {
+    output = mojom::blink::InterestGroup::ExecutionMode::kFrozenContext;
+    return true;
   }
   // For forward compatibility with new values, don't throw if unrecognized enum
   // values encountered.
@@ -901,11 +955,10 @@ bool CopyMaxTrustedBiddingSignalsURLLengthFromIdlToMojo(
   }
 
   if (input.maxTrustedBiddingSignalsURLLength() < 0) {
-    exception_state.ThrowTypeError(
-        String::Format("maxTrustedBiddingSignalsURLLength of interest group "
-                       "'%s' is less than 0 which is '%d'.",
-                       input.name().Latin1().c_str(),
-                       input.maxTrustedBiddingSignalsURLLength()));
+    exception_state.ThrowTypeError(StrCat(
+        {"maxTrustedBiddingSignalsURLLength of interest group '", input.name(),
+         "' is less than 0 which is '",
+         String::Number(input.maxTrustedBiddingSignalsURLLength()), "'."}));
     return false;
   }
 
@@ -929,11 +982,11 @@ bool CopyTrustedBiddingSignalsCoordinatorFromIdlToMojo(
   scoped_refptr<const SecurityOrigin> trustedBiddingSignalsCoordinator =
       ParseOrigin(input.trustedBiddingSignalsCoordinator());
   if (!trustedBiddingSignalsCoordinator) {
-    exception_state.ThrowTypeError(String::Format(
-        "trustedBiddingSignalsCoordinator '%s' for AuctionAdInterestGroup with "
-        "name '%s' must be a valid https origin.",
-        input.trustedBiddingSignalsCoordinator().Utf8().c_str(),
-        input.name().Utf8().c_str()));
+    exception_state.ThrowTypeError(
+        StrCat({"trustedBiddingSignalsCoordinator '",
+                input.trustedBiddingSignalsCoordinator(),
+                "' for AuctionAdInterestGroup with name '", input.name(),
+                "' must be a valid https origin."}));
     return false;
   }
 
@@ -954,12 +1007,13 @@ bool CopyViewAndClickCountsProvidersFromIdlToMojo(
   for (const String& provider : input.viewAndClickCountsProviders()) {
     scoped_refptr<const SecurityOrigin> parsed_provider = ParseOrigin(provider);
     if (!parsed_provider) {
-      exception_state.ThrowTypeError(String::Format(
-          "viewAndClickCountsProviders '%s' for AuctionAdInterestGroup "
-          "with name '%s' must be a valid https origin.",
-          provider.Utf8().c_str(), input.name().Utf8().c_str()));
+      exception_state.ThrowTypeError(
+          StrCat({"viewAndClickCountsProviders '", provider,
+                  "' for AuctionAdInterestGroup with name '", input.name(),
+                  "' must be a valid https origin."}));
       return false;
     }
+    view_and_click_counts_providers.push_back(parsed_provider);
   }
 
   output.view_and_click_counts_providers =
@@ -1158,9 +1212,9 @@ bool CopyAdditionalBidKeyFromIdlToMojo(
   if (!input.hasAdditionalBidKey()) {
     return true;
   }
-  WTF::Vector<char> decoded_key;
-  if (!WTF::Base64Decode(input.additionalBidKey(), decoded_key,
-                         WTF::Base64DecodePolicy::kForgiving)) {
+  Vector<uint8_t> decoded_key;
+  if (!Base64Decode(input.additionalBidKey(), decoded_key,
+                    Base64DecodePolicy::kForgiving)) {
     exception_state.ThrowTypeError(ErrorInvalidInterestGroup(
         input, "additionalBidKey", input.additionalBidKey(),
         "cannot be base64 decoded."));
@@ -1192,18 +1246,18 @@ bool GetAggregationCoordinatorFromConfig(
   if (!aggregation_coordinator_origin) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kSyntaxError,
-        String::Format(
-            "aggregationCoordinatorOrigin '%s' must be a valid https origin.",
-            config.aggregationCoordinatorOrigin().Utf8().c_str()));
+        StrCat({"aggregationCoordinatorOrigin '",
+                config.aggregationCoordinatorOrigin(),
+                "' must be a valid https origin."}));
     return false;
   }
   if (!aggregation_service::IsAggregationCoordinatorOriginAllowed(
           aggregation_coordinator_origin->ToUrlOrigin())) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kDataError,
-        String::Format("aggregationCoordinatorOrigin '%s' is not a recognized "
-                       "coordinator origin.",
-                       config.aggregationCoordinatorOrigin().Utf8().c_str()));
+        StrCat({"aggregationCoordinatorOrigin '",
+                config.aggregationCoordinatorOrigin(),
+                "' is not a recognized coordinator origin."}));
     return false;
   }
   aggregation_coordinator_origin_out =
@@ -1233,9 +1287,8 @@ bool CopyAdRequestUrlFromIdlToMojo(const ExecutionContext& context,
   if (!ad_request_url.IsValid() ||
       (ad_request_url.Protocol() != url::kHttpsScheme)) {
     exception_state.ThrowTypeError(
-        String::Format("adRequestUrl '%s' for AdRequestConfig must "
-                       "be a valid https origin.",
-                       input.adRequestUrl().Utf8().c_str()));
+        StrCat({"adRequestUrl '", input.adRequestUrl(),
+                "' for AdRequestConfig must be a valid https origin."}));
     return false;
   }
   output.ad_request_url = ad_request_url;
@@ -1349,19 +1402,22 @@ bool CopyAdSignalsFromIdlToMojo(const ExecutionContext& context,
   output.anonymized_proxied_signals.emplace();
 
   for (const auto& signal : input.anonymizedProxiedSignals()) {
-    if (signal == "coarse-geolocation") {
-      output.anonymized_proxied_signals->push_back(
-          blink::mojom::AdSignals::kCourseGeolocation);
-    } else if (signal == "coarse-ua") {
-      output.anonymized_proxied_signals->push_back(
-          blink::mojom::AdSignals::kCourseUserAgent);
-    } else if (signal == "targeting") {
-      output.anonymized_proxied_signals->push_back(
-          blink::mojom::AdSignals::kTargeting);
-    } else if (signal == "user-ad-interests") {
-      output.anonymized_proxied_signals->push_back(
-          blink::mojom::AdSignals::kUserAdInterests);
+    mojom::blink::AdSignals mojo_signal;
+    switch (signal.AsEnum()) {
+      case V8AdSignals::Enum::kCoarseGeolocation:
+        mojo_signal = mojom::blink::AdSignals::kCourseGeolocation;
+        break;
+      case V8AdSignals::Enum::kCoarseUa:
+        mojo_signal = mojom::blink::AdSignals::kCourseUserAgent;
+        break;
+      case V8AdSignals::Enum::kTargeting:
+        mojo_signal = mojom::blink::AdSignals::kTargeting;
+        break;
+      case V8AdSignals::Enum::kUserAdInterests:
+        mojo_signal = mojom::blink::AdSignals::kUserAdInterests;
+        break;
     }
+    output.anonymized_proxied_signals->push_back(mojo_signal);
   }
   return true;
 }
@@ -1379,9 +1435,8 @@ bool CopyFallbackSourceFromIdlToMojo(const ExecutionContext& context,
   if (!fallback_source.IsValid() ||
       (fallback_source.Protocol() != url::kHttpsScheme)) {
     exception_state.ThrowTypeError(
-        String::Format("fallbackSource '%s' for AdRequestConfig must "
-                       "be a valid https origin.",
-                       input.fallbackSource().Utf8().c_str()));
+        StrCat({"fallbackSource '", input.fallbackSource(),
+                "' for AdRequestConfig must be a valid https origin."}));
     return false;
   }
   output.fallback_source = fallback_source;
@@ -1395,9 +1450,9 @@ bool CopySellerFromIdlToMojo(ExceptionState& exception_state,
                              mojom::blink::AuctionAdConfig& output) {
   scoped_refptr<const SecurityOrigin> seller = ParseOrigin(input.seller());
   if (!seller) {
-    exception_state.ThrowTypeError(String::Format(
-        "seller '%s' for AuctionAdConfig must be a valid https origin.",
-        input.seller().Utf8().c_str()));
+    exception_state.ThrowTypeError(
+        StrCat({"seller '", input.seller(),
+                "' for AuctionAdConfig must be a valid https origin."}));
     return false;
   }
   output.seller = seller;
@@ -1655,6 +1710,24 @@ void CopySellerSignalsFromIdlToMojo(
           mojom::blink::AuctionAdConfigField::kSellerSignals, "sellerSignals");
 }
 
+void CopySellerTKVSignalsFromIdlToMojo(
+    NavigatorAuction::AuctionHandle* auction_handle,
+    mojom::blink::AuctionAdConfigAuctionId* auction_id,
+    const AuctionAdConfig& input,
+    mojom::blink::AuctionAdConfig& output) {
+  if (!input.hasSellerTKVSignals()) {
+    output.auction_ad_config_non_shared_params->seller_tkv_signals =
+        mojom::blink::AuctionAdConfigMaybePromiseJson::NewValue(String());
+    return;
+  }
+
+  output.auction_ad_config_non_shared_params->seller_tkv_signals =
+      ConvertJsonPromiseFromIdlToMojo(
+          auction_handle, auction_id, input, input.sellerTKVSignals(),
+          mojom::blink::AuctionAdConfigField::kSellerTKVSignals,
+          "sellerTKVSignals");
+}
+
 // Attempts to build a DirectFromSellerSignalsSubresource. If there is no
 // registered subresource URL `subresource_url` returns nullptr -- processing
 // may continue with the next `subresource_url`.
@@ -1735,9 +1808,10 @@ ConvertDirectFromSellerSignalsFromV8ToMojo(
       // Replace "/" with "%2F" to match the behavior of
       // base::EscapeQueryParamValue(). Also, the subresource won't be found if
       // the URL doesn't match.
-      const KURL subresource_url(
-          direct_from_seller_signals_prefix.GetString() + "?perBuyerSignals=" +
-          EncodeWithURLEscapeSequences(buyer->ToString()).Replace("/", "%2F"));
+      const KURL subresource_url(StrCat(
+          {direct_from_seller_signals_prefix.GetString(), "?perBuyerSignals=",
+           EncodeWithUrlEscapeSequences(buyer->ToString())
+               .Replace("/", "%2F")}));
       mojom::blink::DirectFromSellerSignalsSubresourcePtr maybe_mojo_bundle =
           TryToBuildDirectFromSellerSignalsSubresource(
               subresource_url, seller_origin, resource_fetcher);
@@ -1750,8 +1824,8 @@ ConvertDirectFromSellerSignalsFromV8ToMojo(
   }
 
   {
-    const KURL subresource_url(direct_from_seller_signals_prefix.GetString() +
-                               "?sellerSignals");
+    const KURL subresource_url(StrCat(
+        {direct_from_seller_signals_prefix.GetString(), "?sellerSignals"}));
     mojom::blink::DirectFromSellerSignalsSubresourcePtr maybe_mojo_bundle =
         TryToBuildDirectFromSellerSignalsSubresource(
             subresource_url, seller_origin, resource_fetcher);
@@ -1761,8 +1835,8 @@ ConvertDirectFromSellerSignalsFromV8ToMojo(
   }
 
   {
-    const KURL subresource_url(direct_from_seller_signals_prefix.GetString() +
-                               "?auctionSignals");
+    const KURL subresource_url(StrCat(
+        {direct_from_seller_signals_prefix.GetString(), "?auctionSignals"}));
     mojom::blink::DirectFromSellerSignalsSubresourcePtr maybe_mojo_bundle =
         TryToBuildDirectFromSellerSignalsSubresource(
             subresource_url, seller_origin, resource_fetcher);
@@ -1813,10 +1887,10 @@ void CopyDirectFromSellerSignalsHeaderAdSlotFromIdlToMojo(
   output.expects_direct_from_seller_signals_header_ad_slot = true;
 }
 
-WTF::Vector<mojom::blink::AdKeywordReplacementPtr>
+Vector<mojom::blink::AdKeywordReplacementPtr>
 ConvertNonPromiseDeprecatedRenderURLReplacementsFromV8ToMojo(
     const std::optional<Vector<std::pair<String, String>>>& input) {
-  WTF::Vector<mojom::blink::AdKeywordReplacementPtr> output;
+  Vector<mojom::blink::AdKeywordReplacementPtr> output;
   if (!input.has_value()) {
     return output;
   }
@@ -1865,18 +1939,17 @@ bool CopyAdditionalBidsFromIdlToMojo(
 
   if (!input.hasAuctionNonce()) {
     exception_state.ThrowTypeError(
-        String::Format("additionalBids specified for AuctionAdConfig with "
-                       "seller '%s' which does not have an auctionNonce.",
-                       input.seller().Utf8().c_str()));
+        StrCat({"additionalBids specified for AuctionAdConfig with seller '",
+                input.seller(), "' which does not have an auctionNonce."}));
     return false;
   }
 
   if (!input.hasInterestGroupBuyers() || input.interestGroupBuyers().empty()) {
     exception_state.ThrowTypeError(
-        String::Format("additionalBids specified for AuctionAdConfig with "
-                       "seller '%s' which has no interestGroupBuyers. All "
-                       "additionalBid buyers must be in interestGroupBuyers.",
-                       input.seller().Utf8().c_str()));
+        StrCat({"additionalBids specified for AuctionAdConfig with seller '",
+                input.seller(),
+                "' which has no interestGroupBuyers. All additionalBid buyers "
+                "must be in interestGroupBuyers."}));
     return false;
   }
 
@@ -2006,6 +2079,38 @@ void CopyPerBuyerSignalsFromIdlToMojo(
           input.seller()));
   output.auction_ad_config_non_shared_params->per_buyer_signals =
       mojom::blink::AuctionAdConfigMaybePromisePerBuyerSignals::NewPromise(0);
+}
+
+bool CopyPerBuyerTKVSignalsFromIdlToMojo(
+    ExceptionState& exception_state,
+    NavigatorAuction::AuctionHandle* auction_handle,
+    const mojom::blink::AuctionAdConfigAuctionId* auction_id,
+    const AuctionAdConfig& input,
+    mojom::blink::AuctionAdConfig& output) {
+  if (!input.hasPerBuyerTKVSignals()) {
+    return true;
+  }
+
+  for (const auto& per_buyer_tkv_signals : input.perBuyerTKVSignals()) {
+    scoped_refptr<const SecurityOrigin> buyer =
+        ParseOrigin(per_buyer_tkv_signals.first);
+    if (!buyer) {
+      exception_state.ThrowTypeError(ErrorInvalidAuctionConfig(
+          input, "perBuyerTKVSignals buyer", per_buyer_tkv_signals.first,
+          "must be a valid https origin."));
+      return false;
+    }
+
+    auction_handle->QueueAttachPromiseHandler(
+        MakeGarbageCollected<
+            NavigatorAuction::AuctionHandle::BuyerTkvSignalsResolved>(
+            auction_handle, buyer, per_buyer_tkv_signals.second,
+            auction_id->Clone(), input.seller()));
+    output.auction_ad_config_non_shared_params->per_buyer_tkv_signals.insert(
+        buyer, mojom::blink::AuctionAdConfigMaybePromiseJson::NewPromise(0));
+  }
+
+  return true;
 }
 
 // Returns nullptr + sets exception on failure, or returns a concrete value.
@@ -2242,10 +2347,10 @@ bool CopyPerBuyerGroupLimitsFromIdlToMojo(
 bool ConvertAuctionConfigPrioritySignalsFromIdlToMojo(
     ExceptionState& exception_state,
     const AuctionAdConfig& input,
-    const Vector<std::pair<WTF::String, double>>& priority_signals_in,
-    WTF::HashMap<WTF::String, double>& priority_signals_out) {
+    const Vector<std::pair<String, double>>& priority_signals_in,
+    HashMap<String, double>& priority_signals_out) {
   for (const auto& key_value_pair : priority_signals_in) {
-    if (key_value_pair.first.StartsWith("browserSignals.")) {
+    if (key_value_pair.first.starts_with("browserSignals.")) {
       exception_state.ThrowTypeError(ErrorInvalidAuctionConfig(
           input, "perBuyerPrioritySignals key", key_value_pair.first,
           "must not start with reserved \"browserSignals.\" prefix."));
@@ -2268,7 +2373,7 @@ bool CopyPerBuyerPrioritySignalsFromIdlToMojo(
       .emplace();
   for (const auto& per_buyer_priority_signals :
        input.perBuyerPrioritySignals()) {
-    WTF::HashMap<WTF::String, double> signals;
+    HashMap<String, double> signals;
     if (!ConvertAuctionConfigPrioritySignalsFromIdlToMojo(
             exception_state, input, per_buyer_priority_signals.second,
             signals)) {
@@ -2390,9 +2495,9 @@ bool CopyAuctionReportBuyerDebugModeConfigFromIdlToMojo(
       input.auctionReportBuyerDebugModeConfig();
   bool enabled = debug_mode_config->enabled();
   std::optional<uint64_t> debug_key;
-  if (debug_mode_config->hasDebugKeyNonNull()) {
+  if (debug_mode_config->hasDebugKey() && debug_mode_config->debugKey()) {
     ASSIGN_OR_RETURN(
-        debug_key, CopyBigIntToUint64(debug_mode_config->debugKeyNonNull()),
+        debug_key, CopyBigIntToUint64(*debug_mode_config->debugKey()),
         [&](String error) {
           exception_state.ThrowTypeError(ErrorInvalidAuctionConfigUint(
               input, "auctionReportBuyerDebugModeConfig", error));
@@ -2440,25 +2545,25 @@ mojom::blink::AdSizePtr ParseAdSize(const AuctionAdConfig& input,
       blink::ParseAdSizeString(size.height().Ascii());
   if (width_units == blink::AdSize::LengthUnit::kInvalid) {
     exception_state.ThrowTypeError(ErrorInvalidAuctionConfig(
-        input, String::Format("%s width", field_name), size.width(),
+        input, StrCat({field_name, " width"}), size.width(),
         "must use units '', 'px', 'sw', or 'sh'."));
     return mojom::blink::AdSizePtr();
   }
   if (height_units == blink::AdSize::LengthUnit::kInvalid) {
     exception_state.ThrowTypeError(ErrorInvalidAuctionConfig(
-        input, String::Format("%s height", field_name), size.height(),
+        input, StrCat({field_name, " height"}), size.height(),
         "must use units '', 'px', 'sw', or 'sh'."));
     return mojom::blink::AdSizePtr();
   }
   if (width_val <= 0 || !std::isfinite(width_val)) {
     exception_state.ThrowTypeError(ErrorInvalidAuctionConfig(
-        input, String::Format("%s width", field_name), size.width(),
+        input, StrCat({field_name, " width"}), size.width(),
         "must be finite and positive."));
     return mojom::blink::AdSizePtr();
   }
   if (height_val <= 0 || !std::isfinite(height_val)) {
     exception_state.ThrowTypeError(ErrorInvalidAuctionConfig(
-        input, String::Format("%s height", field_name), size.height(),
+        input, StrCat({field_name, " height"}), size.height(),
         "must be finite and positive."));
     return mojom::blink::AdSizePtr();
   }
@@ -2501,9 +2606,8 @@ bool CopyAllSlotsRequestedSizesFromIdlToMojo(
 
   if (input.allSlotsRequestedSizes().empty()) {
     exception_state.ThrowTypeError(
-        String::Format("allSlotsRequestedSizes for AuctionAdConfig with seller "
-                       "'%s' may not be empty.",
-                       input.seller().Utf8().c_str()));
+        StrCat({"allSlotsRequestedSizes for AuctionAdConfig with seller '",
+                input.seller(), "' may not be empty."}));
     return false;
   }
 
@@ -2520,9 +2624,8 @@ bool CopyAllSlotsRequestedSizesFromIdlToMojo(
     if (!distinct_sizes.insert(*size).second) {
       exception_state.ThrowTypeError(ErrorInvalidAuctionConfig(
           input, "allSlotsRequestedSizes",
-          String::Format(R"({"width": "%s", "height": "%s"})",
-                         unparsed_size->width().Utf8().c_str(),
-                         unparsed_size->height().Utf8().c_str()),
+          StrCat({R"({"width": ")", unparsed_size->width(), R"(", "height": ")",
+                  unparsed_size->height(), "\"}"}),
           "must be distinct from other sizes in the list."));
       return false;
     }
@@ -2533,13 +2636,13 @@ bool CopyAllSlotsRequestedSizesFromIdlToMojo(
 
   // If `requested_size` is set, `all_slots_requested_sizes` must include it.
   if (output.auction_ad_config_non_shared_params->requested_size &&
-      !base::Contains(
-          distinct_sizes,
+      !distinct_sizes.contains(
           *output.auction_ad_config_non_shared_params->requested_size)) {
-    exception_state.ThrowTypeError(String::Format(
-        "allSlotsRequestedSizes for AuctionAdConfig with seller '%s' must "
-        "contain requestedSize as an element when requestedSize is set.",
-        input.seller().Utf8().c_str()));
+    exception_state.ThrowTypeError(
+        StrCat({"allSlotsRequestedSizes for AuctionAdConfig with seller '",
+                input.seller(),
+                "' must contain requestedSize as an element when requestedSize "
+                "is set."}));
     return false;
   }
 
@@ -2584,10 +2687,10 @@ bool CopyAuctionNonceFromIdlToMojo(const ExecutionContext& execution_context,
         base::Uuid::ParseLowercase(input.auctionNonce().Ascii());
     if (!output.auction_ad_config_non_shared_params->auction_nonce
              ->is_valid()) {
-      exception_state.ThrowTypeError(String::Format(
-          "auctionNonce for AuctionAdConfig with seller '%s' must "
-          "be a valid UUIDv4, but got, '%s'.",
-          input.seller().Utf8().c_str(), input.auctionNonce().Ascii().c_str()));
+      exception_state.ThrowTypeError(
+          StrCat({"auctionNonce for AuctionAdConfig with seller '",
+                  input.seller(), "' must be a valid UUIDv4, but got, '",
+                  input.auctionNonce(), "'."}));
       return false;
     }
   }
@@ -2627,6 +2730,11 @@ mojom::blink::AuctionAdConfigPtr IdlAuctionConfigToMojo(
   }
 
   if (!CopySellerFromIdlToMojo(exception_state, config, *mojo_config) ||
+      (config.hasExecutionMode() &&
+       !CopyExecutionModeFromIdlToMojo(
+           context, exception_state, config.executionMode(),
+           /*check_deprecated_names=*/false,
+           mojo_config->auction_ad_config_non_shared_params->execution_mode)) ||
       !CopyServerResponseFromIdlToMojo(auction_handle, auction_id.get(),
                                        exception_state, config, *mojo_config) ||
       !CopyDecisionLogicUrlFromIdlToMojo(context, exception_state, config,
@@ -2666,7 +2774,10 @@ mojom::blink::AuctionAdConfigPtr IdlAuctionConfigToMojo(
       !CopyAggregationCoordinatorOriginFromIdlToMojo(exception_state, config,
                                                      *mojo_config) ||
       !CopyPerBuyerRealTimeReportingTypesFromIdlToMojo(exception_state, config,
-                                                       *mojo_config)) {
+                                                       *mojo_config) ||
+      !CopyPerBuyerTKVSignalsFromIdlToMojo(exception_state, auction_handle,
+                                           auction_id.get(), config,
+                                           *mojo_config)) {
     return mojom::blink::AuctionAdConfigPtr();
   }
 
@@ -2684,6 +2795,8 @@ mojom::blink::AuctionAdConfigPtr IdlAuctionConfigToMojo(
                                   *mojo_config);
   CopySellerSignalsFromIdlToMojo(auction_handle, auction_id.get(), config,
                                  *mojo_config);
+  CopySellerTKVSignalsFromIdlToMojo(auction_handle, auction_id.get(), config,
+                                    *mojo_config);
   CopyDirectFromSellerSignalsFromIdlToMojo(auction_handle, auction_id.get(),
                                            config, *mojo_config);
   CopyDirectFromSellerSignalsHeaderAdSlotFromIdlToMojo(
@@ -3036,10 +3149,9 @@ std::optional<mojom::blink::AuctionDataConfigPtr> createAuctionDataConfig(
       scoped_refptr<const SecurityOrigin> buyer =
           ParseOrigin(per_buyer_config.first);
       if (!buyer) {
-        exception_state.ThrowTypeError(String::Format(
-            "buyer origin '%s' for AdAuctionDataConfig must be a valid "
-            "https origin.",
-            per_buyer_config.first.Utf8().c_str()));
+        exception_state.ThrowTypeError(StrCat(
+            {"buyer origin '", per_buyer_config.first,
+             "' for AdAuctionDataConfig must be a valid https origin."}));
         return std::nullopt;
       }
 
@@ -3081,12 +3193,30 @@ scoped_refptr<const SecurityOrigin> ParseAndValidateOrigin(
     ExceptionState& exception_state) {
   scoped_refptr<const SecurityOrigin> origin = ParseOrigin(origin_string);
   if (!origin_string) {
-    exception_state.ThrowTypeError(String::Format(
-        "%s '%s' for AdAuctionDataConfig must be a valid https origin.",
-        field_name.Utf8().c_str(), origin_string.Utf8().c_str()));
+    exception_state.ThrowTypeError(
+        StrCat({field_name, " '", origin_string,
+                "' for AdAuctionDataConfig must be a valid https origin."}));
     return nullptr;
   }
   return origin;
+}
+
+bool AuctionConfigHasLocalAuctions(AuctionAdConfig* config) {
+  // First, check that the top-level auction is server hosted.
+  if (!config->hasServerResponse()) {
+    return true;
+  }
+
+  // Next, verify that all component auctions are also server hosted.
+  if (config->hasComponentAuctions()) {
+    for (AuctionAdConfig* component_auction_config :
+         config->componentAuctions()) {
+      if (!component_auction_config->hasServerResponse()) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -3171,6 +3301,41 @@ void NavigatorAuction::AuctionHandle::PerBuyerSignalsResolved::React(
   }
 }
 
+NavigatorAuction::AuctionHandle::BuyerTkvSignalsResolved::
+    BuyerTkvSignalsResolved(
+        AuctionHandle* auction_handle,
+        scoped_refptr<const SecurityOrigin> buyer,
+        const MemberScriptPromise<IDLAny>& promise,
+        mojom::blink::AuctionAdConfigAuctionIdPtr auction_id,
+        const String& seller_name)
+    : AuctionHandleFunctionImpl(auction_handle, promise, /*is_input=*/true),
+      buyer_(buyer),
+      auction_id_(std::move(auction_id)),
+      seller_name_(seller_name) {}
+
+void NavigatorAuction::AuctionHandle::BuyerTkvSignalsResolved::React(
+    ScriptState* script_state,
+    ScriptValue value) {
+  OnResolved();
+
+  if (!script_state->ContextIsValid()) {
+    return;
+  }
+
+  String maybe_json;
+  if (!value.IsEmpty()) {
+    if (!Jsonify(*script_state, value.V8Value(), maybe_json)) {
+      maybe_json = String();
+      // TODO(crbug.com/412588114): Consider throwing an exception here. It
+      // won't be possible to catch the exception, but it will be visible via an
+      // `unhandledrejection` event.
+    }
+  }
+
+  auction_handle()->mojo_pipe()->ResolvedBuyerTkvSignalsPromise(
+      auction_id_->Clone(), buyer_, maybe_json);
+}
+
 NavigatorAuction::AuctionHandle::DeprecatedRenderURLReplacementsResolved::
     DeprecatedRenderURLReplacementsResolved(
         AuctionHandle* auction_handle,
@@ -3189,14 +3354,13 @@ void NavigatorAuction::AuctionHandle::DeprecatedRenderURLReplacementsResolved::
   if (!script_state->ContextIsValid()) {
     return;
   }
-  WTF::Vector<mojom::blink::AdKeywordReplacementPtr>
+  Vector<mojom::blink::AdKeywordReplacementPtr>
       deprecated_render_url_replacements =
           ConvertNonPromiseDeprecatedRenderURLReplacementsFromV8ToMojo(value);
   for (const auto& replacement : deprecated_render_url_replacements) {
-    if (!(replacement->match.StartsWith("${") &&
-          replacement->match.EndsWith("}")) &&
-        !(replacement->match.StartsWith("%%") &&
-          replacement->match.EndsWith("%%"))) {
+    const String& match = replacement->match;
+    if (!(match.starts_with("${") && match.ends_with('}')) &&
+        !(match.starts_with("%%") && match.ends_with("%%"))) {
       V8ThrowException::ThrowTypeError(
           script_state->GetIsolate(),
           "Replacements must be of the form '${...}' or '%%...%%'");
@@ -3400,16 +3564,14 @@ void NavigatorAuction::AuctionHandle::ResolveToConfigResolved::React(
 NavigatorAuction::NavigatorAuction(Navigator& navigator)
     : Supplement(navigator),
       queued_cross_site_joins_(kMaxActiveCrossSiteJoins,
-                               WTF::BindRepeating(&NavigatorAuction::StartJoin,
-                                                  WrapWeakPersistent(this))),
-      queued_cross_site_leaves_(
-          kMaxActiveCrossSiteLeaves,
-          WTF::BindRepeating(&NavigatorAuction::StartLeave,
-                             WrapWeakPersistent(this))),
-      queued_cross_site_clears_(
-          kMaxActiveCrossSiteClears,
-          WTF::BindRepeating(&NavigatorAuction::StartClear,
-                             WrapWeakPersistent(this))),
+                               BindRepeating(&NavigatorAuction::StartJoin,
+                                             WrapWeakPersistent(this))),
+      queued_cross_site_leaves_(kMaxActiveCrossSiteLeaves,
+                                BindRepeating(&NavigatorAuction::StartLeave,
+                                              WrapWeakPersistent(this))),
+      queued_cross_site_clears_(kMaxActiveCrossSiteClears,
+                                BindRepeating(&NavigatorAuction::StartClear,
+                                              WrapWeakPersistent(this))),
       ad_auction_service_(navigator.GetExecutionContext()),
       protected_audience_(MakeGarbageCollected<ProtectedAudience>(
           navigator.GetExecutionContext())) {
@@ -3471,8 +3633,10 @@ ScriptPromise<IDLUndefined> NavigatorAuction::joinAdInterestGroup(
 
   if (!CopySellerCapabilitiesFromIdlToMojo(*context, exception_state, *group,
                                            *mojo_group) ||
-      !CopyExecutionModeFromIdlToMojo(*context, exception_state, *group,
-                                      *mojo_group) ||
+      (group->hasExecutionMode() &&
+       !CopyExecutionModeFromIdlToMojo(
+           *context, exception_state, group->executionMode(),
+           /*check_deprecated_names=*/true, mojo_group->execution_mode)) ||
       !CopyBiddingLogicUrlFromIdlToMojo(*context, exception_state, *group,
                                         *mojo_group) ||
       !CopyWasmHelperUrlFromIdlToMojo(*context, exception_state, *group,
@@ -3534,8 +3698,8 @@ ScriptPromise<IDLUndefined> NavigatorAuction::joinAdInterestGroup(
   auto promise = resolver->Promise();
   mojom::blink::AdAuctionService::JoinInterestGroupCallback callback =
       resolver->WrapCallbackInScriptScope(
-          WTF::BindOnce(&NavigatorAuction::JoinComplete,
-                        WrapWeakPersistent(this), is_cross_origin));
+          BindOnce(&NavigatorAuction::JoinComplete, WrapWeakPersistent(this),
+                   is_cross_origin));
 
   PendingJoin pending_join{std::move(mojo_group), std::move(callback)};
   if (is_cross_origin) {
@@ -3575,10 +3739,10 @@ ScriptPromise<IDLUndefined> NavigatorAuction::leaveAdInterestGroup(
     ExceptionState& exception_state) {
   scoped_refptr<const SecurityOrigin> owner = ParseOrigin(group_key->owner());
   if (!owner) {
-    exception_state.ThrowTypeError("owner '" + group_key->owner() +
-                                   "' for AuctionAdInterestGroup with name '" +
-                                   group_key->name() +
-                                   "' must be a valid https origin.");
+    exception_state.ThrowTypeError(
+        StrCat({"owner '", group_key->owner(),
+                "' for AuctionAdInterestGroup with name '", group_key->name(),
+                "' must be a valid https origin."}));
     return EmptyPromise();
   }
 
@@ -3598,8 +3762,8 @@ ScriptPromise<IDLUndefined> NavigatorAuction::leaveAdInterestGroup(
   auto promise = resolver->Promise();
   mojom::blink::AdAuctionService::LeaveInterestGroupCallback callback =
       resolver->WrapCallbackInScriptScope(
-          WTF::BindOnce(&NavigatorAuction::LeaveComplete,
-                        WrapWeakPersistent(this), is_cross_origin));
+          BindOnce(&NavigatorAuction::LeaveComplete, WrapWeakPersistent(this),
+                   is_cross_origin));
 
   PendingLeave pending_leave{std::move(owner), std::move(group_key->name()),
                              std::move(callback)};
@@ -3687,8 +3851,8 @@ ScriptPromise<IDLUndefined> NavigatorAuction::clearOriginJoinedAdInterestGroups(
     ExceptionState& exception_state) {
   scoped_refptr<const SecurityOrigin> owner = ParseOrigin(owner_string);
   if (!owner) {
-    exception_state.ThrowTypeError("owner '" + owner_string +
-                                   "' must be a valid https origin.");
+    exception_state.ThrowTypeError(
+        StrCat({"owner '", owner_string, "' must be a valid https origin."}));
     return EmptyPromise();
   }
 
@@ -3708,8 +3872,8 @@ ScriptPromise<IDLUndefined> NavigatorAuction::clearOriginJoinedAdInterestGroups(
   auto promise = resolver->Promise();
   mojom::blink::AdAuctionService::LeaveInterestGroupCallback callback =
       resolver->WrapCallbackInScriptScope(
-          WTF::BindOnce(&NavigatorAuction::ClearComplete,
-                        WrapWeakPersistent(this), is_cross_origin));
+          BindOnce(&NavigatorAuction::ClearComplete, WrapWeakPersistent(this),
+                   is_cross_origin));
 
   PendingClear pending_clear{owner, std::move(interest_groups_to_keep),
                              std::move(callback)};
@@ -3808,14 +3972,16 @@ namespace {
 String CombineAuctionNonce(base::Uuid base_auction_nonce,
                            uint32_t auction_nonce_counter) {
   CHECK(base_auction_nonce.is_valid());
-  String base_nonce_string(base_auction_nonce.AsLowercaseString());
-  bool ok;
-  uint32_t base_nonce_suffix = base_nonce_string.Right(6).HexToUIntStrict(&ok);
-  CHECK(ok) << "Unexpected: invalid base auction nonce.";
-  uint32_t nonce_suffix = base_nonce_suffix + auction_nonce_counter;
+  const std::string& base_nonce_string = base_auction_nonce.AsLowercaseString();
+  auto [base_nonce_prefix_string, base_nonce_suffix_string] =
+      base::as_byte_span(base_nonce_string).split_at<30>();
+  auto base_nonce_suffix = HexStringToUint(StringView(base_nonce_suffix_string),
+                                           NumberParsingOptions::Strict());
+  CHECK(base_nonce_suffix) << "Unexpected: invalid base auction nonce.";
+  uint32_t nonce_suffix = *base_nonce_suffix + auction_nonce_counter;
 
   StringBuilder nonce_builder;
-  nonce_builder.Append(base_nonce_string.Left(30));
+  nonce_builder.Append(base_nonce_prefix_string);
   nonce_builder.AppendFormat("%06x", nonce_suffix & 0x00FFFFFF);
   return nonce_builder.ReleaseString();
 }
@@ -3854,6 +4020,12 @@ NavigatorAuction::runAdAuction(ScriptState* script_state,
                                AuctionAdConfig* mutable_config,
                                ExceptionState& exception_state,
                                base::TimeTicks start_time) {
+  if (base::FeatureList::IsEnabled(
+          blink::features::kFledgeDisableLocalAdsAuctions) &&
+      AuctionConfigHasLocalAuctions(mutable_config)) {
+    return ScriptPromise<IDLNullable<V8UnionFencedFrameConfigOrUSVString>>();
+  }
+
   ExecutionContext* context = ExecutionContext::From(script_state);
 
   if (!HandleOldDictNamesRun(mutable_config, exception_state)) {
@@ -3902,10 +4074,10 @@ NavigatorAuction::runAdAuction(ScriptState* script_state,
   bool is_server_auction = config->hasServerResponse();
   ad_auction_service_->RunAdAuction(
       std::move(mojo_config), std::move(abort_receiver),
-      WTF::BindOnce(&NavigatorAuction::AuctionHandle::AuctionComplete,
-                    WrapPersistent(auction_handle), WrapPersistent(resolver),
-                    std::move(scoped_abort_state), std::move(start_time),
-                    std::move(is_server_auction)));
+      blink::BindOnce(&NavigatorAuction::AuctionHandle::AuctionComplete,
+                      WrapPersistent(auction_handle), WrapPersistent(resolver),
+                      std::move(scoped_abort_state), std::move(start_time),
+                      std::move(is_server_auction)));
   return promise;
 }
 
@@ -3988,7 +4160,7 @@ ScriptPromise<IDLUSVString> NavigatorAuction::deprecatedURNToURL(
   auto promise = resolver->Promise();
   ad_auction_service_->DeprecatedGetURLFromURN(
       std::move(uuid_url), send_reports,
-      resolver->WrapCallbackInScriptScope(WTF::BindOnce(
+      resolver->WrapCallbackInScriptScope(BindOnce(
           &NavigatorAuction::GetURLFromURNComplete, WrapPersistent(this))));
   return promise;
 }
@@ -4037,23 +4209,22 @@ ScriptPromise<IDLUndefined> NavigatorAuction::deprecatedReplaceInURN(
   }
   Vector<mojom::blink::AdKeywordReplacementPtr> replacements_list;
   for (const auto& replacement : replacements) {
-    if (!(replacement.first.StartsWith("${") &&
-          replacement.first.EndsWith("}")) &&
-        !(replacement.first.StartsWith("%%") &&
-          replacement.first.EndsWith("%%"))) {
+    const String& first = replacement.first;
+    if (!(first.starts_with("${") && first.ends_with('}')) &&
+        !(first.starts_with("%%") && first.ends_with("%%"))) {
       exception_state.ThrowTypeError(
           "Replacements must be of the form '${...}' or '%%...%%'");
       return EmptyPromise();
     }
-    replacements_list.push_back(mojom::blink::AdKeywordReplacement::New(
-        replacement.first, replacement.second));
+    replacements_list.push_back(
+        mojom::blink::AdKeywordReplacement::New(first, replacement.second));
   }
   auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(
       script_state, exception_state.GetContext());
   auto promise = resolver->Promise();
   ad_auction_service_->DeprecatedReplaceInURN(
       std::move(uuid_url), std::move(replacements_list),
-      resolver->WrapCallbackInScriptScope(WTF::BindOnce(
+      resolver->WrapCallbackInScriptScope(BindOnce(
           &NavigatorAuction::ReplaceInURNComplete, WrapPersistent(this))));
   return promise;
 }
@@ -4131,8 +4302,8 @@ ScriptPromise<Ads> NavigatorAuction::createAdRequest(
   auto promise = resolver->Promise();
   ad_auction_service_->CreateAdRequest(
       std::move(mojo_config),
-      resolver->WrapCallbackInScriptScope(WTF::BindOnce(
-          &NavigatorAuction::AdsRequested, WrapPersistent(this))));
+      resolver->WrapCallbackInScriptScope(
+          BindOnce(&NavigatorAuction::AdsRequested, WrapPersistent(this))));
   return promise;
 }
 
@@ -4152,7 +4323,7 @@ ScriptPromise<Ads> NavigatorAuction::createAdRequest(
 }
 
 void NavigatorAuction::AdsRequested(ScriptPromiseResolver<Ads>* resolver,
-                                    const WTF::String&) {
+                                    const String&) {
   // TODO(https://crbug.com/1249186): Add full impl of methods.
   resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
       resolver->GetScriptState()->GetIsolate(),
@@ -4198,7 +4369,7 @@ ScriptPromise<IDLString> NavigatorAuction::finalizeAd(
   auto promise = resolver->Promise();
   ad_auction_service_->FinalizeAd(
       ads->GetGuid(), std::move(mojo_config),
-      resolver->WrapCallbackInScriptScope(WTF::BindOnce(
+      resolver->WrapCallbackInScriptScope(BindOnce(
           &NavigatorAuction::FinalizeAdComplete, WrapPersistent(this))));
   return promise;
 }
@@ -4377,12 +4548,9 @@ bool NavigatorAuction::AuctionHandle::MaybeResolveAuction() {
 
   if (resolve_to_config_.value() == true) {
     auction_resolver_->Resolve(
-        MakeGarbageCollected<V8UnionFencedFrameConfigOrUSVString>(
-            FencedFrameConfig::From(auction_config_.value())));
+        FencedFrameConfig::From(auction_config_.value()));
   } else {
-    auction_resolver_->Resolve(
-        MakeGarbageCollected<V8UnionFencedFrameConfigOrUSVString>(
-            KURL(auction_config_->urn_uuid().value())));
+    auction_resolver_->Resolve(KURL(auction_config_->urn_uuid().value()));
   }
   return true;
 }
@@ -4498,8 +4666,8 @@ ScriptPromise<AdAuctionData> NavigatorAuction::getInterestGroupAdAuctionData(
   if (!script_state->ContextIsValid()) {
     return EmptyPromise();
   }
-  WTF::HashMap<scoped_refptr<const SecurityOrigin>,
-               scoped_refptr<const SecurityOrigin>>
+  HashMap<scoped_refptr<const SecurityOrigin>,
+          scoped_refptr<const SecurityOrigin>>
       sellers;
   bool is_single_seller = false;
   // Keep the seller being required when
@@ -4541,9 +4709,9 @@ ScriptPromise<AdAuctionData> NavigatorAuction::getInterestGroupAdAuctionData(
     scoped_refptr<const SecurityOrigin> seller =
         ParseAndValidateOrigin(config->seller(), "seller", exception_state);
     if (!seller) {
-      exception_state.ThrowTypeError(String::Format(
-          "seller '%s' for AdAuctionDataConfig must be a valid https origin.",
-          config->seller().Utf8().c_str()));
+      exception_state.ThrowTypeError(
+          StrCat({"seller '", config->seller(),
+                  "' for AdAuctionDataConfig must be a valid https origin."}));
       return EmptyPromise();
     }
     scoped_refptr<const SecurityOrigin> coordinator;
@@ -4551,10 +4719,9 @@ ScriptPromise<AdAuctionData> NavigatorAuction::getInterestGroupAdAuctionData(
       coordinator = ParseAndValidateOrigin(
           config->coordinatorOrigin(), "coordinatorOrigin", exception_state);
       if (!coordinator) {
-        exception_state.ThrowTypeError(String::Format(
-            "coordinatorOrigin '%s' for AdAuctionDataConfig must be "
-            "a valid https origin.",
-            config->coordinatorOrigin().Utf8().c_str()));
+        exception_state.ThrowTypeError(StrCat(
+            {"coordinatorOrigin '", config->coordinatorOrigin(),
+             "' for AdAuctionDataConfig must be a valid https origin."}));
         return EmptyPromise();
       }
     }
@@ -4566,9 +4733,9 @@ ScriptPromise<AdAuctionData> NavigatorAuction::getInterestGroupAdAuctionData(
           seller_and_coordinator->seller(), "seller", exception_state);
       if (!seller) {
         exception_state.ThrowTypeError(
-            String::Format("seller '%s' in sellers for AdAuctionDataConfig "
-                           "must be a valid https origin.",
-                           seller_and_coordinator->seller().Utf8().c_str()));
+            StrCat({"seller '", seller_and_coordinator->seller(),
+                    "' in sellers for AdAuctionDataConfig "
+                    "must be a valid https origin."}));
         return EmptyPromise();
       }
       if (sellers.Contains(seller)) {
@@ -4582,10 +4749,11 @@ ScriptPromise<AdAuctionData> NavigatorAuction::getInterestGroupAdAuctionData(
             ParseAndValidateOrigin(seller_and_coordinator->coordinatorOrigin(),
                                    "coordinatorOrigin", exception_state);
         if (!coordinator) {
-          exception_state.ThrowTypeError(String::Format(
-              "coordinatorOrigin '%s' in sellers for AdAuctionDataConfig must "
-              "be a valid https origin.",
-              seller_and_coordinator->coordinatorOrigin().Utf8().c_str()));
+          exception_state.ThrowTypeError(
+              StrCat({"coordinatorOrigin '",
+                      seller_and_coordinator->coordinatorOrigin(),
+                      "' in sellers for AdAuctionDataConfig must be a valid "
+                      "https origin."}));
           return EmptyPromise();
         }
       }
@@ -4604,7 +4772,7 @@ ScriptPromise<AdAuctionData> NavigatorAuction::getInterestGroupAdAuctionData(
   auto promise = resolver->Promise();
   ad_auction_service_->GetInterestGroupAdAuctionData(
       std::move(sellers), std::move(*maybe_config_ptr),
-      resolver->WrapCallbackInScriptScope(WTF::BindOnce(
+      resolver->WrapCallbackInScriptScope(blink::BindOnce(
           &NavigatorAuction::GetInterestGroupAdAuctionDataComplete,
           WrapPersistent(this), std::move(start_time), is_single_seller)));
   return promise;

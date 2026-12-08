@@ -18,7 +18,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
-import static org.robolectric.annotation.LooperMode.Mode.PAUSED;
 
 import android.animation.Animator;
 import android.animation.ValueAnimator;
@@ -36,7 +35,6 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.LooperMode;
 
 import org.chromium.base.Callback;
 import org.chromium.base.FeatureOverrides;
@@ -51,9 +49,8 @@ import java.util.concurrent.TimeoutException;
 
 /** Unit tests for {@link MessageAnimationCoordinator}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@LooperMode(PAUSED)
 public class MessageAnimationCoordinatorUnitTest {
-    private MessageQueueDelegate mQueueDelegate =
+    private final MessageQueueDelegate mQueueDelegate =
             Mockito.spy(
                     new MessageQueueDelegate() {
                         @Override
@@ -536,7 +533,6 @@ public class MessageAnimationCoordinatorUnitTest {
                                 MessagesMetrics.StackingAnimationType.SHOW_ALL)
                         .expectIntRecord("Android.Messages.Stacking.InsertAtFront", 1)
                         .expectIntRecord("Android.Messages.Stacking.InsertAtBack", 2)
-                        .expectIntRecord("Android.Messages.Stacking.BlockedByBrowserControl", 1)
                         .build();
         MessageState m1 = buildMessageState();
         setMessageIdentifier(m1, 1);
@@ -610,10 +606,6 @@ public class MessageAnimationCoordinatorUnitTest {
                             Arrays.asList(m1, m2), false, () -> {});
                 });
 
-        var blockedByBrowserControl =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Android.Messages.Stacking.BlockedByBrowserControl", 1);
-
         // M1 is waiting to be shown.
         currentMessages = mAnimationCoordinator.getCurrentDisplayedMessages();
         Assert.assertArrayEquals(new MessageState[] {null, null}, currentMessages.toArray());
@@ -626,7 +618,6 @@ public class MessageAnimationCoordinatorUnitTest {
         // Nothing happens, as message queue is not ready yet.
         currentMessages = mAnimationCoordinator.getCurrentDisplayedMessages();
         Assert.assertArrayEquals(new MessageState[] {null, null}, currentMessages.toArray());
-        blockedByBrowserControl.assertExpected("Messages should be blocked by browser control.");
 
         var histogramWatcher =
                 HistogramWatcher.newBuilder()
@@ -724,9 +715,6 @@ public class MessageAnimationCoordinatorUnitTest {
         MessageState m2 = buildMessageState();
         setMessageIdentifier(m2, 2);
         doReturn(false).when(mContainer).runAfterInitialMessageLayout(any());
-        var histogramWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Android.Messages.Stacking.BlockedByContainerNotInitialized", 1);
 
         mAnimationCoordinator.updateWithStacking(Arrays.asList(m1, null), false, () -> {});
 
@@ -743,7 +731,6 @@ public class MessageAnimationCoordinatorUnitTest {
 
         var currentMessages = mAnimationCoordinator.getCurrentDisplayedMessages();
         Assert.assertArrayEquals(new MessageState[] {m1, null}, currentMessages.toArray());
-        histogramWatcher.assertExpected();
     }
 
     @Test

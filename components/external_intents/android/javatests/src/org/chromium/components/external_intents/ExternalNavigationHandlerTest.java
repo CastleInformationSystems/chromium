@@ -4,6 +4,8 @@
 
 package org.chromium.components.external_intents;
 
+import static com.google.common.truth.Truth.assertThat;
+
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
@@ -42,13 +44,12 @@ import org.mockito.quality.Strictness;
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.supplier.Supplier;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Features;
 import org.chromium.base.test.util.MaxAndroidSdkLevel;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
-import org.chromium.components.external_intents.ExternalNavigationHandler.IncognitoDialogDelegate;
+import org.chromium.components.external_intents.ExternalNavigationHandler.IncognitoDialogDelegateWithFallback;
 import org.chromium.components.external_intents.ExternalNavigationHandler.OverrideUrlLoadingResult;
 import org.chromium.components.external_intents.ExternalNavigationHandler.OverrideUrlLoadingResultType;
 import org.chromium.components.external_intents.ExternalNavigationParams.AsyncActionTakenParams;
@@ -57,6 +58,7 @@ import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
 import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
 import org.chromium.ui.test.util.BlankUiTestActivity;
@@ -68,15 +70,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /** Instrumentation tests for {@link ExternalNavigationHandler}. */
 @RunWith(BaseJUnit4ClassRunner.class)
 @Batch(Batch.UNIT_TESTS)
 @Features.DisableFeatures(ExternalIntentsFeatures.EXTERNAL_NAVIGATION_DEBUG_LOGS_NAME)
-@Features.EnableFeatures({
-    ExternalIntentsFeatures.BLOCK_FRAME_RENAVIGATIONS_NAME,
-    ExternalIntentsFeatures.BLOCK_INTENTS_TO_SELF_NAME
-})
 public class ExternalNavigationHandlerTest {
     // Expectations
     private static final int IGNORE = 0x0;
@@ -89,6 +88,7 @@ public class ExternalNavigationHandlerTest {
     private static final boolean IS_CUSTOM_TAB_INTENT = true;
     private static final boolean SEND_TO_EXTERNAL_APPS = true;
     private static final boolean INTENT_STARTED_TASK = true;
+    private static final boolean CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME = true;
 
     private static final String SELF_PACKAGE_NAME = "test.app.name";
     private static final String INTENT_APP_PACKAGE_NAME = "com.imdb.mobile";
@@ -176,10 +176,16 @@ public class ExternalNavigationHandlerTest {
     private static final String INVALID_WEBAPK_PACKAGE_NAME = WEBAPK_PACKAGE_PREFIX + ".invalid";
 
     private static final String SELF_SCHEME = "selfscheme";
+    private static final String DIGITAL_CREDENTIALS_URL = "openid4vp-v1-unsigned://authorize";
+    private static final String HAIP_VP_URL = "haip-vp://authorize";
+    private static final String HAIP_VCI_URL = "haip-vci://authorize";
+    private static final String MDOC_URL = "mdoc://authorize";
+    private static final String OPENID4VCI_URL = "openid-credential-offer://authorize";
+    private static final String DIGITAL_CREDENTIALS_PACKAGE_NAME = "pkg.dcc";
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
 
-    @Mock private IncognitoDialogDelegate mIncognitoDialogDelegateMock;
+    @Mock private IncognitoDialogDelegateWithFallback mIncognitoDialogDelegateMock;
     @Mock private WindowAndroid mWindowAndroidMock;
 
     private Context mContext;
@@ -363,7 +369,8 @@ public class ExternalNavigationHandlerTest {
                 Intent.parseUri("http://example.test", Intent.URI_INTENT_SCHEME),
                 !IS_CUSTOM_TAB_INTENT,
                 !SEND_TO_EXTERNAL_APPS,
-                !INTENT_STARTED_TASK);
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(
                 PageTransition.LINK | PageTransition.FROM_API, false, false, 0, true, false);
         redirectHandler.updateNewUrlLoading(
@@ -423,7 +430,7 @@ public class ExternalNavigationHandlerTest {
     @SmallTest
     public void testIgnore() {
         // Ensure the following URLs are not broadcast for external navigation.
-        String urlsToIgnore[] =
+        String[] urlsToIgnore =
                 new String[] {
                     "about:test",
                     "content:test", // Content URLs should not be exposed outside of Chrome.
@@ -431,9 +438,14 @@ public class ExternalNavigationHandlerTest {
                     "chrome-native://newtab",
                     "devtools://foo",
                     "fido://something",
+                    "intent:chrome-urls#Intent;package=com.android.chrome;scheme=fido;end;",
+                    "intent:chrome-urls#Intent;package=com.android.chrome;scheme=FIDO;end;",
                     "intent:chrome-urls#Intent;package=com.android.chrome;scheme=about;end;",
+                    "intent:chrome-urls#Intent;package=com.android.chrome;scheme=ABOUT;end;",
                     "intent:chrome-urls#Intent;package=com.android.chrome;scheme=chrome;end;",
+                    "intent:chrome-urls#Intent;package=com.android.chrome;scheme=CHROME;end;",
                     "intent://com.android.chrome.FileProvider/foo.html#Intent;scheme=content;end;",
+                    "intent://com.android.chrome.FileProvider/foo.html#Intent;scheme=CONTENT;end;",
                     "intent:///x.mhtml#Intent;package=com.android.chrome;action=android.intent.action.VIEW;scheme=file;end;"
                 };
         for (String url : urlsToIgnore) {
@@ -614,7 +626,6 @@ public class ExternalNavigationHandlerTest {
                 .withPageTransition(transitionTypeIncomingIntent)
                 .withIsRendererInitiated(false)
                 .withIsRedirect(true)
-                .withChromeAppInForegroundRequired(true)
                 .expecting(
                         OverrideUrlLoadingResultType.OVERRIDE_WITH_EXTERNAL_INTENT,
                         START_OTHER_ACTIVITY);
@@ -633,7 +644,6 @@ public class ExternalNavigationHandlerTest {
                 .withPageTransition(transitionTypeIncomingIntent)
                 .withIsRendererInitiated(false)
                 .withIsRedirect(true)
-                .withChromeAppInForegroundRequired(true)
                 .expecting(OverrideUrlLoadingResultType.OVERRIDE_WITH_NAVIGATE_TAB, IGNORE);
     }
 
@@ -732,7 +742,11 @@ public class ExternalNavigationHandlerTest {
         // Ignore if url is redirected, transition type is IncomingIntent and a new intent doesn't
         // have any new resolver.
         redirectHandler.updateIntent(
-                ytIntent, !IS_CUSTOM_TAB_INTENT, !SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                ytIntent,
+                !IS_CUSTOM_TAB_INTENT,
+                !SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, false, false);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, true, false, 0, false, false);
         checkUrl(YOUTUBE_MOBILE_URL, redirectHandler)
@@ -743,7 +757,11 @@ public class ExternalNavigationHandlerTest {
 
         // Do not ignore if a new intent has any new resolver.
         redirectHandler.updateIntent(
-                fooIntent, !IS_CUSTOM_TAB_INTENT, !SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                fooIntent,
+                !IS_CUSTOM_TAB_INTENT,
+                !SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, false, false);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, true, false, 0, false, false);
         checkUrl(YOUTUBE_MOBILE_URL, redirectHandler)
@@ -756,13 +774,44 @@ public class ExternalNavigationHandlerTest {
 
         // Do not ignore if a new intent cannot be handled by Chrome.
         redirectHandler.updateIntent(
-                fooIntent, !IS_CUSTOM_TAB_INTENT, !SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                fooIntent,
+                !IS_CUSTOM_TAB_INTENT,
+                !SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, false, false);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, true, false, 0, false, false);
         checkUrl("intent://myownurl", redirectHandler)
                 .withPageTransition(transTypeLinkFromIntent)
                 .withIsRendererInitiated(false)
                 .withIsRedirect(true)
+                .expecting(
+                        OverrideUrlLoadingResultType.OVERRIDE_WITH_EXTERNAL_INTENT,
+                        START_OTHER_ACTIVITY);
+    }
+
+    @Test
+    @SmallTest
+    public void testInitialIntentCanLeaveChromeForCct() throws URISyntaxException {
+        mDelegate.add(new IntentActivity(YOUTUBE_MOBILE_URL, YOUTUBE_PACKAGE_NAME));
+
+        RedirectHandler redirectHandler = RedirectHandler.create();
+        Intent ytIntent = Intent.parseUri(YOUTUBE_MOBILE_URL, Intent.URI_INTENT_SCHEME);
+        int transTypeLinkFromIntent = PageTransition.LINK | PageTransition.FROM_API;
+
+        // Ignore if url is redirected, transition type is IncomingIntent and a new intent doesn't
+        // have any new resolver.
+        redirectHandler.updateIntent(
+                ytIntent,
+                IS_CUSTOM_TAB_INTENT,
+                SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
+        redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, true, false);
+        checkUrl(YOUTUBE_MOBILE_URL, redirectHandler)
+                .withPageTransition(transTypeLinkFromIntent)
+                .withIsRendererInitiated(false)
+                .withIsRedirect(false)
                 .expecting(
                         OverrideUrlLoadingResultType.OVERRIDE_WITH_EXTERNAL_INTENT,
                         START_OTHER_ACTIVITY);
@@ -780,7 +829,11 @@ public class ExternalNavigationHandlerTest {
 
         // Ignore if an initial Intent was heading to Chrome.
         redirectHandler.updateIntent(
-                fooIntent, !IS_CUSTOM_TAB_INTENT, !SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                fooIntent,
+                !IS_CUSTOM_TAB_INTENT,
+                !SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, false, false);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, true, false, 0, false, false);
         checkUrl(YOUTUBE_MOBILE_URL, redirectHandler)
@@ -791,7 +844,11 @@ public class ExternalNavigationHandlerTest {
 
         // Do not ignore if the URI has an external protocol.
         redirectHandler.updateIntent(
-                fooIntent, !IS_CUSTOM_TAB_INTENT, !SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                fooIntent,
+                !IS_CUSTOM_TAB_INTENT,
+                !SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, false, false);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, true, false, 0, false, false);
         checkUrl("market://1234", redirectHandler)
@@ -815,7 +872,11 @@ public class ExternalNavigationHandlerTest {
         Intent barIntent = Intent.parseUri(YOUTUBE_URL, Intent.URI_INTENT_SCHEME);
         barIntent.setPackage(mContext.getPackageName());
         redirectHandler.updateIntent(
-                barIntent, IS_CUSTOM_TAB_INTENT, !SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                barIntent,
+                IS_CUSTOM_TAB_INTENT,
+                !SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, false, false);
         checkUrl(YOUTUBE_URL, redirectHandler)
                 .withPageTransition(transTypeLinkFromIntent)
@@ -826,7 +887,11 @@ public class ExternalNavigationHandlerTest {
         Intent fooIntent = Intent.parseUri("http://foo.com/", Intent.URI_INTENT_SCHEME);
         fooIntent.setPackage(mContext.getPackageName());
         redirectHandler.updateIntent(
-                fooIntent, IS_CUSTOM_TAB_INTENT, !SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                fooIntent,
+                IS_CUSTOM_TAB_INTENT,
+                !SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, false, false);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, true, false, 0, false, false);
         checkUrl(YOUTUBE_URL, redirectHandler)
@@ -840,7 +905,11 @@ public class ExternalNavigationHandlerTest {
         Intent extraIntent2 = Intent.parseUri(YOUTUBE_URL, Intent.URI_INTENT_SCHEME);
         extraIntent2.setPackage(mContext.getPackageName());
         redirectHandler.updateIntent(
-                extraIntent2, IS_CUSTOM_TAB_INTENT, SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                extraIntent2,
+                IS_CUSTOM_TAB_INTENT,
+                SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, false, false);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, true, false, 0, false, false);
         checkUrl(YOUTUBE_URL, redirectHandler)
@@ -854,7 +923,11 @@ public class ExternalNavigationHandlerTest {
         Intent extraIntent3 = Intent.parseUri(YOUTUBE_URL, Intent.URI_INTENT_SCHEME);
         extraIntent3.setPackage(mContext.getPackageName());
         redirectHandler.updateIntent(
-                extraIntent3, IS_CUSTOM_TAB_INTENT, SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                extraIntent3,
+                IS_CUSTOM_TAB_INTENT,
+                SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, false, false);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, true, false, 0, false, false);
         checkUrl(YOUTUBE_URL, redirectHandler)
@@ -867,7 +940,11 @@ public class ExternalNavigationHandlerTest {
 
         // External intent for a user-initiated navigation should always be allowed.
         redirectHandler.updateIntent(
-                fooIntent, IS_CUSTOM_TAB_INTENT, !SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                fooIntent,
+                IS_CUSTOM_TAB_INTENT,
+                !SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(transTypeLinkFromIntent, false, false, 0, false, false);
         // Simulate a real user navigation.
         redirectHandler.updateNewUrlLoading(PageTransition.LINK, false, true, 0, false, true);
@@ -889,7 +966,11 @@ public class ExternalNavigationHandlerTest {
 
         Intent intent = Intent.parseUri(IMDB_APP_INTENT_FOR_TOM_HANKS, Intent.URI_INTENT_SCHEME);
         redirectHandler.updateIntent(
-                intent, !IS_CUSTOM_TAB_INTENT, !SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                intent,
+                !IS_CUSTOM_TAB_INTENT,
+                !SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
         redirectHandler.updateNewUrlLoading(
                 transTypeTopLevelFromIntent, false, false, 0, true, false);
         redirectHandler.updateNewUrlLoading(
@@ -1138,10 +1219,10 @@ public class ExternalNavigationHandlerTest {
                                 filter,
                                 new Instrumentation.ActivityResult(Activity.RESULT_OK, null),
                                 true);
-        Intent dummyIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
-        dummyIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent testIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
+        testIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity activity =
-                InstrumentationRegistry.getInstrumentation().startActivitySync(dummyIntent);
+                InstrumentationRegistry.getInstrumentation().startActivitySync(testIntent);
         mDelegate.setContext(activity);
         mDelegate.setCanLoadUrlInTab(true);
         try {
@@ -1206,10 +1287,10 @@ public class ExternalNavigationHandlerTest {
 
     private void doTestFallbackUrl_ChromeCanHandle_Incognito(final boolean clearRedirectHandler) {
         mDelegate.add(new IntentActivity("https", "package"));
-        Intent dummyIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
-        dummyIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent testIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
+        testIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity activity =
-                InstrumentationRegistry.getInstrumentation().startActivitySync(dummyIntent);
+                InstrumentationRegistry.getInstrumentation().startActivitySync(testIntent);
         mDelegate.setContext(activity);
         mDelegate.setCanLoadUrlInTab(true);
         try {
@@ -1294,10 +1375,10 @@ public class ExternalNavigationHandlerTest {
                                 filter,
                                 new Instrumentation.ActivityResult(Activity.RESULT_OK, null),
                                 true);
-        Intent dummyIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
-        dummyIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent testIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
+        testIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity activity =
-                InstrumentationRegistry.getInstrumentation().startActivitySync(dummyIntent);
+                InstrumentationRegistry.getInstrumentation().startActivitySync(testIntent);
         mDelegate.setContext(activity);
         mDelegate.setCanLoadUrlInTab(true);
         mDelegate.setShouldPresentLeavingIncognitoDialog(true);
@@ -1375,10 +1456,10 @@ public class ExternalNavigationHandlerTest {
     @MediumTest
     public void testFallbackUrl_ChromeCanHandle_Incognito_DelegateHandleDialogPresentation() {
         mDelegate.add(new IntentActivity("https", "package"));
-        Intent dummyIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
-        dummyIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent testIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
+        testIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity activity =
-                InstrumentationRegistry.getInstrumentation().startActivitySync(dummyIntent);
+                InstrumentationRegistry.getInstrumentation().startActivitySync(testIntent);
         mDelegate.setContext(activity);
         mDelegate.setCanLoadUrlInTab(true);
         mDelegate.setShouldPresentLeavingIncognitoDialog(true);
@@ -1473,10 +1554,10 @@ public class ExternalNavigationHandlerTest {
     public void runIncognitoAlertDialogDismissedTest(
             long navId, Runnable testCallback, boolean shouldDismiss) {
         mDelegate.add(new IntentActivity("imdb:", INTENT_APP_PACKAGE_NAME));
-        Intent dummyIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
-        dummyIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent testIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
+        testIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity activity =
-                InstrumentationRegistry.getInstrumentation().startActivitySync(dummyIntent);
+                InstrumentationRegistry.getInstrumentation().startActivitySync(testIntent);
         mDelegate.setContext(activity);
         mDelegate.setCanLoadUrlInTab(true);
         try {
@@ -1497,7 +1578,8 @@ public class ExternalNavigationHandlerTest {
                         Assert.assertNull(mUrlHandler.mStartActivityIntent);
                         Assert.assertNull(mUrlHandler.mNewUrlAfterClobbering);
                     });
-            IncognitoDialogDelegate delegateSpy = mUrlHandler.spyIncognitoDialogDelegate();
+            IncognitoDialogDelegateWithFallback delegateSpy =
+                    mUrlHandler.spyIncognitoDialogDelegate();
             Mockito.doReturn(true).when(delegateSpy).isShowing();
             ThreadUtils.runOnUiThreadBlocking(
                     () -> {
@@ -1545,6 +1627,264 @@ public class ExternalNavigationHandlerTest {
     public void testIncognitoAlertDialogNotDismissedOnSameNavigation() {
         int navId = 1;
         runIncognitoAlertDialogDismissedTest(
+                navId,
+                () -> {
+                    mUrlHandler.onNavigationStarted(navId);
+                    mUrlHandler.onNavigationFinished(navId);
+                },
+                false);
+    }
+
+    @Test
+    @MediumTest
+    public void testDigitalCredentialsWarningDialog_PositiveClick() {
+        mUrlHandler.sendIntentsForReal();
+        IntentFilter filter = new IntentFilter(Intent.ACTION_VIEW);
+        filter.addCategory(Intent.CATEGORY_BROWSABLE);
+        filter.addDataScheme("openid4vp-v1-unsigned");
+        ActivityMonitor monitor =
+                InstrumentationRegistry.getInstrumentation()
+                        .addMonitor(
+                                filter,
+                                new Instrumentation.ActivityResult(Activity.RESULT_OK, null),
+                                true);
+        Intent testIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
+        testIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity activity =
+                InstrumentationRegistry.getInstrumentation().startActivitySync(testIntent);
+        mDelegate.setContext(activity);
+        mDelegate.setCanLoadUrlInTab(true);
+
+        mDelegate.add(
+                new IntentActivity("openid4vp-v1-unsigned", DIGITAL_CREDENTIALS_PACKAGE_NAME));
+
+        try {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        checkUrl(DIGITAL_CREDENTIALS_URL, redirectHandlerForLinkClick())
+                                .withHasUserGesture(true)
+                                .expecting(
+                                        OverrideUrlLoadingResultType.OVERRIDE_WITH_ASYNC_ACTION,
+                                        IGNORE);
+                        Assert.assertNull(mUrlHandler.mStartActivityIntent);
+                        Assert.assertNull(mUrlHandler.mNewUrlAfterClobbering);
+
+                        mUrlHandler.mDigitalCredentialsWarningDialogDelegate.onClick(
+                                null, ModalDialogProperties.ButtonType.POSITIVE);
+                    });
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        Assert.assertNull(mUrlHandler.mNewUrlAfterClobbering);
+                        Assert.assertEquals(1, monitor.getHits());
+                        Assert.assertEquals(
+                                DIGITAL_CREDENTIALS_URL,
+                                mUrlHandler.mStartActivityIntent.getDataString());
+                    });
+        } finally {
+            activity.finish();
+            InstrumentationRegistry.getInstrumentation().removeMonitor(monitor);
+        }
+    }
+
+    private void checkDigitalCredentialsWarningDialogShow(String scheme, String url) {
+        mDelegate.add(new IntentActivity(scheme, DIGITAL_CREDENTIALS_PACKAGE_NAME));
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    checkUrl(url, redirectHandlerForLinkClick())
+                            .withHasUserGesture(true)
+                            .expecting(
+                                    OverrideUrlLoadingResultType.OVERRIDE_WITH_ASYNC_ACTION,
+                                    IGNORE);
+                    mUrlHandler.mDigitalCredentialsWarningDialogDelegate.onClick(
+                            null, ModalDialogProperties.ButtonType.NEGATIVE);
+                });
+    }
+
+    @Test
+    @MediumTest
+    public void testDigitalCredentialsWarningDialog_HaipVp() {
+        checkDigitalCredentialsWarningDialogShow("haip-vp", HAIP_VP_URL);
+    }
+
+    @Test
+    @MediumTest
+    public void testDigitalCredentialsWarningDialog_HaipVci() {
+        checkDigitalCredentialsWarningDialogShow("haip-vci", HAIP_VCI_URL);
+    }
+
+    @Test
+    @MediumTest
+    public void testDigitalCredentialsWarningDialog_Mdoc() {
+        checkDigitalCredentialsWarningDialogShow("mdoc", MDOC_URL);
+    }
+
+    @Test
+    @MediumTest
+    public void testDigitalCredentialsWarningDialog_OpenId4Vci() {
+        checkDigitalCredentialsWarningDialogShow("openid-credential-offer", OPENID4VCI_URL);
+    }
+
+    @Test
+    @MediumTest
+    public void testDigitalCredentialsWarningDialog_NegativeClick() {
+        mUrlHandler.sendIntentsForReal();
+        IntentFilter filter = new IntentFilter(Intent.ACTION_VIEW);
+        filter.addCategory(Intent.CATEGORY_BROWSABLE);
+        filter.addDataScheme("openid4vp-v1-unsigned");
+        ActivityMonitor monitor =
+                InstrumentationRegistry.getInstrumentation()
+                        .addMonitor(
+                                filter,
+                                new Instrumentation.ActivityResult(Activity.RESULT_OK, null),
+                                true);
+        Intent testIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
+        testIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity activity =
+                InstrumentationRegistry.getInstrumentation().startActivitySync(testIntent);
+        mDelegate.setContext(activity);
+        mDelegate.setCanLoadUrlInTab(true);
+
+        mDelegate.add(
+                new IntentActivity("openid4vp-v1-unsigned", DIGITAL_CREDENTIALS_PACKAGE_NAME));
+
+        try {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        checkUrl(DIGITAL_CREDENTIALS_URL, redirectHandlerForLinkClick())
+                                .withHasUserGesture(true)
+                                .expecting(
+                                        OverrideUrlLoadingResultType.OVERRIDE_WITH_ASYNC_ACTION,
+                                        IGNORE);
+                        Assert.assertNull(mUrlHandler.mStartActivityIntent);
+                        Assert.assertNull(mUrlHandler.mNewUrlAfterClobbering);
+
+                        mUrlHandler.mDigitalCredentialsWarningDialogDelegate.onClick(
+                                null, ModalDialogProperties.ButtonType.NEGATIVE);
+                    });
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        Assert.assertNull(mUrlHandler.mNewUrlAfterClobbering);
+                        Assert.assertEquals(0, monitor.getHits());
+                        Assert.assertNull(mUrlHandler.mStartActivityIntent);
+                    });
+        } finally {
+            activity.finish();
+            InstrumentationRegistry.getInstrumentation().removeMonitor(monitor);
+        }
+    }
+
+    @Test
+    @MediumTest
+    public void testDigitalCredentialsWarningDialog_Dismiss() {
+        mUrlHandler.sendIntentsForReal();
+        IntentFilter filter = new IntentFilter(Intent.ACTION_VIEW);
+        filter.addCategory(Intent.CATEGORY_BROWSABLE);
+        filter.addDataScheme("openid4vp-v1-unsigned");
+        ActivityMonitor monitor =
+                InstrumentationRegistry.getInstrumentation()
+                        .addMonitor(
+                                filter,
+                                new Instrumentation.ActivityResult(Activity.RESULT_OK, null),
+                                true);
+        Intent testIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
+        testIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity activity =
+                InstrumentationRegistry.getInstrumentation().startActivitySync(testIntent);
+        mDelegate.setContext(activity);
+        mDelegate.setCanLoadUrlInTab(true);
+
+        mDelegate.add(
+                new IntentActivity("openid4vp-v1-unsigned", DIGITAL_CREDENTIALS_PACKAGE_NAME));
+
+        try {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        checkUrl(DIGITAL_CREDENTIALS_URL, redirectHandlerForLinkClick())
+                                .withHasUserGesture(true)
+                                .expecting(
+                                        OverrideUrlLoadingResultType.OVERRIDE_WITH_ASYNC_ACTION,
+                                        IGNORE);
+                        Assert.assertNull(mUrlHandler.mStartActivityIntent);
+                        Assert.assertNull(mUrlHandler.mNewUrlAfterClobbering);
+
+                        mUrlHandler.mDigitalCredentialsWarningDialogDelegate.onDismiss(
+                                null, DialogDismissalCause.NAVIGATE);
+                    });
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        Assert.assertNull(mUrlHandler.mNewUrlAfterClobbering);
+                        Assert.assertEquals(0, monitor.getHits());
+                        Assert.assertNull(mUrlHandler.mStartActivityIntent);
+                    });
+        } finally {
+            activity.finish();
+            InstrumentationRegistry.getInstrumentation().removeMonitor(monitor);
+        }
+    }
+
+    public void runDigitalCredentialsWarningDialogDismissedTest(
+            long navId, Runnable testCallback, boolean shouldDismiss) {
+        mDelegate.add(
+                new IntentActivity("openid4vp-v1-unsigned", DIGITAL_CREDENTIALS_PACKAGE_NAME));
+        Intent testIntent = new Intent(mRealApplicationContext, BlankUiTestActivity.class);
+        testIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity activity =
+                InstrumentationRegistry.getInstrumentation().startActivitySync(testIntent);
+        mDelegate.setContext(activity);
+        mDelegate.setCanLoadUrlInTab(true);
+        try {
+            mDelegate.setCanResolveActivityForExternalSchemes(true);
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        RedirectHandler redirectHandler = RedirectHandler.create();
+                        redirectHandler.updateNewUrlLoading(
+                                PageTransition.LINK, false, true, 0, false, true);
+                        checkUrl(DIGITAL_CREDENTIALS_URL, redirectHandler)
+                                .withHasUserGesture(true)
+                                .withNavigationId(navId)
+                                .expecting(
+                                        OverrideUrlLoadingResultType.OVERRIDE_WITH_ASYNC_ACTION,
+                                        IGNORE);
+                        Assert.assertNull(mUrlHandler.mStartActivityIntent);
+                        Assert.assertNull(mUrlHandler.mNewUrlAfterClobbering);
+                    });
+            ExternalNavigationHandler.DigitalCredentialsWarningDialogDelegate delegateSpy =
+                    mUrlHandler.spyDigitalCredentialsWarningDialogDelegate();
+            Mockito.doReturn(true).when(delegateSpy).isShowing();
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        testCallback.run();
+                    });
+            if (shouldDismiss) {
+                Mockito.verify(delegateSpy).cancelDialog();
+            } else {
+                Mockito.verify(delegateSpy, never()).cancelDialog();
+                // Dialog must be canceled before Activity finishes since the ModalDialogManager
+                // isn't hooked up.
+                delegateSpy.cancelDialog();
+            }
+        } finally {
+            activity.finish();
+        }
+    }
+
+    @Test
+    @MediumTest
+    public void testDigitalCredentialsWarningDialogDismissedOnNewNavigation() {
+        int navId = 1;
+        runDigitalCredentialsWarningDialogDismissedTest(
+                navId,
+                () -> {
+                    mUrlHandler.onNavigationStarted(navId + 1);
+                },
+                true);
+    }
+
+    @Test
+    @MediumTest
+    public void testDigitalCredentialsWarningDialogNotDismissedOnSameNavigation() {
+        int navId = 1;
+        runDigitalCredentialsWarningDialogDismissedTest(
                 navId,
                 () -> {
                     mUrlHandler.onNavigationStarted(navId);
@@ -1758,7 +2098,7 @@ public class ExternalNavigationHandlerTest {
                 .expecting(OverrideUrlLoadingResultType.OVERRIDE_WITH_NAVIGATE_TAB, IGNORE);
 
         mDelegate.setCanResolveActivityForExternalSchemes(true);
-        // As a result of intent resolution fallback, we have clobberred the current tab and the
+        // As a result of intent resolution fallback, we have clobbered the current tab and the
         // sending site has learned that an app is not installed. In order to prevent chaining this
         // and learning about more not-installed apps, even URLs that would otherwise successfully
         // launch an app will use the fallback URL.
@@ -1831,18 +2171,6 @@ public class ExternalNavigationHandlerTest {
 
     @Test
     @SmallTest
-    public void testNotChromeAppInForegroundRequired() {
-        mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
-        mDelegate.setIsChromeAppInForeground(false);
-        checkUrl(YOUTUBE_URL, redirectHandlerForLinkClick())
-                .withChromeAppInForegroundRequired(false)
-                .expecting(
-                        OverrideUrlLoadingResultType.OVERRIDE_WITH_EXTERNAL_INTENT,
-                        START_OTHER_ACTIVITY);
-    }
-
-    @Test
-    @SmallTest
     public void testCreatesIntentsToOpenInNewTab() {
         mDelegate.add(new IntentActivity(YOUTUBE_MOBILE_URL, YOUTUBE_PACKAGE_NAME));
 
@@ -1861,6 +2189,71 @@ public class ExternalNavigationHandlerTest {
         Assert.assertTrue(
                 mUrlHandler.mStartActivityIntent.getBooleanExtra(
                         Browser.EXTRA_CREATE_NEW_TAB, false));
+    }
+
+    @Test
+    @SmallTest
+    public void testReparentTopLevelNavigationWithNoSpecializedHandler() {
+        mDelegate.add(new IntentActivity(YOUTUBE_MOBILE_URL, YOUTUBE_PACKAGE_NAME));
+
+        mUrlHandler = new ExternalNavigationHandlerForTesting(mDelegate);
+        ExternalNavigationParams params =
+                new ExternalNavigationParams.Builder(
+                                new GURL(SEARCH_RESULT_URL_FOR_TOM_HANKS), false)
+                        .setOpenInNewTab(true)
+                        .setIsMainFrame(true)
+                        .setIsRendererInitiated(true)
+                        .setIsInDesktopWindowingMode(true)
+                        .setIsTabInPWA(true)
+                        .setIsInitialNavigationInFrame(true)
+                        .setRedirectHandler(redirectHandlerForLinkClick())
+                        .build();
+        OverrideUrlLoadingResult result = mUrlHandler.shouldOverrideUrlLoading(params);
+        Assert.assertEquals(
+                OverrideUrlLoadingResultType.OVERRIDE_WITH_REPARENT_TO_BROWSER,
+                result.getResultType());
+        Assert.assertNull(mUrlHandler.mStartActivityIntent);
+    }
+
+    @Test
+    @SmallTest
+    public void testDoNotReparentTopLevelNavigationWithSpecializedHandler() {
+        mDelegate.add(new IntentActivity(YOUTUBE_MOBILE_URL, YOUTUBE_PACKAGE_NAME));
+
+        mUrlHandler = new ExternalNavigationHandlerForTesting(mDelegate);
+        ExternalNavigationParams params =
+                new ExternalNavigationParams.Builder(new GURL(YOUTUBE_MOBILE_URL), false)
+                        .setOpenInNewTab(true)
+                        .setIsMainFrame(true)
+                        .setIsRendererInitiated(true)
+                        .setIsInDesktopWindowingMode(true)
+                        .setIsTabInPWA(true)
+                        .setIsInitialNavigationInFrame(true)
+                        .setRedirectHandler(redirectHandlerForLinkClick())
+                        .build();
+        OverrideUrlLoadingResult result = mUrlHandler.shouldOverrideUrlLoading(params);
+        Assert.assertEquals(
+                OverrideUrlLoadingResultType.OVERRIDE_WITH_EXTERNAL_INTENT, result.getResultType());
+        Assert.assertNotNull(mUrlHandler.mStartActivityIntent);
+    }
+
+    @Test
+    @SmallTest
+    public void testDoNotReparentSelfNavigation() {
+        mUrlHandler = new ExternalNavigationHandlerForTesting(mDelegate);
+        ExternalNavigationParams params =
+                new ExternalNavigationParams.Builder(new GURL(YOUTUBE_MOBILE_URL), false)
+                        .setOpenInNewTab(true)
+                        .setIsMainFrame(true)
+                        .setIsRendererInitiated(true)
+                        .setIsInDesktopWindowingMode(true)
+                        .setIsTabInPWA(true)
+                        .setIsInitialNavigationInFrame(false)
+                        .setRedirectHandler(redirectHandlerForLinkClick())
+                        .build();
+        OverrideUrlLoadingResult result = mUrlHandler.shouldOverrideUrlLoading(params);
+        Assert.assertEquals(OverrideUrlLoadingResultType.NO_OVERRIDE, result.getResultType());
+        Assert.assertTrue(mUrlHandler.mStartActivityIntent == null);
     }
 
     @Test
@@ -1995,6 +2388,8 @@ public class ExternalNavigationHandlerTest {
                         OverrideUrlLoadingResultType.OVERRIDE_WITH_EXTERNAL_INTENT,
                         START_OTHER_ACTIVITY);
         // Schemes on Android are case-sensitive, so ensure the scheme is passed through as-is.
+        // It would be better if they were normalized to lower case for standards compliance,
+        // but this breaks some APKs that have mixed-case schemes.
         Assert.assertEquals("w3irD", mUrlHandler.mStartActivityIntent.getScheme());
     }
 
@@ -2117,7 +2512,7 @@ public class ExternalNavigationHandlerTest {
 
     @Test
     @SmallTest
-    @MinAndroidSdkLevel(33) // TODO(twellington): Replace with version code when available.
+    @MinAndroidSdkLevel(Build.VERSION_CODES.TIRAMISU)
     public void testFileAccessHtml_AndroidT() {
         String fileUrl = "file:///sdcard/Downloads/test.html";
 
@@ -2441,7 +2836,7 @@ public class ExternalNavigationHandlerTest {
     @SmallTest
     public void testIsPackageSpecializedHandler_NoResolveInfo() {
         String packageName = "";
-        List<ResolveInfo> resolveInfos = new ArrayList<ResolveInfo>();
+        List<ResolveInfo> resolveInfos = new ArrayList<>();
         Assert.assertEquals(
                 0,
                 ExternalNavigationHandler.getSpecializedHandlersWithFilter(
@@ -2578,7 +2973,7 @@ public class ExternalNavigationHandlerTest {
     public void testUrlIntentToOtherBrowser() {
         mDelegate.setResolvesToOtherBrowser(true);
 
-        String unsafeUrls[] =
+        String[] unsafeUrls =
                 new String[] {
                     "intent:#Intent;S.EXTRA_HIDDEN_URL=encodedUrl;action=CUSTOM.ACTION;end",
                     "intent:#Intent;S.EXTRA_HIDDEN_URL=encodedUrl;end",
@@ -2679,20 +3074,23 @@ public class ExternalNavigationHandlerTest {
 
     @Test
     @SmallTest
-    public void testEmbedderInitiatedNavigationsLeaveBrowser() {
-        mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
-        RedirectHandler redirectHandler = RedirectHandler.create();
-        redirectHandler.updateNewUrlLoading(
-                PageTransition.AUTO_BOOKMARK, false, false, 0, false, false);
+    public void testSelfOnlySpecializedHandler_StaysInTab() {
+        // Jatter: the browser's own App Links make it a specialized handler for its web app's
+        // host. A link there it is loading stays in the tab instead of coming back as an intent.
+        mDelegate.add(new IntentActivity(YOUTUBE_URL, SELF_PACKAGE_NAME));
 
-        checkUrl(YOUTUBE_URL, redirectHandler)
-                .withIsRendererInitiated(false)
+        checkUrl(YOUTUBE_URL, redirectHandlerForLinkClick())
                 .expecting(OverrideUrlLoadingResultType.NO_OVERRIDE, IGNORE);
+    }
 
-        mDelegate.setShouldEmbedderInitiatedNavigationsStayInBrowser(false);
+    @Test
+    @SmallTest
+    public void testSelfAndOtherSpecializedHandlers_LaunchesIntent() {
+        // Another app that claims the URL still gets it, as without the browser's own claim.
+        mDelegate.add(new IntentActivity(YOUTUBE_URL, SELF_PACKAGE_NAME));
+        mDelegate.add(new IntentActivity(YOUTUBE_URL, YOUTUBE_PACKAGE_NAME));
 
-        checkUrl(YOUTUBE_URL, redirectHandler)
-                .withIsRendererInitiated(false)
+        checkUrl(YOUTUBE_URL, redirectHandlerForLinkClick())
                 .expecting(
                         OverrideUrlLoadingResultType.OVERRIDE_WITH_EXTERNAL_INTENT,
                         START_OTHER_ACTIVITY);
@@ -2828,7 +3226,11 @@ public class ExternalNavigationHandlerTest {
         // Set Chrome AppId for the Intent.
         fooIntent.putExtra(Browser.EXTRA_APPLICATION_ID, SELF_PACKAGE_NAME);
         redirectHandler.updateIntent(
-                fooIntent, !IS_CUSTOM_TAB_INTENT, !SEND_TO_EXTERNAL_APPS, !INTENT_STARTED_TASK);
+                fooIntent,
+                !IS_CUSTOM_TAB_INTENT,
+                !SEND_TO_EXTERNAL_APPS,
+                !INTENT_STARTED_TASK,
+                !CAN_INITIAL_INTENT_NAVIGATION_LEAVE_CHROME);
 
         redirectHandler.updateNewUrlLoading(
                 PageTransition.LINK | PageTransition.FROM_API, false, false, 0, false, false);
@@ -2955,9 +3357,9 @@ public class ExternalNavigationHandlerTest {
     }
 
     private static class IntentActivity {
-        private String mUrlPrefix;
-        private String mPackageName;
-        private boolean mIsExported;
+        private final String mUrlPrefix;
+        private final String mPackageName;
+        private final boolean mIsExported;
         private boolean mIsNotSpecialized;
 
         public IntentActivity(String urlPrefix, String packageName) {
@@ -3119,9 +3521,17 @@ public class ExternalNavigationHandlerTest {
             return OverrideUrlLoadingResult.forAsyncAction();
         }
 
-        public IncognitoDialogDelegate spyIncognitoDialogDelegate() {
-            mIncognitoDialogDelegate = Mockito.spy(mIncognitoDialogDelegate);
-            return mIncognitoDialogDelegate;
+        public IncognitoDialogDelegateWithFallback spyIncognitoDialogDelegate() {
+            mIncognitoDialogDelegate =
+                    Mockito.spy((IncognitoDialogDelegateWithFallback) mIncognitoDialogDelegate);
+            return (IncognitoDialogDelegateWithFallback) mIncognitoDialogDelegate;
+        }
+
+        public ExternalNavigationHandler.DigitalCredentialsWarningDialogDelegate
+                spyDigitalCredentialsWarningDialogDelegate() {
+            mDigitalCredentialsWarningDialogDelegate =
+                    Mockito.spy(mDigitalCredentialsWarningDialogDelegate);
+            return mDigitalCredentialsWarningDialogDelegate;
         }
     }
 
@@ -3196,13 +3606,9 @@ public class ExternalNavigationHandlerTest {
         }
 
         @Override
-        public boolean shouldDisableExternalIntentRequestsForUrl(GURL url) {
+        public boolean shouldDisableExternalIntentRequestsForUrl(
+                ExternalNavigationParams params, Intent intent) {
             return mShouldDisableExternalIntentRequests;
-        }
-
-        @Override
-        public boolean canLoadUrlInCurrentTab() {
-            return mCanLoadUrlInTab;
         }
 
         @Override
@@ -3263,7 +3669,7 @@ public class ExternalNavigationHandlerTest {
         }
 
         @Override
-        public boolean canCloseTabOnIncognitoIntentLaunch() {
+        public boolean canCloseTabOnIntentLaunch() {
             return false;
         }
 
@@ -3279,7 +3685,7 @@ public class ExternalNavigationHandlerTest {
 
         @Override
         public void setPackageForTrustedCallingApp(Intent intent) {
-            assert mIsCallingAppTrusted;
+            assertThat(mIsCallingAppTrusted).isTrue();
             if (mTargetPackageName != null) {
                 intent.setPackage(mTargetPackageName);
             }
@@ -3288,11 +3694,6 @@ public class ExternalNavigationHandlerTest {
         @Override
         public boolean shouldAvoidDisambiguationDialog(GURL intentDataUrl) {
             return mShouldAvoidDisambiguationDialog;
-        }
-
-        @Override
-        public boolean shouldEmbedderInitiatedNavigationsStayInBrowser() {
-            return mShouldEmbedderInitiatedNavigationsStayInBrowser;
         }
 
         @Override
@@ -3322,6 +3723,39 @@ public class ExternalNavigationHandlerTest {
         @Override
         public void reportIntentToSafeBrowsing(Intent intent) {
             mSafeBrowsingIntent = intent;
+        }
+
+        @Override
+        public Intent createIntentToPreventIncognitoAccess(GURL url) {
+            return null;
+        }
+
+        @Override
+        public boolean wasTabLaunchedFromLinkCreatingNewForegroundTab() {
+            return false;
+        }
+
+        @Override
+        public boolean wasTabLaunchedFromLinkCreatingNewWindow() {
+            return false;
+        }
+
+        @Override
+        public boolean shouldLaunchNewWindow(ExternalNavigationParams params) {
+            return false;
+        }
+
+        @Override
+        public boolean shouldSelfNavigationLaunchAsMultipleTask(ExternalNavigationParams params) {
+            return false;
+        }
+
+        @Override
+        public void setExternalNavigationHelper(ExternalNavigationHelper helper) {}
+
+        @Override
+        public boolean allowExternalNavigationForHttpProtocols(GURL url) {
+            return false;
         }
 
         public void reset() {
@@ -3388,10 +3822,6 @@ public class ExternalNavigationHandlerTest {
             mWillResolveToDisambiguationDialog = value;
         }
 
-        public void setShouldEmbedderInitiatedNavigationsStayInBrowser(boolean value) {
-            mShouldEmbedderInitiatedNavigationsStayInBrowser = value;
-        }
-
         public void setResolvesToOtherBrowser(boolean value) {
             mResolvesToOtherBrowser = value;
         }
@@ -3418,7 +3848,7 @@ public class ExternalNavigationHandlerTest {
 
         private String mReferrerWebappPackageName;
 
-        private ArrayList<IntentActivity> mIntentActivities = new ArrayList<IntentActivity>();
+        private final ArrayList<IntentActivity> mIntentActivities = new ArrayList<>();
         private boolean mCanResolveActivityForExternalSchemes = true;
         private boolean mCanResolveActivityForMarket = true;
         public boolean mIsChromeAppInForeground = true;
@@ -3431,14 +3861,13 @@ public class ExternalNavigationHandlerTest {
         private boolean mShouldAvoidDisambiguationDialog;
         private boolean mWillResolveToDisambiguationDialog;
         private Context mContext;
-        private boolean mShouldEmbedderInitiatedNavigationsStayInBrowser = true;
         private boolean mResolvesToOtherBrowser;
         private boolean mShouldDisableAllExternalIntents;
         private boolean mShouldReturnAsActivityResult;
         private Intent mSafeBrowsingIntent;
     }
 
-    private void checkIntentSanity(Intent intent, String name) {
+    private void checkIntentValidity(Intent intent, String name) {
         Assert.assertTrue(
                 "The invoked " + name + " doesn't have the BROWSABLE category set\n",
                 intent.hasCategory(Intent.CATEGORY_BROWSABLE));
@@ -3458,10 +3887,9 @@ public class ExternalNavigationHandlerTest {
         private boolean mIsIncognito;
         private int mPageTransition = PageTransition.LINK;
         private boolean mIsRedirect;
-        private boolean mChromeAppInForegroundRequired = true;
         private boolean mIsBackgroundTabNavigation;
         private boolean mHasUserGesture;
-        private RedirectHandler mRedirectHandler;
+        private final RedirectHandler mRedirectHandler;
         private boolean mIsRendererInitiated = true;
         private boolean mIsMainFrame = true;
         private boolean mIsInitialNavigationInFrame;
@@ -3495,12 +3923,6 @@ public class ExternalNavigationHandlerTest {
 
         public ExternalNavigationTestParams withHasUserGesture(boolean hasGesture) {
             mHasUserGesture = hasGesture;
-            return this;
-        }
-
-        public ExternalNavigationTestParams withChromeAppInForegroundRequired(
-                boolean foregroundRequired) {
-            mChromeAppInForegroundRequired = foregroundRequired;
             return this;
         }
 
@@ -3552,7 +3974,7 @@ public class ExternalNavigationHandlerTest {
             mUrlHandler.reset();
 
             Callback<AsyncActionTakenParams> callback =
-                    new Callback<AsyncActionTakenParams>() {
+                    new Callback<>() {
                         @Override
                         public void onResult(AsyncActionTakenParams params) {
                             if (params.actionType == AsyncActionTakenType.NAVIGATE) {
@@ -3569,7 +3991,6 @@ public class ExternalNavigationHandlerTest {
                                     new GURL(mReferrerUrl),
                                     mPageTransition,
                                     mIsRedirect)
-                            .setApplicationMustBeInForeground(mChromeAppInForegroundRequired)
                             .setRedirectHandler(mRedirectHandler)
                             .setIsBackgroundTabNavigation(mIsBackgroundTabNavigation)
                             .setIsMainFrame(mIsMainFrame)
@@ -3612,9 +4033,9 @@ public class ExternalNavigationHandlerTest {
             Assert.assertEquals(expectStartFile, mUrlHandler.mRequestFilePermissionsCalled);
 
             if (startActivityCalled && expectSaneIntent) {
-                checkIntentSanity(startActivityIntent, "Intent");
+                checkIntentValidity(startActivityIntent, "Intent");
                 if (startActivityIntent.getSelector() != null) {
-                    checkIntentSanity(startActivityIntent.getSelector(), "Intent's selector");
+                    checkIntentValidity(startActivityIntent.getSelector(), "Intent's selector");
                 }
             }
         }
@@ -3625,7 +4046,7 @@ public class ExternalNavigationHandlerTest {
     }
 
     private static class TestPackageManager extends MockPackageManager {
-        private TestExternalNavigationDelegate mDelegate;
+        private final TestExternalNavigationDelegate mDelegate;
 
         public TestPackageManager(TestExternalNavigationDelegate delegate) {
             mDelegate = delegate;
@@ -3644,7 +4065,7 @@ public class ExternalNavigationHandlerTest {
     }
 
     private static class TestContext extends ContextWrapper {
-        private PackageManager mPackageManager;
+        private final PackageManager mPackageManager;
 
         public TestContext(Context baseContext, TestExternalNavigationDelegate delegate) {
             super(baseContext);

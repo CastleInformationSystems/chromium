@@ -4,6 +4,8 @@
 
 package org.chromium.ui.accessibility;
 
+import static com.google.common.truth.Truth.assertThat;
+
 import static org.chromium.ui.accessibility.AccessibilityState.StateIdentifierForTesting.CAPABILITIES_MASK;
 import static org.chromium.ui.accessibility.AccessibilityState.StateIdentifierForTesting.CAPABILITIES_MASK_HEURISTIC;
 import static org.chromium.ui.accessibility.AccessibilityState.StateIdentifierForTesting.EVENT_TYPE_MASK;
@@ -180,7 +182,7 @@ public class AccessibilityStateTest {
     public void testRunningServicesForTesting() {
         AccessibilityServiceInfo service1 = new AccessibilityServiceInfo();
         AccessibilityServiceInfo service2 = new AccessibilityServiceInfo();
-        List<AccessibilityServiceInfo> serviceInfoList = new ArrayList<AccessibilityServiceInfo>();
+        List<AccessibilityServiceInfo> serviceInfoList = new ArrayList<>();
         serviceInfoList.add(service1);
         serviceInfoList.add(service2);
         AccessibilityState.setEnabledServiceInfoListForTesting(serviceInfoList);
@@ -227,7 +229,7 @@ public class AccessibilityStateTest {
         Assert.assertEquals(EVENT_TYPE_MASK_ERROR, 31, outcome_full.size());
 
         Set<Integer> expected_test =
-                new HashSet<Integer>(
+                new HashSet<>(
                         Arrays.asList(
                                 AccessibilityEvent.TYPE_VIEW_CLICKED,
                                 AccessibilityEvent.TYPE_VIEW_LONG_CLICKED,
@@ -417,7 +419,7 @@ public class AccessibilityStateTest {
 
     public static class BuilderForTests {
 
-        private Context mContext;
+        private final Context mContext;
         private String mPackageName = "com.example.google";
         private String mClassName = "app.accessibility.AccessibilityService";
         private int mEventTypes;
@@ -471,7 +473,7 @@ public class AccessibilityStateTest {
             AccessibilityServiceInfo service =
                     constructAccessibilityServiceInfo(resolveInfo, mContext);
             setCapabilities(service, mCapabilities);
-            assert service != null;
+            assertThat(service).isNotNull();
             service.eventTypes = mEventTypes;
             service.feedbackType = mFeedbackType;
             service.flags = mFlags;

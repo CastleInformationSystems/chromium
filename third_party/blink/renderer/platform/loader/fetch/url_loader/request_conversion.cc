@@ -21,9 +21,11 @@
 #include "services/network/public/mojom/chunked_data_pipe_getter.mojom-blink.h"
 #include "services/network/public/mojom/data_pipe_getter.mojom-blink.h"
 #include "services/network/public/mojom/data_pipe_getter.mojom.h"
+#include "services/network/public/mojom/fetch_retry_options.mojom-shared.h"
 #include "services/network/public/mojom/trust_tokens.mojom-blink.h"
 #include "services/network/public/mojom/trust_tokens.mojom.h"
 #include "third_party/blink/public/common/loader/network_utils.h"
+#include "third_party/blink/public/common/navigation/preloading_headers.h"
 #include "third_party/blink/public/mojom/blob/blob.mojom-blink.h"
 #include "third_party/blink/public/mojom/blob/blob.mojom.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
@@ -44,7 +46,6 @@ namespace {
 
 // TODO(yhirano): Unify these with variables in
 // content/public/common/content_constants.h.
-constexpr char kCorsExemptPurposeHeaderName[] = "Purpose";
 constexpr char kCorsExemptRequestedWithHeaderName[] = "X-Requested-With";
 
 // TODO(yhirano) Dedupe this and the same-name function in
@@ -171,12 +172,12 @@ void PopulateResourceRequestBody(const EncodedFormData& src,
       case FormDataElement::kEncodedFile:
         if (element.file_length_ == -1) {
           dest->AppendFileRange(
-              WebStringToFilePath(element.filename_), 0,
+              StringToFilePath(element.filename_), 0,
               std::numeric_limits<uint64_t>::max(),
               element.expected_file_modification_time_.value_or(base::Time()));
         } else {
           dest->AppendFileRange(
-              WebStringToFilePath(element.filename_),
+              StringToFilePath(element.filename_),
               static_cast<uint64_t>(element.file_start_),
               static_cast<uint64_t>(element.file_length_),
               element.expected_file_modification_time_.value_or(base::Time()));
@@ -308,7 +309,7 @@ void PopulateResourceRequest(const ResourceRequestHead& src,
   // Set Purpose header to cors_exempt_headers rather than headers to be
   // exempted from CORS checks.
   if (!src.GetPurposeHeader().empty()) {
-    dest->cors_exempt_headers.SetHeader(kCorsExemptPurposeHeaderName,
+    dest->cors_exempt_headers.SetHeader(kPurposeHeaderName,
                                         src.GetPurposeHeader().Utf8());
   }
 
@@ -325,9 +326,10 @@ void PopulateResourceRequest(const ResourceRequestHead& src,
   dest->credentials_mode = src.GetCredentialsMode();
   dest->redirect_mode = src.GetRedirectMode();
   dest->fetch_integrity = src.GetFetchIntegrity().Utf8();
-  dest->expected_signatures.reserve(src.GetExpectedSignatures().size());
-  for (const String& signature : src.GetExpectedSignatures()) {
-    dest->expected_signatures.push_back(signature.Utf8());
+  dest->expected_public_keys.reserve(src.GetExpectedPublicKeys().size());
+  for (const auto& public_key : src.GetExpectedPublicKeys()) {
+    dest->expected_public_keys.emplace_back(public_key.begin(),
+                                            public_key.end());
   }
   if (src.GetWebBundleTokenParams().has_value()) {
     dest->web_bundle_token_params =
@@ -362,6 +364,9 @@ void PopulateResourceRequest(const ResourceRequestHead& src,
   dest->throttling_profile_id = src.GetDevToolsToken();
   dest->trust_token_params = ConvertTrustTokenParams(src.TrustTokenParams());
   dest->required_ip_address_space = src.GetTargetAddressSpace();
+  if (src.HasFetchRetryOptions()) {
+    dest->fetch_retry_options = src.FetchRetryOptions();
+  }
 
   if (base::UnguessableToken window_id = src.GetFetchWindowId())
     dest->fetch_window_id = std::make_optional(window_id);
@@ -425,6 +430,9 @@ void PopulateResourceRequest(const ResourceRequestHead& src,
   dest->shared_dictionary_writer_enabled = src.SharedDictionaryWriterEnabled();
 
   dest->is_ad_tagged = src.IsAdResource();
+
+  dest->allows_device_bound_session_registration =
+      src.AllowsDeviceBoundSessionRegistration();
 }
 
 }  // namespace blink

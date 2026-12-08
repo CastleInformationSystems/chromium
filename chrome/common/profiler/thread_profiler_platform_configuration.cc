@@ -6,6 +6,7 @@
 
 #include "base/command_line.h"
 #include "base/containers/flat_map.h"
+#include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/notreached.h"
 #include "base/profiler/stack_sampling_profiler.h"
@@ -13,6 +14,9 @@
 #include "build/build_config.h"
 #include "chrome/common/profiler/process_type.h"
 #include "components/sampling_profiler/process_type.h"
+
+BASE_FEATURE(kSamplingProfilerOnWorkerThreads,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 namespace {
 
@@ -119,10 +123,8 @@ bool DefaultPlatformConfiguration::IsEnabledForThread(
     sampling_profiler::ProfilerProcessType process,
     sampling_profiler::ProfilerThreadType thread,
     std::optional<version_info::Channel> release_channel) const {
-  // TODO(crbug.com/40226611): Remove exception once ThreadPoolWorker profile
-  // sampling is enabled for thread pool worker.
   if (thread == sampling_profiler::ProfilerThreadType::kThreadPoolWorker) {
-    return false;
+    return base::FeatureList::IsEnabled(kSamplingProfilerOnWorkerThreads);
   }
   // Enable for all supported threads.
   return true;
@@ -131,8 +133,9 @@ bool DefaultPlatformConfiguration::IsEnabledForThread(
 bool DefaultPlatformConfiguration::IsSupportedForChannel(
     std::optional<version_info::Channel> release_channel) const {
   // The profiler is always supported for local builds and the CQ.
-  if (!release_channel)
+  if (!release_channel) {
     return true;
+  }
 
 #if BUILDFLAG(IS_CHROMEOS)
   if (browser_test_mode_enabled()) {
@@ -208,8 +211,13 @@ AndroidPlatformConfiguration::AndroidPlatformConfiguration(
 ThreadProfilerPlatformConfiguration::RelativePopulations
 AndroidPlatformConfiguration::GetEnableRates(
     std::optional<version_info::Channel> release_channel) const {
-  // Always enable profiling in local/CQ builds or browser test mode.
-  if (!release_channel.has_value() || browser_test_mode_enabled()) {
+  // For now, until http://crbug.com/485225932 is solved, we disable for
+  // local/CQ builds.
+  if (!release_channel.has_value()) {
+    return RelativePopulations{100.0, 0.0, 0.0};
+  }
+  // Always enable profiling in browser test mode.
+  if (browser_test_mode_enabled()) {
     return RelativePopulations{0.0, 100.0, 0.0};
   }
 
@@ -274,7 +282,8 @@ AndroidPlatformConfiguration::ChooseEnabledProcess() const {
   }
   DCHECK_EQ(100, total_weight);
 
-  int chosen = base::RandInt(0, total_weight - 1);  // Max is inclusive.
+  int chosen =
+      base::RandIntInclusive(0, total_weight - 1);  // Max is inclusive.
   int cumulative_weight = 0;
   for (const auto& process_enable_weight : process_enable_weights) {
     if (chosen >= cumulative_weight &&
@@ -290,14 +299,13 @@ bool AndroidPlatformConfiguration::IsEnabledForThread(
     sampling_profiler::ProfilerProcessType process,
     sampling_profiler::ProfilerThreadType thread,
     std::optional<version_info::Channel> release_channel) const {
-  if (!release_channel.has_value() || browser_test_mode_enabled()) {
-    return true;
+  if (!DefaultPlatformConfiguration::IsEnabledForThread(process, thread,
+                                                        release_channel)) {
+    return false;
   }
 
-  // TODO(crbug.com/40226611): Remove exception once ThreadPoolWorker profile
-  // sampling is enabled for thread pool worker.
-  if (thread == sampling_profiler::ProfilerThreadType::kThreadPoolWorker) {
-    return false;
+  if (!release_channel.has_value() || browser_test_mode_enabled()) {
+    return true;
   }
 
   switch (*release_channel) {

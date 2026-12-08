@@ -4,45 +4,81 @@
 
 #include "components/payments/content/secure_payment_confirmation_service.h"
 
+#include <optional>
+
+#include "base/barrier_callback.h"
 #include "base/compiler_specific.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/memory/ref_counted_memory.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/task/thread_pool.h"
+#include "base/timer/elapsed_timer.h"
 #include "components/payments/content/browser_binding/browser_bound_key.h"
-#include "components/payments/content/payment_manifest_web_data_service.h"
+#include "components/payments/content/browser_binding/browser_bound_key_store.h"
+#include "components/payments/content/web_payments_web_data_service.h"
 #include "components/payments/core/features.h"
 #include "components/payments/core/secure_payment_confirmation_credential.h"
 #include "components/webauthn/core/browser/internal_authenticator.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/secure_payment_confirmation_utils.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_features.h"
 #include "crypto/random.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-shared.h"
-
-#if BUILDFLAG(IS_ANDROID)
-#include "components/payments/content/browser_binding/browser_bound_key_store.h"
 #include "third_party/blink/public/common/features.h"
-#endif
 
 namespace payments {
+
+namespace {
+
+#if !BUILDFLAG(IS_IOS)
+constexpr char kIsBbkHardwareSupportedHistogramName[] =
+    "PaymentRequest.GetSecurePaymentConfirmationCapabilities."
+    "BrowserBoundKeyHardware";
+#endif
+
+void OnIsUserVerifyingPlatformAuthenticatorAvailable(
+    SecurePaymentConfirmationService::
+        SecurePaymentConfirmationAvailabilityCallback callback,
+    bool is_user_verifying_platform_authenticator_available) {
+  std::move(callback).Run(
+      is_user_verifying_platform_authenticator_available
+          ? mojom::SecurePaymentConfirmationAvailabilityEnum::kAvailable
+          : mojom::SecurePaymentConfirmationAvailabilityEnum::
+                kUnavailableNoUserVerifyingPlatformAuthenticator);
+}
+
+mojom::SecurePaymentConfirmationCapabilityPtr MakeCapability(std::string name,
+                                                             bool available) {
+  return mojom::SecurePaymentConfirmationCapability::New(std::move(name),
+                                                         available);
+}
+
+}  // namespace
 
 SecurePaymentConfirmationService::SecurePaymentConfirmationService(
     content::RenderFrameHost& render_frame_host,
     mojo::PendingReceiver<mojom::SecurePaymentConfirmationService> receiver,
-    scoped_refptr<PaymentManifestWebDataService> web_data_service,
-    std::unique_ptr<webauthn::InternalAuthenticator> authenticator)
+    scoped_refptr<WebPaymentsWebDataService> web_data_service,
+    std::unique_ptr<webauthn::InternalAuthenticator> authenticator,
+    std::string browser_bound_key_store_keychain_access_group)
     : DocumentService(render_frame_host, std::move(receiver)),
       web_data_service_(web_data_service),
-      authenticator_(std::move(authenticator)) {}
+      authenticator_(std::move(authenticator)),
+      browser_bound_key_store_keychain_access_group_(
+          std::move(browser_bound_key_store_keychain_access_group)) {}
 
 SecurePaymentConfirmationService::~SecurePaymentConfirmationService() {
   Reset();
 }
 
-void SecurePaymentConfirmationService::IsSecurePaymentConfirmationAvailable(
-    IsSecurePaymentConfirmationAvailableCallback callback) {
+void SecurePaymentConfirmationService::SecurePaymentConfirmationAvailability(
+    SecurePaymentConfirmationAvailabilityCallback callback) {
   if (!base::FeatureList::IsEnabled(::features::kSecurePaymentConfirmation)) {
-    std::move(callback).Run(false);
+    std::move(callback).Run(mojom::SecurePaymentConfirmationAvailabilityEnum::
+                                kUnavailableFeatureNotEnabled);
     return;
   }
 
@@ -63,26 +99,43 @@ void SecurePaymentConfirmationService::IsSecurePaymentConfirmationAvailable(
   // expected to be hit in production, as it is a debug flag only.
   if (base::FeatureList::IsEnabled(
           ::features::kSecurePaymentConfirmationDebug)) {
-    std::move(callback).Run(true);
+    std::move(callback).Run(
+        mojom::SecurePaymentConfirmationAvailabilityEnum::kAvailable);
     return;
   }
 
   if (!authenticator_) {
-    std::move(callback).Run(false);
+    std::move(callback).Run(mojom::SecurePaymentConfirmationAvailabilityEnum::
+                                kUnavailableUnknownReason);
     return;
   }
 
   if (base::FeatureList::IsEnabled(
           features::kSecurePaymentConfirmationUseCredentialStoreAPIs) &&
       !authenticator_->IsGetMatchingCredentialIdsSupported()) {
-    std::move(callback).Run(false);
+    std::move(callback).Run(mojom::SecurePaymentConfirmationAvailabilityEnum::
+                                kUnavailableUnknownReason);
     return;
   }
 
-  // At this point the only remaining check is that the user verifying
-  // authenticator is available, so we can pass our callback directly.
-  authenticator_->IsUserVerifyingPlatformAuthenticatorAvailable(
-      std::move(callback));
+  authenticator_->IsUserVerifyingPlatformAuthenticatorAvailable(base::BindOnce(
+      &OnIsUserVerifyingPlatformAuthenticatorAvailable, std::move(callback)));
+}
+
+void SecurePaymentConfirmationService::GetSecurePaymentConfirmationCapabilities(
+    GetSecurePaymentConfirmationCapabilitiesCallback callback) {
+  const size_t kNumberOfCapabilities = 1;
+  // Currently we only support 1 capability, but using a barrier callback
+  // converts the output to a std::vector for us and will allow for easy
+  // expansion in the future.
+  auto barrier_callback =
+      base::BarrierCallback<mojom::SecurePaymentConfirmationCapabilityPtr>(
+          kNumberOfCapabilities, std::move(callback));
+
+  IsBrowserBoundKeyHardwareSupported(
+      base::BindOnce(&MakeCapability,
+                     spc_capabilities::kBrowserBoundKeyHardware)
+          .Then(barrier_callback));
 }
 
 void SecurePaymentConfirmationService::StorePaymentCredential(
@@ -116,62 +169,74 @@ void SecurePaymentConfirmationService::StorePaymentCredential(
       web_data_service_->AddSecurePaymentConfirmationCredential(
           std::make_unique<SecurePaymentConfirmationCredential>(credential_id,
                                                                 rp_id, user_id),
-          /*consumer=*/this);
+          base::BindOnce(
+              &SecurePaymentConfirmationService::OnStorePaymentCredential,
+              weak_ptr_factory_.GetWeakPtr()));
 }
 
 void SecurePaymentConfirmationService::MakePaymentCredential(
     blink::mojom::PublicKeyCredentialCreationOptionsPtr options,
     MakePaymentCredentialCallback callback) {
+#if !BUILDFLAG(IS_IOS)
   std::string relying_party_id;
-  std::optional<PasskeyBrowserBinder::UnboundKey> browser_bound_key;
-#if BUILDFLAG(IS_ANDROID)
   if (options &&
       base::FeatureList::IsEnabled(
           blink::features::kSecurePaymentConfirmationBrowserBoundKeys)) {
     relying_party_id = options->relying_party.id;
     if (!passkey_browser_binder_) {
-      if (std::unique_ptr<BrowserBoundKeyStore> key_store =
-              GetBrowserBoundKeyStoreInstance()) {
+      if (scoped_refptr<BrowserBoundKeyStore> key_store =
+              GetBrowserBoundKeyStoreInstance(BrowserBoundKeyStore::Config{
+#if BUILDFLAG(IS_MAC)
+                  .keychain_access_group =
+                      browser_bound_key_store_keychain_access_group_
+#endif  // BUILDFLAG(IS_MAC)
+              })) {
         passkey_browser_binder_ = std::make_unique<PasskeyBrowserBinder>(
-            GetBrowserBoundKeyStoreInstance(), web_data_service_);
+            key_store, web_data_service_);
       }
     }
-    if (passkey_browser_binder_) {
+    if (passkey_browser_binder_ &&
+        !render_frame_host().GetBrowserContext()->IsOffTheRecord()) {
       // TODO(crbug.com/384940850): Regenerate the browser bound key identifier
       // if a browser bound key with the same identifier already exists.
       // TODO(crbug.com/377278827): Provide the browser bound public key
       // credential parameters from the payment extensions to the key store.
-      browser_bound_key = passkey_browser_binder_->CreateUnboundKey(
+      BrowserBoundKeyStore::CredentialInfoList allowed_algorithms =
           options->payment_browser_bound_key_parameters.value_or(
-              options->public_key_parameters));
+              options->public_key_parameters);
+      passkey_browser_binder_->CreateUnboundKey(
+          allowed_algorithms,
+          base::BindOnce(&SecurePaymentConfirmationService::OnCreateUnboundKey,
+                         weak_ptr_factory_.GetWeakPtr(),
+                         std::move(relying_party_id), std::move(options),
+                         std::move(callback)));
+    } else {
+      OnCreateUnboundKey(std::move(relying_party_id), std::move(options),
+                         std::move(callback),
+                         /*unbound_key=*/std::nullopt);
     }
-    if (browser_bound_key) {
-      auto payment_options = ::blink::mojom::PaymentOptions::New();
-      payment_options->total = mojom::PaymentCurrencyAmount::New();
-      payment_options->instrument =
-          ::blink::mojom::PaymentCredentialInstrument::New();
-      payment_options->browser_bound_public_key =
-          browser_bound_key->Get().GetPublicKeyAsCoseKey();
-      authenticator_->SetPaymentOptions(std::move(payment_options));
-    }
+  } else {
+    authenticator_->MakeCredential(
+        std::move(options),
+        base::BindOnce(
+            &SecurePaymentConfirmationService::OnAuthenticatorMakeCredential,
+            weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+            std::move(relying_party_id), /*browser_bound_key=*/std::nullopt));
   }
-#endif  // BUILDFLAG(IS_ANDROID)
-  authenticator_->MakeCredential(
-      std::move(options),
-      base::BindOnce(
-          &SecurePaymentConfirmationService::OnAuthenticatorMakeCredential,
-          weak_ptr_factory_.GetWeakPtr(), std::move(callback),
-          std::move(relying_party_id), std::move(browser_bound_key)));
+#endif  // !BUILDFLAG(IS_IOS)
 }
 
-#if BUILDFLAG(IS_ANDROID)
 void SecurePaymentConfirmationService::SetPasskeyBrowserBinderForTesting(
     std::unique_ptr<PasskeyBrowserBinder> passkey_browser_binder) {
   passkey_browser_binder_ = std::move(passkey_browser_binder);
 }
-#endif  // BUILDFLAG(IS_ANDROID)
 
-void SecurePaymentConfirmationService::OnWebDataServiceRequestDone(
+void SecurePaymentConfirmationService::SetBrowserBoundKeyStoreForTesting(
+    scoped_refptr<BrowserBoundKeyStore> browser_bound_key_store) {
+  test_browser_bound_key_store_ = browser_bound_key_store;
+}
+
+void SecurePaymentConfirmationService::OnStorePaymentCredential(
     WebDataServiceBase::Handle h,
     std::unique_ptr<WDTypedResult> result) {
   if (state_ != State::kStoringCredential || !IsCurrentStateValid() ||
@@ -198,7 +263,6 @@ void SecurePaymentConfirmationService::OnAuthenticatorMakeCredential(
     ::blink::mojom::AuthenticatorStatus authenticator_status,
     ::blink::mojom::MakeCredentialAuthenticatorResponsePtr response,
     ::blink::mojom::WebAuthnDOMExceptionDetailsPtr maybe_exception_details) {
-#if BUILDFLAG(IS_ANDROID)
   if (response &&
       base::FeatureList::IsEnabled(
           blink::features::kSecurePaymentConfirmationBrowserBoundKeys)) {
@@ -208,14 +272,72 @@ void SecurePaymentConfirmationService::OnAuthenticatorMakeCredential(
       response->payment =
           blink::mojom::AuthenticationExtensionsPaymentResponse::New();
       response->payment->browser_bound_signature = std::move(signature_output);
-      passkey_browser_binder_->BindKey(std::move(*browser_bound_key),
-                                       response->info->raw_id,
-                                       std::move(relying_party));
+
+      // Last used time is needed on platforms where the credentials cannot be
+      // listed by platform APIs.
+      std::optional<base::Time> last_used;
+#if BUILDFLAG(IS_WIN)
+      last_used = base::Time::NowFromSystemTime();
+#endif
+
+      passkey_browser_binder_->BindKey(
+          std::move(*browser_bound_key), response->info->raw_id,
+          std::move(relying_party), std::move(last_used));
     }
   }
-#endif
+
   std::move(callback).Run(authenticator_status, std::move(response),
                           std::move(maybe_exception_details));
+}
+
+void SecurePaymentConfirmationService::OnCreateUnboundKey(
+    std::string relying_party_id,
+    blink::mojom::PublicKeyCredentialCreationOptionsPtr options,
+    MakePaymentCredentialCallback callback,
+    std::optional<PasskeyBrowserBinder::UnboundKey> unbound_key) {
+  auto payment_options = ::blink::mojom::PaymentOptions::New();
+  payment_options->total = mojom::PaymentCurrencyAmount::New();
+  payment_options->instrument =
+      ::blink::mojom::PaymentCredentialInstrument::New();
+  if (unbound_key) {
+    payment_options->browser_bound_public_key =
+        unbound_key->Get().GetPublicKeyAsCoseKey();
+  }
+  authenticator_->SetPaymentOptions(std::move(payment_options));
+
+  authenticator_->MakeCredential(
+      std::move(options),
+      base::BindOnce(
+          &SecurePaymentConfirmationService::OnAuthenticatorMakeCredential,
+          weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+          std::move(relying_party_id), std::move(unbound_key)));
+}
+
+void SecurePaymentConfirmationService::IsBrowserBoundKeyHardwareSupported(
+    base::OnceCallback<void(bool)> callback) {
+#if !BUILDFLAG(IS_IOS)
+  scoped_refptr<BrowserBoundKeyStore> bbk_store =
+      test_browser_bound_key_store_
+          ? test_browser_bound_key_store_
+          : GetBrowserBoundKeyStoreInstance(BrowserBoundKeyStore::Config{
+#if BUILDFLAG(IS_MAC)
+                .keychain_access_group =
+                    browser_bound_key_store_keychain_access_group_
+#endif  // BUILDFLAG(IS_MAC)
+            });
+
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::TaskPriority::BEST_EFFORT, base::MayBlock()},
+      base::BindOnce(&BrowserBoundKeyStore::GetDeviceSupportsHardwareKeys,
+                     bbk_store),
+      base::BindOnce(
+          [](base::OnceCallback<void(bool)> callback, bool supported) {
+            base::UmaHistogramBoolean(kIsBbkHardwareSupportedHistogramName,
+                                      supported);
+            std::move(callback).Run(supported);
+          },
+          std::move(callback)));
+#endif  // !BUILDFLAG(IS_IOS)
 }
 
 bool SecurePaymentConfirmationService::IsCurrentStateValid() const {

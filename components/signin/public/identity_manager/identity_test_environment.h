@@ -14,13 +14,11 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
-#include "base/strings/string_util.h"
 #include "build/build_config.h"
 #include "components/account_manager_core/account_manager_facade.h"
 #include "components/signin/public/base/signin_client.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
-#include "components/signin/public/identity_manager/scope_set.h"
 #include "google_apis/gaia/gaia_id.h"
 
 class FakeProfileOAuth2TokenService;
@@ -28,16 +26,6 @@ class IdentityTestEnvironmentBrowserStateAdaptor;
 class IdentityTestEnvironmentProfileAdaptor;
 class PrefService;
 class TestSigninClient;
-
-#if BUILDFLAG(IS_CHROMEOS)
-namespace account_manager {
-class AccountManagerFacade;
-}
-
-namespace ash {
-class AccountManagerFactory;
-}
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
 namespace sync_preferences {
 class TestingPrefServiceSyncable;
@@ -292,6 +280,15 @@ class IdentityTestEnvironment : public IdentityManager::DiagnosticsObserver,
       const std::string& id_token,
       const ScopeSet& scopes);
 
+  // Similar to WaitForAccessTokenRequestIfNecessaryAndRespondWithToken above
+  // apart from the fact that it issues tokens for the scopes of a given
+  // OAuthConsumerId instead of issuing all tokens for all requests (the method
+  // variant above).
+  void WaitForAccessTokenRequestIfNecessaryAndRespondWithTokenForConsumerId(
+      const std::string& token,
+      const base::Time& expiration,
+      const OAuthConsumerId oauth_consumer_id);
+
   // Issues |error| in response to any access token request that either has (a)
   // already occurred and has not been matched by a previous call to this or
   // other WaitFor... method, or (b) will occur in the future. In the latter
@@ -417,20 +414,13 @@ class IdentityTestEnvironment : public IdentityManager::DiagnosticsObserver,
   static std::unique_ptr<IdentityManager> BuildIdentityManagerForTests(
       SigninClient* signin_client,
       PrefService* pref_service,
-      base::FilePath user_data_dir
-#if BUILDFLAG(IS_CHROMEOS)
-      ,
-      ash::AccountManagerFactory* account_manager_factory,
-      account_manager::AccountManagerFacade* account_manager_facade
-#endif
-  );
+      base::FilePath user_data_dir);
 
   static std::unique_ptr<IdentityManager> FinishBuildIdentityManagerForTests(
       std::unique_ptr<AccountTrackerService> account_tracker_service,
       std::unique_ptr<ProfileOAuth2TokenService> token_service,
       SigninClient* signin_client,
-      PrefService* pref_service,
-      base::FilePath user_data_dir
+      PrefService* pref_service
 #if BUILDFLAG(IS_CHROMEOS)
       ,
       account_manager::AccountManagerFacade* account_manager_facade

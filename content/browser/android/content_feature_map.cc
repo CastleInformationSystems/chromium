@@ -8,11 +8,12 @@
 #include "components/input/features.h"
 #include "content/common/features.h"
 #include "content/public/common/content_features.h"
+#include "media/base/media_switches.h"
 #include "third_party/blink/public/common/features.h"
 #include "ui/accessibility/accessibility_features.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
-#include "content/public/android/content_jni_headers/ContentFeatureMap_jni.h"
+#include "content/public/android/content_main_dex_jni/ContentFeatureMap_jni.h"
 
 namespace content::android {
 
@@ -22,27 +23,56 @@ namespace {
 // this array may either refer to features defined in the header of this file or
 // in other locations in the code base (e.g. content_features.h).
 const base::Feature* const kFeaturesExposedToJava[] = {
+    &blink::features::kAndroidDesktopWebPrefsLargeDisplays,
+    &blink::features::kAndroidSpellcheckFullApiBlink,
     &blink::features::kDevicePosture,
     &blink::features::kSecurePaymentConfirmationBrowserBoundKeys,
-    &blink::features::kStylusRichGestures,
+    &blink::features::kSecurePaymentConfirmationUxRefresh,
     &blink::features::kViewportSegments,
+    &media::kAllowDelayedAudioFocusGainAndroid,
     &input::features::kInputOnViz,
+    &features::kAndroidCaptureKeyEvents,
+    &features::kAndroidCaretBrowsing,
+    &features::kAndroidDevToolsFrontend,
+    &features::kAndroidEnableBackgroundMediaCapturing,
+    &features::kAccessibilityCheckJavaNodeCacheFreshness,
+    &features::kAccessibilityAtomicLiveRegions,
+    &features::kAccessibilityDeprecateJavaNodeCache,
     &features::kAccessibilityDeprecateTypeAnnounce,
-    &features::kAccessibilityIncludeLongClickAction,
+    &features::kAccessibilityExposeNonAtomicTextFieldChildren,
+    &features::kAccessibilityExtendedSelection,
+    &features::kAccessibilityImeGetFormattedText,
+    &features::kAccessibilityImproveLiveRegionAnnounce,
+    &features::kAccessibilityMagnificationFollowsFocus,
+    &features::kAccessibilityRequestLayoutBasedActions,
+    &features::kAccessibilityRequestScopedContentChangedEvents,
     &features::kAccessibilityPageZoomV2,
+    &features::kAccessibilityPopulateSupplementalDescriptionApi,
+    &features::kAccessibilitySequentialFocus,
+    &features::kAccessibilitySetSelectableOnAllNodesWithText,
     &features::kAccessibilityUnifiedSnapshots,
     &features::kAccessibilityManageBroadcastReceiverOnBackground,
+    &features::kAndroidDesktopZoomScaling,
     &features::kAndroidFallbackToNextSlot,
-    &features::kAndroidOpenPdfInline,
+    &features::kAndroidMediaInsertion,
+    &features::kAndroidPkAutocorrectUnderline,
+    &features::kAndroidSpellingUnderlineInCompositionMode,
+    &features::kStrictHighRankProcessLRU,
     &features::kFedCm,
     &features::kHidePastePopupOnGSB,
+    &features::kNoSelectionMenuCaching,
     &features::kReduceGpuPriorityOnBackground,
+    &features::kRemoveCachedProcessFromBindingManager,
     &features::kContinueGestureOnLosingFocus,
+    &features::kScrollAfterOSKViewportShrinkFix,
     &features::kSmartZoom,
     &features::kTouchDragAndContextMenu,
     &features::kWebBluetoothNewPermissionsBackend,
+    &features::kWebContentsDiscard,
     &features::kWebIdentityDigitalCredentials,
+    &features::kJavalessRendererExperimentOn,
     &features::kBtmTtl,
+    &features::kSpareRendererProcessPriority,
 };
 
 // static
@@ -54,8 +84,10 @@ base::android::FeatureMap* GetFeatureMap() {
 
 }  // namespace
 
-static jlong JNI_ContentFeatureMap_GetNativeMap(JNIEnv* env) {
-  return reinterpret_cast<jlong>(GetFeatureMap());
+static int64_t JNI_ContentFeatureMap_GetNativeMap(JNIEnv* env) {
+  return reinterpret_cast<int64_t>(GetFeatureMap());
 }
 
 }  // namespace content::android
+
+DEFINE_JNI(ContentFeatureMap)

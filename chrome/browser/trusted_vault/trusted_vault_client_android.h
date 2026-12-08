@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "base/android/jni_array.h"
@@ -17,7 +18,6 @@
 #include "base/observer_list.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/trusted_vault/trusted_vault_client.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 
 // JNI bridge for a Java implementation of the TrustedVaultClient interface,
 // used on Android.
@@ -44,32 +44,31 @@ class TrustedVaultClientAndroid : public trusted_vault::TrustedVaultClient {
   // Called from Java to notify the completion of a FetchKeys() operation
   // previously initiated from C++ and identified by |request_id|. |gaia_id|
   // must match the user's ID.
-  void FetchKeysCompleted(
-      JNIEnv* env,
-      jint request_id,
-      std::string& gaia_id,
-      const base::android::JavaParamRef<jobjectArray>& keys);
+  void FetchKeysCompleted(JNIEnv* env,
+                          int32_t request_id,
+                          const std::string& gaia_id,
+                          const base::android::JavaRef<jobjectArray>& keys);
 
   // Called from Java to notify the completion of a MarkLocalKeysAsStale()
   // operation previously initiated from C++ and identified by |request_id|.
   void MarkLocalKeysAsStaleCompleted(JNIEnv* env,
-                                     jint request_id,
-                                     jboolean succeeded);
+                                     int32_t request_id,
+                                     bool succeeded);
 
   // Called from Java to notify the completion of a
   // GetIsRecoverabilityDegraded() operation previously initiated from C++ and
   // identified by |request_id|.
   void GetIsRecoverabilityDegradedCompleted(JNIEnv* env,
-                                            jint request_id,
-                                            jboolean is_degraded);
+                                            int32_t request_id,
+                                            bool is_degraded);
 
   // Called from Java to notify the completion of a
   // AddTrustedRecoveryMethod() operation previously initiated from C++ and
   // identified by |request_id|.
-  void AddTrustedRecoveryMethodCompleted(JNIEnv* env, jint request_id);
+  void AddTrustedRecoveryMethodCompleted(JNIEnv* env, int32_t request_id);
 
   // Called from Java to notify that the keys in the vault may have changed.
-  void NotifyKeysChanged(JNIEnv* env);
+  void NotifyKeysChanged(JNIEnv* env, std::optional<int32_t> trigger);
 
   // Called from Java to notify that the recoverability of the vault may have
   // changed.
@@ -82,9 +81,12 @@ class TrustedVaultClientAndroid : public trusted_vault::TrustedVaultClient {
       const CoreAccountInfo& account_info,
       base::OnceCallback<void(const std::vector<std::vector<uint8_t>>&)> cb)
       override;
-  void StoreKeys(const GaiaId& gaia_id,
-                 const std::vector<std::vector<uint8_t>>& keys,
-                 int last_key_version) override;
+  void StoreKeys(
+      const GaiaId& gaia_id,
+      const std::vector<std::vector<uint8_t>>& keys,
+      int last_key_version,
+      std::optional<trusted_vault::TrustedVaultUserActionTriggerForUMA> trigger)
+      override;
   void MarkLocalKeysAsStale(const CoreAccountInfo& account_info,
                             base::OnceCallback<void(bool)> cb) override;
   void GetIsRecoverabilityDegraded(const CoreAccountInfo& account_info,
@@ -142,10 +144,10 @@ class TrustedVaultClientAndroid : public trusted_vault::TrustedVaultClient {
   };
 
   using RequestId = int32_t;
-  using OngoingRequest = absl::variant<OngoingFetchKeys,
-                                       OngoingMarkLocalKeysAsStale,
-                                       OngoingGetIsRecoverabilityDegraded,
-                                       OngoingAddTrustedRecoveryMethod>;
+  using OngoingRequest = std::variant<OngoingFetchKeys,
+                                      OngoingMarkLocalKeysAsStale,
+                                      OngoingGetIsRecoverabilityDegraded,
+                                      OngoingAddTrustedRecoveryMethod>;
 
   RequestId RegisterNewOngoingRequest(OngoingRequest request);
   OngoingRequest GetAndUnregisterOngoingRequest(RequestId id);

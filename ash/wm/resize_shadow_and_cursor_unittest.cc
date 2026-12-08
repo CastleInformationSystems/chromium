@@ -14,7 +14,7 @@
 #include "ash/wm/desks/desks_util.h"
 #include "ash/wm/resize_shadow.h"
 #include "ash/wm/resize_shadow_controller.h"
-#include "ash/wm/test/test_non_client_frame_view_ash.h"
+#include "ash/wm/test/test_frame_view_ash.h"
 #include "ash/wm/window_properties.h"
 #include "ash/wm/window_state.h"
 #include "ash/wm/wm_event.h"
@@ -32,9 +32,9 @@
 #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 #include "ui/base/hit_test.h"
 #include "ui/compositor/layer.h"
-#include "ui/compositor/scoped_animation_duration_scale_mode.h"
 #include "ui/display/manager/display_manager.h"
 #include "ui/events/test/event_generator.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/widget/any_widget_observer.h"
 #include "ui/views/widget/widget.h"
@@ -75,6 +75,12 @@ class ResizeShadowAndCursorTest : public AshTestBase {
                               .Build()
                               .release();
     window_->AddChild(child);
+  }
+
+  // AshTestBase override:
+  void TearDown() override {
+    window_ = nullptr;
+    AshTestBase::TearDown();
   }
 
   const ResizeShadow* GetShadow() const {
@@ -131,7 +137,7 @@ class ResizeShadowAndCursorTest : public AshTestBase {
   aura::Window* window() { return window_; }
 
  private:
-  raw_ptr<aura::Window, DanglingUntriaged> window_;
+  raw_ptr<aura::Window> window_;
 };
 
 // Test whether the resize shadows are visible and the cursor type based on the
@@ -239,12 +245,13 @@ TEST_F(ResizeShadowAndCursorTest, DefaultCursorOnBubbleWidgetCorners) {
   child_view->SetBounds(200, 200, 10, 10);
   views::Widget::GetWidgetForNativeWindow(window())
       ->GetRootView()
-      ->AddChildView(child_view);
+      ->AddChildViewRaw(child_view);
 
   // Create the bubble widget.
   views::Widget* bubble(views::BubbleDialogDelegateView::CreateBubble(
-      new views::BubbleDialogDelegateView(child_view,
-                                          views::BubbleBorder::NONE)));
+      new views::BubbleDialogDelegateView(
+          views::BubbleDialogDelegateView::CreatePassKey(), child_view,
+          views::BubbleBorder::NONE)));
   bubble->Show();
 
   // Get the screen rectangle for the bubble frame
@@ -512,8 +519,7 @@ class ResizeShadowWithRoundedWindowsTest : public ResizeShadowAndCursorTest {
 
   void SetUp() override {
     scoped_feature_list_.InitWithFeatures(
-        {chromeos::features::kRoundedWindows,
-         chromeos::features::kFeatureManagementRoundedWindows},
+        {chromeos::features::kFeatureManagementRoundedWindows},
         /*disabled_features=*/{});
     ResizeShadowAndCursorTest::SetUp();
   }
@@ -532,7 +538,7 @@ TEST_F(ResizeShadowWithRoundedWindowsTest, ResizeShadowMatchesWindowRoundness) {
   Shell::Get()->resize_shadow_controller()->ShowShadow(window());
 
   // For normal window state, top-level windows have rounded window.
-  EXPECT_TRUE(GetShadow()->is_for_rounded_window());
+  EXPECT_TRUE(GetShadow()->is_for_large_rounded_corners());
   VerifyResizeShadow(true);
 
   // Window in snapped state does not have rounded corners, therefore the resize
@@ -541,13 +547,13 @@ TEST_F(ResizeShadowWithRoundedWindowsTest, ResizeShadowMatchesWindowRoundness) {
   window_state->OnWMEvent(&snap_event);
 
   ASSERT_TRUE(window_state->IsSnapped());
-  EXPECT_FALSE(GetShadow()->is_for_rounded_window());
+  EXPECT_FALSE(GetShadow()->is_for_large_rounded_corners());
   VerifyResizeShadow(true);
 
   window_state->Restore();
 
   ASSERT_TRUE(window_state->IsNormalStateType());
-  EXPECT_TRUE(GetShadow()->is_for_rounded_window());
+  EXPECT_TRUE(GetShadow()->is_for_large_rounded_corners());
   VerifyResizeShadow(true);
 
   // Ensure that shadow variant is correct after restoring from a state that has
@@ -557,7 +563,7 @@ TEST_F(ResizeShadowWithRoundedWindowsTest, ResizeShadowMatchesWindowRoundness) {
 
   window_state->Restore();
   ASSERT_TRUE(window_state->IsNormalStateType());
-  EXPECT_TRUE(GetShadow()->is_for_rounded_window());
+  EXPECT_TRUE(GetShadow()->is_for_large_rounded_corners());
 }
 
 // Tests that shadow gets updated when the window's state changed.
@@ -687,8 +693,8 @@ TEST_F(ResizeShadowAndCursorTest, KeepShadowBeneathFloatWindow) {
   ASSERT_TRUE(multitask_menu);
 
   // Click on the floating window option.
-  ui::ScopedAnimationDurationScaleMode zero_duration_mode(
-      ui::ScopedAnimationDurationScaleMode::ZERO_DURATION);
+  gfx::ScopedAnimationDurationScaleMode zero_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION);
   chromeos::MultitaskMenuView* menu_view =
       multitask_menu->multitask_menu_view();
   LeftClickOn(chromeos::MultitaskMenuViewTestApi(menu_view).GetFloatButton());

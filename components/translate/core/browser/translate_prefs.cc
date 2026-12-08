@@ -13,7 +13,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/i18n/rtl.h"
 #include "base/json/values_util.h"
@@ -34,6 +33,7 @@
 #include "components/strings/grit/components_locale_settings.h"
 #include "components/translate/core/browser/translate_download_manager.h"
 #include "components/translate/core/browser/translate_pref_names.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/l10n/l10n_util_collator.h"
 
@@ -62,7 +62,7 @@ bool ContainsSameBaseLanguage(const std::vector<std::string>& list,
 // pref. This function will avoid merging values from the old pref that seem to
 // conflict with values already present in the new pref.
 void MigrateObsoleteAlwaysTranslateLanguagesPref(PrefService* prefs) {
-  const base::Value::Dict& deprecated_dictionary =
+  const base::DictValue& deprecated_dictionary =
       prefs->GetDict(TranslatePrefs::kPrefAlwaysTranslateListDeprecated);
   // Migration is performed only once per client, since the deprecated pref is
   // cleared after migration. This will make subsequent calls to migrate no-ops.
@@ -71,7 +71,7 @@ void MigrateObsoleteAlwaysTranslateLanguagesPref(PrefService* prefs) {
 
   ScopedDictPrefUpdate always_translate_dictionary_update(
       prefs, prefs::kPrefAlwaysTranslateList);
-  base::Value::Dict& always_translate_dictionary =
+  base::DictValue& always_translate_dictionary =
       always_translate_dictionary_update.Get();
 
   for (const auto old_language_pair : deprecated_dictionary) {
@@ -95,8 +95,8 @@ void MigrateObsoleteAlwaysTranslateLanguagesPref(PrefService* prefs) {
     // If the old pair's source language matches any of the never-translate
     // languages, it probably means that this source language was set to never
     // be translated after the old pref was deprecated, so avoid this conflict.
-    if (base::Contains(prefs->GetList(prefs::kBlockedLanguages),
-                       old_language_pair.first)) {
+    if (prefs->GetList(prefs::kBlockedLanguages)
+            .contains(old_language_pair.first)) {
       continue;
     }
 
@@ -108,11 +108,6 @@ void MigrateObsoleteAlwaysTranslateLanguagesPref(PrefService* prefs) {
 }
 
 bool IsTranslateLanguage(std::string_view language) {
-  // Allow "xx" to be used for testing purposes.
-  if (language == "xx") {
-    return true;
-  }
-
   // Check if |language| is translatable.
   TranslateLanguageList* language_list =
       TranslateDownloadManager::GetInstance()->language_list();
@@ -127,14 +122,9 @@ bool IsTranslateLanguage(std::string_view language) {
 // * translate_too_often_denied
 // * translate_language_blacklist
 
-BASE_FEATURE(kTranslateRecentTarget,
-             "TranslateRecentTarget",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kTranslate, "Translate", base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kTranslateRecentTarget, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kMigrateAlwaysTranslateLanguagesFix,
-             "MigrateAlwaysTranslateLanguagesFix",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 TranslateLanguageInfo::TranslateLanguageInfo() = default;
@@ -208,8 +198,8 @@ void TranslatePrefs::ResetToDefaults() {
 }
 
 // static
-base::Value::List TranslatePrefs::GetDefaultBlockedLanguages() {
-  base::Value::List languages;
+base::ListValue TranslatePrefs::GetDefaultBlockedLanguages() {
+  base::ListValue languages;
 #if BUILDFLAG(IS_CHROMEOS)
   // Preferred languages.
   std::string language = language::kFallbackInputMethodLocale;
@@ -251,22 +241,32 @@ base::Value::List TranslatePrefs::GetDefaultBlockedLanguages() {
 bool TranslatePrefs::IsBlockedLanguage(std::string_view input_language) const {
   std::string canonical_lang(input_language);
   language::ToTranslateLanguageSynonym(&canonical_lang);
-  const base::Value::List& blocked =
+  const base::ListValue& blocked =
       prefs_->GetList(translate::prefs::kBlockedLanguages);
-  return base::Contains(blocked, base::Value(std::move(canonical_lang)));
+  return blocked.contains(canonical_lang);
 }
 
 void TranslatePrefs::BlockLanguage(std::string_view input_language) {
   DCHECK(!input_language.empty());
-  std::string canonical_lang(input_language);
-  language::ToTranslateLanguageSynonym(&canonical_lang);
-  if (!l10n_util::IsPossibleAcceptLanguage(canonical_lang)) {
+
+  // Get the translate version of the string to add to the blocked list.
+  std::string translate_lang(input_language);
+  language::ToTranslateLanguageSynonym(&translate_lang);
+
+  // Get the Chrome version of the base language.
+  std::string chrome_lang(l10n_util::GetLanguage(input_language));
+  language::ToChromeLanguageSynonym(&chrome_lang);
+
+  // If neither the translate or Chrome language is a possible accept
+  // language skip adding to blocked language list.
+  if (!l10n_util::IsPossibleAcceptLanguage(translate_lang) &&
+      !l10n_util::IsPossibleAcceptLanguage(chrome_lang)) {
     return;
   }
 
-  if (!IsBlockedLanguage(canonical_lang)) {
+  if (!IsBlockedLanguage(translate_lang)) {
     ScopedListPrefUpdate update(prefs_, translate::prefs::kBlockedLanguages);
-    update->Append(std::move(canonical_lang));
+    update->Append(std::move(translate_lang));
   }
   // Remove the blocked language from the always translate list if present.
   RemoveLanguagePairFromAlwaysTranslateList(input_language);
@@ -295,7 +295,7 @@ void TranslatePrefs::ResetBlockedLanguagesToDefault() {
 }
 
 std::vector<std::string> TranslatePrefs::GetNeverTranslateLanguages() const {
-  const base::Value::List& fluent_languages_value =
+  const base::ListValue& fluent_languages_value =
       prefs_->GetList(translate::prefs::kBlockedLanguages);
 
   std::vector<std::string> languages;
@@ -340,7 +340,7 @@ void TranslatePrefs::AddToLanguageList(std::string_view input_language,
   }
 
   // Add the language to the list.
-  if (!base::Contains(languages, chrome_language)) {
+  if (!std::ranges::contains(languages, chrome_language)) {
     user_selected_languages.push_back(chrome_language);
     language_prefs_->SetUserSelectedLanguagesList(user_selected_languages);
   }
@@ -478,8 +478,8 @@ void TranslatePrefs::GetLanguageInfoList(
   language_list->clear();
 
   // Collect the language codes from the supported accept-languages.
-  std::vector<std::string> language_codes;
-  l10n_util::GetAcceptLanguagesForLocale(app_locale, &language_codes);
+  std::vector<std::string> language_codes =
+      l10n_util::GetAcceptLanguagesForLocale(app_locale);
 
   // Collator used to sort display names in the given locale.
   UErrorCode error = U_ZERO_ERROR;
@@ -544,7 +544,8 @@ void TranslatePrefs::GetTranslatableContentLanguages(
   std::vector<std::string> language_codes;
   GetLanguageList(&language_codes);
 
-  std::set<std::string> unique_languages;
+  absl::flat_hash_set<std::string> unique_languages;
+  unique_languages.reserve(language_codes.size());
   for (auto& entry : language_codes) {
     std::string supports_translate_code = entry;
     // Get the language in Translate format.
@@ -555,9 +556,8 @@ void TranslatePrefs::GetTranslatableContentLanguages(
     // If the language code for a translatable language hasn't yet been added,
     // add it to the result list.
     if (TranslateDownloadManager::IsSupportedLanguage(lang_code)) {
-      if (unique_languages.count(lang_code) == 0) {
-        unique_languages.insert(lang_code);
-        codes->push_back(lang_code);
+      if (unique_languages.insert(lang_code).second) {
+        codes->push_back(std::move(lang_code));
       }
     }
   }
@@ -615,7 +615,7 @@ void TranslatePrefs::DeleteNeverPromptSitesBetween(base::Time begin,
 bool TranslatePrefs::IsLanguagePairOnAlwaysTranslateList(
     std::string_view source_language,
     std::string_view target_language) {
-  const base::Value::Dict& dict =
+  const base::DictValue& dict =
       prefs_->GetDict(prefs::kPrefAlwaysTranslateList);
 
   const std::string* auto_target_lang = dict.FindString(source_language);
@@ -656,14 +656,15 @@ void TranslatePrefs::RemoveLanguagePairFromAlwaysTranslateList(
 }
 
 std::vector<std::string> TranslatePrefs::GetAlwaysTranslateLanguages() const {
-  const base::Value::Dict& dict =
+  const base::DictValue& dict =
       prefs_->GetDict(prefs::kPrefAlwaysTranslateList);
 
   std::vector<std::string> languages;
+  languages.reserve(dict.size());
   for (auto language_pair : dict) {
     std::string chrome_language(language_pair.first);
     language::ToChromeLanguageSynonym(&chrome_language);
-    languages.push_back(chrome_language);
+    languages.push_back(std::move(chrome_language));
   }
   return languages;
 }
@@ -682,14 +683,14 @@ void TranslatePrefs::ClearAlwaysTranslateLanguagePairs() {
 }
 
 int TranslatePrefs::GetTranslationDeniedCount(std::string_view language) const {
-  const base::Value::Dict& dict = prefs_->GetDict(kPrefTranslateDeniedCount);
+  const base::DictValue& dict = prefs_->GetDict(kPrefTranslateDeniedCount);
   return dict.FindInt(language).value_or(0);
 }
 
 void TranslatePrefs::IncrementTranslationDeniedCount(
     std::string_view language) {
   ScopedDictPrefUpdate update(prefs_, kPrefTranslateDeniedCount);
-  base::Value::Dict& dict = update.Get();
+  base::DictValue& dict = update.Get();
 
   int count = dict.FindInt(language).value_or(0);
   if (count < std::numeric_limits<int>::max())
@@ -703,14 +704,14 @@ void TranslatePrefs::ResetTranslationDeniedCount(std::string_view language) {
 
 int TranslatePrefs::GetTranslationIgnoredCount(
     std::string_view language) const {
-  const base::Value::Dict& dict = prefs_->GetDict(kPrefTranslateIgnoredCount);
+  const base::DictValue& dict = prefs_->GetDict(kPrefTranslateIgnoredCount);
   return dict.FindInt(language).value_or(0);
 }
 
 void TranslatePrefs::IncrementTranslationIgnoredCount(
     std::string_view language) {
   ScopedDictPrefUpdate update(prefs_, kPrefTranslateIgnoredCount);
-  base::Value::Dict& dict = update.Get();
+  base::DictValue& dict = update.Get();
 
   int count = dict.FindInt(language).value_or(0);
   if (count < std::numeric_limits<int>::max())
@@ -724,14 +725,14 @@ void TranslatePrefs::ResetTranslationIgnoredCount(std::string_view language) {
 
 int TranslatePrefs::GetTranslationAcceptedCount(
     std::string_view language) const {
-  const base::Value::Dict& dict = prefs_->GetDict(kPrefTranslateAcceptedCount);
+  const base::DictValue& dict = prefs_->GetDict(kPrefTranslateAcceptedCount);
   return dict.FindInt(language).value_or(0);
 }
 
 void TranslatePrefs::IncrementTranslationAcceptedCount(
     std::string_view language) {
   ScopedDictPrefUpdate update(prefs_, kPrefTranslateAcceptedCount);
-  base::Value::Dict& dict = update.Get();
+  base::DictValue& dict = update.Get();
 
   int count = dict.FindInt(language).value_or(0);
   if (count < std::numeric_limits<int>::max())
@@ -746,15 +747,14 @@ void TranslatePrefs::ResetTranslationAcceptedCount(std::string_view language) {
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 int TranslatePrefs::GetTranslationAutoAlwaysCount(
     std::string_view language) const {
-  const base::Value::Dict& dict =
-      prefs_->GetDict(kPrefTranslateAutoAlwaysCount);
+  const base::DictValue& dict = prefs_->GetDict(kPrefTranslateAutoAlwaysCount);
   return dict.FindInt(language).value_or(0);
 }
 
 void TranslatePrefs::IncrementTranslationAutoAlwaysCount(
     std::string_view language) {
   ScopedDictPrefUpdate update(prefs_, kPrefTranslateAutoAlwaysCount);
-  base::Value::Dict& dict = update.Get();
+  base::DictValue& dict = update.Get();
 
   int count = dict.FindInt(language).value_or(0);
   if (count < std::numeric_limits<int>::max())
@@ -769,14 +769,14 @@ void TranslatePrefs::ResetTranslationAutoAlwaysCount(
 
 int TranslatePrefs::GetTranslationAutoNeverCount(
     std::string_view language) const {
-  const base::Value::Dict& dict = prefs_->GetDict(kPrefTranslateAutoNeverCount);
+  const base::DictValue& dict = prefs_->GetDict(kPrefTranslateAutoNeverCount);
   return dict.FindInt(language).value_or(0);
 }
 
 void TranslatePrefs::IncrementTranslationAutoNeverCount(
     std::string_view language) {
   ScopedDictPrefUpdate update(prefs_, kPrefTranslateAutoNeverCount);
-  base::Value::Dict& dict = update.Get();
+  base::DictValue& dict = update.Get();
 
   int count = dict.FindInt(language).value_or(0);
   if (count < std::numeric_limits<int>::max())
@@ -837,7 +837,7 @@ bool TranslatePrefs::CanTranslateLanguage(std::string_view language) {
 
 bool TranslatePrefs::ShouldAutoTranslate(std::string_view source_language,
                                          std::string* target_language) {
-  const base::Value::Dict& dict =
+  const base::DictValue& dict =
       prefs_->GetDict(prefs::kPrefAlwaysTranslateList);
 
   const std::string* value = dict.FindString(source_language);
@@ -935,11 +935,11 @@ void TranslatePrefs::MigrateNeverPromptSites() {
   // Use of ScopedDictPrefUpdate is avoided since a call to its Get() ensures
   // that the observers are notified upon destruction no matter if the value was
   // changed or not.
-  base::Value::Dict never_prompt_list =
+  base::DictValue never_prompt_list =
       prefs_->GetDict(prefs::kPrefNeverPromptSitesWithTime).Clone();
   ScopedListPrefUpdate deprecated_prompt_list_update(
       prefs_, kPrefNeverPromptSitesDeprecated);
-  base::Value::List& deprecated_list = deprecated_prompt_list_update.Get();
+  base::ListValue& deprecated_list = deprecated_prompt_list_update.Get();
   for (auto& site : deprecated_list) {
     if (site.is_string() &&
         (!never_prompt_list.Find(site.GetString()) ||
@@ -955,7 +955,7 @@ void TranslatePrefs::MigrateNeverPromptSites() {
 
 bool TranslatePrefs::IsValueOnNeverPromptList(const char* pref_id,
                                               std::string_view value) const {
-  const base::Value::List& never_prompt_list = prefs_->GetList(pref_id);
+  const base::ListValue& never_prompt_list = prefs_->GetList(pref_id);
   for (const base::Value& value_in_list : never_prompt_list) {
     if (value_in_list.is_string() && value_in_list.GetString() == value)
       return true;
@@ -966,7 +966,7 @@ bool TranslatePrefs::IsValueOnNeverPromptList(const char* pref_id,
 void TranslatePrefs::AddValueToNeverPromptList(const char* pref_id,
                                                std::string_view value) {
   ScopedListPrefUpdate update(prefs_, pref_id);
-  base::Value::List& never_prompt_list = update.Get();
+  base::ListValue& never_prompt_list = update.Get();
 
   if (IsValueOnNeverPromptList(pref_id, value)) {
     return;
@@ -977,7 +977,7 @@ void TranslatePrefs::AddValueToNeverPromptList(const char* pref_id,
 void TranslatePrefs::RemoveValueFromNeverPromptList(const char* pref_id,
                                                     std::string_view value) {
   ScopedListPrefUpdate update(prefs_, pref_id);
-  base::Value::List& never_prompt_list = update.Get();
+  base::ListValue& never_prompt_list = update.Get();
 
   auto value_to_erase = std::ranges::find_if(
       never_prompt_list, [value](const base::Value& value_in_list) {
@@ -988,12 +988,12 @@ void TranslatePrefs::RemoveValueFromNeverPromptList(const char* pref_id,
 }
 
 size_t TranslatePrefs::GetListSize(const char* pref_id) const {
-  const base::Value::List& never_prompt_list = prefs_->GetList(pref_id);
+  const base::ListValue& never_prompt_list = prefs_->GetList(pref_id);
   return never_prompt_list.size();
 }
 
 bool TranslatePrefs::IsDictionaryEmpty(const char* pref_id) const {
-  const base::Value::Dict& dict = prefs_->GetDict(pref_id);
+  const base::DictValue& dict = prefs_->GetDict(pref_id);
   return (dict.empty());
 }
 }  // namespace translate

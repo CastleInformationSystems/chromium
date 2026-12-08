@@ -148,8 +148,7 @@ InterpolableFilter* InterpolableFilter::MaybeCreate(
 // static
 InterpolableFilter* InterpolableFilter::MaybeConvertCSSValue(
     const CSSValue& css_value,
-    mojom::blink::ColorScheme color_scheme,
-    const ui::ColorProvider* color_provider) {
+    const StyleResolverState& state) {
   if (css_value.IsURIValue())
     return nullptr;
 
@@ -180,8 +179,7 @@ InterpolableFilter* InterpolableFilter::MaybeConvertCSSValue(
       break;
 
     case FilterOperation::OperationType::kDropShadow:
-      value = InterpolableShadow::MaybeConvertCSSValue(
-          filter.Item(0), color_scheme, color_provider);
+      value = InterpolableShadow::MaybeConvertCSSValue(filter.Item(0), state);
       break;
 
     default:
@@ -282,14 +280,29 @@ void InterpolableFilter::Add(const InterpolableValue& other) {
   switch (type_) {
     case FilterOperation::OperationType::kBrightness:
     case FilterOperation::OperationType::kContrast:
-    case FilterOperation::OperationType::kGrayscale:
-    case FilterOperation::OperationType::kInvert:
     case FilterOperation::OperationType::kOpacity:
     case FilterOperation::OperationType::kSaturate:
-    case FilterOperation::OperationType::kSepia:
       value_->Add(*MakeGarbageCollected<InterpolableNumber>(-1));
       break;
     default:
+      break;
+  }
+}
+
+void InterpolableFilter::Scale(double scale) {
+  // The following types have an initial value of 1 for interpolation, so
+  // scaling for them is one-based: result = 1 + (value - 1) * scale
+  switch (type_) {
+    case FilterOperation::OperationType::kBrightness:
+    case FilterOperation::OperationType::kContrast:
+    case FilterOperation::OperationType::kOpacity:
+    case FilterOperation::OperationType::kSaturate:
+      value_->Add(*MakeGarbageCollected<InterpolableNumber>(-1));
+      value_->Scale(scale);
+      value_->Add(*MakeGarbageCollected<InterpolableNumber>(1));
+      break;
+    default:
+      value_->Scale(scale);
       break;
   }
 }

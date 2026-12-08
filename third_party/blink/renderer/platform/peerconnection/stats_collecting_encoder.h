@@ -10,6 +10,7 @@
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/sequence_checker.h"
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
 #include "media/base/video_codecs.h"
@@ -83,6 +84,9 @@ class PLATFORM_EXPORT StatsCollectingEncoder
       const webrtc::EncodedImage& encoded_image,
       const webrtc::CodecSpecificInfo* codec_specific_info) override;
   void OnDroppedFrame(DropReason reason) override;
+  void OnFrameDropped(uint32_t rtp_timestamp,
+                      int spatial_id,
+                      bool is_end_of_temporal_unit) override;
 
   // Lock for variables that are accessed in both Encode() and Encoded(). This
   // is needed because Encode() and Encoded() may be called simultaneously on
@@ -101,7 +105,7 @@ class PLATFORM_EXPORT StatsCollectingEncoder
   bool first_frame_encoded_{false};
   base::TimeTicks last_check_for_simultaneous_encoders_;
 
-  WTF::Deque<EncodeStartInfo> encode_start_info_ GUARDED_BY(lock_);
+  Deque<EncodeStartInfo> encode_start_info_ GUARDED_BY(lock_);
 
   SEQUENCE_CHECKER(encoding_sequence_checker_);
 };

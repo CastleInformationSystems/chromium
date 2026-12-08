@@ -9,10 +9,11 @@
 
 #include <setupapi.h>
 
-// LogSeverity is both a macro in setupapi.h and a typedef in base/logging.h
-#undef LogSeverity
-
 #include <winioctl.h>
+
+// LogSeverity is both a macro in setupapi.h and an enum in absl, which is used
+// indirectly via //base.
+#undef LogSeverity
 
 #include <memory>
 
@@ -80,7 +81,7 @@ bool AddDeviceInfo(HANDLE interface_enumerator,
       0,              // No optional flags.
       NULL));          // No template file.
 
-  if (!device_handle.IsValid()) {
+  if (!device_handle.is_valid()) {
     PLOG(ERROR) << "Opening device handle failed.";
     return false;
   }

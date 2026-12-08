@@ -25,6 +25,7 @@ enum class PermissionType;
 namespace permissions {
 class ObjectPermissionContextBase;
 class PermissionDecisionAutoBlocker;
+class PermissionActionsHistory;
 }  // namespace permissions
 
 namespace safe_browsing {
@@ -71,7 +72,7 @@ class PageInfoDelegate {
   // Returns std::nullopt if `site_url` is not recognised as a member of any
   // RWS or if RWS functionality is not allowed .
   virtual std::optional<std::u16string> GetRwsOwner(const GURL& site_url) = 0;
-  virtual bool IsRwsManaged() = 0;
+  virtual bool IsRwsManaged(const GURL& site_url) = 0;
 
   // Creates an infobars::ContentInfoBarManager and an InfoBarDelegate using it,
   // if possible. Returns true if an InfoBarDelegate was created, false
@@ -82,10 +83,13 @@ class PageInfoDelegate {
   CreateCookieControlsController() = 0;
 
   virtual bool IsIsolatedWebApp() = 0;
+  virtual bool IsSubApp() = 0;
+  virtual bool HasSubApps() = 0;
   virtual void ShowSiteSettings(const GURL& site_url) = 0;
   virtual void ShowCookiesSettings() = 0;
   virtual void ShowAllSitesSettingsFilteredByRwsOwner(
       const std::u16string& rws_owner) = 0;
+  virtual void ShowSyncSettings() = 0;
   virtual void OpenCookiesDialog() = 0;
   virtual void OpenCertificateDialog(net::X509Certificate* certificate) = 0;
   virtual void OpenConnectionHelpCenterPage(const ui::Event& event) = 0;
@@ -101,6 +105,9 @@ class PageInfoDelegate {
 
   virtual permissions::PermissionDecisionAutoBlocker*
   GetPermissionDecisionAutoblocker() = 0;
+
+  virtual permissions::PermissionActionsHistory*
+  GetPermissionActionsHistory() = 0;
 
   // Service for managing SSL error page bypasses. Used to revoke bypass
   // decisions by users.
@@ -131,6 +138,14 @@ class PageInfoDelegate {
 #endif
   virtual bool IsHttpsFirstModeEnabled() = 0;
   virtual bool IsIncognitoProfile() = 0;
+  // Returns whether the Local Network Access split permissions feature is
+  // enabled. When enabled, LOCAL_NETWORK and LOOPBACK_NETWORK permissions
+  // are shown. When disabled, only LOCAL_NETWORK_ACCESS permission is shown.
+  virtual bool IsLocalNetworkAccessSplitPermissionsEnabled() = 0;
+
+#if BUILDFLAG(IS_CHROMEOS)
+  virtual bool ShouldSyncCookiesForUrl(const GURL& url) = 0;
+#endif
 };
 
 #endif  // COMPONENTS_PAGE_INFO_PAGE_INFO_DELEGATE_H_

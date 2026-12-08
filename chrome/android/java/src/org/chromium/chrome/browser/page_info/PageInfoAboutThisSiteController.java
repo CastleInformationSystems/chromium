@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.page_info;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.res.Resources;
 import android.net.Uri;
 import android.view.View;
@@ -11,12 +13,11 @@ import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.TextView;
 
-import androidx.annotation.Nullable;
-
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.Log;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabCoordinator;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabObserver;
@@ -38,20 +39,24 @@ import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.url.GURL;
 
+import java.util.function.Supplier;
+
 /** Class for controlling the page info 'About This Site' section. */
+@NullMarked
 public class PageInfoAboutThisSiteController {
     public static final int ROW_ID = View.generateViewId();
     private static final String TAG = "PageInfo";
 
     private final PageInfoMainController mMainController;
-    private final Supplier<EphemeralTabCoordinator> mEphemeralTabCoordinatorSupplier;
+    private final @Nullable Supplier<@Nullable EphemeralTabCoordinator>
+            mEphemeralTabCoordinatorSupplier;
     private final PageInfoRowView mRowView;
     private final PageInfoControllerDelegate mDelegate;
     private final WebContents mWebContents;
     private @Nullable SiteInfo mSiteInfo;
-    private EphemeralTabCoordinator mEphemeralTabCoordinator;
-    private EphemeralTabObserver mEphemeralTabObserver;
-    private final TabCreator mTabCreator;
+    private @Nullable EphemeralTabCoordinator mEphemeralTabCoordinator;
+    private @Nullable EphemeralTabObserver mEphemeralTabObserver;
+    private final @Nullable TabCreator mTabCreator;
 
     static boolean isFeatureEnabled() {
         return PageInfoAboutThisSiteControllerJni.get().isFeatureEnabled();
@@ -59,11 +64,11 @@ public class PageInfoAboutThisSiteController {
 
     public PageInfoAboutThisSiteController(
             PageInfoMainController mainController,
-            Supplier<EphemeralTabCoordinator> ephemeralTabCoordinatorSupplier,
+            @Nullable Supplier<@Nullable EphemeralTabCoordinator> ephemeralTabCoordinatorSupplier,
             PageInfoRowView rowView,
             PageInfoControllerDelegate delegate,
             WebContents webContents,
-            TabCreator tabCreator) {
+            @Nullable TabCreator tabCreator) {
         mMainController = mainController;
         mEphemeralTabCoordinatorSupplier = ephemeralTabCoordinatorSupplier;
         mRowView = rowView;
@@ -82,6 +87,7 @@ public class PageInfoAboutThisSiteController {
         if (mEphemeralTabCoordinator != null) {
             // Append parameter to open the page with reduced UI elements in the bottomsheet.
             Uri.Builder builder = Uri.parse(url).buildUpon();
+            assumeNonNull(mSiteInfo);
             if (mSiteInfo.hasMoreAbout() && url.equals(mSiteInfo.getMoreAbout().getUrl())) {
                 builder.appendQueryParameter("ilrm", "minimal,nohead");
             }
@@ -89,10 +95,19 @@ public class PageInfoAboutThisSiteController {
             GURL fullPageUrl = new GURL(url);
 
             createEphemeralTabObserver(bottomSheetUrl);
-            mEphemeralTabCoordinator.addObserver(mEphemeralTabObserver);
+            // mEphemeralTabCoordinator is checked for non-null before this block.
+            // mEphemeralTabObserver is initialized in createEphemeralTabObserver.
+            mEphemeralTabCoordinator.addObserver(assumeNonNull(mEphemeralTabObserver));
 
-            mEphemeralTabCoordinator.requestOpenSheetWithFullPageUrl(
-                    bottomSheetUrl, fullPageUrl, getTitle(), Profile.fromWebContents(mWebContents));
+            Profile profile = Profile.fromWebContents(mWebContents);
+            assert profile != null;
+            mEphemeralTabCoordinator.requestOpenSheet(
+                    bottomSheetUrl,
+                    fullPageUrl,
+                    getTitle(),
+                    profile,
+                    /* canPromoteToNewTab= */ true,
+                    /* shouldHaveContextMenu= */ false);
 
             mMainController.dismiss();
         } else {
@@ -122,6 +137,7 @@ public class PageInfoAboutThisSiteController {
                     @Override
                     public void onNavigationStarted(GURL clickedUrl) {
                         if (!clickedUrl.equals(originUrl)) {
+                            assumeNonNull(mEphemeralTabCoordinator);
                             mEphemeralTabCoordinator.close();
                             mEphemeralTabCoordinator.removeObserver(this);
                             openInNewTab(clickedUrl.getSpec());
@@ -136,6 +152,7 @@ public class PageInfoAboutThisSiteController {
     }
 
     private void openInNewTab(String url) {
+        if (mTabCreator == null) return;
         mTabCreator.createNewTab(
                 new LoadUrlParams(url, PageTransition.LINK),
                 TabLaunchType.FROM_LINK,
@@ -196,6 +213,7 @@ public class PageInfoAboutThisSiteController {
     }
 
     private void onAboutThisSiteRowClicked() {
+        assumeNonNull(mSiteInfo);
         openUrl(
                 mSiteInfo.getMoreAbout().getUrl(),
                 PageInfoAction.PAGE_INFO_ABOUT_THIS_SITE_PAGE_OPENED);

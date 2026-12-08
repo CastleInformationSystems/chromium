@@ -10,19 +10,19 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
-#include "chrome/browser/apps/app_service/app_launch_params.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
-#include "chrome/browser/apps/app_service/browser_app_launcher.h"
 #include "chrome/browser/extensions/api/notifications/extension_notification_display_helper.h"
 #include "chrome/browser/extensions/api/notifications/extension_notification_display_helper_factory.h"
 #include "chrome/browser/extensions/api/notifications/extension_notification_handler.h"
 #include "chrome/browser/extensions/api/notifications/notifications_api.h"
+#include "chrome/browser/extensions/extension_apitest.h"
 #include "chrome/browser/notifications/notification_display_service_tester.h"
 #include "chrome/browser/notifications/notification_handler.h"
 #include "chrome/browser/notifications/notifier_state_tracker.h"
 #include "chrome/browser/notifications/notifier_state_tracker_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
 #include "content/public/test/browser_test.h"
 #include "extensions/browser/api/test/test_api.h"
@@ -45,17 +45,22 @@
 #include "base/mac/mac_util.h"
 #endif
 
-#if BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
-#include "chrome/browser/extensions/extension_platform_apitest.h"
-#else
-#include "chrome/browser/extensions/extension_apitest.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/test/base/interactive_test_utils.h"
-#endif  // BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/apps/app_service/chrome_app_deprecation/chrome_app_deprecation.h"
+#endif
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+#include "base/auto_reset.h"
+#include "chrome/browser/web_applications/extension_status_utils.h"
+#endif
 
 #if BUILDFLAG(ENABLE_PLATFORM_APPS)
 #include "chrome/browser/apps/platform_apps/app_browsertest_util.h"
+#include "chrome/browser/ui/browser.h"
+#include "chrome/test/base/interactive_test_utils.h"
 #endif  // BUILDFLAG(ENABLE_PLATFORM_APPS)
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 using extensions::AppWindow;
 using extensions::AppWindowRegistry;
@@ -73,18 +78,12 @@ enum class WindowState {
   NORMAL
 };
 
-#if BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
-using NotificationsApiTestBase = extensions::ExtensionPlatformApiTest;
-#else
-using NotificationsApiTestBase = extensions::ExtensionApiTest;
-#endif
-
-class NotificationsApiTest : public NotificationsApiTestBase {
+class NotificationsApiTest : public extensions::ExtensionApiTest {
  public:
   NotificationsApiTest() = default;
-  ~NotificationsApiTest() override = default;
   NotificationsApiTest(const NotificationsApiTest&) = delete;
   NotificationsApiTest& operator=(const NotificationsApiTest&) = delete;
+  ~NotificationsApiTest() override = default;
 
   const Extension* LoadExtensionAndWait(
       const std::string& test_name) {
@@ -127,12 +126,13 @@ class NotificationsApiTest : public NotificationsApiTestBase {
   }
 
   AppWindow* GetFirstAppWindow(const std::string& app_id) {
-    AppWindowRegistry::AppWindowList app_windows = AppWindowRegistry::Get(
-        browser()->profile())->GetAppWindowsForApp(app_id);
+    AppWindowRegistry::AppWindowList app_windows =
+        AppWindowRegistry::Get(profile())->GetAppWindowsForApp(app_id);
 
     AppWindowRegistry::const_iterator iter = app_windows.begin();
-    if (iter != app_windows.end())
+    if (iter != app_windows.end()) {
       return *iter;
+    }
 
     return nullptr;
   }
@@ -148,7 +148,7 @@ class NotificationsApiTest : public NotificationsApiTestBase {
 
  protected:
   void SetUpOnMainThread() override {
-    NotificationsApiTestBase::SetUpOnMainThread();
+    extensions::ExtensionApiTest::SetUpOnMainThread();
 
     DCHECK(profile());
     display_service_tester_ =
@@ -157,7 +157,7 @@ class NotificationsApiTest : public NotificationsApiTestBase {
 
   void TearDownOnMainThread() override {
     display_service_tester_.reset();
-    NotificationsApiTestBase::TearDownOnMainThread();
+    extensions::ExtensionApiTest::TearDownOnMainThread();
   }
 
   // Returns the notification that's being displayed for |extension|, or nullptr
@@ -170,8 +170,9 @@ class NotificationsApiTest : public NotificationsApiTestBase {
 
     std::set<std::string> notifications =
         GetDisplayHelper()->GetNotificationIdsForExtension(extension->url());
-    if (notifications.size() != 1)
+    if (notifications.size() != 1) {
       return nullptr;
+    }
 
     return GetDisplayHelper()->GetByNotificationId(*notifications.begin());
   }
@@ -182,13 +183,21 @@ class NotificationsApiTest : public NotificationsApiTestBase {
 
 #if BUILDFLAG(ENABLE_PLATFORM_APPS)
   void LaunchPlatformApp(const Extension* extension) {
-    apps::AppServiceProxyFactory::GetForProfile(browser()->profile())
-        ->BrowserAppLauncher()
-        ->LaunchAppWithParamsForTesting(apps::AppLaunchParams(
+    apps::AppServiceProxyFactory::GetForProfile(profile())->LaunchAppWithParams(
+        apps::AppLaunchParams(
             extension->id(), apps::LaunchContainer::kLaunchContainerNone,
             WindowOpenDisposition::NEW_WINDOW, apps::LaunchSource::kFromTest));
   }
 #endif  // BUILDFLAG(ENABLE_PLATFORM_APPS)
+
+#if BUILDFLAG(IS_CHROMEOS)
+  base::test::ScopedFeatureList scoped_feature_list_{
+      apps::chrome_app_deprecation::kAllowUserInstalledChromeApps};
+#endif  // BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+  base::AutoReset<bool> enable_chrome_apps_{
+      &extensions::testing::g_enable_chrome_apps_for_testing, true};
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
   std::unique_ptr<NotificationDisplayServiceTester> display_service_tester_;
 };
@@ -242,9 +251,7 @@ IN_PROC_BROWSER_TEST_F(NotificationsApiTestWithServiceWorker,
 }
 
 // Native notifications don't support (or use) observers.
-// TODO(crbug.com/371431032): Port to desktop Android. LoadExtensionAndWait()
-// times out. Also, the test extensions may need to move to manifest V3.
-#if !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_ANDROID)
+#if !BUILDFLAG(IS_MAC)
 IN_PROC_BROWSER_TEST_F(NotificationsApiTest, TestByUser) {
   const extensions::Extension* extension =
       LoadExtensionAndWait("notifications/api/by_user");
@@ -330,9 +337,6 @@ IN_PROC_BROWSER_TEST_F(NotificationsApiTest, TestGetPermissionLevel) {
   }
 }
 
-#if !BUILDFLAG(IS_ANDROID)
-// TODO(crbug.com/371431032): Port to desktop Android. LoadExtensionAndWait()
-// times out. Also, the test extensions may need to move to manifest V3.
 IN_PROC_BROWSER_TEST_F(NotificationsApiTest, TestOnPermissionLevelChanged) {
   const extensions::Extension* extension =
       LoadExtensionAndWait("notifications/api/permission");
@@ -419,6 +423,8 @@ IN_PROC_BROWSER_TEST_F(NotificationsApiTest, TestRequireInteraction) {
   EXPECT_TRUE(notification->never_timeout());
 }
 
+#if BUILDFLAG(ENABLE_PLATFORM_APPS)
+// The following tests exercise platform app behavior.
 IN_PROC_BROWSER_TEST_F(NotificationsApiTest, TestShouldDisplayNormal) {
   ExtensionTestMessageListener notification_created_listener("created");
   const Extension* extension = LoadAppWithWindowState(
@@ -546,5 +552,4 @@ IN_PROC_BROWSER_TEST_F(NotificationsApiTest, TestSmallImage) {
   EXPECT_FALSE(notification->small_image().IsEmpty());
   EXPECT_TRUE(notification->small_image_needs_additional_masking());
 }
-
-#endif  // !BUILDFLAG(IS_ANDROID)
+#endif  // BUILDFLAG(ENABLE_PLATFORM_APPS)

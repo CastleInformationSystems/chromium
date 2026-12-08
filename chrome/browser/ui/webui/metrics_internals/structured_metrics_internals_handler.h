@@ -8,7 +8,6 @@
 #include <memory>
 
 #include "base/callback_list.h"
-#include "base/memory/weak_ptr.h"
 #include "base/values.h"
 #include "components/metrics/debug/structured/structured_metrics_debug_provider.h"
 #include "components/metrics/structured/buildflags/buildflags.h"
@@ -30,8 +29,8 @@ class StructuredMetricsInternalsHandler : public content::WebUIMessageHandler {
   void RegisterMessages() override;
 
  private:
-  void HandleFetchStructuredMetricsEvents(const base::Value::List& args);
-  void HandleFetchStructuredMetricsSummary(const base::Value::List& args);
+  void HandleFetchStructuredMetricsEvents(const base::ListValue& args);
+  void HandleFetchStructuredMetricsSummary(const base::ListValue& args);
 
   // Interface for providing events to the debug page.
   std::unique_ptr<metrics::structured::StructuredMetricsDebugProvider>

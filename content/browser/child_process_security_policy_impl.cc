@@ -5,13 +5,14 @@
 #include "content/browser/child_process_security_policy_impl.h"
 
 #include <algorithm>
+#include <optional>
 #include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
+#include "base/containers/map_util.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
@@ -19,14 +20,15 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/not_fatal_until.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "build/build_config.h"
 #include "content/browser/bad_message.h"
+#include "content/browser/child_process_security_policy_impl.rs.h"
 #include "content/browser/isolated_origin_util.h"
 #include "content/browser/process_lock.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
@@ -37,13 +39,11 @@
 #include "content/common/content_navigation_policy.h"
 #include "content/common/features.h"
 #include "content/public/browser/browser_context.h"
-#include "content/public/browser/browser_or_resource_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/child_process_data.h"
 #include "content/public/browser/child_process_host.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/render_process_host.h"
-#include "content/public/browser/resource_context.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/storage_partition.h"
@@ -67,23 +67,109 @@
 
 namespace features {
 
-// TODO(https://crbug.com/324934416): Remove this killswitch once the new
-// CanCommitURL restrictions finish rolling out.
-BASE_FEATURE(kAdditionalNavigationCommitChecks,
-             "AdditionalNavigationCommitChecks",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// TODO(https://crbug.com/325410297): Remove this killswitch once the new
-// sandboxed frame enforcements finish rolling out.
-BASE_FEATURE(kSandboxedFrameEnforcements,
-             "SandboxedFrameEnforcements",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+// TODO(crbug.com/476409377): Remove this guard once the known cases of missing
+// SecurityState have been fixed.
+BASE_FEATURE(kDumpWithoutCrashingForMissingSecurityState,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 }  // namespace features
 
 namespace content {
 
 namespace {
+
+// When enabled, replaces certain ChildProcessSecurityPolicy functionality with
+// an experimental Rust implementation. See https://crbug.com/482216433.
+BASE_FEATURE(kChildProcessSecurityPolicyRust,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Determines how the experimental Rust ChildProcessSecurityPolicy
+// implementation should be enabled.
+enum class RustPolicy {
+  // The Rust ChildProcessSecurityPolicy implementation is not used, and only
+  // the legacy C++ implementation is used.
+  kCppOnly,
+  // The Rust ChildProcessSecurityPolicy implementation is used, and the legacy
+  // C++ implementation is not used.
+  kRustOnly,
+  // Both Rust and C++ ChildProcessSecurityPolicy implementations run in
+  // parallel, and runtime checks ensure that they match.
+  kRustAndCpp,
+};
+
+// Defines a FeatureParam to control `RustPolicy` in field trials or from
+// command line. Note that the `kCppOnly` policy is achieved by turning off
+// kChildProcessSecurityPolicyRust; this param controls whether to run in
+// kRustOnly or kRustAndCpp mode if that feature is enabled. The default is
+// Rust-only. To enable kRustAndCpp for command-line testing, use:
+// --enable-features=ChildProcessSecurityPolicyRust:policy/rust-and-cpp
+constexpr base::FeatureParam<RustPolicy>::Option rust_policy_options[] = {
+    {RustPolicy::kRustOnly, "rust-only"},
+    {RustPolicy::kRustAndCpp, "rust-and-cpp"}};
+
+const base::FeatureParam<RustPolicy> kRustPolicyParam{
+    &kChildProcessSecurityPolicyRust, "policy", RustPolicy::kRustOnly,
+    &rust_policy_options};
+
+// Helpers to determine whether the experimental Rust ChildProcessSecurityPolicy
+// implementation is enabled, and whether both Rust and the legacy C++
+// implementations should run in parallel.
+RustPolicy GetRustPolicy() {
+  if (!base::FeatureList::IsEnabled(kChildProcessSecurityPolicyRust)) {
+    return RustPolicy::kCppOnly;
+  }
+  return kRustPolicyParam.Get();
+}
+bool IsRustEnabled() {
+  return GetRustPolicy() == RustPolicy::kRustAndCpp ||
+         GetRustPolicy() == RustPolicy::kRustOnly;
+}
+bool IsCppEnabled() {
+  return GetRustPolicy() == RustPolicy::kCppOnly ||
+         GetRustPolicy() == RustPolicy::kRustAndCpp;
+}
+
+// Helper function that ensures that the values calculated by Rust and C++ code
+// match. This is used as a return value for functions that are implemented in
+// both languages.
+template <typename T>
+T CheckAndReturnRustAndCppResults(const T& rust_result, const T& cpp_result) {
+  if (GetRustPolicy() == RustPolicy::kRustAndCpp) {
+    // TODO(crbug.com/482216433): CHECK_EQ doesn't support std::optional types;
+    // comparing those types will need another helper.
+    CHECK_EQ(rust_result, cpp_result)
+        << "Rust: " << rust_result << " vs C++: " << cpp_result;
+  }
+  // Rust return values get priority.
+  return IsRustEnabled() ? rust_result : cpp_result;
+}
+
+// Macro for gating whether a void function should use its Rust or C++
+// implementation (or both), based on current feature flags.
+#define RUST_CPP_VOID_FUNCTION(rust_function_call, cpp_function_call) \
+  if (IsRustEnabled()) {                                              \
+    rust_function_call;                                               \
+  }                                                                   \
+  if (IsCppEnabled()) {                                               \
+    cpp_function_call;                                                \
+  }
+
+// Macro for gating whether a function with a return value should use its Rust
+// or C++ implementation (or both), based on current feature flags. If both Rust
+// and C++ are enabled, then the return values of both implementations are
+// compared, causing a CHECK failure if they differ.
+// `ReturnType` specifies what type to use for the return value.
+#define RUST_CPP_RETURN_FUNCTION(rust_function_call, cpp_function_call, \
+                                 ReturnType)                            \
+  ReturnType rust_result{};                                             \
+  if (IsRustEnabled()) {                                                \
+    rust_result = rust_function_call;                                   \
+    if (GetRustPolicy() == RustPolicy::kRustOnly) {                     \
+      return rust_result;                                               \
+    }                                                                   \
+  }                                                                     \
+  ReturnType cpp_result = cpp_function_call;                            \
+  return CheckAndReturnRustAndCppResults(rust_result, cpp_result);
 
 // Used internally only. These bit positions have no relationship to any
 // underlying OS and can be changed to accommodate finer-grained permissions.
@@ -121,16 +207,18 @@ enum ChildProcessSecurityGrants {
 // https://crbug.com/646278 Valid blob URLs should contain canonically
 // serialized origins.
 bool IsMalformedBlobUrl(const GURL& url) {
-  if (!url.SchemeIsBlob())
+  if (!url.SchemeIsBlob()) {
     return false;
+  }
 
   // If the part after blob: survives a roundtrip through url::Origin, then
   // it's a normal blob URL.
   std::string canonical_origin = url::Origin::Create(url).Serialize();
   canonical_origin.append(1, '/');
   if (base::StartsWith(url.GetContent(), canonical_origin,
-                       base::CompareCase::INSENSITIVE_ASCII))
+                       base::CompareCase::INSENSITIVE_ASCII)) {
     return false;
+  }
 
   // This is a malformed blob URL.
   return true;
@@ -150,11 +238,24 @@ bool IsRunningOnExpectedThread() {
 
   // TODO(acolwell): Remove once all tests are updated to properly
   // identify that they are running on the UI or IO threads.
-  if (thread_name.empty())
+  if (thread_name.empty()) {
     return true;
+  }
 
   LOG(ERROR) << "Running on unexpected thread '" << thread_name << "'";
   return false;
+}
+
+using AccessType = ChildProcessSecurityPolicyImpl::AccessType;
+std::string AccessTypeToString(AccessType access_type) {
+  switch (access_type) {
+    case AccessType::kCanCommitNewOrigin:
+      return "can_commit_new_origin";
+    case AccessType::kHostsOrigin:
+      return "hosts_origin";
+    case AccessType::kCanAccessDataForCommittedOrigin:
+      return "can_access_data_for_origin";
+  }
 }
 
 base::debug::CrashKeyString* GetRequestedOriginCrashKey() {
@@ -199,6 +300,18 @@ base::debug::CrashKeyString* GetCanAccessDataProcessRFHCount() {
   return process_rfh_count_key;
 }
 
+base::debug::CrashKeyString* GetCommittedOriginsKey() {
+  static auto* crash_key = base::debug::AllocateCrashKeyString(
+      "committed_origins", base::debug::CrashKeySize::Size256);
+  return crash_key;
+}
+
+base::debug::CrashKeyString* GetAccessTypeKey() {
+  static auto* crash_key = base::debug::AllocateCrashKeyString(
+      "access_type", base::debug::CrashKeySize::Size32);
+  return crash_key;
+}
+
 void LogCanAccessDataForOriginCrashKeys(
     const std::string& expected_process_lock,
     const std::string& killed_process_origin_lock,
@@ -206,7 +319,9 @@ void LogCanAccessDataForOriginCrashKeys(
     const std::string& failure_reason,
     const std::string& keep_alive_durations,
     const std::string& shutdown_delay_ref_count,
-    const std::string& process_rfh_count) {
+    const std::string& process_rfh_count,
+    const std::string& committed_origin_list,
+    const std::string& access_type) {
   base::debug::SetCrashKeyString(GetExpectedProcessLockKey(),
                                  expected_process_lock);
   base::debug::SetCrashKeyString(GetKilledProcessOriginLockKey(),
@@ -221,12 +336,36 @@ void LogCanAccessDataForOriginCrashKeys(
                                  shutdown_delay_ref_count);
   base::debug::SetCrashKeyString(GetCanAccessDataProcessRFHCount(),
                                  process_rfh_count);
+  base::debug::SetCrashKeyString(GetCommittedOriginsKey(),
+                                 committed_origin_list);
+  base::debug::SetCrashKeyString(GetAccessTypeKey(), access_type);
 }
 
 void LogCanCommitUrlFailureReason(const std::string& failure_reason) {
   static auto* const failure_reason_key = base::debug::AllocateCrashKeyString(
       "cpspi_can_commit_url_failure_reason", base::debug::CrashKeySize::Size64);
   base::debug::SetCrashKeyString(failure_reason_key, failure_reason);
+}
+
+// If a ChildProcessSecurityPolicy query is unable to find the SecurityState,
+// this indicates a bug in the browser process where the caller is not ensuring
+// the SecurityState is alive as long as needed (e.g., by holding a
+// ChildProcessSecurityPolicy::Handle).
+//
+// When these cases occur, possibly send a DumpWithoutCrashing report to track
+// down the caller (including in tasks posted from other threads) and fix it.
+// This function uses NOINLINE to ensure all such reports are handled from a
+// consistent and self-explanatory magic signature while they are investigated.
+//
+// TODO(crbug.com/476409377): Once all known cases are fixed, upgrade this to a
+// browser crash to prevent future regressions.
+NOINLINE void NoChildProcessSecurityPolicySecurityStateFound() {
+  // For now, gate the crash report behind a feature flag to control the number
+  // of reports while there may be many unknown causes.
+  if (base::FeatureList::IsEnabled(
+          features::kDumpWithoutCrashingForMissingSecurityState)) {
+    base::debug::DumpWithoutCrashing();
+  }
 }
 
 // Checks whether a lock mismatch should be ignored to allow most visited tiles
@@ -240,11 +379,12 @@ bool AllowProcessLockMismatchForNTP(const ProcessLock& expected_lock,
   // does not require its process to be locked.  This should only be the case
   // for sites used to load most visited tiles.
   const auto& webui_schemes = URLDataManagerBackend::GetWebUISchemes();
-  if (!base::Contains(webui_schemes, expected_lock.lock_url().scheme())) {
+  if (!std::ranges::contains(webui_schemes,
+                             expected_lock.GetProcessLockURL().GetScheme())) {
     return false;
   }
   if (GetContentClient()->browser()->DoesWebUIUrlRequireProcessLock(
-          expected_lock.lock_url())) {
+          expected_lock.GetProcessLockURL())) {
     return false;
   }
 
@@ -255,31 +395,24 @@ bool AllowProcessLockMismatchForNTP(const ProcessLock& expected_lock,
   // mismatch to just NTP processes, disallowing most visited tiles from being
   // embedded on sites in other processes.
   return GetContentClient()->browser()->ShouldStayInParentProcessForNTP(
-      expected_lock.lock_url(), actual_lock.site_url());
-}
-
-base::WeakPtr<ResourceContext> GetResourceContext(
-    BrowserContext* browser_context) {
-  ResourceContext* resource_context = browser_context->GetResourceContext();
-  return resource_context ? resource_context->GetWeakPtr() : nullptr;
+      expected_lock.GetProcessLockURL(), actual_lock.site_url());
 }
 
 }  // namespace
 
-ChildProcessSecurityPolicyImpl::Handle::Handle()
-    : child_id_(ChildProcessHost::kInvalidUniqueID) {}
+ChildProcessSecurityPolicyImpl::Handle::Handle() = default;
 
-ChildProcessSecurityPolicyImpl::Handle::Handle(int child_id,
+ChildProcessSecurityPolicyImpl::Handle::Handle(ChildProcessId child_id,
                                                bool duplicating_handle)
     : child_id_(child_id) {
   auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
-  if (!policy->AddProcessReference(child_id_, duplicating_handle))
-    child_id_ = ChildProcessHost::kInvalidUniqueID;
+  if (!policy->AddProcessReference(child_id_, duplicating_handle)) {
+    child_id_ = ChildProcessId();
+  }
 }
 
-ChildProcessSecurityPolicyImpl::Handle::Handle(Handle&& rhs)
-    : child_id_(rhs.child_id_) {
-  rhs.child_id_ = ChildProcessHost::kInvalidUniqueID;
+ChildProcessSecurityPolicyImpl::Handle::Handle(Handle&& rhs) {
+  std::swap(child_id_, rhs.child_id_);
 }
 
 ChildProcessSecurityPolicyImpl::Handle
@@ -288,32 +421,32 @@ ChildProcessSecurityPolicyImpl::Handle::Duplicate() {
 }
 
 ChildProcessSecurityPolicyImpl::Handle::~Handle() {
-  if (child_id_ != ChildProcessHost::kInvalidUniqueID) {
+  if (child_id_) {
     auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
     policy->RemoveProcessReference(child_id_);
   }
 }
 
-ChildProcessSecurityPolicyImpl::Handle& ChildProcessSecurityPolicyImpl::Handle::
-operator=(Handle&& rhs) {
-  if (child_id_ != ChildProcessHost::kInvalidUniqueID &&
-      child_id_ != rhs.child_id_) {
+ChildProcessSecurityPolicyImpl::Handle&
+ChildProcessSecurityPolicyImpl::Handle::operator=(Handle&& rhs) {
+  if (child_id_ && child_id_ != rhs.child_id_) {
     auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
     policy->RemoveProcessReference(child_id_);
   }
   child_id_ = rhs.child_id_;
-  rhs.child_id_ = ChildProcessHost::kInvalidUniqueID;
+  rhs.child_id_ = ChildProcessId();
   return *this;
 }
 
 bool ChildProcessSecurityPolicyImpl::Handle::is_valid() const {
-  return child_id_ != ChildProcessHost::kInvalidUniqueID;
+  return !child_id_.is_null();
 }
 
 bool ChildProcessSecurityPolicyImpl::Handle::CanReadFile(
     const base::FilePath& file) {
-  if (child_id_ == ChildProcessHost::kInvalidUniqueID)
+  if (!child_id_) {
     return false;
+  }
 
   auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
   return policy->CanReadFile(child_id_, file);
@@ -321,25 +454,80 @@ bool ChildProcessSecurityPolicyImpl::Handle::CanReadFile(
 
 bool ChildProcessSecurityPolicyImpl::Handle::CanReadFileSystemFile(
     const storage::FileSystemURL& url) {
-  if (child_id_ == ChildProcessHost::kInvalidUniqueID)
+  if (!child_id_) {
     return false;
+  }
 
   auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
   return policy->CanReadFileSystemFile(child_id_, url);
 }
 
-bool ChildProcessSecurityPolicyImpl::Handle::CanAccessDataForOrigin(
-    const url::Origin& origin) {
-  if (child_id_ == ChildProcessHost::kInvalidUniqueID) {
-    LogCanAccessDataForOriginCrashKeys(
-        "(unknown)", "(unknown)", origin.GetDebugString(), "handle_not_valid",
-        "no_keep_alive_durations", "no shutdown delay ref count",
-        "no process rfh count");
+bool ChildProcessSecurityPolicyImpl::Handle::CanWriteFileSystemFile(
+    const storage::FileSystemURL& url) {
+  if (!child_id_) {
     return false;
   }
 
   auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
-  return policy->CanAccessDataForOrigin(child_id_, origin);
+  return policy->CanWriteFileSystemFile(child_id_, url);
+}
+
+bool ChildProcessSecurityPolicyImpl::Handle::CanCreateFileSystemFile(
+    const storage::FileSystemURL& url) {
+  if (!child_id_) {
+    return false;
+  }
+
+  auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
+  return policy->CanCreateFileSystemFile(child_id_, url);
+}
+
+bool ChildProcessSecurityPolicyImpl::Handle::CanDeleteFileSystemFile(
+    const storage::FileSystemURL& url) {
+  if (!child_id_) {
+    return false;
+  }
+
+  auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
+  return policy->CanDeleteFileSystemFile(child_id_, url);
+}
+
+bool ChildProcessSecurityPolicyImpl::Handle::CanMoveFileSystemFile(
+    const storage::FileSystemURL& src_url,
+    const storage::FileSystemURL& dest_url) {
+  if (!child_id_) {
+    return false;
+  }
+
+  auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
+  return policy->CanMoveFileSystemFile(child_id_, src_url, dest_url);
+}
+
+bool ChildProcessSecurityPolicyImpl::Handle::CanCopyFileSystemFile(
+    const storage::FileSystemURL& src_url,
+    const storage::FileSystemURL& dest_url) {
+  if (!child_id_) {
+    return false;
+  }
+
+  auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
+  return policy->CanCopyFileSystemFile(child_id_, src_url, dest_url);
+}
+
+bool ChildProcessSecurityPolicyImpl::Handle::CanAccessDataForOrigin(
+    const url::Origin& origin) {
+  if (!child_id_) {
+    LogCanAccessDataForOriginCrashKeys(
+        "(unknown)", "(unknown)", origin.GetDebugString(), "handle_not_valid",
+        "no_keep_alive_durations", "no shutdown delay ref count",
+        "no process rfh count", "(unknown)",
+        AccessTypeToString(AccessType::kCanAccessDataForCommittedOrigin));
+    return false;
+  }
+
+  auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
+  // TODO(crbug.com/379869738) Remove GetUnsafeValue.
+  return policy->CanAccessDataForOrigin(child_id_.GetUnsafeValue(), origin);
 }
 
 ChildProcessSecurityPolicyImpl::OriginAgentClusterOptInEntry::
@@ -362,11 +550,9 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
       BrowsingInstanceDefaultIsolationStatesMap;
 
   explicit SecurityState(BrowserContext* browser_context)
-      : can_read_raw_cookies_(false),
-        can_send_midi_(false),
+      : can_send_midi_(false),
         can_send_midi_sysex_(false),
-        browser_context_(browser_context),
-        resource_context_(GetResourceContext(browser_context)) {
+        browser_context_(browser_context) {
     if (!base::FeatureList::IsEnabled(blink::features::kBlockMidiByDefault)) {
       can_send_midi_ = true;
     }
@@ -389,14 +575,16 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
 
   // Grant permission to request and commit URLs with the specified origin.
   void GrantCommitOrigin(const url::Origin& origin) {
-    if (origin.opaque())
+    if (origin.opaque()) {
       return;
+    }
     origin_map_[origin] = CommitRequestPolicy::kCommitAndRequest;
   }
 
   void GrantRequestOrigin(const url::Origin& origin) {
-    if (origin.opaque())
+    if (origin.opaque()) {
       return;
+    }
     // Anything already in |origin_map_| must have at least request permission
     // already. In that case, the emplace() below will be a no-op.
     origin_map_.emplace(origin, CommitRequestPolicy::kRequestOnly);
@@ -416,7 +604,7 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
     committed_origins_.emplace(origin);
   }
 
-  std::string GetCommittedOriginsAsStringForDebugging() {
+  std::string GetCommittedOriginsAsStringForDebugging() const {
     std::string str;
     for (auto& origin : committed_origins_) {
       base::StrAppend(&str,
@@ -426,7 +614,7 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
   }
 
   bool MatchesCommittedOrigin(const GURL& url,
-                              bool url_is_for_precursor_origin) {
+                              bool url_is_for_precursor_origin) const {
     for (auto& origin : committed_origins_) {
       // If the committed origin is non-opaque, check that the `url` has the
       // same origin.
@@ -481,7 +669,7 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
   }
 
   // Grant navigation to a file but not the file:// scheme in general.
-  void GrantRequestOfSpecificFile(const base::FilePath &file) {
+  void GrantRequestOfSpecificFile(const base::FilePath& file) {
     request_file_set_.insert(file.StripTrailingSeparators());
   }
 
@@ -495,46 +683,42 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
   // Grant certain permissions to a file.
   void GrantPermissionsForFileSystem(const std::string& filesystem_id,
                                      int permissions) {
-    if (!base::Contains(filesystem_permissions_, filesystem_id))
+    if (!filesystem_permissions_.contains(filesystem_id)) {
       storage::IsolatedContext::GetInstance()->AddReference(filesystem_id);
+    }
     filesystem_permissions_[filesystem_id] |= permissions;
   }
 
   bool HasPermissionsForFileSystem(const std::string& filesystem_id,
-                                   int permissions) {
+                                   int permissions) const {
     FileSystemMap::const_iterator it =
         filesystem_permissions_.find(filesystem_id);
-    if (it == filesystem_permissions_.end())
+    if (it == filesystem_permissions_.end()) {
       return false;
+    }
     return (it->second & permissions) == permissions;
   }
 
 #if BUILDFLAG(IS_ANDROID)
   // Determine if the certain permissions have been granted to a content URI.
   bool HasPermissionsForContentUri(const base::FilePath& file,
-                                   int permissions) {
+                                   int permissions) const {
     DCHECK(!file.empty());
     DCHECK(file.IsContentUri());
-    if (!permissions)
+    if (!permissions) {
       return false;
+    }
     base::FilePath file_path = file.StripTrailingSeparators();
     FileMap::const_iterator it = file_permissions_.find(file_path);
-    if (it != file_permissions_.end())
+    if (it != file_permissions_.end()) {
       return (it->second & permissions) == permissions;
+    }
     return false;
   }
 #endif
 
   void GrantBindings(BindingsPolicySet bindings) {
     enabled_bindings_.PutAll(bindings);
-  }
-
-  void GrantReadRawCookies() {
-    can_read_raw_cookies_ = true;
-  }
-
-  void RevokeReadRawCookies() {
-    can_read_raw_cookies_ = false;
   }
 
   void GrantOriginCheckExemptionForWebView(const url::Origin& origin) {
@@ -544,11 +728,11 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
     webview_origin_exemption_set_.insert(origin);
   }
 
-  bool HasOriginCheckExemptionForWebView(const url::Origin& origin) {
+  bool HasOriginCheckExemptionForWebView(const url::Origin& origin) const {
     // This should only be allowed for opaque origins with LoadDataWithBaseURL
     // and file origins with allow_universal_access_from_file_urls.
     CHECK(origin.opaque() || origin.scheme() == url::kFileScheme);
-    return base::Contains(webview_origin_exemption_set_, origin);
+    return webview_origin_exemption_set_.contains(origin);
   }
 
   void GrantPermissionForMidi() { can_send_midi_ = true; }
@@ -559,33 +743,36 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
   }
 
   // Determine whether permission has been granted to commit |url|.
-  bool CanCommitURL(const GURL& url) {
+  bool CanCommitURL(const GURL& url) const {
     DCHECK(!url.SchemeIsBlob() && !url.SchemeIsFileSystem())
         << "inner_url extraction should be done already.";
     // Having permission to a scheme implies permission to all of its URLs.
-    auto scheme_judgment = scheme_map_.find(url.scheme());
+    auto scheme_judgment = scheme_map_.find(url.GetScheme());
     if (scheme_judgment != scheme_map_.end() &&
         scheme_judgment->second == CommitRequestPolicy::kCommitAndRequest) {
       return true;
     }
 
     // Check for permission for specific origin.
-    if (CanCommitOrigin(url::Origin::Create(url)))
+    if (CanCommitOrigin(url::Origin::Create(url))) {
       return true;
+    }
 
     return false;  // Unmentioned schemes are disallowed.
   }
 
-  bool CanRequestURL(const GURL& url) {
+  bool CanRequestURL(const GURL& url) const {
     DCHECK(!url.SchemeIsBlob() && !url.SchemeIsFileSystem())
         << "inner_url extraction should be done already.";
     // Having permission to a scheme implies permission to all of its URLs.
-    auto scheme_judgment = scheme_map_.find(url.scheme());
-    if (scheme_judgment != scheme_map_.end())
+    auto scheme_judgment = scheme_map_.find(url.GetScheme());
+    if (scheme_judgment != scheme_map_.end()) {
       return true;
+    }
 
-    if (CanRequestOrigin(url::Origin::Create(url)))
+    if (CanRequestOrigin(url::Origin::Create(url))) {
       return true;
+    }
 
     // file:// URLs may sometimes be more granular, e.g. dragging and dropping a
     // file from the local filesystem. The child itself may not have been
@@ -594,13 +781,13 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
     if (url.SchemeIs(url::kFileScheme)) {
       base::FilePath path;
       if (net::FileURLToFilePath(url, &path)) {
-        return base::Contains(request_file_set_, path);
+        return request_file_set_.contains(path);
       }
     }
 
 #if BUILDFLAG(IS_ANDROID)
     if (url.SchemeIs(url::kContentScheme)) {
-      return base::Contains(request_file_set_, base::FilePath(url.spec()));
+      return request_file_set_.contains(base::FilePath(url.spec()));
     }
 #endif
 
@@ -610,13 +797,16 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
   }
 
   // Determine if the certain permissions have been granted to a file.
-  bool HasPermissionsForFile(const base::FilePath& file, int permissions) {
+  bool HasPermissionsForFile(const base::FilePath& file,
+                             int permissions) const {
 #if BUILDFLAG(IS_ANDROID)
-    if (file.IsContentUri())
+    if (file.IsContentUri()) {
       return HasPermissionsForContentUri(file, permissions);
+    }
 #endif
-    if (!permissions || file.empty() || !file.IsAbsolute())
+    if (!permissions || file.empty() || !file.IsAbsolute()) {
       return false;
+    }
     base::FilePath current_path = file.StripTrailingSeparators();
     base::FilePath last_path;
     int skip = 0;
@@ -625,12 +815,14 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
       if (base_name.value() == base::FilePath::kParentDirectory) {
         ++skip;
       } else if (skip > 0) {
-        if (base_name.value() != base::FilePath::kCurrentDirectory)
+        if (base_name.value() != base::FilePath::kCurrentDirectory) {
           --skip;
+        }
       } else {
         FileMap::const_iterator it = file_permissions_.find(current_path);
-        if (it != file_permissions_.end())
+        if (it != file_permissions_.end()) {
           return (it->second & permissions) == permissions;
+        }
       }
       last_path = current_path;
       current_path = current_path.DirName();
@@ -643,28 +835,29 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
                       const IsolationContext& context,
                       bool is_process_used) {
     CHECK(!lock_to_set.is_invalid());
-    CHECK(!process_lock_.is_locked_to_site());
-    CHECK_NE(SiteInstanceImpl::GetDefaultSiteURL(), lock_to_set.lock_url());
+    CHECK(!process_lock_.IsLockedToSite());
+    CHECK_NE(SiteInstanceImpl::GetDefaultSiteURL(),
+             lock_to_set.GetProcessLockURL());
 
     if (process_lock_.is_invalid()) {
       DCHECK(browsing_instance_default_isolation_states_.empty());
-      CHECK(lock_to_set.allows_any_site() || lock_to_set.is_locked_to_site());
+      CHECK(lock_to_set.AllowsAnySite() || lock_to_set.IsLockedToSite());
     } else {
       // Verify that we are not trying to update the lock with different
       // COOP/COEP information.
       CHECK_EQ(process_lock_.GetWebExposedIsolationInfo(),
                lock_to_set.GetWebExposedIsolationInfo());
 
-      if (process_lock_.allows_any_site()) {
+      if (process_lock_.AllowsAnySite()) {
         // TODO(acolwell): Remove ability to lock to an allows_any_site
         // lock multiple times. Legacy behavior allows the old "lock to site"
         // path to generate an "allow_any_site" lock if an empty URL is passed
         // to SiteInstanceImpl::SetSite().
-        CHECK(lock_to_set.allows_any_site() || lock_to_set.is_locked_to_site());
+        CHECK(lock_to_set.AllowsAnySite() || lock_to_set.IsLockedToSite());
 
         // Do not allow a lock to become more strict if the process has already
         // been used to render any pages.
-        if (lock_to_set.is_locked_to_site()) {
+        if (lock_to_set.IsLockedToSite()) {
           CHECK(!is_process_used)
               << "Cannot lock an already used process to " << lock_to_set;
         }
@@ -696,7 +889,7 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
   const ProcessLock& process_lock() const { return process_lock_; }
 
   const BrowsingInstanceDefaultIsolationStatesMap&
-  browsing_instance_default_isolation_states() {
+  browsing_instance_default_isolation_states() const {
     return browsing_instance_default_isolation_states_;
   }
 
@@ -706,10 +899,6 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
 
   bool has_web_ui_bindings() const {
     return enabled_bindings_.HasAny(kWebUIBindingsPolicySet);
-  }
-
-  bool can_read_raw_cookies() const {
-    return can_read_raw_cookies_;
   }
 
   bool CanSendMidi() const {
@@ -732,19 +921,15 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
     return can_send_midi_sysex_;
   }
 
-  BrowserOrResourceContext GetBrowserOrResourceContext() const {
-    if (BrowserThread::CurrentlyOn(BrowserThread::UI) && browser_context_)
-      return BrowserOrResourceContext(browser_context_);
-
-    if (BrowserThread::CurrentlyOn(BrowserThread::IO) && resource_context_)
-      return BrowserOrResourceContext(resource_context_.get());
-
-    return BrowserOrResourceContext();
+  BrowserContext* browser_context() const {
+    CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
+    return browser_context_;
   }
 
   void ClearBrowserContextIfMatches(const BrowserContext* browser_context) {
-    if (browser_context == browser_context_)
+    if (browser_context == browser_context_) {
       browser_context_ = nullptr;
+    }
   }
 
  private:
@@ -753,17 +938,18 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
     kCommitAndRequest,
   };
 
-  bool CanCommitOrigin(const url::Origin& origin) {
+  bool CanCommitOrigin(const url::Origin& origin) const {
     auto it = origin_map_.find(origin);
-    if (it == origin_map_.end())
+    if (it == origin_map_.end()) {
       return false;
+    }
     return it->second == CommitRequestPolicy::kCommitAndRequest;
   }
 
-  bool CanRequestOrigin(const url::Origin& origin) {
+  bool CanRequestOrigin(const url::Origin& origin) const {
     // Anything already in |origin_map_| must have at least request permissions
     // already.
-    return base::Contains(origin_map_, origin);
+    return origin_map_.contains(origin);
   }
 
   typedef std::map<std::string, CommitRequestPolicy> SchemeMap;
@@ -815,8 +1001,6 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
 
   BindingsPolicySet enabled_bindings_;
 
-  bool can_read_raw_cookies_;
-
   bool can_send_midi_;
 
   bool can_send_midi_sysex_;
@@ -848,8 +1032,21 @@ class ChildProcessSecurityPolicyImpl::SecurityState {
   FileSystemMap filesystem_permissions_;
 
   raw_ptr<BrowserContext> browser_context_;
-  base::WeakPtr<ResourceContext> resource_context_;
 };
+
+ChildProcessSecurityPolicyImpl::SecurityStateMaps::SecurityStateMaps() =
+    default;
+
+ChildProcessSecurityPolicyImpl::SecurityStateMaps::~SecurityStateMaps() =
+    default;
+
+size_t ChildProcessSecurityPolicyImpl::SecurityStateMaps::GetSizeForTesting() {
+  // Currently, this intentionally only returns the size of `security_state_`
+  // and not also the size of `pending_remove_state_`, because the tests do not
+  // wait for `pending_remove_state_` to be empty. This could be revisited if
+  // the tests become flaky due to leftover `pending_remove_state_`.
+  return security_state_.size();
+}
 
 // IsolatedOriginEntry implementation.
 ChildProcessSecurityPolicyImpl::IsolatedOriginEntry::IsolatedOriginEntry(
@@ -857,7 +1054,6 @@ ChildProcessSecurityPolicyImpl::IsolatedOriginEntry::IsolatedOriginEntry(
     bool applies_to_future_browsing_instances,
     BrowsingInstanceId browsing_instance_id,
     BrowserContext* browser_context,
-    ResourceContext* resource_context,
     bool isolate_all_subdomains,
     IsolatedOriginSource source)
     : origin_(origin),
@@ -865,13 +1061,8 @@ ChildProcessSecurityPolicyImpl::IsolatedOriginEntry::IsolatedOriginEntry(
           applies_to_future_browsing_instances),
       browsing_instance_id_(browsing_instance_id),
       browser_context_(browser_context),
-      resource_context_(resource_context),
       isolate_all_subdomains_(isolate_all_subdomains),
-      source_(source) {
-  // If there is a BrowserContext, there must also be a ResourceContext
-  // associated with this entry.
-  DCHECK_EQ(!browser_context, !resource_context);
-}
+      source_(source) {}
 
 ChildProcessSecurityPolicyImpl::IsolatedOriginEntry::IsolatedOriginEntry(
     const IsolatedOriginEntry& other) = default;
@@ -896,26 +1087,23 @@ bool ChildProcessSecurityPolicyImpl::IsolatedOriginEntry::
 }
 
 bool ChildProcessSecurityPolicyImpl::IsolatedOriginEntry::MatchesProfile(
-    const BrowserOrResourceContext& browser_or_resource_context) const {
-  DCHECK(IsRunningOnExpectedThread());
+    BrowserContext* browser_context) const {
+  CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
 
   // Globally isolated origins aren't associated with any particular profile
   // and should apply to all profiles.
-  if (AppliesToAllBrowserContexts())
+  if (AppliesToAllBrowserContexts()) {
     return true;
-
-  if (BrowserThread::CurrentlyOn(BrowserThread::UI)) {
-    return browser_context_ == browser_or_resource_context.ToBrowserContext();
-  } else if (BrowserThread::CurrentlyOn(BrowserThread::IO)) {
-    return resource_context_ == browser_or_resource_context.ToResourceContext();
   }
-  NOTREACHED();
+
+  return browser_context_ == browser_context;
 }
 
 bool ChildProcessSecurityPolicyImpl::IsolatedOriginEntry::
     MatchesBrowsingInstance(BrowsingInstanceId browsing_instance_id) const {
-  if (applies_to_future_browsing_instances_)
+  if (applies_to_future_browsing_instances_) {
     return browsing_instance_id_ <= browsing_instance_id;
+  }
 
   return browsing_instance_id_ == browsing_instance_id;
 }
@@ -953,8 +1141,7 @@ ChildProcessSecurityPolicyImpl::ChildProcessSecurityPolicyImpl()
   RegisterPseudoScheme(kGoogleChromeScheme);
 }
 
-ChildProcessSecurityPolicyImpl::~ChildProcessSecurityPolicyImpl() {
-}
+ChildProcessSecurityPolicyImpl::~ChildProcessSecurityPolicyImpl() = default;
 
 // static
 ChildProcessSecurityPolicy* ChildProcessSecurityPolicy::GetInstance() {
@@ -965,22 +1152,28 @@ ChildProcessSecurityPolicyImpl* ChildProcessSecurityPolicyImpl::GetInstance() {
   return base::Singleton<ChildProcessSecurityPolicyImpl>::get();
 }
 
-void ChildProcessSecurityPolicyImpl::Add(int child_id,
+void ChildProcessSecurityPolicyImpl::Add(ChildProcessId child_id,
                                          BrowserContext* browser_context) {
   DCHECK(browser_context);
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK_NE(child_id, ChildProcessHost::kInvalidUniqueID);
+  DCHECK(child_id);
   base::AutoLock lock(lock_);
-  if (base::Contains(security_state_, child_id)) {
+  security_states_.CreateStateForProcess(child_id, browser_context);
+}
+
+void ChildProcessSecurityPolicyImpl::SecurityStateMaps::CreateStateForProcess(
+    ChildProcessId child_id,
+    BrowserContext* browser_context) {
+  if (security_state_.contains(child_id)) {
     NOTREACHED() << "Add child process at most once.";
   }
 
   security_state_[child_id] = std::make_unique<SecurityState>(browser_context);
-  CHECK(AddProcessReferenceLocked(child_id, /* duplicating_handle */ false));
+  CHECK(AddProcessReference(child_id, /*duplicating_handle=*/false));
 }
 
 void ChildProcessSecurityPolicyImpl::AddForTesting(
-    int child_id,
+    ChildProcessId child_id,
     BrowserContext* browser_context) {
   Add(child_id, browser_context);
   LockProcess(IsolationContext(
@@ -988,31 +1181,46 @@ void ChildProcessSecurityPolicyImpl::AddForTesting(
                   /*is_guest=*/false, /*is_fenced=*/false,
                   OriginAgentClusterIsolationState::CreateForDefaultIsolation(
                       browser_context)),
-              child_id, /*is_process_used=*/false,
+              child_id,
+              /*is_process_used=*/false,
               ProcessLock::CreateAllowAnySite(
                   StoragePartitionConfig::CreateDefault(browser_context),
-                  WebExposedIsolationInfo::CreateNonIsolated()));
+                  WebExposedIsolationInfo::CreateNonIsolated(),
+                  /*cross_origin_isolation_key=*/std::nullopt,
+                  browser_context->UniqueId()));
 }
 
-void ChildProcessSecurityPolicyImpl::Remove(int child_id) {
+void ChildProcessSecurityPolicyImpl::Remove(ChildProcessId child_id) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK_NE(child_id, ChildProcessHost::kInvalidUniqueID);
+  DCHECK(child_id);
   base::AutoLock lock(lock_);
+  security_states_.PrepareToRemoveState(child_id);
+}
 
+void ChildProcessSecurityPolicyImpl::SecurityStateMaps::PrepareToRemoveState(
+    ChildProcessId child_id) {
   auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
+  if (state == security_state_.end()) {
     return;
+  }
 
-  // Moving the existing SecurityState object into a pending map so
+  // Move the existing SecurityState object into a pending map so
   // that we can preserve permission state and avoid mutations to this
   // state after Remove() has been called.
   pending_remove_state_[child_id] = std::move(state->second);
-  security_state_.erase(child_id);
+  security_state_.erase(state);
 
-  RemoveProcessReferenceLocked(child_id);
+  RemoveProcessReference(child_id);
 }
 
 void ChildProcessSecurityPolicyImpl::RegisterWebSafeScheme(
+    const std::string& scheme) {
+  RUST_CPP_VOID_FUNCTION(
+      rust::child_process_security_policy::register_web_safe_scheme(scheme),
+      RegisterWebSafeScheme_Cpp(scheme));
+}
+
+void ChildProcessSecurityPolicyImpl::RegisterWebSafeScheme_Cpp(
     const std::string& scheme) {
   base::AutoLock lock(schemes_lock_);
   DCHECK_EQ(0U, schemes_okay_to_request_in_any_process_.count(scheme))
@@ -1025,8 +1233,14 @@ void ChildProcessSecurityPolicyImpl::RegisterWebSafeScheme(
 }
 
 void ChildProcessSecurityPolicyImpl::RegisterWebSafeIsolatedScheme(
-    const std::string& scheme,
-    bool always_allow_in_origin_headers) {
+    const std::string& scheme) {
+  RUST_CPP_VOID_FUNCTION(rust::child_process_security_policy::
+                             register_web_safe_request_only_scheme(scheme),
+                         RegisterWebSafeIsolatedScheme_Cpp(scheme));
+}
+
+void ChildProcessSecurityPolicyImpl::RegisterWebSafeIsolatedScheme_Cpp(
+    const std::string& scheme) {
   base::AutoLock lock(schemes_lock_);
   DCHECK_EQ(0U, schemes_okay_to_request_in_any_process_.count(scheme))
       << "Add schemes at most once.";
@@ -1034,17 +1248,20 @@ void ChildProcessSecurityPolicyImpl::RegisterWebSafeIsolatedScheme(
       << "Web-safe implies not pseudo.";
 
   schemes_okay_to_request_in_any_process_.insert(scheme);
-  if (always_allow_in_origin_headers)
-    schemes_okay_to_appear_as_origin_headers_.insert(scheme);
 }
 
 bool ChildProcessSecurityPolicyImpl::IsWebSafeScheme(
     const std::string& scheme) {
-  base::AutoLock lock(schemes_lock_);
-
-  return base::Contains(schemes_okay_to_request_in_any_process_, scheme);
+  RUST_CPP_RETURN_FUNCTION(
+      rust::child_process_security_policy::is_web_safe_scheme(scheme),
+      IsWebSafeScheme_Cpp(scheme), bool);
 }
 
+bool ChildProcessSecurityPolicyImpl::IsWebSafeScheme_Cpp(
+    const std::string& scheme) {
+  base::AutoLock lock(schemes_lock_);
+  return schemes_okay_to_request_in_any_process_.contains(scheme);
+}
 void ChildProcessSecurityPolicyImpl::RegisterPseudoScheme(
     const std::string& scheme) {
   base::AutoLock lock(schemes_lock_);
@@ -1057,14 +1274,28 @@ void ChildProcessSecurityPolicyImpl::RegisterPseudoScheme(
   pseudo_schemes_.insert(scheme);
 }
 
-bool ChildProcessSecurityPolicyImpl::IsPseudoScheme(
-    const std::string& scheme) {
+bool ChildProcessSecurityPolicyImpl::IsPseudoScheme(const std::string& scheme) {
   base::AutoLock lock(schemes_lock_);
 
-  return base::Contains(pseudo_schemes_, scheme);
+  return pseudo_schemes_.contains(scheme);
 }
 
 void ChildProcessSecurityPolicyImpl::ClearRegisteredSchemeForTesting(
+    const std::string& scheme) {
+  RUST_CPP_VOID_FUNCTION(
+      rust::child_process_security_policy::clear_web_safe_scheme_for_testing(
+          scheme),                                   // IN-TEST
+      ClearRegisteredSchemeForTesting_Cpp(scheme));  // IN-TEST
+
+  // TODO(crbug.com/482216433): Remove when pseudo_schemes_ is handled in Rust.
+  // For now, this C++ set still gets populated in RustOnly mode.
+  if (GetRustPolicy() == RustPolicy::kRustOnly) {
+    base::AutoLock lock(schemes_lock_);
+    pseudo_schemes_.erase(scheme);
+  }
+}
+
+void ChildProcessSecurityPolicyImpl::ClearRegisteredSchemeForTesting_Cpp(
     const std::string& scheme) {
   base::AutoLock lock(schemes_lock_);
   schemes_okay_to_request_in_any_process_.erase(scheme);
@@ -1075,12 +1306,14 @@ void ChildProcessSecurityPolicyImpl::ClearRegisteredSchemeForTesting(
 void ChildProcessSecurityPolicyImpl::GrantCommitURL(int child_id,
                                                     const GURL& url) {
   // Can't grant the capability to commit invalid URLs.
-  if (!url.is_valid())
+  if (!url.is_valid()) {
     return;
+  }
 
   // Can't grant the capability to commit pseudo schemes.
-  if (IsPseudoScheme(url.scheme()))
+  if (IsPseudoScheme(url.GetScheme())) {
     return;
+  }
 
   url::Origin origin = url::Origin::Create(url);
 
@@ -1091,8 +1324,9 @@ void ChildProcessSecurityPolicyImpl::GrantCommitURL(int child_id,
   // blob URLs though. For now, be consistent with how CanRequestURL and
   // CanCommitURL normalize.
   if (url.SchemeIsBlob() || url.SchemeIsFileSystem()) {
-    if (IsMalformedBlobUrl(url))
+    if (IsMalformedBlobUrl(url)) {
       return;
+    }
 
     GrantCommitURL(child_id, GURL(origin.Serialize()));
   }
@@ -1100,38 +1334,43 @@ void ChildProcessSecurityPolicyImpl::GrantCommitURL(int child_id,
   // TODO(dcheng): In the future, URLs with opaque origins would ideally carry
   // around an origin with them, so we wouldn't need to grant commit access to
   // the entire scheme.
-  if (!origin.opaque())
+  if (!origin.opaque()) {
     GrantCommitOrigin(child_id, origin);
+  }
 
   // The scheme has already been whitelisted for every child process, so no need
   // to do anything else.
-  if (IsWebSafeScheme(url.scheme()))
+  if (IsWebSafeScheme(url.GetScheme())) {
     return;
+  }
 
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  auto* state = security_states_.GetSecurityStateForMutation(
+      ChildProcessId::FromUnsafeValue(child_id));
+  if (!state) {
     return;
+  }
 
   if (origin.opaque()) {
     // If it's impossible to grant commit rights to just the origin (among other
     // things, URLs with non-standard schemes will be treated as opaque
     // origins), then grant access to commit all URLs of that scheme.
-    state->second->GrantCommitScheme(url.scheme());
+    state->GrantCommitScheme(url.GetScheme());
   } else {
     // When the child process has been commanded to request this scheme, grant
     // it the capability to request all URLs of that scheme.
-    state->second->GrantRequestScheme(url.scheme());
+    state->GrantRequestScheme(url.GetScheme());
   }
 }
 
 void ChildProcessSecurityPolicyImpl::GrantRequestOfSpecificFile(
-    int child_id,
+    ChildProcessId child_id,
     const base::FilePath& path) {
   base::AutoLock lock(lock_);
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end()) {
+  auto* state = security_states_.GetSecurityStateForMutation(child_id);
+  if (!state) {
     return;
   }
 
@@ -1141,112 +1380,139 @@ void ChildProcessSecurityPolicyImpl::GrantRequestOfSpecificFile(
   // against (crbug.com/382645162), except android content:// URLs.
 #if BUILDFLAG(IS_ANDROID)
   if (path.IsContentUri()) {
-    state->second->GrantRequestOfSpecificFile(path);
+    state->GrantRequestOfSpecificFile(path);
     return;
   }
 #endif
   GURL url = net::FilePathToFileURL(path);
   base::FilePath canonical_path;
   if (net::FileURLToFilePath(url, &canonical_path)) {
-    state->second->GrantRequestOfSpecificFile(canonical_path);
+    state->GrantRequestOfSpecificFile(canonical_path);
   }
 }
 
-void ChildProcessSecurityPolicyImpl::GrantReadFile(int child_id,
+void ChildProcessSecurityPolicyImpl::GrantReadFile(ChildProcessId child_id,
                                                    const base::FilePath& file) {
   GrantPermissionsForFile(child_id, file, READ_FILE_GRANT);
 }
 
 void ChildProcessSecurityPolicyImpl::GrantCreateReadWriteFile(
-    int child_id, const base::FilePath& file) {
-  GrantPermissionsForFile(child_id, file, CREATE_READ_WRITE_FILE_GRANT);
+    int child_id,
+    const base::FilePath& file) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  GrantPermissionsForFile(ChildProcessId::FromUnsafeValue(child_id), file,
+                          CREATE_READ_WRITE_FILE_GRANT);
 }
 
 void ChildProcessSecurityPolicyImpl::GrantCopyInto(int child_id,
                                                    const base::FilePath& dir) {
-  GrantPermissionsForFile(child_id, dir, COPY_INTO_FILE_GRANT);
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  GrantPermissionsForFile(ChildProcessId::FromUnsafeValue(child_id), dir,
+                          COPY_INTO_FILE_GRANT);
 }
 
 void ChildProcessSecurityPolicyImpl::GrantDeleteFrom(
-    int child_id, const base::FilePath& dir) {
-  GrantPermissionsForFile(child_id, dir, DELETE_FILE_GRANT);
+    int child_id,
+    const base::FilePath& dir) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  GrantPermissionsForFile(ChildProcessId::FromUnsafeValue(child_id), dir,
+                          DELETE_FILE_GRANT);
 }
 
 void ChildProcessSecurityPolicyImpl::GrantPermissionsForFile(
-    int child_id, const base::FilePath& file, int permissions) {
+    ChildProcessId child_id,
+    const base::FilePath& file,
+    int permissions) {
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return;
-
-  state->second->GrantPermissionsForFile(file, permissions);
+  if (auto* state = security_states_.GetSecurityStateForMutation(child_id)) {
+    state->GrantPermissionsForFile(file, permissions);
+  }
 }
 
 void ChildProcessSecurityPolicyImpl::RevokeAllPermissionsForFile(
-    int child_id, const base::FilePath& file) {
+    ChildProcessId child_id,
+    const base::FilePath& file) {
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return;
-
-  state->second->RevokeAllPermissionsForFile(file);
+  if (auto* state = security_states_.GetSecurityStateForMutation(child_id)) {
+    state->RevokeAllPermissionsForFile(file);
+  }
 }
 
 void ChildProcessSecurityPolicyImpl::GrantReadFileSystem(
-    int child_id, const std::string& filesystem_id) {
+    int child_id,
+    const std::string& filesystem_id) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  GrantReadFileSystem(ChildProcessId::FromUnsafeValue(child_id), filesystem_id);
+}
+
+void ChildProcessSecurityPolicyImpl::GrantReadFileSystem(
+    ChildProcessId child_id,
+    const std::string& filesystem_id) {
   GrantPermissionsForFileSystem(child_id, filesystem_id, READ_FILE_GRANT);
 }
 
 void ChildProcessSecurityPolicyImpl::GrantWriteFileSystem(
-    int child_id, const std::string& filesystem_id) {
-  GrantPermissionsForFileSystem(child_id, filesystem_id, WRITE_FILE_GRANT);
+    int child_id,
+    const std::string& filesystem_id) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  GrantPermissionsForFileSystem(ChildProcessId::FromUnsafeValue(child_id),
+                                filesystem_id, WRITE_FILE_GRANT);
 }
 
 void ChildProcessSecurityPolicyImpl::GrantCreateFileForFileSystem(
-    int child_id, const std::string& filesystem_id) {
-  GrantPermissionsForFileSystem(child_id, filesystem_id, CREATE_NEW_FILE_GRANT);
+    int child_id,
+    const std::string& filesystem_id) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  GrantPermissionsForFileSystem(ChildProcessId::FromUnsafeValue(child_id),
+                                filesystem_id, CREATE_NEW_FILE_GRANT);
 }
 
 void ChildProcessSecurityPolicyImpl::GrantCreateReadWriteFileSystem(
-    int child_id, const std::string& filesystem_id) {
-  GrantPermissionsForFileSystem(
-      child_id, filesystem_id, CREATE_READ_WRITE_FILE_GRANT);
+    int child_id,
+    const std::string& filesystem_id) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  GrantPermissionsForFileSystem(ChildProcessId::FromUnsafeValue(child_id),
+                                filesystem_id, CREATE_READ_WRITE_FILE_GRANT);
 }
 
 void ChildProcessSecurityPolicyImpl::GrantCopyIntoFileSystem(
-    int child_id, const std::string& filesystem_id) {
-  GrantPermissionsForFileSystem(child_id, filesystem_id, COPY_INTO_FILE_GRANT);
+    int child_id,
+    const std::string& filesystem_id) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  GrantPermissionsForFileSystem(ChildProcessId::FromUnsafeValue(child_id),
+                                filesystem_id, COPY_INTO_FILE_GRANT);
 }
 
 void ChildProcessSecurityPolicyImpl::GrantDeleteFromFileSystem(
-    int child_id, const std::string& filesystem_id) {
-  GrantPermissionsForFileSystem(child_id, filesystem_id, DELETE_FILE_GRANT);
+    int child_id,
+    const std::string& filesystem_id) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  GrantPermissionsForFileSystem(ChildProcessId::FromUnsafeValue(child_id),
+                                filesystem_id, DELETE_FILE_GRANT);
 }
 
 void ChildProcessSecurityPolicyImpl::GrantSendMidiMessage(int child_id) {
   if (base::FeatureList::IsEnabled(blink::features::kBlockMidiByDefault)) {
     base::AutoLock lock(lock_);
 
-    auto state = security_state_.find(child_id);
-    if (state == security_state_.end()) {
-      return;
+    // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+    if (auto* state = security_states_.GetSecurityStateForMutation(
+            ChildProcessId::FromUnsafeValue(child_id))) {
+      state->GrantPermissionForMidi();
     }
-
-    state->second->GrantPermissionForMidi();
   }
-  return;
 }
 
 void ChildProcessSecurityPolicyImpl::GrantSendMidiSysExMessage(int child_id) {
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return;
-
-  state->second->GrantPermissionForMidiSysEx();
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  if (auto* state = security_states_.GetSecurityStateForMutation(
+          ChildProcessId::FromUnsafeValue(child_id))) {
+    state->GrantPermissionForMidiSysEx();
+  }
 }
 
 void ChildProcessSecurityPolicyImpl::GrantCommitOrigin(
@@ -1254,11 +1520,11 @@ void ChildProcessSecurityPolicyImpl::GrantCommitOrigin(
     const url::Origin& origin) {
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return;
-
-  state->second->GrantCommitOrigin(origin);
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  if (auto* state = security_states_.GetSecurityStateForMutation(
+          ChildProcessId::FromUnsafeValue(child_id))) {
+    state->GrantCommitOrigin(origin);
+  }
 }
 
 void ChildProcessSecurityPolicyImpl::GrantRequestOrigin(
@@ -1266,11 +1532,23 @@ void ChildProcessSecurityPolicyImpl::GrantRequestOrigin(
     const url::Origin& origin) {
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return;
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  if (auto* state = security_states_.GetSecurityStateForMutation(
+          ChildProcessId::FromUnsafeValue(child_id))) {
+    state->GrantRequestOrigin(origin);
+  }
+}
 
-  state->second->GrantRequestOrigin(origin);
+void ChildProcessSecurityPolicyImpl::GrantCommitScheme(
+    int child_id,
+    const std::string& scheme) {
+  base::AutoLock lock(lock_);
+
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  if (auto* state = security_states_.GetSecurityStateForMutation(
+          ChildProcessId::FromUnsafeValue(child_id))) {
+    state->GrantCommitScheme(scheme);
+  }
 }
 
 void ChildProcessSecurityPolicyImpl::GrantRequestScheme(
@@ -1278,11 +1556,11 @@ void ChildProcessSecurityPolicyImpl::GrantRequestScheme(
     const std::string& scheme) {
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return;
-
-  state->second->GrantRequestScheme(scheme);
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  if (auto* state = security_states_.GetSecurityStateForMutation(
+          ChildProcessId::FromUnsafeValue(child_id))) {
+    state->GrantRequestScheme(scheme);
+  }
 }
 
 void ChildProcessSecurityPolicyImpl::GrantWebUIBindings(
@@ -1294,32 +1572,11 @@ void ChildProcessSecurityPolicyImpl::GrantWebUIBindings(
 
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end()) {
-    return;
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  if (auto* state = security_states_.GetSecurityStateForMutation(
+          ChildProcessId::FromUnsafeValue(child_id))) {
+    state->GrantBindings(bindings);
   }
-
-  state->second->GrantBindings(bindings);
-}
-
-void ChildProcessSecurityPolicyImpl::GrantReadRawCookies(int child_id) {
-  base::AutoLock lock(lock_);
-
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return;
-
-  state->second->GrantReadRawCookies();
-}
-
-void ChildProcessSecurityPolicyImpl::RevokeReadRawCookies(int child_id) {
-  base::AutoLock lock(lock_);
-
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return;
-
-  state->second->RevokeReadRawCookies();
 }
 
 void ChildProcessSecurityPolicyImpl::GrantOriginCheckExemptionForWebView(
@@ -1327,12 +1584,11 @@ void ChildProcessSecurityPolicyImpl::GrantOriginCheckExemptionForWebView(
     const url::Origin& origin) {
   base::AutoLock lock(lock_);
 
-  auto* state = GetSecurityState(child_id);
-  if (!state) {
-    return;
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  if (auto* state = security_states_.GetSecurityStateForMutation(
+          ChildProcessId::FromUnsafeValue(child_id))) {
+    state->GrantOriginCheckExemptionForWebView(origin);
   }
-
-  state->GrantOriginCheckExemptionForWebView(origin);
 }
 
 bool ChildProcessSecurityPolicyImpl::HasOriginCheckExemptionForWebView(
@@ -1340,7 +1596,9 @@ bool ChildProcessSecurityPolicyImpl::HasOriginCheckExemptionForWebView(
     const url::Origin& origin) {
   base::AutoLock lock(lock_);
 
-  auto* state = GetSecurityState(child_id);
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  auto* state = security_states_.GetSecurityStateForQuery(
+      ChildProcessId::FromUnsafeValue(child_id));
   if (!state) {
     return false;
   }
@@ -1348,12 +1606,13 @@ bool ChildProcessSecurityPolicyImpl::HasOriginCheckExemptionForWebView(
   return state->HasOriginCheckExemptionForWebView(origin);
 }
 
-bool ChildProcessSecurityPolicyImpl::CanRequestURL(
-    int child_id, const GURL& url) {
-  if (!url.is_valid())
+bool ChildProcessSecurityPolicyImpl::CanRequestURL(int child_id,
+                                                   const GURL& url) {
+  if (!url.is_valid()) {
     return false;  // Can't request invalid URLs.
+  }
 
-  const std::string& scheme = url.scheme();
+  const std::string& scheme = url.GetScheme();
 
   // Every child process can request <about:blank>, <about:blank?foo>,
   // <about:blank/#foo> and <about:srcdoc>.
@@ -1362,33 +1621,39 @@ bool ChildProcessSecurityPolicyImpl::CanRequestURL(
   // requestable by any child process.  Also, this case covers
   // <javascript:...>, which should be handled internally by the process and
   // not kicked up to the browser.
-  if (IsPseudoScheme(scheme))
+  if (IsPseudoScheme(scheme)) {
     return url.IsAboutBlank() || url.IsAboutSrcdoc();
+  }
 
   // Blob and filesystem URLs require special treatment; validate the inner
   // origin they embed.
   if (url.SchemeIsBlob() || url.SchemeIsFileSystem()) {
-    if (IsMalformedBlobUrl(url))
+    if (IsMalformedBlobUrl(url)) {
       return false;
+    }
 
     url::Origin origin = url::Origin::Create(url);
     return origin.opaque() || CanRequestURL(child_id, GURL(origin.Serialize()));
   }
 
-  if (IsWebSafeScheme(scheme))
+  if (IsWebSafeScheme(scheme)) {
     return true;
+  }
 
   {
     base::AutoLock lock(lock_);
 
-    auto state = security_state_.find(child_id);
-    if (state == security_state_.end())
+    // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+    if (auto* state = security_states_.GetSecurityStateForQuery(
+            ChildProcessId::FromUnsafeValue(child_id))) {
+      // Otherwise, we consult the child process's security state to see if it
+      // is allowed to request the URL.
+      if (state->CanRequestURL(url)) {
+        return true;
+      }
+    } else {
       return false;
-
-    // Otherwise, we consult the child process's security state to see if it is
-    // allowed to request the URL.
-    if (state->second->CanRequestURL(url))
-      return true;
+    }
   }
 
   // If |url| has WebUI scheme, the process must usually be locked, unless
@@ -1398,13 +1663,14 @@ bool ChildProcessSecurityPolicyImpl::CanRequestURL(
   // scheme.
   const auto& webui_schemes = URLDataManagerBackend::GetWebUISchemes();
   if (!RenderProcessHost::run_renderer_in_process() &&
-      base::Contains(webui_schemes, url.scheme())) {
+      std::ranges::contains(webui_schemes, url.GetScheme())) {
     bool should_be_locked =
         GetContentClient()->browser()->DoesWebUIUrlRequireProcessLock(url);
     if (should_be_locked) {
       const ProcessLock lock = GetProcessLock(child_id);
-      if (!lock.is_locked_to_site() || !lock.matches_scheme(url.scheme()))
+      if (!lock.IsLockedToSite() || !lock.MatchesScheme(url.GetScheme())) {
         return false;
+      }
     }
   }
 
@@ -1413,14 +1679,16 @@ bool ChildProcessSecurityPolicyImpl::CanRequestURL(
 }
 
 bool ChildProcessSecurityPolicyImpl::CanRedirectToURL(const GURL& url) {
-  if (!url.is_valid())
+  if (!url.is_valid()) {
     return false;  // Can't redirect to invalid URLs.
+  }
 
-  const std::string& scheme = url.scheme();
+  const std::string& scheme = url.GetScheme();
 
   // Can't redirect to error pages.
-  if (scheme == kChromeErrorScheme)
+  if (scheme == kChromeErrorScheme) {
     return false;
+  }
 
   if (IsPseudoScheme(scheme)) {
     // Redirects to a pseudo scheme (about, javascript, view-source, ...) are
@@ -1440,6 +1708,20 @@ bool ChildProcessSecurityPolicyImpl::CanRedirectToURL(const GURL& url) {
   return true;
 }
 
+bool ChildProcessSecurityPolicyImpl::CanCommitSchemeInAnyProcess(
+    const std::string& scheme) {
+  RUST_CPP_RETURN_FUNCTION(
+      rust::child_process_security_policy::can_commit_scheme_in_any_process(
+          scheme),
+      CanCommitSchemeInAnyProcess_Cpp(scheme), bool);
+}
+
+bool ChildProcessSecurityPolicyImpl::CanCommitSchemeInAnyProcess_Cpp(
+    const std::string& scheme) {
+  base::AutoLock schemes_lock(schemes_lock_);
+  return schemes_okay_to_commit_in_any_process_.contains(scheme);
+}
+
 bool ChildProcessSecurityPolicyImpl::CanCommitURL(int child_id,
                                                   const GURL& url) {
   if (!url.is_valid()) {
@@ -1447,7 +1729,7 @@ bool ChildProcessSecurityPolicyImpl::CanCommitURL(int child_id,
     return false;  // Can't commit invalid URLs.
   }
 
-  const std::string& scheme = url.scheme();
+  const std::string& scheme = url.GetScheme();
 
   // Of all the pseudo schemes, only about:blank and about:srcdoc are allowed to
   // commit.
@@ -1491,8 +1773,10 @@ bool ChildProcessSecurityPolicyImpl::CanCommitURL(int child_id,
   // compute its expected process lock. We still verify in the
   // state->CanCommitURL call below that the process has actually been granted
   // access to this URL, rather than just returning true for it.
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
   if (url != GURL(kUnreachableWebDataURL) &&
-      !CanAccessMaybeOpaqueOrigin(child_id, url,
+      !CanAccessMaybeOpaqueOrigin(ChildProcessId::FromUnsafeValue(child_id),
+                                  url,
                                   false /* url_is_precursor_of_opaque_origin */,
                                   AccessType::kCanCommitNewOrigin)) {
     LogCanCommitUrlFailureReason("cannot_access_origin");
@@ -1503,19 +1787,17 @@ bool ChildProcessSecurityPolicyImpl::CanCommitURL(int child_id,
     base::AutoLock lock(lock_);
 
     // Most schemes can commit in any process. Note that we check
-    // schemes_okay_to_commit_in_any_process_ here, which is stricter than
+    // CanCommitSchemeInAnyProcess() here, which is stricter than
     // IsWebSafeScheme().
     //
     // TODO(creis, nick): https://crbug.com/515309: The line below does not
     // enforce that http pages cannot commit in an extension process.
-    {
-      base::AutoLock schemes_lock(schemes_lock_);
-      if (base::Contains(schemes_okay_to_commit_in_any_process_, scheme)) {
-        return true;
-      }
+    if (CanCommitSchemeInAnyProcess(scheme)) {
+      return true;
     }
 
-    auto* state = GetSecurityState(child_id);
+    auto* state = security_states_.GetSecurityStateForQuery(
+        ChildProcessId::FromUnsafeValue(child_id));
     if (!state) {
       LogCanCommitUrlFailureReason("no_security_state_found");
       return false;
@@ -1531,13 +1813,13 @@ bool ChildProcessSecurityPolicyImpl::CanCommitURL(int child_id,
   }
 }
 
-bool ChildProcessSecurityPolicyImpl::CanReadFile(int child_id,
+bool ChildProcessSecurityPolicyImpl::CanReadFile(ChildProcessId child_id,
                                                  const base::FilePath& file) {
   return HasPermissionsForFile(child_id, file, READ_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanReadAllFiles(
-    int child_id,
+    ChildProcessId child_id,
     const std::vector<base::FilePath>& files) {
   return std::ranges::all_of(files,
                              [this, child_id](const base::FilePath& file) {
@@ -1546,18 +1828,20 @@ bool ChildProcessSecurityPolicyImpl::CanReadAllFiles(
 }
 
 bool ChildProcessSecurityPolicyImpl::CanReadRequestBody(
-    int child_id,
+    ChildProcessId child_id,
     const storage::FileSystemContext* file_system_context,
     const scoped_refptr<network::ResourceRequestBody>& body) {
-  if (!body)
+  if (!body) {
     return true;
+  }
 
   for (const network::DataElement& element : *body->elements()) {
     switch (element.type()) {
       case network::DataElement::Tag::kFile:
         if (!CanReadFile(child_id,
-                         element.As<network::DataElementFile>().path()))
+                         element.As<network::DataElementFile>().path())) {
           return false;
+        }
         break;
 
       case network::DataElement::Tag::kBytes:
@@ -1583,54 +1867,70 @@ bool ChildProcessSecurityPolicyImpl::CanReadRequestBody(
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
 
   return CanReadRequestBody(
-      process->GetDeprecatedID(),
-      process->GetStoragePartition()->GetFileSystemContext(), body);
+      process->GetID(), process->GetStoragePartition()->GetFileSystemContext(),
+      body);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanCreateReadWriteFile(
     int child_id,
     const base::FilePath& file) {
-  return HasPermissionsForFile(child_id, file, CREATE_READ_WRITE_FILE_GRANT);
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  return HasPermissionsForFile(ChildProcessId::FromUnsafeValue(child_id), file,
+                               CREATE_READ_WRITE_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanReadFileSystem(
-    int child_id, const std::string& filesystem_id) {
-  return HasPermissionsForFileSystem(child_id, filesystem_id, READ_FILE_GRANT);
+    int child_id,
+    const std::string& filesystem_id) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  return HasPermissionsForFileSystem(ChildProcessId::FromUnsafeValue(child_id),
+                                     filesystem_id, READ_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanReadWriteFileSystem(
-    int child_id, const std::string& filesystem_id) {
-  return HasPermissionsForFileSystem(child_id, filesystem_id,
+    int child_id,
+    const std::string& filesystem_id) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  return HasPermissionsForFileSystem(ChildProcessId::FromUnsafeValue(child_id),
+                                     filesystem_id,
                                      READ_FILE_GRANT | WRITE_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanCopyIntoFileSystem(
-    int child_id, const std::string& filesystem_id) {
-  return HasPermissionsForFileSystem(child_id, filesystem_id,
-                                     COPY_INTO_FILE_GRANT);
+    int child_id,
+    const std::string& filesystem_id) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  return HasPermissionsForFileSystem(ChildProcessId::FromUnsafeValue(child_id),
+                                     filesystem_id, COPY_INTO_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanDeleteFromFileSystem(
-    int child_id, const std::string& filesystem_id) {
-  return HasPermissionsForFileSystem(child_id, filesystem_id,
-                                     DELETE_FILE_GRANT);
+    int child_id,
+    const std::string& filesystem_id) {
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  return HasPermissionsForFileSystem(ChildProcessId::FromUnsafeValue(child_id),
+                                     filesystem_id, DELETE_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::HasPermissionsForFile(
-    int child_id, const base::FilePath& file, int permissions) {
+    ChildProcessId child_id,
+    const base::FilePath& file,
+    int permissions) {
   base::AutoLock lock(lock_);
   return ChildProcessHasPermissionsForFile(child_id, file, permissions);
 }
 
 bool ChildProcessSecurityPolicyImpl::HasPermissionsForFileSystemFile(
-    int child_id,
+    ChildProcessId child_id,
     const storage::FileSystemURL& filesystem_url,
     int permissions) {
-  if (!filesystem_url.is_valid())
+  if (!filesystem_url.is_valid()) {
     return false;
+  }
 
-  if (filesystem_url.path().ReferencesParent())
+  if (filesystem_url.path().ReferencesParent()) {
     return false;
+  }
 
   // Any write access is disallowed on the root path.
   if (storage::VirtualPath::IsRootPath(filesystem_url.path()) &&
@@ -1651,15 +1951,19 @@ bool ChildProcessSecurityPolicyImpl::HasPermissionsForFileSystemFile(
   // API either.
   // TODO(lukasza): Audit whether CanAccessDataForOrigin can be used directly
   // here.
-  if (!CanCommitURL(child_id, filesystem_url.origin().GetURL()))
+  // TODO(crbug.com/379869738) Remove GetUnsafeValue.
+  if (!CanCommitURL(child_id.GetUnsafeValue(),
+                    filesystem_url.origin().GetURL())) {
     return false;
+  }
 
   int found_permissions = 0;
   {
     base::AutoLock lock(lock_);
     auto found = file_system_policy_map_.find(filesystem_url.type());
-    if (found == file_system_policy_map_.end())
+    if (found == file_system_policy_map_.end()) {
       return false;
+    }
     found_permissions = found->second;
   }
 
@@ -1671,59 +1975,61 @@ bool ChildProcessSecurityPolicyImpl::HasPermissionsForFileSystemFile(
   // Note that HasPermissionsForFile (called below) will internally acquire the
   // |lock_|, therefore the |lock_| has to be released before the call (since
   // base::Lock is not reentrant).
-  if (found_permissions & storage::FILE_PERMISSION_USE_FILE_PERMISSION)
+  if (found_permissions & storage::FILE_PERMISSION_USE_FILE_PERMISSION) {
     return HasPermissionsForFile(child_id, filesystem_url.path(), permissions);
+  }
 
-  if (found_permissions & storage::FILE_PERMISSION_SANDBOX)
+  if (found_permissions & storage::FILE_PERMISSION_SANDBOX) {
     return true;
+  }
 
   return false;
 }
 
 bool ChildProcessSecurityPolicyImpl::CanReadFileSystemFile(
-    int child_id,
+    ChildProcessId child_id,
     const storage::FileSystemURL& filesystem_url) {
   return HasPermissionsForFileSystemFile(child_id, filesystem_url,
                                          READ_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanWriteFileSystemFile(
-    int child_id,
+    ChildProcessId child_id,
     const storage::FileSystemURL& filesystem_url) {
   return HasPermissionsForFileSystemFile(child_id, filesystem_url,
                                          WRITE_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanCreateFileSystemFile(
-    int child_id,
+    ChildProcessId child_id,
     const storage::FileSystemURL& filesystem_url) {
   return HasPermissionsForFileSystemFile(child_id, filesystem_url,
                                          CREATE_NEW_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanCreateReadWriteFileSystemFile(
-    int child_id,
+    ChildProcessId child_id,
     const storage::FileSystemURL& filesystem_url) {
   return HasPermissionsForFileSystemFile(child_id, filesystem_url,
                                          CREATE_READ_WRITE_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanCopyIntoFileSystemFile(
-    int child_id,
+    ChildProcessId child_id,
     const storage::FileSystemURL& filesystem_url) {
   return HasPermissionsForFileSystemFile(child_id, filesystem_url,
                                          COPY_INTO_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanDeleteFileSystemFile(
-    int child_id,
+    ChildProcessId child_id,
     const storage::FileSystemURL& filesystem_url) {
   return HasPermissionsForFileSystemFile(child_id, filesystem_url,
                                          DELETE_FILE_GRANT);
 }
 
 bool ChildProcessSecurityPolicyImpl::CanMoveFileSystemFile(
-    int child_id,
+    ChildProcessId child_id,
     const storage::FileSystemURL& src_url,
     const storage::FileSystemURL& dest_url) {
   return HasPermissionsForFileSystemFile(child_id, dest_url,
@@ -1733,7 +2039,7 @@ bool ChildProcessSecurityPolicyImpl::CanMoveFileSystemFile(
 }
 
 bool ChildProcessSecurityPolicyImpl::CanCopyFileSystemFile(
-    int child_id,
+    ChildProcessId child_id,
     const storage::FileSystemURL& src_url,
     const storage::FileSystemURL& dest_url) {
   return HasPermissionsForFileSystemFile(child_id, src_url, READ_FILE_GRANT) &&
@@ -1744,52 +2050,47 @@ bool ChildProcessSecurityPolicyImpl::CanCopyFileSystemFile(
 bool ChildProcessSecurityPolicyImpl::HasWebUIBindings(int child_id) {
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return false;
-
-  return state->second->has_web_ui_bindings();
-}
-
-bool ChildProcessSecurityPolicyImpl::CanReadRawCookies(int child_id) {
-  base::AutoLock lock(lock_);
-
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return false;
-
-  return state->second->can_read_raw_cookies();
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  if (auto* state = security_states_.GetSecurityStateForQuery(
+          ChildProcessId::FromUnsafeValue(child_id))) {
+    return state->has_web_ui_bindings();
+  }
+  return false;
 }
 
 bool ChildProcessSecurityPolicyImpl::ChildProcessHasPermissionsForFile(
-    int child_id, const base::FilePath& file, int permissions) {
-  auto* state = GetSecurityState(child_id);
-  if (!state)
-    return false;
-  return state->HasPermissionsForFile(file, permissions);
+    ChildProcessId child_id,
+    const base::FilePath& file,
+    int permissions) {
+  if (auto* state = security_states_.GetSecurityStateForQuery(child_id)) {
+    return state->HasPermissionsForFile(file, permissions);
+  }
+  return false;
 }
 
 size_t ChildProcessSecurityPolicyImpl::BrowsingInstanceIdCountForTesting(
-    int child_id) {
+    ChildProcessId child_id) {
   base::AutoLock lock(lock_);
-  SecurityState* security_state = GetSecurityState(child_id);
-  if (security_state)
+
+  if (auto* security_state =
+          security_states_.GetSecurityStateForQuery(child_id)) {
     return security_state->browsing_instance_default_isolation_states().size();
+  }
   return 0;
 }
 
 bool ChildProcessSecurityPolicyImpl::MatchesCommittedOriginForTesting(
-    int child_id,
+    ChildProcessId child_id,
     const GURL& url,
     bool url_is_for_precursor_origin) {
   base::AutoLock lock(lock_);
-  SecurityState* security_state = GetSecurityState(child_id);
-  if (!security_state) {
-    return false;
-  }
 
-  return security_state->MatchesCommittedOrigin(url,
-                                                url_is_for_precursor_origin);
+  if (auto* security_state =
+          security_states_.GetSecurityStateForQuery(child_id)) {
+    return security_state->MatchesCommittedOrigin(url,
+                                                  url_is_for_precursor_origin);
+  }
+  return false;
 }
 
 CanCommitStatus ChildProcessSecurityPolicyImpl::CanCommitOriginAndUrl(
@@ -1800,9 +2101,7 @@ CanCommitStatus ChildProcessSecurityPolicyImpl::CanCommitOriginAndUrl(
   const url::Origin& origin = *url_info.origin;
   // First check whether the URL is allowed to commit, without considering the
   // origin. This involves scheme checks as well as CanAccessDataForOrigin.
-  if (base::FeatureList::IsEnabled(
-          features::kAdditionalNavigationCommitChecks) &&
-      !CanCommitURL(child_id, url_info.url)) {
+  if (!CanCommitURL(child_id, url_info.url)) {
     // WebView's allow_universal_access_from_file_urls setting allows file
     // origins to access any other origin and bypass normal commit checks. When
     // this mode is enabled, RenderFrameHostImpl::ValidateURLAndOrigin returns
@@ -1821,12 +2120,7 @@ CanCommitStatus ChildProcessSecurityPolicyImpl::CanCommitOriginAndUrl(
     bool exempt_due_to_webview_universal_access =
         (origin.scheme() == url::kFileScheme) &&
         HasOriginCheckExemptionForWebView(child_id, origin);
-
-    // This enforcement is currently skipped on Android WebView due to crashes.
-    // TODO(https://crbug.com/326250356): Diagnose and enable for Android
-    // WebView as well.
-    if (GetContentClient()->browser()->ShouldEnforceNewCanCommitUrlChecks() &&
-        !exempt_due_to_webview_universal_access) {
+    if (!exempt_due_to_webview_universal_access) {
       return CanCommitStatus::CANNOT_COMMIT_URL;
     }
   }
@@ -1843,8 +2137,9 @@ CanCommitStatus ChildProcessSecurityPolicyImpl::CanCommitOriginAndUrl(
     const auto expected_process_lock =
         ProcessLock::Create(isolation_context, url_info);
     const ProcessLock& actual_process_lock = GetProcessLock(child_id);
-    if (actual_process_lock == expected_process_lock)
+    if (actual_process_lock == expected_process_lock) {
       return CanCommitStatus::CAN_COMMIT_ORIGIN_AND_URL;
+    }
 
     return CanCommitStatus::CANNOT_COMMIT_URL;
   }
@@ -1910,7 +2205,10 @@ bool ChildProcessSecurityPolicyImpl::CanAccessOrigin(int child_id,
       // precursor information (or the process lock is compatible with a missing
       // precursor). Remove this logic once that has been completed.
       base::AutoLock lock(lock_);
-      SecurityState* security_state = GetSecurityState(child_id);
+      // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+      const SecurityState* security_state =
+          security_states_.GetSecurityStateForQuery(
+              ChildProcessId::FromUnsafeValue(child_id));
       return !!security_state;
     } else {
       url_to_check = precursor_tuple.GetURL();
@@ -1918,10 +2216,12 @@ bool ChildProcessSecurityPolicyImpl::CanAccessOrigin(int child_id,
   } else {
     url_to_check = origin.GetURL();
   }
-  bool success = CanAccessMaybeOpaqueOrigin(child_id, url_to_check,
-                                            origin.opaque(), access_type);
-  if (success)
+  bool success =
+      CanAccessMaybeOpaqueOrigin(ChildProcessId::FromUnsafeValue(child_id),
+                                 url_to_check, origin.opaque(), access_type);
+  if (success) {
     return true;
+  }
 
   // Note: LogCanAccessDataForOriginCrashKeys() is called in the
   // CanAccessDataForOrigin() call above. The code below overrides the origin
@@ -1937,10 +2237,6 @@ bool ChildProcessSecurityPolicyImpl::IsAccessAllowedForSandboxedProcess(
     const GURL& url,
     bool url_is_for_opaque_origin,
     AccessType access_type) {
-  if (!base::FeatureList::IsEnabled(features::kSandboxedFrameEnforcements)) {
-    return true;
-  }
-
   switch (access_type) {
     case AccessType::kCanCommitNewOrigin:
       // TODO(crbug.com/325410297): Sandboxed frames may commit normal URLs, as
@@ -1966,10 +2262,6 @@ bool ChildProcessSecurityPolicyImpl::IsAccessAllowedForSandboxedProcess(
 
 bool ChildProcessSecurityPolicyImpl::IsAccessAllowedForPdfProcess(
     AccessType access_type) {
-  if (!base::FeatureList::IsEnabled(features::kPdfEnforcements)) {
-    return true;
-  }
-
   // PDF processes are allowed to commit normal URLs, and they should be able to
   // claim that they host a regular origin for things like verifying source
   // origins for postMessage. However, PDF renderers should never need to access
@@ -1985,8 +2277,8 @@ bool ChildProcessSecurityPolicyImpl::IsAccessAllowedForPdfProcess(
 }
 
 bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
-    int child_id,
-    SecurityState* security_state,
+    ChildProcessId child_id,
+    const SecurityState& security_state,
     const GURL& url,
     bool url_is_precursor_of_opaque_origin,
     AccessType access_type,
@@ -1994,12 +2286,11 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
     std::string& out_failure_reason) {
   CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
 
-  ProcessLock actual_process_lock = security_state->process_lock();
+  ProcessLock actual_process_lock = security_state.process_lock();
 
-  BrowserOrResourceContext browser_or_resource_context =
-      security_state->GetBrowserOrResourceContext();
-  // The caller ensures that the `browser_or_resource_context` is valid.
-  CHECK(browser_or_resource_context);
+  BrowserContext* browser_context = security_state.browser_context();
+  // The caller ensures that the `browser_context` is valid.
+  CHECK(browser_context);
 
   // Loop over all BrowsingInstanceIDs in the SecurityState, and return true if
   // any of them would return true, otherwise return false. This allows the
@@ -2008,7 +2299,7 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
   // a site-locked process).  When the BrowsingInstances do not agree, the check
   // might be slightly weaker (as the least common denominator), but the
   // differences must never violate the ProcessLock.
-  if (security_state->browsing_instance_default_isolation_states().empty()) {
+  if (security_state.browsing_instance_default_isolation_states().empty()) {
     // If no BrowsingInstances are found, then the some of the state we need to
     // perform an accurate check is unexpectedly missing, because there should
     // always be a BrowsingInstance for such requests, even from workers. Thus,
@@ -2025,11 +2316,13 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
     // BrowsingInstance IDs are solved.
     url::Origin origin(url::Origin::Create(url));
     bool matches_origin_keyed_process =
-        actual_process_lock.is_origin_keyed_process() &&
-        actual_process_lock.lock_url() == origin.GetURL();
+        actual_process_lock.agent_cluster_key().IsOriginKeyed() &&
+        actual_process_lock.agent_cluster_key().GetOrigin().IsSameOriginWith(
+            origin);
     bool matches_site_keyed_process =
-        !actual_process_lock.is_origin_keyed_process() &&
-        actual_process_lock.lock_url() == SiteInfo::GetSiteForOrigin(origin);
+        actual_process_lock.agent_cluster_key().IsSiteKeyed() &&
+        actual_process_lock.agent_cluster_key().GetSite() ==
+            SiteInfo::GetSiteForOrigin(origin);
     // ProcessLocks with is_pdf() = true actually means that the process is not
     // supposed to access certain resources from the lock's site/origin, so it's
     // safest here to fall through in that case. See discussion of
@@ -2038,7 +2331,7 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
       // If the ProcessLock isn't locked to a site, we should fall through since
       // we have no way of knowing if the requested url was expecting to be in a
       // locked process.
-      if (actual_process_lock.is_locked_to_site()) {
+      if (actual_process_lock.IsLockedToSite()) {
         if (matches_origin_keyed_process || matches_site_keyed_process) {
           return true;
         } else {
@@ -2058,7 +2351,7 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
   }
 
   for (auto browsing_instance_info_entry :
-       security_state->browsing_instance_default_isolation_states()) {
+       security_state.browsing_instance_default_isolation_states()) {
     auto& browsing_instance_id = browsing_instance_info_entry.first;
     auto& default_isolation_state = browsing_instance_info_entry.second;
     // In the case of multiple BrowsingInstances in the SecurityState, note that
@@ -2077,9 +2370,8 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
     // StoragePartition, but this is enforced by other means (e.g., resource
     // access APIs can't name an alternate StoragePartition).
     IsolationContext isolation_context(
-        browsing_instance_id, browser_or_resource_context,
-        actual_process_lock.is_guest(), actual_process_lock.is_fenced(),
-        default_isolation_state);
+        browsing_instance_id, browser_context, actual_process_lock.is_guest(),
+        actual_process_lock.is_fenced(), default_isolation_state);
 
     // NOTE: If we're on the IO thread, the call to ProcessLock::Create() below
     // will return a ProcessLock with an (internally) identical site_url, one
@@ -2092,12 +2384,13 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
     //
     // At this point, any origin opt-in isolation requests should be complete,
     // so to avoid the possibility of opting something set
-    // |origin_isolation_request| to kNone below (this happens by default in
-    // UrlInfoInit's ctor).  Note: We might need to revisit this if
-    // CanAccessDataForOrigin() needs to be called while a SiteInstance is being
-    // determined for a navigation, i.e. during
-    // GetSiteInstanceForNavigationRequest().  If this happens, we'd need to
-    // plumb UrlInfo::origin_isolation_request value from the ongoing
+    // |origin_isolation_state_request| to nullopt. This is done in the
+    // constructor. If the navigation requested an OAC opt-in or opt-out, it has
+    // already been registered and will be picked up when creating the SiteInfo.
+    // Note: We might ned to revisit this if CanAccessDataForOrigin() needs to
+    // be called while a SiteInstance is being determined for a navigation, i.e.
+    // during GetSiteInstanceForNavigationRequest().  If this happens, we'd need
+    // to plumb UrlInfo::origin_isolation_state_request value from the ongoing
     // NavigationRequest into here. Also, we would likely need to attach the
     // BrowsingInstanceID to UrlInfo once the SiteInstance has been determined
     // in case the RenderProcess has multiple BrowsingInstances in it.
@@ -2121,11 +2414,9 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
                 .WithUniqueSandboxId(actual_process_lock.unique_sandbox_id())
                 .WithCrossOriginIsolationKey(
                     actual_process_lock.agent_cluster_key()
-                        ? actual_process_lock.agent_cluster_key()
-                              ->GetCrossOriginIsolationKey()
-                        : std::nullopt)));
+                        .GetCrossOriginIsolationKey())));
 
-    if (actual_process_lock.is_locked_to_site()) {
+    if (actual_process_lock.IsLockedToSite()) {
       // Jail-style enforcement - a process with a lock can only access data
       // from origins that require exactly the same lock.
       if (actual_process_lock == out_expected_process_lock) {
@@ -2135,15 +2426,15 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
       // TODO(acolwell, nasko): https://crbug.com/1029092: Ensure the precursor
       // of opaque origins matches the renderer's origin lock.
       if (url_is_precursor_of_opaque_origin) {
-        const GURL& lock_url = actual_process_lock.lock_url();
+        const GURL& lock_url = actual_process_lock.GetProcessLockURL();
         // SitePerProcessBrowserTest.TwoBlobURLsWithNullOriginDontShareProcess.
         if (lock_url.SchemeIsBlob() &&
-            base::StartsWith(lock_url.path_piece(), "null/")) {
+            base::StartsWith(lock_url.path(), "null/")) {
           return true;
         }
 
         // DeclarativeApiTest.PersistRules.
-        if (actual_process_lock.matches_scheme(url::kDataScheme)) {
+        if (actual_process_lock.MatchesScheme(url::kDataScheme)) {
           return true;
         }
       }
@@ -2159,23 +2450,30 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
 
       // TODO(wjmaclean): We should update the ProcessLock comparison API to
       // return a reason why two locks differ.
-      if (actual_process_lock.lock_url() !=
-          out_expected_process_lock.lock_url()) {
-        out_failure_reason += "lock_mismatch:url ";
-        // If the actual lock is same-site to the expected lock, then this is an
-        // isolated origins mismatch; in that case we add text to
-        // |failure_reason| to make this case easy to search for. Note: We don't
-        // compare ports, since the mismatch might be between isolated and
-        // non-isolated.
-        url::Origin actual_origin =
-            url::Origin::Create(actual_process_lock.lock_url());
-        url::Origin expected_origin =
-            url::Origin::Create(out_expected_process_lock.lock_url());
-        if (actual_process_lock.lock_url() ==
-                SiteInfo::GetSiteForOrigin(expected_origin) ||
-            out_expected_process_lock.lock_url() ==
-                SiteInfo::GetSiteForOrigin(actual_origin)) {
-          out_failure_reason += "[origin vs site mismatch] ";
+      if (actual_process_lock.agent_cluster_key() !=
+          out_expected_process_lock.agent_cluster_key()) {
+        out_failure_reason += "lock_mismatch:agent_cluster_key ";
+        if (actual_process_lock.agent_cluster_key().IsSiteKeyed() !=
+            out_expected_process_lock.agent_cluster_key().IsSiteKeyed()) {
+          out_failure_reason += "[origin-keyed vs site-keyed mismatch] ";
+        } else if (actual_process_lock.agent_cluster_key().IsSiteKeyed() &&
+                   out_expected_process_lock.agent_cluster_key()
+                       .IsSiteKeyed()) {
+          // If the actual lock is same-site to the expected lock, then this is
+          // an isolated origins mismatch; in that case we add text to
+          // |failure_reason| to make this case easy to search for. Note: We
+          // don't compare ports, since the mismatch might be between isolated
+          // and non-isolated.
+          url::Origin actual_origin = url::Origin::Create(
+              actual_process_lock.agent_cluster_key().GetSite());
+          url::Origin expected_origin = url::Origin::Create(
+              out_expected_process_lock.agent_cluster_key().GetSite());
+          if (actual_process_lock.agent_cluster_key().GetSite() ==
+                  SiteInfo::GetSiteForOrigin(expected_origin) ||
+              out_expected_process_lock.agent_cluster_key().GetSite() ==
+                  SiteInfo::GetSiteForOrigin(actual_origin)) {
+            out_failure_reason += "[origin vs site mismatch] ";
+          }
         }
       } else {
         // TODO(wjmaclean,alexmos): Apparently this might not be true anymore,
@@ -2222,6 +2520,11 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
 
       // TODO(crbug.com/326251583): Log additional information for diagnosing
       // the bug. Remove once the investigation is complete.
+      bool requires_origin_keyed_process =
+          site_info.oac_status() ==
+              AgentClusterKey::OACStatus::kOriginKeyedByHeader ||
+          site_info.oac_status() ==
+              AgentClusterKey::OACStatus::kOriginKeyedByDefault;
       if (site_info.RequiresDedicatedProcess(isolation_context)) {
         out_failure_reason += "dedicated ";
         if (SiteIsolationPolicy::UseDedicatedProcessesForAllSites()) {
@@ -2230,10 +2533,10 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
         if (site_info.does_site_request_dedicated_process_for_coop()) {
           out_failure_reason += "coop ";
         }
-        if (site_info.requires_origin_keyed_process()) {
+        if (requires_origin_keyed_process) {
           out_failure_reason += "oac ";
         }
-        if (site_info.is_sandboxed()) {
+        if (site_info.IsSandboxed()) {
           out_failure_reason += "sandbox ";
         }
         if (site_info.is_error_page()) {
@@ -2244,7 +2547,7 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
         }
         if (IsIsolatedOrigin(isolation_context,
                              url::Origin::Create(site_info.site_url()),
-                             site_info.requires_origin_keyed_process())) {
+                             requires_origin_keyed_process)) {
           out_failure_reason += "io ";
         }
       }
@@ -2269,7 +2572,7 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
 }
 
 bool ChildProcessSecurityPolicyImpl::CanAccessMaybeOpaqueOrigin(
-    int child_id,
+    ChildProcessId child_id,
     const GURL& url,
     bool url_is_precursor_of_opaque_origin,
     AccessType access_type) {
@@ -2283,21 +2586,20 @@ bool ChildProcessSecurityPolicyImpl::CanAccessMaybeOpaqueOrigin(
 
   base::AutoLock lock(lock_);
 
-  SecurityState* security_state = GetSecurityState(child_id);
+  const SecurityState* security_state =
+      security_states_.GetSecurityStateForQuery(child_id);
   ProcessLock expected_process_lock;
   std::string failure_reason;
 
   if (!security_state) {
     failure_reason = "no_security_state";
-  } else if (!security_state->GetBrowserOrResourceContext()) {
-    failure_reason = "no_browser_or_resource_context";
   } else {
     ProcessLock actual_process_lock = security_state->process_lock();
 
-    // Deny access if the process is unlocked. An unlocked process means that
-    // the process has not been associated with a SiteInstance yet and therefore
-    // this request is likely invalid.
     if (actual_process_lock.is_invalid()) {
+      // Deny access if the process is unlocked. An unlocked process means
+      // that the process has not been associated with a SiteInstance yet
+      // and therefore this request is likely invalid.
       failure_reason = "process_lock_is_invalid";
     } else if (actual_process_lock.is_sandboxed() &&
                !IsAccessAllowedForSandboxedProcess(
@@ -2320,63 +2622,29 @@ bool ChildProcessSecurityPolicyImpl::CanAccessMaybeOpaqueOrigin(
       bool can_use_committed_origin_checks =
           (access_type == AccessType::kHostsOrigin ||
            access_type == AccessType::kCanAccessDataForCommittedOrigin) &&
-          base::FeatureList::IsEnabled(features::kCommittedOriginTracking);
-      bool passes_committed_origin_checks =
-          can_use_committed_origin_checks &&
-          security_state->MatchesCommittedOrigin(
-              url, url_is_precursor_of_opaque_origin);
-
-      // Perform Jail and Citadel checks. See PerformJailAndCitadelChecks() for
-      // more details. Eventually, `passes_committed_origin_checks` will replace
-      // these checks for kHostsOrigin and kCanAccessDataForOrigin access
-      // checks.
-      bool passes_jail_and_citadel_checks = PerformJailAndCitadelChecks(
-          child_id, security_state, url, url_is_precursor_of_opaque_origin,
-          access_type, expected_process_lock, failure_reason);
-
-      // Collect a DumpWithoutCrashing report when the two checks disagree. This
-      // is to validate the committed origin checks in the wild.
-      if (can_use_committed_origin_checks &&
-          passes_jail_and_citadel_checks != passes_committed_origin_checks) {
-        SCOPED_CRASH_KEY_BOOL("CommittedOrigins", "jc_check",
-                              passes_jail_and_citadel_checks);
-        SCOPED_CRASH_KEY_BOOL("CommittedOrigins", "co_check",
-                              passes_committed_origin_checks);
-        SCOPED_CRASH_KEY_STRING256("CommittedOrigins", "actual_process_lock",
-                                   actual_process_lock.ToString());
-        SCOPED_CRASH_KEY_STRING256(
-            "CommittedOrigins", "requested_url_origin",
-            url.DeprecatedGetOriginAsURL().possibly_invalid_spec());
-        SCOPED_CRASH_KEY_BOOL("CommittedOrigins", "is_precursor",
-                              url_is_precursor_of_opaque_origin);
-        SCOPED_CRASH_KEY_STRING256(
-            "CommittedOrigins", "list",
-            security_state->GetCommittedOriginsAsStringForDebugging());
-        base::debug::DumpWithoutCrashing();
-      }
-
-      if (can_use_committed_origin_checks &&
-          base::FeatureList::IsEnabled(
-              features::kCommittedOriginEnforcements)) {
-        // TODO(crbug.com/40148776): The actual committed origin enforcements
-        // are currently behind a feature: if the feature is on, it overrides
-        // the Jail and Citadel checks (for kHostsOrigin and
-        // kCanAccessDataForOrigin access types). If the check didn't pass, fall
-        // through to collect crash keys before returning false.
-        if (passes_committed_origin_checks) {
+          base::FeatureList::IsEnabled(features::kCommittedOriginTracking) &&
+          base::FeatureList::IsEnabled(features::kCommittedOriginEnforcements);
+      if (can_use_committed_origin_checks) {
+        if (security_state->MatchesCommittedOrigin(
+                url, url_is_precursor_of_opaque_origin)) {
           return true;
         }
-      } else if (passes_jail_and_citadel_checks) {
+        failure_reason = "no_matching_committed_origin";
+      } else {
         // If the committed origin enforcements are off, or if we couldn't use
-        // them (i.e., for kCanCommitNewOrigin checks), Jail and Citadel checks
-        // are the source of truth. If they don't pass, collect crash keys below
-        // before returning false.
-        return true;
-      }
-
-      if (can_use_committed_origin_checks) {
-        failure_reason +=
-            passes_committed_origin_checks ? " co_pass" : " co_fail";
+        // them (i.e., for kCanCommitNewOrigin checks), Jail and Citadel
+        // checks are the source of truth. If they don't pass, collect crash
+        // keys below before returning false. Unlike committed origin
+        // enforcements, these checks require BrowserContext to still exist
+        // in the SecurityState.
+        if (!security_state->browser_context()) {
+          failure_reason = "no_browser_context";
+        } else if (PerformJailAndCitadelChecks(
+                       child_id, *security_state, url,
+                       url_is_precursor_of_opaque_origin, access_type,
+                       expected_process_lock, failure_reason)) {
+          return true;
+        }
       }
     }
   }
@@ -2397,13 +2665,26 @@ bool ChildProcessSecurityPolicyImpl::CanAccessMaybeOpaqueOrigin(
     keep_alive_durations = "no durations available: on IO thread.";
   }
 
-  // Returning false here will result in a renderer kill.  Set some crash
+  // Returning false here will often result in a renderer kill.  Set some crash
   // keys that will help understand the circumstances of that kill.
+  // TODO(crbug.com/476412562): Find a way to scope these keys so that they do
+  // not appear in later unrelated crash reports.
   LogCanAccessDataForOriginCrashKeys(
       expected_process_lock.ToString(),
       GetKilledProcessOriginLock(security_state),
       url.DeprecatedGetOriginAsURL().spec(), failure_reason,
-      keep_alive_durations, shutdown_delay_ref_count, process_rfh_count);
+      keep_alive_durations, shutdown_delay_ref_count, process_rfh_count,
+      GetCommittedOriginsForCrashKey(security_state),
+      AccessTypeToString(access_type));
+  if (failure_reason == "no_security_state") {
+    // For the time being, log a crash report in this case with the crash keys
+    // above, to help diagnose any unknown causes.
+    // TODO(crbug.com/476409377): Once this case is fixed in practice and
+    // upgraded to a browser crash, move this call closer to where the missing
+    // SecurityState was detected.
+    NoChildProcessSecurityPolicySecurityStateFound();
+  }
+
   return false;
 }
 
@@ -2412,14 +2693,16 @@ void ChildProcessSecurityPolicyImpl::IncludeIsolationContext(
     const IsolationContext& isolation_context) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   base::AutoLock lock(lock_);
-  auto* state = GetSecurityState(child_id);
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  auto* state = security_states_.GetSecurityStateForMutation(
+      ChildProcessId::FromUnsafeValue(child_id));
   DCHECK(state);
   state->AddBrowsingInstanceInfo(isolation_context);
 }
 
 void ChildProcessSecurityPolicyImpl::LockProcess(
     const IsolationContext& context,
-    int child_id,
+    ChildProcessId child_id,
     bool is_process_used,
     const ProcessLock& process_lock) {
   // LockProcess should only be called on the UI thread (OTOH, it is okay to
@@ -2427,50 +2710,54 @@ void ChildProcessSecurityPolicyImpl::LockProcess(
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
 
   base::AutoLock lock(lock_);
-  auto state = security_state_.find(child_id);
-  CHECK(state != security_state_.end(), base::NotFatalUntil::M130);
-  state->second->SetProcessLock(process_lock, context, is_process_used);
+  auto* state = security_states_.GetSecurityStateForMutation(child_id);
+  CHECK(state);
+  state->SetProcessLock(process_lock, context, is_process_used);
 }
 
 void ChildProcessSecurityPolicyImpl::LockProcessForTesting(
     const IsolationContext& isolation_context,
-    int child_id,
+    ChildProcessId child_id,
     const GURL& url) {
   SiteInfo site_info = SiteInfo::CreateForTesting(isolation_context, url);
   LockProcess(isolation_context, child_id, /* is_process_used=*/false,
               ProcessLock::FromSiteInfo(site_info));
 }
 
-ProcessLock ChildProcessSecurityPolicyImpl::GetProcessLock(int child_id) {
+ProcessLock ChildProcessSecurityPolicyImpl::GetProcessLock(
+    ChildProcessId child_id) {
   base::AutoLock lock(lock_);
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return ProcessLock();
-  return state->second->process_lock();
+  if (auto* state = security_states_.GetSecurityStateForQuery(child_id)) {
+    return state->process_lock();
+  }
+  return ProcessLock();
+}
+
+ProcessLock ChildProcessSecurityPolicyImpl::GetProcessLock(int child_id) {
+  return GetProcessLock(ChildProcessId::FromUnsafeValue(child_id));
 }
 
 void ChildProcessSecurityPolicyImpl::GrantPermissionsForFileSystem(
-    int child_id,
+    ChildProcessId child_id,
     const std::string& filesystem_id,
     int permission) {
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return;
-  state->second->GrantPermissionsForFileSystem(filesystem_id, permission);
+  if (auto* state = security_states_.GetSecurityStateForMutation(child_id)) {
+    state->GrantPermissionsForFileSystem(filesystem_id, permission);
+  }
 }
 
 bool ChildProcessSecurityPolicyImpl::HasPermissionsForFileSystem(
-    int child_id,
+    ChildProcessId child_id,
     const std::string& filesystem_id,
     int permission) {
   base::AutoLock lock(lock_);
 
-  auto* state = GetSecurityState(child_id);
-  if (!state)
-    return false;
-  return state->HasPermissionsForFileSystem(filesystem_id, permission);
+  if (auto* state = security_states_.GetSecurityStateForQuery(child_id)) {
+    return state->HasPermissionsForFileSystem(filesystem_id, permission);
+  }
+  return false;
 }
 
 void ChildProcessSecurityPolicyImpl::RegisterFileSystemPermissionPolicy(
@@ -2480,25 +2767,24 @@ void ChildProcessSecurityPolicyImpl::RegisterFileSystemPermissionPolicy(
   file_system_policy_map_[type] = policy;
 }
 
-bool ChildProcessSecurityPolicyImpl::CanSendMidiMessage(int child_id) {
+bool ChildProcessSecurityPolicyImpl::CanSendMidiMessage(
+    ChildProcessId child_id) {
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end()) {
-    return false;
+  if (auto* state = security_states_.GetSecurityStateForQuery(child_id)) {
+    return state->CanSendMidi();
   }
-
-  return state->second->CanSendMidi();
+  return false;
 }
 
-bool ChildProcessSecurityPolicyImpl::CanSendMidiSysExMessage(int child_id) {
+bool ChildProcessSecurityPolicyImpl::CanSendMidiSysExMessage(
+    ChildProcessId child_id) {
   base::AutoLock lock(lock_);
 
-  auto state = security_state_.find(child_id);
-  if (state == security_state_.end())
-    return false;
-
-  return state->second->CanSendMidiSysEx();
+  if (auto* state = security_states_.GetSecurityStateForQuery(child_id)) {
+    return state->CanSendMidiSysEx();
+  }
+  return false;
 }
 
 void ChildProcessSecurityPolicyImpl::AddFutureIsolatedOrigins(
@@ -2577,8 +2863,9 @@ void ChildProcessSecurityPolicyImpl::AddIsolatedOriginInternal(
     // TODO(alexmos): The exact origin comparison here allows redundant entries
     // with certain uses of `isolate_all_subdomains`.  See
     // https://crbug.com/1184580.
-    if (entry.origin() != origin_to_add)
+    if (entry.origin() != origin_to_add) {
       continue;
+    }
     // If the added origin already exists for the same BrowserContext and
     // covers the same BrowsingInstances, don't re-add it.
     if (entry.browser_context() == browser_context) {
@@ -2590,8 +2877,9 @@ void ChildProcessSecurityPolicyImpl::AddIsolatedOriginInternal(
         // BrowsingInstances, the threshold ID must necessarily be greater than
         // the old ID, since NextBrowsingInstanceId() returns monotonically
         // increasing IDs.
-        if (applies_to_future_browsing_instances)
+        if (applies_to_future_browsing_instances) {
           DCHECK_LE(entry.browsing_instance_id(), browsing_instance_id);
+        }
         should_add = false;
         break;
       } else if (!entry.applies_to_future_browsing_instances() &&
@@ -2620,12 +2908,9 @@ void ChildProcessSecurityPolicyImpl::AddIsolatedOriginInternal(
   }
 
   if (should_add) {
-    ResourceContext* resource_context =
-        browser_context ? browser_context->GetResourceContext() : nullptr;
-    IsolatedOriginEntry entry(std::move(origin_to_add),
-                              applies_to_future_browsing_instances,
-                              browsing_instance_id, browser_context,
-                              resource_context, isolate_all_subdomains, source);
+    IsolatedOriginEntry entry(
+        std::move(origin_to_add), applies_to_future_browsing_instances,
+        browsing_instance_id, browser_context, isolate_all_subdomains, source);
     isolated_origins_[key].emplace_back(std::move(entry));
   }
 }
@@ -2651,11 +2936,18 @@ void ChildProcessSecurityPolicyImpl::RemoveStateForBrowserContext(
 
   {
     base::AutoLock lock(lock_);
-    for (auto& pair : security_state_)
-      pair.second->ClearBrowserContextIfMatches(&browser_context);
+    security_states_.ClearBrowserContextIfMatches(browser_context);
+  }
+}
 
-    for (auto& pair : pending_remove_state_)
-      pair.second->ClearBrowserContextIfMatches(&browser_context);
+void ChildProcessSecurityPolicyImpl::SecurityStateMaps::
+    ClearBrowserContextIfMatches(const BrowserContext& browser_context) {
+  for (auto& pair : security_state_) {
+    pair.second->ClearBrowserContextIfMatches(&browser_context);
+  }
+
+  for (auto& pair : pending_remove_state_) {
+    pair.second->ClearBrowserContextIfMatches(&browser_context);
   }
 }
 
@@ -2670,13 +2962,7 @@ bool ChildProcessSecurityPolicyImpl::IsIsolatedOrigin(
 
 bool ChildProcessSecurityPolicyImpl::IsGloballyIsolatedOriginForTesting(
     const url::Origin& origin) {
-  BrowserOrResourceContext no_browser_context;
-  BrowsingInstanceId null_browsing_instance_id;
-  IsolationContext isolation_context(
-      null_browsing_instance_id, no_browser_context, /*is_guest=*/false,
-      /*is_fenced=*/false,
-      OriginAgentClusterIsolationState::CreateNonIsolated());
-  return IsIsolatedOrigin(isolation_context, origin, false);
+  return std::ranges::contains(GetIsolatedOrigins(), origin);
 }
 
 std::vector<url::Origin> ChildProcessSecurityPolicyImpl::GetIsolatedOrigins(
@@ -2686,23 +2972,26 @@ std::vector<url::Origin> ChildProcessSecurityPolicyImpl::GetIsolatedOrigins(
   base::AutoLock isolated_origins_lock(isolated_origins_lock_);
   for (const auto& iter : isolated_origins_) {
     for (const auto& isolated_origin_entry : iter.second) {
-      if (source && source.value() != isolated_origin_entry.source())
+      if (source && source.value() != isolated_origin_entry.source()) {
         continue;
+      }
 
       // If browser_context is specified, ensure that the entry matches it.  If
       // the browser_context is not specified, only consider entries that are
       // not associated with a profile (i.e., which apply globally to the
       // entire browser).
       bool matches_profile =
-          browser_context ? isolated_origin_entry.MatchesProfile(
-                                BrowserOrResourceContext(browser_context))
-                          : isolated_origin_entry.AppliesToAllBrowserContexts();
-      if (!matches_profile)
+          browser_context
+              ? isolated_origin_entry.MatchesProfile(browser_context)
+              : isolated_origin_entry.AppliesToAllBrowserContexts();
+      if (!matches_profile) {
         continue;
+      }
 
       // Do not include origins that only apply to specific BrowsingInstances.
-      if (!isolated_origin_entry.applies_to_future_browsing_instances())
+      if (!isolated_origin_entry.applies_to_future_browsing_instances()) {
         continue;
+      }
 
       origins.push_back(isolated_origin_entry.origin());
     }
@@ -2716,12 +3005,14 @@ bool ChildProcessSecurityPolicyImpl::IsIsolatedSiteFromSource(
   base::AutoLock isolated_origins_lock(isolated_origins_lock_);
   GURL site_url = SiteInfo::GetSiteForOrigin(origin);
   auto it = isolated_origins_.find(site_url);
-  if (it == isolated_origins_.end())
+  if (it == isolated_origins_.end()) {
     return false;
+  }
   url::Origin site_origin = url::Origin::Create(site_url);
   for (const auto& entry : it->second) {
-    if (entry.source() == source && entry.origin() == site_origin)
+    if (entry.source() == source && entry.origin() == site_origin) {
       return true;
+    }
   }
   return false;
 }
@@ -2749,7 +3040,7 @@ bool ChildProcessSecurityPolicyImpl::GetMatchingProcessIsolatedOrigin(
     bool requests_origin_keyed_process,
     const GURL& site_url,
     url::Origin* result) {
-  DCHECK(IsRunningOnExpectedThread());
+  CHECK_CURRENTLY_ON(BrowserThread::UI);
 
   *result = url::Origin();
   base::AutoLock isolated_origins_lock(isolated_origins_lock_);
@@ -2785,8 +3076,9 @@ bool ChildProcessSecurityPolicyImpl::GetMatchingProcessIsolatedOrigin(
     OriginAgentClusterIsolationState oac_isolation_state_request =
         requests_origin_keyed_process
             ? OriginAgentClusterIsolationState::CreateForOriginAgentCluster(
+                  true /* has_oac_request */,
                   true /* requires_origin_keyed_process */)
-            : OriginAgentClusterIsolationState::CreateNonIsolated();
+            : OriginAgentClusterIsolationState::CreateNonIsolatedByDefault();
     OriginAgentClusterIsolationState oac_isolation_state_result =
         DetermineOriginAgentClusterIsolation(isolation_context, origin,
                                              oac_isolation_state_request);
@@ -2804,9 +3096,9 @@ bool ChildProcessSecurityPolicyImpl::GetMatchingProcessIsolatedOrigin(
   // if "https://foo.com" is an isolated origin, "https://foo.com." should
   // match it.
   if (it == isolated_origins_.end() && site_url.has_host() &&
-      site_url.host_piece().back() == '.') {
+      site_url.host().back() == '.') {
     GURL::Replacements replacements;
-    std::string_view host(site_url.host_piece());
+    std::string_view host(site_url.host());
     host.remove_suffix(1);
     replacements.SetHostStr(host);
     it = isolated_origins_.find(site_url.ReplaceComponents(replacements));
@@ -2823,8 +3115,9 @@ bool ChildProcessSecurityPolicyImpl::GetMatchingProcessIsolatedOrigin(
       // If this isolated origin applies only to a specific profile, don't
       // use it for a different profile.
       if (!isolated_origin_entry.MatchesProfile(
-              isolation_context.browser_or_resource_context()))
+              isolation_context.browser_context())) {
         continue;
+      }
 
       if (isolated_origin_entry.MatchesBrowsingInstance(browsing_instance_id) &&
           IsolatedOriginUtil::DoesOriginMatchIsolatedOrigin(
@@ -2864,8 +3157,9 @@ ChildProcessSecurityPolicyImpl::DetermineOriginAgentClusterIsolation(
     const IsolationContext& isolation_context,
     const url::Origin& origin,
     const OriginAgentClusterIsolationState& requested_isolation_state) {
-  if (!IsolatedOriginUtil::IsValidOriginForOptInIsolation(origin))
-    return OriginAgentClusterIsolationState::CreateNonIsolated();
+  if (!IsolatedOriginUtil::IsValidOriginForOptInIsolation(origin)) {
+    return OriginAgentClusterIsolationState::CreateNonIsolatedByDefault();
+  }
 
   // See if the same origin exists in the BrowsingInstance already, and if so
   // return its isolation status.
@@ -2884,8 +3178,9 @@ ChildProcessSecurityPolicyImpl::DetermineOriginAgentClusterIsolation(
     OriginAgentClusterIsolationState* oac_isolation_state =
         LookupOriginIsolationState(browsing_instance_id, origin);
 
-    if (oac_isolation_state)
+    if (oac_isolation_state) {
       return *oac_isolation_state;
+    }
   }
 
   // If we get to this point, then |origin| is neither opted-in nor opted-out.
@@ -2900,9 +3195,8 @@ bool ChildProcessSecurityPolicyImpl::
         BrowserContext* browser_context,
         const url::Origin& origin) {
   base::AutoLock origins_isolation_opt_in_lock(origins_isolation_opt_in_lock_);
-  return base::Contains(origin_isolation_opt_ins_and_outs_, browser_context) &&
-         base::Contains(origin_isolation_opt_ins_and_outs_[browser_context],
-                        origin);
+  return origin_isolation_opt_ins_and_outs_.contains(browser_context) &&
+         origin_isolation_opt_ins_and_outs_[browser_context].contains(origin);
 }
 
 OriginAgentClusterIsolationState*
@@ -2918,8 +3212,9 @@ ChildProcessSecurityPolicyImpl::LookupOriginIsolationState(
   auto& origin_list = it_isolation_by_browsing_instance->second;
   auto it_origin_list = std::ranges::find(
       origin_list, origin, &OriginAgentClusterOptInEntry::origin);
-  if (it_origin_list != origin_list.end())
+  if (it_origin_list != origin_list.end()) {
     return &(it_origin_list->oac_isolation_state);
+  }
   return nullptr;
 }
 
@@ -2936,15 +3231,15 @@ void ChildProcessSecurityPolicyImpl::AddDefaultIsolatedOriginIfNeeded(
     const url::Origin& origin,
     bool is_global_walk_or_frame_removal) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  if (!IsolatedOriginUtil::IsValidOriginForOptInIsolation(origin))
+  if (!IsolatedOriginUtil::IsValidOriginForOptInIsolation(origin)) {
     return;
+  }
 
   BrowsingInstanceId browsing_instance_id(
       isolation_context.browsing_instance_id());
   // All callers to this function live on the UI thread, so the IsolationContext
   // should contain a BrowserContext*.
-  BrowserContext* browser_context =
-      isolation_context.browser_or_resource_context().ToBrowserContext();
+  BrowserContext* browser_context = isolation_context.browser_context();
   DCHECK(browser_context);
   CHECK(!browsing_instance_id.is_null());
 
@@ -2958,9 +3253,8 @@ void ChildProcessSecurityPolicyImpl::AddDefaultIsolatedOriginIfNeeded(
   // during global walks and frame removals, since we do want to track the
   // origin's non-isolated status in those cases.
   if (!is_global_walk_or_frame_removal &&
-      !(base::Contains(origin_isolation_opt_ins_and_outs_, browser_context) &&
-        base::Contains(origin_isolation_opt_ins_and_outs_[browser_context],
-                       origin))) {
+      !(origin_isolation_opt_ins_and_outs_.contains(browser_context) &&
+        origin_isolation_opt_ins_and_outs_[browser_context].contains(origin))) {
     return;
   }
 
@@ -2980,9 +3274,8 @@ void ChildProcessSecurityPolicyImpl::AddDefaultIsolatedOriginIfNeeded(
       isolation_context.default_isolation_state(), origin);
 }
 
-void ChildProcessSecurityPolicyImpl::
-    RemoveOptInIsolatedOriginsForBrowsingInstance(
-        const BrowsingInstanceId& browsing_instance_id) {
+void ChildProcessSecurityPolicyImpl::RemoveAllStateForBrowsingInstance(
+    const BrowsingInstanceId& browsing_instance_id) {
   // After a suitable delay, remove this BrowsingInstance's info from any
   // SecurityStates that are using it.
   // TODO(wjmaclean): Monitor the CanAccessDataForOrigin crash key in renderer
@@ -2991,7 +3284,7 @@ void ChildProcessSecurityPolicyImpl::
   auto task_closure = [](const BrowsingInstanceId id) {
     ChildProcessSecurityPolicyImpl* policy =
         ChildProcessSecurityPolicyImpl::GetInstance();
-    policy->RemoveOptInIsolatedOriginsForBrowsingInstanceInternal(id);
+    policy->RemoveAllStateForBrowsingInstanceInternal(id);
   };
   if (browsing_instance_cleanup_delay_.is_positive()) {
     // Do the actual state cleanup after posting a task to the IO thread, to
@@ -3007,9 +3300,8 @@ void ChildProcessSecurityPolicyImpl::
   }
 }
 
-void ChildProcessSecurityPolicyImpl::
-    RemoveOptInIsolatedOriginsForBrowsingInstanceInternal(
-        const BrowsingInstanceId browsing_instance_id) {
+void ChildProcessSecurityPolicyImpl::RemoveAllStateForBrowsingInstanceInternal(
+    const BrowsingInstanceId browsing_instance_id) {
   // If a BrowsingInstance is destructing, we should always have an id for it.
   CHECK(!browsing_instance_id.is_null());
 
@@ -3017,8 +3309,8 @@ void ChildProcessSecurityPolicyImpl::
     // content_unittests don't always report being on the IO thread.
     DCHECK(IsRunningOnExpectedThread());
     base::AutoLock lock(lock_);
-    for (auto& it : security_state_)
-      it.second->ClearBrowsingInstanceId(browsing_instance_id);
+    security_states_.RemoveStateForBrowsingInstance(browsing_instance_id);
+
     // Note: if the BrowsingInstanceId set is empty at the end of this function,
     // we must never remove the ProcessLock in case the associated RenderProcess
     // is compromised, in which case we wouldn't want to reuse it for another
@@ -3042,6 +3334,22 @@ void ChildProcessSecurityPolicyImpl::
                 !entry.applies_to_future_browsing_instances());
       });
     }
+  }
+
+  {
+    base::AutoLock are_v8_optimizations_disabled_lock(
+        are_v8_optimizations_disabled_lock_);
+    are_v8_optimizations_disabled_map_.erase(browsing_instance_id);
+  }
+}
+
+void ChildProcessSecurityPolicyImpl::SecurityStateMaps::
+    RemoveStateForBrowsingInstance(
+        const BrowsingInstanceId browsing_instance_id) {
+  // This only updates states in `security_state_`, because the states in
+  // `pending_remove_state_` should be immutable and will soon be deleted.
+  for (auto& it : security_state_) {
+    it.second->ClearBrowsingInstanceId(browsing_instance_id);
   }
 }
 
@@ -3078,30 +3386,32 @@ void ChildProcessSecurityPolicyImpl::AddCoopIsolatedOriginForBrowsingInstance(
   // ones.  Note that it's possible for `origin` to also become isolated for
   // future BrowsingInstances if AddFutureIsolatedOrigins() is called for it
   // later.
-  AddIsolatedOriginInternal(
-      isolation_context.browser_or_resource_context().ToBrowserContext(),
-      origin, false /* applies_to_future_browsing_instances */,
-      isolation_context.browsing_instance_id(),
-      false /* isolate_all_subdomains */, source);
+  AddIsolatedOriginInternal(isolation_context.browser_context(), origin,
+                            false /* applies_to_future_browsing_instances */,
+                            isolation_context.browsing_instance_id(),
+                            false /* isolate_all_subdomains */, source);
 }
 
-void ChildProcessSecurityPolicyImpl::AddOriginIsolationStateForBrowsingInstance(
-    const IsolationContext& isolation_context,
-    const url::Origin& origin,
-    bool is_origin_agent_cluster,
-    bool requires_origin_keyed_process) {
+void ChildProcessSecurityPolicyImpl::
+    AddOriginAgentClusterStateForBrowsingInstance(
+        const IsolationContext& isolation_context,
+        const url::Origin& origin,
+        const OriginAgentClusterIsolationState& oac_isolation_state) {
   // This can only be called from the UI thread, as it reads state that's only
   // available (and is only safe to be retrieved) on the UI thread, such as
-  // BrowsingInstance IDs.
+  // BrowserContext.
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(
-      is_origin_agent_cluster ||
-      SiteIsolationPolicy::AreOriginAgentClustersEnabledByDefault(
-          isolation_context.browser_or_resource_context().ToBrowserContext()));
+  DCHECK(oac_isolation_state.logical_oac_status() ==
+             AgentClusterKey::OACStatus::kOriginKeyedByHeader ||
+         (oac_isolation_state.logical_oac_status() ==
+              AgentClusterKey::OACStatus::kSiteKeyedByHeader &&
+          SiteIsolationPolicy::AreOriginAgentClustersEnabledByDefault(
+              isolation_context.browser_context())));
 
   // We ought to have validated the origin prior to getting here.  If the
   // origin isn't valid at this point, something has gone wrong.
-  CHECK((is_origin_agent_cluster &&
+  CHECK((oac_isolation_state.logical_oac_status() ==
+             AgentClusterKey::OACStatus::kOriginKeyedByHeader &&
          IsolatedOriginUtil::IsValidOriginForOptInIsolation(origin)) ||
         // The second part of this check is specific to OAC-by-default, and is
         // required to allow explicit opt-outs for HTTP schemed origins. See
@@ -3127,28 +3437,23 @@ void ChildProcessSecurityPolicyImpl::AddOriginIsolationStateForBrowsingInstance(
   // We only support adding new entries, not modifying existing ones. If at
   // some point in the future we allow isolation status to change during the
   // lifetime of a BrowsingInstance, then this will need to be updated.
-  if (!base::Contains(it->second, origin,
-                      &OriginAgentClusterOptInEntry::origin)) {
-    it->second.emplace_back(
-        is_origin_agent_cluster
-            ? OriginAgentClusterIsolationState::CreateForOriginAgentCluster(
-                  requires_origin_keyed_process)
-            : OriginAgentClusterIsolationState::CreateNonIsolated(),
-        origin);
+  if (!std::ranges::contains(it->second, origin,
+                             &OriginAgentClusterOptInEntry::origin)) {
+    it->second.emplace_back(oac_isolation_state, origin);
   }
 }
 
 bool ChildProcessSecurityPolicyImpl::UpdateOriginIsolationOptInListIfNecessary(
     BrowserContext* browser_context,
     const url::Origin& origin) {
-  if (!IsolatedOriginUtil::IsValidOriginForOptInIsolation(origin))
+  if (!IsolatedOriginUtil::IsValidOriginForOptInIsolation(origin)) {
     return false;
+  }
 
   base::AutoLock origins_isolation_opt_in_lock(origins_isolation_opt_in_lock_);
 
-  if (base::Contains(origin_isolation_opt_ins_and_outs_, browser_context) &&
-      base::Contains(origin_isolation_opt_ins_and_outs_[browser_context],
-                     origin)) {
+  if (origin_isolation_opt_ins_and_outs_.contains(browser_context) &&
+      origin_isolation_opt_ins_and_outs_[browser_context].contains(origin)) {
     return false;
   }
 
@@ -3165,8 +3470,9 @@ void ChildProcessSecurityPolicyImpl::RemoveIsolatedOriginForTesting(
                   // Remove if origin matches.
                   return (entry.origin() == origin);
                 });
-  if (isolated_origins_[key].empty())
+  if (isolated_origins_[key].empty()) {
     isolated_origins_.erase(key);
+  }
 }
 
 void ChildProcessSecurityPolicyImpl::ClearIsolatedOriginsForTesting() {
@@ -3174,15 +3480,59 @@ void ChildProcessSecurityPolicyImpl::ClearIsolatedOriginsForTesting() {
   isolated_origins_.clear();
 }
 
-ChildProcessSecurityPolicyImpl::SecurityState*
-ChildProcessSecurityPolicyImpl::GetSecurityState(int child_id) {
+void ChildProcessSecurityPolicyImpl::
+    AddV8OptimizationDisabledStateForOriginIfNotCached(
+        const BrowsingInstanceId& browsing_instance_id,
+        const url::Origin& process_lock_origin,
+        bool are_v8_optimizations_disabled) {
+  if (!IsolatedOriginUtil::IsValidIsolatedOrigin(process_lock_origin)) {
+    return;
+  }
+
+  if (LookupAreV8OptimizationsDisabled(browsing_instance_id,
+                                       process_lock_origin) != std::nullopt) {
+    return;
+  }
+
+  base::AutoLock are_v8_optimizations_disabled_lock(
+      are_v8_optimizations_disabled_lock_);
+  are_v8_optimizations_disabled_map_[browsing_instance_id].insert_or_assign(
+      process_lock_origin, are_v8_optimizations_disabled);
+}
+
+std::optional<bool>
+ChildProcessSecurityPolicyImpl::LookupAreV8OptimizationsDisabled(
+    const BrowsingInstanceId& browsing_instance_id,
+    const url::Origin& process_lock_origin) {
+  base::AutoLock are_v8_optimizations_disabled_lock(
+      are_v8_optimizations_disabled_lock_);
+  auto it = are_v8_optimizations_disabled_map_.find(browsing_instance_id);
+  if (it == are_v8_optimizations_disabled_map_.end()) {
+    return std::nullopt;
+  }
+  base::flat_map<url::Origin, bool>& origin_map = it->second;
+  auto origin_it = origin_map.find(process_lock_origin);
+  if (origin_it == origin_map.end()) {
+    return std::nullopt;
+  }
+  return origin_it->second;
+}
+
+const ChildProcessSecurityPolicyImpl::SecurityState*
+ChildProcessSecurityPolicyImpl::SecurityStateMaps::GetSecurityStateForQuery(
+    ChildProcessId child_id) {
+  // This function checks both `security_state_` and `pending_remove_state_` for
+  // the corresponding SecurityState, so that queries can continue to succeed
+  // after RenderProcessHost is gone until all of the Handles are gone as well.
   auto itr = security_state_.find(child_id);
-  if (itr != security_state_.end())
+  if (itr != security_state_.end()) {
     return itr->second.get();
+  }
 
   auto pending_itr = pending_remove_state_.find(child_id);
-  if (pending_itr == pending_remove_state_.end())
+  if (pending_itr == pending_remove_state_.end()) {
     return nullptr;
+  }
 
   // At this point the SecurityState in the map is being kept alive
   // by a Handle object or we are waiting for the deletion task to be run on
@@ -3200,9 +3550,23 @@ ChildProcessSecurityPolicyImpl::GetSecurityState(int child_id) {
   // Since we don't have an entry in |process_reference_counts_| it means
   // that we are waiting for the deletion task posted to the IO thread to run.
   // Only allow the state to be accessed by the IO thread in this situation.
-  if (BrowserThread::CurrentlyOn(BrowserThread::IO))
+  if (BrowserThread::CurrentlyOn(BrowserThread::IO)) {
     return pending_security_state;
+  }
 
+  return nullptr;
+}
+
+ChildProcessSecurityPolicyImpl::SecurityState*
+ChildProcessSecurityPolicyImpl::SecurityStateMaps::GetSecurityStateForMutation(
+    ChildProcessId child_id) {
+  // This function intentionally only checks `security_state_` and not
+  // `pending_remove_state_` for the corresponding SecurityState, so that no
+  // modifications can be made to the state after the RenderProcessHost is gone.
+  auto itr = security_state_.find(child_id);
+  if (itr != security_state_.end()) {
+    return itr->second.get();
+  }
   return nullptr;
 }
 
@@ -3225,46 +3589,59 @@ ChildProcessSecurityPolicyImpl::ParseIsolatedOrigins(
 // static
 std::string ChildProcessSecurityPolicyImpl::GetKilledProcessOriginLock(
     const SecurityState* security_state) {
-  if (!security_state)
+  if (!security_state) {
     return "(child id not found)";
+  }
 
-  if (!security_state->GetBrowserOrResourceContext())
+  if (!security_state->browser_context()) {
     return "(empty and null context)";
+  }
 
   return security_state->process_lock().ToString();
 }
 
+// static
+std::string ChildProcessSecurityPolicyImpl::GetCommittedOriginsForCrashKey(
+    const SecurityState* security_state) {
+  if (!security_state) {
+    return "(no security state)";
+  }
+  return security_state->GetCommittedOriginsAsStringForDebugging();
+}
+
 void ChildProcessSecurityPolicyImpl::LogKilledProcessOriginLock(int child_id) {
   base::AutoLock lock(lock_);
-  const auto itr = security_state_.find(child_id);
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
   const SecurityState* security_state =
-      itr != security_state_.end() ? itr->second.get() : nullptr;
+      security_states_.GetSecurityStateForQuery(
+          ChildProcessId::FromUnsafeValue(child_id));
 
   base::debug::SetCrashKeyString(GetKilledProcessOriginLockKey(),
                                  GetKilledProcessOriginLock(security_state));
 }
 
 ChildProcessSecurityPolicyImpl::Handle
-ChildProcessSecurityPolicyImpl::CreateHandle(int child_id) {
+ChildProcessSecurityPolicyImpl::CreateHandle(ChildProcessId child_id) {
   return Handle(child_id, /* duplicating_handle */ false);
 }
 
 bool ChildProcessSecurityPolicyImpl::AddProcessReference(
-    int child_id,
+    ChildProcessId child_id,
     bool duplicating_handle) {
   base::AutoLock lock(lock_);
-  return AddProcessReferenceLocked(child_id, duplicating_handle);
+  return security_states_.AddProcessReference(child_id, duplicating_handle);
 }
 
-bool ChildProcessSecurityPolicyImpl::AddProcessReferenceLocked(
-    int child_id,
+bool ChildProcessSecurityPolicyImpl::SecurityStateMaps::AddProcessReference(
+    ChildProcessId child_id,
     bool duplicating_handle) {
-  if (child_id == ChildProcessHost::kInvalidUniqueID)
+  if (!child_id) {
     return false;
+  }
 
   // Check to see if the SecurityState has been removed from |security_state_|
   // via a Remove() call. This corresponds to the process being destroyed.
-  if (!base::Contains(security_state_, child_id)) {
+  if (!security_state_.contains(child_id)) {
     if (!duplicating_handle) {
       // Do not allow Handles to be created after the process has been
       // destroyed, unless they are being duplicated.
@@ -3283,13 +3660,14 @@ bool ChildProcessSecurityPolicyImpl::AddProcessReferenceLocked(
   return true;
 }
 
-void ChildProcessSecurityPolicyImpl::RemoveProcessReference(int child_id) {
+void ChildProcessSecurityPolicyImpl::RemoveProcessReference(
+    ChildProcessId child_id) {
   base::AutoLock lock(lock_);
-  RemoveProcessReferenceLocked(child_id);
+  security_states_.RemoveProcessReference(child_id);
 }
 
-void ChildProcessSecurityPolicyImpl::RemoveProcessReferenceLocked(
-    int child_id) {
+void ChildProcessSecurityPolicyImpl::SecurityStateMaps::RemoveProcessReference(
+    ChildProcessId child_id) {
   auto itr = process_reference_counts_.find(child_id);
   CHECK(itr != process_reference_counts_.end());
 
@@ -3309,13 +3687,21 @@ void ChildProcessSecurityPolicyImpl::RemoveProcessReferenceLocked(
   // TODO(acolwell): Remove this call once all objects on the IO thread have
   // been converted to use Handles.
   GetIOThreadTaskRunner({})->PostTask(
-      FROM_HERE, base::BindOnce(
-                     [](ChildProcessSecurityPolicyImpl* policy, int child_id) {
-                       DCHECK_CURRENTLY_ON(BrowserThread::IO);
-                       base::AutoLock lock(policy->lock_);
-                       policy->pending_remove_state_.erase(child_id);
-                     },
-                     base::Unretained(this), child_id));
+      FROM_HERE,
+      base::BindOnce(
+          [](ChildProcessId child_id) {
+            DCHECK_CURRENTLY_ON(BrowserThread::IO);
+            auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
+            base::AutoLock lock(policy->lock_);
+            policy->security_states_.CompletePendingStateRemoval(child_id);
+          },
+          child_id));
+}
+
+void ChildProcessSecurityPolicyImpl::SecurityStateMaps::
+    CompletePendingStateRemoval(ChildProcessId child_id) {
+  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  pending_remove_state_.erase(child_id);
 }
 
 void ChildProcessSecurityPolicyImpl::AddCommittedOrigin(
@@ -3327,7 +3713,9 @@ void ChildProcessSecurityPolicyImpl::AddCommittedOrigin(
 
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   base::AutoLock lock(lock_);
-  auto* state = GetSecurityState(child_id);
+  // TODO(crbug.com/379869738) Remove FromUnsafeValue.
+  auto* state = security_states_.GetSecurityStateForMutation(
+      ChildProcessId::FromUnsafeValue(child_id));
   DCHECK(state);
   state->AddCommittedOrigin(origin);
 }

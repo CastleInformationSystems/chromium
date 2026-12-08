@@ -67,8 +67,10 @@ void TestSyncUserSettings::SetSelectedTypes(bool sync_everything,
 
   if (sync_everything_enabled_) {
     selected_types_.PutAll(UserSelectableTypeSet::All());
+    disabled_types_.Clear();
   } else {
     selected_types_ = types;
+    disabled_types_.RemoveAll(types);
   }
 }
 
@@ -76,13 +78,22 @@ void TestSyncUserSettings::SetSelectedType(UserSelectableType type,
                                            bool is_type_on) {
   if (is_type_on) {
     selected_types_.Put(type);
+    disabled_types_.Remove(type);
   } else {
     selected_types_.Remove(type);
   }
 }
 
+void TestSyncUserSettings::ResetSelectedType(UserSelectableType type) {
+  // In the real implementation, this would reset the selected type to its
+  // default value. Since `selected_types_` is populated with all types by
+  // default, this can be considered resetting.
+  selected_types_.Put(type);
+  disabled_types_.Remove(type);
+}
+
 void TestSyncUserSettings::KeepAccountSettingsPrefsOnlyForUsers(
-    const std::vector<signin::GaiaIdHash>& available_gaia_ids) {}
+    const std::vector<GaiaId>& available_gaia_ids) {}
 
 UserSelectableTypeSet TestSyncUserSettings::GetSelectedTypes() const {
   if (service_->GetAccountInfo().IsEmpty()) {
@@ -106,8 +117,11 @@ TestSyncUserSettings::GetTypePrefStateForAccount(
     UserSelectableType type) const {
   if (selected_types_.Has(type)) {
     return SyncUserSettings::UserSelectableTypePrefState::kEnabledOrDefault;
+  } else if (disabled_types_.Has(type)) {
+    return SyncUserSettings::UserSelectableTypePrefState::kDisabled;
   }
-  return SyncUserSettings::UserSelectableTypePrefState::kDisabled;
+
+  return SyncUserSettings::UserSelectableTypePrefState::kNotApplicable;
 }
 
 DataTypeSet TestSyncUserSettings::GetPreferredDataTypes() const {
@@ -131,9 +145,12 @@ bool TestSyncUserSettings::IsSyncFeatureDisabledViaDashboard() const {
   return sync_feature_disabled_via_dashboard_;
 }
 
-void TestSyncUserSettings::SetSyncFeatureDisabledViaDashboard(
-    bool disabled_via_dashboard) {
-  sync_feature_disabled_via_dashboard_ = disabled_via_dashboard;
+void TestSyncUserSettings::ClearSyncFeatureDisabledViaDashboard() {
+  sync_feature_disabled_via_dashboard_ = false;
+}
+
+void TestSyncUserSettings::SetSyncFeatureDisabledViaDashboard() {
+  sync_feature_disabled_via_dashboard_ = true;
 }
 
 bool TestSyncUserSettings::IsSyncAllOsTypesEnabled() const {
@@ -248,14 +265,6 @@ bool TestSyncUserSettings::SetDecryptionPassphrase(
   return true;
 }
 
-void TestSyncUserSettings::SetExplicitPassphraseDecryptionNigoriKey(
-    std::unique_ptr<Nigori> nigori) {}
-
-std::unique_ptr<Nigori>
-TestSyncUserSettings::GetExplicitPassphraseDecryptionNigoriKey() const {
-  return nullptr;
-}
-
 void TestSyncUserSettings::SetRegisteredSelectableTypes(
     UserSelectableTypeSet types) {
   registered_selectable_types_ = types;
@@ -332,6 +341,11 @@ void TestSyncUserSettings::SetPassphraseType(PassphraseType type) {
 void TestSyncUserSettings::SetExplicitPassphraseTime(base::Time t) {
   CHECK(IsUsingExplicitPassphrase());
   explicit_passphrase_time_ = t;
+}
+
+void TestSyncUserSettings::SetDisabledType(UserSelectableType type) {
+  selected_types_.Remove(type);
+  disabled_types_.Put(type);
 }
 
 const std::string& TestSyncUserSettings::GetEncryptionPassphrase() const {

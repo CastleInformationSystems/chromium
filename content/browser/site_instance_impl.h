@@ -9,11 +9,11 @@
 #include <stdint.h>
 
 #include "base/check.h"
+#include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
 #include "content/browser/browsing_instance.h"
 #include "content/browser/isolation_context.h"
 #include "content/browser/process_reuse_policy.h"
-#include "content/browser/security/coop/coop_related_group.h"
 #include "content/browser/site_info.h"
 #include "content/browser/web_exposed_isolation_info.h"
 #include "content/common/content_export.h"
@@ -32,6 +32,7 @@ namespace content {
 
 class AgentSchedulingGroupHost;
 class BrowserContext;
+struct ProcessAllocationContext;
 class SiteInstanceGroup;
 class StoragePartitionConfig;
 class StoragePartitionImpl;
@@ -107,7 +108,7 @@ class CONTENT_EXPORT SiteInstanceImpl final : public SiteInstance {
 
   // Creates a SiteInstance for |url| like CreateForUrlInfo() would except the
   // instance that is returned has its process_reuse_policy set to
-  // REUSE_PENDING_OR_COMMITTED_SITE_SUBFRAME and the default SiteInstance will
+  // kReusePendingOrCommittedSiteSubframe and the default SiteInstance will
   // never be returned.
   static scoped_refptr<SiteInstanceImpl> CreateReusableInstanceForTesting(
       BrowserContext* browser_context,
@@ -147,14 +148,6 @@ class CONTENT_EXPORT SiteInstanceImpl final : public SiteInstance {
   scoped_refptr<SiteInstanceImpl> GetMaybeGroupRelatedSiteInstanceImpl(
       const UrlInfo& url_info);
 
-  // This function is used during navigation to get a SiteInstance in the same
-  // CoopRelatedGroup. If the provided `url_info` matches one of the existing
-  // BrowsingInstance of that group, a new or already existing SiteInstance in
-  // that BrowsingInstance, will be picked. Therefore returning the same
-  // SiteInstance is possible, if called with perfectly matching `url_info`.
-  scoped_refptr<SiteInstanceImpl> GetCoopRelatedSiteInstanceImpl(
-      const UrlInfo& url_info);
-
   bool IsSameSiteWithURLInfo(const UrlInfo& url_info);
 
   // Returns an AgentSchedulingGroupHost, or creates one if
@@ -174,19 +167,18 @@ class CONTENT_EXPORT SiteInstanceImpl final : public SiteInstance {
   BrowsingInstanceId GetBrowsingInstanceId() override;
   bool HasProcess() override;
   RenderProcessHost* GetProcess() override;
-  RenderProcessHost* GetOrCreateProcess() override;
+  RenderProcessHost* GetOrCreateProcess(
+      base::PassKey<SiteInstanceProcessCreationClient>) override;
+  RenderProcessHost* GetOrCreateProcessForTesting() override;
   SiteInstanceGroupId GetSiteInstanceGroupId() override;
   BrowserContext* GetBrowserContext() override;
-  const GURL& GetSiteURL() override;
-  const StoragePartitionConfig& GetStoragePartitionConfig() override;
+  const SecurityPrincipal& GetSecurityPrincipal() const override;
+  const GURL& GetSiteURL() const override;
   scoped_refptr<SiteInstance> GetRelatedSiteInstance(const GURL& url) override;
   bool IsRelatedSiteInstance(const SiteInstance* instance) override;
   size_t GetRelatedActiveContentsCount() override;
   bool RequiresDedicatedProcess() override;
-  bool RequiresOriginKeyedProcess() override;
-  bool IsSandboxed() override;
   bool IsSameSiteWithURL(const GURL& url) override;
-  bool IsGuest() override;
   SiteInstanceProcessAssignment GetLastProcessAssignmentOutcome() override;
   void WriteIntoTrace(perfetto::TracedProto<TraceProto> context) override;
   int EstimateOriginAgentClusterOverheadForMetrics() override;
@@ -282,7 +274,7 @@ class CONTENT_EXPORT SiteInstanceImpl final : public SiteInstance {
   // this SiteInstance.
   // TODO(wjmaclean): eventually this function will replace const GURL&
   // GetSiteURL().
-  const SiteInfo& GetSiteInfo();
+  const SiteInfo& GetSiteInfo() const;
 
   // Derives a new SiteInfo based on this SiteInstance's current state, and
   // the information provided in `url_info`. This function is slightly different
@@ -358,6 +350,16 @@ class CONTENT_EXPORT SiteInstanceImpl final : public SiteInstance {
   // SiteInstance. If conversion is not possible, then the normal SetSite()
   // logic is run.
   void ConvertToDefaultOrSetSite(const UrlInfo& url_info);
+
+  // If `browsing_instance_` does not have a default SiteInstanceGroup set and
+  // if `site_instance_group_` is eligible to become the default
+  // SiteInstanceGroup, this function makes `site_instance_group_` the new
+  // default SiteInstanceGroup. Otherwise, this is a no-op.
+  void MaybeSetDefaultSiteInstanceGroup();
+
+  // Checks if the default SiteInstanceGroup feature is enabled, and if the
+  // SiteInstance can be placed in the default SiteInstanceGroup.
+  bool CanPutSiteInstanceInDefaultGroup();
 
   // Returns whether SetSite() has been called.
   //
@@ -438,6 +440,9 @@ class CONTENT_EXPORT SiteInstanceImpl final : public SiteInstance {
   // associated with its default SiteInstance.
   bool IsSiteInDefaultSiteInstance(const GURL& site_url) const;
 
+  // Returns the default SiteInstanceGroup of the BrowsingInstance `this` is in.
+  SiteInstanceGroup* DefaultSiteInstanceGroupForBrowsingInstance() const;
+
   // Returns true if the SiteInfo for |url_info| matches the SiteInfo for this
   // instance (i.e. GetSiteInfo()). Otherwise returns false.
   bool DoesSiteInfoForURLMatch(const UrlInfo& url_info);
@@ -457,31 +462,12 @@ class CONTENT_EXPORT SiteInstanceImpl final : public SiteInstance {
   // is_cross_origin_isolated property of the AgentClusterKey::IsolationKey.
   bool IsCrossOriginIsolated() const;
 
-  // Returns whether the two SiteInstances belong to the same CoopRelatedGroup.
-  // If so, a subset of JavaScript interactions that are permitted across
-  // origins (window.postMessage() and window.closed) should be supported. This
-  // is weaker than IsRelatedSiteInstance: if two SiteInstances belong to the
-  // same BrowsingInstance, they are related and COOP related.
-  bool IsCoopRelatedSiteInstance(const SiteInstanceImpl* instance) const;
-
   // Returns the token uniquely identifying the BrowsingInstance this
   // SiteInstance belongs to. Can safely be sent to the renderer unlike the
   // BrowsingInstanceID.
   base::UnguessableToken browsing_instance_token() const {
     return browsing_instance_->token();
   }
-
-  // Returns the token uniquely identifying the CoopRelatedGroup this
-  // SiteInstance belongs to. Can safely be sent to the renderer.
-  base::UnguessableToken coop_related_group_token() const {
-    return browsing_instance_->coop_related_group_token();
-  }
-
-  // Returns the unique origin of all top-level documents in this
-  // BrowsingInstance. This is only guaranteed by the use of a unique COOP value
-  // across the BrowsingInstance. It is empty if the BrowsingInstance does not
-  // contain COOP: same-origin or COOP: restrict-properties documents.
-  const std::optional<url::Origin>& GetCommonCoopOrigin() const;
 
   // Finds an existing SiteInstance in this SiteInstance's BrowsingInstance that
   // matches this `url_info` but with the `is_sandboxed_` flag true. It's
@@ -570,6 +556,8 @@ class CONTENT_EXPORT SiteInstanceImpl final : public SiteInstance {
   // where it is safe. It is not generally safe to change the process of a
   // SiteInstance, unless the RenderProcessHost itself is entirely destroyed and
   // a new one later replaces it.
+  // Before creating a process and calling this method, check if `this` can be
+  // placed in the default SiteInstanceGroup.
   void SetProcessInternal(RenderProcessHost* process);
 
   // Returns true if |original_url()| is the same site as
@@ -601,20 +589,22 @@ class CONTENT_EXPORT SiteInstanceImpl final : public SiteInstance {
                          bool should_compare_effective_urls);
 
   // Returns true if |url| and its |site_url| can be placed inside a default
-  // SiteInstance.
+  // SiteInstance or default SiteInstanceGroup.
   //
   // Note: |url| and |site_info| must be consistent with each other. In contexts
   // where the caller only has |url| it can use
   // SiteInfo::Create() to generate |site_info|. This call is
   // intentionally not set as a default value to encourage the caller to reuse
   // a SiteInfo computation if they already have one.
-  static bool CanBePlacedInDefaultSiteInstance(
+  static bool CanBePlacedInDefaultSiteInstanceOrGroup(
       const IsolationContext& isolation_context,
       const GURL& url,
       const SiteInfo& site_info);
 
   // This getter is only used to construct SiteInstanceGroups.
-  BrowsingInstance* browsing_instance() { return browsing_instance_.get(); }
+  BrowsingInstance* browsing_instance() const {
+    return browsing_instance_.get();
+  }
 
   // A unique ID for this SiteInstance.
   SiteInstanceId id_;
@@ -661,9 +651,16 @@ class CONTENT_EXPORT SiteInstanceImpl final : public SiteInstance {
   class DefaultSiteInstanceState;
   std::unique_ptr<DefaultSiteInstanceState> default_site_instance_state_;
 
-  // Keeps track of whether we need to verify that the StoragePartition
-  // information does not change when `site_info_` is set.
-  bool verify_storage_partition_info_ = false;
+  // Tracks whether GetSiteInfo() was accessed before SetSiteInfoInternal()
+  // was called. When true, SetSiteInfoInternal() will verify that the
+  // StoragePartition information does not change from the default one when
+  // `site_info_` is set. This check contains some redundancy, because
+  // accessing SiteInfo does not always imply retrieving the
+  // StoragePartitionConfig from it, but this is better than adding an extra
+  // flag to SiteInfo to track StoragePartitionConfig access.
+  // Marked mutable as it is set in a const method, is used only for
+  // detecting bugs and does not modify the logical state of the SiteInstance.
+  mutable bool has_accessed_unassigned_site_info_ = false;
 
   // Tracks the number of active documents currently in this SiteInstance that
   // use the same URL-derived SiteInfo. Note that this might be different from

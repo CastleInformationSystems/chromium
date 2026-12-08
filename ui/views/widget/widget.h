@@ -9,35 +9,44 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/memory/advanced_memory_safety_checks.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/safety_checks.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/scoped_observation.h"
 #include "build/build_config.h"
-#include "ui/accessibility/ax_mode_observer.h"
+#include "ui/accessibility/platform/ax_mode_observer.h"
 #include "ui/base/class_property.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-forward.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_types.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/ui_base_types.h"
+#include "ui/color/color_id.h"
 #include "ui/color/color_provider_key.h"
 #include "ui/color/color_provider_source.h"
 #include "ui/color/color_provider_utils.h"
 #include "ui/display/display.h"
 #include "ui/display/types/display_constants.h"
 #include "ui/events/event_source.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/native_theme/native_theme_observer.h"
 #include "ui/views/focus/focus_manager.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/native_widget_delegate.h"
 #include "ui/views/window/client_view.h"
+#include "ui/views/window/frame_view.h"
 #include "ui/views/window/non_client_view.h"
+
+#if BUILDFLAG(IS_OZONE)
+#include "ui/ozone/public/platform_session_manager.h"
+#endif
 
 namespace base {
 class TimeDelta;
@@ -69,10 +78,10 @@ namespace views {
 
 class DesktopWindowTreeHost;
 class NativeWidget;
-class NonClientFrameView;
 class SublevelManager;
 class TooltipManager;
 class View;
+class WidgetAXManager;
 class WidgetDelegate;
 class WidgetObserver;
 class WidgetRemovalsObserver;
@@ -214,6 +223,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
     kMaxValue = kAcceptButtonClicked
   };
 
+  // This struct had unused fields that were removed, but may be of interest to
+  // future users:
+  // - force_show_in_taskbar: https://crrev.com/c/6356649
+  // - native_theme: https://crrev.com/c/6356535
+  // - wants_mouse_events_when_inactive: https://crrev.com/c/6354158
   struct VIEWS_EXPORT InitParams {
     enum Type {
       TYPE_WINDOW,  // A decorated Window, like a frame window.
@@ -252,25 +266,39 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
     };
 
     enum Ownership {
-      // Default. Creator is not responsible for managing the lifetime of the
-      // Widget, it is destroyed when the corresponding NativeWidget is
-      // destroyed.
+      // The client (caller) manages the lifetime of the Widget, typically via
+      // std::unique_ptr<Widget>. This is the preferred ownership mode.
+      //
+      // If you encounter problems with this ownership mode, please file a bug.
+      //
+      // - The Widget remains valid even after the platform window
+      //   (HWND, NSWindow, etc.) is closed.
+      // - Widget API calls are safe after the platform window closes, but
+      //   most will become no-ops (e.g., Show() will do nothing).
+      // - The NativeWidget is destroyed when the platform window closes.
+      // - When the client destroys the Widget, a close request is sent to the
+      //   platform window (if it's still open).
+      CLIENT_OWNS_WIDGET,
+
+      // The NativeWidget manages the lifetime of the Widget. The Widget is
+      // destroyed when the corresponding NativeWidget is destroyed.
+      //
+      // DEPRECATED: Prone to memory issues. A Widget* can be invalidated
+      // at any time, leading to dangling pointers.  This does not fit typical
+      // C++ memory management idioms.
       NATIVE_WIDGET_OWNS_WIDGET,
-      // Used when the Widget is owned by someone other than the NativeWidget,
-      // e.g. a scoped_ptr in tests. Production use is discouraged because the
-      // Widget API might become unsafe after the platform window is closed.
+
+      // The Widget owns the NativeWidget. The NativeWidget is destroyed when
+      // the corresponding Widget is destroyed.
+      //
+      // DEPRECATED: Causes problems with platform window shutdown. The OS
+      // usually does not expect the NativeWidget to be destroyed immediately
+      // when the platform window is closed. For example, if the platform window
+      // has a close animation, it must remain valid until the animation
+      // finishes to avoid prematurely destroying the compositor and its layer.
+      // This would also cause other platform-specific issues
+      // (e.g., crbug.com/40619853).
       WIDGET_OWNS_NATIVE_WIDGET,
-      // Preferred Ownership mode. This is intended to be a safe replacement for
-      // WIDGET_OWNS_NATIVE_WIDGET. The NativeWidget will be closed along with
-      // the platform window.
-      // The above "default" reflects the behavior of various platforms in which
-      // the NativeWidget is effectively "owned" by the platform itself. It is
-      // possible that the NativeWidget is destroyed at the behest of the plat-
-      // form, leaving the associated Widget reference dangling.
-      // Using this ownership mode allows for the Widget being resilient to the
-      // NativeWidget being destroyed out from under the Widget while being
-      // able to manage the Widget independently.
-      CLIENT_OWNS_WIDGET
     };
 
     enum class ShadowType {
@@ -281,11 +309,6 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
       kDrop,     // Draw a drop shadow that emphasizes Z-order
                  // relationship to other windows.
     };
-
-    // TODO(crbug.com/339619005): Remove this constructor once call sites
-    //                            have been migrated to always specifying
-    //                            the ownership mode as well as the type.
-    explicit InitParams(Type type);
 
     // The preferred constructor. Must specify the ownership mode. The ownership
     // mode will eventually go away and will implicitly be CLIENT_OWNS_WIDGET.
@@ -304,11 +327,6 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
     // Returns the z-order level, based on the overriding |z_order| but also
     // taking into account special levels due to |type|.
     ui::ZOrderLevel EffectiveZOrderLevel() const;
-
-    // Returns whether the widget should be initialized as headless by checking
-    // if |headless_mode| or the associated top level widget's |is_headless_|
-    // are set.
-    bool ShouldInitAsHeadless() const;
 
     // Sets the parent view using a parent Widget. This will set the `parent`
     // field correctly.
@@ -340,7 +358,8 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
     // If kOpaque, we can perform optimizations based on the widget being fully
     // opaque. Default is based on ViewsDelegate::GetOpacityForInitParams().
     // Defaults to kOpaque for non-window widgets. Translucent windows may not
-    // always be supported.
+    // always be supported, e.g., resizable windows cannot be translucent
+    // on Windows.
     WindowOpacity opacity = WindowOpacity::kInferred;
 
     bool accept_events = true;
@@ -368,12 +387,21 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
     // be ignored on some platforms. No value indicates no preference.
     std::optional<int> shadow_elevation;
 
-    // The window corner radius. May be ignored on some platforms.
-    std::optional<int> corner_radius;
+    // Specifies the desired rounded corners for the window, in dips (device
+    // independent pixels). This is handled by the OS windowing system, and the
+    // support varies:
+    // - ChromeOS Ash & macOS: Fully effective; the specified radius is used.
+    // - Windows 11: Partially effective; if a value is set positive, it enables
+    //   system-managed rounded corners via the DWMWCP_ROUND window style. The
+    //   actual radius is determined by the OS, not this specific value.
+    // - Windows 10 & other platforms: Has no effect.
+    // Alternatively, you can set WindowOpacity to kTranslucent and use
+    // views::RoundedRectBackground. This has limitations (see `opacity`).
+    std::optional<gfx::RoundedCornersF> rounded_corners;
 
     // Specifies that the system default caption and icon should not be
     // rendered, and that the client area should be equivalent to the window
-    // area. Only used on some platforms (Windows and Linux).
+    // area. Only used on some platforms (Windows, Linux and ChromeOS).
     bool remove_standard_frame = false;
 
     // Whether the widget should be maximized or minimized.
@@ -411,9 +439,10 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
     gfx::NativeView parent = gfx::NativeView();
 
     // Specifies the initial bounds of the Widget. Default is empty, which means
-    // the NativeWidget may specify a default size. If the parent is specified,
-    // |bounds| is in the parent's coordinate system. If the parent is not
-    // specified, it's in screen's global coordinate system.
+    // the NativeWidget may specify a default size. If the parent is specified
+    // and the widget type is not WINDOW_TYPE_POPUP, `bounds` is in the parent's
+    // coordinate system. Otherwise, it's in screen coordinates.
+    // TODO(crbug.com/40287810): can we use screen coordinates universally?
     gfx::Rect bounds;
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -451,10 +480,6 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
     // the default desktop for new windows.
     gfx::NativeWindow context = gfx::NativeWindow();
 
-    // If true, forces the window to be shown in the taskbar, even for window
-    // types that do not appear in the taskbar by default (popup and bubble).
-    bool force_show_in_taskbar = false;
-
 #if BUILDFLAG(IS_WIN)
     // If true, force the window not to be shown in the taskbar, even for
     // window types that do appear in the taskbar by default.
@@ -462,8 +487,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
 
     // If true, adds the WS_SYSMENU style to TYPE_WINDOW_FRAMELESS windows.
     bool force_system_menu_for_frameless = false;
-#endif  //  BUILDFLAG(IS_WIN)
+#endif  // BUILDFLAG(IS_WIN)
 
+#if BUILDFLAG(IS_LINUX)
     // Only used by X11, for root level windows. Specifies the res_name and
     // res_class fields, respectively, of the WM_CLASS window property. Controls
     // window grouping and desktop file matching in Linux window managers.
@@ -473,15 +499,10 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
 
     // Only used by Wayland, for root level windows.
     std::string wayland_app_id;
+#endif  // BUILDFLAG(IS_LINUX)
 
     // If true then the widget uses software compositing.
     bool force_software_compositing = false;
-
-    // If set, mouse events will be sent to the widget even if inactive.
-    bool wants_mouse_events_when_inactive = false;
-
-    // If set, the widget was created in headless mode.
-    bool headless_mode = false;
 
     // If set, the window size will follow the content preferred size.
     bool autosize = false;
@@ -508,20 +529,24 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
     // window should request the wayland compositor to send key events,
     // even if it matches with the compositor's keyboard shortcuts.
     bool inhibit_keyboard_shortcuts = false;
-#endif
 
-    // Directly sets the NativeTheme used by the Widget. Providing the
-    // NativeTheme here vs setting afterwards potentially avoids lots of
-    // notifications of theme changes.
-    // A value of null results in the default theme being used.
-    raw_ptr<ui::NativeTheme> native_theme = nullptr;
+    // Used by Ozone platforms that implement support for display server backed
+    // session management. E.g: Wayland with xdg-session-management protocol.
+    std::optional<ui::PlatformSessionWindowData> session_data;
+#endif
 
 #if BUILDFLAG(IS_MAC)
     // If set to true, tags the widget as an invisible overlay widget that
     // allows the Views tree to be broken up into distinct NSViews for use by
     // immersive fullscreen. Not for general use.
     bool is_overlay = false;
+
+    // If set to true, enable system default show and hide animations.
+    bool animation_enabled = false;
 #endif
+
+    // Initial native widget background color, if supported.
+    std::optional<ui::ColorId> background_color;
   };
 
   // Represents a lock held on the widget's ShouldPaintAsActive() state. As
@@ -571,9 +596,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
       gfx::NativeWindow context,
       const gfx::Rect& bounds = gfx::Rect());
 
-  // Closes all Widgets that aren't identified as "secondary widgets". Called
-  // during application shutdown when the last non-secondary widget is closed.
-  static void CloseAllSecondaryWidgets();
+  // Closes all platform Widgets. Called during application shutdown to ensure
+  // no platform Widgets remain.
+  static void CloseAllWidgets();
 
   // Retrieves the Widget implementation associated with the given
   // NativeView or Window, or NULL if the supplied handle has no associated
@@ -595,6 +620,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // Returns all Widgets owned by |native_view| (including child widgets, but
   // not including itself).
   static Widgets GetAllOwnedWidgets(gfx::NativeView native_view);
+
+  // Iterates over all owned widgets, running `on_widget` for each. This is
+  // robust against widgets being destroyed during iteration.
+  static void ForEachOwnedWidget(gfx::NativeView native_view,
+                                 base::FunctionRef<void(Widget*)> on_widget);
 
   // https://crbug.com/391414831: This is only used by some views
   // implementation details for content::WebContents glue, and for ChromeOS.
@@ -707,12 +737,46 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
 
   // NOTE: This may not be the same view as WidgetDelegate::GetContentsView().
   // See RootView::GetContentsView().
-  View* GetContentsView();
+  View* GetContentsView() const;
+
+  // Sets the specified view as the client content view that corresponds to the
+  // view returned from WidgetDelegate::GetContentsView(). This will take into
+  // account of whether there is a non_client_view_ present or not. IOW, It will
+  // not overwrite the root_view_ contents view. This will *replace* the
+  // existing client content view if one exists, possibly destroying that view.
+  // Use RemoveClientContentsView if you wish to remove it and retain ownership
+  // before calling this function.
+  template <typename T>
+  T* SetClientContentsView(std::unique_ptr<T> view) {
+    DCHECK(!view->owned_by_client())
+        << "This should only be called if the client is passing over the "
+           "ownership of |view|.";
+    T* raw_pointer = view.get();
+    SetClientContentsViewInternal(std::move(view));
+    return raw_pointer;
+  }
 
   // This returns the client content view that corresponds to the view returned
   // from WidgetDelegate::GetContentsView(). Alternatively, if
   // Widget::SetContentView() was explicitly called, this will return that view.
-  View* GetClientContentsView();
+  template <typename T>
+  T* GetClientContentsView() const {
+    View* client_contents = GetClientContentsView();
+    T* typed_client_contents = AsViewClass<T>(client_contents);
+    CHECK(typed_client_contents)
+        << "Expected class of type: " << T::MetaData()->type_name()
+        << ", but found class of type: "
+        << client_contents->GetClassMetaData()->type_name();
+    return typed_client_contents;
+  }
+  View* GetClientContentsView() const;
+
+  template <typename T>
+  std::unique_ptr<T> RemoveClientContentsView() {
+    T* client_contents = GetClientContentsView<T>();
+    return client_contents->parent()->template RemoveChildViewT<T>(
+        client_contents);
+  }
 
   // Returns the bounds of the Widget in screen coordinates.
   gfx::Rect GetWindowBoundsInScreen() const;
@@ -730,7 +794,10 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   std::string GetWorkspace() const;
 
   // Sizes and/or places the widget to the specified bounds, size or position.
-  // `bounds` is in screen coordinates.
+  // `bounds` is in screen coordinates for top-level (is_top_level() == true)
+  // widgets and WINDOW_TYPE_POPUP widgets. Other widgets use its parent
+  // widget's client area coordinates.
+  // TODO(crbug.com/40287810): can we use screen coordinates universally?
   void SetBounds(const gfx::Rect& bounds);
   void SetSize(const gfx::Size& size);
 
@@ -807,9 +874,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   void CloseWithReason(ClosedReason closed_reason);
 
   // This method is used by clients to intercept calls to Close() from other
-  // code in //ui such as DialogDelegate. The only valid use case is to allow
-  // clients to implement a synchronous version of Close() by resetting the
-  // unique_ptr.
+  // code in //ui such as DialogDelegate. The callback is called when Close()
+  // is called, or when the user clicks the close button.
+  //
+  // Typically the client should reset the
+  // unique_ptr<Widget> in the callback.
   //
   //  widget_->MakeCloseSynchronous(
   //      base::BindOnce(&Client::CloseWidget, this));
@@ -825,6 +894,10 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   //  Client::ClientCloseWidget() {
   //    CloseWidget(CloseReason::kUnspecified);
   //  }
+  //
+  // It is OK to not reset the Widget in the callback. This blocks the window
+  // from closing. Used for example in web page unload handlers that shows a
+  // dialog to the user to confirm whether to discard changes.
   void MakeCloseSynchronous(
       base::OnceCallback<void(ClosedReason)> override_close);
 
@@ -839,10 +912,13 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // MakeCloseSynchronous() for more details.
   void SetBlockCloseForTesting(bool block_close) { block_close_ = block_close; }
 
-  // TODO(beng): Move off public API.
   // Closes the widget immediately. Compare to |Close|. This will destroy the
   // window handle associated with this Widget, so should not be called from
   // any code that expects it to be valid beyond this call.
+  // This should generally be avoided for Widgets (typically top-level) that
+  // want to animate when closed, or fullscreen Widgets where the platform may
+  // want to manipulate the NativeWidget's layer post-close (see
+  // crbug.com/40619853).
   void CloseNow();
 
   // Whether the widget has been asked to close itself. In particular this is
@@ -851,6 +927,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
 
   // Returns the reason the widget was closed, if it was specified.
   ClosedReason closed_reason() const { return closed_reason_; }
+
+  // True if the Widget is being destroyed and running its destructor.
+  bool is_destroying() const { return is_destroying_; }
 
   // Shows the widget. The widget is activated if during initialization the
   // can_activate flag in the InitParams structure is set to true.
@@ -923,6 +1002,12 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // support workspaces).
   bool IsVisibleOnAllWorkspaces() const;
 
+#if BUILDFLAG(IS_MAC)
+  // Moves the widget into an active fullscreen space. Used to ensure that
+  // picture-in-picture windows can display on top of fullscreen.
+  void MoveToActiveFullscreenSpace();
+#endif  // BUILDFLAG(IS_MAC)
+
   // Maximizes/minimizes/restores the window.
   void Maximize();
   void Minimize();
@@ -982,8 +1067,23 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   }
   bool is_secondary_widget() const { return is_secondary_widget_; }
 
-  // Returns whether the Widget is visible to the user.
-  virtual bool IsVisible() const;
+  // Returns whether the Widget is mapped by the window server. It doesn't
+  // necessarily mean the window's pixels are currently visible on a physical
+  // display to the user.
+  // Example: a mapped Widget on a hidden virtual desktop returns true for
+  // IsVisible(), but is not physically visible to the user.
+  //
+  // On some platforms (e.g., macOS), this is asynchronously updated, i.e.
+  // calling Show() or Hide() will not synchronously update this.
+  bool IsVisible() const;
+
+  // Returns true if the Widget is physically visible to the user on any screen.
+  // This is implemented only on macOS and Windows. On other platforms this is
+  // equivalent to IsVisible().
+  //
+  // On some platforms (e.g., macOS), this is asynchronously updated, i.e.
+  // calling Show() or Hide() will not synchronously update this.
+  bool IsVisibleOnScreen() const;
 
   // Returns the ThemeProvider that provides theme resources for this Widget.
   virtual const ui::ThemeProvider* GetThemeProvider() const;
@@ -1087,11 +1187,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   void set_frame_type(FrameType frame_type) { frame_type_ = frame_type; }
   FrameType frame_type() const { return frame_type_; }
 
-  // Creates an appropriate NonClientFrameView for this widget. The
+  // Creates an appropriate FrameView for this widget. The
   // WidgetDelegate is given the first opportunity to create one, followed by
   // the NativeWidget implementation. If both return NULL, a default one is
   // created.
-  virtual std::unique_ptr<NonClientFrameView> CreateNonClientFrameView();
+  virtual std::unique_ptr<FrameView> CreateFrameView();
 
   // Whether we should be using a native frame.
   bool ShouldUseNativeFrame() const;
@@ -1197,9 +1297,6 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // with it. TYPE_CONTROL and TYPE_TOOLTIP is not considered top level.
   bool is_top_level() const { return is_top_level_; }
 
-  // True if widget was created in headless mode.
-  bool is_headless() const { return is_headless_; }
-
   // True if the window size will follow the content preferred size.
   bool is_autosized() const { return is_autosized_; }
 
@@ -1224,11 +1321,19 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // Called when the delegate's CanResize or CanMaximize changes.
   void OnSizeConstraintsChanged();
 
+  // Called when a window-modal child's visibility changed.
+  void OnWindowModalVisibilityChanged(bool visible);
+
   // Notification that our owner is closing.
   // NOTE: this is not invoked for aura as it's currently not needed there.
   // Under aura menus close by way of activation getting reset when the owner
   // closes.
   virtual void OnOwnerClosing();
+
+  // Returns true if the NativeWidget is a desktop widget. A desktop widget owns
+  // a platform window (NSWindow, HWND, etc.) and is not clipped to a parent
+  // window.
+  bool GetIsDesktopWidget() const;
 
   // Returns the internal name for this Widget and NativeWidget.
   std::string GetName() const;
@@ -1269,6 +1374,7 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   void OnNativeFocus() override;
   void OnNativeBlur() override;
   void OnNativeWidgetVisibilityChanged(bool visible) override;
+  void OnNativeWidgetVisibilityOnScreenChanged(bool visible) override;
   void OnNativeWidgetCreated() override;
   void OnNativeWidgetDestroying() override;
   void OnNativeWidgetDestroyed() override;
@@ -1277,6 +1383,8 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   gfx::Size GetMaximumSize() const override;
   void OnNativeWidgetMove() override;
   void OnNativeWidgetSizeChanged(const gfx::Size& new_size) override;
+  void OnNativeWidgetUserResizeStarted() override;
+  void OnNativeWidgetUserResizeEnded() override;
   void OnNativeWidgetWorkspaceChanged() override;
   void OnNativeWidgetWindowShowStateChanged() override;
   void OnNativeWidgetBeginUserBoundsChange() override;
@@ -1327,17 +1435,22 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   void SetColorModeOverride(
       std::optional<ui::ColorProviderKey::ColorMode> color_mode);
 
+  // Sets an override for `user_color` when `GetColorProvider()` is requested.
+  // e.g. if set to kDark, colors will always be for the dark theme.
+  void SetUserColorOverride(std::optional<SkColor> user_color);
+  std::optional<SkColor> user_color_override() const {
+    return user_color_override_;
+  }
+
+  // Sets the background color for the widget. This color is used before the
+  // view paints anything.
+  void SetBackgroundColor(std::optional<ui::ColorId> background_color);
+
   // ui::ColorProviderSource:
   const ui::ColorProvider* GetColorProvider() const override;
   ui::RendererColorMap GetRendererColorMap(
       ui::ColorProviderKey::ColorMode color_mode,
       ui::ColorProviderKey::ForcedColors forced_colors) const override;
-
-  // Set the native theme from which this widget gets color from for testing.
-  void SetNativeThemeForTest(ui::NativeTheme* native_theme) {
-    SetNativeTheme(native_theme);
-    native_theme_set_for_testing_ = true;
-  }
 
   ui::ColorProviderKey GetColorProviderKeyForTesting() const;
 
@@ -1360,6 +1473,13 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
 
   void UpdateAccessibleNameForRootView();
   void UpdateAccessibleURLForRootView(const GURL& url);
+
+  WidgetAXManager* ax_manager() { return ax_manager_.get(); }
+
+  // Invokes SaveWindowPlacement() if the native widget has been initialized.
+  // This is called at times when the native widget may not have been
+  // initialized.
+  void SaveWindowPlacementIfNeeded();
 
  protected:
   // Creates the RootView to be used within this Widget. Subclasses may override
@@ -1398,6 +1518,8 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // ui::ColorProviderSource:
   ui::ColorProviderKey GetColorProviderKey() const override;
 
+  void set_widget_closed() { widget_closed_ = true; }
+
  private:
   // Type of ways to ignore activation changes.
   enum class DisableActivationChangeHandlingType {
@@ -1426,14 +1548,12 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
     return g_disable_activation_change_handling_;
   }
 
+  // Helper for Init() to handle accessibility-specific work.
+  void InitAccessibility();
+
   // Persists the window's restored position and "show" state using the
   // window delegate.
   void SaveWindowPlacement();
-
-  // Invokes SaveWindowPlacement() if the native widget has been initialized.
-  // This is called at times when the native widget may not have been
-  // initialized.
-  void SaveWindowPlacementIfNeeded();
 
   // Sizes and positions the window just after it is created.
   void SetInitialBounds(const gfx::Rect& bounds);
@@ -1455,13 +1575,16 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // higher z-order).
   const View::Views& GetViewsWithLayersInZOrder();
 
-  // If a descendent of |root_view_| is focused, then clear the focus.
-  void ClearFocusFromWidget();
+  // Called when the focus manager will be destroyed, or detached.  If a
+  // descendent of |root_view_| is focused, then clear the focus.  If this is a
+  // child widget, it will notify `WillClearFocusManager` as they will lose the
+  // access to focus manager during destruction.
+  void ClearFocusManagerFromWidget();
 
   // Notifies the parent that a window-modal child's visibility changed.
   // This function is a no-op if the parent does not exist or if this widget is
   // not a window modal.
-  void MaybeNotifyWindowModalVisibilityChanged(bool visible);
+  void MaybeNotifyParentAboutWindowModalVisibilityChanged(bool visible);
 
   // This holds logic that needs to called synchronously after showing, before
   // the native widget asynchronously invokes OnNativeWidgetVisibilityChanged().
@@ -1476,6 +1599,13 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // Resize the widget to delegate's desired bounds.
   void ResizeToDelegateDesiredBounds();
 
+  // Sets the actual client contents view, taking into account whether there is
+  // a non_client_view_ present or not. This will *replace* the current client
+  // contents view, possibly removing and destroying that view.
+  void SetClientContentsViewInternal(std::unique_ptr<View> view);
+
+  ui::ColorId GetBackgroundColorId() const;
+
   static DisableActivationChangeHandlingType
       g_disable_activation_change_handling_;
 
@@ -1487,7 +1617,12 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // through the |native_widget_| weak ptr.
   std::unique_ptr<internal::NativeWidgetPrivate> owned_native_widget_;
 
-  base::ObserverList<WidgetObserver> observers_;
+  // A WidgetObserver handles an event that invokes other events, therefore is
+  // inherently reentrant.
+  base::ObserverList<WidgetObserver,
+                     /*check_empty=*/false,
+                     base::ObserverListReentrancyPolicy::kAllowReentrancy>
+      observers_;
 
   base::ObserverList<WidgetRemovalsObserver>::Unchecked removals_observers_;
 
@@ -1542,6 +1677,10 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // when constructing a ColorProvider.
   std::optional<ui::ColorProviderKey::ColorMode> color_mode_override_;
 
+  // If set, overrides the user color used in the construction of the
+  // ColorProvider.
+  std::optional<SkColor> user_color_override_;
+
   // The current frame type in use by this window. Defaults to
   // FrameType::kDefault.
   FrameType frame_type_ = FrameType::kDefault;
@@ -1564,6 +1703,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
 
   // Set to true if the widget is in the process of closing.
   bool widget_closed_ = false;
+
+  // Set to true if the widget is in the process of being destroyed.
+  bool is_destroying_ = false;
 
   // Set to true after OnWidgetDestroyed called.
   bool native_widget_destroyed_ = false;
@@ -1597,9 +1739,6 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // TODO(beng): Remove NativeWidgetGtk's dependence on these:
   // If true, the mouse is currently down.
   bool is_mouse_button_pressed_ = false;
-
-  // If set, the widget was created in headless mode.
-  bool is_headless_ = false;
 
   // If set, the window size will follow the content preferred size.
   bool is_autosized_ = false;
@@ -1638,11 +1777,6 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // If nullptr, defaults to use the regular native theme.
   raw_ptr<ui::NativeTheme> native_theme_ = nullptr;
 
-  // A flag that prevents the widget from updating its instance of
-  // `native_theme_`. This is necessary during testing as theme updates may
-  // trigger a reset of the explicitly set test theme.
-  bool native_theme_set_for_testing_ = false;
-
   // By default, widgets are assumed to correspond to windows. If a parent
   // widget is fullscreen, then the child widget is a popup which is not
   // fullscreen. However, on macOS some child widgets logically correspond to
@@ -1652,8 +1786,13 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // Replaces the implementation of Close() and CloseWithReason().
   base::OnceCallback<void(ClosedReason)> override_close_;
 
+  // Color used to fill the native widget if supported, overriding theme colors.
+  std::optional<ui::ColorId> background_color_;
+
   base::ScopedObservation<ui::NativeTheme, ui::NativeThemeObserver>
       native_theme_observation_{this};
+
+  std::unique_ptr<WidgetAXManager> ax_manager_;
 
   base::ScopedObservation<ui::AXPlatform, ui::AXModeObserver>
       ax_mode_observation_{this};

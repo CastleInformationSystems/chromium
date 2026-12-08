@@ -17,7 +17,6 @@
 #include "ash/system/tray/tri_view.h"
 #include "ash/system/tray/unfocusable_label.h"
 #include "ash/system/tray/view_click_listener.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/accessibility/ax_node_data.h"
@@ -164,7 +163,7 @@ void HoverHighlightView::AddViewAndLabel(std::unique_ptr<views::View> view,
   SetLayoutManager(std::make_unique<views::FillLayout>());
   tri_view_ = TrayPopupUtils::CreateDefaultRowView(
       /*use_wide_layout=*/true);
-  AddChildView(tri_view_.get());
+  AddChildViewRaw(tri_view_.get());
 
   left_view_ = view.get();
   tri_view_->AddView(TriView::Container::START, view.release());
@@ -195,7 +194,7 @@ void HoverHighlightView::AddLabelRow(const std::u16string& text) {
   SetLayoutManager(std::make_unique<views::FillLayout>());
   tri_view_ = TrayPopupUtils::CreateDefaultRowView(
       /*use_wide_layout=*/true);
-  AddChildView(tri_view_.get());
+  AddChildViewRaw(tri_view_.get());
 
   text_label_ = TrayPopupUtils::CreateUnfocusableLabel();
   text_label_->SetText(text);
@@ -322,7 +321,7 @@ void HoverHighlightView::OnEnabledChanged() {
 
 void HoverHighlightView::SetAndUpdateAccessibleDefaultAction() {
   SetDefaultActionVerb((right_view_ && right_view_->GetVisible() &&
-                        base::Contains(right_view_->GetClassName(), "Button"))
+                        right_view_->GetClassName().contains("Button"))
                            ? ax::mojom::DefaultActionVerb::kClick
                            : ax::mojom::DefaultActionVerb::kPress);
   UpdateAccessibleDefaultActionVerb();

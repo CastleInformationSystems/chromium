@@ -12,6 +12,8 @@ extern const char kDriveSearchFolderResultSuccessful[];
 extern const char kDriveSearchFolderResultErrorCode[];
 extern const char kDriveCreateFolderResultSuccessful[];
 extern const char kDriveCreateFolderResultErrorCode[];
+extern const char kDriveFetchClientFolderResultSuccessful[];
+extern const char kDriveFetchClientFolderResultErrorCode[];
 extern const char kDriveFileUploadResultSuccessful[];
 extern const char kDriveFileUploadResultErrorCode[];
 extern const char kDriveStorageQuotaResultSuccessful[];
@@ -45,6 +47,17 @@ enum class SaveToDriveOutcome {
   kSuccessSelectedDrive = 6,
   kSuccessSelectedDriveManageStorage = 7,
   kMaxValue = kSuccessSelectedDriveManageStorage,
+};
+// LINT.ThenChange(/tools/metrics/histograms/metadata/ios/enums.xml)
+
+// Enum for the IOS.SaveToDrive.UploadTask.GetResponseLinkFailure histogram.
+// Keep in sync with "IOSSaveToDriveGetResponseLinkFailure"
+// in tools/metrics/histograms/metadata/ios/enums.xml.
+// LINT.IfChange
+enum class GetResponseLinkFailure {
+  kMissingResult = 0,
+  kMissingFileLink = 1,
+  kMaxValue = kMissingFileLink
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/ios/enums.xml)
 

@@ -8,15 +8,17 @@
 #import "base/check_op.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_view_visibility_delegate.h"
+#import "ios/chrome/browser/content_suggestions/ui/content_suggestions_collection_utils.h"
 #import "ios/chrome/browser/contextual_panel/entrypoint/ui/contextual_panel_entrypoint_visibility_delegate.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/badges_container_view.h"
-#import "ios/chrome/browser/omnibox/ui_bundled/omnibox_constants.h"
+#import "ios/chrome/browser/omnibox/public/omnibox_constants.h"
+#import "ios/chrome/browser/shared/public/commands/page_action_menu_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/elements/extended_touch_target_button.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/shared/ui/util/dynamic_type_util.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
-#import "ios/chrome/browser/ui/content_suggestions/content_suggestions_collection_utils.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
 #import "ios/chrome/common/ui/util/pointer_interaction_util.h"
@@ -196,12 +198,6 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
   _trailingButton.pointerStyleProvider =
       CreateLiftEffectCirclePointerStyleProvider();
 
-  __weak __typeof(self) weakSelf = self;
-  CustomHighlightableButtonHighlightHandler handler = ^(BOOL highlighted) {
-    [weakSelf updateTrailingButtonWithHighlightedStatus:highlighted];
-  };
-  [_trailingButton setCustomHighlightHandler:handler];
-
   // Setup label.
   _locationLabel.lineBreakMode = NSLineBreakByTruncatingHead;
   _locationLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -240,7 +236,6 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
   // container view.
   _badgesContainerView = [[LocationBarBadgesContainerView alloc] init];
   _badgesContainerView.translatesAutoresizingMaskIntoConstraints = NO;
-
   [_locationButton addSubview:_badgesContainerView];
 }
 
@@ -312,27 +307,23 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
           constraintGreaterThanOrEqualToAnchor:self.leadingAnchor
                                       constant:kLocationBarLeadingPadding];
 
-  if (IsContextualPanelEnabled()) {
-    // Setup the layout guide centered between the contents of the location
-    // bar.
-    _centeredBetweenLocationBarContentsLayoutGuide =
-        [[UILayoutGuide alloc] init];
-    [_locationButton
-        addLayoutGuide:_centeredBetweenLocationBarContentsLayoutGuide];
-    [NSLayoutConstraint activateConstraints:@[
-      [_centeredBetweenLocationBarContentsLayoutGuide.leadingAnchor
-          constraintEqualToAnchor:_badgesContainerView.trailingAnchor],
-      [_centeredBetweenLocationBarContentsLayoutGuide.trailingAnchor
-          constraintEqualToAnchor:_trailingButton.leadingAnchor],
-    ]];
+  // Setup the layout guide centered between the contents of the location
+  // bar.
+  _centeredBetweenLocationBarContentsLayoutGuide = [[UILayoutGuide alloc] init];
+  [_locationButton
+      addLayoutGuide:_centeredBetweenLocationBarContentsLayoutGuide];
+  [NSLayoutConstraint activateConstraints:@[
+    [_centeredBetweenLocationBarContentsLayoutGuide.leadingAnchor
+        constraintEqualToAnchor:_badgesContainerView.trailingAnchor],
+    [_centeredBetweenLocationBarContentsLayoutGuide.trailingAnchor
+        constraintEqualToAnchor:_trailingButton.leadingAnchor],
+  ]];
 
-    _xRelativeToContentCenteredConstraint = [_locationContainerView
-                                                 .centerXAnchor
-        constraintEqualToAnchor:_centeredBetweenLocationBarContentsLayoutGuide
-                                    .centerXAnchor];
-    _xRelativeToContentCenteredConstraint.priority =
-        UILayoutPriorityDefaultHigh - 1;
-  }
+  _xRelativeToContentCenteredConstraint = [_locationContainerView.centerXAnchor
+      constraintEqualToAnchor:_centeredBetweenLocationBarContentsLayoutGuide
+                                  .centerXAnchor];
+  _xRelativeToContentCenteredConstraint.priority =
+      UILayoutPriorityDefaultHigh - 1;
 
   _trailingButtonTrailingAnchorConstraint = [self.trailingButton.trailingAnchor
       constraintEqualToAnchor:self.trailingAnchor
@@ -365,17 +356,14 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
 }
 
 - (void)setUpTraitChangeHandler {
-  if (@available(iOS 17, *)) {
-    __weak __typeof(self) weakSelf = self;
-    NSArray<UITrait>* traits = TraitCollectionSetForTraits(
-        @[ UITraitPreferredContentSizeCategory.class ]);
-    UITraitChangeHandler traitChangeHandler =
-        ^(id<UITraitEnvironment> traitEnvironment,
-          UITraitCollection* previousCollection) {
-          [weakSelf updateFontOnTraitChange:previousCollection];
-        };
-    [self registerForTraitChanges:traits withHandler:traitChangeHandler];
-  }
+  __weak __typeof(self) weakSelf = self;
+  UITraitChangeHandler traitChangeHandler =
+      ^(id<UITraitEnvironment> traitEnvironment,
+        UITraitCollection* previousCollection) {
+        [weakSelf updateFontOnTraitChange:previousCollection];
+      };
+  [self registerForTraitChanges:@[ UITraitPreferredContentSizeCategory.class ]
+                    withHandler:traitChangeHandler];
 }
 
 - (void)setUpAccessibility {
@@ -385,16 +373,13 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
   _locationButton.accessibilityLabel =
       l10n_util::GetNSString(IDS_ACCNAME_LOCATION);
 
-  _accessibleElements = [[NSMutableArray alloc] init];
-  [_accessibleElements addObject:_locationButton];
-  [_accessibleElements addObject:_trailingButton];
-
   // These two elements must remain accessible for egtests, but will not be
   // included in accessibility navigation as they are not added to the
   // accessibleElements array.
   _locationIconImageView.isAccessibilityElement = YES;
   _locationLabel.isAccessibilityElement = YES;
 
+  _accessibleElements = [[NSMutableArray alloc] init];
   [self updateAccessibility];
 }
 
@@ -444,11 +429,23 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
 }
 
 - (void)setLocationLabelText:(NSString*)string {
-  if ([self.locationLabel.text isEqualToString:string]) {
-    return;
-  }
+  [self setLocationLabelText:string clipTail:NO];
+}
+
+- (void)setLocationLabelText:(NSString*)string clipTail:(BOOL)clipTail {
+  // Use attributed text to force LTR direction for URLs, preventing RTL
+  // characters from messing up the visual order (e.g. IDN with RTL scripts).
+  NSMutableParagraphStyle* style = [[NSMutableParagraphStyle alloc] init];
+  // https://chromium.googlesource.com/chromium/src/+/HEAD/docs/security/url_display_guidelines/url_display_guidelines.md#rtl
+  [style setBaseWritingDirection:NSWritingDirectionLeftToRight];
+  [style setLineBreakMode:clipTail ? NSLineBreakByTruncatingTail
+                                   : NSLineBreakByTruncatingHead];
+
+  NSDictionary* attributes = @{NSParagraphStyleAttributeName : style};
+
+  self.locationLabel.attributedText =
+      [[NSAttributedString alloc] initWithString:string attributes:attributes];
   self.locationLabel.textColor = self.colorScheme.fontColor;
-  self.locationLabel.text = string;
   [self updateAccessibility];
 }
 
@@ -462,6 +459,14 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
     return;
   }
   _securityLevelAccessibilityString = [string copy];
+  [self updateAccessibility];
+}
+
+- (void)setIncognitoBadgeView:(UIView*)incognitoBadgeView {
+  BOOL hadBadgeView = _badgesContainerView.incognitoBadgeView != nil;
+  if (!hadBadgeView && incognitoBadgeView) {
+    _badgesContainerView.incognitoBadgeView = incognitoBadgeView;
+  }
   [self updateAccessibility];
 }
 
@@ -484,11 +489,28 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
   [self updateAccessibility];
 }
 
-- (void)setPlaceholderView:(UIView*)placeholderView {
+- (void)setReaderModeChipView:(UIView*)readerModeChipView {
+  if (!_badgesContainerView.readerModeChipView && readerModeChipView) {
+    _badgesContainerView.readerModeChipView = readerModeChipView;
+  }
+  [self updateAccessibility];
+}
+
+- (void)setPlaceholderView:(UIView*)placeholderView
+                      type:(LocationBarPlaceholderType)placeholderType {
   if (_badgesContainerView.placeholderView != placeholderView) {
+    _badgesContainerView.placeholderType = placeholderType;
     _badgesContainerView.placeholderView = placeholderView;
   }
   [self updateAccessibility];
+}
+
+- (void)setPageActionMenuHandler:
+    (id<PageActionMenuCommands>)pageActionMenuHandler {
+  if (IsProactiveSuggestionsFrameworkEnabled()) {
+    _pageActionMenuHandler = pageActionMenuHandler;
+    _badgesContainerView.pageActionMenuHandler = pageActionMenuHandler;
+  }
 }
 
 - (void)setFullScreenCollapsedMode:(BOOL)isFullScreenCollapsed {
@@ -567,7 +589,16 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
   return self.badgesContainerView;
 }
 
+- (id<ReaderModeChipVisibilityDelegate>)readerModeChipVisibilityDelegate {
+  return self.badgesContainerView;
+}
+
 - (id<BadgeViewVisibilityDelegate>)badgeViewVisibilityDelegate {
+  return self.badgesContainerView;
+}
+
+- (id<IncognitoBadgeViewVisibilityDelegate>)
+    incognitoBadgeViewVisibilityDelegate {
   return self.badgesContainerView;
 }
 
@@ -577,19 +608,6 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
 - (BOOL)canBecomeFirstResponder {
   return true;
 }
-
-#pragma mark - UIView
-
-#if !defined(__IPHONE_17_0) || __IPHONE_OS_VERSION_MIN_REQUIRED < __IPHONE_17_0
-- (void)traitCollectionDidChange:(UITraitCollection*)previousTraitCollection {
-  [super traitCollectionDidChange:previousTraitCollection];
-  if (@available(iOS 17, *)) {
-    return;
-  }
-
-  [self updateFontOnTraitChange:previousTraitCollection];
-}
-#endif
 
 #pragma mark - UIAccessibilityContainer
 
@@ -641,13 +659,6 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
       self.traitCollection.preferredContentSizeCategory);
 }
 
-- (void)updateTrailingButtonWithHighlightedStatus:(BOOL)highlighted {
-  self.trailingButton.tintColor =
-      highlighted ? [UIColor colorNamed:kSolidButtonTextColor]
-                  : [UIColor colorNamed:kToolbarButtonColor];
-  _trailingButtonSpotlightView.hidden = !highlighted;
-}
-
 // Updates the `locationLabel`'s font when the device's preferred content size
 // category changes.
 - (void)updateFontOnTraitChange:(UITraitCollection*)previousTraitCollection {
@@ -659,6 +670,12 @@ const CGFloat kSmallerLocationLabelFontMultiplier = 0.75;
   self.trailingButtonTrailingAnchorConstraint.constant =
       self.trailingButtonTrailingSpacing;
   [self layoutIfNeeded];
+}
+
+// Propagates the incognito state to the badges container view.
+- (void)setIncognito:(BOOL)incognito {
+  _incognito = incognito;
+  self.badgesContainerView.incognito = incognito;
 }
 
 @end

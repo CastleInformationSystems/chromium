@@ -9,13 +9,14 @@
 #include <memory>
 #include <utility>
 
-#include "base/containers/contains.h"
+#include "base/debug/crash_logging.h"
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/not_fatal_until.h"
+#include "base/notimplemented.h"
 #include "base/numerics/checked_math.h"
 #include "build/build_config.h"
 #include "components/viz/common/gpu/vulkan_context_provider.h"
+#include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/command_buffer/common/mailbox.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/memory_tracking.h"
@@ -31,7 +32,6 @@
 #include "gpu/config/gpu_finch_features.h"
 #include "third_party/skia/include/gpu/ganesh/GrBackendSemaphore.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
-#include "ui/gfx/buffer_format_util.h"
 #include "ui/gfx/buffer_types.h"
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/geometry/rect.h"
@@ -39,7 +39,6 @@
 #include "ui/gfx/gpu_fence.h"
 #include "ui/gfx/gpu_fence_handle.h"
 #include "ui/gfx/native_pixmap.h"
-#include "ui/gfx/native_widget_types.h"
 #include "ui/gl/buildflags.h"
 #include "ui/gl/scoped_make_current_unsafe.h"
 
@@ -62,8 +61,8 @@ namespace gpu {
 namespace {
 
 size_t GetPixmapSizeInBytes(const gfx::NativePixmap& pixmap) {
-  return gfx::BufferSizeForBufferFormat(pixmap.GetBufferSize(),
-                                        pixmap.GetBufferFormat());
+  return pixmap.GetSharedImageFormat().EstimatedSizeInBytes(
+      pixmap.GetBufferSize());
 }
 
 bool IsExoTexture(std::string_view label) {
@@ -127,25 +126,22 @@ bool OzoneImageBacking::IsImportedFromExo() {
 }
 
 gfx::GpuMemoryBufferHandle OzoneImageBacking::GetGpuMemoryBufferHandle() {
-  gfx::GpuMemoryBufferHandle handle;
-  handle.type = gfx::GpuMemoryBufferType::NATIVE_PIXMAP;
-  handle.native_pixmap_handle = pixmap_->ExportHandle();
-  return handle;
+  return gfx::GpuMemoryBufferHandle(pixmap_->ExportHandle());
 }
 
 gfx::GpuMemoryBufferHandle
 OzoneImageBacking::GetSinglePlaneGpuMemoryBufferHandle(uint32_t index) {
-  gfx::GpuMemoryBufferHandle gmb_handle = GetGpuMemoryBufferHandle();
+  gfx::NativePixmapHandle native_pixmap_handle = pixmap_->ExportHandle();
 #if BUILDFLAG(IS_FUCHSIA)
   NOTREACHED() << "Cannot get single plane from GPU memory buffer";
 #else
-  DCHECK(gmb_handle.native_pixmap_handle.modifier == 0);
-  auto& planes = gmb_handle.native_pixmap_handle.planes;
+  DCHECK(native_pixmap_handle.modifier == 0);
+  auto& planes = native_pixmap_handle.planes;
+  CHECK(!planes.empty());
   DCHECK(index < planes.size());
-  gfx::NativePixmapPlane plane = std::move(planes[index]);
-  planes.clear();
-  planes.push_back(std::move(plane));
-  return gmb_handle;
+  planes[0] = std::move(planes[index]);
+  planes.resize(1);
+  return gfx::GpuMemoryBufferHandle(std::move(native_pixmap_handle));
 #endif  // BUILDFLAG(IS_FUCHSIA)
 }
 
@@ -352,6 +348,10 @@ OzoneImageBacking::ProduceSkiaGanesh(
       }
       vulkan_images.push_back(std::move(vulkan_image));
     } else {
+      // Set debug_label crash key for the OzoneImageBacking with multiplanar
+      // formats where we fail to get proper GpuMemoryBufferHandle.
+      SCOPED_CRASH_KEY_STRING32("ozone image backing", "debug label",
+                                debug_label());
       // For multi-planar SharedImages, we create a VkImage per plane. We
       // also need to pass the correct plane when creating the VulkanImage.
       for (int i = 0; i < format().NumberOfPlanes(); i++) {
@@ -431,12 +431,15 @@ OzoneImageBacking::OzoneImageBacking(
   bool used_by_webgpu = usage.HasAny(SHARED_IMAGE_USAGE_WEBGPU_READ |
                                      SHARED_IMAGE_USAGE_WEBGPU_WRITE);
   write_streams_count_ = 0;
-  if (used_by_gl)
+  if (used_by_gl) {
     write_streams_count_++;  // gl can write
-  if (used_by_vulkan)
+  }
+  if (used_by_vulkan) {
     write_streams_count_++;  // vulkan can write
-  if (used_by_webgpu)
+  }
+  if (used_by_webgpu) {
     write_streams_count_++;  // webgpu can write
+  }
 
   if (write_streams_count_ == 1) {
     // Initialize last_write_stream_ if its a single stream for cases where
@@ -472,7 +475,7 @@ std::unique_ptr<VulkanImageRepresentation> OzoneImageBacking::ProduceVulkan(
 
   viz::SharedImageFormat image_format = format();
   gfx::Size image_size = size();
-  gfx::GpuMemoryBufferHandle gmb_handle = GetGpuMemoryBufferHandle();
+  gfx::NativePixmapHandle native_pixmap_handle = pixmap_->ExportHandle();
   if (needs_detiling && image_format == viz::MultiPlaneFormat::kP010) {
     // This buffer is actually an MT2T buffer. MT2T is a 10-bit pixel format
     // that only occupies 1.25 bytes per element. We plumb it as P010 since
@@ -490,21 +493,22 @@ std::unique_ptr<VulkanImageRepresentation> OzoneImageBacking::ProduceVulkan(
         gfx::Size(image_size.width(), image_size.height() * kMT2TBppNumerator /
                                           kMT2TBppDenominator);
     base::CheckedNumeric<uint32_t> stride =
-        gmb_handle.native_pixmap_handle.planes[0].stride;
+        native_pixmap_handle.planes[0].stride;
     stride *= kMT2TBppDenominator;
     stride /= kMT2TBppNumerator;
     if (!stride.IsValid()) {
       return nullptr;
     }
-    gmb_handle.native_pixmap_handle.planes[0].stride = stride.ValueOrDie();
-    gmb_handle.native_pixmap_handle.planes[1].stride =
-        gmb_handle.native_pixmap_handle.planes[0].stride;
-    gmb_handle.native_pixmap_handle.planes[0].size = image_size.GetArea();
-    gmb_handle.native_pixmap_handle.planes[1].offset = image_size.GetArea();
-    gmb_handle.native_pixmap_handle.planes[1].size = image_size.GetArea() / 2;
+    native_pixmap_handle.planes[0].stride = stride.ValueOrDie();
+    native_pixmap_handle.planes[1].stride =
+        native_pixmap_handle.planes[0].stride;
+    native_pixmap_handle.planes[0].size = image_size.GetArea();
+    native_pixmap_handle.planes[1].offset = image_size.GetArea();
+    native_pixmap_handle.planes[1].size = image_size.GetArea() / 2;
   }
   auto vulkan_image = vulkan_impl.CreateImageFromGpuMemoryHandle(
-      vulkan_device_queue, std::move(gmb_handle), image_size,
+      vulkan_device_queue,
+      gfx::GpuMemoryBufferHandle(std::move(native_pixmap_handle)), image_size,
       image_format.PrefersExternalSampler()
           ? ToVkFormatExternalSampler(image_format)
           : ToVkFormatSinglePlanar(image_format),
@@ -606,8 +610,8 @@ bool OzoneImageBacking::UploadFromMemoryGraphite(
   auto recording = context_state_->gpu_main_graphite_recorder()->snap();
   skgpu::graphite::InsertRecordingInfo info;
   info.fRecording = recording.get();
-  context_state_->graphite_context()->insertRecording(info);
-  context_state_->graphite_context()->submit();
+  context_state_->graphite_shared_context()->insertRecording(info);
+  context_state_->graphite_shared_context()->submit();
 
   if (written && !IsCleared()) {
     SetCleared();
@@ -680,10 +684,11 @@ bool OzoneImageBacking::BeginAccess(bool readonly,
     DCHECK(write_fence_.is_null());  // `write_fence_` should be null.
     // For write access we expect new `write_fence_` so we can move the
     // old fence here.
-    if (!readonly)
+    if (!readonly) {
       fences->emplace_back(std::move(external_write_fence_));
-    else
+    } else {
       fences->emplace_back(external_write_fence_.Clone());
+    }
   }
 
   // If current stream is different than `last_write_stream_` then wait on that
@@ -693,10 +698,11 @@ bool OzoneImageBacking::BeginAccess(bool readonly,
                .is_null());  // `external_write_fence_` should be null.
     // For write access we expect new `write_fence_` so we can move the old
     // fence here.
-    if (!readonly)
+    if (!readonly) {
       fences->emplace_back(std::move(write_fence_));
-    else
+    } else {
       fences->emplace_back(write_fence_.Clone());
+    }
   }
 
   if (readonly) {
@@ -740,7 +746,7 @@ void OzoneImageBacking::EndAccess(bool readonly,
       read_fences_[access_stream] = std::move(fence);
     }
   } else {
-    DCHECK(!base::Contains(read_fences_, access_stream));
+    DCHECK(!read_fences_.contains(access_stream));
     write_fence_ = std::move(fence);
     last_write_stream_ = access_stream;
   }
@@ -757,8 +763,7 @@ void OzoneImageBacking::OnGLContextWillDestroy(gl::GLContext* context) {
 void OzoneImageBacking::OnGLContextLostOrDestroy(gl::GLContext* context,
                                                  bool mark_context_lost) {
   auto it = per_context_cached_textures_holders_.find(context);
-  CHECK(it != per_context_cached_textures_holders_.end(),
-        base::NotFatalUntil::M130);
+  CHECK(it != per_context_cached_textures_holders_.end());
 
   // Given the TextureHolder can be used by N contexts (the contexts are
   // compatible with the original one that was used to create the holder), the

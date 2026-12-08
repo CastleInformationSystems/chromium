@@ -11,6 +11,7 @@
 
 #include "base/feature_list.h"
 #include "base/logging.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/unguessable_token.h"
 #include "content/browser/devtools/devtools_instrumentation.h"
@@ -22,9 +23,12 @@
 #include "content/public/browser/legacy_tech_cookie_issue_details.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
+#include "net/cookies/cookie_constants.h"
 #include "net/cookies/cookie_inclusion_status.h"
+#include "net/cookies/cookie_setting_override.h"
 #include "services/metrics/public/cpp/metrics_utils.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
+#include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
 #include "url/gurl.h"
 
 namespace content {
@@ -278,6 +282,7 @@ bool ShouldReportDevToolsIssueForStatus(
 
 void SplitCookiesIntoAllowedAndBlocked(
     const network::mojom::CookieAccessDetailsPtr& cookie_details,
+    CookieAccessDetails::Source source,
     CookieAccessDetails* allowed,
     CookieAccessDetails* blocked) {
   // For some cases `site_for_cookies` representative url is empty when
@@ -301,7 +306,8 @@ void SplitCookiesIntoAllowedAndBlocked(
                                   /* blocked_by_policy=*/false,
                                   cookie_details->is_ad_tagged,
                                   cookie_details->cookie_setting_overrides,
-                                  cookie_details->site_for_cookies});
+                                  cookie_details->site_for_cookies,
+                                  source});
   int allowed_count = std::ranges::count_if(
       cookie_details->cookie_list,
       [](const network::mojom::CookieOrLineWithAccessResultPtr&
@@ -320,7 +326,8 @@ void SplitCookiesIntoAllowedAndBlocked(
                                   /* blocked_by_policy=*/true,
                                   cookie_details->is_ad_tagged,
                                   cookie_details->cookie_setting_overrides,
-                                  cookie_details->site_for_cookies});
+                                  cookie_details->site_for_cookies,
+                                  source});
   int blocked_count = std::ranges::count_if(
       cookie_details->cookie_list,
       [](const network::mojom::CookieOrLineWithAccessResultPtr&
@@ -369,6 +376,9 @@ void EmitCookieWarningsAndMetrics(
   bool cookie_has_not_been_refreshed_in_351_to_400_days = false;
 
   bool cookie_has_domain_non_ascii = false;
+
+  bool cookie_set_has_empty_name = false;
+  bool cookie_set_has_empty_name_and_ambiguous_value = false;
 
   int cookies_exempted_by_top_level_storage_access = 0;
 
@@ -496,6 +506,15 @@ void EmitCookieWarningsAndMetrics(
       cookie_has_not_been_refreshed_in_351_to_400_days |=
           days_since_refresh > 350 && days_since_refresh <= 400;
     }
+
+    if (cookie_details->type == CookieAccessDetails::Type::kChange &&
+        cookie->cookie_or_line->is_cookie() &&
+        cookie->cookie_or_line->get_cookie().Name().empty()) {
+      cookie_set_has_empty_name = true;
+      if (cookie->cookie_or_line->get_cookie().Value().contains('=')) {
+        cookie_set_has_empty_name_and_ambiguous_value = true;
+      }
+    }
   }
 
   if (samesite_treated_as_lax_cookies) {
@@ -550,6 +569,17 @@ void EmitCookieWarningsAndMetrics(
   if (cookie_has_domain_non_ascii) {
     GetContentClient()->browser()->LogWebFeatureForCurrentPage(
         rfh, blink::mojom::WebFeature::kCookieDomainNonASCII);
+  }
+
+  if (cookie_set_has_empty_name) {
+    GetContentClient()->browser()->LogWebFeatureForCurrentPage(
+        rfh, blink::mojom::WebFeature::kSetCookieWithEmptyName);
+  }
+
+  if (cookie_set_has_empty_name_and_ambiguous_value) {
+    GetContentClient()->browser()->LogWebFeatureForCurrentPage(
+        rfh,
+        blink::mojom::WebFeature::kSetCookieWithEmptyNameAndAmbiguousValue);
   }
 
   if (cookies_exempted_by_top_level_storage_access) {

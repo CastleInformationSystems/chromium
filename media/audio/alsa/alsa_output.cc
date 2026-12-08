@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 // THREAD SAFETY
 //
 // AlsaPcmOutputStream object is *not* thread-safe and should only be used
@@ -50,12 +45,16 @@
 #include "base/memory/free_deleter.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/strings/string_view_util.h"
+#include "base/task/delay_policy.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/default_tick_clock.h"
 #include "base/trace_event/typed_macros.h"
 #include "media/audio/alsa/alsa_util.h"
 #include "media/audio/alsa/alsa_wrapper.h"
 #include "media/audio/alsa/audio_manager_alsa.h"
+#include "media/base/audio_bus.h"
+#include "media/base/audio_sample_types.h"
 #include "media/base/audio_timestamp_helper.h"
 #include "media/base/channel_mixer.h"
 #include "media/base/data_buffer.h"
@@ -92,7 +91,7 @@ constexpr ChannelLayout kDefaultOutputChannelLayout = CHANNEL_LAYOUT_STEREO;
 // TODO(ajwong): The source data should have enough info to tell us if we want
 // surround41 versus surround51, etc., instead of needing us to guess based on
 // channel number.  Fix API to pass that data down.
-static const char* GuessSpecificDeviceName(uint32_t channels) {
+static std::string_view GuessSpecificDeviceName(uint32_t channels) {
   switch (channels) {
     case 8:
       return "surround71";
@@ -110,7 +109,7 @@ static const char* GuessSpecificDeviceName(uint32_t channels) {
       return "surround40";
 
     default:
-      return nullptr;
+      return std::string_view();
   }
 }
 
@@ -159,16 +158,10 @@ AlsaPcmOutputStream::AlsaPcmOutputStream(const std::string& device_name,
           AudioTimestampHelper::FramesToTime(params.frames_per_buffer() * 2,
                                              sample_rate_))),
       bytes_per_output_frame_(bytes_per_frame_),
-      alsa_buffer_frames_(0),
-      stop_stream_(false),
       wrapper_(wrapper),
-      manager_(manager),
+      manager_(*manager),
       task_runner_(base::SingleThreadTaskRunner::GetCurrentDefault()),
-      playback_handle_(nullptr),
       frames_per_packet_(packet_size_ / bytes_per_frame_),
-      state_(kCreated),
-      volume_(1.0f),
-      source_callback_(nullptr),
       audio_bus_(AudioBus::Create(params)),
       tick_clock_(base::DefaultTickClock::GetInstance()) {
   DCHECK(manager_->GetTaskRunner()->BelongsToCurrentThread());
@@ -386,7 +379,7 @@ void AlsaPcmOutputStream::BufferPacket(bool* source_exhausted) {
         AudioTimestampHelper::FramesToTime(GetCurrentDelay(), sample_rate_);
 
     auto packet = base::MakeRefCounted<DataBuffer>(packet_size_);
-    int frames_filled =
+    const int frames_filled =
         RunDataCallback(delay, tick_clock_->NowTicks(), audio_bus_.get());
 
     size_t packet_size = frames_filled * bytes_per_frame_;
@@ -401,7 +394,7 @@ void AlsaPcmOutputStream::BufferPacket(bool* source_exhausted) {
       channel_mixer_->Transform(audio_bus_.get(), output_bus);
       output_channel_layout = kDefaultOutputChannelLayout;
       // Adjust packet size for downmix.
-      packet_size = packet_size / bytes_per_frame_ * bytes_per_output_frame_;
+      packet_size = frames_filled * bytes_per_output_frame_;
     }
 
     // Reorder channels for 5.0, 5.1, and 7.1 to match ALSA's channel order,
@@ -425,10 +418,11 @@ void AlsaPcmOutputStream::BufferPacket(bool* source_exhausted) {
 
     // Note: If this ever changes to output raw float the data must be clipped
     // and sanitized since it may come from an untrusted source such as NaCl.
+    // Note: Use the "partial" variant, in case `frames_filled` is less than
+    // `output_bus->frames()`
     output_bus->Scale(volume_);
-    output_bus->ToInterleaved<SignedInt16SampleTypeTraits>(
-        frames_filled,
-        reinterpret_cast<int16_t*>(packet->writable_data().data()));
+    output_bus->ToInterleavedBytesPartial<SignedInt16SampleTypeTraits>(
+        /*read_offset=*/0u, packet->writable_data().first(packet_size));
 
     if (packet_size > 0) {
       packet->set_size(packet_size);
@@ -566,9 +560,10 @@ std::string AlsaPcmOutputStream::FindDeviceForChannels(uint32_t channels) {
   static const char kIoHintName[] = "IOID";
   static const char kNameHintName[] = "NAME";
 
-  const char* wanted_device = GuessSpecificDeviceName(channels);
-  if (!wanted_device)
+  const auto wanted_device = GuessSpecificDeviceName(channels);
+  if (wanted_device.empty()) {
     return std::string();
+  }
 
   std::string guessed_device;
   void** hints = nullptr;
@@ -584,16 +579,15 @@ std::string AlsaPcmOutputStream::FindDeviceForChannels(uint32_t channels) {
          UNSAFE_BUFFERS(++hint_iter)) {
       // Only examine devices that are output capable..  Valid values are
       // "Input", "Output", and nullptr which means both input and output.
-      std::unique_ptr<char, base::FreeDeleter> io(
-          wrapper_->DeviceNameGetHint(*hint_iter, kIoHintName));
-      if (io != nullptr && strcmp(io.get(), "Input") == 0)
+      auto io = wrapper_->DeviceNameGetHint(*hint_iter, kIoHintName);
+      if (base::as_string_view(io) == "Input") {
         continue;
+      }
 
       // Attempt to select the closest device for number of channels.
-      std::unique_ptr<char, base::FreeDeleter> name(
-          wrapper_->DeviceNameGetHint(*hint_iter, kNameHintName));
-      if (strncmp(wanted_device, name.get(), strlen(wanted_device)) == 0) {
-        guessed_device = name.get();
+      auto name = wrapper_->DeviceNameGetHint(*hint_iter, kNameHintName);
+      if (base::as_string_view(name).starts_with(wanted_device)) {
+        guessed_device = base::as_string_view(name);
         break;
       }
     }

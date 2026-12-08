@@ -67,12 +67,13 @@ ParsedContentHeaderFieldParameters::Parse(HeaderFieldTokenizer tokenizer,
 }
 
 String ParsedContentHeaderFieldParameters::ParameterValueForName(
-    const String& name) const {
-  if (!name.ContainsOnlyASCIIOrEmpty())
+    StringView name) const {
+  if (!name.ContainsOnlyAsciiOrEmpty()) {
     return String();
+  }
 
   for (const NameValue& param : base::Reversed(*this)) {
-    if (EqualIgnoringASCIICase(param.name, name)) {
+    if (EqualIgnoringAsciiCase(param.name, name)) {
       return param.value;
     }
   }

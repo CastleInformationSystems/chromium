@@ -4,20 +4,20 @@
 
 #include "chrome/browser/ui/views/autofill/popup/popup_view_views.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
-#include "base/functional/bind_internal.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/mock_callback.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/ui/autofill/autofill_popup_controller.h"
@@ -25,6 +25,8 @@
 #include "chrome/browser/ui/autofill/autofill_popup_view.h"
 #include "chrome/browser/ui/autofill/mock_autofill_popup_controller.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/views/autofill/popup/popup_bnpl_footnote_view.h"
+#include "chrome/browser/ui/views/autofill/popup/popup_loading_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_row_content_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_row_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_search_bar_view.h"
@@ -33,6 +35,7 @@
 #include "chrome/browser/ui/views/autofill/popup/popup_view_utils.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_view_views_test_api.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_warning_view.h"
+#include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
@@ -48,7 +51,6 @@
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "third_party/blink/public/common/frame/frame_policy.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
@@ -56,17 +58,23 @@
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/compositor/canvas_painter.h"
+#include "ui/display/display.h"
+#include "ui/display/screen.h"
+#include "ui/display/screen_base.h"
+#include "ui/display/test/test_screen.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/vector2d.h"
 #include "ui/views/accessibility/ax_update_notifier.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/bubble/bubble_border.h"
 #include "ui/views/bubble/bubble_border_arrow_utils.h"
+#include "ui/views/controls/webview/webview.h"
 #include "ui/views/test/ax_event_counter.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
@@ -107,29 +115,22 @@ const std::vector<SuggestionType> kUnclickableSuggestionTypes{
     SuggestionType::kInsecureContextPaymentDisabledMessage,
     SuggestionType::kTitle,
     SuggestionType::kSeparator,
+    SuggestionType::kLoadingThrobber,
 };
 
 bool IsClickable(SuggestionType id) {
-  DCHECK(base::Contains(kClickableSuggestionTypes, id) ^
-         base::Contains(kUnclickableSuggestionTypes, id));
-  return base::Contains(kClickableSuggestionTypes, id);
+  DCHECK(std::ranges::contains(kClickableSuggestionTypes, id) ^
+         std::ranges::contains(kUnclickableSuggestionTypes, id));
+  return std::ranges::contains(kClickableSuggestionTypes, id);
 }
 
 Suggestion CreateSuggestionWithChildren(
-    const SuggestionType suggestion_type,
+    SuggestionType suggestion_type,
     std::vector<Suggestion> children,
     const std::u16string& name = u"Suggestion") {
-  Suggestion parent(name);
-  parent.type = suggestion_type;
+  Suggestion parent(name, suggestion_type);
   parent.children = std::move(children);
   return parent;
-}
-
-Suggestion CreateSuggestionWithChildren(
-    std::vector<Suggestion> children,
-    const std::u16string& name = u"Suggestion") {
-  return CreateSuggestionWithChildren(SuggestionType::kAddressEntry,
-                                      std::move(children), name);
 }
 
 class TestPopupViewViews : public PopupViewViews {
@@ -183,7 +184,18 @@ class PopupViewViewsTest : public ChromeViewsTestBase {
     profile_ = std::make_unique<TestingProfile>();
     web_contents_ = content::WebContentsTester::CreateTestWebContents(
         profile_.get(), nullptr);
-    web_contents_->Resize({0, 0, 1024, 768});
+
+    // Create and configure the hosting widget for the WebContents. We need it
+    // since on Mac platforms WebContents delegate windowing management to its
+    // container, and we need to resize WebContents for some of the tests.
+    web_contents_widget_ =
+        CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+    auto* web_view = web_contents_widget_->SetContentsView(
+        std::make_unique<views::WebView>(profile_.get()));
+    web_view->SetWebContents(web_contents_.get());
+    ResizeWebContents({0, 0, 1000, 1000});
+    web_contents_widget_->Show();
+
     // Make sure the element is inside the web contents area.
     autofill_popup_controller_.set_element_bounds(
         autofill_popup_controller_.element_bounds() +
@@ -194,8 +206,14 @@ class PopupViewViewsTest : public ChromeViewsTestBase {
         .WillByDefault(Return(autofill_popup_sub_controller_.GetWeakPtr()));
     ON_CALL(autofill_popup_controller_, GetMainFillingProduct)
         .WillByDefault([&controller = autofill_popup_controller_]() {
-          return GetFillingProductFromSuggestionType(
-              controller.GetSuggestionAt(0).type);
+          if (controller.GetAutofillSuggestionTriggerSource() ==
+              AutofillSuggestionTriggerSource::kAtMemory) {
+            return FillingProduct::kAtMemory;
+          }
+          return controller.GetLineCount() > 0
+                     ? GetFillingProductFromSuggestionType(
+                           controller.GetSuggestionAt(0).type)
+                     : FillingProduct::kNone;
         });
   }
 
@@ -204,6 +222,12 @@ class PopupViewViewsTest : public ChromeViewsTestBase {
     view_ = nullptr;
     generator_.reset();
     widget_.reset();
+
+    // Destroy the WebContents hosting widget.
+    web_contents_widget_.reset();
+    web_contents_.reset();  // Destroy WebContents after its hosting widget's
+                            // WebView is gone.
+    profile_.reset();
     ChromeViewsTestBase::TearDown();
   }
 
@@ -212,23 +236,35 @@ class PopupViewViewsTest : public ChromeViewsTestBase {
     view->Show(AutoselectFirstSuggestion(false));
   }
 
-  void CreateAndShowView(
+  void CreateView(
       std::optional<views::Widget::InitParams> widget_params = std::nullopt,
       std::optional<AutofillPopupView::SearchBarConfig> search_bar_config =
           std::nullopt) {
     view_ = nullptr;
     generator_.reset();
+    widget_.reset();
 
-    widget_ = CreateTestWidget(
+    views::Widget::InitParams params =
         widget_params
             ? std::move(*widget_params)
             : CreateParamsForTestWidget(
                   views::Widget::InitParams::WIDGET_OWNS_NATIVE_WIDGET,
-                  views::Widget::InitParams::Type::TYPE_POPUP));
+                  views::Widget::InitParams::Type::TYPE_POPUP);
+    params.parent = web_contents_widget_->GetNativeView();
+    params.context = web_contents_widget_->GetNativeWindow();
+
+    widget_ = CreateTestWidget(std::move(params));
     generator_ = std::make_unique<ui::test::EventGenerator>(
         GetRootWindow(widget_.get()));
     view_ = new TestPopupViewViews(controller().GetWeakPtr(),
                                    std::move(search_bar_config));
+  }
+
+  void CreateAndShowView(
+      std::optional<views::Widget::InitParams> widget_params = std::nullopt,
+      std::optional<AutofillPopupView::SearchBarConfig> search_bar_config =
+          std::nullopt) {
+    CreateView(std::move(widget_params), std::move(search_bar_config));
     ShowView(view_, *widget_);
   }
 
@@ -307,14 +343,27 @@ class PopupViewViewsTest : public ChromeViewsTestBase {
                             non_shift_modifier_pressed);
   }
 
+  void ResizeTestScreen(int new_width, int new_height) {
+    display::ScreenBase* test_screen =
+        static_cast<display::ScreenBase*>(display::Screen::Get());
+    display::Display primary_display = test_screen->GetPrimaryDisplay();
+    primary_display.set_bounds(gfx::Rect(0, 0, new_width, new_height));
+    primary_display.set_work_area(gfx::Rect(0, 0, new_width, new_height));
+    test_screen->display_list().UpdateDisplay(primary_display);
+  }
+
+  void ResizeWebContents(const gfx::Rect& bounds) {
+    web_contents_widget().SetBounds(bounds);
+  }
+
  protected:
   views::View& GetRowViewAt(size_t index) {
-    return *absl::visit([](views::View* view) { return view; },
-                        test_api(view()).rows()[index]);
+    return *std::visit([](views::View* view) { return view; },
+                       test_api(view()).rows()[index]);
   }
 
   PopupRowView& GetPopupRowViewAt(size_t index) {
-    return *absl::get<PopupRowView*>(test_api(view()).rows()[index]);
+    return *std::get<PopupRowView*>(test_api(view()).rows()[index]);
   }
 
   size_t GetNumberOfRows() { return test_api(view()).rows().size(); }
@@ -326,12 +375,14 @@ class PopupViewViewsTest : public ChromeViewsTestBase {
   TestPopupViewViews& view() { return *view_; }
   views::Widget& widget() { return *widget_; }
   content::WebContents& web_contents() { return *web_contents_; }
+  views::Widget& web_contents_widget() { return *web_contents_widget_; }
 
   std::pair<std::unique_ptr<NiceMock<MockAutofillPopupController>>,
             PopupViewViews*>
   OpenSubView(PopupViewViews& view,
               const std::vector<Suggestion>& suggestions = {
-                  Suggestion(u"Suggestion")}) {
+                  Suggestion(u"Suggestion",
+                             SuggestionType::kAutocompleteEntry)}) {
     auto sub_controller =
         std::make_unique<NiceMock<MockAutofillPopupController>>();
     sub_controller->set_suggestions(suggestions);
@@ -349,6 +400,7 @@ class PopupViewViewsTest : public ChromeViewsTestBase {
   std::unique_ptr<TestingProfile> profile_;
   std::unique_ptr<content::WebContents> web_contents_;
   std::unique_ptr<views::Widget> widget_;
+  std::unique_ptr<views::Widget> web_contents_widget_;
   std::unique_ptr<ui::test::EventGenerator> generator_;
   raw_ptr<TestPopupViewViews> view_;
   NiceMock<MockAutofillPopupController> autofill_popup_controller_;
@@ -411,7 +463,7 @@ TEST_F(PopupViewViewsTest, AccessibleNameAndRole) {
             node_data.GetString16Attribute(ax::mojom::StringAttribute::kName));
 }
 
-TEST_F(PopupViewViewsTest, CanShowDropdownInBounds) {
+TEST_F(PopupViewViewsTest, CanShowDropdownInBoundsVertically) {
   CreateAndShowView({SuggestionType::kAutocompleteEntry,
                      SuggestionType::kSeparator,
                      SuggestionType::kManageAddress});
@@ -419,17 +471,20 @@ TEST_F(PopupViewViewsTest, CanShowDropdownInBounds) {
   const int kSingleItemPopupHeight = view().GetPreferredSize().height();
   const int kElementY = 10;
   const int kElementHeight = 15;
+
   controller().set_element_bounds({10, kElementY, 100, kElementHeight});
 
-  EXPECT_FALSE(test_api(view()).CanShowDropdownInBounds({0, 0, 100, 35}));
+  // The width is 120px to make it a bit bigger then
+  // kMinHorizontalOverlapForPopup.
+  EXPECT_FALSE(test_api(view()).CanShowDropdownInBounds({0, 0, 120, 35}));
 
   // Test a smaller than the popup height (-10px) available space.
   EXPECT_FALSE(test_api(view()).CanShowDropdownInBounds(
-      {0, 0, 100, kElementY + kElementHeight + kSingleItemPopupHeight - 10}));
+      {0, 0, 120, kElementY + kElementHeight + kSingleItemPopupHeight - 10}));
 
   // Test a larger than the popup height (+10px) available space.
   EXPECT_TRUE(test_api(view()).CanShowDropdownInBounds(
-      {0, 0, 100, kElementY + kElementHeight + kSingleItemPopupHeight + 10}));
+      {0, 0, 120, kElementY + kElementHeight + kSingleItemPopupHeight + 10}));
 
   view().Hide();
 
@@ -439,11 +494,339 @@ TEST_F(PopupViewViewsTest, CanShowDropdownInBounds) {
       {SuggestionType::kAutocompleteEntry, SuggestionType::kAutocompleteEntry,
        SuggestionType::kAutocompleteEntry, SuggestionType::kSeparator,
        SuggestionType::kManageAddress});
-  EXPECT_FALSE(test_api(view()).CanShowDropdownInBounds({0, 0, 100, 35}));
+  EXPECT_FALSE(test_api(view()).CanShowDropdownInBounds({0, 0, 120, 35}));
   EXPECT_FALSE(test_api(view()).CanShowDropdownInBounds(
-      {0, 0, 100, kElementY + kElementHeight + kSingleItemPopupHeight - 10}));
+      {0, 0, 120, kElementY + kElementHeight + kSingleItemPopupHeight - 10}));
   EXPECT_TRUE(test_api(view()).CanShowDropdownInBounds(
-      {0, 0, 100, kElementY + kElementHeight + kSingleItemPopupHeight + 10}));
+      {0, 0, 120, kElementY + kElementHeight + kSingleItemPopupHeight + 10}));
+}
+
+namespace {
+
+constexpr gfx::Size kScreenSize = {1000, 1000};
+// Defines element size that has less width then kMinHorizontalOverlapForPopup.
+constexpr gfx::SizeF kNarrowerThanMargin(kMinHorizontalOverlapForPopup - 10,
+                                         35);
+// Defines element size that has more width then kMinHorizontalOverlapForPopup.
+constexpr gfx::SizeF kWiderThanMargin(kMinHorizontalOverlapForPopup + 10, 35);
+
+gfx::Rect GetLeftHalfScreenBounds(const gfx::Size& screen_size) {
+  return {0, 0, screen_size.width() / 2, screen_size.height()};
+}
+
+gfx::Rect GetRightHalfScreenBounds(const gfx::Size& screen_size) {
+  return {screen_size.width() / 2, 0, screen_size.width() / 2,
+          screen_size.height()};
+}
+
+}  // namespace
+
+// -----------------------------------------------------------------------------
+// Tests for CanShowDropdownInBounds to correctly handle horizontal overlap
+// with the display bounds. We have 'Left Edge Tests' and 'Right Edge Tests'.
+// -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
+// Left Edge Tests
+// -----------------------------------------------------------------------------
+// Hides narrow popup if element is fully left of screen.
+TEST_F(PopupViewViewsTest, HidesNarrowPopup_ElementFullyLeftOfScreen) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetLeftHalfScreenBounds(kScreenSize);
+  // Element is 10px to the left of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{-kNarrowerThanMargin.width() - 10,
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kNarrowerThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_FALSE(dropdown_shown);
+}
+
+// Hides narrow popup if element is partially left of screen.
+TEST_F(PopupViewViewsTest, HidesNarrowPopup_ElementPartiallyLeftOfScreen) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetLeftHalfScreenBounds(kScreenSize);
+  // Element starts 5px to the left of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.x() - 5),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kNarrowerThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_FALSE(dropdown_shown);
+}
+
+// Shows narrow popup if element is at the left edge of the screen.
+TEST_F(PopupViewViewsTest, ShowsNarrowPopup_ElementAtLeftEdge) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetLeftHalfScreenBounds(kScreenSize);
+  // Element starts at the left edge of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.x()),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kNarrowerThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_TRUE(dropdown_shown);
+}
+
+// Shows narrow popup if element is fully on-screen.
+TEST_F(PopupViewViewsTest, ShowsNarrowPopup_ElementFullyOnScreen) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetLeftHalfScreenBounds(kScreenSize);
+  // Element starts at the left edge of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.x() + 50),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kNarrowerThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_TRUE(dropdown_shown);
+}
+
+// Hides wide popup if element is fully left of screen.
+TEST_F(PopupViewViewsTest, HidesWidePopup_ElementFullyLeftOfScreen) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetLeftHalfScreenBounds(kScreenSize);
+  // Element is 10px to the left of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{-kWiderThanMargin.width() - 10,
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kWiderThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_FALSE(dropdown_shown);
+}
+
+// Hides wide popup if element has insufficient overlap on the left edge.
+TEST_F(PopupViewViewsTest, HidesWidePopup_InsufficientLeftOverlap) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetLeftHalfScreenBounds(kScreenSize);
+  // Element's right edge is 1px short of the required left overlap.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.x() -
+                                      kWiderThanMargin.width() +
+                                      kMinHorizontalOverlapForPopup - 1),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kWiderThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_FALSE(dropdown_shown);
+}
+
+// Shows wide popup if element has sufficient overlap on the left edge.
+TEST_F(PopupViewViewsTest, ShowsWidePopup_SufficientLeftOverlap) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetLeftHalfScreenBounds(kScreenSize);
+  // Element's right edge exactly meets the required left overlap.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.x() -
+                                      kWiderThanMargin.width() +
+                                      kMinHorizontalOverlapForPopup),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kWiderThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_TRUE(dropdown_shown);
+}
+
+// Shows wide popup if element is at the left edge of the screen.
+TEST_F(PopupViewViewsTest, ShowsWidePopup_ElementAtLeftEdge) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetLeftHalfScreenBounds(kScreenSize);
+  // Element starts at the left edge of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.x()),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kWiderThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_TRUE(dropdown_shown);
+}
+
+// Shows wide popup if element is fully on-screen.
+TEST_F(PopupViewViewsTest, ShowsWidePopup_ElementFullyOnScreen) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetLeftHalfScreenBounds(kScreenSize);
+  // Element starts at the left edge of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.x() + 50),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kWiderThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_TRUE(dropdown_shown);
+}
+
+// -----------------------------------------------------------------------------
+// Right Edge Tests
+// -----------------------------------------------------------------------------
+
+// Hides narrow popup if element is fully right of screen.
+TEST_F(PopupViewViewsTest, HidesNarrowPopup_ElementFullyRightOfScreen) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetRightHalfScreenBounds(kScreenSize);
+  // Element starts 10px to the right of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.right() + 10),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kNarrowerThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_FALSE(dropdown_shown);
+}
+
+// Hides narrow popup if element is partially right of screen.
+TEST_F(PopupViewViewsTest, HidesNarrowPopup_ElementPartiallyRightOfScreen) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetRightHalfScreenBounds(kScreenSize);
+  // Element starts 5px before the right edge of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.right() -
+                                      kNarrowerThanMargin.width() + 5),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kNarrowerThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_FALSE(dropdown_shown);
+}
+
+// Shows narrow popup if element is at the right edge of the screen.
+TEST_F(PopupViewViewsTest, ShowsNarrowPopup_ElementAtRightEdge) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetRightHalfScreenBounds(kScreenSize);
+  // Element ends at the right edge of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.right() -
+                                      kNarrowerThanMargin.width()),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kNarrowerThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_TRUE(dropdown_shown);
+}
+
+// Hides wide popup if element is fully right of screen.
+TEST_F(PopupViewViewsTest, HidesWidePopup_ElementFullyRightOfScreen) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetRightHalfScreenBounds(kScreenSize);
+  // Element starts 10px to the right of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.right() + 10),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kWiderThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_FALSE(dropdown_shown);
+}
+
+// Hides wide popup if element has insufficient overlap on the right edge.
+TEST_F(PopupViewViewsTest, HidesWidePopup_InsufficientRightOverlap) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetRightHalfScreenBounds(kScreenSize);
+  // Element has 1px less than the required overlap on the right.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.right() -
+                                      kMinHorizontalOverlapForPopup + 1),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kWiderThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_FALSE(dropdown_shown);
+}
+
+// Shows wide popup if element has sufficient overlap on the right edge.
+TEST_F(PopupViewViewsTest, ShowsWidePopup_SufficientRightOverlap) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetRightHalfScreenBounds(kScreenSize);
+  // Element has exactly the required overlap on the right.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.right() -
+                                      kMinHorizontalOverlapForPopup),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kWiderThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_TRUE(dropdown_shown);
+}
+
+// Shows wide popup if element is at the right edge of the screen.
+TEST_F(PopupViewViewsTest, ShowsWidePopup_ElementAtRightEdge) {
+  CreateAndShowView({SuggestionType::kAutocompleteEntry,
+                     SuggestionType::kSeparator,
+                     SuggestionType::kManageAddress});
+  const gfx::Rect web_contents_bounds = GetRightHalfScreenBounds(kScreenSize);
+  // Element ends at the right edge of the visible area.
+  controller().set_element_bounds(
+      {/*origin=*/{static_cast<float>(web_contents_bounds.right() -
+                                      kWiderThanMargin.width()),
+                   static_cast<float>(web_contents_bounds.y())},
+       /*size=*/kWiderThanMargin});
+
+  bool dropdown_shown =
+      test_api(view()).CanShowDropdownInBounds(web_contents_bounds);
+
+  EXPECT_TRUE(dropdown_shown);
 }
 
 // This is a regression test for crbug.com/1113255.
@@ -546,7 +929,9 @@ TEST_F(PopupViewViewsTest, AcceptingOnTap) {
   CreateAndShowView({SuggestionType::kPasswordEntry});
 
   // Tapping will accept the selection.
-  EXPECT_CALL(controller(), AcceptSuggestion(0));
+  EXPECT_CALL(
+      controller(),
+      AcceptSuggestion(0, AutofillMetrics::SuggestionAcceptedMethod::kTap));
   generator().GestureTapAt(
       GetPopupRowViewAt(0).GetBoundsInScreen().CenterPoint());
 }
@@ -569,7 +954,7 @@ TEST_F(PopupViewViewsTest, SelectionOnTouchAndUnselectionOnCancel) {
 #endif  // !BUILDFLAG(IS_MAC)
 
 TEST_F(PopupViewViewsTest, ClickDisabledEntry) {
-  Suggestion opt_int_suggestion("dummy_main_text", "",
+  Suggestion opt_int_suggestion(u"dummy_main_text", u"",
                                 Suggestion::Icon::kNoIcon,
                                 SuggestionType::kWebauthnCredential);
   opt_int_suggestion.is_loading = Suggestion::IsLoading(true);
@@ -639,21 +1024,21 @@ TEST_F(PopupViewViewsTest, CursorUpDownForSelectableCells) {
 
 TEST_F(PopupViewViewsTest, CursorUpWithNonSelectableCells) {
   // Set up the popup.
-  Suggestion disabledSuggestion1 =
-      CreateSuggestionWithChildren({Suggestion(u"Virtual Card #1")});
+  Suggestion disabledSuggestion1(u"Virtual Card #1",
+                                 SuggestionType::kVirtualCreditCardEntry);
   disabledSuggestion1.acceptability =
       Suggestion::Acceptability::kUnacceptableWithDeactivatedStyle;
-  Suggestion acceptableSuggestion1 =
-      CreateSuggestionWithChildren({Suggestion(u"Credit Card #1")});
-  Suggestion disabledSuggestion2 =
-      CreateSuggestionWithChildren({Suggestion(u"Virtual Card #2")});
+  Suggestion acceptableSuggestion1(u"Credit Card #1",
+                                   SuggestionType::kCreditCardEntry);
+  Suggestion disabledSuggestion2(u"Virtual Card #2",
+                                 SuggestionType::kVirtualCreditCardEntry);
   disabledSuggestion2.acceptability =
       Suggestion::Acceptability::kUnacceptableWithDeactivatedStyle;
 
-  Suggestion acceptableSuggestion2 =
-      CreateSuggestionWithChildren({Suggestion(u"Credit Card #2")});
-  Suggestion acceptableSuggestion3 =
-      CreateSuggestionWithChildren({Suggestion(u"Credit Card #3")});
+  Suggestion acceptableSuggestion2(u"Credit Card #2",
+                                   SuggestionType::kCreditCardEntry);
+  Suggestion acceptableSuggestion3(u"Credit Card #3",
+                                   SuggestionType::kCreditCardEntry);
   controller().set_suggestions({disabledSuggestion1, acceptableSuggestion1,
                                 disabledSuggestion2, acceptableSuggestion2,
                                 acceptableSuggestion3});
@@ -682,20 +1067,20 @@ TEST_F(PopupViewViewsTest, CursorUpWithNonSelectableCells) {
 
 TEST_F(PopupViewViewsTest, CursorDownWithNonSelectableCells) {
   // Set up the popup.
-  Suggestion disabledSuggestion1 =
-      CreateSuggestionWithChildren({Suggestion(u"Virtual Card #1")});
+  Suggestion disabledSuggestion1(u"Virtual Card #1",
+                                 SuggestionType::kVirtualCreditCardEntry);
   disabledSuggestion1.acceptability =
       Suggestion::Acceptability::kUnacceptableWithDeactivatedStyle;
-  Suggestion acceptableSuggestion1 =
-      CreateSuggestionWithChildren({Suggestion(u"Credit Card #1")});
-  Suggestion disabledSuggestion2 =
-      CreateSuggestionWithChildren({Suggestion(u"Virtual Card #2")});
+  Suggestion acceptableSuggestion1(u"Credit Card #1",
+                                   SuggestionType::kCreditCardEntry);
+  Suggestion disabledSuggestion2(u"Virtual Card #2",
+                                 SuggestionType::kVirtualCreditCardEntry);
   disabledSuggestion2.acceptability =
       Suggestion::Acceptability::kUnacceptableWithDeactivatedStyle;
-  Suggestion acceptableSuggestion2 =
-      CreateSuggestionWithChildren({Suggestion(u"Credit Card #2")});
-  Suggestion acceptableSuggestion3 =
-      CreateSuggestionWithChildren({Suggestion(u"Credit Card #3")});
+  Suggestion acceptableSuggestion2(u"Credit Card #2",
+                                   SuggestionType::kCreditCardEntry);
+  Suggestion acceptableSuggestion3(u"Credit Card #3",
+                                   SuggestionType::kCreditCardEntry);
   controller().set_suggestions({disabledSuggestion1, acceptableSuggestion1,
                                 disabledSuggestion2, acceptableSuggestion2,
                                 acceptableSuggestion3});
@@ -719,18 +1104,18 @@ TEST_F(PopupViewViewsTest, CursorDownWithNonSelectableCells) {
 
 TEST_F(PopupViewViewsTest, OverflowWithNonSelectableCells) {
   // Set up the popup.
-  Suggestion disabledSuggestion1 =
-      CreateSuggestionWithChildren({Suggestion(u"Virtual Card #1")});
+  Suggestion disabledSuggestion1(u"Virtual Card #1",
+                                 SuggestionType::kVirtualCreditCardEntry);
   disabledSuggestion1.acceptability =
       Suggestion::Acceptability::kUnacceptableWithDeactivatedStyle;
-  Suggestion acceptableSuggestion1 =
-      CreateSuggestionWithChildren({Suggestion(u"Credit Card #1")});
-  Suggestion disabledSuggestion2 =
-      CreateSuggestionWithChildren({Suggestion(u"Virtual Card #2")});
+  Suggestion acceptableSuggestion1(u"Credit Card #1",
+                                   SuggestionType::kCreditCardEntry);
+  Suggestion disabledSuggestion2(u"Virtual Card #2",
+                                 SuggestionType::kVirtualCreditCardEntry);
   disabledSuggestion2.acceptability =
       Suggestion::Acceptability::kUnacceptableWithDeactivatedStyle;
-  Suggestion acceptableSuggestion2 =
-      CreateSuggestionWithChildren({Suggestion(u"Credit Card #2")});
+  Suggestion acceptableSuggestion2(u"Credit Card #2",
+                                   SuggestionType::kCreditCardEntry);
   controller().set_suggestions({disabledSuggestion1, acceptableSuggestion1,
                                 acceptableSuggestion2, disabledSuggestion2});
   CreateAndShowView();
@@ -746,8 +1131,11 @@ TEST_F(PopupViewViewsTest, OverflowWithNonSelectableCells) {
 
 TEST_F(PopupViewViewsTest, SelectingSuggestionWithNoControlResetsToContent) {
   controller().set_suggestions(
-      {CreateSuggestionWithChildren({Suggestion(u"Child suggestion")}),
-       Suggestion(u"Suggestion without control")});
+      {CreateSuggestionWithChildren(
+           SuggestionType::kAddressEntry,
+           {Suggestion(u"Child suggestion", SuggestionType::kAddressEntry)}),
+       Suggestion(u"Suggestion without control",
+                  SuggestionType::kAddressEntry)});
   CreateAndShowView();
 
   view().SetSelectedCell(CellIndex{0, CellType::kControl},
@@ -765,8 +1153,9 @@ TEST_F(PopupViewViewsTest, SelectingSuggestionWithNoControlResetsToContent) {
 
 TEST_F(PopupViewViewsTest, LeftAndRightKeyEventsAreHandled) {
   // The control cell is present in suggestions with children.
-  controller().set_suggestions(
-      {CreateSuggestionWithChildren({Suggestion(u"Child #1")})});
+  controller().set_suggestions({CreateSuggestionWithChildren(
+      SuggestionType::kAddressEntry,
+      {Suggestion(u"Child #1", SuggestionType::kAddressEntry)})});
   CreateAndShowView();
   view().SetSelectedCell(CellIndex{0, CellType::kContent},
                          PopupCellSelectionSource::kNonUserInput);
@@ -789,8 +1178,9 @@ TEST_F(PopupViewViewsTest, LeftAndRightKeyEventsAreHandledForRTL) {
   base::i18n::SetRTLForTesting(true);
 
   // The control cell is present in suggestions with children.
-  controller().set_suggestions(
-      {CreateSuggestionWithChildren({Suggestion(u"Child #1")})});
+  controller().set_suggestions({CreateSuggestionWithChildren(
+      SuggestionType::kAddressEntry,
+      {Suggestion(u"Child #1", SuggestionType::kAddressEntry)})});
   CreateAndShowView();
   view().SetSelectedCell(CellIndex{0, CellType::kControl},
                          PopupCellSelectionSource::kNonUserInput);
@@ -913,8 +1303,10 @@ TEST_F(PopupViewViewsTest, MovingSelectionSkipsInsecureFormWarning) {
 
 TEST_F(PopupViewViewsTest, EscClosesSubPopup) {
   controller().set_suggestions({
-      CreateSuggestionWithChildren({Suggestion(u"Child #1")}),
-      Suggestion(u"Suggestion #2"),
+      CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Child #1", SuggestionType::kAddressEntry)}),
+      Suggestion(u"Suggestion #2", SuggestionType::kAddressEntry),
   });
   CreateAndShowView();
 
@@ -949,14 +1341,18 @@ class PopupViewViewsTestKeyboard : public PopupViewViewsTest {
 // Tests that hitting enter on a suggestion autofills it.
 TEST_F(PopupViewViewsTestKeyboard, FillOnEnter) {
   SelectFirstSuggestion();
-  EXPECT_CALL(controller(), AcceptSuggestion(0));
+  EXPECT_CALL(controller(),
+              AcceptSuggestion(
+                  0, AutofillMetrics::SuggestionAcceptedMethod::kKeyboard));
   SimulateKeyPress(ui::VKEY_RETURN);
 }
 
 // Tests that hitting tab on a suggestion autofills it.
 TEST_F(PopupViewViewsTestKeyboard, FillOnTabPressed) {
   SelectFirstSuggestion();
-  EXPECT_CALL(controller(), AcceptSuggestion(0));
+  EXPECT_CALL(controller(),
+              AcceptSuggestion(
+                  0, AutofillMetrics::SuggestionAcceptedMethod::kKeyboard));
   SimulateKeyPress(ui::VKEY_TAB);
 }
 
@@ -964,7 +1360,7 @@ TEST_F(PopupViewViewsTestKeyboard, FillOnTabPressed) {
 // autofill a selected suggestion.
 TEST_F(PopupViewViewsTestKeyboard, NoFillOnTabPressedWithModifiers) {
   SelectFirstSuggestion();
-  EXPECT_CALL(controller(), AcceptSuggestion(0)).Times(0);
+  EXPECT_CALL(controller(), AcceptSuggestion).Times(0);
   SimulateKeyPress(ui::VKEY_TAB, /*shift_modifier_pressed=*/false,
                    /*non_shift_modifier_pressed=*/true);
 }
@@ -1003,25 +1399,34 @@ TEST_F(PopupViewViewsTest, RemoveLine) {
                      SuggestionType::kAddressEntry,
                      SuggestionType::kManageAddress});
 
+  MockFunction<void(std::string_view)> check;
+  {
+    InSequence s;
+    EXPECT_CALL(controller(), RemoveSuggestion).Times(0);
+    EXPECT_CALL(check, Call("1: verify no RemoveSuggestion calls"));
+
+    EXPECT_CALL(controller(), RemoveSuggestion).Times(0);
+    EXPECT_CALL(check, Call("2: verify no RemoveSuggestion calls"));
+
+    EXPECT_CALL(controller(),
+                RemoveSuggestion(1, AutofillMetrics::SingleEntryRemovalMethod::
+                                        kKeyboardShiftDeletePressed));
+  }
+
   // If no cell is selected, pressing delete has no effect.
   EXPECT_FALSE(view().GetSelectedCell().has_value());
-  EXPECT_CALL(controller(), RemoveSuggestion).Times(0);
   SimulateKeyPress(ui::VKEY_DELETE, /*shift_modifier_pressed=*/true);
-  Mock::VerifyAndClearExpectations(&controller());
+  check.Call("1: verify no RemoveSuggestion calls");
 
   view().SetSelectedCell(CellIndex{1u, CellType::kContent},
                          PopupCellSelectionSource::kNonUserInput);
   EXPECT_EQ(view().GetSelectedCell(),
             std::make_optional<CellIndex>(1u, CellType::kContent));
 
-  EXPECT_CALL(controller(), RemoveSuggestion).Times(0);
   // If no shift key is pressed, no suggestion is removed.
   SimulateKeyPress(ui::VKEY_DELETE, /*shift_modifier_pressed=*/false);
-  Mock::VerifyAndClearExpectations(&controller());
+  check.Call("2: verify no RemoveSuggestion calls");
 
-  EXPECT_CALL(controller(),
-              RemoveSuggestion(1, AutofillMetrics::SingleEntryRemovalMethod::
-                                      kKeyboardShiftDeletePressed));
   SimulateKeyPress(ui::VKEY_DELETE, /*shift_modifier_pressed=*/true);
 }
 
@@ -1062,7 +1467,8 @@ TEST_F(PopupViewViewsTest, ComposeSuggestion_ShiftTabDoesNotAffect) {
 
 TEST_F(PopupViewViewsTest, ComposeSuggestion_LeftAndRightKeyEventsAreHandled) {
   controller().set_suggestions({CreateSuggestionWithChildren(
-      SuggestionType::kComposeProactiveNudge, {Suggestion(u"Child #1")})});
+      SuggestionType::kComposeProactiveNudge,
+      {Suggestion(u"Child #1", SuggestionType::kComposeGoToSettings)})});
   CreateAndShowView();
   view().SetSelectedCell(CellIndex{0, CellType::kContent},
                          PopupCellSelectionSource::kNonUserInput);
@@ -1086,7 +1492,8 @@ TEST_F(PopupViewViewsTest,
   base::i18n::SetRTLForTesting(true);
 
   controller().set_suggestions({CreateSuggestionWithChildren(
-      SuggestionType::kComposeProactiveNudge, {Suggestion(u"Child #1")})});
+      SuggestionType::kComposeProactiveNudge,
+      {Suggestion(u"Child #1", SuggestionType::kComposeGoToSettings)})});
   CreateAndShowView();
   view().SetSelectedCell(CellIndex{0, CellType::kContent},
                          PopupCellSelectionSource::kNonUserInput);
@@ -1176,7 +1583,8 @@ TEST_F(
     PopupViewViewsTest,
     ComposeSuggestion_SubPopupOpen_ShiftTabClosesSubpopupAndSelectsContentCell) {
   controller().set_suggestions({CreateSuggestionWithChildren(
-      SuggestionType::kComposeProactiveNudge, {Suggestion(u"Child #1")})});
+      SuggestionType::kComposeProactiveNudge,
+      {Suggestion(u"Child #1", SuggestionType::kComposeGoToSettings)})});
   CreateAndShowView();
 
   CellIndex cell_content = CellIndex{0, CellType::kContent};
@@ -1215,7 +1623,7 @@ TEST_F(PopupViewViewsTest, ComposeSuggestion_EscapeClosesComposePopup) {
 TEST_F(PopupViewViewsTest, VoiceOverTest) {
   const std::u16string voice_over_value = u"Password for user@gmail.com";
   // Create a realistic suggestion for a password.
-  Suggestion suggestion(u"user@gmail.com");
+  Suggestion suggestion(u"user@gmail.com", SuggestionType::kAutocompleteEntry);
   suggestion.voice_over = voice_over_value;
   suggestion.labels = {{Suggestion::Text(u"\u2022\u2022\u2022\u2022")}};
   suggestion.additional_label = u"example.com";
@@ -1332,7 +1740,7 @@ TEST_F(PopupViewViewsTest, ChildWidgetRetriggersMouseMovesToParent) {
 
   ASSERT_EQ(view().GetSelectedCell(), std::nullopt);
 
-  PopupRowView* row = absl::get<PopupRowView*>(test_api(view()).rows()[0]);
+  PopupRowView* row = std::get<PopupRowView*>(test_api(view()).rows()[0]);
 
   // Mouse move inside parent, selection by MOUSE_ENTERED is expected.
   generator().MoveMouseTo(row->GetBoundsInScreen().CenterPoint());
@@ -1346,13 +1754,13 @@ TEST_F(PopupViewViewsTest, ChildWidgetRetriggersMouseMovesToParent) {
 
 TEST_F(PopupViewViewsTest, SubViewIsClosedWithParent) {
   controller().set_suggestions({SuggestionType::kAddressEntry});
-  PopupViewViews view(controller().GetWeakPtr());
-  views::Widget* widget =
-      CreateTestWidget(views::Widget::InitParams::WIDGET_OWNS_NATIVE_WIDGET)
-          .release();
-  ShowView(&view, *widget);
+  auto view = std::make_unique<PopupViewViews>(controller().GetWeakPtr());
+  PopupViewViews* raw_view = view.get();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  ShowView(view.release(), *widget);
 
-  auto [sub_controller, sub_view] = OpenSubView(view);
+  auto [sub_controller, sub_view] = OpenSubView(*raw_view);
   base::WeakPtr<views::Widget> sub_widget = sub_view->GetWidget()->GetWeakPtr();
 
   ASSERT_FALSE(sub_widget->IsClosed());
@@ -1367,8 +1775,10 @@ TEST_F(PopupViewViewsTest, SubViewIsClosedWithParent) {
 
 TEST_F(PopupViewViewsTest, CellOpensClosesSubPopupWithDelay) {
   controller().set_suggestions({
-      CreateSuggestionWithChildren({Suggestion(u"Child #1")}),
-      Suggestion(u"Suggestion #2"),
+      CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Child #1", SuggestionType::kAddressEntry)}),
+      Suggestion(u"Suggestion #2", SuggestionType::kAddressEntry),
   });
   CreateAndShowView();
 
@@ -1390,8 +1800,10 @@ TEST_F(PopupViewViewsTest, CellOpensClosesSubPopupWithDelay) {
 
 TEST_F(PopupViewViewsTest, CellSubPopupResetAfterSuggestionsUpdates) {
   controller().set_suggestions({
-      CreateSuggestionWithChildren({Suggestion(u"Child #1")}),
-      Suggestion(u"Suggestion #2"),
+      CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Child #1", SuggestionType::kAddressEntry)}),
+      Suggestion(u"Suggestion #2", SuggestionType::kAddressEntry),
   });
   CreateAndShowView();
 
@@ -1413,13 +1825,18 @@ TEST_F(PopupViewViewsTest, CellSubPopupResetAfterSuggestionsUpdates) {
 // environment (namely creates a `TestingProfile`) that fails to be created in
 // the sub-process (see `EXPECT_CHECK_DEATH_WITH` doc for details). This fail
 // hides the real death reason to be tested.
-using PopupViewViewsDeathTest = ChromeViewsTestBase;
+class PopupViewViewsDeathTest
+    : public chrome_test_utils::TestingBrowserProcessDeathTestMixin,
+      public ChromeViewsTestBase {
+  using ChromeViewsTestBase::ChromeViewsTestBase;
+};
+
 TEST_F(PopupViewViewsDeathTest, OpenSubPopupWithNoChildrenCheckCrash) {
   NiceMock<MockAutofillPopupController> controller;
   controller.set_suggestions({
       // Regular suggestion with no children,
-      Suggestion(u"Suggestion #1"),
-      Suggestion(u"Suggestion #2"),
+      Suggestion(u"Suggestion #1", SuggestionType::kAutocompleteEntry),
+      Suggestion(u"Suggestion #2", SuggestionType::kAutocompleteEntry),
   });
   std::unique_ptr<views::Widget> widget =
       CreateTestWidget(views::Widget::InitParams::WIDGET_OWNS_NATIVE_WIDGET);
@@ -1447,8 +1864,10 @@ TEST_F(PopupViewViewsTest, SubPopupHidingOnNoSelection) {
                             gfx::Point(), ui::EventTimeForNow(),
                             ui::EF_IS_SYNTHESIZED, 0);
   controller().set_suggestions({
-      CreateSuggestionWithChildren({Suggestion(u"Child #1")}),
-      Suggestion(u"Suggestion #2"),
+      CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Child #1", SuggestionType::kAddressEntry)}),
+      Suggestion(u"Suggestion #2", SuggestionType::kAddressEntry),
   });
   CreateAndShowView();
   CellIndex cell{0, CellType::kControl};
@@ -1458,7 +1877,10 @@ TEST_F(PopupViewViewsTest, SubPopupHidingOnNoSelection) {
   ASSERT_EQ(test_api(view()).GetOpenSubPopupRow(), cell.first);
 
   auto [sub_controller, sub_view] = OpenSubView(
-      view(), {CreateSuggestionWithChildren({Suggestion(u"Sub Child #1")})});
+      view(),
+      {CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Sub Child #1", SuggestionType::kAddressEntry)})});
   view().SetSelectedCell(std::nullopt, PopupCellSelectionSource::kNonUserInput);
   sub_view->SetSelectedCell(cell, PopupCellSelectionSource::kNonUserInput);
   task_environment()->FastForwardBy(PopupViewViews::kNonMouseOpenSubPopupDelay);
@@ -1466,7 +1888,9 @@ TEST_F(PopupViewViewsTest, SubPopupHidingOnNoSelection) {
 
   auto [sub_sub_controller, sub_sub_view] = OpenSubView(
       *sub_view,
-      {CreateSuggestionWithChildren({Suggestion(u"Sub Sub Child #1")})});
+      {CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Sub Sub Child #1", SuggestionType::kAddressEntry)})});
   sub_view->SetSelectedCell(std::nullopt,
                             PopupCellSelectionSource::kNonUserInput);
   sub_sub_view->SetSelectedCell(cell, PopupCellSelectionSource::kNonUserInput);
@@ -1483,8 +1907,10 @@ TEST_F(PopupViewViewsTest, SubPopupHidingOnNoSelection) {
 
 TEST_F(PopupViewViewsTest, SubPopupHidingIsCanceledOnSelection) {
   controller().set_suggestions({
-      CreateSuggestionWithChildren({Suggestion(u"Child #1")}),
-      Suggestion(u"Suggestion #2"),
+      CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Child #1", SuggestionType::kAddressEntry)}),
+      Suggestion(u"Suggestion #2", SuggestionType::kAddressEntry),
   });
   CreateAndShowView();
   CellIndex cell{0, CellType::kControl};
@@ -1493,7 +1919,10 @@ TEST_F(PopupViewViewsTest, SubPopupHidingIsCanceledOnSelection) {
   ASSERT_EQ(test_api(view()).GetOpenSubPopupRow(), cell.first);
 
   auto [sub_controller, sub_view] = OpenSubView(
-      view(), {CreateSuggestionWithChildren({Suggestion(u"Sub Child #1")})});
+      view(),
+      {CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Sub Child #1", SuggestionType::kAddressEntry)})});
   view().SetSelectedCell(std::nullopt, PopupCellSelectionSource::kNonUserInput);
 
   // This triggers the no-selection hiding timer.
@@ -1510,8 +1939,10 @@ TEST_F(PopupViewViewsTest, SubPopupHidingIsCanceledOnSelection) {
 
 TEST_F(PopupViewViewsTest, SubPopupHidingIsCanceledOnParentHiding) {
   controller().set_suggestions({
-      CreateSuggestionWithChildren({Suggestion(u"Child #1")}),
-      Suggestion(u"Suggestion #2"),
+      CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Child #1", SuggestionType::kAddressEntry)}),
+      Suggestion(u"Suggestion #2", SuggestionType::kAddressEntry),
   });
   CreateAndShowView();
   CellIndex cell{0, CellType::kControl};
@@ -1530,8 +1961,10 @@ TEST_F(PopupViewViewsTest, SubPopupOwnSelectionPreventsHiding) {
                             gfx::Point(), ui::EventTimeForNow(),
                             ui::EF_IS_SYNTHESIZED, 0);
   controller().set_suggestions({
-      CreateSuggestionWithChildren({Suggestion(u"Child #1")}),
-      Suggestion(u"Suggestion #2"),
+      CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Child #1", SuggestionType::kAddressEntry)}),
+      Suggestion(u"Suggestion #2", SuggestionType::kAddressEntry),
   });
   CreateAndShowView();
   CellIndex cell{0, CellType::kControl};
@@ -1541,7 +1974,10 @@ TEST_F(PopupViewViewsTest, SubPopupOwnSelectionPreventsHiding) {
   ASSERT_EQ(test_api(view()).GetOpenSubPopupRow(), cell.first);
 
   auto [sub_controller, sub_view] = OpenSubView(
-      view(), {CreateSuggestionWithChildren({Suggestion(u"Sub Child #1")})});
+      view(),
+      {CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Sub Child #1", SuggestionType::kAddressEntry)})});
   view().SetSelectedCell(std::nullopt, PopupCellSelectionSource::kNonUserInput);
   sub_view->SetSelectedCell(cell, PopupCellSelectionSource::kNonUserInput);
   task_environment()->FastForwardBy(PopupViewViews::kNonMouseOpenSubPopupDelay);
@@ -1549,7 +1985,9 @@ TEST_F(PopupViewViewsTest, SubPopupOwnSelectionPreventsHiding) {
 
   auto [sub_sub_controller, sub_sub_view] = OpenSubView(
       *sub_view,
-      {CreateSuggestionWithChildren({Suggestion(u"Sub Sub Child #1")})});
+      {CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Sub Sub Child #1", SuggestionType::kAddressEntry)})});
   sub_view->SetSelectedCell(std::nullopt,
                             PopupCellSelectionSource::kNonUserInput);
   sub_sub_view->SetSelectedCell(cell, PopupCellSelectionSource::kNonUserInput);
@@ -1571,7 +2009,9 @@ TEST_F(PopupViewViewsTest, SubPopupOwnSelectionPreventsHiding) {
 
 TEST_F(PopupViewViewsTest, SubPopupOpensWithNoAutoselectByMouse) {
   controller().set_suggestions({
-      CreateSuggestionWithChildren({Suggestion(u"Child #1")}),
+      CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Child #1", SuggestionType::kAddressEntry)}),
   });
   CreateAndShowView();
 
@@ -1585,7 +2025,9 @@ TEST_F(PopupViewViewsTest, SubPopupOpensWithNoAutoselectByMouse) {
 
 TEST_F(PopupViewViewsTest, SubPopupOpensWithAutoselectByRightKey) {
   controller().set_suggestions({
-      CreateSuggestionWithChildren({Suggestion(u"Child #1")}),
+      CreateSuggestionWithChildren(
+          SuggestionType::kAddressEntry,
+          {Suggestion(u"Child #1", SuggestionType::kAddressEntry)}),
   });
   CreateAndShowView();
 
@@ -1598,7 +2040,9 @@ TEST_F(PopupViewViewsTest, SubPopupOpensWithAutoselectByRightKey) {
 }
 
 TEST_F(PopupViewViewsTest, SubPopupOpensForNonSelectableContentSelection) {
-  Suggestion suggestion = CreateSuggestionWithChildren({Suggestion(u"Child")});
+  Suggestion suggestion = CreateSuggestionWithChildren(
+      SuggestionType::kAddressEntry,
+      {Suggestion(u"Child", SuggestionType::kAddressEntry)});
   suggestion.acceptability = Suggestion::Acceptability::kUnacceptable;
   controller().set_suggestions({suggestion});
   CreateAndShowView();
@@ -1611,7 +2055,9 @@ TEST_F(PopupViewViewsTest, SubPopupOpensForNonSelectableContentSelection) {
 }
 
 TEST_F(PopupViewViewsTest, SubPopupNotOpenForSelectableContentSelection) {
-  Suggestion suggestion = CreateSuggestionWithChildren({Suggestion(u"Child")});
+  Suggestion suggestion = CreateSuggestionWithChildren(
+      SuggestionType::kAddressEntry,
+      {Suggestion(u"Child", SuggestionType::kAddressEntry)});
   suggestion.acceptability = Suggestion::Acceptability::kAcceptable;
   controller().set_suggestions({suggestion});
   CreateAndShowView();
@@ -1625,7 +2071,9 @@ TEST_F(PopupViewViewsTest, SubPopupNotOpenForSelectableContentSelection) {
 
 TEST_F(PopupViewViewsTest,
        SubPopupNotOpenForMerchantOptedOutVcnContentSelection) {
-  Suggestion suggestion = CreateSuggestionWithChildren({Suggestion(u"Child")});
+  Suggestion suggestion = CreateSuggestionWithChildren(
+      SuggestionType::kAddressEntry,
+      {Suggestion(u"Child", SuggestionType::kAddressEntry)});
   suggestion.acceptability =
       Suggestion::Acceptability::kUnacceptableWithDeactivatedStyle;
   controller().set_suggestions({suggestion});
@@ -1638,151 +2086,155 @@ TEST_F(PopupViewViewsTest,
   task_environment()->FastForwardBy(PopupViewViews::kMouseOpenSubPopupDelay);
 }
 
-// TODO(crbug.com/40284129): Enable once the view shows itself properly.
-#if !BUILDFLAG(IS_MAC)
-// Tests that `GetPopupScreenLocation` returns the bounds and arrow position of
-// the popup.
-TEST_F(PopupViewViewsTest, GetPopupScreenLocation) {
-  CreateAndShowView({SuggestionType::kComposeResumeNudge});
-
-  using PopupScreenLocation = AutofillClient::PopupScreenLocation;
-  auto MatchesScreenLocation =
-      [](gfx::Rect bounds, PopupScreenLocation::ArrowPosition arrow_position) {
-        return Optional(
-            AllOf(Field(&PopupScreenLocation::bounds, bounds),
-                  Field(&PopupScreenLocation::arrow_position, arrow_position)));
-      };
-  EXPECT_THAT(
-      view().GetPopupScreenLocation(),
-      MatchesScreenLocation(widget().GetWindowBoundsInScreen(),
-                            PopupScreenLocation::ArrowPosition::kTopLeft));
-}
-#endif  // !BUILDFLAG(IS_MAC)
-
 // TODO(crbug.com/41496626): Rework into pixel tests and run on all available
 // platforms. The test below is a temporary solution to cover positioning
 // calculations in the popup. The exact numbers were obtained by observing
 // a local run, manually verified and hardcoded in the test with acceptable 15px
 // error, as on different machines the popup geometry/location slightly vary.
 #if BUILDFLAG(IS_LINUX)
-TEST_F(PopupViewViewsTest, PopupPositioning) {
-  constexpr gfx::Size kSmallWindow(300, 300);
-  constexpr gfx::Size kLargeWindow(1000, 1000);
+
+struct PopupPositioningTestCase {
+  const gfx::Size web_contents_bounds;
+  const gfx::PointF element_position;
+  const std::vector<SuggestionType> suggestions;
+  const gfx::Rect expected_popup_bounds;
+  std::string test_name;
+};
+
+const std::vector<SuggestionType> kSmallPopupSuggestions(
+    2,
+    SuggestionType::kAutocompleteEntry);
+const std::vector<SuggestionType> kLargePopupSuggestions(
+    10,
+    SuggestionType::kAutocompleteEntry);
+
+const gfx::Size kSmallWebContents = {300, 300};
+const gfx::Size kBigWebContents = {1000, 1000};
+
+const PopupPositioningTestCase kPopupPositioningTestCases[]{
+    {kBigWebContents,
+     {0, 0},
+     kSmallPopupSuggestions,
+     {25, 26, 164, 138},
+     "LargeWindowTopLeftElementSmallPopup"},
+    {kBigWebContents,
+     {0, 975},
+     kSmallPopupSuggestions,
+     {25, 840, 164, 134},
+     "LargeWindowBottomLeftElementSmallPopup"},
+    {kBigWebContents,
+     {500, 500},
+     kSmallPopupSuggestions,
+     {525, 526, 164, 138},
+     "LargeWindowCenterElementSmallPopup"},
+    {kBigWebContents,
+     {900, 0},
+     kSmallPopupSuggestions,
+     {832, 26, 164, 138},
+     "LargeWindowTopRightElementSmallPopup"},
+    {kBigWebContents,
+     {900, 975},
+     kSmallPopupSuggestions,
+     {832, 840, 164, 134},
+     "LargeWindowBottomRightElementSmallPopup"},
+    {kSmallWebContents,
+     {0, 0},
+     kSmallPopupSuggestions,
+     {25, 26, 164, 138},
+     "SmallWindowTopLeftElementSmallPopup"},
+    {kSmallWebContents,
+     {0, 0},
+     kLargePopupSuggestions,
+     {100, -10, 183, 308},
+     "SmallWindowTopLeftElementLargePopup"},
+    {kSmallWebContents,
+     {0, 140},
+     kLargePopupSuggestions,
+     {100, -2, 183, 308},
+     "SmallWindowLeftElementLargePopup"},
+    {kSmallWebContents,
+     {150, 0},
+     kLargePopupSuggestions,
+     {117, 26, 179, 288},
+     "SmallWindowTopElementLargePopup"},
+    {kSmallWebContents,
+     {150, 275},
+     kLargePopupSuggestions,
+     {117, -10, 179, 284},
+     "SmallWindowBottomElementLargePopup"},
+    {kSmallWebContents,
+     {200, 275},
+     kLargePopupSuggestions,
+     {17, 6, 183, 308},
+     "SmallWindowBottomRightElementLargePopup"},
+};
+class PopupPositioningTest
+    : public PopupViewViewsTest,
+      public ::testing::WithParamInterface<PopupPositioningTestCase> {};
+
+TEST_P(PopupPositioningTest, All) {
+  ResizeTestScreen(1920, 1080);
+
+  const PopupPositioningTestCase& test_case = GetParam();
+
+  ResizeWebContents(gfx::Rect(test_case.web_contents_bounds));
   constexpr gfx::SizeF kElementSize(100, 25);
-  constexpr gfx::PointF kLargeWindowTopLeftElement(0, 0);
-  constexpr gfx::PointF kLargeWindowBottomLeftElement(0, 975);
-  constexpr gfx::PointF kLargeWindowCenterElement(500, 500);
-  constexpr gfx::PointF kLargeWindowTopRightElement(900, 0);
-  constexpr gfx::PointF kLargeWindowBottomRightElement(900, 975);
-  constexpr gfx::PointF kSmallWindowTopLeftElement(0, 0);
-  constexpr gfx::PointF kSmallWindowLeftElement(0, 140);
-  constexpr gfx::PointF kSmallWindowTopElement(150, 0);
-  constexpr gfx::PointF kSmallWindowBottomElement(150, 275);
-  constexpr gfx::PointF kSmallWindowBottomRightElement(200, 275);
-  const std::vector<SuggestionType> kSmallPopupSuggestions(
-      2, SuggestionType::kAutocompleteEntry);
-  const std::vector<SuggestionType> kLargePopupSuggestions(
-      10, SuggestionType::kAutocompleteEntry);
+  controller().set_element_bounds(
+      gfx::RectF(test_case.element_position, kElementSize) +
+      web_contents().GetContainerBounds().OffsetFromOrigin());
 
-  struct TestCase {
-    const gfx::Size web_contents_bounds;
-    const gfx::PointF element_position;
-    const std::vector<SuggestionType> suggestions;
-    const gfx::Rect expected_popup_bounds;
-  } test_cases[]{
-      {kLargeWindow,
-       kLargeWindowTopLeftElement,
-       kSmallPopupSuggestions,
-       {25, 26, 164, 138}},
-      {kLargeWindow,
-       kLargeWindowBottomLeftElement,
-       kSmallPopupSuggestions,
-       {25, 840, 164, 134}},
-      {kLargeWindow,
-       kLargeWindowCenterElement,
-       kSmallPopupSuggestions,
-       {525, 526, 164, 138}},
-      {kLargeWindow,
-       kLargeWindowTopRightElement,
-       kSmallPopupSuggestions,
-       {832, 26, 164, 138}},
-      {kLargeWindow,
-       kLargeWindowBottomRightElement,
-       kSmallPopupSuggestions,
-       {832, 840, 164, 134}},
-      {kSmallWindow,
-       kSmallWindowTopLeftElement,
-       kSmallPopupSuggestions,
-       {25, 26, 164, 138}},
-      {kSmallWindow,
-       kSmallWindowTopLeftElement,
-       kLargePopupSuggestions,
-       {100, -10, 183, 308}},
-      {kSmallWindow,
-       kSmallWindowLeftElement,
-       kLargePopupSuggestions,
-       {100, -2, 183, 308}},
-      {kSmallWindow,
-       kSmallWindowTopElement,
-       kLargePopupSuggestions,
-       {117, 26, 179, 288}},
-      {kSmallWindow,
-       kSmallWindowBottomElement,
-       kLargePopupSuggestions,
-       {117, -10, 179, 284}},
-      {kSmallWindow,
-       kSmallWindowBottomRightElement,
-       kLargePopupSuggestions,
-       {17, 6, 183, 308}},
-  };
+  CreateAndShowView(test_case.suggestions);
 
-  for (TestCase& test_case : test_cases) {
-    web_contents().Resize(gfx::Rect(test_case.web_contents_bounds));
-    controller().set_element_bounds(
-        gfx::RectF(test_case.element_position, kElementSize) +
-        web_contents().GetContainerBounds().OffsetFromOrigin());
-    CreateAndShowView(test_case.suggestions);
-
-    const gfx::Rect& expected = test_case.expected_popup_bounds;
-    const gfx::Rect& actual = widget().GetWindowBoundsInScreen();
-    // The exact position and size varies on different machines (e.g. because of
-    // different available fonts) and this comparison relaxation is to mitigate
-    // slightly different dimensions.
-    const int kPxError = 15;
-    EXPECT_NEAR(expected.x(), actual.x(), kPxError);
-    EXPECT_NEAR(expected.y(), actual.y(), kPxError);
-    EXPECT_NEAR(expected.width(), actual.width(), kPxError);
-    EXPECT_NEAR(expected.height(), actual.height(), kPxError);
-  }
+  const gfx::Rect& expected = test_case.expected_popup_bounds;
+  const gfx::Rect& actual = widget().GetWindowBoundsInScreen();
+  // The exact position and size varies on different machines (e.g. because of
+  // different available fonts) and this comparison relaxation is to mitigate
+  // slightly different dimensions.
+  const int kPxError = 15;
+  EXPECT_NEAR(expected.x(), actual.x(), kPxError);
+  EXPECT_NEAR(expected.y(), actual.y(), kPxError);
+  EXPECT_NEAR(expected.width(), actual.width(), kPxError);
+  EXPECT_NEAR(expected.height(), actual.height(), kPxError);
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PopupPositioningTest,
+    testing::ValuesIn(kPopupPositioningTestCases),
+    [](const testing::TestParamInfo<PopupPositioningTest::ParamType>& info) {
+      return info.param.test_name;
+    });
 #endif  // BUILDFLAG(IS_LINUX)
 
 TEST_F(PopupViewViewsTest, StandaloneCvcSuggestion_ElementId) {
-  Suggestion suggestion(u"dummy_main_text");
+  Suggestion suggestion(u"dummy_main_text", SuggestionType::kAutocompleteEntry);
   suggestion.iph_metadata = Suggestion::IPHMetadata(
       &feature_engagement::kIPHAutofillVirtualCardCVCSuggestionFeature);
   controller().set_suggestions({suggestion});
   CreateAndShowView();
 
   EXPECT_EQ(GetPopupRowViewAt(0).GetProperty(views::kElementIdentifierKey),
-            kAutofillStandaloneCvcSuggestionElementId);
+            TestPopupViewViews::kAutofillStandaloneCvcSuggestionElementId);
 }
 
 TEST_F(PopupViewViewsTest, VirtualCardSuggestion_ElementId) {
-  Suggestion suggestion(u"dummy_main_text");
+  Suggestion suggestion(u"dummy_main_text", SuggestionType::kAutocompleteEntry);
   suggestion.iph_metadata = Suggestion::IPHMetadata(
       &feature_engagement::kIPHAutofillVirtualCardSuggestionFeature);
   controller().set_suggestions({suggestion});
   CreateAndShowView();
 
   EXPECT_EQ(GetPopupRowViewAt(0).GetProperty(views::kElementIdentifierKey),
-            kAutofillCreditCardSuggestionEntryElementId);
+            TestPopupViewViews::kAutofillCreditCardSuggestionEntryElementId);
 }
 
 // Tests that (only) clickable items trigger an AcceptSuggestion event.
 TEST_P(PopupViewViewsTestWithAnySuggestionType, ShowClickTest) {
   CreateAndShowView({type()});
-  EXPECT_CALL(controller(), AcceptSuggestion(0)).Times(IsClickable(type()));
+  EXPECT_CALL(
+      controller(),
+      AcceptSuggestion(0, AutofillMetrics::SuggestionAcceptedMethod::kMouse))
+      .Times(IsClickable(type()));
   generator().MoveMouseTo(gfx::Point(1000, 1000));
   ASSERT_FALSE(view().IsMouseHovered());
   Paint();
@@ -1795,7 +2247,9 @@ TEST_P(PopupViewViewsTestWithAnySuggestionType, ShowClickTest) {
 TEST_P(PopupViewViewsTestWithClickableSuggestionType,
        AcceptSuggestionIfUnfocusedAtPaint) {
   CreateAndShowView({type()});
-  EXPECT_CALL(controller(), AcceptSuggestion(0));
+  EXPECT_CALL(
+      controller(),
+      AcceptSuggestion(0, AutofillMetrics::SuggestionAcceptedMethod::kMouse));
   generator().MoveMouseTo(gfx::Point(1000, 1000));
   ASSERT_FALSE(view().IsMouseHovered());
   Paint();
@@ -1808,7 +2262,9 @@ TEST_P(PopupViewViewsTestWithClickableSuggestionType,
 TEST_P(PopupViewViewsTestWithClickableSuggestionType,
        AcceptSuggestionIfMouseSelectedAnotherRow) {
   CreateAndShowView({type(), type()});
-  EXPECT_CALL(controller(), AcceptSuggestion);
+  EXPECT_CALL(
+      controller(),
+      AcceptSuggestion(1, AutofillMetrics::SuggestionAcceptedMethod::kMouse));
   generator().MoveMouseTo(GetCenterOfSuggestion(0));
   ASSERT_TRUE(view().IsMouseHovered());
   Paint();
@@ -1821,7 +2277,9 @@ TEST_P(PopupViewViewsTestWithClickableSuggestionType,
 TEST_P(PopupViewViewsTestWithClickableSuggestionType,
        AcceptSuggestionIfMouseTemporarilySelectedAnotherRow) {
   CreateAndShowView({type(), type()});
-  EXPECT_CALL(controller(), AcceptSuggestion);
+  EXPECT_CALL(
+      controller(),
+      AcceptSuggestion(0, AutofillMetrics::SuggestionAcceptedMethod::kMouse));
   generator().MoveMouseTo(GetCenterOfSuggestion(0));
   ASSERT_TRUE(view().IsMouseHovered());
   Paint();
@@ -1836,7 +2294,9 @@ TEST_P(PopupViewViewsTestWithClickableSuggestionType,
 TEST_P(PopupViewViewsTestWithClickableSuggestionType,
        AcceptSuggestionIfMouseExitedPopupSincePaint) {
   CreateAndShowView({type()});
-  EXPECT_CALL(controller(), AcceptSuggestion);
+  EXPECT_CALL(
+      controller(),
+      AcceptSuggestion(0, AutofillMetrics::SuggestionAcceptedMethod::kMouse));
   generator().MoveMouseTo(GetCenterOfSuggestion(0));
   ASSERT_TRUE(view().IsMouseHovered());
   Paint();
@@ -1995,10 +2455,144 @@ TEST_F(PopupViewViewsTest, WarningOnShowA11yFocus) {
 
   ASSERT_EQ(1u, test_api(view()).rows().size());
   auto* const* row_view =
-      absl::get_if<PopupWarningView*>(&test_api(view()).rows()[0]);
+      std::get_if<PopupWarningView*>(&test_api(view()).rows()[0]);
   ASSERT_TRUE(row_view);
 
   EXPECT_EQ(1, counter.GetCount(ax::mojom::Event::kFocus, *row_view));
+}
+
+TEST_F(PopupViewViewsTest, Show_A11yAnnouncesPasswordRecovery) {
+  const std::vector<Suggestion> suggestions = {
+      Suggestion(SuggestionType::kBackupPasswordEntry),
+      Suggestion(SuggestionType::kPasswordEntry)};
+  controller().set_suggestions(suggestions);
+  CreateView();
+  base::MockCallback<base::RepeatingCallback<void(const std::u16string&, bool)>>
+      announcement;
+  test_api(view()).SetA11yAnnouncer(announcement.Get());
+
+  EXPECT_CALL(
+      announcement,
+      Run(l10n_util::GetStringUTF16(
+              IDS_PASSWORD_MANAGER_UI_PASSWORD_RECOVERY_SHOWN_A11Y_ANNOUNCEMENT),
+          true));
+  ShowView(&view(), widget());
+}
+
+TEST_F(PopupViewViewsTest, Show_A11yDoesNotAnnounceNonPasswordRecovery) {
+  const std::vector<Suggestion> suggestions = {
+      Suggestion(SuggestionType::kPasswordEntry),
+      Suggestion(SuggestionType::kPasswordEntry)};
+  controller().set_suggestions(suggestions);
+  CreateView();
+  base::MockCallback<base::RepeatingCallback<void(const std::u16string&, bool)>>
+      announcement;
+  test_api(view()).SetA11yAnnouncer(announcement.Get());
+
+  EXPECT_CALL(announcement, Run).Times(0);
+  ShowView(&view(), widget());
+}
+
+TEST_F(PopupViewViewsTest, OnSuggestionsChanged_A11yAnnouncesPasswordRecovery) {
+  const std::vector<Suggestion> suggestions = {
+      Suggestion(SuggestionType::kBackupPasswordEntry),
+      Suggestion(SuggestionType::kPasswordEntry)};
+  controller().set_suggestions({Suggestion(SuggestionType::kAddressEntry)});
+  CreateAndShowView();
+  base::MockCallback<base::RepeatingCallback<void(const std::u16string&, bool)>>
+      announcement;
+  test_api(view()).SetA11yAnnouncer(announcement.Get());
+
+  EXPECT_CALL(
+      announcement,
+      Run(l10n_util::GetStringUTF16(
+              IDS_PASSWORD_MANAGER_UI_PASSWORD_RECOVERY_SHOWN_A11Y_ANNOUNCEMENT),
+          true));
+  controller().set_suggestions(suggestions);
+  static_cast<AutofillPopupView&>(view()).OnSuggestionsChanged(false);
+}
+
+TEST_F(PopupViewViewsTest,
+       OnSuggestionsChanged_A11yDoesNotAnnounceNonPasswordRecovery) {
+  const std::vector<Suggestion> suggestions = {
+      Suggestion(SuggestionType::kPasswordEntry),
+      Suggestion(SuggestionType::kPasswordEntry)};
+  controller().set_suggestions({Suggestion(SuggestionType::kAddressEntry)});
+  CreateAndShowView();
+  base::MockCallback<base::RepeatingCallback<void(const std::u16string&, bool)>>
+      announcement;
+  test_api(view()).SetA11yAnnouncer(announcement.Get());
+
+  EXPECT_CALL(announcement, Run).Times(0);
+  controller().set_suggestions(suggestions);
+  static_cast<AutofillPopupView&>(view()).OnSuggestionsChanged(false);
+}
+
+TEST_F(PopupViewViewsTest, SearchBar_RemainVisibleEvenWithNoSuggestions) {
+  ON_CALL(controller(), GetAutofillSuggestionTriggerSource)
+      .WillByDefault(Return(AutofillSuggestionTriggerSource::kAtMemory));
+  CreateAndShowView(/*ids=*/{}, CreateParamsForTestWidget(),
+                    AutofillPopupView::SearchBarConfig{
+                        .placeholder = u"Recall from memory",
+                        .no_results_message = u"No results found"});
+
+  // The popup should not be hidden due to no suggestions.
+  EXPECT_CALL(controller(), Hide(SuggestionHidingReason::kNoSuggestions))
+      .Times(0);
+  // It may be hidden when the search bar loses focus (e.g. on destruction).
+  EXPECT_CALL(controller(), Hide(SuggestionHidingReason::kSearchBarFocusLost))
+      .Times(testing::AnyNumber());
+
+  static_cast<AutofillPopupView&>(view()).OnSuggestionsChanged(false);
+
+  EXPECT_TRUE(widget().IsVisible());
+}
+
+TEST_F(PopupViewViewsTest, AtMemory_KeyboardNavigation) {
+  ON_CALL(controller(), GetAutofillSuggestionTriggerSource)
+      .WillByDefault(Return(AutofillSuggestionTriggerSource::kAtMemory));
+  input::NativeWebKeyboardEvent event(
+      blink::WebKeyboardEvent::Type::kRawKeyDown,
+      blink::WebInputEvent::kNoModifiers, ui::EventTimeForNow());
+  CreateAndShowView({SuggestionType::kAtMemorySearchResult},
+                    CreateParamsForTestWidget(),
+                    AutofillPopupView::SearchBarConfig{
+                        .placeholder = u"Recall from memory",
+                        .no_results_message = u"No results found"});
+
+  // The width should be at least kAutofillPopupMaxWidth.
+  EXPECT_GE(view().GetPreferredSize().width(),
+            PopupViewViews::kAutofillPopupMaxWidth);
+
+  // Allow Hide(kSearchBarFocusLost) which happens during teardown.
+  testing::Mock::VerifyAndClearExpectations(&controller());
+  EXPECT_CALL(controller(), Hide(SuggestionHidingReason::kSearchBarFocusLost))
+      .Times(testing::AnyNumber());
+
+  // RETURN triggers filter update when no suggestion is selected.
+  EXPECT_CALL(
+      controller(),
+      SetFilter(Eq(AutofillPopupController::SuggestionFilter(u"query"))));
+  test_api(view()).SetSearchQuery(u"query");
+  event.windows_key_code = ui::VKEY_RETURN;
+  EXPECT_TRUE(test_api(view()).HandleKeyPressEvent(event));
+
+  // DOWN selects the first suggestion if nothing is selected.
+  EXPECT_EQ(view().GetSelectedCell(), std::nullopt);
+  event.windows_key_code = ui::VKEY_DOWN;
+  EXPECT_TRUE(test_api(view()).HandleKeyPressEvent(event));
+  EXPECT_EQ(view().GetSelectedCell(),
+            std::make_optional<CellIndex>(0, CellType::kContent));
+
+  // RETURN key accepts selected suggestion.
+  EXPECT_CALL(controller(), AcceptSuggestion(0, _));
+  event.windows_key_code = ui::VKEY_RETURN;
+  EXPECT_TRUE(test_api(view()).HandleKeyPressEvent(event));
+
+  // ESCAPE hides popup.
+  EXPECT_CALL(controller(), Hide(SuggestionHidingReason::kUserAborted));
+  event.windows_key_code = ui::VKEY_ESCAPE;
+  EXPECT_TRUE(test_api(view()).HandleKeyPressEvent(event));
 }
 
 }  // namespace

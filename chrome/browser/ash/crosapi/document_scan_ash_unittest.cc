@@ -10,16 +10,15 @@
 #include <tuple>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/test/bind.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
 #include "chrome/browser/ash/scanning/fake_lorgnette_scanner_manager.h"
 #include "chrome/browser/ash/scanning/lorgnette_scanner_manager_factory.h"
 #include "chrome/test/base/testing_profile.h"
-#include "chromeos/crosapi/mojom/document_scan.mojom-forward.h"
 #include "chromeos/crosapi/mojom/document_scan.mojom-shared.h"
 #include "components/user_manager/scoped_user_manager.h"
+#include "components/user_manager/test_helper.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -47,14 +46,11 @@ class DocumentScanAshTest : public testing::Test {
 
     const AccountId account_id =
         AccountId::FromUserEmail(profile_.GetProfileUserName());
-    const user_manager::User* user =
-        fake_user_manager_->AddUserWithAffiliationAndTypeAndProfile(
-            account_id,
-            /*is_affiliated=*/false, user_manager::UserType::kRegular,
-            &profile_);
-    fake_user_manager_->UserLoggedIn(account_id, user->username_hash(),
-                                     /*browser_restart=*/false,
-                                     /*is_child=*/false);
+    fake_user_manager_->AddUserWithAffiliationAndTypeAndProfile(
+        account_id,
+        /*is_affiliated=*/false, user_manager::UserType::kRegular, &profile_);
+    fake_user_manager_->UserLoggedIn(
+        account_id, user_manager::TestHelper::GetFakeUsernameHash(account_id));
     fake_user_manager_->SimulateUserProfileLoad(account_id);
   }
 
@@ -68,21 +64,6 @@ class DocumentScanAshTest : public testing::Test {
   }
 
   DocumentScanAsh& document_scan_ash() { return document_scan_ash_; }
-
-  std::vector<std::string> GetScannerNames() {
-    base::test::TestFuture<const std::vector<std::string>&> future;
-    document_scan_ash().GetScannerNames(future.GetCallback());
-    return future.Take();
-  }
-
-  mojom::GetScannerListResponsePtr GetScannerList(
-      const std::string& client_id,
-      mojom::ScannerEnumFilterPtr filter) {
-    base::test::TestFuture<mojom::GetScannerListResponsePtr> future;
-    document_scan_ash().GetScannerList(client_id, std::move(filter),
-                                       future.GetCallback());
-    return future.Take();
-  }
 
   mojom::OpenScannerResponsePtr OpenScanner(const std::string& client_id,
                                             const std::string& scanner_id) {
@@ -149,36 +130,6 @@ class DocumentScanAshTest : public testing::Test {
   DocumentScanAsh document_scan_ash_;
 };
 
-TEST_F(DocumentScanAshTest, GetScannerList_BadResponse) {
-  GetLorgnetteScannerManager()->SetGetScannerInfoListResponse(std::nullopt);
-  auto request = mojom::ScannerEnumFilter::New();
-  request->local = true;
-  request->secure = true;
-  const mojom::GetScannerListResponsePtr response =
-      GetScannerList("client-id", std::move(request));
-
-  EXPECT_EQ(response->result, mojom::ScannerOperationResult::kInternalError);
-  EXPECT_EQ(response->scanners.size(), 0U);
-}
-
-TEST_F(DocumentScanAshTest, GetScannerList_GoodResponse) {
-  lorgnette::ListScannersResponse fake_response;
-  fake_response.set_result(lorgnette::OPERATION_RESULT_SUCCESS);
-  lorgnette::ScannerInfo* scanner = fake_response.add_scanners();
-  scanner->set_name("test:scanner");
-  GetLorgnetteScannerManager()->SetGetScannerInfoListResponse(
-      std::move(fake_response));
-  auto request = mojom::ScannerEnumFilter::New();
-  request->local = true;
-  request->secure = true;
-  const mojom::GetScannerListResponsePtr response =
-      GetScannerList("client-id", std::move(request));
-
-  EXPECT_EQ(response->result, mojom::ScannerOperationResult::kSuccess);
-  ASSERT_EQ(response->scanners.size(), 1U);
-  EXPECT_EQ(response->scanners[0]->id, "test:scanner");
-}
-
 TEST_F(DocumentScanAshTest, OpenScanner_BadResponse) {
   GetLorgnetteScannerManager()->SetOpenScannerResponse(std::nullopt);
   const mojom::OpenScannerResponsePtr response =
@@ -208,8 +159,8 @@ TEST_F(DocumentScanAshTest, OpenScanner_GoodResponse) {
   ASSERT_TRUE(response->scanner_handle.has_value());
   EXPECT_EQ(response->scanner_handle.value(), "12345");
   ASSERT_TRUE(response->options.has_value());
-  EXPECT_TRUE(base::Contains(response->options.value(), "option1-name"));
-  EXPECT_TRUE(base::Contains(response->options.value(), "option2-name"));
+  EXPECT_TRUE(response->options.value().contains("option1-name"));
+  EXPECT_TRUE(response->options.value().contains("option2-name"));
 }
 
 TEST_F(DocumentScanAshTest, CloseScanner_BadResponse) {

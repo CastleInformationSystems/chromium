@@ -146,17 +146,6 @@ export class SettingsInternetSubpageElement extends
         },
       },
 
-      /**
-       * Return true if instant hotspot rebrand feature flag is enabled.
-       */
-      isInstantHotspotRebrandEnabled_: {
-        type: Boolean,
-        value() {
-          return loadTimeData.valueExists('isInstantHotspotRebrandEnabled') &&
-              loadTimeData.getBoolean('isInstantHotspotRebrandEnabled');
-        },
-      },
-
       isShowingVpn_: {
         type: Boolean,
         computed: 'computeIsShowingVpn_(deviceState)',
@@ -234,20 +223,6 @@ export class SettingsInternetSubpageElement extends
         type: Number,
         value: null,
       },
-
-      /**
-       * Used by DeepLinkingMixin to focus this page's deep links.
-       */
-      supportedSettingIds: {
-        type: Object,
-        value: () => new Set<Setting>([
-          Setting.kWifiOnOff,
-          Setting.kWifiAddNetwork,
-          Setting.kMobileOnOff,
-          Setting.kInstantTetheringOnOff,
-          Setting.kAddESimNetwork,
-        ]),
-      },
     };
   }
 
@@ -267,11 +242,20 @@ export class SettingsInternetSubpageElement extends
   showSpinner: boolean;
   tetherDeviceState: OncMojo.DeviceStateProperties|undefined;
   vpnProviders: VpnProvider[];
+
+  // DeepLinkingMixin override
+  override supportedSettingIds = new Set<Setting>([
+    Setting.kWifiOnOff,
+    Setting.kWifiAddNetwork,
+    Setting.kMobileOnOff,
+    Setting.kInstantTetheringOnOff,
+    Setting.kAddESimNetwork,
+  ]);
+
   private alwaysOnVpnMode_: AlwaysOnVpnMode|undefined;
   private alwaysOnVpnService_: string|undefined;
   private browserProxy_: InternetPageBrowserProxy;
   private hasCompletedScanSinceLastEnabled_: boolean;
-  private isInstantHotspotRebrandEnabled_: boolean;
   private isManaged_: boolean;
   private isShowingTether_: boolean;
   private isShowingVpn_: boolean;
@@ -467,10 +451,11 @@ export class SettingsInternetSubpageElement extends
       return true;
     }
 
-    // Scans should be kicked off from the new Instant Hotspot page.
+    // Scans should be kicked off from the Mobile data subpage, as long as it
+    // includes Tether networks.
     return this.deviceState.type === NetworkType.kTether ||
         (this.deviceState.type === NetworkType.kCellular &&
-         !!this.tetherDeviceState && !this.isInstantHotspotRebrandEnabled_);
+         !!this.tetherDeviceState);
   }
 
   private startScanning_(): void {
@@ -479,8 +464,7 @@ export class SettingsInternetSubpageElement extends
     }
     const INTERVAL_MS = 10 * 1000;
     let type = this.deviceState!.type;
-    if (!this.isInstantHotspotRebrandEnabled_ &&
-        type === NetworkType.kCellular && this.tetherDeviceState) {
+    if (type === NetworkType.kCellular && this.tetherDeviceState) {
       // Only request tether scan. Cellular scan is disruptive and should
       // only be triggered by explicit user action.
       type = NetworkType.kTether;
@@ -530,8 +514,7 @@ export class SettingsInternetSubpageElement extends
     }
 
     // For the Cellular/Mobile subpage, also request Tether networks.
-    if (!this.isInstantHotspotRebrandEnabled_ &&
-        this.deviceState.type === NetworkType.kCellular &&
+    if (this.deviceState.type === NetworkType.kCellular &&
         this.tetherDeviceState) {
       const filter = {
         filter: FilterType.kVisible,
@@ -568,6 +551,8 @@ export class SettingsInternetSubpageElement extends
             const providerId = state.typeState.vpn.providerId;
             thirdPartyVpns[providerId] = thirdPartyVpns[providerId] || [];
             thirdPartyVpns[providerId].push(state);
+            break;
+          default:
             break;
         }
       });
@@ -644,9 +629,7 @@ export class SettingsInternetSubpageElement extends
   private enableToggleIsVisible_(deviceState: OncMojo.DeviceStateProperties|
                                  undefined): boolean {
     return !!deviceState && deviceState.type !== NetworkType.kEthernet &&
-        deviceState.type !== NetworkType.kVPN &&
-        (!this.isInstantHotspotRebrandEnabled_ ||
-         deviceState.type !== NetworkType.kTether);
+        deviceState.type !== NetworkType.kVPN;
   }
 
   private enableToggleIsEnabled_(deviceState: OncMojo.DeviceStateProperties|
@@ -685,6 +668,8 @@ export class SettingsInternetSubpageElement extends
         return this.i18n('internetToggleMobileA11yLabel');
       case NetworkType.kWiFi:
         return this.i18n('internetToggleWiFiA11yLabel');
+      default:
+        break;
     }
     assertNotReached();
   }
@@ -902,13 +887,6 @@ export class SettingsInternetSubpageElement extends
         this.deviceState.type === NetworkType.kCellular;
   }
 
-  private shouldShowBluetoothDisabledTetherErrorMessage_(
-      deviceState: OncMojo.DeviceStateProperties|undefined): boolean {
-    return this.isInstantHotspotRebrandEnabled_ && !!deviceState &&
-        deviceState.type === NetworkType.kTether &&
-        deviceState.deviceState === DeviceStateType.kUninitialized;
-  }
-
   private hideNoNetworksMessage_(
       networkStateList: OncMojo.NetworkStateProperties[]): boolean {
     return this.shouldShowCellularNetworkList_() ||
@@ -919,13 +897,8 @@ export class SettingsInternetSubpageElement extends
       deviceState: OncMojo.DeviceStateProperties,
       _tetherDeviceState: OncMojo.DeviceStateProperties|undefined): string {
     const type = deviceState.type;
-    if (type === NetworkType.kTether && this.isInstantHotspotRebrandEnabled_) {
-      return this.i18n('internetNoTetherHosts');
-    }
-
-    if (!this.isInstantHotspotRebrandEnabled_ &&
-        (type === NetworkType.kCellular && this.tetherDeviceState ||
-         type === NetworkType.kTether)) {
+    if (type === NetworkType.kCellular && this.tetherDeviceState ||
+        type === NetworkType.kTether) {
       return this.i18nAdvanced('internetNoNetworksMobileData').toString();
     }
 
@@ -943,10 +916,6 @@ export class SettingsInternetSubpageElement extends
     return this.hasCompletedScanSinceLastEnabled_ ?
         this.i18n('internetNoNetworks') :
         this.i18n('networkScanningLabel');
-  }
-
-  private getBluetoothDisabledErrorMessageForTether_(): string {
-    return this.i18n('tetherEnableBluetooth');
   }
 
   private showGmsCoreNotificationsSection_(notificationsDisabledDeviceNames:
@@ -999,28 +968,6 @@ export class SettingsInternetSubpageElement extends
     // displayed on managed devices while the legacy always-on VPN based on ARC
     // is not replaced/extended by the new implementation.
     return !this.isManaged_ && this.isShowingVpn_;
-  }
-
-  /**
-   * Tells whether the Tether notification control should be displayed. It is
-   * displayed when instant-hotspot-rebrand is enabled and there are Tether
-   * networks.
-   */
-  private shouldShowTetherNotificationControl_(
-      deviceState: OncMojo.DeviceStateProperties|undefined): boolean {
-    return !!deviceState && deviceState.type === NetworkType.kTether &&
-        this.isInstantHotspotRebrandEnabled_;
-  }
-
-  /*
-   * Says whether header for the Tether network list should be displayed.
-   * Returns true if the rebrand is enabled and the device state is Tether
-   */
-  private shouldShowTetherDeviceListHeader_(deviceState:
-                                                OncMojo.DeviceStateProperties|
-                                            undefined): boolean {
-    return !!deviceState && deviceState.type === NetworkType.kTether &&
-        this.isInstantHotspotRebrandEnabled_;
   }
 
   /**

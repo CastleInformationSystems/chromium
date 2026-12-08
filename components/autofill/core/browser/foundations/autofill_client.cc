@@ -4,17 +4,28 @@
 
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 
+#include <optional>
+#include <utility>
+
+#include "base/containers/flat_set.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
+#include "base/notimplemented.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/filling/filling_product.h"
-#include "components/autofill/core/browser/integrators/autofill_ai_delegate.h"
-#include "components/autofill/core/browser/integrators/autofill_compose_delegate.h"
-#include "components/autofill/core/browser/integrators/autofill_plus_address_delegate.h"
+#include "components/autofill/core/browser/integrators/autofill_ai/autofill_ai_manager.h"
+#include "components/autofill/core/browser/integrators/compose/autofill_compose_delegate.h"
+#include "components/autofill/core/browser/integrators/identity_credential/identity_credential_delegate.h"
+#include "components/autofill/core/browser/integrators/password_manager/password_manager_delegate.h"
+#include "components/autofill/core/browser/integrators/plus_addresses/autofill_plus_address_delegate.h"
 #include "components/autofill/core/browser/payments/credit_card_access_manager.h"
 #include "components/autofill/core/browser/studies/autofill_ablation_study.h"
+#include "components/autofill/core/browser/studies/autofill_experiments.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/ui/popup_open_enums.h"
+#include "components/optimization_guide/core/model_execution/remote_model_executor.h"
+#include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "components/version_info/channel.h"
 
 namespace autofill {
@@ -51,12 +62,33 @@ bool AutofillClient::IsOffTheRecord() const {
   return false;
 }
 
+const EntityDataManager* AutofillClient::GetEntityDataManager() const {
+  return const_cast<AutofillClient*>(this)->GetEntityDataManager();
+}
+
+bool AutofillClient::HasPersonalDataManager() const {
+  return true;
+}
+
 const PersonalDataManager& AutofillClient::GetPersonalDataManager() const {
   return const_cast<AutofillClient*>(this)->GetPersonalDataManager();
 }
 
-AutofillOptimizationGuide* AutofillClient::GetAutofillOptimizationGuide()
+const ValuablesDataManager* AutofillClient::GetValuablesDataManager() const {
+  return const_cast<AutofillClient*>(this)->GetValuablesDataManager();
+}
+
+WalletPassAccessManager* AutofillClient::GetWalletPassAccessManager() {
+  return nullptr;
+}
+
+const WalletPassAccessManager* AutofillClient::GetWalletPassAccessManager()
     const {
+  return const_cast<AutofillClient*>(this)->GetWalletPassAccessManager();
+}
+
+AutofillOptimizationGuideDecider*
+AutofillClient::GetAutofillOptimizationGuideDecider() const {
   return nullptr;
 }
 
@@ -78,23 +110,44 @@ AutofillPlusAddressDelegate* AutofillClient::GetPlusAddressDelegate() {
   return nullptr;
 }
 
-AutofillAiDelegate* AutofillClient::GetAutofillAiDelegate() {
+accessibility_annotator::AccessibilityQueryService*
+AutofillClient::GetAccessibilityQueryService() {
   return nullptr;
 }
 
-void AutofillClient::OfferPlusAddressCreation(
-    const url::Origin& main_frame_origin,
-    bool is_manual_fallback,
-    PlusAddressCallback callback) {}
+PasswordManagerDelegate* AutofillClient::GetPasswordManagerDelegate(
+    const FieldGlobalId& field_id) {
+  return nullptr;
+}
 
-void AutofillClient::ShowPlusAddressError(
-    PlusAddressErrorDialogType error_dialog_type,
-    base::OnceClosure on_accepted) {}
+void AutofillClient::GetAiPageContent(GetAiPageContentCallback callback) {
+  std::move(callback).Run(std::nullopt);
+}
 
-void AutofillClient::ShowPlusAddressAffiliationError(
-    std::u16string affiliated_domain,
-    std::u16string affiliated_plus_address,
-    base::OnceClosure on_accepted) {}
+AutofillAiManager* AutofillClient::GetAutofillAiManager() {
+  return nullptr;
+}
+
+AutofillAiModelCache* AutofillClient::GetAutofillAiModelCache() {
+  return nullptr;
+}
+
+AutofillAiModelExecutor* AutofillClient::GetAutofillAiModelExecutor() {
+  return nullptr;
+}
+
+optimization_guide::RemoteModelExecutor*
+AutofillClient::GetRemoteModelExecutor() {
+  return nullptr;
+}
+
+IdentityCredentialDelegate* AutofillClient::GetIdentityCredentialDelegate() {
+  return nullptr;
+}
+
+const GoogleGroupsManager* AutofillClient::GetGoogleGroupsManager() const {
+  return nullptr;
+}
 
 payments::PaymentsAutofillClient* AutofillClient::GetPaymentsAutofillClient() {
   return nullptr;
@@ -122,10 +175,6 @@ profile_metrics::BrowserProfileType AutofillClient::GetProfileType() const {
   return profile_metrics::BrowserProfileType::kRegular;
 }
 
-FastCheckoutClient* AutofillClient::GetFastCheckoutClient() {
-  return nullptr;
-}
-
 LogManager* AutofillClient::GetCurrentLogManager() {
   return nullptr;
 }
@@ -151,9 +200,41 @@ void AutofillClient::TriggerUserPerceptionOfAutofillSurvey(
   NOTIMPLEMENTED();
 }
 
+void AutofillClient::TriggerDeclinedSaveAddressReasonSurvey() {
+  NOTIMPLEMENTED();
+}
+
+void AutofillClient::TriggerAutofillAiFillingJourneySurvey(
+    bool suggestion_accepted,
+    EntityType entity_type,
+    const base::flat_set<EntityTypeName>& saved_entities,
+    const FieldTypeSet& triggering_field_types) {
+  NOTIMPLEMENTED();
+}
+
+void AutofillClient::TriggerAutofillAiSavePromptSurvey(
+    bool prompt_accepted,
+    EntityType entity_type,
+    const base::flat_set<EntityTypeName>& saved_entities) {
+  NOTIMPLEMENTED();
+}
+
+bool AutofillClient::IsTabInActorMode() const {
+  return false;
+}
+
+ActorKeyMetricsRecorder* AutofillClient::GetActorKeyMetricsRecorder() {
+  return nullptr;
+}
+
+std::unique_ptr<device_reauth::DeviceAuthenticator>
+AutofillClient::GetDeviceAuthenticator(std::string histogram) {
+  return nullptr;
+}
+
 std::unique_ptr<device_reauth::DeviceAuthenticator>
 AutofillClient::GetDeviceAuthenticator() {
-  return nullptr;
+  return GetDeviceAuthenticator("");
 }
 
 void AutofillClient::ShowPlusAddressEmailOverrideNotification(
@@ -170,12 +251,6 @@ void AutofillClient::HideAutofillFieldIph() {}
 
 void AutofillClient::NotifyIphFeatureUsed(AutofillClient::IphFeature feature) {}
 
-std::optional<AutofillClient::PopupScreenLocation>
-AutofillClient::GetPopupScreenLocation() const {
-  NOTIMPLEMENTED();
-  return std::nullopt;
-}
-
 std::optional<AutofillClient::SuggestionUiSessionId>
 AutofillClient::GetSessionIdForCurrentAutofillSuggestions() const {
   return std::nullopt;
@@ -189,8 +264,25 @@ base::span<const Suggestion> AutofillClient::GetAutofillSuggestions() const {
 void AutofillClient::UpdateAutofillSuggestions(
     const std::vector<Suggestion>& suggestions,
     FillingProduct main_filling_product,
-    AutofillSuggestionTriggerSource trigger_source) {
+    AutofillSuggestionTriggerSource trigger_source,
+    AutofillSuggestionsIgnoreFocusLoss ignore_focus_loss) {
   NOTIMPLEMENTED();
+}
+
+bool AutofillClient::IsCvcSavingSupported() const {
+  return true;
+}
+
+bool AutofillClient::IsCreditCardUploadEnabled() const {
+  return ::autofill::IsCreditCardUploadEnabled(
+      GetSyncService(),
+      GetPersonalDataManager()
+          .payments_data_manager()
+          .GetCountryCodeForExperimentGroup(),
+      GetPersonalDataManager()
+          .payments_data_manager()
+          .GetPaymentsSigninStateForMetrics(),
+      const_cast<AutofillClient*>(this)->GetCurrentLogManager());
 }
 
 void AutofillClient::set_test_addresses(
@@ -213,6 +305,63 @@ void AutofillClient::TriggerPlusAddressUserPerceptionSurvey(
 const syncer::SyncService* AutofillClient::GetSyncService() const {
   return const_cast<const syncer::SyncService*>(
       const_cast<AutofillClient*>(this)->GetSyncService());
+}
+
+optimization_guide::ModelQualityLogsUploaderService*
+AutofillClient::GetMqlsUploadService() {
+  return nullptr;
+}
+
+void AutofillClient::ShowEntityImportBubble(
+    EntityInstance new_entity,
+    std::optional<EntityInstance> old_entity,
+    bool save_is_synchronous,
+    EntityImportPromptResultCallback prompt_closed_callback) {}
+
+void AutofillClient::CloseEntityImportBubble() {
+  NOTIMPLEMENTED();
+}
+
+void AutofillClient::ShowAutofillAiLocalSaveNotification() {
+  NOTIMPLEMENTED();
+}
+
+void AutofillClient::ShowAutofillAiFailureNotification(std::u16string message) {
+  NOTIMPLEMENTED();
+}
+
+void AutofillClient::ShowEmailVerifiedToast() {
+  NOTIMPLEMENTED();
+}
+
+OtpFieldDetector* AutofillClient::GetOtpFieldDetector() {
+  return nullptr;
+}
+
+FormPredictionsTracker* AutofillClient::GetFormPredictionsTracker() {
+  return nullptr;
+}
+
+one_time_tokens::OneTimeTokenService* AutofillClient::GetOneTimeTokenService()
+    const {
+  return nullptr;
+}
+
+bool AutofillClient::DocumentUsedWebOTP() {
+  return false;
+}
+
+PasswordManagerAutofillHelperDelegate*
+AutofillClient::GetPasswordManagerAutofillHelper() {
+  return nullptr;
+}
+
+AutofillManager* AutofillClient::GetAutofillManagerForPrimaryMainFrame() {
+  return nullptr;
+}
+
+OtpPhishGuardDelegate* AutofillClient::GetOtpPhishGuardDelegate() {
+  return nullptr;
 }
 
 }  // namespace autofill

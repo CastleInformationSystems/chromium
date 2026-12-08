@@ -10,6 +10,7 @@
 #include "base/path_service.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "build/build_config.h"
@@ -17,37 +18,48 @@
 #include "chrome/browser/optimization_guide/browser_test_util.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
+#include "chrome/browser/page_content_annotations/multi_source_page_context_fetcher.h"
 #include "chrome/browser/page_content_annotations/page_content_annotations_service_factory.h"
+#include "chrome/browser/page_content_annotations/page_content_extraction_service_factory.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/history/core/browser/features.h"
 #include "components/history/core/browser/history_database.h"
 #include "components/history/core/browser/history_db_task.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/test/history_service_test_util.h"
 #include "components/network_session_configurator/common/network_switches.h"
-#include "components/optimization_guide/core/execution_status.h"
+#include "components/optimization_guide/core/delivery/test_model_info_builder.h"
+#include "components/optimization_guide/core/inference/execution_status.h"
 #include "components/optimization_guide/core/optimization_guide_enums.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
-#include "components/optimization_guide/core/optimization_guide_test_util.h"
-#include "components/optimization_guide/core/test_model_info_builder.h"
+#include "components/optimization_guide/core/optimization_guide_proto_util.h"
 #include "components/optimization_guide/machine_learning_tflite_buildflags.h"
 #include "components/optimization_guide/proto/page_entities_metadata.pb.h"
+#include "components/page_content_annotations/content/page_content_annotations_web_contents_observer.h"
+#include "components/page_content_annotations/content/page_content_extraction_service.h"
 #include "components/page_content_annotations/core/page_content_annotations_enums.h"
 #include "components/page_content_annotations/core/page_content_annotations_features.h"
 #include "components/page_content_annotations/core/page_content_annotations_switches.h"
+#include "components/page_content_annotations/core/page_content_extraction_types.h"
+#include "components/page_content_annotations/core/test_page_content_annotations_service.h"
 #include "components/page_content_annotations/core/test_page_content_annotator.h"
+#include "components/passage_embeddings/core/passage_embeddings_test_util.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "net/dns/mock_host_resolver.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_source.h"
 #include "services/metrics/public/mojom/ukm_interface.mojom-forward.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "third_party/blink/public/common/features.h"
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/login/test/device_state_mixin.h"
 #include "chrome/browser/ash/login/test/guest_session_mixin.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
@@ -68,15 +80,31 @@ class TestPageContentAnnotationsObserver
     : public PageContentAnnotationsService::PageContentAnnotationsObserver {
  public:
   void OnPageContentAnnotated(
-      const GURL& url,
+      const HistoryVisit& visit,
       const PageContentAnnotationsResult& result) override {
     last_page_content_annotations_result_ = result;
   }
+
+  const std::optional<PageContentAnnotationsResult>&
+  last_page_content_annotations_result() const {
+    return last_page_content_annotations_result_;
+  }
+
+ private:
   std::optional<PageContentAnnotationsResult>
       last_page_content_annotations_result_;
 };
 
 #endif
+
+// Generates a unique id for tab's WebContents that's sufficient for test
+// purposes.
+// TODO(crbug.com/440643544): Update if/when a usable tab ID is implemented in
+// production for all platforms.
+
+std::optional<int64_t> MakeTabId(content::WebContents* web_contents) {
+  return reinterpret_cast<int64_t>(web_contents);
+}
 
 }  // namespace
 
@@ -170,7 +198,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceKioskModeBrowserTest,
                          browser()->profile()));
 }
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
 class PageContentAnnotationsServiceEphemeralProfileBrowserTest
     : public MixinBasedInProcessBrowserTest {
  public:
@@ -227,17 +255,12 @@ class PageContentAnnotationsServiceBrowserTest : public InProcessBrowserTest {
           {
               {"write_to_history_service", "true"},
           }},
-         {features::kPageVisibilityPageContentAnnotations, {}}},
+         {features::kPageVisibilityPageContentAnnotations, {}},
+         {history::kVisitedLinksOn404, {}}},
         /*disabled_features=*/{
             optimization_guide::features::kPreventLongRunningPredictionModels});
   }
   ~PageContentAnnotationsServiceBrowserTest() override = default;
-
-  // TODO(crbug.com/40285326): This fails with the field trial testing config.
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    InProcessBrowserTest::SetUpCommandLine(command_line);
-    command_line->AppendSwitch("disable-field-trial-config");
-  }
 
   void set_load_model_on_startup(bool load_model_on_startup) {
     load_model_on_startup_ = load_model_on_startup;
@@ -485,6 +508,25 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
       "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", 0);
 }
 
+IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
+                       404VisitIgnored) {
+  base::HistogramTester histogram_tester;
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+  TestPageContentAnnotator test_annotator;
+  test_annotator.UseVisibilityScores(std::nullopt, {{std::string(), 0.5}});
+  service()->OverridePageContentAnnotatorForTesting(&test_annotator);
+#endif
+
+  GURL url(embedded_test_server()->GetURL("a.test", "/page404.html"));
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  base::RunLoop().RunUntilIdle();
+
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", 0);
+}
+
 #if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
                        ENPageVisibilityModel_GoldenData) {
@@ -633,11 +675,22 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBrowserTest,
       &histogram_tester,
       "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", 1);
 
-  EXPECT_TRUE(observer.last_page_content_annotations_result_.has_value());
+  ASSERT_TRUE(observer.last_page_content_annotations_result().has_value());
   EXPECT_EQ(AnnotationType::kContentVisibility,
-            observer.last_page_content_annotations_result_->GetType());
-  EXPECT_NE(-1.0, observer.last_page_content_annotations_result_
+            observer.last_page_content_annotations_result()->GetType());
+  EXPECT_NE(-1.0, observer.last_page_content_annotations_result()
                       ->GetContentVisibilityScore());
+  EXPECT_TRUE(
+      PageContentAnnotationsWebContentsObserver::GetOrCreateForWebContents(
+          browser()->tab_strip_model()->GetActiveWebContents(),
+          *PageContentAnnotationsServiceFactory::GetForProfile(
+              browser()->profile()),
+          PageContentExtractionServiceFactory::GetForProfile(
+              browser()->profile()),
+          base::BindRepeating(&page_content_annotations::FetchPageContext),
+          base::BindRepeating(&MakeTabId))
+          ->content_visibility_score()
+          .has_value());
 }
 
 class PageContentAnnotationsServiceRemoteMetadataBrowserTest
@@ -681,7 +734,8 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceRemoteMetadataBrowserTest,
   category2->set_score(0.75);
   page_entities_metadata.set_alternative_title("alternative title");
   optimization_guide::OptimizationMetadata metadata;
-  metadata.SetAnyMetadataForTesting(page_entities_metadata);
+  metadata.set_any_metadata(
+      optimization_guide::AnyWrapProto(page_entities_metadata));
   OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
       ->AddHintForTesting(url, optimization_guide::proto::PAGE_ENTITIES,
                           metadata);
@@ -723,7 +777,8 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceRemoteMetadataBrowserTest,
   category2->set_category_id("othercategory");
   category2->set_score(0.75);
   optimization_guide::OptimizationMetadata metadata;
-  metadata.SetAnyMetadataForTesting(page_entities_metadata);
+  metadata.set_any_metadata(
+      optimization_guide::AnyWrapProto(page_entities_metadata));
   OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
       ->AddHintForTesting(url, optimization_guide::proto::PAGE_ENTITIES,
                           metadata);
@@ -753,7 +808,8 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceRemoteMetadataBrowserTest,
   optimization_guide::proto::PageEntitiesMetadata page_entities_metadata;
   page_entities_metadata.set_alternative_title("alternative title");
   optimization_guide::OptimizationMetadata metadata;
-  metadata.SetAnyMetadataForTesting(page_entities_metadata);
+  metadata.set_any_metadata(
+      optimization_guide::AnyWrapProto(page_entities_metadata));
   OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
       ->AddHintForTesting(url, optimization_guide::proto::PAGE_ENTITIES,
                           metadata);
@@ -775,7 +831,8 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceRemoteMetadataBrowserTest,
 
   optimization_guide::proto::PageEntitiesMetadata page_entities_metadata;
   optimization_guide::OptimizationMetadata metadata;
-  metadata.SetAnyMetadataForTesting(page_entities_metadata);
+  metadata.set_any_metadata(
+      optimization_guide::AnyWrapProto(page_entities_metadata));
   OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
       ->AddHintForTesting(url, optimization_guide::proto::PAGE_ENTITIES,
                           metadata);
@@ -794,9 +851,7 @@ class PageContentAnnotationsServiceSalientImageMetadataBrowserTest
  public:
   PageContentAnnotationsServiceSalientImageMetadataBrowserTest() {
     scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{features::kPageContentAnnotations, {}},
-         {features::kPageContentAnnotationsPersistSalientImageMetadata,
-          {{"supported_countries", "*"}, {"supported_locales", "*"}}}},
+        {{features::kPageContentAnnotations, {}}},
         /*disabled_features=*/{});
     set_load_model_on_startup(false);
   }
@@ -816,7 +871,8 @@ IN_PROC_BROWSER_TEST_F(
 
   optimization_guide::proto::SalientImageMetadata salient_image_metadata;
   optimization_guide::OptimizationMetadata metadata;
-  metadata.SetAnyMetadataForTesting(salient_image_metadata);
+  metadata.set_any_metadata(
+      optimization_guide::AnyWrapProto(salient_image_metadata));
   OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
       ->AddHintForTesting(url, optimization_guide::proto::SALIENT_IMAGE,
                           metadata);
@@ -841,7 +897,8 @@ IN_PROC_BROWSER_TEST_F(
   salient_image_metadata.add_thumbnails();
   salient_image_metadata.add_thumbnails();
   optimization_guide::OptimizationMetadata metadata;
-  metadata.SetAnyMetadataForTesting(salient_image_metadata);
+  metadata.set_any_metadata(
+      optimization_guide::AnyWrapProto(salient_image_metadata));
   OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
       ->AddHintForTesting(url, optimization_guide::proto::SALIENT_IMAGE,
                           metadata);
@@ -867,7 +924,8 @@ IN_PROC_BROWSER_TEST_F(
   salient_image_metadata.add_thumbnails()->set_image_url(
       "http://gstatic.com/image");
   optimization_guide::OptimizationMetadata metadata;
-  metadata.SetAnyMetadataForTesting(salient_image_metadata);
+  metadata.set_any_metadata(
+      optimization_guide::AnyWrapProto(salient_image_metadata));
   OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
       ->AddHintForTesting(url, optimization_guide::proto::SALIENT_IMAGE,
                           metadata);
@@ -931,8 +989,15 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceNoHistoryTest,
   EXPECT_FALSE(ModelAnnotationsFieldsAreSetForURL(url));
 }
 
+// TODO(crbug.com/451682393): Disabled on Linux dbg due to flakiness.
+#if BUILDFLAG(IS_LINUX) && !defined(NDEBUG)
+#define MAYBE_ModelExecutesAndUsesCachedResult \
+  DISABLED_ModelExecutesAndUsesCachedResult
+#else
+#define MAYBE_ModelExecutesAndUsesCachedResult ModelExecutesAndUsesCachedResult
+#endif
 IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceNoHistoryTest,
-                       ModelExecutesAndUsesCachedResult) {
+                       MAYBE_ModelExecutesAndUsesCachedResult) {
   TestPageContentAnnotator test_annotator;
   test_annotator.UseVisibilityScores(std::nullopt, {{"Test Page", 0.5}});
   service()->OverridePageContentAnnotatorForTesting(&test_annotator);
@@ -946,7 +1011,7 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceNoHistoryTest,
     optimization_guide::RetryForHistogramUntilCountReached(
         &histogram_tester,
         "OptimizationGuide.PageContentAnnotationsService.ContentAnnotated", 1);
-
+    base::RunLoop().RunUntilIdle();
     histogram_tester.ExpectUniqueSample(
         "OptimizationGuide.PageContentAnnotations.AnnotateVisitResultCached",
         false, 1);
@@ -1138,17 +1203,189 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceBatchVisitTest,
   EXPECT_FALSE(ModelAnnotationsFieldsAreSetForURL(url));
 }
 
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+
+class FakeEmbedderMetadataProvider
+    : public passage_embeddings::EmbedderMetadataProvider {
+ public:
+  FakeEmbedderMetadataProvider() = default;
+  ~FakeEmbedderMetadataProvider() override = default;
+
+  // passage_embeddings::EmbedderMetadataProvider:
+  void AddObserver(
+      passage_embeddings::EmbedderMetadataObserver* observer) override {
+    observer_list_.AddObserver(observer);
+  }
+  void RemoveObserver(
+      passage_embeddings::EmbedderMetadataObserver* observer) override {
+    observer_list_.RemoveObserver(observer);
+  }
+
+  void NotifyObservers() {
+    observer_list_.Notify(
+        &passage_embeddings::EmbedderMetadataObserver::EmbedderMetadataUpdated,
+        passage_embeddings::EmbedderMetadata(1, 768));
+  }
+
+ private:
+  base::ObserverList<passage_embeddings::EmbedderMetadataObserver>
+      observer_list_;
+};
+
+class FakeEmbedder : public passage_embeddings::TestEmbedder {
+ public:
+  FakeEmbedder() = default;
+  ~FakeEmbedder() override = default;
+
+  // passage_embeddings::TestEmbedder:
+  passage_embeddings::Embedder::TaskId ComputePassagesEmbeddings(
+      passage_embeddings::PassagePriority priority,
+      std::vector<std::string> passages,
+      ComputePassagesEmbeddingsCallback callback) override {
+    if (status_ == passage_embeddings::ComputeEmbeddingsStatus::kSuccess) {
+      passage_embeddings::TestEmbedder::ComputePassagesEmbeddings(
+          priority, passages, std::move(callback));
+      return 0;
+    }
+
+    std::move(callback).Run(passages, {}, 0, status_);
+    return 0;
+  }
+
+  void set_status(passage_embeddings::ComputeEmbeddingsStatus status) {
+    status_ = status;
+  }
+
+ private:
+  passage_embeddings::ComputeEmbeddingsStatus status_ =
+      passage_embeddings::ComputeEmbeddingsStatus::kSuccess;
+};
+
+class PageContentAnnotationsServiceOnDeviceCategoryClassifierTest
+    : public InProcessBrowserTest {
+ public:
+  void SetUp() override {
+    scoped_feature_list_.InitWithFeatures(
+        {features::kPageContentAnnotations,
+         features::kOnDeviceCategoryClassifier},
+        /*disabled_features=*/{});
+    InProcessBrowserTest::SetUp();
+  }
+
+  void TearDown() override {
+    scoped_feature_list_.Reset();
+    InProcessBrowserTest::TearDown();
+  }
+
+  void SetUpOnMainThread() override {
+    host_resolver()->AddRule("*", "127.0.0.1");
+    InProcessBrowserTest::SetUpOnMainThread();
+
+    embedded_test_server()->ServeFilesFromSourceDirectory(
+        "chrome/test/data/optimization_guide");
+    ASSERT_TRUE(embedded_test_server()->Start());
+  }
+
+  void SetUpBrowserContextKeyedServices(
+      content::BrowserContext* browser_context) override {
+    PageContentAnnotationsServiceFactory::GetInstance()
+        ->SetTestingFactoryAndUse(
+            browser_context,
+            base::BindRepeating([](content::BrowserContext* context)
+                                    -> std::unique_ptr<KeyedService> {
+              Profile* profile = Profile::FromBrowserContext(context);
+              return TestPageContentAnnotationsService::Create(
+                  OptimizationGuideKeyedServiceFactory::GetForProfile(profile),
+                  HistoryServiceFactory::GetForProfile(
+                      profile, ServiceAccessType::IMPLICIT_ACCESS));
+            }));
+  }
+
+  PageContentAnnotationsService* service() {
+    return PageContentAnnotationsServiceFactory::GetForProfile(
+        browser()->profile());
+  }
+
+  void PushClassifierModel(
+      optimization_guide::proto::OptimizationTarget optimization_target) {
+    base::FilePath test_data_dir;
+    base::PathService::Get(base::DIR_SRC_TEST_DATA_ROOT, &test_data_dir);
+    OptimizationGuideKeyedServiceFactory::GetForProfile(browser()->profile())
+        ->OverrideTargetModelForTesting(
+            optimization_target,
+            optimization_guide::TestModelInfoBuilder()
+                .SetModelFilePath(test_data_dir.AppendASCII(
+                    "components/test/data/page_content_annotations/"
+                    "edu_classifier.tflite"))
+                .Build());
+  }
+
+  void NotifyEmbedderMetadata() {
+    embedder_metadata_provider_.NotifyObservers();
+  }
+
+  void UpdateEmbedderStatus(
+      passage_embeddings::ComputeEmbeddingsStatus status) {
+    embedder_.set_status(status);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+  FakeEmbedderMetadataProvider embedder_metadata_provider_;
+  FakeEmbedder embedder_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    PageContentAnnotationsServiceOnDeviceCategoryClassifierTest,
+    ObserverNotified) {
+  TestPageContentAnnotationsObserver observer;
+  service()->AddObserver(AnnotationType::kCategoryClassifier, &observer);
+
+  GURL url(embedded_test_server()->GetURL("/hello.html"));
+  // Navigate to a URL so that the service has a HistoryVisit associated with
+  // it in its internal cache.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  // Category classifier is triggered after navigation and once embeddings are
+  // available. Here we manually trigger the notification to the service to
+  // verify it correctly forwards it to its observers.
+  std::vector<Category> categories = {
+      {CategoryType::kEducation, 0.5},
+      {CategoryType::kShopping, 0.8},
+  };
+
+  service()->OnCategoriesClassified(url, /*source_id=*/0, categories);
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return observer.last_page_content_annotations_result().has_value();
+  }));
+
+  EXPECT_EQ(observer.last_page_content_annotations_result()->GetType(),
+            AnnotationType::kCategoryClassifier);
+  const std::vector<Category>& results =
+      observer.last_page_content_annotations_result()->GetCategoryResults();
+  EXPECT_EQ(results.size(), 2u);
+  EXPECT_EQ(results[0].category_type, CategoryType::kEducation);
+  EXPECT_EQ(results[0].score, 0.5f);
+  EXPECT_EQ(results[1].category_type, CategoryType::kShopping);
+  EXPECT_EQ(results[1].score, 0.8f);
+
+  service()->RemoveObserver(AnnotationType::kCategoryClassifier, &observer);
+}
+
+#endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+
 class PageContentAnnotationsServiceContentExtractionTest
     : public InProcessBrowserTest {
  public:
-  virtual void InitializeFeaureList() {
+  virtual void InitializeFeatureList() {
     scoped_feature_list_.InitAndEnableFeatureWithParameters(
         features::kAnnotatedPageContentExtraction,
         {{"capture_delay", "0s"}, {"include_inner_text", "true"}});
   }
 
   void SetUp() override {
-    InitializeFeaureList();
+    InitializeFeatureList();
     InProcessBrowserTest::SetUp();
   }
 
@@ -1183,11 +1420,11 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionTest,
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "OptimizationGuide.AIPageContent.TotalLatency", 1);
   histogram_tester.ExpectTotalCount(
-      "OptimizationGuide.AnnotatedPageContent.TotalSize2", 1);
+      "OptimizationGuide.AnnotatedPageContent.TotalSize2.Default", 1);
   histogram_tester.ExpectTotalCount(
       "OptimizationGuide.AnnotatedPageContent.TotalWordCount", 1);
   histogram_tester.ExpectTotalCount(
-      "OptimizationGuide.AnnotatedPageContent.TotalNodeCount", 1);
+      "OptimizationGuide.AnnotatedPageContent.TotalNodeCount.Default", 1);
   histogram_tester.ExpectTotalCount(
       "OptimizationGuide.AnnotatedPageContent.ComputeMetricsLatency", 1);
 
@@ -1218,12 +1455,177 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionTest,
                  kExtractionLatencyName));
 }
 
+IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionTest,
+                       Subframe) {
+  base::HistogramTester histogram_tester;
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("/optimization_guide/iframe.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+  optimization_guide::RetryForHistogramUntilCountReached(
+      &histogram_tester, "OptimizationGuide.AIPageContent.TotalLatency", 1);
+
+  // Navigate the iframe and wait for it to load. The extraction should be
+  // triggered immediately and it currently waits for the next frame if the
+  // lifecycle isn't clean. So wait for a couple of frames and ensure no
+  // extraction was triggered.
+  content::TestNavigationObserver nav_obsever(web_contents);
+  ASSERT_TRUE(
+      ExecJs(web_contents->GetPrimaryMainFrame(),
+             "document.getElementsByTagName('iframe')[0].src='hello.html'"));
+  nav_obsever.Wait();
+
+  for (int i = 0; i < 2; i++) {
+    base::test::TestFuture<void> done;
+    NotifyCopyableViewInWebContents(web_contents, done.GetCallback());
+    ASSERT_TRUE(done.Wait());
+  }
+
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.AIPageContent.TotalLatency", 1);
+}
+
+class PageContentAnnotationsServiceContentExtractionResponseCodeTest
+    : public PageContentAnnotationsServiceContentExtractionTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  void InitializeFeatureList() override {
+    std::vector<base::test::FeatureRefAndParams> enabled_features_with_params =
+        {{features::kAnnotatedPageContentExtraction,
+          {{"capture_delay", "0s"}, {"include_inner_text", "true"}}}};
+    std::vector<base::test::FeatureRef> disabled_features;
+
+    bool are_404_navigations_saved_to_history = GetParam();
+    if (are_404_navigations_saved_to_history) {
+      enabled_features_with_params.push_back({history::kVisitedLinksOn404, {}});
+    } else {
+      disabled_features.push_back(history::kVisitedLinksOn404);
+    }
+
+    scoped_feature_list_.InitWithFeaturesAndParameters(
+        enabled_features_with_params, disabled_features);
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(
+    PageContentAnnotationsServiceContentExtractionResponseCodeTest,
+    SameDocumentNonErrorNavigation) {
+  base::HistogramTester histogram_tester;
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+  base::test::TestFuture<void> future;
+  ukm_recorder.SetOnAddEntryCallback(
+      ukm::builders::OptimizationGuide_AnnotatedPageContent::kEntryName,
+      future.GetRepeatingCallback());
+
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  GURL initial_url(embedded_test_server()->GetURL("a.test", "/links.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, initial_url,
+                                                      1);
+  GURL same_doc_url(
+      embedded_test_server()->GetURL("a.test", "/links.html#ref"));
+  content::NavigationHandleCommitObserver handle_observer(web_contents,
+                                                          same_doc_url);
+  ASSERT_TRUE(NavigateToURL(web_contents, same_doc_url));
+  ASSERT_TRUE(handle_observer.has_committed());
+  ASSERT_TRUE(handle_observer.was_same_document());
+
+  // We should treat same-document navigations as having the same status code
+  // as the navigation that brought us to the current document. For non-error
+  // navigations, that means extracting page content.
+  EXPECT_TRUE(future.Wait());
+  auto entries = ukm_recorder.GetEntriesByName(
+      ukm::builders::OptimizationGuide_AnnotatedPageContent::kEntryName);
+  EXPECT_EQ(1u, entries.size());
+  auto* entry = entries[0].get();
+  EXPECT_EQ(11,
+            *ukm_recorder.GetEntryMetric(
+                entry, ukm::builders::OptimizationGuide_AnnotatedPageContent::
+                           kWordsCountName));
+  EXPECT_EQ(7,
+            *ukm_recorder.GetEntryMetric(
+                entry, ukm::builders::OptimizationGuide_AnnotatedPageContent::
+                           kNodeCountName));
+  EXPECT_LT(0,
+            *ukm_recorder.GetEntryMetric(
+                entry, ukm::builders::OptimizationGuide_AnnotatedPageContent::
+                           kTotalSizeName));
+  EXPECT_TRUE(ukm_recorder.GetEntryMetric(
+      entry, ukm::builders::OptimizationGuide_AnnotatedPageContent::
+                 kExtractionLatencyName));
+}
+
+IN_PROC_BROWSER_TEST_P(
+    PageContentAnnotationsServiceContentExtractionResponseCodeTest,
+    SameDocument404Navigation) {
+  base::HistogramTester histogram_tester;
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  GURL initial_url(embedded_test_server()->GetURL("a.test", "/page404.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, initial_url,
+                                                      1);
+  GURL same_doc_url(
+      embedded_test_server()->GetURL("a.test", "/page404.html#fragment"));
+  content::NavigationHandleCommitObserver handle_observer(web_contents,
+                                                          same_doc_url);
+  ASSERT_TRUE(NavigateToURL(web_contents, same_doc_url));
+  ASSERT_TRUE(handle_observer.has_committed());
+  ASSERT_TRUE(handle_observer.was_same_document());
+
+  // Since we later are expecting a negative, we first need to wait for any
+  // posted tasks to complete to ensure we're not `EXPECT`ing too early. We set
+  // `features::kAnnotatedPageContentExtraction::capture_delay` to 0 seconds in
+  // the test setup, so a small time delta should ensure our task is queued
+  // behind any scheduled content extraction requests. This pattern isn't ideal,
+  // but since we don't have access to `TaskEnvironment` and we can't pass a
+  // callback, it's the best we can do.
+  base::RunLoop ui_thread_delayed_task_loop;
+  content::GetUIThreadTaskRunner()->PostDelayedTask(
+      FROM_HERE,
+      base::BindLambdaForTesting([&]() { ui_thread_delayed_task_loop.Quit(); }),
+      base::Milliseconds(10));
+  ui_thread_delayed_task_loop.Run();
+
+  // 404 navigations should be ignored by OptimizationGuide, and we should treat
+  // same-document navigations as having the same status code as the navigation
+  // that brought us to the current document, so we should *not* trigger a page
+  // content extraction from this navigation.
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.AnnotatedPageContent.TotalSize2.Default", 0);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.AnnotatedPageContent.TotalWordCount", 0);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.AnnotatedPageContent.TotalNodeCount.Default", 0);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.AnnotatedPageContent.ComputeMetricsLatency", 0);
+
+  histogram_tester.ExpectTotalCount("OptimizationGuide.InnerText.TotalSize2",
+                                    0);
+
+  auto entries = ukm_recorder.GetEntriesByName(
+      ukm::builders::OptimizationGuide_AnnotatedPageContent::kEntryName);
+  EXPECT_THAT(entries, testing::IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PageContentAnnotationsServiceContentExtractionResponseCodeTest,
+    ::testing::Bool());
+
 class PageContentAnnotationsServiceContentExtractionPdfTest
     : public PageContentAnnotationsServiceContentExtractionTest {
  public:
-  void InitializeFeaureList() override {
+  void InitializeFeatureList() override {
+    const char* capture_delay = "5s";
+#if defined(MEMORY_SANITIZER) || defined(ADDRESS_SANITIZER) || !defined(NDEBUG)
+    capture_delay = "10s";
+#endif  // defined(MEMORY_SANITIZER) || defined(ADDRESS_SANITIZER) ||
+        // !defined(NDEBUG)
     scoped_feature_list_.InitAndEnableFeatureWithParameters(
-        features::kAnnotatedPageContentExtraction, {{"capture_delay", "4s"}});
+        features::kAnnotatedPageContentExtraction,
+        {{"capture_delay", capture_delay}});
   }
 };
 
@@ -1278,5 +1680,112 @@ IN_PROC_BROWSER_TEST_F(PageContentAnnotationsServiceContentExtractionPdfTest,
 }
 
 #endif  // BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+
+class PageContentAnnotationsServiceContentExtractionTestNoFeatureFlag
+    : public PageContentAnnotationsServiceContentExtractionTest {
+ public:
+  void InitializeFeatureList() override {}
+};
+
+class FakeExtractionServiceObserver
+    : public PageContentExtractionService::Observer {
+ public:
+  void OnPageContentExtracted(
+      content::Page& page,
+      scoped_refptr<
+          const page_content_annotations::RefCountedAnnotatedPageContent>
+          page_content) override {
+    page_content_future_.SetValue(page_content->data);
+  }
+  void Wait() { EXPECT_TRUE(page_content_future_.Wait()); }
+  base::test::TestFuture<optimization_guide::proto::AnnotatedPageContent>
+      page_content_future_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    PageContentAnnotationsServiceContentExtractionTestNoFeatureFlag,
+    ObserverAddedAfterWebContentsInit) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->profile());
+  service->AddObserver(&observer);
+
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+
+  observer.Wait();
+  auto& page_content = observer.page_content_future_.Get();
+  EXPECT_TRUE(page_content.IsInitialized());
+
+  // Should have cached data for page since there was an observer registered.
+  ASSERT_TRUE(service->GetExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage()));
+  ASSERT_TRUE(service->GetServerUploadEligibilityForPage(
+      web_contents->GetPrimaryPage()));
+
+  service->RemoveObserver(&observer);
+
+  GURL new_url(embedded_test_server()->GetURL(
+      "a.test", "/optimization_guide/newurl.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, new_url, 1);
+
+  // Make sure cached content is cleared with a new navigation.
+  ASSERT_FALSE(service->GetExtractedPageContentAndEligibilityForPage(
+      web_contents->GetPrimaryPage()));
+  ASSERT_FALSE(service->GetServerUploadEligibilityForPage(
+      web_contents->GetPrimaryPage()));
+}
+
+class PageContentAnnotationsServiceContentExtractionTestActionable
+    : public InProcessBrowserTest {
+ public:
+  virtual void InitializeFeatureList() {
+    scoped_feature_list_.InitAndEnableFeatureWithParameters(
+        features::kAnnotatedPageContentExtraction,
+        {{"capture_delay", "0s"}, {"mode", "actionable"}});
+  }
+
+  void SetUp() override {
+    InitializeFeatureList();
+    InProcessBrowserTest::SetUp();
+  }
+
+  void SetUpOnMainThread() override {
+    host_resolver()->AddRule("*", "127.0.0.1");
+    InProcessBrowserTest::SetUpOnMainThread();
+
+    embedded_test_server()->ServeFilesFromSourceDirectory(
+        GetChromeTestDataDir());
+    ASSERT_TRUE(embedded_test_server()->Start());
+  }
+
+ protected:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    PageContentAnnotationsServiceContentExtractionTestActionable,
+    Basic) {
+  FakeExtractionServiceObserver observer;
+  auto* service =
+      PageContentExtractionServiceFactory::GetForProfile(browser()->profile());
+  service->AddObserver(&observer);
+
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  GURL url(embedded_test_server()->GetURL("a.test",
+                                          "/optimization_guide/hello.html"));
+  content::NavigateToURLBlockUntilNavigationsComplete(web_contents, url, 1);
+
+  observer.Wait();
+  auto& page_content = observer.page_content_future_.Get();
+  EXPECT_TRUE(page_content.IsInitialized());
+  EXPECT_EQ(page_content.mode(),
+            optimization_guide::proto::
+                ANNOTATED_PAGE_CONTENT_MODE_ACTIONABLE_ELEMENTS);
+}
 
 }  // namespace page_content_annotations

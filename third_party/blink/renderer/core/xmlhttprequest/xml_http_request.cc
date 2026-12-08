@@ -28,7 +28,6 @@
 #include <utility>
 
 #include "base/auto_reset.h"
-#include "base/containers/contains.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/numerics/safe_conversions.h"
@@ -74,7 +73,9 @@
 #include "third_party/blink/renderer/core/loader/threadable_loader.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/core/probe/async_task_context.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
+#include "third_party/blink/renderer/core/scheduler/task_attribution_util.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer_view.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_typed_array.h"
@@ -105,6 +106,7 @@
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
 namespace blink {
@@ -127,7 +129,7 @@ void FindCharsetInMediaType(const String& media_type,
   unsigned length = media_type.length();
 
   while (pos < length) {
-    pos = media_type.FindIgnoringASCIICase("charset", pos);
+    pos = media_type.FindIgnoringAsciiCase("charset", pos);
 
     if (pos == kNotFound)
       return;
@@ -205,13 +207,13 @@ bool ValidateOpenArguments(const AtomicString& method,
   if (!IsValidHTTPToken(method)) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kSyntaxError,
-        "'" + method + "' is not a valid HTTP method.");
+        StrCat({"'", method, "' is not a valid HTTP method."}));
     return false;
   }
 
   if (FetchUtils::IsForbiddenMethod(method)) {
-    exception_state.ThrowSecurityError("'" + method +
-                                       "' HTTP method is unsupported.");
+    exception_state.ThrowSecurityError(
+        StrCat({"'", method, "' HTTP method is unsupported."}));
     return false;
   }
 
@@ -299,11 +301,11 @@ XMLHttpRequest::State XMLHttpRequest::readyState() const {
 String XMLHttpRequest::responseText(ExceptionState& exception_state) {
   if (response_type_code_ != kResponseTypeDefault &&
       response_type_code_ != V8XMLHttpRequestResponseType::Enum::kText) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "The value is only accessible if the "
-                                      "object's 'responseType' is '' or 'text' "
-                                      "(was '" +
-                                          responseType().AsString() + "').");
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kInvalidStateError,
+        StrCat({"The value is only accessible if the object's 'responseType' "
+                "is '' or 'text' (was '",
+                responseType().AsStringView(), "')."}));
     return String();
   }
   if (error_ || (state_ != kLoading && state_ != kDone))
@@ -340,11 +342,11 @@ void XMLHttpRequest::InitResponseDocument() {
 Document* XMLHttpRequest::responseXML(ExceptionState& exception_state) {
   if (response_type_code_ != kResponseTypeDefault &&
       response_type_code_ != V8XMLHttpRequestResponseType::Enum::kDocument) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "The value is only accessible if the "
-                                      "object's 'responseType' is '' or "
-                                      "'document' (was '" +
-                                          responseType().AsString() + "').");
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kInvalidStateError,
+        StrCat({"The value is only accessible if the object's 'responseType' "
+                "is '' or 'document' (was '",
+                responseType().AsStringView(), "')."}));
     return nullptr;
   }
 
@@ -504,7 +506,8 @@ void XMLHttpRequest::setResponseType(
       GetExecutionContext() && GetExecutionContext()->IsWindow();
   // 1. If the current global object is not a Window object and the given value
   // is "document", then return.
-  if (!is_window && response_type == "document") {
+  if (!is_window &&
+      response_type == V8XMLHttpRequestResponseType::Enum::kDocument) {
     return;
   }
 
@@ -581,8 +584,9 @@ void XMLHttpRequest::DispatchReadyStateChangeEvent() {
       else
         action = XMLHttpRequestProgressEventThrottle::kFlush;
     }
-    std::optional<scheduler::TaskAttributionTracker::TaskScope>
-        task_attribution_scope = MaybeCreateTaskAttributionScope();
+    std::optional<scheduler::TaskAttributionTracker::TaskScope> task_scope(
+        SetCurrentTaskStateIfTopLevel(task_state_, GetExecutionContext(),
+                                      TaskScopeType::kXMLHttpRequest));
     progress_event_throttle_->DispatchReadyStateChangeEvent(
         Event::Create(event_type_names::kReadystatechange), action);
   }
@@ -656,7 +660,7 @@ void XMLHttpRequest::open(const AtomicString& method,
   state_ = kUnsent;
   error_ = false;
   upload_complete_ = false;
-  parent_task_ = nullptr;
+  task_state_ = nullptr;
 
   auto* window = DynamicTo<LocalDOMWindow>(GetExecutionContext());
   if (!async && window) {
@@ -829,7 +833,7 @@ void XMLHttpRequest::send(Document* document, ExceptionState& exception_state) {
     String body = CreateMarkup(document);
 
     http_body = EncodedFormData::Create(
-        UTF8Encoding().Encode(body, WTF::kNoUnencodables));
+        Utf8Encoding().Encode(body, UnencodableHandling::kNoUnencodables));
   }
 
   CreateRequest(std::move(http_body), exception_state);
@@ -843,7 +847,7 @@ void XMLHttpRequest::send(const String& body, ExceptionState& exception_state) {
 
   if (!body.IsNull() && AreMethodAndURLValidForSend()) {
     http_body = EncodedFormData::Create(
-        UTF8Encoding().Encode(body, WTF::kNoUnencodables));
+        Utf8Encoding().Encode(body, UnencodableHandling::kNoUnencodables));
     UpdateContentTypeAndCharset(AtomicString("text/plain;charset=UTF-8"),
                                 "UTF-8");
   }
@@ -894,9 +898,9 @@ void XMLHttpRequest::send(FormData* body, ExceptionState& exception_state) {
     // TODO (sof): override any author-provided charset= in the
     // content type value to UTF-8 ?
     if (!HasContentTypeRequestHeader()) {
-      AtomicString content_type =
-          AtomicString("multipart/form-data; boundary=") +
-          FetchUtils::NormalizeHeaderValue(http_body->Boundary().data());
+      AtomicString content_type = AtomicString(StrCat(
+          {"multipart/form-data; boundary=",
+           FetchUtils::NormalizeHeaderValue(http_body->Boundary().data())}));
       SetRequestHeaderInternal(http_names::kContentType, content_type);
     }
   }
@@ -1010,12 +1014,10 @@ void XMLHttpRequest::CreateRequest(scoped_refptr<EncodedFormData> http_body,
   if (async_) {
     CHECK(!execution_context.IsContextDestroyed());
     if (world_ && world_->IsMainWorld()) {
-      if (auto* tracker = scheduler::TaskAttributionTracker::From(
-              execution_context.GetIsolate())) {
-        parent_task_ = tracker->RunningTask();
-      }
+      task_state_ = CaptureCurrentTaskState(&execution_context);
     }
-    async_task_context_.Schedule(&execution_context, "XMLHttpRequest.send");
+    async_task_context_.Schedule(&execution_context, "XMLHttpRequest.send",
+                                 probe::AsyncTaskContext::ScanForAds::kTrue);
     DispatchProgressEvent(event_type_names::kLoadstart, 0, 0);
     // Event handler could have invalidated this send operation,
     // (re)setting the send flag and/or initiating another send
@@ -1277,9 +1279,10 @@ void XMLHttpRequest::DispatchProgressEvent(const AtomicString& type,
   uint64_t total =
       length_computable ? static_cast<uint64_t>(expected_length) : 0;
 
-  std::optional<scheduler::TaskAttributionTracker::TaskScope>
-      task_attribution_scope = MaybeCreateTaskAttributionScope();
   ExecutionContext* context = GetExecutionContext();
+  std::optional<scheduler::TaskAttributionTracker::TaskScope> task_scope(
+      SetCurrentTaskStateIfTopLevel(task_state_, context,
+                                    TaskScopeType::kXMLHttpRequest));
   probe::AsyncTask async_task(
       context, &async_task_context_,
       type == event_type_names::kLoadend ? nullptr : "progress", async_);
@@ -1308,8 +1311,8 @@ void XMLHttpRequest::HandleDidCancel() {
 
   pending_abort_event_ = PostCancellableTask(
       *GetExecutionContext()->GetTaskRunner(TaskType::kNetworking), FROM_HERE,
-      WTF::BindOnce(&XMLHttpRequest::HandleRequestError, WrapPersistent(this),
-                    DOMExceptionCode::kAbortError, event_type_names::kAbort));
+      BindOnce(&XMLHttpRequest::HandleRequestError, WrapPersistent(this),
+               DOMExceptionCode::kAbortError, event_type_names::kAbort));
 }
 
 void XMLHttpRequest::HandleRequestError(DOMExceptionCode exception_code,
@@ -1343,7 +1346,7 @@ void XMLHttpRequest::HandleRequestError(DOMExceptionCode exception_code,
   DispatchProgressEvent(event_type_names::kLoadend, /*received_length=*/0,
                         /*expected_length=*/0);
 
-  parent_task_ = nullptr;
+  task_state_ = nullptr;
 }
 
 // https://xhr.spec.whatwg.org/#the-overridemimetype()-method
@@ -1390,13 +1393,14 @@ void XMLHttpRequest::setRequestHeader(const AtomicString& name,
   if (!IsValidHTTPToken(name)) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kSyntaxError,
-        "'" + name + "' is not a valid HTTP header field name.");
+        StrCat({"'", name, "' is not a valid HTTP header field name."}));
     return;
   }
   if (!IsValidHTTPHeaderValue(normalized_value)) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kSyntaxError,
-        "'" + normalized_value + "' is not a valid HTTP header field value.");
+        StrCat({"'", normalized_value,
+                "' is not a valid HTTP header field value."}));
     return;
   }
 
@@ -1405,7 +1409,7 @@ void XMLHttpRequest::setRequestHeader(const AtomicString& name,
   // No script (privileged or not) can set unsafe headers.
   if (cors::IsForbiddenRequestHeader(name, value)) {
     LogConsoleError(GetExecutionContext(),
-                    "Refused to set unsafe header \"" + name + "\"");
+                    StrCat({"Refused to set unsafe header \"", name, "\""}));
     return;
   }
 
@@ -1419,8 +1423,8 @@ void XMLHttpRequest::SetRequestHeaderInternal(const AtomicString& name,
       << "Header values must be normalized";
   HTTPHeaderMap::AddResult result = request_headers_.Add(name, value);
   if (!result.is_new_entry) {
-    AtomicString new_value = result.stored_value->value + ", " + value;
-    result.stored_value->value = new_value;
+    result.stored_value->value =
+        AtomicString(StrCat({result.stored_value->value, ", ", value}));
   }
 }
 
@@ -1524,7 +1528,7 @@ const AtomicString& XMLHttpRequest::getResponseHeader(
 
   if (FetchUtils::IsForbiddenResponseHeaderName(name)) {
     LogConsoleError(GetExecutionContext(),
-                    "Refused to get unsafe header \"" + name + "\"");
+                    StrCat({"Refused to get unsafe header \"", name, "\""}));
     return g_null_atom;
   }
 
@@ -1536,9 +1540,9 @@ const AtomicString& XMLHttpRequest::getResponseHeader(
 
   if (response_.GetType() == network::mojom::FetchResponseType::kCors &&
       !cors::IsCorsSafelistedResponseHeader(name) &&
-      !base::Contains(access_control_expose_header_set, name.Ascii())) {
+      !access_control_expose_header_set.contains(name.Ascii())) {
     LogConsoleError(GetExecutionContext(),
-                    "Refused to get unsafe header \"" + name + "\"");
+                    StrCat({"Refused to get unsafe header \"", name, "\""}));
     return g_null_atom;
   }
   return response_.HttpHeaderField(name);
@@ -1577,7 +1581,7 @@ AtomicString XMLHttpRequest::GetResponseMIMEType() const {
 }
 
 // https://xhr.spec.whatwg.org/#final-charset
-WTF::TextEncoding XMLHttpRequest::FinalResponseCharset() const {
+TextEncoding XMLHttpRequest::FinalResponseCharset() const {
   // 1. Let label be null. [spec text]
   //
   // 2. If response MIME type's parameters["charset"] exists, then set label to
@@ -1600,9 +1604,9 @@ WTF::TextEncoding XMLHttpRequest::FinalResponseCharset() const {
   //
   // 7. Return encoding. [spec text]
   //
-  // We rely on WTF::TextEncoding() to return invalid TextEncoding for
+  // We rely on TextEncoding() to return invalid TextEncoding for
   // null, empty, or invalid/unsupported |label|.
-  return WTF::TextEncoding(label);
+  return TextEncoding(label);
 }
 
 void XMLHttpRequest::UpdateContentTypeAndCharset(
@@ -1621,7 +1625,7 @@ void XMLHttpRequest::UpdateContentTypeAndCharset(
 
   if (original_content_type != content_type) {
     UseCounter::Count(GetExecutionContext(), WebFeature::kReplaceCharsetInXHR);
-    if (!EqualIgnoringASCIICase(original_content_type, content_type)) {
+    if (!EqualIgnoringAsciiCase(original_content_type, content_type)) {
       UseCounter::Count(GetExecutionContext(),
                         WebFeature::kReplaceCharsetInXHRIgnoringCase);
     }
@@ -1633,7 +1637,7 @@ bool XMLHttpRequest::ResponseIsXML() const {
 }
 
 bool XMLHttpRequest::ResponseIsHTML() const {
-  return EqualIgnoringASCIICase(FinalResponseMIMETypeInternal(), "text/html");
+  return EqualIgnoringAsciiCase(FinalResponseMIMETypeInternal(), "text/html");
 }
 
 int XMLHttpRequest::status() const {
@@ -1788,7 +1792,7 @@ void XMLHttpRequest::EndLoading() {
       frame->GetPage()->GetChromeClient().AjaxSucceeded(frame);
   }
 
-  parent_task_ = nullptr;
+  task_state_ = nullptr;
 }
 
 void XMLHttpRequest::DidSendData(uint64_t bytes_sent,
@@ -1844,7 +1848,7 @@ std::unique_ptr<TextResourceDecoder> XMLHttpRequest::CreateDecoder() const {
         TextResourceDecoderOptions::CreateUTF8Decode()));
   }
 
-  WTF::TextEncoding final_response_charset = FinalResponseCharset();
+  TextEncoding final_response_charset = FinalResponseCharset();
   if (final_response_charset.IsValid()) {
     // If the final charset is given and valid, use the charset without
     // sniffing the content.
@@ -1866,12 +1870,12 @@ std::unique_ptr<TextResourceDecoder> XMLHttpRequest::CreateDecoder() const {
       [[fallthrough]];
     case V8XMLHttpRequestResponseType::Enum::kText:
       return std::make_unique<TextResourceDecoder>(TextResourceDecoderOptions(
-          TextResourceDecoderOptions::kPlainTextContent, UTF8Encoding()));
+          TextResourceDecoderOptions::kPlainTextContent, Utf8Encoding()));
 
     case V8XMLHttpRequestResponseType::Enum::kDocument:
       if (ResponseIsHTML()) {
         return std::make_unique<TextResourceDecoder>(TextResourceDecoderOptions(
-            TextResourceDecoderOptions::kHTMLContent, UTF8Encoding()));
+            TextResourceDecoderOptions::kHTMLContent, Utf8Encoding()));
       }
       return std::make_unique<TextResourceDecoder>(decoder_options_for_xml);
     case V8XMLHttpRequestResponseType::Enum::kJson:
@@ -2067,7 +2071,7 @@ void XMLHttpRequest::Trace(Visitor* visitor) const {
   visitor->Trace(world_);
   visitor->Trace(upload_);
   visitor->Trace(blob_loader_);
-  visitor->Trace(parent_task_);
+  visitor->Trace(task_state_);
   XMLHttpRequestEventTarget::Trace(visitor);
   ThreadableLoaderClient::Trace(visitor);
   DocumentParserClient::Trace(visitor);
@@ -2076,33 +2080,6 @@ void XMLHttpRequest::Trace(Visitor* visitor) const {
 
 bool XMLHttpRequest::HasRequestHeaderForTesting(AtomicString name) const {
   return request_headers_.Contains(name);
-}
-
-std::optional<scheduler::TaskAttributionTracker::TaskScope>
-XMLHttpRequest::MaybeCreateTaskAttributionScope() {
-  if (!parent_task_ || !GetExecutionContext() ||
-      GetExecutionContext()->IsContextDestroyed()) {
-    return std::nullopt;
-  }
-  // `parent_task_` being non-null implies that task tracking is enabled and
-  // this object is associated with the main world.
-  auto* script_state = ToScriptStateForMainWorld(GetExecutionContext());
-  CHECK(script_state);
-  auto* tracker =
-      scheduler::TaskAttributionTracker::From(script_state->GetIsolate());
-  CHECK(tracker);
-
-  // Don't create a new (nested) task scope if we're still in the parent task,
-  // otherwise we risk clobbering other propagated task state.
-  //
-  // TODO(crbug.com/1439971): Make this safe to do or move the logic into the
-  // task attribution implementation.
-  if (tracker->RunningTask() == parent_task_.Get()) {
-    return std::nullopt;
-  }
-  return tracker->CreateTaskScope(
-      script_state, parent_task_,
-      scheduler::TaskAttributionTracker::TaskScopeType::kXMLHttpRequest);
 }
 
 std::ostream& operator<<(std::ostream& ostream, const XMLHttpRequest* xhr) {

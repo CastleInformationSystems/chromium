@@ -4,20 +4,24 @@
 
 package org.chromium.chrome.browser.tasks.tab_management;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
 import android.os.Build;
 import android.view.View.OnClickListener;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.OneshotSupplier;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
+import org.chromium.base.supplier.SupplierUtils;
+import org.chromium.build.annotations.EnsuresNonNullIf;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.hub.DelegateButtonData;
@@ -33,8 +37,8 @@ import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthManager.Incog
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabModel;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabModelObserver;
+import org.chromium.chrome.browser.tabmodel.TabClosingSource;
 import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabList;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
@@ -44,15 +48,19 @@ import org.chromium.components.sensitive_content.SensitiveContentFeatures;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.List;
 import java.util.function.DoubleConsumer;
+import java.util.function.Supplier;
 
 /** A {@link Pane} representing the incognito tab switcher. */
+@NullMarked
 public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
     /** The means through which the tab was closed. */
     @IntDef({
         TabCloseMethod.SWIPE,
         TabCloseMethod.TAB_LIST_EDITOR,
         TabCloseMethod.TAB_GRID_DIALOG,
+        TabCloseMethod.CLOSED_WHILE_REAUTH_VISIBLE,
         TabCloseMethod.OTHER,
     })
     @Retention(RetentionPolicy.CLASS)
@@ -60,7 +68,8 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
         int SWIPE = 0;
         int TAB_LIST_EDITOR = 1;
         int TAB_GRID_DIALOG = 2;
-        int OTHER = 3;
+        int CLOSED_WHILE_REAUTH_VISIBLE = 3;
+        int OTHER = 4;
     }
 
     private final IncognitoTabModelObserver mIncognitoTabModelObserver =
@@ -85,19 +94,21 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
                 public void onIncognitoReauthSuccess() {
                     TabGroupModelFilter incognitoTabGroupModelFilter =
                             mIncognitoTabGroupModelFilterSupplier.get();
-                    @Nullable
                     TabSwitcherPaneCoordinator coordinator = getTabSwitcherPaneCoordinator();
-                    if (!getIsVisibleSupplier().get()
+                    if (!mIsVisibleSupplier.get()
                             || coordinator == null
                             || !incognitoTabGroupModelFilter.getTabModel().isActiveModel()) {
                         return;
                     }
 
-                    coordinator.resetWithTabList(incognitoTabGroupModelFilter);
+                    coordinator.resetWithListOfTabs(
+                            incognitoTabGroupModelFilter.getRepresentativeTabList());
                     coordinator.setInitialScrollIndexOffset();
                     coordinator.requestAccessibilityFocusOnCurrentTab();
 
                     setNewTabButtonEnabledState(/* enabled= */ true);
+
+                    mHubSearchEnabledStateSupplier.set(true);
                 }
 
                 @Override
@@ -107,17 +118,17 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
     private final TabModelObserver mTabModelObserver =
             new TabModelObserver() {
                 @Override
-                public void onFinishingTabClosure(Tab tab) {
+                public void onFinishingTabClosure(Tab tab, @TabClosingSource int closingSource) {
                     mLastClosedTabId = tab.getId();
                 }
             };
 
     /** Not safe to use until initWithNative. */
-    private final @NonNull Supplier<TabGroupModelFilter> mIncognitoTabGroupModelFilterSupplier;
+    private final Supplier<TabGroupModelFilter> mIncognitoTabGroupModelFilterSupplier;
 
-    private final @NonNull ResourceButtonData mReferenceButtonData;
-    private final @NonNull FullButtonData mEnabledNewTabButtonData;
-    private final @NonNull FullButtonData mDisabledNewTabButtonData;
+    private final ResourceButtonData mReferenceButtonData;
+    private final FullButtonData mEnabledNewTabButtonData;
+    private final FullButtonData mDisabledNewTabButtonData;
 
     private boolean mIsNativeInitialized;
     private int mLastClosedTabId;
@@ -134,26 +145,35 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
      * @param userEducationHelper Used for showing IPHs.
      * @param edgeToEdgeSupplier Supplier to the {@link EdgeToEdgeController} instance.
      * @param compositorViewHolderSupplier Supplier to the {@link CompositorViewHolder} instance.
+     * @param tabGroupCreationUiDelegate Orchestrates the tab group creation UI flow.
+     * @param xrSpaceModeObservableSupplier Supplies current XR space mode status. True for XR full
+     *     space mode, false otherwise.
      */
     IncognitoTabSwitcherPane(
-            @NonNull Context context,
-            @NonNull TabSwitcherPaneCoordinatorFactory factory,
-            @NonNull Supplier<TabGroupModelFilter> incognitoTabGroupModelFilterSupplier,
-            @NonNull OnClickListener newTabButtonClickListener,
+            Context context,
+            TabSwitcherPaneCoordinatorFactory factory,
+            Supplier<TabGroupModelFilter> incognitoTabGroupModelFilterSupplier,
+            OnClickListener newTabButtonClickListener,
             @Nullable OneshotSupplier<IncognitoReauthController> incognitoReauthControllerSupplier,
-            @NonNull DoubleConsumer onToolbarAlphaChange,
-            @NonNull UserEducationHelper userEducationHelper,
-            @NonNull ObservableSupplier<EdgeToEdgeController> edgeToEdgeSupplier,
-            @NonNull ObservableSupplier<CompositorViewHolder> compositorViewHolderSupplier) {
+            DoubleConsumer onToolbarAlphaChange,
+            UserEducationHelper userEducationHelper,
+            MonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeSupplier,
+            MonotonicObservableSupplier<CompositorViewHolder> compositorViewHolderSupplier,
+            TabGroupCreationUiDelegate tabGroupCreationUiDelegate,
+            NonNullObservableSupplier<Boolean> xrSpaceModeObservableSupplier) {
         super(
+                PaneId.INCOGNITO_TAB_SWITCHER,
                 context,
                 factory,
                 /* isIncognito= */ true,
                 onToolbarAlphaChange,
                 userEducationHelper,
                 edgeToEdgeSupplier,
-                compositorViewHolderSupplier);
+                compositorViewHolderSupplier,
+                tabGroupCreationUiDelegate,
+                xrSpaceModeObservableSupplier);
 
+        mColorScheme = HubColorScheme.INCOGNITO;
         mIncognitoTabGroupModelFilterSupplier = incognitoTabGroupModelFilterSupplier;
         mLastClosedTabId = Tab.INVALID_TAB_ID;
 
@@ -195,16 +215,6 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
     }
 
     @Override
-    public @PaneId int getPaneId() {
-        return PaneId.INCOGNITO_TAB_SWITCHER;
-    }
-
-    @Override
-    public @HubColorScheme int getColorScheme() {
-        return HubColorScheme.INCOGNITO;
-    }
-
-    @Override
     public void destroy() {
         super.destroy();
         IncognitoTabModel incognitoTabModel = getIncognitoTabModel();
@@ -225,6 +235,7 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
         super.initWithNative();
         mIsNativeInitialized = true;
         IncognitoTabModel incognitoTabModel = getIncognitoTabModel();
+        assumeNonNull(incognitoTabModel);
         incognitoTabModel.addIncognitoObserver(mIncognitoTabModelObserver);
         incognitoTabModel.addObserver(mTabModelObserver);
         if (incognitoTabModel.getCount() > 0) {
@@ -234,7 +245,7 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
 
     @Override
     public void showAllTabs() {
-        resetWithTabList(mIncognitoTabGroupModelFilterSupplier.get(), false);
+        resetWithListOfTabs(mIncognitoTabGroupModelFilterSupplier.get().getRepresentativeTabList());
     }
 
     @Override
@@ -249,9 +260,9 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
     }
 
     @Override
-    public boolean resetWithTabList(@Nullable TabList tabList, boolean quickMode) {
+    public void resetWithListOfTabs(@Nullable List<Tab> tabs) {
         @Nullable TabSwitcherPaneCoordinator coordinator = getTabSwitcherPaneCoordinator();
-        if (coordinator == null) return false;
+        if (coordinator == null) return;
 
         @Nullable TabGroupModelFilter filter = mIncognitoTabGroupModelFilterSupplier.get();
         if (filter == null || !filter.isTabModelRestored()) {
@@ -264,18 +275,20 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
             // invisible in TabSwitcherPaneBase#notifyLoadHint, or 2) the filter becomes ready and
             // nothing gets shown.
             startWaitForTabStateInitializedTimer();
-            return false;
+            return;
         }
 
         boolean isNotVisibleOrSelected =
-                !getIsVisibleSupplier().get() || !filter.getTabModel().isActiveModel();
-        boolean incognitoReauthShowing =
-                mIncognitoReauthController != null
-                        && mIncognitoReauthController.isIncognitoReauthPending();
+                !mIsVisibleSupplier.get() || !filter.getTabModel().isActiveModel();
+        boolean incognitoReauthShowing = isIncognitoReauthPending();
 
         if (isNotVisibleOrSelected || incognitoReauthShowing) {
-            coordinator.resetWithTabList(null);
+            coordinator.resetWithListOfTabs(null);
             cancelWaitForTabStateInitializedTimer();
+
+            if (incognitoReauthShowing) {
+                mHubSearchEnabledStateSupplier.set(false);
+            }
         } else {
             // TODO(crbug.com/373850469): Add unit tests when robolectric supports Android V.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
@@ -287,44 +300,29 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
                         coordinator::setTabSwitcherContentSensitivity,
                         "SensitiveContent.TabSwitching.IncognitoTabSwitcherPane.Sensitivity");
             }
-            coordinator.resetWithTabList(tabList);
+            coordinator.resetWithListOfTabs(tabs);
             finishWaitForTabStateInitializedTimer();
         }
 
         setNewTabButtonEnabledState(/* enabled= */ !incognitoReauthShowing);
-        return true;
     }
 
     @Override
     protected void requestAccessibilityFocusOnCurrentTab() {
-        if (mIncognitoReauthController != null
-                && mIncognitoReauthController.isReauthPageShowing()) {
-            return;
-        }
+        if (isIncognitoReauthShowing()) return;
 
         super.requestAccessibilityFocusOnCurrentTab();
     }
 
     @Override
-    protected Runnable getOnTabGroupCreationRunnable() {
+    protected @Nullable Runnable getOnTabGroupCreationRunnable() {
         return null;
     }
 
     @Override
     protected void tryToTriggerOnShownIphs() {}
 
-    @Override
-    public void openInvitationModal(String invitationId) {
-        assert false : "Not reached.";
-    }
-
-    @Override
-    public boolean requestOpenTabGroupDialog(int tabId) {
-        assert false : "Not reached.";
-        return false;
-    }
-
-    private IncognitoTabModel getIncognitoTabModel() {
+    private @Nullable IncognitoTabModel getIncognitoTabModel() {
         if (!mIsNativeInitialized) return null;
 
         TabGroupModelFilter incognitoTabGroupModelFilter =
@@ -351,12 +349,10 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
         cleaner.coordinateCleanUp();
     }
 
-    @NonNull
     private IncognitoTabSwitcherPaneCleaner initIncognitoTabSwitcherPaneCleaner(
-            @NonNull TabSwitcherPaneCoordinator paneCoordinator) {
+            TabSwitcherPaneCoordinator paneCoordinator) {
         @TabCloseMethod int finalTabCloseMethod = getFinalTabCloseMethod(paneCoordinator);
-        @Nullable
-        ObservableSupplier<Boolean> isAnimatingSupplier =
+        NonNullObservableSupplier<Boolean> isAnimatingSupplier =
                 paneCoordinator.getIsRecyclerViewAnimatorRunning();
 
         Runnable cleanUpRunnable =
@@ -374,15 +370,11 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
                 finalTabCloseMethod);
     }
 
-    private @TabCloseMethod int getFinalTabCloseMethod(
-            @NonNull TabSwitcherPaneCoordinator paneCoordinator) {
-        @NonNull
-        Supplier<Integer> recentlySwipedTabIdSupplier =
-                paneCoordinator.getRecentlySwipedTabIdSupplier();
-        @Nullable
+    private @TabCloseMethod int getFinalTabCloseMethod(TabSwitcherPaneCoordinator paneCoordinator) {
+        int recentlySwipedTabId = paneCoordinator.getRecentlySwipedTabIdSupplier().get();
         Supplier<Boolean> dialogShowingOrAnimationSupplier =
                 paneCoordinator.getTabGridDialogShowingOrAnimationSupplier();
-        boolean wasClosedViaSwipe = wasFinalTabSwiped(recentlySwipedTabIdSupplier);
+        boolean wasClosedViaSwipe = wasFinalTabSwiped(recentlySwipedTabId);
 
         // We can tell if the final tab was closed via the Tab List Editor by checking to see if
         // the Tab List Editor requires a clean up, which is not complete until after we initialize
@@ -390,9 +382,11 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
         boolean wasClosedViaTabListEditor = paneCoordinator.doesTabListEditorNeedCleanup();
 
         boolean isTabGridDialogVisible =
-                dialogShowingOrAnimationSupplier != null && dialogShowingOrAnimationSupplier.get();
+                SupplierUtils.getOr(dialogShowingOrAnimationSupplier, false);
 
-        if (wasClosedViaSwipe) {
+        if (isIncognitoReauthShowing()) {
+            return TabCloseMethod.CLOSED_WHILE_REAUTH_VISIBLE;
+        } else if (wasClosedViaSwipe) {
             return TabCloseMethod.SWIPE;
         } else if (wasClosedViaTabListEditor) {
             return TabCloseMethod.TAB_LIST_EDITOR;
@@ -404,10 +398,8 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
     }
 
     /** Returns whether the final tab was swiped close. */
-    private boolean wasFinalTabSwiped(@NonNull Supplier<Integer> recentlySwipedTabIdSupplier) {
-        return recentlySwipedTabIdSupplier.get() != null
-                && recentlySwipedTabIdSupplier.get() != Tab.INVALID_TAB_ID
-                && recentlySwipedTabIdSupplier.get() == mLastClosedTabId;
+    private boolean wasFinalTabSwiped(int recentlySwipedTabId) {
+        return recentlySwipedTabId != Tab.INVALID_TAB_ID && recentlySwipedTabId == mLastClosedTabId;
     }
 
     /**
@@ -416,9 +408,10 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
      * have finished.
      */
     private static class IncognitoTabSwitcherPaneCleaner {
-        @Nullable private final ObservableSupplier<Boolean> mIsAnimatingSupplier;
+        private final @Nullable NonNullObservableSupplier<Boolean> mIsAnimatingSupplier;
         private final Callback<Boolean> mOnAnimationStatusChange = this::onAnimationStatusChange;
-        private final ObservableSupplierImpl<DisplayButtonData> mReferenceButtonDataSupplier;
+        private final SettableNullableObservableSupplier<DisplayButtonData>
+                mReferenceButtonDataSupplier;
         private final Runnable mCleanUpRunnable;
         private final @Nullable PaneHubController mController;
         private final boolean mIsFocused;
@@ -435,8 +428,8 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
          * @param finalTabCloseMethod How the final tab was closed.
          */
         public IncognitoTabSwitcherPaneCleaner(
-                @Nullable ObservableSupplier<Boolean> isAnimatingSupplier,
-                ObservableSupplierImpl<DisplayButtonData> referenceButtonDataSupplier,
+                @Nullable NonNullObservableSupplier<Boolean> isAnimatingSupplier,
+                SettableNullableObservableSupplier<DisplayButtonData> referenceButtonDataSupplier,
                 Runnable cleanUpRunnable,
                 @Nullable PaneHubController controller,
                 boolean isFocused,
@@ -460,7 +453,7 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
                 mForceCleanup = true;
                 mOnAnimationStatusChange.onResult(false);
             } else {
-                mIsAnimatingSupplier.addObserver(mOnAnimationStatusChange);
+                mIsAnimatingSupplier.addSyncObserverAndPostIfNonNull(mOnAnimationStatusChange);
             }
         }
 
@@ -488,8 +481,13 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
          *   <li>The final tab was closed via the tab list editor.
          *   <li>The final tab was closed via a swipe.
          *   <li>The tab grid dialog is visible.
+         *   <li>The incognito reauth screen is visible.
          * </ul>
          */
+        @EnsuresNonNullIf(
+                value = {"mIsAnimatingSupplier"},
+                result = false)
+        @SuppressWarnings("NullAway")
         private boolean shouldForceCleanUp() {
             return mIsAnimatingSupplier == null
                     || !mIsFocused
@@ -515,9 +513,9 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
          * @param cleanUpRunnable Runnable to run when cleanup should occur.
          */
         public static void cleanUp(
-                ObservableSupplierImpl<DisplayButtonData> referenceButtonDataSupplier,
+                SettableNullableObservableSupplier<DisplayButtonData> referenceButtonDataSupplier,
                 boolean isFocused,
-                PaneHubController controller,
+                @Nullable PaneHubController controller,
                 @Nullable Runnable cleanUpRunnable) {
             referenceButtonDataSupplier.set(null);
             if (isFocused) {
@@ -528,5 +526,17 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
                 cleanUpRunnable.run();
             }
         }
+    }
+
+    /** Returns whether the incognito reauth screen is showing. */
+    private boolean isIncognitoReauthShowing() {
+        return mIncognitoReauthController != null
+                && mIncognitoReauthController.isReauthPageShowing();
+    }
+
+    /** Returns whether the incognito reauth is pending the reauth screen may not be visible. */
+    private boolean isIncognitoReauthPending() {
+        return mIncognitoReauthController != null
+                && mIncognitoReauthController.isIncognitoReauthPending();
     }
 }

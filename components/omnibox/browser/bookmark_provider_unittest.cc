@@ -4,15 +4,9 @@
 
 #include "components/omnibox/browser/bookmark_provider.h"
 
-#include "components/query_parser/query_parser.h"
-#include "third_party/omnibox_proto/groups.pb.h"
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <stddef.h>
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,6 +16,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/task_environment.h"
 #include "base/uuid.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/titled_url_match.h"
@@ -31,6 +26,7 @@
 #include "components/omnibox/browser/test_scheme_classifier.h"
 #include "components/omnibox/browser/titled_url_match_utils.h"
 #include "components/omnibox/common/omnibox_features.h"
+#include "components/query_parser/query_parser.h"
 #include "components/search_engines/search_engines_test_environment.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
@@ -39,6 +35,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "third_party/metrics_proto/omnibox_focus_type.pb.h"
+#include "third_party/omnibox_proto/groups.pb.h"
 
 using bookmarks::BookmarkModel;
 using bookmarks::BookmarkNode;
@@ -50,7 +47,8 @@ namespace {
 struct BookmarksTestInfo {
   std::string title;
   std::string url;
-} bookmark_provider_test_data[] = {
+};
+auto bookmark_provider_test_data = std::to_array<BookmarksTestInfo>({
     {"abc def", "http://www.catsanddogs.com/a"},
     {"abcde", "http://www.catsanddogs.com/b"},
     {"abcdef", "http://www.catsanddogs.com/c"},
@@ -100,7 +98,7 @@ struct BookmarksTestInfo {
     {"zyx7", "http://randomsite.com/zyx7"},
     {"zyx8", "http://randomsite.com/zyx8"},
     {"zyx9", "http://randomsite.com/zyx9"},
-};
+});
 
 // Structures and functions supporting the BookmarkProviderTest.Positions
 // unit test.
@@ -189,6 +187,7 @@ class BookmarkProviderTest : public testing::Test {
   // provided.
   [[nodiscard]] size_t GetNumMatches(std::string input_text);
 
+  base::test::TaskEnvironment task_environment_;
   search_engines::SearchEnginesTestEnvironment search_engines_test_environment_;
   std::unique_ptr<MockAutocompleteProviderClient> provider_client_;
   std::unique_ptr<BookmarkModel> local_or_syncable_model_;
@@ -332,7 +331,7 @@ TEST_F(BookmarkProviderTest, Rankings) {
     const size_t match_count;
     // |matches| specifies the titles for all bookmarks expected to be matched
     // by the |query|
-    const std::string matches[3];
+    const std::array<std::string, 3> matches;
   } query_datas[] = {
       // Basic ranking test.
       {"abc",
@@ -414,7 +413,8 @@ TEST_F(BookmarkProviderTest, InlineAutocompletion) {
     const std::string url;
     const bool allowed_to_be_default_match;
     const std::string inline_autocompletion;
-  } query_data[] = {
+  };
+  auto query_data = std::to_array<QueryData>({
       {"bla", "http://blah.com/", true, "h.com"},
       {"blah ", "http://blah.com/", false, ".com"},
       {"http://bl", "http://blah.com/", true, "ah.com"},
@@ -431,7 +431,7 @@ TEST_F(BookmarkProviderTest, InlineAutocompletion) {
       // need to be in the bookmarks list because BookmarkProvider's
       // TitleMatchToACMatch() has an assertion that verifies the URL is
       // actually bookmarked.
-  };
+  });
 
   for (size_t i = 0; i < std::size(query_data); ++i) {
     const std::string description =
@@ -468,7 +468,8 @@ TEST_F(BookmarkProviderTest, StripHttpAndAdjustOffsets) {
     const std::string expected_contents;
     // |expected_contents_class| is in format offset:style,offset:style,...
     const std::string expected_contents_class;
-  } query_data[] = {
+  };
+  auto query_data = std::to_array<QueryData>({
       // clang-format off
     { "foo",       "foobar.com",              "0:3,3:1"                    },
     { "www foo",   "www.foobar.com",          "0:3,3:1,4:3,7:1"            },
@@ -481,7 +482,7 @@ TEST_F(BookmarkProviderTest, StripHttpAndAdjustOffsets) {
     { "rep",       "repeat.com/1/repeat/2/",  "0:3,3:1"                    },
     { "versi",     "chrome://version",        "0:1,9:3,14:1"               },
       // clang-format on
-  };
+  });
 
   for (size_t i = 0; i < std::size(query_data); ++i) {
     std::string description = "for query=" + query_data[i].query;
@@ -553,7 +554,7 @@ TEST_F(BookmarkProviderTest, GetMatchesWithBookmarkPaths) {
 TEST_F(BookmarkProviderTest, KeywordModeExtractUserInput) {
   // Populate template URL with starter pack entries
   std::vector<std::unique_ptr<TemplateURLData>> turls =
-      TemplateURLStarterPackData::GetStarterPackEngines();
+      template_url_starter_pack_data::GetStarterPackEngines();
   for (auto& turl : turls) {
     provider_client_->GetTemplateURLService()->Add(
         std::make_unique<TemplateURL>(std::move(*turl)));
@@ -603,6 +604,9 @@ TEST_F(BookmarkProviderTest, KeywordModeExtractUserInput) {
   EXPECT_EQ(matches[0].keyword, u"@bookmarks");
   EXPECT_TRUE(PageTransitionCoreTypeIs(matches[0].transition,
                                        ui::PAGE_TRANSITION_KEYWORD));
+
+  // Ensure `fill_to_edit` includes the keyword.
+  EXPECT_EQ(matches[0].fill_into_edit, u"@bookmarks www.domain.com/http/");
 }
 
 TEST_F(BookmarkProviderTest, MaxMatches) {

@@ -41,8 +41,6 @@ import org.chromium.ui.modaldialog.ModalDialogProperties;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.test.util.modaldialog.FakeModalDialogManager;
 
-import java.util.Optional;
-
 /** Unit tests for {@link OtpVerificationDialogView}. */
 @RunWith(BaseRobolectricTestRunner.class)
 public class OtpVerificationDialogTest {
@@ -100,17 +98,17 @@ public class OtpVerificationDialogTest {
     @Test
     public void testShowHideErrorMessage() {
         mOtpVerificationDialogCoordinator.show(/* otpLength= */ 6);
-        mOtpVerificationDialogView.showOtpErrorMessage(Optional.of(ERROR_MESSAGE));
+        mOtpVerificationDialogView.showOtpErrorMessage(ERROR_MESSAGE);
 
         PropertyModel model = mModalDialogManager.getShownDialogModel();
         View view = model.get(ModalDialogProperties.CUSTOM_VIEW);
         // Verify that the error message is shown.
-        TextView errorMessageTextView = (TextView) view.findViewById(R.id.otp_error_message);
+        TextView errorMessageTextView = view.findViewById(R.id.otp_error_message);
         assertThat(errorMessageTextView.getVisibility()).isEqualTo(View.VISIBLE);
         assertThat(errorMessageTextView.getText()).isEqualTo(ERROR_MESSAGE);
 
         // Verify that editing the error test, hides the error message.
-        EditText otpInputEditText = (EditText) view.findViewById(R.id.otp_input);
+        EditText otpInputEditText = view.findViewById(R.id.otp_input);
         otpInputEditText.setText("123");
         assertThat(errorMessageTextView.getVisibility()).isEqualTo(View.GONE);
     }
@@ -121,7 +119,7 @@ public class OtpVerificationDialogTest {
         PropertyModel model = mModalDialogManager.getShownDialogModel();
         View view = model.get(ModalDialogProperties.CUSTOM_VIEW);
 
-        EditText otpInputEditText = (EditText) view.findViewById(R.id.otp_input);
+        EditText otpInputEditText = view.findViewById(R.id.otp_input);
 
         // Verify that the positive button is disabled for input length < otpLength.
         otpInputEditText.setText("123");
@@ -141,7 +139,7 @@ public class OtpVerificationDialogTest {
         mOtpVerificationDialogCoordinator.show(/* otpLength= */ 6);
         PropertyModel model = mModalDialogManager.getShownDialogModel();
         View view = model.get(ModalDialogProperties.CUSTOM_VIEW);
-        EditText otpInputEditText = (EditText) view.findViewById(R.id.otp_input);
+        EditText otpInputEditText = view.findViewById(R.id.otp_input);
         otpInputEditText.setText(VALID_OTP);
 
         mModalDialogManager.clickPositiveButton();
@@ -149,8 +147,18 @@ public class OtpVerificationDialogTest {
         // Verify that the listener is called with the text entered in the OTP input field.
         verify(mDelegate, times(1)).onConfirm(VALID_OTP);
         // Verify that the progress bar is shown.
-        assertThat(view.findViewById(R.id.progress_bar_overlay).getVisibility())
+        View progressBarOverlayView = view.findViewById(R.id.progress_bar_overlay);
+        assertThat(progressBarOverlayView.getVisibility()).isEqualTo(View.VISIBLE);
+
+        // Verify that expected messages are showing during code verification.
+        assertThat(progressBarOverlayView.findViewById(R.id.progress_bar).getVisibility())
                 .isEqualTo(View.VISIBLE);
+        TextView progressBarMessage =
+                progressBarOverlayView.findViewById(R.id.progress_bar_message);
+        assertThat(progressBarMessage.getText())
+                .isEqualTo(
+                        mResources.getString(
+                                R.string.autofill_card_unmask_otp_input_dialog_pending_message));
     }
 
     @Test
@@ -158,7 +166,7 @@ public class OtpVerificationDialogTest {
         mOtpVerificationDialogCoordinator.show(/* otpLength= */ 6);
         PropertyModel model = mModalDialogManager.getShownDialogModel();
         View view = model.get(ModalDialogProperties.CUSTOM_VIEW);
-        TextView otpResendMessageTextView = (TextView) view.findViewById(R.id.otp_resend_message);
+        TextView otpResendMessageTextView = view.findViewById(R.id.otp_resend_message);
         SpannableString otpResendMessage = (SpannableString) otpResendMessageTextView.getText();
         ClickableSpan getNewCodeSpan =
                 otpResendMessage.getSpans(0, otpResendMessage.length(), ClickableSpan.class)[0];
@@ -189,14 +197,14 @@ public class OtpVerificationDialogTest {
         View customView = model.get(ModalDialogProperties.CUSTOM_VIEW);
 
         // Verify that the title set by custom view is correct.
-        TextView title = (TextView) customView.findViewById(R.id.title);
+        TextView title = customView.findViewById(R.id.title);
         assertThat(title.getVisibility()).isEqualTo(View.VISIBLE);
         assertThat(title.getText())
                 .isEqualTo(
                         mResources.getString(R.string.autofill_card_unmask_otp_input_dialog_title));
 
         // Verify that the title icon set by custom view is correct.
-        ImageView title_icon = (ImageView) customView.findViewById(R.id.title_icon);
+        ImageView title_icon = customView.findViewById(R.id.title_icon);
         Drawable expectedDrawable =
                 ResourcesCompat.getDrawable(
                         mResources,

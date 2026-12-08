@@ -7,20 +7,18 @@ package org.chromium.chrome.browser.toolbar.adaptive;
 import android.content.Context;
 import android.util.Pair;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ResettersForTesting;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionUtil;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.segmentation_platform.proto.SegmentationProto.SegmentId;
-import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.permissions.AndroidPermissionDelegate;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -28,27 +26,28 @@ import java.util.List;
  * preference, and segmentation platform backend prediction. This class is used only for the
  * segmentation experiment.
  */
+@NullMarked
 public class AdaptiveToolbarStatePredictor {
+
     /**
      * Key used to lookup segmentation results for adaptive toolbar. Must be kept in sync with
      * components/segmentation_platform/internal/constants.cc.
      */
-    private static List<Integer> sSegmentationResultsForTesting;
+    private static @Nullable List<Integer> sSegmentationResultsForTesting;
 
-    private static Integer sToolbarStateForTesting;
-    private final Context mContext;
-    @NonNull private final Profile mProfile;
+    private static @Nullable Integer sToolbarStateForTesting;
+    private final Profile mProfile;
     private final AdaptiveToolbarBehavior mBehavior;
 
-    @Nullable private final AndroidPermissionDelegate mAndroidPermissionDelegate;
+    private final @Nullable AndroidPermissionDelegate mAndroidPermissionDelegate;
 
     /** The result of the predictor. Contains the UI states specific to the toolbar button. */
     public static class UiState {
         /** Used to determine whether we can show any toolbar shortcut specific UI. */
         public final boolean canShowUi;
 
-        /** Used for showing the toolbar shortcut action in the toolbar UI. */
-        public final @AdaptiveToolbarButtonVariant int toolbarButtonState;
+        /** Ranked list of options to show for the toolbar shortcut action in the toolbar UI. */
+        public final ArrayList<@AdaptiveToolbarButtonVariant Integer> rankedToolbarButtonStates;
 
         /** Used for the selected radio button in the toolbar shortcut settings page. */
         public final @AdaptiveToolbarButtonVariant int preferenceSelection;
@@ -56,14 +55,13 @@ public class AdaptiveToolbarStatePredictor {
         /** Used for the substring used in the auto option. */
         public final @AdaptiveToolbarButtonVariant int autoButtonCaption;
 
-        /** Constructor. */
         public UiState(
                 boolean canShowUi,
-                int toolbarButtonState,
+                ArrayList<Integer> rankedToolbarButtonStates,
                 int preferenceSelection,
                 int autoButtonCaption) {
             this.canShowUi = canShowUi;
-            this.toolbarButtonState = toolbarButtonState;
+            this.rankedToolbarButtonStates = rankedToolbarButtonStates;
             this.preferenceSelection = preferenceSelection;
             this.autoButtonCaption = autoButtonCaption;
         }
@@ -72,7 +70,7 @@ public class AdaptiveToolbarStatePredictor {
     /**
      * Constructs {@code AdaptiveToolbarStatePredictor}
      *
-     * @param Context to determine form-factor.
+     * @param context Used to determine form-factor.
      * @param profile The {@link Profile} associated with the toolbar state.
      * @param androidPermissionDelegate used for determining if voice search can be used
      * @param behavior Embedder-specific toolbar behavior. The default one is used if {@code null}
@@ -82,60 +80,11 @@ public class AdaptiveToolbarStatePredictor {
             Context context,
             Profile profile,
             @Nullable AndroidPermissionDelegate androidPermissionDelegate,
-            AdaptiveToolbarBehavior behavior) {
-        mContext = context;
+            @Nullable AdaptiveToolbarBehavior behavior) {
         mProfile = profile;
         mAndroidPermissionDelegate = androidPermissionDelegate;
-        mBehavior = behavior != null ? behavior : getDefaultBehavior(context);
-    }
-
-    /**
-     * Default segmentation result filter that takes into the device form factor into account. This
-     * filter is used for tabbed chrome browser and its settings UI.
-     *
-     * @param context {@link Context} object.
-     * @param segmentationResults An ordered list of predicted toolbar button ID.
-     * @return The top choice made from the input results.
-     */
-    public static int defaultResultFilter(Context context, List<Integer> segmentationResults) {
-        if (!DeviceFormFactor.isNonMultiDisplayContextOnTablet(context)) {
-            return segmentationResults.get(0);
-        }
-
-        // Exclude NTB and Bookmarks from segmentation results on tablets since these buttons
-        // are available on top chrome (on tab strip and omnibox).
-        for (int result : segmentationResults) {
-            if (AdaptiveToolbarButtonVariant.NEW_TAB == result
-                    || AdaptiveToolbarButtonVariant.ADD_TO_BOOKMARKS == result) continue;
-            return result;
-        }
-        return AdaptiveToolbarButtonVariant.UNKNOWN;
-    }
-
-    /**
-     * Default implementation of {@link AdaptiveToolbarBehavior} that takes into the device form
-     * factor into account. Used for tabbed chrome browser and its settings UI, also in tests.
-     *
-     * @param context {@link Context} object.
-     */
-    public static AdaptiveToolbarBehavior getDefaultBehavior(Context context) {
-        return new AdaptiveToolbarBehavior() {
-            @Override
-            public void registerPerSurfaceButtons(
-                    AdaptiveToolbarButtonController controller, Supplier<Tracker> trackerSupplier) {
-                // Not used in predictor.
-            }
-
-            @Override
-            public int resultFilter(List<Integer> segmentationResults) {
-                return defaultResultFilter(context, segmentationResults);
-            }
-
-            @Override
-            public boolean useRawResults() {
-                return DeviceFormFactor.isNonMultiDisplayContextOnTablet(context);
-            }
-        };
+        mBehavior =
+                behavior != null ? behavior : AdaptiveToolbarBehavior.getDefaultBehavior(context);
     }
 
     /**
@@ -145,10 +94,12 @@ public class AdaptiveToolbarStatePredictor {
      */
     public void recomputeUiState(Callback<UiState> callback) {
         if (sToolbarStateForTesting != null) {
+            ArrayList<Integer> rankedToolbarButtonList = new ArrayList<>();
+            rankedToolbarButtonList.add(sToolbarStateForTesting);
             UiState uiState =
                     new UiState(
                             isValidSegment(sToolbarStateForTesting),
-                            sToolbarStateForTesting,
+                            rankedToolbarButtonList,
                             sToolbarStateForTesting,
                             sToolbarStateForTesting);
             callback.onResult(uiState);
@@ -157,51 +108,71 @@ public class AdaptiveToolbarStatePredictor {
 
         // Early return if the feature isn't enabled.
         if (!AdaptiveToolbarFeatures.isCustomizationEnabled()) {
+            ArrayList<Integer> buttonList = new ArrayList<>();
+            buttonList.add(AdaptiveToolbarButtonVariant.UNKNOWN);
             callback.onResult(
                     new UiState(
                             false,
-                            AdaptiveToolbarButtonVariant.UNKNOWN,
+                            buttonList,
                             AdaptiveToolbarButtonVariant.UNKNOWN,
                             AdaptiveToolbarButtonVariant.UNKNOWN));
             return;
         }
 
         int manualOverride = readManualOverrideFromPrefs();
-        int defaultSegment = AdaptiveToolbarFeatures.getSegmentationDefault(mContext);
         boolean toolbarToggle = readToolbarToggleStateFromPrefs();
         readFromSegmentationPlatform(
                 segmentSelectionResults -> {
-                    int topSegmentationResult = filterSegmentationResults(segmentSelectionResults);
+                    int defaultSegment = mBehavior.getSegmentationDefault();
                     UiState uiState =
                             new UiState(
                                     AdaptiveToolbarFeatures.isCustomizationEnabled(),
-                                    replaceVariantIfDisabled(
-                                            getToolbarButtonState(
-                                                    toolbarToggle,
-                                                    manualOverride,
-                                                    defaultSegment,
-                                                    topSegmentationResult)),
+                                    filterValidSegmentationResults(
+                                            toolbarToggle,
+                                            manualOverride,
+                                            defaultSegment,
+                                            segmentSelectionResults),
                                     getToolbarPreferenceSelection(manualOverride),
                                     replaceVariantIfDisabled(
                                             getToolbarPreferenceAutoOptionSubtitleSegment(
-                                                    defaultSegment, topSegmentationResult)));
+                                                    defaultSegment,
+                                                    filterSegmentationResults(
+                                                            segmentSelectionResults))));
                     callback.onResult(uiState);
                 });
     }
 
     public int filterSegmentationResults(List<Integer> results) {
+        if (sToolbarStateForTesting != null) {
+            return sToolbarStateForTesting;
+        }
         return mBehavior.resultFilter(results);
     }
 
-    private @AdaptiveToolbarButtonVariant int getToolbarButtonState(
+    private @AdaptiveToolbarButtonVariant ArrayList<Integer> filterValidSegmentationResults(
             boolean toolbarToggle,
             @AdaptiveToolbarButtonVariant int manualOverride,
             @AdaptiveToolbarButtonVariant int defaultSegment,
-            @AdaptiveToolbarButtonVariant int segmentationResult) {
-        if (!toolbarToggle) return AdaptiveToolbarButtonVariant.UNKNOWN;
-        if (isValidSegment(manualOverride)) return manualOverride;
+            List<Integer> segmentationResults) {
+        ArrayList<Integer> filteredResults = new ArrayList<>();
 
-        return isValidSegment(segmentationResult) ? segmentationResult : defaultSegment;
+        if (!toolbarToggle) {
+            filteredResults.add(AdaptiveToolbarButtonVariant.UNKNOWN);
+            return filteredResults;
+        }
+
+        if (mBehavior.canShowManualOverride(manualOverride) && isValidSegment(manualOverride)) {
+            filteredResults.add(manualOverride);
+            return filteredResults;
+        }
+
+        for (Integer result : segmentationResults) {
+            if (result != null && isValidSegment(result) && isVariantEnabled(result)) {
+                filteredResults.add(result);
+            }
+        }
+        if (!filteredResults.contains(defaultSegment)) filteredResults.add(defaultSegment);
+        return filteredResults;
     }
 
     private @AdaptiveToolbarButtonVariant int getToolbarPreferenceSelection(
@@ -219,7 +190,7 @@ public class AdaptiveToolbarStatePredictor {
     /**
      * @return Given a segment, whether it is a valid segment that can be shown to the user.
      */
-    private boolean isValidSegment(@AdaptiveToolbarButtonVariant int variant) {
+    private static boolean isValidSegment(@AdaptiveToolbarButtonVariant int variant) {
         switch (variant) {
             case AdaptiveToolbarButtonVariant.NEW_TAB:
             case AdaptiveToolbarButtonVariant.SHARE:
@@ -228,6 +199,8 @@ public class AdaptiveToolbarStatePredictor {
             case AdaptiveToolbarButtonVariant.ADD_TO_BOOKMARKS:
             case AdaptiveToolbarButtonVariant.READ_ALOUD:
             case AdaptiveToolbarButtonVariant.PAGE_SUMMARY:
+            case AdaptiveToolbarButtonVariant.OPEN_IN_BROWSER:
+            case AdaptiveToolbarButtonVariant.GLIC:
                 return true;
             case AdaptiveToolbarButtonVariant.UNKNOWN:
             case AdaptiveToolbarButtonVariant.NONE:
@@ -235,6 +208,7 @@ public class AdaptiveToolbarStatePredictor {
             case AdaptiveToolbarButtonVariant.PRICE_TRACKING:
             case AdaptiveToolbarButtonVariant.READER_MODE:
             case AdaptiveToolbarButtonVariant.PRICE_INSIGHTS:
+            case AdaptiveToolbarButtonVariant.TAB_GROUPING:
                 return false;
             default:
                 assert false : "Invalid adaptive toolbar button variant: " + variant;
@@ -277,7 +251,7 @@ public class AdaptiveToolbarStatePredictor {
     private @AdaptiveToolbarButtonVariant int replaceVariantIfDisabled(
             @AdaptiveToolbarButtonVariant int variant) {
         if (isVariantEnabled(variant)) return variant;
-        variant = AdaptiveToolbarFeatures.getSegmentationDefault(mContext);
+        variant = mBehavior.getSegmentationDefault();
         if (isVariantEnabled(variant)) return variant;
         // Fallback in the unlikely situation the default is disabled.
         return AdaptiveToolbarButtonVariant.UNKNOWN;

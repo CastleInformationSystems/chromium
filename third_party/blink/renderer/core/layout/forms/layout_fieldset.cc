@@ -31,7 +31,8 @@ LayoutBlock* LayoutFieldset::FindAnonymousFieldsetContentBox() const {
 
 void LayoutFieldset::AddChild(LayoutObject* new_child,
                               LayoutObject* before_child) {
-  if (!new_child->IsText() && !new_child->IsAnonymous()) {
+  if (!RuntimeEnabledFeatures::LayoutReinsertOnInFlowStateChangeEnabled() &&
+      !new_child->IsText() && !new_child->IsAnonymous()) {
     // Adding a child LayoutObject always causes reattach of <fieldset>. So
     // |before_child| is always nullptr.
     // See HTMLFieldSetElement::DidRecalcStyle().
@@ -88,6 +89,10 @@ void LayoutFieldset::InsertedIntoTree() {
     case EDisplay::kInlineGrid:
       display = EDisplay::kGrid;
       break;
+    case EDisplay::kGridLanes:
+    case EDisplay::kInlineGridLanes:
+      display = EDisplay::kGridLanes;
+      break;
     default:
       break;
   }
@@ -132,17 +137,21 @@ void LayoutFieldset::UpdateAnonymousChildStyle(
   child_style_builder.SetBoxDecorationBreak(StyleRef().BoxDecorationBreak());
 
   if (StyleRef().SpecifiesColumns() && AllowsColumns()) {
-    child_style_builder.SetColumnCount(StyleRef().ColumnCount());
-    child_style_builder.SetColumnWidth(StyleRef().ColumnWidth());
-  } else {
-    child_style_builder.SetHasAutoColumnCount();
-    child_style_builder.SetHasAutoColumnWidth();
+    if (!StyleRef().HasAutoColumnCount()) {
+      child_style_builder.SetColumnCount(StyleRef().ColumnCount());
+    }
+    if (!StyleRef().HasAutoColumnWidth()) {
+      child_style_builder.SetColumnWidth(StyleRef().ColumnWidth());
+    }
+    if (!StyleRef().HasAutoColumnHeight()) {
+      child_style_builder.SetColumnHeight(StyleRef().ColumnHeight());
+    }
+    child_style_builder.SetColumnWrap(StyleRef().ColumnWrap());
   }
   child_style_builder.SetColumnGap(StyleRef().ColumnGap());
   child_style_builder.SetColumnFill(StyleRef().GetColumnFill());
-  child_style_builder.SetColumnRuleColor(
-      GapDataList<StyleColor>(StyleColor(LayoutObject::ResolveColor(
-          StyleRef(), GetCSSPropertyColumnRuleColor()))));
+  child_style_builder.SetColumnRuleColor(StyleRef().ColumnRuleColor());
+  child_style_builder.SetRowRuleColor(StyleRef().RowRuleColor());
   child_style_builder.SetColumnRuleStyle(StyleRef().ColumnRuleStyle());
   child_style_builder.SetRowRuleStyle(StyleRef().RowRuleStyle());
   child_style_builder.SetColumnRuleWidth(
@@ -162,8 +171,10 @@ void LayoutFieldset::UpdateAnonymousChildStyle(
   child_style_builder.SetGridRowStart(StyleRef().GridRowStart());
 
   // grid-template-columns, grid-template-rows, grid-template-areas
-  child_style_builder.SetGridTemplateColumns(StyleRef().GridTemplateColumns());
-  child_style_builder.SetGridTemplateRows(StyleRef().GridTemplateRows());
+  child_style_builder.SetGridTemplateColumns(
+      StyleRef().SpecifiedGridTemplateColumns());
+  child_style_builder.SetGridTemplateRows(
+      StyleRef().SpecifiedGridTemplateRows());
   child_style_builder.SetGridTemplateAreas(StyleRef().GridTemplateAreas());
 
   child_style_builder.SetRowGap(StyleRef().RowGap());
@@ -173,10 +184,6 @@ void LayoutFieldset::UpdateAnonymousChildStyle(
   child_style_builder.SetOverflowX(StyleRef().OverflowX());
   child_style_builder.SetOverflowY(StyleRef().OverflowY());
   child_style_builder.SetUnicodeBidi(StyleRef().GetUnicodeBidi());
-
-  // scroll-start
-  child_style_builder.SetScrollStartX(StyleRef().ScrollStartX());
-  child_style_builder.SetScrollStartY(StyleRef().ScrollStartY());
 }
 
 void LayoutFieldset::InvalidatePaint(

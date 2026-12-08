@@ -16,7 +16,6 @@
 #include "base/cancelable_callback.h"
 #include "base/compiler_specific.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
@@ -32,15 +31,17 @@
 #include "media/base/eme_constants.h"
 #include "media/base/encryption_scheme.h"
 #include "media/base/media_observer.h"
+#include "media/base/media_player_logging_id.h"
 #include "media/base/media_tracks.h"
 #include "media/base/overlay_info.h"
+#include "media/base/picture_in_picture_events_info.h"
 #include "media/base/pipeline_impl.h"
 #include "media/base/renderer_factory_selector.h"
 #include "media/base/routing_token_callback.h"
 #include "media/base/simple_watch_timer.h"
 #include "media/filters/demuxer_manager.h"
-#include "media/mojo/mojom/media_metrics_provider.mojom.h"
-#include "media/mojo/mojom/playback_events_recorder.mojom.h"
+#include "media/mojo/mojom/media_metrics_provider.mojom-blink.h"
+#include "media/mojo/mojom/playback_events_recorder.mojom-blink.h"
 #include "media/renderers/paint_canvas_video_renderer.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -51,18 +52,20 @@
 #include "third_party/blink/public/platform/web_content_decryption_module_result.h"
 #include "third_party/blink/public/platform/web_media_player.h"
 #include "third_party/blink/public/platform/web_surface_layer_bridge.h"
-#include "third_party/blink/renderer/platform/allow_discouraged_type.h"
 #include "third_party/blink/renderer/platform/bindings/v8_external_memory_accounter.h"
-#include "third_party/blink/renderer/platform/media/learning_experiment_helper.h"
 #include "third_party/blink/renderer/platform/media/media_player_client.h"
 #include "third_party/blink/renderer/platform/media/multi_buffer_data_source.h"
-#include "third_party/blink/renderer/platform/media/smoothness_helper.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
-#include "url/gurl.h"
+
+class GURL;
 
 namespace base {
 class SingleThreadTaskRunner;
 class TaskRunner;
+namespace trace_event {
+struct MemoryDumpArgs;
+class ProcessMemoryDump;
+}  // namespace trace_event
 }  // namespace base
 
 namespace cc {
@@ -81,10 +84,6 @@ class MediaLog;
 class MemoryDumpProviderProxy;
 class PipelineController;
 class SwitchableAudioRendererSink;
-
-namespace learning {
-class LearningTaskController;
-}
 }  // namespace media
 
 namespace viz {
@@ -92,8 +91,10 @@ class RasterContextProvider;
 }
 
 namespace blink {
+
 class BufferedDataSourceHostImpl;
 class PowerStatusHelper;
+class KURL;
 class ThreadSafeBrowserInterfaceBrokerProxy;
 class UrlIndex;
 class VideoDecodeStatsReporter;
@@ -125,8 +126,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
       public media::Pipeline::Client,
       public media::MediaObserverClient,
       public media::DemuxerManager::Client,
-      public WebSurfaceLayerBridgeObserver,
-      public SmoothnessHelper::Client {
+      public WebSurfaceLayerBridgeObserver {
  public:
   // Constructs a WebMediaPlayer implementation using Chromium's media stack.
   // |delegate| and |renderer_factory_selector| must not be null.
@@ -150,9 +150,9 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
       WebContentDecryptionModule* initial_cdm,
       media::RequestRoutingTokenCallback request_routing_token_cb,
       base::WeakPtr<media::MediaObserver> media_observer,
-      bool enable_instant_source_buffer_gc,
       bool embedded_media_experience_enabled,
-      mojo::PendingRemote<media::mojom::MediaMetricsProvider> metrics_provider,
+      mojo::PendingRemote<media::mojom::blink::MediaMetricsProvider>
+          metrics_provider,
       CreateSurfaceLayerBridgeCB create_bridge_callback,
       scoped_refptr<viz::RasterContextProvider> raster_context_provider,
       bool use_surface_layer,
@@ -164,6 +164,8 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   WebMediaPlayerImpl(const WebMediaPlayerImpl&) = delete;
   WebMediaPlayerImpl& operator=(const WebMediaPlayerImpl&) = delete;
   ~WebMediaPlayerImpl() override;
+
+  void Shutdown() override;
 
   // WebSurfaceLayerBridgeObserver implementation.
   void OnWebLayerUpdated() override;
@@ -178,7 +180,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
 
   // Playback controls.
   void Play() override;
-  void Pause() override;
+  void Pause(PauseReason pause_reason) override;
   void Seek(double seconds) override;
   void SetRate(double rate) override;
   void SetVolume(double volume) override;
@@ -202,7 +204,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // ImageBitmap, printing and capturing capabilities.
   void Paint(cc::PaintCanvas* canvas,
              const gfx::Rect& rect,
-             cc::PaintFlags& flags) override;
+             const cc::PaintFlags& flags) override;
   scoped_refptr<media::VideoFrame> GetCurrentFrameThenUpdate() override;
   std::optional<media::VideoFrame::ID> CurrentFrameId() const override;
   media::PaintCanvasVideoRenderer* GetPaintCanvasVideoRenderer() override;
@@ -212,12 +214,9 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   bool HasAudio() const override;
 
   void EnabledAudioTracksChanged(
-      const std::vector<WebMediaPlayer::TrackId>& enabled_track_ids) override;
+      std::optional<WebMediaPlayer::TrackId> enabled_track_id) override;
   void SelectedVideoTrackChanged(
       std::optional<WebMediaPlayer::TrackId> selected_track_id) override;
-
-  void OnEnabledAudioTracksChanged(std::vector<media::MediaTrack::Id>);
-  void OnSelectedVideoTrackChanged(std::optional<media::MediaTrack::Id>);
 
   // Dimensions of the video.
   gfx::Size NaturalSize() const override;
@@ -251,8 +250,6 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   uint64_t AudioDecodedByteCount() const override;
   uint64_t VideoDecodedByteCount() const override;
 
-  bool PassedTimingAllowOriginCheck() const override;
-
   void SetVolumeMultiplier(double multiplier) override;
   void SetPersistentState(bool persistent) override;
   void SetPowerExperimentState(bool state) override;
@@ -278,7 +275,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   void SetIsEffectivelyFullscreen(
       WebFullscreenVideoStatus fullscreen_video_status) override;
   void OnHasNativeControlsChanged(bool) override;
-  void OnDisplayTypeChanged(DisplayType display_type) override;
+  void OnDisplayTypeChanged(WebMediaPlayer::DisplayType display_type) override;
 
   // WebMediaPlayerDelegate::Observer implementation.
   void OnPageHidden() override;
@@ -291,7 +288,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   void RequestMediaRemoting() override;
 
 #if BUILDFLAG(IS_ANDROID)
-  // TODO(https://crbug.com/839651): Rename Flinging[Started/Stopped] to
+  // TODO(crbug.com/41387054): Rename Flinging[Started/Stopped] to
   // RemotePlayback[Started/Stopped] once the other RemotePlayback methods have
   // been removed
   void FlingingStarted() override;
@@ -338,6 +335,11 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   void UnregisterFrameSinkHierarchy() override;
 
   void RecordVideoOcclusionState(std::string_view occlusion_state) override;
+  void SetVisibilityRatioAtPlaybackStart(double ratio) override;
+
+  void RecordAutoPictureInPictureInfo(
+      const media::PictureInPictureEventsInfo::AutoPipInfo&
+          auto_picture_in_picture_info) override;
 
   bool IsBackgroundMediaSuspendEnabled() const {
     return is_background_suspend_enabled_;
@@ -439,17 +441,14 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
                                 const std::vector<uint8_t>& init_data) override;
   void MakeDemuxerThreadDumper(media::Demuxer* demuxer) override;
   bool CouldPlayIfEnoughData() override;
-  bool IsMediaPlayerRendererClient() override;
   void StopForDemuxerReset() override;
   void RestartForHls() override;
-  bool IsSecurityOriginCryptographic() const override;
   void UpdateLoadedUrl(const GURL& url) override;
   void DemuxerRequestsSeek(base::TimeDelta seek_time) override;
-
-#if BUILDFLAG(ENABLE_FFMPEG) || BUILDFLAG(ENABLE_HLS_DEMUXER)
-  void AddMediaTrack(const media::MediaTrack&) override;
-  void RemoveMediaTrack(const media::MediaTrack&) override;
-#endif  // BUILDFLAG(ENABLE_FFMPEG) || BUILDFLAG(ENABLE_HLS_DEMUXER)
+  void AddTrack(const media::MediaTrack&) override;
+  void RemoveTrack(const media::MediaTrack&) override;
+  void SetTrackState(const media::MediaTrack&,
+                     media::MediaTrack::State) override;
 
 #if BUILDFLAG(ENABLE_HLS_DEMUXER)
   void GetUrlData(const GURL& gurl,
@@ -495,7 +494,6 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // Called by GpuVideoDecoder on Android to request a surface to render to (if
   // necessary).
   void OnOverlayInfoRequested(
-      bool decoder_requires_restart_for_overlay,
       media::ProvideOverlayInfoCB provide_overlay_info_cb);
 
   // Creates a Renderer via the |renderer_factory_selector_|. If the
@@ -563,11 +561,11 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   void ReportMemoryUsage();
   void FinishMemoryUsageReport(int64_t demuxer_memory_usage);
 
-  void OnMainThreadMemoryDump(int32_t id,
+  void OnMainThreadMemoryDump(media::MediaPlayerLoggingID player_id,
                               const base::trace_event::MemoryDumpArgs& args,
                               base::trace_event::ProcessMemoryDump* pmd);
   static void OnMediaThreadMemoryDump(
-      int32_t id,
+      media::MediaPlayerLoggingID player_id,
       media::Demuxer* demuxer,
       const base::trace_event::MemoryDumpArgs& args,
       base::trace_event::ProcessMemoryDump* pmd);
@@ -600,6 +598,8 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   bool IsPausedBecausePageHidden() const;
   bool IsPausedBecauseFrameHidden() const;
 
+  bool ShouldResetVisibilityPauseReason(PauseReason pause_reason) const;
+
   // Returns true if the player is in streaming mode, meaning that the source
   // or the demuxer doesn't support timeline or seeking.
   bool IsStreaming() const;
@@ -629,7 +629,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // Must be called when either of the following happens:
   // - right after the video was hidden,
   // - right after the pipeline has resumed if the video is hidden.
-  void PauseVideoIfNeeded();
+  void PauseVideoIfNeeded(PauseReason pause_reason);
 
   // Disables the video track to save power if possible.
   // Must be called when either of the following happens:
@@ -643,7 +643,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // Must be called when either of the following happens:
   // - right after the video was shown,
   // - right before the pipeline is requested to resume
-  //   (see https://crbug.com/678374),
+  //   (see https://crbug.com/41293579),
   // - right after the pipeline has resumed if the video is not hidden.
   void EnableVideoTrackIfNeeded();
 
@@ -685,8 +685,8 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
 
   // Returns the current time without clamping to Duration() as required by
   // HTMLMediaElement for handling ended. This method will never return a
-  // negative or kInfiniteDuration value. See http://crbug.com/409280,
-  // http://crbug.com/645998, and http://crbug.com/751823 for reasons why.
+  // negative or kInfiniteDuration value. See http://crbug.com/40382058,
+  // http://crbug.com/41274857, and http://crbug.com/40533294 for reasons why.
   base::TimeDelta GetCurrentTimeInternal() const;
 
   // Called by the compositor the very first time a frame is received.
@@ -717,16 +717,6 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // kReadyStateHaveEnoughData for the first time.
   void MaybeUpdateBufferSizesForPlayback();
 
-  // Create / recreate |smoothness_helper_|, with current features.  Will take
-  // no action if we already have a smoothness helper with the same features
-  // that we want now.  Will destroy the helper if we shouldn't be measuring
-  // smoothness right now.
-  void UpdateSmoothnessHelper();
-
-  // Get the LearningTaskController for |task_name|.
-  std::unique_ptr<media::learning::LearningTaskController>
-  GetLearningTaskController(const char* task_name);
-
   // Returns whether the player has an audio track and whether it should be
   // allowed to play it.
   bool HasUnmutedAudio() const;
@@ -748,7 +738,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // Notifies the `client_` and the `delegate_` about metadata change.
   void DidMediaMetadataChange();
 
-  const raw_ptr<WebLocalFrame> frame_;
+  raw_ptr<WebLocalFrame> frame_ = nullptr;
 
   WebMediaPlayer::NetworkState network_state_ =
       WebMediaPlayer::kNetworkStateEmpty;
@@ -811,7 +801,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // Set if paused automatically when hidden. Reset if paused for any other
   // reason. If set to PauseReason::kPageHidden, playback should be resumed when
   // the page becomes visible.
-  std::optional<MediaPlayerClient::PauseReason> visibility_pause_reason_;
+  std::optional<PauseReason> visibility_pause_reason_;
 
   // Set when starting, seeking, and resuming (all of which require a Pipeline
   // seek). |seek_time_| is only valid when |seeking_| is true.
@@ -826,7 +816,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   bool pending_suspend_resume_cycle_ = false;
 
   // TODO(scherkus): Replace with an explicit ended signal to HTMLMediaElement,
-  // see http://crbug.com/409280
+  // see http://crbug.com/40382058.
   bool ended_ = false;
 
   // Tracks whether to issue time changed notifications during buffering state
@@ -839,11 +829,8 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   CorsMode cors_mode_ = kCorsModeUnspecified;
   bool is_cache_disabled_ = false;
 
-  // Whether the current decoder requires a restart on overlay transitions.
-  bool decoder_requires_restart_for_overlay_ = false;
-
-  const raw_ptr<MediaPlayerClient> client_;
-  const raw_ptr<WebMediaPlayerEncryptedMediaClient> encrypted_client_;
+  raw_ptr<MediaPlayerClient> client_ = nullptr;
+  raw_ptr<WebMediaPlayerEncryptedMediaClient> encrypted_client_ = nullptr;
 
   // WebMediaPlayer notifies the |delegate_| of playback state changes using
   // |delegate_id_|; an id provided after registering with the delegate.  The
@@ -856,7 +843,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // before the frame is destroyed). RenderFrameImpl owns |delegate_| and is
   // guaranteed to outlive |this|; thus it is safe to store |delegate_| as a raw
   // pointer.
-  raw_ptr<WebMediaPlayerDelegate> delegate_;
+  raw_ptr<WebMediaPlayerDelegate> delegate_ = nullptr;
   int delegate_id_ = 0;
 
   // The playback state last reported to |delegate_|, to avoid setting duplicate
@@ -872,7 +859,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // Members for notifying upstream clients about internal memory usage.  The
   // |adjust_allocated_memory_cb_| must only be called on |main_task_runner_|.
   base::RepeatingTimer memory_usage_reporting_timer_;
-  raw_ptr<v8::Isolate> isolate_;
+  raw_ptr<v8::Isolate> isolate_ = nullptr;
   NO_UNIQUE_ADDRESS V8ExternalMemoryAccounterBase external_memory_accounter_;
   int64_t last_reported_memory_usage_ = 0;
   std::unique_ptr<media::MemoryDumpProviderProxy> main_thread_mem_dumper_;
@@ -887,7 +874,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   raw_ptr<const base::TickClock> tick_clock_ = nullptr;
 
   std::unique_ptr<BufferedDataSourceHostImpl> buffered_data_source_host_;
-  const raw_ptr<UrlIndex> url_index_;
+  raw_ptr<UrlIndex> url_index_ = nullptr;
   scoped_refptr<viz::RasterContextProvider> raster_context_provider_;
 
   // Video rendering members.
@@ -927,7 +914,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
 
   // Tracks if we are currently flinging a video (e.g. in a RemotePlayback
   // session). Used to prevent videos from being paused when hidden.
-  // TODO(https://crbug.com/839651): remove or rename this flag, when removing
+  // TODO(crbug.com/41387054): remove or rename this flag, when removing
   // IsRemote().
   bool is_flinging_ = false;
 
@@ -964,18 +951,6 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // started; prevents us from spuriously logging errors that are transient or
   // unimportant.
   bool suppress_destruction_errors_ = false;
-
-  // NOTE: |using_media_player_renderer_| is set based on the usage of a
-  // MediaResource::Type::URL in StartPipeline(). This works because
-  // MediaPlayerRendererClientFactory is the only factory that uses
-  // MediaResource::Type::URL for now.
-  bool using_media_player_renderer_ = false;
-
-#if BUILDFLAG(IS_ANDROID)
-  // Set during the initial DoLoad() call. Used to determine whether to allow
-  // credentials or not for MediaPlayerRenderer.
-  bool allow_media_player_renderer_credentials_ = false;
-#endif
 
   // Stores the current position state of the media.
   media_session::MediaPosition media_position_state_;
@@ -1091,8 +1066,10 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // base::CancellableOnceClosure.
   bool is_background_status_change_cancelled_ = true;
 
-  mojo::Remote<media::mojom::MediaMetricsProvider> media_metrics_provider_;
-  mojo::Remote<media::mojom::PlaybackEventsRecorder> playback_events_recorder_;
+  mojo::Remote<media::mojom::blink::MediaMetricsProvider>
+      media_metrics_provider_;
+  mojo::Remote<media::mojom::blink::PlaybackEventsRecorder>
+      playback_events_recorder_;
 
   std::optional<ReadyState> stale_state_override_for_testing_;
 
@@ -1124,9 +1101,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // Whether background video optimization is supported on current platform.
   bool is_background_video_track_optimization_supported_ = true;
 
-  const bool should_pause_background_muted_audio_;
-
-  bool was_suspended_for_frame_closed_ = false;
+  bool was_suspended_for_frame_closed_or_frozen_ = false;
 
   // Request pipeline to suspend. It should not block other signals after
   // suspended.
@@ -1134,18 +1109,16 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
 
   bool should_pause_when_frame_is_hidden_ = false;
 
+  bool is_dominant_visible_content_ = false;
+
+  bool is_effectively_fullscreen_ = false;
+
   base::CancelableOnceClosure have_enough_after_lazy_load_cb_;
 
   media::RendererType renderer_type_ = media::RendererType::kRendererImpl;
   media::SimpleWatchTimer simple_watch_timer_;
 
-  LearningExperimentHelper will_play_helper_;
-
   std::unique_ptr<PowerStatusHelper> power_status_helper_;
-
-  // Created while playing, deleted otherwise.
-  std::unique_ptr<SmoothnessHelper> smoothness_helper_;
-  std::optional<int> last_reported_fps_;
 
   // Time of the last call to GetCurrentFrameFromCompositor(). Used to prevent
   // background optimizations from being applied when capturing is active.
@@ -1153,6 +1126,13 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
 
   // Count the number of times a video frame is being readback.
   unsigned video_frame_readback_count_ = 0;
+
+#if BUILDFLAG(IS_WIN)
+  // The media time when a hardware context reset occurs. Used to prevent having
+  // an infinite loop of the same error.
+  std::optional<base::TimeDelta> media_time_on_last_hardware_context_reset_;
+  bool has_reported_hardware_context_reset_recovery_umas_ = false;
+#endif  // BUILDFLAG(IS_WIN)
 
   base::WeakPtr<WebMediaPlayerImpl> weak_this_;
   base::WeakPtrFactory<WebMediaPlayerImpl> weak_factory_{this};

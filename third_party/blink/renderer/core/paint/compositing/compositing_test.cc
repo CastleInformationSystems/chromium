@@ -18,6 +18,8 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/web/web_script_source.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
+#include "third_party/blink/renderer/core/editing/frame_selection.h"
+#include "third_party/blink/renderer/core/editing/selection_template.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
@@ -26,6 +28,7 @@
 #include "third_party/blink/renderer/core/html/html_iframe_element.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
+#include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/core/svg_names.h"
@@ -34,8 +37,10 @@
 #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
 #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
+#include "third_party/blink/renderer/platform/graphics/compositor_element_id.h"
 #include "third_party/blink/renderer/platform/testing/find_cc_layer.h"
 #include "third_party/blink/renderer/platform/testing/paint_test_configurations.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/wtf/text/base64.h"
@@ -67,7 +72,7 @@ class CompositingTest : public PaintTestConfigurations, public testing::Test {
 
   // Both sets the inner html and runs the document lifecycle.
   void InitializeWithHTML(LocalFrame& frame, const String& html_content) {
-    frame.GetDocument()->body()->setInnerHTML(html_content);
+    frame.GetDocument()->body()->SetInnerHTMLWithoutTrustedTypes(html_content);
     frame.GetDocument()->View()->UpdateAllLifecyclePhasesForTest();
   }
 
@@ -624,7 +629,7 @@ TEST_P(CompositingTest,
 
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
-  GetElementById("scroll")->scrollTo(0, 2);
+  GetElementById("scroll")->scrollToForTesting(0, 2);
   UpdateAllLifecyclePhasesExceptPaint();
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kFull);
@@ -646,7 +651,7 @@ TEST_P(CompositingTest,
 
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
-  GetElementById("scroll")->scrollTo(0, 2);
+  GetElementById("scroll")->scrollToForTesting(0, 2);
   UpdateAllLifecyclePhasesExceptPaint();
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kFull);
@@ -654,6 +659,8 @@ TEST_P(CompositingTest,
 }
 
 TEST_P(CompositingTest, HitTestOpaqueness) {
+  ScopedNoFontAntialiasingForTest disable_no_font_antialiasing_for_test(false);
+
   InitializeWithHTML(*WebView()->MainFrameImpl()->GetFrame(), R"HTML(
     <div id="transparent1" style="pointer-events: none; will-change: transform;
                                   width: 100px; height: 50px">
@@ -942,24 +949,14 @@ class ScrollingContentsCullRectTest : public CompositingTest {
         ->SetPreferCompositingToLCDTextForTesting(false);
   }
 
-  CompositorElementId GetScrollElementId(const char* id) {
-    return GetLayoutObjectById(id)
-        ->FirstFragment()
-        .PaintProperties()
-        ->Scroll()
-        ->GetCompositorElementId();
-  }
-
-  bool IsScrollerComposited(const char* id) {
-    auto& scroll_tree = GetPropertyTrees()->scroll_tree();
-    return scroll_tree.CanRealizeScrollsOnActiveTree(
-        *scroll_tree.FindNodeFromElementId(GetScrollElementId(id)));
-  }
-
   void CheckCullRect(const char* id, const std::optional<gfx::Rect>& expected) {
     const gfx::Rect* actual =
         GetPropertyTrees()->scroll_tree().ScrollingContentsCullRect(
-            GetScrollElementId(id));
+            GetLayoutObjectById(id)
+                ->FirstFragment()
+                .PaintProperties()
+                ->Scroll()
+                ->GetCompositorElementId());
     if (expected) {
       ASSERT_TRUE(actual);
       EXPECT_EQ(*expected, *actual);
@@ -1011,31 +1008,28 @@ TEST_P(ScrollingContentsCullRectTest, Basics) {
   UpdateAllLifecyclePhases();
   auto sequence_number = GetPropertyTrees()->sequence_number();
 
-  EXPECT_TRUE(IsScrollerComposited("short-composited-scroller"));
-  EXPECT_TRUE(IsScrollerComposited("long-composited-scroller"));
-  EXPECT_FALSE(IsScrollerComposited("narrow-non-composited-scroller"));
-  EXPECT_FALSE(IsScrollerComposited("wide-non-composited-scroller"));
-  EXPECT_TRUE(IsScrollerComposited("composited-under-clip"));
-  EXPECT_FALSE(IsScrollerComposited("non-composited-under-clip"));
+  EXPECT_TRUE(CcLayerByDOMElementId("short-composited-scroller"));
+  EXPECT_TRUE(CcLayerByDOMElementId("long-composited-scroller"));
+  EXPECT_FALSE(CcLayerByDOMElementId("narrow-non-composited-scroller"));
+  EXPECT_FALSE(CcLayerByDOMElementId("wide-non-composited-scroller"));
+  EXPECT_TRUE(CcLayerByDOMElementId("composited-under-clip"));
+  EXPECT_FALSE(CcLayerByDOMElementId("non-composited-under-clip"));
 
   CheckCullRect("short-composited-scroller", std::nullopt);
   CheckCullRect("long-composited-scroller", gfx::Rect(20, 20, 400, 4400));
   CheckCullRect("narrow-non-composited-scroller", std::nullopt);
   CheckCullRect("wide-non-composited-scroller", gfx::Rect(20, 20, 4400, 400));
-  if (RuntimeEnabledFeatures::ScrollCullRectFromContainerRectEnabled()) {
-    CheckCullRect("composited-under-clip", gfx::Rect(20, 20, 4400, 400));
-    CheckCullRect("non-composited-under-clip", gfx::Rect(20, 20, 4400, 400));
-  } else {
-    CheckCullRect("composited-under-clip", std::nullopt);
-    CheckCullRect("non-composited-under-clip", std::nullopt);
-  }
+  CheckCullRect("composited-under-clip", gfx::Rect(20, 20, 4400, 400));
+  CheckCullRect("non-composited-under-clip", gfx::Rect(20, 20, 4400, 400));
 
-  GetElementById("short-composited-scroller")->scrollTo(5000, 5000);
-  GetElementById("long-composited-scroller")->scrollTo(5000, 5000);
-  GetElementById("narrow-non-composited-scroller")->scrollTo(5000, 5000);
-  GetElementById("wide-non-composited-scroller")->scrollTo(5000, 5000);
-  GetElementById("composited-under-clip")->scrollTo(5000, 5000);
-  GetElementById("non-composited-under-clip")->scrollTo(5000, 5000);
+  GetElementById("short-composited-scroller")->scrollToForTesting(5000, 5000);
+  GetElementById("long-composited-scroller")->scrollToForTesting(5000, 5000);
+  GetElementById("narrow-non-composited-scroller")
+      ->scrollToForTesting(5000, 5000);
+  GetElementById("wide-non-composited-scroller")
+      ->scrollToForTesting(5000, 5000);
+  GetElementById("composited-under-clip")->scrollToForTesting(5000, 5000);
+  GetElementById("non-composited-under-clip")->scrollToForTesting(5000, 5000);
 
   UpdateAllLifecyclePhasesExceptPaint();
   if (RuntimeEnabledFeatures::RasterInducingScrollEnabled()) {
@@ -1052,25 +1046,20 @@ TEST_P(ScrollingContentsCullRectTest, Basics) {
   // full PaintArtifactCompositor update.
   EXPECT_EQ(sequence_number + 1, GetPropertyTrees()->sequence_number());
 
-  EXPECT_TRUE(IsScrollerComposited("short-composited-scroller"));
-  EXPECT_TRUE(IsScrollerComposited("long-composited-scroller"));
-  EXPECT_FALSE(IsScrollerComposited("narrow-non-composited-scroller"));
-  EXPECT_FALSE(IsScrollerComposited("wide-non-composited-scroller"));
-  EXPECT_TRUE(IsScrollerComposited("composited-under-clip"));
-  EXPECT_FALSE(IsScrollerComposited("non-composited-under-clip"));
+  EXPECT_TRUE(CcLayerByDOMElementId("short-composited-scroller"));
+  EXPECT_TRUE(CcLayerByDOMElementId("long-composited-scroller"));
+  EXPECT_FALSE(CcLayerByDOMElementId("narrow-non-composited-scroller"));
+  EXPECT_FALSE(CcLayerByDOMElementId("wide-non-composited-scroller"));
+  EXPECT_TRUE(CcLayerByDOMElementId("composited-under-clip"));
+  EXPECT_FALSE(CcLayerByDOMElementId("non-composited-under-clip"));
 
   CheckCullRect("short-composited-scroller", std::nullopt);
   CheckCullRect("long-composited-scroller", gfx::Rect(20, 1020, 400, 8400));
   CheckCullRect("narrow-non-composited-scroller", std::nullopt);
   CheckCullRect("wide-non-composited-scroller", gfx::Rect(1020, 20, 8400, 400));
   CheckCullRect("wide-non-composited-scroller", gfx::Rect(1020, 20, 8400, 400));
-  if (RuntimeEnabledFeatures::ScrollCullRectFromContainerRectEnabled()) {
-    CheckCullRect("composited-under-clip", gfx::Rect(1020, 20, 8400, 400));
-    CheckCullRect("non-composited-under-clip", gfx::Rect(1020, 20, 8400, 400));
-  } else {
-    CheckCullRect("composited-under-clip", std::nullopt);
-    CheckCullRect("non-composited-under-clip", std::nullopt);
-  }
+  CheckCullRect("composited-under-clip", gfx::Rect(1020, 20, 8400, 400));
+  CheckCullRect("non-composited-under-clip", gfx::Rect(1020, 20, 8400, 400));
 }
 
 TEST_P(ScrollingContentsCullRectTest, RepaintOnlyScroll) {
@@ -1094,7 +1083,7 @@ TEST_P(ScrollingContentsCullRectTest, RepaintOnlyScroll) {
   EXPECT_TRUE(CcLayerByDOMElementId("scroller"));
   CheckCullRect("scroller", gfx::Rect(0, 0, 400, 4400));
 
-  GetElementById("scroller")->scrollTo(0, 3000);
+  GetElementById("scroller")->scrollToForTesting(0, 3000);
   UpdateAllLifecyclePhasesExceptPaint();
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
@@ -1106,7 +1095,7 @@ TEST_P(ScrollingContentsCullRectTest, RepaintOnlyScroll) {
   // Now the cull rect covers all scrolling contents.
   CheckCullRect("scroller", std::nullopt);
 
-  scroller->scrollTo(0, 5000);
+  scroller->scrollToForTesting(0, 5000);
   scroller->GetLayoutBox()->Layer()->SetNeedsRepaint();
   // Force a repaint to proactively update cull rect.
   UpdateAllLifecyclePhasesExceptPaint();
@@ -1177,6 +1166,13 @@ class CompositingSimTest : public PaintTestConfigurations, public SimTest {
 
   PaintArtifactCompositor* paint_artifact_compositor() {
     return MainFrame().GetFrameView()->GetPaintArtifactCompositor();
+  }
+
+  size_t GetPictureLayerTotalOpCount(const cc::Layer* layer) const {
+    return static_cast<const cc::PictureLayer*>(layer)
+        ->GetRecordingSourceForTesting()
+        .display_list()
+        ->TotalOpCount();
   }
 
  private:
@@ -1373,9 +1369,9 @@ TEST_P(CompositingSimTest, LayerSubtreeTransformPropertyChanged) {
 
   // Initially, no layer should have |subtree_property_changed| set.
   EXPECT_FALSE(outer_element_layer->subtree_property_changed());
-  EXPECT_FALSE(GetTransformNode(outer_element_layer)->transform_changed);
+  EXPECT_FALSE(GetTransformNode(outer_element_layer)->transform_changed());
   EXPECT_FALSE(inner_element_layer->subtree_property_changed());
-  EXPECT_FALSE(GetTransformNode(inner_element_layer)->transform_changed);
+  EXPECT_FALSE(GetTransformNode(inner_element_layer)->transform_changed());
 
   // Modifying the transform style should set |subtree_property_changed| on
   // both layers.
@@ -1385,17 +1381,17 @@ TEST_P(CompositingSimTest, LayerSubtreeTransformPropertyChanged) {
   // This is still set by the traditional GraphicsLayer::SetTransform().
   EXPECT_TRUE(outer_element_layer->subtree_property_changed());
   // Set by blink::PropertyTreeManager.
-  EXPECT_TRUE(GetTransformNode(outer_element_layer)->transform_changed);
+  EXPECT_TRUE(GetTransformNode(outer_element_layer)->transform_changed());
   // TODO(wangxianzhu): Probably avoid setting this flag on transform change.
   EXPECT_TRUE(inner_element_layer->subtree_property_changed());
-  EXPECT_FALSE(GetTransformNode(inner_element_layer)->transform_changed);
+  EXPECT_FALSE(GetTransformNode(inner_element_layer)->transform_changed());
 
   // After a frame the |subtree_property_changed| value should be reset.
   Compositor().BeginFrame();
   EXPECT_FALSE(outer_element_layer->subtree_property_changed());
-  EXPECT_FALSE(GetTransformNode(outer_element_layer)->transform_changed);
+  EXPECT_FALSE(GetTransformNode(outer_element_layer)->transform_changed());
   EXPECT_FALSE(inner_element_layer->subtree_property_changed());
-  EXPECT_FALSE(GetTransformNode(inner_element_layer)->transform_changed);
+  EXPECT_FALSE(GetTransformNode(inner_element_layer)->transform_changed());
 }
 
 // When a property tree change occurs that affects layer transform in a simple
@@ -1444,7 +1440,7 @@ TEST_P(CompositingSimTest, DirectTransformPropertyUpdate) {
       GetPropertyTrees()->transform_tree().Node(transform_tree_index);
 
   // Initially, transform should be unchanged.
-  EXPECT_FALSE(transform_node->transform_changed);
+  EXPECT_FALSE(transform_node->transform_changed());
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
 
@@ -1453,13 +1449,13 @@ TEST_P(CompositingSimTest, DirectTransformPropertyUpdate) {
       html_names::kStyleAttr,
       AtomicString("animation-name: animateTransformB"));
   UpdateAllLifecyclePhasesExceptPaint();
-  EXPECT_TRUE(transform_node->transform_changed);
+  EXPECT_TRUE(transform_node->transform_changed());
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
 
   // After a frame the |transform_changed| value should be reset.
   Compositor().BeginFrame();
-  EXPECT_FALSE(transform_node->transform_changed);
+  EXPECT_FALSE(transform_node->transform_changed());
 }
 
 // Test that, for simple transform updates with an existing cc transform node,
@@ -1510,7 +1506,7 @@ TEST_P(CompositingSimTest, FastPathTransformUpdateFromStyle) {
   auto transform_tree_index = div_cc_layer->transform_tree_index();
   const auto* transform_node =
       GetPropertyTrees()->transform_tree().Node(transform_tree_index);
-  EXPECT_FALSE(transform_node->transform_changed);
+  EXPECT_FALSE(transform_node->transform_changed());
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
   EXPECT_EQ(100.0f, transform_node->local.To2dTranslation().x());
@@ -1531,15 +1527,15 @@ TEST_P(CompositingSimTest, FastPathTransformUpdateFromStyle) {
   EXPECT_EQ(gfx::Transform::MakeTranslation(400, 0),
             div_properties->Transform()->Matrix());
   EXPECT_EQ(400.0f, transform_node->local.To2dTranslation().x());
-  EXPECT_TRUE(transform_node->transform_changed);
+  EXPECT_TRUE(transform_node->transform_changed());
   EXPECT_FALSE(div->GetLayoutObject()->NeedsPaintPropertyUpdate());
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
-  EXPECT_TRUE(transform_node->transform_changed);
+  EXPECT_TRUE(transform_node->transform_changed());
 
   // After a frame the |transform_changed| value should be reset.
   Compositor().BeginFrame();
-  EXPECT_FALSE(transform_node->transform_changed);
+  EXPECT_FALSE(transform_node->transform_changed());
 }
 
 // Same as the test above but for opacity changes
@@ -1646,7 +1642,7 @@ TEST_P(CompositingSimTest, DirectSVGTransformPropertyUpdate) {
       GetPropertyTrees()->transform_tree().Node(transform_tree_index);
 
   // Initially, transform should be unchanged.
-  EXPECT_FALSE(transform_node->transform_changed);
+  EXPECT_FALSE(transform_node->transform_changed());
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
 
@@ -1656,13 +1652,13 @@ TEST_P(CompositingSimTest, DirectSVGTransformPropertyUpdate) {
       html_names::kStyleAttr,
       AtomicString("animation-name: animateTransformB"));
   UpdateAllLifecyclePhasesExceptPaint();
-  EXPECT_TRUE(transform_node->transform_changed);
+  EXPECT_TRUE(transform_node->transform_changed());
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
 
   // After a frame the |transform_changed| value should be reset.
   Compositor().BeginFrame();
-  EXPECT_FALSE(transform_node->transform_changed);
+  EXPECT_FALSE(transform_node->transform_changed());
 }
 
 // This test is similar to |DirectTransformPropertyUpdate| but tests that
@@ -1716,8 +1712,8 @@ TEST_P(CompositingSimTest, DirectTransformPropertyUpdateCausesChange) {
       GetPropertyTrees()->transform_tree().Node(inner_transform_tree_index);
 
   // Initially, the transforms should be unchanged.
-  EXPECT_FALSE(outer_transform_node->transform_changed);
-  EXPECT_FALSE(inner_transform_node->transform_changed);
+  EXPECT_FALSE(outer_transform_node->transform_changed());
+  EXPECT_FALSE(inner_transform_node->transform_changed());
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
 
@@ -1730,8 +1726,8 @@ TEST_P(CompositingSimTest, DirectTransformPropertyUpdateCausesChange) {
   inner_element->setAttribute(html_names::kStyleAttr,
                               AtomicString("transform: rotate(30deg)"));
   UpdateAllLifecyclePhasesExceptPaint();
-  EXPECT_TRUE(outer_transform_node->transform_changed);
-  EXPECT_FALSE(inner_transform_node->transform_changed);
+  EXPECT_TRUE(outer_transform_node->transform_changed());
+  EXPECT_FALSE(inner_transform_node->transform_changed());
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kFull);
 
@@ -1739,13 +1735,13 @@ TEST_P(CompositingSimTest, DirectTransformPropertyUpdateCausesChange) {
   // element's transform change, both the inner and outer transform nodes
   // should be marked as changed to ensure they result in damage.
   UpdateAllLifecyclePhases();
-  EXPECT_TRUE(outer_transform_node->transform_changed);
-  EXPECT_TRUE(inner_transform_node->transform_changed);
+  EXPECT_TRUE(outer_transform_node->transform_changed());
+  EXPECT_TRUE(inner_transform_node->transform_changed());
 
   // After a frame the |transform_changed| values should be reset.
   Compositor().BeginFrame();
-  EXPECT_FALSE(outer_transform_node->transform_changed);
-  EXPECT_FALSE(inner_transform_node->transform_changed);
+  EXPECT_FALSE(outer_transform_node->transform_changed());
+  EXPECT_FALSE(inner_transform_node->transform_changed());
 }
 
 // This test ensures that the correct transform nodes are created and bits set
@@ -1921,7 +1917,7 @@ TEST_P(CompositingSimTest, DirectTransformOriginPropertyUpdate) {
       GetPropertyTrees()->transform_tree().Node(transform_tree_index);
 
   // Initially, transform should be unchanged.
-  EXPECT_FALSE(transform_node->transform_changed);
+  EXPECT_FALSE(transform_node->transform_changed());
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
 
@@ -1929,13 +1925,13 @@ TEST_P(CompositingSimTest, DirectTransformOriginPropertyUpdate) {
   box_element->setAttribute(html_names::kStyleAttr,
                             AtomicString("animation-name: animateTransformB"));
   UpdateAllLifecyclePhasesExceptPaint();
-  EXPECT_TRUE(transform_node->transform_changed);
+  EXPECT_TRUE(transform_node->transform_changed());
   EXPECT_EQ(paint_artifact_compositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
 
   // After a frame the |transform_changed| value should be reset.
   Compositor().BeginFrame();
-  EXPECT_FALSE(transform_node->transform_changed);
+  EXPECT_FALSE(transform_node->transform_changed());
 }
 
 // This test is similar to |LayerSubtreeTransformPropertyChanged| but for
@@ -2674,6 +2670,8 @@ TEST_P(CompositingSimTest, ImplSideScrollUnpaintedSkipsCommit) {
 }
 
 TEST_P(CompositingSimTest, ImplSideScaleSkipsCommit) {
+  USE_NON_OVERLAY_SCROLLBARS_OR_QUIT();
+
   InitializeWithHTML(R"HTML(
     <div>Empty Page</div>
   )HTML");
@@ -2707,6 +2705,45 @@ TEST_P(CompositingSimTest, ImplSideScaleSkipsCommit) {
 
   // A full commit is not needed.
   EXPECT_FALSE(Compositor().LayerTreeHost()->CommitRequested());
+}
+
+TEST_P(CompositingSimTest, ImplSideScaleShowsOverlayScrollbars) {
+  ScopedMockOverlayScrollbars scoped_mock_overlay_scrollbars;
+
+  InitializeWithHTML(R"HTML(
+    <div>Empty Page</div>
+  )HTML");
+  Compositor().BeginFrame();
+
+  ASSERT_FALSE(Compositor().LayerTreeHost()->CommitRequested());
+  ASSERT_EQ(1.f, GetPropertyTrees()->transform_tree().page_scale_factor());
+
+  // No scrollbars before pinch-zoom.
+  EXPECT_EQ(0, CcLayersByName(RootCcLayer(), "VerticalScrollbar").size());
+  EXPECT_EQ(0, CcLayersByName(RootCcLayer(), "HorizontalScrollbar").size());
+
+  // Simulate a page scale delta (i.e. user pinch-zoomed) on the compositor.
+  cc::CompositorCommitData commit_data;
+  commit_data.page_scale_delta = 2.f;
+
+  {
+    auto sync = Compositor().LayerTreeHost()->SimulateSyncingDeltasForTesting();
+    Compositor().LayerTreeHost()->ApplyCompositorChanges(&commit_data);
+  }
+
+  // The transform tree's page scale factor isn't computed until we perform a
+  // lifecycle update.
+  ASSERT_EQ(1.f, GetPropertyTrees()->transform_tree().page_scale_factor());
+
+  // Update just the blink lifecycle because a full frame would clear the bit
+  // for whether a commit was requested.
+  UpdateAllLifecyclePhases();
+
+  EXPECT_EQ(2.f, GetPropertyTrees()->transform_tree().page_scale_factor());
+
+  // Overlay scrollbars shown after pinch-zoom.
+  EXPECT_EQ(1, CcLayersByName(RootCcLayer(), "VerticalScrollbar").size());
+  EXPECT_EQ(1, CcLayersByName(RootCcLayer(), "HorizontalScrollbar").size());
 }
 
 // Ensure that updates to page scale coming from the main thread update the
@@ -3195,6 +3232,8 @@ TEST_P(CompositingSimTest, ChangingDrawsContentRequiresFullUpdate) {
 }
 
 TEST_P(CompositingSimTest, ContentsOpaqueForTextWithSubpixelSizeSimpleBg) {
+  ScopedNoFontAntialiasingForTest disable_no_font_antialiasing_for_test(false);
+
   InitializeWithHTML(R"HTML(
       <!DOCTYPE html>
       <div id="target" style="will-change: transform; background: white;
@@ -3212,6 +3251,8 @@ TEST_P(CompositingSimTest, ContentsOpaqueForTextWithSubpixelSizeSimpleBg) {
 }
 
 TEST_P(CompositingSimTest, ContentsOpaqueForTextWithSubpixelSizeComplexBg) {
+  ScopedNoFontAntialiasingForTest disable_no_font_antialiasing_for_test(false);
+
   InitializeWithHTML(R"HTML(
       <!DOCTYPE html>
       <div id="target" style="will-change: transform; background: white;
@@ -3228,6 +3269,8 @@ TEST_P(CompositingSimTest, ContentsOpaqueForTextWithSubpixelSizeComplexBg) {
 }
 
 TEST_P(CompositingSimTest, ContentsOpaqueForTextWithPartialBackground) {
+  ScopedNoFontAntialiasingForTest disable_no_font_antialiasing_for_test(false);
+
   InitializeWithHTML(R"HTML(
       <!DOCTYPE html>
       <div id="target" style="will-change: transform; padding: 10px">
@@ -3387,7 +3430,7 @@ TEST_P(CompositingSimTest, FullCompositingUpdateForJustCreatedChunks) {
   paint_artifact_compositor()->ClearPreviousUpdateForTesting();
 
   // A new LayoutObject is "just created" and will not match existing chunks and
-  // needs a full update. A first letter style adds a pseudo element which
+  // needs a full update. A first letter style adds a pseudo-element which
   // results in rebuilding the #target LayoutObject.
   auto* target = GetElementById("target");
   target->setAttribute(html_names::kClassAttr,
@@ -3816,6 +3859,328 @@ TEST_P(CompositingSimTest, ScrollbarLayerWithDecompositedTransform) {
   EXPECT_EQ(gfx::Vector2dF(285, 100),
             scrollbar_layer->offset_to_transform_parent());
   EXPECT_FALSE(scrollbar_layer->subtree_property_changed());
+}
+
+TEST_P(CompositingSimTest, CanvasDrawElementLayers) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+
+  InitializeWithHTML(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      div { width: 100px; height: 100px; }
+    </style>
+    <canvas id="canvas" width="200" height="200" layoutsubtree>
+      <div id="child_a">
+        <div id="grandchild_a">a1</div>
+        <div id="grandchild_a_wct" style="will-change: transform;">a2</div>
+        <div id="grandchild_a_bdf" style="backdrop-filter: blur(10px);">a3</div>
+      </div>
+      <div id="child_b" style="background: blue;"></div>
+      <div id="child_c">c</div>
+    </canvas>
+  )HTML");
+  Compositor().BeginFrame();
+
+  // All direct children of canvas get a layer
+  auto* child_a_layer = CcLayerByDOMElementId("child_a");
+  EXPECT_TRUE(child_a_layer);
+  auto* child_b_layer = CcLayerByDOMElementId("child_b");
+  EXPECT_TRUE(child_b_layer);
+  auto* child_c_layer = CcLayerByDOMElementId("child_c");
+  EXPECT_TRUE(child_c_layer);
+
+  // Composited content under canvas, other than direct children, is disabled.
+  EXPECT_FALSE(CcLayerByDOMElementId("grandchild_a"));
+  EXPECT_FALSE(CcLayerByDOMElementId("grandchild_a_wct"));
+  EXPECT_FALSE(CcLayerByDOMElementId("grandchild_a_bdf"));
+
+  // The canvas subtree layers should have display items.
+  EXPECT_GT(GetPictureLayerTotalOpCount(child_a_layer), 0u);
+  EXPECT_GT(GetPictureLayerTotalOpCount(child_b_layer), 0u);
+  EXPECT_GT(GetPictureLayerTotalOpCount(child_c_layer), 0u);
+
+  // Ensure canvas_child_id is set correctly.
+  auto* child_a = GetElementById("child_a");
+  auto child_a_id = CompositorElementIdFromDOMNodeId(child_a->GetDomNodeId());
+  EXPECT_EQ(child_a_layer->canvas_child_id(), child_a_id);
+  auto* child_b = GetElementById("child_b");
+  auto child_b_id = CompositorElementIdFromDOMNodeId(child_b->GetDomNodeId());
+  EXPECT_EQ(child_b_layer->canvas_child_id(), child_b_id);
+  auto* child_c = GetElementById("child_c");
+  auto child_c_id = CompositorElementIdFromDOMNodeId(child_c->GetDomNodeId());
+  EXPECT_EQ(child_c_layer->canvas_child_id(), child_c_id);
+
+  // Move #child_a out of the canvas and ensure the layers update.
+  GetDocument().body()->appendChild(child_a);
+  Compositor().BeginFrame();
+  EXPECT_FALSE(CcLayerByDOMElementId("child_a"));
+  EXPECT_TRUE(CcLayerByDOMElementId("grandchild_a_wct"));
+  EXPECT_TRUE(CcLayerByDOMElementId("grandchild_a_bdf"));
+
+  // Move #child_a back in the canvas and ensure the layers update.
+  auto* canvas_element = GetElementById("canvas");
+  canvas_element->appendChild(child_a);
+  Compositor().BeginFrame();
+  child_a_layer = CcLayerByDOMElementId("child_a");
+  EXPECT_TRUE(child_a_layer);
+  EXPECT_GT(GetPictureLayerTotalOpCount(child_a_layer), 0u);
+  EXPECT_EQ(child_a_layer->canvas_child_id(), child_a_id);
+  EXPECT_FALSE(CcLayerByDOMElementId("grandchild_a_wct"));
+  EXPECT_FALSE(CcLayerByDOMElementId("grandchild_a_bdf"));
+
+  // Removing layoutsubtree from canvas should remove the corresponding layers.
+  canvas_element->removeAttribute(html_names::kLayoutsubtreeAttr);
+  Compositor().BeginFrame();
+  EXPECT_FALSE(CcLayerByDOMElementId("child_a"));
+  EXPECT_FALSE(CcLayerByDOMElementId("child_b"));
+  EXPECT_FALSE(CcLayerByDOMElementId("child_c"));
+  // Non-direct children should still not get layers.
+  EXPECT_FALSE(CcLayerByDOMElementId("grandchild_a_wct"));
+  EXPECT_FALSE(CcLayerByDOMElementId("grandchild_a_bdf"));
+}
+
+TEST_P(CompositingSimTest, CanvasDrawElementLayersWithWillChange) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+
+  InitializeWithHTML(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      #target {
+        width: 100px;
+        height: 100px;
+        background: lightblue;
+      }
+      #willchange {
+        width: 100px;
+        height: 100px;
+        will-change: transform;
+        background: blue;
+      }
+    </style>
+    <canvas id="canvas" width="200" height="200" layoutsubtree>
+      <div id="target">
+        <div id="willchange"></div>
+      </div>
+    </canvas>
+  )HTML");
+  Compositor().BeginFrame();
+
+  // Direct children of canvas get a layer.
+  EXPECT_TRUE(CcLayerByDOMElementId("target"));
+  EXPECT_TRUE(paint_artifact_compositor()->GetCanvasChildPaintRecord(
+      GetElementById("target")->GetDomNodeId()));
+
+  // Composited content under canvas, other than direct children, is disabled.
+  EXPECT_FALSE(CcLayerByDOMElementId("willchange"));
+  EXPECT_FALSE(paint_artifact_compositor()->GetCanvasChildPaintRecord(
+      GetElementById("willchange")->GetDomNodeId()));
+}
+
+TEST_P(CompositingSimTest, CanvasDrawElementLayersWithScrolling) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+
+  InitializeWithHTML(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      #target {
+        width: 100px;
+        height: 100px;
+        background: lightblue;
+      }
+      #scroller {
+        width: 100px;
+        height: 100px;
+        overflow-y: scroll;
+        background: blue;
+      }
+      #scrolled {
+        width: 50px;
+        height: 500px;
+        background: darkblue;
+      }
+    </style>
+    <canvas id="canvas" width="200" height="200" layoutsubtree>
+      <div id="target">
+        <div id="scroller">
+          <div id="scrolled"></div>
+        </div>
+      </div>
+    </canvas>
+  )HTML");
+  Compositor().BeginFrame();
+
+  // Direct children of canvas get a layer.
+  auto* target_layer = CcLayerByDOMElementId("target");
+  EXPECT_TRUE(target_layer);
+  EXPECT_TRUE(paint_artifact_compositor()->GetCanvasChildPaintRecord(
+      GetElementById("target")->GetDomNodeId()));
+
+  // Composited content under canvas, other than direct children, is disabled.
+  EXPECT_FALSE(CcLayerByDOMElementId("scroller"));
+  auto* scroller_element = GetElementById("scroller");
+  EXPECT_FALSE(paint_artifact_compositor()->GetCanvasChildPaintRecord(
+      scroller_element->GetDomNodeId()));
+  EXPECT_FALSE(CcLayerByDOMElementId("scrolled"));
+  EXPECT_FALSE(paint_artifact_compositor()->GetCanvasChildPaintRecord(
+      GetElementById("scrolled")->GetDomNodeId()));
+
+  // The scroller should have a main-thread scroll hit test region in the
+  // target's layer.
+  EXPECT_FALSE(target_layer->main_thread_scroll_hit_test_region().IsEmpty());
+  EXPECT_EQ(gfx::Rect(gfx::Rect(0, 0, 100, 100)),
+            target_layer->main_thread_scroll_hit_test_region().bounds());
+
+  // Adding will-change: transform should not change things; scroll layers
+  // should still not be created.
+  scroller_element->setAttribute(html_names::kStyleAttr,
+                                 AtomicString("will-change: transform"));
+  Compositor().BeginFrame();
+
+  // Direct children of canvas get a layer.
+  target_layer = CcLayerByDOMElementId("target");
+  EXPECT_TRUE(target_layer);
+  EXPECT_TRUE(paint_artifact_compositor()->GetCanvasChildPaintRecord(
+      GetElementById("target")->GetDomNodeId()));
+
+  // Composited content under canvas, other than direct children, is disabled.
+  EXPECT_FALSE(CcLayerByDOMElementId("scroller"));
+  EXPECT_FALSE(paint_artifact_compositor()->GetCanvasChildPaintRecord(
+      scroller_element->GetDomNodeId()));
+  EXPECT_FALSE(CcLayerByDOMElementId("scrolled"));
+  EXPECT_FALSE(paint_artifact_compositor()->GetCanvasChildPaintRecord(
+      GetElementById("scrolled")->GetDomNodeId()));
+
+  // The scroller should have a main-thread scroll hit test region in the
+  // target's layer.
+  EXPECT_FALSE(target_layer->main_thread_scroll_hit_test_region().IsEmpty());
+  EXPECT_EQ(gfx::Rect(gfx::Rect(0, 0, 100, 100)),
+            target_layer->main_thread_scroll_hit_test_region().bounds());
+}
+
+TEST_P(CompositingSimTest, CanvasDrawElementLayersWithCaret) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+
+  InitializeWithHTML(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      #target {
+        width: 100px;
+        height: 100px;
+        background: lightblue;
+      }
+    </style>
+    <canvas id="canvas" width="200" height="200" layoutsubtree>
+      <div id="target">
+        <input id="input">
+      </div>
+    </canvas>
+    <input id="other_input">
+  )HTML");
+  Compositor().BeginFrame();
+  GetDocument().GetPage()->GetFocusController().SetActive(true);
+  GetDocument().GetPage()->GetFocusController().SetFocused(true);
+
+  GetElementById("input")->Focus();
+
+  Compositor().BeginFrame();
+
+  // Direct children of canvas get a layer.
+  EXPECT_TRUE(CcLayerByDOMElementId("target"));
+
+  // Composited content under canvas, other than direct children, is disabled.
+  EXPECT_FALSE(CcLayerByDOMElementId("input"));
+
+  GetElementById("other_input")->Focus();
+  Compositor().BeginFrame();
+
+  EXPECT_FALSE(CcLayerByDOMElementId("input"));
+  EXPECT_TRUE(CcLayerByDOMElementId("other_input"));
+
+  GetElementById("input")->Focus();
+  Compositor().BeginFrame();
+
+  EXPECT_FALSE(CcLayerByDOMElementId("input"));
+  EXPECT_FALSE(CcLayerByDOMElementId("other_input"));
+}
+
+TEST_P(CompositingSimTest, CanvasDrawElementLayersWithAnonymousCaret) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+
+  InitializeWithHTML(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      #target {
+        width: 100px;
+        height: 100px;
+        background: lightblue;
+      }
+    </style>
+    <canvas id="canvas" width="200" height="200" layoutsubtree>
+      <div id="target" contenteditable="true">
+        Text
+        <div>Block</div>
+      </div>
+    </canvas>
+  )HTML");
+
+  Compositor().BeginFrame();
+  GetDocument().GetPage()->GetFocusController().SetActive(true);
+  GetDocument().GetPage()->GetFocusController().SetFocused(true);
+
+  auto* target = GetElementById("target");
+  target->Focus();
+
+  // Place caret in the text node, which will be in an anonymous block
+  GetDocument().GetFrame()->Selection().SetSelection(
+      SelectionInDOMTree::Builder()
+          .Collapse(Position(target->firstChild(), 0))
+          .Build(),
+      SetSelectionOptions());
+
+  Compositor().BeginFrame();
+
+  const auto& caret_effect =
+      GetDocument().GetFrame()->Selection().CaretEffectNode();
+  EXPECT_FALSE(caret_effect.HasDirectCompositingReasons());
+}
+
+TEST_P(CompositingSimTest, CanvasDrawElementLayersWithScrollableDrawnElement) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+
+  InitializeWithHTML(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      #scroller {
+        width: 100px;
+        height: 100px;
+        overflow-y: scroll;
+        background: blue;
+      }
+      #scrolled {
+        width: 50px;
+        height: 500px;
+        background: darkblue;
+      }
+    </style>
+    <canvas id="canvas" width="200" height="200" layoutsubtree>
+      <div id="scroller">
+        <div id="scrolled"></div>
+      </div>
+    </canvas>
+  )HTML");
+  Compositor().BeginFrame();
+
+  // Direct children of canvas get a layer.
+  auto* scroller_layer = CcLayerByDOMElementId("scroller");
+  EXPECT_TRUE(scroller_layer);
+  EXPECT_TRUE(paint_artifact_compositor()->GetCanvasChildPaintRecord(
+      GetElementById("scroller")->GetDomNodeId()));
+
+  // Main thread hit test regions should be emitted for scrollable content
+  // under canvas, including for direct children of the canvas.
+  EXPECT_FALSE(scroller_layer->main_thread_scroll_hit_test_region().IsEmpty());
+  EXPECT_EQ(gfx::Rect(0, 0, 100, 100),
+            scroller_layer->main_thread_scroll_hit_test_region().bounds());
 }
 
 }  // namespace blink

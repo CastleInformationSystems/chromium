@@ -12,23 +12,19 @@
 #include <memory>
 #include <string>
 
-#include "base/base_paths.h"
 #include "base/command_line.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
-#include "base/files/important_file_writer.h"
 #include "base/logging.h"
-#include "base/numerics/safe_conversions.h"
-#include "base/path_service.h"
 #include "base/process/launch.h"
-#include "base/strings/strcat_win.h"
+#include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
-#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
+#include "base/version_info/channel.h"
 #include "base/win/shortcut.h"
-#include "chrome/install_static/install_details.h"
 #include "chrome/install_static/install_util.h"
 #include "chrome/installer/setup/install_params.h"
 #include "chrome/installer/setup/install_worker.h"
@@ -45,8 +41,6 @@
 #include "chrome/installer/util/initial_preferences_constants.h"
 #include "chrome/installer/util/install_util.h"
 #include "chrome/installer/util/installation_state.h"
-#include "chrome/installer/util/installer_util_strings.h"
-#include "chrome/installer/util/l10n_string_util.h"
 #include "chrome/installer/util/taskbar_util.h"
 #include "chrome/installer/util/util_constants.h"
 #include "chrome/installer/util/work_item.h"
@@ -85,8 +79,6 @@ void LogShortcutOperation(ShellUtil::ShortcutLocation location,
     case ShellUtil::SHORTCUT_LOCATION_START_MENU_ROOT:
       message.append("Start menu ");
       break;
-    case ShellUtil::SHORTCUT_LOCATION_START_MENU_CHROME_DIR_DEPRECATED:
-      NOTREACHED();
     case ShellUtil::SHORTCUT_LOCATION_START_MENU_CHROME_APPS_DIR:
       message.append(
           "Start menu/" +
@@ -165,6 +157,30 @@ void CopyPreferenceFileForFirstRun(const InstallerState& installer_state,
   }
 }
 
+// Returns true if a diagnostic crash dump should be uploaded in case of a
+// failure while installing or updating the browser.
+bool ShouldSampleFailures() {
+  // Sample across channels based on historic error rates.
+  double report_probability = 0.0;
+  switch (install_static::GetChromeChannel()) {
+    case version_info::Channel::CANARY:
+      report_probability = 0.1;
+      break;
+    case version_info::Channel::DEV:
+      report_probability = 0.05;
+      break;
+    case version_info::Channel::BETA:
+      report_probability = 0.03;
+      break;
+    case version_info::Channel::STABLE:
+      report_probability = 0.00005;
+      break;
+    default:
+      return false;
+  }
+  return base::RandDouble() < report_probability;
+}
+
 // This function installs a new version of Chrome to the specified location.
 //
 // install_params: See install_params.h
@@ -196,6 +212,10 @@ InstallStatus InstallNewVersion(const InstallParams& install_params,
   installer_state.SetStage(EXECUTING);
 
   if (!install_list->Do()) {
+    if (ShouldSampleFailures()) {
+      // TODO(crbug.com/40462942): Remove after analyzing results.
+      base::debug::DumpWithoutCrashing();
+    }
     installer_state.SetStage(ROLLINGBACK);
     InstallStatus result = base::PathExists(new_chrome_exe) &&
                                    current_version.IsValid() &&
@@ -246,57 +266,6 @@ InstallStatus InstallNewVersion(const InstallParams& install_params,
   return INSTALL_FAILED;
 }
 
-std::string GenerateVisualElementsManifest(const base::Version& version) {
-  // A printf-style format string for generating the visual elements manifest.
-  // Required arguments, in order, are thrice:
-  //   - Relative path to the VisualElements directory.
-  //   - Logo suffix for the channel.
-  static constexpr char kManifestTemplate[] =
-      "<Application xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>\r\n"
-      "  <VisualElements\r\n"
-      "      ShowNameOnSquare150x150Logo='on'\r\n"
-      "      Square150x150Logo='%s\\Logo%s.png'\r\n"
-      "      Square70x70Logo='%s\\SmallLogo%s.png'\r\n"
-      "      Square44x44Logo='%s\\SmallLogo%s.png'\r\n"
-      "      ForegroundText='light'\r\n"
-      "      BackgroundColor='#5F6368'/>\r\n"
-      "</Application>\r\n";
-
-  // Construct the relative path to the versioned VisualElements directory.
-  std::string elements_dir = version.GetString();
-  elements_dir.push_back(
-      base::checked_cast<char>(base::FilePath::kSeparators[0]));
-  elements_dir.append(kVisualElements);
-
-  // Fill the manifest with the desired values.
-  const std::string logo_suffix =
-      base::WideToUTF8(install_static::InstallDetails::Get().logo_suffix());
-  return base::StringPrintf(kManifestTemplate, elements_dir.c_str(),
-                            logo_suffix.c_str(), elements_dir.c_str(),
-                            logo_suffix.c_str(), elements_dir.c_str(),
-                            logo_suffix.c_str());
-}
-
-// Whether VisualElements assets exist for this brand and mode.
-bool HasVisualElementAssets(const base::FilePath& base_path,
-                            const base::Version& version) {
-  // There are no assets at all if there's no VisualElements directory.
-  base::FilePath visual_elements_dir =
-      base_path.AppendASCII(version.GetString()).AppendASCII(kVisualElements);
-  if (!base::DirectoryExists(visual_elements_dir)) {
-    return false;
-  }
-
-// Assets are unconditionally required if there is a VisualElements directory.
-#if DCHECK_IS_ON()
-  DCHECK(base::PathExists(visual_elements_dir.Append(base::StrCat(
-      {L"Logo", install_static::InstallDetails::Get().logo_suffix(),
-       L".png"}))));
-#endif
-
-  return true;
-}
-
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
 void LaunchOSUpdateHandlerIfNeeded(const InstallerState& installer_state,
                                    const std::wstring& installed_version) {
@@ -322,28 +291,6 @@ void LaunchOSUpdateHandlerIfNeeded(const InstallerState& installer_state,
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 
 }  // namespace
-
-bool CreateVisualElementsManifest(const base::FilePath& src_path,
-                                  const base::Version& version) {
-  if (!HasVisualElementAssets(src_path, version)) {
-    VLOG(1) << "No visual elements found, not writing "
-            << kVisualElementsManifest << " to " << src_path.value();
-    return true;
-  }
-
-  // Generate the manifest.
-  const std::string manifest(GenerateVisualElementsManifest(version));
-
-  // Write the manifest to |src_path|.
-  if (base::WriteFile(src_path.Append(kVisualElementsManifest), manifest)) {
-    VLOG(1) << "Successfully wrote " << kVisualElementsManifest << " to "
-            << src_path.value();
-    return true;
-  }
-  PLOG(ERROR) << "Error writing " << kVisualElementsManifest << " to "
-              << src_path.value();
-  return false;
-}
 
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
 // Returns a CommandLine to run if os_update_handler.exe should be run,
@@ -452,33 +399,12 @@ void CreateOrUpdateShortcuts(const base::FilePath& target,
   if (toast_activator_clsid != CLSID_NULL)
     start_menu_properties.set_toast_activator_clsid(toast_activator_clsid);
 
-  // The attempt below to update the stortcut will fail if it does not already
-  // exist at the expected location on disk.  First check if it exists in the
-  // previous location (under a subdirectory) and, if so, move it to the new
-  // location.
-  base::FilePath old_shortcut_path;
-  if (!ShellUtil::GetShortcutPath(
-          ShellUtil::SHORTCUT_LOCATION_START_MENU_CHROME_DIR_DEPRECATED,
-          shortcut_level, &old_shortcut_path)) {
-    return;
-  }
-  if (base::PathExists(old_shortcut_path)) {
-    ShellUtil::MoveExistingShortcut(
-        ShellUtil::SHORTCUT_LOCATION_START_MENU_CHROME_DIR_DEPRECATED,
-        ShellUtil::SHORTCUT_LOCATION_START_MENU_ROOT, start_menu_properties);
-  }
-
   ExecuteAndLogShortcutOperation(ShellUtil::SHORTCUT_LOCATION_START_MENU_ROOT,
                                  start_menu_properties, shortcut_operation);
 }
 
-// Registers Chrome on this machine.
-// If |make_chrome_default|, also attempts to make Chrome default where doing so
-// requires no more user interaction than a UAC prompt. In practice, this means
-// on versions of Windows prior to Windows 8.
-// |version| the current version of this install.
+// Registers Chrome on the system.
 void RegisterChromeOnMachine(const InstallerState& installer_state,
-                             bool make_chrome_default,
                              const base::Version& version) {
   // Try to add Chrome to Media Player shim inclusion list. We don't do any
   // error checking here because this operation will fail if user doesn't
@@ -490,20 +416,11 @@ void RegisterChromeOnMachine(const InstallerState& installer_state,
   if (installer_state.system_install())
     RegisterEventLogProvider(installer_state.target_path(), version);
 
-  // Make Chrome the default browser if desired when possible. Otherwise, only
-  // register it with Windows.
+  // Register Chrome as a browser with Windows.
   const base::FilePath chrome_exe(
       installer_state.target_path().Append(kChromeExe));
   VLOG(1) << "Registering Chrome as browser: " << chrome_exe.value();
-  if (make_chrome_default && install_static::SupportsSetAsDefaultBrowser() &&
-      ShellUtil::CanMakeChromeDefaultUnattended()) {
-    int level = ShellUtil::CURRENT_USER;
-    if (installer_state.system_install())
-      level = level | ShellUtil::SYSTEM_LEVEL;
-    ShellUtil::MakeChromeDefault(level, chrome_exe, true);
-  } else {
-    ShellUtil::RegisterChromeBrowserBestEffort(chrome_exe);
-  }
+  ShellUtil::RegisterChromeBrowserBestEffort(chrome_exe);
 }
 
 // Run a child process that will create/update a shortcut for an
@@ -558,7 +475,6 @@ InstallStatus InstallOrUpdateProduct(const InstallParams& install_params,
   const InstallationState& original_state = *install_params.installation_state;
   const InstallerState& installer_state = *install_params.installer_state;
   const base::FilePath& setup_path = *install_params.setup_path;
-  const base::FilePath& src_path = *install_params.src_path;
   const base::Version& new_version = *install_params.new_version;
 
   // TODO(robertshield): Removing the pending on-reboot moves should be done
@@ -568,12 +484,6 @@ InstallStatus InstallOrUpdateProduct(const InstallParams& install_params,
   // the same version.
   LOG_IF(ERROR, !RemoveFromMovesPendingReboot(installer_state.target_path()))
       << "Error accessing pending moves value.";
-
-  // Create VisualElementManifest.xml in |src_path| (if required) so that it
-  // looks as if it had been extracted from the archive when calling
-  // InstallNewVersion() below.
-  installer_state.SetStage(CREATING_VISUAL_MANIFEST);
-  CreateVisualElementsManifest(src_path, new_version);
 
   InstallStatus result =
       InstallNewVersion(install_params, IsDowngradeAllowed(prefs));
@@ -610,27 +520,10 @@ InstallStatus InstallOrUpdateProduct(const InstallParams& install_params,
                           : std::nullopt,
         install_level, install_operation);
 
-    // Register Chrome and, if requested, make Chrome the default browser.
+    // Register Chrome on the system.
     installer_state.SetStage(REGISTERING_CHROME);
 
-    bool make_chrome_default = false;
-    prefs.GetBool(initial_preferences::kMakeChromeDefault,
-                  &make_chrome_default);
-
-    // If this is not the user's first Chrome install, but they have chosen
-    // Chrome to become their default browser on the download page, we must
-    // force it here because the initial preferences file will not get copied
-    // into the build.
-    bool force_chrome_default_for_user = false;
-    if (result == NEW_VERSION_UPDATED || result == INSTALL_REPAIRED ||
-        result == OLD_VERSION_DOWNGRADE || result == IN_USE_DOWNGRADE) {
-      prefs.GetBool(initial_preferences::kMakeChromeDefaultForUser,
-                    &force_chrome_default_for_user);
-    }
-
-    RegisterChromeOnMachine(
-        installer_state, make_chrome_default || force_chrome_default_for_user,
-        new_version);
+    RegisterChromeOnMachine(installer_state, new_version);
 
     if (!installer_state.system_install()) {
       UpdateDefaultBrowserBeaconForPath(
@@ -697,7 +590,7 @@ void HandleOsUpgradeForBrowser(const InstallerState& installer_state,
       INSTALL_SHORTCUT_REPLACE_EXISTING);
 
   // Adapt Chrome registrations to this new OS.
-  RegisterChromeOnMachine(installer_state, false, installed_version);
+  RegisterChromeOnMachine(installer_state, installed_version);
 
   // Active Setup registrations are sometimes lost across OS update, make sure
   // they're back in place. Note: when Active Setup registrations in HKLM are

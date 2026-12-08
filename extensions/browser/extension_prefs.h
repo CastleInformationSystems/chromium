@@ -18,6 +18,7 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/sync/model/string_ordinal.h"
 #include "extensions/browser/blocklist_state.h"
@@ -104,6 +105,7 @@ class ExtensionPrefs : public KeyedService {
     kWaitForIdle = 2,
     kWaitForImports = 3,
     kWaitForOsUpdate = 4,
+    kMax = kWaitForOsUpdate,
   };
 
   // This enum is used to specify the operation for bit map prefs.
@@ -155,12 +157,12 @@ class ExtensionPrefs : public KeyedService {
 
     // Returns a mutable value for the key (ownership remains with the prefs),
     // if one exists. Otherwise, returns NULL.
-    base::Value::List* Get();
+    base::ListValue* Get();
 
     // Creates and returns a mutable value for the key (the prefs own the new
     // value), if one does not already exist. Otherwise, returns the current
     // value.
-    base::Value::List* Ensure();
+    base::ListValue* Ensure();
 
    private:
     std::unique_ptr<prefs::ScopedDictionaryPrefUpdate> update_;
@@ -191,10 +193,10 @@ class ExtensionPrefs : public KeyedService {
   };
 
   // Creates an ExtensionPrefs object.
-  // Does not take ownership of |prefs| or |extension_pref_value_map|.
-  // If |extensions_disabled| is true, extension controlled preferences and
+  // Does not take ownership of `prefs` or `extension_pref_value_map`.
+  // If `extensions_disabled` is true, extension controlled preferences and
   // content settings do not become effective. EarlyExtensionPrefsObservers
-  // should be included in |early_observers| if they need to observe events
+  // should be included in `early_observers` if they need to observe events
   // which occur during initialization of the ExtensionPrefs object.
   static std::unique_ptr<ExtensionPrefs> Create(
       content::BrowserContext* browser_context,
@@ -233,6 +235,9 @@ class ExtensionPrefs : public KeyedService {
   // Convenience function to get the ExtensionPrefs for a BrowserContext.
   static ExtensionPrefs* Get(content::BrowserContext* context);
 
+  // KeyedService:
+  void Shutdown() override;
+
   // Add or remove an observer from the ExtensionPrefs.
   void AddObserver(ExtensionPrefsObserver* observer);
   void RemoveObserver(ExtensionPrefsObserver* observer);
@@ -241,12 +246,12 @@ class ExtensionPrefs : public KeyedService {
   // user.
   bool IsExternalExtensionUninstalled(const ExtensionId& id) const;
 
-  // Clears any recording of extension with |id| as being an externally
+  // Clears any recording of extension with `id` as being an externally
   // installed extension uninstalled by the user. Returns whether any change was
   // made.
   bool ClearExternalExtensionUninstalled(const ExtensionId& id);
 
-  // Checks whether |extension_id| is disabled. If there's no state pref for
+  // Checks whether `extension_id` is disabled. If there's no state pref for
   // the extension, this will return false. Generally you should use
   // ExtensionService::IsExtensionEnabled instead.
   // Note that blocklisted extensions are NOT marked as disabled!
@@ -260,22 +265,22 @@ class ExtensionPrefs : public KeyedService {
   void SetPinnedExtensions(const ExtensionIdList& extension_ids);
 
   // Called when an extension is installed, so that prefs get created.
-  // If |page_ordinal| is invalid then a page will be found for the App.
-  // |install_flags| are a bitmask of extension::InstallFlags.
-  // |ruleset_install_prefs| contains install prefs needed for the Declarative
+  // If `page_ordinal` is invalid then a page will be found for the App.
+  // `install_flags` are a bitmask of extension::InstallFlags.
+  // `ruleset_install_prefs` contains install prefs needed for the Declarative
   // Net Request API.
   void OnExtensionInstalled(const Extension* extension,
-                            Extension::State initial_state,
+                            const base::flat_set<int>& disable_reasons,
                             const syncer::StringOrdinal& page_ordinal,
                             int install_flags,
                             const std::string& install_parameter,
-                            base::Value::Dict ruleset_install_prefs);
-  // OnExtensionInstalled with no install flags and |ruleset_install_prefs|.
+                            base::DictValue ruleset_install_prefs);
+  // OnExtensionInstalled with no install flags and `ruleset_install_prefs`.
   void OnExtensionInstalled(const Extension* extension,
-                            Extension::State initial_state,
+                            const base::flat_set<int>& disable_reasons,
                             const syncer::StringOrdinal& page_ordinal,
                             const std::string& install_parameter) {
-    OnExtensionInstalled(extension, initial_state, page_ordinal,
+    OnExtensionInstalled(extension, disable_reasons, page_ordinal,
                          kInstallFlagNone, install_parameter, {});
   }
 
@@ -285,15 +290,15 @@ class ExtensionPrefs : public KeyedService {
                               bool external_uninstall);
 
   // Gets the value of a bit map pref. Gets the value of
-  // |extension_id| from |pref_key|. If the value is not found or invalid,
-  // return the |default_bit|.
+  // `extension_id` from `pref_key`. If the value is not found or invalid,
+  // return the `default_bit`.
   int GetBitMapPrefBits(const ExtensionId& extension_id,
                         std::string_view pref_key,
                         int default_bit) const;
-  // Modifies the extensions bit map pref |pref_key| to add a new bit value,
-  // remove an existing bit value, or clear all bits. If |operation| is
+  // Modifies the extensions bit map pref `pref_key` to add a new bit value,
+  // remove an existing bit value, or clear all bits. If `operation` is
   // BitMapPrefOperation::kClear, then `pending_bits` are ignored. If the
-  // updated pref value is the same as the |default_bit|, the pref value will be
+  // updated pref value is the same as the `default_bit`, the pref value will be
   // set to null.
   void ModifyBitMapPrefBits(const ExtensionId& extension_id,
                             int pending_bits,
@@ -307,14 +312,14 @@ class ExtensionPrefs : public KeyedService {
   void SetStringPref(const PrefMap& pref, const std::string& value);
   void SetTimePref(const PrefMap& pref, base::Time value);
   void SetGURLPref(const PrefMap& pref, const GURL& value);
-  void SetDictionaryPref(const PrefMap& pref, base::Value::Dict value);
+  void SetDictionaryPref(const PrefMap& pref, base::DictValue value);
 
   int GetPrefAsInteger(const PrefMap& pref) const;
   bool GetPrefAsBoolean(const PrefMap& pref) const;
   std::string GetPrefAsString(const PrefMap& pref) const;
   base::Time GetPrefAsTime(const PrefMap& pref) const;
   GURL GetPrefAsGURL(const PrefMap& pref) const;
-  const base::Value::Dict& GetPrefAsDictionary(const PrefMap& pref) const;
+  const base::DictValue& GetPrefAsDictionary(const PrefMap& pref) const;
 
   // Returns a wrapper that allows to update an ExtensionPref with a
   // PrefType::kDictionary.
@@ -335,10 +340,10 @@ class ExtensionPrefs : public KeyedService {
                      std::string value);
   void SetListPref(const ExtensionId& id,
                    const PrefMap& pref,
-                   base::Value::List value);
+                   base::ListValue value);
   void SetDictionaryPref(const ExtensionId& id,
                          const PrefMap& pref,
-                         base::Value::Dict value);
+                         base::DictValue value);
   void SetTimePref(const ExtensionId& id,
                    const PrefMap& pref,
                    base::Time value);
@@ -363,11 +368,11 @@ class ExtensionPrefs : public KeyedService {
                         const PrefMap& pref,
                         std::string* out_value) const;
 
-  const base::Value::List* ReadPrefAsList(const ExtensionId& extension_id,
-                                          const PrefMap& pref) const;
+  const base::ListValue* ReadPrefAsList(const ExtensionId& extension_id,
+                                        const PrefMap& pref) const;
 
-  const base::Value::Dict* ReadPrefAsDictionary(const ExtensionId& extension_id,
-                                                const PrefMap& pref) const;
+  const base::DictValue* ReadPrefAsDictionary(const ExtensionId& extension_id,
+                                              const PrefMap& pref) const;
 
   base::Time ReadPrefAsTime(const ExtensionId& extension_id,
                             const PrefMap& pref) const;
@@ -384,21 +389,21 @@ class ExtensionPrefs : public KeyedService {
                         std::string_view pref_key,
                         std::string* out_value) const;
 
-  const base::Value::List* ReadPrefAsList(const ExtensionId& extension_id,
-                                          std::string_view pref_key) const;
+  const base::ListValue* ReadPrefAsList(const ExtensionId& extension_id,
+                                        std::string_view pref_key) const;
 
-  const base::Value::Dict* ReadPrefAsDict(const ExtensionId& extension_id,
-                                          std::string_view pref_key) const;
+  const base::DictValue* ReadPrefAsDict(const ExtensionId& extension_id,
+                                        std::string_view pref_key) const;
 
-  // Interprets the list pref, |pref_key| in |extension_id|'s preferences, as a
-  // URLPatternSet. The |valid_schemes| specify how to parse the URLPatterns.
+  // Interprets the list pref, `pref_key` in `extension_id`'s preferences, as a
+  // URLPatternSet. The `valid_schemes` specify how to parse the URLPatterns.
   bool ReadPrefAsURLPatternSet(const ExtensionId& extension_id,
                                std::string_view pref_key,
                                URLPatternSet* result,
                                int valid_schemes) const;
 
-  // Converts |set| to a list of strings and sets the |pref_key| pref belonging
-  // to |extension_id|. If |set| is empty, the preference for |pref_key| is
+  // Converts `set` to a list of strings and sets the `pref_key` pref belonging
+  // to `extension_id`. If `set` is empty, the preference for `pref_key` is
   // cleared.
   void SetExtensionPrefURLPatternSet(const ExtensionId& extension_id,
                                      std::string_view pref_key,
@@ -409,20 +414,7 @@ class ExtensionPrefs : public KeyedService {
   // Did the extension ask to escalate its permission during an upgrade?
   bool DidExtensionEscalatePermissions(const ExtensionId& id) const;
 
-  // Sets the extension's state to enabled and clears disable reasons.
-  void SetExtensionEnabled(const ExtensionId& extension_id);
-
-  // Sets the extension's state to disabled and sets the disable reasons.
-  // However, if the current state is EXTERNAL_EXTENSION_UNINSTALLED then that
-  // is preserved (but the disable reasons are still set).
-  void SetExtensionDisabled(const ExtensionId& extension_id,
-                            const DisableReasonSet& disable_reasons);
-
-  // Getters and setters for disabled reason.
-  // Note that you should rarely need to modify disable reasons directly -
-  // pass the proper value to SetExtensionEnabled / SetExtensionDisabled instead
-  // when you enable/disable an extension. In particular, AddDisableReason(s) is
-  // only legal when the extension is not enabled.
+  // Getters and setters for disable reasons.
 
   // Returns the set of reasons for which an extension is disabled. If there are
   // unknown reasons in the prefs (e.g. reasons which were synced from a newer
@@ -467,10 +459,6 @@ class ExtensionPrefs : public KeyedService {
   void AddRawDisableReasons(DisableReasonRawManipulationPasskey,
                             const ExtensionId& extension_id,
                             const base::flat_set<int>& disable_reasons);
-  void SetExtensionDisabledWithRawReasons(
-      DisableReasonRawManipulationPasskey,
-      const ExtensionId& extension_id,
-      const base::flat_set<int>& disable_reasons);
 
   // Clears disable reasons that do not apply to component extensions.
   void ClearInapplicableDisableReasonsForComponentExtension(
@@ -542,19 +530,19 @@ class ExtensionPrefs : public KeyedService {
   bool GetActiveBit(const ExtensionId& extension_id) const;
   void SetActiveBit(const ExtensionId& extension_id, bool active);
 
-  // Returns the granted permission set for the extension with |extension_id|,
-  // and NULL if no preferences were found for |extension_id|.
+  // Returns the granted permission set for the extension with `extension_id`,
+  // and nullptr if no preferences were found for `extension_id`.
   // This passes ownership of the returned set to the caller.
   std::unique_ptr<PermissionSet> GetGrantedPermissions(
       const ExtensionId& extension_id) const;
 
-  // Adds |permissions| to the granted permissions set for the extension with
-  // |extension_id|. The new granted permissions set will be the union of
-  // |permissions| and the already granted permissions.
+  // Adds `permissions` to the granted permissions set for the extension with
+  // `extension_id`. The new granted permissions set will be the union of
+  // `permissions` and the already granted permissions.
   void AddGrantedPermissions(const ExtensionId& extension_id,
                              const PermissionSet& permissions);
 
-  // As above, but subtracts the given |permissions| from the granted set.
+  // As above, but subtracts the given `permissions` from the granted set.
   void RemoveGrantedPermissions(const ExtensionId& extension_id,
                                 const PermissionSet& permissions);
 
@@ -591,9 +579,9 @@ class ExtensionPrefs : public KeyedService {
   // permissions should call PermissionsManager::HasWithheldHostPermissions
   // instead. This is because host permission prefs are only used if host
   // permissions can affect the extension. E.g. Say user installs extension with
-  // host permissions and withhelds them (pref is set). Then the extension
+  // host permissions and withholds them (pref is set). Then the extension
   // updates to no longer need host permissions. Pref still appears as
-  // witholding permissions, but extension cannot be affected by host
+  // withholding permissions, but extension cannot be affected by host
   // permissions.
   void SetWithholdingPermissions(const ExtensionId& extension_id,
                                  bool should_withhold);
@@ -635,7 +623,11 @@ class ExtensionPrefs : public KeyedService {
   // instead of this method.
   bool IsIncognitoEnabled(const ExtensionId& extension_id) const;
   void SetIsIncognitoEnabled(const ExtensionId& extension_id, bool enabled);
-
+#if BUILDFLAG(IS_CHROMEOS)
+  void SetIsIncognitoEnabledDelayed(const ExtensionId& extension_id,
+                                    bool enabled);
+  bool HasIncognitoEnabledPendingUpdate(const ExtensionId& extension_id) const;
+#endif
   // Returns true if the user has chosen to allow this extension to inject
   // scripts into pages with file URLs.
   //
@@ -644,6 +636,10 @@ class ExtensionPrefs : public KeyedService {
   bool AllowFileAccess(const ExtensionId& extension_id) const;
   void SetAllowFileAccess(const ExtensionId& extension_id, bool allow);
   bool HasAllowFileAccessSetting(const ExtensionId& extension_id) const;
+#if BUILDFLAG(IS_CHROMEOS)
+  void SetAllowFileAccessDelayed(const ExtensionId& extension_id, bool allow);
+  bool HasAllowFileAccessPendingUpdate(const ExtensionId& extension_id) const;
+#endif
 
   // Saves ExtensionInfo for each installed extension with the path to the
   // version directory and the location. Blocklisted extensions won't be saved
@@ -657,28 +653,39 @@ class ExtensionPrefs : public KeyedService {
       const ExtensionId& extension_id,
       bool include_component_extensions = false) const;
 
+  // Info stored for a delayed extension install.
+  // `install_flags` are a bitmask of extension::InstallFlags.
+  struct DelayedInstallInfo {
+    DelayedInstallInfo();
+    DelayedInstallInfo(int install_flags,
+                       DelayReason delay_reason,
+                       const syncer::StringOrdinal& page_ordinal,
+                       const std::string& install_parameter,
+                       base::DictValue ruleset_install_prefs = {});
+    ~DelayedInstallInfo();
+    DelayedInstallInfo(DelayedInstallInfo&&);
+    DelayedInstallInfo& operator=(DelayedInstallInfo&&);
+
+    int install_flags = kInstallFlagNone;
+    DelayReason delay_reason = DelayReason::kNone;
+    syncer::StringOrdinal page_ordinal;
+    std::string install_parameter;
+    base::DictValue ruleset_install_prefs;
+  };
+
   // We've downloaded an updated .crx file for the extension, but are waiting
   // to install it.
-  //
-  // |install_flags| are a bitmask of extension::InstallFlags.
   void SetDelayedInstallInfo(const Extension* extension,
-                             Extension::State initial_state,
-                             int install_flags,
-                             DelayReason delay_reason,
-                             const syncer::StringOrdinal& page_ordinal,
-                             const std::string& install_parameter,
-                             base::Value::Dict ruleset_install_prefs = {});
-
-  // Removes any delayed install information we have for the given
-  // |extension_id|. Returns true if there was info to remove; false otherwise.
-  bool RemoveDelayedInstallInfo(const ExtensionId& extension_id);
-
-  // Update the prefs to finish the update for an extension.
-  bool FinishDelayedInstallInfo(const ExtensionId& extension_id);
+                             DelayedInstallInfo install_info);
 
   // Returns the ExtensionInfo from the prefs for delayed install information
-  // for |extension_id|, if we have any. Otherwise returns std::nullopt.
-  std::optional<ExtensionInfo> GetDelayedInstallInfo(
+  // for `extension_id`, if we have any. Otherwise returns std::nullopt.
+  std::optional<ExtensionInfo> GetDelayedInstallExtensionInfo(
+      const ExtensionId& extension_id) const;
+
+  // Returns the delayed install info for `extension_id`. Returns a
+  // default-constructed DelayedInstallInfo if no delayed install info exists.
+  DelayedInstallInfo GetDelayedInstallInfo(
       const ExtensionId& extension_id) const;
 
   DelayReason GetDelayedInstallReason(const ExtensionId& extension_id) const;
@@ -688,7 +695,7 @@ class ExtensionPrefs : public KeyedService {
   ExtensionsInfo GetAllDelayedInstallInfo() const;
 
   // Returns true if there is an extension which controls the preference value
-  //  for |pref_key| *and* it is specific to incognito mode.
+  //  for `pref_key` *and* it is specific to incognito mode.
   bool HasIncognitoPrefValue(const std::string& pref_key) const;
 
   // Returns the creation flags mask for the extension.
@@ -709,6 +716,7 @@ class ExtensionPrefs : public KeyedService {
   // history is cleared.
   void ClearLastLaunchTimes();
 
+  static void RegisterBrowserPrefs(PrefRegistrySimple* registry);
   static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 
   bool extensions_disabled() const { return extensions_disabled_; }
@@ -719,24 +727,18 @@ class ExtensionPrefs : public KeyedService {
   // The underlying AppSorting.
   AppSorting* app_sorting() const;
 
-  // Schedules garbage collection of an extension's on-disk data on the next
-  // start of this ExtensionService. Applies only to extensions with isolated
-  // storage.
-  bool NeedsStorageGarbageCollection() const;
-
   // Used by AppWindowGeometryCache to persist its cache. These methods
   // should not be called directly.
-  const base::Value::Dict* GetGeometryCache(
+  const base::DictValue* GetGeometryCache(
       const ExtensionId& extension_id) const;
-  void SetGeometryCache(const ExtensionId& extension_id,
-                        base::Value::Dict cache);
+  void SetGeometryCache(const ExtensionId& extension_id, base::DictValue cache);
 
   // Used for verification of installed extension ids. For the Set method, pass
   // null to remove the preference.
-  const base::Value::Dict& GetInstallSignature() const;
-  void SetInstallSignature(base::Value::Dict* signature);
+  const base::DictValue& GetInstallSignature() const;
+  void SetInstallSignature(base::DictValue* signature);
 
-  // Whether the extension with the given |extension_id| needs to be synced.
+  // Whether the extension with the given `extension_id` needs to be synced.
   // This is set when the state (such as enabled/disabled or allowed in
   // incognito) is changed before Sync is ready.
   bool NeedsSync(const ExtensionId& extension_id) const;
@@ -752,27 +754,18 @@ class ExtensionPrefs : public KeyedService {
   // TODO(archanasimha): Remove this around M89.
   void MigrateDeprecatedDisableReasons();
 
-  // Performs a one-time migration of the legacy disable reasons bitflag to a
-  // list of disable reasons.
-  // TODO(crbug.com/372186532): Remove this around M140.
-  void MaybeMigrateDisableReasonsBitflagToList();
-
   // Iterates over the extension pref entries and removes any obsolete keys. We
   // need to do this here specially (rather than in
   // MigrateObsoleteProfilePrefs()) because these entries are subkeys of the
   // extension's dictionary, which is keyed on the extension ID.
   void MigrateObsoleteExtensionPrefs();
 
-  // Updates an extension to use the new withholding pref key if it doesn't have
-  // it yet, removing the old key in the process.
-  // TODO(tjudkins): Remove this and the obsolete key in M83.
-  void MigrateToNewWithholdingPref();
-
-  // Migrates to the new way of recording explicit user uninstalls of external
-  // extensions (by using a list of IDs rather than a bit set in each extension
-  // dictionary).
-  // TODO(devlin): Remove this once clients are migrated over, around M84.
-  void MigrateToNewExternalUninstallPref();
+#if BUILDFLAG(IS_CHROMEOS)
+  // Updates pref that were scheduled to be applied after Chrome restarts. This
+  // function should only be called from the constructor of the ExtensionPrefs
+  // class.
+  void ApplyPendingUpdates();
+#endif
 
   // Returns true if the given component extension should be installed, even
   // though it has been obsoleted. Installing it allows us to ensure it is
@@ -786,7 +779,7 @@ class ExtensionPrefs : public KeyedService {
       const ExtensionId& extension_id,
       const mojom::ManifestLocation location);
 
-  // Join |parts| to get a prefs key
+  // Join `parts` to get a prefs key
   static std::string JoinPrefs(const std::vector<std::string_view>& parts);
 
   // TODO(blee@igalia.com) Need to move all the DNR related codes to the helper.
@@ -819,11 +812,11 @@ class ExtensionPrefs : public KeyedService {
   void MakePathsRelative();
 
   // Helper function used by GetInstalledExtensionInfo() and
-  // GetDelayedInstallInfo() to construct an ExtensionInfo from the provided
-  // |extension| dictionary.
+  // GetDelayedInstallExtensionInfo() to construct an ExtensionInfo from the
+  // provided `extension` dictionary.
   std::optional<ExtensionInfo> GetInstalledInfoHelper(
       const ExtensionId& extension_id,
-      const base::Value::Dict& extension,
+      const base::DictValue& extension,
       bool include_component_extensions) const;
 
   // Read the boolean preference entry and return true if the preference exists
@@ -831,14 +824,14 @@ class ExtensionPrefs : public KeyedService {
   bool ReadPrefAsBooleanAndReturn(const ExtensionId& extension_id,
                                   std::string_view pref_key) const;
 
-  // Interprets |pref_key| in |extension_id|'s preferences as an
+  // Interprets `pref_key` in `extension_id`'s preferences as an
   // PermissionSet, and passes ownership of the set to the caller.
   std::unique_ptr<PermissionSet> ReadPrefAsPermissionSet(
       const ExtensionId& extension_id,
       std::string_view pref_key) const;
 
-  // Converts the |new_value| to its value and sets the |pref_key| pref
-  // belonging to |extension_id|.
+  // Converts the `new_value` to its value and sets the `pref_key` pref
+  // belonging to `extension_id`.
   void SetExtensionPrefPermissionSet(const ExtensionId& extension_id,
                                      std::string_view pref_key,
                                      const PermissionSet& new_value);
@@ -853,51 +846,52 @@ class ExtensionPrefs : public KeyedService {
                                    const PermissionSet& permissions,
                                    const char* pref_name);
 
-  // Returns an immutable dictionary for extension |id|'s prefs, or NULL if it
+  // Returns an immutable dictionary for extension `id`'s prefs, or NULL if it
   // doesn't exist.
-  const base::Value::Dict* GetExtensionPref(
+  const base::DictValue* GetExtensionPref(
       const ExtensionId& extension_id) const;
 
-  // Returns an immutable base::Value for extension |id|'s prefs, or nullptr if
+  // Returns the delayed install info sub-dictionary for the given extension,
+  // or nullptr if no delayed install info exists.
+  const base::DictValue* GetDelayedInstallDict(
+      const ExtensionId& extension_id) const;
+
+  // Returns an immutable base::Value for extension `id`'s prefs, or nullptr if
   // it doesn't exist.
   const base::Value* GetPrefAsValue(const ExtensionId& extension_id,
                                     std::string_view pref_key) const;
 
   // Helper function to notify observers that the disable reasons for an
   // extension have changed.
-  void NotifyDisableReasonsChanged(const ExtensionId& extension_id);
+  void OnDisableReasonsChanged(const ExtensionId& extension_id,
+                               const base::flat_set<int>& old_reasons,
+                               const base::flat_set<int>& new_reasons);
 
   // Helper methods to read and write disable reasons to prefs.
   base::flat_set<int> ReadDisableReasonsFromPrefs(
-      const ExtensionId& extension_id,
-      bool collapse_unknown_reasons) const;
+      const ExtensionId& extension_id) const;
 
   void WriteDisableReasonsToPrefs(const ExtensionId& extension_id,
                                   const base::flat_set<int>& disable_reasons);
 
-  // Installs the persistent extension preferences into |prefs_|'s extension
+  // Installs the persistent extension preferences into `prefs_`'s extension
   // pref store. Does nothing if extensions_disabled_ is true.
   void InitPrefStore();
 
-  // Checks whether there is a state pref for the extension and if so, whether
-  // it matches |check_state|.
-  bool DoesExtensionHaveState(const ExtensionId& extension_id,
-                              Extension::State check_state) const;
-
-  // Reads the list of strings for |pref| from user prefs into
-  // |id_container_out|. Returns false if the pref wasn't found in the user
+  // Reads the list of strings for `pref` from user prefs into
+  // `id_container_out`. Returns false if the pref wasn't found in the user
   // pref store.
   template <class ExtensionIdContainer>
   bool GetUserExtensionPrefIntoContainer(
       const char* pref,
       ExtensionIdContainer* id_container_out) const;
 
-  // Writes the list of strings contained in |strings| to |pref| in prefs.
+  // Writes the list of strings contained in `strings` to `pref` in prefs.
   template <class ExtensionIdContainer>
   void SetExtensionPrefFromContainer(const char* pref,
                                      const ExtensionIdContainer& strings);
 
-  // Helper function to populate |extension_dict| with the values needed
+  // Helper function to populate `extension_dict` with the values needed
   // by a newly installed extension. Work is broken up between this
   // function and FinishExtensionInfoPrefs() to accommodate delayed
   // installations.
@@ -910,21 +904,21 @@ class ExtensionPrefs : public KeyedService {
   // `kDelayedInstallInfo`.
   void PopulateExtensionInfoPrefs(const Extension* extension,
                                   const base::Time install_time,
-                                  Extension::State initial_state,
+                                  const base::flat_set<int>& disable_reasons,
                                   int install_flags,
                                   const std::string& install_parameter,
-                                  base::Value::Dict ruleset_install_prefs,
+                                  base::DictValue ruleset_install_prefs,
                                   prefs::DictionaryValueUpdate* extension_dict,
-                                  base::Value::List& removed_prefs);
+                                  base::ListValue& removed_prefs);
 
   void InitExtensionControlledPrefs(const ExtensionsInfo& extensions_info);
 
-  // Loads preferences for the given |extension_id| into the pref value map.
+  // Loads preferences for the given `extension_id` into the pref value map.
   void LoadExtensionControlledPrefs(const ExtensionId& extension_id,
                                     ChromeSettingScope scope);
 
   // Helper function to complete initialization of the values in
-  // |extension_dict| for an extension install. Also see
+  // `extension_dict` for an extension install. Also see
   // PopulateExtensionInfoPrefs().
   void FinishExtensionInfoPrefs(
       const ExtensionId& extension_id,
@@ -957,7 +951,12 @@ class ExtensionPrefs : public KeyedService {
 
   bool extensions_disabled_;
 
-  base::ObserverList<ExtensionPrefsObserver>::Unchecked observer_list_;
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  base::ObserverList<
+      ExtensionPrefsObserver,
+      /*check_empty=*/false,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observer_list_;
 };
 
 }  // namespace extensions

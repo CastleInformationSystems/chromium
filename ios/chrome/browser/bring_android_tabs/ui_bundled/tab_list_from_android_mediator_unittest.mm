@@ -16,13 +16,14 @@
 #import "ios/chrome/browser/sync/model/session_sync_service_factory.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/synced_sessions/model/distant_tab.h"
+#import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "testing/platform_test.h"
 #import "url/gurl.h"
 
 namespace {
-const std::vector<std::string> kTestUrls{
-    "http://chromium.org", "http://google.com", "http://example.com"};
+constexpr auto kTestUrls = std::to_array<std::string_view>(
+    {"http://chromium.org", "http://google.com", "http://example.com"});
 }  // namespace
 
 // Test fixture for TabListFromAndroidMediator.
@@ -49,7 +50,7 @@ class TabListFromAndroidMediatorTest : public PlatformTest {
   // open.
   std::vector<std::unique_ptr<synced_sessions::DistantTab>> SetOfTabs() {
     std::vector<std::unique_ptr<synced_sessions::DistantTab>> tabs;
-    for (std::string url : kTestUrls) {
+    for (std::string_view url : kTestUrls) {
       std::unique_ptr<synced_sessions::DistantTab> tab =
           std::make_unique<synced_sessions::DistantTab>();
       tab->virtual_url = GURL(url);
@@ -89,6 +90,7 @@ class TabListFromAndroidMediatorTest : public PlatformTest {
   // Mediator dependencies.
   std::unique_ptr<TestProfileIOS> profile_;
   TabListFromAndroidMediator* mediator_;
+  IOSChromeScopedTestingLocalState scoped_testing_local_state_;
 };
 
 // Tests when the user taps "open", the mediator logs histogram and opens tabs

@@ -24,11 +24,6 @@ class UrlLoadingBrowserAgent;
 // `ApplicationMode::NORMAL`.
 - (void)setCurrentInterfaceForMode:(ApplicationMode)mode;
 
-// Dismisses all modal dialogs, excluding the omnibox if `dismissOmnibox` is
-// NO, then call `completion`.
-- (void)dismissModalDialogsWithCompletion:(ProceduralBlock)completion
-                           dismissOmnibox:(BOOL)dismissOmnibox;
-
 // Opens a tab in the target BVC, and switches to it in a way that's appropriate
 // to the current UI.
 // If the current tab in `targetMode` is a NTP, it can be reused to open URL.
@@ -49,10 +44,6 @@ class UrlLoadingBrowserAgent;
 - (void)openNewTabFromOriginPoint:(CGPoint)originPoint
                      focusOmnibox:(BOOL)focusOmnibox
                     inheritOpener:(BOOL)inheritOpener;
-
-// Informs the BVC that a new foreground tab is about to be opened in given
-// `targetMode`.
-- (void)expectNewForegroundTabForMode:(ApplicationMode)targetMode;
 
 // Returns the URL Loading browser agent to load a tab in `incognito` or not.
 - (UrlLoadingBrowserAgent*)browserAgentForIncognito:(BOOL)incognito;

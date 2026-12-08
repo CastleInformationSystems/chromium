@@ -9,7 +9,6 @@
 #include <utility>
 
 #include "third_party/blink/renderer/core/core_export.h"
-#include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/css/style_recalc_change.h"
 #include "third_party/blink/renderer/core/dom/element_rare_data_field.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
@@ -104,7 +103,7 @@ class CORE_EXPORT DisplayLockContext final
             ActivatableDisplayLocksForced()) ||
            (IsAuto() && HasScrollerWithScrollMarkerGroup()) ||
            (IsActivatable(DisplayLockActivationReason::kAccessibility) &&
-            document_->ExistingAXObjectCache());
+            IsScreenReaderActive());
   }
 
   void DidStyleSelf();
@@ -118,21 +117,34 @@ class CORE_EXPORT DisplayLockContext final
     //   - This is content-visibility: auto within an element with a non-none
     //     scroll-marker-group property.
     //   - This is an activatable for a11y lock and a11y is enabled.
-    return !is_locked_ || forced_info_.is_forced(ForcedPhase::kLayout) ||
-           (IsActivatable(DisplayLockActivationReason::kAny) &&
-            ActivatableDisplayLocksForced()) ||
-           (document_->GetStyleEngine().SkippedContainerRecalc() &&
-            ((IsAuto() && HasScrollerWithScrollMarkerGroup()) ||
-             (IsActivatable(DisplayLockActivationReason::kAccessibility) &&
-              document_->ExistingAXObjectCache())));
+    // TODO(400977357): Optimize layout for the scroll-marker-group cases.
+    bool should = !is_locked_ || forced_info_.is_forced(ForcedPhase::kLayout) ||
+                  (IsActivatable(DisplayLockActivationReason::kAny) &&
+                   ActivatableDisplayLocksForced()) ||
+                  (IsAuto() && HasScrollerWithScrollMarkerGroup()) ||
+                  ShouldActivateForScreenReader();
+    // Should only lay out if style recalc is allowed.
+    DCHECK(!should || ShouldStyleChildren());
+    return should;
   }
+
+  bool ShouldActivateForScreenReader() const;
   void DidLayoutChildren();
   ALWAYS_INLINE bool ShouldPrePaintChildren() const {
-    return !is_locked_ || forced_info_.is_forced(ForcedPhase::kPrePaint) ||
-           (IsActivatable(DisplayLockActivationReason::kAny) &&
-            ActivatableDisplayLocksForced());
+    bool should = !is_locked_ ||
+                  forced_info_.is_forced(ForcedPhase::kPrePaint) ||
+                  (IsActivatable(DisplayLockActivationReason::kAny) &&
+                   ActivatableDisplayLocksForced());
+    // Should only pre-paint of layout is allowed.
+    DCHECK(!should || ShouldLayoutChildren());
+    return should;
   }
-  ALWAYS_INLINE bool ShouldPaintChildren() const { return !is_locked_; }
+  ALWAYS_INLINE bool ShouldPaintChildren() const {
+    bool should = !is_locked_;
+    // Should only paint if pre-paint is allowed.
+    DCHECK(!should || ShouldPrePaintChildren());
+    return should;
+  }
 
   // Returns true if the last style recalc traversal was blocked at this
   // element.
@@ -190,6 +202,10 @@ class CORE_EXPORT DisplayLockContext final
     needs_compositing_dependent_flag_update_ = true;
   }
 
+  void NotifyVisualOverflowRecalcWasBlocked() {
+    needs_visual_overflow_recalc_update_ = true;
+  }
+
   // Notify this element will be disconnected.
   void NotifyWillDisconnect();
 
@@ -207,11 +223,14 @@ class CORE_EXPORT DisplayLockContext final
 
   void SetNeedsPrePaintSubtreeWalk(
       bool needs_effective_allowed_touch_action_update,
-      bool needs_blocking_wheel_event_handler_update) {
+      bool needs_blocking_wheel_event_handler_update,
+      bool needs_soft_navigation_context_update) {
     needs_effective_allowed_touch_action_update_ =
         needs_effective_allowed_touch_action_update;
     needs_blocking_wheel_event_handler_update_ =
         needs_blocking_wheel_event_handler_update;
+    needs_soft_navigation_context_update_ =
+        needs_soft_navigation_context_update;
     needs_prepaint_subtree_walk_ = true;
   }
 
@@ -333,6 +352,7 @@ class CORE_EXPORT DisplayLockContext final
   bool MarkNeedsRepaintAndPaintArtifactCompositorUpdate();
   bool MarkNeedsCullRectUpdate();
   bool MarkForCompositingUpdatesIfNeeded();
+  bool MarkForVisualOverflowRecalcIfNeeded();
 
   bool IsElementDirtyForStyleRecalc() const;
   bool IsElementDirtyForLayout() const;
@@ -426,6 +446,8 @@ class CORE_EXPORT DisplayLockContext final
         RenderAffectingState::kHasScrollerWithScrollMarkerGroup)];
   }
 
+  bool IsScreenReaderActive() const;
+
   WeakMember<Element> element_;
   WeakMember<Document> document_;
   EContentVisibility state_ = EContentVisibility::kVisible;
@@ -494,8 +516,10 @@ class CORE_EXPORT DisplayLockContext final
 
   bool needs_effective_allowed_touch_action_update_ = false;
   bool needs_blocking_wheel_event_handler_update_ = false;
+  bool needs_soft_navigation_context_update_ = false;
   bool needs_prepaint_subtree_walk_ = false;
   bool needs_compositing_dependent_flag_update_ = false;
+  bool needs_visual_overflow_recalc_update_ = false;
 
   // Will be true if child traversal was blocked on a previous layout run on the
   // locked element. We need to keep track of this to ensure that on the next

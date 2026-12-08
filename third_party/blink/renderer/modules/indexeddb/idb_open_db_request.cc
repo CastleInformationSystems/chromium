@@ -29,7 +29,6 @@
 #include <optional>
 #include <utility>
 
-#include "base/metrics/histogram_macros.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
@@ -52,8 +51,7 @@ IDBOpenDBRequest::IDBOpenDBRequest(
       callbacks_receiver_(std::move(callbacks_receiver)),
       transaction_remote_(std::move(transaction_remote)),
       transaction_id_(transaction_id),
-      version_(version),
-      start_time_(base::Time::Now()) {
+      version_(version) {
   DCHECK(!ResultAsAny());
 }
 
@@ -130,9 +128,9 @@ void IDBOpenDBRequest::OnUpgradeNeeded(
     // This database hasn't had a version before.
     old_version = IDBDatabaseMetadata::kDefaultVersion;
   }
-  IDBDatabaseMetadata old_database_metadata(
-      metadata.name, metadata.id, old_version, metadata.max_object_store_id,
-      metadata.was_cold_open);
+  IDBDatabaseMetadata old_database_metadata;
+  old_database_metadata.CopyFrom(metadata);
+  old_database_metadata.version = old_version;
 
   transaction_ = IDBTransaction::CreateVersionChange(
       GetExecutionContext(), std::move(transaction_remote_), transaction_id_,
@@ -186,10 +184,9 @@ void IDBOpenDBRequest::OnDeleteDBSuccess(int64_t old_version) {
     metrics_.RecordAndReset();
     return;
   }
-  if (old_version == IDBDatabaseMetadata::kNoVersion) {
-    // This database hasn't had an integer version before.
-    old_version = IDBDatabaseMetadata::kDefaultVersion;
-  }
+  // The spec requires oldVersion to be 0 if the database does not exist:
+  // https://w3c.github.io/IndexedDB/#delete-a-database.
+  CHECK_GE(old_version, 0);
   SetResult(MakeGarbageCollected<IDBAny>(IDBAny::kUndefinedType));
   DispatchEvent(*MakeGarbageCollected<IDBVersionChangeEvent>(
       event_type_names::kSuccess, old_version, std::nullopt));
@@ -227,25 +224,6 @@ DispatchEventResult IDBOpenDBRequest::DispatchEventInternal(Event& event) {
     SendError(MakeGarbageCollected<DOMException>(DOMExceptionCode::kAbortError,
                                                  "The connection was closed."));
     return DispatchEventResult::kCanceledBeforeDispatch;
-  }
-
-  if (!open_time_recorded_ &&
-      (event.type() == event_type_names::kSuccess ||
-       event.type() == event_type_names::kUpgradeneeded) &&
-      ResultAsAny()->GetType() == IDBAny::kIDBDatabaseType) {
-    // Note: The result type is checked because this request type is also used
-    // for calls to DeleteDatabase, which sets the result to undefined (see
-    // SendResult(int64_t) above).
-    open_time_recorded_ = true;
-    IDBDatabase* idb_database = ResultAsAny()->IdbDatabase();
-    base::TimeDelta time_diff = base::Time::Now() - start_time_;
-    if (idb_database->Metadata().was_cold_open) {
-      DEPRECATED_UMA_HISTOGRAM_MEDIUM_TIMES("WebCore.IndexedDB.OpenTime.Cold",
-                                            time_diff);
-    } else {
-      DEPRECATED_UMA_HISTOGRAM_MEDIUM_TIMES("WebCore.IndexedDB.OpenTime.Warm",
-                                            time_diff);
-    }
   }
 
   return IDBRequest::DispatchEventInternal(event);

@@ -2,7 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-syntax = "proto2";
+// This file was exported from google3, do not edit manually.
+// See README.chromium for details.
+
+edition = "2023";
 
 option optimize_for = LITE_RUNTIME;
 option java_package = "org.chromium.components.metrics";
@@ -10,6 +13,8 @@ option java_package = "org.chromium.components.metrics";
 option java_outer_classname = "ExecutionContextProtos";
 
 package metrics;
+
+option features.enum_type = CLOSED;
 
 // Enums corresponding to the Chrome execution context in which data was
 // collected.
@@ -107,6 +112,9 @@ enum Thread {
   // Spawned at
   // https://source.chromium.org/chromium/chromium/src/+/main:media/base/codec_worker_impl.h;drc=923a33e9d5e24f4fb64f40dd2ffc182b2de93b0f;l=41.
   CODEC_WORKER_THREAD = 29;
+
+  // Network thread. Exists only on Android.
+  NETWORK_THREAD = 30;
 
   // A Chrome thread not identified by any other enum. Defined for the benefit
   // of Chrome OS. Do not use for the Chrome sampling profiler; define a new

@@ -13,11 +13,9 @@
 #include <vector>
 
 #include "base/check_op.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/not_fatal_until.h"
-#include "base/notreached.h"
+#include "base/notimplemented.h"
 #include "base/numerics/safe_conversions.h"
 #include "ui/base/class_property.h"
 #include "ui/events/event_target.h"
@@ -186,7 +184,7 @@ int FlexLayout::ChildViewSpacing::GetTrailingInset() const {
 
 int FlexLayout::ChildViewSpacing::GetLeadingSpace(size_t view_index) const {
   auto it = leading_spacings_.find(view_index);
-  CHECK(it != leading_spacings_.end(), base::NotFatalUntil::M130);
+  CHECK(it != leading_spacings_.end());
   return it->second;
 }
 
@@ -705,7 +703,7 @@ void FlexLayout::CalculateNonFlexAvailableSpace(
   // non-flex views get their space first, these views will have access to the
   // entire budget of remaining space in the layout.
   for (size_t index = 0; index < data.child_data.size(); ++index) {
-    if (base::Contains(all_flex_indices, index)) {
+    if (all_flex_indices.contains(index)) {
       continue;
     }
 

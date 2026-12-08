@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "base/functional/callback_forward.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/types/pass_key.h"
@@ -119,16 +120,14 @@ class OsIntegrationManager {
       const webapps::AppId& app_id,
       GetShortcutInfoCallback callback);
 
-  // Proxy calls for WebAppFileHandlerManager.
-  bool IsFileHandlingAPIAvailable(const webapps::AppId& app_id);
   const apps::FileHandlers* GetEnabledFileHandlers(
       const webapps::AppId& app_id) const;
 
   // Proxy calls for WebAppProtocolHandlerManager.
   virtual std::optional<GURL> TranslateProtocolUrl(const webapps::AppId& app_id,
                                                    const GURL& protocol_url);
-  virtual std::vector<custom_handlers::ProtocolHandler> GetAppProtocolHandlers(
-      const webapps::AppId& app_id);
+  std::vector<custom_handlers::ProtocolHandler> GetAppProtocolHandlers(
+      const webapps::AppId& app_id) const;
   virtual std::vector<custom_handlers::ProtocolHandler>
   GetAllowedHandlersForProtocol(const std::string& protocol);
   virtual std::vector<custom_handlers::ProtocolHandler>
@@ -170,7 +169,7 @@ class OsIntegrationManager {
   void StartSubManagerExecutionIfRequired(
       const webapps::AppId& app_id,
       std::optional<SynchronizeOsOptions> options,
-      std::unique_ptr<proto::WebAppOsIntegrationState> desired_states,
+      std::unique_ptr<proto::os_state::WebAppOsIntegration> desired_states,
       base::OnceClosure on_all_execution_done);
 
   // Use to call Execute() on each sub manager recursively through callbacks
@@ -180,14 +179,14 @@ class OsIntegrationManager {
   void ExecuteNextSubmanager(
       const webapps::AppId& app_id,
       std::optional<SynchronizeOsOptions> options,
-      proto::WebAppOsIntegrationState* desired_state,
-      const proto::WebAppOsIntegrationState current_state,
+      proto::os_state::WebAppOsIntegration* desired_state,
+      const proto::os_state::WebAppOsIntegration current_state,
       size_t index,
       base::OnceClosure on_all_execution_done_db_write);
 
   void WriteStateToDB(
       const webapps::AppId& app_id,
-      std::unique_ptr<proto::WebAppOsIntegrationState> desired_states,
+      std::unique_ptr<proto::os_state::WebAppOsIntegration> desired_states,
       base::OnceClosure callback);
 
   // Called when ForceUnregisterOsIntegrationSubManager has finished

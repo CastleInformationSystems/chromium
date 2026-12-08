@@ -8,7 +8,6 @@
 
 #include <memory>
 
-#include "base/containers/contains.h"
 #include "gpu/command_buffer/service/gpu_service_test.h"
 #include "gpu/command_buffer/service/gpu_switches.h"
 #include "gpu/command_buffer/service/test_helper.h"
@@ -154,9 +153,7 @@ TEST_P(FeatureInfoTest, Basic) {
   EXPECT_FALSE(info_->feature_flags().oes_egl_image_external);
   EXPECT_FALSE(info_->feature_flags().nv_egl_stream_consumer_external);
   EXPECT_FALSE(info_->feature_flags().oes_depth24);
-  EXPECT_FALSE(info_->feature_flags().packed_depth24_stencil8);
   EXPECT_FALSE(info_->feature_flags().angle_translated_shader_source);
-  EXPECT_FALSE(info_->feature_flags().angle_pack_reverse_row_order);
   EXPECT_FALSE(info_->feature_flags().arb_texture_rectangle);
   EXPECT_FALSE(info_->feature_flags().angle_instanced_arrays);
   EXPECT_FALSE(info_->feature_flags().occlusion_query_boolean);
@@ -167,7 +164,6 @@ TEST_P(FeatureInfoTest, Basic) {
   EXPECT_FALSE(info_->feature_flags().nv_draw_buffers);
   EXPECT_FALSE(info_->feature_flags().ext_discard_framebuffer);
   EXPECT_FALSE(info_->feature_flags().angle_depth_texture);
-  EXPECT_FALSE(info_->feature_flags().ext_read_format_bgra);
 
 #define GPU_OP(type, name) EXPECT_FALSE(info_->workarounds().name);
   GPU_DRIVER_BUG_WORKAROUNDS(GPU_OP)
@@ -259,12 +255,12 @@ TEST_P(FeatureInfoTest, InitializeNoExtensions) {
       GL_TEXTURE_MAX_ANISOTROPY_EXT));
   EXPECT_FALSE(info_->validators()->g_l_state.IsValid(
       GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT));
-  EXPECT_FALSE(info_->validators()->framebuffer_target.IsValid(
-      GL_READ_FRAMEBUFFER_EXT));
-  EXPECT_FALSE(info_->validators()->framebuffer_target.IsValid(
-      GL_DRAW_FRAMEBUFFER_EXT));
-  EXPECT_FALSE(info_->validators()->g_l_state.IsValid(
-      GL_READ_FRAMEBUFFER_BINDING_EXT));
+  EXPECT_FALSE(
+      info_->validators()->framebuffer_target.IsValid(GL_READ_FRAMEBUFFER));
+  EXPECT_FALSE(
+      info_->validators()->framebuffer_target.IsValid(GL_DRAW_FRAMEBUFFER));
+  EXPECT_FALSE(
+      info_->validators()->g_l_state.IsValid(GL_READ_FRAMEBUFFER_BINDING));
   EXPECT_FALSE(info_->validators()->render_buffer_parameter.IsValid(
       GL_MAX_SAMPLES_EXT));
   EXPECT_FALSE(info_->validators()->texture_internal_format.IsValid(
@@ -443,7 +439,6 @@ TEST_P(FeatureInfoTest, InitializeEXT_texture_format_BGRA8888GLES2) {
       GL_BGRA8_EXT));
   EXPECT_FALSE(info_->feature_flags().ext_render_buffer_format_bgra8888);
   EXPECT_FALSE(info_->validators()->read_pixel_format.IsValid(GL_BGRA8_EXT));
-  EXPECT_FALSE(info_->feature_flags().ext_read_format_bgra);
 }
 
 TEST_P(FeatureInfoTest, InitializeEXT_texture_format_BGRA8888Apple) {
@@ -462,7 +457,6 @@ TEST_P(FeatureInfoTest, InitializeEXT_texture_format_BGRA8888Apple) {
       GL_BGRA8_EXT));
   EXPECT_FALSE(info_->feature_flags().ext_render_buffer_format_bgra8888);
   EXPECT_FALSE(info_->validators()->read_pixel_format.IsValid(GL_BGRA8_EXT));
-  EXPECT_FALSE(info_->feature_flags().ext_read_format_bgra);
 }
 
 TEST_P(FeatureInfoTest, InitializeGLES_no_EXT_texture_format_BGRA8888GL) {
@@ -479,7 +473,6 @@ TEST_P(FeatureInfoTest, InitializeGLES2EXT_read_format_bgra) {
       "GL_EXT_read_format_bgra", "", "OpenGL ES 2.0");
   EXPECT_TRUE(
       gfx::HasExtension(info_->extensions(), "GL_EXT_read_format_bgra"));
-  EXPECT_TRUE(info_->feature_flags().ext_read_format_bgra);
   EXPECT_TRUE(info_->validators()->read_pixel_format.IsValid(
       GL_BGRA_EXT));
 
@@ -497,7 +490,6 @@ TEST_P(FeatureInfoTest, InitializeGLES_no_EXT_read_format_bgra) {
   SetupInitExpectationsWithGLVersion("", "", "OpenGL ES 2.0");
   EXPECT_FALSE(
       gfx::HasExtension(info_->extensions(), "GL_EXT_read_format_bgra"));
-  EXPECT_FALSE(info_->feature_flags().ext_read_format_bgra);
   EXPECT_FALSE(info_->validators()->read_pixel_format.IsValid(GL_BGRA_EXT));
 }
 
@@ -855,11 +847,11 @@ TEST_P(FeatureInfoTest, InitializeEXT_framebuffer_multisample) {
   EXPECT_TRUE(gfx::HasExtension(info_->extensions(),
                                 "GL_CHROMIUM_framebuffer_multisample"));
   EXPECT_TRUE(
-      info_->validators()->framebuffer_target.IsValid(GL_READ_FRAMEBUFFER_EXT));
+      info_->validators()->framebuffer_target.IsValid(GL_READ_FRAMEBUFFER));
   EXPECT_TRUE(
-      info_->validators()->framebuffer_target.IsValid(GL_DRAW_FRAMEBUFFER_EXT));
+      info_->validators()->framebuffer_target.IsValid(GL_DRAW_FRAMEBUFFER));
   EXPECT_TRUE(
-      info_->validators()->g_l_state.IsValid(GL_READ_FRAMEBUFFER_BINDING_EXT));
+      info_->validators()->g_l_state.IsValid(GL_READ_FRAMEBUFFER_BINDING));
   EXPECT_TRUE(info_->validators()->g_l_state.IsValid(GL_MAX_SAMPLES_EXT));
   EXPECT_TRUE(info_->validators()->render_buffer_parameter.IsValid(
       GL_RENDERBUFFER_SAMPLES_EXT));
@@ -871,12 +863,12 @@ TEST_P(FeatureInfoTest, InitializeANGLE_framebuffer_multisample) {
   EXPECT_TRUE(info_->feature_flags().chromium_framebuffer_multisample);
   EXPECT_TRUE(gfx::HasExtension(info_->extensions(),
                                 "GL_CHROMIUM_framebuffer_multisample"));
-  EXPECT_TRUE(info_->validators()->framebuffer_target.IsValid(
-      GL_READ_FRAMEBUFFER_EXT));
-  EXPECT_TRUE(info_->validators()->framebuffer_target.IsValid(
-      GL_DRAW_FRAMEBUFFER_EXT));
-  EXPECT_TRUE(info_->validators()->g_l_state.IsValid(
-      GL_READ_FRAMEBUFFER_BINDING_EXT));
+  EXPECT_TRUE(
+      info_->validators()->framebuffer_target.IsValid(GL_READ_FRAMEBUFFER));
+  EXPECT_TRUE(
+      info_->validators()->framebuffer_target.IsValid(GL_DRAW_FRAMEBUFFER));
+  EXPECT_TRUE(
+      info_->validators()->g_l_state.IsValid(GL_READ_FRAMEBUFFER_BINDING));
   EXPECT_TRUE(info_->validators()->g_l_state.IsValid(
       GL_MAX_SAMPLES_EXT));
   EXPECT_TRUE(info_->validators()->render_buffer_parameter.IsValid(
@@ -892,12 +884,12 @@ TEST_P(FeatureInfoTest, InitializeANGLE_framebuffer_multisampleWithoutANGLE) {
   EXPECT_FALSE(info_->feature_flags().chromium_framebuffer_multisample);
   EXPECT_FALSE(gfx::HasExtension(info_->extensions(),
                                  "GL_CHROMIUM_framebuffer_multisample"));
-  EXPECT_FALSE(info_->validators()->framebuffer_target.IsValid(
-      GL_READ_FRAMEBUFFER_EXT));
-  EXPECT_FALSE(info_->validators()->framebuffer_target.IsValid(
-      GL_DRAW_FRAMEBUFFER_EXT));
-  EXPECT_FALSE(info_->validators()->g_l_state.IsValid(
-      GL_READ_FRAMEBUFFER_BINDING_EXT));
+  EXPECT_FALSE(
+      info_->validators()->framebuffer_target.IsValid(GL_READ_FRAMEBUFFER));
+  EXPECT_FALSE(
+      info_->validators()->framebuffer_target.IsValid(GL_DRAW_FRAMEBUFFER));
+  EXPECT_FALSE(
+      info_->validators()->g_l_state.IsValid(GL_READ_FRAMEBUFFER_BINDING));
   EXPECT_FALSE(info_->validators()->g_l_state.IsValid(
       GL_MAX_SAMPLES_EXT));
   EXPECT_FALSE(info_->validators()->render_buffer_parameter.IsValid(
@@ -1210,7 +1202,6 @@ TEST_P(FeatureInfoTest, InitializeWithES3) {
   EXPECT_FALSE(info_->validators()->pixel_type.IsValid(GL_UNSIGNED_SHORT));
   EXPECT_FALSE(info_->validators()->pixel_type.IsValid(GL_UNSIGNED_INT));
   EXPECT_FALSE(info_->validators()->pixel_type.IsValid(GL_UNSIGNED_INT_24_8));
-  EXPECT_TRUE(info_->feature_flags().packed_depth24_stencil8);
   EXPECT_TRUE(gfx::HasExtension(info_->extensions(), "GL_OES_depth24"));
   EXPECT_TRUE(
       info_->validators()->render_buffer_format.IsValid(GL_DEPTH_COMPONENT24));
@@ -1246,7 +1237,6 @@ TEST_P(FeatureInfoTest, InitializeWithES3AndDepthTexture) {
   EXPECT_TRUE(info_->validators()->pixel_type.IsValid(GL_UNSIGNED_SHORT));
   EXPECT_TRUE(info_->validators()->pixel_type.IsValid(GL_UNSIGNED_INT));
   EXPECT_TRUE(info_->validators()->pixel_type.IsValid(GL_UNSIGNED_INT_24_8));
-  EXPECT_TRUE(info_->feature_flags().packed_depth24_stencil8);
   EXPECT_TRUE(
       info_->validators()->texture_internal_format.IsValid(GL_DEPTH_STENCIL));
   EXPECT_TRUE(info_->validators()->texture_format.IsValid(GL_DEPTH_STENCIL));
@@ -1303,7 +1293,6 @@ TEST_P(FeatureInfoTest, BlendEquationAdvancedDisabled) {
       "GL_KHR_blend_equation_advanced_coherent GL_KHR_blend_equation_advanced",
       workarounds);
   EXPECT_FALSE(info_->feature_flags().blend_equation_advanced);
-  EXPECT_FALSE(info_->feature_flags().blend_equation_advanced_coherent);
 }
 
 TEST_P(FeatureInfoTest, InitializeNoKHR_blend_equation_advanced) {
@@ -1329,7 +1318,6 @@ TEST_P(FeatureInfoTest, InitializeNV_blend_equations_advanced) {
 
 TEST_P(FeatureInfoTest, InitializeNoKHR_blend_equation_advanced_coherent) {
   SetupInitExpectationsWithGLVersion("", "ANGLE", "OpenGL ES 3.0");
-  EXPECT_FALSE(info_->feature_flags().blend_equation_advanced_coherent);
   EXPECT_FALSE(gfx::HasExtension(info_->extensions(),
                                  "GL_KHR_blend_equation_advanced_coherent"));
 }
@@ -1339,7 +1327,6 @@ TEST_P(FeatureInfoTest, InitializeKHR_blend_equations_advanced_coherent) {
   EXPECT_TRUE(gfx::HasExtension(info_->extensions(),
                                 "GL_KHR_blend_equation_advanced_coherent"));
   EXPECT_TRUE(info_->feature_flags().blend_equation_advanced);
-  EXPECT_TRUE(info_->feature_flags().blend_equation_advanced_coherent);
 }
 
 TEST_P(FeatureInfoTest, InitializeEXT_texture_rgWithFloat) {

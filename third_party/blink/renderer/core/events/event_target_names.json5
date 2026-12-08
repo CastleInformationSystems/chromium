@@ -52,6 +52,7 @@
     "XMLHttpRequest",
     "XMLHttpRequestUpload",
     "CloseWatcher",
-    "PreferenceObject"
+    "PreferenceObject",
+    "Route"
   ],
 }

@@ -28,13 +28,11 @@
 #include "ui/views/layout/box_layout.h"
 
 BASE_FEATURE(kAnimationForDesktopCapturePermissionChecker,
-             "AnimationForDesktopCapturePermissionChecker",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 
 BASE_FEATURE(kDesktopCapturePermissionCheckerRestartMessage,
-             "DesktopCapturePermissionCheckerRestartMessage",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 std::u16string WithRestartMessage(int message_id) {
@@ -131,10 +129,9 @@ DesktopMediaPermissionPaneViewMac::DesktopMediaPermissionPaneViewMac(
                                     base::mac::SystemSettingsPane::
                                         kPrivacySecurity_ScreenRecording,
                                     /*id_param=*/"")) {
-  SetBackground(
-      views::CreateThemedRoundedRectBackground(ui::kColorSysSurface4,
-                                               /*top_radius=*/0.0f,
-                                               /*bottom_radius=*/8.0f));
+  SetBackground(views::CreateRoundedRectBackground(ui::kColorSysSurface4,
+                                                   /*top_radius=*/0.0f,
+                                                   /*bottom_radius=*/8.0f));
   const ChromeLayoutProvider* const provider = ChromeLayoutProvider::Get();
   views::BoxLayout* layout =
       SetLayoutManager(std::make_unique<views::BoxLayout>(

@@ -22,13 +22,17 @@ const char* WebGLShaderPixelLocalStorage::ExtensionName() {
 }
 
 WebGLShaderPixelLocalStorage::WebGLShaderPixelLocalStorage(
-    WebGLRenderingContextBase* context)
+    WebGLRenderingContextBase* context,
+    ExecutionContext* execution_context)
     : WebGLExtension(context),
       coherent_(context->ExtensionsUtil()->SupportsExtension(
           "GL_ANGLE_shader_pixel_local_storage_coherent")) {
-  context->EnableExtensionIfSupported("OES_draw_buffers_indexed");
-  context->EnableExtensionIfSupported("EXT_color_buffer_float");
-  context->EnableExtensionIfSupported("EXT_color_buffer_half_float");
+  context->EnableExtensionIfSupported("OES_draw_buffers_indexed",
+                                      execution_context);
+  context->EnableExtensionIfSupported("EXT_color_buffer_float",
+                                      execution_context);
+  context->EnableExtensionIfSupported("EXT_color_buffer_half_float",
+                                      execution_context);
   context->ExtensionsUtil()->EnsureExtensionEnabled(
       "GL_ANGLE_shader_pixel_local_storage");
   context->ContextGL()->GetIntegerv(GL_MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE,
@@ -103,7 +107,8 @@ void WebGLShaderPixelLocalStorage::framebufferTexturePixelLocalStorageWEBGL(
     GLint plane,
     WebGLTexture* texture,
     GLint level,
-    GLint layer) {
+    GLint layer,
+    GLbitfield usage) {
   WebGLExtensionScopedContext scoped(this);
   if (scoped.IsLost()) {
     return;
@@ -121,7 +126,7 @@ void WebGLShaderPixelLocalStorage::framebufferTexturePixelLocalStorageWEBGL(
     return;
   }
   context->ContextGL()->FramebufferTexturePixelLocalStorageANGLE(
-      plane, ObjectOrZero(texture), level, layer);
+      plane, ObjectOrZero(texture), level, layer, usage);
   framebuffer->SetPLSTexture(plane, texture);
 }
 
@@ -252,7 +257,7 @@ WebGLShaderPixelLocalStorage::getFramebufferPixelLocalStorageParameterWEBGL(
   }
   gpu::gles2::GLES2Interface* gl = context->ContextGL();
   switch (pname) {
-    case GL_PIXEL_LOCAL_FORMAT_ANGLE: {
+    case GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE: {
       GLint value{};
       gl->GetFramebufferPixelLocalStorageParameterivANGLE(plane, pname, &value);
       return WebGLAny(script_state, static_cast<GLenum>(value));
@@ -270,7 +275,8 @@ WebGLShaderPixelLocalStorage::getFramebufferPixelLocalStorageParameterWEBGL(
       return WebGLAny(script_state, tex);
     }
     case GL_PIXEL_LOCAL_TEXTURE_LEVEL_ANGLE:
-    case GL_PIXEL_LOCAL_TEXTURE_LAYER_ANGLE: {
+    case GL_PIXEL_LOCAL_TEXTURE_LAYER_ANGLE:
+    case GL_PIXEL_LOCAL_USAGE_ANGLE: {
       GLint value{};
       gl->GetFramebufferPixelLocalStorageParameterivANGLE(plane, pname, &value);
       return WebGLAny(script_state, value);

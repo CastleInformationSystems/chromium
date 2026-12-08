@@ -14,21 +14,19 @@ import android.graphics.Color;
 
 import androidx.test.filters.SmallTest;
 
-import jp.tomorrowkey.android.gifplayer.BaseGifImage;
-
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mockito;
 import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLog;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.components.embedder_support.util.ShadowUrlUtilities;
 import org.chromium.components.favicon.IconType;
 import org.chromium.components.favicon.LargeIconBridge;
+import org.chromium.components.image_fetcher.ImageDataFetchResult;
+import org.chromium.components.image_fetcher.ImageFetchResult;
 import org.chromium.components.image_fetcher.ImageFetcher;
 import org.chromium.components.image_fetcher.ImageFetcherConfig;
 import org.chromium.url.GURL;
@@ -39,9 +37,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Tests {@link WebFeedFaviconFetcher}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {ShadowUrlUtilities.class})
+@Config(manifest = Config.NONE)
 @SmallTest
 public class WebFeedFaviconFetcherTest {
     private static final GURL TEST_URL = JUnitTestGURLs.EXAMPLE_URL;
@@ -50,15 +46,14 @@ public class WebFeedFaviconFetcherTest {
     private Bitmap mBitmapFromImageFetcher;
     private Bitmap mBitmapFromIconBridge;
     private Activity mActivity;
-    private TestImageFetcher mImageFetcher = Mockito.spy(new TestImageFetcher());
-    private TestLargeIconBridge mLargeIconBridge = Mockito.spy(new TestLargeIconBridge());
-    private WebFeedFaviconFetcher mFaviconFetcher =
+    private final TestImageFetcher mImageFetcher = Mockito.spy(new TestImageFetcher());
+    private final TestLargeIconBridge mLargeIconBridge = Mockito.spy(new TestLargeIconBridge());
+    private final WebFeedFaviconFetcher mFaviconFetcher =
             new WebFeedFaviconFetcher(mLargeIconBridge, mImageFetcher);
 
     @Before
     public void setUp() {
         // Print logs to stdout.
-        ShadowLog.stream = System.out;
 
         mActivity = Robolectric.setupActivity(Activity.class);
         mBitmapFromImageFetcher =
@@ -193,7 +188,12 @@ public class WebFeedFaviconFetcherTest {
         }
 
         @Override
-        public void fetchGif(final ImageFetcher.Params params, Callback<BaseGifImage> callback) {}
+        public void fetchImageWithRequestMetadata(
+                final ImageFetcher.Params params, Callback<ImageFetchResult> callback) {}
+
+        @Override
+        public void fetchGif(
+                final ImageFetcher.Params params, Callback<ImageDataFetchResult> callback) {}
 
         @Override
         public void clear() {}

@@ -15,6 +15,10 @@
 #include "mojo/public/cpp/bindings/message.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 
+#if BUILDFLAG(IS_CHROMEOS)
+#include "base/check.h"
+#endif
+
 namespace {
 
 constexpr char kVirtualPressureSourceStartConsoleMessage[] =
@@ -34,7 +38,10 @@ constexpr char kVirtualPressureSourceStopConsoleMessage[] =
 namespace content {
 
 PressureServiceBase::PressureServiceBase()
-    : source_to_client_{PressureClientImpl(this)} {}
+    : source_to_client_{PressureClientImpl(this)} {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  converter_.EnableStateRandomizationMitigation();
+}
 
 PressureServiceBase::~PressureServiceBase() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -57,6 +64,17 @@ PressureServiceBase::~PressureServiceBase() {
 // static
 // https://www.w3.org/TR/compute-pressure/#dfn-document-has-implicit-focus
 bool PressureServiceBase::HasImplicitFocus(RenderFrameHost* render_frame_host) {
+#if BUILDFLAG(IS_CHROMEOS)
+  // TODO: http://crbug.com/407801065
+  // On ChromeOS, in rare occasions render_frame_host may be nullptr. The
+  // following DUMP_WILL_BE_CHECK() is used to provide additional information
+  // for diagnosis.
+  DUMP_WILL_BE_CHECK(render_frame_host);
+#endif
+  if (!render_frame_host) {
+    return false;
+  }
+
   // 1. If document is not fully active, return false.
   if (!render_frame_host->IsActive()) {
     return false;
@@ -110,6 +128,11 @@ bool PressureServiceBase::HasImplicitFocus(RenderFrameHost* render_frame_host) {
       focused_frame->GetLastCommittedOrigin());
 }
 
+device::mojom::PressureState PressureServiceBase::CalculateState(
+    double pressure_value) {
+  return converter_.CalculateState(pressure_value);
+}
+
 bool PressureServiceBase::CanCallAddClient() const {
   return true;
 }
@@ -140,7 +163,7 @@ void PressureServiceBase::BindReceiver(
 
 void PressureServiceBase::AddClient(
     device::mojom::PressureSource source,
-    mojo::PendingAssociatedRemote<device::mojom::PressureClient> client,
+    mojo::PendingAssociatedRemote<blink::mojom::WebPressureClient> client,
     AddClientCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -154,6 +177,9 @@ void PressureServiceBase::AddClient(
   if (pressure_client.is_client_associated_remote_bound()) {
     manager_receiver_.ReportBadMessage(
         "PressureClientImpl is already connected.");
+    // manager_receiver_.ReportBadMessage() will reset `manager_receiver_` and
+    // so clean up as if the pipe had been disconnected.
+    OnPressureManagerDisconnected();
     return;
   }
 

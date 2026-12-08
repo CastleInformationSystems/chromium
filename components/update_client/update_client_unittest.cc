@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -14,9 +15,12 @@
 #include "base/barrier_closure.h"
 #include "base/check_deref.h"
 #include "base/containers/flat_map.h"
+#include "base/containers/to_vector.h"
+#include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted.h"
@@ -24,10 +28,14 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/bind.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_path_override.h"
 #include "base/test/task_environment.h"
+#include "base/time/time.h"
+#include "base/types/expected.h"
+#include "base/uuid.h"
 #include "base/values.h"
 #include "base/version.h"
 #include "build/build_config.h"
@@ -43,6 +51,7 @@
 #include "components/update_client/ping_manager.h"
 #include "components/update_client/protocol_definition.h"
 #include "components/update_client/protocol_handler.h"
+#include "components/update_client/protocol_parser_json.h"
 #include "components/update_client/test_configurator.h"
 #include "components/update_client/test_installer.h"
 #include "components/update_client/test_utils.h"
@@ -57,6 +66,12 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(IS_WIN)
+#include <windows.h>
+
+#include "base/win/windows_types.h"
+#endif  // BUILDFLAG(IS_WIN)
 
 namespace update_client {
 namespace {
@@ -120,7 +135,20 @@ bool MakeTestFile(const base::FilePath& from_path, base::FilePath* to_path) {
 
 class MockObserver : public UpdateClient::Observer {
  public:
+  MockObserver(const MockObserver&) = delete;
+  MockObserver operator=(const MockObserver&) = delete;
+
+  explicit MockObserver(scoped_refptr<UpdateClient> update_client)
+      : update_client_(update_client) {
+    update_client_->AddObserver(this);
+  }
+
+  ~MockObserver() override { update_client_->RemoveObserver(this); }
+
   MOCK_METHOD1(OnEvent, void(const CrxUpdateItem& item));
+
+ private:
+  const scoped_refptr<UpdateClient> update_client_;
 };
 
 class MockActionHandler : public ActionHandler {
@@ -157,7 +185,8 @@ class MockCrxDownloaderFactory : public CrxDownloaderFactory {
 
   // Overrides for CrxDownloaderFactory.
   scoped_refptr<CrxDownloader> MakeCrxDownloader(
-      bool /* background_download_enabled */) const override {
+      const std::string& /*prod_id*/,
+      bool /*background_download_enabled*/) const override {
     return crx_downloader_;
   }
 
@@ -179,18 +208,356 @@ auto ExpectErrorThenQuit(auto quit, Error expected_error) {
   return ExpectError(expected_error).Then(std::move(quit));
 }
 
-}  // namespace
+struct UpdateCheckerOptionsOneCrxUpdate {
+  static constexpr int64_t kAvailableSpace = 3000;
+  static constexpr size_t kComponentCount = 1;
+  static constexpr std::string_view kJson = R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "jebgalgnebhfojomionfpkfelancnnkf",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/jebgalgnebhfojomionfpkfelancnnkf.crx"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  },
+                  "size": 1015
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})";
+};
+
+struct UpdateCheckerOptionsTwoCrxUpdate {
+  static constexpr int64_t kAvailableSpace = 150000;
+  static constexpr size_t kComponentCount = 2;
+  static constexpr std::string_view kJson = R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "jebgalgnebhfojomionfpkfelancnnkf",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/jebgalgnebhfojomionfpkfelancnnkf.crx"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  },
+                  "size": 1015
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "appid": "ihfokbkgjpifnbbojhneepfflplebdkc",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  },
+                  "size": 54014
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})";
+};
+
+struct UpdateCheckerOptionsOneCrxInstall : UpdateCheckerOptionsOneCrxUpdate {
+  static constexpr std::string_view kJson = R"()]}'
+{
+ "response": {
+   "protocol": "4.0",
+   "apps": [
+     {
+       "appid": "jebgalgnebhfojomionfpkfelancnnkf",
+       "status": "ok",
+       "updatecheck": {
+         "status": "ok",
+         "nextversion": "1.0",
+         "pipelines": [
+           {
+             "pipeline_id": "pipe1",
+             "operations": [
+               {
+                 "type": "download",
+                 "urls": [
+                   {
+                     "url": "http://localhost/download/jebgalgnebhfojomionfpkfelancnnkf.crx"
+                   }
+                 ],
+                 "out": {
+                   "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                 },
+                 "size": 1015
+               },
+               {
+                 "type": "crx3",
+                 "arguments": "--arg1 --arg2",
+                 "path": "UpdaterSetup.exe",
+                 "in": {
+                   "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                 }
+               }
+             ]
+           }
+         ]
+       }
+     }
+   ]
+ }
+})";
+};
+
+struct UpdateCheckerOptionsTwoCrxUpdateServerIgnoresSecond
+    : UpdateCheckerOptionsOneCrxInstall {
+  static constexpr size_t kComponentCount = 2;
+};
+
+struct UpdateCheckerOptionsTwoCrxUpdateNoUpdate {
+  static constexpr int64_t kAvailableSpace = 3000;
+  static constexpr size_t kComponentCount = 2;
+  static constexpr std::string_view kJson = R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "jebgalgnebhfojomionfpkfelancnnkf",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/jebgalgnebhfojomionfpkfelancnnkf.crx"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  },
+                  "size": 1015
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "appid": "abagagagagagagagagagagagagagagag",
+        "status": "ok",
+        "updatecheck": {
+          "status": "noupdate"
+        }
+      }
+    ]
+  }
+})";
+};
+
+struct UpdateCheckerOptionsActionRunNoUpdate {
+  static constexpr int64_t kAvailableSpace = 0;
+  static constexpr size_t kComponentCount = 1;
+  static constexpr std::string_view kJson = R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "gjpmebpgbhcamgdgjcmnjfhggjpgcimm",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "run",
+                  "path": "ChromeRecovery.crx3"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})";
+};
+
+struct UpdateCheckerOptionsOneCrxInstallDiskFull
+    : UpdateCheckerOptionsOneCrxInstall {
+  static constexpr int64_t kAvailableSpace = 0;
+};
+
+struct UpdateCheckerOptionsUnsupportedOperationType
+    : UpdateCheckerOptionsOneCrxUpdate {
+  static constexpr std::string_view kJson = R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "jebgalgnebhfojomionfpkfelancnnkf",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "badoperation"
+                },
+                {
+                  "type": "crx3",
+                  "arguments": "--arg1 --arg2",
+                  "path": "UpdaterSetup.exe",
+                  "in": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})";
+};
+
+template <typename T>
+concept IsUpdateCheckerOptions = requires(T t) {
+  T::kAvailableSpace;
+  T::kComponentCount;
+  T::kJson;
+};
+
+template <typename Options>
+  requires IsUpdateCheckerOptions<Options>
+class MockUpdateCheckerImpl : public UpdateChecker {
+ public:
+  void CheckForUpdates(
+      scoped_refptr<UpdateContext> context,
+      const base::flat_map<std::string, std::string>& additional_attributes,
+      UpdateCheckCallback update_check_callback) override {
+    context->get_available_space = base::BindRepeating(
+        [](const base::FilePath&) { return Options::kAvailableSpace; });
+    base::expected<ProtocolParser::Results, std::string> results =
+        ProtocolParserJSON::ParseJSON(std::string(Options::kJson));
+    EXPECT_TRUE(results.has_value()) << results.error();
+    EXPECT_FALSE(context->session_id.empty());
+    EXPECT_EQ(context->components_to_check_for_updates.size(),
+              Options::kComponentCount);
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(update_check_callback),
+                                  results.value(), ErrorCategory::kNone, 0, 0));
+  }
+};
+
+class MockUpdateCheckerAlwaysFails : public UpdateChecker {
+ public:
+  MockUpdateCheckerAlwaysFails() = default;
+
+  void CheckForUpdates(
+      scoped_refptr<UpdateContext> context,
+      const base::flat_map<std::string, std::string>& additional_attributes,
+      UpdateCheckCallback update_check_callback) override {
+    ADD_FAILURE() << "Check for update failed successfully.";
+  }
+};
 
 using ::testing::_;
 using ::testing::AnyNumber;
 using ::testing::AtLeast;
 using ::testing::DoAll;
 using ::testing::InSequence;
-using ::testing::Invoke;
 using ::testing::Mock;
 using ::testing::Return;
 using ::testing::Truly;
 using ::testing::Unused;
+
+}  // namespace
 
 class MockPingManagerImpl : public PingManager {
  public:
@@ -201,9 +568,9 @@ class MockPingManagerImpl : public PingManager {
     ErrorCategory error_category = ErrorCategory::kNone;
     int error_code = 0;
     int extra_code1 = 0;
-    ErrorCategory diff_error_category = ErrorCategory::kNone;
-    int diff_error_code = 0;
-    bool diff_update_failed = false;
+    int event_type;
+    int event_result;
+    std::string pipeline_id;
   };
 
   explicit MockPingManagerImpl(scoped_refptr<Configurator> config);
@@ -212,19 +579,21 @@ class MockPingManagerImpl : public PingManager {
 
   void SendPing(const std::string& session_id,
                 const CrxComponent& component,
-                std::vector<base::Value::Dict> events,
+                std::vector<base::DictValue> events,
                 base::OnceClosure callback) override;
 
   const std::vector<PingData>& ping_data() const;
+  const std::vector<PingData>& terminal_ping_data() const;
 
-  const std::vector<base::Value::Dict>& events() const;
+  const std::vector<base::DictValue>& events() const;
 
  protected:
   ~MockPingManagerImpl() override;
 
  private:
   std::vector<PingData> ping_data_;
-  std::vector<base::Value::Dict> events_;
+  std::vector<PingData> terminal_ping_data_;
+  std::vector<base::DictValue> events_;
 };
 
 MockPingManagerImpl::MockPingManagerImpl(scoped_refptr<Configurator> config)
@@ -234,20 +603,17 @@ MockPingManagerImpl::~MockPingManagerImpl() = default;
 
 void MockPingManagerImpl::SendPing(const std::string& session_id,
                                    const CrxComponent& component,
-                                   std::vector<base::Value::Dict> events,
+                                   std::vector<base::DictValue> events,
                                    base::OnceClosure callback) {
-  PingData ping_data;
-  ping_data.id = component.app_id;
-  for (const base::Value::Dict& event : events) {
+  for (const base::DictValue& event : events) {
+    PingData ping_data;
+    ping_data.id = component.app_id;
     int event_type = event.FindInt("eventtype").value_or(0);
-    if (event_type != 2 && event_type != 3 && event_type != 4) {
-      // Skip non-terminal events.
-      continue;
-    }
     const std::string* previous_version = event.FindString("previousversion");
     if (previous_version) {
       ping_data.previous_version = base::Version(*previous_version);
     }
+    ping_data.event_result = event.FindInt("eventresult").value_or(0);
     const std::string* next_version = event.FindString("nextversion");
     if (next_version) {
       ping_data.next_version = base::Version(*next_version);
@@ -264,18 +630,20 @@ void MockPingManagerImpl::SendPing(const std::string& session_id,
     if (extra_code1) {
       ping_data.extra_code1 = *extra_code1;
     }
-    std::optional<int> diff_error_category = event.FindInt("differrorcat");
-    if (diff_error_category) {
-      ping_data.diff_error_category =
-          static_cast<ErrorCategory>(*diff_error_category);
-      ping_data.diff_update_failed = *diff_error_category != 0;
+    const std::string* pipeline_id = event.FindString("pipeline_id");
+    if (pipeline_id) {
+      ping_data.pipeline_id = *pipeline_id;
     }
-    std::optional<int> diff_error_code = event.FindInt("differrorcode");
-    if (diff_error_code) {
-      ping_data.diff_error_code = *diff_error_code;
+    if (event_type != 0) {
+      ping_data.event_type = event_type;
+    }
+    ping_data_.push_back(ping_data);
+    if (event_type == protocol_request::kEventInstall ||
+        event_type == protocol_request::kEventUpdate ||
+        event_type == protocol_request::kEventUninstall) {
+      terminal_ping_data_.push_back(ping_data);
     }
   }
-  ping_data_.push_back(ping_data);
   events_ = std::move(events);
 
   std::move(callback).Run();
@@ -286,7 +654,12 @@ MockPingManagerImpl::ping_data() const {
   return ping_data_;
 }
 
-const std::vector<base::Value::Dict>& MockPingManagerImpl::events() const {
+const std::vector<MockPingManagerImpl::PingData>&
+MockPingManagerImpl::terminal_ping_data() const {
+  return terminal_ping_data_;
+}
+
+const std::vector<base::DictValue>& MockPingManagerImpl::events() const {
   return events_;
 }
 
@@ -331,7 +704,7 @@ TEST_F(UpdateClientTest, OneCrxNoUpdate) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -358,12 +731,12 @@ TEST_F(UpdateClientTest, OneCrxNoUpdate) {
 
       EXPECT_TRUE(component->is_foreground());
 
-      ProtocolParser::Result result;
-      result.extension_id = id;
+      ProtocolParser::App result;
+      result.app_id = id;
       result.status = "noupdate";
 
       ProtocolParser::Results results;
-      results.list.push_back(result);
+      results.apps.push_back(result);
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
@@ -400,17 +773,15 @@ TEST_F(UpdateClientTest, OneCrxNoUpdate) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kUpToDate;
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items;
@@ -419,7 +790,6 @@ TEST_F(UpdateClientTest, OneCrxNoUpdate) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   update_client->Update(
       {"jebgalgnebhfojomionfpkfelancnnkf"},
       base::BindOnce(&DataCallbackMock::Callback),
@@ -429,11 +799,9 @@ TEST_F(UpdateClientTest, OneCrxNoUpdate) {
 
   EXPECT_EQ(2u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kUpToDate, items[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
 }
 
 // Tests the scenario where two CRXs are checked for updates. On CRX has
@@ -448,7 +816,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoUpdate) {
       CrxComponent crx1;
       crx1.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx1.name = "test_jebg";
-      crx1.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx1.pk_hash = base::ToVector(jebg_hash);
       crx1.version = base::Version("0.9");
       crx1.installer = base::MakeRefCounted<TestInstaller>();
       crx1.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -456,7 +824,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoUpdate) {
       CrxComponent crx2;
       crx2.app_id = "abagagagagagagagagagagagagagagag";
       crx2.name = "test_abag";
-      crx2.pk_hash.assign(std::begin(abag_hash), std::end(abag_hash));
+      crx2.pk_hash = base::ToVector(abag_hash);
       crx2.version = base::Version("2.2");
       crx2.installer = base::MakeRefCounted<TestInstaller>();
       crx2.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -465,84 +833,9 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoUpdate) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'
-                         fp='somefingerprint'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-        <app appid='abagagagagagagagagagagagagagagag'>
-          <updatecheck status='noupdate'/>
-        </app>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(2u, context->components_to_check_for_updates.size());
-
-      ProtocolParser::Results results;
-      {
-        const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-        package.fingerprint = "somefingerprint";
-        package.hash_sha256 =
-            "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-
-        ProtocolParser::Result result;
-        result.extension_id = "jebgalgnebhfojomionfpkfelancnnkf";
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-
-        EXPECT_FALSE(context->components.at(id)->is_foreground());
-      }
-
-      {
-        const std::string id = "abagagagagagagagagagagagagagagag";
-        EXPECT_EQ(id, context->components_to_check_for_updates[1]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "noupdate";
-        results.list.push_back(result);
-
-        EXPECT_FALSE(context->components.at(id)->is_foreground());
-      }
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsTwoCrxUpdateNoUpdate>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -556,8 +849,8 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoUpdate) {
       download_metrics.url = url;
       download_metrics.downloader = DownloadMetrics::kNone;
       download_metrics.error = 0;
-      download_metrics.downloaded_bytes = 1843;
-      download_metrics.total_bytes = 1843;
+      download_metrics.downloaded_bytes = 1015;
+      download_metrics.total_bytes = 1015;
       download_metrics.download_time_ms = 1000;
 
       base::FilePath path;
@@ -595,7 +888,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoUpdate) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(1u, ping_data.size());
       EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
       EXPECT_EQ(base::Version("0.9"), ping_data[0].previous_version);
@@ -611,19 +904,17 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoUpdate) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kChecking &&
                          item.id == "jebgalgnebhfojomionfpkfelancnnkf";
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kCanUpdate &&
                          item.id == "jebgalgnebhfojomionfpkfelancnnkf";
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kDownloading &&
                          item.id == "jebgalgnebhfojomionfpkfelancnnkf";
@@ -637,21 +928,18 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoUpdate) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kUpdated &&
                          item.id == "jebgalgnebhfojomionfpkfelancnnkf";
-                })))
-        .Times(1);
+                })));
   }
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kChecking &&
                          item.id == "abagagagagagagagagagagagagagagag";
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kUpToDate &&
                          item.id == "abagagagagagagagagagagagagagagag";
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items;
@@ -660,7 +948,6 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoUpdate) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf",
                                         "abagagagagagagagagagagagagagagag"};
   update_client->Update(
@@ -671,34 +958,32 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoUpdate) {
 
   EXPECT_EQ(9u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kChecking, items[1].state);
-  EXPECT_STREQ("abagagagagagagagagagagagagagagag", items[1].id.c_str());
+  EXPECT_EQ("abagagagagagagagagagagagagagagag", items[1].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
   EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
   EXPECT_EQ(ComponentState::kDownloading, items[4].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
   EXPECT_EQ(ComponentState::kDownloading, items[5].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id);
   EXPECT_EQ(ComponentState::kUpdating, items[6].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[6].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[6].id);
   EXPECT_EQ(ComponentState::kUpdated, items[7].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[7].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[7].id);
   EXPECT_EQ(ComponentState::kUpToDate, items[8].state);
-  EXPECT_STREQ("abagagagagagagagagagagagagagagag", items[8].id.c_str());
+  EXPECT_EQ("abagagagagagagagagagagagagagagag", items[8].id);
 
   std::vector<std::tuple<int64_t, int64_t>> progress_bytes = {
-      {-1, -1},     {-1, -1},     {-1, -1},     {-1, -1}, {921, 1843},
-      {1843, 1843}, {1843, 1843}, {1843, 1843}, {-1, -1}};
+      {-1, -1},     {-1, -1},     {-1, -1},     {-1, -1}, {507, 1015},
+      {1015, 1015}, {1015, 1015}, {1015, 1015}, {-1, -1}};
   EXPECT_EQ(items.size(), progress_bytes.size());
   for (size_t i{0}; i != items.size(); ++i) {
     EXPECT_EQ(items[i].downloaded_bytes, std::get<0>(progress_bytes[i]));
     EXPECT_EQ(items[i].total_bytes, std::get<1>(progress_bytes[i]));
   }
-
-  update_client->RemoveObserver(&observer);
 }
 
 // Tests the scenario where two CRXs are checked for updates. One CRX has
@@ -715,14 +1000,14 @@ TEST_F(UpdateClientTest, TwoCrxUpdateFirstServerIgnoresSecond) {
       CrxComponent crx1;
       crx1.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx1.name = "test_jebg";
-      crx1.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx1.pk_hash = base::ToVector(jebg_hash);
       crx1.version = base::Version("0.9");
       crx1.installer = base::MakeRefCounted<TestInstaller>();
       crx1.crx_format_requirement = crx_file::VerifierFormat::CRX3;
 
       CrxComponent crx2;
       crx2.name = "test_abag";
-      crx2.pk_hash.assign(std::begin(abag_hash), std::end(abag_hash));
+      crx2.pk_hash = base::ToVector(abag_hash);
       crx2.version = base::Version("2.2");
       crx2.installer = base::MakeRefCounted<TestInstaller>();
       crx2.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -731,68 +1016,11 @@ TEST_F(UpdateClientTest, TwoCrxUpdateFirstServerIgnoresSecond) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'
-                         fp='somefingerprint'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(2u, context->components_to_check_for_updates.size());
-
-      ProtocolParser::Results results;
-      {
-        const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-        package.fingerprint = "somefingerprint";
-        package.hash_sha256 =
-            "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-
-        ProtocolParser::Result result;
-        result.extension_id = "jebgalgnebhfojomionfpkfelancnnkf";
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-
-        EXPECT_FALSE(context->components.at(id)->is_foreground());
-      }
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  // Note: even though 2 appid's are requested, we are intentionally only
+  // sending the first.
+  MockUpdateCheckerFactory<MockUpdateCheckerImpl<
+      UpdateCheckerOptionsTwoCrxUpdateServerIgnoresSecond>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -806,8 +1034,8 @@ TEST_F(UpdateClientTest, TwoCrxUpdateFirstServerIgnoresSecond) {
       download_metrics.url = url;
       download_metrics.downloader = DownloadMetrics::kNone;
       download_metrics.error = 0;
-      download_metrics.downloaded_bytes = 1843;
-      download_metrics.total_bytes = 1843;
+      download_metrics.downloaded_bytes = 1015;
+      download_metrics.total_bytes = 1015;
       download_metrics.download_time_ms = 1000;
 
       base::FilePath path;
@@ -839,7 +1067,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateFirstServerIgnoresSecond) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(1u, ping_data.size());
       EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
       EXPECT_EQ(base::Version("0.9"), ping_data[0].previous_version);
@@ -855,19 +1083,17 @@ TEST_F(UpdateClientTest, TwoCrxUpdateFirstServerIgnoresSecond) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kChecking &&
                          item.id == "jebgalgnebhfojomionfpkfelancnnkf";
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kCanUpdate &&
                          item.id == "jebgalgnebhfojomionfpkfelancnnkf";
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kDownloading &&
                          item.id == "jebgalgnebhfojomionfpkfelancnnkf";
@@ -881,27 +1107,24 @@ TEST_F(UpdateClientTest, TwoCrxUpdateFirstServerIgnoresSecond) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kUpdated &&
                          item.id == "jebgalgnebhfojomionfpkfelancnnkf";
-                })))
-        .Times(1);
+                })));
   }
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kChecking &&
                          item.id == "abagagagagagagagagagagagagagagag";
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.state == ComponentState::kUpdateError &&
                          item.id == "abagagagagagagagagagagagagagagag";
                 })))
-        .Times(1)
-        .WillOnce(Invoke([](const CrxUpdateItem& item) {
+        .WillOnce([](const CrxUpdateItem& item) {
           EXPECT_EQ(ComponentState::kUpdateError, item.state);
           EXPECT_EQ(5, static_cast<int>(item.error_category));
           EXPECT_EQ(-10004, item.error_code);
           EXPECT_EQ(0, item.extra_code1);
-        }));
+        });
   }
 
   std::vector<CrxUpdateItem> items;
@@ -910,7 +1133,6 @@ TEST_F(UpdateClientTest, TwoCrxUpdateFirstServerIgnoresSecond) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf",
                                         "abagagagagagagagagagagagagagagag"};
   update_client->Update(
@@ -921,23 +1143,21 @@ TEST_F(UpdateClientTest, TwoCrxUpdateFirstServerIgnoresSecond) {
 
   EXPECT_EQ(8u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kChecking, items[1].state);
-  EXPECT_STREQ("abagagagagagagagagagagagagagagag", items[1].id.c_str());
+  EXPECT_EQ("abagagagagagagagagagagagagagagag", items[1].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
   EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
   EXPECT_EQ(ComponentState::kDownloading, items[4].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
   EXPECT_EQ(ComponentState::kUpdating, items[5].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id);
   EXPECT_EQ(ComponentState::kUpdated, items[6].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[6].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[6].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[7].state);
-  EXPECT_STREQ("abagagagagagagagagagagagagagagag", items[7].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("abagagagagagagagagagagagagagagag", items[7].id);
 }
 
 // Tests the update check for two CRXs scenario when the second CRX does not
@@ -955,7 +1175,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentData) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -963,68 +1183,11 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentData) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'
-                         fp="somefingerprint"/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(1u, context->components_to_check_for_updates.size());
-
-      ProtocolParser::Results results;
-      {
-        const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-        package.fingerprint = "somefingerprint";
-        package.hash_sha256 =
-            "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-
-        EXPECT_FALSE(context->components.at(id)->is_foreground());
-      }
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  // Note: even though 2 appid's are requested, since "ihfo..." has no component
+  // data, the response only contains the first appid's update response.
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxUpdate>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -1037,12 +1200,12 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentData) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
+      if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1843;
-        download_metrics.total_bytes = 1843;
+        download_metrics.downloaded_bytes = 1015;
+        download_metrics.total_bytes = 1015;
         download_metrics.download_time_ms = 1000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -1075,7 +1238,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentData) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(1u, ping_data.size());
       EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
       EXPECT_EQ(base::Version("0.9"), ping_data[0].previous_version);
@@ -1091,19 +1254,17 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentData) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kDownloading;
@@ -1112,21 +1273,18 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentData) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
+                })));
   }
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items;
@@ -1135,7 +1293,6 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentData) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf",
                                         "ihfokbkgjpifnbbojhneepfflplebdkc"};
   update_client->Update(
@@ -1146,21 +1303,19 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentData) {
 
   EXPECT_EQ(7u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[1].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
   EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
   EXPECT_EQ(ComponentState::kDownloading, items[4].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
   EXPECT_EQ(ComponentState::kUpdating, items[5].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id);
   EXPECT_EQ(ComponentState::kUpdated, items[6].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[6].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[6].id);
 }
 
 // Tests the update check for two CRXs scenario when no CrxComponent data is
@@ -1177,18 +1332,8 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentDataAtAll) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      ADD_FAILURE();
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<MockUpdateCheckerAlwaysFails>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -1220,19 +1365,17 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentDataAtAll) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items;
@@ -1241,7 +1384,6 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentDataAtAll) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf",
                                         "ihfokbkgjpifnbbojhneepfflplebdkc"};
   update_client->Update(
@@ -1252,11 +1394,9 @@ TEST_F(UpdateClientTest, TwoCrxUpdateNoCrxComponentDataAtAll) {
 
   EXPECT_EQ(2u, items.size());
   EXPECT_EQ(ComponentState::kUpdateError, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[1].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id);
 }
 
 // Tests the scenario where there is a download timeout for the first
@@ -1272,7 +1412,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
       CrxComponent crx1;
       crx1.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx1.name = "test_jebg";
-      crx1.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx1.pk_hash = base::ToVector(jebg_hash);
       crx1.version = base::Version("0.9");
       crx1.installer = base::MakeRefCounted<TestInstaller>();
       crx1.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -1280,7 +1420,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
       CrxComponent crx2;
       crx2.app_id = "ihfokbkgjpifnbbojhneepfflplebdkc";
       crx2.name = "test_ihfo";
-      crx2.pk_hash.assign(std::begin(ihfo_hash), std::end(ihfo_hash));
+      crx2.pk_hash = base::ToVector(ihfo_hash);
       crx2.version = base::Version("0.8");
       crx2.installer = base::MakeRefCounted<TestInstaller>();
       crx2.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -1289,102 +1429,9 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'
-                         fp='somefingerprint'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-        <app appid='ihfokbkgjpifnbbojhneepfflplebdkc'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='ihfokbkgjpifnbbojhneepfflplebdkc_1.crx'
-                         hash_sha256='8f5aa190311237cae00675af87ff457f278cd1a05
-                                      895470ac5d46647d4a3c2ea'
-                         fp='someotherfingerprint'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-      </response>
-      */
-
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(2u, context->components_to_check_for_updates.size());
-
-      ProtocolParser::Results results;
-      {
-        const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-        package.fingerprint = "somefingerprint";
-        package.hash_sha256 =
-            "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-      }
-
-      {
-        const std::string id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-        EXPECT_EQ(id, context->components_to_check_for_updates[1]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "ihfokbkgjpifnbbojhneepfflplebdkc_1.crx";
-        package.fingerprint = "someotherfingerprint";
-        package.hash_sha256 =
-            "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea";
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-      }
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsTwoCrxUpdate>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -1397,7 +1444,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
+      if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = -118;
@@ -1407,13 +1454,13 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
 
         // The result must not include a file path in the case of errors.
         result.error = -118;
-      } else if (url.path() ==
+      } else if (url.GetPath() ==
                  "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 53638;
-        download_metrics.total_bytes = 53638;
+        download_metrics.downloaded_bytes = 54014;
+        download_metrics.total_bytes = 54014;
         download_metrics.download_time_ms = 2000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -1446,7 +1493,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(2u, ping_data.size());
       EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
       EXPECT_EQ(base::Version("0.9"), ping_data[0].previous_version);
@@ -1467,19 +1514,17 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kDownloading;
@@ -1489,26 +1534,23 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
                 })))
-        .Times(1)
-        .WillOnce(Invoke([](const CrxUpdateItem& item) {
+        .WillOnce([](const CrxUpdateItem& item) {
           EXPECT_EQ(ComponentState::kUpdateError, item.state);
           EXPECT_EQ(1, static_cast<int>(item.error_category));
           EXPECT_EQ(-118, item.error_code);
           EXPECT_EQ(0, item.extra_code1);
-        }));
+        });
   }
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kDownloading;
@@ -1517,13 +1559,11 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items;
@@ -1532,7 +1572,6 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf",
                                         "ihfokbkgjpifnbbojhneepfflplebdkc"};
   update_client->Update(
@@ -1543,29 +1582,27 @@ TEST_F(UpdateClientTest, TwoCrxUpdateDownloadTimeout) {
 
   EXPECT_EQ(11u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kChecking, items[1].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
   EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
   EXPECT_EQ(ComponentState::kDownloading, items[4].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[5].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[6].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id);
   EXPECT_EQ(ComponentState::kDownloading, items[7].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id);
   EXPECT_EQ(ComponentState::kDownloading, items[8].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[8].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[8].id);
   EXPECT_EQ(ComponentState::kUpdating, items[9].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[9].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[9].id);
   EXPECT_EQ(ComponentState::kUpdated, items[10].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[10].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[10].id);
 }
 
 // Tests the differential update scenario for one CRX. Tests install progress
@@ -1586,15 +1623,13 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
       CrxComponent crx;
       crx.app_id = "ihfokbkgjpifnbbojhneepfflplebdkc";
       crx.name = "test_ihfo";
-      crx.pk_hash.assign(std::begin(ihfo_hash), std::end(ihfo_hash));
+      crx.pk_hash = base::ToVector(ihfo_hash);
       crx.installer = installer_;
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
       if (num_calls_ == 1) {
         crx.version = base::Version("0.8");
-        crx.fingerprint = "20";
       } else if (num_calls_ == 2) {
         crx.version = base::Version("1.0");
-        crx.fingerprint = "21";
       } else {
         ADD_FAILURE();
       }
@@ -1620,108 +1655,114 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
         scoped_refptr<UpdateContext> context,
         const base::flat_map<std::string, std::string>& additional_attributes,
         UpdateCheckCallback update_check_callback) override {
-      EXPECT_FALSE(context->session_id.empty());
-
-      ProtocolParser::Results results;
-
+      context->get_available_space = base::BindRepeating(
+          [](const base::FilePath&) -> int64_t { return 200000; });
+      base::expected<ProtocolParser::Results, std::string> results;
       if (num_calls_ == 1) {
-        /*
-        Mock the following response:
-        <?xml version='1.0' encoding='UTF-8'?>
-        <response protocol='3.1'>
-          <app appid='ihfokbkgjpifnbbojhneepfflplebdkc'>
-            <updatecheck status='ok'>
-              <urls>
-                <url codebase='http://localhost/download/'/>
-              </urls>
-              <manifest version='1.0'>
-                <packages>
-                  <package name='ihfokbkgjpifnbbojhneepfflplebdkc_1.crx'
-                           hash_sha256='813c59747e139a608b3b5fc49633affc6db57437
-                                        3f309f156ea6d27229c0b3f9'
-                                        fp='21'/>
-                </packages>
-              </manifest>
-            </updatecheck>
-          </app>
-        </response>
-        */
-        const std::string id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "ihfokbkgjpifnbbojhneepfflplebdkc_1.crx";
-        package.hash_sha256 =
-            "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea";
-        package.fingerprint = "21";
-        auto& component = context->components[id];
-        component->set_previous_fp("20");
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
+        context->get_available_space = base::BindRepeating(
+            [](const base::FilePath&) -> int64_t { return 150000; });
+        results = ProtocolParserJSON::ParseJSON(R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "ihfokbkgjpifnbbojhneepfflplebdkc",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  },
+                  "size": 54014
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})");
       } else if (num_calls_ == 2) {
-        /*
-        Mock the following response:
-        <?xml version='1.0' encoding='UTF-8'?>
-        <response protocol='3.1'>
-          <app appid='ihfokbkgjpifnbbojhneepfflplebdkc'>
-            <updatecheck status='ok'>
-              <urls>
-                <url codebase='http://localhost/download/'/>
-                <url codebasediff='http://localhost/download/'/>
-              </urls>
-              <manifest version='2.0'>
-                <packages>
-                  <package name='ihfokbkgjpifnbbojhneepfflplebdkc_2.crx'
-                           namediff='ihfokbkgjpifnbbojhneepfflplebdkc_1to2.crx'
-                           hash_sha256='c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea6361
-                                        8086a7db1c5be5300e1d4d6b6'
-                           fp='22'
-                           hashdiff_sha256='0fd48a5dd87006a709756cfc47198cbc4c4
-                                            928f33ac4277d79573c15164a33eb'/>
-                </packages>
-              </manifest>
-            </updatecheck>
-          </app>
-        </response>
-        */
-        const std::string id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "ihfokbkgjpifnbbojhneepfflplebdkc_2.crx";
-        package.namediff = "ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff";
-        package.hash_sha256 =
-            "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6";
-        package.hashdiff_sha256 =
-            "f2254da51fa2478a8ba90e58e1c28e24033ec7841015eebf1c82e31b957c44b2";
-        package.fingerprint = "22";
-
-        auto& component = context->components[id];
-        component->set_previous_fp("21");
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.crx_diffurls.emplace_back("http://localhost/download/");
-        result.manifest.version = "2.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
+        context->get_available_space = base::BindRepeating(
+            [](const base::FilePath&) -> int64_t { return 4000; });
+        results = ProtocolParserJSON::ParseJSON(R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "ihfokbkgjpifnbbojhneepfflplebdkc",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "2.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "f2254da51fa2478a8ba90e58e1c28e24033ec7841015eebf1c82e31b957c44b2"
+                  },
+                  "size": 1680
+                },
+                {
+                  "type": "puff",
+                  "previous": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  },
+                  "out": {
+                    "sha256": "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6"
+                  }
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})");
       } else {
         ADD_FAILURE();
       }
-
+      EXPECT_TRUE(results.has_value()) << results.error();
+      EXPECT_FALSE(context->session_id.empty());
+      EXPECT_EQ(context->components_to_check_for_updates.size(), 1u);
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
+          FROM_HERE,
+          base::BindOnce(std::move(update_check_callback), results.value(),
+                         ErrorCategory::kNone, 0, 0));
     }
 
    private:
@@ -1740,12 +1781,12 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
+      if (url.GetPath() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 53638;
-        download_metrics.total_bytes = 53638;
+        download_metrics.downloaded_bytes = 54014;
+        download_metrics.total_bytes = 54014;
         download_metrics.download_time_ms = 2000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -1753,13 +1794,13 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
 
         result.error = 0;
         result.response = path;
-      } else if (url.path() ==
+      } else if (url.GetPath() ==
                  "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 2105;
-        download_metrics.total_bytes = 2105;
+        download_metrics.downloaded_bytes = 1680;
+        download_metrics.total_bytes = 1680;
         download_metrics.download_time_ms = 1000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -1769,7 +1810,7 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
         result.error = 0;
         result.response = path;
       } else {
-        ADD_FAILURE() << url.path();
+        ADD_FAILURE() << url.GetPath();
       }
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -1799,7 +1840,7 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(2u, ping_data.size());
       EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", ping_data[0].id);
       EXPECT_EQ(base::Version("0.8"), ping_data[0].previous_version);
@@ -1809,10 +1850,6 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
       EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", ping_data[1].id);
       EXPECT_EQ(base::Version("1.0"), ping_data[1].previous_version);
       EXPECT_EQ(base::Version("2.0"), ping_data[1].next_version);
-      EXPECT_FALSE(ping_data[1].diff_update_failed);
-      EXPECT_EQ(0, static_cast<int>(ping_data[1].diff_error_category));
-      EXPECT_EQ(0, ping_data[1].diff_error_code);
-      EXPECT_EQ(0, static_cast<int>(ping_data[1].error_category));
       EXPECT_EQ(0, ping_data[1].error_code);
     }
   };
@@ -1823,19 +1860,17 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kDownloading;
@@ -1844,8 +1879,7 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdating;
@@ -1854,18 +1888,15 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kDownloading;
@@ -1874,8 +1905,7 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdating;
@@ -1884,11 +1914,9 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
+                })));
   }
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"ihfokbkgjpifnbbojhneepfflplebdkc"};
   {
     std::vector<CrxUpdateItem> items;
@@ -1905,25 +1933,25 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
     runloop.Run();
     EXPECT_EQ(10u, items.size());
     EXPECT_EQ(ComponentState::kChecking, items[0].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id);
     EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id);
     EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id);
     EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id);
     EXPECT_EQ(ComponentState::kDownloading, items[4].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id);
     EXPECT_EQ(ComponentState::kUpdating, items[5].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id);
     EXPECT_EQ(ComponentState::kUpdating, items[6].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id);
     EXPECT_EQ(ComponentState::kUpdating, items[7].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id);
     EXPECT_EQ(ComponentState::kUpdating, items[8].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[8].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[8].id);
     EXPECT_EQ(ComponentState::kUpdated, items[9].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[9].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[9].id);
 
     std::vector samples = {-1, -1, -1, -1, -1, -1, -1, 50, 100, 100};
     EXPECT_EQ(items.size(), samples.size());
@@ -1948,25 +1976,25 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
 
     EXPECT_EQ(10u, items.size());
     EXPECT_EQ(ComponentState::kChecking, items[0].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id);
     EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id);
     EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id);
     EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id);
     EXPECT_EQ(ComponentState::kDownloading, items[4].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id);
     EXPECT_EQ(ComponentState::kUpdating, items[5].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id);
     EXPECT_EQ(ComponentState::kUpdating, items[6].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id);
     EXPECT_EQ(ComponentState::kUpdating, items[7].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id);
     EXPECT_EQ(ComponentState::kUpdating, items[8].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[8].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[8].id);
     EXPECT_EQ(ComponentState::kUpdated, items[9].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[9].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[9].id);
 
     std::vector<int> samples = {-1, -1, -1, -1, -1, -1, -1, 50, 100, 100};
     EXPECT_EQ(items.size(), samples.size());
@@ -1974,8 +2002,6 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
       EXPECT_EQ(items[i].install_progress, samples[i]);
     }
   }
-
-  update_client->RemoveObserver(&observer);
 }
 
 // Tests the update scenario for one CRX where the CRX installer returns
@@ -1985,7 +2011,6 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdate) {
 TEST_F(UpdateClientTest, OneCrxInstallError) {
   class MockInstaller : public CrxInstaller {
    public:
-    MOCK_METHOD1(OnUpdateError, void(int error));
     MOCK_METHOD1(DoInstall, void(const base::FilePath& unpack_path));
     MOCK_METHOD1(GetInstalledFile,
                  std::optional<base::FilePath>(const std::string& file));
@@ -2005,8 +2030,8 @@ TEST_F(UpdateClientTest, OneCrxInstallError) {
           base::BindOnce(
               std::move(callback),
               CrxInstaller::Result(
-                  {.category_ = ErrorCategory::kInstaller,
-                   .code_ = static_cast<int>(InstallError::GENERIC_ERROR)})));
+                  {.category = ErrorCategory::kInstaller,
+                   .code = static_cast<int>(InstallError::GENERIC_ERROR)})));
     }
 
    protected:
@@ -2033,15 +2058,14 @@ TEST_F(UpdateClientTest, OneCrxInstallError) {
       scoped_refptr<MockInstaller> installer =
           base::MakeRefCounted<MockInstaller>();
 
-      EXPECT_CALL(*installer, OnUpdateError(_)).Times(0);
-      EXPECT_CALL(*installer, DoInstall(_)).Times(1);
+      EXPECT_CALL(*installer, DoInstall(_));
       EXPECT_CALL(*installer, GetInstalledFile(_)).Times(0);
       EXPECT_CALL(*installer, Uninstall()).Times(0);
 
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = installer;
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -2050,63 +2074,9 @@ TEST_F(UpdateClientTest, OneCrxInstallError) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'
-                         fp='random'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-
-      const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-      EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-      EXPECT_EQ(1u, context->components.count(id));
-
-      ProtocolParser::Result::Manifest::Package package;
-      package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-      package.hash_sha256 =
-          "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-      package.fingerprint = "random";
-
-      ProtocolParser::Result result;
-      result.extension_id = id;
-      result.status = "ok";
-      result.crx_urls.emplace_back("http://localhost/download/");
-      result.manifest.version = "1.0";
-      result.manifest.packages.push_back(package);
-
-      ProtocolParser::Results results;
-      results.list.push_back(result);
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxInstall>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -2120,8 +2090,8 @@ TEST_F(UpdateClientTest, OneCrxInstallError) {
       download_metrics.url = url;
       download_metrics.downloader = DownloadMetrics::kNone;
       download_metrics.error = 0;
-      download_metrics.downloaded_bytes = 1843;
-      download_metrics.total_bytes = 1843;
+      download_metrics.downloaded_bytes = 1015;
+      download_metrics.total_bytes = 1015;
       download_metrics.download_time_ms = 1000;
 
       base::FilePath path;
@@ -2154,12 +2124,24 @@ TEST_F(UpdateClientTest, OneCrxInstallError) {
    protected:
     ~MockPingManager() override {
       const auto ping_data = MockPingManagerImpl::ping_data();
-      EXPECT_EQ(1u, ping_data.size());
-      EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
-      EXPECT_EQ(base::Version("0.9"), ping_data[0].previous_version);
-      EXPECT_EQ(base::Version("1.0"), ping_data[0].next_version);
-      EXPECT_EQ(ping_data[0].error_category, ErrorCategory::kInstaller);
-      EXPECT_EQ(9, ping_data[0].error_code);  // GENERIC_ERROR.
+      EXPECT_EQ(3u, ping_data.size());
+      // Expect that the download ping carries the pipeline id.
+      EXPECT_EQ(ping_data[0].pipeline_id, "pipe1");  // Download
+      EXPECT_EQ(ping_data[0].error_category, ErrorCategory::kNone);
+      EXPECT_EQ(static_cast<CrxDownloaderError>(ping_data[0].error_code),
+                CrxDownloaderError::NONE);
+
+      EXPECT_EQ(ping_data[1].pipeline_id, "pipe1");  // crx3
+      EXPECT_EQ(ping_data[1].error_category, ErrorCategory::kInstaller);
+      EXPECT_EQ(static_cast<InstallError>(ping_data[1].error_code),
+                InstallError::GENERIC_ERROR);
+
+      EXPECT_EQ(ping_data[2].id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_EQ(ping_data[2].previous_version, base::Version("0.9"));
+      EXPECT_EQ(ping_data[2].next_version, base::Version("1.0"));
+      EXPECT_EQ(ping_data[2].error_category, ErrorCategory::kInstaller);
+      EXPECT_EQ(static_cast<InstallError>(ping_data[2].error_code),
+                InstallError::GENERIC_ERROR);
     }
   };
 
@@ -2169,19 +2151,17 @@ TEST_F(UpdateClientTest, OneCrxInstallError) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kDownloading;
@@ -2190,13 +2170,11 @@ TEST_F(UpdateClientTest, OneCrxInstallError) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items;
@@ -2205,29 +2183,26 @@ TEST_F(UpdateClientTest, OneCrxInstallError) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
-  std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf"};
   update_client->Update(
-      ids, base::BindOnce(&DataCallbackMock::Callback),
+      {"jebgalgnebhfojomionfpkfelancnnkf"},
+      base::BindOnce(&DataCallbackMock::Callback),
       base::BindRepeating(&MockCrxStateChangeReceiver::Receive, receiver),
       false, ExpectErrorThenQuit(runloop_, Error::NONE));
   runloop_.Run();
 
   EXPECT_EQ(6u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
   EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
   EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
   EXPECT_EQ(ComponentState::kUpdating, items[4].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[5].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id);
 }
 
 // Tests the fallback from differential to full update scenario for one CRX.
@@ -2243,15 +2218,13 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
       CrxComponent crx;
       crx.app_id = "ihfokbkgjpifnbbojhneepfflplebdkc";
       crx.name = "test_ihfo";
-      crx.pk_hash.assign(std::begin(ihfo_hash), std::end(ihfo_hash));
+      crx.pk_hash = base::ToVector(ihfo_hash);
       crx.installer = installer_;
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
       if (num_calls_ == 1) {
         crx.version = base::Version("0.8");
-        crx.fingerprint = "20";
       } else if (num_calls_ == 2) {
         crx.version = base::Version("1.0");
-        crx.fingerprint = "21";
       } else {
         ADD_FAILURE();
       }
@@ -2277,105 +2250,133 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
         scoped_refptr<UpdateContext> context,
         const base::flat_map<std::string, std::string>& additional_attributes,
         UpdateCheckCallback update_check_callback) override {
-      EXPECT_FALSE(context->session_id.empty());
-
-      ProtocolParser::Results results;
+      base::expected<ProtocolParser::Results, std::string> results;
+      context->get_available_space = base::BindRepeating(
+          [](const base::FilePath&) -> int64_t { return 150000; });
 
       if (num_calls_ == 1) {
-        /*
-        Mock the following response:
-        <?xml version='1.0' encoding='UTF-8'?>
-        <response protocol='3.1'>
-          <app appid='ihfokbkgjpifnbbojhneepfflplebdkc'>
-            <updatecheck status='ok'>
-              <urls>
-                <url codebase='http://localhost/download/'/>
-              </urls>
-              <manifest version='1.0'>
-                <packages>
-                  <package name='ihfokbkgjpifnbbojhneepfflplebdkc_1.crx'
-                           hash_sha256='813c59747e139a608b3b5fc49633affc6db57437
-                                        3f309f156ea6d27229c0b3f9'
-                           fp='21'/>
-                </packages>
-              </manifest>
-            </updatecheck>
-          </app>
-        </response>
-        */
-        const std::string id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "ihfokbkgjpifnbbojhneepfflplebdkc_1.crx";
-        package.hash_sha256 =
-            "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea";
-        package.fingerprint = "21";
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
+        results = ProtocolParserJSON::ParseJSON(R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "ihfokbkgjpifnbbojhneepfflplebdkc",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  },
+                  "size": 54014
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})");
       } else if (num_calls_ == 2) {
-        /*
-        Mock the following response:
-        <?xml version='1.0' encoding='UTF-8'?>
-        <response protocol='3.1'>
-          <app appid='ihfokbkgjpifnbbojhneepfflplebdkc'>
-            <updatecheck status='ok'>
-              <urls>
-                <url codebase='http://localhost/download/'/>
-                <url codebasediff='http://localhost/download/'/>
-              </urls>
-              <manifest version='2.0'>
-                <packages>
-                  <package name='ihfokbkgjpifnbbojhneepfflplebdkc_2.crx'
-                           namediff='ihfokbkgjpifnbbojhneepfflplebdkc_1to2.crx'
-                           hash_sha256='c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea6361
-                                        8086a7db1c5be5300e1d4d6b6'
-                           fp='22'
-                           hashdiff_sha256='0fd48a5dd87006a709756cfc47198cbc4c4
-                                            928f33ac4277d79573c15164a33eb'/>
-                </packages>
-              </manifest>
-            </updatecheck>
-          </app>
-        </response>
-        */
-        const std::string id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "ihfokbkgjpifnbbojhneepfflplebdkc_2.crx";
-        package.namediff = "ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff";
-        package.hash_sha256 =
-            "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6";
-        package.hashdiff_sha256 =
-            "80811cc3ad9926d4274933ad3cb8e3c0481b8b5ecda756d47f5faf0e4f93d7b9";
-        package.fingerprint = "22";
-        auto& component = context->components[id];
-        component->set_previous_fp("21");
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.crx_diffurls.emplace_back("http://localhost/download/");
-        result.manifest.version = "2.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
+        results = ProtocolParserJSON::ParseJSON(R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "ihfokbkgjpifnbbojhneepfflplebdkc",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "2.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                  },
+                  "size": 1680
+                },
+                {
+                  "type": "puff",
+                  "previous": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  },
+                  "out": {
+                    "sha256": "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6"
+                  }
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6"
+                  }
+                }
+              ]
+            },
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/ihfokbkgjpifnbbojhneepfflplebdkc_2.crx"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6"
+                  },
+                  "size": 54409
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})");
       } else {
         ADD_FAILURE();
       }
-
+      EXPECT_TRUE(results.has_value()) << results.error();
+      EXPECT_FALSE(context->session_id.empty());
+      EXPECT_EQ(context->components_to_check_for_updates.size(), 1u);
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
+          FROM_HERE,
+          base::BindOnce(std::move(update_check_callback), results.value(),
+                         ErrorCategory::kNone, 0, 0));
     }
 
    private:
@@ -2394,12 +2395,12 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
+      if (url.GetPath() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 53638;
-        download_metrics.total_bytes = 53638;
+        download_metrics.downloaded_bytes = 54014;
+        download_metrics.total_bytes = 54014;
         download_metrics.download_time_ms = 2000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -2407,25 +2408,25 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
 
         result.error = 0;
         result.response = path;
-      } else if (url.path() ==
+      } else if (url.GetPath() ==
                  "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff") {
         // A download error is injected on this execution path.
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = -1;
         download_metrics.downloaded_bytes = 0;
-        download_metrics.total_bytes = 2105;
+        download_metrics.total_bytes = 1680;
         download_metrics.download_time_ms = 1000;
 
         // The response must not include a file path in the case of errors.
         result.error = -1;
-      } else if (url.path() ==
+      } else if (url.GetPath() ==
                  "/download/ihfokbkgjpifnbbojhneepfflplebdkc_2.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 53855;
-        download_metrics.total_bytes = 53855;
+        download_metrics.downloaded_bytes = 54409;
+        download_metrics.total_bytes = 54409;
         download_metrics.download_time_ms = 1000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -2456,7 +2457,7 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(2u, ping_data.size());
       EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", ping_data[0].id);
       EXPECT_EQ(base::Version("0.8"), ping_data[0].previous_version);
@@ -2468,9 +2469,6 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
       EXPECT_EQ(base::Version("2.0"), ping_data[1].next_version);
       EXPECT_EQ(0, static_cast<int>(ping_data[1].error_category));
       EXPECT_EQ(0, ping_data[1].error_code);
-      EXPECT_TRUE(ping_data[1].diff_update_failed);
-      EXPECT_EQ(1, static_cast<int>(ping_data[1].diff_error_category));
-      EXPECT_EQ(-1, ping_data[1].diff_error_code);
     }
   };
 
@@ -2480,19 +2478,17 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kDownloading;
@@ -2501,24 +2497,20 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
+                })));
 
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kDownloading;
@@ -2537,11 +2529,8 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
+                })));
   }
-
-  update_client->AddObserver(&observer);
 
   const std::vector<std::string> ids = {"ihfokbkgjpifnbbojhneepfflplebdkc"};
 
@@ -2560,17 +2549,17 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
     runloop.Run();
     EXPECT_EQ(6u, items.size());
     EXPECT_EQ(ComponentState::kChecking, items[0].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id);
     EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id);
     EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id);
     EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id);
     EXPECT_EQ(ComponentState::kUpdating, items[4].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id);
     EXPECT_EQ(ComponentState::kUpdated, items[5].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id);
   }
 
   {
@@ -2589,398 +2578,22 @@ TEST_F(UpdateClientTest, OneCrxDiffUpdateFailsFullUpdateSucceeds) {
 
     EXPECT_EQ(8u, items.size());
     EXPECT_EQ(ComponentState::kChecking, items[0].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id);
     EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id);
     EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id);
     EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id);
     EXPECT_EQ(ComponentState::kDownloading, items[4].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id);
     EXPECT_EQ(ComponentState::kDownloading, items[5].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id);
     EXPECT_EQ(ComponentState::kUpdating, items[6].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id);
     EXPECT_EQ(ComponentState::kUpdated, items[7].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id);
   }
-
-  update_client->RemoveObserver(&observer);
-}
-
-// Tests the fallback from differential to full update due to CRX missing from
-// the cache scenario for one CRX.
-TEST_F(UpdateClientTest,
-       OneCrxDiffDownloadSkippedMissingCachedCrxFullUpdateSucceeds) {
-  class DataCallbackMock : public base::RefCountedThreadSafe<DataCallbackMock> {
-   public:
-    void Callback(
-        const std::vector<std::string>& ids,
-        base::OnceCallback<
-            void(const std::vector<std::optional<CrxComponent>>&)> callback) {
-      ++num_calls_;
-
-      CrxComponent crx;
-      crx.app_id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-      crx.name = "test_ihfo";
-      crx.pk_hash.assign(std::begin(ihfo_hash), std::end(ihfo_hash));
-      crx.installer = installer_;
-      crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
-      if (num_calls_ == 1) {
-        crx.version = base::Version("0.8");
-        crx.fingerprint = "20";
-      } else if (num_calls_ == 2) {
-        crx.version = base::Version("1.0");
-        crx.fingerprint = "21";
-      } else {
-        ADD_FAILURE();
-      }
-
-      std::move(callback).Run({crx});
-    }
-
-   private:
-    friend class base::RefCountedThreadSafe<DataCallbackMock>;
-    ~DataCallbackMock() = default;
-
-    int num_calls_ = 0;
-    scoped_refptr<VersionedTestInstaller> installer_ =
-        base::MakeRefCounted<VersionedTestInstaller>();
-  };
-  auto data_callback_mock = MakeMockCallback<DataCallbackMock>();
-
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    explicit MockUpdateChecker(int num_calls) : num_calls_(num_calls) {}
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      EXPECT_FALSE(context->session_id.empty());
-
-      ProtocolParser::Results results;
-
-      if (num_calls_ == 1) {
-        /*
-        Mock the following response:
-        <?xml version='1.0' encoding='UTF-8'?>
-        <response protocol='3.1'>
-          <app appid='ihfokbkgjpifnbbojhneepfflplebdkc'>
-            <updatecheck status='ok'>
-              <urls>
-                <url codebase='http://localhost/download/'/>
-              </urls>
-              <manifest version='1.0'>
-                <packages>
-                  <package name='ihfokbkgjpifnbbojhneepfflplebdkc_1.crx'
-                           hash_sha256='813c59747e139a608b3b5fc49633affc6db57437
-                                        3f309f156ea6d27229c0b3f9'
-                           fp='21'/>
-                </packages>
-              </manifest>
-            </updatecheck>
-          </app>
-        </response>
-        */
-        const std::string id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "ihfokbkgjpifnbbojhneepfflplebdkc_1.crx";
-        package.hash_sha256 =
-            "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea";
-        package.fingerprint = "21";
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-      } else if (num_calls_ == 2) {
-        /*
-        Mock the following response:
-        <?xml version='1.0' encoding='UTF-8'?>
-        <response protocol='3.1'>
-          <app appid='ihfokbkgjpifnbbojhneepfflplebdkc'>
-            <updatecheck status='ok'>
-              <urls>
-                <url codebase='http://localhost/download/'/>
-                <url codebasediff='http://localhost/download/'/>
-              </urls>
-              <manifest version='2.0'>
-                <packages>
-                  <package name='ihfokbkgjpifnbbojhneepfflplebdkc_2.crx'
-                           namediff='ihfokbkgjpifnbbojhneepfflplebdkc_1to2.crx'
-                           hash_sha256='c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea6361
-                                        8086a7db1c5be5300e1d4d6b6'
-                           fp='22'
-                           hashdiff_sha256='0fd48a5dd87006a709756cfc47198cbc4c4
-                                            928f33ac4277d79573c15164a33eb'/>
-                </packages>
-              </manifest>
-            </updatecheck>
-          </app>
-        </response>
-        */
-        const std::string id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "ihfokbkgjpifnbbojhneepfflplebdkc_2.crx";
-        package.namediff = "ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff";
-        package.hash_sha256 =
-            "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6";
-        package.hashdiff_sha256 =
-            "80811cc3ad9926d4274933ad3cb8e3c0481b8b5ecda756d47f5faf0e4f93d7b9";
-        package.fingerprint = "22";
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.crx_diffurls.emplace_back("http://localhost/download/");
-        result.manifest.version = "2.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-      } else {
-        ADD_FAILURE();
-      }
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-
-   private:
-    const int num_calls_;
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
-
-  class MockCrxDownloader : public CrxDownloader {
-   public:
-    MockCrxDownloader() = default;
-
-   private:
-    ~MockCrxDownloader() override = default;
-
-    base::OnceClosure DoStartDownload(const GURL& url) override {
-      DownloadMetrics download_metrics;
-      base::FilePath path;
-      Result result;
-      if (url.path() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 53638;
-        download_metrics.total_bytes = 53638;
-        download_metrics.download_time_ms = 2000;
-
-        EXPECT_TRUE(MakeTestFile(
-            GetTestFilePath("ihfokbkgjpifnbbojhneepfflplebdkc_1.crx"), &path));
-
-        result.error = 0;
-        result.response = path;
-      } else if (url.path() ==
-                 "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff") {
-        // A download error is injected on this execution path.
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 18;
-        download_metrics.downloaded_bytes = 0;
-        download_metrics.total_bytes = 2105;
-        download_metrics.download_time_ms = 1000;
-
-        // The response must not include a file path in the case of errors.
-        result.error = 18;
-      } else if (url.path() ==
-                 "/download/ihfokbkgjpifnbbojhneepfflplebdkc_2.crx") {
-        download_metrics.url = url;
-        download_metrics.downloader = DownloadMetrics::kNone;
-        download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 53855;
-        download_metrics.total_bytes = 53855;
-        download_metrics.download_time_ms = 1000;
-
-        EXPECT_TRUE(MakeTestFile(
-            GetTestFilePath("ihfokbkgjpifnbbojhneepfflplebdkc_2.crx"), &path));
-
-        result.error = 0;
-        result.response = path;
-      }
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadProgress,
-                                    base::Unretained(this),
-                                    download_metrics.downloaded_bytes,
-                                    download_metrics.total_bytes));
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadComplete,
-                                    base::Unretained(this), true, result,
-                                    download_metrics));
-      return base::DoNothing();
-    }
-  };
-
-  class MockPingManager : public MockPingManagerImpl {
-   public:
-    explicit MockPingManager(scoped_refptr<Configurator> config)
-        : MockPingManagerImpl(config) {}
-
-   protected:
-    ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
-      EXPECT_EQ(2u, ping_data.size());
-      EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", ping_data[0].id);
-      EXPECT_EQ(base::Version("0.8"), ping_data[0].previous_version);
-      EXPECT_EQ(base::Version("1.0"), ping_data[0].next_version);
-      EXPECT_EQ(0, static_cast<int>(ping_data[0].error_category));
-      EXPECT_EQ(0, ping_data[0].error_code);
-      EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", ping_data[1].id);
-      EXPECT_EQ(base::Version("1.0"), ping_data[1].previous_version);
-      EXPECT_EQ(base::Version("2.0"), ping_data[1].next_version);
-      EXPECT_EQ(0, static_cast<int>(ping_data[1].error_category));
-      EXPECT_EQ(0, ping_data[1].error_code);
-      EXPECT_TRUE(ping_data[1].diff_update_failed);
-      EXPECT_EQ(1, static_cast<int>(ping_data[1].diff_error_category));
-      EXPECT_EQ(18, ping_data[1].diff_error_code);
-    }
-  };
-
-  SetMockCrxDownloader<MockCrxDownloader>();
-  scoped_refptr<UpdateClient> update_client =
-      base::MakeRefCounted<UpdateClientImpl>(
-          config(), base::MakeRefCounted<MockPingManager>(config()),
-          mock_update_checker_factory.GetFactory());
-
-  MockObserver observer;
-  {
-    InSequence seq;
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
-                         item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
-                         item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
-                         item.state == ComponentState::kDownloading;
-                })))
-        .Times(AtLeast(1));
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
-                         item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
-                         item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
-
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
-                         item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
-                         item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
-                         item.state == ComponentState::kDownloading;
-                })))
-        .Times(AtLeast(1));
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
-                         item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
-                         item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
-  }
-
-  update_client->AddObserver(&observer);
-
-  const std::vector<std::string> ids = {"ihfokbkgjpifnbbojhneepfflplebdkc"};
-
-  {
-    std::vector<CrxUpdateItem> items;
-    auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
-    EXPECT_CALL(*receiver, Receive(_))
-        .WillRepeatedly(
-            [&items](const CrxUpdateItem& item) { items.push_back(item); });
-
-    base::RunLoop runloop;
-    update_client->Update(
-        ids, data_callback_mock,
-        base::BindRepeating(&MockCrxStateChangeReceiver::Receive, receiver),
-        false, ExpectErrorThenQuit(runloop, Error::NONE));
-    runloop.Run();
-    EXPECT_EQ(6u, items.size());
-    EXPECT_EQ(ComponentState::kChecking, items[0].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id.c_str());
-    EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
-    EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id.c_str());
-    EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id.c_str());
-    EXPECT_EQ(ComponentState::kUpdating, items[4].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id.c_str());
-    EXPECT_EQ(ComponentState::kUpdated, items[5].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id.c_str());
-  }
-
-  {
-    std::vector<CrxUpdateItem> items;
-    auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
-    EXPECT_CALL(*receiver, Receive(_))
-        .WillRepeatedly(
-            [&items](const CrxUpdateItem& item) { items.push_back(item); });
-
-    base::RunLoop runloop;
-    update_client->Update(
-        ids, data_callback_mock,
-        base::BindRepeating(&MockCrxStateChangeReceiver::Receive, receiver),
-        false, ExpectErrorThenQuit(runloop, Error::NONE));
-    runloop.Run();
-
-    EXPECT_EQ(8u, items.size());
-    EXPECT_EQ(ComponentState::kChecking, items[0].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id.c_str());
-    EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
-    EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id.c_str());
-    EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id.c_str());
-    EXPECT_EQ(ComponentState::kDownloading, items[4].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id.c_str());
-    EXPECT_EQ(ComponentState::kDownloading, items[5].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id.c_str());
-    EXPECT_EQ(ComponentState::kUpdating, items[6].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id.c_str());
-    EXPECT_EQ(ComponentState::kUpdated, items[7].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id.c_str());
-  }
-
-  update_client->RemoveObserver(&observer);
 }
 
 // Tests the queuing of update checks. In this scenario, two update checks are
@@ -2996,7 +2609,7 @@ TEST_F(UpdateClientTest, OneCrxNoUpdateQueuedCall) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -3022,11 +2635,11 @@ TEST_F(UpdateClientTest, OneCrxNoUpdateQueuedCall) {
 
       EXPECT_FALSE(component->is_foreground());
 
-      ProtocolParser::Result result;
-      result.extension_id = id;
+      ProtocolParser::App result;
+      result.app_id = id;
       result.status = "noupdate";
       ProtocolParser::Results results;
-      results.list.push_back(result);
+      results.apps.push_back(result);
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
@@ -3063,29 +2676,25 @@ TEST_F(UpdateClientTest, OneCrxNoUpdateQueuedCall) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpToDate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpToDate;
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items1;
@@ -3100,7 +2709,6 @@ TEST_F(UpdateClientTest, OneCrxNoUpdateQueuedCall) {
       .WillRepeatedly(
           [&items2](const CrxUpdateItem& item) { items2.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf"};
   update_client->Update(
       ids, base::BindOnce(&DataCallbackMock::Callback),
@@ -3114,17 +2722,15 @@ TEST_F(UpdateClientTest, OneCrxNoUpdateQueuedCall) {
 
   EXPECT_EQ(2u, items1.size());
   EXPECT_EQ(ComponentState::kChecking, items1[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items1[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items1[0].id);
   EXPECT_EQ(ComponentState::kUpToDate, items1[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items1[1].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items1[1].id);
 
   EXPECT_EQ(2u, items2.size());
   EXPECT_EQ(ComponentState::kChecking, items2[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items2[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items2[0].id);
   EXPECT_EQ(ComponentState::kUpToDate, items2[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items2[1].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items2[1].id);
 }
 
 // Tests the install of one CRX. Tests the installer is invoked with the
@@ -3140,7 +2746,7 @@ TEST_F(UpdateClientTest, OneCrxInstall) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.0");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -3148,70 +2754,9 @@ TEST_F(UpdateClientTest, OneCrxInstall) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'
-              run='UpdaterSetup.exe' arguments='--arg1 --arg2'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(1u, context->components_to_check_for_updates.size());
-
-      const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-      EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-      EXPECT_EQ(1u, context->components.count(id));
-
-      ProtocolParser::Result::Manifest::Package package;
-      package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-      package.hash_sha256 =
-          "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-      package.fingerprint = "some-fingerprint";
-
-      ProtocolParser::Result result;
-      result.extension_id = id;
-      result.status = "ok";
-      result.crx_urls.emplace_back("http://localhost/download/");
-      result.manifest.version = "1.0";
-      result.manifest.run = "UpdaterSetup.exe";
-      result.manifest.arguments = "--arg1 --arg2";
-      result.manifest.packages.push_back(package);
-
-      ProtocolParser::Results results;
-      results.list.push_back(result);
-
-      // Verify that calling Install sets ondemand.
-      EXPECT_TRUE(context->components.at(id)->is_foreground());
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxInstall>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -3224,12 +2769,12 @@ TEST_F(UpdateClientTest, OneCrxInstall) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
+      if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1843;
-        download_metrics.total_bytes = 1843;
+        download_metrics.downloaded_bytes = 1015;
+        download_metrics.total_bytes = 1015;
         download_metrics.download_time_ms = 1000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -3262,7 +2807,7 @@ TEST_F(UpdateClientTest, OneCrxInstall) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(1u, ping_data.size());
       EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
       EXPECT_EQ(base::Version("0.0"), ping_data[0].previous_version);
@@ -3284,19 +2829,17 @@ TEST_F(UpdateClientTest, OneCrxInstall) {
         "updateclientdata.apps.jebgalgnebhfojomionfpkfelancnnkf.fp"));
   }
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kDownloading;
@@ -3305,22 +2848,20 @@ TEST_F(UpdateClientTest, OneCrxInstall) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdated;
                 })))
-        .Times(1)
-        .WillOnce(Invoke([](const CrxUpdateItem& item) {
+
+        .WillOnce([](const CrxUpdateItem& item) {
           ASSERT_TRUE(item.component);
           const auto* test_installer =
               static_cast<TestInstaller*>(item.component->installer.get());
-          EXPECT_STREQ("UpdaterSetup.exe",
-                       test_installer->install_params()->run.c_str());
-          EXPECT_STREQ("--arg1 --arg2",
-                       test_installer->install_params()->arguments.c_str());
-        }));
+          EXPECT_EQ("UpdaterSetup.exe", test_installer->install_params()->run);
+          EXPECT_EQ("--arg1 --arg2",
+                    test_installer->install_params()->arguments);
+        });
   }
 
   std::vector<CrxUpdateItem> items;
@@ -3329,7 +2870,6 @@ TEST_F(UpdateClientTest, OneCrxInstall) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   update_client->Install(
       std::string("jebgalgnebhfojomionfpkfelancnnkf"),
       base::BindOnce(&DataCallbackMock::Callback),
@@ -3339,30 +2879,22 @@ TEST_F(UpdateClientTest, OneCrxInstall) {
 
   EXPECT_EQ(6u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
   EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
   EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
   EXPECT_EQ(ComponentState::kUpdating, items[4].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
   EXPECT_EQ(ComponentState::kUpdated, items[5].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id);
 
-  const base::Value::Dict& dict =
+  const base::DictValue& dict =
       config()->GetPrefService()->GetDict("updateclientdata");
-  const std::string* pv =
-      dict.FindStringByDottedPath("apps.jebgalgnebhfojomionfpkfelancnnkf.pv");
-  ASSERT_TRUE(pv);
-  EXPECT_STREQ("1.0", pv->c_str());
-  const std::string* fingerprint =
-      dict.FindStringByDottedPath("apps.jebgalgnebhfojomionfpkfelancnnkf.fp");
-  ASSERT_TRUE(fingerprint);
-  EXPECT_STREQ("some-fingerprint", fingerprint->c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("1.0", CHECK_DEREF(dict.FindStringByDottedPath(
+                       "apps.jebgalgnebhfojomionfpkfelancnnkf.pv")));
 }
 
 // Tests the install of one CRX when no component data is provided. This
@@ -3378,18 +2910,8 @@ TEST_F(UpdateClientTest, OneCrxInstallNoCrxComponentData) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      ADD_FAILURE();
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<MockUpdateCheckerAlwaysFails>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -3421,25 +2943,25 @@ TEST_F(UpdateClientTest, OneCrxInstallNoCrxComponentData) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
                 })))
-        .Times(1)
-        .WillOnce(Invoke([](const CrxUpdateItem& item) {
+
+        .WillOnce([](const CrxUpdateItem& item) {
           // Tests that the state of the component when the CrxComponent data
           // is not provided. In this case, the optional |item.component|
           // instance is not present.
           EXPECT_EQ(ComponentState::kUpdateError, item.state);
-          EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", item.id.c_str());
+          EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", item.id);
           EXPECT_FALSE(item.component);
           EXPECT_EQ(ErrorCategory::kService, item.error_category);
           EXPECT_EQ(static_cast<int>(Error::CRX_NOT_FOUND), item.error_code);
           EXPECT_EQ(0, item.extra_code1);
-        }));
+        });
   }
 
   std::vector<CrxUpdateItem> items;
@@ -3448,7 +2970,6 @@ TEST_F(UpdateClientTest, OneCrxInstallNoCrxComponentData) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   update_client->Install(
       std::string("jebgalgnebhfojomionfpkfelancnnkf"),
       base::BindOnce(&DataCallbackMock::Callback),
@@ -3458,9 +2979,7 @@ TEST_F(UpdateClientTest, OneCrxInstallNoCrxComponentData) {
 
   EXPECT_EQ(1u, items.size());
   EXPECT_EQ(ComponentState::kUpdateError, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
 }
 
 // Tests that overlapping installs of the same CRX result in an error.
@@ -3474,7 +2993,7 @@ TEST_F(UpdateClientTest, ConcurrentInstallSameCRX) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.0");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -3496,12 +3015,12 @@ TEST_F(UpdateClientTest, ConcurrentInstallSameCRX) {
       EXPECT_EQ(id, context->components_to_check_for_updates.front());
       EXPECT_EQ(1u, context->components.count(id));
 
-      ProtocolParser::Result result;
-      result.extension_id = id;
+      ProtocolParser::App result;
+      result.app_id = id;
       result.status = "noupdate";
 
       ProtocolParser::Results results;
-      results.list.push_back(result);
+      results.apps.push_back(result);
 
       // Verify that calling Install sets |is_foreground| for the component.
       EXPECT_TRUE(context->components.at(id)->is_foreground());
@@ -3541,17 +3060,15 @@ TEST_F(UpdateClientTest, ConcurrentInstallSameCRX) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                 return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                        item.state == ComponentState::kChecking;
-              })))
-      .Times(1);
+              })));
   EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                 return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                        item.state == ComponentState::kUpToDate;
-              })))
-      .Times(1);
+              })));
 
   std::vector<CrxUpdateItem> items1;
   auto receiver1 = base::MakeRefCounted<MockCrxStateChangeReceiver>();
@@ -3568,7 +3085,6 @@ TEST_F(UpdateClientTest, ConcurrentInstallSameCRX) {
   base::RepeatingClosure barrier_quit_closure =
       BarrierClosure(2, runloop_.QuitClosure());
 
-  update_client->AddObserver(&observer);
   update_client->Install(
       std::string("jebgalgnebhfojomionfpkfelancnnkf"),
       base::BindOnce(&DataCallbackMock::Callback),
@@ -3583,13 +3099,11 @@ TEST_F(UpdateClientTest, ConcurrentInstallSameCRX) {
 
   EXPECT_EQ(2u, items1.size());
   EXPECT_EQ(ComponentState::kChecking, items1[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items1[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items1[0].id);
   EXPECT_EQ(ComponentState::kUpToDate, items1[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items1[1].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items1[1].id);
 
   EXPECT_TRUE(items2.empty());
-
-  update_client->RemoveObserver(&observer);
 }
 
 // Tests that UpdateClient::Update returns Error::INVALID_ARGUMENT when
@@ -3605,17 +3119,6 @@ TEST_F(UpdateClientTest, EmptyIdList) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      ADD_FAILURE();
-    }
-  };
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -3629,7 +3132,8 @@ TEST_F(UpdateClientTest, EmptyIdList) {
       return base::DoNothing();
     }
   };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<MockUpdateCheckerAlwaysFails>
+      mock_update_checker_factory;
 
   class MockPingManager : public MockPingManagerImpl {
    public:
@@ -3663,7 +3167,7 @@ TEST_F(UpdateClientTest, DiskFull) {
       CrxComponent crx1;
       crx1.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx1.name = "test_jebg";
-      crx1.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx1.pk_hash = base::ToVector(jebg_hash);
       crx1.version = base::Version("0.9");
       crx1.installer = base::MakeRefCounted<TestInstaller>();
       crx1.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -3672,71 +3176,9 @@ TEST_F(UpdateClientTest, DiskFull) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'
-                         fp='somefingerprint'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(1u, context->components_to_check_for_updates.size());
-
-      context->get_available_space = base::BindRepeating(
-          [](const base::FilePath&) -> int64_t { return 0; });
-
-      ProtocolParser::Results results;
-      {
-        const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-        package.fingerprint = "somefingerprint";
-        package.hash_sha256 =
-            "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-
-        ProtocolParser::Result result;
-        result.extension_id = "jebgalgnebhfojomionfpkfelancnnkf";
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-
-        EXPECT_FALSE(context->components.at(id)->is_foreground());
-      }
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxInstallDiskFull>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -3758,7 +3200,7 @@ TEST_F(UpdateClientTest, DiskFull) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(1u, ping_data.size());
       EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
       EXPECT_EQ(base::Version("0.9"), ping_data[0].previous_version);
@@ -3775,29 +3217,25 @@ TEST_F(UpdateClientTest, DiskFull) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kDownloading;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items;
@@ -3806,7 +3244,6 @@ TEST_F(UpdateClientTest, DiskFull) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf"};
   update_client->Update(
       ids, base::BindOnce(&DataCallbackMock::Callback),
@@ -3816,15 +3253,13 @@ TEST_F(UpdateClientTest, DiskFull) {
 
   EXPECT_EQ(4u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
   EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[3].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
 }
 
 TEST_F(UpdateClientTest, DiskFullDiff) {
@@ -3843,15 +3278,13 @@ TEST_F(UpdateClientTest, DiskFullDiff) {
       CrxComponent crx;
       crx.app_id = "ihfokbkgjpifnbbojhneepfflplebdkc";
       crx.name = "test_ihfo";
-      crx.pk_hash.assign(std::begin(ihfo_hash), std::end(ihfo_hash));
+      crx.pk_hash = base::ToVector(ihfo_hash);
       crx.installer = installer_;
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
       if (num_calls_ == 1) {
         crx.version = base::Version("0.8");
-        crx.fingerprint = "20";
       } else if (num_calls_ == 2) {
         crx.version = base::Version("1.0");
-        crx.fingerprint = "21";
       } else {
         ADD_FAILURE();
       }
@@ -3877,110 +3310,133 @@ TEST_F(UpdateClientTest, DiskFullDiff) {
         scoped_refptr<UpdateContext> context,
         const base::flat_map<std::string, std::string>& additional_attributes,
         UpdateCheckCallback update_check_callback) override {
-      EXPECT_FALSE(context->session_id.empty());
-
-      ProtocolParser::Results results;
-
+      base::expected<ProtocolParser::Results, std::string> results;
       if (num_calls_ == 1) {
-        /*
-        Mock the following response:
-        <?xml version='1.0' encoding='UTF-8'?>
-        <response protocol='3.1'>
-          <app appid='ihfokbkgjpifnbbojhneepfflplebdkc'>
-            <updatecheck status='ok'>
-              <urls>
-                <url codebase='http://localhost/download/'/>
-              </urls>
-              <manifest version='1.0'>
-                <packages>
-                  <package name='ihfokbkgjpifnbbojhneepfflplebdkc_1.crx'
-                           hash_sha256='813c59747e139a608b3b5fc49633affc6db57437
-                                        3f309f156ea6d27229c0b3f9'
-                                        fp='21'/>
-                </packages>
-              </manifest>
-            </updatecheck>
-          </app>
-        </response>
-        */
-        const std::string id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "ihfokbkgjpifnbbojhneepfflplebdkc_1.crx";
-        package.hash_sha256 =
-            "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea";
-        package.fingerprint = "21";
-        auto& component = context->components[id];
-        component->set_previous_fp("20");
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
+        results = ProtocolParserJSON::ParseJSON(R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "ihfokbkgjpifnbbojhneepfflplebdkc",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  },
+                  "size": 54014
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})");
       } else if (num_calls_ == 2) {
-        /*
-        Mock the following response:
-        <?xml version='1.0' encoding='UTF-8'?>
-        <response protocol='3.1'>
-          <app appid='ihfokbkgjpifnbbojhneepfflplebdkc'>
-            <updatecheck status='ok'>
-              <urls>
-                <url codebase='http://localhost/download/'/>
-                <url codebasediff='http://localhost/download/'/>
-              </urls>
-              <manifest version='2.0'>
-                <packages>
-                  <package name='ihfokbkgjpifnbbojhneepfflplebdkc_2.crx'
-                           namediff='ihfokbkgjpifnbbojhneepfflplebdkc_1to2.crx'
-                           hash_sha256='c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea6361
-                                        8086a7db1c5be5300e1d4d6b6'
-                           fp='22'
-                           hashdiff_sha256='0fd48a5dd87006a709756cfc47198cbc4c4
-                                            928f33ac4277d79573c15164a33eb'/>
-                </packages>
-              </manifest>
-            </updatecheck>
-          </app>
-        </response>
-        */
-        const std::string id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
         context->get_available_space = base::BindRepeating(
             [](const base::FilePath&) -> int64_t { return 0; });
 
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "ihfokbkgjpifnbbojhneepfflplebdkc_2.crx";
-        package.namediff = "ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff";
-        package.hash_sha256 =
-            "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6";
-        package.hashdiff_sha256 =
-            "f2254da51fa2478a8ba90e58e1c28e24033ec7841015eebf1c82e31b957c44b2";
-        package.fingerprint = "22";
-
-        auto& component = context->components[id];
-        component->set_previous_fp("21");
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.crx_diffurls.emplace_back("http://localhost/download/");
-        result.manifest.version = "2.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
+        results = ProtocolParserJSON::ParseJSON(R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "ihfokbkgjpifnbbojhneepfflplebdkc",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "2.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/ihfokbkgjpifnbbojhneepfflplebdkc_1to2.puff"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "f2254da51fa2478a8ba90e58e1c28e24033ec7841015eebf1c82e31b957c44b2"
+                  },
+                  "size": 1680
+                },
+                {
+                  "type": "puff",
+                  "previous": {
+                    "sha256": "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea"
+                  },
+                  "out": {
+                    "sha256": "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6"
+                  }
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6"
+                  }
+                }
+              ]
+            },
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/ihfokbkgjpifnbbojhneepfflplebdkc_2.crx"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6"
+                  },
+                  "size": 54409
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "c87d8742c3ff3d7a0cb6f3c91aa2fcf3dea63618086a7db1c5be5300e1d4d6b6"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})");
       } else {
         ADD_FAILURE();
       }
-
+      EXPECT_TRUE(results.has_value()) << results.error();
+      EXPECT_FALSE(context->session_id.empty());
+      EXPECT_EQ(context->components_to_check_for_updates.size(), 1u);
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
+          FROM_HERE,
+          base::BindOnce(std::move(update_check_callback), results.value(),
+                         ErrorCategory::kNone, 0, 0));
     }
 
    private:
@@ -3999,12 +3455,12 @@ TEST_F(UpdateClientTest, DiskFullDiff) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
+      if (url.GetPath() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 53638;
-        download_metrics.total_bytes = 53638;
+        download_metrics.downloaded_bytes = 54014;
+        download_metrics.total_bytes = 54014;
         download_metrics.download_time_ms = 2000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -4043,7 +3499,7 @@ TEST_F(UpdateClientTest, DiskFullDiff) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(2u, ping_data.size());
       EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", ping_data[0].id);
       EXPECT_EQ(base::Version("0.8"), ping_data[0].previous_version);
@@ -4065,19 +3521,17 @@ TEST_F(UpdateClientTest, DiskFullDiff) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kDownloading;
@@ -4091,18 +3545,15 @@ TEST_F(UpdateClientTest, DiskFullDiff) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kDownloading;
@@ -4116,11 +3567,9 @@ TEST_F(UpdateClientTest, DiskFullDiff) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
   }
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"ihfokbkgjpifnbbojhneepfflplebdkc"};
   {
     std::vector<CrxUpdateItem> items;
@@ -4138,25 +3587,25 @@ TEST_F(UpdateClientTest, DiskFullDiff) {
 
     EXPECT_EQ(10u, items.size());
     EXPECT_EQ(ComponentState::kChecking, items[0].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id);
     EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id);
     EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id);
     EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id);
     EXPECT_EQ(ComponentState::kDownloading, items[4].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id);
     EXPECT_EQ(ComponentState::kUpdating, items[5].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id);
     EXPECT_EQ(ComponentState::kUpdating, items[6].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id);
     EXPECT_EQ(ComponentState::kUpdating, items[7].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id);
     EXPECT_EQ(ComponentState::kUpdating, items[8].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[8].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[8].id);
     EXPECT_EQ(ComponentState::kUpdated, items[9].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[9].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[9].id);
 
     std::vector samples = {-1, -1, -1, -1, -1, -1, -1, 50, 100, 100};
     EXPECT_EQ(items.size(), samples.size());
@@ -4181,18 +3630,16 @@ TEST_F(UpdateClientTest, DiskFullDiff) {
 
     EXPECT_EQ(5u, items.size());
     EXPECT_EQ(ComponentState::kChecking, items[0].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[0].id);
     EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id);
     EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[2].id);
     EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[3].id);
     EXPECT_EQ(ComponentState::kUpdateError, items[4].state);
-    EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id.c_str());
+    EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id);
   }
-
-  update_client->RemoveObserver(&observer);
 }
 
 struct SendPingTestCase {
@@ -4222,18 +3669,8 @@ INSTANTIATE_TEST_SUITE_P(SendPingTestCases,
                          }));
 
 TEST_P(SendPingTest, SendPingTestCases) {
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      ADD_FAILURE();
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<MockUpdateCheckerAlwaysFails>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -4262,13 +3699,12 @@ TEST_P(SendPingTest, SendPingTestCases) {
     ~MockPingManager() override {
       EXPECT_EQ(ping_data().size(), 1u);
       EXPECT_EQ(ping_data()[0].id, "jebgalgnebhfojomionfpkfelancnnkf");
-      EXPECT_EQ(events().size(), 1u);
-      EXPECT_EQ(events()[0].FindInt("eventtype"), GetParam().event_type);
-      EXPECT_EQ(events()[0].FindInt("eventresult"), GetParam().result);
+      EXPECT_EQ(ping_data()[0].event_type, GetParam().event_type);
+      EXPECT_EQ(ping_data()[0].event_result, GetParam().result);
       if (GetParam().error_code) {
-        EXPECT_EQ(events()[0].FindInt("errorcode"), *GetParam().error_code);
+        EXPECT_EQ(ping_data()[0].error_code, *GetParam().error_code);
       }
-      EXPECT_EQ(events()[0].FindInt("extracode1"), GetParam().extra_code1);
+      EXPECT_EQ(ping_data()[0].extra_code1, GetParam().extra_code1);
       if (GetParam().previous_version) {
         EXPECT_EQ(ping_data()[0].previous_version,
                   *GetParam().previous_version);
@@ -4308,7 +3744,7 @@ TEST_F(UpdateClientTest, RetryAfter) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -4340,12 +3776,12 @@ TEST_F(UpdateClientTest, RetryAfter) {
       EXPECT_EQ(id, context->components_to_check_for_updates.front());
       EXPECT_EQ(1u, context->components.count(id));
 
-      ProtocolParser::Result result;
-      result.extension_id = id;
+      ProtocolParser::App result;
+      result.app_id = id;
       result.status = "noupdate";
 
       ProtocolParser::Results results;
-      results.list.push_back(result);
+      results.apps.push_back(result);
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
@@ -4384,42 +3820,34 @@ TEST_F(UpdateClientTest, RetryAfter) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpToDate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpToDate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpToDate;
-                })))
-        .Times(1);
+                })));
   }
-
-  update_client->AddObserver(&observer);
 
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf"};
   {
@@ -4455,8 +3883,6 @@ TEST_F(UpdateClientTest, RetryAfter) {
                           false, ExpectErrorThenQuit(runloop, Error::NONE));
     runloop.Run();
   }
-
-  update_client->RemoveObserver(&observer);
 }
 
 // Tests the update check for two CRXs scenario. The first component supports
@@ -4475,7 +3901,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateOneUpdateDisabled) {
       CrxComponent crx1;
       crx1.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx1.name = "test_jebg";
-      crx1.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx1.pk_hash = base::ToVector(jebg_hash);
       crx1.version = base::Version("0.9");
       crx1.installer = base::MakeRefCounted<TestInstaller>();
       crx1.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -4484,7 +3910,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateOneUpdateDisabled) {
       CrxComponent crx2;
       crx2.app_id = "ihfokbkgjpifnbbojhneepfflplebdkc";
       crx2.name = "test_ihfo";
-      crx2.pk_hash.assign(std::begin(ihfo_hash), std::end(ihfo_hash));
+      crx2.pk_hash = base::ToVector(ihfo_hash);
       crx2.version = base::Version("0.8");
       crx2.installer = base::MakeRefCounted<TestInstaller>();
       crx2.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -4493,102 +3919,9 @@ TEST_F(UpdateClientTest, TwoCrxUpdateOneUpdateDisabled) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'
-                         fp='somefingerprint'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-        <app appid='ihfokbkgjpifnbbojhneepfflplebdkc'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='ihfokbkgjpifnbbojhneepfflplebdkc_1.crx'
-                         hash_sha256='8f5aa190311237cae00675af87ff457f278cd1a05
-                                      895470ac5d46647d4a3c2ea'
-                         fp='someotherfingerprint'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-      </response>
-      */
-
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(2u, context->components_to_check_for_updates.size());
-
-      ProtocolParser::Results results;
-      {
-        const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-        package.fingerprint = "somefingerprint";
-        package.hash_sha256 =
-            "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-      }
-
-      {
-        const std::string id = "ihfokbkgjpifnbbojhneepfflplebdkc";
-        EXPECT_EQ(id, context->components_to_check_for_updates[1]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "ihfokbkgjpifnbbojhneepfflplebdkc_1.crx";
-        package.fingerprint = "someotherfingerprint";
-        package.hash_sha256 =
-            "8f5aa190311237cae00675af87ff457f278cd1a05895470ac5d46647d4a3c2ea";
-
-        ProtocolParser::Result result;
-        result.extension_id = id;
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-      }
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsTwoCrxUpdate>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -4601,12 +3934,12 @@ TEST_F(UpdateClientTest, TwoCrxUpdateOneUpdateDisabled) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
+      if (url.GetPath() == "/download/ihfokbkgjpifnbbojhneepfflplebdkc_1.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 53638;
-        download_metrics.total_bytes = 53638;
+        download_metrics.downloaded_bytes = 54014;
+        download_metrics.total_bytes = 54014;
         download_metrics.download_time_ms = 2000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -4639,7 +3972,7 @@ TEST_F(UpdateClientTest, TwoCrxUpdateOneUpdateDisabled) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(2u, ping_data.size());
       EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
       EXPECT_EQ(base::Version("0.9"), ping_data[0].previous_version);
@@ -4661,37 +3994,32 @@ TEST_F(UpdateClientTest, TwoCrxUpdateOneUpdateDisabled) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
   }
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kDownloading;
@@ -4700,13 +4028,11 @@ TEST_F(UpdateClientTest, TwoCrxUpdateOneUpdateDisabled) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items;
@@ -4715,7 +4041,6 @@ TEST_F(UpdateClientTest, TwoCrxUpdateOneUpdateDisabled) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf",
                                         "ihfokbkgjpifnbbojhneepfflplebdkc"};
   update_client->Update(
@@ -4726,25 +4051,23 @@ TEST_F(UpdateClientTest, TwoCrxUpdateOneUpdateDisabled) {
 
   EXPECT_EQ(9u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kChecking, items[1].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[1].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[3].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[4].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[4].id);
   EXPECT_EQ(ComponentState::kDownloading, items[5].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[5].id);
   EXPECT_EQ(ComponentState::kDownloading, items[6].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[6].id);
   EXPECT_EQ(ComponentState::kUpdating, items[7].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id.c_str());
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[7].id);
   EXPECT_EQ(ComponentState::kUpdated, items[8].state);
-  EXPECT_STREQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[8].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("ihfokbkgjpifnbbojhneepfflplebdkc", items[8].id);
 }
 
 // Tests all ping back events have the correct errorcode and extracode1 set in
@@ -4759,7 +4082,7 @@ TEST_F(UpdateClientTest, OneCrxUpdateDownloadTimeout) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -4768,67 +4091,9 @@ TEST_F(UpdateClientTest, OneCrxUpdateDownloadTimeout) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'
-                         fp='somefingerprint'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(1u, context->components_to_check_for_updates.size());
-
-      ProtocolParser::Results results;
-      {
-        const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-        EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-        EXPECT_EQ(1u, context->components.count(id));
-
-        ProtocolParser::Result::Manifest::Package package;
-        package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-        package.fingerprint = "somefingerprint";
-        package.hash_sha256 =
-            "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-
-        ProtocolParser::Result result;
-        result.extension_id = "jebgalgnebhfojomionfpkfelancnnkf";
-        result.status = "ok";
-        result.crx_urls.emplace_back("http://localhost/download/");
-        result.manifest.version = "1.0";
-        result.manifest.packages.push_back(package);
-        results.list.push_back(result);
-
-        EXPECT_FALSE(context->components.at(id)->is_foreground());
-      }
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxUpdate>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -4843,8 +4108,8 @@ TEST_F(UpdateClientTest, OneCrxUpdateDownloadTimeout) {
       download_metrics.downloader = DownloadMetrics::kNone;
       download_metrics.error = 200;
       download_metrics.extra_code1 = -2147012894;
-      download_metrics.downloaded_bytes = 1843 / 2;
-      download_metrics.total_bytes = 1843;
+      download_metrics.downloaded_bytes = 1015 / 2;
+      download_metrics.total_bytes = 1015;
       download_metrics.download_time_ms = 1000;
 
       base::FilePath path;
@@ -4877,25 +4142,27 @@ TEST_F(UpdateClientTest, OneCrxUpdateDownloadTimeout) {
    protected:
     ~MockPingManager() override {
       const auto ping_data = MockPingManagerImpl::ping_data();
-      EXPECT_EQ(1u, ping_data.size());
-      EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
-      EXPECT_EQ(base::Version("0.9"), ping_data[0].previous_version);
-      EXPECT_EQ(base::Version("1.0"), ping_data[0].next_version);
-      EXPECT_EQ(1, static_cast<int>(ping_data[0].error_category));
-      EXPECT_EQ(200, ping_data[0].error_code);
-      EXPECT_EQ(-2147012894, ping_data[0].extra_code1);
-      EXPECT_EQ(events().size(), 2u);
+      EXPECT_EQ(ping_data.size(), 2u);
 
-      EXPECT_EQ(events()[0].FindInt("eventtype"), 14);
-      EXPECT_EQ(events()[0].FindInt("eventresult"), 0);
-      EXPECT_EQ(events()[0].FindInt("errorcode"), 200);
-      EXPECT_EQ(events()[0].FindInt("extracode1"), -2147012894);
+      auto download_ping = ping_data[0];
+      EXPECT_EQ(download_ping.event_type, 14);
+      EXPECT_EQ(download_ping.event_result, 0);
+      EXPECT_EQ(download_ping.id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_EQ(download_ping.previous_version, base::Version("0.9"));
+      EXPECT_EQ(download_ping.next_version, base::Version("1.0"));
+      EXPECT_EQ(download_ping.error_category, ErrorCategory::kNone);
+      EXPECT_EQ(download_ping.error_code, 200);
+      EXPECT_EQ(download_ping.extra_code1, -2147012894);
 
-      EXPECT_EQ(events()[1].FindInt("eventtype"), 3);
-      EXPECT_EQ(events()[1].FindInt("eventresult"), 0);
-      EXPECT_EQ(events()[1].FindInt("errorcat"), 1);
-      EXPECT_EQ(events()[1].FindInt("errorcode"), 200);
-      EXPECT_EQ(events()[1].FindInt("extracode1"), -2147012894);
+      auto update_ping = ping_data[1];
+      EXPECT_EQ(update_ping.event_type, 3);
+      EXPECT_EQ(update_ping.event_result, 0);
+      EXPECT_EQ(update_ping.id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_EQ(update_ping.previous_version, base::Version("0.9"));
+      EXPECT_EQ(update_ping.next_version, base::Version("1.0"));
+      EXPECT_EQ(update_ping.error_category, ErrorCategory::kDownload);
+      EXPECT_EQ(update_ping.error_code, 200);
+      EXPECT_EQ(update_ping.extra_code1, -2147012894);
     }
   };
 
@@ -4905,19 +4172,17 @@ TEST_F(UpdateClientTest, OneCrxUpdateDownloadTimeout) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kDownloading;
@@ -4927,13 +4192,12 @@ TEST_F(UpdateClientTest, OneCrxUpdateDownloadTimeout) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
                 })))
-        .Times(1)
-        .WillOnce(Invoke([](const CrxUpdateItem& item) {
+        .WillOnce([](const CrxUpdateItem& item) {
           EXPECT_EQ(ComponentState::kUpdateError, item.state);
           EXPECT_EQ(1, static_cast<int>(item.error_category));
           EXPECT_EQ(200, item.error_code);
           EXPECT_EQ(-2147012894, item.extra_code1);
-        }));
+        });
   }
 
   std::vector<CrxUpdateItem> items;
@@ -4942,7 +4206,6 @@ TEST_F(UpdateClientTest, OneCrxUpdateDownloadTimeout) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf"};
   update_client->Update(
       ids, base::BindOnce(&DataCallbackMock::Callback),
@@ -4952,17 +4215,15 @@ TEST_F(UpdateClientTest, OneCrxUpdateDownloadTimeout) {
 
   EXPECT_EQ(5u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
   EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
   EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[4].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
 }
 
 // Tests the scenario where the update check fails.
@@ -4975,7 +4236,7 @@ TEST_F(UpdateClientTest, OneCrxUpdateCheckFails) {
             void(const std::vector<std::optional<CrxComponent>>&)> callback) {
       CrxComponent crx;
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -5032,25 +4293,23 @@ TEST_F(UpdateClientTest, OneCrxUpdateCheckFails) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
                 })))
-        .Times(1)
-        .WillOnce(Invoke([](const CrxUpdateItem& item) {
+        .WillOnce([](const CrxUpdateItem& item) {
           EXPECT_EQ(ComponentState::kUpdateError, item.state);
           EXPECT_EQ(5, static_cast<int>(item.error_category));
           EXPECT_EQ(-1, item.error_code);
           EXPECT_EQ(0, item.extra_code1);
-        }));
+        });
   }
 
   std::vector<CrxUpdateItem> items;
@@ -5059,7 +4318,6 @@ TEST_F(UpdateClientTest, OneCrxUpdateCheckFails) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf"};
   update_client->Update(
       ids, base::BindOnce(&DataCallbackMock::Callback),
@@ -5069,11 +4327,9 @@ TEST_F(UpdateClientTest, OneCrxUpdateCheckFails) {
 
   EXPECT_EQ(2u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
 }
 
 // Tests the scenario where the server responds with different values for
@@ -5090,7 +4346,7 @@ TEST_F(UpdateClientTest, OneCrxErrorUnknownApp) {
         CrxComponent crx;
         crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
         crx.name = "test_jebg";
-        crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+        crx.pk_hash = base::ToVector(jebg_hash);
         crx.version = base::Version("0.9");
         crx.installer = base::MakeRefCounted<TestInstaller>();
         crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -5100,7 +4356,7 @@ TEST_F(UpdateClientTest, OneCrxErrorUnknownApp) {
         CrxComponent crx;
         crx.app_id = "abagagagagagagagagagagagagagagag";
         crx.name = "test_abag";
-        crx.pk_hash.assign(std::begin(abag_hash), std::end(abag_hash));
+        crx.pk_hash = base::ToVector(abag_hash);
         crx.version = base::Version("0.1");
         crx.installer = base::MakeRefCounted<TestInstaller>();
         crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -5110,7 +4366,7 @@ TEST_F(UpdateClientTest, OneCrxErrorUnknownApp) {
         CrxComponent crx;
         crx.app_id = "ihfokbkgjpifnbbojhneepfflplebdkc";
         crx.name = "test_ihfo";
-        crx.pk_hash.assign(std::begin(ihfo_hash), std::end(ihfo_hash));
+        crx.pk_hash = base::ToVector(ihfo_hash);
         crx.version = base::Version("0.2");
         crx.installer = base::MakeRefCounted<TestInstaller>();
         crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -5120,7 +4376,7 @@ TEST_F(UpdateClientTest, OneCrxErrorUnknownApp) {
         CrxComponent crx;
         crx.app_id = "gjpmebpgbhcamgdgjcmnjfhggjpgcimm";
         crx.name = "test_gjpm";
-        crx.pk_hash.assign(std::begin(gjpm_hash), std::end(gjpm_hash));
+        crx.pk_hash = base::ToVector(gjpm_hash);
         crx.version = base::Version("0.3");
         crx.installer = base::MakeRefCounted<TestInstaller>();
         crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -5141,20 +4397,30 @@ TEST_F(UpdateClientTest, OneCrxErrorUnknownApp) {
       EXPECT_FALSE(context->session_id.empty());
       EXPECT_EQ(4u, context->components_to_check_for_updates.size());
 
-      const std::string update_response =
-          ")]}'"
-          R"({"response": {)"
-          R"( "protocol": "3.1",)"
-          R"( "app": [)"
-          R"({"appid": "jebgalgnebhfojomionfpkfelancnnkf",)"
-          R"( "status": "error-unknownApplication"},)"
-          R"({"appid": "abagagagagagagagagagagagagagagag",)"
-          R"( "status": "restricted"},)"
-          R"({"appid": "ihfokbkgjpifnbbojhneepfflplebdkc",)"
-          R"( "status": "error-invalidAppId"},)"
-          R"({"appid": "gjpmebpgbhcamgdgjcmnjfhggjpgcimm",)"
-          R"( "status": "error-foobarApp"})"
-          R"(]}})";
+      const std::string update_response = R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "jebgalgnebhfojomionfpkfelancnnkf",
+        "status": "error-unknownApplication"
+      },
+      {
+        "appid": "abagagagagagagagagagagagagagagag",
+        "status": "restricted"
+      },
+      {
+        "appid": "ihfokbkgjpifnbbojhneepfflplebdkc",
+        "status": "error-invalidAppId"
+      },
+      {
+        "appid": "gjpmebpgbhcamgdgjcmnjfhggjpgcimm",
+        "status": "error-foobarApp"
+      }
+    ]
+  }
+})";
 
       const auto parser = ProtocolHandlerFactoryJSON().CreateParser();
       EXPECT_TRUE(parser->Parse(update_response));
@@ -5195,94 +4461,82 @@ TEST_F(UpdateClientTest, OneCrxErrorUnknownApp) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
                 })))
-        .Times(1)
-        .WillOnce(Invoke([](const CrxUpdateItem& item) {
+        .WillOnce([](const CrxUpdateItem& item) {
           EXPECT_EQ(ComponentState::kUpdateError, item.state);
           EXPECT_EQ(5, static_cast<int>(item.error_category));
           EXPECT_EQ(-10006, item.error_code);  // UNKNOWN_APPPLICATION.
           EXPECT_EQ(0, item.extra_code1);
-        }));
+        });
   }
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "abagagagagagagagagagagagagagagag" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "abagagagagagagagagagagagagagagag" &&
                          item.state == ComponentState::kUpdateError;
                 })))
-        .Times(1)
-        .WillOnce(Invoke([](const CrxUpdateItem& item) {
+        .WillOnce([](const CrxUpdateItem& item) {
           EXPECT_EQ(ComponentState::kUpdateError, item.state);
           EXPECT_EQ(5, static_cast<int>(item.error_category));
           EXPECT_EQ(-10007, item.error_code);  // RESTRICTED_APPLICATION.
           EXPECT_EQ(0, item.extra_code1);
-        }));
+        });
   }
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "ihfokbkgjpifnbbojhneepfflplebdkc" &&
                          item.state == ComponentState::kUpdateError;
                 })))
-        .Times(1)
-        .WillOnce(Invoke([](const CrxUpdateItem& item) {
+        .WillOnce([](const CrxUpdateItem& item) {
           EXPECT_EQ(ComponentState::kUpdateError, item.state);
           EXPECT_EQ(5, static_cast<int>(item.error_category));
           EXPECT_EQ(-10008, item.error_code);  // INVALID_APPID.
           EXPECT_EQ(0, item.extra_code1);
-        }));
+        });
   }
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "gjpmebpgbhcamgdgjcmnjfhggjpgcimm" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "gjpmebpgbhcamgdgjcmnjfhggjpgcimm" &&
                          item.state == ComponentState::kUpdateError;
                 })))
-        .Times(1)
-        .WillOnce(Invoke([](const CrxUpdateItem& item) {
+        .WillOnce([](const CrxUpdateItem& item) {
           EXPECT_EQ(ComponentState::kUpdateError, item.state);
           EXPECT_EQ(5, static_cast<int>(item.error_category));
-          EXPECT_EQ(-10004, item.error_code);  // UPDATE_RESPONSE_NOT_FOUND.
+          EXPECT_EQ(-10016, item.error_code);  // UNKNOWN_ERROR.
           EXPECT_EQ(0, item.extra_code1);
-        }));
+        });
   }
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {
       "jebgalgnebhfojomionfpkfelancnnkf", "abagagagagagagagagagagagagagagag",
       "ihfokbkgjpifnbbojhneepfflplebdkc", "gjpmebpgbhcamgdgjcmnjfhggjpgcimm"};
   update_client->Update(ids, base::BindOnce(&DataCallbackMock::Callback), {},
                         true, ExpectErrorThenQuit(runloop_, Error::NONE));
-
   runloop_.Run();
-
-  update_client->RemoveObserver(&observer);
 }
 
 // Tests that a run action in invoked in the CRX install scenario.
@@ -5295,57 +4549,60 @@ TEST_F(UpdateClientTest, ActionRun_Install) {
         scoped_refptr<UpdateContext> context,
         const base::flat_map<std::string, std::string>& additional_attributes,
         UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='gjpmebpgbhcamgdgjcmnjfhggjpgcimm'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='runaction_test_win.crx3'
-                         hash_sha256='89290a0d2ff21ca5b45e109c6cc859ab5fe294e19c102d54acd321429c372cea'
-                         fp='somefingerprint'/>
-              </packages>
-            </manifest>
-            <actions>"
-             <action run='ChromeRecovery.crx3'/>"
-            </actions>"
-          </updatecheck>
-        </app>
-      </response>
-      */
+      context->get_available_space = base::BindRepeating(
+          [](const base::FilePath&) -> int64_t { return 200000; });
+      base::expected<ProtocolParser::Results, std::string> results =
+          ProtocolParserJSON::ParseJSON(R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "gjpmebpgbhcamgdgjcmnjfhggjpgcimm",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "operations": [
+                {
+                  "type": "download",
+                  "urls": [
+                    {
+                      "url": "http://localhost/download/runaction_test_win.crx3"
+                    }
+                  ],
+                  "out": {
+                    "sha256": "89290a0d2ff21ca5b45e109c6cc859ab5fe294e19c102d54acd321429c372cea"
+                  },
+                  "size": 48141
+                },
+                {
+                  "type": "crx3",
+                  "in": {
+                    "sha256": "89290a0d2ff21ca5b45e109c6cc859ab5fe294e19c102d54acd321429c372cea"
+                  }
+                },
+                {
+                  "type": "run",
+                  "path": "ChromeRecovery.crx3"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})");
+      EXPECT_TRUE(results.has_value()) << results.error();
       EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(1u, context->components_to_check_for_updates.size());
-
-      const std::string id = "gjpmebpgbhcamgdgjcmnjfhggjpgcimm";
-      EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-      EXPECT_EQ(1u, context->components.count(id));
-
-      ProtocolParser::Result::Manifest::Package package;
-      package.name = "runaction_test_win.crx3";
-      package.hash_sha256 =
-          "89290a0d2ff21ca5b45e109c6cc859ab5fe294e19c102d54acd321429c372cea";
-      package.fingerprint = "somefingerprint";
-
-      ProtocolParser::Result result;
-      result.extension_id = id;
-      result.status = "ok";
-      result.crx_urls.emplace_back("http://localhost/download/");
-      result.manifest.version = "1.0";
-      result.manifest.packages.push_back(package);
-      result.action_run = "ChromeRecovery.crx3";
-
-      ProtocolParser::Results results;
-      results.list.push_back(result);
-
+      EXPECT_EQ(context->components_to_check_for_updates.size(), 1u);
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
+          FROM_HERE,
+          base::BindOnce(std::move(update_check_callback), results.value(),
+                         ErrorCategory::kNone, 0, 0));
     }
   };
   MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
@@ -5361,12 +4618,12 @@ TEST_F(UpdateClientTest, ActionRun_Install) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/runaction_test_win.crx3") {
+      if (url.GetPath() == "/download/runaction_test_win.crx3") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1843;
-        download_metrics.total_bytes = 1843;
+        download_metrics.downloaded_bytes = 48141;
+        download_metrics.total_bytes = 48141;
         download_metrics.download_time_ms = 1000;
 
         EXPECT_TRUE(
@@ -5393,40 +4650,47 @@ TEST_F(UpdateClientTest, ActionRun_Install) {
 
    protected:
     ~MockPingManager() override {
-      EXPECT_EQ(3u, events().size());
+      EXPECT_EQ(4u, events().size());
 
       /*
-      "<event eventtype="14" eventresult="1" downloader="unknown" "
-      "url="http://localhost/download/runaction_test_win.crx3"
-      "downloaded=1843 "
-      "total=1843 download_time_ms="1000" previousversion="0.0" "
-      "nextversion="1.0"/>"
+      "<event eventtype="14" eventresult="1" downloader="unknown"
+      url="http://localhost/download/runaction_test_win.crx3"
+      downloaded=48141 total=48141 download_time_ms="1000"
+      previousversion="0.0" nextversion="1.0"/>
       */
-      const base::Value::Dict& event0 = events()[0];
+      const base::DictValue& event0 = events()[0];
       EXPECT_EQ(14, event0.FindInt("eventtype"));
       EXPECT_EQ(1, event0.FindInt("eventresult"));
       EXPECT_EQ("unknown", CHECK_DEREF(event0.FindString("downloader")));
       EXPECT_EQ("http://localhost/download/runaction_test_win.crx3",
                 CHECK_DEREF(event0.FindString("url")));
-      EXPECT_EQ(1843, event0.FindDouble("downloaded"));
-      EXPECT_EQ(1843, event0.FindDouble("total"));
+      EXPECT_EQ(48141, event0.FindDouble("downloaded"));
+      EXPECT_EQ(48141, event0.FindDouble("total"));
       EXPECT_EQ(1000, event0.FindDouble("download_time_ms"));
       EXPECT_EQ("0.0", CHECK_DEREF(event0.FindString("previousversion")));
       EXPECT_EQ("1.0", CHECK_DEREF(event0.FindString("nextversion")));
 
-      // "<event eventtype="42" eventresult="1" errorcode="1877345072"/>"
-      const base::Value::Dict& event1 = events()[1];
-      EXPECT_EQ(42, event1.FindInt("eventtype"));
+      // <event eventtype="63" eventresult="1" previousversion="0.0"
+      // nextversion="1.0"/>
+      const base::DictValue& event1 = events()[1];
+      EXPECT_EQ(63, event1.FindInt("eventtype"));
       EXPECT_EQ(1, event1.FindInt("eventresult"));
-      EXPECT_EQ(1877345072, event1.FindInt("errorcode"));
+      EXPECT_EQ("0.0", CHECK_DEREF(event1.FindString("previousversion")));
+      EXPECT_EQ("1.0", CHECK_DEREF(event1.FindString("nextversion")));
 
-      // "<event eventtype=\"2\" eventresult=\"1\" previousversion=\"0.0\" "
-      // "nextversion=\"1.0\"/>",
-      const base::Value::Dict& event2 = events()[2];
-      EXPECT_EQ(2, event2.FindInt("eventtype"));
-      EXPECT_EQ(1, event1.FindInt("eventresult"));
-      EXPECT_EQ("0.0", CHECK_DEREF(event0.FindString("previousversion")));
-      EXPECT_EQ("1.0", CHECK_DEREF(event0.FindString("nextversion")));
+      // <event eventtype="42" eventresult="1" errorcode="1877345072"/>
+      const base::DictValue& event2 = events()[2];
+      EXPECT_EQ(42, event2.FindInt("eventtype"));
+      EXPECT_EQ(1, event2.FindInt("eventresult"));
+      EXPECT_EQ(1877345072, event2.FindInt("errorcode"));
+
+      // <event eventtype="2" eventresult="1" previousversion="0.0"
+      // nextversion="1.0"/>
+      const base::DictValue& event3 = events()[3];
+      EXPECT_EQ(2, event3.FindInt("eventtype"));
+      EXPECT_EQ(1, event3.FindInt("eventresult"));
+      EXPECT_EQ("0.0", CHECK_DEREF(event3.FindString("previousversion")));
+      EXPECT_EQ("1.0", CHECK_DEREF(event3.FindString("nextversion")));
     }
   };
 
@@ -5448,7 +4712,7 @@ TEST_F(UpdateClientTest, ActionRun_Install) {
                              const std::string& session_id,
                              ActionHandler::Callback callback) {
                   EXPECT_EQ("ChromeRecovery.crx3",
-                            action.BaseName().MaybeAsASCII());
+                            action.BaseName().AsUTF8Unsafe());
                   EXPECT_TRUE(!session_id.empty());
                   std::move(callback).Run(true, 1877345072, 0);
                 });
@@ -5456,7 +4720,7 @@ TEST_F(UpdateClientTest, ActionRun_Install) {
             CrxComponent crx;
             crx.app_id = "gjpmebpgbhcamgdgjcmnjfhggjpgcimm";
             crx.name = "test_gjpm";
-            crx.pk_hash.assign(std::begin(gjpm_hash), std::end(gjpm_hash));
+            crx.pk_hash = base::ToVector(gjpm_hash);
             crx.version = base::Version("0.0");
             crx.installer = base::MakeRefCounted<VersionedTestInstaller>();
             crx.action_handler = action_handler;
@@ -5470,48 +4734,9 @@ TEST_F(UpdateClientTest, ActionRun_Install) {
 // Tests that a run action is invoked in an update scenario when there was
 // no update.
 TEST_F(UpdateClientTest, ActionRun_NoUpdate) {
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='gjpmebpgbhcamgdgjcmnjfhggjpgcimm'>
-          <updatecheck status='noupdate'>
-            <actions>"
-             <action run=ChromeRecovery.crx3'/>"
-            </actions>"
-          </updatecheck>
-        </app>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(1u, context->components_to_check_for_updates.size());
-      const std::string id = "gjpmebpgbhcamgdgjcmnjfhggjpgcimm";
-      EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-      EXPECT_EQ(1u, context->components.count(id));
-
-      ProtocolParser::Result result;
-      result.extension_id = id;
-      result.status = "noupdate";
-      result.action_run = "ChromeRecovery.crx3";
-
-      ProtocolParser::Results results;
-      results.list.push_back(result);
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsActionRunNoUpdate>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -5533,17 +4758,19 @@ TEST_F(UpdateClientTest, ActionRun_NoUpdate) {
 
    protected:
     ~MockPingManager() override {
-      EXPECT_EQ(2u, events().size());
+      auto ping_data = MockPingManagerImpl::ping_data();
+      EXPECT_EQ(ping_data.size(), 2u);
 
       // "<event eventtype="42" eventresult="1" errorcode="1877345072"/>"
-      const base::Value::Dict& event = events()[0];
-      EXPECT_EQ(42, event.FindInt("eventtype"));
-      EXPECT_EQ(1, event.FindInt("eventresult"));
-      EXPECT_EQ(1877345072, event.FindInt("errorcode"));
+      auto download = ping_data[0];
+      EXPECT_EQ(download.event_type, protocol_request::kEventAction);
+      EXPECT_EQ(download.event_result, protocol_request::kEventResultSuccess);
+      EXPECT_EQ(download.error_code, 1877345072);
 
       // "<event eventtype="3" eventresult="1"/>"
-      EXPECT_EQ(3, events()[1].FindInt("eventtype"));
-      EXPECT_EQ(1, events()[1].FindInt("eventresult"));
+      auto install = ping_data[1];
+      EXPECT_EQ(install.event_type, protocol_request::kEventUpdate);
+      EXPECT_EQ(install.event_result, protocol_request::kEventResultSuccess);
     }
   };
 
@@ -5555,6 +4782,7 @@ TEST_F(UpdateClientTest, ActionRun_NoUpdate) {
     base::OnceClosure quit_closure = runloop.QuitClosure();
 
     Unpacker::Unpack(
+        "gjpmebpgbhcamgdgjcmnjfhggjpgcimm", "UpdateClientTest",
         std::vector<uint8_t>(std::begin(gjpm_hash), std::end(gjpm_hash)),
         GetTestFilePath("runaction_test_win.crx3"),
         base::MakeRefCounted<UnzipChromiumFactory>(
@@ -5576,8 +4804,8 @@ TEST_F(UpdateClientTest, ActionRun_NoUpdate) {
 
   EXPECT_FALSE(unpack_path.empty());
   EXPECT_TRUE(base::DirectoryExists(unpack_path));
-  std::optional<int64_t> file_size =
-      base::GetFileSize(unpack_path.AppendASCII("ChromeRecovery.crx3"));
+  std::optional<int64_t> file_size = base::GetFileSize(
+      unpack_path.Append(FILE_PATH_LITERAL("ChromeRecovery.crx3")));
   EXPECT_TRUE(file_size.has_value());
   EXPECT_EQ(44582, file_size.value());
 
@@ -5604,7 +4832,7 @@ TEST_F(UpdateClientTest, ActionRun_NoUpdate) {
                              const std::string& session_id,
                              ActionHandler::Callback callback) {
                   EXPECT_EQ("ChromeRecovery.crx3",
-                            action.BaseName().MaybeAsASCII());
+                            action.BaseName().AsUTF8Unsafe());
                   EXPECT_TRUE(!session_id.empty());
                   std::move(callback).Run(true, 1877345072, 0);
                 });
@@ -5612,7 +4840,7 @@ TEST_F(UpdateClientTest, ActionRun_NoUpdate) {
             CrxComponent crx;
             crx.app_id = "gjpmebpgbhcamgdgjcmnjfhggjpgcimm";
             crx.name = "test_gjpm";
-            crx.pk_hash.assign(std::begin(gjpm_hash), std::end(gjpm_hash));
+            crx.pk_hash = base::ToVector(gjpm_hash);
             crx.version = base::Version("1.0");
             crx.installer =
                 base::MakeRefCounted<ReadOnlyTestInstaller>(unpack_path);
@@ -5637,7 +4865,7 @@ TEST_F(UpdateClientTest, CustomAttributeNoUpdate) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -5664,13 +4892,13 @@ TEST_F(UpdateClientTest, CustomAttributeNoUpdate) {
 
       EXPECT_TRUE(component->is_foreground());
 
-      ProtocolParser::Result result;
-      result.extension_id = id;
+      ProtocolParser::App result;
+      result.app_id = id;
       result.status = "noupdate";
       result.custom_attributes["_example"] = "example_value";
 
       ProtocolParser::Results results;
-      results.list.push_back(result);
+      results.apps.push_back(result);
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
@@ -5707,35 +4935,20 @@ TEST_F(UpdateClientTest, CustomAttributeNoUpdate) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  class Observer : public UpdateClient::Observer {
-   public:
-    explicit Observer(scoped_refptr<UpdateClient> update_client)
-        : update_client_(update_client) {}
+  MockObserver observer(update_client);
+  EXPECT_CALL(observer, OnEvent(_))
+      .WillRepeatedly([](const CrxUpdateItem& item) {
+        if (item.state == ComponentState::kUpToDate) {
+          ASSERT_TRUE(item.custom_updatecheck_data.contains("_example"));
+          EXPECT_EQ("example_value",
+                    item.custom_updatecheck_data.at("_example"));
+        }
+      });
 
-    void OnEvent(const CrxUpdateItem& item) override {
-      if (item.state != ComponentState::kUpToDate) {
-        return;
-      }
-      ++calls;
-      ASSERT_TRUE(item.custom_updatecheck_data.count("_example"));
-      EXPECT_EQ("example_value", item.custom_updatecheck_data.at("_example"));
-    }
-
-    int calls = 0;
-
-   private:
-    scoped_refptr<UpdateClient> update_client_;
-  };
-
-  Observer observer(update_client);
-  update_client->AddObserver(&observer);
-  const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf"};
-  update_client->Update(ids, base::BindOnce(&DataCallbackMock::Callback), {},
-                        true, ExpectErrorThenQuit(runloop_, Error::NONE));
+  update_client->Update({"jebgalgnebhfojomionfpkfelancnnkf"},
+                        base::BindOnce(&DataCallbackMock::Callback), {}, true,
+                        ExpectErrorThenQuit(runloop_, Error::NONE));
   runloop_.Run();
-  update_client->RemoveObserver(&observer);
-
-  EXPECT_EQ(1, observer.calls);
 }
 
 // Tests the scenario where `CrxDataCallback` returns a vector whose elements
@@ -5758,7 +4971,7 @@ TEST_F(UpdateClientTest, BadCrxDataCallback) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           UpdateChecker::Factory{});
 
-  MockObserver observer;
+  MockObserver observer(update_client);
 
   std::vector<CrxUpdateItem> items;
   auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
@@ -5766,7 +4979,6 @@ TEST_F(UpdateClientTest, BadCrxDataCallback) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf",
                                         "gjpmebpgbhcamgdgjcmnjfhggjpgcimm"};
   // The `CrxDataCallback` argument only returns a value for the first
@@ -5786,7 +4998,6 @@ TEST_F(UpdateClientTest, BadCrxDataCallback) {
   runloop_.Run();
 
   EXPECT_TRUE(items.empty());
-  update_client->RemoveObserver(&observer);
 }
 
 // Tests cancellation of an install before the task is run.
@@ -5800,7 +5011,7 @@ TEST_F(UpdateClientTest, CancelInstallBeforeTaskStart) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.0");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -5808,44 +5019,9 @@ TEST_F(UpdateClientTest, CancelInstallBeforeTaskStart) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      EXPECT_EQ(1u, context->components_to_check_for_updates.size());
-
-      const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-      EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-      EXPECT_EQ(1u, context->components.count(id));
-
-      ProtocolParser::Result::Manifest::Package package;
-      package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-      package.hash_sha256 =
-          "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-      package.fingerprint = "some-fingerprint";
-
-      ProtocolParser::Result result;
-      result.extension_id = id;
-      result.status = "ok";
-      result.crx_urls.emplace_back("http://localhost/download/");
-      result.manifest.version = "1.0";
-      result.manifest.run = "UpdaterSetup.exe";
-      result.manifest.arguments = "--arg1 --arg2";
-      result.manifest.packages.push_back(package);
-
-      ProtocolParser::Results results;
-      results.list.push_back(result);
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxInstall>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -5858,12 +5034,12 @@ TEST_F(UpdateClientTest, CancelInstallBeforeTaskStart) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
+      if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1843;
-        download_metrics.total_bytes = 1843;
+        download_metrics.downloaded_bytes = 1015;
+        download_metrics.total_bytes = 1015;
         download_metrics.download_time_ms = 1000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -5935,7 +5111,7 @@ TEST_F(UpdateClientTest, CancelInstallBeforeInstall) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.0");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -5943,44 +5119,9 @@ TEST_F(UpdateClientTest, CancelInstallBeforeInstall) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      EXPECT_EQ(1u, context->components_to_check_for_updates.size());
-
-      const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-      EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-      EXPECT_EQ(1u, context->components.count(id));
-
-      ProtocolParser::Result::Manifest::Package package;
-      package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-      package.hash_sha256 =
-          "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-      package.fingerprint = "some-fingerprint";
-
-      ProtocolParser::Result result;
-      result.extension_id = id;
-      result.status = "ok";
-      result.crx_urls.emplace_back("http://localhost/download/");
-      result.manifest.version = "1.0";
-      result.manifest.run = "UpdaterSetup.exe";
-      result.manifest.arguments = "--arg1 --arg2";
-      result.manifest.packages.push_back(package);
-
-      ProtocolParser::Results results;
-      results.list.push_back(result);
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxInstall>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -5993,12 +5134,12 @@ TEST_F(UpdateClientTest, CancelInstallBeforeInstall) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
+      if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1843;
-        download_metrics.total_bytes = 1843;
+        download_metrics.downloaded_bytes = 1015;
+        download_metrics.total_bytes = 1015;
         download_metrics.download_time_ms = 1000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -6031,7 +5172,7 @@ TEST_F(UpdateClientTest, CancelInstallBeforeInstall) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(1u, ping_data.size());
       EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
       EXPECT_EQ(base::Version("0.0"), ping_data[0].previous_version);
@@ -6050,30 +5191,27 @@ TEST_F(UpdateClientTest, CancelInstallBeforeInstall) {
 
   base::RepeatingClosure cancel;
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kDownloading;
                 })))
         .Times(AtLeast(1))
-        .WillRepeatedly(Invoke([&cancel] { cancel.Run(); }));
+        .WillRepeatedly([&cancel] { cancel.Run(); });
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items;
@@ -6082,7 +5220,6 @@ TEST_F(UpdateClientTest, CancelInstallBeforeInstall) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   cancel = update_client->Install(
       std::string("jebgalgnebhfojomionfpkfelancnnkf"),
       base::BindOnce(&DataCallbackMock::Callback),
@@ -6092,17 +5229,15 @@ TEST_F(UpdateClientTest, CancelInstallBeforeInstall) {
 
   EXPECT_EQ(5u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
   EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
   EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[4].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
 }
 
 // Tests cancellation of an install before the download.
@@ -6115,7 +5250,7 @@ TEST_F(UpdateClientTest, CancelInstallBeforeDownload) {
             void(const std::vector<std::optional<CrxComponent>>&)> callback) {
       CrxComponent crx;
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.version = base::Version("0.0");
       crx.installer = base::MakeRefCounted<TestInstaller>();
@@ -6124,44 +5259,9 @@ TEST_F(UpdateClientTest, CancelInstallBeforeDownload) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      EXPECT_EQ(1u, context->components_to_check_for_updates.size());
-
-      const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-      EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-      EXPECT_EQ(1u, context->components.count(id));
-
-      ProtocolParser::Result::Manifest::Package package;
-      package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-      package.hash_sha256 =
-          "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-      package.fingerprint = "some-fingerprint";
-
-      ProtocolParser::Result result;
-      result.extension_id = id;
-      result.status = "ok";
-      result.crx_urls.emplace_back("http://localhost/download/");
-      result.manifest.version = "1.0";
-      result.manifest.run = "UpdaterSetup.exe";
-      result.manifest.arguments = "--arg1 --arg2";
-      result.manifest.packages.push_back(package);
-
-      ProtocolParser::Results results;
-      results.list.push_back(result);
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxInstall>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -6174,12 +5274,12 @@ TEST_F(UpdateClientTest, CancelInstallBeforeDownload) {
       DownloadMetrics download_metrics;
       base::FilePath path;
       Result result;
-      if (url.path() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
+      if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
         download_metrics.url = url;
         download_metrics.downloader = DownloadMetrics::kNone;
         download_metrics.error = 0;
-        download_metrics.downloaded_bytes = 1843;
-        download_metrics.total_bytes = 1843;
+        download_metrics.downloaded_bytes = 1015;
+        download_metrics.total_bytes = 1015;
         download_metrics.download_time_ms = 1000;
 
         EXPECT_TRUE(MakeTestFile(
@@ -6212,7 +5312,7 @@ TEST_F(UpdateClientTest, CancelInstallBeforeDownload) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(1u, ping_data.size());
       EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
       EXPECT_EQ(base::Version("0.0"), ping_data[0].previous_version);
@@ -6231,25 +5331,22 @@ TEST_F(UpdateClientTest, CancelInstallBeforeDownload) {
 
   base::RepeatingClosure cancel;
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
                 })))
-        .Times(1)
-        .WillOnce(Invoke([&cancel] { cancel.Run(); }));
+        .WillOnce([&cancel] { cancel.Run(); });
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
   }
 
   std::vector<CrxUpdateItem> items;
@@ -6258,7 +5355,6 @@ TEST_F(UpdateClientTest, CancelInstallBeforeDownload) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   cancel = update_client->Install(
       std::string("jebgalgnebhfojomionfpkfelancnnkf"),
       base::BindOnce(&DataCallbackMock::Callback),
@@ -6268,13 +5364,11 @@ TEST_F(UpdateClientTest, CancelInstallBeforeDownload) {
 
   EXPECT_EQ(3u, items.size());
   EXPECT_EQ(ComponentState::kChecking, items[0].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
   EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id.c_str());
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
   EXPECT_EQ(ComponentState::kUpdateError, items[2].state);
-  EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
-
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
 }
 
 TEST_F(UpdateClientTest, CheckForUpdate_NoUpdate) {
@@ -6287,7 +5381,7 @@ TEST_F(UpdateClientTest, CheckForUpdate_NoUpdate) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -6313,12 +5407,12 @@ TEST_F(UpdateClientTest, CheckForUpdate_NoUpdate) {
 
       EXPECT_TRUE(component->is_foreground());
 
-      ProtocolParser::Result result;
-      result.extension_id = id;
+      ProtocolParser::App result;
+      result.app_id = id;
       result.status = "noupdate";
 
       ProtocolParser::Results results;
-      results.list.push_back(result);
+      results.apps.push_back(result);
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
@@ -6355,19 +5449,17 @@ TEST_F(UpdateClientTest, CheckForUpdate_NoUpdate) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpToDate;
-                })))
-        .Times(1);
+                })));
   }
   std::vector<CrxUpdateItem> items;
   auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
@@ -6375,7 +5467,6 @@ TEST_F(UpdateClientTest, CheckForUpdate_NoUpdate) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
   update_client->CheckForUpdate(
       id, base::BindOnce(&DataCallbackMock::Callback),
@@ -6384,10 +5475,9 @@ TEST_F(UpdateClientTest, CheckForUpdate_NoUpdate) {
   runloop_.Run();
   EXPECT_EQ(items.size(), 2u);
   EXPECT_EQ(items[0].state, ComponentState::kChecking);
-  EXPECT_STREQ(items[0].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
+  EXPECT_EQ(items[0].id, "jebgalgnebhfojomionfpkfelancnnkf");
   EXPECT_EQ(items[1].state, ComponentState::kUpToDate);
-  EXPECT_STREQ(items[1].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ(items[1].id, "jebgalgnebhfojomionfpkfelancnnkf");
 }
 
 TEST_F(UpdateClientTest, CheckForUpdate_UpdateAvailable) {
@@ -6400,7 +5490,7 @@ TEST_F(UpdateClientTest, CheckForUpdate_UpdateAvailable) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -6408,65 +5498,9 @@ TEST_F(UpdateClientTest, CheckForUpdate_UpdateAvailable) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'
-                         fp='somefingerprint'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(context->components_to_check_for_updates.size(), 1u);
-
-      ProtocolParser::Results results;
-
-      const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-      EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-      EXPECT_EQ(1u, context->components.count(id));
-
-      ProtocolParser::Result::Manifest::Package package;
-      package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-      package.fingerprint = "somefingerprint";
-      package.hash_sha256 =
-          "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-
-      ProtocolParser::Result result;
-      result.extension_id = "jebgalgnebhfojomionfpkfelancnnkf";
-      result.status = "ok";
-      result.crx_urls.emplace_back("http://localhost/download/");
-      result.manifest.version = "1.0";
-      result.manifest.packages.push_back(package);
-      results.list.push_back(result);
-
-      EXPECT_FALSE(context->components.at(id)->is_foreground());
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxUpdate>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -6488,7 +5522,8 @@ TEST_F(UpdateClientTest, CheckForUpdate_UpdateAvailable) {
 
    protected:
     ~MockPingManager() override {
-      const std::vector<PingData> ping_data = MockPingManagerImpl::ping_data();
+      const std::vector<PingData> ping_data =
+          MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(ping_data.size(), 1u);
       EXPECT_EQ(ping_data[0].id, "jebgalgnebhfojomionfpkfelancnnkf");
       EXPECT_EQ(ping_data[0].previous_version, base::Version("0.9"));
@@ -6506,19 +5541,17 @@ TEST_F(UpdateClientTest, CheckForUpdate_UpdateAvailable) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
   }
   std::vector<CrxUpdateItem> items;
   auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
@@ -6526,7 +5559,6 @@ TEST_F(UpdateClientTest, CheckForUpdate_UpdateAvailable) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
   update_client->CheckForUpdate(
       id, base::BindOnce(&DataCallbackMock::Callback),
@@ -6535,10 +5567,9 @@ TEST_F(UpdateClientTest, CheckForUpdate_UpdateAvailable) {
   runloop_.Run();
   EXPECT_EQ(items.size(), 2u);
   EXPECT_EQ(items[0].state, ComponentState::kChecking);
-  EXPECT_STREQ(items[0].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
+  EXPECT_EQ(items[0].id, "jebgalgnebhfojomionfpkfelancnnkf");
   EXPECT_EQ(items[1].state, ComponentState::kCanUpdate);
-  EXPECT_STREQ(items[1].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ(items[1].id, "jebgalgnebhfojomionfpkfelancnnkf");
 }
 
 TEST_F(UpdateClientTest, CheckForUpdate_QueueChecks) {
@@ -6551,7 +5582,7 @@ TEST_F(UpdateClientTest, CheckForUpdate_QueueChecks) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -6577,12 +5608,12 @@ TEST_F(UpdateClientTest, CheckForUpdate_QueueChecks) {
 
       EXPECT_TRUE(component->is_foreground());
 
-      ProtocolParser::Result result;
-      result.extension_id = id;
+      ProtocolParser::App result;
+      result.app_id = id;
       result.status = "noupdate";
 
       ProtocolParser::Results results;
-      results.list.push_back(result);
+      results.apps.push_back(result);
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
@@ -6619,29 +5650,25 @@ TEST_F(UpdateClientTest, CheckForUpdate_QueueChecks) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpToDate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpToDate;
-                })))
-        .Times(1);
+                })));
   }
   std::vector<CrxUpdateItem> items;
   auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
@@ -6652,7 +5679,6 @@ TEST_F(UpdateClientTest, CheckForUpdate_QueueChecks) {
   // Do two `CheckForUpdate` calls, expect the calls to be done in sequence.
   base::RepeatingClosure barrier_quit_closure =
       BarrierClosure(2, runloop_.QuitClosure());
-  update_client->AddObserver(&observer);
   const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
   update_client->CheckForUpdate(
       id, base::BindOnce(&DataCallbackMock::Callback),
@@ -6668,14 +5694,13 @@ TEST_F(UpdateClientTest, CheckForUpdate_QueueChecks) {
   runloop_.Run();
   EXPECT_EQ(items.size(), 4u);
   EXPECT_EQ(items[0].state, ComponentState::kChecking);
-  EXPECT_STREQ(items[0].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
+  EXPECT_EQ(items[0].id, "jebgalgnebhfojomionfpkfelancnnkf");
   EXPECT_EQ(items[1].state, ComponentState::kUpToDate);
-  EXPECT_STREQ(items[1].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
+  EXPECT_EQ(items[1].id, "jebgalgnebhfojomionfpkfelancnnkf");
   EXPECT_EQ(items[2].state, ComponentState::kChecking);
-  EXPECT_STREQ(items[2].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
+  EXPECT_EQ(items[2].id, "jebgalgnebhfojomionfpkfelancnnkf");
   EXPECT_EQ(items[3].state, ComponentState::kUpToDate);
-  EXPECT_STREQ(items[3].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ(items[3].id, "jebgalgnebhfojomionfpkfelancnnkf");
 }
 
 TEST_F(UpdateClientTest, CheckForUpdate_Stop) {
@@ -6688,7 +5713,7 @@ TEST_F(UpdateClientTest, CheckForUpdate_Stop) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -6714,12 +5739,12 @@ TEST_F(UpdateClientTest, CheckForUpdate_Stop) {
 
       EXPECT_TRUE(component->is_foreground());
 
-      ProtocolParser::Result result;
-      result.extension_id = id;
+      ProtocolParser::App result;
+      result.app_id = id;
       result.status = "noupdate";
 
       ProtocolParser::Results results;
-      results.list.push_back(result);
+      results.apps.push_back(result);
 
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
@@ -6756,19 +5781,8 @@ TEST_F(UpdateClientTest, CheckForUpdate_Stop) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
-    InSequence seq;
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
-                         item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
-    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
-                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
-                         item.state == ComponentState::kUpToDate;
-                })))
-        .Times(1);
   }
 
   std::vector<CrxUpdateItem> items;
@@ -6777,31 +5791,24 @@ TEST_F(UpdateClientTest, CheckForUpdate_Stop) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  // Do two `CheckForUpdate` calls, expect the second call to be cancelled,
-  // because `Stop` cancels the queued up subsequent call.
+  // Do two `CheckForUpdate` calls, expect both calls to be cancelled.
   base::RepeatingClosure barrier_quit_closure =
       BarrierClosure(2, runloop_.QuitClosure());
-  update_client->AddObserver(&observer);
   const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
   update_client->CheckForUpdate(
       id, base::BindOnce(&DataCallbackMock::Callback),
       base::BindRepeating(&MockCrxStateChangeReceiver::Receive, receiver),
       /*is_foreground=*/true,
-      ExpectErrorThenQuit(barrier_quit_closure, Error::NONE));
+      ExpectErrorThenQuit(barrier_quit_closure, Error::UPDATE_CANCELED));
   update_client->CheckForUpdate(
       id, base::BindOnce(&DataCallbackMock::Callback),
       base::BindRepeating(&MockCrxStateChangeReceiver::Receive, receiver),
       /*is_foreground=*/true,
       ExpectErrorThenQuit(barrier_quit_closure, Error::UPDATE_CANCELED));
-  update_client->Stop();
   EXPECT_TRUE(update_client->IsUpdating(id));
+  update_client->Stop();
   runloop_.Run();
-  EXPECT_EQ(items.size(), 2u);
-  EXPECT_EQ(items[0].state, ComponentState::kChecking);
-  EXPECT_STREQ(items[0].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
-  EXPECT_EQ(items[1].state, ComponentState::kUpToDate);
-  EXPECT_STREQ(items[1].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
-  update_client->RemoveObserver(&observer);
+  EXPECT_TRUE(items.empty());
 }
 
 TEST_F(UpdateClientTest, CheckForUpdate_Errors) {
@@ -6844,14 +5851,13 @@ TEST_F(UpdateClientTest, CheckForUpdate_Errors) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
   }
   std::vector<CrxUpdateItem> items;
   auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
@@ -6862,7 +5868,6 @@ TEST_F(UpdateClientTest, CheckForUpdate_Errors) {
   // Tests some error cases when arguments are incorrect.
   base::RepeatingClosure barrier_quit_closure =
       BarrierClosure(2, runloop_.QuitClosure());
-  update_client->AddObserver(&observer);
   const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
   update_client->CheckForUpdate(
       id,
@@ -6893,9 +5898,8 @@ TEST_F(UpdateClientTest, CheckForUpdate_Errors) {
   runloop_.Run();
   EXPECT_EQ(items.size(), 1u);
   EXPECT_EQ(items[0].state, ComponentState::kUpdateError);
-  EXPECT_STREQ(items[0].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
+  EXPECT_EQ(items[0].id, "jebgalgnebhfojomionfpkfelancnnkf");
   EXPECT_EQ(items[0].error_code, static_cast<int>(Error::CRX_NOT_FOUND));
-  update_client->RemoveObserver(&observer);
 }
 
 // Tests `CheckForUpdate` when the updates are disabled but the server ignores
@@ -6911,7 +5915,7 @@ TEST_F(UpdateClientTest, UpdateCheck_UpdateDisabled) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.installer = base::MakeRefCounted<TestInstaller>();
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
@@ -6920,65 +5924,9 @@ TEST_F(UpdateClientTest, UpdateCheck_UpdateDisabled) {
     }
   };
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                         hash_sha256='7ab32f071cd9b5ef8e0d7913be161f532d98b3e9f
-                                      a284a7cd8059c3409ce0498'
-                         fp='somefingerprint'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(context->components_to_check_for_updates.size(), 1u);
-
-      ProtocolParser::Results results;
-
-      const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-      EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-      EXPECT_EQ(1u, context->components.count(id));
-
-      ProtocolParser::Result::Manifest::Package package;
-      package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-      package.fingerprint = "somefingerprint";
-      package.hash_sha256 =
-          "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-
-      ProtocolParser::Result result;
-      result.extension_id = id;
-      result.status = "ok";
-      result.crx_urls.emplace_back("http://localhost/download/");
-      result.manifest.version = "1.0";
-      result.manifest.packages.push_back(package);
-      results.list.push_back(result);
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxUpdate>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -7000,7 +5948,8 @@ TEST_F(UpdateClientTest, UpdateCheck_UpdateDisabled) {
 
    protected:
     ~MockPingManager() override {
-      const std::vector<PingData>& ping_data = MockPingManagerImpl::ping_data();
+      const std::vector<PingData>& ping_data =
+          MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(ping_data.size(), 1u);
       EXPECT_EQ(ping_data[0].id, "jebgalgnebhfojomionfpkfelancnnkf");
       EXPECT_EQ(ping_data[0].previous_version, base::Version("0.9"));
@@ -7017,24 +5966,21 @@ TEST_F(UpdateClientTest, UpdateCheck_UpdateDisabled) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
   }
   std::vector<CrxUpdateItem> items;
   auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
@@ -7042,7 +5988,6 @@ TEST_F(UpdateClientTest, UpdateCheck_UpdateDisabled) {
       .WillRepeatedly(
           [&items](const CrxUpdateItem& item) { items.push_back(item); });
 
-  update_client->AddObserver(&observer);
   update_client->CheckForUpdate(
       "jebgalgnebhfojomionfpkfelancnnkf",
       base::BindOnce(&DataCallbackMock::Callback),
@@ -7051,12 +5996,11 @@ TEST_F(UpdateClientTest, UpdateCheck_UpdateDisabled) {
   runloop_.Run();
   EXPECT_EQ(items.size(), 3u);
   EXPECT_EQ(items[0].state, ComponentState::kChecking);
-  EXPECT_STREQ(items[0].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
+  EXPECT_EQ(items[0].id, "jebgalgnebhfojomionfpkfelancnnkf");
   EXPECT_EQ(items[1].state, ComponentState::kCanUpdate);
-  EXPECT_STREQ(items[1].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
+  EXPECT_EQ(items[1].id, "jebgalgnebhfojomionfpkfelancnnkf");
   EXPECT_EQ(items[2].state, ComponentState::kUpdateError);
-  EXPECT_STREQ(items[2].id.c_str(), "jebgalgnebhfojomionfpkfelancnnkf");
-  update_client->RemoveObserver(&observer);
+  EXPECT_EQ(items[2].id, "jebgalgnebhfojomionfpkfelancnnkf");
 }
 
 // Tests the cached update scenario for one CRX to validate that the file is
@@ -7073,7 +6017,7 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
       CrxComponent crx;
       crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
       crx.name = "test_jebg";
-      crx.pk_hash.assign(std::begin(jebg_hash), std::end(jebg_hash));
+      crx.pk_hash = base::ToVector(jebg_hash);
       crx.version = base::Version("0.9");
       crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
 
@@ -7100,66 +6044,9 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
   };
   auto data_callback_mock = MakeMockCallback<DataCallbackMock>();
 
-  class MockUpdateChecker : public UpdateChecker {
-   public:
-    MockUpdateChecker() = default;
-
-    void CheckForUpdates(
-        scoped_refptr<UpdateContext> context,
-        const base::flat_map<std::string, std::string>& additional_attributes,
-        UpdateCheckCallback update_check_callback) override {
-      /*
-      Mock the following response:
-      <?xml version='1.0' encoding='UTF-8'?>
-      <response protocol='3.1'>
-        <app appid='jebgalgnebhfojomionfpkfelancnnkf'>
-          <updatecheck status='ok'>
-            <urls>
-              <url codebase='http://localhost/download/'/>
-            </urls>
-            <manifest version='1.0'>
-              <packages>
-                <package name='jebgalgnebhfojomionfpkfelancnnkf.crx'
-                          hash_sha256='813c59747e139a608b3b5fc49633affc6db57437
-                                      3f309f156ea6d27229c0b3f9'
-                                      fp='21'/>
-              </packages>
-            </manifest>
-          </updatecheck>
-        </app>
-      </response>
-      */
-      EXPECT_FALSE(context->session_id.empty());
-      EXPECT_EQ(1u, context->components_to_check_for_updates.size());
-
-      const std::string id = "jebgalgnebhfojomionfpkfelancnnkf";
-      EXPECT_EQ(id, context->components_to_check_for_updates[0]);
-      EXPECT_EQ(1u, context->components.count(id));
-
-      ProtocolParser::Result::Manifest::Package package;
-      package.name = "jebgalgnebhfojomionfpkfelancnnkf.crx";
-      package.hash_sha256 =
-          "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498";
-      package.fingerprint = "21";
-      auto& component = context->components[id];
-      component->set_previous_fp("20");
-
-      ProtocolParser::Result result;
-      result.extension_id = id;
-      result.status = "ok";
-      result.crx_urls.emplace_back("http://localhost/download/");
-      result.manifest.version = "1.0";
-      result.manifest.packages.push_back(package);
-
-      ProtocolParser::Results results;
-      results.list.push_back(result);
-
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(update_check_callback), results,
-                                    ErrorCategory::kNone, 0, 0));
-    }
-  };
-  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxUpdate>>
+      mock_update_checker_factory;
 
   class MockCrxDownloader : public CrxDownloader {
    public:
@@ -7173,8 +6060,8 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
       download_metrics.url = url;
       download_metrics.downloader = DownloadMetrics::kNone;
       download_metrics.error = 0;
-      download_metrics.downloaded_bytes = 53638;
-      download_metrics.total_bytes = 53638;
+      download_metrics.downloaded_bytes = 54014;
+      download_metrics.total_bytes = 54014;
       download_metrics.download_time_ms = 2000;
 
       base::FilePath path;
@@ -7206,7 +6093,7 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
 
    protected:
     ~MockPingManager() override {
-      const auto ping_data = MockPingManagerImpl::ping_data();
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
       EXPECT_EQ(2u, ping_data.size());
       EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
       EXPECT_EQ(base::Version("0.9"), ping_data[0].previous_version);
@@ -7227,19 +6114,17 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
           config(), base::MakeRefCounted<MockPingManager>(config()),
           mock_update_checker_factory.GetFactory());
 
-  MockObserver observer;
+  MockObserver observer(update_client);
   {
     InSequence seq;
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kDownloading;
@@ -7248,8 +6133,7 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdating;
@@ -7258,24 +6142,20 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdateError;
-                })))
-        .Times(1);
+                })));
 
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kChecking;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kCanUpdate;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdating;
-                })))
-        .Times(1);
+                })));
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdating;
@@ -7284,11 +6164,9 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
     EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
                   return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
                          item.state == ComponentState::kUpdated;
-                })))
-        .Times(1);
+                })));
   }
 
-  update_client->AddObserver(&observer);
   const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf"};
   {
     std::vector<CrxUpdateItem> items;
@@ -7306,21 +6184,21 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
 
     EXPECT_EQ(8u, items.size());
     EXPECT_EQ(ComponentState::kChecking, items[0].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
     EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
     EXPECT_EQ(ComponentState::kDownloading, items[2].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
     EXPECT_EQ(ComponentState::kDownloading, items[3].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
     EXPECT_EQ(ComponentState::kUpdating, items[4].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
     EXPECT_EQ(ComponentState::kUpdating, items[5].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id);
     EXPECT_EQ(ComponentState::kUpdating, items[6].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[6].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[6].id);
     EXPECT_EQ(ComponentState::kUpdateError, items[7].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[7].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[7].id);
 
     std::vector samples = {-1, -1, -1, -1, -1, -1, 25, 25};
     EXPECT_EQ(items.size(), samples.size());
@@ -7345,19 +6223,19 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
 
     EXPECT_EQ(7u, items.size());
     EXPECT_EQ(ComponentState::kChecking, items[0].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
     EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
     EXPECT_EQ(ComponentState::kUpdating, items[2].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
     EXPECT_EQ(ComponentState::kUpdating, items[3].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
     EXPECT_EQ(ComponentState::kUpdating, items[4].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
     EXPECT_EQ(ComponentState::kUpdating, items[5].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[5].id);
     EXPECT_EQ(ComponentState::kUpdated, items[6].state);
-    EXPECT_STREQ("jebgalgnebhfojomionfpkfelancnnkf", items[6].id.c_str());
+    EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[6].id);
 
     std::vector samples = {-1, -1, -1, -1, 50, 100, 100};
     EXPECT_EQ(items.size(), samples.size());
@@ -7365,8 +6243,617 @@ TEST_F(UpdateClientTest, OneCrxCachedUpdate) {
       EXPECT_EQ(items[i].install_progress, samples[i]);
     }
   }
+}
 
-  update_client->RemoveObserver(&observer);
+TEST_F(UpdateClientTest, UnsupportedOperationType) {
+  class DataCallbackMock {
+   public:
+    static void Callback(
+        const std::vector<std::string>& ids,
+        base::OnceCallback<
+            void(const std::vector<std::optional<CrxComponent>>&)> callback) {
+      CrxComponent crx1;
+      crx1.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
+      crx1.name = "test_jebg";
+      crx1.pk_hash = base::ToVector(jebg_hash);
+      crx1.version = base::Version("0.9");
+      crx1.installer = base::MakeRefCounted<TestInstaller>();
+      crx1.crx_format_requirement = crx_file::VerifierFormat::CRX3;
+
+      std::move(callback).Run({crx1});
+    }
+  };
+
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsUnsupportedOperationType>>
+      mock_update_checker_factory;
+
+  class MockCrxDownloader : public CrxDownloader {
+   public:
+    MockCrxDownloader() = default;
+
+   private:
+    ~MockCrxDownloader() override = default;
+
+    base::OnceClosure DoStartDownload(const GURL& url) override {
+      ADD_FAILURE() << "Intentionally forcing download to fail here.";
+      return base::DoNothing();
+    }
+  };
+
+  class MockPingManager : public MockPingManagerImpl {
+   public:
+    explicit MockPingManager(scoped_refptr<Configurator> config)
+        : MockPingManagerImpl(config) {}
+
+   protected:
+    ~MockPingManager() override {
+      const auto ping_data = MockPingManagerImpl::ping_data();
+      EXPECT_EQ(2u, ping_data.size());
+
+      // unsupported operation event
+      EXPECT_EQ(ping_data[0].id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_EQ(ping_data[0].previous_version, base::Version("0.9"));
+      EXPECT_EQ(ping_data[0].next_version, base::Version("1.0"));
+      EXPECT_EQ(ping_data[0].error_category, ErrorCategory::kUpdateCheck);
+      EXPECT_EQ(ping_data[0].event_type, protocol_request::kEventUnknown);
+
+      // update check
+      EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[1].id);
+      EXPECT_EQ(base::Version("0.9"), ping_data[1].previous_version);
+      EXPECT_EQ(base::Version("1.0"), ping_data[1].next_version);
+      EXPECT_EQ(ping_data[1].error_category, ErrorCategory::kUpdateCheck);
+      EXPECT_EQ(ping_data[1].event_type, protocol_request::kEventUpdate);
+    }
+  };
+
+  SetMockCrxDownloader<MockCrxDownloader>();
+  scoped_refptr<UpdateClient> update_client =
+      base::MakeRefCounted<UpdateClientImpl>(
+          config(), base::MakeRefCounted<MockPingManager>(config()),
+          mock_update_checker_factory.GetFactory());
+
+  MockObserver observer(update_client);
+  {
+    InSequence seq;
+    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
+                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
+                         item.state == ComponentState::kChecking;
+                })));
+    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
+                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
+                         item.state == ComponentState::kCanUpdate;
+                })));
+    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
+                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
+                         item.state == ComponentState::kUpdateError;
+                })));
+  }
+
+  std::vector<CrxUpdateItem> items;
+  auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
+  EXPECT_CALL(*receiver, Receive(_))
+      .WillRepeatedly(
+          [&items](const CrxUpdateItem& item) { items.push_back(item); });
+
+  const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf"};
+  update_client->Update(
+      ids, base::BindOnce(&DataCallbackMock::Callback),
+      base::BindRepeating(&MockCrxStateChangeReceiver::Receive, receiver),
+      false, ExpectErrorThenQuit(runloop_, Error::NONE));
+  runloop_.Run();
+
+  EXPECT_EQ(3u, items.size());
+  EXPECT_EQ(ComponentState::kChecking, items[0].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
+  EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
+  EXPECT_EQ(ComponentState::kUpdateError, items[2].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
+}
+
+class UpdateClientCleanupTest : public UpdateClientTest {
+ protected:
+  base::FilePath temp_dir_;
+
+  void SetUp() override {
+#if BUILDFLAG(IS_WIN)
+    ASSERT_TRUE(base::GetSecureTempDirectory(&temp_dir_));
+#else   // BUILDFLAG(IS_WIN)
+    ASSERT_TRUE(base::GetTempDir(&temp_dir_));
+#endif  // BUILDFLAG(IS_WIN)
+
+    config()->SetProdId(
+        base::Uuid::GenerateRandomV4().AsLowercaseString().substr(0, 8));
+  }
+
+  base::FilePath CreateFakeDownloadDir(const std::string& prod_id,
+                                       const std::string& suffix,
+                                       base::TimeDelta age) {
+    // Pattern matching `UpdateClient::CreateDownloadDir`.
+    const base::FilePath path = temp_dir_.Append(
+        base::StrCat({UTF8ToStringType(prod_id),
+                      FILE_PATH_LITERAL("_chrome_url_fetcher_")}) +
+        UTF8ToStringType(suffix));
+    EXPECT_TRUE(base::CreateDirectory(path));
+
+    if (age.is_zero()) {
+      return path;
+    }
+
+#if BUILDFLAG(IS_WIN)
+    // Manually set the directory's creation/access time to simulate age.
+    FILETIME creation_filetime =
+        (base::Time::NowFromSystemTime() + age).ToFileTime();
+    base::File download_dir(path, base::File::FLAG_OPEN |
+                                      base::File::FLAG_WIN_BACKUP_SEMANTICS |
+                                      base::File::FLAG_WRITE_ATTRIBUTES);
+    EXPECT_TRUE(download_dir.IsValid());
+    EXPECT_TRUE(::SetFileTime(download_dir.GetPlatformFile(),
+                              &creation_filetime, NULL, NULL));
+    download_dir.Close();
+#endif  // BUILDFLAG(IS_WIN)
+
+    return path;
+  }
+};
+
+TEST_F(UpdateClientCleanupTest, CleansStaleDirectoriesOnConstruction) {
+  constexpr base::TimeDelta kStaleTime = base::Seconds(0);
+  constexpr base::TimeDelta kFreshTime = base::Minutes(10);
+
+  const base::FilePath stale_dir =
+      CreateFakeDownloadDir(config()->GetProdId(), "stale", kStaleTime);
+  const base::FilePath fresh_dir =
+      CreateFakeDownloadDir(config()->GetProdId(), "fresh", kFreshTime);
+
+  // Create a stale directory for a different prod_id. It should not be deleted.
+  const base::FilePath other_prod_dir = CreateFakeDownloadDir(
+      base::StrCat({"other_prod", config()->GetProdId()}), "stale", kStaleTime);
+
+  // Instantiate `UpdateClient` and call `CleanupStaleDownloads`, which should
+  // trigger the asynchronous cleanup.
+  base::MakeRefCounted<UpdateClientImpl>(
+      config(), base::MakeRefCounted<MockPingManagerImpl>(config()),
+      MockUpdateCheckerFactory<
+          MockUpdateCheckerImpl<UpdateCheckerOptionsUnsupportedOperationType>>()
+          .GetFactory())
+      ->CleanupStaleDownloads(base::Time::Now(), base::DoNothing());
+
+  // Wait to allow the cleanup task to execute.
+  base::ThreadPoolInstance::Get()->FlushForTesting();
+
+  EXPECT_FALSE(base::PathExists(stale_dir))
+      << stale_dir << " should be deleted.";
+
+#if BUILDFLAG(IS_WIN)
+  EXPECT_TRUE(base::PathExists(fresh_dir))
+      << fresh_dir << " should be preserved.";
+#else   // BUILDFLAG(IS_WIN)
+  EXPECT_FALSE(base::PathExists(fresh_dir))
+      << fresh_dir << " should be deleted.";
+#endif  // BUILDFLAG(IS_WIN)
+
+  EXPECT_TRUE(base::PathExists(other_prod_dir))
+      << other_prod_dir << " should be preserved.";
+
+#if BUILDFLAG(IS_WIN)
+  ASSERT_TRUE(RetryFileOperation(&base::DeletePathRecursively, fresh_dir));
+#endif  // BUILDFLAG(IS_WIN)
+
+  ASSERT_TRUE(RetryFileOperation(&base::DeletePathRecursively, other_prod_dir));
+}
+
+TEST_F(UpdateClientTest,
+       AllPipelinesContainingOperationsWithInvalidAttributesNoUpdate) {
+  class DataCallbackMock {
+   public:
+    static void Callback(
+        const std::vector<std::string>& ids,
+        base::OnceCallback<
+            void(const std::vector<std::optional<CrxComponent>>&)> callback) {
+      CrxComponent crx1;
+      crx1.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
+      crx1.name = "test_jebg";
+      crx1.pk_hash = base::ToVector(jebg_hash);
+      crx1.version = base::Version("0.9");
+      crx1.installer = base::MakeRefCounted<TestInstaller>();
+      crx1.crx_format_requirement = crx_file::VerifierFormat::CRX3;
+
+      std::move(callback).Run({crx1});
+    }
+  };
+
+  class MockUpdateChecker : public UpdateChecker {
+   public:
+    MockUpdateChecker() = default;
+
+    void CheckForUpdates(
+        scoped_refptr<UpdateContext> context,
+        const base::flat_map<std::string, std::string>& additional_attributes,
+        UpdateCheckCallback update_check_callback) override {
+      context->get_available_space = base::BindRepeating(
+          [](const base::FilePath&) -> int64_t { return 0; });
+      // The puff operation is missing previous hash, so it fails.
+      base::expected<ProtocolParser::Results, std::string> results =
+          ProtocolParserJSON::ParseJSON(R"()]}'
+{
+  "response": {
+    "protocol": "4.0",
+    "apps": [
+      {
+        "appid": "jebgalgnebhfojomionfpkfelancnnkf",
+        "status": "ok",
+        "updatecheck": {
+          "status": "ok",
+          "nextversion": "1.0",
+          "pipelines": [
+            {
+              "pipeline_id": "download_missing_urls",
+              "operations": [
+                {
+                  "type": "download",
+                  "size": 10,
+                  "out": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  }
+                }
+              ]
+            },
+            {
+              "pipeline_id": "download_missing_out",
+              "operations": [
+                {
+                  "type": "download",
+                  "size": 10,
+                  "urls": {
+                    "url": "http://does.not.matter.com/file.crx"
+                  }
+                }
+              ]
+            },
+            {
+              "pipeline_id": "download_invalid_size",
+              "operations": [
+                {
+                  "type": "download",
+                  "size": -10,
+                  "urls": {
+                    "url": "http://does.not.matter.com/file.crx"
+                  },
+                  "out": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  }
+                }
+              ]
+            },
+            {
+              "pipeline_id": "puff_missing_prev",
+              "operations": [
+                {
+                  "type": "puff",
+                  "out": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  }
+                }
+              ]
+            },
+            {
+              "pipeline_id": "zucc_missing_prev",
+              "operations": [
+                {
+                  "type": "zucc",
+                  "out": {
+                    "sha256": "7ab32f071cd9b5ef8e0d7913be161f532d98b3e9fa284a7cd8059c3409ce0498"
+                  }
+                }
+              ]
+            },
+            {
+              "pipeline_id": "crx3_missing_in",
+              "operations": [
+                {
+                  "type": "crx3"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+})");
+      EXPECT_TRUE(results.has_value()) << results.error();
+      EXPECT_FALSE(context->session_id.empty());
+      EXPECT_EQ(context->components_to_check_for_updates.size(), 1u);
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(std::move(update_check_callback), results.value(),
+                         ErrorCategory::kNone, 0, 0));
+    }
+  };
+  MockUpdateCheckerFactory<MockUpdateChecker> mock_update_checker_factory;
+
+  class MockCrxDownloader : public CrxDownloader {
+   public:
+    MockCrxDownloader() = default;
+
+   private:
+    ~MockCrxDownloader() override = default;
+
+    base::OnceClosure DoStartDownload(const GURL& url) override {
+      ADD_FAILURE();
+      return base::DoNothing();
+    }
+  };
+
+  class MockPingManager : public MockPingManagerImpl {
+   public:
+    explicit MockPingManager(scoped_refptr<Configurator> config)
+        : MockPingManagerImpl(config) {}
+
+   protected:
+    ~MockPingManager() override {
+      const auto ping_data = MockPingManagerImpl::ping_data();
+      EXPECT_EQ(ping_data.size(), 7u);
+
+      // Download failures:
+      auto noUrls = ping_data[0];
+      EXPECT_EQ(noUrls.id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_EQ(noUrls.pipeline_id, "download_missing_urls");
+      EXPECT_EQ(noUrls.error_category, ErrorCategory::kUpdateCheck);
+      EXPECT_EQ(noUrls.event_type, protocol_request::kEventDownload);
+
+      auto noOutHash = ping_data[1];
+      EXPECT_EQ(noOutHash.id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_EQ(noOutHash.pipeline_id, "download_missing_out");
+      EXPECT_EQ(noOutHash.error_category, ErrorCategory::kUpdateCheck);
+      EXPECT_EQ(noOutHash.event_type, protocol_request::kEventDownload);
+
+      auto badSize = ping_data[2];
+      EXPECT_EQ(badSize.id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_EQ(badSize.pipeline_id, "download_invalid_size");
+      EXPECT_EQ(badSize.error_category, ErrorCategory::kUpdateCheck);
+      EXPECT_EQ(badSize.event_type, protocol_request::kEventDownload);
+
+      auto puff = ping_data[3];
+      EXPECT_EQ(puff.id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_EQ(puff.pipeline_id, "puff_missing_prev");
+      EXPECT_EQ(puff.error_category, ErrorCategory::kUpdateCheck);
+      EXPECT_EQ(puff.event_type, protocol_request::kEventPuff);
+
+      auto zucc = ping_data[4];
+      EXPECT_EQ(zucc.id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_EQ(zucc.pipeline_id, "zucc_missing_prev");
+      EXPECT_EQ(zucc.error_category, ErrorCategory::kUpdateCheck);
+      EXPECT_EQ(zucc.event_type, protocol_request::kEventZucchini);
+
+      auto crx3 = ping_data[5];
+      EXPECT_EQ(crx3.id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_EQ(crx3.pipeline_id, "crx3_missing_in");
+      EXPECT_EQ(crx3.error_category, ErrorCategory::kUpdateCheck);
+      EXPECT_EQ(crx3.event_type, protocol_request::kEventCrx3);
+
+      auto update = ping_data[6];
+      EXPECT_EQ(update.id, "jebgalgnebhfojomionfpkfelancnnkf");
+      EXPECT_TRUE(update.pipeline_id.empty());
+      EXPECT_EQ(update.error_category, ErrorCategory::kUpdateCheck);
+      EXPECT_EQ(update.event_type, protocol_request::kEventUpdate);
+    }
+  };
+
+  SetMockCrxDownloader<MockCrxDownloader>();
+  scoped_refptr<UpdateClient> update_client =
+      base::MakeRefCounted<UpdateClientImpl>(
+          config(), base::MakeRefCounted<MockPingManager>(config()),
+          mock_update_checker_factory.GetFactory());
+
+  MockObserver observer(update_client);
+  {
+    InSequence seq;
+    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
+                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
+                         item.state == ComponentState::kChecking;
+                })));
+    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
+                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
+                         item.state == ComponentState::kCanUpdate;
+                })));
+    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
+                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
+                         item.state == ComponentState::kUpdateError;
+                })));
+  }
+
+  std::vector<CrxUpdateItem> items;
+  auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
+  EXPECT_CALL(*receiver, Receive(_))
+      .WillRepeatedly(
+          [&items](const CrxUpdateItem& item) { items.push_back(item); });
+
+  const std::vector<std::string> ids = {"jebgalgnebhfojomionfpkfelancnnkf"};
+  update_client->Update(
+      ids, base::BindOnce(&DataCallbackMock::Callback),
+      base::BindRepeating(&MockCrxStateChangeReceiver::Receive, receiver),
+      false, ExpectErrorThenQuit(runloop_, Error::NONE));
+  runloop_.Run();
+
+  EXPECT_EQ(3u, items.size());
+  EXPECT_EQ(ComponentState::kChecking, items[0].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
+  EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
+  EXPECT_EQ(ComponentState::kUpdateError, items[2].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
+}
+
+// Tests cancellation of an active download when `UpdateClient::Stop` is called.
+TEST_F(UpdateClientTest, Install_StopCancelsActiveDownload) {
+  base::FilePath temp_dir;
+#if BUILDFLAG(IS_WIN)
+  ASSERT_TRUE(base::GetSecureTempDirectory(&temp_dir));
+#else   // BUILDFLAG(IS_WIN)
+  ASSERT_TRUE(base::GetTempDir(&temp_dir));
+#endif  // BUILDFLAG(IS_WIN)
+
+  base::FileEnumerator(
+      temp_dir, /*recursive=*/false, base::FileEnumerator::DIRECTORIES,
+      base::StrCat({UTF8ToStringType(config()->GetProdId()),
+                    FILE_PATH_LITERAL("_chrome_url_fetcher_")}))
+      .ForEach([](const base::FilePath& path) {
+        ASSERT_TRUE(RetryFileOperation(&base::DeletePathRecursively, path));
+      });
+
+  class DataCallbackMock {
+   public:
+    static void Callback(
+        const std::vector<std::string>& ids,
+        base::OnceCallback<
+            void(const std::vector<std::optional<CrxComponent>>&)> callback) {
+      CrxComponent crx;
+      crx.app_id = "jebgalgnebhfojomionfpkfelancnnkf";
+      crx.name = "test_jebg";
+      crx.pk_hash = base::ToVector(jebg_hash);
+      crx.version = base::Version("0.0");
+      crx.installer = base::MakeRefCounted<TestInstaller>();
+      crx.crx_format_requirement = crx_file::VerifierFormat::CRX3;
+      std::move(callback).Run({crx});
+    }
+  };
+
+  MockUpdateCheckerFactory<
+      MockUpdateCheckerImpl<UpdateCheckerOptionsOneCrxInstall>>
+      mock_update_checker_factory;
+
+  class MockCrxDownloader : public CrxDownloader {
+   public:
+    MockCrxDownloader() = default;
+
+   private:
+    ~MockCrxDownloader() override = default;
+
+    base::OnceClosure DoStartDownload(const GURL& url) override {
+      DownloadMetrics download_metrics;
+      base::FilePath path;
+      Result result;
+      if (url.GetPath() == "/download/jebgalgnebhfojomionfpkfelancnnkf.crx") {
+        download_metrics.url = url;
+        download_metrics.downloader = DownloadMetrics::kNone;
+        download_metrics.error = 0;
+        download_metrics.downloaded_bytes = 1015;
+        download_metrics.total_bytes = 1015;
+        download_metrics.download_time_ms = 1000;
+
+        EXPECT_TRUE(MakeTestFile(
+            GetTestFilePath("jebgalgnebhfojomionfpkfelancnnkf.crx"), &path));
+
+        result.error = 0;
+        result.response = path;
+      } else {
+        ADD_FAILURE();
+      }
+
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadProgress,
+                                    base::Unretained(this),
+                                    download_metrics.downloaded_bytes,
+                                    download_metrics.total_bytes));
+
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&MockCrxDownloader::OnDownloadComplete,
+                                    base::Unretained(this), true, result,
+                                    download_metrics));
+
+      EXPECT_CALL(cancel_callback_, Run()).Times(testing::AtLeast(1));
+      return cancel_callback_.Get();
+    }
+
+    base::MockCallback<base::OnceClosure> cancel_callback_;
+  };
+
+  class MockPingManager : public MockPingManagerImpl {
+   public:
+    explicit MockPingManager(scoped_refptr<Configurator> config)
+        : MockPingManagerImpl(config) {}
+
+   protected:
+    ~MockPingManager() override {
+      // Verify the ping data shows that the active task was cancelled.
+      const auto ping_data = MockPingManagerImpl::terminal_ping_data();
+      EXPECT_EQ(1u, ping_data.size());
+      EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", ping_data[0].id);
+      EXPECT_EQ(base::Version("0.0"), ping_data[0].previous_version);
+      EXPECT_EQ(base::Version("1.0"), ping_data[0].next_version);
+      EXPECT_EQ(ErrorCategory::kService, ping_data[0].error_category);
+      EXPECT_EQ(static_cast<int>(ServiceError::CANCELLED),
+                ping_data[0].error_code);
+    }
+  };
+
+  SetMockCrxDownloader<MockCrxDownloader>();
+  scoped_refptr<UpdateClient> update_client =
+      base::MakeRefCounted<UpdateClientImpl>(
+          config(), base::MakeRefCounted<MockPingManager>(config()),
+          mock_update_checker_factory.GetFactory());
+
+  MockObserver observer(update_client);
+  {
+    InSequence seq;
+    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
+                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
+                         item.state == ComponentState::kChecking;
+                })));
+    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
+                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
+                         item.state == ComponentState::kCanUpdate;
+                })));
+    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
+                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
+                         item.state == ComponentState::kDownloading;
+                })))
+        .Times(AtLeast(1))
+        .WillRepeatedly([&update_client] {
+          // Call `Stop` during the download.
+          update_client->Stop();
+        });
+    EXPECT_CALL(observer, OnEvent(Truly([](const CrxUpdateItem& item) {
+                  return item.id == "jebgalgnebhfojomionfpkfelancnnkf" &&
+                         item.state == ComponentState::kUpdateError;
+                })));
+  }
+
+  std::vector<CrxUpdateItem> items;
+  auto receiver = base::MakeRefCounted<MockCrxStateChangeReceiver>();
+  EXPECT_CALL(*receiver, Receive(_))
+      .WillRepeatedly(
+          [&items](const CrxUpdateItem& item) { items.push_back(item); });
+
+  update_client->Install(
+      std::string("jebgalgnebhfojomionfpkfelancnnkf"),
+      base::BindOnce(&DataCallbackMock::Callback),
+      base::BindRepeating(&MockCrxStateChangeReceiver::Receive, receiver),
+      ExpectErrorThenQuit(runloop_, Error::NONE));
+  runloop_.Run();
+
+  EXPECT_EQ(5u, items.size());
+  EXPECT_EQ(ComponentState::kChecking, items[0].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[0].id);
+  EXPECT_EQ(ComponentState::kCanUpdate, items[1].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[1].id);
+  EXPECT_EQ(ComponentState::kDownloading, items[2].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[2].id);
+  EXPECT_EQ(ComponentState::kDownloading, items[3].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[3].id);
+  EXPECT_EQ(ComponentState::kUpdateError, items[4].state);
+  EXPECT_EQ("jebgalgnebhfojomionfpkfelancnnkf", items[4].id);
+
+  base::FileEnumerator(
+      temp_dir, /*recursive=*/false, base::FileEnumerator::DIRECTORIES,
+      base::StrCat({UTF8ToStringType(config()->GetProdId()),
+                    FILE_PATH_LITERAL("_chrome_url_fetcher_")}))
+      .ForEach([](const base::FilePath& path) {
+        ADD_FAILURE() << "Unexpected left over directory found: " << path;
+      });
 }
 
 }  // namespace update_client

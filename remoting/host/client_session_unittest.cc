@@ -2,13 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "remoting/host/client_session.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -18,7 +14,6 @@
 #include <vector>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
@@ -50,12 +45,10 @@
 #include "remoting/protocol/fake_session.h"
 #include "remoting/protocol/message_pipe.h"
 #include "remoting/protocol/protocol_mock_objects.h"
-#include "remoting/protocol/session_config.h"
 #include "remoting/protocol/test_event_matchers.h"
+#include "remoting/signaling/session_config.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/libjingle_xmpp/xmllite/qname.h"
-#include "third_party/libjingle_xmpp/xmllite/xmlelement.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_capture_types.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_geometry.h"
 #include "ui/events/types/event_type.h"
@@ -67,7 +60,6 @@ using protocol::MockClientStub;
 using protocol::MockHostStub;
 using protocol::MockInputStub;
 using protocol::MockVideoStub;
-using protocol::SessionConfig;
 using protocol::test::EqualsClipboardEvent;
 using protocol::test::EqualsKeyEvent;
 using protocol::test::EqualsMouseButtonEvent;
@@ -89,9 +81,6 @@ constexpr char kTestDataChannelCallbackName[] = "test_channel_name";
 // inadvertent casts to 32-bits.
 constexpr bool kUse64BitDisplayId = (sizeof(webrtc::ScreenId) >= 8);
 
-const SessionPolicies kInitialLocalPolicies = {.maximum_session_duration =
-                                                   base::Hours(10)};
-
 // Matches a |protocol::Capabilities| argument against a list of capabilities
 // formatted as a space-separated string.
 MATCHER_P(IncludesCapabilities, expected_capabilities, "") {
@@ -107,7 +96,7 @@ MATCHER_P(IncludesCapabilities, expected_capabilities, "") {
                         base::SPLIT_WANT_NONEMPTY);
 
   for (const auto& word : words_expected) {
-    if (!base::Contains(words_args, word)) {
+    if (!std::ranges::contains(words_args, word)) {
       return false;
     }
   }
@@ -173,11 +162,6 @@ class ClientSessionTest : public testing::Test {
   // the input pipe line and starts video capturing.
   void ConnectClientSession(const SessionPolicies* session_policies = nullptr);
 
-  // Fakes video size notification from the VideoStream.
-  void SendOnVideoSizeChanged(int width, int height, int dpi_x, int dpi_y);
-  void NotifyVideoSize(int id);
-  void NotifyVideoSizeAll();
-
   // Add a fake display to the layout list. Used in conjunction with
   // NotifyDesktopDisplaySize.
   void AddDisplayToLayout(protocol::VideoLayout* displays,
@@ -236,6 +220,8 @@ class ClientSessionTest : public testing::Test {
   std::vector<protocol::MouseEvent> mouse_events_;
   std::vector<protocol::ClipboardEvent> clipboard_events_;
 
+  SessionPolicies initial_local_policies_;
+
   LocalSessionPoliciesProvider local_session_policies_provider_;
 
   // ClientSession instance under test.
@@ -265,7 +251,8 @@ void ClientSessionTest::SetUp() {
           task_environment_.GetMainThreadTaskRunner());
   desktop_environment_options_ = DesktopEnvironmentOptions::CreateDefault();
 
-  local_session_policies_provider_.set_local_policies(kInitialLocalPolicies);
+  initial_local_policies_.maximum_session_duration = base::Hours(10);
+  local_session_policies_provider_.set_local_policies(initial_local_policies_);
 
   // Suppress spammy "uninteresting call" logs.
   EXPECT_CALL(client_stub_, SetCursorShape(_)).Times(testing::AnyNumber());
@@ -274,7 +261,7 @@ void ClientSessionTest::SetUp() {
 void ClientSessionTest::TearDown() {
   if (client_session_) {
     if (connection_->is_connected()) {
-      client_session_->DisconnectSession(ErrorCode::OK);
+      client_session_->DisconnectSession(ErrorCode::OK, {}, FROM_HERE);
     }
     client_session_.reset();
     desktop_environment_factory_.reset();
@@ -330,68 +317,6 @@ void ClientSessionTest::ConnectClientSession(
   EXPECT_TRUE(connection_->input_stub());
 }
 
-void ClientSessionTest::SendOnVideoSizeChanged(int width,
-                                               int height,
-                                               int dpi_x,
-                                               int dpi_y) {
-  connection_->last_video_stream()->observer()->OnVideoSizeChanged(
-      connection_->last_video_stream().get(),
-      webrtc::DesktopSize(width, height), webrtc::DesktopVector(dpi_x, dpi_y));
-}
-
-void ClientSessionTest::NotifyVideoSize(int display_index) {
-  const DisplayGeometry* oldDisp = displays_.GetDisplayInfo(curr_display_);
-  const DisplayGeometry* disp = displays_.GetDisplayInfo(display_index);
-
-  curr_display_ = display_index;
-
-  // The OnVideoSizeChanged message is sent only if the size has actually
-  // changed.
-  if (oldDisp == nullptr || disp == nullptr || oldDisp->width != disp->width ||
-      oldDisp->height != disp->height) {
-    SendOnVideoSizeChanged(disp->width, disp->height, disp->dpi, disp->dpi);
-  } else {
-    client_session_->UpdateMouseClampingFilterOffset();
-  }
-}
-
-void ClientSessionTest::NotifyVideoSizeAll() {
-  if (curr_display_ == webrtc::kFullDesktopScreenId) {
-    return;
-  }
-  curr_display_ = webrtc::kFullDesktopScreenId;
-
-  int x_min, x_max, y_min, y_max;
-  bool initialized = false;
-  for (const auto& disp : displays_.displays()) {
-    int disp_x_max = disp.x + disp.width;
-    int disp_y_max = disp.y + disp.height;
-    if (!initialized) {
-      x_min = disp.x;
-      x_max = disp_x_max;
-      y_min = disp.y;
-      y_max = disp_y_max;
-      initialized = true;
-    } else {
-      if (disp.x < x_min) {
-        x_min = disp.x;
-      }
-      if (disp_x_max > x_max) {
-        x_max = disp_x_max;
-      }
-      if (disp.y < y_min) {
-        y_min = disp.y;
-      }
-      if (disp_y_max > y_max) {
-        y_max = disp_y_max;
-      }
-    }
-  }
-  int width = x_max - x_min;
-  int height = y_max - y_min;
-  SendOnVideoSizeChanged(width, height, kDefaultDpi, kDefaultDpi);
-}
-
 void ClientSessionTest::AddDisplayToLayout(protocol::VideoLayout* displays,
                                            int x,
                                            int y,
@@ -433,7 +358,6 @@ void ClientSessionTest::SetupSingleDisplay() {
   auto displays = std::make_unique<protocol::VideoLayout>();
   AddDisplayToLayout(displays.get(), 0, 0, kDisplay1Width, kDisplay1Height,
                      kDefaultDpi, kDefaultDpi, kDisplay1Id);
-  NotifyVideoSizeAll();
   NotifyDesktopDisplaySize(std::move(displays));
 }
 
@@ -452,7 +376,6 @@ void ClientSessionTest::SetupMultiDisplay() {
   AddDisplayToLayout(displays.get(), kDisplay1Width, kDisplay2YOffset,
                      kDisplay2Width, kDisplay2Height, kDefaultDpi, kDefaultDpi,
                      kDisplay2Id);
-  NotifyVideoSizeAll();
   NotifyDesktopDisplaySize(std::move(displays));
 }
 
@@ -470,23 +393,19 @@ void ClientSessionTest::SetupMultiDisplay_SameSize() {
   AddDisplayToLayout(displays.get(), kDisplay1Width, kDisplay2YOffset,
                      kDisplay1Width, kDisplay1Height, kDefaultDpi, kDefaultDpi,
                      kDisplay2Id);
-  NotifyVideoSizeAll();
   NotifyDesktopDisplaySize(std::move(displays));
 }
 
 void ClientSessionTest::MultiMon_SelectFirstDisplay() {
   NotifySelectDesktopDisplay("0");
-  NotifyVideoSize(0);
 }
 
 void ClientSessionTest::MultiMon_SelectSecondDisplay() {
   NotifySelectDesktopDisplay("1");
-  NotifyVideoSize(1);
 }
 
 void ClientSessionTest::MultiMon_SelectAllDisplays() {
   NotifySelectDesktopDisplay("all");
-  NotifyVideoSizeAll();
 }
 
 void ClientSessionTest::MultiMon_SelectDisplay(std::string display_id) {
@@ -500,14 +419,15 @@ webrtc::ScreenId ClientSessionTest::GetSelectedSourceDisplayId() {
 TEST_F(
     ClientSessionTest,
     OnLocalPoliciesChanged_DoesNotDisconnectIfEffectivePoliciesComeFromRemotePolicies) {
-  SessionPolicies remote_policies = {.maximum_session_duration =
-                                         base::Hours(8)};
+  SessionPolicies remote_policies;
+  remote_policies.maximum_session_duration = base::Hours(8);
   CreateClientSession();
   ConnectClientSession(&remote_policies);
 
   EXPECT_TRUE(connection_->is_connected());
-  local_session_policies_provider_.set_local_policies(
-      {.maximum_session_duration = base::Hours(23)});
+  SessionPolicies new_policies;
+  new_policies.maximum_session_duration = base::Hours(23);
+  local_session_policies_provider_.set_local_policies(new_policies);
   EXPECT_TRUE(connection_->is_connected());
 }
 
@@ -517,7 +437,7 @@ TEST_F(ClientSessionTest,
   ConnectClientSession();
 
   EXPECT_TRUE(connection_->is_connected());
-  local_session_policies_provider_.set_local_policies(kInitialLocalPolicies);
+  local_session_policies_provider_.set_local_policies(initial_local_policies_);
   EXPECT_TRUE(connection_->is_connected());
 }
 
@@ -527,8 +447,9 @@ TEST_F(ClientSessionTest,
   ConnectClientSession();
 
   EXPECT_TRUE(connection_->is_connected());
-  local_session_policies_provider_.set_local_policies(
-      {.maximum_session_duration = base::Hours(23)});
+  SessionPolicies local_policies;
+  local_policies.maximum_session_duration = base::Hours(23);
+  local_session_policies_provider_.set_local_policies(local_policies);
   EXPECT_FALSE(connection_->is_connected());
 }
 
@@ -541,14 +462,14 @@ TEST_F(ClientSessionTest, DisconnectsAfterMaxSessionDurationIsReached) {
   // clock and run all the scheduled tasks, which includes the max duration
   // timer.
   task_environment_.AdvanceClock(
-      *kInitialLocalPolicies.maximum_session_duration + base::Minutes(1));
+      *initial_local_policies_.maximum_session_duration + base::Minutes(1));
   task_environment_.RunUntilIdle();
   EXPECT_FALSE(connection_->is_connected());
 }
 
 TEST_F(ClientSessionTest, DisconnectsIfOnSessionPoliciesReceivedReturnsError) {
   EXPECT_CALL(session_event_handler_,
-              OnSessionPoliciesReceived(kInitialLocalPolicies))
+              OnSessionPoliciesReceived(initial_local_policies_))
       .WillOnce(Return(ErrorCode::DISALLOWED_BY_POLICY));
 
   CreateClientSession();
@@ -571,8 +492,9 @@ TEST_F(ClientSessionTest,
 
 TEST_F(ClientSessionTest,
        EffectivePoliciesExplicitlyAllowFileTransfer_HasCapability) {
-  local_session_policies_provider_.set_local_policies(
-      {.allow_file_transfer = true});
+  SessionPolicies local_policies;
+  local_policies.allow_file_transfer = true;
+  local_session_policies_provider_.set_local_policies(local_policies);
   EXPECT_CALL(
       client_stub_,
       SetCapabilities(IncludesCapabilities(protocol::kFileTransferCapability)));
@@ -583,8 +505,9 @@ TEST_F(ClientSessionTest,
 
 TEST_F(ClientSessionTest,
        EffectivePoliciesDisallowFileTransfer_DoesNotHaveCapability) {
-  local_session_policies_provider_.set_local_policies(
-      {.allow_file_transfer = false});
+  SessionPolicies local_policies;
+  local_policies.allow_file_transfer = false;
+  local_session_policies_provider_.set_local_policies(local_policies);
   EXPECT_CALL(client_stub_, SetCapabilities(Not(IncludesCapabilities(
                                 protocol::kFileTransferCapability))));
 
@@ -593,14 +516,13 @@ TEST_F(ClientSessionTest,
 }
 
 TEST_F(ClientSessionTest, ApplyPoliciesFromRemotePolicies) {
-  local_session_policies_provider_.set_local_policies({
-      .allow_file_transfer = true,
-      .allow_uri_forwarding = true,
-  });
-  SessionPolicies remote_policies = {
-      .allow_file_transfer = false,
-      .allow_uri_forwarding = false,
-  };
+  SessionPolicies local_policies;
+  local_policies.allow_file_transfer = true;
+  local_policies.allow_uri_forwarding = true;
+  local_session_policies_provider_.set_local_policies(local_policies);
+  SessionPolicies remote_policies;
+  remote_policies.allow_file_transfer = false;
+  remote_policies.allow_uri_forwarding = false;
   EXPECT_CALL(client_stub_,
               SetCapabilities(Not(IncludesCapabilities(
                   std::string() + protocol::kFileTransferCapability + " " +
@@ -610,116 +532,9 @@ TEST_F(ClientSessionTest, ApplyPoliciesFromRemotePolicies) {
   ConnectClientSession(&remote_policies);
 }
 
-TEST_F(ClientSessionTest, MultiMonMouseMove) {
-  CreateClientSession();
-  ConnectClientSession();
-  SetupMultiDisplay();
-
-  FakeInputInjector* input_injector =
-      desktop_environment_factory_->last_desktop_environment()
-          ->last_input_injector()
-          .get();
-  input_injector->set_mouse_events(&mouse_events_);
-
-  // These mouse events are in global (full desktop) coordinates.
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(70, 50));
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(1000, 650));
-
-  // Select second display: origin: 800,35 ; size: 1024x768
-  MultiMon_SelectSecondDisplay();
-  // This mouse event is injected relative to the second display.
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(1005, 625));
-  // Events should clamp to the selected display.
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(2000, 700));
-
-  // Select first display: origin: 0,0 ; size: 800x600
-  MultiMon_SelectFirstDisplay();
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(80, 60));
-  // Events should clamp to the selected display (800,600).
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(1000, 640));
-
-  // Select entire desktop again: origin: 0,0 ; size: 1824x768
-  MultiMon_SelectAllDisplays();
-  // Events should clamp to the entire desktop (800+1024, 35+768).
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(2000, 1000));
-
-  client_session_->DisconnectSession(ErrorCode::OK);
-  client_session_.reset();
-
-  EXPECT_EQ(7U, mouse_events_.size());
-  // Full desktop.
-  EXPECT_THAT(mouse_events_[0], EqualsMouseMoveEvent(70, 50));
-  EXPECT_THAT(mouse_events_[1], EqualsMouseMoveEvent(1000, 650));
-  // Second display.
-  EXPECT_THAT(mouse_events_[2], EqualsMouseMoveEvent(1005 + kDisplay1Width,
-                                                     625 + kDisplay2YOffset));
-  EXPECT_THAT(mouse_events_[3],
-              EqualsMouseMoveEvent(kDisplay1Width + kDisplay2Width - 1,
-                                   700 + kDisplay2YOffset));
-  // First display.
-  EXPECT_THAT(mouse_events_[4], EqualsMouseMoveEvent(80, 60));
-  EXPECT_THAT(mouse_events_[5],
-              EqualsMouseMoveEvent(kDisplay1Width - 1, kDisplay1Height - 1));
-  // Full desktop.
-  EXPECT_THAT(mouse_events_[6],
-              EqualsMouseMoveEvent(kDisplay1Width + kDisplay2Width - 1,
-                                   kDisplay2Height + kDisplay2YOffset - 1));
-}
-
-TEST_F(ClientSessionTest, MultiMonMouseMove_SameSize) {
-  CreateClientSession();
-  ConnectClientSession();
-  SetupMultiDisplay_SameSize();
-
-  FakeInputInjector* input_injector =
-      desktop_environment_factory_->last_desktop_environment()
-          ->last_input_injector()
-          .get();
-  input_injector->set_mouse_events(&mouse_events_);
-
-  // These mouse events are in global (full desktop) coordinates.
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(70, 50));
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(1000, 550));
-
-  // Select second display: origin: 800,35 ; size: 800x600
-  MultiMon_SelectSecondDisplay();
-  // This mouse event is injected relative to the second display.
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(705, 525));
-  // Events should clamp to the selected display.
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(2000, 500));
-
-  // Select first display: origin: 0,0 ; size: 800x600
-  MultiMon_SelectFirstDisplay();
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(80, 60));
-  // Events should clamp to the selected display (800,600).
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(1000, 640));
-
-  // Select entire desktop again: origin: 0,0 ; size: 1600x635
-  MultiMon_SelectAllDisplays();
-  // Events should clamp to the entire desktop (800+800, 35+600).
-  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(2000, 1000));
-
-  client_session_->DisconnectSession(ErrorCode::OK);
-  client_session_.reset();
-
-  EXPECT_EQ(7U, mouse_events_.size());
-  // Full desktop.
-  EXPECT_THAT(mouse_events_[0], EqualsMouseMoveEvent(70, 50));
-  EXPECT_THAT(mouse_events_[1], EqualsMouseMoveEvent(1000, 550));
-  // Second display.
-  EXPECT_THAT(mouse_events_[2], EqualsMouseMoveEvent(705 + kDisplay1Width,
-                                                     525 + kDisplay2YOffset));
-  EXPECT_THAT(mouse_events_[3], EqualsMouseMoveEvent(2 * kDisplay1Width - 1,
-                                                     500 + kDisplay2YOffset));
-  // First display.
-  EXPECT_THAT(mouse_events_[4], EqualsMouseMoveEvent(80, 60));
-  EXPECT_THAT(mouse_events_[5],
-              EqualsMouseMoveEvent(kDisplay1Width - 1, kDisplay1Height - 1));
-  // Full desktop.
-  EXPECT_THAT(mouse_events_[6],
-              EqualsMouseMoveEvent(2 * kDisplay1Width - 1,
-                                   kDisplay1Height + kDisplay2YOffset - 1));
-}
+// TODO(lambroslambrou): Re-implement the deleted MultiMonMouseMove
+// and MultiMonMouseMove_SameSize tests in a way that makes sense for
+// multi-stream mode.
 
 TEST_F(ClientSessionTest, DisableInputs) {
   CreateClientSession();
@@ -742,7 +557,7 @@ TEST_F(ClientSessionTest, DisableInputs) {
   // Disable input.
   client_session_->SetDisableInputs(true);
 
-  // These event shouldn't get though to the input injector.
+  // These events shouldn't get though to the input injector.
   connection_->clipboard_stub()->InjectClipboardEvent(MakeClipboardEvent("b"));
   connection_->input_stub()->InjectKeyEvent(MakeKeyEvent(true, 2));
   connection_->input_stub()->InjectKeyEvent(MakeKeyEvent(false, 2));
@@ -754,7 +569,7 @@ TEST_F(ClientSessionTest, DisableInputs) {
   connection_->input_stub()->InjectKeyEvent(MakeKeyEvent(true, 3));
   connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(300, 301));
 
-  client_session_->DisconnectSession(ErrorCode::OK);
+  client_session_->DisconnectSession(ErrorCode::OK, {}, FROM_HERE);
   client_session_.reset();
 
   EXPECT_EQ(2U, mouse_events_.size());
@@ -772,6 +587,67 @@ TEST_F(ClientSessionTest, DisableInputs) {
               EqualsClipboardEvent(kMimeTypeTextUtf8, "a"));
   EXPECT_THAT(clipboard_events_[1],
               EqualsClipboardEvent(kMimeTypeTextUtf8, "c"));
+}
+
+TEST_F(ClientSessionTest, InputAllowedFromRemotePolicy) {
+  SessionPolicies remote_policies;
+  remote_policies.allow_remote_input = true;
+  CreateClientSession();
+  ConnectClientSession(&remote_policies);
+  SetupSingleDisplay();
+
+  FakeInputInjector* input_injector =
+      desktop_environment_factory_->last_desktop_environment()
+          ->last_input_injector()
+          .get();
+  input_injector->set_key_events(&key_events_);
+  input_injector->set_mouse_events(&mouse_events_);
+  input_injector->set_clipboard_events(&clipboard_events_);
+
+  connection_->clipboard_stub()->InjectClipboardEvent(MakeClipboardEvent("a"));
+  connection_->input_stub()->InjectKeyEvent(MakeKeyEvent(true, 1));
+  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(100, 101));
+
+  client_session_->DisconnectSession(ErrorCode::OK, {}, FROM_HERE);
+  client_session_.reset();
+
+  EXPECT_EQ(1U, mouse_events_.size());
+  EXPECT_THAT(mouse_events_[0], EqualsMouseMoveEvent(100, 101));
+
+  EXPECT_EQ(2U, key_events_.size());
+  EXPECT_THAT(key_events_[0], EqualsKeyEvent(1, true));
+  EXPECT_THAT(key_events_[1], EqualsKeyEvent(1, false));
+
+  EXPECT_EQ(1U, clipboard_events_.size());
+  EXPECT_THAT(clipboard_events_[0],
+              EqualsClipboardEvent(kMimeTypeTextUtf8, "a"));
+}
+
+TEST_F(ClientSessionTest, InputDisabledFromRemotePolicy) {
+  SessionPolicies remote_policies;
+  remote_policies.allow_remote_input = false;
+  CreateClientSession();
+  ConnectClientSession(&remote_policies);
+  SetupSingleDisplay();
+
+  FakeInputInjector* input_injector =
+      desktop_environment_factory_->last_desktop_environment()
+          ->last_input_injector()
+          .get();
+  input_injector->set_key_events(&key_events_);
+  input_injector->set_mouse_events(&mouse_events_);
+  input_injector->set_clipboard_events(&clipboard_events_);
+
+  connection_->clipboard_stub()->InjectClipboardEvent(MakeClipboardEvent("a"));
+  connection_->input_stub()->InjectKeyEvent(MakeKeyEvent(true, 1));
+  connection_->input_stub()->InjectMouseEvent(MakeMouseMoveEvent(100, 101));
+
+  client_session_->DisconnectSession(ErrorCode::OK, {}, FROM_HERE);
+  client_session_.reset();
+
+  EXPECT_EQ(0U, mouse_events_.size());
+  EXPECT_EQ(0U, key_events_.size());
+  EXPECT_EQ(0U, clipboard_events_.size());
 }
 
 TEST_F(ClientSessionTest, LocalInputTest) {
@@ -844,7 +720,7 @@ TEST_F(ClientSessionTest, RestoreEventState) {
   mousedown.set_button_down(true);
   connection_->input_stub()->InjectMouseEvent(mousedown);
 
-  client_session_->DisconnectSession(ErrorCode::OK);
+  client_session_->DisconnectSession(ErrorCode::OK, {}, FROM_HERE);
   client_session_.reset();
 
   EXPECT_EQ(2U, mouse_events_.size());
@@ -976,10 +852,10 @@ TEST_F(ClientSessionTest, DataChannelCallbackIsCalled) {
 
 TEST_F(ClientSessionTest, ForwardHostSessionOptions1) {
   auto session = std::make_unique<protocol::FakeSession>();
-  auto configuration = std::make_unique<jingle_xmpp::XmlElement>(
-      jingle_xmpp::QName(kChromotingXmlNamespace, "host-configuration"));
-  configuration->SetBodyText("Detect-Updated-Region:true");
-  session->SetAttachment(0, std::move(configuration));
+  Attachment attachment;
+  attachment.host_config.emplace();
+  attachment.host_config->settings["Detect-Updated-Region"] = "true";
+  session->SetAttachment(0, attachment);
   CreateClientSession(std::move(session));
   ConnectClientSession();
   ASSERT_TRUE(desktop_environment_factory_->last_desktop_environment()
@@ -990,10 +866,10 @@ TEST_F(ClientSessionTest, ForwardHostSessionOptions1) {
 
 TEST_F(ClientSessionTest, ForwardHostSessionOptions2) {
   auto session = std::make_unique<protocol::FakeSession>();
-  auto configuration = std::make_unique<jingle_xmpp::XmlElement>(
-      jingle_xmpp::QName(kChromotingXmlNamespace, "host-configuration"));
-  configuration->SetBodyText("Detect-Updated-Region:false");
-  session->SetAttachment(0, std::move(configuration));
+  Attachment attachment;
+  attachment.host_config.emplace();
+  attachment.host_config->settings["Detect-Updated-Region"] = "false";
+  session->SetAttachment(0, attachment);
   CreateClientSession(std::move(session));
   ConnectClientSession();
   ASSERT_FALSE(desktop_environment_factory_->last_desktop_environment()

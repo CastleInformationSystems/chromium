@@ -5,20 +5,22 @@
 package org.chromium.chrome.browser.feed;
 
 import org.chromium.base.Callback;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.content_public.browser.LoadUrlParams;
 
 /** Interface for Feed actions implemented by the Browser. */
+@NullMarked
 public interface FeedActionDelegate {
     /** Information about a page visit. */
-    public class VisitResult {
+    class VisitResult {
         // Total page visit time.
         public long visitTimeMs;
     }
 
     /** Observing page load events. */
-    public interface PageLoadObserver {
+    interface PageLoadObserver {
         /**
          * Called when the page starts loading.
          *
@@ -114,9 +116,12 @@ public interface FeedActionDelegate {
      * Shows a sign in interstitial as a result of a feed user action.
      *
      * @param signinAccessPoint the entry point for the signin.
-     * @param mBottomSheetController bottomsheet controller attached to the activity.
+     * @param bottomSheetController bottomsheet controller attached to the activity.
      */
     default void showSignInInterstitial(
             @SigninAccessPoint int signinAccessPoint,
-            BottomSheetController mBottomSheetController) {}
+            BottomSheetController bottomSheetController) {}
+
+    /** Cleans up resources used by the delegate. */
+    default void destroy() {}
 }

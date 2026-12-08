@@ -26,9 +26,6 @@
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/version_info/version_info.h"
-#include "content/public/common/content_features.h"
-#include "content/public/common/content_switches.h"
-#include "content/public/common/user_agent.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
@@ -53,6 +50,10 @@
 #include "base/win/scoped_hstring.h"
 #include "base/win/scoped_winrt_initializer.h"
 #endif  // BUILDFLAG(IS_WIN)
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/device_info.h"
+#endif  // BUILDFLAG(IS_ANDROID)
 
 namespace embedder_support {
 
@@ -318,12 +319,6 @@ class UserAgentUtilsTest : public testing::Test,
  public:
   // The minor version in the reduced UA string is always "0.0.0".
   static constexpr char kReducedMinorVersion[] = "0.0.0";
-  // The minor version in the ReduceUserAgentMinorVersion experiment is always
-  // "0.X.0", where X is the frozen build version.
-  const std::string kReduceUserAgentMinorVersion =
-      "0." +
-      std::string(blink::features::kUserAgentFrozenBuildVersion.Get().data()) +
-      ".0";
   // The suffix added after "Chrome/<major_version>.0.0.0" and before
   // "Safari/537.36" in the user agent string when the kUseMobileUserAgent
   // switch is enabled.
@@ -501,23 +496,6 @@ TEST_F(UserAgentUtilsTest, UserAgentStringFull) {
       {blink::features::kReduceUserAgentMinorVersion}, {});
   { VerifyGetUserAgentFunctions(); }
 
-  // Verify that three user agent functions return the correct user agent string
-  // when both kReduceUserAgentMinorVersion and kReduceUserAgentPlatformOsCpu
-  // turn on.
-  scoped_feature_list.Reset();
-  scoped_feature_list.InitWithFeatures(
-      {blink::features::kReduceUserAgentMinorVersion,
-       blink::features::kReduceUserAgentPlatformOsCpu},
-      {});
-  { VerifyGetUserAgentFunctions(); }
-
-  // Verify that three user agent functions return the correct user agent string
-  // when kReduceUserAgentPlatformOsCpu turns on.
-  scoped_feature_list.Reset();
-  scoped_feature_list.InitWithFeatures(
-      {blink::features::kReduceUserAgentPlatformOsCpu}, {});
-  { VerifyGetUserAgentFunctions(); }
-
   // Verify that three user agent functions return the correct user agent
   // when kReduceUserAgentMinorVersion turns off.
   scoped_feature_list.Reset();
@@ -526,7 +504,7 @@ TEST_F(UserAgentUtilsTest, UserAgentStringFull) {
   { VerifyGetUserAgentFunctions(); }
 
   // Verify that three user agent functions return the correct user agent
-  // without explicit features turn on.
+  // without explicit features turned on.
   scoped_feature_list.Reset();
   scoped_feature_list.InitWithFeatures({}, {});
   { VerifyGetUserAgentFunctions(); }
@@ -541,32 +519,28 @@ TEST_F(UserAgentUtilsTest, ReduceUserAgentPlatformOsCpu) {
 #if BUILDFLAG(IS_ANDROID)
   scoped_feature_list.Reset();
   scoped_feature_list.InitWithFeatures(
-      {blink::features::kReduceUserAgentMinorVersion,
-       blink::features::kReduceUserAgentPlatformOsCpu},
-      {blink::features::kReduceUserAgentAndroidVersionDeviceModel});
-  // Verify the mobile platform and oscpu user agent string is not reduced when
+      {blink::features::kReduceUserAgentMinorVersion}, {});
+  // Verify the mobile platform and oscpu user agent string is reduced when
   // not using a mobile user agent.
   ASSERT_FALSE(command_line->HasSwitch(kUseMobileUserAgent));
   {
-    EXPECT_NE(GetUserAgent(), GenerateExpectedUserAgent());
-    EXPECT_NE(content::GetUnifiedPlatformForTesting().c_str(),
+    EXPECT_EQ(GetUserAgent(), GenerateExpectedUserAgent());
+    EXPECT_EQ(GetUnifiedPlatformForTesting().c_str(),
               GetUserAgentPlatformOsCpu(GetUserAgent()));
   }
 
-  // Verify the mobile platform and oscpu user agent string is not reduced when
-  // using a mobile user agent.
+  // Verify the mobile platform and oscpu user agent string is reduced when
+  // using a mobile user agent (but still on Android)
   command_line->AppendSwitch(kUseMobileUserAgent);
   ASSERT_TRUE(command_line->HasSwitch(kUseMobileUserAgent));
   {
-    EXPECT_NE(GetUserAgent(), GenerateExpectedUserAgent(kMobileProductSuffix));
+    EXPECT_EQ(GetUserAgent(), GenerateExpectedUserAgent(kMobileProductSuffix));
   }
 
 #else
   scoped_feature_list.Reset();
   scoped_feature_list.InitWithFeatures(
-      {blink::features::kReduceUserAgentMinorVersion,
-       blink::features::kReduceUserAgentPlatformOsCpu},
-      {});
+      {blink::features::kReduceUserAgentMinorVersion}, {});
   ASSERT_FALSE(command_line->HasSwitch(kUseMobileUserAgent));
   {
     // Verify unified platform user agent is returned.
@@ -575,8 +549,7 @@ TEST_F(UserAgentUtilsTest, ReduceUserAgentPlatformOsCpu) {
 
 #if BUILDFLAG(IS_IOS)
   // On iOS, also check the kUseMobileUserAgent flag with the features above.
-  // This is similar to the Android case above, but we do not care about
-  // kReduceUserAgentAndroidVersionDeviceModel here.
+  // This is similar to the Android case above.
   command_line->AppendSwitch(kUseMobileUserAgent);
   ASSERT_TRUE(command_line->HasSwitch(kUseMobileUserAgent));
   {
@@ -585,34 +558,19 @@ TEST_F(UserAgentUtilsTest, ReduceUserAgentPlatformOsCpu) {
 #endif  // BUILDFLAG(IS_IOS)
 #endif
 
-// Verify only reduce platform and oscpu in desktop user agent string in
-// phase 5.
-#if BUILDFLAG(IS_ANDROID)
+  // Verify we reduce platform and oscpu
   scoped_feature_list.Reset();
   scoped_feature_list.InitWithFeatures(
-      {blink::features::kReduceUserAgentMinorVersion,
-       blink::features::kReduceUserAgentPlatformOsCpu},
-      {blink::features::kReduceUserAgentAndroidVersionDeviceModel});
-  EXPECT_NE(content::GetUnifiedPlatformForTesting().c_str(),
+      {blink::features::kReduceUserAgentMinorVersion}, {});
+  EXPECT_EQ(GetUnifiedPlatformForTesting().c_str(),
             GetUserAgentPlatformOsCpu(GetUserAgent()));
-#else
-  scoped_feature_list.Reset();
-  scoped_feature_list.InitWithFeatures(
-      {blink::features::kReduceUserAgentMinorVersion,
-       blink::features::kReduceUserAgentPlatformOsCpu},
-      {});
-  EXPECT_EQ(content::GetUnifiedPlatformForTesting().c_str(),
-            GetUserAgentPlatformOsCpu(GetUserAgent()));
-#endif
 }
 
 #if BUILDFLAG(IS_ANDROID)
 TEST_F(UserAgentUtilsTest, ReduceUserAgentAndroidVersionDeviceModel) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
-      {blink::features::kReduceUserAgentMinorVersion,
-       blink::features::kReduceUserAgentAndroidVersionDeviceModel},
-      {});
+      {blink::features::kReduceUserAgentMinorVersion}, {});
   // Verify the correct user agent is returned when the UseMobileUserAgent
   // command line flag is present.
   base::test::ScopedCommandLine scoped_command_line;
@@ -674,6 +632,28 @@ TEST_F(UserAgentUtilsTest, UserAgentMetadata) {
 
 #if BUILDFLAG(IS_WIN)
   VerifyWinPlatformVersion(metadata.platform_version);
+#elif BUILDFLAG(IS_FUCHSIA)
+  EXPECT_EQ(metadata.platform_version, "");
+#elif BUILDFLAG(IS_LINUX)
+  // TODO(crbug.com/40245146): Remove this Blink feature
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      blink::features::kReduceUserAgentDataLinuxPlatformVersion);
+  {
+    auto metadata_reduced = GetUserAgentMetadata();
+    EXPECT_EQ(metadata_reduced.platform_version, "");
+  }
+  scoped_feature_list.Reset();
+
+  scoped_feature_list.InitAndDisableFeature(
+      blink::features::kReduceUserAgentDataLinuxPlatformVersion);
+  {
+    auto metadata_full = GetUserAgentMetadata();
+    int32_t major, minor, bugfix = 0;
+    base::SysInfo::OperatingSystemVersionNumbers(&major, &minor, &bugfix);
+    EXPECT_EQ(metadata_full.platform_version,
+              base::StringPrintf("%d.%d.%d", major, minor, bugfix));
+  }
 #else
   int32_t major, minor, bugfix = 0;
   base::SysInfo::OperatingSystemVersionNumbers(&major, &minor, &bugfix);
@@ -712,10 +692,10 @@ TEST_F(UserAgentUtilsTest, UserAgentMetadata) {
 #else
   EXPECT_EQ(metadata.platform, "Unknown");
 #endif
-  EXPECT_EQ(metadata.architecture, content::GetCpuArchitecture());
-  EXPECT_EQ(metadata.model, content::BuildModelInfo());
-  EXPECT_EQ(metadata.bitness, content::GetCpuBitness());
-  EXPECT_EQ(metadata.wow64, content::IsWoW64());
+  EXPECT_EQ(metadata.architecture, GetCpuArchitecture());
+  EXPECT_EQ(metadata.model, BuildModelInfo());
+  EXPECT_EQ(metadata.bitness, GetCpuBitness());
+  EXPECT_EQ(metadata.wow64, IsWoW64());
   std::vector<std::string> expected_form_factors = {
       metadata.mobile ? "Mobile" : "Desktop"};
   EXPECT_EQ(metadata.form_factors, expected_form_factors);
@@ -731,15 +711,47 @@ TEST_F(UserAgentUtilsTest, UserAgentMetadata) {
   EXPECT_TRUE(metadata.full_version.empty());
 }
 
-TEST_F(UserAgentUtilsTest, UserAgentMetadataXR) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      blink::features::kClientHintsXRFormFactor);
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(UserAgentUtilsTest, UserAgentMetadataForXrDevice) {
+  if (base::android::device_info::is_automotive()) {
+    GTEST_SKIP() << "This test should not run on automotive.";
+  }
+
+  base::android::device_info::set_is_xr_for_testing();
+  EXPECT_EQ(base::android::device_info::is_xr(), true);
+
+  // Get unified platform of the user-agent on xr device.
+  EXPECT_EQ(GetUnifiedPlatformForTesting(), "X11; Linux x86_64");
+
   auto metadata = GetUserAgentMetadata();
-  std::vector<std::string> expected_form_factors = {
-      (metadata.mobile ? "Mobile" : "Desktop"), "XR"};
+
+  // Verify the XR specific info set.
+  // TODO(crbug.com/433345971) The user agent string should contain the actual
+  // cpu type information obtained from the Android device.
+  EXPECT_EQ(metadata.architecture, "x86");
+  EXPECT_EQ(metadata.bitness, "64");
+  EXPECT_EQ(metadata.platform, "Linux");
+  EXPECT_EQ(metadata.mobile, false);
+  EXPECT_EQ(metadata.platform_version, "");
+
+  // Verify user-agent client-hints form-factors
+  std::vector<std::string> expected_form_factors = {"Desktop", "XR"};
   EXPECT_EQ(metadata.form_factors, expected_form_factors);
+
+  // The kAndroidDesktopUAPlatform changes XR devices platform client hint to
+  // Android.
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeature(
+        blink::features::kAndroidDesktopUAPlatform);
+    auto metadata_with_feature = GetUserAgentMetadata();
+    EXPECT_EQ(metadata_with_feature.platform, "Android");
+  }
+
+  // Restore the device info.
+  base::android::device_info::reset_is_xr_for_testing();
 }
+#endif  // BUILDFLAG(IS_ANDROID)
 
 TEST_F(UserAgentUtilsTest, GenerateBrandVersionListUnbranded) {
   blink::UserAgentMetadata metadata;
@@ -986,15 +998,13 @@ TEST_F(UserAgentUtilsTest, GetProductAndVersion) {
   std::string build_version;
   std::string patch_version;
 
-  // (1) Features: UserAgentReduction disabled.
+  // Feature kReduceUserAgentMinorVersion disabled.
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
       /*enabled_features=*/{}, /*disabled_features=*/{
           blink::features::kReduceUserAgentMinorVersion});
 
-  // (1a) Policies: UserAgentReduction default.
-  product =
-      GetProductAndVersion(UserAgentReductionEnterprisePolicyState::kDefault);
+  product = GetProductAndVersion();
   EXPECT_TRUE(re2::RE2::FullMatch(product, kChromeProductVersionRegex,
                                   &major_version, &minor_version,
                                   &build_version));
@@ -1003,44 +1013,18 @@ TEST_F(UserAgentUtilsTest, GetProductAndVersion) {
   EXPECT_NE(build_version, "0");
   // Patch version cannot be tested as it would be set in a release branch.
 
-  // (1b) Policies: UserAgentReduction force enabled.
-  product = GetProductAndVersion(
-      UserAgentReductionEnterprisePolicyState::kForceEnabled);
+  // Feature kReduceUserAgentMinorVersion enabled with version.
+  scoped_feature_list.Reset();
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/{blink::features::kReduceUserAgentMinorVersion},
+      /*disabled_features=*/{});
+  product = GetProductAndVersion();
   EXPECT_TRUE(re2::RE2::FullMatch(product, kChromeProductVersionRegex,
                                   &major_version, &minor_version,
                                   &build_version, &patch_version));
   EXPECT_EQ(major_version, version_info::GetMajorVersionNumber());
   EXPECT_EQ(minor_version, "0");
   EXPECT_EQ(build_version, "0");
-  EXPECT_EQ(patch_version, "0");
-
-  // (1c) Policies:: UserAgentReduction force disabled.
-  product = GetProductAndVersion(
-      UserAgentReductionEnterprisePolicyState::kForceDisabled);
-  EXPECT_TRUE(re2::RE2::FullMatch(product, kChromeProductVersionRegex,
-                                  &major_version, &minor_version,
-                                  &build_version));
-  EXPECT_EQ(major_version, version_info::GetMajorVersionNumber());
-  EXPECT_EQ(minor_version, "0");
-  EXPECT_NE(build_version, "0");
-  // Patch version cannot be tested as it would be set in a release branch.
-
-  // (2) Features: UserAgentReduction enabled with version.
-  scoped_feature_list.Reset();
-  scoped_feature_list.InitWithFeaturesAndParameters(
-      /*enabled_features=*/{{blink::features::kReduceUserAgentMinorVersion,
-                             {{{"build_version", "0000"}}}}},
-      /*disabled_features=*/{});
-
-  // (2a) Policies: UserAgentReduction default.
-  product =
-      GetProductAndVersion(UserAgentReductionEnterprisePolicyState::kDefault);
-  EXPECT_TRUE(re2::RE2::FullMatch(product, kChromeProductVersionRegex,
-                                  &major_version, &minor_version,
-                                  &build_version, &patch_version));
-  EXPECT_EQ(major_version, version_info::GetMajorVersionNumber());
-  EXPECT_EQ(minor_version, "0");
-  EXPECT_EQ(build_version, "0000");
   EXPECT_EQ(patch_version, "0");
 }
 
@@ -1063,6 +1047,148 @@ TEST_F(UserAgentUtilsTest, HeadlessUserAgent) {
 
   // In headless mode product name should have the Headless prefix.
   EXPECT_THAT(GetUserAgent(), testing::HasSubstr("HeadlessChrome/"));
+}
+
+namespace {
+
+struct BuildOSCpuInfoTestCases {
+  std::string os_version;
+  std::string cpu_type;
+  std::string expected_os_cpu_info;
+};
+
+}  // namespace
+
+TEST_F(UserAgentUtilsTest, BuildOSCpuInfoFromOSVersionAndCpuType) {
+  // clang-format off
+  const BuildOSCpuInfoTestCases test_cases[] = {
+#if BUILDFLAG(IS_WIN)
+    // On Windows, it's possible to have an empty string for CPU type.
+    {
+        /*os_version=*/"10.0",
+        /*cpu_type=*/"",
+        /*expected_os_cpu_info=*/"Windows NT 10.0",
+    },
+    {
+        /*os_version=*/"10.0",
+        /*cpu_type=*/"WOW64",
+        /*expected_os_cpu_info=*/"Windows NT 10.0; WOW64",
+    },
+    {
+        /*os_version=*/"10.0",
+        /*cpu_type=*/"Win64; x64",
+        /*expected_os_cpu_info=*/"Windows NT 10.0; Win64; x64",
+    },
+    {
+        /*os_version=*/"7.0",
+        /*cpu_type=*/"",
+        /*expected_os_cpu_info=*/"Windows NT 7.0",
+    },
+    // These cases should never happen in real life, but may be useful to detect
+    // changes when things are refactored.
+    {
+        /*os_version=*/"",
+        /*cpu_type=*/"",
+        /*expected_os_cpu_info=*/"Windows NT ",
+    },
+    {
+        /*os_version=*/"VERSION",
+        /*cpu_type=*/"CPU TYPE",
+        /*expected_os_cpu_info=*/"Windows NT VERSION; CPU TYPE",
+    },
+#elif BUILDFLAG(IS_MAC)
+    {
+        /*os_version=*/"10_15_4",
+        /*cpu_type=*/"Intel",
+        /*expected_os_cpu_info=*/"Intel Mac OS X 10_15_4",
+    },
+    // These cases should never happen in real life, but may be useful to detect
+    // changes when things are refactored.
+    {
+        /*os_version=*/"",
+        /*cpu_type=*/"",
+        /*expected_os_cpu_info=*/" Mac OS X ",
+    },
+    {
+        /*os_version=*/"VERSION",
+        /*cpu_type=*/"CPU TYPE",
+        /*expected_os_cpu_info=*/"CPU TYPE Mac OS X VERSION",
+    },
+#elif BUILDFLAG(IS_CHROMEOS)
+    {
+        /*os_version=*/"4537.56.0",
+        /*cpu_type=*/"armv7l",
+        /*expected_os_cpu_info=*/"CrOS armv7l 4537.56.0",
+    },
+    // These cases should never happen in real life, but may be useful to detect
+    // changes when things are refactored.
+    {
+        /*os_version=*/"",
+        /*cpu_type=*/"",
+        /*expected_os_cpu_info=*/"CrOS  ",
+    },
+    {
+        /*os_version=*/"VERSION",
+        /*cpu_type=*/"CPU TYPE",
+        /*expected_os_cpu_info=*/"CrOS CPU TYPE VERSION",
+    },
+#elif BUILDFLAG(IS_ANDROID)
+    {
+        /*os_version=*/"7.1.1",
+        /*cpu_type=*/"UNUSED",
+        /*expected_os_cpu_info=*/"Android 7.1.1",
+    },
+    // These cases should never happen in real life, but may be useful to detect
+    // changes when things are refactored.
+    {
+        /*os_version=*/"",
+        /*cpu_type=*/"",
+        /*expected_os_cpu_info=*/"Android ",
+    },
+    {
+        /*os_version=*/"VERSION",
+        /*cpu_type=*/"CPU TYPE",
+        /*expected_os_cpu_info=*/"Android VERSION",
+    },
+#elif BUILDFLAG(IS_FUCHSIA)
+    {
+        /*os_version=*/"VERSION",
+        /*cpu_type=*/"CPU TYPE",
+        /*expected_os_cpu_info=*/"Fuchsia",
+    },
+#endif
+  };
+  // clang-format on
+
+  for (const auto& test_case : test_cases) {
+    const std::string os_cpu_info = BuildOSCpuInfoFromOSVersionAndCpuType(
+        test_case.os_version, test_case.cpu_type);
+    EXPECT_EQ(os_cpu_info, test_case.expected_os_cpu_info);
+  }
+}
+
+TEST_F(UserAgentUtilsTest, GetCpuArchitecture) {
+  std::string arch = GetCpuArchitecture();
+
+#if BUILDFLAG(IS_ANDROID)
+  EXPECT_EQ("", arch);
+#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_POSIX)
+  EXPECT_TRUE("arm" == arch || "x86" == arch);
+#else
+#error Unsupported platform
+#endif
+}
+
+TEST_F(UserAgentUtilsTest, GetCpuBitness) {
+  std::string bitness = GetCpuBitness();
+
+#if BUILDFLAG(IS_ANDROID)
+  EXPECT_EQ("", bitness);
+#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_POSIX)
+  EXPECT_TRUE("32" == bitness || "64" == bitness);
+#else
+#error Unsupported platform
+#endif
 }
 
 }  // namespace embedder_support

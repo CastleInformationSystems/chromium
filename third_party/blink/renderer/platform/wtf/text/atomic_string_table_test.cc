@@ -6,7 +6,7 @@
 
 #include "testing/gtest/include/gtest/gtest.h"
 
-namespace WTF {
+namespace blink {
 
 TEST(WeakResultTest, BasicOperations) {
   AtomicStringTable::WeakResult null;
@@ -47,7 +47,7 @@ TEST(WeakResultTest, UTF8) {
   EXPECT_EQ(foo_unicode.Utf8(), "foo😀");
 
   AtomicStringTable::WeakResult result =
-      WTF::AtomicStringTable::Instance().WeakFindLowercase(AtomicString("FOO"));
+      AtomicStringTable::Instance().WeakFindLowercase(AtomicString("FOO"));
   EXPECT_FALSE(result.IsNull());
 
   // This is a particularly icky case; a 16-bit AtomicString that contains
@@ -55,28 +55,93 @@ TEST(WeakResultTest, UTF8) {
   // added directly to the AtomicStringTable.
   String too_wide_string("Foo");
   too_wide_string.Ensure16Bit();
-  result = WTF::AtomicStringTable::Instance().WeakFindLowercase(
+  result = AtomicStringTable::Instance().WeakFindLowercase(
       AtomicString(too_wide_string.Impl()));
   EXPECT_FALSE(result.IsNull());
 
   AtomicStringTable::WeakResult result_latin1 =
-      WTF::AtomicStringTable::Instance().WeakFindLowercase(
+      AtomicStringTable::Instance().WeakFindLowercase(
           AtomicString::FromUTF8("Foó"));
   EXPECT_FALSE(result_latin1.IsNull());
 
   // Only ASCII is lowercased.
-  result_latin1 = WTF::AtomicStringTable::Instance().WeakFindLowercase(
+  result_latin1 = AtomicStringTable::Instance().WeakFindLowercase(
       AtomicString::FromUTF8("FoÓ"));
   EXPECT_TRUE(result_latin1.IsNull());
 
   AtomicStringTable::WeakResult result_unicode =
-      WTF::AtomicStringTable::Instance().WeakFindLowercase(
+      AtomicStringTable::Instance().WeakFindLowercase(
           AtomicString::FromUTF8("foO😀"));
   EXPECT_FALSE(result_unicode.IsNull());
 
-  result_unicode = WTF::AtomicStringTable::Instance().WeakFindLowercase(
+  result_unicode = AtomicStringTable::Instance().WeakFindLowercase(
       AtomicString::FromUTF8("Goo😀"));
   EXPECT_TRUE(result_unicode.IsNull());
 }
 
-}  // namespace WTF
+TEST(AtomicStringTableTest, SmallStringCacheKeepAlive) {
+  // Small strings (length <= 7) are kept alive by the SmallStringCache.
+  // The cache holds a reference to the string, preventing it from being
+  // removed from the table even when all external references are dropped.
+  const char* kSmallString = "smcache";
+  {
+    EXPECT_TRUE(AtomicStringTable::Instance()
+                    .WeakFindForTesting(kSmallString)
+                    .IsNull());
+    AtomicString small(kSmallString);
+    EXPECT_FALSE(AtomicStringTable::Instance()
+                     .WeakFindForTesting(kSmallString)
+                     .IsNull());
+    EXPECT_EQ(small.length(), 7u);
+    EXPECT_TRUE(small.Is8Bit());
+  }
+  EXPECT_FALSE(
+      AtomicStringTable::Instance().WeakFindForTesting(kSmallString).IsNull());
+
+  // Large strings (length > 7) are NOT kept alive by the SmallStringCache.
+  const char* kLargeString = "largenotcached";
+  {
+    EXPECT_TRUE(AtomicStringTable::Instance()
+                    .WeakFindForTesting(kLargeString)
+                    .IsNull());
+    AtomicString large(kLargeString);
+    EXPECT_FALSE(AtomicStringTable::Instance()
+                     .WeakFindForTesting(kLargeString)
+                     .IsNull());
+    EXPECT_GT(large.length(), 7u);
+  }
+  // After destroying 'large', it should be removed from the table.
+  EXPECT_TRUE(
+      AtomicStringTable::Instance().WeakFindForTesting(kLargeString).IsNull());
+}
+
+TEST(AtomicStringTableTest, EmbeddedNulls) {
+  // Small strings (<= 7 chars) are stored in the SmallStringCache.
+  // They must correctly handle embedded nulls and not confuse them with
+  // shorter strings or other strings that might hash similarly.
+
+  AtomicString ltr("ltr");
+  const LChar kLtrNull[] = {'l', 't', 'r', '\0'};
+  AtomicString ltr_with_null{base::span<const LChar>(kLtrNull)};
+  const LChar kLtrNullA[] = {'l', 't', 'r', '\0', 'a'};
+  AtomicString ltr_with_null_a{base::span<const LChar>(kLtrNullA)};
+
+  EXPECT_EQ(ltr.length(), 3u);
+  EXPECT_EQ(ltr_with_null.length(), 4u);
+  EXPECT_NE(ltr, ltr_with_null);
+  EXPECT_EQ(ltr_with_null[3], '\0');
+  EXPECT_EQ(ltr_with_null_a.length(), 5u);
+  EXPECT_NE(ltr_with_null, ltr_with_null_a);
+  EXPECT_EQ(ltr_with_null_a[3], '\0');
+  EXPECT_EQ(ltr_with_null_a[4], 'a');
+
+  const LChar kNull[] = {'\0'};
+  AtomicString null_string{base::span<const LChar>(kNull)};
+
+  EXPECT_EQ(null_string.length(), 1u);
+  EXPECT_FALSE(null_string.empty());
+  EXPECT_NE(null_string, g_empty_atom);
+  EXPECT_EQ(null_string[0], '\0');
+}
+
+}  // namespace blink

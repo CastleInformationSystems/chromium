@@ -9,8 +9,6 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 
-import androidx.annotation.Nullable;
-
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.CommandLine;
@@ -18,8 +16,11 @@ import org.chromium.base.ContextUtils;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.policy.PolicyServiceFactory;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
@@ -31,17 +32,18 @@ import org.chromium.components.policy.PolicyService;
 /**
  * Manages preferences related to privacy, metrics reporting, prerendering, and network prediction.
  */
+@NullMarked
 public class PrivacyPreferencesManagerImpl implements PrivacyPreferencesManager {
     @SuppressLint("StaticFieldLeak")
-    private static PrivacyPreferencesManagerImpl sInstance;
+    private static @Nullable PrivacyPreferencesManagerImpl sInstance;
 
     private final Context mContext;
     private final SharedPreferencesManager mPrefs;
-    private PolicyService mPolicyService;
-    private PolicyService.Observer mPolicyServiceObserver;
+    private @Nullable PolicyService mPolicyService;
+    private PolicyService.@Nullable Observer mPolicyServiceObserver;
 
     // Supplier for other class to observe. Null until the supplier is requested.
-    private @Nullable ObservableSupplierImpl<Boolean> mCrashUploadPermittedSupplier;
+    private @Nullable SettableNonNullObservableSupplier<Boolean> mCrashUploadPermittedSupplier;
 
     private boolean mNativeInitialized;
 
@@ -49,8 +51,6 @@ public class PrivacyPreferencesManagerImpl implements PrivacyPreferencesManager 
         mContext = context;
         mPrefs = ChromeSharedPreferences.getInstance();
         mNativeInitialized = false;
-        // TODO(crbug.com/40836507). Clean up deprecated preference migration.
-        migrateDeprecatedPreferences();
     }
 
     public static PrivacyPreferencesManagerImpl getInstance() {
@@ -101,15 +101,6 @@ public class PrivacyPreferencesManagerImpl implements PrivacyPreferencesManager 
         mPolicyService.addObserver(mPolicyServiceObserver);
     }
 
-    protected void migrateDeprecatedPreferences() {
-        if (mPrefs.contains(ChromePreferenceKeys.PRIVACY_METRICS_REPORTING)) {
-            mPrefs.writeBoolean(
-                    ChromePreferenceKeys.PRIVACY_METRICS_REPORTING_PERMITTED_BY_USER,
-                    mPrefs.readBoolean(ChromePreferenceKeys.PRIVACY_METRICS_REPORTING, false));
-            mPrefs.removeKey(ChromePreferenceKeys.PRIVACY_METRICS_REPORTING);
-        }
-    }
-
     protected boolean isNetworkAvailable() {
         ConnectivityManager connectivityManager =
                 (ConnectivityManager) mContext.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -133,11 +124,11 @@ public class PrivacyPreferencesManagerImpl implements PrivacyPreferencesManager 
      * Get the supplier for isUsageAndCrashReportingPermitted. If the supplier is null, initialize a
      * new one. Ui Thread only.
      */
-    protected ObservableSupplierImpl<Boolean> getCrashUploadPermittedSupplier() {
+    protected SettableNonNullObservableSupplier<Boolean> getCrashUploadPermittedSupplier() {
         ThreadUtils.assertOnUiThread();
         if (mCrashUploadPermittedSupplier == null) {
             mCrashUploadPermittedSupplier =
-                    new ObservableSupplierImpl<>(isUsageAndCrashReportingPermitted());
+                    ObservableSuppliers.createNonNull(isUsageAndCrashReportingPermitted());
         }
         return mCrashUploadPermittedSupplier;
     }
@@ -234,7 +225,8 @@ public class PrivacyPreferencesManagerImpl implements PrivacyPreferencesManager 
     }
 
     @Override
-    public ObservableSupplier<Boolean> getUsageAndCrashReportingPermittedObservableSupplier() {
+    public NonNullObservableSupplier<Boolean>
+            getUsageAndCrashReportingPermittedObservableSupplier() {
         return getCrashUploadPermittedSupplier();
     }
 

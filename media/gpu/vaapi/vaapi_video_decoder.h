@@ -34,7 +34,6 @@
 #include "media/gpu/vaapi/vaapi_status.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
-#include "ui/gfx/gpu_memory_buffer.h"
 #include "ui/gfx/hdr_metadata.h"
 
 namespace media {
@@ -222,8 +221,7 @@ class VaapiVideoDecoder : public VideoDecoderMixin,
   VideoCodecProfile profile_ GUARDED_BY_CONTEXT(sequence_checker_) =
       VIDEO_CODEC_PROFILE_UNKNOWN;
   VideoColorSpace color_space_ GUARDED_BY_CONTEXT(sequence_checker_);
-  std::optional<gfx::HDRMetadata> hdr_metadata_
-      GUARDED_BY_CONTEXT(sequence_checker_);
+  gfx::HDRMetadata hdr_metadata_ GUARDED_BY_CONTEXT(sequence_checker_);
 
   // Aspect ratio from the config.
   VideoAspectRatio aspect_ratio_ GUARDED_BY_CONTEXT(sequence_checker_);

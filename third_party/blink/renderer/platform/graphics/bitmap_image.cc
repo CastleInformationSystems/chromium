@@ -33,8 +33,10 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_macros.h"
 #include "cc/paint/paint_flags.h"
+#include "cc/paint/paint_image.h"
 #include "third_party/blink/renderer/platform/graphics/bitmap_image_metrics.h"
 #include "third_party/blink/renderer/platform/graphics/deferred_image_decoder.h"
+#include "third_party/blink/renderer/platform/graphics/dom_node_id.h"
 #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
 #include "third_party/blink/renderer/platform/graphics/image_observer.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
@@ -51,12 +53,21 @@
 
 namespace blink {
 
+namespace {
+
+// Reserved ids for non-running frames.
+constexpr DOMNodeId kNormalCachedFrameId = -2;
+constexpr DOMNodeId kPausedCachedFrameId = -3;
+
 int GetRepetitionCountWithPolicyOverride(
     int actual_count,
-    mojom::blink::ImageAnimationPolicy policy) {
+    mojom::blink::ImageAnimationPolicy policy,
+    const ImageNodeAnimationInfo* node_info) {
   if (actual_count == kAnimationNone ||
       policy == mojom::blink::ImageAnimationPolicy::
-                    kImageAnimationPolicyNoAnimation) {
+                    kImageAnimationPolicyNoAnimation ||
+      (node_info &&
+       node_info->image_animation == ImageAnimationEnum::kPaused)) {
     return kAnimationNone;
   }
 
@@ -68,6 +79,8 @@ int GetRepetitionCountWithPolicyOverride(
 
   return actual_count;
 }
+
+}  // namespace
 
 BitmapImage::BitmapImage(ImageObserver* observer, bool is_multipart)
     : Image(observer, is_multipart),
@@ -84,12 +97,13 @@ BitmapImage::BitmapImage(ImageObserver* observer, bool is_multipart)
 
 BitmapImage::~BitmapImage() {}
 
-bool BitmapImage::CurrentFrameHasSingleSecurityOrigin() const {
+bool BitmapImage::HasSingleSecurityOrigin() const {
   return true;
 }
 
 void BitmapImage::DestroyDecodedData() {
-  cached_frame_ = PaintImage();
+  paused_image_paint_image_id_ = -1;
+  cached_frames_.clear();
   NotifyMemoryChanged();
 }
 
@@ -112,16 +126,18 @@ void BitmapImage::NotifyMemoryChanged() {
 }
 
 size_t BitmapImage::TotalFrameBytes() {
-  if (cached_frame_)
+  if (!cached_frames_.empty()) {
     return ClampTo<size_t>(Size().Area64() * sizeof(ImageFrame::PixelData));
+  }
   return 0u;
 }
 
 PaintImage BitmapImage::PaintImageForTesting() {
-  return CreatePaintImage();
+  return CreatePaintImage(nullptr);
 }
 
-PaintImage BitmapImage::CreatePaintImage() {
+PaintImage BitmapImage::CreatePaintImage(
+    ImageNodeAnimationInfo* image_node_animation_info) {
   sk_sp<PaintImageGenerator> generator =
       decoder_ ? decoder_->CreateGenerator() : nullptr;
   if (!generator)
@@ -130,11 +146,27 @@ PaintImage BitmapImage::CreatePaintImage() {
   auto completion_state = all_data_received_
                               ? PaintImage::CompletionState::kDone
                               : PaintImage::CompletionState::kPartiallyDone;
+
+  PaintImage::Id paint_id = paint_image_id();
+
+  if (image_node_animation_info) {
+    if (image_node_animation_info->image_animation ==
+        ImageAnimationEnum::kPaused) {
+      if (paused_image_paint_image_id_ < 0) {
+        paused_image_paint_image_id_ = PaintImage::GetNextId();
+      }
+      paint_id = paused_image_paint_image_id_;
+    } else if (image_node_animation_info->image_animation ==
+               ImageAnimationEnum::kRunning) {
+      paint_id = PaintImage::GetNextId();
+    }
+  }
+
   auto builder =
-      CreatePaintImageBuilder()
+      CreatePaintImageBuilder(paint_id)
           .set_paint_image_generator(std::move(generator))
           .set_repetition_count(GetRepetitionCountWithPolicyOverride(
-              RepetitionCount(), animation_policy_))
+              RepetitionCount(), animation_policy_, image_node_animation_info))
           .set_is_high_bit_depth(decoder_->ImageIsHighBitDepth())
           .set_completion_state(completion_state)
           .set_reset_animation_sequence_id(reset_animation_sequence_id_);
@@ -173,6 +205,12 @@ gfx::Size BitmapImage::SizeWithConfig(SizeConfig config) const {
 void BitmapImage::RecordDecodedImageType(UseCounter* use_counter) {
   BitmapImageMetrics::CountDecodedImageType(decoder_->FilenameExtension(),
                                             use_counter);
+}
+
+void BitmapImage::RecordDecodedImageC2PA(UseCounter* use_counter) {
+  if (decoder_->HasC2PAManifest()) {
+    BitmapImageMetrics::CountDecodedImageC2PA(use_counter);
+  }
 }
 
 bool BitmapImage::GetHotSpot(gfx::Point& hot_spot) const {
@@ -228,10 +266,11 @@ static inline uint64_t ImageDensityInCentiBpp(gfx::Size size,
 Image::SizeAvailability BitmapImage::DataChanged(bool all_data_received) {
   TRACE_EVENT0("blink", "BitmapImage::dataChanged");
 
-  // If the data was updated, clear the |cached_frame_| to push it to the
-  // compositor thread. Its necessary to clear the frame since more data
+  // If the data was updated, clear all caches to push them to the
+  // compositor thread. It's necessary to clear the frames since more data
   // requires a new PaintImageGenerator instance.
-  cached_frame_ = PaintImage();
+  cached_frames_.clear();
+  paused_image_paint_image_id_ = -1;
 
   // Report the image density metric right after we received all the data. The
   // SetData() call on the decoder_ (if there is one) should have decoded the
@@ -269,8 +308,33 @@ void BitmapImage::Draw(cc::PaintCanvas* canvas,
                        const gfx::RectF& src_rect,
                        const ImageDrawOptions& draw_options) {
   TRACE_EVENT0("skia", "BitmapImage::draw");
+  ImageNodeAnimationInfo node_animation_info =
+      draw_options.image_node_animation_info;
 
-  PaintImage image = PaintImageForCurrentFrame();
+  PaintImage image;
+  if (node_animation_info.node_id != kInvalidDOMNodeId) {
+    auto it = image_animation_map_.find(node_animation_info.node_id);
+    if (it != image_animation_map_.end()) {
+      ImageAnimationEnum cached_animation = it->value;
+      if (cached_animation != node_animation_info.image_animation) {
+        if ((cached_animation == ImageAnimationEnum::kNormal &&
+             node_animation_info.image_animation ==
+                 ImageAnimationEnum::kRunning)) {
+          node_animation_info.image_animation = ImageAnimationEnum::kNormal;
+        } else {
+          cached_frames_.erase(node_animation_info.node_id);
+        }
+      }
+    }
+
+    image_animation_map_.Set(node_animation_info.node_id,
+                             node_animation_info.image_animation);
+
+    image = PaintImageForCurrentFrameWithInfo(&node_animation_info);
+  } else {
+    image = PaintImageForCurrentFrame();
+  }
+
   if (!image)
     return;  // It's too early and we don't have an image yet.
 
@@ -298,7 +362,7 @@ void BitmapImage::Draw(cc::PaintCanvas* canvas,
 
   ImageOrientation orientation = ImageOrientationEnum::kDefault;
   if (draw_options.respect_orientation == kRespectImageOrientation)
-    orientation = CurrentFrameOrientation();
+    orientation = Orientation();
 
   PaintCanvasAutoRestore auto_restore(canvas, false);
   gfx::RectF adjusted_dst_rect = dst_rect;
@@ -331,11 +395,10 @@ void BitmapImage::Draw(cc::PaintCanvas* canvas,
         this, &dark_mode_flags.value(), gfx::RectFToSkRect(src_rect));
     image_flags = &dark_mode_flags.value();
   }
-  canvas->drawImageRect(
-      std::move(image), gfx::RectFToSkRect(adjusted_src_rect),
-      gfx::RectFToSkRect(adjusted_dst_rect), draw_options.sampling_options,
-      image_flags,
-      WebCoreClampingModeToSkiaRectConstraint(draw_options.clamping_mode));
+  canvas->drawImageRect(std::move(image), gfx::RectFToSkRect(adjusted_src_rect),
+                        gfx::RectFToSkRect(adjusted_dst_rect),
+                        draw_options.sampling_options, image_flags,
+                        ToSkiaRectConstraint(draw_options.clamping_mode));
 
   if (is_lazy_generated) {
     TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
@@ -369,25 +432,54 @@ bool BitmapImage::IsSizeAvailable() {
   return size_available_;
 }
 
-PaintImage BitmapImage::PaintImageForCurrentFrame() {
+PaintImage BitmapImage::PaintImageForCurrentFrameWithInfo(
+    ImageNodeAnimationInfo* image_node_animation_info) {
   auto alpha_type = decoder_ ? decoder_->AlphaType() : kUnknown_SkAlphaType;
-  if (cached_frame_ && cached_frame_.GetAlphaType() == alpha_type)
-    return cached_frame_;
 
-  cached_frame_ = CreatePaintImage();
+  DOMNodeId id = kNormalCachedFrameId;
+
+  if (image_node_animation_info) {
+    switch (image_node_animation_info->image_animation) {
+      case ImageAnimationEnum::kPaused:
+        id = kPausedCachedFrameId;
+        break;
+      case ImageAnimationEnum::kRunning:
+        id = image_node_animation_info->node_id;
+        break;
+      case ImageAnimationEnum::kNormal:
+        break;
+    }
+  }
+
+  auto it = cached_frames_.find(id);
+  if (it != cached_frames_.end()) {
+    const PaintImage& cached_frame = it->value;
+    if (cached_frame && cached_frame.GetAlphaType() == alpha_type) {
+      return cached_frame;
+    }
+  }
+
+  PaintImage new_frame = CreatePaintImage(image_node_animation_info);
 
   // BitmapImage should not be texture backed.
-  DCHECK(!cached_frame_.IsTextureBacked());
+  DCHECK(!new_frame.IsTextureBacked());
 
   // Create the SkImage backing for this PaintImage here to ensure that copies
   // of the PaintImage share the same SkImage. Skia's caching of the decoded
   // output of this image is tied to the lifetime of the SkImage. So we create
   // the SkImage here and cache the PaintImage to keep the decode alive in
   // skia's cache.
-  cached_frame_.GetSwSkImage();
+  new_frame.GetSwSkImage();
+
+  cached_frames_.Set(id, new_frame);
+
   NotifyMemoryChanged();
 
-  return cached_frame_;
+  return new_frame;
+}
+
+PaintImage BitmapImage::PaintImageForCurrentFrame() {
+  return PaintImageForCurrentFrameWithInfo(nullptr);
 }
 
 scoped_refptr<Image> BitmapImage::ImageForDefaultFrame() {
@@ -410,20 +502,20 @@ scoped_refptr<Image> BitmapImage::ImageForDefaultFrame() {
   return Image::ImageForDefaultFrame();
 }
 
-bool BitmapImage::CurrentFrameKnownToBeOpaque() {
+bool BitmapImage::IsOpaque() {
   return decoder_ ? decoder_->AlphaType() == kOpaque_SkAlphaType : false;
 }
 
-bool BitmapImage::CurrentFrameIsComplete() {
+bool BitmapImage::FirstFrameIsComplete() {
   return decoder_ && decoder_->FrameIsReceivedAtIndex(0);
 }
 
-bool BitmapImage::CurrentFrameIsLazyDecoded() {
+bool BitmapImage::IsLazyDecoded() {
   // BitmapImage supports only lazy generated images.
   return true;
 }
 
-ImageOrientation BitmapImage::CurrentFrameOrientation() const {
+ImageOrientation BitmapImage::Orientation() const {
   return decoder_ ? decoder_->OrientationAtIndex(0)
                   : ImageOrientationEnum::kDefault;
 }
@@ -451,7 +543,8 @@ int BitmapImage::RepetitionCount() {
 }
 
 void BitmapImage::ResetAnimation() {
-  cached_frame_ = PaintImage();
+  cached_frames_.clear();
+  paused_image_paint_image_id_ = -1;
   reset_animation_sequence_id_++;
 }
 

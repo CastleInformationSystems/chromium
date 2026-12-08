@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <memory>
 #include <numeric>
+#include <utility>
 
 #include "ash/api/tasks/tasks_client.h"
 #include "ash/api/tasks/tasks_types.h"
@@ -30,7 +31,6 @@
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/time/time.h"
-#include "base/types/cxx23_to_underlying.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
@@ -67,7 +67,7 @@ constexpr int kMarginBetweenGlanceables = 8;
 void SetLastExpandedGlanceables(GlanceablesContext context) {
   Shell::Get()->session_controller()->GetActivePrefService()->SetInteger(
       prefs::kGlanceablesTimeManagementLastExpandedBubble,
-      base::to_underlying(context));
+      std::to_underlying(context));
 }
 
 GlanceablesContext GetLastExpandedGlanceables() {
@@ -87,6 +87,7 @@ class TimeManagementContainer : public views::FlexLayoutView {
     if (chromeos::features::IsSystemBlurEnabled()) {
       layer()->SetFillsBoundsOpaquely(false);
       layer()->SetBackgroundBlur(ColorProvider::kBackgroundBlurSigma);
+      layer()->SetBackdropFilterQuality(ColorProvider::kBackgroundBlurQuality);
     }
 
     layer()->SetRoundedCornerRadius(
@@ -102,7 +103,7 @@ class TimeManagementContainer : public views::FlexLayoutView {
         chromeos::features::IsSystemBlurEnabled()
             ? cros_tokens::kCrosSysSystemBaseElevated
             : cros_tokens::kCrosSysSystemBaseElevatedOpaque;
-    SetBackground(views::CreateThemedSolidBackground(background_color_id));
+    SetBackground(views::CreateSolidBackground(background_color_id));
     SetBorder(std::make_unique<views::HighlightBorder>(
         kGlanceablesContainerCornerRadius,
         views::HighlightBorder::Type::kHighlightBorderOnShadow));
@@ -176,7 +177,7 @@ void GlanceableTrayBubbleView::RegisterUserProfilePrefs(
     PrefRegistrySimple* registry) {
   registry->RegisterIntegerPref(
       prefs::kGlanceablesTimeManagementLastExpandedBubble,
-      base::to_underlying(GlanceablesContext::kTasks));
+      std::to_underlying(GlanceablesContext::kTasks));
 }
 
 // static

@@ -30,6 +30,7 @@ using UkmAutofillKeyMetricsType = ukm::builders::Autofill_KeyMetrics;
 using base::Bucket;
 using base::BucketsAre;
 using test::CreateTestFormField;
+using ::testing::Each;
 
 // Parameterized test where the parameter indicates how far we went through
 // the funnel:
@@ -57,8 +58,8 @@ TEST_P(FormEventLoggerBaseFunnelTest, LogFunnelMetrics) {
        CreateTestFormField("City", "city", "", FormControlType::kInputText),
        CreateTestFormField("Street", "street", "",
                            FormControlType::kInputText)});
-  std::vector<FieldType> field_types = {ADDRESS_HOME_STATE, ADDRESS_HOME_CITY,
-                                        ADDRESS_HOME_LINE1};
+  const std::vector<FieldType> field_types = {
+      ADDRESS_HOME_STATE, ADDRESS_HOME_CITY, ADDRESS_HOME_LINE1};
 
   base::HistogramTester histogram_tester;
 
@@ -96,9 +97,7 @@ TEST_P(FormEventLoggerBaseFunnelTest, LogFunnelMetrics) {
     SubmitForm(form);
   }
 
-  FormInteractionsFlowId flow_id =
-      test_api(autofill_manager()).address_form_interactions_flow_id();
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   // Phase 2: Validate Funnel expectations.
   histogram_tester.ExpectBucketCount("Autofill.Funnel.ParsedAsType.Address", 1,
@@ -159,19 +158,23 @@ TEST_P(FormEventLoggerBaseFunnelTest, LogFunnelMetrics) {
             field_types[2], /*suggestion_accepted=*/true),
         1);
 
-    VerifyUkm(
-        &test_ukm_recorder(), form, UkmAutofillKeyMetricsType::kEntryName,
-        {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 1},
-          {UkmAutofillKeyMetricsType::kFillingAcceptanceName, 1},
-          {UkmAutofillKeyMetricsType::kFillingCorrectnessName, 1},
-          {UkmAutofillKeyMetricsType::kFillingAssistanceName, 1},
-          {UkmAutofillKeyMetricsType::kAutofillFillsName, 1},
-          {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 0},
-          {UkmAutofillKeyMetricsType::kFlowIdName, flow_id.value()},
-          {UkmAutofillKeyMetricsType::kFormTypesName,
-           AutofillMetrics::FormTypesToBitVector(
-               {FormTypeNameForLogging::kAddressForm,
-                FormTypeNameForLogging::kPostalAddressForm})}}});
+    EXPECT_THAT(
+        GetUkmEvents(test_ukm_recorder(),
+                     UkmAutofillKeyMetricsType::kEntryName),
+        UkmEventsAre(
+            {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 1},
+              {UkmAutofillKeyMetricsType::kFillingAcceptanceName, 1},
+              {UkmAutofillKeyMetricsType::kFillingCorrectnessName, 1},
+              {UkmAutofillKeyMetricsType::kFillingAssistanceName, 1},
+              {UkmAutofillKeyMetricsType::kAutofillFillsName, 1},
+              {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 0},
+              {UkmAutofillKeyMetricsType::kFormTypesName,
+               AutofillMetrics::FormTypesToBitVector(
+                   {FormTypeNameForLogging::kAddressForm,
+                    FormTypeNameForLogging::kPostalAddressForm})}}}));
+    EXPECT_THAT(GetEventUrls(test_ukm_recorder(),
+                             UkmAutofillKeyMetricsType::kEntryName),
+                Each(form.main_frame_origin().GetURL()));
   } else {
     histogram_tester.ExpectTotalCount(
         "Autofill.KeyMetrics.FillingReadiness.Address", 0);
@@ -213,8 +216,8 @@ TEST_F(FormEventLoggerBaseFunnelTest, AblationState) {
        CreateTestFormField("City", "city", "", FormControlType::kInputText),
        CreateTestFormField("Street", "street", "",
                            FormControlType::kInputText)});
-  std::vector<FieldType> field_types = {ADDRESS_HOME_STATE, ADDRESS_HOME_CITY,
-                                        ADDRESS_HOME_STREET_ADDRESS};
+  const std::vector<FieldType> field_types = {
+      ADDRESS_HOME_STATE, ADDRESS_HOME_CITY, ADDRESS_HOME_STREET_ADDRESS};
 
   base::HistogramTester histogram_tester;
 
@@ -230,7 +233,7 @@ TEST_F(FormEventLoggerBaseFunnelTest, AblationState) {
 
   SubmitForm(form);
 
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   // Phase 2: Validate Funnel expectations.
   const char* kMetrics[] = {"Autofill.Funnel.ParsedAsType",
@@ -299,9 +302,7 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogEmptyForm) {
 
   SubmitForm(form_);
 
-  FormInteractionsFlowId flow_id =
-      test_api(autofill_manager()).address_form_interactions_flow_id();
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingReadiness.Address", 1, 1);
@@ -316,16 +317,20 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogEmptyForm) {
   histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingAcceptance.GroupedByFocusedFieldType", 0);
 
-  VerifyUkm(&test_ukm_recorder(), form_, UkmAutofillKeyMetricsType::kEntryName,
-            {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 1},
-              {UkmAutofillKeyMetricsType::kFillingAssistanceName, 0},
-              {UkmAutofillKeyMetricsType::kAutofillFillsName, 0},
-              {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 0},
-              {UkmAutofillKeyMetricsType::kFlowIdName, flow_id.value()},
-              {UkmAutofillKeyMetricsType::kFormTypesName,
-               AutofillMetrics::FormTypesToBitVector(
-                   {FormTypeNameForLogging::kAddressForm,
-                    FormTypeNameForLogging::kPostalAddressForm})}}});
+  EXPECT_THAT(
+      GetUkmEvents(test_ukm_recorder(), UkmAutofillKeyMetricsType::kEntryName),
+      UkmEventsAre(
+          {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 1},
+            {UkmAutofillKeyMetricsType::kFillingAssistanceName, 0},
+            {UkmAutofillKeyMetricsType::kAutofillFillsName, 0},
+            {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 0},
+            {UkmAutofillKeyMetricsType::kFormTypesName,
+             AutofillMetrics::FormTypesToBitVector(
+                 {FormTypeNameForLogging::kAddressForm,
+                  FormTypeNameForLogging::kPostalAddressForm})}}}));
+  EXPECT_THAT(
+      GetEventUrls(test_ukm_recorder(), UkmAutofillKeyMetricsType::kEntryName),
+      Each(form_.main_frame_origin().GetURL()));
 }
 
 // Validate Autofill.KeyMetrics.* in case the user has no address profile on
@@ -343,9 +348,7 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogNoProfile) {
   SimulateUserChangedField(form_, form_.fields()[1]);
   SubmitForm(form_);
 
-  FormInteractionsFlowId flow_id =
-      test_api(autofill_manager()).address_form_interactions_flow_id();
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingReadiness.Address", 0, 1);
@@ -360,16 +363,20 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogNoProfile) {
   histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingAcceptance.GroupedByFocusedFieldType", 0);
 
-  VerifyUkm(&test_ukm_recorder(), form_, UkmAutofillKeyMetricsType::kEntryName,
-            {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 0},
-              {UkmAutofillKeyMetricsType::kFillingAssistanceName, 0},
-              {UkmAutofillKeyMetricsType::kAutofillFillsName, 0},
-              {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 2},
-              {UkmAutofillKeyMetricsType::kFlowIdName, flow_id.value()},
-              {UkmAutofillKeyMetricsType::kFormTypesName,
-               AutofillMetrics::FormTypesToBitVector(
-                   {FormTypeNameForLogging::kAddressForm,
-                    FormTypeNameForLogging::kPostalAddressForm})}}});
+  EXPECT_THAT(
+      GetUkmEvents(test_ukm_recorder(), UkmAutofillKeyMetricsType::kEntryName),
+      UkmEventsAre(
+          {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 0},
+            {UkmAutofillKeyMetricsType::kFillingAssistanceName, 0},
+            {UkmAutofillKeyMetricsType::kAutofillFillsName, 0},
+            {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 2},
+            {UkmAutofillKeyMetricsType::kFormTypesName,
+             AutofillMetrics::FormTypesToBitVector(
+                 {FormTypeNameForLogging::kAddressForm,
+                  FormTypeNameForLogging::kPostalAddressForm})}}}));
+  EXPECT_THAT(
+      GetEventUrls(test_ukm_recorder(), UkmAutofillKeyMetricsType::kEntryName),
+      Each(form_.main_frame_origin().GetURL()));
 }
 
 // Validate Autofill.KeyMetrics.* in case the user does not accept a suggestion.
@@ -386,9 +393,7 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogUserDoesNotAcceptSuggestion) {
   SimulateUserChangedField(form_, form_.fields()[1]);
   SubmitForm(form_);
 
-  FormInteractionsFlowId flow_id =
-      test_api(autofill_manager()).address_form_interactions_flow_id();
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingReadiness.Address", 1, 1);
@@ -406,17 +411,21 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogUserDoesNotAcceptSuggestion) {
           field_types_[2], /*suggestion_accepted=*/false),
       1);
 
-  VerifyUkm(&test_ukm_recorder(), form_, UkmAutofillKeyMetricsType::kEntryName,
-            {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 1},
-              {UkmAutofillKeyMetricsType::kFillingAcceptanceName, 0},
-              {UkmAutofillKeyMetricsType::kFillingAssistanceName, 0},
-              {UkmAutofillKeyMetricsType::kAutofillFillsName, 0},
-              {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 2},
-              {UkmAutofillKeyMetricsType::kFlowIdName, flow_id.value()},
-              {UkmAutofillKeyMetricsType::kFormTypesName,
-               AutofillMetrics::FormTypesToBitVector(
-                   {FormTypeNameForLogging::kAddressForm,
-                    FormTypeNameForLogging::kPostalAddressForm})}}});
+  EXPECT_THAT(
+      GetUkmEvents(test_ukm_recorder(), UkmAutofillKeyMetricsType::kEntryName),
+      UkmEventsAre(
+          {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 1},
+            {UkmAutofillKeyMetricsType::kFillingAcceptanceName, 0},
+            {UkmAutofillKeyMetricsType::kFillingAssistanceName, 0},
+            {UkmAutofillKeyMetricsType::kAutofillFillsName, 0},
+            {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 2},
+            {UkmAutofillKeyMetricsType::kFormTypesName,
+             AutofillMetrics::FormTypesToBitVector(
+                 {FormTypeNameForLogging::kAddressForm,
+                  FormTypeNameForLogging::kPostalAddressForm})}}}));
+  EXPECT_THAT(
+      GetEventUrls(test_ukm_recorder(), UkmAutofillKeyMetricsType::kEntryName),
+      Each(form_.main_frame_origin().GetURL()));
 }
 
 // Validate Autofill.KeyMetrics.* in case the user has to fix the filled data.
@@ -434,9 +443,7 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogUserFixesFilledData) {
   SimulateUserChangedField(form_, form_.fields()[1]);
   SubmitForm(form_);
 
-  FormInteractionsFlowId flow_id =
-      test_api(autofill_manager()).address_form_interactions_flow_id();
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectBucketCount(
       "Autofill.KeyMetrics.FillingReadiness.Address", 1, 1);
@@ -454,18 +461,22 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, LogUserFixesFilledData) {
           field_types_[2], /*suggestion_accepted=*/true),
       1);
 
-  VerifyUkm(&test_ukm_recorder(), form_, UkmAutofillKeyMetricsType::kEntryName,
-            {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 1},
-              {UkmAutofillKeyMetricsType::kFillingAcceptanceName, 1},
-              {UkmAutofillKeyMetricsType::kFillingCorrectnessName, 0},
-              {UkmAutofillKeyMetricsType::kFillingAssistanceName, 1},
-              {UkmAutofillKeyMetricsType::kAutofillFillsName, 1},
-              {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 1},
-              {UkmAutofillKeyMetricsType::kFlowIdName, flow_id.value()},
-              {UkmAutofillKeyMetricsType::kFormTypesName,
-               AutofillMetrics::FormTypesToBitVector(
-                   {FormTypeNameForLogging::kAddressForm,
-                    FormTypeNameForLogging::kPostalAddressForm})}}});
+  EXPECT_THAT(
+      GetUkmEvents(test_ukm_recorder(), UkmAutofillKeyMetricsType::kEntryName),
+      UkmEventsAre(
+          {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 1},
+            {UkmAutofillKeyMetricsType::kFillingAcceptanceName, 1},
+            {UkmAutofillKeyMetricsType::kFillingCorrectnessName, 0},
+            {UkmAutofillKeyMetricsType::kFillingAssistanceName, 1},
+            {UkmAutofillKeyMetricsType::kAutofillFillsName, 1},
+            {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 1},
+            {UkmAutofillKeyMetricsType::kFormTypesName,
+             AutofillMetrics::FormTypesToBitVector(
+                 {FormTypeNameForLogging::kAddressForm,
+                  FormTypeNameForLogging::kPostalAddressForm})}}}));
+  EXPECT_THAT(
+      GetEventUrls(test_ukm_recorder(), UkmAutofillKeyMetricsType::kEntryName),
+      Each(form_.main_frame_origin().GetURL()));
 }
 
 // Validate Autofill.KeyMetrics.* in case the user fixes the filled data but
@@ -486,9 +497,7 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest,
 
   // Don't submit form.
 
-  FormInteractionsFlowId flow_id =
-      test_api(autofill_manager()).address_form_interactions_flow_id();
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingReadiness.Address", 0);
@@ -503,15 +512,13 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest,
   histogram_tester.ExpectTotalCount(
       "Autofill.KeyMetrics.FillingAcceptance.GroupedByFocusedFieldType", 0);
 
-  VerifyUkm(&test_ukm_recorder(), form_, UkmAutofillKeyMetricsType::kEntryName,
-            {{{UkmAutofillKeyMetricsType::kFillingReadinessName, 0},
-              {UkmAutofillKeyMetricsType::kFillingAcceptanceName, 0},
-              {UkmAutofillKeyMetricsType::kFillingCorrectnessName, 0},
-              {UkmAutofillKeyMetricsType::kFillingAssistanceName, 0},
-              {UkmAutofillKeyMetricsType::kAutofillFillsName, 0},
-              {UkmAutofillKeyMetricsType::kFormElementUserModificationsName, 0},
-              {UkmAutofillKeyMetricsType::kFlowIdName, flow_id.value()},
-              {UkmAutofillKeyMetricsType::kFormTypesName, 2}}});
+  // No UkmAutofillKeyMetrics are recorded for non-submitted forms.
+  EXPECT_THAT(
+      GetUkmEvents(test_ukm_recorder(), UkmAutofillKeyMetricsType::kEntryName),
+      UkmEventsAre({}));
+  EXPECT_THAT(
+      GetEventUrls(test_ukm_recorder(), UkmAutofillKeyMetricsType::kEntryName),
+      Each(form_.main_frame_origin().GetURL()));
 }
 
 TEST_F(FormEventLoggerBaseKeyMetricsTest, EmailHeuristicOnlyAcceptance) {
@@ -528,7 +535,7 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, EmailHeuristicOnlyAcceptance) {
   FillTestProfile(form_);
   SubmitForm(form_);
 
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
   histogram_tester.ExpectTotalCount("Autofill.EmailHeuristicOnlyAcceptance", 1);
 }
 
@@ -566,7 +573,7 @@ TEST_F(FormEventLoggerBaseKeyMetricsTest, AcceptanceGroupedByFocusedFieldType) {
   DidShowAutofillSuggestions(form_, /*field_index=*/2);
 
   SubmitForm(form_);
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   // Field 0 is recorded as not accepted.
   histogram_tester.ExpectBucketCount(
@@ -617,8 +624,8 @@ void FormEventLoggerBaseEmailHeuristicOnlyMetricsTest::SetUp() {
 
   // Load a fillable form.
   form_ = test::GetFormData({.fields = {{.role = EMAIL_ADDRESS}}});
-  std::vector<FieldType> heuristic_types = {EMAIL_ADDRESS};
-  std::vector<FieldType> server_types = {NO_SERVER_DATA};
+  const std::vector<FieldType> heuristic_types = {EMAIL_ADDRESS};
+  const std::vector<FieldType> server_types = {NO_SERVER_DATA};
 
   autofill_manager().AddSeenForm(form_, heuristic_types, server_types);
 }
@@ -633,7 +640,7 @@ TEST_F(FormEventLoggerBaseEmailHeuristicOnlyMetricsTest, UserDoesNotAccept) {
   DidShowAutofillSuggestions(form_);
   SubmitForm(form_);
 
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectBucketCount("Autofill.EmailHeuristicOnlyAcceptance", 0,
                                      1);
@@ -650,7 +657,7 @@ TEST_F(FormEventLoggerBaseEmailHeuristicOnlyMetricsTest, UserAccepts) {
   FillTestProfile(form_);
   SubmitForm(form_);
 
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectBucketCount("Autofill.EmailHeuristicOnlyAcceptance", 1,
                                      1);
@@ -670,7 +677,7 @@ TEST_F(FormEventLoggerBaseEmailHeuristicOnlyMetricsTest, NoEmailField) {
   FillTestProfile(form_);
   SubmitForm(form_);
 
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectTotalCount("Autofill.EmailHeuristicOnlyAcceptance", 0);
 }
@@ -680,7 +687,7 @@ TEST_F(FormEventLoggerBaseEmailHeuristicOnlyMetricsTest, ServerTypeKnown) {
 
   // Reset the form to include only a known server type.
   form_ = test::GetFormData({.fields = {{.role = EMAIL_ADDRESS}}});
-  std::vector<FieldType> field_types = {EMAIL_ADDRESS};
+  const std::vector<FieldType> field_types = {EMAIL_ADDRESS};
   autofill_manager().AddSeenForm(form_, field_types, field_types);
 
   // Simulate that suggestion is shown and user accepts it.
@@ -691,37 +698,14 @@ TEST_F(FormEventLoggerBaseEmailHeuristicOnlyMetricsTest, ServerTypeKnown) {
   FillTestProfile(form_);
   SubmitForm(form_);
 
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectTotalCount("Autofill.EmailHeuristicOnlyAcceptance", 0);
 }
 
-TEST_F(FormEventLoggerBaseEmailHeuristicOnlyMetricsTest, NotFormTag) {
-  base::HistogramTester histogram_tester;
-
-  // Set the form to appear outside a <form> tag, which means it is not eligible
-  // for the email heuristic only metric.
-  form_.set_renderer_id(FormRendererId());
-
-  // Simulate that suggestion is shown and user accepts it.
-  SeeForm(form_);
-  autofill_manager().OnAskForValuesToFillTest(form_,
-                                              form_.fields()[0].global_id());
-  DidShowAutofillSuggestions(form_);
-  FillTestProfile(form_);
-  SubmitForm(form_);
-
-  ResetDriverToCommitMetrics();
-
-  histogram_tester.ExpectTotalCount("Autofill.EmailHeuristicOnlyAcceptance", 0);
-}
-
-// Tests that when `kAutofillEnableEmailHeuristicOutsideForms` is enabled, email
-// fields are supported outside of form tags and email heuristics only metrics
-// are reported.
+// Tests that email fields are supported outside of form tags and email
+// heuristics only metrics are reported.
 TEST_F(FormEventLoggerBaseEmailHeuristicOnlyMetricsTest, FormTagNotRequired) {
-  base::test::ScopedFeatureList features_{
-      features::kAutofillEnableEmailHeuristicOutsideForms};
   base::HistogramTester histogram_tester;
 
   // Set the form to appear outside a <form> tag, which means it is not eligible
@@ -736,7 +720,7 @@ TEST_F(FormEventLoggerBaseEmailHeuristicOnlyMetricsTest, FormTagNotRequired) {
   FillTestProfile(form_);
   SubmitForm(form_);
 
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectTotalCount("Autofill.EmailHeuristicOnlyAcceptance", 1);
 }
@@ -759,7 +743,7 @@ TEST_F(FormEventLoggerBaseEmailHeuristicOnlyMetricsTest, TooManyFields) {
   FillTestProfile(form_);
   SubmitForm(form_);
 
-  ResetDriverToCommitMetrics();
+  DeleteDriverToCommitMetrics();
 
   histogram_tester.ExpectTotalCount("Autofill.EmailHeuristicOnlyAcceptance", 0);
 }

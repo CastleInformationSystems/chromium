@@ -15,6 +15,7 @@
 #include "base/values.h"
 #include "base/version.h"
 #include "build/build_config.h"
+#include "chrome/updater/external_constants.h"
 #include "chrome/updater/test/integration_test_commands.h"
 #include "chrome/updater/test/integration_tests_impl.h"
 #include "chrome/updater/test/server.h"
@@ -51,7 +52,7 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
     updater::test::ExpectClean(updater_scope_);
   }
 
-  void Install(const base::Value::List& switches) const override {
+  void Install(const base::ListValue& switches) const override {
     updater::test::Install(updater_scope_, switches);
   }
 
@@ -64,7 +65,7 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
                             const bool expect_success,
                             const bool wait_for_the_installer,
                             const int expected_exit_code,
-                            const base::Value::List& additional_switches,
+                            const base::ListValue& additional_switches,
                             const base::FilePath& updater_path) const override {
     updater::test::InstallUpdaterAndApp(
         updater_scope_, app_id, is_silent_install, tag,
@@ -85,29 +86,32 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
 
   void EnterTestMode(const GURL& update_url,
                      const GURL& crash_upload_url,
-                     const GURL& device_management_url,
                      const GURL& app_logo_url,
+                     const GURL& event_logging_url,
                      base::TimeDelta idle_timeout,
                      base::TimeDelta server_keep_alive_time,
-                     base::TimeDelta ceca_connection_timeout) const override {
+                     base::TimeDelta ceca_connection_timeout,
+                     std::optional<EventLoggingPermissionProvider>
+                         event_logging_permission_provider) const override {
     updater::test::EnterTestMode(
-        update_url, crash_upload_url, device_management_url, app_logo_url,
-        idle_timeout, server_keep_alive_time, ceca_connection_timeout);
+        update_url, crash_upload_url, app_logo_url, event_logging_url,
+        idle_timeout, server_keep_alive_time, ceca_connection_timeout,
+        std::move(event_logging_permission_provider));
   }
 
   void ExitTestMode() const override {
     updater::test::ExitTestMode(updater_scope_);
   }
 
-  void ExpectSelfUpdateSequence(ScopedServer* test_server) const override {
+  void ExpectSelfUpdateSequence(ScopedServer& test_server) const override {
     updater::test::ExpectSelfUpdateSequence(updater_scope_, test_server);
   }
 
-  void SetDictPolicies(const base::Value::Dict& values) const override {
+  void SetDictPolicies(const base::DictValue& values) const override {
     updater::test::SetDictPolicies(values);
   }
 
-  void SetPlatformPolicies(const base::Value::Dict& values) const override {
+  void SetPlatformPolicies(const base::DictValue& values) const override {
     updater::test::SetPlatformPolicies(values);
   }
 
@@ -115,31 +119,39 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
     updater::test::SetMachineManaged(is_managed_device);
   }
 
-  void ExpectPing(ScopedServer* test_server,
+  void ExpectPing(ScopedServer& test_server,
                   int event_type,
                   std::optional<GURL> target_url) const override {
     updater::test::ExpectPing(updater_scope_, test_server, event_type,
                               target_url);
   }
 
-  void ExpectAppCommandPing(ScopedServer* test_server,
-                            const std::string& appid,
-                            const std::string& appcommandid,
-                            int errorcode,
-                            int eventresult,
-                            int event_type,
-                            const base::Version& version) const override {
-    updater::test::ExpectAppCommandPing(updater_scope_, test_server, appid,
-                                        appcommandid, errorcode, eventresult,
-                                        event_type, version);
+  void ExpectInstallSource(ScopedServer& test_server,
+                           const std::string& install_source) const override {
+    updater::test::ExpectInstallSource(updater_scope_, test_server,
+                                       install_source);
   }
 
-  void ExpectUpdateCheckRequest(ScopedServer* test_server) const override {
+  void ExpectAppCommandPing(
+      ScopedServer& test_server,
+      const std::string& appid,
+      const std::string& appcommandid,
+      int errorcode,
+      int eventresult,
+      int event_type,
+      const base::Version& version,
+      const base::Version& updater_version) const override {
+    updater::test::ExpectAppCommandPing(updater_scope_, test_server, appid,
+                                        appcommandid, errorcode, eventresult,
+                                        event_type, version, updater_version);
+  }
+
+  void ExpectUpdateCheckRequest(ScopedServer& test_server) const override {
     updater::test::ExpectUpdateCheckRequest(updater_scope_, test_server);
   }
 
   void ExpectUpdateCheckSequence(
-      ScopedServer* test_server,
+      ScopedServer& test_server,
       const std::string& app_id,
       UpdateService::Priority priority,
       const base::Version& from_version,
@@ -150,7 +162,7 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
                                              to_version, updater_version);
   }
 
-  void ExpectUpdateSequence(ScopedServer* test_server,
+  void ExpectUpdateSequence(ScopedServer& test_server,
                             const std::string& app_id,
                             const std::string& install_data_index,
                             UpdateService::Priority priority,
@@ -159,15 +171,16 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
                             bool do_fault_injection,
                             bool skip_download,
                             const base::Version& updater_version,
-                            const std::string& event_regex) const override {
+                            const std::string& event_regex,
+                            bool use_xz) const override {
     updater::test::ExpectUpdateSequence(
         updater_scope_, test_server, app_id, install_data_index, priority,
         from_version, to_version, do_fault_injection, skip_download,
-        updater_version);
+        updater_version, event_regex, use_xz);
   }
 
   void ExpectUpdateSequenceBadHash(
-      ScopedServer* test_server,
+      ScopedServer& test_server,
       const std::string& app_id,
       const std::string& install_data_index,
       UpdateService::Priority priority,
@@ -178,7 +191,7 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
         from_version, to_version);
   }
 
-  void ExpectInstallSequence(ScopedServer* test_server,
+  void ExpectInstallSequence(ScopedServer& test_server,
                              const std::string& app_id,
                              const std::string& install_data_index,
                              UpdateService::Priority priority,
@@ -195,7 +208,7 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
   }
 
   void ExpectEnterpriseCompanionAppOTAInstallSequence(
-      ScopedServer* test_server) const override {
+      ScopedServer& test_server) const override {
     updater::test::ExpectEnterpriseCompanionAppOTAInstallSequence(test_server);
   }
 
@@ -215,8 +228,9 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
     updater::test::SetupFakeUpdaterLowerVersion(updater_scope_);
   }
 
-  void SetupRealUpdater(const base::FilePath& updater_path) const override {
-    updater::test::SetupRealUpdater(updater_scope_, updater_path);
+  void SetupRealUpdater(const base::FilePath& updater_path,
+                        const base::ListValue& switches) const override {
+    updater::test::SetupRealUpdater(updater_scope_, updater_path, switches);
   }
 
   void SetExistenceCheckerPath(const std::string& app_id,
@@ -289,6 +303,11 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
     updater::test::RunServer(updater_scope_, exit_code, internal);
   }
 
+  void RunUpdateApps(int exit_code,
+                     const base::Version& version) const override {
+    updater::test::RunUpdateApps(updater_scope_, exit_code, version);
+  }
+
   void RegisterApp(const RegistrationRequest& registration) const override {
     updater::test::RegisterApp(updater_scope_, registration);
   }
@@ -310,8 +329,7 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
 
   void UpdateAll() const override { updater::test::UpdateAll(updater_scope_); }
 
-  void GetAppStates(
-      const base::Value::Dict& expected_app_states) const override {
+  void GetAppStates(const base::DictValue& expected_app_states) const override {
     updater::test::GetAppStates(updater_scope_, expected_app_states);
   }
 
@@ -356,17 +374,23 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
     updater::test::ExpectLegacyProcessLauncherSucceeds(updater_scope_);
   }
 
+  void ExpectProcessLauncherLaunchCmdLineSucceeds() const override {
+    updater::test::ExpectProcessLauncherLaunchCmdLineSucceeds(updater_scope_);
+  }
+
   void ExpectLegacyAppCommandWebSucceeds(
       const std::string& app_id,
       const std::string& command_id,
-      const base::Value::List& parameters,
+      const base::ListValue& parameters,
       int expected_exit_code) const override {
     updater::test::ExpectLegacyAppCommandWebSucceeds(
         updater_scope_, app_id, command_id, parameters, expected_exit_code);
   }
 
-  void ExpectLegacyPolicyStatusSucceeds() const override {
-    updater::test::ExpectLegacyPolicyStatusSucceeds(updater_scope_);
+  void ExpectLegacyPolicyStatusSucceeds(
+      const base::Version& updater_version) const override {
+    updater::test::ExpectLegacyPolicyStatusSucceeds(updater_scope_,
+                                                    updater_version);
   }
 
   void LegacyInstallApp(const std::string& app_id,
@@ -381,11 +405,27 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
   void RunHandoff(const std::string& app_id) const override {
     updater::test::RunHandoff(updater_scope_, app_id);
   }
+
+  void InstallScheduledTask(bool run_elevated,
+                            const std::string& task_name,
+                            bool use_task_subfolders) const override {
+    ADD_FAILURE() << "This test function is only called for the system scope";
+  }
+  void IsScheduledTaskRegistered(bool run_elevated,
+                                 const std::string& task_name,
+                                 bool use_task_subfolders) const override {
+    ADD_FAILURE() << "This test function is only called for the system scope";
+  }
+  void DeleteScheduledTask(bool run_elevated,
+                           const std::string& task_name,
+                           bool use_task_subfolders) const override {
+    ADD_FAILURE() << "This test function is only called for the system scope";
+  }
 #endif  // BUILDFLAG(IS_WIN)
 
   void InstallAppViaService(
       const std::string& app_id,
-      const base::Value::Dict& expected_final_values) const override {
+      const base::DictValue& expected_final_values) const override {
     updater::test::InstallAppViaService(updater_scope_, app_id,
                                         expected_final_values);
   }
@@ -444,7 +484,16 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
       std::optional<UpdaterScope> store_flag,
       std::optional<std::string> want_tag) const override {
     updater::test::ExpectKSAdminFetchTag(updater_scope_, elevate, product_id,
-                                         xc_path, store_flag, want_tag);
+                                         xc_path, store_flag,
+                                         std::move(want_tag));
+  }
+
+  void ExpectKSAdminXattrBrand(
+      bool elevate,
+      const base::FilePath& path,
+      std::optional<std::string> want_brand) const override {
+    updater::test::ExpectKSAdminXattrBrand(updater_scope_, elevate, path,
+                                           std::move(want_brand));
   }
 #endif  // BUILDFLAG(IS_MAC)
 
@@ -474,9 +523,13 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
   }
 
   void RunOfflineInstall(bool is_legacy_install,
-                         bool is_silent_install) override {
+                         bool is_silent_install,
+                         int installer_result,
+                         int installer_error,
+                         const std::string& install_source) override {
     updater::test::RunOfflineInstall(updater_scope_, is_legacy_install,
-                                     is_silent_install);
+                                     is_silent_install, installer_result,
+                                     installer_error, install_source);
   }
 
   void RunOfflineInstallOsNotSupported(bool is_legacy_install,
@@ -484,6 +537,23 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
                                        const std::string& language) override {
     updater::test::RunOfflineInstallOsNotSupported(
         updater_scope_, is_legacy_install, is_silent_install, language);
+  }
+
+  void RunMockOfflineMetaInstall(const std::string& app_id,
+                                 const base::Version& version,
+                                 const std::string& tag,
+                                 const base::FilePath& installer_path,
+                                 const std::string& arguments,
+                                 bool is_silent_install,
+                                 const std::string& platform,
+                                 const std::string& installer_text,
+                                 const bool always_launch_cmd,
+                                 const int expected_exit_code,
+                                 bool expect_success) override {
+    updater::test::RunMockOfflineMetaInstall(
+        updater_scope_, app_id, version, tag, installer_path, arguments,
+        is_silent_install, platform, installer_text, always_launch_cmd,
+        expected_exit_code, expect_success);
   }
 
   void DMPushEnrollmentToken(const std::string& enrollment_token) override {
@@ -500,16 +570,8 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
     updater::test::InstallEnterpriseCompanionApp();
   }
 
-  void InstallBrokenEnterpriseCompanionApp() override {
-    updater::test::InstallBrokenEnterpriseCompanionApp();
-  }
-
-  void UninstallBrokenEnterpriseCompanionApp() override {
-    updater::test::UninstallBrokenEnterpriseCompanionApp();
-  }
-
   void InstallEnterpriseCompanionAppOverrides(
-      const base::Value::Dict& external_overrides) override {
+      const base::DictValue& external_overrides) override {
     updater::test::InstallEnterpriseCompanionAppOverrides(external_overrides);
   }
 
@@ -519,6 +581,16 @@ class IntegrationTestCommandsUser : public IntegrationTestCommands {
 
   void UninstallEnterpriseCompanionApp() override {
     updater::test::UninstallEnterpriseCompanionApp();
+  }
+
+  void SetAppAllowsUsageStats(const std::string& identifier,
+                              bool allowed) override {
+    updater::test::SetAppAllowsUsageStats(UpdaterScope::kUser, identifier,
+                                          allowed);
+  }
+
+  void ClearAppAllowsUsageStats(const std::string& identifier) override {
+    updater::test::ClearAppAllowsUsageStats(UpdaterScope::kUser, identifier);
   }
 
  private:

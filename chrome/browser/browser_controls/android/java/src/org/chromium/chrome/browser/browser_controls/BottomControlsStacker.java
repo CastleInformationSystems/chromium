@@ -17,7 +17,6 @@ import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.cc.input.BrowserControlsState;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.ui.OffsetTagConstraints;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.display.DisplayUtil;
@@ -28,6 +27,9 @@ import java.lang.annotation.RetentionPolicy;
 /**
  * Coordinator class for UI layers in the bottom browser controls. This class manages the relative
  * y-axis position for every registered bottom control elements, and their background colors.
+ *
+ * <p>Background colors are automatically coordinated based on layer positioning - the bottom-most
+ * visible layer that provides a background color will be used for the entire bottom controls.
  */
 @NullMarked
 public class BottomControlsStacker implements BrowserControlsStateProvider.Observer {
@@ -43,23 +45,24 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
     @IntDef({
         LayerType.PROGRESS_BAR,
         LayerType.TABSTRIP_TOOLBAR,
-        LayerType.TABSTRIP_TOOLBAR_BELOW_READALOUD,
         LayerType.READ_ALOUD_PLAYER,
         LayerType.BOTTOM_TOOLBAR,
         LayerType.BOTTOM_CHIN,
+        LayerType.BOTTOM_SHEET,
         LayerType.TEST_BOTTOM_LAYER
     })
     public @interface LayerType {
         // The progress bar during page loading. This layer has a height of 0 and overlaps the next
         // visible layer in the stack.
         int PROGRESS_BAR = 0;
-        int TABSTRIP_TOOLBAR = 1;
         int READ_ALOUD_PLAYER = 2;
-        // Temporary layer that allows us to flag guard the new behavior of stacking the tabstrip
-        // toolbar below, rather than above, the readadloud player.
-        int TABSTRIP_TOOLBAR_BELOW_READALOUD = 3;
+        int TABSTRIP_TOOLBAR = 3;
         int BOTTOM_TOOLBAR = 4;
         int BOTTOM_CHIN = 5;
+        // Bottom sheet as a browser control layer. This is used to position bottom sheet in
+        // respect to other bottom controls, and/or specialized bottom sheets that can push web
+        // content up in PEEK state.
+        int BOTTOM_SHEET = 6;
 
         // Layer that's used for testing.
         int TEST_BOTTOM_LAYER = 100;
@@ -116,10 +119,10 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
     // The pre-defined stack order for different bottom controls.
     private static final @LayerType int[] STACK_ORDER =
             new int[] {
+                LayerType.BOTTOM_SHEET,
                 LayerType.PROGRESS_BAR,
-                LayerType.TABSTRIP_TOOLBAR,
                 LayerType.READ_ALOUD_PLAYER,
-                LayerType.TABSTRIP_TOOLBAR_BELOW_READALOUD,
+                LayerType.TABSTRIP_TOOLBAR,
                 LayerType.BOTTOM_TOOLBAR,
                 LayerType.BOTTOM_CHIN,
                 LayerType.TEST_BOTTOM_LAYER
@@ -142,10 +145,10 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
 
     private int mTotalHeight = INVALID_HEIGHT;
     private int mTotalMinHeight = INVALID_HEIGHT;
-    private int mTotalHeightFromSetter = INVALID_HEIGHT;
-    private int mTotalMinHeightFromSetter = INVALID_HEIGHT;
 
     private @Nullable BrowserControlsOffsetTagsInfo mOffsetTagsInfo;
+
+    private @ColorInt int mCurrentBackgroundColor;
 
     // The default state is used before any visibility constraint changes occur (ex. reopening
     // chrome after it has been closed.) It must be set to SHOWN to allow the browser to initialize
@@ -247,11 +250,10 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
      * @param animate Whether animate the browser controls size change.
      */
     public void requestLayerUpdate(boolean animate) {
-        assert isEnabled();
-
         updateLayerVisibilitiesAndSizes();
         updateBrowserControlsHeight(animate);
-        if (mBrowserControlsSizer.offsetOverridden() && isDispatchingYOffset()) {
+        updateBackgroundColorFromLayers();
+        if (mBrowserControlsSizer.offsetOverridden()) {
             repositionLayers(
                     mBrowserControlsSizer.getBottomControlOffset(),
                     mBrowserControlsSizer.getBottomControlsMinHeightOffset(),
@@ -278,42 +280,43 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
     }
 
     /**
-     * Note: New callers should just use #requestLayerUpdate directly.
-     *
-     * <p>Request update the bottom controls height. Internally, the call is routed to the inner
-     * {@link BrowserControlsSizer}.
-     *
-     * @param height The new height for the bottom browser controls
-     * @param minHeight The new min height for the bottom browser controls.
-     * @param animate Whether the height change required to be animated.
-     * @see BrowserControlsSizer#setBottomControlsHeight(int, int)
-     * @see BrowserControlsSizer#setAnimateBrowserControlsHeightChanges(boolean)
-     */
-    public void setBottomControlsHeight(int height, int minHeight, boolean animate) {
-        mTotalHeightFromSetter = height;
-        mTotalMinHeightFromSetter = minHeight;
-
-        if (!isEnabled()) {
-            mBrowserControlsSizer.setBottomControlsHeight(height, minHeight);
-        } else {
-            requestLayerUpdate(animate);
-            // Verify the height and min height match the layer setup.
-            logIfHeightMismatch(
-                    /* expected= */ "HeightFromSetter",
-                    mTotalHeightFromSetter,
-                    mTotalMinHeightFromSetter,
-                    /* actual= */ "LayerHeightCalc",
-                    mTotalHeight,
-                    mTotalMinHeight);
-        }
-    }
-
-    /**
      * @see BrowserControlsSizer#notifyBackgroundColor(int).
      */
     public void notifyBackgroundColor(@ColorInt int color) {
-        // TODO(crbug.com/345488108): Handle #notifyBackgroundColor in this class.
+        mCurrentBackgroundColor = color;
         mBrowserControlsSizer.notifyBackgroundColor(color);
+    }
+
+    /**
+     * Updates the background color based on the currently visible layers. The color is determined
+     * by the bottom-most visible layer that provides a background color.
+     */
+    private void updateBackgroundColorFromLayers() {
+        @ColorInt int newBackgroundColor = 0;
+
+        // Find the bottom-most visible layer that provides a background color
+        // Iterate through layers in reverse stack order (bottom to top).
+        for (int i = STACK_ORDER.length - 1; i >= 0; i--) {
+            int layerType = STACK_ORDER[i];
+            BottomControlsLayer layer = mLayers.get(layerType);
+
+            if (layer == null || !mLayerVisibilities.get(layerType)) {
+                continue;
+            }
+
+            Integer layerColor = layer.getBackgroundColor();
+            if (layerColor != null && layerColor != 0) {
+                newBackgroundColor = layerColor;
+                break;
+            }
+        }
+
+        // Only notify if the color has changed.
+        // TODO(crbug.com/430084697): Properly handle cases when newBackgroundColor == 0.
+        if (newBackgroundColor != mCurrentBackgroundColor && newBackgroundColor != 0) {
+            mCurrentBackgroundColor = newBackgroundColor;
+            mBrowserControlsSizer.notifyBackgroundColor(mCurrentBackgroundColor);
+        }
     }
 
     /**
@@ -332,65 +335,56 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
     @Override
     public void onBottomControlsHeightChanged(
             int bottomControlsHeight, int bottomControlsMinHeight) {
-        // Use warning instead of assert, as there are still use cases that's referenced
-        // from custom tabs.
-        logIfHeightMismatch(
-                /* expected= */ "HeightFromSetter",
-                mTotalHeightFromSetter,
-                mTotalMinHeightFromSetter,
-                /* actual= */ "onBottomControlsHeightChanged",
-                bottomControlsHeight,
-                bottomControlsMinHeight);
-
-        // Verification when we are using layers.
-        if (isEnabled()) {
-            logIfHeightMismatch(
-                    /* expected= */ "LayerHeightCalc",
-                    mTotalHeight,
-                    mTotalMinHeight,
-                    /* actual= */ "onBottomControlsHeightChanged",
-                    bottomControlsHeight,
-                    bottomControlsMinHeight);
-
-            // If animations are enabled, calls to #onControlsOffsetChanged will reposition the
-            // layers. If animations aren't enabled, no such calls will occur, and #repositionLayers
-            // should be triggered here.
-            if (isDispatchingYOffset()
-                    && !mBrowserControlsSizer.shouldAnimateBrowserControlsHeightChanges()) {
-                repositionLayers(
-                        mBrowserControlsSizer.getBottomControlOffset(),
-                        mBrowserControlsSizer.getBottomControlsMinHeightOffset(),
-                        false,
-                        isVisibilityForced());
-            }
+        // If animations are enabled, calls to #onControlsOffsetChanged will reposition the
+        // layers. If animations aren't enabled, no such calls will occur, and #repositionLayers
+        // should be triggered here.
+        if (!mBrowserControlsSizer.shouldAnimateBrowserControlsHeightChanges()) {
+            repositionLayers(
+                    mBrowserControlsSizer.getBottomControlOffset(),
+                    mBrowserControlsSizer.getBottomControlsMinHeightOffset(),
+                    false,
+                    isVisibilityForced());
         }
     }
 
     @Override
-    public void onControlsConstraintsChanged(
+    public void onOffsetTagsInfoChanged(
             BrowserControlsOffsetTagsInfo oldOffsetTagsInfo,
             BrowserControlsOffsetTagsInfo offsetTagsInfo,
-            @BrowserControlsState int constraints) {
+            @BrowserControlsState int constraints,
+            boolean shouldUpdateOffsets) {
         mBrowserControlsState = constraints;
-        if (ChromeFeatureList.sBcivBottomControls.isEnabled()) {
-            mOffsetTagsInfo = offsetTagsInfo;
-            int additionalHeight = 0;
-            for (int layerType : STACK_ORDER) {
-                BottomControlsLayer layer = mLayers.get(layerType);
-                if (layer == null) continue;
+        mOffsetTagsInfo = offsetTagsInfo;
+        int additionalHeight = 0;
+        for (int layerType : STACK_ORDER) {
+            BottomControlsLayer layer = mLayers.get(layerType);
+            if (layer == null) continue;
+
+            if (isLayerNonScrollable(layer.getType())) {
+                layer.clearOffsetTag();
+            } else {
                 additionalHeight += layer.updateOffsetTag(offsetTagsInfo);
             }
+        }
 
-            int totalHeight = mTotalHeight;
-            if (totalHeight == INVALID_HEIGHT) {
-                // TODO(crbug.com/395937483): Investigate if this causes any other bugs.
-                Log.w(TAG, "Using mTotalHeight before initialization");
+        int totalHeight = mTotalHeight;
+        if (totalHeight == INVALID_HEIGHT) {
+            // TODO(crbug.com/463962392): Investigate if this causes any other bugs.
+            Log.w(TAG, "Using mTotalHeight before initialization");
 
-                totalHeight = 0;
-            }
+            totalHeight = 0;
+        }
 
-            offsetTagsInfo.mBottomControlsConstraints =
-                    new OffsetTagConstraints(0, 0, 0, totalHeight + additionalHeight);
+        mBrowserControlsSizer.setBottomControlsAdditionalHeight(additionalHeight);
+        offsetTagsInfo.mBottomControlsConstraints =
+                new OffsetTagConstraints(0, 0, 0, totalHeight + additionalHeight);
+
+        if (shouldUpdateOffsets) {
+            repositionLayers(
+                    mBrowserControlsSizer.getBottomControlOffset(),
+                    mBrowserControlsSizer.getBottomControlsMinHeightOffset(),
+                    false,
+                    isVisibilityForced());
         }
     }
 
@@ -404,7 +398,7 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
             boolean bottomControlsMinHeightChanged,
             boolean requestNewFrame,
             boolean isVisibilityForced) {
-        if (mLayers.size() == 0 || !isDispatchingYOffset()) return;
+        if (mLayers.size() == 0) return;
         repositionLayers(
                 bottomOffset,
                 bottomControlsMinHeightOffset,
@@ -418,7 +412,6 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
             int bottomControlsMinHeightOffset,
             boolean animated,
             boolean offsetsAppliedByBrowser) {
-
         // 0. Initialize the offset for each layer.
         SparseIntArray yOffsetOfLayers = new SparseIntArray(STACK_ORDER.length);
         int height = 0;
@@ -459,7 +452,7 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
             //
             // When the offsets are applied by the browser, the browser should be in full control of
             // the layers' positions, and the behavior is identical to having BCIV disabled.
-            if (ChromeFeatureList.sBcivBottomControls.isEnabled() && !offsetsAppliedByBrowser) {
+            if (!offsetsAppliedByBrowser) {
                 layerYOffset = mLayerRestingOffsets.get(type);
             } else {
                 boolean shouldScrollOff = shouldLayerScrollOff(layer, totalMinHeight);
@@ -496,18 +489,18 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
 
                     minHeightBottomOffset = Math.min(minHeightBottomOffset, mTotalHeight);
                 }
+
+                logIfHeightMismatch(
+                        "Heights before #repositionLayers",
+                        mTotalHeight,
+                        mTotalMinHeight,
+                        "First pass in #repositionLayers",
+                        height,
+                        totalMinHeight);
             }
 
             yOffsetOfLayers.put(type, layerYOffset);
         }
-
-        logIfHeightMismatch(
-                "Heights before #repositionLayers",
-                mTotalHeight,
-                mTotalMinHeight,
-                "First pass in #repositionLayers",
-                height,
-                totalMinHeight);
 
         // 2. If animated, compare and fix the yOffset with the previous mLayerOffsets if reposition
         // is caused by an animated browser controls height adjustment. This needs to run in a
@@ -615,14 +608,12 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
             // than one non-scrollable layer exists.
             mHasMoreThanOneNonScrollableLayer = minHeight != 0;
 
-            if (ChromeFeatureList.sBcivBottomControls.isEnabled()) {
-                if (shouldScrollOff) {
-                    if (mOffsetTagsInfo != null) {
-                        layer.updateOffsetTag(mOffsetTagsInfo);
-                    }
-                } else {
-                    layer.clearOffsetTag();
+            if (shouldScrollOff) {
+                if (mOffsetTagsInfo != null) {
+                    layer.updateOffsetTag(mOffsetTagsInfo);
                 }
+            } else {
+                layer.clearOffsetTag();
             }
 
             height += layer.getHeight();
@@ -711,18 +702,6 @@ public class BottomControlsStacker implements BrowserControlsStateProvider.Obser
         return (scrollOffBehavior == LayerScrollBehavior.ALWAYS_SCROLL_OFF)
                 || (totalMinHeight == 0
                         && scrollOffBehavior == LayerScrollBehavior.DEFAULT_SCROLL_OFF);
-    }
-
-    /** Returns whether bottom controls stacker is calculating height. */
-    public static boolean isEnabled() {
-        return ChromeFeatureList.sBottomBrowserControlsRefactor.isEnabled();
-    }
-
-    /** Whether Bottom Controls Stacker is dispatching yOffset. */
-    public static boolean isDispatchingYOffset() {
-        // This method is used as a kill switch to fallback to the previous behavior.
-        return isEnabled()
-                && !ChromeFeatureList.sDisableBottomControlsStackerYOffsetDispatching.getValue();
     }
 
     /**

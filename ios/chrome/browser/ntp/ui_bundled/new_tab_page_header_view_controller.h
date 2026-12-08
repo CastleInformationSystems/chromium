@@ -7,20 +7,18 @@
 
 #import <UIKit/UIKit.h>
 
+#import "ios/chrome/browser/content_suggestions/ui/user_account_image_update_delegate.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/fakebox_buttons_snapshot_provider.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_header_consumer.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_header_view_controller_delegate.h"
-#import "ios/chrome/browser/ui/content_suggestions/user_account_image_update_delegate.h"
 
-@protocol ApplicationCommands;
-@protocol BrowserCoordinatorCommands;
 @protocol FakeboxFocuser;
-@protocol HomeCustomizationDelegate;
+@protocol HelpCommands;
 @protocol NewTabPageControllerDelegate;
 @protocol NewTabPageHeaderCommands;
+@protocol NewTabPageShortcutsHandler;
 @class NewTabPageMetricsRecorder;
-@protocol OmniboxCommands;
-@protocol LensCommands;
+@protocol NewTabPageMutator;
 @class LayoutGuideCenter;
 @class PrimaryToolbarViewController;
 @class TabGroupIndicatorView;
@@ -42,12 +40,10 @@
                          bundle:(NSBundle*)nibBundleOrNil NS_UNAVAILABLE;
 - (instancetype)initWithCoder:(NSCoder*)aDecoder NS_UNAVAILABLE;
 
-@property(nonatomic, weak) id<ApplicationCommands,
-                              BrowserCoordinatorCommands,
-                              OmniboxCommands,
-                              FakeboxFocuser,
-                              LensCommands>
-    dispatcher;
+// Handlers for dispatched commands.
+@property(nonatomic, weak) id<FakeboxFocuser> fakeboxFocuserHandler;
+@property(nonatomic, weak) id<HelpCommands> helpHandler;
+
 @property(nonatomic, weak) id<NewTabPageHeaderViewControllerDelegate> delegate;
 @property(nonatomic, weak) id<NewTabPageHeaderCommands> commandHandler;
 @property(nonatomic, weak) id<NewTabPageControllerDelegate> toolbarDelegate;
@@ -69,21 +65,20 @@
 @property(nonatomic, weak) NewTabPageMetricsRecorder* NTPMetricsRecorder;
 
 // Identity disc shown in this ViewController.
-// TODO(crbug.com/40165977): Remove once the Feed header properly supports
-// ContentSuggestions.
 @property(nonatomic, strong, readonly) UIButton* identityDiscButton;
 
 // Customization menu button shown in this ViewController.
-// TODO(crbug.com/40165977): Remove once the Feed header properly supports
-// ContentSuggestions.
 @property(nonatomic, readonly) UIButton* customizationMenuButton;
 
 // Should be set to YES if an animation will run that requires animating the
 // font scale, for example, during a fakebox defocus animation.
 @property(nonatomic, assign) BOOL allowFontScaleAnimation;
 
-// The delegate for the Home Customization menu.
-@property(nonatomic, weak) id<HomeCustomizationDelegate> customizationDelegate;
+// Handles the actions for the NTP shortcuts, like Lens or voice search.
+@property(nonatomic, weak) id<NewTabPageShortcutsHandler> NTPShortcutsHandler;
+
+// The mutator for the NTP.
+@property(nonatomic, weak) id<NewTabPageMutator> mutator;
 
 // Animation to expand this header in response to focusing the omnibox to match
 // the fake omnibox with the omnibox's.
@@ -114,6 +109,9 @@
 
 // Return the toolbar view;
 - (UIView*)toolBarView;
+
+// Return the view containing the fake omnibox.
+- (UIView*)fakeOmniboxView;
 
 // Sends notification to focus the accessibility of the omnibox.
 - (void)focusAccessibilityOnOmnibox;

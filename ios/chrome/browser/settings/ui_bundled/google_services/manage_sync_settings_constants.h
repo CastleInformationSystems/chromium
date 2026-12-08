@@ -25,6 +25,7 @@ extern NSString* const kSyncAutofillIdentifier;
 extern NSString* const kSyncPreferencesIdentifier;
 extern NSString* const kSyncReadingListIdentifier;
 extern NSString* const kSyncErrorButtonIdentifier;
+extern NSString* const kSyncThemesIdentifier;
 
 // Accessibility identifier for Encryption item.
 extern NSString* const kEncryptionAccessibilityIdentifier;
@@ -75,6 +76,8 @@ typedef NS_ENUM(NSInteger, SyncSettingsItemType) {
   SettingsDataTypeItemType,
   // kPayments.
   PaymentsDataTypeItemType,
+  // `kThemes`
+  ThemesDataTypeItemType,
   // Item for the header and the footer of the types list.
   TypesListHeaderOrFooterType,
   // ManageAndSignOutSectionIdentifier section.
@@ -92,8 +95,6 @@ typedef NS_ENUM(NSInteger, SyncSettingsItemType) {
   // AdvancedSettingsSectionIdentifier section.
   // Encryption item.
   EncryptionItemType,
-  // Google activity controls item.
-  GoogleActivityControlsItemType,
   // Data from Chrome sync.
   DataFromChromeSync,
   // Personalize Google services item.
@@ -105,7 +106,8 @@ typedef NS_ENUM(NSInteger, SyncSettingsItemType) {
   SyncNeedsTrustedVaultKeyErrorItemType,
   SyncTrustedVaultRecoverabilityDegradedErrorItemType,
   SyncDisabledByAdministratorErrorItemType,
-  // Indicates the errors related to the signed in not syncing account.
+  BookmarksLimitExceededErrorItemType,
+  // Indicates the errors related to the signed in account.
   AccountErrorMessageItemType,
   // BatchUploadSectionIdentifier section.
   // Item for the batch upload button.

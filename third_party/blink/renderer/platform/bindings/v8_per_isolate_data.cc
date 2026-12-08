@@ -23,11 +23,6 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/platform/bindings/v8_per_isolate_data.h"
 
 #include <algorithm>
@@ -64,48 +59,9 @@
 namespace blink {
 
 BASE_FEATURE(kTaskAttributionInfrastructureDisabledForTesting,
-             "TaskAttributionInfrastructureDisabledForTesting",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 namespace {
-
-void AddCrashKey(v8::CrashKeyId id, const std::string& value) {
-  using base::debug::AllocateCrashKeyString;
-  using base::debug::CrashKeySize;
-  using base::debug::SetCrashKeyString;
-
-  switch (id) {
-    case v8::CrashKeyId::kIsolateAddress:
-      static auto* const isolate_address =
-          AllocateCrashKeyString("v8_isolate_address", CrashKeySize::Size32);
-      SetCrashKeyString(isolate_address, value);
-      break;
-    case v8::CrashKeyId::kReadonlySpaceFirstPageAddress:
-      static auto* const ro_space_firstpage_address = AllocateCrashKeyString(
-          "v8_ro_space_firstpage_address", CrashKeySize::Size32);
-      SetCrashKeyString(ro_space_firstpage_address, value);
-      break;
-    case v8::CrashKeyId::kMapSpaceFirstPageAddress:
-      static auto* const map_space_firstpage_address = AllocateCrashKeyString(
-          "v8_map_space_firstpage_address", CrashKeySize::Size32);
-      SetCrashKeyString(map_space_firstpage_address, value);
-      break;
-    case v8::CrashKeyId::kCodeSpaceFirstPageAddress:
-      static auto* const code_space_firstpage_address = AllocateCrashKeyString(
-          "v8_code_space_firstpage_address", CrashKeySize::Size32);
-      SetCrashKeyString(code_space_firstpage_address, value);
-      break;
-    case v8::CrashKeyId::kDumpType:
-      static auto* const dump_type =
-          AllocateCrashKeyString("dump-type", CrashKeySize::Size32);
-      SetCrashKeyString(dump_type, value);
-      break;
-    default:
-      // Doing nothing for new keys is a valid option. Having this case allows
-      // to introduce new CrashKeyId's without triggering a build break.
-      break;
-  }
-}
 
 V8PerIsolateData::TaskAttributionTrackerFactoryPtr
     task_attribution_tracker_factory = nullptr;
@@ -151,7 +107,6 @@ V8PerIsolateData::V8PerIsolateData(
           std::move(cpp_heap)),
       string_cache_(std::make_unique<StringCache>(GetIsolate())),
       private_property_(std::make_unique<V8PrivateProperty>()),
-      constructor_mode_(ConstructorMode::kCreateNewObject),
       runtime_call_stats_(base::DefaultTickClock::GetInstance()) {
   if (v8_context_snapshot_mode == V8ContextSnapshotMode::kTakeSnapshot) {
     // Snapshot should only execute on the main thread. SnapshotCreator enters
@@ -163,7 +118,6 @@ V8PerIsolateData::V8PerIsolateData(
     GetIsolate()->AddBeforeCallEnteredCallback(&BeforeCallEnteredCallback);
   }
   if (IsMainThread()) {
-    GetIsolate()->SetAddCrashKeyCallback(AddCrashKey);
     main_world_ =
         DOMWrapperWorld::Create(GetIsolate(), DOMWrapperWorld::WorldType::kMain,
                                 /*is_default_world_of_isolate=*/true);
@@ -222,23 +176,6 @@ void V8PerIsolateData::WillBeDestroyed(v8::Isolate* isolate) {
   data->ClearScriptRegexpContext();
 
   ThreadState::Current()->DetachFromIsolate();
-
-  data->active_script_wrappable_manager_.Clear();
-  // Callbacks can be removed as they only cover single events (e.g. atomic
-  // pause) and they cannot get out of sync.
-  DCHECK_EQ(0u, data->gc_callback_depth_);
-  isolate->RemoveGCPrologueCallback(data->prologue_callback_);
-  isolate->RemoveGCEpilogueCallback(data->epilogue_callback_);
-}
-
-void V8PerIsolateData::SetGCCallbacks(
-    v8::Isolate* isolate,
-    v8::Isolate::GCCallback prologue_callback,
-    v8::Isolate::GCCallback epilogue_callback) {
-  prologue_callback_ = prologue_callback;
-  epilogue_callback_ = epilogue_callback;
-  isolate->AddGCPrologueCallback(prologue_callback_);
-  isolate->AddGCEpilogueCallback(epilogue_callback_);
 }
 
 // destroy() clear things that should be cleared after ThreadState::detach()
@@ -378,8 +315,7 @@ V8PerIsolateData::FindOrCreateEternalNameCache(
     vector = &it->value;
   }
   DCHECK_EQ(vector->size(), names.size());
-  return base::span<const v8::Eternal<v8::Name>>(vector->data(),
-                                                 vector->size());
+  return *vector;
 }
 
 v8::Local<v8::Context> V8PerIsolateData::EnsureScriptRegexpContext() {

@@ -10,20 +10,31 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "build/chromeos_buildflags.h"
-#include "chrome/browser/extensions/extension_service.h"
-#include "chrome/browser/extensions/forced_extensions/install_stage_tracker.h"
+#include "chrome/browser/extensions/forced_extensions/install_stage_tracker_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/prefs/pref_service.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_prefs.h"
-#include "extensions/browser/extension_system.h"
+#include "extensions/browser/extension_registrar.h"
+#include "extensions/browser/forced_extensions/install_stage_tracker.h"
 #include "extensions/browser/install/crx_install_error.h"
 #include "extensions/browser/install/sandboxed_unpacker_failure_reason.h"
 #include "extensions/browser/updater/extension_downloader.h"
+#include "extensions/buildflags/buildflags.h"
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+#include "chrome/browser/extensions/management/management_util.h"
+#include "extensions/browser/blocklist_extension_prefs.h"
+#endif
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/profiles/profile_helper.h"
+#include "components/user_manager/user.h"          // nogncheck
+#include "components/user_manager/user_manager.h"  // nogncheck
+#include "components/user_manager/user_type.h"     // nogncheck
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 
@@ -34,11 +45,54 @@ namespace {
 // Timeout to report UMA if not all force-installed extension were loaded.
 constexpr base::TimeDelta kInstallationTimeout = base::Minutes(5);
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+// Returns whether the management environment for the profile is low-trust.
+bool IsLowTrustEnvironment(Profile* profile) {
+  switch (GetHigherManagementAuthorityTrustworthiness(profile)) {
+    case policy::ManagementAuthorityTrustworthiness::NONE:
+    case policy::ManagementAuthorityTrustworthiness::LOW:
+      return true;
+    case policy::ManagementAuthorityTrustworthiness::TRUSTED:
+    case policy::ManagementAuthorityTrustworthiness::FULLY_TRUSTED:
+      return false;
+  }
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+
 #if BUILDFLAG(IS_CHROMEOS)
+// Contains information about the current user.
+struct UserInfo {
+  UserInfo() = default;
+  UserInfo(user_manager::UserType user_type,
+           bool is_new_user,
+           bool is_user_present)
+      : user_type(user_type),
+        is_new_user(is_new_user),
+        is_user_present(is_user_present) {}
+
+  user_manager::UserType user_type = user_manager::UserType::kRegular;
+  const bool is_new_user = false;
+  const bool is_user_present = false;
+};
+
+// Returns user type of the user associated with the `profile` and whether the
+// user is new or not if there is an active user.
+UserInfo GetUserInfo(Profile* profile) {
+  const user_manager::User* user =
+      ash::ProfileHelper::Get()->GetUserByProfile(profile);
+  if (!user) {
+    return UserInfo();
+  }
+
+  bool is_new_user = user_manager::UserManager::Get()->IsCurrentUserNew() ||
+                     profile->IsNewProfile();
+  UserInfo current_user(user->GetType(), is_new_user, /*is_user_present=*/true);
+  return current_user;
+}
+
 // Converts user_manager::UserType to InstallStageTracker::UserType for
 // histogram purposes.
-ForceInstalledMetrics::UserType ConvertUserType(
-    InstallStageTracker::UserInfo user_info) {
+ForceInstalledMetrics::UserType ConvertUserType(UserInfo user_info) {
   switch (user_info.user_type) {
     case user_manager::UserType::kRegular: {
       if (user_info.is_new_user) {
@@ -50,14 +104,16 @@ ForceInstalledMetrics::UserType ConvertUserType(
       return ForceInstalledMetrics::UserType::USER_TYPE_GUEST;
     case user_manager::UserType::kPublicAccount:
       return ForceInstalledMetrics::UserType::USER_TYPE_PUBLIC_ACCOUNT;
-    case user_manager::UserType::kKioskApp:
+    case user_manager::UserType::kKioskChromeApp:
       return ForceInstalledMetrics::UserType::USER_TYPE_KIOSK_APP;
     case user_manager::UserType::kChild:
       return ForceInstalledMetrics::UserType::USER_TYPE_CHILD;
-    case user_manager::UserType::kWebKioskApp:
+    case user_manager::UserType::kKioskWebApp:
       return ForceInstalledMetrics::UserType::USER_TYPE_WEB_KIOSK_APP;
     case user_manager::UserType::kKioskIWA:
       return ForceInstalledMetrics::UserType::USER_TYPE_KIOSK_IWA;
+    case user_manager::UserType::kKioskArcvmApp:
+      return ForceInstalledMetrics::UserType::USER_TYPE_KIOSK_ARCVM_APP;
     default:
       NOTREACHED();
   }
@@ -66,8 +122,7 @@ ForceInstalledMetrics::UserType ConvertUserType(
 // Reports type of user in case Force Installed Extensions fail to
 // install only if there is a user corresponding to given profile.
 void ReportUserType(Profile* profile, bool is_stuck_in_initial_creation_stage) {
-  InstallStageTracker::UserInfo user_info =
-      InstallStageTracker::GetUserInfo(profile);
+  UserInfo user_info = GetUserInfo(profile);
   // There can be extensions on the login screen. There is no user on the login
   // screen and thus we would not report in that case.
   if (!user_info.is_user_present)
@@ -366,9 +421,7 @@ void ReportDetailedFailureReasons(
     base::UmaHistogramBoolean(
         "Extensions."
         "ForceInstalledFailureStuckInInitialCreationStageAreExtensionsEnabled",
-        ExtensionSystem::Get(profile)
-            ->extension_service()
-            ->extensions_enabled());
+        ExtensionRegistrar::Get(profile)->extensions_enabled());
   }
 }
 
@@ -425,6 +478,26 @@ void ForceInstalledMetrics::ReportDisableReason(
                            smallest_disable_reason);
 }
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+void ForceInstalledMetrics::ReportGreylistedStateByTrustLevel(
+    const ExtensionId& extension_id,
+    bool is_low_trust_environment) {
+  if (!blocklist_prefs::IsExtensionGreylisted(extension_id,
+                                              ExtensionPrefs::Get(profile_))) {
+    return;
+  }
+  if (is_low_trust_environment) {
+    base::UmaHistogramBoolean(
+        "Extensions.GreylistedForceInstalled.LowTrust.Enabled",
+        registry_->enabled_extensions().Contains(extension_id));
+  } else {
+    base::UmaHistogramBoolean(
+        "Extensions.GreylistedForceInstalled.HighTrust.Enabled",
+        registry_->enabled_extensions().Contains(extension_id));
+  }
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+
 void ForceInstalledMetrics::ReportMetricsOnExtensionsReady() {
   for (const auto& extension : tracker_->extensions()) {
     if (extension.second.status != ExtensionStatus::kReady)
@@ -432,14 +505,29 @@ void ForceInstalledMetrics::ReportMetricsOnExtensionsReady() {
   }
   base::UmaHistogramLongTimes("Extensions.ForceInstalledReadyTime",
                               base::Time::Now() - start_time_);
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+  base::UmaHistogramEnumeration(
+      "Extensions.ForceInstalledManagementAuthorityTrustworthiness",
+      GetHigherManagementAuthorityTrustworthiness(profile_));
+#endif
 }
 
 void ForceInstalledMetrics::ReportMetrics() {
   base::UmaHistogramCounts100("Extensions.ForceInstalledTotalCandidateCount",
                               tracker_->extensions().size());
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+  const bool is_low_trust_environment = IsLowTrustEnvironment(profile_);
+  for (const auto& extension : tracker_->extensions()) {
+    ReportGreylistedStateByTrustLevel(extension.first,
+                                      is_low_trust_environment);
+  }
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+
   std::set<ExtensionId> missing_forced_extensions;
   InstallStageTracker* install_stage_tracker =
-      InstallStageTracker::Get(profile_);
+      InstallStageTrackerFactory::GetForBrowserContext(profile_);
   for (const auto& extension : tracker_->extensions()) {
     if (!IsStatusGood(extension.second.status)) {
       missing_forced_extensions.insert(extension.first);
@@ -461,8 +549,9 @@ void ForceInstalledMetrics::ReportMetrics() {
   const ExtensionSet& blocklisted_extensions =
       registry_->blocklisted_extensions();
   for (const auto& entry : installed_extensions) {
-    if (missing_forced_extensions.count(entry->id())) {
-      missing_forced_extensions.erase(entry->id());
+    if (auto it = missing_forced_extensions.find(entry->id());
+        it != missing_forced_extensions.end()) {
+      missing_forced_extensions.erase(it);
       ReportDisableReason(entry->id());
       if (blocklisted_extensions.Contains(entry->id())) {
         blocklisted_count++;

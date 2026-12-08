@@ -4,15 +4,14 @@
 
 #include "chrome/browser/accessibility/live_caption/live_caption_speech_recognition_host.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
-#include "base/functional/callback_forward.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
@@ -48,7 +47,11 @@ static constexpr int kWaitKValue = 1;
 
 // The number of consecutive highly confident language identification events
 // required to trigger an automatic download of the missing language pack.
-static constexpr int kLanguageIdentificationEventCountThreshold = 3;
+static constexpr int kLangIdEventCountThresholdForDownload = 3;
+
+// The number of consecutive highly confident language identification events
+// required to extend the uninstallation of the language pack.
+static constexpr int kLangIdEventCountThresholdForUninstallationExtension = 10;
 
 std::string RemoveLastKWords(const std::string& input) {
   int words_to_remove = kWaitKValue;
@@ -77,7 +80,7 @@ std::string RemoveLastKWords(const std::string& input) {
 
 // Returns a boolean indicating whether the language is both enabled and not
 // already installed.
-bool IsLanguageInstallable(const std::string& language_code) {
+bool IsLanguageInstallable(std::string_view language_code) {
   for (const auto& language : g_browser_process->local_state()->GetList(
            prefs::kSodaRegisteredLanguagePacks)) {
     if (language.GetString() == language_code) {
@@ -85,7 +88,7 @@ bool IsLanguageInstallable(const std::string& language_code) {
     }
   }
 
-  return base::Contains(
+  return std::ranges::contains(
       speech::SodaInstaller::GetInstance()->GetLiveCaptionEnabledLanguages(),
       language_code);
 }
@@ -132,7 +135,8 @@ LiveCaptionSpeechRecognitionHost::LiveCaptionSpeechRecognitionHost(
 LiveCaptionSpeechRecognitionHost::~LiveCaptionSpeechRecognitionHost() {
   LiveCaptionController* live_caption_controller = GetLiveCaptionController();
   if (live_caption_controller)
-    live_caption_controller->OnAudioStreamEnd(context_.get());
+    live_caption_controller->OnAudioStreamEnd(&render_frame_host(),
+                                              context_.get());
   if (media::IsLiveTranslateEnabled() && characters_translated_ > 0) {
     base::UmaHistogramCounts10M(
         "Accessibility.LiveTranslate.CharactersTranslated",
@@ -162,6 +166,8 @@ void LiveCaptionSpeechRecognitionHost::OnSpeechRecognitionRecognitionEvent(
 
   std::string target_language =
       prefs_->GetString(prefs::kLiveTranslateTargetLanguageCode);
+  // TODO(crbug.com/413823334): Forward `result.timing_information` even we are
+  // live-translating a video.
   if (media::IsLiveTranslateEnabled() &&
       prefs_->GetBoolean(prefs::kLiveTranslateEnabled) &&
       l10n_util::GetLanguage(target_language) !=
@@ -186,17 +192,17 @@ void LiveCaptionSpeechRecognitionHost::OnSpeechRecognitionRecognitionEvent(
       // Dispatch the transcription immediately if the entire transcription was
       // cached.
       std::move(reply).Run(live_caption_controller->DispatchTranscription(
-          context_.get(),
+          &render_frame_host(), context_.get(),
           media::SpeechRecognitionResult(
               GetTextForDispatch(cached_translation, result.is_final),
               result.is_final)));
     }
   } else {
     std::move(reply).Run(live_caption_controller->DispatchTranscription(
-        context_.get(),
+        &render_frame_host(), context_.get(),
         media::SpeechRecognitionResult(
             GetTextForDispatch(result.transcription, result.is_final),
-            result.is_final)));
+            result.is_final, result.timing_information)));
   }
 }
 
@@ -209,30 +215,37 @@ void LiveCaptionSpeechRecognitionHost::OnLanguageIdentificationEvent(
   if (event->asr_switch_result ==
       media::mojom::AsrSwitchResult::kSwitchSucceeded) {
     source_language_ = event->language;
+    language_auto_switched_ = true;
   }
 
-  if (base::FeatureList::IsEnabled(
-          media::kLiveCaptionAutomaticLanguageDownload)) {
-    if (auto_detected_language_ != event->language) {
-      language_identification_event_count_ = 0;
-      auto_detected_language_ = event->language;
-    }
+  if (auto_detected_language_ != event->language) {
+    language_identification_event_count_ = 0;
+    auto_detected_language_ = event->language;
+  }
 
-    if (event->confidence_level ==
-        media::mojom::ConfidenceLevel::kHighlyConfident) {
-      language_identification_event_count_++;
-    } else {
-      language_identification_event_count_ = 0;
-    }
+  if (event->confidence_level ==
+      media::mojom::ConfidenceLevel::kHighlyConfident) {
+    language_identification_event_count_++;
+  } else {
+    language_identification_event_count_ = 0;
+  }
 
+  std::optional<speech::SodaLanguagePackComponentConfig> language_config =
+      speech::GetLanguageComponentConfigMatchingLanguageSubtag(event->language);
+  if (language_config.has_value()) {
     if (language_identification_event_count_ ==
-        kLanguageIdentificationEventCountThreshold) {
-      std::optional<speech::SodaLanguagePackComponentConfig> language_config =
-          speech::GetLanguageComponentConfigMatchingLanguageSubtag(
-              event->language);
+            kLangIdEventCountThresholdForUninstallationExtension &&
+        language_auto_switched_) {
+      speech::SodaInstaller::GetInstance()->SetUninstallTimer(
+          g_browser_process->local_state(),
+          language_config.value().language_name);
+    }
 
-      if (language_config.has_value() &&
-          IsLanguageInstallable(language_config.value().language_name)) {
+    if (base::FeatureList::IsEnabled(
+            media::kLiveCaptionAutomaticLanguageDownload) &&
+        language_identification_event_count_ ==
+            kLangIdEventCountThresholdForDownload) {
+      if (IsLanguageInstallable(language_config.value().language_name)) {
         // InstallLanguage will only install languages that are not already
         // installed.
         speech::SodaInstaller::GetInstance()->InstallLanguage(
@@ -242,8 +255,8 @@ void LiveCaptionSpeechRecognitionHost::OnLanguageIdentificationEvent(
     }
   }
 
-  live_caption_controller->OnLanguageIdentificationEvent(context_.get(),
-                                                         std::move(event));
+  live_caption_controller->OnLanguageIdentificationEvent(
+      &render_frame_host(), context_.get(), std::move(event));
 }
 
 void LiveCaptionSpeechRecognitionHost::OnSpeechRecognitionError() {
@@ -258,8 +271,10 @@ void LiveCaptionSpeechRecognitionHost::OnSpeechRecognitionError() {
 
 void LiveCaptionSpeechRecognitionHost::OnSpeechRecognitionStopped() {
   LiveCaptionController* live_caption_controller = GetLiveCaptionController();
-  if (live_caption_controller)
-    live_caption_controller->OnAudioStreamEnd(context_.get());
+  if (live_caption_controller) {
+    live_caption_controller->OnAudioStreamEnd(&render_frame_host(),
+                                              context_.get());
+  }
 }
 
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
@@ -278,7 +293,6 @@ void LiveCaptionSpeechRecognitionHost::OnTranslationCallback(
     const std::string& target_language,
     bool is_final,
     const captions::TranslateEvent& result) {
-  // TODO(384019306) Maybe report metrics on failure?
   if (!result.has_value()) {
     return;
   }
@@ -302,8 +316,9 @@ void LiveCaptionSpeechRecognitionHost::OnTranslationCallback(
 
   LiveCaptionController* live_caption_controller = GetLiveCaptionController();
   stop_transcriptions_ = !live_caption_controller->DispatchTranscription(
-      context_.get(), media::SpeechRecognitionResult(
-                          GetTextForDispatch(text, is_final), is_final));
+      &render_frame_host(), context_.get(),
+      media::SpeechRecognitionResult(GetTextForDispatch(text, is_final),
+                                     is_final));
 }
 
 content::WebContents* LiveCaptionSpeechRecognitionHost::GetWebContents() {

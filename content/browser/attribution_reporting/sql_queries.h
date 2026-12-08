@@ -67,8 +67,6 @@ inline constexpr const char kCountActiveSourcesFromSourceOriginSql[] =
     "AND(event_level_active=1 OR aggregatable_active=1)"
     "AND expiry_time>?";
 
-inline constexpr const char kCountSourcesSql[] = "SELECT COUNT(*)FROM sources";
-
 inline constexpr const char kDedupKeySql[] =
     "SELECT dedup_key,report_type FROM dedup_keys WHERE source_id=?";
 
@@ -272,12 +270,19 @@ inline constexpr const char kRateLimitSelectSourceReportingOriginsBySiteSql[] =
     " AND time>?";
 
 inline constexpr const char
-    kRateLimitCountUniqueReportingOriginsPerSiteForAttributionSql[] =
+    kRateLimitCountUniqueReportingOriginsPerReportingSiteForSourceSql[] =
         "SELECT COUNT(DISTINCT reporting_origin)FROM rate_limits "
-        "WHERE " RATE_LIMIT_ATTRIBUTION_CONDITION
+        "WHERE " RATE_LIMIT_SOURCE_CONDITION
+        " AND reporting_site=?"
+        " AND time>?";
+
+inline constexpr const char
+    kRateLimitCountUniqueReportingOriginsPerSitesForSourceSql[] =
+        "SELECT COUNT(DISTINCT reporting_origin)FROM rate_limits "
+        "WHERE " RATE_LIMIT_SOURCE_CONDITION
         " AND destination_site=?"
         " AND reporting_site=?"
-        " AND source_expiry_or_attribution_time>?";
+        " AND time>?";
 
 static_assert(RateLimitTable::kUnsetRecordId == -1,
               "update `report_id!=-1` query below");
@@ -347,9 +352,14 @@ inline constexpr const char kDeleteOsRegistrationsRangeSql[] =
     "DELETE FROM os_registrations "
     "WHERE time BETWEEN ?1 AND ?2";
 
-inline constexpr const char kDeleteOsRegistrationSql[] =
+inline constexpr const char kDeleteOsRegistrationAtTimeSql[] =
     "DELETE FROM os_registrations "
     "WHERE registration_origin=? AND time=?";
+
+inline constexpr const char kDeleteOsRegistrationSql[] =
+    "DELETE FROM os_registrations "
+    "WHERE registration_origin=? "
+    "AND time BETWEEN ? AND ?";
 
 inline constexpr const char kGetOsRegistrationDataKeysSql[] =
     "SELECT DISTINCT registration_origin FROM os_registrations";

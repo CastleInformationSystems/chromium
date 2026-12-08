@@ -4,7 +4,6 @@
 
 #include "components/safe_browsing/content/browser/async_check_tracker.h"
 
-#include "base/functional/callback_forward.h"
 #include "base/metrics/histogram_functions.h"
 #include "build/build_config.h"
 #include "components/safe_browsing/content/browser/base_ui_manager.h"
@@ -33,18 +32,6 @@ constexpr base::TimeDelta kNavigationTimestampExpiration = base::Seconds(180);
 }  // namespace
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(AsyncCheckTracker);
-
-// static
-AsyncCheckTracker* AsyncCheckTracker::GetOrCreateForWebContents(
-    content::WebContents* web_contents,
-    scoped_refptr<BaseUIManager> ui_manager,
-    bool should_sync_checker_check_allowlist) {
-  CHECK(web_contents);
-  // CreateForWebContents does nothing if the delegate instance already exists.
-  AsyncCheckTracker::CreateForWebContents(web_contents, std::move(ui_manager),
-                                          should_sync_checker_check_allowlist);
-  return AsyncCheckTracker::FromWebContents(web_contents);
-}
 
 // static
 bool AsyncCheckTracker::IsMainPageResourceLoadPending(
@@ -137,7 +124,7 @@ void AsyncCheckTracker::PendingCheckerCompleted(
            << " proceed: " << result.proceed
            << " has_post_commit_interstitial_skipped: "
            << result.has_post_commit_interstitial_skipped;
-  if (!base::Contains(pending_checkers_, navigation_id)) {
+  if (!pending_checkers_.contains(navigation_id)) {
     return;
   }
   if (!result.proceed) {
@@ -170,12 +157,12 @@ void AsyncCheckTracker::PendingCheckerCompleted(
 }
 
 bool AsyncCheckTracker::IsNavigationPending(int64_t navigation_id) {
-  return !base::Contains(committed_navigation_timestamps_, navigation_id);
+  return !committed_navigation_timestamps_.contains(navigation_id);
 }
 
 std::optional<base::TimeTicks>
 AsyncCheckTracker::GetNavigationCommittedTimestamp(int64_t navigation_id) {
-  if (!base::Contains(committed_navigation_timestamps_, navigation_id)) {
+  if (!committed_navigation_timestamps_.contains(navigation_id)) {
     return std::nullopt;
   }
   return committed_navigation_timestamps_[navigation_id];
@@ -240,7 +227,7 @@ void AsyncCheckTracker::MaybeDisplayBlockingPage(
   }
   auto* primary_main_frame = web_contents()->GetPrimaryMainFrame();
   resource.rfh_locator = UnsafeResourceLocator::CreateForRenderFrameToken(
-      primary_main_frame->GetGlobalId().child_id,
+      primary_main_frame->GetGlobalId().child_id.value(),
       primary_main_frame->GetFrameToken().value());
   // The callback has already been run when BaseUIManager attempts to
   // trigger post commit error page, so there is no need to run again.
@@ -263,7 +250,7 @@ void AsyncCheckTracker::DisplayBlockingPage(UnsafeResource resource) {
 }
 
 void AsyncCheckTracker::MaybeDeleteChecker(int64_t navigation_id) {
-  if (!base::Contains(pending_checkers_, navigation_id)) {
+  if (!pending_checkers_.contains(navigation_id)) {
     return;
   }
   pending_checkers_[navigation_id].reset();

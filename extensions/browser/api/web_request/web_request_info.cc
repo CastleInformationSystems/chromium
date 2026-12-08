@@ -14,6 +14,7 @@
 #include "base/check_op.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/notimplemented.h"
 #include "base/types/zip.h"
 #include "base/values.h"
 #include "components/guest_view/buildflags/buildflags.h"
@@ -26,6 +27,7 @@
 #include "extensions/browser/extensions_browser_client.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension_id.h"
+#include "ipc/constants.mojom.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/upload_bytes_element_reader.h"
 #include "net/base/upload_data_stream.h"
@@ -38,6 +40,8 @@
 #if BUILDFLAG(ENABLE_GUEST_VIEW)
 #include "extensions/browser/guest_view/web_view/web_view_renderer_state.h"
 #endif
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace keys = extension_web_request_api_constants;
 
@@ -123,7 +127,7 @@ bool CreateUploadDataSourcesFromResourceRequest(
   return true;
 }
 
-std::optional<base::Value::Dict> CreateRequestBodyData(
+std::optional<base::DictValue> CreateRequestBodyData(
     const std::string& method,
     const net::HttpRequestHeaders& request_headers,
     const std::vector<std::unique_ptr<UploadDataSource>>& data_sources) {
@@ -131,7 +135,7 @@ std::optional<base::Value::Dict> CreateRequestBodyData(
     return std::nullopt;
   }
 
-  base::Value::Dict request_body_data;
+  base::DictValue request_body_data;
 
   // Get the data presenters, ordered by how specific they are.
   ParsedDataPresenter parsed_data_presenter(request_headers);
@@ -220,10 +224,12 @@ void WebRequestInfoInitParams::InitializeWebViewAndFrameData(
       web_view_instance_id = navigation_ui_data->web_view_instance_id();
       web_view_rules_registry_id =
           navigation_ui_data->web_view_rules_registry_id();
+      web_view_embedder_process_id =
+          navigation_ui_data->web_view_embedder_process_id();
     }
     frame_data = navigation_ui_data->frame_data();
     parent_routing_id = navigation_ui_data->parent_routing_id();
-  } else if (frame_routing_id != MSG_ROUTING_NONE) {
+  } else if (frame_routing_id != IPC::mojom::kRoutingIdNone) {
 #if BUILDFLAG(ENABLE_GUEST_VIEW)
     // Grab any WebView-related information if relevant.
     WebViewRendererState::WebViewInfo web_view_info;
@@ -277,6 +283,11 @@ void WebRequestInfo::AddResponseInfoFromResourceResponse(
   response_from_cache = response.was_fetched_via_cache;
 }
 
+void WebRequestInfo::AddSslInfo(
+    const std::optional<net::SSLInfo>& ssl_info_opt) {
+  ssl_info = ssl_info_opt;
+}
+
 void WebRequestInfo::EraseDNRActionsForExtension(
     const ExtensionId& extension_id) {
   if (dnr_actions.has_value()) {
@@ -296,8 +307,7 @@ void WebRequestInfo::EraseOutprioritizedDNRActions() {
           // Check that the cache contains the action's extension ID
           // to make sure that rule matching was performed for that
           // extension.
-          DCHECK(
-              base::Contains(max_priority_allow_action, action.extension_id));
+          DCHECK(max_priority_allow_action.contains(action.extension_id));
 
           uint64_t allow_rule_priority_for_extension = 0u;
           if (auto& allow_action =

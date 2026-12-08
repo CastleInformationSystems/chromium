@@ -8,7 +8,6 @@
 #include <string>
 #include <tuple>
 
-#include "base/containers/contains.h"
 #include "base/functional/callback.h"
 #include "base/memory/ref_counted.h"
 #include "base/strings/strcat.h"
@@ -17,6 +16,7 @@
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/values_test_util.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
@@ -48,10 +48,12 @@
 #include "content/public/test/content_browser_test_content_browser_client.h"
 #include "content/public/test/content_browser_test_utils.h"
 #include "content/public/test/fenced_frame_test_util.h"
+#include "content/public/test/hit_test_region_observer.h"
 #include "content/public/test/mock_web_contents_observer.h"
 #include "content/public/test/navigation_handle_observer.h"
 #include "content/public/test/resource_load_observer.h"
 #include "content/public/test/test_browser_context.h"
+#include "content/public/test/test_devtools_protocol_client.h"
 #include "content/public/test/test_frame_navigation_observer.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/url_loader_monitor.h"
@@ -1518,8 +1520,7 @@ IN_PROC_BROWSER_TEST_F(FencedFrameMPArchBrowserTest,
       fenced_frame_rfh->GetFrameTreeNodeId());
   std::vector<std::pair<GURL, base::WeakPtr<PrefetchContainer>>> prefetches =
       prefetch_service->GetAllForUrlWithoutRefAndQueryForTesting(
-          PrefetchContainer::Key(fenced_frame_rfh->GetDocumentToken(),
-                                 prefetch_url));
+          PrefetchKey(fenced_frame_rfh->GetDocumentToken(), prefetch_url));
   EXPECT_EQ(prefetches.size(), 1u);
 
   // Script speculationrules prefetch is not started in fenced frame. This is
@@ -1587,6 +1588,13 @@ IN_PROC_BROWSER_TEST_F(FencedFrameMPArchBrowserTest,
   EXPECT_EQ(fenced_frame_root_node->current_frame_host()->GetLastCommittedURL(),
             current_url);
   EXPECT_EQ(console_observer.messages().size(), 1u);
+
+  // Check that a histogram was logged for the network disabling.
+  content::FetchHistogramsFromChildProcesses();
+  histogram_tester_.ExpectTotalCount(blink::kDisableUntrustedNetworkOutcome, 1);
+  histogram_tester_.ExpectBucketCount(
+      blink::kDisableUntrustedNetworkOutcome,
+      blink::DisableUntrustedNetworkOutcome::kResolved, 1);
 }
 
 // Tests that in a fenced frame the frame's isolation info correctly identifies
@@ -1899,7 +1907,7 @@ IN_PROC_BROWSER_TEST_P(FencedFrameIsolatedSandboxedIframesBrowserTest,
   // IsolationContext when the SiteInfo is created.
   EXPECT_EQ(testing_with_isolate_fenced_frames,
             ff_rfh->GetSiteInstance()->GetSiteInfo().is_fenced());
-  EXPECT_TRUE(ff_rfh->GetSiteInstance()->GetSiteInfo().is_sandboxed());
+  EXPECT_TRUE(ff_rfh->GetSiteInstance()->GetSecurityPrincipal().IsSandboxed());
   EXPECT_NE(
       primary_main_frame_host()->GetSiteInstance()->GetBrowsingInstanceId(),
       ff_rfh->GetSiteInstance()->GetBrowsingInstanceId());
@@ -1930,7 +1938,7 @@ IN_PROC_BROWSER_TEST_P(FencedFrameIsolatedSandboxedIframesBrowserTest,
   } else {
     EXPECT_EQ(ff_rfh->GetProcess(), primary_main_frame_host()->GetProcess());
   }
-  EXPECT_FALSE(ff_rfh->GetSiteInstance()->GetSiteInfo().is_sandboxed());
+  EXPECT_FALSE(ff_rfh->GetSiteInstance()->GetSecurityPrincipal().IsSandboxed());
   EXPECT_NE(
       primary_main_frame_host()->GetSiteInstance()->GetBrowsingInstanceId(),
       ff_rfh->GetSiteInstance()->GetBrowsingInstanceId());
@@ -1950,8 +1958,8 @@ IN_PROC_BROWSER_TEST_P(FencedFrameIsolatedSandboxedIframesBrowserTest,
   EXPECT_TRUE(NavigateToURL(shell(), main_url));
   EXPECT_TRUE(primary_main_frame_host()
                   ->GetSiteInstance()
-                  ->GetSiteInfo()
-                  .is_sandboxed());
+                  ->GetSecurityPrincipal()
+                  .IsSandboxed());
 
   // Try to load FencedFrame inside the CSP sandboxed frame.
   const GURL fenced_frame_url =
@@ -2666,13 +2674,13 @@ class FencedFrameParameterizedBrowserTest : public FencedFrameBrowserTestBase {
     std::string val = request.headers.find("Cookie") != request.headers.end()
                           ? request.headers.at("Cookie").c_str()
                           : "";
-    cookie_headers_map_.insert(std::make_pair(request.GetURL().path(), val));
+    cookie_headers_map_.insert(std::make_pair(request.GetURL().GetPath(), val));
 
     val = request.headers.find("Sec-Fetch-Dest") != request.headers.end()
               ? request.headers.at("Sec-Fetch-Dest").c_str()
               : "";
     sec_fetch_dest_headers_map_.insert(
-        std::make_pair(request.GetURL().path(), val));
+        std::make_pair(request.GetURL().GetPath(), val));
   }
 
   // Returns true if the cookie header was present in the last request received
@@ -2686,8 +2694,8 @@ class FencedFrameParameterizedBrowserTest : public FencedFrameBrowserTestBase {
     base::AutoLock auto_lock(requests_lock_);
     SCOPED_TRACE(from_here.ToString());
     DCHECK_CURRENTLY_ON(BrowserThread::UI);
-    std::string file_name = url.path();
-    CHECK(base::Contains(cookie_headers_map_, file_name));
+    std::string file_name = url.GetPath();
+    CHECK(cookie_headers_map_.contains(file_name));
     std::string header = cookie_headers_map_[file_name];
     EXPECT_EQ(expected_value, header);
     cookie_headers_map_.erase(file_name);
@@ -2701,8 +2709,8 @@ class FencedFrameParameterizedBrowserTest : public FencedFrameBrowserTestBase {
     base::AutoLock auto_lock(requests_lock_);
     SCOPED_TRACE(from_here.ToString());
     DCHECK_CURRENTLY_ON(BrowserThread::UI);
-    std::string file_name = url.path();
-    CHECK(base::Contains(sec_fetch_dest_headers_map_, file_name));
+    std::string file_name = url.GetPath();
+    CHECK(sec_fetch_dest_headers_map_.contains(file_name));
     std::string header = sec_fetch_dest_headers_map_[file_name];
     EXPECT_EQ(expected_value, header);
     sec_fetch_dest_headers_map_.erase(file_name);
@@ -2789,6 +2797,8 @@ class FencedFrameParameterizedBrowserTest : public FencedFrameBrowserTestBase {
       EXPECT_TRUE(https_server()->ShutdownAndWaitUntilComplete());
     }
   }
+
+  base::HistogramTester histogram_tester_;
 
  private:
   void AdditionalSetup() override {
@@ -3342,6 +3352,112 @@ IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
   EXPECT_TRUE(CheckAndClearCookieHeader(image_url, "B=2; C=2"));
 }
 
+// This test is very similar to the one above except that this one adds a
+// devtools client so that we can verify that unpartitioned cookies were
+// assigned the correct blocked reason and cookies set within the frame are
+// still included in network requests.
+IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
+                       CheckExclusionReasonForFencedFrameCookiesNavigation) {
+  // Create an a.test main page and set cookies. Then create a same-origin
+  // fenced frame. Its request should not carry the cookies that were set.
+  GURL main_url = https_server()->GetURL("a.test", "/hello.html");
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+
+  // It is safe to obtain the root frame tree node here, as it doesn't change.
+  RenderFrameHostImpl* root_rfh =
+      static_cast<WebContentsImpl*>(shell()->web_contents())
+          ->GetPrimaryFrameTree()
+          .root()
+          ->current_frame_host();
+
+  // Set cookie and verify.
+  EXPECT_TRUE(ExecJs(root_rfh, "document.cookie = 'name=root;';"));
+  EXPECT_EQ("name=root", EvalJs(root_rfh, "document.cookie;"));
+
+  // Set up the fenced frame
+  EXPECT_TRUE(ExecJs(root_rfh,
+                     "var f = document.createElement('fencedframe');"
+                     "document.body.appendChild(f);"));
+  EXPECT_EQ(1U, root_rfh->child_count());
+
+  FrameTreeNode* fenced_frame_root_node =
+      GetFencedFrameRootNode(root_rfh->child_at(0));
+
+  EXPECT_TRUE(fenced_frame_root_node->IsFencedFrameRoot());
+  EXPECT_TRUE(fenced_frame_root_node->IsInFencedFrameTree());
+
+  GURL https_url(
+      https_server()->GetURL("a.test", "/fenced_frames/title1.html"));
+  FencedFrameURLMapping& url_mapping =
+      root_rfh->GetPage().fenced_frame_urls_map();
+  GURL urn_uuid = test::AddAndVerifyFencedFrameURL(&url_mapping, https_url);
+
+  std::string navigate_urn_script =
+      JsReplace("f.config = new FencedFrameConfig($1);", urn_uuid);
+
+  NavigateFrameInsideFencedFrameTreeAndWaitForFinishedLoad(
+      fenced_frame_root_node, navigate_urn_script);
+  EXPECT_EQ(
+      https_url,
+      fenced_frame_root_node->current_frame_host()->GetLastCommittedURL());
+  EXPECT_EQ(
+      url::Origin::Create(https_url),
+      fenced_frame_root_node->current_frame_host()->GetLastCommittedOrigin());
+
+  EXPECT_FALSE(CheckAndClearCookieHeader(https_url));
+
+  // Set up devtools client so we can check which cookies were sent and blocked
+  // with frame navigation
+  TestDevToolsProtocolClient fenced_frame_devtools_client;
+  fenced_frame_devtools_client.AttachToFrameTreeHost(
+      fenced_frame_root_node->current_frame_host());
+  fenced_frame_devtools_client.SendCommandAsync("Network.enable");
+  fenced_frame_devtools_client.ClearNotifications();
+
+  // Set a cookie on the frame and reload so we can see which cookies are
+  // included in the network request
+  EXPECT_TRUE(ExecJs(fenced_frame_root_node->current_frame_host(),
+                     "document.cookie = 'name=fencedFrame;';"));
+  EXPECT_EQ(
+      "name=fencedFrame",
+      EvalJs(fenced_frame_root_node->current_frame_host(), "document.cookie;"));
+
+  EXPECT_TRUE(ExecJs(fenced_frame_root_node->current_frame_host(),
+                     "location.reload();"));
+
+  // Check associated cookies according to devtools
+  base::DictValue params = fenced_frame_devtools_client.WaitForNotification(
+      "Network.requestWillBeSentExtraInfo", /*allow_existing=*/true);
+
+  const base::ListValue* associated_cookies =
+      params.FindList("associatedCookies");
+
+  EXPECT_THAT(
+      associated_cookies,
+      testing::Pointee(testing::UnorderedElementsAre(
+          base::test::IsSupersetOfValue(R"({
+                              "blockedReasons": [ "AnonymousContext" ],
+                              "cookie" : {
+                                "name": "name",
+                                "value": "root"
+                              }
+                          })"),
+          testing::AllOf(base::test::IsSupersetOfValue(R"({
+                          "blockedReasons": [ ],
+                          "cookie" : {
+                            "name": "name",
+                            "value": "fencedFrame"
+                          }
+                        })"),
+                         testing::ResultOf(
+                             [](const base::Value& dict) {
+                               return dict.GetDict().FindList("blockedReasons");
+                             },
+                             testing::Pointee(testing::IsEmpty()))))));
+
+  fenced_frame_devtools_client.DetachProtocolClient();
+}
+
 IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
                        CheckPartitionedCookiesWithNonce) {
   // Create an a.test main page and set cookies. Then create a same-origin
@@ -3404,12 +3520,13 @@ IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
           isolation_info.site_for_cookies(), net::SchemefulSite(https_url),
           isolation_info.IsMainFrameRequest());
   EXPECT_TRUE(partition_key && partition_key->nonce());
-  net::CookiePartitionKeyCollection cookie_partition_key_collection =
-      net::CookiePartitionKeyCollection::FromOptional(partition_key);
+  net::CookiePartitionKeyCollection cookie_partition_key_collection(
+      partition_key);
 
   std::vector<net::CanonicalCookie> cookies =
       GetCanonicalCookies(shell()->web_contents()->GetBrowserContext(),
                           https_url, cookie_partition_key_collection);
+
   EXPECT_EQ(2u, cookies.size());
   for (auto cookie : cookies) {
     EXPECT_TRUE(cookie.IsPartitioned());
@@ -3514,8 +3631,8 @@ IN_PROC_BROWSER_TEST_F(
           isolation_info.site_for_cookies(), net::SchemefulSite(https_url),
           isolation_info.IsMainFrameRequest());
   EXPECT_TRUE(partition_key && partition_key->nonce());
-  net::CookiePartitionKeyCollection cookie_partition_key_collection =
-      net::CookiePartitionKeyCollection::FromOptional(partition_key);
+  net::CookiePartitionKeyCollection cookie_partition_key_collection(
+      partition_key);
 
   std::vector<net::CanonicalCookie> cookies =
       GetCanonicalCookies(shell()->web_contents()->GetBrowserContext(),
@@ -4156,10 +4273,10 @@ IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
     const peerConnection = new RTCPeerConnection(configuration);
   )");
 
-  EXPECT_THAT(
-      result.error,
-      testing::HasSubstr("Failed to construct 'RTCPeerConnection': "
-                         "RTCPeerConnection is not allowed in fenced frames."));
+  EXPECT_THAT(result,
+              EvalJsResult::ErrorIs(testing::HasSubstr(
+                  "Failed to construct 'RTCPeerConnection': "
+                  "RTCPeerConnection is not allowed in fenced frames.")));
 }
 
 namespace {
@@ -4579,8 +4696,8 @@ IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
   // back/forward cache is enabled. However, when back/forward cache is
   // disabled, it will navigate to `fenced_frame_url_1`. Fenced frames have
   // their own NavigationController which is not retained when the top-level
-  // page navigates. Therefore going back lands on the initial navigation in
-  // the Fenced Frame.
+  // page navigates. Therefore going back lands on the initial URL for the
+  // fenced frame.
   EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
   EXPECT_EQ(1, fenced_frame->navigator().controller().GetEntryCount());
 
@@ -5284,8 +5401,8 @@ IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
                                         new_width, new_height)));
 
     // Force a style recomputation.
-    ASSERT_TRUE(EvalJs(nodeA, "getComputedStyle(nested_fenced_frame).width")
-                    .error.empty());
+    ASSERT_TRUE(
+        EvalJs(nodeA, "getComputedStyle(nested_fenced_frame).width").is_ok());
 
     // Check that the inner size hasn't changed.
     EXPECT_TRUE(
@@ -5548,6 +5665,9 @@ IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
                                  DisableUntrustedNetworkStatus::kNotStarted);
   EXPECT_FALSE(
       EvalJs(first_fenced_frame, "ff1_promise_resolved").ExtractBool());
+  // No histograms should log because the promise has not resolved yet.
+  content::FetchHistogramsFromChildProcesses();
+  histogram_tester_.ExpectTotalCount(blink::kDisableUntrustedNetworkOutcome, 0);
 
   // Call disable untrusted network on the second fenced frame. This one should
   // resolve and cause the first fenced frame to have full network cutoff.
@@ -5564,6 +5684,14 @@ IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
       second_fenced_frame,
       DisableUntrustedNetworkStatus::kCurrentAndDescendantFrameTreesComplete);
   EXPECT_TRUE(EvalJs(first_fenced_frame, "ff1_promise_resolved").ExtractBool());
+
+  // Now that both fenced frames have resolved their promises, the histograms
+  // should be logged as well.
+  content::FetchHistogramsFromChildProcesses();
+  histogram_tester_.ExpectTotalCount(blink::kDisableUntrustedNetworkOutcome, 2);
+  histogram_tester_.ExpectBucketCount(
+      blink::kDisableUntrustedNetworkOutcome,
+      blink::DisableUntrustedNetworkOutcome::kResolved, 2);
 }
 
 IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
@@ -6076,11 +6204,11 @@ IN_PROC_BROWSER_TEST_F(
         // Shared storage get is denied.
         EvalJsResult get_result = EvalJs(ff1, "sharedStorage.get('test');");
         EXPECT_THAT(
-            get_result.error,
-            testing::HasSubstr(
+            get_result,
+            EvalJsResult::ErrorIs(testing::HasSubstr(
                 "sharedStorage.get() is not allowed in a fenced frame until "
                 "network access for it and all descendent frames has been "
-                "revoked with window.fence.disableUntrustedNetwork()"));
+                "revoked with window.fence.disableUntrustedNetwork()")));
       }));
 
   // Embedder initiates nested fenced frame navigation.
@@ -6506,6 +6634,43 @@ IN_PROC_BROWSER_TEST_F(
       DisableUntrustedNetworkStatus::kCurrentAndDescendantFrameTreesComplete);
 }
 
+// Verify that a child frame that is cross-origin to the root fenced frame's
+// mapped URL cannot call disableUntrustedNetwork().
+IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
+                       DisableUntrustedNetworkFailsInCrossOriginSubframe) {
+  // Navigate to a page that contains a fenced frame with a cross-origin
+  // subframe.
+  const GURL main_url = https_server()->GetURL(
+      "a.test",
+      "/cross_site_iframe_factory.html?a.test(a.test{fenced}(b.test))");
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+
+  // Get the relevant render frame hosts.
+  RenderFrameHostImpl* fenced_frame_rfh =
+      primary_main_frame_host()->GetFencedFrames().at(0)->GetInnerRoot();
+  RenderFrameHostImpl* cross_origin_sub_rfh =
+      static_cast<RenderFrameHostImpl*>(ChildFrameAt(fenced_frame_rfh, 0));
+
+  // The cross-origin iframe should not be allowed to disable its parent fenced
+  // frame's untrusted network.
+  EXPECT_FALSE(ExecJs(cross_origin_sub_rfh, R"(
+    (async () => {
+      return window.fence.disableUntrustedNetwork();
+    })();
+  )"));
+
+  VerifyFencedFrameNetworkStatus(fenced_frame_rfh,
+                                 DisableUntrustedNetworkStatus::kNotStarted);
+
+  // The histograms are logged on the renderer side. We call this so that the
+  // browser is made aware of them.
+  content::FetchHistogramsFromChildProcesses();
+  histogram_tester_.ExpectTotalCount(blink::kDisableUntrustedNetworkOutcome, 1);
+  histogram_tester_.ExpectBucketCount(
+      blink::kDisableUntrustedNetworkOutcome,
+      blink::DisableUntrustedNetworkOutcome::kNotAllowed, 1);
+}
+
 IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
                        ClearNonceFromNetworkContextAfterFencedFrameIsRemoved) {
   // Create main frame.
@@ -6622,6 +6787,229 @@ IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
   EXPECT_EQ(main_url, web_contents()->GetLastCommittedURL());
 }
 
+// Android builds have issues with processing mouse input events, so we only
+// test this on desktop platforms.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_NotifyEventHistogram DISABLED_NotifyEventHistogram
+#else
+#define MAYBE_NotifyEventHistogram NotifyEventHistogram
+#endif
+IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
+                       MAYBE_NotifyEventHistogram) {
+  // Navigate to a page that contains a fenced frame.
+  const GURL main_url = https_server()->GetURL(
+      "a.test", "/cross_site_iframe_factory.html?a.test(a.test{fenced})");
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+
+  // Get the fenced render frame host.
+  RenderFrameHostImpl* fenced_frame_rfh =
+      primary_main_frame_host()->GetFencedFrames().at(0)->GetInnerRoot();
+
+  EXPECT_TRUE(ExecJs(fenced_frame_rfh, R"(
+    document.addEventListener('click', (e) => {
+      window.fence.notifyEvent(e);
+    });
+  )"));
+  WaitForHitTestData(fenced_frame_rfh);
+
+  // Clicking in the fenced frame will cause a notifyEvent() signal to be sent.
+  int x = content::EvalJs(primary_main_frame_host(),
+                          "var bounds = document.querySelector('fencedframe')"
+                          ".getBoundingClientRect();"
+                          "Math.floor(bounds.left + bounds.width / 2);")
+              .ExtractInt();
+  int y = content::EvalJs(primary_main_frame_host(),
+                          "var bounds = document.querySelector('fencedframe')"
+                          ".getBoundingClientRect();"
+                          "Math.floor(bounds.top + bounds.height / 2);")
+              .ExtractInt();
+  gfx::Point fenced_frame_point(x, y);
+  SimulateMouseClickAt(web_contents(), 0, blink::WebMouseEvent::Button::kLeft,
+                       fenced_frame_point);
+  RunUntilInputProcessed(fenced_frame_rfh->GetRenderWidgetHost());
+
+  // The histograms are logged on the renderer side. We call
+  // FetchHistogramsFromChildProcesses() so that the browser is made aware of
+  // them.
+  content::FetchHistogramsFromChildProcesses();
+  histogram_tester_.ExpectTotalCount(blink::kNotifyEventOutcome, 1);
+  histogram_tester_.ExpectBucketCount(blink::kNotifyEventOutcome,
+                                      blink::NotifyEventOutcome::kSuccess, 1);
+}
+
+// Tests that a fenced frame root can navigate via NavigationController::
+// NavigateFrameToErrorPage.
+IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
+                       FencedFrameRootNavigateFrameToErrorPage) {
+  GURL main_url(https_server()->GetURL("a.test",
+                                       "/cross_site_iframe_factory.html?a.test("
+                                       "a.test{fenced})"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+
+  EXPECT_EQ(1, root->navigator().controller().GetEntryCount());
+  EXPECT_EQ(1U, root->child_count());
+
+  FrameTreeNode* fenced_frame = GetFencedFrameRootNode(root->child_at(0));
+  EXPECT_TRUE(fenced_frame->IsFencedFrameRoot());
+  EXPECT_TRUE(fenced_frame->IsInFencedFrameTree());
+  EXPECT_EQ(1, fenced_frame->navigator().controller().GetEntryCount());
+  int starting_fenced_frame_entry_id = fenced_frame->navigator()
+                                           .controller()
+                                           .GetLastCommittedEntry()
+                                           ->GetUniqueID();
+
+  // Navigate the fenced frame to an error page. Fenced frames have their own
+  // NavigationController and should always perform a "replace" navigation,
+  // meaning the controller's entry count stays at 1.
+  // Note: the custom error page HTML is loaded with this URL, but the URL
+  // actually points to a normal page, not an error page.
+  GURL fenced_frame_error_url(
+      https_server()->GetURL("c.test", "/fenced_frames/title1.html"));
+  TestFrameNavigationObserver error_observer(fenced_frame);
+  fenced_frame->navigator().controller().NavigateFrameToErrorPage(
+      fenced_frame->current_frame_host(), fenced_frame_error_url,
+      "<html><body><p>kaboom</p></body></html>");
+  error_observer.Wait();
+
+  EXPECT_EQ(1, fenced_frame->navigator().controller().GetEntryCount());
+  EXPECT_EQ(1, root->navigator().controller().GetEntryCount());
+  EXPECT_EQ(fenced_frame_error_url,
+            fenced_frame->current_frame_host()->GetLastCommittedURL());
+  EXPECT_TRUE(fenced_frame->current_frame_host()->IsErrorDocument());
+
+  // To be extra sure we're on the error page, grab the HTML content we expect.
+  EXPECT_EQ(
+      EvalJs(fenced_frame, "document.getElementsByTagName('p')[0].textContent"),
+      "kaboom");
+
+  // Now, let's grab the unique ID of the error page's NavigationEntry, so we
+  // can see if it changes later, and to confirm that the new NavigationEntry
+  // belongs to the error page.
+  int error_entry_id = fenced_frame->navigator()
+                           .controller()
+                           .GetLastCommittedEntry()
+                           ->GetUniqueID();
+  EXPECT_NE(error_entry_id, starting_fenced_frame_entry_id);
+
+  // The root NavigationController should still have the main frame URL in its
+  // last committed entry.
+  EXPECT_EQ(main_url,
+            root->navigator().controller().GetLastCommittedEntry()->GetURL());
+
+  // We can't go back or forward in the fenced frame.
+  EXPECT_FALSE(fenced_frame->navigator().controller().CanGoBack());
+  EXPECT_FALSE(fenced_frame->navigator().controller().CanGoForward());
+
+  // When we perform a reload, we should be reloading the error entry, because
+  // it's replaced the previous entry permanently.
+  TestFrameNavigationObserver reload_observer(fenced_frame);
+  EXPECT_TRUE(ExecJs(fenced_frame, "location.reload();"));
+  reload_observer.Wait();
+  EXPECT_EQ(1, fenced_frame->navigator().controller().GetEntryCount());
+  EXPECT_EQ(1, root->navigator().controller().GetEntryCount());
+  EXPECT_EQ(error_entry_id, fenced_frame->navigator()
+                                .controller()
+                                .GetLastCommittedEntry()
+                                ->GetUniqueID());
+
+  // We've reloaded the URL specified when loading the error page, but we're
+  // loading the real document at that URL instead of an error document.
+  EXPECT_EQ(fenced_frame_error_url,
+            fenced_frame->current_frame_host()->GetLastCommittedURL());
+  EXPECT_EQ(
+      fenced_frame_error_url,
+      fenced_frame->navigator().controller().GetLastCommittedEntry()->GetURL());
+  EXPECT_EQ(main_url,
+            root->navigator().controller().GetLastCommittedEntry()->GetURL());
+  EXPECT_FALSE(fenced_frame->current_frame_host()->IsErrorDocument());
+}
+
+// Tests that a fenced frame root can navigate via NavigationController::
+// NavigateFrameToErrorPage, and that it reloads the correct URL when the main
+// frame navigates back.
+IN_PROC_BROWSER_TEST_F(FencedFrameParameterizedBrowserTest,
+                       GoBackToPageWithFencedFrameBrowserInitiatedErrorPage) {
+  GURL main_url(https_server()->GetURL(
+      "a.test", "/fenced_frames/basic_fenced_frame_src.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+
+  // It is safe to obtain the root frame tree node here, as it doesn't change.
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+
+  EXPECT_EQ(1U, root->child_count());
+  auto* fenced_frame = GetFencedFrameRootNode(root->child_at(0));
+  EXPECT_TRUE(fenced_frame->IsFencedFrameRoot());
+  EXPECT_TRUE(fenced_frame->IsInFencedFrameTree());
+
+  GURL fenced_frame_url_1 =
+      https_server()->GetURL("a.test", "/fenced_frames/title1.html");
+
+  EXPECT_EQ(1, fenced_frame->navigator().controller().GetEntryCount());
+  EXPECT_EQ(fenced_frame_url_1,
+            fenced_frame->current_frame_host()->GetLastCommittedURL());
+
+  // Navigate the fenced frame to an error page. It should do a replace
+  // navigation and therefore the `controller().GetEntryCount()` stays at 1.
+  GURL fenced_frame_url_2(
+      https_server()->GetURL("c.test", "/fenced_frames/title1.html"));
+  TestFrameNavigationObserver error_observer(fenced_frame);
+  fenced_frame->navigator().controller().NavigateFrameToErrorPage(
+      fenced_frame->current_frame_host(), fenced_frame_url_2,
+      "<html><body><p>kaboom</p></body></html>");
+  error_observer.Wait();
+
+  EXPECT_EQ(1, fenced_frame->navigator().controller().GetEntryCount());
+  EXPECT_EQ(1, root->navigator().controller().GetEntryCount());
+  EXPECT_EQ(fenced_frame_url_2,
+            fenced_frame->current_frame_host()->GetLastCommittedURL());
+
+  // To be extra sure we're on the error page, grab the HTML content we expect.
+  EXPECT_EQ(
+      EvalJs(fenced_frame, "document.getElementsByTagName('p')[0].textContent"),
+      "kaboom");
+
+  // Navigate the top-level page to another document. This destroys the fenced
+  // frame entirely, unless it enters bfcache.
+  GURL new_main_url(https_server()->GetURL("b.test", "/hello.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), new_main_url));
+  EXPECT_EQ(2, root->navigator().controller().GetEntryCount());
+  EXPECT_EQ(new_main_url, root->current_frame_host()->GetLastCommittedURL());
+
+  // Go back.
+  TestNavigationObserver back_load_observer(shell()->web_contents());
+  root->navigator().controller().GoBack();
+  back_load_observer.Wait();
+  EXPECT_EQ(2, root->navigator().controller().GetEntryCount());
+
+  EXPECT_EQ(1U, root->child_count());
+  fenced_frame = GetFencedFrameRootNode(root->child_at(0));
+  EXPECT_TRUE(fenced_frame->IsFencedFrameRoot());
+  EXPECT_TRUE(fenced_frame->IsInFencedFrameTree());
+
+  // Note the last committed url is the latest one (`fenced_frame_url_2`) when
+  // back/forward cache is enabled. However, when back/forward cache is
+  // disabled, it will navigate to `fenced_frame_url_1`. Fenced frames have
+  // their own NavigationController which is not retained when the top-level
+  // page navigates. Therefore going back lands on the initial URL for the
+  // fenced frame.
+  EXPECT_EQ(1, fenced_frame->navigator().controller().GetEntryCount());
+
+  if (BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    EXPECT_EQ(fenced_frame_url_2,
+              fenced_frame->current_frame_host()->GetLastCommittedURL());
+    EXPECT_TRUE(fenced_frame->current_frame_host()->IsErrorDocument());
+  } else {
+    EXPECT_EQ(fenced_frame_url_1,
+              fenced_frame->current_frame_host()->GetLastCommittedURL());
+  }
+}
+
 class FencedFrameReportEventBrowserTest
     : public FencedFrameParameterizedBrowserTest {
  public:
@@ -6632,7 +7020,7 @@ class FencedFrameReportEventBrowserTest
   FencedFrameReportEventBrowserTest() {
     scoped_feature_list_.InitWithFeaturesAndParameters(
         /*enabled_features=*/{{blink::features::kAllowURNsInIframes, {}}},
-        /*disabled_features=*/{features::kCookieDeprecationFacilitatedTesting});
+        /*disabled_features=*/{});
   }
 
   // An object representing a single step of a reportEvent test.
@@ -6749,10 +7137,10 @@ class FencedFrameReportEventBrowserTest
     response->set_code(net::HTTP_OK);
     response->AddCustomHeader(cors::kAccessControlAllowMethods,
                               request->method_string);
-    if (base::Contains(request->headers, "Origin")) {
+    if (request->headers.contains("Origin")) {
       response->AddCustomHeader(cors::kAccessControlAllowOrigin, "*");
     }
-    if (base::Contains(request->headers, cors::kAccessControlRequestHeaders)) {
+    if (request->headers.contains(cors::kAccessControlRequestHeaders)) {
       response->AddCustomHeader(
           cors::kAccessControlAllowHeaders,
           request->headers.at(cors::kAccessControlRequestHeaders));
@@ -6812,7 +7200,7 @@ class FencedFrameReportEventBrowserTest
         ASSERT_FALSE(step.destination.path.empty());
         int redirect_index = 0;
         for (auto& redirect_destination : step.redirects) {
-          ASSERT_FALSE(base::Contains(paths, redirect_destination.path));
+          ASSERT_FALSE(paths.contains(redirect_destination.path));
           ASSERT_FALSE(redirect_destination.origin.empty());
           ASSERT_FALSE(redirect_destination.path.empty());
           paths.insert(redirect_destination.path);
@@ -7029,14 +7417,12 @@ class FencedFrameReportEventBrowserTest
             Step::Result::kExceedMaxEventDataLength) {
           // When eventData exceeds the length limit, a security error is thrown
           // instead of a console error.
-          EXPECT_FALSE(result.error.empty());
-          EXPECT_THAT(
-              result.error,
-              testing::HasSubstr(GetErrorPattern(step.report_event_result)));
+          EXPECT_THAT(result, EvalJsResult::ErrorIs(testing::HasSubstr(
+                                  GetErrorPattern(step.report_event_result))));
           continue;
         }
 
-        EXPECT_TRUE(result.error.empty());
+        EXPECT_TRUE(result.is_ok());
       }
 
       // If relevant, check that the event report succeeded.
@@ -7081,10 +7467,10 @@ class FencedFrameReportEventBrowserTest
               /*web_expected=*/true,
               /*os_expected=*/false);
         } else {
-          EXPECT_FALSE(base::Contains(response.http_request()->headers,
-                                      "Attribution-Reporting-Eligible"));
-          EXPECT_FALSE(base::Contains(response.http_request()->headers,
-                                      "Attribution-Reporting-Support"));
+          EXPECT_FALSE(response.http_request()->headers.contains(
+              "Attribution-Reporting-Eligible"));
+          EXPECT_FALSE(response.http_request()->headers.contains(
+              "Attribution-Reporting-Support"));
         }
 
         // TODO(crbug.com/40286778): Remove this check after 3PCD.
@@ -7848,11 +8234,9 @@ IN_PROC_BROWSER_TEST_F(FencedFrameReportEventBrowserTest,
         response.http_request()->headers.at("Attribution-Reporting-Support"),
         /*web_expected=*/true,
         /*os_expected=*/false);
-    EXPECT_TRUE(
-        base::Contains(response.http_request()->headers, "Content-Length"));
-    EXPECT_TRUE(
-        base::Contains(response.http_request()->headers, "Content-Type"));
-    EXPECT_TRUE(base::Contains(response.http_request()->headers, "Origin"));
+    EXPECT_TRUE(response.http_request()->headers.contains("Content-Length"));
+    EXPECT_TRUE(response.http_request()->headers.contains("Content-Type"));
+    EXPECT_TRUE(response.http_request()->headers.contains("Origin"));
 
     // Send 302 redirect response.
     GURL redirect_url = https_server()->GetURL("a.test", "/redirect.html");
@@ -7871,12 +8255,11 @@ IN_PROC_BROWSER_TEST_F(FencedFrameReportEventBrowserTest,
     EXPECT_EQ(redirect_response.http_request()->method,
               net::test_server::HttpMethod::METHOD_GET);
     // Check that POST-specific headers were stripped.
-    EXPECT_FALSE(base::Contains(redirect_response.http_request()->headers,
-                                "Content-Length"));
-    EXPECT_FALSE(base::Contains(redirect_response.http_request()->headers,
-                                "Content-Type"));
     EXPECT_FALSE(
-        base::Contains(redirect_response.http_request()->headers, "Origin"));
+        redirect_response.http_request()->headers.contains("Content-Length"));
+    EXPECT_FALSE(
+        redirect_response.http_request()->headers.contains("Content-Type"));
+    EXPECT_FALSE(redirect_response.http_request()->headers.contains("Origin"));
     // Check that the content body was stripped.
     EXPECT_TRUE(redirect_response.http_request()->content.empty());
     // These extra request headers were not stripped.
@@ -7970,12 +8353,11 @@ IN_PROC_BROWSER_TEST_F(FencedFrameReportEventBrowserTest,
     EXPECT_EQ(reporting_response.http_request()->method,
               net::test_server::HttpMethod::METHOD_POST);
     EXPECT_EQ(reporting_response.http_request()->content, event_data);
-    EXPECT_TRUE(base::Contains(reporting_response.http_request()->headers,
-                               "Content-Length"));
-    EXPECT_TRUE(base::Contains(reporting_response.http_request()->headers,
-                               "Content-Type"));
     EXPECT_TRUE(
-        base::Contains(reporting_response.http_request()->headers, "Origin"));
+        reporting_response.http_request()->headers.contains("Content-Length"));
+    EXPECT_TRUE(
+        reporting_response.http_request()->headers.contains("Content-Type"));
+    EXPECT_TRUE(reporting_response.http_request()->headers.contains("Origin"));
     ExpectValidAttributionReportingEligibleHeaderForEventBeacon(
         reporting_response.http_request()->headers.at(
             "Attribution-Reporting-Eligible"));
@@ -8003,10 +8385,10 @@ IN_PROC_BROWSER_TEST_F(FencedFrameReportEventBrowserTest,
     EXPECT_EQ(redirect_response.http_request()->method,
               net::test_server::HttpMethod::METHOD_GET);
     EXPECT_EQ(redirect_response.http_request()->headers.at("Origin"), "null");
-    EXPECT_FALSE(base::Contains(redirect_response.http_request()->headers,
-                                "Content-Length"));
-    EXPECT_FALSE(base::Contains(redirect_response.http_request()->headers,
-                                "Content-Type"));
+    EXPECT_FALSE(
+        redirect_response.http_request()->headers.contains("Content-Length"));
+    EXPECT_FALSE(
+        redirect_response.http_request()->headers.contains("Content-Type"));
     // Check that the content body was stripped.
     EXPECT_TRUE(redirect_response.http_request()->content.empty());
     // These extra request headers were not stripped.
@@ -8804,10 +9186,10 @@ class FencedFrameAutomaticBeaconBrowserTest
     response->set_code(net::HTTP_OK);
     response->AddCustomHeader(cors::kAccessControlAllowMethods,
                               request->method_string);
-    if (base::Contains(request->headers, "Origin")) {
+    if (request->headers.contains("Origin")) {
       response->AddCustomHeader(cors::kAccessControlAllowOrigin, "*");
     }
-    if (base::Contains(request->headers, cors::kAccessControlRequestHeaders)) {
+    if (request->headers.contains(cors::kAccessControlRequestHeaders)) {
       response->AddCustomHeader(
           cors::kAccessControlAllowHeaders,
           request->headers.at(cors::kAccessControlRequestHeaders));
@@ -8933,7 +9315,7 @@ class FencedFrameAutomaticBeaconBrowserTest
     }
     ad_frame_observer.WaitForCommit();
 
-    base::Value::List destination_list;
+    base::ListValue destination_list;
     if (config.register_destinations) {
       destination_list.Append("buyer");
       destination_list.Append("seller");
@@ -8977,18 +9359,18 @@ class FencedFrameAutomaticBeaconBrowserTest
         if (config.message->length() > blink::kFencedFrameMaxBeaconLength) {
           // When eventData exceeds the length limit, a security error is thrown
           // instead of a console error.
-          EXPECT_FALSE(result.error.empty());
-          EXPECT_THAT(
-              result.error,
-              testing::HasSubstr("The data provided to "
-                                 "setReportEventDataForAutomaticBeacons() "
-                                 "exceeds the maximum length, which is 64KB."));
+          EXPECT_FALSE(result.is_ok());
+          EXPECT_THAT(result,
+                      content::EvalJsResult::ErrorIs(testing::HasSubstr(
+                          "The data provided to "
+                          "setReportEventDataForAutomaticBeacons() "
+                          "exceeds the maximum length, which is 64KB.")));
 
           histogram_tester_.ExpectUniqueSample(
               blink::kAutomaticBeaconEventTypeHistogram,
               config.beacon_type.type, 0);
         } else {
-          EXPECT_TRUE(result.error.empty());
+          EXPECT_TRUE(result.is_ok());
           histogram_tester_.ExpectUniqueSample(
               blink::kAutomaticBeaconEventTypeHistogram,
               config.beacon_type.type, 1);
@@ -9139,12 +9521,6 @@ class FencedFrameAutomaticBeaconBrowserTest
     histogram_tester_.ExpectUniqueSample(
         blink::kAutomaticBeaconOutcomeHistogram,
         blink::AutomaticBeaconOutcome::kSuccess, 1);
-    histogram_tester_.ExpectBucketCount(
-        blink::kFencedFrameTopNavigationHistogram,
-        blink::FencedFrameNavigationState::kBegin, 1);
-    histogram_tester_.ExpectBucketCount(
-        blink::kFencedFrameTopNavigationHistogram,
-        blink::FencedFrameNavigationState::kCommit, 1);
   }
 
  private:

@@ -9,7 +9,6 @@
 
 #include "base/base64.h"
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
@@ -21,11 +20,11 @@
 #include "components/payments/content/developer_console_logger.h"
 #include "components/payments/content/installable_payment_app_crawler.h"
 #include "components/payments/content/manifest_verifier.h"
-#include "components/payments/content/payment_manifest_web_data_service.h"
+#include "components/payments/content/payment_manifest_downloader.h"
 #include "components/payments/content/utility/payment_manifest_parser.h"
+#include "components/payments/content/web_payments_web_data_service.h"
 #include "components/payments/core/features.h"
 #include "components/payments/core/method_strings.h"
-#include "components/payments/core/payment_manifest_downloader.h"
 #include "components/payments/core/url_util.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
@@ -97,7 +96,7 @@ class SelfDeletingServiceWorkerPaymentAppFinder
       const url::Origin& merchant_origin,
       content::RenderFrameHost* initiator_render_frame_host,
       std::unique_ptr<PaymentManifestDownloader> downloader,
-      scoped_refptr<PaymentManifestWebDataService> cache,
+      scoped_refptr<WebPaymentsWebDataService> cache,
       const std::vector<mojom::PaymentMethodDataPtr>& requested_method_data,
       ServiceWorkerPaymentAppFinder::GetAllPaymentAppsCallback callback,
       base::OnceClosure finished_using_resources_callback) {
@@ -398,7 +397,7 @@ class SelfDeletingServiceWorkerPaymentAppFinder
 
   std::unique_ptr<PaymentManifestDownloader> downloader_;
   std::unique_ptr<PaymentManifestParser> parser_;
-  scoped_refptr<PaymentManifestWebDataService> cache_;
+  scoped_refptr<WebPaymentsWebDataService> cache_;
   std::vector<mojom::PaymentMethodDataPtr> requested_method_data_;
   ServiceWorkerPaymentAppFinder::GetAllPaymentAppsCallback callback_;
   base::OnceClosure finished_using_resources_callback_;
@@ -426,7 +425,7 @@ ServiceWorkerPaymentAppFinder::~ServiceWorkerPaymentAppFinder() = default;
 
 void ServiceWorkerPaymentAppFinder::GetAllPaymentApps(
     const url::Origin& merchant_origin,
-    scoped_refptr<PaymentManifestWebDataService> cache,
+    scoped_refptr<WebPaymentsWebDataService> cache,
     std::vector<mojom::PaymentMethodDataPtr> requested_method_data,
     base::WeakPtr<CSPChecker> csp_checker,
     GetAllPaymentAppsCallback callback,
@@ -437,11 +436,11 @@ void ServiceWorkerPaymentAppFinder::GetAllPaymentApps(
     return;
 
   // Do not look up payment handlers for ignored payment methods.
-  std::erase_if(requested_method_data,
-                [&](const mojom::PaymentMethodDataPtr& method_data) {
-                  return base::Contains(ignored_methods_,
-                                        method_data->supported_method);
-                });
+  std::erase_if(
+      requested_method_data,
+      [&](const mojom::PaymentMethodDataPtr& method_data) {
+        return ignored_methods_.contains(method_data->supported_method);
+      });
   if (requested_method_data.empty()) {
     std::move(callback).Run(
         content::InstalledPaymentAppsFinder::PaymentApps(),
@@ -462,12 +461,16 @@ void ServiceWorkerPaymentAppFinder::GetAllPaymentApps(
     downloader = std::move(test_downloader_);
     self_delete_factory->IgnorePortInOriginComparisonForTesting();
   } else {
+    mojo::Remote<network::mojom::URLLoaderFactory> url_loader_factory;
+    render_frame_host().CreateNetworkServiceDefaultFactory(
+        url_loader_factory.BindNewPipeAndPassReceiver());
     downloader = std::make_unique<payments::PaymentManifestDownloader>(
         std::make_unique<DeveloperConsoleLogger>(web_contents), csp_checker,
         render_frame_host()
             .GetBrowserContext()
             ->GetDefaultStoragePartition()
-            ->GetURLLoaderFactoryForBrowserProcess());
+            ->GetURLLoaderFactoryForBrowserProcess(),
+        std::move(url_loader_factory));
   }
 
   self_delete_factory->GetAllPaymentApps(

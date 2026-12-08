@@ -27,10 +27,7 @@ class URLSearchParamsIterationSource final
   explicit URLSearchParamsIterationSource(URLSearchParams* params)
       : params_(params), current_(0) {}
 
-  bool FetchNextItem(ScriptState*,
-                     String& key,
-                     String& value,
-                     ExceptionState&) override {
+  bool FetchNextItem(ScriptState*, String& key, String& value) override {
     if (current_ >= params_->Params().size())
       return false;
 
@@ -52,7 +49,7 @@ class URLSearchParamsIterationSource final
 
 bool CompareParams(const std::pair<String, String>& a,
                    const std::pair<String, String>& b) {
-  return WTF::CodeUnitCompareLessThan(a.first, b.first);
+  return CodeUnitCompareLessThan(a.first, b.first);
 }
 
 }  // namespace
@@ -63,8 +60,9 @@ URLSearchParams* URLSearchParams::Create(const URLSearchParamsInit* init,
   switch (init->GetContentType()) {
     case URLSearchParamsInit::ContentType::kUSVString: {
       const String& query_string = init->GetAsUSVString();
-      if (query_string.StartsWith('?'))
+      if (query_string.starts_with('?')) {
         return MakeGarbageCollected<URLSearchParams>(query_string.Substring(1));
+      }
       return MakeGarbageCollected<URLSearchParams>(query_string);
     }
     case URLSearchParamsInit::ContentType::kUSVStringSequenceSequence:
@@ -138,8 +136,8 @@ void URLSearchParams::RunUpdateSteps() {
 static String DecodeString(String input) {
   // |DecodeURLMode::kUTF8| is used because "UTF-8 decode without BOM" should
   // be performed (see https://url.spec.whatwg.org/#concept-urlencoded-parser).
-  return DecodeURLEscapeSequences(input.Replace('+', ' '),
-                                  DecodeURLMode::kUTF8);
+  return DecodeUrlEscapeSequences(input.Replace('+', ' '),
+                                  DecodeUrlMode::kUtf8);
 }
 
 void URLSearchParams::SetInputWithoutUpdate(const String& query_string) {
@@ -331,7 +329,7 @@ scoped_refptr<EncodedFormData> URLSearchParams::ToEncodedFormData() const {
 }
 
 PairSyncIterable<URLSearchParams>::IterationSource*
-URLSearchParams::CreateIterationSource(ScriptState*, ExceptionState&) {
+URLSearchParams::CreateIterationSource(ScriptState*) {
   return MakeGarbageCollected<URLSearchParamsIterationSource>(this);
 }
 

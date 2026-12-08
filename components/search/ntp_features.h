@@ -27,15 +27,16 @@ BASE_DECLARE_FEATURE(kCustomizeChromeWallpaperSearchButton);
 BASE_DECLARE_FEATURE(kCustomizeChromeWallpaperSearchInspirationCard);
 BASE_DECLARE_FEATURE(kRealboxCr23Theming);
 BASE_DECLARE_FEATURE(kRealboxMatchOmniboxTheme);
-BASE_DECLARE_FEATURE(kRealboxMatchSearchboxTheme);
 BASE_DECLARE_FEATURE(kRealboxUseGoogleGIcon);
 BASE_DECLARE_FEATURE(kNtpAlphaBackgroundCollections);
+BASE_DECLARE_FEATURE(kNtpAnimatedCaret);
 BASE_DECLARE_FEATURE(kNtpBackgroundImageErrorDetection);
 BASE_DECLARE_FEATURE(kNtpCalendarModule);
 BASE_DECLARE_FEATURE(kNtpChromeCartModule);
+BASE_DECLARE_FEATURE(kNtpCustomizeChromeAutoOpen);
 BASE_DECLARE_FEATURE(kNtpDriveModule);
+BASE_DECLARE_FEATURE(kNtpDriveModuleHistorySyncRequirement);
 BASE_DECLARE_FEATURE(kNtpDriveModuleSegmentation);
-BASE_DECLARE_FEATURE(kNtpDriveModuleShowSixFiles);
 #if !defined(OFFICIAL_BUILD)
 BASE_DECLARE_FEATURE(kNtpDummyModules);
 #endif
@@ -47,6 +48,7 @@ BASE_DECLARE_FEATURE(kNtpModulesLoadTimeoutMilliseconds);
 BASE_DECLARE_FEATURE(kNtpModulesOrder);
 BASE_DECLARE_FEATURE(kNtpModulesDragAndDrop);
 BASE_DECLARE_FEATURE(kNtpModulesLoad);
+BASE_DECLARE_FEATURE(kNtpModuleSignInRequirement);
 BASE_DECLARE_FEATURE(kNtpOutlookCalendarModule);
 BASE_DECLARE_FEATURE(kNtpPhotosModule);
 BASE_DECLARE_FEATURE(kNtpPhotosModuleSoftOptOut);
@@ -62,22 +64,27 @@ enum class NtpSharepointModuleDataType {
   kNonInsights,
   kTrendingInsightsFakeData,
   kNonInsightsFakeData,
+  kCombinedSuggestions,
 };
 BASE_DECLARE_FEATURE(kNtpShortcuts);
 BASE_DECLARE_FEATURE(kNtpHandleMostVisitedNavigationExplicitly);
 BASE_DECLARE_FEATURE(kNtpMostRelevantTabResumptionModule);
-BASE_DECLARE_FEATURE(kNtpMostRelevantTabResumptionModuleDeviceIcon);
-BASE_DECLARE_FEATURE(kNtpMostRelevantTabResumptionUseIsKnownToSync);
+BASE_DECLARE_FEATURE(kNtpMostRelevantTabResumptionAllowFaviconServerFallback);
 BASE_DECLARE_FEATURE(kNtpMostRelevantTabResumptionModuleFallbackToHost);
 BASE_DECLARE_FEATURE(kNtpTabResumptionModuleCategories);
 BASE_DECLARE_FEATURE(kNtpTabResumptionModuleTimeLimit);
 BASE_DECLARE_FEATURE(kNtpWallpaperSearchButton);
 BASE_DECLARE_FEATURE(kNtpWallpaperSearchButtonAnimation);
 BASE_DECLARE_FEATURE(kNtpWallpaperSearchButtonAnimationShownThreshold);
-BASE_DECLARE_FEATURE(kNtpMobilePromo);
 BASE_DECLARE_FEATURE(kNtpMicrosoftAuthenticationModule);
+BASE_DECLARE_FEATURE(kNtpNextFeatures);
 BASE_DECLARE_FEATURE(kNtpOneGoogleBarAsyncBarParts);
 BASE_DECLARE_FEATURE(kNtpFooter);
+BASE_DECLARE_FEATURE(kNtpTabGroupsModule);
+BASE_DECLARE_FEATURE(kNtpTabGroupsModuleZeroState);
+BASE_DECLARE_FEATURE(kNtpFeatureOptimizationModuleRemoval);
+BASE_DECLARE_FEATURE(kNtpFeatureOptimizationShortcutsRemoval);
+BASE_DECLARE_FEATURE(kNtpFeatureOptimizationDismissModulesRemoval);
 
 // Parameter for controlling the luminosity difference for NTP elements on light
 // backgrounds.
@@ -146,6 +153,8 @@ extern const char kNtpMostRelevantTabResumptionModuleDataParam[];
 // Parameter determining the max visits to show.
 extern const char kNtpMostRelevantTabResumptionModuleMaxVisitsParam[];
 extern const char kNtpRealboxWidthBehaviorParam[];
+// Parameter determining the type of tab groups data to render.
+extern const char kNtpTabGroupsModuleDataParam[];
 // Parameter for determining the categories a tab must not fall into
 // to be shown.
 extern const char kNtpTabResumptionModuleCategoriesBlocklistParam[];
@@ -167,8 +176,6 @@ extern const char kNtpWallpaperSearchButtonAnimationShownThresholdParam[];
 extern const char kNtpWallpaperSearchButtonHideConditionParam[];
 // Parameter determining the trigger delay of the Wallpaper Search HaTS survey.
 extern const char kWallpaperSearchHatsDelayParam[];
-// Parameter determining the target url to go to from the Ntp Mobile Promo.
-extern const char kNtpMobilePromoTargetUrlParam[];
 
 // Parameter determining the experiment name to pass to the Google Calendar
 // API.
@@ -183,6 +190,13 @@ extern const base::FeatureParam<base::TimeDelta>
 // window.
 extern const base::FeatureParam<base::TimeDelta>
     kNtpCalendarModuleWindowStartDeltaParam;
+// Parameter for the maximum number of times to automatically show
+// Customize Chrome.
+extern const base::FeatureParam<int> kNtpCustomizeChromeAutoShownMaxCount;
+// Parameter for the maximum number of times to automatically show
+// Customize Chrome in a session.
+extern const base::FeatureParam<int>
+    kNtpCustomizeChromeAutoShownSessionMaxCount;
 // Parameter determining whether the existence of Outlook attachment pages
 // should be checked.
 extern const base::FeatureParam<bool>
@@ -201,19 +215,92 @@ extern const base::FeatureParam<bool>
     kNtpRealboxCr23ExpandedStateBgMatchesOmnibox;
 // Parameter determining the whether the steady state realbox has a shadow.
 extern const base::FeatureParam<bool> kNtpRealboxCr23SteadyStateShadow;
-// Parameter determining the impression limit for the NTP mobile promo. The
-// promo will not be shown again after the impression limit is reached.
-extern const base::FeatureParam<int> kNtpMobilePromoImpressionLimit;
 // Parameter determining the type of data to render.
 extern const base::FeatureParam<NtpSharepointModuleDataType>
     kNtpSharepointModuleDataParam;
 // Parameter determining the max number of files to display on the Microsoft
 // files module.
 extern const base::FeatureParam<int> kNtpMicrosoftFilesModuleMaxFilesParam;
+// Parameter determining the max number of trending files to display on the
+// Microsoft files module. Used only for the
+// `NtpSharepointModuleDataType::kCombinedSuggestions` variation.
+extern const base::FeatureParam<int>
+    kNtpMicrosoftFilesModuleMaxTrendingFilesForCombinedParam;
+// Parameter determining the max number of used and shared files to display on
+// the Microsoft files module. Used only for the
+// `NtpSharepointModuleDataType::kCombinedSuggestions` variation.
+extern const base::FeatureParam<int>
+    kNtpMicrosoftFilesModuleMaxNonInsightsFilesForCombinedParam;
 // Parameter determining whether the tab resumption module should filter visits
 // that are associated with local tabs.
 extern const base::FeatureParam<bool>
     kNtpMostRelevantTabResumptionModuleFilterLocalTabsParam;
+// Parameter determining the time range of events.
+extern const base::FeatureParam<base::TimeDelta>
+    kNtpTabGroupsModuleWindowEndDeltaParam;
+// Parameter determing the max number of tab groups to show in the module.
+extern const base::FeatureParam<size_t> kNtpTabGroupsModuleMaxGroupCountParam;
+
+// Parameter determining the max number of MV tiles before the "Show more"
+// button is shown.
+extern const base::FeatureParam<int> kNtpNextMaxMVTilesBeforeShowMoreParam;
+
+// Parameter determining if the Action Chips on the NTP should display static
+// text instead of real suggestions.
+extern const base::FeatureParam<bool> kNtpNextShowStaticTextParam;
+
+// Parameter determining if the Action Chips on the NTP should display deep
+// dive suggestions.
+extern const base::FeatureParam<bool> kNtpNextShowDeepDiveSuggestionsParam;
+
+// Parameter determining if the recent tab should be run through client-side
+// sensitivity check.
+extern const base::FeatureParam<bool> kNtpNextClientSensitivityCheckParam;
+
+// Parameter determining if the suggestions are retrieved from the newly
+// implemented search suggestions endpoint. If true, the new one is used.
+// If false, an existing endpoint (used by ZPS) is used for deep dive chips,
+// and static data is used for steady state chips.
+extern const base::FeatureParam<bool>
+    kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam;
+
+// Parameter determining if the Canvas action chip should be enabled.
+extern const base::FeatureParam<bool> kNtpNextEnableCanvasChipParam;
+
+// Parameter determining if a recent tab chip/row should be generated in the
+// steady state in NTP. If false, one is NOT generated in the steady state,
+// while one is still generated in the deep-dive state.
+extern const base::FeatureParam<bool> kNtpNextShowStaticRecentTabChipParam;
+
+// Parameter determining if the Action Chips on the NTP should display the
+// NTP Simplification UI.
+extern const base::FeatureParam<bool> kNtpNextShowSimplificationUIParam;
+
+// Parameter determining if the Action Chips on the NTP should display the
+// dismissal UI.
+extern const base::FeatureParam<bool> kNtpNextShowDismissalUIParam;
+
+// Parameter determining if the tab upload should be delayed when tab context is
+// added from an action chip.
+extern const base::FeatureParam<bool> kAddTabUploadDelayOnActionChipClick;
+
+// Parameter determining the minimum amount of time that must pass before
+// shortcuts staleness counters will be incremented.
+extern const base::FeatureParam<base::TimeDelta>
+    kShortcutsMinStalenessUpdateTimeInterval;
+
+// Parameter determining the minimum amount of time that must pass before
+// staleness counters will be incremented.
+extern const base::FeatureParam<base::TimeDelta>
+    kModuleMinStalenessUpdateTimeInterval;
+
+// Parameter determining the count at which shortcuts will be considered stale
+// and be eligible for auto-removal.
+extern const base::FeatureParam<int> kStaleShortcutsCountThreshold;
+
+// Parameter determining the count at which modules will be considered stale
+// and eligible for auto-removal.
+extern const base::FeatureParam<int> kStaleModulesCountThreshold;
 
 // Returns the timeout after which the load of a module should be aborted.
 base::TimeDelta GetModulesLoadTimeout();
@@ -237,7 +324,10 @@ int GetWallpaperSearchButtonAnimationShownThreshold();
 // Returns the condition to use to hide the wallpaper search button.
 int GetWallpaperSearchButtonHideCondition();
 
-std::string GetMobilePromoTargetURL();
+// Returns the max number of tiles to show before the "show more" button is
+// shown.
+int GetMaxTilesBeforeShowMore();
+
 }  // namespace ntp_features
 
 #endif  // COMPONENTS_SEARCH_NTP_FEATURES_H_

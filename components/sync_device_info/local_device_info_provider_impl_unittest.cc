@@ -26,9 +26,6 @@ const char kLocalDeviceManufacturerName[] = "manufacturer";
 const char kLocalDeviceModelName[] = "model";
 const char kLocalFullHardwareClass[] = "test_full_hardware_class";
 
-const char kSharingVapidFCMRegistrationToken[] = "test_vapid_fcm_token";
-const char kSharingVapidP256dh[] = "test_vapid_p256_dh";
-const char kSharingVapidAuthSecret[] = "test_vapid_auth_secret";
 const char kSharingSenderIdFCMRegistrationToken[] = "test_sender_id_fcm_token";
 const char kSharingSenderIdP256dh[] = "test_sender_id_p256_dh";
 const char kSharingSenderIdAuthSecret[] = "test_sender_id_auth_secret";
@@ -74,6 +71,7 @@ class MockDeviceInfoSyncClient : public DeviceInfoSyncClient {
               (),
               (const override));
   MOCK_METHOD(bool, IsUmaEnabledOnCrOSDevice, (), (const override));
+  MOCK_METHOD(bool, GetDesktopToIOSPromoReceivingEnabled, (), (const override));
 };
 
 class LocalDeviceInfoProviderImplTest : public testing::Test {
@@ -228,6 +226,24 @@ TEST_F(LocalDeviceInfoProviderImplTest, SendTabToSelfReceivingType) {
           SyncEnums_SendTabReceivingType_SEND_TAB_RECEIVING_TYPE_CHROME_AND_PUSH_NOTIFICATION);
 }
 
+TEST_F(LocalDeviceInfoProviderImplTest, DesktopToIOSPromoReceivingEnabled) {
+  ON_CALL(device_info_sync_client_, GetDesktopToIOSPromoReceivingEnabled())
+      .WillByDefault(Return(true));
+
+  InitializeProvider();
+
+  ASSERT_THAT(provider_->GetLocalDeviceInfo(), NotNull());
+  EXPECT_TRUE(provider_->GetLocalDeviceInfo()
+                  ->desktop_to_ios_promo_receiving_enabled());
+
+  ON_CALL(device_info_sync_client_, GetDesktopToIOSPromoReceivingEnabled())
+      .WillByDefault(Return(false));
+
+  ASSERT_THAT(provider_->GetLocalDeviceInfo(), NotNull());
+  EXPECT_FALSE(provider_->GetLocalDeviceInfo()
+                   ->desktop_to_ios_promo_receiving_enabled());
+}
+
 TEST_F(LocalDeviceInfoProviderImplTest, SharingInfo) {
   ON_CALL(device_info_sync_client_, GetLocalSharingInfo())
       .WillByDefault(Return(std::nullopt));
@@ -241,9 +257,6 @@ TEST_F(LocalDeviceInfoProviderImplTest, SharingInfo) {
       std::begin(kSharingEnabledFeatures), std::end(kSharingEnabledFeatures));
   std::optional<DeviceInfo::SharingInfo> sharing_info =
       std::make_optional<DeviceInfo::SharingInfo>(
-          DeviceInfo::SharingTargetInfo{kSharingVapidFCMRegistrationToken,
-                                        kSharingVapidP256dh,
-                                        kSharingVapidAuthSecret},
           DeviceInfo::SharingTargetInfo{kSharingSenderIdFCMRegistrationToken,
                                         kSharingSenderIdP256dh,
                                         kSharingSenderIdAuthSecret},
@@ -255,11 +268,6 @@ TEST_F(LocalDeviceInfoProviderImplTest, SharingInfo) {
   const std::optional<DeviceInfo::SharingInfo>& local_sharing_info =
       provider_->GetLocalDeviceInfo()->sharing_info();
   ASSERT_TRUE(local_sharing_info);
-  EXPECT_EQ(kSharingVapidFCMRegistrationToken,
-            local_sharing_info->vapid_target_info.fcm_token);
-  EXPECT_EQ(kSharingVapidP256dh, local_sharing_info->vapid_target_info.p256dh);
-  EXPECT_EQ(kSharingVapidAuthSecret,
-            local_sharing_info->vapid_target_info.auth_secret);
   EXPECT_EQ(kSharingSenderIdFCMRegistrationToken,
             local_sharing_info->sender_id_target_info.fcm_token);
   EXPECT_EQ(kSharingSenderIdP256dh,
@@ -315,7 +323,8 @@ TEST_F(LocalDeviceInfoProviderImplTest, ShouldKeepStoredInvalidationFields) {
           SyncEnums_SendTabReceivingType_SEND_TAB_RECEIVING_TYPE_CHROME_OR_UNSPECIFIED,
       /*sharing_info=*/std::nullopt, paask_info, kFCMRegistrationToken,
       kInterestedDataTypes,
-      /*floating_workspace_last_signin_timestamp=*/std::nullopt);
+      /*auto_sign_out_last_signin_timestamp=*/std::nullopt,
+      /*desktop_to_ios_promo_receiving_enabled=*/false);
 
   // |kFCMRegistrationToken|, |kInterestedDataTypes|,
   // and |paask_info| should be taken from |device_info_restored_from_store|

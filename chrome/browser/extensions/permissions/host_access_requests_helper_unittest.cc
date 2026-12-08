@@ -2,13 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/extension_service_test_base.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
-#include "chrome/browser/extensions/permissions/active_tab_permission_granter.h"
-#include "chrome/browser/extensions/permissions/scripting_permissions_modifier.h"
-#include "chrome/browser/extensions/permissions/site_permissions_helper.h"
-#include "chrome/browser/extensions/tab_helper.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/test/base/test_browser_window.h"
@@ -16,8 +11,12 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/web_contents_tester.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/host_access_request_helper.h"
+#include "extensions/browser/permissions/active_tab_permission_granter.h"
+#include "extensions/browser/permissions/scripting_permissions_modifier.h"
+#include "extensions/browser/permissions/site_permissions_helper.h"
 #include "extensions/browser/permissions_manager.h"
 #include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/extension_builder.h"
@@ -59,11 +58,9 @@ class HostAccessRequestsHelperUnittest : public ExtensionServiceTestBase {
   void TearDown() override;
 
  private:
-  // The browser and accompaying window.
   std::unique_ptr<Browser> browser_;
-  std::unique_ptr<TestBrowserWindow> browser_window_;
 
-  raw_ptr<PermissionsManager> permissions_manager_;
+  raw_ptr<PermissionsManager> permissions_manager_ = nullptr;
 };
 
 scoped_refptr<const Extension>
@@ -71,11 +68,10 @@ HostAccessRequestsHelperUnittest::InstallExtensionAndWithholdHostPermissions(
     const std::string& name,
     const std::string& host_permission) {
   auto extension = ExtensionBuilder(name)
-                       .SetManifestVersion(3)
                        .AddHostPermission(host_permission)
                        .SetID(crx_file::id_util::GenerateId(name))
                        .Build();
-  service()->AddExtension(extension.get());
+  registrar()->AddExtension(extension);
 
   ScriptingPermissionsModifier(profile(), extension)
       .SetWithholdHostPermissions(true);
@@ -87,11 +83,10 @@ scoped_refptr<const Extension>
 HostAccessRequestsHelperUnittest::InstallExtensionWithActiveTab(
     const std::string& name) {
   auto extension = ExtensionBuilder(name)
-                       .SetManifestVersion(3)
                        .SetID(crx_file::id_util::GenerateId(name))
                        .AddAPIPermission("activeTab")
                        .Build();
-  service()->AddExtension(extension.get());
+  registrar()->AddExtension(extension);
 
   return extension;
 }
@@ -115,9 +110,9 @@ content::WebContents* HostAccessRequestsHelperUnittest::AddTab(
 Browser* HostAccessRequestsHelperUnittest::browser() {
   if (!browser_) {
     Browser::CreateParams params(profile(), true);
-    browser_window_ = std::make_unique<TestBrowserWindow>();
-    params.window = browser_window_.get();
-    browser_.reset(Browser::Create(params));
+    auto browser_window = std::make_unique<TestBrowserWindow>();
+    params.window = browser_window.release();
+    browser_ = Browser::DeprecatedCreateOwnedForTesting(params);
   }
   return browser_.get();
 }
@@ -135,6 +130,7 @@ void HostAccessRequestsHelperUnittest::TearDown() {
     while (!browser_->tab_strip_model()->empty()) {
       browser_->tab_strip_model()->DetachAndDeleteWebContentsAt(0);
     }
+    browser_.reset();
   }
   permissions_manager_ = nullptr;
 
@@ -386,12 +382,11 @@ TEST_F(HostAccessRequestsHelperUnittest,
   // permissions.
   const std::string extension_name = "Extension";
   auto extension = ExtensionBuilder(extension_name)
-                       .SetManifestVersion(3)
                        .AddHostPermission("http://www.example.com/")
                        .AddAPIPermission("activeTab")
                        .SetID(crx_file::id_util::GenerateId(extension_name))
                        .Build();
-  service()->AddExtension(extension.get());
+  registrar()->AddExtension(extension);
   ScriptingPermissionsModifier(profile(), extension)
       .SetWithholdHostPermissions(true);
 
@@ -405,9 +400,8 @@ TEST_F(HostAccessRequestsHelperUnittest,
 
   // Grant tab permission to extension.
   ActiveTabPermissionGranter* active_tab_permission_granter =
-      TabHelper::FromWebContents(
-          browser()->tab_strip_model()->GetActiveWebContents())
-          ->active_tab_permission_granter();
+      ActiveTabPermissionGranter::FromWebContents(
+          browser()->tab_strip_model()->GetActiveWebContents());
   ASSERT_TRUE(active_tab_permission_granter);
   active_tab_permission_granter->GrantIfRequested(extension.get());
 
@@ -444,7 +438,7 @@ TEST_F(HostAccessRequestsHelperUnittest,
 
   // Uninstall extension A. Verify only extension B should have a host access
   // request.
-  service()->UninstallExtension(
+  registrar()->UninstallExtension(
       extension_A->id(), extensions::UNINSTALL_REASON_FOR_TESTING, nullptr);
   EXPECT_FALSE(permissions_manager()->HasActiveHostAccessRequest(
       tab_id, extension_A->id()));
@@ -452,8 +446,8 @@ TEST_F(HostAccessRequestsHelperUnittest,
       tab_id, extension_B->id()));
 
   // Disable extension B. Verify no extension should have a host access request.
-  service()->DisableExtension(extension_B->id(),
-                              extensions::disable_reason::DISABLE_USER_ACTION);
+  registrar()->DisableExtension(
+      extension_B->id(), {extensions::disable_reason::DISABLE_USER_ACTION});
   EXPECT_FALSE(permissions_manager()->HasActiveHostAccessRequest(
       tab_id, extension_A->id()));
   EXPECT_FALSE(permissions_manager()->HasActiveHostAccessRequest(
@@ -462,7 +456,7 @@ TEST_F(HostAccessRequestsHelperUnittest,
   // Enable extension B. Verify no extension has a host access request. Request
   // is not persisted when extension is re-enabled, the extension needs to add
   // the request again.
-  service()->EnableExtension(extension_B->id());
+  registrar()->EnableExtension(extension_B->id());
   EXPECT_FALSE(permissions_manager()->HasActiveHostAccessRequest(
       tab_id, extension_A->id()));
   EXPECT_FALSE(permissions_manager()->HasActiveHostAccessRequest(

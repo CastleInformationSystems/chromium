@@ -62,7 +62,7 @@ class MockInputHandler : public InputHandler {
   MOCK_METHOD1(MouseUp,
                InputHandlerPointerResult(const gfx::PointF& mouse_position));
   MOCK_METHOD1(SetIsHandlingTouchSequence, void(bool));
-  void NotifyInputEvent() override {}
+  void NotifyInputEvent(bool is_fling) override {}
 
   std::unique_ptr<LatencyInfoSwapPromiseMonitor>
   CreateLatencyInfoSwapPromiseMonitor(ui::LatencyInfo* latency) override {
@@ -103,7 +103,7 @@ class MockInputHandler : public InputHandler {
                      EventListenerProperties(EventListenerClass event_class));
   MOCK_METHOD2(EventListenerTypeForTouchStartOrMoveAt,
                InputHandler::TouchStartOrMoveEventListenerType(
-                   const gfx::Point& point,
+                   const gfx::Rect& viewport_touch_rect,
                    TouchAction* touch_action));
   MOCK_CONST_METHOD1(HasBlockingWheelEventHandlerAt, bool(const gfx::Point&));
 

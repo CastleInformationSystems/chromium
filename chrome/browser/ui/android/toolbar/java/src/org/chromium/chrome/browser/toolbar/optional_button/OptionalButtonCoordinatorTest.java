@@ -20,30 +20,32 @@ import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
-import android.transition.Transition;
 import android.view.View;
 import android.view.View.OnClickListener;
 import android.view.View.OnLongClickListener;
 import android.view.ViewGroup;
 
+import androidx.test.core.app.ApplicationProvider;
+
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.Callback;
 import org.chromium.base.FeatureOverrides;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.chrome.browser.toolbar.ButtonData;
-import org.chromium.chrome.browser.toolbar.ButtonData.ButtonSpec;
-import org.chromium.chrome.browser.toolbar.ButtonDataImpl;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarFeatures;
+import org.chromium.chrome.browser.toolbar.optional_button.ButtonData.ButtonSpec;
 import org.chromium.chrome.browser.toolbar.optional_button.OptionalButtonCoordinator.TransitionType;
 import org.chromium.chrome.browser.user_education.IphCommandBuilder;
 import org.chromium.chrome.browser.user_education.UserEducationHelper;
@@ -56,11 +58,11 @@ import java.util.function.BooleanSupplier;
 /** Unit tests for OptionalButtonCoordinator. */
 @RunWith(BaseRobolectricTestRunner.class)
 public class OptionalButtonCoordinatorTest {
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private ViewGroup mMockRootView;
     @Mock private BooleanSupplier mMockIsAnimationAllowedDelegate;
     @Mock private OptionalButtonView mMockOptionalButtonView;
     @Mock private UserEducationHelper mMockUserEducationHelper;
-    @Mock private Callback<Transition> mMockBeginDelayedTransition;
     @Mock private Tracker mMockTracker;
 
     @Captor ArgumentCaptor<Callback<Integer>> mCallbackArgumentCaptor;
@@ -70,15 +72,16 @@ public class OptionalButtonCoordinatorTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
-
+        doReturn(ApplicationProvider.getApplicationContext())
+                .when(mMockOptionalButtonView)
+                .getContext();
         mOptionalButtonCoordinator =
                 new OptionalButtonCoordinator(
                         mMockOptionalButtonView,
-                        mMockUserEducationHelper,
+                        () -> mMockUserEducationHelper,
                         mMockRootView,
                         mMockIsAnimationAllowedDelegate,
-                        () -> mMockTracker);
+                        ObservableSuppliers.createNonNull(mMockTracker));
     }
 
     @Test
@@ -179,9 +182,41 @@ public class OptionalButtonCoordinatorTest {
         View mockView = mock(View.class);
         when(mMockOptionalButtonView.getButtonView()).thenReturn(mockView);
 
-        assertEquals(mockView, mOptionalButtonCoordinator.getButtonViewForTesting());
+        assertEquals(mockView, mOptionalButtonCoordinator.getButtonView());
 
         verify(mMockOptionalButtonView).getButtonView();
+    }
+
+    @Test
+    public void testUpdateButton_hasErrorBadge() {
+        Drawable iconDrawable = mock(Drawable.class);
+        OnClickListener clickListener = view -> {};
+        OnLongClickListener longClickListener =
+                view -> {
+                    return false;
+                };
+        IphCommandBuilder mockIphCommandBuilder = mock(IphCommandBuilder.class);
+        String contentDescription = "description";
+        boolean isEnabled = true;
+        ButtonSpec buttonSpec =
+                new ButtonSpec(
+                        iconDrawable,
+                        clickListener,
+                        longClickListener,
+                        contentDescription,
+                        true,
+                        mockIphCommandBuilder,
+                        AdaptiveToolbarButtonVariant.UNKNOWN,
+                        /* actionChipLabelResId= */ 0,
+                        /* tooltipTextResId= */ Resources.ID_NULL,
+                        /* hasErrorBadge= */ true);
+        ButtonDataImpl buttonData = new ButtonDataImpl();
+        buttonData.setButtonSpec(buttonSpec);
+        buttonData.setEnabled(isEnabled);
+
+        mOptionalButtonCoordinator.updateButton(buttonData, /* isIncognito= */ false);
+
+        verify(mMockOptionalButtonView).updateButtonWithAnimation(buttonData);
     }
 
     @Test
@@ -201,14 +236,13 @@ public class OptionalButtonCoordinatorTest {
                         mockIphCommandBuilder,
                         /* isEnabled= */ isEnabled,
                         AdaptiveToolbarButtonVariant.UNKNOWN,
-                        /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverhighlight= */ false);
+                        /* tooltipTextResId= */ Resources.ID_NULL);
 
         View backgroundView = Mockito.mock(View.class);
         doReturn(View.VISIBLE).when(backgroundView).getVisibility();
         doReturn(backgroundView).when(mMockOptionalButtonView).getBackgroundView();
 
-        mOptionalButtonCoordinator.updateButton(buttonData);
+        mOptionalButtonCoordinator.updateButton(buttonData, /* isIncognito= */ false);
 
         // IPH command builder must be populated with view specific properties.
         verify(mockIphCommandBuilder).setAnchorView(eq(backgroundView));
@@ -239,14 +273,13 @@ public class OptionalButtonCoordinatorTest {
                         mockIphCommandBuilder,
                         /* isEnabled= */ isEnabled,
                         AdaptiveToolbarButtonVariant.UNKNOWN,
-                        /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverhighlight= */ false);
+                        /* tooltipTextResId= */ Resources.ID_NULL);
 
         View backgroundView = Mockito.mock(View.class);
         doReturn(View.GONE).when(backgroundView).getVisibility();
         doReturn(backgroundView).when(mMockOptionalButtonView).getBackgroundView();
 
-        mOptionalButtonCoordinator.updateButton(buttonData);
+        mOptionalButtonCoordinator.updateButton(buttonData, /* isIncognito= */ false);
 
         // IPH command builder must be populated with view specific properties.
         verify(mockIphCommandBuilder).setAnchorView(eq(mMockOptionalButtonView));
@@ -278,13 +311,12 @@ public class OptionalButtonCoordinatorTest {
                         mockIphCommandBuilder,
                         /* isEnabled= */ isEnabled,
                         AdaptiveToolbarButtonVariant.UNKNOWN,
-                        /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverhighlight= */ false);
+                        /* tooltipTextResId= */ Resources.ID_NULL);
 
         ArgumentCaptor<Runnable> onShowCallbackCaptor = ArgumentCaptor.forClass(Runnable.class);
         ArgumentCaptor<Runnable> onDismissCallbackCaptor = ArgumentCaptor.forClass(Runnable.class);
 
-        mOptionalButtonCoordinator.updateButton(buttonData);
+        mOptionalButtonCoordinator.updateButton(buttonData, /* isIncognito= */ false);
 
         verify(mockIphCommandBuilder).setOnShowCallback(onShowCallbackCaptor.capture());
         verify(mockIphCommandBuilder).setOnDismissCallback(onDismissCallbackCaptor.capture());
@@ -324,10 +356,9 @@ public class OptionalButtonCoordinatorTest {
                         mockIphCommandBuilder,
                         /* isEnabled= */ isEnabled,
                         AdaptiveToolbarButtonVariant.TEST_BUTTON,
-                        /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverHighlight= */ false);
+                        /* tooltipTextResId= */ Resources.ID_NULL);
 
-        mOptionalButtonCoordinator.updateButton(buttonData);
+        mOptionalButtonCoordinator.updateButton(buttonData, /* isIncognito= */ false);
 
         verify(mMockOptionalButtonView).updateButtonWithAnimation(buttonData);
         Assert.assertEquals(
@@ -365,10 +396,9 @@ public class OptionalButtonCoordinatorTest {
                         mockIphCommandBuilder,
                         /* isEnabled= */ isEnabled,
                         AdaptiveToolbarButtonVariant.TEST_BUTTON,
-                        /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverHighlight= */ false);
+                        /* tooltipTextResId= */ Resources.ID_NULL);
 
-        mOptionalButtonCoordinator.updateButton(buttonData);
+        mOptionalButtonCoordinator.updateButton(buttonData, /* isIncognito= */ false);
 
         verify(mMockOptionalButtonView).updateButtonWithAnimation(buttonData);
         Assert.assertEquals(
@@ -406,10 +436,9 @@ public class OptionalButtonCoordinatorTest {
                         mockIphCommandBuilder,
                         /* isEnabled= */ isEnabled,
                         AdaptiveToolbarButtonVariant.TEST_BUTTON,
-                        /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverHighlight= */ false);
+                        /* tooltipTextResId= */ Resources.ID_NULL);
 
-        mOptionalButtonCoordinator.updateButton(buttonData);
+        mOptionalButtonCoordinator.updateButton(buttonData, /* isIncognito= */ false);
 
         verify(mMockOptionalButtonView).updateButtonWithAnimation(buttonData);
         Assert.assertEquals(
@@ -434,19 +463,18 @@ public class OptionalButtonCoordinatorTest {
                         /* iphCommandBuilder= */ null,
                         /* isEnabled= */ true,
                         AdaptiveToolbarButtonVariant.UNKNOWN,
-                        /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverhighlight= */ false);
+                        /* tooltipTextResId= */ Resources.ID_NULL);
 
         // Call update button with an enabled button.
-        mOptionalButtonCoordinator.updateButton(buttonData);
+        mOptionalButtonCoordinator.updateButton(buttonData, /* isIncognito= */ false);
 
         buttonData.setEnabled(false);
 
         // Call updateButton with the same data, but with enabled = false.
-        mOptionalButtonCoordinator.updateButton(buttonData);
+        mOptionalButtonCoordinator.updateButton(buttonData, /* isIncognito= */ false);
 
         // Button should be disabled.
-        verify(mockButtonView).setEnabled(false);
+        verify(mMockOptionalButtonView).setEnabled(false);
         verify(mMockOptionalButtonView, times(2)).updateButtonWithAnimation(buttonData);
     }
 
@@ -476,12 +504,12 @@ public class OptionalButtonCoordinatorTest {
                         AdaptiveToolbarButtonVariant.UNKNOWN,
                         /* actionChipLabelResId= */ 0,
                         /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* showHoverHighlight= */ false);
+                        /* hasErrorBadge= */ false);
         ButtonDataImpl buttonData = new ButtonDataImpl();
         buttonData.setButtonSpec(buttonSpec);
         buttonData.setEnabled(isEnabled);
 
-        mOptionalButtonCoordinator.updateButton(buttonData);
+        mOptionalButtonCoordinator.updateButton(buttonData, /* isIncognito= */ false);
 
         // Call the finished callback twice to ensure the IPH is only shown once.
         transitionFinishedCallback.onResult(TransitionType.SWAPPING);

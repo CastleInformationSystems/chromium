@@ -9,6 +9,7 @@ import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.Callback;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.profiles.Profile;
 
 import java.util.Arrays;
@@ -16,6 +17,7 @@ import java.util.Collections;
 import java.util.List;
 
 /** Bridge, providing access to the native-side Privacy Sandbox configuration. */
+@NullMarked
 public class PrivacySandboxBridge {
 
     private final Profile mProfile;
@@ -84,14 +86,6 @@ public class PrivacySandboxBridge {
 
     public void setFledgeJoiningAllowed(String topFrameEtldPlus1, boolean allowed) {
         PrivacySandboxBridgeJni.get().setFledgeJoiningAllowed(mProfile, topFrameEtldPlus1, allowed);
-    }
-
-    public @PromptType int getRequiredPromptType(@SurfaceType int surfaceType) {
-        return PrivacySandboxBridgeJni.get().getRequiredPromptType(mProfile, surfaceType);
-    }
-
-    public void promptActionOccurred(@PromptAction int action, @SurfaceType int surfaceType) {
-        PrivacySandboxBridgeJni.get().promptActionOccurred(mProfile, action, surfaceType);
     }
 
     public boolean isRelatedWebsiteSetsDataAccessEnabled() {
@@ -186,10 +180,6 @@ public class PrivacySandboxBridge {
         List<String> getBlockedFledgeJoiningTopFramesForDisplay(Profile profile);
 
         void setFledgeJoiningAllowed(Profile profile, String topFrameEtldPlus1, boolean allowed);
-
-        int getRequiredPromptType(Profile profile, int surfaceType);
-
-        void promptActionOccurred(Profile profile, int action, int surfaceType);
 
         void topicsToggleChanged(Profile profile, boolean newValue);
 

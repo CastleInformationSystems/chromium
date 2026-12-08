@@ -4,9 +4,12 @@
 
 #include <optional>
 
+#include "base/strings/strcat.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/autofill/payments/save_card_bubble_controller_impl.h"
 #include "chrome/browser/ui/autofill/payments/virtual_card_enroll_bubble_controller_impl_test_api.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/autofill/payments/dialog_view_ids.h"
 #include "chrome/browser/ui/views/autofill/payments/save_card_bubble_views.h"
 #include "chrome/browser/ui/views/autofill/payments/save_payment_icon_view.h"
@@ -16,6 +19,7 @@
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/test/browser_test.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -27,9 +31,32 @@
 namespace autofill {
 
 class SaveCardConfirmationBubbleViewsInteractiveUiTest
-    : public InProcessBrowserTest {
+    : public InProcessBrowserTest,
+      public ::testing::WithParamInterface<std::tuple<bool, bool>> {
  public:
-  SaveCardConfirmationBubbleViewsInteractiveUiTest() = default;
+  SaveCardConfirmationBubbleViewsInteractiveUiTest() {
+    const bool is_page_action_migration_enabled = std::get<0>(GetParam());
+    const bool is_wallet_branding_enabled = IsWalletBrandingEnabled();
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {};
+    std::vector<base::test::FeatureRef> disabled_features = {};
+
+    enabled_features.push_back(
+        {::features::kPageActionsMigration,
+         {
+             {::features::kPageActionsMigrationSavePayments.name,
+              is_page_action_migration_enabled ? "true" : "false"},
+         }});
+    if (is_wallet_branding_enabled) {
+      enabled_features.push_back({features::kAutofillEnableWalletBranding, {}});
+    } else {
+      disabled_features.emplace_back(features::kAutofillEnableWalletBranding);
+    }
+
+    feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                disabled_features);
+
+    CHECK_EQ(IsPageActionMigrationEnabled(), is_page_action_migration_enabled);
+  }
   ~SaveCardConfirmationBubbleViewsInteractiveUiTest() override = default;
   SaveCardConfirmationBubbleViewsInteractiveUiTest(
       const SaveCardConfirmationBubbleViewsInteractiveUiTest&) = delete;
@@ -61,19 +88,24 @@ class SaveCardConfirmationBubbleViewsInteractiveUiTest
         GetController()->GetPaymentBubbleView());
   }
 
-  SavePaymentIconView* IconView() {
+  IconLabelBubbleView* IconView() {
     BrowserView* browser_view =
         BrowserView::GetBrowserViewForBrowser(browser());
-    PageActionIconView* icon =
-        browser_view->toolbar_button_provider()->GetPageActionIconView(
-            PageActionIconType::kSaveCard);
+    IconLabelBubbleView* icon;
+    if (IsPageActionMigrationEnabled()) {
+      icon = browser_view->toolbar_button_provider()->GetPageActionView(
+          kActionShowPaymentsBubbleOrPage);
+    } else {
+      icon = browser_view->toolbar_button_provider()->GetPageActionIconView(
+          PageActionIconType::kSaveCard);
+    }
     CHECK(icon);
-    return static_cast<SavePaymentIconView*>(icon);
+    return icon;
   }
 
-  void ShowBubble(bool card_saved) {
+  void ShowBubble(bool card_saved, bool is_for_save_and_fill) {
     GetController()->ShowConfirmationBubbleView(
-        card_saved,
+        card_saved, is_for_save_and_fill,
         /*on_confirmation_closed_callback=*/std::nullopt);
   }
 
@@ -84,16 +116,23 @@ class SaveCardConfirmationBubbleViewsInteractiveUiTest
     destroyed_waiter.Wait();
   }
 
+  bool IsPageActionMigrationEnabled() {
+    return IsPageActionMigrated(PageActionIconType::kSaveCard);
+  }
+
+  bool IsWalletBrandingEnabled() { return std::get<1>(GetParam()); }
+
  private:
   test::AutofillBrowserTestEnvironment autofill_test_environment_;
+  base::test::ScopedFeatureList feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_F(SaveCardConfirmationBubbleViewsInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SaveCardConfirmationBubbleViewsInteractiveUiTest,
                        ShowSuccessBubbleViewThenHideBubbleView) {
   views::test::AXEventCounter counter(views::AXUpdateNotifier::Get());
   EXPECT_EQ(0, counter.GetCount(ax::mojom::Event::kAlert));
 
-  ShowBubble(/*card_saved=*/true);
+  ShowBubble(/*card_saved=*/true, /*is_for_save_and_fill=*/false);
 
   EXPECT_NE(BubbleView(), nullptr);
   // Checks the count of accessibility event registered by AXUpdateNotifier when
@@ -105,23 +144,40 @@ IN_PROC_BROWSER_TEST_F(SaveCardConfirmationBubbleViewsInteractiveUiTest,
                   ->GetBubbleFrameView()
                   ->GetHeaderViewForTesting()
                   ->GetVisible());
-  EXPECT_NE(BubbleView()->GetBubbleFrameView()->title(), nullptr);
   EXPECT_EQ(BubbleView()->GetWindowTitle(),
             l10n_util::GetStringUTF16(
                 IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_SUCCESS_TITLE_TEXT));
   EXPECT_TRUE(
       BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL)->GetVisible());
-  EXPECT_EQ(static_cast<views::Label*>(
-                BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL))
-                ->GetText(),
-            l10n_util::GetStringUTF16(
-                IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_SUCCESS_DESCRIPTION_TEXT));
-  EXPECT_EQ(static_cast<views::Label*>(
-                BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL))
-                ->GetViewAccessibility()
-                .GetCachedName(),
-            l10n_util::GetStringUTF16(
-                IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_SUCCESS_DESCRIPTION_TEXT));
+  if (IsWalletBrandingEnabled()) {
+    EXPECT_EQ(
+        static_cast<views::Label*>(
+            BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL))
+            ->GetText(),
+        l10n_util::GetStringUTF16(
+            IDS_AUTOFILL_SAVE_CARD_TO_WALLET_CONFIRMATION_SUCCESS_DESCRIPTION_TEXT));
+    EXPECT_EQ(
+        static_cast<views::Label*>(
+            BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL))
+            ->GetViewAccessibility()
+            .GetCachedName(),
+        l10n_util::GetStringUTF16(
+            IDS_AUTOFILL_SAVE_CARD_TO_WALLET_CONFIRMATION_SUCCESS_DESCRIPTION_TEXT));
+  } else {
+    EXPECT_EQ(
+        static_cast<views::Label*>(
+            BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL))
+            ->GetText(),
+        l10n_util::GetStringUTF16(
+            IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_SUCCESS_DESCRIPTION_TEXT));
+    EXPECT_EQ(
+        static_cast<views::Label*>(
+            BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL))
+            ->GetViewAccessibility()
+            .GetCachedName(),
+        l10n_util::GetStringUTF16(
+            IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_SUCCESS_DESCRIPTION_TEXT));
+  }
   EXPECT_EQ(BubbleView()->buttons(),
             static_cast<int>(ui::mojom::DialogButton::kNone));
   EXPECT_TRUE(IconView()->GetVisible());
@@ -131,11 +187,38 @@ IN_PROC_BROWSER_TEST_F(SaveCardConfirmationBubbleViewsInteractiveUiTest,
   EXPECT_FALSE(IconView()->GetVisible());
 }
 
-IN_PROC_BROWSER_TEST_F(SaveCardConfirmationBubbleViewsInteractiveUiTest,
+IN_PROC_BROWSER_TEST_P(SaveCardConfirmationBubbleViewsInteractiveUiTest,
+                       ShowSuccessBubbleView_TitleIcon) {
+  ShowBubble(/*card_saved=*/true, /*is_for_save_and_fill=*/false);
+
+  EXPECT_NE(BubbleView(), nullptr);
+  EXPECT_NE(BubbleView()->GetBubbleFrameView()->title()->GetViewByID(
+                DialogViewId::BUBBLE_TITLE_ICON),
+            nullptr);
+}
+
+IN_PROC_BROWSER_TEST_P(SaveCardConfirmationBubbleViewsInteractiveUiTest,
+                       ShowSuccessBubbleView_TitleIcon_SaveAndFill) {
+  ShowBubble(/*card_saved=*/true, /*is_for_save_and_fill=*/true);
+
+  EXPECT_NE(BubbleView(), nullptr);
+
+  if (IsWalletBrandingEnabled()) {
+    EXPECT_EQ(BubbleView()->GetBubbleFrameView()->title()->GetViewByID(
+                  DialogViewId::BUBBLE_TITLE_ICON),
+              nullptr);
+  } else {
+    EXPECT_NE(BubbleView()->GetBubbleFrameView()->title()->GetViewByID(
+                  DialogViewId::BUBBLE_TITLE_ICON),
+              nullptr);
+  }
+}
+
+IN_PROC_BROWSER_TEST_P(SaveCardConfirmationBubbleViewsInteractiveUiTest,
                        ShowFailureBubbleViewThenHideBubbleView) {
   views::test::AXEventCounter counter(views::AXUpdateNotifier::Get());
   EXPECT_EQ(0, counter.GetCount(ax::mojom::Event::kAlert));
-  ShowBubble(/*card_saved=*/false);
+  ShowBubble(/*card_saved=*/false, /*is_for_save_and_fill=*/false);
 
   EXPECT_NE(BubbleView(), nullptr);
   // Checks the count of accessibility event registered by AXUpdateNotifier when
@@ -145,23 +228,28 @@ IN_PROC_BROWSER_TEST_F(SaveCardConfirmationBubbleViewsInteractiveUiTest,
   EXPECT_FALSE(BubbleView()->ShouldShowCloseButton());
   EXPECT_EQ(BubbleView()->GetBubbleFrameView()->GetHeaderViewForTesting(),
             nullptr);
-  EXPECT_NE(BubbleView()->GetBubbleFrameView()->title(), nullptr);
   EXPECT_EQ(BubbleView()->GetWindowTitle(),
             l10n_util::GetStringUTF16(
                 IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_FAILURE_TITLE_TEXT));
   EXPECT_TRUE(
       BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL)->GetVisible());
-  EXPECT_EQ(static_cast<views::Label*>(
-                BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL))
-                ->GetText(),
-            l10n_util::GetStringUTF16(
-                IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_FAILURE_DESCRIPTION_TEXT));
-  EXPECT_EQ(static_cast<views::Label*>(
-                BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL))
-                ->GetViewAccessibility()
-                .GetCachedName(),
-            l10n_util::GetStringUTF16(
-                IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_FAILURE_DESCRIPTION_TEXT));
+  EXPECT_EQ(
+      static_cast<views::Label*>(
+          BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL))
+          ->GetText(),
+      l10n_util::GetStringUTF16(
+          IsWalletBrandingEnabled()
+              ? IDS_AUTOFILL_SAVE_CARD_TO_WALLET_CONFIRMATION_FAILURE_DESCRIPTION_TEXT
+              : IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_FAILURE_DESCRIPTION_TEXT));
+  EXPECT_EQ(
+      static_cast<views::Label*>(
+          BubbleView()->GetViewByID(DialogViewId::DESCRIPTION_LABEL))
+          ->GetViewAccessibility()
+          .GetCachedName(),
+      l10n_util::GetStringUTF16(
+          IsWalletBrandingEnabled()
+              ? IDS_AUTOFILL_SAVE_CARD_TO_WALLET_CONFIRMATION_FAILURE_DESCRIPTION_TEXT
+              : IDS_AUTOFILL_SAVE_CARD_CONFIRMATION_FAILURE_DESCRIPTION_TEXT));
   EXPECT_EQ(BubbleView()->buttons(),
             static_cast<int>(ui::mojom::DialogButton::kOk));
   EXPECT_EQ(
@@ -179,10 +267,82 @@ IN_PROC_BROWSER_TEST_F(SaveCardConfirmationBubbleViewsInteractiveUiTest,
   EXPECT_FALSE(IconView()->GetVisible());
 }
 
+IN_PROC_BROWSER_TEST_P(SaveCardConfirmationBubbleViewsInteractiveUiTest,
+                       ShowFailureBubbleView_TitleIcon) {
+  ShowBubble(/*card_saved=*/false, /*is_for_save_and_fill=*/false);
+
+  EXPECT_NE(BubbleView(), nullptr);
+  EXPECT_EQ(BubbleView()->GetBubbleFrameView()->GetHeaderViewForTesting(),
+            nullptr);
+
+  if (IsWalletBrandingEnabled()) {
+    EXPECT_EQ(BubbleView()->GetBubbleFrameView()->title()->GetViewByID(
+                  DialogViewId::BUBBLE_TITLE_ICON),
+              nullptr);
+  } else {
+    EXPECT_NE(BubbleView()->GetBubbleFrameView()->title()->GetViewByID(
+                  DialogViewId::BUBBLE_TITLE_ICON),
+              nullptr);
+  }
+}
+
+IN_PROC_BROWSER_TEST_P(SaveCardConfirmationBubbleViewsInteractiveUiTest,
+                       ShowFailureBubbleView_TitleIcon_SaveAndFill) {
+  ShowBubble(/*card_saved=*/false, /*is_for_save_and_fill=*/true);
+
+  EXPECT_NE(BubbleView(), nullptr);
+  EXPECT_EQ(BubbleView()->GetBubbleFrameView()->GetHeaderViewForTesting(),
+            nullptr);
+
+  if (IsWalletBrandingEnabled()) {
+    EXPECT_EQ(BubbleView()->GetBubbleFrameView()->title()->GetViewByID(
+                  DialogViewId::BUBBLE_TITLE_ICON),
+              nullptr);
+  } else {
+    EXPECT_NE(BubbleView()->GetBubbleFrameView()->title()->GetViewByID(
+                  DialogViewId::BUBBLE_TITLE_ICON),
+              nullptr);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SaveCardConfirmationBubbleViewsInteractiveUiTest,
+    testing::Combine(testing::Bool(), testing::Bool()),
+    [](const ::testing::TestParamInfo<
+        SaveCardConfirmationBubbleViewsInteractiveUiTest::ParamType>& info) {
+      return base::StrCat({
+          std::get<0>(info.param) ? "NewPageAction" : "OldPageAction",
+          std::get<1>(info.param) ? "BrandingFlagOn" : "BrandingFlagOff",
+      });
+    });
+
 class VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest
-    : public InProcessBrowserTest {
+    : public InProcessBrowserTest,
+      public ::testing::WithParamInterface<std::tuple<bool, bool>> {
  public:
-  VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest() = default;
+  VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest() {
+    const bool is_page_action_migration_enabled = std::get<0>(GetParam());
+    const bool is_wallet_branding_enabled = IsWalletBrandingEnabled();
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {};
+    std::vector<base::test::FeatureRef> disabled_features = {};
+
+    enabled_features.push_back(
+        {::features::kPageActionsMigration,
+         {
+             {::features::kPageActionsMigrationVirtualCard.name,
+              is_page_action_migration_enabled ? "true" : "false"},
+         }});
+    if (is_wallet_branding_enabled) {
+      enabled_features.push_back({features::kAutofillEnableWalletBranding, {}});
+    } else {
+      disabled_features.emplace_back(features::kAutofillEnableWalletBranding);
+    }
+
+    feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                disabled_features);
+  }
+
   ~VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest() override =
       default;
   VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest(
@@ -217,14 +377,14 @@ class VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest
         GetController()->GetVirtualCardBubbleView());
   }
 
-  VirtualCardEnrollIconView* IconView() {
+  IconLabelBubbleView* IconView() {
     BrowserView* browser_view =
         BrowserView::GetBrowserViewForBrowser(browser());
-    PageActionIconView* icon =
-        browser_view->toolbar_button_provider()->GetPageActionIconView(
-            PageActionIconType::kVirtualCardEnroll);
+    IconLabelBubbleView* icon =
+        browser_view->toolbar_button_provider()->GetPageActionView(
+            kActionVirtualCardEnroll);
     CHECK(icon);
-    return static_cast<VirtualCardEnrollIconView*>(icon);
+    return icon;
   }
 
   void ShowBubble(bool is_vcn_enrolled) {
@@ -235,11 +395,14 @@ class VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest
                   kPermanentFailure);
   }
 
+  bool IsWalletBrandingEnabled() { return std::get<1>(GetParam()); }
+
  private:
   test::AutofillBrowserTestEnvironment autofill_test_environment_;
+  base::test::ScopedFeatureList feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest,
     ShowSuccessBubbleViewThenHideBubbleView) {
   views::test::AXEventCounter counter(views::AXUpdateNotifier::Get());
@@ -285,7 +448,26 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(IconView()->GetVisible());
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
+    VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest,
+    ShowSuccessBubbleView_TitleIcon) {
+  ShowBubble(/*is_vcn_enrolled=*/true);
+
+  EXPECT_NE(BubbleView(), nullptr);
+  EXPECT_NE(BubbleView()->GetBubbleFrameView()->title(), nullptr);
+
+  if (IsWalletBrandingEnabled()) {
+    EXPECT_EQ(BubbleView()->GetBubbleFrameView()->title()->GetViewByID(
+                  DialogViewId::BUBBLE_TITLE_ICON),
+              nullptr);
+  } else {
+    EXPECT_NE(BubbleView()->GetBubbleFrameView()->title()->GetViewByID(
+                  DialogViewId::BUBBLE_TITLE_ICON),
+              nullptr);
+  }
+}
+
+IN_PROC_BROWSER_TEST_P(
     VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest,
     ShowFailureBubbleViewThenHideBubbleView) {
   CreditCard card = test::GetCreditCard();
@@ -345,5 +527,18 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_EQ(BubbleView(), nullptr);
   EXPECT_FALSE(IconView()->GetVisible());
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest,
+    ::testing::Combine(testing::Bool(), testing::Bool()),
+    [](const ::testing::TestParamInfo<
+        VirtualCardEnrollConfirmationBubbleViewsInteractiveUiTest::ParamType>&
+           info) {
+      return base::StrCat({
+          std::get<0>(info.param) ? "NewPageAction" : "OldPageAction",
+          std::get<1>(info.param) ? "BrandingFlagOn" : "BrandingFlagOff",
+      });
+    });
 
 }  // namespace autofill

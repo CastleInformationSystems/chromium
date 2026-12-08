@@ -27,6 +27,7 @@
 #include "components/sync_device_info/device_info.h"
 #include "components/sync_device_info/device_info_sync_service.h"
 #include "components/sync_device_info/device_info_tracker.h"
+#include "components/sync_device_info/fake_local_device_info_provider.h"
 #include "components/visited_url_ranking/public/features.h"
 #include "components/visited_url_ranking/public/fetch_result.h"
 #include "components/visited_url_ranking/public/fetcher_config.h"
@@ -108,8 +109,9 @@ class MockDeviceInfoTracker : public syncer::DeviceInfoTracker {
 
   MOCK_METHOD1(RemoveObserver, void(Observer* observer));
 
-  MOCK_CONST_METHOD0(CountActiveDevicesByType,
-                     std::map<syncer::DeviceInfo::FormFactor, int>());
+  MOCK_CONST_METHOD0(
+      CountActiveDevicesByType,
+      absl::flat_hash_map<syncer::DeviceInfo::FormFactor, int>());
 
   MOCK_METHOD0(ForcePulseForTest, void());
 
@@ -223,7 +225,8 @@ const syncer::DeviceInfo kSampleForeignDeviceInfo{
     std::nullopt,
     "",
     {},
-    std::nullopt};
+    std::nullopt,
+    false};
 
 class HistoryURLVisitDataFetcherTest : public testing::Test {
  public:
@@ -239,6 +242,10 @@ class HistoryURLVisitDataFetcherTest : public testing::Test {
 
     history_url_visit_fetcher_ = std::make_unique<HistoryURLVisitDataFetcher>(
         mock_history_service_.get(), mock_device_info_sync_service_.get());
+  }
+
+  MockDeviceInfoSyncService* GetMockDeviceInfoSyncService() {
+    return mock_device_info_sync_service_.get();
   }
 
   FetchOptions GetSampleFetchOptions() {
@@ -288,7 +295,7 @@ class HistoryURLVisitDataFetcherTest : public testing::Test {
       std::vector<history::AnnotatedVisit> annotated_visits) {
     EXPECT_CALL(*mock_history_service_,
                 GetAnnotatedVisits(_, true, false, _, _))
-        .WillOnce(testing::Invoke(
+        .WillOnce(
             [annotated_visits](
                 const history::QueryOptions& options,
                 bool compute_redirect_chain_start_properties,
@@ -298,7 +305,7 @@ class HistoryURLVisitDataFetcherTest : public testing::Test {
                 -> base::CancelableTaskTracker::TaskId {
               std::move(callback).Run(std::move(annotated_visits));
               return 0;
-            }));
+            });
   }
 
   FetchResult FetchAndGetResult(const FetchOptions& options) {
@@ -449,6 +456,49 @@ TEST_F(HistoryURLVisitDataFetcherTest,
       25, 1);
 }
 
+TEST_F(HistoryURLVisitDataFetcherTest,
+       FetchURLVisitData_RemoveShortDurationVisitURLs) {
+  std::vector<history::AnnotatedVisit> annotated_visits;
+
+  annotated_visits.emplace_back(SampleAnnotatedVisit(
+      1, GURL("http://gmail.com/"), /*title=*/u"Gmail",
+      /*visibility_score=*/1.0,
+      /*originator_cache_guid=*/"",
+      /*app_id=*/std::string("CCT app id 0"), base::Time::Now(),
+      /*visit_duration=*/base::Seconds(0)));
+  annotated_visits.emplace_back(SampleAnnotatedVisit(
+      2, GURL("https://gmail.com/"), /*title=*/u"Gmail",
+      /*visibility_score=*/1.0f,
+      /*originator_cache_guid=*/"", /*app_id=*/std::string("CCT app id 2"),
+      base::Time::Now(),
+      /*visit_duration=*/base::Seconds(2),
+      /*referring_visit_id=*/1));
+  annotated_visits.emplace_back(SampleAnnotatedVisit(
+      3, GURL("https://mail.google.com/mail/u/0/"), /*title=*/u"Gmail",
+      /*visibility_score=*/1.0f,
+      /*originator_cache_guid=*/"", /*app_id=*/std::string("CCT app id 3"),
+      base::Time::Now(),
+      /*visit_duration=*/base::Seconds(3),
+      /*referring_visit_id=*/2));
+  annotated_visits.emplace_back(SampleAnnotatedVisit(
+      4, GURL("https://mail.google.com/mail/u/0/#inbox"),
+      /*title=*/u"Gmail Inbox",
+      /*visibility_score=*/1.0f,
+      /*originator_cache_guid=*/"", /*app_id=*/std::string("CCT app id 4"),
+      base::Time::Now(),
+      /*visit_duration=*/base::Seconds(4),
+      /*referring_visit_id=*/3));
+  SetHistoryServiceExpectations(std::move(annotated_visits));
+
+  auto fetch_options = GetSampleFetchOptions();
+  fetch_options.result_sources[URLType::kCCTVisit] = {.visit_duration_limit =
+                                                          base::Seconds(3)};
+
+  auto result = FetchAndGetResult(fetch_options);
+  EXPECT_EQ(result.status, FetchResult::Status::kSuccess);
+  EXPECT_EQ(result.data.size(), 2u);
+}
+
 class HistoryURLVisitDataFetcherSourcesTest
     : public HistoryURLVisitDataFetcherTest,
       public ::testing::WithParamInterface<Source> {};
@@ -481,6 +531,50 @@ TEST_P(HistoryURLVisitDataFetcherSourcesTest, FetchURLVisitData) {
       std::get_if<URLVisitAggregate::HistoryData>(&result.data.begin()->second);
   EXPECT_EQ(history->last_visited.visit_row.originator_cache_guid.empty(),
             source == Source::kLocal);
+}
+
+TEST_P(HistoryURLVisitDataFetcherSourcesTest, FetchURLVisitData_FakeRemote) {
+  const auto source = GetParam();
+
+  std::vector<history::AnnotatedVisit> annotated_visits;
+  annotated_visits.emplace_back(SampleAnnotatedVisit(
+      1, GURL("http://gmail.com/"), /*title=*/u"Gmail",
+      /*visibility_score=*/1.0,
+      /*originator_cache_guid=*/kSampleForeignDeviceGUID,
+      /*app_id=*/std::string("CCT app id 0"), base::Time::Now(),
+      /*visit_duration=*/base::Seconds(10)));
+  SetHistoryServiceExpectations(annotated_visits);
+  SetDeviceInfoTrackerExpectations();
+
+  auto fake_local_device_info_provider =
+      std::make_unique<syncer::FakeLocalDeviceInfoProvider>();
+  fake_local_device_info_provider->UpdateClientName(
+      kSampleForeignDeviceClientName);
+
+  EXPECT_CALL(*GetMockDeviceInfoSyncService(), GetLocalDeviceInfoProvider())
+      .WillOnce(testing::Return(fake_local_device_info_provider.get()));
+
+  ResultOption result_option{.age_limit = base::Days(1)};
+  std::map<URLType, ResultOption> result_sources = {};
+  if (source == Source::kLocal) {
+    result_sources.emplace(URLType::kLocalVisit, std::move(result_option));
+  } else if (source == Source::kForeign) {
+    result_sources.emplace(URLType::kRemoteVisit, std::move(result_option));
+  }
+
+  std::map<Fetcher, FetchOptions::FetchSources> fetcher_sources;
+  fetcher_sources.emplace(Fetcher::kHistory,
+                          FetchOptions::FetchSources({source}));
+  FetchOptions options =
+      FetchOptions(std::move(result_sources), std::move(fetcher_sources),
+                   base::Time::Now() - base::Days(1));
+  auto result = FetchAndGetResult(options);
+  EXPECT_EQ(result.status, FetchResult::Status::kSuccess);
+  if (source == Source::kLocal) {
+    EXPECT_EQ(result.data.size(), 1u);
+  } else {
+    EXPECT_EQ(result.data.size(), 0u);
+  }
 }
 
 class HistoryURLVisitDataFetcherDataTest

@@ -88,17 +88,6 @@ constexpr auto kExpectedFontFamilyNames = std::to_array({
 });
 #endif
 
-#if !BUILDFLAG(IS_FUCHSIA)
-std::string_view MaybeStripFontationsSuffix(const std::string& font_name) {
-  std::string_view view = font_name;
-  std::size_t pos = view.rfind(" (Fontations)");
-  if (pos != std::string_view::npos) {
-    view.remove_suffix(view.size() - pos);
-  }
-  return view;
-}
-#endif
-
 }  // namespace
 
 class FontUniqueNameBrowserTest : public DevToolsProtocolTest {
@@ -139,29 +128,29 @@ IN_PROC_BROWSER_TEST_F(FontUniqueNameBrowserTest,
       static_cast<size_t>(EvalJs(shell(), "addTestNodes()").ExtractInt());
   ASSERT_EQ(num_added_nodes, std::size(kExpectedFontFamilyNames));
 
-  base::Value::Dict get_doc_params;
+  base::DictValue get_doc_params;
   get_doc_params.Set("depth", 0);
-  const base::Value::Dict* result =
+  const base::DictValue* result =
       SendCommand("DOM.getDocument", std::move(get_doc_params));
   int node_id = *result->FindIntByDottedPath("root.nodeId");
 
-  base::Value::Dict query_params;
+  base::DictValue query_params;
   query_params.Set("nodeId", node_id);
   query_params.Set("selector", ".testnode");
   result = SendCommand("DOM.querySelectorAll", std::move(query_params));
   // This needs a Clone() because the node list otherwise gets invalid after the
   // next SendCommand call.
-  const base::Value::List nodes = result->FindList("nodeIds")->Clone();
+  const base::ListValue nodes = result->FindList("nodeIds")->Clone();
   ASSERT_EQ(nodes.size(), num_added_nodes);
   ASSERT_EQ(nodes.size(), std::size(kExpectedFontFamilyNames));
   for (size_t i = 0; i < nodes.size(); ++i) {
     const base::Value& node = nodes[i];
-    base::Value::Dict get_fonts_params;
+    base::DictValue get_fonts_params;
     get_fonts_params.Set("nodeId", node.GetInt());
-    const base::Value::Dict* font_info =
+    const base::DictValue* font_info =
         SendCommand("CSS.getPlatformFontsForNode", std::move(get_fonts_params));
     ASSERT_TRUE(font_info);
-    const base::Value::List* font_list = font_info->FindList("fonts");
+    const base::ListValue* font_list = font_info->FindList("fonts");
     ASSERT_TRUE(font_list);
     ASSERT_TRUE(font_list->size());
     const base::Value& first_font_info = font_list->front();
@@ -170,8 +159,7 @@ IN_PROC_BROWSER_TEST_F(FontUniqueNameBrowserTest,
         first_font_info.GetDict().FindString("familyName");
     ASSERT_TRUE(first_font_name);
     ASSERT_GT(first_font_name->size(), 0u);
-    ASSERT_EQ(MaybeStripFontationsSuffix(*first_font_name),
-              kExpectedFontFamilyNames[i]);
+    ASSERT_EQ(*first_font_name, kExpectedFontFamilyNames[i]);
   }
 }
 #endif

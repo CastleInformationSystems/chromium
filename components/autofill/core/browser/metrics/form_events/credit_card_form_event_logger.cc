@@ -7,13 +7,11 @@
 #include <algorithm>
 #include <string>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_set.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
 #include "base/strings/strcat.h"
-#include "base/types/cxx23_to_underlying.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/form_import/form_data_importer.h"
 #include "components/autofill/core/browser/foundations/browser_autofill_manager.h"
@@ -21,12 +19,19 @@
 #include "components/autofill/core/browser/metrics/autofill_metrics_utils.h"
 #include "components/autofill/core/browser/metrics/form_events/form_events.h"
 #include "components/autofill/core/browser/metrics/form_interactions_ukm_logger.h"
+#include "components/autofill/core/browser/metrics/payments/bnpl_metrics.h"
 #include "components/autofill/core/browser/metrics/payments/card_info_retrieval_enrolled_metrics.h"
 #include "components/autofill/core/browser/metrics/payments/card_unmask_flow_metrics.h"
+#include "components/autofill/core/browser/metrics/payments/save_and_fill_metrics.h"
 #include "components/autofill/core/browser/metrics/payments/virtual_card_standalone_cvc_suggestion_metrics.h"
 #include "components/autofill/core/browser/payments/autofill_offer_manager.h"
+#include "components/autofill/core/browser/payments/bnpl_manager.h"
+#include "components/autofill/core/browser/payments/bnpl_util.h"
+#include "components/autofill/core/browser/payments/constants.h"
 #include "components/autofill/core/browser/payments/credit_card_access_manager.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
+#include "components/autofill/core/browser/payments/save_and_fill_manager.h"
+#include "components/autofill/core/browser/suggestions/suggestion_util.h"
 #include "components/autofill/core/common/autofill_internals/log_message.h"
 #include "components/autofill/core/common/autofill_internals/logging_scope.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
@@ -43,23 +48,24 @@ CreditCardFormEventLogger::CreditCardFormEventLogger(
 
 CreditCardFormEventLogger::~CreditCardFormEventLogger() = default;
 
+void CreditCardFormEventLogger::OnBnplSuggestionShown() {
+  if (!has_logged_bnpl_suggestion_shown_) {
+    LogBnplSuggestionShown(driver().GetPageUkmSourceId());
+    has_logged_bnpl_suggestion_shown_ = true;
+  }
+}
+
 void CreditCardFormEventLogger::OnDidFetchSuggestion(
     const std::vector<Suggestion>& suggestions,
-    bool with_offer,
     bool with_cvc,
     bool with_card_info_retrieval_enrolled,
     bool is_virtual_card_standalone_cvc_field,
     CardMetadataLoggingContext metadata_logging_context) {
-  has_eligible_offer_ = with_offer;
   suggestion_contains_card_with_cvc_ = with_cvc;
   suggestion_contains_card_info_retrieval_enrolled_card_ =
       with_card_info_retrieval_enrolled;
   is_virtual_card_standalone_cvc_field_ = is_virtual_card_standalone_cvc_field;
   metadata_logging_context_ = std::move(metadata_logging_context);
-  VLOG(3) << "Number of instruments with card benefits in "
-             "OnDidFetchSuggestion: "
-          << metadata_logging_context_
-                 .instrument_ids_to_issuer_ids_with_benefits_available.size();
   suggestions_.clear();
   for (const auto& suggestion : suggestions)
     suggestions_.emplace_back(suggestion);
@@ -69,13 +75,15 @@ void CreditCardFormEventLogger::OnDidShowSuggestions(
     const FormStructure& form,
     const AutofillField& field,
     base::TimeTicks form_parsed_timestamp,
-    bool off_the_record) {
+    bool off_the_record,
+    base::span<const Suggestion> suggestions) {
   if (DoSuggestionsIncludeVirtualCard())
     Log(FORM_EVENT_SUGGESTIONS_SHOWN_WITH_VIRTUAL_CARD, form);
 
   // Also perform the logging actions from the base class:
-  FormEventLoggerBase::OnDidShowSuggestions(form, field, form_parsed_timestamp,
-                                            off_the_record);
+  FormEventLoggerBase::OnDidShowSuggestions(
+      form, field, field.Type().GetCreditCardType(), form_parsed_timestamp,
+      off_the_record, suggestions);
 
   suggestion_shown_timestamp_ = base::TimeTicks::Now();
 
@@ -121,15 +129,10 @@ void CreditCardFormEventLogger::OnDidShowSuggestions(
   // Log if any of the suggestions had benefit available.
   if (!has_logged_suggestion_shown_for_benefits_) {
     if (metadata_logging_context_.DidShowCardWithBenefitAvailable()) {
-      Log(FORM_EVENT_SUGGESTION_FOR_CARD_WITH_BENEFIT_AVAILABLE_SHOWN_ONCE,
-          form);
+      LogCardBenefitFormEventMetrics(CardMetadataLoggingEvent::kShown,
+                                     metadata_logging_context_);
     }
-    LogCardWithBenefitFormEventMetric(CardMetadataLoggingEvent::kShown,
-                                      metadata_logging_context_);
     has_logged_suggestion_shown_for_benefits_ = true;
-  }
-  if (metadata_logging_context_.DidShowCardWithBenefitAvailable()) {
-    Log(FORM_EVENT_SUGGESTION_FOR_CARD_WITH_BENEFIT_AVAILABLE_SHOWN, form);
   }
 
   // Log if any of the suggestions contains card info retrieval enrolled card.
@@ -142,6 +145,12 @@ void CreditCardFormEventLogger::OnDidShowSuggestions(
     }
     has_logged_suggestion_for_card_info_retrieval_enrolled_shown_ = true;
   }
+
+  if (!has_logged_suggestions_shown_on_bnpl_eligible_merchant_ &&
+      payments::IsEligibleForBnpl(owner_->client())) {
+    LogBnplFormEvent(BnplFormEvent::kSuggestionsShownOnBnplEligiblePage);
+    has_logged_suggestions_shown_on_bnpl_eligible_merchant_ = true;
+  }
 }
 
 void CreditCardFormEventLogger::OnDidSelectCardSuggestion(
@@ -150,13 +159,6 @@ void CreditCardFormEventLogger::OnDidSelectCardSuggestion(
     AutofillMetrics::PaymentsSigninState signin_state_for_metrics) {
   signin_state_for_metrics_ = signin_state_for_metrics;
   metadata_logging_context_.SetSelectedCardInfo(credit_card);
-
-  card_selected_has_offer_ = false;
-  if (has_eligible_offer_) {
-    card_selected_has_offer_ = DoesCardHaveOffer(credit_card);
-    base::UmaHistogramBoolean("Autofill.Offer.SelectedCardHasOffer",
-                              card_selected_has_offer_);
-  }
 
   latest_selected_card_was_virtual_card_ = false;
   switch (credit_card.record_type()) {
@@ -181,24 +183,11 @@ void CreditCardFormEventLogger::OnDidSelectCardSuggestion(
               form);
         }
 
-        // Log masked server card selected once events for benefits.
-        if (metadata_logging_context_.SelectedCardHasBenefitAvailable()) {
-          Log(FORM_EVENT_SUGGESTION_FOR_SERVER_CARD_WITH_BENEFIT_AVAILABLE_SELECTED_ONCE,
-              form);
-        }
         // Log when a masked server card was selected after benefits were shown.
         if (metadata_logging_context_.DidShowCardWithBenefitAvailable()) {
-          Log(FORM_EVENT_SUGGESTION_FOR_SERVER_CARD_SELECTED_AFTER_CARD_WITH_BENEFIT_AVAILABLE_SHOWN_ONCE,
-              form);
-          LogCardWithBenefitFormEventMetric(CardMetadataLoggingEvent::kSelected,
-                                            metadata_logging_context_);
+          LogCardBenefitFormEventMetrics(CardMetadataLoggingEvent::kSelected,
+                                         metadata_logging_context_);
         }
-      }
-
-      // Log masked server card selected events for benefits.
-      if (metadata_logging_context_.SelectedCardHasBenefitAvailable()) {
-        Log(FORM_EVENT_SUGGESTION_FOR_SERVER_CARD_WITH_BENEFIT_AVAILABLE_SELECTED,
-            form);
       }
 
       // Log card info retrieval enrolled card is selected.
@@ -318,6 +307,9 @@ void CreditCardFormEventLogger::OnDidFillFormFillingSuggestion(
   CreditCard::RecordType record_type = credit_card.record_type();
   signin_state_for_metrics_ = signin_state_for_metrics;
 
+  filled_credit_card_ = credit_card;
+  trigger_source_ = trigger_source;
+
   client().GetFormInteractionsUkmLogger().LogDidFillSuggestion(
       driver().GetPageUkmSourceId(), form, field, record_type);
 
@@ -329,6 +321,21 @@ void CreditCardFormEventLogger::OnDidFillFormFillingSuggestion(
        .field = field,
        .newly_filled_fields = newly_filled_fields,
        .safe_fields = safe_filled_fields});
+
+  if (trigger_source_ == AutofillTriggerSource::kCreditCardSaveAndFill) {
+    // If the fill is triggered by the Save and Fill flow. We log form filling
+    // separately as the it is not triggered by regular Autofill credit card
+    // suggestions. Also Save and Fill flow is offered only on full credit card
+    // forms. These factors could pollute the existing card
+    // retrieval / filling / submission metrics.
+    auto* save_and_fill_manager =
+        client().GetPaymentsAutofillClient()->GetSaveAndFillManager();
+    // If the `trigger_source` is kCreditCardSaveAndFill, then
+    // `save_and_fill_manager` must exist.
+    CHECK(save_and_fill_manager);
+    save_and_fill_manager->LogCreditCardFormFilled();
+    return;
+  }
 
   latest_filled_card_was_masked_server_card_ = false;
   latest_filled_card_was_card_info_retrieval_enrolled_ = false;
@@ -353,7 +360,11 @@ void CreditCardFormEventLogger::OnDidFillFormFillingSuggestion(
       }
       break;
     case CreditCard::RecordType::kVirtualCard:
-      Log(FORM_EVENT_VIRTUAL_CARD_SUGGESTION_FILLED, form);
+      // BNPL VCN metrics are handled separately to prevent them from
+      // influencing other VCN metrics, as these represent distinct user flows.
+      if (!credit_card.is_bnpl_card()) {
+        Log(FORM_EVENT_VIRTUAL_CARD_SUGGESTION_FILLED, form);
+      }
       break;
     case CreditCard::RecordType::kFullServerCard:
       // Full server cards are a temporary cached state that do not exist as
@@ -398,30 +409,16 @@ void CreditCardFormEventLogger::OnDidFillFormFillingSuggestion(
       CardMetadataLoggingEvent::kFilled, metadata_logging_context_,
       HasBeenLogged(has_logged_form_filling_suggestion_filled_));
 
-  // Log masked server card filled events for benefits.
-  if (latest_filled_card_was_masked_server_card_) {
-    if (metadata_logging_context_.SelectedCardHasBenefitAvailable()) {
-      Log(FORM_EVENT_SUGGESTION_FOR_SERVER_CARD_WITH_BENEFIT_AVAILABLE_FILLED,
-          form);
-    }
-
-    if (!has_logged_masked_server_card_suggestion_filled_) {
-      has_logged_masked_server_card_suggestion_filled_ = true;
-      if (metadata_logging_context_.SelectedCardHasBenefitAvailable()) {
-        Log(FORM_EVENT_SUGGESTION_FOR_SERVER_CARD_WITH_BENEFIT_AVAILABLE_FILLED_ONCE,
-            form);
-      }
-      // Log when a masked server card was filled after benefits were shown.
-      if (metadata_logging_context_.DidShowCardWithBenefitAvailable()) {
-        Log(FORM_EVENT_SUGGESTION_FOR_SERVER_CARD_FILLED_AFTER_CARD_WITH_BENEFIT_AVAILABLE_SHOWN_ONCE,
-            form);
-        LogCardWithBenefitFormEventMetric(CardMetadataLoggingEvent::kFilled,
-                                          metadata_logging_context_);
-      }
-    }
+  // Log when a masked server card was filled after benefits were shown.
+  if (latest_filled_card_was_masked_server_card_ &&
+      !has_logged_masked_server_card_suggestion_filled_ &&
+      metadata_logging_context_.DidShowCardWithBenefitAvailable()) {
+    has_logged_masked_server_card_suggestion_filled_ = true;
+    LogCardBenefitFormEventMetrics(CardMetadataLoggingEvent::kFilled,
+                                   metadata_logging_context_);
   }
 
-  FieldType field_type = field.Type().GetStorableType();
+  const FieldType field_type = field.Type().GetCreditCardType();
   field_types_with_shown_suggestions_.erase(field_type);
   field_types_with_accepted_suggestions_.insert(field_type);
 
@@ -456,7 +453,18 @@ void CreditCardFormEventLogger::OnDidFillFormFillingSuggestion(
         }
         break;
       case CreditCard::RecordType::kVirtualCard:
-        Log(FORM_EVENT_VIRTUAL_CARD_SUGGESTION_FILLED_ONCE, form);
+        // BNPL VCN metrics are handled separately to prevent them from
+        // influencing other VCN metrics, as these represent distinct user
+        // flows.
+        if (credit_card.is_bnpl_card()) {
+          if (!has_logged_form_filled_with_bnpl_vcn_) {
+            LogFormFilledWithBnplVcn(
+                autofill::ConvertToBnplIssuerIdEnum(credit_card.issuer_id()));
+            has_logged_form_filled_with_bnpl_vcn_ = true;
+          }
+        } else {
+          Log(FORM_EVENT_VIRTUAL_CARD_SUGGESTION_FILLED_ONCE, form);
+        }
         break;
       case CreditCard::RecordType::kFullServerCard:
         // Full server cards are a temporary cached state that do not exist as
@@ -476,10 +484,7 @@ void CreditCardFormEventLogger::OnDidFillFormFillingSuggestion(
   base::RecordAction(
       base::UserMetricsAction("Autofill_FilledCreditCardSuggestion"));
 
-  if (trigger_source != AutofillTriggerSource::kFastCheckout) {
-    ++form_interaction_counts_.autofill_fills;
-  }
-  UpdateFlowId();
+  ++form_interaction_counts_.autofill_fills;
 }
 
 void CreditCardFormEventLogger::OnDidUndoAutofill() {
@@ -490,10 +495,6 @@ void CreditCardFormEventLogger::OnDidUndoAutofill() {
 void CreditCardFormEventLogger::OnMetadataLoggingContextReceived(
     autofill_metrics::CardMetadataLoggingContext metadata_logging_context) {
   metadata_logging_context_ = std::move(metadata_logging_context);
-  VLOG(3) << "Number of instruments with card benefits in "
-             "OnMetadataLoggingContextReceived: "
-          << metadata_logging_context_
-                 .instrument_ids_to_issuer_ids_with_benefits_available.size();
 }
 
 void CreditCardFormEventLogger::Log(FormEvent event,
@@ -510,10 +511,7 @@ void CreditCardFormEventLogger::Log(FormEvent event,
     return ".WithBothServerAndLocalData";
   }();
   for (FormTypeNameForLogging form_type :
-       base::FeatureList::IsEnabled(
-           features::kAutofillEnableLogFormEventsToAllParsedFormTypes)
-           ? parsed_form_types_
-           : GetFormTypesForLogging(form)) {
+       GetFormTypesForLogging(form, GetAcUnrecognizedBehavior(client()))) {
     std::string name = base::StrCat(
         {"Autofill.FormEvents.", FormTypeNameForLoggingToStringView(form_type),
          data_suffix});
@@ -539,9 +537,30 @@ void CreditCardFormEventLogger::LogCardUnmaskAuthenticationPromptCompleted(
   current_authentication_flow_ = flow;
 }
 
-void CreditCardFormEventLogger::RecordPollSuggestions() {
-  base::RecordAction(
-      base::UserMetricsAction("Autofill_PolledCreditCardSuggestions"));
+void CreditCardFormEventLogger::OnDidAcceptBnplSuggestion() {
+  if (!has_logged_bnpl_suggestion_accepted_) {
+    LogBnplSuggestionAccepted(driver().GetPageUkmSourceId());
+    has_logged_bnpl_suggestion_accepted_ = true;
+  }
+}
+
+void CreditCardFormEventLogger::OnSaveAndFillSuggestionShown() {
+  if (!has_logged_save_and_fill_suggestion_shown_) {
+    LogSaveAndFillFormEvent(SaveAndFillFormEvent::kSuggestionShown);
+    has_logged_save_and_fill_suggestion_shown_ = true;
+  }
+}
+
+void CreditCardFormEventLogger::OnDidAcceptSaveAndFillSuggestion() {
+  if (!has_logged_save_and_fill_suggestion_accepted_) {
+    LogSaveAndFillFormEvent(SaveAndFillFormEvent::kSuggestionAccepted);
+    has_logged_save_and_fill_suggestion_accepted_ = true;
+  }
+}
+
+std::optional<CreditCard>
+CreditCardFormEventLogger::GetFilledCreditCardForTesting() {
+  return filled_credit_card_;
 }
 
 void CreditCardFormEventLogger::RecordParseForm() {
@@ -554,12 +573,22 @@ void CreditCardFormEventLogger::RecordShowSuggestions() {
 }
 
 void CreditCardFormEventLogger::LogWillSubmitForm(const FormStructure& form) {
+  if (trigger_source_ == AutofillTriggerSource::kCreditCardSaveAndFill) {
+    // If it is a Save and Fill flow. Don't log any will-submit metrics.
+    return;
+  }
+
   if (!has_logged_form_filling_suggestion_filled_) {
     Log(FORM_EVENT_NO_SUGGESTION_WILL_SUBMIT_ONCE, form);
   } else if (logged_suggestion_filled_was_masked_server_card_) {
     Log(FORM_EVENT_MASKED_SERVER_CARD_SUGGESTION_WILL_SUBMIT_ONCE, form);
   } else if (logged_suggestion_filled_was_virtual_card_) {
-    Log(FORM_EVENT_VIRTUAL_CARD_SUGGESTION_WILL_SUBMIT_ONCE, form);
+    CHECK(filled_credit_card_.has_value());
+    // BNPL VCN metrics are handled separately to prevent them from
+    // influencing other VCN metrics, as these represent distinct user flows.
+    if (!filled_credit_card_->is_bnpl_card()) {
+      Log(FORM_EVENT_VIRTUAL_CARD_SUGGESTION_WILL_SUBMIT_ONCE, form);
+    }
   } else {
     Log(FORM_EVENT_LOCAL_SUGGESTION_WILL_SUBMIT_ONCE, form);
   }
@@ -602,6 +631,14 @@ void CreditCardFormEventLogger::LogWillSubmitForm(const FormStructure& form) {
 }
 
 void CreditCardFormEventLogger::LogFormSubmitted(const FormStructure& form) {
+  if (trigger_source_ == AutofillTriggerSource::kCreditCardSaveAndFill) {
+    auto* save_and_fill_manager =
+        client().GetPaymentsAutofillClient()->GetSaveAndFillManager();
+    CHECK(save_and_fill_manager);
+    save_and_fill_manager->LogCreditCardFormSubmitted();
+    return;
+  }
+
   if (!has_logged_form_filling_suggestion_filled_) {
     Log(FORM_EVENT_NO_SUGGESTION_SUBMITTED_ONCE, form);
   } else if (logged_suggestion_filled_was_masked_server_card_) {
@@ -615,20 +652,26 @@ void CreditCardFormEventLogger::LogFormSubmitted(const FormStructure& form) {
     RecordCardUnmaskFlowEvent(current_authentication_flow_,
                               UnmaskAuthFlowEvent::kFormSubmitted);
   } else if (logged_suggestion_filled_was_virtual_card_) {
-    Log(FORM_EVENT_VIRTUAL_CARD_SUGGESTION_SUBMITTED_ONCE, form);
+    CHECK(filled_credit_card_.has_value());
+    // BNPL VCN metrics are handled separately to prevent them from
+    // influencing other VCN metrics, as these represent distinct user flows.
+    if (filled_credit_card_->is_bnpl_card()) {
+      if (!has_logged_form_submitted_with_bnpl_vcn_) {
+        LogFormSubmittedWithBnplVcn(autofill::ConvertToBnplIssuerIdEnum(
+            filled_credit_card_->issuer_id()));
+        has_logged_form_submitted_with_bnpl_vcn_ = true;
+      }
+    } else {
+      Log(FORM_EVENT_VIRTUAL_CARD_SUGGESTION_SUBMITTED_ONCE, form);
 
-    // Log BetterAuth.FlowEvents.
-    RecordCardUnmaskFlowEvent(current_authentication_flow_,
-                              UnmaskAuthFlowEvent::kFormSubmitted);
-    LogServerCardUnmaskFormSubmission(
-        payments::PaymentsAutofillClient::PaymentsRpcCardType::kVirtualCard);
+      // Log BetterAuth.FlowEvents.
+      RecordCardUnmaskFlowEvent(current_authentication_flow_,
+                                UnmaskAuthFlowEvent::kFormSubmitted);
+      LogServerCardUnmaskFormSubmission(
+          payments::PaymentsAutofillClient::PaymentsRpcCardType::kVirtualCard);
+    }
   } else {
     Log(FORM_EVENT_LOCAL_SUGGESTION_SUBMITTED_ONCE, form);
-  }
-
-  if (has_logged_form_filling_suggestion_filled_ && has_eligible_offer_) {
-    base::UmaHistogramBoolean("Autofill.Offer.SubmittedCardHasOffer",
-                              card_selected_has_offer_);
   }
 
   // Log if a CVC suggestion for a virtual card was filled before form
@@ -661,20 +704,10 @@ void CreditCardFormEventLogger::LogFormSubmitted(const FormStructure& form) {
   }
 
   // Log masked server card submitted events for benefits.
-  if (latest_filled_card_was_masked_server_card_) {
-    if (metadata_logging_context_.SelectedCardHasBenefitAvailable()) {
-      Log(FORM_EVENT_SUGGESTION_FOR_SERVER_CARD_WITH_BENEFIT_AVAILABLE_SUBMITTED_ONCE,
-          form);
-    }
-    // Log when a form is submitted after a suggestion for a card with benefits
-    // was shown. The user may have selected a card other than the card with
-    // benefits.
-    if (metadata_logging_context_.DidShowCardWithBenefitAvailable()) {
-      Log(FORM_EVENT_SUGGESTION_FOR_SERVER_CARD_SUBMITTED_AFTER_CARD_WITH_BENEFIT_AVAILABLE_SHOWN_ONCE,
-          form);
-      LogCardWithBenefitFormEventMetric(CardMetadataLoggingEvent::kSubmitted,
-                                        metadata_logging_context_);
-    }
+  if (latest_filled_card_was_masked_server_card_ &&
+      metadata_logging_context_.DidShowCardWithBenefitAvailable()) {
+    LogCardBenefitFormEventMetrics(CardMetadataLoggingEvent::kSubmitted,
+                                   metadata_logging_context_);
   }
 
   // Log if a card info retrieval enrolled card was filled before form
@@ -695,30 +728,20 @@ void CreditCardFormEventLogger::LogUkmInteractedWithForm(
 
 void CreditCardFormEventLogger::OnSuggestionsShownOnce(
     const FormStructure& form) {
-  if (DoSuggestionsIncludeVirtualCard())
+  if (DoSuggestionsIncludeVirtualCard()) {
     Log(FORM_EVENT_SUGGESTIONS_SHOWN_WITH_VIRTUAL_CARD_ONCE, form);
-
-  base::UmaHistogramBoolean("Autofill.Offer.SuggestedCardsHaveOffer",
-                            has_eligible_offer_);
+  }
 }
 
 void CreditCardFormEventLogger::OnSuggestionsShownSubmittedOnce(
     const FormStructure& form) {
   if (!has_logged_form_filling_suggestion_filled_) {
-    const CreditCard& credit_card =
-        client().GetFormDataImporter()->ExtractCreditCardFromForm(form).card;
+    const CreditCard& credit_card = client()
+                                        .GetFormDataImporter()
+                                        ->GetPaymentsFormDataImporter()
+                                        .ExtractCreditCardFromForm(form)
+                                        .card;
     Log(GetCardNumberStatusFormEvent(credit_card), form);
-  }
-}
-
-void CreditCardFormEventLogger::OnLog(const std::string& name,
-                                      FormEvent event,
-                                      const FormStructure& form) const {
-  // Log a different histogram for credit card forms with credit card offers
-  // available so that selection rate with offers and rewards can be compared on
-  // their own.
-  if (has_eligible_offer_) {
-    base::UmaHistogramEnumeration(name + ".WithOffer", event, NUM_FORM_EVENTS);
   }
 }
 
@@ -734,8 +757,9 @@ CreditCardFormEventLogger::GetSupportedFormTypeNamesForLogging() const {
 
 DenseSet<FormTypeNameForLogging>
 CreditCardFormEventLogger::GetFormTypesForLogging(
-    const FormStructure& form) const {
-  return GetCreditCardFormTypesForLogging(form);
+    const FormStructure& form,
+    AutocompleteUnrecognizedBehavior ac_unrecognized_behavior) const {
+  return GetCreditCardFormTypesForLogging(form, ac_unrecognized_behavior);
 }
 
 FormEvent CreditCardFormEventLogger::GetCardNumberStatusFormEvent(
@@ -814,7 +838,7 @@ bool CreditCardFormEventLogger::DoesCardHaveOffer(
 
   auto card_linked_offer_map = offer_manager->GetCardLinkedOffersMap(
       client().GetLastCommittedPrimaryMainFrameURL());
-  return base::Contains(card_linked_offer_map, credit_card.guid());
+  return card_linked_offer_map.contains(credit_card.guid());
 }
 
 bool CreditCardFormEventLogger::DoSuggestionsIncludeVirtualCard() {

@@ -5,12 +5,17 @@
 #ifndef COMPONENTS_MIRRORING_SERVICE_OPENSCREEN_SESSION_HOST_H_
 #define COMPONENTS_MIRRORING_SERVICE_OPENSCREEN_SESSION_HOST_H_
 
+#include <optional>
+#include <vector>
+
 #include "base/component_export.h"
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
 #include "base/logging.h"
 #include "base/memory/weak_ptr.h"
+#include "base/sequence_checker.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/unguessable_token.h"
 #include "components/mirroring/mojom/cast_message_channel.mojom.h"
 #include "components/mirroring/mojom/resource_provider.mojom.h"
 #include "components/mirroring/mojom/session_observer.mojom.h"
@@ -135,7 +140,7 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
   // Callback by media::cast::VideoSender to set a new target playout delay.
   void SetTargetPlayoutDelay(base::TimeDelta playout_delay);
 
-  base::Value::Dict GetMirroringStats() const;
+  base::DictValue GetMirroringStats() const;
   void SetSenderStatsForTest(const openscreen::cast::SenderStats& test_stats);
 
  private:
@@ -149,8 +154,17 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
   // to software rendering being used.
   void OnAsyncInitialized(const SupportedProfiles& profiles);
 
+  // Called when the MirroringGpuFactoriesFactory has fully initialized and
+  // the GPU channel token and route ID are available.
+  void OnGpuFactoriesConfigured(const base::UnguessableToken& channel_token,
+                                int32_t route_id);
+
   // Notify `observer_` that error occurred and close the session.
-  void ReportAndLogError(mojom::SessionError error, std::string_view message);
+  //
+  // NOTE: since this method is used with base::Callback, it takes ownership
+  // of the `message` to avoid lifetime issues, especially when posted to a task
+  // runner.
+  void ReportAndLogError(mojom::SessionError error, std::string message);
 
   // Stops the current streaming session. If not called from StopSession(), a
   // new streaming session will start later after exchanging OFFER/ANSWER
@@ -182,6 +196,10 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
                             media::cast::OperationalStatus status);
   void OnVideoEncoderStatus(const media::cast::FrameSenderConfig& config,
                             media::cast::OperationalStatus status);
+
+  // Callback by MirroringGpuFactoriesFactory to indicate that the
+  // GPU factory was lost (and must be replaced).
+  void OnGpuFactoryContextLost(const media::cast::FrameSenderConfig& config);
 
   // Callback by media::cast::VideoSender to report resource utilization.
   void ProcessFeedback(const media::VideoCaptureFeedback& feedback);
@@ -216,10 +234,17 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
   // `video_capture_client_` instance.
   void StartCapturingVideo();
   void PauseCapturingVideo();
-  void ResumeCapturingVideo();
+
+  // Returns `true` if successfully restarted video capture, otherwise it
+  // may need to be started again.
+  bool TryResumeCapturingVideo();
 
   // Called to provide Open Screen with access to this host's network proxy.
   network::mojom::NetworkContext* GetNetworkContext();
+
+  // Called to disable the given hardware codec for the remainder of the
+  // session, if it has not already been disabled.
+  void MaybeDenylistHardwareCodecAndRenegotiate(media::VideoCodec codec);
 
   // Provided by client.
   const mojom::SessionParameters session_params_;
@@ -301,19 +326,12 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
   // capture should be resumed.
   bool has_video_encoder_been_initialized_ = false;
 
-  // True if video capture has been paused.
-  bool is_video_capture_paused_ = false;
-
   // Manages the clock and thread proxies for the audio sender, video sender,
   // and media remoter.
   //
   // NOTE: this is lazy initialized on the first session negotiation, and then
   // destructed only on the destruction of this class.
   scoped_refptr<media::cast::CastEnvironment> cast_environment_;
-
-  // Task runners used specifically for audio, video encoding.
-  scoped_refptr<base::SingleThreadTaskRunner> audio_encode_thread_;
-  scoped_refptr<base::SingleThreadTaskRunner> video_encode_thread_;
 
   // Called when audio is successfully captured by `audio_input_device_`.
   std::unique_ptr<AudioCapturingCallback> audio_capturing_callback_;
@@ -334,7 +352,11 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
   std::unique_ptr<viz::Gpu> gpu_;
   SupportedProfiles supported_profiles_;
   mojo::Remote<media::mojom::VideoEncodeAcceleratorProvider> vea_provider_;
-  std::unique_ptr<MirroringGpuFactoriesFactory> gpu_factories_factory_;
+  std::optional<MirroringGpuFactoriesFactory::UniquePtr> gpu_factories_factory_;
+  std::vector<media::cast::ReceiveVideoEncodeAcceleratorCallback>
+      pending_vea_requests_;
+  base::UnguessableToken channel_token_;
+  int32_t route_id_ = 0;
 
   // Called when the session host has fully initialized.
   AsyncInitializedCallback initialized_cb_;
@@ -367,6 +389,9 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
 
   // Callback invoked once this instance and all of its resources are released.
   base::OnceClosure deletion_cb_;
+
+  // Ensures that this class is accessed on a single sequence.
+  SEQUENCE_CHECKER(sequence_checker_);
 
   // Used in callbacks executed on task runners, such as by RtpStream.
   // TODO(crbug.com/40238714): determine if weak pointers can be removed.

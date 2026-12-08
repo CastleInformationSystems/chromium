@@ -16,14 +16,12 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/web_applications/externally_managed_app_manager.h"
 #include "chrome/browser/web_applications/file_utils_wrapper.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_installation_manager.h"
-#include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_update_manager.h"
-#include "chrome/browser/web_applications/isolated_web_apps/iwa_identity_validator.h"
+#include "chrome/browser/web_applications/isolated_web_apps/install/isolated_web_app_dev_install_manager.h"
+#include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_manager.h"
 #include "chrome/browser/web_applications/manifest_update_manager.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
 #include "chrome/browser/web_applications/policy/web_app_policy_manager.h"
 #include "chrome/browser/web_applications/preinstalled_web_app_manager.h"
-#include "chrome/browser/web_applications/test/fake_externally_managed_app_manager.h"
 #include "chrome/browser/web_applications/test/fake_os_integration_manager.h"
 #include "chrome/browser/web_applications/test/fake_web_app_database_factory.h"
 #include "chrome/browser/web_applications/test/fake_web_app_ui_manager.h"
@@ -185,12 +183,12 @@ void FakeWebAppProvider::SetWebAppUiManager(
   ui_manager_ = std::move(ui_manager);
 }
 
-void FakeWebAppProvider::SetIsolatedWebAppInstallationManager(
-    std::unique_ptr<IsolatedWebAppInstallationManager>
-        isolated_web_app_installation_manager) {
+void FakeWebAppProvider::SetIsolatedWebAppDevInstallManager(
+    std::unique_ptr<IsolatedWebAppDevInstallManager>
+        isolated_web_app_dev_install_manager) {
   CheckNotStartedAndDisconnect();
-  isolated_web_app_installation_manager_ =
-      std::move(isolated_web_app_installation_manager);
+  isolated_web_app_dev_install_manager_ =
+      std::move(isolated_web_app_dev_install_manager);
 }
 
 void FakeWebAppProvider::SetWebAppPolicyManager(
@@ -203,7 +201,7 @@ void FakeWebAppProvider::SetWebAppPolicyManager(
 void FakeWebAppProvider::SetIsolatedWebAppUpdateManager(
     std::unique_ptr<IsolatedWebAppUpdateManager> iwa_update_manager) {
   CheckNotStartedAndDisconnect();
-  iwa_update_manager_ = std::move(iwa_update_manager);
+  isolated_web_app_update_manager_ = std::move(iwa_update_manager);
 }
 
 void FakeWebAppProvider::SetWebAppRunOnOsLoginManager(
@@ -245,6 +243,12 @@ void FakeWebAppProvider::SetWebContentsManager(
     std::unique_ptr<WebContentsManager> web_contents_manager) {
   CheckNotStartedAndDisconnect();
   web_contents_manager_ = std::move(web_contents_manager);
+}
+
+void FakeWebAppProvider::SetExtensionsManager(
+    std::unique_ptr<ExtensionsManager> extensions_manager) {
+  CheckNotStartedAndDisconnect();
+  extensions_manager_ = std::move(extensions_manager);
 }
 
 WebAppRegistrarMutable& FakeWebAppProvider::GetRegistrarMutable() const {
@@ -310,11 +314,6 @@ void FakeWebAppProvider::CreateFakeSubsystems() {
 
   SetWebAppUiManager(std::make_unique<FakeWebAppUiManager>());
 
-  SetExternallyManagedAppManager(
-      std::make_unique<FakeExternallyManagedAppManager>(profile_));
-
-  IwaIdentityValidator::CreateSingleton();
-
   // Do not create real subsystems here. That will be done already by
   // WebAppProvider::CreateSubsystems in the WebAppProvider constructor.
 
@@ -337,8 +336,8 @@ void FakeWebAppProvider::Shutdown() {
     externally_managed_app_manager_->Shutdown();
   if (manifest_update_manager_)
     manifest_update_manager_->Shutdown();
-  if (iwa_update_manager_) {
-    iwa_update_manager_->Shutdown();
+  if (isolated_web_app_update_manager_) {
+    isolated_web_app_update_manager_->Shutdown();
   }
   if (install_manager_)
     install_manager_->Shutdown();
@@ -357,6 +356,10 @@ FakeWebAppProvider* FakeWebAppProvider::AsFakeWebAppProviderForTesting() {
   return this;
 }
 
+FakeWebContentsManager* FakeWebAppProvider::GetFakeWebContentsManager() const {
+  return static_cast<FakeWebContentsManager*>(web_contents_manager_.get());
+}
+
 void FakeWebAppProvider::CheckNotStartedAndDisconnect(
     std::string optional_message) {
   CHECK(!started_) << "Attempted to set a WebAppProvider subsystem after "
@@ -373,10 +376,12 @@ void FakeWebAppProvider::StartImpl() {
     case AutomaticIwaUpdateStrategy::kDefault:
       break;
     case AutomaticIwaUpdateStrategy::kForceDisabled:
-      iwa_update_manager_->SetEnableAutomaticUpdatesForTesting(false);
+      isolated_web_app_update_manager_->SetEnableAutomaticUpdatesForTesting(
+          false);
       break;
     case AutomaticIwaUpdateStrategy::kForceEnabled:
-      iwa_update_manager_->SetEnableAutomaticUpdatesForTesting(true);
+      isolated_web_app_update_manager_->SetEnableAutomaticUpdatesForTesting(
+          true);
       break;
   }
 

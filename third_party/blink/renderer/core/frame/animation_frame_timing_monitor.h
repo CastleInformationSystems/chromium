@@ -5,6 +5,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_ANIMATION_FRAME_TIMING_MONITOR_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_ANIMATION_FRAME_TIMING_MONITOR_H_
 
+#include <variant>
+
 #include "base/task/sequence_manager/task_time_observer.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
@@ -19,6 +21,11 @@ class TimeTicks;
 }
 
 namespace blink {
+
+// When enabled, long-animation-frame events will always include the sourceURL,
+// regardless of protocol. This is useful during development when using `file:`
+// URLs or custom protocols defined by embedders.
+CORE_EXPORT BASE_DECLARE_FEATURE(kAlwaysLogLOAFURL);
 
 class LocalFrame;
 
@@ -47,7 +54,7 @@ class CORE_EXPORT AnimationFrameTimingMonitor final
 
   ~AnimationFrameTimingMonitor() override = default;
 
-  virtual void Trace(Visitor*) const;
+  void Trace(Visitor*) const;
 
   void Shutdown();
 
@@ -74,7 +81,7 @@ class CORE_EXPORT AnimationFrameTimingMonitor final
                          bool resolving,
                          const char* class_like,
                          std::variant<const char*, String> property_like,
-                         SourceLocation* location);
+                         LazySourceLocation* location);
   void Will(const probe::EvaluateScriptBlock&);
   void Did(const probe::EvaluateScriptBlock& probe_data) {
     PopScriptEntryPoint(&probe_data.script_state, &probe_data);
@@ -116,6 +123,10 @@ class CORE_EXPORT AnimationFrameTimingMonitor final
     base::TimeTicks execution_start_time;
     base::TimeDelta style_duration;
     base::TimeDelta layout_duration;
+    // Tracks style duration accumulated during layout (e.g. from container
+    // query style recalc). This is subtracted from layout_duration when the
+    // outermost layout scope ends to avoid double-counting.
+    base::TimeDelta style_duration_during_layout;
     base::TimeDelta pause_duration;
     int layout_depth = 0;
     const char* class_like_name = nullptr;
@@ -168,6 +179,13 @@ class CORE_EXPORT AnimationFrameTimingMonitor final
   base::TimeTicks current_task_start_;
   base::TimeDelta total_blocking_time_excluding_longest_task_;
   base::TimeDelta longest_task_duration_;
+  base::TimeDelta render_style_duration_;
+  base::TimeDelta render_layout_duration_;
+  // Tracks style duration accumulated during render-phase layout (e.g. from
+  // container query style recalc). Subtracted from render_layout_duration_
+  // when the outermost layout scope ends.
+  base::TimeDelta render_style_duration_during_layout_;
+  int render_layout_depth_ = 0;
   bool did_pause_ = false;
   bool did_see_ui_events_ = false;
   WeakMember<LocalFrame> frame_handling_input_;

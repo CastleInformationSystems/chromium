@@ -27,7 +27,6 @@
 #include "ui/views/border.h"
 #include "ui/views/controls/button/menu_button_controller.h"
 #include "ui/views/controls/highlight_path_generator.h"
-#include "ui/views/controls/styled_label.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/flex_layout.h"
@@ -47,7 +46,7 @@ std::unique_ptr<views::Border> CreateBorderWithVerticalSpacing(
 
 int GetVerticalSpacing() {
   return ChromeLayoutProvider::Get()->GetDistanceMetric(
-             DISTANCE_CONTROL_LIST_VERTICAL) /
+             views::DISTANCE_CONTROL_LIST_VERTICAL) /
          2;
 }
 
@@ -114,7 +113,7 @@ HoverButton::HoverButton()
   views::InkDrop::UseInkDropForFloodFillRipple(views::InkDrop::Get(this),
                                                /*highlight_on_hover=*/false,
                                                /*highlight_on_focus=*/true);
-  views::InkDrop::Get(this)->SetBaseColorId(kColorHoverButtonBackgroundHovered);
+  views::InkDrop::Get(this)->SetBaseColor(kColorHoverButtonBackgroundHovered);
   // kColorHoverButtonBackgroundHovered has its own opacity.
   // sets the opacity to 100% * opacity(kColorHoverButtonBackgroundHovered).
   views::InkDrop::Get(this)->SetVisibleOpacity(1.0f);
@@ -172,11 +171,9 @@ HoverButton::HoverButton(PressedCallback callback,
   // present.
   auto label_wrapper = std::make_unique<views::View>();
 
-  title_ = label_wrapper->AddChildView(std::make_unique<views::StyledLabel>());
+  title_ = label_wrapper->AddChildView(std::make_unique<views::Label>());
   title_->SetText(title);
-  // Allow the StyledLabel for title to assume its preferred size on a single
-  // line and let the flex layout attenuate its width if necessary.
-  title_->SizeToFit(0);
+  title_->SetHorizontalAlignment(gfx::HorizontalAlignment::ALIGN_LEFT);
   // Hover the whole button when hovering |title_|. This is OK because |title_|
   // will never have a link in it.
   title_->SetCanProcessEventsWithinSubtree(false);
@@ -280,10 +277,10 @@ void HoverButton::SetTitleTextStyle(views::style::TextStyle text_style,
     return;
   }
 
-  title_->SetDefaultTextStyle(text_style);
-  title_->SetDisplayedOnBackgroundColor(background_color);
+  title_->SetTextStyle(text_style);
+  title_->SetBackgroundColor(background_color);
   if (color_id) {
-    title_->SetDefaultEnabledColorId(color_id);
+    title_->SetEnabledColor(color_id.value());
   }
 }
 
@@ -319,6 +316,10 @@ void HoverButton::SetFooterTextStyle(int text_content,
   PreferredSizeChanged();
 }
 
+void HoverButton::AddExtraAccessibleText(const std::u16string& text) {
+  additional_accessible_text_ = text;
+}
+
 void HoverButton::SetIconHorizontalMargins(int left, int right) {
   int vertical_spacing = GetVerticalSpacing();
   icon_wrapper_->SetProperty(
@@ -334,12 +335,13 @@ void HoverButton::UpdateTooltipAndAccessibleName() {
   if (footer_) {
     texts.push_back(footer_->GetText());
   }
+  if (!additional_accessible_text_.empty()) {
+    texts.push_back(additional_accessible_text_);
+  }
   const std::u16string accessible_name = base::JoinString(texts, u"\n");
 
-  // views::StyledLabels only add tooltips for any links they may have. However,
-  // since HoverButton will never insert a link inside its child StyledLabel,
-  // decide whether it needs a tooltip by checking whether the available space
-  // is smaller than its preferred size.
+  // Only use a tooltip if the available space is smaller than its preferred
+  // size.
   const bool needs_tooltip =
       label_wrapper_->GetPreferredSize().width() > label_wrapper_->width();
   SetTooltipText(needs_tooltip ? accessible_name : std::u16string());

@@ -2,21 +2,32 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/preloading/prerender/prerender_manager.h"
+
 #include <string>
 
+#include "base/test/scoped_feature_list.h"
+#include "build/build_config.h"
 #include "chrome/browser/preloading/chrome_preloading.h"
-#include "chrome/browser/preloading/prerender/prerender_manager.h"
 #include "chrome/browser/preloading/prerender/prerender_utils.h"
+#include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/search_engines/template_url_service_factory_test_util.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "components/search_engines/template_url_service.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/content_features.h"
 #include "content/public/test/preloading_test_util.h"
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/web_contents_tester.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gtest/include/gtest/gtest.h"
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
+#include "components/account_id/account_id.h"
+#include "components/user_manager/scoped_user_manager.h"
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 namespace {
 
@@ -29,7 +40,10 @@ class PrerenderManagerTest : public ChromeRenderViewHostTestHarness {
             content::BrowserTaskEnvironment::REAL_IO_THREAD),
         prerender_helper_(
             base::BindRepeating(&PrerenderManagerTest::GetActiveWebContents,
-                                base::Unretained(this))) {}
+                                base::Unretained(this))) {
+    reuse_feature_list_.InitAndEnableFeatureWithParameters(
+        features::kPrerender2ReuseHost, {{"reuse_search_host", "true"}});
+  }
 
   void SetUp() override {
     prerender_helper_.RegisterServerRequestMonitor(&test_server_);
@@ -47,8 +61,7 @@ class PrerenderManagerTest : public ChromeRenderViewHostTestHarness {
             std::make_unique<TemplateURL>(template_url_data)));
 
     PrerenderManager::CreateForWebContents(GetActiveWebContents());
-    prerender_manager_ = PrerenderManager::FromWebContents(web_contents());
-    ASSERT_TRUE(prerender_manager_);
+    ASSERT_TRUE(PrerenderManager::FromWebContents(web_contents()));
     web_contents_delegate_ =
         std::make_unique<content::test::ScopedPrerenderWebContentsDelegate>(
             *web_contents());
@@ -76,7 +89,9 @@ class PrerenderManagerTest : public ChromeRenderViewHostTestHarness {
  protected:
   GURL GetUrl(const std::string& path) { return test_server_.GetURL(path); }
 
-  PrerenderManager* prerender_manager() { return prerender_manager_; }
+  PrerenderManager* prerender_manager() {
+    return PrerenderManager::FromWebContents(web_contents());
+  }
 
   content::test::PrerenderTestHelper& prerender_helper() {
     return prerender_helper_;
@@ -112,11 +127,13 @@ class PrerenderManagerTest : public ChromeRenderViewHostTestHarness {
   static std::string search_site() { return "/title1.html"; }
 
   content::test::PrerenderTestHelper prerender_helper_;
+  test::ScopedPrewarmFeatureList scoped_prewarm_feature_list_{
+      test::ScopedPrewarmFeatureList::PrewarmState::kDisabled};
+  base::test::ScopedFeatureList reuse_feature_list_;
   std::unique_ptr<content::test::ScopedPrerenderWebContentsDelegate>
       web_contents_delegate_;
 
   net::EmbeddedTestServer test_server_;
-  raw_ptr<PrerenderManager, DanglingUntriaged> prerender_manager_;
 };
 
 TEST_F(PrerenderManagerTest, StartCleanSearchSuggestionPrerender) {
@@ -127,7 +144,7 @@ TEST_F(PrerenderManagerTest, StartCleanSearchSuggestionPrerender) {
   prerender_manager()->StartPrerenderSearchResult(
       canonical_url, prerendering_url, /*attempt=*/nullptr);
   registry_observer.WaitForTrigger(prerendering_url);
-  content::FrameTreeNodeId prerender_host_id =
+  content::PrerenderHostId prerender_host_id =
       prerender_helper().GetHostForUrl(prerendering_url);
   EXPECT_TRUE(prerender_host_id);
 }
@@ -143,9 +160,14 @@ TEST_F(PrerenderManagerTest, StartNewSuggestionPrerender) {
       canonical_url1, prerendering_url1, /*attempt=*/nullptr);
 
   registry_observer.WaitForTrigger(prerendering_url1);
-  content::FrameTreeNodeId prerender_host_id1 =
+  content::PrerenderHostId prerender_host_id1 =
       prerender_helper().GetHostForUrl(prerendering_url1);
   ASSERT_TRUE(prerender_host_id1);
+  content::FrameTreeNodeId prerender_frame_tree_node_id1 =
+      prerender_helper()
+          .GetPrerenderedMainFrameHost(prerender_host_id1)
+          ->GetFrameTreeNodeId();
+  ASSERT_TRUE(prerender_frame_tree_node_id1);
   content::test::PrerenderHostObserver host_observer(*GetActiveWebContents(),
                                                      prerender_host_id1);
   GURL prerendering_url2 = GetSearchSuggestionUrl("prer", "prerender");
@@ -157,6 +179,16 @@ TEST_F(PrerenderManagerTest, StartNewSuggestionPrerender) {
   EXPECT_TRUE(prerender_manager()->HasSearchResultPagePrerendered());
   EXPECT_EQ(canonical_url2,
             prerender_manager()->GetPrerenderCanonicalSearchURLForTesting());
+  content::PrerenderHostId prerender_host_id2 =
+      prerender_helper().GetHostForUrl(prerendering_url2);
+  content::FrameTreeNodeId prerender_frame_tree_node_id2 =
+      prerender_helper()
+          .GetPrerenderedMainFrameHost(prerender_host_id2)
+          ->GetFrameTreeNodeId();
+  // Search prerender reuses existing frames, so `FrameTreeNodeId`s should be
+  // the same, while `PrerenderHostId`s should be different.
+  EXPECT_EQ(prerender_frame_tree_node_id1, prerender_frame_tree_node_id2);
+  EXPECT_NE(prerender_host_id1, prerender_host_id2);
 }
 
 // Tests that the old prerender is not destroyed when starting prerendering the
@@ -169,7 +201,7 @@ TEST_F(PrerenderManagerTest, StartSameSuggestionPrerender) {
   prerender_manager()->StartPrerenderSearchResult(
       canonical_url, prerendering_url1, /*attempt=*/nullptr);
   registry_observer.WaitForTrigger(prerendering_url1);
-  content::FrameTreeNodeId prerender_host_id1 =
+  content::PrerenderHostId prerender_host_id1 =
       prerender_helper().GetHostForUrl(prerendering_url1);
   EXPECT_TRUE(prerender_host_id1);
   GURL prerendering_url2 = GetSearchSuggestionUrl("prer", "prerender");
@@ -179,7 +211,7 @@ TEST_F(PrerenderManagerTest, StartSameSuggestionPrerender) {
 
   // The created prerender for `prerendering_url1` still exists, so the
   // prerender_host_id should be the same.
-  content::FrameTreeNodeId prerender_host_id2 =
+  content::PrerenderHostId prerender_host_id2 =
       prerender_helper().GetHostForUrl(prerendering_url2);
   EXPECT_EQ(prerender_host_id2, prerender_host_id1);
 }
@@ -191,7 +223,7 @@ TEST_F(PrerenderManagerTest, StartCleanPrerenderDirectUrlInput) {
 
   TriggerDirectUrlInputPrerender(prerendering_url);
   registry_observer.WaitForTrigger(prerendering_url);
-  content::FrameTreeNodeId prerender_host_id =
+  content::PrerenderHostId prerender_host_id =
       prerender_helper().GetHostForUrl(prerendering_url);
   EXPECT_TRUE(prerender_host_id);
 }
@@ -205,7 +237,7 @@ TEST_F(PrerenderManagerTest, StartNewPrerenderDirectUrlInput) {
   content::PreloadingAttempt* preloading_attempt =
       TriggerDirectUrlInputPrerender(prerendering_url);
   registry_observer.WaitForTrigger(prerendering_url);
-  content::FrameTreeNodeId prerender_host_id =
+  content::PrerenderHostId prerender_host_id =
       prerender_helper().GetHostForUrl(prerendering_url);
   EXPECT_TRUE(prerender_host_id);
   content::test::PrerenderHostObserver host_observer(*GetActiveWebContents(),
@@ -240,7 +272,7 @@ class PrerenderManagerBasicRequirementTest
     }
   }
 
-  content::FrameTreeNodeId StartPrerender() {
+  content::PrerenderHostId StartPrerender() {
     content::test::PrerenderHostRegistryObserver registry_observer(
         *GetActiveWebContents());
     GURL prerendering_url;
@@ -286,7 +318,7 @@ INSTANTIATE_TEST_SUITE_P(
 // Tests that the PrerenderHandle is destroyed when the primary page changed.
 TEST_P(PrerenderManagerBasicRequirementTest, NavigateAway) {
   base::HistogramTester histogram_tester;
-  content::FrameTreeNodeId prerender_host_id = StartPrerender();
+  content::PrerenderHostId prerender_host_id = StartPrerender();
   ASSERT_TRUE(prerender_host_id);
   content::test::PrerenderHostObserver host_observer(*GetActiveWebContents(),
                                                      prerender_host_id);
@@ -307,27 +339,60 @@ TEST_P(PrerenderManagerBasicRequirementTest, NavigateAway) {
   }
 }
 
-// Test that a Searched related url is ignored by the prerender BookmarkBar
-// trigger.
-TEST_F(PrerenderManagerTest, DisallowSearchUrlBookmarkBar) {
-  base::HistogramTester histogram_tester;
-  GURL prerendering_url = GetSearchSuggestionUrl("prer", "prerender");
-  ASSERT_FALSE(prerender_manager()->StartPrerenderBookmark(prerendering_url));
+class PrerenderManagerPrewarmTest : public PrerenderManagerTest {
+ public:
+  PrerenderManagerPrewarmTest() = default;
+  ~PrerenderManagerPrewarmTest() override = default;
 
-  histogram_tester.ExpectUniqueSample(
-      "Prerender.IsPrerenderingSRPUrl.Embedder_BookmarkBar", true, 1);
+ private:
+  test::ScopedPrewarmFeatureList scoped_prewarm_feature_list_{
+      test::ScopedPrewarmFeatureList::PrewarmState::kEnabledWithNoTrigger};
+};
+
+TEST_F(PrerenderManagerPrewarmTest, StartPrewarmSearchResult) {
+  const GURL prewarm_url(features::kPrewarmUrl.Get());
+  ASSERT_TRUE(prewarm_url.is_valid());
+
+  // Prerender the prewarm page.
+  content::test::PrerenderHostRegistryObserver registry_observer(
+      *GetActiveWebContents());
+  ASSERT_TRUE(prerender_manager()->MaybeStartPrewarmSearchResult());
+  registry_observer.WaitForTrigger(prewarm_url);
+
+  // Prewarm page should not be found here as it's matcher was set as not
+  // matching to any URL.
+  content::PrerenderHostId prerender_host_id =
+      prerender_helper().GetHostForUrl(prewarm_url);
+  EXPECT_EQ(prerender_host_id, content::PrerenderHostId());
 }
 
-// Test that a Searched related url is ignored by the prerender NewTabPage
-// trigger.
-TEST_F(PrerenderManagerTest, DisallowSearchUrlNewTabPage) {
+#if BUILDFLAG(IS_CHROMEOS)
+TEST_F(PrerenderManagerPrewarmTest, StartPrewarmInKioskSessionForKioskMode) {
   base::HistogramTester histogram_tester;
-  GURL prerendering_url = GetSearchSuggestionUrl("prer", "prerender");
-  ASSERT_FALSE(prerender_manager()->StartPrerenderNewTabPage(
-      prerendering_url, chrome_preloading_predictor::kTouchOnNewTabPage));
 
-  histogram_tester.ExpectUniqueSample(
-      "Prerender.IsPrerenderingSRPUrl.Embedder_NewTabPage", true, 1);
+  // Set up Kiosk user session.
+  auto* user_manager = new ash::FakeChromeUserManager();
+  user_manager::ScopedUserManager enabler{
+      std::unique_ptr<user_manager::UserManager>(user_manager)};
+  const AccountId account_id =
+      AccountId::FromUserEmail("test-kiosk-app@localhost");
+  user_manager->AddKioskWebAppUser(account_id);
+  user_manager->LoginUser(account_id);
+
+  const GURL prewarm_url(features::kPrewarmUrl.Get());
+  ASSERT_TRUE(prewarm_url.is_valid());
+
+  // Prerender the prewarm page.
+  content::test::PrerenderHostRegistryObserver registry_observer(
+      *GetActiveWebContents());
+  EXPECT_FALSE(prerender_manager()->MaybeStartPrewarmSearchResult());
+
+  // Verify that the correct decision was logged.
+  // PrewarmDecision is a private enum, so we use its integer value.
+  // kInKioskSession = 11.
+  histogram_tester.ExpectUniqueSample("Prerender.Experimental.PrewarmDecision",
+                                      /*kInKioskSession=*/11, 1);
 }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace

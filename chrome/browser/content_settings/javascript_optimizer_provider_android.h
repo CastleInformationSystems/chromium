@@ -6,20 +6,24 @@
 #define CHROME_BROWSER_CONTENT_SETTINGS_JAVASCRIPT_OPTIMIZER_PROVIDER_ANDROID_H_
 
 #include "base/functional/callback_forward.h"
+#include "base/memory/raw_ptr.h"
+#include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
 #include "components/content_settings/core/browser/content_settings_observable_provider.h"
+
+class Profile;
 
 // Provides ContentSettingsType::JAVASCRIPT_OPTIMIZER default from OS.
 class JavascriptOptimizerProviderAndroid
-    : public content_settings::ObservableProvider {
+    : public content_settings::ObservableProvider,
+      public safe_browsing::AdvancedProtectionStatusManager::
+          StatusChangedObserver {
  public:
-  // Callback returns whether the OS has granted permission to use the
-  // Javascript Optimizer.
-  typedef base::RepeatingCallback<bool()> CheckPermissionCallback;
-
-  JavascriptOptimizerProviderAndroid();
-
-  // The callback must be thread-safe.
-  explicit JavascriptOptimizerProviderAndroid(CheckPermissionCallback);
+  JavascriptOptimizerProviderAndroid(Profile* profile,
+                                     bool should_record_metrics);
+  JavascriptOptimizerProviderAndroid(
+      safe_browsing::AdvancedProtectionStatusManager*
+          advanced_protection_manager,
+      bool should_record_metrics);
 
   JavascriptOptimizerProviderAndroid(
       const JavascriptOptimizerProviderAndroid&) = delete;
@@ -31,32 +35,32 @@ class JavascriptOptimizerProviderAndroid
   // ProviderInterface:
   std::unique_ptr<content_settings::RuleIterator> GetRuleIterator(
       ContentSettingsType content_type,
-      bool off_the_record,
-      const content_settings::PartitionKey& partition_key) const override;
+      bool off_the_record) const override;
   std::unique_ptr<content_settings::Rule> GetRule(
       const GURL& primary_url,
       const GURL& secondary_url,
       ContentSettingsType content_type,
-      bool off_the_record,
-      const content_settings::PartitionKey& partition_key) const override;
+      bool off_the_record) const override;
 
   bool SetWebsiteSetting(
       const ContentSettingsPattern& primary_pattern,
       const ContentSettingsPattern& secondary_pattern,
       ContentSettingsType content_type,
       base::Value&& value,
-      const content_settings::ContentSettingConstraints& constraints,
-      const content_settings::PartitionKey& partition_key) override;
+      const content_settings::ContentSettingConstraints& constraints) override;
 
-  void ClearAllContentSettingsRules(
-      ContentSettingsType content_type,
-      const content_settings::PartitionKey& partition_key) override;
+  void ClearAllContentSettingsRules(ContentSettingsType content_type) override;
 
   void ShutdownOnUIThread() override;
 
  private:
-  // Thread-safe.
-  CheckPermissionCallback has_permission_callback_;
+  void OnAdvancedProtectionStatusChanged(bool enrolled) override;
+
+  void RecordHistogramMetrics();
+
+  raw_ptr<safe_browsing::AdvancedProtectionStatusManager>
+      advanced_protection_manager_;
+  bool is_under_advanced_protection_;
 };
 
 #endif  // CHROME_BROWSER_CONTENT_SETTINGS_JAVASCRIPT_OPTIMIZER_PROVIDER_ANDROID_H_

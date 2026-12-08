@@ -179,6 +179,10 @@ base::ProcessId AppShimHost::GetAppShimPid() const {
   return base::kNullProcessId;
 }
 
+base::WeakPtr<AppShimHost> AppShimHost::GetLaunchWeakPtr() {
+  return launch_weak_factory_.GetWeakPtr();
+}
+
 bool AppShimHost::HasBootstrapConnected() const {
   return bootstrap_ != nullptr;
 }
@@ -208,8 +212,9 @@ void AppShimHost::OnBootstrapConnected(
             std::move(histogram_allocator_)));
   }
 
-  if (on_shim_connected_for_testing_)
+  if (on_shim_connected_for_testing_) {
     std::move(on_shim_connected_for_testing_).Run();
+  }
 }
 
 void AppShimHost::LaunchShim(web_app::ShimLaunchMode launch_mode) {
@@ -265,14 +270,15 @@ void AppShimHost::EnableAccessibilitySupport(
       content::BrowserAccessibilityState::GetInstance();
   switch (mode) {
     case chrome::mojom::AppShimScreenReaderSupportMode::kComplete: {
-      accessibility_state->OnScreenReaderDetected();
+      process_accessibility_mode_ =
+          accessibility_state->CreateScopedModeForProcess(
+              ui::kAXModeComplete | ui::AXMode::kFromPlatform);
       break;
     }
     case chrome::mojom::AppShimScreenReaderSupportMode::kPartial: {
-      if (!accessibility_state->GetAccessibilityMode().has_mode(
-              ui::kAXModeBasic.flags())) {
-        accessibility_state->AddAccessibilityModeFlags(ui::kAXModeBasic);
-      }
+      process_accessibility_mode_ =
+          accessibility_state->CreateScopedModeForProcess(
+              ui::kAXModeBasic | ui::AXMode::kFromPlatform);
       break;
     }
   }
@@ -310,4 +316,8 @@ void AppShimHost::BindChildHistogramFetcherFactory(
     mojo::PendingReceiver<metrics::mojom::ChildHistogramFetcherFactory>
         factory) {
   app_shim_->BindChildHistogramFetcherFactory(std::move(factory));
+}
+
+bool AppShimHost::IsWebiumRenderer() const {
+  return false;
 }

@@ -43,14 +43,30 @@ class AndroidAutofillManager : public AutofillManager,
 
   void OnFocusOnNonFormFieldImpl() override;
 
-  void OnDidFillAutofillFormDataImpl(const FormData& form,
-                                     const base::TimeTicks timestamp) override;
+  void OnDidAutofillFormImpl(const FormData& form) override;
+
+  void SuppressAutomaticRefillsImpl(const FillId& fill_id) override {}
+
+  void RequestRefillImpl(const FillId& fill_id) override {}
 
   void OnDidEndTextFieldEditingImpl() override {}
   void OnHidePopupImpl() override;
-  void OnSelectFieldOptionsDidChangeImpl(const FormData& form) override {}
+  void OnSelectFieldOptionsDidChangeImpl(
+      const FormData& form,
+      const FieldGlobalId& field_id) override {}
+
+  void FillOrPreviewField(mojom::ActionPersistence action_persistence,
+                          mojom::FieldActionType action_type,
+                          const FormData& form,
+                          const FormFieldData& field,
+                          const std::u16string& value,
+                          SuggestionType type,
+                          std::optional<FieldType> field_type_used) override;
 
   void ReportAutofillWebOTPMetrics(bool used_web_otp) override {}
+
+  CreditCardAccessManager* GetCreditCardAccessManager() override;
+  const CreditCardAccessManager* GetCreditCardAccessManager() const override;
 
   bool has_server_prediction(FormGlobalId form) const {
     return forms_with_server_predictions_.contains(form);
@@ -90,7 +106,8 @@ class AndroidAutofillManager : public AutofillManager,
       const FormData& form,
       const FieldGlobalId& field_id,
       const gfx::Rect& caret_bounds,
-      AutofillSuggestionTriggerSource trigger_source) override;
+      AutofillSuggestionTriggerSource trigger_source,
+      std::optional<PasswordSuggestionRequest> password_request) override;
 
   void OnFocusOnFormFieldImpl(const FormData& form,
                               const FieldGlobalId& field_id) override;
@@ -104,6 +121,9 @@ class AndroidAutofillManager : public AutofillManager,
       const FieldGlobalId& field_id,
       const std::u16string& old_value) override {}
 
+  void OnLoadedServerPredictionsImpl(
+      base::span<const raw_ref<FormStructure>> forms) override {}
+
   bool ShouldParseForms() override;
 
   void OnBeforeProcessParsedForms() override {}
@@ -115,7 +135,8 @@ class AndroidAutofillManager : public AutofillManager,
   // AutofillManager::Observer:
   void OnFieldTypesDetermined(AutofillManager& manager,
                               FormGlobalId form,
-                              FieldTypeSource source) override;
+                              FieldTypeSource source,
+                              bool small_forms_were_parsed) override;
 
   AutofillProvider* GetAutofillProvider();
 
@@ -135,6 +156,7 @@ class AndroidAutofillManager : public AutofillManager,
   // The forms that have received server predictions.
   base::flat_set<FormGlobalId> forms_with_server_predictions_;
   std::unique_ptr<AndroidFormEventLogger> address_logger_;
+  std::unique_ptr<AndroidFormEventLogger> loyalty_card_logger_;
   std::unique_ptr<AndroidFormEventLogger> payments_logger_;
   std::unique_ptr<AndroidFormEventLogger> password_logger_;
 

@@ -13,6 +13,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/test/trace_event_analyzer.h"
+#include "base/trace_event/trace_config.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
 #include "chrome/browser/extensions/extension_apitest.h"
@@ -22,8 +23,8 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
-#include "chrome/test/base/ui_test_utils.h"
 #include "components/prefs/pref_service.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/tracing_controller.h"
@@ -40,6 +41,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "ui/accessibility/accessibility_switches.h"
+#include "ui/accessibility/ax_mode.h"
 #include "ui/accessibility/ax_node.h"
 #include "ui/accessibility/ax_serializable_tree.h"
 #include "ui/accessibility/ax_tree.h"
@@ -100,14 +102,16 @@ var rootNode = null;
 var url = '';
 
 function findAutomationNode(root, condition) {
-  if (condition(root))
+  if (condition(root)) {
     return root;
+  }
 
   var children = root.children;
   for (var i = 0; i < children.length; i++) {
     var result = findAutomationNode(children[i], condition);
-    if (result)
+    if (result) {
       return result;
+    }
   }
   return null;
 }
@@ -328,7 +332,7 @@ IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType,
                        TestRendererAccessibilityEnabled) {
   StartEmbeddedTestServer();
   const GURL url = GetURLForPath(kDomain, "/index.html");
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  ASSERT_TRUE(NavigateToURL(GetActiveWebContents(), url));
 
   ASSERT_EQ(1, browser()->tab_strip_model()->count());
   content::WebContents* const tab =
@@ -349,7 +353,7 @@ IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType,
 IN_PROC_BROWSER_TEST_F(AutomationApiTest, ServiceWorker) {
   StartEmbeddedTestServer();
   const GURL url = GetURLForPath(kDomain, "/index.html");
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  ASSERT_TRUE(NavigateToURL(GetActiveWebContents(), url));
 
   ASSERT_EQ(1, browser()->tab_strip_model()->count());
   content::WebContents* const tab =
@@ -375,11 +379,11 @@ IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType, SanityCheck) {
 IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType, ImageLabels) {
   StartEmbeddedTestServer();
   const GURL url = GetURLForPath(kDomain, "/index.html");
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  ASSERT_TRUE(NavigateToURL(GetActiveWebContents(), url));
 
   // Enable image labels.
-  browser()->profile()->GetPrefs()->SetBoolean(
-      prefs::kAccessibilityImageLabelsEnabled, true);
+  profile()->GetPrefs()->SetBoolean(prefs::kAccessibilityImageLabelsEnabled,
+                                    true);
 
   // Initially there should be no accessibility mode set.
   ASSERT_EQ(1, browser()->tab_strip_model()->count());
@@ -577,13 +581,8 @@ IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType,
       << message_;
 }
 
-// Flaky on Win: crbug.com/335553730
-#if BUILDFLAG(IS_WIN)
-#define MAYBE_ForceLayout DISABLED_ForceLayout
-#else
-#define MAYBE_ForceLayout ForceLayout
-#endif
-IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType, MAYBE_ForceLayout) {
+// Flaky: crbug.com/335553730
+IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType, DISABLED_ForceLayout) {
   StartEmbeddedTestServer();
   ASSERT_TRUE(CreateExtensionAndRunTest("tabs/force_layout.js")) << message_;
 }
@@ -740,24 +739,26 @@ IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType,
   display::test::DisplayManagerTestApi display_manager_test_api(
       shell_test_api.display_manager());
 
-  display::Screen* screen = display::Screen::GetScreen();
+  display::Screen* screen = display::Screen::Get();
   int64_t display2 = display_manager_test_api.GetSecondaryDisplay().id();
   screen->SetDisplayForNewWindows(display2);
   // Run the test in the browser in the non-primary display.
   // Open a browser on the secondary display, which is default for new windows.
-  CreateBrowser(browser()->profile());
+  BrowserWindowInterface* const new_browser = CreateBrowser(profile());
   // Close the browser which was already opened on the primary display.
   CloseBrowserSynchronously(browser());
   // Sets browser() to return the one created above, instead of the one which
   // was closed.
-  SelectFirstBrowser();
+  SetBrowser(new_browser);
   // The test will run in browser().
   ASSERT_TRUE(
       CreateExtensionAndRunTest("desktop/hit_test.js", kPermissionsWindows))
       << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType, DesktopLoadTabs) {
+// TODO(crbug.com/408022331): enable this flaky test.
+IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType,
+                       DISABLED_DesktopLoadTabs) {
   ASSERT_TRUE(
       CreateExtensionAndRunTest("desktop/load_tabs.js", kPermissionsWindows))
       << message_;
@@ -837,11 +838,11 @@ IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType,
       content::TracingController::CreateStringEndpoint(
           stop_tracing_future.GetCallback()));
 
-  std::optional<base::Value> trace_data =
-      base::JSONReader::Read(*stop_tracing_future.Take());
+  std::optional<base::Value> trace_data = base::JSONReader::Read(
+      *stop_tracing_future.Take(), base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   ASSERT_TRUE(trace_data && trace_data->is_dict());
 
-  const base::Value::List* trace_events =
+  const base::ListValue* trace_events =
       trace_data->GetDict().FindList("traceEvents");
   ASSERT_TRUE(trace_events);
 
@@ -849,21 +850,26 @@ IN_PROC_BROWSER_TEST_P(AutomationApiTestWithContextType,
   int automation_total_dur = 0;
   for (const base::Value& event : *trace_events) {
     const std::string* cat = event.GetDict().FindString("cat");
-    if (!cat || *cat != "accessibility")
+    if (!cat || *cat != "accessibility") {
       continue;
+    }
 
     const std::string* name = event.GetDict().FindString("name");
-    if (!name)
+    if (!name) {
       continue;
+    }
 
     std::optional<int> dur = event.GetDict().FindInt("dur");
-    if (!dur)
+    if (!dur) {
       continue;
+    }
 
-    if (*name == "AutomationAXTreeWrapper::OnAccessibilityEvents")
+    if (*name == "AutomationAXTreeWrapper::OnAccessibilityEvents") {
       automation_total_dur += *dur;
-    else if (*name == "RenderAccessibilityImpl::SendPendingAccessibilityEvents")
+    } else if (*name ==
+               "RenderAccessibilityImpl::SendPendingAccessibilityEvents") {
       renderer_total_dur += *dur;
+    }
   }
 
   ASSERT_GT(automation_total_dur, 0);

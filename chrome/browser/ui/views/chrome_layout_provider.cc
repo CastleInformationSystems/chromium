@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "base/feature_list.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/chrome_typography.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "ui/base/pointer/touch_ui_controller.h"
@@ -105,8 +106,6 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
       return 4;
     case DISTANCE_CONTENT_LIST_VERTICAL_MULTI:
       return 8;
-    case DISTANCE_CONTROL_LIST_VERTICAL:
-      return 12;
     case DISTANCE_EXTENSIONS_MENU_WIDTH:
       return kMediumDialogWidth;
     case DISTANCE_EXTENSIONS_MENU_BUTTON_ICON_SIZE:
@@ -120,7 +119,7 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
               GetDistanceMetric(DISTANCE_EXTENSIONS_MENU_BUTTON_ICON_SIZE)) /
              2;
     case DISTANCE_EXTENSIONS_MENU_BUTTON_MARGIN:
-      return GetDistanceMetric(DISTANCE_CONTROL_LIST_VERTICAL);
+      return 12;
     case DISTANCE_EXTENSIONS_MENU_LABEL_ICON_SPACING:
       return 4;
     case DISTANCE_RELATED_CONTROL_HORIZONTAL_SMALL:
@@ -141,12 +140,8 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
       return 16;
     case DISTANCE_UNRELATED_CONTROL_VERTICAL_LARGE:
       return 16;
-    case DISTANCE_BUBBLE_HEADER_VECTOR_ICON_SIZE:
-      return 20;
     case DISTANCE_STANDALONE_BUBBLE_PREFERRED_WIDTH:
       return kMediumDialogWidth;
-    case DISTANCE_LARGE_MODAL_DIALOG_PREFERRED_WIDTH:
-      return kLargeDialogWidth;
     case DISTANCE_BETWEEN_PRIMARY_AND_SECONDARY_LABELS_HORIZONTAL:
       return 24;
     case DISTANCE_OMNIBOX_CELL_VERTICAL_PADDING:
@@ -159,20 +154,28 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
       return 20;
     case DISTANCE_SIDE_PANEL_HEADER_INTERIOR_MARGIN_HORIZONTAL:
       return 4;
+    case DISTANCE_CONTENT_HEIGHT_SIDE_PANEL_CONTENT_RADIUS:
+      return 16;
+    case DISTANCE_TOOLBAR_HEIGHT_SIDE_PANEL_CONTENT_RADIUS:
+      return 8;
     case DISTANCE_HORIZONTAL_SEPARATOR_PADDING_PAGE_INFO_VIEW:
       return 20;
     case DISTANCE_INFOBAR_HORIZONTAL_ICON_LABEL_PADDING:
-      return 16;
+      return 12;
     case DISTANCE_INFOBAR_HEIGHT:
       // Spec says height of button should be 36dp, vertical padding on both
       // top and bottom should be 8dp.
-      return 36 + 2 * 8;
+      // The new refreshed button height is 20 + (2 * 6) = 32dp.
+      // Therefore, the total infobar height is 32dp + 2 * 12.
+      return base::FeatureList::IsEnabled(features::kInfobarRefresh)
+                 ? 32 + 2 * 12
+                 : 36 + 2 * 8;
     case DISTANCE_PERMISSION_PROMPT_HORIZONTAL_ICON_LABEL_PADDING:
       return 8;
     case DISTANCE_RICH_HOVER_BUTTON_ICON_HORIZONTAL:
       return 8;
     case DISTANCE_TASK_MANAGER_SEARCH_BAR_ICON_AND_BUTTON_HORIZONTAL_SPACING:
-      return 12;
+      return 4;
     case DISTANCE_TASK_MANAGER_SEARCH_ICON_SIZE:
       return 20;
     case DISTANCE_TASK_MANAGER_SEARCH_BAR_MIN_WIDTH:
@@ -233,6 +236,20 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
       return 2;
     case DISTANCE_COLLABORATION_MESSAGING_AVATAR_FALLBACK_ICON_BORDER_SIZE:
       return 1;
+    case DISTANCE_TEXTFIELD_ACCOUNT_CARD_VERTICAL:
+      return 4;
+    case DISTANCE_FEATURE_FIRST_RUN_INFO_BOX_ICON_SIZE:
+      return 16;
+    case DISTANCE_FEATURE_FIRST_RUN_INFO_BOX_PADDING:
+      return 12;
+    case DISTANCE_FEATURE_FIRST_RUN_INFO_BOX_ROUNDED_BORDER_RADIUS:
+      return 12;
+    case DISTANCE_FEATURE_FIRST_RUN_INFO_BOX_VERTICAL:
+      return 1;
+    case DISTANCE_INFOBAR_BUTTON_VERTICAL_PADDING:
+      return 8;
+    case DISTANCE_INFOBAR_BUTTON_HORIZONTAL_PADDING:
+      return 12;
   }
   NOTREACHED();
 }

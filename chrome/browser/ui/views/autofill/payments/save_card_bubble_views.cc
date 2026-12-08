@@ -41,7 +41,13 @@
 
 namespace autofill {
 
-SaveCardBubbleViews::SaveCardBubbleViews(views::View* anchor_view,
+constexpr char16_t kEllipsisDotSeparator[] = u"\u2022";
+
+int GetObfuscationLength() {
+  return 2;
+}
+
+SaveCardBubbleViews::SaveCardBubbleViews(views::BubbleAnchor anchor_view,
                                          content::WebContents* web_contents,
                                          SaveCardBubbleController* controller)
     : AutofillLocationBarBubble(anchor_view, web_contents),
@@ -98,9 +104,25 @@ void SaveCardBubbleViews::AddedToWidget() {
     return;
   }
 
-  GetBubbleFrameView()->SetTitleView(
-      std::make_unique<TitleWithIconAfterLabelView>(
-          GetWindowTitle(), TitleWithIconAfterLabelView::Icon::GOOGLE_PAY));
+  bool is_upload_cvc_only_save = controller()->GetPaymentsBubbleType() ==
+                                 PaymentsBubbleType::kUploadCvcSave;
+  if (is_upload_cvc_only_save &&
+      base::FeatureList::IsEnabled(features::kAutofillEnableWalletBranding)) {
+    // CVC-only saves should not show a Google Wallet logo.
+    auto title_view = std::make_unique<views::Label>(
+        GetWindowTitle(), views::style::CONTEXT_DIALOG_TITLE);
+    title_view->SetHorizontalAlignment(gfx::ALIGN_TO_HEAD);
+    title_view->SetMultiLine(true);
+    GetBubbleFrameView()->SetTitleView(std::move(title_view));
+  } else {
+    GetBubbleFrameView()->SetTitleView(
+        std::make_unique<TitleWithIconAfterLabelView>(
+            GetWindowTitle(),
+            base::FeatureList::IsEnabled(
+                features::kAutofillEnableWalletBranding)
+                ? TitleWithIconAfterLabelView::Icon::GOOGLE_WALLET
+                : TitleWithIconAfterLabelView::Icon::GOOGLE_PAY));
+  }
 }
 
 std::u16string SaveCardBubbleViews::GetWindowTitle() const {
@@ -120,7 +142,8 @@ views::View* SaveCardBubbleViews::GetFootnoteViewForTesting() {
 }
 
 const std::u16string SaveCardBubbleViews::GetCardIdentifierString() const {
-  return controller_->GetCard().CardNameAndLastFourDigits();
+  return controller_->GetCard().CardNameAndLastFourDigits(
+      /*customized_nickname=*/u"", GetObfuscationLength());
 }
 
 SaveCardBubbleViews::~SaveCardBubbleViews() = default;
@@ -162,8 +185,10 @@ std::unique_ptr<views::View> SaveCardBubbleViews::CreateMainContentView() {
 
   // Flex |card_identifier_view| to fill up space before the expiry date or CVC
   // icon.
-  if (controller()->GetBubbleType() == BubbleType::LOCAL_CVC_SAVE ||
-      controller()->GetBubbleType() == BubbleType::UPLOAD_CVC_SAVE) {
+  if (controller()->GetPaymentsBubbleType() ==
+          PaymentsBubbleType::kLocalCvcSave ||
+      controller()->GetPaymentsBubbleType() ==
+          PaymentsBubbleType::kUploadCvcSave) {
     description_view->SetFlexForView(card_identifier_view, 1);
   }
 
@@ -177,9 +202,10 @@ void SaveCardBubbleViews::InitFootnoteView(views::View* footnote_view) {
 }
 
 std::unique_ptr<views::View> SaveCardBubbleViews::GetCardIdentifierView() {
-  bool is_cvc_only_save =
-      controller()->GetBubbleType() == BubbleType::LOCAL_CVC_SAVE ||
-      controller()->GetBubbleType() == BubbleType::UPLOAD_CVC_SAVE;
+  bool is_cvc_only_save = controller()->GetPaymentsBubbleType() ==
+                              PaymentsBubbleType::kLocalCvcSave ||
+                          controller()->GetPaymentsBubbleType() ==
+                              PaymentsBubbleType::kUploadCvcSave;
 
   // Display the card expiration date in a separate line for credit card saves.
   // For CVC only save, the card name, last 4 digit and CVC icon will be shown
@@ -187,17 +213,12 @@ std::unique_ptr<views::View> SaveCardBubbleViews::GetCardIdentifierView() {
   auto card_identifier_view = std::make_unique<views::View>();
   auto* layout = card_identifier_view->SetLayoutManager(
       std::make_unique<views::FlexLayout>());
-  if (is_cvc_only_save) {
-    layout->SetCollapseMargins(true);
-    layout->SetDefault(
-        views::kMarginsKey,
-        gfx::Insets::TLBR(0, 0, 0,
-                          ChromeLayoutProvider::Get()->GetDistanceMetric(
-                              views::DISTANCE_RELATED_BUTTON_HORIZONTAL)));
-  } else {
-    layout->SetOrientation(views::LayoutOrientation::kVertical);
-    layout->SetCrossAxisAlignment(views::LayoutAlignment::kStart);
-  }
+  layout->SetCollapseMargins(true);
+  layout->SetDefault(
+      views::kMarginsKey,
+      gfx::Insets::TLBR(0, 0, 0,
+                        ChromeLayoutProvider::Get()->GetDistanceMetric(
+                            views::DISTANCE_RELATED_BUTTON_HORIZONTAL)));
 
   const CreditCard& card = controller_->GetCard();
   auto* const card_identifier_label =
@@ -215,7 +236,8 @@ std::unique_ptr<views::View> SaveCardBubbleViews::GetCardIdentifierView() {
   if (is_cvc_only_save) {
     // Add card last four, the spacing, and the CVC icon.
     card_identifier_view->AddChildView(std::make_unique<views::Label>(
-        card.ObfuscatedNumberWithVisibleLastFourDigits(),
+        card.ObfuscatedNumberWithVisibleLastFourDigits(
+            /*obfuscation_length=*/2),
         views::style::CONTEXT_DIALOG_BODY_TEXT, views::style::STYLE_PRIMARY));
     auto* gap_view =
         card_identifier_view->AddChildView(std::make_unique<views::View>());
@@ -239,6 +261,9 @@ std::unique_ptr<views::View> SaveCardBubbleViews::GetCardIdentifierView() {
                                  views::MaximumFlexSizeRule::kUnbounded)
             .WithOrder(2));
   } else if (!card.IsExpired(base::Time::Now())) {
+    card_identifier_view->AddChildView(std::make_unique<views::Label>(
+        kEllipsisDotSeparator, views::style::CONTEXT_DIALOG_BODY_TEXT,
+        views::style::STYLE_SECONDARY));
     // Add card expiration date for card saves.
     auto* expiration_date_label =
         card_identifier_view->AddChildView(std::make_unique<views::Label>(

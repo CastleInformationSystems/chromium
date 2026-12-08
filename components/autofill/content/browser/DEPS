@@ -1,10 +1,14 @@
 include_rules = [
   "+content/public/browser",
+  "+content/test",
   "+components/keyed_service/content",
   "+components/version_info",
+  "+components/optimization_guide/content/browser",
+  "+components/optimization_guide/proto",
   "+components/profile_metrics",
   "+components/services/storage",
   "+components/webauthn",
+  "+components/credential_management",
   "+crypto/random.h",
   "+gpu/config/gpu_info.h",
   "+services/device/public",
@@ -13,6 +17,7 @@ include_rules = [
   "+services/service_manager/public/mojom",
   "+third_party/blink/public/common",
   "+third_party/blink/public/mojom/permissions_policy",
+  "+third_party/blink/public/mojom/webid",
 ]
 
 specific_include_rules = {

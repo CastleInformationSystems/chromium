@@ -6,9 +6,9 @@
 
 #include <cstdint>
 #include <utility>
+#include <variant>
 
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/weak_ptr.h"
 #include "base/rand_util.h"
 #include "base/time/clock.h"
@@ -17,9 +17,7 @@
 #include "components/content_settings/core/common/features.h"
 #include "content/browser/btm/btm_bounce_detector.h"
 #include "content/browser/btm/btm_service_impl.h"
-#include "content/browser/btm/btm_utils.h"
 #include "content/browser/tpcd_heuristics/opener_heuristic_metrics.h"
-#include "content/browser/tpcd_heuristics/opener_heuristic_utils.h"
 #include "content/common/features.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/navigation_handle.h"
@@ -60,6 +58,7 @@ base::Clock* OpenerHeuristicTabHelper::SetClockForTesting(base::Clock* clock) {
 void OpenerHeuristicTabHelper::InitPopup(
     const GURL& popup_url,
     base::WeakPtr<OpenerHeuristicTabHelper> opener) {
+
   popup_observer_ =
       std::make_unique<PopupObserver>(web_contents(), popup_url, opener);
 
@@ -174,7 +173,7 @@ OpenerHeuristicTabHelper::PopupObserver::~PopupObserver() = default;
 void OpenerHeuristicTabHelper::PopupObserver::SetPastInteractionTimeAndType(
     TimestampRange user_activation_times,
     TimestampRange web_authn_assertion_times) {
-  CHECK(absl::holds_alternative<FieldNotSet>(time_since_interaction_))
+  CHECK(std::holds_alternative<FieldNotSet>(time_since_interaction_))
       << "SetPastInteractionTime() called more than once";
 
   base::Time most_recent_user_activation =
@@ -210,7 +209,7 @@ void OpenerHeuristicTabHelper::PopupObserver::SetPastInteractionTimeAndType(
 }
 
 void OpenerHeuristicTabHelper::PopupObserver::EmitPastInteractionIfReady() {
-  if (absl::holds_alternative<FieldNotSet>(time_since_interaction_) ||
+  if (std::holds_alternative<FieldNotSet>(time_since_interaction_) ||
       !initial_source_id_.has_value()) {
     // Not enough information to emit event yet.
     return;
@@ -218,7 +217,7 @@ void OpenerHeuristicTabHelper::PopupObserver::EmitPastInteractionIfReady() {
 
   auto has_iframe = GetOpenerHasSameSiteIframe(initial_url_);
   int32_t bucketized_time = -1;
-  if (auto* time = absl::get_if<base::TimeDelta>(&time_since_interaction_)) {
+  if (auto* time = std::get_if<base::TimeDelta>(&time_since_interaction_)) {
     bucketized_time =
         Bucketize3PCDHeuristicSample(time->InHours(), base::Days(30).InHours());
   }
@@ -236,7 +235,7 @@ void OpenerHeuristicTabHelper::PopupObserver::EmitPastInteractionIfReady() {
       initial_url_, has_iframe, /*is_current_interaction=*/false,
       /*interaction_type=*/BtmInteractionType::UserActivation,
       /*should_record_popup_and_maybe_grant=*/
-      absl::holds_alternative<base::TimeDelta>(time_since_interaction_),
+      std::holds_alternative<base::TimeDelta>(time_since_interaction_),
       /*grant_duration=*/
       content_settings::features::kTpcdWritePopupPastInteractionHeuristicsGrants
           .Get());
@@ -268,9 +267,8 @@ void OpenerHeuristicTabHelper::PopupObserver::DidFinishNavigation(
     }
 
     is_last_navigation_ad_tagged_ =
-        navigation_handle->GetNavigationInitiatorActivationAndAdStatus() ==
-        blink::mojom::NavigationInitiatorActivationAndAdStatus::
-            kStartedWithTransientActivationFromAd;
+        navigation_handle->StartedWithTransientActivation() &&
+        navigation_handle->StartedByAd();
 
     EmitPastInteractionIfReady();
   }

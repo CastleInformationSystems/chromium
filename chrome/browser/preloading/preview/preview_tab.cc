@@ -45,7 +45,7 @@ std::unique_ptr<views::Widget> CreateWidget(content::WebContents& parent,
   // TODO(b:292184832): Create with own buttons
 
   views::Widget::InitParams params(
-      views::Widget::InitParams::WIDGET_OWNS_NATIVE_WIDGET,
+      views::Widget::InitParams::CLIENT_OWNS_WIDGET,
       views::Widget::InitParams::TYPE_WINDOW);
   params.shadow_type = views::Widget::InitParams::ShadowType::kDrop;
   const gfx::Rect& rect = parent.GetViewBounds();
@@ -209,7 +209,7 @@ void PreviewTab::Activate(base::WeakPtr<content::WebContents> web_contents) {
   web_contents->ActivatePreviewPage();
 }
 
-// Copied from chrome/browser/ui/views/accelerator_table.h
+// Copied from chrome/browser/ui/accelerator_table.h
 struct AcceleratorMapping {
   ui::KeyboardCode keycode;
   int modifiers;

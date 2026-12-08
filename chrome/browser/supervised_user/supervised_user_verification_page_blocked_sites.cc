@@ -12,14 +12,10 @@
 #include "components/security_interstitials/content/security_interstitial_controller_client.h"
 #include "components/security_interstitials/core/common_string_util.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/supervised_user/core/common/features.h"
 #include "content/public/browser/web_contents.h"
 #include "services/metrics/public/cpp/metrics_utils.h"
 #include "ui/base/l10n/l10n_util.h"
-
-namespace {
-constexpr char kBlockedSiteVerifyItsYouInterstitialStateHistogramName[] =
-    "FamilyLinkUser.BlockedSiteVerifyItsYouInterstitialState";
-}  // namespace
 
 // static
 const security_interstitials::SecurityInterstitialPage::TypeID
@@ -45,20 +41,7 @@ SupervisedUserVerificationPageForBlockedSites::
                                      std::move(controller_client)),
       block_reason_(block_reason),
       is_main_frame_(is_main_frame),
-      has_second_custodian_(has_second_custodian) {
-  // Demo interstitials are created without `child_account_service` and should
-  // not have metrics recorded.
-  if (child_account_service) {
-    RecordReauthStatusMetrics(Status::SHOWN);
-  }
-}
-
-SupervisedUserVerificationPageForBlockedSites::
-    ~SupervisedUserVerificationPageForBlockedSites() {
-  if (IsReauthCompleted()) {
-    RecordReauthStatusMetrics(Status::REAUTH_COMPLETED);
-  }
-}
+      has_second_custodian_(has_second_custodian) {}
 
 security_interstitials::SecurityInterstitialPage::TypeID
 SupervisedUserVerificationPageForBlockedSites::GetTypeForTesting() {
@@ -66,7 +49,7 @@ SupervisedUserVerificationPageForBlockedSites::GetTypeForTesting() {
 }
 
 void SupervisedUserVerificationPageForBlockedSites::PopulateInterstitialStrings(
-    base::Value::Dict& load_time_data) {
+    base::DictValue& load_time_data) {
   if (is_main_frame_) {
     load_time_data.Set("type", "SUPERVISED_USER_VERIFY");
   } else {
@@ -86,26 +69,17 @@ void SupervisedUserVerificationPageForBlockedSites::PopulateInterstitialStrings(
   load_time_data.Set("primaryParagraph",
                      l10n_util::GetStringUTF16(
                          IDS_CHILD_BLOCK_INTERSTITIAL_MESSAGE_NOT_SIGNED_IN));
-  load_time_data.Set("show_blocked_site_message", true);
-  load_time_data.Set("blockedSiteMessageHeader",
-                     l10n_util::GetStringUTF8(IDS_GENERIC_SITE_BLOCK_HEADER));
-  load_time_data.Set("blockedSiteMessageReason",
-                     l10n_util::GetStringUTF8(GetBlockMessageReasonId()));
+  // Hide the block message to match the V3 block interstitial.
+  if (!supervised_user::IsBlockInterstitialV3Enabled()) {
+    load_time_data.Set("show_blocked_site_message", true);
+    load_time_data.Set("blockedSiteMessageHeader",
+                       l10n_util::GetStringUTF8(IDS_GENERIC_SITE_BLOCK_HEADER));
+    load_time_data.Set("blockedSiteMessageReason",
+                       l10n_util::GetStringUTF8(GetBlockMessageReasonId()));
+  }
   load_time_data.Set("primaryButtonText",
                      l10n_util::GetStringUTF16(
                          IDS_SUPERVISED_USER_VERIFY_PAGE_PRIMARY_BUTTON));
-}
-
-void SupervisedUserVerificationPageForBlockedSites::RecordReauthStatusMetrics(
-    Status status) {
-  if (!is_main_frame_) {
-    // Do not record metrics for subframe interstitials.
-    return;
-  }
-
-  base::UmaHistogramEnumeration(
-      kBlockedSiteVerifyItsYouInterstitialStateHistogramName,
-      GetReauthenticationInterstitialStateFromStatus(status));
 }
 
 int SupervisedUserVerificationPageForBlockedSites::GetBlockMessageReasonId() {

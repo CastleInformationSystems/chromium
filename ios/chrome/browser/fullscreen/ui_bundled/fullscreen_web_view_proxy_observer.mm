@@ -48,30 +48,36 @@
 
 #pragma mark - CRWWebViewScrollViewProxyObserver
 
-- (void)webViewScrollViewProxyDidSetScrollView:
-    (CRWWebViewScrollViewProxy*)webViewScrollViewProxy {
-  MoveContentBelowHeader(self.proxy, self.model);
-}
-
 - (BOOL)webViewScrollViewShouldScrollToTop:
     (CRWWebViewScrollViewProxy*)webViewScrollViewProxy {
   // Exit fullscreen when the status bar is tapped, but don't allow the scroll-
   // to-top animation to occur if the toolbars are fully collapsed.
   BOOL scrollToTop = !AreCGFloatsEqual(self.model->progress(), 0.0);
-  self.mediator->ExitFullscreen();
+  self.mediator->ExitFullscreen(FullscreenExitReason::kUserTapped);
   return scrollToTop;
 }
 
 - (void)webViewScrollViewDidScroll:
     (CRWWebViewScrollViewProxy*)webViewScrollViewProxy {
-  if (!base::FeatureList::IsEnabled(web::features::kSmoothScrollingDefault)) {
+  if (!web::features::ShouldUseBroadcasterForSmoothScrolling()) {
+    // When the broadcaster is disabled, the model's top inset must be manually
+    // updated to ensure that it correctly identifies the top of the page when
+    // calculating overscroll and scroll boundaries.
+    self.model->SetTopContentInset(webViewScrollViewProxy.contentInset.top);
+    self.model->SetContentHeight(webViewScrollViewProxy.contentSize.height);
+    self.model->SetScrollViewHeight(webViewScrollViewProxy.frame.size.height);
     self.model->SetYContentOffset(webViewScrollViewProxy.contentOffset.y);
   }
 }
 
 - (void)webViewScrollViewWillBeginDragging:
     (CRWWebViewScrollViewProxy*)webViewScrollViewProxy {
-  if (!base::FeatureList::IsEnabled(web::features::kSmoothScrollingDefault)) {
+  if (!web::features::ShouldUseBroadcasterForSmoothScrolling()) {
+    // Manually relay dimensions on drag start to ensure the model has
+    // up-to-date state before processing the scroll.
+    self.model->SetTopContentInset(webViewScrollViewProxy.contentInset.top);
+    self.model->SetContentHeight(webViewScrollViewProxy.contentSize.height);
+    self.model->SetScrollViewHeight(webViewScrollViewProxy.frame.size.height);
     self.model->SetYContentOffset(webViewScrollViewProxy.contentOffset.y);
     self.model->SetScrollViewIsScrolling(true);
     self.model->SetScrollViewIsDragging(true);
@@ -82,8 +88,7 @@
             (CRWWebViewScrollViewProxy*)webViewScrollViewProxy
                             withVelocity:(CGPoint)velocity
                      targetContentOffset:(inout CGPoint*)targetContentOffset {
-  if (!base::FeatureList::IsEnabled(web::features::kSmoothScrollingDefault)) {
-    self.model->SetScrollViewIsScrolling(false);
+  if (!web::features::ShouldUseBroadcasterForSmoothScrolling()) {
     self.model->SetScrollViewIsDragging(false);
   }
 }
@@ -91,15 +96,24 @@
 - (void)webViewScrollViewDidEndDragging:
             (CRWWebViewScrollViewProxy*)webViewScrollViewProxy
                          willDecelerate:(BOOL)decelerate {
-  if (!base::FeatureList::IsEnabled(web::features::kSmoothScrollingDefault)) {
-    self.model->SetScrollViewIsScrolling(false);
+  if (!web::features::ShouldUseBroadcasterForSmoothScrolling()) {
     self.model->SetScrollViewIsDragging(false);
+    if (!decelerate) {
+      self.model->SetScrollViewIsScrolling(false);
+    }
+  }
+}
+
+- (void)webViewScrollViewDidEndDecelerating:
+    (CRWWebViewScrollViewProxy*)webViewScrollViewProxy {
+  if (!web::features::ShouldUseBroadcasterForSmoothScrolling()) {
+    self.model->SetScrollViewIsScrolling(false);
   }
 }
 
 - (void)webViewScrollViewWillBeginZooming:
     (CRWWebViewScrollViewProxy*)webViewScrollViewProxy {
-  if (!base::FeatureList::IsEnabled(web::features::kSmoothScrollingDefault)) {
+  if (!web::features::ShouldUseBroadcasterForSmoothScrolling()) {
     self.model->SetScrollViewIsZooming(true);
   }
 }
@@ -107,7 +121,7 @@
 - (void)webViewScrollViewDidEndZooming:
             (CRWWebViewScrollViewProxy*)webViewScrollViewProxy
                                atScale:(CGFloat)scale {
-  if (!base::FeatureList::IsEnabled(web::features::kSmoothScrollingDefault)) {
+  if (!web::features::ShouldUseBroadcasterForSmoothScrolling()) {
     self.model->SetScrollViewIsZooming(false);
   }
 }

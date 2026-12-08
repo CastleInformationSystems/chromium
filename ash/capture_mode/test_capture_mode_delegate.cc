@@ -6,16 +6,18 @@
 
 #include <utility>
 
-#include "ash/capture_mode/capture_mode_types.h"
+#include "ash/capture_mode/capture_mode_metrics.h"
 #include "ash/capture_mode/fake_video_source_provider.h"
 #include "ash/public/cpp/ash_web_view_factory.h"
+#include "ash/public/cpp/capture_mode/capture_mode_delegate.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
-#include "base/files/file_util.h"
+#include "ash/system/video_conference/video_conference_common.h"
 #include "base/functional/callback.h"
 #include "base/threading/thread_restrictions.h"
 #include "chromeos/ash/services/recording/public/mojom/recording_service.mojom.h"
 #include "chromeos/ash/services/recording/recording_service_test_api.h"
+#include "services/network/test/test_shared_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 
@@ -103,6 +105,7 @@ bool TestCaptureModeDelegate::Uses24HourFormat() const {
 }
 
 void TestCaptureModeDelegate::CheckCaptureModeInitRestrictionByDlp(
+    bool shutting_down,
     OnCaptureModeDlpRestrictionChecked callback) {
   std::move(callback).Run(/*proceed=*/is_allowed_by_dlp_);
 }
@@ -209,17 +212,17 @@ bool TestCaptureModeDelegate::IsAudioCaptureDisabledByPolicy() const {
 }
 
 void TestCaptureModeDelegate::RegisterVideoConferenceManagerClient(
-    crosapi::mojom::VideoConferenceManagerClient* client,
+    VideoConferenceManagerClient* client,
     const base::UnguessableToken& client_id) {}
 
 void TestCaptureModeDelegate::UnregisterVideoConferenceManagerClient(
     const base::UnguessableToken& client_id) {}
 
 void TestCaptureModeDelegate::UpdateVideoConferenceManager(
-    crosapi::mojom::VideoConferenceMediaUsageStatusPtr status) {}
+    VideoConferenceMediaUsageStatus status) {}
 
 void TestCaptureModeDelegate::NotifyDeviceUsedWhileDisabled(
-    crosapi::mojom::VideoConferenceMediaDevice device) {}
+    VideoConferenceMediaDevice device) {}
 
 void TestCaptureModeDelegate::FinalizeSavedFile(
     base::OnceCallback<void(bool, const base::FilePath&)> callback,
@@ -240,30 +243,33 @@ std::unique_ptr<AshWebView> TestCaptureModeDelegate::CreateSearchResultsView()
   return AshWebViewFactory::Get()->Create(AshWebView::InitParams());
 }
 
-void TestCaptureModeDelegate::SendRegionSearch(
-    const SkBitmap& image,
-    const gfx::Rect& region,
+void TestCaptureModeDelegate::SendLensWebRegionSearch(
+    const gfx::Image& original_image,
+    const bool is_standalone_session,
     ash::OnSearchUrlFetchedCallback search_callback,
-    ash::OnTextDetectionComplete text_callback) {
+    ash::OnTextDetectionComplete text_callback,
+    ash::OnLensErrorCallback error_callback) {
+  if (force_lens_web_error_) {
+    std::move(error_callback)
+        .Run(ash::CaptureModeImageSearchResult::kFailureUnsuccessfulStatusCode,
+             ash::CaptureModeTextDetectionResult::kUnreached);
+    return;
+  }
+
+  std::move(search_callback).Run(GURL("https://lens.google.com/"));
   if (!lens_detected_text_.empty()) {
     std::move(text_callback).Run(lens_detected_text_);
   }
-  std::move(search_callback).Run(GURL("kTestUrl"));
-}
-
-void TestCaptureModeDelegate::SendMultimodalSearch(
-    const SkBitmap& image,
-    const gfx::Rect& region,
-    const std::string& text,
-    ash::OnSearchUrlFetchedCallback callback) {
-  ++num_multimodal_search_requests_;
-  std::move(callback).Run(GURL("kTestUrl"));
 }
 
 void TestCaptureModeDelegate::DeleteRemoteFile(
     const base::FilePath& path,
     base::OnceCallback<void(bool)> callback) {
   std::move(callback).Run(true);
+}
+
+bool TestCaptureModeDelegate::ActiveUserDefaultSearchProviderIsGoogle() const {
+  return true;
 }
 
 }  // namespace ash

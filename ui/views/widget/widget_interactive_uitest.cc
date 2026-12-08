@@ -10,6 +10,7 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
@@ -36,7 +37,7 @@
 #include "ui/events/event_processor.h"
 #include "ui/events/event_utils.h"
 #include "ui/events/test/event_generator.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/controls/textfield/textfield_test_api.h"
@@ -410,7 +411,9 @@ void DeactivateSync(Widget* widget) {
   // activating (and closing) a temporary widget.
   widget->widget_delegate()->SetCanActivate(false);
   Widget* stealer = new Widget;
-  stealer->Init(Widget::InitParams(Widget::InitParams::TYPE_WINDOW));
+  stealer->Init(
+      Widget::InitParams(Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET,
+                         Widget::InitParams::TYPE_WINDOW));
   ShowSync(stealer);
   stealer->CloseNow();
   widget->widget_delegate()->SetCanActivate(true);
@@ -474,7 +477,7 @@ TEST_F(DesktopWidgetTestInteractive,
   focusable_view1->SetFocusBehavior(View::FocusBehavior::ALWAYS);
   std::unique_ptr<Widget> widget1 = base::WrapUnique(
       CreateTopLevelNativeWidget(Widget::InitParams::CLIENT_OWNS_WIDGET));
-  widget1->GetContentsView()->AddChildView(focusable_view1);
+  widget1->GetContentsView()->AddChildViewRaw(focusable_view1);
   widget1->Show();
   aura::Window* root_window1 = GetRootWindow(widget1.get());
   focusable_view1->RequestFocus();
@@ -489,7 +492,7 @@ TEST_F(DesktopWidgetTestInteractive,
   View* focusable_view2 = new View;
   std::unique_ptr<Widget> widget2 = base::WrapUnique(
       CreateTopLevelNativeWidget(Widget::InitParams::CLIENT_OWNS_WIDGET));
-  widget1->GetContentsView()->AddChildView(focusable_view2);
+  widget1->GetContentsView()->AddChildViewRaw(focusable_view2);
   widget2->Show();
   aura::Window* root_window2 = GetRootWindow(widget2.get());
   focusable_view2->RequestFocus();
@@ -524,8 +527,9 @@ TEST_F(DesktopWidgetTestInteractive, FocusChangesOnBubble) {
 
   // Show a bubble.
   auto owned_bubble_delegate_view =
-      std::make_unique<views::BubbleDialogDelegateView>(focusable_view,
-                                                        BubbleBorder::NONE);
+      std::make_unique<views::BubbleDialogDelegateView>(
+          BubbleDialogDelegateView::CreatePassKey(), focusable_view,
+          BubbleBorder::NONE);
   owned_bubble_delegate_view->SetFocusBehavior(View::FocusBehavior::ALWAYS);
   BubbleDialogDelegateView* bubble_delegate_view =
       owned_bubble_delegate_view.get();
@@ -596,7 +600,7 @@ TEST_F(DesktopWidgetTestInteractive, DISABLED_TouchNoActivateWindow) {
   focusable_view->SetFocusBehavior(View::FocusBehavior::ALWAYS);
   std::unique_ptr<Widget> widget = base::WrapUnique(
       CreateTopLevelNativeWidget(Widget::InitParams::CLIENT_OWNS_WIDGET));
-  widget->GetContentsView()->AddChildView(focusable_view);
+  widget->GetContentsView()->AddChildViewRaw(focusable_view);
   widget->Show();
 
   {
@@ -623,7 +627,7 @@ TEST_F(WidgetTestInteractive, CheckResizeControllerEvents) {
   // |view| needs to be a particular size. Reset the LayoutManager so that
   // it doesn't get resized.
   toplevel->GetRootView()->SetLayoutManager(nullptr);
-  toplevel->GetRootView()->AddChildView(view);
+  toplevel->GetRootView()->AddChildViewRaw(view);
 
   toplevel->Show();
   RunPendingMessages();
@@ -1082,8 +1086,8 @@ TEST_F(WidgetTestInteractive, FullscreenMaximizedWindowBounds) {
 // Tests whether the focused window is set correctly when a modal window is
 // created and destroyed. When it is destroyed it should focus the owner window.
 TEST_F(DesktopWidgetTestInteractive, WindowModalWindowDestroyedActivationTest) {
-  TestWidgetFocusChangeListener focus_listener;
-  WidgetFocusManager::GetInstance()->AddFocusChangeListener(&focus_listener);
+  TestNativeViewFocusChangeListener focus_listener;
+  NativeViewFocusManager::GetInstance()->AddFocusChangeListener(&focus_listener);
   const std::vector<gfx::NativeView>& focus_changes =
       focus_listener.focus_changes();
 
@@ -1103,11 +1107,13 @@ TEST_F(DesktopWidgetTestInteractive, WindowModalWindowDestroyedActivationTest) {
   EXPECT_EQ(top_level_native_view, focus_changes[0]);
 
   // Create a modal dialog.
-  auto dialog_delegate = std::make_unique<DialogDelegateView>();
+  auto dialog_delegate =
+      std::make_unique<DialogDelegateView>(DialogDelegateView::CreatePassKey());
   dialog_delegate->SetModalType(ui::mojom::ModalType::kWindow);
 
   Widget* modal_dialog_widget = views::DialogDelegate::CreateDialogWidget(
-      dialog_delegate.release(), nullptr, top_level_widget->GetNativeView());
+      dialog_delegate.release(), gfx::NativeWindow(),
+      top_level_widget->GetNativeView());
   modal_dialog_widget->SetBounds(gfx::Rect(100, 100, 200, 200));
 
   // Note the dialog widget doesn't need a ShowSync. Since it is modal, it gains
@@ -1135,7 +1141,7 @@ TEST_F(DesktopWidgetTestInteractive, WindowModalWindowDestroyedActivationTest) {
   EXPECT_EQ(top_level_native_view, focus_changes[4]);
 
   top_level_widget->Close();
-  WidgetFocusManager::GetInstance()->RemoveFocusChangeListener(&focus_listener);
+  NativeViewFocusManager::GetInstance()->RemoveFocusChangeListener(&focus_listener);
 }
 #endif
 
@@ -1657,7 +1663,8 @@ TEST_F(DesktopWidgetTestInteractive,
 
   // Create a modal dialog.
   // This instance will be destroyed when the dialog is destroyed.
-  auto dialog_delegate = std::make_unique<DialogDelegateView>();
+  auto dialog_delegate =
+      std::make_unique<DialogDelegateView>(DialogDelegateView::CreatePassKey());
   dialog_delegate->SetModalType(ui::mojom::ModalType::kWindow);
   Widget* modal_dialog_widget = DialogDelegate::CreateDialogWidget(
       dialog_delegate.release(), nullptr, top_level->GetNativeView());
@@ -1685,6 +1692,16 @@ TEST_F(DesktopWidgetTestInteractive,
 }
 #endif  // (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)) &&
         // BUILDFLAG(ENABLE_DESKTOP_AURA)
+
+// Asserts the Widget's NativeView remains valid after the Widget has been
+// closed but before the Widget is destroyed.
+TEST_F(WidgetTestInteractive, NativeViewRemainsValidPostClose) {
+  WidgetAutoclosePtr toplevel(CreateTopLevelPlatformWidget());
+  EXPECT_TRUE(toplevel->GetNativeView());
+  toplevel->Close();
+  EXPECT_TRUE(toplevel->IsClosed());
+  EXPECT_TRUE(toplevel->GetNativeView());
+}
 
 namespace {
 
@@ -1931,7 +1948,7 @@ TEST_F(WidgetCaptureTest, ResetCaptureOnGestureEnd) {
 
   MouseView* mouse = new MouseView;
   mouse->SetBounds(30, 0, 30, 30);
-  container->AddChildView(mouse);
+  container->AddChildViewRaw(mouse);
 
   toplevel->SetSize(gfx::Size(100, 100));
   toplevel->Show();
@@ -2105,8 +2122,8 @@ TEST_F(WidgetCaptureTest, GrabUngrab) {
 
 // Test that when opening a system-modal window, capture is released.
 TEST_F(WidgetCaptureTest, MAYBE_SystemModalWindowReleasesCapture) {
-  TestWidgetFocusChangeListener focus_listener;
-  WidgetFocusManager::GetInstance()->AddFocusChangeListener(&focus_listener);
+  TestNativeViewFocusChangeListener focus_listener;
+  NativeViewFocusManager::GetInstance()->AddFocusChangeListener(&focus_listener);
 
   // Create a top level widget.
   auto top_level_widget = std::make_unique<Widget>();
@@ -2127,16 +2144,18 @@ TEST_F(WidgetCaptureTest, MAYBE_SystemModalWindowReleasesCapture) {
   EXPECT_TRUE(top_level_widget->HasCapture());
 
   // Create a modal dialog.
-  auto dialog_delegate = std::make_unique<DialogDelegateView>();
+  auto dialog_delegate =
+      std::make_unique<DialogDelegateView>(DialogDelegateView::CreatePassKey());
   dialog_delegate->SetModalType(ui::mojom::ModalType::kSystem);
 
   Widget* modal_dialog_widget = views::DialogDelegate::CreateDialogWidget(
-      dialog_delegate.release(), nullptr, top_level_widget->GetNativeView());
+      dialog_delegate.release(), gfx::NativeWindow(),
+      top_level_widget->GetNativeView());
   modal_dialog_widget->SetBounds(gfx::Rect(100, 100, 200, 200));
   ShowSync(modal_dialog_widget);
 
   EXPECT_FALSE(top_level_widget->HasCapture());
-  WidgetFocusManager::GetInstance()->RemoveFocusChangeListener(&focus_listener);
+  NativeViewFocusManager::GetInstance()->RemoveFocusChangeListener(&focus_listener);
 }
 
 // Regression test for http://crbug.com/382421 (Linux-Aura issue).
@@ -2716,7 +2735,7 @@ TEST_F(DesktopWidgetDragTestInteractive, MAYBE_CancelShellDrag) {
 // moves instead of drags.
 // TODO(crbug.com/375959961): On X11, the native widget's mouse button state is
 // not updated when the mouse button is released to end a drag.
-#if BUILDFLAG(IS_OZONE_X11)
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
 #define MAYBE_RunShellDragUpdatesMouseButtonState \
   DISABLED_RunShellDragUpdatesMouseButtonState
 #else

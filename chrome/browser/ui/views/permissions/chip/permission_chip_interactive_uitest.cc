@@ -3,7 +3,10 @@
 // found in the LICENSE file.
 
 #include <algorithm>
+#include <memory>
+#include <variant>
 
+#include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/time/time.h"
@@ -19,6 +22,7 @@
 #include "chrome/browser/ui/test/test_browser_dialog.h"
 #include "chrome/browser/ui/views/content_setting_bubble_contents.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
 #include "chrome/browser/ui/views/page_info/page_info_view_factory.h"
 #include "chrome/browser/ui/views/permissions/chip/chip_controller.h"
@@ -33,10 +37,10 @@
 #include "components/metrics/content/subprocess_metrics_provider.h"
 #include "components/permissions/features.h"
 #include "components/permissions/origin_keyed_permission_action_service.h"
-#include "components/permissions/permission_ui_selector.h"
 #include "components/permissions/permission_uma_util.h"
 #include "components/permissions/permission_util.h"
 #include "components/permissions/permissions_client.h"
+#include "components/permissions/prediction_service/permission_ui_selector.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/test/mock_permission_prompt_factory.h"
 #include "components/permissions/test/mock_permission_request.h"
@@ -104,6 +108,33 @@ class ChipExpansionObserver : PermissionChipView::Observer {
   base::RunLoop loop_;
 };
 
+class ChipPromptWaiter : public ChipController::Observer {
+ public:
+  explicit ChipPromptWaiter(ChipController* chip_controller)
+      : chip_controller_(chip_controller) {
+    show_run_loop_ = std::make_unique<base::RunLoop>(
+        base::RunLoop::Type::kNestableTasksAllowed);
+    hide_run_loop_ = std::make_unique<base::RunLoop>(
+        base::RunLoop::Type::kNestableTasksAllowed);
+    chip_controller_->AddObserver(this);
+  }
+
+  ~ChipPromptWaiter() override { chip_controller_->RemoveObserver(this); }
+
+  void OnPermissionPromptShown() override { show_run_loop_->Quit(); }
+
+  void WaitForShow() { show_run_loop_->Run(); }
+
+  // Triggered when the permission prompt hides.
+  void OnPermissionPromptHidden() override { hide_run_loop_->Quit(); }
+
+  void WaitForHide() { hide_run_loop_->Run(); }
+
+ private:
+  raw_ptr<ChipController> chip_controller_ = nullptr;
+  std::unique_ptr<base::RunLoop> show_run_loop_;
+  std::unique_ptr<base::RunLoop> hide_run_loop_;
+};
 }  // namespace
 
 class PermissionChipInteractiveUITest : public InProcessBrowserTest {
@@ -138,7 +169,7 @@ class PermissionChipInteractiveUITest : public InProcessBrowserTest {
   LocationBarView* GetLocationBarView() {
     BrowserView* browser_view =
         BrowserView::GetBrowserViewForBrowser(browser());
-    return browser_view->toolbar()->location_bar();
+    return browser_view->toolbar()->location_bar_view();
   }
 
   PermissionChipView* GetChip() {
@@ -148,9 +179,9 @@ class PermissionChipInteractiveUITest : public InProcessBrowserTest {
   ChipController* GetChipController() {
     BrowserView* browser_view =
         BrowserView::GetBrowserViewForBrowser(browser());
-    LocationBarView* lbv = browser_view->toolbar()->location_bar();
+    LocationBar* lb = browser_view->toolbar()->location_bar();
 
-    return lbv->GetChipController();
+    return lb->GetChipController();
   }
 
   void ClickOnChip(PermissionChipView* chip) {
@@ -161,14 +192,6 @@ class PermissionChipInteractiveUITest : public InProcessBrowserTest {
     views::test::ButtonTestApi(chip).NotifyClick(
         ui::MouseEvent(ui::EventType::kMousePressed, gfx::Point(), gfx::Point(),
                        ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON, 0));
-    base::RunLoop().RunUntilIdle();
-  }
-
-  void ClickOnLock() {
-    views::test::ButtonTestApi(GetLocationBarView()->location_icon_view())
-        .NotifyClick(ui::MouseEvent(ui::EventType::kMousePressed, gfx::Point(),
-                                    gfx::Point(), ui::EventTimeForNow(),
-                                    ui::EF_LEFT_MOUSE_BUTTON, 0));
     base::RunLoop().RunUntilIdle();
   }
 
@@ -238,7 +261,7 @@ IN_PROC_BROWSER_TEST_F(LocationBarIconOverrideTest,
       permissions::PermissionPromptDisposition::
           LOCATION_BAR_LEFT_CHIP_AUTO_BUBBLE);
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
 
   base::RunLoop().RunUntilIdle();
 
@@ -294,7 +317,7 @@ IN_PROC_BROWSER_TEST_F(ConfirmationChipEnabledInteractiveTest,
   EXPECT_TRUE(GetChip()->GetText() ==
               l10n_util::GetStringUTF16(IDS_GEOLOCATION_PERMISSION_CHIP));
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
 
   // Confirmation chip should be visible
   EXPECT_TRUE(GetChip()->GetVisible());
@@ -321,7 +344,7 @@ IN_PROC_BROWSER_TEST_F(ConfirmationChipEnabledInteractiveTest,
   EXPECT_EQ(GetChip()->GetText(),
             l10n_util::GetStringUTF16(IDS_NOTIFICATION_PERMISSIONS_CHIP));
 
-  test_api_->manager()->Deny();
+  test_api_->manager()->Deny(/*prompt_options=*/std::monostate());
 
   // After deny, the deny confirmation should be displayed
   EXPECT_TRUE(GetChip()->GetVisible());
@@ -336,7 +359,7 @@ IN_PROC_BROWSER_TEST_F(ConfirmationChipEnabledInteractiveTest,
   RequestPermission(permissions::RequestType::kGeolocation);
   base::RunLoop().RunUntilIdle();
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
 
   RequestPermission(permissions::RequestType::kNotifications);
   base::RunLoop().RunUntilIdle();
@@ -346,7 +369,7 @@ IN_PROC_BROWSER_TEST_F(ConfirmationChipEnabledInteractiveTest,
   EXPECT_EQ(GetChip()->GetText(),
             l10n_util::GetStringUTF16(IDS_NOTIFICATION_PERMISSIONS_CHIP));
 
-  test_api_->manager()->Deny();
+  test_api_->manager()->Deny(/*prompt_options=*/std::monostate());
 
   // After the deny, the deny confirmation should be displayed
   EXPECT_TRUE(GetChip()->GetVisible());
@@ -360,7 +383,7 @@ IN_PROC_BROWSER_TEST_F(ConfirmationChipEnabledInteractiveTest,
   RequestPermission(permissions::RequestType::kGeolocation);
   base::RunLoop().RunUntilIdle();
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
 
   ClickOnChip(GetChip());
 
@@ -382,70 +405,30 @@ IN_PROC_BROWSER_TEST_F(ConfirmationChipEnabledInteractiveTest,
   ASSERT_FALSE(GetChip()->GetVisible());
 }
 
-class ConfirmationChipUmaInteractiveTest
-    : public PermissionChipInteractiveUITest {
- public:
-  ConfirmationChipUmaInteractiveTest() = default;
-};
-
-IN_PROC_BROWSER_TEST_F(ConfirmationChipUmaInteractiveTest, VerifyUmaMetrics) {
-  base::HistogramTester histograms;
-
-  ClickOnLock();
-
-  metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
-  histograms.ExpectBucketCount(
-      "Permissions.ConfirmationChip.PageInfoDialogAccessType",
-      static_cast<int>(permissions::PageInfoDialogAccessType::LOCK_CLICK), 1);
-
-  ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser(), ui::VKEY_ESCAPE, false,
-                                              false, false, false));
-  base::RunLoop().RunUntilIdle();
-
+IN_PROC_BROWSER_TEST_F(ConfirmationChipEnabledInteractiveTest,
+                       HideChipWhenOmniboxIsEdited) {
   RequestPermission(permissions::RequestType::kGeolocation);
-  test_api_->manager()->Accept();
-
-  ClickOnChip(GetChip());
-
-  metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
-  histograms.ExpectBucketCount(
-      "Permissions.ConfirmationChip.PageInfoDialogAccessType",
-      static_cast<int>(
-          permissions::PageInfoDialogAccessType::CONFIRMATION_CHIP_CLICK),
-      1);
-
-  ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser(), ui::VKEY_ESCAPE, false,
-                                              false, false, false));
-
   base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(GetChip()->GetVisible());
+  EXPECT_TRUE(GetChip()->GetText() ==
+              l10n_util::GetStringUTF16(IDS_GEOLOCATION_PERMISSION_CHIP));
 
-  GetLocationBarView()->SetConfirmationChipShownTimeForTesting(
-      base::TimeTicks::Now() - base::Seconds(10));
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
+  EXPECT_TRUE(GetChip()->GetVisible());
+  EXPECT_TRUE(GetChip()->GetText() ==
+              l10n_util::GetStringUTF16(
+                  IDS_PERMISSIONS_PERMISSION_ALLOWED_CONFIRMATION));
+  EXPECT_EQ(GetChip()->theme(), PermissionChipTheme::kNormalVisibility);
 
-  ClickOnLock();
-
-  metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
-  histograms.ExpectBucketCount(
-      "Permissions.ConfirmationChip.PageInfoDialogAccessType",
-      static_cast<int>(permissions::PageInfoDialogAccessType::
-                           LOCK_CLICK_SHORTLY_AFTER_CONFIRMATION_CHIP),
-      1);
-
-  ASSERT_TRUE(ui_test_utils::SendKeyPressSync(browser(), ui::VKEY_ESCAPE, false,
-                                              false, false, false));
-
-  base::RunLoop().RunUntilIdle();
-
-  GetLocationBarView()->SetConfirmationChipShownTimeForTesting(
-      base::TimeTicks::Now() - base::Seconds(21));
-
-  ClickOnLock();
-
-  metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
-  histograms.ExpectBucketCount(
-      "Permissions.ConfirmationChip.PageInfoDialogAccessType",
-      static_cast<int>(permissions::PageInfoDialogAccessType::LOCK_CLICK), 2);
+  // Simulate the user editing the omnibox.
+  OmniboxView* omnibox_view = GetLocationBarView()->GetOmniboxView();
+  omnibox_view->SetFocus(/*is_user_initiated=*/true);
+  omnibox_view->SetUserText(u"Typing in the Omnibox...");
+  views::test::RunScheduledLayout(GetLocationBarView());
+  EXPECT_TRUE(GetLocationBarView()->IsEditingOrEmpty());
+  EXPECT_FALSE(GetChip()->GetVisible());
 }
+
 
 class PageInfoChangedWithin1mUmaTest : public PermissionChipInteractiveUITest {
  public:
@@ -511,7 +494,7 @@ class PageInfoChangedWithin1mUmaTest : public PermissionChipInteractiveUITest {
   void OpenPageInfoBubble(Browser* browser) {
     BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
     LocationIconView* location_icon_view =
-        browser_view->toolbar()->location_bar()->location_icon_view();
+        browser_view->toolbar()->location_bar_view()->location_icon_view();
     ASSERT_TRUE(location_icon_view);
     ui::test::TestEvent event;
     location_icon_view->ShowBubble(event);
@@ -542,7 +525,7 @@ IN_PROC_BROWSER_TEST_F(PageInfoChangedWithin1mUmaTest,
   InitAndRequestNotification();
   base::HistogramTester histograms;
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
 
   OpenPageInfoAndClickReset();
 
@@ -558,7 +541,7 @@ IN_PROC_BROWSER_TEST_F(PageInfoChangedWithin1mUmaTest,
   InitAndRequestNotification();
   base::HistogramTester histograms;
 
-  test_api_->manager()->Deny();
+  test_api_->manager()->Deny(/*prompt_options=*/std::monostate());
 
   OpenPageInfoAndClickReset();
 
@@ -573,7 +556,7 @@ IN_PROC_BROWSER_TEST_F(PageInfoChangedWithin1mUmaTest, VerifyRevokedUmaMetric) {
   InitAndRequestNotification();
   base::HistogramTester histograms;
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
 
   OpenPageInfoAndTogglePermission();
 
@@ -587,7 +570,7 @@ IN_PROC_BROWSER_TEST_F(PageInfoChangedWithin1mUmaTest, VerifyReallowUmaMetric) {
   InitAndRequestNotification();
   base::HistogramTester histograms;
 
-  test_api_->manager()->Deny();
+  test_api_->manager()->Deny(/*prompt_options=*/std::monostate());
 
   OpenPageInfoAndTogglePermission();
 
@@ -602,7 +585,7 @@ IN_PROC_BROWSER_TEST_F(PageInfoChangedWithin1mUmaTest,
   InitAndRequestNotification();
   base::HistogramTester histograms;
 
-  test_api_->manager()->Deny();
+  test_api_->manager()->Deny(/*prompt_options=*/std::monostate());
 
   content::WebContents* web_contents = GetLocationBarView()->GetWebContents();
   const GURL& origin = permissions::PermissionUtil::GetLastCommittedOriginAsURL(
@@ -643,7 +626,7 @@ IN_PROC_BROWSER_TEST_F(ChipGestureSensitiveEnabledInteractiveTest,
       permissions::PermissionPromptDisposition::
           LOCATION_BAR_LEFT_CHIP_AUTO_BUBBLE);
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
   base::RunLoop().RunUntilIdle();
 
   RequestPermission(permissions::RequestType::kNotifications);
@@ -653,7 +636,7 @@ IN_PROC_BROWSER_TEST_F(ChipGestureSensitiveEnabledInteractiveTest,
       permissions::PermissionPromptDisposition::
           LOCATION_BAR_LEFT_CHIP_AUTO_BUBBLE);
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
   base::RunLoop().RunUntilIdle();
 
   RequestPermission(permissions::RequestType::kMidiSysex);
@@ -674,14 +657,11 @@ class QuietChipAutoPopupBubbleInteractiveTest
 
  protected:
   using QuietUiReason = permissions::PermissionUiSelector::QuietUiReason;
-  using WarningReason = permissions::PermissionUiSelector::WarningReason;
+  using Decision = permissions::PermissionUiSelector::Decision;
 
-  void SetCannedUiDecision(std::optional<QuietUiReason> quiet_ui_reason,
-                           std::optional<WarningReason> warning_reason) {
+  void SetCannedUiDecision(const Decision& decision) {
     test_api_->manager()->set_permission_ui_selector_for_testing(
-        std::make_unique<MockPermissionUiSelector>(
-            permissions::PermissionUiSelector::Decision(quiet_ui_reason,
-                                                        warning_reason)));
+        std::make_unique<MockPermissionUiSelector>(decision));
   }
 
  private:
@@ -699,7 +679,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
       permissions::PermissionPromptDisposition::
           LOCATION_BAR_LEFT_CHIP_AUTO_BUBBLE);
 
-  test_api_->manager()->Ignore();
+  test_api_->manager()->Ignore(/*prompt_options=*/std::monostate());
 
   metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
   histograms.ExpectBucketCount(
@@ -718,7 +698,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
       permissions::PermissionPromptDisposition::
           LOCATION_BAR_LEFT_CHIP_AUTO_BUBBLE);
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
 
   metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
   histograms.ExpectBucketCount(
@@ -737,7 +717,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
       permissions::PermissionPromptDisposition::
           LOCATION_BAR_LEFT_CHIP_AUTO_BUBBLE);
 
-  test_api_->manager()->Deny();
+  test_api_->manager()->Deny(/*prompt_options=*/std::monostate());
 
   metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
   histograms.ExpectBucketCount(
@@ -758,7 +738,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
   base::TimeDelta duration = base::Milliseconds(42);
   test_api_->manager()->set_time_to_decision_for_test(duration);
 
-  test_api_->manager()->Dismiss();
+  test_api_->manager()->Dismiss(/*prompt_options=*/std::monostate());
 
   metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
   histograms.ExpectBucketCount(
@@ -778,7 +758,8 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
   for (QuietUiReason reason :
        {QuietUiReason::kEnabledInPrefs,
         QuietUiReason::kServicePredictedVeryUnlikelyGrant}) {
-    SetCannedUiDecision(reason, std::nullopt);
+    SetCannedUiDecision(
+        Decision::UseQuietUi(reason, Decision::ShowNoWarning()));
 
     RequestPermission(permissions::RequestType::kNotifications);
 
@@ -788,7 +769,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
 
     ClickOnChip(GetChip());
 
-    test_api_->manager()->Ignore();
+    test_api_->manager()->Ignore(/*prompt_options=*/std::monostate());
     base::RunLoop().RunUntilIdle();
   }
 
@@ -811,7 +792,8 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
   for (QuietUiReason reason :
        {QuietUiReason::kEnabledInPrefs,
         QuietUiReason::kServicePredictedVeryUnlikelyGrant}) {
-    SetCannedUiDecision(reason, std::nullopt);
+    SetCannedUiDecision(
+        Decision::UseQuietUi(reason, Decision::ShowNoWarning()));
 
     RequestPermission(permissions::RequestType::kNotifications);
 
@@ -830,7 +812,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
 
     permission_prompt_bubble->managed_button_clicked_for_test();
 
-    test_api_->manager()->Ignore();
+    test_api_->manager()->Ignore(/*prompt_options=*/std::monostate());
     base::RunLoop().RunUntilIdle();
   }
 
@@ -853,7 +835,8 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
   for (QuietUiReason reason : {QuietUiReason::kTriggeredByCrowdDeny,
                                QuietUiReason::kTriggeredDueToAbusiveRequests,
                                QuietUiReason::kTriggeredDueToAbusiveContent}) {
-    SetCannedUiDecision(reason, std::nullopt);
+    SetCannedUiDecision(
+        Decision::UseQuietUi(reason, Decision::ShowNoWarning()));
 
     RequestPermission(permissions::RequestType::kNotifications);
 
@@ -864,7 +847,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
 
     ClickOnChip(GetChip());
 
-    test_api_->manager()->Ignore();
+    test_api_->manager()->Ignore(/*prompt_options=*/std::monostate());
     base::RunLoop().RunUntilIdle();
   }
 
@@ -888,7 +871,8 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
   for (QuietUiReason reason : {QuietUiReason::kTriggeredByCrowdDeny,
                                QuietUiReason::kTriggeredDueToAbusiveRequests,
                                QuietUiReason::kTriggeredDueToAbusiveContent}) {
-    SetCannedUiDecision(reason, std::nullopt);
+    SetCannedUiDecision(
+        Decision::UseQuietUi(reason, Decision::ShowNoWarning()));
 
     RequestPermission(permissions::RequestType::kNotifications);
 
@@ -899,7 +883,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
 
     ClickOnChip(GetChip());
 
-    test_api_->manager()->Accept();
+    test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
     base::RunLoop().RunUntilIdle();
   }
 
@@ -917,7 +901,8 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
   for (QuietUiReason reason : {QuietUiReason::kTriggeredByCrowdDeny,
                                QuietUiReason::kTriggeredDueToAbusiveRequests,
                                QuietUiReason::kTriggeredDueToAbusiveContent}) {
-    SetCannedUiDecision(reason, std::nullopt);
+    SetCannedUiDecision(
+        Decision::UseQuietUi(reason, Decision::ShowNoWarning()));
 
     RequestPermission(permissions::RequestType::kNotifications);
 
@@ -928,7 +913,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
 
     ClickOnChip(GetChip());
 
-    test_api_->manager()->AcceptThisTime();
+    test_api_->manager()->AcceptThisTime(/*prompt_options=*/std::monostate());
     base::RunLoop().RunUntilIdle();
   }
 
@@ -946,7 +931,8 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
   for (QuietUiReason reason : {QuietUiReason::kTriggeredByCrowdDeny,
                                QuietUiReason::kTriggeredDueToAbusiveRequests,
                                QuietUiReason::kTriggeredDueToAbusiveContent}) {
-    SetCannedUiDecision(reason, std::nullopt);
+    SetCannedUiDecision(
+        Decision::UseQuietUi(reason, Decision::ShowNoWarning()));
 
     RequestPermission(permissions::RequestType::kNotifications);
 
@@ -957,7 +943,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
 
     ClickOnChip(GetChip());
 
-    test_api_->manager()->Deny();
+    test_api_->manager()->Deny(/*prompt_options=*/std::monostate());
     base::RunLoop().RunUntilIdle();
   }
 
@@ -975,7 +961,8 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
   for (QuietUiReason reason : {QuietUiReason::kTriggeredByCrowdDeny,
                                QuietUiReason::kTriggeredDueToAbusiveRequests,
                                QuietUiReason::kTriggeredDueToAbusiveContent}) {
-    SetCannedUiDecision(reason, std::nullopt);
+    SetCannedUiDecision(
+        Decision::UseQuietUi(reason, Decision::ShowNoWarning()));
 
     RequestPermission(permissions::RequestType::kNotifications);
 
@@ -986,7 +973,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
 
     ClickOnChip(GetChip());
 
-    test_api_->manager()->Dismiss();
+    test_api_->manager()->Dismiss(/*prompt_options=*/std::monostate());
     base::RunLoop().RunUntilIdle();
   }
 
@@ -1004,7 +991,8 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
   for (QuietUiReason reason : {QuietUiReason::kTriggeredByCrowdDeny,
                                QuietUiReason::kTriggeredDueToAbusiveRequests,
                                QuietUiReason::kTriggeredDueToAbusiveContent}) {
-    SetCannedUiDecision(reason, std::nullopt);
+    SetCannedUiDecision(
+        Decision::UseQuietUi(reason, Decision::ShowNoWarning()));
 
     RequestPermission(permissions::RequestType::kNotifications);
 
@@ -1024,7 +1012,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
 
     permission_prompt_bubble->learn_more_button_clicked_for_test();
 
-    test_api_->manager()->Ignore();
+    test_api_->manager()->Ignore(/*prompt_options=*/std::monostate());
     base::RunLoop().RunUntilIdle();
   }
 
@@ -1046,8 +1034,8 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
   ASSERT_TRUE(
       base::FeatureList::IsEnabled(features::kQuietNotificationPrompts));
 
-  SetCannedUiDecision(QuietUiReason::kTriggeredDueToAbusiveContent,
-                      std::nullopt);
+  SetCannedUiDecision(Decision::UseQuietUi(
+      QuietUiReason::kTriggeredDueToAbusiveContent, Decision::ShowNoWarning()));
 
   RequestPermission(permissions::RequestType::kCameraStream);
 
@@ -1063,7 +1051,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
       permissions::PermissionPromptDisposition::
           LOCATION_BAR_LEFT_QUIET_ABUSIVE_CHIP);
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
   base::RunLoop().RunUntilIdle();
 
   RequestPermission(permissions::RequestType::kNotifications);
@@ -1073,7 +1061,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipAutoPopupBubbleInteractiveTest,
       permissions::PermissionPromptDisposition::
           LOCATION_BAR_LEFT_QUIET_ABUSIVE_CHIP);
 
-  test_api_->manager()->Accept();
+  test_api_->manager()->Accept(/*prompt_options=*/std::monostate());
   base::RunLoop().RunUntilIdle();
 
   RequestPermission(permissions::RequestType::kMidiSysex);
@@ -1095,13 +1083,11 @@ class QuietChipFailFastInteractiveTest
  protected:
   using QuietUiReason = permissions::PermissionUiSelector::QuietUiReason;
   using WarningReason = permissions::PermissionUiSelector::WarningReason;
+  using Decision = permissions::PermissionUiSelector::Decision;
 
-  void SetCannedUiDecision(std::optional<QuietUiReason> quiet_ui_reason,
-                           std::optional<WarningReason> warning_reason) {
+  void SetCannedUiDecision(const Decision& decision) {
     test_api_->manager()->set_permission_ui_selector_for_testing(
-        std::make_unique<MockPermissionUiSelector>(
-            permissions::PermissionUiSelector::Decision(quiet_ui_reason,
-                                                        warning_reason)));
+        std::make_unique<MockPermissionUiSelector>(decision));
   }
 
  private:
@@ -1123,7 +1109,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
 
   // Keep it above `IsSubscribedToPermissionChangeEvent` to make sure it does
   // not influence it.
-  EXPECT_FALSE(content::EvalJs(main_rfh, kCheckNotifications).value.GetBool());
+  EXPECT_EQ(false, content::EvalJs(main_rfh, kCheckNotifications));
 
   bool IsPermissionStatusSubscribed =
       web_contents->GetBrowserContext()
@@ -1139,8 +1125,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
       main_rfh->GetBrowserContext()->GetPermissionController(),
       run_loop.QuitClosure());
 
-  EXPECT_TRUE(content::EvalJs(main_rfh, kAddNotificationsEventListener)
-                  .value.GetBool());
+  EXPECT_EQ(true, content::EvalJs(main_rfh, kAddNotificationsEventListener));
 
   // `kAddNotificationsEventListener` execution is async. To informing that an
   // event listener has been added for a permission we should wait otherwise
@@ -1174,9 +1159,9 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
 
   EXPECT_TRUE(manager->IsRequestInProgress());
 
-  manager->Accept();
+  manager->Accept(/*prompt_options=*/std::monostate());
 
-  EXPECT_TRUE(content::EvalJs(main_rfh, kCheckNotifications).value.GetBool());
+  EXPECT_EQ(true, content::EvalJs(main_rfh, kCheckNotifications));
   EXPECT_FALSE(manager->IsRequestInProgress());
 
   IsPermissionStatusSubscribed =
@@ -1197,8 +1182,9 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
                        EventListenerAddedTest) {
   base::HistogramTester histograms;
 
-  SetCannedUiDecision(QuietUiReason::kTriggeredDueToAbusiveRequests,
-                      WarningReason::kAbusiveRequests);
+  SetCannedUiDecision(
+      Decision::UseQuietUi(QuietUiReason::kTriggeredDueToAbusiveRequests,
+                           WarningReason::kAbusiveRequests));
 
   ASSERT_TRUE(embedded_test_server()->Start());
   const GURL url(embedded_test_server()->GetURL("/title1.html"));
@@ -1211,7 +1197,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
 
   // Keep it above `IsSubscribedToPermissionChangeEvent` to make sure it does
   // not influence it.
-  EXPECT_FALSE(content::EvalJs(main_rfh, kCheckNotifications).value.GetBool());
+  EXPECT_EQ(false, content::EvalJs(main_rfh, kCheckNotifications));
 
   bool IsPermissionStatusSubscribed =
       web_contents->GetBrowserContext()
@@ -1227,8 +1213,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
       main_rfh->GetBrowserContext()->GetPermissionController(),
       run_loop.QuitClosure());
 
-  EXPECT_TRUE(content::EvalJs(main_rfh, kAddNotificationsEventListener)
-                  .value.GetBool());
+  EXPECT_EQ(true, content::EvalJs(main_rfh, kAddNotificationsEventListener));
 
   // `kAddNotificationsEventListener` execution is async. To informing that an
   // event listener has been added for a permission we should wait otherwise
@@ -1251,9 +1236,9 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
   EXPECT_EQ("default", content::EvalJs(main_rfh, kRequestNotifications));
 
   EXPECT_TRUE(manager->IsRequestInProgress());
-  manager->Accept();
+  manager->Accept(/*prompt_options=*/std::monostate());
 
-  EXPECT_TRUE(content::EvalJs(main_rfh, kCheckNotifications).value.GetBool());
+  EXPECT_EQ(true, content::EvalJs(main_rfh, kCheckNotifications));
   EXPECT_FALSE(manager->IsRequestInProgress());
 
   IsPermissionStatusSubscribed =
@@ -1289,7 +1274,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
 
   // Init global `PermissionStatus` variable and add API for assigning and
   // removing event listeners.
-  ASSERT_EQ("", content::EvalJs(main_rfh, R"(
+  ASSERT_TRUE(content::EvalJs(main_rfh, R"(
     var PermissionStatus;
 
     function onChangeListener(event) {}
@@ -1310,17 +1295,16 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
       PermissionStatus.removeEventListener("change", onChangeListener);
     }
     )")
-                    .error);
+                  .is_ok());
 
   // Initialize global JS variable `PermissionStatus`.
-  EXPECT_TRUE(content::EvalJs(main_rfh, R"(
+  EXPECT_EQ(true, content::EvalJs(main_rfh, R"(
     new Promise(async resolve => {
       PermissionStatus =
         await navigator.permissions.query({name: 'notifications'});
       resolve(true);
     })
-    )")
-                  .value.GetBool());
+    )"));
 
   bool IsPermissionStatusSubscribed =
       web_contents->GetBrowserContext()
@@ -1339,7 +1323,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
         run_loop.QuitClosure());
 
     // Set PermissionState.onchange listener.
-    ASSERT_EQ("", content::EvalJs(main_rfh, "addOnChange()").error);
+    ASSERT_TRUE(content::EvalJs(main_rfh, "addOnChange()").is_ok());
 
     // `kAddNotificationsEventListener` execution is async. To informing that an
     // event listener has been added for a permission we should wait otherwise
@@ -1361,7 +1345,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
         main_rfh->GetBrowserContext()->GetPermissionController(),
         run_loop.QuitClosure());
 
-    ASSERT_EQ("", content::EvalJs(main_rfh, "removeOnchange()").error);
+    ASSERT_TRUE(content::EvalJs(main_rfh, "removeOnchange()").is_ok());
 
     run_loop.Run();
 
@@ -1381,7 +1365,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
         run_loop.QuitClosure());
 
     // Add `change` event listener.
-    ASSERT_EQ("", content::EvalJs(main_rfh, "addEventListener()").error);
+    ASSERT_TRUE(content::EvalJs(main_rfh, "addEventListener()").is_ok());
 
     run_loop.Run();
 
@@ -1400,7 +1384,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
         main_rfh->GetBrowserContext()->GetPermissionController(),
         run_loop.QuitClosure());
     // Add the second lisener.
-    ASSERT_EQ("", content::EvalJs(main_rfh, "addOnChange()").error);
+    ASSERT_TRUE(content::EvalJs(main_rfh, "addOnChange()").is_ok());
     run_loop.Run();
   }
 
@@ -1408,7 +1392,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
     // Removing the first listener should not endup in disablign
     // `IsPermissionStatusSubscribed`. Do not need to call `run_loop.Run()` as
     // that event will not be processed.
-    ASSERT_EQ("", content::EvalJs(main_rfh, "removeEventListener()").error);
+    ASSERT_TRUE(content::EvalJs(main_rfh, "removeEventListener()").is_ok());
     // run_loop.Run();
 
     IsPermissionStatusSubscribed =
@@ -1424,7 +1408,7 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
         main_rfh->GetBrowserContext()->GetPermissionController(),
         run_loop.QuitClosure());
     // This will remove the internal listener.
-    ASSERT_EQ("", content::EvalJs(main_rfh, "removeOnchange()").error);
+    ASSERT_TRUE(content::EvalJs(main_rfh, "removeOnchange()").is_ok());
     run_loop.Run();
 
     IsPermissionStatusSubscribed =
@@ -1437,7 +1421,19 @@ IN_PROC_BROWSER_TEST_F(QuietChipFailFastInteractiveTest,
   }
 }
 
-IN_PROC_BROWSER_TEST_F(PermissionChipInteractiveUITest,
+class PermissionChipGestureGatedDisabledInteractiveUITest
+    : public PermissionChipInteractiveUITest {
+ public:
+  PermissionChipGestureGatedDisabledInteractiveUITest() {
+    scoped_feature_list_.InitAndDisableFeature(
+        permissions::features::kPermissionsGestureGatedPrompts);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(PermissionChipGestureGatedDisabledInteractiveUITest,
                        PermissionChipWithAndWithoutUserGesture) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const GURL url(embedded_test_server()->GetURL("/title1.html"));
@@ -1473,7 +1469,7 @@ IN_PROC_BROWSER_TEST_F(PermissionChipInteractiveUITest,
     ASSERT_TRUE(disposition.has_value());
     EXPECT_EQ(permissions::PermissionPromptDisposition::ANCHORED_BUBBLE,
               disposition.value());
-    manager->Dismiss();
+    manager->Dismiss(/*prompt_options=*/std::monostate());
   }
 
   // Request permission with user gesture
@@ -1513,7 +1509,7 @@ IN_PROC_BROWSER_TEST_F(PermissionChipInteractiveUITest,
   content::RenderFrameHost* subframe = CreateIframe(main_rfh, embedded_url);
   ASSERT_TRUE(subframe);
 
-  EXPECT_FALSE(content::EvalJs(main_rfh, kCheckNotifications).value.GetBool());
+  EXPECT_EQ(false, content::EvalJs(main_rfh, kCheckNotifications));
 
   content::WebContents* web_contents =
       browser()->tab_strip_model()->GetActiveWebContents();
@@ -1575,9 +1571,37 @@ IN_PROC_BROWSER_TEST_F(PermissionChipInteractiveUITest,
   EXPECT_TRUE(manager->IsRequestInProgress());
   EXPECT_TRUE(chip_controller->IsPermissionPromptChipVisible());
 
-  manager->Accept();
+  manager->Accept(/*prompt_options=*/std::monostate());
 
-  EXPECT_TRUE(content::EvalJs(main_rfh, kCheckNotifications).value.GetBool());
+  EXPECT_EQ(true, content::EvalJs(main_rfh, kCheckNotifications));
+}
+
+IN_PROC_BROWSER_TEST_F(PermissionChipInteractiveUITest,
+                       ObserverListensToPromptBubbleEvents) {
+  auto permission_prompt_waiter =
+      std::make_unique<ChipPromptWaiter>(GetChipController());
+  RequestPermission(permissions::RequestType::kGeolocation);
+  permission_prompt_waiter->WaitForShow();
+
+  GetChipController()->GetBubbleWidget()->Close();
+  permission_prompt_waiter->WaitForHide();
+}
+
+IN_PROC_BROWSER_TEST_F(PermissionChipInteractiveUITest,
+                       IgnoreRequestWhenOmniboxIsEdited) {
+  RequestPermission(permissions::RequestType::kGeolocation);
+  EXPECT_TRUE(GetChip()->GetVisible());
+  EXPECT_TRUE(test_api_->manager()->IsRequestInProgress());
+
+  // Simulate the user editing the omnibox.
+  OmniboxView* omnibox_view = GetLocationBarView()->GetOmniboxView();
+  omnibox_view->SetFocus(/*is_user_initiated=*/true);
+  omnibox_view->SetUserText(u"Typing in the Omnibox...");
+  views::test::RunScheduledLayout(GetLocationBarView());
+  ASSERT_TRUE(GetLocationBarView()->IsEditingOrEmpty());
+
+  EXPECT_FALSE(test_api_->manager()->IsRequestInProgress());
+  EXPECT_FALSE(GetChip()->GetVisible());
 }
 
 class TestWebContentsObserver : content::WebContentsObserver {

@@ -11,6 +11,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
@@ -19,6 +20,7 @@
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/browser_resources.h"
+#include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/safe_browsing/content/browser/password_protection/password_protection_service.h"
 #include "components/safe_browsing/core/browser/password_protection/metrics_util.h"
 #include "components/safe_browsing/core/common/features.h"
@@ -28,6 +30,7 @@
 #include "components/url_formatter/url_formatter.h"
 #include "components/user_prefs/user_prefs.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_data_source.h"
@@ -36,6 +39,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/webui/webui_util.h"
 
+using password_manager::metrics_util::PasswordType;
 using safe_browsing::LoginReputationClientResponse;
 using safe_browsing::RequestOutcome;
 
@@ -149,7 +153,7 @@ void ResetPasswordUI::BindInterface(
       web_ui()->GetWebContents(), std::move(receiver));
 }
 
-base::Value::Dict ResetPasswordUI::PopulateStrings() const {
+base::DictValue ResetPasswordUI::PopulateStrings() const {
   auto* service = safe_browsing::ChromePasswordProtectionService::
       GetPasswordProtectionService(Profile::FromWebUI(web_ui()));
   std::string org_name =
@@ -181,7 +185,7 @@ base::Value::Dict ResetPasswordUI::PopulateStrings() const {
         formatted_org_name);
   }
 
-  base::Value::Dict load_time_data;
+  base::DictValue load_time_data;
   load_time_data.Set("title",
                      l10n_util::GetStringUTF16(IDS_RESET_PASSWORD_TITLE));
   load_time_data.Set("heading", l10n_util::GetStringUTF16(heading_string_id));

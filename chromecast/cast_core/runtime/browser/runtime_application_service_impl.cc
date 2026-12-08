@@ -21,15 +21,20 @@
 #include "chromecast/cast_core/runtime/browser/url_rewrite/url_request_rewrite_type_converters.h"
 #include "chromecast/common/feature_constants.h"
 #include "components/cast_receiver/browser/public/content_window_controls.h"
+#include "components/cast_receiver/browser/public/runtime_application.h"
 
 namespace chromecast {
+
 namespace {
 
 class CastContentWindowControls : public cast_receiver::ContentWindowControls,
                                   public CastContentWindow::Observer {
  public:
-  explicit CastContentWindowControls(CastContentWindow& content_window)
-      : content_window_(content_window) {
+  explicit CastContentWindowControls(
+      CastContentWindow& content_window,
+      cast_receiver::RuntimeApplication& runtime_application)
+      : content_window_(content_window),
+        runtime_application_(runtime_application) {
     content_window_->AddObserver(this);
   }
 
@@ -84,9 +89,17 @@ class CastContentWindowControls : public cast_receiver::ContentWindowControls,
     }
   }
 
+  void OnWindowDestroyed() override {
+    LOG(INFO) << "Application window closed by system.";
+    runtime_application_->Stop(base::BindOnce([](cast_receiver::Status status) {
+      VLOG(1) << "Application stopped with status: " << status;
+    }));
+  }
+
   bool was_window_created_ = false;
 
   raw_ref<CastContentWindow> content_window_;
+  raw_ref<cast_receiver::RuntimeApplication> runtime_application_;
 };
 
 cast::common::StopReason::Type ToProtoType(
@@ -169,40 +182,46 @@ void RuntimeApplicationServiceImpl::Load(
 
   // Start the gRPC server.
   grpc_server_.emplace();
-  grpc_server_->SetHandler<
+  grpc_server_->SetThreadSafeHandler<
       cast::v2::RuntimeApplicationServiceHandler::SetUrlRewriteRules>(
       base::BindPostTask(
           task_runner_,
           base::BindRepeating(
               &RuntimeApplicationServiceImpl::HandleSetUrlRewriteRules,
               weak_factory_.GetWeakPtr())));
-  grpc_server_
-      ->SetHandler<cast::v2::RuntimeApplicationServiceHandler::SetMediaState>(
-          base::BindPostTask(
-              task_runner_,
-              base::BindRepeating(
-                  &RuntimeApplicationServiceImpl::HandleSetMediaState,
-                  weak_factory_.GetWeakPtr())));
-  grpc_server_
-      ->SetHandler<cast::v2::RuntimeApplicationServiceHandler::SetVisibility>(
-          base::BindPostTask(
-              task_runner_,
-              base::BindRepeating(
-                  &RuntimeApplicationServiceImpl::HandleSetVisibility,
-                  weak_factory_.GetWeakPtr())));
-  grpc_server_
-      ->SetHandler<cast::v2::RuntimeApplicationServiceHandler::SetTouchInput>(
-          base::BindPostTask(
-              task_runner_,
-              base::BindRepeating(
-                  &RuntimeApplicationServiceImpl::HandleSetTouchInput,
-                  weak_factory_.GetWeakPtr())));
-  grpc_server_->SetHandler<
-      cast::v2::RuntimeMessagePortApplicationServiceHandler::PostMessage>(
+  grpc_server_->SetThreadSafeHandler<
+      cast::v2::RuntimeApplicationServiceHandler::SetMediaState>(
       base::BindPostTask(
-          task_runner_,
-          base::BindRepeating(&RuntimeApplicationServiceImpl::HandlePostMessage,
-                              weak_factory_.GetWeakPtr())));
+          task_runner_, base::BindRepeating(
+                            &RuntimeApplicationServiceImpl::HandleSetMediaState,
+                            weak_factory_.GetWeakPtr())));
+  grpc_server_->SetThreadSafeHandler<
+      cast::v2::RuntimeApplicationServiceHandler::SetVisibility>(
+      base::BindPostTask(
+          task_runner_, base::BindRepeating(
+                            &RuntimeApplicationServiceImpl::HandleSetVisibility,
+                            weak_factory_.GetWeakPtr())));
+  grpc_server_->SetThreadSafeHandler<
+      cast::v2::RuntimeApplicationServiceHandler::SetTouchInput>(
+      base::BindPostTask(
+          task_runner_, base::BindRepeating(
+                            &RuntimeApplicationServiceImpl::HandleSetTouchInput,
+                            weak_factory_.GetWeakPtr())));
+  grpc_server_->SetThreadSafeHandler<
+      cast::v2::RuntimeMessagePortApplicationServiceHandler::PostMessage>(
+      base::BindRepeating(
+          [](base::WeakPtr<RuntimeApplicationServiceImpl> self,
+             scoped_refptr<base::SequencedTaskRunner> task_runner,
+             cast::web::Message request,
+             scoped_refptr<cast::utils::ThreadSafeReactorHandle<
+                 PostMessageReactor>> reactor) {
+            // Post the actual handling to the main thread.
+            task_runner->PostTask(
+                FROM_HERE,
+                base::BindOnce(&RuntimeApplicationServiceImpl::OnPostMessageRpc,
+                               self, std::move(request), reactor));
+          },
+          weak_factory_.GetWeakPtr(), task_runner_));
 
   auto status = grpc_server_->Start(
       request.runtime_application_service_info().grpc_endpoint());
@@ -300,31 +319,44 @@ void RuntimeApplicationServiceImpl::Stop(
   runtime_application_->Stop(std::move(callback));
 }
 
-void RuntimeApplicationServiceImpl::HandlePostMessage(
+void RuntimeApplicationServiceImpl::OnPostMessageRpc(
+
     cast::web::Message request,
-    cast::v2::RuntimeMessagePortApplicationServiceHandler::PostMessage::Reactor*
-        reactor) {
+
+    scoped_refptr<cast::utils::ThreadSafeReactorHandle<PostMessageReactor>>
+
+        reactor_handle) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
   if (!runtime_application_->IsApplicationRunning()) {
-    reactor->Write(grpc::Status(grpc::StatusCode::NOT_FOUND,
-                                "No active cast session for PostMessage"));
+    reactor_handle->Write(
+        grpc::Status(grpc::StatusCode::NOT_FOUND,
+
+                     "No active cast session for PostMessage"));
+
     return;
   }
 
   auto* message_port_service = GetMessagePortServiceGrpc();
+
   if (message_port_service) {
     auto status = message_port_service->HandleMessage(std::move(request));
+
     if (status) {
       cast::web::MessagePortStatus message_port_status;
+
       message_port_status.set_status(cast::web::MessagePortStatus::OK);
-      reactor->Write(std::move(message_port_status));
+
+      reactor_handle->Write(std::move(message_port_status));
+
       return;
     }
 
     LOG(INFO) << "Failed to post message port message: " << status;
   }
 
-  reactor->Write(
+  reactor_handle->Write(
+
       grpc::Status(grpc::StatusCode::UNKNOWN, "Failed to post message"));
 }
 
@@ -475,7 +507,8 @@ void RuntimeApplicationServiceImpl::OnStreamingApplicationError(
 
 void RuntimeApplicationServiceImpl::HandleSetUrlRewriteRules(
     cast::v2::SetUrlRewriteRulesRequest request,
-    cast::v2::RuntimeApplicationServiceHandler::SetUrlRewriteRules::Reactor*
+    scoped_refptr<
+        cast::utils::ThreadSafeReactorHandle<SetUrlRewriteRulesReactor>>
         reactor) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -496,7 +529,7 @@ void RuntimeApplicationServiceImpl::HandleSetUrlRewriteRules(
 
 void RuntimeApplicationServiceImpl::HandleSetMediaState(
     cast::v2::SetMediaStateRequest request,
-    cast::v2::RuntimeApplicationServiceHandler::SetMediaState::Reactor*
+    scoped_refptr<cast::utils::ThreadSafeReactorHandle<SetMediaStateReactor>>
         reactor) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -506,7 +539,7 @@ void RuntimeApplicationServiceImpl::HandleSetMediaState(
 
 void RuntimeApplicationServiceImpl::HandleSetVisibility(
     cast::v2::SetVisibilityRequest request,
-    cast::v2::RuntimeApplicationServiceHandler::SetVisibility::Reactor*
+    scoped_refptr<cast::utils::ThreadSafeReactorHandle<SetVisibilityReactor>>
         reactor) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -516,7 +549,7 @@ void RuntimeApplicationServiceImpl::HandleSetVisibility(
 
 void RuntimeApplicationServiceImpl::HandleSetTouchInput(
     cast::v2::SetTouchInputRequest request,
-    cast::v2::RuntimeApplicationServiceHandler::SetTouchInput::Reactor*
+    scoped_refptr<cast::utils::ThreadSafeReactorHandle<SetTouchInputReactor>>
         reactor) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -638,8 +671,8 @@ RuntimeApplicationServiceImpl::GetContentWindowControls() {
   }
 
   if (!content_window_controls_) {
-    content_window_controls_ =
-        std::make_unique<CastContentWindowControls>(*cast_web_view_->window());
+    content_window_controls_ = std::make_unique<CastContentWindowControls>(
+        *cast_web_view_->window(), *runtime_application_);
   }
 
   return content_window_controls_.get();
@@ -688,12 +721,12 @@ void RuntimeApplicationServiceImpl::OnAllBindingsReceived(
   std::move(callback).Run(cast_receiver::OkStatus(), std::move(bindings));
 }
 
-base::Value::Dict RuntimeApplicationServiceImpl::GetRendererFeatures() const {
+base::DictValue RuntimeApplicationServiceImpl::GetRendererFeatures() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const auto* entry =
       FindEntry(feature::kCastCoreRendererFeatures, config_.extra_features());
 
-  base::Value::Dict renderer_features;
+  base::DictValue renderer_features;
   if (!entry) {
     return renderer_features;
   }
@@ -701,7 +734,7 @@ base::Value::Dict RuntimeApplicationServiceImpl::GetRendererFeatures() const {
 
   for (const cast::common::Dictionary::Entry& feature :
        entry->value().dictionary().entries()) {
-    base::Value::Dict dict;
+    base::DictValue dict;
     if (feature.has_value()) {
       CHECK(feature.value().has_dictionary());
       for (const cast::common::Dictionary::Entry& feature_arg :
@@ -780,8 +813,8 @@ void RuntimeApplicationServiceImpl::InnerContentsCreated(
   }
 
 #if DCHECK_IS_ON()
-  base::Value::Dict features;
-  base::Value::Dict dev_mode_config;
+  base::DictValue features;
+  base::DictValue dev_mode_config;
   dev_mode_config.Set(feature::kDevModeOrigin, url);
   features.Set(feature::kEnableDevMode, std::move(dev_mode_config));
   inner_contents->AddRendererFeatures(std::move(features));

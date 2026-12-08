@@ -24,10 +24,8 @@ import androidx.test.core.app.ApplicationProvider;
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.Robolectric;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.LooperMode;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -37,7 +35,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Robolectric test for AbstractAppRestrictionsProvider. */
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
-@LooperMode(LooperMode.Mode.LEGACY)
 public class AbstractAppRestrictionsProviderTest {
     /** Minimal concrete class implementing AbstractAppRestrictionsProvider. */
     private static class DummyAppRestrictionsProvider extends AbstractAppRestrictionsProvider {
@@ -122,16 +119,13 @@ public class AbstractAppRestrictionsProviderTest {
             return mLastRegisteredReceiverFlags.get();
         }
 
-        private AtomicInteger mReceiverCount;
-        private AtomicInteger mLastRegisteredReceiverFlags;
+        private final AtomicInteger mReceiverCount;
+        private final AtomicInteger mLastRegisteredReceiverFlags;
     }
 
     /** Test method for {@link AbstractAppRestrictionsProvider#refresh()}. */
     @Test
     public void testRefresh() {
-        // We want to control precisely when background tasks run
-        Robolectric.getBackgroundThreadScheduler().pause();
-
         Context context = RuntimeEnvironment.application;
 
         // Clear the preferences
@@ -178,7 +172,7 @@ public class AbstractAppRestrictionsProviderTest {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             // Ensure that neither RECEIVER_EXPORTED nor RECEIVER_NOT_EXPORTED flags are set,
             // asserting that the receiver was only registered for protected broadcasts.
-            final int badMask = ContextUtils.RECEIVER_EXPORTED | ContextUtils.RECEIVER_NOT_EXPORTED;
+            final int badMask = Context.RECEIVER_EXPORTED | Context.RECEIVER_NOT_EXPORTED;
             Assert.assertEquals(0, dummyContext.getLastRegisteredReceiverFlags() & badMask);
         }
     }
@@ -203,7 +197,7 @@ public class AbstractAppRestrictionsProviderTest {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             // Ensure that neither RECEIVER_EXPORTED nor RECEIVER_NOT_EXPORTED flags are set,
             // asserting that the receiver was only registered for protected broadcasts.
-            final int badMask = ContextUtils.RECEIVER_EXPORTED | ContextUtils.RECEIVER_NOT_EXPORTED;
+            final int badMask = Context.RECEIVER_EXPORTED | Context.RECEIVER_NOT_EXPORTED;
             Assert.assertEquals(0, dummyContext.getLastRegisteredReceiverFlags() & badMask);
         }
         provider.stopListening();

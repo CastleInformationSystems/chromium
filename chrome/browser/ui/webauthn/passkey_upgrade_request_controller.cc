@@ -9,6 +9,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <variant>
 
 #include "base/check.h"
 #include "base/check_op.h"
@@ -37,28 +38,20 @@
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/password_store_util.h"
 #include "components/password_manager/core/browser/password_sync_util.h"
+#include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/sync/service/sync_service.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "device/fido/fido_discovery_base.h"
 #include "device/fido/fido_discovery_factory.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 
 using RenderFrameHost = content::RenderFrameHost;
 
-enum class PasskeyUpgradeRequestController::RequestError {
-  kEnclaveNotInitialized,
-  kPasswordStoreError,
-  kNotEligible,
-  kEnclaveError,
-};
-
-enum class PasskeyUpgradeRequestController::EnclaveState {
-  kUnknown,
-  kReady,
-  kError,
-};
+void RecordPasskeyUpgradeResultHistogram(PasskeyUpgradeResult result) {
+  base::UmaHistogramEnumeration(
+      "WebAuthentication.AutomaticPasskeyUpgrade.Result", result);
+}
 
 PasskeyUpgradeRequestController::PasskeyUpgradeRequestController(
     RenderFrameHost* rfh,
@@ -67,7 +60,7 @@ PasskeyUpgradeRequestController::PasskeyUpgradeRequestController(
       enclave_manager_(
           EnclaveManagerFactory::GetAsEnclaveManagerForProfile(profile())),
       enclave_request_callback_(enclave_request_callback) {
-  if (enclave_manager_->is_loaded()) {
+  if (enclave_manager_->IsLoaded()) {
     OnEnclaveLoaded();
     return;
   }
@@ -94,12 +87,18 @@ void PasskeyUpgradeRequestController::TryUpgradePasswordToPasskey(
   rp_id_ = std::move(rp_id);
   username_ = base::UTF8ToUTF16(username);
 
+  if (!profile()->GetPrefs()->GetBoolean(
+          password_manager::prefs::kAutomaticPasskeyUpgrades)) {
+    FinishRequest(PasskeyUpgradeResult::kOptOut);
+    return;
+  }
+
   switch (enclave_state_) {
     case EnclaveState::kUnknown:
       // EnclaveLoaded() will invoke ContinuePendingUpgradeRequest().
       break;
     case EnclaveState::kError:
-      SignalRequestFailure(RequestError::kEnclaveNotInitialized);
+      FinishRequest(PasskeyUpgradeResult::kEnclaveNotInitialized);
       break;
     case EnclaveState::kReady:
       ContinuePendingUpgradeRequest();
@@ -115,22 +114,21 @@ void PasskeyUpgradeRequestController::ContinuePendingUpgradeRequest() {
   syncer::SyncService* sync_service =
       SyncServiceFactory::GetForProfile(profile());
   password_manager::PasswordStoreInterface* password_store = nullptr;
-  if (password_manager::features_util::IsAccountStorageEnabled(
-          profile()->GetPrefs(), sync_service)) {
+  if (password_manager::features_util::IsAccountStorageActive(sync_service)) {
     password_store = AccountPasswordStoreFactory::GetForProfile(
                          profile(), ServiceAccessType::EXPLICIT_ACCESS)
                          .get();
   } else if (password_manager::sync_util::
                  IsSyncFeatureEnabledIncludingPasswords(sync_service)) {
+    // TODO(crbug.com/40066949): Remove this codepath once
+    // `IsSyncFeatureEnabled()` is fully deprecated.
     password_store = ProfilePasswordStoreFactory::GetForProfile(
                          profile(), ServiceAccessType::EXPLICIT_ACCESS)
                          .get();
   }
 
   if (!password_store) {
-    FIDO_LOG(EVENT)
-        << "Passkey upgrade failed without available password store";
-    SignalRequestFailure(RequestError::kPasswordStoreError);
+    FinishRequest(PasskeyUpgradeResult::kPasswordStoreError);
     return;
   }
 
@@ -144,10 +142,9 @@ void PasskeyUpgradeRequestController::ContinuePendingUpgradeRequest() {
 void PasskeyUpgradeRequestController::OnGetPasswordStoreResultsOrErrorFrom(
     password_manager::PasswordStoreInterface* store,
     password_manager::LoginsResultOrError results_or_error) {
-  if (absl::holds_alternative<password_manager::PasswordStoreBackendError>(
+  if (std::holds_alternative<password_manager::PasswordStoreBackendError>(
           results_or_error)) {
-    FIDO_LOG(EVENT) << "Passkey upgrade failed due to password store error";
-    SignalRequestFailure(RequestError::kPasswordStoreError);
+    FinishRequest(PasskeyUpgradeResult::kPasswordStoreError);
     return;
   }
   password_manager::LoginsResult result =
@@ -162,7 +159,11 @@ void PasskeyUpgradeRequestController::OnGetPasswordStoreResultsOrErrorFrom(
     if (password_form.username_value != username_) {
       continue;
     }
-    if (password_form.date_last_used < min_last_used) {
+    // Consider multiple last use attributes for robustness. N.B.
+    // `date_last_used` is updated after successful form submission on
+    // Desktop, while `date_last_filled` is updated during form filling.
+    if (std::max({password_form.date_created, password_form.date_last_filled,
+                  password_form.date_last_used}) < min_last_used) {
       match_not_recent = true;
       continue;
     }
@@ -171,13 +172,9 @@ void PasskeyUpgradeRequestController::OnGetPasswordStoreResultsOrErrorFrom(
   }
 
   if (!upgrade_eligible) {
-    if (match_not_recent) {
-      FIDO_LOG(EVENT) << "Passkey upgrade request failed, matching password "
-                         "not recently used";
-    } else {
-      FIDO_LOG(EVENT) << "Passkey upgrade request failed, no matching password";
-    }
-    SignalRequestFailure(RequestError::kNotEligible);
+    FinishRequest(match_not_recent
+                      ? PasskeyUpgradeResult::kNoRecentlyUsedPassword
+                      : PasskeyUpgradeResult::kNoMatchingPassword);
     return;
   }
 
@@ -185,7 +182,6 @@ void PasskeyUpgradeRequestController::OnGetPasswordStoreResultsOrErrorFrom(
   enclave_transaction_ = std::make_unique<GPMEnclaveTransaction>(
       /*delegate=*/this, PasskeyModelFactory::GetForProfile(profile()),
       device::FidoRequestType::kMakeCredential, rp_id_,
-      EnclaveUserVerificationMethod::kNoUserVerificationAndNoUserPresence,
       EnclaveManagerFactory::GetAsEnclaveManagerForProfile(profile()),
       /*pin=*/std::nullopt, /*selected_credential_id=*/std::nullopt,
       enclave_request_callback_);
@@ -193,8 +189,7 @@ void PasskeyUpgradeRequestController::OnGetPasswordStoreResultsOrErrorFrom(
 }
 
 void PasskeyUpgradeRequestController::HandleEnclaveTransactionError() {
-  FIDO_LOG(ERROR) << "Passkey upgrade failed on enclave error";
-  SignalRequestFailure(RequestError::kEnclaveError);
+  FinishRequest(PasskeyUpgradeResult::kEnclaveError);
 }
 
 void PasskeyUpgradeRequestController::BuildUVKeyOptions(
@@ -211,14 +206,19 @@ void PasskeyUpgradeRequestController::HandlePINValidationResult(
 
 void PasskeyUpgradeRequestController::OnPasskeyCreated(
     const sync_pb::WebauthnCredentialSpecifics& passkey) {
+  FinishRequest(PasskeyUpgradeResult::kSuccess);
+
+  // Show the confirmation bubble.
   PasswordsClientUIDelegate* manage_passwords_ui_controller =
       PasswordsClientUIDelegateFromWebContents(
           content::WebContents::FromRenderFrameHost(&render_frame_host()));
-  FIDO_LOG(EVENT) << "Passkey upgrade request succeeded";
-  delegate_->PasskeyUpgradeSucceeded();
   if (manage_passwords_ui_controller) {
     manage_passwords_ui_controller->OnPasskeyUpgrade(rp_id_);
   }
+}
+
+EnclaveUserVerificationMethod PasskeyUpgradeRequestController::GetUvMethod() {
+  return EnclaveUserVerificationMethod::kNoUserVerificationAndNoUserPresence;
 }
 
 content::RenderFrameHost& PasskeyUpgradeRequestController::render_frame_host()
@@ -233,21 +233,29 @@ Profile* PasskeyUpgradeRequestController::profile() const {
 }
 
 void PasskeyUpgradeRequestController::OnEnclaveLoaded() {
-  CHECK(enclave_manager_->is_loaded());
-  enclave_state_ = enclave_manager_->is_ready() ? EnclaveState::kReady
-                                                : EnclaveState::kError;
+  CHECK(enclave_manager_->IsLoaded());
+  enclave_state_ =
+      enclave_manager_->IsReady() ? EnclaveState::kReady : EnclaveState::kError;
   if (!pending_request_) {
     return;
   }
   if (enclave_state_ == EnclaveState::kReady) {
     ContinuePendingUpgradeRequest();
   } else {
-    SignalRequestFailure(RequestError::kEnclaveNotInitialized);
+    FinishRequest(PasskeyUpgradeResult::kEnclaveNotInitialized);
   }
 }
 
-void PasskeyUpgradeRequestController::SignalRequestFailure(RequestError error) {
-  FIDO_LOG(EVENT) << "Passkey upgrade request failed: "
-                  << static_cast<int>(error);
-  delegate_->PasskeyUpgradeFailed();
+void PasskeyUpgradeRequestController::FinishRequest(
+    PasskeyUpgradeResult result) {
+  FIDO_LOG(ERROR) << "Passkey upgrade request complete: "
+                  << static_cast<int>(result);
+
+  RecordPasskeyUpgradeResultHistogram(result);
+
+  if (result == PasskeyUpgradeResult::kSuccess) {
+    delegate_->PasskeyUpgradeSucceeded();
+  } else {
+    delegate_->PasskeyUpgradeFailed();
+  }
 }

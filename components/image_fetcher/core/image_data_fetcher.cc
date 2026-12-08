@@ -4,10 +4,11 @@
 
 #include "components/image_fetcher/core/image_data_fetcher.h"
 
+#include <optional>
+#include <string>
 #include <utility>
 
 #include "base/functional/bind.h"
-#include "base/not_fatal_until.h"
 #include "components/image_fetcher/core/image_fetcher_metrics_reporter.h"
 #include "net/base/data_url.h"
 #include "net/base/load_flags.h"
@@ -163,7 +164,7 @@ void ImageDataFetcher::FetchImageData(const GURL& image_url,
 void ImageDataFetcher::OnURLLoaderComplete(
     const network::SimpleURLLoader* source,
     ImageFetcherParams params,
-    std::unique_ptr<std::string> response_body) {
+    std::optional<std::string> response_body) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(pending_requests_.find(source) != pending_requests_.end());
   bool success = source->NetError() == net::OK;
@@ -174,7 +175,7 @@ void ImageDataFetcher::OnURLLoaderComplete(
     net::HttpResponseHeaders* headers = source->ResponseInfo()->headers.get();
     metadata.mime_type = source->ResponseInfo()->mime_type;
     metadata.http_response_code = headers->response_code();
-    // Just read the first value-pair for this header (not caring about |iter|).
+    // Just read the first value-pair for this header (not caring about `iter`).
     headers->EnumerateHeader(
         /*iter=*/nullptr, kContentLocationHeader,
         &metadata.content_location_header);
@@ -184,7 +185,7 @@ void ImageDataFetcher::OnURLLoaderComplete(
 
   std::string image_data;
   if (success && response_body) {
-    image_data = std::move(*response_body);
+    image_data = std::move(response_body).value();
   }
   FinishRequest(source, metadata, image_data);
 
@@ -197,11 +198,11 @@ void ImageDataFetcher::FinishRequest(const network::SimpleURLLoader* source,
                                      const std::string& image_data) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   auto request_iter = pending_requests_.find(source);
-  CHECK(request_iter != pending_requests_.end(), base::NotFatalUntil::M130);
+  CHECK(request_iter != pending_requests_.end());
   auto callback = std::move(request_iter->second->callback);
   pending_requests_.erase(request_iter);
   std::move(callback).Run(image_data, metadata);
-  // |this| might be destroyed now.
+  // `this` might be destroyed now.
 }
 
 void ImageDataFetcher::InjectResultForTesting(const RequestMetadata& metadata,

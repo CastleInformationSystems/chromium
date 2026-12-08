@@ -48,20 +48,37 @@
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/dom/events/event_target.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
+#include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/platform/animation/compositor_animation_client.h"
 #include "third_party/blink/renderer/platform/animation/compositor_animation_delegate.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/prefinalizer.h"
 
 namespace blink {
 
 class AnimationTimeline;
+class AnimationTrigger;
 class Element;
 class PaintArtifactCompositor;
 class StyleChangeReasonForTracing;
 class TreeScope;
 class TimelineRange;
+
+// This should be kept in sync with the `BlinkAnimationType` histogram.
+enum class BlinkAnimationType : int {
+  kAllAnimations = 0,
+  kSvgAnimations = 1,
+  kNonCompositedAnimations = 2,
+  kCompositedAnimations = 3,
+  kSvgNonCompositedAnimations = 4,
+  kSvgCompositedAnimations = 5,
+  kAnimationTypeEnumMax = 6
+};
+
+// Enum indicating why we're calling StartAnimationOnCompositor.
+enum class StartOnCompositorReason { kGeneric, kAnimationTrigger };
 
 class CORE_EXPORT Animation : public EventTarget,
                               public ActiveScriptWrappable<Animation>,
@@ -258,9 +275,13 @@ class CORE_EXPORT Animation : public EventTarget,
 
   // Called during validation of a scroll timeline to determine if a second
   // style and layout pass is required. During this validation step, we have an
-  // up to date snapshot of the timeline and can initialize the start time if
-  // required. If the start time or intrinsic iteration duration changes, we
-  // need a second style+layout pass even if the timeline snapshot is valid.
+  // up to date snapshot of the timeline and can do either of the following:
+  // - initialize the start time if required. If the start time or intrinsic
+  //   iteration duration changes, we need a second style+layout pass even if
+  //   the timeline snapshot is valid.
+  // - trigger the animation based on the state of a TimelineTrigger associated
+  //   with the scroll timeline being validated. If triggered, we require a
+  //   second style+layout pass.
   bool OnValidateSnapshot(bool snapshot_changed);
 
   void OnRangeUpdate();
@@ -319,15 +340,26 @@ class CORE_EXPORT Animation : public EventTarget,
 
   CompositorAnimations::FailureReasons CheckCanStartAnimationOnCompositor(
       const PaintArtifactCompositor* paint_artifact_compositor,
-      PropertyHandleSet* unsupported_properties = nullptr) const;
+      StartOnCompositorReason check_reason,
+      PropertyHandleSet* unsupported_properties_for_tracing = nullptr) const;
   void StartAnimationOnCompositor(
-      const PaintArtifactCompositor* paint_artifact_compositor);
+      const PaintArtifactCompositor* paint_artifact_compositor,
+      StartOnCompositorReason check_reason);
+  // Returns true if the cc::Animation related to this animation will be under
+  // the influence of the compositor animation trigger attempting to push the
+  // animation to the compositor. Returns false otherwise.
+  bool StartTriggeredAnimationOnCompositor(
+      const PaintArtifactCompositor* paint_artifact_compositor,
+      bool& pause_keyframe_models);
   void CancelAnimationOnCompositor();
   void RestartAnimationOnCompositor(
       CompositorPendingReason reason =
           CompositorPendingReason::kPendingRestart);
   void CancelIncompatibleAnimationsOnCompositor();
-  bool HasActiveAnimationsOnCompositor();
+  bool HasActiveAnimationsOnCompositor() const;
+  CompositorAnimations::FailureReasons LastCompositorFailureReason() const {
+    return last_compositor_failure_reasons_;
+  }
 
   void NotifyReady(AnimationTimeDelta ready_time);
   void CommitPendingPlay(AnimationTimeDelta ready_time);
@@ -351,6 +383,8 @@ class CORE_EXPORT Animation : public EventTarget,
 
   int CompositorGroup() const { return compositor_group_; }
 
+  static bool CompareAnimations(const Member<Animation>& left,
+                                const Member<Animation>& right);
   static bool HasLowerCompositeOrdering(
       const Animation* animation1,
       const Animation* animation2,
@@ -363,6 +397,7 @@ class CORE_EXPORT Animation : public EventTarget,
                                 const StyleChangeReasonForTracing&);
   void InvalidateEffectTargetStyle();
   void InvalidateNormalizedTiming();
+  void InvalidateEffect() { effect()->Invalidate(); }
 
   void Trace(Visitor*) const override;
 
@@ -371,6 +406,7 @@ class CORE_EXPORT Animation : public EventTarget,
     return compositor_state_ &&
            compositor_state_->pending_action == CompositorAction::kCancel;
   }
+  bool CompositorPendingCancelOrEffectChange() const;
 
   // Methods for handling removal and persistence of animations.
   bool IsReplaceable();
@@ -429,6 +465,52 @@ class CORE_EXPORT Animation : public EventTarget,
   using NativePaintWorkletReasons = uint32_t;
   NativePaintWorkletReasons GetNativePaintWorkletReasons() const;
 
+  static RangeBoundary* ToRangeBoundary(std::optional<TimelineOffset> offset,
+                                        float zoom);
+  static RangeBoundary* ToRangeBoundary(TimelineOffsetOrAuto offset_or_auto,
+                                        float zoom);
+
+  struct AnimationTriggerData {
+    // The most recent `animation-play-state` value for |animation_|. This will
+    // be std::nullopt for non-CSSAnimations. When this animation's trigger
+    // actions this animation, it will factor in this play state, leaving the
+    // animation paused if necessary.
+    std::optional<EAnimPlayState> css_play_state;
+  };
+
+  std::optional<EAnimPlayState> GetTriggerActionPlayState() const {
+    return trigger_data_.css_play_state;
+  }
+  void SetTriggerActionPlayState(std::optional<EAnimPlayState> play_state) {
+    trigger_data_.css_play_state = play_state;
+  }
+
+  void SetPausedForTrigger(bool paused_for_trigger) {
+    paused_for_trigger_ = paused_for_trigger;
+    if (effect()) {
+      effect()->SetPausedForTrigger(paused_for_trigger);
+    }
+  }
+  bool PausedForTrigger() const { return paused_for_trigger_; }
+  void ResetPlayback();
+
+  // Plays an animation. When auto_rewind is enabled, the current time can be
+  // adjusted to accommodate reversal of an animation or snapping to an
+  // endpoint.
+  enum class AutoRewind { kDisabled, kEnabled };
+  void PlayInternal(AutoRewind auto_rewind, ExceptionState& exception_state);
+  void PauseInternal(ExceptionState& exception_state);
+  void ReverseInternal(ExceptionState& exception_state);
+
+  void AddTrigger(AnimationTrigger* trigger);
+  void RemoveTrigger(AnimationTrigger* trigger);
+  const HeapHashSet<WeakMember<AnimationTrigger>>& GetTriggers();
+
+  // Playback rate that will take effect once any pending tasks are resolved.
+  // If there are no pending tasks, then the effective playback rate equals the
+  // active playback rate.
+  double EffectivePlaybackRate() const;
+
  protected:
   DispatchEventResult DispatchEventInternal(Event&) override;
   void AddedEventListener(const AtomicString& event_type,
@@ -446,10 +528,6 @@ class CORE_EXPORT Animation : public EventTarget,
   AnimationTimeDelta EffectEnd() const;
   bool Limited(std::optional<AnimationTimeDelta> current_time) const;
 
-  // Playback rate that will take effect once any pending tasks are resolved.
-  // If there are no pending tasks, then the effective playback rate equals the
-  // active playback rate.
-  double EffectivePlaybackRate() const;
   void ApplyPendingPlaybackRate();
 
   std::optional<AnimationTimeDelta> CalculateStartTime(
@@ -499,12 +577,6 @@ class CORE_EXPORT Animation : public EventTarget,
                            NotificationType notification_type);
   void QueueFinishedEvent();
 
-  // Plays an animation. When auto_rewind is enabled, the current time can be
-  // adjusted to accommodate reversal of an animation or snapping to an
-  // endpoint.
-  enum class AutoRewind { kDisabled, kEnabled };
-  void PlayInternal(AutoRewind auto_rewind, ExceptionState& exception_state);
-
   void ResetPendingTasks();
   std::optional<AnimationTimeDelta> TimelineTime() const;
 
@@ -540,7 +612,12 @@ class CORE_EXPORT Animation : public EventTarget,
       const RangeBoundary* boundary,
       double default_percent,
       ExceptionState& exception_state);
-  static RangeBoundary* ToRangeBoundary(std::optional<TimelineOffset> offset);
+
+  void DisassociateTriggers();
+
+  // Returns the effective zoom for the keyframe effect's target, or 1.f if
+  // there is no keyframe effect or no target with computed style.
+  float GetKeyframeEffectTargetZoom() const;
 
   String id_;
 
@@ -693,6 +770,8 @@ class CORE_EXPORT Animation : public EventTarget,
 
   Member<CompositorAnimationHolder> compositor_animation_;
 
+  CompositorAnimations::FailureReasons last_compositor_failure_reasons_;
+
   bool effect_suppressed_;
 
   // Animations with an owning element stop ticking if there is an active
@@ -708,11 +787,23 @@ class CORE_EXPORT Animation : public EventTarget,
   // True if the only reason for not running the animation on the compositor is
   // that the animation would have no effect. Updated in |Animation::PreCommit|.
   bool animation_has_no_effect_;
+  // True is we have paused this animation in anticipation of a future trigger
+  // event.
+  bool paused_for_trigger_ = false;
+
+  HeapHashSet<WeakMember<AnimationTrigger>> triggers_;
+
+  AnimationTriggerData trigger_data_;
 
   FRIEND_TEST_ALL_PREFIXES(AnimationAnimationTestCompositing,
                            NoCompositeWithoutCompositedElementId);
   FRIEND_TEST_ALL_PREFIXES(AnimationAnimationTestNoCompositing,
                            PendingActivityWithFinishedEventListener);
+  friend class ScriptedTimelineTriggerTest;
+  FRIEND_TEST_ALL_PREFIXES(CSSAnimationsTriggerTest, ChangeTriggerName);
+  FRIEND_TEST_ALL_PREFIXES(CSSAnimationsTriggerTest, ChangeTriggerAttachments);
+  FRIEND_TEST_ALL_PREFIXES(CSSAnimationsTriggerTest,
+                           SameTriggerNameDifferentSource);
 };
 
 }  // namespace blink

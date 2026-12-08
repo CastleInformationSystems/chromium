@@ -9,8 +9,8 @@
 
 #include "base/functional/callback.h"
 #include "base/run_loop.h"
+#include "base/strings/string_util.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/scoped_feature_list.h"
 #include "cc/test/pixel_comparator.h"
 #include "cc/test/pixel_test_utils.h"
 #include "chrome/app/vector_icons/vector_icons.h"
@@ -26,7 +26,7 @@
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/blink/public/common/features_generated.h"
+#include "third_party/blink/public/common/features.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/events/base_event_utils.h"
@@ -61,6 +61,11 @@ class SecurePaymentConfirmationDialogViewTest
     : public DialogBrowserTest,
       public SecurePaymentConfirmationDialogView::ObserverForTest {
  public:
+  SecurePaymentConfirmationDialogViewTest() {
+    feature_list_.InitAndDisableFeature(
+        blink::features::kSecurePaymentConfirmationUxRefresh);
+  }
+
   // UiBrowserTest:
   void ShowUi(const std::string& name) override {
     content::WebContents* web_contents = GetActiveWebContents();
@@ -119,19 +124,6 @@ class SecurePaymentConfirmationDialogViewTest
     model_.set_opt_out_link_label(l10n_util::GetStringUTF16(
         IDS_SECURE_PAYMENT_CONFIRMATION_OPT_OUT_LINK_LABEL));
     model_.set_relying_party_id(u"relyingparty.com");
-
-    // We set the network and issuer data into the model no matter what, so that
-    // we can verify that disabling the runtime flag causes the code to ignore
-    // the set data.
-    model_.set_network_label(l10n_util::GetStringUTF16(
-        IDS_SECURE_PAYMENT_CONFIRMATION_NETWORK_LABEL));
-    model_.set_network_value(u"MasterCard");
-    model_.set_network_icon(CreateMaxSizeIcon(SK_ColorGREEN));
-
-    model_.set_issuer_label(l10n_util::GetStringUTF16(
-        IDS_SECURE_PAYMENT_CONFIRMATION_ISSUER_LABEL));
-    model_.set_issuer_value(u"ScotiaBank");
-    model_.set_issuer_icon(CreateMaxSizeIcon(SK_ColorRED));
   }
 
   void InvokeSecurePaymentConfirmationUI() {
@@ -212,23 +204,16 @@ class SecurePaymentConfirmationDialogViewTest
               test_delegate_->dialog_view()->GetDialogButtonLabel(
                   ui::mojom::DialogButton::kCancel));
 
-    if (ShouldShowHeaderIcon()) {
-      EXPECT_TRUE(GetViewByID(
-          SecurePaymentConfirmationDialogView::DialogViewID::HEADER_ICON));
-    } else {
-      EXPECT_FALSE(GetViewByID(
-          SecurePaymentConfirmationDialogView::DialogViewID::HEADER_ICON));
-    }
+    EXPECT_TRUE(GetViewByID(
+        SecurePaymentConfirmationDialogView::DialogViewID::HEADER_ICON));
 
     ASSERT_TRUE(test_delegate_->dialog_view()->GetBubbleFrameView());
     std::optional<double> progress =
         test_delegate_->dialog_view()->GetBubbleFrameView()->GetProgress();
     ASSERT_EQ(model_.progress_bar_visible(), progress.has_value());
 
-    ExpectLabelText(GetExpectedTitleText(),
+    ExpectLabelText(model_.title(),
                     SecurePaymentConfirmationDialogView::DialogViewID::TITLE);
-
-    ExpectViewMatchesModelForDescription();
 
     ExpectLabelText(
         model_.merchant_label(),
@@ -271,37 +256,6 @@ class SecurePaymentConfirmationDialogViewTest
     EXPECT_EQ(opt_out_view->GetVisible(), model_.opt_out_visible());
     ExpectOptOutText(opt_out_view, model_.relying_party_id(),
                      model_.opt_out_link_label());
-
-    ExpectViewMatchesModelForNetworkAndIssuerRows();
-  }
-
-  virtual bool ShouldShowHeaderIcon() { return true; }
-
-  virtual std::u16string GetExpectedTitleText() { return model_.title(); }
-
-  virtual void ExpectViewMatchesModelForDescription() {
-    // Without the flag enabled, the description should not be shown.
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::DESCRIPTION));
-  }
-
-  virtual void ExpectViewMatchesModelForNetworkAndIssuerRows() {
-    // Without the flag enabled, the network and issuer views should not be
-    // shown even though the data is set into the model. See
-    // SecurePaymentConfirmationDialogViewNetworkAndIssuerIconsTest for tests
-    // that enable the feature.
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_LABEL));
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_VALUE));
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_ICON));
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_LABEL));
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_VALUE));
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_ICON));
   }
 
   void ClickButton(views::View* button) {
@@ -327,11 +281,11 @@ class SecurePaymentConfirmationDialogViewTest
   void OnOptOutClicked() override { opt_out_clicked_ = true; }
 
  protected:
+  std::unique_ptr<SkBitmap> instrument_icon_;
+
   SecurePaymentConfirmationModel model_;
   std::unique_ptr<TestSecurePaymentConfirmationPaymentRequestDelegate>
       test_delegate_;
-
-  std::unique_ptr<SkBitmap> instrument_icon_;
 
   bool dialog_closed_ = false;
   bool confirm_pressed_ = false;
@@ -340,6 +294,9 @@ class SecurePaymentConfirmationDialogViewTest
 
   base::HistogramTester histogram_tester_;
   base::OnceClosure dialog_closed_callback_;
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
 
   base::WeakPtrFactory<SecurePaymentConfirmationDialogViewTest>
       weak_ptr_factory_{this};
@@ -468,6 +425,9 @@ IN_PROC_BROWSER_TEST_F(SecurePaymentConfirmationDialogViewTest,
   InvokeSecurePaymentConfirmationUI();
   ExpectViewMatchesModel();
 
+  // Avoid a dangling when replacing with a different icon.
+  model_.set_instrument_icon(nullptr);
+
   // Change the bitmap pointer
   instrument_icon_ =
       std::make_unique<SkBitmap>(CreateMaxSizeIcon(SK_ColorGREEN));
@@ -507,6 +467,9 @@ IN_PROC_BROWSER_TEST_F(SecurePaymentConfirmationDialogViewTest,
 IN_PROC_BROWSER_TEST_F(SecurePaymentConfirmationDialogViewTest,
                        DefaultInstrumentIcon) {
   CreateModel();
+
+  // Avoid a dangling when replacing with a different icon.
+  model_.set_instrument_icon(nullptr);
 
   instrument_icon_ = std::make_unique<SkBitmap>();
   ASSERT_TRUE(instrument_icon_->drawsNothing());
@@ -652,191 +615,91 @@ IN_PROC_BROWSER_TEST_F(SecurePaymentConfirmationDialogViewTest,
   EXPECT_TRUE(dialog_closed_);
 }
 
-// A variant of SecurePaymentConfirmationDialogViewTest that enables the network
-// and issuer rows feature, and verifies their contents.
-class SecurePaymentConfirmationDialogViewNetworkAndIssuerIconsTest
+class SecurePaymentConfirmationDialogViewUxRefreshTest
     : public SecurePaymentConfirmationDialogViewTest {
  public:
-  SecurePaymentConfirmationDialogViewNetworkAndIssuerIconsTest() {
-    base::FieldTrialParams params;
-    params["spc_network_and_issuer_icons_option"] = "rows";
-    scoped_feature_list_.InitAndEnableFeatureWithParameters(
-        blink::features::kSecurePaymentConfirmationNetworkAndIssuerIcons,
-        params);
-  }
-  void ExpectViewMatchesModelForNetworkAndIssuerRows() override {
-    ExpectLabelText(
-        model_.network_label(),
-        SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_LABEL);
-    ExpectLabelText(
-        model_.network_value(),
-        SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_VALUE);
-    ExpectIcon(*model_.network_icon(),
-               SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_ICON);
-
-    ExpectLabelText(
-        model_.issuer_label(),
-        SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_LABEL);
-    ExpectLabelText(
-        model_.issuer_value(),
-        SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_VALUE);
-    ExpectIcon(*model_.issuer_icon(),
-               SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_ICON);
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-// Variant of the main ViewMatchesModel test, which verifies that the network
-// and issuer rows are shown when the flag is enabled.
-IN_PROC_BROWSER_TEST_F(
-    SecurePaymentConfirmationDialogViewNetworkAndIssuerIconsTest,
-    ViewMatchesModel) {
-  CreateModel();
-  InvokeSecurePaymentConfirmationUI();
-  ExpectViewMatchesModel();
-}
-
-// Tests that the Network row is not shown if an icon wasn't present.
-IN_PROC_BROWSER_TEST_F(
-    SecurePaymentConfirmationDialogViewNetworkAndIssuerIconsTest,
-    NetworkRowNotShownIfIconNotPresent) {
-  CreateModel();
-  model_.set_network_icon(SkBitmap());
-  InvokeSecurePaymentConfirmationUI();
-
-  ASSERT_FALSE(GetViewByID(
-      SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_LABEL));
-  ASSERT_FALSE(GetViewByID(
-      SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_VALUE));
-  ASSERT_FALSE(GetViewByID(
-      SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_ICON));
-}
-
-// Tests that the Issuer row is not shown if an icon wasn't present.
-IN_PROC_BROWSER_TEST_F(
-    SecurePaymentConfirmationDialogViewNetworkAndIssuerIconsTest,
-    IssuerRowNotShownIfIconNotPresent) {
-  CreateModel();
-  model_.set_issuer_icon(SkBitmap());
-  InvokeSecurePaymentConfirmationUI();
-
-  ASSERT_FALSE(GetViewByID(
-      SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_LABEL));
-  ASSERT_FALSE(GetViewByID(
-      SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_VALUE));
-  ASSERT_FALSE(GetViewByID(
-      SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_ICON));
-}
-
-// A variant of SecurePaymentConfirmationDialogViewTest that enables the inline
-// title feature, and verifies the contents.
-class SecurePaymentConfirmationDialogViewInlineNetworkAndIssuerIconsTest
-    : public SecurePaymentConfirmationDialogViewTest {
- public:
-  SecurePaymentConfirmationDialogViewInlineNetworkAndIssuerIconsTest() {
-    base::FieldTrialParams params;
-    params["spc_network_and_issuer_icons_option"] = "inline";
-    scoped_feature_list_.InitAndEnableFeatureWithParameters(
-        blink::features::kSecurePaymentConfirmationNetworkAndIssuerIcons,
-        params);
+  SecurePaymentConfirmationDialogViewUxRefreshTest() {
+    feature_list_.InitAndEnableFeature(
+        blink::features::kSecurePaymentConfirmationUxRefresh);
   }
 
   void CreateModel() override {
-    SecurePaymentConfirmationDialogViewTest::CreateModel();
-
     model_.set_title(l10n_util::GetStringUTF16(
-        IDS_SECURE_PAYMENT_CONFIRMATION_INLINE_TITLE));
-    model_.set_description(l10n_util::GetStringUTF16(
-        IDS_SECURE_PAYMENT_CONFIRMATION_INLINE_DESCRIPTION));
+        IDS_SECURE_PAYMENT_CONFIRMATION_VERIFY_PURCHASE));
+
+    model_.set_merchant_name(std::optional<std::u16string>(u"Test Merchant"));
+    model_.set_merchant_origin(std::optional<std::u16string>(u"merchant1.com"));
+
+    model_.set_instrument_value(u"Test Network");
+    model_.set_instrument_details_value(u"****4444");
+    instrument_icon_ =
+        std::make_unique<SkBitmap>(CreateMaxSizeIcon(SK_ColorBLUE));
+    model_.set_instrument_icon(instrument_icon_.get());
+
+    model_.set_total_value(u"$20.00 USD");
+
+    model_.set_verify_button_label(l10n_util::GetStringUTF16(
+        IDS_SECURE_PAYMENT_CONFIRMATION_VERIFY_BUTTON_LABEL));
+    model_.set_cancel_button_label(l10n_util::GetStringUTF16(IDS_CANCEL));
+
+    model_.set_footer_visible(true);
+    model_.set_footer_label(l10n_util::GetStringUTF16(
+        IDS_SECURE_PAYMENT_CONFIRMATION_FOOTNOTE_TEXT));
+    model_.set_footer_link_label(l10n_util::GetStringUTF16(
+        IDS_SECURE_PAYMENT_CONFIRMATION_FOOTNOTE_LINK_TEXT));
+
+    model_.set_opt_out_visible(true);
+    model_.set_opt_out_label(l10n_util::GetStringUTF16(
+        IDS_SECURE_PAYMENT_CONFIRMATION_OPT_OUT_TEXT));
+    model_.set_opt_out_authenticator_label(l10n_util::GetStringUTF16(
+        IDS_SECURE_PAYMENT_CONFIRMATION_OPT_OUT_AUTHENTICATOR_TEXT));
+    model_.set_opt_out_link_label(l10n_util::GetStringUTF16(
+        IDS_SECURE_PAYMENT_CONFIRMATION_OPT_OUT_LINK_TEXT));
+    model_.set_relying_party_id(u"relyingparty.com");
   }
 
-  bool ShouldShowHeaderIcon() override { return false; }
+  void ExpectViewMatchesModel() {
+    ASSERT_NE(test_delegate_->dialog_view(), nullptr);
 
-  std::u16string GetExpectedTitleText() override {
-    return base::ReplaceStringPlaceholders(model_.title(),
-                                           model_.relying_party_id(), nullptr);
-  }
+    ExpectLabelText(model_.title(),
+                    SecurePaymentConfirmationDialogView::DialogViewID::TITLE);
 
-  void ExpectViewMatchesModelForDescription() override {
     ExpectLabelText(
-        model_.description(),
-        SecurePaymentConfirmationDialogView::DialogViewID::DESCRIPTION);
-  }
+        model_.merchant_name().value(),
+        SecurePaymentConfirmationDialogView::DialogViewID::MERCHANT_VALUE);
+    ExpectLabelText(model_.merchant_origin().value(),
+                    SecurePaymentConfirmationDialogView::DialogViewID::
+                        MERCHANT_SECONDARY_VALUE);
 
-  void ExpectViewMatchesModelForNetworkAndIssuerRows() override {
-    // For the inline view, there are no label or values for network/issuer, but
-    // the icons should be present.
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_LABEL));
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_VALUE));
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_LABEL));
-    EXPECT_FALSE(GetViewByID(
-        SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_VALUE));
+    ExpectLabelText(
+        model_.instrument_value(),
+        SecurePaymentConfirmationDialogView::DialogViewID::INSTRUMENT_VALUE);
+    ExpectLabelText(model_.instrument_details_value(),
+                    SecurePaymentConfirmationDialogView::DialogViewID::
+                        INSTRUMENT_SECONDARY_VALUE);
 
-    ExpectIcon(*model_.network_icon(),
-               SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_ICON);
-    ExpectIcon(*model_.issuer_icon(),
-               SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_ICON);
+    ExpectLabelText(
+        model_.total_value(),
+        SecurePaymentConfirmationDialogView::DialogViewID::TOTAL_VALUE);
+
+    EXPECT_EQ(model_.verify_button_label(),
+              test_delegate_->dialog_view()->GetDialogButtonLabel(
+                  ui::mojom::DialogButton::kOk));
+
+    EXPECT_EQ(model_.cancel_button_label(),
+              test_delegate_->dialog_view()->GetDialogButtonLabel(
+                  ui::mojom::DialogButton::kCancel));
   }
 
  private:
-  base::test::ScopedFeatureList scoped_feature_list_;
+  base::test::ScopedFeatureList feature_list_;
 };
 
-// Variant of the main ViewMatchesModel test, which verifies that the title,
-// description, and network/issuer icons are shown when the flag is enabled.
-IN_PROC_BROWSER_TEST_F(
-    SecurePaymentConfirmationDialogViewInlineNetworkAndIssuerIconsTest,
-    ViewMatchesModel) {
+IN_PROC_BROWSER_TEST_F(SecurePaymentConfirmationDialogViewUxRefreshTest,
+                       ViewMatchesModel) {
   CreateModel();
   InvokeSecurePaymentConfirmationUI();
   ExpectViewMatchesModel();
-}
-
-// Tests that the network icon is not shown if it isn't in the model.
-IN_PROC_BROWSER_TEST_F(
-    SecurePaymentConfirmationDialogViewInlineNetworkAndIssuerIconsTest,
-    NetworkIconNotShownIfNotPresent) {
-  CreateModel();
-
-  model_.set_network_icon(SkBitmap());
-  InvokeSecurePaymentConfirmationUI();
-
-  // The title should still be present.
-  ExpectLabelText(GetExpectedTitleText(),
-                  SecurePaymentConfirmationDialogView::DialogViewID::TITLE);
-
-  // The network icon should not be shown, but the issuer icon should still be
-  // present.
-  ASSERT_FALSE(GetViewByID(
-      SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_ICON));
-  ASSERT_TRUE(GetViewByID(
-      SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_ICON));
-}
-
-// Tests that the issuer icon is not shown if it isn't in the model.
-IN_PROC_BROWSER_TEST_F(
-    SecurePaymentConfirmationDialogViewInlineNetworkAndIssuerIconsTest,
-    IssuerIconNotShownIfNotPresent) {
-  CreateModel();
-
-  model_.set_issuer_icon(SkBitmap());
-  InvokeSecurePaymentConfirmationUI();
-
-  // The title should still be present.
-  ExpectLabelText(GetExpectedTitleText(),
-                  SecurePaymentConfirmationDialogView::DialogViewID::TITLE);
-
-  // The issuer icon should not be shown, but the network icon should still be
-  // present.
-  ASSERT_FALSE(GetViewByID(
-      SecurePaymentConfirmationDialogView::DialogViewID::ISSUER_ICON));
-  ASSERT_TRUE(GetViewByID(
-      SecurePaymentConfirmationDialogView::DialogViewID::NETWORK_ICON));
 }
 
 }  // namespace payments

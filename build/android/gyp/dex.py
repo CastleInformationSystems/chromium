@@ -21,7 +21,7 @@ import action_helpers  # build_utils adds //build to sys.path.
 import zip_helpers
 
 
-_DEX_XMX = '2G'  # Increase this when __final_dex OOMs.
+_DEX_XMX = '3G'  # Increase this when __final_dex OOMs.
 
 DEFAULT_IGNORE_WARNINGS = (
     # Warning: Running R8 version main (build engineering), which cannot be
@@ -29,7 +29,12 @@ DEFAULT_IGNORE_WARNINGS = (
     # any known version for selecting Proguard configurations embedded under
     # META-INF/. This means that all rules with a '-upto-' qualifier will be
     # excluded and all rules with a -from- qualifier will be included.
-    r'Running R8 version main', )
+    r'Running R8 version main',
+    # https://issuetracker.google.com/327611582
+    r'The companion object Companion could not be found',
+    # https://crbug.com/408280256
+    r'MethodHandle.invoke',
+)
 
 _MERGE_SERVICE_ENTRIES = (
     # Uses ServiceLoader to find all implementing classes, so multiple are
@@ -75,9 +80,9 @@ def _ParseArgs(args):
   parser.add_argument(
       '--incremental-dir',
       help='Path of directory to put intermediate dex files.')
-  parser.add_argument('--library',
+  parser.add_argument('--intermediate',
                       action='store_true',
-                      help='Allow numerous dex files within output.')
+                      help='Dex must still be merged before being used.')
   parser.add_argument('--r8-jar-path', required=True, help='Path to R8 jar.')
   parser.add_argument('--skip-custom-d8',
                       action='store_true',
@@ -199,7 +204,7 @@ def _RunD8(dex_cmd, input_paths, output_path, warnings_as_errors,
                               fail_on_output=warnings_as_errors)
     except Exception as e:
       if isinstance(e, build_utils.CalledProcessError):
-        output = e.output  # pylint: disable=no-member
+        output = e.output
         if "global synthetic for 'Record desugaring'" in output:
           sys.stderr.write('Java records are not supported.\n')
           sys.stderr.write(
@@ -270,7 +275,8 @@ def _CreateFinalDex(d8_inputs,
                     service_jars=None):
   tmp_dex_output = os.path.join(tmp_dir, 'tmp_dex_output.zip')
   needs_dexing = not all(f.endswith('.dex') for f in d8_inputs)
-  needs_dexmerge = output.endswith('.dex') or not (options and options.library)
+  needs_dexmerge = output.endswith('.dex') or not (options
+                                                   and options.intermediate)
   services_map = _CreateServicesMap(service_jars or [])
   if needs_dexing or needs_dexmerge:
     tmp_dex_dir = os.path.join(tmp_dir, 'tmp_dex_dir')
@@ -323,7 +329,6 @@ def _DeleteStaleIncrementalDexFiles(dex_dir, dex_files):
 
 
 def _ParseDesugarDeps(desugar_dependencies_file):
-  # pylint: disable=line-too-long
   """Returns a dict of dependent/dependency mapping parsed from the file.
 
   Example file format:
@@ -338,10 +343,9 @@ def _ParseDesugarDeps(desugar_dependencies_file):
   org/chromium/base/task/TaskRunnerImplJni.class
     <-  org/chromium/base/task/TaskRunnerImpl$Natives.class
   """
-  # pylint: enable=line-too-long
   dependents_from_dependency = collections.defaultdict(set)
   if desugar_dependencies_file and os.path.exists(desugar_dependencies_file):
-    with open(desugar_dependencies_file, 'r') as f:
+    with open(desugar_dependencies_file, 'r', encoding='utf-8') as f:
       dependent = None
       for line in f:
         line = line.rstrip()
@@ -383,7 +387,7 @@ def _ExtractClassFiles(changes, tmp_dir, class_inputs, required_classes_set):
     if changes:
       changed_class_list = (set(changes.IterChangedSubpaths(jar))
                             | required_classes_set)
-      predicate = lambda x: x in changed_class_list and _IsClassFile(x)
+      predicate = lambda x: x in changed_class_list and _IsClassFile(x)  # pylint: disable=cell-var-from-loop
     else:
       predicate = _IsClassFile
 
@@ -426,7 +430,7 @@ def _CreateIntermediateDexFiles(changes, options, tmp_dir, dex_cmd):
   # If the only change is deleting a file, class_files will be empty.
   if class_files:
     # Dex necessary classes into intermediate dex files.
-    dex_cmd = dex_cmd + ['--intermediate', '--file-per-class-file']
+    dex_cmd = dex_cmd + ['--file-per-class-file']
     if options.desugar_dependencies and not options.skip_custom_d8:
       # Adding os.sep to remove the entire prefix.
       dex_cmd += ['--file-tmp-prefix', tmp_extract_dir + os.sep]
@@ -508,6 +512,13 @@ def main(args):
 
   dex_cmd = build_utils.JavaCmd(xmx=_DEX_XMX)
 
+  # As of Feb 2026, a hyperfine benchmark of dexing chrome_java:
+  # Without flags:
+  # Time (mean ± σ): 7.744 s ±  0.177 s   [User: 161.982 s, System: 8.416 s]
+  # With flags:
+  # Time (mean ± σ): 6.579 s ±  0.057 s   [User: 37.612 s, System: 8.015 s]
+  dex_cmd += ['-XX:TieredStopAtLevel=1']
+
   if options.dump_inputs:
     dex_cmd += ['-Dcom.android.tools.r8.dumpinputtofile=d8inputs.zip']
 
@@ -526,6 +537,8 @@ def main(args):
 
   if options.release:
     dex_cmd += ['--release']
+  elif options.intermediate:
+    dex_cmd += ['--intermediate']
   if options.min_api:
     dex_cmd += ['--min-api', options.min_api]
 

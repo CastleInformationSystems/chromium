@@ -15,10 +15,10 @@
       }
 
       #chromeSigninUserChoiceSetting {
-        padding: 10px 0px 10px;
+        padding: var(--settings-signin-choice-padding, 10px 0px 10px);
       }
 
-      #label-wrapper {
+      #labelWrapper {
         margin-inline-end: 20px;
       }
 
@@ -28,7 +28,7 @@
     <div id="chromeSigninUserChoiceSetting" class="hr cr-row" role="group"
         hidden="[[!chromeSigninUserChoiceInfo_.shouldShowSettings]]"
         aria-label="$i18n{chromeSigninChoiceTitle}">
-      <div id="label-wrapper" class="flex">
+      <div id="labelWrapper" class="flex">
           <div>
             $i18n{chromeSigninChoiceTitle}
           </div>
@@ -66,7 +66,7 @@
     </settings-toggle-button>
 </if><!-- not chromeos -->
 <if expr="_google_chrome">
-<if expr="chromeos_ash">
+<if expr="is_chromeos">
     <!-- Ash Browser settings show a link to the OS settings instead. -->
     <cr-link-row id="metricsReportingLink" class="hr"
         label="$i18n{enablePersonalizationLogging}"
@@ -74,7 +74,7 @@
         on-click="onMetricsReportingLinkClick_" external>
     </cr-link-row>
 </if><!-- chromeos -->
-<if expr="not chromeos_ash">
+<if expr="not is_chromeos">
     <settings-toggle-button id="metricsReportingControl"
         class="hr"
         pref="[[metricsReportingPref_]]"
@@ -90,24 +90,16 @@
     </settings-toggle-button>
 </if><!-- not chromeos -->
 </if><!-- _google_chrome -->
+<if expr="False">
     <settings-toggle-button id="urlCollectionToggle"
         class="hr"
         pref="{{prefs.url_keyed_anonymized_data_collection.enabled}}"
         label="$i18n{urlKeyedAnonymizedDataCollection}"
         sub-label="$i18n{urlKeyedAnonymizedDataCollectionDesc}">
     </settings-toggle-button>
-    <template is="dom-if" if="[[shouldShowHistorySearchControl_(
-        showHistorySearchControl_, enableAiSettingsPageRefresh_)]]" restamp>
-      <cr-link-row id="historySearchRow"
-          class="hr"
-          label="$i18n{historySearchSettingLabel}"
-          sub-label="$i18n{historySearchSettingSublabel}"
-          role-description="$i18n{subpageArrowRoleDescription}"
-          on-click="onHistorySearchRowClick_">
-      </cr-link-row>
-    </template>
+</if>
 <if expr="_google_chrome">
-<if expr="not chromeos_ash">
+<if expr="not is_chromeos">
     <settings-toggle-button id="spellCheckControl"
         class="hr"
         pref="{{prefs.spellcheck.use_spelling_service}}"
@@ -117,7 +109,7 @@
         hidden="[[!showSpellCheckControlToggle_(prefs.spellcheck.dictionaries)]]">
     </settings-toggle-button>
 </if>
-<if expr="chromeos_ash">
+<if expr="is_chromeos">
     <!-- On ChromeOS the toggle for spellcheck is shown in the OS settings,
          and Ash Browser settings show a link to the OS settings instead. -->
     <cr-link-row id="spellCheckLink"
@@ -138,6 +130,19 @@
       </settings-toggle-button>
     </template>
 
+    <!-- This toggle is only shown for users with the appropriate enterprise
+        policy enabled. The state is not changeable by the user, so when shown,
+        it is alays selected but disabled. -->
+    <template is="dom-if" if="[[showSearchAggregatorSuggest_]]" restamp>
+      <settings-toggle-button id="searchAggregatorSuggestToggle"
+          pref="[[searchAggregatorSuggestFakePref_]]"
+          disabled
+          class="hr"
+          label="$i18n{searchAggregatorSuggestPref}"
+          sub-label="$i18n{searchAggregatorSuggestPrefDesc}">
+      </settings-toggle-button>
+    </template>
+
     <template is="dom-if" if="[[showPriceEmailNotificationsToggle_(
         syncStatus, syncStatus.signedInState)]]" restamp>
       <settings-toggle-button id="priceEmailNotificationsToggle"
@@ -154,7 +159,7 @@
       </settings-signout-dialog>
     </template>
 
-<if expr="not chromeos_ash">
+<if expr="not is_chromeos">
     <cr-toast id="toast">
       <div>$i18n{restartToApplyChanges}</div>
       <cr-button on-click="onRestartClick_">$i18n{restart}</cr-button>

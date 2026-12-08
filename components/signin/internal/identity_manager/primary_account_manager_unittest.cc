@@ -24,7 +24,7 @@
 #include "components/prefs/testing_pref_service.h"
 #include "components/signin/internal/identity_manager/account_fetcher_service.h"
 #include "components/signin/internal/identity_manager/account_tracker_service.h"
-#include "components/signin/internal/identity_manager/fake_account_capabilities_fetcher_factory.h"
+#include "components/signin/internal/identity_manager/fake_account_fetcher_factory.h"
 #include "components/signin/internal/identity_manager/fake_profile_oauth2_token_service_delegate.h"
 #include "components/signin/internal/identity_manager/profile_oauth2_token_service.h"
 #include "components/signin/public/base/gaia_id_hash.h"
@@ -36,8 +36,10 @@
 #include "components/signin/public/base/test_signin_client.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
+#include "components/sync/base/features.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "google_apis/gaia/gaia_id.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 using base::Bucket;
@@ -47,13 +49,6 @@ using signin_metrics::ProfileSignout;
 using testing::ElementsAreArray;
 
 namespace {
-
-// Equivalent to the content of `kExplicitBrowserSigninWithoutFeatureEnabled`
-// defined in primary_account_manager.cc that is internal. Recreating it here
-// for testing purposes.
-const char kExplicitBrowserSigninWithoutFeatureEnabledForTesting[] =
-    "signin.explicit_browser_signin";
-
 struct ExpectedAccessPoints {
   std::optional<AccessPoint> sign_in = std::nullopt;
   std::optional<AccessPoint> sync_opt_in = std::nullopt;
@@ -69,7 +64,7 @@ class PrimaryAccountManagerTest : public testing::Test,
 #if BUILDFLAG(IS_ANDROID)
     // Mock AccountManagerFacade in java code for tests that require its
     // initialization.
-    signin::SetUpMockAccountManagerFacade();
+    signin::SetUpFakeAccountManagerFacade();
 #endif
     AccountFetcherService::RegisterPrefs(user_prefs_.registry());
     AccountTrackerService::RegisterPrefs(user_prefs_.registry());
@@ -85,7 +80,7 @@ class PrimaryAccountManagerTest : public testing::Test,
     account_fetcher_->Initialize(
         &test_signin_client_, token_service_.get(), account_tracker_.get(),
         std::make_unique<image_fetcher::FakeImageDecoder>(),
-        std::make_unique<FakeAccountCapabilitiesFetcherFactory>());
+        std::make_unique<FakeAccountFetcherFactory>());
   }
 
   ~PrimaryAccountManagerTest() override {
@@ -220,9 +215,9 @@ TEST_F(PrimaryAccountManagerTest, SignOut) {
   }
 #endif
   manager_->SetPrimaryAccountInfo(account_info, ConsentLevel::kSync,
-                                  AccessPoint::kUnknown);
-  CheckSigninMetrics(
-      {.sign_in = AccessPoint::kUnknown, .sync_opt_in = AccessPoint::kUnknown});
+                                  AccessPoint::kStartPage);
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
+                      .sync_opt_in = AccessPoint::kStartPage});
 
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
   EXPECT_EQ(1, num_successful_signouts_);
@@ -231,8 +226,8 @@ TEST_F(PrimaryAccountManagerTest, SignOut) {
       manager_->GetPrimaryAccountInfo(ConsentLevel::kSync).email.empty());
   EXPECT_TRUE(manager_->GetPrimaryAccountId(ConsentLevel::kSync).empty());
   EXPECT_TRUE(manager_->GetPrimaryAccountInfo(ConsentLevel::kSignin).IsEmpty());
-  CheckSigninMetrics({.sign_in = AccessPoint::kUnknown,
-                      .sync_opt_in = AccessPoint::kUnknown,
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
+                      .sync_opt_in = AccessPoint::kStartPage,
                       .sign_out = signin_metrics::ProfileSignout::kTest,
                       .turn_off_sync = signin_metrics::ProfileSignout::kTest});
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
@@ -265,16 +260,16 @@ TEST_F(PrimaryAccountManagerTest, SignOutRevoke) {
   token_service_->UpdateCredentials(other_account_id, "token");
   manager_->SetPrimaryAccountInfo(
       account_tracker()->GetAccountInfo(main_account_id), ConsentLevel::kSync,
-      AccessPoint::kUnknown);
-  CheckSigninMetrics(
-      {.sign_in = AccessPoint::kUnknown, .sync_opt_in = AccessPoint::kUnknown});
+      AccessPoint::kStartPage);
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
+                      .sync_opt_in = AccessPoint::kStartPage});
   EXPECT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
   EXPECT_EQ(main_account_id,
             manager_->GetPrimaryAccountId(ConsentLevel::kSync));
 
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
-  CheckSigninMetrics({.sign_in = AccessPoint::kUnknown,
-                      .sync_opt_in = AccessPoint::kUnknown,
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
+                      .sync_opt_in = AccessPoint::kStartPage,
                       .sign_out = signin_metrics::ProfileSignout::kTest,
                       .turn_off_sync = signin_metrics::ProfileSignout::kTest});
 
@@ -295,33 +290,25 @@ TEST_F(PrimaryAccountManagerTest, SignOutWhileProhibited) {
       AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
   manager_->SetPrimaryAccountInfo(
       account_tracker()->GetAccountInfo(main_account_id), ConsentLevel::kSync,
-      AccessPoint::kUnknown);
-  CheckSigninMetrics(
-      {.sign_in = AccessPoint::kUnknown, .sync_opt_in = AccessPoint::kUnknown});
+      AccessPoint::kStartPage);
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
+                      .sync_opt_in = AccessPoint::kStartPage});
 
   signin_client()->set_is_clear_primary_account_allowed_for_testing(
       SigninClient::SignoutDecision::CLEAR_PRIMARY_ACCOUNT_DISALLOWED);
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
   EXPECT_EQ(0, num_successful_signouts_);
   EXPECT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
-  CheckSigninMetrics(
-      {.sign_in = AccessPoint::kUnknown, .sync_opt_in = AccessPoint::kUnknown});
-
-  signin_client()->set_is_clear_primary_account_allowed_for_testing(
-      SigninClient::SignoutDecision::REVOKE_SYNC_DISALLOWED);
-  manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
-  EXPECT_EQ(0, num_successful_signouts_);
-  EXPECT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
-  CheckSigninMetrics(
-      {.sign_in = AccessPoint::kUnknown, .sync_opt_in = AccessPoint::kUnknown});
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
+                      .sync_opt_in = AccessPoint::kStartPage});
 
   signin_client()->set_is_clear_primary_account_allowed_for_testing(
       SigninClient::SignoutDecision::ALLOW);
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
   EXPECT_EQ(1, num_successful_signouts_);
   EXPECT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
-  CheckSigninMetrics({.sign_in = AccessPoint::kUnknown,
-                      .sync_opt_in = AccessPoint::kUnknown,
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
+                      .sync_opt_in = AccessPoint::kStartPage,
                       .sign_out = signin_metrics::ProfileSignout::kTest,
                       .turn_off_sync = signin_metrics::ProfileSignout::kTest});
 }
@@ -337,22 +324,22 @@ TEST_F(PrimaryAccountManagerTest, UnconsentedSignOutWhileProhibited) {
       AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
   CoreAccountInfo account_info = account_tracker()->GetAccountInfo(account_id);
   manager_->SetPrimaryAccountInfo(account_info, ConsentLevel::kSignin,
-                                  AccessPoint::kUnknown);
+                                  AccessPoint::kStartPage);
   EXPECT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
   EXPECT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
-  CheckSigninMetrics({.sign_in = AccessPoint::kUnknown});
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage});
 
   signin_client()->set_is_clear_primary_account_allowed_for_testing(
       SigninClient::SignoutDecision::CLEAR_PRIMARY_ACCOUNT_DISALLOWED);
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
   EXPECT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
-  CheckSigninMetrics({.sign_in = AccessPoint::kUnknown});
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage});
 
   signin_client()->set_is_clear_primary_account_allowed_for_testing(
       SigninClient::SignoutDecision::ALLOW);
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
   EXPECT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
-  CheckSigninMetrics({.sign_in = AccessPoint::kUnknown,
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
                       .sign_out = signin_metrics::ProfileSignout::kTest});
 }
 #endif
@@ -368,16 +355,16 @@ TEST_F(PrimaryAccountManagerTest, RevokeSyncConsentAllowedSignoutProhibited) {
       AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
   manager_->SetPrimaryAccountInfo(
       account_tracker()->GetAccountInfo(main_account_id), ConsentLevel::kSync,
-      AccessPoint::kUnknown);
+      AccessPoint::kStartPage);
   EXPECT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
-  CheckSigninMetrics(
-      {.sign_in = AccessPoint::kUnknown, .sync_opt_in = AccessPoint::kUnknown});
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
+                      .sync_opt_in = AccessPoint::kStartPage});
 
   signin_client()->set_is_clear_primary_account_allowed_for_testing(
       SigninClient::SignoutDecision::CLEAR_PRIMARY_ACCOUNT_DISALLOWED);
   manager_->RevokeSyncConsent(signin_metrics::ProfileSignout::kTest);
-  CheckSigninMetrics({.sign_in = AccessPoint::kUnknown,
-                      .sync_opt_in = AccessPoint::kUnknown,
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
+                      .sync_opt_in = AccessPoint::kStartPage,
                       .turn_off_sync = signin_metrics::ProfileSignout::kTest});
 
   // Unconsented primary account not changed.
@@ -390,8 +377,8 @@ TEST_F(PrimaryAccountManagerTest, RevokeSyncConsentAllowedSignoutProhibited) {
 #if !BUILDFLAG(IS_CHROMEOS)
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
   EXPECT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
-  CheckSigninMetrics({.sign_in = AccessPoint::kUnknown,
-                      .sync_opt_in = AccessPoint::kUnknown,
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage,
+                      .sync_opt_in = AccessPoint::kStartPage,
                       .turn_off_sync = signin_metrics::ProfileSignout::kTest});
 #endif
 }
@@ -405,7 +392,7 @@ TEST_F(PrimaryAccountManagerTest, NoopSignOutDoesNotNotifyObservers) {
       AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
   CoreAccountInfo account_info = account_tracker()->GetAccountInfo(account_id);
   manager_->SetPrimaryAccountInfo(account_info, ConsentLevel::kSignin,
-                                  AccessPoint::kUnknown);
+                                  AccessPoint::kStartPage);
   EXPECT_EQ(1, num_unconsented_account_changed_);
   EXPECT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
   EXPECT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
@@ -482,45 +469,6 @@ TEST_F(PrimaryAccountManagerTest,
                       .sync_opt_in = AccessPoint::kSettings});
 }
 
-TEST_F(PrimaryAccountManagerTest, BackfillsLastSignedInUsernameIfEmpty) {
-  // Set up a user that enabled sync before kGoogleServicesLastSignedInUsername
-  // was introduced. kGoogleServicesLastSignedInUsername is empty.
-  const char kUsername[] = "foo@gmail.com";
-  user_prefs_.SetString(prefs::kGoogleServicesLastSyncingUsername, kUsername);
-  ASSERT_EQ(user_prefs_.GetString(prefs::kGoogleServicesLastSignedInUsername),
-            std::string());
-
-  CreatePrimaryAccountManager();
-
-  // The migration should have set the LastSignedInUsername pref and left
-  // LastSyncingUsername alone.
-  EXPECT_EQ(user_prefs_.GetString(prefs::kGoogleServicesLastSyncingUsername),
-            kUsername);
-  EXPECT_EQ(user_prefs_.GetString(prefs::kGoogleServicesLastSignedInUsername),
-            kUsername);
-}
-
-TEST_F(PrimaryAccountManagerTest,
-       DoesNotBackfillLastSignedInUsernameIfNonEmpty) {
-  // Set up the LastSignedInUsername and LastSyncingUsername prefs with
-  // different non-empty values. This is possible if the user enabled sync, then
-  // disabled, then signed-in with a different account.
-  const char kLastSyncingUsername[] = "syncing@gmail.com";
-  const char kLastSignedInUsername[] = "signed-in@gmail.com";
-  user_prefs_.SetString(prefs::kGoogleServicesLastSyncingUsername,
-                        kLastSyncingUsername);
-  user_prefs_.SetString(prefs::kGoogleServicesLastSignedInUsername,
-                        kLastSignedInUsername);
-
-  CreatePrimaryAccountManager();
-
-  // Both prefs should be unchanged.
-  EXPECT_EQ(user_prefs_.GetString(prefs::kGoogleServicesLastSyncingUsername),
-            kLastSyncingUsername);
-  EXPECT_EQ(user_prefs_.GetString(prefs::kGoogleServicesLastSignedInUsername),
-            kLastSignedInUsername);
-}
-
 #if BUILDFLAG(IS_CHROMEOS)
 TEST_F(PrimaryAccountManagerTest, GaiaIdMigration) {
   ASSERT_EQ(AccountTrackerService::MIGRATION_DONE,
@@ -533,7 +481,7 @@ TEST_F(PrimaryAccountManagerTest, GaiaIdMigration) {
                            AccountTrackerService::MIGRATION_NOT_STARTED);
   ScopedListPrefUpdate update(client_prefs, prefs::kAccountInfo);
   update->clear();
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("account_id", email);
   dict.Set("email", email);
   dict.Set("gaia", gaia_id.ToString());
@@ -563,7 +511,7 @@ TEST_F(PrimaryAccountManagerTest, GaiaIdMigrationCrashInTheMiddle) {
                            AccountTrackerService::MIGRATION_NOT_STARTED);
   ScopedListPrefUpdate update(client_prefs, prefs::kAccountInfo);
   update->clear();
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("account_id", email);
   dict.Set("email", email);
   dict.Set("gaia", gaia_id.ToString());
@@ -672,7 +620,7 @@ TEST_F(PrimaryAccountManagerTest, SetPrimaryAccountInfoWithSigninConsent) {
   // observers are not notified.
   account_info.email = "us.er@gmail.com";
   manager_->SetPrimaryAccountInfo(account_info, ConsentLevel::kSignin,
-                                  AccessPoint::kSigninPromo);
+                                  AccessPoint::kFullscreenSigninPromo);
   EXPECT_EQ(0, num_successful_signins_);
   EXPECT_EQ(0, num_successful_signouts_);
   EXPECT_EQ(1, num_unconsented_account_changed_);
@@ -737,7 +685,7 @@ TEST_F(PrimaryAccountManagerTest, SetPrimaryAccountInfoWithSyncConsent) {
   // observers are not notified.
   account_info.email = "us.er@gmail.com";
   manager_->SetPrimaryAccountInfo(account_info, ConsentLevel::kSync,
-                                  AccessPoint::kSigninPromo);
+                                  AccessPoint::kFullscreenSigninPromo);
   EXPECT_EQ(1, num_successful_signins_);
   EXPECT_EQ(0, num_successful_signouts_);
   EXPECT_EQ(1, num_unconsented_account_changed_);
@@ -753,7 +701,7 @@ TEST_F(PrimaryAccountManagerTest, RevokeSyncConsent) {
   CoreAccountId account_id =
       AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
   manager_->SetPrimaryAccountInfo(account_tracker()->GetAccountInfo(account_id),
-                                  ConsentLevel::kSync, AccessPoint::kUnknown);
+                                  ConsentLevel::kSync, AccessPoint::kStartPage);
   EXPECT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
 
   manager_->RevokeSyncConsent(signin_metrics::ProfileSignout::kTest);
@@ -770,7 +718,7 @@ TEST_F(PrimaryAccountManagerTest, ClearPrimaryAccount) {
   CoreAccountId account_id =
       AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
   manager_->SetPrimaryAccountInfo(account_tracker()->GetAccountInfo(account_id),
-                                  ConsentLevel::kSync, AccessPoint::kUnknown);
+                                  ConsentLevel::kSync, AccessPoint::kStartPage);
   EXPECT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
 
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
@@ -779,124 +727,6 @@ TEST_F(PrimaryAccountManagerTest, ClearPrimaryAccount) {
   EXPECT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
-
-TEST_F(PrimaryAccountManagerTest,
-       RecordExistingPreviousSyncAccountIfCurrentlySignedOut) {
-  user_prefs_.SetString(prefs::kGoogleServicesLastSyncingGaiaId,
-                        "previous_gaia_id");
-  CreatePrimaryAccountManager();
-  ASSERT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
-
-  histogram_tester_.ExpectUniqueSample(
-      "Signin.HadPreviousSyncAccount.SyncOffOnProfileLoad",
-      /*sample=*/true, /*expected_bucket_count=*/1);
-  histogram_tester_.ExpectUniqueSample(
-      "Signin.HadPreviousSyncAccount.SignedOutOnProfileLoad",
-      /*sample=*/true, /*expected_bucket_count=*/1);
-}
-
-TEST_F(PrimaryAccountManagerTest,
-       RecordExistingPreviousSyncAccountIfCurrentlyUnconsented) {
-  user_prefs_.SetString(prefs::kGoogleServicesLastSyncingGaiaId,
-                        "previous_gaia_id");
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
-  user_prefs_.SetString(prefs::kGoogleServicesAccountId, account_id.ToString());
-  user_prefs_.SetBoolean(prefs::kGoogleServicesConsentedToSync, false);
-  CreatePrimaryAccountManager();
-  ASSERT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
-  ASSERT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
-
-  // If a signed in primary account exists but sync is off, only one of the
-  // metrics should be recorded.
-  histogram_tester_.ExpectUniqueSample(
-      "Signin.HadPreviousSyncAccount.SyncOffOnProfileLoad",
-      /*sample=*/true, /*expected_bucket_count=*/1);
-  histogram_tester_.ExpectTotalCount(
-      "Signin.HadPreviousSyncAccount.SignedOutOnProfileLoad",
-      /*expected_count=*/0);
-}
-
-TEST_F(PrimaryAccountManagerTest,
-       DoNotRecordExistingPreviousSyncAccountIfCurrentlyConsented) {
-  user_prefs_.SetString(prefs::kGoogleServicesLastSyncingGaiaId,
-                        "previous_gaia_id");
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
-  user_prefs_.SetString(prefs::kGoogleServicesAccountId, account_id.ToString());
-  user_prefs_.SetBoolean(prefs::kGoogleServicesConsentedToSync, true);
-  CreatePrimaryAccountManager();
-  ASSERT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
-
-  // If sync is currently on, none of the metrics should be recorded.
-  histogram_tester_.ExpectTotalCount(
-      "Signin.HadPreviousSyncAccount.SyncOffOnProfileLoad",
-      /*expected_count=*/0);
-  histogram_tester_.ExpectTotalCount(
-      "Signin.HadPreviousSyncAccount.SignedOutOnProfileLoad",
-      /*expected_count=*/0);
-}
-
-TEST_F(PrimaryAccountManagerTest,
-       RecordAbsenceOfPreviousSyncAccountIfCurrentlySignedOut) {
-  // Leave `prefs::kGoogleServicesLastSyncingGaiaId` unset so there is no
-  // previous sync account.
-  CreatePrimaryAccountManager();
-  ASSERT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
-
-  histogram_tester_.ExpectUniqueSample(
-      "Signin.HadPreviousSyncAccount.SyncOffOnProfileLoad",
-      /*sample=*/false, /*expected_bucket_count=*/1);
-  histogram_tester_.ExpectUniqueSample(
-      "Signin.HadPreviousSyncAccount.SignedOutOnProfileLoad",
-      /*sample=*/false, /*expected_bucket_count=*/1);
-}
-
-TEST_F(PrimaryAccountManagerTest,
-       RecordAbsenceOfPreviousSyncAccountIfCurrentlyUnconsented) {
-  // Leave `prefs::kGoogleServicesLastSyncingGaiaId` unset so there is no
-  // previous sync account.
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
-  user_prefs_.SetString(prefs::kGoogleServicesAccountId, account_id.ToString());
-  user_prefs_.SetBoolean(prefs::kGoogleServicesConsentedToSync, false);
-  CreatePrimaryAccountManager();
-  CheckInitializeAccountInfoStateHistogram(
-      PrimaryAccountManager::InitializeAccountInfoState::kAccountInfoAvailable);
-  ASSERT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
-  ASSERT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
-
-  // If a signed in primary account exists but sync is off, only one of the
-  // metrics should be recorded.
-  histogram_tester_.ExpectUniqueSample(
-      "Signin.HadPreviousSyncAccount.SyncOffOnProfileLoad",
-      /*sample=*/false, /*expected_bucket_count=*/1);
-  histogram_tester_.ExpectTotalCount(
-      "Signin.HadPreviousSyncAccount.SignedOutOnProfileLoad",
-      /*expected_count=*/0);
-}
-
-TEST_F(PrimaryAccountManagerTest,
-       DoNotRecordAbsenceOfPreviousSyncAccountIfCurrentlyConsented) {
-  // Leave `prefs::kGoogleServicesLastSyncingGaiaId` unset so there is no
-  // previous sync account.
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
-  user_prefs_.SetString(prefs::kGoogleServicesAccountId, account_id.ToString());
-  user_prefs_.SetBoolean(prefs::kGoogleServicesConsentedToSync, true);
-  CreatePrimaryAccountManager();
-  CheckInitializeAccountInfoStateHistogram(
-      PrimaryAccountManager::InitializeAccountInfoState::kAccountInfoAvailable);
-  ASSERT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
-
-  // If sync is currently on, none of the metrics should be recorded.
-  histogram_tester_.ExpectTotalCount(
-      "Signin.HadPreviousSyncAccount.SyncOffOnProfileLoad",
-      /*expected_count=*/0);
-  histogram_tester_.ExpectTotalCount(
-      "Signin.HadPreviousSyncAccount.SignedOutOnProfileLoad",
-      /*expected_count=*/0);
-}
 
 TEST_F(PrimaryAccountManagerTest, RestoreSyncAccountInfo) {
   user_prefs_.SetString(prefs::kGoogleServicesLastSyncingUsername,
@@ -972,39 +802,12 @@ TEST_F(PrimaryAccountManagerTest, RestoreFailedNotSyncing) {
           kEmptyAccountInfo_RestoreFailedNotSyncConsented);
 }
 
-TEST_F(PrimaryAccountManagerTest, RestoreFailedFeatureNotEnabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(kRestorePrimaryAccountInfo);
-
-  user_prefs_.SetString(prefs::kGoogleServicesLastSyncingUsername,
-                        "user@gmail.com");
-  user_prefs_.SetString(prefs::kGoogleServicesLastSyncingGaiaId, "gaia_id");
-  CoreAccountId account_id = account_tracker()->PickAccountIdForAccount(
-      GaiaId("gaia_id"), "user@gmail.com");
-  ASSERT_FALSE(account_id.empty());
-  ASSERT_TRUE(account_tracker()->GetAccountInfo(account_id).IsEmpty());
-  user_prefs_.SetString(prefs::kGoogleServicesAccountId, account_id.ToString());
-  user_prefs_.SetBoolean(prefs::kGoogleServicesConsentedToSync, true);
-  CreatePrimaryAccountManager();
-
-  EXPECT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
-  EXPECT_TRUE(account_tracker()->GetAccountInfo(account_id).IsEmpty());
-  CheckInitializeAccountInfoStateHistogram(
-      PrimaryAccountManager::InitializeAccountInfoState::
-          kEmptyAccountInfo_RestoreFailedAsRestoreFeatureIsDisabled);
-}
-
 TEST_F(PrimaryAccountManagerTest, ExplicitSigninPref) {
-  base::test::ScopedFeatureList feature{
-      switches::kExplicitBrowserSigninUIOnDesktop};
-
   CreatePrimaryAccountManager();
   CoreAccountId account_id =
       AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
 
   ASSERT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  ASSERT_FALSE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
 
   // Simulate an explicit signin through the Chrome Signin Intercept bubble.
   manager_->SetPrimaryAccountInfo(
@@ -1012,31 +815,26 @@ TEST_F(PrimaryAccountManagerTest, ExplicitSigninPref) {
       signin::ConsentLevel::kSignin,
       signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
 
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
   EXPECT_TRUE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  EXPECT_TRUE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
+#else
+  EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
+#endif
 
 #if !BUILDFLAG(IS_CHROMEOS)
   // Clearing signin.
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
 
   EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  EXPECT_FALSE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
 #endif
 }
 
 TEST_F(PrimaryAccountManagerTest, ImplicitSigninDoesNotSetExplicitSigninPref) {
-  base::test::ScopedFeatureList feature{
-      switches::kExplicitBrowserSigninUIOnDesktop};
-
   CreatePrimaryAccountManager();
   CoreAccountId account_id =
       AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
 
   ASSERT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  ASSERT_FALSE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
 
   // Simulate an implicit signin through a web signin event.
   manager_->SetPrimaryAccountInfo(account_tracker()->GetAccountInfo(account_id),
@@ -1044,61 +842,18 @@ TEST_F(PrimaryAccountManagerTest, ImplicitSigninDoesNotSetExplicitSigninPref) {
                                   signin_metrics::AccessPoint::kWebSignin);
 
   EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  EXPECT_FALSE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
-}
-
-TEST_F(PrimaryAccountManagerTest, ExplicitSigninFollowedByUnknownSignin) {
-  base::test::ScopedFeatureList feature{
-      switches::kExplicitBrowserSigninUIOnDesktop};
-
-  CreatePrimaryAccountManager();
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
-
-  ASSERT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  ASSERT_FALSE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
-
-  // Simulate an explicit signin through the Chrome Signin Intercept bubble.
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id),
-      signin::ConsentLevel::kSignin,
-      signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
-
-  EXPECT_TRUE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  EXPECT_TRUE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
-
-  // Creating a second account.
-  CoreAccountId account_id2 =
-      AddToAccountTracker(GaiaId("account_id2"), "user2@gmail.com");
-
-  // Simulating an sign in from an unknown access point without prior sign out.
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id2),
-      signin::ConsentLevel::kSignin, signin_metrics::AccessPoint::kUnknown);
-
-  // The explicit sign in pref should be cleared.
-  EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  EXPECT_FALSE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
 }
 
 TEST_F(PrimaryAccountManagerTest, ExplicitSigninFollowedByWebSignin) {
   // Web signin can trigger automatic sign in if the user previously enabled
   // automatic sign in. Signing in through WEB_SIGNIN should clear the
   // `prefs::kExplicitBrowserSignin` pref anyway.
-  base::test::ScopedFeatureList feature{
-      switches::kExplicitBrowserSigninUIOnDesktop};
 
   CreatePrimaryAccountManager();
   CoreAccountId account_id =
       AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
 
   ASSERT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  ASSERT_FALSE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
 
   // Simulate an explicit signin through the Chrome Signin Intercept bubble.
   manager_->SetPrimaryAccountInfo(
@@ -1106,9 +861,11 @@ TEST_F(PrimaryAccountManagerTest, ExplicitSigninFollowedByWebSignin) {
       signin::ConsentLevel::kSignin,
       signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
 
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
   EXPECT_TRUE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  EXPECT_TRUE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
+#else
+  EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
+#endif
 
   // Creating a second account.
   CoreAccountId account_id2 =
@@ -1122,163 +879,7 @@ TEST_F(PrimaryAccountManagerTest, ExplicitSigninFollowedByWebSignin) {
 
   // The explicit sign in pref should be reset.
   EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  EXPECT_FALSE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
 }
-
-TEST_F(
-    PrimaryAccountManagerTest,
-    ExplicitBrowserSigninDoesNotSetPrefWithExplicitBrowserSigninFeatureDisabled) {
-  base::test::ScopedFeatureList feature;
-  feature.InitAndDisableFeature(switches::kExplicitBrowserSigninUIOnDesktop);
-
-  CreatePrimaryAccountManager();
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
-
-  ASSERT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  ASSERT_FALSE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
-
-  // Simulate an explicit signin through the Chrome Signin Intercept bubble.
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id),
-      signin::ConsentLevel::kSignin,
-      signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
-
-  // Explicit pref is not set.
-  EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  // Internal version of the pref is set though.
-  EXPECT_TRUE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
-}
-
-TEST_F(PrimaryAccountManagerTest,
-       RollingBackUsersOfExplicitBrowserSigninPrefCheck) {
-  ASSERT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  ASSERT_FALSE(prefs()->GetBoolean(
-      kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
-
-  // Explicit sign in with `switches::kExplicitBrowserSigninUIOnDesktop` on.
-  {
-    base::test::ScopedFeatureList feature{
-        switches::kExplicitBrowserSigninUIOnDesktop};
-
-    CreatePrimaryAccountManager();
-    CoreAccountId account_id =
-        AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
-
-    // Simulate an explicit signin through the Chrome Signin Intercept bubble.
-    manager_->SetPrimaryAccountInfo(
-        account_tracker()->GetAccountInfo(account_id),
-        signin::ConsentLevel::kSignin,
-        signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
-
-    // The explicit sign in pref should be reset.
-    EXPECT_TRUE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-    EXPECT_TRUE(prefs()->GetBoolean(
-        kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
-  }
-
-  // Simulate a restart by shutting down the manager and creating a new one with
-  // `switches::kExplicitBrowserSigninUIOnDesktop` off.
-  ShutDownManager();
-  {
-    ASSERT_TRUE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-    ASSERT_TRUE(prefs()->GetBoolean(
-        kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
-
-    base::test::ScopedFeatureList feature;
-    feature.InitAndDisableFeature(switches::kExplicitBrowserSigninUIOnDesktop);
-
-    CreatePrimaryAccountManager();
-
-    // Explicit pref is cleared.
-    EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-    // Internal version of the pref is still set though.
-    EXPECT_TRUE(prefs()->GetBoolean(
-        kExplicitBrowserSigninWithoutFeatureEnabledForTesting));
-  }
-}
-
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-TEST_F(PrimaryAccountManagerTest, SigninAllowedPrefChangesWithinSession) {
-  base::test::ScopedFeatureList feature{
-      switches::kExplicitBrowserSigninUIOnDesktop};
-
-  CreatePrimaryAccountManager();
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
-
-  // Simulate an explicit signin through the Chrome Signin Intercept bubble.
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id),
-      signin::ConsentLevel::kSignin,
-      signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
-
-  ASSERT_TRUE(manager_->HasPrimaryAccount(signin::ConsentLevel::kSignin));
-
-  // Disable SigninAllowed pref.
-  prefs()->SetBoolean(prefs::kSigninAllowed, false);
-
-  EXPECT_FALSE(manager_->HasPrimaryAccount(signin::ConsentLevel::kSignin));
-}
-
-TEST_F(PrimaryAccountManagerTest, SigninAllowedPrefChangesAfterRestart) {
-  base::test::ScopedFeatureList feature{
-      switches::kExplicitBrowserSigninUIOnDesktop};
-
-  CreatePrimaryAccountManager();
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
-
-  // Simulate an explicit signin through the Chrome Signin Intercept bubble.
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id),
-      signin::ConsentLevel::kSignin,
-      signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
-
-  ASSERT_TRUE(manager_->HasPrimaryAccount(signin::ConsentLevel::kSignin));
-
-  // Making sure that a simple restart keeps the primary account.
-  ShutDownManager();
-  CreatePrimaryAccountManager();
-  ASSERT_TRUE(manager_->HasPrimaryAccount(signin::ConsentLevel::kSignin));
-
-  // This simulates changing the pref only after a restart, from settings for
-  // example.
-  ShutDownManager();
-  prefs()->SetBoolean(prefs::kSigninAllowed, false);
-
-  CreatePrimaryAccountManager();
-  EXPECT_FALSE(manager_->HasPrimaryAccount(signin::ConsentLevel::kSignin));
-}
-
-TEST_F(PrimaryAccountManagerTest, SigninAllowedPrefChangesWithSync) {
-  base::test::ScopedFeatureList feature{
-      switches::kExplicitBrowserSigninUIOnDesktop};
-
-  CreatePrimaryAccountManager();
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
-
-  // Simulate a user with sync consent.
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id),
-      signin::ConsentLevel::kSync,
-      signin_metrics::AccessPoint::kAvatarBubbleSignIn);
-
-  ASSERT_TRUE(manager_->HasPrimaryAccount(signin::ConsentLevel::kSync));
-
-  // Disable SigninAllowed pref.
-  prefs()->SetBoolean(prefs::kSigninAllowed, false);
-
-  // Sync status should be not be changed from the `PrimaryAccountManager`, it
-  // should be handled by the `PrimaryAccountPolicyManager`.
-  EXPECT_TRUE(manager_->HasPrimaryAccount(signin::ConsentLevel::kSync));
-}
-
-#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 TEST_F(PrimaryAccountManagerTest, AccountStoragePrefFeatureDisabled) {
   base::test::ScopedFeatureList feature;
@@ -1371,12 +972,165 @@ TEST_F(PrimaryAccountManagerTest, AccountStoragePrefNewUser) {
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 }
 
-// Test that the extensions explicit signin pref is set if the feature flag is
-// enabled and the user signs in through the extension install bubble.
-TEST_F(PrimaryAccountManagerTest, ExplicitSigninExtensionPref) {
-  base::test::ScopedFeatureList feature{
-      switches::kEnableExtensionsExplicitBrowserSignin};
+// Explicit sign-in prefs for bookmarks and extensions are only used on Dice
+// platforms.
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+// Test that the user cannot perform an explicit signin for bookmarks if the
+// feature flag is disabled.
+TEST_F(PrimaryAccountManagerTest, ExplicitSigninBookmarksPref_FlagNotEnabled) {
+  base::test::ScopedFeatureList feature;
+  feature.InitAndDisableFeature(switches::kSyncEnableBookmarksInTransportMode);
 
+  CreatePrimaryAccountManager();
+  GaiaId gaia_id("account_id");
+  CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
+
+  ASSERT_FALSE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+
+  // Sign in through the bookmark bubble, but this won't be an explicit signin
+  // since the feature flag is disabled.
+  manager_->SetPrimaryAccountInfo(account_tracker()->GetAccountInfo(account_id),
+                                  signin::ConsentLevel::kSignin,
+                                  signin_metrics::AccessPoint::kBookmarkBubble);
+
+  EXPECT_FALSE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+}
+
+// Test that the bookmarks explicit signin pref is preserved across restarts if
+// the feature flag is still enabled, but is reset to its default value (false)
+// if rhe feature flag is disabled.
+TEST_F(PrimaryAccountManagerTest,
+       RollingBackUsersOfBookmarksExplicitSigninPrefCheck) {
+  GaiaId gaia_id("account_id");
+  ASSERT_FALSE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+
+  // Explicit sign in with `switches::kSyncEnableBookmarksInTransportMode`
+  // on.
+  {
+    base::test::ScopedFeatureList feature{
+        switches::kSyncEnableBookmarksInTransportMode};
+
+    CreatePrimaryAccountManager();
+    CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
+
+    // Simulate an explicit signin through the bookmark bubble.
+    manager_->SetPrimaryAccountInfo(
+        account_tracker()->GetAccountInfo(account_id),
+        signin::ConsentLevel::kSignin,
+        signin_metrics::AccessPoint::kBookmarkBubble);
+
+    // The explicit sign in pref should now be true.
+    EXPECT_TRUE(
+        SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+  }
+
+  // Simulate a restart by shutting down the manager and creating a new one with
+  // `switches::kSyncEnableBookmarksInTransportMode` on.
+  ShutDownManager();
+  {
+    ASSERT_TRUE(
+        SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+
+    base::test::ScopedFeatureList feature{
+        switches::kSyncEnableBookmarksInTransportMode};
+
+    CreatePrimaryAccountManager();
+
+    // The explicit signin pref should still be true.
+    EXPECT_TRUE(
+        SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+  }
+
+  // Simulate a restart by shutting down the manager and creating a new one with
+  // `switches::kSyncEnableBookmarksInTransportMode` off.
+  ShutDownManager();
+  {
+    ASSERT_TRUE(
+        SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+
+    base::test::ScopedFeatureList feature;
+    feature.InitAndDisableFeature(
+        switches::kSyncEnableBookmarksInTransportMode);
+
+    CreatePrimaryAccountManager();
+
+    // The explicit signin pref should now be reset to its default value, which
+    // is false.
+    EXPECT_FALSE(
+        SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+  }
+}
+
+// TODO(crbug.com/475822503): Delete this test once Dice migration is complete.
+TEST_F(PrimaryAccountManagerTest,
+       ExplicitSigninPrefsClearedWhenImplicitlySigningIn) {
+  base::test::ScopedFeatureList feature;
+  feature.InitWithFeatures(
+      /*enabled_features=*/
+      {
+          switches::kEnablePreferencesAccountStorage,
+          switches::kSyncEnableBookmarksInTransportMode,
+      },
+      /*disabled_features=*/{});
+  GaiaId gaia_id("account_id");
+  // Set prefs set during an explicit signin.
+  prefs()->SetBoolean(prefs::kExplicitBrowserSignin, true);
+  prefs()->SetBoolean(prefs::kPrefsThemesSearchEnginesAccountStorageEnabled,
+                      true);
+  SigninPrefs(*prefs()).SetExtensionsExplicitBrowserSignin(gaia_id, true);
+  SigninPrefs(*prefs()).SetBookmarksExplicitBrowserSignin(gaia_id, true);
+
+  CreatePrimaryAccountManager();
+  CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
+
+  // Simulate an implicit signin.
+  manager_->SetPrimaryAccountInfo(account_tracker()->GetAccountInfo(account_id),
+                                  signin::ConsentLevel::kSignin,
+                                  signin_metrics::AccessPoint::kWebSignin);
+
+  // The explicit signin pref should be cleared.
+  EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
+
+  // Prefs, bookmarks and extensions explicit signin prefs should be cleared.
+  EXPECT_FALSE(prefs()->GetBoolean(
+      prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
+  EXPECT_FALSE(
+      SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
+  EXPECT_FALSE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+}
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+class PrimaryAccountManagerExplicitSigninForExtensionsAndBookmarksTest
+    : public PrimaryAccountManagerTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  PrimaryAccountManagerExplicitSigninForExtensionsAndBookmarksTest() {
+    const std::string param_state = GetParam() ? "true" : "false";
+    scoped_feature_list_.InitWithFeaturesAndParameters(
+        /*enabled_features=*/{{switches::kSyncEnableBookmarksInTransportMode,
+                               {}},
+                              {syncer::kReplaceSyncPromosWithSignInPromos,
+                               {{syncer::kExplicitSigninForExtensions.name,
+                                 param_state},
+                                {syncer::kExplicitSigninForBookmarks.name,
+                                 param_state}}}},
+        /*disabled_features=*/{});
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+// Test that the extensions explicit signin pref is set if
+// `switches::IsExtensionsExplicitBrowserSigninEnabled()` is enabled and the
+// user signs in through the extension install bubble.
+TEST_P(PrimaryAccountManagerExplicitSigninForExtensionsAndBookmarksTest,
+       ExplicitSigninExtensionPref) {
   CreatePrimaryAccountManager();
   GaiaId gaia_id("account_id");
   CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
@@ -1394,12 +1148,20 @@ TEST_F(PrimaryAccountManagerTest, ExplicitSigninExtensionPref) {
   EXPECT_TRUE(
       SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
 
-#if !BUILDFLAG(IS_CHROMEOS)
+  // Verify that we have logged a new opt in, both from the extension bubble and
+  // any access point.
+  histogram_tester_.ExpectUniqueSample(
+      "Signin.Extensions.ExplicitSigninFromExtensionInstallBubble",
+      /*sample=*/true, /*expected_bucket_count=*/1);
+  histogram_tester_.ExpectUniqueSample(
+      "Signin.Extensions.ExplicitSigninFromAnyAccessPoint",
+      /*sample=*/true, /*expected_bucket_count=*/1);
+
   // Clearing signin.
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
 
   // Now sign in with a different user through a non-extension access point.
-  // The pref should not record an extension explicit sign in for them.
+  // The pref should also record an extension explicit sign in for them.
   GaiaId other_gaia_id("other_account_id");
   CoreAccountId other_account_id =
       AddToAccountTracker(other_gaia_id, "user2@gmail.com");
@@ -1409,137 +1171,183 @@ TEST_F(PrimaryAccountManagerTest, ExplicitSigninExtensionPref) {
       signin::ConsentLevel::kSignin,
       signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
 
-  EXPECT_FALSE(
+  EXPECT_TRUE(
       SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(other_gaia_id));
 
-  // Quickly verify that the pref is still true for `gaia_id` even if that user
-  // signs in again with a non extensions access point.
-  EXPECT_TRUE(
-      SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
+  // Verify histograms as well that this was for a new opt-in.
+  histogram_tester_.ExpectUniqueSample(
+      "Signin.Extensions.ExplicitSigninFromExtensionInstallBubble",
+      /*sample=*/true, /*expected_bucket_count=*/1);
+  histogram_tester_.ExpectUniqueSample(
+      "Signin.Extensions.ExplicitSigninFromAnyAccessPoint",
+      /*sample=*/true, /*expected_bucket_count=*/2);
 
+  // Sign out, then sign in again through the extensions install bubble.
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id),
-      signin::ConsentLevel::kSignin,
-      signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
-
-  EXPECT_TRUE(
-      SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
-#endif
-}
-
-// Test that the extension explicit signin pref should not be set if the user
-// performs an explicit signin through a non extension access point.
-TEST_F(PrimaryAccountManagerTest,
-       ExplicitSigninExtensionPref_NonExtensionAccessPoint) {
-  base::test::ScopedFeatureList feature{
-      switches::kEnableExtensionsExplicitBrowserSignin};
-
-  CreatePrimaryAccountManager();
-  GaiaId gaia_id("account_id");
-  CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
-
-  ASSERT_FALSE(
-      SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
-
-  // Sign in through the Chrome Signin Intercept bubble. This shouldn't count
-  // as an extension explicit sign in.
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id),
-      signin::ConsentLevel::kSignin,
-      signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
-
-  EXPECT_FALSE(
-      SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
-}
-
-// Test that the user cannot perform an explicit signin for extensions if the
-// feature flag is disabled.
-TEST_F(PrimaryAccountManagerTest, ExplicitSigninExtensionPref_FlagNotEnabled) {
-  base::test::ScopedFeatureList feature;
-  feature.InitAndDisableFeature(
-      switches::kEnableExtensionsExplicitBrowserSignin);
-
-  CreatePrimaryAccountManager();
-  GaiaId gaia_id("account_id");
-  CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
-
-  ASSERT_FALSE(
-      SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
-
-  // Sign in through the extension install bubble, but this won't be an explicit
-  // signin since the feature flag is disabled.
   manager_->SetPrimaryAccountInfo(
       account_tracker()->GetAccountInfo(account_id),
       signin::ConsentLevel::kSignin,
       signin_metrics::AccessPoint::kExtensionInstallBubble);
 
+  // Verify that entries are recorded for existing opt-in.
+  histogram_tester_.ExpectBucketCount(
+      "Signin.Extensions.ExplicitSigninFromExtensionInstallBubble",
+      /*sample=*/true, /*expected_count=*/1);
+  histogram_tester_.ExpectBucketCount(
+      "Signin.Extensions.ExplicitSigninFromExtensionInstallBubble",
+      /*sample=*/false, /*expected_count=*/1);
+  histogram_tester_.ExpectBucketCount(
+      "Signin.Extensions.ExplicitSigninFromAnyAccessPoint",
+      /*sample=*/true, /*expected_count=*/2);
+  histogram_tester_.ExpectBucketCount(
+      "Signin.Extensions.ExplicitSigninFromAnyAccessPoint",
+      /*sample=*/false, /*expected_count=*/1);
+}
+
+// Test that the bookmarks explicit signin pref is set for all new sign-ins.
+TEST_P(PrimaryAccountManagerExplicitSigninForExtensionsAndBookmarksTest,
+       ExplicitSigninBookmarksPref) {
+  CreatePrimaryAccountManager();
+  GaiaId gaia_id("account_id");
+  CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
+
+  ASSERT_FALSE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+
+  // Simulate an explicit signin through the bookmark bubble.
+  manager_->SetPrimaryAccountInfo(account_tracker()->GetAccountInfo(account_id),
+                                  signin::ConsentLevel::kSignin,
+                                  signin_metrics::AccessPoint::kBookmarkBubble);
+
+  EXPECT_TRUE(SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+
+  // Clearing signin.
+  manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
+
+  // Now sign in with a different user through a non-bookmarks access point.
+  GaiaId other_gaia_id("other_account_id");
+  CoreAccountId other_account_id =
+      AddToAccountTracker(other_gaia_id, "user2@gmail.com");
+
+  manager_->SetPrimaryAccountInfo(
+      account_tracker()->GetAccountInfo(other_account_id),
+      signin::ConsentLevel::kSignin,
+      signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
+
+  EXPECT_TRUE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(other_gaia_id));
+
+  // Quickly verify that the pref is still true for `gaia_id`.
+  EXPECT_TRUE(SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+}
+
+TEST_P(PrimaryAccountManagerExplicitSigninForExtensionsAndBookmarksTest,
+       ExplicitSigninBookmarksPref_ResetWhenSyncTurnedOn) {
+  CreatePrimaryAccountManager();
+  GaiaId gaia_id("account_id");
+  CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
+
+  ASSERT_FALSE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+
+  manager_->SetPrimaryAccountInfo(
+      account_tracker()->GetAccountInfo(account_id),
+      signin::ConsentLevel::kSignin,
+      signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
+
+  ASSERT_TRUE(SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+
+  // Turn on sync. This should disable account storage for
+  // bookmarks again.
+  manager_->SetPrimaryAccountInfo(
+      account_tracker()->GetAccountInfo(account_id),
+      signin::ConsentLevel::kSync,
+      signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
+
+  EXPECT_FALSE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+  histogram_tester_.ExpectUniqueSample(
+      "Signin.Bookmarks.SyncTurnedOnWithAccountStorageEnabled",
+      /*sample=*/true, /*expected_bucket_count=*/1);
+}
+
+// Tests for users already signed `ExplicitSigninExtensionsPref` is only set to
+// true if the user belongs to the group with
+// `kReplaceSyncPromosWithSignInPromos` enabled but
+// `kExplicitSigninForExtensions` disabled.
+TEST_P(PrimaryAccountManagerExplicitSigninForExtensionsAndBookmarksTest,
+       ExplicitSigninExtensionsPref_AlreadySignedIn) {
+  GaiaId gaia_id("gaia_id");
+  CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
+  user_prefs_.SetString(prefs::kGoogleServicesAccountId, account_id.ToString());
+  user_prefs_.SetBoolean(prefs::kGoogleServicesConsentedToSync, false);
+
+  ASSERT_FALSE(
+      SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
+
+  CreatePrimaryAccountManager();
+
+  EXPECT_NE(GetParam(),
+            SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
+}
+
+// Tests for users already signed `ExplicitSigninBookmarksPref` is only set to
+// true if the user belongs to the group with
+// `kReplaceSyncPromosWithSignInPromos` enabled but
+// `kExplicitSigninForBookmarks` disabled.
+TEST_P(PrimaryAccountManagerExplicitSigninForExtensionsAndBookmarksTest,
+       ExplicitSigninBookmarksPref_AlreadySignedIn) {
+  GaiaId gaia_id("gaia_id");
+  CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
+  user_prefs_.SetString(prefs::kGoogleServicesAccountId, account_id.ToString());
+  user_prefs_.SetBoolean(prefs::kGoogleServicesConsentedToSync, false);
+
+  ASSERT_FALSE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+
+  CreatePrimaryAccountManager();
+
+  EXPECT_NE(GetParam(),
+            SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+}
+
+TEST_P(PrimaryAccountManagerExplicitSigninForExtensionsAndBookmarksTest,
+       ExplicitSigninExtensionsPref_AlreadySyncing) {
+  GaiaId gaia_id("gaia_id");
+  CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
+  user_prefs_.SetString(prefs::kGoogleServicesAccountId, account_id.ToString());
+  user_prefs_.SetBoolean(prefs::kGoogleServicesConsentedToSync, true);
+
+  ASSERT_FALSE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
+
+  CreatePrimaryAccountManager();
+
   EXPECT_FALSE(
       SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
 }
 
-// Test that the extension explicit signin pref is preserved across restarts if
-// the feature flag is still enabled, but is reset to its default value (false)
-// if rhe feature flag is disabled.
-TEST_F(PrimaryAccountManagerTest,
-       RollingBackUsersOfExtensionExplicitSigninPrefCheck) {
-  GaiaId gaia_id("account_id");
+TEST_P(PrimaryAccountManagerExplicitSigninForExtensionsAndBookmarksTest,
+       ExplicitSigninBookmarksPref_AlreadySyncing) {
+  GaiaId gaia_id("gaia_id");
+  CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
+  user_prefs_.SetString(prefs::kGoogleServicesAccountId, account_id.ToString());
+  user_prefs_.SetBoolean(prefs::kGoogleServicesConsentedToSync, true);
+
   ASSERT_FALSE(
-      SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
 
-  // Explicit sign in with `switches::kEnableExtensionsExplicitBrowserSignin`
-  // on.
-  {
-    base::test::ScopedFeatureList feature{
-        switches::kEnableExtensionsExplicitBrowserSignin};
+  CreatePrimaryAccountManager();
 
-    CreatePrimaryAccountManager();
-    CoreAccountId account_id = AddToAccountTracker(gaia_id, "user@gmail.com");
-
-    // Simulate an explicit signin through the Extension Install bubble.
-    manager_->SetPrimaryAccountInfo(
-        account_tracker()->GetAccountInfo(account_id),
-        signin::ConsentLevel::kSignin,
-        signin_metrics::AccessPoint::kExtensionInstallBubble);
-
-    // The explicit sign in pref should now be rue.
-    EXPECT_TRUE(
-        SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
-  }
-
-  // Simulate a restart by shutting down the manager and creating a new one with
-  // `switches::kExplicitBrowserSigninUIOnDesktop` on.
-  ShutDownManager();
-  {
-    ASSERT_TRUE(
-        SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
-
-    base::test::ScopedFeatureList feature{
-        switches::kEnableExtensionsExplicitBrowserSignin};
-
-    CreatePrimaryAccountManager();
-
-    // The explicit signin pref should still be true.
-    EXPECT_TRUE(
-        SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
-  }
-
-  // Simulate a restart by shutting down the manager and creating a new one with
-  // `switches::kExplicitBrowserSigninUIOnDesktop` off.
-  ShutDownManager();
-  {
-    ASSERT_TRUE(
-        SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
-
-    base::test::ScopedFeatureList feature;
-    feature.InitAndDisableFeature(
-        switches::kEnableExtensionsExplicitBrowserSignin);
-
-    CreatePrimaryAccountManager();
-
-    // The explicit signin pref should now be reset to its default value, which
-    // is false.
-    EXPECT_FALSE(
-        SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
-  }
+  EXPECT_FALSE(
+      SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PrimaryAccountManagerExplicitSigninForExtensionsAndBookmarksTest,
+    testing::Bool(),
+    [](const testing::TestParamInfo<bool>& info) {
+      return info.param ? "ExplicitSigninTrue" : "ExplicitSigninFalse";
+    });
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)

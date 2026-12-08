@@ -7,18 +7,20 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "android-desktop-x64-compile-rel",
-              "project": "chromium"
+              "project": "chromium-m147"
             },
             "builder_spec": {
-              "build_gs_bucket": "chromium-android-desktop-archive",
               "builder_group": "chromium.android.desktop",
               "execution_mode": "COMPILE_AND_TEST",
               "legacy_android_config": {
-                "config": "x64_builder_mb"
+                "config": "base_config"
               },
               "legacy_chromium_config": {
+                "apply_configs": [
+                  "mb"
+                ],
                 "build_config": "Release",
-                "config": "android",
+                "config": "main_builder",
                 "target_arch": "intel",
                 "target_bits": 64,
                 "target_platform": "android"
@@ -35,18 +37,20 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "android-desktop-x64-rel-15-tests",
-              "project": "chromium"
+              "project": "chromium-m147"
             },
             "builder_spec": {
-              "build_gs_bucket": "chromium-android-desktop-archive",
               "builder_group": "chromium.android.desktop",
               "execution_mode": "TEST",
               "legacy_android_config": {
-                "config": "x64_builder_mb"
+                "config": "base_config"
               },
               "legacy_chromium_config": {
+                "apply_configs": [
+                  "mb"
+                ],
                 "build_config": "Release",
-                "config": "android",
+                "config": "main_builder",
                 "target_arch": "intel",
                 "target_bits": 64,
                 "target_platform": "android"
@@ -60,7 +64,7 @@
               "parent": {
                 "bucket": "ci",
                 "builder": "android-desktop-x64-compile-rel",
-                "project": "chromium"
+                "project": "chromium-m147"
               }
             }
           }
@@ -70,20 +74,18 @@
         {
           "bucket": "ci",
           "builder": "android-desktop-x64-rel-15-tests",
-          "project": "chromium"
+          "project": "chromium-m147"
         }
       ],
       "mirroring_builder_group_and_names": [
-        {
-          "builder": "android-desktop-15-x64-rel",
-          "group": "tryserver.chromium.android"
-        },
         {
           "builder": "android-desktop-x64-rel",
           "group": "tryserver.chromium.android"
         }
       ],
-      "targets_spec_directory": "src/infra/config/generated/builders/ci/android-desktop-x64-rel-15-tests/targets"
+      "retry_failed_shards": true,
+      "retry_invalid_shards": true,
+      "targets_spec_directory": "infra/config/generated/builders/ci/android-desktop-x64-rel-15-tests/targets"
     }
   },
   "$recipe_engine/resultdb/test_presentation": {
@@ -95,10 +97,10 @@
   },
   "builder_group": "chromium.android.desktop",
   "gardener_rotations": [
-    "android"
+    "chrome_browser_release"
   ],
   "recipe": "chromium",
   "sheriff_rotations": [
-    "android"
+    "chrome_browser_release"
   ]
 }

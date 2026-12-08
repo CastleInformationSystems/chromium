@@ -18,11 +18,9 @@
 #include "base/barrier_closure.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/functional/concurrent_callbacks.h"
 #include "base/functional/concurrent_closures.h"
@@ -32,6 +30,7 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/not_fatal_until.h"
+#include "base/numerics/clamped_math.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/rand_util.h"
 #include "base/sequence_checker.h"
@@ -61,7 +60,6 @@
 #include "storage/browser/quota/quota_client_type.h"
 #include "storage/browser/quota/quota_features.h"
 #include "storage/browser/quota/quota_macros.h"
-#include "storage/browser/quota/quota_manager_observer.mojom-forward.h"
 #include "storage/browser/quota/quota_manager_observer.mojom.h"
 #include "storage/browser/quota/quota_manager_proxy.h"
 #include "storage/browser/quota/quota_override_handle.h"
@@ -71,10 +69,11 @@
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/quota/quota_types.mojom-shared.h"
 #include "third_party/blink/public/mojom/storage_key/storage_key.mojom.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
+#include "url/gurl.h"
 #include "url/origin.h"
 
 using ::blink::StorageKey;
-using ::blink::mojom::StorageType;
 
 namespace storage {
 
@@ -104,14 +103,6 @@ constexpr base::TimeDelta kStoragePressureCheckDiskStatsInterval =
 constexpr base::FilePath::CharType kMediaLicenseDirectory[] =
     FILE_PATH_LITERAL("Media Licenses");
 
-bool IsSupportedType(StorageType type) {
-  return type == StorageType::kTemporary || type == StorageType::kSyncable;
-}
-
-bool IsSupportedIncognitoType(StorageType type) {
-  return type == StorageType::kTemporary;
-}
-
 void ReportDatabaseDisabledReason(DatabaseDisabledReason reason) {
   base::UmaHistogramEnumeration("Quota.QuotaDatabaseDisabled", reason);
 }
@@ -122,7 +113,6 @@ void DidGetUsageAndQuotaStripBreakdown(
     int64_t usage,
     int64_t quota,
     blink::mojom::UsageBreakdownPtr usage_breakdown) {
-  DCHECK(callback);
   std::move(callback).Run(status, usage, quota);
 }
 
@@ -133,7 +123,6 @@ void DidGetUsageAndQuotaStripOverride(
     int64_t quota,
     bool is_override_enabled,
     blink::mojom::UsageBreakdownPtr usage_breakdown) {
-  DCHECK(callback);
   std::move(callback).Run(status, usage, quota, std::move(usage_breakdown));
 }
 
@@ -141,6 +130,23 @@ base::FilePath CreateMediaLicenseBucketPath(const base::FilePath& profile_path,
                                             const BucketLocator& bucket) {
   base::FilePath bucket_directory = CreateBucketPath(profile_path, bucket);
   return bucket_directory.Append(kMediaLicenseDirectory);
+}
+
+int64_t CalculateReportedQuota(int64_t total_space_bytes, int64_t usage_bytes) {
+  base::ClampedNumeric<int64_t> clamped_total_space_bytes(total_space_bytes);
+  base::ClampedNumeric<int64_t> clamped_usage_bytes(usage_bytes);
+  if (clamped_total_space_bytes >= 10 * QuotaManagerImpl::kGBytes) {
+    return clamped_usage_bytes + 10 * QuotaManagerImpl::kGBytes;
+  }
+
+  // Generally, we report a quota value of 10 GiB. However, if there is less
+  // than 10 GiB of disk space, the quota value we report is disk space rounded
+  // up to the nearest 1 GiB.
+  base::ClampedNumeric<int64_t> rounded_total_space_gib =
+      (clamped_total_space_bytes / QuotaManagerImpl::kGBytes) +
+      (clamped_total_space_bytes % QuotaManagerImpl::kGBytes != 0);
+  return clamped_usage_bytes +
+         rounded_total_space_gib * QuotaManagerImpl::kGBytes;
 }
 
 }  // namespace
@@ -156,32 +162,30 @@ QuotaManagerImpl::QuotaOverride::~QuotaOverride() = default;
 
 class QuotaManagerImpl::UsageAndQuotaInfoGatherer : public QuotaTask {
  public:
-  UsageAndQuotaInfoGatherer(QuotaManagerImpl* manager,
-                            const StorageKey& storage_key,
-                            StorageType type,
-                            bool is_incognito,
-                            UsageAndQuotaForDevtoolsCallback callback)
+  UsageAndQuotaInfoGatherer(
+      QuotaManagerImpl* manager,
+      const StorageKey& storage_key,
+      bool is_incognito,
+      UsageAndQuotaWithBreakdownAndOverrideFlagCallback callback)
       : QuotaTask(manager),
         storage_key_(storage_key),
         callback_(std::move(callback)),
-        type_(type),
-        is_unlimited_(manager->IsStorageUnlimited(storage_key_, type_)),
+        is_unlimited_(manager->IsStorageUnlimited(storage_key_)),
         is_incognito_(is_incognito) {
-    DCHECK(manager);
-    DCHECK(callback_);
+    CHECK(manager, base::NotFatalUntil::M148);
+    CHECK(callback_, base::NotFatalUntil::M148);
   }
 
-  UsageAndQuotaInfoGatherer(QuotaManagerImpl* manager,
-                            const BucketInfo& bucket_info,
-                            bool is_incognito,
-                            UsageAndQuotaForDevtoolsCallback callback)
+  UsageAndQuotaInfoGatherer(
+      QuotaManagerImpl* manager,
+      const BucketInfo& bucket_info,
+      bool is_incognito,
+      UsageAndQuotaWithBreakdownAndOverrideFlagCallback callback)
       : UsageAndQuotaInfoGatherer(manager,
                                   bucket_info.storage_key,
-                                  bucket_info.type,
                                   is_incognito,
                                   std::move(callback)) {
     bucket_info_ = bucket_info;
-    DCHECK_EQ(StorageType::kTemporary, type_);
   }
 
  protected:
@@ -204,10 +208,9 @@ class QuotaManagerImpl::UsageAndQuotaInfoGatherer : public QuotaTask {
                          concurrent.CreateClosure()));
     } else {
       manager()->GetStorageKeyUsageWithBreakdown(
-          storage_key_, type_,
-          base::BindOnce(&UsageAndQuotaInfoGatherer::OnGotUsage,
-                         weak_factory_.GetWeakPtr(),
-                         concurrent.CreateClosure()));
+          storage_key_, base::BindOnce(&UsageAndQuotaInfoGatherer::OnGotUsage,
+                                       weak_factory_.GetWeakPtr(),
+                                       concurrent.CreateClosure()));
     }
 
     // Determine storage_key_quota differently depending on type.
@@ -267,8 +270,7 @@ class QuotaManagerImpl::UsageAndQuotaInfoGatherer : public QuotaTask {
                                  : blink::mojom::QuotaStatusCode::kUnknown,
                              usage_, quota, quota_override_size.has_value(),
                              std::move(usage_breakdown_));
-    if (type_ == StorageType::kTemporary && !is_incognito_ && !is_unlimited_ &&
-        !bucket_info_) {
+    if (!is_incognito_ && !is_unlimited_ && !bucket_info_) {
       UMA_HISTOGRAM_MBYTES("Quota.QuotaForOrigin", quota);
       UMA_HISTOGRAM_MBYTES("Quota.UsageByOrigin", usage_);
       if (quota > 0) {
@@ -289,11 +291,9 @@ class QuotaManagerImpl::UsageAndQuotaInfoGatherer : public QuotaTask {
   void OnGotSettings(base::OnceClosure callback,
                      const QuotaSettings& settings) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK(callback);
-
     settings_ = settings;
     const int64_t quota =
-        manager()->GetQuotaForStorageKey(storage_key_, type_, settings);
+        manager()->GetQuotaForStorageKey(storage_key_, settings);
     if (quota != kNoLimit) {
       SetDesiredStorageKeyQuota(quota);
     }
@@ -305,9 +305,8 @@ class QuotaManagerImpl::UsageAndQuotaInfoGatherer : public QuotaTask {
                      int64_t total_space,
                      int64_t available_space) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK(callback);
-    DCHECK_GE(total_space, 0);
-    DCHECK_GE(available_space, 0);
+    CHECK_GE(total_space, 0, base::NotFatalUntil::M148);
+    CHECK_GE(available_space, 0, base::NotFatalUntil::M148);
 
     total_space_ = total_space;
     available_space_ = available_space;
@@ -318,15 +317,14 @@ class QuotaManagerImpl::UsageAndQuotaInfoGatherer : public QuotaTask {
                   int64_t usage,
                   blink::mojom::UsageBreakdownPtr usage_breakdown) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK(callback);
-    DCHECK_GE(usage, -1);
-    DCHECK(usage_breakdown);
-    DCHECK_GE(usage_breakdown->backgroundFetch, 0);
-    DCHECK_GE(usage_breakdown->fileSystem, 0);
-    DCHECK_GE(usage_breakdown->indexedDatabase, 0);
-    DCHECK_GE(usage_breakdown->serviceWorker, 0);
-    DCHECK_GE(usage_breakdown->serviceWorkerCache, 0);
-    DCHECK_GE(usage_breakdown->webSql, 0);
+    CHECK_GE(usage, -1, base::NotFatalUntil::M148);
+    CHECK(usage_breakdown, base::NotFatalUntil::M148);
+    CHECK_GE(usage_breakdown->backgroundFetch, 0, base::NotFatalUntil::M148);
+    CHECK_GE(usage_breakdown->fileSystem, 0, base::NotFatalUntil::M148);
+    CHECK_GE(usage_breakdown->indexedDatabase, 0, base::NotFatalUntil::M148);
+    CHECK_GE(usage_breakdown->serviceWorker, 0, base::NotFatalUntil::M148);
+    CHECK_GE(usage_breakdown->serviceWorkerCache, 0, base::NotFatalUntil::M148);
+    CHECK_GE(usage_breakdown->webSql, 0, base::NotFatalUntil::M148);
 
     usage_ = usage;
     usage_breakdown_ = std::move(usage_breakdown);
@@ -335,7 +333,7 @@ class QuotaManagerImpl::UsageAndQuotaInfoGatherer : public QuotaTask {
 
   void SetDesiredStorageKeyQuota(int64_t quota) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK_GE(quota, 0);
+    CHECK_GE(quota, 0, base::NotFatalUntil::M148);
 
     desired_storage_key_quota_ = quota;
   }
@@ -345,8 +343,7 @@ class QuotaManagerImpl::UsageAndQuotaInfoGatherer : public QuotaTask {
   // Non-null iff usage info is to be gathered for an individual bucket. If
   // null, usage is gathered for all buckets in the given host/StorageKey.
   std::optional<BucketInfo> bucket_info_;
-  QuotaManagerImpl::UsageAndQuotaForDevtoolsCallback callback_;
-  const StorageType type_;
+  QuotaManagerImpl::UsageAndQuotaWithBreakdownAndOverrideFlagCallback callback_;
   const bool is_unlimited_;
   const bool is_incognito_;
 
@@ -376,9 +373,9 @@ class QuotaManagerImpl::EvictionRoundInfoHelper {
       : manager_(manager),
         callback_(std::move(callback)),
         completion_closure_(std::move(completion_closure)) {
-    DCHECK(manager_);
-    DCHECK(callback_);
-    DCHECK(completion_closure_);
+    CHECK(manager_, base::NotFatalUntil::M148);
+    CHECK(callback_, base::NotFatalUntil::M148);
+    CHECK(completion_closure_, base::NotFatalUntil::M148);
   }
 
   void Run() {
@@ -416,7 +413,7 @@ class QuotaManagerImpl::EvictionRoundInfoHelper {
 
   void OnGotSettings(base::OnceClosure barrier_closure,
                      const QuotaSettings& settings) {
-    DCHECK(barrier_closure);
+    CHECK(barrier_closure, base::NotFatalUntil::M148);
 
     settings_ = settings;
     std::move(barrier_closure).Run();
@@ -425,9 +422,9 @@ class QuotaManagerImpl::EvictionRoundInfoHelper {
   void OnGotCapacity(base::OnceClosure barrier_closure,
                      int64_t total_space,
                      int64_t available_space) {
-    DCHECK(barrier_closure);
-    DCHECK_GE(total_space, 0);
-    DCHECK_GE(available_space, 0);
+    CHECK(barrier_closure, base::NotFatalUntil::M148);
+    CHECK_GE(total_space, 0, base::NotFatalUntil::M148);
+    CHECK_GE(available_space, 0, base::NotFatalUntil::M148);
 
     total_space_ = total_space;
     available_space_ = available_space;
@@ -439,15 +436,13 @@ class QuotaManagerImpl::EvictionRoundInfoHelper {
     int64_t consumed_space = total_space_ - available_space_;
     if (consumed_space < settings_.pool_size &&
         available_space_ > settings_.should_remain_available) {
-      DCHECK(!global_usage_is_complete_);
-      global_usage_ =
-          manager_->GetUsageTracker(StorageType::kTemporary)->GetCachedUsage();
+      CHECK(!global_usage_is_complete_, base::NotFatalUntil::M148);
+      global_usage_ = manager_->GetUsageTracker()->GetCachedUsage();
       // `this` may be deleted during this Complete() call.
       Completed();
       return;
     }
     manager_->GetGlobalUsage(
-        StorageType::kTemporary,
         base::BindOnce(&EvictionRoundInfoHelper::OnGotGlobalUsage,
                        weak_factory_.GetWeakPtr()));
   }
@@ -480,24 +475,15 @@ class QuotaManagerImpl::GetUsageInfoTask : public QuotaTask {
  public:
   GetUsageInfoTask(QuotaManagerImpl* manager, GetUsageInfoCallback callback)
       : QuotaTask(manager), callback_(std::move(callback)) {
-    DCHECK(manager);
-    DCHECK(callback_);
+    CHECK(manager, base::NotFatalUntil::M148);
+    CHECK(callback_, base::NotFatalUntil::M148);
   }
 
  protected:
   void Run() override {
-    remaining_trackers_ = 2;
     // This will populate cached hosts and usage info.
-    manager()
-        ->GetUsageTracker(StorageType::kTemporary)
-        ->GetGlobalUsage(base::BindOnce(&GetUsageInfoTask::DidGetGlobalUsage,
-                                        weak_factory_.GetWeakPtr(),
-                                        StorageType::kTemporary));
-    manager()
-        ->GetUsageTracker(StorageType::kSyncable)
-        ->GetGlobalUsage(base::BindOnce(&GetUsageInfoTask::DidGetGlobalUsage,
-                                        weak_factory_.GetWeakPtr(),
-                                        StorageType::kSyncable));
+    manager()->GetUsageTracker()->GetGlobalUsage(base::BindOnce(
+        &GetUsageInfoTask::DidGetGlobalUsage, weak_factory_.GetWeakPtr()));
   }
 
   void Completed() override {
@@ -506,21 +492,18 @@ class QuotaManagerImpl::GetUsageInfoTask : public QuotaTask {
   }
 
  private:
-  void AddEntries(StorageType type, UsageTracker& tracker) {
+  void AddEntries(UsageTracker& tracker) {
     std::map<std::string, int64_t> host_usage = tracker.GetCachedHostsUsage();
     for (const auto& host_usage_pair : host_usage) {
-      entries_.emplace_back(host_usage_pair.first, type,
-                            host_usage_pair.second);
+      entries_.emplace_back(host_usage_pair.first, host_usage_pair.second);
     }
-    if (--remaining_trackers_ == 0) {
-      CallCompleted();
-    }
+    CallCompleted();
   }
 
-  void DidGetGlobalUsage(StorageType type, int64_t, int64_t) {
-    UsageTracker* tracker = manager()->GetUsageTracker(type);
-    DCHECK(tracker);
-    AddEntries(type, *tracker);
+  void DidGetGlobalUsage(int64_t, int64_t) {
+    UsageTracker* tracker = manager()->GetUsageTracker();
+    CHECK(tracker, base::NotFatalUntil::M148);
+    AddEntries(*tracker);
   }
 
   QuotaManagerImpl* manager() const {
@@ -529,17 +512,17 @@ class QuotaManagerImpl::GetUsageInfoTask : public QuotaTask {
 
   GetUsageInfoCallback callback_;
   UsageInfoEntries entries_;
-  int remaining_trackers_;
   base::WeakPtrFactory<GetUsageInfoTask> weak_factory_{this};
 };
 
 class QuotaManagerImpl::StorageKeyGathererTask {
  public:
-  StorageKeyGathererTask(QuotaManagerImpl* manager,
-                         base::OnceCallback<void(StorageKeysByType)> callback)
+  StorageKeyGathererTask(
+      QuotaManagerImpl* manager,
+      base::OnceCallback<void(std::set<StorageKey>)> callback)
       : manager_(manager), callback_(std::move(callback)) {
-    DCHECK(manager_);
-    DCHECK(callback_);
+    CHECK(manager_, base::NotFatalUntil::M148);
+    CHECK(callback_, base::NotFatalUntil::M148);
   }
 
   void Run() {
@@ -550,8 +533,11 @@ class QuotaManagerImpl::StorageKeyGathererTask {
 #endif  // DCHECK_IS_ON()
 
     base::ConcurrentClosures concurrent;
-    GetStorageKeysForType(StorageType::kTemporary, concurrent);
-    GetStorageKeysForType(StorageType::kSyncable, concurrent);
+    for (const auto& client_and_type : manager_->client_types_) {
+      client_and_type.first->GetDefaultStorageKeys(base::BindOnce(
+          &StorageKeyGathererTask::DidGetStorageKeys,
+          weak_factory_.GetWeakPtr(), concurrent.CreateClosure()));
+    }
     std::move(concurrent)
         .Done(
             base::BindOnce(&QuotaManagerImpl::StorageKeyGathererTask::Completed,
@@ -559,29 +545,10 @@ class QuotaManagerImpl::StorageKeyGathererTask {
   }
 
  private:
-  void GetStorageKeysForType(StorageType type,
-                             base::ConcurrentClosures& concurrent) {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    auto client_map_it = manager_->client_types_.find(type);
-    CHECK(client_map_it != manager_->client_types_.end(),
-          base::NotFatalUntil::M130);
-
-    for (const auto& client_and_type : client_map_it->second) {
-      client_and_type.first->GetStorageKeysForType(
-          type, base::BindOnce(&StorageKeyGathererTask::DidGetStorageKeys,
-                               weak_factory_.GetWeakPtr(), type,
-                               concurrent.CreateClosure()));
-    }
-  }
-
-  void DidGetStorageKeys(StorageType type,
-                         base::OnceClosure callback,
+  void DidGetStorageKeys(base::OnceClosure callback,
                          const std::vector<StorageKey>& storage_keys) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK(callback);
-
-    storage_keys_by_type_[type].insert(storage_keys.begin(),
-                                       storage_keys.end());
+    storage_keys_.insert(storage_keys.begin(), storage_keys.end());
     std::move(callback).Run();
   }
 
@@ -593,14 +560,14 @@ class QuotaManagerImpl::StorageKeyGathererTask {
 #endif  // DCHECK_IS_ON()
 
     // Deletes `this`.
-    std::move(callback_).Run(storage_keys_by_type_);
+    std::move(callback_).Run(storage_keys_);
   }
 
   SEQUENCE_CHECKER(sequence_checker_);
   raw_ptr<QuotaManagerImpl> manager_ GUARDED_BY_CONTEXT(sequence_checker_);
-  base::OnceCallback<void(StorageKeysByType)> callback_
+  base::OnceCallback<void(std::set<StorageKey>)> callback_
       GUARDED_BY_CONTEXT(sequence_checker_);
-  StorageKeysByType storage_keys_by_type_ GUARDED_BY_CONTEXT(sequence_checker_);
+  std::set<StorageKey> storage_keys_ GUARDED_BY_CONTEXT(sequence_checker_);
 
 #if DCHECK_IS_ON()
   bool run_called_ = false;
@@ -635,7 +602,7 @@ class QuotaManagerImpl::BucketDataDeleter {
         quota_client_types_(std::move(quota_client_types)),
         commit_immediately_(commit_immediately),
         callback_(std::move(callback)) {
-    DCHECK(manager_);
+    CHECK(manager_, base::NotFatalUntil::M148);
     // TODO(crbug.com/40058632): Convert back into DCHECKs once issue is
     // resolved.
     CHECK(callback_);
@@ -658,12 +625,10 @@ class QuotaManagerImpl::BucketDataDeleter {
     run_called_ = true;
 #endif  // DCHECK_IS_ON()
 
-    DCHECK(manager_->client_types_.contains(bucket_.type));
+    remaining_clients_ = manager_->client_types_.size();
+    UsageTracker* usage_tracker = manager_->GetUsageTracker();
 
-    remaining_clients_ = manager_->client_types_[bucket_.type].size();
-    UsageTracker* usage_tracker = manager_->GetUsageTracker(bucket_.type);
-
-    for (const auto& client_and_type : manager_->client_types_[bucket_.type]) {
+    for (const auto& client_and_type : manager_->client_types_) {
       mojom::QuotaClient* client = client_and_type.first;
       QuotaClientType client_type = client_and_type.second;
       if (quota_client_types_.contains(client_type)) {
@@ -675,9 +640,10 @@ class QuotaManagerImpl::BucketDataDeleter {
             {"storage_key: ", bucket_.storage_key.Serialize(),
              ", is_default: ", bucket_.is_default ? "true" : "false",
              ", id: ", base::NumberToString(bucket_.id.value())});
-        TRACE_EVENT_NESTABLE_ASYNC_BEGIN2(
-            "browsing_data", "QuotaManagerImpl::BucketDataDeleter",
-            ++tracing_id, "client_type", client_type, "bucket", bucket_params);
+        TRACE_EVENT_BEGIN("browsing_data",
+                          "QuotaManagerImpl::BucketDataDeleter",
+                          perfetto::Track(++tracing_id), "client_type",
+                          client_type, "bucket", bucket_params);
         client->DeleteBucketData(
             bucket_, base::BindOnce(&BucketDataDeleter::DidDeleteBucketData,
                                     weak_factory_.GetWeakPtr(), tracing_id));
@@ -701,9 +667,10 @@ class QuotaManagerImpl::BucketDataDeleter {
   void DidDeleteBucketData(int tracing_id,
                            blink::mojom::QuotaStatusCode status) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK_GT(remaining_clients_, 0u);
-    TRACE_EVENT_NESTABLE_ASYNC_END0(
-        "browsing_data", "QuotaManagerImpl::BucketDataDeleter", tracing_id);
+    CHECK_GT(remaining_clients_, 0u, base::NotFatalUntil::M148);
+    TRACE_EVENT_END("browsing_data",
+                    /*"QuotaManagerImpl::BucketDataDeleter"*/
+                    perfetto::Track(tracing_id));
 
     if (status != blink::mojom::QuotaStatusCode::kOk) {
       ++error_count_;
@@ -791,8 +758,8 @@ class QuotaManagerImpl::BucketSetDataDeleter {
       base::OnceCallback<void(BucketSetDataDeleter*,
                               blink::mojom::QuotaStatusCode)> callback)
       : manager_(manager), callback_(std::move(callback)) {
-    DCHECK(manager_);
-    DCHECK(callback_);
+    CHECK(manager_, base::NotFatalUntil::M148);
+    CHECK(callback_, base::NotFatalUntil::M148);
   }
 
   ~BucketSetDataDeleter() {
@@ -851,9 +818,9 @@ class QuotaManagerImpl::BucketSetDataDeleter {
   void DidDeleteBucketData(BucketDataDeleter* deleter,
                            QuotaErrorOr<mojom::BucketTableEntryPtr> entry) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK(deleter->completed());
+    CHECK(deleter->completed(), base::NotFatalUntil::M148);
 
-    DCHECK(base::Contains(bucket_deleters_, deleter));
+    DCHECK(bucket_deleters_.contains(deleter));
     bucket_deleters_.erase(deleter);
 
     if (!entry.has_value()) {
@@ -867,8 +834,6 @@ class QuotaManagerImpl::BucketSetDataDeleter {
 
   void Complete(bool success) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    DCHECK(callback_);
-
     // May delete `this`.
     std::move(callback_).Run(
         this, success
@@ -896,28 +861,23 @@ class QuotaManagerImpl::BucketSetDataDeleter {
 class QuotaManagerImpl::StorageCleanupHelper : public QuotaTask {
  public:
   StorageCleanupHelper(QuotaManagerImpl* manager,
-                       StorageType type,
                        QuotaClientTypes quota_client_types,
                        base::OnceClosure callback)
       : QuotaTask(manager),
-        type_(type),
         quota_client_types_(std::move(quota_client_types)),
         callback_(std::move(callback)) {
-    DCHECK(manager);
-    DCHECK(manager->client_types_.contains(type_));
-    DCHECK(callback_);
+    CHECK(manager, base::NotFatalUntil::M148);
+    CHECK(callback_, base::NotFatalUntil::M148);
   }
 
  protected:
   void Run() override {
-    DCHECK(manager()->client_types_.contains(type_));
-
     base::ConcurrentClosures concurrent;
-    for (const auto& client_and_type : manager()->client_types_[type_]) {
+    for (const auto& client_and_type : manager()->client_types_) {
       mojom::QuotaClient* client = client_and_type.first;
       QuotaClientType client_type = client_and_type.second;
       if (quota_client_types_.contains(client_type)) {
-        client->PerformStorageCleanup(type_, concurrent.CreateClosure());
+        client->PerformStorageCleanup(concurrent.CreateClosure());
       }
     }
     std::move(concurrent)
@@ -942,7 +902,6 @@ class QuotaManagerImpl::StorageCleanupHelper : public QuotaTask {
     return static_cast<QuotaManagerImpl*>(observer());
   }
 
-  const StorageType type_;
   const QuotaClientTypes quota_client_types_;
   base::OnceClosure callback_;
   base::WeakPtrFactory<StorageCleanupHelper> weak_factory_{this};
@@ -958,7 +917,7 @@ class QuotaManagerImpl::StorageCleanupHelper : public QuotaTask {
 class QuotaManagerImpl::DumpBucketTableHelper {
  public:
   QuotaError DumpBucketTableOnDBThread(QuotaDatabase* database) {
-    DCHECK(database);
+    CHECK(database, base::NotFatalUntil::M148);
     return database->DumpBucketTable(base::BindRepeating(
         &DumpBucketTableHelper::AppendEntry, base::Unretained(this)));
   }
@@ -990,7 +949,8 @@ QuotaManagerImpl::QuotaManagerImpl(
     const base::FilePath& profile_path,
     scoped_refptr<base::SingleThreadTaskRunner> io_thread,
     scoped_refptr<SpecialStoragePolicy> special_storage_policy,
-    const GetQuotaSettingsFunc& get_settings_function)
+    const GetQuotaSettingsFunc& get_settings_function,
+    bool report_static_storage_quota)
     : RefCountedDeleteOnSequence<QuotaManagerImpl>(io_thread),
       is_incognito_(is_incognito),
       profile_path_(profile_path),
@@ -998,13 +958,12 @@ QuotaManagerImpl::QuotaManagerImpl(
                                                      io_thread,
                                                      profile_path)),
       io_thread_(std::move(io_thread)),
-      db_runner_(base::ThreadPool::CreateSequencedTaskRunner(
-          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
-           base::TaskShutdownBehavior::BLOCK_SHUTDOWN})),
       get_settings_function_(get_settings_function),
       special_storage_policy_(std::move(special_storage_policy)),
-      get_volume_info_fn_(&QuotaManagerImpl::GetVolumeInfo) {
-  DCHECK_EQ(settings_.refresh_interval, base::TimeDelta::Max());
+      get_volume_info_fn_(&QuotaManagerImpl::GetVolumeInfo),
+      report_static_storage_quota_(report_static_storage_quota) {
+  CHECK_EQ(settings_.refresh_interval, base::TimeDelta::Max(),
+           base::NotFatalUntil::M148);
   if (!get_settings_function.is_null()) {
     // Reset the interval to ensure we use the get_settings_function
     // the first times settings_ is needed.
@@ -1013,6 +972,17 @@ QuotaManagerImpl::QuotaManagerImpl(
         base::SingleThreadTaskRunner::GetCurrentDefault();
   }
   DETACH_FROM_SEQUENCE(sequence_checker_);
+
+  base::TaskTraits traits{base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+                          base::TaskShutdownBehavior::BLOCK_SHUTDOWN};
+  if (profile_path_.empty()) {
+    db_runner_ = base::ThreadPool::CreateSequencedTaskRunner(traits);
+  } else {
+    // Note that this path is not quite what's actually used by the database,
+    // but all it needs is to be unique relative to all other Chromium features.
+    db_runner_ = base::ThreadPool::CreateSequencedTaskRunnerForResource(
+        traits, profile_path_.AppendASCII(QuotaDatabase::kDatabaseName));
+  }
 }
 
 void QuotaManagerImpl::SetQuotaSettings(const QuotaSettings& settings) {
@@ -1026,7 +996,6 @@ void QuotaManagerImpl::UpdateOrCreateBucket(
     const BucketInitParams& bucket_params,
     base::OnceCallback<void(QuotaErrorOr<BucketInfo>)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1046,7 +1015,7 @@ void QuotaManagerImpl::UpdateOrCreateBucket(
     PostTaskAndReplyWithResultForDBThread(
         base::BindOnce(
             [](const BucketInitParams& params, QuotaDatabase* database) {
-              DCHECK(database);
+              CHECK(database, base::NotFatalUntil::M148);
               return database->UpdateOrCreateBucket(params,
                                                     /*max_bucket_count=*/0);
             },
@@ -1063,38 +1032,11 @@ void QuotaManagerImpl::UpdateOrCreateBucket(
                      std::move(callback)));
 }
 
-void QuotaManagerImpl::GetOrCreateBucketDeprecated(
-    const BucketInitParams& bucket_params,
-    blink::mojom::StorageType storage_type,
-    base::OnceCallback<void(QuotaErrorOr<BucketInfo>)> callback) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-  EnsureDatabaseOpened();
-
-  if (db_disabled_) {
-    std::move(callback).Run(base::unexpected(QuotaError::kDatabaseDisabled));
-    return;
-  }
-  PostTaskAndReplyWithResultForDBThread(
-      base::BindOnce(
-          [](const BucketInitParams& params,
-             blink::mojom::StorageType storage_type, QuotaDatabase* database) {
-            DCHECK(database);
-            return database->GetOrCreateBucketDeprecated(params, storage_type);
-          },
-          bucket_params, storage_type),
-      base::BindOnce(&QuotaManagerImpl::DidGetBucket,
-                     weak_factory_.GetWeakPtr(),
-                     /*notify_update_bucket=*/true, std::move(callback)));
-}
-
 void QuotaManagerImpl::CreateBucketForTesting(
     const StorageKey& storage_key,
     const std::string& bucket_name,
-    blink::mojom::StorageType storage_type,
     base::OnceCallback<void(QuotaErrorOr<BucketInfo>)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1104,12 +1046,12 @@ void QuotaManagerImpl::CreateBucketForTesting(
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
           [](const StorageKey& storage_key, const std::string& bucket_name,
-             blink::mojom::StorageType storage_type, QuotaDatabase* database) {
-            DCHECK(database);
+             QuotaDatabase* database) {
+            CHECK(database, base::NotFatalUntil::M148);
             return database->CreateBucketForTesting(  // IN-TEST
-                storage_key, bucket_name, storage_type);
+                storage_key, bucket_name);
           },
-          storage_key, bucket_name, storage_type),
+          storage_key, bucket_name),
       base::BindOnce(&QuotaManagerImpl::DidGetBucket,
                      weak_factory_.GetWeakPtr(), /*notify_update_bucket=*/true,
                      std::move(callback)));
@@ -1118,10 +1060,8 @@ void QuotaManagerImpl::CreateBucketForTesting(
 void QuotaManagerImpl::GetBucketByNameUnsafe(
     const StorageKey& storage_key,
     const std::string& bucket_name,
-    blink::mojom::StorageType type,
     base::OnceCallback<void(QuotaErrorOr<BucketInfo>)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1131,11 +1071,11 @@ void QuotaManagerImpl::GetBucketByNameUnsafe(
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
           [](const StorageKey& storage_key, const std::string& bucket_name,
-             blink::mojom::StorageType type, QuotaDatabase* database) {
-            DCHECK(database);
-            return database->GetBucket(storage_key, bucket_name, type);
+             QuotaDatabase* database) {
+            CHECK(database, base::NotFatalUntil::M148);
+            return database->GetBucket(storage_key, bucket_name);
           },
-          storage_key, bucket_name, type),
+          storage_key, bucket_name),
       base::BindOnce(&QuotaManagerImpl::DidGetBucket,
                      weak_factory_.GetWeakPtr(), /*notify_update_bucket=*/false,
                      std::move(callback)));
@@ -1145,7 +1085,6 @@ void QuotaManagerImpl::GetBucketById(
     const BucketId& bucket_id,
     base::OnceCallback<void(QuotaErrorOr<BucketInfo>)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1155,7 +1094,7 @@ void QuotaManagerImpl::GetBucketById(
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
           [](const BucketId bucket_id, QuotaDatabase* database) {
-            DCHECK(database);
+            CHECK(database, base::NotFatalUntil::M148);
             return database->GetBucketById(bucket_id);
           },
           bucket_id),
@@ -1164,10 +1103,8 @@ void QuotaManagerImpl::GetBucketById(
                      std::move(callback)));
 }
 
-void QuotaManagerImpl::GetStorageKeysForType(blink::mojom::StorageType type,
-                                             GetStorageKeysCallback callback) {
+void QuotaManagerImpl::GetAllStorageKeys(GetStorageKeysCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1175,21 +1112,17 @@ void QuotaManagerImpl::GetStorageKeysForType(blink::mojom::StorageType type,
     return;
   }
   PostTaskAndReplyWithResultForDBThread(
-      base::BindOnce(
-          [](blink::mojom::StorageType type, QuotaDatabase* database) {
-            DCHECK(database);
-            return database->GetStorageKeysForType(type);
-          },
-          type),
+      base::BindOnce([](QuotaDatabase* database) {
+        CHECK(database, base::NotFatalUntil::M148);
+        return database->GetAllStorageKeys();
+      }),
       base::BindOnce(&QuotaManagerImpl::DidGetStorageKeys,
                      weak_factory_.GetWeakPtr(), std::move(callback)));
 }
 
-void QuotaManagerImpl::GetBucketsForType(
-    blink::mojom::StorageType type,
+void QuotaManagerImpl::GetAllBuckets(
     base::OnceCallback<void(QuotaErrorOr<std::set<BucketInfo>>)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1197,22 +1130,18 @@ void QuotaManagerImpl::GetBucketsForType(
     return;
   }
   PostTaskAndReplyWithResultForDBThread(
-      base::BindOnce(
-          [](StorageType type, QuotaDatabase* database) {
-            DCHECK(database);
-            return database->GetBucketsForType(type);
-          },
-          type),
+      base::BindOnce([](QuotaDatabase* database) {
+        CHECK(database, base::NotFatalUntil::M148);
+        return database->GetAllBuckets();
+      }),
       base::BindOnce(&QuotaManagerImpl::DidGetBuckets,
                      weak_factory_.GetWeakPtr(), std::move(callback)));
 }
 
 void QuotaManagerImpl::GetBucketsForHost(
     const std::string& host,
-    blink::mojom::StorageType type,
     base::OnceCallback<void(QuotaErrorOr<std::set<BucketInfo>>)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1221,23 +1150,20 @@ void QuotaManagerImpl::GetBucketsForHost(
   }
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
-          [](const std::string& host, StorageType type,
-             QuotaDatabase* database) {
-            DCHECK(database);
-            return database->GetBucketsForHost(host, type);
+          [](const std::string& host, QuotaDatabase* database) {
+            CHECK(database, base::NotFatalUntil::M148);
+            return database->GetBucketsForHost(host);
           },
-          host, type),
+          host),
       base::BindOnce(&QuotaManagerImpl::DidGetBuckets,
                      weak_factory_.GetWeakPtr(), std::move(callback)));
 }
 
 void QuotaManagerImpl::GetBucketsForStorageKey(
     const StorageKey& storage_key,
-    blink::mojom::StorageType type,
     base::OnceCallback<void(QuotaErrorOr<std::set<BucketInfo>>)> callback,
     bool delete_expired) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1256,18 +1182,17 @@ void QuotaManagerImpl::GetBucketsForStorageKey(
 
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
-          [](const StorageKey& storage_key, StorageType type,
-             QuotaDatabase* database) {
-            DCHECK(database);
-            return database->GetBucketsForStorageKey(storage_key, type);
+          [](const StorageKey& storage_key, QuotaDatabase* database) {
+            CHECK(database, base::NotFatalUntil::M148);
+            return database->GetBucketsForStorageKey(storage_key);
           },
-          storage_key, type),
+          storage_key),
       std::move(reply));
 }
 
 void QuotaManagerImpl::GetUsageInfo(GetUsageInfoCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M148);
   EnsureDatabaseOpened();
 
   GetUsageInfoTask* get_usage_info =
@@ -1277,88 +1202,97 @@ void QuotaManagerImpl::GetUsageInfo(GetUsageInfoCallback callback) {
 
 void QuotaManagerImpl::GetUsageAndQuotaForWebApps(
     const StorageKey& storage_key,
-    StorageType type,
     UsageAndQuotaCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M148);
 
   GetUsageAndQuotaWithBreakdown(
-      storage_key, type,
+      storage_key,
       base::BindOnce(&DidGetUsageAndQuotaStripBreakdown, std::move(callback)));
 }
 
 void QuotaManagerImpl::GetUsageAndQuotaWithBreakdown(
     const StorageKey& storage_key,
-    StorageType type,
     UsageAndQuotaWithBreakdownCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M148);
 
-  GetUsageAndQuotaForDevtools(
-      storage_key, type,
+  HandleGetUsageAndQuotaRequest(
+      storage_key,
       base::BindOnce(&DidGetUsageAndQuotaStripOverride, std::move(callback)));
 }
 
 void QuotaManagerImpl::GetUsageAndReportedQuotaWithBreakdown(
     const StorageKey& storage_key,
-    StorageType type,
     UsageAndQuotaWithBreakdownCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
-  if (base::FeatureList::IsEnabled(storage::features::kStaticStorageQuota) &&
-      !IsStorageUnlimited(storage_key, type)) {
-    GetUsageAndQuotaForDevtools(
-        storage_key, type,
+  if (report_static_storage_quota_ && !IsStorageUnlimited(storage_key)) {
+    HandleGetUsageAndQuotaRequest(
+        storage_key,
         base::BindOnce(
-            [](UsageAndQuotaWithBreakdownCallback callback,
+            [](base::WeakPtr<QuotaManagerImpl> weak_this,
+               UsageAndQuotaWithBreakdownCallback callback,
                blink::mojom::QuotaStatusCode status, int64_t usage,
                int64_t quota, bool is_override_enabled,
                blink::mojom::UsageBreakdownPtr usage_breakdown) {
-              DCHECK(callback);
-              int64_t reported_quota = usage + 10 * QuotaManagerImpl::kGBytes;
-              std::move(callback).Run(status, usage, reported_quota,
-                                      std::move(usage_breakdown));
+              if (!weak_this) {
+                std::move(callback).Run(blink::mojom::QuotaStatusCode::kUnknown,
+                                        0, 0, std::move(usage_breakdown));
+                return;
+              }
+              if (status != blink::mojom::QuotaStatusCode::kOk) {
+                std::move(callback).Run(status, 0, 0,
+                                        std::move(usage_breakdown));
+                return;
+              }
+              weak_this->GetDiskAvailabilityAndTempPoolSize(base::BindOnce(
+                  [](UsageAndQuotaWithBreakdownCallback callback,
+                     blink::mojom::QuotaStatusCode status, int64_t usage,
+                     blink::mojom::UsageBreakdownPtr usage_breakdown,
+                     int64_t total_space, int64_t available_space,
+                     int64_t temp_pool_size) {
+                    int64_t reported_quota =
+                        CalculateReportedQuota(total_space, usage);
+
+                    std::move(callback).Run(status, usage, reported_quota,
+                                            std::move(usage_breakdown));
+                  },
+                  std::move(callback), status, usage,
+                  std::move(usage_breakdown)));
             },
-            std::move(callback)));
+            weak_factory_.GetWeakPtr(), std::move(callback)));
     return;
   }
 
-  GetUsageAndQuotaForDevtools(
-      storage_key, type,
+  HandleGetUsageAndQuotaRequest(
+      storage_key,
       base::BindOnce(&DidGetUsageAndQuotaStripOverride, std::move(callback)));
 }
 
 void QuotaManagerImpl::GetUsageAndQuotaForDevtools(
     const StorageKey& storage_key,
-    StorageType type,
-    UsageAndQuotaForDevtoolsCallback callback) {
+    UsageAndQuotaWithBreakdownAndOverrideFlagCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M148);
+  HandleGetUsageAndQuotaRequest(storage_key, std::move(callback));
+}
 
-  if (!IsSupportedType(type) ||
-      (is_incognito_ && !IsSupportedIncognitoType(type))) {
-    std::move(callback).Run(blink::mojom::QuotaStatusCode::kErrorNotSupported,
-                            /*usage=*/0,
-                            /*quota=*/0,
-                            /*is_override_enabled=*/false,
-                            /*usage_breakdown=*/nullptr);
-    return;
-  }
+void QuotaManagerImpl::HandleGetUsageAndQuotaRequest(
+    const StorageKey& storage_key,
+    UsageAndQuotaWithBreakdownAndOverrideFlagCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(callback, base::NotFatalUntil::M148);
   EnsureDatabaseOpened();
 
   UsageAndQuotaInfoGatherer* helper = new UsageAndQuotaInfoGatherer(
-      this, storage_key, type, is_incognito_, std::move(callback));
+      this, storage_key, is_incognito_, std::move(callback));
   helper->Start();
 }
 
 void QuotaManagerImpl::GetUsageAndQuota(const StorageKey& storage_key,
-                                        StorageType type,
                                         UsageAndQuotaCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
-  if (IsStorageUnlimited(storage_key, type)) {
+  if (IsStorageUnlimited(storage_key)) {
     // TODO(michaeln): This seems like a non-obvious odd behavior, probably for
     // apps/extensions, but it would be good to eliminate this special case.
     std::move(callback).Run(blink::mojom::QuotaStatusCode::kOk, 0, kNoLimit);
@@ -1366,7 +1300,7 @@ void QuotaManagerImpl::GetUsageAndQuota(const StorageKey& storage_key,
   }
 
   GetUsageAndQuotaWithBreakdown(
-      storage_key, type,
+      storage_key,
       base::BindOnce(&DidGetUsageAndQuotaStripBreakdown, std::move(callback)));
 }
 
@@ -1384,7 +1318,7 @@ void QuotaManagerImpl::GetBucketUsageAndReportedQuota(
     UsageAndQuotaCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  if (base::FeatureList::IsEnabled(storage::features::kStaticStorageQuota)) {
+  if (report_static_storage_quota_) {
     GetBucketById(
         id,
         base::BindOnce(
@@ -1398,31 +1332,62 @@ void QuotaManagerImpl::GetBucketUsageAndReportedQuota(
               }
 
               const BucketInfo& bucket = result.value();
-              bool is_storage_unlimited = weak_this->IsStorageUnlimited(
-                  bucket.storage_key, StorageType::kTemporary);
+              bool is_storage_unlimited =
+                  weak_this->IsStorageUnlimited(bucket.storage_key);
 
               UsageAndQuotaInfoGatherer* helper = new UsageAndQuotaInfoGatherer(
                   weak_this.get(), bucket, weak_this->is_incognito_,
                   base::BindOnce(
-                      [](UsageAndQuotaCallback callback,
+                      [](base::WeakPtr<QuotaManagerImpl> weak_this,
+                         UsageAndQuotaCallback callback,
                          const BucketInfo& bucket, bool is_storage_unlimited,
                          blink::mojom::QuotaStatusCode status, int64_t usage,
                          int64_t quota, bool is_override_enabled,
                          blink::mojom::UsageBreakdownPtr usage_breakdown) {
-                        DCHECK(callback);
 
-                        // For limited storage cases, return static quota for
-                        // buckets with default quota, otherwise return the
-                        // requested quota regardless of if it was capped at the
+                        if (!weak_this) {
+                          std::move(callback).Run(
+                              blink::mojom::QuotaStatusCode::kUnknown, 0, 0);
+                          return;
+                        }
+
+                        // If storage is unlimited, return the real quota value.
+                        if (is_storage_unlimited) {
+                          std::move(callback).Run(status, usage, quota);
+                          return;
+                        }
+
+                        // If there was a requested bucket quota, return that
+                        // value regardless of whether it was capped at the
                         // StorageKey quota or not.
-                        int64_t reported_quota = is_storage_unlimited ? quota
-                                                 : bucket.quota > 0
-                                                     ? bucket.quota
-                                                     : usage + 10 * kGBytes;
+                        if (bucket.quota > 0) {
+                          std::move(callback).Run(status, usage, bucket.quota);
+                          return;
+                        }
 
-                        std::move(callback).Run(status, usage, reported_quota);
+                        if (status != blink::mojom::QuotaStatusCode::kOk) {
+                          std::move(callback).Run(status, 0, 0);
+                          return;
+                        }
+
+                        weak_this->GetDiskAvailabilityAndTempPoolSize(
+                            base::BindOnce(
+                                [](UsageAndQuotaCallback callback,
+                                   blink::mojom::QuotaStatusCode status,
+                                   int64_t usage, int64_t total_space,
+                                   int64_t available_space,
+                                   int64_t temp_pool_size) {
+                                  int64_t reported_quota =
+                                      CalculateReportedQuota(total_space,
+                                                             usage);
+
+                                  std::move(callback).Run(status, usage,
+                                                          reported_quota);
+                                },
+                                std::move(callback), status, usage));
                       },
-                      std::move(callback), bucket, is_storage_unlimited));
+                      weak_this, std::move(callback), bucket,
+                      is_storage_unlimited));
               helper->Start();
             },
             weak_factory_.GetWeakPtr(), std::move(callback)));
@@ -1473,7 +1438,7 @@ void QuotaManagerImpl::GetBucketSpaceRemaining(
       };
 
   // Check the usage for the whole StorageKey.
-  GetUsageAndQuota(bucket.storage_key, bucket.type,
+  GetUsageAndQuota(bucket.storage_key,
                    base::BindOnce(on_got_usage, concurrent.CreateCallback()));
 
   // If this is the default bucket, we're done. Otherwise, additionally check
@@ -1492,13 +1457,12 @@ void QuotaManagerImpl::OnClientWriteFailed(const StorageKey& storage_key) {
 
 void QuotaManagerImpl::SetUsageCacheEnabled(QuotaClientType client_id,
                                             const StorageKey& storage_key,
-                                            StorageType type,
                                             bool enabled) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   EnsureDatabaseOpened();
 
-  UsageTracker* usage_tracker = GetUsageTracker(type);
-  DCHECK(usage_tracker);
+  UsageTracker* usage_tracker = GetUsageTracker();
+  CHECK(usage_tracker, base::NotFatalUntil::M148);
 
   usage_tracker->SetUsageCacheEnabled(client_id, storage_key, enabled);
 }
@@ -1507,8 +1471,6 @@ void QuotaManagerImpl::DeleteBucketData(const BucketLocator& bucket,
                                         QuotaClientTypes quota_client_types,
                                         StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   auto result_callback = base::BindOnce(
       [](StatusCallback callback,
          QuotaErrorOr<mojom::BucketTableEntryPtr> result) {
@@ -1525,7 +1487,6 @@ void QuotaManagerImpl::FindAndDeleteBucketData(const StorageKey& storage_key,
                                                const std::string& bucket_name,
                                                StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1535,11 +1496,11 @@ void QuotaManagerImpl::FindAndDeleteBucketData(const StorageKey& storage_key,
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
           [](const StorageKey& storage_key, const std::string& bucket_name,
-             blink::mojom::StorageType type, QuotaDatabase* database) {
-            DCHECK(database);
-            return database->GetBucket(storage_key, bucket_name, type);
+             QuotaDatabase* database) {
+            CHECK(database, base::NotFatalUntil::M148);
+            return database->GetBucket(storage_key, bucket_name);
           },
-          storage_key, bucket_name, StorageType::kTemporary),
+          storage_key, bucket_name),
       base::BindOnce(&QuotaManagerImpl::DidGetBucketForDeletion,
                      weak_factory_.GetWeakPtr(), std::move(callback)));
 }
@@ -1549,7 +1510,6 @@ void QuotaManagerImpl::UpdateBucketExpiration(
     const base::Time& expiration,
     base::OnceCallback<void(QuotaErrorOr<BucketInfo>)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1560,7 +1520,7 @@ void QuotaManagerImpl::UpdateBucketExpiration(
       base::BindOnce(
           [](BucketId bucket, const base::Time& expiration,
              QuotaDatabase* database) {
-            DCHECK(database);
+            CHECK(database, base::NotFatalUntil::M148);
             return database->UpdateBucketExpiration(bucket, expiration);
           },
           bucket, expiration),
@@ -1574,7 +1534,6 @@ void QuotaManagerImpl::UpdateBucketPersistence(
     bool persistent,
     base::OnceCallback<void(QuotaErrorOr<BucketInfo>)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1584,7 +1543,7 @@ void QuotaManagerImpl::UpdateBucketPersistence(
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
           [](BucketId bucket, bool persistent, QuotaDatabase* database) {
-            DCHECK(database);
+            CHECK(database, base::NotFatalUntil::M148);
             return database->UpdateBucketPersistence(bucket, persistent);
           },
           bucket, persistent),
@@ -1594,25 +1553,21 @@ void QuotaManagerImpl::UpdateBucketPersistence(
 }
 
 void QuotaManagerImpl::PerformStorageCleanup(
-    StorageType type,
     QuotaClientTypes quota_client_types,
     base::OnceClosure callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M148);
   StorageCleanupHelper* deleter = new StorageCleanupHelper(
-      this, type, std::move(quota_client_types), std::move(callback));
+      this, std::move(quota_client_types), std::move(callback));
   deleter->Start();
 }
 
 void QuotaManagerImpl::DeleteHostData(const std::string& host,
-                                      StorageType type,
                                       StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
-  DCHECK(client_types_.contains(type));
-  if (host.empty() || client_types_[type].empty()) {
+  if (host.empty() || client_types_.empty()) {
     std::move(callback).Run(blink::mojom::QuotaStatusCode::kOk);
     return;
   }
@@ -1621,19 +1576,16 @@ void QuotaManagerImpl::DeleteHostData(const std::string& host,
                            weak_factory_.GetWeakPtr(), std::move(callback)));
   auto* buckets_deleter_ptr = buckets_deleter.get();
   bucket_set_data_deleters_[buckets_deleter_ptr] = std::move(buckets_deleter);
-  GetBucketsForHost(host, type,
-                    buckets_deleter_ptr->GetBucketDeletionCallback());
+  GetBucketsForHost(host, buckets_deleter_ptr->GetBucketDeletionCallback());
 }
 
 void QuotaManagerImpl::DeleteStorageKeyData(
     const blink::StorageKey& storage_key,
-    blink::mojom::StorageType type,
     StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   EnsureDatabaseOpened();
 
-  DCHECK(client_types_.contains(type));
-  if (client_types_[type].empty()) {
+  if (client_types_.empty()) {
     std::move(callback).Run(blink::mojom::QuotaStatusCode::kOk);
     return;
   }
@@ -1642,7 +1594,7 @@ void QuotaManagerImpl::DeleteStorageKeyData(
                            weak_factory_.GetWeakPtr(), std::move(callback)));
   auto* buckets_deleter_ptr = buckets_deleter.get();
   bucket_set_data_deleters_[buckets_deleter_ptr] = std::move(buckets_deleter);
-  GetBucketsForStorageKey(storage_key, type,
+  GetBucketsForStorageKey(storage_key,
                           buckets_deleter_ptr->GetBucketDeletionCallback());
 }
 
@@ -1652,9 +1604,8 @@ void QuotaManagerImpl::DidDeleteBuckets(
     StatusCallback callback,
     BucketSetDataDeleter* deleter,
     blink::mojom::QuotaStatusCode status_code) {
-  DCHECK(callback);
-  DCHECK(deleter);
-  DCHECK(deleter->completed());
+  CHECK(deleter, base::NotFatalUntil::M148);
+  CHECK(deleter->completed(), base::NotFatalUntil::M148);
 
   if (quota_manager) {
     quota_manager->bucket_set_data_deleters_.erase(deleter);
@@ -1672,7 +1623,7 @@ void QuotaManagerImpl::BindInternalsHandler(
 void QuotaManagerImpl::GetDiskAvailabilityAndTempPoolSize(
     GetDiskAvailabilityAndTempPoolSizeCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M148);
 
   auto info = std::make_unique<AccumulateQuotaInternalsInfo>();
   auto* info_ptr = info.get();
@@ -1700,8 +1651,8 @@ void QuotaManagerImpl::UpdateQuotaInternalsDiskAvailability(
     int64_t total_space,
     int64_t available_space) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_GE(total_space, 0);
-  DCHECK_GE(total_space, available_space);
+  CHECK_GE(total_space, 0, base::NotFatalUntil::M148);
+  CHECK_GE(total_space, available_space, base::NotFatalUntil::M148);
 
   info->total_space = total_space;
   info->available_space = available_space;
@@ -1714,7 +1665,7 @@ void QuotaManagerImpl::UpdateQuotaInternalsTempPoolSpace(
     AccumulateQuotaInternalsInfo* info,
     const QuotaSettings& settings) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_GE(settings.pool_size, 0);
+  CHECK_GE(settings.pool_size, 0, base::NotFatalUntil::M148);
   info->temp_pool_size = settings.pool_size;
 
   std::move(barrier_callback).Run();
@@ -1724,9 +1675,9 @@ void QuotaManagerImpl::FinallySendDiskAvailabilityAndTempPoolSize(
     GetDiskAvailabilityAndTempPoolSizeCallback callback,
     std::unique_ptr<AccumulateQuotaInternalsInfo> info) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_GE(info->total_space, 0);
-  DCHECK_GE(info->total_space, info->available_space);
-  DCHECK_GE(info->temp_pool_size, 0);
+  CHECK_GE(info->total_space, 0, base::NotFatalUntil::M148);
+  CHECK_GE(info->total_space, info->available_space, base::NotFatalUntil::M148);
+  CHECK_GE(info->temp_pool_size, 0, base::NotFatalUntil::M148);
 
   std::move(callback).Run(info->total_space, info->available_space,
                           info->temp_pool_size);
@@ -1734,8 +1685,6 @@ void QuotaManagerImpl::FinallySendDiskAvailabilityAndTempPoolSize(
 
 void QuotaManagerImpl::GetStatistics(GetStatisticsCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   base::flat_map<std::string, std::string> statistics;
   if (temporary_storage_evictor_) {
     std::map<std::string, int64_t> stats;
@@ -1748,38 +1697,35 @@ void QuotaManagerImpl::GetStatistics(GetStatisticsCallback callback) {
   std::move(callback).Run(statistics);
 }
 
-void QuotaManagerImpl::GetGlobalUsage(StorageType type,
-                                      UsageCallback callback) {
+void QuotaManagerImpl::GetGlobalUsage(UsageCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M148);
   EnsureDatabaseOpened();
 
-  UsageTracker* usage_tracker = GetUsageTracker(type);
-  DCHECK(usage_tracker);
+  UsageTracker* usage_tracker = GetUsageTracker();
+  CHECK(usage_tracker, base::NotFatalUntil::M148);
   usage_tracker->GetGlobalUsage(std::move(callback));
 }
 
 void QuotaManagerImpl::GetGlobalUsageForInternals(
-    blink::mojom::StorageType storage_type,
     GetGlobalUsageForInternalsCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M148);
   EnsureDatabaseOpened();
 
-  UsageTracker* usage_tracker = GetUsageTracker(storage_type);
-  DCHECK(usage_tracker);
+  UsageTracker* usage_tracker = GetUsageTracker();
+  CHECK(usage_tracker, base::NotFatalUntil::M148);
   usage_tracker->GetGlobalUsage(std::move(callback));
 }
 
 void QuotaManagerImpl::GetStorageKeyUsageWithBreakdown(
     const blink::StorageKey& storage_key,
-    StorageType type,
     UsageWithBreakdownCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   EnsureDatabaseOpened();
 
-  UsageTracker* usage_tracker = GetUsageTracker(type);
-  DCHECK(usage_tracker);
+  UsageTracker* usage_tracker = GetUsageTracker();
+  CHECK(usage_tracker, base::NotFatalUntil::M148);
   usage_tracker->GetStorageKeyUsageWithBreakdown(storage_key,
                                                  std::move(callback));
 }
@@ -1790,46 +1736,37 @@ void QuotaManagerImpl::GetBucketUsageWithBreakdown(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   EnsureDatabaseOpened();
 
-  UsageTracker* usage_tracker = GetUsageTracker(bucket.type);
-  DCHECK(usage_tracker);
+  UsageTracker* usage_tracker = GetUsageTracker();
+  CHECK(usage_tracker, base::NotFatalUntil::M148);
   usage_tracker->GetBucketUsageWithBreakdown(bucket, std::move(callback));
 }
 
-bool QuotaManagerImpl::IsStorageUnlimited(const StorageKey& storage_key,
-                                          StorageType type) const {
+bool QuotaManagerImpl::IsStorageUnlimited(const StorageKey& storage_key) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return type == StorageType::kTemporary && special_storage_policy_.get() &&
+  return special_storage_policy_.get() &&
          special_storage_policy_->IsStorageUnlimited(
              storage_key.origin().GetURL());
 }
 
 int64_t QuotaManagerImpl::GetQuotaForStorageKey(
     const StorageKey& storage_key,
-    StorageType type,
     const QuotaSettings& settings) const {
-  if (IsStorageUnlimited(storage_key, type)) {
+  if (IsStorageUnlimited(storage_key)) {
     return kNoLimit;
   }
 
-  if (type == StorageType::kSyncable) {
-    return kSyncableStorageDefaultStorageKeyQuota;
-  }
-
-  if (type == StorageType::kTemporary && special_storage_policy_ &&
-      special_storage_policy_->IsStorageSessionOnly(
-          storage_key.origin().GetURL())) {
+  if (special_storage_policy_ && special_storage_policy_->IsStorageSessionOnly(
+                                     storage_key.origin().GetURL())) {
     return settings.session_only_per_storage_key_quota;
   }
 
   return settings.per_storage_key_quota;
 }
 
-void QuotaManagerImpl::GetBucketsModifiedBetween(StorageType type,
-                                                 base::Time begin,
+void QuotaManagerImpl::GetBucketsModifiedBetween(base::Time begin,
                                                  base::Time end,
                                                  GetBucketsCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -1839,37 +1776,27 @@ void QuotaManagerImpl::GetBucketsModifiedBetween(StorageType type,
 
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
-          [](blink::mojom::StorageType type, base::Time begin, base::Time end,
-             QuotaDatabase* database) {
-            DCHECK(database);
-            return database->GetBucketsModifiedBetween(type, begin, end);
+          [](base::Time begin, base::Time end, QuotaDatabase* database) {
+            CHECK(database, base::NotFatalUntil::M148);
+            return database->GetBucketsModifiedBetween(begin, end);
           },
-          type, begin, end),
+          begin, end),
       base::BindOnce(&QuotaManagerImpl::DidGetModifiedBetween,
                      weak_factory_.GetWeakPtr(), std::move(callback)));
 }
 
-bool QuotaManagerImpl::ResetUsageTracker(StorageType type) {
+bool QuotaManagerImpl::ResetUsageTracker() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  UsageTracker* previous_usage_tracker = GetUsageTracker(type);
-  DCHECK(previous_usage_tracker);
+  UsageTracker* previous_usage_tracker = GetUsageTracker();
+  CHECK(previous_usage_tracker, base::NotFatalUntil::M148);
   if (previous_usage_tracker->IsWorking()) {
     return false;
   }
 
-  auto usage_tracker = std::make_unique<UsageTracker>(
-      this, client_types_[type], type, special_storage_policy_.get());
-  switch (type) {
-    case StorageType::kTemporary:
-      temporary_usage_tracker_ = std::move(usage_tracker);
-      return true;
-    case StorageType::kSyncable:
-      syncable_usage_tracker_ = std::move(usage_tracker);
-      return true;
-    default:
-      NOTREACHED();
-  }
+  usage_tracker_ = std::make_unique<UsageTracker>(
+      this, client_types_, special_storage_policy_.get());
+  return true;
 }
 
 QuotaManagerImpl::~QuotaManagerImpl() {
@@ -1900,12 +1827,8 @@ void QuotaManagerImpl::EnsureDatabaseOpened() {
       base::BindPostTaskToCurrentDefault(base::BindRepeating(
           &QuotaManagerImpl::OnDbError, weak_factory_.GetWeakPtr())));
 
-  temporary_usage_tracker_ = std::make_unique<UsageTracker>(
-      this, client_types_[StorageType::kTemporary], StorageType::kTemporary,
-      special_storage_policy_.get());
-  syncable_usage_tracker_ = std::make_unique<UsageTracker>(
-      this, client_types_[StorageType::kSyncable], StorageType::kSyncable,
-      special_storage_policy_.get());
+  usage_tracker_ = std::make_unique<UsageTracker>(
+      this, client_types_, special_storage_policy_.get());
 
   if (!is_incognito_) {
     histogram_timer_.Start(FROM_HERE,
@@ -1947,7 +1870,7 @@ void QuotaManagerImpl::RemoveMediaLicenseDatabases() {
 
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce([](QuotaDatabase* database) {
-        DCHECK(database);
+        CHECK(database, base::NotFatalUntil::M148);
         return database->SetIsMediaLicenseDatabaseRemoved(true);
       }),
       base::DoNothing(), FROM_HERE);
@@ -1965,7 +1888,7 @@ void QuotaManagerImpl::MaybeBootstrapDatabase() {
 
 void QuotaManagerImpl::DidGetBootstrapFlag(bool is_database_bootstrapped) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(is_bootstrapping_database_);
+  CHECK(is_bootstrapping_database_, base::NotFatalUntil::M148);
   if (!is_database_bootstrapped) {
     BootstrapDatabase();
     return;
@@ -1981,7 +1904,7 @@ void QuotaManagerImpl::DidGetBootstrapFlag(bool is_database_bootstrapped) {
 
 void QuotaManagerImpl::BootstrapDatabase() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(!storage_key_gatherer_);
+  CHECK(!storage_key_gatherer_, base::NotFatalUntil::M148);
   storage_key_gatherer_ = std::make_unique<StorageKeyGathererTask>(
       this, base::BindOnce(&QuotaManagerImpl::DidGetStorageKeysForBootstrap,
                            weak_factory_.GetWeakPtr()));
@@ -1989,21 +1912,19 @@ void QuotaManagerImpl::BootstrapDatabase() {
 }
 
 void QuotaManagerImpl::DidGetStorageKeysForBootstrap(
-    StorageKeysByType storage_keys_by_type) {
+    std::set<StorageKey> storage_keys) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(storage_key_gatherer_);
+  CHECK(storage_key_gatherer_, base::NotFatalUntil::M148);
   storage_key_gatherer_.reset();
 
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
-          [](base::flat_map<StorageType, std::set<StorageKey>>
-                 storage_keys_by_type,
-             QuotaDatabase* database) {
-            DCHECK(database);
+          [](std::set<StorageKey> storage_keys, QuotaDatabase* database) {
+            CHECK(database, base::NotFatalUntil::M148);
             return database->RegisterInitialStorageKeyInfo(
-                std::move(storage_keys_by_type));
+                std::move(storage_keys));
           },
-          std::move(storage_keys_by_type)),
+          std::move(storage_keys)),
       base::BindOnce(&QuotaManagerImpl::DidBootstrapDatabase,
                      weak_factory_.GetWeakPtr()),
       FROM_HERE,
@@ -2022,7 +1943,7 @@ void QuotaManagerImpl::DidBootstrapDatabase(QuotaError error) {
 
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce([](QuotaDatabase* database) {
-        DCHECK(database);
+        CHECK(database, base::NotFatalUntil::M148);
         return database->SetIsBootstrapped(true);
       }),
       base::BindOnce(&QuotaManagerImpl::DidSetDatabaseBootstrapped,
@@ -2033,7 +1954,7 @@ void QuotaManagerImpl::DidBootstrapDatabase(QuotaError error) {
 
 void QuotaManagerImpl::DidSetDatabaseBootstrapped(QuotaError error) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(is_bootstrapping_database_);
+  CHECK(is_bootstrapping_database_, base::NotFatalUntil::M148);
   is_bootstrapping_database_ = false;
   if (error == QuotaError::kDatabaseError) {
     // If we got an error during bootstrapping there is no point in
@@ -2067,33 +1988,19 @@ void QuotaManagerImpl::RunDatabaseCallbacks() {
 
 void QuotaManagerImpl::RegisterClient(
     mojo::PendingRemote<mojom::QuotaClient> client,
-    QuotaClientType client_type,
-    const base::flat_set<blink::mojom::StorageType>& storage_types) {
+    QuotaClientType client_type) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(!database_.get())
+  CHECK(!database_.get(), base::NotFatalUntil::M148)
       << "All clients must be registered before the database is initialized";
 
   clients_for_ownership_.emplace_back(std::move(client));
   mojom::QuotaClient* client_ptr = clients_for_ownership_.back().get();
-
-  for (blink::mojom::StorageType storage_type : storage_types) {
-    client_types_[storage_type].insert({client_ptr, client_type});
-  }
+  client_types_.insert({client_ptr, client_type});
 }
 
-UsageTracker* QuotaManagerImpl::GetUsageTracker(StorageType type) const {
+UsageTracker* QuotaManagerImpl::GetUsageTracker() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  switch (type) {
-    case StorageType::kTemporary:
-      return temporary_usage_tracker_.get();
-    case StorageType::kSyncable:
-      return syncable_usage_tracker_.get();
-    case StorageType::kDeprecatedQuotaNotManaged:
-    case StorageType::kDeprecatedPersistent:
-    case StorageType::kUnknown:
-      NOTREACHED();
-  }
-  return nullptr;
+  return usage_tracker_.get();
 }
 
 void QuotaManagerImpl::NotifyBucketAccessed(const BucketLocator& bucket,
@@ -2113,10 +2020,10 @@ void QuotaManagerImpl::NotifyBucketAccessed(const BucketLocator& bucket,
       base::BindOnce(
           [](BucketLocator bucket, base::Time accessed_time,
              QuotaDatabase* database) {
-            DCHECK(database);
+            CHECK(database, base::NotFatalUntil::M148);
             if (bucket.is_default) {
-              return database->SetStorageKeyLastAccessTime(
-                  bucket.storage_key, bucket.type, accessed_time);
+              return database->SetStorageKeyLastAccessTime(bucket.storage_key,
+                                                           accessed_time);
             } else {
               return database->SetBucketLastAccessTime(bucket.id,
                                                        accessed_time);
@@ -2132,11 +2039,9 @@ void QuotaManagerImpl::NotifyBucketModified(QuotaClientType client_id,
                                             base::Time modification_time,
                                             base::OnceClosure callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
-  GetUsageTracker(bucket.type)
-      ->UpdateBucketUsageCache(client_id, bucket, delta);
+  GetUsageTracker()->UpdateBucketUsageCache(client_id, bucket, delta);
   // Return once usage cache is updated for callers waiting for quota changes to
   // be reflected before querying for usage.
   std::move(callback).Run();
@@ -2145,12 +2050,12 @@ void QuotaManagerImpl::NotifyBucketModified(QuotaClientType client_id,
       base::BindOnce(
           [](BucketLocator bucket, base::Time modification_time,
              QuotaDatabase* database) {
-            DCHECK(database);
+            CHECK(database, base::NotFatalUntil::M148);
             BucketId id = bucket.id;
             if (!id) {
               CHECK(bucket.is_default);
-              QuotaErrorOr<BucketInfo> result = database->GetBucket(
-                  bucket.storage_key, kDefaultBucketName, bucket.type);
+              QuotaErrorOr<BucketInfo> result =
+                  database->GetBucket(bucket.storage_key, kDefaultBucketName);
               if (!result.has_value()) {
                 return QuotaError::kNotFound;
               }
@@ -2165,8 +2070,6 @@ void QuotaManagerImpl::NotifyBucketModified(QuotaClientType client_id,
 
 void QuotaManagerImpl::DumpBucketTable(DumpBucketTableCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   if (db_disabled_ || !database_) {
     std::move(callback).Run(BucketTableEntries());
     return;
@@ -2183,8 +2086,6 @@ void QuotaManagerImpl::DumpBucketTable(DumpBucketTableCallback callback) {
 void QuotaManagerImpl::RetrieveBucketsTable(
     RetrieveBucketsTableCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   if (db_disabled_) {
     std::move(callback).Run({});
     return;
@@ -2203,13 +2104,6 @@ void QuotaManagerImpl::RetrieveBucketUsageForBucketTable(
   base::ConcurrentCallbacks<mojom::BucketTableEntryPtr> concurrent;
 
   for (auto& entry : entries) {
-    StorageType type = static_cast<StorageType>(entry->type);
-    // TODO(crbug.com/40167820): Change to DCHECK once persistent type is
-    // removed from QuotaDatabase.
-    if (!IsSupportedType(type)) {
-      continue;
-    }
-
     std::optional<StorageKey> storage_key =
         StorageKey::Deserialize(entry->storage_key);
     // If the serialization format changes keys may not deserialize.
@@ -2220,7 +2114,7 @@ void QuotaManagerImpl::RetrieveBucketUsageForBucketTable(
     BucketId bucket_id = BucketId(entry->bucket_id);
 
     BucketLocator bucket_locator =
-        BucketLocator(bucket_id, std::move(storage_key).value(), type,
+        BucketLocator(bucket_id, std::move(storage_key).value(),
                       entry->name == kDefaultBucketName);
 
     GetBucketUsageWithBreakdown(
@@ -2345,7 +2239,7 @@ void QuotaManagerImpl::DeleteMediaLicenseDatabase() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   GetBucketsModifiedBetween(
-      StorageType::kTemporary, base::Time::Min(), base::Time::Max(),
+      base::Time::Min(), base::Time::Max(),
       base::BindOnce(&QuotaManagerImpl::DidGetBucketsForMediaLicenseDeletion,
                      weak_factory_.GetWeakPtr()));
 }
@@ -2379,7 +2273,6 @@ void QuotaManagerImpl::DeleteBucketFromDatabase(
     base::OnceCallback<void(QuotaErrorOr<mojom::BucketTableEntryPtr>)>
         callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -2391,7 +2284,7 @@ void QuotaManagerImpl::DeleteBucketFromDatabase(
       base::BindOnce(
           [](const BucketLocator& bucket, bool commit_immediately,
              QuotaDatabase* database) {
-            DCHECK(database);
+            CHECK(database, base::NotFatalUntil::M148);
             auto result = database->DeleteBucketData(bucket);
             if (commit_immediately && result.has_value()) {
               database->CommitNow();
@@ -2412,7 +2305,7 @@ void QuotaManagerImpl::DidEvictBucketData(
   DCHECK(io_thread_->BelongsToCurrentThread());
 
   if (entry.has_value()) {
-    DCHECK(entry.value());
+    CHECK(entry.value(), base::NotFatalUntil::M148);
     base::Time now = QuotaDatabase::GetNow();
     base::UmaHistogramCounts1M(
         QuotaManagerImpl::kEvictedBucketAccessedCountHistogram,
@@ -2437,7 +2330,6 @@ void QuotaManagerImpl::DeleteBucketDataInternal(
     base::OnceCallback<void(QuotaErrorOr<mojom::BucketTableEntryPtr>)>
         callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -2459,9 +2351,8 @@ void QuotaManagerImpl::DidDeleteBucketData(
     base::OnceCallback<void(QuotaErrorOr<mojom::BucketTableEntryPtr>)> callback,
     BucketDataDeleter* deleter,
     QuotaErrorOr<mojom::BucketTableEntryPtr> result) {
-  DCHECK(callback);
-  DCHECK(deleter);
-  DCHECK(deleter->completed());
+  CHECK(deleter, base::NotFatalUntil::M148);
+  CHECK(deleter->completed(), base::NotFatalUntil::M148);
 
   if (quota_manager) {
     quota_manager->bucket_data_deleters_.erase(deleter);
@@ -2487,8 +2378,8 @@ void QuotaManagerImpl::MaybeRunStoragePressureCallback(
     int64_t total_space,
     int64_t available_space) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_GE(total_space, 0);
-  DCHECK_GE(available_space, 0);
+  CHECK_GE(total_space, 0, base::NotFatalUntil::M148);
+  CHECK_GE(available_space, 0, base::NotFatalUntil::M148);
 
   // TODO(crbug.com/40121667): Figure out what 0 total_space means
   // and how to handle the storage pressure callback in these cases.
@@ -2512,7 +2403,8 @@ void QuotaManagerImpl::SimulateStoragePressure(const url::Origin& origin_url) {
   const StorageKey key = StorageKey::CreateFirstParty(origin_url);
   // In Incognito, since no data is stored on disk, storage pressure should be
   // ignored.
-  DCHECK_EQ(is_incognito_, storage_pressure_callback_.is_null());
+  CHECK_EQ(is_incognito_, storage_pressure_callback_.is_null(),
+           base::NotFatalUntil::M148);
 
   if (storage_pressure_callback_.is_null()) {
     return;
@@ -2524,7 +2416,8 @@ void QuotaManagerImpl::SimulateStoragePressure(const url::Origin& origin_url) {
 void QuotaManagerImpl::IsSimulateStoragePressureAvailable(
     IsSimulateStoragePressureAvailableCallback callback) {
   // We assume this is only the case in incognito. If it changes, update this.
-  DCHECK_EQ(is_incognito_, storage_pressure_callback_.is_null());
+  CHECK_EQ(is_incognito_, storage_pressure_callback_.is_null(),
+           base::NotFatalUntil::M148);
 
   std::move(callback).Run(!storage_pressure_callback_.is_null());
 }
@@ -2550,11 +2443,11 @@ void QuotaManagerImpl::OverrideQuotaForStorageKey(
     const StorageKey& storage_key,
     std::optional<int64_t> quota_size) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_GE(quota_size.value_or(0), 0)
+  CHECK_GE(quota_size.value_or(0), 0, base::NotFatalUntil::M148)
       << "negative quota override: " << quota_size.value_or(0);
 
   if (quota_size.has_value()) {
-    DCHECK_GE(next_override_handle_id_, handle_id);
+    CHECK_GE(next_override_handle_id_, handle_id, base::NotFatalUntil::M148);
     // Bracket notation is safe here because we want to construct a new
     // QuotaOverride in the case that one does not exist for storage key.
     devtools_overrides_[storage_key].active_override_session_ids.insert(
@@ -2587,7 +2480,7 @@ void QuotaManagerImpl::WithdrawOverridesForHandle(int handle_id) {
 std::optional<int64_t> QuotaManagerImpl::GetQuotaOverrideForStorageKey(
     const StorageKey& storage_key) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!base::Contains(devtools_overrides_, storage_key)) {
+  if (!devtools_overrides_.contains(storage_key)) {
     return std::nullopt;
   }
   return devtools_overrides_[storage_key].quota_size;
@@ -2609,19 +2502,17 @@ void QuotaManagerImpl::CorruptDatabaseForTesting(
 
 void QuotaManagerImpl::ReportHistogram() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(!is_incognito_);
+  CHECK(!is_incognito_, base::NotFatalUntil::M148);
 
   GetGlobalUsage(
-      StorageType::kTemporary,
-      base::BindOnce(&QuotaManagerImpl::DidGetTemporaryGlobalUsageForHistogram,
+      base::BindOnce(&QuotaManagerImpl::DidGetGlobalUsageForHistogram,
                      weak_factory_.GetWeakPtr()));
 }
 
-void QuotaManagerImpl::DidGetTemporaryGlobalUsageForHistogram(
-    int64_t usage,
-    int64_t unlimited_usage) {
-  DCHECK_GE(usage, -1);
-  DCHECK_GE(unlimited_usage, -1);
+void QuotaManagerImpl::DidGetGlobalUsageForHistogram(int64_t usage,
+                                                     int64_t unlimited_usage) {
+  CHECK_GE(usage, -1, base::NotFatalUntil::M148);
+  CHECK_GE(unlimited_usage, -1, base::NotFatalUntil::M148);
 
   GetStorageCapacity(
       base::BindOnce(&QuotaManagerImpl::DidGetStorageCapacityForHistogram,
@@ -2633,9 +2524,9 @@ void QuotaManagerImpl::DidGetStorageCapacityForHistogram(
     int64_t total_space,
     int64_t available_space) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_GE(usage, -1);
-  DCHECK_GE(total_space, 0);
-  DCHECK_GE(available_space, 0);
+  CHECK_GE(usage, -1, base::NotFatalUntil::M148);
+  CHECK_GE(total_space, 0, base::NotFatalUntil::M148);
+  CHECK_GE(available_space, 0, base::NotFatalUntil::M148);
 
   UMA_HISTOGRAM_MBYTES("Quota.GlobalUsageOfTemporaryStorage", usage);
   if (total_space > 0) {
@@ -2660,13 +2551,9 @@ void QuotaManagerImpl::DidDumpBucketTableForHistogram(
   base::UmaHistogramCounts100000("Quota.TotalBucketCount", entries.size());
 
   std::map<StorageKey, int64_t> usage_map =
-      GetUsageTracker(StorageType::kTemporary)->GetCachedStorageKeysUsage();
+      GetUsageTracker()->GetCachedStorageKeysUsage();
   base::Time now = QuotaDatabase::GetNow();
   for (const auto& info : entries) {
-    if (info->type != blink::mojom::StorageType::kTemporary) {
-      continue;
-    }
-
     std::optional<StorageKey> storage_key =
         StorageKey::Deserialize(info->storage_key);
     if (!storage_key.has_value()) {
@@ -2705,8 +2592,6 @@ void QuotaManagerImpl::DidGetEvictionBuckets(
     GetBucketsCallback callback,
     const std::set<BucketLocator>& buckets) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   // Filter out buckets that were accessed while getting eviction buckets.
   auto bucket_wasnt_accessed =
       [this](const BucketLocator& to_be_evicted_bucket) {
@@ -2729,17 +2614,17 @@ void QuotaManagerImpl::DidGetEvictionBuckets(
 void QuotaManagerImpl::GetEvictionBuckets(int64_t target_usage,
                                           GetBucketsCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M148);
   EnsureDatabaseOpened();
 
   // This must not be called while there's an in-flight task.
-  DCHECK(!is_getting_eviction_bucket_);
+  CHECK(!is_getting_eviction_bucket_, base::NotFatalUntil::M148);
   is_getting_eviction_bucket_ = true;
 
   // The usage map should have been cached recently due to
   // `GetEvictionRoundInfo()`.
   std::map<BucketLocator, int64_t> usage_map =
-      GetUsageTracker(StorageType::kTemporary)->GetCachedBucketsUsage();
+      GetUsageTracker()->GetCachedBucketsUsage();
 
   GetBucketsForEvictionFromDatabase(
       target_usage, std::move(usage_map),
@@ -2749,7 +2634,7 @@ void QuotaManagerImpl::GetEvictionBuckets(int64_t target_usage,
 
 void QuotaManagerImpl::EvictExpiredBuckets(StatusCallback done) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(done);
+  CHECK(done, base::NotFatalUntil::M148);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -2766,7 +2651,7 @@ void QuotaManagerImpl::EvictExpiredBuckets(StatusCallback done) {
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
           [](SpecialStoragePolicy* policy, QuotaDatabase* database) {
-            DCHECK(database);
+            CHECK(database, base::NotFatalUntil::M148);
             return database->GetExpiredBuckets(policy);
           },
           base::RetainedRef(special_storage_policy_)),
@@ -2804,7 +2689,7 @@ void QuotaManagerImpl::GetEvictionRoundInfo(
   DCHECK(callback);
   EnsureDatabaseOpened();
 
-  DCHECK(!eviction_helper_);
+  CHECK(!eviction_helper_, base::NotFatalUntil::M148);
   eviction_helper_ = std::make_unique<EvictionRoundInfoHelper>(
       this, std::move(callback),
       base::BindOnce(&QuotaManagerImpl::DidGetEvictionRoundInfo,
@@ -2813,7 +2698,7 @@ void QuotaManagerImpl::GetEvictionRoundInfo(
 }
 
 void QuotaManagerImpl::DidGetEvictionRoundInfo() {
-  DCHECK(eviction_helper_);
+  CHECK(eviction_helper_, base::NotFatalUntil::M148);
   eviction_helper_.reset();
 }
 
@@ -2822,7 +2707,6 @@ void QuotaManagerImpl::GetBucketsForEvictionFromDatabase(
     std::map<BucketLocator, int64_t> usage_map,
     GetBucketsCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
   EnsureDatabaseOpened();
 
   if (db_disabled_) {
@@ -2835,10 +2719,9 @@ void QuotaManagerImpl::GetBucketsForEvictionFromDatabase(
           [](int64_t target_usage, std::map<BucketLocator, int64_t> usage_map,
              const std::set<BucketId>& bucket_exceptions,
              SpecialStoragePolicy* policy, QuotaDatabase* database) {
-            DCHECK(database);
-            return database->GetBucketsForEviction(
-                blink::mojom::StorageType::kTemporary, target_usage, usage_map,
-                bucket_exceptions, policy);
+            CHECK(database, base::NotFatalUntil::M148);
+            return database->GetBucketsForEviction(target_usage, usage_map,
+                                                   bucket_exceptions, policy);
           },
           target_usage, std::move(usage_map), GetEvictionBucketExceptions(),
           base::RetainedRef(special_storage_policy_)),
@@ -2860,8 +2743,6 @@ void QuotaManagerImpl::DidGetBucketsForEvictionFromDatabase(
 
 void QuotaManagerImpl::GetQuotaSettings(QuotaSettingsCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   if (base::TimeTicks::Now() - settings_timestamp_ <
       settings_.refresh_interval) {
     std::move(callback).Run(settings_);
@@ -2899,7 +2780,7 @@ void QuotaManagerImpl::DidGetSettings(std::optional<QuotaSettings> settings) {
 
 void QuotaManagerImpl::GetStorageCapacity(StorageCapacityCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
+  CHECK(callback, base::NotFatalUntil::M148);
 
   if (!storage_capacity_callbacks_.Add(std::move(callback))) {
     return;
@@ -2922,11 +2803,11 @@ void QuotaManagerImpl::ContinueIncognitoGetStorageCapacity(
     const QuotaSettings& settings) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  auto* temporary_usage_tracker = GetUsageTracker(StorageType::kTemporary);
+  auto* temporary_usage_tracker = GetUsageTracker();
   int64_t temporary_usage = temporary_usage_tracker == nullptr
                                 ? 0
                                 : temporary_usage_tracker->GetCachedUsage();
-  DCHECK_GE(temporary_usage, -1);
+  CHECK_GE(temporary_usage, -1, base::NotFatalUntil::M148);
 
   int64_t available_space =
       std::max(int64_t{0}, settings.pool_size - temporary_usage);
@@ -2938,10 +2819,10 @@ void QuotaManagerImpl::DidGetStorageCapacity(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   int64_t total_space = quota_usage.total;
-  DCHECK_GE(total_space, 0);
+  CHECK_GE(total_space, 0, base::NotFatalUntil::M148);
 
   int64_t available_space = quota_usage.available;
-  DCHECK_GE(available_space, 0);
+  CHECK_GE(available_space, 0, base::NotFatalUntil::M148);
 
   cached_disk_stats_for_storage_pressure_ =
       std::make_tuple(base::TimeTicks::Now(), total_space, available_space);
@@ -2981,16 +2862,13 @@ void QuotaManagerImpl::OnBucketDeleted(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (result.has_value()) {
     const mojom::BucketTableEntryPtr& entry = result.value();
-    StorageType type = static_cast<StorageType>(entry->type);
-    if (IsSupportedType(type)) {
-      auto storage_key = blink::StorageKey::Deserialize(entry->storage_key);
-      if (storage_key) {
-        storage::BucketLocator bucket_locator(
-            BucketId(entry->bucket_id), storage_key.value(), type,
-            entry->name == kDefaultBucketName);
-        for (auto& observer : observers_) {
-          observer->OnDeleteBucket(bucket_locator);
-        }
+    auto storage_key = blink::StorageKey::Deserialize(entry->storage_key);
+    if (storage_key) {
+      storage::BucketLocator bucket_locator(BucketId(entry->bucket_id),
+                                            storage_key.value(),
+                                            entry->name == kDefaultBucketName);
+      for (auto& observer : observers_) {
+        observer->OnDeleteBucket(bucket_locator);
       }
     }
   }
@@ -3001,17 +2879,17 @@ void QuotaManagerImpl::DidGetQuotaSettingsForBucketCreation(
     const BucketInitParams& bucket_params,
     base::OnceCallback<void(QuotaErrorOr<BucketInfo>)> callback,
     const QuotaSettings& settings) {
-  const int64_t quota = GetQuotaForStorageKey(
-      bucket_params.storage_key, StorageType::kTemporary, settings);
+  const int64_t quota =
+      GetQuotaForStorageKey(bucket_params.storage_key, settings);
   int64_t max_buckets = (quota == kNoLimit) ? 0 : (quota / kTypicalBucketUsage);
-  DCHECK_EQ(max_buckets == 0, IsStorageUnlimited(bucket_params.storage_key,
-                                                 StorageType::kTemporary));
+  CHECK_EQ(max_buckets == 0, IsStorageUnlimited(bucket_params.storage_key),
+           base::NotFatalUntil::M148);
 
   PostTaskAndReplyWithResultForDBThread(
       base::BindOnce(
           [](const BucketInitParams& params, int max_buckets,
              QuotaDatabase* database) {
-            DCHECK(database);
+            CHECK(database, base::NotFatalUntil::M148);
             return database->UpdateOrCreateBucket(params, max_buckets);
           },
           bucket_params, max_buckets),
@@ -3025,8 +2903,6 @@ void QuotaManagerImpl::DidGetBucket(
     base::OnceCallback<void(QuotaErrorOr<BucketInfo>)> callback,
     QuotaErrorOr<BucketInfo> result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   if (notify_update_bucket) {
     NotifyUpdatedBucket(result);
   }
@@ -3039,8 +2915,6 @@ void QuotaManagerImpl::DidGetBucketCheckExpiration(
     base::OnceCallback<void(QuotaErrorOr<BucketInfo>)> callback,
     QuotaErrorOr<BucketInfo> result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   if (result.has_value() && !result->expiration.is_null() &&
       result->expiration <= QuotaDatabase::GetNow()) {
     DeleteBucketDataInternal(
@@ -3059,8 +2933,6 @@ void QuotaManagerImpl::DidGetBucketForDeletion(
     StatusCallback callback,
     QuotaErrorOr<BucketInfo> result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   if (!result.has_value()) {
     // Return QuotaStatusCode::kOk if bucket not found. No work needed.
     std::move(callback).Run(result.error() == QuotaError::kNotFound
@@ -3102,8 +2974,6 @@ void QuotaManagerImpl::DidGetStorageKeys(
     GetStorageKeysCallback callback,
     QuotaErrorOr<std::set<StorageKey>> result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   std::move(callback).Run(result.value_or(std::set<StorageKey>()));
 }
 
@@ -3111,8 +2981,6 @@ void QuotaManagerImpl::DidGetBuckets(
     base::OnceCallback<void(QuotaErrorOr<std::set<BucketInfo>>)> callback,
     QuotaErrorOr<std::set<BucketInfo>> result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   std::move(callback).Run(std::move(result));
 }
 
@@ -3120,8 +2988,6 @@ void QuotaManagerImpl::DidGetBucketsCheckExpiration(
     base::OnceCallback<void(QuotaErrorOr<std::set<BucketInfo>>)> callback,
     QuotaErrorOr<std::set<BucketInfo>> result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   if (!result.has_value()) {
     std::move(callback).Run(std::move(result));
     return;
@@ -3157,8 +3023,6 @@ void QuotaManagerImpl::DidGetModifiedBetween(
     GetBucketsCallback callback,
     QuotaErrorOr<std::set<BucketLocator>> result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(callback);
-
   std::move(callback).Run(result.value_or(std::set<BucketLocator>()));
 }
 
@@ -3169,8 +3033,8 @@ void QuotaManagerImpl::PostTaskAndReplyWithResultForDBThread(
     const base::Location& from_here,
     bool is_bootstrap_task) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(task);
-  DCHECK(reply);
+  CHECK(task, base::NotFatalUntil::M148);
+  CHECK(reply, base::NotFatalUntil::M148);
   // Deleting manager will post another task to DB sequence to delete
   // |database_|, therefore we can be sure that database_ is alive when this
   // task runs.
@@ -3195,8 +3059,8 @@ void QuotaManagerImpl::PostTaskAndReplyWithResultForDBThread(
     const base::Location& from_here,
     bool is_bootstrap_task) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK(task);
-  DCHECK(reply);
+  CHECK(task, base::NotFatalUntil::M148);
+  CHECK(reply, base::NotFatalUntil::M148);
   // Deleting manager will post another task to DB sequence to delete
   // |database_|, therefore we can be sure that database_ is alive when this
   // task runs.
@@ -3235,8 +3099,8 @@ QuotaAvailability QuotaManagerImpl::CallGetVolumeInfo(
     LOG(WARNING) << "Unable to get volume info: " << path.value();
     return QuotaAvailability(0, 0);
   }
-  DCHECK_GE(total, 0);
-  DCHECK_GE(available, 0);
+  CHECK_GE(total, 0, base::NotFatalUntil::M148);
+  CHECK_GE(available, 0, base::NotFatalUntil::M148);
 
   UMA_HISTOGRAM_MBYTES("Quota.TotalDiskSpace", total);
   UMA_HISTOGRAM_MBYTES("Quota.AvailableDiskSpace", available);
@@ -3250,8 +3114,9 @@ QuotaAvailability QuotaManagerImpl::CallGetVolumeInfo(
 
 // static
 QuotaAvailability QuotaManagerImpl::GetVolumeInfo(const base::FilePath& path) {
-  return QuotaAvailability(base::SysInfo::AmountOfTotalDiskSpace(path),
-                           base::SysInfo::AmountOfFreeDiskSpace(path));
+  return QuotaAvailability(
+      base::SysInfo::AmountOfTotalDiskSpace(path).value_or(-1),
+      base::SysInfo::AmountOfFreeDiskSpace(path).value_or(-1));
 }
 
 void QuotaManagerImpl::AddObserver(

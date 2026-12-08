@@ -8,7 +8,7 @@ import {getFavicon} from 'chrome://resources/js/icon.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import type {TabElement} from 'chrome://tab-strip.top-chrome/tab.js';
 import type {Tab} from 'chrome://tab-strip.top-chrome/tab_strip.mojom-webui.js';
-import {TabNetworkState} from 'chrome://tab-strip.top-chrome/tab_strip.mojom-webui.js';
+import {TabNetworkState} from 'chrome://tab-strip.top-chrome/tabs.mojom-webui.js';
 import {CloseTabAction, TabsApiProxyImpl} from 'chrome://tab-strip.top-chrome/tabs_api_proxy.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 
@@ -257,7 +257,7 @@ suite('Tab', function() {
 
   test('sets the favicon to the favicon URL', () => {
     const expectedFaviconUrl = 'data:mock-favicon';
-    tabElement.tab = createTabData({faviconUrl: {url: expectedFaviconUrl}});
+    tabElement.tab = createTabData({faviconUrl: expectedFaviconUrl});
     const faviconElement =
         tabElement.shadowRoot!.querySelector<HTMLElement>('#favicon')!;
     assertEquals(
@@ -277,7 +277,7 @@ suite('Tab', function() {
 
   test('removes the favicon if the tab is waiting', () => {
     tabElement.tab = createTabData({
-      faviconUrl: {url: 'data:mock-favicon'},
+      faviconUrl: 'data:mock-favicon',
       networkState: TabNetworkState.kWaiting,
     });
     const faviconElement =
@@ -289,7 +289,7 @@ suite('Tab', function() {
       'removes the favicon if the tab is loading with a default favicon',
       () => {
         tabElement.tab = createTabData({
-          faviconUrl: {url: 'data:mock-favicon'},
+          faviconUrl: 'data:mock-favicon',
           isDefaultFavicon: true,
           networkState: TabNetworkState.kWaiting,
         });

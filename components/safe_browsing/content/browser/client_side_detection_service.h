@@ -15,25 +15,23 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "base/containers/flat_map.h"
 #include "base/containers/queue.h"
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/read_only_shared_memory_region.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
 #include "components/keyed_service/core/keyed_service.h"
-#include "components/optimization_guide/core/optimization_guide_model_executor.h"
-#include "components/optimization_guide/proto/common_types.pb.h"
-#include "components/optimization_guide/proto/features/scam_detection.pb.h"
+#include "components/optimization_guide/machine_learning_tflite_buildflags.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/safe_browsing/content/browser/client_side_phishing_model.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
@@ -65,9 +63,6 @@ enum class SBClientDetectionClassifyThresholdsResult {
   kMaxValue = kModelLabelNotFound,
 };
 
-using ScamDetectionRequest = optimization_guide::proto::ScamDetectionRequest;
-using ScamDetectionResponse = optimization_guide::proto::ScamDetectionResponse;
-
 // Main service which pushes models to the renderers, responds to classification
 // requests. This owns two ModelLoader objects.
 class ClientSideDetectionService
@@ -98,20 +93,6 @@ class ClientSideDetectionService
     GetSafeBrowsingURLLoaderFactory() = 0;
     virtual bool ShouldSendModelToBrowserContext(
         content::BrowserContext* context) = 0;
-    // Starts listening to the on-device model update through OptimizationGuide.
-    // A check will be made in the delegate to confirm that it's not listening
-    // for availability before subscribing. This will be called when the user
-    // preferences change and the user is subscribed to Enhanced Safe Browsing.
-    virtual void StartListeningToOnDeviceModelUpdate() = 0;
-    // Stops listening to the on-device model update through OptimizationGuide.
-    // A check is handled in the delegate if the user is already stopped
-    // listening for on-device model updates.
-    virtual void StopListeningToOnDeviceModelUpdate() = 0;
-    // Returns the on-device model session which allows us to execute the model.
-    virtual std::unique_ptr<
-        optimization_guide::OptimizationGuideModelExecutor::Session>
-    GetModelExecutorSession() = 0;
-    virtual void LogOnDeviceModelEligibilityReason() = 0;
   };
 
   ClientSideDetectionService(
@@ -133,7 +114,7 @@ class ClientSideDetectionService
 
   void OnURLLoaderComplete(network::SimpleURLLoader* url_loader,
                            base::Time start_time,
-                           std::unique_ptr<std::string> response_body);
+                           std::optional<std::string> response_body);
 
   // Sends a request to the SafeBrowsing servers with the ClientPhishingRequest.
   // The URL scheme of the |url()| in the request should be HTTP.  This method
@@ -188,15 +169,25 @@ class ClientSideDetectionService
   // can override it.
   virtual const base::File& GetImageEmbeddingModel();
 
+  virtual int GetClassificationInputWidth();
+  virtual int GetClassificationInputHeight();
+  virtual int GetImageEmbeddingInputWidth();
+  virtual int GetImageEmbeddingInputHeight();
+
   virtual bool IsModelMetadataImageEmbeddingVersionMatching();
 
   // Returns the visual TFLite model thresholds from the model class
-  virtual const base::flat_map<std::string, TfLiteModelMetadata::Threshold>&
+  virtual const std::vector<TfLiteModelMetadata::Threshold>&
   GetVisualTfLiteModelThresholds();
 
   // Compare the scores from classification to TFLite model thresholds
-  void ClassifyPhishingThroughThresholds(ClientPhishingRequest* verdict);
+  virtual void ClassifyPhishingThroughThresholds(
+      ClientPhishingRequest* verdict);
 
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+  // Returns the list of target image embeddings.
+  virtual const std::vector<TargetEmbedding>& GetTargetImageEmbeddings();
+#endif
   // Overrides the SharedURLLoaderFactory
   void SetURLLoaderFactoryForTesting(
       scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory);
@@ -219,6 +210,10 @@ class ClientSideDetectionService
   // For testing the model in browser test.
   void SetModelAndVisualTfLiteForTesting(const base::FilePath& model,
                                          const base::FilePath& visual_tf_lite);
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+  void SetTargetImageEmbeddingsForTesting(
+      std::vector<TargetEmbedding> target_embeddings);
+#endif
 
   bool IsSubscribedToImageEmbeddingModelUpdates();
 
@@ -229,30 +224,9 @@ class ClientSideDetectionService
   // debugging metadata.
   int GetTriggerModelVersion();
 
-  // Called from the delegate when the on-device model is available to create a
-  // session.
-  void NotifyOnDeviceModelAvailable();
-
-  // Returns |on_device_model_available_| which indicates the availability of
-  // on-device model session creation.
-  bool IsOnDeviceModelAvailable();
-
-  // Resets the session that's created by the on-device model. This occurs when
-  // there is a new page navigation and at the start and end of
-  // |InquireOnDeviceModel|.
-  void ResetOnDeviceSession();
-
-  // Called from the host class when the proper requirements are met to inquire
-  // the on-device model.
-  virtual void InquireOnDeviceModel(
-      ClientPhishingRequest* verdict,
-      std::string rendered_texts,
-      base::OnceCallback<
-          void(std::optional<optimization_guide::proto::ScamDetectionResponse>)>
-          callback);
-
-  // For testing the on-device model flow in unit test.
-  void SetOnDeviceAvailabilityForTesting(bool available);
+  // Returns the image embedding model version to be passed onto
+  // |ClientPhishingRequest| when image embedding is called.
+  int GetImageEmbeddingModelVersion();
 
  private:
   friend class ClientSideDetectionServiceTest;
@@ -268,16 +242,6 @@ class ClientSideDetectionService
   FRIEND_TEST_ALL_PREFIXES(ClientSideDetectionServiceTest, GetNumReportTestESB);
   FRIEND_TEST_ALL_PREFIXES(ClientSideDetectionServiceTest,
                            TestModelFollowsPrefs);
-  FRIEND_TEST_ALL_PREFIXES(ClientSideDetectionServiceTest,
-                           TestOnDeviceModelFetchCall);
-  FRIEND_TEST_ALL_PREFIXES(ClientSideDetectionServiceTest,
-                           TestSessionCreationFailure);
-  FRIEND_TEST_ALL_PREFIXES(ClientSideDetectionServiceTest,
-                           TestSessionCreationSuccess);
-  FRIEND_TEST_ALL_PREFIXES(ClientSideDetectionServiceTest,
-                           TestSessionExecutionSuccess);
-  FRIEND_TEST_ALL_PREFIXES(ClientSideDetectionServiceTest,
-                           TestSessionExecutionFailure);
 
   // CacheState holds all information necessary to respond to a caller without
   // actually making a HTTP request.
@@ -301,6 +265,11 @@ class ClientSideDetectionService
   // downloading the model after a delay.  In all cases, each render process is
   // updated to match the state
   void OnPrefsUpdated();
+
+  // Unsubscribes to model subscriptions. Currently we unsubscribe to the image
+  // embedding model as well as the on device model depending on user
+  // preferences.
+  void UnsubscribeToModelSubscription();
 
   // Starts sending the request to the client-side detection frontends.
   // This method takes ownership of both pointers.
@@ -340,11 +309,6 @@ class ClientSideDetectionService
   //  content::RenderProcessHostObserver
   void RenderProcessHostDestroyed(content::RenderProcessHost* rph) override;
   void RenderProcessReady(content::RenderProcessHost* rph) override;
-
-  void ModelExecutionCallback(
-      ClientPhishingRequest* verdict,
-      optimization_guide::OptimizationGuideModelStreamingExecutionResult
-          result);
 
   // Whether the service is running or not.  When the service is not running,
   // it won't download the model nor report detected phishing URLs.
@@ -401,19 +365,6 @@ class ClientSideDetectionService
   base::ScopedMultiSourceObservation<content::RenderProcessHost,
                                      content::RenderProcessHostObserver>
       observed_render_process_hosts_{this};
-
-  // This is used to check before fetching the session when the correct trigger
-  // is called to generate the on-device model LLM. This is set through the
-  // delegate.
-  bool on_device_model_available_ = false;
-
-  base::TimeTicks session_execution_start_time_;
-  // The underlying session provided by optimization guide component.
-  std::unique_ptr<optimization_guide::OptimizationGuideModelExecutor::Session>
-      session_;
-  base::OnceCallback<void(
-      std::optional<optimization_guide::proto::ScamDetectionResponse>)>
-      inquire_on_device_model_callback_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 

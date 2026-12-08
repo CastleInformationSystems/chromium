@@ -11,6 +11,7 @@
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "gpu/command_buffer/service/memory_tracking.h"
+#include "gpu/command_buffer/service/shared_image/ozone_image_backing.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_backing.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
@@ -109,7 +110,7 @@ wgpu::Texture DawnOzoneImageRepresentation::BeginAccess(
     descriptor.planeLayouts[plane].offset = pixmap_->GetDmaBufOffset(plane);
     descriptor.planeLayouts[plane].stride = pixmap_->GetDmaBufPitch(plane);
   }
-  descriptor.drmModifier = pixmap_->GetBufferFormatModifier();
+  descriptor.drmModifier = pixmap_->GetFormatModifier();
   descriptor.waitFDs = {};
 
   for (auto& fence : fences) {

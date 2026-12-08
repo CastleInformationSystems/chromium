@@ -4,12 +4,12 @@
 
 #include "chrome/browser/ui/webui/ash/internet/internet_config_dialog.h"
 
+#include "ash/constants/url_constants.h"
 #include "ash/public/cpp/network_config_service.h"
 #include "ash/webui/common/trusted_types_util.h"
 #include "base/json/json_writer.h"
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/url_constants.h"
 #include "chrome/grit/browser_resources.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/internet_config_dialog_resources.h"
@@ -25,7 +25,6 @@
 #include "content/public/browser/web_ui_data_source.h"
 #include "ui/chromeos/strings/grit/ui_chromeos_strings.h"
 #include "ui/chromeos/strings/network/network_element_localized_strings_provider.h"
-#include "ui/webui/color_change_listener/color_change_handler.h"
 #include "ui/webui/webui_util.h"
 #include "ui/wm/core/shadow_types.h"
 
@@ -61,7 +60,7 @@ void AddInternetStrings(content::WebUIDataSource* html_source) {
 
 std::string GetId(const std::string& network_type,
                   const std::string& network_id) {
-  std::string result = chrome::kChromeUIInternetConfigDialogURL + network_type;
+  std::string result = ash::kChromeUIInternetConfigDialogURL + network_type;
   if (!network_id.empty()) {
     result += ".";
     result += network_id;
@@ -139,7 +138,7 @@ InternetConfigDialog::InternetConfigDialog(
     std::optional<
         mojo::StructPtr<chromeos::network_config::mojom::WiFiConfigProperties>>
         prefilled_wifi_config)
-    : SystemWebDialogDelegate(GURL(chrome::kChromeUIInternetConfigDialogURL),
+    : SystemWebDialogDelegate(GURL(ash::kChromeUIInternetConfigDialogURL),
                               std::u16string() /* title */),
       dialog_id_(dialog_id),
       network_type_(network_type),
@@ -172,19 +171,17 @@ void InternetConfigDialog::GetDialogSize(gfx::Size* size) const {
 }
 
 std::string InternetConfigDialog::GetDialogArgs() const {
-  base::Value::Dict args;
+  base::DictValue args;
   args.Set("type", network_type_);
   args.Set("guid", network_id_);
 
   if (prefilled_wifi_config_.has_value()) {
-    base::Value::Dict prefilled_properties =
+    base::DictValue prefilled_properties =
         chromeos::network_config::WiFiConfigPropertiesToMojoJsValue(
             *prefilled_wifi_config_);
     args.Set("prefilledProperties", std::move(prefilled_properties));
   }
-  std::string json;
-  base::JSONWriter::Write(args, &json);
-  return json;
+  return base::WriteJson(args).value_or("");
 }
 
 // InternetConfigDialogUI
@@ -192,7 +189,7 @@ std::string InternetConfigDialog::GetDialogArgs() const {
 InternetConfigDialogUI::InternetConfigDialogUI(content::WebUI* web_ui)
     : ui::MojoWebDialogUI(web_ui) {
   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
-      Profile::FromWebUI(web_ui), chrome::kChromeUIInternetConfigDialogHost);
+      Profile::FromWebUI(web_ui), ash::kChromeUIInternetConfigDialogHost);
 
   AddInternetStrings(source);
   source->AddLocalizedString("title", IDS_SETTINGS_INTERNET_CONFIG);
@@ -212,12 +209,6 @@ void InternetConfigDialogUI::BindInterface(
     mojo::PendingReceiver<chromeos::network_config::mojom::CrosNetworkConfig>
         receiver) {
   GetNetworkConfigService(std::move(receiver));
-}
-
-void InternetConfigDialogUI::BindInterface(
-    mojo::PendingReceiver<color_change_listener::mojom::PageHandler> receiver) {
-  color_change_handler_ = std::make_unique<ui::ColorChangeHandler>(
-      web_ui()->GetWebContents(), std::move(receiver));
 }
 
 WEB_UI_CONTROLLER_TYPE_IMPL(InternetConfigDialogUI)

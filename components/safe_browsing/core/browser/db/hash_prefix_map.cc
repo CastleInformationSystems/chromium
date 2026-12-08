@@ -14,6 +14,8 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_view_util.h"
 #include "base/threading/scoped_blocking_call.h"
 #include "components/safe_browsing/core/browser/db/prefix_iterator.h"
 #include "components/safe_browsing/core/common/features.h"
@@ -71,6 +73,11 @@ class HashPrefixMap::BufferedFileWriter {
         buffer_size_(buffer_size),
         file_(path_, base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE),
         has_error_(!file_.IsValid()) {
+    if (has_error_) {
+      base::UmaHistogramExactLinear("SafeBrowsing.V4StoreFileOpenError",
+                                    -file_.error_details(),
+                                    -base::File::FILE_ERROR_MAX);
+    }
     buffer_.reserve(buffer_size);
   }
 
@@ -119,8 +126,18 @@ class HashPrefixMap::BufferedFileWriter {
     if (has_error_ || data.empty())
       return;
 
-    if (!file_.WriteAtCurrentPosAndCheck(base::as_byte_span(data))) {
-      has_error_ = true;
+    size_t bytes_written = 0;
+    while (bytes_written < data.size()) {
+      std::optional<size_t> result = file_.WriteAtCurrentPos(
+          base::as_byte_span(data.substr(bytes_written)));
+      if (!result.has_value()) {
+        has_error_ = true;
+        base::UmaHistogramExactLinear("SafeBrowsing.V4StoreFileWriteError",
+                                      -base::File::GetLastFileError(),
+                                      -base::File::FILE_ERROR_MAX);
+        break;
+      }
+      bytes_written += *result;
     }
   }
 
@@ -176,12 +193,6 @@ HashPrefixMapView HashPrefixMap::view() const {
     view.emplace(kv.first, kv.second.GetView());
   }
   return view;
-}
-
-HashPrefixesView HashPrefixMap::at(PrefixSize size) const {
-  const FileInfo& info = map_.at(size);
-  CHECK(info.IsReadable());
-  return info.GetView();
 }
 
 void HashPrefixMap::Append(PrefixSize size, HashPrefixesView prefix) {
@@ -322,8 +333,7 @@ HashPrefixMap::FileInfo::~FileInfo() = default;
 
 HashPrefixesView HashPrefixMap::FileInfo::GetView() const {
   DCHECK(IsReadable());
-  return HashPrefixesView(reinterpret_cast<const char*>(file_.data()),
-                          file_.length());
+  return base::as_string_view(file_.bytes());
 }
 
 bool HashPrefixMap::FileInfo::Initialize(const HashFile& hash_file,

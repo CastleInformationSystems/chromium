@@ -39,16 +39,15 @@ void DidUpdate(ScriptPromiseResolver<ServiceWorkerRegistration>* resolver,
                ServiceWorkerRegistration* registration,
                mojom::ServiceWorkerErrorType error,
                const String& error_msg) {
-  if (!resolver->GetExecutionContext() ||
-      resolver->GetExecutionContext()->IsContextDestroyed()) {
+  if (!resolver->GetExecutionContext()) {
     return;
   }
 
+  ScriptState::Scope scope(resolver->GetScriptState());
   if (error != mojom::ServiceWorkerErrorType::kNone) {
     DCHECK(!error_msg.IsNull());
-    ScriptState::Scope scope(resolver->GetScriptState());
-    resolver->Reject(ServiceWorkerErrorForUpdate::Take(
-        resolver, WebServiceWorkerError(error, error_msg)));
+    resolver->Reject(ServiceWorkerErrorForUpdate::AsJSException(
+        resolver->GetScriptState(), error, error_msg));
     return;
   }
   resolver->Resolve(registration);
@@ -65,8 +64,7 @@ void DidUnregister(ScriptPromiseResolver<IDLBoolean>* resolver,
   if (error != mojom::ServiceWorkerErrorType::kNone &&
       error != mojom::ServiceWorkerErrorType::kNotFound) {
     DCHECK(!error_msg.IsNull());
-    resolver->Reject(
-        ServiceWorkerError::GetException(resolver, error, error_msg));
+    resolver->Reject(ServiceWorkerError::AsException(error, error_msg));
     return;
   }
   resolver->Resolve(error == mojom::ServiceWorkerErrorType::kNone);
@@ -82,8 +80,7 @@ void DidEnableNavigationPreload(ScriptPromiseResolver<IDLUndefined>* resolver,
 
   if (error != mojom::ServiceWorkerErrorType::kNone) {
     DCHECK(!error_msg.IsNull());
-    resolver->Reject(
-        ServiceWorkerError::GetException(resolver, error, error_msg));
+    resolver->Reject(ServiceWorkerError::AsException(error, error_msg));
     return;
   }
   resolver->Resolve();
@@ -101,8 +98,7 @@ void DidGetNavigationPreloadState(
 
   if (error != mojom::ServiceWorkerErrorType::kNone) {
     DCHECK(!error_msg.IsNull());
-    resolver->Reject(
-        ServiceWorkerError::GetException(resolver, error, error_msg));
+    resolver->Reject(ServiceWorkerError::AsException(error, error_msg));
     return;
   }
   NavigationPreloadState* dict = NavigationPreloadState::Create();
@@ -122,22 +118,13 @@ void DidSetNavigationPreloadHeader(
 
   if (error != mojom::ServiceWorkerErrorType::kNone) {
     DCHECK(!error_msg.IsNull());
-    resolver->Reject(
-        ServiceWorkerError::GetException(resolver, error, error_msg));
+    resolver->Reject(ServiceWorkerError::AsException(error, error_msg));
     return;
   }
   resolver->Resolve();
 }
 
 }  // namespace
-
-ServiceWorkerRegistration* ServiceWorkerRegistration::Take(
-    ScriptPromiseResolverBase* resolver,
-    WebServiceWorkerRegistrationObjectInfo info) {
-  return ServiceWorkerContainer::From(
-             *To<LocalDOMWindow>(resolver->GetExecutionContext()))
-      ->GetOrCreateServiceWorkerRegistration(std::move(info));
-}
 
 ServiceWorkerRegistration::ServiceWorkerRegistration(
     ExecutionContext* execution_context,
@@ -186,7 +173,7 @@ ServiceWorkerRegistration::ServiceWorkerRegistration(
 void ServiceWorkerRegistration::Attach(
     WebServiceWorkerRegistrationObjectInfo info) {
   DCHECK_EQ(registration_id_, info.registration_id);
-  DCHECK_EQ(scope_.GetString(), WTF::String(info.scope.GetString()));
+  DCHECK_EQ(scope_.GetString(), String(info.scope.GetString()));
 
   // If |host_| is bound, it already points to the same object host as
   // |info.host_remote|, so there is no need to bind again.
@@ -252,8 +239,7 @@ void ServiceWorkerRegistration::EnableNavigationPreload(
     return;
   }
   host_->EnableNavigationPreload(
-      enable,
-      WTF::BindOnce(&DidEnableNavigationPreload, WrapPersistent(resolver)));
+      enable, BindOnce(&DidEnableNavigationPreload, WrapPersistent(resolver)));
 }
 
 void ServiceWorkerRegistration::GetNavigationPreloadState(
@@ -262,7 +248,7 @@ void ServiceWorkerRegistration::GetNavigationPreloadState(
     return;
   }
   host_->GetNavigationPreloadState(
-      WTF::BindOnce(&DidGetNavigationPreloadState, WrapPersistent(resolver)));
+      BindOnce(&DidGetNavigationPreloadState, WrapPersistent(resolver)));
 }
 
 void ServiceWorkerRegistration::SetNavigationPreloadHeader(
@@ -273,7 +259,7 @@ void ServiceWorkerRegistration::SetNavigationPreloadHeader(
   }
   host_->SetNavigationPreloadHeader(
       value,
-      WTF::BindOnce(&DidSetNavigationPreloadHeader, WrapPersistent(resolver)));
+      BindOnce(&DidSetNavigationPreloadHeader, WrapPersistent(resolver)));
 }
 
 ScriptPromise<ServiceWorkerRegistration> ServiceWorkerRegistration::update(
@@ -294,7 +280,7 @@ ScriptPromise<ServiceWorkerRegistration> ServiceWorkerRegistration::update(
           ->GetProperties()
           .GetFetchClientSettingsObject();
   auto mojom_settings_object = mojom::blink::FetchClientSettingsObject::New(
-      settings_object.GetReferrerPolicy(),
+      settings_object.GetPolicyContainerPolicies().Clone(),
       KURL(settings_object.GetOutgoingReferrer()),
       (settings_object.GetInsecureRequestsPolicy() &
        mojom::blink::InsecureRequestPolicy::kUpgradeInsecureRequests) !=
@@ -311,7 +297,7 @@ ScriptPromise<ServiceWorkerRegistration> ServiceWorkerRegistration::update(
   if (GetExecutionContext()->IsWindow()) {
     Document* document = To<LocalDOMWindow>(GetExecutionContext())->document();
     if (document->IsPrerendering()) {
-      document->AddPostPrerenderingActivationStep(WTF::BindOnce(
+      document->AddPostPrerenderingActivationStep(BindOnce(
           &ServiceWorkerRegistration::UpdateInternal, WrapWeakPersistent(this),
           std::move(mojom_settings_object), WrapPersistent(resolver)));
       return resolver->Promise();
@@ -342,8 +328,8 @@ ScriptPromise<IDLBoolean> ServiceWorkerRegistration::unregister(
     Document* document = To<LocalDOMWindow>(GetExecutionContext())->document();
     if (document->IsPrerendering()) {
       document->AddPostPrerenderingActivationStep(
-          WTF::BindOnce(&ServiceWorkerRegistration::UnregisterInternal,
-                        WrapWeakPersistent(this), WrapPersistent(resolver)));
+          BindOnce(&ServiceWorkerRegistration::UnregisterInternal,
+                   WrapWeakPersistent(this), WrapPersistent(resolver)));
       return resolver->Promise();
     }
   }
@@ -415,9 +401,9 @@ void ServiceWorkerRegistration::UpdateInternal(
   if (!host_.is_bound()) {
     return;
   }
-  host_->Update(std::move(mojom_settings_object),
-                WTF::BindOnce(&DidUpdate, WrapPersistent(resolver),
-                              WrapPersistent(this)));
+  host_->Update(
+      std::move(mojom_settings_object),
+      BindOnce(&DidUpdate, WrapPersistent(resolver), WrapPersistent(this)));
 }
 
 void ServiceWorkerRegistration::UnregisterInternal(
@@ -425,7 +411,7 @@ void ServiceWorkerRegistration::UnregisterInternal(
   if (!host_.is_bound()) {
     return;
   }
-  host_->Unregister(WTF::BindOnce(&DidUnregister, WrapPersistent(resolver)));
+  host_->Unregister(BindOnce(&DidUnregister, WrapPersistent(resolver)));
 }
 
 }  // namespace blink

@@ -143,14 +143,15 @@ class BaseScrollbarLayerTest : public testing::Test {
   }
 
  protected:
-  raw_ptr<FakeResourceTrackingUIResourceManager, DanglingUntriaged>
-      fake_ui_resource_manager_;
   FakeLayerTreeHostClient fake_client_;
   StubLayerTreeHostSingleThreadClient single_thread_client_;
   TestTaskGraphRunner task_graph_runner_;
   LayerTreeSettings layer_tree_settings_;
   std::unique_ptr<AnimationHost> animation_host_;
   std::unique_ptr<FakeLayerTreeHost> layer_tree_host_;
+  // Declare after layer_tree_host_ so it's destroyed before the LayerTreeHost
+  // that owns the object it points to.
+  raw_ptr<FakeResourceTrackingUIResourceManager> fake_ui_resource_manager_;
 };
 
 class CommitToActiveTreeScrollbarLayerTest : public BaseScrollbarLayerTest {
@@ -563,6 +564,7 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest,
   // The track_rect should be relative to the scrollbar's origin.
   scrollbar_layer->fake_scrollbar()->set_track_rect(gfx::Rect(10, 10, 50, 10));
   scrollbar_layer->fake_scrollbar()->set_thumb_size(gfx::Size(4, 10));
+  scrollbar_layer->fake_scrollbar()->set_minimum_thumb_length(4);
 
   LayerImpl* root_layer_impl = nullptr;
   PaintedScrollbarLayerImpl* scrollbar_layer_impl = nullptr;
@@ -602,7 +604,7 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, NinePatchThumbRect) {
 
   // The track_rect should be relative to the scrollbar's origin.
   scrollbar_layer->fake_scrollbar()->set_track_rect(gfx::Rect(10, 10, 50, 10));
-  scrollbar_layer->fake_scrollbar()->set_thumb_size(gfx::Size(4, 10));
+  scrollbar_layer->fake_scrollbar()->set_thumb_size(gfx::Size(10, 10));
 
   layer_tree_host_->UpdateLayers();
   LayerImpl* root_layer_impl = nullptr;
@@ -612,14 +614,14 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, NinePatchThumbRect) {
   // the start of the track within the scrollbar layer's
   // position).
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(10, 0, 4, 10).ToString(),
+  EXPECT_EQ(gfx::Rect(10, 0, 10, 10).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 
   // Under-scroll (thumb position should clamp and be unchanged).
   scroll_layer->SetScrollOffset(gfx::PointF(-5, 0));
 
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(10, 0, 4, 10).ToString(),
+  EXPECT_EQ(gfx::Rect(10, 0, 10, 10).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 
   // Over-scroll (thumb position should clamp on the far side).
@@ -627,14 +629,14 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, NinePatchThumbRect) {
   layer_tree_host_->UpdateLayers();
 
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(56, 0, 4, 10).ToString(),
+  EXPECT_EQ(gfx::Rect(50, 0, 10, 10).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 
-  // Change thumb thickness and length.
-  scrollbar_layer->fake_scrollbar()->set_thumb_size(gfx::Size(6, 4));
+  // Change thumb thickness.
+  scrollbar_layer->fake_scrollbar()->set_thumb_size(gfx::Size(10, 4));
 
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(54, 0, 6, 4).ToString(),
+  EXPECT_EQ(gfx::Rect(50, 0, 10, 4).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 
   // Shrink the scrollbar layer to cover only the track.
@@ -642,7 +644,7 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, NinePatchThumbRect) {
   scrollbar_layer->fake_scrollbar()->set_track_rect(gfx::Rect(0, 10, 50, 10));
 
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(44, 0, 6, 4).ToString(),
+  EXPECT_EQ(gfx::Rect(40, 0, 10, 4).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 
   // Shrink the track in the non-scrolling dimension so that it only covers the
@@ -651,7 +653,7 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, NinePatchThumbRect) {
   scrollbar_layer->fake_scrollbar()->set_track_rect(gfx::Rect(0, 12, 50, 6));
 
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(44, 0, 6, 4).ToString(),
+  EXPECT_EQ(gfx::Rect(40, 0, 10, 4).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 }
 
@@ -688,14 +690,14 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, PaintedThumbRect) {
   // the start of the track within the scrollbar layer's
   // position).
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(10, 0, 4, 10).ToString(),
+  EXPECT_EQ(gfx::Rect(10, 0, 10, 10).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 
   // Under-scroll (thumb position should clamp and be unchanged).
   scroll_layer->SetScrollOffset(gfx::PointF(-5, 0));
 
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(10, 0, 4, 10).ToString(),
+  EXPECT_EQ(gfx::Rect(10, 0, 10, 10).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 
   // Over-scroll (thumb position should clamp on the far side).
@@ -703,14 +705,14 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, PaintedThumbRect) {
   layer_tree_host_->UpdateLayers();
 
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(56, 0, 4, 10).ToString(),
+  EXPECT_EQ(gfx::Rect(50, 0, 10, 10).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 
   // Change thumb thickness and length.
   scrollbar_layer->fake_scrollbar()->set_thumb_size(gfx::Size(6, 4));
 
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(54, 3, 6, 4).ToString(),
+  EXPECT_EQ(gfx::Rect(50, 3, 10, 4).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 
   // Shrink the scrollbar layer to cover only the track.
@@ -718,7 +720,7 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, PaintedThumbRect) {
   scrollbar_layer->fake_scrollbar()->set_track_rect(gfx::Rect(0, 10, 50, 10));
 
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(44, 3, 6, 4).ToString(),
+  EXPECT_EQ(gfx::Rect(40, 3, 10, 4).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 
   // Shrink the track in the non-scrolling dimension so that it only covers the
@@ -727,7 +729,7 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, PaintedThumbRect) {
   scrollbar_layer->fake_scrollbar()->set_track_rect(gfx::Rect(0, 12, 50, 6));
 
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
-  EXPECT_EQ(gfx::Rect(44, 1, 6, 4).ToString(),
+  EXPECT_EQ(gfx::Rect(40, 1, 10, 4).ToString(),
             scrollbar_layer_impl->ComputeThumbQuadRect().ToString());
 }
 
@@ -753,6 +755,7 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest,
   scrollbar_layer->SetBounds(gfx::Size(10, 20));
   scrollbar_layer->fake_scrollbar()->set_track_rect(gfx::Rect(0, 0, 10, 20));
   scrollbar_layer->fake_scrollbar()->set_thumb_size(gfx::Size(10, 4));
+  scrollbar_layer->fake_scrollbar()->set_minimum_thumb_length(4);
   layer_tree_host_->UpdateLayers();
   LayerImpl* root_layer_impl = nullptr;
   NinePatchThumbScrollbarLayerImpl* scrollbar_layer_impl = nullptr;
@@ -774,6 +777,7 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest,
 
   // Change thumb thickness and length.
   scrollbar_layer->fake_scrollbar()->set_thumb_size(gfx::Size(4, 6));
+  scrollbar_layer->fake_scrollbar()->set_minimum_thumb_length(6);
   UPDATE_AND_EXTRACT_LAYER_POINTERS();
   // For left side vertical scrollbars thumb_rect.x = bounds.width() -
   // thumb_thickness.
@@ -835,7 +839,7 @@ TEST_F(CommitToActiveTreeScrollbarLayerTest, SolidColorDrawQuads) {
     const auto& quads = render_pass->quad_list;
     ASSERT_EQ(1u, quads.size());
     EXPECT_EQ(viz::DrawQuad::Material::kSolidColor, quads.front()->material);
-    EXPECT_EQ(gfx::Rect(8, 0, 19, 3), quads.front()->rect);
+    EXPECT_EQ(gfx::Rect(8, 0, 20, 3), quads.front()->rect);
   }
 
   // We shouldn't attempt div-by-zero when the maximum is zero.
@@ -1170,17 +1174,17 @@ TEST_F(ScrollbarLayerSolidColorThumbTest, SolidColorThumbPosition) {
   horizontal_scrollbar_layer_->SetClipLayerLength(12.f);
   horizontal_scrollbar_layer_->SetScrollLayerLength(112.f);
   EXPECT_EQ(0, horizontal_scrollbar_layer_->ComputeThumbQuadRect().x());
-  EXPECT_EQ(10, horizontal_scrollbar_layer_->ComputeThumbQuadRect().width());
+  EXPECT_EQ(11, horizontal_scrollbar_layer_->ComputeThumbQuadRect().width());
 
   horizontal_scrollbar_layer_->SetCurrentPos(100);
-  // The thumb is 10px long and the track is 100px, so the maximum thumb
-  // position is 90px.
-  EXPECT_EQ(90, horizontal_scrollbar_layer_->ComputeThumbQuadRect().x());
+  // The thumb is 11px long and the track is 100px, so the maximum thumb
+  // position is 89px.
+  EXPECT_EQ(89, horizontal_scrollbar_layer_->ComputeThumbQuadRect().x());
 
   horizontal_scrollbar_layer_->SetCurrentPos(80);
   // The scroll position is 80% of the maximum, so the thumb's position should
-  // be at 80% of its maximum or 72px.
-  EXPECT_EQ(72, horizontal_scrollbar_layer_->ComputeThumbQuadRect().x());
+  // be at 80% of its maximum or 71px.
+  EXPECT_EQ(71, horizontal_scrollbar_layer_->ComputeThumbQuadRect().x());
 }
 
 TEST_F(ScrollbarLayerSolidColorThumbTest, SolidColorThumbVerticalAdjust) {

@@ -9,7 +9,10 @@
 #include <memory>
 #include <utility>
 
+#include "base/feature_list.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format.h"
@@ -17,15 +20,15 @@
 #include "gpu/command_buffer/service/scheduler.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+#include "gpu/config/gpu_finch_features.h"
 #include "gpu/ipc/common/command_buffer_id.h"
 #include "gpu/ipc/common/gpu_peak_memory.h"
 #include "gpu/ipc/service/gpu_channel.h"
 #include "gpu/ipc/service/gpu_channel_manager.h"
 #include "gpu/ipc/service/gpu_channel_shared_image_interface.h"
-#include "gpu/ipc/service/gpu_memory_buffer_factory.h"
-#include "ui/gfx/buffer_format_util.h"
 #include "ui/gfx/gpu_fence_handle.h"
-#include "ui/gfx/gpu_memory_buffer.h"
+#include "ui/gfx/gpu_memory_buffer_handle.h"
+#include "ui/gfx/native_pixmap_handle.h"
 #include "ui/gl/gl_context.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -39,36 +42,28 @@ constexpr char kSICreationFailureError[] =
 
 }  // namespace
 
-#if BUILDFLAG(IS_WIN)
-namespace base {
-bool operator<(const scoped_refptr<gfx::D3DSharedFence>& lhs,
-               const scoped_refptr<gfx::D3DSharedFence>& rhs) {
-  return lhs->GetDXGIHandleToken() < rhs->GetDXGIHandleToken();
-}
-
-bool operator<(const gfx::DXGIHandleToken& lhs,
-               const scoped_refptr<gfx::D3DSharedFence>& rhs) {
-  return lhs < rhs->GetDXGIHandleToken();
-}
-
-bool operator<(const scoped_refptr<gfx::D3DSharedFence>& lhs,
-               const gfx::DXGIHandleToken& rhs) {
-  return lhs->GetDXGIHandleToken() < rhs;
-}
-
-}  // namespace base
-#endif
-
 namespace gpu {
 SharedImageStub::SharedImageStub(GpuChannel* channel, int32_t route_id)
     : channel_(channel),
       command_buffer_id_(
           CommandBufferIdFromChannelAndRoute(channel->client_id(), route_id)),
-      sequence_(
-          channel->scheduler()->CreateSequence(SchedulingPriority::kLow,
-                                               channel_->task_runner(),
-                                               CommandBufferNamespace::GPU_IO,
-                                               command_buffer_id_)) {}
+      sequence_(channel->scheduler()->CreateSequence(
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
+          base::FeatureList::IsEnabled(features::kSharedImageStubHighPriority)
+              ? SchedulingPriority::kHigh
+              : SchedulingPriority::kLow,
+#else
+          SchedulingPriority::kLow,
+#endif
+          channel_->task_runner(),
+          CommandBufferNamespace::GPU_IO,
+          command_buffer_id_)),
+      memory_tracker_(base::MakeRefCounted<MemoryTracker>(
+          command_buffer_id_,
+          channel_->client_tracing_id(),
+          channel_->gpu_channel_manager()->peak_memory_monitor(),
+          GpuPeakMemoryAllocationSource::SHARED_IMAGE_STUB)) {
+}
 
 SharedImageStub::~SharedImageStub() {
   channel_->scheduler()->DestroySequence(sequence_);
@@ -161,13 +156,6 @@ void SharedImageStub::ExecuteDeferredRequest(
       break;
 
 #if BUILDFLAG(IS_WIN)
-    case mojom::DeferredSharedImageRequest::Tag::kCreateSwapChain:
-      OnCreateSwapChain(std::move(request->get_create_swap_chain()));
-      break;
-
-    case mojom::DeferredSharedImageRequest::Tag::kPresentSwapChain:
-      OnPresentSwapChain(request->get_present_swap_chain()->mailbox);
-      break;
     case mojom::DeferredSharedImageRequest::Tag::kRegisterDxgiFence: {
       auto& reg = *request->get_register_dxgi_fence();
       OnRegisterDxgiFence(reg.mailbox, reg.dxgi_token,
@@ -186,25 +174,6 @@ void SharedImageStub::ExecuteDeferredRequest(
     }
 #endif  // BUILDFLAG(IS_WIN)
   }
-}
-
-bool SharedImageStub::GetGpuMemoryBufferHandleInfo(
-    const gpu::Mailbox& mailbox,
-    gfx::GpuMemoryBufferHandle& handle,
-    viz::SharedImageFormat& format,
-    gfx::Size& size,
-    gfx::BufferUsage& buffer_usage) {
-  TRACE_EVENT0("gpu", "SharedImageStub::GetGpuMemoryBufferHandleInfo");
-  // Note that we are not making |context_state_| current here as of now since
-  // it is not needed to get the handle from the backings. Make context current
-  // if we find that it is required.
-
-  if (!factory_->GetGpuMemoryBufferHandleInfo(mailbox, handle, format, size,
-                                              buffer_usage)) {
-    LOG(ERROR) << "SharedImageStub: Unable to get GpuMemoryBufferHandle";
-    return false;
-  }
-  return true;
 }
 
 bool SharedImageStub::CreateSharedImage(
@@ -321,8 +290,19 @@ void SharedImageStub::OnCreateSharedImageWithData(
   TRACE_EVENT2("gpu", "SharedImageStub::OnCreateSharedImageWithData", "width",
                params->si_info->meta.size.width(), "height",
                params->si_info->meta.size.height());
-  bool needs_gl = HasGLES2ReadOrWriteUsage(params->si_info->meta.usage);
+
+  auto& metadata = params->si_info->meta;
+
+  bool needs_gl = HasGLES2ReadOrWriteUsage(metadata.usage);
   if (!MakeContextCurrent(needs_gl)) {
+    OnError();
+    return;
+  }
+
+  auto min_size = metadata.format.MaybeEstimatedSizeInBytes(metadata.size);
+  if (params->pixel_data_size == 0 || !min_size ||
+      params->pixel_data_size < min_size.value()) {
+    LOG(ERROR) << "SharedImageStub: upload data size is invalid";
     OnError();
     return;
   }
@@ -349,10 +329,8 @@ void SharedImageStub::OnCreateSharedImageWithData(
       memory.subspan(params->pixel_data_offset, params->pixel_data_size);
 
   if (!factory_->CreateSharedImage(
-          params->mailbox, params->si_info->meta.format,
-          params->si_info->meta.size, params->si_info->meta.color_space,
-          params->si_info->meta.surface_origin,
-          params->si_info->meta.alpha_type, params->si_info->meta.usage,
+          params->mailbox, metadata.format, metadata.size, metadata.color_space,
+          metadata.surface_origin, metadata.alpha_type, metadata.usage,
           GetLabel(params->si_info->debug_label), subspan)) {
     LOG(ERROR) << kSICreationFailureError;
     OnError();
@@ -371,8 +349,32 @@ void SharedImageStub::OnCreateSharedImageWithBuffer(
   TRACE_EVENT2("gpu", "SharedImageStub::OnCreateSharedImageWithBuffer", "width",
                params->si_info->meta.size.width(), "height",
                params->si_info->meta.size.height());
+  gfx::GpuMemoryBufferHandle buffer_handle = std::move(params->buffer_handle);
+
+#if BUILDFLAG(IS_OZONE)
+  if (channel_->enable_extra_handles_validation() &&
+      buffer_handle.type == gfx::NATIVE_PIXMAP) {
+    const auto& pixmap_handle = buffer_handle.native_pixmap_handle();
+    auto format = params->si_info->meta.format;
+    if (!gfx::CanFitImageForSizeAndFormat(
+            pixmap_handle, params->si_info->meta.size, format,
+            /*assume_single_memory_object=*/false)) {
+      LOG(ERROR)
+          << "SharedImageStub: Unable to import buffer, failed validation.";
+      OnError();
+      return;
+    }
+    if (gfx::CloneHandleForIPC(pixmap_handle).planes.empty()) {
+      LOG(ERROR) << "SharedImageStub: Unable to import buffer, failed to dup "
+                    "buffer fds.";
+      OnError();
+      return;
+    }
+  }
+#endif  // BUILDFLAG(IS_OZONE)
+
   if (!CreateSharedImage(
-          params->mailbox, std::move(params->buffer_handle),
+          params->mailbox, std::move(buffer_handle),
           params->si_info->meta.format, params->si_info->meta.size,
           params->si_info->meta.color_space,
           params->si_info->meta.surface_origin,
@@ -447,39 +449,6 @@ void SharedImageStub::CopyToGpuMemoryBufferAsync(
   }
 }
 
-void SharedImageStub::OnCreateSwapChain(
-    mojom::CreateSwapChainParamsPtr params) {
-  TRACE_EVENT0("gpu", "SharedImageStub::OnCreateSwapChain");
-  if (!MakeContextCurrent()) {
-    OnError();
-    return;
-  }
-
-  if (!factory_->CreateSwapChain(params->front_buffer_mailbox,
-                                 params->back_buffer_mailbox, params->format,
-                                 params->size, params->color_space,
-                                 params->surface_origin, params->alpha_type,
-                                 SharedImageUsageSet(params->usage))) {
-    DLOG(ERROR) << "SharedImageStub: Unable to create swap chain";
-    OnError();
-    return;
-  }
-}
-
-void SharedImageStub::OnPresentSwapChain(const Mailbox& mailbox) {
-  TRACE_EVENT0("gpu", "SharedImageStub::OnPresentSwapChain");
-  if (!MakeContextCurrent()) {
-    OnError();
-    return;
-  }
-
-  if (!factory_->PresentSwapChain(mailbox)) {
-    DLOG(ERROR) << "SharedImageStub: Unable to present swap chain";
-    OnError();
-    return;
-  }
-}
-
 void SharedImageStub::OnRegisterDxgiFence(const Mailbox& mailbox,
                                           gfx::DXGIHandleToken dxgi_token,
                                           gfx::GpuFenceHandle fence_handle) {
@@ -500,9 +469,9 @@ void SharedImageStub::OnRegisterDxgiFence(const Mailbox& mailbox,
     return;
   }
 
-  mailbox_fences.emplace_hint(mailbox_fences.begin(),
-                              gfx::D3DSharedFence::CreateFromScopedHandle(
-                                  fence_handle.Release(), dxgi_token));
+  mailbox_fences.emplace(dxgi_token,
+                         gfx::D3DSharedFence::CreateFromScopedHandle(
+                             fence_handle.Release(), dxgi_token));
 }
 
 void SharedImageStub::OnUpdateDxgiFence(const Mailbox& mailbox,
@@ -533,7 +502,7 @@ void SharedImageStub::OnUpdateDxgiFence(const Mailbox& mailbox,
     return;
   }
 
-  scoped_refptr<gfx::D3DSharedFence> fence = *fence_it;
+  scoped_refptr<gfx::D3DSharedFence> fence = fence_it->second;
   fence->Update(fence_value);
 
   channel_->gpu_channel_manager()->shared_image_manager()->UpdateExternalFence(
@@ -561,6 +530,10 @@ void SharedImageStub::OnUnregisterDxgiFence(const Mailbox& mailbox,
   }
 
   mailbox_fences.erase(fence_it);
+
+  if (mailbox_fences.empty()) {
+    registered_dxgi_fences_.erase(mailbox_fences_it);
+  }
 }
 
 #endif  // BUILDFLAG(IS_WIN)
@@ -641,7 +614,7 @@ ContextResult SharedImageStub::Initialize() {
       channel_manager->gpu_preferences(),
       channel_manager->gpu_driver_bug_workarounds(),
       channel_manager->gpu_feature_info(), context_state_.get(),
-      channel_manager->shared_image_manager(), this,
+      channel_manager->shared_image_manager(), memory_tracker(),
       /*is_for_display_compositor=*/false);
   gpu_channel_shared_image_interface_ =
       base::MakeRefCounted<GpuChannelSharedImageInterface>(
@@ -650,40 +623,17 @@ ContextResult SharedImageStub::Initialize() {
 }
 
 void SharedImageStub::OnError() {
-  channel_->OnChannelError();
-}
-
-void SharedImageStub::TrackMemoryAllocatedChange(int64_t delta) {
-  DCHECK(delta >= 0 || size_ >= static_cast<uint64_t>(-delta));
-  uint64_t old_size = size_;
-  size_ += delta;
-  channel_->gpu_channel_manager()
-      ->peak_memory_monitor()
-      ->OnMemoryAllocatedChange(
-          command_buffer_id_, old_size, size_,
-          GpuPeakMemoryAllocationSource::SHARED_IMAGE_STUB);
-}
-
-uint64_t SharedImageStub::GetSize() const {
-  return size_;
-}
-
-uint64_t SharedImageStub::ClientTracingId() const {
-  return channel_->client_tracing_id();
-}
-
-int SharedImageStub::ClientId() const {
-  return channel_->client_id();
-}
-
-uint64_t SharedImageStub::ContextGroupTracingId() const {
-  return command_buffer_id_.GetUnsafeValue();
+  channel_->Stop();
 }
 
 SharedImageStub::SharedImageDestructionCallback
 SharedImageStub::GetSharedImageDestructionCallback(const Mailbox& mailbox) {
   return base::BindOnce(&SharedImageStub::DestroySharedImage,
                         weak_factory_.GetWeakPtr(), mailbox);
+}
+
+uint64_t SharedImageStub::GetSize() const {
+  return memory_tracker_->GetSize();
 }
 
 void SharedImageStub::DestroySharedImage(const Mailbox& mailbox,

@@ -10,6 +10,7 @@ import("//skia/features.gni")
 import("//testing/test.gni")
 import("//third_party/blink/public/public_features.gni")
 import("//third_party/blink/renderer/build/scripts/scripts.gni")
+import("//third_party/blink/renderer/config.gni")
 import("//third_party/protobuf/proto_library.gni")
 import("//third_party/webrtc/webrtc.gni")
 
@@ -47,6 +48,7 @@ blink_python_runner("make_runtime_feature_state_contexts_headers") {
              "../../renderer/build/scripts/templates/runtime_feature_state_context.h.tmpl",
              "../../renderer/build/scripts/templates/runtime_feature_state_read_context.h.tmpl",
              "../../renderer/platform/runtime_enabled_features.json5",
+             "../../renderer/platform/runtime_enabled_features.override.json5",
            ]
 
   outputs = [
@@ -70,7 +72,6 @@ component("common") {
   output_name = "blink_common"
 
   public_deps = [
-    "//third_party/blink/common/privacy_budget:privacy_budget",
     "//third_party/blink/public/common:headers",
     "//third_party/blink/public/mojom:mojom_modules",
     "//third_party/blink/public/mojom:web_bluetooth_mojo_bindings",
@@ -85,6 +86,7 @@ component("common") {
 buildflag_header("buildflags") {
   header = "buildflags.h"
   flags = [
+    "ENABLE_JXL_DECODER=$enable_jxl_decoder",
     "RTC_USE_H264=$rtc_use_h264",
     "RTC_USE_H265=$rtc_use_h265",
   ]
@@ -96,6 +98,11 @@ source_set("common_export") {
     "//third_party/blink/public/common/*",
   ]
   sources = [ "common_export.h" ]
+}
+
+source_set("preloading_headers") {
+  deps = [ ":common_export" ]
+  sources = [ "navigation/preloading_headers.h" ]
 }
 
 source_set("headers") {
@@ -142,7 +149,8 @@ source_set("headers") {
     "fenced_frame/redacted_fenced_frame_config_mojom_traits.h",
     "fetch/fetch_api_request_headers_map.h",
     "fetch/fetch_api_request_headers_mojom_traits.h",
-    "forcedark/forcedark_switches.h",
+    "fingerprinting_protection/noise_token.h",
+    "fingerprinting_protection/noise_token_mojom_traits.h",
     "frame/delegated_capability_request_token.h",
     "frame/fenced_frame_sandbox_flags.h",
     "frame/frame_ad_evidence.h",
@@ -191,6 +199,7 @@ source_set("headers") {
     "interest_group/seller_capabilities.h",
     "link_to_text/link_to_text_mojom_traits.h",
     "loader/background_resource_fetch_histograms.h",
+    "loader/code_cache_util.h",
     "loader/http_body_element_type.h",
     "loader/inter_process_time_ticks_converter.h",
     "loader/javascript_framework_detection.h",
@@ -211,10 +220,6 @@ source_set("headers") {
     "manifest/manifest.h",
     "manifest/manifest_icon_selector.h",
     "manifest/manifest_util.h",
-    "media/display_type.h",
-    "media/video_capture.h",
-    "media/watch_time_component.h",
-    "media/watch_time_reporter.h",
     "mediastream/media_device_id.h",
     "mediastream/media_devices.h",
     "mediastream/media_devices_mojom_traits.h",
@@ -252,8 +257,6 @@ source_set("headers") {
     "origin_trials/trial_token.h",
     "origin_trials/trial_token_result.h",
     "origin_trials/trial_token_validator.h",
-    "page/browsing_context_group_info.h",
-    "page/browsing_context_group_info_mojom_traits.h",
     "page/color_provider_color_maps.h",
     "page/color_provider_color_maps_mojom_traits.h",
     "page/content_to_visible_time_reporter.h",
@@ -267,7 +270,6 @@ source_set("headers") {
     "peerconnection/webrtc_ip_handling_policy.h",
     "peerconnection/webrtc_ip_handling_url_entry.h",
     "performance/largest_contentful_paint_type.h",
-    "performance/performance_timeline_constants.h",
     "permissions/permission_utils.h",
     "permissions_policy/document_policy.h",
     "permissions_policy/document_policy_features.h",
@@ -299,11 +301,14 @@ source_set("headers") {
     "subresource_load_metrics.h",
     "switches.h",
     "thread_safe_browser_interface_broker_proxy.h",
+    "tracing_support.h",
     "unique_name/unique_name_helper.h",
     "use_counter/use_counter_feature.h",
     "use_counter/use_counter_feature_tracker.h",
+    "use_counter/webdx_feature_maps.h",
     "user_agent/user_agent_brand_version_type.h",
     "user_agent/user_agent_metadata.h",
+    "view_source/rendering_preferences.h",
     "web_cache/web_cache_resource_type_stats.h",
     "web_package/signed_exchange_consts.h",
     "web_package/web_package_request_matcher.h",
@@ -322,15 +327,15 @@ source_set("headers") {
   public_deps = [
     ":make_generated_permissions_policy_helper",
     ":make_runtime_feature_state_contexts_headers",
+    ":preloading_headers",
     "//base",
     "//mojo/public/cpp/bindings",
     "//services/metrics/public/cpp:metrics_cpp",
-    "//services/network/public/cpp:cpp",
+    "//services/network/public/cpp",
     "//services/network/public/mojom:mojom_permissions_policy",
     "//skia",
     "//skia/public/mojom:shared_typemap_traits",
     "//third_party/blink/public:runtime_features_for_public",
-    "//third_party/blink/public/common/privacy_budget",
     "//third_party/blink/public/common/tokens:tokens_headers",
     "//third_party/blink/public/mojom:mojom_modules_headers",
     "//third_party/blink/public/mojom:mojom_platform_shared",
@@ -357,7 +362,7 @@ source_set("headers") {
     "//mojo/public/cpp/system",
     "//mojo/public/mojom/base",
     "//net",
-    "//ui/base:base",
+    "//ui/base",
   ]
 
   # Chromium without blink doesn't use and must not depend on //media
@@ -370,7 +375,7 @@ source_set("headers") {
     public_deps += [ "//media/mojo/mojom" ]
   }
 
-  if (is_android || is_win) {
+  if (is_android) {
     sources += [
       "font_unique_name_lookup/font_table_matcher.h",
       "font_unique_name_lookup/font_table_persistence.h",
@@ -382,6 +387,10 @@ source_set("headers") {
   if (is_mac) {
     sources += [ "sandbox_support/sandbox_support_mac.h" ]
   }
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 if (is_android || is_win) {

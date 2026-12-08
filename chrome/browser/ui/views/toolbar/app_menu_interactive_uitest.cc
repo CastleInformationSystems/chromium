@@ -7,11 +7,13 @@
 #include "base/test/bind.h"
 #include "build/buildflag.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/toolbar/bookmark_sub_menu_model.h"
 #include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
+#include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_model_observer.h"
@@ -77,6 +79,7 @@ class AppMenuDragAndDropInteractiveTest : public InteractiveBrowserTest {
       views::test::PollingViewObserver<bool, views::MenuItemView>;
 
   AppMenuDragAndDropInteractiveTest() = default;
+
   ~AppMenuDragAndDropInteractiveTest() override = default;
   AppMenuDragAndDropInteractiveTest(const AppMenuDragAndDropInteractiveTest&) =
       delete;
@@ -142,18 +145,23 @@ class AppMenuDragAndDropInteractiveTest : public InteractiveBrowserTest {
                        press_loop.QuitClosure()));
                    press_loop.Run();
 
+// On Mac, no initial mouse movement is needed in order to test drag events. The
+// test element can be moved directly to the final target location.
+#if !BUILDFLAG(IS_MAC)
                    gfx::Rect bounds = view->GetBoundsInScreen();
                    gfx::Point start_location(bounds.width() / 2,
                                              bounds.height() / 2);
-                   gfx::Point target_location =
+                   gfx::Point initial_target_location =
                        start_location + gfx::Vector2d(10, 10);
 
                    // Send an initial mouse movement to start the drag.
-                   EXPECT_TRUE(ui_controls::SendMouseMove(target_location.x(),
-                                                          target_location.y()));
+                   EXPECT_TRUE(
+                       ui_controls::SendMouseMove(initial_target_location.x(),
+                                                  initial_target_location.y()));
+#endif  //! BUILDFLAG(IS_MAC)
 
                    // Send another mouse movement to the target desitnation.
-                   target_location = std::move(pos).Run(view);
+                   gfx::Point target_location = std::move(pos).Run(view);
                    EXPECT_TRUE(ui_controls::SendMouseMove(target_location.x(),
                                                           target_location.y()));
 
@@ -169,32 +177,22 @@ class AppMenuDragAndDropInteractiveTest : public InteractiveBrowserTest {
 
  private:
   std::unique_ptr<DragWaiter> drag_waiter_;
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 // TODO(crbug.com/375959961): For X11, the menu is always closed on drag
 // completion because the native widget's state is not properly updated.
 // TODO(crbug.com/388531778): DND tests are flaky on Windows. This should be
 // re-enabled once de-flaked.
-#if BUILDFLAG(IS_OZONE_X11) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OZONE_WAYLAND)
+#if BUILDFLAG(SUPPORTS_OZONE_X11) || BUILDFLAG(IS_WIN) || \
+    BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
 #define MAYBE_DISABLED(test_name) DISABLED_##test_name
 #else
 #define MAYBE_DISABLED(test_name) test_name
 #endif
 
-// TODO(crbug.com/391735476) Deflake on Mac11.
-#if BUILDFLAG(IS_MAC)
-#define SKIP_IF_MAC11()                                             \
-  if (base::mac::MacOSMajorVersion() == 11) {                       \
-    GTEST_SKIP() << "Test is flaky on Mac11 (crbug.com/391735476)"; \
-  }
-#else
-#define SKIP_IF_MAC11()
-#endif
-
 IN_PROC_BROWSER_TEST_F(AppMenuDragAndDropInteractiveTest,
                        MAYBE_DISABLED(BookmarksDragAndDrop)) {
-  SKIP_IF_MAC11();
-
   // Add two bookmarks nodes to the bookmarks bar.
   bookmarks::BookmarkModel* const model =
       BookmarkModelFactory::GetForBrowserContext(browser()->profile());
@@ -227,8 +225,6 @@ IN_PROC_BROWSER_TEST_F(AppMenuDragAndDropInteractiveTest,
 
 IN_PROC_BROWSER_TEST_F(AppMenuDragAndDropInteractiveTest,
                        MAYBE_DISABLED(BookmarksDragAndDropToNestedFolder)) {
-  SKIP_IF_MAC11();
-
   // Add two bookmarks nodes to the bookmarks bar.
   bookmarks::BookmarkModel* const model =
       BookmarkModelFactory::GetForBrowserContext(browser()->profile());
@@ -262,8 +258,6 @@ IN_PROC_BROWSER_TEST_F(AppMenuDragAndDropInteractiveTest,
 
 IN_PROC_BROWSER_TEST_F(AppMenuDragAndDropInteractiveTest,
                        MAYBE_DISABLED(BookmarksDragAndDropFromNestedFolder)) {
-  SKIP_IF_MAC11();
-
   // Add one bookmark folder to the bookmarks bar, and add a bookmark node to
   // the new folder.
   bookmarks::BookmarkModel* const model =
@@ -295,4 +289,15 @@ IN_PROC_BROWSER_TEST_F(AppMenuDragAndDropInteractiveTest,
       CheckViewProperty(kBNodeMenuId, &views::MenuItemView::title, u"b"),
       NameSubmenuChild(AppMenuModel::kBookmarksMenuItem, kBNodeMenuId, 9u),
       CheckViewProperty(kBNodeMenuId, &views::MenuItemView::title, u"a"));
+}
+
+using AppMenuInteractiveTest = InteractiveBrowserTest;
+
+IN_PROC_BROWSER_TEST_F(AppMenuInteractiveTest, DoNotCrashOnBrowserClose) {
+  RunTestSequence(
+      // Open the App menu.
+      PressButton(kToolbarAppMenuButtonElementId),
+      // Close the browser, ensure the browser process does not crash.
+      Do([this]() { browser()->GetWindow()->Close(); }),
+      WaitForHide(kBrowserViewElementId));
 }

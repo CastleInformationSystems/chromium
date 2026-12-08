@@ -73,7 +73,7 @@
 #include "ui/display/screen_info.h"
 #include "ui/display/screen_infos.h"
 #include "ui/gfx/geometry/point.h"
-#include "ui/native_theme/native_theme_utils.h"
+#include "ui/native_theme/native_theme.h"
 
 using blink::WebURLRequest;
 
@@ -106,8 +106,6 @@ class RenderFrameImplTest : public RenderViewTest {
   ~RenderFrameImplTest() override = default;
 
   void SetUp() override {
-    blink::WebRuntimeFeatures::EnableOverlayScrollbars(
-        ui::IsOverlayScrollbarEnabled());
     RenderViewTest::SetUp();
     EXPECT_TRUE(GetMainRenderFrame()->is_main_frame_);
 
@@ -182,6 +180,7 @@ class RenderFrameImplTest : public RenderViewTest {
         /*parent_frame_token=*/blink::FrameToken(remote_child_token),
         /*previous_sibling_frame_token=*/std::nullopt,
         base::UnguessableToken::Create(),
+        /*navigation_metrics_token=*/std::nullopt,
         blink::mojom::TreeScopeType::kDocument,
         std::move(frame_replication_state), std::move(widget_params),
         blink::mojom::FrameOwnerProperties::New(),
@@ -549,7 +548,6 @@ struct SourceAnnotation {
     return document_url == rhs.document_url &&
            render_frame_event == rhs.render_frame_event;
   }
-  bool operator!=(const SourceAnnotation& rhs) const { return !(*this == rhs); }
 };
 
 std::ostream& operator<<(std::ostream& out, const SourceAnnotation& s) {
@@ -1191,7 +1189,7 @@ bool HasText(blink::WebLocalFrame* frame, const std::string& text) {
           frame, blink::TestWebFrameContentDumper::kLayoutAsTextNormal)
           .Utf8();
 
-  return base::Contains(layout_tree, text);
+  return layout_tree.contains(text);
 }
 
 // Waits for the navigation to finish.
@@ -1357,7 +1355,8 @@ TEST_F(RenderFrameImplTest, ContentSettingsSameDocumentNavigation) {
       /*is_synchronously_committed=*/true,
       blink::mojom::SameDocumentNavigationType::kFragment,
       /*is_client_redirect=*/false,
-      /*screenshot_destination=*/std::nullopt);
+      /*screenshot_destination=*/std::nullopt,
+      /*same_document_metrics_token=*/base::UnguessableToken::Create());
 
   // Verify that the script was not blocked.
   EXPECT_FALSE(HasText(GetMainFrame(), "JS_DISABLED"));

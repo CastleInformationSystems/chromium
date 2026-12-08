@@ -12,6 +12,7 @@
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/ui_base_types.h"
 #include "ui/gfx/animation/animation_test_api.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/layout/flex_layout_view.h"
@@ -32,19 +33,6 @@ constexpr gfx::Size kTestViewSize(100, 100);
 // Make this big enough that even if we anchor to a third view horizontally, no
 // mirroring should happen.
 constexpr gfx::Rect kAnchorWidgetRect(50, 50, 400, 250);
-
-class TestBubbleView : public BubbleDialogDelegateView {
- public:
-  explicit TestBubbleView(View* anchor_view)
-      : BubbleDialogDelegateView(anchor_view,
-                                 BubbleBorder::TOP_LEFT,
-                                 BubbleBorder::DIALOG_SHADOW,
-                                 true) {
-    SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
-    SetLayoutManager(std::make_unique<FillLayout>());
-    AddChildView(std::make_unique<View>())->SetPreferredSize(kTestViewSize);
-  }
-};
 
 class TestBubbleSlideAnimator : public BubbleSlideAnimator {
  public:
@@ -70,6 +58,19 @@ class TestBubbleSlideAnimator : public BubbleSlideAnimator {
 
 }  // namespace
 
+class TestBubbleView : public BubbleDialogDelegateView {
+ public:
+  explicit TestBubbleView(View* anchor_view)
+      : BubbleDialogDelegateView(anchor_view,
+                                 BubbleBorder::TOP_LEFT,
+                                 BubbleBorder::DIALOG_SHADOW,
+                                 true) {
+    SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+    SetLayoutManager(std::make_unique<FillLayout>());
+    AddChildView(std::make_unique<View>())->SetPreferredSize(kTestViewSize);
+  }
+};
+
 class BubbleSlideAnimatorTest : public test::WidgetTest {
  public:
   void SetUp() override {
@@ -93,9 +94,12 @@ class BubbleSlideAnimatorTest : public test::WidgetTest {
     widget_ = BubbleDialogDelegateView::CreateBubble(bubble_);
     delegate_ = std::make_unique<TestBubbleSlideAnimator>(bubble_);
     delegate_->SetSlideDuration(kSlideDuration);
+    normal_duration_.emplace(
+        gfx::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
   }
 
   void TearDown() override {
+    normal_duration_.reset();
     CloseWidget();
     if (anchor_widget_ && !anchor_widget_->IsClosed()) {
       anchor_widget_->CloseNow();
@@ -118,6 +122,7 @@ class BubbleSlideAnimatorTest : public test::WidgetTest {
   raw_ptr<View> view2_;
   raw_ptr<View> view3_;
   std::unique_ptr<TestBubbleSlideAnimator> delegate_;
+  std::optional<gfx::ScopedAnimationDurationScaleMode> normal_duration_;
 };
 
 TEST_F(BubbleSlideAnimatorTest, InitiateSlide) {
@@ -311,16 +316,36 @@ TEST_F(BubbleSlideAnimatorTest, SlideBackToStartingPosition) {
   EXPECT_EQ(final_bounds, first_bounds);
 }
 
-TEST_F(BubbleSlideAnimatorTest, InterruptingSlide) {
+TEST_F(BubbleSlideAnimatorTest, InterruptingSlideAndReuseAnimation) {
   const auto starting_bounds = widget_->GetWindowBoundsInScreen();
 
   // Start the first slide.
   delegate_->AnimateToAnchorView(view2_);
   delegate_->test_api()->IncrementTime(kHalfSlideDuration);
+  EXPECT_TRUE(delegate_->is_animating());
+
+  // Interrupt mid-slide with another slide (reusing existing animation).
+  delegate_->AnimateToAnchorView(view3_);
+  EXPECT_TRUE(delegate_->is_animating());
+  delegate_->test_api()->IncrementTime(kHalfSlideDuration);
+
+  // Ensure we are done.
+  const auto final_bounds = widget_->GetWindowBoundsInScreen();
+  EXPECT_FALSE(delegate_->is_animating());
+  EXPECT_EQ(final_bounds.y(), starting_bounds.y());
+  EXPECT_EQ(final_bounds.x(), starting_bounds.x() + view3_->x() - view1_->x());
+}
+
+TEST_F(BubbleSlideAnimatorTest, InterruptingSlideAndRestartAnimation) {
+  const auto starting_bounds = widget_->GetWindowBoundsInScreen();
+
+  // Start the first slide.
+  delegate_->AnimateToAnchorView(view2_);
+  delegate_->test_api()->IncrementTime(kSlideDuration * 0.9);
   const auto intermediate_bounds1 = widget_->GetWindowBoundsInScreen();
   EXPECT_TRUE(delegate_->is_animating());
 
-  // Interrupt mid-slide with another slide.
+  // Interrupt neear end-slide with another slide (restarting new animation).
   delegate_->AnimateToAnchorView(view3_);
   EXPECT_TRUE(delegate_->is_animating());
   delegate_->test_api()->IncrementTime(kHalfSlideDuration);

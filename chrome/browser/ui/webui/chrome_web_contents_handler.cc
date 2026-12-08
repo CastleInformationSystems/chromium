@@ -29,8 +29,7 @@ ChromeWebContentsHandler::~ChromeWebContentsHandler() = default;
 // Opens a new URL inside |source|. |context| is the browser context that the
 // browser should be owned by. |params| contains the URL to open and various
 // attributes such as disposition. Returns the WebContents opened by the browser
-// on success. Otherwise, returns nullptr. In ChromeOS Ash, the URL might be
-// opened in Lacros. In that case, this function returns nullptr.
+// on success. Otherwise, returns nullptr.
 WebContents* ChromeWebContentsHandler::OpenURLFromTab(
     content::BrowserContext* context,
     WebContents* source,
@@ -65,7 +64,7 @@ WebContents* ChromeWebContentsHandler::OpenURLFromTab(
   } else {
     nav_params.disposition = params.disposition;
   }
-  nav_params.window_action = NavigateParams::SHOW_WINDOW;
+  nav_params.window_action = NavigateParams::WindowAction::kShowWindow;
   base::WeakPtr<content::NavigationHandle> navigation_handle =
       Navigate(&nav_params);
   if (navigation_handle_callback && navigation_handle) {
@@ -116,7 +115,7 @@ void ChromeWebContentsHandler::AddNewContents(
   params.source_contents = source;
   params.disposition = disposition;
   params.window_features = window_features;
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   params.user_gesture = user_gesture;
   Navigate(&params);
 

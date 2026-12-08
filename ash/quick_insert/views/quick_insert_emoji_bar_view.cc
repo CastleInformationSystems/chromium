@@ -26,9 +26,9 @@
 #include "ash/style/typography.h"
 #include "base/check_op.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
-#include "base/functional/overloaded.h"
 #include "base/notreached.h"
+#include "third_party/skia/include/core/SkPath.h"
+#include "third_party/skia/include/core/SkRRect.h"
 #include "ui/base/emoji/emoji_panel_helper.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_header_macros.h"
@@ -49,6 +49,7 @@
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/layout_types.h"
+#include "ui/views/metadata/view_factory.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
 
@@ -211,9 +212,9 @@ class GifsButton : public views::LabelButton {
 
     if (is_checked_ &&
         GetState() == views::Button::ButtonState::STATE_HOVERED) {
-      SkPath mask;
-      mask.addRoundRect(gfx::RectToSkRect(GetLocalBounds()),
-                        kGifsButtonCornerRadius, kGifsButtonCornerRadius);
+      const SkPath mask = SkPath::RRect(SkRRect::MakeRectXY(
+          gfx::RectToSkRect(GetLocalBounds()), kGifsButtonCornerRadius,
+          kGifsButtonCornerRadius));
       canvas->ClipPath(mask, true);
       canvas->DrawColor(
           GetColorProvider()->GetColor(cros_tokens::kCrosSysHoverOnSubtle));
@@ -221,7 +222,7 @@ class GifsButton : public views::LabelButton {
   }
 
   void UpdateBackground() {
-    SetBackground(views::CreateThemedRoundedRectBackground(
+    SetBackground(views::CreateRoundedRectBackground(
         (is_checked_ ? cros_tokens::kCrosSysSystemPrimaryContainer
                      : (GetState() == views::Button::ButtonState::STATE_HOVERED
                             ? cros_tokens::kCrosSysHoverOnSubtle
@@ -270,7 +271,7 @@ QuickInsertEmojiBarView::QuickInsertEmojiBarView(
       is_gifs_enabled ? IDS_PICKER_EMOJI_BAR_WITH_GIFS_GRID_ACCESSIBLE_NAME
                       : IDS_PICKER_EMOJI_BAR_GRID_ACCESSIBLE_NAME));
   SetProperty(views::kElementIdentifierKey, kQuickInsertEmojiBarElementId);
-  SetBackground(views::CreateThemedRoundedRectBackground(
+  SetBackground(views::CreateRoundedRectBackground(
       kQuickInsertContainerBackgroundColor, kQuickInsertContainerBorderRadius));
   SetBorder(std::make_unique<views::HighlightBorder>(
       kQuickInsertContainerBorderRadius,

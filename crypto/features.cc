@@ -8,13 +8,7 @@
 
 namespace crypto::features {
 
-BASE_FEATURE(kProcessBoundStringEncryption,
-             "ProcessBoundStringEncryption",
+BASE_FEATURE(kMigrateIOSKeychainAccessibility,
              base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enabled by default on M135. Disable on or after M138.
-BASE_FEATURE(kLabelWindowsUnexportableKeys,
-             "LabelWindowsUnexportableKeys",
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 }  // namespace crypto::features

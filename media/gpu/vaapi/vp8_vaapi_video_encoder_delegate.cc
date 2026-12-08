@@ -2,20 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/gpu/vaapi/vp8_vaapi_video_encoder_delegate.h"
 
 #include <va/va.h>
 #include <va/va_enc_vp8.h>
 
+#include <algorithm>
+#include <array>
 #include <bit>
 
 #include "base/bits.h"
-#include "base/containers/contains.h"
+#include "base/compiler_specific.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/strings/string_number_conversions.h"
 #include "build/build_config.h"
@@ -51,12 +48,12 @@ constexpr uint8_t kScreenMaxQP = 106;
 // libvpx vp8 rate control, whose range is 0-63.
 // Cited from //third_party/libvpx/source/libvpx/vp8/vp8_ratectrl_rtc.cc
 uint8_t QindexToQuantizer(uint8_t q_index) {
-  constexpr uint8_t kQuantizerToQindex[] = {
+  constexpr auto kQuantizerToQindex = std::to_array<uint8_t>({
       0,  1,  2,  3,  4,  5,  7,   8,   9,   10,  12,  13,  15,  17,  18,  19,
       20, 21, 23, 24, 25, 26, 27,  28,  29,  30,  31,  33,  35,  37,  39,  41,
       43, 45, 47, 49, 51, 53, 55,  57,  59,  61,  64,  67,  70,  73,  76,  79,
       82, 85, 88, 91, 94, 97, 100, 103, 106, 109, 112, 115, 118, 121, 124, 127,
-  };
+  });
 
   for (size_t q = 0; q < std::size(kQuantizerToQindex); ++q) {
     if (kQuantizerToQindex[q] >= q_index)
@@ -116,8 +113,9 @@ libvpx::VP8RateControlRtcConfig CreateRateControlConfig(
   int bitrate_sum = 0;
   for (size_t tid = 0; tid < num_temporal_layers; ++tid) {
     bitrate_sum += bitrate_allocation.GetBitrateBps(0u, tid) / 1000;
-    rc_cfg.layer_target_bitrate[tid] = bitrate_sum;
-    rc_cfg.ts_rate_decimator[tid] = 1u << (num_temporal_layers - tid - 1);
+    UNSAFE_TODO(rc_cfg.layer_target_bitrate[tid]) = bitrate_sum;
+    UNSAFE_TODO(rc_cfg.ts_rate_decimator[tid]) =
+        1u << (num_temporal_layers - tid - 1);
   }
 
   rc_cfg.frame_drop_thresh = encode_params.drop_frame_thresh;
@@ -218,8 +216,8 @@ bool UpdateFrameHeaderForTemporalLayerEncoding(
         };
 
     std::tie(metadata, buffer_flags) =
-        kFrameConfigs[num_layers - kMinSupportedVP8TemporalLayers]
-                     [frame_num % kTemporalLayerCycle];
+        UNSAFE_TODO(kFrameConfigs[num_layers - kMinSupportedVP8TemporalLayers]
+                                 [frame_num % kTemporalLayerCycle]);
   }
 
   frame_hdr.frame_type =
@@ -248,14 +246,11 @@ size_t GetActiveTemporalLayers(
 }
 
 bool VP8TLEncodingIsEnabled() {
-  // TODO(b/202926617): Remove once VP8 TL encoding is enabled by default.
-  const static bool enable_vp8_tl_encoding =
 #if defined(ARCH_CPU_X86_FAMILY) && BUILDFLAG(IS_CHROMEOS)
-      base::FeatureList::IsEnabled(kVaapiVp8TemporalLayerHWEncoding);
+  return true;
 #else
-      false;
-#endif
-  return enable_vp8_tl_encoding;
+  return false;
+#endif  // defined(ARCH_CPU_X86_FAMILY) && BUILDFLAG(IS_CHROMEOS)
 }
 
 }  // namespace
@@ -393,7 +388,7 @@ VP8VaapiVideoEncoderDelegate::PrepareEncodeJob(EncodeJob& encode_job) {
   }
 
   DCHECK(!picture->frame_hdr->IsKeyframe() ||
-         !base::Contains(ref_frames_used, true));
+         !std::ranges::contains(ref_frames_used, true));
 
   if (!SubmitFrameParameters(encode_job, current_params_, picture,
                              reference_frames_, ref_frames_used)) {
@@ -649,23 +644,26 @@ bool VP8VaapiVideoEncoderDelegate::SubmitFrameParameters(
   pic_param.pic_flags.bits.mb_no_coeff_skip = frame_header->mb_no_skip_coeff;
   if (frame_header->IsKeyframe())
     pic_param.pic_flags.bits.forced_lf_adjustment = true;
-
-  static_assert(std::extent<decltype(pic_param.loop_filter_level)>() ==
-                        std::extent<decltype(pic_param.ref_lf_delta)>() &&
-                    std::extent<decltype(pic_param.ref_lf_delta)>() ==
-                        std::extent<decltype(pic_param.mode_lf_delta)>() &&
-                    std::extent<decltype(pic_param.ref_lf_delta)>() ==
-                        std::extent<decltype(
-                            frame_header->loopfilter_hdr.ref_frame_delta)>() &&
-                    std::extent<decltype(pic_param.mode_lf_delta)>() ==
-                        std::extent<decltype(
-                            frame_header->loopfilter_hdr.mb_mode_delta)>(),
-                "Invalid loop filter array sizes");
+  static_assert(
+      std::extent<decltype(pic_param.loop_filter_level)>() ==
+              std::extent<decltype(pic_param.ref_lf_delta)>() &&
+          std::extent<decltype(pic_param.ref_lf_delta)>() ==
+              std::extent<decltype(pic_param.mode_lf_delta)>() &&
+          std::extent<decltype(pic_param.ref_lf_delta)>() ==
+              std::tuple_size_v<
+                  decltype(frame_header->loopfilter_hdr.ref_frame_delta)> &&
+          std::extent<decltype(pic_param.mode_lf_delta)>() ==
+              std::tuple_size_v<
+                  decltype(frame_header->loopfilter_hdr.mb_mode_delta)>,
+      "Invalid loop filter array sizes");
 
   for (size_t i = 0; i < std::size(pic_param.loop_filter_level); ++i) {
-    pic_param.loop_filter_level[i] = frame_header->loopfilter_hdr.level;
-    pic_param.ref_lf_delta[i] = frame_header->loopfilter_hdr.ref_frame_delta[i];
-    pic_param.mode_lf_delta[i] = frame_header->loopfilter_hdr.mb_mode_delta[i];
+    UNSAFE_TODO(pic_param.loop_filter_level[i]) =
+        frame_header->loopfilter_hdr.level;
+    UNSAFE_TODO(pic_param.ref_lf_delta[i]) =
+        UNSAFE_TODO(frame_header->loopfilter_hdr.ref_frame_delta[i]);
+    UNSAFE_TODO(pic_param.mode_lf_delta[i]) =
+        UNSAFE_TODO(frame_header->loopfilter_hdr.mb_mode_delta[i]);
   }
 
   pic_param.sharpness_level = frame_header->loopfilter_hdr.sharpness_level;

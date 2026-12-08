@@ -6,12 +6,12 @@
 #include "base/strings/string_util.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
+#include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
-#include "chrome/browser/apps/app_service/app_service_proxy.h"
-#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
-#include "chrome/browser/apps/app_service/browser_app_launcher.h"
 #include "chrome/browser/apps/link_capturing/link_capturing_feature_test_support.h"
+#include "chrome/browser/platform_util.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/browser_command_controller.h"
@@ -19,14 +19,18 @@
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tab_ui_helper.h"
 #include "chrome/browser/ui/tabs/existing_window_sub_menu_model.h"
 #include "chrome/browser/ui/tabs/tab_menu_model.h"
 #include "chrome/browser/ui/unload_controller.h"
-#include "chrome/browser/ui/views/frame/browser_non_client_frame_view.h"
+#include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/custom_tab_bar_view.h"
-#include "chrome/browser/ui/views/tabs/tab_icon.h"
+#include "chrome/browser/ui/views/tabs/tab/tab_accessibility.h"
+#include "chrome/browser/ui/views/tabs/tab/tab_icon.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "chrome/browser/ui/views/tabs/tab_strip_controller.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
@@ -35,7 +39,9 @@
 #include "chrome/browser/ui/web_applications/web_app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
 #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
+#include "chrome/browser/ui/web_applications/web_app_tabbed_utils.h"
 #include "chrome/browser/web_applications/manifest_update_manager.h"
+#include "chrome/browser/web_applications/model/display_override.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
@@ -45,13 +51,13 @@
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/browser/web_applications/web_app_screenshot_fetcher.h"
-#include "chrome/browser/web_applications/web_app_sync_bridge.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/embedder_support/switches.h"
 #include "components/page_load_metrics/browser/page_load_metrics_test_waiter.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/webapps/browser/install_result_code.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_features.h"
@@ -63,6 +69,11 @@
 #include "content/public/test/url_loader_interceptor.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "ash/wm/window_pin_util.h"
+#include "chrome/browser/ash/boca/on_task/on_task_locked_controller.h"
+#endif
 
 using content::OpenURLParams;
 using content::Referrer;
@@ -122,7 +133,8 @@ class WebAppTabStripBrowserTest : public WebAppBrowserTestBase,
     web_app_info->title = u"Test app";
     web_app_info->background_color = kAppBackgroundColor;
     web_app_info->user_display_mode = mojom::UserDisplayMode::kStandalone;
-    web_app_info->display_override = {blink::mojom::DisplayMode::kTabbed};
+    web_app_info->display_override = {
+        web_app::DisplayOverride::Create(blink::mojom::DisplayMode::kTabbed)};
     return test::InstallWebApp(profile, std::move(web_app_info));
   }
 
@@ -164,7 +176,7 @@ class WebAppTabStripBrowserTest : public WebAppBrowserTestBase,
   SkColor GetTabColor(BrowserView* browser_view) {
     return TabStyle::Get()->GetTabBackgroundColor(
         TabStyle::TabSelectionState::kActive, /*hovered=*/false,
-        /*frame_active=*/true, *browser_view->GetColorProvider());
+        /*frame_active=*/true, browser_view->GetColorProvider());
   }
 
   WebAppRegistrar& registrar() {
@@ -223,8 +235,7 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest, PopOutTabOnInstall) {
   Browser* app_browser;
   webapps::AppId app_id;
   {
-    ui_test_utils::BrowserChangeObserver app_browser_observer(
-        nullptr, ui_test_utils::BrowserChangeObserver::ChangeType::kAdded);
+    ui_test_utils::BrowserCreatedObserver browser_created_observer;
     base::RunLoop run_loop;
     auto* provider = WebAppProvider::GetForTest(browser()->profile());
     DCHECK(provider);
@@ -249,7 +260,7 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest, PopOutTabOnInstall) {
             }),
         FallbackBehavior::kAllowFallbackDataAlways);
     run_loop.Run();
-    app_browser = app_browser_observer.Wait();
+    app_browser = browser_created_observer.Wait();
     ASSERT_TRUE(app_browser);
     EXPECT_NE(app_browser, browser());
   }
@@ -275,13 +286,18 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest,
   webapps::AppId app_id = Install();
 
   // Trigger the launch but do not wait for the web contents to load.
-  content::WebContents* web_contents =
-      apps::AppServiceProxyFactory::GetForProfile(profile())
-          ->BrowserAppLauncher()
-          ->LaunchAppWithParamsForTesting(apps::AppLaunchParams(
-              app_id, apps::LaunchContainer::kLaunchContainerWindow,
-              WindowOpenDisposition::CURRENT_TAB,
-              apps::LaunchSource::kFromTest));
+  web_app::WebAppProvider* provider =
+      web_app::WebAppProvider::GetForLocalAppsUnchecked(profile());
+  base::test::TestFuture<base::WeakPtr<Browser>,
+                         base::WeakPtr<content::WebContents>,
+                         apps::LaunchContainer>
+      future;
+  provider->scheduler().LaunchAppWithCustomParams(
+      apps::AppLaunchParams(
+          app_id, apps::LaunchContainer::kLaunchContainerWindow,
+          WindowOpenDisposition::CURRENT_TAB, apps::LaunchSource::kFromTest),
+      future.GetCallback());
+  content::WebContents* web_contents = future.template Get<1>().get();
   ASSERT_TRUE(web_contents);
   Browser* app_browser = chrome::FindBrowserWithTab(web_contents);
   App app{app_id, app_browser,
@@ -419,10 +435,12 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest, MonochromeAppIconOnHomeTab) {
   Browser* app_browser = LaunchWebAppBrowser(app_id);
   TabStripModel* tab_strip = app_browser->tab_strip_model();
 
-  TabIcon* tab_icon = BrowserView::GetBrowserViewForBrowser(app_browser)
-                          ->tabstrip()
-                          ->tab_at(0)
-                          ->GetTabIconForTesting();
+  TabIcon* tab_icon =
+      static_cast<HorizontalTabStripRegionView*>(
+          BrowserView::GetBrowserViewForBrowser(app_browser)->tab_strip_view())
+          ->tab_strip()
+          ->tab_at(0)
+          ->GetTabIconForTesting();
 
   EXPECT_TRUE(registrar().IsTabbedWindowModeEnabled(app_id));
 
@@ -511,8 +529,9 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest, ReparentingPinsHomeTab) {
       embedded_test_server()->GetURL("/web_apps/tab_strip_customizations.html");
   // Install and close app.
   webapps::AppId app_id = InstallTestWebApp(start_url);
-  Browser* app_browser = FindWebAppBrowser(browser()->profile(), app_id);
-  CloseAndWait(app_browser);
+  BrowserWindowInterface* app_browser =
+      FindWebAppBrowser(browser()->profile(), app_id);
+  CloseAndWait(app_browser->GetBrowserForMigrationOnly());
 
   // Navigate to the app URL in the browser.
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
@@ -524,7 +543,7 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest, ReparentingPinsHomeTab) {
   // Reparent web contents into app browser.
   app_browser =
       web_app::ReparentWebContentsIntoAppBrowser(web_contents, app_id);
-  TabStripModel* tab_strip = app_browser->tab_strip_model();
+  TabStripModel* tab_strip = app_browser->GetFeatures().tab_strip_model();
 
   // Expect the pinned home tab to also be opened.
   EXPECT_EQ(tab_strip->count(), 2);
@@ -542,7 +561,7 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest, ReparentingPinsHomeTab) {
   // Reparent web contents into app browser.
   EXPECT_EQ(app_browser,
             web_app::ReparentWebContentsIntoAppBrowser(web_contents, app_id));
-  tab_strip = app_browser->tab_strip_model();
+  tab_strip = app_browser->GetFeatures().tab_strip_model();
 
   // Expect home tab to be focused.
   EXPECT_EQ(tab_strip->count(), 2);
@@ -693,15 +712,14 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest, MoveTabsToNewWindow) {
 
   chrome::NewTab(app_browser);
 
-  size_t initial_browser_count = BrowserList::GetInstance()->size();
+  size_t initial_browser_count = chrome::GetTotalBrowserCount();
 
-  ui_test_utils::BrowserChangeObserver new_browser_observer(
-      nullptr, ui_test_utils::BrowserChangeObserver::ChangeType::kAdded);
+  ui_test_utils::BrowserCreatedObserver browser_created_observer;
   chrome::MoveTabsToNewWindow(app_browser, {1});
-  Browser* new_browser = new_browser_observer.Wait();
+  Browser* new_browser = browser_created_observer.Wait();
   ASSERT_TRUE(new_browser);
 
-  EXPECT_EQ(initial_browser_count + 1, BrowserList::GetInstance()->size());
+  EXPECT_EQ(initial_browser_count + 1, chrome::GetTotalBrowserCount());
 
   // Check that the tab made it to a new window.
   EXPECT_NE(app_browser, new_browser);
@@ -725,17 +743,17 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest, MoveTabsToExistingWindow) {
   chrome::NewTab(app_browser);
 
   // Open a second app browser window.
-  ui_test_utils::BrowserChangeObserver app_browser_observer(
-      nullptr, ui_test_utils::BrowserChangeObserver::ChangeType::kAdded);
+  ui_test_utils::BrowserCreatedObserver browser_created_observer;
   chrome::MoveTabsToNewWindow(app_browser, {1});
-  Browser* app_browser2 = app_browser_observer.Wait();
+  Browser* app_browser2 = browser_created_observer.Wait();
   ASSERT_TRUE(app_browser2);
 
   EXPECT_EQ(app_browser->tab_strip_model()->count(), 1);
   EXPECT_EQ(app_browser2->tab_strip_model()->count(), 2);
 
   // Test the "open in existing window" menu option.
-  TabMenuModel menu(nullptr, app_browser2->tab_menu_model_delegate(),
+  TabMenuModel menu(nullptr,
+                    app_browser2->GetFeatures().tab_menu_model_delegate(),
                     app_browser2->tab_strip_model(), 1);
   size_t submenu_index =
       menu.GetIndexOfCommandId(TabStripModel::CommandMoveToExistingWindow)
@@ -773,7 +791,8 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest,
   EXPECT_EQ(tab_strip->active_index(), 0);
 
   // Execute some JS to set a variable.
-  EXPECT_EQ(nullptr, EvalJs(tab_strip->GetWebContentsAt(0), "var test = 5"));
+  EXPECT_EQ(base::Value(),
+            EvalJs(tab_strip->GetWebContentsAt(0), "var test = 5"));
 
   // Navigate to a non home tab URL.
   OpenUrlAndWait(app_browser,
@@ -811,8 +830,8 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest, NoFavicons) {
   EXPECT_TRUE(registrar().IsTabbedWindowModeEnabled(app_id));
 
   // No favicons shown for web apps.
-  EXPECT_FALSE(tab_strip->delegate()->ShouldDisplayFavicon(
-      tab_strip->GetActiveWebContents()));
+  tabs::TabInterface* const tab_interface = tab_strip->GetActiveTab();
+  EXPECT_FALSE(TabUIHelper::From(tab_interface)->ShouldDisplayFavicon());
 }
 
 IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest,
@@ -1004,7 +1023,11 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest,
   EXPECT_EQ(tab_strip_model->GetWebContentsAt(0)->GetVisibleURL(), start_url);
   EXPECT_EQ(tab_strip_model->active_index(), 0);
 
-  BrowserView* view = BrowserView::GetBrowserViewForBrowser(app_browser);
+  BrowserView* browser_view =
+      BrowserView::GetBrowserViewForBrowser(app_browser);
+  ::TabStrip* tab_strip =
+      static_cast<HorizontalTabStripRegionView*>(browser_view->tab_strip_view())
+          ->tab_strip();
 
   // Open another tab.
   OpenUrlAndWait(app_browser,
@@ -1012,18 +1035,15 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest,
   EXPECT_EQ(tab_strip_model->count(), 2);
 
   // Home tab should not be closable.
-  view->tabstrip()->CloseTab(view->tabstrip()->tab_at(0),
-                             CloseTabSource::kFromMouse);
+  tab_strip->CloseTab(tab_strip->tab_at(0), CloseTabSource::kFromMouse);
   EXPECT_EQ(tab_strip_model->count(), 2);
 
   // Non home tab should be closable.
-  view->tabstrip()->CloseTab(view->tabstrip()->tab_at(1),
-                             CloseTabSource::kFromMouse);
+  tab_strip->CloseTab(tab_strip->tab_at(1), CloseTabSource::kFromMouse);
   EXPECT_EQ(tab_strip_model->count(), 1);
 
   // The home tab is the only tab open so it can be closed.
-  view->tabstrip()->CloseTab(view->tabstrip()->tab_at(0),
-                             CloseTabSource::kFromMouse);
+  tab_strip->CloseTab(tab_strip->tab_at(0), CloseTabSource::kFromMouse);
   EXPECT_EQ(tab_strip_model->count(), 0);
 }
 
@@ -1311,21 +1331,24 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripBrowserTest, PageTitle) {
   EXPECT_EQ(tab_strip->GetWebContentsAt(0)->GetVisibleURL(), start_url);
   EXPECT_EQ(tab_strip->active_index(), 0);
 
-  BrowserView* browser_view =
-      BrowserView::GetBrowserViewForBrowser(app_browser);
-
   // The tab title starts with the tab name, followed by whether it is pinned
   // but may also have more things after that.
-  EXPECT_TRUE(base::StartsWith(browser_view->GetAccessibleTabLabel(0),
-                               u"Tab Strip Customizations - Pinned"));
+  EXPECT_TRUE(
+      base::StartsWith(tabs::GetAccessibleTabLabel(tab_strip->GetTabAtIndex(0),
+                                                   /*is_for_tab=*/false),
+                       u"Tab Strip Customizations - Pinned"));
 
   chrome::NewTab(app_browser);
   content::WaitForLoadStop(tab_strip->GetActiveWebContents());
 
-  EXPECT_TRUE(base::StartsWith(browser_view->GetAccessibleTabLabel(0),
-                               u"Tab Strip Customizations - Pinned"));
-  EXPECT_TRUE(base::StartsWith(browser_view->GetAccessibleTabLabel(1),
-                               u"Favicon only"));
+  EXPECT_TRUE(
+      base::StartsWith(tabs::GetAccessibleTabLabel(tab_strip->GetTabAtIndex(0),
+                                                   /*is_for_tab=*/false),
+                       u"Tab Strip Customizations - Pinned"));
+  EXPECT_TRUE(
+      base::StartsWith(tabs::GetAccessibleTabLabel(tab_strip->GetTabAtIndex(1),
+                                                   /*is_for_tab=*/false),
+                       u"Favicon only"));
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -1341,12 +1364,19 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripForOnTaskBrowserTest,
       embedded_test_server()->GetURL("/web_apps/tab_strip_customizations.html");
   const webapps::AppId app_id = InstallTestWebApp(start_url);
   Browser* const app_browser = FindWebAppBrowser(browser()->profile(), app_id);
-  app_browser->SetLockedForOnTask(true);
+  ash::boca::OnTaskLockedController::From(app_browser)
+      ->set_locked_for_on_task(true);
 
   const TabStripModel* const tab_strip_model = app_browser->tab_strip_model();
   ASSERT_TRUE(registrar().IsTabbedWindowModeEnabled(app_id));
   ASSERT_EQ(tab_strip_model->count(), 1);
   ASSERT_TRUE(tab_strip_model->IsTabPinned(0));
+
+  PinWindow(app_browser->window()->GetNativeWindow(), /*trusted=*/true);
+  // TODO(crbug.com/429215055): This should happen as a part of pin state
+  // transition.
+  app_browser->command_controller()->LockedFullscreenStateChanged();
+  ASSERT_TRUE(platform_util::IsBrowserLockedFullscreen(app_browser));
 
   // Open another tab so we can test tab close behavior on both home and
   // non-home tabs.
@@ -1355,8 +1385,11 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripForOnTaskBrowserTest,
   ASSERT_EQ(tab_strip_model->count(), 2);
 
   // Verify home tab cannot be closed.
-  auto* const tab_strip =
-      BrowserView::GetBrowserViewForBrowser(app_browser)->tabstrip();
+  BrowserView* browser_view =
+      BrowserView::GetBrowserViewForBrowser(app_browser);
+  ::TabStrip* tab_strip =
+      static_cast<HorizontalTabStripRegionView*>(browser_view->tab_strip_view())
+          ->tab_strip();
   tab_strip->CloseTab(tab_strip->tab_at(0), CloseTabSource::kFromMouse);
   ASSERT_EQ(tab_strip_model->count(), 2);
 
@@ -1372,7 +1405,8 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripForOnTaskBrowserTest,
       embedded_test_server()->GetURL("/web_apps/tab_strip_customizations.html");
   const webapps::AppId app_id = InstallTestWebApp(start_url);
   Browser* const app_browser = FindWebAppBrowser(browser()->profile(), app_id);
-  app_browser->SetLockedForOnTask(false);
+  ash::boca::OnTaskLockedController::From(app_browser)
+      ->set_locked_for_on_task(false);
 
   const TabStripModel* const tab_strip_model = app_browser->tab_strip_model();
   ASSERT_TRUE(registrar().IsTabbedWindowModeEnabled(app_id));
@@ -1386,8 +1420,11 @@ IN_PROC_BROWSER_TEST_P(WebAppTabStripForOnTaskBrowserTest,
   ASSERT_EQ(tab_strip_model->count(), 2);
 
   // Verify home tab cannot be closed (default behavior on tabbed web apps).
-  auto* const tab_strip =
-      BrowserView::GetBrowserViewForBrowser(app_browser)->tabstrip();
+  BrowserView* browser_view =
+      BrowserView::GetBrowserViewForBrowser(app_browser);
+  ::TabStrip* tab_strip =
+      static_cast<HorizontalTabStripRegionView*>(browser_view->tab_strip_view())
+          ->tab_strip();
   tab_strip->CloseTab(tab_strip->tab_at(0), CloseTabSource::kFromMouse);
   ASSERT_EQ(tab_strip_model->count(), 2);
 

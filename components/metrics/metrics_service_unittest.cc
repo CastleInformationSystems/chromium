@@ -11,7 +11,6 @@
 #include <string>
 #include <string_view>
 
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
@@ -1086,7 +1085,7 @@ TEST_P(MetricsServiceTestWithStartupVisibility, InitialStabilityLogAfterCrash) {
 #else
   partial_expected_contents = "exited_cleanly\":false";
 #endif  // BUILDFLAG(IS_ANDROID)
-  EXPECT_TRUE(base::Contains(beacon_file_contents, partial_expected_contents));
+  EXPECT_TRUE(beacon_file_contents.contains(partial_expected_contents));
 
   // The initial stability log should be generated and persisted in unsent logs.
   MetricsLogStore* test_log_store = service.LogStoreForTest();
@@ -1740,14 +1739,16 @@ TEST_F(MetricsServiceTest, PurgeLogsOnClonedInstallDetected) {
 
   // Save a machine id that will not cause a clone to be detected.
   GetLocalState()->SetInteger(prefs::kMetricsMachineId, kTestHashedId);
-  cloned_install_detector->SaveMachineId(GetLocalState(), kTestRawId);
+  cloned_install_detector->SaveMachineId(GetLocalState(), base::Time::Now(),
+                                         kTestRawId);
   // Verify that the logs are still present.
   EXPECT_TRUE(test_log_store->has_staged_log());
   EXPECT_TRUE(test_log_store->has_unsent_logs());
 
   // Save a machine id that will cause a clone to be detected.
   GetLocalState()->SetInteger(prefs::kMetricsMachineId, kTestHashedId + 1);
-  cloned_install_detector->SaveMachineId(GetLocalState(), kTestRawId);
+  cloned_install_detector->SaveMachineId(GetLocalState(), base::Time::Now(),
+                                         kTestRawId);
   // Verify that the logs were purged.
   EXPECT_FALSE(test_log_store->has_staged_log());
   EXPECT_FALSE(test_log_store->has_unsent_logs());

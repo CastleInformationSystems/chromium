@@ -6,20 +6,20 @@ package org.chromium.chrome.browser.privacy_guide;
 
 import android.os.Bundle;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
-
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.safe_browsing.SafeBrowsingState;
+import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncHelper;
 import org.chromium.components.content_settings.CookieControlsMode;
 
 /**
  * A delegate class to record metrics associated with each card inside
  * Privacy Guide {@link PrivacyGuideFragment}.
  */
+@NullMarked
 class PrivacyGuideMetricsDelegate {
     private static final String INITIAL_MSBB_STATE = "INITIAL_MSBB_STATE";
     private static final String INITIAL_HISTORY_SYNC_STATE = "INITIAL_HISTORY_SYNC_STATE";
@@ -28,6 +28,7 @@ class PrivacyGuideMetricsDelegate {
     private static final String INITIAL_AD_TOPICS_STATE = "INITIAL_AD_TOPICS_STATE";
 
     private final Profile mProfile;
+    private final HistorySyncHelper mHistorySyncHelper;
 
     /** Initial state of the MSBB when {@link MSBBFragment} is created. */
     private @Nullable Boolean mInitialMsbbState;
@@ -46,10 +47,11 @@ class PrivacyGuideMetricsDelegate {
 
     PrivacyGuideMetricsDelegate(Profile profile) {
         mProfile = profile;
+        mHistorySyncHelper = HistorySyncHelper.getForProfile(profile);
     }
 
     /** A method to persist the initial state of all Fragments on Activity destruction. */
-    void saveState(@NonNull Bundle bundle) {
+    void saveState(Bundle bundle) {
         if (mInitialMsbbState != null) {
             bundle.putBoolean(INITIAL_MSBB_STATE, mInitialMsbbState);
         }
@@ -68,7 +70,7 @@ class PrivacyGuideMetricsDelegate {
     }
 
     /** A method to restore the initial state of all Fragments on Activity recreation. */
-    void restoreState(@NonNull Bundle bundle) {
+    void restoreState(Bundle bundle) {
         if (bundle.containsKey(INITIAL_MSBB_STATE)) {
             mInitialMsbbState = bundle.getBoolean(INITIAL_MSBB_STATE);
         }
@@ -121,7 +123,7 @@ class PrivacyGuideMetricsDelegate {
     private void recordMetricsOnNextForHistorySyncCard() {
         assert mInitialHistorySyncState != null : "Initial state of History Sync not set.";
 
-        boolean currentValue = PrivacyGuideUtils.isHistorySyncEnabled(mProfile);
+        boolean currentValue = mHistorySyncHelper.isHistorySyncEnabled();
         @PrivacyGuideSettingsStates int stateChange;
 
         if (mInitialHistorySyncState && currentValue) {
@@ -192,14 +194,10 @@ class PrivacyGuideMetricsDelegate {
 
         boolean isInitialStateBlock3PIncognito =
                 mInitialCookiesControlMode == CookieControlsMode.INCOGNITO_ONLY
-                        || (ChromeFeatureList.isEnabled(
-                                        ChromeFeatureList.ALWAYS_BLOCK_3PCS_INCOGNITO)
-                                && mInitialCookiesControlMode == CookieControlsMode.OFF);
+                        || mInitialCookiesControlMode == CookieControlsMode.OFF;
         boolean isEndStateBlock3PIncognito =
                 currentValue == CookieControlsMode.INCOGNITO_ONLY
-                        || (ChromeFeatureList.isEnabled(
-                                        ChromeFeatureList.ALWAYS_BLOCK_3PCS_INCOGNITO)
-                                && currentValue == CookieControlsMode.OFF);
+                        || currentValue == CookieControlsMode.OFF;
 
         @PrivacyGuideSettingsStates int stateChange;
 
@@ -273,7 +271,7 @@ class PrivacyGuideMetricsDelegate {
                 }
             case PrivacyGuideFragment.FragmentType.HISTORY_SYNC:
                 {
-                    mInitialHistorySyncState = PrivacyGuideUtils.isHistorySyncEnabled(mProfile);
+                    mInitialHistorySyncState = mHistorySyncHelper.isHistorySyncEnabled();
                     break;
                 }
             case PrivacyGuideFragment.FragmentType.SAFE_BROWSING:

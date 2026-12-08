@@ -235,7 +235,6 @@ virtual void GetAttachedShaders(GLuint program,
                                 GLuint* shaders) = 0;
 virtual GLint GetAttribLocation(GLuint program, const char* name) = 0;
 virtual void GetBooleanv(GLenum pname, GLboolean* params) = 0;
-virtual void GetBooleani_v(GLenum pname, GLuint index, GLboolean* data) = 0;
 virtual void GetBufferParameteri64v(GLenum target,
                                     GLenum pname,
                                     GLint64* params) = 0;
@@ -662,47 +661,6 @@ virtual void BindVertexArrayOES(GLuint array) = 0;
 virtual void FramebufferParameteri(GLenum target,
                                    GLenum pname,
                                    GLint param) = 0;
-virtual void BindImageTexture(GLuint unit,
-                              GLuint texture,
-                              GLint level,
-                              GLboolean layered,
-                              GLint layer,
-                              GLenum access,
-                              GLenum format) = 0;
-virtual void DispatchCompute(GLuint num_groups_x,
-                             GLuint num_groups_y,
-                             GLuint num_groups_z) = 0;
-virtual void DispatchComputeIndirect(GLintptr offset) = 0;
-virtual void DrawArraysIndirect(GLenum mode, const void* offset) = 0;
-virtual void DrawElementsIndirect(GLenum mode,
-                                  GLenum type,
-                                  const void* offset) = 0;
-virtual void GetProgramInterfaceiv(GLuint program,
-                                   GLenum program_interface,
-                                   GLenum pname,
-                                   GLint* params) = 0;
-virtual GLuint GetProgramResourceIndex(GLuint program,
-                                       GLenum program_interface,
-                                       const char* name) = 0;
-virtual void GetProgramResourceName(GLuint program,
-                                    GLenum program_interface,
-                                    GLuint index,
-                                    GLsizei bufsize,
-                                    GLsizei* length,
-                                    char* name) = 0;
-virtual void GetProgramResourceiv(GLuint program,
-                                  GLenum program_interface,
-                                  GLuint index,
-                                  GLsizei prop_count,
-                                  const GLenum* props,
-                                  GLsizei bufsize,
-                                  GLsizei* length,
-                                  GLint* params) = 0;
-virtual GLint GetProgramResourceLocation(GLuint program,
-                                         GLenum program_interface,
-                                         const char* name) = 0;
-virtual void MemoryBarrierEXT(GLbitfield barriers) = 0;
-virtual void MemoryBarrierByRegion(GLbitfield barriers) = 0;
 virtual GLuint GetMaxValueInBufferCHROMIUM(GLuint buffer_id,
                                            GLsizei count,
                                            GLenum type,
@@ -828,9 +786,6 @@ virtual void BindFragDataLocationEXT(GLuint program,
                                      GLuint colorNumber,
                                      const char* name) = 0;
 virtual GLint GetFragDataIndexEXT(GLuint program, const char* name) = 0;
-virtual void InitializeDiscardableTextureCHROMIUM(GLuint texture_id) = 0;
-virtual void UnlockDiscardableTextureCHROMIUM(GLuint texture_id) = 0;
-virtual bool LockDiscardableTextureCHROMIUM(GLuint texture_id) = 0;
 virtual void WindowRectanglesEXT(GLenum mode,
                                  GLsizei count,
                                  const GLint* box) = 0;
@@ -866,7 +821,7 @@ virtual void CopySharedImageToTextureINTERNAL(GLuint texture,
                                               GLint src_y,
                                               GLsizei width,
                                               GLsizei height,
-                                              GLboolean flip_y,
+                                              GLboolean is_dst_origin_top_left,
                                               const GLbyte* src_mailbox) = 0;
 virtual GLboolean ReadbackARGBImagePixelsINTERNAL(const GLbyte* mailbox,
                                                   const void* dst_color_space,
@@ -918,13 +873,14 @@ virtual void ColorMaskiOES(GLuint buf,
                            GLboolean a) = 0;
 virtual GLboolean IsEnablediOES(GLenum target, GLuint index) = 0;
 virtual void ProvokingVertexANGLE(GLenum provokeMode) = 0;
-virtual void FramebufferMemorylessPixelLocalStorageANGLE(
-    GLint plane,
-    GLenum internalformat) = 0;
+virtual void FramebufferMemorylessPixelLocalStorageANGLE(GLint plane,
+                                                         GLenum internalformat,
+                                                         GLbitfield usage) = 0;
 virtual void FramebufferTexturePixelLocalStorageANGLE(GLint plane,
                                                       GLuint backingtexture,
                                                       GLint level,
-                                                      GLint layer) = 0;
+                                                      GLint layer,
+                                                      GLbitfield usage) = 0;
 virtual void FramebufferPixelLocalClearValuefvANGLE(GLint plane,
                                                     const GLfloat* value) = 0;
 virtual void FramebufferPixelLocalClearValueivANGLE(GLint plane,
@@ -935,6 +891,7 @@ virtual void BeginPixelLocalStorageANGLE(GLsizei count,
                                          const GLenum* loadops) = 0;
 virtual void EndPixelLocalStorageANGLE(GLsizei count,
                                        const GLenum* storeops) = 0;
+virtual void EndPixelLocalStorageImplicitANGLE() = 0;
 virtual void PixelLocalStorageBarrierANGLE() = 0;
 virtual void FramebufferPixelLocalStorageInterruptANGLE() = 0;
 virtual void FramebufferPixelLocalStorageRestoreANGLE() = 0;

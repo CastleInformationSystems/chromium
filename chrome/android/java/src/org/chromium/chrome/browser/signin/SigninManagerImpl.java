@@ -4,48 +4,43 @@
 
 package org.chromium.chrome.browser.signin;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import androidx.annotation.IntDef;
 import androidx.annotation.MainThread;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
-import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.Callback;
-import org.chromium.base.CollectionUtil;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.Log;
 import org.chromium.base.ObserverList;
-import org.chromium.base.Promise;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.metrics.RecordHistogram;
-import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
-import org.chromium.chrome.browser.bookmarks.BookmarkModel;
-import org.chromium.chrome.browser.browsing_data.BrowsingDataBridge;
-import org.chromium.chrome.browser.browsing_data.BrowsingDataType;
-import org.chromium.chrome.browser.browsing_data.TimePeriod;
-import org.chromium.chrome.browser.password_manager.PasswordManagerUtilBridge;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
-import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninPreferencesManager;
 import org.chromium.components.externalauth.ExternalAuthUtils;
+import org.chromium.components.prefs.PrefChangeRegistrar;
+import org.chromium.components.prefs.PrefService;
 import org.chromium.components.signin.AccountManagerFacade;
 import org.chromium.components.signin.AccountManagerFacadeProvider;
 import org.chromium.components.signin.AccountUtils;
 import org.chromium.components.signin.AccountsChangeObserver;
 import org.chromium.components.signin.SigninFeatureMap;
 import org.chromium.components.signin.SigninFeatures;
-import org.chromium.components.signin.base.CoreAccountId;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.AccountInfoServiceProvider;
 import org.chromium.components.signin.identitymanager.AccountManagedStatusFinder;
 import org.chromium.components.signin.identitymanager.AccountManagedStatusFinderOutcome;
 import org.chromium.components.signin.identitymanager.ConsentLevel;
@@ -54,14 +49,12 @@ import org.chromium.components.signin.identitymanager.IdentityMutator;
 import org.chromium.components.signin.identitymanager.PrimaryAccountError;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.signin.metrics.SignoutReason;
-import org.chromium.components.sync.SyncService;
-import org.chromium.components.user_prefs.UserPrefs;
+import org.chromium.google_apis.gaia.CoreAccountId;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -75,7 +68,8 @@ import java.util.Objects;
  *
  * <p>See chrome/browser/android/signin/signin_manager_android.h for more details.
  */
-class SigninManagerImpl implements IdentityManager.Observer, SigninManager, AccountsChangeObserver {
+@NullMarked
+class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
     private static final String TAG = "SigninManager";
 
     private static final Duration MANAGED_STATUS_TIMEOUT = Duration.ofSeconds(10);
@@ -85,14 +79,13 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
      */
     private long mNativeSigninManagerAndroid;
 
-    private final Profile mProfile;
     private final AccountManagerFacade mAccountManagerFacade;
     private final IdentityManager mIdentityManager;
     private final IdentityMutator mIdentityMutator;
-    private final SyncService mSyncService;
     private final ObserverList<SignInStateObserver> mSignInStateObservers = new ObserverList<>();
     private final List<Runnable> mCallbacksWaitingForPendingOperation = new ArrayList<>();
-    private boolean mSigninAllowedByPolicy;
+    private final PrefChangeRegistrar mPrefChangeRegistrar;
+    private final PrefService mPrefService;
 
     /**
      * Will be set during the sign in process, and nulled out when there is not a pending sign in.
@@ -119,54 +112,47 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
     @VisibleForTesting
     static SigninManager create(
             long nativeSigninManagerAndroid,
-            @JniType("Profile*") Profile profile,
+            @JniType("PrefService*") PrefService prefService,
             @JniType("signin::IdentityManager*") IdentityManager identityManager,
-            IdentityMutator identityMutator,
-            SyncService syncService) {
+            IdentityMutator identityMutator) {
         assert nativeSigninManagerAndroid != 0;
-        assert profile != null;
+        assert prefService != null;
         assert identityManager != null;
         assert identityMutator != null;
         final SigninManagerImpl signinManager =
                 new SigninManagerImpl(
-                        nativeSigninManagerAndroid,
-                        profile,
-                        identityManager,
-                        identityMutator,
-                        syncService);
-
-        identityManager.addObserver(signinManager);
-        AccountInfoServiceProvider.init(identityManager);
+                        nativeSigninManagerAndroid, prefService, identityManager, identityMutator);
 
         return signinManager;
     }
 
     private SigninManagerImpl(
             long nativeSigninManagerAndroid,
-            Profile profile,
+            PrefService prefService,
             IdentityManager identityManager,
-            IdentityMutator identityMutator,
-            SyncService syncService) {
+            IdentityMutator identityMutator) {
         ThreadUtils.assertOnUiThread();
         mNativeSigninManagerAndroid = nativeSigninManagerAndroid;
-        mProfile = profile;
+        mPrefService = prefService;
         mIdentityManager = identityManager;
         mIdentityMutator = identityMutator;
-        mSyncService = syncService;
 
-        mSigninAllowedByPolicy =
-                SigninManagerImplJni.get().isSigninAllowedByPolicy(mNativeSigninManagerAndroid);
         mAccountManagerFacade = AccountManagerFacadeProvider.getInstance();
         mAccountManagerFacade.addObserver(this);
-        Promise<List<CoreAccountInfo>> coreAccountInfosPromise =
-                mAccountManagerFacade.getCoreAccountInfos();
-        if (coreAccountInfosPromise.isFulfilled()
-                && (mAccountManagerFacade.didAccountFetchSucceed()
-                        || !coreAccountInfosPromise.getResult().isEmpty())) {
+        var accountsPromise = mAccountManagerFacade.getAccounts();
+        if (SigninFeatureMap.isEnabled(SigninFeatures.SIGNIN_MANAGER_SEEDING_FIX)) {
+            if (accountsPromise.isFulfilled()) {
+                onCoreAccountInfosChanged();
+            }
+        } else if (accountsPromise.isFulfilled()
+                && (didAccountFetchSucceed() || !accountsPromise.getResult().isEmpty())) {
             seedThenReloadAllAccountsFromSystem(
+                    mAccountManagerFacade.getAccounts().getResult(),
                     CoreAccountInfo.getIdFrom(
                             identityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN)));
         }
+        mPrefChangeRegistrar = new PrefChangeRegistrar(mPrefService);
+        mPrefChangeRegistrar.addObserver(Pref.SIGNIN_ALLOWED, this::notifySignInAllowedChanged);
     }
 
     /**
@@ -176,37 +162,33 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
     @VisibleForTesting
     @CalledByNative
     void destroy() {
-        AccountInfoServiceProvider.get().destroy();
-        mIdentityManager.removeObserver(this);
         mAccountManagerFacade.removeObserver(this);
+        mPrefChangeRegistrar.destroy();
         mNativeSigninManagerAndroid = 0;
     }
 
     /** Implements {@link AccountsChangeObserver}. */
     @Override
     public void onCoreAccountInfosChanged() {
-        Promise<List<CoreAccountInfo>> coreAccountInfosPromise =
-                mAccountManagerFacade.getCoreAccountInfos();
-        assert coreAccountInfosPromise.isFulfilled();
-        List<CoreAccountInfo> coreAccountInfos = coreAccountInfosPromise.getResult();
-        if (!mAccountManagerFacade.didAccountFetchSucceed() && coreAccountInfos.isEmpty()) {
+        var accountsPromise = mAccountManagerFacade.getAccounts();
+        assert accountsPromise.isFulfilled();
+        List<AccountInfo> accounts = accountsPromise.getResult();
+        if (!didAccountFetchSucceed() && accounts.isEmpty()) {
             // If the account fetch did not succeed, the AccountManagerFacade falls back to an empty
             // list. Do nothing when this is the case.
             return;
         }
 
-        @Nullable
-        CoreAccountInfo primaryAccountInfo =
+        @Nullable CoreAccountInfo primaryAccountInfo =
                 mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
         if (primaryAccountInfo == null) {
-            seedThenReloadAllAccountsFromSystem(null);
+            seedThenReloadAllAccountsFromSystem(accounts, null);
             return;
         }
-        if (AccountUtils.findCoreAccountInfoByGaiaId(
-                        coreAccountInfos, primaryAccountInfo.getGaiaId())
-                != null) {
+        if (AccountUtils.findAccountByGaiaId(accounts, primaryAccountInfo.getGaiaId()) != null) {
             // The primary account is still on the device, reseed accounts.
-            seedThenReloadAllAccountsFromSystem(CoreAccountInfo.getIdFrom(primaryAccountInfo));
+            seedThenReloadAllAccountsFromSystem(
+                    accounts, CoreAccountInfo.getIdFrom(primaryAccountInfo));
             return;
         }
         if (isOperationInProgress()) {
@@ -214,6 +196,7 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
             runAfterOperationInProgress(this::onCoreAccountInfosChanged);
         } else {
             // Sign out if the current primary account is no longer on the device.
+            // {@link #signOut} will trigger the re-seeding in this case.
             signOut(SignoutReason.ACCOUNT_REMOVED_FROM_DEVICE);
         }
     }
@@ -250,17 +233,8 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
     @Override
     public boolean isSigninAllowed() {
         return mSignInState == null
-                && mSigninAllowedByPolicy
+                && mPrefService.getBoolean(Pref.SIGNIN_ALLOWED)
                 && mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN) == null
-                && isSigninSupported(/* requireUpdatedPlayServices= */ false);
-    }
-
-    /** Returns true if sync opt in can be started now. */
-    @Override
-    public boolean isSyncOptInAllowed() {
-        return mSignInState == null
-                && mSigninAllowedByPolicy
-                && mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SYNC) == null
                 && isSigninSupported(/* requireUpdatedPlayServices= */ false);
     }
 
@@ -273,20 +247,15 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
                 && mIdentityManager.isClearPrimaryAccountAllowed();
     }
 
-    /** Returns true if signin is disabled by policy. */
-    @Override
-    public boolean isSigninDisabledByPolicy() {
-        return !mSigninAllowedByPolicy;
-    }
-
     /**
      * Returns whether the user can sign-in (maybe after an update to Google Play services).
+     *
      * @param requireUpdatedPlayServices Indicates whether an updated version of play services is
-     *         required or not.
+     *     required or not.
      */
     @Override
     public boolean isSigninSupported(boolean requireUpdatedPlayServices) {
-        if (ApiCompatibilityUtils.isDemoUser()) {
+        if (DeviceInfo.isRetailDemoMode()) {
             return false;
         }
         if (requireUpdatedPlayServices) {
@@ -345,25 +314,35 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
     }
 
     @Override
-    public void signinAndEnableSync(
-            CoreAccountInfo coreAccountInfo,
-            @SigninAccessPoint int accessPoint,
-            @Nullable SignInCallback callback) {
-        signinInternal(
-                SignInState.createForSigninAndEnableSync(accessPoint, coreAccountInfo, callback));
+    public void turnOnSyncForTesting(
+            CoreAccountInfo coreAccountInfo, @SigninAccessPoint int accessPoint) {
+        CoreAccountInfo primaryAccountInfo =
+                mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
+        assert primaryAccountInfo != null && primaryAccountInfo.equals(coreAccountInfo)
+                : "Must be signed-in to turn on sync ";
+        @PrimaryAccountError
+        int primaryAccountError =
+                mIdentityMutator.setPrimaryAccount(
+                        coreAccountInfo.getId(), ConsentLevel.SYNC, accessPoint, () -> {});
+        assert primaryAccountError == PrimaryAccountError.NO_ERROR
+                : "Encountered error: " + primaryAccountError;
     }
 
     private void signinInternal(SignInState signInState) {
-        assert isSyncOptInAllowed()
-                : String.format(
-                        "Sign-in isn't allowed!\n"
-                                + "  mSignInState: %s\n"
-                                + "  mSigninAllowedByPolicy: %s\n"
-                                + "  Primary sync account: %s",
-                        mSignInState,
-                        mSigninAllowedByPolicy,
-                        mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SYNC));
-        assert signInState != null : "SigninState shouldn't be null!";
+        if (signInState == null) {
+            throw new IllegalArgumentException("SigninState shouldn't be null!");
+        }
+        if (!isSigninAllowed()) {
+            throw new IllegalStateException(
+                    String.format(
+                            "Sign-in isn't allowed!\n"
+                                    + "  mSignInState: %s\n"
+                                    + "  Pref.SIGNIN_ALLOWED: %s\n"
+                                    + "  Signed-in account: %s",
+                            mSignInState,
+                            mPrefService.getBoolean(Pref.SIGNIN_ALLOWED),
+                            mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN)));
+        }
 
         // The mSignInState must be updated prior to the async processing below, as this indicates
         // that a signin operation is in progress and prevents other sign in operations from being
@@ -390,14 +369,13 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
 
     private void signinInternalAfterCheckingManagedState() {
         // Retrieve the primary account and use it to seed and reload all accounts.
-        if (!mAccountManagerFacade.getCoreAccountInfos().isFulfilled()) {
+        if (!mAccountManagerFacade.getAccounts().isFulfilled()) {
             throw new IllegalStateException("Account information should be available on signin");
         }
-        if (mSignInState.mCoreAccountInfo == null) {
+        if (mSignInState == null || mSignInState.mCoreAccountInfo == null) {
             throw new IllegalStateException(
                     "The account should be on the device before it can be set as primary.");
         }
-        seedThenReloadAllAccountsFromSystem(mSignInState.mCoreAccountInfo.getId());
         notifySignInAllowedChanged();
 
         Log.d(TAG, "Checking if account has policy management enabled");
@@ -411,12 +389,8 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
      */
     private void finishSignInAfterPolicyEnforced() {
         assert mSignInState != null : "SigninState shouldn't be null!";
-        assert !mIdentityManager.hasPrimaryAccount(ConsentLevel.SYNC)
+        assert !mIdentityManager.hasPrimaryAccount(ConsentLevel.SIGNIN)
                 : "The user should not be already signed in";
-
-        @ConsentLevel
-        int consentLevel =
-                mSignInState.shouldTurnSyncOn() ? ConsentLevel.SYNC : ConsentLevel.SIGNIN;
 
         // Retain the sign-in callback since pref commit callback will be called after sign-in is
         // considered completed and sign-in state is reset.
@@ -425,7 +399,7 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
         int primaryAccountError =
                 mIdentityMutator.setPrimaryAccount(
                         mSignInState.mCoreAccountInfo.getId(),
-                        consentLevel,
+                        ConsentLevel.SIGNIN,
                         mSignInState.getAccessPoint(),
                         () -> {
                             Log.d(TAG, "Sign-in native prefs written.");
@@ -445,16 +419,6 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
 
         // Should be called after setting the primary account.
         maybeUpdateLegacyPrimaryAccountEmail();
-
-        if (mSignInState.shouldTurnSyncOn()) {
-            mSyncService.setSyncRequested();
-
-            RecordUserAction.record("Signin_Signin_Succeed");
-            RecordHistogram.recordEnumeratedHistogram(
-                    "Signin.SigninCompletedAccessPoint",
-                    mSignInState.getAccessPoint(),
-                    SigninAccessPoint.MAX_VALUE );
-        }
 
         if (mSignInState.mCallback != null) {
             mSignInState.mCallback.onSignInComplete();
@@ -507,14 +471,11 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
         }
     }
 
-    /**
-     * Initialize SignOutState, and call identity mutator to revoke the sync consent.  Processing
-     * will complete asynchronously in the {@link #onPrimaryAccountChanged()} callback.
-     */
+    /** Initialize SignOutState, and call identity mutator to revoke the sync consent. */
     @Override
     public void revokeSyncConsent(
             @SignoutReason int signoutSource,
-            SignOutCallback signOutCallback,
+            @Nullable SignOutCallback signOutCallback,
             boolean forceWipeUserData) {
         // Only one signOut at a time!
         assert mSignOutState == null;
@@ -556,7 +517,7 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
     @Override
     public void signOut(
             @SignoutReason int signoutSource,
-            SignOutCallback signOutCallback,
+            @Nullable SignOutCallback signOutCallback,
             boolean forceWipeUserData) {
         // Only one signOut at a time!
         assert mSignOutState == null;
@@ -573,7 +534,16 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
         mSignOutState = new SignOutState(signOutCallback, dataWipeAction);
         Log.i(TAG, "Signing out, dataWipeAction: %d", dataWipeAction);
 
-        mIdentityMutator.clearPrimaryAccount(signoutSource);
+        mIdentityMutator.removePrimaryAccountButKeepTokens(signoutSource);
+
+        if (SigninFeatureMap.isEnabled(SigninFeatures.SIGNIN_MANAGER_SEEDING_FIX)) {
+            var accountsPromise = mAccountManagerFacade.getAccounts();
+            if (accountsPromise.isFulfilled()) {
+                // If accounts are already available - we might need to re-seed them. If the primary
+                // account disappears - we trigger a sign-out instead of re-seeding immediately.
+                seedThenReloadAllAccountsFromSystem(accountsPromise.getResult(), null);
+            }
+        }
 
         notifySignOutAllowedChanged();
         disableSyncAndWipeData(this::finishSignOut);
@@ -583,7 +553,7 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
      * Returns the management domain if the signed in account is managed, otherwise returns null.
      */
     @Override
-    public String getManagementDomain() {
+    public @Nullable String getManagementDomain() {
         return SigninManagerImplJni.get().getManagementDomain(mNativeSigninManagerAndroid);
     }
 
@@ -612,7 +582,6 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
 
         Log.d(TAG, "Signin flow aborted.");
         notifySignInAllowedChanged();
-        seedThenReloadAllAccountsFromSystem(null);
     }
 
     @VisibleForTesting
@@ -628,11 +597,6 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
                                 SigninPreferencesManager.SigninPromoAccessPointId.NTP),
                         0);
         SignOutCallback signOutCallback = mSignOutState.mSignOutCallback;
-        if (mAccountManagerFacade.getCoreAccountInfos().isFulfilled()) {
-            // We don't reload the accounts if they are not yet available.
-            // They will be seeded in onCoreAccountInfosChanged() when they become available.
-            seedThenReloadAllAccountsFromSystem(null);
-        }
         mSignOutState = null;
 
         if (signOutCallback != null) signOutCallback.signOutComplete();
@@ -643,66 +607,41 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
         }
     }
 
-    @CalledByNative
-    private void onSigninAllowedByPolicyChanged(boolean newSigninAllowedByPolicy) {
-        mSigninAllowedByPolicy = newSigninAllowedByPolicy;
-        notifySignInAllowedChanged();
-    }
-
-    /**
-     * Verifies if the account is managed. Callback may be called either synchronously or
-     * asynchronously depending on the availability of the result.
-     *
-     * @param email An email of the account.
-     * @param callback The callback that will receive true if the account is managed, false
-     *     otherwise.
-     * @deprecated Use the {@link CoreAccountInfo} version below.
-     */
-    @Override
-    @Deprecated
-    public void isAccountManaged(String email, final Callback<Boolean> callback) {
-        assert email != null;
-        CoreAccountInfo account = mIdentityManager.findExtendedAccountInfoByEmailAddress(email);
-        isAccountManaged(account, callback);
-    }
-
     @Override
     public void isAccountManaged(
-            @NonNull CoreAccountInfo account, final Callback<Boolean> callback) {
+            @Nullable CoreAccountInfo account, final Callback<Boolean> callback) {
         if (account == null) throw new IllegalArgumentException("Account shouldn't be null!");
 
-        if (SigninFeatureMap.isEnabled(
-                SigninFeatures.USE_HOSTED_DOMAIN_FOR_MANAGEMENT_CHECK_ON_SIGNIN)) {
-            Callback<Integer> finderCallback =
-                    (outcome) -> {
-                        boolean isManaged =
-                                outcome == AccountManagedStatusFinderOutcome.ENTERPRISE
-                                        || outcome
-                                                == AccountManagedStatusFinderOutcome
-                                                        .ENTERPRISE_GOOGLE_DOT_COM;
-                        callback.onResult(isManaged);
-                    };
-            AccountManagedStatusFinder finder =
-                    new AccountManagedStatusFinder(
-                            getIdentityManager(), account, finderCallback, MANAGED_STATUS_TIMEOUT);
-            if (finder.getOutcome() != AccountManagedStatusFinderOutcome.PENDING) {
-                finderCallback.onResult(finder.getOutcome());
-            }
-            // `destroy` for `finder` will be called automatically when the outcome is decided (or
-            // when the timeout is reached).
-        } else {
-            SigninManagerImplJni.get()
-                    .isAccountManaged(mNativeSigninManagerAndroid, account, callback);
+        Callback<Integer> finderCallback =
+                (outcome) -> {
+                    boolean isManaged =
+                            outcome == AccountManagedStatusFinderOutcome.ENTERPRISE
+                                    || outcome
+                                            == AccountManagedStatusFinderOutcome
+                                                    .ENTERPRISE_GOOGLE_DOT_COM;
+                    callback.onResult(isManaged);
+                };
+        AccountManagedStatusFinder finder =
+                new AccountManagedStatusFinder(
+                        getIdentityManager(), account, finderCallback, MANAGED_STATUS_TIMEOUT);
+        if (finder.getOutcome() != AccountManagedStatusFinderOutcome.PENDING) {
+            finderCallback.onResult(finder.getOutcome());
         }
+        // `destroy` for `finder` will be called automatically when the outcome is decided (or
+        // when the timeout is reached).
     }
 
-    private void seedThenReloadAllAccountsFromSystem(@Nullable CoreAccountId primaryAccountId) {
-        if (!mAccountManagerFacade.getAccounts().isFulfilled()) {
-            throw new IllegalStateException("Account information should be available when seeding");
+    private void seedThenReloadAllAccountsFromSystem(
+            List<AccountInfo> accounts, @Nullable CoreAccountId primaryAccountId) {
+        if (primaryAccountId != null
+                && AccountUtils.findAccountByAccountId(accounts, primaryAccountId) == null) {
+            throw new IllegalStateException(
+                    "Primary account should exist in the list of accounts when seeding");
         }
         mIdentityMutator.seedAccountsThenReloadAllAccountsWithPrimaryAccount(
-                mAccountManagerFacade.getAccounts().getResult(), primaryAccountId);
-        mIdentityManager.refreshAccountInfoIfStale(mAccountManagerFacade.getAccounts().getResult());
+                accounts, primaryAccountId);
+        // TODO(crbug.com/365057341): move this logic to the native seed and reload method.
+        mIdentityManager.refreshAccountInfoIfStale();
         // Should be called after re-seeding accounts to make sure that we get the new email.
         maybeUpdateLegacyPrimaryAccountEmail();
     }
@@ -720,7 +659,14 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
 
         switch (dataWipeOption) {
             case DataWipeOption.WIPE_SYNC_DATA:
-                wipeSyncUserDataOnly(wipeDataCallback);
+                SigninManagerImplJni.get()
+                        .wipeSyncUserData(
+                                mNativeSigninManagerAndroid,
+                                () -> {
+                                    mWipeUserDataInProgress = false;
+                                    wipeDataCallback.run();
+                                    notifyCallbacksWaitingForOperation();
+                                });
                 break;
             case DataWipeOption.WIPE_ALL_PROFILE_DATA:
                 SigninManagerImplJni.get()
@@ -733,51 +679,6 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
                                 });
                 break;
         }
-    }
-
-    // TODO(crbug.com/40806620): this function and disableSyncAndWipeData() have very similar
-    // functionality, but with different implementations.  Consider merging them.
-    // TODO(crbug.com/40806620): add test coverage for this function (including its effect on
-    // notifyCallbacksWaitingForOperation()), after resolving the TODO above.
-    private void wipeSyncUserDataOnly(Runnable wipeDataCallback) {
-        final BookmarkModel model = BookmarkModel.getForProfile(mProfile);
-        model.finishLoadingBookmarkModel(
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        List<Integer> clearedTypes =
-                                new ArrayList<>(
-                                        Arrays.asList(
-                                                BrowsingDataType.HISTORY,
-                                                BrowsingDataType.CACHE,
-                                                BrowsingDataType.SITE_DATA,
-                                                BrowsingDataType.FORM_DATA));
-                        // If usesSplitStoresAndUPMForLocal() is true, browser sign-in won't upload
-                        // existing passwords, so there's no reason to wipe them immediately before.
-                        // Similarly, on browser sign-out, account passwords should survive (outside
-                        // of the browser) to be used by other apps, until system-level sign-out.
-                        // In other words, the browser has no business deleting any passwords here.
-                        if (!PasswordManagerUtilBridge.usesSplitStoresAndUPMForLocal(
-                                UserPrefs.get(mProfile))) {
-                            clearedTypes.add(BrowsingDataType.PASSWORDS);
-                        }
-
-                        model.removeAllUserBookmarks();
-                        BrowsingDataBridge.getForProfile(mProfile)
-                                .clearBrowsingData(
-                                        new BrowsingDataBridge.OnClearBrowsingDataListener() {
-                                            @Override
-                                            public void onBrowsingDataCleared() {
-                                                assert mWipeUserDataInProgress;
-                                                mWipeUserDataInProgress = false;
-                                                wipeDataCallback.run();
-                                                notifyCallbacksWaitingForOperation();
-                                            }
-                                        },
-                                        CollectionUtil.integerCollectionToIntArray(clearedTypes),
-                                        TimePeriod.ALL_TIME);
-                    }
-                });
     }
 
     @Override
@@ -793,6 +694,11 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
                 .getUserAcceptedAccountManagement(mNativeSigninManagerAndroid);
     }
 
+    @Override
+    public boolean didAccountFetchSucceed() {
+        return mAccountManagerFacade.didAccountFetchSucceed();
+    }
+
     private void fetchAndApplyCloudPolicy(CoreAccountInfo account, final Runnable callback) {
         SigninManagerImplJni.get()
                 .fetchAndApplyCloudPolicy(mNativeSigninManagerAndroid, account, callback);
@@ -803,6 +709,7 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
     }
 
     private void disableSyncAndWipeData(final Runnable wipeDataCallback) {
+        assumeNonNull(mSignOutState);
         Log.i(
                 TAG,
                 "Native signout complete, wiping data (user callback: %s)",
@@ -829,14 +736,13 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
     }
 
     /**
-     * Contains all the state needed for signin. This forces signin flow state to be
-     * cleared atomically, and all final fields to be set upon initialization.
+     * Contains all the state needed for signin. This forces signin flow state to be cleared
+     * atomically, and all final fields to be set upon initialization.
      */
     private static class SignInState {
         private final @SigninAccessPoint Integer mAccessPoint;
-        private final boolean mShouldTurnSyncOn;
         private final CoreAccountInfo mCoreAccountInfo;
-        final SignInCallback mCallback;
+        final @Nullable SignInCallback mCallback;
 
         /**
          * State for the sign-in flow that doesn't enable sync.
@@ -849,48 +755,24 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
                 @SigninAccessPoint int accessPoint,
                 CoreAccountInfo coreAccountInfo,
                 @Nullable SignInCallback callback) {
-            return new SignInState(accessPoint, coreAccountInfo, callback, false);
-        }
-
-        /**
-         * State for the sync consent flow.
-         *
-         * @param accessPoint {@link SigninAccessPoint} that has initiated the sign-in.
-         * @param coreAccountInfo The {@link CoreAccountInfo} to sign in with.
-         * @param callback Called when the sign-in process finishes or is cancelled. Can be null.
-         */
-        static SignInState createForSigninAndEnableSync(
-                @SigninAccessPoint int accessPoint,
-                CoreAccountInfo coreAccountInfo,
-                @Nullable SignInCallback callback) {
-            return new SignInState(accessPoint, coreAccountInfo, callback, true);
+            return new SignInState(accessPoint, coreAccountInfo, callback);
         }
 
         private SignInState(
                 @SigninAccessPoint Integer accessPoint,
                 CoreAccountInfo coreAccountInfo,
-                @Nullable SignInCallback callback,
-                boolean shouldTurnSyncOn) {
+                @Nullable SignInCallback callback) {
             assert coreAccountInfo != null : "CoreAccountInfo must be set and valid to progress.";
             mAccessPoint = accessPoint;
             mCoreAccountInfo = coreAccountInfo;
             mCallback = callback;
-            mShouldTurnSyncOn = shouldTurnSyncOn;
         }
 
-        /**
-         * Getter for the access point that initiated sync consent flow. Shouldn't be called if
-         * {@link #shouldTurnSyncOn()} is false.
-         */
+        /** Getter for the access point that initiated sign-in flow. */
         @SigninAccessPoint
         int getAccessPoint() {
             assert mAccessPoint != null : "Not going to enable sync - no access point!";
             return mAccessPoint;
-        }
-
-        /** Whether this sign-in flow should also turn on sync. */
-        boolean shouldTurnSyncOn() {
-            return mShouldTurnSyncOn;
         }
     }
 
@@ -928,8 +810,6 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
 
     @NativeMethods
     interface Natives {
-        boolean isSigninAllowedByPolicy(long nativeSigninManagerAndroid);
-
         boolean isForceSigninEnabled(long nativeSigninManagerAndroid);
 
         @JniType("std::string")
@@ -942,19 +822,17 @@ class SigninManagerImpl implements IdentityManager.Observer, SigninManager, Acco
 
         void stopApplyingCloudPolicy(long nativeSigninManagerAndroid);
 
-        void isAccountManaged(
-                long nativeSigninManagerAndroid,
-                CoreAccountInfo account,
-                Callback<Boolean> callback);
-
-        @Nullable
-        String getManagementDomain(long nativeSigninManagerAndroid);
+        @Nullable String getManagementDomain(long nativeSigninManagerAndroid);
 
         void wipeProfileData(
                 long nativeSigninManagerAndroid,
                 @JniType("base::RepeatingClosure") Runnable callback);
 
         void wipeGoogleServiceWorkerCaches(
+                long nativeSigninManagerAndroid,
+                @JniType("base::RepeatingClosure") Runnable callback);
+
+        void wipeSyncUserData(
                 long nativeSigninManagerAndroid,
                 @JniType("base::RepeatingClosure") Runnable callback);
 

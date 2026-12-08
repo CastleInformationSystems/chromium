@@ -35,29 +35,28 @@ namespace net {
 
 namespace {
 
-base::Value::Dict NetLogSpdyStreamErrorParams(spdy::SpdyStreamId stream_id,
-                                              int net_error,
-                                              std::string_view description) {
-  return base::Value::Dict()
+base::DictValue NetLogSpdyStreamErrorParams(spdy::SpdyStreamId stream_id,
+                                            int net_error,
+                                            std::string_view description) {
+  return base::DictValue()
       .Set("stream_id", static_cast<int>(stream_id))
       .Set("net_error", ErrorToShortString(net_error))
       .Set("description", description);
 }
 
-base::Value::Dict NetLogSpdyStreamWindowUpdateParams(
-    spdy::SpdyStreamId stream_id,
-    int32_t delta,
-    int32_t window_size) {
-  return base::Value::Dict()
+base::DictValue NetLogSpdyStreamWindowUpdateParams(spdy::SpdyStreamId stream_id,
+                                                   int32_t delta,
+                                                   int32_t window_size) {
+  return base::DictValue()
       .Set("stream_id", static_cast<int>(stream_id))
       .Set("delta", delta)
       .Set("window_size", window_size);
 }
 
-base::Value::Dict NetLogSpdyDataParams(spdy::SpdyStreamId stream_id,
-                                       int size,
-                                       bool fin) {
-  return base::Value::Dict()
+base::DictValue NetLogSpdyDataParams(spdy::SpdyStreamId stream_id,
+                                     int size,
+                                     bool fin) {
+  return base::DictValue()
       .Set("stream_id", static_cast<int>(stream_id))
       .Set("size", size)
       .Set("fin", fin);
@@ -388,6 +387,8 @@ void SpdyStream::OnHeadersReceived(
           if (io_state_ == STATE_IDLE) {
             const std::string error("Response received before request sent.");
             LogStreamError(ERR_HTTP2_PROTOCOL_ERROR, error);
+            DVLOG(1) << "Response received before request sent, possibly "
+                        "crbug.com/41180906";
             session_->ResetStream(stream_id_, ERR_HTTP2_PROTOCOL_ERROR, error);
             return;
           }
@@ -711,6 +712,15 @@ bool SpdyStream::GetLoadTimingInfo(LoadTimingInfo* load_timing_info) const {
       recv_first_byte_time_for_non_informational_response_;
   load_timing_info->first_early_hints_time = first_early_hints_time_;
   return result;
+}
+
+base::DictValue SpdyStream::GetInfoAsValue() const {
+  base::DictValue dict;
+  dict.Set("stream_id", static_cast<int>(stream_id_));
+  dict.Set("io_state", DescribeState(io_state_));
+  dict.Set("send_stalled_by_flow_control", send_stalled_by_flow_control_);
+  dict.Set("pending_send_status", pending_send_status_);
+  return dict;
 }
 
 void SpdyStream::QueueNextDataFrame() {

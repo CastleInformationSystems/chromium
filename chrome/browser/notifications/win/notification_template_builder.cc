@@ -18,7 +18,6 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "chrome/browser/notifications/win/notification_launch_id.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/notifications/notification_image_retainer.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
@@ -26,6 +25,7 @@
 #include "third_party/icu/source/i18n/unicode/timezone.h"
 #include "third_party/libxml/chromium/xml_writer.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/gfx/image/image_skia.h"
 #include "ui/message_center/public/cpp/notification.h"
 #include "ui/strings/grit/ui_strings.h"
 #include "url/gurl.h"
@@ -52,8 +52,6 @@ const char kBindingElementTemplateAttribute[] = "template";
 const char kContent[] = "content";
 const char kContextMenu[] = "contextMenu";
 const char kCritical[] = "Critical";
-const char kDuration[] = "duration";
-const char kDurationLong[] = "long";
 const char kForeground[] = "foreground";
 const char kHero[] = "hero";
 const char kHintButtonStyle[] = "hint-buttonStyle";
@@ -116,14 +114,9 @@ void StartToastElement(XmlWriter* xml_writer,
     xml_writer->AddAttribute(kScenario, kIncomingCall);
     xml_writer->AddAttribute(kUseButtonStyle, kTrue);
   } else if (notification.never_timeout()) {
-    if (base::FeatureList::IsEnabled(
-            features::kNotificationDurationLongForRequireInteraction)) {
-      xml_writer->AddAttribute(kDuration, kDurationLong);
-    } else {
-      // Note: If the notification doesn't include a button, then Windows will
-      // ignore the Reminder flag. See EnsureReminderHasButton below.
-      xml_writer->AddAttribute(kScenario, kReminder);
-    }
+    // Note: If the notification doesn't include a button, then Windows will
+    // ignore the Reminder flag. See EnsureReminderHasButton below.
+    xml_writer->AddAttribute(kScenario, kReminder);
   }
 
   if (notification.timestamp().is_null())
@@ -358,13 +351,11 @@ void AddContextMenu(XmlWriter* xml_writer,
 // Ensures that every reminder has at least one button, as the Action Center
 // does not respect the Reminder setting on notifications with no buttons, so we
 // must add a Dismiss button to the notification for those cases. For more
-// details, see issue https://crbug.com/781792.
+// details, see issue https://crbug.com/40548271.
 void EnsureReminderHasButton(XmlWriter* xml_writer,
                              const message_center::Notification& notification,
                              NotificationLaunchId copied_launch_id) {
-  if (!notification.never_timeout() || !notification.buttons().empty() ||
-      base::FeatureList::IsEnabled(
-          features::kNotificationDurationLongForRequireInteraction)) {
+  if (!notification.never_timeout() || !notification.buttons().empty()) {
     return;
   }
 

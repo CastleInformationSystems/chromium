@@ -111,14 +111,16 @@ bool ShouldRemoveNewlineSlow(const StringBuilder& before,
          (space_index < before.length() && before[space_index] == ' '));
   if (space_index) {
     last = before[space_index - 1];
-    if (last == kZeroWidthSpaceCharacter)
+    if (last == uchar::kZeroWidthSpace) {
       return true;
+    }
   }
   UChar32 next = 0;
   if (!after.empty()) {
     next = after[0];
-    if (next == kZeroWidthSpaceCharacter)
+    if (next == uchar::kZeroWidthSpace) {
       return true;
+    }
   }
 
 #if SEGMENT_BREAK_TRANSFORMATION_FOR_EAST_ASIAN_WIDTH
@@ -178,15 +180,15 @@ inline bool ShouldIgnore(UChar c) {
   // Unicode Default_Ignorable is not included because we need some of them
   // in the line breaker (e.g., SOFT HYPHEN.) HarfBuzz ignores them while
   // shaping.
-  return c == kCarriageReturnCharacter || c == kFormFeedCharacter;
+  return c == uchar::kCarriageReturn || c == uchar::kFormFeed;
 }
 
 // Characters needing a separate control item than other text items.
 // It makes the line breaker easier to handle.
 inline bool IsControlItemCharacter(UChar c) {
-  return c == kNewlineCharacter || c == kTabulationCharacter ||
+  return c == uchar::kLineFeed || c == uchar::kTab ||
          // Make ZWNJ a control character so that it can prevent kerning.
-         c == kZeroWidthNonJoinerCharacter ||
+         c == uchar::kZeroWidthNonJoiner ||
          // Include ignorable character here to avoids shaping/rendering
          // these glyphs, and to help the line breaker to ignore them.
          ShouldIgnore(c);
@@ -200,10 +202,10 @@ inline bool MoveToEndOfCollapsibleSpaces(const StringView& string,
                                          UChar* c) {
   DCHECK_EQ(*c, string[*offset]);
   DCHECK(Character::IsCollapsibleSpace(*c));
-  bool space_run_has_newline = *c == kNewlineCharacter;
+  bool space_run_has_newline = *c == uchar::kLineFeed;
   for ((*offset)++; *offset < string.length(); (*offset)++) {
     *c = string[*offset];
-    space_run_has_newline |= *c == kNewlineCharacter;
+    space_run_has_newline |= *c == uchar::kLineFeed;
     if (!Character::IsCollapsibleSpace(*c))
       break;
   }
@@ -223,7 +225,15 @@ InlineItem* LastItemToCollapseWith(InlineItems* items) {
 }
 
 inline bool IsNonOrc16BitCharacter(UChar ch) {
-  return ch >= 0x100 && ch != kObjectReplacementCharacter;
+  return ch >= 0x100 && ch != uchar::kObjectReplacementCharacter;
+}
+
+// text-transform: full-width collapses spaces into ideographic space (U+3000).
+inline UChar GetCollapsedSpaceChar(const ComputedStyle* style) {
+  return style && EnumHasFlags(style->TextTransform(),
+                               ETextTransform::kFullWidth)
+             ? uchar::kIdeographicSpace
+             : uchar::kSpace;
 }
 
 }  // anonymous namespace
@@ -369,11 +379,11 @@ bool InlineItemsBuilderTemplate<MappingBuilder>::AppendTextReusing(
       switch (last_item->EndCollapseType()) {
         case InlineItem::kCollapsible: {
           switch (original_string[old_item0.StartOffset()]) {
-            case kSpaceCharacter:
+            case uchar::kSpace:
               // If the original string starts with a collapsible space, it may
               // be collapsed.
               return false;
-            case kNewlineCharacter:
+            case uchar::kLineFeed:
               // Collapsible spaces immediately before a preserved newline
               // should be removed to be consistent with
               // AppendForcedBreakCollapseWhitespace.
@@ -381,7 +391,7 @@ bool InlineItemsBuilderTemplate<MappingBuilder>::AppendTextReusing(
                 return false;
               }
               break;
-            case kZeroWidthSpaceCharacter:
+            case uchar::kZeroWidthSpace:
               // `AppendBreakOpportunity` appends a zero width space to the
               // `text_`. If the `original_string` starts with a zero width
               // space, it should be collapsed. See
@@ -413,8 +423,9 @@ bool InlineItemsBuilderTemplate<MappingBuilder>::AppendTextReusing(
               Character::IsCollapsibleSpace(source_text[0])) {
             // If the start of the original string was collapsed, it may be
             // restored.
-            if (original_string[old_item0.StartOffset()] != kSpaceCharacter)
+            if (original_string[old_item0.StartOffset()] != uchar::kSpace) {
               return false;
+            }
             // If the start of the original string was not collapsed, and the
             // collapsible space run contains newline, the newline may be
             // removed.
@@ -451,8 +462,9 @@ bool InlineItemsBuilderTemplate<MappingBuilder>::AppendTextReusing(
   } else if (collapse_spaces) {
     // If the original string starts with a collapsible space, it may be
     // collapsed because it is now a leading collapsible space.
-    if (original_string[old_item0.StartOffset()] == kSpaceCharacter)
+    if (original_string[old_item0.StartOffset()] == uchar::kSpace) {
       return false;
+    }
   }
 
   if (preserve_newlines) {
@@ -460,7 +472,7 @@ bool InlineItemsBuilderTemplate<MappingBuilder>::AppendTextReusing(
     // must go through the full pipeline to ensure that we exit and enter the
     // correct bidi contexts the re-layout.
     if (bidi_context_.size() || layout_text->HasBidiControlInlineItems()) {
-      if (layout_text->TransformedText().Contains(kNewlineCharacter)) {
+      if (layout_text->TransformedText().contains(uchar::kLineFeed)) {
         return false;
       }
     }
@@ -493,10 +505,12 @@ bool InlineItemsBuilderTemplate<MappingBuilder>::AppendTextReusing(
       if (!text_.length())
         continue;
       int index = text_.length() - 1;
-      while (index >= 0 && text_[index] == kSpaceCharacter)
+      while (index >= 0 && text_[index] == uchar::kSpace) {
         --index;
-      if (index >= 0 && text_[index] != kNewlineCharacter)
+      }
+      if (index >= 0 && text_[index] != uchar::kLineFeed) {
         continue;
+      }
     }
 
     unsigned start = text_.length();
@@ -568,7 +582,7 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendText(
       // We don't break text runs in text-combine-upright:all.
       // Note: Even if we have overflow-wrap:normal and word-break:keep-all,
       // <wbr> causes line break.
-      Append(InlineItem::kText, kZeroWidthSpaceCharacter, layout_text);
+      Append(InlineItem::kText, uchar::kZeroWidthSpace, layout_text);
       return;
     }
     AppendBreakOpportunity(layout_text);
@@ -586,8 +600,8 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendText(
   auto [original_length, offset_map] =
       layout_text->GetVariableLengthTransformResult();
   String transformed = layout_text->TransformedText();
-  const Vector<unsigned> length_map = TransformedString::CreateLengthMap(
-      original_length, transformed.length(), offset_map);
+  const Vector<unsigned> length_map =
+      offset_map.CreateLengthMap(original_length, transformed.length());
   CHECK(transformed.length() == length_map.size() || length_map.size() == 0);
   AppendText(TransformedString(transformed, length_map), *layout_text);
 }
@@ -704,16 +718,26 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendTransformedString(
   unsigned identity_start = kNotFound;
   unsigned size = transformed.View().length();
   for (unsigned i = 0; i < size; ++i) {
-    TransformedString::Length len = transformed.LengthMap()[i];
+    TextOffsetMap::Length len = transformed.LengthMap()[i];
     if (len > 1u) {
       if (identity_start != kNotFound) {
         mapping_builder_.AppendIdentityMapping(i - identity_start);
         identity_start = kNotFound;
       }
-      mapping_builder_.AppendVariableMapping(len, 1u);
+      unsigned zero_length = 0;
+      for (++i; i < size; ++i) {
+        if (transformed.LengthMap()[i] != 0) {
+          --i;
+          break;
+        }
+        ++zero_length;
+      }
+      mapping_builder_.AppendVariableMapping(len, 1u + zero_length);
     } else if (len == 0u) {
-      // LengthMap starts with 0, or 2+ is followed by 0.  They should not
-      // happen.
+      // LengthMap should not start with 0.
+      CHECK_NE(i, 0u);
+      // 2+ followed by zeros should be handled in the above block. So we
+      // handle only 1, 0, ... here.
       CHECK_NE(identity_start, kNotFound);
       if (i - identity_start > 1) {
         mapping_builder_.AppendIdentityMapping(i - identity_start - 1);
@@ -819,7 +843,7 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendCollapseWhitespace(
           // Note that we don't need to generate a break opportunity right
           // after a forced break.
           if (item->Type() != InlineItem::kControl ||
-              text_[item->StartOffset()] != kNewlineCharacter) {
+              text_[item->StartOffset()] != uchar::kLineFeed) {
             AppendGeneratedBreakOpportunity(layout_object);
           }
         }
@@ -843,7 +867,7 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendCollapseWhitespace(
     DCHECK(i);
     unsigned collapsed_length = i;
     if (insert_space) {
-      text_.Append(kSpaceCharacter);
+      text_.Append(GetCollapsedSpaceChar(style));
       mapping_builder_.AppendIdentityMapping(1);
       collapsed_length--;
     }
@@ -912,7 +936,7 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendCollapseWhitespace(
         space_run_has_newline = false;
       } else {
         // If the segment break rules did not remove the run, append a space.
-        text_.Append(kSpaceCharacter);
+        text_.Append(GetCollapsedSpaceChar(style));
         mapping_builder_.AppendIdentityMapping(1);
         start_of_spaces++;
         end_collapse = InlineItem::kCollapsible;
@@ -955,15 +979,15 @@ bool InlineItemsBuilderTemplate<MappingBuilder>::
   // Check if we are at a preserved space character and auto-wrap is enabled.
   if (style.ShouldCollapseWhiteSpaces() || !style.ShouldWrapLine() ||
       !string.length() || index >= string.length() ||
-      string[index] != kSpaceCharacter) {
+      string[index] != uchar::kSpace) {
     return false;
   }
 
   // Preserved leading spaces must be at the beginning of the first line or just
   // after a forced break.
   if (index)
-    return string[index - 1] == kNewlineCharacter;
-  return text_.empty() || text_[text_.length() - 1] == kNewlineCharacter;
+    return string[index - 1] == uchar::kLineFeed;
+  return text_.empty() || text_[text_.length() - 1] == uchar::kLineFeed;
 }
 
 template <typename MappingBuilder>
@@ -980,7 +1004,7 @@ void InlineItemsBuilderTemplate<MappingBuilder>::
     wtf_size_t end = *start;
     do {
       ++end;
-    } while (end < string.length() && string[end] == kSpaceCharacter);
+    } while (end < string.length() && string[end] == uchar::kSpace);
     AppendTextItem(transformed.Substring(*start, end - *start), layout_object);
     AppendGeneratedBreakOpportunity(layout_object);
     *start = end;
@@ -1035,7 +1059,7 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendPreserveWhitespace(
 
     const UChar c = transformed_view[start];
     switch (c) {
-      case kNewlineCharacter:
+      case uchar::kLineFeed:
         if (is_text_combine_ || ruby_text_nesting_level_ > 0) [[unlikely]] {
           start++;
           AppendTextItem(TransformedString(" "), layout_object);
@@ -1049,9 +1073,9 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendPreserveWhitespace(
         InsertBreakOpportunityAfterLeadingPreservedSpaces(
             transformed, *style, layout_object, &start);
         break;
-      case kTabulationCharacter: {
+      case uchar::kTab: {
         wtf_size_t tab_end = transformed_view.Find(
-            [](UChar c) { return c != kTabulationCharacter; }, start + 1);
+            [](UChar c) { return c != uchar::kTab; }, start + 1);
         if (tab_end == kNotFound) {
           tab_end = length;
         }
@@ -1063,7 +1087,7 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendPreserveWhitespace(
         is_score_line_break_disabled_ = true;
         break;
       }
-      case kZeroWidthNonJoinerCharacter:
+      case uchar::kZeroWidthNonJoiner:
         // ZWNJ splits item, but it should be text.
         control = transformed_view.Find(IsControlItemCharacter, start + 1);
         if (control == kNotFound) {
@@ -1094,15 +1118,15 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendPreserveNewline(
     const TransformedString& transformed,
     const ComputedStyle* style,
     LayoutText* layout_object) {
-  String string = transformed.View().ToString();
+  StringView string = transformed.View();
   for (unsigned start = 0; start < string.length();) {
-    if (string[start] == kNewlineCharacter) {
+    if (string[start] == uchar::kLineFeed) {
       AppendForcedBreakCollapseWhitespace(layout_object);
       start++;
       continue;
     }
 
-    wtf_size_t end = string.find(kNewlineCharacter, start + 1);
+    wtf_size_t end = string.find(uchar::kLineFeed, start + 1);
     if (end == kNotFound)
       end = string.length();
     DCHECK_GE(end, start);
@@ -1131,7 +1155,7 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendForcedBreak(
   }
 
   InlineItem& item =
-      Append(InlineItem::kControl, kNewlineCharacter, layout_object);
+      Append(InlineItem::kControl, uchar::kLineFeed, layout_object);
   item.SetTextType(TextItemType::kForcedLineBreak);
 
   // A forced break is not a collapsible space, but following collapsible spaces
@@ -1164,8 +1188,8 @@ template <typename MappingBuilder>
 InlineItem& InlineItemsBuilderTemplate<MappingBuilder>::AppendBreakOpportunity(
     LayoutObject* layout_object) {
   DCHECK(layout_object);
-  InlineItem& item = AppendOpaque(InlineItem::kControl,
-                                  kZeroWidthSpaceCharacter, layout_object);
+  InlineItem& item =
+      AppendOpaque(InlineItem::kControl, uchar::kZeroWidthSpace, layout_object);
   item.SetTextType(TextItemType::kFlowControl);
   return item;
 }
@@ -1196,9 +1220,8 @@ void InlineItemsBuilderTemplate<MappingBuilder>::EnterSvgTextChunk(
   if (!block_flow_->IsSVGText() || !text_chunk_offsets_) [[likely]] {
     return;
   }
-  EnterBidiContext(nullptr, style, kLeftToRightIsolateCharacter,
-                   kRightToLeftIsolateCharacter,
-                   kPopDirectionalIsolateCharacter);
+  EnterBidiContext(nullptr, style, uchar::kLeftToRightIsolate,
+                   uchar::kRightToLeftIsolate, uchar::kPopDirectionalIsolate);
   // This context is automatically popped by Exit(nullptr) in ExitBlock().
 }
 
@@ -1207,7 +1230,7 @@ InlineItem& InlineItemsBuilderTemplate<MappingBuilder>::Append(
     InlineItem::InlineItemType type,
     UChar character,
     LayoutObject* layout_object) {
-  DCHECK_NE(character, kSpaceCharacter);
+  DCHECK_NE(character, uchar::kSpace);
 
   has_non_orc_16bit_ = has_non_orc_16bit_ || IsNonOrc16BitCharacter(character);
   text_.Append(character);
@@ -1226,7 +1249,8 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendAtomicInline(
   typename MappingBuilder::SourceNodeScope scope(&mapping_builder_,
                                                  layout_object);
   RestoreTrailingCollapsibleSpaceIfRemoved();
-  Append(InlineItem::kAtomicInline, kObjectReplacementCharacter, layout_object);
+  Append(InlineItem::kAtomicInline, uchar::kObjectReplacementCharacter,
+         layout_object);
 
   // When this atomic inline is inside of an inline box, the height of the
   // inline box can be different from the height of the atomic inline. Ensure
@@ -1246,7 +1270,7 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendBlockInInline(
   // Before a block-in-inline is like after a forced break.
   RemoveTrailingCollapsibleSpaceIfExists();
   InlineItem& item = Append(InlineItem::kBlockInInline,
-                            kObjectReplacementCharacter, layout_object);
+                            uchar::kObjectReplacementCharacter, layout_object);
   // After a block-in-inline is like after a forced break. See
   // |AppendForcedBreak|.
   item.SetEndCollapseType(InlineItem::kCollapsible, false);
@@ -1269,8 +1293,9 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendBlockInInline(
 template <typename MappingBuilder>
 void InlineItemsBuilderTemplate<MappingBuilder>::AppendFloating(
     LayoutObject* layout_object) {
-  AppendOpaque(InlineItem::kFloating, kObjectReplacementCharacter,
-               layout_object);
+  // Out-of-flow elements should be ignored for text processing.
+  // https://drafts.csswg.org/css-text-3/#text-encoding
+  AppendOpaque(InlineItem::kFloating, layout_object);
   has_floats_ = true;
   // Floats/exclusions require computing line heights, which is currently
   // skipped during the bisect. See `ParagraphLineBreaker`.
@@ -1281,8 +1306,10 @@ void InlineItemsBuilderTemplate<MappingBuilder>::AppendFloating(
 template <typename MappingBuilder>
 void InlineItemsBuilderTemplate<MappingBuilder>::AppendOutOfFlowPositioned(
     LayoutObject* layout_object) {
-  AppendOpaque(InlineItem::kOutOfFlowPositioned, kObjectReplacementCharacter,
-               layout_object);
+  // Out-of-flow elements should be ignored for text processing.
+  // https://drafts.csswg.org/css-text-3/#text-encoding
+  AppendOpaque(InlineItem::kOutOfFlowPositioned, layout_object);
+  has_out_of_flow_positioned_ = true;
 }
 
 template <typename MappingBuilder>
@@ -1341,7 +1368,8 @@ void InlineItemsBuilderTemplate<MappingBuilder>::RemoveTrailingCollapsibleSpace(
 
   DCHECK_GT(item->EndOffset(), item->StartOffset());
   unsigned space_offset = item->EndOffset() - 1;
-  DCHECK_EQ(text_[space_offset], kSpaceCharacter);
+  DCHECK(text_[space_offset] == uchar::kSpace ||
+         text_[space_offset] == uchar::kIdeographicSpace);
   text_.erase(space_offset);
   mapping_builder_.CollapseTrailingSpace(space_offset);
 
@@ -1380,13 +1408,14 @@ void InlineItemsBuilderTemplate<
       To<LayoutText>(*item->GetLayoutObject()), item->EndOffset());
 
   // TODO(kojii): Implement StringBuilder::insert().
+  UChar space_char = GetCollapsedSpaceChar(item->Style());
   if (text_.length() == item->EndOffset()) {
-    text_.Append(' ');
+    text_.Append(space_char);
   } else {
     String current = text_.ToString();
     text_.Clear();
     text_.Append(StringView(current, 0, item->EndOffset()));
-    text_.Append(' ');
+    text_.Append(space_char);
     text_.Append(StringView(current, item->EndOffset()));
   }
 
@@ -1422,6 +1451,13 @@ void InlineItemsBuilderTemplate<MappingBuilder>::EnterBidiContext(
 template <typename MappingBuilder>
 void InlineItemsBuilderTemplate<MappingBuilder>::EnterBlock(
     const ComputedStyle* style) {
+  // The ScoreLineBreaker doesn't support line clamping with the ellipsis
+  // handled as part of line breaking.
+  if (RuntimeEnabledFeatures::CSSLineClampLineBreakingEllipsisEnabled() &&
+      style->HasLineClamp()) [[unlikely]] {
+    is_score_line_break_disabled_ = true;
+  }
+
   // Handle bidi-override on the block itself.
   if (style->RtlOrdering() == EOrder::kLogical) {
     EnterSvgTextChunk(style);
@@ -1438,9 +1474,9 @@ void InlineItemsBuilderTemplate<MappingBuilder>::EnterBlock(
         break;
       case UnicodeBidi::kBidiOverride:
       case UnicodeBidi::kIsolateOverride:
-        EnterBidiContext(nullptr, style, kLeftToRightOverrideCharacter,
-                         kRightToLeftOverrideCharacter,
-                         kPopDirectionalFormattingCharacter);
+        EnterBidiContext(nullptr, style, uchar::kLeftToRightOverride,
+                         uchar::kRightToLeftOverride,
+                         uchar::kPopDirectionalFormatting);
         break;
       case UnicodeBidi::kPlaintext:
         // Plaintext is handled as the paragraph level by
@@ -1453,9 +1489,9 @@ void InlineItemsBuilderTemplate<MappingBuilder>::EnterBlock(
     }
   } else {
     DCHECK_EQ(style->RtlOrdering(), EOrder::kVisual);
-    EnterBidiContext(nullptr, style, kLeftToRightOverrideCharacter,
-                     kRightToLeftOverrideCharacter,
-                     kPopDirectionalFormattingCharacter);
+    EnterBidiContext(nullptr, style, uchar::kLeftToRightOverride,
+                     uchar::kRightToLeftOverride,
+                     uchar::kPopDirectionalFormatting);
   }
 
   if (style->IsDisplayListItem() && style->ListStyleType()) {
@@ -1475,31 +1511,31 @@ void InlineItemsBuilderTemplate<MappingBuilder>::EnterInline(
       case UnicodeBidi::kNormal:
         break;
       case UnicodeBidi::kEmbed:
-        EnterBidiContext(node, style, kLeftToRightEmbedCharacter,
-                         kRightToLeftEmbedCharacter,
-                         kPopDirectionalFormattingCharacter);
+        EnterBidiContext(node, style, uchar::kLeftToRightEmbedding,
+                         uchar::kRightToLeftEmbedding,
+                         uchar::kPopDirectionalFormatting);
         break;
       case UnicodeBidi::kBidiOverride:
-        EnterBidiContext(node, style, kLeftToRightOverrideCharacter,
-                         kRightToLeftOverrideCharacter,
-                         kPopDirectionalFormattingCharacter);
+        EnterBidiContext(node, style, uchar::kLeftToRightOverride,
+                         uchar::kRightToLeftOverride,
+                         uchar::kPopDirectionalFormatting);
         break;
       case UnicodeBidi::kIsolate:
-        EnterBidiContext(node, style, kLeftToRightIsolateCharacter,
-                         kRightToLeftIsolateCharacter,
-                         kPopDirectionalIsolateCharacter);
+        EnterBidiContext(node, style, uchar::kLeftToRightIsolate,
+                         uchar::kRightToLeftIsolate,
+                         uchar::kPopDirectionalIsolate);
         break;
       case UnicodeBidi::kPlaintext:
         has_unicode_bidi_plain_text_ = true;
-        EnterBidiContext(node, kFirstStrongIsolateCharacter,
-                         kPopDirectionalIsolateCharacter);
+        EnterBidiContext(node, uchar::kFirstStrongIsolate,
+                         uchar::kPopDirectionalIsolate);
         break;
       case UnicodeBidi::kIsolateOverride:
-        EnterBidiContext(node, kFirstStrongIsolateCharacter,
-                         kPopDirectionalIsolateCharacter);
-        EnterBidiContext(node, style, kLeftToRightOverrideCharacter,
-                         kRightToLeftOverrideCharacter,
-                         kPopDirectionalFormattingCharacter);
+        EnterBidiContext(node, uchar::kFirstStrongIsolate,
+                         uchar::kPopDirectionalIsolate);
+        EnterBidiContext(node, style, uchar::kLeftToRightOverride,
+                         uchar::kRightToLeftOverride,
+                         uchar::kPopDirectionalFormatting);
         break;
     }
   }
@@ -1511,10 +1547,11 @@ void InlineItemsBuilderTemplate<MappingBuilder>::EnterInline(
     if (!node->Parent()->IsInlineRuby()) {
       // This creates a ruby column with a placeholder-only ruby-base.
       AppendOpaque(InlineItem::kOpenRubyColumn,
-                   IsLtr(style->Direction()) ? kLeftToRightIsolateCharacter
-                                             : kRightToLeftIsolateCharacter,
+                   IsLtr(style->Direction()) ? uchar::kLeftToRightIsolate
+                                             : uchar::kRightToLeftIsolate,
                    nullptr);
       AppendOpaque(InlineItem::kRubyLinePlaceholder, nullptr);
+      is_score_line_break_disabled_ = true;
     } else {
       AppendOpaque(InlineItem::kRubyLinePlaceholder, node->Parent());
     }
@@ -1537,13 +1574,14 @@ void InlineItemsBuilderTemplate<MappingBuilder>::EnterInline(
   typename MappingBuilder::SourceNodeScope scope(&mapping_builder_, nullptr);
   if (node->IsInlineRuby()) {
     AppendOpaque(InlineItem::kOpenRubyColumn,
-                 IsLtr(style->Direction()) ? kLeftToRightIsolateCharacter
-                                           : kRightToLeftIsolateCharacter,
+                 IsLtr(style->Direction()) ? uchar::kLeftToRightIsolate
+                                           : uchar::kRightToLeftIsolate,
                  node);
     if (kDisableForcedBreakInRubyColumn) {
       ++ruby_text_nesting_level_;
     }
     AppendOpaque(InlineItem::kRubyLinePlaceholder, node);
+    is_score_line_break_disabled_ = true;
   } else if (node->IsInlineRubyText()) {
     AppendOpaque(InlineItem::kRubyLinePlaceholder, node);
   }
@@ -1580,8 +1618,8 @@ void InlineItemsBuilderTemplate<MappingBuilder>::ExitInline(
       // kOpenRubyColumn called AppendIdentityMapping(1).
       mapping_builder_.RevertIdentityMapping1();
     } else {
-      AppendOpaque(InlineItem::kCloseRubyColumn,
-                   kPopDirectionalIsolateCharacter, node);
+      AppendOpaque(InlineItem::kCloseRubyColumn, uchar::kPopDirectionalIsolate,
+                   node);
     }
   } else if (node->IsInlineRubyText()) {
     typename MappingBuilder::SourceNodeScope scope(&mapping_builder_, nullptr);
@@ -1634,19 +1672,20 @@ void InlineItemsBuilderTemplate<MappingBuilder>::ExitInline(
     typename MappingBuilder::SourceNodeScope scope(&mapping_builder_, nullptr);
     if (node->Parent()->IsInlineRuby()) {
       LayoutObject* ruby_container = node->Parent();
-      AppendOpaque(InlineItem::kCloseRubyColumn,
-                   kPopDirectionalIsolateCharacter, ruby_container);
+      AppendOpaque(InlineItem::kCloseRubyColumn, uchar::kPopDirectionalIsolate,
+                   ruby_container);
       // This produces almost-empty ruby-columns if </ruby> follows.
       // The beginning part of this function removes such ruby-columns.
       AppendOpaque(InlineItem::kOpenRubyColumn,
                    IsLtr(node->Parent()->Style()->Direction())
-                       ? kLeftToRightIsolateCharacter
-                       : kRightToLeftIsolateCharacter,
+                       ? uchar::kLeftToRightIsolate
+                       : uchar::kRightToLeftIsolate,
                    ruby_container);
       AppendOpaque(InlineItem::kRubyLinePlaceholder, node);
+      is_score_line_break_disabled_ = true;
     } else {
-      AppendOpaque(InlineItem::kCloseRubyColumn,
-                   kPopDirectionalIsolateCharacter, nullptr);
+      AppendOpaque(InlineItem::kCloseRubyColumn, uchar::kPopDirectionalIsolate,
+                   nullptr);
     }
   }
 
@@ -1675,6 +1714,7 @@ void InlineItemsBuilderTemplate<MappingBuilder>::DidFinishCollectInlines(
       HasBidiControls() ||
       (has_non_orc_16bit_ && Character::MaybeBidiRtl(data->text_content));
   data->has_floats_ = has_floats_;
+  data->has_out_of_flow_positioned_ = has_out_of_flow_positioned_;
   data->has_initial_letter_box_ = has_initial_letter_box_;
   data->has_ruby_ = has_ruby_;
   data->is_block_level_ = IsBlockLevel();

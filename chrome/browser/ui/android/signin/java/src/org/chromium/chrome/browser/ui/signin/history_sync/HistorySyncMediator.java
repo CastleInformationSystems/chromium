@@ -4,35 +4,37 @@
 
 package org.chromium.chrome.browser.ui.signin.history_sync;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
 import android.text.TextUtils;
 import android.view.View;
 
 import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.ProfileDataCache;
 import org.chromium.chrome.browser.signin.services.SigninManager;
-import org.chromium.chrome.browser.sync.SyncServiceFactory;
+import org.chromium.chrome.browser.signin.services.SigninMetricsUtils;
 import org.chromium.chrome.browser.ui.signin.MinorModeHelper;
-import org.chromium.chrome.browser.ui.signin.MinorModeHelper.ScreenMode;
 import org.chromium.chrome.browser.ui.signin.R;
+import org.chromium.components.signin.SigninFeatureMap;
+import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.base.CoreAccountInfo;
 import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.signin.metrics.SignoutReason;
-import org.chromium.components.signin.metrics.SyncButtonClicked;
-import org.chromium.components.sync.SyncService;
-import org.chromium.components.sync.UserSelectableType;
 import org.chromium.ui.modelutil.PropertyModel;
 
+@NullMarked
 class HistorySyncMediator implements ProfileDataCache.Observer, SigninManager.SignInStateObserver {
     private final PropertyModel mModel;
     private final String mAccountEmail;
     private final HistorySyncCoordinator.HistorySyncDelegate mDelegate;
     private final SigninManager mSigninManager;
-    private final SyncService mSyncService;
     private final ProfileDataCache mProfileDataCache;
     private final HistorySyncConfig mConfig;
     private final @SigninAccessPoint int mAccessPoint;
@@ -47,26 +49,32 @@ class HistorySyncMediator implements ProfileDataCache.Observer, SigninManager.Si
             @SigninAccessPoint int accessPoint,
             boolean showEmailInFooter,
             boolean shouldSignOutOnDecline,
-            boolean mUseLandscapeLayout) {
+            boolean useLandscapeLayout) {
         mAccessPoint = accessPoint;
         mDelegate = delegate;
         mShouldSignOutOnDecline = shouldSignOutOnDecline;
-        mProfileDataCache = ProfileDataCache.createWithDefaultImageSizeAndNoBadge(context);
-        mSigninManager = IdentityServicesProvider.get().getSigninManager(profile);
-        mSyncService = SyncServiceFactory.getForProfile(profile);
+        mSigninManager = assumeNonNull(IdentityServicesProvider.get().getSigninManager(profile));
+        IdentityManager identityManager = mSigninManager.getIdentityManager();
+        mProfileDataCache =
+                ProfileDataCache.createWithDefaultImageSizeAndNoBadge(context, identityManager);
         mHistorySyncHelper = HistorySyncHelper.getForProfile(profile);
         mProfileDataCache.addObserver(this);
         mSigninManager.addSignInStateObserver(this);
         mConfig = config;
         mAccountEmail =
-                CoreAccountInfo.getEmailFrom(
-                        mSigninManager
-                                .getIdentityManager()
-                                .getPrimaryAccountInfo(ConsentLevel.SIGNIN));
+                assumeNonNull(
+                        CoreAccountInfo.getEmailFrom(
+                                identityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN)));
         // The history sync screen should never be created when the user is signed out.
         assert mAccountEmail != null;
         DisplayableProfileData profileData =
                 mProfileDataCache.getProfileDataOrDefault(mAccountEmail);
+        // Use a different decline button text for recent tabs when seamless sign-in is enabled.
+        String declineButtonText =
+                SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN)
+                                && mAccessPoint == SigninAccessPoint.RECENT_TABS
+                        ? context.getString(R.string.history_sync_recent_tabs_secondary_action)
+                        : context.getString(R.string.history_sync_secondary_action);
         // When the email address is not displayable, fall back on the other string.
         String footerString =
                 showEmailInFooter && profileData.hasDisplayableEmailAddress()
@@ -77,21 +85,20 @@ class HistorySyncMediator implements ProfileDataCache.Observer, SigninManager.Si
                         profileData,
                         this::onAcceptClicked,
                         this::onDeclineClicked,
-                        mConfig.titleId,
-                        mConfig.subtitleId,
+                        mConfig.title,
+                        mConfig.subtitle,
+                        declineButtonText,
                         footerString,
-                        mUseLandscapeLayout);
+                        useLandscapeLayout);
     }
 
     /** Implements {@link ProfileDataCache.Observer}. */
     @Override
-    public void onProfileDataUpdated(String accountEmail) {
-        if (!TextUtils.equals(mAccountEmail, accountEmail)) {
+    public void onProfileDataUpdated(DisplayableProfileData profileData) {
+        if (!TextUtils.equals(mAccountEmail, profileData.getAccountEmail())) {
             return;
         }
-        mModel.set(
-                HistorySyncProperties.PROFILE_DATA,
-                mProfileDataCache.getProfileDataOrDefault(accountEmail));
+        mModel.set(HistorySyncProperties.PROFILE_DATA, profileData);
     }
 
     /** Implements {@link SigninManager.SignInStateObserver} */
@@ -99,7 +106,7 @@ class HistorySyncMediator implements ProfileDataCache.Observer, SigninManager.Si
     public void onSignedOut() {
         RecordHistogram.recordEnumeratedHistogram(
                 "Signin.HistorySyncOptIn.Aborted", mAccessPoint, SigninAccessPoint.MAX_VALUE);
-        mDelegate.dismissHistorySync(/* isHistorySyncAccepted= */ false);
+        mDelegate.dismissHistorySync(/* didSignOut= */ true, /* isHistorySyncAccepted= */ false);
     }
 
     void destroy() {
@@ -111,54 +118,26 @@ class HistorySyncMediator implements ProfileDataCache.Observer, SigninManager.Si
         return mModel;
     }
 
-    private void onAcceptClicked(View view) {
-        int syncButtonType = mModel.get(HistorySyncProperties.MINOR_MODE_RESTRICTION_STATUS);
-
-        switch (syncButtonType) {
-            case ScreenMode.RESTRICTED:
-            case ScreenMode.DEADLINED:
-                mDelegate.recordHistorySyncOptIn(
-                        mAccessPoint, SyncButtonClicked.HISTORY_SYNC_OPT_IN_EQUAL_WEIGHTED);
-                break;
-            case ScreenMode.UNRESTRICTED:
-                mDelegate.recordHistorySyncOptIn(
-                        mAccessPoint, SyncButtonClicked.HISTORY_SYNC_OPT_IN_NOT_EQUAL_WEIGHTED);
-                break;
-            case ScreenMode.UNSUPPORTED:
-            case ScreenMode.PENDING:
-                throw new IllegalStateException("Unrecognized restriction status.");
-        }
-
-        mSyncService.setSelectedType(UserSelectableType.HISTORY, /* isTypeOn= */ true);
-        mSyncService.setSelectedType(UserSelectableType.TABS, /* isTypeOn= */ true);
-        mHistorySyncHelper.clearHistorySyncDeclinedPrefs();
-        mDelegate.dismissHistorySync(/* isHistorySyncAccepted= */ true);
-    }
-
-    private void onDeclineClicked(View view) {
-        int syncButtonType = mModel.get(HistorySyncProperties.MINOR_MODE_RESTRICTION_STATUS);
-
-        switch (syncButtonType) {
-            case ScreenMode.RESTRICTED:
-            case ScreenMode.DEADLINED:
-                mDelegate.recordHistorySyncOptIn(
-                        mAccessPoint, SyncButtonClicked.HISTORY_SYNC_CANCEL_EQUAL_WEIGHTED);
-                break;
-            case ScreenMode.UNRESTRICTED:
-                mDelegate.recordHistorySyncOptIn(
-                        mAccessPoint, SyncButtonClicked.HISTORY_SYNC_CANCEL_NOT_EQUAL_WEIGHTED);
-                break;
-            case ScreenMode.UNSUPPORTED:
-            case ScreenMode.PENDING:
-                throw new IllegalStateException("Unrecognized restriction status.");
-        }
-
+    void declineAndDismiss() {
+        SigninMetricsUtils.logHistorySyncDeclineButtonClicked(mAccessPoint);
         if (mShouldSignOutOnDecline) {
             mSigninManager.signOut(
                     SignoutReason.USER_DECLINED_HISTORY_SYNC_AFTER_DEDICATED_SIGN_IN);
         }
         mHistorySyncHelper.recordHistorySyncDeclinedPrefs();
-        mDelegate.dismissHistorySync(/* isHistorySyncAccepted= */ false);
+        mDelegate.dismissHistorySync(
+                /* didSignOut= */ mShouldSignOutOnDecline, /* isHistorySyncAccepted= */ false);
+    }
+
+    private void onAcceptClicked(View view) {
+        SigninMetricsUtils.logHistorySyncAcceptButtonClicked(mAccessPoint);
+        mHistorySyncHelper.setHistoryAndTabsSync(true);
+        mHistorySyncHelper.clearHistorySyncDeclinedPrefs();
+        mDelegate.dismissHistorySync(/* didSignOut= */ false, /* isHistorySyncAccepted= */ true);
+    }
+
+    private void onDeclineClicked(View view) {
+        declineAndDismiss();
     }
 
     /**

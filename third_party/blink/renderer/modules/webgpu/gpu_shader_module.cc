@@ -27,7 +27,7 @@ GPUShaderModule* GPUShaderModule::Create(
   DCHECK(webgpu_desc);
 
   wgpu::ShaderSourceWGSL wgsl_desc = {};
-  const WTF::String& wtf_wgsl_code = webgpu_desc->code();
+  const String& wtf_wgsl_code = webgpu_desc->code();
   std::string wgsl_code = wtf_wgsl_code.Utf8();
   wgsl_desc.code = wgsl_code.c_str();
 
@@ -48,7 +48,7 @@ GPUShaderModule* GPUShaderModule::Create(
   }
 
   wgpu::ShaderModule shader_module;
-  bool has_null_character = (wtf_wgsl_code.find('\0') != WTF::kNotFound);
+  const bool has_null_character = wtf_wgsl_code.contains('\0');
   if (has_null_character) {
     shader_module = device->GetHandle().CreateErrorShaderModule(
         &dawn_desc, "The WGSL shader contains an illegal character '\\0'");
@@ -91,7 +91,7 @@ void GPUShaderModule::OnCompilationInfoCallback(
     switch (status) {
       case wgpu::CompilationInfoRequestStatus::Success:
         NOTREACHED();
-      case wgpu::CompilationInfoRequestStatus::InstanceDropped:
+      case wgpu::CompilationInfoRequestStatus::CallbackCancelled:
         message = "Instance dropped error in getCompilationInfo";
         break;
     }
@@ -108,9 +108,20 @@ void GPUShaderModule::OnCompilationInfoCallback(
       UNSAFE_BUFFERS(base::span<const wgpu::CompilationMessage>(
           info->messages, info->messageCount));
   for (const auto& message : info_span) {
+    const wgpu::DawnCompilationMessageUtf16* utf16 = nullptr;
+    for (const auto* chain = message.nextInChain; chain != nullptr;
+         chain = chain->nextInChain) {
+      if (chain->sType == wgpu::SType::DawnCompilationMessageUtf16) {
+        utf16 =
+            reinterpret_cast<const wgpu::DawnCompilationMessageUtf16*>(chain);
+      }
+    }
+    uint64_t linePos = utf16 ? utf16->linePos : message.linePos;
+    uint64_t offset = utf16 ? utf16->offset : message.offset;
+    uint64_t length = utf16 ? utf16->length : message.length;
     result->AppendMessage(MakeGarbageCollected<GPUCompilationMessage>(
         StringFromASCIIAndUTF8(message.message), message.type, message.lineNum,
-        message.utf16LinePos, message.utf16Offset, message.utf16Length));
+        linePos, offset, length));
   }
 
   resolver->Resolve(result);
@@ -128,10 +139,9 @@ ScriptPromise<GPUCompilationInfo> GPUShaderModule::getCompilationInfo(
   auto promise = resolver->Promise();
 
   auto* callback =
-      MakeWGPUOnceCallback(resolver->WrapCallbackInScriptScope(WTF::BindOnce(
+      MakeWGPUOnceCallback(resolver->WrapCallbackInScriptScope(BindOnce(
           &GPUShaderModule::OnCompilationInfoCallback, WrapPersistent(this))));
-
-  GetHandle().GetCompilationInfo(wgpu::CallbackMode::AllowSpontaneous,
+  GetHandle().GetCompilationInfo(wgpu::CallbackMode::AllowProcessEvents,
                                  callback->UnboundCallback(),
                                  callback->AsUserdata());
   // WebGPU guarantees that promises are resolved in finite time so we

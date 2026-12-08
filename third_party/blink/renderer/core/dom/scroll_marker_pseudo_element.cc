@@ -6,12 +6,14 @@
 
 #include "cc/input/scroll_snap_data.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_scroll_into_view_options.h"
+#include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/focus_params.h"
 #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
 #include "third_party/blink/renderer/core/events/keyboard_event.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/layout/layout_block.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/scroll/scroll_alignment.h"
 #include "third_party/blink/renderer/core/scroll/scroll_into_view_util.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
@@ -66,7 +68,7 @@ void ScrollMarkerPseudoElement::DefaultEventHandler(Event& event) {
       is_key_down && (To<KeyboardEvent>(event).keyCode() == VKEY_RIGHT ||
                       To<KeyboardEvent>(event).keyCode() == VKEY_DOWN);
   bool should_intercept =
-      event.target() == this &&
+      event.RawTarget() == this &&
       (is_click || is_enter_or_space || is_left_or_up_arrow_key ||
        is_right_or_down_arrow_key);
   if (should_intercept) {
@@ -108,6 +110,39 @@ void ScrollMarkerPseudoElement::SetSelected(bool value,
   }
   is_selected_ = value;
   PseudoStateChanged(CSSSelector::kPseudoTargetCurrent);
+  if (ScrollMarkerGroup()) {
+    const bool tabs_mode = ScrollMarkerGroup()->ScrollMarkerGroupMode() ==
+                           ScrollMarkerGroup::ScrollMarkerMode::kTabs;
+    if (RuntimeEnabledFeatures::CSSScrollMarkerGroupModesEnabled() &&
+        tabs_mode) {
+      // Update accessibility tree. Only active ::scroll-marker's ultimate
+      // originating element and its content are in the tree, when in tabs mode.
+      if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache()) {
+        Element* scroller = ScrollMarkerGroup()->parentElement();
+        CHECK(scroller);
+        cache->HandleScrollMarkerTabSelectionChanged(*scroller);
+      }
+    }
+  }
+  if (is_selected_ && scroll_marker_group_) {
+    if (LayoutBox* group_box = scroll_marker_group_->GetLayoutBox()) {
+      // We defer executing the scroll here in case we are in a lifecycle phase
+      // in which we shouldn't access
+      // AbsoluteBoundingBoxRectHandlingEmptyInline (See ScrollIntoView below).
+      // TODO(crbug.com/402772751): Should we be able to just update style and
+      // layout and run the scroll here.
+      group_box->GetFrameView()->AddPendingScrollMarkerSelectionUpdate(
+          scroll_marker_group_, apply_snap_alignment);
+      // Ensure that the scroll we've just queued is eventually executed by a
+      // future lifecycle update.
+      if (!group_box->GetFrameView()->IsUpdatingLifecycle()) {
+        group_box->GetFrameView()->ScheduleAnimation();
+      }
+    }
+  }
+}
+
+void ScrollMarkerPseudoElement::ScrollIntoView(bool apply_snap_alignment) {
   if (is_selected_ && scroll_marker_group_) {
     LayoutBox* group_box = scroll_marker_group_->GetLayoutBox();
     LayoutObject* marker_object = GetLayoutObject();
@@ -132,19 +167,18 @@ void ScrollMarkerPseudoElement::SetSelected(bool value,
       // Update the alignment if the group is a snap container and the marker is
       // a snap area.
       if (apply_snap_alignment && !group_snap_type.is_none) {
-        LayoutBox* marker_box = GetLayoutBox();
         const auto marker_snap_align =
-            marker_box->Style()->GetScrollSnapAlign();
+            marker_object->Style()->GetScrollSnapAlign();
 
         if (ShouldSnapToAreaHorizontally(group_box, group_snap_type,
                                          marker_snap_align)) {
           align_x = scroll_into_view_util::PhysicalAlignmentFromSnapAlignStyle(
-              *marker_box, kHorizontalScroll);
+              *marker_object, kHorizontalScroll);
         }
         if (ShouldSnapToAreaVertically(group_box, group_snap_type,
                                        marker_snap_align)) {
           align_y = scroll_into_view_util::PhysicalAlignmentFromSnapAlignStyle(
-              *marker_box, kVerticalScroll);
+              *marker_object, kVerticalScroll);
         }
       }
       mojom::blink::ScrollIntoViewParamsPtr params =
@@ -171,14 +205,14 @@ void ScrollMarkerPseudoElement::AttachLayoutTree(AttachContext& context) {
     }
   }
 
-  // The layout box for these pseudo elements are attached to the
+  // The layout box for these pseudo-elements are attached to the
   // ::scroll-marker-group box during layout above. Make sure we walk any
   // ::scroll-marker child and clear dirty bits for the RebuildLayoutTree()
   // pass.
   ContainerNode::AttachLayoutTree(context);
 
   if (scroll_marker_group_) {
-    if (LayoutObject* scroller_box = scroll_marker_group_->GetLayoutObject()
+    if (LayoutObject* scroller_box = scroll_marker_group_->GetLayoutBox()
                                          ->ScrollerFromScrollMarkerGroup()) {
       // Mark the scroller for layout to make sure we repopulate the
       // ::scroll-marker-group box with ::scroll-marker boxes.

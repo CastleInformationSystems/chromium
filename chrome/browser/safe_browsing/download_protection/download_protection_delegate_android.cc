@@ -5,34 +5,51 @@
 #include "chrome/browser/safe_browsing/download_protection/download_protection_delegate_android.h"
 
 #include <algorithm>
+#include <vector>
 
-#include "base/android/content_uri_utils.h"
 #include "base/feature_list.h"
+#include "base/files/file_path.h"
+#include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/rand_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/safe_browsing/android/download_protection_metrics_data.h"
+#include "chrome/browser/safe_browsing/android/safe_browsing_referring_app_bridge_android.h"
 #include "chrome/browser/safe_browsing/download_protection/check_client_download_request.h"
+#include "chrome/browser/safe_browsing/download_protection/check_file_system_access_write_request.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
-#include "chrome/common/safe_browsing/download_type_util.h"
 #include "components/download/public/common/download_item.h"
 #include "components/google/core/common/google_util.h"
+#include "components/safe_browsing/android/safe_browsing_api_handler_bridge.h"
+#include "components/safe_browsing/core/browser/referring_app_info.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+#include "components/version_info/android/channel_getter.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/download_item_utils.h"
+#include "google_apis/common/api_key_request_util.h"
+#include "google_apis/google_api_keys.h"
+#include "net/http/http_request_headers.h"
+#include "services/network/public/cpp/resource_request.h"
 #include "url/url_constants.h"
 
 namespace safe_browsing {
 namespace {
 
-using MetricsData = DownloadProtectionDelegateAndroid::MetricsData;
-using DownloadProtectionOutcome =
-    DownloadProtectionDelegateAndroid::MetricsData::DownloadProtectionOutcome;
+using Outcome = DownloadProtectionMetricsData::AndroidDownloadProtectionOutcome;
 
+// Default URL for download check server.
 const char kDownloadRequestDefaultUrl[] =
     "https://androidchromeprotect.pa.googleapis.com/v1/download";
+
+// Content-Type HTTP header field for the request.
+const char kProtobufContentType[] = "application/x-protobuf";
+
+// We sample 1% of allowlisted downloads to still send out download pings if
+// other conditions are met.
+const double kAllowlistDownloadSampleRate = 0.01;
 
 bool IsDownloadRequestUrlValid(const GURL& url) {
   return url.is_valid() && url.SchemeIs(url::kHttpsScheme) &&
@@ -49,121 +66,85 @@ GURL ConstructDownloadRequestUrl() {
 }
 
 // Determines whether Android download protection should be active.
+bool IsAndroidDownloadProtectionEnabled(Profile* profile) {
+  if (!base::FeatureList::IsEnabled(kMaliciousApkDownloadCheck)) {
+    return false;
+  }
+
+  if (!profile || !profile->GetPrefs()) {
+    return false;
+  }
+
+  // Android download protection should only ever be enabled if Safe Browsing is
+  // enabled.
+  if (!IsSafeBrowsingEnabled(*profile->GetPrefs())) {
+    return false;
+  }
+
+  // In telemetry-only mode, APK download checks should only be active for
+  // Enhanced Protection users.
+  if (kMaliciousApkDownloadCheckTelemetryOnly.Get() &&
+      !IsEnhancedProtectionEnabled(*profile->GetPrefs())) {
+    return false;
+  }
+  return true;
+}
+
+// Determines whether Android download protection should be active.
 // Also sets the metrics outcome if the result is disabled.
 bool IsAndroidDownloadProtectionEnabledForDownloadProfile(
     download::DownloadItem* item) {
   CHECK(item);
-  bool enabled = base::FeatureList::IsEnabled(kMaliciousApkDownloadCheck);
-  Profile* profile = Profile::FromBrowserContext(
-      content::DownloadItemUtils::GetBrowserContext(item));
-  if (enabled && (!profile || !profile->GetPrefs())) {
-    enabled = false;
-  }
-  // In telemetry-only mode, APK download checks should only be active for
-  // Enhanced Protection users.
-  if (enabled && kMaliciousApkDownloadCheckTelemetryOnly.Get() &&
-      !IsEnhancedProtectionEnabled(*profile->GetPrefs())) {
-    enabled = false;
-  }
-  // Android download protection should never be enabled if Safe Browsing is
-  // off.
-  if (enabled && !IsSafeBrowsingEnabled(*profile->GetPrefs())) {
-    enabled = false;
-  }
+  bool enabled = IsAndroidDownloadProtectionEnabled(Profile::FromBrowserContext(
+      content::DownloadItemUtils::GetBrowserContext(item)));
   if (!enabled) {
-    MetricsData::SetOutcome(
-        item, DownloadProtectionOutcome::kDownloadProtectionDisabled);
+    DownloadProtectionMetricsData::SetOutcome(
+        item, Outcome::kDownloadProtectionDisabled);
   }
   return enabled;
 }
 
-// Implements random sampling of a percentage of eligible downloads.
-bool ShouldSample() {
-  int sample_percentage = kMaliciousApkDownloadCheckSamplePercentage.Get();
-  // If sample_percentage param is misconfigured, don't apply sampling.
-  if (sample_percentage < 0 || sample_percentage > 100) {
-    sample_percentage = 100;
-  }
-  // This ensures that in telemetry-only mode, we sample at most 10% of
-  // eligible downloads.
-  if (kMaliciousApkDownloadCheckTelemetryOnly.Get()) {
-    sample_percentage = std::min(sample_percentage, 10);
-  }
-  // Avoid the syscall if possible.
-  if (sample_percentage >= 100) {
-    CHECK_EQ(sample_percentage, 100);
-    return true;
-  }
-  return base::RandDouble() * 100 < sample_percentage;
+void LogGetReferringAppInfoResult(internal::GetReferringAppInfoResult result) {
+  base::UmaHistogramEnumeration(
+      "SBClientDownload.Android.GetReferringAppInfo.Result", result);
 }
 
-DownloadProtectionDelegateAndroid::MetricsData::DownloadProtectionOutcome
-ConvertDownloadCheckResultReason(DownloadCheckResultReason reason) {
-  switch (reason) {
-    case DownloadCheckResultReason::REASON_EMPTY_URL_CHAIN:
-      return DownloadProtectionDelegateAndroid::MetricsData::
-          DownloadProtectionOutcome::kEmptyUrlChain;
-    case DownloadCheckResultReason::REASON_INVALID_URL:
-      return DownloadProtectionDelegateAndroid::MetricsData::
-          DownloadProtectionOutcome::kInvalidUrl;
-    case DownloadCheckResultReason::REASON_UNSUPPORTED_URL_SCHEME:
-      return DownloadProtectionDelegateAndroid::MetricsData::
-          DownloadProtectionOutcome::kUnsupportedUrlScheme;
-    case DownloadCheckResultReason::REASON_REMOTE_FILE:
-      return DownloadProtectionDelegateAndroid::MetricsData::
-          DownloadProtectionOutcome::kRemoteFile;
-    case DownloadCheckResultReason::REASON_LOCAL_FILE:
-      return DownloadProtectionDelegateAndroid::MetricsData::
-          DownloadProtectionOutcome::kLocalFile;
-    default:
-      NOTREACHED();
+void PopulateReferringAppInfoInProto(internal::ReferringAppInfo info,
+                                     ClientDownloadRequest* request_proto) {
+  *request_proto->mutable_referring_app_info() = GetReferringAppInfoProto(info);
+}
+
+void MaybePopulateReferringAppInfo(const download::DownloadItem* item,
+                                   CollectModificationCallback callback) {
+  CHECK(item);
+  // Note: The web_contents will be null if the original download page has
+  // been navigated away from.
+  content::WebContents* web_contents =
+      content::DownloadItemUtils::GetWebContents(item);
+  if (!web_contents) {
+    LogGetReferringAppInfoResult(
+        internal::GetReferringAppInfoResult::kNotAttempted);
+    std::move(callback).Run(NoModificationToRequestProto());
+    return;
   }
+  internal::ReferringAppInfo info =
+      GetReferringAppInfo(web_contents, /*get_webapk_info=*/true);
+  LogGetReferringAppInfoResult(internal::ReferringAppInfoToResult(info));
+  if (!info.has_referring_app() && !info.has_referring_webapk()) {
+    std::move(callback).Run(NoModificationToRequestProto());
+    return;
+  }
+
+  std::move(callback).Run(
+      base::BindOnce(&PopulateReferringAppInfoInProto, std::move(info)));
+}
+
+void PopulateRateLimitingKeyInProto(const std::string& rate_limiting_key,
+                                    ClientDownloadRequest* request_proto) {
+  request_proto->set_rate_limiting_key(rate_limiting_key);
 }
 
 }  // namespace
-
-DownloadProtectionDelegateAndroid::MetricsData::MetricsData() = default;
-
-DownloadProtectionDelegateAndroid::MetricsData::~MetricsData() {
-  LogToHistogram();
-}
-
-const void* const kAndroidDownloadProtectionMetricsDataKey =
-    &kAndroidDownloadProtectionMetricsDataKey;
-
-// static
-DownloadProtectionDelegateAndroid::MetricsData*
-DownloadProtectionDelegateAndroid::MetricsData::GetOrCreate(
-    download::DownloadItem* item) {
-  CHECK(item);
-  MetricsData* data = static_cast<MetricsData*>(
-      item->GetUserData(kAndroidDownloadProtectionMetricsDataKey));
-  if (!data) {
-    data = new MetricsData();
-    item->SetUserData(kAndroidDownloadProtectionMetricsDataKey,
-                      base::WrapUnique(data));
-  }
-  CHECK(data);
-  return data;
-}
-
-// static
-void DownloadProtectionDelegateAndroid::MetricsData::SetOutcome(
-    download::DownloadItem* item,
-    DownloadProtectionOutcome outcome) {
-  CHECK(item);
-  MetricsData* data = GetOrCreate(item);
-  data->outcome_ = outcome;
-}
-
-void DownloadProtectionDelegateAndroid::MetricsData::LogToHistogram() {
-  if (did_log_outcome_) {
-    return;
-  }
-  base::UmaHistogramEnumeration(
-      "SBClientDownload.Android.DownloadProtectionOutcome", outcome_);
-  did_log_outcome_ = true;
-}
 
 DownloadProtectionDelegateAndroid::DownloadProtectionDelegateAndroid()
     : download_request_url_(ConstructDownloadRequestUrl()) {}
@@ -176,63 +157,88 @@ bool DownloadProtectionDelegateAndroid::ShouldCheckDownloadUrl(
   return IsAndroidDownloadProtectionEnabledForDownloadProfile(item);
 }
 
-bool DownloadProtectionDelegateAndroid::ShouldCheckClientDownload(
+bool DownloadProtectionDelegateAndroid::MayCheckClientDownload(
     download::DownloadItem* item) const {
   bool is_enabled = IsAndroidDownloadProtectionEnabledForDownloadProfile(item);
   if (is_enabled && !IsDownloadRequestUrlValid(download_request_url_)) {
-    // This value overwrites kDownloadProtectionDisabled that was set above.
-    MetricsData::SetOutcome(item, DownloadProtectionOutcome::kMisconfigured);
+    DownloadProtectionMetricsData::SetOutcome(item, Outcome::kMisconfigured);
     return false;
   }
-  return is_enabled;
+  if (!is_enabled) {
+    return false;
+  }
+
+  MayCheckDownloadResult may_check_download_result =
+      IsSupportedDownload(*item, item->GetFileNameToReportUser());
+  return MayCheckItem(may_check_download_result, /*download_item=*/item);
 }
 
-bool DownloadProtectionDelegateAndroid::IsSupportedDownload(
+bool DownloadProtectionDelegateAndroid::MayCheckFileSystemAccessWrite(
+    content::FileSystemAccessWriteItem* item) const {
+  Profile* profile = Profile::FromBrowserContext(item->browser_context);
+  if (!IsAndroidDownloadProtectionEnabled(profile)) {
+    return false;
+  }
+  if (!IsDownloadRequestUrlValid(download_request_url_)) {
+    return false;
+  }
+  DownloadCheckResultReason ignored_reason = REASON_MAX;
+  MayCheckDownloadResult may_check_download_result =
+      CheckFileSystemAccessWriteRequest::IsSupportedDownload(
+          item->target_file_path, &ignored_reason);
+  return MayCheckItem(may_check_download_result);
+}
+
+MayCheckDownloadResult DownloadProtectionDelegateAndroid::IsSupportedDownload(
     download::DownloadItem& item,
     const base::FilePath& target_path) const {
   // On Android, the target path is likely a content-URI. Therefore, use the
   // display name instead. This assumes the DownloadItem's display name has
   // already been populated by InProgressDownloadManager.
+  // TODO(chlily): The display name may not be populated properly at the point
+  // when this is called.
   base::FilePath file_name = item.GetFileNameToReportUser();
-  // If for some reason there's no human-readable display name in the
-  // DownloadItem, try harder to find one.
-  bool looked_up_display_name = false;
-  if (file_name.IsContentUri()) {
-    std::u16string display_name;
-    looked_up_display_name = true;
-    if (base::MaybeGetFileDisplayName(file_name, &display_name)) {
-      file_name = base::FilePath::FromUTF16Unsafe(display_name);
-    } else {
-      MetricsData::SetOutcome(&item, DownloadProtectionOutcome::kNoDisplayName);
-      return false;
-    }
-  }
 
   DownloadCheckResultReason reason = REASON_MAX;
-  if (!CheckClientDownloadRequest::IsSupportedDownload(item, file_name,
-                                                       &reason)) {
-    MetricsData::SetOutcome(&item, ConvertDownloadCheckResultReason(reason));
-    return false;
+  MayCheckDownloadResult may_check_download_result =
+      CheckClientDownloadRequest::IsSupportedDownload(item, file_name, &reason);
+  if (may_check_download_result != MayCheckDownloadResult::kMayCheckDownload) {
+    DownloadProtectionMetricsData::SetOutcome(
+        &item, DownloadProtectionMetricsData::ConvertDownloadCheckResultReason(
+                   reason));
+  }
+  return may_check_download_result;
+}
+
+std::vector<PendingClientDownloadRequestModification>
+DownloadProtectionDelegateAndroid::ProduceClientDownloadRequestModifications(
+    const download::DownloadItem* item,
+    Profile* profile) {
+  std::vector<PendingClientDownloadRequestModification> modifications;
+
+  // Populate referring_app_info.
+  if (item) {
+    modifications.emplace_back(
+        base::BindOnce(&MaybePopulateReferringAppInfo, item));
   }
 
-  // For Android download protection, only check APK files (as defined by having
-  // a filename ending in a ".apk" extension).
-  if (download_type_util::GetDownloadType(file_name) !=
-      ClientDownloadRequest::ANDROID_APK) {
-    MetricsData::SetOutcome(
-        &item, looked_up_display_name
-                   ? DownloadProtectionOutcome::kJavaDisplayNameNotSupportedType
-                   : DownloadProtectionOutcome::
-                         kDownloadItemDisplayNameNotSupportedType);
-    return false;
+  // Populate rate_limiting_key.
+  if (profile) {
+    modifications.emplace_back(base::BindOnce(
+        &DownloadProtectionDelegateAndroid::PopulateRateLimitingKey,
+        weak_factory_.GetWeakPtr(), profile->UniqueId()));
   }
 
-  bool should_sample = should_sample_override_.value_or(ShouldSample());
-  if (!should_sample) {
-    MetricsData::SetOutcome(&item, DownloadProtectionOutcome::kNotSampled);
-  }
-  should_sample_override_ = std::nullopt;
-  return should_sample;
+  return modifications;
+}
+
+void DownloadProtectionDelegateAndroid::FinalizeResourceRequest(
+    network::ResourceRequest& resource_request) {
+  resource_request.headers.SetHeader(net::HttpRequestHeaders::kContentType,
+                                     kProtobufContentType);
+  google_apis::AddAPIKeyToRequest(
+      resource_request,
+      google_apis::GetAPIKey(version_info::android::GetChannel()));
 }
 
 const GURL& DownloadProtectionDelegateAndroid::GetDownloadRequestUrl() const {
@@ -272,28 +278,106 @@ net::NetworkTrafficAnnotationTag DownloadProtectionDelegateAndroid::
               type: SENSITIVE_URL
               type: WEB_CONTENT
             }
-            last_reviewed: "2025-02-27"
+            last_reviewed: "2025-03-10"
           })");
 }
 
 float DownloadProtectionDelegateAndroid::GetAllowlistedDownloadSampleRate()
     const {
-  // TODO(chlily): The allowlist is not implemented yet for Android download
-  // protection.
-  return 0.0;
+  return kAllowlistDownloadSampleRate;
 }
 
 float DownloadProtectionDelegateAndroid::GetUnsupportedFileSampleRate(
     const base::FilePath& filename) const {
-  // Unsupported file sampling is disabled on Android. See ShouldSample() above
-  // for a separate sampling mechanism (but those sampled pings are not
-  // "sanitized").
+  // "Light" pings for a sample of unsupported files is disabled on Android.
   return 0.0;
 }
 
 void DownloadProtectionDelegateAndroid::SetNextShouldSampleForTesting(
     bool should_sample) {
   should_sample_override_ = should_sample;
+}
+
+bool DownloadProtectionDelegateAndroid::ShouldSampleEligibleFile() const {
+  // Use the value overridden for testing.
+  if (should_sample_override_.has_value()) {
+    bool should_sample = *should_sample_override_;
+    should_sample_override_.reset();
+    return should_sample;
+  }
+
+  int sample_percentage = kMaliciousApkDownloadCheckSamplePercentage.Get();
+  // If sample_percentage param is misconfigured, don't apply sampling.
+  if (sample_percentage < 0 || sample_percentage > 100) {
+    sample_percentage = 100;
+  }
+  // This ensures that in telemetry-only mode, we sample at most 10% of
+  // eligible downloads.
+  if (kMaliciousApkDownloadCheckTelemetryOnly.Get()) {
+    sample_percentage = std::min(sample_percentage, 10);
+  }
+  // Avoid the syscall if possible.
+  if (sample_percentage >= 100) {
+    CHECK_EQ(sample_percentage, 100);
+    return true;
+  }
+  return base::RandDouble() * 100 < sample_percentage;
+}
+
+bool DownloadProtectionDelegateAndroid::MayCheckItem(
+    MayCheckDownloadResult may_check_download_result,
+    download::DownloadItem* item) const {
+  switch (may_check_download_result) {
+    case MayCheckDownloadResult::kMayNotCheckDownload:
+      return false;
+
+    case MayCheckDownloadResult::kMayCheckDownload: {
+      // Apply random sampling only to eligible files (APK files).
+      bool should_sample = ShouldSampleEligibleFile();
+      if (item && !should_sample) {
+        DownloadProtectionMetricsData::SetOutcome(item, Outcome::kNotSampled);
+      }
+      return should_sample;
+    }
+
+    case MayCheckDownloadResult::kMaySendSampledPingOnly:
+      // "Light" sampled pings for unsupported filetypes are not supported on
+      // Android. GetUnsupportedFileSampleRate() enforces that later, so return
+      // true here to be consistent with the semantics of
+      // MayCheckDownloadResult.
+      return true;
+  }
+}
+
+void DownloadProtectionDelegateAndroid::PopulateRateLimitingKey(
+    const std::string& profile_id,
+    CollectModificationCallback callback) {
+  if (!rate_limiting_key_manager_) {
+    base::OnceCallback<void(const std::string&)> on_got_safety_net_id =
+        base::BindOnce(
+            &DownloadProtectionDelegateAndroid::InitRateLimitingKeyManager,
+            weak_factory_.GetWeakPtr());
+    base::OnceClosure try_populate_again = base::BindOnce(
+        &DownloadProtectionDelegateAndroid::PopulateRateLimitingKey,
+        weak_factory_.GetWeakPtr(), profile_id, std::move(callback));
+    // Kick off a lookup to get the safety_net_id and initialize the manager,
+    // then try again.
+    SafeBrowsingApiHandlerBridge::GetInstance().StartGetSafetyNetId(
+        std::move(on_got_safety_net_id).Then(std::move(try_populate_again)));
+    return;
+  }
+
+  CHECK(rate_limiting_key_manager_);
+  std::move(callback).Run(base::BindOnce(
+      &PopulateRateLimitingKeyInProto,
+      rate_limiting_key_manager_->GetCurrentRateLimitingKey(profile_id)));
+}
+
+void DownloadProtectionDelegateAndroid::InitRateLimitingKeyManager(
+    const std::string& safety_net_id) {
+  if (!rate_limiting_key_manager_) {
+    rate_limiting_key_manager_.emplace(safety_net_id);
+  }
 }
 
 }  // namespace safe_browsing

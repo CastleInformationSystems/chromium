@@ -24,11 +24,14 @@
 #include "ui/accessibility/ax_selection.h"
 #include "ui/accessibility/ax_text_utils.h"
 #include "ui/accessibility/ax_tree.h"
+#include "ui/accessibility/mojom/ax_action_data.mojom.h"
 #include "ui/accessibility/platform/automation/automation_api_util.h"
 #include "ui/accessibility/platform/automation/automation_position.h"
 #include "ui/accessibility/platform/automation/automation_tree_manager_owner.h"
 #include "ui/accessibility/platform/automation/automation_v8_router.h"
 #include "ui/gfx/geometry/rect_conversions.h"
+#include "v8/include/cppgc/allocation.h"
+#include "v8/include/v8-cppgc.h"
 #include "v8/include/v8-function-callback.h"
 
 namespace ui {
@@ -520,7 +523,7 @@ void AutomationV8Bindings::SendTreeChangeEvent(
     const AXTreeID& tree_id,
     int node_id,
     ax::mojom::Mutation change_type) {
-  base::Value::List args;
+  base::ListValue args;
   args.Append(observer_id);
   args.Append(tree_id.ToString());
   args.Append(node_id);
@@ -530,10 +533,10 @@ void AutomationV8Bindings::SendTreeChangeEvent(
 
 void AutomationV8Bindings::SendNodesRemovedEvent(const AXTreeID& tree_id,
                                                  const std::vector<int>& ids) {
-  base::Value::List args;
+  base::ListValue args;
   args.Append(tree_id.ToString());
   {
-    base::Value::List nodes;
+    base::ListValue nodes;
     for (auto id : ids)
       nodes.Append(id);
     args.Append(std::move(nodes));
@@ -544,14 +547,14 @@ void AutomationV8Bindings::SendNodesRemovedEvent(const AXTreeID& tree_id,
 }
 
 void AutomationV8Bindings::SendChildTreeIDEvent(const AXTreeID& child_tree_id) {
-  base::Value::List args;
+  base::ListValue args;
   args.Append(child_tree_id.ToString());
   automation_v8_router_->DispatchEvent("automationInternal.onChildTreeID",
                                        args);
 }
 
 void AutomationV8Bindings::SendTreeDestroyedEvent(const AXTreeID& tree_id) {
-  base::Value::List args;
+  base::ListValue args;
   args.Append(tree_id.ToString());
   automation_v8_router_->DispatchEvent(
       "automationInternal.onAccessibilityTreeDestroyed", args);
@@ -560,7 +563,7 @@ void AutomationV8Bindings::SendTreeDestroyedEvent(const AXTreeID& tree_id) {
 void AutomationV8Bindings::SendGetTextLocationResult(
     const AXActionData& data,
     const std::optional<gfx::Rect>& rect) {
-  base::Value::Dict params;
+  base::DictValue params;
   params.Set("treeID", data.target_tree_id.ToString());
   params.Set("childTreeID", data.child_tree_id.ToString());
   params.Set("nodeID", data.target_node_id);
@@ -574,7 +577,7 @@ void AutomationV8Bindings::SendGetTextLocationResult(
   }
   params.Set("requestID", data.request_id);
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(std::move(params));
   automation_v8_router_->DispatchEvent(
       "automationInternal.onGetTextLocationResult", args);
@@ -582,7 +585,7 @@ void AutomationV8Bindings::SendGetTextLocationResult(
 
 void AutomationV8Bindings::SendActionResultEvent(const AXActionData& data,
                                                  bool result) {
-  base::Value::List args;
+  base::ListValue args;
   args.Append(data.target_tree_id.ToString());
   args.Append(data.request_id);
   args.Append(result);
@@ -598,7 +601,7 @@ void AutomationV8Bindings::SendAutomationEvent(
   const std::string automation_event_type_str =
       automation_v8_router_->GetEventTypeString(event_type);
 
-  base::Value::Dict event_params;
+  base::DictValue event_params;
   event_params.Set("treeID", base::Value(tree_id.ToString()));
   event_params.Set("targetID", base::Value(event.id));
   event_params.Set("eventType", base::Value(automation_event_type_str));
@@ -611,9 +614,9 @@ void AutomationV8Bindings::SendAutomationEvent(
   event_params.Set("mouseY", base::Value(mouse_location.y()));
 
   // Populate intents.
-  base::Value::List value_intents;
+  base::ListValue value_intents;
   for (const auto& intent : event.event_intents) {
-    base::Value::Dict dict;
+    base::DictValue dict;
     dict.Set("command", base::Value(ToString(intent.command)));
     dict.Set("inputEventType", base::Value(ToString(intent.input_event_type)));
     dict.Set("textBoundary", base::Value(ToString(intent.text_boundary)));
@@ -623,14 +626,14 @@ void AutomationV8Bindings::SendAutomationEvent(
 
   event_params.Set("intents", std::move(value_intents));
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(std::move(event_params));
   automation_v8_router_->DispatchEvent(
       "automationInternal.onAccessibilityEvent", args);
 }
 
 void AutomationV8Bindings::SendTreeSerializationError(const AXTreeID& tree_id) {
-  base::Value::List args;
+  base::ListValue args;
   args.Append(tree_id.ToString());
   automation_v8_router_->DispatchEvent(
       "automationInternal.onAccessibilityTreeSerializationError", args);
@@ -639,7 +642,7 @@ void AutomationV8Bindings::SendTreeSerializationError(const AXTreeID& tree_id) {
 void AutomationV8Bindings::SendOnAllEventListenersRemoved() {
   automation_v8_router_->DispatchEvent(
       "automationInternal.onAllAutomationEventListenersRemoved",
-      base::Value::List());
+      base::ListValue());
 }
 
 void AutomationV8Bindings::AddV8Routes() {
@@ -1663,10 +1666,12 @@ void AutomationV8Bindings::CreateAutomationPosition(
   int offset =
       args[3]->Int32Value(automation_v8_router_->GetContext()).ToChecked();
   bool is_upstream = args[3]->BooleanValue(isolate);
+  AutomationPosition* cpp_result =
+      cppgc::MakeGarbageCollected<AutomationPosition>(
+          isolate->GetCppHeap()->GetAllocationHandle(), *node, kind, offset,
+          is_upstream);
 
-  gin::Handle<AutomationPosition> handle = gin::CreateHandle(
-      isolate, new AutomationPosition(*node, kind, offset, is_upstream));
-  args.GetReturnValue().Set(handle.ToV8().As<v8::Object>());
+  args.GetReturnValue().Set(cpp_result->GetWrapper(isolate).ToLocalChecked());
 }
 
 void AutomationV8Bindings::DestroyAccessibilityTree(

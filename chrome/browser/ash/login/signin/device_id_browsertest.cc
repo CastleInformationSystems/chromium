@@ -128,7 +128,7 @@ class DeviceIDTest : public OobeBaseTest,
     EnsureInstallAttributesCreated();
 
     FakeGaia::Configuration params;
-    params.email = user_id;
+    params.emails = {user_id};
     params.refresh_token = refresh_token;
     fake_gaia_.fake_gaia()->UpdateConfiguration(params);
     fake_gaia_.fake_gaia()->MapEmailToGaiaId(user_id, gaia_id);
@@ -175,9 +175,10 @@ class DeviceIDTest : public OobeBaseTest,
     if (!base::ReadFileToString(GetRefreshTokenToDeviceIdMapFilePath(),
                                 &file_contents))
       return;
-    std::optional<base::Value> value = base::JSONReader::Read(file_contents);
+    std::optional<base::Value> value = base::JSONReader::Read(
+        file_contents, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
     EXPECT_TRUE(value->is_dict());
-    base::Value::Dict& dictionary = value->GetDict();
+    base::DictValue& dictionary = value->GetDict();
     FakeGaia::RefreshTokenToDeviceIdMap map;
     for (auto item : dictionary) {
       ASSERT_TRUE(item.second.is_string());
@@ -187,7 +188,7 @@ class DeviceIDTest : public OobeBaseTest,
   }
 
   void SaveRefreshTokenToDeviceIdMap() {
-    base::Value::Dict dictionary;
+    base::DictValue dictionary;
     for (const auto& kv :
          fake_gaia_.fake_gaia()->refresh_token_to_device_id_map())
       dictionary.Set(kv.first, kv.second);

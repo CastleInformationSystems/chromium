@@ -15,10 +15,11 @@
 // Creates and saves `numberOfGroups` synced tab groups.
 + (void)prepareFakeSyncedTabGroups:(NSInteger)numberOfGroups;
 
-// Creates and saves `numberOfGroups` shared tab groups. A user with
-// `fakeIdentity1` joins the group as a member and a user with `fakeIdentity2`
-// joins the group as an owner.
-+ (void)prepareFakeSharedTabGroups:(NSInteger)numberOfGroups;
+// Creates and saves `numberOfGroups` shared tab groups with a tab using `url`.
+// The user (using foo1 account) will be set as `owner` or not of the group.
++ (void)prepareFakeSharedTabGroups:(NSInteger)numberOfGroups
+                           asOwner:(BOOL)owner
+                               url:(NSString*)url;
 
 // Removes a group at `index`.
 + (void)removeAtIndex:(unsigned int)index;
@@ -31,6 +32,26 @@
 
 // Sets the mock response for getting the shared entities preview of a group.
 + (void)mockSharedEntitiesPreview;
+
+// Adds a tab to the group specified by `index`. `index` considers only groups
+// not tabs. The group should be shared already and the tab is added by a member
+// (fakeIdentity3).
++ (void)addSharedTabToGroupAtIndex:(unsigned int)index;
+
+// Returns the URL of the activity logs.
++ (NSString*)activityLogsURL;
+
+// Updates the Shared tab groups' managed account policy status.
++ (void)setSharedTabGroupsManagedAccountPolicyEnabled:
+    (BOOL)managedAccountPolicyEnabled;
+
+// Whether the Shared Tab Groups feature is enabled and a user can join to an
+// existing shared group.
++ (BOOL)isAllowedToJoinTabGroups;
+
+// Whether the Shared Tab Groups feature is enabled and a user can create a new
+// shared group.
++ (BOOL)isAllowedToShareTabGroups;
 
 @end
 

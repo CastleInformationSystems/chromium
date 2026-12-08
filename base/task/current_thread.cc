@@ -14,7 +14,7 @@
 #include "base/message_loop/message_pump_type.h"
 #include "base/task/sequence_manager/sequence_manager_impl.h"
 #include "base/threading/thread_local.h"
-#include "base/trace_event/base_tracing.h"
+#include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 
 namespace base {
@@ -82,6 +82,11 @@ IOWatcher* CurrentThread::GetIOWatcher() {
   return current_->GetMessagePump()->GetIOWatcher();
 }
 
+bool CurrentThread::IsAsyncIOSupported() const {
+  DCHECK(current_->IsBoundToCurrentThread());
+  return current_->GetMessagePump()->IsAsyncIOSupported();
+}
+
 void CurrentThread::AddTaskObserver(TaskObserver* task_observer) {
   DCHECK(current_->IsBoundToCurrentThread());
   current_->AddTaskObserver(task_observer);
@@ -121,8 +126,6 @@ CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop::
 bool CurrentThread::ApplicationTasksAllowedInNativeNestedLoop() const {
   return current_->IsTaskExecutionAllowedInNativeNestedLoop();
 }
-
-#if !BUILDFLAG(IS_NACL)
 
 //------------------------------------------------------------------------------
 // CurrentUIThread
@@ -194,8 +197,6 @@ void CurrentUIThread::RemoveMessagePumpObserver(
 }
 #endif  // BUILDFLAG(IS_WIN)
 
-#endif  // !BUILDFLAG(IS_NACL)
-
 //------------------------------------------------------------------------------
 // CurrentIOThread
 
@@ -216,8 +217,6 @@ bool CurrentIOThread::IsSet() {
 MessagePumpForIO* CurrentIOThread::GetMessagePumpForIO() const {
   return static_cast<MessagePumpForIO*>(current_->GetMessagePump());
 }
-
-#if !BUILDFLAG(IS_NACL)
 
 #if BUILDFLAG(IS_WIN)
 bool CurrentIOThread::RegisterIOHandler(HANDLE file,
@@ -245,7 +244,8 @@ bool CurrentIOThread::WatchFileDescriptor(
 }
 #endif  // BUILDFLAG(IS_WIN)
 
-#if BUILDFLAG(IS_MAC) || (BUILDFLAG(IS_IOS) && !BUILDFLAG(CRONET_BUILD))
+#if BUILDFLAG(IS_MAC) || \
+    (BUILDFLAG(IS_IOS) && !BUILDFLAG(CRONET_BUILD) && !BUILDFLAG(IS_IOS_TVOS))
 bool CurrentIOThread::WatchMachReceivePort(
     mach_port_t port,
     MessagePumpForIO::MachPortWatchController* controller,
@@ -255,8 +255,6 @@ bool CurrentIOThread::WatchMachReceivePort(
                                                      delegate);
 }
 #endif
-
-#endif  // !BUILDFLAG(IS_NACL)
 
 #if BUILDFLAG(IS_FUCHSIA)
 // Additional watch API for native platform resources.

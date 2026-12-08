@@ -11,9 +11,11 @@
 #include <vector>
 
 #include "base/containers/span.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/renderer/accessibility/phrase_segmentation/dependency_parser_model.h"
 #include "chrome/renderer/accessibility/phrase_segmentation/dependency_tree.h"
@@ -40,10 +42,7 @@ std::vector<size_t> GetDependencyHeads(base::span<const std::string> input) {
 
 }  // namespace
 
-ReadAloudAppModel::ReadAloudAppModel()
-    : sentence_movement_options_(ui::AXMovementOptions(
-          ui::AXBoundaryBehavior::kCrossBoundary,
-          ui::AXBoundaryDetection::kDontCheckInitialPosition)) {
+ReadAloudAppModel::ReadAloudAppModel() {
   for (const auto& [metric, count] : metric_to_count_map_) {
     metric_to_single_sample_[metric] =
         base::SingleSampleMetricsFactory::Get()->CreateCustomCountsMetric(
@@ -58,8 +57,8 @@ ReadAloudAppModel::~ReadAloudAppModel() = default;
 
 void ReadAloudAppModel::OnSettingsRestoredFromPrefs(
     double speech_rate,
-    base::Value::List* languages_enabled_in_pref,
-    base::Value::Dict* voices,
+    base::ListValue* languages_enabled_in_pref,
+    base::DictValue* voices,
     read_anything::mojom::HighlightGranularity granularity) {
   speech_rate_ = speech_rate;
   languages_enabled_in_pref_ = languages_enabled_in_pref->Clone();
@@ -85,14 +84,25 @@ void ReadAloudAppModel::ResetGranularityIndex() {
   processed_granularity_index_ = 0;
 }
 
-void ReadAloudAppModel::InitAXPositionWithNode(ui::AXNode* ax_node) {
-  // If instance is Null or Empty, create the next AxPosition
-  if (ax_node != nullptr && (!ax_position_ || ax_position_->IsNullPosition())) {
+void ReadAloudAppModel::InitAXPositionWithNode(
+    ui::AXNode* ax_node,
+    const ui::AXTreeID& active_tree_id) {
+  if (IsTsTextSegmentationEnabled()) {
+    return;
+  }
+
+  // If instance is Null or Empty, create the next AxPosition. Don't create a
+  // new position if the node's manager is missing, as that means we've
+  // received incorrect data somewhere.
+  if (ax_node != nullptr && (!ax_position_ || ax_position_->IsNullPosition()) &&
+      ax_node->GetManager() && !speech_tree_initialized_) {
     ax_position_ =
         ui::AXNodePosition::CreateTreePositionAtStartOfAnchor(*ax_node);
     current_text_index_ = 0;
     processed_granularity_index_ = 0;
     processed_granularities_on_current_page_.clear();
+    active_tree_id_ = active_tree_id;
+    speech_tree_initialized_ = true;
   }
 }
 void ReadAloudAppModel::MovePositionToNextGranularity() {
@@ -105,10 +115,13 @@ void ReadAloudAppModel::MovePositionToPreviousGranularity() {
   }
 }
 
-std::vector<ui::AXNodeID> ReadAloudAppModel::GetCurrentText(
+a11y::ReadAloudCurrentGranularity ReadAloudAppModel::GetCurrentText(
     bool is_pdf,
     bool is_docs,
     const std::set<ui::AXNodeID>* current_nodes) {
+  if (IsTsTextSegmentationEnabled()) {
+    return a11y::ReadAloudCurrentGranularity();
+  }
   while (processed_granularities_on_current_page_.size() <=
          processed_granularity_index_) {
     a11y::ReadAloudCurrentGranularity next_granularity =
@@ -117,7 +130,7 @@ std::vector<ui::AXNodeID> ReadAloudAppModel::GetCurrentText(
     if (next_granularity.node_ids.size() == 0) {
       // TODO(crbug.com/40927698) think about behavior when increment happened
       // out of the content- should we reset the state?
-      return next_granularity.node_ids;
+      return next_granularity;
     }
     if (features::IsReadAnythingReadAloudPhraseHighlightingEnabled()) {
       // TODO(crbug.com/330749762): initiate phrase calculation here, with some
@@ -126,14 +139,16 @@ std::vector<ui::AXNodeID> ReadAloudAppModel::GetCurrentText(
     processed_granularities_on_current_page_.push_back(next_granularity);
   }
 
-  return processed_granularities_on_current_page_[processed_granularity_index_]
-      .node_ids;
+  return processed_granularities_on_current_page_[processed_granularity_index_];
 }
 
 void ReadAloudAppModel::PreprocessTextForSpeech(
     bool is_pdf,
     bool is_docs,
     const std::set<ui::AXNodeID>* current_nodes) {
+  if (IsTsTextSegmentationEnabled()) {
+    return;
+  }
   a11y::ReadAloudCurrentGranularity current_granularity =
       GetNextNodes(is_pdf, is_docs, current_nodes);
 
@@ -252,7 +267,7 @@ void ReadAloudAppModel::UpdatePhraseBoundaries(std::vector<std::string> tokens,
 
   // Reconstruct the tokenized sentence using the tokens.
   std::vector<std::u16string> u16string_tokens;
-  for (auto token : tokens) {
+  for (const auto& token : tokens) {
     u16string_tokens.emplace_back(base::UTF8ToUTF16(token));
   }
 
@@ -348,12 +363,12 @@ a11y::ReadAloudCurrentGranularity ReadAloudAppModel::GetNextNodes(
 
 bool ReadAloudAppModel::NoValidTextRemainingInCurrentNode(bool is_pdf,
                                                           bool is_docs) const {
-  ui::AXNode* anchor_node = GetNextNodeFromPosition(ax_position_);
-  std::u16string text = a11y::GetTextContent(anchor_node, is_docs);
+  ui::AXNode* anchor_node = GetAnchorNode(ax_position_);
+  std::u16string text = a11y::GetTextContent(anchor_node, is_pdf, is_docs);
   std::u16string text_substr = text.substr(current_text_index_);
   int prev_index = current_text_index_;
   // Gets the starting index for the next sentence in the current node.
-  int next_sentence_index = GetNextSentence(text_substr, is_pdf) + prev_index;
+  int next_sentence_index = GetNextSentence(text_substr) + prev_index;
   // If our current index within the current node is greater than that node's
   // text, look at the next node. If the starting index of the next sentence
   // in the node is the same the current index within the node, this means
@@ -428,9 +443,9 @@ a11y::TraversalState ReadAloudAppModel::AddTextFromStartOfNode(
     bool is_pdf,
     bool is_docs,
     a11y::ReadAloudCurrentGranularity& current_granularity) {
-  ui::AXNode* anchor_node = GetNextNodeFromPosition(ax_position_);
+  ui::AXNode* anchor_node = GetAnchorNode(ax_position_);
 
-  std::u16string base_text = a11y::GetTextContent(anchor_node, is_docs);
+  std::u16string base_text = a11y::GetTextContent(anchor_node, is_pdf, is_docs);
 
   bool is_superscript = a11y::IsSuperscript(anchor_node);
 
@@ -442,9 +457,8 @@ a11y::TraversalState ReadAloudAppModel::AddTextFromStartOfNode(
   // previous and current node text. If we're currently in a superscript,
   // no need to check for a combined sentence, as we want to add the
   // entire superscript to the current text segment.
-  int combined_sentence_index = is_superscript
-                                    ? combined_text.length()
-                                    : GetNextSentence(combined_text, is_pdf);
+  int combined_sentence_index =
+      is_superscript ? combined_text.length() : GetNextSentence(combined_text);
 
   bool is_opening_punctuation = PositionEndsWithOpeningPunctuation(
       is_superscript, combined_sentence_index, combined_text,
@@ -469,7 +483,7 @@ a11y::TraversalState ReadAloudAppModel::AddTextFromStartOfNode(
   //    be added to the current sentence.
   if (((int)current_granularity.text.length() < combined_sentence_index) &&
       !is_opening_punctuation) {
-    anchor_node = GetNextNodeFromPosition(ax_position_);
+    anchor_node = GetAnchorNode(ax_position_);
     // Calculate the new sentence index.
     int index_in_new_node =
         combined_sentence_index - current_granularity.text.length();
@@ -478,7 +492,7 @@ a11y::TraversalState ReadAloudAppModel::AddTextFromStartOfNode(
     // (index_in_new_node);
     AddTextToCurrentGranularity(anchor_node, /* startIndex= */ 0,
                                 /* end_index= */ index_in_new_node,
-                                current_granularity, is_docs);
+                                current_granularity, is_pdf, is_docs);
     current_text_index_ = index_in_new_node;
     if (current_text_index_ != (int)base_text.length()) {
       // If we're in the middle of the node, there's no need to attempt
@@ -505,13 +519,12 @@ a11y::TraversalState ReadAloudAppModel::AddTextFromMiddleOfNode(
     bool is_docs,
     a11y::ReadAloudCurrentGranularity& current_granularity) {
   // Add the next granularity piece within the current node.
-  ui::AXNode* anchor_node = GetNextNodeFromPosition(ax_position_);
-  std::u16string text = a11y::GetTextContent(anchor_node, is_docs);
+  ui::AXNode* anchor_node = GetAnchorNode(ax_position_);
+  std::u16string text = a11y::GetTextContent(anchor_node, is_pdf, is_docs);
   int prev_index = current_text_index_;
   std::u16string text_substr = text.substr(current_text_index_);
   // Find the next sentence within the current node.
-  int new_current_text_index =
-      GetNextSentence(text_substr, is_pdf) + prev_index;
+  int new_current_text_index = GetNextSentence(text_substr) + prev_index;
   int start_index = current_text_index_;
   current_text_index_ = new_current_text_index;
 
@@ -520,7 +533,7 @@ a11y::TraversalState ReadAloudAppModel::AddTextFromMiddleOfNode(
   // the sentence) to the start of the next sentence.
   AddTextToCurrentGranularity(anchor_node, start_index,
                               /* end_index= */ current_text_index_,
-                              current_granularity, is_docs);
+                              current_granularity, is_pdf, is_docs);
 
   // After adding the most recent granularity segment, if we're not at the
   //  end of the node, the current nodes can be returned, as we know there's
@@ -537,10 +550,11 @@ void ReadAloudAppModel::AddTextToCurrentGranularity(
     int start_index,
     int end_index,
     a11y::ReadAloudCurrentGranularity& current_granularity,
+    bool is_pdf,
     bool is_docs) {
   current_granularity.AddText(
       anchor_node->id(), start_index, end_index,
-      a11y::GetTextContent(anchor_node, is_docs)
+      a11y::GetTextContent(anchor_node, is_pdf, is_docs)
           .substr(start_index, end_index - start_index));
 }
 
@@ -558,80 +572,38 @@ ReadAloudAppModel::GetNextValidPositionFromCurrentPosition(
   ui::AXNodePosition::AXPositionInstance new_position =
       ui::AXNodePosition::CreateNullPosition();
 
-  new_position = GetNextSentencePosition();
+  // Traverse the available nodes in the tree using depth-first search.
+  // TODO(crbug.com/411198154): If it's determined that reading mode and read
+  // aloud should both be using AXPosition, revisit using sentence start
+  // positions. If reading mode is populating the panel with nodes and read
+  // aloud is populating via text-based positions from AXPosition, there can
+  // be inconsistencies between the two.
+  new_position = ax_position_->CreateNextAnchorPosition();
 
   if (new_position->IsNullPosition() || new_position->AtEndOfAXTree() ||
       !new_position->GetAnchor()) {
     return new_position;
   }
 
+  // Ensure the current position is valid. If it's not, move to the next
+  // position.
   while (!IsValidAXPosition(new_position, current_granularity, is_pdf, is_docs,
                             current_nodes)) {
-    ui::AXNodePosition::AXPositionInstance possible_new_position =
-        new_position->CreateNextSentenceStartPosition(
-            sentence_movement_options_);
-    bool use_paragraph = false;
-
-    // If the new position and the previous position are the same, try moving
-    // to the next paragraph position instead. This happens rarely, but when
-    // it does, we can get stuck in an infinite loop of calling
-    // CreateNextSentenceStartPosition, as it will always return the same
-    // position.
-    if (ArePositionsEqual(possible_new_position, new_position)) {
-      use_paragraph = true;
-      possible_new_position = new_position->CreateNextParagraphStartPosition(
-          sentence_movement_options_);
-
-      // If after switching to use the paragraph position, the position is
-      // in a null position, go ahead and return the null position so
-      // speech can terminate properly. Otherwise, speech may get caught
-      // in an infinite loop of searching for another item to speak when
-      // there's no text left. This happens when the final node to be spoken
-      // in the content is followed by an invalid character that causes
-      // CreatenextSentenceStartPosition to repeatedly return the same thing.
-      if (possible_new_position->IsNullPosition()) {
-        return ui::AXNodePosition::AXPosition::CreateNullPosition();
-      }
-    }
-
-    // If the new position is still the same as the old position after trying
-    // a paragraph position, go ahead and return a null position instead, as
-    // ending speech early is preferable to getting stuck in an infinite
-    // loop.
-    if (ArePositionsEqual(possible_new_position, new_position)) {
-      return ui::AXNodePosition::AXPosition::CreateNullPosition();
-    }
-
-    if (!possible_new_position->GetAnchor()) {
-      if (NodeBeenOrWillBeSpoken(current_granularity,
-                                 new_position->GetAnchor()->id())) {
-        // If the previous position we were looking at was previously spoken,
-        // go ahead and return the null position to avoid duplicate nodes
-        // being added.
-        return possible_new_position;
-      }
+    new_position = new_position->CreateNextAnchorPosition();
+    if (new_position->IsNullPosition() || new_position->AtEndOfAXTree() ||
+        !new_position->GetAnchor()) {
       return new_position;
     }
-
-    new_position = use_paragraph
-                       ? new_position->CreateNextParagraphStartPosition(
-                             sentence_movement_options_)
-                       : new_position->CreateNextSentenceStartPosition(
-                             sentence_movement_options_);
   }
 
   return new_position;
 }
 
-ui::AXNodePosition::AXPositionInstance
-ReadAloudAppModel::GetNextSentencePosition() const {
-  return ax_position_->CreatePositionAtTextBoundary(
-      ax::mojom::TextBoundary::kSentenceStart,
-      ax::mojom::MoveDirection::kForward, sentence_movement_options_);
-}
-
 int ReadAloudAppModel::GetCurrentTextStartIndex(const ui::AXNodeID& node_id) {
-  if (processed_granularities_on_current_page_.size() < 1) {
+  if (IsTsTextSegmentationEnabled() ||
+      processed_granularities_on_current_page_.size() < 1 ||
+      processed_granularity_index_ >=
+          processed_granularities_on_current_page_.size()) {
     return -1;
   }
 
@@ -646,7 +618,10 @@ int ReadAloudAppModel::GetCurrentTextStartIndex(const ui::AXNodeID& node_id) {
 }
 
 int ReadAloudAppModel::GetCurrentTextEndIndex(const ui::AXNodeID& node_id) {
-  if (processed_granularities_on_current_page_.size() < 1) {
+  if (IsTsTextSegmentationEnabled() ||
+      processed_granularities_on_current_page_.size() < 1 ||
+      processed_granularity_index_ >=
+          processed_granularities_on_current_page_.size()) {
     return -1;
   }
 
@@ -663,12 +638,11 @@ int ReadAloudAppModel::GetCurrentTextEndIndex(const ui::AXNodeID& node_id) {
 bool ReadAloudAppModel::NodeBeenOrWillBeSpoken(
     const a11y::ReadAloudCurrentGranularity& current_granularity,
     const ui::AXNodeID& id) const {
-  if (base::Contains(current_granularity.segments, id)) {
+  if (current_granularity.segments.contains(id)) {
     return true;
   }
-  for (a11y::ReadAloudCurrentGranularity granularity :
-       processed_granularities_on_current_page_) {
-    if (base::Contains(granularity.segments, id)) {
+  for (const auto& granularity : processed_granularities_on_current_page_) {
+    if (granularity.segments.contains(id)) {
       return true;
     }
   }
@@ -677,10 +651,15 @@ bool ReadAloudAppModel::NodeBeenOrWillBeSpoken(
 }
 
 void ReadAloudAppModel::ResetReadAloudState() {
+  if (IsTsTextSegmentationEnabled()) {
+    return;
+  }
+
   ax_position_ = ui::AXNodePosition::AXPosition::CreateNullPosition();
   current_text_index_ = 0;
   processed_granularity_index_ = 0;
   processed_granularities_on_current_page_.clear();
+  speech_tree_initialized_ = false;
 }
 
 bool ReadAloudAppModel::IsValidAXPosition(
@@ -694,12 +673,32 @@ bool ReadAloudAppModel::IsValidAXPosition(
     return false;
   }
 
+  // AXPosition returns nodes that aren't part of the active tree, but
+  // reading mode only displays nodes that are part of the active tree.
+  bool on_active_tree = anchor_node->tree()->GetAXTreeID() == active_tree_id_;
   bool was_previously_spoken =
       NodeBeenOrWillBeSpoken(current_granularity, anchor_node->id());
   bool is_text_node = a11y::IsTextForReadAnything(anchor_node, is_pdf, is_docs);
-  bool contains_node = base::Contains(*current_nodes, anchor_node->id());
+  bool contains_node = current_nodes->contains(anchor_node->id());
+  bool is_ignored = a11y::IsIgnored(anchor_node, is_pdf);
 
-  return !was_previously_spoken && is_text_node && contains_node;
+  return !is_ignored && !was_previously_spoken && is_text_node &&
+         contains_node && on_active_tree;
+}
+
+std::vector<ReadAloudTextSegment> ReadAloudAppModel::GetCurrentTextSegments(
+    bool is_pdf,
+    bool is_docs,
+    const std::set<ui::AXNodeID>* current_nodes) {
+  a11y::ReadAloudCurrentGranularity current_granularity =
+      GetCurrentText(is_pdf, is_docs, current_nodes);
+
+  if (current_granularity.node_ids.empty()) {
+    return {};
+  }
+
+  return current_granularity.GetSegmentsForRange(
+      0, current_granularity.text.length());
 }
 
 std::vector<ReadAloudTextSegment>
@@ -748,6 +747,20 @@ ReadAloudAppModel::GetHighlightForCurrentSegmentIndex(int index,
   }
 }
 
+void ReadAloudAppModel::SetSpeechPlaying(bool is_playing) {
+  if (is_playing) {
+    speech_active_time_ms_ = base::TimeTicks::Now();
+  }
+  speech_playing_ = is_playing;
+}
+
+void ReadAloudAppModel::SetAudioCurrentlyPlaying(bool is_playing) {
+  if (is_playing) {
+    LogAudioDelay(/*success=*/true);
+  }
+  audio_currently_playing_ = is_playing;
+}
+
 void ReadAloudAppModel::IncrementMetric(const std::string& metric_name) {
   metric_to_count_map_[metric_name]++;
   // Update the count that will be logged on destruction.
@@ -755,4 +768,27 @@ void ReadAloudAppModel::IncrementMetric(const std::string& metric_name) {
     metric_to_single_sample_[metric_name]->SetSample(
         metric_to_count_map_[metric_name]);
   }
+}
+
+void ReadAloudAppModel::LogSpeechStop(ReadAloudStopSource source) {
+  base::UmaHistogramEnumeration(kSpeechStopSourceHistogramName, source);
+  // If speech started but audio is not playing yet when speech is stopped, log
+  // the audio delay indicating that the user may have stopped speech because
+  // audio wasn't starting.
+  if (speech_playing_ && !audio_currently_playing_) {
+    LogAudioDelay(/*success=*/false);
+  }
+}
+
+void ReadAloudAppModel::LogAudioDelay(bool success) {
+  const base::TimeDelta delay = base::TimeTicks::Now() - speech_active_time_ms_;
+  if (success) {
+    base::UmaHistogramLongTimes(kAudioStartTimeSuccessHistogramName, delay);
+  } else {
+    base::UmaHistogramLongTimes(kAudioStartTimeFailureHistogramName, delay);
+  }
+}
+
+bool ReadAloudAppModel::IsTsTextSegmentationEnabled() const {
+  return features::IsReadAnythingReadAloudTSTextSegmentationEnabled();
 }

@@ -10,10 +10,7 @@ accessibility/aria-labelledby-on-input.html
 accessibility/insert-adjacent-html-causes-crash.xhtml
 animations/animation-shorthand-overriding.html
 animations/stability/empty-keyframes.html
-animations/interpolation/border-image-slice-interpolation-stability.html
 animations/responsive/interpolation/offset-rotate-responsive.html
-animations/svg-attribute-composition/svg-bias-composition.html
-animations/svg-attribute-interpolation/svg-numOctaves-interpolation.html
 compositing/animation/animated-composited-inside-hidden.html
 compositing/animation/animation-compositing.html
 compositing/animation/computed-style-during-delay.html
@@ -457,7 +454,6 @@ fast/dom/Element/hostname-host.html
 fast/dom/Element/onclick-case.html
 fast/dom/Element/setAttribute-case-insensitivity.html
 fast/dom/Element/setAttributeNode-case-insensitivity-xhtml.xhtml
-fast/dom/elementsFromPoint/elementsFromPoint-inline.html
 fast/dom/getElementsByClassName/015.html
 fast/dom/HTMLAnchorElement/set-href-attribute-hostname.html
 fast/dom/HTMLAreaElement/area-download.html
@@ -498,7 +494,6 @@ fast/dom/shadow/remove-stylesheet-from-shadow-crash.html
 fast/dom/shadow/shadow-root-text-child.html
 fast/dom/StyleSheet/detached-style-pi.xhtml
 fast/dom/TreeWalker/previousNodeLastChildReject.html
-fast/dom/TreeWalker/TreeWalker-currentNode.html
 fast/domurl/url-pathname.html
 fast/dom/Window/alert-undefined.html
 fast/dom/Window/window-remove-event-listener.html
@@ -747,9 +742,9 @@ fast/xmlhttprequest/xmlhttprequest-responseXML-invalid-xml.html
 fast/xmlhttprequest/xmlhttprequest-responseXML-xml-text-responsetype.html
 fast/xpath/nodeset-duplicates.html
 fast/xpath/py-dom-xpath/predicates.html
-fast/xsl/import-non-document-node.xhtml
-fast/xsl/xslt-doc-enc.xml
-fast/xsl/xslt-fragment-in-empty-doc.html
+fast/xsl/xslt/import-non-document-node.xhtml
+fast/xsl/xslt/xslt-doc-enc.xml
+fast/xsl/xslt/xslt-fragment-in-empty-doc-quirk.html
 fragmentation/margin-top-at-top-of-fragmentainer.html
 fullscreen/full-screen-inline-split-crash.html
 fullscreen/full-screen-request-rejected.html
@@ -797,7 +792,7 @@ http/tests/websocket/compressed-control-frame.html
 http/tests/worklet/webexposed/global-interface-listing-paint-worklet.html
 http/tests/xmlhttprequest/sync-after-async-same-resource.html
 http/tests/xmlviewer/dumpAsText/svg.xml
-http/tests/xsl/xslt-transform-with-javascript-disabled.html
+http/tests/xsl/xslt/xslt-transform-with-javascript-disabled-quirk.html
 images/image-empty-data.html
 images/imagemap-focus-ring-outline-color-not-inherited-from-map.html
 images/link-body-content-imageDimensionChanged-crash.html
@@ -868,7 +863,6 @@ svg/custom/svg-use-style-float-crash.svg
 svg/custom/use-invalid-font-face.svg
 svg/dispatch-event-crash-on-destruct.html
 svg/dom/smil-methods.svg
-svg/dom/SVGScriptElement/script-async-attr.svg
 svg/dom/SVGStyleElement/disable-svg-style-element.html
 svg/dom/SVGStyleElement/style-langspace.html
 svg/filters/feComponentTransfer-style-crash.xhtml
@@ -942,7 +936,6 @@ synthetic_gestures/smooth-scroll-tiny-delta.html
 
 virtual/prefer_compositing_to_lcd_text/scrollbars/custom-scroll-corner-crash.html
 virtual/prefer_compositing_to_lcd_text/scrollbars/viewport-scrollbar-corner-with-percent-padding-crash.html
-virtual/stable/fast/css3-text/css3-text-decoration/stable/getComputedStyle-text-decoration.html
 virtual/stable/http/tests/navigation/location-assign-adds-history-item.html
 virtual/stable/http/tests/navigation/replacestate-base-legal.html
 virtual/stable/http/tests/navigation/useragent.php

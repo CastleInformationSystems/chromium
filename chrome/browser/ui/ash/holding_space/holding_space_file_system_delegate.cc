@@ -13,7 +13,6 @@
 #include "ash/public/cpp/holding_space/holding_space_file.h"
 #include "ash/public/cpp/holding_space/holding_space_item.h"
 #include "ash/public/cpp/holding_space/holding_space_model.h"
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
 #include "base/files/file_path_watcher.h"
 #include "base/files/file_util.h"
@@ -24,6 +23,7 @@
 #include "base/time/time.h"
 #include "chrome/browser/ash/arc/arc_util.h"
 #include "chrome/browser/ash/drive/drive_integration_service.h"
+#include "chrome/browser/ash/drive/drive_integration_service_factory.h"
 #include "chrome/browser/ash/file_manager/path_util.h"
 #include "chrome/browser/ash/file_manager/trash_common_util.h"
 #include "chrome/browser/ash/file_manager/volume_manager.h"
@@ -629,7 +629,7 @@ void HoldingSpaceFileSystemDelegate::OnFilePathValidityChecksComplete(
           return false;
         }
 
-        return base::Contains(*invalid_paths, item->file().file_path);
+        return std::ranges::contains(*invalid_paths, item->file().file_path);
       },
       arc_file_system_disconnected, &invalid_paths));
 
@@ -642,7 +642,7 @@ void HoldingSpaceFileSystemDelegate::OnFilePathValidityChecksComplete(
     }
 
     if (!item->IsInitialized() &&
-        base::Contains(valid_paths, item->file().file_path)) {
+        std::ranges::contains(valid_paths, item->file().file_path)) {
       items_to_initialize.push_back(item.get());
     }
   }

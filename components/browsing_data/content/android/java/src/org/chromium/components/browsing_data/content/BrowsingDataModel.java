@@ -5,6 +5,7 @@
 package org.chromium.components.browsing_data.content;
 
 import org.jni_zero.CalledByNative;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.annotations.NullMarked;
@@ -18,7 +19,7 @@ import java.util.Map;
 public class BrowsingDataModel {
 
     // A pointer to the C++ object for this model.
-    private long mNativeBrowsingDataModel;
+    private final long mNativeBrowsingDataModel;
 
     /**
      * Creates a `BrowsingDataModel` object.
@@ -74,7 +75,9 @@ public class BrowsingDataModel {
                 boolean fetchImportant);
 
         void removeBrowsingData(
-                long nativeBrowsingDataModelAndroid, String host, Runnable completed);
+                long nativeBrowsingDataModelAndroid,
+                @JniType("std::string") String host,
+                @JniType("base::OnceClosure") Runnable completed);
 
         void destroy(long nativeBrowsingDataModelAndroid);
     }

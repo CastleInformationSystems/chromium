@@ -14,20 +14,15 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import static org.chromium.base.test.util.CriteriaHelper.pollUiThread;
 import static org.chromium.base.test.util.CriteriaHelper.pollUiThreadNested;
 
 import android.app.Activity;
-import android.content.Context;
 import android.os.Build;
-import android.view.ContextThemeWrapper;
 import android.view.View;
-import android.widget.FrameLayout;
 
-import androidx.test.core.app.ApplicationProvider;
 import androidx.test.filters.LargeTest;
 import androidx.test.filters.MediumTest;
 
@@ -35,56 +30,35 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
-import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
-import org.chromium.chrome.browser.compositor.CompositorViewHolder;
-import org.chromium.chrome.browser.compositor.layouts.LayoutManagerChrome;
-import org.chromium.chrome.browser.compositor.layouts.LayoutManagerChromePhone;
-import org.chromium.chrome.browser.compositor.layouts.LayoutManagerHost;
-import org.chromium.chrome.browser.compositor.layouts.MockLayoutHost;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
-import org.chromium.chrome.browser.hub.HubLayoutDependencyHolder;
-import org.chromium.chrome.browser.layouts.LayoutType;
-import org.chromium.chrome.browser.layouts.animation.CompositorAnimationHandler;
-import org.chromium.chrome.browser.profiles.ProfileManager;
-import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tab.TabCreationState;
-import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabState;
 import org.chromium.chrome.browser.tab.TabStateExtractor;
-import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.chrome.browser.tabmodel.TabModelUtils;
-import org.chromium.chrome.browser.tabmodel.TabWindowManager;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper;
-import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
 import org.chromium.chrome.test.R;
-import org.chromium.chrome.test.transit.ChromeTabbedActivityPublicTransitEntryPoints;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.hub.IncognitoTabSwitcherStation;
 import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
-import org.chromium.chrome.test.transit.page.PageStation;
+import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.chrome.test.transit.page.SwipingToTabFacility;
 import org.chromium.chrome.test.transit.page.WebPageStation;
-import org.chromium.chrome.test.util.browser.tabmodel.MockTabModelSelector;
 import org.chromium.components.embedder_support.view.ContentView;
 import org.chromium.components.sensitive_content.SensitiveContentClient;
 import org.chromium.components.sensitive_content.SensitiveContentFeatures;
@@ -94,7 +68,6 @@ import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.ViewAndroidDelegate;
 
 import java.util.List;
-import java.util.concurrent.TimeoutException;
 
 /** Tests that the content sensitivity of is set properly. The test fixture uses a tab. */
 @RunWith(ChromeJUnit4ClassRunner.class)
@@ -129,26 +102,18 @@ public class SensitiveContentTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Rule
-    public final ChromeTabbedActivityTestRule mActivityTestRule =
-            new ChromeTabbedActivityTestRule();
+    public final FreshCtaTransitTestRule mCtaTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
-    private final ChromeTabbedActivityPublicTransitEntryPoints mEntryPoints =
-            new ChromeTabbedActivityPublicTransitEntryPoints(mActivityTestRule);
-
-    @Mock private HubLayoutDependencyHolder mHubLayoutDependencyHolder;
-    @Mock private TopUiThemeColorProvider mTopUiThemeColorProvider;
-    @Mock private TabWindowManager mTabWindowManager;
-    @Mock private ObservableSupplier<CompositorViewHolder> mCompositorViewHolderSupplier;
 
     private WebPageStation mPage;
     private EmbeddedTestServer mTestServer;
     private TabModelSelector mTabModelSelector;
-    private LayoutManagerChromePhone mLayoutManagerChromePhone;
 
     @Before
     public void setUp() throws Exception {
-        mPage = mEntryPoints.startOnBlankPageNonBatched();
-        mTestServer = mActivityTestRule.getTestServer();
+        mPage = mCtaTestRule.startOnBlankPage();
+        mTestServer = mCtaTestRule.getTestServer();
     }
 
     @Test
@@ -156,7 +121,7 @@ public class SensitiveContentTest {
     public void testTabHasSensitiveContentWhileSensitiveFieldsArePresent() {
         assertNotSensitive(mPage);
 
-        PageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
+        CtaPageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
         assertSensitive(page);
 
         page = page.loadWebPageProgrammatically(mTestServer.getURL(NOT_SENSITIVE_FILE));
@@ -172,13 +137,13 @@ public class SensitiveContentTest {
                 ThreadUtils.runOnUiThreadBlocking(
                         () ->
                                 SensitiveContentClient.fromWebContents(
-                                        mActivityTestRule.getWebContents()));
+                                        mCtaTestRule.getActivityTestRule().getWebContents()));
         final TestSensitiveContentClientObserver observer =
                 new TestSensitiveContentClientObserver();
         ThreadUtils.runOnUiThreadBlocking(() -> client.addObserver(observer));
 
         assertFalse(observer.getContentSensitivity());
-        PageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
+        CtaPageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
         assertSensitive(page);
         assertTrue(observer.getContentSensitivity());
 
@@ -200,10 +165,9 @@ public class SensitiveContentTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    WebContents webContents = mActivityTestRule.getWebContents();
+                    WebContents webContents = mCtaTestRule.getActivityTestRule().getWebContents();
                     ContentView newContainerView =
-                            ContentView.createContentView(
-                                    mActivityTestRule.getActivity(), webContents);
+                            ContentView.createContentView(mCtaTestRule.getActivity(), webContents);
                     ViewAndroidDelegate newViewAndroidDelegate =
                             ViewAndroidDelegate.createBasicDelegate(newContainerView);
                     assertEquals(
@@ -228,10 +192,10 @@ public class SensitiveContentTest {
     @MediumTest
     @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)
     public void testTabHasSensitiveContentAttributeIsUpdated() {
-        final Tab tab = mActivityTestRule.getActivity().getActivityTab();
+        final Tab tab = mCtaTestRule.getActivityTab();
         assertFalse(tab.getTabHasSensitiveContent());
 
-        PageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
+        CtaPageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
         assertSensitive(page);
         assertTrue(tab.getTabHasSensitiveContent());
 
@@ -249,8 +213,8 @@ public class SensitiveContentTest {
         HistogramWatcher histogramWatcherForTrueBucket =
                 HistogramWatcher.newSingleRecordWatcher(histogram, /* value= */ true);
         // Open a second tab.
-        PageStation page = mPage.openNewTabFast();
-        final Tab secondTab = page.getLoadedTab();
+        CtaPageStation page = mPage.openNewTabFast();
+        final Tab secondTab = page.loadedTabElement.value();
         // Load sensitive content only into the second tab.
         page = page.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
         pollUiThread(() -> secondTab.getTabHasSensitiveContent());
@@ -289,10 +253,10 @@ public class SensitiveContentTest {
         HistogramWatcher histogramWatcherForTrueBucket =
                 HistogramWatcher.newSingleRecordWatcher(histogram, /* value= */ true);
         // Open the first incognito tab.
-        PageStation page = mPage.openNewIncognitoTabFast();
+        CtaPageStation page = mPage.openNewIncognitoTabOrWindowFast();
         // Open the second incognito tab.
         page = page.openNewIncognitoTabFast();
-        final Tab secondIncognitoTab = page.getLoadedTab();
+        final Tab secondIncognitoTab = page.loadedTabElement.value();
         // Load sensitive content only into the second incognito tab.
         page = page.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
         pollUiThread(() -> secondIncognitoTab.getTabHasSensitiveContent());
@@ -325,16 +289,16 @@ public class SensitiveContentTest {
     @LargeTest
     @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)
     public void testRegularTabSwitcherBecomesSensitiveWithTabGroups() {
-        final Tab firstTab = mPage.getLoadedTab();
+        final Tab firstTab = mPage.loadedTabElement.value();
         // Open a second tab.
-        PageStation page = mPage.openNewTabFast();
-        final Tab secondTab = page.getLoadedTab();
+        CtaPageStation page = mPage.openNewTabFast();
+        final Tab secondTab = page.loadedTabElement.value();
         // Load sensitive content only into the second tab.
         page = page.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
         pollUiThread(() -> secondTab.getTabHasSensitiveContent());
         // Group the tabs.
         TabUiTestHelper.createTabGroup(
-                mActivityTestRule.getActivity(), false, List.of(firstTab, secondTab));
+                mCtaTestRule.getActivity(), false, List.of(firstTab, secondTab));
         // Open the tab switcher.
         final RegularTabSwitcherStation regularTabSwitcher = page.openRegularTabSwitcher();
         // Check that the tab switcher is sensitive.
@@ -351,19 +315,17 @@ public class SensitiveContentTest {
     @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)
     public void testIncognitoTabSwitcherBecomesSensitiveWithTabGroups() {
         // Open the first incognito tab.
-        PageStation page = mPage.openNewIncognitoTabFast();
-        final Tab firstIncognitoTab = page.getLoadedTab();
+        CtaPageStation page = mPage.openNewIncognitoTabOrWindowFast();
+        final Tab firstIncognitoTab = page.loadedTabElement.value();
         // Open the second incognito tab.
         page = page.openNewIncognitoTabFast();
-        final Tab secondIncognitoTab = page.getLoadedTab();
+        final Tab secondIncognitoTab = page.loadedTabElement.value();
         // Load sensitive content only into the second incognito tab.
         page = page.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
         pollUiThread(() -> secondIncognitoTab.getTabHasSensitiveContent());
         // Group the incognito tabs.
         TabUiTestHelper.createTabGroup(
-                mActivityTestRule.getActivity(),
-                true,
-                List.of(firstIncognitoTab, secondIncognitoTab));
+                mCtaTestRule.getActivity(), true, List.of(firstIncognitoTab, secondIncognitoTab));
         // Open the incognito tab switcher.
         final IncognitoTabSwitcherStation incognitoTabSwitcher = page.openIncognitoTabSwitcher();
         // Check that the incognito tab switcher is sensitive.
@@ -372,7 +334,7 @@ public class SensitiveContentTest {
 
         // Go back to a tab to cleanup tab state. It is easier to open a new tab than to go to an
         // existing tab.
-        incognitoTabSwitcher.openAppMenu().openNewTab();
+        incognitoTabSwitcher.openAppMenu().openNewIncognitoTabOrWindow();
     }
 
     // This test also tests if metrics are recorded properly.
@@ -385,15 +347,15 @@ public class SensitiveContentTest {
         HistogramWatcher histogramWatcher =
                 HistogramWatcher.newSingleRecordWatcher(histogram, /* value= */ true);
         // Load sensitive content only into the first tab.
-        final Tab firstTab = mPage.getLoadedTab();
-        PageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
+        final Tab firstTab = mPage.loadedTabElement.value();
+        CtaPageStation page = mPage.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
         pollUiThread(() -> firstTab.getTabHasSensitiveContent());
         // Open a second tab.
         page = page.openNewTabFast();
-        final Tab secondTab = page.getLoadedTab();
+        final Tab secondTab = page.loadedTabElement.value();
         // Group the tabs.
         TabUiTestHelper.createTabGroup(
-                mActivityTestRule.getActivity(), false, List.of(firstTab, secondTab));
+                mCtaTestRule.getActivity(), false, List.of(firstTab, secondTab));
 
         // Click on the "arrow button" from the bottom toolbar to display the tab group UI.
         onView(allOf(withId(R.id.toolbar_show_group_dialog_button))).perform(click());
@@ -411,9 +373,10 @@ public class SensitiveContentTest {
     // This test also tests if metrics are recorded properly.
     @Test
     @LargeTest
+    @Restriction(DeviceFormFactor.PHONE)
     @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)
     public void testSwipingBetweenTabsIsSensitive() {
-        PageStation page = mPage;
+        CtaPageStation page = mPage;
         // Set up.
         // Open a second tab.
         page = page.openNewTabFast();
@@ -421,7 +384,7 @@ public class SensitiveContentTest {
         page = page.openNewTabFast();
         // Load sensitive content into the third tab.
         page = page.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
-        assertTrue(page.getLoadedTab().getTabHasSensitiveContent());
+        assertTrue(page.loadedTabElement.value().getTabHasSensitiveContent());
         // Open a fourth tab.
         page = page.openNewTabFast();
 
@@ -479,120 +442,27 @@ public class SensitiveContentTest {
         return activity.findViewById(android.R.id.content).getContentSensitivity();
     }
 
-    private void assertNotSensitive(PageStation page) {
+    private void assertNotSensitive(CtaPageStation page) {
         assertNotEquals(View.CONTENT_SENSITIVITY_SENSITIVE, getPageContentSensitivity(page));
     }
 
-    private void assertSensitive(PageStation page) {
+    private void assertSensitive(CtaPageStation page) {
         assertEquals(View.CONTENT_SENSITIVITY_SENSITIVE, getPageContentSensitivity(page));
     }
 
-    private int getPageContentSensitivity(PageStation page) {
-        return page.getLoadedTab().getContentView().getContentSensitivity();
+    private int getPageContentSensitivity(CtaPageStation page) {
+        return page.loadedTabElement.value().getContentView().getContentSensitivity();
     }
 
-    // The tested animation occurs for example when a link is opened in a new tab or in a new tab in
-    // group. This test also tests if metrics are recorded properly.
-    @Test
-    @MediumTest
-    @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)
-    @Restriction(DeviceFormFactor.PHONE)
-    public void testSimpleAnimationLayoutHasSensitiveContent() throws TimeoutException {
-        final String histogram = "SensitiveContent.SensitiveTabSwitchingAnimations";
-        HistogramWatcher histogramWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        histogram,
-                        SensitiveContentClient.TabSwitchingAnimation.NEW_TAB_IN_BACKGROUND);
 
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    initializeLayoutManagerPhone(
-                            /* standardTabCount= */ 1,
-                            /* incognitoTabCount= */ 0,
-                            TabModel.INVALID_TAB_INDEX,
-                            TabModel.INVALID_TAB_INDEX,
-                            /* incognitoSelected= */ false);
-
-                    Tab sourceTab =
-                            MockTab.createAndInitialize(
-                                    /* id= */ 100, ProfileManager.getLastUsedRegularProfile());
-                    mTabModelSelector
-                            .getModel(/* incognito= */ false)
-                            .addTab(
-                                    sourceTab,
-                                    /* index= */ -1,
-                                    TabLaunchType.FROM_CHROME_UI,
-                                    TabCreationState.LIVE_IN_FOREGROUND);
-                    sourceTab.setTabHasSensitiveContent(true);
-                    // Chances are the sensitivity is set to auto initially. That's not a
-                    // problem, it just needs not to be sensitive.
-                    assertNotEquals(
-                            mLayoutManagerChromePhone.getContentContainer().getContentSensitivity(),
-                            View.CONTENT_SENSITIVITY_SENSITIVE);
-
-                    Tab newTab =
-                            MockTab.createAndInitialize(
-                                    /* id= */ 200, ProfileManager.getLastUsedRegularProfile());
-                    mTabModelSelector
-                            .getModel(/* incognito= */ false)
-                            .addTab(
-                                    newTab,
-                                    /* index= */ -1,
-                                    TabLaunchType.FROM_LONGPRESS_BACKGROUND,
-                                    TabCreationState.LIVE_IN_BACKGROUND);
-                    // The content container should become sensitive before the animation starts.
-                    assertEquals(
-                            View.CONTENT_SENSITIVITY_SENSITIVE,
-                            mLayoutManagerChromePhone
-                                    .getContentContainer()
-                                    .getContentSensitivity());
-
-                    assertTrue(
-                            "LayoutManager took too long to finish the animations",
-                            simulateTime(mLayoutManagerChromePhone, 1000));
-                    assertEquals(
-                            "Incorrect active LayoutType",
-                            LayoutType.SIMPLE_ANIMATION,
-                            mLayoutManagerChromePhone.getActiveLayout().getLayoutType());
-                    assertTrue(
-                            "Incorrect active Layout",
-                            mLayoutManagerChromePhone.isLayoutVisible(LayoutType.SIMPLE_ANIMATION));
-                });
-
-        pollUiThread(
-                () -> {
-                    return mLayoutManagerChromePhone.getActiveLayout().getLayoutType()
-                                    == LayoutType.SIMPLE_ANIMATION
-                            && mLayoutManagerChromePhone.getActiveLayout().isStartingToHide();
-                });
-
-        // Check that the content container is still sensitive before the animation finishes.
-        assertEquals(
-                View.CONTENT_SENSITIVITY_SENSITIVE,
-                mLayoutManagerChromePhone.getContentContainer().getContentSensitivity());
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    // Simulate hiding animation.
-                    assertTrue(
-                            "LayoutManager took too long to finish the animations",
-                            simulateTime(mLayoutManagerChromePhone, 1000));
-                });
-        // Check that the content container is not sensitive anymore after the animation
-        // finishes.
-        assertEquals(
-                View.CONTENT_SENSITIVITY_NOT_SENSITIVE,
-                mLayoutManagerChromePhone.getContentContainer().getContentSensitivity());
-
-        histogramWatcher.assertExpected();
-    }
 
     @Test
     @LargeTest
     @EnableFeatures(SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)
     public void testSensitiveContentIsRestoredFromTabState() {
         // Create a new tab.
-        PageStation page = mPage.openNewTabFast();
-        final Tab secondTabBeforeFreeze = page.getLoadedTab();
+        CtaPageStation page = mPage.openNewTabFast();
+        final Tab secondTabBeforeFreeze = page.loadedTabElement.value();
         page = page.loadWebPageProgrammatically(mTestServer.getURL(SENSITIVE_FILE));
         pollUiThread(() -> secondTabBeforeFreeze.getTabHasSensitiveContent());
 
@@ -605,7 +475,7 @@ public class SensitiveContentTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     final TabModel tabModel =
-                            mActivityTestRule.getActivity().getTabModelSelector().getModel(false);
+                            mCtaTestRule.getActivity().getTabModelSelector().getModel(false);
                     // Close the second tab.
                     tabModel.getTabRemover()
                             .closeTabs(
@@ -620,7 +490,6 @@ public class SensitiveContentTest {
                     assertEquals(2, tabModel.getCount());
                     secondTabAfterFreeze[0] = tabModel.getTabAt(1);
                     assertNotNull(secondTabAfterFreeze[0]);
-                    assertNull(secondTabAfterFreeze[0].getWebContents());
                 });
 
         // Select the second tab.
@@ -634,7 +503,7 @@ public class SensitiveContentTest {
                         () ->
                                 SensitiveContentClient.fromWebContents(
                                         secondTabAfterFreeze[0].getWebContents()));
-        assertTrue(client.getContentRestoredFromTabStateIsSensitive().orElse(false));
+        assertTrue(Boolean.TRUE.equals(client.getContentRestoredFromTabStateIsSensitive()));
         assertEquals(
                 View.CONTENT_SENSITIVITY_SENSITIVE,
                 secondTabAfterFreeze[0].getContentView().getContentSensitivity());
@@ -654,89 +523,6 @@ public class SensitiveContentTest {
     }
 
     private View getContentViewOfCurrentTab() {
-        return mActivityTestRule.getActivity().getActivityTab().getContentView();
-    }
-
-    private void initializeLayoutManagerPhone(
-            int standardTabCount,
-            int incognitoTabCount,
-            int standardIndexSelected,
-            int incognitoIndexSelected,
-            boolean incognitoSelected) {
-        Context context =
-                new ContextThemeWrapper(
-                        ApplicationProvider.getApplicationContext(),
-                        R.style.Theme_BrowserUI_DayNight);
-
-        mTabModelSelector =
-                new MockTabModelSelector(
-                        ProfileManager.getLastUsedRegularProfile(),
-                        ProfileManager.getLastUsedRegularProfile().getPrimaryOtrProfile(true),
-                        standardTabCount,
-                        incognitoTabCount,
-                        null);
-        if (standardIndexSelected != TabModel.INVALID_TAB_INDEX) {
-            TabModelUtils.setIndex(mTabModelSelector.getModel(false), standardIndexSelected);
-        }
-        if (incognitoIndexSelected != TabModel.INVALID_TAB_INDEX) {
-            TabModelUtils.setIndex(mTabModelSelector.getModel(true), incognitoIndexSelected);
-        }
-        mTabModelSelector.selectModel(incognitoSelected);
-        assertNotNull(
-                mTabModelSelector.getTabGroupModelFilterProvider().getCurrentTabGroupModelFilter());
-
-        LayoutManagerHost layoutManagerHost = new MockLayoutHost(context);
-        TabContentManager tabContentManager =
-                new TabContentManager(context, null, false, null, mTabWindowManager);
-        tabContentManager.initWithNative();
-        ObservableSupplierImpl<TabContentManager> tabContentManagerSupplier =
-                new ObservableSupplierImpl<>();
-        OneshotSupplierImpl tabSwitcherSupplier = new OneshotSupplierImpl();
-
-        // Build a fake content container
-        FrameLayout parentContainer = new FrameLayout(context);
-        FrameLayout container = new FrameLayout(context);
-        parentContainer.addView(container);
-
-        mLayoutManagerChromePhone =
-                new LayoutManagerChromePhone(
-                        layoutManagerHost,
-                        container,
-                        tabSwitcherSupplier,
-                        () -> mTabModelSelector,
-                        tabContentManagerSupplier,
-                        () -> mTopUiThemeColorProvider,
-                        mHubLayoutDependencyHolder,
-                        mCompositorViewHolderSupplier);
-
-        tabContentManagerSupplier.set(tabContentManager);
-        CompositorAnimationHandler.setTestingMode(true);
-        mLayoutManagerChromePhone.init(
-                mTabModelSelector,
-                null,
-                null,
-                null,
-                mTopUiThemeColorProvider,
-                new ObservableSupplierImpl<>(0));
-    }
-
-    /**
-     * Simulates time so the animation updates.
-     *
-     * @param layoutManager The {@link LayoutManagerChrome} to update.
-     * @param maxFrameCount The maximum number of frames to simulate before the motion ends.
-     * @return Whether the maximum number of frames was enough for the {@link LayoutManagerChrome}
-     *     to reach the end of the animations.
-     */
-    private boolean simulateTime(LayoutManagerChrome layoutManager, int maxFrameCount) {
-        // Simulating time
-        int frame = 0;
-        long time = 0;
-        final long dt = 16;
-        while (layoutManager.onUpdate(time, dt) && frame < maxFrameCount) {
-            time += dt;
-            frame++;
-        }
-        return frame < maxFrameCount;
+        return mCtaTestRule.getActivityTab().getContentView();
     }
 }

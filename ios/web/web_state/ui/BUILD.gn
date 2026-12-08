@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//build/buildflag_header.gni")
+import("//build/config/ios/ios_sdk.gni")
 import("//ios/build/config.gni")
 import("//ios/features.gni")
 
@@ -14,13 +15,14 @@ source_set("ui") {
     ":web_view_handler",
     "//base",
     "//build:branding_buildflags",
+    "//build/config/ios:buildflags",
     "//ios/net",
     "//ios/third_party/webkit",
     "//ios/web:core",
     "//ios/web/annotations",
     "//ios/web/browsing_data",
     "//ios/web/common",
-    "//ios/web/common:uikit",
+    "//ios/web/common:crw_web_view_resizing_type",
     "//ios/web/download",
     "//ios/web/favicon",
     "//ios/web/find_in_page",
@@ -33,7 +35,7 @@ source_set("ui") {
     "//ios/web/navigation:core",
     "//ios/web/navigation:navigation_manager_util",
     "//ios/web/navigation:wk_navigation_util",
-    "//ios/web/net:net",
+    "//ios/web/net",
     "//ios/web/public",
     "//ios/web/public/annotations",
     "//ios/web/public/download",
@@ -45,18 +47,24 @@ source_set("ui") {
     "//ios/web/security",
     "//ios/web/session",
     "//ios/web/util",
+    "//ios/web/web_state:data_controls",
     "//ios/web/web_state:user_interaction",
     "//ios/web/web_state:web_state_impl_header",
     "//ios/web/web_state:web_view_internal_creation_util",
     "//ios/web/web_state/ui:wk_web_view_configuration_provider",
-    "//ios/web/webui:webui",
+    "//ios/web/webui",
     "//net",
     "//services/metrics/public/cpp:ukm_builders",
     "//ui/base",
     "//url",
   ]
 
+  if (!ios_is_app_extension) {
+    deps += [ "//ios/web/common:uikit" ]
+  }
+
   sources = [
+    "crw_content_view.h",
     "crw_media_capture_permission_request.h",
     "crw_media_capture_permission_request.mm",
     "crw_touch_tracking_recognizer.mm",
@@ -65,6 +73,8 @@ source_set("ui") {
     "crw_web_controller_container_view.mm",
     "crw_web_request_controller.h",
     "crw_web_request_controller.mm",
+    "crw_web_view_content_view.h",
+    "crw_web_view_content_view.mm",
     "crw_web_view_proxy_impl.h",
     "crw_web_view_proxy_impl.mm",
     "crw_web_view_scroll_view_delegate_proxy.h",
@@ -104,6 +114,7 @@ source_set("crw_web_view_navigation_proxy") {
 
 source_set("crw_context_menu_controller") {
   deps = [
+    ":buildflags",
     ":wk_web_view_configuration_provider",
     "//base",
     "//ios/web/common",
@@ -124,6 +135,11 @@ source_set("crw_context_menu_controller") {
     "crw_html_element_fetch_request.h",
     "crw_html_element_fetch_request.mm",
   ]
+}
+
+buildflag_header("buildflags") {
+  header = "buildflags.h"
+  flags = [ "IOS_USE_BE_DEFERRED_CONTEXT_MENU=$use_be_deferred_context_menu" ]
 }
 
 source_set("wk_web_view_configuration_provider_header") {

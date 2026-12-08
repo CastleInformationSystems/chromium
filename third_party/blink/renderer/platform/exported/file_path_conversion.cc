@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/public/platform/file_path_conversion.h"
 
 #include <string_view>
@@ -19,23 +14,25 @@
 
 namespace blink {
 
-base::FilePath StringToFilePath(const String& str) {
-  if (str.empty())
+base::FilePath StringViewToFilePath(const StringView& str) {
+  if (str.empty()) {
     return base::FilePath();
-
-  if (!str.Is8Bit()) {
-    return base::FilePath::FromUTF16Unsafe(
-        std::u16string_view(str.Characters16(), str.length()));
   }
-
+  if (!str.Is8Bit()) {
+    return base::FilePath::FromUTF16Unsafe(std::u16string_view(str.Span16()));
+  }
 #if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
-  StringUTF8Adaptor utf8(str);
+  StringUtf8Adaptor utf8(str);
   return base::FilePath::FromUTF8Unsafe(utf8.AsStringView());
 #else
-  const LChar* data8 = str.Characters8();
+  auto span8 = str.Span8();
   return base::FilePath::FromUTF16Unsafe(
-      std::u16string(data8, data8 + str.length()));
+      std::u16string(span8.begin(), span8.end()));
 #endif
+}
+
+base::FilePath StringToFilePath(const String& str) {
+  return StringViewToFilePath(str);
 }
 
 base::FilePath WebStringToFilePath(const WebString& web_string) {

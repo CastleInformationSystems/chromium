@@ -64,6 +64,8 @@ class NavigationItemImpl : public web::NavigationItem {
   base::Time GetTimestamp() const override;
   void SetUserAgentType(UserAgentType type) override;
   UserAgentType GetUserAgentType() const override;
+  void SetSecurityScopedFileResource(NSData* data) override;
+  NSData* GetSecurityScopedFileResource() override;
   bool HasPostData() const override;
   HttpRequestHeaders* GetHttpRequestHeaders() const override;
   void AddHttpRequestHeaders(HttpRequestHeaders* additional_headers) override;
@@ -81,6 +83,11 @@ class NavigationItemImpl : public web::NavigationItem {
   // Whether this navigation is the result of a hash change.
   void SetIsCreatedFromHashChange(bool hash_change);
   bool IsCreatedFromHashChange() const;
+
+  // Whether this navigation is the result of an automatic navigation without
+  // any user interaction.
+  void SetWasCreatedAutomatically(bool value);
+  bool WasCreatedAutomatically() const;
 
   // Initiation type of this pending navigation. Resets to NONE after commit.
   void SetNavigationInitiationType(
@@ -144,7 +151,9 @@ class NavigationItemImpl : public web::NavigationItem {
   SSLStatus ssl_;
   base::Time timestamp_;
   UserAgentType user_agent_type_ = UserAgentType::NONE;
+  NSData* security_scoped_file_resource_ = nil;
   NSMutableDictionary* http_request_headers_ = nil;
+  bool was_created_automatically_ = false;
 
   NSString* serialized_state_object_ = nil;
   bool is_created_from_hash_change_ = false;

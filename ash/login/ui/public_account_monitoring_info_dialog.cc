@@ -45,9 +45,9 @@ class BulletView : public views::View {
   void OnPaint(gfx::Canvas* canvas) override {
     View::OnPaint(canvas);
 
-    SkPath path;
-    path.addCircle(GetLocalBounds().CenterPoint().x(),
-                   GetLocalBounds().CenterPoint().y(), radius_);
+    const SkPath path =
+        SkPath::Circle(GetLocalBounds().CenterPoint().x(),
+                       GetLocalBounds().CenterPoint().y(), radius_);
     cc::PaintFlags flags;
     flags.setStyle(cc::PaintFlags::kFill_Style);
     flags.setColor(color_);
@@ -96,8 +96,8 @@ PublicAccountMonitoringInfoDialog::PublicAccountMonitoringInfoDialog(
         gfx::Size(kBulletContainerSizeDp, kBulletContainerSizeDp));
 
     container->AddChildView(bullet_view);
-    container->AddChildView(label);
-    AddChildView(container);
+    container->AddChildViewRaw(label);
+    AddChildViewRaw(container);
   };
 
   add_bulleted_label(l10n_util::GetStringUTF16(

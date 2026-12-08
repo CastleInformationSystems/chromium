@@ -9,8 +9,6 @@
 #include "ash/accelerators/accelerator_encoding.h"
 #include "ash/constants/ash_features.h"
 #include "ash/public/cpp/accelerator_actions.h"
-#include "ash/public/mojom/input_device_settings.mojom-forward.h"
-#include "ash/public/mojom/input_device_settings.mojom-shared.h"
 #include "ash/public/mojom/input_device_settings.mojom.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
@@ -106,7 +104,6 @@ class InputDeviceSettingsMetricsManagerTest : public AshTestBase {
   void SetUp() override {
     scoped_feature_list_.InitWithFeatures(
         {
-            features::kInputDeviceSettingsSplit,
             features::kAltClickAndSixPackCustomization,
             ::features::kSupportF11AndF12KeyShortcuts,
         },
@@ -356,7 +353,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordMetricOncePerKeyboard) {
   settings_internal.top_row_are_fkeys = true;
 
   base::HistogramTester histogram_tester;
-  SimulateUserLogin(kUser1);
+  SimulateUserLogin({kUser1});
   manager_.get()->RecordKeyboardInitialMetrics(keyboard_external);
   histogram_tester.ExpectTotalCount(
       "ChromeOS.Settings.Device.Keyboard.External.TopRowAreFKeys.Initial",
@@ -376,7 +373,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordMetricOncePerKeyboard) {
 
   // Call RecordKeyboardInitialMetrics with the different user but same
   // keyboard, ExpectTotalCount for Internal metric will increase.
-  SimulateUserLogin(kUser2);
+  SimulateUserLogin({kUser2});
   manager_.get()->RecordKeyboardInitialMetrics(keyboard_internal);
   histogram_tester.ExpectTotalCount(
       "ChromeOS.Settings.Device.Keyboard.Internal.TopRowAreFKeys.Initial",
@@ -407,7 +404,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordMouseSettings) {
       key_event_for_mouse->Clone()));
 
   base::HistogramTester histogram_tester;
-  SimulateUserLogin(kUser1);
+  SimulateUserLogin({kUser1});
   manager_.get()->RecordMouseInitialMetrics(mouse);
 
   histogram_tester.ExpectTotalCount(
@@ -492,7 +489,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordMouseSettings) {
 
   // Call RecordMouseInitialMetrics with the different user but same
   // mouse, ExpectTotalCount for mouse metric will increase.
-  SimulateUserLogin(kUser2);
+  SimulateUserLogin({kUser2});
   manager_.get()->RecordMouseInitialMetrics(mouse);
   histogram_tester.ExpectTotalCount(
       "ChromeOS.Settings.Device.Mouse.Sensitivity.Initial",
@@ -615,7 +612,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordPointingStickSettings) {
   pointing_stick.settings->sensitivity = kSampleSensitivity;
 
   base::HistogramTester histogram_tester;
-  SimulateUserLogin(kUser1);
+  SimulateUserLogin({kUser1});
   manager_.get()->RecordPointingStickInitialMetrics(pointing_stick);
   histogram_tester.ExpectTotalCount(
       "ChromeOS.Settings.Device.PointingStick.Sensitivity.Initial",
@@ -630,7 +627,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordPointingStickSettings) {
 
   // Call RecordPointingStickInitialMetrics with the different user but
   // same pointing stick, expectTotalCount for the metric will increase.
-  SimulateUserLogin(kUser2);
+  SimulateUserLogin({kUser2});
   manager_.get()->RecordPointingStickInitialMetrics(pointing_stick);
   histogram_tester.ExpectTotalCount(
       "ChromeOS.Settings.Device.PointingStick.Sensitivity.Initial",
@@ -670,7 +667,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordTouchpadSettings) {
   touchpad_external.settings->haptic_sensitivity = kSampleSensitivity;
 
   base::HistogramTester histogram_tester;
-  SimulateUserLogin(kUser1);
+  SimulateUserLogin({kUser1});
   manager_.get()->RecordTouchpadInitialMetrics(touchpad_external);
   histogram_tester.ExpectTotalCount(
       "ChromeOS.Settings.Device.Touchpad.External.Sensitivity.Initial",
@@ -694,7 +691,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordTouchpadSettings) {
 
   // Call RecordTouchpadInitialMetrics with the different user but same
   // touchpad, ExpectTotalCount for external touchpad metric will increase.
-  SimulateUserLogin(kUser2);
+  SimulateUserLogin({kUser2});
   manager_.get()->RecordTouchpadInitialMetrics(touchpad_external);
   histogram_tester.ExpectTotalCount(
       "ChromeOS.Settings.Device.Touchpad.External.Sensitivity.Initial",
@@ -782,7 +779,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordGraphicsTabletSettings) {
                                   key_event_for_tablet->Clone()));
 
   base::HistogramTester histogram_tester;
-  SimulateUserLogin(kUser1);
+  SimulateUserLogin({kUser1});
   manager_.get()->RecordGraphicsTabletInitialMetrics(graphics_tablet);
 
   // AcceleratorAction button remappings:
@@ -867,7 +864,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordGraphicsTabletSettings) {
 
   // Call RecordGraphicsTabletInitialMetrics with the different user but same
   // graphics tablet, ExpectTotalCount for the metric will increase.
-  SimulateUserLogin(kUser2);
+  SimulateUserLogin({kUser2});
   manager_.get()->RecordGraphicsTabletInitialMetrics(graphics_tablet);
   histogram_tester.ExpectTotalCount(
       "ChromeOS.Settings.Device.GraphicsTablet.ButtonRemapping."
@@ -1045,7 +1042,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordGraphicsTabletPenSettings) {
                                   key_event_for_pen->Clone()));
 
   base::HistogramTester histogram_tester;
-  SimulateUserLogin(kUser1);
+  SimulateUserLogin({kUser1});
   manager_.get()->RecordGraphicsTabletInitialMetrics(graphics_tablet);
 
   // AcceleratorAction button remappings:
@@ -1130,7 +1127,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordGraphicsTabletPenSettings) {
 
   // Call RecordGraphicsTabletInitialMetrics with the different user but same
   // graphics tablet, ExpectTotalCount for the metric will increase.
-  SimulateUserLogin(kUser2);
+  SimulateUserLogin({kUser2});
   manager_.get()->RecordGraphicsTabletInitialMetrics(graphics_tablet);
   histogram_tester.ExpectTotalCount(
       "ChromeOS.Settings.Device.GraphicsTabletPen.ButtonRemapping."
@@ -1343,7 +1340,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest,
   };
   base::HistogramTester histogram_tester;
 
-  SimulateUserLogin(kUser1);
+  SimulateUserLogin({kUser1});
 
   manager_.get()->RecordKeyboardInitialMetrics(keyboard);
   // Test the hash code is correct with manually computed value.
@@ -1363,7 +1360,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest,
       {ui::mojom::ModifierKey::kAssistant, ui::mojom::ModifierKey::kVoid},
   };
 
-  SimulateUserLogin(kUser2);
+  SimulateUserLogin({kUser2});
   manager_.get()->RecordKeyboardInitialMetrics(keyboard);
 
   // Test the hash code is correct with manually computed value.
@@ -1381,7 +1378,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest,
       ui::mojom::ModifierKey::kAssistant,
   };
 
-  SimulateUserLogin(kUser3);
+  SimulateUserLogin({kUser3});
 
   manager_.get()->RecordKeyboardInitialMetrics(keyboard);
   // Test the hash code is correct with manually computed value.
@@ -1415,7 +1412,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest,
   default_settings->modifier_remappings = {
       {ui::mojom::ModifierKey::kControl, ui::mojom::ModifierKey::kMeta},
       {ui::mojom::ModifierKey::kMeta, ui::mojom::ModifierKey::kControl}};
-  SimulateUserLogin(kUser1);
+  SimulateUserLogin({kUser1});
   manager_.get()->RecordKeyboardNumberOfKeysReset(*keyboard, *default_settings);
   // Test the number of reset keys is correct.
   histogram_tester.ExpectUniqueSample(
@@ -1508,11 +1505,11 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordNumMiceUsedInLast28Days) {
   mouse.device_key = kExternalMouseId;
   mouse.settings = mojom::MouseSettings::New();
 
-  base::Value::Dict test_pref_dict;
+  base::DictValue test_pref_dict;
 
   // Add 5 devices in the window we care about.
   for (int i = 1; i <= 5; i++) {
-    base::Value::Dict device_dict;
+    base::DictValue device_dict;
     device_dict.Set(prefs::kLastUpdatedKey,
                     base::TimeToValue(base::Time::Now() - base::Days(4 * i)));
     test_pref_dict.Set("in_window_" + base::NumberToString(i),
@@ -1521,7 +1518,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest, RecordNumMiceUsedInLast28Days) {
 
   // Add a device that is outside the window we want to measure.
   {
-    base::Value::Dict device_dict;
+    base::DictValue device_dict;
     device_dict.Set(prefs::kLastUpdatedKey,
                     base::TimeToValue(base::Time::Now() - base::Days(29)));
     test_pref_dict.Set("out_of_window", std::move(device_dict));
@@ -1547,11 +1544,11 @@ TEST_F(InputDeviceSettingsMetricsManagerTest,
   keyboard.settings = mojom::KeyboardSettings::New();
   keyboard.settings->six_pack_key_remappings = mojom::SixPackKeyInfo::New();
 
-  base::Value::Dict test_pref_dict;
+  base::DictValue test_pref_dict;
 
   // Add 5 devices in the window we care about.
   for (int i = 1; i <= 5; i++) {
-    base::Value::Dict device_dict;
+    base::DictValue device_dict;
     device_dict.Set(prefs::kLastUpdatedKey,
                     base::TimeToValue(base::Time::Now() - base::Days(4 * i)));
     test_pref_dict.Set("in_window_" + base::NumberToString(i),
@@ -1560,7 +1557,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest,
 
   // Add a device that is outside the window we want to measure.
   {
-    base::Value::Dict device_dict;
+    base::DictValue device_dict;
     device_dict.Set(prefs::kLastUpdatedKey,
                     base::TimeToValue(base::Time::Now() - base::Days(29)));
     test_pref_dict.Set("out_of_window", std::move(device_dict));
@@ -1586,11 +1583,11 @@ TEST_F(InputDeviceSettingsMetricsManagerTest,
   touchpad.is_external = true;
   touchpad.settings = mojom::TouchpadSettings::New();
 
-  base::Value::Dict test_pref_dict;
+  base::DictValue test_pref_dict;
 
   // Add 5 devices in the window we care about.
   for (int i = 1; i <= 5; i++) {
-    base::Value::Dict device_dict;
+    base::DictValue device_dict;
     device_dict.Set(prefs::kLastUpdatedKey,
                     base::TimeToValue(base::Time::Now() - base::Days(4 * i)));
     test_pref_dict.Set("in_window_" + base::NumberToString(i),
@@ -1599,7 +1596,7 @@ TEST_F(InputDeviceSettingsMetricsManagerTest,
 
   // Add a device that is outside the window we want to measure.
   {
-    base::Value::Dict device_dict;
+    base::DictValue device_dict;
     device_dict.Set(prefs::kLastUpdatedKey,
                     base::TimeToValue(base::Time::Now() - base::Days(29)));
     test_pref_dict.Set("out_of_window", std::move(device_dict));
@@ -1657,7 +1654,7 @@ TEST_P(SettingsUpdatedTimePeriodMetricsTest, KeyboardMetrics) {
   SettingsUpdatedMetricsInfo metrics_info(
       category_metric_name_data_.category,
       base::Time::Now() - time_period_metric_data_.time_delta);
-  base::Value::Dict updated_dict;
+  base::DictValue updated_dict;
   updated_dict.Set(kExternalKeyboardId, metrics_info.ToDict());
 
   PrefService* pref_service =
@@ -1684,7 +1681,7 @@ TEST_P(SettingsUpdatedTimePeriodMetricsTest, MouseMetrics) {
   SettingsUpdatedMetricsInfo metrics_info(
       category_metric_name_data_.category,
       base::Time::Now() - time_period_metric_data_.time_delta);
-  base::Value::Dict updated_dict;
+  base::DictValue updated_dict;
   updated_dict.Set(kExternalMouseId, metrics_info.ToDict());
 
   PrefService* pref_service =
@@ -1710,7 +1707,7 @@ TEST_P(SettingsUpdatedTimePeriodMetricsTest, TouchpadMetrics) {
   SettingsUpdatedMetricsInfo metrics_info(
       category_metric_name_data_.category,
       base::Time::Now() - time_period_metric_data_.time_delta);
-  base::Value::Dict updated_dict;
+  base::DictValue updated_dict;
   updated_dict.Set(kExternalTouchpadId, metrics_info.ToDict());
 
   PrefService* pref_service =
@@ -1737,7 +1734,7 @@ TEST_P(SettingsUpdatedTimePeriodMetricsTest, PointingStickMetrics) {
   SettingsUpdatedMetricsInfo metrics_info(
       category_metric_name_data_.category,
       base::Time::Now() - time_period_metric_data_.time_delta);
-  base::Value::Dict updated_dict;
+  base::DictValue updated_dict;
   updated_dict.Set(kPointingStickId, metrics_info.ToDict());
 
   PrefService* pref_service =

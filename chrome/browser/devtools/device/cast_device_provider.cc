@@ -72,7 +72,7 @@ AndroidDeviceManager::DeviceInfo ServiceDescriptionToDeviceInfo(
       ParseServiceTxtRecord(service_description.metadata);
 
   AndroidDeviceManager::DeviceInfo device_info;
-  device_info.connected = true;
+  device_info.connected_state = AndroidDeviceManager::DeviceInfo::kConnected;
   device_info.model = GetServiceMapValue(*record_map, "md", kUnknownCastDevice);
   AndroidDeviceManager::BrowserInfo browser_info;
   browser_info.socket_name = base::NumberToString(kCastInspectPort);
@@ -90,7 +90,7 @@ AndroidDeviceManager::DeviceInfo ServiceDescriptionToDeviceInfo(
 // CastDeviceProvider and ServiceDiscoveryDeviceLister are destroyed on
 // different threads in undefined order.
 //
-// TODO(crbug.com/963216): Consolidate DNS-SD implementations for Cast.
+// TODO(crbug.com/240202188): Consolidate DNS-SD implementations for Cast.
 class CastDeviceProvider::DeviceListerDelegate final
     : public ServiceDiscoveryDeviceLister::Delegate {
  public:
@@ -98,7 +98,7 @@ class CastDeviceProvider::DeviceListerDelegate final
                        scoped_refptr<base::SingleThreadTaskRunner> runner)
       : provider_(provider), runner_(runner) {}
 
-  virtual ~DeviceListerDelegate() = default;
+  ~DeviceListerDelegate() = default;
 
   void StartDiscovery() {
     // This must be called on the UI thread; ServiceDiscoverySharedClient and

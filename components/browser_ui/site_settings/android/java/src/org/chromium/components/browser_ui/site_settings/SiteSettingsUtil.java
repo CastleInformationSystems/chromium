@@ -27,11 +27,13 @@ public class SiteSettingsUtil {
     public static final int[] SETTINGS_ORDER = {
         ContentSettingsType.COOKIES,
         ContentSettingsType.GEOLOCATION,
+        ContentSettingsType.GEOLOCATION_WITH_OPTIONS,
         ContentSettingsType.MEDIASTREAM_CAMERA,
         ContentSettingsType.MEDIASTREAM_MIC,
         ContentSettingsType.NOTIFICATIONS,
         ContentSettingsType.JAVASCRIPT,
         ContentSettingsType.POPUPS,
+        ContentSettingsType.WINDOW_MANAGEMENT,
         ContentSettingsType.ADS,
         ContentSettingsType.BACKGROUND_SYNC,
         ContentSettingsType.AUTOMATIC_DOWNLOADS,
@@ -47,16 +49,23 @@ public class SiteSettingsUtil {
         ContentSettingsType.HAND_TRACKING,
         ContentSettingsType.IDLE_DETECTION,
         ContentSettingsType.FEDERATED_IDENTITY_API,
+        ContentSettingsType.AUTO_PICTURE_IN_PICTURE,
         ContentSettingsType.SENSORS,
         ContentSettingsType.AUTO_DARK_WEB_CONTENT,
         ContentSettingsType.REQUEST_DESKTOP_SITE,
         ContentSettingsType.JAVASCRIPT_OPTIMIZER,
+        ContentSettingsType.LOCAL_NETWORK_ACCESS,
+        ContentSettingsType.LOCAL_NETWORK,
+        ContentSettingsType.LOOPBACK_NETWORK,
+        ContentSettingsType.RAG_INGESTION,
     };
 
     static final int[] CHOOSER_PERMISSIONS = {
         ContentSettingsType.USB_CHOOSER_DATA,
         // Bluetooth is only shown when WEB_BLUETOOTH_NEW_PERMISSIONS_BACKEND is enabled.
         ContentSettingsType.BLUETOOTH_CHOOSER_DATA,
+        // Serial port is only shown when BLUETOOTH_RFCOMM_ANDROID is enabled.
+        ContentSettingsType.SERIAL_CHOOSER_DATA,
     };
 
     static final int[] EMBEDDED_PERMISSIONS = {

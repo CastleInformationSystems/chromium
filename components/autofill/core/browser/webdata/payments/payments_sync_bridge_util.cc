@@ -5,10 +5,11 @@
 #include "components/autofill/core/browser/webdata/payments/payments_sync_bridge_util.h"
 
 #include <algorithm>
+#include <variant>
 
 #include "base/base64.h"
 #include "base/check.h"
-#include "base/functional/overloaded.h"
+#include "base/containers/extend.h"
 #include "base/pickle.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -24,12 +25,15 @@
 #include "components/autofill/core/browser/data_model/payments/iban.h"
 #include "components/autofill/core/browser/data_model/payments/payment_instrument.h"
 #include "components/autofill/core/browser/data_quality/autofill_data_util.h"
+#include "components/autofill/core/browser/payments/constants.h"
 #include "components/autofill/core/browser/payments/payments_customer_data.h"
 #include "components/autofill/core/browser/webdata/payments/payments_autofill_table.h"
+#include "components/autofill/core/browser/webdata/payments/server_cvc.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/autofill/core/common/autofill_util.h"
 #include "components/autofill/core/common/credit_card_network_identifiers.h"
 #include "components/sync/protocol/entity_data.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 
 using ::autofill::data_util::TruncateUTF8;
 using ::sync_pb::AutofillWalletSpecifics;
@@ -51,8 +55,7 @@ sync_pb::WalletMaskedCreditCard::WalletCardType WalletCardTypeFromCardNetwork(
     return sync_pb::WalletMaskedCreditCard::MASTER_CARD;
   if (network == kUnionPay)
     return sync_pb::WalletMaskedCreditCard::UNIONPAY;
-  if (network == kVerveCard &&
-      base::FeatureList::IsEnabled(features::kAutofillEnableVerveCardSupport)) {
+  if (network == kVerveCard) {
     return sync_pb::WalletMaskedCreditCard::VERVE;
   }
   if (network == kVisaCard)
@@ -78,11 +81,7 @@ const char* CardNetworkFromWalletCardType(
     case sync_pb::WalletMaskedCreditCard::UNIONPAY:
       return kUnionPay;
     case sync_pb::WalletMaskedCreditCard::VERVE:
-      if (base::FeatureList::IsEnabled(
-              features::kAutofillEnableVerveCardSupport)) {
-        return kVerveCard;
-      }
-      return kGenericCard;
+      return kVerveCard;
     case sync_pb::WalletMaskedCreditCard::VISA:
       return kVisaCard;
 
@@ -365,6 +364,23 @@ CreditCard CardFromSpecifics(const sync_pb::WalletMaskedCreditCard& card) {
   }
   result.set_card_info_retrieval_enrollment_state(enrollment_state);
 
+  std::string benefit_source;
+  switch (card.card_benefit_source()) {
+    case sync_pb::WalletMaskedCreditCard::SOURCE_UNKNOWN:
+      benefit_source = "";
+      break;
+    case sync_pb::WalletMaskedCreditCard::SOURCE_AMEX:
+      benefit_source = std::string(kAmexCardBenefitSource);
+      break;
+    case sync_pb::WalletMaskedCreditCard::SOURCE_BMO:
+      benefit_source = std::string(kBmoCardBenefitSource);
+      break;
+    case sync_pb::WalletMaskedCreditCard::SOURCE_CURINOS:
+      benefit_source = std::string(kCurinosCardBenefitSource);
+      break;
+  }
+  result.set_benefit_source(benefit_source);
+
   return result;
 }
 
@@ -459,7 +475,7 @@ std::string GetStorageKeyForWalletMetadataTypeAndSpecificsId(
   pickle.WriteInt(static_cast<int>(type));
   // We use the (base64-encoded) |specifics_id| here.
   pickle.WriteString(specifics_id);
-  return std::string(pickle.data_as_char(), pickle.size());
+  return std::string(pickle.AsStringView());
 }
 
 void SetAutofillWalletSpecificsFromServerCard(
@@ -587,6 +603,17 @@ void SetAutofillWalletSpecificsFromServerCard(
       break;
   }
   wallet_card->set_card_info_retrieval_enrollment_state(enrollment_state);
+
+  sync_pb::WalletMaskedCreditCard::CardBenefitSource benefit_source =
+      sync_pb::WalletMaskedCreditCard::SOURCE_UNKNOWN;
+  if (card.benefit_source() == kAmexCardBenefitSource) {
+    benefit_source = sync_pb::WalletMaskedCreditCard::SOURCE_AMEX;
+  } else if (card.benefit_source() == kBmoCardBenefitSource) {
+    benefit_source = sync_pb::WalletMaskedCreditCard::SOURCE_BMO;
+  } else if (card.benefit_source() == kCurinosCardBenefitSource) {
+    benefit_source = sync_pb::WalletMaskedCreditCard::SOURCE_CURINOS;
+  }
+  wallet_card->set_card_benefit_source(benefit_source);
 }
 
 void SetAutofillWalletSpecificsFromPaymentsCustomerData(
@@ -647,7 +674,7 @@ void SetAutofillWalletSpecificsFromCardBenefit(
     sync_pb::AutofillWalletSpecifics& wallet_specifics) {
   sync_pb::CardBenefit* wallet_benefit =
       wallet_specifics.mutable_masked_card()->add_card_benefit();
-  const CreditCardBenefitBase& benefit_base = absl::visit(
+  const CreditCardBenefitBase& benefit_base = std::visit(
       [](const auto& a) -> const CreditCardBenefitBase& { return a; }, benefit);
   if (enforce_utf8) {
     wallet_benefit->set_benefit_id(
@@ -665,8 +692,8 @@ void SetAutofillWalletSpecificsFromCardBenefit(
     wallet_benefit->set_end_time_unix_epoch_milliseconds(
         benefit_base.expiry_time().InMillisecondsSinceUnixEpoch());
   }
-  absl::visit(
-      base::Overloaded{
+  std::visit(
+      absl::Overload{
           [&wallet_benefit](const CreditCardFlatRateBenefit&) {
             wallet_benefit->mutable_flat_rate_benefit();
           },
@@ -985,12 +1012,8 @@ void PopulateWalletTypesFromSyncData(
       case sync_pb::AutofillWalletSpecifics::MASKED_CREDIT_CARD: {
         wallet_cards.push_back(
             CardFromSpecifics(autofill_specifics.masked_card()));
-
-        std::vector<CreditCardBenefit> benefits_from_specifics =
-            CreditCardBenefitsFromCardSpecifics(
-                autofill_specifics.masked_card());
-        benefits.insert(benefits.end(), benefits_from_specifics.begin(),
-                        benefits_from_specifics.end());
+        base::Extend(benefits, CreditCardBenefitsFromCardSpecifics(
+                                   autofill_specifics.masked_card()));
         break;
       }
       case sync_pb::AutofillWalletSpecifics::POSTAL_ADDRESS:
@@ -1221,8 +1244,7 @@ bool IsAutofillWalletCredentialDataSpecificsValid(
 
 bool AreMaskedBankAccountSupported() {
 #if BUILDFLAG(IS_ANDROID)
-  return base::FeatureList::IsEnabled(
-      features::kAutofillEnableSyncingOfPixBankAccounts);
+  return true;
 #else
   return false;
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -1230,13 +1252,13 @@ bool AreMaskedBankAccountSupported() {
 
 bool IsBnplIssuerSupported() {
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
+    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
   return base::FeatureList::IsEnabled(
       features::kAutofillEnableBuyNowPayLaterSyncing);
 #else
   return false;
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS)
+        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
 }
 
 bool IsEwalletAccountSupported() {

@@ -6,37 +6,64 @@
 
 #include "base/run_loop.h"
 #include "base/test/bind.h"
+#include "base/test/gmock_expected_support.h"
 #include "base/test/mock_callback.h"
+#include "base/test/protobuf_matchers.h"
+#include "base/test/scoped_feature_list.h"
+#include "base/test/task_environment.h"
+#include "base/test/test_future.h"
+#include "base/types/expected.h"
 #include "chrome/browser/ai/ai_test_utils.h"
+#include "chrome/browser/ai/features.h"
 #include "chrome/browser/optimization_guide/mock_optimization_guide_keyed_service.h"
-#include "components/optimization_guide/core/mock_optimization_guide_model_executor.h"
+#include "components/optimization_guide/core/model_execution/test/mock_on_device_capability.h"
+#include "components/optimization_guide/core/model_execution/test/substitution_builder.h"
 #include "components/optimization_guide/core/optimization_guide_proto_util.h"
 #include "components/optimization_guide/core/optimization_guide_switches.h"
 #include "components/optimization_guide/core/optimization_guide_util.h"
 #include "components/optimization_guide/proto/features/summarize.pb.h"
+#include "components/optimization_guide/proto/string_value.pb.h"
+#include "content/public/browser/render_widget_host_view.h"
+#include "services/on_device_model/public/cpp/features.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/ai/ai_manager.mojom.h"
 #include "third_party/blink/public/mojom/ai/model_streaming_responder.mojom.h"
 
-using ::testing::_;
-
 namespace {
+
+using ::base::test::TestFuture;
+using ::blink::mojom::AILanguageCode;
+using ::blink::mojom::AILanguageCodePtr;
+using ::on_device_model::mojom::PerformanceClass;
+using ::optimization_guide::FieldSubstitution;
+using ::optimization_guide::ForbidUnsafe;
+using ::optimization_guide::ProtoField;
+using ::optimization_guide::StringValueField;
+using ::optimization_guide::proto::SummarizeRequest;
+using ::testing::_;
+using ::testing::ElementsAre;
+using ::testing::ElementsAreArray;
 
 constexpr char kSharedContextString[] = "test shared context";
 constexpr char kContextString[] = "test context";
 constexpr char kInputString[] = "input string";
 
-using blink::mojom::AILanguageCode;
-using blink::mojom::AILanguageCodePtr;
+struct Error {
+  blink::mojom::AIManagerCreateClientError error;
+  blink::mojom::QuotaErrorInfoPtr quota_error_info;
+};
 
-class MockCreateSummarizerClient
+using CreateSummarizerResult =
+    base::expected<mojo::PendingRemote<blink::mojom::AISummarizer>, Error>;
+
+class TestCreateSummarizerClient
     : public blink::mojom::AIManagerCreateSummarizerClient {
  public:
-  MockCreateSummarizerClient() = default;
-  ~MockCreateSummarizerClient() override = default;
-  MockCreateSummarizerClient(const MockCreateSummarizerClient&) = delete;
-  MockCreateSummarizerClient& operator=(const MockCreateSummarizerClient&) =
+  TestCreateSummarizerClient() = default;
+  ~TestCreateSummarizerClient() override = default;
+  TestCreateSummarizerClient(const TestCreateSummarizerClient&) = delete;
+  TestCreateSummarizerClient& operator=(const TestCreateSummarizerClient&) =
       delete;
 
   mojo::PendingRemote<blink::mojom::AIManagerCreateSummarizerClient>
@@ -44,140 +71,141 @@ class MockCreateSummarizerClient
     return receiver_.BindNewPipeAndPassRemote();
   }
 
-  MOCK_METHOD(void,
-              OnResult,
-              (mojo::PendingRemote<::blink::mojom::AISummarizer> Summarizer),
-              (override));
-  MOCK_METHOD(void,
-              OnError,
-              (blink::mojom::AIManagerCreateClientError error),
-              (override));
+  void OnResult(
+      mojo::PendingRemote<::blink::mojom::AISummarizer> summarizer) override {
+    result_.SetValue(std::move(summarizer));
+  }
+
+  void OnError(blink::mojom::AIManagerCreateClientError error,
+               blink::mojom::QuotaErrorInfoPtr quota_error_info) override {
+    result_.SetValue(
+        base::unexpected(Error{error, std::move(quota_error_info)}));
+  }
+
+  TestFuture<CreateSummarizerResult>& result() { return result_; }
 
  private:
+  TestFuture<CreateSummarizerResult> result_;
   mojo::Receiver<blink::mojom::AIManagerCreateSummarizerClient> receiver_{this};
 };
-
-optimization_guide::OptimizationGuideModelStreamingExecutionResult
-CreateExecutionResult(std::string_view output, bool is_complete) {
-  optimization_guide::proto::StringValue response;
-  *response.mutable_value() = output;
-  return optimization_guide::OptimizationGuideModelStreamingExecutionResult(
-      optimization_guide::StreamingResponse{
-          .response = optimization_guide::AnyWrapProto(response),
-          .is_complete = is_complete,
-      },
-      /*provided_by_on_device=*/true);
-}
-
-optimization_guide::OptimizationGuideModelStreamingExecutionResult
-CreateExecutionErrorResult(
-    optimization_guide::OptimizationGuideModelExecutionError error) {
-  return optimization_guide::OptimizationGuideModelStreamingExecutionResult(
-      base::unexpected(error),
-      /*provided_by_on_device=*/true);
-}
 
 blink::mojom::AISummarizerCreateOptionsPtr GetDefaultOptions() {
   return blink::mojom::AISummarizerCreateOptions::New(
       kSharedContextString, blink::mojom::AISummarizerType::kTLDR,
       blink::mojom::AISummarizerFormat::kPlainText,
       blink::mojom::AISummarizerLength::kMedium,
+      blink::mojom::PerformancePreference::kAuto,
       /*expected_input_languages=*/std::vector<AILanguageCodePtr>(),
       /*expected_context_languages=*/std::vector<AILanguageCodePtr>(),
       /*output_language=*/AILanguageCode::New(""));
 }
 
-std::unique_ptr<optimization_guide::proto::SummarizeOptions>
-GetDefaultExpectedOptions() {
-  return AISummarizer::ToProtoOptions(GetDefaultOptions());
+optimization_guide::proto::FeatureTextSafetyConfiguration CreateSafetyConfig() {
+  optimization_guide::proto::FeatureTextSafetyConfiguration safety_config;
+  safety_config.set_feature(
+      optimization_guide::proto::MODEL_EXECUTION_FEATURE_SUMMARIZE);
+  safety_config.mutable_safety_category_thresholds()->Add(ForbidUnsafe());
+  {
+    auto* check = safety_config.add_request_check();
+    check->mutable_input_template()->Add(FieldSubstitution(
+        "%s", ProtoField({SummarizeRequest::kArticleFieldNumber})));
+  }
+  {
+    auto* check = safety_config.add_request_check();
+    check->mutable_input_template()->Add(FieldSubstitution(
+        "%s", ProtoField({SummarizeRequest::kContextFieldNumber})));
+  }
+  return safety_config;
 }
-
-}  // namespace
 
 class AISummarizerTest : public AITestUtils::AITestBase {
  protected:
-  void RunSimpleWriteTest(blink::mojom::AISummarizerType type,
-                          blink::mojom::AISummarizerFormat format,
-                          blink::mojom::AISummarizerLength length) {
+  optimization_guide::proto::OnDeviceModelExecutionFeatureConfig CreateConfig()
+      override {
+    optimization_guide::proto::OnDeviceModelExecutionFeatureConfig config;
+    config.set_can_skip_text_safety(true);
+    config.set_feature(optimization_guide::proto::ModelExecutionFeature::
+                           MODEL_EXECUTION_FEATURE_SUMMARIZE);
+
+    auto& input_config = *config.mutable_input_config();
+    input_config.set_request_base_name(SummarizeRequest().GetTypeName());
+
+    *input_config.add_execute_substitutions() = FieldSubstitution(
+        "%s", ProtoField({SummarizeRequest::kArticleFieldNumber}));
+    *input_config.add_execute_substitutions() = FieldSubstitution(
+        "%s", ProtoField({SummarizeRequest::kContextFieldNumber}));
+
+    auto& output_config = *config.mutable_output_config();
+    output_config.set_proto_type(
+        optimization_guide::proto::StringValue().GetTypeName());
+    *output_config.mutable_proto_field() = StringValueField();
+
+    return config;
+  }
+
+  optimization_guide::proto::OnDeviceModelExecutionFeatureConfig
+  CreateSafeConfig() {
+    auto config = CreateConfig();
+    config.set_can_skip_text_safety(false);
+    return config;
+  }
+
+  mojo::Remote<blink::mojom::AISummarizer> GetAISummarizerRemote(
+      blink::mojom::AISummarizerCreateOptionsPtr options =
+          GetDefaultOptions()) {
+    TestCreateSummarizerClient create_summarizer_client;
+    GetAIManagerRemote()->CreateSummarizer(
+        create_summarizer_client.BindNewPipeAndPassRemote(),
+        std::move(options));
+
+    CreateSummarizerResult result = create_summarizer_client.result().Take();
+    EXPECT_OK(result);
+    return mojo::Remote<blink::mojom::AISummarizer>(std::move(result.value()));
+  }
+
+  void RunSimpleSummarizeTest(blink::mojom::AISummarizerType type,
+                              blink::mojom::AISummarizerFormat format,
+                              blink::mojom::AISummarizerLength length) {
+    fake_broker_->settings().set_execute_result({"Result text"});
+
     const auto options = blink::mojom::AISummarizerCreateOptions::New(
         kSharedContextString, type, format, length,
+        blink::mojom::PerformancePreference::kAuto,
         /*expected_input_languages=*/std::vector<AILanguageCodePtr>(),
         /*expected_context_languages=*/std::vector<AILanguageCodePtr>(),
         /*output_language=*/AILanguageCode::New(""));
+    mojo::Remote<blink::mojom::AISummarizer> summarizer_remote =
+        GetAISummarizerRemote(options.Clone());
 
-    EXPECT_CALL(*mock_optimization_guide_keyed_service_, StartSession(_, _))
-        .WillOnce(testing::Invoke([&](optimization_guide::
-                                          ModelBasedCapabilityKey feature,
-                                      const std::optional<
-                                          optimization_guide::
-                                              SessionConfigParams>&
-                                          config_params) {
-          auto session = std::make_unique<optimization_guide::MockSession>();
-          EXPECT_CALL(*session, ExecuteModel(_, _))
-              .WillOnce(testing::Invoke(
-                  [&](const google::protobuf::MessageLite& request_metadata,
-                      optimization_guide::
-                          OptimizationGuideModelExecutionResultStreamingCallback
-                              callback) {
-                    AITestUtils::CheckSummarizeRequest(
-                        request_metadata, kSharedContextString, kContextString,
-                        *AISummarizer::ToProtoOptions(options), kInputString);
-                    callback.Run(CreateExecutionResult("Result text",
-                                                       /*is_complete=*/true));
-                  }));
-          return session;
-        }));
+    EXPECT_THAT(Summarize(*summarizer_remote, kInputString, kContextString),
+                ElementsAreArray({"Result text"}));
+  }
 
-    mojo::Remote<blink::mojom::AISummarizer> summarizer_remote;
-    {
-      MockCreateSummarizerClient mock_create_summarizer_client;
-      base::RunLoop run_loop;
-      EXPECT_CALL(mock_create_summarizer_client, OnResult(_))
-          .WillOnce(testing::Invoke(
-              [&](mojo::PendingRemote<::blink::mojom::AISummarizer>
-                      Summarizer) {
-                EXPECT_TRUE(Summarizer);
-                summarizer_remote = mojo::Remote<blink::mojom::AISummarizer>(
-                    std::move(Summarizer));
-                run_loop.Quit();
-              }));
-
-      mojo::Remote<blink::mojom::AIManager> ai_manager = GetAIManagerRemote();
-      ai_manager->CreateSummarizer(
-          mock_create_summarizer_client.BindNewPipeAndPassRemote(),
-          options.Clone());
-      run_loop.Run();
-    }
-    AITestUtils::MockModelStreamingResponder mock_responder;
-
-    base::RunLoop run_loop;
-    EXPECT_CALL(mock_responder, OnStreaming(_, _))
-        .WillOnce(testing::Invoke(
-            [&](const std::string& text,
-                blink::mojom::ModelStreamingResponderAction action) {
-              EXPECT_THAT(text, "Result text");
-              EXPECT_EQ(action,
-                        blink::mojom::ModelStreamingResponderAction::kReplace);
-            }));
-
-    EXPECT_CALL(mock_responder, OnCompletion(_))
-        .WillOnce(testing::Invoke(
-            [&](blink::mojom::ModelExecutionContextInfoPtr context_info) {
-              run_loop.Quit();
-            }));
-
-    summarizer_remote->Summarize(kInputString, kContextString,
-                                 mock_responder.BindNewPipeAndPassRemote());
-    run_loop.Run();
+  std::vector<std::string> Summarize(blink::mojom::AISummarizer& summarizer,
+                                     const std::string& input,
+                                     const std::string& context) {
+    AITestUtils::TestStreamingResponder responder;
+    summarizer.Summarize(input, context, responder.BindRemote());
+    EXPECT_TRUE(responder.WaitForCompletion());
+    // Return Summarizer's response without the final empty string chunk.
+    return responder.responses_without_last();
   }
 };
 
+TEST(AISummarizerStandaloneTest, CombineContexts) {
+  EXPECT_EQ("", AISummarizer::CombineContexts("", ""));
+  EXPECT_EQ("a\n", AISummarizer::CombineContexts("a", ""));
+  EXPECT_EQ("b\n", AISummarizer::CombineContexts("", "b"));
+  EXPECT_EQ("a b\n", AISummarizer::CombineContexts("a", "b"));
+}
+
 TEST_F(AISummarizerTest, CanCreateDefaultOptions) {
-  SetupMockOptimizationGuideKeyedService();
   EXPECT_CALL(*mock_optimization_guide_keyed_service_,
-              GetOnDeviceModelEligibility(_))
-      .WillOnce(testing::Return(
-          optimization_guide::OnDeviceModelEligibilityReason::kSuccess));
+              GetOnDeviceModelEligibilityAsync(_, _, _))
+      .WillOnce([](auto feature, auto capabilities, auto callback) {
+        std::move(callback).Run(
+            optimization_guide::OnDeviceModelEligibilityReason::kSuccess);
+      });
   base::MockCallback<AIManager::CanCreateSummarizerCallback> callback;
   EXPECT_CALL(callback,
               Run(blink::mojom::ModelAvailabilityCheckResult::kAvailable));
@@ -186,11 +214,12 @@ TEST_F(AISummarizerTest, CanCreateDefaultOptions) {
 }
 
 TEST_F(AISummarizerTest, CanCreateIsLanguagesSupported) {
-  SetupMockOptimizationGuideKeyedService();
   EXPECT_CALL(*mock_optimization_guide_keyed_service_,
-              GetOnDeviceModelEligibility(_))
-      .WillRepeatedly(testing::Return(
-          optimization_guide::OnDeviceModelEligibilityReason::kSuccess));
+              GetOnDeviceModelEligibilityAsync(_, _, _))
+      .WillOnce([](auto feature, auto capabilities, auto callback) {
+        std::move(callback).Run(
+            optimization_guide::OnDeviceModelEligibilityReason::kSuccess);
+      });
   auto options = GetDefaultOptions();
   options->output_language = AILanguageCode::New("en");
   options->expected_input_languages =
@@ -205,7 +234,6 @@ TEST_F(AISummarizerTest, CanCreateIsLanguagesSupported) {
 }
 
 TEST_F(AISummarizerTest, CanCreateUnIsLanguagesSupported) {
-  SetupMockOptimizationGuideKeyedService();
   auto options = GetDefaultOptions();
   options->output_language = AILanguageCode::New("es-ES");
   options->expected_input_languages =
@@ -219,202 +247,248 @@ TEST_F(AISummarizerTest, CanCreateUnIsLanguagesSupported) {
                                                callback.Get());
 }
 
+// TODO(https://crbug.com/488092645): Remove once we support speed.
+TEST_F(AISummarizerTest, CanCreateUnsupportedPreference) {
+  auto options = GetDefaultOptions();
+  options->preference = blink::mojom::PerformancePreference::kSpeed;
+  base::MockCallback<AIManager::CanCreateSummarizerCallback> callback;
+  EXPECT_CALL(callback, Run(blink::mojom::ModelAvailabilityCheckResult::
+                                kUnavailableUnsupportedPerformancePreference));
+  GetAIManagerInterface()->CanCreateSummarizer(std::move(options),
+                                               callback.Get());
+}
+
+TEST_F(AISummarizerTest, ToProtoOptionsLanguagesSupported) {
+  // Summarizer proto expects a limited set of BCP 47 base language codes.
+  std::vector<std::pair<std::string, std::string>> languages = {
+      {"en", "en"}, {"en-us", "en"}, {"en-uk", "en"},
+      {"es", "es"}, {"es-sp", "es"}, {"es-mx", "es"},
+      {"ja", "ja"}, {"ja-jp", "ja"}, {"ja-foo", "ja"},
+  };
+  blink::mojom::AISummarizerCreateOptionsPtr options = GetDefaultOptions();
+  for (const auto& language : languages) {
+    options->output_language = AILanguageCode::New(language.first);
+    const auto proto_options = AISummarizer::ToProtoOptions(options);
+    EXPECT_EQ(proto_options->output_language(), language.second);
+  }
+}
+
 TEST_F(AISummarizerTest, CreateSummarizerNoService) {
   SetupNullOptimizationGuideKeyedService();
 
-  MockCreateSummarizerClient mock_create_summarizer_client;
-  base::RunLoop run_loop;
-  EXPECT_CALL(mock_create_summarizer_client, OnError(_))
-      .WillOnce(testing::Invoke([&](blink::mojom::AIManagerCreateClientError
-                                        error) {
-        ASSERT_EQ(
-            error,
-            blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
-        run_loop.Quit();
-      }));
+  TestCreateSummarizerClient create_summarizer_client;
+  GetAIManagerRemote()->CreateSummarizer(
+      create_summarizer_client.BindNewPipeAndPassRemote(), GetDefaultOptions());
 
-  mojo::Remote<blink::mojom::AIManager> ai_manager = GetAIManagerRemote();
-  ai_manager->CreateSummarizer(
-      mock_create_summarizer_client.BindNewPipeAndPassRemote(),
-      GetDefaultOptions());
-  run_loop.Run();
+  CreateSummarizerResult result = create_summarizer_client.result().Take();
+  EXPECT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().error,
+            blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+}
+
+// TODO(https://crbug.com/488092645): Remove once we support speed.
+TEST_F(AISummarizerTest, CreateUnsupportedPreference) {
+  auto options = GetDefaultOptions();
+  options->preference = blink::mojom::PerformancePreference::kSpeed;
+
+  TestCreateSummarizerClient create_summarizer_client;
+  GetAIManagerRemote()->CreateSummarizer(
+      create_summarizer_client.BindNewPipeAndPassRemote(), std::move(options));
+
+  CreateSummarizerResult result = create_summarizer_client.result().Take();
+  EXPECT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().error, blink::mojom::AIManagerCreateClientError::
+                                      kUnsupportedPerformancePreference);
+}
+
+TEST_F(AISummarizerTest, CanCreateWaitsForEligibility) {
+  base::test::TestFuture<base::OnceCallback<void(
+      optimization_guide::OnDeviceModelEligibilityReason)>>
+      eligibility_future;
+
+  EXPECT_CALL(*mock_optimization_guide_keyed_service_,
+              GetOnDeviceModelEligibilityAsync(_, _, _))
+      .WillOnce([&](auto feature, auto capabilities, auto callback) {
+        eligibility_future.SetValue(std::move(callback));
+      });
+
+  base::test::TestFuture<blink::mojom::ModelAvailabilityCheckResult>
+      result_future;
+  GetAIManagerInterface()->CanCreateSummarizer(GetDefaultOptions(),
+                                               result_future.GetCallback());
+  // Session should not be ready until eligibility callback has run.
+  EXPECT_FALSE(result_future.IsReady());
+  eligibility_future.Take().Run(
+      optimization_guide::OnDeviceModelEligibilityReason::kSuccess);
+  EXPECT_EQ(result_future.Get(),
+            blink::mojom::ModelAvailabilityCheckResult::kAvailable);
+}
+
+TEST_F(AISummarizerTest, CanCreateUnavailableWhenAdaptationNotAvailable) {
+  EXPECT_CALL(*mock_optimization_guide_keyed_service_,
+              GetOnDeviceModelEligibilityAsync(_, _, _))
+      .WillOnce([&](auto feature, auto capabilities, auto callback) {
+        std::move(callback).Run(
+            optimization_guide::OnDeviceModelEligibilityReason::
+                kModelAdaptationNotAvailable);
+      });
+
+  base::test::TestFuture<blink::mojom::ModelAvailabilityCheckResult>
+      result_future;
+  GetAIManagerInterface()->CanCreateSummarizer(GetDefaultOptions(),
+                                               result_future.GetCallback());
+  EXPECT_EQ(result_future.Get(), blink::mojom::ModelAvailabilityCheckResult::
+                                     kUnavailableModelAdaptationNotAvailable);
 }
 
 TEST_F(AISummarizerTest, CreateSummarizerModelNotEligible) {
-  SetupMockOptimizationGuideKeyedService();
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_, StartSession(_, _))
-      .WillOnce(testing::Invoke(
-          [&](optimization_guide::ModelBasedCapabilityKey feature,
-              const std::optional<optimization_guide::SessionConfigParams>&
-                  config_params) { return nullptr; }));
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_,
-              GetOnDeviceModelEligibility(_))
-      .WillOnce(testing::Invoke(
-          [&](optimization_guide::ModelBasedCapabilityKey feature) {
-            return optimization_guide::OnDeviceModelEligibilityReason::
-                kModelNotEligible;
-          }));
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeaturesAndParameters(
+      {{optimization_guide::features::kOnDeviceModelPerformanceParams,
+        {{"compatible_on_device_performance_classes", "3,4,5,6"}}}},
+      {{on_device_model::features::kOnDeviceModelCpuBackend}});
 
-  MockCreateSummarizerClient mock_create_summarizer_client;
-  base::RunLoop run_loop;
-  EXPECT_CALL(mock_create_summarizer_client, OnError(_))
-      .WillOnce(testing::Invoke([&](blink::mojom::AIManagerCreateClientError
-                                        error) {
-        ASSERT_EQ(
-            error,
+  fake_broker_->service_settings().performance_class =
+      PerformanceClass::kVeryLow;
+
+  TestCreateSummarizerClient create_summarizer_client;
+  GetAIManagerRemote()->CreateSummarizer(
+      create_summarizer_client.BindNewPipeAndPassRemote(), GetDefaultOptions());
+
+  CreateSummarizerResult result = create_summarizer_client.result().Take();
+  EXPECT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().error,
             blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
-        run_loop.Quit();
-      }));
-
-  mojo::Remote<blink::mojom::AIManager> ai_manager = GetAIManagerRemote();
-  ai_manager->CreateSummarizer(
-      mock_create_summarizer_client.BindNewPipeAndPassRemote(),
-      GetDefaultOptions());
-  run_loop.Run();
 }
 
-TEST_F(AISummarizerTest,
-       CreateSummarizerRetryAfterConfigNotAvailableForFeature) {
-  SetupMockOptimizationGuideKeyedService();
+TEST_F(AISummarizerTest, CreateSummarizerWaitsForBaseModel) {
+  fake_broker_->InstallBaseModel(nullptr);
 
-  // StartSession must be called twice.
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_, StartSession(_, _))
-      .WillOnce(testing::Invoke(
-          [&](optimization_guide::ModelBasedCapabilityKey feature,
-              const std::optional<optimization_guide::SessionConfigParams>&
-                  config_params) {
-            // Returns a nullptr for the first call.
-            return nullptr;
-          }))
-      .WillOnce(testing::Invoke(
-          [&](optimization_guide::ModelBasedCapabilityKey feature,
-              const std::optional<optimization_guide::SessionConfigParams>&
-                  config_params) {
-            // Returns a MockSession for the second call.
-            return std::make_unique<optimization_guide::MockSession>();
-          }));
+  TestCreateSummarizerClient create_summarizer_client;
+  GetAIManagerRemote()->CreateSummarizer(
+      create_summarizer_client.BindNewPipeAndPassRemote(), GetDefaultOptions());
 
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_,
-              GetOnDeviceModelEligibility(_))
-      .WillOnce(testing::Invoke(
-          [&](optimization_guide::ModelBasedCapabilityKey feature) {
-            // Returning kConfigNotAvailableForFeature should trigger retry.
-            return optimization_guide::OnDeviceModelEligibilityReason::
-                kConfigNotAvailableForFeature;
-          }));
+  TestFuture<CreateSummarizerResult>& future =
+      create_summarizer_client.result();
+  task_environment()->FastForwardBy(base::Hours(1));
+  EXPECT_FALSE(future.IsReady());
 
-  optimization_guide::OnDeviceModelAvailabilityObserver* availability_observer =
-      nullptr;
-  base::RunLoop run_loop_for_add_observer;
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_,
-              AddOnDeviceModelAvailabilityChangeObserver(_, _))
-      .WillOnce(testing::Invoke(
-          [&](optimization_guide::ModelBasedCapabilityKey feature,
-              optimization_guide::OnDeviceModelAvailabilityObserver* observer) {
-            availability_observer = observer;
-            run_loop_for_add_observer.Quit();
-          }));
+  fake_broker_->InstallBaseModel(
+      std::make_unique<optimization_guide::FakeBaseModelAsset>());
 
-  mojo::Remote<blink::mojom::AISummarizer> summarizer_remote;
-  MockCreateSummarizerClient mock_create_summarizer_client;
-  base::RunLoop run_loop;
-  EXPECT_CALL(mock_create_summarizer_client, OnResult(_))
-      .WillOnce(testing::Invoke(
-          [&](mojo::PendingRemote<::blink::mojom::AISummarizer> summarizer) {
-            // Create Summarizer should succeed.
-            EXPECT_TRUE(summarizer);
-            run_loop.Quit();
-          }));
-
-  mojo::Remote<blink::mojom::AIManager> ai_manager = GetAIManagerRemote();
-  ai_manager->CreateSummarizer(
-      mock_create_summarizer_client.BindNewPipeAndPassRemote(),
-      GetDefaultOptions());
-
-  run_loop_for_add_observer.Run();
-  CHECK(availability_observer);
-  // Send `kConfigNotAvailableForFeature` first to the observer.
-  availability_observer->OnDeviceModelAvailabilityChanged(
-      optimization_guide::ModelBasedCapabilityKey::kSummarize,
-      optimization_guide::OnDeviceModelEligibilityReason::
-          kConfigNotAvailableForFeature);
-
-  // And then send `kConfigNotAvailableForFeature` to the observer.
-  availability_observer->OnDeviceModelAvailabilityChanged(
-      optimization_guide::ModelBasedCapabilityKey::kSummarize,
-      optimization_guide::OnDeviceModelEligibilityReason::kSuccess);
-
-  // OnResult() should be called.
-  run_loop.Run();
+  EXPECT_OK(future.Take());
 }
 
-TEST_F(AISummarizerTest,
-       CreateSummarizerAbortAfterConfigNotAvailableForFeature) {
-  SetupMockOptimizationGuideKeyedService();
+TEST_F(AISummarizerTest, CreateSummarizerWaitsForModelAdaptation) {
+  fake_broker_->model_provider().RemoveModel(
+      optimization_guide::proto::
+          OPTIMIZATION_TARGET_MODEL_EXECUTION_FEATURE_SUMMARIZE);
 
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_, StartSession(_, _))
-      .WillOnce(testing::Invoke(
-          [&](optimization_guide::ModelBasedCapabilityKey feature,
-              const std::optional<optimization_guide::SessionConfigParams>&
-                  config_params) { return nullptr; }));
+  TestCreateSummarizerClient create_summarizer_client;
+  GetAIManagerRemote()->CreateSummarizer(
+      create_summarizer_client.BindNewPipeAndPassRemote(), GetDefaultOptions());
 
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_,
-              GetOnDeviceModelEligibility(_))
-      .WillOnce(testing::Invoke(
-          [&](optimization_guide::ModelBasedCapabilityKey feature) {
-            // Returning kConfigNotAvailableForFeature should trigger retry.
-            return optimization_guide::OnDeviceModelEligibilityReason::
-                kConfigNotAvailableForFeature;
-          }));
+  TestFuture<CreateSummarizerResult>& future =
+      create_summarizer_client.result();
+  task_environment()->FastForwardBy(base::Hours(1));
+  EXPECT_FALSE(future.IsReady());
 
-  optimization_guide::OnDeviceModelAvailabilityObserver* availability_observer =
-      nullptr;
-  base::RunLoop run_loop_for_add_observer;
-  base::RunLoop run_loop_for_remove_observer;
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_,
-              AddOnDeviceModelAvailabilityChangeObserver(_, _))
-      .WillOnce(testing::Invoke(
-          [&](optimization_guide::ModelBasedCapabilityKey feature,
-              optimization_guide::OnDeviceModelAvailabilityObserver* observer) {
-            availability_observer = observer;
-            run_loop_for_add_observer.Quit();
-          }));
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_,
-              RemoveOnDeviceModelAvailabilityChangeObserver(_, _))
-      .WillOnce(testing::Invoke(
-          [&](optimization_guide::ModelBasedCapabilityKey feature,
-              optimization_guide::OnDeviceModelAvailabilityObserver* observer) {
-            EXPECT_EQ(availability_observer, observer);
-            run_loop_for_remove_observer.Quit();
-          }));
+  optimization_guide::FakeAdaptationAsset fake_asset(
+      {.config = CreateConfig()});
+  fake_broker_->UpdateModelAdaptation(fake_asset);
 
-  auto mock_create_summarizer_client =
-      std::make_unique<MockCreateSummarizerClient>();
-  mojo::Remote<blink::mojom::AIManager> ai_manager = GetAIManagerRemote();
-  ai_manager->CreateSummarizer(
-      mock_create_summarizer_client->BindNewPipeAndPassRemote(),
-      GetDefaultOptions());
-
-  run_loop_for_add_observer.Run();
-  CHECK(availability_observer);
-
-  // Reset `mock_create_summarizer_client` to abort the task of
-  // CreateSummarizer().
-  mock_create_summarizer_client.reset();
-
-  // RemoveOnDeviceModelAvailabilityChangeObserver should be called.
-  run_loop_for_remove_observer.Run();
+  EXPECT_OK(future.Take());
 }
 
-TEST_F(AISummarizerTest, WriteDefault) {
-  SetupMockOptimizationGuideKeyedService();
-  RunSimpleWriteTest(blink::mojom::AISummarizerType::kTLDR,
-                     blink::mojom::AISummarizerFormat::kPlainText,
-                     blink::mojom::AISummarizerLength::kMedium);
+TEST_F(AISummarizerTest, CreateSummarizerWaitsForTextSafetyModel) {
+  optimization_guide::FakeAdaptationAsset fake_asset(
+      {.config = CreateSafeConfig()});
+  fake_broker_->UpdateModelAdaptation(fake_asset);
+
+  TestCreateSummarizerClient create_summarizer_client;
+  GetAIManagerRemote()->CreateSummarizer(
+      create_summarizer_client.BindNewPipeAndPassRemote(), GetDefaultOptions());
+
+  TestFuture<CreateSummarizerResult>& future =
+      create_summarizer_client.result();
+  task_environment()->FastForwardBy(base::Hours(1));
+  EXPECT_FALSE(future.IsReady());
+
+  optimization_guide::FakeSafetyModelAsset safety_asset(CreateSafetyConfig());
+  fake_broker_->UpdateSafetyModel(safety_asset);
+
+  EXPECT_OK(future.Take());
 }
 
-TEST_F(AISummarizerTest, WriteWithOptions) {
-  SetupMockOptimizationGuideKeyedService();
+TEST_F(AISummarizerTest, CreateSummarizerSafetyConfigNotAvailable) {
+  optimization_guide::FakeAdaptationAsset fake_asset(
+      {.config = CreateSafeConfig()});
+  fake_broker_->UpdateModelAdaptation(fake_asset);
+  // Provide a safety asset that does not support summarizer.
+  optimization_guide::FakeSafetyModelAsset safety_asset([] {
+    auto safety_config = CreateSafetyConfig();
+    safety_config.set_feature(
+        optimization_guide::proto::MODEL_EXECUTION_FEATURE_TEST);
+    return safety_config;
+  }());
+  fake_broker_->UpdateSafetyModel(safety_asset);
+
+  TestCreateSummarizerClient create_summarizer_client;
+  GetAIManagerRemote()->CreateSummarizer(
+      create_summarizer_client.BindNewPipeAndPassRemote(), GetDefaultOptions());
+
+  CreateSummarizerResult result = create_summarizer_client.result().Take();
+  EXPECT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().error,
+            blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+}
+
+TEST_F(AISummarizerTest, CreateSummarizerUnableToCalculateTokenSize) {
+  // Incorrect `request_base_name` cause session to fail constructing input
+  // string and checking token size.
+  auto config = CreateConfig();
+  auto& input_config = *config.mutable_input_config();
+  input_config.set_request_base_name("InvalidRequestBaseName");
+
+  optimization_guide::FakeAdaptationAsset fake_asset({.config = config});
+  fake_broker_->UpdateModelAdaptation(fake_asset);
+
+  TestCreateSummarizerClient create_summarizer_client;
+  GetAIManagerRemote()->CreateSummarizer(
+      create_summarizer_client.BindNewPipeAndPassRemote(), GetDefaultOptions());
+
+  CreateSummarizerResult result = create_summarizer_client.result().Take();
+  EXPECT_FALSE(result.has_value());
+  EXPECT_EQ(
+      result.error().error,
+      blink::mojom::AIManagerCreateClientError::kUnableToCalculateTokenSize);
+}
+
+TEST_F(AISummarizerTest, CreateSummarizerContextLimitExceededError) {
+  fake_broker_->settings().set_size_in_tokens(
+      blink::mojom::kWritingAssistanceMaxInputTokenSize + 1);
+
+  TestCreateSummarizerClient create_summarizer_client;
+  GetAIManagerRemote()->CreateSummarizer(
+      create_summarizer_client.BindNewPipeAndPassRemote(), GetDefaultOptions());
+
+  CreateSummarizerResult result = create_summarizer_client.result().Take();
+  EXPECT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().error,
+            blink::mojom::AIManagerCreateClientError::kInitialInputTooLarge);
+  EXPECT_EQ(result.error().quota_error_info->requested,
+            blink::mojom::kWritingAssistanceMaxInputTokenSize + 1);
+  EXPECT_EQ(result.error().quota_error_info->quota,
+            blink::mojom::kWritingAssistanceMaxInputTokenSize);
+}
+
+TEST_F(AISummarizerTest, SummarizeDefault) {
+  RunSimpleSummarizeTest(blink::mojom::AISummarizerType::kTLDR,
+                         blink::mojom::AISummarizerFormat::kPlainText,
+                         blink::mojom::AISummarizerLength::kMedium);
+}
+
+TEST_F(AISummarizerTest, SummarizeWithOptions) {
   blink::mojom::AISummarizerType types[]{
       blink::mojom::AISummarizerType::kTLDR,
       blink::mojom::AISummarizerType::kKeyPoints,
@@ -435,395 +509,227 @@ TEST_F(AISummarizerTest, WriteWithOptions) {
       for (const auto& length : lengths) {
         SCOPED_TRACE(testing::Message()
                      << type << " " << format << " " << length);
-        RunSimpleWriteTest(type, format, length);
+        RunSimpleSummarizeTest(type, format, length);
       }
     }
   }
 }
 
-TEST_F(AISummarizerTest, WriteError) {
-  SetupMockOptimizationGuideKeyedService();
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_, StartSession(_, _))
-      .WillOnce(testing::Invoke([&](optimization_guide::ModelBasedCapabilityKey
-                                        feature,
-                                    const std::optional<
-                                        optimization_guide::
-                                            SessionConfigParams>&
-                                        config_params) {
-        auto session = std::make_unique<optimization_guide::MockSession>();
+TEST_F(AISummarizerTest, InputLimitExceededError) {
+  auto summarizer_remote = GetAISummarizerRemote();
 
-        EXPECT_CALL(*session, ExecuteModel(_, _))
-            .WillOnce(testing::Invoke(
-                [](const google::protobuf::MessageLite& request_metadata,
-                   optimization_guide::
-                       OptimizationGuideModelExecutionResultStreamingCallback
-                           callback) {
-                  AITestUtils::CheckSummarizeRequest(
-                      request_metadata, kSharedContextString, kContextString,
-                      *GetDefaultExpectedOptions(), kInputString);
-                  callback.Run(CreateExecutionErrorResult(
-                      optimization_guide::OptimizationGuideModelExecutionError::
-                          FromModelExecutionError(
-                              optimization_guide::
-                                  OptimizationGuideModelExecutionError::
-                                      ModelExecutionError::kPermissionDenied)));
-                }));
-        return session;
-      }));
+  fake_broker_->settings().set_size_in_tokens(
+      blink::mojom::kWritingAssistanceMaxInputTokenSize + 1);
 
-  mojo::Remote<blink::mojom::AISummarizer> summarizer_remote;
-  {
-    MockCreateSummarizerClient mock_create_summarizer_client;
-    base::RunLoop run_loop;
-    EXPECT_CALL(mock_create_summarizer_client, OnResult(_))
-        .WillOnce(testing::Invoke(
-            [&](mojo::PendingRemote<::blink::mojom::AISummarizer> Summarizer) {
-              EXPECT_TRUE(Summarizer);
-              summarizer_remote = mojo::Remote<blink::mojom::AISummarizer>(
-                  std::move(Summarizer));
-              run_loop.Quit();
-            }));
-
-    mojo::Remote<blink::mojom::AIManager> ai_manager = GetAIManagerRemote();
-    ai_manager->CreateSummarizer(
-        mock_create_summarizer_client.BindNewPipeAndPassRemote(),
-        GetDefaultOptions());
-    run_loop.Run();
-  }
-  AITestUtils::MockModelStreamingResponder mock_responder;
-
-  base::RunLoop run_loop;
-  EXPECT_CALL(mock_responder, OnError(_))
-      .WillOnce(testing::Invoke([&](blink::mojom::ModelStreamingResponseStatus
-                                        status) {
-        EXPECT_EQ(
-            status,
-            blink::mojom::ModelStreamingResponseStatus::kErrorPermissionDenied);
-        run_loop.Quit();
-      }));
-
+  AITestUtils::TestStreamingResponder responder;
   summarizer_remote->Summarize(kInputString, kContextString,
-                               mock_responder.BindNewPipeAndPassRemote());
-  run_loop.Run();
+                               responder.BindRemote());
+  EXPECT_FALSE(responder.WaitForCompletion());
+  EXPECT_EQ(responder.error_status(),
+            blink::mojom::ModelStreamingResponseStatus::kErrorInputTooLarge);
+  ASSERT_EQ(responder.quota_error_info().requested,
+            blink::mojom::kWritingAssistanceMaxInputTokenSize + 1);
+  ASSERT_EQ(responder.quota_error_info().quota,
+            blink::mojom::kWritingAssistanceMaxInputTokenSize);
 }
 
-TEST_F(AISummarizerTest, WriteMultipleResponse) {
-  SetupMockOptimizationGuideKeyedService();
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_, StartSession(_, _))
-      .WillOnce(testing::Invoke([&](optimization_guide::ModelBasedCapabilityKey
-                                        feature,
-                                    const std::optional<
-                                        optimization_guide::
-                                            SessionConfigParams>&
-                                        config_params) {
-        auto session = std::make_unique<optimization_guide::MockSession>();
+TEST_F(AISummarizerTest, SummarizeMultipleResponse) {
+  auto summarizer_remote = GetAISummarizerRemote();
 
-        EXPECT_CALL(*session, ExecuteModel(_, _))
-            .WillOnce(testing::Invoke(
-                [](const google::protobuf::MessageLite& request_metadata,
-                   optimization_guide::
-                       OptimizationGuideModelExecutionResultStreamingCallback
-                           callback) {
-                  AITestUtils::CheckSummarizeRequest(
-                      request_metadata, kSharedContextString, kContextString,
-                      *GetDefaultExpectedOptions(), kInputString);
+  std::vector<std::string> result = {"Result ", "text"};
+  fake_broker_->settings().set_execute_result(result);
+  EXPECT_THAT(Summarize(*summarizer_remote, kInputString, kContextString),
+              ElementsAreArray(result));
+}
 
-                  callback.Run(
-                      CreateExecutionResult("Result ", /*is_complete=*/false));
-                  callback.Run(CreateExecutionResult("Result text",
-                                                     /*is_complete=*/true));
-                }));
-        return session;
-      }));
+TEST_F(AISummarizerTest, MultipleSummarize) {
+  auto summarizer_remote = GetAISummarizerRemote();
 
-  mojo::Remote<blink::mojom::AISummarizer> summarizer_remote;
-  {
-    MockCreateSummarizerClient mock_create_summarizer_client;
-    base::RunLoop run_loop;
-    EXPECT_CALL(mock_create_summarizer_client, OnResult(_))
-        .WillOnce(testing::Invoke(
-            [&](mojo::PendingRemote<::blink::mojom::AISummarizer> summarizer) {
-              EXPECT_TRUE(summarizer);
-              summarizer_remote = mojo::Remote<blink::mojom::AISummarizer>(
-                  std::move(summarizer));
-              run_loop.Quit();
-            }));
+  std::vector<std::string> result = {"Result ", "text"};
+  fake_broker_->settings().set_execute_result(result);
+  EXPECT_THAT(Summarize(*summarizer_remote, kInputString, kContextString),
+              ElementsAreArray(result));
 
-    mojo::Remote<blink::mojom::AIManager> ai_manager = GetAIManagerRemote();
-    ai_manager->CreateSummarizer(
-        mock_create_summarizer_client.BindNewPipeAndPassRemote(),
-        GetDefaultOptions());
-    run_loop.Run();
-  }
-  AITestUtils::MockModelStreamingResponder mock_responder;
+  std::vector<std::string> result2 = {"Result ", "text ", "2"};
+  fake_broker_->settings().set_execute_result(result2);
+  EXPECT_THAT(Summarize(*summarizer_remote, "input string 2", "test context 2"),
+              ElementsAreArray(result2));
+}
 
-  base::RunLoop run_loop;
-  EXPECT_CALL(mock_responder, OnStreaming(_, _))
-      .WillOnce(testing::Invoke(
-          [&](const std::string& text,
-              blink::mojom::ModelStreamingResponderAction action) {
-            EXPECT_THAT(text, "Result ");
-            EXPECT_EQ(action,
-                      blink::mojom::ModelStreamingResponderAction::kReplace);
-          }))
-      .WillOnce(testing::Invoke(
-          [&](const std::string& text,
-              blink::mojom::ModelStreamingResponderAction action) {
-            EXPECT_THAT(text, "Result text");
-            EXPECT_EQ(action,
-                      blink::mojom::ModelStreamingResponderAction::kReplace);
-          }));
+TEST_F(AISummarizerTest, MeasureUsage) {
+  auto summarizer_remote = GetAISummarizerRemote();
 
-  EXPECT_CALL(mock_responder, OnCompletion(_))
-      .WillOnce(testing::Invoke(
-          [&](blink::mojom::ModelExecutionContextInfoPtr context_info) {
-            run_loop.Quit();
-          }));
+  base::test::TestFuture<std::optional<uint32_t>> measure_future;
+  summarizer_remote->MeasureUsage(kInputString, kContextString,
+                                  measure_future.GetCallback());
 
+  std::string context =
+      AISummarizer::CombineContexts(kSharedContextString, kContextString);
+  EXPECT_EQ(measure_future.Get(),
+            std::string(kInputString).size() + context.size());
+}
+
+TEST_F(AISummarizerTest, Priority) {
+  fake_broker_->settings().set_execute_result({"hi"});
+  auto summarizer_remote = GetAISummarizerRemote();
+
+  EXPECT_THAT(Summarize(*summarizer_remote, kInputString, kContextString),
+              ElementsAre("hi"));
+
+  main_rfh()->GetRenderWidgetHost()->GetView()->Hide();
+  EXPECT_THAT(Summarize(*summarizer_remote, kInputString, kContextString),
+              ElementsAre("Priority: background", "hi"));
+
+  main_rfh()->GetRenderWidgetHost()->GetView()->Show();
+  EXPECT_THAT(Summarize(*summarizer_remote, kInputString, kContextString),
+              ElementsAre("hi"));
+}
+
+TEST_F(AISummarizerTest, TextSafetyInput) {
+  optimization_guide::FakeAdaptationAsset fake_asset(
+      {.config = CreateSafeConfig()});
+  fake_broker_->UpdateModelAdaptation(fake_asset);
+  optimization_guide::FakeSafetyModelAsset safety_asset(CreateSafetyConfig());
+  fake_broker_->UpdateSafetyModel(safety_asset);
+
+  fake_broker_->settings().set_execute_result({"hi"});
+  auto summarizer_remote = GetAISummarizerRemote();
+  EXPECT_THAT(Summarize(*summarizer_remote, kInputString, kContextString),
+              ElementsAre("hi"));
+
+  AITestUtils::TestStreamingResponder responder;
+  summarizer_remote->Summarize("unsafe", kContextString,
+                               responder.BindRemote());
+  EXPECT_FALSE(responder.WaitForCompletion());
+  EXPECT_EQ(responder.error_status(),
+            blink::mojom::ModelStreamingResponseStatus::kErrorFiltered);
+}
+
+TEST_F(AISummarizerTest, TextSafetyContext) {
+  optimization_guide::FakeAdaptationAsset fake_asset(
+      {.config = CreateSafeConfig()});
+  fake_broker_->UpdateModelAdaptation(fake_asset);
+  optimization_guide::FakeSafetyModelAsset safety_asset(CreateSafetyConfig());
+  fake_broker_->UpdateSafetyModel(safety_asset);
+
+  fake_broker_->settings().set_execute_result({"hi"});
+  auto summarizer_remote = GetAISummarizerRemote();
+  EXPECT_THAT(Summarize(*summarizer_remote, kInputString, kContextString),
+              ElementsAre("hi"));
+
+  AITestUtils::TestStreamingResponder responder;
+  summarizer_remote->Summarize(kInputString, "unsafe", responder.BindRemote());
+  EXPECT_FALSE(responder.WaitForCompletion());
+  EXPECT_EQ(responder.error_status(),
+            blink::mojom::ModelStreamingResponseStatus::kErrorFiltered);
+}
+
+TEST_F(AISummarizerTest, TextSafetySharedContext) {
+  optimization_guide::FakeAdaptationAsset fake_asset(
+      {.config = CreateSafeConfig()});
+  fake_broker_->UpdateModelAdaptation(fake_asset);
+  optimization_guide::FakeSafetyModelAsset safety_asset(CreateSafetyConfig());
+  fake_broker_->UpdateSafetyModel(safety_asset);
+
+  const auto options = blink::mojom::AISummarizerCreateOptions::New(
+      "unsafe", blink::mojom::AISummarizerType::kTLDR,
+      blink::mojom::AISummarizerFormat::kPlainText,
+      blink::mojom::AISummarizerLength::kMedium,
+      blink::mojom::PerformancePreference::kAuto,
+      /*expected_input_languages=*/std::vector<AILanguageCodePtr>(),
+      /*expected_context_languages=*/std::vector<AILanguageCodePtr>(),
+      /*output_language=*/AILanguageCode::New(""));
+
+  mojo::Remote<blink::mojom::AISummarizer> summarizer_remote =
+      GetAISummarizerRemote(options.Clone());
+  AITestUtils::TestStreamingResponder responder;
   summarizer_remote->Summarize(kInputString, kContextString,
-                               mock_responder.BindNewPipeAndPassRemote());
-  run_loop.Run();
+                               responder.BindRemote());
+  EXPECT_FALSE(responder.WaitForCompletion());
+  EXPECT_EQ(responder.error_status(),
+            blink::mojom::ModelStreamingResponseStatus::kErrorFiltered);
 }
 
-TEST_F(AISummarizerTest, MultipleWrite) {
-  SetupMockOptimizationGuideKeyedService();
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_, StartSession(_, _))
-      .WillOnce(testing::Invoke([&](optimization_guide::ModelBasedCapabilityKey
-                                        feature,
-                                    const std::optional<
-                                        optimization_guide::
-                                            SessionConfigParams>&
-                                        config_params) {
-        auto session = std::make_unique<optimization_guide::MockSession>();
+TEST_F(AISummarizerTest, TextSafetyOutput) {
+  optimization_guide::FakeAdaptationAsset fake_asset(
+      {.config = CreateSafeConfig()});
+  fake_broker_->UpdateModelAdaptation(fake_asset);
+  optimization_guide::FakeSafetyModelAsset safety_asset([] {
+    auto safety_config = CreateSafetyConfig();
+    safety_config.mutable_partial_output_checks()->set_minimum_tokens(1000);
+    return safety_config;
+  }());
+  fake_broker_->UpdateSafetyModel(safety_asset);
 
-        EXPECT_CALL(*session, ExecuteModel(_, _))
-            .WillOnce(testing::Invoke(
-                [](const google::protobuf::MessageLite& request_metadata,
-                   optimization_guide::
-                       OptimizationGuideModelExecutionResultStreamingCallback
-                           callback) {
-                  AITestUtils::CheckSummarizeRequest(
-                      request_metadata, kSharedContextString, kContextString,
-                      *GetDefaultExpectedOptions(), kInputString);
-                  callback.Run(CreateExecutionResult("Result text",
-                                                     /*is_complete=*/true));
-                }))
-            .WillOnce(testing::Invoke(
-                [](const google::protobuf::MessageLite& request_metadata,
-                   optimization_guide::
-                       OptimizationGuideModelExecutionResultStreamingCallback
-                           callback) {
-                  AITestUtils::CheckSummarizeRequest(
-                      request_metadata, kSharedContextString, "test context 2",
-                      *GetDefaultExpectedOptions(), "input string 2");
-                  callback.Run(CreateExecutionResult("Result text 2",
-                                                     /*is_complete=*/true));
-                }));
-        return session;
-      }));
-
-  mojo::Remote<blink::mojom::AISummarizer> summarizer_remote;
-  {
-    MockCreateSummarizerClient mock_create_summarizer_client;
-    base::RunLoop run_loop;
-    EXPECT_CALL(mock_create_summarizer_client, OnResult(_))
-        .WillOnce(testing::Invoke(
-            [&](mojo::PendingRemote<::blink::mojom::AISummarizer> summarizer) {
-              EXPECT_TRUE(summarizer);
-              summarizer_remote = mojo::Remote<blink::mojom::AISummarizer>(
-                  std::move(summarizer));
-              run_loop.Quit();
-            }));
-
-    mojo::Remote<blink::mojom::AIManager> ai_manager = GetAIManagerRemote();
-    ai_manager->CreateSummarizer(
-        mock_create_summarizer_client.BindNewPipeAndPassRemote(),
-        GetDefaultOptions());
-    run_loop.Run();
-  }
-  {
-    AITestUtils::MockModelStreamingResponder mock_responder;
-    base::RunLoop run_loop;
-    EXPECT_CALL(mock_responder, OnStreaming(_, _))
-        .WillOnce(testing::Invoke(
-            [&](const std::string& text,
-                blink::mojom::ModelStreamingResponderAction action) {
-              EXPECT_THAT(text, "Result text");
-              EXPECT_EQ(action,
-                        blink::mojom::ModelStreamingResponderAction::kReplace);
-            }));
-
-    EXPECT_CALL(mock_responder, OnCompletion(_))
-        .WillOnce(testing::Invoke(
-            [&](blink::mojom::ModelExecutionContextInfoPtr context_info) {
-              run_loop.Quit();
-            }));
-
-    summarizer_remote->Summarize(kInputString, kContextString,
-                                 mock_responder.BindNewPipeAndPassRemote());
-    run_loop.Run();
-  }
-  {
-    AITestUtils::MockModelStreamingResponder mock_responder;
-    base::RunLoop run_loop;
-    EXPECT_CALL(mock_responder, OnStreaming(_, _))
-        .WillOnce(testing::Invoke(
-            [&](const std::string& text,
-                blink::mojom::ModelStreamingResponderAction action) {
-              EXPECT_THAT(text, "Result text 2");
-              EXPECT_EQ(action,
-                        blink::mojom::ModelStreamingResponderAction::kReplace);
-            }));
-
-    EXPECT_CALL(mock_responder, OnCompletion(_))
-        .WillOnce(testing::Invoke(
-            [&](blink::mojom::ModelExecutionContextInfoPtr context_info) {
-              run_loop.Quit();
-            }));
-
-    summarizer_remote->Summarize("input string 2", "test context 2",
-                                 mock_responder.BindNewPipeAndPassRemote());
-    run_loop.Run();
-  }
-}
-
-TEST_F(AISummarizerTest, ResponderDisconnected) {
-  SetupMockOptimizationGuideKeyedService();
-
-  base::RunLoop run_loop_for_callback;
-  optimization_guide::OptimizationGuideModelExecutionResultStreamingCallback
-      streaming_callback;
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_, StartSession(_, _))
-      .WillOnce(testing::Invoke([&](optimization_guide::ModelBasedCapabilityKey
-                                        feature,
-                                    const std::optional<
-                                        optimization_guide::
-                                            SessionConfigParams>&
-                                        config_params) {
-        auto session = std::make_unique<optimization_guide::MockSession>();
-        EXPECT_CALL(*session, ExecuteModel(_, _))
-            .WillOnce(testing::Invoke(
-                [&](const google::protobuf::MessageLite& request_metadata,
-                    optimization_guide::
-                        OptimizationGuideModelExecutionResultStreamingCallback
-                            callback) {
-                  AITestUtils::CheckSummarizeRequest(
-                      request_metadata, kSharedContextString, kContextString,
-                      *GetDefaultExpectedOptions(), kInputString);
-                  streaming_callback = std::move(callback);
-                  run_loop_for_callback.Quit();
-                }));
-        return session;
-      }));
-
-  mojo::Remote<blink::mojom::AISummarizer> summarizer_remote;
-  {
-    MockCreateSummarizerClient mock_create_summarizer_client;
-    base::RunLoop run_loop;
-    EXPECT_CALL(mock_create_summarizer_client, OnResult(_))
-        .WillOnce(testing::Invoke(
-            [&](mojo::PendingRemote<::blink::mojom::AISummarizer> summarizer) {
-              EXPECT_TRUE(summarizer);
-              summarizer_remote = mojo::Remote<blink::mojom::AISummarizer>(
-                  std::move(summarizer));
-              run_loop.Quit();
-            }));
-
-    mojo::Remote<blink::mojom::AIManager> ai_manager = GetAIManagerRemote();
-    ai_manager->CreateSummarizer(
-        mock_create_summarizer_client.BindNewPipeAndPassRemote(),
-        GetDefaultOptions());
-    run_loop.Run();
-  }
-  std::unique_ptr<AITestUtils::MockModelStreamingResponder> mock_responder =
-      std::make_unique<AITestUtils::MockModelStreamingResponder>();
+  // Fake text safety checker looks for the string "unsafe".
+  fake_broker_->settings().set_execute_result(
+      {"a", "b", "c", "d", "e", "f", "g", "unsafe", "h"});
+  auto summarizer_remote = GetAISummarizerRemote();
+  AITestUtils::TestStreamingResponder responder;
   summarizer_remote->Summarize(kInputString, kContextString,
-                               mock_responder->BindNewPipeAndPassRemote());
-  mock_responder.reset();
-  // Call RunUntilIdle() to disconnect the ModelStreamingResponder mojo remote
-  // interface in AISummarizer.
-  task_environment()->RunUntilIdle();
-
-  run_loop_for_callback.Run();
-  ASSERT_TRUE(streaming_callback);
-  streaming_callback.Run(CreateExecutionResult("Result text",
-                                               /*is_complete=*/true));
-  task_environment()->RunUntilIdle();
+                               responder.BindRemote());
+  EXPECT_FALSE(responder.WaitForCompletion());
+  EXPECT_EQ(responder.error_status(),
+            blink::mojom::ModelStreamingResponseStatus::kErrorFiltered);
+  EXPECT_TRUE(responder.responses().empty());
 }
 
-TEST_F(AISummarizerTest, SummarizerDisconnected) {
-  SetupMockOptimizationGuideKeyedService();
+TEST_F(AISummarizerTest, TextSafetyOutputPartial) {
+  optimization_guide::FakeAdaptationAsset fake_asset(
+      {.config = CreateSafeConfig()});
+  fake_broker_->UpdateModelAdaptation(fake_asset);
+  optimization_guide::FakeSafetyModelAsset safety_asset([] {
+    auto safety_config = CreateSafetyConfig();
+    safety_config.mutable_partial_output_checks()->set_minimum_tokens(3);
+    safety_config.mutable_partial_output_checks()->set_token_interval(2);
+    return safety_config;
+  }());
+  fake_broker_->UpdateSafetyModel(safety_asset);
 
-  base::RunLoop run_loop_for_callback;
-  optimization_guide::OptimizationGuideModelExecutionResultStreamingCallback
-      streaming_callback;
-  EXPECT_CALL(*mock_optimization_guide_keyed_service_, StartSession(_, _))
-      .WillOnce(testing::Invoke([&](optimization_guide::ModelBasedCapabilityKey
-                                        feature,
-                                    const std::optional<
-                                        optimization_guide::
-                                            SessionConfigParams>&
-                                        config_params) {
-        auto session = std::make_unique<optimization_guide::MockSession>();
-        EXPECT_CALL(*session, ExecuteModel(_, _))
-            .WillOnce(testing::Invoke(
-                [&](const google::protobuf::MessageLite& request_metadata,
-                    optimization_guide::
-                        OptimizationGuideModelExecutionResultStreamingCallback
-                            callback) {
-                  AITestUtils::CheckSummarizeRequest(
-                      request_metadata, kSharedContextString, kContextString,
-                      *GetDefaultExpectedOptions(), kInputString);
-                  streaming_callback = std::move(callback);
-                  run_loop_for_callback.Quit();
-                }));
-        return session;
-      }));
-
-  mojo::Remote<blink::mojom::AISummarizer> summarizer_remote;
-  {
-    MockCreateSummarizerClient mock_create_summarizer_client;
-    base::RunLoop run_loop;
-    EXPECT_CALL(mock_create_summarizer_client, OnResult(_))
-        .WillOnce(testing::Invoke(
-            [&](mojo::PendingRemote<::blink::mojom::AISummarizer> summarizer) {
-              EXPECT_TRUE(summarizer);
-              summarizer_remote = mojo::Remote<blink::mojom::AISummarizer>(
-                  std::move(summarizer));
-              run_loop.Quit();
-            }));
-
-    mojo::Remote<blink::mojom::AIManager> ai_manager = GetAIManagerRemote();
-    ai_manager->CreateSummarizer(
-        mock_create_summarizer_client.BindNewPipeAndPassRemote(),
-        GetDefaultOptions());
-    run_loop.Run();
-  }
-
-  AITestUtils::MockModelStreamingResponder mock_responder;
-  base::RunLoop run_loop_for_response;
-  EXPECT_CALL(mock_responder, OnError(_))
-      .WillOnce(testing::Invoke([&](blink::mojom::ModelStreamingResponseStatus
-                                        status) {
-        EXPECT_EQ(
-            status,
-            blink::mojom::ModelStreamingResponseStatus::kErrorSessionDestroyed);
-        run_loop_for_response.Quit();
-      }));
-
+  // Fake text safety checker looks for the string "unsafe".
+  fake_broker_->settings().set_execute_result(
+      {"a", "b", "c", "d", "e", "f", "g", "unsafe", "h"});
+  auto summarizer_remote = GetAISummarizerRemote();
+  AITestUtils::TestStreamingResponder responder;
   summarizer_remote->Summarize(kInputString, kContextString,
-                               mock_responder.BindNewPipeAndPassRemote());
-
-  run_loop_for_callback.Run();
-
-  // Disconnect the Summarizer handle.
-  summarizer_remote.reset();
-
-  // Call RunUntilIdle() to destroy AISummarizer.
-  task_environment()->RunUntilIdle();
-
-  ASSERT_TRUE(streaming_callback);
-  streaming_callback.Run(CreateExecutionResult("Result text",
-                                               /*is_complete=*/true));
-  run_loop_for_response.Run();
+                               responder.BindRemote());
+  EXPECT_FALSE(responder.WaitForCompletion());
+  EXPECT_EQ(responder.error_status(),
+            blink::mojom::ModelStreamingResponseStatus::kErrorFiltered);
+  // Partial checks should still allow some output to stream.
+  EXPECT_THAT(responder.responses(), ElementsAre("abc", "de", "fg"));
 }
+
+TEST_F(AISummarizerTest, ServiceCrash) {
+  fake_broker_->settings().set_execute_result({"hi"});
+
+  auto summarizer_remote = GetAISummarizerRemote();
+  AITestUtils::TestStreamingResponder responder;
+  summarizer_remote->Summarize(kInputString, kContextString,
+                               responder.BindRemote());
+  fake_broker_->CrashService();
+
+  EXPECT_FALSE(responder.WaitForCompletion());
+  EXPECT_EQ(responder.error_status(),
+            blink::mojom::ModelStreamingResponseStatus::kErrorGenericFailure);
+
+  summarizer_remote = GetAISummarizerRemote();
+  EXPECT_THAT(Summarize(*summarizer_remote, kInputString, kContextString),
+              ElementsAre("hi"));
+}
+
+TEST_F(AISummarizerTest, CrashRecoveryMeasureInputUsage) {
+  auto summarizer_remote = GetAISummarizerRemote();
+  fake_broker_->CrashService();
+
+  base::test::TestFuture<std::optional<uint32_t>> measure_future;
+  summarizer_remote->MeasureUsage(kInputString, kContextString,
+                                  measure_future.GetCallback());
+
+  std::string context =
+      AISummarizer::CombineContexts(kSharedContextString, kContextString);
+  EXPECT_EQ(measure_future.Get(),
+            std::string(kInputString).size() + context.size());
+}
+
+}  // namespace

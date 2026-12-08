@@ -4,6 +4,8 @@
 
 #include "chrome/browser/web_applications/preinstalled_web_app_utils.h"
 
+#include <variant>
+
 #include "base/files/file_path.h"
 #include "base/json/json_reader.h"
 #include "base/memory/scoped_refptr.h"
@@ -58,15 +60,15 @@ class PreinstalledWebAppUtilsTest : public testing::Test {
 
   std::optional<ExternalInstallOptions> ParseConfig(
       const char* app_config_string) {
-    std::optional<base::Value> app_config =
-        base::JSONReader::Read(app_config_string);
+    std::optional<base::Value> app_config = base::JSONReader::Read(
+        app_config_string, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
     DCHECK(app_config);
     auto file_utils = base::MakeRefCounted<FileUtilsWrapper>();
     OptionsOrError result =
         ::web_app::ParseConfig(*file_utils, /*dir=*/base::FilePath(),
                                /*file=*/base::FilePath(), app_config.value());
     if (ExternalInstallOptions* options =
-            absl::get_if<ExternalInstallOptions>(&result)) {
+            std::get_if<ExternalInstallOptions>(&result)) {
       return std::move(*options);
     }
     return std::nullopt;
@@ -74,15 +76,15 @@ class PreinstalledWebAppUtilsTest : public testing::Test {
 
   std::optional<WebAppInstallInfoFactory> ParseOfflineManifest(
       const char* offline_manifest_string) {
-    std::optional<base::Value> offline_manifest =
-        base::JSONReader::Read(offline_manifest_string);
+    std::optional<base::Value> offline_manifest = base::JSONReader::Read(
+        offline_manifest_string, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
     DCHECK(offline_manifest);
     WebAppInstallInfoFactoryOrError result = ::web_app::ParseOfflineManifest(
         *file_utils_, base::FilePath(FILE_PATH_LITERAL("test_dir")),
         base::FilePath(FILE_PATH_LITERAL("test_dir/test.json")),
         *offline_manifest);
     if (WebAppInstallInfoFactory* factory =
-            absl::get_if<WebAppInstallInfoFactory>(&result)) {
+            std::get_if<WebAppInstallInfoFactory>(&result)) {
       return std::move(*factory);
     }
     return std::nullopt;

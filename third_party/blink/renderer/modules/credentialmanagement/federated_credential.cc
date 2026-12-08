@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/modules/credentialmanagement/federated_credential.h"
 
+#include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_macros.h"
 #include "third_party/blink/public/web/modules/credentialmanagement/throttle_helper.h"
 #include "third_party/blink/public/web/web_frame.h"
@@ -60,7 +61,7 @@ FederatedCredential* FederatedCredential::Create(
     const String& name,
     const KURL& icon_url) {
   return MakeGarbageCollected<FederatedCredential>(
-      id, provider, name, icon_url.IsEmpty() ? blink::KURL() : icon_url);
+      id, provider, name, icon_url.IsEmpty() ? NullUrl() : icon_url);
 }
 
 FederatedCredential::FederatedCredential(
@@ -82,7 +83,7 @@ bool FederatedCredential::IsFederatedCredential() const {
 void SetIdpSigninStatus(const blink::LocalFrameToken& local_frame_token,
                         const url::Origin& origin,
                         mojom::blink::IdpSigninStatus status) {
-  CHECK(WTF::IsMainThread());
+  CHECK(IsMainThread());
   LocalFrame* local_frame = LocalFrame::FromFrameToken(local_frame_token);
   // Null checking DomWindow() and GetFrame() for detached frame case. See
   // https://crbug.com/382646175 for details.
@@ -93,7 +94,8 @@ void SetIdpSigninStatus(const blink::LocalFrameToken& local_frame_token,
   auto* auth_request = CredentialManagerProxy::From(local_frame->DomWindow())
                            ->FederatedAuthRequest();
   auth_request->SetIdpSigninStatus(SecurityOrigin::CreateFromUrlOrigin(origin),
-                                   status, /*options=*/nullptr);
+                                   status, /*options=*/nullptr,
+                                   base::DoNothing());
 }
 
 }  // namespace blink

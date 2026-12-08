@@ -10,13 +10,10 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/observer_list.h"
 #include "build/build_config.h"
-#include "build/chromeos_buildflags.h"
 #include "chrome/browser/bad_message.h"
 #include "chrome/browser/printing/print_preview_dialog_controller.h"
 #include "chrome/browser/ui/webui/print_preview/print_preview_ui.h"
@@ -150,13 +147,13 @@ bool PrintViewManager::BasicPrint(content::RenderFrameHost* rfh) {
 bool PrintViewManager::PrintPreviewNow(content::RenderFrameHost* rfh,
                                        bool has_selection) {
   return PrintPreview(rfh,
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
                       mojo::NullAssociatedRemote(),
 #endif
                       has_selection);
 }
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
 bool PrintViewManager::PrintPreviewWithPrintRenderer(
     content::RenderFrameHost* rfh,
     mojo::PendingAssociatedRemote<mojom::PrintRenderer> print_renderer) {
@@ -282,13 +279,13 @@ void PrintViewManager::SetReceiverImplForTesting(PrintManager* impl) {
 
 bool PrintViewManager::PrintPreview(
     content::RenderFrameHost* rfh,
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
     mojo::PendingAssociatedRemote<mojom::PrintRenderer> print_renderer,
 #endif
     bool has_selection) {
   // Users can send print commands all they want and it is beyond
   // PrintViewManager's control. Just ignore the extra commands.
-  // See http://crbug.com/136842 for example.
+  // See http://crbug.com/40240300 for example.
   if (print_preview_state_ != NOT_PREVIEWING)
     return false;
 
@@ -297,7 +294,7 @@ bool PrintViewManager::PrintPreview(
     return false;
 
   GetPrintRenderFrame(rfh)->InitiatePrintPreview(
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
       std::move(print_renderer),
 #endif
       has_selection);
@@ -334,15 +331,14 @@ void PrintViewManager::SetupScriptedPrintPreview(
     return;
   }
 
-  if (base::FeatureList::IsEnabled(kCheckPrintRfhIsActive) &&
-      !rfh->IsActive()) {
+  if (!rfh->IsActive()) {
     // Only active RFHs should show UI elements.
     std::move(callback).Run();
     return;
   }
 
   auto& map = GetScriptedPrintPreviewClosureMap();
-  if (base::Contains(map, rph)) {
+  if (map.contains(rph)) {
     // Renderer already handling window.print(). Abort this attempt to prevent
     // the renderer from having multiple nested loops. If multiple nested loops
     // existed, then they have to exit in the right order and that is messy.
@@ -412,7 +408,7 @@ void PrintViewManager::OnScriptedPrintPreviewCallback(
     return;
 
   // Running a dialog causes an exit to webpage-initiated fullscreen.
-  // http://crbug.com/728276
+  // http://crbug.com/41322524
   if (web_contents()->IsFullscreen())
     web_contents()->ExitFullscreen(true);
 

@@ -5,28 +5,31 @@
 #ifndef CHROME_BROWSER_ENTERPRISE_CONNECTORS_TEST_DEEP_SCANNING_TEST_UTILS_H_
 #define CHROME_BROWSER_ENTERPRISE_CONNECTORS_TEST_DEEP_SCANNING_TEST_UTILS_H_
 
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "base/containers/flat_map.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/deep_scanning_utils.h"
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/enterprise/common/proto/connectors.pb.h"
+#include "components/enterprise/common/proto/synced/browser_events.pb.h"
 #include "components/enterprise/connectors/core/reporting_test_utils.h"
 #include "components/enterprise/data_controls/core/browser/verdict.h"
-#include "components/safe_browsing/core/common/proto/realtimeapi.pb.h"
-#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "extensions/buildflags/buildflags.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "chrome/common/extensions/api/enterprise_reporting_private.h"
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+
+class Profile;
 
 namespace policy {
 class MockCloudPolicyClient;
@@ -41,6 +44,8 @@ namespace enterprise_connectors::test {
 // return different mimetype strings for the same file.
 class EventReportValidator : public EventReportValidatorBase {
  public:
+  using EventReportValidatorBase::ExpectSensitiveDataEvent;
+
   explicit EventReportValidator(policy::MockCloudPolicyClient* client);
   ~EventReportValidator();
 
@@ -78,19 +83,6 @@ class EventReportValidator : public EventReportValidatorBase {
       const std::optional<std::string>& expected_content_transfer_method,
       const std::optional<std::u16string>& expected_user_justification);
 
-  void ExpectDataControlsSensitiveDataEvent(
-      const std::string& expected_url,
-      const std::string& expected_tab_url,
-      const std::string& expected_source,
-      const std::string& expected_destination,
-      const std::set<std::string>* expected_mimetypes,
-      const std::string& expected_trigger,
-      const data_controls::Verdict::TriggeredRules& triggered_rules,
-      const std::string& expected_result,
-      const std::string& expected_profile_username,
-      const std::string& expected_profile_identifier,
-      int64_t expected_content_size);
-
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   void ExpectDataMaskingEvent(
       const std::string& expected_profile_username,
@@ -98,6 +90,14 @@ class EventReportValidator : public EventReportValidatorBase {
       extensions::api::enterprise_reporting_private::DataMaskingEvent
           expected_event);
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+
+  void ExpectSensitiveDataEvents(
+      const std::vector<chrome::cros::reporting::proto::DlpSensitiveDataEvent>
+          expected_sensitive_data_events,
+      const std::vector<std::string>& expected_filenames,
+      const std::vector<std::string>& expected_sha256s,
+      const std::vector<std::string>& expected_results,
+      const std::vector<std::string>& expected_scan_ids);
 
   void ExpectSensitiveDataEvents(
       const std::string& expected_url,
@@ -116,6 +116,31 @@ class EventReportValidator : public EventReportValidatorBase {
       const std::vector<std::string>& expected_scan_ids,
       const std::optional<std::string>& expected_content_transfer_method,
       const std::optional<std::u16string>& expected_user_justification);
+
+  void ExpectSensitiveDataEventWarnThenBypass(
+      const std::string& expected_url,
+      const std::string& expected_tab_url,
+      const std::string& expected_source,
+      const std::string& expected_destination,
+      const std::string& expected_filename,
+      const std::string& expected_sha256,
+      const std::string& expected_trigger,
+      const ContentAnalysisResponse::Result& expected_dlp_verdict,
+      const std::set<std::string>* expected_mimetypes,
+      std::optional<int64_t> expected_content_size,
+      const std::string& expected_profile_username,
+      const std::string& expected_profile_identifier,
+      const std::string& expected_scan_id,
+      const std::optional<std::string>& expected_content_transfer_method,
+      const std::vector<std::optional<std::u16string>>&
+          expected_user_justifications);
+
+  void ExpectDangerousDeepScanningResultAndSensitiveDataEvent(
+      chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent
+          expected_dangerous_download_event,
+      chrome::cros::reporting::proto::DlpSensitiveDataEvent
+          expected_sensitive_data_event,
+      const std::set<std::string>* expected_mimetypes);
 
   void ExpectDangerousDeepScanningResultAndSensitiveDataEvent(
       const std::string& expected_url,
@@ -153,6 +178,10 @@ class EventReportValidator : public EventReportValidatorBase {
       const std::string& expected_scan_id);
 
   void ExpectUnscannedFileEvent(
+      chrome::cros::reporting::proto::UnscannedFileEvent
+          expected_unscanned_file_event);
+
+  void ExpectUnscannedFileEvent(
       const std::string& expected_url,
       const std::string& expected_tab_url,
       const std::string& expected_source,
@@ -167,6 +196,13 @@ class EventReportValidator : public EventReportValidatorBase {
       const std::string& expected_profile_username,
       const std::string& expected_profile_identifier,
       const std::optional<std::string>& expected_content_transfer_method);
+
+  void ExpectUnscannedFileEvents(
+      chrome::cros::reporting::proto::UnscannedFileEvent
+          expected_unscanned_file_event,
+      const std::vector<std::string>& expected_filenames,
+      const std::vector<std::string>& expected_sha256s,
+      const std::set<std::string>* expected_mimetypes);
 
   void ExpectUnscannedFileEvents(
       const std::string& expected_url,
@@ -185,6 +221,11 @@ class EventReportValidator : public EventReportValidatorBase {
       const std::optional<std::string>& expected_content_transfer_method);
 
   void ExpectDangerousDownloadEvent(
+      chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent
+          expected_dangerous_download_event,
+      const std::set<std::string>* expected_mimetypes = nullptr);
+
+  void ExpectDangerousDownloadEvent(
       const std::string& expected_url,
       const std::string& expected_tab_url,
       const std::string& expected_filename,
@@ -197,24 +238,26 @@ class EventReportValidator : public EventReportValidatorBase {
       const std::string& expected_profile_username,
       const std::string& expected_profile_identifier);
 
-  // Closure to run once all expected events are validated.
-  void SetDoneClosure(base::RepeatingClosure closure);
+  void ExpectActiveUser(const std::string& user);
+  void ExpectSourceActiveUser(const std::string& user);
+
+  void ExpectFrameUrlChain(const std::vector<std::string>& frame_urls);
 
  private:
-  void ValidateReport(const base::Value::Dict* report);
-  void ValidateFederatedOrigin(const base::Value::Dict* value);
-  void ValidateIdentities(const base::Value::Dict* value);
-  void ValidateMimeType(const base::Value::Dict* value);
-  void ValidateDlpVerdict(const base::Value::Dict* value,
+  void ValidateReport(const base::DictValue* report);
+  void ValidateFederatedOrigin(const base::DictValue* value);
+  void ValidateIdentities(const base::DictValue* value);
+  void ValidateMimeType(const base::DictValue* value);
+  void ValidateDlpVerdict(const base::DictValue* value,
                           const ContentAnalysisResponse::Result& result);
   void ValidateDlpRule(
-      const base::Value::Dict* value,
+      const base::DictValue* value,
       const ContentAnalysisResponse::Result::TriggeredRule& expected_rule);
-  void ValidateFilenameMappedAttributes(const base::Value::Dict* value);
-  void ValidateDataControlsAttributes(const base::Value::Dict* event);
+  void ValidateFilenameMappedAttributes(const base::DictValue* value);
 #if BUILDFLAG(ENABLE_EXTENSIONS)
-  void ValidateDataMaskingAttributes(const base::Value::Dict* event);
+  void ValidateDataMaskingAttributes(const base::DictValue* event);
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+  void ValidateFrameUrlChain(const base::DictValue* value);
 
   std::string event_key_;
   std::optional<std::string> url_;
@@ -235,8 +278,9 @@ class EventReportValidator : public EventReportValidatorBase {
   std::optional<std::u16string> login_user_name_ = std::nullopt;
   std::optional<std::vector<std::pair<std::string, std::u16string>>>
       password_breach_identities_ = std::nullopt;
-  std::optional<std::string> data_controls_result_ = std::nullopt;
-  data_controls::Verdict::TriggeredRules data_controls_triggered_rules_;
+  std::optional<std::string> active_content_area_user_;
+  std::optional<std::string> source_active_content_area_user_;
+  std::optional<std::vector<std::string>> frame_urls_;
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   // `DataMaskingEvent`'s copy constructor is deleted, so to keep

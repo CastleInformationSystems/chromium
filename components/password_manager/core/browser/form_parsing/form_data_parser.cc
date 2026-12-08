@@ -15,14 +15,13 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/i18n/case_conversion.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/not_fatal_until.h"
 #include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/common/autofill_regex_constants.h"
@@ -448,10 +447,6 @@ void ParseUsingServerPredictions(std::vector<ProcessedField>& processed_fields,
         if (CanBeConsideredAsSingleUsernameField(processed_field->field)) {
           result->username = processed_field->field;
           result->is_single_username = true;
-          base::UmaHistogramBoolean(
-              "PasswordManager.SingleUsername."
-              "ForgotPasswordServerPredictionUsed",
-              prediction.type == autofill::SINGLE_USERNAME_FORGOT_PASSWORD);
         }
         break;
       case CredentialFieldType::kCurrentPassword:
@@ -748,8 +743,7 @@ const FormFieldData* FindUsernameFieldBaseHeuristics(
     FormDataParser::Mode mode,
     Interactability best_interactability,
     bool is_fallback) {
-  CHECK(first_relevant_password != processed_fields.end(),
-        base::NotFatalUntil::M130);
+  CHECK(first_relevant_password != processed_fields.end());
 
   // For saving filter out empty fields and fields with values which are not
   // username.
@@ -867,14 +861,13 @@ void ParseUsingBaseHeuristics(
     for (auto it = processed_fields.begin(); it != processed_fields.end();
          ++it) {
       if ((it->is_password || it->is_predicted_as_password) &&
-          base::Contains(password_ids, it->field->renderer_id())) {
+          std::ranges::contains(password_ids, it->field->renderer_id())) {
         first_relevant_password = it;
         break;
       }
     }
   }
-  CHECK(first_relevant_password != processed_fields.end(),
-        base::NotFatalUntil::M130);
+  CHECK(first_relevant_password != processed_fields.end());
 
   if (found_fields->username) {
     return;
@@ -942,6 +935,11 @@ bool ParseUsingModelPredictions(
       case autofill::ONE_TIME_CODE:
         break;
       case autofill::UNKNOWN_TYPE:
+        if (field.accepts_webauthn_credentials) {
+          // Allow fallback parsing mechanisms to kick in to ensure webauthn
+          // fields are not ignored.
+          predictions_complete = false;
+        }
         unrelated_fields_contain_masked_fields =
             unrelated_fields_contain_masked_fields.value_or(false) ||
             field.is_password;
@@ -974,12 +972,6 @@ bool ParseUsingModelPredictions(
       base::UmaHistogramBoolean(
           "PasswordManager.Parsing.PasswordField.IsMasked",
           password_field_is_masked.value());
-    }
-
-    if (unrelated_fields_contain_masked_fields.has_value()) {
-      base::UmaHistogramBoolean(
-          "PasswordManager.Parsing.UnrelatedFields.AnyFieldIsMasked",
-          unrelated_fields_contain_masked_fields.value());
     }
 
     if (ukm_source_id && (password_field_is_masked.has_value() ||
@@ -1113,25 +1105,6 @@ std::vector<ProcessedField> ProcessFields(
   return result;
 }
 
-// Return true if |significant_fields| has an username field and
-// |form_predictions| has |may_use_prefilled_placeholder| == true for the
-// username field.
-bool GetMayUsePrefilledPlaceholder(
-    const std::optional<FormPredictions>& form_predictions,
-    const SignificantFields& significant_fields) {
-  if (!form_predictions || !significant_fields.username) {
-    return false;
-  }
-
-  FieldRendererId username_id = significant_fields.username->renderer_id();
-  for (const PasswordFieldPrediction& prediction : form_predictions->fields) {
-    if (prediction.renderer_id == username_id) {
-      return prediction.may_use_prefilled_placeholder;
-    }
-  }
-  return false;
-}
-
 // Puts together a PasswordForm, the result of the parsing, based on the
 // |form_data| description of the form metadata (e.g., action), the already
 // parsed information about what are the |significant_fields|, the list
@@ -1163,9 +1136,6 @@ std::unique_ptr<PasswordForm> AssemblePasswordForm(
   result->scheme = PasswordForm::Scheme::kHtml;
   result->blocked_by_user = false;
   result->type = PasswordForm::Type::kFormSubmission;
-  result->server_side_classification_successful = form_predictions.has_value();
-  result->username_may_use_prefilled_placeholder =
-      GetMayUsePrefilledPlaceholder(form_predictions, significant_fields);
   result->only_for_fallback = significant_fields.is_fallback;
   result->submission_event = form_data.submission_event();
   result->accepts_webauthn_credentials =

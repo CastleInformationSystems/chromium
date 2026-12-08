@@ -18,7 +18,6 @@
 #include "chrome/browser/hid/hid_connection_tracker.h"
 #include "chrome/browser/hid/hid_connection_tracker_factory.h"
 #include "chrome/browser/prefs/browser_prefs.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
@@ -32,6 +31,7 @@
 #include "google_apis/gaia/gaia_id.h"
 #include "services/device/public/cpp/test/fake_hid_manager.h"
 #include "services/device/public/cpp/test/hid_test_util.h"
+#include "services/device/public/cpp/test/scoped_usb_device_manager_overrider.h"
 #include "services/device/public/cpp/test/test_report_descriptors.h"
 #include "services/device/public/mojom/hid.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -41,18 +41,24 @@
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "base/command_line.h"
 #include "base/values.h"
-#include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/test_extension_system.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/ash/login/users/scoped_account_id_annotator.h"
+#include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "components/account_id/account_id.h"
+#include "components/account_id/account_id_literal.h"
+#include "components/prefs/testing_pref_service.h"
+#include "components/user_manager/fake_user_manager_delegate.h"
 #include "components/user_manager/scoped_user_manager.h"
+#include "components/user_manager/test_helper.h"
+#include "components/user_manager/user_manager.h"
+#include "components/user_manager/user_manager_impl.h"
 #endif
 
 namespace {
@@ -66,6 +72,12 @@ using ::testing::UnorderedElementsAre;
 constexpr std::string_view kDefaultTestUrl{"https://www.google.com"};
 constexpr std::string_view kCrossOriginTestUrl{"https://www.chromium.org"};
 constexpr char kTestUserEmail[] = "user@example.com";
+
+#if BUILDFLAG(IS_CHROMEOS)
+constexpr GaiaId::Literal kTestUserGaiaId("1111111111");
+constexpr AccountId::Literal kTestAccountId =
+    AccountId::Literal::FromUserEmailGaiaId(kTestUserEmail, kTestUserGaiaId);
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 constexpr std::string_view kPrivilegedExtensionId{
@@ -204,28 +216,14 @@ class ChromeHidTestHelper {
     EXPECT_TRUE(devices_future.Wait());
   }
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
-  const user_manager::User* SetUpUserManager() {
-    // On ChromeOS a user account is needed in order to check whether the user
-    // account is affiliated with the device owner for the purposes of applying
-    // enterprise policy.
-    constexpr GaiaId::Literal kTestUserGaiaId("1111111111");
-    auto fake_user_manager = std::make_unique<ash::FakeChromeUserManager>();
-    auto* fake_user_manager_ptr = fake_user_manager.get();
-    scoped_user_manager_ = std::make_unique<user_manager::ScopedUserManager>(
-        std::move(fake_user_manager));
-
-    auto account_id =
-        AccountId::FromUserEmailGaiaId(kTestUserEmail, kTestUserGaiaId);
-    const user_manager::User* user = fake_user_manager_ptr->AddUser(account_id);
-
-    fake_user_manager_ptr->LoginUser(account_id);
-
-    return user;
+#if BUILDFLAG(IS_CHROMEOS)
+  void LogIn(const AccountId& account_id) {
+    CHECK(user_manager::TestHelper(user_manager_.Get())
+              .AddRegularUser(account_id));
+    user_manager_->UserLoggedIn(
+        account_id, user_manager::TestHelper::GetFakeUsernameHash(account_id));
   }
-
-  void TearDownUserManager() { scoped_user_manager_.reset(); }
-#endif  // BUILDFLAG(IS_CHROMEOS_ASH)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   // Creates a fake extension with the specified `extension_id` so that it can
@@ -233,13 +231,13 @@ class ChromeHidTestHelper {
   scoped_refptr<const extensions::Extension> CreateExtensionWithId(
       std::string_view extension_id) {
     auto manifest =
-        base::Value::Dict()
+        base::DictValue()
             .Set("name", "Fake extension")
             .Set("description", "For testing.")
             .Set("version", "0.1")
             .Set("manifest_version", 2)
             .Set("web_accessible_resources",
-                 base::Value::List().Append(kExtensionDocumentFileName));
+                 base::ListValue().Append(kExtensionDocumentFileName));
     scoped_refptr<const extensions::Extension> extension =
         extensions::ExtensionBuilder()
             .SetManifest(std::move(manifest))
@@ -251,10 +249,9 @@ class ChromeHidTestHelper {
     extensions::TestExtensionSystem* extension_system =
         static_cast<extensions::TestExtensionSystem*>(
             extensions::ExtensionSystem::Get(profile_));
-    extensions::ExtensionService* extension_service =
-        extension_system->CreateExtensionService(
-            base::CommandLine::ForCurrentProcess(), base::FilePath(), false);
-    extension_service->AddExtension(extension.get());
+    extension_system->CreateExtensionService(
+        base::CommandLine::ForCurrentProcess(), base::FilePath(), false);
+    extensions::ExtensionRegistrar::Get(profile_)->AddExtension(extension);
     return extension;
   }
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
@@ -847,7 +844,7 @@ class ChromeHidTestHelper {
   }
 
  protected:
-  raw_ptr<TestingProfile, DanglingUntriaged> profile_ = nullptr;
+  raw_ptr<TestingProfile> profile_ = nullptr;
   GURL origin_url_;
   raw_ptr<MockHidConnectionTracker, DanglingUntriaged> hid_connection_tracker_ =
       nullptr;
@@ -857,8 +854,14 @@ class ChromeHidTestHelper {
 
  private:
   std::unique_ptr<device::FakeHidManager> hid_manager_;
-#if BUILDFLAG(IS_CHROMEOS_ASH)
-  std::unique_ptr<user_manager::ScopedUserManager> scoped_user_manager_;
+#if BUILDFLAG(IS_CHROMEOS)
+  // On ChromeOS a user account is needed in order to check whether the user
+  // account is affiliated with the device owner for the purposes of applying
+  // enterprise policy.
+  user_manager::ScopedUserManager user_manager_{
+      std::make_unique<user_manager::UserManagerImpl>(
+          std::make_unique<user_manager::FakeUserManagerDelegate>(),
+          TestingBrowserProcess::GetGlobal()->GetTestingLocalState())};
 #endif
   scoped_refptr<const extensions::Extension> extension_;
   MockHidManagerClient hid_manager_client_;
@@ -869,32 +872,12 @@ class ChromeHidDelegateRenderFrameTestBase
       public ChromeHidTestHelper {
  public:
   void SetUp() override {
-    ChromeRenderViewHostTestHarness::SetUp();
-#if BUILDFLAG(IS_CHROMEOS_ASH)
-    const user_manager::User* user = SetUpUserManager();
-    TestingProfile::Builder builder;
-    testing_profile_ = builder.Build();
-    profile_ = testing_profile_.get();
-    ash::ProfileHelper::Get()->SetUserToProfileMappingForTesting(
-        user, profile_.get());
-#else
     profile_manager_ = std::make_unique<TestingProfileManager>(
         TestingBrowserProcess::GetGlobal());
     ASSERT_TRUE(profile_manager_->SetUp());
-    // TODO(crbug.com/40249783): Pass testing factory when creating profile.
-    // Ideally, we should be able to pass testing factory when calling profile
-    // manager's CreateTestingProfile. However, due to the fact that:
-    // 1) TestingProfile::TestingProfile(...) will call BrowserContextShutdown
-    // as part of setting testing factory.
-    // 2) HidConnectionTrackerFactory::BrowserContextShutdown() at some point
-    // need valid profile_metrics::GetBrowserProfileType() as part of
-    // HidConnectionTrackerFactory::GetForProfile().
-    // It will hit failure in profile_metrics::GetBrowserProfileType() because
-    // the profile is not initialized properly before setting testing factory.
-    // As a result, here create a profile then call SetTestingFactory to inject
-    // MockHidConnectionTracker.
-    profile_ = profile_manager_->CreateTestingProfile(kTestUserEmail);
-#endif
+
+    ChromeRenderViewHostTestHarness::SetUp();
+
     HidConnectionTrackerFactory::GetInstance()->SetTestingFactory(
         profile_, GetHidConnectionTrackerTestingFactory());
 
@@ -910,16 +893,55 @@ class ChromeHidDelegateRenderFrameTestBase
 
   void TearDown() override {
     DeleteContents();
-#if BUILDFLAG(IS_CHROMEOS_ASH)
-    testing_profile_.reset();
-    TearDownUserManager();
-#else
-    profile_manager_->DeleteAllTestingProfiles();
-    profile_manager_.reset();
+
+#if BUILDFLAG(IS_CHROMEOS)
+    // Notify User's profile is going to be destroyed soon.
+    user_manager::UserManager::Get()->OnUserProfileWillBeDestroyed(
+        kTestAccountId);
 #endif
     profile_ = nullptr;
+    profile_manager_->DeleteAllTestingProfiles();
+
     ChromeRenderViewHostTestHarness::TearDown();
+
+    profile_manager_.reset();
     hid_connection_tracker_ = nullptr;
+  }
+
+  std::unique_ptr<TestingProfile> CreateTestingProfile() override {
+#if BUILDFLAG(IS_CHROMEOS)
+    // LogIn must happen before profile creation.
+    LogIn(kTestAccountId);
+    ash::ScopedAccountIdAnnotator annotator(profile_manager_->profile_manager(),
+                                            kTestAccountId);
+#endif
+    // TODO(crbug.com/40249783): Pass testing factory when creating profile.
+    // Ideally, we should be able to pass testing factory when calling profile
+    // manager's CreateTestingProfile. However, due to the fact that:
+    // 1) TestingProfile::TestingProfile(...) will call BrowserContextShutdown
+    // as part of setting testing factory.
+    // 2) HidConnectionTrackerFactory::BrowserContextShutdown() at some point
+    // need valid profile_metrics::GetBrowserProfileType() as part of
+    // HidConnectionTrackerFactory::GetForProfile().
+    // It will hit failure in profile_metrics::GetBrowserProfileType() because
+    // the profile is not initialized properly before setting testing factory.
+    // As a result, here create a profile then call SetTestingFactory to inject
+    // MockHidConnectionTracker.
+    profile_ = profile_manager_->CreateTestingProfile(kTestUserEmail);
+
+#if BUILDFLAG(IS_CHROMEOS)
+    // Notify ChromeOS User that its profile is created.
+    user_manager::UserManager::Get()->OnUserProfileCreated(
+        kTestAccountId, profile_->GetPrefs());
+#endif
+
+    // The ownership is still held by ProfileManager, so do not return the
+    // instance.
+    return nullptr;
+  }
+
+  content::BrowserContext* GetBrowserContext() override {
+    return profile_.get();
   }
 
   // ChromeHidTestHelper
@@ -987,11 +1009,7 @@ class ChromeHidDelegateRenderFrameTestBase
   }
 
  private:
-#if BUILDFLAG(IS_CHROMEOS_ASH)
-  std::unique_ptr<TestingProfile> testing_profile_;
-#else
   std::unique_ptr<TestingProfileManager> profile_manager_;
-#endif
 };
 
 class ChromeHidDelegateRenderFrameTest
@@ -1006,9 +1024,6 @@ class ChromeHidDelegateServiceWorkerTestBase
  public:
   void SetUp() override {
     content::EmbeddedWorkerInstanceTestHarness::SetUp();
-#if BUILDFLAG(IS_CHROMEOS_ASH)
-    SetUpUserManager();
-#endif
     SetUpHidConnectionTracker();
     BindHidManager();
     SetUpOriginUrl();
@@ -1017,9 +1032,7 @@ class ChromeHidDelegateServiceWorkerTestBase
 
   void TearDown() override {
     StopWorker();
-#if BUILDFLAG(IS_CHROMEOS_ASH)
-    TearDownUserManager();
-#endif
+    profile_ = nullptr;
     content::EmbeddedWorkerInstanceTestHarness::TearDown();
   }
 
@@ -1042,9 +1055,18 @@ class ChromeHidDelegateServiceWorkerTestBase
 
   // content::EmbeddedWorkerInstanceTestHarness
   std::unique_ptr<content::BrowserContext> CreateBrowserContext() override {
+#if BUILDFLAG(IS_CHROMEOS)
+    // In ChromeOS, User seession needs to be created for web browser profile.
+    LogIn(kTestAccountId);
+#endif
+
     auto builder = TestingProfile::Builder();
     auto testing_profile = builder.Build();
     profile_ = testing_profile.get();
+#if BUILDFLAG(IS_CHROMEOS)
+    // Tie the created Profile and the logged-in User for ChromeOS.
+    ash::AnnotatedAccountId::Set(profile_.get(), kTestAccountId);
+#endif
     // TODO(crbug.com/40249783): Pass testing factory when creating profile.
     // Ideally, we should use TestingProfile::Builder::AddTestingFactory to
     // inject MockHidConnectionTracker. However, due to the fact that:
@@ -1063,8 +1085,9 @@ class ChromeHidDelegateServiceWorkerTestBase
   }
 
  private:
-  ScopedTestingLocalState testing_local_state_{
-      TestingBrowserProcess::GetGlobal()};
+  // EmbeddedWorkerInstanceTestHarness initializes the full device service.
+  // Override the UsbDeviceManager to prevent access to real devices.
+  device::ScopedUsbDeviceManagerOverrider usb_device_manager_overrider_;
 };
 
 class ChromeHidDelegateServiceWorkerTest

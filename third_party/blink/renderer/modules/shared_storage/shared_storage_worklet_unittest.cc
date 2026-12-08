@@ -21,6 +21,7 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "components/persistent_cache/pending_backend.h"
 #include "gin/array_buffer.h"
 #include "gin/dictionary.h"
 #include "gin/public/isolate_holder.h"
@@ -29,11 +30,13 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/mojom/shared_storage.mojom.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/abseil-cpp/absl/numeric/int128.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/messaging/cloneable_message_mojom_traits.h"
 #include "third_party/blink/public/common/shared_storage/shared_storage_utils.h"
 #include "third_party/blink/public/mojom/aggregation_service/aggregatable_report.mojom-blink.h"
@@ -43,11 +46,13 @@
 #include "third_party/blink/public/mojom/loader/code_cache.mojom-blink.h"
 #include "third_party/blink/public/mojom/private_aggregation/private_aggregation_host.mojom-blink.h"
 #include "third_party/blink/public/mojom/shared_storage/shared_storage_worklet_service.mojom.h"
+#include "third_party/blink/public/mojom/tokens/tokens.mojom.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
 #include "third_party/blink/public/mojom/worker/worklet_global_scope_creation_params.mojom-blink.h"
 #include "third_party/blink/public/platform/cross_variant_mojo_util.h"
 #include "third_party/blink/public/platform/web_runtime_features.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_microtasks_scope.h"
 #include "third_party/blink/renderer/core/messaging/blink_cloneable_message_mojom_traits.h"
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
 #include "third_party/blink/renderer/core/workers/worker_thread_test_helper.h"
@@ -181,8 +186,10 @@ class TestClient : public blink::mojom::SharedStorageWorkletServiceClient {
 
   void SharedStorageEntries(
       mojo::PendingRemote<blink::mojom::SharedStorageEntriesListener>
-          pending_listener) override {
+          pending_listener,
+      bool values_only) override {
     pending_entries_listeners_.push_back(std::move(pending_listener));
+    observed_entries_bool_params_.push_back(values_only);
   }
 
   void SharedStorageLength(SharedStorageLengthCallback callback) override {
@@ -249,6 +256,7 @@ class TestClient : public blink::mojom::SharedStorageWorkletServiceClient {
       observed_update_params_;
   std::vector<BatchUpdateParameter> observed_batch_update_params_;
   std::vector<std::u16string> observed_get_params_;
+  std::vector<bool> observed_entries_bool_params_;
   size_t observed_length_count_ = 0;
   size_t observed_remaining_budget_count_ = 0;
   size_t observed_get_interest_groups_count_ = 0;
@@ -312,7 +320,13 @@ class MockMojomCoceCacheHost : public blink::mojom::blink::CodeCacheHost {
     return receiver_set_;
   }
 
-  // blink::mojom::blink::CoceCacheHost:
+  // blink::mojom::blink::CodeCacheHost:
+  void GetPendingBackend(blink::mojom::CodeCacheType cache_type,
+                         GetPendingBackendCallback callback) override {
+    // Shared Storage does not use a code cache when
+    // UsePersistentCacheForCodeCache is enabled.
+    NOTREACHED();
+  }
   void DidGenerateCacheableMetadata(mojom::CodeCacheType cache_type,
                                     const KURL& url,
                                     base::Time expected_response_time,
@@ -383,6 +397,7 @@ std::unique_ptr<GlobalScopeCreationParams> MakeTestGlobalScopeCreationParams() {
       /*response_content_security_policies=*/
       Vector<network::mojom::blink::ContentSecurityPolicyPtr>(),
       /*referrer_policy=*/network::mojom::ReferrerPolicy::kDefault,
+      /*document_policy=*/DocumentPolicy::DocumentPolicyBundle{},
       /*starter_origin=*/nullptr,
       /*starter_secure_context=*/false,
       /*starter_https_state=*/HttpsState::kNone,
@@ -400,18 +415,23 @@ std::unique_ptr<GlobalScopeCreationParams> MakeTestGlobalScopeCreationParams() {
 class SharedStorageWorkletTest : public PageTestBase {
  public:
   SharedStorageWorkletTest() {
+    transactional_batch_update_feature_.InitAndEnableFeature(
+        network::features::kSharedStorageTransactionalBatchUpdate);
+
     mock_code_cache_host_ = std::make_unique<MockMojomCoceCacheHost>();
   }
 
   void TearDown() override {
-    // Shut down the worklet gracefully. Otherwise, there could the a data race
-    // on accessing the base::FeatureList: the worklet thread may access the
-    // feature during SharedStorageWorkletGlobalScope::FinishOperation() or
-    // SharedStorageWorkletGlobalScope::NotifyContextDestroyed(), which can
-    // occur after the (maybe implicit) ScopedFeatureList is destroyed in the
-    // main thread.
-    shared_storage_worklet_service_.reset();
-    EXPECT_TRUE(worklet_terminated_future_.Wait());
+    if (worklet_service_initialized_) {
+      // Shut down the worklet gracefully. Otherwise, there could the a data
+      // race on accessing the base::FeatureList: the worklet thread may access
+      // the feature during SharedStorageWorkletGlobalScope::FinishOperation()
+      // or SharedStorageWorkletGlobalScope::NotifyContextDestroyed(), which can
+      // occur after the (maybe implicit) ScopedFeatureList is destroyed in the
+      // main thread.
+      shared_storage_worklet_service_.reset();
+      EXPECT_TRUE(worklet_terminated_future_.Wait());
+    }
 
     PageTestBase::TearDown();
   }
@@ -428,6 +448,7 @@ class SharedStorageWorkletTest : public PageTestBase {
     head->mime_type = mime_type;
     head->charset = "us-ascii";
     head->response_time = kScriptResponseTime;
+    head->original_response_time = kScriptResponseTime;
 
     proxied_url_loader_factory.AddResponse(
         GURL(kModuleScriptSource), std::move(head),
@@ -513,6 +534,8 @@ class SharedStorageWorkletTest : public PageTestBase {
 
   ScopedSharedStorageWebLocksForTest
       shared_storage_web_locks_runtime_enabled_feature{/*enabled=*/true};
+  ScopedFledgeClickinessForTest clickiness_runtime_enabled_feature_{
+      /*enabled=*/true};
 
   mojo::Remote<mojom::SharedStorageWorkletService>
       shared_storage_worklet_service_;
@@ -540,13 +563,14 @@ class SharedStorageWorkletTest : public PageTestBase {
 
   bool worklet_service_initialized_ = false;
 
+  base::test::ScopedFeatureList transactional_batch_update_feature_;
+
  private:
   CloneableMessage CreateSerializedDictOrUndefined(
       const std::map<std::string, std::string>* dict) {
     ScriptState* script_state = ToScriptStateForMainWorld(&GetFrame());
     ScriptState::Scope scope(script_state);
-    v8::MicrotasksScope microtasksScope(script_state->GetContext(),
-                                        v8::MicrotasksScope::kRunMicrotasks);
+    V8RunMicrotasksScope microtasksScope(script_state);
 
     v8::Isolate* isolate = script_state->GetIsolate();
 
@@ -598,13 +622,15 @@ class SharedStorageWorkletTest : public PageTestBase {
 
     mojo::PendingRemote<mojom::blink::CodeCacheHost>
         pending_code_cache_host_remote;
-    mojo::PendingReceiver<mojom::blink::CodeCacheHost>
-        pending_code_cache_host_receiver =
-            pending_code_cache_host_remote.InitWithNewPipeAndPassReceiver();
+    if (!blink::features::IsPersistentCacheForCodeCacheEnabled()) {
+      mojo::PendingReceiver<mojom::blink::CodeCacheHost>
+          pending_code_cache_host_receiver =
+              pending_code_cache_host_remote.InitWithNewPipeAndPassReceiver();
 
-    mock_code_cache_host_->receiver_set().Add(
-        mock_code_cache_host_.get(),
-        std::move(pending_code_cache_host_receiver));
+      mock_code_cache_host_->receiver_set().Add(
+          mock_code_cache_host_.get(),
+          std::move(pending_code_cache_host_receiver));
+    }
 
     messaging_proxy_ = MakeGarbageCollected<SharedStorageWorkletMessagingProxy>(
         base::SingleThreadTaskRunner::GetCurrentDefault(),
@@ -640,7 +666,8 @@ class SharedStorageWorkletTest : public PageTestBase {
 
     shared_storage_worklet_service_->Initialize(
         std::move(pending_shared_storage_service_client_remote),
-        permissions_policy_state_->Clone(), embedder_context_);
+        permissions_policy_state_->Clone(), embedder_context_,
+        base::BindOnce([](const blink::SharedStorageWorkletToken&) {}));
 
     worklet_service_initialized_ = true;
   }
@@ -680,8 +707,19 @@ TEST_F(SharedStorageWorkletTest, AddModule_ScriptDownloadError) {
             "unexpected MIME type.");
 }
 
-TEST_F(SharedStorageWorkletTest,
-       CodeCache_NoClearDueToEmptyCache_NoGenerateData) {
+class SharedStorageWorkletCodeCacheTest : public SharedStorageWorkletTest {
+ protected:
+  void SetUp() override {
+    if (blink::features::IsPersistentCacheForCodeCacheEnabled()) {
+      GTEST_SKIP() << "SharedStorage does not use a CodeCache when "
+                      "UsePersistentCacheForCodeCache is enabled.";
+    }
+    SharedStorageWorkletTest::SetUp();
+  }
+};
+
+TEST_F(SharedStorageWorkletCodeCacheTest,
+       NoClearDueToEmptyCache_NoGenerateData) {
   // Configure to return empty data, with matched response time.
   mock_code_cache_host_->OverrideFetchCachedCodeResult(
       /*response_time=*/kScriptResponseTime,
@@ -701,8 +739,8 @@ TEST_F(SharedStorageWorkletTest,
   EXPECT_EQ(mock_code_cache_host_->did_generate_cacheable_metadata_count(), 0u);
 }
 
-TEST_F(SharedStorageWorkletTest,
-       CodeCache_DidClearDueToUnmatchedTime_NoGenerateData) {
+TEST_F(SharedStorageWorkletCodeCacheTest,
+       DidClearDueToUnmatchedTime_NoGenerateData) {
   // Configure to return non-empty data, with unmatched response time.
   mock_code_cache_host_->OverrideFetchCachedCodeResult(
       /*response_time=*/kScriptResponseTime - base::Days(1),
@@ -721,8 +759,8 @@ TEST_F(SharedStorageWorkletTest,
   EXPECT_EQ(mock_code_cache_host_->did_generate_cacheable_metadata_count(), 0u);
 }
 
-TEST_F(SharedStorageWorkletTest,
-       CodeCache_NoClearDueToMatchedTime_NoGenerateData) {
+TEST_F(SharedStorageWorkletCodeCacheTest,
+       NoClearDueToMatchedTime_NoGenerateData) {
   // Configure to return non-empty data, with matched response time.
   mock_code_cache_host_->OverrideFetchCachedCodeResult(
       /*response_time=*/kScriptResponseTime,
@@ -741,7 +779,7 @@ TEST_F(SharedStorageWorkletTest,
   EXPECT_EQ(mock_code_cache_host_->did_generate_cacheable_metadata_count(), 0u);
 }
 
-TEST_F(SharedStorageWorkletTest, CodeCache_DidGenerateData) {
+TEST_F(SharedStorageWorkletCodeCacheTest, DidGenerateData) {
   // Code cache will be generated when the code length is at least 1024 bytes.
   std::string large_script;
   while (large_script.size() < 1024) {
@@ -761,7 +799,7 @@ TEST_F(SharedStorageWorkletTest, CodeCache_DidGenerateData) {
   EXPECT_EQ(mock_code_cache_host_->did_generate_cacheable_metadata_count(), 1u);
 }
 
-TEST_F(SharedStorageWorkletTest, CodeCache_AddModuleTwice) {
+TEST_F(SharedStorageWorkletCodeCacheTest, AddModuleTwice) {
   // Code cache will be generated when the code length is at least 1024 bytes.
   std::string large_script;
   while (large_script.size() < 1024) {
@@ -785,7 +823,7 @@ TEST_F(SharedStorageWorkletTest, CodeCache_AddModuleTwice) {
   EXPECT_EQ(mock_code_cache_host_->did_generate_cacheable_metadata_count(), 2u);
 }
 
-TEST_F(SharedStorageWorkletTest, CodeCache_AddModuleThreeTimes) {
+TEST_F(SharedStorageWorkletCodeCacheTest, AddModuleThreeTimes) {
   // Code cache will be generated when the code length is at least 1024 bytes.
   std::string large_script;
   while (large_script.size() < 1024) {
@@ -1921,7 +1959,21 @@ TEST_F(SharedStorageWorkletTest, InterestGroups) {
       blink::mojom::BiddingBrowserSignals::New(
           /*join_count=*/1,
           /*bid_count=*/2, std::move(prev_wins),
-          /*for_debugging_only_in_cooldown_or_lockout=*/false);
+          /*for_debugging_only_in_cooldown_or_lockout=*/false,
+          /*click_and_view_counts=*/
+          blink::mojom::ViewAndClickCounts::New(
+              /*view_counts=*/blink::mojom::ViewOrClickCounts::New(
+                  /*past_hour=*/10,
+                  /*past_day=*/20,
+                  /*past_week=*/30,
+                  /*past_30_days=*/40,
+                  /*past_90_days=*/50),
+              /*click_counts=*/blink::mojom::ViewOrClickCounts::New(
+                  /*past_hour=*/1,
+                  /*past_day=*/2,
+                  /*past_week=*/3,
+                  /*past_30_days=*/4,
+                  /*past_90_days=*/5)));
 
   blink::InterestGroup ig;
   ig.expiry = now + base::Seconds(3000);
@@ -2139,6 +2191,13 @@ TEST_F(SharedStorageWorkletTest, InterestGroups) {
               "biddingLogicUrl": "https://example.org/bid.js",
               "biddingWasmHelperURL": "https://example.org/bid.wasm",
               "biddingWasmHelperUrl": "https://example.org/bid.wasm",
+              "clickCounts": {
+                "past30Days": 4,
+                "past90Days": 5,
+                "pastDay": 2,
+                "pastHour": 1,
+                "pastWeek": 3
+              },
               "enableBiddingSignalsPrioritization": true,
               "estimatedSize": 1000,
               "executionMode": "group-by-origin",
@@ -2202,7 +2261,14 @@ TEST_F(SharedStorageWorkletTest, InterestGroups) {
               "updateURL": "https://example.org/ig_update.json",
               "updateUrl": "https://example.org/ig_update.json",
               "userBiddingSignals": "hello",
-              "viewAndClickCountsProviders": ["https://example.test"]
+              "viewAndClickCountsProviders": ["https://example.test"],
+              "viewCounts": {
+                "past30Days": 40,
+                "past90Days": 50,
+                "pastDay": 20,
+                "pastHour": 10,
+                "pastWeek": 30
+              }
             }
           ];
 
@@ -2210,6 +2276,95 @@ TEST_F(SharedStorageWorkletTest, InterestGroups) {
               expectedSortedGroups)) {
             throw Error("Actual groups: " + JSON.stringify(actualSortedGroups) +
               "\nExpected groups: " + JSON.stringify(expectedSortedGroups));
+          }
+        }
+      };
+
+      register("test-operation", TestClass);
+  )");
+
+  EXPECT_TRUE(add_module_result.success);
+
+  test_client_->interest_groups_result_ =
+      blink::mojom::GetInterestGroupsResult::NewGroups(std::move(groups));
+
+  RunResult run_result = Run("test-operation", CreateSerializedUndefined());
+
+  EXPECT_TRUE(run_result.success);
+  EXPECT_EQ(run_result.error_message, "");
+
+  EXPECT_EQ(test_client_->observed_get_interest_groups_count_, 1u);
+}
+
+class SharedStorageWorkletNoClickinessTest : public SharedStorageWorkletTest {
+ protected:
+  SharedStorageWorkletNoClickinessTest() = default;
+
+ private:
+  ScopedFledgeClickinessForTest clickiness_runtime_disable_feature_{
+      /*enabled=*/false};
+};
+
+TEST_F(SharedStorageWorkletNoClickinessTest, InterestGroups) {
+  base::Time now = base::Time::Now();
+
+  std::vector<blink::mojom::PreviousWinPtr> prev_wins;
+  blink::mojom::BiddingBrowserSignalsPtr bidding_browser_signals =
+      blink::mojom::BiddingBrowserSignals::New(
+          /*join_count=*/1,
+          /*bid_count=*/2, std::move(prev_wins),
+          /*for_debugging_only_in_cooldown_or_lockout=*/false,
+          /*click_and_view_counts=*/
+          blink::mojom::ViewAndClickCounts::New(
+              /*view_counts=*/blink::mojom::ViewOrClickCounts::New(
+                  /*past_hour=*/10,
+                  /*past_day=*/20,
+                  /*past_week=*/30,
+                  /*past_30_days=*/40,
+                  /*past_90_days=*/50),
+              /*click_counts=*/blink::mojom::ViewOrClickCounts::New(
+                  /*past_hour=*/1,
+                  /*past_day=*/2,
+                  /*past_week=*/3,
+                  /*past_30_days=*/4,
+                  /*past_90_days=*/5)));
+
+  blink::InterestGroup ig;
+  ig.expiry = now + base::Seconds(3000);
+  ig.owner = url::Origin::Create(GURL("https://example.org"));
+  ig.name = "ig_one";
+
+  blink::mojom::StorageInterestGroupPtr storage_interest_group =
+      blink::mojom::StorageInterestGroup::New(
+          std::move(ig), std::move(bidding_browser_signals),
+          /*joining_origin=*/
+          url::Origin::Create(GURL("https://joining-origin.com")),
+          /*join_time=*/now - base::Seconds(2000),
+          /*last_updated=*/now - base::Seconds(1500),
+          /*next_update_after=*/now + base::Seconds(2000),
+          /*estimated_size=*/1000);
+
+  std::vector<blink::mojom::StorageInterestGroupPtr> groups;
+  groups.push_back(std::move(storage_interest_group));
+
+  AddModuleResult add_module_result = AddModule(/*script_content=*/R"(
+      class TestClass {
+        async run() {
+          const groups = await interestGroups();
+
+          if (groups.length !== 1) {
+            throw Error("Unexpected groups.length: " + groups.length);
+          }
+
+          const group = groups[0];
+          if ('viewAndClickCountsProviders' in group) {
+            throw Error('viewAndClickCountsProviders included w/o clickiness');
+          }
+          if ('viewCounts' in group) {
+            throw Error('viewCounts included w/o clickiness');
+          }
+          if ('clickCounts' in group) {
+            throw Error('clickCounts included w/o clickiness');
           }
         }
       };
@@ -2391,10 +2546,10 @@ TEST_F(SharedStorageWorkletTest, BatchUpdate_Success) {
       class TestClass {
         async run() {
           await sharedStorage.batchUpdate([
-            new SharedStorageSetMethod("key0", "value0", {withLock: "lock1"}),
+            new SharedStorageSetMethod("key0", "value0"),
             new SharedStorageAppendMethod("key1", "value1"),
             new SharedStorageDeleteMethod("key2"),
-            new SharedStorageClearMethod({withLock: "lock2"})
+            new SharedStorageClearMethod()
           ], {withLock: "lock3"});
 
           await sharedStorage.batchUpdate([]);
@@ -2420,7 +2575,7 @@ TEST_F(SharedStorageWorkletTest, BatchUpdate_Success) {
 
   EXPECT_EQ(batch_param0.with_lock, "lock3");
   EXPECT_EQ(batch_param0.methods_with_options.size(), 4u);
-  EXPECT_EQ(batch_param0.methods_with_options[0]->with_lock, "lock1");
+  EXPECT_EQ(batch_param0.methods_with_options[0]->with_lock, std::nullopt);
   EXPECT_TRUE(batch_param0.methods_with_options[0]->method->is_set_method());
   auto& set_method =
       batch_param0.methods_with_options[0]->method->get_set_method();
@@ -2438,11 +2593,36 @@ TEST_F(SharedStorageWorkletTest, BatchUpdate_Success) {
   auto& delete_method =
       batch_param0.methods_with_options[2]->method->get_delete_method();
   EXPECT_EQ(delete_method->key, u"key2");
-  EXPECT_EQ(batch_param0.methods_with_options[3]->with_lock, "lock2");
+  EXPECT_EQ(batch_param0.methods_with_options[3]->with_lock, std::nullopt);
   EXPECT_TRUE(batch_param0.methods_with_options[3]->method->is_clear_method());
 
   EXPECT_EQ(batch_param1.with_lock, std::nullopt);
   EXPECT_EQ(batch_param1.methods_with_options.size(), 0u);
+}
+
+TEST_F(SharedStorageWorkletTest, BatchUpdate_HasInnerMethodLock_Failure) {
+  AddModuleResult add_module_result = AddModule(/*script_content=*/R"(
+      class TestClass {
+        async run() {
+          await sharedStorage.batchUpdate([
+            new SharedStorageSetMethod("key0", "value0", {withLock: "lock1"})
+          ]);
+        }
+      }
+
+      register("test-operation", TestClass);
+  )");
+
+  EXPECT_TRUE(add_module_result.success);
+
+  RunResult run_result = Run("test-operation", CreateSerializedUndefined());
+
+  EXPECT_FALSE(run_result.success);
+  EXPECT_THAT(run_result.error_message,
+              testing::HasSubstr("The 'withLock' option is not allowed for "
+                                 "methods within batchUpdate()"));
+
+  EXPECT_EQ(test_client_->observed_batch_update_params_.size(), 0u);
 }
 
 TEST_F(SharedStorageWorkletTest, Set_WithLock) {
@@ -3243,6 +3423,8 @@ TEST_F(SharedStorageWorkletTest, Entries_OneEmptyBatch_Success) {
   EXPECT_TRUE(run_result.success);
 
   EXPECT_EQ(test_client_->observed_console_log_messages_.size(), 0u);
+  EXPECT_EQ(test_client_->observed_entries_bool_params_.size(), 1u);
+  EXPECT_FALSE(test_client_->observed_entries_bool_params_[0]);
 }
 
 TEST_F(SharedStorageWorkletTest, Entries_FirstBatchError_Failure) {
@@ -3279,6 +3461,8 @@ TEST_F(SharedStorageWorkletTest, Entries_FirstBatchError_Failure) {
   EXPECT_EQ(run_result.error_message, "OperationError: Internal error 12345");
 
   EXPECT_EQ(test_client_->observed_console_log_messages_.size(), 0u);
+  EXPECT_EQ(test_client_->observed_entries_bool_params_.size(), 1u);
+  EXPECT_FALSE(test_client_->observed_entries_bool_params_[0]);
 }
 
 TEST_F(SharedStorageWorkletTest, Entries_TwoBatches_Success) {
@@ -3326,6 +3510,9 @@ TEST_F(SharedStorageWorkletTest, Entries_TwoBatches_Success) {
   EXPECT_EQ(test_client_->observed_console_log_messages_.size(), 3u);
   EXPECT_EQ(test_client_->observed_console_log_messages_[1], "key1;value1");
   EXPECT_EQ(test_client_->observed_console_log_messages_[2], "key2;value2");
+
+  EXPECT_EQ(test_client_->observed_entries_bool_params_.size(), 1u);
+  EXPECT_FALSE(test_client_->observed_entries_bool_params_[0]);
 }
 
 TEST_F(SharedStorageWorkletTest, Entries_SecondBatchError_Failure) {
@@ -3372,6 +3559,9 @@ TEST_F(SharedStorageWorkletTest, Entries_SecondBatchError_Failure) {
   EXPECT_EQ(run_result.error_message, "OperationError: Internal error 12345");
 
   EXPECT_EQ(test_client_->observed_console_log_messages_.size(), 1u);
+
+  EXPECT_EQ(test_client_->observed_entries_bool_params_.size(), 1u);
+  EXPECT_FALSE(test_client_->observed_entries_bool_params_[0]);
 }
 
 TEST_F(SharedStorageWorkletTest, Keys_OneBatch_Success) {
@@ -3554,6 +3744,8 @@ TEST_F(SharedStorageWorkletTest, Values_ManuallyCallNext) {
             "{\"done\":false,\"value\":\"value3\"}");
   EXPECT_EQ(test_client_->observed_console_log_messages_[2], "{\"done\":true}");
   EXPECT_EQ(test_client_->observed_console_log_messages_[3], "{\"done\":true}");
+  EXPECT_EQ(test_client_->observed_entries_bool_params_.size(), 1u);
+  EXPECT_TRUE(test_client_->observed_entries_bool_params_[0]);
 }
 
 TEST_F(SharedStorageWorkletTest, RemainingBudget_ClientError) {
@@ -3785,6 +3977,75 @@ TEST_F(SharedStorageWorkletTest,
 
   EXPECT_EQ(test_client_->observed_console_log_messages_.size(), 1u);
   EXPECT_EQ(test_client_->observed_console_log_messages_[0], "123abc");
+}
+
+class SharedStorageWorkletLegacyBatchUpdateTest
+    : public SharedStorageWorkletTest {
+ public:
+  SharedStorageWorkletLegacyBatchUpdateTest() {
+    transactional_batch_update_feature_.Reset();
+    transactional_batch_update_feature_.InitAndDisableFeature(
+        network::features::kSharedStorageTransactionalBatchUpdate);
+  }
+};
+
+TEST_F(SharedStorageWorkletLegacyBatchUpdateTest, BatchUpdate_Success) {
+  AddModuleResult add_module_result = AddModule(/*script_content=*/R"(
+      class TestClass {
+        async run() {
+          await sharedStorage.batchUpdate([
+            new SharedStorageSetMethod("key0", "value0", {withLock: "lock1"}),
+            new SharedStorageAppendMethod("key1", "value1"),
+            new SharedStorageDeleteMethod("key2"),
+            new SharedStorageClearMethod({withLock: "lock2"})
+          ], {withLock: "lock3"});
+
+          await sharedStorage.batchUpdate([]);
+        }
+      }
+
+      register("test-operation", TestClass);
+  )");
+
+  EXPECT_TRUE(add_module_result.success);
+
+  RunResult run_result = Run("test-operation", CreateSerializedUndefined());
+
+  EXPECT_TRUE(run_result.success);
+  EXPECT_TRUE(run_result.error_message.empty());
+
+  EXPECT_EQ(test_client_->observed_batch_update_params_.size(), 2u);
+
+  const BatchUpdateParameter& batch_param0 =
+      test_client_->observed_batch_update_params_[0];
+  const BatchUpdateParameter& batch_param1 =
+      test_client_->observed_batch_update_params_[1];
+
+  EXPECT_EQ(batch_param0.with_lock, "lock3");
+  EXPECT_EQ(batch_param0.methods_with_options.size(), 4u);
+  EXPECT_EQ(batch_param0.methods_with_options[0]->with_lock, "lock1");
+  EXPECT_TRUE(batch_param0.methods_with_options[0]->method->is_set_method());
+  auto& set_method =
+      batch_param0.methods_with_options[0]->method->get_set_method();
+  EXPECT_EQ(set_method->key, u"key0");
+  EXPECT_EQ(set_method->value, u"value0");
+  EXPECT_EQ(set_method->ignore_if_present, false);
+  EXPECT_EQ(batch_param0.methods_with_options[1]->with_lock, std::nullopt);
+  EXPECT_TRUE(batch_param0.methods_with_options[1]->method->is_append_method());
+  auto& append_method =
+      batch_param0.methods_with_options[1]->method->get_append_method();
+  EXPECT_EQ(append_method->key, u"key1");
+  EXPECT_EQ(append_method->value, u"value1");
+  EXPECT_EQ(batch_param0.methods_with_options[2]->with_lock, std::nullopt);
+  EXPECT_TRUE(batch_param0.methods_with_options[2]->method->is_delete_method());
+  auto& delete_method =
+      batch_param0.methods_with_options[2]->method->get_delete_method();
+  EXPECT_EQ(delete_method->key, u"key2");
+  EXPECT_EQ(batch_param0.methods_with_options[3]->with_lock, "lock2");
+  EXPECT_TRUE(batch_param0.methods_with_options[3]->method->is_clear_method());
+
+  EXPECT_EQ(batch_param1.with_lock, std::nullopt);
+  EXPECT_EQ(batch_param1.methods_with_options.size(), 0u);
 }
 
 class SharedStorageWebLocksDisabledTest : public SharedStorageWorkletTest {
@@ -4145,19 +4406,19 @@ class SharedStoragePrivateAggregationTest : public SharedStorageWorkletTest {
              "}}; register(\"test-operation\", TestClass);"}));
 
     EXPECT_CALL(*mock_private_aggregation_host_, ContributeToHistogram)
-        .WillOnce(testing::Invoke(
+        .WillOnce(
             [&](Vector<
                 blink::mojom::blink::AggregatableReportHistogramContributionPtr>
                     contributions) {
               ASSERT_EQ(contributions.size(), 1u);
               EXPECT_EQ(contributions[0]->bucket, expected_bucket);
               EXPECT_EQ(contributions[0]->value, expected_value);
-            }));
+            });
     if (expected_debug_mode_details->is_enabled) {
       EXPECT_CALL(*mock_private_aggregation_host_, EnableDebugMode)
-          .WillOnce(testing::Invoke([&](mojom::blink::DebugKeyPtr debug_key) {
+          .WillOnce([&](mojom::blink::DebugKeyPtr debug_key) {
             EXPECT_TRUE(debug_key == expected_debug_mode_details->debug_key);
-          }));
+          });
     }
 
     RunResult run_result = Run("test-operation", CreateSerializedUndefined(),
@@ -4458,7 +4719,7 @@ TEST_F(SharedStoragePrivateAggregationTest,
       base::BarrierClosure(2, run_loop.QuitClosure());
 
   EXPECT_CALL(*mock_private_aggregation_host_, ContributeToHistogram)
-      .WillOnce(testing::Invoke(
+      .WillOnce(
           [&](Vector<
               blink::mojom::blink::AggregatableReportHistogramContributionPtr>
                   contributions) {
@@ -4470,18 +4731,16 @@ TEST_F(SharedStoragePrivateAggregationTest,
                 mock_private_aggregation_host_->receiver_set()
                     .current_receiver();
             closure.Run();
-          }));
+          });
   EXPECT_CALL(*mock_private_aggregation_host_, EnableDebugMode)
-      .WillOnce(
-          testing::Invoke([&](blink::mojom::blink::DebugKeyPtr debug_key) {
-            ASSERT_FALSE(debug_key.is_null());
-            EXPECT_EQ(debug_key->value, 1234u);
+      .WillOnce([&](blink::mojom::blink::DebugKeyPtr debug_key) {
+        ASSERT_FALSE(debug_key.is_null());
+        EXPECT_EQ(debug_key->value, 1234u);
 
-            enable_debug_mode_pipe_id =
-                mock_private_aggregation_host_->receiver_set()
-                    .current_receiver();
-            closure.Run();
-          }));
+        enable_debug_mode_pipe_id =
+            mock_private_aggregation_host_->receiver_set().current_receiver();
+        closure.Run();
+      });
 
   RunResult run_result =
       Run("contribute-to-histogram", CreateSerializedUndefined());
@@ -4513,27 +4772,27 @@ TEST_F(SharedStoragePrivateAggregationTest, MultipleDebugModeRequests) {
   )");
 
   EXPECT_CALL(*mock_private_aggregation_host_, EnableDebugMode)
-      .WillOnce(testing::Invoke([](mojom::blink::DebugKeyPtr debug_key) {
+      .WillOnce([](mojom::blink::DebugKeyPtr debug_key) {
         EXPECT_EQ(debug_key, mojom::blink::DebugKey::New(1234u));
-      }));
+      });
 
   EXPECT_CALL(*mock_private_aggregation_host_, ContributeToHistogram)
-      .WillOnce(testing::Invoke(
+      .WillOnce(
           [](Vector<
               blink::mojom::blink::AggregatableReportHistogramContributionPtr>
                  contributions) {
             ASSERT_EQ(contributions.size(), 1u);
             EXPECT_EQ(contributions[0]->bucket, 1);
             EXPECT_EQ(contributions[0]->value, 2);
-          }))
-      .WillOnce(testing::Invoke(
+          })
+      .WillOnce(
           [](Vector<
               blink::mojom::blink::AggregatableReportHistogramContributionPtr>
                  contributions) {
             ASSERT_EQ(contributions.size(), 1u);
             EXPECT_EQ(contributions[0]->bucket, 3);
             EXPECT_EQ(contributions[0]->value, 4);
-          }));
+          });
 
   RunResult run_result = Run("test-operation", CreateSerializedUndefined());
   EXPECT_TRUE(run_result.success);
@@ -4559,7 +4818,7 @@ TEST_F(SharedStoragePrivateAggregationTest,
 
   EXPECT_CALL(*mock_private_aggregation_host_, EnableDebugMode).Times(0);
   EXPECT_CALL(*mock_private_aggregation_host_, ContributeToHistogram)
-      .WillOnce(testing::Invoke(
+      .WillOnce(
           [&](Vector<
               blink::mojom::blink::AggregatableReportHistogramContributionPtr>
                   contributions) {
@@ -4568,7 +4827,7 @@ TEST_F(SharedStoragePrivateAggregationTest,
             EXPECT_EQ(contributions[0]->value, 2);
 
             run_loop.Quit();
-          }));
+          });
 
   shared_storage_worklet_service_->RunOperation(
       "test-operation", CreateSerializedUndefined(),

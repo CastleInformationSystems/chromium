@@ -2,25 +2,27 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "chrome/browser/extensions/permissions/scripting_permissions_modifier.h"
+#include "extensions/browser/permissions/scripting_permissions_modifier.h"
 
 #include <utility>
 
 #include "base/functional/callback_helpers.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/values_test_util.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/extension_service_test_with_install.h"
-#include "chrome/browser/extensions/permissions/permissions_test_util.h"
-#include "chrome/browser/extensions/permissions/permissions_updater.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/crx_file/id_util.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_util.h"
+#include "extensions/browser/permissions/permissions_test_util.h"
+#include "extensions/browser/permissions/permissions_updater.h"
 #include "extensions/browser/permissions_manager.h"
 #include "extensions/browser/test_extension_registry_observer.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
 #include "extensions/common/extensions_client.h"
@@ -32,6 +34,8 @@
 #include "extensions/common/user_script.h"
 #include "extensions/test/test_extension_dir.h"
 #include "testing/gmock/include/gmock/gmock.h"
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 using extensions::mojom::ManifestLocation;
 
@@ -166,7 +170,7 @@ TEST_F(ScriptingPermissionsModifierUnitTest, WithholdHostPermissionsOnInstall) {
   // Initialize the permissions and have the prefs built and stored.
   PermissionsUpdater(profile()).InitializePermissions(extension.get());
   ExtensionPrefs::Get(profile())->OnExtensionInstalled(
-      extension.get(), Extension::State::ENABLED, syncer::StringOrdinal(), "");
+      extension.get(), /*disable_reasons=*/{}, syncer::StringOrdinal(), "");
 
   ASSERT_TRUE(
       PermissionsManager::Get(profile())->CanAffectExtension(*extension));
@@ -228,7 +232,7 @@ TEST_F(ScriptingPermissionsModifierUnitTest,
 
   auto reload_extension = [this, &extension_id]() {
     TestExtensionRegistryObserver observer(ExtensionRegistry::Get(profile()));
-    service()->ReloadExtension(extension_id);
+    registrar()->ReloadExtension(extension_id);
     return observer.WaitForExtensionLoaded();
   };
 
@@ -630,7 +634,7 @@ TEST_F(ScriptingPermissionsModifierUnitTest,
 
   {
     TestExtensionRegistryObserver observer(ExtensionRegistry::Get(profile()));
-    service()->ReloadExtension(extension->id());
+    registrar()->ReloadExtension(extension->id());
     extension = observer.WaitForExtensionLoaded();
   }
   EXPECT_TRUE(extension->permissions_data()
@@ -1119,7 +1123,7 @@ TEST_F(ScriptingPermissionsModifierUnitTest,
 }
 
 // Test that granting <all_urls> as an optional permission, and then revoking
-// it, behaves properly. Regression test for https://crbug.com/930062.
+// it, behaves properly. Regression test for https://crbug.com/41440164.
 TEST_F(ScriptingPermissionsModifierUnitTest,
        RemoveAllURLsGrantedOptionalPermission) {
   InitializeEmptyExtensionService();

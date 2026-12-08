@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/strings/stringprintf.h"
 #include "base/trace_event/trace_event.h"
 #include "components/input/cursor_manager.h"
 #include "components/input/features.h"
@@ -164,9 +166,10 @@ void TouchEventAckQueue::MarkAcked(
     // If the touch-event was sent directly to the view without going through
     // RenderWidgetHostInputEventRouter, as is the case with AndroidWebView,
     // then we must ack it directly.
-    if (target_view)
+    if (target_view && target_view->GetRootView()) {
       target_view->GetRootView()->ProcessAckedTouchEvent(touch_event,
                                                          ack_result);
+    }
     return;
   }
 
@@ -376,7 +379,7 @@ void RenderWidgetHostInputEventRouter::OnRenderWidgetHostViewInputDestroyed(
   // If the target that's being destroyed is in the gesture target map, we
   // replace it with nullptr so that we maintain the 1:1 correspondence between
   // map entries and the touch sequences that underly them.
-  for (auto it : touchscreen_gesture_target_map_) {
+  for (auto& it : touchscreen_gesture_target_map_) {
     if (it.second.get() == view)
       it.second = nullptr;
   }
@@ -471,7 +474,6 @@ RenderWidgetTargetResult RenderWidgetHostInputEventRouter::FindMouseEventTarget(
     const blink::WebMouseEvent& event) const {
   RenderWidgetHostViewInput* target = nullptr;
   bool needs_transform_point = true;
-  bool latched_target = true;
   // Allow devtools to route events into the root view based on the
   // browser-side inspector overlay state.
   if (route_to_root_for_devtools_)
@@ -506,15 +508,15 @@ RenderWidgetTargetResult RenderWidgetHostInputEventRouter::FindMouseEventTarget(
   }
 
   if (!target) {
-    latched_target = false;
     auto result =
         FindViewAtLocation(root_view, event.PositionInWidget(),
                            viz::EventSource::MOUSE, &transformed_point);
     if (event.GetType() == blink::WebInputEvent::Type::kMouseDown) {
       mouse_down_pre_transformed_coordinate_ = event.PositionInWidget();
     }
-    if (result.should_query_view)
-      return {result.view, true, transformed_point, latched_target};
+    if (result.should_query_view) {
+      return {result.view, /*should_query_view=*/true, transformed_point};
+    }
 
     target = result.view;
     // |transformed_point| is already transformed.
@@ -524,10 +526,10 @@ RenderWidgetTargetResult RenderWidgetHostInputEventRouter::FindMouseEventTarget(
   if (needs_transform_point) {
     if (!root_view->TransformPointToCoordSpaceForView(
             event.PositionInWidget(), target, &transformed_point)) {
-      return {nullptr, false, std::nullopt, latched_target};
+      return {nullptr, /*should_query_view=*/false, std::nullopt};
     }
   }
-  return {target, false, transformed_point, latched_target};
+  return {target, /*should_query_view=*/false, transformed_point};
 }
 
 RenderWidgetTargetResult
@@ -541,20 +543,21 @@ RenderWidgetHostInputEventRouter::FindMouseWheelEventTarget(
         root_view->GetViewRenderInputRouter()->delegate()->GetPointerLockView();
     if (!root_view->TransformPointToCoordSpaceForView(
             event.PositionInWidget(), target, &transformed_point)) {
-      return {nullptr, false, std::nullopt, true};
+      return {nullptr, /*should_query_view=*/false, std::nullopt};
     }
-    return {target, false, transformed_point, true};
+    return {target, /*should_query_view=*/false, transformed_point};
   }
 
-  if (event.phase == blink::WebMouseWheelEvent::kPhaseBegan) {
+  if (event.phase == blink::WebMouseWheelEvent::kPhaseBegan ||
+      event.phase == blink::WebMouseWheelEvent::kPhaseMayBegin) {
     auto result =
         FindViewAtLocation(root_view, event.PositionInWidget(),
                            viz::EventSource::MOUSE, &transformed_point);
-    return {result.view, result.should_query_view, transformed_point, false};
+    return {result.view, result.should_query_view, transformed_point};
   }
   // For non-begin events, the target found for the previous phaseBegan is
   // used.
-  return {nullptr, false, std::nullopt, true};
+  return {nullptr, /*should_query_view=*/false, std::nullopt};
 }
 
 RenderWidgetTargetResult RenderWidgetHostInputEventRouter::FindViewAtLocation(
@@ -566,7 +569,7 @@ RenderWidgetTargetResult RenderWidgetHostInputEventRouter::FindViewAtLocation(
   // hit testing.
   if (owner_map_.size() <= 1) {
     *transformed_point = point;
-    return {root_view, false, *transformed_point, false};
+    return {root_view, /*should_query_view=*/false, *transformed_point};
   }
 
   viz::FrameSinkId frame_sink_id;
@@ -575,7 +578,7 @@ RenderWidgetTargetResult RenderWidgetHostInputEventRouter::FindViewAtLocation(
       GetHitTestQuery(hit_test_provider_, root_view->GetRootFrameSinkId());
   if (!query) {
     *transformed_point = point;
-    return {root_view, false, *transformed_point, false};
+    return {root_view, /*should_query_view=*/false, *transformed_point};
   }
   float device_scale_factor = root_view->GetDeviceScaleFactor();
   DCHECK_GT(device_scale_factor, 0.0f);
@@ -609,7 +612,7 @@ RenderWidgetTargetResult RenderWidgetHostInputEventRouter::FindViewAtLocation(
     *transformed_point = point;
   }
 
-  return {view, query_renderer, *transformed_point, false};
+  return {view, query_renderer, *transformed_point};
 }
 
 void RenderWidgetHostInputEventRouter::RouteMouseEvent(
@@ -748,7 +751,8 @@ void RenderWidgetHostInputEventRouter::DispatchMouseWheelEvent(
               static_cast<void*>(target), "wheel_target_",
               static_cast<void*>(wheel_target_));
   if (!root_view->IsPointerLocked()) {
-    if (mouse_wheel_event.phase == blink::WebMouseWheelEvent::kPhaseBegan) {
+    if (mouse_wheel_event.phase == blink::WebMouseWheelEvent::kPhaseBegan ||
+        mouse_wheel_event.phase == blink::WebMouseWheelEvent::kPhaseMayBegin) {
       wheel_target_ = target;
     } else {
       if (wheel_target_) {
@@ -874,8 +878,9 @@ RenderWidgetTargetResult RenderWidgetHostInputEventRouter::FindTouchEventTarget(
   // Tests may call this without an initial TouchStart, so check event type
   // explicitly here.
   if (active_touches_ ||
-      event.GetType() != blink::WebInputEvent::Type::kTouchStart)
-    return {nullptr, false, std::nullopt, true};
+      event.GetType() != blink::WebInputEvent::Type::kTouchStart) {
+    return {nullptr, /*should_query_view=*/false, std::nullopt};
+  }
 
   active_touches_ += CountChangedTouchPoints(event);
   gfx::PointF original_point = gfx::PointF(event.touches[0].PositionInWidget());
@@ -1180,76 +1185,6 @@ base::debug::CrashKeyString* RenderWidgetHostInputEventRouter::
   return crash_key;
 }
 
-// Logs debug data for https://crbug.com/346629231.
-void RenderWidgetHostInputEventRouter::LogTouchscreenEventHistoryForDebug(
-    void* target_view,
-    void* resending_view,
-    void* touchscreen_gesture_target,
-    void* touchpad_gesture_target,
-    void* touch_target) {
-  // To avoid undue performance impact, only dump this data once for this tab.
-  // Hitting this codepath is expected to be a rare event.
-  static bool has_fired_once = false;
-
-  if (has_fired_once || !touchscreen_gesture_target_ ||
-      touchscreen_gesture_event_debug_queue_.empty()) {
-    return;
-  }
-
-  has_fired_once = true;
-
-  // Add crashkeys for the various targets, so we can see what's going on.
-  std::string target_view_str = base::StringPrintf("%p", target_view);
-  SCOPED_CRASH_KEY_STRING256("Bug346629231", "target_view",
-                             target_view_str.c_str());
-  std::string resending_view_str = base::StringPrintf("%p", resending_view);
-  SCOPED_CRASH_KEY_STRING256("Bug346629231", "resending_view",
-                             resending_view_str.c_str());
-  std::string touchscreen_gesture_target_str =
-      base::StringPrintf("%p", touchscreen_gesture_target);
-  // "tchscreen" below isn't a misspelling, it was shortened to fit in the
-  // 39 char limit for a crashkey name.
-  SCOPED_CRASH_KEY_STRING256("Bug346629231", "tchscreen_gesture_target",
-                             touchscreen_gesture_target_str.c_str());
-  std::string touchpad_gesture_target_str =
-      base::StringPrintf("%p", touchpad_gesture_target);
-  SCOPED_CRASH_KEY_STRING256("Bug346629231", "touchpad_gesture_target",
-                             touchpad_gesture_target_str.c_str());
-  std::string touch_target_str = base::StringPrintf("%p", touch_target);
-  SCOPED_CRASH_KEY_STRING256("Bug346629231", "touch_target",
-                             touch_target_str.c_str());
-
-  std::string gesture_event_history;
-  // Populate sequence history.
-  for (auto event_data : touchscreen_gesture_event_debug_queue_) {
-    std::string device_name;
-    switch (event_data.device) {
-      case blink::mojom::GestureDevice::kTouchpad:
-        device_name = "TP";
-        break;
-      case blink::mojom::GestureDevice::kTouchscreen:
-        device_name = "TS";
-        break;
-      case blink::mojom::GestureDevice::kSyntheticAutoscroll:
-        device_name = "AS";
-        break;
-      case blink::mojom::GestureDevice::kScrollbar:
-        device_name = "SB";
-        break;
-      default:
-        device_name = "UI";
-    }
-    std::string event_data_str = base::StringPrintf(
-        "{%s,%s,%s}", blink::WebInputEvent::GetName(event_data.type),
-        device_name, (event_data.is_emulated ? "t" : "f"));
-    gesture_event_history += event_data_str;
-  }
-
-  base::debug::SetCrashKeyString(GetTouchscreenGestureEventHistoryCrashString(),
-                                 gesture_event_history);
-  base::debug::DumpWithoutCrashing();
-}
-
 bool RenderWidgetHostInputEventRouter::BubbleScrollEvent(
     RenderWidgetHostViewInput* target_view,
     RenderWidgetHostViewInput* resending_view,
@@ -1302,12 +1237,6 @@ bool RenderWidgetHostInputEventRouter::BubbleScrollEvent(
                           "touchpad_gesture_target_",
                           static_cast<void*>(touchpad_gesture_target_),
                           "touch_target_", static_cast<void*>(touch_target_));
-      if (base::FeatureList::IsEnabled(
-              features::kLogBubblingTouchscreenGesturesForDebug)) {
-        LogTouchscreenEventHistoryForDebug(
-            target_view, resending_view, touchscreen_gesture_target_.get(),
-            touchpad_gesture_target_, touch_target_);
-      }
       return false;
     }
 
@@ -1586,8 +1515,10 @@ RenderWidgetHostInputEventRouter::FindTouchscreenGestureEventTarget(
   // Since DispatchTouchscreenGestureEvent() doesn't pay any attention to the
   // target we could just return nullptr for pinch events, but since we know
   // where they are going we return the correct target.
-  if (blink::WebInputEvent::IsPinchGestureEventType(gesture_event.GetType()))
-    return {root_view, false, gesture_event.PositionInWidget(), true};
+  if (blink::WebInputEvent::IsPinchGestureEventType(gesture_event.GetType())) {
+    return {root_view, /*should_query_view=*/false,
+            gesture_event.PositionInWidget()};
+  }
 
   // Android sends gesture events that have no corresponding touch sequence, so
   // these we hit-test explicitly.
@@ -1600,7 +1531,7 @@ RenderWidgetHostInputEventRouter::FindTouchscreenGestureEventTarget(
 
   // Remaining gesture events will defer to the gesture event target queue
   // during dispatch.
-  return {nullptr, false, std::nullopt, true};
+  return {nullptr, /*should_query_view=*/false, std::nullopt};
 }
 
 bool RenderWidgetHostInputEventRouter::IsViewInMap(
@@ -1858,7 +1789,7 @@ RenderWidgetHostInputEventRouter::FindTouchpadGestureEventTarget(
   if (event.GetType() != blink::WebInputEvent::Type::kGesturePinchBegin &&
       event.GetType() != blink::WebInputEvent::Type::kGestureFlingCancel &&
       event.GetType() != blink::WebInputEvent::Type::kGestureDoubleTap) {
-    return {nullptr, false, std::nullopt, true};
+    return {nullptr, /*should_query_view=*/false, std::nullopt};
   }
 
   gfx::PointF transformed_point;
@@ -1884,7 +1815,12 @@ void RenderWidgetHostInputEventRouter::DispatchTouchpadGestureEvent(
   // https://crbug.com/346569466 we want to discover if we're ever violating
   // this condition. It's too risky to make this a check initially, but if tests
   // or development work bump into this, it will provide helpful feedback.
-  DCHECK(!touchscreen_gesture_target_);
+  // Skip the check for fling cancel events since they are triggered by other
+  // touchpad input events that might be converted to touchscreen gestures.
+  if (touchpad_gesture_event.GetType() !=
+      blink::WebInputEvent::Type::kGestureFlingCancel) {
+    DCHECK(!touchscreen_gesture_target_);
+  }
   // Touchpad gesture flings should be treated as mouse wheels for the purpose
   // of routing.
   if (touchpad_gesture_event.GetType() ==

@@ -2,13 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "base/memory/raw_ptr.h"
-
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/fuchsia/video/fuchsia_video_decoder.h"
 
 #include <fuchsia/mediacodec/cpp/fidl.h>
@@ -16,6 +9,7 @@
 
 #include <memory>
 
+#include "base/compiler_specific.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/fuchsia/fuchsia_logging.h"
@@ -23,6 +17,8 @@
 #include "base/fuchsia/process_context.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/ref_counted.h"
 #include "base/notreached.h"
 #include "base/process/process_handle.h"
 #include "base/test/bind.h"
@@ -44,7 +40,6 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/gfx/client_native_pixmap_factory.h"
 #include "ui/gfx/gpu_fence.h"
-#include "ui/gfx/gpu_memory_buffer.h"
 #include "ui/gfx/native_pixmap_handle.h"
 
 namespace media {
@@ -55,6 +50,8 @@ class TestRasterContextProvider
     : public base::RefCountedThreadSafe<TestRasterContextProvider>,
       public viz::RasterContextProvider {
  public:
+  REQUIRE_ADOPTION_FOR_REFCOUNTED_TYPE();
+
   TestRasterContextProvider()
       : shared_image_interface_(
             base::MakeRefCounted<gpu::TestSharedImageInterface>()) {}
@@ -90,10 +87,6 @@ class TestRasterContextProvider
   gpu::ContextSupport* ContextSupport() override {
     return &gpu_context_support_;
   }
-  class GrDirectContext* GrContext() override {
-    ADD_FAILURE();
-    return nullptr;
-  }
   gpu::SharedImageInterface* SharedImageInterface() override {
     return shared_image_interface_.get();
   }
@@ -110,11 +103,6 @@ class TestRasterContextProvider
   gpu::raster::RasterInterface* RasterInterface() override {
     ADD_FAILURE();
     return nullptr;
-  }
-  unsigned int GetGrGLTextureFormat(
-      viz::SharedImageFormat format) const override {
-    ADD_FAILURE();
-    return 0;
   }
 
  private:
@@ -197,6 +185,7 @@ class FakeClientNativePixmap : public gfx::ClientNativePixmap {
   gfx::NativePixmapHandle CloneHandleForIPC() const override {
     return gfx::CloneHandleForIPC(handle_);
   }
+  uint64_t GetPlaneSize(size_t plane) const override { NOTREACHED(); }
 
  private:
   gfx::NativePixmapHandle handle_;
@@ -210,7 +199,7 @@ class FakeClientNativePixmapFactory : public gfx::ClientNativePixmapFactory {
   std::unique_ptr<gfx::ClientNativePixmap> ImportFromHandle(
       gfx::NativePixmapHandle handle,
       const gfx::Size& size,
-      gfx::BufferFormat format,
+      viz::SharedImageFormat format,
       gfx::BufferUsage usage) override {
     return std::make_unique<FakeClientNativePixmap>(std::move(handle));
   }
@@ -349,7 +338,7 @@ scoped_refptr<DecoderBuffer> GetH264Frame(size_t frame_num) {
       ReadTestDataFile("h264-320x180-frame-2"),
       ReadTestDataFile("h264-320x180-frame-3")};
   CHECK_LT(frame_num, std::size(frames));
-  return frames[frame_num];
+  return UNSAFE_TODO(frames[frame_num]);
 }
 
 TEST_F(FuchsiaVideoDecoderTest, CreateAndDestroy) {}

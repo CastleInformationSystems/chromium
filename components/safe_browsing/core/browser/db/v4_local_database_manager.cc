@@ -10,20 +10,17 @@
 
 #include "base/check_op.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ref_counted.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/not_fatal_until.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_tokenizer.h"
 #include "base/task/sequenced_task_runner.h"
@@ -357,13 +354,16 @@ V4LocalDatabaseManager::~V4LocalDatabaseManager() {
 //
 
 void V4LocalDatabaseManager::CancelCheck(Client* client) {
+  if (is_shutdown_) {
+    // In the shutdown case, we have already dropped queued and pending checks
+    // in `DropQueuedAndPendingChecks()`, so there is no work needed here.
+    return;
+  }
   DCHECK(ui_task_runner()->RunsTasksInCurrentSequence());
-  // If we've stopped responding due to browser shutdown, it's possible that a
-  // client will call CancelCheck even though we're disabled. Note that we can't
-  // use IsDatabaseReady() here because there's several expected cases where a
-  // client could cancel while the request is still queued (e.g. timeouts, tab
-  // being closed).
-  DCHECK(enabled_ || is_shutdown_);
+  // We can't use IsDatabaseReady() here because there's several expected cases
+  // where a client could cancel while the request is still queued (e.g.
+  // timeouts, tab being closed).
+  DCHECK(enabled_);
   auto pending_it =
       std::ranges::find(pending_checks_, client, &PendingCheck::client);
   if (pending_it != pending_checks_.end()) {
@@ -705,8 +705,8 @@ void V4LocalDatabaseManager::GetArtificialPrefixMatches(
           artificial_store_and_hash_prefix.hash_prefix;
       DCHECK_EQ(crypto::kSHA256Length, artificial_full_hash.size());
       if (artificial_full_hash == full_hash &&
-          base::Contains(check->stores_to_check,
-                         artificial_store_and_hash_prefix.list_id)) {
+          check->stores_to_check.contains(
+              artificial_store_and_hash_prefix.list_id)) {
         (check->artificial_full_hash_to_store_and_hash_prefixes)[full_hash] = {
             artificial_store_and_hash_prefix};
       }
@@ -738,7 +738,7 @@ void V4LocalDatabaseManager::GetSeverestThreatTypeAndMetadata(
     SBThreatType threat_type = GetSBThreatTypeForList(fhi.list_id);
 
     const auto& it = std::ranges::find(full_hashes, fhi.full_hash);
-    CHECK(it != full_hashes.end(), base::NotFatalUntil::M130);
+    CHECK(it != full_hashes.end());
     (*full_hash_threat_types)[it - full_hashes.begin()] = threat_type;
 
     if (severity < most_severe_yet) {
@@ -765,7 +765,7 @@ std::unique_ptr<StoreStateMap> V4LocalDatabaseManager::GetStoreStateMap() {
 SBThreatType V4LocalDatabaseManager::GetSBThreatTypeForList(
     const ListIdentifier& list_id) {
   auto it = std::ranges::find(list_infos_, list_id, &ListInfo::list_id);
-  CHECK(list_infos_.end() != it, base::NotFatalUntil::M130);
+  CHECK(list_infos_.end() != it);
   DCHECK_NE(SBThreatType::SB_THREAT_TYPE_SAFE, it->sb_threat_type());
   DCHECK_NE(SBThreatType::SB_THREAT_TYPE_UNUSED, it->sb_threat_type());
   return it->sb_threat_type();
@@ -1100,8 +1100,11 @@ void V4LocalDatabaseManager::DropQueuedAndPendingChecks() {
   DCHECK(ui_task_runner()->RunsTasksInCurrentSequence());
 
   queued_checks_.clear();
-  // Intentionally ignore the checks this method returns
-  CopyAndRemoveAllPendingChecks();
+  // Abandon all checks this method returns to avoid dangling raw pointers.
+  PendingChecks pending_checks = CopyAndRemoveAllPendingChecks();
+  for (PendingCheck* check : pending_checks) {
+    check->Abandon();
+  }
 }
 
 void V4LocalDatabaseManager::RespondToClient(

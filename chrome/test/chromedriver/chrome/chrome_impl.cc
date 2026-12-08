@@ -12,7 +12,6 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -43,8 +42,8 @@ WindowBounds::WindowBounds() = default;
 
 WindowBounds::~WindowBounds() = default;
 
-base::Value::Dict WindowBounds::ToDict() const {
-  base::Value::Dict dict;
+base::DictValue WindowBounds::ToDict() const {
+  base::DictValue dict;
   if (position.has_value()) {
     dict.Set("left", position->left);
     dict.Set("top", position->top);
@@ -119,6 +118,13 @@ Status ChromeImpl::GetWebViewIdForFirstTab(std::string* web_view_id,
       continue;
     }
 
+    // When auto-open-devtools-for-tabs is used, the DevTools target can race
+    // against the primary web view; exclude devtools tabs from primary window
+    // determination.
+    if (view.url.starts_with("devtools://")) {
+      continue;
+    }
+
     *web_view_id = view.id;
     return Status(kOk);
   }
@@ -151,7 +157,7 @@ Status ChromeImpl::GetTopLevelWebViewIds(std::list<std::string>* web_view_ids,
 }
 
 bool ChromeImpl::IsBrowserWindow(const WebViewInfo& view) const {
-  return base::Contains(window_types_, view.type);
+  return window_types_.contains(view.type);
 }
 
 Status ChromeImpl::UpdateWebViews(const WebViewsInfo& views_info,
@@ -241,6 +247,9 @@ Status ChromeImpl::GetWebViewById(const std::string& id, WebView** web_view) {
       *web_view = view.get();
       return Status(kOk);
     }
+    if (!view->IsTab()) {
+      continue;
+    }
     WebView* active_page = nullptr;
     if (!view->GetActivePage(&active_page).IsError()) {
       if (active_page->GetId() == id) {
@@ -277,6 +286,52 @@ Status ChromeImpl::GetActivePageByWebViewId(const std::string& id,
   return Status(kOk);
 }
 
+Status ChromeImpl::NewHiddenTarget(const std::string& target_id,
+                                   bool w3c_compliant,
+                                   std::string* window_handle) {
+  WebView* tab = nullptr;
+  Status status = GetWebViewById(target_id, &tab);
+  if (status.IsError()) {
+    return Status(kNoSuchWindow);
+  }
+
+  base::DictValue params;
+  params.Set("url", "about:blank");
+  params.Set("hidden", true);
+
+  base::DictValue result;
+  status = devtools_websocket_client_->SendCommandAndGetResult(
+      "Target.createTarget", params, &result);
+  if (status.IsError()) {
+    return status;
+  }
+
+  const std::string* target_id_str = result.FindString("targetId");
+  if (!target_id_str) {
+    return Status(kUnknownError, "no targetId from createTarget");
+  }
+
+  // Refresh ChromeDriver's internal tab list to capture the newly created
+  // tab.
+  std::list<std::string> tab_view_ids;
+  // Hidden targets are only supported in W3C mode.
+  status = GetTopLevelWebViewIds(&tab_view_ids, w3c_compliant);
+  if (status.IsError()) {
+    return status;
+  }
+
+  WebView* new_page = nullptr;
+  status = GetActivePageByWebViewId(*target_id_str, &new_page,
+                                    /*wait_for_page=*/true);
+  if (status.IsError()) {
+    return status;
+  }
+
+  *window_handle = new_page->GetId();
+
+  return Status(kOk);
+}
+
 Status ChromeImpl::NewWindow(const std::string& target_id,
                              WindowType type,
                              bool is_background,
@@ -290,7 +345,7 @@ Status ChromeImpl::NewWindow(const std::string& target_id,
   if (status.IsError())
     return Status(kNoSuchWindow);
 
-  base::Value::Dict params;
+  base::DictValue params;
   params.Set("url", "about:blank");
   if (type == WindowType::kWindow) {
     params.Set("newWindow", true);
@@ -299,7 +354,7 @@ Status ChromeImpl::NewWindow(const std::string& target_id,
   }
   params.Set("background", is_background);
   params.Set("forTab", true);  // Request a tab id be returned.
-  base::Value::Dict result;
+  base::DictValue result;
   status = devtools_websocket_client_->SendCommandAndGetResult(
       "Target.createTarget", params, &result);
   if (status.IsError())
@@ -343,9 +398,9 @@ Status ChromeImpl::GetWindow(const std::string& tab_target_id,
     return status;
   }
 
-  base::Value::Dict params;
+  base::DictValue params;
   params.Set("targetId", page->GetId());
-  base::Value::Dict result;
+  base::DictValue result;
   status = devtools_websocket_client_->SendCommandAndGetResult(
       "Browser.getWindowForTarget", params, &result);
   if (status.IsError())
@@ -411,7 +466,7 @@ Status ChromeImpl::FullScreenWindow(const std::string& target_id) {
 }
 
 Status ChromeImpl::SetWindowRect(const std::string& target_id,
-                                 const base::Value::Dict& params) {
+                                 const base::DictValue& params) {
   internal::Window window;
   Status status = GetWindow(target_id, window);
   if (status.IsError())
@@ -435,9 +490,9 @@ Status ChromeImpl::SetWindowRect(const std::string& target_id,
 }
 
 Status ChromeImpl::GetWindowBounds(int window_id, internal::Window& window) {
-  base::Value::Dict params;
+  base::DictValue params;
   params.Set("windowId", window_id);
-  base::Value::Dict result;
+  base::DictValue result;
   Status status = devtools_websocket_client_->SendCommandAndGetResult(
       "Browser.getWindowBounds", params, &result);
   if (status.IsError())
@@ -451,7 +506,7 @@ Status ChromeImpl::SetWindowBounds(
     const std::string& target_id,
     const internal::WindowBounds& window_bounds) {
   Status status{kOk};
-  base::Value::Dict params;
+  base::DictValue params;
   params.Set("windowId", window.id);
   const std::string normal = "normal";
   if (window.state != normal) {
@@ -501,7 +556,7 @@ Status ChromeImpl::SetWindowBounds(
 
   if (desired_state && *desired_state == "fullscreen" &&
       !GetBrowserInfo()->is_headless_shell) {
-    // Work around crbug.com/982071. This block of code is necessary to ensure
+    // Work around crbug.com/41469696. This block of code is necessary to ensure
     // that document.webkitIsFullScreen and document.fullscreenElement return
     // the correct values.
     // But do not run when headless. see https://crbug.com/1049336
@@ -511,7 +566,7 @@ Status ChromeImpl::SetWindowBounds(
     if (status.IsError())
       return status;
 
-    base::Value::Dict fullscreen_params;
+    base::DictValue fullscreen_params;
     fullscreen_params.Set("expression",
                           "document.documentElement.requestFullscreen()");
     fullscreen_params.Set("userGesture", true);
@@ -535,7 +590,7 @@ Status ChromeImpl::SetWindowBounds(
   // state must remain the same as before the "fullscreen" block.
   DCHECK(window.state == normal);
 
-  // crbug.com/946023. When setWindowBounds is run before requestFullscreen,
+  // crbug.com/41449121. When setWindowBounds is run before requestFullscreen,
   // we sometimes see a devtools crash. Because the latter call will
   // set fullscreen, do not call setWindowBounds with a fullscreen request
   // unless running headless. see https://crbug.com/1049336
@@ -606,7 +661,7 @@ Status ChromeImpl::SetWindowBounds(
     if (!width || !height) {
       return Status(kUnknownError, "unexpected JavaScript result");
     }
-    base::Value::Dict bounds;
+    base::DictValue bounds;
     bounds.Set("width", width.value());
     bounds.Set("height", height.value());
     bounds.Set("left", 0);
@@ -637,7 +692,7 @@ Status ChromeImpl::SetWindowBounds(
   return MakeFailedStatus(*desired_state, window.state);
 }
 
-Status ChromeImpl::ParseWindow(const base::Value::Dict& params,
+Status ChromeImpl::ParseWindow(const base::DictValue& params,
                                internal::Window& window) {
   std::optional<int> id = params.FindInt("windowId");
   if (!id)
@@ -647,9 +702,9 @@ Status ChromeImpl::ParseWindow(const base::Value::Dict& params,
   return ParseWindowBounds(std::move(params), window);
 }
 
-Status ChromeImpl::ParseWindowBounds(const base::Value::Dict& params,
+Status ChromeImpl::ParseWindowBounds(const base::DictValue& params,
                                      internal::Window& window) {
-  const base::Value::Dict* value = params.FindDict("bounds");
+  const base::DictValue* value = params.FindDict("bounds");
   if (!value) {
     return Status(kUnknownError, "no window bounds in response");
   }
@@ -683,7 +738,7 @@ Status ChromeImpl::ParseWindowBounds(const base::Value::Dict& params,
 }
 
 Status ChromeImpl::CloseTarget(const std::string& id) {
-  base::Value::Dict params;
+  base::DictValue params;
   params.Set("targetId", id);
   Status status =
       devtools_websocket_client_->SendCommand("Target.closeTarget", params);
@@ -728,7 +783,7 @@ Status ChromeImpl::ActivateWebView(const std::string& id) {
   if (webview && webview->IsServiceWorker())
     return Status(kOk);
 
-  base::Value::Dict params;
+  base::DictValue params;
   params.Set("targetId", id);
   Status status =
       devtools_websocket_client_->SendCommand("Target.activateTarget", params);
@@ -736,21 +791,36 @@ Status ChromeImpl::ActivateWebView(const std::string& id) {
 }
 
 Status ChromeImpl::SetAcceptInsecureCerts() {
-  base::Value::Dict params;
+  base::DictValue params;
   params.Set("ignore", true);
   return devtools_websocket_client_->SendCommand(
       "Security.setIgnoreCertificateErrors", params);
 }
 
 Status ChromeImpl::SetPermission(
-    std::unique_ptr<base::Value::Dict> permission_descriptor,
+    std::unique_ptr<base::DictValue> permission_descriptor,
     PermissionState desired_state,
-    WebView* current_view) {
+    WebView* current_view,
+    const std::string& current_frame_id) {
   // Process URL.
-  std::string current_url;
-  Status status = current_view->GetUrl(&current_url);
+  std::string top_frame_url;
+  Status status = current_view->GetUrl(&top_frame_url);
   if (status.IsError())
-    current_url = "";
+    top_frame_url = "";
+
+  std::string current_url;
+  {
+    std::unique_ptr<base::Value> frame_url_result;
+    Status frame_status = current_view->EvaluateScript(
+        current_frame_id, "self.location.href", /*await_promise=*/false,
+        &frame_url_result);
+    if (frame_status.IsError() || !frame_url_result ||
+        !frame_url_result->is_string()) {
+      current_url = top_frame_url;
+    } else {
+      current_url = frame_url_result->GetString();
+    }
+  }
 
   std::string permission_setting;
   if (desired_state == PermissionState::kGranted)
@@ -762,8 +832,9 @@ Status ChromeImpl::SetPermission(
   else
     return Status(kInvalidArgument, "unsupported PermissionState");
 
-  base::Value::Dict args;
-  args.Set("origin", current_url);
+  base::DictValue args;
+  args.Set("origin", top_frame_url);
+  args.Set("embeddedOrigin", current_url);
   args.Set("permission", std::move(*permission_descriptor));
   args.Set("setting", permission_setting);
   return devtools_websocket_client_->SendCommand("Browser.setPermission", args);

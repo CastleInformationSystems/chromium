@@ -3,27 +3,35 @@
 # found in the LICENSE file.
 
 import("//build/config/chromeos/ui_mode.gni")
+import("//components/guest_view/buildflags/buildflags.gni")
 import("//extensions/buildflags/buildflags.gni")
 
 # APIs and features included in both normal desktop builds and the experimental
 # desktop-android build.
 # TODO(https://crbug.com/356905053): Continue moving more here.
 extensions_api_schema_files_ = [
-  "alarms.idl",
-  "declarative_net_request.idl",
+  "alarms.webidl",
+  "declarative_net_request.webidl",
+  "dns.webidl",
+  "events.json",
   "extension_types.json",
+  "file_handlers.webidl",
   "i18n.json",
   "idle.json",
   "management.json",
   "metrics_private.json",
-  "offscreen.idl",
-  "power.idl",
+  "offscreen.webidl",
+  "power.webidl",
+  "protocol_handlers.webidl",
   "runtime.json",
   "storage.json",
-  "system_cpu.idl",
-  "system_memory.idl",
-  "system_network.idl",
+  "system_cpu.webidl",
+  "system_display.webidl",
+  "system_memory.webidl",
+  "system_network.webidl",
   "test.json",
+  "types.json",
+  "user_scripts.webidl",
   "web_request.json",
 ]
 
@@ -31,69 +39,69 @@ extensions_api_schema_files_ = [
 # In many cases, this includes schemas used to generate types used in manifest
 # parsing.
 extensions_types_only_schema_files_ = [
-  "content_scripts.idl",
-  "cross_origin_isolation.idl",
+  "chrome_url_overrides.webidl",
+  "content_scripts.webidl",
+  "cross_origin_isolation.webidl",
   "extensions_manifest_types.json",
   "incognito.json",
-  "oauth2.idl",
+  "oauth2.webidl",
   "requirements.json",
-  "shared_module.idl",
-  "web_accessible_resources_mv2.idl",
-  "web_accessible_resources.idl",
+  "shared_module.webidl",
+  "web_accessible_resources_mv2.webidl",
+  "web_accessible_resources.webidl",
 ]
+
+if (enable_guest_view) {
+  extensions_api_schema_files_ += [
+    "extension_options_internal.webidl",
+    "guest_view_internal.json",
+    "icon_variants.idl",
+    "web_view_internal.json",
+  ]
+}
 
 # APIs that are not currently supported on the experimental desktop-android.
 if (enable_extensions) {
   extensions_api_schema_files_ += [
-    "app_current_window_internal.idl",
-    "app_runtime.idl",
+    "app_current_window_internal.webidl",
+    "app_runtime.webidl",
     "app_view_guest_internal.json",
     "app_window.idl",
-    "audio.idl",
-    "automation_internal.idl",
+    "audio.webidl",
+    "automation_internal.webidl",
     "automation.idl",
-    "bluetooth_low_energy.idl",
-    "bluetooth_private.idl",
-    "bluetooth_socket.idl",
-    "bluetooth.idl",
-    "cec_private.idl",
-    "clipboard.idl",
-    "dns.idl",
-    "events.json",
-    "extension_options_internal.idl",
-    "feedback_private.idl",
-    "file_handlers.idl",
+    "bluetooth_low_energy.webidl",
+    "bluetooth_private.webidl",
+    "bluetooth_socket.webidl",
+    "bluetooth.webidl",
+    "cec_private.webidl",
+    "clipboard.webidl",
+    "feedback_private.webidl",
     "file_system.idl",
-    "guest_view_internal.json",
     "hid.idl",
-    "icon_variants.idl",
     "mime_handler_private.idl",
     "mime_handler_view_guest_internal.json",
-    "mojo_private.idl",
-    "networking_private.idl",
-    "printer_provider_internal.idl",
-    "printer_provider.idl",
-    "scripts_internal.idl",
-    "serial.idl",
+    "mojo_private.webidl",
+    "networking_private.webidl",
+    "printer_provider_internal.webidl",
+    "printer_provider.webidl",
+    "scripts_internal.webidl",
     "socket.idl",
     "sockets_tcp_server.idl",
     "sockets_tcp.idl",
     "sockets_udp.idl",
-    "system_display.idl",
-    "system_storage.idl",
-    "types.json",
-    "usb.idl",
-    "user_scripts.idl",
+    "system_storage.webidl",
+    "usb.webidl",
     "virtual_keyboard_private.json",
-    "virtual_keyboard.idl",
-    "web_view_internal.json",
+    "virtual_keyboard.webidl",
   ]
 
   if (is_chromeos) {
     extensions_api_schema_files_ += [
-      "diagnostics.idl",
-      "media_perception_private.idl",
-      "webcam_private.idl",
+      "diagnostics.webidl",
+      "media_perception_private.webidl",
+      "serial.webidl",
+      "webcam_private.webidl",
     ]
   }
 }
@@ -104,16 +112,11 @@ if (enable_extensions) {
 # API by moving these entries to the `extensions_api_schema_files_` above.
 if (enable_desktop_android_extensions) {
   extensions_types_only_schema_files_ += [
-    "clipboard.idl",
-    "events.json",
-    "file_handlers.idl",
-    "icon_variants.idl",
-    "scripts_internal.idl",
-    "system_display.idl",
-    "types.json",
-    "usb.idl",
+    "clipboard.webidl",
+    "scripts_internal.webidl",
+    "usb.webidl",
     "virtual_keyboard_private.json",
-    "virtual_keyboard.idl",
+    "virtual_keyboard.webidl",
   ]
 }
 

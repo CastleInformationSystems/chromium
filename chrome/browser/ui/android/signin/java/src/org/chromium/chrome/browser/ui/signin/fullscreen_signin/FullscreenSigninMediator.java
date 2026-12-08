@@ -4,21 +4,38 @@
 
 package org.chromium.chrome.browser.ui.signin.fullscreen_signin;
 
-import android.accounts.Account;
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
+
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.content.Context;
 import android.text.SpannableString;
 import android.text.TextUtils;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
-import org.chromium.base.BuildInfo;
+import org.chromium.base.DeviceInfo;
+import org.chromium.base.FeatureList;
 import org.chromium.base.Log;
+import org.chromium.base.ResettersForTesting;
+import org.chromium.base.ThreadUtils;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManager;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileProvider;
+import org.chromium.chrome.browser.signin.services.BadgeConfig;
+import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.ProfileDataCache;
+import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger;
+import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger.Event;
+import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger.FlowVariant;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninManager.SignInCallback;
 import org.chromium.chrome.browser.signin.services.SigninManager.SignOutCallback;
@@ -26,6 +43,7 @@ import org.chromium.chrome.browser.signin.services.SigninMetricsUtils;
 import org.chromium.chrome.browser.signin.services.SigninPreferencesManager;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.ui.signin.R;
+import org.chromium.chrome.browser.ui.signin.SigninSurveyController;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerCoordinator;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerDialogCoordinator;
 import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninCoordinator.Delegate;
@@ -34,13 +52,18 @@ import org.chromium.components.signin.AccountManagerFacade;
 import org.chromium.components.signin.AccountManagerFacadeProvider;
 import org.chromium.components.signin.AccountUtils;
 import org.chromium.components.signin.AccountsChangeObserver;
+import org.chromium.components.signin.SigninFeatureMap;
+import org.chromium.components.signin.SigninFeatures;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.base.CoreAccountInfo;
 import org.chromium.components.signin.identitymanager.ConsentLevel;
+import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.AccountConsistencyPromoAction;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.signin.metrics.SignoutReason;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.sync.UserSelectableType;
+import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.text.ChromeClickableSpan;
@@ -51,8 +74,9 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.IntStream;
+import java.util.Objects;
 
+@NullMarked
 @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
 public class FullscreenSigninMediator
         implements AccountsChangeObserver,
@@ -60,6 +84,9 @@ public class FullscreenSigninMediator
                 AccountPickerCoordinator.Listener,
                 UMADialogCoordinator.Listener {
     private static final String TAG = "SigninFRMediator";
+
+    private static final int SIGNIN_ANIMATION_DELAY_MS = 600;
+    private static boolean sAnimationsEnabled = true;
 
     // LINT.IfChange(LoadPoint)
     /** Used for MobileFre.SlowestLoadPoint histogram. Should be treated as append-only. */
@@ -85,25 +112,27 @@ public class FullscreenSigninMediator
     private final Context mContext;
     private final ModalDialogManager mModalDialogManager;
     private final AccountManagerFacade mAccountManagerFacade;
+    private @MonotonicNonNull SigninManager mSigninManager;
     private final Delegate mDelegate;
     private final PrivacyPreferencesManager mPrivacyPreferencesManager;
     private final @SigninAccessPoint int mAccessPoint;
     private final FullscreenSigninConfig mConfig;
     private final PropertyModel mModel;
-    private final ProfileDataCache mProfileDataCache;
+    private @Nullable ProfileDataCache mProfileDataCache;
     private boolean mDestroyed;
 
     /** Whether the initial load phase has been completed. See {@link #onInitialLoadCompleted}. */
     private boolean mInitialLoadCompleted;
 
-    private AccountPickerDialogCoordinator mDialogCoordinator;
-    // TODO(crbug.com/40921927): Replace with CoreAccountInfo.
-    private @Nullable String mAddedAccountEmail;
-    // TODO(crbug.com/40921927): Replace with CoreAccountInfo.
-    private @Nullable String mSelectedAccountEmail;
-    // TODO(crbug.com/40921927): Replace with CoreAccountInfo.
-    private @Nullable String mDefaultAccountEmail;
+    private @Nullable AccountPickerDialogCoordinator mDialogCoordinator;
+    private @Nullable CoreAccountInfo mSelectedAccount;
+    private @Nullable CoreAccountInfo mDefaultAccount;
+    private @Nullable CoreAccountInfo mAddedAccount;
+    // This field is used to save the added account email while the account info becomes available
+    // in AccountManagerFacade for sign-in.
+    private @Nullable String mPendingAddedAccountEmail;
     private boolean mAllowMetricsAndCrashUploading;
+    private boolean mIsSigninForced;
 
     FullscreenSigninMediator(
             Context context,
@@ -118,37 +147,44 @@ public class FullscreenSigninMediator
         mDelegate = delegate;
         mPrivacyPreferencesManager = privacyPreferencesManager;
         mAccessPoint = accessPoint;
-        mProfileDataCache = ProfileDataCache.createWithDefaultImageSizeAndNoBadge(mContext);
         mConfig = config;
+
+        mInitialLoadCompleted =
+                mDelegate.getNativeInitializationPromise().isFulfilled()
+                        && mAccountManagerFacade.getAccounts().isFulfilled()
+                        && mDelegate.getChildAccountStatusSupplier().get() != null
+                        && mDelegate.getPolicyLoadListener().get() != null;
         mModel =
                 FullscreenSigninProperties.createModel(
                         this::onSelectedAccountClicked,
                         this::onContinueAsClicked,
                         this::onDismissClicked,
                         ExternalAuthUtils.getInstance().canUseGooglePlayServices()
-                                && !disableSignInForAutomotiveDevice(),
+                                && !mConfig.shouldDisableSignin,
                         mConfig.logoId,
-                        R.string.fre_welcome,
-                        mConfig.subtitleId,
-                        mConfig.dismissTextId);
+                        mContext.getString(R.string.fre_welcome),
+                        mConfig.subtitle,
+                        mConfig.dismissText,
+                        /* showInitialLoadProgressSpinner= */ !mInitialLoadCompleted);
 
-        mDelegate
-                .getNativeInitializationPromise()
-                .then(
-                        result -> {
-                            onNativeLoaded();
-                        });
-        mDelegate.getPolicyLoadListener().onAvailable(hasPolicies -> onPolicyLoad());
-        mDelegate
-                .getChildAccountStatusSupplier()
-                .onAvailable(ignored -> onChildAccountStatusAvailable());
-
-        mProfileDataCache.addObserver(this);
+        if (mInitialLoadCompleted) {
+            onInitialLoadCompleted(assertNonNull(mDelegate.getPolicyLoadListener().get()));
+        } else {
+            mDelegate
+                    .getNativeInitializationPromise()
+                    .then(
+                            result -> {
+                                onNativeLoaded();
+                            });
+            mDelegate.getPolicyLoadListener().onAvailable(hasPolicies -> onPolicyLoad());
+            mDelegate
+                    .getChildAccountStatusSupplier()
+                    .onAvailable(ignored -> onChildAccountStatusAvailable());
+        }
 
         mAccountManagerFacade.addObserver(this);
         updateAccounts(
-                AccountUtils.getCoreAccountInfosIfFulfilledOrEmpty(
-                        mAccountManagerFacade.getCoreAccountInfos()));
+                AccountUtils.getAccountsIfFulfilledOrEmpty(mAccountManagerFacade.getAccounts()));
         SigninMetricsUtils.logSigninStarted(accessPoint);
     }
 
@@ -158,7 +194,9 @@ public class FullscreenSigninMediator
 
     void destroy() {
         assert !mDestroyed;
-        mProfileDataCache.removeObserver(this);
+        if (mProfileDataCache != null) {
+            mProfileDataCache.removeObserver(this);
+        }
         mAccountManagerFacade.removeObserver(this);
         mDestroyed = true;
     }
@@ -166,10 +204,6 @@ public class FullscreenSigninMediator
     void reset() {
         mModel.set(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER_WITH_TEXT, false);
         mModel.set(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER, false);
-    }
-
-    private Account getSelectedAccount() {
-        return AccountUtils.createAccountFromName(mSelectedAccountEmail);
     }
 
     private void onNativeLoaded() {
@@ -201,7 +235,7 @@ public class FullscreenSigninMediator
 
         // We need the account fetching to be complete before we can hide the initial loading
         // spinner.
-        if (!mAccountManagerFacade.getCoreAccountInfos().isFulfilled()) return;
+        if (!mAccountManagerFacade.getAccounts().isFulfilled()) return;
 
         if (mDelegate.getChildAccountStatusSupplier().get() != null
                 && mDelegate.getPolicyLoadListener().get() != null
@@ -216,56 +250,77 @@ public class FullscreenSigninMediator
     /**
      * Called when the initial load phase is completed.
      *
-     * After creation, {@link FullscreenSigninView} displays a loading spinner that is shown until
-     * policies and the child account status are being checked. If needed, that phase also waits for
-     * the native to be loaded (for example, if any app restrictions are detected). This method is
-     * invoked when this initial waiting phase is over and the "Continue" button can be displayed.
-     * It checks policies and child accounts to decide which version of the UI to display.
+     * <p>After creation, {@link FullscreenSigninView} displays a loading spinner that is shown
+     * until policies and the child account status are being checked. If needed, that phase also
+     * waits for the native to be loaded (for example, if any app restrictions are detected). This
+     * method is invoked when this initial waiting phase is over and the "Continue" button can be
+     * displayed. It checks policies and child accounts to decide which version of the UI to
+     * display.
      *
      * @param hasPolicies Whether any enterprise policies have been found on the device. 'true' here
-     *                    also means that native has been initialized.
+     *     also means that native has been initialized.
      */
     void onInitialLoadCompleted(boolean hasPolicies) {
-        boolean isSigninDisabledByPolicy = false;
+        if (mDestroyed) return;
+        Profile profile = assumeNonNull(mDelegate.getProfileSupplier().get()).getOriginalProfile();
+        final IdentityServicesProvider identityServicesProvider = IdentityServicesProvider.get();
+        if (mProfileDataCache == null) {
+            IdentityManager identityManager = identityServicesProvider.getIdentityManager(profile);
+            mProfileDataCache =
+                    ProfileDataCache.createWithDefaultImageSizeAndNoBadge(
+                            mContext, assertNonNull(identityManager));
+            mProfileDataCache.addObserver(this);
+            updateSelectedAccountData();
+        }
+        mSigninManager = assertNonNull(identityServicesProvider.getSigninManager(profile));
+
+        AccountUtils.checkIsSubjectToParentalControls(
+                mAccountManagerFacade,
+                AccountUtils.getAccountsIfFulfilledOrEmpty(mAccountManagerFacade.getAccounts()),
+                this::onChildAccountStatusReady);
+
         boolean isMetricsReportingDisabledByPolicy = false;
         Log.i(TAG, "#onInitialLoadCompleted() hasPolicies:" + hasPolicies);
-        Profile profile = mDelegate.getProfileSupplier().get().getOriginalProfile();
         if (hasPolicies) {
-            isSigninDisabledByPolicy =
-                    IdentityServicesProvider.get()
-                            .getSigninManager(profile)
-                            .isSigninDisabledByPolicy();
-            Log.i(
-                    TAG,
-                    "#onInitialLoadCompleted() isSigninDisabledByPolicy:"
-                            + isSigninDisabledByPolicy);
             isMetricsReportingDisabledByPolicy =
                     !mPrivacyPreferencesManager.isUsageAndCrashReportingPermittedByPolicy();
             mModel.set(
                     FullscreenSigninProperties.SHOW_ENTERPRISE_MANAGEMENT_NOTICE,
                     mDelegate.shouldDisplayManagementNoticeOnManagedDevices());
+            mIsSigninForced =
+                    SigninFeatureMap.isEnabled(SigninFeatures.SUPPORT_FORCED_SIGNIN_POLICY)
+                            && mSigninManager.isForceSigninEnabled();
+            mModel.set(FullscreenSigninProperties.IS_SIGNIN_FORCED, mIsSigninForced);
         }
 
         boolean isSigninSupported =
                 ExternalAuthUtils.getInstance().canUseGooglePlayServices()
-                        && !isSigninDisabledByPolicy
-                        && !disableSignInForAutomotiveDevice();
+                        && UserPrefs.get(profile).getBoolean(Pref.SIGNIN_ALLOWED)
+                        && !mConfig.shouldDisableSignin;
         mModel.set(FullscreenSigninProperties.IS_SIGNIN_SUPPORTED, isSigninSupported);
+        updateDimissText();
         mModel.set(FullscreenSigninProperties.SHOW_INITIAL_LOAD_PROGRESS_SPINNER, false);
 
         if (isSigninSupported) {
-            mModel.set(FullscreenSigninProperties.TITLE_STRING_ID, mConfig.titleId);
+            mModel.set(FullscreenSigninProperties.TITLE_STRING, mConfig.title);
             SyncService syncService = SyncServiceFactory.getForProfile(profile);
-            boolean isSyncDataManaged =
-                    IntStream.range(UserSelectableType.FIRST_TYPE, UserSelectableType.LAST_TYPE + 1)
-                            .anyMatch(syncService::isTypeManagedByPolicy);
+            assumeNonNull(syncService);
+            boolean isSyncDataManaged = false;
+            for (int typeId = UserSelectableType.FIRST_TYPE;
+                    typeId <= UserSelectableType.LAST_TYPE;
+                    typeId++) {
+                if (syncService.isTypeManagedByPolicy(typeId)) {
+                    isSyncDataManaged = true;
+                    break;
+                }
+            }
             mModel.set(
-                    FullscreenSigninProperties.SUBTITLE_STRING_ID,
+                    FullscreenSigninProperties.SUBTITLE_STRING,
                     isSyncDataManaged
-                            ? R.string.signin_fre_subtitle_without_sync
-                            : mConfig.subtitleId);
+                            ? mContext.getString(R.string.signin_fre_subtitle_without_sync)
+                            : mConfig.subtitle);
         } else {
-            mModel.set(FullscreenSigninProperties.SUBTITLE_STRING_ID, 0);
+            mModel.set(FullscreenSigninProperties.SUBTITLE_STRING, null);
         }
 
         mAllowMetricsAndCrashUploading = !isMetricsReportingDisabledByPolicy;
@@ -274,29 +329,59 @@ public class FullscreenSigninMediator
                 getFooterString(isMetricsReportingDisabledByPolicy));
     }
 
+    private void updateDimissText() {
+        // TODO(crbug.com/464416507): Remove this method once the
+        // FRE_SIGN_IN_ALTERNATIVE_SECONDARY_BUTTON_TEXT flag is cleaned up.
+        if (FullscreenSigninConfig.DISMISS_TEXT_NOT_INITIALIZED.equals(mConfig.dismissText)) {
+            final int secondaryButtonTextId =
+                    SigninFeatureMap.isEnabled(
+                                    SigninFeatures.FRE_SIGN_IN_ALTERNATIVE_SECONDARY_BUTTON_TEXT)
+                            ? R.string.signin_fre_stay_signed_out_button
+                            : R.string.signin_fre_dismiss_button;
+            mModel.set(
+                    FullscreenSigninProperties.DISMISS_BUTTON_STRING,
+                    mContext.getString(secondaryButtonTextId));
+        }
+    }
+
     void onAccountAdded(String accountEmail) {
-        mAddedAccountEmail = accountEmail;
-        setSelectedAccountEmail(accountEmail);
+        var accounts =
+                AccountUtils.getAccountsIfFulfilledOrEmpty(mAccountManagerFacade.getAccounts());
+        mAddedAccount = AccountUtils.findAccountByEmail(accounts, accountEmail);
+        if (mAddedAccount == null) {
+            mPendingAddedAccountEmail = accountEmail;
+            return;
+        }
+
+        setSelectedAccount(mAddedAccount);
         if (mDialogCoordinator != null) mDialogCoordinator.dismissDialog();
     }
 
     /** Implements {@link ProfileDataCache.Observer}. */
     @Override
-    public void onProfileDataUpdated(String accountEmail) {
-        updateSelectedAccountData(accountEmail);
+    public void onProfileDataUpdated(DisplayableProfileData profileData) {
+        if (mSelectedAccount != null
+                && TextUtils.equals(mSelectedAccount.getEmail(), profileData.getAccountEmail())) {
+            updateSelectedAccountData();
+        }
     }
 
     /** Implements {@link AccountsChangeObserver}. */
     @Override
     public void onCoreAccountInfosChanged() {
-        // TODO(crbug.com/40065164): Replace onAccountsChanged() with this method.
-        mAccountManagerFacade.getCoreAccountInfos().then(this::updateAccounts);
+        mAccountManagerFacade.getAccounts().then(this::updateAccounts);
         checkWhetherInitialLoadCompleted(LoadPoint.ACCOUNT_FETCHING);
     }
 
     @Override
-    public void onAccountSelected(String accountName) {
-        setSelectedAccountEmail(accountName);
+    public void onAccountSelected(CoreAccountInfo account) {
+        if (mPendingAddedAccountEmail != null) {
+            // If another account is selected before the added account is available in account
+            // manager facade then clear the pending added account email so that it doesn't get
+            // selected automatically in #updateAccounts().
+            mPendingAddedAccountEmail = null;
+        }
+        setSelectedAccount(account);
         if (mDialogCoordinator != null) mDialogCoordinator.dismissDialog();
     }
 
@@ -321,8 +406,15 @@ public class FullscreenSigninMediator
      */
     private void onSelectedAccountClicked() {
         if (isContinueOrDismissClicked()) return;
+
+        IdentityManager identityManager =
+                IdentityServicesProvider.get()
+                        .getIdentityManager(
+                                assumeNonNull(mDelegate.getProfileSupplier().get())
+                                        .getOriginalProfile());
         mDialogCoordinator =
-                new AccountPickerDialogCoordinator(mContext, this, mModalDialogManager);
+                new AccountPickerDialogCoordinator(
+                        mContext, this, mModalDialogManager, assertNonNull(identityManager));
     }
 
     /** Callback for the PropertyKey {@link FullscreenSigninProperties#ON_CONTINUE_AS_CLICKED}. */
@@ -337,13 +429,13 @@ public class FullscreenSigninMediator
             mDelegate.advanceToNextPage();
             return;
         }
-        if (mSelectedAccountEmail == null) {
+        if (mSelectedAccount == null) {
             mDelegate.addAccount();
             return;
         }
 
-        if (BuildInfo.getInstance().isAutomotive) {
-            mDelegate.displayDeviceLockPage(getSelectedAccount());
+        if (DeviceInfo.isAutomotive()) {
+            mDelegate.displayDeviceLockPage(mSelectedAccount.getId());
             return;
         }
         proceedWithSignIn();
@@ -354,96 +446,190 @@ public class FullscreenSigninMediator
         // This is needed to get metrics/crash reports from the sign-in flow itself.
         mDelegate.acceptTermsOfService(mAllowMetricsAndCrashUploading);
         mDelegate.recordUserSignInHistograms(getSigninPromoAction());
+        SigninFlowTimestampsLogger signinTimestampsLogger =
+                SigninFlowTimestampsLogger.startLogging(FlowVariant.FULLSCREEN);
         // If the user signs into an account on the FRE, goes to the next page and presses
         // back to come back to the welcome screen, then there will already be an account signed in.
-        @Nullable
-        CoreAccountInfo signedInAccount =
-                IdentityServicesProvider.get()
-                        .getIdentityManager(
-                                mDelegate.getProfileSupplier().get().getOriginalProfile())
-                        .getPrimaryAccountInfo(ConsentLevel.SIGNIN);
-        if (signedInAccount != null && signedInAccount.getEmail().equals(mSelectedAccountEmail)) {
+        @Nullable CoreAccountInfo signedInAccount = getSignedInAccount();
+        if (signedInAccount != null && Objects.equals(signedInAccount, mSelectedAccount)) {
             mDelegate.advanceToNextPage();
-            return;
         }
-        final SigninManager signinManager =
-                IdentityServicesProvider.get()
-                        .getSigninManager(
-                                mDelegate.getProfileSupplier().get().getOriginalProfile());
-        final SignInCallback signInCallback =
-                new SignInCallback() {
-                    @Override
-                    public void onSignInComplete() {
-                        if (mDestroyed) {
-                            // FirstRunActivity was destroyed while we were waiting for sign-in.
-                            return;
-                        }
-                        mDelegate.advanceToNextPage();
-                    }
 
-                    @Override
-                    public void onSignInAborted() {
-                        // TODO(crbug.com/40790332): For now we enable the buttons again to not
-                        // block the
-                        // users from continuing to the next page. Should show a dialog with the
-                        // signin error.
-                        mModel.set(
-                                FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER_WITH_TEXT,
-                                false);
-                        mModel.set(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER, false);
-                    }
-                };
-        CoreAccountInfo selectedAccount =
-                AccountUtils.findCoreAccountInfoByEmail(
-                        mAccountManagerFacade.getCoreAccountInfos().getResult(),
-                        mSelectedAccountEmail);
-        if (selectedAccount != null) {
+        if (mSelectedAccount != null) {
             mModel.set(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER_WITH_TEXT, true);
-            final @SigninAccessPoint int accessPoint =
-                    mModel.get(FullscreenSigninProperties.IS_SELECTED_ACCOUNT_SUPERVISED)
-                            ? SigninAccessPoint.FORCED_SIGNIN
-                            : mAccessPoint;
-            if (signedInAccount != null) {
-                // If there already exists another signed-in account, first sign-out and then
-                // sign-in with the selected account.
-                signOutThenSignInWithSelectedAccount(
-                        selectedAccount, signinManager, accessPoint, signInCallback);
+            if (FeatureList.isNativeInitialized()
+                    && ChromeFeatureList.isEnabled(ChromeFeatureList.XPLAT_SYNCED_SETUP)) {
+                startSignInAnimation(signinTimestampsLogger);
             } else {
-                FreManagementNoticeDialogHelper.checkAccountManagementAndSignIn(
-                        selectedAccount,
-                        signinManager,
-                        accessPoint,
-                        signInCallback,
-                        mContext,
-                        mModalDialogManager);
+                // Proceed to the next step without waiting for animation.
+                finishSignIn(signinTimestampsLogger);
             }
         }
     }
 
+    /**
+     * Starts the sign-in animation.
+     *
+     * @param signinTimestampsLogger a logger for signin flow events.
+     */
+    private void startSignInAnimation(SigninFlowTimestampsLogger signinTimestampsLogger) {
+        DisplayableProfileData profileData =
+                mModel.get(FullscreenSigninProperties.SELECTED_ACCOUNT_DATA);
+        mModel.set(
+                FullscreenSigninProperties.TITLE_STRING,
+                String.format(
+                        mContext.getString(R.string.signed_in_fre_title),
+                        profileData.getGivenNameOrFullNameOrEmail()));
+        mModel.set(FullscreenSigninProperties.PROFILE_PICTURE, profileData.getImage());
+        if (sAnimationsEnabled) {
+            mModel.set(
+                    FullscreenSigninProperties.ANIMATOR_LISTENER,
+                    new AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(Animator animation) {
+                            // To give users more time to read the welcome text, we will wait for a
+                            // delay time (according to UX request).
+                            ThreadUtils.postOnUiThreadDelayed(
+                                    () -> finishSignIn(signinTimestampsLogger),
+                                    SIGNIN_ANIMATION_DELAY_MS);
+                        }
+
+                        @Override
+                        public void onAnimationCancel(Animator animation) {
+                            getSigninCallback(signinTimestampsLogger).onSignInAborted();
+                        }
+                    });
+            mModel.set(FullscreenSigninProperties.START_ANIMATION, true);
+        } else {
+            finishSignIn(signinTimestampsLogger);
+        }
+    }
+
+    /**
+     * Finishes the sign-in flow, either by signing out and then in with the selected account, or by
+     * checking for account management and signing in with the selected account.
+     *
+     * @param signinTimestampsLogger a logger for signin flow events.
+     */
+    private void finishSignIn(SigninFlowTimestampsLogger signinTimestampsLogger) {
+        if (mDestroyed) return;
+        @Nullable CoreAccountInfo signedInAccount = getSignedInAccount();
+        final SignInCallback signInCallback = getSigninCallback(signinTimestampsLogger);
+        final @SigninAccessPoint int accessPoint =
+                mModel.get(FullscreenSigninProperties.IS_SIGNIN_FORCED)
+                        ? SigninAccessPoint.FORCED_SIGNIN
+                        : mAccessPoint;
+        assumeNonNull(mSelectedAccount);
+        if (signedInAccount != null) {
+            // If there already exists another signed-in account, first
+            // sign-out and then sign-in with the selected account.
+            signOutThenSignInWithSelectedAccount(
+                    mSelectedAccount, accessPoint, signinTimestampsLogger, signInCallback);
+        } else {
+            FreManagementNoticeDialogHelper.checkAccountManagementAndSignIn(
+                    mSelectedAccount,
+                    assertNonNull(mSigninManager),
+                    signinTimestampsLogger,
+                    accessPoint,
+                    signInCallback,
+                    mContext,
+                    mModalDialogManager);
+        }
+    }
+
+    /**
+     * @param signinTimestampsLogger a logger for signin flow events.
+     * @return a {@link SignInCallback} that reacts to sign-in being completed or aborted.
+     */
+    private SignInCallback getSigninCallback(SigninFlowTimestampsLogger signinTimestampsLogger) {
+        return new SignInCallback() {
+            @Override
+            public void onSignInComplete() {
+                if (mDestroyed) return;
+                signinTimestampsLogger.recordTimestamp(Event.SIGNIN_COMPLETED);
+                if (mConfig.signinSurveyType != null) {
+                    SigninSurveyController.registerTrigger(
+                            assertNonNull(getProfile()), mConfig.signinSurveyType);
+                }
+                mDelegate.advanceToNextPage();
+            }
+
+            @Override
+            public void onSignInAborted() {
+                if (mDestroyed) return;
+                signinTimestampsLogger.recordTimestamp(Event.SIGNIN_ABORTED);
+                // TODO(crbug.com/40790332): For now we enable the buttons again to not
+                // block the users from continuing to the next page. Should show a dialog
+                // with the signin error.
+                mModel.set(
+                        FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER_WITH_TEXT, false);
+                mModel.set(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER, false);
+                mModel.set(FullscreenSigninProperties.LOGO_DRAWABLE_ID, mConfig.logoId);
+                mModel.set(FullscreenSigninProperties.SHOW_ANIMATION, mConfig.logoId == 0);
+                mModel.set(FullscreenSigninProperties.TITLE_STRING, mConfig.title);
+            }
+        };
+    }
+
+    /**
+     * Signs out from the current account and then signs in with the selected account.
+     *
+     * @param selectedAccount The account to sign in with.
+     * @param accessPoint The signin access point.
+     * @param signinTimestampsLogger a logger for signin flow events.
+     * @param signInCallback The callback to be called after sign-in completes or aborts.
+     */
     private void signOutThenSignInWithSelectedAccount(
             CoreAccountInfo selectedAccount,
-            SigninManager signinManager,
             @SigninAccessPoint int accessPoint,
+            SigninFlowTimestampsLogger signinTimestampsLogger,
             @Nullable SignInCallback signInCallback) {
         SignOutCallback signOutCallback =
-                () ->
-                        FreManagementNoticeDialogHelper.checkAccountManagementAndSignIn(
-                                selectedAccount,
-                                signinManager,
-                                accessPoint,
-                                signInCallback,
-                                mContext,
-                                mModalDialogManager);
-        signinManager.signOut(
-                SignoutReason.ABORT_SIGNIN, signOutCallback, /* forceWipeUserData= */ false);
+                () -> {
+                    if (mDestroyed) return;
+                    FreManagementNoticeDialogHelper.checkAccountManagementAndSignIn(
+                            selectedAccount,
+                            assertNonNull(mSigninManager),
+                            signinTimestampsLogger,
+                            accessPoint,
+                            signInCallback,
+                            mContext,
+                            mModalDialogManager);
+                };
+        assumeNonNull(mSigninManager)
+                .signOut(
+                        SignoutReason.ABORT_SIGNIN,
+                        signOutCallback,
+                        /* forceWipeUserData= */ false);
+    }
+
+    /**
+     * @return The {@link Profile} of the user, or null if it's not available yet.
+     */
+    private @Nullable Profile getProfile() {
+        @Nullable ProfileProvider profileProvider = mDelegate.getProfileSupplier().get();
+        if (profileProvider == null) return null;
+        return profileProvider.getOriginalProfile();
+    }
+
+    /**
+     * @return The signed-in {@link CoreAccountInfo} of the user, or null if the user isn't signed
+     *     in or the profile is not available yet.
+     */
+    private @Nullable CoreAccountInfo getSignedInAccount() {
+        Profile profile = getProfile();
+        if (profile == null) return null;
+        IdentityManager identityManager =
+                IdentityServicesProvider.get().getIdentityManager(profile);
+        if (identityManager == null) return null;
+        return identityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
     }
 
     private @AccountConsistencyPromoAction int getSigninPromoAction() {
-        assert mSelectedAccountEmail != null;
-        if (TextUtils.equals(mSelectedAccountEmail, mDefaultAccountEmail)) {
+        assert mSelectedAccount != null;
+        if (Objects.equals(mSelectedAccount, mDefaultAccount)) {
             return AccountConsistencyPromoAction.SIGNED_IN_WITH_DEFAULT_ACCOUNT;
-        } else if (mAddedAccountEmail != null
-                && TextUtils.equals(mSelectedAccountEmail, mAddedAccountEmail)) {
+        } else if (Objects.equals(mSelectedAccount, mAddedAccount)) {
             return AccountConsistencyPromoAction.SIGNED_IN_WITH_ADDED_ACCOUNT;
         }
         return AccountConsistencyPromoAction.SIGNED_IN_WITH_NON_DEFAULT_ACCOUNT;
@@ -465,8 +651,8 @@ public class FullscreenSigninMediator
         mDelegate.recordSigninDismissedHistograms();
         mDelegate.acceptTermsOfService(mAllowMetricsAndCrashUploading);
         SigninPreferencesManager.getInstance().temporarilySuppressNewTabPagePromos();
-        if (IdentityServicesProvider.get()
-                .getIdentityManager(mDelegate.getProfileSupplier().get().getOriginalProfile())
+        Profile profile = assumeNonNull(mDelegate.getProfileSupplier().get()).getOriginalProfile();
+        if (assumeNonNull(IdentityServicesProvider.get().getIdentityManager(profile))
                 .hasPrimaryAccount(ConsentLevel.SIGNIN)) {
             mModel.set(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER, true);
             SignOutCallback signOutCallback =
@@ -479,8 +665,7 @@ public class FullscreenSigninMediator
 
                         mDelegate.advanceToNextPage();
                     };
-            IdentityServicesProvider.get()
-                    .getSigninManager(mDelegate.getProfileSupplier().get().getOriginalProfile())
+            assumeNonNull(mSigninManager)
                     .signOut(
                             SignoutReason.ABORT_SIGNIN,
                             signOutCallback,
@@ -501,48 +686,66 @@ public class FullscreenSigninMediator
                 || mModel.get(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER);
     }
 
-    private void setSelectedAccountEmail(String accountEmail) {
-        mSelectedAccountEmail = accountEmail;
-        updateSelectedAccountData(mSelectedAccountEmail);
+    private void setSelectedAccount(CoreAccountInfo account) {
+        mSelectedAccount = account;
+        updateSelectedAccountData();
     }
 
-    private void updateSelectedAccountData(String accountEmail) {
-        if (TextUtils.equals(mSelectedAccountEmail, accountEmail)) {
+    private void updateSelectedAccountData() {
+        if (mProfileDataCache != null && mSelectedAccount != null) {
             mModel.set(
                     FullscreenSigninProperties.SELECTED_ACCOUNT_DATA,
-                    mProfileDataCache.getProfileDataOrDefault(accountEmail));
+                    mProfileDataCache.getProfileDataOrDefault(mSelectedAccount.getEmail()));
         }
     }
 
-    private void updateAccounts(List<CoreAccountInfo> coreAccountInfos) {
-        if (coreAccountInfos.isEmpty()) {
-            mDefaultAccountEmail = null;
-            mSelectedAccountEmail = null;
+    private void updateAccounts(List<AccountInfo> accounts) {
+        @Nullable AccountInfo pendingAddedAccount =
+                mPendingAddedAccountEmail == null
+                        ? null
+                        : AccountUtils.findAccountByEmail(accounts, mPendingAddedAccountEmail);
+        if (pendingAddedAccount != null) {
+            mPendingAddedAccountEmail = null;
+            mAddedAccount = pendingAddedAccount;
+            onAccountSelected(mAddedAccount);
+            return;
+        }
+
+        if (accounts.isEmpty()) {
+            mDefaultAccount = null;
+            mSelectedAccount = null;
             mModel.set(FullscreenSigninProperties.SELECTED_ACCOUNT_DATA, null);
             if (mDialogCoordinator != null) {
                 mDialogCoordinator.dismissDialog();
             }
         } else {
-            mDefaultAccountEmail = coreAccountInfos.get(0).getEmail();
-            if (mSelectedAccountEmail == null
-                    || AccountUtils.findCoreAccountInfoByEmail(
-                                    coreAccountInfos, mSelectedAccountEmail)
-                            == null) {
-                setSelectedAccountEmail(mDefaultAccountEmail);
+            mDefaultAccount = accounts.get(0);
+            mSelectedAccount =
+                    mSelectedAccount == null
+                            ? null
+                            : AccountUtils.findAccountByEmail(
+                                    accounts, mSelectedAccount.getEmail());
+            if (mSelectedAccount == null) {
+                setSelectedAccount(mDefaultAccount);
             }
         }
 
-        AccountUtils.checkChildAccountStatus(
-                mAccountManagerFacade, coreAccountInfos, this::onChildAccountStatusReady);
+        AccountUtils.checkIsSubjectToParentalControls(
+                mAccountManagerFacade, accounts, this::onChildAccountStatusReady);
     }
 
     private void onChildAccountStatusReady(boolean isChild, @Nullable CoreAccountInfo childInfo) {
-        mModel.set(FullscreenSigninProperties.IS_SELECTED_ACCOUNT_SUPERVISED, isChild);
+        if (mProfileDataCache == null) {
+            return;
+        }
+        mModel.set(FullscreenSigninProperties.SHOW_ACCOUNT_SUPERVISION_NOTICE, isChild);
+        mModel.set(FullscreenSigninProperties.IS_SIGNIN_FORCED, isChild || mIsSigninForced);
         // Selected account data will be updated in {@link #onProfileDataUpdated}
         mProfileDataCache.setBadge(
                 isChild
-                        ? ProfileDataCache.createDefaultSizeChildAccountBadgeConfig(
-                                mContext, R.drawable.ic_account_child_20dp)
+                        ? BadgeConfig.create(R.drawable.ic_account_child_20dp)
+                                .withDefaultSizeChildAccountConfig()
+                                .build(mContext)
                         : null);
     }
 
@@ -582,7 +785,19 @@ public class FullscreenSigninMediator
         return SpanApplier.applySpans(footerString, spans.toArray(new SpanApplier.SpanInfo[0]));
     }
 
-    private static boolean disableSignInForAutomotiveDevice() {
-        return BuildInfo.getInstance().isAutomotive;
+    /**
+     * @return Whether the animations are enabled for testing purposes.
+     */
+    public static boolean getAnimationsEnabledForTesting() {
+        return sAnimationsEnabled;
+    }
+
+    /**
+     * @param value Whether the animations should be enabled for testing purposes.
+     */
+    public static void setAnimationsEnabledForTesting(boolean value) {
+        boolean oldValue = sAnimationsEnabled;
+        sAnimationsEnabled = value;
+        ResettersForTesting.register(() -> sAnimationsEnabled = oldValue);
     }
 }

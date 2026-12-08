@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "services/device/usb/mojo/device_impl.h"
 
 #include <stddef.h>
@@ -18,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
+#include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/ptr_util.h"
@@ -96,7 +91,7 @@ bool IsAndroidSecurityKeyRequest(
   return params->type == mojom::UsbControlTransferType::VENDOR &&
          params->request == 52 && params->index == 1 &&
          data.size() >= strlen(magic) &&
-         memcmp(data.data(), magic, strlen(magic)) == 0;
+         UNSAFE_TODO(memcmp(data.data(), magic, strlen(magic))) == 0;
 }
 
 // Returns the sum of `packet_lengths`, or nullopt if the sum would overflow.
@@ -280,7 +275,7 @@ void DeviceImpl::ClaimInterface(uint8_t interface_number,
   }
 
   for (const auto& alternate : (*interface_it)->alternates) {
-    if (base::Contains(blocked_interface_classes_, alternate->class_code)) {
+    if (blocked_interface_classes_.contains(alternate->class_code)) {
       std::move(callback).Run(mojom::UsbClaimInterfaceResult::kProtectedClass);
       return;
     }

@@ -4,11 +4,14 @@
 
 #include "chrome/browser/ui/webui/whats_new/whats_new_fetcher.h"
 
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/global_features.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/whats_new/whats_new_storage_service_impl.h"
+#include "chrome/common/chrome_switches.h"
 #include "chrome/common/chrome_version.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/user_education/webui/whats_new_registry.h"
@@ -73,8 +76,12 @@ class WhatsNewFetcherBrowserTest : public InteractiveBrowserTest {
     InteractiveBrowserTest::SetUp();
   }
   virtual void InitFeatures() {
-    feature_list_.InitWithFeatures({kTestModuleEnabled, kTestModule2Enabled},
-                                   {kTestModuleDisabled});
+    // Enabled/disable test data.
+    // Additionally, the refresh feature is disabled to simplify the tests.
+    // Eventually, the refresh URL will be the default, so this is fine for now.
+    feature_list_.InitWithFeatures(
+        {kTestModuleEnabled, kTestModule2Enabled},
+        {features::kWhatsNewDesktopRefresh, kTestModuleDisabled});
   }
   ~WhatsNewFetcherBrowserTest() override {
     GlobalFeatures::ReplaceGlobalFeaturesForTesting(base::NullCallback());
@@ -88,66 +95,69 @@ class WhatsNewFetcherBrowserTest : public InteractiveBrowserTest {
   base::test::ScopedFeatureList feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_F(WhatsNewFetcherBrowserTest, GetV2ServerURL) {
-  const std::string expected = base::StringPrintf(
-      "https://www.google.com/chrome/v2/whats-new/?version=%d",
-      CHROME_VERSION_MAJOR);
+IN_PROC_BROWSER_TEST_F(WhatsNewFetcherBrowserTest, GetServerURL) {
+  const std::string expected =
+      base::StringPrintf("https://www.google.com/chrome/whats-new/?version=%d",
+                         CHROME_VERSION_MAJOR);
 
-  EXPECT_EQ(expected, whats_new::GetV2ServerURL().possibly_invalid_spec());
+  EXPECT_EQ(expected,
+            whats_new::GetServerURL(*GetRegistry()).possibly_invalid_spec());
 }
 
 IN_PROC_BROWSER_TEST_F(WhatsNewFetcherBrowserTest,
-                       GetV2ServerURLForRenderNoFeatures) {
+                       GetServerURLForRenderNoFeatures) {
   std::string expected = base::StringPrintf(
-      "https://www.google.com/chrome/v2/whats-new/?version=%d&internal=true",
+      "https://www.google.com/chrome/whats-new/?version=%d&internal=true",
       CHROME_VERSION_MAJOR);
 
-  EXPECT_EQ(expected, whats_new::GetV2ServerURLForRender(*GetRegistry())
-                          .possibly_invalid_spec());
+  EXPECT_EQ(
+      expected,
+      whats_new::GetServerURLForRender(*GetRegistry()).possibly_invalid_spec());
 }
 
 IN_PROC_BROWSER_TEST_F(WhatsNewFetcherBrowserTest,
-                       GetV2ServerStagingURLForRenderNoFeatures) {
+                       GetServerStagingURLForRenderNoFeatures) {
   std::string expected = base::StringPrintf(
-      "https://chrome-staging.corp.google.com/chrome/v2/whats-new/"
+      "https://chrome-staging.corp.google.com/chrome/whats-new/"
       "?version=%d&internal=true",
       CHROME_VERSION_MAJOR);
 
-  EXPECT_EQ(expected, whats_new::GetV2ServerURLForRender(*GetRegistry(), true)
+  EXPECT_EQ(expected, whats_new::GetServerURLForRender(*GetRegistry(), true)
                           .possibly_invalid_spec());
 }
 
 IN_PROC_BROWSER_TEST_F(WhatsNewFetcherBrowserTest,
-                       GetV2ServerURLForRenderWithOneEnabled) {
+                       GetServerURLForRenderWithOneEnabled) {
   whats_new::WhatsNewRegistry* registry = GetRegistry();
   registry->RegisterModule(whats_new::WhatsNewModule(kTestModuleEnabled, ""));
   registry->RegisterModule(
       whats_new::WhatsNewModule("", "", BrowserCommand::kNoOpCommand));
 
-  std::string expected = base::StringPrintf(
-      "https://www.google.com/chrome/v2/whats-new/?version=%d",
-      CHROME_VERSION_MAJOR);
+  std::string expected =
+      base::StringPrintf("https://www.google.com/chrome/whats-new/?version=%d",
+                         CHROME_VERSION_MAJOR);
 
   // Enabled modules will be sent with `enabled` parameter.
   expected.append(base::StringPrintf("&enabled=%s", kTestModuleEnabled.name));
 
   expected.append("&internal=true");
 
-  EXPECT_EQ(expected, whats_new::GetV2ServerURLForRender(*GetRegistry())
-                          .possibly_invalid_spec());
+  EXPECT_EQ(
+      expected,
+      whats_new::GetServerURLForRender(*GetRegistry()).possibly_invalid_spec());
 }
 
 IN_PROC_BROWSER_TEST_F(WhatsNewFetcherBrowserTest,
-                       GetV2ServerURLForRenderWithMultipleEnabled) {
+                       GetServerURLForRenderWithMultipleEnabled) {
   whats_new::WhatsNewRegistry* registry = GetRegistry();
   registry->RegisterModule(whats_new::WhatsNewModule(kTestModuleEnabled, ""));
   registry->RegisterModule(whats_new::WhatsNewModule(kTestModule2Enabled, ""));
   registry->RegisterModule(
       whats_new::WhatsNewModule("", "", BrowserCommand::kNoOpCommand));
 
-  std::string expected = base::StringPrintf(
-      "https://www.google.com/chrome/v2/whats-new/?version=%d",
-      CHROME_VERSION_MAJOR);
+  std::string expected =
+      base::StringPrintf("https://www.google.com/chrome/whats-new/?version=%d",
+                         CHROME_VERSION_MAJOR);
 
   // Multiple enabled features will be comma-separated (url-encoded).
   expected.append(base::StringPrintf(
@@ -155,12 +165,13 @@ IN_PROC_BROWSER_TEST_F(WhatsNewFetcherBrowserTest,
 
   expected.append("&internal=true");
 
-  EXPECT_EQ(expected, whats_new::GetV2ServerURLForRender(*GetRegistry())
-                          .possibly_invalid_spec());
+  EXPECT_EQ(
+      expected,
+      whats_new::GetServerURLForRender(*GetRegistry()).possibly_invalid_spec());
 }
 
 IN_PROC_BROWSER_TEST_F(WhatsNewFetcherBrowserTest,
-                       GetV2ServerURLForRenderEnabledAndRolled) {
+                       GetServerURLForRenderEnabledAndRolled) {
   whats_new::WhatsNewRegistry* registry = GetRegistry();
   registry->RegisterModule(whats_new::WhatsNewModule(kTestModuleEnabled, ""));
   // Will be ignored - disabled by experiment
@@ -174,9 +185,9 @@ IN_PROC_BROWSER_TEST_F(WhatsNewFetcherBrowserTest,
   registry->RegisterModule(
       whats_new::WhatsNewModule("", "", BrowserCommand::kNoOpCommand));
 
-  std::string expected = base::StringPrintf(
-      "https://www.google.com/chrome/v2/whats-new/?version=%d",
-      CHROME_VERSION_MAJOR);
+  std::string expected =
+      base::StringPrintf("https://www.google.com/chrome/whats-new/?version=%d",
+                         CHROME_VERSION_MAJOR);
 
   // Enabled modules will be sent with `enabled` parameter.
   expected.append(base::StringPrintf("&enabled=%s", kTestModuleEnabled.name));
@@ -187,23 +198,27 @@ IN_PROC_BROWSER_TEST_F(WhatsNewFetcherBrowserTest,
 
   expected.append("&internal=true");
 
-  EXPECT_EQ(expected, whats_new::GetV2ServerURLForRender(*GetRegistry())
-                          .possibly_invalid_spec());
+  EXPECT_EQ(
+      expected,
+      whats_new::GetServerURLForRender(*GetRegistry()).possibly_invalid_spec());
 }
 
 class WhatsNewFetcherOneCustomizationBrowserTest
     : public WhatsNewFetcherBrowserTest {
  public:
   void InitFeatures() override {
+    // Enabled/disable test data.
+    // Additionally, the refresh feature is disabled to simplify the tests.
+    // Eventually, the refresh URL will be the default, so this is fine for now.
     feature_list_.InitWithFeaturesAndParameters(
         {{kTestModuleEnabled, {{whats_new::kCustomizationParam, "abc"}}},
          {kTestModule2Enabled, {{}}}},
-        {kTestModuleDisabled});
+        {features::kWhatsNewDesktopRefresh, kTestModuleDisabled});
   }
 };
 
 IN_PROC_BROWSER_TEST_F(WhatsNewFetcherOneCustomizationBrowserTest,
-                       GetV2ServerURLForRender) {
+                       GetServerURLForRender) {
   whats_new::WhatsNewRegistry* registry = GetRegistry();
   registry->RegisterModule(whats_new::WhatsNewModule(kTestModuleEnabled, ""));
   // Will be ignored - disabled by experiment
@@ -217,9 +232,9 @@ IN_PROC_BROWSER_TEST_F(WhatsNewFetcherOneCustomizationBrowserTest,
   registry->RegisterModule(
       whats_new::WhatsNewModule("", "", BrowserCommand::kNoOpCommand));
 
-  std::string expected = base::StringPrintf(
-      "https://www.google.com/chrome/v2/whats-new/?version=%d",
-      CHROME_VERSION_MAJOR);
+  std::string expected =
+      base::StringPrintf("https://www.google.com/chrome/whats-new/?version=%d",
+                         CHROME_VERSION_MAJOR);
 
   // Enabled modules will be sent with `enabled` parameter.
   expected.append(base::StringPrintf("&enabled=%s", kTestModuleEnabled.name));
@@ -233,24 +248,28 @@ IN_PROC_BROWSER_TEST_F(WhatsNewFetcherOneCustomizationBrowserTest,
 
   expected.append("&internal=true");
 
-  EXPECT_EQ(expected, whats_new::GetV2ServerURLForRender(*GetRegistry())
-                          .possibly_invalid_spec());
+  EXPECT_EQ(
+      expected,
+      whats_new::GetServerURLForRender(*GetRegistry()).possibly_invalid_spec());
 }
 
 class WhatsNewFetcherMultipleCustomizationsBrowserTest
     : public WhatsNewFetcherBrowserTest {
  public:
   void InitFeatures() override {
+    // Enabled/disable test data.
+    // Additionally, the refresh feature is disabled to simplify the tests.
+    // Eventually, the refresh URL will be the default, so this is fine for now.
     feature_list_.InitWithFeaturesAndParameters(
         {{kTestModuleEnabled, {{whats_new::kCustomizationParam, "abc"}}},
          {kTestModule2Enabled, {{whats_new::kCustomizationParam, "def"}}},
          {kTestEditionEnabled, {{whats_new::kCustomizationParam, "hij"}}}},
-        {});
+        {features::kWhatsNewDesktopRefresh});
   }
 };
 
 IN_PROC_BROWSER_TEST_F(WhatsNewFetcherMultipleCustomizationsBrowserTest,
-                       GetV2ServerURLForRender) {
+                       GetServerURLForRender) {
   whats_new::WhatsNewRegistry* registry = GetRegistry();
   registry->RegisterModule(whats_new::WhatsNewModule(kTestModuleEnabled, ""));
   registry->RegisterModule(whats_new::WhatsNewModule(kTestModule2Enabled, ""));
@@ -260,9 +279,9 @@ IN_PROC_BROWSER_TEST_F(WhatsNewFetcherMultipleCustomizationsBrowserTest,
   registry->RegisterModule(
       whats_new::WhatsNewModule("", "", BrowserCommand::kNoOpCommand));
 
-  std::string expected = base::StringPrintf(
-      "https://www.google.com/chrome/v2/whats-new/?version=%d",
-      CHROME_VERSION_MAJOR);
+  std::string expected =
+      base::StringPrintf("https://www.google.com/chrome/whats-new/?version=%d",
+                         CHROME_VERSION_MAJOR);
 
   // Enabled modules will be sent with `enabled` parameter.
   auto enabled =
@@ -278,6 +297,38 @@ IN_PROC_BROWSER_TEST_F(WhatsNewFetcherMultipleCustomizationsBrowserTest,
 
   expected.append("&internal=true");
 
-  EXPECT_EQ(expected, whats_new::GetV2ServerURLForRender(*GetRegistry())
+  EXPECT_EQ(
+      expected,
+      whats_new::GetServerURLForRender(*GetRegistry()).possibly_invalid_spec());
+}
+
+class WhatsNewFetcherStagingBrowserTest : public WhatsNewFetcherBrowserTest {
+ public:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    // Apply staging environment override.
+    command_line->AppendSwitch(::switches::kWhatsNewUseStaging);
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(WhatsNewFetcherStagingBrowserTest,
+                       GetServerURLForRenderNoFeatures) {
+  std::string expected = base::StringPrintf(
+      "https://chrome-staging.corp.google.com/chrome/whats-new/"
+      "?version=%d&internal=true",
+      CHROME_VERSION_MAJOR);
+
+  EXPECT_EQ(
+      expected,
+      whats_new::GetServerURLForRender(*GetRegistry()).possibly_invalid_spec());
+}
+
+IN_PROC_BROWSER_TEST_F(WhatsNewFetcherStagingBrowserTest,
+                       GetServerStagingURLForRenderNoFeatures) {
+  std::string expected = base::StringPrintf(
+      "https://chrome-staging.corp.google.com/chrome/whats-new/"
+      "?version=%d&internal=true",
+      CHROME_VERSION_MAJOR);
+
+  EXPECT_EQ(expected, whats_new::GetServerURLForRender(*GetRegistry(), true)
                           .possibly_invalid_spec());
 }

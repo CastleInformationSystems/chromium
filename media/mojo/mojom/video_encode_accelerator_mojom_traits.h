@@ -141,8 +141,20 @@ class StructTraits<media::mojom::VideoEncodeOptionsDataView,
     return options.key_frame;
   }
 
-  static int32_t quantizer(const media::VideoEncoder::EncodeOptions& options) {
-    return options.quantizer.value_or(-1);
+  static std::optional<int32_t> quantizer(
+      const media::VideoEncoder::EncodeOptions& options) {
+    return options.quantizer;
+  }
+
+  // Return the optional update_buffer.
+  static std::optional<uint8_t> update_buffer(
+      const media::VideoEncoder::EncodeOptions& options) {
+    return options.update_buffer;
+  }
+
+  static std::vector<uint8_t> reference_buffers(
+      const media::VideoEncoder::EncodeOptions& options) {
+    return {options.reference_buffers.begin(), options.reference_buffers.end()};
   }
 
   static bool Read(media::mojom::VideoEncodeOptionsDataView data,
@@ -546,6 +558,11 @@ struct StructTraits<media::mojom::VideoEncodeAcceleratorConfigDataView,
   static media::VideoEncodeAccelerator::Config::EncoderType
   required_encoder_type(const media::VideoEncodeAccelerator::Config& input) {
     return input.required_encoder_type;
+  }
+
+  static bool manual_reference_buffer_control(
+      const media::VideoEncodeAccelerator::Config& input) {
+    return input.manual_reference_buffer_control;
   }
 
   static bool Read(media::mojom::VideoEncodeAcceleratorConfigDataView input,

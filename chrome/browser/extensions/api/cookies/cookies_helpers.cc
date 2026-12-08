@@ -21,12 +21,10 @@
 #include "chrome/browser/extensions/window_controller.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/extensions/api/cookies.h"
-#include "chrome/common/url_constants.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "net/cookies/canonical_cookie.h"
-#include "net/cookies/cookie_store.h"
 #include "net/cookies/cookie_util.h"
 #include "url/gurl.h"
 
@@ -51,8 +49,9 @@ void AppendCookieToVectorIfMatchAndHasHostPermission(
   // Ignore any cookie whose domain doesn't match the extension's
   // host permissions.
   GURL cookie_domain_url = cookies_helpers::GetURLFromCanonicalCookie(cookie);
-  if (!extension->permissions_data()->HasHostPermission(cookie_domain_url))
+  if (!extension->permissions_data()->HasHostPermission(cookie_domain_url)) {
     return;
+  }
   // Filter the cookie using the match filter.
   cookies_helpers::MatchFilter filter(details);
   // There is an edge case where a getAll call that contains a
@@ -80,10 +79,12 @@ Profile* ChooseProfileFromStoreId(const std::string& store_id,
   bool allow_original = !profile->IsOffTheRecord();
   bool allow_incognito = profile->IsOffTheRecord() ||
                          (include_incognito && profile->HasPrimaryOTRProfile());
-  if (store_id == kOriginalProfileStoreId && allow_original)
+  if (store_id == kOriginalProfileStoreId && allow_original) {
     return profile->GetOriginalProfile();
-  if (store_id == kOffTheRecordProfileStoreId && allow_incognito)
+  }
+  if (store_id == kOffTheRecordProfileStoreId && allow_incognito) {
     return profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  }
   return nullptr;
 }
 
@@ -152,9 +153,9 @@ Cookie CreateCookie(const net::CanonicalCookie& canonical_cookie,
   return cookie;
 }
 
-CookieStore CreateCookieStore(Profile* profile, base::Value::List tab_ids) {
+CookieStore CreateCookieStore(Profile* profile, base::ListValue tab_ids) {
   DCHECK(profile);
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set(kIdKey, GetStoreIdFromProfile(profile));
   dict.Set(kTabIdsKey, std::move(tab_ids));
 
@@ -182,7 +183,7 @@ GURL GetURLFromCanonicalCookie(const net::CanonicalCookie& cookie) {
   // This is only ever called for CanonicalCookies that have come from a
   // CookieStore, which means they should not have an empty domain. Only file
   // cookies are allowed to have empty domains, and those are only permitted on
-  // Android, and hopefully not for much longer (see crbug.com/582985).
+  // Android, and hopefully not for much longer (see crbug.com/41237577).
   DCHECK(!cookie.Domain().empty());
 
   return net::cookie_util::CookieOriginToURL(cookie.Domain(),
@@ -217,7 +218,7 @@ void AppendMatchingCookiesFromCookieAccessResultListToVector(
   }
 }
 
-void AppendToTabIdList(WindowController* window, base::Value::List& tab_ids) {
+void AppendToTabIdList(WindowController* window, base::ListValue& tab_ids) {
   for (int i = 0; i < window->GetTabCount(); ++i) {
     tab_ids.Append(ExtensionTabUtil::GetTabId(window->GetWebContentsAt(i)));
   }
@@ -437,8 +438,8 @@ CookiePartitionKeyCollectionFromApiPartitionKey(
     return net::CookiePartitionKeyCollection();
   }
 
-  return net::CookiePartitionKeyCollection::FromOptional(
-      net_partition_key.value());
+  return net::CookiePartitionKeyCollection(
+      std::move(net_partition_key).value());
 }
 
 MatchFilter::MatchFilter(GetAll::Params::Details* details) : details_(details) {
@@ -457,21 +458,25 @@ bool MatchFilter::MatchesCookie(
     return true;
   }
 
-  if (details_->name && *details_->name != cookie.Name())
+  if (details_->name && *details_->name != cookie.Name()) {
     return false;
+  }
 
-  if (!MatchesDomain(cookie.Domain()))
+  if (!MatchesDomain(cookie.Domain())) {
     return false;
+  }
 
-  if (details_->path && *details_->path != cookie.Path())
+  if (details_->path && *details_->path != cookie.Path()) {
     return false;
+  }
 
   if (details_->secure && *details_->secure != cookie.SecureAttribute()) {
     return false;
   }
 
-  if (details_->session && *details_->session != !cookie.IsPersistent())
+  if (details_->session && *details_->session != !cookie.IsPersistent()) {
     return false;
+  }
 
   return true;
 }
@@ -482,23 +487,27 @@ void MatchFilter::SetCookiePartitionKeyCollection(
 }
 
 bool MatchFilter::MatchesDomain(const std::string& domain) {
-  if (!details_->domain)
+  if (!details_->domain) {
     return true;
+  }
 
   // Add a leading '.' character to the filter domain if it doesn't exist.
-  if (net::cookie_util::DomainIsHostOnly(*details_->domain))
+  if (net::cookie_util::DomainIsHostOnly(*details_->domain)) {
     details_->domain->insert(0, ".");
+  }
 
   std::string sub_domain(domain);
   // Strip any leading '.' character from the input cookie domain.
-  if (!net::cookie_util::DomainIsHostOnly(sub_domain))
+  if (!net::cookie_util::DomainIsHostOnly(sub_domain)) {
     sub_domain = sub_domain.substr(1);
+  }
 
   // Now check whether the domain argument is a subdomain of the filter domain.
   for (sub_domain.insert(0, ".");
        sub_domain.length() >= details_->domain->length();) {
-    if (sub_domain == *details_->domain)
+    if (sub_domain == *details_->domain) {
       return true;
+    }
     const size_t next_dot = sub_domain.find('.', 1);  // Skip over leading dot.
     sub_domain.erase(0, next_dot);
   }

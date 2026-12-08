@@ -13,7 +13,6 @@
 
 #include "base/cpu.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -42,9 +41,11 @@
 #include "gpu/config/gpu_feature_info.h"
 #include "gpu/ipc/client/gpu_channel_host.h"
 #include "media/audio/audio_input_device.h"
+#include "media/base/audio_bus.h"
 #include "media/base/audio_capturer_source.h"
 #include "media/base/audio_codecs.h"
 #include "media/base/audio_parameters.h"
+#include "media/base/media_switches.h"
 #include "media/base/video_codecs.h"
 #include "media/capture/video_capture_types.h"
 #include "media/cast/common/openscreen_conversion_helpers.h"
@@ -91,10 +92,8 @@ constexpr char kLogPrefix[] = "OpenscreenSessionHost";
 // Note: listed in order of priority. Support must also be determined using
 // the encoding_support logic.
 constexpr std::array kSupportedVideoCodecs{
-    media::VideoCodec::kAV1,
-    media::VideoCodec::kVP9,
-    media::VideoCodec::kH264,
-    media::VideoCodec::kVP8,
+    media::VideoCodec::kHEVC, media::VideoCodec::kAV1, media::VideoCodec::kVP9,
+    media::VideoCodec::kH264, media::VideoCodec::kVP8,
 };
 
 int NumberOfEncodeThreads() {
@@ -194,7 +193,10 @@ class OpenscreenSessionHost::AudioCapturingCallback final
   using AudioDataCallback =
       base::RepeatingCallback<void(std::unique_ptr<media::AudioBus> audio_bus,
                                    base::TimeTicks recorded_time)>;
-  using ErrorCallback = base::OnceCallback<void(std::string_view)>;
+
+  // NOTE: the caller is expected to take ownership of the error message, since
+  // we cannot otherwise make any guarantees about its lifetime.
+  using ErrorCallback = base::OnceCallback<void(std::string)>;
   AudioCapturingCallback(AudioDataCallback audio_data_callback,
                          ErrorCallback error_callback,
                          mojo::Remote<mojom::SessionObserver>& observer)
@@ -233,11 +235,11 @@ class OpenscreenSessionHost::AudioCapturingCallback final
 
   void OnCaptureError(media::AudioCapturerSource::ErrorCode code,
                       const std::string& message) override {
-    std::string error_message = base::StrCat(
-        {"AudioCaptureError occurred, code: ",
-         base::NumberToString(static_cast<int>(code)), ", message: ", message});
-    if (!error_callback_.is_null()) {
-      std::move(error_callback_).Run(error_message);
+    if (error_callback_) {
+      std::move(error_callback_)
+          .Run(base::StrCat({"AudioCaptureError occurred, code: ",
+                             base::NumberToString(static_cast<int>(code)),
+                             ", message: ", message}));
     }
   }
 
@@ -270,6 +272,7 @@ OpenscreenSessionHost::OpenscreenSessionHost(
                     std::move(inbound_channel)),
       logger_(kLogPrefix, observer_),
       deletion_cb_(std::move(deletion_cb)) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(resource_provider_);
 
   openscreen_platform::EventTraceLoggingPlatform::EnsureInstance();
@@ -332,7 +335,11 @@ OpenscreenSessionHost::OpenscreenSessionHost(
 }
 
 OpenscreenSessionHost::~OpenscreenSessionHost() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   StopSession();
+
+  // Tear down the cast environment now that the session has been stopped.
+  cast_environment_.reset();
 
   // If we provided access to our network context proxy, we need to clear it.
   if (set_network_context_proxy_) {
@@ -340,13 +347,13 @@ OpenscreenSessionHost::~OpenscreenSessionHost() {
   }
 
   if (deletion_cb_) {
-    CHECK(!cast_environment_);
     std::move(deletion_cb_).Run();
   }
 }
 
 void OpenscreenSessionHost::AsyncInitialize(
     AsyncInitializedCallback initialized_cb) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   initialized_cb_ = std::move(initialized_cb);
   if (!gpu_) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -366,6 +373,7 @@ void OpenscreenSessionHost::OnNegotiated(
     const openscreen::cast::SenderSession* session,
     openscreen::cast::SenderSession::ConfiguredSenders senders,
     Recommendations capture_recommendations) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (state_ == State::kStopped) {
     return;
   }
@@ -397,9 +405,9 @@ void OpenscreenSessionHost::OnNegotiated(
     }
     CHECK(video_config);
 
-    // Ultimately used by the video encoder that executes on
-    // `video_encode_thread_` to determine how many threads should be used to
-    // encode video content.
+    // Ultimately used by the video encoder that executes on the video encode
+    // thread to determine how many threads should be used to encode video
+    // content.
     video_config->video_codec_params.value().number_of_encode_threads =
         NumberOfEncodeThreads();
   }
@@ -408,20 +416,20 @@ void OpenscreenSessionHost::OnNegotiated(
   // instantiated once.
   const bool initially_starting_session = !cast_environment_;
   if (initially_starting_session) {
-    CHECK(!audio_encode_thread_ && !video_encode_thread_);
-    audio_encode_thread_ = base::ThreadPool::CreateSingleThreadTaskRunner(
+    auto audio_encode_thread = base::ThreadPool::CreateSingleThreadTaskRunner(
         {base::TaskPriority::USER_BLOCKING,
          base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
         base::SingleThreadTaskRunnerThreadMode::DEDICATED);
-    video_encode_thread_ = base::ThreadPool::CreateSingleThreadTaskRunner(
+    auto video_encode_thread = base::ThreadPool::CreateSingleThreadTaskRunner(
         {base::TaskPriority::USER_BLOCKING,
          base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN,
          base::WithBaseSyncPrimitives(), base::MayBlock()},
         base::SingleThreadTaskRunnerThreadMode::DEDICATED);
     cast_environment_ = base::MakeRefCounted<media::cast::CastEnvironment>(
         *base::DefaultTickClock::GetInstance(),
-        base::SingleThreadTaskRunner::GetCurrentDefault(), audio_encode_thread_,
-        video_encode_thread_, std::move(deletion_cb_));
+        base::SingleThreadTaskRunner::GetCurrentDefault(),
+        std::move(audio_encode_thread), std::move(video_encode_thread),
+        std::move(deletion_cb_));
   }
 
   if (state_ == State::kRemoting) {
@@ -461,15 +469,25 @@ void OpenscreenSessionHost::OnNegotiated(
     resource_provider_->GetVideoEncoderMetricsProvider(
         metrics_provider_pending_remote.InitWithNewPipeAndPassReceiver());
 
+    // We cannot reasonably use a hardware encoder if there is no GPU, and can
+    // attempt to fallback to software (if available).
+    if (video_config->use_hardware_encoder && !gpu_) {
+      video_config->use_hardware_encoder = false;
+    }
+
     media::GpuVideoAcceleratorFactories* gpu_factories = nullptr;
     if (video_config->use_hardware_encoder) {
-      gpu_factories_factory_ = std::make_unique<MirroringGpuFactoriesFactory>(
+      gpu_factories_factory_ = MirroringGpuFactoriesFactory::Create(
           cast_environment_, *gpu_,
-          base::BindRepeating(
-              &OpenscreenSessionHost::OnVideoEncoderStatus,
-              weak_factory_.GetWeakPtr(), *video_config,
-              media::cast::OperationalStatus::STATUS_CODEC_RUNTIME_ERROR));
-      gpu_factories = &gpu_factories_factory_->GetInstance();
+          base::BindPostTask(
+              base::SingleThreadTaskRunner::GetCurrentDefault(),
+              base::BindOnce(&OpenscreenSessionHost::OnGpuFactoryContextLost,
+                             weak_factory_.GetWeakPtr(), *video_config)),
+          base::BindPostTask(
+              base::SingleThreadTaskRunner::GetCurrentDefault(),
+              base::BindOnce(&OpenscreenSessionHost::OnGpuFactoriesConfigured,
+                             weak_factory_.GetWeakPtr())));
+      gpu_factories = &(gpu_factories_factory_.value()->GetInstance());
     }
 
     auto video_encoder = media::cast::VideoEncoder::Create(
@@ -500,14 +518,21 @@ void OpenscreenSessionHost::OnNegotiated(
         std::move(video_sender), weak_factory_.GetWeakPtr(),
         mirror_settings_.refresh_interval());
 
+    // Have a new video encoder, so it has not been initialized yet.
+    has_video_encoder_been_initialized_ = false;
+
     logger_.LogInfo(base::StringPrintf(
         "Created video stream with refresh interval of %d ms",
         static_cast<int>(
             mirror_settings_.refresh_interval().InMilliseconds())));
 
-    if (video_capture_client_ && video_stream_) {
-      ResumeCapturingVideo();
-    } else {
+    // First, try pausing the capture client. This is necessary to update the
+    // callback to use our new `video_stream_` instance.
+    PauseCapturingVideo();
+
+    // Then, try resuming capture. If it fails, then we need to start a new
+    // capture client.
+    if (!TryResumeCapturingVideo()) {
       StartCapturingVideo();
     }
   }
@@ -558,6 +583,7 @@ void OpenscreenSessionHost::OnNegotiated(
 void OpenscreenSessionHost::OnCapabilitiesDetermined(
     const openscreen::cast::SenderSession* session,
     openscreen::cast::RemotingCapabilities capabilities) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK_EQ(session_.get(), session);
 
   // This method should only be called once, in order to avoid issues with
@@ -575,6 +601,7 @@ void OpenscreenSessionHost::OnCapabilitiesDetermined(
 void OpenscreenSessionHost::OnError(
     const openscreen::cast::SenderSession* session,
     const openscreen::Error& error) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   switch (error.code()) {
     case openscreen::Error::Code::kAnswerTimeout:
       ReportAndLogError(SessionError::ANSWER_TIME_OUT, error.ToString());
@@ -607,10 +634,12 @@ void OpenscreenSessionHost::OnError(
 
 // RtpStreamClient overrides.
 void OpenscreenSessionHost::OnError(const std::string& message) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   ReportAndLogError(SessionError::RTP_STREAM_ERROR, message);
 }
 
 void OpenscreenSessionHost::RequestRefreshFrame() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (video_capture_client_) {
     video_capture_client_->RequestRefreshFrame();
   }
@@ -618,6 +647,7 @@ void OpenscreenSessionHost::RequestRefreshFrame() {
 
 void OpenscreenSessionHost::CreateVideoEncodeAccelerator(
     media::cast::ReceiveVideoEncodeAcceleratorCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK_NE(state_, State::kInitializing);
   if (callback.is_null()) {
     return;
@@ -625,14 +655,25 @@ void OpenscreenSessionHost::CreateVideoEncodeAccelerator(
 
   std::unique_ptr<media::VideoEncodeAccelerator> mojo_vea;
   if (gpu_ && !supported_profiles_.empty()) {
+    if (route_id_ == 0) {
+      // The GPU channel token and route ID are not yet available. Queue the
+      // request until OnGpuFactoriesConfigured() is called.
+      pending_vea_requests_.push_back(std::move(callback));
+      return;
+    }
+
     if (!vea_provider_) {
       gpu_->CreateVideoEncodeAcceleratorProvider(
           vea_provider_.BindNewPipeAndPassReceiver());
     }
     mojo::PendingRemote<media::mojom::VideoEncodeAccelerator> vea;
+    media::mojom::EncodeCommandBufferIdPtr command_buffer_id =
+        media::mojom::EncodeCommandBufferId::New();
+    command_buffer_id->channel_token = channel_token_;
+    command_buffer_id->route_id = route_id_;
+
     vea_provider_->CreateVideoEncodeAccelerator(
-        nullptr /* EncodeCommandBufferIdPtr */,
-        vea.InitWithNewPipeAndPassReceiver());
+        std::move(command_buffer_id), vea.InitWithNewPipeAndPassReceiver());
 
     // This is a highly unusual statement due to the fact that
     // `MojoVideoEncodeAccelerator` must be destroyed using `Destroy()` and has
@@ -646,15 +687,35 @@ void OpenscreenSessionHost::CreateVideoEncodeAccelerator(
                           std::move(mojo_vea));
 }
 
+void OpenscreenSessionHost::OnGpuFactoriesConfigured(
+    const base::UnguessableToken& channel_token,
+    int32_t route_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  channel_token_ = channel_token;
+  route_id_ = route_id;
+
+  // Move the pending requests to a local vector before iterating. This is to
+  // prevent iterator invalidation if `CreateVideoEncodeAccelerator()` re-queues
+  // a request (e.g., if `route_id_` is still 0), and to ensure that all
+  // requests are processed before `pending_vea_requests_` is cleared.
+  auto requests = std::move(pending_vea_requests_);
+  pending_vea_requests_.clear();
+  for (auto& callback : requests) {
+    CreateVideoEncodeAccelerator(std::move(callback));
+  }
+}
+
 // MediaRemoter::Client overrides.
 void OpenscreenSessionHost::ConnectToRemotingSource(
     mojo::PendingRemote<media::mojom::Remoter> remoter,
     mojo::PendingReceiver<media::mojom::RemotingSource> receiver) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   resource_provider_->ConnectToRemotingSource(std::move(remoter),
                                               std::move(receiver));
 }
 
 void OpenscreenSessionHost::RequestRemotingStreaming() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(media_remoter_);
   CHECK_EQ(State::kMirroring, state_);
   StopStreaming();
@@ -663,6 +724,7 @@ void OpenscreenSessionHost::RequestRemotingStreaming() {
 }
 
 void OpenscreenSessionHost::RestartMirroringStreaming() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (state_ != State::kRemoting) {
     return;
   }
@@ -680,6 +742,7 @@ void OpenscreenSessionHost::RestartMirroringStreaming() {
 }
 
 void OpenscreenSessionHost::SwitchSourceTab() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (observer_) {
     observer_->OnSourceChanged();
   }
@@ -714,6 +777,7 @@ void OpenscreenSessionHost::SwitchSourceTab() {
 
 void OpenscreenSessionHost::OnAsyncInitialized(
     const SupportedProfiles& profiles) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (profiles.empty()) {
     // HW encoding is not supported.
     gpu_.reset();
@@ -731,7 +795,8 @@ void OpenscreenSessionHost::OnAsyncInitialized(
 }
 
 void OpenscreenSessionHost::ReportAndLogError(SessionError error,
-                                              std::string_view message) {
+                                              std::string message) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   base::UmaHistogramEnumeration("MediaRouter.MirroringService.SessionError",
                                 error);
   logger_.LogError(error, message);
@@ -751,6 +816,7 @@ void OpenscreenSessionHost::ReportAndLogError(SessionError error,
 }
 
 void OpenscreenSessionHost::StopStreaming() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   logger_.LogInfo(
       base::StrCat({"stopped streaming. state=",
                     base::NumberToString(static_cast<int>(state_))}));
@@ -763,16 +829,11 @@ void OpenscreenSessionHost::StopStreaming() {
   PauseCapturingVideo();
   audio_stream_.reset();
   video_stream_.reset();
-
-  // The factory should be deleted on the VIDEO thread to ensure it is not
-  // deleted before BindOnVideoThread() can be called.
-  if (gpu_factories_factory_) {
-    video_encode_thread_->DeleteSoon(FROM_HERE,
-                                     std::move(gpu_factories_factory_));
-  }
+  gpu_factories_factory_.reset();
 }
 
 void OpenscreenSessionHost::StopSession() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   logger_.LogInfo(
       base::StrCat({"stopped session. state=",
                     base::NumberToString(static_cast<int>(state_))}));
@@ -790,8 +851,6 @@ void OpenscreenSessionHost::StopSession() {
   // provider.
   media_remoter_.reset();
   rpc_dispatcher_.reset();
-  audio_encode_thread_.reset();
-  video_encode_thread_.reset();
   video_capture_client_.reset();
   resource_provider_.reset();
   gpu_.reset();
@@ -809,8 +868,9 @@ void OpenscreenSessionHost::StopSession() {
 
 void OpenscreenSessionHost::SetConstraints(
     const Recommendations& recommendations,
-    std::optional<FrameSenderConfig>& audio_config,
-    std::optional<FrameSenderConfig>& video_config) {
+    std::optional<media::cast::FrameSenderConfig>& audio_config,
+    std::optional<media::cast::FrameSenderConfig>& video_config) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const auto& audio = recommendations.audio;
   const auto& video = recommendations.video;
 
@@ -870,6 +930,7 @@ void OpenscreenSessionHost::CreateAudioStream(
     mojo::PendingRemote<mojom::AudioStreamCreatorClient> client,
     const media::AudioParameters& params,
     uint32_t shared_memory_count) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   resource_provider_->CreateAudioStream(std::move(client), params,
                                         shared_memory_count);
 }
@@ -877,6 +938,7 @@ void OpenscreenSessionHost::CreateAudioStream(
 void OpenscreenSessionHost::OnAudioEncoderStatus(
     const FrameSenderConfig& config,
     OperationalStatus status) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(config.is_audio());
   const char* error_message = AsErrorMessage(status);
   if (error_message) {
@@ -887,6 +949,7 @@ void OpenscreenSessionHost::OnAudioEncoderStatus(
 void OpenscreenSessionHost::OnVideoEncoderStatus(
     const FrameSenderConfig& config,
     OperationalStatus status) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(config.is_video());
   switch (status) {
     case OperationalStatus::STATUS_UNINITIALIZED:
@@ -897,11 +960,8 @@ void OpenscreenSessionHost::OnVideoEncoderStatus(
       break;
 
     case OperationalStatus::STATUS_INITIALIZED: {
-      const bool should_resume = has_video_encoder_been_initialized_ &&
-                                 is_video_capture_paused_ &&
-                                 state_ != State::kStopped;
-      if (should_resume) {
-        ResumeCapturingVideo();
+      if (has_video_encoder_been_initialized_ && state_ != State::kStopped) {
+        TryResumeCapturingVideo();
       }
       has_video_encoder_been_initialized_ = true;
       break;
@@ -911,17 +971,8 @@ void OpenscreenSessionHost::OnVideoEncoderStatus(
       // If we used a hardware encoder and it failed, denylist it for the rest
       // of the browsing session and try renegotiating.
       if (config.use_hardware_encoder) {
-        PauseCapturingVideo();
         CHECK_EQ(state_, State::kMirroring);
-
-        media::cast::encoding_support::DenyListHardwareCodec(
-            config.video_codec());
-        StopStreaming();
-        Negotiate();
-
-        base::UmaHistogramEnumeration(
-            "MediaRouter.MirroringService.DisabledHardwareCodecAndRenegotiated",
-            config.video_codec());
+        MaybeDenylistHardwareCodecAndRenegotiate(config.video_codec());
         return;
       }
 
@@ -930,8 +981,36 @@ void OpenscreenSessionHost::OnVideoEncoderStatus(
   }
 }
 
+void OpenscreenSessionHost::OnGpuFactoryContextLost(
+    const media::cast::FrameSenderConfig& config) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // If we used a hardware encoder and it failed, denylist it for the rest
+  // of the browsing session and try renegotiating.
+  CHECK(config.use_hardware_encoder);
+  CHECK_EQ(state_, State::kMirroring);
+
+  gpu_factories_factory_.reset();
+  channel_token_ = base::UnguessableToken();
+  route_id_ = 0;
+  base::UmaHistogramEnumeration(
+      "MediaRouter.MirroringService.GpuFactoryContextLost",
+      config.video_codec());
+
+  // Fail all pending VEA requests as the GPU factory is lost. This explicitly
+  // signals failure to callers, so they won't get an invalid token/ID. They'll
+  // simply know VEA creation failed.
+  for (auto& callback : pending_vea_requests_) {
+    std::move(callback).Run(base::SingleThreadTaskRunner::GetCurrentDefault(),
+                            nullptr);
+  }
+  pending_vea_requests_.clear();
+
+  MaybeDenylistHardwareCodecAndRenegotiate(config.video_codec());
+}
+
 void OpenscreenSessionHost::SetTargetPlayoutDelay(
     base::TimeDelta playout_delay) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   bool playout_delay_was_updated = false;
   if (audio_stream_ &&
       audio_stream_->GetTargetPlayoutDelay() != playout_delay) {
@@ -954,17 +1033,20 @@ void OpenscreenSessionHost::SetTargetPlayoutDelay(
 
 void OpenscreenSessionHost::ProcessFeedback(
     const media::VideoCaptureFeedback& feedback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (video_capture_client_) {
     video_capture_client_->ProcessFeedback(feedback);
   }
 }
 
 int OpenscreenSessionHost::GetVideoNetworkBandwidth() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return audio_stream_ ? usable_bandwidth_ - audio_stream_->GetEncoderBitrate()
                        : usable_bandwidth_;
 }
 
 void OpenscreenSessionHost::UpdateBandwidthEstimate() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const int bandwidth_estimate = forced_bandwidth_estimate_for_testing_ > 0
                                      ? forced_bandwidth_estimate_for_testing_
                                      : session_->GetEstimatedNetworkBandwidth();
@@ -996,6 +1078,7 @@ void OpenscreenSessionHost::UpdateBandwidthEstimate() {
 }
 
 void OpenscreenSessionHost::Negotiate() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   switch (state_) {
     case State::kMirroring:
       NegotiateMirroring();
@@ -1013,6 +1096,7 @@ void OpenscreenSessionHost::Negotiate() {
 }
 
 void OpenscreenSessionHost::NegotiateMirroring() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   last_offered_audio_config_ = std::nullopt;
   last_offered_video_configs_.clear();
   std::vector<openscreen::cast::AudioCaptureConfig> audio_configs;
@@ -1063,6 +1147,7 @@ void OpenscreenSessionHost::NegotiateMirroring() {
 }
 
 void OpenscreenSessionHost::NegotiateRemoting() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   FrameSenderConfig audio_config =
       MirrorSettings::GetDefaultAudioConfig(media::AudioCodec::kUnknown);
   UpdateAudioConfigMaxBitrate(audio_config);
@@ -1085,6 +1170,7 @@ void OpenscreenSessionHost::NegotiateRemoting() {
 
 void OpenscreenSessionHost::InitMediaRemoter(
     const openscreen::cast::RemotingCapabilities& capabilities) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   rpc_dispatcher_ =
       std::make_unique<RpcDispatcherImpl>(session_->session_messenger());
   media_remoter_ = std::make_unique<MediaRemoter>(
@@ -1095,6 +1181,7 @@ void OpenscreenSessionHost::InitMediaRemoter(
 }
 
 void OpenscreenSessionHost::OnRemotingStartTimeout() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (state_ == State::kRemoting) {
     return;
   }
@@ -1103,6 +1190,7 @@ void OpenscreenSessionHost::OnRemotingStartTimeout() {
 }
 
 void OpenscreenSessionHost::StartCapturingAudio() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(!audio_capturing_callback_);
   CHECK(!audio_input_device_);
 
@@ -1131,6 +1219,7 @@ void OpenscreenSessionHost::StartCapturingAudio() {
 }
 
 void OpenscreenSessionHost::StopCapturingAudio() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (audio_input_device_) {
     audio_input_device_->Stop();
     audio_input_device_.reset();
@@ -1139,6 +1228,7 @@ void OpenscreenSessionHost::StopCapturingAudio() {
 }
 
 void OpenscreenSessionHost::StartCapturingVideo() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   mojo::PendingRemote<media::mojom::VideoCaptureHost> video_host;
   resource_provider_->GetVideoCaptureHost(
       video_host.InitWithNewPipeAndPassReceiver());
@@ -1159,36 +1249,61 @@ void OpenscreenSessionHost::StartCapturingVideo() {
 }
 
 void OpenscreenSessionHost::PauseCapturingVideo() {
-  // It's not an error to request pausing while already paused.
-  if (is_video_capture_paused_) {
-    return;
-  }
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (video_capture_client_) {
     video_capture_client_->Pause();
   }
-  is_video_capture_paused_ = true;
 }
 
-void OpenscreenSessionHost::ResumeCapturingVideo() {
-  CHECK(is_video_capture_paused_);
-  if (video_capture_client_ && video_stream_) {
+bool OpenscreenSessionHost::TryResumeCapturingVideo() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!video_capture_client_ || !video_stream_) {
+    return false;
+  }
+
+  // We may be able to reuse the existing client if it has the exact same
+  // capture params.
+  const media::VideoCaptureParams& capture_params =
+      mirror_settings_.GetVideoCaptureParams();
+  if (video_capture_client_->params() == capture_params) {
+    logger_.LogInfo(
+        base::StrCat({"Reusing existing VideoCaptureHost with params ",
+                      ToString(capture_params)}));
     video_capture_client_->Resume(base::BindRepeating(
         &VideoRtpStream::InsertVideoFrame, video_stream_->AsWeakPtr()));
+    return true;
   }
-  is_video_capture_paused_ = false;
+  return false;
 }
 
 network::mojom::NetworkContext* OpenscreenSessionHost::GetNetworkContext() {
   return network_context_.get();
 }
 
-base::Value::Dict OpenscreenSessionHost::GetMirroringStats() const {
-  return stats_client_ ? stats_client_->GetStats() : base::Value::Dict();
+base::DictValue OpenscreenSessionHost::GetMirroringStats() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return stats_client_ ? stats_client_->GetStats() : base::DictValue();
 }
 
 void OpenscreenSessionHost::SetSenderStatsForTest(
     const openscreen::cast::SenderStats& test_stats) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   stats_client_->OnStatisticsUpdated(test_stats);
+}
+
+void OpenscreenSessionHost::MaybeDenylistHardwareCodecAndRenegotiate(
+    media::VideoCodec codec) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // Only denylist and restart negotiation for this hardware codec once.
+  if (!media::cast::encoding_support::IsHardwareDenyListed(codec)) {
+    media::cast::encoding_support::DenyListHardwareCodec(codec);
+    StopStreaming();
+    Negotiate();
+    base::UmaHistogramEnumeration(
+        "MediaRouter.MirroringService."
+        "DisabledHardwareCodecAndRenegotiated",
+        codec);
+  }
 }
 
 }  // namespace mirroring

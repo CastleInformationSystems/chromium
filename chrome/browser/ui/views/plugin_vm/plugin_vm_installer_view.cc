@@ -7,8 +7,11 @@
 #include <memory>
 #include <optional>
 
+#include "ash/public/cpp/new_window_delegate.h"
 #include "ash/public/cpp/shelf_types.h"
 #include "ash/public/cpp/window_properties.h"
+#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/string_number_conversions.h"
@@ -17,8 +20,6 @@
 #include "chrome/browser/ash/plugin_vm/plugin_vm_manager.h"
 #include "chrome/browser/ash/plugin_vm/plugin_vm_manager_factory.h"
 #include "chrome/browser/ash/plugin_vm/plugin_vm_util.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/grit/chrome_unscaled_resources.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/strings/grit/components_strings.h"
@@ -134,20 +135,20 @@ PluginVmInstallerView::PluginVmInstallerView(Profile* profile)
   views::View* upper_container_view = new views::View();
   upper_container_view->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical, gfx::Insets()));
-  AddChildView(upper_container_view);
+  AddChildViewRaw(upper_container_view);
 
   views::View* lower_container_view = new views::View();
   lower_container_layout_ =
       lower_container_view->SetLayoutManager(std::make_unique<views::BoxLayout>(
           views::BoxLayout::Orientation::kVertical));
-  AddChildView(lower_container_view);
+  AddChildViewRaw(lower_container_view);
 
   views::ImageView* logo_image = new views::ImageView();
   logo_image->SetImageSize(kLogoImageSize);
   logo_image->SetImage(
       ui::ImageModel::FromResourceId(IDR_LOGO_PLUGIN_VM_DEFAULT_192));
   logo_image->SetHorizontalAlignment(views::ImageView::Alignment::kLeading);
-  upper_container_view->AddChildView(logo_image);
+  upper_container_view->AddChildViewRaw(logo_image);
 
   title_label_ = new views::Label(GetTitle(), {kTitleFont});
   title_label_->SetProperty(
@@ -155,31 +156,31 @@ PluginVmInstallerView::PluginVmInstallerView(Profile* profile)
       gfx::Insets::TLBR(kTitleHeight - kTitleFontSize, 0, 0, 0));
   title_label_->SetMultiLine(false);
   title_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  upper_container_view->AddChildView(title_label_.get());
+  upper_container_view->AddChildViewRaw(title_label_.get());
 
   views::View* message_container_view = new views::View();
   message_container_view->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kVertical,
       gfx::Insets::TLBR(kMessageHeight - kMessageFontSize, 0, 0, 0)));
-  upper_container_view->AddChildView(message_container_view);
+  upper_container_view->AddChildViewRaw(message_container_view);
 
   message_label_ = new views::Label(GetMessage(), {kMessageFont});
   message_label_->SetMultiLine(true);
   message_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  message_container_view->AddChildView(message_label_.get());
+  message_container_view->AddChildViewRaw(message_label_.get());
 
   learn_more_link_ = new views::Link(l10n_util::GetStringUTF16(IDS_LEARN_MORE));
   learn_more_link_->SetCallback(base::BindRepeating(
       &PluginVmInstallerView::OnLinkClicked, base::Unretained(this)));
   learn_more_link_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  message_container_view->AddChildView(learn_more_link_.get());
+  message_container_view->AddChildViewRaw(learn_more_link_.get());
 
   progress_bar_ = new views::ProgressBar();
   progress_bar_->SetPreferredHeight(kProgressBarHeight);
   progress_bar_->SetProperty(
       views::kMarginsKey,
       gfx::Insets::TLBR(kProgressBarTopMargin - kProgressBarHeight, 0, 0, 0));
-  upper_container_view->AddChildView(progress_bar_.get());
+  upper_container_view->AddChildViewRaw(progress_bar_.get());
 
   download_progress_message_label_ =
       new views::Label(std::u16string(), {kDownloadProgressMessageFont});
@@ -190,10 +191,10 @@ PluginVmInstallerView::PluginVmInstallerView(Profile* profile)
           0, 0));
   download_progress_message_label_->SetMultiLine(false);
   download_progress_message_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  upper_container_view->AddChildView(download_progress_message_label_.get());
+  upper_container_view->AddChildViewRaw(download_progress_message_label_.get());
 
   big_image_ = new views::ImageView();
-  lower_container_view->AddChildView(big_image_.get());
+  lower_container_view->AddChildViewRaw(big_image_.get());
 
   // Make sure the lower_container_view is pinned to the bottom of the dialog.
   lower_container_layout_->set_main_axis_alignment(
@@ -255,11 +256,10 @@ void PluginVmInstallerView::OnStateUpdated(InstallingState new_state) {
 }
 
 void PluginVmInstallerView::OnLinkClicked() {
-  NavigateParams params(profile_,
-                        GURL("https://support.google.com/chrome/a/?p=pluginvm"),
-                        ui::PAGE_TRANSITION_LINK);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
-  Navigate(&params);
+  ash::NewWindowDelegate::GetInstance()->OpenUrl(
+      GURL("https://support.google.com/chrome/a/?p=pluginvm"),
+      ash::NewWindowDelegate::OpenUrlFrom::kUserInteraction,
+      ash::NewWindowDelegate::Disposition::kNewForegroundTab);
 }
 
 void PluginVmInstallerView::OnProgressUpdated(double fraction_complete) {
@@ -355,8 +355,9 @@ std::u16string PluginVmInstallerView::GetMessage() const {
       return l10n_util::GetStringFUTF16(
           IDS_PLUGIN_VM_INSTALLER_CONFIRMATION_MESSAGE,
           ui::FormatBytesWithUnits(
-              plugin_vm_installer_->RequiredFreeDiskSpace(),
-              ui::DATA_UNITS_GIBIBYTE,
+              base::ByteSize(base::checked_cast<uint64_t>(
+                  plugin_vm_installer_->RequiredFreeDiskSpace())),
+              ui::DataUnits::kGibibyte,
               /*show_units=*/true));
     case State::kInstalling:
       switch (installing_state_) {
@@ -454,8 +455,9 @@ std::u16string PluginVmInstallerView::GetMessage() const {
           return l10n_util::GetStringFUTF16(
               IDS_PLUGIN_VM_INSUFFICIENT_DISK_SPACE_MESSAGE,
               ui::FormatBytesWithUnits(
-                  plugin_vm_installer_->RequiredFreeDiskSpace(),
-                  ui::DATA_UNITS_GIBIBYTE,
+                  base::ByteSize(base::checked_cast<uint64_t>(
+                      plugin_vm_installer_->RequiredFreeDiskSpace())),
+                  ui::DataUnits::kGibibyte,
                   /*show_units=*/true),
               app_name_);
       }
@@ -585,12 +587,16 @@ std::u16string PluginVmInstallerView::GetDownloadProgressMessage(
   if (content_length > 0) {
     return l10n_util::GetStringFUTF16(
         IDS_PLUGIN_VM_INSTALLER_DOWNLOAD_PROGRESS_MESSAGE,
-        ui::FormatBytesWithUnits(bytes_downloaded, ui::DATA_UNITS_GIBIBYTE,
-                                 /*show_units=*/false),
-        ui::FormatBytesWithUnits(content_length, ui::DATA_UNITS_GIBIBYTE,
-                                 /*show_units=*/true));
+        ui::FormatBytesWithUnits(base::ByteSize(bytes_downloaded),
+                                 ui::DataUnits::kGibibyte,
+                                 /*(show_units)=*/false),
+        ui::FormatBytesWithUnits(
+            base::ByteSize(base::checked_cast<uint64_t>(content_length)),
+            ui::DataUnits::kGibibyte,
+            /*show_units=*/true));
   } else {
-    return ui::FormatBytesWithUnits(bytes_downloaded, ui::DATA_UNITS_GIBIBYTE,
+    return ui::FormatBytesWithUnits(base::ByteSize(bytes_downloaded),
+                                    ui::DataUnits::kGibibyte,
                                     /*show_units=*/true);
   }
 }

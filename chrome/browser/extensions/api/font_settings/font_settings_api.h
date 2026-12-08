@@ -15,6 +15,9 @@
 #include "base/values.h"
 #include "extensions/browser/browser_context_keyed_api_factory.h"
 #include "extensions/browser/extension_function.h"
+#include "extensions/buildflags/buildflags.h"
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace content {
 class BrowserContext;
@@ -26,7 +29,7 @@ class FontSettingsEventRouter;
 
 // The profile-keyed service that manages the font_settings extension API.
 // This is not an EventRouter::Observer (and does not lazily initialize) because
-// doing so caused a regression in perf tests. See crbug.com/163466.
+// doing so caused a regression in perf tests. See crbug.com/40956221.
 class FontSettingsAPI : public BrowserContextKeyedAPI {
  public:
   explicit FontSettingsAPI(content::BrowserContext* context);
@@ -98,8 +101,8 @@ class FontSettingsGetFontListFunction : public ExtensionFunction {
   ResponseAction Run() override;
 
  private:
-  void FontListHasLoaded(base::Value::List list);
-  ResponseValue CopyFontsToResult(const base::Value::List& fonts);
+  void FontListHasLoaded(base::ListValue list);
+  ResponseValue CopyFontsToResult(const base::ListValue& fonts);
 };
 
 // Base class for extension API functions that clear a browser font pref.

@@ -14,99 +14,139 @@
 namespace autofill::autofill_metrics {
 
 void LogCvcAuthAttempt(CreditCard::RecordType card_type) {
-  std::string card_type_histogram_string =
+  std::string_view card_type_histogram_string =
       AutofillMetrics::GetHistogramStringForCardType(card_type);
   base::UmaHistogramBoolean(
-      "Autofill.CvcAuth" + card_type_histogram_string + ".Attempt", true);
+      base::StrCat(
+          {"Autofill.CvcAuth", card_type_histogram_string, ".Attempt"}),
+      true);
 }
 
 void LogCvcAuthResult(CreditCard::RecordType card_type, CvcAuthEvent event) {
-  std::string card_type_histogram_string =
+  std::string_view card_type_histogram_string =
       AutofillMetrics::GetHistogramStringForCardType(card_type);
   base::UmaHistogramEnumeration(
-      "Autofill.CvcAuth" + card_type_histogram_string + ".Result", event);
+      base::StrCat({"Autofill.CvcAuth", card_type_histogram_string, ".Result"}),
+      event);
 }
 
 void LogCvcAuthRetryableError(CreditCard::RecordType card_type,
                               CvcAuthEvent event) {
-  std::string card_type_histogram_string =
+  std::string_view card_type_histogram_string =
       AutofillMetrics::GetHistogramStringForCardType(card_type);
   base::UmaHistogramEnumeration(
-      "Autofill.CvcAuth" + card_type_histogram_string + ".RetryableError",
+      base::StrCat(
+          {"Autofill.CvcAuth", card_type_histogram_string, ".RetryableError"}),
       event);
 }
 
-void LogOtpAuthAttempt(CardUnmaskChallengeOptionType type) {
+void LogOtpAuthAttempt(CreditCard::RecordType card_type,
+                       CardUnmaskChallengeOptionType type) {
   base::UmaHistogramBoolean(
-      "Autofill.OtpAuth." + GetOtpAuthType(type) + ".Attempt", true);
+      base::StrCat({"Autofill.OtpAuth",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".", GetOtpAuthType(type), ".Attempt"}),
+      true);
 }
 
-void LogOtpAuthResult(OtpAuthEvent event, CardUnmaskChallengeOptionType type) {
+void LogOtpAuthResult(CreditCard::RecordType card_type,
+                      OtpAuthEvent event,
+                      CardUnmaskChallengeOptionType type) {
   DCHECK_LE(event, OtpAuthEvent::kMaxValue);
   base::UmaHistogramEnumeration(
-      "Autofill.OtpAuth." + GetOtpAuthType(type) + ".Result", event);
+      base::StrCat({"Autofill.OtpAuth",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".", GetOtpAuthType(type), ".Result"}),
+      event);
 }
 
-void LogOtpAuthRetriableError(OtpAuthEvent event,
+void LogOtpAuthRetriableError(CreditCard::RecordType card_type,
+                              OtpAuthEvent event,
                               CardUnmaskChallengeOptionType type) {
   DCHECK_LE(event, OtpAuthEvent::kMaxValue);
   base::UmaHistogramEnumeration(
-      "Autofill.OtpAuth." + GetOtpAuthType(type) + ".RetriableError", event);
+      base::StrCat({"Autofill.OtpAuth",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".", GetOtpAuthType(type), ".RetriableError"}),
+      event);
 }
 
-void LogOtpAuthUnmaskCardRequestLatency(base::TimeDelta duration,
+void LogOtpAuthUnmaskCardRequestLatency(CreditCard::RecordType card_type,
+                                        base::TimeDelta duration,
                                         CardUnmaskChallengeOptionType type) {
-  base::UmaHistogramLongTimes("Autofill.OtpAuth." + GetOtpAuthType(type) +
-                                  ".RequestLatency.UnmaskCardRequest",
-                              duration);
-}
-
-void LogOtpAuthSelectChallengeOptionRequestLatency(
-    base::TimeDelta duration,
-    CardUnmaskChallengeOptionType type) {
   base::UmaHistogramLongTimes(
-      "Autofill.OtpAuth." + GetOtpAuthType(type) +
-          ".RequestLatency.SelectChallengeOptionRequest",
+      base::StrCat({"Autofill.OtpAuth",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".", GetOtpAuthType(type),
+                    ".RequestLatency.UnmaskCardRequest"}),
       duration);
 }
 
-void LogOtpInputDialogShown(CardUnmaskChallengeOptionType type) {
-  base::UmaHistogramBoolean(
-      "Autofill.OtpInputDialog." + GetOtpAuthType(type) + ".Shown", true);
+void LogOtpAuthSelectChallengeOptionRequestLatency(
+    CreditCard::RecordType card_type,
+    base::TimeDelta duration,
+    CardUnmaskChallengeOptionType type) {
+  base::UmaHistogramLongTimes(
+      base::StrCat({"Autofill.OtpAuth",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".", GetOtpAuthType(type),
+                    ".RequestLatency.SelectChallengeOptionRequest"}),
+      duration);
 }
 
-void LogOtpInputDialogResult(OtpInputDialogResult result,
+void LogOtpInputDialogShown(CreditCard::RecordType card_type,
+                            CardUnmaskChallengeOptionType type) {
+  base::UmaHistogramBoolean(
+      base::StrCat({"Autofill.OtpInputDialog",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".", GetOtpAuthType(type), ".Shown"}),
+      true);
+}
+
+void LogOtpInputDialogResult(CreditCard::RecordType card_type,
+                             OtpInputDialogResult result,
                              bool temporary_error_shown,
                              CardUnmaskChallengeOptionType type) {
   DCHECK_GT(result, OtpInputDialogResult::kUnknown);
   DCHECK_LE(result, OtpInputDialogResult::kMaxValue);
-  std::string temporary_error_shown_suffix = temporary_error_shown
-                                                 ? ".WithPreviousTemporaryError"
-                                                 : ".WithNoTemporaryError";
+  std::string_view temporary_error_shown_suffix =
+      temporary_error_shown ? ".WithPreviousTemporaryError"
+                            : ".WithNoTemporaryError";
   base::UmaHistogramEnumeration(
-      "Autofill.OtpInputDialog." + GetOtpAuthType(type) + ".Result", result);
-  base::UmaHistogramEnumeration("Autofill.OtpInputDialog." +
-                                    GetOtpAuthType(type) + ".Result" +
-                                    temporary_error_shown_suffix,
-                                result);
+      base::StrCat({"Autofill.OtpInputDialog",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".", GetOtpAuthType(type), ".Result"}),
+      result);
+  base::UmaHistogramEnumeration(
+      base::StrCat({"Autofill.OtpInputDialog",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".", GetOtpAuthType(type), ".Result",
+                    temporary_error_shown_suffix}),
+      result);
 }
 
-void LogOtpInputDialogErrorMessageShown(OtpInputDialogError error,
+void LogOtpInputDialogErrorMessageShown(CreditCard::RecordType card_type,
+                                        OtpInputDialogError error,
                                         CardUnmaskChallengeOptionType type) {
   DCHECK_GT(error, OtpInputDialogError::kUnknown);
   DCHECK_LE(error, OtpInputDialogError::kMaxValue);
   base::UmaHistogramEnumeration(
-      "Autofill.OtpInputDialog." + GetOtpAuthType(type) + ".ErrorMessageShown",
+      base::StrCat({"Autofill.OtpInputDialog",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".", GetOtpAuthType(type), ".ErrorMessageShown"}),
       error);
 }
 
-void LogOtpInputDialogNewOtpRequested(CardUnmaskChallengeOptionType type) {
+void LogOtpInputDialogNewOtpRequested(CreditCard::RecordType card_type,
+                                      CardUnmaskChallengeOptionType type) {
   base::UmaHistogramBoolean(
-      "Autofill.OtpInputDialog." + GetOtpAuthType(type) + ".NewOtpRequested",
+      base::StrCat({"Autofill.OtpInputDialog",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".", GetOtpAuthType(type), ".NewOtpRequested"}),
       true);
 }
 
-std::string GetOtpAuthType(CardUnmaskChallengeOptionType type) {
+std::string_view GetOtpAuthType(CardUnmaskChallengeOptionType type) {
   if (type == CardUnmaskChallengeOptionType::kSmsOtp) {
     return "SmsOtp";
   } else if (type == CardUnmaskChallengeOptionType::kEmailOtp) {
@@ -116,7 +156,7 @@ std::string GetOtpAuthType(CardUnmaskChallengeOptionType type) {
 }
 
 void LogRiskBasedAuthAttempt(CreditCard::RecordType card_type) {
-  std::string card_type_histogram_string =
+  std::string_view card_type_histogram_string =
       AutofillMetrics::GetHistogramStringForCardType(card_type);
   base::UmaHistogramBoolean(
       base::StrCat(
@@ -126,7 +166,7 @@ void LogRiskBasedAuthAttempt(CreditCard::RecordType card_type) {
 
 void LogRiskBasedAuthResult(CreditCard::RecordType card_type,
                             RiskBasedAuthEvent event) {
-  std::string card_type_histogram_string =
+  std::string_view card_type_histogram_string =
       AutofillMetrics::GetHistogramStringForCardType(card_type);
   base::UmaHistogramEnumeration(
       base::StrCat(
@@ -137,9 +177,9 @@ void LogRiskBasedAuthResult(CreditCard::RecordType card_type,
 void LogRiskBasedAuthLatency(base::TimeDelta duration,
                              CreditCard::RecordType card_type) {
   base::UmaHistogramLongTimes(
-      "Autofill.RiskBasedAuth" +
-          AutofillMetrics::GetHistogramStringForCardType(card_type) +
-          ".Latency",
+      base::StrCat({"Autofill.RiskBasedAuth",
+                    AutofillMetrics::GetHistogramStringForCardType(card_type),
+                    ".Latency"}),
       duration);
 }
 

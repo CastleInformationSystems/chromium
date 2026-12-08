@@ -29,6 +29,7 @@
 #include <memory>
 
 #include "base/unguessable_token.h"
+#include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/request_priority.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy.h"
 #include "services/network/public/mojom/ip_address_space.mojom-blink.h"
@@ -41,6 +42,8 @@
 #include "third_party/blink/renderer/platform/network/http_names.h"
 #include "third_party/blink/renderer/platform/network/network_utils.h"
 #include "third_party/blink/renderer/platform/weborigin/referrer.h"
+#include "third_party/blink/renderer/platform/wtf/text/base64.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
 namespace blink {
 
@@ -84,7 +87,7 @@ ResourceRequestHead::WebBundleTokenParams::CloneHandle() const {
 const base::TimeDelta ResourceRequestHead::default_timeout_interval_ =
     base::TimeDelta::Max();
 
-ResourceRequestHead::ResourceRequestHead() : ResourceRequestHead(NullURL()) {}
+ResourceRequestHead::ResourceRequestHead() : ResourceRequestHead(NullUrl()) {}
 
 ResourceRequestHead::ResourceRequestHead(const KURL& url)
     : url_(url),
@@ -106,7 +109,6 @@ ResourceRequestHead::ResourceRequestHead(const KURL& url)
       site_for_cookies_set_(false),
       is_form_submission_(false),
       priority_incremental_(net::kDefaultPriorityIncremental),
-      is_ad_resource_(false),
       upgrade_if_insecure_(false),
       is_revalidating_(false),
       is_automatic_upgrade_(false),
@@ -171,7 +173,7 @@ void ResourceRequestBody::SetStreamBody(
   stream_body_ = std::move(stream_body);
 }
 
-ResourceRequest::ResourceRequest() : ResourceRequestHead(NullURL()) {}
+ResourceRequest::ResourceRequest() : ResourceRequestHead(NullUrl()) {}
 
 ResourceRequest::ResourceRequest(const String& url_string)
     : ResourceRequestHead(KURL(url_string)) {}
@@ -227,8 +229,11 @@ std::unique_ptr<ResourceRequest> ResourceRequestHead::CreateRedirectRequest(
   request->SetPriorityIncremental(PriorityIncremental());
 
   request->SetCorsPreflightPolicy(CorsPreflightPolicy());
-  if (IsAdResource())
-    request->SetIsAdResource();
+
+  if (const std::optional<AdProvenance>& ad_provenance = GetAdProvenance()) {
+    request->SetIsAdResource(*ad_provenance);
+  }
+
   request->SetUpgradeIfInsecure(UpgradeIfInsecure());
   request->SetIsAutomaticUpgrade(IsAutomaticUpgrade());
   request->SetRequestedWithHeader(GetRequestedWithHeader());
@@ -405,8 +410,10 @@ void ResourceRequestHead::SetPriorityIncremental(bool priority_incremental) {
 void ResourceRequestHead::AddHttpHeaderField(const AtomicString& name,
                                              const AtomicString& value) {
   HTTPHeaderMap::AddResult result = http_header_fields_.Add(name, value);
-  if (!result.is_new_entry)
-    result.stored_value->value = result.stored_value->value + ", " + value;
+  if (!result.is_new_entry) {
+    String new_value = StrCat({result.stored_value->value, ", ", value});
+    result.stored_value->value = AtomicString(new_value);
+  }
 }
 
 void ResourceRequestHead::AddHTTPHeaderFields(
@@ -465,8 +472,13 @@ void ResourceRequestHead::SetFetchIntegrity(
   IntegrityMetadataSet metadata;
   SubresourceIntegrity::ParseIntegrityAttribute(integrity, metadata,
                                                 feature_context);
-  for (const auto& signature : metadata.signatures) {
-    expected_signatures_.push_back(signature.first);
+  SetExpectedPublicKeys(metadata);
+}
+
+void ResourceRequestHead::SetExpectedPublicKeys(
+    const IntegrityMetadataSet& metadata) {
+  for (const auto& public_key : metadata.public_keys) {
+    expected_public_keys_.push_back(public_key.value);
   }
 }
 
@@ -522,8 +534,8 @@ bool ResourceRequest::IsFeatureEnabledForSubresourceRequestAssumingOptIn(
     return false;
   }
 
-  return policy->IsFeatureEnabledForSubresourceRequestAssumingOptIn(feature,
-                                                                    origin);
+  return policy->IsFeatureEnabledForOrigin(
+      feature, origin, /*override_default_policy_to_all=*/true);
 }
 
 }  // namespace blink

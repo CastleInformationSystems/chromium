@@ -7,12 +7,13 @@
 #include <algorithm>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/trace_event/trace_event.h"
 #include "third_party/blink/public/platform/web_string.h"
 #include "third_party/blink/public/web/web_local_frame_client.h"
 #include "third_party/blink/public/web/web_range.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_edit_context_init.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_underline_style.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_underline_thickness.h"
 #include "third_party/blink/renderer/core/css/css_color.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/editing/ime/character_bounds_update_event.h"
@@ -27,8 +28,10 @@
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_client.h"
+#include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
 #include "third_party/blink/renderer/core/geometry/dom_rect.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
+#include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/text/text_boundaries.h"
 #include "third_party/blink/renderer/platform/wtf/decimal.h"
@@ -67,6 +70,10 @@ const AtomicString& EditContext::InterfaceName() const {
 
 ExecutionContext* EditContext::GetExecutionContext() const {
   return execution_context_;
+}
+
+void EditContext::SetExecutionContext(ExecutionContext* context) {
+  execution_context_ = context;
 }
 
 LocalDOMWindow* EditContext::DomWindow() const {
@@ -141,40 +148,40 @@ void EditContext::DispatchTextFormatEvent(
     const auto range_end = base::checked_cast<wtf_size_t>(
         ime_text_span.end_offset + composition_range_start_);
 
-    String underline_thickness;
-    String underline_style;
+    V8UnderlineThickness::Enum underline_thickness;
+    V8UnderlineStyle::Enum underline_style;
+
     switch (ime_text_span.thickness) {
       case ui::ImeTextSpan::Thickness::kNone:
-        underline_thickness = "None";
+        underline_thickness = V8UnderlineThickness::Enum::kNone;
         break;
       case ui::ImeTextSpan::Thickness::kThin:
-        underline_thickness = "Thin";
+        underline_thickness = V8UnderlineThickness::Enum::kThin;
         break;
       case ui::ImeTextSpan::Thickness::kThick:
-        underline_thickness = "Thick";
+        underline_thickness = V8UnderlineThickness::Enum::kThick;
         break;
     }
     switch (ime_text_span.underline_style) {
       case ui::ImeTextSpan::UnderlineStyle::kNone:
-        underline_style = "None";
+        underline_style = V8UnderlineStyle::Enum::kNone;
         break;
       case ui::ImeTextSpan::UnderlineStyle::kSolid:
-        underline_style = "Solid";
+        underline_style = V8UnderlineStyle::Enum::kSolid;
         break;
       case ui::ImeTextSpan::UnderlineStyle::kDot:
-        underline_style = "Dotted";
+        underline_style = V8UnderlineStyle::Enum::kDotted;
         break;
       case ui::ImeTextSpan::UnderlineStyle::kDash:
-        underline_style = "Dashed";
+        underline_style = V8UnderlineStyle::Enum::kDashed;
         break;
       case ui::ImeTextSpan::UnderlineStyle::kSquiggle:
-        underline_style = "Squiggle";
+        underline_style = V8UnderlineStyle::Enum::kWavy;
         break;
     }
 
     text_formats.push_back(TextFormat::Create(
-        range_start, range_end,
-        underline_style, underline_thickness));
+        range_start, range_end, underline_style, underline_thickness));
   }
 
   TextFormatUpdateEvent* event = MakeGarbageCollected<TextFormatUpdateEvent>(
@@ -199,8 +206,9 @@ void EditContext::Focus() {
 void EditContext::Blur() {
   TRACE_EVENT0("ime", "EditContext::Blur");
 
-  if (GetInputMethodController().GetActiveEditContext() != this)
+  if (GetInputMethodController().GetActiveEditContext() != this) {
     return;
+  }
   // Clean up the state of the |this| EditContext.
   FinishComposingText(ConfirmCompositionBehavior::kKeepSelection);
   GetInputMethodController().SetActiveEditContext(nullptr);
@@ -212,7 +220,25 @@ void EditContext::updateSelection(uint32_t start,
   TRACE_EVENT2("ime", "EditContext::updateSelection", "start",
                std::to_string(start), "end", std::to_string(end));
 
-  SetSelection(std::min(start, text_.length()), std::min(end, text_.length()));
+  uint32_t bound_start = std::min(start, text_.length());
+  uint32_t bound_end = std::min(end, text_.length());
+  if (has_composition_ &&
+      (bound_start != selection_start_ || bound_end != selection_end_)) {
+    UseCounter::Count(
+        GetExecutionContext(),
+        WebFeature::kEditContextUpdateSelectionDuringActiveComposition);
+
+    if (RuntimeEnabledFeatures::
+            EditContextHandleTextOrSelectionUpdateDuringCompositionEnabled()) {
+      // Abort the composition.
+      CancelComposition();
+      // Re-adjust bounds after removing current composition text.
+      bound_start = std::min(start, text_.length());
+      bound_end = std::min(end, text_.length());
+    }
+  }
+
+  SetSelection(bound_start, bound_end);
   if (!has_composition_)
     return;
 
@@ -278,7 +304,73 @@ void EditContext::updateText(uint32_t start,
   }
   end = std::min(end, text_.length());
   start = std::min(start, end);
-  text_ = text_.Substring(0, start) + new_text + text_.Substring(end);
+
+  if (OrderedSelectionEnd() > start) {
+    UseCounter::Count(
+        GetExecutionContext(),
+        WebFeature::kEditContextUpdateTextRangePrecedesOrOverlapsSelection);
+  }
+
+  uint32_t new_selection_start = selection_start_;
+  uint32_t new_selection_end = selection_end_;
+  uint32_t delta = new_text.length() - (end - start);
+
+  if (!has_composition_ &&
+      RuntimeEnabledFeatures::
+          EditContextHandleTextOrSelectionUpdateDuringCompositionEnabled()) {
+    if (selection_start_ >= end) {
+      new_selection_start += delta;
+    } else if (selection_start_ > start) {
+      new_selection_start = start + new_text.length();
+    }
+
+    if (selection_end_ >= end) {
+      new_selection_end += delta;
+    } else if (selection_end_ > start) {
+      new_selection_end = start + new_text.length();
+    }
+  }
+
+  if (has_composition_ && composition_range_end_ > start) {
+    if (composition_range_start_ >= end) {
+      // Example:
+      // Composition range: [3, 6], Update range: [1, 2]
+      UseCounter::Count(
+          GetExecutionContext(),
+          WebFeature::kEditContextUpdateTextRangePrecedesCompositionRange);
+      if (RuntimeEnabledFeatures::
+              EditContextHandleTextOrSelectionUpdateDuringCompositionEnabled()) {
+        new_selection_start += delta;
+        new_selection_end += delta;
+        composition_range_start_ += delta;
+        composition_range_end_ += delta;
+      }
+    } else {
+      // Example:
+      // Composition range: [3, 6], Update range: [4, 7]
+      UseCounter::Count(
+          GetExecutionContext(),
+          WebFeature::kEditContextUpdateTextRangeOverlapsCompositionRange);
+      if (RuntimeEnabledFeatures::
+              EditContextHandleTextOrSelectionUpdateDuringCompositionEnabled()) {
+        // Abort the composition.
+        CancelComposition();
+        // Re-adjust offsets after removing current composition text.
+        end = std::min(end, text_.length());
+        start = std::min(start, end);
+
+        new_selection_start = start + new_text.length();
+        new_selection_end = new_selection_start;
+      }
+    }
+  }
+
+  text_ = StrCat({text_.Substring(0, start), new_text, text_.Substring(end)});
+
+  if (RuntimeEnabledFeatures::
+          EditContextHandleTextOrSelectionUpdateDuringCompositionEnabled()) {
+    SetSelection(new_selection_start, new_selection_end);
+  }
 }
 
 String EditContext::text() const {
@@ -330,7 +422,8 @@ bool EditContext::SetComposition(
     const std::vector<ui::ImeTextSpan>& ime_text_spans,
     const WebRange& replacement_range,
     int selection_start,
-    int selection_end) {
+    int selection_end,
+    mojom::blink::ImeState ime_state) {
   TRACE_EVENT2(
       "ime", "EditContext::SetComposition", "start, end",
       std::to_string(selection_start) + ", " + std::to_string(selection_end),
@@ -345,7 +438,7 @@ bool EditContext::SetComposition(
     if (has_composition_) {
       // Receiving an empty text string is a signal to delete any text in the
       // composition range and terminate the composition
-      CancelComposition();
+      OnCancelComposition();
     }
     return true;
   }
@@ -366,8 +459,9 @@ bool EditContext::SetComposition(
 
   // Update the selection and buffer if the composition range has changed.
   String update_text(text);
-  text_ = text_.Substring(0, actual_replacement_range.StartOffset()) +
-          update_text + text_.Substring(actual_replacement_range.EndOffset());
+  text_ = StrCat({text_.Substring(0, actual_replacement_range.StartOffset()),
+                  update_text,
+                  text_.Substring(actual_replacement_range.EndOffset())});
 
   // Fire textupdate and textformatupdate events to JS.
   // Note the EditContext's internal selection start is a global offset while
@@ -386,6 +480,17 @@ bool EditContext::SetComposition(
   DispatchCharacterBoundsUpdateEvent(composition_range_start_,
                                      composition_range_end_);
   return true;
+}
+
+bool EditContext::SetComposition(
+    const WebString& text,
+    const std::vector<ui::ImeTextSpan>& ime_text_spans,
+    const WebRange& replacement_range,
+    int selection_start,
+    int selection_end) {
+  return SetComposition(text, ime_text_spans, replacement_range,
+                        selection_start, selection_end,
+                        mojom::blink::ImeState::kNone);
 }
 
 void EditContext::ClearCompositionState() {
@@ -443,11 +548,25 @@ bool EditContext::SetCompositionFromExistingText(
 }
 
 void EditContext::CancelComposition() {
+  if (!has_composition_) {
+    return;
+  }
+
+  if (auto* web_frame = WebLocalFrameImpl::FromFrame(DomWindow()->GetFrame())) {
+    if (auto* widget = web_frame->LocalRootFrameWidget()) {
+      widget->CancelComposition();
+    }
+  }
+
+  OnCancelComposition();
+}
+
+void EditContext::OnCancelComposition() {
   DCHECK(has_composition_);
 
   // Delete the text in the composition range
-  text_ = text_.Substring(0, composition_range_start_) +
-          text_.Substring(composition_range_end_);
+  text_ = StrCat({text_.Substring(0, composition_range_start_),
+                  text_.Substring(composition_range_end_)});
 
   // Place the selection where the deleted composition had been
   SetSelection(composition_range_start_, composition_range_start_);
@@ -464,8 +583,8 @@ bool EditContext::InsertText(const WebString& text) {
   TRACE_EVENT1("ime", "EditContext::InsertText", "text", text.Utf8());
 
   String update_text(text);
-  text_ = text_.Substring(0, OrderedSelectionStart()) + update_text +
-          text_.Substring(OrderedSelectionEnd());
+  text_ = StrCat({text_.Substring(0, OrderedSelectionStart()), update_text,
+                  text_.Substring(OrderedSelectionEnd())});
   uint32_t update_range_start = OrderedSelectionStart();
   uint32_t update_range_end = OrderedSelectionEnd();
   SetSelection(OrderedSelectionStart() + update_text.length(),
@@ -476,6 +595,8 @@ bool EditContext::InsertText(const WebString& text) {
 }
 
 void EditContext::DeleteCurrentSelection() {
+  CHECK_LE(selection_start_, text_.length());
+  CHECK_LE(selection_end_, text_.length());
   if (selection_start_ == selection_end_)
     return;
 
@@ -494,47 +615,62 @@ void EditContext::DeleteCurrentSelection() {
 template <typename StateMachine>
 int FindNextBoundaryOffset(const String& str, int current);
 
+void EditContext::EnsureSelectionWithinTextBounds() {
+  if (!RuntimeEnabledFeatures::
+          UseBoundedSelectionOffsetsInEditContextDeleteOperationsEnabled()) {
+    return;
+  }
+  SetSelection(std::min(selection_start_, text_.length()),
+               std::min(selection_end_, text_.length()));
+}
+
 void EditContext::DeleteBackward() {
+  EnsureSelectionWithinTextBounds();
   // If the current selection is collapsed, delete one grapheme, otherwise,
   // delete whole selection.
   if (selection_start_ == selection_end_) {
     SetSelection(FindNextBoundaryOffset<BackwardGraphemeBoundaryStateMachine>(
                      text_, selection_start_),
-                 selection_end_);
+                 selection_end_, /*sync_selection=*/false);
   }
 
   DeleteCurrentSelection();
 }
 
 void EditContext::DeleteForward() {
+  EnsureSelectionWithinTextBounds();
   if (selection_start_ == selection_end_) {
     SetSelection(selection_start_,
                  FindNextBoundaryOffset<ForwardGraphemeBoundaryStateMachine>(
-                     text_, selection_start_));
+                     text_, selection_start_),
+                 /*sync_selection=*/false);
   }
 
   DeleteCurrentSelection();
 }
 
 void EditContext::DeleteWordBackward() {
+  EnsureSelectionWithinTextBounds();
   if (selection_start_ == selection_end_) {
     String text16bit(text_);
     text16bit.Ensure16Bit();
     // TODO(shihken): implement platform behaviors when the spec is finalized.
     SetSelection(FindNextWordBackward(text16bit.Span16(), selection_end_),
-                 selection_end_);
+                 selection_end_, /*sync_selection=*/false);
   }
 
   DeleteCurrentSelection();
 }
 
 void EditContext::DeleteWordForward() {
+  EnsureSelectionWithinTextBounds();
   if (selection_start_ == selection_end_) {
     String text16bit(text_);
     text16bit.Ensure16Bit();
     // TODO(shihken): implement platform behaviors when the spec is finalized.
     SetSelection(selection_start_,
-                 FindNextWordForward(text16bit.Span16(), selection_start_));
+                 FindNextWordForward(text16bit.Span16(), selection_start_),
+                 /*sync_selection=*/false);
   }
 
   DeleteCurrentSelection();
@@ -568,8 +704,9 @@ bool EditContext::CommitText(const WebString& text,
     }
   }
 
-  text_ = text_.Substring(0, actual_replacement_range.StartOffset()) +
-          update_text + text_.Substring(actual_replacement_range.EndOffset());
+  text_ = StrCat({text_.Substring(0, actual_replacement_range.StartOffset()),
+                  update_text,
+                  text_.Substring(actual_replacement_range.EndOffset())});
   SetSelection(actual_replacement_range.StartOffset() + update_text.length(),
                actual_replacement_range.StartOffset() + update_text.length());
 
@@ -589,6 +726,11 @@ bool EditContext::CommitText(const WebString& text,
 bool EditContext::FinishComposingText(
     ConfirmCompositionBehavior selection_behavior) {
   TRACE_EVENT0("ime", "EditContext::FinishComposingText");
+  if (finish_composing_in_progress_) {
+    return false;
+  }
+  finish_composing_in_progress_ =
+      RuntimeEnabledFeatures::EditContextAssignmentAsPerSpecEnabled();
   int text_length = 0;
   if (has_composition_) {
     String text =
@@ -606,6 +748,7 @@ bool EditContext::FinishComposingText(
   }
 
   ClearCompositionState();
+  finish_composing_in_progress_ = false;
   return true;
 }
 
@@ -614,8 +757,8 @@ void EditContext::ExtendSelectionAndDelete(int before, int after) {
                std::to_string(before) + ", " + std::to_string(after));
   before = std::min(before, static_cast<int>(OrderedSelectionStart()));
   after = std::min(after, static_cast<int>(text_.length()));
-  text_ = text_.Substring(0, OrderedSelectionStart() - before) +
-          text_.Substring(OrderedSelectionEnd() + after);
+  text_ = StrCat({text_.Substring(0, OrderedSelectionStart() - before),
+                  text_.Substring(OrderedSelectionEnd() + after)});
   const uint32_t update_range_start = OrderedSelectionStart() - before;
   const uint32_t update_range_end = OrderedSelectionEnd() + after;
   SetSelection(OrderedSelectionStart() - before,
@@ -636,9 +779,10 @@ void EditContext::DeleteSurroundingText(int before, int after) {
       update_range_start,
       OrderedSelectionEnd() - (OrderedSelectionStart() - update_range_start));
   CHECK_GE(selection_end_, selection_start_);
-  text_ = text_.Substring(0, update_range_start) +
-          text_.Substring(selection_start_, selection_end_ - selection_start_) +
-          text_.Substring(update_range_end);
+  text_ = StrCat(
+      {text_.Substring(0, update_range_start),
+       text_.Substring(selection_start_, selection_end_ - selection_start_),
+       text_.Substring(update_range_end)});
   String update_event_text(
       text_.Substring(selection_start_, selection_end_ - selection_start_));
 
@@ -652,14 +796,20 @@ void EditContext::DeleteSurroundingText(int before, int after) {
 
 void EditContext::SetSelection(int start,
                                int end,
+                               bool sync_selection,
                                bool dispatch_text_update_event) {
   TRACE_EVENT1("ime", "EditContext::SetSelection", "start, end",
                std::to_string(start) + ", " + std::to_string(end));
 
+  if (start == base::saturated_cast<int>(selection_start_) &&
+      end == base::saturated_cast<int>(selection_end_)) {
+    return;
+  }
+
   selection_start_ = start;
   selection_end_ = end;
 
-  if (DomWindow() && DomWindow()->GetFrame()) {
+  if (sync_selection && DomWindow() && DomWindow()->GetFrame()) {
     DomWindow()->GetFrame()->Client()->DidChangeSelection(
         /*is_selection_empty=*/selection_start_ == selection_end_,
         blink::SyncCondition::kNotForced);
@@ -673,8 +823,8 @@ void EditContext::SetSelection(int start,
 }
 
 void EditContext::AttachElement(HTMLElement* element_to_attach) {
-  if (base::Contains(attached_elements_, element_to_attach,
-                     &Member<HTMLElement>::Get)) {
+  if (std::ranges::contains(attached_elements_, element_to_attach,
+                            &Member<HTMLElement>::Get)) {
     return;
   }
 

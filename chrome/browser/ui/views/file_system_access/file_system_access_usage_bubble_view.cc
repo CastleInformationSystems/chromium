@@ -6,7 +6,6 @@
 
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/i18n/message_formatter.h"
 #include "base/i18n/unicodestring.h"
 #include "base/memory/raw_ptr.h"
@@ -14,16 +13,20 @@
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/file_system_access/chrome_file_system_access_permission_context.h"
 #include "chrome/browser/file_system_access/file_system_access_permission_context_factory.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/file_system_access/file_system_access_ui_helpers.h"
+#include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/chrome_typography.h"
 #include "chrome/browser/ui/views/file_system_access/file_system_access_views_helpers.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/page_action/page_action_icon_view.h"
+#include "chrome/browser/ui/views/page_action/page_action_view.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
@@ -34,6 +37,7 @@
 #include "third_party/icu/source/common/unicode/unistr.h"
 #include "third_party/icu/source/common/unicode/utypes.h"
 #include "third_party/icu/source/i18n/unicode/listformatter.h"
+#include "ui/actions/actions.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -181,6 +185,13 @@ class CollapsibleListView : public views::View {
     button->SetToggledTooltipText(
         l10n_util::GetStringUTF16(IDS_FILE_SYSTEM_ACCESS_USAGE_COLLAPSE));
     expand_collapse_button_ = label_container->AddChildView(std::move(button));
+    views::SetImageFromVectorIconWithColor(
+        expand_collapse_button_, vector_icons::kCaretDownIcon,
+        ui::TableModel::kIconSize, {ui::kColorIcon, ui::kColorIconDisabled});
+    views::SetToggledImageFromVectorIconWithColor(
+        expand_collapse_button_, vector_icons::kCaretUpIcon,
+        ui::TableModel::kIconSize, {ui::kColorIcon, ui::kColorIconDisabled});
+
     if (model->RowCount() < 3) {
       expand_collapse_button_->SetVisible(false);
     }
@@ -211,21 +222,6 @@ class CollapsibleListView : public views::View {
   void ClearModel() {
     static_cast<views::TableView*>(table_view_parent_->contents())
         ->SetModel(nullptr);
-  }
-
-  // views::View
-  void OnThemeChanged() override {
-    views::View::OnThemeChanged();
-    const auto* color_provider = GetColorProvider();
-    const SkColor icon_color = color_provider->GetColor(ui::kColorIcon);
-    const SkColor disabled_icon_color =
-        color_provider->GetColor(ui::kColorIconDisabled);
-    views::SetImageFromVectorIconWithColor(
-        expand_collapse_button_, vector_icons::kCaretDownIcon,
-        ui::TableModel::kIconSize, icon_color, disabled_icon_color);
-    views::SetToggledImageFromVectorIconWithColor(
-        expand_collapse_button_, vector_icons::kCaretUpIcon,
-        ui::TableModel::kIconSize, icon_color, disabled_icon_color);
   }
 
  private:
@@ -300,6 +296,19 @@ void FileSystemAccessUsageBubbleView::FilePathListModel::SetObserver(
 FileSystemAccessUsageBubbleView* FileSystemAccessUsageBubbleView::bubble_ =
     nullptr;
 
+void FileSystemAccessUsageBubbleView::UpdateBubbleVisibilityState(
+    bool is_bubble_visible) {
+  Browser* browser = chrome::FindBrowserWithTab(bubble_->web_contents());
+  if (!browser) {
+    return;
+  }
+  auto* action_item = actions::ActionManager::Get().FindAction(
+      kActionShowFileSystemAccess,
+      browser->browser_actions()->root_action_item());
+  CHECK(action_item);
+  action_item->SetIsShowingBubble(is_bubble_visible);
+}
+
 // static
 void FileSystemAccessUsageBubbleView::ShowBubble(
     content::WebContents* web_contents,
@@ -322,31 +331,33 @@ void FileSystemAccessUsageBubbleView::ShowBubble(
   std::set<base::FilePath> writable_directories(
       usage.writable_directories.begin(), usage.writable_directories.end());
   std::erase_if(usage.readable_directories, [&](const base::FilePath& path) {
-    return base::Contains(writable_directories, path);
+    return writable_directories.contains(path);
   });
   std::set<base::FilePath> writable_files(usage.writable_files.begin(),
                                           usage.writable_files.end());
   std::erase_if(usage.readable_files, [&](const base::FilePath& path) {
-    return base::Contains(writable_files, path);
+    return writable_files.contains(path);
   });
 
   // TODO(crbug.com/376282751): An action ID should be created and used here
   // when File System Access is migrated to the new page actions framework.
   bubble_ = new FileSystemAccessUsageBubbleView(
-      button_provider->GetAnchorView(std::nullopt), web_contents, origin,
+      button_provider->GetBubbleAnchor(std::nullopt), web_contents, origin,
       std::move(usage));
 
-  bubble_->SetHighlightedButton(button_provider->GetPageActionIconView(
-      PageActionIconType::kFileSystemAccess));
+  bubble_->SetHighlightedButton(
+      button_provider->GetPageActionView(kActionShowFileSystemAccess));
   views::BubbleDialogDelegateView::CreateBubble(bubble_);
 
   bubble_->ShowForReason(DisplayReason::USER_GESTURE,
                          /*allow_refocus_alert=*/true);
+  bubble_->UpdateBubbleVisibilityState(/*is_bubble_visible=*/true);
 }
 
 // static
 void FileSystemAccessUsageBubbleView::CloseCurrentBubble() {
   if (bubble_) {
+    bubble_->UpdateBubbleVisibilityState(/*is_bubble_visible=*/false);
     bubble_->CloseBubble();
   }
 }
@@ -357,11 +368,11 @@ FileSystemAccessUsageBubbleView* FileSystemAccessUsageBubbleView::GetBubble() {
 }
 
 FileSystemAccessUsageBubbleView::FileSystemAccessUsageBubbleView(
-    views::View* anchor_view,
+    views::BubbleAnchor anchor,
     content::WebContents* web_contents,
     const url::Origin& origin,
     Usage usage)
-    : LocationBarBubbleDelegateView(anchor_view,
+    : LocationBarBubbleDelegateView(anchor,
                                     web_contents,
                                     /*autosize=*/true),
       origin_(origin),
@@ -403,8 +414,8 @@ std::u16string FileSystemAccessUsageBubbleView::GetAccessibleWindowTitle()
 
   return BrowserView::GetBrowserViewForBrowser(browser)
       ->toolbar_button_provider()
-      ->GetPageActionIconView(PageActionIconType::kFileSystemAccess)
-      ->GetTextForTooltipAndAccessibleName();
+      ->GetPageActionView(kActionShowFileSystemAccess)
+      ->GetTooltipText();
 }
 
 bool FileSystemAccessUsageBubbleView::ShouldShowCloseButton() const {
@@ -495,6 +506,7 @@ void FileSystemAccessUsageBubbleView::WindowClosing() {
   // |bubble_| can be a new bubble by this point (as Close(); doesn't
   // call this right away). Only set to nullptr when it's this bubble.
   if (bubble_ == this) {
+    UpdateBubbleVisibilityState(/*is_bubble_visible=*/false);
     bubble_ = nullptr;
   }
 }
@@ -502,6 +514,7 @@ void FileSystemAccessUsageBubbleView::WindowClosing() {
 void FileSystemAccessUsageBubbleView::CloseBubble() {
   // Widget's Close() is async, but we don't want to use bubble_ after
   // this. Additionally web_contents() may have been destroyed.
+  UpdateBubbleVisibilityState(/*is_bubble_visible=*/false);
   bubble_ = nullptr;
   LocationBarBubbleDelegateView::CloseBubble();
 }

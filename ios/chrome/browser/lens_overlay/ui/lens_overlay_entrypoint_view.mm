@@ -19,10 +19,16 @@ namespace {
 const CGFloat kLensCameraSymbolPointSize = 18.0;
 const CGFloat kMinimumWidth = 44;
 
+// The size of the visibility indicator in points.
+const CGFloat kVisibilityIndicatorSize = 30.0;
+
 }  // namespace
 
 @implementation LensOverlayEntrypointButton {
-  raw_ptr<const PrefService> _profilePrefs;
+  raw_ptr<const PrefService, DanglingUntriaged> _profilePrefs;
+
+  // Indicates whether the feature is currently active and visible.
+  UIView* _visibilityIndicatorView;
 }
 
 - (instancetype)initWithProfilePrefs:(const PrefService*)profilePrefs {
@@ -53,29 +59,44 @@ const CGFloat kMinimumWidth = 44;
       [self.widthAnchor constraintGreaterThanOrEqualToConstant:kMinimumWidth]
     ]];
 
-    if (@available(iOS 17, *)) {
-      __weak __typeof(self) weakSelf = self;
-      NSArray<UITrait>* traits = TraitCollectionSetForTraits(@[
-        UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class
-      ]);
-
-      [self registerForTraitChanges:traits
-                        withHandler:^(id<UITraitEnvironment> traitEnvironment,
-                                      UITraitCollection* previousCollection) {
-                          [weakSelf setEnabledOnTraitChange:previousCollection];
-                        }];
-    }
+    __weak __typeof(self) weakSelf = self;
+    [self registerForTraitChanges:@[
+      UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class]
+                      withHandler:^(id<UITraitEnvironment> traitEnvironment,
+                                    UITraitCollection* previousCollection) {
+                        [weakSelf setEnabledOnTraitChange:previousCollection];
+                      }];
   }
 
   return self;
 }
 
-#if !defined(__IPHONE_17_0) || __IPHONE_OS_VERSION_MIN_REQUIRED < __IPHONE_17_0
-- (void)traitCollectionDidChange:(UITraitCollection*)previousTraitCollection {
-  [super traitCollectionDidChange:previousTraitCollection];
-  [self setEnabledOnTraitChange:previousTraitCollection];
+- (void)setLensOverlayActive:(BOOL)active {
+  if (active) {
+    if ([_visibilityIndicatorView isDescendantOfView:self]) {
+      return;
+    }
+    _visibilityIndicatorView = [[UIView alloc] init];
+    _visibilityIndicatorView.translatesAutoresizingMaskIntoConstraints = NO;
+    _visibilityIndicatorView.backgroundColor =
+        [UIColor colorNamed:kGrey300Color];
+    [self insertSubview:_visibilityIndicatorView belowSubview:self.imageView];
+    _visibilityIndicatorView.layer.cornerRadius = kVisibilityIndicatorSize / 2;
+    _visibilityIndicatorView.userInteractionEnabled = NO;
+    AddSameCenterConstraints(self, _visibilityIndicatorView);
+    AddSizeConstraints(
+        _visibilityIndicatorView,
+        CGSizeMake(kVisibilityIndicatorSize, kVisibilityIndicatorSize));
+
+    self.accessibilityLabel = l10n_util::GetNSString(
+        IDS_IOS_LENS_OVERLAY_ENTRYPOINT_BUTTON_STOP_ACCESSIBILITY_LABEL);
+  } else {
+    [_visibilityIndicatorView removeFromSuperview];
+    _visibilityIndicatorView = nil;
+    self.accessibilityLabel = l10n_util::GetNSString(
+        IDS_IOS_LENS_OVERLAY_ENTRYPOINT_BUTTON_ACCESSIBILITY_LABEL);
+  }
 }
-#endif
 
 #pragma mark - private
 

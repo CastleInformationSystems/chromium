@@ -27,19 +27,22 @@ source_set("common") {
     "feature_promo/feature_promo_specification.h",
     "feature_promo/impl/common_preconditions.cc",
     "feature_promo/impl/common_preconditions.h",
-    "feature_promo/impl/feature_promo_controller_20.cc",
-    "feature_promo/impl/feature_promo_controller_20.h",
-    "feature_promo/impl/feature_promo_controller_25.cc",
-    "feature_promo/impl/feature_promo_controller_25.h",
+    "feature_promo/impl/feature_promo_controller_impl.cc",
+    "feature_promo/impl/feature_promo_controller_impl.h",
     "feature_promo/impl/feature_promo_queue.cc",
     "feature_promo/impl/feature_promo_queue.h",
     "feature_promo/impl/feature_promo_queue_set.cc",
     "feature_promo/impl/feature_promo_queue_set.h",
     "feature_promo/impl/messaging_coordinator.cc",
     "feature_promo/impl/messaging_coordinator.h",
-    "feature_promo/impl/precondition_data.h",
     "feature_promo/impl/precondition_list_provider.cc",
     "feature_promo/impl/precondition_list_provider.h",
+    "feature_promo/impl/scoped_typed_data.h",
+    "feature_promo/impl/typed_data.h",
+    "feature_promo/impl/typed_data_collection.cc",
+    "feature_promo/impl/typed_data_collection.h",
+    "help_bubble/custom_help_bubble.cc",
+    "help_bubble/custom_help_bubble.h",
     "help_bubble/help_bubble.cc",
     "help_bubble/help_bubble.h",
     "help_bubble/help_bubble_factory.h",
@@ -47,12 +50,25 @@ source_set("common") {
     "help_bubble/help_bubble_factory_registry.h",
     "help_bubble/help_bubble_params.cc",
     "help_bubble/help_bubble_params.h",
+    "menu/highlighting_menu_button_helper.cc",
+    "menu/highlighting_menu_button_helper.h",
+    "menu/highlighting_simple_menu_model_delegate.cc",
+    "menu/highlighting_simple_menu_model_delegate.h",
     "new_badge/new_badge_controller.cc",
     "new_badge/new_badge_controller.h",
     "new_badge/new_badge_policy.cc",
     "new_badge/new_badge_policy.h",
     "new_badge/new_badge_specification.cc",
     "new_badge/new_badge_specification.h",
+    "ntp_promo/ntp_promo_controller.cc",
+    "ntp_promo/ntp_promo_controller.h",
+    "ntp_promo/ntp_promo_identifier.h",
+    "ntp_promo/ntp_promo_order.cc",
+    "ntp_promo/ntp_promo_order.h",
+    "ntp_promo/ntp_promo_registry.cc",
+    "ntp_promo/ntp_promo_registry.h",
+    "ntp_promo/ntp_promo_specification.cc",
+    "ntp_promo/ntp_promo_specification.h",
     "product_messaging_controller.cc",
     "product_messaging_controller.h",
     "session/user_education_idle_observer.cc",
@@ -72,6 +88,7 @@ source_set("common") {
     "tutorial/tutorial_service.h",
     "user_education_class_properties.cc",
     "user_education_class_properties.h",
+    "user_education_context.h",
     "user_education_data.cc",
     "user_education_data.h",
     "user_education_features.cc",
@@ -81,6 +98,8 @@ source_set("common") {
     "user_education_storage_service.cc",
     "user_education_storage_service.h",
   ]
+
+  public_deps = [ "//ui/base/interaction" ]
 
   deps = [
     ":events",
@@ -92,7 +111,6 @@ source_set("common") {
     "//skia",
     "//third_party/abseil-cpp:absl",
     "//ui/accessibility",
-    "//ui/base",
     "//ui/menus",
   ]
 }
@@ -107,7 +125,10 @@ component("events") {
     "user_education_events.h",
   ]
 
-  deps = [ "//ui/base" ]
+  deps = [
+    "//base",
+    "//ui/base/interaction",
+  ]
 }
 
 source_set("unit_tests") {
@@ -120,13 +141,17 @@ source_set("unit_tests") {
     "feature_promo/feature_promo_precondition_unittest.cc",
     "feature_promo/feature_promo_specification_unittest.cc",
     "feature_promo/impl/common_preconditions_unittest.cc",
-    "feature_promo/impl/feature_promo_controller_2x_unittest.cc",
+    "feature_promo/impl/feature_promo_controller_impl_unittest.cc",
     "feature_promo/impl/feature_promo_queue_set_unittest.cc",
     "feature_promo/impl/feature_promo_queue_unittest.cc",
     "feature_promo/impl/messaging_coordinator_unittest.cc",
     "feature_promo/impl/precondition_list_provider_unittest.cc",
+    "feature_promo/impl/typed_data_collection_unittest.cc",
     "help_bubble/help_bubble_factory_registry_unittest.cc",
     "new_badge/new_badge_controller_unittest.cc",
+    "ntp_promo/ntp_promo_controller_unittest.cc",
+    "ntp_promo/ntp_promo_order_unittest.cc",
+    "ntp_promo/ntp_promo_registry_unittest.cc",
     "product_messaging_controller_unittest.cc",
     "session/user_education_session_manager_unittest.cc",
     "tutorial/tutorial_unittest.cc",
@@ -148,7 +173,10 @@ source_set("unit_tests") {
     "//testing/gtest",
     "//third_party/abseil-cpp:absl",
     "//ui/accessibility",
-    "//ui/base",
-    "//ui/base:test_support",
+    "//ui/base/interaction:test_support",
   ]
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }

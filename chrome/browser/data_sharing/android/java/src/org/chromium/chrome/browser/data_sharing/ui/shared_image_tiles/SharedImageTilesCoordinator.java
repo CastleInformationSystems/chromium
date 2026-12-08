@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.data_sharing.ui.shared_image_tiles;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
 import android.view.LayoutInflater;
 import android.view.ViewGroup;
@@ -11,11 +13,12 @@ import android.widget.ImageView;
 
 import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackUtils;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.collaboration.CollaborationService;
 import org.chromium.components.data_sharing.DataSharingService;
@@ -23,6 +26,7 @@ import org.chromium.components.data_sharing.DataSharingUIDelegate;
 import org.chromium.components.data_sharing.GroupData;
 import org.chromium.components.data_sharing.GroupMember;
 import org.chromium.components.data_sharing.configs.DataSharingAvatarBitmapConfig;
+import org.chromium.ui.display.DisplayUtil;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 
@@ -33,6 +37,7 @@ import java.util.List;
  * A coordinator for SharedImageTiles component. This component is used to build a view and populate
  * shared image tilese details.
  */
+@NullMarked
 public class SharedImageTilesCoordinator {
 
     // The maximum amount of tiles that can show, including icon tile and count tile.
@@ -41,37 +46,32 @@ public class SharedImageTilesCoordinator {
     private final Context mContext;
     private final PropertyModel mModel;
     private final SharedImageTilesView mView;
-    private final @SharedImageTilesType int mType;
     private final @NonNull DataSharingService mDataSharingService;
     private final @NonNull CollaborationService mCollaborationService;
-    private @NonNull String mCollaborationId;
+    private @Nullable String mCollaborationId;
     private int mAvailableMemberCount;
     private int mIconTilesCount;
 
-    private UpdateTracker mTracker;
+    private @Nullable UpdateTracker mTracker;
 
     /**
      * Constructor for {@link SharedImageTilesCoordinator} component.
      *
      * @param context The Android context used to inflate the views.
-     * @param type The {@link SharedImageTilesType} of the SharedImageTiles.
-     * @param color The {@link SharedImageTilesColor} of the SharedImageTiles.
+     * @param config The {@link SharedImageTilesConfig} for styling the component.
      * @param dataSharingService Used to access UI delegate.
      * @param collaborationService Used to fetch collaboration group data.
      */
     public SharedImageTilesCoordinator(
             Context context,
-            @SharedImageTilesType int type,
-            SharedImageTilesColor color,
+            SharedImageTilesConfig config,
             @NonNull DataSharingService dataSharingService,
             @NonNull CollaborationService collaborationService) {
         mModel =
                 new PropertyModel.Builder(SharedImageTilesProperties.ALL_KEYS)
-                        .with(SharedImageTilesProperties.TYPE, type)
-                        .with(SharedImageTilesProperties.COLOR_STYLE, color)
+                        .with(SharedImageTilesProperties.VIEW_CONFIG, config)
                         .build();
         mContext = context;
-        mType = type;
         mDataSharingService = dataSharingService;
         mCollaborationService = collaborationService;
 
@@ -84,12 +84,12 @@ public class SharedImageTilesCoordinator {
     }
 
     /**
-     * Update the color style of the current view.
+     * Update the styling configuration of the current tab group.
      *
-     * @param color The updated {@link SharedImageTilesColor}.
+     * @param config The {@link SharedImageTilesConfig} for styling the component.
      */
-    public void updateColorStyle(SharedImageTilesColor color) {
-        mModel.set(SharedImageTilesProperties.COLOR_STYLE, color);
+    public void updateConfig(SharedImageTilesConfig config) {
+        mModel.set(SharedImageTilesProperties.VIEW_CONFIG, config);
     }
 
     /** Cleans up any resources or observers this class used. */
@@ -122,6 +122,7 @@ public class SharedImageTilesCoordinator {
 
         resetTracker();
 
+        assumeNonNull(mCollaborationId);
         GroupData groupData = mCollaborationService.getGroupData(mCollaborationId);
         if (groupData == null) {
             // Error occurred. Remove all view.
@@ -151,7 +152,7 @@ public class SharedImageTilesCoordinator {
      * Get the view component of SharedImageTiles. Note: the imageViews inside the
      * SharedImageTilesView are loaded async and might not be ready yet.
      */
-    public @NonNull SharedImageTilesView getView() {
+    public SharedImageTilesView getView() {
         return mView;
     }
 
@@ -169,7 +170,7 @@ public class SharedImageTilesCoordinator {
     }
 
     /** Get the Android context used by the component. */
-    public @NonNull Context getContext() {
+    public Context getContext() {
         return mContext;
     }
 
@@ -178,6 +179,7 @@ public class SharedImageTilesCoordinator {
         mAvailableMemberCount = count;
         mModel.set(SharedImageTilesProperties.REMAINING_TILES, 0);
         mModel.set(SharedImageTilesProperties.ICON_TILES, 0);
+        mModel.set(SharedImageTilesProperties.SHOW_MANAGE_TILE, false);
         initializeSharedImageTiles();
     }
 
@@ -212,22 +214,20 @@ public class SharedImageTilesCoordinator {
 
         if (count == 0) return;
 
-        int sizeInDp =
-                (mType == SharedImageTilesType.SMALL)
-                        ? R.dimen.small_shared_image_tiles_icon_height
-                        : R.dimen.shared_image_tiles_icon_height;
+        int sizeInDp = mModel.get(SharedImageTilesProperties.VIEW_CONFIG).iconSizeDp;
+
         mTracker =
                 new UpdateTracker(
                         mContext,
                         validMembers,
                         getAllIconViews(),
-                        getAvatarSizeInPixels(sizeInDp),
+                        getAvatarSizeInPixelsUnscaled(sizeInDp),
                         mDataSharingService.getUiDelegate(),
                         finishedCallback);
     }
 
     private static class UpdateTracker {
-        private Callback<Boolean> mFinishedCallback;
+        private @Nullable Callback<Boolean> mFinishedCallback;
         private int mWaitingCount;
         private boolean mReset;
 
@@ -236,7 +236,7 @@ public class SharedImageTilesCoordinator {
                 List<GroupMember> validMembers,
                 List<ImageView> iconViews,
                 int sizeInPx,
-                @NonNull DataSharingUIDelegate dataSharingUiDelegate,
+                DataSharingUIDelegate dataSharingUiDelegate,
                 Callback<Boolean> finishedCallback) {
             mFinishedCallback = finishedCallback;
             mReset = false;
@@ -275,13 +275,25 @@ public class SharedImageTilesCoordinator {
                 return;
             }
             mReset = true;
+            assumeNonNull(mFinishedCallback);
             mFinishedCallback.onResult(false);
             mFinishedCallback = null;
         }
     }
 
-    private int getAvatarSizeInPixels(int sizeInDp) {
-        return mContext.getResources().getDimensionPixelSize(sizeInDp);
+    private int getAvatarSizeInPixelsUnscaled(int sizeInDp) {
+        // Returns the given unscaled value converted from dp to px.
+        float sizeInPx = mContext.getResources().getDimensionPixelSize(sizeInDp);
+        if (DisplayUtil.isUiScaled()) {
+            // Unscaling once is needed here because else we apply the scaling factor twice:
+            // 1. When converting dp -> px.
+            // 2. When displaying the bitmap.
+            // This unscaling undoes the 1st scaling and let the avatar show normally. More details
+            // at crbug.com/404572952.
+            sizeInPx = sizeInPx / DisplayUtil.getCurrentUiScalingFactor(mContext);
+        }
+
+        return (int) sizeInPx;
     }
 
     /** Populate the shared_image_tiles container with the specific icons. */
@@ -302,6 +314,9 @@ public class SharedImageTilesCoordinator {
 
         // Add icon tile(s).
         mModel.set(SharedImageTilesProperties.ICON_TILES, mIconTilesCount);
+
+        // Add manage tile.
+        mModel.set(SharedImageTilesProperties.SHOW_MANAGE_TILE, mIconTilesCount == 1);
 
         // Add number tile.
         if (showNumberTile) {

@@ -4,10 +4,10 @@
 
 #include "chrome/browser/ui/views/tabs/fake_base_tab_strip_controller.h"
 
+#include <algorithm>
 #include <utility>
 
-#include "base/containers/contains.h"
-#include "chrome/browser/ui/tabs/tab_renderer_data.h"
+#include "chrome/browser/ui/tabs/tab_data.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "components/tab_groups/tab_group_color.h"
 #include "components/tab_groups/tab_group_id.h"
@@ -27,13 +27,14 @@ void FakeBaseTabStripController::AddTab(int index,
   num_tabs_++;
   tab_groups_.insert(tab_groups_.begin() + index, std::nullopt);
 
-  std::vector<std::pair<int, TabRendererData>> data_list;
-  TabRendererData data;
+  std::vector<TabStrip::AddTabData> data_list;
+  tabs::TabData data;
   if (is_pinned == TabPinned::kPinned) {
     num_pinned_tabs_++;
     data.pinned = true;
   }
-  data_list.emplace_back(index, std::move(data));
+  data_list.push_back(
+      {.index = index, .handle = tabs::TabHandle(index), .data = data});
   if (tab_strip_) {
     tab_strip_->AddTabsAt(std::move(data_list));
   }
@@ -42,26 +43,6 @@ void FakeBaseTabStripController::AddTab(int index,
   } else if (active_index_.has_value() && index <= active_index_) {
     SetActiveIndex(active_index_.value() + 1);
   }
-}
-
-void FakeBaseTabStripController::MoveTab(int from_index, int to_index) {
-  std::optional<tab_groups::TabGroupId> prev_group = tab_groups_[from_index];
-  tab_groups_.erase(tab_groups_.begin() + from_index);
-  tab_groups_.insert(tab_groups_.begin() + to_index, prev_group);
-  if (tab_strip_) {
-    tab_strip_->MoveTab(from_index, to_index, TabRendererData());
-  }
-}
-
-void FakeBaseTabStripController::MoveGroup(const tab_groups::TabGroupId& group,
-                                           int to_index) {}
-
-void FakeBaseTabStripController::ToggleTabGroupCollapsedState(
-    const tab_groups::TabGroupId group,
-    ToggleTabGroupCollapsedStateOrigin origin) {
-  fake_group_data_ = tab_groups::TabGroupVisualData(
-      fake_group_data_.title(), fake_group_data_.color(),
-      !fake_group_data_.is_collapsed());
 }
 
 void FakeBaseTabStripController::RemoveTab(int index) {
@@ -96,53 +77,17 @@ void FakeBaseTabStripController::RemoveTab(int index) {
   }
 }
 
-std::u16string FakeBaseTabStripController::GetGroupTitle(
-    const tab_groups::TabGroupId& group_id) const {
-  return fake_group_data_.title();
-}
-
-std::u16string FakeBaseTabStripController::GetGroupContentString(
-    const tab_groups::TabGroupId& group_id) const {
-  return std::u16string();
-}
-
-tab_groups::TabGroupColorId FakeBaseTabStripController::GetGroupColorId(
-    const tab_groups::TabGroupId& group_id) const {
-  return fake_group_data_.color();
-}
-
-bool FakeBaseTabStripController::IsGroupCollapsed(
-    const tab_groups::TabGroupId& group) const {
-  return fake_group_data_.is_collapsed();
-}
-
-void FakeBaseTabStripController::SetVisualDataForGroup(
-    const tab_groups::TabGroupId& group,
-    const tab_groups::TabGroupVisualData& visual_data) {
-  fake_group_data_ = visual_data;
-}
-
-void FakeBaseTabStripController::AddTabToGroup(
-    int model_index,
-    const tab_groups::TabGroupId& group) {
-  MoveTabIntoGroup(model_index, group);
-}
-
-void FakeBaseTabStripController::RemoveTabFromGroup(int model_index) {
-  MoveTabIntoGroup(model_index, std::nullopt);
-}
-
 void FakeBaseTabStripController::MoveTabIntoGroup(
     int index,
     std::optional<tab_groups::TabGroupId> new_group) {
-  bool group_exists = base::Contains(tab_groups_, new_group);
+  bool group_exists = std::ranges::contains(tab_groups_, new_group);
   std::optional<tab_groups::TabGroupId> old_group = tab_groups_[index];
 
   tab_groups_[index] = new_group;
 
   if (tab_strip_ && old_group.has_value()) {
     tab_strip_->AddTabToGroup(std::nullopt, index);
-    if (!base::Contains(tab_groups_, old_group)) {
+    if (!std::ranges::contains(tab_groups_, old_group)) {
       tab_strip_->OnGroupClosed(old_group.value());
     } else {
       tab_strip_->OnGroupContentsChanged(old_group.value());
@@ -157,46 +102,7 @@ void FakeBaseTabStripController::MoveTabIntoGroup(
   }
 }
 
-std::optional<int> FakeBaseTabStripController::GetFirstTabInGroup(
-    const tab_groups::TabGroupId& group) const {
-  for (size_t i = 0; i < tab_groups_.size(); ++i) {
-    if (tab_groups_[i] == group) {
-      return i;
-    }
-  }
-
-  return std::nullopt;
-}
-
-TabGroup* FakeBaseTabStripController::GetTabGroup(
-    const tab_groups::TabGroupId& group_id) const {
-  return nullptr;
-}
-
-gfx::Range FakeBaseTabStripController::ListTabsInGroup(
-    const tab_groups::TabGroupId& group) const {
-  int first_tab = -1;
-  int last_tab = -1;
-  for (size_t i = 0; i < tab_groups_.size(); i++) {
-    if (tab_groups_[i] != group) {
-      continue;
-    }
-
-    if (first_tab == -1) {
-      first_tab = i;
-      last_tab = i + 1;
-      continue;
-    }
-
-    DCHECK_EQ(static_cast<int>(i), last_tab) << "group is not contiguous";
-    last_tab = i + 1;
-  }
-
-  return first_tab > -1 ? gfx::Range(first_tab, last_tab) : gfx::Range();
-}
-
-const ui::ListSelectionModel& FakeBaseTabStripController::GetSelectionModel()
-    const {
+ui::ListSelectionModel FakeBaseTabStripController::GetSelectionModel() const {
   return selection_model_;
 }
 
@@ -227,6 +133,10 @@ bool FakeBaseTabStripController::IsTabPinned(int index) const {
   return index < num_pinned_tabs_;
 }
 
+bool FakeBaseTabStripController::IsBrowserClosing() const {
+  return false;
+}
+
 void FakeBaseTabStripController::SelectTab(int index, const ui::Event& event) {
   if (!IsValidIndex(index) || active_index_ == index) {
     return;
@@ -251,10 +161,30 @@ void FakeBaseTabStripController::OnCloseTab(
   std::move(callback).Run(source);
 }
 
-void FakeBaseTabStripController::ToggleTabAudioMute(int index) {}
-
 void FakeBaseTabStripController::CloseTab(int index) {
   RemoveTab(index);
+}
+
+void FakeBaseTabStripController::ToggleTabAudioMute(int index) {}
+
+void FakeBaseTabStripController::MoveTab(int from_index, int to_index) {
+  std::optional<tab_groups::TabGroupId> prev_group = tab_groups_[from_index];
+  tab_groups_.erase(tab_groups_.begin() + from_index);
+  tab_groups_.insert(tab_groups_.begin() + to_index, prev_group);
+  if (tab_strip_) {
+    tab_strip_->MoveTab(from_index, to_index, tabs::TabData());
+  }
+}
+
+void FakeBaseTabStripController::MoveGroup(const tab_groups::TabGroupId& group,
+                                           int to_index) {}
+
+void FakeBaseTabStripController::ToggleTabGroupCollapsedState(
+    const tab_groups::TabGroupId group,
+    ToggleTabGroupCollapsedStateOrigin origin) {
+  fake_group_data_ = tab_groups::TabGroupVisualData(
+      fake_group_data_.title(), fake_group_data_.color(),
+      !fake_group_data_.is_collapsed());
 }
 
 void FakeBaseTabStripController::ShowContextMenuForTab(
@@ -269,48 +199,84 @@ int FakeBaseTabStripController::HasAvailableDragActions() const {
 void FakeBaseTabStripController::OnDropIndexUpdate(std::optional<int> index,
                                                    bool drop_before) {}
 
-void FakeBaseTabStripController::CreateNewTab() {
+void FakeBaseTabStripController::CreateNewTab(NewTabTypes context) {
   AddTab(num_tabs_, TabActive::kActive);
 }
 
-void FakeBaseTabStripController::CreateNewTabWithLocation(
-    const std::u16string& location) {}
-
-void FakeBaseTabStripController::OnStartedDragging(bool dragging_window) {}
+void FakeBaseTabStripController::OnStartedDragging() {}
 
 void FakeBaseTabStripController::OnStoppedDragging() {}
 
-void FakeBaseTabStripController::OnKeyboardFocusedTabChanged(
-    std::optional<int> index) {}
+void FakeBaseTabStripController::TabKeyboardFocusChangedTo(
+    const tabs::TabInterface* tab) {}
 
-bool FakeBaseTabStripController::IsFrameCondensed() const {
-  return false;
+std::u16string FakeBaseTabStripController::GetGroupTitle(
+    const tab_groups::TabGroupId& group_id) const {
+  return fake_group_data_.title();
 }
 
-bool FakeBaseTabStripController::HasVisibleBackgroundTabShapes() const {
-  return false;
+std::u16string FakeBaseTabStripController::GetGroupContentString(
+    const tab_groups::TabGroupId& group_id) const {
+  return std::u16string();
 }
 
-bool FakeBaseTabStripController::EverHasVisibleBackgroundTabShapes() const {
-  return false;
+tab_groups::TabGroupColorId FakeBaseTabStripController::GetGroupColorId(
+    const tab_groups::TabGroupId& group_id) const {
+  return fake_group_data_.color();
 }
 
-bool FakeBaseTabStripController::CanDrawStrokes() const {
-  return false;
+bool FakeBaseTabStripController::IsGroupCollapsed(
+    const tab_groups::TabGroupId& group) const {
+  return fake_group_data_.is_collapsed();
 }
 
-bool FakeBaseTabStripController::IsFrameButtonsRightAligned() const {
-  return false;
+void FakeBaseTabStripController::SetVisualDataForGroup(
+    const tab_groups::TabGroupId& group,
+    const tab_groups::TabGroupVisualData& visual_data) {
+  fake_group_data_ = visual_data;
 }
 
-SkColor FakeBaseTabStripController::GetFrameColor(
-    BrowserFrameActiveState active_state) const {
-  return gfx::kPlaceholderColor;
-}
+std::optional<int> FakeBaseTabStripController::GetFirstTabInGroup(
+    const tab_groups::TabGroupId& group) const {
+  for (size_t i = 0; i < tab_groups_.size(); ++i) {
+    if (tab_groups_[i] == group) {
+      return i;
+    }
+  }
 
-std::optional<int> FakeBaseTabStripController::GetCustomBackgroundId(
-    BrowserFrameActiveState active_state) const {
   return std::nullopt;
+}
+
+gfx::Range FakeBaseTabStripController::ListTabsInGroup(
+    const tab_groups::TabGroupId& group) const {
+  int first_tab = -1;
+  int last_tab = -1;
+  for (size_t i = 0; i < tab_groups_.size(); i++) {
+    if (tab_groups_[i] != group) {
+      continue;
+    }
+
+    if (first_tab == -1) {
+      first_tab = i;
+      last_tab = i + 1;
+      continue;
+    }
+
+    DCHECK_EQ(static_cast<int>(i), last_tab) << "group is not contiguous";
+    last_tab = i + 1;
+  }
+
+  return first_tab > -1 ? gfx::Range(first_tab, last_tab) : gfx::Range();
+}
+
+void FakeBaseTabStripController::AddTabToGroup(
+    int model_index,
+    const tab_groups::TabGroupId& group) {
+  MoveTabIntoGroup(model_index, group);
+}
+
+void FakeBaseTabStripController::RemoveTabFromGroup(int model_index) {
+  MoveTabIntoGroup(model_index, std::nullopt);
 }
 
 std::u16string FakeBaseTabStripController::GetAccessibleTabName(
@@ -318,7 +284,8 @@ std::u16string FakeBaseTabStripController::GetAccessibleTabName(
   return std::u16string();
 }
 
-Profile* FakeBaseTabStripController::GetProfile() const {
+TabGroup* FakeBaseTabStripController::GetTabGroup(
+    const tab_groups::TabGroupId& group_id) const {
   return nullptr;
 }
 
@@ -327,24 +294,15 @@ FakeBaseTabStripController::GetBrowserWindowInterface() {
   return nullptr;
 }
 
-const Browser* FakeBaseTabStripController::GetBrowser() const {
-  return nullptr;
+std::optional<tab_groups::TabGroupId>
+FakeBaseTabStripController::GetFocusedGroup() const {
+  return focused_group_;
 }
 
-bool FakeBaseTabStripController::CanShowModalUI() const {
-  return false;
+void FakeBaseTabStripController::SetFocusedGroup(
+    std::optional<tab_groups::TabGroupId> group) {
+  focused_group_ = group;
 }
-
-std::unique_ptr<ScopedTabStripModalUI>
-FakeBaseTabStripController::ShowModalUI() {
-  return nullptr;
-}
-
-#if BUILDFLAG(IS_CHROMEOS)
-bool FakeBaseTabStripController::IsLockedForOnTask() {
-  return on_task_locked_;
-}
-#endif
 
 void FakeBaseTabStripController::SetActiveIndex(int new_index) {
   DCHECK(IsValidIndex(new_index));

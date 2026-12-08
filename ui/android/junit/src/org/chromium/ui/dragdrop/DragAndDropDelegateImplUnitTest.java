@@ -32,29 +32,30 @@ import androidx.annotation.Nullable;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.Mockito;
-import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowContentResolver;
 
 import org.chromium.base.ContextUtils;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.ui.accessibility.AccessibilityState;
-import org.chromium.ui.base.UiAndroidFeatureList;
 import org.chromium.ui.dragdrop.DragAndDropDelegateImpl.DragTargetType;
 import org.chromium.url.JUnitTestGURLs;
 
 /** Unit tests for {@link DragAndDropDelegateImpl}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@EnableFeatures({UiAndroidFeatureList.DRAG_DROP_EMPTY})
 public class DragAndDropDelegateImplUnitTest {
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
+
     /** Using a window size of 1000*600 for the ease of dp / pixel calculation. */
     private static final int WINDOW_WIDTH = 1000;
 
@@ -73,7 +74,6 @@ public class DragAndDropDelegateImplUnitTest {
 
     @Before
     public void setup() {
-        MockitoAnnotations.openMocks(this);
 
         Context context = ContextUtils.getApplicationContext();
         mDropDataProviderImpl = new DropDataProviderImpl();
@@ -323,24 +323,6 @@ public class DragAndDropDelegateImplUnitTest {
     }
 
     @Test
-    @DisableFeatures({UiAndroidFeatureList.DRAG_DROP_EMPTY})
-    public void testStartDragAndDrop_InvalidDropData() {
-        final DropDataAndroid dropData = DropDataAndroid.create(null, null, null, null, null);
-
-        Assert.assertFalse(
-                "Drag and drop should not start.",
-                mDragAndDropDelegateImpl.startDragAndDrop(
-                        mContainerView,
-                        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888),
-                        dropData,
-                        mContainerView.getContext(),
-                        /* cursorOffsetX= */ 0,
-                        /* cursorOffsetY= */ 0,
-                        /* dragObjRectWidth= */ 100,
-                        /* dragObjRectHeight= */ 200));
-    }
-
-    @Test
     public void testStartDragAndDrop_EmptyDropData() {
         final DropDataAndroid dropData = DropDataAndroid.create(null, null, null, null, null);
 
@@ -456,10 +438,6 @@ public class DragAndDropDelegateImplUnitTest {
                 "Android.DragDrop.FromWebContent.DropInWebContent.Duration",
                 false,
                 "Only tracking drag started by mDragAndDropDelegateImpl#startDragAndDrop.");
-        assertHistogramRecorded(
-                "Android.DragDrop.FromWebContent.DropInWebContent.DistanceDip",
-                false,
-                "Only tracking drag started by mDragAndDropDelegateImpl#startDragAndDrop.");
     }
 
     @Test
@@ -479,16 +457,9 @@ public class DragAndDropDelegateImplUnitTest {
 
         mDragAndDropDelegateImpl.onDrag(
                 mContainerView, mockDragEvent(DragEvent.ACTION_DRAG_STARTED));
-        Assert.assertEquals(
-                "Recorded drag start X dp should match.",
-                DRAG_START_X_DP,
-                mDragAndDropDelegateImpl.getDragStartXDp(),
-                0.0f);
-        Assert.assertEquals(
-                "Recorded drag start Y dp should match.",
-                DRAG_START_Y_DP,
-                mDragAndDropDelegateImpl.getDragStartYDp(),
-                0.0f);
+        Assert.assertTrue(
+                "There should be an active drag process started.",
+                mDragAndDropDelegateImpl.isDragStarted());
     }
 
     @Test
@@ -667,6 +638,51 @@ public class DragAndDropDelegateImplUnitTest {
         verify(mDragAndDropPermissions).release();
     }
 
+    @Test
+    public void testStartDragAndDrop_WithAndWithoutGesturesEnabled_SupportedOnXrDevice() {
+        DeviceInfo.setIsXrForTesting(true);
+        final Bitmap shadowImage = Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8);
+        final DropDataAndroid dropData = DropDataAndroid.create("text", null, null, null, null);
+
+        // A11y default setting with isTouchExplorationEnabled=false and
+        // isPerformGesturesEnabled=true on XR
+        AccessibilityState.setIsTouchExplorationEnabledForTesting(false);
+        AccessibilityState.setIsPerformGesturesEnabledForTesting(true);
+        Assert.assertTrue(
+                "Drag and drop should start.", calllStartDragAndDrop(shadowImage, dropData));
+
+        // A11y setting with isTouchExplorationEnabled=true and isPerformGesturesEnabled=false on XR
+        AccessibilityState.setIsTouchExplorationEnabledForTesting(true);
+        AccessibilityState.setIsPerformGesturesEnabledForTesting(false);
+        Assert.assertTrue(
+                "Drag and drop should start.", calllStartDragAndDrop(shadowImage, dropData));
+
+        // A11y setting with isTouchExplorationEnabled=true and isPerformGesturesEnabled=true on XR
+        AccessibilityState.setIsTouchExplorationEnabledForTesting(true);
+        AccessibilityState.setIsPerformGesturesEnabledForTesting(true);
+        Assert.assertTrue(
+                "Drag and drop should start.", calllStartDragAndDrop(shadowImage, dropData));
+
+        // A11y setting with isTouchExplorationEnabled=false and isPerformGesturesEnabled=false on
+        // XR
+        AccessibilityState.setIsTouchExplorationEnabledForTesting(false);
+        AccessibilityState.setIsPerformGesturesEnabledForTesting(false);
+        Assert.assertTrue(
+                "Drag and drop should start.", calllStartDragAndDrop(shadowImage, dropData));
+    }
+
+    private boolean calllStartDragAndDrop(Bitmap shadowImage, DropDataAndroid dropData) {
+        return mDragAndDropDelegateImpl.startDragAndDrop(
+                mContainerView,
+                shadowImage,
+                dropData,
+                mContainerView.getContext(),
+                /* cursorOffsetX= */ 0,
+                /* cursorOffsetY= */ 0,
+                /* dragObjRectWidth= */ 100,
+                /* dragObjRectHeight= */ 200);
+    }
+
     private DragEvent mockDragEvent(int action) {
         DragEvent event = Mockito.mock(DragEvent.class);
         when(event.getX()).thenReturn(DRAG_START_X_DP);
@@ -687,18 +703,9 @@ public class DragAndDropDelegateImplUnitTest {
     }
 
     private void assertDragOutsideWebContentHistogramsRecorded(boolean dropResult) {
-        // Verify drop outside metrics recorded.
-        final String histogram =
-                "Android.DragDrop.FromWebContent.Duration." + (dropResult ? "Success" : "Canceled");
-        assertHistogramRecorded(histogram, true, "Drop outside of web content.");
-
         // Verify drop inside metrics not recorded.
         assertHistogramRecorded(
                 "Android.DragDrop.FromWebContent.DropInWebContent.Duration",
-                false,
-                "Drop outside of web content.");
-        assertHistogramRecorded(
-                "Android.DragDrop.FromWebContent.DropInWebContent.DistanceDip",
                 false,
                 "Drop outside of web content.");
     }
@@ -709,20 +716,6 @@ public class DragAndDropDelegateImplUnitTest {
                 "Android.DragDrop.FromWebContent.DropInWebContent.Duration",
                 true,
                 "Drop inside web content.");
-        assertHistogramRecorded(
-                "Android.DragDrop.FromWebContent.DropInWebContent.DistanceDip",
-                true,
-                "Drop inside web content.");
-
-        // Verify drop outside metrics not recorded.
-        assertHistogramRecorded(
-                "Android.DragDrop.FromWebContent.Duration.Success",
-                false,
-                "Should not recorded when drop inside web content.");
-        assertHistogramRecorded(
-                "Android.DragDrop.FromWebContent.Duration.Canceled",
-                false,
-                "Should not recorded when drop inside web content.");
     }
 
     private void assertHistogramRecorded(String histogram, boolean recorded, String reason) {

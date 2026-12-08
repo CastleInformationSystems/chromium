@@ -128,10 +128,10 @@ void GetFrameTypeForOpcode(WebSocketFrameHeader::OpCode opcode,
   return;
 }
 
-base::Value::Dict NetLogFailParam(uint16_t code,
-                                  std::string_view reason,
-                                  std::string_view message) {
-  base::Value::Dict dict;
+base::DictValue NetLogFailParam(uint16_t code,
+                                std::string_view reason,
+                                std::string_view message) {
+  base::DictValue dict;
   dict.Set("code", code);
   dict.Set("reason", reason);
   dict.Set("internal_reason", message);
@@ -188,9 +188,10 @@ class WebSocketChannel::ConnectDelegate
     creator_->OnCreateURLRequest(request);
   }
 
-  void OnURLRequestConnected(URLRequest* request,
-                             const TransportInfo& info) override {
-    creator_->OnURLRequestConnected(request, info);
+  int OnURLRequestConnected(URLRequest* request,
+                            const TransportInfo& info,
+                            CompletionOnceCallback callback) override {
+    return creator_->OnURLRequestConnected(request, info, std::move(callback));
   }
 
   void OnSuccess(
@@ -263,15 +264,13 @@ void WebSocketChannel::SendAddChannelRequest(
     const GURL& socket_url,
     const std::vector<std::string>& requested_subprotocols,
     const url::Origin& origin,
-    const SiteForCookies& site_for_cookies,
     StorageAccessApiStatus storage_access_api_status,
     const IsolationInfo& isolation_info,
     const HttpRequestHeaders& additional_headers,
     NetworkTrafficAnnotationTag traffic_annotation) {
   SendAddChannelRequestWithSuppliedCallback(
-      socket_url, requested_subprotocols, origin, site_for_cookies,
-      storage_access_api_status, isolation_info, additional_headers,
-      traffic_annotation,
+      socket_url, requested_subprotocols, origin, storage_access_api_status,
+      isolation_info, additional_headers, traffic_annotation,
       base::BindOnce(&WebSocketStream::CreateAndConnectStream));
 }
 
@@ -315,7 +314,7 @@ WebSocketChannel::ChannelState WebSocketChannel::SendFrame(
       (op_code == WebSocketFrameHeader::kOpCodeContinuation &&
        sending_text_message_)) {
     StreamingUtf8Validator::State state =
-        outgoing_utf8_validator_.AddBytes(buffer->span().first(buffer_size));
+        outgoing_utf8_validator_.AddBytes(buffer->first(buffer_size));
     if (state == StreamingUtf8Validator::INVALID ||
         (state == StreamingUtf8Validator::VALID_MIDPOINT && fin)) {
       // TODO(ricea): Kill renderer.
@@ -394,16 +393,15 @@ void WebSocketChannel::SendAddChannelRequestForTesting(
     const GURL& socket_url,
     const std::vector<std::string>& requested_subprotocols,
     const url::Origin& origin,
-    const SiteForCookies& site_for_cookies,
     StorageAccessApiStatus storage_access_api_status,
     const IsolationInfo& isolation_info,
     const HttpRequestHeaders& additional_headers,
     NetworkTrafficAnnotationTag traffic_annotation,
     WebSocketStreamRequestCreationCallback callback) {
   SendAddChannelRequestWithSuppliedCallback(
-      socket_url, requested_subprotocols, origin, site_for_cookies,
-      storage_access_api_status, isolation_info, additional_headers,
-      traffic_annotation, std::move(callback));
+      socket_url, requested_subprotocols, origin, storage_access_api_status,
+      isolation_info, additional_headers, traffic_annotation,
+      std::move(callback));
 }
 
 void WebSocketChannel::SetClosingHandshakeTimeoutForTesting(
@@ -420,27 +418,20 @@ void WebSocketChannel::SendAddChannelRequestWithSuppliedCallback(
     const GURL& socket_url,
     const std::vector<std::string>& requested_subprotocols,
     const url::Origin& origin,
-    const SiteForCookies& site_for_cookies,
     StorageAccessApiStatus storage_access_api_status,
     const IsolationInfo& isolation_info,
     const HttpRequestHeaders& additional_headers,
     NetworkTrafficAnnotationTag traffic_annotation,
     WebSocketStreamRequestCreationCallback callback) {
   DCHECK_EQ(FRESHLY_CONSTRUCTED, state_);
-  if (!socket_url.SchemeIsWSOrWSS()) {
-    // TODO(ricea): Kill the renderer (this error should have been caught by
-    // Javascript).
-    event_interface_->OnFailChannel("Invalid scheme", ERR_FAILED, std::nullopt);
-    // |this| is deleted here.
-    return;
-  }
+  CHECK(socket_url.SchemeIsWSOrWSS());
+
   socket_url_ = socket_url;
   auto connect_delegate = std::make_unique<ConnectDelegate>(this);
   stream_request_ = std::move(callback).Run(
-      socket_url_, requested_subprotocols, origin, site_for_cookies,
-      storage_access_api_status, isolation_info, additional_headers,
-      url_request_context_.get(), NetLogWithSource(), traffic_annotation,
-      std::move(connect_delegate));
+      socket_url_, requested_subprotocols, origin, storage_access_api_status,
+      isolation_info, additional_headers, url_request_context_.get(),
+      NetLogWithSource(), traffic_annotation, std::move(connect_delegate));
   SetState(CONNECTING);
 }
 
@@ -448,9 +439,11 @@ void WebSocketChannel::OnCreateURLRequest(URLRequest* request) {
   event_interface_->OnCreateURLRequest(request);
 }
 
-void WebSocketChannel::OnURLRequestConnected(URLRequest* request,
-                                             const TransportInfo& info) {
-  event_interface_->OnURLRequestConnected(request, info);
+int WebSocketChannel::OnURLRequestConnected(URLRequest* request,
+                                            const TransportInfo& info,
+                                            CompletionOnceCallback callback) {
+  return event_interface_->OnURLRequestConnected(request, info,
+                                                 std::move(callback));
 }
 
 void WebSocketChannel::OnConnectSuccess(
@@ -886,8 +879,7 @@ ChannelState WebSocketChannel::SendFrameInternal(
   header.final = fin;
   header.masked = true;
   header.payload_length = buffer_size;
-  frame->payload =
-      buffer->span().first(base::checked_cast<size_t>(buffer_size));
+  frame->payload = buffer->first(base::checked_cast<size_t>(buffer_size));
 
   if (data_being_sent_) {
     // Either the link to the WebSocket server is saturated, or several messages

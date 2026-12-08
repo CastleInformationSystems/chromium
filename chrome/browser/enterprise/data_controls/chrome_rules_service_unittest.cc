@@ -20,24 +20,16 @@ namespace data_controls {
 
 namespace {
 
-constexpr size_t kFirstRuleIndex = 0;
+constexpr Verdict::TriggeredRuleKey kFirstRuleKey = {
+    .index = 0,
+    .machine_scope = true,
+};
 constexpr char kFirstRuleID[] = "1234";
 
 class DataControlsRulesServiceTest : public testing::Test {
  public:
-  explicit DataControlsRulesServiceTest(bool screenshot_feature_enabled = true)
+  DataControlsRulesServiceTest()
       : profile_manager_(TestingBrowserProcess::GetGlobal()) {
-    std::vector<base::test::FeatureRef> enabled_features;
-    std::vector<base::test::FeatureRef> disabled_features;
-
-    if (screenshot_feature_enabled) {
-      enabled_features.push_back(kEnableScreenshotProtection);
-    } else {
-      disabled_features.push_back(kEnableScreenshotProtection);
-    }
-
-    scoped_features_.InitWithFeatures(enabled_features, disabled_features);
-
     EXPECT_TRUE(profile_manager_.SetUp());
     profile_ = profile_manager_.CreateTestingProfile("test-user-1");
     other_profile_ = profile_manager_.CreateTestingProfile("test-user-2");
@@ -111,18 +103,18 @@ class DataControlsRulesServiceTest : public testing::Test {
   void ExpectBlockVerdict(Verdict verdict) const {
     ASSERT_EQ(verdict.level(), Rule::Level::kBlock);
     EXPECT_EQ(verdict.triggered_rules().size(), 1u);
-    EXPECT_TRUE(verdict.triggered_rules().count(kFirstRuleIndex));
-    EXPECT_EQ(verdict.triggered_rules().at(kFirstRuleIndex).rule_name, "block");
-    EXPECT_EQ(verdict.triggered_rules().at(kFirstRuleIndex).rule_id,
+    EXPECT_TRUE(verdict.triggered_rules().count(kFirstRuleKey));
+    EXPECT_EQ(verdict.triggered_rules().at(kFirstRuleKey).rule_name, "block");
+    EXPECT_EQ(verdict.triggered_rules().at(kFirstRuleKey).rule_id,
               kFirstRuleID);
   }
 
   void ExpectWarnVerdict(Verdict verdict) const {
     ASSERT_EQ(verdict.level(), Rule::Level::kWarn);
     EXPECT_EQ(verdict.triggered_rules().size(), 1u);
-    EXPECT_TRUE(verdict.triggered_rules().count(kFirstRuleIndex));
-    EXPECT_EQ(verdict.triggered_rules().at(kFirstRuleIndex).rule_name, "warn");
-    EXPECT_EQ(verdict.triggered_rules().at(kFirstRuleIndex).rule_id,
+    EXPECT_TRUE(verdict.triggered_rules().count(kFirstRuleKey));
+    EXPECT_EQ(verdict.triggered_rules().at(kFirstRuleKey).rule_name, "warn");
+    EXPECT_EQ(verdict.triggered_rules().at(kFirstRuleKey).rule_id,
               kFirstRuleID);
   }
 
@@ -137,8 +129,9 @@ class DataControlsRulesServiceTest : public testing::Test {
   }
 
  protected:
+  base::test::ScopedFeatureList scoped_feature_list_{
+      kEnableDownloadDataControls};
   content::BrowserTaskEnvironment task_environment_;
-  base::test::ScopedFeatureList scoped_features_;
   TestingProfileManager profile_manager_;
   raw_ptr<TestingProfile> profile_;
   raw_ptr<TestingProfile> other_profile_;
@@ -148,24 +141,9 @@ class DataControlsRulesServiceTest : public testing::Test {
   std::unique_ptr<content::WebContents> incognito_web_contents_;
 };
 
-class DataControlsRulesServiceScreenshotFeatureEnabledTest
-    : public DataControlsRulesServiceTest {
- public:
-  DataControlsRulesServiceScreenshotFeatureEnabledTest()
-      : DataControlsRulesServiceTest(true) {}
-};
-
-class DataControlsRulesServiceScreenshotFeatureDisabledTest
-    : public DataControlsRulesServiceTest {
- public:
-  DataControlsRulesServiceScreenshotFeatureDisabledTest()
-      : DataControlsRulesServiceTest(false) {}
-};
-
 }  // namespace
 
-TEST_F(DataControlsRulesServiceScreenshotFeatureEnabledTest,
-       VerdictsForAllRestrictions) {
+TEST_F(DataControlsRulesServiceTest, VerdictsForAllRestrictions) {
   SetDataControls(profile()->GetPrefs(), {R"({
                     "name": "block",
                     "rule_id": "1234",
@@ -174,6 +152,7 @@ TEST_F(DataControlsRulesServiceScreenshotFeatureEnabledTest,
                     },
                     "restrictions": [
                       {"class": "PRINTING", "level": "BLOCK"},
+                      {"class": "FILE_DOWNLOAD", "level": "BLOCK"},
                       {"class": "CLIPBOARD", "level": "BLOCK"},
                       {"class": "SCREENSHOT", "level": "BLOCK"}
                     ]
@@ -183,10 +162,12 @@ TEST_F(DataControlsRulesServiceScreenshotFeatureEnabledTest,
                          ->GetPrintVerdict(google_url()));
   ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
                          ->GetForBrowserContext(profile())
+                         ->GetDownloadVerdict(google_url()));
+  ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
+                         ->GetForBrowserContext(profile())
                          ->GetPasteVerdict(
                              /*source*/ google_url_endpoint(),
-                             /*destination*/ empty_endpoint(),
-                             /*metadata*/ {}));
+                             /*destination*/ empty_endpoint()));
   ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
                          ->GetForBrowserContext(profile())
                          ->GetCopyToOSClipboardVerdict(
@@ -200,52 +181,18 @@ TEST_F(DataControlsRulesServiceScreenshotFeatureEnabledTest,
                   ->BlockScreenshots(google_url()));
 }
 
-TEST_F(DataControlsRulesServiceScreenshotFeatureDisabledTest,
-       NoVerdictsForScreenshotRestriction) {
-  SetDataControls(profile()->GetPrefs(), {R"({
-                    "name": "block",
-                    "rule_id": "1234",
-                    "sources": {
-                      "urls": ["google.com"]
-                    },
-                    "restrictions": [
-                      {"class": "PRINTING", "level": "BLOCK"},
-                      {"class": "CLIPBOARD", "level": "BLOCK"},
-                      {"class": "SCREENSHOT", "level": "BLOCK"}
-                    ]
-                  })"});
-  ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
-                         ->GetForBrowserContext(profile())
-                         ->GetPrintVerdict(google_url()));
-  ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
-                         ->GetForBrowserContext(profile())
-                         ->GetPasteVerdict(
-                             /*source*/ google_url_endpoint(),
-                             /*destination*/ empty_endpoint(),
-                             /*metadata*/ {}));
-  ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
-                         ->GetForBrowserContext(profile())
-                         ->GetCopyToOSClipboardVerdict(
-                             /*source*/ google_url()));
-  ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
-                         ->GetForBrowserContext(profile())
-                         ->GetCopyRestrictedBySourceVerdict(
-                             /*source*/ google_url()));
-  EXPECT_FALSE(ChromeRulesServiceFactory::GetInstance()
-                   ->GetForBrowserContext(profile())
-                   ->BlockScreenshots(google_url()));
-}
-
 TEST_F(DataControlsRulesServiceTest, NoRuleSet) {
   ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                       ->GetForBrowserContext(profile())
                       ->GetPrintVerdict(google_url()));
   ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                       ->GetForBrowserContext(profile())
+                      ->GetDownloadVerdict(google_url()));
+  ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
+                      ->GetForBrowserContext(profile())
                       ->GetPasteVerdict(
                           /*source*/ google_url_endpoint(),
-                          /*destination*/ empty_endpoint(),
-                          /*metadata*/ {}));
+                          /*destination*/ empty_endpoint()));
   ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                       ->GetForBrowserContext(profile())
                       ->GetCopyToOSClipboardVerdict(
@@ -270,6 +217,7 @@ TEST_F(DataControlsRulesServiceTest, SourceURL) {
                       "restrictions": [
                         {"class": "CLIPBOARD", "level": "BLOCK"},
                         {"class": "PRINTING", "level": "BLOCK"},
+                        {"class": "FILE_DOWNLOAD", "level": "BLOCK"},
                         {"class": "SCREENSHOT", "level": "BLOCK"}
                       ]
                     })"});
@@ -278,16 +226,17 @@ TEST_F(DataControlsRulesServiceTest, SourceURL) {
                            ->GetPrintVerdict(google_url()));
     ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(profile())
+                           ->GetDownloadVerdict(google_url()));
+    ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
+                           ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ google_url_endpoint(),
-                               /*destination*/ empty_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ google_url_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ google_url_endpoint()));
     ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(profile())
                            ->GetCopyToOSClipboardVerdict(
@@ -311,6 +260,7 @@ TEST_F(DataControlsRulesServiceTest, SourceURL) {
                       "restrictions": [
                         {"class": "CLIPBOARD", "level": "WARN"},
                         {"class": "PRINTING", "level": "WARN"},
+                        {"class": "FILE_DOWNLOAD", "level": "WARN"},
                         {"class": "SCREENSHOT", "level": "WARN"}
                       ]
                     })"});
@@ -319,16 +269,17 @@ TEST_F(DataControlsRulesServiceTest, SourceURL) {
                           ->GetPrintVerdict(google_url()));
     ExpectWarnVerdict(ChromeRulesServiceFactory::GetInstance()
                           ->GetForBrowserContext(profile())
+                          ->GetDownloadVerdict(google_url()));
+    ExpectWarnVerdict(ChromeRulesServiceFactory::GetInstance()
+                          ->GetForBrowserContext(profile())
                           ->GetPasteVerdict(
                               /*source*/ google_url_endpoint(),
-                              /*destination*/ empty_endpoint(),
-                              /*metadata*/ {}));
+                              /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ google_url_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ google_url_endpoint()));
     ExpectWarnVerdict(ChromeRulesServiceFactory::GetInstance()
                           ->GetForBrowserContext(profile())
                           ->GetCopyToOSClipboardVerdict(
@@ -355,6 +306,7 @@ TEST_F(DataControlsRulesServiceTest, SourceURL) {
                       "restrictions": [
                         {"class": "CLIPBOARD", "level": "ALLOW"},
                         {"class": "PRINTING", "level": "ALLOW"},
+                        {"class": "FILE_DOWNLOAD", "level": "ALLOW"},
                         {"class": "SCREENSHOT", "level": "ALLOW"}
                       ]
                     })",
@@ -367,6 +319,7 @@ TEST_F(DataControlsRulesServiceTest, SourceURL) {
                       "restrictions": [
                         {"class": "CLIPBOARD", "level": "WARN"},
                         {"class": "PRINTING", "level": "WARN"},
+                        {"class": "FILE_DOWNLOAD", "level": "WARN"},
                         {"class": "SCREENSHOT", "level": "BLOCK"}
                       ]
                     })"});
@@ -375,16 +328,17 @@ TEST_F(DataControlsRulesServiceTest, SourceURL) {
                            ->GetPrintVerdict(google_url()));
     ExpectAllowVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(profile())
+                           ->GetDownloadVerdict(google_url()));
+    ExpectAllowVerdict(ChromeRulesServiceFactory::GetInstance()
+                           ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ google_url_endpoint(),
-                               /*destination*/ empty_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ google_url_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ google_url_endpoint()));
     ExpectAllowVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(profile())
                            ->GetCopyToOSClipboardVerdict(
@@ -416,14 +370,12 @@ TEST_F(DataControlsRulesServiceTest, DestinationURL) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ empty_endpoint(),
-                               /*destination*/ google_url_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -450,14 +402,12 @@ TEST_F(DataControlsRulesServiceTest, DestinationURL) {
                           ->GetForBrowserContext(profile())
                           ->GetPasteVerdict(
                               /*source*/ empty_endpoint(),
-                              /*destination*/ google_url_endpoint(),
-                              /*metadata*/ {}));
+                              /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -496,14 +446,12 @@ TEST_F(DataControlsRulesServiceTest, DestinationURL) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ empty_endpoint(),
-                               /*destination*/ google_url_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -532,14 +480,12 @@ TEST_F(DataControlsRulesServiceTest, SourceIncognito) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ incognito_endpoint(),
-                               /*destination*/ empty_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ incognito_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ incognito_endpoint()));
     ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(incognito_profile())
                            ->GetCopyToOSClipboardVerdict(
@@ -580,14 +526,12 @@ TEST_F(DataControlsRulesServiceTest, SourceIncognito) {
                           ->GetForBrowserContext(profile())
                           ->GetPasteVerdict(
                               /*source*/ incognito_endpoint(),
-                              /*destination*/ empty_endpoint(),
-                              /*metadata*/ {}));
+                              /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ incognito_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ incognito_endpoint()));
     ExpectWarnVerdict(ChromeRulesServiceFactory::GetInstance()
                           ->GetForBrowserContext(incognito_profile())
                           ->GetCopyToOSClipboardVerdict(
@@ -642,14 +586,12 @@ TEST_F(DataControlsRulesServiceTest, SourceIncognito) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ incognito_endpoint(),
-                               /*destination*/ empty_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ incognito_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ incognito_endpoint()));
     ExpectAllowVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(incognito_profile())
                            ->GetCopyToOSClipboardVerdict(
@@ -691,14 +633,12 @@ TEST_F(DataControlsRulesServiceTest, DestinationIncognito) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ empty_endpoint(),
-                               /*destination*/ incognito_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ incognito_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ incognito_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -724,14 +664,12 @@ TEST_F(DataControlsRulesServiceTest, DestinationIncognito) {
                           ->GetForBrowserContext(profile())
                           ->GetPasteVerdict(
                               /*source*/ empty_endpoint(),
-                              /*destination*/ incognito_endpoint(),
-                              /*metadata*/ {}));
+                              /*destination*/ incognito_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ incognito_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -770,14 +708,12 @@ TEST_F(DataControlsRulesServiceTest, DestinationIncognito) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ empty_endpoint(),
-                               /*destination*/ incognito_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ incognito_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ incognito_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -805,14 +741,12 @@ TEST_F(DataControlsRulesServiceTest, OSClipboardDestination) {
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ google_url_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(profile())
                            ->GetCopyToOSClipboardVerdict(
@@ -838,14 +772,12 @@ TEST_F(DataControlsRulesServiceTest, OSClipboardDestination) {
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ google_url_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectWarnVerdict(ChromeRulesServiceFactory::GetInstance()
                           ->GetForBrowserContext(profile())
                           ->GetCopyToOSClipboardVerdict(
@@ -884,14 +816,12 @@ TEST_F(DataControlsRulesServiceTest, OSClipboardDestination) {
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ google_url_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectAllowVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(profile())
                            ->GetCopyToOSClipboardVerdict(
@@ -919,14 +849,12 @@ TEST_F(DataControlsRulesServiceTest, NonOSClipboardDestination) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ empty_endpoint(),
-                               /*destination*/ google_url_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -952,14 +880,12 @@ TEST_F(DataControlsRulesServiceTest, NonOSClipboardDestination) {
                           ->GetForBrowserContext(profile())
                           ->GetPasteVerdict(
                               /*source*/ empty_endpoint(),
-                              /*destination*/ google_url_endpoint(),
-                              /*metadata*/ {}));
+                              /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -998,14 +924,12 @@ TEST_F(DataControlsRulesServiceTest, NonOSClipboardDestination) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ empty_endpoint(),
-                               /*destination*/ google_url_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -1033,14 +957,12 @@ TEST_F(DataControlsRulesServiceTest, SourceOtherProfile) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ other_profile_endpoint(),
-                               /*destination*/ empty_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ other_profile_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ other_profile_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(incognito_profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -1074,14 +996,12 @@ TEST_F(DataControlsRulesServiceTest, SourceOtherProfile) {
                           ->GetForBrowserContext(profile())
                           ->GetPasteVerdict(
                               /*source*/ other_profile_endpoint(),
-                              /*destination*/ empty_endpoint(),
-                              /*metadata*/ {}));
+                              /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ other_profile_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ other_profile_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(incognito_profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -1128,14 +1048,12 @@ TEST_F(DataControlsRulesServiceTest, SourceOtherProfile) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ other_profile_endpoint(),
-                               /*destination*/ empty_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ other_profile_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ other_profile_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(incognito_profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -1171,14 +1089,12 @@ TEST_F(DataControlsRulesServiceTest, DestinationOtherProfile) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ empty_endpoint(),
-                               /*destination*/ other_profile_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ other_profile_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ other_profile_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -1204,14 +1120,12 @@ TEST_F(DataControlsRulesServiceTest, DestinationOtherProfile) {
                           ->GetForBrowserContext(profile())
                           ->GetPasteVerdict(
                               /*source*/ empty_endpoint(),
-                              /*destination*/ other_profile_endpoint(),
-                              /*metadata*/ {}));
+                              /*destination*/ other_profile_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ other_profile_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -1250,14 +1164,12 @@ TEST_F(DataControlsRulesServiceTest, DestinationOtherProfile) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ empty_endpoint(),
-                               /*destination*/ other_profile_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ other_profile_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ other_profile_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -1285,14 +1197,12 @@ TEST_F(DataControlsRulesServiceTest, OSClipboardSource) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ empty_endpoint(),
-                               /*destination*/ google_url_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -1318,14 +1228,12 @@ TEST_F(DataControlsRulesServiceTest, OSClipboardSource) {
                           ->GetForBrowserContext(profile())
                           ->GetPasteVerdict(
                               /*source*/ empty_endpoint(),
-                              /*destination*/ google_url_endpoint(),
-                              /*metadata*/ {}));
+                              /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -1364,14 +1272,12 @@ TEST_F(DataControlsRulesServiceTest, OSClipboardSource) {
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ empty_endpoint(),
-                               /*destination*/ google_url_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ google_url_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ google_url_endpoint(),
-                            /*destination*/ empty_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ empty_endpoint()));
     ExpectNoVerdict(ChromeRulesServiceFactory::GetInstance()
                         ->GetForBrowserContext(profile())
                         ->GetCopyToOSClipboardVerdict(
@@ -1399,14 +1305,12 @@ TEST_F(DataControlsRulesServiceTest, NonOSClipboardSource) {
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ google_url_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ google_url_endpoint()));
     ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ google_url_endpoint(),
-                               /*destination*/ empty_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ empty_endpoint()));
     ExpectBlockVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(profile())
                            ->GetCopyToOSClipboardVerdict(
@@ -1432,14 +1336,12 @@ TEST_F(DataControlsRulesServiceTest, NonOSClipboardSource) {
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ google_url_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ google_url_endpoint()));
     ExpectWarnVerdict(ChromeRulesServiceFactory::GetInstance()
                           ->GetForBrowserContext(profile())
                           ->GetPasteVerdict(
                               /*source*/ google_url_endpoint(),
-                              /*destination*/ empty_endpoint(),
-                              /*metadata*/ {}));
+                              /*destination*/ empty_endpoint()));
     ExpectWarnVerdict(ChromeRulesServiceFactory::GetInstance()
                           ->GetForBrowserContext(profile())
                           ->GetCopyToOSClipboardVerdict(
@@ -1478,14 +1380,12 @@ TEST_F(DataControlsRulesServiceTest, NonOSClipboardSource) {
                         ->GetForBrowserContext(profile())
                         ->GetPasteVerdict(
                             /*source*/ empty_endpoint(),
-                            /*destination*/ google_url_endpoint(),
-                            /*metadata*/ {}));
+                            /*destination*/ google_url_endpoint()));
     ExpectAllowVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(profile())
                            ->GetPasteVerdict(
                                /*source*/ google_url_endpoint(),
-                               /*destination*/ empty_endpoint(),
-                               /*metadata*/ {}));
+                               /*destination*/ empty_endpoint()));
     ExpectAllowVerdict(ChromeRulesServiceFactory::GetInstance()
                            ->GetForBrowserContext(profile())
                            ->GetCopyToOSClipboardVerdict(

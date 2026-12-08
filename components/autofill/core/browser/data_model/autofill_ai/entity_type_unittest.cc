@@ -4,21 +4,71 @@
 
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
 
+#include "base/test/scoped_feature_list.h"
+#include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_type_test_api.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
 namespace autofill {
 namespace {
 
+using ::testing::AnyOf;
+using ::testing::Contains;
+using ::testing::Each;
 using ::testing::ElementsAre;
+using ::testing::Eq;
+using ::testing::IsSubsetOf;
+using ::testing::ResultOf;
 using ::testing::UnorderedElementsAre;
+using ::testing::ValuesIn;
 
-TEST(AutofillAttributeTypeTest, Relationships) {
+class AutofillAttributeTypeTest_FieldTypeRelations
+    : public testing::TestWithParam<AttributeType> {};
+
+INSTANTIATE_TEST_SUITE_P(,
+                         AutofillAttributeTypeTest_FieldTypeRelations,
+                         ValuesIn(DenseSet<AttributeType>::all()));
+
+// Tests the co-domain of AttributeType::field_type().
+TEST_P(AutofillAttributeTypeTest_FieldTypeRelations, FieldType) {
+  AttributeType at = GetParam();
+  EXPECT_THAT(at.field_type(), AnyOf(ResultOf(&GroupTypeOfFieldType,
+                                              FieldTypeGroup::kAutofillAi),
+                                     Eq(NAME_FULL)));
+}
+
+// Tests the co-domain of AttributeType::field_subtypes().
+TEST_P(AutofillAttributeTypeTest_FieldTypeRelations, FieldSubtypes) {
+  AttributeType at = GetParam();
+  EXPECT_THAT(
+      at.field_subtypes(),
+      AnyOf(Each(ResultOf(&GroupTypeOfFieldType, FieldTypeGroup::kAutofillAi)),
+            Each(ResultOf(&GroupTypeOfFieldType, FieldTypeGroup::kName))));
+  EXPECT_THAT(at.field_subtypes(), Contains(at.field_type()));
+}
+
+// Tests the co-domain of AttributeType::storable_field_types().
+TEST_P(AutofillAttributeTypeTest_FieldTypeRelations, StorableFieldTypes) {
+  AttributeType at = GetParam();
+  EXPECT_THAT(test_api(at).storable_field_types(),
+              IsSubsetOf(at.field_subtypes()));
+  EXPECT_THAT(test_api(at).storable_field_types(), Contains(at.field_type()));
+}
+
+TEST(AutofillAttributeTypeTest, Relationships_PassportName) {
   AttributeType a = AttributeType(AttributeTypeName::kPassportName);
   EXPECT_EQ(a.entity_type(), EntityType(EntityTypeName::kPassport));
-  EXPECT_EQ(a.field_type(), PASSPORT_NAME_TAG);
-  EXPECT_EQ(a, AttributeType::FromFieldType(PASSPORT_NAME_TAG));
+  EXPECT_THAT(a.field_subtypes(),
+              UnorderedElementsAre(
+                  NAME_HONORIFIC_PREFIX, NAME_FIRST, NAME_MIDDLE, NAME_LAST,
+                  NAME_LAST_PREFIX, NAME_LAST_CORE, NAME_LAST_FIRST,
+                  NAME_LAST_SECOND, NAME_LAST_CONJUNCTION, NAME_MIDDLE_INITIAL,
+                  NAME_FULL, NAME_SUFFIX, ALTERNATIVE_FAMILY_NAME,
+                  ALTERNATIVE_GIVEN_NAME, ALTERNATIVE_FULL_NAME));
 }
 
 TEST(AutofillAttributeTypeTest, IsObfuscated) {
@@ -35,7 +85,7 @@ TEST(AutofillEntityTypeTest, Attributes) {
               UnorderedElementsAre(AttributeType(kPassportName),
                                    AttributeType(kPassportNumber),
                                    AttributeType(kPassportCountry),
-                                   AttributeType(kPassportExpiryDate),
+                                   AttributeType(kPassportExpirationDate),
                                    AttributeType(kPassportIssueDate)));
   ASSERT_FALSE(e.attributes().empty());
 }
@@ -43,22 +93,16 @@ TEST(AutofillEntityTypeTest, Attributes) {
 TEST(AutofillEntityTypeTest, ImportConstraints) {
   using enum AttributeTypeName;
   EntityType e = EntityType(EntityTypeName::kPassport);
-  EXPECT_THAT(e.import_constraints(),
-              UnorderedElementsAre(
-                  UnorderedElementsAre(AttributeType(kPassportNumber),
-                                       AttributeType(kPassportName)),
-                  UnorderedElementsAre(AttributeType(kPassportNumber),
-                                       AttributeType(kPassportCountry)),
-                  UnorderedElementsAre(AttributeType(kPassportNumber),
-                                       AttributeType(kPassportExpiryDate))));
+  EXPECT_THAT(e.import_constraints(), UnorderedElementsAre(UnorderedElementsAre(
+                                          AttributeType(kPassportNumber))));
 }
 
 TEST(AutofillEntityTypeTest, MergeConstraints) {
   using enum AttributeTypeName;
   EntityType e = EntityType(EntityTypeName::kPassport);
-  EXPECT_THAT(e.merge_constraints(), ElementsAre(UnorderedElementsAre(
-                                         AttributeType(kPassportNumber),
-                                         AttributeType(kPassportExpiryDate))));
+  EXPECT_THAT(
+      e.merge_constraints(),
+      ElementsAre(UnorderedElementsAre(AttributeType(kPassportNumber))));
 }
 
 TEST(AutofillEntityTypeTest, StrikeKeys) {
@@ -81,15 +125,26 @@ TEST(AutofillEntityTypeTest, DisambiguationOrder) {
                                               AttributeType(rhs));
   };
   EXPECT_TRUE(lt(kPassportName, kPassportCountry));
-  EXPECT_TRUE(lt(kPassportCountry, kPassportExpiryDate));
+  EXPECT_TRUE(lt(kPassportCountry, kPassportExpirationDate));
   EXPECT_TRUE(lt(kPassportCountry, kPassportIssueDate));
   EXPECT_TRUE(lt(kPassportCountry, kPassportNumber));
   EXPECT_FALSE(lt(kPassportNumber, kPassportIssueDate));
 }
 
-TEST(AutofillEntityTypeTest, Syncable) {
+TEST(AutofillEntityTypeTest, Disabled) {
   using enum EntityTypeName;
-  EXPECT_FALSE(EntityType(kPassport).syncable());
+  EXPECT_TRUE(EntityType(kPassport).enabled());
+  EXPECT_TRUE(EntityType(kDriversLicense).enabled());
+  EXPECT_TRUE(EntityType(kVehicle).enabled());
+}
+
+// Tests that specifying an "excluded geo-ip" disables the entity in countries
+// with that geo ip.
+TEST(AutofillEntityTypeTest, EnabledWithCountryCode) {
+  EntityType e = EntityType(EntityTypeName::kNationalIdCard);
+  EXPECT_TRUE(e.enabled(GeoIpCountryCode("US")));
+  EXPECT_TRUE(e.enabled(GeoIpCountryCode("DE")));
+  EXPECT_FALSE(e.enabled(GeoIpCountryCode("IN")));
 }
 
 TEST(AutofillEntityTypeTest, EntityGetNameForI18n) {
@@ -103,11 +158,45 @@ TEST(AutofillEntityTypeTest, EntityGetNameForI18n) {
 TEST(AutofillEntityTypeTest, AttributeGetNameForI18n) {
   using enum AttributeTypeName;
   AttributeType a = AttributeType(kPassportCountry);
-  AttributeType b = AttributeType(kVehicleLicensePlate);
+  AttributeType b = AttributeType(kVehiclePlateNumber);
   AttributeType c = AttributeType(kDriversLicenseExpirationDate);
   EXPECT_EQ(a.GetNameForI18n(), u"Country");
   EXPECT_EQ(b.GetNameForI18n(), u"License plate");
   EXPECT_EQ(c.GetNameForI18n(), u"Expiration date");
+}
+
+TEST(AutofillEntityTypeTest, DataType) {
+  using enum AttributeTypeName;
+  AttributeType a = AttributeType(kPassportName);
+  AttributeType b = AttributeType(kPassportCountry);
+  AttributeType c = AttributeType(kDriversLicenseIssueDate);
+  AttributeType d = AttributeType(kDriversLicenseState);
+  AttributeType e = AttributeType(kVehicleMake);
+  EXPECT_EQ(a.data_type(), AttributeType::DataType::kName);
+  EXPECT_EQ(b.data_type(), AttributeType::DataType::kCountry);
+  EXPECT_EQ(c.data_type(), AttributeType::DataType::kDate);
+  EXPECT_EQ(d.data_type(), AttributeType::DataType::kState);
+  EXPECT_EQ(e.data_type(), AttributeType::DataType::kString);
+}
+
+TEST(AutofillEntityTypeTest, ReadOnly) {
+  using enum EntityTypeName;
+  EXPECT_FALSE(EntityType(kPassport).read_only());
+  EXPECT_TRUE(EntityType(kFlightReservation).read_only());
+}
+
+// Tests that `EntityType` and `AttributeType` can be used in
+// `absl::flat_hash_map`.
+TEST(AutofillEntityTypeTest, CanBeUsedInAbslFlatHashMap) {
+  absl::flat_hash_map<EntityType, int> entity_type_map;
+  auto passport = EntityType(EntityTypeName::kPassport);
+  entity_type_map[passport] = 1;
+  EXPECT_EQ(entity_type_map[passport], 1);
+
+  absl::flat_hash_map<AttributeType, int> attribute_type_map;
+  auto passport_name = AttributeType(AttributeTypeName::kPassportName);
+  attribute_type_map[passport_name] = 2;
+  EXPECT_EQ(attribute_type_map[passport_name], 2);
 }
 
 }  // namespace

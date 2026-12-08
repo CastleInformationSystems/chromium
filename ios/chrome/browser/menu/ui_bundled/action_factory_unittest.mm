@@ -6,7 +6,6 @@
 
 #import "base/apple/foundation_util.h"
 #import "base/test/metrics/histogram_tester.h"
-#import "base/test/scoped_feature_list.h"
 #import "base/test/task_environment.h"
 #import "components/tab_groups/tab_group_id.h"
 #import "components/tab_groups/tab_group_visual_data.h"
@@ -17,6 +16,7 @@
 #import "ios/chrome/browser/shared/model/web_state_list/tab_group.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
+#import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "testing/gmock/include/gmock/gmock.h"
 #import "testing/gtest/include/gtest/gtest.h"
@@ -46,7 +46,6 @@ class ActionFactoryTest : public PlatformTest {
         CGSizeMake(10, 10), [UIColor blueColor]);
   }
 
-  base::test::ScopedFeatureList feature_list_;
   base::test::TaskEnvironment task_environment_;
   base::HistogramTester histogram_tester_;
   NSString* test_title_;
@@ -367,11 +366,12 @@ TEST_F(ActionFactoryTest, CloseAllTabsAction) {
 
   UIImage* expectedImage =
       DefaultSymbolWithPointSize(kXMarkSymbol, kSymbolActionPointSize);
-  NSString* expectedTitle =
-      IsTabGroupSyncEnabled()
-          ? l10n_util::GetNSString(
-                IDS_IOS_CONTENT_CONTEXT_CLOSEALLTABSANDGROUPS)
-          : l10n_util::GetNSString(IDS_IOS_CONTENT_CONTEXT_CLOSEALLTABS);
+
+  int titleID = base::FeatureList::IsEnabled(kTabSwitcherOverflowMenu)
+                    ? IDS_IOS_INACTIVE_TABS_CLOSE_ALL_CONFIRMATION_OPTION
+                    : IDS_IOS_CONTENT_CONTEXT_CLOSEALLTABSANDGROUPS;
+
+  NSString* expectedTitle = l10n_util::GetNSString(titleID);
 
   UIAction* action = [factory actionToCloseAllTabsWithBlock:^{
   }];
@@ -400,11 +400,6 @@ TEST_F(ActionFactoryTest, SelectTabsAction) {
 // Tests that the add to new group action has the right title and image when in
 // a submenu.
 TEST_F(ActionFactoryTest, AddTabsToNewGroupInSubmenuAction) {
-  feature_list_.InitWithFeatures({kTabGroupsIPad, kModernTabStrip}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -425,11 +420,6 @@ TEST_F(ActionFactoryTest, AddTabsToNewGroupInSubmenuAction) {
 // Tests that the add to new group action has the right title and image when
 // *not* in a submenu.
 TEST_F(ActionFactoryTest, AddTabsToNewGroupOutOfMenuAction) {
-  feature_list_.InitWithFeatures({kTabGroupsIPad, kModernTabStrip}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -450,11 +440,6 @@ TEST_F(ActionFactoryTest, AddTabsToNewGroupOutOfMenuAction) {
 // Tests the different sub elements of the menu when adding to a group with
 // different groups available.
 TEST_F(ActionFactoryTest, AddTabsToGroupSeveralGroups) {
-  feature_list_.InitWithFeatures({kTabGroupsIPad, kModernTabStrip}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -506,11 +491,6 @@ TEST_F(ActionFactoryTest, AddTabsToGroupSeveralGroups) {
 // Tests the different sub elements of the menu when adding to a group with no
 // group available.
 TEST_F(ActionFactoryTest, AddTabsToGroupNoGroups) {
-  feature_list_.InitWithFeatures({kTabGroupsIPad, kModernTabStrip}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -534,12 +514,6 @@ TEST_F(ActionFactoryTest, AddTabsToGroupNoGroups) {
 
 // Tests the different sub elements of the menu when moving a tab to a group.
 TEST_F(ActionFactoryTest, MoveTabFromGroup) {
-  feature_list_.InitWithFeatures(
-      {kTabGroupsIPad, kModernTabStrip, kTabGroupSync}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -590,12 +564,6 @@ TEST_F(ActionFactoryTest, MoveTabFromGroup) {
 
 // Tests that the ungroup tab group action has the right title and image.
 TEST_F(ActionFactoryTest, UngroupTabGroup) {
-  feature_list_.InitWithFeatures(
-      {kTabGroupsIPad, kModernTabStrip, kTabGroupSync}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -613,12 +581,6 @@ TEST_F(ActionFactoryTest, UngroupTabGroup) {
 
 // Tests that the delete tab group action has the right title and image.
 TEST_F(ActionFactoryTest, DeleteTabGroup) {
-  feature_list_.InitWithFeatures(
-      {kTabGroupsIPad, kModernTabStrip, kTabGroupSync}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -637,12 +599,6 @@ TEST_F(ActionFactoryTest, DeleteTabGroup) {
 
 // Tests that the close tab group action has the right title and image.
 TEST_F(ActionFactoryTest, CloseTabGroup) {
-  feature_list_.InitWithFeatures(
-      {kTabGroupsIPad, kModernTabStrip, kTabGroupSync}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -661,12 +617,6 @@ TEST_F(ActionFactoryTest, CloseTabGroup) {
 
 // Tests that the manage tab group action has the right title and image.
 TEST_F(ActionFactoryTest, ManageTabGroup) {
-  feature_list_.InitWithFeatures(
-      {kTabGroupsIPad, kModernTabStrip, kTabGroupSync}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -684,12 +634,6 @@ TEST_F(ActionFactoryTest, ManageTabGroup) {
 
 // Tests that the share tab group action has the right title and image.
 TEST_F(ActionFactoryTest, ShareTabGroup) {
-  feature_list_.InitWithFeatures(
-      {kTabGroupsIPad, kModernTabStrip, kTabGroupSync}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -707,12 +651,6 @@ TEST_F(ActionFactoryTest, ShareTabGroup) {
 
 // Tests that the leave shared tab group action has the right title and image.
 TEST_F(ActionFactoryTest, LeaveSharedTabGroup) {
-  feature_list_.InitWithFeatures(
-      {kTabGroupsIPad, kModernTabStrip, kTabGroupSync}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -731,12 +669,6 @@ TEST_F(ActionFactoryTest, LeaveSharedTabGroup) {
 
 // Tests that the delete shared tab group action has the right title and image.
 TEST_F(ActionFactoryTest, DeleteSharedTabGroup) {
-  feature_list_.InitWithFeatures(
-      {kTabGroupsIPad, kModernTabStrip, kTabGroupSync}, {});
-  if (!IsTabGroupInGridEnabled()) {
-    // Disabled on iPadOS 16.
-    return;
-  }
   ActionFactory* factory =
       [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
 
@@ -751,4 +683,18 @@ TEST_F(ActionFactoryTest, DeleteSharedTabGroup) {
   EXPECT_NSEQ(expectedTitle, action.title);
   EXPECT_EQ(expectedImage, action.image);
   EXPECT_EQ(UIMenuElementAttributesDestructive, action.attributes);
+}
+
+// Tests that the open image in Gemini action has the correct attributes.
+TEST_F(ActionFactoryTest, OpenImageInGemini) {
+  ActionFactory* factory =
+      [[ActionFactory alloc] initWithScenario:kTestMenuScenario];
+
+  NSString* expectedTitle =
+      l10n_util::GetNSString(IDS_IOS_GEMINI_IMAGE_CONTEXT_MENU_ENTRY_POINT);
+
+  UIAction* action = [factory actionToOpenImageInGeminiWithBlock:nil];
+
+  EXPECT_NSEQ(expectedTitle, action.title);
+  EXPECT_NE(nil, action.image);
 }

@@ -6,16 +6,22 @@
 
 #import "base/check_op.h"
 #import "base/feature_list.h"
+#import "base/files/file_path.h"
 #import "base/functional/callback_helpers.h"
-#import "base/memory/ptr_util.h"
+#import "base/strings/sys_string_conversions.h"
 #import "components/policy/core/common/policy_pref_names.h"
 #import "components/prefs/pref_service.h"
+#import "ios/chrome/browser/download/model/auto_deletion/auto_deletion_service.h"
+#import "ios/chrome/browser/download/model/download_directory_util.h"
+#import "ios/chrome/browser/download/model/download_file_service.h"
+#import "ios/chrome/browser/download/model/download_file_service_factory.h"
 #import "ios/chrome/browser/download/model/download_manager_tab_helper_delegate.h"
 #import "ios/chrome/browser/drive/model/drive_availability.h"
 #import "ios/chrome/browser/drive/model/drive_policy.h"
 #import "ios/chrome/browser/drive/model/drive_service_factory.h"
 #import "ios/chrome/browser/drive/model/drive_tab_helper.h"
 #import "ios/chrome/browser/drive/model/upload_task.h"
+#import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list_factory.h"
@@ -29,6 +35,10 @@
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/web/public/download/download_task.h"
 #import "ui/base/l10n/l10n_util_mac.h"
+
+namespace {
+
+}  // namespace
 
 DownloadManagerTabHelper::DownloadManagerTabHelper(web::WebState* web_state)
     : web_state_(web_state) {
@@ -45,6 +55,7 @@ DownloadManagerTabHelper::~DownloadManagerTabHelper() {
   if (task_) {
     task_->RemoveObserver(this);
     task_ = nullptr;
+    task_final_file_path_.clear();
   }
 }
 
@@ -96,6 +107,7 @@ void DownloadManagerTabHelper::SetCurrentDownload(
   if (!task) {
     task_->RemoveObserver(this);
     task_ = nullptr;
+    task_final_file_path_.clear();
     return;
   }
 
@@ -109,6 +121,11 @@ void DownloadManagerTabHelper::SetCurrentDownload(
       downloadManagerTabHelper:this
        decidePolicyForDownload:task_ptr
              completionHandler:base::CallbackToBlock(std::move(callback))];
+}
+
+const base::FilePath& DownloadManagerTabHelper::GetDownloadTaskFinalFilePath()
+    const {
+  return task_final_file_path_;
 }
 
 void DownloadManagerTabHelper::SetDelegate(
@@ -141,6 +158,20 @@ web::DownloadTask* DownloadManagerTabHelper::GetActiveDownloadTask() {
   return task_.get();
 }
 
+void DownloadManagerTabHelper::CleanupCurrentDownload() {
+  if (delegate_ && delegate_started_) {
+    delegate_started_ = false;
+    [delegate_ downloadManagerTabHelper:this didCleanupDownload:task_.get()];
+  }
+
+  if (task_) {
+    task_->RemoveObserver(this);
+    // Defer task destruction to avoid clearing ObserverList during iteration.
+    ScheduleTaskDestruction();
+    task_final_file_path_.clear();
+  }
+}
+
 void DownloadManagerTabHelper::AdaptToFullscreen(bool adapt_to_fullscreen) {
   if (delegate_ && delegate_started_) {
     [delegate_ downloadManagerTabHelper:this
@@ -150,7 +181,7 @@ void DownloadManagerTabHelper::AdaptToFullscreen(bool adapt_to_fullscreen) {
 
 bool DownloadManagerTabHelper::WillDownloadTaskBeSavedToDrive() const {
   DriveTabHelper* drive_tab_helper =
-      DriveTabHelper::GetOrCreateForWebState(task_->GetWebState());
+      DriveTabHelper::FromWebState(task_->GetWebState());
   UploadTask* upload_task =
       drive_tab_helper->GetUploadTaskForDownload(task_.get());
   return upload_task && !upload_task->IsDone();
@@ -188,6 +219,7 @@ void DownloadManagerTabHelper::WebStateDestroyed(web::WebState* web_state) {
   if (task_) {
     task_->RemoveObserver(this);
     task_ = nullptr;
+    task_final_file_path_.clear();
   }
 }
 
@@ -197,15 +229,25 @@ void DownloadManagerTabHelper::OnDownloadUpdated(web::DownloadTask* task) {
   DCHECK_EQ(task, task_.get());
   switch (task->GetState()) {
     case web::DownloadTask::State::kCancelled:
-      if (delegate_ && delegate_started_) {
-        delegate_started_ = false;
-        [delegate_ downloadManagerTabHelper:this didCancelDownload:task_.get()];
-      }
-      task_->RemoveObserver(this);
-      task_ = nullptr;
+      CleanupCurrentDownload();
       break;
     case web::DownloadTask::State::kInProgress:
+      break;
     case web::DownloadTask::State::kComplete:
+      // If the download succeeded and the file will not be uploaded, move it to
+      // the appropriate folder.
+      if (!WillDownloadTaskBeSavedToDrive()) {
+        base::FilePath user_download_path;
+        GetDownloadsDirectory(&user_download_path);
+        base::FilePath base_file_name = task_->GenerateFileName();
+
+        GetDownloadFileService()->ResolveAvailableFilePath(
+            user_download_path, base_file_name,
+            base::BindOnce(
+                &DownloadManagerTabHelper::UseAvailableUserDocumentsPath,
+                weak_ptr_factory_.GetWeakPtr()));
+      }
+      break;
     case web::DownloadTask::State::kFailed:
     case web::DownloadTask::State::kFailedNotResumable:
       break;
@@ -222,6 +264,7 @@ void DownloadManagerTabHelper::DidCreateDownload(
   if (task_) {
     task_->RemoveObserver(this);
     task_ = nullptr;
+    task_final_file_path_.clear();
   }
   task_ = std::move(task);
   task_->AddObserver(this);
@@ -256,4 +299,75 @@ void DownloadManagerTabHelper::ShowRestrictDownloadSnackbar() {
              completionAction:nil];
 }
 
-WEB_STATE_USER_DATA_KEY_IMPL(DownloadManagerTabHelper)
+void DownloadManagerTabHelper::UseAvailableUserDocumentsPath(
+    base::FilePath user_documents_path) {
+  if (!task_) {
+    return;
+  }
+
+  task_final_file_path_ = std::move(user_documents_path);
+  base::FilePath task_path = task_->GetResponsePath();
+
+  GetDownloadFileService()->CheckFileExists(
+      task_path,
+      base::BindOnce(&DownloadManagerTabHelper::MoveToUserDocumentsIfFileExists,
+                     weak_ptr_factory_.GetWeakPtr(), task_path));
+}
+
+void DownloadManagerTabHelper::MoveToUserDocumentsIfFileExists(
+    base::FilePath task_path,
+    bool file_exists) {
+  if (!file_exists || !task_) {
+    return;
+  }
+
+  std::string download_id = base::SysNSStringToUTF8(task_->GetIdentifier());
+
+  GetDownloadFileService()->MoveDownloadFile(
+      download_id, task_path, GetDownloadTaskFinalFilePath(),
+      base::BindOnce(&DownloadManagerTabHelper::MoveComplete,
+                     weak_ptr_factory_.GetWeakPtr()));
+}
+
+void DownloadManagerTabHelper::MoveComplete(bool move_completed,
+                                            const std::string& download_id,
+                                            const base::FilePath& source_path,
+                                            const base::FilePath& final_path) {
+  DCHECK(move_completed);
+  MaybeScheduleFileForAutoDeletion();
+}
+
+void DownloadManagerTabHelper::MaybeScheduleFileForAutoDeletion() {
+  PrefService* localState = GetApplicationContext()->GetLocalState();
+  BOOL isAutoDeletionEnabled =
+      localState->GetBoolean(prefs::kDownloadAutoDeletionEnabled);
+  if (!IsDownloadAutoDeletionFeatureEnabled() || !isAutoDeletionEnabled) {
+    return;
+  }
+
+  auto_deletion::AutoDeletionService* service =
+      GetApplicationContext()->GetAutoDeletionService();
+  service->MarkTaskForDeletion(task_.get(), GetDownloadTaskFinalFilePath());
+}
+
+void DownloadManagerTabHelper::ScheduleTaskDestruction() {
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&DownloadManagerTabHelper::DestroyTask,
+                                weak_ptr_factory_.GetWeakPtr()));
+}
+
+void DownloadManagerTabHelper::DestroyTask() {
+  task_.reset();
+}
+
+DownloadFileService* DownloadManagerTabHelper::GetDownloadFileService() {
+  CHECK(web_state_);
+
+  ProfileIOS* profile =
+      ProfileIOS::FromBrowserState(web_state_->GetBrowserState());
+  DownloadFileService* download_file_service =
+      DownloadFileServiceFactory::GetForProfile(profile);
+
+  CHECK(download_file_service);
+  return download_file_service;
+}

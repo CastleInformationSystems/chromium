@@ -16,7 +16,6 @@
 #include "chrome/browser/ash/app_list/search/app_zero_state_provider.h"
 #include "chrome/browser/ash/app_list/search/arc/arc_app_shortcuts_search_provider.h"
 #include "chrome/browser/ash/app_list/search/arc/arc_playstore_search_provider.h"
-#include "chrome/browser/ash/app_list/search/assistant_text_search_provider.h"
 #include "chrome/browser/ash/app_list/search/desks_admin_template_provider.h"
 #include "chrome/browser/ash/app_list/search/files/drive_search_provider.h"
 #include "chrome/browser/ash/app_list/search/files/file_search_provider.h"
@@ -35,6 +34,7 @@
 #include "chrome/browser/ash/app_list/search/system_info/system_info_card_provider.h"
 #include "chrome/browser/ash/arc/arc_util.h"
 #include "chrome/browser/ash/drive/drive_integration_service.h"
+#include "chrome/browser/ash/drive/drive_integration_service_factory.h"
 #include "chrome/browser/ash/system_web_apps/apps/personalization_app/personalization_app_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
@@ -54,11 +54,9 @@ std::unique_ptr<SearchController> CreateSearchController(
     Profile* profile,
     AppListModelUpdater* model_updater,
     AppListControllerDelegate* list_controller,
-    ash::AppListNotifier* notifier,
-    ash::federated::FederatedServiceController* federated_service_controller) {
+    ash::AppListNotifier* notifier) {
   auto controller = std::make_unique<SearchController>(
-      model_updater, list_controller, notifier, profile,
-      federated_service_controller);
+      model_updater, list_controller, notifier, profile);
   controller->Initialize();
 
   // Add search providers.
@@ -68,7 +66,6 @@ std::unique_ptr<SearchController> CreateSearchController(
       controller->GetAppSearchDataSource()));
   controller->AddProvider(std::make_unique<OmniboxProvider>(
       profile, list_controller, LauncherSearchProviderTypes()));
-  controller->AddProvider(std::make_unique<AssistantTextSearchProvider>());
 
   // File search providers are added only when not in guest session and running
   // on Chrome OS.
@@ -77,20 +74,15 @@ std::unique_ptr<SearchController> CreateSearchController(
         profile, base::FileEnumerator::FileType::FILES |
                      base::FileEnumerator::FileType::DIRECTORIES));
     controller->AddProvider(std::make_unique<DriveSearchProvider>(profile));
-    if (search_features::IsLauncherSystemInfoAnswerCardsEnabled()) {
-      controller->AddProvider(
-          std::make_unique<SystemInfoCardProvider>(profile));
-    }
+    controller->AddProvider(std::make_unique<SystemInfoCardProvider>(profile));
     if (search_features::IsLauncherImageSearchEnabled()) {
       controller->AddProvider(
           std::make_unique<LocalImageSearchProvider>(profile));
     }
   }
 
-  if (app_list_features::IsLauncherPlayStoreSearchEnabled()) {
-    controller->AddProvider(std::make_unique<ArcPlayStoreSearchProvider>(
-        kMaxPlayStoreResults, profile, list_controller));
-  }
+  controller->AddProvider(std::make_unique<ArcPlayStoreSearchProvider>(
+      kMaxPlayStoreResults, profile, list_controller));
 
   if (arc::IsArcAllowedForProfile(profile)) {
     controller->AddProvider(std::make_unique<ArcAppShortcutsSearchProvider>(
@@ -110,9 +102,7 @@ std::unique_ptr<SearchController> CreateSearchController(
 
   controller->AddProvider(std::make_unique<KeyboardShortcutProvider>(profile));
 
-  if (base::FeatureList::IsEnabled(ash::features::kHelpAppLauncherSearch)) {
-    controller->AddProvider(std::make_unique<HelpAppProvider>(profile));
-  }
+  controller->AddProvider(std::make_unique<HelpAppProvider>(profile));
 
   controller->AddProvider(
       std::make_unique<HelpAppZeroStateProvider>(profile, notifier));

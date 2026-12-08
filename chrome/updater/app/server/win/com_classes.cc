@@ -55,8 +55,9 @@ class UpdaterAppStateImpl : public IDispatchImpl<IUpdaterAppState> {
   UpdaterAppStateImpl& operator=(const UpdaterAppStateImpl&) = delete;
 
   HRESULT RuntimeClassInitialize(const UpdateService::AppState& app_state) {
+    VLOG(2) << __func__;
     app_id_ = base::UTF8ToWide(app_state.app_id);
-    version_ = base::UTF8ToWide(app_state.version.GetString());
+    version_ = base::UTF8ToWide(app_state.version);
     ap_ = base::UTF8ToWide(app_state.ap);
     brand_code_ = base::UTF8ToWide(app_state.brand_code);
     brand_path_ = app_state.brand_path.value();
@@ -120,9 +121,13 @@ class UpdaterAppStateImpl : public IDispatchImpl<IUpdaterAppState> {
 
 }  // namespace
 
+UpdateStateImpl::UpdateStateImpl(const UpdateService::UpdateState& update_state)
+    : DYNAMICIIDSIMPL(IUpdateState)(GetUpdaterScope()),
+      update_state_(update_state) {}
+
 STDMETHODIMP UpdateStateImpl::get_state(LONG* state) {
   CHECK(state);
-  *state = static_cast<LONG>(update_state_.state);
+  *state = std::to_underlying(update_state_.state);
   return S_OK;
 }
 
@@ -136,10 +141,9 @@ STDMETHODIMP UpdateStateImpl::get_appId(BSTR* app_id) {
 STDMETHODIMP UpdateStateImpl::get_nextVersion(BSTR* next_version) {
   CHECK(next_version);
   *next_version =
-      base::win::ScopedBstr(
-          update_state_.next_version.IsValid()
-              ? base::UTF8ToWide(update_state_.next_version.GetString())
-              : L"")
+      base::win::ScopedBstr(base::Version(update_state_.next_version).IsValid()
+                                ? base::UTF8ToWide(update_state_.next_version)
+                                : L"")
           .Release();
   return S_OK;
 }
@@ -164,7 +168,7 @@ STDMETHODIMP UpdateStateImpl::get_installProgress(LONG* install_progress) {
 
 STDMETHODIMP UpdateStateImpl::get_errorCategory(LONG* error_category) {
   CHECK(error_category);
-  *error_category = static_cast<LONG>(update_state_.error_category);
+  *error_category = std::to_underlying(update_state_.error_category);
   return S_OK;
 }
 
@@ -197,6 +201,13 @@ STDMETHODIMP UpdateStateImpl::get_installerCommandLine(
   return S_OK;
 }
 
+UpdateStateImpl::~UpdateStateImpl() = default;
+
+CompleteStatusImpl::CompleteStatusImpl(int code, const std::wstring& message)
+    : DYNAMICIIDSIMPL(ICompleteStatus)(GetUpdaterScope()),
+      code_(code),
+      message_(message) {}
+
 STDMETHODIMP CompleteStatusImpl::get_statusCode(LONG* code) {
   CHECK(code);
   *code = code_;
@@ -209,6 +220,8 @@ STDMETHODIMP CompleteStatusImpl::get_statusMessage(BSTR* message) {
   return S_OK;
 }
 
+CompleteStatusImpl::~CompleteStatusImpl() = default;
+
 UpdaterImpl::UpdaterImpl()
     : DynamicIIDsMultImpl<IUpdater, IUpdater2>(
           GetUpdaterScope(),
@@ -216,10 +229,13 @@ UpdaterImpl::UpdaterImpl()
           {IID_MAP_ENTRY_SYSTEM(IUpdater), IID_MAP_ENTRY_SYSTEM(IUpdater2)}) {}
 
 HRESULT UpdaterImpl::RuntimeClassInitialize() {
+  VLOG(2) << __func__;
+  LogComCaller(__FUNCTION__);
   return S_OK;
 }
 
 HRESULT UpdaterImpl::GetVersion(BSTR* version) {
+  VLOG(2) << __func__;
   if (!version) {
     return E_INVALIDARG;
   }
@@ -233,6 +249,7 @@ HRESULT UpdaterImpl::GetVersion(BSTR* version) {
 }
 
 HRESULT UpdaterImpl::FetchPolicies(IUpdaterCallback* callback) {
+  VLOG(2) << __func__;
   if (!callback) {
     return E_INVALIDARG;
   }
@@ -270,6 +287,7 @@ HRESULT UpdaterImpl::RegisterApp(const wchar_t* app_id,
                                  const wchar_t* version,
                                  const wchar_t* existence_checker_path,
                                  IUpdaterCallback* callback) {
+  VLOG(2) << __func__;
   return RegisterApp2(app_id, brand_code, brand_path, ap, version,
                       existence_checker_path, nullptr, callback);
 }
@@ -282,6 +300,7 @@ HRESULT UpdaterImpl::RegisterApp2(const wchar_t* app_id,
                                   const wchar_t* existence_checker_path,
                                   const wchar_t* install_id,
                                   IUpdaterCallback* callback) {
+  VLOG(2) << __func__;
   if (FAILED(IsCOMCallerAllowed())) {
     return E_ACCESSDENIED;
   }
@@ -327,6 +346,7 @@ HRESULT UpdaterImpl::RegisterApp2(const wchar_t* app_id,
 // `update_service` on the main sequence. The callbacks received from
 // `update_service` arrive in the main sequence too.
 HRESULT UpdaterImpl::RunPeriodicTasks(IUpdaterCallback* callback) {
+  VLOG(2) << __func__;
   if (!callback) {
     return E_INVALIDARG;
   }
@@ -402,6 +422,7 @@ HRESULT UpdaterImpl::CheckForUpdate(const wchar_t* app_id,
                                     LONG priority,
                                     BOOL same_version_update_allowed,
                                     IUpdaterObserver* observer) {
+  VLOG(2) << __func__;
   return CheckForUpdate2(app_id, priority, same_version_update_allowed,
                          /*language=*/L"", observer);
 }
@@ -411,6 +432,7 @@ HRESULT UpdaterImpl::CheckForUpdate2(const wchar_t* app_id,
                                      BOOL same_version_update_allowed,
                                      const wchar_t* language,
                                      IUpdaterObserver* observer) {
+  VLOG(2) << __func__;
   if (!observer) {
     return E_INVALIDARG;
   }
@@ -438,7 +460,7 @@ HRESULT UpdaterImpl::CheckForUpdate2(const wchar_t* app_id,
               [](IUpdaterObserverPtr observer, UpdateService::Result result) {
                 HRESULT hr = observer->OnComplete(
                     MakeComObjectOrCrash<CompleteStatusImpl>(
-                        static_cast<int>(result), L"")
+                        std::to_underlying(result), L"")
                         .Get());
                 VLOG(2) << "IUpdaterImpl::CheckForUpdate. "
                         << "IUpdaterObserver::OnComplete returned " << std::hex
@@ -478,6 +500,7 @@ HRESULT UpdaterImpl::Update(const wchar_t* app_id,
                             LONG priority,
                             BOOL same_version_update_allowed,
                             IUpdaterObserver* observer) {
+  VLOG(2) << __func__;
   return Update2(app_id, install_data_index, priority,
                  same_version_update_allowed, /*language=*/L"", observer);
 }
@@ -494,6 +517,7 @@ HRESULT UpdaterImpl::Update2(const wchar_t* app_id,
                              BOOL same_version_update_allowed,
                              const wchar_t* language,
                              IUpdaterObserver* observer) {
+  VLOG(2) << __func__;
   if (!observer) {
     return E_INVALIDARG;
   }
@@ -526,7 +550,7 @@ HRESULT UpdaterImpl::Update2(const wchar_t* app_id,
               [](IUpdaterObserverPtr observer, UpdateService::Result result) {
                 HRESULT hr = observer->OnComplete(
                     MakeComObjectOrCrash<CompleteStatusImpl>(
-                        static_cast<int>(result), L"")
+                        std::to_underlying(result), L"")
                         .Get());
                 VLOG(2) << "IUpdaterImpl::Update. "
                         << "IUpdaterObserver::OnComplete returned " << std::hex
@@ -565,6 +589,7 @@ HRESULT UpdaterImpl::Update2(const wchar_t* app_id,
 
 // See the comment for the UpdaterImpl::Update.
 HRESULT UpdaterImpl::UpdateAll(IUpdaterObserver* observer) {
+  VLOG(2) << __func__;
   if (!observer) {
     return E_INVALIDARG;
   }
@@ -577,7 +602,7 @@ HRESULT UpdaterImpl::UpdateAll(IUpdaterObserver* observer) {
               [](IUpdaterObserverPtr observer, UpdateService::Result result) {
                 HRESULT hr = observer->OnComplete(
                     MakeComObjectOrCrash<CompleteStatusImpl>(
-                        static_cast<int>(result), L"")
+                        std::to_underlying(result), L"")
                         .Get());
                 VLOG(2) << "IUpdaterImpl::UpdateAll. "
                         << "IUpdaterObserver::OnComplete returned " << std::hex
@@ -611,6 +636,7 @@ HRESULT UpdaterImpl::Install(const wchar_t* app_id,
                              const wchar_t* install_data_index,
                              LONG priority,
                              IUpdaterObserver* observer) {
+  VLOG(2) << __func__;
   return Install2(app_id, brand_code, brand_path, ap, version,
                   existence_checker_path, client_install_data,
                   install_data_index, /*install_id=*/L"", priority,
@@ -629,6 +655,7 @@ HRESULT UpdaterImpl::Install2(const wchar_t* app_id,
                               LONG priority,
                               const wchar_t* language,
                               IUpdaterObserver* observer) {
+  VLOG(2) << __func__;
   if (FAILED(IsCOMCallerAllowed())) {
     return E_ACCESSDENIED;
   }
@@ -673,7 +700,7 @@ HRESULT UpdaterImpl::Install2(const wchar_t* app_id,
               [](IUpdaterObserverPtr observer, UpdateService::Result result) {
                 HRESULT hr = observer->OnComplete(
                     MakeComObjectOrCrash<CompleteStatusImpl>(
-                        static_cast<int>(result), L"")
+                        std::to_underlying(result), L"")
                         .Get());
                 VLOG(2) << "IUpdaterImpl::Install. "
                         << "IUpdaterObserver::OnComplete returned " << std::hex
@@ -708,6 +735,7 @@ HRESULT UpdaterImpl::Install2(const wchar_t* app_id,
 }
 
 HRESULT UpdaterImpl::CancelInstalls(const wchar_t* app_id) {
+  VLOG(2) << __func__;
   const std::optional<std::string> app_id_validated = ValidateAppId(app_id);
   if (!app_id_validated) {
     return E_INVALIDARG;
@@ -731,6 +759,7 @@ HRESULT UpdaterImpl::RunInstaller(const wchar_t* app_id,
                                   const wchar_t* install_data,
                                   const wchar_t* install_settings,
                                   IUpdaterObserver* observer) {
+  VLOG(2) << __func__;
   return RunInstaller2(app_id, installer_path, install_args, install_data,
                        install_settings, /*language=*/L"", observer);
 }
@@ -742,11 +771,10 @@ HRESULT UpdaterImpl::RunInstaller2(const wchar_t* app_id,
                                    const wchar_t* install_settings,
                                    const wchar_t* language,
                                    IUpdaterObserver* observer) {
+  VLOG(2) << __func__;
   if (FAILED(IsCOMCallerAllowed())) {
     return E_ACCESSDENIED;
   }
-
-  VLOG(1) << __func__;
 
   if (!observer) {
     return E_INVALIDARG;
@@ -795,7 +823,7 @@ HRESULT UpdaterImpl::RunInstaller2(const wchar_t* app_id,
               [](IUpdaterObserverPtr observer, UpdateService::Result result) {
                 HRESULT hr = observer->OnComplete(
                     MakeComObjectOrCrash<CompleteStatusImpl>(
-                        static_cast<int>(result), L"")
+                        std::to_underlying(result), L"")
                         .Get());
                 VLOG(2) << "IUpdaterImpl::RunInstaller. "
                         << "IUpdaterObserver::OnComplete returned " << std::hex
@@ -829,6 +857,7 @@ HRESULT UpdaterImpl::RunInstaller2(const wchar_t* app_id,
 }
 
 HRESULT UpdaterImpl::GetAppStates(IUpdaterAppStatesCallback* callback) {
+  VLOG(2) << __func__;
   if (!callback) {
     return E_INVALIDARG;
   }
@@ -873,11 +902,14 @@ HRESULT UpdaterImpl::GetAppStates(IUpdaterAppStatesCallback* callback) {
 }
 
 HRESULT UpdaterInternalImpl::RuntimeClassInitialize() {
+  VLOG(2) << __func__;
+  LogComCaller(__FUNCTION__);
   return S_OK;
 }
 
 // See the comment for the UpdaterImpl::Update.
 HRESULT UpdaterInternalImpl::Run(IUpdaterInternalCallback* callback) {
+  VLOG(2) << __func__;
   if (!callback) {
     return E_INVALIDARG;
   }
@@ -909,6 +941,7 @@ HRESULT UpdaterInternalImpl::Run(IUpdaterInternalCallback* callback) {
 }
 
 HRESULT UpdaterInternalImpl::Hello(IUpdaterInternalCallback* callback) {
+  VLOG(2) << __func__;
   if (!callback) {
     return E_INVALIDARG;
   }

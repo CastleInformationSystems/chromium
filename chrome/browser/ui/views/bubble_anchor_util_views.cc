@@ -5,13 +5,16 @@
 #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
 
 #include "build/build_config.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/bubble_anchor_util.h"
 #include "chrome/browser/ui/views/frame/app_menu_button.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/permissions/chip/permission_chip_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "components/content_settings/core/common/features.h"
+#include "ui/base/interaction/element_highlighter.h"
 #include "ui/views/bubble/bubble_border.h"
 
 // This file contains the bubble_anchor_util implementation for a Views
@@ -22,10 +25,12 @@ namespace bubble_anchor_util {
 AnchorConfiguration GetPageInfoAnchorConfiguration(Browser* browser,
                                                    Anchor anchor) {
   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
-  auto* location_bar_view = browser_view->GetLocationBarView();
+  auto* location_bar_view =
+      browser_view ? browser_view->GetLocationBarView() : nullptr;
 
   if (base::FeatureList::IsEnabled(
-          content_settings::features::kLeftHandSideActivityIndicators)) {
+          content_settings::features::kLeftHandSideActivityIndicators) &&
+      location_bar_view) {
     auto* permission_dashboard_view =
         location_bar_view->permission_dashboard_controller()
             ->permission_dashboard_view();
@@ -34,39 +39,37 @@ AnchorConfiguration GetPageInfoAnchorConfiguration(Browser* browser,
         permission_dashboard_view->GetVisible()) {
       if (permission_dashboard_view->GetIndicatorChip()->GetVisible()) {
         return {permission_dashboard_view->GetIndicatorChip(),
-                permission_dashboard_view->GetIndicatorChip(),
+                PermissionChipView::kIndicatorChipElementId,
                 views::BubbleBorder::TOP_LEFT};
       }
 
       return {permission_dashboard_view->GetRequestChip(),
-              permission_dashboard_view->GetRequestChip(),
+              PermissionChipView::kPermissionRequestChipElementId,
               views::BubbleBorder::TOP_LEFT};
     }
   } else {
-    auto* request_chip_view = location_bar_view->GetChipController()->chip();
-    if (anchor == Anchor::kLocationBar && request_chip_view->GetVisible()) {
-      return {request_chip_view, request_chip_view,
-              views::BubbleBorder::TOP_LEFT};
+    auto chip_anchor = browser->window()->GetLocationBar()->GetChipAnchor();
+    if (anchor == Anchor::kLocationBar && chip_anchor) {
+      return *chip_anchor;
     }
   }
 
   if (anchor == Anchor::kLocationBar && location_bar_view->IsDrawn()) {
-    return {location_bar_view, location_bar_view->location_icon_view(),
+    return {location_bar_view, kLocationIconElementId,
             views::BubbleBorder::TOP_LEFT};
   }
 
   if (anchor == Anchor::kLocationBar &&
       browser_view->GetIsPictureInPictureType()) {
     auto* frame_view = static_cast<PictureInPictureBrowserFrameView*>(
-        browser_view->frame()->GetFrameView());
-    return {frame_view->GetLocationIconView(),
-            frame_view->GetLocationIconView(), views::BubbleBorder::TOP_LEFT};
+        browser_view->browser_widget()->GetFrameView());
+    return {frame_view->GetLocationIconView(), kLocationIconElementId,
+            views::BubbleBorder::TOP_LEFT};
   }
 
   if (anchor == Anchor::kCustomTabBar &&
       browser_view->toolbar()->custom_tab_bar()) {
-    return {browser_view->toolbar()->custom_tab_bar(),
-            browser_view->toolbar()->custom_tab_bar()->location_icon_view(),
+    return {browser_view->toolbar()->custom_tab_bar(), kLocationIconElementId,
             views::BubbleBorder::TOP_LEFT};
   }
 
@@ -79,24 +82,29 @@ AnchorConfiguration GetPageInfoAnchorConfiguration(Browser* browser,
 
   // The app menu button is not visible when immersive mode is enabled and the
   // title bar is not revealed. So return null anchor configuration.
-  if (browser_view->IsImmersiveModeEnabled() &&
-      !browser_view->immersive_mode_controller()->IsRevealed()) {
+  auto* const controller = ImmersiveModeController::From(browser);
+  if (controller->IsEnabled() && !controller->IsRevealed()) {
     return {};
   }
 
-  return {app_menu_button, app_menu_button, views::BubbleBorder::TOP_RIGHT};
+  return {app_menu_button, kToolbarAppMenuButtonElementId,
+          views::BubbleBorder::TOP_RIGHT};
 }
 
 AnchorConfiguration GetPermissionPromptBubbleAnchorConfiguration(
     Browser* browser) {
   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
-  if (browser_view->GetLocationBarView()->GetChipController() &&
-      browser_view->GetLocationBarView()
+  if (browser_view && browser_view->GetLocationBar()->GetChipController() &&
+      browser_view->GetLocationBar()
           ->GetChipController()
           ->IsPermissionPromptChipVisible()) {
-    return {browser_view->GetLocationBarView(),
-            browser_view->GetLocationBarView()->GetChipController()->chip(),
-            views::BubbleBorder::TOP_LEFT};
+    ui::TrackedElement* tracked_element =
+        browser_view->GetLocationBar()->GetAnchorOrNull();
+    if (tracked_element) {
+      return {tracked_element,
+              PermissionChipView::kPermissionRequestChipElementId,
+              views::BubbleBorder::TOP_LEFT};
+    }
   }
   return GetPageInfoAnchorConfiguration(browser);
 }
@@ -106,9 +114,10 @@ AnchorConfiguration GetAppMenuAnchorConfiguration(Browser* browser) {
 }
 
 gfx::Rect GetPageInfoAnchorRect(Browser* browser) {
-  // GetPageInfoAnchorConfiguration()'s anchor_view should be preferred if
+  // GetPageInfoAnchorConfiguration()'s anchor should be preferred if
   // available.
-  DCHECK_EQ(GetPageInfoAnchorConfiguration(browser).anchor_view, nullptr);
+  DCHECK(std::holds_alternative<std::nullptr_t>(
+      GetPageInfoAnchorConfiguration(browser).anchor));
 
   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
   // Get position in view (taking RTL UI into account).
@@ -120,6 +129,19 @@ gfx::Rect GetPageInfoAnchorRect(Browser* browser) {
   gfx::Point browser_view_origin = browser_view->GetBoundsInScreen().origin();
   browser_view_origin += gfx::Vector2d(x_within_browser_view, 0);
   return gfx::Rect(browser_view_origin, gfx::Size());
+}
+
+// Returns true if the given anchor can be used as a highlight.
+bool IsHighlightable(views::BubbleAnchor anchor) {
+  if (auto* view_anchor = std::get_if<views::View*>(&anchor)) {
+    return views::Button::AsButton(*view_anchor);
+  } else if (auto* element_anchor = std::get_if<ui::TrackedElement*>(&anchor)) {
+    return ui::ElementHighlighter::GetElementHighlighter()->CanBeHighlighted(
+        *element_anchor);
+  } else {
+    // nullptr isn't highlightable.
+    return false;
+  }
 }
 
 }  // namespace bubble_anchor_util

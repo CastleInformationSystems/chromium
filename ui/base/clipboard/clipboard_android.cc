@@ -15,27 +15,35 @@
 #include "base/android/jni_array.h"
 #include "base/android/jni_string.h"
 #include "base/android/scoped_java_ref.h"
-#include "base/containers/contains.h"
+#include "base/base64.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/lazy_instance.h"
 #include "base/memory/ref_counted_memory.h"
-#include "base/notreached.h"
+#include "base/no_destructor.h"
+#include "base/notimplemented.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/lock.h"
 #include "base/task/thread_pool.h"
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
+#include "base/types/optional_util.h"
+#include "third_party/jni_zero/default_conversions.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/base/clipboard/clipboard.h"
+#include "ui/base/clipboard/clipboard_change_notifier.h"
 #include "ui/base/clipboard/clipboard_constants.h"
 #include "ui/base/clipboard/clipboard_format_type.h"
 #include "ui/base/clipboard/clipboard_metrics.h"
 #include "ui/base/clipboard/clipboard_monitor.h"
 #include "ui/base/clipboard/clipboard_util.h"
+#include "ui/base/clipboard/custom_data_helper.h"
 #include "ui/base/clipboard_jni_headers/Clipboard_jni.h"
 #include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/android/java_bitmap.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/image/image.h"
@@ -91,10 +99,11 @@ std::vector<uint8_t> GetPngData(
 
 // Add a format:jstr pair to map, if jstr is null or is empty, then remove that
 // entry.
-void JNI_Clipboard_AddMapEntry(JNIEnv* env,
-                               std::map<ClipboardFormatType, std::string>* map,
-                               const ClipboardFormatType& format,
-                               const ScopedJavaLocalRef<jstring>& jstr) {
+static void JNI_Clipboard_AddMapEntry(
+    JNIEnv* env,
+    std::map<ClipboardFormatType, std::string>* map,
+    const ClipboardFormatType& format,
+    const ScopedJavaLocalRef<jstring>& jstr) {
   if (jstr.is_null()) {
     map->erase(format);
     return;
@@ -121,13 +130,14 @@ class ClipboardMap {
   void ClearLastModifiedTime();
   bool HasFormat(const ClipboardFormatType& format);
   void OnPrimaryClipboardChanged();
-  void OnPrimaryClipTimestampInvalidated(int64_t timestamp_ms);
+  void OnPrimaryClipTimestampInvalidated(base::Time timestamp);
   void Set(const ClipboardFormatType& format, std::string_view data);
   const std::vector<ui::FileInfo>& GetFilenames();
   void SetFilenames(std::vector<ui::FileInfo> filenames);
   void CommitToAndroidClipboard(GURL data_source);
-  std::optional<DataTransferEndpoint> GetSource();
+  void GetSource(Clipboard::GetSourceCallback callback);
   void Clear();
+  std::vector<std::u16string> GetCustomTypes();
   void MarkPasswordData();
 
   // Unlike the functions above, does not call |modified_cb_|.
@@ -149,6 +159,7 @@ class ClipboardMap {
   // avoid that, This function should only be called when we really need to read
   // the data.
   void UpdateFromAndroidClipboard();
+  void ReadWebCustomData(JNIEnv* env);
 
   std::map<ClipboardFormatType, std::string> map_ GUARDED_BY(lock_);
   MapState map_state_;
@@ -166,7 +177,11 @@ class ClipboardMap {
   // Java class and methods for the Android ClipboardManager.
   ScopedJavaGlobalRef<jobject> clipboard_manager_;
 };
-base::LazyInstance<ClipboardMap>::Leaky g_map = LAZY_INSTANCE_INITIALIZER;
+
+ClipboardMap& GetClipboardMap() {
+  static base::NoDestructor<ClipboardMap> map;
+  return *map;
+}
 
 ClipboardMap::ClipboardMap() : map_state_(MapState::kOutOfDate) {
   clipboard_manager_.Reset(Java_Clipboard_getInstance(AttachCurrentThread()));
@@ -213,7 +228,7 @@ void ClipboardMap::DidGetPng(ReadPngCallback callback,
     std::move(callback).Run(std::vector<uint8_t>());
     return;
   }
-  std::string png_str = g_map.Get().Get(ClipboardFormatType::PngType());
+  std::string png_str = GetClipboardMap().Get(ClipboardFormatType::PngType());
   std::vector<uint8_t> png_data{png_str.begin(), png_str.end()};
   std::move(callback).Run(png_data);
 }
@@ -237,14 +252,14 @@ bool ClipboardMap::HasFormat(const ClipboardFormatType& format) {
     // Images can be read if either bitmap or PNG types are available.
     if (format == ClipboardFormatType::PngType() ||
         format == ClipboardFormatType::BitmapType()) {
-      return base::Contains(map_, ClipboardFormatType::PngType()) ||
-             base::Contains(map_, ClipboardFormatType::BitmapType());
+      return map_.contains(ClipboardFormatType::PngType()) ||
+             map_.contains(ClipboardFormatType::BitmapType());
     }
     // Files are stored outside of `map_` in `filenames_`.
     if (format == ClipboardFormatType::FilenamesType()) {
       return !filenames_.empty();
     }
-    return base::Contains(map_, format);
+    return map_.contains(format);
   }
 
   // If the 'map_' is not up to date, we need to check with the system if the
@@ -269,7 +284,7 @@ bool ClipboardMap::HasFormat(const ClipboardFormatType& format) {
   }
 
   // Android unsupported format types, check local only.
-  return base::Contains(map_, format);
+  return map_.contains(format);
 }
 
 void ClipboardMap::OnPrimaryClipboardChanged() {
@@ -278,14 +293,10 @@ void ClipboardMap::OnPrimaryClipboardChanged() {
   map_state_ = MapState::kOutOfDate;
 }
 
-void ClipboardMap::OnPrimaryClipTimestampInvalidated(int64_t timestamp_ms) {
-  base::Time timestamp =
-      base::Time::FromMillisecondsSinceUnixEpoch(timestamp_ms);
-  if (GetLastModifiedTime() < timestamp) {
-    sequence_number_ = ClipboardSequenceNumberToken();
-    UpdateLastModifiedTime(timestamp);
-    map_state_ = MapState::kOutOfDate;
-  }
+void ClipboardMap::OnPrimaryClipTimestampInvalidated(base::Time timestamp) {
+  sequence_number_ = ClipboardSequenceNumberToken();
+  UpdateLastModifiedTime(timestamp);
+  map_state_ = MapState::kOutOfDate;
 }
 
 void ClipboardMap::Set(const ClipboardFormatType& format,
@@ -308,33 +319,16 @@ void ClipboardMap::SetFilenames(std::vector<ui::FileInfo> filenames) {
 void ClipboardMap::CommitToAndroidClipboard(GURL data_source) {
   JNIEnv* env = AttachCurrentThread();
   base::AutoLock lock(lock_);
+
   bool add_data_source = data_source.is_valid();
   if (mark_password_data_ &&
-      base::Contains(map_, ClipboardFormatType::PlainTextType())) {
+      map_.contains(ClipboardFormatType::PlainTextType())) {
     ScopedJavaLocalRef<jstring> str = ConvertUTF8ToJavaString(
         env, map_[ClipboardFormatType::PlainTextType()]);
     DCHECK(str.obj());
     Java_Clipboard_setPassword(env, clipboard_manager_, str);
     mark_password_data_ = false;
-  } else if (base::Contains(map_, ClipboardFormatType::HtmlType())) {
-    // Android's API for storing HTML content on the clipboard requires a plain-
-    // text representation to be available as well.
-    if (!base::Contains(map_, ClipboardFormatType::PlainTextType()))
-      return;
-
-    ScopedJavaLocalRef<jstring> html =
-        ConvertUTF8ToJavaString(env, map_[ClipboardFormatType::HtmlType()]);
-    ScopedJavaLocalRef<jstring> text = ConvertUTF8ToJavaString(
-        env, map_[ClipboardFormatType::PlainTextType()]);
-
-    DCHECK(html.obj() && text.obj());
-    Java_Clipboard_setHTMLText(env, clipboard_manager_, html, text);
-  } else if (base::Contains(map_, ClipboardFormatType::PlainTextType())) {
-    ScopedJavaLocalRef<jstring> str = ConvertUTF8ToJavaString(
-        env, map_[ClipboardFormatType::PlainTextType()]);
-    DCHECK(str.obj());
-    Java_Clipboard_setText(env, clipboard_manager_, str);
-  } else if (base::Contains(map_, ClipboardFormatType::PngType())) {
+  } else if (map_.contains(ClipboardFormatType::PngType())) {
     // Committing the PNG data to the Android clipboard will create an image
     // with a corresponding URI. Once this has been created, update the local
     // clipboard with this URI.
@@ -361,9 +355,25 @@ void ClipboardMap::CommitToAndroidClipboard(GURL data_source) {
     DCHECK(arr.obj());
     Java_Clipboard_setFilenames(env, clipboard_manager_, arr);
   } else {
-    Java_Clipboard_clear(env, clipboard_manager_);
-    add_data_source = false;
-    NOTIMPLEMENTED();
+    // Collect PlainTextType, HtmlType and DataTransferCustomType from map_.
+    std::map<std::string, std::string> text_data;
+    for (const auto& entry : map_) {
+      if (entry.first == ClipboardFormatType::PlainTextType() ||
+          entry.first == ClipboardFormatType::HtmlType()) {
+        text_data[entry.first.GetName()] = entry.second;
+      } else if (entry.first == ClipboardFormatType::DataTransferCustomType()) {
+        text_data[entry.first.GetName()] =
+            base::Base64Encode(base::as_byte_span(entry.second));
+      }
+    }
+
+    if (!text_data.empty()) {
+      Java_Clipboard_setClipboardText(env, clipboard_manager_, text_data);
+    } else {
+      Java_Clipboard_clear(env, clipboard_manager_);
+      NOTIMPLEMENTED();
+      add_data_source = false;
+    }
   }
 
   if (add_data_source) {
@@ -375,19 +385,18 @@ void ClipboardMap::CommitToAndroidClipboard(GURL data_source) {
   map_state_ = MapState::kUpToDate;
   sequence_number_ = ClipboardSequenceNumberToken();
   UpdateLastModifiedTime(base::Time::Now());
-
-  ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
 }
 
-std::optional<DataTransferEndpoint> ClipboardMap::GetSource() {
+void ClipboardMap::GetSource(Clipboard::GetSourceCallback callback) {
   base::AutoLock lock(lock_);
 
   auto iter = map_.find(ClipboardFormatType::InternalSourceUrlType());
   if (iter == map_.end()) {
-    return {};
+    std::move(callback).Run(std::nullopt);
+    return;
   }
 
-  return DataTransferEndpoint(GURL(iter->second));
+  std::move(callback).Run(DataTransferEndpoint(GURL(iter->second)));
 }
 
 void ClipboardMap::Clear() {
@@ -399,8 +408,24 @@ void ClipboardMap::Clear() {
   map_state_ = MapState::kUpToDate;
   sequence_number_ = ClipboardSequenceNumberToken();
   UpdateLastModifiedTime(base::Time::Now());
+}
 
-  ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+std::vector<std::u16string> ClipboardMap::GetCustomTypes() {
+  base::AutoLock lock(lock_);
+  // Ensure map_ is up-to-date with Android system clipboard.
+  UpdateFromAndroidClipboard();
+  std::vector<std::u16string> types;
+  if (auto it = map_.find(ClipboardFormatType::DataTransferCustomType());
+      it != map_.end()) {
+    std::vector<std::u16string> custom_types;
+    ui::ReadCustomDataTypes(base::as_byte_span(it->second), &custom_types);
+    for (const auto& type : custom_types) {
+      if (std::find(types.begin(), types.end(), type) == types.end()) {
+        types.push_back(type);
+      }
+    }
+  }
+  return types;
 }
 
 void ClipboardMap::MarkPasswordData() {
@@ -452,7 +477,25 @@ void ClipboardMap::UpdateFromAndroidClipboard() {
   JNI_Clipboard_AddMapEntry(env, &map_, ClipboardFormatType::BitmapType(),
                             jimageuri);
 
+  ReadWebCustomData(env);
+
   map_state_ = MapState::kUpToDate;
+}
+
+void ClipboardMap::ReadWebCustomData(JNIEnv* env) {
+  lock_.AssertAcquired();
+  std::string custom_type_name =
+      ClipboardFormatType::DataTransferCustomType().GetName();
+  std::optional<std::string> encoded_data = Java_Clipboard_getCustomClipData(
+      env, clipboard_manager_, custom_type_name);
+  if (!encoded_data) {
+    return;
+  }
+  std::string decoded_data;
+  if (!base::Base64Decode(*encoded_data, &decoded_data)) {
+    return;
+  }
+  map_[ClipboardFormatType::DataTransferCustomType()] = std::move(decoded_data);
 }
 
 }  // namespace
@@ -464,23 +507,30 @@ Clipboard* Clipboard::Create() {
 }
 
 // Static method for testing.
-void JNI_Clipboard_CleanupForTesting(JNIEnv* env) {
+static void JNI_Clipboard_CleanupForTesting(JNIEnv* env) {
   Clipboard::DestroyClipboardForCurrentThread();
 }
 
 // ClipboardAndroid implementation.
 
-void ClipboardAndroid::OnPrimaryClipChanged(
-    JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& obj) {
-  g_map.Get().OnPrimaryClipboardChanged();
+void ClipboardAndroid::OnPrimaryClipChanged(JNIEnv* env) {
+  GetClipboardMap().OnPrimaryClipboardChanged();
 }
 
 void ClipboardAndroid::OnPrimaryClipTimestampInvalidated(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& obj,
-    const jlong j_timestamp_ms) {
-  g_map.Get().OnPrimaryClipTimestampInvalidated(j_timestamp_ms);
+    const int64_t j_timestamp_ms) {
+  base::Time timestamp =
+      base::Time::FromMillisecondsSinceUnixEpoch(j_timestamp_ms);
+  if (GetLastModifiedTime() < timestamp) {
+    // If the timestamp is newer than the last modified time, update the
+    // sequence number, last modified time and notify the ClipboardMonitor if
+    // monitoring external clipboard changes.
+    GetClipboardMap().OnPrimaryClipTimestampInvalidated(timestamp);
+    if (base::FeatureList::IsEnabled(features::kPlatformClipboardMonitor)) {
+      ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+    }
+  }
 }
 
 int64_t ClipboardAndroid::GetLastModifiedTimeToJavaTime(JNIEnv* env) {
@@ -488,37 +538,38 @@ int64_t ClipboardAndroid::GetLastModifiedTimeToJavaTime(JNIEnv* env) {
 }
 
 void ClipboardAndroid::SetModifiedCallback(ModifiedCallback cb) {
-  g_map.Get().SetModifiedCallback(std::move(cb));
+  GetClipboardMap().SetModifiedCallback(std::move(cb));
 }
 
 void ClipboardAndroid::SetLastModifiedTimeWithoutRunningCallback(
     base::Time time) {
-  g_map.Get().SetLastModifiedTimeWithoutRunningCallback(time);
+  GetClipboardMap().SetLastModifiedTimeWithoutRunningCallback(time);
 }
 
 ClipboardAndroid::ClipboardAndroid() {
   DCHECK(CalledOnValidThread());
-  g_map.Get().SetJavaSideNativePtr(this);
+  GetClipboardMap().SetJavaSideNativePtr(this);
 }
 
 ClipboardAndroid::~ClipboardAndroid() {
   DCHECK(CalledOnValidThread());
+  GetClipboardMap().SetJavaSideNativePtr(nullptr);
 }
 
 void ClipboardAndroid::OnPreShutdown() {}
 
-std::optional<DataTransferEndpoint> ClipboardAndroid::GetSource(
-    ClipboardBuffer buffer) const {
+void ClipboardAndroid::GetSource(ClipboardBuffer buffer,
+                                 GetSourceCallback callback) const {
   DCHECK(CalledOnValidThread());
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
 
-  return g_map.Get().GetSource();
+  GetClipboardMap().GetSource(std::move(callback));
 }
 
 const ClipboardSequenceNumberToken& ClipboardAndroid::GetSequenceNumber(
     ClipboardBuffer /* buffer */) const {
   DCHECK(CalledOnValidThread());
-  return g_map.Get().GetSequenceNumber();
+  return GetClipboardMap().GetSequenceNumber();
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
@@ -529,132 +580,163 @@ bool ClipboardAndroid::IsFormatAvailable(
     const DataTransferEndpoint* data_dst) const {
   DCHECK(CalledOnValidThread());
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-  return g_map.Get().HasFormat(format);
+  return GetClipboardMap().HasFormat(format);
 }
 
 void ClipboardAndroid::Clear(ClipboardBuffer buffer) {
   DCHECK(CalledOnValidThread());
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-  g_map.Get().Clear();
+  GetClipboardMap().Clear();
+  ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
 }
 
-std::vector<std::u16string> ClipboardAndroid::GetStandardFormats(
+void ClipboardAndroid::GetStandardFormats(
     ClipboardBuffer buffer,
-    const DataTransferEndpoint* data_dst) const {
+    const std::optional<DataTransferEndpoint>& data_dst,
+    GetStandardFormatsCallback callback) const {
   std::vector<std::u16string> types;
   // would be nice to ask the ClipboardMap to enumerate the types it supports,
   // rather than hardcode the list here.
-  if (IsFormatAvailable(ClipboardFormatType::PlainTextType(), buffer, data_dst))
-    types.push_back(base::UTF8ToUTF16(kMimeTypeText));
-  if (IsFormatAvailable(ClipboardFormatType::HtmlType(), buffer, data_dst))
-    types.push_back(base::UTF8ToUTF16(kMimeTypeHTML));
-  if (IsFormatAvailable(ClipboardFormatType::SvgType(), buffer, data_dst))
-    types.push_back(base::UTF8ToUTF16(kMimeTypeSvg));
+  if (IsFormatAvailable(ClipboardFormatType::PlainTextType(), buffer,
+                        base::OptionalToPtr(data_dst))) {
+    types.push_back(kMimeTypePlainText16);
+  }
+  if (IsFormatAvailable(ClipboardFormatType::HtmlType(), buffer,
+                        base::OptionalToPtr(data_dst))) {
+    types.push_back(kMimeTypeHtml16);
+  }
+  if (IsFormatAvailable(ClipboardFormatType::SvgType(), buffer,
+                        base::OptionalToPtr(data_dst))) {
+    types.push_back(kMimeTypeSvg16);
+  }
   // We can read images from either the Android clipboard or the local map.
-  if (IsFormatAvailable(ClipboardFormatType::BitmapType(), buffer, data_dst) ||
-      IsFormatAvailable(ClipboardFormatType::PngType(), buffer, data_dst)) {
-    types.push_back(base::UTF8ToUTF16(kMimeTypeImageURI));
-    types.push_back(base::UTF8ToUTF16(kMimeTypePNG));
+  if (IsFormatAvailable(ClipboardFormatType::BitmapType(), buffer,
+                        base::OptionalToPtr(data_dst)) ||
+      IsFormatAvailable(ClipboardFormatType::PngType(), buffer,
+                        base::OptionalToPtr(data_dst))) {
+    types.push_back(kMimeTypeImageUri16);
+    types.push_back(kMimeTypePng16);
   }
   if (IsFormatAvailable(ClipboardFormatType::FilenamesType(), buffer,
-                        data_dst)) {
-    types.push_back(base::UTF8ToUTF16(kMimeTypeURIList));
+                        base::OptionalToPtr(data_dst))) {
+    types.push_back(kMimeTypeUriList16);
   }
   // these formats aren't supported by the ClipboardMap currently, but might
   // be one day?
-  if (IsFormatAvailable(ClipboardFormatType::RtfType(), buffer, data_dst))
-    types.push_back(base::UTF8ToUTF16(kMimeTypeRTF));
-  return types;
+  if (IsFormatAvailable(ClipboardFormatType::RtfType(), buffer,
+                        base::OptionalToPtr(data_dst))) {
+    types.push_back(kMimeTypeRtf16);
+  }
+  std::move(callback).Run(std::move(types));
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
 void ClipboardAndroid::ReadAvailableTypes(
     ClipboardBuffer buffer,
-    const DataTransferEndpoint* data_dst,
-    std::vector<std::u16string>* types) const {
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadAvailableTypesCallback callback) const {
   DCHECK(CalledOnValidThread());
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-  DCHECK(types);
 
-  types->clear();
-  *types = GetStandardFormats(buffer, data_dst);
+  auto combine_types_callback = base::BindOnce(
+      [](ReadAvailableTypesCallback callback,
+         std::vector<std::u16string> types) {
+        // Add custom types from the system clipboard to enable pasting of custom
+        // types.
+        std::vector<std::u16string> custom_types =
+            GetClipboardMap().GetCustomTypes();
+        for (const auto& type : custom_types) {
+          if (std::find(types.begin(), types.end(), type) == types.end()) {
+            types.push_back(type);
+          }
+        }
+        std::move(callback).Run(std::move(types));
+      },
+      std::move(callback));
+
+  GetStandardFormats(buffer, data_dst, std::move(combine_types_callback));
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
-void ClipboardAndroid::ReadText(ClipboardBuffer buffer,
-                                const DataTransferEndpoint* data_dst,
-                                std::u16string* result) const {
-  DCHECK(CalledOnValidThread());
-  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-  std::string utf8;
-  ReadAsciiText(buffer, data_dst, &utf8);
-  *result = base::UTF8ToUTF16(utf8);
-}
-
-// |data_dst| is not used. It's only passed to be consistent with other
-// platforms.
-void ClipboardAndroid::ReadAsciiText(ClipboardBuffer buffer,
-                                     const DataTransferEndpoint* data_dst,
-                                     std::string* result) const {
+void ClipboardAndroid::ReadText(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadTextCallback callback) const {
   DCHECK(CalledOnValidThread());
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
   RecordRead(ClipboardFormatMetric::kText);
-  *result = g_map.Get().Get(ClipboardFormatType::PlainTextType());
+  std::move(callback).Run(base::UTF8ToUTF16(
+      GetClipboardMap().Get(ClipboardFormatType::PlainTextType())));
+}
+
+// |data_dst| is not used. It's only passed to be consistent with other
+// platforms.
+void ClipboardAndroid::ReadAsciiText(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadAsciiTextCallback callback) const {
+  DCHECK(CalledOnValidThread());
+  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  RecordRead(ClipboardFormatMetric::kText);
+  std::move(callback).Run(
+      GetClipboardMap().Get(ClipboardFormatType::PlainTextType()));
 }
 
 // |src_url| isn't really used. It is only implemented in Windows.
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
-void ClipboardAndroid::ReadHTML(ClipboardBuffer buffer,
-                                const DataTransferEndpoint* data_dst,
-                                std::u16string* markup,
-                                std::string* src_url,
-                                uint32_t* fragment_start,
-                                uint32_t* fragment_end) const {
+void ClipboardAndroid::ReadHTML(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadHtmlCallback callback) const {
   DCHECK(CalledOnValidThread());
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
   RecordRead(ClipboardFormatMetric::kHtml);
-  if (src_url)
-    src_url->clear();
 
-  std::string input = g_map.Get().Get(ClipboardFormatType::HtmlType());
-  *markup = base::UTF8ToUTF16(input);
+  std::string input = GetClipboardMap().Get(ClipboardFormatType::HtmlType());
+  std::u16string markup = base::UTF8ToUTF16(input);
 
-  *fragment_start = 0;
-  *fragment_end = static_cast<uint32_t>(markup->length());
+  uint32_t fragment_start = 0;
+  uint32_t fragment_end = static_cast<uint32_t>(markup.length());
+  std::move(callback).Run(std::move(markup), GURL(), fragment_start,
+                          fragment_end);
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
-void ClipboardAndroid::ReadSvg(ClipboardBuffer buffer,
-                               const DataTransferEndpoint* data_dst,
-                               std::u16string* result) const {
+void ClipboardAndroid::ReadSvg(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadSvgCallback callback) const {
   DCHECK(CalledOnValidThread());
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-  std::string utf8 = g_map.Get().Get(ClipboardFormatType::SvgType());
-  *result = base::UTF8ToUTF16(utf8);
+  std::string utf8 = GetClipboardMap().Get(ClipboardFormatType::SvgType());
+  std::move(callback).Run(base::UTF8ToUTF16(utf8));
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
-void ClipboardAndroid::ReadRTF(ClipboardBuffer buffer,
-                               const DataTransferEndpoint* data_dst,
-                               std::string* result) const {
+void ClipboardAndroid::ReadRTF(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadRTFCallback callback) const {
   DCHECK(CalledOnValidThread());
   NOTIMPLEMENTED();
+  std::move(callback).Run("");
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
-void ClipboardAndroid::ReadPng(ClipboardBuffer buffer,
-                               const DataTransferEndpoint* data_dst,
-                               ReadPngCallback callback) const {
+void ClipboardAndroid::ReadPng(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadPngCallback callback) const {
   DCHECK(CalledOnValidThread());
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
   RecordRead(ClipboardFormatMetric::kPng);
-  g_map.Get().GetPng(std::move(callback));
+  GetClipboardMap().GetPng(std::move(callback));
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
@@ -662,51 +744,67 @@ void ClipboardAndroid::ReadPng(ClipboardBuffer buffer,
 void ClipboardAndroid::ReadDataTransferCustomData(
     ClipboardBuffer buffer,
     const std::u16string& type,
-    const DataTransferEndpoint* data_dst,
-    std::u16string* result) const {
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadDataTransferCustomDataCallback callback) const {
   DCHECK(CalledOnValidThread());
-  NOTIMPLEMENTED();
+  DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
+  RecordRead(ClipboardFormatMetric::kCustomData);
+
+  std::string data =
+      GetClipboardMap().Get(ClipboardFormatType::DataTransferCustomType());
+  if (!data.empty()) {
+    if (std::optional<std::u16string> result =
+            ui::ReadCustomDataForType(base::as_byte_span(data), type);
+        result) {
+      std::move(callback).Run(std::move(*result));
+      return;
+    }
+  }
+  std::move(callback).Run(u"");
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
-void ClipboardAndroid::ReadFilenames(ClipboardBuffer buffer,
-                                     const DataTransferEndpoint* data_dst,
-                                     std::vector<ui::FileInfo>* result) const {
+void ClipboardAndroid::ReadFilenames(
+    ClipboardBuffer buffer,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadFilenamesCallback callback) const {
   DCHECK(CalledOnValidThread());
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
   RecordRead(ClipboardFormatMetric::kFilenames);
-  std::ranges::copy(g_map.Get().GetFilenames(), std::back_inserter(*result));
+  std::move(callback).Run(GetClipboardMap().GetFilenames());
 }
-
-// 'data_dst' and 'title' are not used. It's only passed to be consistent with
+// 'data_dst' is not used. It's only passed to be consistent with
 // other platforms.
-void ClipboardAndroid::ReadBookmark(const DataTransferEndpoint* data_dst,
-                                    std::u16string* title,
-                                    std::string* url) const {
+void ClipboardAndroid::ReadBookmark(
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadBookmarkCallback callback) const {
   DCHECK(CalledOnValidThread());
   RecordRead(ClipboardFormatMetric::kBookmark);
-  *url = g_map.Get().Get(ClipboardFormatType::UrlType());
+  std::move(callback).Run(
+      std::u16string(),
+      GURL(GetClipboardMap().Get(ClipboardFormatType::UrlType())));
 }
 
 // |data_dst| is not used. It's only passed to be consistent with other
 // platforms.
-void ClipboardAndroid::ReadData(const ClipboardFormatType& format,
-                                const DataTransferEndpoint* data_dst,
-                                std::string* result) const {
+void ClipboardAndroid::ReadData(
+    const ClipboardFormatType& format,
+    const std::optional<DataTransferEndpoint>& data_dst,
+    ReadDataCallback callback) const {
   DCHECK(CalledOnValidThread());
   RecordRead(ClipboardFormatMetric::kData);
-  *result = g_map.Get().Get(format);
+  std::move(callback).Run(GetClipboardMap().Get(format));
 }
 
 base::Time ClipboardAndroid::GetLastModifiedTime() const {
   DCHECK(CalledOnValidThread());
-  return g_map.Get().GetLastModifiedTime();
+  return GetClipboardMap().GetLastModifiedTime();
 }
 
 void ClipboardAndroid::ClearLastModifiedTime() {
   DCHECK(CalledOnValidThread());
-  g_map.Get().ClearLastModifiedTime();
+  GetClipboardMap().ClearLastModifiedTime();
 }
 
 // Main entry point used to write several values in the clipboard.
@@ -719,7 +817,7 @@ void ClipboardAndroid::WritePortableAndPlatformRepresentations(
     uint32_t privacy_types) {
   DCHECK(CalledOnValidThread());
   DCHECK_EQ(buffer, ClipboardBuffer::kCopyPaste);
-  g_map.Get().Clear();
+  GetClipboardMap().Clear();
 
   DispatchPlatformRepresentations(std::move(platform_representations));
   for (const auto& object : objects) {
@@ -738,21 +836,22 @@ void ClipboardAndroid::WritePortableAndPlatformRepresentations(
     data_source = *data_src->GetURL();
   }
 
-  g_map.Get().CommitToAndroidClipboard(std::move(data_source));
+  GetClipboardMap().CommitToAndroidClipboard(std::move(data_source));
+  ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
 }
 
 void ClipboardAndroid::WriteText(std::string_view text) {
-  g_map.Get().Set(ClipboardFormatType::PlainTextType(), text);
+  GetClipboardMap().Set(ClipboardFormatType::PlainTextType(), text);
 }
 
 void ClipboardAndroid::WriteHTML(
     std::string_view markup,
     std::optional<std::string_view> /* source_url */) {
-  g_map.Get().Set(ClipboardFormatType::HtmlType(), markup);
+  GetClipboardMap().Set(ClipboardFormatType::HtmlType(), markup);
 }
 
 void ClipboardAndroid::WriteSvg(std::string_view markup) {
-  g_map.Get().Set(ClipboardFormatType::SvgType(), markup);
+  GetClipboardMap().Set(ClipboardFormatType::SvgType(), markup);
 }
 
 void ClipboardAndroid::WriteRTF(std::string_view rtf) {
@@ -760,24 +859,25 @@ void ClipboardAndroid::WriteRTF(std::string_view rtf) {
 }
 
 void ClipboardAndroid::WriteFilenames(std::vector<ui::FileInfo> filenames) {
-  g_map.Get().SetFilenames(std::move(filenames));
+  GetClipboardMap().SetFilenames(std::move(filenames));
 }
 
 // According to other platforms implementations, this really writes the
 // URL spec.
 void ClipboardAndroid::WriteBookmark(std::string_view title,
                                      std::string_view url) {
-  g_map.Get().Set(ClipboardFormatType::UrlType(), url);
+  GetClipboardMap().Set(ClipboardFormatType::UrlType(), url);
 }
 
 // Write an extra flavor that signifies WebKit was the last to modify the
 // pasteboard. This flavor has no data.
 void ClipboardAndroid::WriteWebSmartPaste() {
-  g_map.Get().Set(ClipboardFormatType::WebKitSmartPasteType(), std::string());
+  GetClipboardMap().Set(ClipboardFormatType::WebKitSmartPasteType(),
+                        std::string());
 }
 
-// Encoding SkBitmap to PNG data. Then, |g_map| can commit the PNG data to
-// Android system clipboard without encode/decode.
+// Encoding SkBitmap to PNG data. Then, |GetClipboardMap()| can commit the PNG
+// data to Android system clipboard without encode/decode.
 void ClipboardAndroid::WriteBitmap(const SkBitmap& sk_bitmap) {
   // Encode the bitmap to a PNG from the UI thread. Ideally this CPU-intensive
   // encoding operation would be performed on a background thread, but
@@ -786,28 +886,22 @@ void ClipboardAndroid::WriteBitmap(const SkBitmap& sk_bitmap) {
   // background sequence.
   scoped_refptr<base::RefCountedMemory> image_memory =
       gfx::Image::CreateFrom1xBitmap(sk_bitmap).As1xPNGBytes();
-  g_map.Get().Set(ClipboardFormatType::PngType(),
-                  std::string(base::as_string_view(*image_memory)));
+  GetClipboardMap().Set(ClipboardFormatType::PngType(),
+                        std::string(base::as_string_view(*image_memory)));
 }
 
 void ClipboardAndroid::WriteData(const ClipboardFormatType& format,
                                  base::span<const uint8_t> data) {
-  g_map.Get().Set(
+  GetClipboardMap().Set(
       format,
       std::string(reinterpret_cast<const char*>(data.data()), data.size()));
 }
 
-void ClipboardAndroid::WriteClipboardHistory() {
-  // TODO(crbug.com/40945200): Add support for this.
-}
-
-void ClipboardAndroid::WriteUploadCloudClipboard() {
-  // TODO(crbug.com/40945200): Add support for this.
-}
-
 void ClipboardAndroid::WriteConfidentialDataForPassword() {
   // Set the password data that is marked as IS_SENSITIVE.
-  g_map.Get().MarkPasswordData();
+  GetClipboardMap().MarkPasswordData();
 }
 
 }  // namespace ui
+
+DEFINE_JNI(Clipboard)

@@ -31,6 +31,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_BINDINGS_WRAPPER_TYPE_INFO_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_BINDINGS_WRAPPER_TYPE_INFO_H_
 
+#include <type_traits>
+
 #include "base/check_op.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "gin/public/wrapper_info.h"
@@ -38,6 +40,7 @@
 #include "third_party/blink/renderer/platform/heap/visitor.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+#include "v8/include/v8-sandbox.h"
 #include "v8/include/v8.h"
 
 namespace blink {
@@ -45,14 +48,87 @@ namespace blink {
 class DOMWrapperWorld;
 class ScriptWrappable;
 
-static constexpr v8::CppHeapPointerTag kDOMWrappersTag =
-    v8::CppHeapPointerTag::kDefaultTag;
+// LINT.IfChange(ScriptWrappableStartTag)
+constexpr std::underlying_type_t<v8::CppHeapPointerTag>
+    kScriptWrappableStartTag = 256;
+// LINT.ThenChange(third_party/blink/renderer/bindings/scripts/web_idl/idl_compiler.py:ScriptWrappableStartTag)
+
+// The upper bound of all `ScriptWrappable` tags that we currently generate. If
+// you add a new `ScriptWrappable` in the codebase and hit a `static_assert`
+// that this is too small, increase this value.
+// LINT.IfChange(LastGeneratedScriptWrappableTag)
+static constexpr std::underlying_type_t<v8::CppHeapPointerTag>
+    kLastGeneratedScriptWrappableTag = 2000;
+// LINT.ThenChange(gin/public/wrappable_pointer_tags.h)
+
+enum class ScriptWrappableArrayTag : std::underlying_type_t<
+    v8::CppHeapPointerTag> {
+  kFirst = kLastGeneratedScriptWrappableTag,
+  kDOMArrayBufferTag,
+  // Start of DOMArrayBufferView subclasses
+  kDOMArrayBufferViewTag,
+  kDOMDataViewTag,
+  kDOMBigInt64ArrayTag,
+  kDOMBigUint64ArrayTag,
+  kDOMInt8ArrayTag,
+  kDOMInt16ArrayTag,
+  kDOMInt32ArrayTag,
+  kDOMUint8ArrayTag,
+  kDOMUint8ClampedArrayTag,
+  kDOMUint16ArrayTag,
+  kDOMUint32ArrayTag,
+  kDOMFloat16ArrayTag,
+  kDOMFloat32ArrayTag,
+  kDOMFloat64ArrayTag,
+  // End of DOMArrayBufferView subclasses
+  kDOMSharedArrayBufferTag,
+  kFrozenArrayTag,
+  kScriptFunctionHolderTag,
+  // Start of ObservableArrayExoticObject subclasses
+  kObservableArrayExoticObjectTag,
+  kV8ObservableArrayCSSStyleSheetTag,
+  kV8ObservableArraySpeechRecognitionPhraseTag,
+  // End of ObservableArrayExoticObject subclasses
+  kLastTag,
+};
+
+// `kLastScriptWrappableTag` is an upper bound on the number of ScriptWrappable
+// sub-types. If more sub-types are added, the number can be increased
+// accordingly. Ideally this upper bound would be generated automatically, but
+// that may be difficult.
+static constexpr v8::CppHeapPointerTag kLastScriptWrappableTag =
+    static_cast<v8::CppHeapPointerTag>(ScriptWrappableArrayTag::kLastTag);
+
+static_assert(static_cast<uint16_t>(kLastScriptWrappableTag) <
+                  static_cast<uint16_t>(gin::kFirstPointerTag),
+              "The tag range of ScriptWrappable and gin::Wrappable should be "
+              "disjoint. If they overlap, then the gin:Wrappable range should "
+              "be moved backwards");
+
+constexpr v8::CppHeapPointerTagRange kScriptWrappableTagRange(
+    static_cast<v8::CppHeapPointerTag>(kScriptWrappableStartTag),
+    v8::CppHeapPointerTag::kLastTag);
+
+constexpr v8::CppHeapPointerTagRange kScriptWrappableOrGinWrappableTagRange(
+    static_cast<v8::CppHeapPointerTag>(kScriptWrappableStartTag),
+    static_cast<v8::CppHeapPointerTag>(gin::kLastPointerTag));
+
+enum class CppHeapExternalTag : std::underlying_type_t<v8::CppHeapPointerTag> {
+  kFirst = 1,
+  kTaskAttributionTaskStateTag = kFirst,
+
+  kLastTag = kTaskAttributionTaskStateTag
+};
+
+static_assert(static_cast<std::underlying_type_t<v8::CppHeapPointerTag>>(
+                  CppHeapExternalTag::kLastTag) < kScriptWrappableStartTag);
 
 // This struct provides a way to store a bunch of information that is helpful
 // when unwrapping v8 objects. Each v8 bindings class has exactly one static
 // WrapperTypeInfo member, so comparing pointers is a safe way to determine if
 // types match.
-struct PLATFORM_EXPORT WrapperTypeInfo final {
+struct PLATFORM_EXPORT WrapperTypeInfo final
+    : public v8::Object::WrapperTypeInfo {
   DISALLOW_NEW();
 
   enum WrapperTypePrototype {
@@ -120,16 +196,12 @@ struct PLATFORM_EXPORT WrapperTypeInfo final {
 
   static bool HasLegacyInternalFieldsSet(v8::Local<v8::Object> object) {
     for (int i = 0, n = object->InternalFieldCount(); i < n; ++i) {
-      if (object->GetAlignedPointerFromInternalField(i)) {
+      if (object->GetAlignedPointerFromInternalField(i, gin::kDeprecatedData)) {
         return true;
       }
     }
     return false;
   }
-
-  // This field must be the first member of the struct WrapperTypeInfo.
-  // See also static_assert() in .cpp file.
-  const gin::GinEmbedder gin_embedder;
 
   bindings::V8InterfaceBridgeBase::InstallInterfaceTemplateFuncType
       install_interface_template_func;
@@ -168,14 +240,23 @@ inline ScriptWrappable* ToAnyScriptWrappable(
     v8::Isolate* isolate,
     const v8::TracedReference<v8::Object>& wrapper) {
   return v8::Object::Unwrap<ScriptWrappable>(isolate, wrapper,
-                                             v8::kAnyCppHeapPointer);
+                                             kScriptWrappableTagRange);
+}
+
+inline v8::Object::Wrappable* ToAnyWrappable(v8::Isolate* isolate,
+                                             v8::Local<v8::Object> wrapper) {
+  return v8::Object::Unwrap<v8::Object::Wrappable>(
+      isolate, wrapper, kScriptWrappableOrGinWrappableTagRange);
 }
 
 inline ScriptWrappable* ToAnyScriptWrappable(v8::Isolate* isolate,
                                              v8::Local<v8::Object> wrapper) {
   return v8::Object::Unwrap<ScriptWrappable>(isolate, wrapper,
-                                             v8::kAnyCppHeapPointer);
+                                             kScriptWrappableTagRange);
 }
+
+PLATFORM_EXPORT const WrapperTypeInfo* ToWrapperTypeInfo(
+    const ScriptWrappable* wrappable);
 
 PLATFORM_EXPORT const WrapperTypeInfo* ToWrapperTypeInfo(
     v8::Local<v8::Object> wrapper);

@@ -41,29 +41,33 @@
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/html_anchor_element.h"
+#include "third_party/blink/renderer/core/html/html_capability_element_base.h"
+#include "third_party/blink/renderer/core/html/html_geolocation_element.h"
 #include "third_party/blink/renderer/core/html/html_html_element.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
-#include "third_party/blink/renderer/core/html/html_permission_element.h"
+#include "third_party/blink/renderer/core/html/html_install_element.h"
+#include "third_party/blink/renderer/core/html/html_user_media_element.h"
 #include "third_party/blink/renderer/core/html/media/html_audio_element.h"
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
 #include "third_party/blink/renderer/core/layout/layout_theme.h"
 #include "third_party/blink/renderer/core/mathml_names.h"
+#include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/platform/data_resource_helper.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/leak_annotations.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
+namespace blink {
+
 namespace {
 String MaybeRemoveCSSImportant(String string) {
-  const StringView kImportantSuffix(" !important");
-  return string.EndsWith(kImportantSuffix)
+  const blink::StringView kImportantSuffix(" !important");
+  return string.ends_with(kImportantSuffix)
              ? string.Substring(0, string.length() - kImportantSuffix.length())
              : string;
 }
 }  // namespace
-
-namespace blink {
 
 CSSDefaultStyleSheets& CSSDefaultStyleSheets::Instance() {
   DEFINE_STATIC_LOCAL(Persistent<CSSDefaultStyleSheets>,
@@ -115,8 +119,9 @@ const MediaQueryEvaluator& CSSDefaultStyleSheets::ScreenEval() {
 CSSDefaultStyleSheets::CSSDefaultStyleSheets()
     : media_controls_style_sheet_loader_(nullptr) {
   // Strict-mode rules.
-  String default_rules = UncompressResourceAsASCIIString(IDR_UASTYLE_HTML_CSS) +
-                         LayoutTheme::GetTheme().ExtraDefaultStyleSheet();
+  String default_rules =
+      StrCat({UncompressResourceAsASCIIString(IDR_UASTYLE_HTML_CSS),
+              LayoutTheme::GetTheme().ExtraDefaultStyleSheet()});
 
   default_style_sheet_ = ParseUASheet(default_rules);
 
@@ -142,10 +147,14 @@ void CSSDefaultStyleSheets::Reset() {
   marker_style_sheet_.Clear();
   scroll_button_style_sheet_.Clear();
   scroll_marker_style_sheet_.Clear();
+  overscroll_style_sheet_.Clear();
   permission_element_style_sheet_.Clear();
+  view_source_style_sheet_.Clear();
+  json_style_sheet_.Clear();
   // Recreate the default style sheet to clean up possible SVG resources.
-  String default_rules = UncompressResourceAsASCIIString(IDR_UASTYLE_HTML_CSS) +
-                         LayoutTheme::GetTheme().ExtraDefaultStyleSheet();
+  String default_rules =
+      StrCat({UncompressResourceAsASCIIString(IDR_UASTYLE_HTML_CSS),
+              LayoutTheme::GetTheme().ExtraDefaultStyleSheet()});
   default_style_sheet_ = ParseUASheet(default_rules);
 
   // Initialize the styles that have the lazily loaded style sheets.
@@ -197,10 +206,10 @@ void CSSDefaultStyleSheets::VerifyUniversalRuleCount() {
       expected_rule_count += 3u;
     }
     if (scroll_button_style_sheet_) {
-      expected_rule_count += 4u;
+      expected_rule_count += 5u;
     }
     if (scroll_marker_style_sheet_) {
-      expected_rule_count += 4u;
+      expected_rule_count += 6u;
     }
     DCHECK_EQ(default_pseudo_element_style_->UniversalRules().size(),
               expected_rule_count);
@@ -222,10 +231,12 @@ void CSSDefaultStyleSheets::InitializeDefaultStyles() {
   default_pseudo_element_style_.Clear();
   default_forced_colors_media_controls_style_.Clear();
 
-  default_html_style_->AddRulesFromSheet(DefaultStyleSheet(), ScreenEval());
+  default_html_style_->AddRulesFromSheet(DefaultStyleSheet(), ScreenEval(),
+                                         /*mixins=*/{});
   default_html_quirks_style_->AddRulesFromSheet(QuirksStyleSheet(),
-                                                ScreenEval());
-  default_print_style_->AddRulesFromSheet(DefaultStyleSheet(), PrintEval());
+                                                ScreenEval(), /*mixins=*/{});
+  default_print_style_->AddRulesFromSheet(DefaultStyleSheet(), PrintEval(),
+                                          /*mixins=*/{});
 
   default_html_style_->CompactRulesIfNeeded();
   default_html_quirks_style_->CompactRulesIfNeeded();
@@ -240,10 +251,10 @@ void CSSDefaultStyleSheets::InitializeDefaultStyles() {
 RuleSet* CSSDefaultStyleSheets::DefaultViewSourceStyle() {
   if (!default_view_source_style_) {
     default_view_source_style_ = MakeGarbageCollected<RuleSet>();
-    // Loaded stylesheet is leaked on purpose.
-    StyleSheetContents* stylesheet = ParseUASheet(
+    view_source_style_sheet_ = ParseUASheet(
         UncompressResourceAsASCIIString(IDR_UASTYLE_VIEW_SOURCE_CSS));
-    default_view_source_style_->AddRulesFromSheet(stylesheet, ScreenEval());
+    default_view_source_style_->AddRulesFromSheet(view_source_style_sheet_,
+                                                  ScreenEval(), /*mixins=*/{});
     default_view_source_style_->CompactRulesIfNeeded();
   }
   return default_view_source_style_.Get();
@@ -251,10 +262,11 @@ RuleSet* CSSDefaultStyleSheets::DefaultViewSourceStyle() {
 
 RuleSet* CSSDefaultStyleSheets::DefaultJSONDocumentStyle() {
   if (!default_json_document_style_) {
-    StyleSheetContents* stylesheet = ParseUASheet(
+    json_style_sheet_ = ParseUASheet(
         UncompressResourceAsASCIIString(IDR_UASTYLE_JSON_DOCUMENT_CSS));
     default_json_document_style_ = MakeGarbageCollected<RuleSet>();
-    default_json_document_style_->AddRulesFromSheet(stylesheet, ScreenEval());
+    default_json_document_style_->AddRulesFromSheet(
+        json_style_sheet_, ScreenEval(), /*mixins=*/{});
     default_json_document_style_->CompactRulesIfNeeded();
   }
   return default_json_document_style_.Get();
@@ -274,24 +286,27 @@ void CSSDefaultStyleSheets::AddRulesToDefaultStyleSheets(
     NamespaceType type) {
   switch (type) {
     case NamespaceType::kHTML:
-      default_html_style_->AddRulesFromSheet(rules, ScreenEval());
+      default_html_style_->AddRulesFromSheet(rules, ScreenEval(),
+                                             /*mixins=*/{});
       default_html_style_->CompactRulesIfNeeded();
       break;
     case NamespaceType::kSVG:
-      default_svg_style_->AddRulesFromSheet(rules, ScreenEval());
+      default_svg_style_->AddRulesFromSheet(rules, ScreenEval(), /*mixins=*/{});
       default_svg_style_->CompactRulesIfNeeded();
       break;
     case NamespaceType::kMathML:
-      default_mathml_style_->AddRulesFromSheet(rules, ScreenEval());
+      default_mathml_style_->AddRulesFromSheet(rules, ScreenEval(),
+                                               /*mixins=*/{});
       default_mathml_style_->CompactRulesIfNeeded();
       break;
     case NamespaceType::kMediaControls:
-      default_media_controls_style_->AddRulesFromSheet(rules, ScreenEval());
+      default_media_controls_style_->AddRulesFromSheet(rules, ScreenEval(),
+                                                       /*mixins=*/{});
       default_media_controls_style_->CompactRulesIfNeeded();
       break;
   }
   // Add to print and forced color for all namespaces.
-  default_print_style_->AddRulesFromSheet(rules, PrintEval());
+  default_print_style_->AddRulesFromSheet(rules, PrintEval(), /*mixins=*/{});
   default_print_style_->CompactRulesIfNeeded();
   if (default_forced_color_style_) {
     switch (type) {
@@ -301,12 +316,12 @@ void CSSDefaultStyleSheets::AddRulesToDefaultStyleSheets(
               MakeGarbageCollected<RuleSet>();
         }
         default_forced_colors_media_controls_style_->AddRulesFromSheet(
-            rules, ForcedColorsEval());
+            rules, ForcedColorsEval(), /*mixins=*/{});
         default_forced_colors_media_controls_style_->CompactRulesIfNeeded();
         break;
       default:
-        default_forced_color_style_->AddRulesFromSheet(rules,
-                                                       ForcedColorsEval());
+        default_forced_color_style_->AddRulesFromSheet(
+            rules, ForcedColorsEval(), /*mixins=*/{});
         default_forced_color_style_->CompactRulesIfNeeded();
         break;
     }
@@ -344,11 +359,19 @@ bool CSSDefaultStyleSheets::EnsureDefaultStyleSheetsForElement(
     changed_default_style = true;
   }
 
-  if (!permission_element_style_sheet_ && IsA<HTMLPermissionElement>(element)) {
-    CHECK(RuntimeEnabledFeatures::PermissionElementEnabled(
-        element.GetExecutionContext()));
+  if (!permission_element_style_sheet_ &&
+      IsA<HTMLCapabilityElementBase>(element)) {
+    CHECK((RuntimeEnabledFeatures::UserMediaElementEnabled(
+               element.GetExecutionContext()) &&
+           IsA<HTMLUserMediaElement>(element)) ||
+          (RuntimeEnabledFeatures::GeolocationElementEnabled(
+               element.GetExecutionContext()) &&
+           IsA<HTMLGeolocationElement>(element)) ||
+          (RuntimeEnabledFeatures::InstallElementEnabled(
+               element.GetExecutionContext()) &&
+           IsA<HTMLInstallElement>(element)));
     permission_element_style_sheet_ = ParseUASheet(
-        UncompressResourceAsASCIIString(IDR_UASTYLE_PERMISSION_ELEMENT_CSS));
+        UncompressResourceAsASCIIString(IDR_UASTYLE_CAPABILITY_ELEMENT_CSS));
     AddRulesToDefaultStyleSheets(permission_element_style_sheet_,
                                  NamespaceType::kHTML);
     changed_default_style = true;
@@ -370,8 +393,7 @@ bool CSSDefaultStyleSheets::EnsureDefaultStyleSheetsForElement(
       builder.Append("video::cue { ");
       if (CSSParser::ParseColor(
               color,
-              MaybeRemoveCSSImportant(settings->GetTextTrackWindowColor()),
-              /*strict=*/true) &&
+              MaybeRemoveCSSImportant(settings->GetTextTrackWindowColor())) &&
           color.Alpha() > 0) {
         AddTextTrackCSSProperties(&builder, CSSPropertyID::kBackgroundColor,
                                   settings->GetTextTrackWindowColor());
@@ -426,8 +448,8 @@ bool CSSDefaultStyleSheets::EnsureDefaultStyleSheetsForPseudoElement(
       if (!default_pseudo_element_style_) {
         default_pseudo_element_style_ = MakeGarbageCollected<RuleSet>();
       }
-      default_pseudo_element_style_->AddRulesFromSheet(ScrollButtonStyleSheet(),
-                                                       ScreenEval());
+      default_pseudo_element_style_->AddRulesFromSheet(
+          ScrollButtonStyleSheet(), ScreenEval(), /*mixins=*/{});
       default_pseudo_element_style_->CompactRulesIfNeeded();
       // We just added a new :focus-visible rule to the UA stylesheet, and
       // RuleSetGroup caches whether we have any such rules or not, so we need
@@ -444,13 +466,27 @@ bool CSSDefaultStyleSheets::EnsureDefaultStyleSheetsForPseudoElement(
       if (!default_pseudo_element_style_) {
         default_pseudo_element_style_ = MakeGarbageCollected<RuleSet>();
       }
-      default_pseudo_element_style_->AddRulesFromSheet(ScrollMarkerStyleSheet(),
-                                                       ScreenEval());
+      default_pseudo_element_style_->AddRulesFromSheet(
+          ScrollMarkerStyleSheet(), ScreenEval(), /*mixins=*/{});
       default_pseudo_element_style_->CompactRulesIfNeeded();
       // We just added a new :focus-visible rule to the UA stylesheet, and
       // RuleSetGroup caches whether we have any such rules or not, so we need
       // to clear the cache.
       rule_set_group_cache_.clear();
+      return true;
+    }
+    case kPseudoIdOverscrollAreaParent: {
+      if (overscroll_style_sheet_) {
+        return false;
+      }
+      overscroll_style_sheet_ = ParseUASheet(
+          UncompressResourceAsASCIIString(IDR_UASTYLE_OVERSCROLL_CSS));
+      if (!default_pseudo_element_style_) {
+        default_pseudo_element_style_ = MakeGarbageCollected<RuleSet>();
+      }
+      default_pseudo_element_style_->AddRulesFromSheet(
+          OverscrollStyleSheet(), ScreenEval(), /*mixins=*/{});
+      default_pseudo_element_style_->CompactRulesIfNeeded();
       return true;
     }
     case kPseudoIdMarker: {
@@ -462,8 +498,8 @@ bool CSSDefaultStyleSheets::EnsureDefaultStyleSheetsForPseudoElement(
       if (!default_pseudo_element_style_) {
         default_pseudo_element_style_ = MakeGarbageCollected<RuleSet>();
       }
-      default_pseudo_element_style_->AddRulesFromSheet(MarkerStyleSheet(),
-                                                       ScreenEval());
+      default_pseudo_element_style_->AddRulesFromSheet(
+          MarkerStyleSheet(), ScreenEval(), /*mixins=*/{});
       default_pseudo_element_style_->CompactRulesIfNeeded();
       return true;
     }
@@ -486,13 +522,13 @@ void CSSDefaultStyleSheets::EnsureDefaultStyleSheetForFullscreen(
   }
 
   String fullscreen_rules =
-      UncompressResourceAsASCIIString(IDR_UASTYLE_FULLSCREEN_CSS) +
-      LayoutTheme::GetTheme().ExtraFullscreenStyleSheet();
+      StrCat({UncompressResourceAsASCIIString(IDR_UASTYLE_FULLSCREEN_CSS),
+              LayoutTheme::GetTheme().ExtraFullscreenStyleSheet()});
   fullscreen_style_sheet_ = ParseUASheet(fullscreen_rules);
 
   default_fullscreen_style_->AddRulesFromSheet(
       fullscreen_style_sheet_,
-      MediaQueryEvaluator(element.GetDocument().GetFrame()));
+      MediaQueryEvaluator(element.GetDocument().GetFrame()), /*mixins=*/{});
   default_fullscreen_style_->CompactRulesIfNeeded();
   VerifyUniversalRuleCount();
 }
@@ -511,7 +547,7 @@ void CSSDefaultStyleSheets::RebuildFullscreenRuleSetIfMediaQueriesChanged(
   default_fullscreen_style_ = MakeGarbageCollected<RuleSet>();
   default_fullscreen_style_->AddRulesFromSheet(
       fullscreen_style_sheet_,
-      MediaQueryEvaluator(element.GetDocument().GetFrame()));
+      MediaQueryEvaluator(element.GetDocument().GetFrame()), /*mixins=*/{});
   default_fullscreen_style_->CompactRulesIfNeeded();
   VerifyUniversalRuleCount();
   rule_set_group_cache_.clear();
@@ -524,22 +560,22 @@ bool CSSDefaultStyleSheets::EnsureDefaultStyleSheetForForcedColors() {
 
   String forced_colors_rules = String();
   if (RuntimeEnabledFeatures::ForcedColorsEnabled()) {
-    forced_colors_rules =
-        forced_colors_rules +
-        UncompressResourceAsASCIIString(IDR_UASTYLE_THEME_FORCED_COLORS_CSS);
+    forced_colors_rules = StrCat(
+        {forced_colors_rules,
+         UncompressResourceAsASCIIString(IDR_UASTYLE_THEME_FORCED_COLORS_CSS)});
   }
   forced_colors_style_sheet_ = ParseUASheet(forced_colors_rules);
 
   if (!default_forced_color_style_) {
     default_forced_color_style_ = MakeGarbageCollected<RuleSet>();
   }
-  default_forced_color_style_->AddRulesFromSheet(DefaultStyleSheet(),
-                                                 ForcedColorsEval());
-  default_forced_color_style_->AddRulesFromSheet(ForcedColorsStyleSheet(),
-                                                 ForcedColorsEval());
+  default_forced_color_style_->AddRulesFromSheet(
+      DefaultStyleSheet(), ForcedColorsEval(), /*mixins=*/{});
+  default_forced_color_style_->AddRulesFromSheet(
+      ForcedColorsStyleSheet(), ForcedColorsEval(), /*mixins=*/{});
   if (svg_style_sheet_) {
-    default_forced_color_style_->AddRulesFromSheet(SvgStyleSheet(),
-                                                   ForcedColorsEval());
+    default_forced_color_style_->AddRulesFromSheet(
+        SvgStyleSheet(), ForcedColorsEval(), /*mixins=*/{});
   }
   default_forced_color_style_->CompactRulesIfNeeded();
 
@@ -548,7 +584,7 @@ bool CSSDefaultStyleSheets::EnsureDefaultStyleSheetForForcedColors() {
     default_forced_colors_media_controls_style_ =
         MakeGarbageCollected<RuleSet>();
     default_forced_colors_media_controls_style_->AddRulesFromSheet(
-        MediaControlsStyleSheet(), ForcedColorsEval());
+        MediaControlsStyleSheet(), ForcedColorsEval(), /*mixins=*/{});
     default_forced_colors_media_controls_style_->CompactRulesIfNeeded();
   }
 
@@ -557,23 +593,50 @@ bool CSSDefaultStyleSheets::EnsureDefaultStyleSheetForForcedColors() {
 
 void CSSDefaultStyleSheets::CollectFeaturesTo(const Document& document,
                                               RuleFeatureSet& features) {
+  ForEachRuleFeatureSet(document, /*call_for_each_stylesheet=*/false,
+                        BindRepeating(
+                            [](RuleFeatureSet& target_features,
+                               const RuleFeatureSet& default_style_features,
+                               StyleSheetContents* contents) {
+                              target_features.Merge(default_style_features);
+                            },
+                            std::ref(features)));
+}
+
+void CSSDefaultStyleSheets::ForEachRuleFeatureSet(
+    const Document& document,
+    bool call_for_each_stylesheet,
+    base::RepeatingCallback<void(const RuleFeatureSet&, StyleSheetContents*)>
+        func) {
   if (DefaultHtmlStyle()) {
-    features.Merge(DefaultHtmlStyle()->Features());
+    const RuleFeatureSet& features = DefaultHtmlStyle()->Features();
+    func.Run(features, default_style_sheet_);
+    if (call_for_each_stylesheet && permission_element_style_sheet_) {
+      func.Run(features, permission_element_style_sheet_);
+    }
   }
   if (DefaultMediaControlsStyle()) {
-    features.Merge(DefaultMediaControlsStyle()->Features());
+    const RuleFeatureSet& features = DefaultMediaControlsStyle()->Features();
+    func.Run(features, media_controls_style_sheet_);
+    if (call_for_each_stylesheet && text_track_style_sheet_) {
+      func.Run(features, text_track_style_sheet_);
+    }
   }
   if (DefaultMathMLStyle()) {
-    features.Merge(DefaultMathMLStyle()->Features());
+    const RuleFeatureSet& features = DefaultMathMLStyle()->Features();
+    func.Run(features, mathml_style_sheet_);
   }
   if (DefaultFullscreenStyle()) {
-    features.Merge(DefaultFullscreenStyle()->Features());
+    const RuleFeatureSet& features = DefaultFullscreenStyle()->Features();
+    func.Run(features, fullscreen_style_sheet_);
   }
   if (document.IsViewSource() && DefaultViewSourceStyle()) {
-    features.Merge(DefaultViewSourceStyle()->Features());
+    const RuleFeatureSet& features = DefaultViewSourceStyle()->Features();
+    func.Run(features, view_source_style_sheet_);
   }
   if (document.IsJSONDocument() && DefaultJSONDocumentStyle()) {
-    features.Merge(DefaultJSONDocumentStyle()->Features());
+    const RuleFeatureSet& features = DefaultJSONDocumentStyle()->Features();
+    func.Run(features, json_style_sheet_);
   }
 }
 
@@ -588,6 +651,9 @@ void CSSDefaultStyleSheets::Trace(Visitor* visitor) const {
   visitor->Trace(default_pseudo_element_style_);
   visitor->Trace(default_media_controls_style_);
   visitor->Trace(default_fullscreen_style_);
+  visitor->Trace(default_json_document_style_);
+  visitor->Trace(default_forced_colors_media_controls_style_);
+
   visitor->Trace(default_style_sheet_);
   visitor->Trace(quirks_style_sheet_);
   visitor->Trace(svg_style_sheet_);
@@ -600,8 +666,10 @@ void CSSDefaultStyleSheets::Trace(Visitor* visitor) const {
   visitor->Trace(marker_style_sheet_);
   visitor->Trace(scroll_button_style_sheet_);
   visitor->Trace(scroll_marker_style_sheet_);
-  visitor->Trace(default_json_document_style_);
-  visitor->Trace(default_forced_colors_media_controls_style_);
+  visitor->Trace(overscroll_style_sheet_);
+  visitor->Trace(view_source_style_sheet_);
+  visitor->Trace(json_style_sheet_);
+
   visitor->Trace(rule_set_group_cache_);
 }
 

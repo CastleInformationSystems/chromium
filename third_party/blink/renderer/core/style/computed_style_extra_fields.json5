@@ -52,8 +52,8 @@
         "layout-custom", "inline-layout-custom", "math", "block math",
         "inline list-item", "flow-root list-item", "inline flow-root list-item",
         "ruby", "block ruby", "ruby-text",
-        // Available only if CSSMasonryLayout is enabled:
-        "masonry", "inline-masonry"
+        // Available only if CSSGridLanesLayout is enabled:
+        "grid-lanes", "inline-grid-lanes"
       ],
       default_value: "inline",
     },
@@ -88,6 +88,9 @@
       keywords: ["not-inside-link", "inside-unvisited-link", "inside-visited-link"],
       inherited: true,
       invalidate: ["border-visual", "paint"],
+      // highlight_style_comes_from_originating_element should nominally
+      // be true here, but this propagation happens in a different place
+      // from all the other such properties, so we treat it as a separate case.
     },
     {
       name: "InForcedColorsMode",
@@ -96,6 +99,7 @@
       default_value: "false",
       type_name: "bool",
       inherited: true,
+      highlight_style_comes_from_originating_element: true,
     },
     // Style has a property with attr() values.
     {
@@ -209,8 +213,11 @@
       default_value: "false",
       custom_compare: true,
     },
+    // Set when some part of a value depends on a Container Query container,
+    // e.g. cq* units, or an invoked custom function with an inner @container
+    // rule.
     {
-      name: "HasContainerRelativeUnits",
+      name: "HasContainerRelativeValue",
       field_template: "monotonic_flag",
       default_value: "false",
       custom_compare: true,
@@ -249,7 +256,9 @@
     {
       name: "PseudoElementStyles",
       field_template: "primitive",
-      field_size: 23,
+      // See the definition of the PseudoId enum for details. This field_size
+      // must be updated when public IDs are added or removed.
+      field_size: 24,
       default_value: "kPseudoIdNone",
       type_name: "unsigned",
       reset_on_new_style: true,
@@ -291,15 +300,6 @@
       type_name: "bool",
       reset_on_new_style: true,
       custom_compare: true,
-    },
-    // Used by ::highlight
-    {
-      name: "PseudoArgument",
-      field_template: "external",
-      field_group: "*",
-      type_name: "AtomicString",
-      include_paths: ["third_party/blink/renderer/platform/wtf/text/atomic_string.h"],
-      default_value: "g_null_atom",
     },
     {
       name: "CustomHighlightNames",
@@ -353,11 +353,18 @@
       default_value: "FillLayer(EFillLayerType::kBackground, true)",
       field_group: "background",
       computed_style_custom_functions: ["initial", "getter", "setter"],
-      invalidate: ["background", "background-current-color"],
+      invalidate: ["background", "currentcolor"],
     },
     {
       name: "HasClipPath",
       field_template: "primitive",
+      type_name: "bool",
+      default_value: "false",
+      field_group: "visual",
+    },
+    {
+      name: "MaybeHasGapDecorations",
+      field_template: "monotonic_flag",
       type_name: "bool",
       default_value: "false",
       field_group: "visual",
@@ -380,21 +387,25 @@
       computed_style_custom_functions: ["setter"],
     },
     {
-      name: "HasAutoStandardLineClamp",
-      field_template: "primitive",
-      type_name: "bool",
-      field_group: "box",
-      default_value: "false",
-      computed_style_custom_functions: ["setter"],
-      invalidate: ["layout", "paint"],
-    },
-    {
       name: "font",
       field_template: "pointer",
+      field_group: "inherited",
       include_paths: ["third_party/blink/renderer/platform/fonts/font.h"],
       type_name: "Font",
       inherited: true,
       default_value: "MakeGarbageCollected<Font>()",
+      wrapper_pointer_name: "Member",
+      invalidate: ["reshape"],
+      highlight_style_comes_from_originating_element: true,
+    },
+    {
+      name: "ContainerFont",
+      field_template: "pointer",
+      field_group: "inherited",
+      include_paths: ["third_party/blink/renderer/platform/fonts/font.h"],
+      type_name: "Font",
+      inherited: true,
+      default_value: "nullptr",
       wrapper_pointer_name: "Member",
       invalidate: ["reshape"],
     },
@@ -450,6 +461,18 @@
       computed_style_custom_functions: ["getter"],
       invalidate: ["layout", "paint"],
     },
+    {
+      name: "TextIndentFlags",
+      inherited: true,
+      field_template: "primitive",
+      type_name: "TextIndentFlags",
+      field_size: 2,
+      include_paths: ["third_party/blink/renderer/core/style/text_indent_flags.h"],
+      default_value: "TextIndentFlags::kDefault",
+      keywords: ["hanging", "each-line"],
+      field_group: "*",
+      invalidate: ["layout", "paint"],
+    },
     // Though will-change is not itself an inherited property, the intent
     // expressed by 'will-change: contents' includes descendants.
     {
@@ -477,7 +500,7 @@
       field_template: "primitive",
       include_paths: ["third_party/blink/renderer/platform/graphics/touch_action.h"],
       type_name: "TouchAction",
-      field_size: 9,
+      field_size: 8,
       default_value: "TouchAction::kAuto",
       field_group: "*",
     },
@@ -501,13 +524,12 @@
     },
     {
       name: "BaseTextDecorationData",
-      field_template: "external",
-      type_name: "base::RefCountedData<Vector<AppliedTextDecoration, 1>>",
+      field_template: "pointer",
+      type_name: "AppliedTextDecorationVector",
       include_paths: ["third_party/blink/renderer/core/style/applied_text_decoration.h"],
       default_value: "nullptr",
-      wrapper_pointer_name: "scoped_refptr",
+      wrapper_pointer_name: "Member",
       field_group: "visual",
-      computed_style_custom_functions: ["getter"],
       invalidate: ["text-decoration"],
     },
     {
@@ -517,10 +539,12 @@
       field_template: "external",
       type_name: "StyleInheritedVariables",
       include_paths: ["third_party/blink/renderer/core/style/style_inherited_variables.h"],
-      default_value: "nullptr",
-      wrapper_pointer_name: "Member",
+      default_value: "StyleInheritedVariables()",
       field_group: "inherited",
       computed_style_custom_functions: ["getter", "setter"],
+      // Highlight Pseudos may use var() references but those must be resolved
+      // against the originating element.
+      highlight_style_comes_from_originating_element: true,
     },
     {
       name: "HighlightData",
@@ -529,7 +553,7 @@
       type_name: "StyleHighlightData",
       include_paths: ["third_party/blink/renderer/core/style/style_highlight_data.h"],
       default_value: "StyleHighlightData()",
-      field_group: "misc->highlight-data",
+      field_group: "inherited->highlight-data",
       computed_style_custom_functions: [],
     },
     {
@@ -567,9 +591,9 @@
       type_name: "CSSAnimationData",
       field_group: "*",
       default_value: "nullptr",
-      wrapper_pointer_name: "std::unique_ptr",
+      wrapper_pointer_name: "Member",
       include_paths: ["third_party/blink/renderer/core/animation/css/css_animation_data.h"],
-      computed_style_custom_functions: ["getter", "setter"],
+      computed_style_custom_functions: ["setter"],
     },
     {
       name: "Transitions",
@@ -577,9 +601,9 @@
       type_name: "CSSTransitionData",
       field_group: "*",
       default_value: "nullptr",
-      wrapper_pointer_name: "std::unique_ptr",
+      wrapper_pointer_name: "Member",
       include_paths: ["third_party/blink/renderer/core/animation/css/css_transition_data.h"],
-      computed_style_custom_functions: ["getter", "setter"],
+      computed_style_custom_functions: ["setter"],
     },
     {
       name: "MaskBoxImage",
@@ -590,6 +614,16 @@
       include_paths: ["third_party/blink/renderer/core/style/nine_piece_image.h"],
       computed_style_custom_functions: ["getter", "setter"],
       invalidate: ["mask", "paint"],
+    },
+    {
+      // Scrollbar sizes we subtract from the viewport for viewport units.
+      // Derived during the cascade and stored on ComputedStyle for later use.
+      name: "UnconditionalScrollbarSize",
+      field_template: "external",
+      type_name: "gfx::Size",
+      field_group: "*",
+      default_value: "gfx::Size()",
+      include_paths: ["ui/gfx/geometry/size.h"],
     },
     {
       name: "PageSize",
@@ -620,7 +654,7 @@
     {
       name: "DocumentRulesSelectors",
       field_template: "external",
-      type_name: "HeapHashSet<WeakMember<StyleRule>>",
+      type_name: "GCedHeapHashSet<WeakMember<StyleRule>>",
       wrapper_pointer_name: "Member",
       field_group: "*",
       default_value: "nullptr",
@@ -646,10 +680,12 @@
       field_template: "external",
       type_name: "StyleNonInheritedVariables",
       field_group: "*",
-      default_value: "nullptr",
-      wrapper_pointer_name: "Member",
+      default_value: "StyleNonInheritedVariables()",
       include_paths: ["third_party/blink/renderer/core/style/style_non_inherited_variables.h"],
       computed_style_custom_functions: ["getter", "setter"],
+      // Highlight Pseudos may use var() references but those must be resolved
+      // against the originating element.
+      highlight_style_comes_from_originating_element: true,
     },
     {
       name: "PageSizeType",
@@ -717,6 +753,14 @@
       invalidate: ["compositing"],
     },
     {
+      name: "HasCurrentClipPathAnimation",
+      field_template: "primitive",
+      type_name: "bool",
+      field_group: "*",
+      default_value: "false",
+      invalidate: ["compositing"],
+    },
+    {
       name: "HasCurrentBackgroundColorAnimation",
       field_template: "primitive",
       type_name: "bool",
@@ -738,9 +782,6 @@
       field_template: "primitive",
       type_name: "bool",
       field_group: "*",
-      // This field just affects how changes of animatable values are handled,
-      // so it doesn't contribute to style differences.
-      custom_compare: true,
       default_value: "false",
     },
     {
@@ -748,9 +789,6 @@
       field_template: "primitive",
       type_name: "bool",
       field_group: "*",
-      // This field just affects how changes of animatable values are handled,
-      // so it doesn't contribute to style differences.
-      custom_compare: true,
       default_value: "false",
     },
     {
@@ -758,9 +796,6 @@
       field_template: "primitive",
       type_name: "bool",
       field_group: "*",
-      // This field just affects how changes of animatable values are handled,
-      // so it doesn't contribute to style differences.
-      custom_compare: true,
       default_value: "false",
     },
     {
@@ -768,9 +803,6 @@
       field_template: "primitive",
       type_name: "bool",
       field_group: "*",
-      // This field just affects how changes of animatable values are handled,
-      // so it doesn't contribute to style differences.
-      custom_compare: true,
       default_value: "false",
     },
     {
@@ -906,6 +938,15 @@
       invalidate: ["layout", "paint"],
     },
     {
+      name: "HasAutoColumnHeight",
+      field_template: "primitive",
+      type_name: "bool",
+      field_group: "*",
+      default_value: "true",
+      computed_style_custom_functions: ["setter"],
+      invalidate: ["layout", "paint"],
+    },
+    {
       name: "HasAutoColumnCount",
       field_template: "primitive",
       type_name: "bool",
@@ -944,7 +985,8 @@
       default_value: "false",
       custom_compare: true,
       inherited: true,
-      invalidate: ["accent-color", "background-current-color", "border-visual", "paint"],
+      invalidate: ["accent-color", "border-visual", "currentcolor", "paint"],
+      highlight_style_comes_from_originating_element: true,
     },
     {
       // This flag is set if both the computed value of color-scheme is 'normal'
@@ -1003,13 +1045,6 @@
       field_template: "monotonic_flag",
       default_value: "false",
       custom_compare: true,
-    },
-    {
-      name: "IsInsideListElement",
-      field_template: "monotonic_flag",
-      default_value: "false",
-      custom_compare: true,
-      inherited: true,
     },
 
     // This field disables the 'overflow' check in |LayoutBlock::
@@ -1130,7 +1165,7 @@
       // For now ComputedStyle for non-SVG elemnts always have the initial value
       // in order to disable the feature.
       name: "CssDominantBaseline",
-      field_group: "svg",
+      field_group: "svginherited",
       field_template: "primitive",
       field_size: 4,
       type_name: "EDominantBaseline",
@@ -1154,6 +1189,13 @@
     },
     {
       name: "DependsOnScrollStateContainerQueries",
+      field_template: "primitive",
+      type_name: "bool",
+      field_group: "*",
+      default_value: "false",
+    },
+    {
+      name: "DependsOnAnchoredContainerQueries",
       field_template: "primitive",
       type_name: "bool",
       field_group: "*",
@@ -1201,6 +1243,17 @@
     {
       // https://html.spec.whatwg.org/multipage/interaction.html#inert
       name: "IsHTMLInert",
+      inherited: true,
+      independent: true,
+      field_template: "primitive",
+      type_name: "bool",
+      default_value: "false",
+    },
+    {
+      // https://drafts.csswg.org/css-ui-4/#inertness
+      // Bit that is set for interactivity:inert and is never reset in the
+      // subtree even if the interactivity is set back to auto.
+      name: "IsCSSInert",
       inherited: true,
       independent: true,
       field_template: "primitive",
@@ -1294,6 +1347,14 @@
       field_template: "monotonic_flag",
       field_group: "surround",
       default_value: "false",
+      custom_compare: true,
+    },
+    {
+      name: "HasElementDependentRandomFunctions",
+      field_template: "monotonic_flag",
+      field_group: "*",
+      default_value: "false",
+      custom_compare: true,
     },
     {
       name: "HasSiblingFunctions",
@@ -1315,7 +1376,7 @@
       name: "AnchorCenterOffset",
       field_template: "external",
       field_group: "*",
-      include_paths: ["third_party/blink/renderer/core/layout/geometry/physical_offset.h"],
+      include_paths: ["third_party/blink/renderer/platform/geometry/physical_offset.h"],
       default_value: "std::nullopt",
       type_name: "std::optional<PhysicalOffset>",
       custom_compare: true,
@@ -1338,7 +1399,7 @@
       inherited: false,
     },
     {
-      name: "InBaseSelectAppearance",
+      name: "InBaseAppearance",
       inherited: true,
       field_template: "primitive",
       type_name: "bool",

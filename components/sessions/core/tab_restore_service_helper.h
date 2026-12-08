@@ -63,15 +63,8 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
     virtual ~Observer();
   };
 
-  enum {
   // Max number of entries we'll keep around.
-#if BUILDFLAG(IS_ANDROID)
-    // Android keeps at most 5 recent tabs.
-    kMaxEntries = 5,
-#else
-    kMaxEntries = 25,
-#endif
-  };
+  static const int kMaxEntries = 25;
 
   // Creates a new TabRestoreServiceHelper and provides an object that provides
   // the current time. The TabRestoreServiceHelper does not take ownership of
@@ -116,6 +109,7 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   const Entries& entries() const;
   std::vector<LiveTab*> RestoreMostRecentEntry(LiveTabContext* context);
   void RemoveEntryById(SessionID id);
+  void RemoveLeastRecentlyUsedEntries(int num_to_remove);
   std::vector<LiveTab*> RestoreEntryById(LiveTabContext* context,
                                          SessionID id,
                                          WindowOpenDisposition disposition);
@@ -169,11 +163,14 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   // restored tab.
   // |original_session_type| indicates the type of session entry the tab
   // belongs to.
+  // |is_restoring_group_or_window| indicates if the tab is being restored
+  // alongside other tabs inside the same group or window.
   LiveTabContext* RestoreTab(const Tab& tab,
                              LiveTabContext* context,
                              WindowOpenDisposition disposition,
                              sessions::tab_restore::Type session_restore_type,
-                             LiveTab** live_tab);
+                             LiveTab** live_tab,
+                             bool is_restoring_group_or_window);
 
   // This is a helper function for RestoreEntryById(). Restores a single entry
   // from the `window`. The entry to restore is denoted by `id` and can either
@@ -246,7 +243,12 @@ class SESSIONS_EXPORT TabRestoreServiceHelper
   // historical tab.
   bool restoring_;
 
-  base::ObserverList<TabRestoreServiceObserver>::Unchecked observer_list_;
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  base::ObserverList<
+      TabRestoreServiceObserver,
+      /*check_empty=*/false,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>::Unchecked
+      observer_list_;
 
   // Set of contexts that we've received a BrowserClosing method for but no
   // corresponding BrowserClosed. We cache the set of contexts closing to

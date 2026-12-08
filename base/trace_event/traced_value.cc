@@ -276,7 +276,7 @@ class PickleWriter final : public TracedValue::Writer {
         }
 
         case kTypeBool: {
-          TraceEvent::TraceValue json_value;
+          TraceValue json_value;
           CHECK(it.ReadBool(&json_value.as_bool));
           maybe_append_key_name(state_stack[current_state_index], &it, out);
           json_value.AppendAsJSON(TRACE_VALUE_TYPE_BOOL, out);
@@ -287,14 +287,14 @@ class PickleWriter final : public TracedValue::Writer {
           int value;
           CHECK(it.ReadInt(&value));
           maybe_append_key_name(state_stack[current_state_index], &it, out);
-          TraceEvent::TraceValue json_value;
+          TraceValue json_value;
           json_value.as_int = value;
           json_value.AppendAsJSON(TRACE_VALUE_TYPE_INT, out);
           break;
         }
 
         case kTypeDouble: {
-          TraceEvent::TraceValue json_value;
+          TraceValue json_value;
           CHECK(it.ReadDouble(&json_value.as_double));
           maybe_append_key_name(state_stack[current_state_index], &it, out);
           json_value.AppendAsJSON(TRACE_VALUE_TYPE_DOUBLE, out);
@@ -305,7 +305,7 @@ class PickleWriter final : public TracedValue::Writer {
           std::string value;
           CHECK(it.ReadString(&value));
           maybe_append_key_name(state_stack[current_state_index], &it, out);
-          TraceEvent::TraceValue json_value;
+          TraceValue json_value;
           json_value.as_string = value.c_str();
           json_value.AppendAsJSON(TRACE_VALUE_TYPE_STRING, out);
           break;
@@ -362,7 +362,7 @@ class PickleWriter final : public TracedValue::Writer {
         } break;
 
         case kTypeStartArray: {
-          Value::List new_list;
+          ListValue new_list;
           if (cur_dict) {
             stack.push_back(cur_dict);
             cur_list =
@@ -398,7 +398,7 @@ class PickleWriter final : public TracedValue::Writer {
         } break;
 
         case kTypeDouble: {
-          TraceEvent::TraceValue trace_value;
+          TraceValue trace_value;
           CHECK(it.ReadDouble(&trace_value.as_double));
           Value base_value;
           if (!std::isfinite(trace_value.as_double)) {
@@ -715,10 +715,6 @@ TracedValue::ValueHolder::ValueHolder(TracedValue::Array& value) {
 }
 
 TracedValue::ValueHolder::ValueHolder(TracedValue::ValueHolder&& other) {
-  // Remember to call a destructor if necessary.
-  if (kept_value_type_ == KeptValueType::kStdStringType) {
-    delete (&kept_value_.std_string_value);
-  }
   switch (other.kept_value_type_) {
     case KeptValueType::kIntType: {
       kept_value_.int_value = other.kept_value_.int_value;
@@ -852,7 +848,7 @@ void TracedValue::DictionaryItem::WriteToValue(TracedValue* value) const {
 
 std::unique_ptr<TracedValue> TracedValue::Build(
     const std::initializer_list<DictionaryItem> items) {
-  std::unique_ptr<TracedValue> value(new TracedValue());
+  auto value = std::make_unique<TracedValue>();
   for (const auto& item : items) {
     item.WriteToValue(value.get());
   }

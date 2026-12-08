@@ -20,7 +20,7 @@
 #include "content/browser/devtools/devtools_instrumentation.h"
 #include "content/browser/devtools/devtools_throttle_handle.h"
 #include "content/browser/devtools/service_worker_devtools_manager.h"
-#include "content/browser/renderer_host/private_network_access_util.h"
+#include "content/browser/renderer_host/local_network_access_util.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/service_worker/embedded_worker_instance.h"
 #include "content/browser/service_worker/service_worker_client.h"
@@ -78,8 +78,9 @@ ServiceWorkerRegisterJob::ServiceWorkerRegisterJob(
       requesting_frame_id_(requesting_frame_id),
       ancestor_frame_type_(ancestor_frame_type),
       creator_policy_container_policies_(std::move(policy_container_policies)) {
-  DCHECK(context_);
-  DCHECK(outside_fetch_client_settings_object_);
+  CHECK(context_);
+  CHECK(outside_fetch_client_settings_object_);
+  CHECK(outside_fetch_client_settings_object_->policy_container_policies);
 }
 
 ServiceWorkerRegisterJob::ServiceWorkerRegisterJob(
@@ -103,8 +104,9 @@ ServiceWorkerRegisterJob::ServiceWorkerRegisterJob(
       skip_script_comparison_(skip_script_comparison),
       promise_resolved_status_(blink::ServiceWorkerStatusCode::kOk),
       ancestor_frame_type_(registration->ancestor_frame_type()) {
-  DCHECK(context_);
-  DCHECK(outside_fetch_client_settings_object_);
+  CHECK(context_);
+  CHECK(outside_fetch_client_settings_object_);
+  CHECK(outside_fetch_client_settings_object_->policy_container_policies);
   internal_.registration = registration;
 
   ServiceWorkerVersion* version = registration->GetNewestVersion();
@@ -163,15 +165,15 @@ void ServiceWorkerRegisterJob::StartImpl() {
   }
 
   scoped_refptr<ServiceWorkerRegistration> registration =
-      context_->registry()->GetUninstallingRegistration(scope_, key_);
+      context_->registry().GetUninstallingRegistration(scope_, key_);
   if (registration.get())
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(std::move(next_step),
                        blink::ServiceWorkerStatusCode::kOk, registration));
   else
-    context_->registry()->FindRegistrationForScope(scope_, key_,
-                                                   std::move(next_step));
+    context_->registry().FindRegistrationForScope(scope_, key_,
+                                                  std::move(next_step));
 }
 
 void ServiceWorkerRegisterJob::Abort() {
@@ -393,7 +395,7 @@ void ServiceWorkerRegisterJob::OnUpdateCheckFinished(
       // Update resource list on the database. Pass a no-op callback as the
       // checksums are only used for an optimization and we don't need to wait
       // for the completion.
-      context_->registry()->UpdateResourceSha256Checksums(
+      context_->registry().UpdateResourceSha256Checksums(
           registration()->id(), key_, updated_checksum_map,
           base::BindOnce([](blink::ServiceWorkerStatusCode status) {
             UMA_HISTOGRAM_ENUMERATION(
@@ -408,8 +410,8 @@ void ServiceWorkerRegisterJob::OnUpdateCheckFinished(
     return;
   }
 
-  context_->registry()->NotifyInstallingRegistration(registration());
-  context_->registry()->CreateNewVersion(
+  context_->registry().NotifyInstallingRegistration(registration());
+  context_->registry().CreateNewVersion(
       registration(), script_url_, worker_script_type_,
       base::BindOnce(&ServiceWorkerRegisterJob::StartWorkerForUpdate,
                      weak_factory_.GetWeakPtr()));
@@ -421,7 +423,7 @@ void ServiceWorkerRegisterJob::RegisterAndContinue() {
 
   blink::mojom::ServiceWorkerRegistrationOptions options(
       scope_, worker_script_type_, update_via_cache_);
-  context_->registry()->CreateNewRegistration(
+  context_->registry().CreateNewRegistration(
       options, key_, ancestor_frame_type_,
       base::BindOnce(&ServiceWorkerRegisterJob::ContinueWithNewRegistration,
                      weak_factory_.GetWeakPtr()));
@@ -481,6 +483,9 @@ void ServiceWorkerRegisterJob::
 void ServiceWorkerRegisterJob::
     MaybeThrottleForDevToolsBeforeStartingScriptFetch(
         scoped_refptr<ServiceWorkerVersion> version) {
+  if (!version) {
+    return;
+  }
   int64_t version_id = version->version_id();
   const GURL& script_url = version->script_url();
   const GURL& scope = version->scope();
@@ -507,9 +512,9 @@ void ServiceWorkerRegisterJob::StartScriptFetchForNewWorker(
               creator_policy_container_policies_.cross_origin_embedder_policy,
               creator_policy_container_policies_.is_web_secure_context,
               creator_policy_container_policies_.ip_address_space,
-              DerivePrivateNetworkRequestPolicy(
+              DeriveLocalNetworkAccessRequestPolicy(
                   creator_policy_container_policies_,
-                  PrivateNetworkRequestContext::kWorker),
+                  LocalNetworkAccessRequestContext::kWorker),
               creator_policy_container_policies_.document_isolation_policy));
 
   new_script_fetcher_ = std::make_unique<ServiceWorkerNewScriptFetcher>(
@@ -588,7 +593,7 @@ void ServiceWorkerRegisterJob::StartWorkerForUpdate(
   if (GetContentClient()
           ->browser()
           ->ShouldServiceWorkerInheritPolicyContainerFromCreator(script_url_)) {
-    new_version()->set_policy_container_host(
+    new_version()->SetPolicyContainerHost(
         base::MakeRefCounted<PolicyContainerHost>(
             std::move(creator_policy_container_policies_)));
   }
@@ -613,6 +618,7 @@ void ServiceWorkerRegisterJob::StartWorkerForUpdate(
 void ServiceWorkerRegisterJob::UpdateAndContinue() {
   SetPhase(UPDATE);
 
+  context_->NotifyWillCreateURLLoaderFactory(scope_);
   scoped_refptr<network::SharedURLLoaderFactory> loader_factory =
       context_->wrapper()->GetLoaderFactoryForUpdateCheck(
           scope_,
@@ -620,9 +626,9 @@ void ServiceWorkerRegisterJob::UpdateAndContinue() {
               creator_policy_container_policies_.cross_origin_embedder_policy,
               creator_policy_container_policies_.is_web_secure_context,
               creator_policy_container_policies_.ip_address_space,
-              DerivePrivateNetworkRequestPolicy(
+              DeriveLocalNetworkAccessRequestPolicy(
                   creator_policy_container_policies_,
-                  PrivateNetworkRequestContext::kWorker),
+                  LocalNetworkAccessRequestContext::kWorker),
               creator_policy_container_policies_.document_isolation_policy));
   if (!loader_factory) {
     // We can't continue with update checking appropriately without
@@ -635,14 +641,13 @@ void ServiceWorkerRegisterJob::UpdateAndContinue() {
   }
 
   if (!IsUpdateCheckNeeded()) {
-    context_->registry()->NotifyInstallingRegistration(registration());
+    context_->registry().NotifyInstallingRegistration(registration());
     base::OnceCallback<void(scoped_refptr<ServiceWorkerVersion>)> next_task =
         base::BindOnce(&ServiceWorkerRegisterJob::
                            MaybeThrottleForDevToolsBeforeStartingScriptFetch,
                        weak_factory_.GetWeakPtr());
-    context_->registry()->CreateNewVersion(
-        registration(), script_url_, worker_script_type_,
-        std::move(next_task));
+    context_->registry().CreateNewVersion(
+        registration(), script_url_, worker_script_type_, std::move(next_task));
     return;
   }
 
@@ -769,7 +774,7 @@ void ServiceWorkerRegisterJob::OnInstallFinished(
 
   SetPhase(STORE);
   DCHECK(!registration()->last_update_check().is_null());
-  context_->registry()->StoreRegistration(
+  context_->registry().StoreRegistration(
       registration(), new_version(),
       base::BindOnce(&ServiceWorkerRegisterJob::OnStoreRegistrationComplete,
                      weak_factory_.GetWeakPtr()));
@@ -839,7 +844,8 @@ void ServiceWorkerRegisterJob::CompleteInternal(
   if (status != blink::ServiceWorkerStatusCode::kOk) {
     if (registration()) {
       if (should_uninstall_on_failure_) {
-        registration()->DeleteAndClearWhenReady();
+        registration()->DeleteAndClearWhenReady(
+            ServiceWorkerRegistration::DeleteInitiator::kRegistrationFailure);
       }
       if (new_version()) {
         if (status == blink::ServiceWorkerStatusCode::kErrorExists) {
@@ -864,9 +870,9 @@ void ServiceWorkerRegisterJob::CompleteInternal(
       if (!registration()->newest_installed_version()) {
         registration()->NotifyRegistrationFailed();
         if (!registration()->is_deleted()) {
-          context_->registry()->DeleteRegistration(registration(),
-                                                   base::DoNothing());
-          context_->registry()->NotifyDoneUninstallingRegistration(
+          context_->registry().DeleteRegistration(registration(),
+                                                  base::DoNothing());
+          context_->registry().NotifyDoneUninstallingRegistration(
               registration(), ServiceWorkerRegistration::Status::kUninstalled);
         }
       }
@@ -876,7 +882,7 @@ void ServiceWorkerRegisterJob::CompleteInternal(
   }
   DCHECK(callbacks_.empty());
   if (registration()) {
-    context_->registry()->NotifyDoneInstallingRegistration(
+    context_->registry().NotifyDoneInstallingRegistration(
         registration(), new_version(), status);
 #if DCHECK_IS_ON()
     switch (registration()->status()) {
@@ -964,7 +970,7 @@ void ServiceWorkerRegisterJob::BumpLastUpdateCheckTimeIfNeeded() {
     registration()->set_last_update_check(base::Time::Now());
 
     if (registration()->newest_installed_version()) {
-      context_->registry()->UpdateLastUpdateCheckTime(
+      context_->registry().UpdateLastUpdateCheckTime(
           registration()->id(), registration()->key(),
           registration()->last_update_check(),
           base::BindOnce([](blink::ServiceWorkerStatusCode status) {

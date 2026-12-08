@@ -2,17 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "chrome/browser/ui/browser_navigator_browsertest.h"
 
 #include <memory>
 
+#include "base/compiler_specific.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/file_system_access/file_system_access_features.h"
@@ -30,6 +28,10 @@
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/omnibox/omnibox_controller.h"
+#include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+#include "chrome/browser/ui/omnibox/omnibox_next_features.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/page_info/chrome_page_info_delegate.h"
 #include "chrome/browser/ui/search/ntp_test_utils.h"
 #include "chrome/browser/ui/singleton_tabs.h"
@@ -38,8 +40,7 @@
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/captive_portal/core/buildflags.h"
-#include "components/omnibox/browser/omnibox_edit_model.h"
-#include "components/omnibox/browser/omnibox_view.h"
+#include "components/content_settings/core/common/features.h"
 #include "components/omnibox/browser/tab_matcher.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
@@ -56,6 +57,7 @@
 #include "content/public/test/test_frame_navigation_observer.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
+#include "net/base/features.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/request_handler_util.h"
@@ -72,6 +74,10 @@
 #include "ash/shell.h"
 #include "ui/display/test/display_manager_test_api.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(IS_OZONE)
+#include "ui/ozone/public/ozone_platform.h"
+#endif
 
 using content::WebContents;
 
@@ -104,41 +110,14 @@ void ShowSettings(Browser* browser) {
   chrome::ShowSettingsSubPageInTabbedBrowser(browser, std::string());
 }
 
-// Intercepts requests and makes them 302 to the 'redirect' query parameter
-// if it's set. If the 'popin-policy' query parameter is set, it sets the
-// 'Popin-Policy' response header to that value.
-std::unique_ptr<net::test_server::HttpResponse> PopinRequestHandler(
-    const net::test_server::HttpRequest& request) {
-  auto response = std::make_unique<net::test_server::BasicHttpResponse>();
-  response->set_content_type("text/html");
-  response->set_content("<html></html");
-  net::test_server::RequestQuery query =
-      net::test_server::ParseQuery(request.GetURL());
-  if (query.find("redirect") != query.end()) {
-    response->AddCustomHeader("Location", query["redirect"][0]);
-    response->set_code(net::HTTP_FOUND);
-  } else {
-    response->set_code(net::HTTP_OK);
-  }
-  if (query.find("popin_policy") != query.end()) {
-    std::string proposed_policy = query["popin_policy"][0];
-    // We need to fixup the dynamic port so that the policies can match.
-    base::ReplaceSubstringsAfterOffset(&proposed_policy, 0, "a.test",
-                                       "a.test:" + request.GetURL().port());
-    response->AddCustomHeader("Popin-Policy", "partitioned=" + proposed_policy);
-  }
-  return response;
-}
-
 }  // namespace
 
 BrowserNavigatorTest::BrowserNavigatorTest() {
   scoped_feature_list_.InitWithFeatures(
-      {
-          features::kFileSystemAccessPersistentPermissions,
-          blink::features::kPartitionedPopins,
-      },
-      {});
+      /*enabled_features*/ {features::kFileSystemAccessPersistentPermissions,
+                            omnibox::kWebUIOmniboxPopup,
+                            omnibox::internal::kWebUIOmniboxAimPopup},
+      /*disabled_features*/ {});
 }
 
 void BrowserNavigatorTest::SetUpOnMainThread() {
@@ -150,9 +129,9 @@ NavigateParams BrowserNavigatorTest::MakeNavigateParams() const {
 }
 
 NavigateParams BrowserNavigatorTest::MakeNavigateParams(
-    Browser* browser) const {
+    BrowserWindowInterface* browser) const {
   NavigateParams params(browser, GetGoogleURL(), ui::PAGE_TRANSITION_LINK);
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   return params;
 }
 
@@ -238,7 +217,7 @@ void BrowserNavigatorTest::RunUseNonIncognitoWindowTest(
   NavigateParams params(MakeNavigateParams(incognito_browser));
   params.disposition = WindowOpenDisposition::SINGLETON_TAB;
   params.url = url;
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   params.transition = page_transition;
   Navigate(&params);
 
@@ -268,7 +247,7 @@ void BrowserNavigatorTest::RunDoNothingIfIncognitoIsForcedTest(
   NavigateParams params(MakeNavigateParams(browser));
   params.disposition = WindowOpenDisposition::OFF_THE_RECORD;
   params.url = url;
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   Navigate(&params);
 
   // The page should not be opened.
@@ -315,20 +294,20 @@ Browser* BrowserNavigatorTest::NavigateHelper(const GURL& url,
     EXPECT_FALSE(expected_contents);
     expected_contents = browser->tab_strip_model()->GetActiveWebContents();
   }
-  std::optional<content::CreateAndLoadWebContentsObserver> new_tab_observer;
+  std::optional<ui_test_utils::AllBrowserTabAddedWaiter> new_tab_observer;
   std::optional<content::LoadStopObserver> load_stop_observer;
   if (wait_for_navigation) {
     if (expected_contents) {
       load_stop_observer.emplace(expected_contents);
     } else {
-      new_tab_observer.emplace();
+      new_tab_observer.emplace(1);
     }
   }
 
   NavigateParams params(MakeNavigateParams(browser));
   params.disposition = disposition;
   params.url = url;
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   Navigate(&params);
 
   if (load_stop_observer) {
@@ -338,7 +317,7 @@ Browser* BrowserNavigatorTest::NavigateHelper(const GURL& url,
     new_tab_observer->Wait();
   }
 
-  return params.browser;
+  return params.browser->GetBrowserForMigrationOnly();
 }
 
 namespace {
@@ -498,9 +477,13 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   EXPECT_EQ(3u, chrome::GetTotalBrowserCount());
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
   EXPECT_EQ(1, popup->tab_strip_model()->count());
-  EXPECT_EQ(1, params.browser->tab_strip_model()->count());
-  EXPECT_TRUE(params.browser->is_type_normal());
-  EXPECT_TRUE(params.browser->window()->IsToolbarVisible());
+  EXPECT_EQ(
+      1,
+      params.browser->GetBrowserForMigrationOnly()->tab_strip_model()->count());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()->is_type_normal());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()
+                  ->window()
+                  ->IsToolbarVisible());
 }
 
 // This test verifies that navigating with WindowOpenDisposition = NEW_POPUP
@@ -518,14 +501,18 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, Disposition_NewPopup) {
   // TODO(stevenjb): Enable this test. See: crbug.com/79493
   EXPECT_TRUE(browser->window()->IsActive());
 #endif
-  EXPECT_TRUE(params.browser->is_type_popup());
-  EXPECT_TRUE(params.browser->window()->IsToolbarVisible());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()->is_type_popup());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()
+                  ->window()
+                  ->IsToolbarVisible());
 
   // We should have two windows, the browser() provided by the framework and the
   // new popup window.
   EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
-  EXPECT_EQ(1, params.browser->tab_strip_model()->count());
+  EXPECT_EQ(
+      1,
+      params.browser->GetBrowserForMigrationOnly()->tab_strip_model()->count());
 }
 
 // This test verifies that navigating with WindowOpenDisposition = NEW_POPUP
@@ -541,14 +528,19 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, Disposition_NewPopup_ExtensionId) {
   // Navigate() should have opened a new, focused TYPE_APP_POPUP window with no
   // toolbar.
   EXPECT_NE(browser(), params.browser);
-  EXPECT_TRUE(params.browser->is_type_app_popup());
-  EXPECT_FALSE(params.browser->window()->IsToolbarVisible());
+  EXPECT_TRUE(
+      params.browser->GetBrowserForMigrationOnly()->is_type_app_popup());
+  EXPECT_FALSE(params.browser->GetBrowserForMigrationOnly()
+                   ->window()
+                   ->IsToolbarVisible());
 
   // We should have two windows, the browser() provided by the framework and the
   // new popup window.
   EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
-  EXPECT_EQ(1, params.browser->tab_strip_model()->count());
+  EXPECT_EQ(
+      1,
+      params.browser->GetBrowserForMigrationOnly()->tab_strip_model()->count());
 }
 
 // This test verifies that navigating with WindowOpenDisposition = NEW_POPUP
@@ -567,15 +559,21 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, Disposition_NewPopupFromPopup) {
 
   // Navigate() should have opened a new normal popup window.
   EXPECT_NE(params1.browser, params2.browser);
-  EXPECT_TRUE(params2.browser->is_type_popup());
-  EXPECT_TRUE(params2.browser->window()->IsToolbarVisible());
+  EXPECT_TRUE(params2.browser->GetBrowserForMigrationOnly()->is_type_popup());
+  EXPECT_TRUE(params2.browser->GetBrowserForMigrationOnly()
+                  ->window()
+                  ->IsToolbarVisible());
 
   // We should have three windows, the browser() provided by the framework,
   // the first popup window, and the second popup window.
   EXPECT_EQ(3u, chrome::GetTotalBrowserCount());
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
-  EXPECT_EQ(1, params1.browser->tab_strip_model()->count());
-  EXPECT_EQ(1, params2.browser->tab_strip_model()->count());
+  EXPECT_EQ(1, params1.browser->GetBrowserForMigrationOnly()
+                   ->tab_strip_model()
+                   ->count());
+  EXPECT_EQ(1, params2.browser->GetBrowserForMigrationOnly()
+                   ->tab_strip_model()
+                   ->count());
 }
 
 // This test verifies that navigating with WindowOpenDisposition = NEW_POPUP
@@ -591,15 +589,21 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   // Navigate() should have opened a new TYPE_APP_POPUP window with no toolbar.
   EXPECT_NE(app_browser, params.browser);
   EXPECT_NE(browser(), params.browser);
-  EXPECT_TRUE(params.browser->is_type_app_popup());
-  EXPECT_FALSE(params.browser->window()->IsToolbarVisible());
+  EXPECT_TRUE(
+      params.browser->GetBrowserForMigrationOnly()->is_type_app_popup());
+  EXPECT_FALSE(params.browser->GetBrowserForMigrationOnly()
+                   ->window()
+                   ->IsToolbarVisible());
 
   // We should now have three windows, the app window, the app popup it created,
   // and the original browser() provided by the framework.
   EXPECT_EQ(3u, chrome::GetTotalBrowserCount());
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
-  EXPECT_EQ(1, app_browser->tab_strip_model()->count());
-  EXPECT_EQ(1, params.browser->tab_strip_model()->count());
+  EXPECT_EQ(
+      1, app_browser->GetBrowserForMigrationOnly()->tab_strip_model()->count());
+  EXPECT_EQ(
+      1,
+      params.browser->GetBrowserForMigrationOnly()->tab_strip_model()->count());
 }
 
 // This test verifies that navigating with WindowOpenDisposition = NEW_POPUP
@@ -620,16 +624,23 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, Disposition_NewPopupFromAppPopup) {
   // Navigate() should have opened a new popup app window.
   EXPECT_NE(browser(), params1.browser);
   EXPECT_NE(params1.browser, params2.browser);
-  EXPECT_TRUE(params2.browser->is_type_app_popup());
-  EXPECT_FALSE(params2.browser->window()->IsToolbarVisible());
+  EXPECT_TRUE(
+      params2.browser->GetBrowserForMigrationOnly()->is_type_app_popup());
+  EXPECT_FALSE(params2.browser->GetBrowserForMigrationOnly()
+                   ->window()
+                   ->IsToolbarVisible());
 
   // We should now have four windows, the app window, the first app popup,
   // the second app popup, and the original browser() provided by the framework.
   EXPECT_EQ(4u, chrome::GetTotalBrowserCount());
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
   EXPECT_EQ(1, app_browser->tab_strip_model()->count());
-  EXPECT_EQ(1, params1.browser->tab_strip_model()->count());
-  EXPECT_EQ(1, params2.browser->tab_strip_model()->count());
+  EXPECT_EQ(1, params1.browser->GetBrowserForMigrationOnly()
+                   ->tab_strip_model()
+                   ->count());
+  EXPECT_EQ(1, params2.browser->GetBrowserForMigrationOnly()
+                   ->tab_strip_model()
+                   ->count());
 }
 
 // This test verifies that navigating with WindowOpenDisposition = NEW_POPUP
@@ -645,14 +656,16 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, Disposition_NewPopupUnfocused) {
   NavigateParams params(MakeNavigateParams());
   params.disposition = WindowOpenDisposition::NEW_POPUP;
   params.window_features.bounds = gfx::Rect(0, 0, 200, 200);
-  params.window_action = NavigateParams::SHOW_WINDOW_INACTIVE;
+  params.window_action = NavigateParams::WindowAction::kShowWindowInactive;
   // Wait for new popup to load (and gain focus if the test fails).
   ui_test_utils::NavigateToURL(&params);
 
   // Navigate() should have opened a new, unfocused, popup window.
   EXPECT_NE(browser(), params.browser);
-  EXPECT_TRUE(params.browser->is_type_popup());
-  EXPECT_TRUE(params.browser->window()->IsToolbarVisible());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()->is_type_popup());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()
+                  ->window()
+                  ->IsToolbarVisible());
 #if 0
 // TODO(stevenjb): Enable this test. See: crbug.com/79493
   EXPECT_FALSE(p.browser->window()->IsActive());
@@ -673,9 +686,12 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, Disposition_NewPopupTrusted) {
   // Navigate() should have opened a new popup window of TYPE_POPUP with no
   // toolbar.
   EXPECT_NE(browser(), params.browser);
-  EXPECT_TRUE(params.browser->is_type_popup());
-  EXPECT_TRUE(params.browser->is_trusted_source());
-  EXPECT_FALSE(params.browser->window()->IsToolbarVisible());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()->is_type_popup());
+  EXPECT_TRUE(
+      params.browser->GetBrowserForMigrationOnly()->is_trusted_source());
+  EXPECT_FALSE(params.browser->GetBrowserForMigrationOnly()
+                   ->window()
+                   ->IsToolbarVisible());
 }
 
 #if BUILDFLAG(ENABLE_CAPTIVE_PORTAL_DETECTION)
@@ -695,8 +711,10 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   // Navigate() should have opened a new popup window of TYPE_POPUP with a
   // toolbar.
   EXPECT_NE(browser(), params.browser);
-  EXPECT_TRUE(params.browser->is_type_popup());
-  EXPECT_TRUE(params.browser->window()->IsToolbarVisible());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()->is_type_popup());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()
+                  ->window()
+                  ->IsToolbarVisible());
   EXPECT_TRUE(captive_portal::CaptivePortalTabHelper::FromWebContents(
                   params.navigated_or_inserted_contents)
                   ->is_captive_portal_window());
@@ -704,14 +722,14 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
 #endif
 
 // This test verifies that navigating with WindowOpenDisposition = NEW_POPUP
-// and is_tab_modal_popup = true results in a new WebContents that is a popup
-// and behaves like a tab modal.
+// and is_tab_modal_popup_deprecated = true results in a new WebContents that is
+// a popup and behaves like a tab modal.
 IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, Disposition_NewPopupTabModal) {
   NavigateParams params(MakeNavigateParams());
   params.disposition = WindowOpenDisposition::NEW_POPUP;
-  params.is_tab_modal_popup = true;
+  params.is_tab_modal_popup_deprecated = true;
   params.window_features.bounds = gfx::Rect(0, 0, 200, 200);
-  // Wait for new popup to to load and gain focus.
+  // Wait for new popup to load and gain focus.
   ui_test_utils::NavigateToURL(&params);
 
   // Add a new tab.
@@ -721,13 +739,18 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, Disposition_NewPopupTabModal) {
   browser()->tab_strip_model()->ActivateTabAt(1);
 
   // Verify the popup window is hidden.
-  EXPECT_FALSE(params.browser->window()->IsVisible());
+  EXPECT_FALSE(params.browser->GetWindow()->IsVisible());
 
   // Switch back to the original tab.
   browser()->tab_strip_model()->ActivateTabAt(0);
 
   // Verify the popup window is visible again.
-  EXPECT_TRUE(params.browser->window()->IsVisible());
+  EXPECT_TRUE(params.browser->GetWindow()->IsVisible());
+
+  // Verify the popup window is set as tab model popup.
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()
+                  ->window()
+                  ->IsTabModalPopupDeprecated());
 }
 
 // This test verifies that navigating with WindowOpenDisposition = NEW_WINDOW
@@ -739,14 +762,64 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, Disposition_NewWindow) {
 
   // Navigate() should have opened a new toplevel window.
   EXPECT_NE(browser(), params.browser);
-  EXPECT_TRUE(params.browser->is_type_normal());
-  EXPECT_TRUE(params.browser->window()->IsToolbarVisible());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()->is_type_normal());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()
+                  ->window()
+                  ->IsToolbarVisible());
 
   // We should now have two windows, the browser() provided by the framework and
   // the new normal window.
   EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
-  EXPECT_EQ(1, params.browser->tab_strip_model()->count());
+  EXPECT_EQ(
+      1,
+      params.browser->GetBrowserForMigrationOnly()->tab_strip_model()->count());
+}
+
+// This test verifies that navigating with WindowOpenDisposition = NEW_WINDOW
+// preserves the opener when `source_contents` is provided.
+IN_PROC_BROWSER_TEST_F(
+    BrowserNavigatorTest,
+    Disposition_NewWindow_OpenerPreserved_ViaSourceContents) {
+  NavigateParams params(MakeNavigateParams());
+  params.disposition = WindowOpenDisposition::NEW_WINDOW;
+  params.source_contents = browser()->tab_strip_model()->GetActiveWebContents();
+  Navigate(&params);
+
+  // Navigate() should have opened a new toplevel window.
+  EXPECT_NE(browser(), params.browser);
+  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+
+  // Verify the opener is set on the new tab.
+  TabStripModel* new_tab_strip =
+      params.browser->GetBrowserForMigrationOnly()->tab_strip_model();
+  EXPECT_EQ(1, new_tab_strip->count());
+  EXPECT_EQ(browser()->tab_strip_model()->GetTabAtIndex(0),
+            new_tab_strip->GetOpenerOfTabAt(0));
+}
+
+// This test verifies that navigating with WindowOpenDisposition = NEW_WINDOW
+// preserves the opener when `opener` (RenderFrameHost) is provided.
+IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
+                       Disposition_NewWindow_OpenerPreserved_ViaOpener) {
+  NavigateParams params(MakeNavigateParams());
+  params.disposition = WindowOpenDisposition::NEW_WINDOW;
+  params.opener = browser()
+                      ->tab_strip_model()
+                      ->GetActiveWebContents()
+                      ->GetPrimaryMainFrame();
+  Navigate(&params);
+
+  // Navigate() should have opened a new toplevel window.
+  EXPECT_NE(browser(), params.browser);
+  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+
+  // Verify the opener is set on the new tab.
+  TabStripModel* new_tab_strip =
+      params.browser->GetBrowserForMigrationOnly()->tab_strip_model();
+  EXPECT_EQ(1, new_tab_strip->count());
+  EXPECT_EQ(browser()->tab_strip_model()->GetTabAtIndex(0),
+            new_tab_strip->GetOpenerOfTabAt(0));
 }
 
 // This test verifies that a source tab to the left of the target tab can
@@ -826,7 +899,8 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, SaveAfterFocusTabSwitchTest) {
                  WindowOpenDisposition::NEW_FOREGROUND_TAB, true);
 
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  location_bar->FocusLocation(true);
+  location_bar->FocusLocation(/*is_user_initiated=*/true,
+                              /*clear_focus_if_failed=*/false);
 
   NavigateHelper(first_url, browser(), WindowOpenDisposition::SWITCH_TO_TAB,
                  false);
@@ -835,8 +909,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, SaveAfterFocusTabSwitchTest) {
       1, TabStripUserGestureDetails(
              TabStripUserGestureDetails::GestureType::kOther));
 
-  OmniboxView* omnibox_view = location_bar->GetOmniboxView();
-  EXPECT_EQ(omnibox_view->model()->focus_state(),
+  EXPECT_EQ(location_bar->GetOmniboxController()->edit_model()->focus_state(),
             OmniboxFocusState::OMNIBOX_FOCUS_NONE);
 }
 
@@ -1038,7 +1111,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, MAYBE_Disposition_Incognito) {
   EXPECT_NE(browser(), params.browser);
   EXPECT_EQ(
       browser()->profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true),
-      params.browser->profile());
+      params.browser->GetProfile());
 
   // |source_contents| should be set to NULL because the profile for the new
   // page is different from the originating page.
@@ -1048,7 +1121,9 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, MAYBE_Disposition_Incognito) {
   // the new incognito window.
   EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
-  EXPECT_EQ(1, params.browser->tab_strip_model()->count());
+  EXPECT_EQ(
+      1,
+      params.browser->GetBrowserForMigrationOnly()->tab_strip_model()->count());
 }
 
 // This test verifies that navigating with WindowOpenDisposition = INCOGNITO
@@ -1113,8 +1188,10 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, DISABLED_TargetContents_Popup) {
 
   // Navigate() should have opened a new popup window.
   EXPECT_NE(browser(), params.browser);
-  EXPECT_TRUE(params.browser->is_type_popup());
-  EXPECT_TRUE(params.browser->window()->IsToolbarVisible());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()->is_type_popup());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()
+                  ->window()
+                  ->IsToolbarVisible());
 
   // The web platform is weird. The window bounds specified in
   // `params.window_features.bounds` are used as follows:
@@ -1127,7 +1204,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, DISABLED_TargetContents_Popup) {
   // `params.window_features.bounds.origin()` - on Mac the window is offset from
   // the opener and on Linux it always opens at 0,0.
   EXPECT_EQ(params.window_features.bounds.origin(),
-            params.browser->window()->GetRestoredBounds().origin());
+            params.browser->GetWindow()->GetRestoredBounds().origin());
   // All platforms should respect size however provided width > 400 (Mac has a
   // minimum window width of 400).
   EXPECT_EQ(params.window_features.bounds.size(),
@@ -1137,7 +1214,9 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, DISABLED_TargetContents_Popup) {
   // framework.
   EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
-  EXPECT_EQ(1, params.browser->tab_strip_model()->count());
+  EXPECT_EQ(
+      1,
+      params.browser->GetBrowserForMigrationOnly()->tab_strip_model()->count());
 }
 #endif
 
@@ -1226,7 +1305,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   NavigateParams params(MakeNavigateParams());
   params.disposition = WindowOpenDisposition::SINGLETON_TAB;
   params.url = GetContentSettingsURL();
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   params.path_behavior = NavigateParams::IGNORE_AND_NAVIGATE;
   Navigate(&params);
 
@@ -1259,7 +1338,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   NavigateParams params(MakeNavigateParams());
   params.disposition = WindowOpenDisposition::SINGLETON_TAB;
   params.url = GetContentSettingsURL();
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   params.path_behavior = NavigateParams::IGNORE_AND_NAVIGATE;
   Navigate(&params);
 
@@ -1292,7 +1371,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   NavigateParams params(MakeNavigateParams());
   params.disposition = WindowOpenDisposition::SINGLETON_TAB;
   params.url = GetClearBrowsingDataURL();
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   params.path_behavior = NavigateParams::IGNORE_AND_NAVIGATE;
   Navigate(&params);
 
@@ -1324,7 +1403,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   NavigateParams params(MakeNavigateParams());
   params.disposition = WindowOpenDisposition::SINGLETON_TAB;
   params.url = singleton_url_target;
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   params.path_behavior = NavigateParams::IGNORE_AND_NAVIGATE;
   Navigate(&params);
 
@@ -1354,7 +1433,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   NavigateParams params(MakeNavigateParams());
   params.disposition = WindowOpenDisposition::SINGLETON_TAB;
   params.url = singleton_url_target;
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   params.path_behavior = NavigateParams::IGNORE_AND_NAVIGATE;
   Navigate(&params);
 
@@ -1422,26 +1501,44 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   RunDoNothingIfIncognitoIsForcedTest(GetSettingsURL());
 }
 
-// This test verifies that the bookmarks page isn't opened in the incognito
-// window.
+// This test verifies that the bookmarks page can open in incognito windows.
 IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
-                       Disposition_Bookmarks_UseNonIncognitoWindow) {
-  RunUseNonIncognitoWindowTest(
-      GURL(chrome::kChromeUIBookmarksURL),
-      ui::PageTransition::PAGE_TRANSITION_AUTO_BOOKMARK);
-}
+                       Disposition_Bookmarks_UseIncognitoWindow) {
+  Browser* const incognito_browser = CreateIncognitoBrowser();
+  TabStripModel* const incognito_tab_strip_model =
+      incognito_browser->tab_strip_model();
 
-// Bookmark manager is expected to always open in normal mode regardless
-// of whether the user is trying to open it in incognito mode or not.
-// This test verifies that if incognito mode is forced (by policy), bookmark
-// manager doesn't open at all.
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
-                       Disposition_Bookmarks_DoNothingIfIncognitoIsForced) {
-  RunDoNothingIfIncognitoIsForcedTest(GURL(chrome::kChromeUIBookmarksURL));
+  EXPECT_EQ(2u, chrome::GetTotalBrowserCount());
+  EXPECT_EQ(1, browser()->tab_strip_model()->count());
+  EXPECT_EQ(1, incognito_tab_strip_model->count());
+
+  // Navigate to the page.
+  const GURL bookmarks_page = GURL(chrome::kChromeUIBookmarksURL);
+  NavigateParams params(MakeNavigateParams(incognito_browser));
+  params.disposition = WindowOpenDisposition::SINGLETON_TAB;
+  params.url = bookmarks_page;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
+  params.transition = ui::PageTransition::PAGE_TRANSITION_AUTO_BOOKMARK;
+  Navigate(&params);
+
+  // This page should be opened in browser() window.
+  EXPECT_EQ(incognito_browser, params.browser);
+  EXPECT_NE(browser(), params.browser);
+  EXPECT_EQ(2, incognito_tab_strip_model->count());
+  EXPECT_EQ(bookmarks_page,
+            incognito_tab_strip_model->GetActiveWebContents()->GetURL());
 }
 
 // This test makes sure a crashed singleton tab reloads from a new navigation.
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, NavigateToCrashedSingletonTab) {
+#if BUILDFLAG(IS_WIN)
+// TODO(crbug.com/477008551): Investigate this Windows timeout.
+#define MAYBE_NavigateToCrashedSingletonTab \
+  DISABLED_NavigateToCrashedSingletonTab
+#else
+#define MAYBE_NavigateToCrashedSingletonTab NavigateToCrashedSingletonTab
+#endif
+IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
+                       MAYBE_NavigateToCrashedSingletonTab) {
   const GURL singleton_url(GetContentSettingsURL());
   WebContents* web_contents = chrome::AddSelectedTabWithURL(
       browser(), singleton_url, ui::PAGE_TRANSITION_LINK);
@@ -1465,7 +1562,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, NavigateToCrashedSingletonTab) {
   NavigateParams params(MakeNavigateParams());
   params.disposition = WindowOpenDisposition::SINGLETON_TAB;
   params.url = singleton_url;
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   params.path_behavior = NavigateParams::IGNORE_AND_NAVIGATE;
   ui_test_utils::NavigateToURL(&params);
 
@@ -1756,6 +1853,20 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
 }
 
 IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
+                       NavigateFromDefaultToTabsFromOtherDevicesInSameTab) {
+  {
+    content::LoadStopObserver observer(
+        browser()->tab_strip_model()->GetActiveWebContents());
+    chrome::ShowHistorySubPage(browser(), chrome::kChromeUIHistorySyncedTabs);
+    observer.Wait();
+  }
+  EXPECT_EQ(1, browser()->tab_strip_model()->count());
+  EXPECT_EQ(GURL(chrome::kChromeUIHistoryURL)
+                .Resolve(chrome::kChromeUIHistorySyncedTabs),
+            browser()->tab_strip_model()->GetActiveWebContents()->GetURL());
+}
+
+IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
                        NavigateFromDefaultToBookmarksInSameTab) {
   {
     content::LoadStopObserver observer(
@@ -1835,7 +1946,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, ViewSourceUrlMatching) {
   NavigateParams params(MakeNavigateParams(incognito_browser));
   params.disposition = WindowOpenDisposition::SINGLETON_TAB;
   params.url = GURL(viewsource_settings_url);
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   params.transition = ui::PAGE_TRANSITION_AUTO_BOOKMARK;
   Navigate(&params);
 
@@ -1848,52 +1959,20 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, ViewSourceUrlMatching) {
             browser()->tab_strip_model()->GetActiveWebContents()->GetURL());
 }
 
-enum class SplitCacheTestCase {
-  kEnabledTripleKeyed,
-  kEnabledTriplePlusCrossSiteMainFrameNavBool,
-};
-const struct {
-  const SplitCacheTestCase test_case;
-  base::test::FeatureRef feature;
-} kTestCaseToFeatureMapping[] = {
-    {SplitCacheTestCase::kEnabledTriplePlusCrossSiteMainFrameNavBool,
-     net::features::kSplitCacheByCrossSiteMainFrameNavigationBoolean}};
-
-class BrowserNavigatorSplitHttpCacheTest
-    : public BrowserNavigatorTest,
-      public testing::WithParamInterface<SplitCacheTestCase> {
+class BrowserNavigatorSplitHttpCacheEnabledTest : public BrowserNavigatorTest {
  protected:
-  BrowserNavigatorSplitHttpCacheTest()
-      : split_cache_experiment_feature_list_(GetParam(),
-                                             kTestCaseToFeatureMapping) {
-    split_cache_always_enabled_feature_list_.InitAndEnableFeature(
+  BrowserNavigatorSplitHttpCacheEnabledTest() {
+    split_cache_enabled_feature_list_.InitAndEnableFeature(
         net::features::kSplitCacheByNetworkIsolationKey);
   }
 
  private:
-  net::test::ScopedMutuallyExclusiveFeatureList
-      split_cache_experiment_feature_list_;
-  base::test::ScopedFeatureList split_cache_always_enabled_feature_list_;
+  base::test::ScopedFeatureList split_cache_enabled_feature_list_;
 };
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    BrowserNavigatorSplitHttpCacheTest,
-    testing::ValuesIn(
-        {SplitCacheTestCase::kEnabledTripleKeyed,
-         SplitCacheTestCase::kEnabledTriplePlusCrossSiteMainFrameNavBool}),
-    [](const testing::TestParamInfo<SplitCacheTestCase>& info) {
-      switch (info.param) {
-        case (SplitCacheTestCase::kEnabledTripleKeyed):
-          return "TripleKeyed";
-        case (SplitCacheTestCase::kEnabledTriplePlusCrossSiteMainFrameNavBool):
-          return "TriplePlusCrossSiteMainFrameNavigationBool";
-      }
-    });
 
 // This test verifies that browser initiated navigations can send requests
 // using POST.
-IN_PROC_BROWSER_TEST_P(BrowserNavigatorSplitHttpCacheTest,
+IN_PROC_BROWSER_TEST_F(BrowserNavigatorSplitHttpCacheEnabledTest,
                        SendBrowserInitiatedRequestUsingPOST) {
   // Uses a test sever to verify POST request.
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -1910,7 +1989,7 @@ IN_PROC_BROWSER_TEST_P(BrowserNavigatorSplitHttpCacheTest,
 
 // This test verifies that renderer initiated navigations can also send requests
 // using POST.
-IN_PROC_BROWSER_TEST_P(BrowserNavigatorSplitHttpCacheTest,
+IN_PROC_BROWSER_TEST_F(BrowserNavigatorSplitHttpCacheEnabledTest,
                        SendRendererInitiatedRequestUsingPOST) {
   // Uses a test sever to verify POST request.
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -1946,7 +2025,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   NavigateParams params(MakeNavigateParams());
   params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
   params.url = GURL(data_url);
-  params.window_action = NavigateParams::SHOW_WINDOW;
+  params.window_action = NavigateParams::WindowAction::kShowWindow;
   ui_test_utils::NavigateToURL(&params);
 
   std::u16string expected_title(base::UTF8ToUTF16(unescaped_title));
@@ -1959,75 +2038,6 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   LocationBar* location_bar = browser()->window()->GetLocationBar();
   OmniboxView* omnibox_view = location_bar->GetOmniboxView();
   EXPECT_EQ(base::UTF8ToUTF16(expected_url), omnibox_view->GetText());
-}
-
-// Test that main frame navigations generate a NavigationUIData with the
-// correct disposition.
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, MainFrameNavigationUIData) {
-  ASSERT_TRUE(embedded_test_server()->Start());
-
-  {
-    const GURL url = embedded_test_server()->GetURL("/title1.html");
-    TestNavigationUIDataObserver observer(url);
-
-    NavigateParams params(MakeNavigateParams());
-    params.url = url;
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
-    ui_test_utils::NavigateToURL(&params);
-    observer.WaitForNavigationFinished();
-
-    EXPECT_EQ(WindowOpenDisposition::NEW_FOREGROUND_TAB,
-              observer.last_navigation_ui_data()->window_open_disposition());
-  }
-
-  {
-    const GURL url = embedded_test_server()->GetURL("/title2.html");
-    TestNavigationUIDataObserver observer(url);
-
-    NavigateParams params(MakeNavigateParams());
-    params.url = url;
-    params.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
-    ui_test_utils::NavigateToURL(&params);
-    observer.WaitForNavigationFinished();
-
-    EXPECT_EQ(WindowOpenDisposition::NEW_BACKGROUND_TAB,
-              observer.last_navigation_ui_data()->window_open_disposition());
-  }
-}
-
-// TODO(crbug.com/40806044): Reactivate the test.
-// Test that subframe navigations generate a NavigationUIData with no
-// disposition.
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, SubFrameNavigationUIData) {
-  ASSERT_TRUE(embedded_test_server()->Start());
-
-  WebContents* tab = browser()->tab_strip_model()->GetActiveWebContents();
-
-  // Load page with iframe.
-  const GURL url1 = embedded_test_server()->GetURL("/iframe.html");
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url1));
-
-  // Retrieve the iframe.
-  content::RenderFrameHost* main_frame = tab->GetPrimaryMainFrame();
-  content::RenderFrameHost* iframe = ChildFrameAt(main_frame, 0);
-  ASSERT_TRUE(iframe);
-
-  // Navigate the iframe with a disposition.
-  NavigateParams params(browser(),
-                        embedded_test_server()->GetURL("/simple.html"),
-                        ui::PAGE_TRANSITION_LINK);
-  params.frame_tree_node_id = iframe->GetFrameTreeNodeId();
-  params.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
-
-  TestNavigationUIDataObserver observer(
-      embedded_test_server()->GetURL("/simple.html"));
-  ui_test_utils::NavigateToURL(&params);
-  observer.WaitForNavigationFinished();
-
-  // The disposition passed to NavigateToURL should be ignored for sub frame
-  // navigations.
-  EXPECT_EQ(WindowOpenDisposition::CURRENT_TAB,
-            observer.last_navigation_ui_data()->window_open_disposition());
 }
 
 IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
@@ -2057,11 +2067,14 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
 
   // Should not re-use the browser.
   EXPECT_NE(browser(), params.browser);
-  EXPECT_TRUE(params.browser->is_type_picture_in_picture());
-  EXPECT_EQ(params.browser->app_name(), std::string());
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()
+                  ->is_type_picture_in_picture());
+  EXPECT_EQ(params.browser->GetBrowserForMigrationOnly()->app_name(),
+            std::string());
 
   // The window should have respected the initial aspect ratio.
-  const gfx::Rect override_bounds = params.browser->override_bounds();
+  const gfx::Rect override_bounds =
+      params.browser->GetBrowserForMigrationOnly()->override_bounds();
   const double aspect_ratio = static_cast<double>(override_bounds.width()) /
                               static_cast<double>(override_bounds.height());
   EXPECT_DOUBLE_EQ(1.0, aspect_ratio);
@@ -2094,7 +2107,8 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   // The bounds may have small adjustments for window decorations, since the
   // requested size is the inner size.  We can't get the inner size easily here,
   // so just verify that the aspect ratio is closer to 1.0 than 0.5.
-  const gfx::Rect override_bounds = params.browser->override_bounds();
+  const gfx::Rect override_bounds =
+      params.browser->GetBrowserForMigrationOnly()->override_bounds();
   float expected_aspect_ratio =
       static_cast<float>(override_bounds.width()) / override_bounds.height();
   EXPECT_NEAR(expected_aspect_ratio, 1.0f, 0.2);
@@ -2176,491 +2190,10 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   Navigate(&params);
 
   // Should be PiP, with an app name.
-  EXPECT_TRUE(params.browser->is_type_picture_in_picture());
-  EXPECT_NE(params.browser->app_name(), std::string());
-}
-
-// Test typical popin UX flow.
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, Popin) {
-  // Setup server.
-  embedded_https_test_server().SetSSLConfig(
-      net::EmbeddedTestServer::CERT_TEST_NAMES);
-  embedded_https_test_server().RegisterRequestHandler(
-      base::BindRepeating(&PopinRequestHandler));
-  ASSERT_TRUE(embedded_https_test_server().Start());
-
-  // Navigate to a.test.
-  const GURL url = embedded_https_test_server().GetURL("a.test", "/empty.html");
-  content::WebContents* tab_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
-  chrome::AddTabAt(browser(), GURL("about:blank"), -1, false);
-
-  // Open popin and verify it's visible.
-  content::WebContentsAddedObserver new_tab_observer;
-  EXPECT_TRUE(content::ExecJs(
-      tab_web_contents,
-      "window.open('" + url.spec() + "?popin_policy=*', '_blank', 'popin')"));
-  content::WebContents* popin_web_contents = new_tab_observer.GetWebContents();
-  BrowserWindow* popin_browser_window =
-      BrowserWindow::FindBrowserWindowWithWebContents(popin_web_contents);
-  EXPECT_NE(popin_browser_window, browser()->window());
-  EXPECT_TRUE(popin_browser_window->IsVisible());
-
-  // Focus new tab and verify popin is hidden.
-  browser()->tab_strip_model()->ActivateTabAt(1);
-  EXPECT_FALSE(popin_browser_window->IsVisible());
-
-  // Switch back to original tab and verify popin is visible.
-  browser()->tab_strip_model()->ActivateTabAt(0);
-  EXPECT_TRUE(popin_browser_window->IsVisible());
-}
-
-// Verify that a popin must not be insecure nor opened from an insecure context.
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, PopinContext) {
-  // Setup servers.
-  embedded_https_test_server().SetSSLConfig(
-      net::EmbeddedTestServer::CERT_TEST_NAMES);
-  embedded_https_test_server().RegisterRequestHandler(
-      base::BindRepeating(&PopinRequestHandler));
-  ASSERT_TRUE(embedded_https_test_server().Start());
-  ASSERT_TRUE(embedded_test_server()->Start());
-
-  // Navigate to a.test.
-  const GURL secure_url =
-      embedded_https_test_server().GetURL("a.test", "/empty.html");
-  const GURL insecure_url =
-      embedded_test_server()->GetURL("a.test", "/empty.html");
-  content::WebContents* tab_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-
-  // Insecure context and insecure popin fails.
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), insecure_url));
-  auto result = content::ExecJs(tab_web_contents,
-                                "window.open('" + insecure_url.spec() +
-                                    "?popin_policy=*', '_blank', 'popin')");
-  EXPECT_TRUE(strstr(result.message(),
-                     "Partitioned popins must be opened from https URLs."));
-
-  // Secure context and insecure popin fails.
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), secure_url));
-  result = content::ExecJs(tab_web_contents,
-                           "window.open('" + insecure_url.spec() +
-                               "?popin_policy=*', '_blank', 'popin')");
-  EXPECT_TRUE(
-      strstr(result.message(), "Partitioned popins can only open https URLs."));
-
-  // Insecure context and secure popin fails.
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), insecure_url));
-  result = content::ExecJs(tab_web_contents,
-                           "window.open('" + secure_url.spec() +
-                               "?popin_policy=*', '_blank', 'popin')");
-  EXPECT_TRUE(strstr(result.message(),
-                     "Partitioned popins must be opened from https URLs."));
-
-  // Secure context and secure popin succeeds.
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), secure_url));
-  EXPECT_TRUE(content::ExecJs(tab_web_contents,
-                              "window.open('" + secure_url.spec() +
-                                  "?popin_policy=*', '_blank', 'popin')"));
-}
-
-// Test that a popin cannot be opened from a popin
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, PopinRecursion) {
-  // Setup server.
-  embedded_https_test_server().SetSSLConfig(
-      net::EmbeddedTestServer::CERT_TEST_NAMES);
-  embedded_https_test_server().RegisterRequestHandler(
-      base::BindRepeating(&PopinRequestHandler));
-  ASSERT_TRUE(embedded_https_test_server().Start());
-
-  // Navigate to a.test.
-  const GURL url = embedded_https_test_server().GetURL("a.test", "/empty.html");
-  content::WebContents* tab_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
-
-  // Open popin and verify it's visible.
-  content::WebContentsAddedObserver new_tab_observer;
-  EXPECT_TRUE(content::ExecJs(
-      tab_web_contents,
-      "window.open('" + url.spec() + "?popin_policy=*', '_blank', 'popin')"));
-  content::WebContents* popin_web_contents = new_tab_observer.GetWebContents();
-  BrowserWindow* popin_browser_window =
-      BrowserWindow::FindBrowserWindowWithWebContents(popin_web_contents);
-  EXPECT_NE(popin_browser_window, browser()->window());
-  EXPECT_TRUE(popin_browser_window->IsVisible());
-
-  // Opening a popin from a popin fails.
-  const auto& result = content::ExecJs(
-      popin_web_contents,
-      "window.open('" + url.spec() + "?popin_policy=*', '_blank', 'popin')");
-  EXPECT_TRUE(strstr(result.message(),
-                     "Partitioned popins cannot open their own popin."));
-}
-
-// Test only one popin can be opened by a given context.
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, PopinLimit) {
-  // Setup server.
-  embedded_https_test_server().SetSSLConfig(
-      net::EmbeddedTestServer::CERT_TEST_NAMES);
-  embedded_https_test_server().RegisterRequestHandler(
-      base::BindRepeating(&PopinRequestHandler));
-  ASSERT_TRUE(embedded_https_test_server().Start());
-
-  // Navigate to a.test.
-  const GURL url = embedded_https_test_server().GetURL("a.test", "/empty.html");
-  content::WebContents* tab_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
-
-  // Open popin and succeed.
-  content::WebContents* popin_web_contents;
-  {
-    content::WebContentsAddedObserver new_tab_observer;
-    EXPECT_TRUE(content::ExecJs(
-        tab_web_contents,
-        "window.open('" + url.spec() + "?popin_policy=*', '_blank', 'popin')"));
-    popin_web_contents = new_tab_observer.GetWebContents();
-    EXPECT_TRUE(popin_web_contents);
-  }
-
-  // Try to open second popin and fail.
-  content::WebContentsConsoleObserver console_observer(tab_web_contents);
-  console_observer.SetPattern(
-      "Only one partitioned popin can be active at a time.");
-  EXPECT_FALSE(
-      content::EvalJs(tab_web_contents,
-                      "window.open('" + url.spec() +
-                          "?popin_policy=*', '_blank', 'popin') != null")
-          .ExtractBool());
-  ASSERT_TRUE(console_observer.Wait());
-
-  // Close first popin and verify second can be opened.
-  BrowserWindow::FindBrowserWindowWithWebContents(popin_web_contents)->Close();
-  EXPECT_TRUE(
-      content::EvalJs(tab_web_contents,
-                      "window.open('" + url.spec() +
-                          "?popin_policy=*', '_blank', 'popin') != null")
-          .ExtractBool());
-}
-
-// Test that a popin cannot navigate to an HTTP page
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, PopinHttpNavigation) {
-  // Setup servers.
-  embedded_https_test_server().SetSSLConfig(
-      net::EmbeddedTestServer::CERT_TEST_NAMES);
-  embedded_https_test_server().RegisterRequestHandler(
-      base::BindRepeating(&PopinRequestHandler));
-  ASSERT_TRUE(embedded_https_test_server().Start());
-  embedded_test_server()->RegisterRequestHandler(
-      base::BindRepeating(&PopinRequestHandler));
-  ASSERT_TRUE(embedded_test_server()->Start());
-
-  // Navigate to a.test.
-  const GURL secure_url =
-      embedded_https_test_server().GetURL("a.test", "/empty.html");
-  const GURL insecure_url =
-      embedded_test_server()->GetURL("a.test", "/empty.html");
-  content::WebContents* tab_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), secure_url));
-
-  // Open popin and verify it's visible.
-  content::WebContentsAddedObserver new_tab_observer;
-  EXPECT_TRUE(content::ExecJs(tab_web_contents,
-                              "window.open('" + secure_url.spec() +
-                                  "?popin_policy=*', '_blank', 'popin')"));
-  content::WebContents* popin_web_contents = new_tab_observer.GetWebContents();
-  BrowserWindow* popin_browser_window =
-      BrowserWindow::FindBrowserWindowWithWebContents(popin_web_contents);
-  EXPECT_NE(popin_browser_window, browser()->window());
-  EXPECT_TRUE(popin_browser_window->IsVisible());
-
-  // Navigating to HTTP page fails.
-  content::TestNavigationObserver nav_observer(popin_web_contents);
-  EXPECT_TRUE(content::ExecJs(
-      popin_web_contents,
-      "window.location = '" + insecure_url.spec() + "?popin_policy=*';"));
-  nav_observer.Wait();
-  EXPECT_EQ("chrome-error://chromewebdata/",
-            content::EvalJs(popin_web_contents, "window.location.href")
-                .ExtractString());
-}
-
-struct PopinPolicyTestParams {
-  std::string description;
-  std::string relative_url;
-  bool policy_allows;
-};
-
-class BrowserNavigatorPopinPolicyTest
-    : public BrowserNavigatorTest,
-      public testing::WithParamInterface<
-          std::tuple<PopinPolicyTestParams, PopinPolicyTestParams>> {
- public:
-  PopinPolicyTestParams redirect_case() { return std::get<0>(GetParam()); }
-  PopinPolicyTestParams target_case() { return std::get<1>(GetParam()); }
-};
-
-// Test that the HTTP response header `Popin-Policy` is respected.
-IN_PROC_BROWSER_TEST_P(BrowserNavigatorPopinPolicyTest, PopinPolicy) {
-  // Setup server.
-  embedded_https_test_server().SetSSLConfig(
-      net::EmbeddedTestServer::CERT_TEST_NAMES);
-  embedded_https_test_server().RegisterRequestHandler(
-      base::BindRepeating(&PopinRequestHandler));
-  ASSERT_TRUE(embedded_https_test_server().Start());
-
-  // Navigate to a.test.
-  const GURL url = embedded_https_test_server().GetURL("a.test", "/empty.html");
-  content::WebContents* tab_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
-
-  // Open the popin and ensure the target page only loads if both the redirect
-  // and the target policy permit it.
-  SCOPED_TRACE(redirect_case().description + " -> " +
-               target_case().description);
-  content::WebContentsAddedObserver new_tab_observer;
-  content::TestNavigationObserver nav_observer(nullptr);
-  nav_observer.StartWatchingNewWebContents();
-  EXPECT_TRUE(content::ExecJs(
-      tab_web_contents, "window.open('" +
-                            embedded_https_test_server()
-                                .GetURL("a.test", redirect_case().relative_url)
-                                .spec() +
-                            embedded_https_test_server()
-                                .GetURL("a.test", target_case().relative_url)
-                                .spec() +
-                            "', '_blank', 'popin')"));
-  content::WebContents* popin_web_contents = new_tab_observer.GetWebContents();
-  EXPECT_TRUE(popin_web_contents);
-  nav_observer.Wait();
-  EXPECT_EQ((redirect_case().policy_allows && target_case().policy_allows)
-                ? "a.test"
-                : "chromewebdata",
-            content::EvalJs(popin_web_contents, "window.location.hostname")
-                .ExtractString());
-  BrowserWindow::FindBrowserWindowWithWebContents(popin_web_contents)->Close();
-}
-
-// Test all policy combinations.
-INSTANTIATE_TEST_SUITE_P(
-    /*no prefix*/,
-    BrowserNavigatorPopinPolicyTest,
-    testing::Combine(
-        testing::ValuesIn(std::vector<PopinPolicyTestParams>{
-            {
-                "unset policy",
-                "/empty.html?redirect=",
-                /*policy_allows*/ false,
-            },
-            {
-                "wildcard policy",
-                "/empty.html?popin_policy=*&redirect=",
-                /*policy_allows*/ true,
-            },
-            {
-                "none policy",
-                "/empty.html?popin_policy=()&redirect=",
-                /*policy_allows*/ false,
-            },
-            {
-                "origin a policy",
-                "/empty.html?popin_policy=(\"https://a.test/\")&redirect=",
-                /*policy_allows*/ true,
-            },
-            {
-                "origin b policy",
-                "/empty.html?popin_policy=(\"https://b.test/\")&redirect=",
-                /*policy_allows*/ false,
-            },
-            {
-                "origins policy",
-                "/empty.html?popin_policy=(\"https://a.test/\" "
-                "\"https://b.test/\")&redirect=",
-                /*policy_allows*/ true,
-            },
-        }),
-        testing::ValuesIn(std::vector<PopinPolicyTestParams>{
-            {
-                "unset policy",
-                "/empty.html",
-                /*policy_allows*/ false,
-            },
-            {
-                "wildcard policy",
-                "/empty.html?popin_policy=*",
-                /*policy_allows*/ true,
-            },
-            {
-                "none policy",
-                "/empty.html?popin_policy=()",
-                /*policy_allows*/ false,
-            },
-            {
-                "origin a policy",
-                "/empty.html?popin_policy=(\"https://a.test/\")",
-                /*policy_allows*/ true,
-            },
-            {
-                "origin b policy",
-                "/empty.html?popin_policy=(\"https://b.test/\")",
-                /*policy_allows*/ false,
-            },
-            {
-                "origins policy",
-                "/empty.html?popin_policy=(\"https://a.test/\" "
-                "\"https://b.test/\")",
-                /*policy_allows*/ true,
-            },
-        })));
-
-class BrowserNavigatorPopinPolicyBypassTest
-    : public BrowserNavigatorTest,
-      public testing::WithParamInterface<bool> {
- public:
-  BrowserNavigatorPopinPolicyBypassTest() {
-    scoped_feature_list_.InitWithFeatureStates({
-        {blink::features::kPartitionedPopins, true},
-        {features::kPartitionedPopinsHeaderPolicyBypass,
-         PartitionedPopinsHeaderPolicyBypass()},
-    });
-  }
-  bool PartitionedPopinsHeaderPolicyBypass() const { return GetParam(); }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-// kPartitionedPopinsHeaderPolicyBypass allows `Popin-Policy` to be bypassed.
-IN_PROC_BROWSER_TEST_P(BrowserNavigatorPopinPolicyBypassTest,
-                       PopinPolicyBypass) {
-  // Setup server.
-  embedded_https_test_server().SetSSLConfig(
-      net::EmbeddedTestServer::CERT_TEST_NAMES);
-  ASSERT_TRUE(embedded_https_test_server().Start());
-
-  // Navigate to a.test.
-  const GURL url = embedded_https_test_server().GetURL("a.test", "/empty.html");
-  content::WebContents* tab_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
-
-  // Open the popin to a page without the policy and see it succeed if the
-  // feature was enabled.
-  content::WebContentsAddedObserver new_tab_observer;
-  content::TestNavigationObserver nav_observer(nullptr);
-  nav_observer.StartWatchingNewWebContents();
-  EXPECT_TRUE(content::ExecJs(tab_web_contents, "window.open('" + url.spec() +
-                                                    "', '_blank', 'popin')"));
-  content::WebContents* popin_web_contents = new_tab_observer.GetWebContents();
-  EXPECT_TRUE(popin_web_contents);
-  nav_observer.Wait();
-  EXPECT_EQ(PartitionedPopinsHeaderPolicyBypass() ? "a.test" : "chromewebdata",
-            content::EvalJs(popin_web_contents, "window.location.hostname")
-                .ExtractString());
-  BrowserWindow::FindBrowserWindowWithWebContents(popin_web_contents)->Close();
-}
-
-// Test all policy combinations.
-INSTANTIATE_TEST_SUITE_P(
-    /*no prefix*/,
-    BrowserNavigatorPopinPolicyBypassTest,
-    testing::Bool());
-
-// Test that a popin cannot navigate to an HTTP page
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, PopinHttpRedirectNavigation) {
-  // Setup servers.
-  embedded_https_test_server().SetSSLConfig(
-      net::EmbeddedTestServer::CERT_TEST_NAMES);
-  embedded_https_test_server().RegisterRequestHandler(
-      base::BindRepeating(&PopinRequestHandler));
-  ASSERT_TRUE(embedded_https_test_server().Start());
-  ASSERT_TRUE(embedded_test_server()->Start());
-
-  // Navigate to a.test.
-  const GURL secure_url =
-      embedded_https_test_server().GetURL("a.test", "/empty.html");
-  const GURL insecure_url =
-      embedded_test_server()->GetURL("a.test", "/empty.html");
-  content::WebContents* tab_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), secure_url));
-
-  // Open popin and verify it's visible.
-  content::WebContentsAddedObserver new_tab_observer;
-  EXPECT_TRUE(content::ExecJs(tab_web_contents,
-                              "window.open('" + secure_url.spec() +
-                                  "?popin_policy=*', '_blank', 'popin')"));
-  content::WebContents* popin_web_contents = new_tab_observer.GetWebContents();
-  BrowserWindow* popin_browser_window =
-      BrowserWindow::FindBrowserWindowWithWebContents(popin_web_contents);
-  EXPECT_NE(popin_browser_window, browser()->window());
-  EXPECT_TRUE(popin_browser_window->IsVisible());
-
-  // Navigating to HTTPS page that redirects to HTTP which fails.
-  content::TestNavigationObserver nav_observer(popin_web_contents);
-  EXPECT_TRUE(content::ExecJs(
-      popin_web_contents,
-      "window.location = '" + secure_url.spec() +
-          "?popin_policy=*&redirect=" + insecure_url.spec() + "';"));
-  nav_observer.Wait();
-  EXPECT_EQ("chrome-error://chromewebdata/",
-            content::EvalJs(popin_web_contents, "window.location.href")
-                .ExtractString());
-}
-
-// Verify that a popin can access cookies when opened from a cross-site context.
-// This scenario was crashing before crrev.com/c/5845330
-IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
-                       PopinFromCrossSiteContextAccessCookies) {
-  // Setup server.
-  embedded_https_test_server().SetSSLConfig(
-      net::EmbeddedTestServer::CERT_TEST_NAMES);
-  embedded_https_test_server().ServeFilesFromSourceDirectory(
-      "content/test/data");
-  ASSERT_TRUE(embedded_https_test_server().Start());
-
-  // Navigate to a.test.
-  const GURL url_a = embedded_https_test_server().GetURL(
-      "a.test", "/partitioned_popins/iframe_allow_popins.html");
-  content::WebContents* tab_web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url_a));
-
-  // Set a cookie for a.test.
-  const GURL url_a_root = embedded_https_test_server().GetURL("a.test", "/");
-  ASSERT_TRUE(
-      content::SetCookie(tab_web_contents->GetBrowserContext(), url_a_root,
-                         "site_a=cookie;Partitioned;SameSite=None;Secure"));
-
-  // Navigate the iframe to b.test and set a cookie.
-  const GURL url_b =
-      embedded_https_test_server().GetURL("b.test", "/empty.html");
-  ASSERT_TRUE(NavigateIframeToURL(tab_web_contents, "test", url_b));
-  const GURL url_b_root = embedded_https_test_server().GetURL("b.test", "/");
-  ASSERT_TRUE(
-      content::SetCookie(tab_web_contents->GetBrowserContext(), url_b_root,
-                         "site_b=cookie;Partitioned;SameSite=None;Secure"));
-
-  // Open popin from the iframe and succeed.
-  content::RenderFrameHost* iframe =
-      ChildFrameAt(tab_web_contents->GetPrimaryMainFrame(), 0);
-  ASSERT_TRUE(iframe);
-  content::WebContentsAddedObserver new_tab_observer;
-  content::TestNavigationObserver nav_observer(nullptr);
-  nav_observer.StartWatchingNewWebContents();
-  EXPECT_TRUE(content::ExecJs(
-      iframe, "window.open('" + url_a.spec() + "', '_blank', 'popin')"));
-  content::WebContents* popin_web_contents = new_tab_observer.GetWebContents();
-  EXPECT_TRUE(popin_web_contents);
-  nav_observer.Wait();
-
-  // Read cookies from the popin. Only site A's cookie should be accessible.
-  EXPECT_EQ(content::EvalJs(popin_web_contents, "document.cookie"),
-            "site_a=cookie");
+  EXPECT_TRUE(params.browser->GetBrowserForMigrationOnly()
+                  ->is_type_picture_in_picture());
+  EXPECT_NE(params.browser->GetBrowserForMigrationOnly()->app_name(),
+            std::string());
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -2716,7 +2249,7 @@ class MAYBE_BrowserNavigatorTestWithMockScreen : public BrowserNavigatorTest {
     mock_screen_.display_list().AddDisplay(
         {2, gfx::Rect(800, 0, 800, 700)},
         display::DisplayList::Type::NOT_PRIMARY);
-    ASSERT_EQ(2, display::Screen::GetScreen()->GetNumDisplays());
+    ASSERT_EQ(2, display::Screen::Get()->GetNumDisplays());
 #endif  // BUILDFLAG(IS_CHROMEOS)
   }
 
@@ -2726,7 +2259,7 @@ class MAYBE_BrowserNavigatorTestWithMockScreen : public BrowserNavigatorTest {
     // not exist yet.
     display::test::DisplayManagerTestApi(ash::Shell::Get()->display_manager())
         .UpdateDisplay("0+0-800x700,800+0-800x700");
-    ASSERT_EQ(2, display::Screen::GetScreen()->GetNumDisplays());
+    ASSERT_EQ(2, display::Screen::Get()->GetNumDisplays());
 #endif  // BUILDFLAG(IS_CHROMEOS)
   }
 
@@ -2749,9 +2282,9 @@ IN_PROC_BROWSER_TEST_F(MAYBE_BrowserNavigatorTestWithMockScreen,
   web_contents_params.picture_in_picture_options = *pip_options;
 
   // Ensure we have the two displays.
-  ASSERT_EQ(2, display::Screen::GetScreen()->GetNumDisplays());
-  auto display1 = display::Screen::GetScreen()->GetAllDisplays()[0];
-  auto display2 = display::Screen::GetScreen()->GetAllDisplays()[1];
+  ASSERT_EQ(2, display::Screen::Get()->GetNumDisplays());
+  auto display1 = display::Screen::Get()->GetAllDisplays()[0];
+  auto display2 = display::Screen::Get()->GetAllDisplays()[1];
 
   {
 #if BUILDFLAG(IS_CHROMEOS)
@@ -2763,9 +2296,8 @@ IN_PROC_BROWSER_TEST_F(MAYBE_BrowserNavigatorTestWithMockScreen,
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
     // Ensure that the opener is on display 1.
-    const auto opener_display =
-        display::Screen::GetScreen()->GetDisplayNearestWindow(
-            browser()->window()->GetNativeWindow());
+    const auto opener_display = display::Screen::Get()->GetDisplayNearestWindow(
+        browser()->window()->GetNativeWindow());
     ASSERT_EQ(display1.id(), opener_display.id());
 
     // Open the PiP window.
@@ -2784,8 +2316,8 @@ IN_PROC_BROWSER_TEST_F(MAYBE_BrowserNavigatorTestWithMockScreen,
     Navigate(&params);
 
     // The PiP window should also be on display 1.
-    EXPECT_TRUE(
-        display1.work_area().Contains(params.browser->window()->GetBounds()));
+    EXPECT_TRUE(display1.work_area().Contains(
+        params.browser->GetWindow()->GetBounds()));
   }
 
   {
@@ -2798,9 +2330,8 @@ IN_PROC_BROWSER_TEST_F(MAYBE_BrowserNavigatorTestWithMockScreen,
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
     // Ensure that the opener is on display 2.
-    const auto opener_display =
-        display::Screen::GetScreen()->GetDisplayNearestWindow(
-            browser()->window()->GetNativeWindow());
+    const auto opener_display = display::Screen::Get()->GetDisplayNearestWindow(
+        browser()->window()->GetNativeWindow());
     ASSERT_EQ(display2.id(), opener_display.id());
 
     // Open the PiP window.
@@ -2819,9 +2350,51 @@ IN_PROC_BROWSER_TEST_F(MAYBE_BrowserNavigatorTestWithMockScreen,
     Navigate(&params);
 
     // The PiP window should also be on display 2.
-    EXPECT_TRUE(
-        display2.work_area().Contains(params.browser->window()->GetBounds()));
+#if BUILDFLAG(IS_OZONE)
+    if (!ui::OzonePlatform::GetInstance()
+             ->GetPlatformProperties()
+             .supports_global_screen_coordinates) {
+      // Since we cannot get the global coordinates of the window, check
+      // if the window is in the correct display without relying on bounds.
+      const auto pip_window_display =
+          display::Screen::Get()->GetDisplayNearestWindow(
+              params.browser->GetWindow()->GetNativeWindow());
+      ASSERT_EQ(display2.id(), pip_window_display.id());
+      return;
+    }
+#endif
+    EXPECT_TRUE(display2.work_area().Contains(
+        params.browser->GetWindow()->GetBounds()));
   }
+}
+
+IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest, NavigateWithCallback) {
+  // Set up navigation parameters.
+  NavigateParams params = MakeNavigateParams();  // Uses GetGoogleURL()
+  params.disposition = WindowOpenDisposition::CURRENT_TAB;
+
+  // Set up an observer to wait for the navigation to complete.
+  content::TestNavigationObserver navigation_observer(
+      browser()->tab_strip_model()->GetActiveWebContents());
+
+  // Call the new Navigate function overload.
+  base::test::TestFuture<base::WeakPtr<content::NavigationHandle>> future;
+  Navigate(&params, future.GetCallback());
+
+  // Wait for the NavigationHandle
+  base::WeakPtr<content::NavigationHandle> navigation_handle = future.Get();
+
+  // Verify the handle from the callback matches the completed navigation.
+  ASSERT_TRUE(navigation_handle);
+  EXPECT_EQ(GetGoogleURL(), navigation_handle->GetURL());
+
+  // Wait for "async". Observer checks NavigationHandle properties.
+  navigation_observer.Wait();
+
+  // Verify the navigation completed successfully.
+  EXPECT_EQ(GetGoogleURL(),
+            browser()->tab_strip_model()->GetActiveWebContents()->GetURL());
+  EXPECT_EQ(1, browser()->tab_strip_model()->count());
 }
 
 }  // namespace

@@ -53,7 +53,7 @@ class AXRangeRectDelegate {
 // In order to avoid any confusion regarding whether a deep or a shallow copy is
 // being performed, this class can be moved, but not copied.
 template <class AXPositionType>
-class AXRange {
+class AXRange final {
  public:
   using AXPositionInstance = std::unique_ptr<AXPositionType>;
 
@@ -82,7 +82,7 @@ class AXRange {
     focus_.swap(other.focus_);
   }
 
-  virtual ~AXRange() = default;
+  ~AXRange() = default;
 
   AXPositionType* anchor() const {
     DCHECK(anchor_);
@@ -490,6 +490,13 @@ class AXRange {
       //
       // See the documentation for how bounding boxes are calculated in AXTree:
       // https://chromium.googlesource.com/chromium/src/+/HEAD/docs/accessibility/offscreen.md
+      // In cases where the bounding box has a collapsed width, we expand it to
+      // a width of 1 to ensure it isn't collapsed. Some screen readers rely on
+      // bounding boxes having a non-zero area to function correctly.
+      if (current_rect.width() == 0 && current_rect.height() > 0) {
+        current_rect.set_width(1);
+      }
+
       if (!current_rect.IsEmpty() &&
           offscreen_result == AXOffscreenResult::kOnscreen)
         rects.push_back(current_rect);

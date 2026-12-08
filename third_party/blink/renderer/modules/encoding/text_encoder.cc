@@ -43,23 +43,23 @@ namespace blink {
 // Controls if TextEncode will throw an exception when failed to allocate
 // buffer.
 BASE_FEATURE(kThrowExceptionWhenTextEncodeOOM,
-             "ThrowExceptionWhenTextEncodeOOM",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 TextEncoder* TextEncoder::Create(ExecutionContext* context,
                                  ExceptionState& exception_state) {
-  return MakeGarbageCollected<TextEncoder>(UTF8Encoding());
+  return MakeGarbageCollected<TextEncoder>(Utf8Encoding());
 }
 
-TextEncoder::TextEncoder(const WTF::TextEncoding& encoding)
+TextEncoder::TextEncoder(const TextEncoding& encoding)
     : encoding_(encoding), codec_(NewTextCodec(encoding)) {
   DCHECK_EQ(encoding_.GetName(), "UTF-8");
+  CHECK(codec_) << encoding_.GetName();
 }
 
 TextEncoder::~TextEncoder() = default;
 
 String TextEncoder::encoding() const {
-  String name = encoding_.GetName().GetString().DeprecatedLower();
+  String name = encoding_.GetName().GetString().LowerASCII();
   DCHECK_EQ(name, "utf-8");
   return name;
 }
@@ -71,8 +71,8 @@ NotShared<DOMUint8Array> TextEncoder::encode(const String& input,
   // U+FFFD-replacement rather than ASCII fallback substitution when
   // unencodable sequences (for instance, unpaired UTF-16 surrogates)
   // are present in the input.
-  std::string result = WTF::VisitCharacters(input, [this](auto chars) {
-    return codec_->Encode(chars, WTF::kNoUnencodables);
+  std::string result = VisitCharacters(input, [this](auto chars) {
+    return codec_->Encode(chars, UnencodableHandling::kNoUnencodables);
   });
   if (base::FeatureList::IsEnabled(kThrowExceptionWhenTextEncodeOOM)) {
     NotShared<DOMUint8Array> result_array(
@@ -94,7 +94,7 @@ TextEncoderEncodeIntoResult* TextEncoder::encodeInto(
       TextEncoderEncodeIntoResult::Create();
 
   TextCodec::EncodeIntoResult encode_into_result_data =
-      WTF::VisitCharacters(source, [this, &destination](auto chars) {
+      VisitCharacters(source, [this, &destination](auto chars) {
         return codec_->EncodeInto(chars, destination->ByteSpan());
       });
   encode_into_result->setRead(encode_into_result_data.code_units_read);

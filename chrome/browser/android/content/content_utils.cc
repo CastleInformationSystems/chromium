@@ -6,7 +6,7 @@
 #include "components/embedder_support/user_agent_utils.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/common/user_agent.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
@@ -18,18 +18,24 @@ static std::string JNI_ContentUtils_GetBrowserUserAgent(JNIEnv* env) {
 
 static void JNI_ContentUtils_SetUserAgentOverride(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& jweb_contents,
-    jboolean j_override_in_new_tabs) {
+    const base::android::JavaRef<jobject>& jweb_contents,
+    bool j_override_in_new_tabs) {
   constexpr char kLinuxInfoStr[] = "X11; Linux x86_64";
 
+  // Note: Any updates to desktop overrides here should also be applied to
+  // DESKTOP form factor defaults in embedder_support::GetUserAgentMetadata.
   const blink::UserAgentMetadata metadata =
       embedder_support::GetUserAgentMetadata();
 
   blink::UserAgentOverride spoofed_ua;
-  spoofed_ua.ua_string_override = content::BuildUserAgentFromOSAndProduct(
-      kLinuxInfoStr, embedder_support::GetProductAndVersion());
+  spoofed_ua.ua_string_override =
+      embedder_support::BuildUserAgentFromOSAndProduct(
+          kLinuxInfoStr, embedder_support::GetProductAndVersion());
   spoofed_ua.ua_metadata_override = metadata;
-  spoofed_ua.ua_metadata_override->platform = "Linux";
+  spoofed_ua.ua_metadata_override->platform =
+      base::FeatureList::IsEnabled(blink::features::kAndroidDesktopUAPlatform)
+          ? "Android"
+          : "Linux";
   spoofed_ua.ua_metadata_override->platform_version =
       std::string();  // match content::GetOSVersion(false) on Linux
   spoofed_ua.ua_metadata_override->model = std::string();
@@ -45,3 +51,5 @@ static void JNI_ContentUtils_SetUserAgentOverride(
   content::WebContents::FromJavaWebContents(jweb_contents)
       ->SetUserAgentOverride(spoofed_ua, j_override_in_new_tabs);
 }
+
+DEFINE_JNI(ContentUtils)

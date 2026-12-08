@@ -2,19 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "media/mojo/common/media_type_converters.h"
 
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
+#include <array>
 #include <memory>
+#include <variant>
 
+#include "base/compiler_specific.h"
 #include "media/base/audio_buffer.h"
 #include "media/base/audio_decoder_config.h"
 #include "media/base/decoder_buffer.h"
@@ -31,7 +29,7 @@ namespace {
 
 void CompareBytes(uint8_t* original_data, uint8_t* result_data, size_t length) {
   EXPECT_GT(length, 0u);
-  EXPECT_EQ(memcmp(original_data, result_data, length), 0);
+  UNSAFE_TODO(EXPECT_EQ(memcmp(original_data, result_data, length), 0));
 }
 
 void CompareAudioBuffers(SampleFormat sample_format,
@@ -66,7 +64,7 @@ void CompareAudioBuffers(SampleFormat sample_format,
 TEST(MediaTypeConvertersTest, ConvertDecoderBuffer_Normal) {
   const uint8_t kData[] = "hello, world";
   const uint8_t kAlphaData[] = "sideshow bob";
-  const uint32_t kSpatialLayers[] = {36, 24, 36};
+  const auto kSpatialLayers = std::to_array<uint32_t>({36, 24, 36});
   const size_t kDataSize = std::size(kData);
   const size_t kSpatialLayersSize = std::size(kSpatialLayers);
   const size_t kSecureHandle = 42;
@@ -80,7 +78,9 @@ TEST(MediaTypeConvertersTest, ConvertDecoderBuffer_Normal) {
   buffer->WritableSideData().alpha_data =
       base::HeapArray<uint8_t>::CopiedFrom(kAlphaData);
   buffer->WritableSideData().spatial_layers.assign(
-      kSpatialLayers, kSpatialLayers + kSpatialLayersSize);
+      kSpatialLayers.data(), base::span<const uint32_t>(kSpatialLayers)
+                                 .subspan(kSpatialLayersSize)
+                                 .data());
   buffer->WritableSideData().secure_handle = kSecureHandle;
 
   // Convert from and back.
@@ -126,7 +126,7 @@ TEST(MediaTypeConvertersTest, ConvertDecoderBuffer_EOS_Video_NextConfig) {
   // Compare.
   EXPECT_TRUE(result->end_of_stream());
   ASSERT_TRUE(result->next_config());
-  EXPECT_TRUE(absl::get<VideoDecoderConfig>(*result->next_config())
+  EXPECT_TRUE(std::get<VideoDecoderConfig>(*result->next_config())
                   .Matches(TestVideoConfig::Normal()));
 }
 
@@ -142,7 +142,7 @@ TEST(MediaTypeConvertersTest, ConvertDecoderBuffer_EOS_Audio_NextConfig) {
   // Compare.
   EXPECT_TRUE(result->end_of_stream());
   ASSERT_TRUE(result->next_config());
-  EXPECT_TRUE(absl::get<AudioDecoderConfig>(*result->next_config())
+  EXPECT_TRUE(std::get<AudioDecoderConfig>(*result->next_config())
                   .Matches(TestAudioConfig::Normal()));
 }
 
@@ -276,6 +276,23 @@ TEST(MediaTypeConvertersTest, ConvertAudioBuffer_FLOAT) {
       kSampleFormatPlanarF32, kChannelLayout,
       ChannelLayoutToChannelCount(kChannelLayout), kSampleRate, 0.0f, 1.0f,
       kSampleRate / 10, start_time);
+  // Convert to and back.
+  mojom::AudioBufferPtr ptr(mojom::AudioBuffer::From(*buffer));
+  scoped_refptr<AudioBuffer> result(ptr.To<scoped_refptr<AudioBuffer>>());
+
+  // Compare.
+  CompareAudioBuffers(kSampleFormatPlanarF32, *buffer, *result);
+}
+
+TEST(MediaTypeConvertersTest, ConvertAudioBuffer_DISCRETE) {
+  // Original.
+  const ChannelLayout kChannelLayout = CHANNEL_LAYOUT_DISCRETE;
+  const int kChannelCount = 12;
+  const int kSampleRate = 48000;
+  const base::TimeDelta start_time = base::Seconds(1000.0);
+  scoped_refptr<AudioBuffer> buffer = MakeAudioBuffer<float>(
+      kSampleFormatPlanarF32, kChannelLayout, kChannelCount, kSampleRate, 0.0f,
+      1.0f, kSampleRate / 10, start_time);
   // Convert to and back.
   mojom::AudioBufferPtr ptr(mojom::AudioBuffer::From(*buffer));
   scoped_refptr<AudioBuffer> result(ptr.To<scoped_refptr<AudioBuffer>>());

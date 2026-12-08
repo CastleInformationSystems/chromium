@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "ash/capture_mode/camera_video_frame_renderer.h"
 
 #include <cmath>
@@ -287,8 +282,10 @@ viz::CompositorFrame CameraVideoFrameRenderer::CreateCompositorFrame(
   auto resource_id = quad_list.front()->resource_id;
   if (resource_id != viz::kInvalidResourceId) {
     std::vector<viz::TransferableResource> resource_list;
-    client_resource_provider_.PrepareSendToParent({resource_id}, &resource_list,
-                                                  context_provider_.get());
+    CHECK(context_provider_);
+    client_resource_provider_.PrepareSendToParent(
+        {resource_id}, &resource_list,
+        context_provider_->SharedImageInterface());
     compositor_frame.resource_list = std::move(resource_list);
   }
 

@@ -6,8 +6,12 @@
 #define COMPONENTS_REGIONAL_CAPABILITIES_REGIONAL_CAPABILITIES_TEST_UTILS_H_
 
 #include <memory>
+#include <string_view>
+#include <utility>
+#include <variant>
 
 #include "base/functional/callback_forward.h"
+#include "base/metrics/histogram_base.h"
 #include "components/country_codes/country_codes.h"
 #include "components/regional_capabilities/regional_capabilities_service.h"
 
@@ -16,17 +20,33 @@
 // `kEeaChoiceCountriesIds`.
 #include "components/regional_capabilities/eea_countries_ids.h"  // IWYU pragma: export
 
+namespace base {
+class HistogramTester;
+class Location;
+}  // namespace base
+
 namespace regional_capabilities {
+
+using country_codes::CountryId;
 
 std::unique_ptr<RegionalCapabilitiesService> CreateServiceWithFakeClient(
     PrefService& profile_prefs,
-    int country_id = country_codes::kCountryIDUnknown);
+    CountryId country_id = CountryId());
+
+std::unique_ptr<RegionalCapabilitiesService> CreateServiceWithFakeClient(
+    PrefService& profile_prefs,
+    CountryId variations_latest_country_id,
+    CountryId fetched_country_id,
+    CountryId fallback_country_id);
 
 class FakeRegionalCapabilitiesServiceClient
     : public RegionalCapabilitiesService::Client {
  public:
   explicit FakeRegionalCapabilitiesServiceClient(
-      int country_id = country_codes::kCountryIDUnknown);
+      CountryId country_id = CountryId());
+  FakeRegionalCapabilitiesServiceClient(CountryId variations_latest_country_id,
+                                        CountryId fetched_country_id,
+                                        CountryId fallback_country_id);
 
   FakeRegionalCapabilitiesServiceClient(
       const FakeRegionalCapabilitiesServiceClient&) = delete;
@@ -35,23 +55,61 @@ class FakeRegionalCapabilitiesServiceClient
 
   ~FakeRegionalCapabilitiesServiceClient() override;
 
+  // RegionalCapabilitiesService::Client:
+  CountryId GetVariationsLatestCountryId() override;
   void FetchCountryId(
-      base::OnceCallback<void(int)> on_country_id_fetched) override;
+      base::OnceCallback<void(CountryId)> on_country_id_fetched) override;
+  CountryId GetFallbackCountryId() override;
+#if BUILDFLAG(IS_ANDROID)
+  Program GetDeviceProgram() override;
+#endif
 
-  int GetFallbackCountryId() override;
+  // Internal state setters. They return a reference to the current object for
+  // chaining convenience.
+  FakeRegionalCapabilitiesServiceClient& SetVariationsLatestCountryId(
+      CountryId country_id);
+  FakeRegionalCapabilitiesServiceClient& SetFetchedCountryId(
+      CountryId country_id);
+  FakeRegionalCapabilitiesServiceClient& SetFallbackCountryId(
+      CountryId country_id);
 
  private:
-  const int country_id_;
+  CountryId variations_latest_country_id_;
+  CountryId fetched_country_id_;
+  CountryId fallback_country_id_;
 };
 
+using HistogramExpectation =
+    std::variant<base::HistogramBase::Count32,
+                 std::tuple<base::HistogramBase::Sample32,
+                            base::HistogramBase::Count32,
+                            bool>>;
+
+inline HistogramExpectation ExpectHistogramNever() {
+  return 0;
+}
+
+template <typename T>
+HistogramExpectation ExpectHistogramBucket(
+    T sample,
+    base::HistogramBase::Count32 count = 1) {
+  return std::make_tuple(static_cast<base::HistogramBase::Sample32>(sample),
+                         count, /* unique= */ false);
+}
+
+template <typename T>
+HistogramExpectation ExpectHistogramUnique(
+    T sample,
+    base::HistogramBase::Count32 count = 1) {
+  return std::make_tuple(static_cast<base::HistogramBase::Sample32>(sample),
+                         count, /* unique= */ false);
+}
+
+void CheckHistogramExpectation(const base::HistogramTester& histogram_tester,
+                               std::string_view histogram_name,
+                               const HistogramExpectation& expectation,
+                               const base::Location& location = FROM_HERE);
+
 }  // namespace regional_capabilities
-
-namespace testing::regional_capabilities {
-
-// Exposes `RegionalCapabilitiesService::GetCountryId()` to test functions,
-// as it is a friended private method.
-int GetCountryId(::regional_capabilities::RegionalCapabilitiesService& service);
-
-}  // namespace testing::regional_capabilities
 
 #endif  // COMPONENTS_REGIONAL_CAPABILITIES_REGIONAL_CAPABILITIES_TEST_UTILS_H_

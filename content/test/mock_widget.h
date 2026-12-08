@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "mojo/public/cpp/bindings/associated_receiver.h"
+#include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/common/widget/visual_properties.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom.h"
@@ -46,10 +47,8 @@ class MockWidget : public blink::mojom::Widget,
   // blink::mojom::RenderInputRouterClient overrides;
   void GetWidgetInputHandler(
       mojo::PendingReceiver<blink::mojom::WidgetInputHandler> request,
-      mojo::PendingRemote<blink::mojom::WidgetInputHandlerHost> host) override;
-  void GetWidgetInputHandlerForInputOnViz(
-      mojo::PendingReceiver<blink::mojom::WidgetInputHandler> request)
-      override {}
+      mojo::PendingRemote<blink::mojom::WidgetInputHandlerHost> host,
+      bool from_viz) override;
   void ShowContextMenu(ui::mojom::MenuSourceType source_type,
                        const gfx::Point& location) override {}
   void BindInputTargetClient(

@@ -12,9 +12,16 @@ namespace features {
 
 BASE_DECLARE_FEATURE(kSiteIsolationForPasswordSites);
 BASE_DECLARE_FEATURE(kSiteIsolationForOAuthSites);
-BASE_DECLARE_FEATURE(kSiteIsolationMemoryThresholds);
+
+#if BUILDFLAG(IS_ANDROID)
+BASE_DECLARE_FEATURE(kSiteIsolationMemoryThresholdsAndroid);
 extern const char kStrictSiteIsolationMemoryThresholdParamName[];
 extern const char kPartialSiteIsolationMemoryThresholdParamName[];
+
+BASE_DECLARE_FEATURE(kSiteIsolationEnableMemoryThresholdAndroid);
+#endif  // BUIDLFLAG(IS_ANDROID)
+
+BASE_DECLARE_FEATURE(kOriginIsolationForJsOptExceptions);
 BASE_DECLARE_FEATURE(kOriginIsolationMemoryThreshold);
 extern const char kOriginIsolationMemoryThresholdParamName[];
 

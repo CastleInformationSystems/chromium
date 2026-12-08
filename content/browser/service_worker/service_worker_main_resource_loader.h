@@ -115,8 +115,6 @@ class CONTENT_EXPORT ServiceWorkerMainResourceLoader
     // |receiver_| is bound and the fetch event is being dispatched to the
     // service worker.
     kStarted,
-    // The response head has been sent to |url_loader_client_|.
-    kSentHeader,
     // The data pipe for the response body has been sent to
     // |url_loader_client_|. The body is being written to the pipe.
     kSentBody,
@@ -137,15 +135,19 @@ class CONTENT_EXPORT ServiceWorkerMainResourceLoader
       blink::mojom::ServiceWorkerFetchEventTimingPtr timing,
       scoped_refptr<ServiceWorkerVersion> version);
 
+  void DidDispatchFetchEventForSyntheticResponse(
+      blink::ServiceWorkerStatusCode status,
+      ServiceWorkerFetchDispatcher::FetchEventResult fetch_result,
+      blink::mojom::FetchAPIResponsePtr response,
+      blink::mojom::ServiceWorkerStreamHandlePtr body_as_stream,
+      blink::mojom::ServiceWorkerFetchEventTimingPtr timing,
+      scoped_refptr<ServiceWorkerVersion> version);
+
   void StartResponse(blink::mojom::FetchAPIResponsePtr response,
                      scoped_refptr<ServiceWorkerVersion> version,
                      blink::mojom::ServiceWorkerStreamHandlePtr body_as_stream);
 
   // ServiceWorkerResourceLoader overrides:
-  // Calls url_loader_client_->OnReceiveResponse() with given |response_head|.
-  void CommitResponseHeaders(
-      const network::mojom::URLResponseHeadPtr& response_head) override;
-
   // Calls url_loader_client_->OnReceiveResponse() with
   // |response_head|, |response_body| and |cached_metadata|.
   void CommitResponseBody(
@@ -192,7 +194,7 @@ class CONTENT_EXPORT ServiceWorkerMainResourceLoader
 
   void Fallback(ResponseHeadUpdateParams response_header_params);
 
-  std::string GetInitialServiceWorkerStatusString();
+  std::string_view GetInitialServiceWorkerStatusString();
   std::string GetFrameTreeNodeTypeString();
   bool IsEligibleForRecordingTimingMetrics();
   void RecordFindRegistrationToCompletedTrace();
@@ -246,7 +248,8 @@ class CONTENT_EXPORT ServiceWorkerMainResourceLoader
   // The caller should run the regular path instead.
   bool StartRaceNetworkRequest(
       scoped_refptr<ServiceWorkerContextWrapper> context_wrapper,
-      scoped_refptr<ServiceWorkerVersion> version);
+      scoped_refptr<ServiceWorkerVersion> version,
+      base::OnceCallback<void()> clone_completed_for_fetch_handler_callback);
 
   // If the feature is enabled, invoke the preload network request.
   // See this doc for the high-level code flow in
@@ -278,8 +281,21 @@ class CONTENT_EXPORT ServiceWorkerMainResourceLoader
       network::mojom::URLResponseHeadPtr response_head,
       mojo::ScopedDataPipeConsumerHandle body);
 
+  void OnReceiveRedirectFromSyntheticNetworkRequest(
+      const net::RedirectInfo& redirect_info,
+      network::mojom::URLResponseHeadPtr response_head);
+
   void OnCompleteSyntheticNetworkRequest(
       const network::URLLoaderCompletionStatus& status);
+
+  void CreateAndRunCacheMatcher(
+      const std::optional<std::string>& cache_name,
+      scoped_refptr<ServiceWorkerVersion> active_worker);
+
+  // Returns true if `race-network-and-fetch-handler` router source is used, and
+  // the fetch event is not completed yet, or the data pipe for `fetch()` is not
+  // consumed yet. This is used to decide the timing of the object destruction.
+  bool ShouldDelayDeletion();
 
   NavigationLoaderInterceptor::FallbackCallback fallback_callback_;
 
@@ -334,7 +350,7 @@ class CONTENT_EXPORT ServiceWorkerMainResourceLoader
   // https://w3c.github.io/ServiceWorker/#fetch-event-clientid
   const std::string fetch_event_client_id_;
 
-  bool has_fetch_event_finished_ = false;
+  bool did_dispatch_event_ = false;
 
   bool is_synthetic_response_used_ = false;
 

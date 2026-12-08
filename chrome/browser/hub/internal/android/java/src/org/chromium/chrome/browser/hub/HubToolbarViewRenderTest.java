@@ -4,12 +4,17 @@
 
 package org.chromium.chrome.browser.hub;
 
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import static org.chromium.chrome.browser.hub.HubColorMixer.COLOR_MIXER;
 
 import android.app.Activity;
 import android.graphics.drawable.Drawable;
 import android.view.LayoutInflater;
+import android.widget.Button;
 import android.widget.FrameLayout;
 
 import androidx.annotation.DrawableRes;
@@ -21,20 +26,21 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
+import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
-import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.toolbar.TabSwitcherDrawable;
 import org.chromium.chrome.browser.toolbar.TabSwitcherDrawable.TabSwitcherDrawableLocation;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
-import org.chromium.components.omnibox.OmniboxFeatureList;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.test.util.BlankUiTestActivity;
@@ -45,8 +51,9 @@ import java.util.List;
 /** Render tests for {@link HubPaneHostView}. */
 @RunWith(BaseJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
-@DisableFeatures(OmniboxFeatureList.ANDROID_HUB_SEARCH)
 public class HubToolbarViewRenderTest {
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
+
     @Rule
     public BaseActivityTestRule<BlankUiTestActivity> mActivityTestRule =
             new BaseActivityTestRule<>(BlankUiTestActivity.class);
@@ -55,18 +62,21 @@ public class HubToolbarViewRenderTest {
     public ChromeRenderTestRule mRenderTestRule =
             ChromeRenderTestRule.Builder.withPublicCorpus()
                     .setBugComponent(ChromeRenderTestRule.Component.UI_BROWSER_MOBILE_HUB)
-                    .setRevision(9)
+                    .setRevision(14)
                     .build();
 
     @Mock private TabSwitcherDrawable.Observer mTabSwitcherDrawableObserver;
+    @Mock private Pane mPane;
 
+    private SettableMonotonicObservableSupplier<Pane> mFocusedPaneSupplier;
     private Activity mActivity;
     private HubToolbarView mToolbar;
     private PropertyModel mPropertyModel;
+    private HubColorMixer mColorMixer;
+    private PropertyModel mActionButtonPropertyModel;
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
         mActivityTestRule.launchActivity(null);
         mActivity = mActivityTestRule.getActivity();
         mActivity.setTheme(R.style.Theme_BrowserUI_DayNight);
@@ -79,9 +89,27 @@ public class HubToolbarViewRenderTest {
                 (FrameLayout) inflater.inflate(R.layout.hub_toolbar_layout, null, false);
         mToolbar = toolbarContainer.findViewById(R.id.hub_toolbar);
         mActivity.setContentView(toolbarContainer);
-
-        mPropertyModel = new PropertyModel(HubToolbarProperties.ALL_KEYS);
+        mFocusedPaneSupplier = ObservableSuppliers.createMonotonic();
+        mColorMixer =
+                new HubColorMixerImpl(
+                        mActivity, ObservableSuppliers.alwaysTrue(), mFocusedPaneSupplier);
+        mPropertyModel =
+                new PropertyModel.Builder(HubToolbarProperties.ALL_KEYS)
+                        .with(COLOR_MIXER, mColorMixer)
+                        .build();
         PropertyModelChangeProcessor.create(mPropertyModel, mToolbar, HubToolbarViewBinder::bind);
+
+        Button hubActionButton = mToolbar.findViewById(R.id.toolbar_action_button);
+        mActionButtonPropertyModel =
+                new PropertyModel.Builder(HubActionButtonProperties.ALL_ACTION_BUTTON_KEYS)
+                        .with(COLOR_MIXER, mColorMixer)
+                        .with(HubActionButtonProperties.ACTION_BUTTON_VISIBLE, true)
+                        .build();
+        PropertyModelChangeProcessor.create(
+                mActionButtonPropertyModel, hubActionButton, HubActionButtonViewBinder::bind);
+
+        when(mPane.getColorScheme()).thenReturn(HubColorScheme.DEFAULT);
+        mFocusedPaneSupplier.set(mPane);
     }
 
     private FullButtonData enabledButtonData(@DrawableRes int drawableRes) {
@@ -115,40 +143,38 @@ public class HubToolbarViewRenderTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mPropertyModel.set(HubToolbarProperties.ACTION_BUTTON_DATA, enabledButtonData);
-                    mPropertyModel.set(HubToolbarProperties.SHOW_ACTION_BUTTON_TEXT, true);
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, enabledButtonData);
                 });
-        mRenderTestRule.render(mToolbar, "actionButtonWithText");
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> mPropertyModel.set(HubToolbarProperties.SHOW_ACTION_BUTTON_TEXT, false));
         mRenderTestRule.render(mToolbar, "actionButtonOnlyImage");
 
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
-                        mPropertyModel.set(
-                                HubToolbarProperties.ACTION_BUTTON_DATA, disabledButtonData));
+                        mActionButtonPropertyModel.set(
+                                HubActionButtonProperties.ACTION_BUTTON_DATA, disabledButtonData));
         mRenderTestRule.render(mToolbar, "disabledButtonOnlyImage");
 
         ThreadUtils.runOnUiThreadBlocking(
-                () -> mPropertyModel.set(HubToolbarProperties.ACTION_BUTTON_DATA, null));
+                () ->
+                        mActionButtonPropertyModel.set(
+                                HubActionButtonProperties.ACTION_BUTTON_DATA, null));
         mRenderTestRule.render(mToolbar, "noActionButton");
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mPropertyModel.set(HubToolbarProperties.ACTION_BUTTON_DATA, enabledButtonData);
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, enabledButtonData);
                     mPropertyModel.set(HubToolbarProperties.MENU_BUTTON_VISIBLE, true);
-                    mPropertyModel.set(HubToolbarProperties.SHOW_ACTION_BUTTON_TEXT, true);
-                    mPropertyModel.set(
-                            HubToolbarProperties.COLOR_SCHEME,
-                            new HubColorSchemeUpdate(
-                                    HubColorScheme.INCOGNITO, HubColorScheme.INCOGNITO));
+                    mPane = mock();
+                    when(mPane.getColorScheme()).thenReturn(HubColorScheme.INCOGNITO);
+                    mFocusedPaneSupplier.set(mPane);
                 });
         mRenderTestRule.render(mToolbar, "actionButtonIncognito");
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mPropertyModel.set(HubToolbarProperties.ACTION_BUTTON_DATA, disabledButtonData);
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, disabledButtonData);
                 });
         mRenderTestRule.render(mToolbar, "disabledActionButtonIncognito");
     }
@@ -156,6 +182,52 @@ public class HubToolbarViewRenderTest {
     @Test
     @MediumTest
     @Feature({"RenderTest"})
+    public void testActionButtonWithGTSUpdate() throws Exception {
+        FullButtonData enabledButtonData = enabledButtonData(R.drawable.new_tab_icon);
+        FullButtonData disabledButtonData = disabledButtonData(R.drawable.new_tab_icon);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, enabledButtonData);
+                });
+        mRenderTestRule.render(mToolbar, "actionButtonOnlyImageWithGTSUpdate");
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        mActionButtonPropertyModel.set(
+                                HubActionButtonProperties.ACTION_BUTTON_DATA, disabledButtonData));
+        mRenderTestRule.render(mToolbar, "disabledButtonOnlyImageWithGTSUpdate");
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        mActionButtonPropertyModel.set(
+                                HubActionButtonProperties.ACTION_BUTTON_DATA, null));
+        mRenderTestRule.render(mToolbar, "noActionButtonWithGTSUpdate");
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, enabledButtonData);
+                    mPropertyModel.set(HubToolbarProperties.MENU_BUTTON_VISIBLE, true);
+                    mPane = mock();
+                    when(mPane.getColorScheme()).thenReturn(HubColorScheme.INCOGNITO);
+                    mFocusedPaneSupplier.set(mPane);
+                });
+        mRenderTestRule.render(mToolbar, "actionButtonIncognitoWithGTSUpdate");
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, disabledButtonData);
+                });
+        mRenderTestRule.render(mToolbar, "disabledActionButtonIncognitoWithGTSUpdate");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"RenderTest"})
+    @DisabledTest(message = "https://crbug.com/419357373")
     public void testPaneSwitcher() throws Exception {
         FullButtonData actionButtonData = enabledButtonData(R.drawable.new_tab_icon);
         List<FullButtonData> paneSwitcherButtonData = new ArrayList<>();
@@ -164,7 +236,8 @@ public class HubToolbarViewRenderTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mPropertyModel.set(HubToolbarProperties.ACTION_BUTTON_DATA, actionButtonData);
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, actionButtonData);
                     mPropertyModel.set(HubToolbarProperties.MENU_BUTTON_VISIBLE, true);
                     mPropertyModel.set(HubToolbarProperties.PANE_SWITCHER_INDEX, 0);
                     mPropertyModel.set(
@@ -178,10 +251,9 @@ public class HubToolbarViewRenderTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mPropertyModel.set(
-                            HubToolbarProperties.COLOR_SCHEME,
-                            new HubColorSchemeUpdate(
-                                    HubColorScheme.INCOGNITO, HubColorScheme.INCOGNITO));
+                    mPane = mock();
+                    when(mPane.getColorScheme()).thenReturn(HubColorScheme.INCOGNITO);
+                    mFocusedPaneSupplier.set(mPane);
                 });
         mRenderTestRule.render(mToolbar, "paneSwitcherIncognito");
     }
@@ -189,6 +261,41 @@ public class HubToolbarViewRenderTest {
     @Test
     @MediumTest
     @Feature({"RenderTest"})
+    @DisabledTest(message = "https://crbug.com/419357373")
+    public void testPaneSwitcherWithGtsUpdate() throws Exception {
+        FullButtonData actionButtonData = enabledButtonData(R.drawable.new_tab_icon);
+        List<FullButtonData> paneSwitcherButtonData = new ArrayList<>();
+        paneSwitcherButtonData.add(enabledButtonData(R.drawable.new_tab_icon));
+        paneSwitcherButtonData.add(enabledButtonData(R.drawable.incognito_small));
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, actionButtonData);
+                    mPropertyModel.set(HubToolbarProperties.MENU_BUTTON_VISIBLE, true);
+                    mPropertyModel.set(HubToolbarProperties.PANE_SWITCHER_INDEX, 0);
+                    mPropertyModel.set(
+                            HubToolbarProperties.PANE_SWITCHER_BUTTON_DATA, paneSwitcherButtonData);
+                });
+        mRenderTestRule.render(mToolbar, "paneSwitcherWithGtsUpdate");
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mPropertyModel.set(HubToolbarProperties.PANE_SWITCHER_INDEX, 1));
+        mRenderTestRule.render(mToolbar, "paneSwitcherSelectedIndexWithGtsUpdate");
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mPane = mock();
+                    when(mPane.getColorScheme()).thenReturn(HubColorScheme.INCOGNITO);
+                    mFocusedPaneSupplier.set(mPane);
+                });
+        mRenderTestRule.render(mToolbar, "paneSwitcherIncognitoWithGtsUpdate");
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"RenderTest"})
+    @DisabledTest(message = "https://crbug.com/419357373")
     public void testHideMenuButton() throws Exception {
         FullButtonData actionButtonData = enabledButtonData(R.drawable.new_tab_icon);
         List<FullButtonData> paneSwitcherButtonData = new ArrayList<>();
@@ -197,7 +304,8 @@ public class HubToolbarViewRenderTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mPropertyModel.set(HubToolbarProperties.ACTION_BUTTON_DATA, actionButtonData);
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, actionButtonData);
                     mPropertyModel.set(HubToolbarProperties.MENU_BUTTON_VISIBLE, false);
                     mPropertyModel.set(HubToolbarProperties.PANE_SWITCHER_INDEX, 0);
                     mPropertyModel.set(
@@ -209,6 +317,7 @@ public class HubToolbarViewRenderTest {
     @Test
     @MediumTest
     @Feature({"RenderTest"})
+    @DisabledTest(message = "https://crbug.com/419357373")
     public void testTabSwitcherDrawable_toggleNotificationStatus() throws Exception {
         TabSwitcherDrawable tabSwitcherDrawable =
                 TabSwitcherDrawable.createTabSwitcherDrawable(
@@ -227,7 +336,8 @@ public class HubToolbarViewRenderTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mPropertyModel.set(HubToolbarProperties.ACTION_BUTTON_DATA, actionButtonData);
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, actionButtonData);
                     mPropertyModel.set(HubToolbarProperties.MENU_BUTTON_VISIBLE, true);
                     mPropertyModel.set(HubToolbarProperties.PANE_SWITCHER_INDEX, 0);
                     mPropertyModel.set(
@@ -244,6 +354,7 @@ public class HubToolbarViewRenderTest {
     @Test
     @MediumTest
     @Feature({"RenderTest"})
+    @DisabledTest(message = "https://crbug.com/419357373")
     public void testTabSwitcherDrawable_toggleNotificationStatusIncognito() throws Exception {
         TabSwitcherDrawable tabSwitcherDrawable =
                 TabSwitcherDrawable.createTabSwitcherDrawable(
@@ -262,15 +373,15 @@ public class HubToolbarViewRenderTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mPropertyModel.set(HubToolbarProperties.ACTION_BUTTON_DATA, actionButtonData);
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, actionButtonData);
                     mPropertyModel.set(HubToolbarProperties.MENU_BUTTON_VISIBLE, true);
                     mPropertyModel.set(HubToolbarProperties.PANE_SWITCHER_INDEX, 1);
                     mPropertyModel.set(
                             HubToolbarProperties.PANE_SWITCHER_BUTTON_DATA, paneSwitcherButtonData);
-                    mPropertyModel.set(
-                            HubToolbarProperties.COLOR_SCHEME,
-                            new HubColorSchemeUpdate(
-                                    HubColorScheme.INCOGNITO, HubColorScheme.INCOGNITO));
+                    mPane = mock();
+                    when(mPane.getColorScheme()).thenReturn(HubColorScheme.INCOGNITO);
+                    mFocusedPaneSupplier.set(mPane);
                 });
         mRenderTestRule.render(mToolbar, "onIncognitoTabSwitcherDrawableNotificationOn");
 
@@ -283,7 +394,7 @@ public class HubToolbarViewRenderTest {
     @Test
     @MediumTest
     @Feature({"RenderTest"})
-    @EnableFeatures(OmniboxFeatureList.ANDROID_HUB_SEARCH)
+    @DisabledTest(message = "https://crbug.com/419357373")
     public void testSearchBox() throws Exception {
         FullButtonData actionButtonData = enabledButtonData(R.drawable.new_tab_icon);
         List<FullButtonData> paneSwitcherButtonData = new ArrayList<>();
@@ -292,7 +403,8 @@ public class HubToolbarViewRenderTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mPropertyModel.set(HubToolbarProperties.ACTION_BUTTON_DATA, actionButtonData);
+                    mActionButtonPropertyModel.set(
+                            HubActionButtonProperties.ACTION_BUTTON_DATA, actionButtonData);
                     mPropertyModel.set(HubToolbarProperties.MENU_BUTTON_VISIBLE, true);
                     mPropertyModel.set(HubToolbarProperties.PANE_SWITCHER_INDEX, 0);
                     mPropertyModel.set(

@@ -70,12 +70,27 @@ chromium-metrics-reviews@google.com.
              TopLevelStorageAccess and StorageAccess"/>
 </enum>
 
-<enum name="AutograntViaFedCmOutcome">
-  <int value="0" label="Allowed"/>
-  <int value="1" label="Denied by permissions policy"/>
-  <int value="2" label="Denied by permission"/>
-  <int value="3" label="Denied by preventSilentAccess"/>
+<!-- LINT.IfChange(AsyncVirtualFileExtractionError) -->
+
+<enum name="AsyncVirtualFileExtractionError">
+  <int value="0" label="CoGetInterfaceAndReleaseStream failed"/>
+  <int value="1" label="CoMarshalInterThreadInterfaceInStream failed"/>
+  <int value="2" label="Source stream returned S_OK with zero bytes read"/>
 </enum>
+
+<!-- LINT.ThenChange(//ui/base/clipboard/clipboard_util_win.cc:AsyncVirtualFileExtractionError) -->
+
+<!-- LINT.IfChange(BlobBuildFromStreamResult) -->
+
+<enum name="BlobBuildFromStreamResult">
+  <int value="0" label="Success"/>
+  <int value="1" label="Aborted while building"/>
+  <int value="2" label="Failed to allocate memory for blob"/>
+  <int value="3" label="Failed to allocate file space for blob"/>
+  <int value="4" label="Failed writing to file"/>
+</enum>
+
+<!-- LINT.ThenChange(//storage/browser/blob/blob_builder_from_stream.h:BlobBuildFromStreamResult) -->
 
 <enum name="BooleanInherited">
   <int value="0" label="Not inherited"/>
@@ -144,6 +159,20 @@ chromium-metrics-reviews@google.com.
   <int value="8" label="Svg"/>
   <int value="9" label="Filenames"/>
 </enum>
+
+<!-- LINT.IfChange(DomStorageDbStatusType) -->
+
+<enum name="DomStorageDbStatusType">
+  <int value="0" label="OK"/>
+  <int value="1" label="Not found"/>
+  <int value="2" label="Corruption"/>
+  <int value="3" label="Not supported"/>
+  <int value="4" label="Invalid argument"/>
+  <int value="5" label="IO error"/>
+  <int value="6" label="Database engine error"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/services/storage/dom_storage/db_status.h:DomStorageDbStatusType) -->
 
 <!-- LINT.IfChange(FileErrorCode) -->
 
@@ -235,6 +264,16 @@ chromium-metrics-reviews@google.com.
   <int value="7" label="Mac, error when starting the FSEvents event stream"/>
 </enum>
 
+<!-- LINT.IfChange(IDBTransactionMode) -->
+
+<enum name="IDBTransactionMode">
+  <int value="0" label="ReadOnly"/>
+  <int value="1" label="ReadWrite"/>
+  <int value="2" label="VersionChange"/>
+</enum>
+
+<!-- LINT.ThenChange(//third_party/blink/public/mojom/indexeddb/indexeddb.mojom:IDBTransactionMode) -->
+
 <enum name="ImportantSitesReason">
   <int value="0" label="Engagement"/>
   <int value="1" label="Durable"/>
@@ -242,6 +281,85 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Home Screen"/>
   <int value="4" label="Notifications"/>
 </enum>
+
+<!-- LINT.IfChange(IndexedDbLevelDbCleanupVerificationEvent) -->
+
+<enum name="IndexedDbLevelDbCleanupVerificationEvent">
+  <int value="0"
+      label="Cleanup was started and a verification snapshot was taken (or at
+             least attempted)"/>
+  <int value="1"
+      label="Error while trying to open the databases before cleanup"/>
+  <int value="2"
+      label="Error while trying to create the snapshot before cleanup"/>
+  <int value="3"
+      label="Error while trying to open the databases after cleanup"/>
+  <int value="4"
+      label="Error while trying to create the snapshot after cleanup"/>
+  <int value="5" label="Snapshots matched before and after cleanup"/>
+  <int value="6" label="Snapshots didn't match"/>
+</enum>
+
+<!-- LINT.ThenChange(//content/browser/indexed_db/instance/leveldb/backing_store.h:InSessionCleanupVerificationEvent) -->
+
+<!-- LINT.IfChange(IndexedDbSqliteSpecificEvent) -->
+
+<enum name="IndexedDbSqliteSpecificEvent">
+  <int value="0" label="Database opened"/>
+  <int value="1"
+      label="Database had at least one SQLite error in connection lifetime"/>
+  <int value="2"
+      label="Error when updating active blob bookkeeping after txn rollback"/>
+  <int value="3" label="Failed to retrieve streaming handle to blob in DB"/>
+  <int value="4" label="Failed to increment refcount to a streaming blob"/>
+  <int value="5" label="Failed to decrement refcount for a streaming blob"/>
+  <int value="6" label="pragma to get page count failed"/>
+  <int value="7" label="pragma to get page size failed"/>
+  <int value="8" label="Metadata table was missing"/>
+  <int value="9" label="Database compatible version indicated DB too new"/>
+  <int value="10" label="Database version indicated DB too new"/>
+  <int value="11" label="Database stored name didn't match hash"/>
+  <int value="12" label="A requested blob overflow chunk was missing"/>
+  <int value="13" label="Object store unexpectedly not found in DB"/>
+  <int value="14" label="Invalid type found for blob"/>
+  <int value="15"
+      label="V8 data format version too new or missing from metadata"/>
+  <int value="16"
+      label="A value in the DB that represents a UTF16 string was the wrong
+             length"/>
+  <int value="17"
+      label="Failed to decompress a value when reading from the DB"/>
+  <int value="18" label="Failed to delete a legacy blob file"/>
+</enum>
+
+<!-- LINT.ThenChange(//content/browser/indexed_db/instance/sqlite/database_connection.h:SpecificEvent) -->
+
+<!-- LINT.IfChange(IndexedDbSqliteVacuumEvent) -->
+
+<enum name="IndexedDbSqliteVacuumEvent">
+  <int value="0" label="Vacuum needed because conditions were met"/>
+  <int value="1" label="Vacuum skipped due to force close"/>
+  <int value="2" label="Vacuum requested in cleanup task"/>
+  <int value="3" label="Vacuum succeeded"/>
+  <int value="4" label="Error while determining required/available disk space"/>
+  <int value="5" label="Vacuum skipped due to insufficient disk space"/>
+  <int value="6" label="Vacuum failed at SQLite layer"/>
+</enum>
+
+<!-- LINT.ThenChange(//content/browser/indexed_db/instance/sqlite/database_connection.cc:VacuumEvent) -->
+
+<!-- LINT.IfChange(IndexedDbStatusType) -->
+
+<enum name="IndexedDbStatusType">
+  <int value="0" label="OK"/>
+  <int value="1" label="Not found"/>
+  <int value="2" label="Corrupted or inconsistent database state"/>
+  <int value="3" label="Invalid argument"/>
+  <int value="4" label="IO error"/>
+  <int value="5" label="Database engine detected and reported an error"/>
+</enum>
+
+<!-- LINT.ThenChange(//content/browser/indexed_db/status.h:Type) -->
 
 <!-- LINT.IfChange(InterestGroupStorageInitializationResult) -->
 
@@ -338,14 +456,6 @@ chromium-metrics-reviews@google.com.
   <int value="12" label="Approved with a new or existing grant"/>
   <int value="13" label="Rejected due to fenced frame"/>
   <int value="14" label="Rejected due to invalid origin"/>
-</enum>
-
-<enum name="SecFetchStorageAccessOutcome">
-  <int value="0" label="Omitted: storage access status missing"/>
-  <int value="1" label="Omitted: request credentials mode is not 'include'"/>
-  <int value="2" label="Value: none"/>
-  <int value="3" label="Value: inactive"/>
-  <int value="4" label="Value: active"/>
 </enum>
 
 <enum name="SharedStorageHeaderObserverPermissionsPolicyDoubleCheckStatus">
@@ -775,18 +885,6 @@ chromium-metrics-reviews@google.com.
   <int value="0" label="The bubble was shown."/>
   <int value="1" label="The user ignored the bubble."/>
   <int value="2" label="The user clicked on the positive button."/>
-</enum>
-
-<enum name="SyncFileSystemNotificationSource">
-  <int value="0" label="XMPP"/>
-  <int value="1" label="Polling"/>
-</enum>
-
-<enum name="SyncFileSystemSyncAction">
-  <int value="0" label="None"/>
-  <int value="1" label="Added"/>
-  <int value="2" label="Updated"/>
-  <int value="3" label="Deleted"/>
 </enum>
 
 <enum name="TopLevelStorageAccessRequestOutcome">

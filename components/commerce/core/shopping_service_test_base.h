@@ -5,26 +5,25 @@
 #ifndef COMPONENTS_COMMERCE_CORE_SHOPPING_SERVICE_TEST_BASE_H_
 #define COMPONENTS_COMMERCE_CORE_SHOPPING_SERVICE_TEST_BASE_H_
 
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/values.h"
 #include "components/commerce/core/commerce_info_cache.h"
-#include "components/commerce/core/compare/product_specifications_server_proxy.h"
-#include "components/commerce/core/mock_tab_restore_service.h"
-#include "components/commerce/core/product_specifications/mock_product_specifications_service.h"
+#include "components/commerce/core/mock_discount_infos_storage.h"
 #include "components/commerce/core/shopping_service.h"
 #include "components/commerce/core/web_extractor.h"
 #include "components/commerce/core/web_wrapper.h"
-#include "components/optimization_guide/core/optimization_guide_decider.h"
-#include "components/optimization_guide/core/optimization_guide_decision.h"
-#include "components/optimization_guide/core/optimization_metadata.h"
+#include "components/optimization_guide/core/hints/optimization_guide_decider.h"
+#include "components/optimization_guide/core/hints/optimization_guide_decision.h"
+#include "components/optimization_guide/core/hints/optimization_metadata.h"
 #include "components/optimization_guide/proto/hints.pb.h"
+#include "components/sessions/core/mock_tab_restore_service.h"
 #include "services/data_decoder/public/cpp/test_support/in_process_data_decoder.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -178,7 +177,7 @@ class MockWebWrapper : public WebWrapper {
 
   ~MockWebWrapper() override;
 
-  MOCK_METHOD(const GURL&, GetLastCommittedURL, (), (override));
+  MOCK_METHOD(const GURL&, GetLastCommittedURL, (), (const, override));
   MOCK_METHOD(const std::u16string&, GetTitle, (), (override));
   MOCK_METHOD(bool, IsFirstLoadForNavigationFinished, (), (override));
   MOCK_METHOD(bool, IsOffTheRecord, (), (override));
@@ -210,26 +209,6 @@ class MockWebExtractor : public WebExtractor {
               (override));
 };
 
-class MockProductSpecificationsServerProxy
-    : public ProductSpecificationsServerProxy {
- public:
-  explicit MockProductSpecificationsServerProxy();
-  MockProductSpecificationsServerProxy(
-      const MockProductSpecificationsServerProxy&) = delete;
-  MockProductSpecificationsServerProxy operator=(
-      const MockProductSpecificationsServerProxy&) = delete;
-  ~MockProductSpecificationsServerProxy() override;
-
-  MOCK_METHOD(void,
-              GetProductSpecificationsForClusterIds,
-              (std::vector<uint64_t> cluster_ids,
-               ProductSpecificationsCallback callback),
-              (override));
-
-  void SetGetProductSpecificationsForClusterIdsResponse(
-      std::optional<ProductSpecifications> specs);
-};
-
 class ShoppingServiceTestBase : public testing::Test {
  public:
   ShoppingServiceTestBase();
@@ -251,7 +230,7 @@ class ShoppingServiceTestBase : public testing::Test {
   void WebWrapperDestroyed(WebWrapper* web);
   void OnWebWrapperSwitched(WebWrapper* web);
   static void MergeProductInfoData(ProductInfo* info,
-                                   const base::Value::Dict& on_page_data_map);
+                                   const base::DictValue& on_page_data_map);
 
   // Skip the delay for running the on-page local extraction for product info
   // and wait until the task completes.
@@ -268,13 +247,6 @@ class ShoppingServiceTestBase : public testing::Test {
   CommerceInfoCache& GetCache();
 
   MockOptGuideDecider* GetMockOptGuideDecider();
-
-  // Gets a handle to the ProductSpecificationsService observer that tracks the
-  // URLs that are part of a user's ProductSpecificationsSets.
-  ProductSpecificationsSet::Observer* GetProductSpecServiceUrlRefObserver();
-
-  void SetProductSpecificationsServerProxy(
-      std::unique_ptr<ProductSpecificationsServerProxy> proxy_ptr);
 
   MockTabRestoreService* GetMockTabRestoreService();
 
@@ -299,9 +271,9 @@ class ShoppingServiceTestBase : public testing::Test {
 
   std::unique_ptr<network::TestURLLoaderFactory> test_url_loader_factory_;
 
-  std::unique_ptr<MockProductSpecificationsService> product_spec_service_;
-
   std::unique_ptr<MockTabRestoreService> tab_restore_service_;
+
+  raw_ptr<MockDiscountInfosStorage> discount_infos_storage_;
 
   std::unique_ptr<ShoppingService> shopping_service_;
 };

@@ -21,6 +21,7 @@
 #include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/ash/components/login/auth/public/user_context.h"
 #include "components/prefs/pref_registry.h"
+#include "components/prefs/pref_service.h"
 #include "components/user_manager/known_user.h"
 #include "components/user_manager/scoped_user_manager.h"
 #include "components/user_manager/user_names.h"
@@ -65,20 +66,13 @@ class PasswordSyncTokenVerifierTest : public testing::Test {
   TestingProfileManager profile_manager_{TestingBrowserProcess::GetGlobal()};
   raw_ptr<TestingProfile> primary_profile_ = nullptr;
 
-  raw_ptr<FakeChromeUserManager, DanglingUntriaged> user_manager_ = nullptr;
-  std::unique_ptr<user_manager::ScopedUserManager> scoped_user_manager_;
+  user_manager::TypedScopedUserManager<FakeChromeUserManager> user_manager_;
   std::unique_ptr<PasswordSyncTokenVerifier> verifier_;
   std::unique_ptr<user_manager::KnownUser> known_user_;
 };
 
-PasswordSyncTokenVerifierTest::PasswordSyncTokenVerifierTest() {
-  std::unique_ptr<FakeChromeUserManager> fake_user_manager =
-      std::make_unique<FakeChromeUserManager>();
-  scoped_user_manager_ = std::make_unique<user_manager::ScopedUserManager>(
-      std::move(fake_user_manager));
-
-  user_manager_ =
-      static_cast<FakeChromeUserManager*>(user_manager::UserManager::Get());
+PasswordSyncTokenVerifierTest::PasswordSyncTokenVerifierTest()
+    : user_manager_(std::make_unique<FakeChromeUserManager>()) {
   known_user_ = std::make_unique<user_manager::KnownUser>(
       g_browser_process->local_state());
 }
@@ -104,7 +98,8 @@ void PasswordSyncTokenVerifierTest::SetUp() {
 
 void PasswordSyncTokenVerifierTest::CreatePasswordSyncTokenVerifier() {
   DestroyPasswordSyncTokenVerifier();
-  verifier_ = std::make_unique<PasswordSyncTokenVerifier>(primary_profile_);
+  verifier_ = std::make_unique<PasswordSyncTokenVerifier>(
+      TestingBrowserProcess::GetGlobal()->local_state(), primary_profile_);
 }
 
 void PasswordSyncTokenVerifierTest::DestroyPasswordSyncTokenVerifier() {

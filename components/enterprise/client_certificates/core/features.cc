@@ -6,20 +6,41 @@
 
 namespace client_certificates::features {
 
-BASE_FEATURE(kManagedClientCertificateForUserEnabled,
-             "ManagedClientCertificateForUserEnabled",
+BASE_FEATURE(kEnableClientCertificateProvisioningOnAndroid,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-bool IsManagedClientCertificateForUserEnabled() {
-  return base::FeatureList::IsEnabled(kManagedClientCertificateForUserEnabled);
+bool IsClientCertificateProvisioningOnAndroidEnabled() {
+  return base::FeatureList::IsEnabled(
+      kEnableClientCertificateProvisioningOnAndroid);
 }
 
-BASE_FEATURE(kManagedBrowserClientCertificateEnabled,
-             "ManagedBrowserClientCertificateEnabled",
+BASE_FEATURE(kEnableClientCertificateProvisioningOnIOS,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-bool IskManagedBrowserClientCertificateEnabled() {
-  return base::FeatureList::IsEnabled(kManagedBrowserClientCertificateEnabled);
+bool IsClientCertificateProvisioningOnIOSEnabled() {
+  return base::FeatureList::IsEnabled(
+      kEnableClientCertificateProvisioningOnIOS);
 }
+
+BASE_FEATURE(kManagedUserClientCertificateInPrefs,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool IsManagedUserClientCertificateInPrefsEnabled() {
+  return base::FeatureList::IsEnabled(kManagedUserClientCertificateInPrefs);
+}
+
+#if BUILDFLAG(IS_WIN)
+BASE_FEATURE(kWindowsSoftwareKeysEnabled, base::FEATURE_ENABLED_BY_DEFAULT);
+
+bool AreWindowsSoftwareKeysEnabled() {
+  return base::FeatureList::IsEnabled(kWindowsSoftwareKeysEnabled);
+}
+
+BASE_FEATURE(kWindowsTpmTls13Check, base::FEATURE_ENABLED_BY_DEFAULT);
+
+bool IsWindowsTpmTls13CheckEnabled() {
+  return base::FeatureList::IsEnabled(kWindowsTpmTls13Check);
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 }  // namespace client_certificates::features

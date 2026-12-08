@@ -56,7 +56,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
               id: '1',
               title: 'foo',
               photoCount: 1,
-              preview: {url: 'foo.com'},
+              preview: 'foo.com',
               timestamp: {internalValue: BigInt('1')},
               isShared: false,
             };
@@ -123,7 +123,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       photoCount: 2,
       // Use svg data urls so that img on-load event fires and removes the
       // placeholder attribute.
-      preview: {url: createSvgDataUrl('svg-1')},
+      preview: createSvgDataUrl('svg-1'),
       timestamp: {internalValue: BigInt('1')},
       isShared: false,
     };
@@ -132,7 +132,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       id: '2',
       title: 'bar',
       photoCount: 1,
-      preview: {url: createSvgDataUrl('svg-2')},
+      preview: createSvgDataUrl('svg-2'),
       timestamp: {internalValue: BigInt('2')},
       isShared: false,
     };
@@ -143,16 +143,16 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
           id: '9bd1d7a3-f995-4445-be47-53c5b58ce1cb',
           dedupKey: '2d0d1595-14af-4471-b2db-b9c8eae3a491',
           name: 'foo',
-          date: {data: []},
-          url: {url: createSvgDataUrl('svg-3')},
+          date: '',
+          url: createSvgDataUrl('svg-3'),
           location: 'home1',
         },
         {
           id: '0ec40478-9712-42e1-b5bf-3e75870ca042',
           dedupKey: '2cb1b955-0b7e-4f59-b9d0-802227aeeb28',
           name: 'bar',
-          date: {data: []},
-          url: {url: createSvgDataUrl('svg-4')},
+          date: '',
+          url: createSvgDataUrl('svg-4'),
           location: 'home2',
         },
       ],
@@ -161,8 +161,8 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
           id: '0a268a37-877a-4936-81d4-38cc84b0f596',
           dedupKey: 'd99eedfa-43e5-4bca-8882-b881222b8db9',
           name: 'baz',
-          date: {data: []},
-          url: {url: createSvgDataUrl('svg-5')},
+          date: '',
+          url: createSvgDataUrl('svg-5'),
           location: 'home3',
         },
       ],
@@ -278,7 +278,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       id: '1',
       title: '',
       photoCount: 2,
-      preview: {url: ''},
+      preview: '',
       timestamp: {internalValue: BigInt('1')},
       isShared: false,
     };
@@ -287,8 +287,8 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       id: '9bd1d7a3-f995-4445-be47-53c5b58ce1cb',
       dedupKey: '2d0d1595-14af-4471-b2db-b9c8eae3a491',
       name: 'foo',
-      date: {data: []},
-      url: {url: 'foo.com'},
+      date: '',
+      url: 'foo.com',
       location: 'home1',
     };
 
@@ -296,8 +296,8 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       id: '0ec40478-9712-42e1-b5bf-3e75870ca042',
       dedupKey: '2cb1b955-0b7e-4f59-b9d0-802227aeeb28',
       name: 'bar',
-      date: {data: []},
-      url: {url: 'bar.com'},
+      date: '',
+      url: 'bar.com',
       location: 'home2',
     };
 
@@ -305,8 +305,8 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       id: '0a268a37-877a-4936-81d4-38cc84b0f596',
       dedupKey: photo.dedupKey,
       name: 'baz',
-      date: {data: []},
-      url: {url: 'baz.com'},
+      date: '',
+      url: 'baz.com',
       location: 'home3',
     };
 
@@ -323,10 +323,10 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
     await fetchGooglePhotosPhotos(wallpaperProvider, personalizationStore);
 
     // The wallpaper controller is expected to impose max resolution.
-    album.preview.url += '=s512';
-    photo.url.url += '=s512';
-    anotherPhoto.url.url += '=s512';
-    yetAnotherPhoto.url.url += '=s512';
+    album.preview += '=s512';
+    photo.url += '=s512';
+    anotherPhoto.url += '=s512';
+    yetAnotherPhoto.url += '=s512';
 
     // Initialize |googlePhotosPhotosByAlbumIdElement|.
     googlePhotosPhotosByAlbumIdElement =
@@ -358,6 +358,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: photo.id,
       layout: WallpaperLayout.kCenter,
       type: WallpaperType.kOnceGooglePhotos,
@@ -383,6 +384,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: anotherPhoto.id,
       layout: WallpaperLayout.kCenter,
       type: WallpaperType.kOnceGooglePhotos,
@@ -408,6 +410,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: yetAnotherPhoto.dedupKey!,
       layout: WallpaperLayout.kCenter,
       type: WallpaperType.kOnceGooglePhotos,
@@ -433,6 +436,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: '//foo',
       layout: WallpaperLayout.kCenter,
       type: WallpaperType.kCustomized,
@@ -452,19 +456,19 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       id: '1',
       title: '',
       photoCount: photosCount,
-      preview: {url: ''},
+      preview: '',
       timestamp: {internalValue: BigInt('1')},
       isShared: false,
     };
-    const photos: GooglePhotosPhoto[] = Array.from(
-        {length: photosCount}, (_, i) => ({
-                                 id: `id-${i}`,
-                                 dedupKey: `dedupKey-${i}`,
-                                 name: `name-${i}`,
-                                 date: {data: []},
-                                 url: {url: createSvgDataUrl(`svg-${i}`)},
-                                 location: `location-${i}`,
-                               }));
+    const photos: GooglePhotosPhoto[] =
+        Array.from({length: photosCount}, (_, i) => ({
+                                            id: `id-${i}`,
+                                            dedupKey: `dedupKey-${i}`,
+                                            name: `name-${i}`,
+                                            date: '',
+                                            url: createSvgDataUrl(`svg-${i}`),
+                                            location: `location-${i}`,
+                                          }));
 
     // Initialize |googlePhotosPhotosByAlbumIdElement|.
     googlePhotosPhotosByAlbumIdElement =
@@ -551,7 +555,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       id: '1',
       title: '',
       photoCount: photosCount,
-      preview: {url: ''},
+      preview: '',
       timestamp: {internalValue: BigInt('1')},
       isShared: false,
     };
@@ -567,8 +571,8 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
             id: `id-${nextPhotoId}`,
             dedupKey: `dedupKey-${nextPhotoId}`,
             name: `name-${nextPhotoId}`,
-            date: {data: []},
-            url: {url: `url-${nextPhotoId}`},
+            date: '',
+            url: `url-${nextPhotoId}`,
             location: `location-${nextPhotoId++}`,
           };
         }));
@@ -607,8 +611,8 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
             id: `id-${nextPhotoId}`,
             dedupKey: `dedupKey-${nextPhotoId}`,
             name: `name-${nextPhotoId}`,
-            date: {data: []},
-            url: {url: `url-${nextPhotoId}`},
+            date: '',
+            url: `url-${nextPhotoId}`,
             location: `location-${nextPhotoId++}`,
           };
         }));
@@ -663,7 +667,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       title: '',
       photoCount: 0,
       isShared: false,
-      preview: {url: ''},
+      preview: '',
       timestamp: {internalValue: BigInt(0)},
     };
 
@@ -707,7 +711,7 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       id: '1',
       title: 'foo',
       photoCount: 1,
-      preview: {url: 'foo.com'},
+      preview: 'foo.com',
       timestamp: {internalValue: BigInt('1')},
       isShared: false,
     };
@@ -716,8 +720,8 @@ suite('GooglePhotosPhotosByAlbumIdElementTest', function() {
       id: '9bd1d7a3-f995-4445-be47-53c5b58ce1cb',
       dedupKey: '2d0d1595-14af-4471-b2db-b9c8eae3a491',
       name: 'foo',
-      date: {data: []},
-      url: {url: 'foo.com'},
+      date: '',
+      url: 'foo.com',
       location: 'home',
     };
 

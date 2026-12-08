@@ -9,7 +9,6 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/feature_list.h"
 #include "base/notreached.h"
 #include "build/build_config.h"
 #include "chrome/browser/ui/autofill/payments/webauthn_dialog_model.h"
@@ -23,13 +22,13 @@
 #include "chrome/browser/ui/views/webauthn/authenticator_priority_mechanism_sheet_view.h"
 #include "chrome/browser/ui/views/webauthn/authenticator_request_sheet_view.h"
 #include "chrome/browser/ui/views/webauthn/authenticator_select_account_sheet_view.h"
+#include "chrome/browser/ui/views/webauthn/combined_selector_sheet_view.h"
 #include "chrome/browser/ui/views/webauthn/hover_list_view.h"
 #include "chrome/browser/ui/views/webauthn/passkey_detail_view.h"
 #include "chrome/browser/ui/webauthn/sheet_models.h"
 #include "chrome/browser/ui/webauthn/transport_hover_list_model.h"
 #include "chrome/browser/webauthn/authenticator_request_dialog_model.h"
-#include "device/fido/features.h"
-#include "device/fido/fido_constants.h"
+#include "device/fido/public/fido_constants.h"
 #include "ui/gfx/text_constants.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/layout/box_layout.h"
@@ -86,17 +85,17 @@ class AuthenticatorMechanismSelectorSheetView
   }
 };
 
-class AuthenticatorCreatePasskeySheetView
+class AuthenticatorChromeProfileCreatePasskeySheetView
     : public AuthenticatorRequestSheetView {
  public:
-  explicit AuthenticatorCreatePasskeySheetView(
-      std::unique_ptr<AuthenticatorCreatePasskeySheetModel> model)
+  explicit AuthenticatorChromeProfileCreatePasskeySheetView(
+      std::unique_ptr<AuthenticatorChromeProfileCreatePasskeySheetModel> model)
       : AuthenticatorRequestSheetView(std::move(model)) {}
 
-  AuthenticatorCreatePasskeySheetView(
-      const AuthenticatorCreatePasskeySheetView&) = delete;
-  AuthenticatorCreatePasskeySheetView& operator=(
-      const AuthenticatorCreatePasskeySheetView&) = delete;
+  AuthenticatorChromeProfileCreatePasskeySheetView(
+      const AuthenticatorChromeProfileCreatePasskeySheetView&) = delete;
+  AuthenticatorChromeProfileCreatePasskeySheetView& operator=(
+      const AuthenticatorChromeProfileCreatePasskeySheetView&) = delete;
 
  private:
   // AuthenticatorRequestSheetView:
@@ -109,11 +108,11 @@ class AuthenticatorCreatePasskeySheetView
         views::BoxLayout::CrossAxisAlignment::kStretch);
     container->SetBetweenChildSpacing(12);
     container->AddChildView(std::make_unique<PasskeyDetailView>(
-        static_cast<AuthenticatorCreatePasskeySheetModel*>(model())
+        static_cast<AuthenticatorChromeProfileCreatePasskeySheetModel*>(model())
             ->dialog_model()
             ->user_entity));
     auto* label = container->AddChildView(std::make_unique<views::Label>(
-        static_cast<AuthenticatorCreatePasskeySheetModel*>(model())
+        static_cast<AuthenticatorChromeProfileCreatePasskeySheetModel*>(model())
             ->passkey_storage_description(),
         views::style::CONTEXT_DIALOG_BODY_TEXT));
     label->SetMultiLine(true);
@@ -132,8 +131,13 @@ std::unique_ptr<AuthenticatorRequestSheetView> CreateSheetViewForCurrentStepOf(
   std::unique_ptr<AuthenticatorRequestSheetView> sheet_view;
   switch (dialog_model->step()) {
     case Step::kMechanismSelection:
-      if (dialog_model->request_type ==
-          device::FidoRequestType::kGetAssertion) {
+      if (dialog_model->ui_presentation == UIPresentation::kModalImmediate) {
+        CHECK(dialog_model->request_type ==
+              device::FidoRequestType::kGetAssertion);
+        sheet_view = std::make_unique<CombinedSelectorSheetView>(
+            std::make_unique<CombinedSelectorSheetModel>(dialog_model));
+      } else if (dialog_model->request_type ==
+                 device::FidoRequestType::kGetAssertion) {
         sheet_view = std::make_unique<AuthenticatorMultiSourcePickerSheetView>(
             std::make_unique<AuthenticatorMultiSourcePickerSheetModel>(
                 dialog_model));
@@ -156,6 +160,10 @@ std::unique_ptr<AuthenticatorRequestSheetView> CreateSheetViewForCurrentStepOf(
     case Step::kErrorNoPasskeys:
       sheet_view = std::make_unique<AuthenticatorRequestSheetView>(
           std::make_unique<AuthenticatorNoPasskeysErrorModel>(dialog_model));
+      break;
+    case Step::kErrorGpmDisabled:
+      sheet_view = std::make_unique<AuthenticatorRequestSheetView>(
+          std::make_unique<AuthenticatorGpmDisabledErrorModel>(dialog_model));
       break;
     case Step::kTimedOut:
       sheet_view = std::make_unique<AuthenticatorRequestSheetView>(
@@ -213,19 +221,14 @@ std::unique_ptr<AuthenticatorRequestSheetView> CreateSheetViewForCurrentStepOf(
           std::make_unique<AuthenticatorOffTheRecordInterstitialSheetModel>(
               dialog_model));
       break;
-    case Step::kPhoneConfirmationSheet:
-      sheet_view = std::make_unique<AuthenticatorRequestSheetView>(
-          std::make_unique<AuthenticatorPhoneConfirmationSheet>(dialog_model));
-      break;
     case Step::kCableActivate:
       sheet_view = std::make_unique<AuthenticatorRequestSheetView>(
           std::make_unique<AuthenticatorPaaskSheetModel>(dialog_model));
       break;
     case Step::kCableV2QRCode:
-      sheet_view =
-          std::make_unique<AuthenticatorHybridAndSecurityKeySheetView>(
-              std::make_unique<AuthenticatorHybridAndSecurityKeySheetModel>(
-                  dialog_model));
+      sheet_view = std::make_unique<AuthenticatorHybridAndSecurityKeySheetView>(
+          std::make_unique<AuthenticatorHybridAndSecurityKeySheetModel>(
+              dialog_model));
       break;
     case Step::kCableV2Connecting:
       sheet_view = std::make_unique<AuthenticatorRequestSheetView>(
@@ -311,9 +314,11 @@ std::unique_ptr<AuthenticatorRequestSheetView> CreateSheetViewForCurrentStepOf(
           std::make_unique<AuthenticatorPriorityMechanismSheetModel>(
               dialog_model));
       break;
-    case Step::kCreatePasskey:
-      sheet_view = std::make_unique<AuthenticatorCreatePasskeySheetView>(
-          std::make_unique<AuthenticatorCreatePasskeySheetModel>(dialog_model));
+    case Step::kChromeProfileCreatePasskey:
+      sheet_view = std::make_unique<
+          AuthenticatorChromeProfileCreatePasskeySheetView>(
+          std::make_unique<AuthenticatorChromeProfileCreatePasskeySheetModel>(
+              dialog_model));
       break;
     case Step::kGPMError:
       sheet_view = std::make_unique<AuthenticatorRequestSheetView>(
@@ -349,12 +354,12 @@ std::unique_ptr<AuthenticatorRequestSheetView> CreateSheetViewForCurrentStepOf(
               dialog_model,
               AuthenticatorGpmPinSheetModelBase::Mode::kPinEntry));
       break;
-    case Step::kTrustThisComputerAssertion:
+    case Step::kGPMTrustThisComputerAssertion:
       sheet_view = std::make_unique<AuthenticatorRequestSheetView>(
           std::make_unique<AuthenticatorTrustThisComputerAssertionSheetModel>(
               dialog_model));
       break;
-    case Step::kTrustThisComputerCreation:
+    case Step::kGPMTrustThisComputerCreation:
       sheet_view = std::make_unique<AuthenticatorCreateUserSheetView>(
           std::make_unique<AuthenticatorTrustThisComputerCreationSheetModel>(
               dialog_model));
@@ -371,12 +376,8 @@ std::unique_ptr<AuthenticatorRequestSheetView> CreateSheetViewForCurrentStepOf(
       break;
     case Step::kGPMTouchID:
 #if BUILDFLAG(IS_MAC)
-      if (__builtin_available(macOS 12.0, *)) {
-        sheet_view = std::make_unique<AuthenticatorTouchIdView>(
-            std::make_unique<AuthenticatorTouchIdSheetModel>(dialog_model));
-      } else {
-        NOTREACHED() << "MacOS version does not support LAAuthenticationView";
-      }
+      sheet_view = std::make_unique<AuthenticatorTouchIdView>(
+          std::make_unique<AuthenticatorTouchIdSheetModel>(dialog_model));
 #else
       sheet_view = std::make_unique<AuthenticatorRequestSheetView>(
           std::make_unique<PlaceholderSheetModel>(dialog_model));
@@ -395,8 +396,10 @@ std::unique_ptr<AuthenticatorRequestSheetView> CreateSheetViewForCurrentStepOf(
     case Step::kPasskeyAutofill:
     case Step::kPasskeyUpgrade:
     case Step::kClosed:
-    case Step::kRecoverSecurityDomain:
+    case Step::kGPMRecoverSecurityDomain:
     case Step::kGPMReauthForPinReset:
+    case Step::kPasswordOsAuth:
+    case Step::kPlatformAuthenticator:
       sheet_view = std::make_unique<AuthenticatorRequestSheetView>(
           std::make_unique<PlaceholderSheetModel>(dialog_model));
       break;

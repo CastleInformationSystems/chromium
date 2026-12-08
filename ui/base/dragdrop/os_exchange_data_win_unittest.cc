@@ -8,7 +8,7 @@
 
 #include <memory>
 
-#include "base/containers/contains.h"
+#include "base/compiler_specific.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -17,12 +17,15 @@
 #include "base/sequence_checker.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/run_until.h"
 #include "base/test/task_environment.h"
+#include "base/win/scoped_com_initializer.h"
 #include "base/win/scoped_hglobal.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "testing/platform_test.h"
 #include "ui/base/clipboard/clipboard_format_type.h"
+#include "ui/base/clipboard/clipboard_url_info.h"
 #include "ui/base/clipboard/file_info.h"
 #include "ui/base/dragdrop/os_exchange_data_provider_win.h"
 #include "url/gurl.h"
@@ -198,7 +201,7 @@ TEST_F(OSExchangeDataWinTest, StringDataWritingViaCOM) {
   HGLOBAL glob = GlobalAlloc(GPTR, sizeof(wchar_t) * (input.size() + 1));
   base::win::ScopedHGlobal<wchar_t*> global_lock(glob);
   wchar_t* buffer_handle = global_lock.data();
-  wcscpy_s(buffer_handle, input.size() + 1, input.c_str());
+  UNSAFE_TODO(wcscpy_s(buffer_handle, input.size() + 1, input.c_str()));
   medium.hGlobal = glob;
   medium.pUnkForRelease = NULL;
   EXPECT_EQ(S_OK, com_data->SetData(&format_etc, &medium, TRUE));
@@ -207,11 +210,12 @@ TEST_F(OSExchangeDataWinTest, StringDataWritingViaCOM) {
   // APIs.
   OSExchangeData data2(data.provider().Clone());
   EXPECT_TRUE(data2.HasURL(FilenameToURLPolicy::CONVERT_FILENAMES));
-  std::optional<OSExchangeData::UrlInfo> url_info =
-      data2.GetURLAndTitle(FilenameToURLPolicy::CONVERT_FILENAMES);
-  ASSERT_TRUE(url_info.has_value());
+  std::vector<ui::ClipboardUrlInfo> url_infos =
+      data2.GetURLs(FilenameToURLPolicy::CONVERT_FILENAMES);
+  ASSERT_FALSE(url_infos.empty());
+  const ui::ClipboardUrlInfo& url_info = url_infos.front();
   GURL reference_url(base::AsStringPiece16(input));
-  EXPECT_EQ(reference_url, url_info->url);
+  EXPECT_EQ(reference_url, url_info.url);
 }
 
 // Verifies SetData invoked twice with the same data clobbers existing data.
@@ -233,7 +237,7 @@ TEST_F(OSExchangeDataWinTest, RemoveData) {
     HGLOBAL glob = GlobalAlloc(GPTR, sizeof(wchar_t) * (input.size() + 1));
     base::win::ScopedHGlobal<wchar_t*> global_lock(glob);
     wchar_t* buffer_handle = global_lock.data();
-    wcscpy_s(buffer_handle, input.size() + 1, input.c_str());
+    UNSAFE_TODO(wcscpy_s(buffer_handle, input.size() + 1, input.c_str()));
     medium.hGlobal = glob;
     medium.pUnkForRelease = NULL;
     EXPECT_EQ(S_OK, com_data->SetData(&format_etc, &medium, TRUE));
@@ -243,7 +247,7 @@ TEST_F(OSExchangeDataWinTest, RemoveData) {
     HGLOBAL glob = GlobalAlloc(GPTR, sizeof(wchar_t) * (input2.size() + 1));
     base::win::ScopedHGlobal<wchar_t*> global_lock(glob);
     wchar_t* buffer_handle = global_lock.data();
-    wcscpy_s(buffer_handle, input2.size() + 1, input2.c_str());
+    UNSAFE_TODO(wcscpy_s(buffer_handle, input2.size() + 1, input2.c_str()));
     medium.hGlobal = glob;
     medium.pUnkForRelease = NULL;
     EXPECT_EQ(S_OK, com_data->SetData(&format_etc, &medium, TRUE));
@@ -254,10 +258,10 @@ TEST_F(OSExchangeDataWinTest, RemoveData) {
   // APIs.
   OSExchangeData data2(data.provider().Clone());
   EXPECT_TRUE(data2.HasURL(FilenameToURLPolicy::CONVERT_FILENAMES));
-  std::optional<OSExchangeData::UrlInfo> url_info =
-      data2.GetURLAndTitle(FilenameToURLPolicy::CONVERT_FILENAMES);
-  ASSERT_TRUE(url_info.has_value());
-  EXPECT_EQ(GURL(base::AsStringPiece16(input2)), url_info->url);
+  std::vector<ui::ClipboardUrlInfo> url_infos =
+      data2.GetURLs(FilenameToURLPolicy::CONVERT_FILENAMES);
+  ASSERT_FALSE(url_infos.empty());
+  EXPECT_EQ(GURL(base::AsStringPiece16(input2)), url_infos.front().url);
 }
 
 TEST_F(OSExchangeDataWinTest, URLDataAccessViaCOM) {
@@ -447,7 +451,7 @@ TEST_F(OSExchangeDataWinTest, FileContents) {
 }
 
 TEST_F(OSExchangeDataWinTest, VirtualFiles) {
-  const base::FilePath kPathPlaceholder(FILE_PATH_LITERAL("temp.tmp"));
+  const base::FilePath kPathPlaceholder(kVirtualFileTempPlaceholderPath);
 
   const std::vector<std::pair<base::FilePath, std::string>>
       kTestFilenamesAndContents = {
@@ -513,10 +517,85 @@ TEST_F(OSExchangeDataWinTest, VirtualFiles) {
         // IStorage uses compound files, so temp files won't be flat text files.
         // Just make sure the original contents appears in the compound files.
         EXPECT_TRUE(
-            base::Contains(read_contents, kTestFilenamesAndContents[i].second));
+            read_contents.contains(kTestFilenamesAndContents[i].second));
       }
     }
   }
+}
+
+TEST_F(OSExchangeDataWinTest, VirtualFilesAsyncChunkedCopy) {
+  const base::FilePath kPathPlaceholder(kVirtualFileTempPlaceholderPath);
+
+  // Create a large file (50MB) to exercise the chunked copy code path.
+  // The chunk size is 16MB, so this will require multiple iterations.
+  constexpr size_t kLargeFileSizeBytes = 50u * 1024u * 1024u;  // 50 MB
+  const std::string large_content(kLargeFileSizeBytes, 'X');
+
+  const std::vector<std::pair<base::FilePath, std::string>>
+      kTestFilenamesAndContents = {
+          {base::FilePath(FILE_PATH_LITERAL("large_file.bin")), large_content},
+      };
+
+  OSExchangeData data;
+  data.provider().SetVirtualFileContentsForTesting(kTestFilenamesAndContents,
+                                                   TYMED_ISTREAM);
+
+  auto* provider = static_cast<OSExchangeDataProviderWin*>(&data.provider());
+  provider->async_operation()->SetAsyncMode(TRUE);
+
+  BOOL is_async = FALSE;
+  EXPECT_EQ(S_OK, provider->async_operation()->GetAsyncMode(&is_async));
+  EXPECT_TRUE(is_async);
+  // Track whether we observe InOperation() returning TRUE at any point,
+  // which verifies StartOperation() was called.
+  bool saw_in_operation_true = false;
+  BOOL in_operation = FALSE;
+
+  std::optional<std::vector<FileInfo>> file_infos = data.GetVirtualFilenames();
+  ASSERT_TRUE(file_infos.has_value());
+  EXPECT_EQ(1u, file_infos.value().size());
+  EXPECT_EQ(kTestFilenamesAndContents[0].first,
+            file_infos.value()[0].display_name);
+  EXPECT_EQ(kPathPlaceholder, file_infos.value()[0].path);
+
+  base::FilePath temp_dir;
+  EXPECT_TRUE(base::GetTempDir(&temp_dir));
+
+  auto callback =
+      base::BindOnce(&OSExchangeDataWinTest::OnGotVirtualFilesAsTempFiles,
+                     base::Unretained(this));
+  OnGotVirtualFilesAsTempFilesCalledChecker checker(this);
+  data.GetVirtualFilesAsTempFiles(std::move(callback));
+
+  // Wait for the async chunked copy to complete, checking InOperation on each
+  // iteration.
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    provider->async_operation()->InOperation(&in_operation);
+    if (in_operation) {
+      saw_in_operation_true = true;
+    }
+    return on_got_virtual_files_as_temp_files_called_;
+  }));
+  EXPECT_TRUE(saw_in_operation_true);
+
+  // After async extraction completes, assert EndOperation was called.
+  EXPECT_EQ(S_OK, provider->async_operation()->InOperation(&in_operation));
+  EXPECT_FALSE(in_operation);
+
+  ASSERT_EQ(1u, retrieved_virtual_files_.size());
+  EXPECT_EQ(kTestFilenamesAndContents[0].first,
+            retrieved_virtual_files_[0].display_name);
+  EXPECT_EQ(base::MakeLongFilePath(temp_dir),
+            base::MakeLongFilePath(retrieved_virtual_files_[0].path.DirName()));
+  EXPECT_EQ(kTestFilenamesAndContents[0].first.Extension(),
+            retrieved_virtual_files_[0].path.Extension());
+
+  // Verify the full content was copied correctly despite chunking.
+  std::string read_contents;
+  EXPECT_TRUE(
+      base::ReadFileToString(retrieved_virtual_files_[0].path, &read_contents));
+  EXPECT_EQ(large_content.size(), read_contents.size());
+  EXPECT_EQ(large_content, read_contents);
 }
 
 TEST_F(OSExchangeDataWinTest, VirtualFilesRealFilesPreferred) {
@@ -652,7 +731,7 @@ TEST_F(OSExchangeDataWinTest, VirtualFilesDuplicateNames) {
         // IStorage uses compound files, so temp files won't be flat text files.
         // Just make sure the original contents appears in the compound files.
         EXPECT_TRUE(
-            base::Contains(read_contents, kTestFilenamesAndContents[i].second));
+            read_contents.contains(kTestFilenamesAndContents[i].second));
       }
     }
   }
@@ -737,7 +816,7 @@ TEST_F(OSExchangeDataWinTest, VirtualFilesDuplicateNamesCaseInsensitivity) {
         // IStorage uses compound files, so temp files won't be flat text files.
         // Just make sure the original contents appears in the compound files.
         EXPECT_TRUE(
-            base::Contains(read_contents, kTestFilenamesAndContents[i].second));
+            read_contents.contains(kTestFilenamesAndContents[i].second));
       }
     }
   }
@@ -860,7 +939,7 @@ TEST_F(OSExchangeDataWinTest, VirtualFilesInvalidAndDuplicateNames) {
         // IStorage uses compound files, so temp files won't be flat text files.
         // Just make sure the original contents appears in the compound files.
         EXPECT_TRUE(
-            base::Contains(read_contents, kTestFilenamesAndContents[i].second));
+            read_contents.contains(kTestFilenamesAndContents[i].second));
       }
     }
   }
@@ -971,10 +1050,10 @@ TEST_F(OSExchangeDataWinTest, ProvideURLForPlainTextURL) {
 
   OSExchangeData data2(data.provider().Clone());
   ASSERT_TRUE(data2.HasURL(FilenameToURLPolicy::CONVERT_FILENAMES));
-  std::optional<OSExchangeData::UrlInfo> url_info =
-      data2.GetURLAndTitle(FilenameToURLPolicy::CONVERT_FILENAMES);
-  ASSERT_TRUE(url_info.has_value());
-  EXPECT_EQ(GURL("http://google.com"), url_info->url);
+  std::vector<ui::ClipboardUrlInfo> url_infos =
+      data2.GetURLs(FilenameToURLPolicy::CONVERT_FILENAMES);
+  ASSERT_FALSE(url_infos.empty());
+  EXPECT_EQ(GURL("http://google.com"), url_infos.front().url);
 }
 
 class MockDownloadFileProvider : public DownloadFileProvider {

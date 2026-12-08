@@ -24,29 +24,28 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/core/html/parser/html_construction_site.h"
 
+#include <algorithm>
 #include <limits>
 
+#include "base/compiler_specific.h"
 #include "base/notreached.h"
-#include "third_party/blink/renderer/core/dom/attribute_part.h"
-#include "third_party/blink/renderer/core/dom/child_node_part.h"
 #include "third_party/blink/renderer/core/dom/comment.h"
+#include "third_party/blink/renderer/core/dom/container_node.h"
+#include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_fragment.h"
-#include "third_party/blink/renderer/core/dom/document_part_root.h"
 #include "third_party/blink/renderer/core/dom/document_type.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/element_traversal.h"
 #include "third_party/blink/renderer/core/dom/node.h"
-#include "third_party/blink/renderer/core/dom/node_part.h"
+#include "third_party/blink/renderer/core/dom/parser_content_policy.h"
+#include "third_party/blink/renderer/core/dom/processing_instruction.h"
+#include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/dom/template_content_document_fragment.h"
 #include "third_party/blink/renderer/core/dom/text.h"
 #include "third_party/blink/renderer/core/dom/throw_on_dynamic_markup_insertion_count_incrementer.h"
+#include "third_party/blink/renderer/core/dom/tree_scope.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -58,6 +57,9 @@
 #include "third_party/blink/renderer/core/html/custom/custom_element_registry.h"
 #include "third_party/blink/renderer/core/html/forms/form_associated.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
+#include "third_party/blink/renderer/core/html/html_body_element.h"
+#include "third_party/blink/renderer/core/html/html_collection.h"
+#include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/html/html_html_element.h"
 #include "third_party/blink/renderer/core/html/html_plugin_element.h"
 #include "third_party/blink/renderer/core/html/html_script_element.h"
@@ -71,6 +73,7 @@
 #include "third_party/blink/renderer/core/html_element_factory.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/loader/frame_loader.h"
+#include "third_party/blink/renderer/core/sanitizer/streaming_sanitizer.h"
 #include "third_party/blink/renderer/core/script/ignore_destructive_write_count_incrementer.h"
 #include "third_party/blink/renderer/core/svg/svg_script_element.h"
 #include "third_party/blink/renderer/platform/bindings/v8_per_isolate_data.h"
@@ -79,6 +82,9 @@
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
 #include "third_party/blink/renderer/platform/text/text_break_iterator.h"
+#include "third_party/blink/renderer/platform/wtf/casting.h"
+#include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
 namespace blink {
@@ -150,25 +156,19 @@ static inline WhitespaceMode RecomputeWhiteSpaceMode(
                : WhitespaceMode::kNotAllWhitespace;
   }
 
-  auto check_whitespace = [](auto* buffer, size_t length) {
+  return VisitCharacters(string_view, [](auto chars) {
     WhitespaceMode result = WhitespaceMode::kNewlineThenWhitespace;
-    for (size_t i = 1; i < length; ++i) {
-      if (buffer[i] == ' ') [[likely]] {
+    for (auto ch : chars) {
+      if (ch == ' ') [[likely]] {
         continue;
-      } else if (IsHTMLSpecialWhitespace(buffer[i])) {
+      } else if (IsHTMLSpecialWhitespace(ch)) {
         result = WhitespaceMode::kAllWhitespace;
       } else {
         return WhitespaceMode::kNotAllWhitespace;
       }
     }
     return result;
-  };
-
-  if (string_view.Is8Bit()) {
-    return check_whitespace(string_view.Characters8(), string_view.length());
-  } else {
-    return check_whitespace(string_view.Characters16(), string_view.length());
-  }
+  });
 }
 
 enum class RecomputeMode {
@@ -183,11 +183,10 @@ static String CheckWhitespaceAndConvertToString(const StringView& string,
                                                 RecomputeMode recompute_mode) {
   switch (whitespace_mode) {
     case WhitespaceMode::kNewlineThenWhitespace:
-      DCHECK(WTF::NewlineThenWhitespaceStringsTable::IsNewlineThenWhitespaces(
-          string));
-      if (string.length() <
-          WTF::NewlineThenWhitespaceStringsTable::kTableSize) {
-        return WTF::NewlineThenWhitespaceStringsTable::GetStringForLength(
+      DCHECK(
+          NewlineThenWhitespaceStringsTable::IsNewlineThenWhitespaces(string));
+      if (string.length() < NewlineThenWhitespaceStringsTable::kTableSize) {
+        return NewlineThenWhitespaceStringsTable::GetStringForLength(
             string.length());
       }
       [[fallthrough]];
@@ -216,7 +215,8 @@ static inline void Insert(HTMLConstructionSiteTask& task) {
   // instead be inside the template element's template contents, after its last
   // child (if any).
   if (auto* template_element = DynamicTo<HTMLTemplateElement>(*task.parent)) {
-    task.parent = template_element->TemplateContentOrDeclarativeShadowRoot();
+    task.parent = template_element->InsertionTarget();
+    task.next_child = template_element->InsertionNextChild();
     // If the Document was detached in the middle of parsing, The template
     // element won't be able to initialize its contents, so bail out.
     if (!task.parent)
@@ -225,11 +225,12 @@ static inline void Insert(HTMLConstructionSiteTask& task) {
 
   // https://html.spec.whatwg.org/C/#insert-a-foreign-element
   // 3.1, (3) Push (pop) an element queue
-  CEReactionsScope reactions;
-  if (task.next_child)
+  CEReactionsScope reactions(task.child->GetDocument().GetAgent().isolate());
+  if (task.next_child) {
     task.parent->ParserInsertBefore(task.child.Get(), *task.next_child);
-  else
+  } else {
     task.parent->ParserAppendChild(task.child.Get());
+  }
 }
 
 static inline void ExecuteInsertTask(HTMLConstructionSiteTask& task) {
@@ -289,53 +290,54 @@ static inline void ExecuteTakeAllChildrenTask(HTMLConstructionSiteTask& task) {
   task.parent->ParserTakeAllChildrenFrom(*task.OldParent());
 }
 
+static inline void ExecuteRemoveChildrenTask(HTMLConstructionSiteTask& task) {
+  DCHECK_EQ(task.operation, HTMLConstructionSiteTask::kRemoveChildren);
+
+  // Note that there is currently no special "ParserRemoveChildren" method, as
+  // removing children by patch templates has the same effect as removing them
+  // with a JS call.
+  task.parent->RemoveChildren();
+}
+
+static inline void ExecuteReplaceChildTask(HTMLConstructionSiteTask& task) {
+  DCHECK_EQ(task.operation, HTMLConstructionSiteTask::kReplaceChild);
+
+  task.parent->ParserReplaceChild(*task.child, *task.next_child);
+}
+
 void HTMLConstructionSite::ExecuteTask(HTMLConstructionSiteTask& task) {
   DCHECK(task_queue_.empty());
   if (task.operation == HTMLConstructionSiteTask::kInsert) {
     ExecuteInsertTask(task);
-    if (pending_dom_parts_) {
-      DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-      if (RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled()) {
-        if (task.dom_parts_needed.needs_node_part) {
-          // Just mark the node as having a node part.
-          task.child->SetHasNodePart();
-        }
-      } else {
-        pending_dom_parts_->ConstructDOMPartsIfNeeded(*task.child,
-                                                      task.dom_parts_needed);
-      }
-    }
     return;
   }
 
   if (task.operation == HTMLConstructionSiteTask::kInsertText) {
     ExecuteInsertTextTask(task);
-    if (pending_dom_parts_) {
-      DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-      if (RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled()) {
-        if (task.dom_parts_needed.needs_node_part) {
-          // Just mark the node as having a node part.
-          task.child->SetHasNodePart();
-        }
-      } else {
-        pending_dom_parts_->ConstructDOMPartsIfNeeded(*task.child,
-                                                      task.dom_parts_needed);
-      }
-    }
     return;
   }
 
   // All the cases below this point are only used by the adoption agency.
-  DCHECK(!task.dom_parts_needed);
 
-  if (task.operation == HTMLConstructionSiteTask::kInsertAlreadyParsedChild)
+  if (task.operation == HTMLConstructionSiteTask::kInsertAlreadyParsedChild) {
     return ExecuteInsertAlreadyParsedChildTask(task);
+  }
 
-  if (task.operation == HTMLConstructionSiteTask::kReparent)
+  if (task.operation == HTMLConstructionSiteTask::kReparent) {
     return ExecuteReparentTask(task);
+  }
 
-  if (task.operation == HTMLConstructionSiteTask::kTakeAllChildren)
+  if (task.operation == HTMLConstructionSiteTask::kTakeAllChildren) {
     return ExecuteTakeAllChildrenTask(task);
+  }
+
+  if (task.operation == HTMLConstructionSiteTask::kRemoveChildren) {
+    return ExecuteRemoveChildrenTask(task);
+  }
+
+  if (task.operation == HTMLConstructionSiteTask::kReplaceChild) {
+    return ExecuteReplaceChildTask(task);
+  }
 
   NOTREACHED();
 }
@@ -362,7 +364,7 @@ static unsigned FindBreakIndexBetween(const StringBuilder& string,
   unsigned break_search_length =
       std::min(proposed_break_index - current_position + 2,
                string.length() - current_position);
-  NonSharedCharacterBreakIterator it(
+  CharacterBreakIterator it(
       string.Span16().subspan(current_position, break_search_length));
 
   if (it.IsBreak(proposed_break_index - current_position))
@@ -420,7 +422,9 @@ void HTMLConstructionSite::FlushPendingText() {
     task.parent = pending_text_.parent;
     task.next_child = pending_text_.next_child;
     task.child = Text::Create(task.parent->GetDocument(), std::move(substring));
-    QueueTask(task, false);
+    if (SanitizeIfNeeded(task)) {
+      QueueTask(task, false);
+    }
     DCHECK_EQ(To<Text>(task.child.Get())->length(),
               break_index - current_position);
     current_position = break_index;
@@ -435,9 +439,39 @@ void HTMLConstructionSite::QueueTask(const HTMLConstructionSiteTask& task,
   task_queue_.push_back(task);
 }
 
+bool HTMLConstructionSite::SanitizeIfNeeded(HTMLConstructionSiteTask& task) {
+  // TODO(nrosenthal): sanitize also reparenting etc?
+  CHECK(task.operation == HTMLConstructionSiteTask::Operation::kInsert ||
+        task.operation == HTMLConstructionSiteTask::Operation::kInsertText);
+  if (!RuntimeEnabledFeatures::DocumentPatchingEnabled() || !task.child ||
+      !sanitizer_) {
+    return true;
+  }
+
+  // Sanitize the node itself, e.g. to remove forbidden attributes or to reject
+  // it if it is a forbidden element.
+  if (!sanitizer_->Sanitize(task.child)) {
+    return false;
+  }
+
+  HTMLStackItem* next = open_elements_.TopStackItem();
+
+  // Find the next item in stack that should not be replaced with children
+  // according to the sanitizer.
+  while (sanitizer_->ShouldReplaceWithChildren(next->GetNode())) {
+    CHECK(next);
+    next = next->NextItemInStack();
+    task.parent = next->GetNode();
+    if (!task.parent) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 void HTMLConstructionSite::AttachLater(ContainerNode* parent,
                                        Node* child,
-                                       const DOMPartsNeeded& dom_parts_needed,
                                        bool self_closing) {
   auto* element = DynamicTo<Element>(child);
   DCHECK(is_scripting_content_allowed_ || !element ||
@@ -449,8 +483,6 @@ void HTMLConstructionSite::AttachLater(ContainerNode* parent,
   task.parent = parent;
   task.child = child;
   task.self_closing = self_closing;
-  DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled() || !dom_parts_needed);
-  task.dom_parts_needed = dom_parts_needed;
 
   if (ShouldFosterParent()) {
     FosterParent(task.child);
@@ -467,7 +499,9 @@ void HTMLConstructionSite::AttachLater(ContainerNode* parent,
   }
 
   DCHECK(task.parent);
-  QueueTask(task, true);
+  if (SanitizeIfNeeded(task)) {
+    QueueTask(task, true);
+  }
 }
 
 void HTMLConstructionSite::ExecuteQueuedTasks() {
@@ -500,29 +534,30 @@ HTMLConstructionSite::HTMLConstructionSite(
     HTMLParserReentryPermit* reentry_permit,
     Document& document,
     ParserContentPolicy parser_content_policy,
-    DocumentFragment* fragment,
-    Element* context_element)
+    ContainerNode* fragment_target,
+    Element* context_element,
+    CustomElementRegistry* registry,
+    StreamingSanitizer* sanitizer)
     : reentry_permit_(reentry_permit),
       document_(&document),
-      attachment_root_(fragment ? fragment
-                                : static_cast<ContainerNode*>(&document)),
-      pending_dom_parts_(
-          RuntimeEnabledFeatures::DOMPartsAPIEnabled()
-              ? MakeGarbageCollected<PendingDOMParts>(attachment_root_)
-              : nullptr),
+      attachment_root_(fragment_target && fragment_target->IsDocumentFragment()
+                           ? fragment_target
+                           : static_cast<ContainerNode*>(&document)),
       parser_content_policy_(parser_content_policy),
       is_scripting_content_allowed_(
           ScriptingContentIsAllowed(parser_content_policy)),
-      is_parsing_fragment_(fragment),
+      is_parsing_fragment_(fragment_target),
       redirect_attach_to_foster_parent_(false),
-      in_quirks_mode_(document.InQuirksMode()) {
+      in_quirks_mode_(document.InQuirksMode()),
+      custom_element_registry_(registry),
+      sanitizer_(sanitizer) {
   DCHECK(document_->IsHTMLDocument() || document_->IsXHTMLDocument() ||
          is_parsing_fragment_);
 
-  DCHECK_EQ(!fragment, !context_element);
-  if (fragment) {
-    DCHECK_EQ(document_, &fragment->GetDocument());
-    DCHECK_EQ(in_quirks_mode_, fragment->GetDocument().InQuirksMode());
+  DCHECK_EQ(!fragment_target, !context_element);
+  if (fragment_target) {
+    DCHECK_EQ(document_, &fragment_target->GetDocument());
+    DCHECK_EQ(in_quirks_mode_, fragment_target->GetDocument().InQuirksMode());
     if (!context_element->GetDocument().IsTemplateDocument()) {
       form_ = Traversal<HTMLFormElement>::FirstAncestorOrSelf(*context_element);
     }
@@ -548,7 +583,8 @@ void HTMLConstructionSite::Trace(Visitor* visitor) const {
   visitor->Trace(active_formatting_elements_);
   visitor->Trace(task_queue_);
   visitor->Trace(pending_text_);
-  visitor->Trace(pending_dom_parts_);
+  visitor->Trace(custom_element_registry_);
+  visitor->Trace(sanitizer_);
 }
 
 void HTMLConstructionSite::Detach() {
@@ -570,12 +606,13 @@ void HTMLConstructionSite::InsertHTMLHtmlStartTagBeforeHTML(
   HTMLHtmlElement* element;
   if (const auto* is_attribute = token->GetAttributeItem(html_names::kIsAttr)) {
     element = To<HTMLHtmlElement>(document_->CreateElement(
-        html_names::kHTMLTag, GetCreateElementFlags(), is_attribute->Value()));
+        html_names::kHTMLTag, GetCreateElementFlags(), is_attribute->Value(),
+        CustomElementRegistry::DefaultRegistry(*document_)));
   } else {
     element = MakeGarbageCollected<HTMLHtmlElement>(*document_);
   }
   SetAttributes(element, token);
-  AttachLater(attachment_root_, element, token->GetDOMPartsNeeded());
+  AttachLater(attachment_root_, element);
   open_elements_.PushHTMLHtmlElement(HTMLStackItem::Create(element, token));
 
   ExecuteQueuedTasks();
@@ -640,122 +677,122 @@ void HTMLConstructionSite::SetCompatibilityModeFromDoctype(
 
   // Check for Quirks Mode.
   if (tag != html_names::HTMLTag::kHTML ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "+//Silmaril//dtd html Pro v0r11 19970101//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//AdvaSoft Ltd//DTD HTML 3.0 asWedit + extensions//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//AS//DTD HTML 3.0 asWedit + extensions//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//IETF//DTD HTML 2.0 Level 1//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//IETF//DTD HTML 2.0 Level 2//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//IETF//DTD HTML 2.0 Strict Level 1//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//IETF//DTD HTML 2.0 Strict Level 2//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML 2.0 Strict//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML 2.0//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML 2.1E//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML 3.0//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML 3.2 Final//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML 3.2//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML 3//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML Level 0//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML Level 1//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML Level 2//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML Level 3//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML 2.0 Strict//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML 2.0//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML 2.1E//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML 3.0//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML 3.2 Final//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML 3.2//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML 3//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML Level 0//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML Level 1//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML Level 2//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML Level 3//") ||
+      public_id.StartsWithIgnoringAsciiCase(
           "-//IETF//DTD HTML Strict Level 0//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//IETF//DTD HTML Strict Level 1//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//IETF//DTD HTML Strict Level 2//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//IETF//DTD HTML Strict Level 3//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML Strict//") ||
-      public_id.StartsWithIgnoringASCIICase("-//IETF//DTD HTML//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML Strict//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//IETF//DTD HTML//") ||
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Metrius//DTD Metrius Presentational//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Microsoft//DTD Internet Explorer 2.0 HTML Strict//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Microsoft//DTD Internet Explorer 2.0 HTML//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Microsoft//DTD Internet Explorer 2.0 Tables//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Microsoft//DTD Internet Explorer 3.0 HTML Strict//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Microsoft//DTD Internet Explorer 3.0 HTML//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Microsoft//DTD Internet Explorer 3.0 Tables//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Netscape Comm. Corp.//DTD HTML//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Netscape Comm. Corp.//DTD Strict HTML//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//O'Reilly and Associates//DTD HTML 2.0//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//O'Reilly and Associates//DTD HTML Extended 1.0//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//O'Reilly and Associates//DTD HTML Extended Relaxed 1.0//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//SoftQuad Software//DTD HoTMetaL PRO "
           "6.0::19990601::extensions to HTML 4.0//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//SoftQuad//DTD HoTMetaL PRO "
           "4.0::19971010::extensions to HTML 4.0//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Spyglass//DTD HTML 2.0 Extended//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//SQ//DTD HTML 2.0 HoTMetaL + extensions//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Sun Microsystems Corp.//DTD HotJava HTML//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//Sun Microsystems Corp.//DTD HotJava Strict HTML//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//W3C//DTD HTML 3 1995-03-24//") ||
-      public_id.StartsWithIgnoringASCIICase("-//W3C//DTD HTML 3.2 Draft//") ||
-      public_id.StartsWithIgnoringASCIICase("-//W3C//DTD HTML 3.2 Final//") ||
-      public_id.StartsWithIgnoringASCIICase("-//W3C//DTD HTML 3.2//") ||
-      public_id.StartsWithIgnoringASCIICase("-//W3C//DTD HTML 3.2S Draft//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase("-//W3C//DTD HTML 3.2 Draft//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//W3C//DTD HTML 3.2 Final//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//W3C//DTD HTML 3.2//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//W3C//DTD HTML 3.2S Draft//") ||
+      public_id.StartsWithIgnoringAsciiCase(
           "-//W3C//DTD HTML 4.0 Frameset//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//W3C//DTD HTML 4.0 Transitional//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//W3C//DTD HTML Experimental 19960712//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//W3C//DTD HTML Experimental 970421//") ||
-      public_id.StartsWithIgnoringASCIICase("-//W3C//DTD W3 HTML//") ||
-      public_id.StartsWithIgnoringASCIICase("-//W3O//DTD W3 HTML 3.0//") ||
-      EqualIgnoringASCIICase(public_id,
+      public_id.StartsWithIgnoringAsciiCase("-//W3C//DTD W3 HTML//") ||
+      public_id.StartsWithIgnoringAsciiCase("-//W3O//DTD W3 HTML 3.0//") ||
+      EqualIgnoringAsciiCase(public_id,
                              "-//W3O//DTD W3 HTML Strict 3.0//EN//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//WebTechs//DTD Mozilla HTML 2.0//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//WebTechs//DTD Mozilla HTML//") ||
-      EqualIgnoringASCIICase(public_id, "-/W3C/DTD HTML 4.0 Transitional/EN") ||
-      EqualIgnoringASCIICase(public_id, "HTML") ||
-      EqualIgnoringASCIICase(
+      EqualIgnoringAsciiCase(public_id, "-/W3C/DTD HTML 4.0 Transitional/EN") ||
+      EqualIgnoringAsciiCase(public_id, "HTML") ||
+      EqualIgnoringAsciiCase(
           system_id,
           "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd") ||
-      (system_id.empty() && public_id.StartsWithIgnoringASCIICase(
+      (system_id.empty() && public_id.StartsWithIgnoringAsciiCase(
                                 "-//W3C//DTD HTML 4.01 Frameset//")) ||
-      (system_id.empty() && public_id.StartsWithIgnoringASCIICase(
+      (system_id.empty() && public_id.StartsWithIgnoringAsciiCase(
                                 "-//W3C//DTD HTML 4.01 Transitional//"))) {
     SetCompatibilityMode(Document::kQuirksMode);
     return;
   }
 
   // Check for Limited Quirks Mode.
-  if (public_id.StartsWithIgnoringASCIICase(
+  if (public_id.StartsWithIgnoringAsciiCase(
           "-//W3C//DTD XHTML 1.0 Frameset//") ||
-      public_id.StartsWithIgnoringASCIICase(
+      public_id.StartsWithIgnoringAsciiCase(
           "-//W3C//DTD XHTML 1.0 Transitional//") ||
-      (!system_id.empty() && public_id.StartsWithIgnoringASCIICase(
+      (!system_id.empty() && public_id.StartsWithIgnoringAsciiCase(
                                  "-//W3C//DTD HTML 4.01 Frameset//")) ||
-      (!system_id.empty() && public_id.StartsWithIgnoringASCIICase(
+      (!system_id.empty() && public_id.StartsWithIgnoringAsciiCase(
                                  "-//W3C//DTD HTML 4.01 Transitional//"))) {
     SetCompatibilityMode(Document::kLimitedQuirksMode);
     return;
@@ -808,45 +845,41 @@ void HTMLConstructionSite::InsertDoctype(AtomicHTMLToken* token) {
   }
 }
 
+namespace {
+ProcessingInstruction* CreateProcessingInstructionFromToken(
+    AtomicHTMLToken* token,
+    Document& document) {
+  return MakeGarbageCollected<ProcessingInstruction>(
+      document, token->ProcessingInstructionTarget(),
+      token->ProcessingInstructionData());
+}
+}  // namespace
+
+void HTMLConstructionSite::InsertProcessingInstruction(AtomicHTMLToken* token) {
+  DCHECK_EQ(token->GetType(), HTMLToken::kProcessingInstruction);
+  AttachLater(CurrentNode(), CreateProcessingInstructionFromToken(
+                                 token, OwnerDocumentForCurrentNode()));
+}
+
+void HTMLConstructionSite::InsertProcessingInstructionOnDocument(
+    AtomicHTMLToken* token) {
+  DCHECK_EQ(token->GetType(), HTMLToken::kProcessingInstruction);
+  AttachLater(attachment_root_,
+              CreateProcessingInstructionFromToken(token, *document_));
+}
+
+void HTMLConstructionSite::InsertProcessingInstructionOnHTMLHtmlElement(
+    AtomicHTMLToken* token) {
+  DCHECK_EQ(token->GetType(), HTMLToken::kProcessingInstruction);
+  AttachLater(open_elements_.RootNode(),
+              CreateProcessingInstructionFromToken(token, *document_));
+}
+
 void HTMLConstructionSite::InsertComment(AtomicHTMLToken* token) {
   DCHECK_EQ(token->GetType(), HTMLToken::kComment);
   auto comment = token->Comment();
   Comment& comment_node =
       *Comment::Create(OwnerDocumentForCurrentNode(), comment);
-  AttachLater(CurrentNode(), &comment_node);
-}
-
-void HTMLConstructionSite::InsertDOMPart(AtomicHTMLToken* token) {
-  DCHECK_EQ(token->GetType(), HTMLToken::kDOMPart);
-  CHECK(pending_dom_parts_);
-  DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-  DCHECK(InParsePartsScope());
-  // Insert an empty comment in place of the part token.
-  Comment& comment_node = *Comment::Create(OwnerDocumentForCurrentNode(), "");
-  if (RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled()) {
-    // Just set a bit on this comment node that it has a NodePart, and change
-    // the content of the comment to kChildNodePartStartCommentData or
-    // kChildNodePartEndCommentData, as appropriate.
-    comment_node.SetHasNodePart();
-    switch (token->DOMPartType()) {
-      case DOMPartTokenType::kChildNodePartStart:
-        comment_node.setData(kChildNodePartStartCommentData);
-        break;
-      case DOMPartTokenType::kChildNodePartEnd:
-        comment_node.setData(kChildNodePartEndCommentData);
-        break;
-    }
-  } else {
-    switch (token->DOMPartType()) {
-      case DOMPartTokenType::kChildNodePartStart:
-        pending_dom_parts_->AddChildNodePartStart(comment_node,
-                                                  token->DOMPartMetadata());
-        break;
-      case DOMPartTokenType::kChildNodePartEnd:
-        pending_dom_parts_->AddChildNodePartEnd(comment_node);
-        break;
-    }
-  }
   AttachLater(CurrentNode(), &comment_node);
 }
 
@@ -867,14 +900,14 @@ void HTMLConstructionSite::InsertHTMLHeadElement(AtomicHTMLToken* token) {
   DCHECK(!ShouldFosterParent());
   head_ = HTMLStackItem::Create(
       CreateElement(token, html_names::xhtmlNamespaceURI), token);
-  AttachLater(CurrentNode(), head_->GetElement(), token->GetDOMPartsNeeded());
+  AttachLater(CurrentNode(), head_->GetElement());
   open_elements_.PushHTMLHeadElement(head_);
 }
 
 void HTMLConstructionSite::InsertHTMLBodyElement(AtomicHTMLToken* token) {
   DCHECK(!ShouldFosterParent());
   Element* body = CreateElement(token, html_names::xhtmlNamespaceURI);
-  AttachLater(CurrentNode(), body, token->GetDOMPartsNeeded());
+  AttachLater(CurrentNode(), body);
   open_elements_.PushHTMLBodyElement(HTMLStackItem::Create(body, token));
   if (document_)
     document_->WillInsertBody();
@@ -890,7 +923,7 @@ void HTMLConstructionSite::InsertHTMLFormElement(AtomicHTMLToken* token,
     UseCounter::Count(OwnerDocumentForCurrentNode(),
                       WebFeature::kDemotedFormElement);
   }
-  AttachLater(CurrentNode(), form_element, token->GetDOMPartsNeeded());
+  AttachLater(CurrentNode(), form_element);
   open_elements_.Push(HTMLStackItem::Create(form_element, token));
 }
 
@@ -907,6 +940,7 @@ void HTMLConstructionSite::InsertHTMLTemplateElement(
   HTMLStackItem* template_stack_item =
       HTMLStackItem::Create(template_element, token);
   bool should_attach_template = true;
+
   if (!declarative_shadow_root_mode.IsNull() &&
       IsA<Element>(open_elements_.TopStackItem()->GetNode())) {
     auto focus_delegation = template_stack_item->GetAttributeItem(
@@ -930,10 +964,31 @@ void HTMLConstructionSite::InsertHTMLTemplateElement(
             : nullptr;
     const auto& reference_target =
         reference_target_attr ? reference_target_attr->Value() : g_null_atom;
+    const auto* adopted_stylesheets_attr =
+        template_stack_item->GetAttributeItem(
+            html_names::kShadowrootadoptedstylesheetsAttr);
+    const auto& adopted_stylesheets = adopted_stylesheets_attr
+                                          ? adopted_stylesheets_attr->Value()
+                                          : g_null_atom;
+    bool waiting_for_scoped_registry =
+        RuntimeEnabledFeatures::ScopedCustomElementRegistryEnabled() &&
+        template_stack_item->GetAttributeItem(
+            html_names::kShadowrootcustomelementregistryAttr);
+
+    Vector<AtomicString> marker_list;
+    if (auto* marker = template_element->GetMarker()) {
+      CHECK(RuntimeEnabledFeatures::DocumentPatchingEnabled());
+      const auto& token_set = marker->TokenSet();
+      marker_list.reserve(token_set.size());
+      for (const auto& marker_token : token_set) {
+        marker_list.push_back(marker_token);
+      }
+    }
 
     bool success = host->AttachDeclarativeShadowRoot(
         *template_element, declarative_shadow_root_mode, focus_delegation,
-        slot_assignment_mode, serializable, clonable, reference_target);
+        slot_assignment_mode, serializable, clonable, adopted_stylesheets,
+        reference_target, waiting_for_scoped_registry, marker_list);
     // If the shadow root attachment fails, e.g. if the host element isn't a
     // valid shadow host, then we leave should_attach_template true, so that
     // a "normal" template element gets attached to the DOM tree.
@@ -942,25 +997,25 @@ void HTMLConstructionSite::InsertHTMLTemplateElement(
       UseCounter::Count(host->GetDocument(),
                         WebFeature::kStreamingDeclarativeShadowDOM);
       should_attach_template = false;
-      template_element->SetDeclarativeShadowRoot(*host->AuthorShadowRoot());
+      template_element->SetOverrideInsertionTarget(*host->AuthorShadowRoot());
     }
   }
+
+  if (should_attach_template &&
+      template_element->BeginPatch(*open_elements_.TopStackItem()->GetNode())) {
+    CHECK(RuntimeEnabledFeatures::DocumentPatchingEnabled());
+    should_attach_template = false;
+  }
+
   if (should_attach_template) {
-    // Attach a normal template element.
-    AttachLater(CurrentNode(), template_element, token->GetDOMPartsNeeded());
-    DocumentFragment* template_content = template_element->content();
-    if (pending_dom_parts_ && template_content &&
-        !RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled()) {
-      DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-      pending_dom_parts_->PushPartRoot(&template_content->getPartRoot());
-    }
+    AttachLater(CurrentNode(), template_element);
   }
   open_elements_.Push(template_stack_item);
 }
 
 void HTMLConstructionSite::InsertHTMLElement(AtomicHTMLToken* token) {
   Element* element = CreateElement(token, html_names::xhtmlNamespaceURI);
-  AttachLater(CurrentNode(), element, token->GetDOMPartsNeeded());
+  AttachLater(CurrentNode(), element);
   open_elements_.Push(HTMLStackItem::Create(element, token));
 }
 
@@ -972,7 +1027,7 @@ void HTMLConstructionSite::InsertSelfClosingHTMLElementDestroyingToken(
   // doesn't get a chance to tell them that we're done parsing their children.
   AttachLater(CurrentNode(),
               CreateElement(token, html_names::xhtmlNamespaceURI),
-              token->GetDOMPartsNeeded(), /*self_closing*/ true);
+              /*self_closing*/ true);
   // FIXME: Do we want to acknowledge the token's self-closing flag?
   // http://www.whatwg.org/specs/web-apps/current-work/multipage/tokenization.html#acknowledge-self-closing-flag
 }
@@ -1003,14 +1058,15 @@ void HTMLConstructionSite::InsertScriptElement(AtomicHTMLToken* token) {
   HTMLScriptElement* element = nullptr;
   if (const auto* is_attribute = token->GetAttributeItem(html_names::kIsAttr)) {
     element = To<HTMLScriptElement>(OwnerDocumentForCurrentNode().CreateElement(
-        html_names::kScriptTag, flags, is_attribute->Value()));
+        html_names::kScriptTag, flags, is_attribute->Value(),
+        CustomElementRegistry::DefaultRegistry(OwnerDocumentForCurrentNode())));
   } else {
     element = MakeGarbageCollected<HTMLScriptElement>(
         OwnerDocumentForCurrentNode(), flags);
   }
   SetAttributes(element, token);
   if (is_scripting_content_allowed_)
-    AttachLater(CurrentNode(), element, token->GetDOMPartsNeeded());
+    AttachLater(CurrentNode(), element);
   open_elements_.Push(HTMLStackItem::Create(element, token));
 }
 
@@ -1023,9 +1079,7 @@ void HTMLConstructionSite::InsertForeignElement(
 
   Element* element = CreateElement(token, namespace_uri);
   if (is_scripting_content_allowed_ || !element->IsScriptElement()) {
-    DCHECK(!token->GetDOMPartsNeeded());
-    AttachLater(CurrentNode(), element, /*dom_parts_needed*/ {},
-                token->SelfClosing());
+    AttachLater(CurrentNode(), element, token->SelfClosing());
   }
   if (!token->SelfClosing()) {
     open_elements_.Push(HTMLStackItem::Create(element, token, namespace_uri));
@@ -1044,9 +1098,9 @@ void HTMLConstructionSite::InsertTextNode(const StringView& string,
           DynamicTo<HTMLTemplateElement>(*dummy_task.parent)) {
     // If the Document was detached in the middle of parsing, the template
     // element won't be able to initialize its contents.
-    if (auto* content =
-            template_element->TemplateContentOrDeclarativeShadowRoot()) {
-      dummy_task.parent = content;
+    if (auto* insertion_target = template_element->InsertionTarget()) {
+      dummy_task.parent = insertion_target;
+      dummy_task.next_child = template_element->InsertionNextChild();
     }
   }
 
@@ -1107,9 +1161,8 @@ Document& HTMLConstructionSite::OwnerDocumentForCurrentNode() {
     // If the Document was detached in the middle of parsing, The template
     // element won't be able to initialize its contents. Fallback to the
     // current node's document in that case..
-    if (auto* content =
-            template_element->TemplateContentOrDeclarativeShadowRoot()) {
-      return content->GetDocument();
+    if (auto* insertion_target = template_element->InsertionTarget()) {
+      return insertion_target->GetDocument();
     }
   }
   return CurrentNode()->GetDocument();
@@ -1121,21 +1174,31 @@ Document& HTMLConstructionSite::OwnerDocumentForCurrentNode() {
 CustomElementDefinition* HTMLConstructionSite::LookUpCustomElementDefinition(
     Document& document,
     const QualifiedName& tag_name,
-    const AtomicString& is) {
-  // "1. If namespace is not the HTML namespace, return null."
+    const AtomicString& is,
+    CustomElementRegistry* registry) {
+  // "2. If namespace is not the HTML namespace, return null."
   if (tag_name.NamespaceURI() != html_names::xhtmlNamespaceURI)
     return nullptr;
 
-  // "2. If document does not have a browsing context, return null."
-  LocalDOMWindow* window = document.domWindow();
-  if (!window)
-    return nullptr;
+  if (RuntimeEnabledFeatures::ScopedCustomElementRegistryEnabled()) {
+    if (!registry) {
+      return nullptr;
+    }
+  } else {
+    // "1. (pre-scoped registry old spec) If document does not have a browsing
+    // context, return null."
+    LocalDOMWindow* window = document.domWindow();
+    if (!window) {
+      return nullptr;
+    }
 
-  // "3. Let registry be document's browsing context's Window's
-  // CustomElementRegistry object."
-  CustomElementRegistry* registry = window->MaybeCustomElements();
-  if (!registry)
-    return nullptr;
+    // "3. (pre-scoped registry old spec) Let registry be document's browsing
+    // context's Window's CustomElementRegistry object."
+    registry = window->MaybeCustomElements();
+    if (!registry) {
+      return nullptr;
+    }
+  }
 
   const AtomicString& local_name = tag_name.LocalName();
   const AtomicString& name = !is.IsNull() ? is : local_name;
@@ -1150,21 +1213,44 @@ CustomElementDefinition* HTMLConstructionSite::LookUpCustomElementDefinition(
 Element* HTMLConstructionSite::CreateElement(
     AtomicHTMLToken* token,
     const AtomicString& namespace_uri) {
-  // "1. Let document be intended parent's node document."
+  // "3. Let document be intended parent's node document."
   Document& document = OwnerDocumentForCurrentNode();
 
-  // "2. Let local name be the tag name of the token."
+  // "4. Let local name be the tag name of the token."
   QualifiedName tag_name =
       ((token->IsValidHTMLTag() &&
         namespace_uri == html_names::xhtmlNamespaceURI)
            ? static_cast<const QualifiedName&>(
                  html_names::TagToQualifiedName(token->GetHTMLTag()))
            : QualifiedName(g_null_atom, token->GetName(), namespace_uri));
-  // "3. Let is be the value of the "is" attribute in the given token ..." etc.
+  // "5. Let is be the value of the "is" attribute in the given token ..." etc.
   const Attribute* is_attribute = token->GetAttributeItem(html_names::kIsAttr);
   const AtomicString& is = is_attribute ? is_attribute->Value() : g_null_atom;
-  // "4. Let definition be the result of looking up a custom element ..." etc.
-  auto* definition = LookUpCustomElementDefinition(document, tag_name, is);
+  // "6. Let registry be the result of looking up a custom element registry
+  // given intended parent."
+  CustomElementRegistry* registry = custom_element_registry_;
+  if (RuntimeEnabledFeatures::ScopedCustomElementRegistryEnabled()) {
+    // Look up intended parent's custom element registry. Note that if the
+    // intended parent is a template element, which means it will create a
+    // document fragment, the custom element registry should be null.
+    if (open_elements_.StackDepth() > 1) {
+      if (IsA<HTMLTemplateElement>(CurrentNode())) {
+        registry = nullptr;
+      } else {
+        registry = CurrentElement()->customElementRegistry();
+      }
+    }
+    // If the token has the "customelementregistry" content attribute, override
+    // the registry to null. This allows declarative opt-out from the default
+    // registry during parsing.
+    if (token->GetAttributeItem(html_names::kCustomelementregistryAttr)) {
+      registry = nullptr;
+    }
+  }
+  // 8. Let definition be the result of looking up a custom element definition
+  // given registry, given namespace, local name and is.
+  auto* definition =
+      LookUpCustomElementDefinition(document, tag_name, is, registry);
   // "5. If definition is non-null and the parser was not originally created
   // for the HTML fragment parsing algorithm, then let will execute script
   // be true."
@@ -1190,7 +1276,7 @@ Element* HTMLConstructionSite::CreateElement(
 
     // "6.3 Push a new element queue onto the custom element
     // reactions stack."
-    CEReactionsScope reactions;
+    CEReactionsScope reactions(document.GetAgent().isolate());
 
     // "7. Let element be the result of creating an element given document,
     // localName, given namespace, null, and is. If will execute script is true,
@@ -1218,8 +1304,12 @@ Element* HTMLConstructionSite::CreateElement(
       element = definition->CreateElement(document, tag_name,
                                           GetCreateElementFlags());
     } else {
+      // It is possible that we want to set the uncustomized element to null
+      // registry during fragment parsing. Set wait_for_registry flag to true
+      // to control this behavior of explicitly setting null registry.
       element = CustomElement::CreateUncustomizedOrUndefinedElement(
-          document, tag_name, GetCreateElementFlags(), is);
+          document, tag_name, GetCreateElementFlags(), is, registry,
+          /*wait_for_registry=*/!registry && is_parsing_fragment_);
     }
     // Definition for the created element does not exist here and it cannot be
     // custom, precustomized, or failed.
@@ -1288,14 +1378,8 @@ HTMLStackItem* HTMLConstructionSite::CreateElementFromSavedToken(
     HTMLStackItem* item) {
   Element* element;
   // NOTE: Moving from item -> token -> item copies the Attribute vector twice!
-  Vector<Attribute> attributes;
-  attributes.ReserveInitialCapacity(
-      static_cast<wtf_size_t>(item->Attributes().size()));
-  for (Attribute& attr : item->Attributes()) {
-    attributes.push_back(std::move(attr));
-  }
   AtomicHTMLToken fake_token(HTMLToken::kStartTag, item->GetTokenName(),
-                             std::move(attributes));
+                             item->TakeAttributes());
   element = CreateElement(&fake_token, item->NamespaceURI());
   return HTMLStackItem::Create(element, &fake_token, item->NamespaceURI());
 }
@@ -1404,115 +1488,9 @@ void HTMLConstructionSite::FosterParent(Node* node) {
   QueueTask(task, true);
 }
 
-void HTMLConstructionSite::FinishedTemplateElement(
-    DocumentFragment* content_fragment) {
-  if (!pending_dom_parts_) {
-    return;
-  }
-  DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-  if (!RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled()) {
-    pending_dom_parts_->PopPartRoot();
-  }
-}
-
-HTMLConstructionSite::PendingDOMParts::PendingDOMParts(
-    ContainerNode* attachment_root) {
-  DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-  if (Document* document = DynamicTo<Document>(attachment_root)) {
-    part_root_stack_.push_back(&document->getPartRoot());
-  } else {
-    DocumentFragment* fragment = DynamicTo<DocumentFragment>(attachment_root);
-    CHECK(fragment) << "Attachment root should be Document or DocumentFragment";
-    part_root_stack_.push_back(&fragment->getPartRoot());
-  }
-}
-
-void HTMLConstructionSite::PendingDOMParts::AddChildNodePartStart(
-    Node& previous_sibling,
-    Vector<String> metadata) {
-  DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-  DCHECK(!RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled());
-  // Note that this ChildNodePart is constructed with both `previous_sibling`
-  // and `next_sibling` pointing to the same node, `previous_sibling`. That's
-  // because at this point we will move on to parse the children of this
-  // ChildNodePart, and at that point, we'll need a constructed PartRoot for
-  // those to attach to. So we build this currently-invalid ChildNodePart, and
-  // then update its `next_sibling` later when we find it, rendering it (and
-  // any dependant Parts) valid.
-  ChildNodePart* new_part = MakeGarbageCollected<ChildNodePart>(
-      *CurrentPartRoot(), previous_sibling, previous_sibling,
-      std::move(metadata));
-  part_root_stack_.push_back(new_part);
-}
-
-void HTMLConstructionSite::PendingDOMParts::AddChildNodePartEnd(
-    Node& next_sibling) {
-  DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-  DCHECK(!RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled());
-  PartRoot* current_part_root = CurrentPartRoot();
-  if (current_part_root->IsDocumentPartRoot()) {
-    // Mismatched opening/closing child parts.
-    return;
-  }
-  ChildNodePart* last_child_node_part =
-      static_cast<ChildNodePart*>(current_part_root);
-  last_child_node_part->setNextSibling(next_sibling);
-  part_root_stack_.pop_back();
-}
-
-void HTMLConstructionSite::PendingDOMParts::ConstructDOMPartsIfNeeded(
-    Node& last_node,
-    const DOMPartsNeeded& dom_parts_needed) {
-  if (!dom_parts_needed) {
-    return;
-  }
-  DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-  DCHECK(!RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled());
-  DCHECK(pending_node_part_metadata_.empty());
-  // For now, there's no syntax for metadata, so just use empty.
-  Vector<String> metadata;
-  if (dom_parts_needed.needs_node_part) {
-    MakeGarbageCollected<NodePart>(*CurrentPartRoot(), last_node, metadata);
-  }
-  if (!dom_parts_needed.needs_attribute_parts.empty()) {
-    Element& element = To<Element>(last_node);
-    for (auto attribute_name : dom_parts_needed.needs_attribute_parts) {
-      MakeGarbageCollected<AttributePart>(*CurrentPartRoot(), element,
-                                          attribute_name, metadata);
-    }
-  }
-}
-
-PartRoot* HTMLConstructionSite::PendingDOMParts::CurrentPartRoot() const {
-  DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-  DCHECK(!RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled());
-  CHECK(!part_root_stack_.empty());
-  return part_root_stack_.back().Get();
-}
-
-void HTMLConstructionSite::PendingDOMParts::PushPartRoot(PartRoot* root) {
-  DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-  DCHECK(!RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled());
-  DCHECK(root);
-  return part_root_stack_.push_back(root);
-}
-
-PartRoot* HTMLConstructionSite::PendingDOMParts::PopPartRoot() {
-  DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-  DCHECK(!RuntimeEnabledFeatures::DOMPartsAPIMinimalEnabled());
-  CHECK(!part_root_stack_.empty());
-  PartRoot* popped = part_root_stack_.back();
-  part_root_stack_.pop_back();
-  return popped;
-}
-
 void HTMLConstructionSite::PendingText::Trace(Visitor* visitor) const {
   visitor->Trace(parent);
   visitor->Trace(next_child);
-}
-
-void HTMLConstructionSite::PendingDOMParts::Trace(Visitor* visitor) const {
-  visitor->Trace(part_root_stack_);
 }
 
 }  // namespace blink

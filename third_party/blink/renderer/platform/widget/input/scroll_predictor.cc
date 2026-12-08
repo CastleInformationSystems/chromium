@@ -32,6 +32,16 @@ ScrollPredictor::ScrollPredictor()
       PredictorFactory::GetPredictorTypeFromName(predictor_name);
   predictor_ = PredictorFactory::GetPredictor(predictor_type);
 
+  // Initialize the synthetic predictor. Defaults to Kalman for better
+  // stability if enabled, otherwise use the same predictor as real events.
+  if (base::FeatureList::IsEnabled(
+          blink::features::kScrollPredictorSyntheticKalman)) {
+    synthetic_predictor_ = PredictorFactory::GetPredictor(
+        input_prediction::PredictorType::kScrollPredictorTypeKalman);
+  } else {
+    synthetic_predictor_ = PredictorFactory::GetPredictor(predictor_type);
+  }
+
   filtering_enabled_ =
       base::FeatureList::IsEnabled(blink::features::kFilteringScrollPrediction);
 
@@ -65,7 +75,8 @@ void ScrollPredictor::ResetOnGestureScrollBegin(const WebGestureEvent& event) {
 std::unique_ptr<EventWithCallback> ScrollPredictor::ResampleScrollEvents(
     std::unique_ptr<EventWithCallback> event_with_callback,
     base::TimeTicks frame_time,
-    base::TimeDelta frame_interval) {
+    base::TimeDelta frame_interval,
+    const WebInputEvent* next_event) {
   if (!should_resample_scroll_events_)
     return event_with_callback;
 
@@ -100,9 +111,20 @@ std::unique_ptr<EventWithCallback> ScrollPredictor::ResampleScrollEvents(
     for (auto& coalesced_event : original_events)
       UpdatePrediction(coalesced_event.event_->Event(), frame_time);
 
+    // Update the predictor with the next event in the queue (the first to
+    // arrive after the `sample_time` cutoff). This improves prediction accuracy
+    // by incorporating a more current data point than the historical events in
+    // `original_events`.
+    if (next_event) {
+      DCHECK(next_event->GetType() ==
+             WebInputEvent::Type::kGestureScrollUpdate);
+      UpdatePredictionForEventAfterSampleTime(*next_event);
+    }
+
     if (should_resample_scroll_events_) {
       ResampleEvent(frame_time, frame_interval,
-                    event_with_callback->event_pointer());
+                    event_with_callback->event_pointer(), trace_id,
+                    /*use_synthetic_predictor=*/false);
       // Sync the predicted `delta_y` to `metrics` for AverageLag metric.
       auto* metrics = event_with_callback->metrics()
                           ? event_with_callback->metrics()->AsScrollUpdate()
@@ -130,16 +152,17 @@ ScrollPredictor::GenerateSyntheticScrollUpdate(
     base::TimeDelta frame_interval,
     mojom::blink::GestureDevice gesture_device,
     int modifiers) {
-  if (!HasPrediction()) {
+  if (!should_resample_scroll_events_ &&
+      !HasPrediction(frame_time, frame_interval)) {
     return nullptr;
   }
   WebGestureEvent gesture_event(WebInputEvent::Type::kGestureScrollUpdate,
                                 modifiers, frame_time, gesture_device);
-
-  ResampleEvent(frame_time, frame_interval, &gesture_event);
-
   ui::LatencyInfo latency_info;
   latency_info.set_trace_id(base::trace_event::GetNextGlobalTraceId());
+  ResampleEvent(frame_time, frame_interval, &gesture_event,
+                latency_info.trace_id(), /*use_synthetic_predictor=*/true);
+
   // TODO(b/329346768): We should also add a new `BEGIN` stage, instead of
   // re-using the one that is explicitly about the `content::RenderWidgetHost`.
   latency_info.AddLatencyNumberWithTraceName(
@@ -153,12 +176,13 @@ ScrollPredictor::GenerateSyntheticScrollUpdate(
           /*is_inertial=*/false,
           cc::ScrollUpdateEventMetrics::ScrollUpdateType::kContinued,
           /*delta=*/gesture_event.data.scroll_update.delta_y,
-          /*timestamp=*/frame_time,
-          /*arrived_in_browser_main_timestamp=*/frame_time,
-          /*blocking_touch_dispatched_to_renderer=*/frame_time,
+          /*timestamp=*/gesture_event.TimeStamp(),
+          /*arrived_in_browser_main_timestamp=*/gesture_event.TimeStamp(),
+          /*blocking_touch_dispatched_to_renderer=*/gesture_event.TimeStamp(),
           /*trace_id=*/
           base::IdType64<class ui::LatencyInfo>(latency_info.trace_id()));
   metrics->set_predicted_delta(gesture_event.data.scroll_update.delta_y);
+  metrics->set_is_synthetic(true);
   return std::make_unique<EventWithCallback>(
       std::make_unique<WebCoalescedInputEvent>(std::move(gesture_event),
                                                latency_info),
@@ -183,18 +207,69 @@ ScrollPredictor::GenerateSyntheticScrollUpdate(
       std::move(metrics));
 }
 
-bool ScrollPredictor::HasPrediction() const {
-  return predictor_->HasPrediction();
+bool ScrollPredictor::HasPrediction(base::TimeTicks frame_time,
+                                    base::TimeDelta frame_interval) const {
+  // If the last real user event is too old, stop generating synthetic events
+  // to avoid creating "phantom" scroll motion.
+  base::TimeTicks prediction_time = frame_time;
+  if (base::FeatureList::IsEnabled(
+          blink::features::kScrollPredictorRefinedHasPrediction)) {
+    prediction_time += ResampleLatency(frame_interval);
+  }
+
+  base::TimeDelta max_resample_time =
+      blink::features::kScrollPredictorMaxResampleTime.Get();
+
+  if (!last_prediction_update_timestamp_.is_null() &&
+      prediction_time - last_prediction_update_timestamp_ > max_resample_time) {
+    return false;
+  }
+
+  return synthetic_predictor_->HasPrediction();
 }
 
 void ScrollPredictor::Reset() {
   predictor_->Reset();
+  synthetic_predictor_->Reset();
   if (filtering_enabled_) {
     filter_ = filter_factory_->CreateFilter();
   }
   current_event_accumulated_delta_ = gfx::PointF();
   last_predicted_accumulated_delta_ = gfx::PointF();
+  last_real_delta_ = gfx::Vector2dF();
+  last_resample_time_ = base::TimeTicks();
+  last_raw_synthetic_pos_ = gfx::PointF();
+  last_raw_linear_pos_ = gfx::PointF();
+  last_prediction_update_timestamp_ = base::TimeTicks();  // Reset the timestamp
   metrics_handler_.Reset();
+}
+
+base::TimeDelta ScrollPredictor::ResampleLatency(
+    base::TimeDelta frame_interval) const {
+  return predictor_->ResampleLatency(frame_interval);
+}
+
+void ScrollPredictor::UpdatePredictionForEventAfterSampleTime(
+    const WebInputEvent& event) {
+  CHECK(event.GetType() == WebInputEvent::Type::kGestureScrollUpdate);
+  const WebGestureEvent& gesture_event =
+      static_cast<const WebGestureEvent&>(event);
+
+  if (gesture_event.data.scroll_update.inertial_phase ==
+      WebGestureEvent::InertialPhaseState::kMomentum) {
+    return;
+  }
+
+  if (last_prediction_update_timestamp_ < gesture_event.TimeStamp()) {
+    ui::InputPredictor::InputData data = {
+        current_event_accumulated_delta_ +
+            gfx::Vector2dF(gesture_event.data.scroll_update.delta_x,
+                           gesture_event.data.scroll_update.delta_y),
+        gesture_event.TimeStamp()};
+    predictor_->Update(data);
+    synthetic_predictor_->Update(data);
+    last_prediction_update_timestamp_ = gesture_event.TimeStamp();
+  }
 }
 
 void ScrollPredictor::UpdatePrediction(const WebInputEvent& event,
@@ -215,7 +290,17 @@ void ScrollPredictor::UpdatePrediction(const WebInputEvent& event,
   ui::InputPredictor::InputData data = {current_event_accumulated_delta_,
                                         gesture_event.TimeStamp()};
 
-  predictor_->Update(data);
+  // This check prevents the predictor from processing the same event data
+  // twice. An event might be sent to the predictor in
+  // `UpdatePredictionForEventAfterSampleTime` and then later appear in the
+  // `original_events` list within `ResampleScrollEvents`, which calls this
+  // function. The timestamp comparison ensures the predictor only updates with
+  // each event once.
+  if (last_prediction_update_timestamp_ < gesture_event.TimeStamp()) {
+    predictor_->Update(data);
+    synthetic_predictor_->Update(data);
+    last_prediction_update_timestamp_ = gesture_event.TimeStamp();
+  }
 
   metrics_handler_.AddRealEvent(current_event_accumulated_delta_,
                                 gesture_event.TimeStamp(), frame_time,
@@ -224,44 +309,116 @@ void ScrollPredictor::UpdatePrediction(const WebInputEvent& event,
 
 void ScrollPredictor::ResampleEvent(base::TimeTicks frame_time,
                                     base::TimeDelta frame_interval,
-                                    WebInputEvent* event) {
+                                    WebInputEvent* event,
+                                    int64_t trace_id,
+                                    bool use_synthetic_predictor) {
+  ui::InputPredictor* predictor =
+      use_synthetic_predictor ? synthetic_predictor_.get() : predictor_.get();
+  DCHECK(predictor);
   DCHECK(event->GetType() == WebInputEvent::Type::kGestureScrollUpdate);
   WebGestureEvent* gesture_event = static_cast<WebGestureEvent*>(event);
 
-  TRACE_EVENT_BEGIN1("input", "ScrollPredictor::ResampleScrollEvents",
-                     "OriginalDelta",
-                     gfx::PointF(gesture_event->data.scroll_update.delta_x,
-                                 gesture_event->data.scroll_update.delta_y)
-                         .ToString());
+  float original_delta_x = gesture_event->data.scroll_update.delta_x;
+  float original_delta_y = gesture_event->data.scroll_update.delta_y;
+
+  TRACE_EVENT_BEGIN(
+      "input", "ScrollPredictor::ResampleScrollEvents",
+      [&](perfetto::EventContext ctx) {
+        auto* event = ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
+        auto* scroll_data = event->set_scroll_deltas();
+        scroll_data->set_trace_id(trace_id);
+        scroll_data->set_original_delta_x(original_delta_x);
+        scroll_data->set_original_delta_y(original_delta_y);
+      });
   gfx::PointF predicted_accumulated_delta =
       last_predicted_accumulated_delta_ +
-      gfx::Vector2dF(gesture_event->data.scroll_update.delta_x,
-                     gesture_event->data.scroll_update.delta_y);
+      gfx::Vector2dF(original_delta_x, original_delta_y);
 
   base::TimeDelta prediction_delta = frame_time - gesture_event->TimeStamp();
   bool predicted = false;
+  // Tracks if the synthetic predictor's delta was successfully applied.
+  bool used_synthetic_delta = false;
 
   // For resampling, we don't want to predict too far away because the result
-  // will likely be inaccurate in that case. We cut off the prediction to the
-  // maximum available for the current predictor
-  prediction_delta = std::min(prediction_delta, predictor_->MaxResampleTime());
+  // will likely be inaccurate in that case.
+  prediction_delta = std::min(
+      prediction_delta, blink::features::kScrollPredictorMaxResampleTime.Get());
 
   base::TimeTicks prediction_time =
       gesture_event->TimeStamp() + prediction_delta;
 
-  auto result = predictor_->GeneratePrediction(prediction_time, frame_interval);
+  base::TimeTicks active_prediction_time = prediction_time;
+  if (!predictor->AppliesResampleLatencyInternally()) {
+    // Add resample latency to the prediction time to be consistent with the
+    // linear resampler producing the input at VSync + kResampleLatency.
+    active_prediction_time += ResampleLatency(frame_interval);
+  }
+
+  auto result =
+      predictor->GeneratePrediction(active_prediction_time, frame_interval);
+
+  if (!use_synthetic_predictor) {
+    // For real input frames, cache the absolute positions of both predictors.
+    // This establishes the anchors required to calculate relative step deltas
+    // during subsequent synthetic frames.
+    last_real_delta_ = gfx::Vector2dF(original_delta_x, original_delta_y);
+    last_raw_linear_pos_ = result ? result->pos : predicted_accumulated_delta;
+    // Cache the synthetic predictor's output.
+    auto syn_res = synthetic_predictor_->GeneratePrediction(
+        active_prediction_time, frame_interval);
+    last_raw_synthetic_pos_ = syn_res ? syn_res->pos : gfx::PointF();
+  }
+
   if (result) {
-    predicted_accumulated_delta = result->pos;
+    if (use_synthetic_predictor) {
+      // For synthetic gap-filling, apply the predictor's relative movement
+      // to |last_predicted_accumulated_delta_|. This provides positional
+      // continuity and prevents visual snapping when transitioning between
+      // predictors.
+      gfx::Vector2dF step_delta = gfx::Vector2dF();
+
+      if (!last_raw_synthetic_pos_.IsOrigin()) {
+        step_delta = result->pos - last_raw_synthetic_pos_;
+        used_synthetic_delta = true;
+      } else if (!last_raw_linear_pos_.IsOrigin()) {
+        // The synthetic predictor may not be stabilized. If it lacks a valid
+        // anchor, fall back to the primary predictor's delta to preserve scroll
+        // momentum.
+        if (auto fallback_res = predictor_->GeneratePrediction(
+                active_prediction_time, frame_interval)) {
+          step_delta = fallback_res->pos - last_raw_linear_pos_;
+          last_raw_linear_pos_ = fallback_res->pos;
+        }
+      }
+      last_raw_synthetic_pos_ = result->pos;
+
+      predicted_accumulated_delta =
+          last_predicted_accumulated_delta_ + step_delta;
+      result->pos = predicted_accumulated_delta;
+    } else {
+      // For frame containing real input events, use the result from primary
+      // predictor.
+      predicted_accumulated_delta = result->pos;
+    }
     gesture_event->SetTimeStamp(result->time_stamp);
     predicted = true;
   }
 
   // Feed the filter with the first non-predicted events but only apply
-  // filtering on predicted events
+  // filtering on predicted events.
   gfx::PointF filtered_pos = predicted_accumulated_delta;
-  if (filtering_enabled_ && filter_->Filter(prediction_time, &filtered_pos) &&
-      predicted)
+
+  // Allow bypassing the stateful filter for synthetic frames to evaluate the
+  // raw performance of the synthetic predictor without compounding filter lag.
+  const bool bypass_filter =
+      used_synthetic_delta &&
+      base::FeatureList::IsEnabled(
+          blink::features::kScrollPredictorFilteringBypassOnSynthetic);
+
+  if (filtering_enabled_ && !bypass_filter &&
+      filter_->Filter(active_prediction_time, &filtered_pos) && predicted) {
     predicted_accumulated_delta = filtered_pos;
+  }
 
   // If the last resampled GSU over predict the delta, new GSU might try to
   // scroll back to make up the difference, which cause the scroll to jump
@@ -269,20 +426,24 @@ void ScrollPredictor::ResampleEvent(base::TimeTicks frame_time,
   // direction to the original event.
   gfx::Vector2dF new_delta =
       predicted_accumulated_delta - last_predicted_accumulated_delta_;
-  gesture_event->data.scroll_update.delta_x =
-      (new_delta.x() * gesture_event->data.scroll_update.delta_x < 0)
-          ? 0
-          : new_delta.x();
-  gesture_event->data.scroll_update.delta_y =
-      (new_delta.y() * gesture_event->data.scroll_update.delta_y < 0)
-          ? 0
-          : new_delta.y();
 
-  TRACE_EVENT_END1("input", "ScrollPredictor::ResampleScrollEvents",
-                   "PredictedDelta",
-                   gfx::PointF(gesture_event->data.scroll_update.delta_x,
-                               gesture_event->data.scroll_update.delta_y)
-                       .ToString());
+  const gfx::Vector2dF reference_delta =
+      !use_synthetic_predictor
+          ? gfx::Vector2dF(original_delta_x, original_delta_y)
+          : last_real_delta_;
+
+  gesture_event->data.scroll_update.delta_x =
+      (new_delta.x() * reference_delta.x() < 0) ? 0 : new_delta.x();
+  gesture_event->data.scroll_update.delta_y =
+      (new_delta.y() * reference_delta.y() < 0) ? 0 : new_delta.y();
+  TRACE_EVENT_END("input", [&](perfetto::EventContext ctx) {
+    auto* event = ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
+    auto* scroll_data = event->set_scroll_deltas();
+    scroll_data->set_provided_to_compositor_delta_x(
+        gesture_event->data.scroll_update.delta_x);
+    scroll_data->set_provided_to_compositor_delta_y(
+        gesture_event->data.scroll_update.delta_y);
+  });
   last_predicted_accumulated_delta_.Offset(
       gesture_event->data.scroll_update.delta_x,
       gesture_event->data.scroll_update.delta_y);
@@ -292,6 +453,7 @@ void ScrollPredictor::ResampleEvent(base::TimeTicks frame_time,
                                        result->time_stamp, frame_time,
                                        true /* Scrolling */);
   }
+  last_resample_time_ = gesture_event->TimeStamp();
 }
 
 }  // namespace blink

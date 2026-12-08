@@ -16,8 +16,6 @@
 
 #include "base/auto_reset.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
-#include "base/debug/stack_trace.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
@@ -512,9 +510,8 @@ bool DisplayManager::InitFromCommandLine() {
     info_list.back().set_from_native_platform(true);
     auto bounds_in_native = info_list.back().bounds_in_native();
     if (bounds_in_native.origin().IsOrigin()) {
-      gfx::Rect bounds(bounds_in_native.size());
-      bounds.set_x(next_x);
-      info_list.back().SetBounds(bounds);
+      bounds_in_native.set_x(next_x);
+      info_list.back().SetBounds(bounds_in_native);
     }
     next_x = bounds_in_native.right();
   }
@@ -591,9 +588,6 @@ bool DisplayManager::IsConnectedDisplayIdListInSyncWithCurrentState(
   connected_display_id_list.insert(connected_display_id_list.end(),
                                    software_mirroring_display_id_list.begin(),
                                    software_mirroring_display_id_list.end());
-  connected_display_id_list.insert(connected_display_id_list.end(),
-                                   hardware_mirroring_display_id_list_.begin(),
-                                   hardware_mirroring_display_id_list_.end());
   SortDisplayIdList(&connected_display_id_list);
   return connected_display_id_list_ == connected_display_id_list;
 #else
@@ -813,15 +807,13 @@ bool DisplayManager::SetDisplayMode(int64_t display_id,
         display_property_changed = true;
       }
 
-      if (features::IsListAllDisplayModesEnabled()) {
-        if (info.refresh_rate() != display_mode.refresh_rate()) {
-          info.set_refresh_rate(display_mode.refresh_rate());
-          resolution_changed = true;
-        }
-        if (info.is_interlaced() != display_mode.is_interlaced()) {
-          info.set_is_interlaced(display_mode.is_interlaced());
-          resolution_changed = true;
-        }
+      if (info.refresh_rate() != display_mode.refresh_rate()) {
+        info.set_refresh_rate(display_mode.refresh_rate());
+        resolution_changed = true;
+      }
+      if (info.is_interlaced() != display_mode.is_interlaced()) {
+        info.set_is_interlaced(display_mode.is_interlaced());
+        resolution_changed = true;
       }
     }
     display_info_list.emplace_back(info);
@@ -978,7 +970,7 @@ gfx::Insets DisplayManager::GetOverscanInsets(int64_t display_id) const {
                                      : gfx::Insets();
 }
 
-void DisplayManager::OnNativeDisplaysChanged(
+bool DisplayManager::OnNativeDisplaysChanged(
     const DisplayInfoList& updated_displays) {
   DISPLAY_LOG(EVENT) << "Native displays updated"
                      << ". Unified desktop allowed: "
@@ -1028,40 +1020,18 @@ void DisplayManager::OnNativeDisplaysChanged(
         }
       }
     }
-    return;
+    return false;
   }
 
   first_display_id_ = updated_displays[0].id();
-  std::map<gfx::Point, int64_t> origins;
 
   bool internal_display_connected = false;
-  DisplayIdList hardware_mirroring_display_id_list;
-  int64_t mirroring_source_id = kInvalidDisplayId;
   DisplayInfoList new_display_info_list;
   for (const auto& display_info : updated_displays) {
     if (!internal_display_connected) {
       internal_display_connected = IsInternalDisplayId(display_info.id());
     }
-    // Mirrored monitors have the same origins.
-    gfx::Point origin = display_info.bounds_in_native().origin();
-    const auto iter = origins.find(origin);
-    if (iter != origins.end()) {
-      InsertAndUpdateDisplayInfo(display_info);
-      if (hardware_mirroring_display_id_list.empty()) {
-        // Unlike software mirroring, hardware mirroring has no source and
-        // target. All mirroring displays scan the same frame buffer. But for
-        // convenience, we treat the first mirroring display as source.
-        mirroring_source_id = iter->second;
-      }
-      // Only keep the first hardware mirroring display in
-      // |new_display_info_list| because hardware mirroring is not visible for
-      // display manager and all hardware mirroring displays should be treated
-      // as one single display from this point.
-      hardware_mirroring_display_id_list.emplace_back(display_info.id());
-    } else {
-      origins.emplace(origin, display_info.id());
-      new_display_info_list.emplace_back(display_info);
-    }
+    new_display_info_list.emplace_back(display_info);
 
     ManagedDisplayMode new_mode(
         display_info.bounds_in_native().size(), display_info.refresh_rate(),
@@ -1105,29 +1075,23 @@ void DisplayManager::OnNativeDisplaysChanged(
     }
   }
 
-  if (!configure_displays_ && new_display_info_list.size() > 1 &&
-      hardware_mirroring_display_id_list.empty()) {
+  if (!configure_displays_ && new_display_info_list.size() > 1) {
     DisplayIdList list = CreateDisplayIdList(new_display_info_list);
     // Mirror mode is set by DisplayConfigurator on the device. Emulate it when
-    // running on linux desktop.  Carry over HW mirroring state only in unified
-    // desktop so that it can switch to software mirroring to avoid exiting
-    // unified desktop.
-    // Note that this is only for testing.
+    // running on linux desktop. Note that this is only for testing.
     bool should_enable_software_mirroring =
         base::CommandLine::ForCurrentProcess()->HasSwitch(
             ::switches::kEnableSoftwareMirroring) ||
-        ShouldSetMirrorModeOn(list, unified_desktop_enabled_);
+        ShouldSetMirrorModeOn(list);
     SetSoftwareMirroring(should_enable_software_mirroring);
   }
 
   // Do not clear current mirror state before calling ShouldSetMirrorModeOn()
   // as it depends on the state.
   ClearMirroringSourceAndDestination();
-  hardware_mirroring_display_id_list_ = hardware_mirroring_display_id_list;
-  mirroring_source_id_ = mirroring_source_id;
   connected_display_id_list_ = CreateDisplayIdList(updated_displays);
 
-  UpdateDisplaysWith(new_display_info_list);
+  return UpdateDisplaysWith(new_display_info_list);
 }
 
 void DisplayManager::UpdateDisplays() {
@@ -1139,7 +1103,7 @@ void DisplayManager::UpdateDisplays() {
   UpdateDisplaysWith(display_info_list);
 }
 
-void DisplayManager::UpdateDisplaysWith(
+bool DisplayManager::UpdateDisplaysWith(
     const DisplayInfoList& updated_display_info_list) {
   base::AutoReset<bool> is_updating_displays_resetter(&is_updating_displays_,
                                                       true);
@@ -1175,6 +1139,10 @@ void DisplayManager::UpdateDisplaysWith(
     // request is invalid. (e.g, This may happen when a mirroring source or
     // destination display is removed.)
     multi_display_mode_ = current_default_multi_display_mode_;
+  }
+
+  if (num_connected_displays() == 1) {
+    multi_display_mode_ = EXTENDED;
   }
 
   UMA_HISTOGRAM_ENUMERATION("DisplayManager.MultiDisplayMode",
@@ -1338,7 +1306,7 @@ void DisplayManager::UpdateDisplaysWith(
   std::vector<size_t> updated_indices;
   UpdateNonPrimaryDisplayBoundsForLayout(&new_displays, &updated_indices);
   for (size_t updated_index : updated_indices) {
-    if (!base::Contains(added_display_indices, updated_index)) {
+    if (!std::ranges::contains(added_display_indices, updated_index)) {
       uint32_t metrics = DisplayObserver::DISPLAY_METRIC_BOUNDS |
                          DisplayObserver::DISPLAY_METRIC_WORK_AREA;
       if (display_changes.find(updated_index) != display_changes.end()) {
@@ -1488,7 +1456,7 @@ void DisplayManager::UpdateDisplaysWith(
   // Create the mirroring window asynchronously after all displays
   // are added so that it can mirror the display newly added. This can
   // happen when switching from dock mode to software mirror mode.
-  CreateMirrorWindowAsyncIfAny();
+  return CreateMirrorWindowAsyncIfAny();
 }
 
 const Display& DisplayManager::GetDisplayAt(size_t index) const {
@@ -1510,7 +1478,7 @@ const Display& DisplayManager::GetFakePrimaryDisplay() {
   static Display* fake_display = nullptr;
   if (!fake_display) {
     fake_display = new Display(Display::GetDefaultDisplay());
-    // Note that if an inappropriate gfx::BufferFormat is specified in the
+    // Note that if an inappropriate format is specified in the
     // gfx::DisplayColorSpaces of the fake display, this can sometimes
     // propagate to allocation code and cause errors.
     // https://crbug.com/1057501
@@ -1525,14 +1493,34 @@ size_t DisplayManager::GetNumDisplays() const {
   return active_display_list_.size();
 }
 
+size_t DisplayManager::GetNumExternalDisplays() const {
+  if (display::HasInternalDisplay()) {
+    size_t count = 0;
+    for (int64_t id : connected_display_id_list_) {
+      if (!IsInternalDisplayId(id)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+  return num_connected_displays();
+}
+
 bool DisplayManager::IsActiveDisplayId(int64_t display_id) const {
   return ContainsDisplayWithId(active_display_list_, display_id);
 }
 
+bool DisplayManager::IsConnectedDisplayId(int64_t display_id) const {
+  for (int64_t id : connected_display_id_list_) {
+    if (id == display_id) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool DisplayManager::IsInMirrorMode() const {
-  // Either software or hardware mirror mode can be active at the same time.
-  DCHECK(!IsInSoftwareMirrorMode() || !IsInHardwareMirrorMode());
-  return IsInSoftwareMirrorMode() || IsInHardwareMirrorMode();
+  return IsInSoftwareMirrorMode();
 }
 
 bool DisplayManager::IsInSoftwareMirrorMode() const {
@@ -1540,23 +1528,6 @@ bool DisplayManager::IsInSoftwareMirrorMode() const {
       software_mirroring_display_list_.empty()) {
     return false;
   }
-
-  // Software mirroring cannot coexist with hardware mirroring.
-  DCHECK(hardware_mirroring_display_id_list_.empty());
-  return true;
-}
-
-bool DisplayManager::IsInHardwareMirrorMode() const {
-  if (hardware_mirroring_display_id_list_.empty()) {
-    return false;
-  }
-
-  // Hardware mirroring is not visible to the display manager, the display mode
-  // should be EXTENDED.
-  DCHECK(multi_display_mode_ == EXTENDED);
-
-  // Hardware mirroring cannot coexist with software mirroring.
-  DCHECK(software_mirroring_display_list_.empty());
   return true;
 }
 
@@ -1564,15 +1535,11 @@ DisplayIdList DisplayManager::GetMirroringDestinationDisplayIdList() const {
   if (IsInSoftwareMirrorMode()) {
     return CreateDisplayIdList(software_mirroring_display_list_);
   }
-  if (IsInHardwareMirrorMode()) {
-    return hardware_mirroring_display_id_list_;
-  }
   return DisplayIdList();
 }
 
 void DisplayManager::ClearMirroringSourceAndDestination() {
   mirroring_source_id_ = kInvalidDisplayId;
-  hardware_mirroring_display_id_list_.clear();
   software_mirroring_display_list_.clear();
 }
 
@@ -1587,9 +1554,7 @@ void DisplayManager::SetUnifiedDesktopEnabled(bool enable) {
                                "mirror mode is active."
                              : "");
   unified_desktop_enabled_ = enable;
-  // There is no need to update the displays in mirror mode. Doing
-  // this in hardware mirroring mode can cause crash because display
-  // info in hardware mirroring comes from DisplayConfigurator.
+  // There is no need to update the displays in mirror mode.
   if (!IsInMirrorMode()) {
     ReconfigureDisplays();
   }
@@ -1686,9 +1651,7 @@ std::string DisplayManager::GetDisplayNameForId(int64_t id) const {
   return base::StringPrintf("Display %d", static_cast<int>(id));
 }
 
-bool DisplayManager::ShouldSetMirrorModeOn(
-    const DisplayIdList& new_id_list,
-    bool should_check_hardware_mirroring) {
+bool DisplayManager::ShouldSetMirrorModeOn(const DisplayIdList& new_id_list) {
   DCHECK(new_id_list.size() > 1);
   if (layout_store_->forced_mirror_mode_for_tablet()) {
     return true;
@@ -1720,8 +1683,7 @@ bool DisplayManager::ShouldSetMirrorModeOn(
   }
   // Mirror mode should remain unchanged as long as there are more than one
   // connected displays.
-  return IsInSoftwareMirrorMode() ||
-         (should_check_hardware_mirroring && IsInHardwareMirrorMode());
+  return IsInSoftwareMirrorMode();
 }
 
 void DisplayManager::SetMirrorMode(
@@ -1987,8 +1949,8 @@ bool DisplayManager::UpdateDisplayBounds(int64_t display_id,
   display_info_[display_id].SetBounds(new_bounds);
   // Don't notify observers if the mirrored window has changed.
   if (IsInSoftwareMirrorMode() &&
-      base::Contains(software_mirroring_display_list_, display_id,
-                     &Display::id)) {
+      std::ranges::contains(software_mirroring_display_list_, display_id,
+                            &Display::id)) {
     return false;
   }
 
@@ -2013,16 +1975,18 @@ bool DisplayManager::UpdateDisplayBounds(int64_t display_id,
   return true;
 }
 
-void DisplayManager::CreateMirrorWindowAsyncIfAny() {
+bool DisplayManager::CreateMirrorWindowAsyncIfAny() {
   // Do not post a task if the software mirroring doesn't exist, or
   // during initialization when compositor's init task isn't posted yet.
   // ash::Shell::Init() will call this after the compositor is initialized.
   if (software_mirroring_display_list_.empty() || !delegate_) {
-    return;
+    return false;
   }
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(&DisplayManager::CreateMirrorWindowIfAny,
                                 weak_ptr_factory_.GetWeakPtr()));
+
+  return true;
 }
 
 void DisplayManager::UpdateInternalManagedDisplayModeListForTest() {
@@ -2125,23 +2089,20 @@ void DisplayManager::CreateSoftwareMirroringDisplayInfo(
           destination_ids.insert(id);
         }
       } else {
-        // Select a default source display and treat all other connected
-        // displays as destination.
-        if (HasInternalDisplay()) {
-          // Use the internal display as mirroring source.
-          source_id = Display::InternalDisplayId();
-          if (!base::Contains(*display_info_list, source_id,
-                              &ManagedDisplayInfo::id)) {
-            // It is possible that internal display is removed (e.g. Use
-            // Chromebook in Dock mode with two or more external displays). In
-            // this case, we use the first connected display as mirroring
-            // source.
-            source_id = first_display_id_;
-          }
-        } else {
-          // Use the first connected display as mirroring source
+        // Select the primary display as the source display and treat all other
+        // connected displays as destination.
+        // Get primary display from layout as primary display may be changed.
+        const display::DisplayLayout& layout =
+            layout_store()->GetRegisteredDisplayLayout(
+                CreateDisplayIdList(*display_info_list));
+        source_id = layout.primary_id;
+        if (!std::ranges::contains(*display_info_list, source_id,
+                                   &ManagedDisplayInfo::id)) {
+          // It is possible that primary display is removed in the new display
+          // configuration.
           source_id = first_display_id_;
         }
+
         DCHECK(source_id != kInvalidDisplayId);
 
         for (auto& info : *display_info_list) {
@@ -2181,6 +2142,7 @@ void DisplayManager::CreateSoftwareMirroringDisplayInfo(
 
 void DisplayManager::CreateUnifiedDesktopDisplayInfo(
     DisplayInfoList* display_info_list) {
+  DCHECK(!display_info_list->empty());
   if (display_info_list->size() == 1) {
     return;
   }
@@ -2594,10 +2556,7 @@ void DisplayManager::ApplyDisplayLayout(DisplayLayout* layout,
 }
 
 void DisplayManager::RunPendingTasksForTest() {
-  if (software_mirroring_display_list_.empty()) {
-    return;
-  }
-
+  CHECK(!software_mirroring_display_list_.empty() && delegate_);
   base::RunLoop run_loop;
   created_mirror_window_ = run_loop.QuitClosure();
   run_loop.Run();
@@ -2615,8 +2574,9 @@ void DisplayManager::NotifyMetricsChanged(const Display& display,
     delegate_->UpdateDisplayMetrics(display, metrics);
   }
 
-  display_observers_.Notify(&DisplayObserver::OnDisplayMetricsChanged, display,
-                            metrics);
+  // TODO(crbug.com/484371187): Investigate if this can be non reentrant.
+  display_observers_.NotifyAllowReentrancyUntriaged(
+      &DisplayObserver::OnDisplayMetricsChanged, display, metrics);
 }
 
 void DisplayManager::NotifyDisplayAdded(const Display& display) {

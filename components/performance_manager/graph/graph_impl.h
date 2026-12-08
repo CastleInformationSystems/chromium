@@ -10,7 +10,6 @@
 #include <array>
 #include <map>
 #include <memory>
-#include <unordered_set>
 
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
@@ -48,9 +47,10 @@ class GraphImpl : public Graph {
   // FrameVisibilityVoter::OnFrameVisibilityChanged() can call
   // FrameNodeImpl::SetPriorityAndReason().)
   template <typename Observer>
-  using ObserverList = base::ObserverList<Observer,
-                                          /*check_empty=*/true,
-                                          /*allow_reentrancy=*/true>;
+  using ObserverList =
+      base::ObserverList<Observer,
+                         /*check_empty=*/true,
+                         base::ObserverListReentrancyPolicy::kAllowReentrancy>;
 
   GraphImpl();
   ~GraphImpl() override;

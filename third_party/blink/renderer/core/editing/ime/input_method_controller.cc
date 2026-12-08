@@ -26,11 +26,15 @@
 
 #include "third_party/blink/renderer/core/editing/ime/input_method_controller.h"
 
+#include <optional>
 #include <tuple>
 
+#include "base/feature_list.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
 #include "third_party/blink/public/web/web_frame_widget.h"
 #include "third_party/blink/public/web/web_local_frame.h"
+#include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/dom/element.h"
@@ -46,6 +50,7 @@
 #include "third_party/blink/renderer/core/editing/frame_selection.h"
 #include "third_party/blink/renderer/core/editing/ime/edit_context.h"
 #include "third_party/blink/renderer/core/editing/markers/document_marker_controller.h"
+#include "third_party/blink/renderer/core/editing/markers/spell_check_marker.h"
 #include "third_party/blink/renderer/core/editing/markers/suggestion_marker_properties.h"
 #include "third_party/blink/renderer/core/editing/reveal_selection_scope.h"
 #include "third_party/blink/renderer/core/editing/selection_template.h"
@@ -410,7 +415,7 @@ void InputMethodController::DispatchBeforeInputFromComposition(
     return;
   // TODO(editing-dev): Pass appropriate |ranges| after it's defined on spec.
   // http://w3c.github.io/editing/input-events.html#dom-inputevent-inputtype
-  const StaticRangeVector* ranges = nullptr;
+  const GCedStaticRangeVector* ranges = nullptr;
   if (auto* node = target->ToNode())
     ranges = TargetRangesForInputEvent(*node);
   InputEvent* before_input_event = InputEvent::CreateBeforeInput(
@@ -479,8 +484,10 @@ void InputMethodController::InsertTextDuringCompositionWithEvents(
       if (text.empty())
         TypingCommand::DeleteSelection(*frame.GetDocument(), 0);
       frame.GetDocument()->UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
-      TypingCommand::InsertText(*frame.GetDocument(), text, options,
-                                composition_type, is_incremental_insertion);
+      TypingCommand::InsertText(
+          *frame.GetDocument(), text, options,
+          EditCommand::PasswordEchoBehavior::kEchoIfPasswordEchoTouchEnabled,
+          composition_type, is_incremental_insertion);
       break;
     case TypingCommand::TextCompositionType::kTextCompositionCancel:
       // TODO(editing-dev): Use TypingCommand::insertText after TextEvent was
@@ -686,20 +693,55 @@ bool InputMethodController::CommitText(
     const String& text,
     const Vector<ImeTextSpan>& ime_text_spans,
     int relative_caret_position) {
+  bool result;
   if (HasComposition()) {
-    return ReplaceCompositionAndMoveCaret(text, relative_caret_position,
-                                          ime_text_spans);
+    result = ReplaceCompositionAndMoveCaret(text, relative_caret_position,
+                                            ime_text_spans);
+  } else {
+    result =
+        InsertTextAndMoveCaret(text, relative_caret_position, ime_text_spans);
   }
 
-  return InsertTextAndMoveCaret(text, relative_caret_position, ime_text_spans);
+  // 'compositionend' event handler could remove current frame.
+  if (result && IsAvailable()) {
+    if (Node* focused_element = GetDocument().FocusedElement()) {
+      if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache()) {
+        cache->HandleCommitText(focused_element, text.length());
+      }
+    }
+  }
+
+  return result;
+}
+
+bool InputMethodController::ReplaceTextAndKeepSelection(const String& text,
+                                                        PlainTextRange range) {
+  EventQueueScope scope;
+  const PlainTextRange old_selection(GetSelectionOffsets());
+  if (!SetSelectionOffsets(range)) {
+    return false;
+  }
+  if (!InsertText(text)) {
+    return false;
+  }
+
+  // TODO(editing-dev): The use of UpdateStyleAndLayout
+  // needs to be audited.  see http://crbug.com/590369 for more details.
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+
+  wtf_size_t selection_delta = text.length() - range.length();
+  wtf_size_t start = old_selection.Start();
+  wtf_size_t end = old_selection.End();
+  return SetSelectionOffsets(
+      {start >= range.End() ? start + selection_delta : start,
+       end >= range.End() ? end + selection_delta : end});
 }
 
 bool InputMethodController::ReplaceTextAndMoveCaret(
     const String& text,
     PlainTextRange range,
-    MoveCaretBehavior move_caret_behavior) {
+    int relative_caret_position) {
   EventQueueScope scope;
-  const PlainTextRange old_selection(GetSelectionOffsets());
   if (!SetSelectionOffsets(range))
     return false;
   if (!InsertText(text))
@@ -708,21 +750,9 @@ bool InputMethodController::ReplaceTextAndMoveCaret(
   // TODO(editing-dev): The use of UpdateStyleAndLayout
   // needs to be audited.  see http://crbug.com/590369 for more details.
   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
-  switch (move_caret_behavior) {
-    case MoveCaretBehavior::kMoveCaretAfterText: {
-      wtf_size_t absolute_caret_position = range.Start() + text.length();
-      return SetSelectionOffsets(
-          {absolute_caret_position, absolute_caret_position});
-    }
-    case MoveCaretBehavior::kDoNotMove: {
-      wtf_size_t selection_delta = text.length() - range.length();
-      wtf_size_t start = old_selection.Start();
-      wtf_size_t end = old_selection.End();
-      return SetSelectionOffsets(
-          {start >= range.End() ? start + selection_delta : start,
-           end >= range.End() ? end + selection_delta : end});
-    }
-  }
+  return SetSelectionOffsets(
+      {range.Start() + text.length() + relative_caret_position,
+       range.Start() + text.length() + relative_caret_position});
 }
 
 bool InputMethodController::ReplaceComposition(const String& text) {
@@ -837,6 +867,8 @@ void InputMethodController::AddImeTextSpans(
                 .SetBackgroundColor(ime_text_span.BackgroundColor())
                 .SetRemoveOnFinishComposing(
                     ime_text_span.NeedsRemovalOnFinishComposing())
+                .SetShouldHideSuggestionMenu(
+                    ime_text_span.ShouldHideSuggestionMenu())
                 .Build());
         break;
     }
@@ -968,7 +1000,8 @@ void InputMethodController::SetComposition(
     const String& text,
     const Vector<ImeTextSpan>& ime_text_spans,
     int selection_start,
-    int selection_end) {
+    int selection_end,
+    mojom::blink::ImeState ime_state) {
   RevealSelectionScope reveal_selection_scope(GetFrame());
 
   // Updates styles before setting selection for composition to prevent
@@ -1091,6 +1124,11 @@ void InputMethodController::SetComposition(
     composition_range_ = Range::Create(GetDocument());
   composition_range_->setStart(anchor_node, anchor_offset);
   composition_range_->setEnd(focus_node, focus_offset);
+  if (Node* focused_element = GetDocument().FocusedElement()) {
+    if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache()) {
+      cache->HandleSetComposition(focused_element, ime_state);
+    }
+  }
 
   if (anchor_node->GetLayoutObject()) {
     anchor_node->GetLayoutObject()->SetShouldDoFullPaintInvalidation();
@@ -1197,6 +1235,12 @@ void InputMethodController::SetCompositionFromExistingText(
     composition_range_ = Range::Create(GetDocument());
   composition_range_->setStart(range.StartPosition());
   composition_range_->setEnd(range.EndPosition());
+  if (Node* focused_element = GetDocument().FocusedElement()) {
+    if (AXObjectCache* cache = GetDocument().ExistingAXObjectCache()) {
+      cache->HandleSetComposition(focused_element,
+                                  mojom::blink::ImeState::kNone);
+    }
+  }
 
   DispatchCompositionUpdateEvent(GetFrame(), ComposingText());
 }
@@ -1497,6 +1541,7 @@ void InputMethodController::DeleteSurroundingText(int before, int after) {
   int selection_start = static_cast<int>(selection_offsets.Start());
   int selection_end = static_cast<int>(selection_offsets.End());
 
+  std::optional<PlainTextRange> overridden_selection = std::nullopt;
   // Select the text to be deleted before SelectionState::kStart.
   if (before > 0 && selection_start > 0) {
     // In case of exceeding the left boundary.
@@ -1512,6 +1557,18 @@ void InputMethodController::DeleteSurroundingText(int before, int after) {
 
     selection_end = selection_end - (selection_start - start);
     selection_start = start;
+
+    // The deletion above leaves the caret at [`start`, `start`], so to check if
+    // a listener changed the selection range we need to compare the start and
+    // end of the range against that value.
+    const PlainTextRange current_selection_offsets(GetSelectionOffsets());
+    if (!current_selection_offsets.IsNull() &&
+        (current_selection_offsets.Start() !=
+             static_cast<unsigned>(selection_start) ||
+         current_selection_offsets.End() !=
+             static_cast<unsigned>(selection_start))) {
+      overridden_selection.emplace(current_selection_offsets);
+    }
   }
 
   // Select the text to be deleted after SelectionState::kEnd.
@@ -1534,11 +1591,32 @@ void InputMethodController::DeleteSurroundingText(int before, int after) {
       return;
     if (!DeleteSelectionWithoutAdjustment())
       return;
+    const PlainTextRange current_selection_offsets(GetSelectionOffsets());
+    // The deletion above leaves the caret at [`end`, `end`], so to check if
+    // a listener changed the selection range we need to compare the start and
+    // end of the range against that value.
+    if (!current_selection_offsets.IsNull() &&
+        !overridden_selection.has_value() &&
+        (current_selection_offsets.Start() !=
+             static_cast<unsigned>(selection_end) ||
+         current_selection_offsets.End() !=
+             static_cast<unsigned>(selection_end))) {
+      overridden_selection.emplace(current_selection_offsets);
+    }
   }
 
   // TODO(editing-dev): The use of UpdateStyleAndLayout
   // needs to be audited.  see http://crbug.com/590369 for more details.
   GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+
+  // Check if the selection was modified by event listeners (e.g., via
+  // setSelectionRange in JavaScript). If so, respect the new selection
+  // instead of restoring the original one.
+  if (overridden_selection.has_value()) {
+    selection_start = overridden_selection->Start();
+    selection_end = overridden_selection->End();
+  }
+
   SetSelectionOffsets(PlainTextRange(selection_start, selection_end));
 }
 
@@ -1597,7 +1675,7 @@ void InputMethodController::ExtendSelectionAndReplace(
       PlainTextRange(
           std::max(static_cast<int>(selection_offsets.Start()) - before, 0),
           selection_offsets.End() + after),
-      MoveCaretBehavior::kMoveCaretAfterText);
+      /*relative_caret_position=*/0);
 }
 
 void InputMethodController::GetLayoutBounds(gfx::Rect* control_bounds,
@@ -1717,20 +1795,22 @@ int InputMethodController::TextInputFlags() const {
 
   int flags = 0;
 
-  const AtomicString& autocomplete =
-      element->FastGetAttribute(html_names::kAutocompleteAttr);
-  if (autocomplete == keywords::kOn) {
-    flags |= kWebTextInputFlagAutocompleteOn;
-  } else if (autocomplete == keywords::kOff) {
-    flags |= kWebTextInputFlagAutocompleteOff;
+  if (const AtomicString& autocomplete =
+          element->FastGetAttribute(html_names::kAutocompleteAttr)) {
+    if (EqualIgnoringAsciiCase(autocomplete, keywords::kOn)) {
+      flags |= kWebTextInputFlagAutocompleteOn;
+    } else if (EqualIgnoringAsciiCase(autocomplete, keywords::kOff)) {
+      flags |= kWebTextInputFlagAutocompleteOff;
+    }
   }
 
-  const AtomicString& autocorrect =
-      element->FastGetAttribute(html_names::kAutocorrectAttr);
-  if (autocorrect == keywords::kOn) {
-    flags |= kWebTextInputFlagAutocorrectOn;
-  } else if (autocorrect == keywords::kOff) {
-    flags |= kWebTextInputFlagAutocorrectOff;
+  if (const AtomicString& autocorrect =
+          element->FastGetAttribute(html_names::kAutocorrectAttr)) {
+    if (EqualIgnoringAsciiCase(autocorrect, keywords::kOn)) {
+      flags |= kWebTextInputFlagAutocorrectOn;
+    } else if (EqualIgnoringAsciiCase(autocorrect, keywords::kOff)) {
+      flags |= kWebTextInputFlagAutocorrectOff;
+    }
   }
 
   SpellcheckAttributeState spellcheck = element->GetSpellcheckAttributeState();
@@ -1996,6 +2076,47 @@ std::vector<ui::ImeTextSpan> InputMethodController::GetImeTextSpans() const {
     }
   }
 
+#if BUILDFLAG(IS_ANDROID)
+  if (base::FeatureList::IsEnabled(
+          blink::features::kAndroidSpellcheckFullApiBlink)) {
+    const HeapVector<std::pair<Member<const Text>, Member<DocumentMarker>>>&
+        spelling_node_marker_pairs =
+            GetDocument().Markers().MarkersIntersectingRange(
+                ToEphemeralRangeInFlatTree(range),
+                DocumentMarker::MarkerTypes::Misspelling());
+
+    for (const std::pair<Member<const Text>, Member<DocumentMarker>>&
+             node_marker_pair : spelling_node_marker_pairs) {
+      SpellCheckMarker* marker =
+          To<SpellCheckMarker>(node_marker_pair.second.Get());
+      const Text* node = node_marker_pair.first;
+
+      // Spelling markers can only be grammar or spelling type. Hence if not
+      // grammar then default to spelling.
+      const ImeTextSpan::Type type =
+          (marker->GetType() == DocumentMarker::kGrammar)
+              ? ImeTextSpan::Type::kGrammarSuggestion
+              : ImeTextSpan::Type::kMisspellingSuggestion;
+      Vector<String> suggestions =
+          marker->Description().SplitSkippingEmpty('\n');
+
+      const EphemeralRange& marker_ephemeral_range =
+          EphemeralRange(Position(node, marker->StartOffset()),
+                         Position(node, marker->EndOffset()));
+      const PlainTextRange& marker_plain_text_range =
+          cached_text_input_info_.GetPlainTextRange(marker_ephemeral_range);
+
+      ime_text_spans.emplace_back(
+          ImeTextSpan(type, marker_plain_text_range.Start(),
+                      marker_plain_text_range.End(), Color::kTransparent,
+                      ImeTextSpanThickness::kNone,
+                      ImeTextSpanUnderlineStyle::kNone, Color::kTransparent,
+                      Color::kTransparent, Color::kTransparent, false, false,
+                      suggestions, marker->ShouldHideSuggestionMenu())
+              .ToUiImeTextSpan());
+    }
+  }
+#endif
   return ime_text_spans;
 }
 

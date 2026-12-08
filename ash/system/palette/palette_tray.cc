@@ -4,6 +4,7 @@
 
 #include "ash/system/palette/palette_tray.h"
 
+#include <algorithm>
 #include <memory>
 
 #include "ash/accessibility/accessibility_controller.h"
@@ -34,7 +35,6 @@
 #include "ash/system/tray/tray_container.h"
 #include "ash/system/tray/tray_popup_utils.h"
 #include "ash/system/tray/tray_utils.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_macros.h"
@@ -269,7 +269,7 @@ bool PaletteTray::ShouldShowOnDisplay() {
     return false;
 
   const display::Display& display =
-      display::Screen::GetScreen()->GetDisplayNearestWindow(
+      display::Screen::Get()->GetDisplayNearestWindow(
           widget->GetNativeWindow());
 
   // Is there a TouchscreenDevice which targets this display or one of
@@ -286,7 +286,8 @@ bool PaletteTray::ShouldShowOnDisplay() {
 
   for (const ui::TouchscreenDevice& device :
        ui::DeviceDataManager::GetInstance()->GetTouchscreenDevices()) {
-    if (device.has_stylus && base::Contains(ids, device.target_display_id)) {
+    if (device.has_stylus &&
+        std::ranges::contains(ids, device.target_display_id)) {
       return true;
     }
   }
@@ -302,7 +303,7 @@ bool PaletteTray::IsWidgetOnInternalDisplay() {
     return false;
 
   const display::Display& display =
-      display::Screen::GetScreen()->GetDisplayNearestWindow(
+      display::Screen::Get()->GetDisplayNearestWindow(
           widget->GetNativeWindow());
 
   return display.IsInternal();
@@ -378,10 +379,13 @@ void PaletteTray::OnShellInitialized() {
       Shell::Get()->projector_controller();
   projector_session_observation_.Observe(
       projector_controller->projector_session());
+  annotator_controller_observation_.Observe(
+      Shell::Get()->annotator_controller());
 }
 
 void PaletteTray::OnShellDestroying() {
   projector_session_observation_.Reset();
+  annotator_controller_observation_.Reset();
 }
 
 void PaletteTray::OnDidApplyDisplayChanges() {
@@ -428,6 +432,10 @@ void PaletteTray::OnStylusStateChanged(ui::StylusState stylus_state) {
 
   // Don't do anything if the palette tray is not shown.
   if (!GetVisible())
+    return;
+
+  // Also check preferred visibility.
+  if (!visible_preferred())
     return;
 
   // Only respond on the internal display.
@@ -494,10 +502,24 @@ void PaletteTray::HidePaletteImmediately() {
 
 void PaletteTray::OnProjectorSessionActiveStateChanged(bool active) {
   is_palette_visibility_paused_ = active;
+  // If the projector session is active, the palette tray should be disabled and
+  // hidden.
   if (active) {
     DeactivateActiveTool();
     SetVisiblePreferred(false);
   } else {
+    UpdateIconVisibility();
+  }
+}
+
+void PaletteTray::OnAnnotatorStateChanged(bool enabled) {
+  if (enabled) {
+    // If the annotator is enabled, hide the palette tray. The marker remains
+    // the active tool.
+    DeactivateActiveTool();
+    SetVisiblePreferred(false);
+  } else {
+    // Once the annotator gets disabled, show the tray again.
     UpdateIconVisibility();
   }
 }
@@ -568,7 +590,7 @@ void PaletteTray::ShowBubble() {
   // Add palette tools.
   std::vector<PaletteToolView> views = palette_tool_manager_->CreateViews();
   for (const PaletteToolView& view : views) {
-    bubble_view->AddChildView(view.view.get());
+    bubble_view->AddChildViewRaw(view.view.get());
   }
 
   // Show the bubble.

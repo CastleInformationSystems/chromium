@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
@@ -26,8 +25,9 @@
 #include "extensions/renderer/bindings/js_runner.h"
 #include "gin/converter.h"
 #include "gin/data_object_builder.h"
-#include "gin/handle.h"
 #include "gin/per_context_data.h"
+#include "v8/include/cppgc/allocation.h"
+#include "v8/include/v8-cppgc.h"
 
 namespace extensions {
 
@@ -66,7 +66,7 @@ struct APIEventPerContextData : public base::SupportsUserData::Data {
   static APIEventPerContextData* GetFrom(v8::Local<v8::Context> context,
                                          CreatePerContextData should_create) {
     return GetPerContextData<APIEventPerContextData>(context, should_create,
-                                                     context->GetIsolate());
+                                                     v8::Isolate::GetCurrent());
   }
 };
 
@@ -80,8 +80,8 @@ void DispatchEvent(const v8::FunctionCallbackInfo<v8::Value>& info) {
   }
 
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
-  APIEventPerContextData* data =
-      APIEventPerContextData::GetFrom(context, kDontCreateIfMissing);
+  APIEventPerContextData* data = APIEventPerContextData::GetFrom(
+      context, CreatePerContextData::kDontCreateIfMissing);
   DCHECK(data);
 
   v8::Local<v8::Object> dispatch_data = info.Data().As<v8::Object>();
@@ -152,8 +152,8 @@ v8::Local<v8::Object> APIEventHandler::CreateEventInstance(
   // context directly.
   v8::Context::Scope context_scope(context);
 
-  APIEventPerContextData* data =
-      APIEventPerContextData::GetFrom(context, kCreateIfMissing);
+  APIEventPerContextData* data = APIEventPerContextData::GetFrom(
+      context, CreatePerContextData::kCreateIfMissing);
   DCHECK(data->emitters.find(event_name) == data->emitters.end());
 
   APIEventListeners::ListenersUpdated updated =
@@ -169,17 +169,13 @@ v8::Local<v8::Object> APIEventHandler::CreateEventInstance(
         supports_lazy_listeners, &listener_tracker_);
   }
 
-  gin::Handle<EventEmitter> emitter_handle =
-      gin::CreateHandle(context->GetIsolate(),
-                        new EventEmitter(supports_filters, std::move(listeners),
-                                         exception_handler_));
-  CHECK(!emitter_handle.IsEmpty());
-  v8::Local<v8::Value> emitter_value = emitter_handle.ToV8();
-  CHECK(emitter_value->IsObject());
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  auto* emitter = cppgc::MakeGarbageCollected<EventEmitter>(
+      isolate->GetCppHeap()->GetAllocationHandle(), supports_filters,
+      std::move(listeners), exception_handler_);
   v8::Local<v8::Object> emitter_object =
-      v8::Local<v8::Object>::Cast(emitter_value);
-  data->emitters[event_name] =
-      v8::Global<v8::Object>(context->GetIsolate(), emitter_object);
+      emitter->GetWrapper(isolate).ToLocalChecked();
+  data->emitters[event_name] = v8::Global<v8::Object>(isolate, emitter_object);
 
   return emitter_object;
 }
@@ -187,8 +183,8 @@ v8::Local<v8::Object> APIEventHandler::CreateEventInstance(
 v8::Local<v8::Object> APIEventHandler::CreateAnonymousEventInstance(
     v8::Local<v8::Context> context) {
   v8::Context::Scope context_scope(context);
-  APIEventPerContextData* data =
-      APIEventPerContextData::GetFrom(context, kCreateIfMissing);
+  APIEventPerContextData* data = APIEventPerContextData::GetFrom(
+      context, CreatePerContextData::kCreateIfMissing);
   bool supports_filters = false;
 
   // Anonymous events are not tracked, and thus don't need a name or a context
@@ -200,22 +196,21 @@ v8::Local<v8::Object> APIEventHandler::CreateAnonymousEventInstance(
           base::DoNothing(), empty_event_name,
           APIEventListeners::ContextOwnerIdGetter(), binding::kNoListenerMax,
           false, anonymous_listener_tracker);
-  gin::Handle<EventEmitter> emitter_handle =
-      gin::CreateHandle(context->GetIsolate(),
-                        new EventEmitter(supports_filters, std::move(listeners),
-                                         exception_handler_));
-  CHECK(!emitter_handle.IsEmpty());
-  v8::Local<v8::Object> emitter_object = emitter_handle.ToV8().As<v8::Object>();
-  data->anonymous_emitters.push_back(
-      v8::Global<v8::Object>(context->GetIsolate(), emitter_object));
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  auto* emitter = cppgc::MakeGarbageCollected<EventEmitter>(
+      isolate->GetCppHeap()->GetAllocationHandle(), supports_filters,
+      std::move(listeners), exception_handler_);
+  v8::Local<v8::Object> emitter_object =
+      emitter->GetWrapper(isolate).ToLocalChecked();
+  data->anonymous_emitters.emplace_back(isolate, emitter_object);
   return emitter_object;
 }
 
 void APIEventHandler::InvalidateCustomEvent(v8::Local<v8::Context> context,
                                             v8::Local<v8::Object> event) {
   EventEmitter* emitter = nullptr;
-  APIEventPerContextData* data =
-      APIEventPerContextData::GetFrom(context, kDontCreateIfMissing);
+  APIEventPerContextData* data = APIEventPerContextData::GetFrom(
+      context, CreatePerContextData::kDontCreateIfMissing);
   // This could happen if a port (or JS) invalidates an event following
   // context destruction.
   // TODO(devlin): Is it better to fail gracefully here, or track all these
@@ -224,7 +219,7 @@ void APIEventHandler::InvalidateCustomEvent(v8::Local<v8::Context> context,
     return;
   }
 
-  if (!gin::Converter<EventEmitter*>::FromV8(context->GetIsolate(), event,
+  if (!gin::Converter<EventEmitter*>::FromV8(v8::Isolate::GetCurrent(), event,
                                              &emitter)) {
     NOTREACHED();
   }
@@ -246,7 +241,7 @@ void APIEventHandler::InvalidateCustomEvent(v8::Local<v8::Context> context,
 
 void APIEventHandler::FireEventInContext(const std::string& event_name,
                                          v8::Local<v8::Context> context,
-                                         const base::Value::List& args,
+                                         const base::ListValue& args,
                                          mojom::EventFilteringInfoPtr filter) {
   // Don't bother converting arguments if there are no listeners.
   // NOTE(devlin): This causes a double data and EventEmitter lookup, since
@@ -262,23 +257,26 @@ void APIEventHandler::FireEventInContext(const std::string& event_name,
   std::unique_ptr<content::V8ValueConverter> converter =
       content::V8ValueConverter::Create();
 
-  v8::LocalVector<v8::Value> v8_args(context->GetIsolate());
+  v8::LocalVector<v8::Value> v8_args(v8::Isolate::GetCurrent());
   v8_args.reserve(args.size());
   for (const auto& arg : args) {
     v8_args.push_back(converter->ToV8Value(arg, context));
   }
 
   FireEventInContext(event_name, context, &v8_args, std::move(filter),
-                     JSRunner::ResultCallback());
+                     /*on_dispatched_callback=*/v8::Local<v8::Function>(),
+                     /*listener_error_callback=*/v8::Local<v8::Function>());
 }
 
-void APIEventHandler::FireEventInContext(const std::string& event_name,
-                                         v8::Local<v8::Context> context,
-                                         v8::LocalVector<v8::Value>* arguments,
-                                         mojom::EventFilteringInfoPtr filter,
-                                         JSRunner::ResultCallback callback) {
-  APIEventPerContextData* data =
-      APIEventPerContextData::GetFrom(context, kDontCreateIfMissing);
+void APIEventHandler::FireEventInContext(
+    const std::string& event_name,
+    v8::Local<v8::Context> context,
+    v8::LocalVector<v8::Value>* arguments,
+    mojom::EventFilteringInfoPtr filter,
+    v8::Local<v8::Function> on_dispatched_callback,
+    v8::Local<v8::Function> listener_error_callback) {
+  APIEventPerContextData* data = APIEventPerContextData::GetFrom(
+      context, CreatePerContextData::kDontCreateIfMissing);
   if (!data) {
     return;
   }
@@ -287,9 +285,10 @@ void APIEventHandler::FireEventInContext(const std::string& event_name,
   if (iter == data->emitters.end()) {
     return;
   }
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
   EventEmitter* emitter = nullptr;
-  gin::Converter<EventEmitter*>::FromV8(
-      context->GetIsolate(), iter->second.Get(context->GetIsolate()), &emitter);
+  gin::Converter<EventEmitter*>::FromV8(isolate, iter->second.Get(isolate),
+                                        &emitter);
   CHECK(emitter);
 
   auto massager_iter = data->massagers.find(event_name);
@@ -305,11 +304,14 @@ void APIEventHandler::FireEventInContext(const std::string& event_name,
       api_response_validator_->ValidateEvent(context, event_name, *arguments);
     }
 
-    emitter->Fire(context, arguments, std::move(filter), std::move(callback));
+    emitter->Fire(context, arguments, std::move(filter), on_dispatched_callback,
+                  listener_error_callback);
   } else {
-    DCHECK(!callback) << "Can't use an event callback with argument massagers.";
+    DCHECK(on_dispatched_callback.IsEmpty())
+        << "Can't use an event on dispatched callback with argument massagers.";
+    DCHECK(listener_error_callback.IsEmpty())
+        << "Can't use a listener error callback with argument massagers.";
 
-    v8::Isolate* isolate = context->GetIsolate();
     v8::HandleScope handle_scope(isolate);
     v8::Local<v8::Function> massager = massager_iter->second.Get(isolate);
 
@@ -354,16 +356,16 @@ void APIEventHandler::RegisterArgumentMassager(
     v8::Local<v8::Context> context,
     const std::string& event_name,
     v8::Local<v8::Function> massager) {
-  APIEventPerContextData* data =
-      APIEventPerContextData::GetFrom(context, kCreateIfMissing);
-  DCHECK(!base::Contains(data->massagers, event_name));
-  data->massagers[event_name].Reset(context->GetIsolate(), massager);
+  APIEventPerContextData* data = APIEventPerContextData::GetFrom(
+      context, CreatePerContextData::kCreateIfMissing);
+  DCHECK(!data->massagers.contains(event_name));
+  data->massagers[event_name].Reset(v8::Isolate::GetCurrent(), massager);
 }
 
 bool APIEventHandler::HasListenerForEvent(const std::string& event_name,
                                           v8::Local<v8::Context> context) {
-  APIEventPerContextData* data =
-      APIEventPerContextData::GetFrom(context, kDontCreateIfMissing);
+  APIEventPerContextData* data = APIEventPerContextData::GetFrom(
+      context, CreatePerContextData::kDontCreateIfMissing);
   if (!data) {
     return false;
   }
@@ -372,23 +374,24 @@ bool APIEventHandler::HasListenerForEvent(const std::string& event_name,
   if (iter == data->emitters.end()) {
     return false;
   }
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
   EventEmitter* emitter = nullptr;
-  gin::Converter<EventEmitter*>::FromV8(
-      context->GetIsolate(), iter->second.Get(context->GetIsolate()), &emitter);
+  gin::Converter<EventEmitter*>::FromV8(isolate, iter->second.Get(isolate),
+                                        &emitter);
   CHECK(emitter);
-  return emitter->GetNumListeners() > 0;
+  return emitter->HasListeners();
 }
 
 void APIEventHandler::InvalidateContext(v8::Local<v8::Context> context) {
   DCHECK(gin::PerContextData::From(context))
       << "Trying to invalidate an already-invalid context.";
-  APIEventPerContextData* data =
-      APIEventPerContextData::GetFrom(context, kDontCreateIfMissing);
+  APIEventPerContextData* data = APIEventPerContextData::GetFrom(
+      context, CreatePerContextData::kDontCreateIfMissing);
   if (!data) {
     return;
   }
 
-  v8::Isolate* isolate = context->GetIsolate();
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
   v8::HandleScope scope(isolate);
 
   // This loop *shouldn't* allow any self-modification (i.e., no listeners
@@ -417,22 +420,6 @@ void APIEventHandler::InvalidateContext(v8::Local<v8::Context> context) {
   // before the PerContextData is deleted. We have a check that guarantees that
   // no new EventEmitters are created after the PerContextData is deleted, so
   // no new emitters should be created after this point.
-}
-
-size_t APIEventHandler::GetNumEventListenersForTesting(
-    const std::string& event_name,
-    v8::Local<v8::Context> context) {
-  APIEventPerContextData* data =
-      APIEventPerContextData::GetFrom(context, kDontCreateIfMissing);
-  DCHECK(data);
-
-  auto iter = data->emitters.find(event_name);
-  CHECK(iter != data->emitters.end());
-  EventEmitter* emitter = nullptr;
-  gin::Converter<EventEmitter*>::FromV8(
-      context->GetIsolate(), iter->second.Get(context->GetIsolate()), &emitter);
-  CHECK(emitter);
-  return emitter->GetNumListeners();
 }
 
 }  // namespace extensions

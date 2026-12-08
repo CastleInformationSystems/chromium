@@ -12,6 +12,7 @@ import android.os.SystemClock;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 
+import org.chromium.build.annotations.EnsuresNonNullIf;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 
@@ -36,6 +37,10 @@ public class BinderCallsListener {
     private static final String TAG = "BinderCallsListener";
     private static final String PROXY_TRANSACT_LISTENER_CLASS_NAME =
             "android.os.Binder$ProxyTransactListener";
+    private static final String NON_ANDROID_INTERFACE = "NON_ANDROID_INTERFACE";
+    private static final String EMPTY_INTERFACE = "EMPTY_INTERFACE";
+    private static final String NULL_INTERFACE = "NULL_INTERFACE";
+    private static final String UNKNOWN_INTERFACE = "UNKNOWN_INTERFACE";
 
     private static @Nullable BinderCallsListener sInstance;
 
@@ -64,25 +69,42 @@ public class BinderCallsListener {
                 "android.os.IPowerManager",
                 // Used by Android code.
                 "android.content.IContentProvider",
+                "android.view.accessibility.IAccessibilityInteractionConnectionCallback",
                 "android.view.accessibility.IAccessibilityManager",
+                "android.view.contentcapture.IContentCaptureManager",
                 "android.os.IUserManager",
                 "android.hardware.devicestate.IDeviceStateManager",
                 "com.android.internal.telephony.ISub",
                 "com.android.internal.app.IAppOpsService",
+                "com.android.internal.app.IBatteryStats",
                 "android.view.IGraphicsStats",
                 "android.app.job.IJobCallback",
                 "android.app.trust.ITrustManager",
                 "android.media.IAudioService",
+                "com.android.internal.inputmethod.IImeTracker",
+                "com.android.internal.inputmethod.IInputMethodSession",
+                "com.android.internal.app.IVoiceInteractionManagerService",
+                "com.android.internal.textservice.ITextServicesManager",
+                // See https://crbug.com/407479092.
+                "com.android.internal.telephony.ITelephony",
+                "com.android.internal.infra.IAndroidFuture",
+                "com.android.internal.textservice.ISpellCheckerSession",
+                "com.android.internal.telecom.ITelecomService",
                 // Gets activity task ID during startup; cached.
                 "android.app.IActivityClientController",
                 // Used to check if stylus is enabled.
                 "com.android.internal.view.IInputMethodManager",
+                // Updates cursor anchor info - https://crbug.com/407792620.
+                "com.android.internal.view.IInputMethodSession",
                 // Registers content observers.
                 "android.content.IContentService",
                 // BackgroundTaskScheduler.
                 "android.app.job.IJobScheduler",
                 // ConnectivitiyManager#getNetworkInfo.
                 "android.net.IConnectivityManager",
+                // Used by NetworkActiveNotifier to change the underlying network state -
+                // https://crbug.com/407478223.
+                "android.net.ITetheringConnector",
                 // Used to get Window Insets.
                 "android.view.IWindowManager",
                 // Determines if specific permissions are revoked by policy.
@@ -102,7 +124,54 @@ public class BinderCallsListener {
                 // AppTask#getTaskInfo
                 "android.app.IAppTask",
                 // Used to determine if device can authenticate with a given level of strength.
-                "android.hardware.biometrics.IAuthService");
+                "android.hardware.biometrics.IAuthService",
+                // Context#getExternalFilesDirs for download directories.
+                "android.os.storage.IStorageManager",
+                // Watches changes to Android prefs backed up using Android KV backup.
+                "android.app.backup.IBackupManager",
+                // Used in test screenshots.
+                "android.app.IUiAutomationConnection",
+                // PowerMonitor#getCurrentThermalStatus.
+                "android.os.IThermalService",
+                // StrictMode#setVmPolicy. Only enabled for local builds and 1% of Dev users.
+                "android.os.INetworkManagementService",
+                // Records background restrictions imposed on Chrome by Android.
+                "android.app.usage.IUsageStatsManager",
+                // Used for EditText UI elements.
+                "android.view.autofill.IAutoFillManager",
+                // Used in MediaNotificationController - https://crbug.com/407575141.
+                "android.media.session.ISession",
+                // Used in LocationUtils to check if location is enabled -
+                // https://crbug.com/407576192.
+                "android.location.ILocationManager",
+                // Called when PhysicalDisplayAndroid creates the window context -
+                // https://crbug.com/407495299.
+                "android.companion.virtual.IVirtualDeviceManager",
+                // Stopping TextToSpeech - https://crbug.com/407493249.
+                "android.speech.tts.ITextToSpeechService",
+                // Creation of android.speech.tts.TextToSpeech - https://crbug.com/407618827.
+                "android.speech.tts.ITextToSpeechManager",
+                // Wraps CCT callbacks with a CustomTabsConnection#safeExtraCallback -
+                // https://crbug.com/407696847.
+                "android.support.customtabs.ICustomTabsCallback",
+                // CCT scroll events - https://crbug.com/407591642.
+                "android.support.customtabs.IEngagementSignalsCallback",
+                // Called onWindowFocusChanged - https://crbug.com/407570292.
+                "android.app.unipnp.IUnionManager",
+                // Checks if the Browser role is available to promote dialogs -
+                // https://crbug.com/407477867.
+                "android.app.role.IRoleManager",
+                // Quick Delete's haptic feedback - https://crbug.com/407955365.
+                "android.os.IVibratorService",
+                // Creates Smart Selection session - https://crbug.com/407821966.
+                "android.service.textclassifier.ITextClassifierService",
+                // Checks if Advanced Protection is enabled - https://crbug.com/407749727.
+                "android.security.advancedprotection.IAdvancedProtectionService",
+                // Web APK Notification permissions check - https://crbug.com/407749507.
+                "org.chromium.webapk.lib.runtime_library.IWebApkApi",
+                // Creating media sessions & router service - https://crbug.com/417686302.
+                "android.media.session.ISessionManager",
+                "android.media.IMediaRouterService");
     }
 
     private @Nullable Object mImplementation;
@@ -110,7 +179,7 @@ public class BinderCallsListener {
     private boolean mInstalled;
 
     @UiThread
-    public static @Nullable BinderCallsListener getInstance() {
+    public static BinderCallsListener getInstance() {
         ThreadUtils.assertOnUiThread();
 
         if (sInstance == null) sInstance = new BinderCallsListener();
@@ -128,10 +197,8 @@ public class BinderCallsListener {
                             mInvocationHandler);
             mImplementation = implementation;
         } catch (Exception e) {
-            // Undocumented API, do not fail if it changes. Pretend that it has been installed
-            // to not attempt it later.
+            // Undocumented API, do not fail if it changes.
             Log.w(TAG, "Failed to create the listener proxy. Has the framework changed?");
-            mInstalled = true;
         }
     }
 
@@ -150,6 +217,39 @@ public class BinderCallsListener {
     @UiThread
     public boolean installListener() {
         return installListener(mImplementation);
+    }
+
+    /** Returns whether the listener was successfully installed. */
+    @EnsuresNonNullIf("mInvocationHandler")
+    public boolean isInstalled() {
+        return mInvocationHandler != null && mInstalled;
+    }
+
+    /**
+     * Get the total time spent in Binder calls since the listener was installed, if it was
+     * installed.
+     *
+     * <p>NOTE: The current implementation of BinderCallsListener is *very* exhaustive. This method
+     * will include time spent in Binder calls that originated from outside of Chrome too.
+     *
+     * @return time spent in Binder calls in milliseconds since the listener was installed or -1L.
+     */
+    public long getTimeSpentInBinderCalls() {
+        if (!isInstalled()) return -1L;
+        return mInvocationHandler.getTimeSpentInBinderCalls();
+    }
+
+    /**
+     * Get the total number of Binder calls since the listener was installed, if it was installed.
+     *
+     * <p>NOTE: The current implementation of BinderCallsListener is *very* exhaustive. This method
+     * will include counts from Binder calls that originated from outside of Chrome too.
+     *
+     * @return count of Binder calls made since the listener was installed or -1.
+     */
+    public int getTotalBinderTransactionsCount() {
+        if (!isInstalled()) return -1;
+        return mInvocationHandler.getTotalTransactionsCount();
     }
 
     private boolean installListener(@Nullable Object listener) {
@@ -191,10 +291,37 @@ public class BinderCallsListener {
     }
 
     private static class InterfaceInvocationHandler implements InvocationHandler {
-        private @Nullable String mCurrentInterfaceDescriptor;
+        private String mCurrentInterfaceDescriptor = EMPTY_INTERFACE;
         private @Nullable BiConsumer<String, String> mObserver;
         private int mCurrentTransactionId;
+        private long mTotalTimeSpentInBinderCallsMillis;
         private long mCurrentTransactionStartTimeMillis;
+
+        private static boolean isAndroidBinderInterface(String interfaceDescriptor) {
+            return (interfaceDescriptor.startsWith("com.android.")
+                            && !interfaceDescriptor.startsWith("com.android.vending"))
+                    || interfaceDescriptor.startsWith("android.");
+        }
+
+        private String getInterfaceDescriptor(IBinder binder) {
+            try {
+                String interfaceDescriptor = binder.getInterfaceDescriptor();
+                return interfaceDescriptor == null
+                        ? NULL_INTERFACE
+                        : (interfaceDescriptor.isEmpty() ? EMPTY_INTERFACE : interfaceDescriptor);
+            } catch (RemoteException e) {
+                Log.w(TAG, "Unable to read interface descriptor.");
+            }
+            return UNKNOWN_INTERFACE;
+        }
+
+        public long getTimeSpentInBinderCalls() {
+            return mTotalTimeSpentInBinderCallsMillis;
+        }
+
+        public int getTotalTransactionsCount() {
+            return mCurrentTransactionId;
+        }
 
         @Override
         public @Nullable Object invoke(Object proxy, Method method, Object[] args) {
@@ -204,24 +331,33 @@ public class BinderCallsListener {
                     IBinder binder = (IBinder) args[0];
                     mCurrentTransactionId++;
                     mCurrentTransactionStartTimeMillis = SystemClock.uptimeMillis();
-                    try {
-                        mCurrentInterfaceDescriptor = binder.getInterfaceDescriptor();
-                    } catch (RemoteException e) {
-                        mCurrentInterfaceDescriptor = null;
+
+                    mCurrentInterfaceDescriptor = getInterfaceDescriptor(binder);
+                    // If we failed to read the interface descriptor, ignore it.
+                    if (mCurrentInterfaceDescriptor.equals(UNKNOWN_INTERFACE)) {
                         return null;
                     }
+                    boolean shouldTrackBinderIpc =
+                            !sSlowBinderCallAllowList.contains(mCurrentInterfaceDescriptor);
+                    if (!isAndroidBinderInterface(mCurrentInterfaceDescriptor)) {
+                        mCurrentInterfaceDescriptor = NON_ANDROID_INTERFACE;
+                        shouldTrackBinderIpc = false;
+                    }
 
-                    TraceEvent.begin("BinderCallsListener.invoke", mCurrentInterfaceDescriptor);
                     if (mObserver != null) {
                         mObserver.accept("onTransactStarted", mCurrentInterfaceDescriptor);
                     }
-                    if (!sSlowBinderCallAllowList.contains(mCurrentInterfaceDescriptor)) {
-                        return mCurrentTransactionId;
-                    }
-                    return null;
+
+                    return shouldTrackBinderIpc ? mCurrentTransactionId : null;
                 case "onTransactEnded":
-                    TraceEvent.end("BinderCallsListener.invoke", mCurrentInterfaceDescriptor);
+                    long transactionDurationMillis =
+                            SystemClock.uptimeMillis() - mCurrentTransactionStartTimeMillis;
+                    TraceEvent.instantAndroidIPC(
+                            "BinderCallsListener#" + mCurrentInterfaceDescriptor,
+                            transactionDurationMillis);
+                    mTotalTimeSpentInBinderCallsMillis += transactionDurationMillis;
                     if (mObserver != null) {
+                        assert mCurrentInterfaceDescriptor != null;
                         mObserver.accept("onTransactEnded", mCurrentInterfaceDescriptor);
                     }
 
@@ -230,15 +366,21 @@ public class BinderCallsListener {
                         return null;
                     }
 
-                    long transactionDurationMillis =
-                            SystemClock.uptimeMillis() - mCurrentTransactionStartTimeMillis;
-                    if (transactionDurationMillis >= LONG_BINDER_CALL_LIMIT_MILLIS) {
-                        Log.e(
-                                TAG,
-                                "Slow call on UI thread by: %s duration=%dms (max allowed: %dms)",
-                                mCurrentInterfaceDescriptor,
-                                transactionDurationMillis,
-                                LONG_BINDER_CALL_LIMIT_MILLIS);
+                    boolean shouldReportSlowCall =
+                            transactionDurationMillis >= LONG_BINDER_CALL_LIMIT_MILLIS;
+                    if (shouldReportSlowCall) {
+                        // If there was a new Binder call introduced, consider moving it to a
+                        // background thread if possible. If not, add it to the allow list.
+                        String message =
+                                "This is not a crash. BinderCallsListener detected a slow call on"
+                                        + " the UI thread by: "
+                                        + mCurrentInterfaceDescriptor
+                                        + " with duration="
+                                        + transactionDurationMillis
+                                        + "ms (max allowed: "
+                                        + LONG_BINDER_CALL_LIMIT_MILLIS
+                                        + "ms)";
+                        Log.w(TAG, message);
                     }
                     return null;
             }

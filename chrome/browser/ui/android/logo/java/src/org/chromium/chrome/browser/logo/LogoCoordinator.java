@@ -4,25 +4,44 @@
 
 package org.chromium.chrome.browser.logo;
 
+import static org.chromium.chrome.browser.logo.LogoUtils.getGoogleLogoDrawable;
+
 import android.content.Context;
-import android.view.View.MeasureSpec;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
+import android.view.ViewGroup.MarginLayoutParams;
+
+import androidx.annotation.ColorInt;
+import androidx.core.content.ContextCompat;
 
 import org.chromium.base.Callback;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.logo.LogoBridge.Logo;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
+import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo;
+import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorUtils;
+import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 
-/** Coordinator used to fetch and load logo image for Start surface and NTP.*/
-public class LogoCoordinator {
-    private final LogoMediator mMediator;
-    private final PropertyModel mLogoModel;
-    private LogoView mLogoView;
+import java.util.Objects;
 
-    // The default google logo that is shared across all NTPs.
-    static final CachedTintedBitmap sDefaultGoogleLogo =
-            new CachedTintedBitmap(R.drawable.google_logo, R.color.google_logo_tint_color);
+/** Coordinator used to fetch and load logo image for Start surface and NTP. */
+@NullMarked
+public class LogoCoordinator {
+    private final PropertyModel mLogoModel;
+    private LogoMediator mMediator;
+    private LogoView mLogoView;
+    private NtpCustomizationConfigManager.@Nullable HomepageStateListener mHomepageStateListener;
+    // The current tint color of logo if the DSE is Google. It is null when the default colorful
+    // Google logo is used.
+    private @Nullable Integer mLogoColor;
 
     /** Interface for the observers of the logo visibility change. */
     public interface VisibilityObserver {
@@ -37,29 +56,82 @@ public class LogoCoordinator {
      * @param logoView The view that shows the search provider logo.
      * @param onLogoAvailableCallback The callback for when logo is available.
      * @param visibilityObserver Observer object monitoring logo visibility.
-     * @param isLogoPolishFlagEnabled True if logo polish flag is enabled.
      */
     public LogoCoordinator(
             Context context,
             Callback<LoadUrlParams> logoClickedCallback,
             LogoView logoView,
             Callback<Logo> onLogoAvailableCallback,
-            VisibilityObserver visibilityObserver,
-            boolean isLogoPolishFlagEnabled) {
+            @Nullable VisibilityObserver visibilityObserver) {
         // TODO(crbug.com/40881870): This is weird that we're passing in our view,
         //  and we have to expose our view via getView. We shouldn't only have to do one of these.
         mLogoModel = new PropertyModel(LogoProperties.ALL_KEYS);
         mLogoView = logoView;
         PropertyModelChangeProcessor.create(mLogoModel, mLogoView, new LogoViewBinder());
-        mLogoModel.set(LogoProperties.LOGO_POLISH_FLAG_ENABLED, isLogoPolishFlagEnabled);
+
+        Drawable defaultGoogleLogoDrawable = getGoogleLogoDrawable(context);
+        mLogoColor =
+                NtpCustomizationUtils.setTintForDefaultGoogleLogo(
+                        context, defaultGoogleLogoDrawable);
+
         mMediator =
                 new LogoMediator(
-                        context,
                         logoClickedCallback,
                         mLogoModel,
                         onLogoAvailableCallback,
                         visibilityObserver,
-                        sDefaultGoogleLogo);
+                        defaultGoogleLogoDrawable);
+
+        // Should be called after mMediator is created.
+        maybeInitHomepageStateListener(context);
+    }
+
+    private void maybeInitHomepageStateListener(Context context) {
+        if (!NtpCustomizationUtils.isNtpThemeCustomizationEnabled()) {
+            return;
+        }
+
+        mHomepageStateListener =
+                new NtpCustomizationConfigManager.HomepageStateListener() {
+                    @Override
+                    public void onBackgroundImageChanged(
+                            Bitmap originalBitmap,
+                            BackgroundImageInfo backgroundImageInfo,
+                            boolean fromInitialization,
+                            int oldType,
+                            int newType) {
+                        maybeUpdateTintForDefaultGoogleLogo(
+                                context, newType, /* primaryColor= */ Color.WHITE);
+                    }
+
+                    @Override
+                    public void onBackgroundColorChanged(
+                            @Nullable NtpThemeColorInfo ntpThemeColorInfo,
+                            int backgroundColor,
+                            boolean fromInitialization,
+                            int oldType,
+                            int newType) {
+                        @ColorInt
+                        Integer primaryColor =
+                                ntpThemeColorInfo == null
+                                        ? null
+                                        : NtpThemeColorUtils.getPrimaryColorFromColorInfo(
+                                                context, ntpThemeColorInfo);
+                        maybeUpdateTintForDefaultGoogleLogo(context, newType, primaryColor);
+                    }
+
+                    @Override
+                    public void onBackgroundReset(@NtpBackgroundType int oldType) {
+                        if (oldType == NtpBackgroundType.DEFAULT) return;
+
+                        maybeUpdateTintForDefaultGoogleLogo(
+                                context, NtpBackgroundType.DEFAULT, /* primaryColor= */ null);
+                    }
+                };
+        // Skips being notified from NtpCustomizationConfigManager since the drawable has been
+        // tinted if necessary when the initial logo view is shown.
+        NtpCustomizationConfigManager.getInstance()
+                .addListener(mHomepageStateListener, context, /* skipNotify= */ true);
     }
 
     /**
@@ -80,29 +152,36 @@ public class LogoCoordinator {
     }
 
     /**
-     * @see LogoMediator#updateVisibility
-     */
-    public void updateVisibility(boolean animationEnabled) {
-        mMediator.updateVisibility(animationEnabled);
-    }
-
-    /**
      * @see LogoMediator#destroy
      */
+    @SuppressWarnings("NullAway")
     public void destroy() {
         mMediator.destroy();
         mLogoView.destroy();
         mLogoView = null;
+        if (mHomepageStateListener != null) {
+            NtpCustomizationConfigManager.getInstance().removeListener(mHomepageStateListener);
+            mHomepageStateListener = null;
+        }
     }
 
     /**
-     * Convenience method to call measure() on the logo view with MeasureSpecs converted from the
-     * given dimensions (in pixels) with MeasureSpec.EXACTLY.
+     * Sets the width of the logo view in LayoutParams and clears its margins. This should be called
+     * before the parent view's measure pass to avoid double measurement.
+     *
+     * @param widthPx The expected width of the logo view.
      */
-    public void measureExactlyLogoView(int widthPx) {
-        mLogoView.measure(
-                MeasureSpec.makeMeasureSpec(widthPx, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(mLogoView.getMeasuredHeight(), MeasureSpec.EXACTLY));
+    public void setLayoutWidth(int widthPx) {
+        MarginLayoutParams layoutParams = (MarginLayoutParams) mLogoView.getLayoutParams();
+        if (layoutParams.width == widthPx
+                && layoutParams.leftMargin == 0
+                && layoutParams.rightMargin == 0) {
+            return;
+        }
+
+        layoutParams.width = widthPx;
+        layoutParams.leftMargin = 0;
+        layoutParams.rightMargin = 0;
     }
 
     /** Jumps to the end of the logo view's cross-fading animation, if any.*/
@@ -138,19 +217,37 @@ public class LogoCoordinator {
     }
 
     /**
-     * Updates the logo size to use when logo polish is enabled.
+     * Updates the logo size to use when logo is a google doodle.
      *
-     * @param logoSizeForLogoPolish The logo size to use when logo polish is enabled.
+     * @param doodleSize The logo size to use when logo is a google doodle.
      */
-    public void setLogoSizeForLogoPolish(int logoSizeForLogoPolish) {
-        mLogoModel.set(LogoProperties.LOGO_SIZE_FOR_LOGO_POLISH, logoSizeForLogoPolish);
+    public void setDoodleSize(int doodleSize) {
+        mLogoModel.set(LogoProperties.DOODLE_SIZE, doodleSize);
     }
 
     /**
-     * @see LogoMediator#isLogoVisible
+     * Updates the default Google logo with a tint color if it is shown.
+     *
+     * @param context The context to get themed color.
+     * @param backgroundType The NTP's background theme type.
+     * @param primaryColor The primary color is selected.
      */
-    public boolean isLogoVisible() {
-        return mMediator.isLogoVisible();
+    private void maybeUpdateTintForDefaultGoogleLogo(
+            Context context,
+            @NtpBackgroundType int backgroundType,
+            @Nullable @ColorInt Integer primaryColor) {
+        // If the default Google logo isn't shown, returns here.
+        if (!mMediator.isDefaultGoogleLogoShown() || Objects.equals(mLogoColor, primaryColor)) {
+            return;
+        }
+
+        mLogoColor = primaryColor;
+        Drawable defaultGoogleLogoDrawable =
+                ContextCompat.getDrawable(context, R.drawable.ic_google_logo);
+        Drawable tintedDrawable =
+                NtpCustomizationUtils.getTintedGoogleLogoDrawableImpl(
+                        context, defaultGoogleLogoDrawable, backgroundType, primaryColor);
+        mMediator.updateDefaultGoogleLogo(tintedDrawable);
     }
 
     /**
@@ -172,5 +269,9 @@ public class LogoCoordinator {
 
     public void setOnLogoClickUrlForTesting(String onLogoClickUrl) {
         mMediator.setOnLogoClickUrlForTesting(onLogoClickUrl);
+    }
+
+    void setMediatorForTesting(LogoMediator mediator) {
+        mMediator = mediator;
     }
 }

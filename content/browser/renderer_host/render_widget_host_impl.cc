@@ -10,14 +10,12 @@
 #include <optional>
 #include <set>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "base/auto_reset.h"
 #include "base/check.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/debug/alias.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/files/file_path.h"
@@ -28,6 +26,7 @@
 #include "base/lazy_instance.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
+#include "base/memory/safety_checks.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
@@ -36,6 +35,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/time/default_tick_clock.h"
 #include "base/time/time.h"
 #include "base/trace_event/optional_trace_event.h"
@@ -46,6 +46,8 @@
 #include "cc/trees/browser_controls_params.h"
 #include "cc/trees/render_frame_metadata.h"
 #include "components/input/dispatch_to_renderer_callback.h"
+#include "components/input/features.h"
+#include "components/input/input_constants.h"
 #include "components/input/input_router_config_helper.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/input/render_input_router.mojom.h"
@@ -53,6 +55,7 @@
 #include "components/input/timeout_monitor.h"
 #include "components/input/utils.h"
 #include "components/viz/common/features.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/viz/host/host_frame_sink_manager.h"
 #include "content/browser/accessibility/browser_accessibility_state_impl.h"
 #include "content/browser/bad_message.h"
@@ -61,7 +64,6 @@
 #include "content/browser/compositor/surface_utils.h"
 #include "content/browser/devtools/devtools_instrumentation.h"
 #include "content/browser/file_system/browser_file_system_helper.h"
-#include "content/browser/file_system_access/file_system_access_manager_impl.h"
 #include "content/browser/gpu/compositor_util.h"
 #include "content/browser/renderer_host/agent_scheduling_group_host.h"
 #include "content/browser/renderer_host/data_transfer_util.h"
@@ -97,6 +99,7 @@
 #include "content/public/browser/render_widget_host_iterator.h"
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/tracked_element_observer.h"
 #include "content/public/common/content_constants.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
@@ -104,6 +107,7 @@
 #include "content/public/common/result_codes.h"
 #include "gpu/GLES2/gl2extchromium.h"
 #include "gpu/command_buffer/service/gpu_switches.h"
+#include "ipc/constants.mojom.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/system/platform_handle.h"
@@ -113,6 +117,7 @@
 #include "skia/ext/platform_canvas.h"
 #include "skia/ext/skia_utils_base.h"
 #include "storage/browser/file_system/isolated_context.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/blink/public/common/input/synthetic_web_input_event_builders.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/common/widget/constants.h"
@@ -120,6 +125,7 @@
 #include "third_party/blink/public/mojom/drag/drag.mojom.h"
 #include "third_party/blink/public/mojom/frame/intrinsic_sizing_info.mojom.h"
 #include "third_party/blink/public/mojom/input/touch_event.mojom.h"
+#include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 #include "ui/accessibility/platform/browser_accessibility_manager.h"
 #include "ui/base/clipboard/clipboard_constants.h"
 #include "ui/base/cursor/cursor.h"
@@ -177,9 +183,7 @@ bool g_check_for_pending_visual_properties_ack = true;
 // <process id, routing id>
 using RenderWidgetHostID = std::pair<int32_t, int32_t>;
 using RoutingIDWidgetMap =
-    std::unordered_map<RenderWidgetHostID,
-                       RenderWidgetHostImpl*,
-                       base::IntPairHash<RenderWidgetHostID>>;
+    absl::flat_hash_map<RenderWidgetHostID, RenderWidgetHostImpl*>;
 base::LazyInstance<RoutingIDWidgetMap>::DestructorAtExit
     g_routing_id_widget_map = LAZY_INSTANCE_INITIALIZER;
 
@@ -232,23 +236,24 @@ std::vector<DropData::Metadata> DropDataToMetaData(const DropData& drop_data) {
   std::vector<DropData::Metadata> metadata;
   if (drop_data.text) {
     metadata.push_back(DropData::Metadata::CreateForMimeType(
-        DropData::Kind::STRING, base::ASCIIToUTF16(ui::kMimeTypeText)));
+        DropData::Kind::STRING, ui::kMimeTypePlainText16));
   }
 
-  if (drop_data.url.is_valid()) {
+  if (!drop_data.url_infos.empty()) {
     metadata.push_back(DropData::Metadata::CreateForMimeType(
-        DropData::Kind::STRING, base::ASCIIToUTF16(ui::kMimeTypeURIList)));
+        DropData::Kind::STRING, ui::kMimeTypeUriList16));
   }
 
   if (drop_data.html) {
     metadata.push_back(DropData::Metadata::CreateForMimeType(
-        DropData::Kind::STRING, base::ASCIIToUTF16(ui::kMimeTypeHTML)));
+        DropData::Kind::STRING, ui::kMimeTypeHtml16));
   }
 
   // On Aura, filenames are available before drop.
   for (const auto& file_info : drop_data.filenames) {
     if (!file_info.path.empty()) {
-      metadata.push_back(DropData::Metadata::CreateForFilePath(file_info.path));
+      metadata.push_back(DropData::Metadata::CreateForFilePath(
+          file_info.path, file_info.display_name));
     }
   }
 
@@ -347,12 +352,11 @@ std::unique_ptr<RenderWidgetHostImpl> RenderWidgetHostImpl::Create(
     base::SafeRef<SiteInstanceGroup> site_instance_group,
     int32_t routing_id,
     bool hidden,
-    bool renderer_initiated_creation,
-    std::unique_ptr<FrameTokenMessageQueue> frame_token_message_queue) {
+    bool renderer_initiated_creation) {
   return base::WrapUnique(new RenderWidgetHostImpl(
       frame_tree, /*self_owned=*/false, frame_sink_id, delegate,
       std::move(site_instance_group), routing_id, hidden,
-      renderer_initiated_creation, std::move(frame_token_message_queue)));
+      renderer_initiated_creation));
 }
 
 // static
@@ -362,15 +366,13 @@ RenderWidgetHostImpl* RenderWidgetHostImpl::CreateSelfOwned(
     RenderWidgetHostDelegate* delegate,
     base::SafeRef<SiteInstanceGroup> site_instance_group,
     int32_t routing_id,
-    bool hidden,
-    std::unique_ptr<FrameTokenMessageQueue> frame_token_message_queue) {
+    bool hidden) {
   viz::FrameSinkId frame_sink_id =
       DefaultFrameSinkId(*site_instance_group, routing_id);
   return new RenderWidgetHostImpl(frame_tree, /*self_owned=*/true,
                                   frame_sink_id, delegate,
                                   std::move(site_instance_group), routing_id,
-                                  hidden, /*renderer_initiated_creation=*/true,
-                                  std::move(frame_token_message_queue));
+                                  hidden, /*renderer_initiated_creation=*/true);
 }
 
 RenderWidgetHostImpl::RenderWidgetHostImpl(
@@ -381,8 +383,7 @@ RenderWidgetHostImpl::RenderWidgetHostImpl(
     base::SafeRef<SiteInstanceGroup> site_instance_group,
     int32_t routing_id,
     bool hidden,
-    bool renderer_initiated_creation,
-    std::unique_ptr<FrameTokenMessageQueue> frame_token_message_queue)
+    bool renderer_initiated_creation)
     : frame_tree_(frame_tree),
       self_owned_(self_owned),
       waiting_for_init_(renderer_initiated_creation),
@@ -395,14 +396,15 @@ RenderWidgetHostImpl::RenderWidgetHostImpl(
       last_view_screen_rect_(kInvalidScreenRect),
       last_window_screen_rect_(kInvalidScreenRect),
       new_content_rendering_delay_(blink::kNewContentRenderingDelay),
-      frame_token_message_queue_(std::move(frame_token_message_queue)),
+      hung_renderer_delay_(input::features::kRendererHangWatcherDelay.Get()),
       render_frame_metadata_provider_(
 #if BUILDFLAG(IS_MAC)
-          ui::WindowResizeHelperMac::Get()->task_runner(),
+          ui::WindowResizeHelperMac::Get()->task_runner()
 #else
-          GetUIThreadTaskRunner({BrowserTaskType::kUserInput}),
+          GetUIThreadTaskRunner({BrowserTaskType::kUserInput})
 #endif
-          frame_token_message_queue_.get()),
+              ,
+          this),
       frame_sink_id_(frame_sink_id),
       compositor_metric_recorder_(
           (frame_tree && frame_tree->is_primary())
@@ -414,11 +416,8 @@ RenderWidgetHostImpl::RenderWidgetHostImpl(
   // The page should be hidden during prerendering.
   CHECK(!frame_tree_ || !frame_tree_->is_prerendering() || hidden);
 
-  CHECK(frame_token_message_queue_);
-  frame_token_message_queue_->Init(this);
-
   CHECK(delegate_);
-  CHECK_NE(MSG_ROUTING_NONE, routing_id_);
+  CHECK_NE(IPC::mojom::kRoutingIdNone, routing_id_);
   CHECK(base::ThreadPoolInstance::Get());
 
   AddInputEventObserver(BrowserAccessibilityStateImpl::GetInstance());
@@ -468,7 +467,9 @@ RenderWidgetHostImpl::RenderWidgetHostImpl(
   render_frame_metadata_provider_.AddObserver(this);
 
   if (!hidden) {
-    first_shown_time_ = base::TimeTicks::Now();
+    latest_shown_time_ = base::TimeTicks::Now();
+    first_shown_time_ = latest_shown_time_;
+    NotifyVizOfPageVisibilityUpdates();
   }
 }
 
@@ -702,6 +703,17 @@ void RenderWidgetHostImpl::SetIntersectsViewport(bool intersects) {
   UpdatePriority();
 }
 
+void RenderWidgetHostImpl::SetShouldContributePriorityToProcess(
+    bool should_contribute_priority_to_process) {
+  if (should_contribute_priority_to_process_ ==
+      should_contribute_priority_to_process) {
+    return;
+  }
+  should_contribute_priority_to_process_ =
+      should_contribute_priority_to_process;
+  UpdatePriority();
+}
+
 void RenderWidgetHostImpl::UpdatePriority() {
   if (!destroyed_) {
     GetProcess()->UpdateClientPriority(this);
@@ -827,6 +839,10 @@ void RenderWidgetHostImpl::SetIsLoading(bool is_loading) {
   }
 }
 
+void RenderWidgetHostImpl::SimulateUserInteraction(const WebInputEvent& event) {
+  delegate_->SimulateUserInteraction(this, event);
+}
+
 void RenderWidgetHostImpl::WasHidden() {
   if (is_hidden_) {
     return;
@@ -864,6 +880,8 @@ void RenderWidgetHostImpl::WasHidden() {
   // Tell the RenderProcessHost we were hidden.
   GetProcess()->UpdateClientPriority(this);
 
+  NotifyVizOfPageVisibilityUpdates();
+
   for (auto& observer : observers_) {
     observer.RenderWidgetHostVisibilityChanged(this, false);
   }
@@ -879,13 +897,12 @@ void RenderWidgetHostImpl::WasShown(
     return;
   }
 
-  TRACE_EVENT_WITH_FLOW0("renderer_host", "RenderWidgetHostImpl::WasShown",
-                         routing_id_, TRACE_EVENT_FLAG_FLOW_OUT);
+  TRACE_EVENT("renderer_host", "RenderWidgetHostImpl::WasShown");
   is_hidden_ = false;
-
+  latest_shown_time_ = base::TimeTicks::Now();
   if (!was_ever_shown_) {
     was_ever_shown_ = true;
-    first_shown_time_ = base::TimeTicks::Now();
+    first_shown_time_ = latest_shown_time_;
   }
 
   // If we navigated in background, clear the displayed graphics of the
@@ -893,7 +910,7 @@ void RenderWidgetHostImpl::WasShown(
   // TODO(crbug.com/40249421): Checking if there is a content rendering timeout
   // running isn't ideal for seeing if the tab navigated in the background.
   ForceFirstFrameAfterNavigationTimeout();
-  RestartInputEventAckTimeoutIfNecessary();
+  RestartRenderInputRouterInputEventAckTimeout();
 
   // This methods avoids running when the widget is hidden, so we run it here
   // once it is no longer hidden.
@@ -901,7 +918,15 @@ void RenderWidgetHostImpl::WasShown(
   // SendScreenRects() and SynchronizeVisualProperties() should happen
   // together as one message, but we send them back-to-back for now so that
   // all state gets to the renderer as close together as possible.
-  SynchronizeVisualProperties();
+  //
+  // If we are evicted we need to unthrottle the synchronization. The pending
+  // ack could have been set after we were hidden. We need to always sync the
+  // new `viz::LocalSurfaceId` to restore from being evicted.
+  if (view_->is_evicted()) {
+    SynchronizeVisualPropertiesIgnoringPendingAck();
+  } else {
+    SynchronizeVisualProperties();
+  }
 
   CHECK(!pending_show_params_);
   if (!waiting_for_init_) {
@@ -915,6 +940,8 @@ void RenderWidgetHostImpl::WasShown(
   view_->reset_is_evicted();
 
   GetProcess()->UpdateClientPriority(this);
+
+  NotifyVizOfPageVisibilityUpdates();
 
   for (auto& observer : observers_) {
     observer.RenderWidgetHostVisibilityChanged(this, true);
@@ -1323,12 +1350,12 @@ bool RenderWidgetHostImpl::SynchronizeVisualProperties(
   // TODO(jonross): Untangle startup so that we don't have this invalid partial
   // state. (https://crbug.com/1185286) (https://crbug.com/419087)
   if (visual_properties->local_surface_id.has_value()) {
-    TRACE_EVENT_WITH_FLOW2(
+    TRACE_EVENT_INSTANT(
         TRACE_DISABLED_BY_DEFAULT("viz.surface_id_flow"),
         "RenderWidgetHostImpl::SynchronizeVisualProperties send message",
-        visual_properties->local_surface_id->submission_trace_id(),
-        TRACE_EVENT_FLAG_FLOW_OUT, "message",
-        "WidgetMsg_SynchronizeVisualProperties", "local_surface_id",
+        perfetto::Flow::ProcessScoped(
+            visual_properties->local_surface_id->submission_trace_id()),
+        "message", "WidgetMsg_SynchronizeVisualProperties", "local_surface_id",
         visual_properties->local_surface_id->ToString());
   }
   visual_properties_ack_pending_ =
@@ -1476,27 +1503,35 @@ void RenderWidgetHostImpl::ViewDestroyed() {
   SetView(nullptr);
 }
 
-bool RenderWidgetHostImpl::RequestRepaintForTesting() {
+bool RenderWidgetHostImpl::RequestRepaintOnNewSurface() {
   if (!view_) {
     return false;
   }
 
-  return view_->RequestRepaintForTesting();
+  return view_->RequestRepaintOnNewSurface();
 }
 
 void RenderWidgetHostImpl::RenderProcessBlockedStateChanged(bool blocked) {
-  if (blocked) {
-    GetRenderInputRouter()->StopInputEventAckTimeout();
-  } else {
-    RestartInputEventAckTimeoutIfNecessary();
+  GetRenderInputRouter()->RenderProcessBlockedStateChanged(blocked);
+}
+
+void RenderWidgetHostImpl::NotifyVizOfPageVisibilityUpdates() {
+  if (auto* delegate_remote =
+          mojo_rir_delegate_impl_.GetRenderInputRouterDelegateRemote()) {
+    delegate_remote->NotifyVisibilityChanged(frame_sink_id_, is_hidden_);
   }
 }
 
-void RenderWidgetHostImpl::RestartInputEventAckTimeoutIfNecessary() {
+void RenderWidgetHostImpl::RestartRenderInputRouterInputEventAckTimeout() {
   if (is_hidden_) {
     return;
   }
-
+  // Notifies RenderInputRouters on both browser and VizCompositor to restart
+  // their input event ack timers.
+  if (auto* remote =
+          mojo_rir_delegate_impl_.GetRenderInputRouterDelegateRemote()) {
+    remote->RestartInputEventAckTimeoutIfNecessary(GetFrameSinkId());
+  }
   GetRenderInputRouter()->RestartInputEventAckTimeoutIfNecessary();
 }
 
@@ -1552,13 +1587,13 @@ void RenderWidgetHostImpl::ForwardMouseEventWithLatencyInfo(
   TRACE_EVENT2("input", "RenderWidgetHostImpl::ForwardMouseEvent", "x",
                mouse_event.PositionInWidget().x(), "y",
                mouse_event.PositionInWidget().y());
+  // Input comes from the OS (trusted) and is critical for user interaction, we
+  // exclude free-d memory from additional safety checks.
+  // TODO(crbug.com/478562227): Optimize and remove if possible.
+  base::ScopedSafetyChecksExclusion excluded;
 
   CHECK_GE(mouse_event.GetType(), WebInputEvent::Type::kMouseTypeFirst);
   CHECK_LE(mouse_event.GetType(), WebInputEvent::Type::kMouseTypeLast);
-
-  if (delegate_ && delegate_->PreHandleMouseEvent(mouse_event)) {
-    return;
-  }
 
   for (auto& mouse_event_callback : mouse_event_callbacks_) {
     if (mouse_event_callback.Run(mouse_event)) {
@@ -1601,6 +1636,10 @@ void RenderWidgetHostImpl::ForwardWheelEventWithLatencyInfo(
     const ui::LatencyInfo& latency) {
   TRACE_EVENT2("input", "RenderWidgetHostImpl::ForwardWheelEvent", "dx",
                wheel_event.delta_x, "dy", wheel_event.delta_y);
+  // Input comes from the OS (trusted) and is critical for user interaction, we
+  // exclude free-d memory from additional safety checks.
+  // TODO(crbug.com/478562227): Optimize and remove if possible.
+  base::ScopedSafetyChecksExclusion excluded;
 
   if (IsIgnoringWebInputEvents(wheel_event)) {
     return;
@@ -1665,6 +1704,10 @@ void RenderWidgetHostImpl::ForwardKeyboardEventWithCommands(
     const ui::LatencyInfo& latency,
     std::vector<blink::mojom::EditCommandPtr> commands,
     bool* update_event) {
+  // Input comes from the OS (trusted) and is critical for user interaction, we
+  // exclude free-d memory from additional safety checks.
+  // TODO(crbug.com/478562227): Optimize and remove if possible.
+  base::ScopedSafetyChecksExclusion excluded;
   CHECK(WebInputEvent::IsKeyboardEventType(key_event.GetType()));
 
   TRACE_EVENT0("input", "RenderWidgetHostImpl::ForwardKeyboardEvent");
@@ -1835,7 +1878,7 @@ input::InputRouter* RenderWidgetHostImpl::input_router() {
 
 void RenderWidgetHostImpl::AddKeyPressEventCallback(
     const KeyPressEventCallback& callback) {
-  CHECK(!base::Contains(key_press_event_callbacks_, callback));
+  CHECK(!std::ranges::contains(key_press_event_callbacks_, callback));
   key_press_event_callbacks_.push_back(callback);
 }
 
@@ -1846,7 +1889,7 @@ void RenderWidgetHostImpl::RemoveKeyPressEventCallback(
 
 void RenderWidgetHostImpl::AddMouseEventCallback(
     const MouseEventCallback& callback) {
-  CHECK(!base::Contains(mouse_event_callbacks_, callback));
+  CHECK(!std::ranges::contains(mouse_event_callbacks_, callback));
   mouse_event_callbacks_.push_back(callback);
 }
 
@@ -1857,7 +1900,7 @@ void RenderWidgetHostImpl::RemoveMouseEventCallback(
 
 void RenderWidgetHostImpl::AddSuppressShowingImeCallback(
     const SuppressShowingImeCallback& callback) {
-  CHECK(!base::Contains(suppress_showing_ime_callbacks_, callback));
+  CHECK(!std::ranges::contains(suppress_showing_ime_callbacks_, callback));
   suppress_showing_ime_callbacks_.push_back(callback);
 }
 
@@ -1881,6 +1924,16 @@ void RenderWidgetHostImpl::AddInputEventObserver(
 void RenderWidgetHostImpl::RemoveInputEventObserver(
     RenderWidgetHost::InputEventObserver* observer) {
   input_event_observers_.RemoveObserver(observer);
+}
+
+void RenderWidgetHostImpl::AddTrackedElementObserver(
+    TrackedElementObserver* observer) {
+  tracked_element_observers_.AddObserver(observer);
+}
+
+void RenderWidgetHostImpl::RemoveTrackedElementObserver(
+    TrackedElementObserver* observer) {
+  tracked_element_observers_.RemoveObserver(observer);
 }
 
 void RenderWidgetHostImpl::AddObserver(RenderWidgetHostObserver* observer) {
@@ -2034,7 +2087,9 @@ void RenderWidgetHostImpl::DragSourceSystemDragEnded() {
 void RenderWidgetHostImpl::FilterDropData(DropData* drop_data) {
   drop_data->view_id = GetRoutingID();
 
-  GetProcess()->FilterURL(true, &drop_data->url);
+  for (auto& url_info : drop_data->url_infos) {
+    GetProcess()->FilterURL(true, &url_info.url);
+  }
   if (drop_data->did_originate_from_renderer) {
     drop_data->filenames.clear();
   }
@@ -2072,19 +2127,42 @@ void RenderWidgetHostImpl::InsertVisualStateCallback(
       mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback), false)));
 }
 
+void RenderWidgetHostImpl::SetHungRendererDelay(const base::TimeDelta& delay) {
+  hung_renderer_delay_ = delay;
+  GetRenderInputRouter()->SetHungRendererDelay(delay);
+}
+
+base::TimeDelta RenderWidgetHostImpl::GetHungRendererDelayForTesting() {
+  return hung_renderer_delay_;
+}
+
 RenderProcessHostPriorityClient::Priority RenderWidgetHostImpl::GetPriority() {
   RenderProcessHostPriorityClient::Priority priority = {
-      is_hidden_,
-      frame_depth_,
-      intersects_viewport_,
+      is_hidden_,  frame_depth_, intersects_viewport_, is_discarding_,
 #if BUILDFLAG(IS_ANDROID)
       importance_,
 #endif
   };
-  if (owner_delegate_ &&
-      !owner_delegate_->ShouldContributePriorityToProcess()) {
+  bool should_contribute = should_contribute_priority_to_process_;
+  if (owner_delegate_ && !owner_delegate_->IsMainFrameActive()) {
+    // If this RenderWidgetHost is owned by a RenderViewHost which does not
+    // have an active main frame, it should not contribute to the priority of
+    // the process. This can happen for an OOPIF which not only has its own
+    // RenderWidgetHost, but also has an inactive RenderViewHost in its
+    // SiteInstance, and that RenderViewHost owns another unused
+    // RenderWidgetHost which is what's being excluded here.
+    should_contribute = false;
+  }
+
+#if BUILDFLAG(IS_ANDROID)
+  // should_contribute represents whether the RenderWidgetHost is active or not.
+  // For example, RenderWidgetHost is inactive if it is in BFCache.
+  priority.has_active_clients = should_contribute;
+#endif
+  if (!should_contribute) {
     priority.is_hidden = true;
     priority.frame_depth = RenderProcessHostImpl::kMaxFrameDepthForPriority;
+    priority.is_discarding = false;
 #if BUILDFLAG(IS_ANDROID)
     priority.importance = ChildProcessImportance::NORMAL;
 #endif
@@ -2130,7 +2208,20 @@ void RenderWidgetHostImpl::GetSnapshotFromBrowser(
   if (from_surface) {
     pending_surface_browser_snapshots_.insert(
         std::make_pair(snapshot_id, std::move(callback)));
-    RequestForceRedraw(snapshot_id);
+    if (base::FeatureList::IsEnabled(features::kCDPScreenshotNewSurface)) {
+      // 1. Force content redraw in the renderer.
+      blink_widget_->ForceRedraw(base::DoNothing());
+      // 2. Force a repaint to ensure that surface is updated.
+      RequestRepaintOnNewSurface();
+      // 3. Create a copy request from the newest surface. This
+      // should wait until the requested repaint has arrived.
+      GetView()->CopyFromSurface(
+          gfx::Rect(), gfx::Size(), base::TimeDelta(),
+          base::BindOnce(&RenderWidgetHostImpl::OnSnapshotFromSurfaceReceived,
+                         weak_factory_.GetWeakPtr(), snapshot_id, 0));
+    } else {
+      RequestForceRedraw(snapshot_id);
+    }
     return;
   }
 
@@ -2240,7 +2331,7 @@ void RenderWidgetHostImpl::ResetStateForCreatedRenderWidget(
   // is working properly.
   SetupInputRouter();
 
-  frame_token_message_queue_->Reset();
+  render_frame_metadata_provider_.ResetFrameTokenMessageQueue();
 }
 
 void RenderWidgetHostImpl::UpdateTextDirection(
@@ -2262,11 +2353,12 @@ void RenderWidgetHostImpl::ImeSetComposition(
     const std::vector<ui::ImeTextSpan>& ime_text_spans,
     const gfx::Range& replacement_range,
     int selection_start,
-    int selection_end) {
+    int selection_end,
+    blink::mojom::ImeState ime_state) {
   // Passing null callback since it is only needed for Devtools
   GetWidgetInputHandler()->ImeSetComposition(
       text, ime_text_spans, replacement_range, selection_start, selection_end,
-      base::OnceClosure());
+      ime_state, base::OnceClosure());
 #if BUILDFLAG(IS_ANDROID)
   for (auto& observer : ime_input_event_observers_) {
     observer.OnImeSetComposingTextEvent(text);
@@ -2303,20 +2395,18 @@ void RenderWidgetHostImpl::ImeCancelComposition() {
   // Passing null callback since it is only needed for Devtools
   GetWidgetInputHandler()->ImeSetComposition(
       std::u16string(), std::vector<ui::ImeTextSpan>(),
-      gfx::Range::InvalidRange(), 0, 0, base::OnceClosure());
+      gfx::Range::InvalidRange(), 0, 0, blink::mojom::ImeState::kNone,
+      base::OnceClosure());
 }
 
 void RenderWidgetHostImpl::RejectPointerLockOrUnlockIfNecessary(
     blink::mojom::PointerLockResult reason) {
-  CHECK(!pending_pointer_lock_request_ || !IsPointerLocked());
+  CHECK(!request_pointer_lock_callback_ || !IsPointerLocked());
   CHECK(reason != blink::mojom::PointerLockResult::kSuccess);
-  if (pending_pointer_lock_request_) {
-    CHECK(request_pointer_lock_callback_);
-    pending_pointer_lock_request_ = false;
+  if (request_pointer_lock_callback_) {
     pointer_lock_raw_movement_ = false;
     std::move(request_pointer_lock_callback_)
         .Run(reason, /*context=*/mojo::NullRemote());
-
   } else if (IsPointerLocked()) {
     view_->UnlockPointer();
   }
@@ -2343,7 +2433,7 @@ void RenderWidgetHostImpl::OnMouseEventAck(
   // by the renderer. eg. Back/Forward mouse buttons.
   if (delegate_ &&
       ack_result != blink::mojom::InputEventResultState::kConsumed &&
-      !is_hidden()) {
+      !IsHidden()) {
     delegate_->HandleMouseEvent(mouse_event.event);
   }
 }
@@ -2421,14 +2511,23 @@ void RenderWidgetHostImpl::Destroy(bool also_delete) {
   }
 }
 
-void RenderWidgetHostImpl::OnInputEventAckTimeout() {
+void RenderWidgetHostImpl::OnInputEventAckTimeout(
+    base::TimeTicks ack_timeout_ts) {
   if (is_hidden_) {
     return;
   }
+
+  // If a widget's visibility changed mid-input sequence handling and an ack
+  // later times out, defer marking the renderer unresponsive until the widget
+  // has been shown for at least `hung_renderer_delay_`.
+  if ((ack_timeout_ts - latest_shown_time_) < hung_renderer_delay_) {
+    return;
+  }
+
   RendererIsUnresponsive(
       RendererIsUnresponsiveReason::kOnInputEventAckTimeout,
       base::BindRepeating(
-          &RenderWidgetHostImpl::RestartInputEventAckTimeoutIfNecessary,
+          &RenderWidgetHostImpl::RestartRenderInputRouterInputEventAckTimeout,
           weak_factory_.GetWeakPtr()));
 }
 
@@ -2438,7 +2537,7 @@ void RenderWidgetHostImpl::RendererIsUnresponsive(
   is_unresponsive_ = true;
 
   base::UmaHistogramEnumeration("Renderer.Unresponsive.Reason", reason);
-  if (is_hidden()) {
+  if (IsHidden()) {
     base::UmaHistogramEnumeration("Renderer.Unresponsive.Reason.NotVisible",
                                   reason);
   } else {
@@ -2461,6 +2560,17 @@ void RenderWidgetHostImpl::RendererIsResponsive() {
     if (delegate_) {
       delegate_->RendererResponsive(this);
     }
+  }
+}
+
+void RenderWidgetHostImpl::DidOverscroll(
+    blink::mojom::DidOverscrollParamsPtr params) {
+  if (view_) {
+    ui::DidOverscrollParams overscroll_params = {
+        params->accumulated_overscroll, params->latest_overscroll_delta,
+        params->current_fling_velocity, params->causal_event_viewport_point,
+        params->overscroll_behavior,    params->source_device};
+    view_->DidOverscroll(overscroll_params);
   }
 }
 
@@ -2495,7 +2605,7 @@ void RenderWidgetHostImpl::OnKeyboardEventAck(
   // We only send unprocessed key event upwards if we are not hidden,
   // because the user has moved away from us and no longer expect any effect
   // of this key event.
-  if (delegate_ && !processed && !is_hidden() &&
+  if (delegate_ && !processed && !IsHidden() &&
       !event.event.skip_if_unhandled) {
     delegate_->HandleKeyboardEvent(event.event);
   }
@@ -2549,11 +2659,10 @@ void RenderWidgetHostImpl::ForwardDelegatedInkPoint(
     return;
   }
 
-  TRACE_EVENT_WITH_FLOW1("delegated_ink_trails",
-                         "Forwarding delegated ink point from browser.",
-                         TRACE_ID_GLOBAL(delegated_ink_point.trace_id()),
-                         TRACE_EVENT_FLAG_FLOW_OUT, "delegated point",
-                         delegated_ink_point.ToString());
+  TRACE_EVENT("delegated_ink_trails",
+              "Forwarding delegated ink point from browser.",
+              perfetto::Flow::Global(delegated_ink_point.trace_id()),
+              "delegated point", delegated_ink_point.ToString());
 
   // Calling this will result in IPC calls to get |delegated_ink_point| to
   // viz. The decision to do this here was made with the understanding that
@@ -2597,8 +2706,16 @@ std::optional<bool> RenderWidgetHostImpl::IsDelegatedInkHovering() {
 void RenderWidgetHostImpl::NotifyObserversOfInputEvent(
     const WebInputEvent& event,
     bool dispatched_to_renderer) {
+  NotifyObserversOfInputEventWithSource(
+      event, input::InputEventSource::kBrowser, dispatched_to_renderer);
+}
+
+void RenderWidgetHostImpl::NotifyObserversOfInputEventWithSource(
+    const WebInputEvent& event,
+    input::InputEventSource source,
+    bool dispatched_to_renderer) {
   for (auto& observer : input_event_observers_) {
-    observer.OnInputEvent(*this, event);
+    observer.OnInputEvent(*this, event, source);
   }
   if (dispatched_to_renderer) {
     delegate_->DidReceiveInputEvent(this, event);
@@ -2645,6 +2762,13 @@ void RenderWidgetHostImpl::OnInputEventPreDispatch(
 void RenderWidgetHostImpl::OnInvalidInputEventSource() {
   bad_message::ReceivedBadMessage(
       GetProcess(), bad_message::INPUT_ROUTER_INVALID_EVENT_SOURCE);
+}
+
+std::string RenderWidgetHostImpl::GetMainFrameLastCommittedURLSpec() {
+  if (!frame_tree() || !frame_tree()->GetMainFrame()) {
+    return std::string();
+  }
+  return frame_tree()->GetMainFrame()->GetLastCommittedURL().spec();
 }
 
 void RenderWidgetHostImpl::ShowPopup(const gfx::Rect& initial_screen_rect,
@@ -2711,14 +2835,15 @@ void RenderWidgetHostImpl::OnRenderFrameSubmission() {}
 
 void RenderWidgetHostImpl::OnLocalSurfaceIdChanged(
     const cc::RenderFrameMetadata& metadata) {
-  TRACE_EVENT_WITH_FLOW1(
+  TRACE_EVENT(
       "renderer_host," TRACE_DISABLED_BY_DEFAULT("viz.surface_id_flow"),
       "RenderWidgetHostImpl::OnLocalSurfaceIdChanged",
-      metadata.local_surface_id && metadata.local_surface_id->is_valid()
-          ? metadata.local_surface_id->submission_trace_id() +
-                metadata.local_surface_id->embed_trace_id()
-          : 0,
-      TRACE_EVENT_FLAG_FLOW_IN, "local_surface_id",
+      perfetto::TerminatingFlow::ProcessScoped(
+          metadata.local_surface_id && metadata.local_surface_id->is_valid()
+              ? metadata.local_surface_id->submission_trace_id() +
+                    metadata.local_surface_id->embed_trace_id()
+              : 0),
+      "local_surface_id",
       metadata.local_surface_id ? metadata.local_surface_id->ToString()
                                 : "null");
 
@@ -2777,8 +2902,11 @@ void RenderWidgetHostImpl::StartDragging(
       ChildProcessSecurityPolicyImpl::GetInstance();
 
   // Allow drag of Javascript URLs to enable bookmarklet drag to bookmark bar.
-  if (!filtered_data.url.SchemeIs(url::kJavaScriptScheme)) {
-    process->FilterURL(true, &filtered_data.url);
+  for (auto& url_info : filtered_data.url_infos) {
+    if (url_info.url.SchemeIs(url::kJavaScriptScheme)) {
+      continue;
+    }
+    process->FilterURL(true, &url_info.url);
   }
   process->FilterURL(false, &filtered_data.html_base_url);
   // Filter out any paths that the renderer didn't have access to. This prevents
@@ -2791,7 +2919,7 @@ void RenderWidgetHostImpl::StartDragging(
   //    renderer for any file paths in the drop.
   filtered_data.filenames.clear();
   for (const auto& file_info : drop_data.filenames) {
-    if (policy->CanReadFile(GetProcess()->GetDeprecatedID(), file_info.path)) {
+    if (policy->CanReadFile(GetProcess()->GetID(), file_info.path)) {
       filtered_data.filenames.push_back(file_info);
     }
   }
@@ -2814,8 +2942,7 @@ void RenderWidgetHostImpl::StartDragging(
       continue;
     }
 
-    if (policy->CanReadFileSystemFile(GetProcess()->GetDeprecatedID(),
-                                      file_system_url)) {
+    if (policy->CanReadFileSystemFile(GetProcess()->GetID(), file_system_url)) {
       filtered_data.file_system_files.push_back(file_system_file);
     }
   }
@@ -3071,6 +3198,12 @@ void RenderWidgetHostImpl::OnStartStylusWriting() {
   }
 }
 
+void RenderWidgetHostImpl::OnUnconfirmedTapConvertedToTap() {
+  if (view_) {
+    view_->OnUnconfirmedTapConvertedToTap();
+  }
+}
+
 void RenderWidgetHostImpl::UpdateElementFocusForStylusWriting(
 #if BUILDFLAG(IS_WIN)
     const gfx::Rect& focus_widget_rect_in_dips
@@ -3149,7 +3282,7 @@ void RenderWidgetHostImpl::RequestMouseLock(
     bool from_user_gesture,
     bool unadjusted_movement,
     input::InputRouterImpl::RequestMouseLockCallback response) {
-  if (pending_pointer_lock_request_ || IsPointerLocked()) {
+  if (IsPointerLocked()) {
     std::move(response).Run(blink::mojom::PointerLockResult::kAlreadyLocked,
                             /*context=*/mojo::NullRemote());
     return;
@@ -3163,7 +3296,6 @@ void RenderWidgetHostImpl::RequestMouseLock(
 
   request_pointer_lock_callback_ = std::move(response);
 
-  pending_pointer_lock_request_ = true;
   pointer_lock_raw_movement_ = unadjusted_movement;
   if (!delegate_) {
     // No delegate, reject message.
@@ -3173,7 +3305,7 @@ void RenderWidgetHostImpl::RequestMouseLock(
   }
 
   delegate_->RequestToLockPointer(this, from_user_gesture,
-                                  is_last_unlocked_by_target_, false);
+                                  is_last_unlocked_by_target_);
   // We need to reset |is_last_unlocked_by_target_| here as we don't know
   // request source in |LostPointerLock()|.
   is_last_unlocked_by_target_ = false;
@@ -3182,11 +3314,6 @@ void RenderWidgetHostImpl::RequestMouseLock(
 void RenderWidgetHostImpl::RequestMouseLockChange(
     bool unadjusted_movement,
     PointerLockContext::RequestMouseLockChangeCallback response) {
-  if (pending_pointer_lock_request_) {
-    std::move(response).Run(blink::mojom::PointerLockResult::kAlreadyLocked);
-    return;
-  }
-
   if (!view_ || !view_->HasFocus()) {
     std::move(response).Run(blink::mojom::PointerLockResult::kWrongDocument);
     return;
@@ -3198,8 +3325,7 @@ void RenderWidgetHostImpl::RequestMouseLockChange(
 void RenderWidgetHostImpl::UnlockPointer() {
   // Got unlock request from renderer. Will update |is_last_unlocked_by_target_|
   // for silent re-lock.
-  const bool was_mouse_locked =
-      !pending_pointer_lock_request_ && IsPointerLocked();
+  const bool was_mouse_locked = IsPointerLocked();
   RejectPointerLockOrUnlockIfNecessary(
       blink::mojom::PointerLockResult::kUserRejected);
   if (was_mouse_locked) {
@@ -3233,7 +3359,7 @@ void RenderWidgetHostImpl::RequestKeyboardLock(
 
   const bool esc_requested =
       !keyboard_keys_to_lock_.has_value() ||
-      base::Contains(keyboard_keys_to_lock_.value(), ui::DomCode::ESCAPE);
+      keyboard_keys_to_lock_.value().contains(ui::DomCode::ESCAPE);
   delegate_->RequestKeyboardLock(this, esc_requested);
 }
 
@@ -3295,10 +3421,6 @@ void RenderWidgetHostImpl::OnInputIgnored(const blink::WebInputEvent& event) {
   delegate_->OnInputIgnored(event);
 }
 
-bool RenderWidgetHostImpl::IsRendererProcessBlocked() {
-  return GetProcess()->IsBlocked();
-}
-
 input::StylusInterface* RenderWidgetHostImpl::GetStylusInterface() {
   return static_cast<input::StylusInterface*>(GetView());
 }
@@ -3343,34 +3465,11 @@ RenderWidgetHostImpl::BindAndGenerateCreateFrameWidgetParams() {
   return params;
 }
 
-mojom::CreateFrameWidgetParamsPtr
-RenderWidgetHostImpl::BindAndGenerateCreateFrameWidgetParamsForNewWindow() {
-  auto params = mojom::CreateFrameWidgetParams::New();
-  params->routing_id = GetRoutingID();
-  mojo::PendingAssociatedRemote<blink::mojom::Widget> widget_remote;
-  params->widget = widget_remote.InitWithNewEndpointAndPassReceiver();
-  BindWidgetInterfaces(params->widget_host.InitWithNewEndpointAndPassReceiver(),
-                       std::move(widget_remote));
-  mojo::PendingAssociatedRemote<blink::mojom::FrameWidget> frame_widget_remote;
-  params->frame_widget =
-      frame_widget_remote.InitWithNewEndpointAndPassReceiver();
-  BindFrameWidgetInterfaces(
-      params->frame_widget_host.InitWithNewEndpointAndPassReceiver(),
-      std::move(frame_widget_remote));
-  // TODO(danakj): For some reason, there is no RenderWidgetHostView here, but
-  // it seems like there should be one? In the meantime we send some nonsense
-  // with semi-valid but incorrect screen info (it needs a RenderWidgetHostView
-  // to be correct). An updated VisualProperties will get to the RenderWidget
-  // eventually.
-  params->visual_properties.screen_infos = GetScreenInfos();
-  return params;
-}
-
 void RenderWidgetHostImpl::OnWheelEventAck(
     const input::MouseWheelEventWithLatencyInfo& wheel_event,
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result) {
-  if (!is_hidden() && view_) {
+  if (!IsHidden() && view_) {
     if (ack_result != blink::mojom::InputEventResultState::kConsumed &&
         delegate_ && delegate_->HandleWheelEvent(wheel_event.event)) {
       ack_result = blink::mojom::InputEventResultState::kConsumed;
@@ -3395,14 +3494,11 @@ bool RenderWidgetHostImpl::GotResponseToPointerLockRequest(
   if (response != blink::mojom::PointerLockResult::kSuccess) {
     RejectPointerLockOrUnlockIfNecessary(response);
   }
-  if (!pending_pointer_lock_request_) {
-    // This is possible, e.g., the plugin sends us an unlock request before
-    // the user allows to lock to mouse.
+
+  if (!request_pointer_lock_callback_) {
     return false;
   }
 
-  CHECK(request_pointer_lock_callback_);
-  pending_pointer_lock_request_ = false;
   if (!view_ || !view_->HasFocus()) {
     std::move(request_pointer_lock_callback_)
         .Run(blink::mojom::PointerLockResult::kWrongDocument,
@@ -3444,7 +3540,7 @@ void RenderWidgetHostImpl::GotResponseToForceRedraw(int snapshot_id) {
   // Snapshots from surface do not need to wait for the screen update.
   if (!pending_surface_browser_snapshots_.empty()) {
     GetView()->CopyFromSurface(
-        gfx::Rect(), gfx::Size(),
+        gfx::Rect(), gfx::Size(), base::TimeDelta(),
         base::BindOnce(&RenderWidgetHostImpl::OnSnapshotFromSurfaceReceived,
                        weak_factory_.GetWeakPtr(), snapshot_id, 0));
   }
@@ -3496,11 +3592,11 @@ void RenderWidgetHostImpl::WindowSnapshotReachedScreen(int snapshot_id) {
 void RenderWidgetHostImpl::OnSnapshotFromSurfaceReceived(
     int snapshot_id,
     int retry_count,
-    const SkBitmap& bitmap) {
+    const content::CopyFromSurfaceResult& result) {
   static constexpr int kMaxRetries = 5;
-  if (bitmap.drawsNothing() && retry_count < kMaxRetries) {
+  if (!result.has_value() && retry_count < kMaxRetries) {
     GetView()->CopyFromSurface(
-        gfx::Rect(), gfx::Size(),
+        gfx::Rect(), gfx::Size(), base::TimeDelta(),
         base::BindOnce(&RenderWidgetHostImpl::OnSnapshotFromSurfaceReceived,
                        weak_factory_.GetWeakPtr(), snapshot_id,
                        retry_count + 1));
@@ -3508,8 +3604,8 @@ void RenderWidgetHostImpl::OnSnapshotFromSurfaceReceived(
   }
   // If all retries have failed, we return an empty image.
   gfx::Image image;
-  if (!bitmap.drawsNothing()) {
-    image = gfx::Image::CreateFrom1xBitmap(bitmap);
+  if (result.has_value()) {
+    image = gfx::Image::CreateFrom1xBitmap(result->bitmap);
   }
   // Any pending snapshots with a lower ID than the one received are considered
   // to be implicitly complete, and returned the same snapshot data.
@@ -3560,8 +3656,7 @@ void RenderWidgetHostImpl::GrantFileAccessFromDropData(DropData* drop_data) {
   RenderProcessHost* process = GetProcess();
   PrepareDropDataForChildProcess(
       drop_data, ChildProcessSecurityPolicyImpl::GetInstance(),
-      process->GetDeprecatedID(),
-      process->GetStoragePartition()->GetFileSystemContext());
+      process->GetID(), process->GetStoragePartition()->GetFileSystemContext());
 }
 
 void RenderWidgetHostImpl::RequestCompositionUpdates(bool immediate_request,
@@ -3592,7 +3687,7 @@ void RenderWidgetHostImpl::CreateFrameSink(
          bool force_enable_zoom, base::UnguessableToken grouping_id,
          const viz::FrameSinkId& frame_sink_id) {
         input::mojom::RenderInputRouterConfigPtr config;
-        if (input::IsTransferInputToVizSupported()) {
+        if (input::InputUtils::IsTransferInputToVizSupported()) {
           config = input::mojom::RenderInputRouterConfig::New();
           config->rir_client = std::move(viz_rir_client_remote);
           config->grouping_id = grouping_id;
@@ -3606,6 +3701,11 @@ void RenderWidgetHostImpl::CreateFrameSink(
       std::move(compositor_frame_sink_client), std::move(viz_rir_client_remote),
       GetRenderInputRouter()->GetForceEnableZoom());
 
+  if (input::InputUtils::IsTransferInputToVizSupported()) {
+    // Handles setting up GPU mojo endpoint connections for
+    // RenderInputRouterDelegate[Client] interfaces.
+    mojo_rir_delegate_impl_.SetupRenderInputRouterDelegateConnection();
+  }
   MaybeDispatchBufferedFrameSinkRequest();
 }
 
@@ -3665,7 +3765,7 @@ bool RenderWidgetHostImpl::IsHidden() const {
 
 void RenderWidgetHostImpl::DidProcessFrame(uint32_t frame_token,
                                            base::TimeTicks activation_time) {
-  frame_token_message_queue_->DidProcessFrame(frame_token, activation_time);
+  render_frame_metadata_provider_.DidProcessFrame(frame_token, activation_time);
 }
 
 #if BUILDFLAG(IS_MAC)
@@ -3703,6 +3803,7 @@ void RenderWidgetHostImpl::SetupRenderInputRouter() {
   render_input_router_ = std::make_unique<input::RenderInputRouter>(
       this, MakeFlingScheduler(), this,
       GetUIThreadTaskRunner({BrowserTaskType::kUserInput}));
+  render_input_router_->SetHungRendererDelay(hung_renderer_delay_);
   SetupInputRouter();
 }
 
@@ -3713,6 +3814,10 @@ void RenderWidgetHostImpl::SetupInputRouter() {
 }
 
 void RenderWidgetHostImpl::SetForceEnableZoom(bool enabled) {
+  if (auto* remote =
+          mojo_rir_delegate_impl_.GetRenderInputRouterDelegateRemote()) {
+    remote->ForceEnableZoomStateChanged(enabled, frame_sink_id_);
+  }
   GetRenderInputRouter()->SetForceEnableZoom(enabled);
 }
 
@@ -3792,24 +3897,20 @@ void RenderWidgetHostImpl::OnRenderFrameMetadataChangedAfterActivation(
   const auto& metadata =
       render_frame_metadata_provider_.LastRenderFrameMetadata();
 
+  for (TrackedElementObserver& observer : tracked_element_observers_) {
+    observer.OnTrackedElementBoundsChanged(metadata.tracked_element_bounds,
+                                           metadata.device_scale_factor);
+  }
+
   const bool mobile_optimized_state_changed =
       (is_mobile_optimized_ != metadata.is_mobile_optimized);
   is_mobile_optimized_ = metadata.is_mobile_optimized;
 
   if (mobile_optimized_state_changed) {
     input_router()->NotifySiteIsMobileOptimized(is_mobile_optimized_);
-    // Notifies Viz only if the page's mobile optimized state has changed, since
-    // this is only used to set touch ack timeout delay for mobile sites in
-    // PassthroughTouchEventQueue.
-    if (auto* delegate_remote =
-            delegate()->GetRenderInputRouterDelegateRemote()) {
-      delegate_remote->NotifySiteIsMobileOptimized(is_mobile_optimized_,
-                                                   frame_sink_id_);
-    }
-    if (auto* touch_emulator =
-            GetTouchEmulator(/*create_if_necessary=*/false)) {
-      touch_emulator->SetDoubleTapSupportForPageEnabled(!is_mobile_optimized_);
-    }
+  }
+  if (auto* touch_emulator = GetTouchEmulator(/*create_if_necessary=*/false)) {
+    touch_emulator->SetDoubleTapSupportForPageEnabled(!is_mobile_optimized_);
   }
 
   // TODO(danakj): Can this method be called during WebContents destruction?
@@ -3971,6 +4072,14 @@ void RenderWidgetHostImpl::ForceRedrawForTesting() {
   CHECK(blink_widget_);
 
   blink_widget_->ForceRedraw(base::DoNothing());
+}
+
+void RenderWidgetHostImpl::SetIsDiscarding(bool is_discarding) {
+  if (is_discarding_ == is_discarding) {
+    return;
+  }
+  is_discarding_ = is_discarding;
+  UpdatePriority();
 }
 
 RenderWidgetHostImpl::CompositorMetricRecorder::CompositorMetricRecorder(

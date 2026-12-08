@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-#include "base/containers/contains.h"
+#include "base/compiler_specific.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -36,13 +36,13 @@
 #include "base/win/scoped_propvariant.h"
 #include "chrome/common/importer/edge_importer_utils_win.h"
 #include "chrome/common/importer/ie_importer_utils_win.h"
-#include "chrome/common/importer/imported_bookmark_entry.h"
 #include "chrome/common/importer/importer_bridge.h"
-#include "chrome/common/importer/importer_data_types.h"
-#include "chrome/common/importer/importer_url_row.h"
 #include "chrome/common/importer/pstore_declarations.h"
 #include "chrome/grit/generated_resources.h"
-#include "chrome/utility/importer/favicon_reencode.h"
+#include "components/user_data_importer/common/imported_bookmark_entry.h"
+#include "components/user_data_importer/common/importer_data_types.h"
+#include "components/user_data_importer/common/importer_url_row.h"
+#include "components/user_data_importer/content/favicon_reencode.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
@@ -64,8 +64,9 @@ base::Time GetFileCreationTime(const base::FilePath& file) {
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, NULL));
   FILETIME creation_filetime;
-  if (!file_handle.IsValid())
+  if (!file_handle.is_valid()) {
     return creation_time;
+  }
   if (GetFileTime(file_handle.Get(), &creation_filetime, NULL, NULL))
     creation_time = base::Time::FromFileTime(creation_filetime);
   return creation_time;
@@ -76,7 +77,7 @@ template <typename T>
 bool BinaryRead(T* data, size_t offset, const std::vector<uint8_t>& blob) {
   if (offset + sizeof(T) > blob.size())
     return false;
-  memcpy(data, &blob[offset], sizeof(T));
+  UNSAFE_TODO(memcpy(data, &blob[offset], sizeof(T)));
   return true;
 }
 
@@ -105,8 +106,8 @@ LPCITEMIDLIST BinaryReadItemIDList(size_t offset,
 // Compares the two bookmarks in the order of IE's Favorites menu.
 // Returns true if rhs should come later than lhs (lhs < rhs).
 struct IEOrderBookmarkComparator {
-  bool operator()(const ImportedBookmarkEntry& lhs,
-                  const ImportedBookmarkEntry& rhs) const {
+  bool operator()(const user_data_importer::ImportedBookmarkEntry& lhs,
+                  const user_data_importer::ImportedBookmarkEntry& rhs) const {
     static const uint32_t kNotSorted = 0xfffffffb;  // IE uses this magic value.
     base::FilePath lhs_prefix;
     base::FilePath rhs_prefix;
@@ -257,8 +258,9 @@ bool ParseFavoritesOrderInfo(const Importer* importer,
 
 // Reads the sort order from registry. If failed, we don't touch the list
 // and use the default (alphabetical) order.
-void SortBookmarksInIEOrder(const Importer* importer,
-                            std::vector<ImportedBookmarkEntry>* bookmarks) {
+void SortBookmarksInIEOrder(
+    const Importer* importer,
+    std::vector<user_data_importer::ImportedBookmarkEntry>* bookmarks) {
   std::map<base::FilePath, uint32_t> sort_index;
   if (!ParseFavoritesOrderInfo(importer, &sort_index))
     return;
@@ -420,42 +422,44 @@ const GUID IEImporter::kUnittestGUID = {
 
 IEImporter::IEImporter() : edge_import_mode_(false) {}
 
-void IEImporter::StartImport(const importer::SourceProfile& source_profile,
-                             uint16_t items,
-                             ImporterBridge* bridge) {
-  edge_import_mode_ = source_profile.importer_type == importer::TYPE_EDGE;
+void IEImporter::StartImport(
+    const user_data_importer::SourceProfile& source_profile,
+    uint16_t items,
+    ImporterBridge* bridge) {
+  edge_import_mode_ =
+      source_profile.importer_type == user_data_importer::TYPE_EDGE;
   bridge_ = bridge;
 
   if (edge_import_mode_) {
     // When using for Edge imports we only support Favorites.
-    DCHECK_EQ(items, importer::FAVORITES);
+    DCHECK_EQ(items, user_data_importer::FAVORITES);
     // As coming from untrusted source ensure items is correct.
-    items = importer::FAVORITES;
+    items = user_data_importer::FAVORITES;
   }
   source_path_ = source_profile.source_path;
 
   bridge_->NotifyStarted();
 
-  if ((items & importer::HOME_PAGE) && !cancelled()) {
-    bridge_->NotifyItemStarted(importer::HOME_PAGE);
+  if ((items & user_data_importer::HOME_PAGE) && !cancelled()) {
+    bridge_->NotifyItemStarted(user_data_importer::HOME_PAGE);
     ImportHomepage();  // Doesn't have a UI item.
-    bridge_->NotifyItemEnded(importer::HOME_PAGE);
+    bridge_->NotifyItemEnded(user_data_importer::HOME_PAGE);
   }
   // The order here is important!
-  if ((items & importer::HISTORY) && !cancelled()) {
-    bridge_->NotifyItemStarted(importer::HISTORY);
+  if ((items & user_data_importer::HISTORY) && !cancelled()) {
+    bridge_->NotifyItemStarted(user_data_importer::HISTORY);
     ImportHistory();
-    bridge_->NotifyItemEnded(importer::HISTORY);
+    bridge_->NotifyItemEnded(user_data_importer::HISTORY);
   }
-  if ((items & importer::FAVORITES) && !cancelled()) {
-    bridge_->NotifyItemStarted(importer::FAVORITES);
+  if ((items & user_data_importer::FAVORITES) && !cancelled()) {
+    bridge_->NotifyItemStarted(user_data_importer::FAVORITES);
     ImportFavorites();
-    bridge_->NotifyItemEnded(importer::FAVORITES);
+    bridge_->NotifyItemEnded(user_data_importer::FAVORITES);
   }
-  if ((items & importer::SEARCH_ENGINES) && !cancelled()) {
-    bridge_->NotifyItemStarted(importer::SEARCH_ENGINES);
+  if ((items & user_data_importer::SEARCH_ENGINES) && !cancelled()) {
+    bridge_->NotifyItemStarted(user_data_importer::SEARCH_ENGINES);
     ImportSearchEngines();
-    bridge_->NotifyItemEnded(importer::SEARCH_ENGINES);
+    bridge_->NotifyItemEnded(user_data_importer::SEARCH_ENGINES);
   }
   bridge_->NotifyEnded();
 }
@@ -494,7 +498,7 @@ void IEImporter::ImportHistory() {
   }
   Microsoft::WRL::ComPtr<IEnumSTATURL> enum_url;
   if (SUCCEEDED(url_history_stg2->EnumUrls(&enum_url))) {
-    std::vector<ImporterURLRow> rows;
+    std::vector<user_data_importer::ImporterURLRow> rows;
     STATURL stat_url;
 
     // IEnumSTATURL::Next() doesn't fill STATURL::dwFlags by default. Need to
@@ -518,10 +522,12 @@ void IEImporter::ImportHistory() {
 
       GURL url(base::AsStringPiece16(url_string));
       // Skips the URLs that are invalid or have other schemes.
-      if (!url.is_valid() || !base::Contains(kSchemes, url.scheme()))
+      if (!url.is_valid() ||
+          !std::ranges::contains(kSchemes, url.GetScheme())) {
         continue;
+      }
 
-      ImporterURLRow row(url);
+      user_data_importer::ImporterURLRow row(url);
       row.title = base::AsString16(title_string);
       row.last_visit = base::Time::FromFileTime(stat_url.ftLastVisited);
       if (stat_url.dwFlags == STATURLFLAG_ISTOPLEVEL) {
@@ -538,7 +544,8 @@ void IEImporter::ImportHistory() {
     }
 
     if (!cancelled()) {
-      bridge_->SetHistoryItems(rows, importer::VISIT_SOURCE_IE_IMPORTED);
+      bridge_->SetHistoryItems(rows,
+                               user_data_importer::VISIT_SOURCE_IE_IMPORTED);
     }
   }
 }
@@ -586,10 +593,10 @@ void IEImporter::ImportSearchEngines() {
     }
   }
   // ProfileWriter::AddKeywords() requires a vector and we have a map.
-  std::vector<importer::SearchEngineInfo> search_engines;
+  std::vector<user_data_importer::SearchEngineInfo> search_engines;
   for (SearchEnginesMap::iterator i = search_engines_map.begin();
        i != search_engines_map.end(); ++i) {
-    importer::SearchEngineInfo search_engine_info;
+    user_data_importer::SearchEngineInfo search_engine_info;
     search_engine_info.url = base::UTF8ToUTF16(i->first);
     search_engine_info.display_name = i->second;
     search_engines.push_back(search_engine_info);
@@ -691,8 +698,9 @@ void IEImporter::ParseFavoritesFolder(
     // which URLs IE has as default, to some another sites.
     // We expect that users will never themselves create bookmarks having this
     // hostname.
-    if (url.host() == "go.microsoft.com")
+    if (url.GetHost() == "go.microsoft.com") {
       continue;
+    }
     // Read favicon.
     UpdateFaviconMap(shortcut, url, url_locator.Get(), &favicon_map);
 
@@ -707,7 +715,7 @@ void IEImporter::ParseFavoritesFolder(
       relative_string = relative_string.substr(1);
     base::FilePath relative_path(relative_string);
 
-    ImportedBookmarkEntry entry;
+    user_data_importer::ImportedBookmarkEntry entry;
     // Remove the dot, the file extension, and the directory path.
     entry.title = shortcut.RemoveExtension().BaseName().AsUTF16Unsafe();
     entry.url = url;

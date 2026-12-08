@@ -48,9 +48,9 @@ public class TemplatePreservingTextView extends AppCompatTextView {
      * new template text to take effect.
      *
      * @param template Template format string (e.g. "Closed %s"), or null. If null is passed, this
-     *                 view acts like a normal TextView.
+     *     view acts like a normal TextView.
      */
-    public void setTemplate(String template) {
+    public void setTemplate(@Nullable String template) {
         mTemplate = TextUtils.isEmpty(template) ? null : template;
     }
 
@@ -88,8 +88,12 @@ public class TemplatePreservingTextView extends AppCompatTextView {
         // Ellipsize the content to the available width.
         CharSequence clipped = TextUtils.ellipsize(mContent, paint, contentWidth, TruncateAt.END);
 
-        // Build the full string, which should fit within availWidth.
-        return String.format(mTemplate, clipped);
+        // Build the full string, and if it does not fit within availWidth, truncate it further.
+        CharSequence fullString = String.format(mTemplate, clipped);
+        boolean shouldClipFullString = (int) paint.measureText((String) fullString) > availWidth;
+        return shouldClipFullString
+                ? TextUtils.ellipsize(fullString, paint, availWidth, TruncateAt.END)
+                : fullString;
     }
 
     private void updateVisibleText(int availWidth, boolean unspecifiedWidth) {

@@ -43,17 +43,17 @@ constexpr int kInterItemPadding = 4;
 }  // namespace
 
 SharingHubBubbleViewImpl::SharingHubBubbleViewImpl(
-    views::View* anchor_view,
+    views::BubbleAnchor anchor,
     share::ShareAttempt attempt,
     SharingHubBubbleController* controller)
-    : LocationBarBubbleDelegateView(anchor_view,
+    : LocationBarBubbleDelegateView(anchor,
                                     attempt.web_contents.get(),
                                     /*autosize=*/true),
       attempt_(attempt) {
-  DCHECK(anchor_view);
+  DCHECK(!std::holds_alternative<std::nullptr_t>(anchor));
   DCHECK(controller);
 
-  set_background_color(ui::kColorMenuBackground);
+  SetBackgroundColor(ui::kColorMenuBackground);
   SetAccessibleTitle(l10n_util::GetStringUTF16(IDS_SHARING_HUB_TOOLTIP));
   SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
   set_fixed_width(views::LayoutProvider::Get()->GetDistanceMetric(
@@ -105,7 +105,7 @@ void SharingHubBubbleViewImpl::Init() {
 
   scroll_view_ = AddChildView(std::make_unique<views::ScrollView>());
   scroll_view_->ClipHeightTo(0, kActionButtonHeight * kMaximumButtons);
-  scroll_view_->SetBackgroundThemeColorId(ui::kColorMenuBackground);
+  scroll_view_->SetBackgroundColor(ui::kColorMenuBackground);
 
   PopulateScrollView(controller_->GetFirstPartyActions());
 }

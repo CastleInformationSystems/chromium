@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//chrome/common/features.gni")
 import("//components/optimization_guide/features.gni")
 import("//pdf/features.gni")
 
@@ -12,29 +13,31 @@ source_set("ai") {
   sources = [
     "ai_context_bound_object.h",
     "ai_context_bound_object_set.h",
-    "ai_create_on_device_session_task.h",
     "ai_data_keyed_service.h",
     "ai_data_keyed_service_factory.h",
     "ai_language_model.h",
     "ai_manager.h",
-    "ai_on_device_model_component_observer.h",
+    "ai_on_device_session.h",
+    "ai_proofreader.h",
     "ai_rewriter.h",
     "ai_summarizer.h",
-    "ai_utils.h",
     "ai_writer.h",
-    "built_in_ai_logger.cc",
-    "built_in_ai_logger.h",
     "features.cc",
     "features.h",
   ]
+
+  configs += [
+    "//build/config/compiler:wexit_time_destructors",
+    "//build/config/compiler:wglobal_constructors",
+  ]
   public_deps = [
     "//base",
-    "//chrome/browser:browser_process",
-    "//chrome/browser/optimization_guide",
+    "//chrome/browser/actor",
+    "//chrome/browser/glic",
     "//chrome/browser/profiles:profile",
-    "//components/component_updater:component_updater",
+    "//components/component_updater",
+    "//components/on_device_ai",
     "//components/optimization_guide/core",
-    "//components/update_client:update_client",
     "//content/public/browser",
   ]
 }
@@ -43,36 +46,44 @@ source_set("impl") {
   sources = [
     "ai_context_bound_object.cc",
     "ai_context_bound_object_set.cc",
-    "ai_create_on_device_session_task.cc",
     "ai_data_keyed_service.cc",
     "ai_data_keyed_service_factory.cc",
     "ai_language_model.cc",
     "ai_manager.cc",
-    "ai_on_device_model_component_observer.cc",
+    "ai_on_device_session.cc",
+    "ai_proofreader.cc",
     "ai_rewriter.cc",
     "ai_summarizer.cc",
-    "ai_utils.cc",
     "ai_writer.cc",
   ]
+
+  configs += [
+    "//build/config/compiler:wexit_time_destructors",
+    "//build/config/compiler:wglobal_constructors",
+  ]
+
   public_deps = [
     "//chrome/browser:browser_public_dependencies",
-    "//chrome/browser/content_extraction:content_extraction",
-    "//chrome/browser/ui:ui",
+    "//chrome/browser/ui",
+    "//components/content_extraction/content/browser",
   ]
   deps = [
     ":ai",
+    "//chrome/browser/history_embeddings",
     "//chrome/browser/ui/tabs:tabs_public",
     "//components/autofill/content/browser",
     "//components/autofill/core/browser",
-    "//components/history_embeddings",
+    "//components/history_embeddings/content",
+    "//components/history_embeddings/core",
     "//components/language/core/common",
     "//components/optimization_guide/content/browser",
-    "//components/site_engagement/content:content",
+    "//components/site_engagement/content",
     "//pdf:buildflags",
     "//skia",
   ]
   if (!is_android) {
     deps += [
+      "//chrome/browser/ui/browser_window",
       "//chrome/browser/ui/tabs:tab_group",
       "//chrome/browser/ui/tabs:tab_strip",
     ]
@@ -95,8 +106,9 @@ source_set("test_support") {
     "//chrome/browser/optimization_guide",
     "//chrome/browser/optimization_guide:test_support",
     "//chrome/test:test_support",
-    "//testing/gmock:gmock",
-    "//testing/gtest:gtest",
+    "//components/optimization_guide/core:test_support",
+    "//testing/gmock",
+    "//testing/gtest",
   ]
   deps = [ ":ai" ]
 }
@@ -106,13 +118,15 @@ source_set("unit_tests") {
   sources = [
     "ai_language_model_unittest.cc",
     "ai_manager_unittest.cc",
-    "ai_rewriter_unittest.cc",
+    "ai_proofreader_unittest.cc",
     "ai_summarizer_unittest.cc",
     "ai_writer_unittest.cc",
   ]
   deps = [
     ":ai",
     ":test_support",
+    "//chrome/browser/optimization_guide:test_support",
+    "//components/on_device_ai",
     "//components/optimization_guide/core:test_support",
   ]
 }

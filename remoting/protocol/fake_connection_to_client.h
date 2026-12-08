@@ -7,7 +7,6 @@
 
 #include <stdint.h>
 
-#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
@@ -75,7 +74,9 @@ class FakeConnectionToClient : public ConnectionToClient {
       std::unique_ptr<AudioSource> audio_source) override;
 
   ClientStub* client_stub() override;
-  void Disconnect(ErrorCode disconnect_error) override;
+  void Disconnect(ErrorCode error,
+                  std::string_view error_details,
+                  const SourceLocation& error_location) override;
 
   Session* session() override;
 

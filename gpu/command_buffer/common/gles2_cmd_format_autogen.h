@@ -4159,61 +4159,6 @@ static_assert(offsetof(GetBooleanv, params_shm_id) == 8,
 static_assert(offsetof(GetBooleanv, params_shm_offset) == 12,
               "offset of GetBooleanv params_shm_offset should be 12");
 
-struct GetBooleani_v {
-  typedef GetBooleani_v ValueType;
-  static const CommandId kCmdId = kGetBooleani_v;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(3);
-
-  typedef SizedResult<GLboolean> Result;
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLenum _pname,
-            GLuint _index,
-            uint32_t _data_shm_id,
-            uint32_t _data_shm_offset) {
-    SetHeader();
-    pname = _pname;
-    index = _index;
-    data_shm_id = _data_shm_id;
-    data_shm_offset = _data_shm_offset;
-  }
-
-  void* Set(void* cmd,
-            GLenum _pname,
-            GLuint _index,
-            uint32_t _data_shm_id,
-            uint32_t _data_shm_offset) {
-    static_cast<ValueType*>(cmd)->Init(_pname, _index, _data_shm_id,
-                                       _data_shm_offset);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t pname;
-  uint32_t index;
-  uint32_t data_shm_id;
-  uint32_t data_shm_offset;
-};
-
-static_assert(sizeof(GetBooleani_v) == 20,
-              "size of GetBooleani_v should be 20");
-static_assert(offsetof(GetBooleani_v, header) == 0,
-              "offset of GetBooleani_v header should be 0");
-static_assert(offsetof(GetBooleani_v, pname) == 4,
-              "offset of GetBooleani_v pname should be 4");
-static_assert(offsetof(GetBooleani_v, index) == 8,
-              "offset of GetBooleani_v index should be 8");
-static_assert(offsetof(GetBooleani_v, data_shm_id) == 12,
-              "offset of GetBooleani_v data_shm_id should be 12");
-static_assert(offsetof(GetBooleani_v, data_shm_offset) == 16,
-              "offset of GetBooleani_v data_shm_offset should be 16");
-
 struct GetBufferParameteri64v {
   typedef GetBufferParameteri64v ValueType;
   static const CommandId kCmdId = kGetBufferParameteri64v;
@@ -12581,627 +12526,6 @@ static_assert(offsetof(FramebufferParameteri, pname) == 8,
 static_assert(offsetof(FramebufferParameteri, param) == 12,
               "offset of FramebufferParameteri param should be 12");
 
-struct BindImageTexture {
-  typedef BindImageTexture ValueType;
-  static const CommandId kCmdId = kBindImageTexture;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLuint _unit,
-            GLuint _texture,
-            GLint _level,
-            GLboolean _layered,
-            GLint _layer,
-            GLenum _access,
-            GLenum _format) {
-    SetHeader();
-    unit = _unit;
-    texture = _texture;
-    level = _level;
-    layered = _layered;
-    layer = _layer;
-    access = _access;
-    format = _format;
-  }
-
-  void* Set(void* cmd,
-            GLuint _unit,
-            GLuint _texture,
-            GLint _level,
-            GLboolean _layered,
-            GLint _layer,
-            GLenum _access,
-            GLenum _format) {
-    static_cast<ValueType*>(cmd)->Init(_unit, _texture, _level, _layered,
-                                       _layer, _access, _format);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t unit;
-  uint32_t texture;
-  int32_t level;
-  uint32_t layered;
-  int32_t layer;
-  uint32_t access;
-  uint32_t format;
-};
-
-static_assert(sizeof(BindImageTexture) == 32,
-              "size of BindImageTexture should be 32");
-static_assert(offsetof(BindImageTexture, header) == 0,
-              "offset of BindImageTexture header should be 0");
-static_assert(offsetof(BindImageTexture, unit) == 4,
-              "offset of BindImageTexture unit should be 4");
-static_assert(offsetof(BindImageTexture, texture) == 8,
-              "offset of BindImageTexture texture should be 8");
-static_assert(offsetof(BindImageTexture, level) == 12,
-              "offset of BindImageTexture level should be 12");
-static_assert(offsetof(BindImageTexture, layered) == 16,
-              "offset of BindImageTexture layered should be 16");
-static_assert(offsetof(BindImageTexture, layer) == 20,
-              "offset of BindImageTexture layer should be 20");
-static_assert(offsetof(BindImageTexture, access) == 24,
-              "offset of BindImageTexture access should be 24");
-static_assert(offsetof(BindImageTexture, format) == 28,
-              "offset of BindImageTexture format should be 28");
-
-struct DispatchCompute {
-  typedef DispatchCompute ValueType;
-  static const CommandId kCmdId = kDispatchCompute;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLuint _num_groups_x, GLuint _num_groups_y, GLuint _num_groups_z) {
-    SetHeader();
-    num_groups_x = _num_groups_x;
-    num_groups_y = _num_groups_y;
-    num_groups_z = _num_groups_z;
-  }
-
-  void* Set(void* cmd,
-            GLuint _num_groups_x,
-            GLuint _num_groups_y,
-            GLuint _num_groups_z) {
-    static_cast<ValueType*>(cmd)->Init(_num_groups_x, _num_groups_y,
-                                       _num_groups_z);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t num_groups_x;
-  uint32_t num_groups_y;
-  uint32_t num_groups_z;
-};
-
-static_assert(sizeof(DispatchCompute) == 16,
-              "size of DispatchCompute should be 16");
-static_assert(offsetof(DispatchCompute, header) == 0,
-              "offset of DispatchCompute header should be 0");
-static_assert(offsetof(DispatchCompute, num_groups_x) == 4,
-              "offset of DispatchCompute num_groups_x should be 4");
-static_assert(offsetof(DispatchCompute, num_groups_y) == 8,
-              "offset of DispatchCompute num_groups_y should be 8");
-static_assert(offsetof(DispatchCompute, num_groups_z) == 12,
-              "offset of DispatchCompute num_groups_z should be 12");
-
-struct DispatchComputeIndirect {
-  typedef DispatchComputeIndirect ValueType;
-  static const CommandId kCmdId = kDispatchComputeIndirect;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLintptr _offset) {
-    SetHeader();
-    offset = _offset;
-  }
-
-  void* Set(void* cmd, GLintptr _offset) {
-    static_cast<ValueType*>(cmd)->Init(_offset);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  int32_t offset;
-};
-
-static_assert(sizeof(DispatchComputeIndirect) == 8,
-              "size of DispatchComputeIndirect should be 8");
-static_assert(offsetof(DispatchComputeIndirect, header) == 0,
-              "offset of DispatchComputeIndirect header should be 0");
-static_assert(offsetof(DispatchComputeIndirect, offset) == 4,
-              "offset of DispatchComputeIndirect offset should be 4");
-
-struct DrawArraysIndirect {
-  typedef DrawArraysIndirect ValueType;
-  static const CommandId kCmdId = kDrawArraysIndirect;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLenum _mode, GLuint _offset) {
-    SetHeader();
-    mode = _mode;
-    offset = _offset;
-  }
-
-  void* Set(void* cmd, GLenum _mode, GLuint _offset) {
-    static_cast<ValueType*>(cmd)->Init(_mode, _offset);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t mode;
-  uint32_t offset;
-};
-
-static_assert(sizeof(DrawArraysIndirect) == 12,
-              "size of DrawArraysIndirect should be 12");
-static_assert(offsetof(DrawArraysIndirect, header) == 0,
-              "offset of DrawArraysIndirect header should be 0");
-static_assert(offsetof(DrawArraysIndirect, mode) == 4,
-              "offset of DrawArraysIndirect mode should be 4");
-static_assert(offsetof(DrawArraysIndirect, offset) == 8,
-              "offset of DrawArraysIndirect offset should be 8");
-
-struct DrawElementsIndirect {
-  typedef DrawElementsIndirect ValueType;
-  static const CommandId kCmdId = kDrawElementsIndirect;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLenum _mode, GLenum _type, GLuint _offset) {
-    SetHeader();
-    mode = _mode;
-    type = _type;
-    offset = _offset;
-  }
-
-  void* Set(void* cmd, GLenum _mode, GLenum _type, GLuint _offset) {
-    static_cast<ValueType*>(cmd)->Init(_mode, _type, _offset);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t mode;
-  uint32_t type;
-  uint32_t offset;
-};
-
-static_assert(sizeof(DrawElementsIndirect) == 16,
-              "size of DrawElementsIndirect should be 16");
-static_assert(offsetof(DrawElementsIndirect, header) == 0,
-              "offset of DrawElementsIndirect header should be 0");
-static_assert(offsetof(DrawElementsIndirect, mode) == 4,
-              "offset of DrawElementsIndirect mode should be 4");
-static_assert(offsetof(DrawElementsIndirect, type) == 8,
-              "offset of DrawElementsIndirect type should be 8");
-static_assert(offsetof(DrawElementsIndirect, offset) == 12,
-              "offset of DrawElementsIndirect offset should be 12");
-
-struct GetProgramInterfaceiv {
-  typedef GetProgramInterfaceiv ValueType;
-  static const CommandId kCmdId = kGetProgramInterfaceiv;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  typedef SizedResult<GLint> Result;
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLuint _program,
-            GLenum _program_interface,
-            GLenum _pname,
-            uint32_t _params_shm_id,
-            uint32_t _params_shm_offset) {
-    SetHeader();
-    program = _program;
-    program_interface = _program_interface;
-    pname = _pname;
-    params_shm_id = _params_shm_id;
-    params_shm_offset = _params_shm_offset;
-  }
-
-  void* Set(void* cmd,
-            GLuint _program,
-            GLenum _program_interface,
-            GLenum _pname,
-            uint32_t _params_shm_id,
-            uint32_t _params_shm_offset) {
-    static_cast<ValueType*>(cmd)->Init(_program, _program_interface, _pname,
-                                       _params_shm_id, _params_shm_offset);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t program;
-  uint32_t program_interface;
-  uint32_t pname;
-  uint32_t params_shm_id;
-  uint32_t params_shm_offset;
-};
-
-static_assert(sizeof(GetProgramInterfaceiv) == 24,
-              "size of GetProgramInterfaceiv should be 24");
-static_assert(offsetof(GetProgramInterfaceiv, header) == 0,
-              "offset of GetProgramInterfaceiv header should be 0");
-static_assert(offsetof(GetProgramInterfaceiv, program) == 4,
-              "offset of GetProgramInterfaceiv program should be 4");
-static_assert(offsetof(GetProgramInterfaceiv, program_interface) == 8,
-              "offset of GetProgramInterfaceiv program_interface should be 8");
-static_assert(offsetof(GetProgramInterfaceiv, pname) == 12,
-              "offset of GetProgramInterfaceiv pname should be 12");
-static_assert(offsetof(GetProgramInterfaceiv, params_shm_id) == 16,
-              "offset of GetProgramInterfaceiv params_shm_id should be 16");
-static_assert(offsetof(GetProgramInterfaceiv, params_shm_offset) == 20,
-              "offset of GetProgramInterfaceiv params_shm_offset should be 20");
-
-struct GetProgramResourceIndex {
-  typedef GetProgramResourceIndex ValueType;
-  static const CommandId kCmdId = kGetProgramResourceIndex;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  typedef GLuint Result;
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLuint _program,
-            GLenum _program_interface,
-            uint32_t _name_bucket_id,
-            uint32_t _index_shm_id,
-            uint32_t _index_shm_offset) {
-    SetHeader();
-    program = _program;
-    program_interface = _program_interface;
-    name_bucket_id = _name_bucket_id;
-    index_shm_id = _index_shm_id;
-    index_shm_offset = _index_shm_offset;
-  }
-
-  void* Set(void* cmd,
-            GLuint _program,
-            GLenum _program_interface,
-            uint32_t _name_bucket_id,
-            uint32_t _index_shm_id,
-            uint32_t _index_shm_offset) {
-    static_cast<ValueType*>(cmd)->Init(_program, _program_interface,
-                                       _name_bucket_id, _index_shm_id,
-                                       _index_shm_offset);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t program;
-  uint32_t program_interface;
-  uint32_t name_bucket_id;
-  uint32_t index_shm_id;
-  uint32_t index_shm_offset;
-};
-
-static_assert(sizeof(GetProgramResourceIndex) == 24,
-              "size of GetProgramResourceIndex should be 24");
-static_assert(offsetof(GetProgramResourceIndex, header) == 0,
-              "offset of GetProgramResourceIndex header should be 0");
-static_assert(offsetof(GetProgramResourceIndex, program) == 4,
-              "offset of GetProgramResourceIndex program should be 4");
-static_assert(
-    offsetof(GetProgramResourceIndex, program_interface) == 8,
-    "offset of GetProgramResourceIndex program_interface should be 8");
-static_assert(offsetof(GetProgramResourceIndex, name_bucket_id) == 12,
-              "offset of GetProgramResourceIndex name_bucket_id should be 12");
-static_assert(offsetof(GetProgramResourceIndex, index_shm_id) == 16,
-              "offset of GetProgramResourceIndex index_shm_id should be 16");
-static_assert(
-    offsetof(GetProgramResourceIndex, index_shm_offset) == 20,
-    "offset of GetProgramResourceIndex index_shm_offset should be 20");
-
-struct GetProgramResourceName {
-  typedef GetProgramResourceName ValueType;
-  static const CommandId kCmdId = kGetProgramResourceName;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  typedef int32_t Result;
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLuint _program,
-            GLenum _program_interface,
-            GLuint _index,
-            uint32_t _name_bucket_id,
-            uint32_t _result_shm_id,
-            uint32_t _result_shm_offset) {
-    SetHeader();
-    program = _program;
-    program_interface = _program_interface;
-    index = _index;
-    name_bucket_id = _name_bucket_id;
-    result_shm_id = _result_shm_id;
-    result_shm_offset = _result_shm_offset;
-  }
-
-  void* Set(void* cmd,
-            GLuint _program,
-            GLenum _program_interface,
-            GLuint _index,
-            uint32_t _name_bucket_id,
-            uint32_t _result_shm_id,
-            uint32_t _result_shm_offset) {
-    static_cast<ValueType*>(cmd)->Init(_program, _program_interface, _index,
-                                       _name_bucket_id, _result_shm_id,
-                                       _result_shm_offset);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t program;
-  uint32_t program_interface;
-  uint32_t index;
-  uint32_t name_bucket_id;
-  uint32_t result_shm_id;
-  uint32_t result_shm_offset;
-};
-
-static_assert(sizeof(GetProgramResourceName) == 28,
-              "size of GetProgramResourceName should be 28");
-static_assert(offsetof(GetProgramResourceName, header) == 0,
-              "offset of GetProgramResourceName header should be 0");
-static_assert(offsetof(GetProgramResourceName, program) == 4,
-              "offset of GetProgramResourceName program should be 4");
-static_assert(offsetof(GetProgramResourceName, program_interface) == 8,
-              "offset of GetProgramResourceName program_interface should be 8");
-static_assert(offsetof(GetProgramResourceName, index) == 12,
-              "offset of GetProgramResourceName index should be 12");
-static_assert(offsetof(GetProgramResourceName, name_bucket_id) == 16,
-              "offset of GetProgramResourceName name_bucket_id should be 16");
-static_assert(offsetof(GetProgramResourceName, result_shm_id) == 20,
-              "offset of GetProgramResourceName result_shm_id should be 20");
-static_assert(
-    offsetof(GetProgramResourceName, result_shm_offset) == 24,
-    "offset of GetProgramResourceName result_shm_offset should be 24");
-
-struct GetProgramResourceiv {
-  typedef GetProgramResourceiv ValueType;
-  static const CommandId kCmdId = kGetProgramResourceiv;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  typedef SizedResult<GLint> Result;
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLuint _program,
-            GLenum _program_interface,
-            GLuint _index,
-            uint32_t _props_bucket_id,
-            uint32_t _params_shm_id,
-            uint32_t _params_shm_offset) {
-    SetHeader();
-    program = _program;
-    program_interface = _program_interface;
-    index = _index;
-    props_bucket_id = _props_bucket_id;
-    params_shm_id = _params_shm_id;
-    params_shm_offset = _params_shm_offset;
-  }
-
-  void* Set(void* cmd,
-            GLuint _program,
-            GLenum _program_interface,
-            GLuint _index,
-            uint32_t _props_bucket_id,
-            uint32_t _params_shm_id,
-            uint32_t _params_shm_offset) {
-    static_cast<ValueType*>(cmd)->Init(_program, _program_interface, _index,
-                                       _props_bucket_id, _params_shm_id,
-                                       _params_shm_offset);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t program;
-  uint32_t program_interface;
-  uint32_t index;
-  uint32_t props_bucket_id;
-  uint32_t params_shm_id;
-  uint32_t params_shm_offset;
-};
-
-static_assert(sizeof(GetProgramResourceiv) == 28,
-              "size of GetProgramResourceiv should be 28");
-static_assert(offsetof(GetProgramResourceiv, header) == 0,
-              "offset of GetProgramResourceiv header should be 0");
-static_assert(offsetof(GetProgramResourceiv, program) == 4,
-              "offset of GetProgramResourceiv program should be 4");
-static_assert(offsetof(GetProgramResourceiv, program_interface) == 8,
-              "offset of GetProgramResourceiv program_interface should be 8");
-static_assert(offsetof(GetProgramResourceiv, index) == 12,
-              "offset of GetProgramResourceiv index should be 12");
-static_assert(offsetof(GetProgramResourceiv, props_bucket_id) == 16,
-              "offset of GetProgramResourceiv props_bucket_id should be 16");
-static_assert(offsetof(GetProgramResourceiv, params_shm_id) == 20,
-              "offset of GetProgramResourceiv params_shm_id should be 20");
-static_assert(offsetof(GetProgramResourceiv, params_shm_offset) == 24,
-              "offset of GetProgramResourceiv params_shm_offset should be 24");
-
-struct GetProgramResourceLocation {
-  typedef GetProgramResourceLocation ValueType;
-  static const CommandId kCmdId = kGetProgramResourceLocation;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  typedef GLint Result;
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLuint _program,
-            GLenum _program_interface,
-            uint32_t _name_bucket_id,
-            uint32_t _location_shm_id,
-            uint32_t _location_shm_offset) {
-    SetHeader();
-    program = _program;
-    program_interface = _program_interface;
-    name_bucket_id = _name_bucket_id;
-    location_shm_id = _location_shm_id;
-    location_shm_offset = _location_shm_offset;
-  }
-
-  void* Set(void* cmd,
-            GLuint _program,
-            GLenum _program_interface,
-            uint32_t _name_bucket_id,
-            uint32_t _location_shm_id,
-            uint32_t _location_shm_offset) {
-    static_cast<ValueType*>(cmd)->Init(_program, _program_interface,
-                                       _name_bucket_id, _location_shm_id,
-                                       _location_shm_offset);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t program;
-  uint32_t program_interface;
-  uint32_t name_bucket_id;
-  uint32_t location_shm_id;
-  uint32_t location_shm_offset;
-};
-
-static_assert(sizeof(GetProgramResourceLocation) == 24,
-              "size of GetProgramResourceLocation should be 24");
-static_assert(offsetof(GetProgramResourceLocation, header) == 0,
-              "offset of GetProgramResourceLocation header should be 0");
-static_assert(offsetof(GetProgramResourceLocation, program) == 4,
-              "offset of GetProgramResourceLocation program should be 4");
-static_assert(
-    offsetof(GetProgramResourceLocation, program_interface) == 8,
-    "offset of GetProgramResourceLocation program_interface should be 8");
-static_assert(
-    offsetof(GetProgramResourceLocation, name_bucket_id) == 12,
-    "offset of GetProgramResourceLocation name_bucket_id should be 12");
-static_assert(
-    offsetof(GetProgramResourceLocation, location_shm_id) == 16,
-    "offset of GetProgramResourceLocation location_shm_id should be 16");
-static_assert(
-    offsetof(GetProgramResourceLocation, location_shm_offset) == 20,
-    "offset of GetProgramResourceLocation location_shm_offset should be 20");
-
-struct MemoryBarrierEXT {
-  typedef MemoryBarrierEXT ValueType;
-  static const CommandId kCmdId = kMemoryBarrierEXT;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLbitfield _barriers) {
-    SetHeader();
-    barriers = _barriers;
-  }
-
-  void* Set(void* cmd, GLbitfield _barriers) {
-    static_cast<ValueType*>(cmd)->Init(_barriers);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t barriers;
-};
-
-static_assert(sizeof(MemoryBarrierEXT) == 8,
-              "size of MemoryBarrierEXT should be 8");
-static_assert(offsetof(MemoryBarrierEXT, header) == 0,
-              "offset of MemoryBarrierEXT header should be 0");
-static_assert(offsetof(MemoryBarrierEXT, barriers) == 4,
-              "offset of MemoryBarrierEXT barriers should be 4");
-
-struct MemoryBarrierByRegion {
-  typedef MemoryBarrierByRegion ValueType;
-  static const CommandId kCmdId = kMemoryBarrierByRegion;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(2);
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLbitfield _barriers) {
-    SetHeader();
-    barriers = _barriers;
-  }
-
-  void* Set(void* cmd, GLbitfield _barriers) {
-    static_cast<ValueType*>(cmd)->Init(_barriers);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t barriers;
-};
-
-static_assert(sizeof(MemoryBarrierByRegion) == 8,
-              "size of MemoryBarrierByRegion should be 8");
-static_assert(offsetof(MemoryBarrierByRegion, header) == 0,
-              "offset of MemoryBarrierByRegion header should be 0");
-static_assert(offsetof(MemoryBarrierByRegion, barriers) == 4,
-              "offset of MemoryBarrierByRegion barriers should be 4");
-
 struct GetMaxValueInBufferCHROMIUM {
   typedef GetMaxValueInBufferCHROMIUM ValueType;
   static const CommandId kCmdId = kGetMaxValueInBufferCHROMIUM;
@@ -14804,122 +14128,6 @@ static_assert(offsetof(GetFragDataIndexEXT, index_shm_id) == 12,
 static_assert(offsetof(GetFragDataIndexEXT, index_shm_offset) == 16,
               "offset of GetFragDataIndexEXT index_shm_offset should be 16");
 
-struct InitializeDiscardableTextureCHROMIUM {
-  typedef InitializeDiscardableTextureCHROMIUM ValueType;
-  static const CommandId kCmdId = kInitializeDiscardableTextureCHROMIUM;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(3);
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLuint _texture_id, uint32_t _shm_id, uint32_t _shm_offset) {
-    SetHeader();
-    texture_id = _texture_id;
-    shm_id = _shm_id;
-    shm_offset = _shm_offset;
-  }
-
-  void* Set(void* cmd,
-            GLuint _texture_id,
-            uint32_t _shm_id,
-            uint32_t _shm_offset) {
-    static_cast<ValueType*>(cmd)->Init(_texture_id, _shm_id, _shm_offset);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t texture_id;
-  uint32_t shm_id;
-  uint32_t shm_offset;
-};
-
-static_assert(sizeof(InitializeDiscardableTextureCHROMIUM) == 16,
-              "size of InitializeDiscardableTextureCHROMIUM should be 16");
-static_assert(
-    offsetof(InitializeDiscardableTextureCHROMIUM, header) == 0,
-    "offset of InitializeDiscardableTextureCHROMIUM header should be 0");
-static_assert(
-    offsetof(InitializeDiscardableTextureCHROMIUM, texture_id) == 4,
-    "offset of InitializeDiscardableTextureCHROMIUM texture_id should be 4");
-static_assert(
-    offsetof(InitializeDiscardableTextureCHROMIUM, shm_id) == 8,
-    "offset of InitializeDiscardableTextureCHROMIUM shm_id should be 8");
-static_assert(
-    offsetof(InitializeDiscardableTextureCHROMIUM, shm_offset) == 12,
-    "offset of InitializeDiscardableTextureCHROMIUM shm_offset should be 12");
-
-struct UnlockDiscardableTextureCHROMIUM {
-  typedef UnlockDiscardableTextureCHROMIUM ValueType;
-  static const CommandId kCmdId = kUnlockDiscardableTextureCHROMIUM;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(3);
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLuint _texture_id) {
-    SetHeader();
-    texture_id = _texture_id;
-  }
-
-  void* Set(void* cmd, GLuint _texture_id) {
-    static_cast<ValueType*>(cmd)->Init(_texture_id);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t texture_id;
-};
-
-static_assert(sizeof(UnlockDiscardableTextureCHROMIUM) == 8,
-              "size of UnlockDiscardableTextureCHROMIUM should be 8");
-static_assert(offsetof(UnlockDiscardableTextureCHROMIUM, header) == 0,
-              "offset of UnlockDiscardableTextureCHROMIUM header should be 0");
-static_assert(
-    offsetof(UnlockDiscardableTextureCHROMIUM, texture_id) == 4,
-    "offset of UnlockDiscardableTextureCHROMIUM texture_id should be 4");
-
-struct LockDiscardableTextureCHROMIUM {
-  typedef LockDiscardableTextureCHROMIUM ValueType;
-  static const CommandId kCmdId = kLockDiscardableTextureCHROMIUM;
-  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
-  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(3);
-
-  static uint32_t ComputeSize() {
-    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
-  }
-
-  void SetHeader() { header.SetCmd<ValueType>(); }
-
-  void Init(GLuint _texture_id) {
-    SetHeader();
-    texture_id = _texture_id;
-  }
-
-  void* Set(void* cmd, GLuint _texture_id) {
-    static_cast<ValueType*>(cmd)->Init(_texture_id);
-    return NextCmdAddress<ValueType>(cmd);
-  }
-
-  gpu::CommandHeader header;
-  uint32_t texture_id;
-};
-
-static_assert(sizeof(LockDiscardableTextureCHROMIUM) == 8,
-              "size of LockDiscardableTextureCHROMIUM should be 8");
-static_assert(offsetof(LockDiscardableTextureCHROMIUM, header) == 0,
-              "offset of LockDiscardableTextureCHROMIUM header should be 0");
-static_assert(
-    offsetof(LockDiscardableTextureCHROMIUM, texture_id) == 4,
-    "offset of LockDiscardableTextureCHROMIUM texture_id should be 4");
-
 struct WindowRectanglesEXTImmediate {
   typedef WindowRectanglesEXTImmediate ValueType;
   static const CommandId kCmdId = kWindowRectanglesEXTImmediate;
@@ -15441,7 +14649,7 @@ struct CopySharedImageToTextureINTERNALImmediate {
             GLint _src_y,
             GLsizei _width,
             GLsizei _height,
-            GLboolean _flip_y,
+            GLboolean _is_dst_origin_top_left,
             const GLbyte* _src_mailbox) {
     SetHeader();
     texture = _texture;
@@ -15452,7 +14660,7 @@ struct CopySharedImageToTextureINTERNALImmediate {
     src_y = _src_y;
     width = _width;
     height = _height;
-    flip_y = _flip_y;
+    is_dst_origin_top_left = _is_dst_origin_top_left;
     memcpy(ImmediateDataAddress(this), _src_mailbox, ComputeDataSize());
   }
 
@@ -15465,11 +14673,11 @@ struct CopySharedImageToTextureINTERNALImmediate {
             GLint _src_y,
             GLsizei _width,
             GLsizei _height,
-            GLboolean _flip_y,
+            GLboolean _is_dst_origin_top_left,
             const GLbyte* _src_mailbox) {
     static_cast<ValueType*>(cmd)->Init(_texture, _target, _internal_format,
                                        _type, _src_x, _src_y, _width, _height,
-                                       _flip_y, _src_mailbox);
+                                       _is_dst_origin_top_left, _src_mailbox);
     const uint32_t size = ComputeSize();
     return NextImmediateCmdAddressTotalSize<ValueType>(cmd, size);
   }
@@ -15483,7 +14691,7 @@ struct CopySharedImageToTextureINTERNALImmediate {
   int32_t src_y;
   int32_t width;
   int32_t height;
-  uint32_t flip_y;
+  uint32_t is_dst_origin_top_left;
 };
 
 static_assert(sizeof(CopySharedImageToTextureINTERNALImmediate) == 40,
@@ -15516,9 +14724,10 @@ static_assert(
 static_assert(
     offsetof(CopySharedImageToTextureINTERNALImmediate, height) == 32,
     "offset of CopySharedImageToTextureINTERNALImmediate height should be 32");
-static_assert(
-    offsetof(CopySharedImageToTextureINTERNALImmediate, flip_y) == 36,
-    "offset of CopySharedImageToTextureINTERNALImmediate flip_y should be 36");
+static_assert(offsetof(CopySharedImageToTextureINTERNALImmediate,
+                       is_dst_origin_top_left) == 36,
+              "offset of CopySharedImageToTextureINTERNALImmediate "
+              "is_dst_origin_top_left should be 36");
 
 struct ReadbackARGBImagePixelsINTERNAL {
   typedef ReadbackARGBImagePixelsINTERNAL ValueType;
@@ -16183,25 +15392,30 @@ struct FramebufferMemorylessPixelLocalStorageANGLE {
 
   void SetHeader() { header.SetCmd<ValueType>(); }
 
-  void Init(GLint _plane, GLenum _internalformat) {
+  void Init(GLint _plane, GLenum _internalformat, GLbitfield _usage) {
     SetHeader();
     plane = _plane;
     internalformat = _internalformat;
+    usage = _usage;
   }
 
-  void* Set(void* cmd, GLint _plane, GLenum _internalformat) {
-    static_cast<ValueType*>(cmd)->Init(_plane, _internalformat);
+  void* Set(void* cmd,
+            GLint _plane,
+            GLenum _internalformat,
+            GLbitfield _usage) {
+    static_cast<ValueType*>(cmd)->Init(_plane, _internalformat, _usage);
     return NextCmdAddress<ValueType>(cmd);
   }
 
   gpu::CommandHeader header;
   int32_t plane;
   uint32_t internalformat;
+  uint32_t usage;
 };
 
 static_assert(
-    sizeof(FramebufferMemorylessPixelLocalStorageANGLE) == 12,
-    "size of FramebufferMemorylessPixelLocalStorageANGLE should be 12");
+    sizeof(FramebufferMemorylessPixelLocalStorageANGLE) == 16,
+    "size of FramebufferMemorylessPixelLocalStorageANGLE should be 16");
 static_assert(
     offsetof(FramebufferMemorylessPixelLocalStorageANGLE, header) == 0,
     "offset of FramebufferMemorylessPixelLocalStorageANGLE header should be 0");
@@ -16212,6 +15426,9 @@ static_assert(offsetof(FramebufferMemorylessPixelLocalStorageANGLE,
                        internalformat) == 8,
               "offset of FramebufferMemorylessPixelLocalStorageANGLE "
               "internalformat should be 8");
+static_assert(
+    offsetof(FramebufferMemorylessPixelLocalStorageANGLE, usage) == 12,
+    "offset of FramebufferMemorylessPixelLocalStorageANGLE usage should be 12");
 
 struct FramebufferTexturePixelLocalStorageANGLE {
   typedef FramebufferTexturePixelLocalStorageANGLE ValueType;
@@ -16225,20 +15442,27 @@ struct FramebufferTexturePixelLocalStorageANGLE {
 
   void SetHeader() { header.SetCmd<ValueType>(); }
 
-  void Init(GLint _plane, GLuint _backingtexture, GLint _level, GLint _layer) {
+  void Init(GLint _plane,
+            GLuint _backingtexture,
+            GLint _level,
+            GLint _layer,
+            GLbitfield _usage) {
     SetHeader();
     plane = _plane;
     backingtexture = _backingtexture;
     level = _level;
     layer = _layer;
+    usage = _usage;
   }
 
   void* Set(void* cmd,
             GLint _plane,
             GLuint _backingtexture,
             GLint _level,
-            GLint _layer) {
-    static_cast<ValueType*>(cmd)->Init(_plane, _backingtexture, _level, _layer);
+            GLint _layer,
+            GLbitfield _usage) {
+    static_cast<ValueType*>(cmd)->Init(_plane, _backingtexture, _level, _layer,
+                                       _usage);
     return NextCmdAddress<ValueType>(cmd);
   }
 
@@ -16247,10 +15471,11 @@ struct FramebufferTexturePixelLocalStorageANGLE {
   uint32_t backingtexture;
   int32_t level;
   int32_t layer;
+  uint32_t usage;
 };
 
-static_assert(sizeof(FramebufferTexturePixelLocalStorageANGLE) == 20,
-              "size of FramebufferTexturePixelLocalStorageANGLE should be 20");
+static_assert(sizeof(FramebufferTexturePixelLocalStorageANGLE) == 24,
+              "size of FramebufferTexturePixelLocalStorageANGLE should be 24");
 static_assert(
     offsetof(FramebufferTexturePixelLocalStorageANGLE, header) == 0,
     "offset of FramebufferTexturePixelLocalStorageANGLE header should be 0");
@@ -16267,6 +15492,9 @@ static_assert(
 static_assert(
     offsetof(FramebufferTexturePixelLocalStorageANGLE, layer) == 16,
     "offset of FramebufferTexturePixelLocalStorageANGLE layer should be 16");
+static_assert(
+    offsetof(FramebufferTexturePixelLocalStorageANGLE, usage) == 20,
+    "offset of FramebufferTexturePixelLocalStorageANGLE usage should be 20");
 
 struct FramebufferPixelLocalClearValuefvANGLEImmediate {
   typedef FramebufferPixelLocalClearValuefvANGLEImmediate ValueType;
@@ -16499,6 +15727,33 @@ static_assert(
     "offset of EndPixelLocalStorageANGLEImmediate header should be 0");
 static_assert(offsetof(EndPixelLocalStorageANGLEImmediate, count) == 4,
               "offset of EndPixelLocalStorageANGLEImmediate count should be 4");
+
+struct EndPixelLocalStorageImplicitANGLE {
+  typedef EndPixelLocalStorageImplicitANGLE ValueType;
+  static const CommandId kCmdId = kEndPixelLocalStorageImplicitANGLE;
+  static const cmd::ArgFlags kArgFlags = cmd::kFixed;
+  static const uint8_t cmd_flags = CMD_FLAG_SET_TRACE_LEVEL(3);
+
+  static uint32_t ComputeSize() {
+    return static_cast<uint32_t>(sizeof(ValueType));  // NOLINT
+  }
+
+  void SetHeader() { header.SetCmd<ValueType>(); }
+
+  void Init() { SetHeader(); }
+
+  void* Set(void* cmd) {
+    static_cast<ValueType*>(cmd)->Init();
+    return NextCmdAddress<ValueType>(cmd);
+  }
+
+  gpu::CommandHeader header;
+};
+
+static_assert(sizeof(EndPixelLocalStorageImplicitANGLE) == 4,
+              "size of EndPixelLocalStorageImplicitANGLE should be 4");
+static_assert(offsetof(EndPixelLocalStorageImplicitANGLE, header) == 0,
+              "offset of EndPixelLocalStorageImplicitANGLE header should be 0");
 
 struct PixelLocalStorageBarrierANGLE {
   typedef PixelLocalStorageBarrierANGLE ValueType;

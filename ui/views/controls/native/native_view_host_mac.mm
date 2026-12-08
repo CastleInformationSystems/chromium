@@ -7,8 +7,10 @@
 #import <Cocoa/Cocoa.h>
 
 #include "base/apple/foundation_util.h"
+#include "base/notimplemented.h"
 #import "ui/accessibility/platform/ax_platform_node_mac.h"
 #include "ui/compositor/layer.h"
+#include "ui/gfx/native_ui_types.h"
 #import "ui/views/cocoa/native_widget_mac_ns_window_host.h"
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/widget/native_widget_mac.h"
@@ -25,7 +27,8 @@ void EnsureNativeViewHasNoChildWidgets(NSView* native_view) {
   // whether those child Widgets need to be distinguished from Widgets that code
   // might want to associate with the hosted NSView instead.
   {
-    Widget::Widgets child_widgets = Widget::GetAllChildWidgets(native_view);
+    Widget::Widgets child_widgets =
+        Widget::GetAllChildWidgets(gfx::NativeView(native_view));
     CHECK_GE(1u, child_widgets.size());  // 1 (itself) or 0 if detached.
   }
 }
@@ -255,16 +258,18 @@ void NativeViewHostMac::ShowWidget(int x,
                                    int native_h) {
   // TODO(crbug.com/41132564): Implement host_->fast_resize().
 
+  int superview_height =
+      host_->GetWidget()->GetClientAreaBoundsInScreen().height();
+
   if (native_view_hostable_) {
-    native_view_hostable_->ViewsHostableSetBounds(gfx::Rect(x, y, w, h));
+    native_view_hostable_->ViewsHostableSetBounds(gfx::Rect(x, y, w, h),
+                                                  superview_height);
     native_view_hostable_->ViewsHostableSetVisible(true);
   } else {
     // Coordinates will be from the top left of the parent Widget. The
     // NativeView is already in the same NSWindow, so just flip to get Cocoa
     // coordinates and then convert to the containing view.
-    NSRect window_rect = NSMakeRect(
-        x, host_->GetWidget()->GetClientAreaBoundsInScreen().height() - y - h,
-        w, h);
+    NSRect window_rect = NSMakeRect(x, superview_height - y - h, w, h);
 
     // Convert window coordinates to the hosted view's superview, since that's
     // how coordinates of the hosted view's frame is based.
@@ -295,14 +300,14 @@ void NativeViewHostMac::SetFocus() {
 
 gfx::NativeView NativeViewHostMac::GetNativeViewContainer() const {
   NOTIMPLEMENTED();
-  return nullptr;
+  return gfx::NativeView();
 }
 
 gfx::NativeViewAccessible NativeViewHostMac::GetNativeViewAccessible() {
   if (native_view_hostable_) {
     return native_view_hostable_->ViewsHostableGetAccessibilityElement();
   } else {
-    return native_view_;
+    return gfx::NativeViewAccessible(native_view_);
   }
 }
 
@@ -343,7 +348,7 @@ void NativeViewHostMac::SetParentAccessible(
 gfx::NativeViewAccessible NativeViewHostMac::GetParentAccessible() {
   return native_view_hostable_
              ? native_view_hostable_->ViewsHostableGetParentAccessible()
-             : nullptr;
+             : gfx::NativeViewAccessible();
 }
 
 ui::Layer* NativeViewHostMac::GetUILayer() {

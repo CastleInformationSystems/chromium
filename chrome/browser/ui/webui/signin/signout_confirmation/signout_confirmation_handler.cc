@@ -6,24 +6,28 @@
 
 #include <vector>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/i18n/number_formatting.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/signin/signin_view_controller.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/sync/base/features.h"
+#include "components/sync_bookmarks/constants.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "base/barrier_callback.h"
-#include "base/base64.h"
-#include "base/memory/ref_counted_memory.h"
-#include "chrome/browser/extensions/account_extension_tracker.h"
-#include "chrome/browser/extensions/extension_sync_util.h"
+#include "chrome/browser/extensions/sync/account_extension_tracker.h"
+#include "chrome/browser/extensions/sync/extension_sync_util.h"
 #include "components/prefs/pref_service.h"
-#include "extensions/browser/extension_icon_placeholder.h"
+#include "extensions/browser/icon_util.h"
 #include "extensions/browser/image_loader.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
@@ -35,6 +39,8 @@
 
 namespace {
 
+constexpr int kIconSize = extension_misc::EXTENSION_ICON_SMALLISH;
+
 int ComputeDialogTitleId(ChromeSignoutConfirmationPromptVariant variant) {
   switch (variant) {
     case ChromeSignoutConfirmationPromptVariant::kNoUnsyncedData:
@@ -45,21 +51,49 @@ int ComputeDialogTitleId(ChromeSignoutConfirmationPromptVariant variant) {
       return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_TITLE;
     case ChromeSignoutConfirmationPromptVariant::kProfileWithParentalControls:
       return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_NO_UNSYNCED_TITLE;
+    case ChromeSignoutConfirmationPromptVariant::kTooManyBookmarks:
+      return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_TITLE;
     default:
       NOTREACHED();
   }
 }
 
-int ComputeDialogSubtitleId(ChromeSignoutConfirmationPromptVariant variant) {
+std::string ComputeDialogSubtitle(
+    ChromeSignoutConfirmationPromptVariant variant,
+    size_t unsynced_data_count) {
   switch (variant) {
     case ChromeSignoutConfirmationPromptVariant::kNoUnsyncedData:
-      return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_NO_UNSYNCED_BODY;
+      return l10n_util::GetStringUTF8(
+          IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_NO_UNSYNCED_DATA_BODY);
     case ChromeSignoutConfirmationPromptVariant::kUnsyncedData:
-      return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_UNSYNCED_BODY;
+      if (base::FeatureList::IsEnabled(syncer::kUnoPhase2FollowUp)) {
+        CHECK_GT(unsynced_data_count, 0u);
+        return l10n_util::GetPluralStringFUTF8(
+            IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_UNSYNCED_BODY_WITH_COUNT,
+            unsynced_data_count);
+      }
+      return l10n_util::GetStringUTF8(
+          IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_UNSYNCED_BODY);
     case ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton:
-      return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_VERIFY_BODY;
+      if (base::FeatureList::IsEnabled(syncer::kUnoPhase2FollowUp) &&
+          unsynced_data_count > 0) {
+        return l10n_util::GetPluralStringFUTF8(
+            IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_VERIFY_BODY_WITH_COUNT,
+            unsynced_data_count);
+      }
+      // UnoPhase2FollowUp is not enabled, or the bookmark limit was exceeded
+      // (i.e. `unsynced_data_count` is 0). This is because BOOKMARKS are
+      // disabled in this state and therefore not counted towards
+      // `unsynced_data_count`.
+      return l10n_util::GetStringUTF8(
+          IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_VERIFY_BODY);
     case ChromeSignoutConfirmationPromptVariant::kProfileWithParentalControls:
-      return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_KIDS_BODY;
+      return l10n_util::GetStringUTF8(
+          IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_KIDS_BODY);
+    case ChromeSignoutConfirmationPromptVariant::kTooManyBookmarks:
+      return l10n_util::GetStringFUTF8(
+          IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_TOO_MANY_BOOKMARKS_BODY,
+          base::FormatNumber(sync_bookmarks::kSyncBookmarksLimit));
     default:
       NOTREACHED();
   }
@@ -72,24 +106,11 @@ int ComputeAcceptButtonLabelId(ChromeSignoutConfirmationPromptVariant variant) {
     case ChromeSignoutConfirmationPromptVariant::kUnsyncedData:
       return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_DELETE_AND_SIGNOUT_BUTTON;
     case ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton:
-      return IDS_PROFILES_VERIFY_ACCOUNT_BUTTON;
+      return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_DELETE_AND_SIGNOUT_BUTTON;
     case ChromeSignoutConfirmationPromptVariant::kProfileWithParentalControls:
       return IDS_SCREEN_LOCK_SIGN_OUT;
-    default:
-      NOTREACHED();
-  }
-}
-
-int ComputeCancelButtonLabelId(ChromeSignoutConfirmationPromptVariant variant) {
-  switch (variant) {
-    case ChromeSignoutConfirmationPromptVariant::kNoUnsyncedData:
-      return IDS_CANCEL;
-    case ChromeSignoutConfirmationPromptVariant::kUnsyncedData:
-      return IDS_CANCEL;
-    case ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton:
-      return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_SIGNOUT_BUTTON;
-    case ChromeSignoutConfirmationPromptVariant::kProfileWithParentalControls:
-      return IDS_CANCEL;
+    case ChromeSignoutConfirmationPromptVariant::kTooManyBookmarks:
+      return IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_DELETE_AND_SIGNOUT_BUTTON;
     default:
       NOTREACHED();
   }
@@ -100,6 +121,7 @@ int ComputeCancelButtonLabelId(ChromeSignoutConfirmationPromptVariant variant) {
 signout_confirmation::mojom::SignoutConfirmationDataPtr
 ConstructSignoutConfirmationData(
     ChromeSignoutConfirmationPromptVariant variant,
+    size_t unsynced_data_count,
     std::vector<signout_confirmation::mojom::ExtensionInfoPtr>
         extension_infos_mojo) {
   signout_confirmation::mojom::SignoutConfirmationDataPtr
@@ -108,30 +130,28 @@ ConstructSignoutConfirmationData(
   signout_confirmation_mojo->dialog_title =
       l10n_util::GetStringUTF8(ComputeDialogTitleId(variant));
   signout_confirmation_mojo->dialog_subtitle =
-      l10n_util::GetStringUTF8(ComputeDialogSubtitleId(variant));
+      ComputeDialogSubtitle(variant, unsynced_data_count);
   signout_confirmation_mojo->accept_button_label =
       l10n_util::GetStringUTF8(ComputeAcceptButtonLabelId(variant));
   signout_confirmation_mojo->cancel_button_label =
-      l10n_util::GetStringUTF8(ComputeCancelButtonLabelId(variant));
+      l10n_util::GetStringUTF8(IDS_CANCEL);
+  if (variant ==
+      ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton) {
+    signout_confirmation_mojo->verify_button_label =
+        l10n_util::GetStringUTF8(IDS_PROFILES_VERIFY_ACCOUNT_BUTTON);
+  }
 
+  signout_confirmation_mojo->has_unsynced_data =
+      variant == ChromeSignoutConfirmationPromptVariant::kUnsyncedData ||
+      variant == ChromeSignoutConfirmationPromptVariant::
+                     kUnsyncedDataWithReauthButton ||
+      variant == ChromeSignoutConfirmationPromptVariant::kTooManyBookmarks;
   signout_confirmation_mojo->account_extensions =
       std::move(extension_infos_mojo);
   return signout_confirmation_mojo;
 }
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
-std::string GetIconUrlFromImage(const gfx::Image& image) {
-  std::string base_64 = base::Base64Encode(*image.As1xPNGBytes());
-  const char kDataUrlPrefix[] = "data:image/png;base64,";
-  return GURL(kDataUrlPrefix + base_64).spec();
-}
-
-// Creates a placeholder icon image based on the extension's `name` and returns
-// a base64 representation of it.
-std::string GetPlaceholderIconUrl(const std::string& name) {
-  return GetIconUrlFromImage(extensions::ExtensionIconPlaceholder::CreateImage(
-      extension_misc::EXTENSION_ICON_SMALLISH, name));
-}
 
 // Called when the icon for `extension_name` is loaded. Must be called for all
 // account extensions before the `SignoutConfirmationData` is sent.
@@ -140,24 +160,36 @@ signout_confirmation::mojom::ExtensionInfoPtr OnExtensionIconLoaded(
     const gfx::Image& icon) {
   auto extension_info_mojo = signout_confirmation::mojom::ExtensionInfo::New();
   extension_info_mojo->name = extension_name;
-  extension_info_mojo->icon_url = icon.IsEmpty()
-                                      ? GetPlaceholderIconUrl(extension_name)
-                                      : GetIconUrlFromImage(icon);
 
+  GURL icon_url = icon.IsEmpty() ? extensions::GetPlaceholderIconUrl(
+                                       kIconSize, extension_name)
+                                 : extensions::GetIconUrlFromImage(icon);
+  extension_info_mojo->icon_url = icon_url.spec();
   return extension_info_mojo;
 }
+
+bool HasAccountExtensions(Profile* profile) {
+  extensions::AccountExtensionTracker* tracker =
+      extensions::AccountExtensionTracker::Get(profile);
+  std::vector<const extensions::Extension*> account_extensions =
+      tracker->GetSignedInAccountExtensions();
+  return !account_extensions.empty();
+}
+
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
-}  //  namespace
+}  // namespace
 
 SignoutConfirmationHandler::SignoutConfirmationHandler(
     mojo::PendingReceiver<signout_confirmation::mojom::PageHandler> receiver,
     mojo::PendingRemote<signout_confirmation::mojom::Page> page,
     Browser* browser,
     ChromeSignoutConfirmationPromptVariant variant,
+    size_t unsynced_data_count,
     SignoutConfirmationCallback callback)
     : browser_(browser ? browser->AsWeakPtr() : nullptr),
       variant_(variant),
+      unsynced_data_count_(unsynced_data_count),
       completion_callback_(std::move(callback)),
       receiver_(this, std::move(receiver)),
       page_(std::move(page)) {
@@ -172,27 +204,24 @@ SignoutConfirmationHandler::~SignoutConfirmationHandler() = default;
 
 void SignoutConfirmationHandler::UpdateViewHeight(uint32_t height) {
   if (browser_) {
-    browser_->signin_view_controller()->SetModalSigninHeight(height);
+    browser_->GetFeatures().signin_view_controller()->SetModalSigninHeight(
+        height);
   }
 }
 
 void SignoutConfirmationHandler::Accept(bool uninstall_account_extensions) {
-  ChromeSignoutConfirmationChoice ok_choice =
-      (variant_ ==
-       ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton)
-          ? ChromeSignoutConfirmationChoice::kCancelSignoutAndReauth
-          : ChromeSignoutConfirmationChoice::kSignout;
-
-  FinishAndCloseDialog(ok_choice, uninstall_account_extensions);
+  FinishAndCloseDialog(ChromeSignoutConfirmationChoice::kSignout,
+                       uninstall_account_extensions);
 }
 
 void SignoutConfirmationHandler::Cancel(bool uninstall_account_extensions) {
-  ChromeSignoutConfirmationChoice cancel_choice =
-      (variant_ ==
-       ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton)
-          ? ChromeSignoutConfirmationChoice::kSignout
-          : ChromeSignoutConfirmationChoice::kCancelSignout;
-  FinishAndCloseDialog(cancel_choice, uninstall_account_extensions);
+  FinishAndCloseDialog(ChromeSignoutConfirmationChoice::kCancelSignout,
+                       uninstall_account_extensions);
+}
+
+void SignoutConfirmationHandler::PerformReauth() {
+  FinishAndCloseDialog(ChromeSignoutConfirmationChoice::kCancelSignoutAndReauth,
+                       /*uninstall_account_extensions=*/false);
 }
 
 void SignoutConfirmationHandler::Close() {
@@ -204,9 +233,15 @@ void SignoutConfirmationHandler::FinishAndCloseDialog(
     ChromeSignoutConfirmationChoice choice,
     bool uninstall_account_extensions) {
   RecordChromeSignoutConfirmationPromptMetrics(variant_, choice);
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  if (browser_ && HasAccountExtensions(browser_->profile())) {
+    RecordAccountExtensionsSignoutChoice(choice, !uninstall_account_extensions);
+  }
+#endif
+
   std::move(completion_callback_).Run(choice, uninstall_account_extensions);
   if (browser_) {
-    browser_->signin_view_controller()->CloseModalSignin();
+    browser_->GetFeatures().signin_view_controller()->CloseModalSignin();
   }
 }
 
@@ -219,13 +254,12 @@ void SignoutConfirmationHandler::ComputeAndSendSignoutConfirmationData(
     std::vector<signout_confirmation::mojom::ExtensionInfoPtr>
         account_extensions_info) {
   page_->SendSignoutConfirmationData(ConstructSignoutConfirmationData(
-      variant_, std::move(account_extensions_info)));
+      variant_, unsynced_data_count_, std::move(account_extensions_info)));
 }
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 void SignoutConfirmationHandler::ComputeAccountExtensions() {
-  if (!browser_ || !extensions::sync_util::IsSyncingExtensionsInTransportMode(
-                       browser_->profile())) {
+  if (!browser_) {
     ComputeAndSendSignoutConfirmationDataWithoutExtensions();
     return;
   }
@@ -246,17 +280,16 @@ void SignoutConfirmationHandler::ComputeAccountExtensions() {
           &SignoutConfirmationHandler::ComputeAndSendSignoutConfirmationData,
           weak_ptr_factory_.GetWeakPtr()));
 
-  const int icon_size = extension_misc::EXTENSION_ICON_SMALLISH;
   auto* image_loader = extensions::ImageLoader::Get(browser_->profile());
 
   for (const extensions::Extension* extension : account_extensions) {
     extensions::ExtensionResource icon = extensions::IconsInfo::GetIconResource(
-        extension, icon_size, ExtensionIconSet::Match::kBigger);
+        extension, kIconSize, ExtensionIconSet::Match::kBigger);
     if (icon.empty()) {
       barrier_callback.Run(
           ::OnExtensionIconLoaded(extension->name(), gfx::Image()));
     } else {
-      gfx::Size max_size(icon_size, icon_size);
+      gfx::Size max_size(kIconSize, kIconSize);
       image_loader->LoadImageAsync(
           extension, icon, max_size,
           base::BindOnce(&::OnExtensionIconLoaded, extension->name())

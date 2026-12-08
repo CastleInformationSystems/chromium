@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -16,7 +11,7 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
+#include "base/compiler_specific.h"
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/values.h"
@@ -223,7 +218,7 @@ TEST_F(WebCryptoHmacTest, GeneratedKeysAreRandomIsh) {
   for (int i = 0; i < 16; ++i) {
     std::vector<uint8_t> key_bytes = BytesFromHmacKey(
         GenerateHmacKey(blink::kWebCryptoAlgorithmIdSha1, 512));
-    EXPECT_FALSE(base::Contains(seen_keys, key_bytes));
+    EXPECT_FALSE(seen_keys.contains(key_bytes));
     seen_keys.insert(key_bytes);
   }
 }
@@ -265,10 +260,10 @@ TEST_F(WebCryptoHmacTest, ImportKeyEmptyUsage) {
 
 TEST_F(WebCryptoHmacTest, ImportKeyJwkKeyOpsSignVerify) {
   blink::WebCryptoKey key;
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("kty", "oct");
   dict.Set("k", "GADWrMRHwQfoNaXU5fZvTg");
-  dict.Set("key_ops", base::Value::List());
+  dict.Set("key_ops", base::ListValue());
   dict.FindList("key_ops")->Append("sign");
 
   EXPECT_EQ(Status::Success(),
@@ -293,13 +288,13 @@ TEST_F(WebCryptoHmacTest, ImportKeyJwkKeyOpsSignVerify) {
 // Test 'use' inconsistent with 'key_ops'.
 TEST_F(WebCryptoHmacTest, ImportKeyJwkUseInconsisteWithKeyOps) {
   blink::WebCryptoKey key;
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("kty", "oct");
   dict.Set("k", "GADWrMRHwQfoNaXU5fZvTg");
   dict.Set("alg", "HS256");
   dict.Set("use", "sig");
 
-  base::Value::List key_ops;
+  base::ListValue key_ops;
   key_ops.Append("sign");
   key_ops.Append("verify");
   key_ops.Append("encrypt");
@@ -317,7 +312,7 @@ TEST_F(WebCryptoHmacTest, ImportKeyJwkUseInconsisteWithKeyOps) {
 // Test JWK composite 'sig' use
 TEST_F(WebCryptoHmacTest, ImportKeyJwkUseSig) {
   blink::WebCryptoKey key;
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("kty", "oct");
   dict.Set("k", "GADWrMRHwQfoNaXU5fZvTg");
   dict.Set("use", "sig");
@@ -345,7 +340,7 @@ TEST_F(WebCryptoHmacTest, ImportJwkInputConsistency) {
   blink::WebCryptoAlgorithm algorithm =
       CreateHmacImportAlgorithmNoLength(blink::kWebCryptoAlgorithmIdSha256);
   blink::WebCryptoKeyUsageMask usages = blink::kWebCryptoKeyUsageVerify;
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("kty", "oct");
   dict.Set("k", "l3nZEgZCeX8XRwJdWyK3rGB8qwjhdY8vOkbIvh4lxTuMao9Y_--hdg");
   std::vector<uint8_t> json_vec = MakeJsonVector(dict);
@@ -465,7 +460,7 @@ TEST_F(WebCryptoHmacTest, ImportJwkHappy) {
   // Import a symmetric key JWK and HMAC-SHA256 sign()
   // Uses the first SHA256 test vector from the HMAC sample set above.
 
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("kty", "oct");
   dict.Set("alg", "HS256");
   dict.Set("use", "sig");
@@ -577,8 +572,8 @@ TEST_F(WebCryptoHmacTest, ImportRawKeyTooLarge) {
   const void* invalid_data = reinterpret_cast<void*>(1);
   // Invalid data of big length. This span is invalid, but ImportKey should fail
   // before actually reading the bytes, as the key is too large.
-  base::span<const uint8_t> big_data(static_cast<const uint8_t*>(invalid_data),
-                                     UINT_MAX);
+  base::span<const uint8_t> UNSAFE_TODO(
+      big_data(static_cast<const uint8_t*>(invalid_data), UINT_MAX));
 
   blink::WebCryptoKey key;
   EXPECT_EQ(Status::ErrorDataTooLarge(),
@@ -629,7 +624,7 @@ TEST_F(WebCryptoHmacTest, ImportRawKeyTruncation) {
 
 // The same test as above, but using the JWK format.
 TEST_F(WebCryptoHmacTest, ImportJwkKeyTruncation) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("kty", "oct");
   dict.Set("k", "sf8");  // 0xB1FF
 

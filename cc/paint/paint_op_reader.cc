@@ -2,17 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "cc/paint/paint_op_reader.h"
 
 #include <stddef.h>
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -28,6 +24,7 @@
 #include "base/numerics/safe_math.h"
 #include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/trace_event/trace_event.h"
 #include "base/types/optional_util.h"
 #include "cc/base/features.h"
 #include "cc/paint/color_filter.h"
@@ -181,7 +178,7 @@ void PaintOpReader::ReadSimple(T* val) {
   // use assignment.
   *val = *reinterpret_cast<const T*>(const_cast<const uint8_t*>(memory_));
 
-  memory_ += size;
+  UNSAFE_TODO(memory_ += size);
   remaining_bytes_ -= size;
   AssertFieldAlignment();
 }
@@ -192,8 +189,8 @@ uint8_t* PaintOpReader::CopyScratchSpace(size_t bytes) {
   if (options_.scratch_buffer.size() < bytes) {
     options_.scratch_buffer.resize(bytes);
   }
-  memcpy(options_.scratch_buffer.data(), const_cast<const uint8_t*>(memory_),
-         bytes);
+  UNSAFE_TODO(memcpy(options_.scratch_buffer.data(),
+                     const_cast<const uint8_t*>(memory_), bytes));
   return options_.scratch_buffer.data();
 }
 
@@ -208,7 +205,8 @@ void PaintOpReader::ReadData(base::span<uint8_t> data) {
     return;
   }
 
-  memcpy(data.data(), const_cast<const uint8_t*>(memory_), data.size());
+  UNSAFE_TODO(
+      memcpy(data.data(), const_cast<const uint8_t*>(memory_), data.size()));
   DidRead(data.size());
 }
 
@@ -329,11 +327,17 @@ void PaintOpReader::Read(SkPath* path) {
         return;
 
       auto* scratch = CopyScratchSpace(path_bytes);
-      size_t bytes_read = path->readFromMemory(scratch, path_bytes);
-      if (bytes_read == 0u) {
+      size_t bytes_read = 0;
+      std::optional<SkPath> deserialized_path =
+          SkPath::ReadFromMemory(scratch, path_bytes, &bytes_read);
+
+      if (bytes_read == 0u || !deserialized_path) {
         SetInvalid(DeserializationError::kSkPathReadFromMemoryFailure);
         return;
       }
+
+      *path = *deserialized_path;
+
       if (entry_state == PaintCacheEntryState::kInlined) {
         options_.paint_cache->PutPath(path_id, *path);
       } else {
@@ -354,6 +358,7 @@ void PaintOpReader::Read(PaintFlags* flags) {
   Read(&flags->miter_limit_);
 
   ReadSimple(&flags->bitfields_uint_);
+  ReadSimple(&flags->targeted_hdr_headroom_);
 
   Read(&flags->path_effect_);
   Read(&flags->color_filter_);
@@ -380,9 +385,7 @@ void PaintOpReader::Read(CorePaintFlags* flags) {
   ReadSimple(&flags->bitfields_uint_);
 }
 
-void PaintOpReader::Read(
-    PaintImage* image,
-    PaintFlags::DynamicRangeLimitMixture dynamic_range_limit) {
+void PaintOpReader::Read(PaintImage* image) {
   uint8_t serialized_type_int = 0u;
   Read(&serialized_type_int);
   if (serialized_type_int >
@@ -395,10 +398,6 @@ void PaintOpReader::Read(
       static_cast<PaintOp::SerializedImageType>(serialized_type_int);
   if (serialized_type == PaintOp::SerializedImageType::kNoImage)
     return;
-
-  // Compute the HDR headroom for tone mapping.
-  const float hdr_headroom =
-      dynamic_range_limit.ComputeHdrHeadroom(options_.hdr_headroom);
 
   if (enable_security_constraints_) {
     switch (serialized_type) {
@@ -443,7 +442,6 @@ void PaintOpReader::Read(
                      .set_id(PaintImage::GetNextId())
                      .set_texture_image(SkImages::RasterFromPixmapCopy(pixmap),
                                         PaintImage::kNonLazyStableId)
-                     .set_target_hdr_headroom(hdr_headroom)
                      .TakePaintImage();
       }
         return;
@@ -499,7 +497,6 @@ void PaintOpReader::Read(
                  .set_id(PaintImage::GetNextId())
                  .set_texture_image(std::move(sk_image),
                                     PaintImage::kNonLazyStableId)
-                 .set_target_hdr_headroom(hdr_headroom)
                  .set_reinterpret_as_srgb(reinterpret_as_srgb)
                  .TakePaintImage();
     return;
@@ -536,15 +533,12 @@ void PaintOpReader::Read(
     PaintImageBuilder builder =
         PaintImageBuilder::WithDefault()
             .set_id(PaintImage::GetNextId())
-            .set_texture_image(entry->image(), PaintImage::kNonLazyStableId)
-            .set_target_hdr_headroom(hdr_headroom);
+            .set_texture_image(entry->image(), PaintImage::kNonLazyStableId);
     if (entry->HasGainmap()) {
       builder = std::move(builder).set_gainmap_texture_image(
           entry->gainmap_image(), entry->gainmap_info());
     }
-    if (entry->hdr_metadata().has_value()) {
-      builder = std::move(builder).set_hdr_metadata(entry->hdr_metadata());
-    }
+    builder = std::move(builder).set_hdr_metadata(entry->hdr_metadata());
     *image = builder.TakePaintImage();
   }
 }
@@ -568,7 +562,7 @@ void PaintOpReader::Read(sk_sp<SkData>* data) {
 
   // This is safe to cast away the volatile as it is just a memcpy internally.
   *data = gfx::MakeSkDataFromSpanWithCopy(
-      base::span(const_cast<const uint8_t*>(memory_), bytes));
+      UNSAFE_TODO(base::span(const_cast<const uint8_t*>(memory_), bytes)));
   DidRead(bytes);
 }
 
@@ -723,8 +717,7 @@ void PaintOpReader::Read(sk_sp<PaintShader>* shader) {
   ReadSimple(&ref.start_degrees_);
   ReadSimple(&ref.end_degrees_);
   Read(&ref.gradient_interpolation_);
-  Read(&ref.image_, PaintFlags::DynamicRangeLimitMixture(
-                        PaintFlags::DynamicRangeLimit::kHigh));
+  Read(&ref.image_);
   bool has_record = false;
   Read(&has_record);
   uint32_t shader_id = PaintShader::kInvalidRecordShaderId;
@@ -753,6 +746,11 @@ void PaintOpReader::Read(sk_sp<PaintShader>* shader) {
   ReadSize(&colors_size);
 
   // If there are too many colors, abort.
+  if (colors_size > ref.colors_.max_size()) {
+    SetInvalid(
+        DeserializationError::kInvalidColorsSize_Read_PaintShader_ColorSize);
+    return;
+  }
   size_t colors_bytes;
   if (!base::CheckMul(colors_size, sizeof(decltype(ref.colors_)::value_type))
            .AssignIfValid(&colors_bytes)) {
@@ -781,7 +779,66 @@ void PaintOpReader::Read(sk_sp<PaintShader>* shader) {
   }
   ReadVectorContent(positions_size, ref.positions_);
 
-  Read(&ref.sksl_command_);
+  ReadSimple(&ref.sk_runtime_effect_id_);
+  if (!valid_) {
+    return;
+  }
+
+  uint32_t entry_state_int = 0u;
+  ReadSimple(&entry_state_int);
+  if (entry_state_int > static_cast<uint32_t>(PaintCacheEntryState::kLast)) {
+    valid_ = false;
+    return;
+  }
+
+  auto* cache = options_.paint_cache;
+  CHECK(cache);
+  switch (static_cast<PaintCacheEntryState>(entry_state_int)) {
+    case PaintCacheEntryState::kCached: {
+      sk_sp<SkRuntimeEffect> cached_effect_shader = nullptr;
+      if (!cache->GetEffect(ref.sk_runtime_effect_id_, &cached_effect_shader)) {
+        valid_ = false;
+        return;
+      }
+      TRACE_EVENT0("cc", "PaintCache_SkRE_CacheHit");
+      ref.cached_sk_runtime_effect_ = std::move(cached_effect_shader);
+      break;
+    }
+    case PaintCacheEntryState::kInlined: {
+      Read(&ref.sksl_command_);
+      if (!valid_) {
+        return;
+      }
+      sk_sp<SkRuntimeEffect> effect =
+          SkRuntimeEffect::MakeForShader(ref.sksl_command_).effect;
+      if (!effect) {
+        valid_ = false;
+        return;
+      }
+      TRACE_EVENT0("cc", "PaintCache_SkRE_CacheMiss");
+      ref.cached_sk_runtime_effect_ = std::move(effect);
+      cache->PutEffect(ref.sk_runtime_effect_id_,
+                       ref.cached_sk_runtime_effect_);
+      break;
+    }
+    case PaintCacheEntryState::kEmpty: {
+      if (ref.shader_type() != PaintShader::Type::kSkSLCommand &&
+          ref.sk_runtime_effect_id_ == 0u) {
+        // Deserializing a non-SkRuntimeEffect shader.
+      } else {
+        // A compromised client could send garbage data. Invalidate it.
+        valid_ = false;
+        return;
+      }
+      break;
+    }
+    case PaintCacheEntryState::kInlinedDoNotCache: {
+      // Client never serializes this enum.
+      valid_ = false;
+      break;
+    }
+  }
+
   Read(&ref.scalar_uniforms_);
   Read(&ref.float2_uniforms_);
   Read(&ref.float4_uniforms_);
@@ -916,15 +973,15 @@ void PaintOpReader::Read(gfx::HDRMetadata* hdr_metadata) {
   DidRead(size);
 }
 
-void PaintOpReader::Read(SkGradientShader::Interpolation* interpolation) {
-  ReadEnum<SkGradientShader::Interpolation::InPremul,
-           SkGradientShader::Interpolation::InPremul::kYes>(
+void PaintOpReader::Read(SkGradient::Interpolation* interpolation) {
+  ReadEnum<SkGradient::Interpolation::InPremul,
+           SkGradient::Interpolation::InPremul::kYes>(
       &interpolation->fInPremul);
-  ReadEnum<SkGradientShader::Interpolation::ColorSpace,
-           SkGradientShader::Interpolation::ColorSpace::kLastColorSpace>(
+  ReadEnum<SkGradient::Interpolation::ColorSpace,
+           SkGradient::Interpolation::ColorSpace::kLastColorSpace>(
       &interpolation->fColorSpace);
-  ReadEnum<SkGradientShader::Interpolation::HueMethod,
-           SkGradientShader::Interpolation::HueMethod::kLastHueMethod>(
+  ReadEnum<SkGradient::Interpolation::HueMethod,
+           SkGradient::Interpolation::HueMethod::kLastHueMethod>(
       &interpolation->fHueMethod);
 }
 
@@ -998,7 +1055,7 @@ void PaintOpReader::AlignMemory(size_t alignment) {
   if (padding > remaining_bytes_)
     SetInvalid(DeserializationError::kInsufficientRemainingBytes_AlignMemory);
 
-  memory_ += padding;
+  UNSAFE_TODO(memory_ += padding);
   remaining_bytes_ -= padding;
 }
 
@@ -1008,7 +1065,8 @@ NOINLINE void PaintOpReader::SetInvalid(DeserializationError error) {
       "PaintOpReader deserialization error");
   base::UmaHistogramEnumeration("GPU.PaintOpReader.DeserializationError",
                                 error);
-  if (valid_ && options_.crash_dump_on_failure && base::RandInt(1, 10) == 1) {
+  if (valid_ && options_.crash_dump_on_failure &&
+      base::RandIntInclusive(1, 10) == 1) {
     crash_reporter::ScopedCrashKeyString crash_key_scope(
         &deserialization_error_crash_key,
         base::NumberToString(static_cast<int>(error)));
@@ -1370,8 +1428,7 @@ void PaintOpReader::ReadImagePaintFilter(
     sk_sp<PaintFilter>* filter,
     const std::optional<PaintFilter::CropRect>& crop_rect) {
   PaintImage image;
-  Read(&image, PaintFlags::DynamicRangeLimitMixture(
-                   PaintFlags::DynamicRangeLimit::kHigh));
+  Read(&image);
   if (!image) {
     SetInvalid(DeserializationError::kReadImageFailure);
     return;
@@ -1407,7 +1464,8 @@ void PaintOpReader::ReadRecordPaintFilter(
 
   ReadSimple(&record_bounds);
   ReadSimple(&raster_scale);
-  if (raster_scale.width() <= 0.f || raster_scale.height() <= 0.f) {
+  if (!std::isfinite(raster_scale.width()) || raster_scale.width() <= 0.f ||
+      !std::isfinite(raster_scale.height()) || raster_scale.height() <= 0.f) {
     SetInvalid(DeserializationError::kInvalidRasterScale);
     return;
   }
@@ -1712,7 +1770,7 @@ inline void PaintOpReader::DidRead(size_t bytes_read) {
       base::bits::AlignUp(bytes_read, PaintOpWriter::kDefaultAlignment);
   DCHECK_LE(aligned_bytes, remaining_bytes_);
   bytes_read = std::min(aligned_bytes, remaining_bytes_);
-  memory_ += bytes_read;
+  UNSAFE_TODO(memory_ += bytes_read);
   remaining_bytes_ -= bytes_read;
 }
 

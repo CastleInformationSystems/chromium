@@ -16,6 +16,7 @@
 #include "services/network/public/cpp/shared_storage_utils.h"
 #include "services/network/public/mojom/shared_storage.mojom-blink.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/fenced_frame/fenced_frame_utils.h"
 #include "third_party/blink/public/common/shared_storage/shared_storage_utils.h"
 #include "third_party/blink/public/mojom/shared_storage/shared_storage.mojom-blink.h"
 #include "third_party/blink/public/mojom/shared_storage/shared_storage_worklet_service.mojom-blink.h"
@@ -200,8 +201,11 @@ class SharedStorage::IterationSource final
       client->SharedStorageKeys(receiver_.BindNewPipeAndPassRemote(
           execution_context->GetTaskRunner(TaskType::kMiscPlatformAPI)));
     } else {
-      client->SharedStorageEntries(receiver_.BindNewPipeAndPassRemote(
-          execution_context->GetTaskRunner(TaskType::kMiscPlatformAPI)));
+      bool values_only = GetKind() == Kind::kValue;
+      client->SharedStorageEntries(
+          receiver_.BindNewPipeAndPassRemote(
+              execution_context->GetTaskRunner(TaskType::kMiscPlatformAPI)),
+          values_only);
     }
 
     base::UmaHistogramExactLinear(
@@ -394,9 +398,9 @@ void SharedStorage::UpdateDocumentSharedStorage(
   GetSharedStorageDocumentService(execution_context)
       ->SharedStorageUpdate(
           std::move(method),
-          WTF::BindOnce(&OnSharedStorageUpdateFinished,
-                        WrapPersistent(resolver), WrapWeakPersistent(this),
-                        setter_method, GlobalScope::kWindow, start_time));
+          blink::BindOnce(&OnSharedStorageUpdateFinished,
+                          WrapPersistent(resolver), WrapWeakPersistent(this),
+                          setter_method, GlobalScope::kWindow, start_time));
 }
 
 void SharedStorage::BatchUpdateDocumentSharedStorage(
@@ -409,10 +413,10 @@ void SharedStorage::BatchUpdateDocumentSharedStorage(
   GetSharedStorageDocumentService(execution_context)
       ->SharedStorageBatchUpdate(
           std::move(methods), std::move(optional_with_lock),
-          WTF::BindOnce(&OnSharedStorageUpdateFinished,
-                        WrapPersistent(resolver), WrapWeakPersistent(this),
-                        SharedStorageSetterMethod::kBatchUpdate,
-                        GlobalScope::kWindow, start_time));
+          blink::BindOnce(&OnSharedStorageUpdateFinished,
+                          WrapPersistent(resolver), WrapWeakPersistent(this),
+                          SharedStorageSetterMethod::kBatchUpdate,
+                          GlobalScope::kWindow, start_time));
 }
 
 ScriptPromise<IDLAny> SharedStorage::set(ScriptState* script_state,
@@ -448,7 +452,7 @@ ScriptPromise<IDLAny> SharedStorage::set(
 
   if (auto* window = DynamicTo<LocalDOMWindow>(execution_context)) {
     if (window->document() && window->document()->IsPrerendering()) {
-      window->document()->AddPostPrerenderingActivationStep(WTF::BindOnce(
+      window->document()->AddPostPrerenderingActivationStep(blink::BindOnce(
           &SharedStorage::UpdateDocumentSharedStorage, WrapWeakPersistent(this),
           WrapWeakPersistent(execution_context), method->TakeMojomMethod(),
           WrapPersistent(resolver), SharedStorageSetterMethod::kSet,
@@ -462,10 +466,10 @@ ScriptPromise<IDLAny> SharedStorage::set(
     GetSharedStorageWorkletServiceClient(execution_context)
         ->SharedStorageUpdate(
             method->TakeMojomMethod(),
-            WTF::BindOnce(&OnSharedStorageUpdateFinished,
-                          WrapPersistent(resolver), WrapPersistent(this),
-                          SharedStorageSetterMethod::kSet,
-                          GlobalScope::kSharedStorageWorklet, start_time));
+            blink::BindOnce(&OnSharedStorageUpdateFinished,
+                            WrapPersistent(resolver), WrapPersistent(this),
+                            SharedStorageSetterMethod::kSet,
+                            GlobalScope::kSharedStorageWorklet, start_time));
   }
 
   return promise;
@@ -504,7 +508,7 @@ ScriptPromise<IDLAny> SharedStorage::append(
 
   if (auto* window = DynamicTo<LocalDOMWindow>(execution_context)) {
     if (window->document() && window->document()->IsPrerendering()) {
-      window->document()->AddPostPrerenderingActivationStep(WTF::BindOnce(
+      window->document()->AddPostPrerenderingActivationStep(blink::BindOnce(
           &SharedStorage::UpdateDocumentSharedStorage, WrapWeakPersistent(this),
           WrapWeakPersistent(execution_context), method->TakeMojomMethod(),
           WrapPersistent(resolver), SharedStorageSetterMethod::kAppend,
@@ -518,10 +522,10 @@ ScriptPromise<IDLAny> SharedStorage::append(
     GetSharedStorageWorkletServiceClient(execution_context)
         ->SharedStorageUpdate(
             method->TakeMojomMethod(),
-            WTF::BindOnce(&OnSharedStorageUpdateFinished,
-                          WrapPersistent(resolver), WrapPersistent(this),
-                          SharedStorageSetterMethod::kAppend,
-                          GlobalScope::kSharedStorageWorklet, start_time));
+            blink::BindOnce(&OnSharedStorageUpdateFinished,
+                            WrapPersistent(resolver), WrapPersistent(this),
+                            SharedStorageSetterMethod::kAppend,
+                            GlobalScope::kSharedStorageWorklet, start_time));
   }
 
   return promise;
@@ -558,7 +562,7 @@ ScriptPromise<IDLAny> SharedStorage::Delete(
 
   if (auto* window = DynamicTo<LocalDOMWindow>(execution_context)) {
     if (window->document() && window->document()->IsPrerendering()) {
-      window->document()->AddPostPrerenderingActivationStep(WTF::BindOnce(
+      window->document()->AddPostPrerenderingActivationStep(blink::BindOnce(
           &SharedStorage::UpdateDocumentSharedStorage, WrapWeakPersistent(this),
           WrapWeakPersistent(execution_context), method->TakeMojomMethod(),
           WrapPersistent(resolver), SharedStorageSetterMethod::kDelete,
@@ -572,10 +576,10 @@ ScriptPromise<IDLAny> SharedStorage::Delete(
     GetSharedStorageWorkletServiceClient(execution_context)
         ->SharedStorageUpdate(
             method->TakeMojomMethod(),
-            WTF::BindOnce(&OnSharedStorageUpdateFinished,
-                          WrapPersistent(resolver), WrapPersistent(this),
-                          SharedStorageSetterMethod::kDelete,
-                          GlobalScope::kSharedStorageWorklet, start_time));
+            blink::BindOnce(&OnSharedStorageUpdateFinished,
+                            WrapPersistent(resolver), WrapPersistent(this),
+                            SharedStorageSetterMethod::kDelete,
+                            GlobalScope::kSharedStorageWorklet, start_time));
   }
 
   return promise;
@@ -610,7 +614,7 @@ ScriptPromise<IDLAny> SharedStorage::clear(
 
   if (auto* window = DynamicTo<LocalDOMWindow>(execution_context)) {
     if (window->document() && window->document()->IsPrerendering()) {
-      window->document()->AddPostPrerenderingActivationStep(WTF::BindOnce(
+      window->document()->AddPostPrerenderingActivationStep(blink::BindOnce(
           &SharedStorage::UpdateDocumentSharedStorage, WrapWeakPersistent(this),
           WrapWeakPersistent(execution_context), method->TakeMojomMethod(),
           WrapPersistent(resolver), SharedStorageSetterMethod::kClear,
@@ -624,10 +628,10 @@ ScriptPromise<IDLAny> SharedStorage::clear(
     GetSharedStorageWorkletServiceClient(execution_context)
         ->SharedStorageUpdate(
             method->TakeMojomMethod(),
-            WTF::BindOnce(&OnSharedStorageUpdateFinished,
-                          WrapPersistent(resolver), WrapPersistent(this),
-                          SharedStorageSetterMethod::kClear,
-                          GlobalScope::kSharedStorageWorklet, start_time));
+            blink::BindOnce(&OnSharedStorageUpdateFinished,
+                            WrapPersistent(resolver), WrapPersistent(this),
+                            SharedStorageSetterMethod::kClear,
+                            GlobalScope::kSharedStorageWorklet, start_time));
   }
 
   return promise;
@@ -679,6 +683,13 @@ ScriptPromise<IDLAny> SharedStorage::batchUpdate(
     mojom_methods.push_back(method->CloneMojomMethod());
   }
 
+  if (!IsValidSharedStorageBatchUpdateMethodsArgument(mojom_methods)) {
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kDataError,
+        network::kBatchUpdateMethodsArgumentValidationErrorMessage);
+    return promise;
+  }
+
   String with_lock = options->getWithLockOr(/*fallback_value=*/String());
   if (IsReservedLockName(with_lock)) {
     exception_state.ThrowDOMException(DOMExceptionCode::kDataError,
@@ -691,7 +702,7 @@ ScriptPromise<IDLAny> SharedStorage::batchUpdate(
 
   if (auto* window = DynamicTo<LocalDOMWindow>(execution_context)) {
     if (window->document() && window->document()->IsPrerendering()) {
-      window->document()->AddPostPrerenderingActivationStep(WTF::BindOnce(
+      window->document()->AddPostPrerenderingActivationStep(blink::BindOnce(
           &SharedStorage::BatchUpdateDocumentSharedStorage,
           WrapWeakPersistent(this), WrapWeakPersistent(execution_context),
           optional_with_lock, std::move(mojom_methods),
@@ -705,10 +716,10 @@ ScriptPromise<IDLAny> SharedStorage::batchUpdate(
     GetSharedStorageWorkletServiceClient(execution_context)
         ->SharedStorageBatchUpdate(
             std::move(mojom_methods), optional_with_lock,
-            WTF::BindOnce(&OnSharedStorageUpdateFinished,
-                          WrapPersistent(resolver), WrapPersistent(this),
-                          SharedStorageSetterMethod::kBatchUpdate,
-                          GlobalScope::kSharedStorageWorklet, start_time));
+            blink::BindOnce(&OnSharedStorageUpdateFinished,
+                            WrapPersistent(resolver), WrapPersistent(this),
+                            SharedStorageSetterMethod::kBatchUpdate,
+                            GlobalScope::kSharedStorageWorklet, start_time));
   }
 
   return promise;
@@ -746,8 +757,15 @@ ScriptPromise<IDLString> SharedStorage::get(ScriptState* script_state,
       return promise;
     }
 
+    // By this point, we know we are inside a fenced frame, so log the use
+    // counter here.
+    UseCounter::Count(execution_context,
+                      WebFeature::kSharedStorageGetInFencedFrame);
+
     if (!base::FeatureList::IsEnabled(
             blink::features::kFencedFramesLocalUnpartitionedDataAccess)) {
+      RecordSharedStorageGetInFencedFrameOutcome(
+          SharedStorageGetInFencedFrameOutcome::kFeatureDisabled);
       resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
           script_state->GetIsolate(), DOMExceptionCode::kOperationError,
           "Cannot call get() in a fenced frame with feature "
@@ -758,6 +776,8 @@ ScriptPromise<IDLString> SharedStorage::get(ScriptState* script_state,
     if (!execution_context->IsFeatureEnabled(
             network::mojom::PermissionsPolicyFeature::
                 kFencedUnpartitionedStorageRead)) {
+      RecordSharedStorageGetInFencedFrameOutcome(
+          SharedStorageGetInFencedFrameOutcome::kPermissionDisabled);
       resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
           script_state->GetIsolate(), DOMExceptionCode::kOperationError,
           "Cannot call get() in a fenced frame without the "
@@ -780,7 +800,7 @@ ScriptPromise<IDLString> SharedStorage::get(ScriptState* script_state,
   std::string histogram_name = execution_context->IsWindow()
                                    ? "Storage.SharedStorage.Document.Timing.Get"
                                    : "Storage.SharedStorage.Worklet.Timing.Get";
-  auto callback = WTF::BindOnce(
+  auto callback = blink::BindOnce(
       [](ScriptPromiseResolver<IDLString>* resolver,
          SharedStorage* shared_storage, base::TimeTicks start_time,
          const std::string& histogram_name,
@@ -844,7 +864,7 @@ ScriptPromise<IDLUnsignedLong> SharedStorage::length(
       CheckSharedStoragePermissionsPolicy(*execution_context, exception_state));
 
   GetSharedStorageWorkletServiceClient(execution_context)
-      ->SharedStorageLength(WTF::BindOnce(
+      ->SharedStorageLength(blink::BindOnce(
           [](ScriptPromiseResolver<IDLUnsignedLong>* resolver,
              SharedStorage* shared_storage, base::TimeTicks start_time,
              bool success, const String& error_message, uint32_t length) {
@@ -892,7 +912,7 @@ ScriptPromise<IDLDouble> SharedStorage::remainingBudget(
       CheckSharedStoragePermissionsPolicy(*execution_context, exception_state));
 
   GetSharedStorageWorkletServiceClient(execution_context)
-      ->SharedStorageRemainingBudget(WTF::BindOnce(
+      ->SharedStorageRemainingBudget(blink::BindOnce(
           [](ScriptPromiseResolver<IDLDouble>* resolver,
              SharedStorage* shared_storage, base::TimeTicks start_time,
              bool success, const String& error_message, double bits) {

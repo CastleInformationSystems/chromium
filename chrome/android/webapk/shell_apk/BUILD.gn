@@ -3,7 +3,6 @@
 # found in the LICENSE file.
 
 import("//build/config/android/rules.gni")
-import("//build/config/locales.gni")
 import("//tools/grit/grit_rule.gni")
 import("current_version/current_version.gni")
 import("generate_manifest_for_upload_outputs.gni")
@@ -84,13 +83,13 @@ template("webapk_java") {
       "//components/webapk/android/libs/common:java",
       "//third_party/androidx:androidx_annotation_annotation_java",
     ]
+    errorprone_args = [ "-Xep:NoAndroidLog:OFF" ]
   }
 }
 
 template("webapk_with_service_java") {
   android_library(target_name) {
     forward_variables_from(invoker, [ "deps" ])
-
     sources = [
       "src/org/chromium/webapk/shell_apk/WebApkServiceFactory.java",
       "src/org/chromium/webapk/shell_apk/WebApkServiceImplWrapper.java",
@@ -99,6 +98,7 @@ template("webapk_with_service_java") {
       ":compiled_in_runtime_library_java",
       "//third_party/androidx:androidx_annotation_annotation_java",
     ]
+    errorprone_args = [ "-Xep:NoAndroidLog:OFF" ]
   }
 }
 
@@ -284,11 +284,6 @@ template("webapk_tmpl") {
 
 java_strings_grd("webapk_strings_grd") {
   grd_file = "//chrome/android/webapk/strings/android_webapk_strings.grd"
-
-  outputs = [ "values/android_webapk_strings.xml" ] +
-            process_file_template(
-                android_bundle_locales_as_resources,
-                [ "values-{{source_name_part}}/android_webapk_strings.xml" ])
 }
 
 # Template for WebAPK. When a WebAPK is generated:
@@ -378,13 +373,13 @@ robolectric_binary("webapk_shell_apk_junit_tests") {
     "//chrome/android/webapk/test:junit_test_support",
     "//components/webapk/android/libs/common:java",
     "//third_party/androidx:androidx_annotation_annotation_java",
+    "//third_party/androidx:androidx_test_core_java",
   ]
 }
 
 robolectric_binary("webapk_shell_apk_h2o_junit_tests") {
   package_name = "org.chromium.test"
   sources = [
-    "junit/src/org/chromium/webapk/shell_apk/CustomAndroidOsShadowAsyncTask.java",
     "junit/src/org/chromium/webapk/shell_apk/TestBrowserInstaller.java",
     "junit/src/org/chromium/webapk/shell_apk/h2o/LaunchTest.java",
     "junit/src/org/chromium/webapk/shell_apk/h2o/SplashActivityTest.java",
@@ -394,9 +389,11 @@ robolectric_binary("webapk_shell_apk_h2o_junit_tests") {
     ":${h2o_junit_manifest_target_name}",
     ":h2o_j_unit_webapk_generated_webapk_java",
     ":h2o_j_unit_webapk_generated_webapk_with_service_java",
+    "//base:base_junit_test_support",
     "//chrome/android/webapk/libs/common:common_java",
     "//chrome/android/webapk/test:junit_test_support",
     "//components/webapk/android/libs/common:java",
+    "//third_party/androidx:androidx_test_core_java",
   ]
   data_deps = [ ":${h2o_junit_manifest_target_name}" ]
 }

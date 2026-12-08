@@ -97,8 +97,6 @@ NetworkPredictionSetting SettingWithItemType(ItemType item_type) {
 
 - (void)loadModel {
   [super loadModel];
-  self.styler.cellTitleColor = [UIColor colorNamed:kTextPrimaryColor];
-
   TableViewModel<TableViewItem*>* model = self.tableViewModel;
   [model addSectionWithIdentifier:SectionIdentifierOptions];
 
@@ -189,6 +187,12 @@ NetworkPredictionSetting SettingWithItemType(ItemType item_type) {
   [self updateSetting:chosenSetting];
 
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
+}
+
+#pragma mark - SettingsControllerProtocol
+
+- (void)settingsWillBeDismissed {
+  _settingPreference.Destroy();
 }
 
 @end

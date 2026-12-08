@@ -22,12 +22,11 @@
 
 #include "base/base64.h"
 #include "base/check.h"
-#include "base/containers/contains.h"
 #include "base/containers/flat_set.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/json/json_string_value_serializer.h"
+#include "base/json/json_writer.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
@@ -39,6 +38,8 @@
 #include "base/strings/escape.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/to_string.h"
 #include "base/task/sequenced_task_runner.h"
@@ -62,6 +63,7 @@
 #include "content/browser/interest_group/bidding_and_auction_response.h"
 #include "content/browser/interest_group/debuggable_auction_worklet.h"
 #include "content/browser/interest_group/for_debugging_only_report_util.h"
+#include "content/browser/interest_group/group_by_origin_key.h"
 #include "content/browser/interest_group/header_direct_from_seller_signals.h"
 #include "content/browser/interest_group/interest_group_auction_reporter.h"
 #include "content/browser/interest_group/interest_group_caching_storage.h"
@@ -77,9 +79,9 @@
 #include "content/public/browser/auction_result.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/content_browser_client.h"
+#include "content/services/auction_worklet/public/cpp/auction_worklet_features.h"
 #include "content/services/auction_worklet/public/cpp/private_aggregation_reporting.h"
 #include "content/services/auction_worklet/public/cpp/real_time_reporting.h"
-#include "content/services/auction_worklet/public/mojom/bidder_worklet.mojom-forward.h"
 #include "content/services/auction_worklet/public/mojom/bidder_worklet.mojom.h"
 #include "content/services/auction_worklet/public/mojom/private_aggregation_request.mojom.h"
 #include "content/services/auction_worklet/public/mojom/real_time_reporting.mojom.h"
@@ -91,6 +93,7 @@
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "net/third_party/quiche/src/quiche/oblivious_http/buffers/oblivious_http_response.h"
 #include "services/data_decoder/public/cpp/data_decoder.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/mojom/client_security_state.mojom.h"
 #include "services/network/public/mojom/ip_address_space.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom-forward.h"
@@ -104,6 +107,7 @@
 #include "third_party/blink/public/common/interest_group/interest_group.h"
 #include "third_party/blink/public/mojom/interest_group/interest_group_types.mojom.h"
 #include "third_party/blink/public/mojom/private_aggregation/private_aggregation_host.mojom.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -171,15 +175,56 @@ bool IsKAnon(const base::flat_set<std::string>& kanon_keys,
   return kanon_keys.contains(key);
 }
 
-// Verifies if the selectedBuyerAndSellerReportingId is present within the
-// matching ad's selectableBuyerAndSellerReportingId array.
+bool IsBidKAnon(const InterestGroupAuction::Bid& bid) {
+  if (!IsKAnon(bid.bid_state->kanon_keys,
+               blink::HashedKAnonKeyForAdBid(*bid.interest_group,
+                                             bid.ad_descriptor))) {
+    return false;
+  }
+  for (const auto& component : bid.selected_ad_components) {
+    if (!IsKAnon(
+            bid.bid_state->kanon_keys,
+            blink::HashedKAnonKeyForAdComponentBid(component.ad_descriptor))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Verifies that the `selectedBuyerAndSellerReportingId` is present within the
+// matching ad's `selectableBuyerAndSellerReportingIds` array.
+//
+// Also, for on-device bids, if there's a limit on the number of
+// `selectableBuyerAndSellerReportingIds` fetched from the k-anonymity server,
+// and the `selectableBuyerAndSellerReportingIds` passed to `generateBid()` are
+// truncated to that limit -- that the `selectedBuyerAndSellerReportingId` is
+// within that truncated list. This limit doesn't apply to B&A auctions.
 bool IsSelectedReportingIdValid(
     base::optional_ref<const std::vector<std::string>> selectable_ids,
-    const std::string& selected_id) {
+    const std::string& selected_id,
+    bool limit_to_truncated_selected_reporting_ids) {
   if (!selectable_ids.has_value()) {
     return false;
   }
-  return base::Contains(*selectable_ids, selected_id);
+  auto iter =
+      std::find(selectable_ids->begin(), selectable_ids->end(), selected_id);
+  if (iter == selectable_ids->end()) {
+    return false;
+  }
+  if (limit_to_truncated_selected_reporting_ids &&
+      base::FeatureList::IsEnabled(
+          blink::features::
+              kFledgeTruncateSelectableBuyerAndSellerReportingIdsToKAnonLimit) &&
+      blink::features::
+              kFledgeSelectableBuyerAndSellerReportingIdsFetchedFromKAnonLimit
+                  .Get() >= 0 &&
+      std::distance(selectable_ids->begin(), iter) >=
+          blink::features::
+              kFledgeSelectableBuyerAndSellerReportingIdsFetchedFromKAnonLimit
+                  .Get()) {
+    return false;
+  }
+  return true;
 }
 
 std::vector<auction_worklet::mojom::KAnonKeyPtr> KAnonKeysToMojom(
@@ -338,9 +383,9 @@ struct BidStatesDescByPriority {
 struct BidStatesDescByPriorityAndGroupByJoinOrigin {
   bool operator()(const std::unique_ptr<InterestGroupAuction::BidState>& a,
                   const std::unique_ptr<InterestGroupAuction::BidState>& b) {
-    return std::tie(a->calculated_priority, a->bidder->joining_origin,
+    return std::tie(a->calculated_priority, a->group_by_origin_id,
                     a->bidder->interest_group.execution_mode) >
-           std::tie(b->calculated_priority, b->bidder->joining_origin,
+           std::tie(b->calculated_priority, b->group_by_origin_id,
                     b->bidder->interest_group.execution_mode);
   }
 };
@@ -474,10 +519,10 @@ void TakePrivateAggregationRequestsForBidState(
     const InterestGroupAuction::PrivateAggregationAllParticipantsDataPtrs&
         all_participant_data,
     std::map<PrivateAggregationKey,
-             InterestGroupAuctionReporter::PrivateAggregationRequests>&
+             InterestGroupAuctionReporter::FinalizedPrivateAggregationRequests>&
         private_aggregation_requests_reserved,
     std::map<std::string,
-             InterestGroupAuctionReporter::PrivateAggregationRequests>&
+             InterestGroupAuctionReporter::FinalizedPrivateAggregationRequests>&
         private_aggregation_requests_non_reserved) {
   bool is_winner = state.get() == winner;
   for (auto& [key, requests] : state->private_aggregation_requests) {
@@ -507,8 +552,8 @@ void TakePrivateAggregationRequestsForBidState(
 
     for (auction_worklet::mojom::PrivateAggregationRequestPtr& request :
          requests) {
-      bool reserved_once = IsPrivateAggregationRequestReservedOnce(*request);
-      if (reserved_once && !is_reserved_once_rep) {
+      if (ShouldKeepRequestOnlyIfReservedOnceRep(*request) &&
+          !is_reserved_once_rep) {
         continue;
       }
       std::optional<PrivateAggregationRequestWithEventType> converted_request =
@@ -580,7 +625,7 @@ void TakePrivateAggregationRequestsForBidState(
   // orchestrated auction, component losing buyer/seller requests.
   for (auto& [key, requests] : state->server_filtered_pagg_requests_reserved) {
     if (!requests.empty()) {
-      PrivateAggregationRequests& destination_vector =
+      FinalizedPrivateAggregationRequests& destination_vector =
           private_aggregation_requests_reserved[key];
       destination_vector.insert(destination_vector.end(),
                                 std::move_iterator(requests.begin()),
@@ -590,7 +635,7 @@ void TakePrivateAggregationRequestsForBidState(
   for (auto& [event, requests] :
        state->server_filtered_pagg_requests_non_reserved) {
     if (!requests.empty()) {
-      PrivateAggregationRequests& destination_vector =
+      FinalizedPrivateAggregationRequests& destination_vector =
           private_aggregation_requests_non_reserved[event];
       destination_vector.insert(destination_vector.end(),
                                 std::move_iterator(requests.begin()),
@@ -629,32 +674,12 @@ bool IsOriginInDebugReportCooldownOrLockout(
     return false;
   }
 
-  if (IsInDebugReportLockout(debug_report_lockout_and_cooldowns->lockout,
-                             now)) {
-    return true;
-  }
-
-  const auto cooldown_it =
-      debug_report_lockout_and_cooldowns->debug_report_cooldown_map.find(
-          origin);
-  if (cooldown_it !=
-      debug_report_lockout_and_cooldowns->debug_report_cooldown_map.end()) {
-    std::optional<base::TimeDelta> duration =
-        ConvertDebugReportCooldownTypeToDuration(cooldown_it->second.type);
-    if (duration.has_value()) {
-      bool is_cooldown_before_filtering_starting =
-          cooldown_it->second.starting_time <
-          CeilToNearestNextHour(
-              blink::features::kFledgeEnableFilteringDebugReportStartingFrom
-                  .Get());
-      bool is_in_cooldown =
-          cooldown_it->second.starting_time + *duration >= now;
-      if (!is_cooldown_before_filtering_starting && is_in_cooldown) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return IsInDebugReportLockout(debug_report_lockout_and_cooldowns->lockout,
+                                now) ||
+         IsInDebugReportCooldown(
+             origin,
+             debug_report_lockout_and_cooldowns->debug_report_cooldown_map,
+             now);
 }
 
 void UpdateDebugReportCooldown(
@@ -667,7 +692,7 @@ void UpdateDebugReportCooldown(
   CHECK_GE(restricted_cooldown_random_max, 0);
   // Give a restricted cooldown in 1/(restricted_cooldown_random_max+1)
   // chance. Treat INT_MAX `restricted_cooldown_random_max` as 0 chance.
-  int cooldown_rand = base::RandInt(0, restricted_cooldown_random_max);
+  int cooldown_rand = base::RandIntInclusive(0, restricted_cooldown_random_max);
   DebugReportCooldownType cooldown_type =
       restricted_cooldown_random_max == INT_MAX || cooldown_rand != 0
           ? DebugReportCooldownType::kShortCooldown
@@ -704,7 +729,7 @@ bool SampleDebugReport(
           base::Hours(1)));
   // Only allow sending debug reports 1/(sampling_max_rand+1) chance. Treat
   // INT_MAX `sampling_random_max` as 0 chance.
-  int sampling_rand = base::RandInt(0, sampling_random_max);
+  int sampling_rand = base::RandIntInclusive(0, sampling_random_max);
   // Don't do sampling if the report is from B&A response, which has already
   // been sampled on server side.
   if (is_from_server_response ||
@@ -729,11 +754,10 @@ bool SampleDebugReport(
   return can_send_debug_report;
 }
 
-// Returns whether to keep the debug report or not. Returns true if flag
-// kFledgeSampleDebugReports is disabled, or sampling allows sending the report,
-// or kFledgeEnableFilteringDebugReportStartingFrom is zero.
-// `is_from_server_response` is true if it's a report from B&A response, which
-// was already sampled by B&A server.
+// Returns whether to keep the debug report or not. Returns true if sampling is
+// not enforced (i.e., allow sending all reports), or sampling allows sending
+// the report. `is_from_server_response` is true if it's a report from B&A
+// response, which was already sampled by B&A server.
 bool KeepDebugReport(
     const url::Origin& origin,
     bool is_from_server_response,
@@ -745,21 +769,31 @@ bool KeepDebugReport(
     return true;
   }
 
-  bool can_send_debug_report = false;
+  bool should_sample_debug_report = false;
+  bool selected_by_sampling = false;
   base::Time now = base::Time::Now();
+
+  if (!base::FeatureList::IsEnabled(
+          blink::features::kFledgeEnableSampleDebugReportOnCookieSetting)) {
+    should_sample_debug_report =
+        blink::features::kFledgeEnableFilteringDebugReportStartingFrom.Get() !=
+        base::Milliseconds(0);
+  } else {
+    should_sample_debug_report = ShouldSampleDebugReport();
+  }
+
   if (!IsOriginInDebugReportCooldownOrLockout(
           origin, debug_report_lockout_and_cooldowns, now) &&
       !IsOriginInDebugReportCooldownOrLockout(
           origin, new_debug_report_lockout_and_cooldowns, now)) {
     // `SampleDebugReport()` may modify the lockout and cooldown state.
-    can_send_debug_report =
+    // Note that still need to call this even when `should_sample_debug_report`
+    // is false, in which case we want to run sampling simulation.
+    selected_by_sampling =
         SampleDebugReport(origin, is_from_server_response,
                           new_debug_report_lockout_and_cooldowns);
   }
-  bool filter_enabled =
-      blink::features::kFledgeEnableFilteringDebugReportStartingFrom.Get() !=
-      base::Milliseconds(0);
-  return !filter_enabled || can_send_debug_report;
+  return !should_sample_debug_report || selected_by_sampling;
 }
 
 // Helper function of TakeDebugReportUrlsForBidState(). Adds debug reporting
@@ -866,6 +900,46 @@ void TakeDebugReportUrlsForLosingBidState(
   }
 }
 
+void TakeServerFilteredDebugReportUrls(
+    std::map<url::Origin, std::vector<GURL>>&
+        server_filtered_debugging_only_reports,
+    std::optional<DebugReportLockoutAndCooldowns>&
+        debug_report_lockout_and_cooldowns,
+    DebugReportLockoutAndCooldowns& new_debug_report_lockout_and_cooldowns,
+    std::vector<GURL>& debug_loss_report_urls) {
+  base::Time now = base::Time::Now();
+  base::Time now_nearest_next_hour = base::Time::FromDeltaSinceWindowsEpoch(
+      now.ToDeltaSinceWindowsEpoch().CeilToMultiple(base::Hours(1)));
+  // For server filtered fDO reports from a B&A auction.
+  for (const auto& [origin, reportUrls] :
+       server_filtered_debugging_only_reports) {
+    if (reportUrls.empty()) {
+      if (!IsOriginInDebugReportCooldownOrLockout(
+              origin, debug_report_lockout_and_cooldowns, now) &&
+          !IsOriginInDebugReportCooldownOrLockout(
+              origin, new_debug_report_lockout_and_cooldowns, now)) {
+        UpdateDebugReportCooldown(origin,
+                                  new_debug_report_lockout_and_cooldowns,
+                                  now_nearest_next_hour);
+      }
+      continue;
+    }
+    for (const auto& report : reportUrls) {
+      // Server filtered debug reports have been sampled on B&A servers already,
+      // so do not run sampling on client again for these reports.
+      if (KeepDebugReport(origin, /*is_from_server_response=*/true,
+                          debug_report_lockout_and_cooldowns,
+                          new_debug_report_lockout_and_cooldowns)) {
+        // For server filtered ones, post auction signals should have been
+        // filled on the server side. And as a result, for server filtered ones,
+        // there's no difference if they go to loss or win lists, since the
+        // difference was post auction signals.
+        debug_loss_report_urls.emplace_back(report);
+      }
+    }
+  }
+}
+
 // Adds debug reporting URLs for `bid_state` to `debug_win_report_urls` and
 // `debug_loss_report_urls`, if there are any, filling in report URL template
 // parameters as needed. The URLs are moved away from `bid_state`.
@@ -904,9 +978,6 @@ void TakeDebugReportUrlsForBidState(
     DebugReportLockoutAndCooldowns& new_debug_report_lockout_and_cooldowns,
     std::vector<GURL>& debug_win_report_urls,
     std::vector<GURL>& debug_loss_report_urls) {
-  base::Time now = base::Time::Now();
-  base::Time now_nearest_next_hour = base::Time::FromDeltaSinceWindowsEpoch(
-      now.ToDeltaSinceWindowsEpoch().CeilToMultiple(base::Hours(1)));
   // TODO(qingxinwu): Give bidder's and seller's debug report the same chance to
   // be kept after sampling. Bidder's debug report is sampled before seller's,
   // giving bidder's report a higher chance to be kept (especially when the
@@ -923,34 +994,10 @@ void TakeDebugReportUrlsForBidState(
         new_debug_report_lockout_and_cooldowns, debug_loss_report_urls);
   }
 
-  // For server filtered fDO reports from a B&A auction.
-  for (const auto& [origin, reportUrls] :
-       bid_state->server_filtered_debugging_only_reports) {
-    if (reportUrls.empty()) {
-      if (!IsOriginInDebugReportCooldownOrLockout(
-              origin, debug_report_lockout_and_cooldowns, now) &&
-          !IsOriginInDebugReportCooldownOrLockout(
-              origin, new_debug_report_lockout_and_cooldowns, now)) {
-        UpdateDebugReportCooldown(origin,
-                                  new_debug_report_lockout_and_cooldowns,
-                                  now_nearest_next_hour);
-      }
-      continue;
-    }
-    for (const auto& report : reportUrls) {
-      // Server filtered debug reports have been sampled on B&A servers already,
-      // so do not run sampling on client again for these reports.
-      if (KeepDebugReport(origin, /*is_from_server_response=*/true,
-                          debug_report_lockout_and_cooldowns,
-                          new_debug_report_lockout_and_cooldowns)) {
-        // For server filtered ones, post auction signals should have been
-        // filled on the server side. And as a result, for server filtered ones,
-        // there's no difference if they go to loss or win lists, since the
-        // difference was post auction signals.
-        debug_loss_report_urls.emplace_back(report);
-      }
-    }
-  }
+  TakeServerFilteredDebugReportUrls(
+      bid_state->server_filtered_debugging_only_reports,
+      debug_report_lockout_and_cooldowns,
+      new_debug_report_lockout_and_cooldowns, debug_loss_report_urls);
 }
 
 // Retrieves the timeout from `buyer_timeouts` associated with `buyer`, if any.
@@ -1162,7 +1209,7 @@ ConstructGhostWinnerFromGroupAndCandidate(
           return blink::HashedKAnonKeyForAdComponentBid(ad.render_url()) ==
                  component_ad_hash;
         });
-    if (component_ad_it == group.ads->end()) {
+    if (component_ad_it == group.ad_components->end()) {
       return std::nullopt;
     }
     result.ad_components.emplace_back(component_ad_it->render_url());
@@ -1270,15 +1317,15 @@ void InterestGroupAuction::BidState::BeginTracing() {
   trace_id = base::trace_event::GetNextGlobalTraceId();
 
   const blink::InterestGroup& interest_group = bidder->interest_group;
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN2("fledge", "bid", *trace_id, "bidding_url",
-                                    interest_group.bidding_url,
-                                    "interest_group_name", interest_group.name);
+  TRACE_EVENT_BEGIN("fledge", "bid", perfetto::Track(*trace_id), "bidding_url",
+                    interest_group.bidding_url, "interest_group_name",
+                    interest_group.name);
 }
 
 void InterestGroupAuction::BidState::EndTracing() {
   DCHECK(trace_id.has_value());
 
-  TRACE_EVENT_NESTABLE_ASYNC_END0("fledge", "bid", *trace_id);
+  TRACE_EVENT_END("fledge", perfetto::Track(*trace_id));
   trace_id = std::nullopt;
 }
 
@@ -1330,15 +1377,15 @@ void InterestGroupAuction::Bid::BeginTracingForScoring() {
   DCHECK(!trace_id.has_value());
 
   trace_id = base::trace_event::GetNextGlobalTraceId();
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN2(
-      "fledge", "score", *trace_id, "bidding_url", interest_group->bidding_url,
-      "interest_group_name", interest_group->name);
+  TRACE_EVENT_BEGIN("fledge", "score", perfetto::Track(*trace_id),
+                    "bidding_url", interest_group->bidding_url,
+                    "interest_group_name", interest_group->name);
 }
 
 void InterestGroupAuction::Bid::EndTracingForScoring() {
   DCHECK(trace_id.has_value());
 
-  TRACE_EVENT_NESTABLE_ASYNC_END0("fledge", "score", *trace_id);
+  TRACE_EVENT_END("fledge", perfetto::Track(*trace_id));
   trace_id = std::nullopt;
 }
 
@@ -1558,8 +1605,8 @@ class InterestGroupAuction::BuyerHelper
     // Request processes for all bidder worklets.
     for (auto& bid_state : bid_states_) {
       bid_state->BeginTracing();
-      TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("fledge", "bidder_worklet_generate_bid",
-                                        *bid_state->trace_id);
+      TRACE_EVENT_BEGIN("fledge", "bidder_worklet_generate_bid",
+                        perfetto::Track(*bid_state->trace_id));
       auto worklet_key = auction_->BidderWorkletKey(*bid_state);
       auction_->auction_metrics_recorder_->ReportBidderWorkletKey(worklet_key);
       auction_->auction_worklet_manager_->RequestWorkletByKey(
@@ -1815,9 +1862,9 @@ class InterestGroupAuction::BuyerHelper
       const BidState* top_level_seller_once_rep,
       const PrivateAggregationParticipantData* non_top_level_seller_data,
       const PrivateAggregationParticipantData* top_level_seller_data,
-      std::map<PrivateAggregationKey, PrivateAggregationRequests>&
+      std::map<PrivateAggregationKey, FinalizedPrivateAggregationRequests>&
           private_aggregation_requests_reserved,
-      std::map<std::string, PrivateAggregationRequests>&
+      std::map<std::string, FinalizedPrivateAggregationRequests>&
           private_aggregation_requests_non_reserved) {
     if (bid_states_.empty()) {
       return;
@@ -1923,9 +1970,9 @@ class InterestGroupAuction::BuyerHelper
       std::vector<blink::AdDescriptor> ad_component_descriptors,
       std::map<PrivateAggregationPhaseKey, PrivateAggregationRequests>
           component_win_pagg_requests,
-      std::map<PrivateAggregationKey, PrivateAggregationRequests>
+      std::map<PrivateAggregationKey, FinalizedPrivateAggregationRequests>
           server_filtered_pagg_requests_reserved,
-      std::map<std::string, PrivateAggregationRequests>
+      std::map<std::string, FinalizedPrivateAggregationRequests>
           server_filtered_pagg_requests_non_reserved,
       PrivateAggregationRequests non_kanon_private_aggregation_requests,
       std::map<BiddingAndAuctionResponse::DebugReportKey, std::optional<GURL>>
@@ -1989,7 +2036,8 @@ class InterestGroupAuction::BuyerHelper
     if (selected_buyer_and_seller_reporting_id.has_value() &&
         !IsSelectedReportingIdValid(
             matching_ad->selectable_buyer_and_seller_reporting_ids,
-            *selected_buyer_and_seller_reporting_id)) {
+            *selected_buyer_and_seller_reporting_id,
+            /*limit_to_truncated_selected_reporting_ids*/ false)) {
       return nullptr;
     }
     if (buyer_and_seller_reporting_id &&
@@ -2072,6 +2120,21 @@ class InterestGroupAuction::BuyerHelper
         selected_buyer_and_seller_reporting_id, bid_state, auction_);
   }
 
+  void OnBuyerTkvPromiseResolved() {
+    CHECK(!GetTkvSignals()->is_promise());
+
+    // Call MaybeBeginGenerateBid() for all bid states that were waiting on the
+    // promise.
+    for (auto& bid_state : bid_states_) {
+      if (!bid_state->waiting_for_tkv_promise) {
+        continue;
+      }
+
+      bid_state->waiting_for_tkv_promise = false;
+      MaybeBeginGenerateBid(bid_state.get());
+    }
+  }
+
  private:
   // Sorts by descending priority, also grouping entries within each priority
   // band to permit context reuse if the executionMode allows it.
@@ -2100,8 +2163,8 @@ class InterestGroupAuction::BuyerHelper
       // sufficient.
       CloseBidStatePipes(*bid_states_[i]);
       if (bid_states_[i]->trace_id) {
-        TRACE_EVENT_NESTABLE_ASYNC_INSTANT0("fledge", "bid_exceeds_size_limit",
-                                            *bid_states_[i]->trace_id);
+        TRACE_EVENT_INSTANT("fledge", "bid_exceeds_size_limit",
+                            perfetto::Track(*bid_states_[i]->trace_id));
       }
     }
     auction_->auction_metrics_recorder_->RecordBidsFilteredByPerBuyerLimits(
@@ -2156,6 +2219,8 @@ class InterestGroupAuction::BuyerHelper
       // sent/requested when fetching bidding signals, and may even prevent
       // bidding signals from being requested entirely.
       bid_state->bidding_signals_handle.reset();
+
+      bid_state->waiting_for_tkv_promise = false;
 
       OnBeginGenerateBidCalled(bid_state);
     }
@@ -2216,10 +2281,6 @@ class InterestGroupAuction::BuyerHelper
   base::flat_set<std::string> ComputeKAnon(
       const SingleStorageInterestGroup& storage_interest_group,
       auction_worklet::mojom::KAnonymityBidMode kanon_mode) {
-    if (kanon_mode == auction_worklet::mojom::KAnonymityBidMode::kNone) {
-      return {};
-    }
-
     // k-anon cache is always checked against the same time, to avoid weird
     // behavior of validity changing in the middle of the auction.
     base::Time start_time = auction_->auction_start_time_;
@@ -2239,9 +2300,25 @@ class InterestGroupAuction::BuyerHelper
       bidder_process_received_ = true;
       MaybeStartCumulativeTimeoutTimer();
     }
+    MaybeBeginGenerateBid(bid_state);
+  }
+
+  void MaybeBeginGenerateBid(BidState* bid_state) {
+    DCHECK(!bid_state->waiting_for_tkv_promise);
 
     const blink::InterestGroup& interest_group =
         bid_state->bidder->interest_group;
+
+    // Delay call to BeginGenerateBid() if need signals but can't request
+    // them from the cache yet.
+    if (NeedsBiddingSignalsFromCache(interest_group)) {
+      const blink::AuctionConfig::MaybePromiseJson* tkv_signals =
+          GetTkvSignals();
+      if (tkv_signals && tkv_signals->is_promise()) {
+        bid_state->waiting_for_tkv_promise = true;
+        return;
+      }
+    }
 
     mojo::PendingAssociatedRemote<auction_worklet::mojom::GenerateBidClient>
         pending_remote;
@@ -2260,8 +2337,13 @@ class InterestGroupAuction::BuyerHelper
           true;
     }
 
-    // TODO(crbug.com/391877228): Set its value based on cookie settings.
-    bool browser_signal_for_debugging_only_sampling = false;
+    bid_state->group_by_origin_id =
+        bid_state->worklet_handle->GetGroupByOriginKeyMapper()
+            .LookupGroupByOriginId(
+                bid_state->bidder,
+                bid_state->bidder->interest_group.execution_mode);
+
+    bool browser_signal_for_debugging_only_sampling = ShouldSampleDebugReport();
     bid_state->worklet_handle->GetBidderWorklet()->BeginGenerateBid(
         auction_worklet::mojom::BidderWorkletNonSharedParams::New(
             interest_group.name,
@@ -2286,7 +2368,8 @@ class InterestGroupAuction::BuyerHelper
         browser_signal_for_debugging_only_sampling,
         bid_state->bidder->bidding_browser_signals.Clone(),
         auction_->auction_start_time_, auction_->RequestedAdSize(),
-        multi_bid_limit_, *bid_state->trace_id, std::move(pending_remote),
+        multi_bid_limit_, bid_state->group_by_origin_id, *bid_state->trace_id,
+        std::move(pending_remote),
         bid_state->bid_finalizer.BindNewEndpointAndPassReceiver());
 
     // TODO(morlovich): This should arguably be merged into BeginGenerateBid
@@ -2301,21 +2384,27 @@ class InterestGroupAuction::BuyerHelper
     FinishGenerateBidIfReady(bid_state);
   }
 
+  bool NeedsBiddingSignalsFromCache(
+      const blink::InterestGroup& interest_group) {
+    // Only need signals from the cache if there's a coordinator (indicating use
+    // of KVv2 signals), a trusted bidding signals URL, and the cache is enabled
+    // (and thus non-null).
+    return interest_group.trusted_bidding_signals_coordinator &&
+           interest_group.trusted_bidding_signals_url &&
+           auction_->interest_group_manager_->trusted_signals_cache();
+  }
+
   // Requests trusted bidding signals from the browser-side cache if needed.
   auction_worklet::mojom::TrustedSignalsCacheKeyPtr
   MaybeRequestBiddingSignalsFromCache(BidState& bid_state) {
     const blink::InterestGroup& interest_group =
         bid_state.bidder->interest_group;
-    // If the interest group is not using KVv2 bidding signals, or the
-    // TrustedSignalsCache is not enabled, return nullptr.
-    if (!interest_group.trusted_bidding_signals_coordinator ||
-        !interest_group.trusted_bidding_signals_url ||
-        !auction_->interest_group_manager_->trusted_signals_cache()) {
+    if (!NeedsBiddingSignalsFromCache(interest_group)) {
       return nullptr;
     }
 
     // Create additional params.
-    base::Value::Dict additional_params;
+    base::DictValue additional_params;
     std::optional<int16_t> experiment_id =
         InterestGroupAuction::GetBuyerExperimentId(*auction_->config_,
                                                    interest_group.owner);
@@ -2335,14 +2424,17 @@ class InterestGroupAuction::BuyerHelper
     bid_state.bidding_signals_handle =
         auction_->interest_group_manager_->trusted_signals_cache()
             ->RequestTrustedBiddingSignals(
+                auction_->url_loader_factory_,
                 auction_->auction_worklet_manager_->GetFrameTreeNodeID(),
-                auction_->main_frame_origin_, auction_->ip_address_space_,
-                interest_group.owner, interest_group.name,
-                interest_group.execution_mode, bid_state.bidder->joining_origin,
+                auction_->devtools_auction_id_, auction_->main_frame_origin_,
+                auction_->ip_address_space_, interest_group.owner,
+                interest_group.name, interest_group.execution_mode,
+                bid_state.bidder->joining_origin,
                 *interest_group.trusted_bidding_signals_url,
                 *interest_group.trusted_bidding_signals_coordinator,
                 interest_group.trusted_bidding_signals_keys,
-                std::move(additional_params), partition_id);
+                std::move(additional_params), GetTkvSignalsAsOptionalRef(),
+                partition_id);
     return auction_worklet::mojom::TrustedSignalsCacheKey::New(
         bid_state.bidding_signals_handle->compression_group_token(),
         partition_id);
@@ -2359,6 +2451,8 @@ class InterestGroupAuction::BuyerHelper
       // still being launched.
       return;
     }
+
+    CHECK(!bid_state->waiting_for_tkv_promise);
 
     SubresourceUrlBuilder* url_builder =
         auction_->SubresourceUrlBuilderIfReady();
@@ -2420,8 +2514,8 @@ class InterestGroupAuction::BuyerHelper
 
     if (bid_filtered) {
       if (state->trace_id) {
-        TRACE_EVENT_NESTABLE_ASYNC_INSTANT0("fledge", "bid_filtered",
-                                            *state->trace_id);
+        TRACE_EVENT_INSTANT("fledge", "bid_filtered",
+                            perfetto::Track(*state->trace_id));
       }
       // Record if there are other bidders, as if there are not, the next call
       // may delete `this`.
@@ -2539,12 +2633,13 @@ class InterestGroupAuction::BuyerHelper
       const std::vector<std::string>& errors) {
     DCHECK(!state->made_bid);
     DCHECK_GT(num_outstanding_bids_, 0);
+    DCHECK(!state->waiting_for_tkv_promise);
 
     // We may not have a trace ID if we timed out before being delivered a
     // worklet.
     if (state->trace_id.has_value()) {
-      TRACE_EVENT_NESTABLE_ASYNC_END0("fledge", "bidder_worklet_generate_bid",
-                                      *state->trace_id);
+      // Corresponds to TRACE_EVENT_BEGIN "bidder_worklet_generate_bid"
+      TRACE_EVENT_END("fledge", perfetto::Track(*state->trace_id));
     }
 
     const blink::InterestGroup& interest_group = state->bidder->interest_group;
@@ -2936,7 +3031,8 @@ class InterestGroupAuction::BuyerHelper
     if (mojo_bid->selected_buyer_and_seller_reporting_id.has_value() &&
         !IsSelectedReportingIdValid(
             matching_ad->selectable_buyer_and_seller_reporting_ids,
-            *mojo_bid->selected_buyer_and_seller_reporting_id)) {
+            *mojo_bid->selected_buyer_and_seller_reporting_id,
+            /*limit_to_truncated_selected_reporting_ids*/ true)) {
       generate_bid_client_receiver_set_.ReportBadMessage(
           "Invalid selected buyer and seller reporting id");
       return nullptr;
@@ -2966,6 +3062,28 @@ class InterestGroupAuction::BuyerHelper
     // been closed, and deleting it frees the associated entry in the
     // TrustedSignalsCacheImpl.
     state.bidding_signals_handle.reset();
+  }
+
+  const blink::AuctionConfig::MaybePromiseJson* GetTkvSignals() const {
+    // TODO(crbug.com/412588114): Consider caching a raw pointer to this.
+    return auction_->InterestGroupAuction::GetBuyerTKVSignals(owner_);
+  }
+
+  // Helper to returns TKV signals as an `optional_ref`. This avoids copying the
+  // TKV buyer signals optional, as the ternary conditional operator would do
+  // (e.g. `optional ? optional : std::nullopt` would copy `optional`).
+  //
+  // May only be called once any TKV signals promise has been resolved.
+  base::optional_ref<const std::string> GetTkvSignalsAsOptionalRef() const {
+    const blink::AuctionConfig::MaybePromiseJson* tkv_signals = GetTkvSignals();
+    if (!tkv_signals) {
+      return std::nullopt;
+    }
+
+    // This method must only be called once any applicable buyer TKV signals
+    // promise is resolved.
+    CHECK(!tkv_signals->is_promise());
+    return tkv_signals->value();
   }
 
   size_t size_limit_;
@@ -3035,11 +3153,13 @@ class InterestGroupAuction::BuyerHelper
 
 InterestGroupAuction::InterestGroupAuction(
     auction_worklet::mojom::KAnonymityBidMode kanon_mode,
+    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
     const url::Origin& main_frame_origin,
     network::mojom::IPAddressSpace ip_address_space,
     const blink::AuctionConfig* config,
     const InterestGroupAuction* parent,
     AuctionMetricsRecorder* auction_metrics_recorder,
+    DwaAuctionMetricsManager* dwa_auction_metrics_manager,
     AuctionWorkletManager* auction_worklet_manager,
     AuctionNonceManager* auction_nonce_manager,
     InterestGroupManagerImpl* interest_group_manager,
@@ -3052,9 +3172,11 @@ InterestGroupAuction::InterestGroupAuction(
     : devtools_auction_id_(base::Token::CreateRandom().ToString()),
       trace_id_(base::trace_event::GetNextGlobalTraceId()),
       kanon_mode_(kanon_mode),
+      url_loader_factory_(std::move(url_loader_factory)),
       main_frame_origin_(main_frame_origin),
       ip_address_space_(ip_address_space),
       auction_metrics_recorder_(auction_metrics_recorder),
+      dwa_auction_metrics_manager_(dwa_auction_metrics_manager),
       auction_worklet_manager_(auction_worklet_manager),
       auction_nonce_manager_(auction_nonce_manager),
       interest_group_manager_(interest_group_manager),
@@ -3071,9 +3193,8 @@ InterestGroupAuction::InterestGroupAuction(
       is_server_auction_(config->server_response.has_value()),
       get_data_decoder_callback_(std::move(get_data_decoder_callback)) {
   DCHECK(is_interest_group_api_allowed_callback_);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN1("fledge", "auction", *trace_id_,
-                                    "decision_logic_url",
-                                    config_->decision_logic_url);
+  TRACE_EVENT_BEGIN("fledge", "auction", perfetto::Track(*trace_id_),
+                    "decision_logic_url", config_->decision_logic_url);
 
   // Warm up decoder.
   get_data_decoder_callback_.Run(config->seller);
@@ -3099,15 +3220,15 @@ InterestGroupAuction::InterestGroupAuction(
     // Top-level server auctions are not supported.
     DCHECK(!is_server_auction_);
     component_auctions_.emplace(
-        child_pos,
-        std::make_unique<InterestGroupAuction>(
-            kanon_mode_, main_frame_origin, ip_address_space,
-            &component_auction_config,
-            /*parent=*/this, auction_metrics_recorder_, auction_worklet_manager,
-            auction_nonce_manager, interest_group_manager,
-            get_data_decoder_callback_, auction_start_time_,
-            is_interest_group_api_allowed_callback_,
-            maybe_log_private_aggregation_web_features_callback_));
+        child_pos, std::make_unique<InterestGroupAuction>(
+                       kanon_mode_, url_loader_factory_, main_frame_origin,
+                       ip_address_space, &component_auction_config,
+                       /*parent=*/this, auction_metrics_recorder_,
+                       dwa_auction_metrics_manager_, auction_worklet_manager,
+                       auction_nonce_manager, interest_group_manager,
+                       get_data_decoder_callback_, auction_start_time_,
+                       is_interest_group_api_allowed_callback_,
+                       maybe_log_private_aggregation_web_features_callback_));
     ++child_pos;
   }
 
@@ -3119,21 +3240,36 @@ InterestGroupAuction::InterestGroupAuction(
 
 InterestGroupAuction::~InterestGroupAuction() {
   if (trace_id_.has_value()) {
-    TRACE_EVENT_NESTABLE_ASYNC_END0("fledge", "auction", *trace_id_);
+    // Corresponds to the "auction" TRACE_EVENT_BEGIN.
+    TRACE_EVENT_END("fledge", perfetto::Track(*trace_id_));
   }
 
   if (!final_auction_result_) {
-    final_auction_result_ = AuctionResult::kAborted;
+    if (received_abort_signal_) {
+      final_auction_result_ = AuctionResult::kAbortSignal;
+    } else {
+      final_auction_result_ = AuctionResult::kDocumentDestruction;
+    }
   }
 
   std::string uma_prefix = "Ads.InterestGroup.Auction.";
   if (is_server_auction_) {
     uma_prefix = "Ads.InterestGroup.ServerAuction.";
   }
-
+  // Record DWA metrics for this auction (recording happens for both top-level
+  // and component auctions).
+  if (dwa_auction_metrics_) {
+    dwa_auction_metrics_->OnAuctionEnd(*final_auction_result_);
+  }
   // TODO(mmenke): Record histograms for component auctions.
   if (!parent_) {
-    base::UmaHistogramEnumeration(uma_prefix + "Result",
+    base::UmaHistogramEnumeration(
+        uma_prefix + "Result",
+        *final_auction_result_ == AuctionResult::kAbortSignal ||
+                *final_auction_result_ == AuctionResult::kDocumentDestruction
+            ? AuctionResult::kAborted
+            : *final_auction_result_);
+    base::UmaHistogramEnumeration(uma_prefix + "Result2",
                                   *final_auction_result_);
 
     if (HasNonKAnonWinner()) {
@@ -3144,7 +3280,8 @@ InterestGroupAuction::~InterestGroupAuction() {
     // Only record time of full auctions and aborts.
     base::TimeTicks now = base::TimeTicks::Now();
     switch (*final_auction_result_) {
-      case AuctionResult::kAborted:
+      case AuctionResult::kDocumentDestruction:
+      case AuctionResult::kAbortSignal:
         base::UmaHistogramMediumTimes(uma_prefix + "AbortTime",
                                       now - creation_time_);
         break;
@@ -3187,11 +3324,18 @@ void InterestGroupAuction::StartLoadInterestGroupsPhase(
   DCHECK(!final_auction_result_);
   DCHECK_EQ(num_pending_loads_, 0u);
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("fledge", "load_groups_phase", *trace_id_);
+  TRACE_EVENT_BEGIN("fledge", "load_groups_phase", perfetto::Track(*trace_id_));
 
   load_interest_groups_phase_callback_ =
       std::move(load_interest_groups_phase_callback);
-
+  // Create DWA instance for this auction.
+  if (dwa_auction_metrics_manager_) {
+    dwa_auction_metrics_ =
+        dwa_auction_metrics_manager_->CreateDwaAuctionMetrics();
+  }
+  if (dwa_auction_metrics_) {
+    dwa_auction_metrics_->SetSellerInfo(config_->seller);
+  }
   // If the seller can't participate in the auction, fail the auction.
   if (!is_interest_group_api_allowed_callback_.Run(
           ContentBrowserClient::InterestGroupApiOperation::kSell,
@@ -3282,8 +3426,8 @@ void InterestGroupAuction::StartBiddingAndScoringPhase(
 
   bidding_and_scoring_phase_state_ = PhaseState::kDuring;
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("fledge", "bidding_and_scoring_phase",
-                                    *trace_id_);
+  TRACE_EVENT_BEGIN("fledge", "bidding_and_scoring_phase",
+                    perfetto::Track(*trace_id_));
 
   if (debug_report_lockout_and_cooldowns.has_value()) {
     debug_report_lockout_and_cooldowns_ = *debug_report_lockout_and_cooldowns;
@@ -3510,7 +3654,6 @@ std::unique_ptr<InterestGroupAuctionReporter>
 InterestGroupAuction::CreateReporter(
     BrowserContext* browser_context,
     PrivateAggregationManager* private_aggregation_manager,
-    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
     AdAuctionPageDataCallback ad_auction_page_data_callback,
     std::unique_ptr<blink::AuctionConfig> auction_config,
     const url::Origin& main_frame_origin,
@@ -3520,7 +3663,6 @@ InterestGroupAuction::CreateReporter(
   DCHECK(!load_interest_groups_phase_callback_);
   DCHECK(!bidding_and_scoring_phase_callback_);
   DCHECK_EQ(*final_auction_result_, AuctionResult::kSuccess);
-  DCHECK(non_kanon_enforced_auction_leader_.top_bid);
 
   // This should only be called on top-level auctions.
   DCHECK(!parent_);
@@ -3567,7 +3709,7 @@ InterestGroupAuction::CreateReporter(
       winner->bid->bidding_signals_data_version;
   winning_bid_info.selected_buyer_and_seller_reporting_id =
       winner->bid->selected_buyer_and_seller_reporting_id;
-  base::Value::Dict ad_metadata;
+  base::DictValue ad_metadata;
   ad_metadata.Set("renderURL", winner->bid->ad_descriptor.url.spec());
   if (winner->bid->bid_ad->metadata) {
     ad_metadata.Set("metadata", winner->bid->bid_ad->metadata.value());
@@ -3575,8 +3717,8 @@ InterestGroupAuction::CreateReporter(
   if (winner->bid->bid_ad->ad_render_id) {
     ad_metadata.Set("adRenderId", winner->bid->bid_ad->ad_render_id.value());
   }
-  JSONStringValueSerializer serializer(&winning_bid_info.ad_metadata);
-  serializer.Serialize(base::Value(std::move(ad_metadata)));
+  winning_bid_info.ad_metadata =
+      base::WriteJson(ad_metadata).value_or(std::string());
 
   InterestGroupAuctionReporter::SellerWinningBidInfo
       top_level_seller_winning_bid_info;
@@ -3683,21 +3825,37 @@ InterestGroupAuction::CreateReporter(
 
   CollectBiddingAndScoringPhaseReports();
 
-  bool bid_is_kanon;
+  auction_worklet::mojom::KAnonymityStatus kanon_status;
   switch (kanon_mode_) {
     case auction_worklet::mojom::KAnonymityBidMode::kSimulate:
       // Check if the winner was k-anon, since we use the non-kanonymous winner
       // in simulate mode.
-      bid_is_kanon = NonKAnonWinnerIsKAnon();
+      if (NonKAnonWinnerIsKAnon()) {
+        kanon_status =
+            auction_worklet::mojom::KAnonymityStatus::kPassingNotEnforced;
+      } else {
+        kanon_status =
+            auction_worklet::mojom::KAnonymityStatus::kBelowThreshold;
+      }
       break;
     case auction_worklet::mojom::KAnonymityBidMode::kEnforce:
       // We always have a winner when we get here.
-      bid_is_kanon = true;
+      kanon_status =
+          auction_worklet::mojom::KAnonymityStatus::kPassingAndEnforced;
       break;
     case auction_worklet::mojom::KAnonymityBidMode::kNone:
-      // Set to false due to enforcement is completely off.
-      bid_is_kanon = false;
+      // Calculate k-anonymity since hasn't been calculated yet.
+      if (base::FeatureList::IsEnabled(features::kFledgeQueryKAnonymity)) {
+        kanon_status =
+            IsBidKAnon(*winner->bid)
+                ? auction_worklet::mojom::KAnonymityStatus::kPassingNotEnforced
+                : auction_worklet::mojom::KAnonymityStatus::kBelowThreshold;
+      } else {
+        kanon_status = auction_worklet::mojom::KAnonymityStatus::kUnknown;
+      }
       break;
+    default:
+      NOTREACHED();
   }
 
   auto result = std::make_unique<InterestGroupAuctionReporter>(
@@ -3706,9 +3864,8 @@ InterestGroupAuction::CreateReporter(
       maybe_log_private_aggregation_web_features_callback_,
       std::move(ad_auction_page_data_callback), std::move(auction_config),
       devtools_auction_id_, main_frame_origin, frame_origin,
-      std::move(client_security_state), std::move(url_loader_factory),
-      kanon_mode_, bid_is_kanon, std::move(winning_bid_info),
-      std::move(top_level_seller_winning_bid_info),
+      std::move(client_security_state), url_loader_factory_, kanon_status,
+      std::move(winning_bid_info), std::move(top_level_seller_winning_bid_info),
       std::move(component_seller_winning_bid_info),
       std::move(interest_groups_that_bid), TakeDebugWinReportUrls(),
       TakeDebugLossReportUrls(), GetKAnonKeysToJoin(),
@@ -3799,6 +3956,36 @@ void InterestGroupAuction::NotifyComponentConfigPromisesResolved(uint32_t pos) {
   }
 
   it->second->NotifyConfigPromisesResolved();
+}
+
+void InterestGroupAuction::NotifyBuyerTkvSignalsPromiseResolved(
+    const url::Origin& buyer,
+    std::optional<uint32_t> pos) {
+  if (pos.has_value()) {
+    // If `pos` has a value, this should be a top-level auction.
+    DCHECK(!parent_);
+    auto it = component_auctions_.find(*pos);
+
+    if (it == component_auctions_.end()) {
+      // It's OK if the component auction isn't found; that means it got dropped
+      // at database loading stage.
+      return;
+    }
+
+    it->second->NotifyBuyerTkvSignalsPromiseResolved(buyer, std::nullopt);
+    return;
+  }
+
+  // TODO(https://crbug.com/412588114): Maybe switch to a map, to avoid the
+  // linear search?
+  for (const auto& buyer_helper : buyer_helpers_) {
+    if (buyer_helper->owner() == buyer) {
+      buyer_helper->OnBuyerTkvPromiseResolved();
+      return;
+    }
+  }
+  // It's fine for there not to be a buyer helper for an origin. This can happen
+  // if a buyer has no interest groups that can participate in an auction.
 }
 
 void InterestGroupAuction::NotifyAdditionalBidsConfig(
@@ -4006,7 +4193,7 @@ GURL InterestGroupAuction::FillPostAuctionSignals(
     return url;
   }
 
-  std::string query_string = url.query();
+  std::string query_string = url.GetQuery();
   base::ReplaceSubstringsAfterOffset(&query_string, 0, "${winningBid}",
                                      base::NumberToString(signals.winning_bid));
   base::ReplaceSubstringsAfterOffset(
@@ -4100,20 +4287,17 @@ bool InterestGroupAuction::ReportPaBuyersValueIfAllowed(
   // TODO(crbug.com/330744610): Consider allowing filtering ID to be set.
   PrivateAggregationKey agg_key = {config_->seller,
                                    config_->aggregation_coordinator_origin};
-  PrivateAggregationRequests& destination_vector =
+  FinalizedPrivateAggregationRequests& destination_vector =
       private_aggregation_requests_reserved_[std::move(agg_key)];
   destination_vector.push_back(
-      auction_worklet::mojom::PrivateAggregationRequest::New(
-          auction_worklet::mojom::AggregatableReportContribution::
-              NewHistogramContribution(
-                  blink::mojom::AggregatableReportHistogramContribution::New(
-                      *bucket_base + report_buyers_config->bucket,
-                      base::saturated_cast<int32_t>(
-                          std::max(0.0, value * report_buyers_config->scale)),
-                      /*filtering_id=*/std::nullopt)),
-          // TODO(caraitto): Consider allowing this to be set.
-          blink::mojom::AggregationServiceMode::kDefault,
-          std::move(debug_mode_details)));
+      auction_worklet::mojom::FinalizedPrivateAggregationRequest::New(
+          blink::mojom::AggregatableReportHistogramContribution::New(
+              *bucket_base + report_buyers_config->bucket,
+              base::saturated_cast<int32_t>(
+                  std::max(0.0, value * report_buyers_config->scale)),
+              /*filtering_id=*/std::nullopt),
+          std::move(debug_mode_details),
+          /*error_event=*/std::nullopt));
   return true;
 }
 
@@ -4131,6 +4315,8 @@ bool InterestGroupAuction::HasNonKAnonWinner() const {
     case AuctionResult::kNoBids:
     case AuctionResult::kAllBidsRejected:
       return top_non_kanon_enforced_bid() != nullptr;
+    case AuctionResult::kAbortSignal:
+    case AuctionResult::kDocumentDestruction:
     case AuctionResult::kAborted:
     case AuctionResult::kBadMojoMessage:
     case AuctionResult::kNoInterestGroups:
@@ -4255,9 +4441,9 @@ void InterestGroupAuction::CollectBiddingAndScoringPhaseReports() {
     top_level_seller_data = &seller_metrics_;
   }
 
-  std::map<PrivateAggregationKey, PrivateAggregationRequests>
+  std::map<PrivateAggregationKey, FinalizedPrivateAggregationRequests>
       private_aggregation_requests_reserved;
-  std::map<std::string, PrivateAggregationRequests>
+  std::map<std::string, FinalizedPrivateAggregationRequests>
       private_aggregation_requests_non_reserved;
   std::map<url::Origin, InterestGroupAuction::RealTimeReportingContributions>
       real_time_contributions;
@@ -4312,7 +4498,7 @@ void InterestGroupAuction::CollectBiddingAndScoringPhaseReports() {
   }
 
   for (auto& [key, requests] : private_aggregation_requests_reserved) {
-    PrivateAggregationRequests& destination_vector =
+    FinalizedPrivateAggregationRequests& destination_vector =
         private_aggregation_requests_reserved_[key];
     destination_vector.insert(destination_vector.end(),
                               std::move_iterator(requests.begin()),
@@ -4320,7 +4506,7 @@ void InterestGroupAuction::CollectBiddingAndScoringPhaseReports() {
   }
   for (auto& [event_type, requests] :
        private_aggregation_requests_non_reserved) {
-    PrivateAggregationRequests& destination_vector =
+    FinalizedPrivateAggregationRequests& destination_vector =
         private_aggregation_requests_non_reserved_[event_type];
     destination_vector.insert(destination_vector.end(),
                               std::move_iterator(requests.begin()),
@@ -4378,15 +4564,16 @@ std::vector<GURL> InterestGroupAuction::TakeDebugLossReportUrls() {
 }
 
 std::map<PrivateAggregationKey,
-         InterestGroupAuction::PrivateAggregationRequests>
+         InterestGroupAuction::FinalizedPrivateAggregationRequests>
 InterestGroupAuction::TakeReservedPrivateAggregationRequests() {
   CHECK(bidding_and_scoring_phase_reports_collected_);
   for (auto& component_auction_info : component_auctions_) {
-    std::map<PrivateAggregationKey, PrivateAggregationRequests> requests_map =
-        component_auction_info.second->TakeReservedPrivateAggregationRequests();
+    std::map<PrivateAggregationKey, FinalizedPrivateAggregationRequests>
+        requests_map = component_auction_info.second
+                           ->TakeReservedPrivateAggregationRequests();
     for (auto& [agg_key, requests] : requests_map) {
       CHECK(!requests.empty());
-      PrivateAggregationRequests& destination_vector =
+      FinalizedPrivateAggregationRequests& destination_vector =
           private_aggregation_requests_reserved_[agg_key];
       destination_vector.insert(destination_vector.end(),
                                 std::move_iterator(requests.begin()),
@@ -4396,16 +4583,16 @@ InterestGroupAuction::TakeReservedPrivateAggregationRequests() {
   return std::move(private_aggregation_requests_reserved_);
 }
 
-std::map<std::string, InterestGroupAuction::PrivateAggregationRequests>
+std::map<std::string, InterestGroupAuction::FinalizedPrivateAggregationRequests>
 InterestGroupAuction::TakeNonReservedPrivateAggregationRequests() {
   CHECK(bidding_and_scoring_phase_reports_collected_);
   for (auto& component_auction_info : component_auctions_) {
-    std::map<std::string, PrivateAggregationRequests> requests_map =
+    std::map<std::string, FinalizedPrivateAggregationRequests> requests_map =
         component_auction_info.second
             ->TakeNonReservedPrivateAggregationRequests();
     for (auto& [event_type, requests] : requests_map) {
       CHECK(!requests.empty());
-      PrivateAggregationRequests& destination_vector =
+      FinalizedPrivateAggregationRequests& destination_vector =
           private_aggregation_requests_non_reserved_[event_type];
       destination_vector.insert(destination_vector.end(),
                                 std::move_iterator(requests.begin()),
@@ -4700,6 +4887,35 @@ uint16_t InterestGroupAuction::GetBuyerMultiBidLimit(const url::Origin& buyer) {
   return std::max(val, uint16_t{1});
 }
 
+const blink::AuctionConfig::MaybePromiseJson*
+InterestGroupAuction::GetBuyerTKVSignals(const url::Origin& owner) const {
+  if (!base::FeatureList::IsEnabled(
+          blink::features::kFledgeTrustedSignalsKVv2ContextualData)) {
+    return nullptr;
+  }
+
+  auto it = config_->non_shared_params.per_buyer_tkv_signals.find(owner);
+  if (it == config_->non_shared_params.per_buyer_tkv_signals.end()) {
+    return nullptr;
+  }
+
+  return &it->second;
+}
+
+base::optional_ref<const std::string>
+InterestGroupAuction::GetSellerTKVSignals() const {
+  if (!base::FeatureList::IsEnabled(
+          blink::features::kFledgeTrustedSignalsKVv2ContextualData)) {
+    return std::nullopt;
+  }
+
+  const auto& seller_tkv_signals =
+      config_->non_shared_params.seller_tkv_signals;
+
+  CHECK(!seller_tkv_signals.is_promise());
+  return seller_tkv_signals.value();
+}
+
 std::optional<uint16_t> InterestGroupAuction::GetBuyerExperimentId(
     const blink::AuctionConfig& config,
     const url::Origin& buyer) {
@@ -4826,7 +5042,7 @@ void InterestGroupAuction::OnInterestGroupRead(
   int negative_groups = 0;
   size_t storage_used = 0;
   for (const SingleStorageInterestGroup& group : interest_groups) {
-    if (group->interest_group.additional_bid_key.has_value()) {
+    if (group->interest_group.IsNegativeInterestGroup()) {
       ++negative_groups;
     } else {
       ++positive_groups;
@@ -5036,7 +5252,8 @@ void InterestGroupAuction::OnStartLoadInterestGroupsPhaseComplete(
   if (!parent_) {
     auction_metrics_recorder_->OnLoadInterestGroupPhaseComplete();
   }
-  TRACE_EVENT_NESTABLE_ASYNC_END0("fledge", "load_groups_phase", *trace_id_);
+  // Corresponds to the "load_groups_phase" TRACE_EVENT_BEGIN.
+  TRACE_EVENT_END("fledge", perfetto::Track(*trace_id_));
 
   if (!HasInterestGroups()) {
     UMA_HISTOGRAM_TIMES("Ads.InterestGroup.Auction.LoadNoGroupsTime",
@@ -5083,8 +5300,8 @@ void InterestGroupAuction::RequestSellerWorklet() {
   if (bidding_and_scoring_phase_state_ != PhaseState::kDuring) {
     return;
   }
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("fledge", "request_seller_worklet",
-                                    *trace_id_);
+  TRACE_EVENT_BEGIN("fledge", "request_seller_worklet",
+                    perfetto::Track(*trace_id_));
   auction_worklet_manager_->RequestSellerWorklet(
       devtools_auction_id_, *config_->decision_logic_url,
       config_->trusted_scoring_signals_url, config_->seller_experiment_group_id,
@@ -5112,8 +5329,8 @@ void InterestGroupAuction::OnSellerWorkletReceived() {
   DCHECK(!on_seller_process_assigned_callback_);
   DCHECK_EQ(bidding_and_scoring_phase_state_, PhaseState::kDuring);
 
-  TRACE_EVENT_NESTABLE_ASYNC_END0("fledge", "request_seller_worklet",
-                                  *trace_id_);
+  // Corresponds to the "request_seller_worklet" TRACE_EVENT_BEGIN.
+  TRACE_EVENT_END("fledge", perfetto::Track(*trace_id_));
 
   seller_worklet_received_ = true;
 
@@ -5142,19 +5359,20 @@ void InterestGroupAuction::ScoreQueuedBidsIfReady() {
 
   auto unscored_bids = std::move(unscored_bids_);
   for (auto& unscored_bid : unscored_bids) {
-    TRACE_EVENT_NESTABLE_ASYNC_END1(
-        "fledge", "wait_for_seller_deps", unscored_bid->TraceIdForScoring(),
-        "data", [&](perfetto::TracedValue trace_context) {
-          auto dict = std::move(trace_context).WriteDictionary();
-          if (!unscored_bid->wait_worklet.is_zero()) {
-            dict.Add("wait_worklet_ms",
-                     unscored_bid->wait_worklet.InMillisecondsF());
-          }
-          if (!unscored_bid->wait_promises.is_zero()) {
-            dict.Add("wait_promises_ms",
-                     unscored_bid->wait_promises.InMillisecondsF());
-          }
-        });
+    // Corresponds to the "wait_for_seller_deps" TRACE_EVENT_BEGIN.
+    TRACE_EVENT_END("fledge",
+                    perfetto::Track(unscored_bid->TraceIdForScoring()), "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      if (!unscored_bid->wait_worklet.is_zero()) {
+                        dict.Add("wait_worklet_ms",
+                                 unscored_bid->wait_worklet.InMillisecondsF());
+                      }
+                      if (!unscored_bid->wait_promises.is_zero()) {
+                        dict.Add("wait_promises_ms",
+                                 unscored_bid->wait_promises.InMillisecondsF());
+                      }
+                    });
     ScoreBid(std::move(unscored_bid));
   }
 
@@ -5382,9 +5600,8 @@ bool InterestGroupAuction::IsBuyerOptedInToRealTimeReporting(
     const url::Origin& owner) {
   return config_->non_shared_params.per_buyer_real_time_reporting_types
              .has_value() &&
-         base::Contains(
-             *config_->non_shared_params.per_buyer_real_time_reporting_types,
-             owner);
+         config_->non_shared_params.per_buyer_real_time_reporting_types
+             ->contains(owner);
 }
 
 void InterestGroupAuction::MaybeAddScriptFailureRealTimeContribution(
@@ -5540,8 +5757,8 @@ void InterestGroupAuction::ScoreBidIfReady(std::unique_ptr<Bid> bid) {
   uint64_t bid_trace_id = bid->TraceIdForScoring();
   if (!ReadyToScoreBids()) {
     bid->trace_wait_seller_deps_start = base::TimeTicks::Now();
-    TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("fledge", "wait_for_seller_deps",
-                                      bid_trace_id);
+    TRACE_EVENT_BEGIN("fledge", "wait_for_seller_deps",
+                      perfetto::Track(bid_trace_id));
     unscored_bids_.emplace_back(std::move(bid));
     return;
   }
@@ -5552,9 +5769,10 @@ void InterestGroupAuction::ScoreBid(std::unique_ptr<Bid> bid) {
   DCHECK(ReadyToScoreBids());
 
   uint64_t bid_trace_id = bid->TraceIdForScoring();
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN1("fledge", ScoreAdTraceEventName(*bid),
-                                    bid_trace_id, "decision_logic_url",
-                                    config_->decision_logic_url);
+  TRACE_EVENT_BEGIN("fledge",
+                    perfetto::DynamicString(ScoreAdTraceEventName(*bid)),
+                    perfetto::Track(bid_trace_id), "decision_logic_url",
+                    config_->decision_logic_url);
   bid->seller_worklet_score_ad_start = base::TimeTicks::Now();
 
   ++bids_being_scored_;
@@ -5577,7 +5795,7 @@ void InterestGroupAuction::ScoreBid(std::unique_ptr<Bid> bid) {
       interest_group_manager_->trusted_signals_cache() &&
       seller_worklet_handle_->TrustedScoringSignalsUrlAllowed()) {
     int partition_id;
-    base::Value::Dict additional_params;
+    base::DictValue additional_params;
     if (config_->seller_experiment_group_id) {
       additional_params.Set(
           "experimentGroupId",
@@ -5586,20 +5804,43 @@ void InterestGroupAuction::ScoreBid(std::unique_ptr<Bid> bid) {
     cache_handle =
         interest_group_manager_->trusted_signals_cache()
             ->RequestTrustedScoringSignals(
+                url_loader_factory_,
                 auction_worklet_manager_->GetFrameTreeNodeID(),
-                main_frame_origin_, ip_address_space_, config_->seller,
-                *config_->trusted_scoring_signals_url,
+                devtools_auction_id_, main_frame_origin_, ip_address_space_,
+                config_->seller, *config_->trusted_scoring_signals_url,
                 *config_->non_shared_params.trusted_scoring_signals_coordinator,
                 bid->interest_group->owner,
                 bid->bid_state->bidder->joining_origin, bid->ad_descriptor.url,
                 bid->GetAdComponentUrls(), std::move(additional_params),
-                partition_id);
+                GetSellerTKVSignals(), partition_id);
     cache_key = auction_worklet::mojom::TrustedSignalsCacheKey::New(
         cache_handle->compression_group_token(), partition_id);
   }
 
-  // TODO(crbug.com/391877228): Set its value based on cookie settings.
-  bool browser_signal_for_debugging_only_sampling = false;
+  // We only want to allow group by origin for single level auctions or non top
+  // level auctions. We also do not allow additional bids to be use group by
+  // origin.
+  bool allow_group_by_origin_mode = true;
+  if (bid->bid_state->additional_bid_buyer ||
+      !config_->non_shared_params.component_auctions.empty()) {
+    allow_group_by_origin_mode = false;
+  }
+
+  // Only look up the group by origin id if we allow group by origin mode, there
+  // isn't already one computed and the feature is enabled.
+  if (allow_group_by_origin_mode &&
+      !bid->bid_state->seller_group_by_origin_id.has_value() &&
+      base::FeatureList::IsEnabled(
+          blink::features::kFledgeSellerScriptExecutionMode)) {
+    bid->bid_state->seller_group_by_origin_id =
+        seller_worklet_handle_->GetGroupByOriginKeyMapper()
+            .LookupGroupByOriginId(bid->bid_state->bidder,
+                                   config_->non_shared_params.execution_mode);
+  }
+  size_t maybe_seller_group_by_origin_id =
+      bid->bid_state->seller_group_by_origin_id.value_or(0);
+
+  bool browser_signal_for_debugging_only_sampling = ShouldSampleDebugReport();
   seller_worklet_handle_->GetSellerWorklet()->ScoreAd(
       bid->ad_metadata, bid->bid, bid->bid_currency, config_->non_shared_params,
       std::move(cache_key),
@@ -5621,7 +5862,8 @@ void InterestGroupAuction::ScoreBid(std::unique_ptr<Bid> bid) {
       IsOriginInDebugReportCooldownOrLockout(
           config_->seller, debug_report_lockout_and_cooldowns_,
           base::Time::Now()),
-      browser_signal_for_debugging_only_sampling, SellerTimeout(), bid_trace_id,
+      browser_signal_for_debugging_only_sampling, SellerTimeout(),
+      maybe_seller_group_by_origin_id, allow_group_by_origin_mode, bid_trace_id,
       bid->bid_state->bidder->joining_origin,
       score_ad_receiver.InitWithNewPipeAndPassRemote());
 
@@ -5764,8 +6006,8 @@ void InterestGroupAuction::OnScoreAdComplete(
     ++seller_scripts_timed_out_;
   }
 
-  TRACE_EVENT_NESTABLE_ASYNC_END0("fledge", ScoreAdTraceEventName(*bid),
-                                  bid->TraceIdForScoring());
+  // End "ScoreAd" trace event.
+  TRACE_EVENT_END("fledge", perfetto::Track(bid->TraceIdForScoring()));
   bid->EndTracingForScoring();
   bid->bid_state->pa_timings(seller_phase()).script_run_time =
       score_ad_timing_metrics->script_latency;
@@ -5807,7 +6049,7 @@ void InterestGroupAuction::OnScoreAdComplete(
     // Update which of the executions gets used for 'reserved.once'.
     ++seller_reserved_once_rep_count_;
     if (seller_reserved_once_rep_count_ == 1 ||
-        base::RandInt(1, seller_reserved_once_rep_count_) == 1) {
+        base::RandIntInclusive(1, seller_reserved_once_rep_count_) == 1) {
       seller_reserved_once_rep_ = bid->bid_state.get();
     }
 
@@ -5930,7 +6172,7 @@ void InterestGroupAuction::UpdateAuctionLeaders(
     // chance. This is the select random value from a stream with fixed
     // storage problem.
     ++leader_info.num_top_bids;
-    if (1 == base::RandInt(1, leader_info.num_top_bids)) {
+    if (1 == base::RandIntInclusive(1, leader_info.num_top_bids)) {
       is_top_bid = true;
     }
     if (owner != leader_info.top_bid->bid->interest_group->owner) {
@@ -5996,7 +6238,7 @@ void InterestGroupAuction::OnNewHighestScoringOtherBid(
   ++leader_info.num_second_highest_bids;
   // In case of a tie, randomly pick one. This is the select random value from
   // a stream with fixed storage problem.
-  if (1 == base::RandInt(1, leader_info.num_second_highest_bids)) {
+  if (1 == base::RandIntInclusive(1, leader_info.num_second_highest_bids)) {
     leader_info.highest_scoring_other_bid = bid_value;
     leader_info.highest_scoring_other_bid_in_seller_currency =
         bid_in_seller_currency;
@@ -6053,8 +6295,7 @@ void InterestGroupAuction::OnBiddingAndScoringComplete(
   DCHECK_EQ(bidding_and_scoring_phase_state_, PhaseState::kDuring);
   bidding_and_scoring_phase_state_ = PhaseState::kAfter;
 
-  TRACE_EVENT_NESTABLE_ASYNC_END0("fledge", "bidding_and_scoring_phase",
-                                  *trace_id_);
+  TRACE_EVENT_END("fledge", perfetto::Track(*trace_id_));
 
   errors_.insert(errors_.end(), errors.begin(), errors.end());
 
@@ -6163,7 +6404,8 @@ AuctionWorkletManager::WorkletKey InterestGroupAuction::BidderWorkletKey(
       /*needs_cors_for_additional_bid=*/false, experiment_group_id,
       GetTrustedBiddingSignalsSlotSizeParam(
           interest_group.trusted_bidding_signals_slot_size_mode),
-      interest_group.trusted_bidding_signals_coordinator);
+      interest_group.trusted_bidding_signals_coordinator,
+      /*contextual_data=*/std::nullopt);
 }
 
 const std::string& InterestGroupAuction::GetTrustedBiddingSignalsSlotSizeParam(
@@ -6357,7 +6599,7 @@ bool InterestGroupAuction::OnParsedServerResponseImpl(
     blink::InterestGroupKey winning_group(response->interest_group_owner,
                                           response->interest_group_name);
     // Winning group must be a bidder.
-    if (!base::Contains(response->bidding_groups, winning_group)) {
+    if (!std::ranges::contains(response->bidding_groups, winning_group)) {
       errors_.push_back("runAdAuction(): Winning group must be a bidder");
       saved_response_.emplace();
       base::UmaHistogramEnumeration(
@@ -6488,7 +6730,7 @@ void InterestGroupAuction::OnLoadedGhostWinnerGroupImpl(
 }
 
 void InterestGroupAuction::MaybeLoadDebugReportLockoutAndCooldowns() {
-  if (saved_response_->result == AuctionResult::kSuccess &&
+  if (saved_response_->result != AuctionResult::kInvalidServerResponse &&
       base::FeatureList::IsEnabled(
           blink::features::kFledgeSampleDebugReports) &&
       !server_auction_debug_report_lockout_loaded_) {
@@ -6674,6 +6916,26 @@ void InterestGroupAuction::CreateBidFromServerResponse() {
                          /*bid_in_seller_currency=*/std::nullopt,
                          /*scoring_signals_data_version=*/std::nullopt,
                          non_kanon_enforced_auction_leader_);
+  }
+
+  if (buyer_helpers_.empty() &&
+      saved_response_->result != AuctionResult::kInvalidServerResponse) {
+    // When there's no winner, we still need to collect loss forDebuggingOnly
+    // reports, and private aggregation contributions.
+    TakeServerFilteredDebugReportUrls(
+        saved_response_->server_filtered_debugging_only_reports,
+        debug_report_lockout_and_cooldowns_,
+        new_debug_report_lockout_and_cooldowns_, debug_loss_report_urls_);
+    saved_response_->server_filtered_debugging_only_reports.clear();
+
+    for (auto& [key, requests] :
+         saved_response_->server_filtered_pagg_requests_reserved) {
+      FinalizedPrivateAggregationRequests& destination_vector =
+          private_aggregation_requests_reserved_[key];
+      destination_vector.insert(destination_vector.end(),
+                                std::move_iterator(requests.begin()),
+                                std::move_iterator(requests.end()));
+    }
   }
 }
 

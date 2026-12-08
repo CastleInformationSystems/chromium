@@ -13,7 +13,7 @@
 
 #include "base/check.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
+#include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -22,20 +22,22 @@
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/not_fatal_until.h"
 #include "base/observer_list.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/default_clock.h"
 #include "base/time/default_tick_clock.h"
 #include "base/trace_event/trace_event.h"
 #include "base/uuid.h"
+#include "components/services/storage/public/mojom/cache_storage_control.mojom.h"
 #include "components/services/storage/public/mojom/service_worker_database.mojom-forward.h"
 #include "content/browser/bad_message.h"
 #include "content/browser/child_process_security_policy_impl.h"
 #include "content/browser/renderer_host/back_forward_cache_can_store_document_result.h"
-#include "content/browser/renderer_host/private_network_access_util.h"
+#include "content/browser/renderer_host/local_network_access_util.h"
 #include "content/browser/service_worker/payment_handler_support.h"
 #include "content/browser/service_worker/service_worker_client.h"
 #include "content/browser/service_worker/service_worker_consts.h"
@@ -56,9 +58,7 @@
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/result_codes.h"
-#include "crypto/secure_hash.h"
-#include "crypto/sha2.h"
-#include "ipc/ipc_message.h"
+#include "crypto/hash.h"
 #include "mojo/public/c/system/types.h"
 #include "net/base/net_errors.h"
 #include "net/cookies/site_for_cookies.h"
@@ -71,6 +71,9 @@
 
 namespace content {
 namespace {
+
+// Timeout for the payment handler connection.
+constexpr base::TimeDelta kPaymentHandlerTimeout = base::Minutes(20);
 
 // Timeout for an installed worker to start.
 constexpr base::TimeDelta kStartInstalledWorkerTimeout = base::Seconds(60);
@@ -157,26 +160,6 @@ void OnOpenWindowFinished(
   std::move(callback).Run(success, std::move(client_info), error_msg);
 }
 
-void DidShowPaymentHandlerWindow(
-    const GURL& url,
-    const blink::StorageKey& key,
-    const base::WeakPtr<ServiceWorkerContextCore>& context,
-    blink::mojom::ServiceWorkerHost::OpenPaymentHandlerWindowCallback callback,
-    bool success,
-    int render_process_id,
-    int render_frame_id) {
-  if (success) {
-    service_worker_client_utils::DidNavigate(
-        context, url, key,
-        base::BindOnce(&OnOpenWindowFinished, std::move(callback)),
-        GlobalRenderFrameHostId(render_process_id, render_frame_id));
-  } else {
-    OnOpenWindowFinished(std::move(callback),
-                         blink::ServiceWorkerStatusCode::kErrorFailed,
-                         nullptr /* client_info */);
-  }
-}
-
 void DidNavigateClient(
     blink::mojom::ServiceWorkerHost::NavigateClientCallback callback,
     const GURL& url,
@@ -211,8 +194,7 @@ std::optional<std::string> MergeResourceRecordSHA256ScriptChecksum(
     const ServiceWorkerScriptCacheMap& script_cache_map,
     std::optional<blink::mojom::ServiceWorkerFetchHandlerType>
         fetch_handler_type) {
-  const std::unique_ptr<crypto::SecureHash> checksum =
-      crypto::SecureHash::Create(crypto::SecureHash::SHA256);
+  crypto::hash::Hasher checksum(crypto::hash::kSha256);
   std::vector<storage::mojom::ServiceWorkerResourceRecordPtr> resources =
       script_cache_map.GetResources();
   // Sort |resources| by |sha256_checksum| value not to make the merged value
@@ -235,12 +217,11 @@ std::optional<std::string> MergeResourceRecordSHA256ScriptChecksum(
     // value collisions: ab,cdef vs abcd,ef
     const std::string checksum_with_delimiter =
         *resource->sha256_checksum + "|";
-    checksum->Update(checksum_with_delimiter.data(),
-                     checksum_with_delimiter.size());
+    checksum.Update(base::as_string_view(checksum_with_delimiter));
   }
 
-  uint8_t result[crypto::kSHA256Length];
-  checksum->Finish(result, crypto::kSHA256Length);
+  std::array<uint8_t, crypto::hash::kSha256Size> result;
+  checksum.Finish(result);
   const std::string encoded = base::HexEncode(result);
 
   if (fetch_handler_type) {
@@ -485,8 +466,9 @@ ServiceWorkerVersionInfo ServiceWorkerVersion::GetInfo() {
     router_rules = router_evaluator_->ToString();
   }
   ServiceWorkerVersionInfo info(
-      running_status(), status(), fetch_handler_type_, script_url(), scope(),
-      key(), registration_id(), version_id(), embedded_worker()->process_id(),
+      running_status(), status(), fetch_handler_type_,
+      navigation_preload_state_, script_url(), scope(), key(),
+      registration_id(), version_id(), embedded_worker()->process_id(),
       embedded_worker()->thread_id(),
       embedded_worker()->worker_devtools_agent_route_id(), ukm_source_id(),
       ancestor_frame_type_, router_rules);
@@ -590,7 +572,7 @@ void ServiceWorkerVersion::StartWorker(ServiceWorkerMetrics::EventType purpose,
   // Ensure the live registration during starting worker so that the worker can
   // get associated with it in
   // ServiceWorkerHost::CompleteStartWorkerPreparation.
-  context_->registry()->FindRegistrationForId(
+  context_->registry().FindRegistrationForId(
       registration_id_, key_,
       base::BindOnce(
           &ServiceWorkerVersion::DidEnsureLiveRegistrationForStartWorker,
@@ -674,15 +656,6 @@ bool ServiceWorkerVersion::OnRequestTermination() {
     }
   }
 
-  static const bool kSpeculativeServiceWorkerWarmUpOnIdleTimeoutEnabled =
-      base::FeatureList::IsEnabled(
-          blink::features::kSpeculativeServiceWorkerWarmUp) &&
-      blink::features::kSpeculativeServiceWorkerWarmUpOnIdleTimeout.Get();
-  will_warm_up_on_stopped_ =
-      will_be_terminated &&
-      kSpeculativeServiceWorkerWarmUpOnIdleTimeoutEnabled &&
-      scope_.SchemeIsHTTPOrHTTPS();
-
   if (will_be_terminated) {
     embedded_worker_->Stop();
   } else {
@@ -712,7 +685,7 @@ void ServiceWorkerVersion::ScheduleUpdate() {
   // and soon no one might hold a reference to us.
   context_->ProtectVersion(base::WrapRefCounted(this));
 
-  update_timer_.Start(FROM_HERE, ServiceWorkerContext::GetUpdateDelay(),
+  update_timer_.Start(FROM_HERE, ServiceWorkerContext::kUpdateDelay,
                       base::BindOnce(&ServiceWorkerVersion::StartUpdate,
                                      weak_factory_.GetWeakPtr()));
 }
@@ -721,7 +694,7 @@ void ServiceWorkerVersion::StartUpdate() {
   if (!context_) {
     return;
   }
-  context_->registry()->FindRegistrationForId(
+  context_->registry().FindRegistrationForId(
       registration_id_, key_,
       base::BindOnce(&ServiceWorkerVersion::FoundRegistrationForUpdate,
                      weak_factory_.GetWeakPtr()));
@@ -776,10 +749,10 @@ int ServiceWorkerVersion::StartRequestWithCustomTimeout(
       event_type);
   InflightRequest* request_rawptr = request.get();
   int request_id = inflight_requests_.Add(std::move(request));
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN2(
-      "ServiceWorker", "ServiceWorkerVersion::Request",
-      TRACE_ID_LOCAL(request_rawptr), "Request id", request_id, "Event type",
-      ServiceWorkerMetrics::EventTypeToString(event_type));
+  TRACE_EVENT_BEGIN("ServiceWorker", "ServiceWorkerVersion::Request",
+                    perfetto::Track::FromPointer(request_rawptr), "Request id",
+                    request_id, "Event type",
+                    ServiceWorkerMetrics::EventTypeToString(event_type));
 
   base::TimeTicks expiration_time = tick_clock_->NowTicks() + timeout;
   auto [iter, is_inserted] = request_timeouts_.emplace(
@@ -816,7 +789,7 @@ ServiceWorkerExternalRequestResult ServiceWorkerVersion::StartExternalRequest(
     return ServiceWorkerExternalRequestResult::kWorkerNotRunning;
   }
 
-  if (base::Contains(external_request_uuid_to_request_id_, request_uuid)) {
+  if (external_request_uuid_to_request_id_.contains(request_uuid)) {
     return ServiceWorkerExternalRequestResult::kBadRequestId;
   }
 
@@ -855,9 +828,9 @@ bool ServiceWorkerVersion::FinishRequestWithFetchCount(int request_id,
       request->event_type, tick_clock_->NowTicks() - request->start_time_ticks,
       was_handled, fetch_count);
 
-  TRACE_EVENT_NESTABLE_ASYNC_END1(
-      "ServiceWorker", "ServiceWorkerVersion::Request", TRACE_ID_LOCAL(request),
-      "Handled", was_handled);
+  // ServiceWorkerVersion::Request
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(request),
+                  "Handled", was_handled);
   request_timeouts_.erase(request->timeout_iter);
   inflight_requests_.Remove(request_id);
   // TODO(crbug.com/40864997): remove the following DCHECK when the cause
@@ -929,6 +902,12 @@ ServiceWorkerVersion::CreateSimpleEventCallback(int request_id) {
                         base::Unretained(this), request_id);
 }
 
+ServiceWorkerVersion::PushEventCallback
+ServiceWorkerVersion::CreatePushEventCallback(int request_id) {
+  return base::BindOnce(&ServiceWorkerVersion::OnPushEventFinished,
+                        base::Unretained(this), request_id);
+}
+
 void ServiceWorkerVersion::RunAfterStartWorker(
     ServiceWorkerMetrics::EventType purpose,
     StatusCallback callback) {
@@ -954,7 +933,7 @@ void ServiceWorkerVersion::AddControllee(
   CHECK(!service_worker_client->client_uuid().empty());
   // TODO(crbug.com/40657227): Change to DCHECK once we figure out the cause of
   // crash.
-  CHECK(!base::Contains(controllee_map_, uuid));
+  CHECK(!controllee_map_.contains(uuid));
 
   controllee_map_[uuid] = service_worker_client->AsWeakPtr();
   // Even if `context_` is invalid, `controllee_map_` should have `uuid`.
@@ -994,7 +973,7 @@ void ServiceWorkerVersion::RemoveControllee(const std::string& client_uuid) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   // TODO(crbug.com/40653867): Remove this once RemoveControllee() matches with
   // AddControllee().
-  if (!base::Contains(controllee_map_, client_uuid)) {
+  if (!controllee_map_.contains(client_uuid)) {
     return;
   }
 
@@ -1018,7 +997,7 @@ void ServiceWorkerVersion::OnControlleeNavigationCommitted(
 #if DCHECK_IS_ON()
   // Ensures this function is only called for a known window client.
   auto it = controllee_map_.find(client_uuid);
-  CHECK(it != controllee_map_.end(), base::NotFatalUntil::M130);
+  CHECK(it != controllee_map_.end());
 
   DCHECK_EQ(it->second->GetClientType(),
             blink::mojom::ServiceWorkerClientType::kWindow);
@@ -1033,8 +1012,8 @@ void ServiceWorkerVersion::OnControlleeNavigationCommitted(
 void ServiceWorkerVersion::MoveControlleeToBackForwardCacheMap(
     const std::string& client_uuid) {
   DCHECK(IsBackForwardCacheEnabled());
-  CHECK(base::Contains(controllee_map_, client_uuid));
-  CHECK(!base::Contains(bfcached_controllee_map_, client_uuid));
+  CHECK(controllee_map_.contains(client_uuid));
+  CHECK(!bfcached_controllee_map_.contains(client_uuid));
   bfcached_controllee_map_[client_uuid] = controllee_map_[client_uuid];
   RemoveControllee(client_uuid);
 }
@@ -1044,14 +1023,14 @@ void ServiceWorkerVersion::RestoreControlleeFromBackForwardCacheMap(
   // TODO(crbug.com/40657227): Change these to DCHECK once we figure out the
   // cause of crash.
   CHECK(IsBackForwardCacheEnabled());
-  CHECK(!base::Contains(controllee_map_, client_uuid));
-  if (!base::Contains(bfcached_controllee_map_, client_uuid)) {
+  CHECK(!controllee_map_.contains(client_uuid));
+  if (!bfcached_controllee_map_.contains(client_uuid)) {
     // We are navigating to the page using BackForwardCache, which is being
     // evicted due to activation, postMessage or claim. In this case, we reload
     // the page without using BackForwardCache, so we can assume that
     // ContainerHost will be deleted soon.
     // TODO(crbug.com/40657227): Remove this CHECK once we fix the crash.
-    CHECK(base::Contains(controllees_to_be_evicted_, client_uuid));
+    CHECK(controllees_to_be_evicted_.contains(client_uuid));
     // TODO(crbug.com/40657227): Remove DumpWithoutCrashing once we confirm the
     // cause of the crash.
     BackForwardCacheCanStoreDocumentResult can_store;
@@ -1075,8 +1054,8 @@ void ServiceWorkerVersion::RemoveControlleeFromBackForwardCacheMap(
   // TODO(crbug.com/341322515): Investigate why sometimes
   // `bfcache_controllee_map_` does not contain the client.
   SCOPED_CRASH_KEY_BOOL("ServiceWorkerBfcache", "in_controllee_map",
-                        base::Contains(controllee_map_, client_uuid));
-  CHECK(base::Contains(bfcached_controllee_map_, client_uuid));
+                        controllee_map_.contains(client_uuid));
+  CHECK(bfcached_controllee_map_.contains(client_uuid));
   bfcached_controllee_map_.erase(client_uuid);
 }
 
@@ -1084,9 +1063,9 @@ void ServiceWorkerVersion::Uncontrol(const std::string& client_uuid) {
   if (!IsBackForwardCacheEnabled()) {
     RemoveControllee(client_uuid);
   } else {
-    if (base::Contains(controllee_map_, client_uuid)) {
+    if (controllee_map_.contains(client_uuid)) {
       RemoveControllee(client_uuid);
-    } else if (base::Contains(bfcached_controllee_map_, client_uuid)) {
+    } else if (bfcached_controllee_map_.contains(client_uuid)) {
       RemoveControlleeFromBackForwardCacheMap(client_uuid);
     } else {
       // It is possible that the controllee belongs to neither |controllee_map_|
@@ -1096,7 +1075,7 @@ void ServiceWorkerVersion::Uncontrol(const std::string& client_uuid) {
       // In this case, |controllees_to_be_evicted_| should contain the
       // controllee.
       // TODO(crbug.com/40657227): Remove this CHECK once we fix the crash.
-      CHECK(base::Contains(controllees_to_be_evicted_, client_uuid));
+      CHECK(controllees_to_be_evicted_.contains(client_uuid));
       controllees_to_be_evicted_.erase(client_uuid);
     }
   }
@@ -1116,15 +1095,9 @@ void ServiceWorkerVersion::EvictBackForwardCachedControllee(
     BackForwardCacheMetrics::NotRestoredReason reason) {
   controllee->EvictFromBackForwardCache(reason);
   controllees_to_be_evicted_[controllee->client_uuid()] = reason;
-  // TODO(crbug.com/341322515): remove this if expression with
-  // CHECK in RemoveControlleeFromBackForwardCacheMap().
-  // As I assumed in #comment21 of the crbug, this behavior can be expected
-  // for a dedicated worker.
-  if (!BFCacheContainsControllee(controllee->client_uuid()) &&
-      controllee->IsContainerForWorkerClient()) {
-    return;
+  if (controllee->was_controlled_when_entered_back_forward_cache()) {
+    RemoveControlleeFromBackForwardCacheMap(controllee->client_uuid());
   }
-  RemoveControlleeFromBackForwardCacheMap(controllee->client_uuid());
 }
 
 void ServiceWorkerVersion::AddObserver(Observer* observer) {
@@ -1213,6 +1186,17 @@ void ServiceWorkerVersion::Doom() {
   // worker service, we need to release it to avoid creating a reference loop
   // between ServiceWorker(New|Updated)ScriptLoader and this class.
   main_script_load_params_.reset();
+}
+
+void ServiceWorkerVersion::SetPolicyContainerHost(
+    scoped_refptr<PolicyContainerHost> policy_container_host) {
+  policy_container_host_ = std::move(policy_container_host);
+  if (policy_container_host_ &&
+      policy_container_host_->policies()
+              .integrity_policy.blocked_destinations.size() > 0) {
+    CountFeature(
+        blink::mojom::WebFeature::kIntegrityPolicyInServiceWorkerResponse);
+  }
 }
 
 void ServiceWorkerVersion::InitializeGlobalScope() {
@@ -1463,6 +1447,12 @@ void ServiceWorkerVersion::OnStarting() {
   }
 }
 
+void ServiceWorkerVersion::OnStartWorkerMessageSent() {
+  for (auto& observer : observers_) {
+    observer.OnStartWorkerMessageSent(this);
+  }
+}
+
 void ServiceWorkerVersion::OnStarted(
     blink::mojom::ServiceWorkerStartStatus start_status,
     FetchHandlerType new_fetch_handler_type,
@@ -1480,7 +1470,7 @@ void ServiceWorkerVersion::OnStarted(
 
   if (status == blink::ServiceWorkerStatusCode::kOk) {
     if (fetch_handler_type_ && fetch_handler_type_ != new_fetch_handler_type) {
-      context_->registry()->UpdateFetchHandlerType(
+      context_->registry().UpdateFetchHandlerType(
           registration_id_, key_, new_fetch_handler_type,
           // Ignore errors; bumping the update fetch handler type is
           // just best-effort.
@@ -1545,10 +1535,10 @@ void ServiceWorkerVersion::OnStopping() {
   TRACE_EVENT0("ServiceWorker", "ServiceWorkerVersion::OnStopping");
   DCHECK(stop_time_.is_null());
   RestartTick(&stop_time_);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN2(
+  TRACE_EVENT_BEGIN(
       "ServiceWorker", "ServiceWorkerVersion::StopWorker",
-      TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::StopWorker",
-                          stop_time_.since_origin().InMicroseconds()),
+      perfetto::NamedTrack("ServiceWorkerVersion::StopWorker",
+                           stop_time_.since_origin().InMicroseconds()),
       "Script", script_url_.spec(), "Version Status",
       VersionStatusToString(status_));
 
@@ -1622,11 +1612,10 @@ void ServiceWorkerVersion::SetCachedMetadata(const GURL& url,
                                              base::span<const uint8_t> data) {
   int64_t callback_id =
       base::Time::Now().ToDeltaSinceWindowsEpoch().InMicroseconds();
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN1(
-      "ServiceWorker", "ServiceWorkerVersion::SetCachedMetadata",
-      TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::SetCachedMetadata",
-                          callback_id),
-      "URL", url.spec());
+  TRACE_EVENT_BEGIN("ServiceWorker", "ServiceWorkerVersion::SetCachedMetadata",
+                    perfetto::NamedTrack(
+                        "ServiceWorkerVersion::SetCachedMetadata", callback_id),
+                    "URL", url.spec());
   script_cache_map_.WriteMetadata(
       url, data,
       base::BindOnce(&ServiceWorkerVersion::OnSetCachedMetadataFinished,
@@ -1636,10 +1625,10 @@ void ServiceWorkerVersion::SetCachedMetadata(const GURL& url,
 void ServiceWorkerVersion::ClearCachedMetadata(const GURL& url) {
   int64_t callback_id =
       base::Time::Now().ToDeltaSinceWindowsEpoch().InMicroseconds();
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN1(
+  TRACE_EVENT_BEGIN(
       "ServiceWorker", "ServiceWorkerVersion::ClearCachedMetadata",
-      TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::ClearCachedMetadata",
-                          callback_id),
+      perfetto::NamedTrack("ServiceWorkerVersion::ClearCachedMetadata",
+                           callback_id),
       "URL", url.spec());
   script_cache_map_.ClearMetadata(
       url, base::BindOnce(&ServiceWorkerVersion::OnClearCachedMetadataFinished,
@@ -1762,11 +1751,64 @@ void ServiceWorkerVersion::OpenPaymentHandlerWindow(
 
   PaymentHandlerSupport::ShowPaymentHandlerWindow(
       url, context_.get(),
-      base::BindOnce(&DidShowPaymentHandlerWindow, url, key_, context_),
+      base::BindOnce(&ServiceWorkerVersion::DidShowPaymentHandlerWindow,
+                     weak_factory_.GetWeakPtr(), url, key_, context_),
       base::BindOnce(
           &ServiceWorkerVersion::OpenWindow, weak_factory_.GetWeakPtr(), url,
           service_worker_client_utils::WindowType::PAYMENT_HANDLER_WINDOW),
       std::move(callback));
+}
+
+void ServiceWorkerVersion::DidShowPaymentHandlerWindow(
+    const GURL& url,
+    const blink::StorageKey& key,
+    const base::WeakPtr<ServiceWorkerContextCore>& context,
+    blink::mojom::ServiceWorkerHost::OpenPaymentHandlerWindowCallback callback,
+    bool success,
+    int render_process_id,
+    int render_frame_id) {
+  if (success) {
+    payment_handler_connected_ = true;
+    // Start the timeout timer for the payment handler connection.
+    payment_handler_timeout_timer_.Start(
+        FROM_HERE, kPaymentHandlerTimeout,
+        base::BindOnce(&ServiceWorkerVersion::OnPaymentHandlerTimeout,
+                       weak_factory_.GetWeakPtr()));
+    service_worker_client_utils::DidNavigate(
+        context, url, key,
+        base::BindOnce(&OnOpenWindowFinished, std::move(callback)),
+        GlobalRenderFrameHostId(render_process_id, render_frame_id));
+  } else {
+    OnOpenWindowFinished(std::move(callback),
+                         blink::ServiceWorkerStatusCode::kErrorFailed,
+                         nullptr /* client_info */);
+  }
+}
+
+void ServiceWorkerVersion::OnPaymentHandlerDisconnect() {
+  if (!payment_handler_connected_) {
+    return;
+  }
+  DisconnectPaymentHandler(/*is_timeout=*/false);
+}
+
+void ServiceWorkerVersion::OnPaymentHandlerTimeout() {
+  if (!payment_handler_connected_) {
+    return;
+  }
+  DisconnectPaymentHandler(/*is_timeout=*/true);
+}
+
+void ServiceWorkerVersion::DisconnectPaymentHandler(bool is_timeout) {
+  // Stop the timeout timer if it's running.
+  if (payment_handler_timeout_timer_.IsRunning()) {
+    payment_handler_timeout_timer_.Stop();
+  }
+
+  payment_handler_connected_ = false;
+  // Record UMA indicating whether the disconnect was due to a timeout.
+  base::UmaHistogramBoolean("ServiceWorker.PaymentHandler.DisconnectTimeout",
+                            is_timeout);
 }
 
 void ServiceWorkerVersion::PostMessageToClient(
@@ -1830,8 +1872,8 @@ void ServiceWorkerVersion::PostMessageToClient(
     return;
   }
   // As we don't track tasks between workers and renderers, we can nullify the
-  // message's parent task ID.
-  message.parent_task_id = std::nullopt;
+  // message's task state ID.
+  message.task_state_id = std::nullopt;
   service_worker_client->container_host()->PostMessageToClient(
       *this, std::move(message));
 }
@@ -1935,7 +1977,8 @@ void ServiceWorkerVersion::NavigateClient(const std::string& client_uuid,
 
   service_worker_client_utils::NavigateClient(
       url, script_url_, key_, service_worker_client->GetRenderFrameHostId(),
-      context_, base::BindOnce(&DidNavigateClient, std::move(callback), url));
+      BuildClientSecurityState(), context_,
+      base::BindOnce(&DidNavigateClient, std::move(callback), url));
 
   NotifyClientNavigated(script_url_, url);
 }
@@ -2002,11 +2045,11 @@ void ServiceWorkerVersion::AddRoutes(
 void ServiceWorkerVersion::OnSetCachedMetadataFinished(int64_t callback_id,
                                                        size_t size,
                                                        int result) {
-  TRACE_EVENT_NESTABLE_ASYNC_END1(
-      "ServiceWorker", "ServiceWorkerVersion::SetCachedMetadata",
-      TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::SetCachedMetadata",
-                          callback_id),
-      "result", result);
+  // ServiceWorkerVersion::SetCachedMetadata
+  TRACE_EVENT_END("ServiceWorker",
+                  perfetto::NamedTrack(
+                      "ServiceWorkerVersion::SetCachedMetadata", callback_id),
+                  "result", result);
   for (auto& observer : observers_) {
     observer.OnCachedMetadataUpdated(this, size);
   }
@@ -2014,11 +2057,11 @@ void ServiceWorkerVersion::OnSetCachedMetadataFinished(int64_t callback_id,
 
 void ServiceWorkerVersion::OnClearCachedMetadataFinished(int64_t callback_id,
                                                          int result) {
-  TRACE_EVENT_NESTABLE_ASYNC_END1(
-      "ServiceWorker", "ServiceWorkerVersion::ClearCachedMetadata",
-      TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::ClearCachedMetadata",
-                          callback_id),
-      "result", result);
+  // ServiceWorkerVersion::ClearCachedMetadata
+  TRACE_EVENT_END("ServiceWorker",
+                  perfetto::NamedTrack(
+                      "ServiceWorkerVersion::ClearCachedMetadata", callback_id),
+                  "result", result);
   for (auto& observer : observers_) {
     observer.OnCachedMetadataUpdated(this, 0);
   }
@@ -2092,6 +2135,27 @@ void ServiceWorkerVersion::OnSimpleEventFinished(
       .Run(mojo::ConvertTo<blink::ServiceWorkerStatusCode>(status));
 }
 
+void ServiceWorkerVersion::OnPushEventFinished(
+    int request_id,
+    blink::mojom::ServiceWorkerEventStatus status,
+    const std::optional<std::vector<GURL>>& requested_urls) {
+  InflightRequest* request = inflight_requests_.Lookup(request_id);
+  // |request| will be null when the request has been timed out.
+  if (!request) {
+    return;
+  }
+  if (context_) {
+    context_->OnPushEventFinished(script_url_, requested_urls);
+  }
+  // Copy error callback before calling FinishRequest.
+  StatusCallback error_callback = std::move(request->error_callback);
+
+  FinishRequest(request_id,
+                status == blink::mojom::ServiceWorkerEventStatus::COMPLETED);
+  std::move(error_callback)
+      .Run(mojo::ConvertTo<blink::ServiceWorkerStatusCode>(status));
+}
+
 void ServiceWorkerVersion::CountFeature(blink::mojom::WebFeature feature) {
   if (!used_features_.insert(feature).second) {
     return;
@@ -2141,12 +2205,41 @@ ServiceWorkerVersion::BuildClientSecurityState() const {
   }
 
   const PolicyContainerPolicies& policies = policy_container_host_->policies();
+
+  network::mojom::LocalNetworkAccessRequestPolicy
+      local_network_access_request_policy =
+          DeriveLocalNetworkAccessRequestPolicy(
+              policies.ip_address_space, policies.is_web_secure_context,
+              policies.allow_non_secure_local_network_access,
+              LocalNetworkAccessRequestContext::kWorker);
+
+  // Check for policy overrides on LNA. For service workers, we apply
+  // policy overrides based on the storage key's origin (which should be the
+  // same as the scope's origin).
+  //
+  // A worker that is shutting down may not get the overrides, but the worker is
+  // shutting down so that shouldn't matter too much.
+  if (context_) {
+    BrowserContext* browser_context = context_->wrapper()->browser_context();
+    // Check that the browser context is not nullptr.  It becomes nullptr
+    // when the service worker process manager is being shutdown.
+    if (browser_context) {
+      ContentBrowserClient* client = GetContentClient()->browser();
+      url::Origin origin = key_.origin();
+      ContentBrowserClient::LocalNetworkAccessRequestPolicyOverride
+          policy_override =
+              client->ShouldOverrideLocalNetworkAccessRequestPolicy(
+                  browser_context, origin);
+      local_network_access_request_policy = OverrideLocalNetworkAccessPolicy(
+          local_network_access_request_policy, policy_override);
+    }
+  }
+
+  // TODO(crbug.com/395895368): try replacing the below with
+  // DeriveClientSecurityState
   return network::mojom::ClientSecurityState::New(
       policies.cross_origin_embedder_policy, policies.is_web_secure_context,
-      policies.ip_address_space,
-      DerivePrivateNetworkRequestPolicy(policies.ip_address_space,
-                                        policies.is_web_secure_context,
-                                        PrivateNetworkRequestContext::kWorker),
+      policies.ip_address_space, local_network_access_request_policy,
       policies.document_isolation_policy);
 }
 
@@ -2261,12 +2354,12 @@ void ServiceWorkerVersion::DidEnsureLiveRegistrationForStartWorker(
           return;
         } else {
           int trace_id = NextTraceId();
-          TRACE_EVENT_NESTABLE_ASYNC_BEGIN2(
-              "ServiceWorker", "ServiceWorkerVersion::StartWorker",
-              TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::StartWorker",
-                                  trace_id),
-              "Script", script_url_.spec(), "Purpose",
-              ServiceWorkerMetrics::EventTypeToString(purpose));
+          TRACE_EVENT_BEGIN("ServiceWorker",
+                            "ServiceWorkerVersion::StartWorker",
+                            perfetto::NamedTrack(
+                                "ServiceWorkerVersion::StartWorker", trace_id),
+                            "Script", script_url_.spec(), "Purpose",
+                            ServiceWorkerMetrics::EventTypeToString(purpose));
 
           embedded_worker_->ResumeInitializingGlobalScope();
 
@@ -2286,17 +2379,18 @@ void ServiceWorkerVersion::DidEnsureLiveRegistrationForStartWorker(
 
         if (warm_up_callbacks_.empty()) {
           int trace_id = NextTraceId();
-          TRACE_EVENT_NESTABLE_ASYNC_BEGIN1(
-              "ServiceWorker", "ServiceWorkerVersion::WarmUpWorker",
-              TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::WarmUpWorker",
-                                  trace_id),
-              "Script", script_url_.spec());
+          TRACE_EVENT_BEGIN("ServiceWorker",
+                            "ServiceWorkerVersion::WarmUpWorker",
+                            perfetto::NamedTrack(
+                                "ServiceWorkerVersion::WarmUpWorker", trace_id),
+                            "Script", script_url_.spec());
           warm_up_callbacks_.push_back(base::BindOnce(
               [](int trace_id, blink::ServiceWorkerStatusCode status) {
-                TRACE_EVENT_NESTABLE_ASYNC_END1(
-                    "ServiceWorker", "ServiceWorkerVersion::WarmUpWorker",
-                    TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::WarmUpWorker",
-                                        trace_id),
+                // ServiceWorkerVersion::WarmUpWorker
+                TRACE_EVENT_END(
+                    "ServiceWorker",
+                    perfetto::NamedTrack("ServiceWorkerVersion::WarmUpWorker",
+                                         trace_id),
                     "Status", blink::ServiceWorkerStatusToString(status));
               },
               trace_id));
@@ -2304,12 +2398,12 @@ void ServiceWorkerVersion::DidEnsureLiveRegistrationForStartWorker(
       } else {
         if (start_callbacks_.empty()) {
           int trace_id = NextTraceId();
-          TRACE_EVENT_NESTABLE_ASYNC_BEGIN2(
-              "ServiceWorker", "ServiceWorkerVersion::StartWorker",
-              TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::StartWorker",
-                                  trace_id),
-              "Script", script_url_.spec(), "Purpose",
-              ServiceWorkerMetrics::EventTypeToString(purpose));
+          TRACE_EVENT_BEGIN("ServiceWorker",
+                            "ServiceWorkerVersion::StartWorker",
+                            perfetto::NamedTrack(
+                                "ServiceWorkerVersion::StartWorker", trace_id),
+                            "Script", script_url_.spec(), "Purpose",
+                            ServiceWorkerMetrics::EventTypeToString(purpose));
           start_callbacks_.push_back(base::BindOnce(
               &ServiceWorkerVersion::RecordStartWorkerResult,
               weak_factory_.GetWeakPtr(), purpose, prestart_status, trace_id,
@@ -2387,8 +2481,7 @@ void ServiceWorkerVersion::StartWorkerInternal() {
       outside_fetch_client_settings_object_.Clone();
 
   ContentBrowserClient* browser_client = GetContentClient()->browser();
-  params->user_agent = browser_client->GetUserAgentBasedOnPolicy(
-      context_->wrapper()->browser_context());
+  params->user_agent = browser_client->GetUserAgent();
   params->ua_metadata = browser_client->GetUserAgentMetadata();
   params->is_installed = IsInstalled(status_);
   params->script_url_to_skip_throttling = updated_script_url_;
@@ -2433,10 +2526,10 @@ void ServiceWorkerVersion::StartWorkerInternal() {
         policy_container_host_->ip_address_space();
     client_security_state_->is_web_secure_context =
         policy_container_host_->policies().is_web_secure_context;
-    client_security_state_->private_network_request_policy =
-        DerivePrivateNetworkRequestPolicy(
+    client_security_state_->local_network_access_request_policy =
+        DeriveLocalNetworkAccessRequestPolicy(
             policy_container_host_->policies(),
-            PrivateNetworkRequestContext::kWorker);
+            LocalNetworkAccessRequestContext::kWorker);
   }
 
   embedded_worker_->Start(std::move(params),
@@ -2495,6 +2588,13 @@ void ServiceWorkerVersion::OnTimeoutTimer() {
     return;
   }
 
+  // Suppress timeout while a Payment Handler window is open.
+  if (base::FeatureList::IsEnabled(
+          features::kServiceWorkerSuppressTimeoutWhenPaymentWindowOpen) &&
+      payment_handler_connected_) {
+    return;
+  }
+
   MarkIfStale();
 
   // Global `this` protecter.
@@ -2548,20 +2648,23 @@ void ServiceWorkerVersion::OnTimeoutTimer() {
     return;
   }
 
-  // Are there requests that have not finished before their expiration.
-  bool has_kill_on_timeout = false;
-  bool has_continue_on_timeout = false;
-  // In case, `request_timeouts_` can be modified in the callbacks initiated
-  // in `MaybeTimeoutRequest`, we keep its contents locally during the
-  // following while loop.
-  std::set<InflightRequestTimeoutInfo> request_timeouts;
-  request_timeouts.swap(request_timeouts_);
-  auto timeout_iter = request_timeouts.begin();
-  while (timeout_iter != request_timeouts.end()) {
-    const InflightRequestTimeoutInfo& info = *timeout_iter;
-    if (!RequestExpired(info.expiration_time)) {
+  // 1. Identify timed-out requests and extract their info. This is done in a
+  // separate loop to avoid race conditions where a timeout callback adds a new
+  // request that could be immediately timed out.
+  std::vector<InflightRequestTimeoutInfo> timed_out_infos;
+  auto it = request_timeouts_.begin();
+  while (it != request_timeouts_.end()) {
+    if (!RequestExpired(it->expiration_time)) {
       break;
     }
+    timed_out_infos.push_back(*it);
+    it = request_timeouts_.erase(it);
+  }
+
+  // 2. Run the error callbacks for the timed-out requests.
+  bool has_kill_on_timeout = false;
+  bool has_continue_on_timeout = false;
+  for (const auto& info : timed_out_infos) {
     if (MaybeTimeoutRequest(info)) {
       switch (info.timeout_behavior) {
         case KILL_ON_TIMEOUT:
@@ -2572,14 +2675,12 @@ void ServiceWorkerVersion::OnTimeoutTimer() {
           break;
       }
     }
-    timeout_iter = request_timeouts.erase(timeout_iter);
   }
-  // Ensure the `request_timeouts_` won't be touched during the loop.
-  DCHECK(request_timeouts_.empty());
-  request_timeouts_.swap(request_timeouts);
-  // TODO(crbug.com/40864997): remove the following DCHECK when the cause
-  // identified.
-  DCHECK_EQ(request_timeouts_.size(), inflight_requests_.size());
+
+  // TODO(crbug.com/40864997): This was promoted from a DCHECK to validate
+  // the fix for this bug. If no crashes are observed by the next release
+  // cycle, this CHECK and other related DCHECKs in this file can be removed.
+  CHECK_EQ(request_timeouts_.size(), inflight_requests_.size());
 
   if (has_kill_on_timeout &&
       running_status() != blink::EmbeddedWorkerStatus::kStopping) {
@@ -2628,9 +2729,10 @@ void ServiceWorkerVersion::RecordStartWorkerResult(
     bool is_browser_startup_complete,
     blink::ServiceWorkerStatusCode status) {
   if (trace_id != kInvalidTraceId) {
-    TRACE_EVENT_NESTABLE_ASYNC_END1(
-        "ServiceWorker", "ServiceWorkerVersion::StartWorker",
-        TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::StartWorker", trace_id),
+    // ServiceWorkerVersion::StartWorker
+    TRACE_EVENT_END(
+        "ServiceWorker",
+        perfetto::NamedTrack("ServiceWorkerVersion::StartWorker", trace_id),
         "Status", blink::ServiceWorkerStatusToString(status));
   }
   base::TimeTicks start_time = start_time_;
@@ -2682,12 +2784,21 @@ bool ServiceWorkerVersion::MaybeTimeoutRequest(
     return false;
   }
 
-  TRACE_EVENT_NESTABLE_ASYNC_END1("ServiceWorker",
-                                  "ServiceWorkerVersion::Request",
-                                  TRACE_ID_LOCAL(request), "Error", "Timeout");
-  std::move(request->error_callback)
-      .Run(blink::ServiceWorkerStatusCode::kErrorTimeout);
+  // ServiceWorkerVersion::Request
+  TRACE_EVENT_END("ServiceWorker", perfetto::Track::FromPointer(request),
+                  "Error", "Timeout");
+
+  // Move the callback to a local variable before removing the request from the
+  // map, as the request object will be destroyed.
+  auto error_callback = std::move(request->error_callback);
+
+  // Remove the request from inflight_requests_ *before* running the callback.
+  // This restores the invariant that request_timeouts_ and inflight_requests_
+  // have the same size, preventing a DCHECK failure if the callback
+  // synchronously finishes another request.
   inflight_requests_.Remove(info.id);
+
+  std::move(error_callback).Run(blink::ServiceWorkerStatusCode::kErrorTimeout);
   return true;
 }
 
@@ -2801,34 +2912,29 @@ void ServiceWorkerVersion::OnStoppedInternal(
   // the worker was stopping. The worker must be restarted to fulfill the
   // request.
   bool should_restart = !start_callbacks_.empty();
-  bool should_warm_up =
-      will_warm_up_on_stopped_ && !is_stopping_warmed_up_worker_;
   if (is_redundant() || in_dtor_) {
     // This worker will be destroyed soon.
     should_restart = false;
-    should_warm_up = false;
   } else if (ping_controller_.IsTimedOut()) {
     // This worker exhausted its time to run, don't let it restart.
     should_restart = false;
-    should_warm_up = false;
   } else if (old_status == blink::EmbeddedWorkerStatus::kStarting) {
     // This worker unexpectedly stopped because start failed.  Attempting to
     // restart on start failure could cause an endless loop of start attempts,
     // so don't try to restart now.
     should_restart = false;
-    should_warm_up = false;
   } else if (is_stopping_warmed_up_worker_) {
     // This worker is stopped while warmed-up or warming-up. Such workers don't
-    // need to restart nor re-warm-up.
+    // need to restart.
     should_restart = false;
-    should_warm_up = false;
   }
 
   if (!stop_time_.is_null()) {
-    TRACE_EVENT_NESTABLE_ASYNC_END1(
-        "ServiceWorker", "ServiceWorkerVersion::StopWorker",
-        TRACE_ID_WITH_SCOPE("ServiceWorkerVersion::StopWorker",
-                            stop_time_.since_origin().InMicroseconds()),
+    // ServiceWorkerVersion::StopWorker
+    TRACE_EVENT_END(
+        "ServiceWorker",
+        perfetto::NamedTrack("ServiceWorkerVersion::StopWorker",
+                             stop_time_.since_origin().InMicroseconds()),
         "Restart", should_restart);
     ClearTick(&stop_time_);
   }
@@ -2860,9 +2966,10 @@ void ServiceWorkerVersion::OnStoppedInternal(
   base::IDMap<std::unique_ptr<InflightRequest>>::iterator iter(
       &inflight_requests_);
   while (!iter.IsAtEnd()) {
-    TRACE_EVENT_NESTABLE_ASYNC_END1(
-        "ServiceWorker", "ServiceWorkerVersion::Request",
-        TRACE_ID_LOCAL(iter.GetCurrentValue()), "Error", "Worker Stopped");
+    // ServiceWorkerVersion::Request
+    TRACE_EVENT_END("ServiceWorker",
+                    perfetto::Track::FromPointer(iter.GetCurrentValue()),
+                    "Error", "Worker Stopped");
     std::move(iter.GetCurrentValue()->error_callback)
         .Run(blink::ServiceWorkerStatusCode::kErrorFailed);
     iter.Advance();
@@ -2881,7 +2988,6 @@ void ServiceWorkerVersion::OnStoppedInternal(
   pending_external_requests_.clear();
   worker_is_idle_on_renderer_ = true;
   worker_host_.reset();
-  will_warm_up_on_stopped_ = false;
   is_stopping_warmed_up_worker_ = false;
 
   for (auto& observer : observers_) {
@@ -2891,22 +2997,6 @@ void ServiceWorkerVersion::OnStoppedInternal(
     StartWorkerInternal();
   } else if (!HasWorkInBrowser()) {
     OnNoWorkInBrowser();
-  }
-
-  if (should_warm_up && !should_restart && context_) {
-    // Posts a re-warm-up task so that the warming up operation runs in a
-    // different task.
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](base::WeakPtr<ServiceWorkerContextCore> context,
-                          const GURL scope, const blink::StorageKey key) {
-                         if (!context) {
-                           return;
-                         }
-                         context->wrapper()->WarmUpServiceWorker(
-                             scope, key, base::DoNothing());
-                       },
-                       context_, scope_, key_));
   }
 }
 
@@ -2973,7 +3063,7 @@ bool ServiceWorkerVersion::IsStartWorkerAllowed() const {
   // tab, pass a null callback as WebContents getter.
   if (!GetContentClient()->browser()->AllowServiceWorker(
           scope_, net::SiteForCookies::FromUrl(scope_),
-          url::Origin::Create(scope_), script_url_, browser_context)) {
+          url::Origin::Create(scope_), key_, script_url_, browser_context)) {
     return false;
   }
 
@@ -3035,7 +3125,7 @@ void ServiceWorkerVersion::PrepareForUpdate(
            ->browser()
            ->ShouldServiceWorkerInheritPolicyContainerFromCreator(
                updated_script_url)) {
-    set_policy_container_host(policy_container_host);
+    SetPolicyContainerHost(policy_container_host);
   }
 }
 
@@ -3047,7 +3137,7 @@ ServiceWorkerVersion::compared_script_info_map() const {
 ServiceWorkerUpdateChecker::ComparedScriptInfo
 ServiceWorkerVersion::TakeComparedScriptInfo(const GURL& script_url) {
   auto it = compared_script_info_map_.find(script_url);
-  CHECK(it != compared_script_info_map_.end(), base::NotFatalUntil::M130);
+  CHECK(it != compared_script_info_map_.end());
   ServiceWorkerUpdateChecker::ComparedScriptInfo info = std::move(it->second);
   compared_script_info_map_.erase(it);
   return info;
@@ -3223,7 +3313,7 @@ void ServiceWorkerVersion::GetAssociatedInterface(
 
 bool ServiceWorkerVersion::BFCacheContainsControllee(
     const std::string& uuid) const {
-  return base::Contains(bfcached_controllee_map_, uuid);
+  return bfcached_controllee_map_.contains(uuid);
 }
 
 base::WeakPtr<ServiceWorkerVersion> ServiceWorkerVersion::GetWeakPtr() {

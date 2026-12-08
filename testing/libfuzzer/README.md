@@ -31,6 +31,7 @@ Started Guide].
 ## Advanced Topics
 
 * [Using libfuzzer instead of FuzzTest].
+* [Generating local code coverage reports for FuzzTests] to visualize the impact of your fuzzer.
 * [Improving fuzz target efficiency].
 * [Creating a fuzz target that expects a protobuf] instead of a byte stream as
   input.
@@ -59,7 +60,8 @@ Started Guide].
 ## Other Links
 * [Guided in-process fuzzing of Chrome components] blog post.
 * [ClusterFuzz Stats] for fuzz targets built with AddressSanitizer and
-  libFuzzer.
+* [http://go/chrome-fuzzing-dashboard](https://analysis.chromium.org/coverage/p/chromium?platform=fuzz&test_suite_type=any&path=%2F%2F&project=chromium%2Fsrc&path=%2F%2F&host=chromium.googlesource.com&ref=refs%2Fheads%2Fmain&modifier_id=0)
+  Code covered by fuzz tests.
 
 [Blackbox fuzzing]: https://google.github.io/clusterfuzz/setting-up-fuzzing/blackbox-fuzzing/
 [Bugs found in open-source projects]: http://llvm.org/docs/LibFuzzer.html#trophies
@@ -71,6 +73,7 @@ Started Guide].
 [Fuzzing]: https://en.wikipedia.org/wiki/Fuzzing
 [Fuzzing browsertests]: fuzzing_browsertests.md
 [Fuzzing mojo interfaces]: ../../mojo/docs/mojolpm.md
+[Generating local code coverage reports for FuzzTests]: fuzz_test_coverage.md
 [Getting Started Guide]: getting_started.md
 [Guided in-process fuzzing of Chrome components]: https://security.googleblog.com/2016/08/guided-in-process-fuzzing-of-chrome.html
 [Improving fuzz target efficiency]: efficient_fuzzing.md

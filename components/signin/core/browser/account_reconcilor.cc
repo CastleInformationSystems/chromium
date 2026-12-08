@@ -11,7 +11,6 @@
 #include <set>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
@@ -37,7 +36,6 @@
 #include "components/signin/public/identity_manager/accounts_in_cookie_jar_info.h"
 #include "components/signin/public/identity_manager/accounts_mutator.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
-#include "components/signin/public/identity_manager/identity_utils.h"
 #include "components/signin/public/identity_manager/set_accounts_in_cookie_result.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "google_apis/gaia/gaia_urls.h"
@@ -91,20 +89,6 @@ bool IsAnyAccountInErrorState(
   return false;
 }
 
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-// If Uno is enabled and there is no "clear on exit" setting affecting Gaia,
-// consider the migration done.
-void MaybeMigrateClearOnExit(SigninClient& client,
-                             signin::IdentityManager& identity_manager) {
-  PrefService& prefs = *client.GetPrefs();
-  if (!client.AreSigninCookiesDeletedOnExit() &&
-      signin::AreGoogleCookiesRebuiltAfterClearingWhenSignedIn(identity_manager,
-                                                               prefs)) {
-    prefs.SetBoolean(prefs::kCookieClearOnExitMigrationNoticeComplete, true);
-  }
-}
-#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
-
 }  // namespace
 
 // static
@@ -138,22 +122,6 @@ AccountReconcilor::Lock::~Lock() {
   if (reconcilor_) {
     reconcilor_->DecrementLockCount();
   }
-}
-
-AccountReconcilor::ScopedSyncedDataDeletion::ScopedSyncedDataDeletion(
-    AccountReconcilor* reconcilor)
-    : reconcilor_(reconcilor->weak_factory_.GetWeakPtr()) {
-  DCHECK(reconcilor_);
-  ++reconcilor_->synced_data_deletion_in_progress_count_;
-}
-
-AccountReconcilor::ScopedSyncedDataDeletion::~ScopedSyncedDataDeletion() {
-  if (!reconcilor_) {
-    return;  // The reconcilor was destroyed.
-  }
-
-  DCHECK_GT(reconcilor_->synced_data_deletion_in_progress_count_, 0);
-  --reconcilor_->synced_data_deletion_in_progress_count_;
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -191,14 +159,6 @@ AccountReconcilor::~AccountReconcilor() {
   DCHECK(!registered_with_identity_manager_);
 }
 
-// static
-void AccountReconcilor::RegisterProfilePrefs(PrefRegistrySimple* registry) {
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  registry->RegisterBooleanPref(
-      prefs::kCookieClearOnExitMigrationNoticeComplete, false);
-#endif
-}
-
 void AccountReconcilor::RegisterWithAllDependencies() {
   RegisterWithContentSettings();
   RegisterWithIdentityManager();
@@ -220,12 +180,6 @@ void AccountReconcilor::Initialize(bool start_reconcile_if_tokens_available) {
   DCHECK(delegate_);
   delegate_->set_reconcilor(this);
   timeout_ = delegate_->GetReconcileTimeout();
-
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  MaybeMigrateClearOnExit(*client_, *identity_manager_);
-
-  pref_observer_.Init(client_->GetPrefs());
-#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
   if (delegate_->IsReconcileEnabled()) {
     SetState(AccountReconcilorState::kScheduled);
@@ -265,8 +219,11 @@ void AccountReconcilor::Shutdown() {
   }
   was_shut_down_ = true;
   DisableReconcile(false /* logout_all_accounts */);
+  client_ = nullptr;
   delegate_.reset();
   DCHECK(WasShutDown());
+  identity_manager_observer_.Reset();
+  identity_manager_ = nullptr;
 }
 
 void AccountReconcilor::RegisterWithContentSettings() {
@@ -301,13 +258,7 @@ void AccountReconcilor::RegisterWithIdentityManager() {
     return;
   }
 
-  identity_manager_->AddObserver(this);
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  pref_observer_.Add(
-      prefs::kExplicitBrowserSignin,
-      base::BindRepeating(&MaybeMigrateClearOnExit, std::ref(*client_),
-                          std::ref(*identity_manager_)));
-#endif
+  identity_manager_observer_.Observe(identity_manager_);
   registered_with_identity_manager_ = true;
 }
 
@@ -317,10 +268,7 @@ void AccountReconcilor::UnregisterWithIdentityManager() {
     return;
   }
 
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  pref_observer_.RemoveAll();
-#endif
-  identity_manager_->RemoveObserver(this);
+  identity_manager_observer_.Reset();
   registered_with_identity_manager_ = false;
 }
 
@@ -348,11 +296,6 @@ AccountReconcilorState AccountReconcilor::GetState() const {
   return state_;
 }
 
-std::unique_ptr<AccountReconcilor::ScopedSyncedDataDeletion>
-AccountReconcilor::GetScopedSyncDataDeletion() {
-  return base::WrapUnique(new ScopedSyncedDataDeletion(this));
-}
-
 void AccountReconcilor::AddObserver(Observer* observer) {
   observer_list_.AddObserver(observer);
 }
@@ -370,11 +313,6 @@ void AccountReconcilor::OnContentSettingChanged(
     return;
   }
 
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  // Perform the "clear on exit" migration if applicable.
-  MaybeMigrateClearOnExit(*client_, *identity_manager_);
-#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
-
   // If this does not affect GAIA, just ignore. The secondary pattern is not
   // needed.
   if (!primary_pattern.Matches(GaiaUrls::GetInstance()->gaia_url())) {
@@ -388,12 +326,8 @@ void AccountReconcilor::OnContentSettingChanged(
 void AccountReconcilor::OnPrimaryAccountChanged(
     const signin::PrimaryAccountChangeEvent& event_details) {
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  // Perform the "clear on exit" migration if applicable.
-  MaybeMigrateClearOnExit(*client_, *identity_manager_);
-
-  if (switches::IsExplicitBrowserSigninUIOnDesktopEnabled() &&
-      event_details.GetEventTypeFor(ConsentLevel::kSignin) ==
-          signin::PrimaryAccountChangeEvent::Type::kCleared) {
+  if (event_details.GetEventTypeFor(ConsentLevel::kSignin) ==
+      signin::PrimaryAccountChangeEvent::Type::kCleared) {
     VLOG(1) << "AccountReconcilor::OnPrimaryAccountChanged";
     StartReconcile(Trigger::kPrimaryAccountChanged);
   }
@@ -433,12 +367,10 @@ void AccountReconcilor::PerformSetCookiesAction(
   reconcile_is_noop_ = false;
   VLOG(1) << "AccountReconcilor::PerformSetCookiesAction: "
           << base::JoinString(ToStringList(parameters.accounts_to_send), " ");
-  // Using `Unretained()` is safe here because `IdentityManager` outlives
-  // `AccountReconcilor`.
   identity_manager_->GetAccountsCookieMutator()->SetAccountsInCookie(
       parameters, delegate_->GetGaiaApiSource(),
       base::BindOnce(&AccountReconcilor::OnSetAccountsInCookieCompleted,
-                     base::Unretained(this), parameters.accounts_to_send));
+                     weak_factory_.GetWeakPtr(), parameters.accounts_to_send));
 }
 
 void AccountReconcilor::PerformLogoutAllAccountsAction() {
@@ -674,7 +606,7 @@ void AccountReconcilor::OnAccountsInCookieUpdated(
 
   if (!primary_account.empty() &&
       delegate_->ShouldAbortReconcileIfPrimaryHasError() &&
-      !base::Contains(chrome_accounts, primary_account)) {
+      !std::ranges::contains(chrome_accounts, primary_account)) {
     VLOG(1) << "Primary account has error, abort.";
     DCHECK(is_reconcile_started_);
     AbortReconcile();
@@ -687,8 +619,13 @@ void AccountReconcilor::OnAccountsInCookieUpdated(
 }
 
 void AccountReconcilor::OnAccountsCookieDeletedByUserAction() {
-  delegate_->OnAccountsCookieDeletedByUserAction(
-      synced_data_deletion_in_progress_count_ != 0);
+  delegate_->OnAccountsCookieDeletedByUserAction();
+}
+
+void AccountReconcilor::OnIdentityManagerShutdown(
+    signin::IdentityManager* identity_manager) {
+  // Needs to be shutdown before IdentityManager.
+  NOTREACHED(base::NotFatalUntil::M142);
 }
 
 std::vector<CoreAccountId>

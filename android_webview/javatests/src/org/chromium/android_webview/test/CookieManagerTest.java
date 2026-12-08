@@ -30,18 +30,16 @@ import org.junit.runners.Parameterized.UseParametersRunnerFactory;
 import org.chromium.android_webview.AwContents;
 import org.chromium.android_webview.AwCookieManager;
 import org.chromium.android_webview.AwSettings;
-import org.chromium.android_webview.common.AwFeatures;
 import org.chromium.android_webview.common.AwSwitches;
 import org.chromium.android_webview.test.util.CookieUtils;
 import org.chromium.android_webview.test.util.CookieUtils.TestCallback;
 import org.chromium.android_webview.test.util.JSUtils;
-import org.chromium.base.BuildInfo;
+import org.chromium.base.ApkInfo;
 import org.chromium.base.Callback;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
-import org.chromium.base.test.util.Features;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.util.JavaScriptUtils;
@@ -62,7 +60,7 @@ import java.util.TimeZone;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /** Tests for the CookieManager. */
-@DoNotBatch(reason = "The cookie manager is global state")
+@DoNotBatch(reason = "CookieManager is global state, so we use a fresh process out of caution.")
 @RunWith(Parameterized.class)
 @UseParametersRunnerFactory(AwJUnit4ClassRunnerWithParameters.Factory.class)
 public class CookieManagerTest extends AwParameterizedTest {
@@ -76,17 +74,17 @@ public class CookieManagerTest extends AwParameterizedTest {
     @Retention(RetentionPolicy.SOURCE)
     @interface CookieLifetime {
         /** Longer than the limit of tests, so cookies will not expire during the test. */
-        final int OUTLIVE_THE_TEST_SEC = 10 * 60; // 10 minutes
+        int OUTLIVE_THE_TEST_SEC = 10 * 60; // 10 minutes
 
         /**
          * Shorter than the limit of tests, so cookies may expire during the test. Be sure to wait
          * at least this duration after <b>setting</b> the cookie (ex. via {@link
          * AwCookieManager#setCookie(String)}).
          */
-        final int EXPIRE_DURING_TEST_SEC = 1;
+        int EXPIRE_DURING_TEST_SEC = 1;
 
         /** Guarantees the cookie is expired, immediately when set. */
-        final int ALREADY_EXPIRED_SEC = -1;
+        int ALREADY_EXPIRED_SEC = -1;
     }
 
     private AwCookieManager mCookieManager;
@@ -94,8 +92,6 @@ public class CookieManagerTest extends AwParameterizedTest {
     private AwContents mAwContents;
 
     private static final String SECURE_COOKIE_HISTOGRAM_NAME = "Android.WebView.SecureCookieAction";
-    private static final String PARTITIONED_COOKIES_EXCLUDED_HISTOGRAM_NAME =
-            "Android.WebView.PartitionedCookiesExcluded";
 
     public CookieManagerTest(AwSettingsMutation param) {
         this.mActivityTestRule = new AwActivityTestRule(param.getMutation());
@@ -114,10 +110,12 @@ public class CookieManagerTest extends AwParameterizedTest {
 
     @After
     public void tearDown() {
+        // Even though we use a fresh process, we still need to clear cookie state off of disk so
+        // that it's not read in for the next test case.
         try {
             clearCookies();
         } catch (Throwable e) {
-            throw new RuntimeException("Could not clear cookies.");
+            throw new RuntimeException("Could not clear cookies.", e);
         }
     }
 
@@ -313,28 +311,6 @@ public class CookieManagerTest extends AwParameterizedTest {
             final String expected =
                     "partitioned=foo; domain=www.example.com; path=/; "
                             + "secure; partitioned; samesite=none";
-            List<String> cookieInfo = mCookieManager.getCookieInfo(url);
-            Assert.assertNotNull(cookieInfo);
-            Assert.assertFalse("cookieInfo should not be empty", cookieInfo.isEmpty());
-            Assert.assertEquals(expected, cookieInfo.get(0));
-        } finally {
-            webServer.shutdown();
-        }
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"AndroidWebView"})
-    @CommandLineFlags.Add("disable-partitioned-cookies")
-    public void setDisabledPartitionedCookieWithCookieManager() throws Throwable {
-        TestWebServer webServer = TestWebServer.start();
-        try {
-            final String url = "https://www.example.com";
-            mCookieManager.setCookie(
-                    url, "partitioned=foo;Path=/;Secure;Partitioned;SameSite=None");
-
-            final String expected =
-                    "partitioned=foo; domain=www.example.com; path=/; secure; samesite=none";
             List<String> cookieInfo = mCookieManager.getCookieInfo(url);
             Assert.assertNotNull(cookieInfo);
             Assert.assertFalse("cookieInfo should not be empty", cookieInfo.isEmpty());
@@ -1266,9 +1242,8 @@ public class CookieManagerTest extends AwParameterizedTest {
     @Test
     @MediumTest
     @Feature({"AndroidWebView", "Privacy"})
-    @CommandLineFlags.Add("enable-features=WebViewInterceptedCookieHeader")
-    @Features.EnableFeatures({AwFeatures.WEBVIEW_PARTITIONED_COOKIES_EXCLUDED})
     public void testPartitionedNetCookies() throws Throwable {
+        mActivityTestRule.getAwSettingsOnUiThread(mAwContents).setIncludeCookiesOnIntercept(true);
         TestAwContentsClient.ShouldInterceptRequestHelper shouldInterceptRequestHelper =
                 mContentsClient.getShouldInterceptRequestHelper();
 
@@ -1317,27 +1292,12 @@ public class CookieManagerTest extends AwParameterizedTest {
                     expectedCookies,
                     webServer.getLastRequest("/path_to_intercept").headerValue("Cookie"));
 
-            // The cookie manager will only return top level partitioned cookies.
-            // We want to measure that the app will not get all cookies back.
-            try (var histogramWatcher =
-                    HistogramWatcher.newBuilder()
-                            .expectBooleanRecord(PARTITIONED_COOKIES_EXCLUDED_HISTOGRAM_NAME, true)
-                            .build()) {
-                mCookieManager.getCookieInfo(iframeUrl);
-                histogramWatcher.pollInstrumentationThreadUntilSatisfied();
-            }
-
-            // TODO(crbug.com/384986095): Re-add the real expected cookie behavior
-            // post-experimentation
-            String interceptRequestFailureMessage =
-                    "No cookies should be returned for shouldInterceptRequest";
-            expectedCookies = null;
             var interceptedRequest =
                     shouldInterceptRequestHelper.getRequestsForUrl(iframeUrl + "path_to_intercept");
             Assert.assertEquals(
-                    interceptRequestFailureMessage,
+                    failureMessage,
                     expectedCookies,
-                    interceptedRequest.requestHeaders.get("Cookie"));
+                    interceptedRequest.getRequestHeaders().get("Cookie"));
 
             expectedCookies = "partitioned_cookie=foo";
             failureMessage = "Partitioned cookies should be returned when 3PCs are disabled";
@@ -1349,15 +1309,12 @@ public class CookieManagerTest extends AwParameterizedTest {
                     expectedCookies,
                     webServer.getLastRequest("/path_to_intercept").headerValue("Cookie"));
 
-            // TODO(crbug.com/384986095): Re-add the real expected cookie behavior
-            // post-experimentation
-            expectedCookies = null;
             interceptedRequest =
                     shouldInterceptRequestHelper.getRequestsForUrl(iframeUrl + "path_to_intercept");
             Assert.assertEquals(
-                    interceptRequestFailureMessage,
+                    failureMessage,
                     expectedCookies,
-                    interceptedRequest.requestHeaders.get("Cookie"));
+                    interceptedRequest.getRequestHeaders().get("Cookie"));
 
             failureMessage = "No cookies should be returned when all cookies are disabled";
             blockAllCookies();
@@ -1371,7 +1328,9 @@ public class CookieManagerTest extends AwParameterizedTest {
             interceptedRequest =
                     shouldInterceptRequestHelper.getRequestsForUrl(iframeUrl + "path_to_intercept");
             Assert.assertEquals(
-                    failureMessage, false, interceptedRequest.requestHeaders.containsKey("Cookie"));
+                    failureMessage,
+                    false,
+                    interceptedRequest.getRequestHeaders().containsKey("Cookie"));
 
         } finally {
             webServer.shutdown();
@@ -1381,86 +1340,6 @@ public class CookieManagerTest extends AwParameterizedTest {
     @Test
     @MediumTest
     @Feature({"AndroidWebView", "Privacy"})
-    @CommandLineFlags.Add("disable-partitioned-cookies")
-    @Features.EnableFeatures({AwFeatures.WEBVIEW_PARTITIONED_COOKIES_EXCLUDED})
-    public void testDisabledPartitionedNetCookies() throws Throwable {
-        TestWebServer webServer = TestWebServer.startSsl();
-
-        // This test suite relies on an image to force a network request that has cookies attached.
-        // The AwParameterizedTest will disable this setting so force enabling it again so that
-        // we can still test the rest of the parameterized test settings.
-        mAwContents.getSettings().setImagesEnabled(true);
-
-        try {
-            String[] cookies = {
-                "partitioned_cookie=foo; SameSite=None; Secure; Partitioned",
-                "unpartitioned_cookie=bar; SameSite=None; Secure"
-            };
-            List<Pair<String, String>> responseHeaders = new ArrayList<Pair<String, String>>();
-            for (String cookie : cookies) {
-                responseHeaders.add(Pair.create("Set-Cookie", cookie));
-            }
-
-            String iframeWithNetRequest =
-                    """
-                    <html>
-                    <body>
-                    <!-- Force a network request to happen from the iframe with a navigation so -->
-                    <!-- that we can intercept it and see which cookies were attached -->
-                    <img src="/path_to_intercept" >
-                    </body>
-                    </html>
-                    """;
-            String iframeUrl = webServer.setResponse("/", iframeWithNetRequest, responseHeaders);
-            // We don't need this to do anything fancy, we just need the path to exist
-            webServer.setResponse("/path_to_intercept", "hello", responseHeaders);
-
-            String url = toThirdPartyUrl(makeIframeUrl(webServer, "/parent.html", iframeUrl));
-
-            allowFirstPartyCookies();
-            allowThirdPartyCookies(mAwContents);
-            mActivityTestRule.loadUrlSync(
-                    mAwContents, mContentsClient.getOnPageFinishedHelper(), url);
-            Assert.assertEquals(
-                    "All cookies should be returned when 3PCs are enabled",
-                    "partitioned_cookie=foo; unpartitioned_cookie=bar",
-                    webServer.getLastRequest("/path_to_intercept").headerValue("Cookie"));
-
-            // The cookie manager will only return top level partitioned cookies.
-            // We want to measure that if CHIPS isn't enabled, all cookies should be returned.
-            try (var histogramWatcher =
-                    HistogramWatcher.newBuilder()
-                            .expectBooleanRecord(PARTITIONED_COOKIES_EXCLUDED_HISTOGRAM_NAME, false)
-                            .build()) {
-                mCookieManager.getCookieInfo(iframeUrl);
-                histogramWatcher.pollInstrumentationThreadUntilSatisfied();
-            }
-
-            blockThirdPartyCookies(mAwContents);
-            mActivityTestRule.loadUrlSync(
-                    mAwContents, mContentsClient.getOnPageFinishedHelper(), url);
-            Assert.assertEquals(
-                    "Partitioned cookies should not be returned while CHIPS is disabled",
-                    "",
-                    webServer.getLastRequest("/path_to_intercept").headerValue("Cookie"));
-
-            blockAllCookies();
-            mActivityTestRule.loadUrlSync(
-                    mAwContents, mContentsClient.getOnPageFinishedHelper(), url);
-            Assert.assertEquals(
-                    "No cookies should be returned when all cookies are disabled",
-                    "",
-                    webServer.getLastRequest("/path_to_intercept").headerValue("Cookie"));
-
-        } finally {
-            webServer.shutdown();
-        }
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"AndroidWebView", "Privacy"})
-    @Features.EnableFeatures({AwFeatures.WEBVIEW_AUTO_SAA})
     public void testPartitionedJSCookies() throws Throwable {
         String partitionedCookie = "partitioned-cookie=123";
         String unpartitionedCookie = "regular-cookie=456";
@@ -1488,13 +1367,12 @@ public class CookieManagerTest extends AwParameterizedTest {
                     "cookieResults");
 
             IframeCookieSupplier iframeCookiesSupplier =
-                    (boolean requestStorageAccess) -> {
+                    () -> {
                         String iframeUrl =
                                 toThirdPartyUrl(
                                         makeCookieScriptResultsUrl(
                                                 webServer,
                                                 "/iframe.html",
-                                                requestStorageAccess,
                                                 partitionedCookie
                                                         + "; Secure; Path=/; SameSite=None;"
                                                         + " Partitioned;",
@@ -1521,283 +1399,19 @@ public class CookieManagerTest extends AwParameterizedTest {
             Assert.assertEquals(
                     "Only partitioned cookies should be returned when 3PCs are disabled",
                     partitionedCookie,
-                    iframeCookiesSupplier.get(/* requestStorageAccess= */ false));
-
-            Assert.assertEquals(
-                    "All cookies should be returned when SAA requested",
-                    partitionedCookie + "; " + unpartitionedCookie,
-                    iframeCookiesSupplier.get(/* requestStorageAccess= */ true));
+                    iframeCookiesSupplier.get());
 
             allowThirdPartyCookies(mAwContents);
             Assert.assertEquals(
                     "All cookies should be returned when 3PCs are enabled",
                     partitionedCookie + "; " + unpartitionedCookie,
-                    iframeCookiesSupplier.get(/* requestStorageAccess= */ false));
+                    iframeCookiesSupplier.get());
 
             blockAllCookies();
             Assert.assertEquals(
                     "No cookies should ever be returned if all cookies are disabled",
                     "",
-                    iframeCookiesSupplier.get(/* requestStorageAccess= */ false));
-        } finally {
-            webServer.shutdown();
-        }
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"AndroidWebView", "Privacy"})
-    @Features.EnableFeatures({AwFeatures.WEBVIEW_AUTO_SAA})
-    public void testAutoStorageAccessNetCookies() throws Throwable {
-        TestWebServer webServer = TestWebServer.start();
-        addServerAssetLinks(webServer);
-
-        // This test suite relies on an image to force a network request that has cookies attached.
-        // The AwParameterizedTest will disable this setting so force enabling it again so that
-        // we can still test the rest of the parameterized test settings.
-        mAwContents.getSettings().setImagesEnabled(true);
-
-        try {
-            // We want to wait for the page to first have access
-            // to SAA and make a net request before we check for anything
-            // so we will add this API to let us know when the test
-            // has tried the net request.
-            var pageLoadFuture = SettableFuture.create();
-            AwActivityTestRule.addJavascriptInterfaceOnUiThread(
-                    mAwContents,
-                    new Object() {
-                        @JavascriptInterface
-                        public void done() {
-                            pageLoadFuture.set(null);
-                        }
-                    },
-                    "pageLoader");
-
-            // This iframe will request SAA, then try set a cookie, and then
-            // finally initiate a network request where we should see the 3PC
-            // attached.
-            // We listen for the onerror event on the image because we are making
-            // a request to a resource that doesn't actually exist, all we care about
-            // is the outgoing request.
-            String iframeWithNetRequest =
-                    """
-                    <html>
-                    <body>
-                    <img>
-                    <script>
-
-                    document.requestStorageAccess().then(() => {
-                        const image = document.querySelector("img");
-                        document.cookie = "foo=bar;";
-                        image.onerror = () => {
-                            pageLoader.done();
-                        };
-                        image.src = "/path_to_intercept";
-                    });
-                    </script>
-                    </body>
-                    </html>
-                    """;
-            String iframeUrl =
-                    toThirdPartyUrl(webServer.setResponse("/", iframeWithNetRequest, null));
-            // We don't need this to do anything fancy, we just need the path to exist
-            webServer.setResponse("/path_to_intercept", "hello", null);
-
-            String url = makeIframeUrl(webServer, "/parent.html", iframeUrl);
-
-            allowFirstPartyCookies();
-            blockThirdPartyCookies(mAwContents);
-
-            mActivityTestRule.loadUrlSync(
-                    mAwContents, mContentsClient.getOnPageFinishedHelper(), url);
-
-            AwActivityTestRule.waitForFuture(pageLoadFuture);
-
-            Assert.assertEquals(
-                    "Cookies should have been attached to the request after receiving storage"
-                            + " access.",
-                    "foo=bar",
-                    webServer.getLastRequest("/path_to_intercept").headerValue("Cookie"));
-        } finally {
-            webServer.shutdown();
-        }
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"AndroidWebView", "Privacy"})
-    @Features.EnableFeatures({AwFeatures.WEBVIEW_AUTO_SAA})
-    public void testAutoStorageAccessNotAllFrames() throws Throwable {
-        // This test confirms that when one frame is granted storage access,
-        // it is not granted to all frames from that site.
-        // It does this by:
-        // - loading an iframe
-        //   - requesting storage access in this frame
-        //   - then triggering a new iframe to be loaded at the top level
-        // - from the new iframe of the same site, try set a 3PC and report it
-        //
-        // That 3PC is expected to not be set because the second iframe should
-        // not have storage access granted.
-        TestWebServer webServer = TestWebServer.start();
-        SettableFuture<Void> storageAccessFuture = SettableFuture.create();
-        SettableFuture<String> secondFrameCookieFuture = SettableFuture.create();
-        addServerAssetLinks(webServer);
-
-        AwActivityTestRule.addJavascriptInterfaceOnUiThread(
-                mAwContents,
-                new Object() {
-                    @JavascriptInterface
-                    public void done() {
-                        storageAccessFuture.set(null);
-                    }
-
-                    @JavascriptInterface
-                    public void reportCookies(String cookie) {
-                        secondFrameCookieFuture.set(cookie);
-                    }
-                },
-                "testInterface");
-
-        try {
-            String iframeWithNetRequest =
-                    """
-                    <html><body><script>
-                    document.requestStorageAccess().then(() => {
-                        testInterface.done();
-                    });
-                    </script></body></html>
-                    """;
-            String iframeUrl =
-                    toThirdPartyUrl(webServer.setResponse("/", iframeWithNetRequest, null));
-            String url = makeIframeUrl(webServer, "/parent.html", iframeUrl);
-
-            allowFirstPartyCookies();
-            blockThirdPartyCookies(mAwContents);
-
-            mActivityTestRule.loadUrlSync(
-                    mAwContents, mContentsClient.getOnPageFinishedHelper(), url);
-
-            // Wait until the first iframe has storage access granted...
-            AwActivityTestRule.waitForFuture(storageAccessFuture);
-
-            // Once we have granted storage access to one frame, we then load another frame to
-            // ensure that we don't share storage access across all frames.
-            // This frame should not have access to unpartitioned cookies
-            // and so should not report any cookies after attempting to set them.
-            String reportCookies =
-                    """
-                    <html><body><script>
-                    document.cookie="blah=hello;";
-                    testInterface.reportCookies(document.cookie);
-                    </script></body></html>
-                    """;
-
-            String secondFrameUrl =
-                    toThirdPartyUrl(webServer.setResponse("/", reportCookies, null));
-
-            JavaScriptUtils.executeJavaScript(
-                    mAwContents.getWebContents(),
-                    String.format(
-                            """
-                        const secondFrame = document.createElement("iframe");
-                        secondFrame.src="%s";
-                        document.body.appendChild(secondFrame);""",
-                            secondFrameUrl));
-
-            String secondFrameCookieString =
-                    AwActivityTestRule.waitForFuture(secondFrameCookieFuture);
-            Assert.assertEquals(
-                    "Second frame should not have storage access granted.",
-                    "",
-                    secondFrameCookieString);
-        } finally {
-            webServer.shutdown();
-        }
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"AndroidWebView", "Privacy"})
-    @CommandLineFlags.Add("disable-partitioned-cookies")
-    @Features.EnableFeatures({AwFeatures.WEBVIEW_AUTO_SAA})
-    public void testDisabledPartitionedJSCookies() throws Throwable {
-        String partitionedCookie = "partitioned-cookie=123";
-        String unpartitionedCookie = "regular-cookie=456";
-
-        TestWebServer webServer = TestWebServer.start();
-        addServerAssetLinks(webServer);
-
-        try {
-            // TODO(https://crbug.com/1523964): The WebView cookie manager API does not currently
-            // provide access to
-            // third party partitioned urls so we need to retrieve these cookies from the iframe
-            // itself to validate this
-            // behavior. We should refactor this test once support has been added to just use the
-            // CookieManager.
-            final LinkedBlockingQueue<String> javascriptInterfaceQueue =
-                    new LinkedBlockingQueue<>();
-            AwActivityTestRule.addJavascriptInterfaceOnUiThread(
-                    mAwContents,
-                    new Object() {
-                        @JavascriptInterface
-                        public void report(String cookies) {
-                            javascriptInterfaceQueue.add(cookies);
-                        }
-                    },
-                    "cookieResults");
-
-            IframeCookieSupplier iframeCookiesSupplier =
-                    (boolean requestStorageAccess) -> {
-                        String iframeUrl =
-                                toThirdPartyUrl(
-                                        makeCookieScriptResultsUrl(
-                                                webServer,
-                                                "/iframe.html",
-                                                requestStorageAccess,
-                                                partitionedCookie
-                                                        + "; Secure; Path=/; SameSite=None;"
-                                                        + " Partitioned;",
-                                                unpartitionedCookie
-                                                        + "; Secure; Path=/; SameSite=None;"));
-
-                        String url = makeIframeUrl(webServer, "/parent.html", iframeUrl);
-
-                        try {
-                            mActivityTestRule.loadUrlSync(
-                                    mAwContents, mContentsClient.getOnPageFinishedHelper(), url);
-
-                            return AwActivityTestRule.waitForNextQueueElement(
-                                    javascriptInterfaceQueue);
-                        } catch (Exception e) {
-                            // Failed to retrieve so we can treat this as "no-data" - this in turn
-                            // will fail equality checks
-                            return "Failed to retrieve data";
-                        }
-                    };
-
-            allowFirstPartyCookies();
-            blockThirdPartyCookies(mAwContents);
-            Assert.assertEquals(
-                    "Partitioned cookies should not be returned while CHIPS is disabled",
-                    "",
-                    iframeCookiesSupplier.get(/* requestStorageAccess= */ false));
-
-            Assert.assertEquals(
-                    "All cookies should be returned when SAA is requested.",
-                    partitionedCookie + "; " + unpartitionedCookie,
-                    iframeCookiesSupplier.get(/* requestStorageAccess= */ true));
-
-            allowThirdPartyCookies(mAwContents);
-            Assert.assertEquals(
-                    "All cookies should be returned when 3PCs are enabled",
-                    partitionedCookie + "; " + unpartitionedCookie,
-                    iframeCookiesSupplier.get(/* requestStorageAccess= */ false));
-
-            blockAllCookies();
-            Assert.assertEquals(
-                    "No cookies should ever be returned if all cookies are disabled",
-                    "",
-                    iframeCookiesSupplier.get(/* requestStorageAccess= */ false));
+                    iframeCookiesSupplier.get());
         } finally {
             webServer.shutdown();
         }
@@ -1849,6 +1463,7 @@ public class CookieManagerTest extends AwParameterizedTest {
     @Test
     @MediumTest
     @Feature({"AndroidWebView", "Privacy"})
+    @DisabledTest(message = "crbug.com/410745515")
     public void testAcceptFileSchemeCookies() throws Throwable {
         mCookieManager.setAcceptFileSchemeCookies(true);
         Assert.assertTrue(
@@ -2159,14 +1774,15 @@ public class CookieManagerTest extends AwParameterizedTest {
     }
 
     /**
-     * Creates a response on the TestWebServer which load a given URL in an iframe,
-     * and provides helpers for forwarding JavaScript calls to that iframe via postMessage.
-     * @param  webServer  the webServer on which to create the response
-     * @param  path the path component of the url (e.g "/my_thing_with_iframe.html")
-     * @param  url the url which which should appear as the src of the iframe.
-     * @return  the url which gets the response
+     * Creates a response on the TestWebServer which load a given URL in an iframe, and provides
+     * helpers for forwarding JavaScript calls to that iframe via postMessage.
+     *
+     * @param webServer the webServer on which to create the response
+     * @param path the path component of the url (e.g "/my_thing_with_iframe.html")
+     * @param url the url which which should appear as the src of the iframe.
+     * @return the url which gets the response
      */
-    private String makeIframeUrl(TestWebServer webServer, String path, String url) {
+    public static String makeIframeUrl(TestWebServer webServer, String path, String url) {
         String responseStr =
                 "<html><head><title>Content!</title>"
                         + "<script>"
@@ -2193,7 +1809,7 @@ public class CookieManagerTest extends AwParameterizedTest {
      * @param value the value of the cookie
      * @return the url which gets the response
      */
-    private String makeCookieScriptUrl(
+    public static String makeCookieScriptUrl(
             TestWebServer webServer, String path, String key, String value) {
         String response =
                 "<html><head></head><body>"
@@ -2235,11 +1851,13 @@ public class CookieManagerTest extends AwParameterizedTest {
     /**
      * Returns code fragment to be embedded into an async function to set a cookie with CookieStore
      * API
+     *
      * @param name name of cookie to set
      * @param value value to set the cookie to
      * @param finallyAction code to run once set finishes, regardless of success or failure
      */
-    private String makeCookieStoreSetFragment(String name, String value, String finallyAction) {
+    private static String makeCookieStoreSetFragment(
+            String name, String value, String finallyAction) {
         return "try {"
                 + "  await window.cookieStore.set("
                 + "      { name: "
@@ -2265,24 +1883,15 @@ public class CookieManagerTest extends AwParameterizedTest {
      * @param cookies A list of cookies to set
      * @return the url which gets the response
      */
-    private String makeCookieScriptResultsUrl(
-            TestWebServer webServer, String path, boolean requestStorageAccess, String... cookies) {
+    public static String makeCookieScriptResultsUrl(
+            TestWebServer webServer, String path, String... cookies) {
         String response = "<html><body><script>";
-
-        if (requestStorageAccess) {
-            response += "document.requestStorageAccess().then(() => {";
-        }
 
         for (String cookie : cookies) {
             response += String.format("document.cookie='%s';", cookie);
         }
 
         response += "cookieResults.report(document.cookie);";
-
-        if (requestStorageAccess) {
-            response += "}).catch((e) => cookieResults.report('Failed to retrieve ' + e));";
-        }
-
         response += "</script></body></html>";
 
         return webServer.setResponse(path, response, null);
@@ -2290,10 +1899,11 @@ public class CookieManagerTest extends AwParameterizedTest {
 
     /**
      * Makes a url look as if it comes from a different host.
-     * @param  url the url to fake.
-     * @return  the resulting url after faking.
+     *
+     * @param url the url to fake.
+     * @return the resulting url after faking.
      */
-    private String toThirdPartyUrl(String url) {
+    public static String toThirdPartyUrl(String url) {
         return url.replace("localhost", "127.0.0.1");
     }
 
@@ -2484,7 +2094,7 @@ public class CookieManagerTest extends AwParameterizedTest {
     }
 
     /** Adds an asset links json to allow SAA auto grants. */
-    private void addServerAssetLinks(TestWebServer webServer) {
+    public static void addServerAssetLinks(TestWebServer webServer) {
         webServer.setResponse(
                 "/.well-known/assetlinks.json",
                 String.format(
@@ -2498,12 +2108,11 @@ public class CookieManagerTest extends AwParameterizedTest {
                                         }
                                 }]
                         """,
-                        BuildInfo.getInstance().hostPackageName,
-                        BuildInfo.getInstance().getHostSigningCertSha256()),
+                        ApkInfo.getHostPackageName(), ApkInfo.getHostSigningCertSha256()),
                 null);
     }
 
     interface IframeCookieSupplier {
-        String get(boolean requestStorageAccess);
+        String get();
     }
 }

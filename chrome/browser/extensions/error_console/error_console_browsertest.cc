@@ -13,7 +13,8 @@
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
-#include "chrome/browser/extensions/extension_platform_browsertest.h"
+#include "chrome/browser/extensions/extension_browsertest.h"
+#include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
@@ -21,6 +22,7 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "extensions/browser/extension_error.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/error_utils.h"
 #include "extensions/common/extension.h"
@@ -30,9 +32,11 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
 
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "chrome/browser/extensions/extension_action_runner.h"
 #endif
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 using base::UTF8ToUTF16;
 using std::u16string;
@@ -43,7 +47,6 @@ namespace {
 
 const char kTestingPage[] = "/extensions/test_file.html";
 
-#if !BUILDFLAG(IS_ANDROID)
 const char kAnonymousFunction[] = "(anonymous function)";
 const char* const kBackgroundPageName =
     extensions::kGeneratedBackgroundPageFilename;
@@ -73,7 +76,6 @@ void CheckStackFrame(const StackFrame& frame,
   EXPECT_EQ(line_number, frame.line_number);
   EXPECT_EQ(column_number, frame.column_number);
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 // Verify that all properties of a given |error| are correct.
 void CheckError(const ExtensionError* error,
@@ -90,7 +92,6 @@ void CheckError(const ExtensionError* error,
   EXPECT_EQ(base::UTF8ToUTF16(message), error->message());
 }
 
-#if !BUILDFLAG(IS_ANDROID)
 // Verify that all properties of a JS runtime error are correct.
 void CheckRuntimeError(const ExtensionError* error,
                        const std::string& id,
@@ -108,7 +109,6 @@ void CheckRuntimeError(const ExtensionError* error,
   EXPECT_EQ(context, runtime_error->context_url());
   EXPECT_EQ(expected_stack_size, runtime_error->stack_trace().size());
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 void CheckManifestError(const ExtensionError* error,
                         const std::string& id,
@@ -128,7 +128,6 @@ void CheckManifestError(const ExtensionError* error,
             manifest_error->manifest_specific());
 }
 
-#if !BUILDFLAG(IS_ANDROID)
 // Checks that a given `error` refers to an error for using a deprecated
 // manifest version.
 void CheckDeprecatedManifestVersionError(const ExtensionError* error,
@@ -137,11 +136,10 @@ void CheckDeprecatedManifestVersionError(const ExtensionError* error,
                      manifest_keys::kManifestVersion,
                      std::string() /* no manifest_specific bit */);
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 
-class ErrorConsoleBrowserTest : public ExtensionPlatformBrowserTest {
+class ErrorConsoleBrowserTest : public ExtensionBrowserTest {
  public:
   ErrorConsoleBrowserTest() : error_console_(nullptr) {}
   ~ErrorConsoleBrowserTest() override = default;
@@ -210,7 +208,7 @@ class ErrorConsoleBrowserTest : public ExtensionPlatformBrowserTest {
   enum Action {
     // Navigate to a (non-chrome) page to allow a content script to run.
     ACTION_NAVIGATE,
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(ENABLE_EXTENSIONS)
     // Simulate a browser action click.
     // TODO(crbug.com/395160734): Port ExtensionActionRunner to desktop Android.
     ACTION_BROWSER_ACTION,
@@ -223,7 +221,7 @@ class ErrorConsoleBrowserTest : public ExtensionPlatformBrowserTest {
   };
 
   void SetUpOnMainThread() override {
-    ExtensionPlatformBrowserTest::SetUpOnMainThread();
+    ExtensionBrowserTest::SetUpOnMainThread();
 
     // Errors are only kept if we have Developer Mode enabled.
     profile()->GetPrefs()->SetBoolean(prefs::kExtensionsUIDeveloperMode, true);
@@ -263,7 +261,7 @@ class ErrorConsoleBrowserTest : public ExtensionPlatformBrowserTest {
         content::WaitForLoadStop(web_contents);
         break;
       }
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(ENABLE_EXTENSIONS)
       case ACTION_BROWSER_ACTION: {
         ExtensionActionRunner::GetForWebContents(web_contents)
             ->RunAction(*extension, true);
@@ -301,6 +299,9 @@ class ErrorConsoleBrowserTest : public ExtensionPlatformBrowserTest {
 
   // Weak reference to the ErrorConsole.
   raw_ptr<ErrorConsole, DanglingUntriaged> error_console_;
+
+  // TODO(https://crbug.com/40804030): Remove this when updated to use MV3.
+  extensions::ScopedTestMV2Enabler mv2_enabler_;
 };
 
 // Test to ensure that we are successfully reporting manifest errors as an
@@ -374,11 +375,8 @@ IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest,
   EXPECT_EQ(0u, error_console()->GetErrorsForExtension(extension->id()).size());
 }
 
-#if !BUILDFLAG(IS_ANDROID)
 // Load an extension which, upon visiting any page, first sends out a console
 // log, and then crashes with a JS TypeError.
-// TODO(crbug.com/395170712): Port to desktop Android once we can capture
-// runtime JS errors.
 IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest,
                        ContentScriptLogAndRuntimeError) {
   const Extension* extension = nullptr;
@@ -399,7 +397,7 @@ IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest,
   // There should be exactly two errors (the warning and the TypeError). The
   // error console ignores logs - this would tend to be too noisy, and doesn't
   // jive with the big `ERRORS` button in the UI.
-  // See https://crbug.com/837401.
+  // See https://crbug.com/40573859.
   ASSERT_EQ(2u, errors.size());
 
   // The first error should be a console log.
@@ -432,6 +430,7 @@ IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest,
   CheckStackFrame(stack_trace2[0], script_url, kAnonymousFunction, 17u, 1u);
 }
 
+#if BUILDFLAG(ENABLE_EXTENSIONS)
 // Catch an error from a BrowserAction; this is more complex than a content
 // script error, since browser actions are routed through our own code.
 // TODO(crbug.com/395160734): Port ExtensionActionRunner to desktop Android.
@@ -464,15 +463,14 @@ IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest, BrowserActionRuntimeError) {
 
   const StackTrace& stack_trace = GetStackTraceFromError(errors[1].get());
   // Note: This test used to have a stack trace of length 6 that contains stack
-  // frames in the extension code, but since crbug.com/404406 was fixed only
+  // frames in the extension code, but since crbug.com/40379861 was fixed only
   // stack frames within user-defined extension code are printed.
 
   CheckStackFrame(stack_trace[0], script_url, kAnonymousFunction);
 }
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 // Test that we can catch an error for calling an API with improper arguments.
-// TODO(crbug.com/395170712): Port to desktop Android once we can capture
-// runtime JS errors.
 IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest, BadAPIArgumentsRuntimeError) {
   const Extension* extension = nullptr;
   LoadExtensionAndCheckErrors(
@@ -488,8 +486,8 @@ IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest, BadAPIArgumentsRuntimeError) {
 
   std::string source = extension->GetResourceURL("background.js").spec();
   std::string message =
-      "Uncaught TypeError: Error in invocation of tabs.get"
-      "(integer tabId, function callback): No matching signature.";
+      "Uncaught TypeError: Error in invocation of alarms.getAll"
+      "(function callback): No matching signature.";
 
   CheckRuntimeError(errors[1].get(), extension->id(), source,
                     false,  // not incognito
@@ -503,8 +501,6 @@ IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest, BadAPIArgumentsRuntimeError) {
 
 // Test that we catch an error when we try to call an API method without
 // permission.
-// TODO(crbug.com/395170712): Port to desktop Android once we can capture
-// runtime JS errors.
 IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest, BadAPIPermissionsRuntimeError) {
   const Extension* extension = nullptr;
   LoadExtensionAndCheckErrors(
@@ -538,8 +534,6 @@ IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest, BadAPIPermissionsRuntimeError) {
 
 // Test that if there is an error in an HTML page loaded by an extension (most
 // common with apps), it is caught and reported by the ErrorConsole.
-// TODO(crbug.com/395170712): Port to desktop Android once we can capture
-// runtime JS errors.
 IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest, BadExtensionPage) {
   const Extension* extension = nullptr;
   LoadExtensionAndCheckErrors(
@@ -587,6 +581,5 @@ IN_PROC_BROWSER_TEST_F(ErrorConsoleBrowserTest, DISABLED_CatchesLastError) {
   CheckStackFrame(stack_trace[0], source, kAnonymousFunction, line_number,
                   column_number);
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 }  // namespace extensions

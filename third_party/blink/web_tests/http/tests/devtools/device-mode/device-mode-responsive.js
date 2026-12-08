@@ -6,7 +6,7 @@ import {TestRunner} from 'test_runner';
 import {DeviceModeTestRunner} from 'device_mode_test_runner';
 
 import * as Emulation from 'devtools/panels/emulation/emulation.js';
-import * as UIModule from 'devtools/ui/legacy/legacy.js';
+import * as Geometry from 'devtools/models/geometry/geometry.js'
 
 (async function() {
   TestRunner.addResult(`Test that device mode's responsive mode behaves correctly when adjusting inputs.\n`);
@@ -17,7 +17,7 @@ import * as UIModule from 'devtools/ui/legacy/legacy.js';
   var view = new Emulation.DeviceModeView.DeviceModeView();
   var toolbar = view.toolbar;
   var model = view.model;
-  var viewportSize = new UIModule.Geometry.Size(320, 480);
+  var viewportSize = new Geometry.Size(320, 480);
   model.setAvailableSize(viewportSize, viewportSize);
 
   TestRunner.addResult(
@@ -56,15 +56,15 @@ import * as UIModule from 'devtools/ui/legacy/legacy.js';
 
 
   TestRunner.addResult('\nSetting scale to 0.5');
-  toolbar.onScaleMenuChanged(0.5);
+  toolbar.model.scaleSetting().set(0.5);
   dumpModelInfo();
 
   TestRunner.addResult('Setting scale to 1');
-  toolbar.onScaleMenuChanged(1);
+  toolbar.model.scaleSetting().set(1);
   dumpModelInfo();
 
   TestRunner.addResult('Setting scale to 1.25');
-  toolbar.onScaleMenuChanged(1.25);
+  toolbar.model.scaleSetting().set(1.25);
   dumpModelInfo();
 
   TestRunner.completeTest();

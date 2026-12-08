@@ -12,7 +12,6 @@
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_util.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "components/os_crypt/sync/os_crypt_mocker.h"
 #include "components/sync/base/time.h"
 #include "components/sync/engine/nigori/key_derivation_params.h"
 #include "components/sync/nigori/keystore_keys_cryptographer.h"
@@ -297,9 +296,6 @@ class NigoriSyncBridgeImplTest : public testing::Test {
     bridge_->RemoveObserver(&observer_);
     Nigori::SetUseScryptCostParameterForTesting(false);
   }
-
-  void SetUp() override { OSCryptMocker::SetUp(); }
-  void TearDown() override { OSCryptMocker::TearDown(); }
 
   // Mimics the initial sync for Nigori. After the initial sync
   // `nigori_local_data_` persists Nigori local state.
@@ -1950,8 +1946,6 @@ TEST_F(NigoriSyncBridgeImplTest,
 // Tests that the initial built keystore Nigori, includes initialized
 // Public-private key-pairs.
 TEST_F(NigoriSyncBridgeImplTest, ShouldInitKeystoreNigoriWithKeyPair) {
-  base::HistogramTester histogram_tester;
-
   const KeyParamsForTesting kKeystoreKeyParams =
       KeystoreKeyParamsForTesting(kRawKeystoreKey);
 
@@ -1984,14 +1978,10 @@ TEST_F(NigoriSyncBridgeImplTest, ShouldInitKeystoreNigoriWithKeyPair) {
               HasPublicKeyVersionAndValue(0, key_value));
 
   EXPECT_THAT(bridge()->GetKeystoreMigrationTime(), Not(NullTime()));
-  histogram_tester.ExpectUniqueSample(
-      "Sync.CrossUserSharingPublicPrivateKeyInitSuccess", true, 1);
 }
 
 TEST_F(NigoriSyncBridgeImplTest,
        ShouldFailOnDifferentKeyInitializingKeystoreNigoriWithKeyPair) {
-  base::HistogramTester histogram_tester;
-
   const KeyParamsForTesting kKeystoreKeyParams =
       KeystoreKeyParamsForTesting(kRawKeystoreKey);
 
@@ -2023,15 +2013,11 @@ TEST_F(NigoriSyncBridgeImplTest,
               Eq(std::nullopt));
   EXPECT_THAT(bridge()->GetDataForDebugging(), Not(HasKeystoreNigori()));
   EXPECT_THAT(bridge()->GetDataForDebugging(), Not(HasPublicKeyVersion(0)));
-  histogram_tester.ExpectUniqueSample(
-      "Sync.CrossUserSharingPublicPrivateKeyInitSuccess", false, 1);
 }
 
 // Tests that an existing Nigori will be initialized with Public-private
 // key-pairs.
 TEST_F(NigoriSyncBridgeImplTest, ShouldInitKeyPairForExistingNigori) {
-  base::HistogramTester histogram_tester;
-
   // Perform initial sync with simple keystore Nigori without key pair.
   const KeyParamsForTesting kKeystoreKeyParams =
       KeystoreKeyParamsForTesting(kRawKeystoreKey);
@@ -2059,14 +2045,10 @@ TEST_F(NigoriSyncBridgeImplTest, ShouldInitKeyPairForExistingNigori) {
   // bridge.
   EXPECT_THAT(bridge()->GetDataForDebugging(),
               HasPublicKeyVersionAndValue(0, key_value));
-  histogram_tester.ExpectUniqueSample(
-      "Sync.CrossUserSharingPublicPrivateKeyInitSuccess", true, 1);
 }
 
 TEST_F(NigoriSyncBridgeImplTest,
        ShouldFailOnDifferentNigoriKeyInitializingKeyPairForExistingNigori) {
-  base::HistogramTester histogram_tester;
-
   // Perform initial sync with simple keystore Nigori without key pair.
   const KeyParamsForTesting kKeystoreKeyParams =
       KeystoreKeyParamsForTesting(kRawKeystoreKey);
@@ -2092,8 +2074,6 @@ TEST_F(NigoriSyncBridgeImplTest,
   // passphrase Nigori. Bridge should not attempt to commit cross user sharing
   // key anymore, because it can't decrypt the custom passphrase Nigori yet.
   EXPECT_THAT(bridge()->GetDataForCommit(), Not(HasPublicKeyVersion(0)));
-  histogram_tester.ExpectUniqueSample(
-      "Sync.CrossUserSharingPublicPrivateKeyInitSuccess", false, 1);
 }
 
 TEST_F(NigoriSyncBridgeImplTest, ShouldRegenerateKeyPairIfCorrupted) {
@@ -2122,11 +2102,6 @@ TEST_F(NigoriSyncBridgeImplTest, ShouldRegenerateKeyPairIfCorrupted) {
 
   // Verify that local state wasn't dropped.
   ASSERT_THAT(bridge()->GetDataForDebugging(), HasKeystoreNigori());
-
-  // Verify that the key pair is corrupted.
-  histogram_tester.ExpectUniqueSample("Sync.CrossUserSharingKeyPairState",
-                                      /*kCorruptedKeyPair*/ 3,
-                                      /*expected_bucket_count=*/1);
 
   // Mimic commit completion.
   EXPECT_THAT(bridge()->ApplyIncrementalSyncChanges(std::nullopt),
@@ -2205,6 +2180,35 @@ TEST_F(NigoriSyncBridgeImplTest,
   EXPECT_CALL(*processor(),
               ModelReadyToSync(NotNull(), IsEmptyMetadataBatch()));
   MimicRestartWithLocalData(local_data);
+  EXPECT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
+}
+
+// Regression test for crbug.com/422542565: bridge should reset local data
+// if processor reports that it doesn't track metadata upon ModelReadyToSync(),
+// meaning that metadata is corrupted.
+TEST_F(NigoriSyncBridgeImplTest,
+       ShouldIgnoreLocalDataIfProcessorNotTrackingMetadata) {
+  // Prepare valid local data.
+  ASSERT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
+  sync_pb::NigoriLocalData local_data = nigori_local_data();
+  ASSERT_THAT(bridge()->GetPassphraseType(),
+              Eq(PassphraseType::kKeystorePassphrase));
+
+  // Mimic browser restart.
+  // Ensure that ModelReadyToSync() is called and mimic the scenario when the
+  // processor reports that it doesn't want to track the metadata indicating
+  // that metadata is corrupted.
+  EXPECT_CALL(
+      *processor(),
+      ModelReadyToSync(NotNull(),
+                       IsFakeNigoriMetadataBatchWithTokenAndSequenceNumber(
+                           "fake_token", 100)));
+  EXPECT_CALL(*processor(), IsTrackingMetadata()).WillOnce(Return(false));
+
+  // Ensure that bridge ignores local state.
+  MimicRestartWithLocalData(local_data);
+  EXPECT_THAT(bridge()->GetPassphraseType(),
+              Eq(PassphraseType::kImplicitPassphrase));
   EXPECT_TRUE(PerformInitialSyncWithSimpleKeystoreNigori());
 }
 

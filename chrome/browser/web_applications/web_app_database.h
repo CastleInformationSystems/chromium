@@ -29,9 +29,13 @@ class MetadataChangeList;
 namespace web_app {
 
 class AbstractWebAppDatabaseFactory;
+class PersistableLog;
 class WebApp;
-class WebAppProto;
 struct RegistryUpdateData;
+
+namespace proto {
+class WebApp;
+}  // namespace proto
 
 // Exclusively used from the UI thread.
 class WebAppDatabase {
@@ -47,6 +51,10 @@ class WebAppDatabase {
   WebAppDatabase& operator=(const WebAppDatabase&) = delete;
   ~WebAppDatabase();
 
+  // Returns nullptr if OpenDatabase() has not been called yet.
+  const PersistableLog* log() const;
+
+  void SetProvider(base::PassKey<WebAppProvider>, WebAppProvider& provider);
   using RegistryOpenedCallback = base::OnceCallback<void(
       Registry registry,
       std::unique_ptr<syncer::MetadataBatch> metadata_batch)>;
@@ -58,20 +66,17 @@ class WebAppDatabase {
              std::unique_ptr<syncer::MetadataChangeList> metadata_change_list,
              CompletionCallback callback);
 
-  // Exposed for testing.
-  static std::unique_ptr<WebAppProto> CreateWebAppProto(const WebApp& web_app);
-  // Exposed for testing.
-  static std::unique_ptr<WebApp> ParseWebApp(const webapps::AppId& app_id,
-                                             const std::string& value);
-  // Exposed for testing.
-  static std::unique_ptr<WebApp> CreateWebApp(const WebAppProto& local_data);
-
   bool is_opened() const { return opened_; }
 
   // Returns the version that the database will be migrated to when opened.
   // - No version/version 0 is the original version.
   // - Version 1 introduces the UserInstalled install source, migration between
   //   0 and 1 add or remove this source.
+  // - Version 2 migrates shortcut apps to DIY apps, ensures platform user
+  //   display mode is set, and fixes partial install state inconsistencies.
+  // - Version 3 migrates deprecated launch handler fields to client_mode,
+  //   removes query/ref from scope, and ensures relative_manifest_id exists
+  //   without fragments.
   static int GetCurrentDatabaseVersion();
 
  private:
@@ -82,7 +87,7 @@ class WebAppDatabase {
     ProtobufState& operator=(ProtobufState&&);
 
     proto::DatabaseMetadata metadata;
-    base::flat_map<webapps::AppId, WebAppProto> apps;
+    base::flat_map<webapps::AppId, proto::WebApp> apps;
   };
 
   ProtobufState ParseProtobufs(
@@ -92,7 +97,69 @@ class WebAppDatabase {
   void MigrateInstallSourceAddUserInstalled(
       ProtobufState& state,
       std::set<webapps::AppId>& changed_apps);
-  void MigrateInstallSourceRemoveUserInstalled(
+  // Migrates apps that were created as shortcuts (empty scope or installed via
+  // "Create shortcut") to be DIY apps with a valid scope derived from the start
+  // URL.
+  void MigrateShortcutAppsToDiyApps(ProtobufState& state,
+                                    std::set<webapps::AppId>& changed_apps);
+  // Ensures that the user display mode is set for the current platform in the
+  // sync proto. If it's missing, it derives it from the other platform's
+  // setting or defaults to STANDALONE.
+  void MigrateDefaultDisplayModeToPlatformDisplayMode(
+      ProtobufState& state,
+      std::set<webapps::AppId>& changed_apps);
+  // Corrects the install_state for apps that claim OS integration but lack the
+  // necessary OS integration state data.
+  void MigratePartiallyInstalledAppsToCorrectState(
+      ProtobufState& state,
+      std::set<webapps::AppId>& changed_apps);
+  // Migrates deprecated launch handler fields (`route_to`,
+  // `navigate_existing_client`) to the `client_mode` field. Also handles the
+  // `client_mode_valid_and_specified` field correctly.
+  void MigrateDeprecatedLaunchHandlerToClientMode(
+      ProtobufState& state,
+      std::set<webapps::AppId>& changed_apps);
+  // Migrates the `scope` field by removing any query or ref components.
+  void MigrateScopeToRemoveRefAndQuery(ProtobufState& state,
+                                       std::set<webapps::AppId>& changed_apps);
+  // Ensures the `relative_manifest_id` field exists and does not contain URL
+  // fragments. Populates it from the start_url if missing. Records a histogram
+  // if an existing fragment needed removal.
+  void MigrateToRelativeManifestIdNoFragment(
+      ProtobufState& state,
+      std::set<webapps::AppId>& changed_apps);
+
+  // Ensures that `pending_update_info.was_ignored` field exists and is default
+  // initialized to `false`.
+  void MigratePendingUpdateInfoWasIgnored(
+      ProtobufState& state,
+      std::set<webapps::AppId>& changed_apps);
+
+  // Ensures that if the icon metadata for a pending update is corrupted for the
+  // web app, then the icon metadata is cleared. A pending update containing
+  // icons is considered to be corrupt if either of the following conditions are
+  // true:
+  // 1. If manifest_icons exist, but the downloaded_manifest_icons is empty (and
+  // vice-versa).
+  // 2. If trusted_icons exist, but the downloaded_trusted_icons is empty (and
+  // vice-versa).
+  // 3. If the data in the icons are corrupt, like they have missing urls or
+  // purposes.
+  // 4. If the data in the downloaded_<X> fields are corrupt, like missing sizes
+  // or purposes.
+  void MigratePendingUpdateInfoClearIconMetadataIfCorrupted(
+      ProtobufState& state,
+      std::set<webapps::AppId>& changed_apps);
+
+  // Migrates the deprecated `display_mode_override` field to the new
+  // `display_overrides` field.
+  void MigrateDisplayModeOverrideToDisplayOverrides(
+      ProtobufState& state,
+      std::set<webapps::AppId>& changed_apps);
+
+  // Migration: If start_url is not in scope, sets scope to
+  // start_url.GetWithoutFilename().
+  void MigrateScopeToStartUrlGetWithoutFilenameIfInvalid(
       ProtobufState& state,
       std::set<webapps::AppId>& changed_apps);
 
@@ -114,6 +181,9 @@ class WebAppDatabase {
       database_factory_;
   ReportErrorCallback error_callback_;
 
+  raw_ptr<WebAppProvider> provider_ = nullptr;
+  std::unique_ptr<PersistableLog> log_;
+
   // Database is opened if store is created and all data read.
   bool opened_ = false;
 
@@ -121,10 +191,6 @@ class WebAppDatabase {
 
   base::WeakPtrFactory<WebAppDatabase> weak_ptr_factory_{this};
 };
-
-DisplayMode ToMojomDisplayMode(WebAppProto::DisplayMode display_mode);
-
-WebAppProto::DisplayMode ToWebAppProtoDisplayMode(DisplayMode display_mode);
 
 }  // namespace web_app
 

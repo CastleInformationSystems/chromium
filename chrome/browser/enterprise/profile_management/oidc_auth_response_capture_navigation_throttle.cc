@@ -113,7 +113,7 @@ std::unique_ptr<URLMatcher> CreateEnrollmentHeaderUrlMatcher() {
         profile_management::features::kOidcAuthAdditionalUrls.Get(), ",",
         base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
 
-    for (std::string url : urls) {
+    for (const std::string& url : urls) {
       allowed_urls.push_back(url);
     }
   }
@@ -147,7 +147,7 @@ std::unique_ptr<URLMatcher> CreateOidcEnrollmentUrlMatcher() {
         profile_management::features::kOidcAuthAdditionalHosts.Get(), ",",
         base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
 
-    for (std::string host : hosts) {
+    for (const std::string& host : hosts) {
       allowed_hosts.push_back(host);
     }
   }
@@ -188,23 +188,20 @@ void RecordUntrustedRedirectChain(
 namespace profile_management {
 
 // static
-std::unique_ptr<OidcAuthResponseCaptureNavigationThrottle>
-OidcAuthResponseCaptureNavigationThrottle::MaybeCreateThrottleFor(
-    content::NavigationHandle* navigation_handle) {
+void OidcAuthResponseCaptureNavigationThrottle::MaybeCreateAndAdd(
+    content::NavigationThrottleRegistry& registry) {
   if (base::FeatureList::IsEnabled(
           profile_management::features::kOidcAuthProfileManagement) &&
-      navigation_handle->IsInMainFrame()) {
-    return std::make_unique<OidcAuthResponseCaptureNavigationThrottle>(
-        navigation_handle);
+      registry.GetNavigationHandle().IsInPrimaryMainFrame()) {
+    registry.AddThrottle(
+        std::make_unique<OidcAuthResponseCaptureNavigationThrottle>(registry));
   }
-
-  return nullptr;
 }
 
 OidcAuthResponseCaptureNavigationThrottle::
     OidcAuthResponseCaptureNavigationThrottle(
-        content::NavigationHandle* navigation_handle)
-    : content::NavigationThrottle(navigation_handle) {}
+        content::NavigationThrottleRegistry& registry)
+    : content::NavigationThrottle(registry) {}
 
 OidcAuthResponseCaptureNavigationThrottle::
     ~OidcAuthResponseCaptureNavigationThrottle() = default;
@@ -294,7 +291,7 @@ OidcAuthResponseCaptureNavigationThrottle::AttemptToTriggerUrlInterception() {
   // from OIDC authentication will be decoded and parsed by data_decoder for
   // security reasons. Example URL:
   // https://chromeenterprise.google/enroll/#access_token=<oauth_token>&token_type=Bearer&expires_in=4887&scope=email+openid+profile&id_token=<id_token>&session_state=<session_state>
-  std::string url_ref = url.ref();
+  std::string url_ref = url.GetRef();
   base::flat_map<std::string, std::string> url_map = SplitUrl(url_ref);
   if (url_map.size() == 0) {
     VLOG_POLICY(1, OIDC_ENROLLMENT)
@@ -308,18 +305,20 @@ OidcAuthResponseCaptureNavigationThrottle::AttemptToTriggerUrlInterception() {
   if (base::FeatureList::IsEnabled(
           profile_management::features::
               kEnableGenericOidcAuthProfileManagement)) {
-    if (url_map.contains(kOidcStateHeader)) {
-      state = url_map[kOidcStateHeader];
+    if (auto it = url_map.find(kOidcStateHeader); it != url_map.end()) {
+      state = it->second;
     } else {
       LOG_POLICY(WARNING, OIDC_ENROLLMENT)
           << "OIDC state is missing from the OIDC enrollment URL.";
     }
   }
 
+  auto auth_token_it = url_map.find(kAuthTokenHeader);
   std::string auth_token =
-      url_map.contains(kAuthTokenHeader) ? url_map[kAuthTokenHeader] : "";
+      auth_token_it != url_map.end() ? auth_token_it->second : "";
+  auto id_token_it = url_map.find(kIdTokenHeader);
   std::string id_token =
-      url_map.contains(kIdTokenHeader) ? url_map[kIdTokenHeader] : "";
+      id_token_it != url_map.end() ? id_token_it->second : "";
 
   if (auth_token.empty() || id_token.empty()) {
     LOG_POLICY(ERROR, OIDC_ENROLLMENT)
@@ -328,7 +327,6 @@ OidcAuthResponseCaptureNavigationThrottle::AttemptToTriggerUrlInterception() {
     return PROCEED;
   }
 
-  std::string json_payload;
   std::vector<std::string_view> jwt_sections = base::SplitStringPiece(
       id_token, ".", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
   if (jwt_sections.size() != 3) {
@@ -338,6 +336,7 @@ OidcAuthResponseCaptureNavigationThrottle::AttemptToTriggerUrlInterception() {
     return CANCEL_AND_IGNORE;
   }
 
+  std::string json_payload;
   if (!base::Base64UrlDecode(jwt_sections[1],
                              base::Base64UrlDecodePolicy::IGNORE_PADDING,
                              &json_payload)) {
@@ -367,7 +366,7 @@ void OidcAuthResponseCaptureNavigationThrottle::RegisterWithOidcTokens(
     RecordOidcInterceptionResult(OidcInterceptionResult::kInvalidUrlOrTokens);
     return Resume();
   }
-  const base::Value::Dict* parsed_json = result->GetIfDict();
+  const base::DictValue* parsed_json = result->GetIfDict();
 
   if (!parsed_json) {
     LOG_POLICY(ERROR, OIDC_ENROLLMENT)
@@ -404,6 +403,7 @@ void OidcAuthResponseCaptureNavigationThrottle::RegisterWithOidcTokens(
 
   interceptor->MaybeInterceptOidcAuthentication(
       navigation_handle()->GetWebContents(), tokens, *issuer_id, *subject_id,
+      std::string(),
       base::BindOnce(&OidcAuthResponseCaptureNavigationThrottle::Resume,
                      weak_ptr_factory_.GetWeakPtr()));
 }
@@ -502,6 +502,7 @@ ThrottleCheckResult OidcAuthResponseCaptureNavigationThrottle::
         ProfileManagementOidcTokens(
             registration_payload.encrypted_user_information()),
         registration_payload.issuer(), registration_payload.subject(),
+        registration_payload.email(),
         base::BindOnce(&OidcAuthResponseCaptureNavigationThrottle::Resume,
                        weak_ptr_factory_.GetWeakPtr()));
     return DEFER;

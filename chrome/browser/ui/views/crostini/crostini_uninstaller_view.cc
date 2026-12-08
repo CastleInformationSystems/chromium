@@ -36,10 +36,6 @@ void crostini::ShowCrostiniUninstallerView(Profile* profile) {
 }
 
 void CrostiniUninstallerView::Show(Profile* profile) {
-  if (!crostini::CrostiniFeatures::Get()->IsAllowedNow(profile)) {
-    return;
-  }
-
   if (!g_crostini_uninstaller_view) {
     g_crostini_uninstaller_view = new CrostiniUninstallerView(profile);
     views::DialogDelegate::CreateDialogWidget(g_crostini_uninstaller_view,
@@ -61,7 +57,7 @@ bool CrostiniUninstallerView::Accept() {
                      weak_ptr_factory_.GetWeakPtr()));
 
   progress_bar_ = new views::ProgressBar();
-  AddChildView(progress_bar_.get());
+  AddChildViewRaw(progress_bar_.get());
   // Setting value to -1 makes the progress bar play the
   // "indeterminate animation".
   progress_bar_->SetValue(-1);
@@ -102,7 +98,7 @@ CrostiniUninstallerView::CrostiniUninstallerView(Profile* profile)
   message_label_ = new views::Label(message);
   message_label_->SetMultiLine(true);
   message_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  AddChildView(message_label_.get());
+  AddChildViewRaw(message_label_.get());
 }
 
 CrostiniUninstallerView::~CrostiniUninstallerView() {

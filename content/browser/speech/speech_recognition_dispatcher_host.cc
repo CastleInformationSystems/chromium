@@ -25,14 +25,23 @@
 #include "content/public/browser/storage_partition.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_switches.h"
+#include "ipc/constants.mojom.h"
+#include "media/base/media_switches.h"
 #include "media/mojo/mojom/speech_recognizer.mojom.h"
 #include "mojo/public/cpp/bindings/message.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 
-namespace {
-std::string GetAcceptedLanguages(const std::string& language,
-                                 const std::string& accept_language) {
+#if !BUILDFLAG(IS_ANDROID)
+#include "components/soda/soda_util.h"
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+namespace content {
+
+// static
+std::string SpeechRecognitionDispatcherHost::GetAcceptedLanguages(
+    const std::string& language,
+    const std::string& accept_language) {
   std::string langs = language;
   if (langs.empty() && !accept_language.empty()) {
     // If no language is provided then we use the first from the accepted
@@ -41,6 +50,8 @@ std::string GetAcceptedLanguages(const std::string& language,
     size_t separator = accept_language.find_first_of(",;");
     if (separator != std::string::npos) {
       langs = accept_language.substr(0, separator);
+    } else {
+      langs = accept_language;
     }
   }
   if (langs.empty()) {
@@ -48,9 +59,6 @@ std::string GetAcceptedLanguages(const std::string& language,
   }
   return langs;
 }
-}  // namespace
-
-namespace content {
 
 SpeechRecognitionDispatcherHost::SpeechRecognitionDispatcherHost(
     int render_process_id,
@@ -85,7 +93,6 @@ void SpeechRecognitionDispatcherHost::Start(
   DCHECK_CURRENTLY_ON(BrowserThread::IO);
 
   if (params->audio_forwarder.is_valid()) {
-    CHECK_GT(params->channel_count, 0);
     if (params->channel_count <= 0) {
       mojo::ReportBadMessage("Channel count must be positive.");
       return;
@@ -112,7 +119,7 @@ void SpeechRecognitionDispatcherHost::StartRequestOnUI(
     media::mojom::StartSpeechRecognitionRequestParamsPtr params) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   int embedder_render_process_id = 0;
-  int embedder_render_frame_id = MSG_ROUTING_NONE;
+  int embedder_render_frame_id = IPC::mojom::kRoutingIdNone;
 
   RenderFrameHostImpl* rfh =
       RenderFrameHostImpl::FromID(render_process_id, render_frame_id);
@@ -155,12 +162,32 @@ void SpeechRecognitionDispatcherHost::StartRequestOnUI(
         embedder_frame->GetProcess()->GetDeprecatedID();
     DCHECK_NE(embedder_render_process_id, 0);
     embedder_render_frame_id = embedder_frame->GetRoutingID();
-    DCHECK_NE(embedder_render_frame_id, MSG_ROUTING_NONE);
+    DCHECK_NE(embedder_render_frame_id, IPC::mojom::kRoutingIdNone);
   }
 
   content::BrowserContext* browser_context = web_contents->GetBrowserContext();
   StoragePartition* storage_partition =
       browser_context->GetStoragePartition(web_contents->GetSiteInstance());
+
+  bool can_render_frame_use_on_device =
+      storage_partition == browser_context->GetDefaultStoragePartition()
+          ? true
+          : !rfh->GetLastCommittedURL().SchemeIsHTTPOrHTTPS();
+  const std::string& language =
+      SpeechRecognitionDispatcherHost::GetAcceptedLanguages(
+          params->language,
+          GetContentClient()->browser()->GetAcceptLangs(browser_context));
+
+#if !BUILDFLAG(IS_ANDROID)
+  bool on_device_available =
+      GetContentClient()
+          ->browser()
+          ->GetOnDeviceSpeechRecognitionAvailabilityStatus(browser_context,
+                                                           language) ==
+      media::mojom::AvailabilityStatus::kAvailable;
+#else
+  bool on_device_available = false;
+#endif  // !BUILDFLAG(IS_ANDROID)
 
   GetIOThreadTaskRunner({})->PostTask(
       FROM_HERE,
@@ -170,7 +197,7 @@ void SpeechRecognitionDispatcherHost::StartRequestOnUI(
           embedder_render_process_id, embedder_render_frame_id,
           rfh->GetLastCommittedOrigin(),
           storage_partition->GetURLLoaderFactoryForBrowserProcessIOThread(),
-          GetContentClient()->browser()->GetAcceptLangs(browser_context)));
+          language, can_render_frame_use_on_device, on_device_available));
 }
 
 void SpeechRecognitionDispatcherHost::StartSessionOnIO(
@@ -180,7 +207,9 @@ void SpeechRecognitionDispatcherHost::StartSessionOnIO(
     const url::Origin& origin,
     std::unique_ptr<network::PendingSharedURLLoaderFactory>
         pending_shared_url_loader_factory,
-    const std::string& accept_language) {
+    const std::string& language,
+    bool can_render_frame_use_on_device,
+    bool on_device_available) {
   DCHECK_CURRENTLY_ON(BrowserThread::IO);
 
   SpeechRecognitionSessionContext context;
@@ -191,7 +220,7 @@ void SpeechRecognitionDispatcherHost::StartSessionOnIO(
   context.embedder_render_frame_id = embedder_render_frame_id;
 
   SpeechRecognitionSessionConfig config;
-  config.language = GetAcceptedLanguages(params->language, accept_language);
+  config.language = language;
   config.max_hypotheses = params->max_hypotheses;
   config.origin = origin;
   config.initial_context = context;
@@ -201,6 +230,7 @@ void SpeechRecognitionDispatcherHost::StartSessionOnIO(
   config.continuous = params->continuous;
   config.interim_results = params->interim_results;
   config.on_device = params->on_device;
+  config.on_device_available = on_device_available;
   config.allow_cloud_fallback = params->allow_cloud_fallback;
   config.recognition_context = params->recognition_context;
 
@@ -211,15 +241,17 @@ void SpeechRecognitionDispatcherHost::StartSessionOnIO(
 
   if (SpeechRecognitionManager::GetInstance()->UseOnDeviceSpeechRecognition(
           config) &&
-      params->audio_forwarder.is_valid()) {
+      params->audio_forwarder.is_valid() &&
+      !base::FeatureList::IsEnabled(media::kOnDeviceWebSpeechGeminiNano)) {
     // Use on-device speech recognition, bypassing the browser process. The
     // speech recognition session will live in the speech recognition service
     // process.
-    SpeechRecognitionManager::GetInstance()->CreateSession(
-        config, std::move(params->session_receiver), std::move(params->client),
-        std::make_optional<SpeechRecognitionAudioForwarderConfig>(
-            std::move(params->audio_forwarder), params->channel_count,
-            params->sample_rate));
+    CreateSession(config, std::move(params->session_receiver),
+                  std::move(params->client),
+                  std::make_optional<SpeechRecognitionAudioForwarderConfig>(
+                      std::move(params->audio_forwarder), params->channel_count,
+                      params->sample_rate),
+                  can_render_frame_use_on_device);
   } else {
     // Create the speech recognition session in the browser if cloud-based
     // speech recognition is used or if microphone audio input is used.
@@ -227,13 +259,14 @@ void SpeechRecognitionDispatcherHost::StartSessionOnIO(
         std::make_unique<SpeechRecognitionSession>(std::move(params->client));
     config.event_listener = session->AsWeakPtr();
 
-    int session_id = SpeechRecognitionManager::GetInstance()->CreateSession(
+    int session_id = CreateSession(
         config, mojo::NullReceiver(), mojo::NullRemote(),
         params->audio_forwarder.is_valid()
             ? std::make_optional<SpeechRecognitionAudioForwarderConfig>(
                   std::move(params->audio_forwarder), params->channel_count,
                   params->sample_rate)
-            : std::nullopt);
+            : std::nullopt,
+        can_render_frame_use_on_device);
     DCHECK_NE(session_id, SpeechRecognitionManager::kSessionIDInvalid);
     session->SetSessionId(session_id);
     mojo::MakeSelfOwnedReceiver(std::move(session),
@@ -241,6 +274,33 @@ void SpeechRecognitionDispatcherHost::StartSessionOnIO(
 
     SpeechRecognitionManager::GetInstance()->StartSession(session_id);
   }
+}
+int SpeechRecognitionDispatcherHost::CreateSession(
+    const SpeechRecognitionSessionConfig& config,
+    mojo::PendingReceiver<media::mojom::SpeechRecognitionSession>
+        session_receiver,
+    mojo::PendingRemote<media::mojom::SpeechRecognitionSessionClient>
+        client_remote,
+    std::optional<SpeechRecognitionAudioForwarderConfig> audio_forwarder_config,
+    bool can_render_frame_use_on_device) {
+  bool use_fake_manager = SpeechRecognitionManager::GetInstance() !=
+                          SpeechRecognitionManagerImpl::GetInstance();
+  if (use_fake_manager) {
+    return SpeechRecognitionManager::GetInstance()->CreateSession(
+        config, std::move(session_receiver), std::move(client_remote),
+        audio_forwarder_config.has_value()
+            ? std::make_optional<SpeechRecognitionAudioForwarderConfig>(
+                  audio_forwarder_config.value())
+            : std::nullopt);
+  }
+
+  return SpeechRecognitionManagerImpl::GetInstance()->CreateSession(
+      config, std::move(session_receiver), std::move(client_remote),
+      audio_forwarder_config.has_value()
+          ? std::make_optional<SpeechRecognitionAudioForwarderConfig>(
+                audio_forwarder_config.value())
+          : std::nullopt,
+      can_render_frame_use_on_device);
 }
 
 }  // namespace content

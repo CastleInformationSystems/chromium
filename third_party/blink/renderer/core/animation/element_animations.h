@@ -32,7 +32,6 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_ANIMATION_ELEMENT_ANIMATIONS_H_
 
 #include "base/gtest_prod_util.h"
-#include "base/memory/scoped_refptr.h"
 #include "third_party/blink/renderer/core/animation/css/css_animations.h"
 #include "third_party/blink/renderer/core/animation/effect_stack.h"
 #include "third_party/blink/renderer/core/animation/worklet_animation_base.h"
@@ -141,6 +140,14 @@ class CORE_EXPORT ElementAnimations final
   }
 
   bool SetCompositedClipPathStatus(CompositedPaintStatus status);
+
+  // Animations affecting properties marked as important cannot be composited.
+  // An animation running on the compositor must be cancelled once the affected
+  // property is added to the important set. Note that a animation affecting
+  // an important property still continues to run on the main thread, but the
+  // property value will not applied by the style cascade.
+  void CancelCompositedAnimationsAffectingProperties(
+      const CSSBitset& property_bitset);
 
   void Trace(Visitor*) const override;
 

@@ -15,7 +15,6 @@
 #include "base/containers/flat_map.h"
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
@@ -88,22 +87,6 @@ net::FirstPartySetMetadata FirstPartySetsManager::ComputeMetadataInternal(
   return sets_->ComputeMetadata(site, top_frame_site, fps_context_config);
 }
 
-std::optional<net::FirstPartySetEntry> FirstPartySetsManager::FindEntry(
-    const net::SchemefulSite& site,
-    const net::FirstPartySetsContextConfig& fps_context_config) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CHECK(sets_.has_value());
-  const base::ElapsedTimer timer;
-
-  std::optional<net::FirstPartySetEntry> entry =
-      is_enabled() ? sets_->FindEntry(site, fps_context_config) : std::nullopt;
-
-  UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
-      "Cookie.FirstPartySets.FindOwner.Latency", timer.Elapsed(),
-      base::Microseconds(1), base::Milliseconds(100), 50);
-  return entry;
-}
-
 std::optional<FirstPartySetsManager::EntriesResult>
 FirstPartySetsManager::FindEntries(
     const base::flat_set<net::SchemefulSite>& sites,
@@ -153,15 +136,6 @@ void FirstPartySetsManager::InvokePendingQueries() {
       "Cookie.FirstPartySets.InitializationDuration.ReadyToServeQueries2",
       construction_timer_.Elapsed());
 
-  base::UmaHistogramTimes("Cookie.FirstPartySets.Network.MostDelayedQueryDelta",
-                          first_async_query_timer_.has_value()
-                              ? first_async_query_timer_->Elapsed()
-                              : base::TimeDelta());
-
-  base::UmaHistogramCounts10000(
-      "Cookie.FirstPartySets.Network.DelayedQueriesCount",
-      pending_queries_ ? pending_queries_->size() : 0);
-
   if (!pending_queries_) {
     return;
   }
@@ -187,9 +161,6 @@ void FirstPartySetsManager::EnqueuePendingQuery(base::OnceClosure run_query) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(!sets_.has_value());
   CHECK(pending_queries_);
-
-  if (!first_async_query_timer_.has_value())
-    first_async_query_timer_ = {base::ElapsedTimer()};
 
   pending_queries_->push_back(std::move(run_query));
 }

@@ -32,11 +32,9 @@
 #include "content/test/content_browser_test_utils_internal.h"
 #include "mojo/public/cpp/test_support/test_utils.h"
 #include "net/dns/mock_host_resolver.h"
-#include "services/device/public/cpp/test/scoped_geolocation_overrider.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
-#include "third_party/blink/public/common/scheduler/web_scheduler_tracked_feature.h"
 #include "third_party/blink/public/mojom/frame/back_forward_cache_controller.mojom-test-utils.h"
 
 using base::Bucket;
@@ -51,20 +49,6 @@ ukm::SourceId ToSourceId(int64_t navigation_id) {
                                 ukm::SourceIdType::NAVIGATION_ID);
 }
 
-// Some features are present in almost all page loads (especially the ones
-// which are related to the document finishing loading).
-// We ignore them to make tests easier to read and write.
-
-blink::scheduler::WebSchedulerTrackedFeatures GetFeaturesToIgnore() {
-  return {blink::scheduler::WebSchedulerTrackedFeature::kDocumentLoaded,
-          blink::scheduler::WebSchedulerTrackedFeature::
-              kOutstandingNetworkRequestFetch,
-          blink::scheduler::WebSchedulerTrackedFeature::
-              kOutstandingNetworkRequestXHR,
-          blink::scheduler::WebSchedulerTrackedFeature::
-              kOutstandingNetworkRequestOthers};
-}
-
 using UkmMetrics = ukm::TestUkmRecorder::HumanReadableUkmMetrics;
 using UkmEntry = ukm::TestUkmRecorder::HumanReadableUkmEntry;
 
@@ -73,12 +57,6 @@ enum BackForwardCacheStatus { kDisabled = 0, kEnabled = 1 };
 
 class BackForwardCacheMetricsBrowserTestBase : public ContentBrowserTest,
                                                public WebContentsObserver {
- public:
-  BackForwardCacheMetricsBrowserTestBase() {
-    geolocation_override_ =
-        std::make_unique<device::ScopedGeolocationOverrider>(1.0, 1.0);
-  }
-
  protected:
   void SetUpOnMainThread() override {
     host_resolver()->AddRule("*", "127.0.0.1");
@@ -106,72 +84,7 @@ class BackForwardCacheMetricsBrowserTestBase : public ContentBrowserTest,
     navigation_ids_.push_back(navigation_handle->GetNavigationId());
   }
 
-  void NavigateAndWaitForDisablingFeature(
-      const GURL& url,
-      blink::scheduler::WebSchedulerTrackedFeature feature) {
-    class BfcacheDisabledByFeatureWaiter
-        : public blink::mojom::
-              BackForwardCacheControllerHostInterceptorForTesting {
-     public:
-      explicit BfcacheDisabledByFeatureWaiter(
-          RenderFrameHostImpl* render_frame_host,
-          blink::scheduler::WebSchedulerTrackedFeature expected_feature)
-          : render_frame_host_(render_frame_host),
-            swapped_impl_(
-                render_frame_host
-                    ->back_forward_cache_controller_host_receiver_for_testing(),
-                this),
-            expected_feature_(expected_feature) {}
-
-      void Wait() { run_loop_.Run(); }
-
-      // BackForwardCacheControllerHostInterceptorForTesting overrides:
-      blink::mojom::BackForwardCacheControllerHost* GetForwardingInterface()
-          override {
-        return swapped_impl_.old_impl();
-      }
-
-      // BackForwardCacheControllerHost overrides:
-      void DidChangeBackForwardCacheDisablingFeatures(
-          RenderFrameHostImpl::BackForwardCacheBlockingDetails details)
-          override {
-        GetForwardingInterface()->DidChangeBackForwardCacheDisablingFeatures(
-            std::move(details));
-        if (render_frame_host_->GetBackForwardCacheDisablingFeatures().Has(
-                expected_feature_)) {
-          run_loop_.Quit();
-        }
-      }
-
-     private:
-      base::RunLoop run_loop_;
-      const raw_ptr<RenderFrameHostImpl> render_frame_host_;
-      mojo::test::ScopedSwapImplForTesting<
-          blink::mojom::BackForwardCacheControllerHost>
-          swapped_impl_;
-      const blink::scheduler::WebSchedulerTrackedFeature expected_feature_;
-    };
-
-    {
-      BfcacheDisabledByFeatureWaiter waiter(current_frame_host(), feature);
-      EXPECT_TRUE(NavigateToURL(shell(), url));
-      waiter.Wait();
-    }
-
-    EXPECT_EQ(base::Difference(
-                  current_frame_host()->GetBackForwardCacheDisablingFeatures(),
-                  GetFeaturesToIgnore()),
-              blink::scheduler::WebSchedulerTrackedFeatures({feature}));
-
-    // Close the web contents to ensure that no new notifications arrive to the
-    // function local callback above after this function has returned.
-    web_contents()->Close();
-  }
-
   std::vector<int64_t> navigation_ids_;
-
- private:
-  std::unique_ptr<device::ScopedGeolocationOverrider> geolocation_override_;
 };
 
 class BackForwardCacheMetricsBrowserTest
@@ -723,33 +636,96 @@ IN_PROC_BROWSER_TEST_P(BackForwardCacheMetricsBrowserTest,
   EXPECT_THAT(GetMetricsSourceIds(&recorder), testing::ElementsAre(id4));
 }
 
-// TODO(crbug.com/40290702): Shared workers are not available on Android.
-#if BUILDFLAG(IS_ANDROID)
-#define MAYBE_SharedWorker DISABLED_SharedWorker
-#else
-#define MAYBE_SharedWorker SharedWorker
-#endif
-IN_PROC_BROWSER_TEST_P(BackForwardCacheMetricsBrowserTest, MAYBE_SharedWorker) {
-  const GURL url(embedded_test_server()->GetURL(
-      "/back_forward_cache/page_with_shared_worker.html"));
+class BackForwardCacheMetricsSameDocumentBrowserTest
+    : public BackForwardCacheMetricsBrowserTest {
+ public:
+  BackForwardCacheMetricsSameDocumentBrowserTest() {
+    scoped_feature_list_.InitAndEnableFeature(
+        kResetBrowsingInstanceSwapResultOnSameDocument);
+  }
 
-  NavigateAndWaitForDisablingFeature(
-      url, blink::scheduler::WebSchedulerTrackedFeature::kSharedWorker);
-}
+  class BackForwardCacheWebContentsDelegate : public WebContentsDelegate {
+   public:
+    bool IsBackForwardCacheSupported(WebContents& web_contents) override {
+      return true;
+    }
+  };
 
-IN_PROC_BROWSER_TEST_P(BackForwardCacheMetricsBrowserTest, Geolocation) {
-  const GURL url1(embedded_test_server()->GetURL("/title1.html"));
-  EXPECT_TRUE(NavigateToURL(shell(), url1));
+  BackForwardCacheWebContentsDelegate web_contents_delegate_;
 
-  RenderFrameHostImpl* main_frame = static_cast<RenderFrameHostImpl*>(
-      shell()->web_contents()->GetPrimaryMainFrame());
-  EXPECT_EQ("success", EvalJs(main_frame, R"(
-    new Promise(resolve => {
-      navigator.geolocation.getCurrentPosition(
-        resolve.bind(this, "success"),
-        resolve.bind(this, "failure"))
-      });
-  )"));
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         BackForwardCacheMetricsSameDocumentBrowserTest,
+                         testing::ValuesIn({BackForwardCacheStatus::kDisabled,
+                                            BackForwardCacheStatus::kEnabled}),
+                         BackForwardCacheMetricsBrowserTest::DescribeParams);
+
+// Verifies that stale "no swap" reasons (e.g., from session restore) are
+// cleared during same-document navigations. This prevents a crash (DCHECK
+// failure) when the page is subsequently restored from BFCache. This test would
+// cause a crash at the last navigation if the feature is disabled.
+IN_PROC_BROWSER_TEST_P(BackForwardCacheMetricsSameDocumentBrowserTest,
+                       SessionRestoreAndSameDocumentNavigation) {
+  if (!IsBackForwardCacheEnabled()) {
+    return;
+  }
+  GURL url_a(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  GURL url_a_foo(embedded_test_server()->GetURL("a.com", "/title1.html#foo"));
+  GURL url_b(embedded_test_server()->GetURL("b.com", "/title2.html"));
+
+  // Setup history: A -> A#foo -> B
+  EXPECT_TRUE(NavigateToURL(shell(), url_a));
+  EXPECT_TRUE(NavigateToURL(shell(), url_a_foo));
+  EXPECT_TRUE(NavigateToURL(shell(), url_b));
+
+  std::unique_ptr<WebContents> new_tab = shell()->web_contents()->Clone();
+  WebContentsImpl* new_tab_impl = static_cast<WebContentsImpl*>(new_tab.get());
+  WebContentsObserver::Observe(new_tab.get());
+  NavigationControllerImpl& new_controller = new_tab_impl->GetController();
+
+  new_tab->SetDelegate(&web_contents_delegate_);
+
+  // Load the duplicated tab (B is displayed)
+  {
+    TestNavigationObserver clone_observer(new_tab.get());
+    new_controller.LoadIfNecessary();
+    clone_observer.Wait();
+  }
+  // Go back to A#foo
+  {
+    TestNavigationObserver observer(new_tab.get());
+    new_controller.GoBack();
+    observer.Wait();
+  }
+  // Go back to A, which does not regard as a same-document navigation, and
+  // records the not-restored reason.
+  {
+    TestNavigationObserver observer(new_tab.get());
+    new_controller.GoBack();
+    observer.Wait();
+  }
+  // Go forward to A#foo, which is a same-document navigation, will clear the
+  // not-restored reason.
+  {
+    TestNavigationObserver observer(new_tab.get());
+    new_controller.GoForward();
+    observer.Wait();
+  }
+  // Go forward to B, which is restored from BFCache.
+  {
+    TestNavigationObserver observer(new_tab.get());
+    new_controller.GoForward();
+    observer.Wait();
+  }
+  // Go back to A#foo, which is restored from BFCache.
+  {
+    TestNavigationObserver observer(new_tab.get());
+    new_controller.GoBack();
+    observer.Wait();
+  }
 }
 
 class RecordBackForwardCacheMetricsWithoutEnabling
@@ -1047,7 +1023,7 @@ IN_PROC_BROWSER_TEST_P(BackForwardCacheMetricsPrerenderingBrowserTest,
   EXPECT_TRUE(NavigateToURL(shell(), url1));
 
   // Loads a page in the prerender.
-  FrameTreeNodeId host_id = prerender_helper()->AddPrerender(prerender_url);
+  PrerenderHostId host_id = prerender_helper()->AddPrerender(prerender_url);
   test::PrerenderHostObserver host_observer(*web_contents(), host_id);
   RenderFrameHost* prerender_rfh =
       prerender_helper()->GetPrerenderedMainFrameHost(host_id);

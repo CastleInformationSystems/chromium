@@ -97,15 +97,20 @@ class FakeAutocompleteController : public AutocompleteController {
   using AutocompleteController::OldResult;
 
   // AutocompleteController (methods):
+  using AutocompleteController::CheckWhetherDefaultMatchChanged;
   using AutocompleteController::MaybeRemoveCompanyEntityImages;
   using AutocompleteController::ShouldRunProvider;
   using AutocompleteController::UpdateAssociatedKeywords;
   using AutocompleteController::UpdateResult;
+  using AutocompleteController::UpdateSearchboxStats;
+  using AutocompleteController::UpdateShownInSession;
 
   // AutocompleteController (fields):
   using AutocompleteController::input_;
   using AutocompleteController::internal_result_;
+  using AutocompleteController::jatter_provider_;  // JATTER(omnibox-ask)
   using AutocompleteController::keyword_provider_;
+  using AutocompleteController::last_time_default_match_changed_;
   using AutocompleteController::last_update_type_;
   using AutocompleteController::metrics_;
   using AutocompleteController::providers_;

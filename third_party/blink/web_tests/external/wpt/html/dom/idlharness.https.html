@@ -38,7 +38,7 @@ const waitForLoad = new Promise(resolve => { addEventListener('load', resolve); 
 
 idl_test(
   ['html'],
-  ['wai-aria', 'SVG', 'cssom', 'touch-events', 'uievents', 'dom', 'xhr', 'FileAPI', 'mediacapture-streams', 'performance-timeline', 'trusted-types'],
+  ['wai-aria', 'SVG', 'cssom', 'touch-events', "pointerevents", "uievents", 'dom', 'xhr', 'FileAPI', 'mediacapture-streams', 'performance-timeline', 'trusted-types'],
   async idlArray => {
     self.documentWithHandlers = new Document();
     const handler = function(e) {};
@@ -50,6 +50,9 @@ idl_test(
     idlArray.add_untested_idls('typedef Window WindowProxy;');
 
     idlArray.add_objects({
+      Element: ['document.createElement("div")'],
+      Range: ['new Range()'],
+      XMLSerializer: ['new XMLSerializer()'],
       NodeList: ['document.getElementsByName("name")'],
       HTMLAllCollection: ['document.all'],
       HTMLFormControlsCollection: ['document.createElement("form").elements'],

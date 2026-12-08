@@ -12,10 +12,17 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/json/json_reader.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/no_destructor.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
+#include "base/unguessable_token.h"
+#include "components/metrics/dwa/dwa_builders.h"
+#include "components/metrics/dwa/dwa_recorder.h"
 #include "components/services/storage/shared_storage/shared_storage_manager.h"
 #include "content/browser/attribution_reporting/attribution_manager.h"
 #include "content/browser/code_cache/generated_code_cache_context.h"
@@ -25,6 +32,7 @@
 #include "content/browser/interest_group/interest_group_manager_impl.h"
 #include "content/browser/private_aggregation/private_aggregation_caller_api.h"
 #include "content/browser/private_aggregation/private_aggregation_manager.h"
+#include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/page_impl.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/shared_storage/shared_storage_code_cache_host_proxy.h"
@@ -36,12 +44,16 @@
 #include "content/browser/shared_storage/shared_storage_worklet_driver.h"
 #include "content/common/renderer.mojom.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/global_routing_id.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
-#include "services/data_decoder/public/cpp/data_decoder.h"
+#include "services/metrics/public/cpp/metrics_utils.h"
+#include "services/metrics/public/cpp/ukm_builders.h"
+#include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/shared_storage.mojom.h"
 #include "storage/browser/blob/blob_url_loader_factory.h"
+#include "storage/browser/blob/blob_url_registry.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/mime_util/mime_util.h"
 #include "third_party/blink/public/common/shared_storage/shared_storage_utils.h"
@@ -55,9 +67,9 @@ namespace content {
 
 namespace {
 
-using AccessScope = SharedStorageLockManager::AccessScope;
-using AccessType =
-    SharedStorageRuntimeManager::SharedStorageObserverInterface::AccessType;
+using AccessScope = blink::SharedStorageAccessScope;
+using AccessMethod =
+    SharedStorageRuntimeManager::SharedStorageObserverInterface::AccessMethod;
 
 constexpr base::TimeDelta kKeepAliveTimeout = base::Seconds(2);
 
@@ -314,9 +326,11 @@ SharedStorageWorkletHost::SharedStorageWorkletHost(
     SharedStorageDocumentServiceImpl& document_service,
     const url::Origin& frame_origin,
     const url::Origin& data_origin,
+    blink::mojom::SharedStorageDataOriginType data_origin_type,
     const GURL& script_source_url,
     network::mojom::CredentialsMode credentials_mode,
     blink::mojom::SharedStorageWorkletCreationMethod creation_method,
+    int worklet_ordinal,
     const std::vector<blink::mojom::OriginTrialFeature>& origin_trial_features,
     mojo::PendingAssociatedReceiver<blink::mojom::SharedStorageWorkletHost>
         worklet_host,
@@ -348,6 +362,8 @@ SharedStorageWorkletHost::SharedStorageWorkletHost(
           !data_origin.IsSameOriginWith(script_source_url)),
       saved_queries_enabled_(base::FeatureList::IsEnabled(
           blink::features::kSharedStorageSelectURLSavedQueries)),
+      source_id_(page_->GetMainDocument().GetPageUkmSourceId()),
+      worklet_ordinal_(worklet_ordinal),
       creation_time_(base::TimeTicks::Now()) {
   GetContentClient()->browser()->OnSharedStorageWorkletHostCreated(
       &(document_service.render_frame_host()));
@@ -401,6 +417,11 @@ SharedStorageWorkletHost::SharedStorageWorkletHost(
   // The data origin can't be opaque.
   DCHECK(!shared_storage_origin_.opaque());
 
+  // The render frame host must have a permissions policy.
+  CHECK(
+      static_cast<RenderFrameHostImpl&>(document_service_->render_frame_host())
+          .GetPermissionsPolicy());
+
   url_loader_factory_proxy_ =
       std::make_unique<SharedStorageURLLoaderFactoryProxy>(
           std::move(frame_url_loader_factory),
@@ -408,12 +429,35 @@ SharedStorageWorkletHost::SharedStorageWorkletHost(
           shared_storage_origin_, script_source_url, credentials_mode,
           static_cast<RenderFrameHostImpl&>(
               document_service_->render_frame_host())
-              .ComputeSiteForCookies());
+              .ComputeSiteForCookies(),
+          *static_cast<RenderFrameHostImpl&>(
+               document_service_->render_frame_host())
+               .GetPermissionsPolicy());
 
-  shared_storage_runtime_manager_->NotifySharedStorageAccessed(
-      AccessType::kDocumentAddModule, document_service_->main_frame_id(),
-      shared_storage_origin_.Serialize(),
-      SharedStorageEventParams::CreateForAddModule(script_source_url));
+  if (creation_method ==
+      blink::mojom::SharedStorageWorkletCreationMethod::kAddModule) {
+    shared_storage_runtime_manager_->NotifySharedStorageAccessed(
+        AccessScope::kWindow, AccessMethod::kAddModule,
+        document_service_->main_frame_id(), shared_storage_origin_.Serialize(),
+        SharedStorageEventParams::CreateForAddModule(
+            script_source_url, worklet_ordinal_, GetWorkletDevToolsToken()));
+  } else {
+    std::string data_origin_type_string =
+        (data_origin_type ==
+         blink::mojom::SharedStorageDataOriginType::kContextOrigin)
+            ? "context-origin"
+            : ((data_origin_type ==
+                blink::mojom::SharedStorageDataOriginType::kScriptOrigin)
+                   ? "script-origin"
+                   : data_origin.Serialize());
+
+    shared_storage_runtime_manager_->NotifySharedStorageAccessed(
+        AccessScope::kWindow, AccessMethod::kCreateWorklet,
+        document_service_->main_frame_id(), shared_storage_origin_.Serialize(),
+        SharedStorageEventParams::CreateForCreateWorklet(
+            script_source_url, data_origin_type_string, worklet_ordinal_,
+            GetWorkletDevToolsToken()));
+  }
 
   create_worklet_finished_callback_ = std::move(callback);
 
@@ -508,6 +552,15 @@ SharedStorageWorkletHost::~SharedStorageWorkletHost() {
       "Storage.SharedStorage.Worklet.Timing.AbsoluteUsefulResourceDuration",
       useful_resource_duration);
 
+  ukm::UkmRecorder* ukm_recorder = ukm::UkmRecorder::Get();
+  ukm::builders::SharedStorage_Worklet_OnDestroyed builder(source_id_);
+
+  builder.SetAbsoluteUsefulResourceDuration(
+      ukm::GetExponentialBucketMinForUserTiming(
+          useful_resource_duration.InMilliseconds()));
+
+  builder.Record(ukm_recorder->Get());
+
   if (!page_) {
     return;
   }
@@ -544,7 +597,9 @@ void SharedStorageWorkletHost::SelectURL(
     blink::CloneableMessage serialized_data,
     bool keep_alive_after_operation,
     blink::mojom::PrivateAggregationConfigPtr private_aggregation_config,
+    bool resolve_to_config,
     const std::u16string& saved_query_name,
+    base::TimeTicks start_time,
     SelectURLCallback callback) {
   CHECK(private_aggregation_config);
   // `page_` can be null. See test
@@ -767,23 +822,31 @@ void SharedStorageWorkletHost::SelectURL(
 
   shared_storage_runtime_manager_->NotifyUrnUuidGenerated(urn_uuid);
 
+  int operation_id = next_operation_id_++;
+
   shared_storage_runtime_manager_->NotifySharedStorageAccessed(
-      AccessType::kDocumentSelectURL, document_service_->main_frame_id(),
-      shared_storage_origin_.Serialize(),
-      SharedStorageEventParams::CreateForSelectURL(name, serialized_data,
-                                                   std::move(converted_urls)));
+      AccessScope::kWindow, AccessMethod::kSelectURL,
+      document_service_->main_frame_id(), shared_storage_origin_.Serialize(),
+      SharedStorageEventParams::CreateForSelectURL(
+          name, operation_id, keep_alive_after_operation,
+          private_aggregation_config, serialized_data,
+          std::move(converted_urls), resolve_to_config,
+          base::UTF16ToUTF8(saved_query_name), urn_uuid,
+          GetWorkletDevToolsToken()));
 
   if (saved_queries_enabled_ && !saved_query_name.empty()) {
-    auto saved_query_callback = base::BindOnce(
-        &SharedStorageWorkletHost::OnSelectURLSavedQueryFound,
-        weak_ptr_factory_.GetWeakPtr(), urn_uuid, base::TimeTicks::Now(), name);
+    auto saved_query_callback =
+        base::BindOnce(&SharedStorageWorkletHost::OnSelectURLSavedQueryFound,
+                       weak_ptr_factory_.GetWeakPtr(), urn_uuid, start_time,
+                       base::TimeTicks::Now(), operation_id, name);
     int32_t index = page_->GetSavedQueryResultIndexOrStoreCallback(
         shared_storage_origin_, script_source_url_, name, saved_query_name,
         std::move(saved_query_callback));
     if (index >= 0) {
       // The result index has been stored from a previously resolved worklet
       // operation.
-      OnSelectURLSavedQueryFound(urn_uuid, base::TimeTicks::Now(), name, index);
+      OnSelectURLSavedQueryFound(urn_uuid, start_time, base::TimeTicks::Now(),
+                                 operation_id, name, index);
       return;
     }
     if (index == -1) {
@@ -806,8 +869,8 @@ void SharedStorageWorkletHost::SelectURL(
       base::BindOnce(
           &SharedStorageWorkletHost::
               OnRunURLSelectionOperationOnWorkletScriptExecutionFinished,
-          weak_ptr_factory_.GetWeakPtr(), urn_uuid, base::TimeTicks::Now(),
-          name, saved_query_name));
+          weak_ptr_factory_.GetWeakPtr(), urn_uuid, start_time,
+          base::TimeTicks::Now(), operation_id, name, saved_query_name));
 }
 
 void SharedStorageWorkletHost::Run(
@@ -815,6 +878,7 @@ void SharedStorageWorkletHost::Run(
     blink::CloneableMessage serialized_data,
     bool keep_alive_after_operation,
     blink::mojom::PrivateAggregationConfigPtr private_aggregation_config,
+    base::TimeTicks start_time,
     RunCallback callback) {
   CHECK(private_aggregation_config);
   // `page_` can be null. See test
@@ -920,17 +984,23 @@ void SharedStorageWorkletHost::Run(
 
   std::move(callback).Run(/*success=*/true, /*error_message=*/{});
 
+  int operation_id = next_operation_id_++;
+
   shared_storage_runtime_manager_->NotifySharedStorageAccessed(
-      AccessType::kDocumentRun, document_service_->main_frame_id(),
-      shared_storage_origin_.Serialize(),
-      SharedStorageEventParams::CreateForRun(name, serialized_data));
+      AccessScope::kWindow, AccessMethod::kRun,
+      document_service_->main_frame_id(), shared_storage_origin_.Serialize(),
+      SharedStorageEventParams::CreateForRun(
+          name, operation_id, keep_alive_after_operation,
+          private_aggregation_config, serialized_data,
+          GetWorkletDevToolsToken()));
 
   GetAndConnectToSharedStorageWorkletService()->RunOperation(
       name, std::move(serialized_data),
       MaybeConstructPrivateAggregationOperationDetails(
           private_aggregation_config),
       base::BindOnce(&SharedStorageWorkletHost::OnRunOperationOnWorkletFinished,
-                     weak_ptr_factory_.GetWeakPtr(), base::TimeTicks::Now()));
+                     weak_ptr_factory_.GetWeakPtr(), start_time,
+                     base::TimeTicks::Now(), operation_id));
 }
 
 bool SharedStorageWorkletHost::HasPendingOperations() {
@@ -967,13 +1037,10 @@ void SharedStorageWorkletHost::SharedStorageUpdate(
     return;
   }
 
-  FrameTreeNodeId main_frame_id = document_service_
-                                      ? document_service_->main_frame_id()
-                                      : FrameTreeNodeId();
-
   shared_storage_runtime_manager_->lock_manager().SharedStorageUpdate(
       std::move(method_with_options), shared_storage_origin_,
-      AccessScope::kSharedStorageWorklet, main_frame_id, std::move(callback));
+      AccessScope::kSharedStorageWorklet, GetMainFrameIdIfAvailable(),
+      GetWorkletDevToolsToken(), std::move(callback));
 }
 
 void SharedStorageWorkletHost::SharedStorageBatchUpdate(
@@ -988,13 +1055,10 @@ void SharedStorageWorkletHost::SharedStorageBatchUpdate(
     return;
   }
 
-  FrameTreeNodeId main_frame_id = document_service_
-                                      ? document_service_->main_frame_id()
-                                      : FrameTreeNodeId();
-
   shared_storage_runtime_manager_->lock_manager().SharedStorageBatchUpdate(
       std::move(methods_with_options), with_lock, shared_storage_origin_,
-      AccessScope::kSharedStorageWorklet, main_frame_id, std::move(callback));
+      AccessScope::kSharedStorageWorklet, GetMainFrameIdIfAvailable(),
+      GetWorkletDevToolsToken(), std::move(callback));
 }
 
 void SharedStorageWorkletHost::SharedStorageGet(
@@ -1012,9 +1076,10 @@ void SharedStorageWorkletHost::SharedStorageGet(
 
   if (document_service_) {
     shared_storage_runtime_manager_->NotifySharedStorageAccessed(
-        AccessType::kWorkletGet, document_service_->main_frame_id(),
-        shared_storage_origin_.Serialize(),
-        SharedStorageEventParams::CreateForGetOrDelete(base::UTF16ToUTF8(key)));
+        AccessScope::kSharedStorageWorklet, AccessMethod::kGet,
+        document_service_->main_frame_id(), shared_storage_origin_.Serialize(),
+        SharedStorageEventParams::CreateForGet(base::UTF16ToUTF8(key),
+                                               GetWorkletDevToolsToken()));
   }
 
   auto operation_completed_callback = base::BindOnce(
@@ -1063,9 +1128,10 @@ void SharedStorageWorkletHost::SharedStorageKeys(
 
   if (document_service_) {
     shared_storage_runtime_manager_->NotifySharedStorageAccessed(
-        AccessType::kWorkletKeys, document_service_->main_frame_id(),
-        shared_storage_origin_.Serialize(),
-        SharedStorageEventParams::CreateDefault());
+        AccessScope::kSharedStorageWorklet, AccessMethod::kKeys,
+        document_service_->main_frame_id(), shared_storage_origin_.Serialize(),
+        SharedStorageEventParams::CreateWithWorkletToken(
+            GetWorkletDevToolsToken()));
   }
 
   shared_storage_manager_->Keys(shared_storage_origin_,
@@ -1074,7 +1140,8 @@ void SharedStorageWorkletHost::SharedStorageKeys(
 
 void SharedStorageWorkletHost::SharedStorageEntries(
     mojo::PendingRemote<blink::mojom::SharedStorageEntriesListener>
-        pending_listener) {
+        pending_listener,
+    bool values_only) {
   std::string debug_message;
   if (!IsSharedStorageAllowed(&debug_message)) {
     mojo::Remote<blink::mojom::SharedStorageEntriesListener> listener(
@@ -1089,9 +1156,11 @@ void SharedStorageWorkletHost::SharedStorageEntries(
 
   if (document_service_) {
     shared_storage_runtime_manager_->NotifySharedStorageAccessed(
-        AccessType::kWorkletEntries, document_service_->main_frame_id(),
-        shared_storage_origin_.Serialize(),
-        SharedStorageEventParams::CreateDefault());
+        AccessScope::kSharedStorageWorklet,
+        values_only ? AccessMethod::kValues : AccessMethod::kEntries,
+        document_service_->main_frame_id(), shared_storage_origin_.Serialize(),
+        SharedStorageEventParams::CreateWithWorkletToken(
+            GetWorkletDevToolsToken()));
   }
 
   shared_storage_manager_->Entries(
@@ -1113,9 +1182,10 @@ void SharedStorageWorkletHost::SharedStorageLength(
 
   if (document_service_) {
     shared_storage_runtime_manager_->NotifySharedStorageAccessed(
-        AccessType::kWorkletLength, document_service_->main_frame_id(),
-        shared_storage_origin_.Serialize(),
-        SharedStorageEventParams::CreateDefault());
+        AccessScope::kSharedStorageWorklet, AccessMethod::kLength,
+        document_service_->main_frame_id(), shared_storage_origin_.Serialize(),
+        SharedStorageEventParams::CreateWithWorkletToken(
+            GetWorkletDevToolsToken()));
   }
 
   auto operation_completed_callback = base::BindOnce(
@@ -1155,9 +1225,10 @@ void SharedStorageWorkletHost::SharedStorageRemainingBudget(
 
   if (document_service_) {
     shared_storage_runtime_manager_->NotifySharedStorageAccessed(
-        AccessType::kWorkletRemainingBudget, document_service_->main_frame_id(),
-        shared_storage_origin_.Serialize(),
-        SharedStorageEventParams::CreateDefault());
+        AccessScope::kSharedStorageWorklet, AccessMethod::kRemainingBudget,
+        document_service_->main_frame_id(), shared_storage_origin_.Serialize(),
+        SharedStorageEventParams::CreateWithWorkletToken(
+            GetWorkletDevToolsToken()));
   }
 
   auto operation_completed_callback = base::BindOnce(
@@ -1334,7 +1405,9 @@ void SharedStorageWorkletHost::MaybeFinishCreateWorklet() {
 }
 
 void SharedStorageWorkletHost::OnRunOperationOnWorkletFinished(
-    base::TimeTicks start_time,
+    base::TimeTicks run_start_time,
+    base::TimeTicks execution_start_time,
+    int operation_id,
     bool success,
     const std::string& error_message) {
   if (!success) {
@@ -1352,23 +1425,40 @@ void SharedStorageWorkletHost::OnRunOperationOnWorkletFinished(
         blink::SharedStorageWorkletErrorType::kSuccess);
   }
 
+  shared_storage_runtime_manager_->NotifyWorkletOperationExecutionFinished(
+      base::TimeTicks::Now() - run_start_time, AccessMethod::kRun, operation_id,
+      GetWorkletDevToolsToken(), GetMainFrameIdIfAvailable(),
+      shared_storage_origin_.Serialize());
+
+  base::TimeDelta time_in_worklet =
+      base::TimeTicks::Now() - execution_start_time;
+
   base::UmaHistogramLongTimes(
       "Storage.SharedStorage.Document.Timing.Run.ExecutedInWorklet",
-      base::TimeTicks::Now() - start_time);
+      time_in_worklet);
+
+  dwa::builders::SharedStorage_RunFinishedInWorklet()
+      .SetContent(shared_storage_origin_.Serialize())
+      .SetTimeInWorklet(ukm::GetExponentialBucketMinForUserTiming(
+          time_in_worklet.InMilliseconds()))
+      .Record(metrics::dwa::DwaRecorder::Get());
+
   DecrementPendingOperationsCount();
 }
 
 void SharedStorageWorkletHost::
     OnRunURLSelectionOperationOnWorkletScriptExecutionFinished(
         const GURL& urn_uuid,
-        base::TimeTicks start_time,
+        base::TimeTicks select_url_start_time,
+        base::TimeTicks execution_start_time,
+        int operation_id,
         const std::string& operation_name,
         const std::u16string& saved_query_name_to_cache,
         bool success,
         const std::string& error_message,
         uint32_t index) {
   auto it = unresolved_urns_.find(urn_uuid);
-  CHECK(it != unresolved_urns_.end(), base::NotFatalUntil::M130);
+  CHECK(it != unresolved_urns_.end());
 
   if ((success && index >= it->second.size()) || (!success && index != 0)) {
     // This could indicate a compromised worklet environment, so let's terminate
@@ -1388,14 +1478,17 @@ void SharedStorageWorkletHost::
       shared_storage_site_,
       base::BindOnce(&SharedStorageWorkletHost::
                          OnRunURLSelectionOperationOnWorkletFinished,
-                     weak_ptr_factory_.GetWeakPtr(), urn_uuid, start_time,
+                     weak_ptr_factory_.GetWeakPtr(), urn_uuid,
+                     select_url_start_time, execution_start_time, operation_id,
                      operation_name, saved_query_name_to_cache, success,
                      error_message, index, /*use_page_budgets=*/true));
 }
 
 void SharedStorageWorkletHost::OnRunURLSelectionOperationOnWorkletFinished(
     const GURL& urn_uuid,
-    base::TimeTicks start_time,
+    base::TimeTicks select_url_start_time,
+    base::TimeTicks execution_start_time,
+    int operation_id,
     const std::string& operation_name,
     const std::u16string& saved_query_name_to_cache,
     bool script_execution_succeeded,
@@ -1404,7 +1497,7 @@ void SharedStorageWorkletHost::OnRunURLSelectionOperationOnWorkletFinished(
     bool use_page_budgets,
     BudgetResult budget_result) {
   auto it = unresolved_urns_.find(urn_uuid);
-  CHECK(it != unresolved_urns_.end(), base::NotFatalUntil::M130);
+  CHECK(it != unresolved_urns_.end());
 
   std::vector<blink::mojom::SharedStorageUrlWithMetadataPtr>
       urls_with_metadata = std::move(it->second);
@@ -1476,19 +1569,36 @@ void SharedStorageWorkletHost::OnRunURLSelectionOperationOnWorkletFinished(
         blink::SharedStorageWorkletErrorType::kSelectURLWebVisible);
   }
 
+  shared_storage_runtime_manager_->NotifyWorkletOperationExecutionFinished(
+      base::TimeTicks::Now() - select_url_start_time, AccessMethod::kSelectURL,
+      operation_id, GetWorkletDevToolsToken(), GetMainFrameIdIfAvailable(),
+      shared_storage_origin_.Serialize());
+
+  base::TimeDelta time_in_worklet =
+      base::TimeTicks::Now() - execution_start_time;
+
   base::UmaHistogramLongTimes(
       "Storage.SharedStorage.Document.Timing.SelectURL.ExecutedInWorklet",
-      base::TimeTicks::Now() - start_time);
+      time_in_worklet);
+
+  dwa::builders::SharedStorage_SelectUrlFinishedInWorklet()
+      .SetContent(shared_storage_origin_.Serialize())
+      .SetTimeInWorklet(ukm::GetExponentialBucketMinForUserTiming(
+          time_in_worklet.InMilliseconds()))
+      .Record(metrics::dwa::DwaRecorder::Get());
+
   DecrementPendingOperationsCount();
 }
 
 void SharedStorageWorkletHost::OnSelectURLSavedQueryFound(
     const GURL& urn_uuid,
-    base::TimeTicks start_time,
+    base::TimeTicks select_url_start_time,
+    base::TimeTicks execution_start_time,
+    int operation_id,
     const std::string& operation_name,
     uint32_t index) {
   auto it = unresolved_urns_.find(urn_uuid);
-  CHECK(it != unresolved_urns_.end(), base::NotFatalUntil::M130);
+  CHECK(it != unresolved_urns_.end());
 
   if (index >= it->second.size()) {
     // Return the default index if the saved index is out-of-range for the
@@ -1500,7 +1610,8 @@ void SharedStorageWorkletHost::OnSelectURLSavedQueryFound(
       shared_storage_site_,
       base::BindOnce(&SharedStorageWorkletHost::
                          OnRunURLSelectionOperationOnWorkletFinished,
-                     weak_ptr_factory_.GetWeakPtr(), urn_uuid, start_time,
+                     weak_ptr_factory_.GetWeakPtr(), urn_uuid,
+                     select_url_start_time, execution_start_time, operation_id,
                      operation_name,
                      /*saved_query_name_to_cache=*/std::u16string(),
                      /*script_execution_succeeded=*/true,
@@ -1591,17 +1702,22 @@ SharedStorageWorkletHost::GetAndConnectToSharedStorageWorkletService() {
     RenderFrameHostImpl& rfh = static_cast<RenderFrameHostImpl&>(
         document_service_->render_frame_host());
 
-    mojo::PendingRemote<blink::mojom::CodeCacheHost> actual_code_cache_host;
-    code_cache_host_receivers_->Add(
-        rfh.GetProcess()->GetDeprecatedID(), rfh.GetNetworkIsolationKey(),
-        rfh.GetStorageKey(),
-        actual_code_cache_host.InitWithNewPipeAndPassReceiver());
-
+    // Only supply a CodeCacheHost when PersistentCache is not enabled, as
+    // Shared Storage is deprecated and its removal is planned.
     mojo::PendingRemote<blink::mojom::CodeCacheHost> proxied_code_cache_host;
-    code_cache_host_proxy_ = std::make_unique<SharedStorageCodeCacheHostProxy>(
-        std::move(actual_code_cache_host),
-        proxied_code_cache_host.InitWithNewPipeAndPassReceiver(),
-        script_source_url_);
+    if (!blink::features::IsPersistentCacheForCodeCacheEnabled()) {
+      mojo::PendingRemote<blink::mojom::CodeCacheHost> actual_code_cache_host;
+      code_cache_host_receivers_->Add(
+          rfh.GetProcess()->GetDeprecatedID(), rfh.GetNetworkIsolationKey(),
+          rfh.GetStorageKey(),
+          actual_code_cache_host.InitWithNewPipeAndPassReceiver());
+
+      code_cache_host_proxy_ =
+          std::make_unique<SharedStorageCodeCacheHostProxy>(
+              std::move(actual_code_cache_host),
+              proxied_code_cache_host.InitWithNewPipeAndPassReceiver(),
+              script_source_url_);
+    }
 
     mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
         browser_interface_broker;
@@ -1633,7 +1749,9 @@ SharedStorageWorkletHost::GetAndConnectToSharedStorageWorkletService() {
 
     shared_storage_worklet_service_->Initialize(
         shared_storage_worklet_service_client_.BindNewEndpointAndPassRemote(),
-        std::move(permissions_policy_state), embedder_context);
+        std::move(permissions_policy_state), embedder_context,
+        base::BindOnce(&SharedStorageWorkletHost::OnWorkletInitialized,
+                       weak_ptr_factory_.GetWeakPtr()));
   }
 
   return shared_storage_worklet_service_.get();
@@ -1712,7 +1830,7 @@ bool SharedStorageWorkletHost::IsSharedStorageSelectURLAllowed(
 }
 
 void SharedStorageWorkletHost::OnOptInRequestComplete(
-    std::unique_ptr<std::string> response_body) {
+    std::optional<std::string> response_body) {
   const auto* response_info = data_origin_opt_in_url_loader_->ResponseInfo();
   if (!response_body || !response_info ||
       !blink::IsJSONMimeType(response_info->mime_type)) {
@@ -1729,15 +1847,15 @@ void SharedStorageWorkletHost::OnOptInRequestComplete(
   // `data_origin_opt_in_url_loader_` is no longer needed after this point.
   data_origin_opt_in_url_loader_.reset();
 
-  data_decoder::DataDecoder::ParseJsonIsolated(
-      *response_body, base::BindOnce(&SharedStorageWorkletHost::OnJsonParsed,
-                                     weak_ptr_factory_.GetWeakPtr()));
+  std::optional<base::ListValue> parsed =
+      base::JSONReader::ReadList(*response_body, base::JSON_PARSE_RFC);
+  OnJsonParsed(std::move(parsed));
 }
 
 void SharedStorageWorkletHost::OnJsonParsed(
-    data_decoder::DataDecoder::ValueOrError result) {
+    std::optional<base::ListValue> result) {
   std::string shared_storage_origin_str = shared_storage_origin_.Serialize();
-  if (!result.has_value() || !result->is_list()) {
+  if (!result.has_value()) {
     SetDataOriginOptInResultAndMaybeFinish(
         /*opted_in=*/false, /*data_origin_opt_in_error_message=*/base::StrCat(
             {"Unable to parse the /.well-known/shared-storage/trusted-origins "
@@ -1748,7 +1866,7 @@ void SharedStorageWorkletHost::OnJsonParsed(
     return;
   }
 
-  if (result->GetList().empty()) {
+  if (result->empty()) {
     SetDataOriginOptInResultAndMaybeFinish(
         /*opted_in=*/false, /*data_origin_opt_in_error_message=*/base::StrCat(
             {"The /.well-known/shared-storage/trusted-origins file for ",
@@ -1759,7 +1877,7 @@ void SharedStorageWorkletHost::OnJsonParsed(
   bool script_origin_match = false;
   bool context_origin_match = false;
   url::Origin worklet_script_origin = url::Origin::Create(script_source_url_);
-  for (const base::Value& item_value : result->GetList()) {
+  for (const base::Value& item_value : result.value()) {
     if (!item_value.is_dict()) {
       SetDataOriginOptInResultAndMaybeFinish(
           /*opted_in=*/false, /*data_origin_opt_in_error_message=*/base::StrCat(
@@ -1773,7 +1891,7 @@ void SharedStorageWorkletHost::OnJsonParsed(
     const std::string* script_origin_string =
         item_value.GetDict().FindString("scriptOrigin");
     if (!script_origin_string) {
-      const base::Value::List* script_origin_list =
+      const base::ListValue* script_origin_list =
           item_value.GetDict().FindList("scriptOrigin");
       if (!script_origin_list || script_origin_list->empty()) {
         SetDataOriginOptInResultAndMaybeFinish(
@@ -1810,7 +1928,7 @@ void SharedStorageWorkletHost::OnJsonParsed(
     const std::string* context_origin_string =
         item_value.GetDict().FindString("contextOrigin");
     if (!context_origin_string) {
-      const base::Value::List* context_origin_list =
+      const base::ListValue* context_origin_list =
           item_value.GetDict().FindList("contextOrigin");
       if (!context_origin_list || context_origin_list->empty()) {
         SetDataOriginOptInResultAndMaybeFinish(
@@ -1877,12 +1995,49 @@ void SharedStorageWorkletHost::OnCreateWorkletScriptLoadingFinished(
   MaybeFinishCreateWorklet();
 }
 
+const base::UnguessableToken& SharedStorageWorkletHost::GetWorkletToken()
+    const {
+  return worklet_token_;
+}
+
+const net::NetworkIsolationKey&
+SharedStorageWorkletHost::MaybeGetNetworkIsolationKey() const {
+  if (document_service_) {
+    return static_cast<RenderFrameHostImpl&>(
+               document_service_->render_frame_host())
+        .GetNetworkIsolationKey();
+  }
+  static const base::NoDestructor<net::NetworkIsolationKey> kEmptyNIK;
+  return *kEmptyNIK;
+}
+
+void SharedStorageWorkletHost::OnWorkletInitialized(
+    const blink::SharedStorageWorkletToken& token) {
+  worklet_token_ = static_cast<const base::UnguessableToken&>(token);
+}
+
 void SharedStorageWorkletHost::SetDataOriginOptInResultAndMaybeFinish(
     bool opted_in,
     std::string data_origin_opt_in_error_message) {
   data_origin_opt_in_state_ =
       std::make_pair(opted_in, std::move(data_origin_opt_in_error_message));
   MaybeFinishCreateWorklet();
+}
+
+GlobalRenderFrameHostId SharedStorageWorkletHost::GetMainFrameIdIfAvailable()
+    const {
+  return document_service_ ? document_service_->main_frame_id()
+                           : GlobalRenderFrameHostId();
+}
+
+const base::UnguessableToken&
+SharedStorageWorkletHost::GetWorkletDevToolsToken() const {
+  return devtools_handle_->devtools_token();
+}
+
+const base::UnguessableToken&
+SharedStorageWorkletHost::GetWorkletDevToolsTokenForTesting() const {
+  return GetWorkletDevToolsToken();
 }
 
 }  // namespace content

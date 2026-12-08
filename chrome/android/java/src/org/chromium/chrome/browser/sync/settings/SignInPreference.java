@@ -4,21 +4,26 @@
 
 package org.chromium.chrome.browser.sync.settings;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
 import android.content.Intent;
 import android.util.AttributeSet;
 import android.view.View;
 import android.widget.ImageView;
 
-import androidx.annotation.Nullable;
 import androidx.appcompat.content.res.AppCompatResources;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceViewHolder;
 
 import org.chromium.base.metrics.RecordUserAction;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
 import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
 import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
@@ -26,21 +31,21 @@ import org.chromium.chrome.browser.signin.services.ProfileDataCache;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninManager.SignInStateObserver;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
-import org.chromium.chrome.browser.sync.settings.SyncSettingsUtils.SyncError;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig.NoAccountSigninMode;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig.WithAccountSigninMode;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetStrings;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
 import org.chromium.components.browser_ui.settings.ManagedPreferencesUtils;
+import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.signin.AccountManagerFacade;
 import org.chromium.components.signin.AccountsChangeObserver;
 import org.chromium.components.signin.base.CoreAccountInfo;
 import org.chromium.components.signin.identitymanager.ConsentLevel;
-import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.sync.SyncService;
+import org.chromium.components.sync.UserActionableError;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.base.ViewUtils;
 
@@ -48,6 +53,7 @@ import org.chromium.ui.base.ViewUtils;
  * A preference that displays "Sign in to Chrome" when the user is not sign in, and displays the
  * user's name, email, profile image and sync error icon if necessary when the user is signed in.
  */
+@NullMarked
 public class SignInPreference extends Preference
         implements SignInStateObserver,
                 ProfileDataCache.Observer,
@@ -62,9 +68,8 @@ public class SignInPreference extends Preference
     private PrefService mPrefService;
     private ProfileDataCache mProfileDataCache;
     private AccountManagerFacade mAccountManagerFacade;
-    private SyncService mSyncService;
+    private @Nullable SyncService mSyncService;
     private SigninManager mSigninManager;
-    private IdentityManager mIdentityManager;
 
     public ProfileDataCache getProfileDataCache() {
         return mProfileDataCache;
@@ -84,6 +89,7 @@ public class SignInPreference extends Preference
      * <p>Must be called before the preference is attached, which is called from the containing
      * settings screen's onViewCreated method.
      */
+    @Initializer
     public void initialize(
             Profile profile,
             ProfileDataCache profileDataCache,
@@ -93,8 +99,7 @@ public class SignInPreference extends Preference
         mAccountManagerFacade = accountManagerFacade;
         mPrefService = UserPrefs.get(mProfile);
         mSyncService = SyncServiceFactory.getForProfile(mProfile);
-        mSigninManager = IdentityServicesProvider.get().getSigninManager(mProfile);
-        mIdentityManager = IdentityServicesProvider.get().getIdentityManager(mProfile);
+        mSigninManager = assumeNonNull(IdentityServicesProvider.get().getSigninManager(mProfile));
     }
 
     @Override
@@ -135,8 +140,7 @@ public class SignInPreference extends Preference
     /** Updates the title, summary, and image based on the current sign-in state. */
     private void update() {
         setVisible(!mIsShowingSigninPromo);
-        if (mSigninManager.isSigninDisabledByPolicy()) {
-            // TODO(crbug.com/40722691): Clean up after revising isSigninDisabledByPolicy.
+        if (!mPrefService.getBoolean(Pref.SIGNIN_ALLOWED)) {
             if (mPrefService.isManagedPreference(Pref.SIGNIN_ALLOWED)) {
                 setupSigninDisabledByPolicy();
             } else {
@@ -148,13 +152,35 @@ public class SignInPreference extends Preference
             return;
         }
 
-        CoreAccountInfo accountInfo = mIdentityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
-        if (accountInfo != null) {
-            setupSignedIn(accountInfo.getEmail());
-            return;
+        if (isSignedIn(mProfile)) {
+            setupSignedIn(assumeNonNull(getAccountInfo(mProfile)).getEmail());
+        } else {
+            setupGenericPromo();
         }
+    }
 
-        setupGenericPromo();
+    private static boolean shouldShowManageSyncFragment(Profile profile) {
+        return isSignedIn(profile) && !hasSyncConsent(profile);
+    }
+
+    private static boolean shouldShowAccountManagementFragment(Profile profile) {
+        return isSignedIn(profile) && hasSyncConsent(profile);
+    }
+
+    /** Returns whether Chrome is signed in. */
+    public static boolean isSignedIn(Profile profile) {
+        return getAccountInfo(profile) != null;
+    }
+
+    private static @Nullable CoreAccountInfo getAccountInfo(Profile profile) {
+        var identityManager =
+                assumeNonNull(IdentityServicesProvider.get().getIdentityManager(profile));
+        return identityManager.getPrimaryAccountInfo(ConsentLevel.SIGNIN);
+    }
+
+    private static boolean hasSyncConsent(Profile profile) {
+        var syncService = assumeNonNull(SyncServiceFactory.getForProfile(profile));
+        return assumeNonNull(syncService).hasSyncConsent();
     }
 
     private void setupSigninDisabledByPolicy() {
@@ -186,17 +212,22 @@ public class SignInPreference extends Preference
                 pref -> {
                     AccountPickerBottomSheetStrings bottomSheetStrings =
                             new AccountPickerBottomSheetStrings.Builder(
-                                            R.string.signin_account_picker_bottom_sheet_title)
+                                            getContext()
+                                                    .getString(
+                                                            R.string
+                                                                    .signin_account_picker_bottom_sheet_title))
                                     .build();
                     BottomSheetSigninAndHistorySyncConfig config =
                             new BottomSheetSigninAndHistorySyncConfig.Builder(
                                             bottomSheetStrings,
                                             NoAccountSigninMode.BOTTOM_SHEET,
                                             WithAccountSigninMode.DEFAULT_ACCOUNT_BOTTOM_SHEET,
-                                            HistorySyncConfig.OptInMode.OPTIONAL)
+                                            HistorySyncConfig.OptInMode.OPTIONAL,
+                                            getContext().getString(R.string.history_sync_title),
+                                            getContext().getString(R.string.history_sync_subtitle))
                                     .build();
-                    @Nullable
-                    Intent intent =
+
+                    @Nullable Intent intent =
                             SigninAndHistorySyncActivityLauncherImpl.get()
                                     .createBottomSheetSigninIntentOrShowError(
                                             getContext(),
@@ -224,19 +255,27 @@ public class SignInPreference extends Preference
         setTitle(
                 SyncSettingsUtils.getDisplayableFullNameOrEmailWithPreference(
                         profileData, getContext(), SyncSettingsUtils.TitlePreference.FULL_NAME));
-        if (!mSyncService.hasSyncConsent()) {
-            setFragment(ManageSyncSettings.class.getName());
-        } else {
-            setFragment(AccountManagementFragment.class.getName());
-        }
+        setFragment(getOpenFragmentName(mProfile));
         setIcon(profileData.getImage());
         setViewEnabledAndShowAlertIcon(
                 /* enabled= */ true,
-                /* alertIconVisible= */ SyncSettingsUtils.getIdentityError(mProfile)
-                        != SyncError.NO_ERROR);
+                /* alertIconVisible= */ SyncSettingsUtils.getSyncError(mProfile)
+                        != UserActionableError.NONE);
         setOnPreferenceClickListener(null);
 
         mWasGenericSigninPromoDisplayed = false;
+    }
+
+    /** Returns the fragment to open for this preference. */
+    public static String getOpenFragmentName(Profile profile) {
+        assert isSignedIn(profile);
+        if (shouldShowAccountManagementFragment(profile)) {
+            return AccountManagementFragment.class.getName();
+        } else {
+            // Fragment should be either AccountManagementFragment or ManageSyncSettings.
+            assert shouldShowManageSyncFragment(profile);
+            return ManageSyncSettings.class.getName();
+        }
     }
 
     // This just changes visual representation. Actual enabled flag in preference stays
@@ -276,7 +315,7 @@ public class SignInPreference extends Preference
 
     // ProfileDataCache.Observer implementation.
     @Override
-    public void onProfileDataUpdated(String accountEmail) {
+    public void onProfileDataUpdated(DisplayableProfileData profileData) {
         update();
     }
 
@@ -285,4 +324,30 @@ public class SignInPreference extends Preference
     public void onCoreAccountInfosChanged() {
         update();
     }
+
+    public static final ChromeBaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
+            new ChromeBaseSearchIndexProvider(SignInPreference.class.getName(), 0) {
+
+                @Override
+                public int getXmlRes(Profile profile) {
+                    if (!isSignedIn(profile)) return 0;
+
+                    return shouldShowAccountManagementFragment(profile)
+                            ? AccountManagementFragment.SEARCH_INDEX_DATA_PROVIDER.getXmlRes(
+                                    profile)
+                            : ManageSyncSettings.SEARCH_INDEX_DATA_PROVIDER.getXmlRes(profile);
+                }
+
+                @Override
+                public void updateDynamicPreferences(
+                        Context context, SettingsIndexData indexData, Profile profile) {
+                    if (shouldShowAccountManagementFragment(profile)) {
+                        AccountManagementFragment.SEARCH_INDEX_DATA_PROVIDER
+                                .updateDynamicPreferences(context, indexData, profile);
+                    } else {
+                        ManageSyncSettings.SEARCH_INDEX_DATA_PROVIDER.updateDynamicPreferences(
+                                context, indexData, profile);
+                    }
+                }
+            };
 }

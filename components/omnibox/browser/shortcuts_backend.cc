@@ -24,6 +24,8 @@
 #include "base/task/thread_pool.h"
 #include "base/uuid.h"
 #include "components/history/core/browser/history_backend.h"
+#include "components/jatter/core/jatter_features.h"    // JATTER(omnibox-ask)
+#include "components/jatter/core/jatter_prompt_url.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/autocomplete_match_type.h"
@@ -32,7 +34,10 @@
 #include "components/omnibox/browser/in_memory_url_index_types.h"
 #include "components/omnibox/browser/shortcuts_database.h"
 #include "components/omnibox/browser/tailored_word_break_iterator.h"
+#include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/omnibox/common/omnibox_features.h"
+#include "components/search_engines/template_url_service.h"
+#include "ui/base/page_transition_types.h"
 
 namespace {
 
@@ -274,6 +279,9 @@ ShortcutsBackend::ShortcutsBackend(
     db_ = new ShortcutsDatabase(database_path);
   if (history_service)
     history_service_observation_.Observe(history_service);
+  if (template_url_service_) {
+    template_url_service_observation_.Observe(template_url_service_);
+  }
 }
 
 bool ShortcutsBackend::Init() {
@@ -341,6 +349,24 @@ void ShortcutsBackend::AddOrUpdateShortcut(const std::u16string& text,
   if (match.type == AutocompleteMatchType::HISTORY_EMBEDDINGS_ANSWER)
     return;
 
+  // The shortcut DB doesn't store enough info to distinguish between search
+  // suggestion types. Resurfacing a AI mode usage with a traditional search
+  // shortcut match would be surprising. Repeated AI mode matches are probably
+  // uncommon anyways.
+  if (omnibox_feature_configs::AiMode::Get()
+          .do_not_show_historic_aim_suggestions &&
+      match.IsSearchAimSuggestion()) {
+    return;
+  }
+
+  // --- JATTER(omnibox-ask): the Ask Jatter row is always there for typed
+  // text, so a shortcut to a Jatter prompt would only repeat it. ---
+  if (jatter::IsOmniboxAskRowEnabled() &&
+      jatter::IsPromptUrl(match.destination_url)) {
+    return;
+  }
+  // --- JATTER END ---
+
   const std::u16string text_trimmed_lowercase(
       base::i18n::ToLower(text_trimmed));
   const base::Time now(base::Time::Now());
@@ -387,7 +413,7 @@ void ShortcutsBackend::AddOrUpdateShortcut(const std::u16string& text,
   const auto expanded_text =
       ExpandToFullWord(text_trimmed,
                        GetSwappedContents(match) + u" " +
-                           base::UTF8ToUTF16(match.destination_url.host()),
+                           base::UTF8ToUTF16(match.destination_url.GetHost()),
                        false);
   AddShortcut(ShortcutsDatabase::Shortcut(
       base::Uuid::GenerateRandomV4().AsLowercaseString(), expanded_text,
@@ -409,13 +435,33 @@ ShortcutsDatabase::Shortcut::MatchCore ShortcutsBackend::MatchToMatchCore(
   const AutocompleteMatch* normalized_match = &match;
   AutocompleteMatch temp;
 
-  if (AutocompleteMatch::IsSpecializedSearchType(match.type)) {
-    DCHECK(match.search_terms_args);
+  // TODO(crbug.com/410023142): Remove `CreateShortcutSearchSuggestion()` and
+  //   stop storing match classifications.
+  // Note: `search_terms_args` might not be populated for all search types
+  // (e.g., VOICE_SUGGEST, CLIPBOARD_TEXT, CLIPBOARD_IMAGE).
+  if (AutocompleteMatch::IsSearchType(match.type) && match.search_terms_args) {
     temp = BaseSearchProvider::CreateShortcutSearchSuggestion(
         match.search_terms_args->search_terms, match_type,
-        ui::PageTransitionCoreTypeIs(match.transition,
-                                     ui::PAGE_TRANSITION_KEYWORD),
-        match.GetTemplateURL(template_url_service, false), *search_terms_data);
+        match.GetTemplateURL(template_url_service), *search_terms_data);
+    normalized_match = &temp;
+  } else if (!match.keyword.empty()) {
+    // Remove the keyword from `fill_into_edit` and `transition` since
+    // suggestions should not use scoped UI in default mode.
+    temp = match;
+    if (ui::PageTransitionCoreTypeIs(match.transition,
+                                     ui::PAGE_TRANSITION_KEYWORD)) {
+      std::u16string keyword_plus_space = temp.keyword + u" ";
+      if (base::StartsWith(temp.fill_into_edit, keyword_plus_space,
+                           base::CompareCase::SENSITIVE)) {
+        temp.fill_into_edit.erase(0, keyword_plus_space.length());
+      }
+    }
+    // `AutocompleteController::UpdateKeywordDescriptions` expects search types
+    // (but not navigation types) to have a keyword.
+    if (!AutocompleteMatch::IsSearchType(match_type)) {
+      temp.keyword = u"";
+    }
+    temp.transition = ui::PAGE_TRANSITION_GENERATED;
     normalized_match = &temp;
   }
 
@@ -461,6 +507,18 @@ void ShortcutsBackend::OnHistoryDeletions(
   DeleteShortcutsWithIDs(shortcut_ids);
 }
 
+void ShortcutsBackend::OnTemplateURLServiceChanged() {
+  if (!initialized()) {
+    return;
+  }
+  DeleteShortcutsWithDeletedOrInactiveKeywords();
+  return;
+}
+
+void ShortcutsBackend::OnTemplateURLServiceShuttingDown() {
+  template_url_service_observation_.Reset();
+}
+
 void ShortcutsBackend::InitInternal() {
   DCHECK(current_state_ == INITIALIZING);
   db_->Init();
@@ -495,9 +553,8 @@ void ShortcutsBackend::InitCompleted() {
 
   main_runner_->PostDelayedTask(
       FROM_HERE,
-      base::BindOnce(
-          base::IgnoreResult(&ShortcutsBackend::DeleteOldShortcuts),
-          weak_factory_.GetWeakPtr()),
+      base::BindOnce(base::IgnoreResult(&ShortcutsBackend::DeleteOldShortcuts),
+                     weak_factory_.GetWeakPtr()),
       base::Minutes(kInitialExpirationDelayMinutes));
 }
 
@@ -528,6 +585,10 @@ void ShortcutsBackend::ComputeDatabaseMetrics() {
 
 bool ShortcutsBackend::AddShortcut(
     const ShortcutsDatabase::Shortcut& shortcut) {
+  // TODO(crbug.com/406862326): Mark some matches as non-shortcut-compatible and
+  //   prevent them from being added to the DB, remove them if they've already
+  //   been recorded to the DB, and skip over them when retrieving shortcuts.
+  //   E.g. `HISTORY_KEYWORD` matches.
   if (!initialized())
     return false;
   DCHECK(guid_map_.find(shortcut.id) == guid_map_.end());
@@ -607,6 +668,39 @@ bool ShortcutsBackend::DeleteShortcutsWithURL(const GURL& url,
                  db_.get(), url_spec));
 }
 
+void ShortcutsBackend::DeleteShortcutsWithDeletedOrInactiveKeywords() {
+  ShortcutsDatabase::ShortcutIDs shortcut_ids =
+      GetShortcutsWithDeletedOrInactiveKeywords();
+  UMA_HISTOGRAM_COUNTS_10000(
+      "ShortcutsProvider.DeletedOrInactiveKeywordEntryDeletions."
+      "OnKeywordChange",
+      shortcut_ids.size());
+  DeleteShortcutsWithIDs(shortcut_ids);
+}
+
+ShortcutsDatabase::ShortcutIDs
+ShortcutsBackend::GetShortcutsWithDeletedOrInactiveKeywords() const {
+  ShortcutsDatabase::ShortcutIDs shortcut_ids;
+  for (const auto& pair : guid_map_) {
+    // Check if the keyword is invalid: not present in the `TemplateURLService`
+    // or inactive. Prepopulated engines have an active status of
+    // `ActiveStatus::kUnspecified` by default and should be considered active
+    // at all times because they cannot be deactivated by the user.
+    if (pair.second->second.match_core.keyword.empty()) {
+      continue;
+    }
+    const TemplateURL* template_url =
+        template_url_service_->GetTemplateURLForKeyword(
+            pair.second->second.match_core.keyword);
+    if (!template_url ||
+        (template_url->prepopulate_id() == 0 &&
+         template_url->is_active() != TemplateURLData::ActiveStatus::kTrue)) {
+      shortcut_ids.push_back(pair.first);
+    }
+  }
+  return shortcut_ids;
+}
+
 bool ShortcutsBackend::DeleteAllShortcuts() {
   if (!initialized())
     return false;
@@ -623,6 +717,21 @@ bool ShortcutsBackend::DeleteAllShortcuts() {
 }
 
 bool ShortcutsBackend::DeleteOldShortcuts() {
+  ShortcutsDatabase::ShortcutIDs shortcut_ids = GetShortcutsWithExpiredTime();
+  UMA_HISTOGRAM_COUNTS_10000("ShortcutsProvider.OldEntryDeletions.OnInit",
+                             shortcut_ids.size());
+  ShortcutsDatabase::ShortcutIDs shortcut_ids_invalid_keywords =
+      GetShortcutsWithDeletedOrInactiveKeywords();
+  UMA_HISTOGRAM_COUNTS_10000(
+      "ShortcutsProvider.DeletedOrInactiveKeywordEntryDeletions.OnInit",
+      shortcut_ids_invalid_keywords.size());
+  shortcut_ids.insert(shortcut_ids.end(), shortcut_ids_invalid_keywords.begin(),
+                      shortcut_ids_invalid_keywords.end());
+  return DeleteShortcutsWithIDs(shortcut_ids);
+}
+
+ShortcutsDatabase::ShortcutIDs ShortcutsBackend::GetShortcutsWithExpiredTime()
+    const {
   ShortcutsDatabase::ShortcutIDs shortcut_ids;
   const base::Time now(base::Time::Now());
   for (const auto& guid_pair : guid_map_) {
@@ -631,7 +740,5 @@ bool ShortcutsBackend::DeleteOldShortcuts() {
       shortcut_ids.push_back(guid_pair.first);
     }
   }
-  UMA_HISTOGRAM_COUNTS_10000("ShortcutsProvider.OldEntryDeletions.OnInit",
-                             shortcut_ids.size());
-  return DeleteShortcutsWithIDs(shortcut_ids);
+  return shortcut_ids;
 }

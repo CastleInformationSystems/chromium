@@ -8,24 +8,29 @@
 
 #import "base/apple/foundation_util.h"
 #import "base/feature_list.h"
+#import "base/functional/callback_helpers.h"
 #import "base/memory/raw_ptr.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/not_fatal_until.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
+#import "components/autofill/core/browser/data_manager/autofill_ai/entity_data_manager.h"
+#import "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #import "components/autofill/core/browser/ui/autofill_suggestion_delegate.h"
+#import "components/autofill/core/common/autofill_prefs.h"
 #import "components/autofill/ios/browser/form_suggestion.h"
 #import "components/autofill/ios/browser/form_suggestion_provider.h"
+#import "components/autofill/ios/common/features.h"
 #import "components/autofill/ios/form_util/form_activity_params.h"
-#import "components/plus_addresses/features.h"
+#import "components/plus_addresses/core/common/features.h"
 #import "components/prefs/pref_service.h"
+#import "ios/chrome/browser/autofill/model/autofill_ai_util.h"
 #import "ios/chrome/browser/autofill/model/features.h"
 #import "ios/chrome/browser/autofill/model/form_input_navigator.h"
 #import "ios/chrome/browser/autofill/model/form_input_suggestions_provider.h"
-#import "ios/chrome/browser/autofill/model/form_suggestion_controller.mm"
+#import "ios/chrome/browser/autofill/model/ios_autofill_entity_data_manager_factory.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/web/common/url_scheme_util.h"
@@ -93,26 +98,123 @@ void RunSearchPipeline(NSArray<PipelineBlock>* blocks,
   });
 }
 
+// Returns an entity base on the guid.
+base::optional_ref<const autofill::EntityInstance> GetAutofillAiEntity(
+    const autofill::Suggestion::Payload& payload,
+    web::WebState* web_state) {
+  if (!web_state) {
+    return std::nullopt;
+  }
+
+  if (!std::holds_alternative<autofill::Suggestion::AutofillAiPayload>(
+          payload)) {
+    return std::nullopt;
+  }
+
+  const std::string guid =
+      std::get<autofill::Suggestion::AutofillAiPayload>(payload).guid.value();
+
+  if (guid.empty()) {
+    return std::nullopt;
+  }
+
+  ProfileIOS* profile =
+      ProfileIOS::FromBrowserState(web_state->GetBrowserState());
+  if (!profile) {
+    return std::nullopt;
+  }
+
+  autofill::EntityDataManager* edm =
+      IOSAutofillEntityDataManagerFactory::GetForProfile(profile);
+  if (!edm) {
+    return std::nullopt;
+  }
+
+  return edm->GetEntityInstance(autofill::EntityInstance::EntityId(
+      base::Uuid::ParseCaseInsensitive(guid)));
+}
+
+// Returns whether the suggestion requires reauth.
+BOOL RequiresReauth(FormSuggestion* suggestion, web::WebState* web_state) {
+  if (suggestion.requiresReauth ||
+      suggestion.type != autofill::SuggestionType::kFillAutofillAi) {
+    return suggestion.requiresReauth;
+  }
+
+  base::optional_ref<const autofill::EntityInstance> entity =
+      GetAutofillAiEntity(suggestion.payload, web_state);
+  if (!entity.has_value()) {
+    return NO;
+  }
+
+  ProfileIOS* profile =
+      ProfileIOS::FromBrowserState(web_state->GetBrowserState());
+  if (!autofill::prefs::IsAutofillAiReauthBeforeFillingEnabled(
+          profile->GetPrefs())) {
+    return NO;
+  }
+
+  // If any of the fields of an autofill AI suggestion has at least one
+  // obfuscated field, it requires reauth before filling the form.
+  return std::ranges::any_of(entity->type().attributes(),
+                             &autofill::AttributeType::is_obfuscated);
+}
+
 // Returns the default icon for the suggestion type.
-UIImage* defaultIconForType(autofill::SuggestionType type) {
-  switch (type) {
+UIImage* DefaultIconForType(FormSuggestion* suggestion,
+                            web::WebState* web_state) {
+  switch (suggestion.type) {
+    case autofill::SuggestionType::kUndoOrClear:
+      if (suggestion.suggestionIconType == SuggestionIconType::kUndoAutofill &&
+          base::FeatureList::IsEnabled(kAutofillUndoIos)) {
+        return SymbolWithPalette(
+            DefaultSymbolWithPointSize(kArrowUTurnBackwardSymbol,
+                                       kSymbolActionPointSize),
+            @[
+              [UIColor colorNamed:kTextPrimaryColor],
+            ]);
+      } else {
+        return nil;
+      }
     case autofill::SuggestionType::kGeneratePasswordEntry:
       return MakeSymbolMulticolor(
           CustomSymbolWithPointSize(kPasswordManagerSymbol, kSymbolPointSize));
-    case autofill::SuggestionType::kCreateNewPlusAddress:
     case autofill::SuggestionType::kFillExistingPlusAddress: {
       BOOL isPlusAddressFeaturesEnabled = base::FeatureList::IsEnabled(
           plus_addresses::features::kPlusAddressesEnabled);
-#if BUILDFLAG(IOS_USE_BRANDED_SYMBOLS)
       return isPlusAddressFeaturesEnabled
-                 ? CustomSymbolWithPointSize(kGooglePlusAddressSymbol,
-                                             kSymbolPointSize)
+                 ? SymbolWithPalette(DefaultSymbolWithPointSize(
+                                         kShieldedEnvelope, kSymbolPointSize),
+                                     @[
+                                       [UIColor colorNamed:kTextPrimaryColor],
+                                     ])
                  : nil;
-#else
-      return isPlusAddressFeaturesEnabled
-                 ? DefaultSymbolWithPointSize(kMailFillSymbol, kSymbolPointSize)
-                 : nil;
-#endif
+    }
+    case autofill::SuggestionType::kAddressEntry: {
+      switch (suggestion.suggestionIconType) {
+        case SuggestionIconType::kAccountHome:
+          return SymbolWithPalette(
+              DefaultSymbolWithPointSize(kHomeSymbol, kSymbolPointSize), @[
+                [UIColor colorNamed:kTextPrimaryColor],
+              ]);
+        case SuggestionIconType::kAccountWork:
+          return SymbolWithPalette(
+              DefaultSymbolWithPointSize(kWorkSymbol, kSymbolPointSize), @[
+                [UIColor colorNamed:kTextPrimaryColor],
+              ]);
+        default:
+          return nil;
+      }
+    }
+    case autofill::SuggestionType::kFillAutofillAi: {
+      base::optional_ref<const autofill::EntityInstance> entity =
+          GetAutofillAiEntity(suggestion.payload, web_state);
+      if (!entity.has_value()) {
+        return nil;
+      }
+
+      return autofill::DefaultIconForAutofillAiEntityType(entity->type().name(),
+                                                          kSymbolPointSize);
     }
     case autofill::SuggestionType::kAutocompleteEntry:
     default:
@@ -138,6 +240,13 @@ NSArray<FormSuggestion*>* SetParamsAndProviderInSuggestions(
 // Returns true if the form suggestion controller is stateless.
 bool IsStateless() {
   return base::FeatureList::IsEnabled(kStatelessFormSuggestionController);
+}
+
+// Returns true if deduping requests is allowed.
+bool IsRequestDedupingAllowed() {
+  return !IsStateless() ||
+         base::FeatureList::IsEnabled(
+             kStatelessFormSuggestionControllerWithRequestDeduping);
 }
 
 }  // namespace
@@ -301,9 +410,9 @@ bool IsStateless() {
 
   // Once a provider is found, use it to retrieve suggestions.
   PipelineCompletionBlock completion = ^(NSUInteger providerIndex) {
-    // Ignore outdated results. As `_requestIdentifier` is useless when the
-    // suggestion controller is stateless, complete all requests.
-    if (weakSelf.requestIdentifier != requestIdentifier && !IsStateless()) {
+    // Ignore outdated results if allowed.
+    if (weakSelf.requestIdentifier != requestIdentifier &&
+        IsRequestDedupingAllowed()) {
       return;
     }
     if (providerIndex == NSNotFound) {
@@ -413,7 +522,7 @@ bool IsStateless() {
   if (IsStateless()) {
     // Check that there are always params attached to the suggestion when no
     // params are provided by the -didSelectSuggestion caller itself.
-    CHECK(suggestion.params, base::NotFatalUntil::M134);
+    CHECK(suggestion.params);
     if (!suggestion.params) {
       // Just skip if the check isn't triggered. This is to handle the absence
       // of params when the CHECK isn't fatal.
@@ -458,48 +567,42 @@ bool IsStateless() {
 // Copies the incoming suggestions, making adjustments if necessary.
 - (NSArray<FormSuggestion*>*)copyAndAdjustSuggestions:
     (NSArray<FormSuggestion*>*)suggestions {
-  BOOL isPlusAddressFeaturesEnabled = base::FeatureList::IsEnabled(
-      plus_addresses::features::kPlusAddressesEnabled);
-
-  if (!IsKeyboardAccessoryUpgradeEnabled() && !isPlusAddressFeaturesEnabled) {
-    return [suggestions copy];
-  }
-
   NSMutableArray<FormSuggestion*>* suggestionsCopy = [NSMutableArray array];
   for (FormSuggestion* suggestion : suggestions) {
-    BOOL isPlusAddressSuggestion =
-        (suggestion.type == autofill::SuggestionType::kCreateNewPlusAddress) ||
-        (suggestion.type == autofill::SuggestionType::kFillExistingPlusAddress);
-
-    UIImage* defaultIcon = defaultIconForType(suggestion.type);
+    UIImage* defaultIcon = DefaultIconForType(suggestion, _webState);
 
     // If there are no icons, but we have a default icon for this suggestion,
-    // copy the suggestion and add the default icon. If
-    // `IsKeyboardAccessoryUpgradeEnabled()`, update the icon for this
-    // suggestion. Otherwise, only update the icons for the plus address
-    // suggestions.
-    BOOL shouldUpdateIcon =
-        (IsKeyboardAccessoryUpgradeEnabled() || isPlusAddressSuggestion) &&
-        !suggestion.icon && defaultIcon;
+    // copy the suggestion and add the default icon, otherwise, update the icon
+    // for this suggestion.
+    BOOL shouldUpdateIcon = !suggestion.icon && defaultIcon;
 
-    if (shouldUpdateIcon) {
+    // Check whether the suggestion requires reauthentication.
+    BOOL requiresReauth = RequiresReauth(suggestion, _webState);
+
+    // If the suggestion did not require reauthentication and now requires
+    // reauthentication, the `requiresReauth` parameter must be updated.
+    BOOL shouldUpdateReauth = !suggestion.requiresReauth && requiresReauth;
+
+    if (shouldUpdateIcon || shouldUpdateReauth) {
       // If we ever get suggestions with metadata here, we'll need to use a
       // different [FormSuggestion suggestionWithValue:...] to perform the copy.
       CHECK(!suggestion.metadata.is_single_username_form);
 
+      UIImage* icon = shouldUpdateIcon ? defaultIcon : suggestion.icon;
       FormSuggestion* suggestionCopy = [FormSuggestion
                   suggestionWithValue:suggestion.value
                            minorValue:suggestion.minorValue
                    displayDescription:suggestion.displayDescription
-                                 icon:defaultIcon
+                                 icon:icon
                                  type:suggestion.type
                               payload:suggestion.payload
           fieldByFieldFillingTypeUsed:suggestion.fieldByFieldFillingTypeUsed
-                       requiresReauth:suggestion.requiresReauth
+                       requiresReauth:requiresReauth
            acceptanceA11yAnnouncement:suggestion.acceptanceA11yAnnouncement];
-      // TODO(crbug.com/353663764): Include `featureForIPH` in the
+      // TODO(crbug.com/452315148): Include `featureForIPH` in the
       // `FormSuggestion` constructor.
       suggestionCopy.featureForIPH = suggestion.featureForIPH;
+      suggestionCopy.suggestionIconType = suggestion.suggestionIconType;
       [suggestionsCopy addObject:suggestionCopy];
     } else {
       [suggestionsCopy addObject:suggestion];
@@ -515,10 +618,10 @@ bool IsStateless() {
                       state:(const AutofillSuggestionState&)suggestionState {
   id<FormSuggestionProvider> provider = suggestion.provider ?: _provider;
 
-  // If a password related suggestion was selected, reset the password bottom
+  // If a password related suggestion was selected, reset the credential bottom
   // sheet dismiss count to 0.
   if (provider.type == SuggestionProviderTypePassword) {
-    [self resetPasswordBottomSheetDismissCount];
+    [self resetCredentialBottomSheetDismissCount];
   }
 
   // Send the suggestion to the provider. Upon completion advance the cursor
@@ -539,8 +642,8 @@ bool IsStateless() {
         }];
 }
 
-// Resets the password bottom sheet dismiss count to 0.
-- (void)resetPasswordBottomSheetDismissCount {
+// Resets the credential bottom sheet dismiss count to 0.
+- (void)resetCredentialBottomSheetDismissCount {
   ProfileIOS* profile =
       _webState ? ProfileIOS::FromBrowserState(_webState->GetBrowserState())
                 : nullptr;

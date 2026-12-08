@@ -58,14 +58,20 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManagerWin
   void FireAriaNotificationEvent(
       BrowserAccessibility* node,
       const std::string& announcement,
-      const std::string& notification_id,
+      ax::mojom::AriaNotificationPriority priority_property,
       ax::mojom::AriaNotificationInterrupt interrupt_property,
-      ax::mojom::AriaNotificationPriority priority_property) override;
+      const std::string& type) override;
+  bool ShouldExposeExtraAnnouncementNodes() const override;
+  BrowserAccessibility* GetExtraAnnouncementNodeFromNode(
+      const BrowserAccessibility* node,
+      ax::mojom::AriaNotificationPriority priority_property) const override;
+  bool TreeHasExtraAnnouncementNodes() const override;
+  size_t TreeExtraAnnouncementNodesCount() const override;
 
   void FireFocusEvent(AXNode* node) override;
-  void FireBlinkEvent(ax::mojom::Event event_type,
-                      BrowserAccessibility* node,
-                      int action_request_id) override;
+  void FireSourceEvent(ax::mojom::Event event_type,
+                       BrowserAccessibility* node,
+                       int action_request_id) override;
   void FireGeneratedEvent(AXEventGenerator::Event event_type,
                           const AXNode* node) override;
 
@@ -76,6 +82,7 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManagerWin
                                    BrowserAccessibility* node);
   void FireUiaStructureChangedEvent(StructureChangeType change_type,
                                     BrowserAccessibility* node);
+  void FireUiaChangesEvent(BrowserAccessibility* node, int annotation_type_id);
 
   gfx::Rect GetViewBoundsInScreenCoordinates() const override;
 
@@ -154,7 +161,7 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManagerWin
       selection_changed_nodes_;
 
   // Since there could be duplicate text changed events on a node raised from
-  // both FireBlinkEvent and FireGeneratedEvent, we use the set here to keep
+  // both FireSourceEvent and FireGeneratedEvent, we use the set here to keep
   // track of the unique nodes that had UIA_Text_TextChangedEventId, so we only
   // fire the event once for every node.
   std::set<raw_ptr<BrowserAccessibility, SetExperimental>> text_changed_nodes_;

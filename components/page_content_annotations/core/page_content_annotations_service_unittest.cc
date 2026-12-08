@@ -4,8 +4,10 @@
 
 #include "components/page_content_annotations/core/page_content_annotations_service.h"
 
+#include <algorithm>
 #include <array>
 
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/gmock_move_support.h"
@@ -14,9 +16,10 @@
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/optimization_guide/core/delivery/test_optimization_guide_model_provider.h"
+#include "components/optimization_guide/core/hints/test_optimization_guide_decider.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
-#include "components/optimization_guide/core/test_optimization_guide_decider.h"
-#include "components/optimization_guide/core/test_optimization_guide_model_provider.h"
+#include "components/optimization_guide/core/optimization_guide_proto_util.h"
 #include "components/page_content_annotations/core/page_content_annotations_features.h"
 #include "components/page_content_annotations/core/test_page_content_annotator.h"
 #include "components/search_engines/search_engines_test_environment.h"
@@ -36,6 +39,8 @@ const TemplateURLService::Initializer kTemplateURLData[] = {
     {"non-default-engine.com", "http://non-default-engine.com?q={searchTerms}",
      "Not Default"},
 };
+
+constexpr base::TimeDelta kWaitForTitleDelay = base::Milliseconds(4999);
 
 class MockHistoryService : public history::HistoryService {
  public:
@@ -87,7 +92,8 @@ class FakeOptimizationGuideDecider
       page_entities_metadata.set_alternative_title("alternative title");
 
       optimization_guide::OptimizationMetadata metadata;
-      metadata.SetAnyMetadataForTesting(page_entities_metadata);
+      metadata.set_any_metadata(
+          optimization_guide::AnyWrapProto(page_entities_metadata));
       std::move(callback).Run(
           optimization_guide::OptimizationGuideDecision::kTrue, metadata);
       return;
@@ -99,7 +105,8 @@ class FakeOptimizationGuideDecider
           "http://gstatic.com/image");
 
       optimization_guide::OptimizationMetadata metadata;
-      metadata.SetAnyMetadataForTesting(salient_image_metadata);
+      metadata.set_any_metadata(
+          optimization_guide::AnyWrapProto(salient_image_metadata));
       std::move(callback).Run(
           optimization_guide::OptimizationGuideDecision::kTrue, metadata);
       return;
@@ -107,7 +114,7 @@ class FakeOptimizationGuideDecider
     if (url == GURL("http://wrongmetadata.com/")) {
       optimization_guide::OptimizationMetadata metadata;
       optimization_guide::proto::Entity entity;
-      metadata.SetAnyMetadataForTesting(entity);
+      metadata.set_any_metadata(optimization_guide::AnyWrapProto(entity));
       std::move(callback).Run(
           optimization_guide::OptimizationGuideDecision::kTrue, metadata);
       return;
@@ -129,6 +136,15 @@ class FakeOptimizationGuideDecider
       registered_optimization_types_;
 };
 
+class MockPageContentAnnotationsObserver
+    : public PageContentAnnotationsService::PageContentAnnotationsObserver {
+ public:
+  MOCK_METHOD(void,
+              OnPageContentAnnotated,
+              (const HistoryVisit&, const PageContentAnnotationsResult&),
+              (override));
+};
+
 }  // namespace
 
 class PageContentAnnotationsServiceTest : public testing::Test {
@@ -140,7 +156,8 @@ class PageContentAnnotationsServiceTest : public testing::Test {
         {{features::kPageContentAnnotations,
           {
               {"write_to_history_service", "true"},
-              {"pca_service_wait_for_title_delay_in_milliseconds", "4999"},
+              {"pca_service_wait_for_title_delay_in_milliseconds",
+               base::NumberToString(kWaitForTitleDelay.InMilliseconds())},
               {"annotate_visit_batch_size", "1"},
           }},
          {features::kPageVisibilityPageContentAnnotations, {}}},
@@ -168,6 +185,7 @@ class PageContentAnnotationsServiceTest : public testing::Test {
         /*database_dir=*/base::FilePath(),
         /*optimization_guide_logger=*/nullptr,
         optimization_guide_decider_.get(),
+        /*embedder_metadata_provider=*/nullptr,
         /*background_task_runner=*/nullptr);
 
 #if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
@@ -184,15 +202,19 @@ class PageContentAnnotationsServiceTest : public testing::Test {
                 history::VisitID visit_id,
                 std::optional<int64_t> local_navigation_id,
                 bool is_synced_visit = false,
-                base::Time timestamp = base::Time()) {
+                base::Time timestamp = base::Time(),
+                history::VisitResponseCodeCategory response_code_category =
+                    history::VisitResponseCodeCategory::kNot404) {
     history::URLRow url_row(url);
     url_row.set_title(title);
     history::VisitRow new_visit;
     new_visit.visit_id = visit_id;
     new_visit.visit_time = timestamp;
     new_visit.originator_cache_guid = is_synced_visit ? "otherdevice" : "";
-    service_->OnURLVisitedWithNavigationId(history_service_.get(), url_row,
-                                           new_visit, local_navigation_id);
+    service_->OnURLVisitedWithNavigationId(
+        history_service_.get(),
+        std::move(history::VisitedURLInfo(
+            url_row, new_visit, response_code_category, local_navigation_id)));
   }
 
   FakeOptimizationGuideDecider* optimization_guide_decider() {
@@ -228,7 +250,7 @@ TEST_F(PageContentAnnotationsServiceTest, ObserveLocalVisitNonSearch) {
            /*local_navigation_id=*/1,
            /*is_synced_visit=*/false);
 
-  task_environment_.FastForwardBy(base::Seconds(5));
+  task_environment_.FastForwardBy(kWaitForTitleDelay + base::Milliseconds(1));
 }
 
 TEST_F(PageContentAnnotationsServiceTest, NonHTTPUrlIgnored) {
@@ -244,7 +266,25 @@ TEST_F(PageContentAnnotationsServiceTest, NonHTTPUrlIgnored) {
            /*local_navigation_id=*/1,
            /*is_synced_visit=*/false);
 
-  task_environment_.FastForwardBy(base::Seconds(5));
+  task_environment_.FastForwardBy(kWaitForTitleDelay + base::Milliseconds(1));
+}
+
+TEST_F(PageContentAnnotationsServiceTest, VisitWith404ResponseIgnored) {
+  history::VisitID visit_id = 1;
+
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+  EXPECT_CALL(*history_service_,
+              AddContentModelAnnotationsForVisit(_, visit_id))
+      .Times(0);
+#endif
+
+  VisitURL(GURL("https://example.com"), u"404test", visit_id,
+           /*local_navigation_id=*/1,
+           /*is_synced_visit=*/true,
+           /*timestamp=*/base::Time(),
+           history::VisitResponseCodeCategory::k404);
+
+  task_environment_.FastForwardBy(kWaitForTitleDelay + base::Milliseconds(1));
 }
 
 TEST_F(PageContentAnnotationsServiceTest, ObserveSyncedVisitsNonSearch) {
@@ -259,7 +299,7 @@ TEST_F(PageContentAnnotationsServiceTest, ObserveSyncedVisitsNonSearch) {
            /*local_navigation_id=*/1,
            /*is_synced_visit=*/true);
 
-  task_environment_.FastForwardBy(base::Seconds(5));
+  task_environment_.FastForwardBy(kWaitForTitleDelay + base::Milliseconds(1));
 }
 
 TEST_F(PageContentAnnotationsServiceTest, ObserveLocalVisitsSearch) {
@@ -277,7 +317,7 @@ TEST_F(PageContentAnnotationsServiceTest, ObserveLocalVisitsSearch) {
            visit_id, /*local_navigation_id=*/1,
            /*is_synced_visit=*/false);
 
-  task_environment_.FastForwardBy(base::Seconds(5));
+  task_environment_.FastForwardBy(kWaitForTitleDelay + base::Milliseconds(1));
 
   histogram_tester.ExpectUniqueSample(
       "OptimizationGuide.PageContentAnnotations.GoogleSearchMetadataExtracted",
@@ -298,7 +338,7 @@ TEST_F(PageContentAnnotationsServiceTest, ObserveSyncedVisitsSearch) {
            visit_id, /*local_navigation_id=*/1,
            /*is_synced_visit=*/true);
 
-  task_environment_.FastForwardBy(base::Seconds(5));
+  task_environment_.FastForwardBy(kWaitForTitleDelay + base::Milliseconds(1));
 }
 
 TEST_F(PageContentAnnotationsServiceTest, BatchLimitTriggersJob) {
@@ -319,7 +359,7 @@ TEST_F(PageContentAnnotationsServiceTest, BatchLimitTriggersJob) {
              /*is_synced_visit=*/false);
   }
 
-  task_environment_.FastForwardBy(base::Seconds(5));
+  task_environment_.FastForwardBy(kWaitForTitleDelay + base::Milliseconds(1));
 }
 
 TEST_F(PageContentAnnotationsServiceTest, BatchSizeTimeout) {
@@ -389,41 +429,29 @@ TEST_F(PageContentAnnotationsServiceTest, OlderVisitsDropped) {
   task_environment_.FastForwardBy(base::Seconds(10));
 }
 
-class PageContentAnnotationsServiceRemotePageMetadataTest
-    : public PageContentAnnotationsServiceTest {
- public:
-  PageContentAnnotationsServiceRemotePageMetadataTest() {
-    scoped_feature_list_.InitAndEnableFeature(features::kRemotePageMetadata);
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-TEST_F(PageContentAnnotationsServiceRemotePageMetadataTest,
-       RegistersTypeWhenFeatureEnabled) {
+TEST_F(PageContentAnnotationsServiceTest, RegistersType) {
   std::vector<optimization_guide::proto::OptimizationType>
       registered_optimization_types =
           optimization_guide_decider()->registered_optimization_types();
-  EXPECT_TRUE(base::Contains(registered_optimization_types,
-                             optimization_guide::proto::PAGE_ENTITIES));
+  EXPECT_TRUE(std::ranges::contains(registered_optimization_types,
+                                    optimization_guide::proto::PAGE_ENTITIES));
+  EXPECT_TRUE(std::ranges::contains(registered_optimization_types,
+                                    optimization_guide::proto::SALIENT_IMAGE));
 }
 
-TEST_F(PageContentAnnotationsServiceRemotePageMetadataTest,
-       DoesNotPersistIfServerHasNoData) {
+TEST_F(PageContentAnnotationsServiceTest, DoesNotPersistIfServerHasNoData) {
   VisitURL(GURL("http://www.nohints.com"), u"sometitle", 13,
            /*local_navigation_id=*/1);
 }
 
-TEST_F(PageContentAnnotationsServiceRemotePageMetadataTest,
+TEST_F(PageContentAnnotationsServiceTest,
        DoesNotPersistIfServerReturnsWrongMetadata) {
   // Navigate.
   VisitURL(GURL("http://wrongmetadata.com"), u"sometitle", 13,
            /*local_navigation_id=*/1);
 }
 
-TEST_F(PageContentAnnotationsServiceRemotePageMetadataTest,
-       RequestsToPersistIfHasPageMetadata) {
+TEST_F(PageContentAnnotationsServiceTest, RequestsToPersistIfHasPageMetadata) {
   EXPECT_CALL(*history_service_,
               AddPageMetadataForVisit("alternative title", 13));
 
@@ -432,42 +460,7 @@ TEST_F(PageContentAnnotationsServiceRemotePageMetadataTest,
            /*local_navigation_id=*/1);
 }
 
-class PageContentAnnotationsServiceSalientImageMetadataTest
-    : public PageContentAnnotationsServiceTest {
- public:
-  PageContentAnnotationsServiceSalientImageMetadataTest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        features::kPageContentAnnotationsPersistSalientImageMetadata);
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-TEST_F(PageContentAnnotationsServiceSalientImageMetadataTest,
-       RegistersTypeWhenFeatureEnabled) {
-  std::vector<optimization_guide::proto::OptimizationType>
-      registered_optimization_types =
-          optimization_guide_decider()->registered_optimization_types();
-  EXPECT_TRUE(base::Contains(registered_optimization_types,
-                             optimization_guide::proto::SALIENT_IMAGE));
-}
-
-TEST_F(PageContentAnnotationsServiceSalientImageMetadataTest,
-       DoesNotPersistIfServerHasNoData) {
-  // Navigate.
-  VisitURL(GURL("http://www.nohints.com"), u"sometitle", 13,
-           /*local_navigation_id=*/1);
-}
-
-TEST_F(PageContentAnnotationsServiceSalientImageMetadataTest,
-       DoesNotPersistIfServerReturnsWrongMetadata) {
-  // Navigate.
-  VisitURL(GURL("http://wrongmetadata.com"), u"sometitle", 13,
-           /*local_navigation_id=*/1);
-}
-
-TEST_F(PageContentAnnotationsServiceSalientImageMetadataTest,
+TEST_F(PageContentAnnotationsServiceTest,
        RequestsToPersistIfHasSalientImageMetadata) {
   EXPECT_CALL(*history_service_, SetHasUrlKeyedImageForVisit(true, 13));
 
@@ -475,5 +468,43 @@ TEST_F(PageContentAnnotationsServiceSalientImageMetadataTest,
   VisitURL(GURL("http://hasimageurl.com"), u"sometitle", 13,
            /*local_navigation_id=*/1);
 }
+
+#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
+TEST_F(PageContentAnnotationsServiceTest, CategoryClassifierObserver) {
+  MockPageContentAnnotationsObserver observer;
+  service_->AddObserver(AnnotationType::kCategoryClassifier, &observer);
+
+  GURL url("https://example.com/");
+  history::VisitID visit_id = 1;
+
+  EXPECT_CALL(*history_service_,
+              AddContentModelAnnotationsForVisit(_, visit_id));
+
+  VisitURL(url, u"test", visit_id, /*local_navigation_id=*/1);
+  task_environment_.FastForwardBy(kWaitForTitleDelay + base::Milliseconds(1));
+
+  std::vector<Category> categories = {
+      {CategoryType::kEducation, 0.5},
+      {CategoryType::kShopping, 0.8},
+  };
+
+  EXPECT_CALL(observer, OnPageContentAnnotated(_, _))
+      .WillOnce([&](const HistoryVisit& visit,
+                    const PageContentAnnotationsResult& result) {
+        EXPECT_EQ(visit.url, url);
+        EXPECT_EQ(result.GetType(), AnnotationType::kCategoryClassifier);
+        const std::vector<Category>& results = result.GetCategoryResults();
+        EXPECT_EQ(results.size(), 2u);
+        EXPECT_EQ(results[0].category_type, CategoryType::kEducation);
+        EXPECT_EQ(results[0].score, 0.5f);
+        EXPECT_EQ(results[1].category_type, CategoryType::kShopping);
+        EXPECT_EQ(results[1].score, 0.8f);
+      });
+
+  service()->OnCategoriesClassified(url, /*source_id=*/0, categories);
+
+  service_->RemoveObserver(AnnotationType::kCategoryClassifier, &observer);
+}
+#endif
 
 }  // namespace page_content_annotations

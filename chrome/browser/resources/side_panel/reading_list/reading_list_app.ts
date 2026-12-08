@@ -75,24 +75,28 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
       readHeader_: {type: String},
       unreadExpanded_: {type: Boolean},
       readExpanded_: {type: Boolean},
+      isWebUIBrowser_: {type: Boolean},
     };
   }
 
-  protected unreadItems_: ReadLaterEntry[] = [];
-  protected readItems_: ReadLaterEntry[] = [];
-  protected focusedIndex_: number = -1;
-  protected focusedItem_: HTMLElement|null = null;
-  private currentPageActionButtonState_: CurrentPageActionButtonState =
+  protected accessor unreadItems_: ReadLaterEntry[] = [];
+  protected accessor readItems_: ReadLaterEntry[] = [];
+  protected accessor focusedIndex_: number = -1;
+  protected accessor focusedItem_: HTMLElement|null = null;
+  private accessor currentPageActionButtonState_: CurrentPageActionButtonState =
       CurrentPageActionButtonState.kDisabled;
-  buttonRipples: boolean = loadTimeData.getBoolean('useRipples');
-  protected loadingContent_: boolean = true;
-  protected itemSize_: number = 48;
-  protected minViewportHeight_: number = 0;
-  protected scrollTarget_: HTMLElement|null = null;
-  private unreadHeader_: string = loadTimeData.getString('unreadHeader');
-  private readHeader_: string = loadTimeData.getString('readHeader');
-  private unreadExpanded_: boolean = true;
-  private readExpanded_: boolean = false;
+  accessor buttonRipples: boolean = loadTimeData.getBoolean('useRipples');
+  protected accessor loadingContent_: boolean = true;
+  protected accessor itemSize_: number = 48;
+  protected accessor minViewportHeight_: number = 0;
+  protected accessor scrollTarget_: HTMLElement|null = null;
+  private accessor unreadHeader_: string =
+      loadTimeData.getString('unreadHeader');
+  private accessor readHeader_: string = loadTimeData.getString('readHeader');
+  private accessor unreadExpanded_: boolean = true;
+  private accessor readExpanded_: boolean = false;
+  private accessor isWebUIBrowser_: boolean =
+      loadTimeData.getBoolean('isWebUIBrowser');
   private apiProxy_: ReadingListApiProxy =
       ReadingListApiProxyImpl.getInstance();
   private listenerIds_: number[] = [];
@@ -115,6 +119,10 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
 
   override connectedCallback() {
     super.connectedCallback();
+
+    if (this.isWebUIBrowser_) {
+      this.classList.add('in-webui-browser');
+    }
 
     document.addEventListener(
         'visibilitychange', this.visibilityChangedListener_);
@@ -210,7 +218,11 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
     this.unreadExpanded_ = true;
   }
 
-  protected updateFocusedItem_() {
+  protected onViewportFilled_() {
+    this.updateFocusedItem_();
+  }
+
+  private updateFocusedItem_() {
     this.focusedItem_ = this.focusedIndex_ === -1 ?
         null :
         this.querySelector<HTMLElement>(
@@ -237,12 +249,29 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
   private createHeaderEntry_(title: string): ReadLaterEntry {
     return {
       title: title,
-      url: {url: ''},
+      url: '',
       displayUrl: '',
       updateTime: 0n,
       read: false,
       displayTimeSinceUpdate: '',
     };
+  }
+
+  protected getExpandButtonAriaLabel_(title: string): string {
+    let labelString: string;
+    switch (title) {
+      case this.unreadHeader_:
+        labelString = this.unreadExpanded_ ? 'collapseButtonAriaLabel' :
+                                             'expandButtonAriaLabel';
+        break;
+      case this.readHeader_:
+        labelString = this.readExpanded_ ? 'collapseButtonAriaLabel' :
+                                           'expandButtonAriaLabel';
+        break;
+      default:
+        assertNotReached();
+    }
+    return loadTimeData.getStringF(labelString, title);
   }
 
   protected getExpandButtonIcon_(title: string): string {
@@ -367,7 +396,7 @@ export class ReadingListAppElement extends ReadingListAppElementBase {
     );
   }
 
-  protected async onItemKeyDown_(e: KeyboardEvent) {
+  protected async onItemKeydown_(e: KeyboardEvent) {
     if (e.shiftKey || !navigationKeys.has(e.key)) {
       return;
     }

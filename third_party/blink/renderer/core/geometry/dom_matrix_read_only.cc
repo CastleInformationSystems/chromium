@@ -469,7 +469,7 @@ void DOMMatrixReadOnly::SetMatrixValueFromString(
   if (!value || value->IsCSSWideKeyword()) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kSyntaxError,
-        "Failed to parse '" + input_string + "'.");
+        StrCat({"Failed to parse '", input_string, "'."}));
     return;
   }
 
@@ -480,9 +480,10 @@ void DOMMatrixReadOnly::SetMatrixValueFromString(
     return;
   }
 
-  if (TransformBuilder::HasRelativeLengths(To<CSSValueList>(*value))) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kSyntaxError,
-                                      "Lengths must be absolute, not relative");
+  if (!TransformBuilder::IsResolvableAtParseTime(To<CSSValueList>(*value))) {
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kSyntaxError,
+        "Values must be resolvable at parse time");
     return;
   }
 

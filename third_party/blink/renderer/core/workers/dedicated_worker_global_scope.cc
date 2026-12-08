@@ -33,14 +33,12 @@
 #include <memory>
 
 #include "base/check_is_test.h"
-#include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/trace_event/trace_id_helper.h"
 #include "base/trace_event/typed_macros.h"
 #include "base/types/pass_key.h"
 #include "net/storage_access_api/status.h"
-#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/loader/worker_main_script_load_parameters.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
 #include "third_party/blink/public/mojom/frame/back_forward_cache_controller.mojom-blink.h"
@@ -51,6 +49,7 @@
 #include "third_party/blink/renderer/core/event_target_names.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/core/execution_context/security_context_init.h"
 #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/inspector/inspector_trace_events.h"
@@ -58,6 +57,7 @@
 #include "third_party/blink/renderer/core/messaging/blink_transferable_message.h"
 #include "third_party/blink/renderer/core/origin_trials/origin_trial_context.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
+#include "third_party/blink/renderer/core/timing/profiler_group.h"
 #include "third_party/blink/renderer/core/workers/dedicated_worker_object_proxy.h"
 #include "third_party/blink/renderer/core/workers/dedicated_worker_thread.h"
 #include "third_party/blink/renderer/core/workers/global_scope_creation_params.h"
@@ -70,6 +70,7 @@
 #include "third_party/blink/renderer/platform/bindings/source_location.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_client_settings_object_snapshot.h"
 #include "third_party/blink/renderer/platform/weborigin/security_policy.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace blink {
 
@@ -92,8 +93,8 @@ DedicatedWorkerGlobalScope* DedicatedWorkerGlobalScope::Create(
   KURL response_script_url = creation_params->script_url;
   network::mojom::ReferrerPolicy response_referrer_policy =
       creation_params->referrer_policy;
-  const bool parent_cross_origin_isolated_capability =
-      creation_params->parent_cross_origin_isolated_capability;
+  DocumentPolicy::DocumentPolicyBundle response_document_policy =
+      std::move(creation_params->document_policy);
   const bool parent_is_isolated_context =
       creation_params->parent_is_isolated_context;
   base::TimeTicks start_time;
@@ -111,8 +112,8 @@ DedicatedWorkerGlobalScope* DedicatedWorkerGlobalScope::Create(
   auto* global_scope = MakeGarbageCollected<DedicatedWorkerGlobalScope>(
       base::PassKey<DedicatedWorkerGlobalScope>(), std::move(creation_params),
       thread, time_origin, std::move(inherited_trial_features),
-      begin_frame_provider_params, parent_cross_origin_isolated_capability,
-      parent_is_isolated_context, std::move(dedicated_worker_host),
+      begin_frame_provider_params, parent_is_isolated_context,
+      std::move(dedicated_worker_host),
       std::move(back_forward_cache_controller_host), start_time);
 
   if (global_scope->IsOffMainThreadScriptFetchDisabled()) {
@@ -121,6 +122,7 @@ DedicatedWorkerGlobalScope* DedicatedWorkerGlobalScope::Create(
     // origin trial tokens in DedicatedWorkerGlobalScope's constructor.
     global_scope->Initialize(response_script_url, response_referrer_policy,
                              std::move(response_csp),
+                             std::move(response_document_policy),
                              nullptr /* response_origin_trial_tokens */);
     return global_scope;
   } else {
@@ -155,7 +157,6 @@ DedicatedWorkerGlobalScope::DedicatedWorkerGlobalScope(
     std::unique_ptr<Vector<mojom::blink::OriginTrialFeature>>
         inherited_trial_features,
     const BeginFrameProviderParams& begin_frame_provider_params,
-    bool parent_cross_origin_isolated_capability,
     bool parent_is_isolated_context,
     mojo::PendingRemote<mojom::blink::DedicatedWorkerHost>
         dedicated_worker_host,
@@ -168,7 +169,6 @@ DedicatedWorkerGlobalScope::DedicatedWorkerGlobalScope(
           time_origin,
           std::move(inherited_trial_features),
           begin_frame_provider_params,
-          parent_cross_origin_isolated_capability,
           parent_is_isolated_context,
           std::move(dedicated_worker_host),
           std::move(back_forward_cache_controller_host),
@@ -181,7 +181,6 @@ DedicatedWorkerGlobalScope::DedicatedWorkerGlobalScope(
     std::unique_ptr<Vector<mojom::blink::OriginTrialFeature>>
         inherited_trial_features,
     const BeginFrameProviderParams& begin_frame_provider_params,
-    bool parent_cross_origin_isolated_capability,
     bool parent_is_isolated_context,
     mojo::PendingRemote<mojom::blink::DedicatedWorkerHost>
         dedicated_worker_host,
@@ -194,7 +193,7 @@ DedicatedWorkerGlobalScope::DedicatedWorkerGlobalScope(
                         false),
       token_(thread->WorkerObjectProxy().token()),
       parent_token_(parsed_creation_params.parent_context_token),
-      cross_origin_isolated_capability_(Agent::IsCrossOriginIsolated()),
+      cross_origin_isolated_capability_(GetAgent()->IsCrossOriginIsolated()),
       is_isolated_context_(Agent::IsIsolatedContext()),
       animation_frame_provider_(
           MakeGarbageCollected<WorkerAnimationFrameProvider>(
@@ -203,14 +202,6 @@ DedicatedWorkerGlobalScope::DedicatedWorkerGlobalScope(
       storage_access_api_status_(
           parsed_creation_params.parent_storage_access_api_status),
       dedicated_worker_start_time_(dedicated_worker_start_time) {
-  // https://html.spec.whatwg.org/C/#run-a-worker
-  // Step 14.10 "If shared is false and owner's cross-origin isolated
-  // capability is false, then set worker global scope's cross-origin isolated
-  // capability to false."
-  if (!parent_cross_origin_isolated_capability) {
-    cross_origin_isolated_capability_ = false;
-  }
-
   // TODO(mkwst): This needs a specification.
   if (!parent_is_isolated_context) {
     is_isolated_context_ = false;
@@ -248,6 +239,7 @@ void DedicatedWorkerGlobalScope::Initialize(
     const KURL& response_url,
     network::mojom::ReferrerPolicy response_referrer_policy,
     Vector<network::mojom::blink::ContentSecurityPolicyPtr> response_csp,
+    DocumentPolicy::DocumentPolicyBundle response_document_policy,
     const Vector<String>* /* response_origin_trial_tokens */) {
   TRACE_EVENT("blink.worker", "DedicatedWorkerGlobalScope::Initialize",
               "response_url", response_url);
@@ -277,11 +269,32 @@ void DedicatedWorkerGlobalScope::Initialize(
   InitContentSecurityPolicyFromVector(std::move(csp_list));
   BindContentSecurityPolicyToExecutionContext();
 
+  // The following is the Document-Policy part of "Initialize worker
+  // global scope's policy container"
+  // https://html.spec.whatwg.org/#initialize-worker-policy-container
+  //
+  // For workers delivered from network schemes we use the parsed DP from the
+  // response headers.
+  // TODO(crbug.com/450845903): For local schemes DP is inherited from the
+  // owner.
+  if (RuntimeEnabledFeatures::DocumentPolicyInDedicatedWorkerEnabled()) {
+    SecurityContextInit security_init(GetExecutionContext());
+    security_init.ApplyDocumentPolicy(
+        response_document_policy.policy,
+        String(response_document_policy.report_only_header));
+  }
+
   // This should be called after OriginTrialContext::AddTokens() to install
   // origin trial features in JavaScript's global object.
   // DedicatedWorkerGlobalScope inherits the outside's OriginTrialTokens in the
   // constructor instead of the response origin trial tokens.
   ScriptController()->PrepareForEvaluation();
+
+  // If profiling is enabled in dedicated workers, ensure that profiling
+  // metadata is available by tracking the execution context's lifetime.
+  if (RuntimeEnabledFeatures::ProfilerAPIForDedicatedWorkerEnabled()) {
+    ProfilerGroup::InitializeIfEnabled(GetExecutionContext());
+  }
 
   // Step 14.11. "If is shared is false and response's url's scheme is "data",
   // then set worker global scope's cross-origin isolated capability to false."
@@ -302,13 +315,12 @@ void DedicatedWorkerGlobalScope::FetchAndRunClassicScript(
     const FetchClientSettingsObjectSnapshot& outside_settings_object,
     WorkerResourceTimingNotifier& outside_resource_timing_notifier,
     const v8_inspector::V8StackTraceId& stack_id) {
-  DCHECK(base::FeatureList::IsEnabled(features::kPlzDedicatedWorker));
   DCHECK(!IsContextPaused());
   TRACE_EVENT("blink.worker",
               "DedicatedWorkerGlobalScope::FetchAndRunClassicScript",
               "script_url", script_url);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN0(
-      "blink.worker", "DedicatedWorkerGlobalScope Fetch", TRACE_ID_LOCAL(this));
+  TRACE_EVENT_BEGIN("blink.worker", "DedicatedWorkerGlobalScope Fetch",
+                    perfetto::Track::FromPointer(this));
   fetch_classic_script_start_time_ = base::TimeTicks::Now();
 
   // TODO(crbug.com/1177199): SetPolicyContainer once we passed down policy
@@ -335,12 +347,11 @@ void DedicatedWorkerGlobalScope::FetchAndRunClassicScript(
       script_url, std::move(worker_main_script_load_params), context_type,
       destination, network::mojom::RequestMode::kSameOrigin,
       network::mojom::CredentialsMode::kSameOrigin,
-      WTF::BindOnce(
-          &DedicatedWorkerGlobalScope::DidReceiveResponseForClassicScript,
-          WrapWeakPersistent(this), WrapPersistent(classic_script_loader)),
-      WTF::BindOnce(&DedicatedWorkerGlobalScope::DidFetchClassicScript,
-                    WrapWeakPersistent(this),
-                    WrapPersistent(classic_script_loader), stack_id));
+      BindOnce(&DedicatedWorkerGlobalScope::DidReceiveResponseForClassicScript,
+               WrapWeakPersistent(this), WrapPersistent(classic_script_loader)),
+      BindOnce(&DedicatedWorkerGlobalScope::DidFetchClassicScript,
+               WrapWeakPersistent(this), WrapPersistent(classic_script_loader),
+               stack_id));
 }
 
 // https://html.spec.whatwg.org/C/#worker-processing-model
@@ -351,15 +362,12 @@ void DedicatedWorkerGlobalScope::FetchAndRunModuleScript(
     std::unique_ptr<PolicyContainer> policy_container,
     const FetchClientSettingsObjectSnapshot& outside_settings_object,
     WorkerResourceTimingNotifier& outside_resource_timing_notifier,
-    network::mojom::CredentialsMode credentials_mode,
-    RejectCoepUnsafeNone reject_coep_unsafe_none) {
+    network::mojom::CredentialsMode credentials_mode) {
   TRACE_EVENT("blink.worker",
               "DedicatedWorkerGlobalScope::FetchAndRunModuleScript",
               "module_url_record", module_url_record);
   // TODO(crbug.com/1177199): SetPolicyContainer once we passed down policy
   // container from DedicatedWorkerHost
-
-  reject_coep_unsafe_none_ = reject_coep_unsafe_none;
 
   if (worker_main_script_load_params) {
     SetWorkerMainScriptLoadingParametersForModules(
@@ -385,13 +393,9 @@ void DedicatedWorkerGlobalScope::FetchAndRunModuleScript(
 }
 
 bool DedicatedWorkerGlobalScope::IsOffMainThreadScriptFetchDisabled() {
-  // The top-level dedicated worker script is loaded on the main thread when the
-  // script type is classic and PlzDedicatedWorker (off-the-main-thread script
-  // fetch) is disabled.
-  // TODO(https://crbug.com/835717): Remove this function after dedicated
+  // TODO(https://crbug.com/835717): Remove this function now that dedicated
   // workers support off-the-main-thread script fetch by default.
-  return GetScriptType() == mojom::blink::ScriptType::kClassic &&
-         !base::FeatureList::IsEnabled(features::kPlzDedicatedWorker);
+  return false;
 }
 
 const String DedicatedWorkerGlobalScope::name() const {
@@ -452,7 +456,6 @@ void DedicatedWorkerGlobalScope::postMessage(ScriptState* script_state,
 void DedicatedWorkerGlobalScope::DidReceiveResponseForClassicScript(
     WorkerClassicScriptLoader* classic_script_loader) {
   DCHECK(IsContextThread());
-  DCHECK(base::FeatureList::IsEnabled(features::kPlzDedicatedWorker));
   probe::DidReceiveScriptResponse(this, classic_script_loader->Identifier());
 }
 
@@ -461,11 +464,9 @@ void DedicatedWorkerGlobalScope::DidFetchClassicScript(
     WorkerClassicScriptLoader* classic_script_loader,
     const v8_inspector::V8StackTraceId& stack_id) {
   DCHECK(IsContextThread());
-  DCHECK(base::FeatureList::IsEnabled(features::kPlzDedicatedWorker));
   TRACE_EVENT("blink.worker",
               "DedicatedWorkerGlobalScope::DidFetchClassicScript");
-  TRACE_EVENT_NESTABLE_ASYNC_END0(
-      "blink.worker", "DedicatedWorkerGlobalScope Fetch", TRACE_ID_LOCAL(this));
+  TRACE_EVENT_END("blink.worker", perfetto::Track::FromPointer(this));
   base::UmaHistogramTimes(
       "Worker.TopLevelScript.FetchClassicScriptTime",
       base::TimeTicks::Now() - fetch_classic_script_start_time_);
@@ -505,6 +506,7 @@ void DedicatedWorkerGlobalScope::DidFetchClassicScript(
                  ? mojo::Clone(classic_script_loader->GetContentSecurityPolicy()
                                    ->GetParsedPolicies())
                  : Vector<network::mojom::blink::ContentSecurityPolicyPtr>(),
+             classic_script_loader->GetDocumentPolicy(),
              nullptr /* response_origin_trial_tokens */);
 
   // Step 12.7. "Asynchronously complete the perform the fetch steps with
@@ -542,11 +544,8 @@ DedicatedWorkerObjectProxy& DedicatedWorkerGlobalScope::WorkerObjectProxy()
 
 void DedicatedWorkerGlobalScope::UpdateBackForwardCacheDisablingFeatures(
     BlockingDetails details) {
-  // `back_forward_cache_controller_host_` might not be bound when non-
-  // PlzDedicatedWorker is used. Non-PlzDedicatedWorker will be removed in near
-  // future.
-  // TODO(hajimehoshi): Remove this 'if' branch after non-PlzDedicatedWorker is
-  // removed.
+  // TODO(crbug.com/40093136): Remove this 'if' branch now that
+  // PlzDedicatedWorker has been removed.
   if (!back_forward_cache_controller_host_.is_bound()) {
     return;
   }
@@ -564,9 +563,15 @@ void DedicatedWorkerGlobalScope::Trace(Visitor* visitor) const {
   WorkerGlobalScope::Trace(visitor);
 }
 
+std::unique_ptr<WebServiceWorkerProvider>
+DedicatedWorkerGlobalScope::CreateServiceWorkerProvider() {
+  CHECK(web_worker_fetch_context());
+  return web_worker_fetch_context()->CreateServiceWorkerProvider();
+}
+
 void DedicatedWorkerGlobalScope::EvictFromBackForwardCache(
     mojom::blink::RendererEvictionReason reason,
-    std::unique_ptr<SourceLocation> source_location) {
+    SourceLocation* source_location) {
   if (!back_forward_cache_controller_host_.is_bound()) {
     return;
   }

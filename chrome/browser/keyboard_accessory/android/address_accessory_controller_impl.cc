@@ -12,25 +12,26 @@
 #include "base/memory/ptr_util.h"
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
+#include "base/notimplemented.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/trace_event/trace_event.h"
 #include "chrome/browser/android/preferences/autofill/settings_navigation_helper.h"
+#include "chrome/browser/autofill/android/autofill_fallback_surface_launcher.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/keyboard_accessory/android/manual_filling_controller.h"
 #include "chrome/browser/keyboard_accessory/android/manual_filling_utils.h"
 #include "chrome/browser/plus_addresses/plus_address_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/android/plus_addresses/all_plus_addresses_bottom_sheet_controller.h"
-#include "chrome/browser/ui/android/plus_addresses/plus_addresses_helper.h"
+#include "chrome/browser/ui/plus_addresses/android/all_plus_addresses_bottom_sheet_controller.h"
 #include "components/autofill/content/browser/content_autofill_client.h"
 #include "components/autofill/content/browser/content_autofill_driver.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/unique_ids.h"
-#include "components/plus_addresses/features.h"
-#include "components/plus_addresses/grit/plus_addresses_strings.h"
-#include "components/plus_addresses/plus_address_types.h"
+#include "components/plus_addresses/core/browser/grit/plus_addresses_strings.h"
+#include "components/plus_addresses/core/browser/plus_address_types.h"
+#include "components/plus_addresses/core/common/features.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/url_formatter/elide_url.h"
 #include "content/public/browser/web_contents.h"
@@ -173,22 +174,6 @@ void AddressAccessoryControllerImpl::OnOptionSelected(
     case AccessoryAction::MANAGE_ADDRESSES:
       autofill::ShowAutofillProfileSettings(&GetWebContents());
       return;
-    case AccessoryAction::CREATE_PLUS_ADDRESS_FROM_ADDRESS_SHEET:
-      if (auto* client =
-              ContentAutofillClient::FromWebContents(&GetWebContents())) {
-        client->OfferPlusAddressCreation(
-            client->GetLastCommittedPrimaryMainFrameOrigin(),
-            /*is_manual_fallback=*/true,
-            base::BindOnce(
-                &AddressAccessoryControllerImpl::OnPlusAddressCreated,
-                weak_ptr_factory_.GetWeakPtr(),
-                GetManualFillingController()->GetLastFocusedFieldId()));
-        base::RecordAction(base::UserMetricsAction(
-            "PlusAddresses."
-            "CreateSuggestionOnAddressManualFallbackSelected"));
-        GetManualFillingController()->Hide();
-      }
-      return;
     case AccessoryAction::SELECT_PLUS_ADDRESS_FROM_ADDRESS_SHEET:
       if (!all_plus_addresses_bottom_sheet_controller_) {
         all_plus_addresses_bottom_sheet_controller_ = std::make_unique<
@@ -205,7 +190,7 @@ void AddressAccessoryControllerImpl::OnOptionSelected(
       }
       return;
     case AccessoryAction::MANAGE_PLUS_ADDRESS_FROM_ADDRESS_SHEET:
-      plus_addresses::ShowManagePlusAddressesPage(GetWebContents());
+      autofill::ShowManagePlusAddressesPage(GetWebContents());
       base::RecordAction(base::UserMetricsAction(
           "PlusAddresses.ManageOptionOnAddressManualFallbackSelected"));
       return;
@@ -304,19 +289,6 @@ AddressAccessoryControllerImpl::CreateManageAddressesFooter() const {
       autofill::ContentAutofillClient::FromWebContents(&GetWebContents());
   if (!autofill_client || !plus_address_service_) {
     return commands;
-  }
-  // Offer plus address creation if it's supported for the current user session
-  // and if the user doesn't have any plus addresses created for the current
-  // domain.
-  if (plus_address_service_->IsPlusAddressCreationEnabled(
-          autofill_client->GetLastCommittedPrimaryMainFrameOrigin(),
-          autofill_client->IsOffTheRecord()) &&
-      plus_profiles_provider_ &&
-      plus_profiles_provider_->GetAffiliatedPlusProfiles().empty()) {
-    commands.emplace_back(FooterCommand(
-        l10n_util::GetStringUTF16(
-            IDS_PLUS_ADDRESS_CREATE_NEW_PLUS_ADDRESSES_LINK_ANDROID),
-        AccessoryAction::CREATE_PLUS_ADDRESS_FROM_ADDRESS_SHEET));
   }
   // Offer the user to select the plus address manually if plus address filling
   // is supported for the last committed origin and the user has at least 1 plus

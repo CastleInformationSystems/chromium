@@ -33,7 +33,7 @@
 #include "base/memory/weak_ptr.h"
 #include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom-blink-forward.h"
 #include "third_party/blink/renderer/core/core_export.h"
-#include "third_party/blink/renderer/core/layout/geometry/physical_size.h"
+#include "third_party/blink/renderer/platform/geometry/physical_size.h"
 #include "third_party/blink/renderer/platform/graphics/image.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_record.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
@@ -99,11 +99,14 @@ class CORE_EXPORT SVGImage final : public Image {
   gfx::Size SizeWithConfig(SizeConfig) const override;
 
   void CheckLoaded() const;
-  bool CurrentFrameHasSingleSecurityOrigin() const override;
+  bool HasSingleSecurityOrigin() const override;
 
   void StartAnimation() override;
   void ResetAnimation() override;
   void RestoreAnimation();
+
+  void SetDidEncounterXSL() { did_encounter_xsl_ = true; }
+  bool GetDidEncounterXSL() { return did_encounter_xsl_; }
 
   // Does the SVG image/document contain any animations?
   bool MaybeAnimated() override;
@@ -119,7 +122,9 @@ class CORE_EXPORT SVGImage final : public Image {
   // Service CSS and SMIL animations.
   void ServiceAnimations(base::TimeTicks monotonic_animation_start_time);
 
-  void UpdateUseCounters(const Document&) const;
+  // Update use counters for the given document after an image finishes loading
+  // in that document.
+  void UpdateUseCountersAfterLoad(const Document&) const;
 
   void MaybeRecordSvgImageProcessingTime(const Document&);
 
@@ -169,8 +174,7 @@ class CORE_EXPORT SVGImage final : public Image {
   // to prune because these functions are not implemented yet.
   void DestroyDecodedData() override {}
 
-  // FIXME: Implement this to be less conservative.
-  bool CurrentFrameKnownToBeOpaque() override { return false; }
+  bool IsOpaque() override { return false; }
 
   class DrawInfo {
     STACK_ALLOCATED();
@@ -261,6 +265,8 @@ class CORE_EXPORT SVGImage final : public Image {
 
   int data_change_count_ = 0;
   base::TimeDelta data_change_elapsed_time_;
+
+  bool did_encounter_xsl_ = false;
 
   base::WeakPtrFactory<SVGImage> weak_ptr_factory_{this};
   FRIEND_TEST_ALL_PREFIXES(ElementFragmentAnchorTest,

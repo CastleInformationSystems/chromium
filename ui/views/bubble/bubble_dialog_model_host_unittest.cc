@@ -21,6 +21,13 @@
 #include "ui/views/test/widget_test.h"
 #include "ui/views/view_class_properties.h"
 
+class BubbleDialogModelHostTestPassKey {
+ public:
+  static base::PassKey<BubbleDialogModelHostTestPassKey> GetPassKey() {
+    return {};
+  }
+};
+
 namespace views {
 
 using BubbleDialogModelHostTest = ViewsTestBase;
@@ -79,6 +86,7 @@ TEST_F(BubbleDialogModelHostTest, ElementIDsReportedCorrectly) {
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kMenuItemId);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOkButtonId);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kExtraButtonId);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kDialogId);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kCustomFieldId);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kCustomFieldWithFocusableViewId);
   constexpr char16_t kMenuItemText[] = u"Menu Item";
@@ -114,6 +122,7 @@ TEST_F(BubbleDialogModelHostTest, ElementIDsReportedCorrectly) {
 
   auto host = std::make_unique<BubbleDialogModelHost>(
       ui::DialogModel::Builder()
+          .SetElementIdentifier(kDialogId)
           .AddMenuItem(ui::ImageModel(), kMenuItemText, base::DoNothing(),
                        menu_item_params)
           .AddOkButton(base::DoNothing(), ok_button_params)
@@ -144,6 +153,8 @@ TEST_F(BubbleDialogModelHostTest, ElementIDsReportedCorrectly) {
                          kOkButtonId, context));
   EXPECT_NE(nullptr, ui::ElementTracker::GetElementTracker()->GetUniqueElement(
                          kExtraButtonId, context));
+  EXPECT_NE(nullptr, ui::ElementTracker::GetElementTracker()->GetUniqueElement(
+                         kDialogId, context));
   EXPECT_EQ(custom_view_ptr,
             views::ElementTrackerViews::GetInstance()->GetUniqueView(
                 kCustomFieldId, context));
@@ -184,12 +195,13 @@ TEST_F(BubbleDialogModelHostTest, OverrideNoneDefaultButton) {
 }
 
 TEST_F(BubbleDialogModelHostTest, OverrideDefaultButtonDeathTest) {
-  EXPECT_DCHECK_DEATH(std::make_unique<BubbleDialogModelHost>(
-      ui::DialogModel::Builder()
-          .AddCancelButton(base::DoNothing())
-          .OverrideDefaultButton(ui::mojom::DialogButton::kOk)
-          .Build(),
-      /*anchor_view=*/nullptr, BubbleBorder::Arrow::TOP_RIGHT))
+  EXPECT_CHECK_DEATH(
+      std::ignore = std::make_unique<BubbleDialogModelHost>(
+          ui::DialogModel::Builder()
+              .AddCancelButton(base::DoNothing())
+              .OverrideDefaultButton(ui::mojom::DialogButton::kOk)
+              .Build(),
+          /*anchor_view=*/nullptr, BubbleBorder::Arrow::TOP_RIGHT))
       << "Cannot override the default button with a button which does not "
          "exist.";
 }
@@ -434,6 +446,32 @@ TEST_F(BubbleDialogModelHostTest, TestAddButtonsWithCloseCallback) {
   EXPECT_FALSE(bubble_widget->IsClosed());
 
   bubble_widget->CloseNow();
+}
+
+TEST_F(BubbleDialogModelHostTest, DisableCloseOnEscape) {
+  std::unique_ptr<Widget> anchor_widget = CreateTestWidget(
+      Widget::InitParams::CLIENT_OWNS_WIDGET, Widget::InitParams::TYPE_WINDOW);
+  anchor_widget->Show();
+
+  std::unique_ptr<ui::DialogModel> dialog_model =
+      ui::DialogModel::Builder()
+          .AddOkButton(base::DoNothing())
+          .DisableCloseOnEscape(BubbleDialogModelHostTestPassKey::GetPassKey())
+          .Build();
+
+  auto host_unique = std::make_unique<BubbleDialogModelHost>(
+      std::move(dialog_model), anchor_widget->GetContentsView(),
+      BubbleBorder::Arrow::TOP_RIGHT);
+
+  Widget* const bubble_widget =
+      BubbleDialogDelegate::CreateBubble(std::move(host_unique));
+  bubble_widget->Show();
+
+  bubble_widget->CloseWithReason(Widget::ClosedReason::kEscKeyPressed);
+  EXPECT_FALSE(bubble_widget->IsClosed());
+
+  bubble_widget->CloseWithReason(Widget::ClosedReason::kUnspecified);
+  EXPECT_TRUE(bubble_widget->IsClosed());
 }
 
 }  // namespace views

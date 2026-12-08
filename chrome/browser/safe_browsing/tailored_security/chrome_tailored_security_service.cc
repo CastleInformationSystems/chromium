@@ -8,6 +8,7 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/safe_browsing/generated_security_settings_bundle_pref.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/browser_finder.h"
@@ -30,6 +31,7 @@
 #include "chrome/browser/safe_browsing/tailored_security/notification_handler_desktop.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/views/safe_browsing/tailored_security_desktop_dialog_manager.h"
+#include "chrome/browser/user_education/user_education_service_factory.h"
 #endif
 
 namespace safe_browsing {
@@ -41,6 +43,10 @@ const bool kRetryMechanismNotTriggered = false;
 #endif
 
 namespace {
+#if !BUILDFLAG(IS_ANDROID)
+DEFINE_LOCAL_REQUIRED_NOTICE_IDENTIFIER(kEnabledEnhancedBrowsingNotice);
+DEFINE_LOCAL_REQUIRED_NOTICE_IDENTIFIER(kDisabledEnhancedBrowsingNotice);
+#endif
 
 #if BUILDFLAG(IS_ANDROID)
 content::WebContents* GetWebContentsForProfile(Profile* profile) {
@@ -120,7 +126,8 @@ void ChromeTailoredSecurityService::OnSyncNotificationMessageRequest(
       web_contents, is_enabled,
       base::BindOnce(&ChromeTailoredSecurityService::MessageDismissed,
                      // Unretained is safe because |this| owns |message_|.
-                     base::Unretained(this)));
+                     base::Unretained(this)),
+      /*is_requested_by_synced_esb=*/false);
 #else
   Browser* browser = chrome::FindBrowserWithProfile(profile_);
   if (!browser) {
@@ -137,11 +144,33 @@ void ChromeTailoredSecurityService::OnSyncNotificationMessageRequest(
     }
     return;
   }
-  SetSafeBrowsingState(profile_->GetPrefs(),
-                       is_enabled ? SafeBrowsingState::ENHANCED_PROTECTION
-                                  : SafeBrowsingState::STANDARD_PROTECTION,
-                       /*is_esb_enabled_by_account_integration=*/is_enabled);
-  DisplayDesktopDialog(browser, is_enabled);
+  // TODO(crbug.com/483786422): Register preference change handlers in each
+  // relevant generated.*pref class that acts whenever the settings bundle
+  // setting changes.
+  if (base::FeatureList::IsEnabled(safe_browsing::kBundledSecuritySettings)) {
+    PrefService* profile_pref = profile_->GetPrefs();
+    bool tailored_security_pref_registered = profile_pref->FindPreference(
+        prefs::kEnhancedProtectionEnabledViaTailoredSecurity);
+    if (tailored_security_pref_registered) {
+      SetSecurityBundleSetting(
+          *profile_pref, is_enabled ? SecuritySettingsBundleSetting::ENHANCED
+                                    : SecuritySettingsBundleSetting::STANDARD);
+      profile_pref->SetBoolean(
+          prefs::kEnhancedProtectionEnabledViaTailoredSecurity, is_enabled);
+    }
+  } else {
+    SetSafeBrowsingState(profile_->GetPrefs(),
+                         is_enabled ? SafeBrowsingState::ENHANCED_PROTECTION
+                                    : SafeBrowsingState::STANDARD_PROTECTION,
+                         /*is_esb_enabled_by_account_integration=*/is_enabled);
+  }
+
+  if (base::FeatureList::IsEnabled(safe_browsing::kNoticeQueueForEsb)) {
+    QueueNotice(is_enabled);
+  } else {
+    DisplayDesktopDialog(browser, is_enabled);
+  }
+
 #endif
   retry_handler_->SaveRetryState(
       MessageRetryHandler::RetryState::NO_RETRY_NEEDED);
@@ -150,6 +179,59 @@ void ChromeTailoredSecurityService::OnSyncNotificationMessageRequest(
     RecordEnabledNotificationResult(TailoredSecurityNotificationResult::kShown);
   }
 }
+
+#if !BUILDFLAG(IS_ANDROID)
+void ChromeTailoredSecurityService::TriggerDialogDisplay(
+    bool is_enabled,
+    user_education::RequiredNoticePriorityHandle messaging_priority_handle) {
+  if (is_enabled) {
+    enabled_notice_handle_ = std::move(messaging_priority_handle);
+  } else {
+    disabled_notice_handle_ = std::move(messaging_priority_handle);
+  }
+  DisplayDesktopDialog(chrome::FindBrowserWithProfile(profile_), is_enabled);
+}
+
+void ChromeTailoredSecurityService::ReleaseEnabledQueueHandle() {
+  enabled_notice_handle_.Release();
+}
+
+void ChromeTailoredSecurityService::ReleaseDisabledQueueHandle() {
+  disabled_notice_handle_.Release();
+}
+
+void ChromeTailoredSecurityService::QueueNotice(bool is_enabled) {
+  // When we want to display the dialog, add it to the queue. More likely than
+  // not, there will not be other items in the queue, so it was display
+  // immediately. In edge cases, it will display after other entries in the
+  // queue have processed.
+  auto& product_messaging_controller =
+      UserEducationServiceFactory::GetForBrowserContext(profile_)
+          ->product_messaging_controller();
+
+  const auto& notice_to_queue = is_enabled ? kEnabledEnhancedBrowsingNotice
+                                           : kDisabledEnhancedBrowsingNotice;
+
+  // We reference the handle of the opposite state (e.g., if enabling, we look
+  // at the disabled handle).
+  auto& other_notice_handle =
+      is_enabled ? disabled_notice_handle_ : enabled_notice_handle_;
+
+  if (!product_messaging_controller.IsNoticeQueued(notice_to_queue)) {
+    // If the conflicting notice is currently held, release it so the new one
+    // can process.
+    if (other_notice_handle) {
+      other_notice_handle.Release();
+    }
+
+    product_messaging_controller.QueueRequiredNotice(
+        notice_to_queue,
+        base::BindOnce(&ChromeTailoredSecurityService::TriggerDialogDisplay,
+                       weak_factory_.GetWeakPtr(), is_enabled),
+        {});
+  }
+}
+#endif
 
 #if BUILDFLAG(IS_ANDROID)
 void ChromeTailoredSecurityService::DidAddTab(TabAndroid* tab,
@@ -161,7 +243,7 @@ void ChromeTailoredSecurityService::DidAddTab(TabAndroid* tab,
   TailoredSecurityTimestampUpdateCallback();
 }
 
-void ChromeTailoredSecurityService::OnTabModelAdded() {
+void ChromeTailoredSecurityService::OnTabModelAdded(TabModel* tab_model) {
   if (observed_tab_model_) {
     return;
   }
@@ -169,7 +251,7 @@ void ChromeTailoredSecurityService::OnTabModelAdded() {
   AddTabModelObserver();
 }
 
-void ChromeTailoredSecurityService::OnTabModelRemoved() {
+void ChromeTailoredSecurityService::OnTabModelRemoved(TabModel* tab_model) {
   if (!observed_tab_model_) {
     return;
   }
@@ -237,9 +319,15 @@ void ChromeTailoredSecurityService::DisplayDesktopDialog(
     Browser* browser,
     bool show_enable_modal) {
   if (show_enable_modal) {
-    dialog_manager_.ShowEnabledDialogForBrowser(browser);
+    dialog_manager_.ShowEnabledDialogForBrowser(
+        browser, base::BindOnce(
+                     &ChromeTailoredSecurityService::ReleaseEnabledQueueHandle,
+                     weak_factory_.GetWeakPtr()));
   } else {
-    dialog_manager_.ShowDisabledDialogForBrowser(browser);
+    dialog_manager_.ShowDisabledDialogForBrowser(
+        browser, base::BindOnce(
+                     &ChromeTailoredSecurityService::ReleaseDisabledQueueHandle,
+                     weak_factory_.GetWeakPtr()));
   }
 }
 #endif

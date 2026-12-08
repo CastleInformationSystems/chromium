@@ -14,7 +14,6 @@
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/stack_allocated.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/synchronization/lock.h"
 #include "base/threading/thread_checker.h"
 #include "base/trace_event/memory_allocator_dump.h"
@@ -32,7 +31,7 @@
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
-#include "ui/gfx/gpu_memory_buffer.h"
+#include "ui/gfx/gpu_memory_buffer_handle.h"
 #include "ui/gfx/native_pixmap.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -75,7 +74,23 @@ class RasterImageRepresentation;
 class MemoryTracker;
 class VideoImageRepresentation;
 class MemoryTypeTracker;
-class SharedImageFactory;
+class WebNNTensorRepresentation;
+
+// Forward declaration for SharedImageAccessStream, which is defined in
+// gpu/command_buffer/common/shared_image_usage.h.
+enum class SharedImageAccessStream;
+
+// A struct to hold parameters for shared image access. This allows passing
+// context-specific information to backings so they can determine if they
+// can support a given access request.
+struct AccessParams {
+  AccessParams();
+  ~AccessParams();
+
+  scoped_refptr<SharedContextState> context_state = nullptr;
+  wgpu::Device wgpu_device = nullptr;
+  // Other context types can be added here in the future.
+};
 
 #if BUILDFLAG(ENABLE_VULKAN)
 class VulkanImageRepresentation;
@@ -103,7 +118,8 @@ enum class SharedImageBackingType {
   kDCompSurface = 16,
   kDXGISwapChain = 17,
   kWrappedGraphiteTexture = 18,
-  kMaxValue = kWrappedGraphiteTexture
+  kDawn = 19,
+  kMaxValue = kDawn
 };
 
 #if BUILDFLAG(IS_WIN)
@@ -142,10 +158,10 @@ class GPU_GLES2_EXPORT SharedImageBacking {
   const Mailbox& mailbox() const { return mailbox_; }
   bool is_thread_safe() const { return !!lock_; }
   bool is_ref_counted() const { return is_ref_counted_; }
-  gfx::BufferUsage buffer_usage() const { return buffer_usage_.value(); }
+  std::optional<gfx::BufferUsage> buffer_usage() const { return buffer_usage_; }
   const std::string& debug_label() const { return debug_label_; }
 
-  void OnContextLost();
+  virtual void OnContextLost();
 
   // Creates SkImageInfo matching backing size, format, alpha and color space
   // for the specified `plane_index`.
@@ -162,15 +178,6 @@ class GPU_GLES2_EXPORT SharedImageBacking {
 
   // Returns the memory tracker this backing is registering memory with.
   const MemoryTracker* GetMemoryTracker() const;
-
-  // This factory is registered when creating backing to help
-  // create intermediate interop backing buffer
-  // and share resource from gl backing buffer to dawn.
-  // The factory pointer needs to be reset if the origin
-  // factory is destructed. This will handled by destructor of
-  // SharedImageRepresentationFactoryRef.
-  void RegisterImageFactory(SharedImageFactory* factory);
-  void UnregisterImageFactory();
 
   // Sets the SharedImagePoolId on the backing.
   void SetSharedImagePoolId(SharedImagePoolId pool_id);
@@ -225,10 +232,6 @@ class GPU_GLES2_EXPORT SharedImageBacking {
   virtual void CopyToGpuMemoryBufferAsync(
       base::OnceCallback<void(bool)> callback);
 
-  // Present the swap chain corresponding to this backing. Presents only if the
-  // backing is the back buffer of the swap chain. Returns true on success.
-  virtual bool PresentSwapChain();
-
   virtual void MarkForDestruction() {}
 
   // Called when secondary reference is added to the SharedImage. Used by
@@ -275,6 +278,12 @@ class GPU_GLES2_EXPORT SharedImageBacking {
   // Marks the entire image as cleared.
   void SetCleared() { SetClearedRect(gfx::Rect(size())); }
 
+  // New virtual method to check for access support based on stream and context.
+  // Backings can override this to implement context-aware selection logic.
+  // The default implementation returns true for backward compatibility.
+  virtual bool SupportsAccess(SharedImageAccessStream stream,
+                              const AccessParams& params) const;
+
  protected:
   // Used by SharedImageManager.
   friend class SharedImageManager;
@@ -313,7 +322,11 @@ class GPU_GLES2_EXPORT SharedImageBacking {
       SharedImageManager* manager,
       MemoryTypeTracker* tracker,
       const wgpu::Device& device,
-      wgpu::BackendType backend_type);
+      wgpu::BackendType backend_type,
+      scoped_refptr<SharedContextState> context_state);
+  virtual std::unique_ptr<WebNNTensorRepresentation> ProduceWebNNTensor(
+      SharedImageManager* manager,
+      MemoryTypeTracker* tracker);
   virtual std::unique_ptr<OverlayImageRepresentation> ProduceOverlay(
       SharedImageManager* manager,
       MemoryTypeTracker* tracker);
@@ -356,10 +369,10 @@ class GPU_GLES2_EXPORT SharedImageBacking {
   // Used by subclasses during destruction.
   bool have_context() const EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
-  // Used by GLTextureImageBackingFactory to get register factory.
-  SharedImageFactory* factory() {
-    DCHECK_CALLED_ON_VALID_THREAD(factory_thread_checker_);
-    return factory_;
+  void AssertLockAcquired() const {
+    if (lock_) {
+      lock_->AssertAcquired();
+    }
   }
 
   // Helper class used by subclasses to acquire |lock_| if it exists.
@@ -408,8 +421,6 @@ class GPU_GLES2_EXPORT SharedImageBacking {
 
   bool is_ref_counted_ = true;
 
-  raw_ptr<SharedImageFactory> factory_ = nullptr;
-
   // Bound to the thread on which the backing is created. The |factory_|
   // can only be used from this thread.
   THREAD_CHECKER(factory_thread_checker_);
@@ -450,6 +461,8 @@ class GPU_GLES2_EXPORT ClearTrackingSharedImageBacking
   gfx::Rect ClearedRectInternal() const EXCLUSIVE_LOCKS_REQUIRED(lock_);
   void SetClearedRectInternal(const gfx::Rect& cleared_rect)
       EXCLUSIVE_LOCKS_REQUIRED(lock_);
+  void SetClearedInternal() EXCLUSIVE_LOCKS_REQUIRED(lock_);
+  bool IsClearedInternal() const EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
  private:
   gfx::Rect cleared_rect_ GUARDED_BY(lock_);

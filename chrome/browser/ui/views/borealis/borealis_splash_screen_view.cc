@@ -7,7 +7,6 @@
 #include <memory>
 
 #include "ash/public/cpp/window_properties.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/ref_counted_memory.h"
@@ -17,8 +16,8 @@
 #include "chrome/browser/ash/borealis/borealis_service_factory.h"
 #include "chrome/browser/ash/borealis/borealis_util.h"
 #include "chrome/browser/ash/borealis/borealis_window_manager.h"
-#include "chrome/browser/ui/browser_dialogs.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/views/borealis/borealis_beta_badge.h"
 #include "chrome/grit/chrome_unscaled_resources.h"
 #include "chrome/grit/generated_resources.h"
@@ -68,7 +67,7 @@ void BorealisSplashScreenView::Show(Profile* profile) {
     // This UI has custom colors to match Steam's and those are close to ash's
     // dark mode.
     g_delegate->GetWidget()->SetColorModeOverride(
-        {ui::ColorProviderKey::ColorMode::kDark});
+        ui::ColorProviderKey::ColorMode::kDark);
   }
   g_delegate->GetWidget()->Show();
 }
@@ -88,7 +87,7 @@ BorealisSplashScreenView::BorealisSplashScreenView(Profile* profile)
   set_corner_radius(kCornerRadius);
   set_use_custom_frame(true);
   SetBackground(
-      views::CreateThemedSolidBackground(kColorBorealisSplashScreenBackground));
+      views::CreateSolidBackground(kColorBorealisSplashScreenBackground));
 
   views::LayoutProvider* provider = views::LayoutProvider::Get();
 

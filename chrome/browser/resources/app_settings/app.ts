@@ -34,7 +34,6 @@ import {createDummyApp} from './web_app_settings_utils.js';
 
 const AppElementBase = I18nMixinLit(CrLitElement);
 
-// TODO(crbug.com/40213759): Investigate end-to-end WebAppSettings tests
 export class AppElement extends AppElementBase {
   static get is() {
     return 'web-app-settings-app';
@@ -57,18 +56,10 @@ export class AppElement extends AppElementBase {
     };
   }
 
-  protected app_: App = createDummyApp();
-  protected apps_: AppMap = {};
-  protected iconUrl_: string = '';
-  protected showSearch_: boolean = false;
-
-  override willUpdate(changedProperties: PropertyValues<this>) {
-    super.willUpdate(changedProperties);
-
-    if ((changedProperties as Map<PropertyKey, unknown>).has('app_')) {
-      this.iconUrl_ = getAppIcon(this.app_);
-    }
-  }
+  protected accessor app_: App = createDummyApp();
+  protected accessor apps_: AppMap = {};
+  protected accessor iconUrl_: string = '';
+  protected accessor showSearch_: boolean = false;
 
   override connectedCallback() {
     super.connectedCallback();
@@ -112,6 +103,14 @@ export class AppElement extends AppElementBase {
     callbackRouter.onAppRemoved.addListener(this.onAppRemoved_.bind(this));
   }
 
+  override willUpdate(changedProperties: PropertyValues<this>) {
+    super.willUpdate(changedProperties);
+
+    if ((changedProperties as Map<PropertyKey, unknown>).has('app_')) {
+      this.iconUrl_ = getAppIcon(this.app_);
+    }
+  }
+
   private onAppChanged_(app: App) {
     if (app.id === this.app_.id) {
       this.app_ = app;
@@ -144,8 +143,8 @@ export class AppElement extends AppElementBase {
     return this.app_.publisherId.startsWith('isolated-app://');
   }
 
-  protected openNotificationsSystemSettings_(e: CustomEvent<{event: Event}>):
-      void {
+  protected onNotificationsSystemSettingsLinkClicked_(
+      e: CustomEvent<{event: Event}>): void {
     // A place holder href with the value "#" is used to have a compliant link.
     // This prevents the browser from navigating the window to "#"
     e.detail.event.preventDefault();

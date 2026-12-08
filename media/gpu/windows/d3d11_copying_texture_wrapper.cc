@@ -4,17 +4,23 @@
 
 #include "media/gpu/windows/d3d11_copying_texture_wrapper.h"
 
+#include "media/base/video_types.h"
 #include "media/gpu/windows/d3d11_picture_buffer.h"
+#include "ui/gfx/color_space.h"
 
 namespace media {
 
 // TODO(tmathmeyer) What D3D11 Resources do we need to do the copying?
 CopyingTexture2DWrapper::CopyingTexture2DWrapper(
     const gfx::Size& size,
+    const gfx::ColorSpace& input_color_space,
+    const gfx::ColorSpace& output_color_space,
     std::unique_ptr<Texture2DWrapper> output_wrapper,
     scoped_refptr<VideoProcessorProxy> processor,
     ComD3D11Texture2D output_texture)
     : size_(size),
+      input_color_space_(input_color_space),
+      output_color_space_(output_color_space),
       video_processor_(std::move(processor)),
       output_texture_wrapper_(std::move(output_wrapper)),
       output_texture_(std::move(output_texture)) {}
@@ -27,7 +33,6 @@ D3D11Status CopyingTexture2DWrapper::BeginSharedImageAccess() {
 }
 
 D3D11Status CopyingTexture2DWrapper::ProcessTexture(
-    const gfx::ColorSpace& input_color_space,
     scoped_refptr<gpu::ClientSharedImage>& shared_image_dest) {
   // Acquire keyed mutex for VideoProcessorBlt ops.
   D3D11Status status = output_texture_wrapper_->BeginSharedImageAccess();
@@ -41,8 +46,9 @@ D3D11Status CopyingTexture2DWrapper::ProcessTexture(
   ComD3D11VideoProcessorOutputView output_view;
   HRESULT hr = video_processor_->CreateVideoProcessorOutputView(
       output_texture_.Get(), &output_view_desc, &output_view);
-  if (!SUCCEEDED(hr))
+  if (!SUCCEEDED(hr)) {
     return {D3D11Status::Codes::kCreateVideoProcessorOutputViewFailed, hr};
+  }
 
   D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC input_view_desc = {0};
   input_view_desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
@@ -51,32 +57,23 @@ D3D11Status CopyingTexture2DWrapper::ProcessTexture(
   ComD3D11VideoProcessorInputView input_view;
   hr = video_processor_->CreateVideoProcessorInputView(
       texture_.Get(), &input_view_desc, &input_view);
-  if (!SUCCEEDED(hr))
+  if (!SUCCEEDED(hr)) {
     return {D3D11Status::Codes::kCreateVideoProcessorInputViewFailed};
+  }
 
   D3D11_VIDEO_PROCESSOR_STREAM streams = {0};
   streams.Enable = TRUE;
   streams.pInputSurface = input_view.Get();
 
-  // If the input color space has changed, or if this is the first call, then
-  // notify the video processor about it.
-  if (!previous_input_color_space_ ||
-      *previous_input_color_space_ != input_color_space) {
-    previous_input_color_space_ = input_color_space;
-
-    video_processor_->SetStreamColorSpace(input_color_space);
-    video_processor_->SetOutputColorSpace(input_color_space);
-  }
-
   hr = video_processor_->VideoProcessorBlt(output_view.Get(),
                                            0,  // output_frameno
                                            1,  // stream_count
                                            &streams);
-  if (!SUCCEEDED(hr))
+  if (!SUCCEEDED(hr)) {
     return {D3D11Status::Codes::kVideoProcessorBltFailed, hr};
+  }
 
-  return output_texture_wrapper_->ProcessTexture(input_color_space,
-                                                 shared_image_dest);
+  return output_texture_wrapper_->ProcessTexture(shared_image_dest);
 }
 
 D3D11Status CopyingTexture2DWrapper::Init(
@@ -95,6 +92,9 @@ D3D11Status CopyingTexture2DWrapper::Init(
   // it.
   texture_ = texture;
   array_slice_ = array_slice;
+
+  video_processor_->SetStreamColorSpace(input_color_space_);
+  video_processor_->SetOutputColorSpace(output_color_space_);
 
   return output_texture_wrapper_->Init(
       std::move(gpu_task_runner), std::move(get_helper_cb), output_texture_,

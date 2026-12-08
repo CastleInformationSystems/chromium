@@ -29,8 +29,10 @@ source_set("factory") {
 source_set("public") {
   deps = [
     "//base",
-    "//url",
+    "//components/password_manager/core/browser",
   ]
+
+  public_deps = [ "//url" ]
 
   sources = [ "touch_to_fill_view.h" ]
 }

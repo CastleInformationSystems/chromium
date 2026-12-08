@@ -7,7 +7,7 @@
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
 #include "chrome/browser/extensions/extension_apitest.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -25,7 +25,7 @@ using GlobalCommandsApiTest = ExtensionApiTest;
 // global and that keys beyond Ctrl+Shift+[0..9] cannot be auto-assigned by an
 // extension.
 //
-// Doesn't work in CrOS builds, http://crbug.com/619784
+// Doesn't work in CrOS builds, http://crbug.com/41258695
 #if BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_GlobalCommand DISABLED_GlobalCommand
 #else
@@ -88,7 +88,7 @@ IN_PROC_BROWSER_TEST_F(GlobalCommandsApiTest, MAYBE_GlobalDuplicatedMediaKey) {
 
   Browser* incognito_browser = CreateIncognitoBrowser();  // Ditto.
   BrowserExtensionWindowController* controller =
-      incognito_browser->extension_window_controller();
+      BrowserExtensionWindowController::From(incognito_browser);
 
   ui_controls::SendKeyPress(controller->window()->GetNativeWindow(),
                             ui::VKEY_MEDIA_NEXT_TRACK,

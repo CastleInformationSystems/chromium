@@ -7,6 +7,7 @@
 #import "ios/chrome/browser/menu/ui_bundled/action_factory.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list_observer_bridge.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_grid_mode_holder.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_grid_mode_observing.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/toolbars/tab_grid_bottom_toolbar.h"
@@ -80,13 +81,17 @@
   self.topToolbarConsumer.selectedTabsCount = _configuration.selectedItemsCount;
   self.bottomToolbarConsumer.selectedTabsCount =
       _configuration.selectedItemsCount;
-  if (_configuration.selectAllButton) {
-    [self.topToolbarConsumer configureSelectAllButtonTitle];
-  } else {
-    [self.topToolbarConsumer configureDeselectAllButtonTitle];
-  }
+  [self.topToolbarConsumer
+      configureSelectionButtonTitleSelectAll:_configuration.selectAllButton];
 
-  [self configureEditOrUndoButton];
+  if (base::FeatureList::IsEnabled(kTabSwitcherOverflowMenu)) {
+    [self.topToolbarConsumer setEditButtonEnabled:NO];
+    [self.bottomToolbarConsumer setEditButtonEnabled:NO];
+    [self.topToolbarConsumer
+        setOverflowMenuEnabled:_configuration.overflowMenuButton];
+  } else {
+    [self configureEditOrUndoButton];
+  }
 
   [self.bottomToolbarConsumer
       setNewTabButtonEnabled:_configuration.newTabButton];
@@ -95,6 +100,23 @@
   [self.bottomToolbarConsumer setDoneButtonEnabled:_configuration.doneButton];
 
   [self.topToolbarConsumer setSearchButtonEnabled:_configuration.searchButton];
+
+  BOOL pageActionMenuButtonVisible = _configuration.pageActionMenuButtonVisible;
+  [self.topToolbarConsumer
+      setPageActionMenuButtonVisible:pageActionMenuButtonVisible];
+  BOOL pageActionMenuButtonEnabled =
+      pageActionMenuButtonVisible && _configuration.pageActionMenuButtonEnabled;
+  [self.topToolbarConsumer
+      setPageActionMenuButtonEnabled:pageActionMenuButtonEnabled];
+
+  [self.topToolbarConsumer
+      setSelectTabsActionEnabled:_configuration.selectTabsButton];
+
+  [self.topToolbarConsumer
+      setCloseAllActionEnabled:_configuration.closeAllButton];
+
+  [self.topToolbarConsumer
+      setCloseOtherTabsEnabled:_configuration.closeOtherTabsButton];
 }
 
 - (void)setToolbarsButtonsDelegate:(id<TabGridToolbarsGridDelegate>)delegate {
@@ -123,6 +145,11 @@
     // because the configuration setup is skipped when disabled.
     _isDisabled = YES;
   }
+}
+
+- (void)setIncognitoToolbarsBackgroundHidden:(BOOL)hidden {
+  [self.topToolbarConsumer setIncognitoBackgroundHidden:hidden];
+  [self.bottomToolbarConsumer setIncognitoBackgroundHidden:hidden];
 }
 
 #pragma mark - WebStateListObserving
@@ -226,13 +253,13 @@
 // TODO(crbug.com/40273478): Send buttons configuration directly to the correct
 // consumer instead of send information to object when it is not necessary.
 - (void)configureEditOrUndoButton {
-  [self.topToolbarConsumer useUndoCloseAll:_configuration.undoButton];
+  CHECK(!base::FeatureList::IsEnabled(kTabSwitcherOverflowMenu));
+  [self.topToolbarConsumer useUndo:_configuration.undoButton];
   [self.bottomToolbarConsumer useUndoCloseAll:_configuration.undoButton];
 
   // TODO(crbug.com/40273478): Separate "Close All" and "Undo".
-  [self.topToolbarConsumer
-      setCloseAllButtonEnabled:_configuration.closeAllButton ||
-                               _configuration.undoButton];
+  [self.topToolbarConsumer setUndoButtonEnabled:_configuration.closeAllButton ||
+                                                _configuration.undoButton];
   [self.bottomToolbarConsumer
       setCloseAllButtonEnabled:_configuration.closeAllButton ||
                                _configuration.undoButton];
@@ -260,6 +287,19 @@
         [@[ [actionFactory actionToCloseAllTabsWithBlock:^{
           [weakButtonDelegate closeAllButtonTapped:nil];
         }] ] mutableCopy];
+
+    if (_configuration.closeOtherTabsButton) {
+      UIAction* closeOtherTabsAction =
+          [actionFactory actionToCloseAllOtherTabsWithBlock:^{
+            [weakButtonDelegate closeOtherTabsButtonTapped:nil];
+          }];
+      UIMenu* closeOtherMenu = [UIMenu menuWithTitle:@""
+                                               image:nil
+                                          identifier:nil
+                                             options:UIMenuOptionsDisplayInline
+                                            children:@[ closeOtherTabsAction ]];
+      [menuElements addObject:closeOtherMenu];
+    }
     // Disable the "Select All" option from the edit button when there are no
     // tabs in the regular tab grid. "Close All" can still be called if there
     // are inactive tabs.

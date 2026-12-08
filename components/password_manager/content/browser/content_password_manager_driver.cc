@@ -12,7 +12,9 @@
 #include "components/autofill/core/browser/logging/log_manager.h"
 #include "components/autofill/core/browser/logging/log_router.h"
 #include "components/autofill/core/common/aliases.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/form_data.h"
+#include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/unique_ids.h"
 #include "components/password_manager/content/browser/bad_message.h"
 #include "components/password_manager/content/browser/content_password_manager_driver_factory.h"
@@ -31,27 +33,18 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/url_constants.h"
 #include "mojo/public/cpp/bindings/message.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+#include "ui/gfx/geometry/rect_f.h"
 
 using autofill::mojom::FocusedFieldType;
 
 namespace password_manager {
 
 namespace {
-
-gfx::RectF TransformToRootCoordinates(
-    content::RenderFrameHost* render_frame_host,
-    const gfx::RectF& bounds_in_frame_coordinates) {
-  content::RenderWidgetHostView* rwhv = render_frame_host->GetView();
-  if (!rwhv)
-    return bounds_in_frame_coordinates;
-  return gfx::RectF(rwhv->TransformPointToRootCoordSpaceF(
-                        bounds_in_frame_coordinates.origin()),
-                    bounds_in_frame_coordinates.size());
-}
 
 void LogSiteIsolationMetricsForSubmittedForm(
     content::RenderFrameHost* render_frame_host) {
@@ -180,17 +173,30 @@ int ContentPasswordManagerDriver::GetFrameId() const {
   return render_frame_host_->GetFrameTreeNodeId().value();
 }
 
-void ContentPasswordManagerDriver::SetPasswordFillData(
+gfx::RectF ContentPasswordManagerDriver::TransformToRootCoordinates(
+    const gfx::RectF& bounds_in_frame_coordinates) {
+  content::RenderWidgetHostView* rwhv = render_frame_host_->GetView();
+  if (!rwhv) {
+    return bounds_in_frame_coordinates;
+  }
+  return gfx::RectF(rwhv->TransformPointToRootCoordSpaceF(
+                        bounds_in_frame_coordinates.origin()),
+                    bounds_in_frame_coordinates.size());
+}
+
+void ContentPasswordManagerDriver::PropagateFillDataOnParsingCompletion(
     const autofill::PasswordFormFillData& form_data) {
   password_autofill_manager_.OnAddPasswordFillData(form_data);
   if (const auto& agent = GetPasswordAutofillAgent()) {
-    agent->SetPasswordFillData(autofill::MaybeClearPasswordValues(form_data));
+    agent->ApplyFillDataOnParsingCompletion(
+        autofill::MaybeClearPasswordValues(form_data));
   }
 }
 
-void ContentPasswordManagerDriver::InformNoSavedCredentials() {
+void ContentPasswordManagerDriver::InformNoSavedCredentials(
+    bool should_show_popup_without_passwords) {
   if (const auto& agent = GetPasswordAutofillAgent()) {
-    agent->InformNoSavedCredentials();
+    agent->InformNoSavedCredentials(should_show_popup_without_passwords);
   }
 }
 
@@ -235,24 +241,40 @@ void ContentPasswordManagerDriver::FocusNextFieldAfterPasswords() {
 }
 
 void ContentPasswordManagerDriver::FillField(
+    autofill::FieldRendererId triggering_field_id,
     const std::u16string& value,
-    autofill::AutofillSuggestionTriggerSource suggestion_source) {
+    autofill::FieldPropertiesFlags field_flags,
+    base::OnceCallback<void(bool)> success_callback) {
   if (const auto& agent = GetPasswordAutofillAgent()) {
-    LogFilledFieldType();
-    agent->FillField(last_triggering_field_id_, value, suggestion_source);
+    agent->FillField(triggering_field_id, value, field_flags,
+                     std::move(success_callback));
   }
 }
 
-void ContentPasswordManagerDriver::SubmitChangePasswordForm(
+void ContentPasswordManagerDriver::TriggerPasswordRecoverySuggestions(
+    autofill::FieldRendererId field_id) {
+  autofill::AutofillDriver* autofill_driver =
+      autofill::ContentAutofillDriver::GetForRenderFrameHost(
+          render_frame_host_);
+  if (!autofill_driver) {
+    return;
+  }
+  autofill_driver->RendererShouldTriggerSuggestions(
+      /*field_id=*/{.frame_token = autofill_driver->GetFrameToken(),
+                    .renderer_id = field_id},
+      autofill::AutofillSuggestionTriggerSource::kProactivePasswordRecovery);
+}
+
+void ContentPasswordManagerDriver::FillChangePasswordForm(
     autofill::FieldRendererId password_element_id,
     autofill::FieldRendererId new_password_element_id,
     autofill::FieldRendererId confirm_password_element_id,
     const std::u16string& old_password,
     const std::u16string& new_password,
-    base::OnceCallback<void(const autofill::FormData&)> form_data_callback) {
+    base::OnceCallback<void(const std::optional<autofill::FormData>&)>
+        form_data_callback) {
   if (const auto& agent = GetPasswordAutofillAgent()) {
-    LogFilledFieldType();
-    agent->SubmitChangePasswordForm(
+    agent->FillChangePasswordForm(
         password_element_id, new_password_element_id,
         confirm_password_element_id, old_password, new_password,
         base::BindOnce(
@@ -265,7 +287,6 @@ void ContentPasswordManagerDriver::FillSuggestion(
     const std::u16string& username,
     const std::u16string& password,
     base::OnceCallback<void(bool)> success_callback) {
-  LogFilledFieldType();
   GetPasswordAutofillAgent()->FillPasswordSuggestion(
       username, password, std::move(success_callback));
 }
@@ -276,7 +297,6 @@ void ContentPasswordManagerDriver::FillSuggestionById(
     const std::u16string& username,
     const std::u16string& password,
     autofill::AutofillSuggestionTriggerSource suggestion_source) {
-  LogFilledFieldType();
   GetPasswordAutofillAgent()->FillPasswordSuggestionById(
       username_element_id, password_element_id, username, password,
       suggestion_source);
@@ -286,7 +306,6 @@ void ContentPasswordManagerDriver::FillIntoFocusedField(
     bool is_password,
     const std::u16string& credential) {
   if (const auto& agent = GetPasswordAutofillAgent()) {
-    LogFilledFieldType();
     agent->FillIntoFocusedField(is_password, credential);
   }
 }
@@ -361,6 +380,18 @@ bool ContentPasswordManagerDriver::IsInPrimaryMainFrame() const {
   return render_frame_host_->IsInPrimaryMainFrame();
 }
 
+bool ContentPasswordManagerDriver::IsNestedWithinFencedFrame() const {
+  return render_frame_host_->IsNestedWithinFencedFrame();
+}
+
+bool ContentPasswordManagerDriver::IsDirectChildOfPrimaryMainFrame() const {
+  // If it has no parent, returns `false` by default.
+  if (!render_frame_host_->GetParent()) {
+    return false;
+  }
+  return render_frame_host_->GetParent()->IsInPrimaryMainFrame();
+}
+
 bool ContentPasswordManagerDriver::CanShowAutofillUi() const {
   // Don't show AutofillUi for inactive RenderFrameHost.
   return render_frame_host_->IsActive();
@@ -368,6 +399,25 @@ bool ContentPasswordManagerDriver::CanShowAutofillUi() const {
 
 const GURL& ContentPasswordManagerDriver::GetLastCommittedURL() const {
   return render_frame_host_->GetLastCommittedURL();
+}
+
+const url::Origin& ContentPasswordManagerDriver::GetLastCommittedOrigin()
+    const {
+  return render_frame_host_->GetLastCommittedOrigin();
+}
+
+void ContentPasswordManagerDriver::CheckViewAreaVisible(
+    autofill::FieldRendererId field_id,
+    base::OnceCallback<void(bool)> callback) {
+  if (const auto& agent = GetPasswordAutofillAgent()) {
+    agent->CheckViewAreaVisible(field_id, std::move(callback));
+  }
+}
+
+autofill::AutofillDriver* ContentPasswordManagerDriver::GetAutofillDriver()
+    const {
+  return autofill::ContentAutofillDriver::GetForRenderFrameHost(
+      render_frame_host());
 }
 
 void ContentPasswordManagerDriver::AnnotateFieldsWithParsingResult(
@@ -578,32 +628,10 @@ void ContentPasswordManagerDriver::ShowPasswordSuggestions(
         "form.fields.size()!");
   }
 
-  last_triggering_field_id_ = request.element_id;
-
-  base::OnceClosure show_with_autofill_manager_cb = base::BindOnce(
-      &PasswordAutofillManager::OnShowPasswordSuggestions,
-      GetPasswordAutofillManager()->GetWeakPtr(), request.element_id,
-      request.trigger_source, request.text_direction, request.typed_username,
-      ShowWebAuthnCredentials(request.show_webauthn_credentials),
-      TransformToRootCoordinates(render_frame_host_, request.bounds));
 #if !BUILDFLAG(IS_ANDROID)
-  std::move(show_with_autofill_manager_cb).Run();
+  GetPasswordAutofillManager()->ShowSuggestions(request.field);
 #else
-  client_->ShowKeyboardReplacingSurface(
-      this,
-      PasswordFillingParams(request.form_data, request.username_field_index,
-                            request.password_field_index, request.element_id),
-      request.show_webauthn_credentials,
-      base::BindOnce(
-          [](base::OnceClosure cb, bool shown) {
-            if (shown) {
-              // UI shown by `client_`, all done.
-              return;
-            }
-            // Otherwise, show with PasswordAutofillManager.
-            std::move(cb).Run();
-          },
-          std::move(show_with_autofill_manager_cb)));
+  GetPasswordAutofillManager()->ShowKeyboardReplacingSurface(request);
 #endif  // !BUILDFLAG(IS_ANDROID)
 }
 
@@ -636,14 +664,6 @@ void ContentPasswordManagerDriver::LogFirstFillingResult(
           render_frame_host_))
     return;
   GetPasswordManager()->LogFirstFillingResult(this, form_renderer_id, result);
-}
-
-void ContentPasswordManagerDriver::LogFilledFieldType() {
-  bool field_classified_as_target_filling_password =
-      GetPasswordManager()->GetPasswordFormCache()->GetPasswordForm(
-          this, last_triggering_field_id_);
-  base::UmaHistogramBoolean("Autofill.FilledFieldType.Password",
-                            field_classified_as_target_filling_password);
 }
 
 const mojo::AssociatedRemote<autofill::mojom::AutofillAgent>&
@@ -681,8 +701,9 @@ ContentPasswordManagerDriver::GetPasswordGenerationAgent() {
 }
 
 void ContentPasswordManagerDriver::OnChangePasswordFormFilled(
-    base::OnceCallback<void(const autofill::FormData&)> form_data_callback,
-    const autofill::FormData& raw_form) {
+    base::OnceCallback<void(const std::optional<autofill::FormData>&)>
+        form_data_callback,
+    const std::optional<autofill::FormData>& raw_form) {
   if (!password_manager::bad_message::CheckFrameNotPrerendering(
           render_frame_host_)) {
     return;
@@ -693,9 +714,10 @@ void ContentPasswordManagerDriver::OnChangePasswordFormFilled(
   if (!HasValidURL(render_frame_host_)) {
     return;
   }
-
   std::move(form_data_callback)
-      .Run(GetFormWithFrameAndFormMetaData(render_frame_host_, raw_form));
+      .Run(raw_form ? GetFormWithFrameAndFormMetaData(render_frame_host_,
+                                                      raw_form.value())
+                    : raw_form);
 }
 
 }  // namespace password_manager

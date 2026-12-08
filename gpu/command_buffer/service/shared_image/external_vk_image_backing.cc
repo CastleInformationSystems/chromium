@@ -2,21 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "gpu/command_buffer/service/shared_image/external_vk_image_backing.h"
 
 #include <utility>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/bits.h"
+#include "base/compiler_specific.h"
 #include "base/memory/raw_ptr.h"
-#include "base/not_fatal_until.h"
+#include "base/notimplemented.h"
 #include "build/build_config.h"
-#include "components/viz/common/resources/resource_sizes.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/gl_utils.h"
@@ -28,7 +24,6 @@
 #include "gpu/command_buffer/service/shared_image/shared_image_gl_utils.h"
 #include "gpu/command_buffer/service/shared_image/skia_gl_image_representation.h"
 #include "gpu/command_buffer/service/skia_utils.h"
-#include "gpu/ipc/common/vulkan_ycbcr_info.h"
 #include "gpu/vulkan/vma_wrapper.h"
 #include "gpu/vulkan/vulkan_command_buffer.h"
 #include "gpu/vulkan/vulkan_command_pool.h"
@@ -50,7 +45,7 @@
 #include "third_party/skia/include/gpu/ganesh/vk/GrVkTypes.h"
 #include "third_party/skia/include/gpu/vk/VulkanMutableTextureState.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
-#include "ui/gfx/buffer_format_util.h"
+#include "ui/gfx/buffer_types.h"
 #include "ui/gl/buildflags.h"
 #include "ui/gl/gl_context.h"
 #include "ui/gl/gl_utils.h"
@@ -155,6 +150,7 @@ void WaitSemaphoresOnGrContext(GrDirectContext* gr_context,
 // static
 std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::Create(
     scoped_refptr<SharedContextState> context_state,
+    bool enable_webgpu_on_vk_via_gl_interop,
     VulkanCommandPool* command_pool,
     const Mailbox& mailbox,
     viz::SharedImageFormat format,
@@ -208,7 +204,7 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::Create(
     VkFormat vk_format = ToVkFormat(format, plane);
 
     auto it = image_usage_cache.find(vk_format);
-    CHECK(it != image_usage_cache.end(), base::NotFatalUntil::M130);
+    CHECK(it != image_usage_cache.end());
     auto vk_tiling_usage = it->second;
 
     // Requested usage flags must be supported.
@@ -239,11 +235,13 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::Create(
 
   bool use_separate_gl_texture =
       UseSeparateGLTexture(context_state.get(), format);
+  DCHECK(!enable_webgpu_on_vk_via_gl_interop || !use_separate_gl_texture);
   auto backing = std::make_unique<ExternalVkImageBacking>(
       base::PassKey<ExternalVkImageBacking>(), mailbox, format, size,
       color_space, surface_origin, alpha_type, usage, std::move(debug_label),
       estimated_size, std::move(context_state), std::move(textures),
-      command_pool, use_separate_gl_texture);
+      command_pool, use_separate_gl_texture,
+      enable_webgpu_on_vk_via_gl_interop);
 
   if (!pixel_data.empty()) {
     auto image_info = backing->AsSkImageInfo();
@@ -265,6 +263,7 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::Create(
 // static
 std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::CreateFromGMB(
     scoped_refptr<SharedContextState> context_state,
+    bool enable_webgpu_on_vk_via_gl_interop,
     VulkanCommandPool* command_pool,
     const Mailbox& mailbox,
     gfx::GpuMemoryBufferHandle handle,
@@ -276,9 +275,10 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::CreateFromGMB(
     SharedImageUsageSet usage,
     std::string debug_label,
     std::optional<gfx::BufferUsage> buffer_usage) {
-  if (!gpu::IsImageSizeValidForGpuMemoryBufferFormat(size,
-                                                     ToBufferFormat(format))) {
-    DLOG(ERROR) << "Invalid image size for format.";
+  // TOOD(hitawala): Move this size check to IsSupported.
+  if (!IsSizeForBufferHandleValid(size, format)) {
+    LOG(ERROR) << "Invalid image size " << size.ToString() << " for "
+               << format.ToString();
     return nullptr;
   }
 
@@ -308,12 +308,13 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::CreateFromGMB(
 
   bool use_separate_gl_texture =
       UseSeparateGLTexture(context_state.get(), format);
+  DCHECK(!enable_webgpu_on_vk_via_gl_interop || !use_separate_gl_texture);
   auto backing = std::make_unique<ExternalVkImageBacking>(
       base::PassKey<ExternalVkImageBacking>(), mailbox, format, size,
       color_space, surface_origin, alpha_type, usage, std::move(debug_label),
       estimated_size, std::move(context_state), std::move(textures),
-      command_pool, use_separate_gl_texture, std::move(handle),
-      std::move(buffer_usage));
+      command_pool, use_separate_gl_texture, enable_webgpu_on_vk_via_gl_interop,
+      std::move(handle), std::move(buffer_usage));
   backing->SetCleared();
   return backing;
 }
@@ -321,6 +322,7 @@ std::unique_ptr<ExternalVkImageBacking> ExternalVkImageBacking::CreateFromGMB(
 std::unique_ptr<ExternalVkImageBacking>
 ExternalVkImageBacking::CreateWithPixmap(
     scoped_refptr<SharedContextState> context_state,
+    bool enable_webgpu_on_vk_via_gl_interop,
     VulkanCommandPool* command_pool,
     const Mailbox& mailbox,
     viz::SharedImageFormat format,
@@ -334,7 +336,6 @@ ExternalVkImageBacking::CreateWithPixmap(
     gfx::BufferUsage buffer_usage) {
 #if BUILDFLAG(IS_OZONE)
   // Create a pixmap.
-  gfx::BufferFormat buffer_format = ToBufferFormat(format);
   VulkanDeviceQueue* device_queue = nullptr;
   if (context_state->vk_context_provider()) {
     device_queue = context_state->vk_context_provider()->GetDeviceQueue();
@@ -342,23 +343,21 @@ ExternalVkImageBacking::CreateWithPixmap(
   scoped_refptr<gfx::NativePixmap> pixmap =
       ui::OzonePlatform::GetInstance()
           ->GetSurfaceFactoryOzone()
-          ->CreateNativePixmap(surface_handle, device_queue, size,
-                               buffer_format, buffer_usage);
+          ->CreateNativePixmap(surface_handle, device_queue, size, format,
+                               buffer_usage);
   if (!pixmap) {
     DLOG(ERROR) << "Failed to create native pixmap";
     return nullptr;
   }
 
   // Create a handle from pixmap.
-  gfx::GpuMemoryBufferHandle handle;
-  handle.type = gfx::GpuMemoryBufferType::NATIVE_PIXMAP;
-  handle.native_pixmap_handle = pixmap->ExportHandle();
+  gfx::GpuMemoryBufferHandle handle(pixmap->ExportHandle());
 
   // Create backing from the handle.
-  return CreateFromGMB(std::move(context_state), command_pool, mailbox,
-                       std::move(handle), format, size, color_space,
-                       surface_origin, alpha_type, usage,
-                       std::move(debug_label));
+  return CreateFromGMB(
+      std::move(context_state), enable_webgpu_on_vk_via_gl_interop,
+      command_pool, mailbox, std::move(handle), format, size, color_space,
+      surface_origin, alpha_type, usage, std::move(debug_label));
 #else
   return nullptr;
 #endif  // BUILDFLAG(IS_OZONE)
@@ -379,6 +378,7 @@ ExternalVkImageBacking::ExternalVkImageBacking(
     std::vector<TextureHolderVk> vk_textures,
     VulkanCommandPool* command_pool,
     bool use_separate_gl_texture,
+    bool enable_webgpu_on_vk_via_gl_interop,
     gfx::GpuMemoryBufferHandle handle,
     std::optional<gfx::BufferUsage> buffer_usage)
     : ClearTrackingSharedImageBacking(mailbox,
@@ -395,15 +395,16 @@ ExternalVkImageBacking::ExternalVkImageBacking(
       context_state_(std::move(context_state)),
       vk_textures_(std::move(vk_textures)),
       command_pool_(command_pool),
-      use_separate_gl_texture_(use_separate_gl_texture) {
+      use_separate_gl_texture_(use_separate_gl_texture),
+      enable_webgpu_on_vk_via_gl_interop_(enable_webgpu_on_vk_via_gl_interop) {
 #if BUILDFLAG(IS_OZONE)
   if (!handle.is_null()) {
     // Create a pixmap is there is a valid handle.
     pixmap_ = ui::OzonePlatform::GetInstance()
                   ->GetSurfaceFactoryOzone()
                   ->CreateNativePixmapFromHandle(
-                      kNullSurfaceHandle, size, ToBufferFormat(format),
-                      std::move(handle.native_pixmap_handle));
+                      kNullSurfaceHandle, size, format,
+                      std::move(handle).native_pixmap_handle());
   }
 #endif  // BUILDFLAG(IS_OZONE)
 }
@@ -473,8 +474,10 @@ bool ExternalVkImageBacking::BeginAccess(
   }
 
   if (readonly && !reads_in_progress_) {
-    UpdateContent(kInVkImage);
-    if (!gl_textures_.empty()) {
+    if (!is_updating_content_) {
+      UpdateContent(kInVkImage);
+    }
+    if (!gl_textures_.empty() && !is_updating_content_) {
       UpdateContent(kInGLTexture);
     }
   }
@@ -516,32 +519,64 @@ bool ExternalVkImageBacking::BeginAccess(
     // since the Vulkan usage will not provide semaphore for EndAccess() call,
     // if ProduceGL*() is never called. In this case, image layout and queue
     // family will not be ready for GL access as well.
-    auto* gr_context = context_state()->gr_context();
-    for (auto& vk_texture : vk_textures_) {
-      gr_context->setBackendTextureState(
-          vk_texture.backend_texture,
-          skgpu::MutableTextureStates::MakeVulkan(
-              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-              VK_QUEUE_FAMILY_EXTERNAL));
-    }
 
     ExternalSemaphore external_semaphore =
         external_semaphore_pool()->GetOrCreateSemaphore();
-    GrBackendSemaphore semaphore =
-        GrBackendSemaphores::MakeVk(external_semaphore.GetVkSemaphore());
 
-    GrFlushInfo flush_info;
-    flush_info.fNumSemaphores = 1;
-    flush_info.fSignalSemaphores = &semaphore;
+#if BUILDFLAG(USE_WEBGPU_ON_VULKAN_VIA_GL_INTEROP)
+    if (enable_webgpu_on_vk_via_gl_interop()) {
+      auto command_buffer = command_pool_->CreatePrimaryCommandBuffer();
+      CHECK(command_buffer);
+      {
+        ScopedSingleUseCommandBufferRecorder recorder(*command_buffer);
 
-    if (gr_context->flush(flush_info) != GrSemaphoresSubmitted::kYes) {
-      LOG(ERROR) << "Failed to create a signaled semaphore";
-      return false;
-    }
+        for (auto& vk_texture : vk_textures_) {
+          GrVkImageInfo image_info = vk_texture.GetGrVkImageInfo();
 
-    if (!gr_context->submit()) {
-      LOG(ERROR) << "Failed GrContext submit";
-      return false;
+          command_buffer->TransitionImageLayout(
+              image_info.fImage, image_info.fImageLayout,
+              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED,
+              VK_QUEUE_FAMILY_EXTERNAL);
+
+          vk_texture.backend_texture.setMutableState(
+              skgpu::MutableTextureStates::MakeVulkan(
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                  VK_QUEUE_FAMILY_EXTERNAL));
+        }
+      }
+
+      auto vk_semaphore = external_semaphore.GetVkSemaphore();
+      command_buffer->Submit(0, nullptr, 1, &vk_semaphore);
+      fence_helper()->EnqueueVulkanObjectCleanupForSubmittedWork(
+          std::move(command_buffer));
+    } else
+#endif
+    {
+      auto* gr_context = context_state()->gr_context();
+      for (auto& vk_texture : vk_textures_) {
+        gr_context->setBackendTextureState(
+            vk_texture.backend_texture,
+            skgpu::MutableTextureStates::MakeVulkan(
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_QUEUE_FAMILY_EXTERNAL));
+      }
+
+      GrBackendSemaphore semaphore =
+          GrBackendSemaphores::MakeVk(external_semaphore.GetVkSemaphore());
+
+      GrFlushInfo flush_info;
+      flush_info.fNumSemaphores = 1;
+      flush_info.fSignalSemaphores = &semaphore;
+
+      if (gr_context->flush(flush_info) != GrSemaphoresSubmitted::kYes) {
+        LOG(ERROR) << "Failed to create a signaled semaphore";
+        return false;
+      }
+
+      if (!gr_context->submit()) {
+        LOG(ERROR) << "Failed GrContext submit";
+        return false;
+      }
     }
 
     external_semaphores->push_back(std::move(external_semaphore));
@@ -676,10 +711,7 @@ scoped_refptr<gfx::NativePixmap> ExternalVkImageBacking::GetNativePixmap() {
 
 gfx::GpuMemoryBufferHandle ExternalVkImageBacking::GetGpuMemoryBufferHandle() {
 #if BUILDFLAG(IS_OZONE)
-  gfx::GpuMemoryBufferHandle handle;
-  handle.type = gfx::GpuMemoryBufferType::NATIVE_PIXMAP;
-  handle.native_pixmap_handle = pixmap_->ExportHandle();
-  return handle;
+  return gfx::GpuMemoryBufferHandle(pixmap_->ExportHandle());
 #else
   NOTREACHED() << "Illegal access to GetGpuMemoryBufferHandle for non OZONE "
                   "platforms from this backing.";
@@ -789,7 +821,7 @@ bool ExternalVkImageBacking::CreateGLTexture(bool is_passthrough,
                                memory_fd.release());
 #elif BUILDFLAG(IS_WIN)
     auto memory_handle = vulkan_image->GetMemoryHandle();
-    if (!memory_handle.IsValid()) {
+    if (!memory_handle.is_valid()) {
       return false;
     }
     memory_object.emplace(api);
@@ -950,6 +982,11 @@ ExternalVkImageBacking::ProduceOverlay(SharedImageManager* manager,
 }
 
 void ExternalVkImageBacking::UpdateContent(uint32_t content_flags) {
+  // This flag is used in order to avoid infinite recursion for cases when
+  // ::BeginAccess() will call UpdateContent(kInGLTexture) which would call
+  // ::CopyPixelsFromVkImageToGLTexture, which now will call ReadbackToMemory,
+  // which will call ::BeginAccess() again.
+  base::AutoReset<bool> auto_reset(&is_updating_content_, true);
   // Only support one backing for now.
   DCHECK(content_flags == kInVkImage || content_flags == kInGLTexture);
 
@@ -984,8 +1021,8 @@ ExternalVkImageBacking::GetMapPlaneData() const {
     // Ensure that the start of the next plane is 4 byte aligned. For all
     // multi-planar formats the max texel block size is 4 bytes so this will
     // always satisfy the next planes alignment requirement.
-    size_t plane_bytes = data.back().image_info.computeMinByteSize();
-    base::bits::AlignUp<size_t>(plane_bytes, 4u);
+    size_t plane_bytes = base::bits::AlignUp<size_t>(
+        data.back().image_info.computeMinByteSize(), 4u);
 
     total_data_bytes += plane_bytes;
   }
@@ -997,224 +1034,56 @@ void ExternalVkImageBacking::CopyPixelsFromGLTextureToVkImage() {
   DCHECK(use_separate_gl_texture());
   DCHECK_EQ(vk_textures_.size(), gl_textures_.size());
 
-  // Make sure GrContext is not using GL. So we don't need reset GrContext
-  DCHECK(!context_state_->GrContextIsGL());
-
-  // Make sure a gl context is current, since textures are shared between all gl
-  // contexts, we don't care which gl context is current.
   if (!MakeGLContextCurrent()) {
     return;
   }
 
   auto [plane_data, total_data_bytes] = GetMapPlaneData();
-  VkBufferCreateInfo buffer_create_info = {
-      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-      .size = total_data_bytes,
-      .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-  };
+  std::vector<uint8_t> cpu_buffer(total_data_bytes);
 
-  VmaAllocator allocator =
-      context_state()->vk_context_provider()->GetDeviceQueue()->vma_allocator();
-  VkBuffer stage_buffer = VK_NULL_HANDLE;
-  VmaAllocation stage_allocation = VK_NULL_HANDLE;
-  VkResult result = vma::CreateBuffer(allocator, &buffer_create_info,
-                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                      0, &stage_buffer, &stage_allocation);
-  if (result != VK_SUCCESS) {
-    DLOG(ERROR) << "vkCreateBuffer() failed." << result;
-    return;
-  }
-
-  absl::Cleanup destroy_buffer = [&]() {
-    vma::DestroyBuffer(allocator, stage_buffer, stage_allocation);
-  };
-
-  void* buffer = nullptr;
-  result = vma::MapMemory(allocator, stage_allocation, &buffer);
-  if (result != VK_SUCCESS) {
-    DLOG(ERROR) << "vma::MapMemory() failed. " << result;
-    return;
-  }
-
+  std::vector<SkPixmap> pixmaps;
   for (size_t plane = 0; plane < vk_textures_.size(); ++plane) {
     auto& sk_image_info = plane_data[plane].image_info;
-    uint8_t* memory = static_cast<uint8_t*>(buffer) + plane_data[plane].offset;
-    SkPixmap pixmap(sk_image_info, memory, sk_image_info.minRowBytes());
+    uint8_t* memory = UNSAFE_TODO(cpu_buffer.data() + plane_data[plane]).offset;
+    pixmaps.emplace_back(sk_image_info, memory, sk_image_info.minRowBytes());
 
-    if (!gl_textures_[plane].ReadbackToMemory(pixmap)) {
+    if (!gl_textures_[plane].ReadbackToMemory(pixmaps.back())) {
       DLOG(ERROR) << "GL readback failed";
-      vma::UnmapMemory(allocator, stage_allocation);
       return;
     }
   }
 
-  vma::UnmapMemory(allocator, stage_allocation);
-
-  std::vector<ExternalSemaphore> external_semaphores;
-  if (!BeginAccessInternal(/*readonly=*/false, &external_semaphores)) {
-    DLOG(ERROR) << "BeginAccess() failed.";
-    return;
+  if (!UploadToVkImage(pixmaps)) {
+    DLOG(ERROR) << "UploadToVkImage failed";
   }
-
-  // Everything was successful so `stage_buffer` + `stage_allocation` ownership
-  // will be passed to EnqueueBufferCleanupForSubmittedWork().
-  std::move(destroy_buffer).Cancel();
-
-  auto command_buffer = command_pool_->CreatePrimaryCommandBuffer();
-  CHECK(command_buffer);
-  {
-    ScopedSingleUseCommandBufferRecorder recorder(*command_buffer);
-
-    for (size_t plane = 0; plane < vk_textures_.size(); ++plane) {
-      GrVkImageInfo image_info = vk_textures_[plane].GetGrVkImageInfo();
-      if (image_info.fImageLayout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
-        command_buffer->TransitionImageLayout(
-            image_info.fImage, image_info.fImageLayout,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        GrBackendTextures::SetVkImageLayout(
-            &vk_textures_[plane].backend_texture,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-      }
-
-      auto& sk_image_info = plane_data[plane].image_info;
-      command_buffer->CopyBufferToImage(
-          stage_buffer, image_info.fImage, sk_image_info.width(),
-          sk_image_info.height(), sk_image_info.width(), sk_image_info.height(),
-          plane_data[plane].offset);
-    }
-  }
-
-  if (!need_synchronization()) {
-    DCHECK(external_semaphores.empty());
-    command_buffer->Submit(0, nullptr, 0, nullptr);
-    EndAccessInternal(/*readonly=*/false, ExternalSemaphore());
-
-    fence_helper()->EnqueueVulkanObjectCleanupForSubmittedWork(
-        std::move(command_buffer));
-    fence_helper()->EnqueueBufferCleanupForSubmittedWork(stage_buffer,
-                                                         stage_allocation);
-    return;
-  }
-
-  std::vector<VkSemaphore> begin_access_semaphores;
-  begin_access_semaphores.reserve(external_semaphores.size());
-  for (auto& external_semaphore : external_semaphores) {
-    begin_access_semaphores.emplace_back(external_semaphore.GetVkSemaphore());
-  }
-
-  auto end_access_semaphore = external_semaphore_pool()->GetOrCreateSemaphore();
-  VkSemaphore vk_end_access_semaphore = end_access_semaphore.GetVkSemaphore();
-  command_buffer->Submit(begin_access_semaphores.size(),
-                         begin_access_semaphores.data(), 1,
-                         &vk_end_access_semaphore);
-
-  EndAccessInternal(/*readonly=*/false, std::move(end_access_semaphore));
-  // |external_semaphores| have been waited on and can be reused when submitted
-  // GPU work is done.
-  ReturnPendingSemaphoresWithFenceHelper(std::move(external_semaphores));
-
-  fence_helper()->EnqueueVulkanObjectCleanupForSubmittedWork(
-      std::move(command_buffer));
-  fence_helper()->EnqueueBufferCleanupForSubmittedWork(stage_buffer,
-                                                       stage_allocation);
 }
 
 void ExternalVkImageBacking::CopyPixelsFromVkImageToGLTexture() {
   DCHECK(use_separate_gl_texture());
   DCHECK_EQ(vk_textures_.size(), gl_textures_.size());
 
-  // Make sure GrContext is not using GL. So we don't need reset GrContext
-  DCHECK(!context_state_->GrContextIsGL());
-
-  // Make sure a gl context is current, since textures are shared between all gl
-  // contexts, we don't care which gl context is current.
   if (!MakeGLContextCurrent()) {
     return;
   }
 
   auto [plane_data, total_data_bytes] = GetMapPlaneData();
-  VkBufferCreateInfo buffer_create_info = {
-      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-      .size = total_data_bytes,
-      .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-  };
+  std::vector<uint8_t> cpu_buffer(total_data_bytes);
 
-  VmaAllocator allocator =
-      context_state()->vk_context_provider()->GetDeviceQueue()->vma_allocator();
-  VkBuffer stage_buffer = VK_NULL_HANDLE;
-  VmaAllocation stage_allocation = VK_NULL_HANDLE;
-  VkResult result = vma::CreateBuffer(allocator, &buffer_create_info,
-                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                      0, &stage_buffer, &stage_allocation);
-  if (result != VK_SUCCESS) {
-    DLOG(ERROR) << "vkCreateBuffer() failed." << result;
-    return;
-  }
-
-  absl::Cleanup destroy_buffer = [&]() {
-    vma::DestroyBuffer(allocator, stage_buffer, stage_allocation);
-  };
-
-  // ReadPixelsWithCallback() is only called for separate texture.
-  DCHECK(!need_synchronization());
-
-  std::vector<ExternalSemaphore> external_semaphores;
-  if (!BeginAccessInternal(/*readonly=*/true, &external_semaphores)) {
-    DLOG(ERROR) << "BeginAccess() failed.";
-    return;
-  }
-  DCHECK(external_semaphores.empty());
-
-  auto command_buffer = command_pool_->CreatePrimaryCommandBuffer();
-  CHECK(command_buffer);
-  {
-    ScopedSingleUseCommandBufferRecorder recorder(*command_buffer);
-
-    for (size_t plane = 0; plane < vk_textures_.size(); ++plane) {
-      GrVkImageInfo image_info = vk_textures_[plane].GetGrVkImageInfo();
-      if (image_info.fImageLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
-        command_buffer->TransitionImageLayout(
-            image_info.fImage, image_info.fImageLayout,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        GrBackendTextures::SetVkImageLayout(
-            &vk_textures_[plane].backend_texture,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-      }
-
-      auto& sk_image_info = plane_data[plane].image_info;
-      command_buffer->CopyImageToBuffer(
-          stage_buffer, image_info.fImage, sk_image_info.width(),
-          sk_image_info.height(), sk_image_info.width(), sk_image_info.height(),
-          plane_data[plane].offset);
-    }
-  }
-
-  command_buffer->Submit(0, nullptr, 0, nullptr);
-  command_buffer->Wait(UINT64_MAX);
-  command_buffer->Destroy();
-  EndAccessInternal(/*readonly=*/true, ExternalSemaphore());
-
-  void* buffer = nullptr;
-  result = vma::MapMemory(allocator, stage_allocation, &buffer);
-  if (result != VK_SUCCESS) {
-    DLOG(ERROR) << "vma::MapMemory() failed. " << result;
-    return;
-  }
-
+  std::vector<SkPixmap> pixmaps;
   for (size_t plane = 0; plane < vk_textures_.size(); ++plane) {
     auto& sk_image_info = plane_data[plane].image_info;
-    uint8_t* memory = static_cast<uint8_t*>(buffer) + plane_data[plane].offset;
-    SkPixmap pixmap(sk_image_info, memory, sk_image_info.minRowBytes());
-    if (!gl_textures_[plane].UploadFromMemory(pixmap)) {
-      DLOG(ERROR) << "GL upload failed";
-    }
+    uint8_t* memory = UNSAFE_TODO(cpu_buffer.data() + plane_data[plane]).offset;
+    pixmaps.emplace_back(sk_image_info, memory, sk_image_info.minRowBytes());
   }
 
-  vma::UnmapMemory(allocator, stage_allocation);
+  if (!ReadbackToMemory(pixmaps)) {
+    DLOG(ERROR) << "ReadbackToMemory failed";
+    return;
+  }
+
+  if (!UploadToGLTexture(pixmaps)) {
+    DLOG(ERROR) << "UploadToGLTexture failed";
+  }
 }
 
 bool ExternalVkImageBacking::UploadToVkImage(

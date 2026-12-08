@@ -26,9 +26,9 @@
 #include "third_party/blink/renderer/core/editing/editing_utilities.h"
 
 #include <array>
+#include <string_view>
 
 #include "base/trace_event/trace_event.h"
-#include "third_party/blink/renderer/core/clipboard/clipboard_mime_types.h"
 #include "third_party/blink/renderer/core/clipboard/data_object.h"
 #include "third_party/blink/renderer/core/clipboard/data_transfer.h"
 #include "third_party/blink/renderer/core/clipboard/data_transfer_access_policy.h"
@@ -98,6 +98,7 @@
 #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/unicode.h"
+#include "ui/base/clipboard/clipboard_constants.h"
 
 namespace blink {
 
@@ -105,15 +106,15 @@ using mojom::blink::FormControlType;
 
 namespace {
 
-std::ostream& operator<<(std::ostream& os, PositionMoveType type) {
-  static const std::array<const char*, 3> kTexts = {
+std::string_view ToString(PositionMoveType type) {
+  static const std::array<std::string_view, 3> kTexts = {
       "CodeUnit", "BackwardDeletion", "GraphemeCluster"};
   DCHECK_LT(static_cast<size_t>(type), kTexts.size())
       << "Unknown PositionMoveType value";
-  return os << kTexts[static_cast<size_t>(type)];
+  return kTexts[static_cast<size_t>(type)];
 }
 
-UChar WhitespaceRebalancingCharToAppend(const String& string,
+UChar WhitespaceRebalancingCharToAppend(const StringView& string,
                                         bool start_is_start_of_paragraph,
                                         bool should_emit_nbsp_before_end,
                                         wtf_size_t index,
@@ -124,19 +125,20 @@ UChar WhitespaceRebalancingCharToAppend(const String& string,
     return string[index];
 
   if (!index && start_is_start_of_paragraph)
-    return kNoBreakSpaceCharacter;
+    return uchar::kNoBreakSpace;
   if (index + 1 == string.length() && should_emit_nbsp_before_end)
-    return kNoBreakSpaceCharacter;
+    return uchar::kNoBreakSpace;
 
   // Generally, alternate between space and no-break space.
   if (previous == ' ')
-    return kNoBreakSpaceCharacter;
-  if (previous == kNoBreakSpaceCharacter)
+    return uchar::kNoBreakSpace;
+  if (previous == uchar::kNoBreakSpace) {
     return ' ';
+  }
 
   // Run of two or more spaces starts with a no-break space (crbug.com/453042).
   if (index + 1 < string.length() && IsWhitespace(string[index + 1]))
-    return kNoBreakSpaceCharacter;
+    return uchar::kNoBreakSpace;
 
   return ' ';
 }
@@ -190,6 +192,21 @@ bool IsNodeFullyContained(const EphemeralRange& range, const Node& node) {
          Position::AfterNode(node) <= range.EndPosition();
 }
 
+bool EnsureNodeVisibility(HTMLElement* container) {
+  bool style_changed = false;
+  if (container->GetComputedStyle()->Visibility() == EVisibility::kHidden) {
+    container->SetInlineStyleProperty(CSSPropertyID::kVisibility,
+                                      CSSValueID::kVisible, true);
+    style_changed = true;
+  }
+  if (container->GetComputedStyle()->Display() == EDisplay::kNone) {
+    container->SetInlineStyleProperty(CSSPropertyID::kDisplay,
+                                      CSSValueID::kInline, true);
+    style_changed = true;
+  }
+  return style_changed;
+}
+
 // TODO(editing-dev): We should implement real version which refers
 // "user-select" CSS property.
 bool IsUserSelectContain(const Node& node) {
@@ -211,8 +228,17 @@ static bool HasEditableLevel(const Node& node, EditableLevel editable_level) {
   // would fire in the middle of Document::setFocusedNode().
 
   for (const Node& ancestor : NodeTraversal::InclusiveAncestorsOf(node)) {
-    if (!(ancestor.IsHTMLElement() || ancestor.IsDocumentNode()))
+    if (!(ancestor.IsHTMLElement() || ancestor.IsDocumentNode())) {
       continue;
+    }
+    // If the `ancestor` is a child of the shadow host and does not have a slot
+    // assigned, it should use the style of the shadow host and therefore be
+    // skipped.
+    // See https://issues.chromium.org/issues/392725745 for more details.
+    if (RuntimeEnabledFeatures::UseShadowHostStyleCheckEditableEnabled() &&
+        ancestor.IsChildOfShadowHost() && !ancestor.AssignedSlot()) {
+      continue;
+    }
     if (const ComputedStyle* style =
             GetComputedStyleForElementOrLayoutObject(ancestor)) {
       switch (style->UsedUserModify()) {
@@ -393,25 +419,50 @@ PositionInFlatTree NextCandidate(const PositionInFlatTree& position) {
 // |downstream()|.
 template <typename Strategy>
 static PositionTemplate<Strategy> NextVisuallyDistinctCandidateAlgorithm(
-    const PositionTemplate<Strategy>& position) {
+    const PositionTemplate<Strategy>& position,
+    EditingBoundaryCrossingRule rule) {
   TRACE_EVENT0("input",
                "EditingUtility::nextVisuallyDistinctCandidateAlgorithm");
   if (position.IsNull())
     return PositionTemplate<Strategy>();
 
   PositionIteratorAlgorithm<Strategy> p(position);
+  // Only skip non-editable content when explicitly requested via
+  // kCanSkipOverEditingBoundary (used for caret navigation).
+  const bool skip_non_editable =
+      rule == kCanSkipOverEditingBoundary &&
+      RuntimeEnabledFeatures::SkipNonEditableInAtomicMoveEnabled() &&
+      IsEditablePosition(position);
+  const EditingBoundaryCrossingRule boundary_rule =
+      skip_non_editable ? kCanCrossEditingBoundary : rule;
   const PositionTemplate<Strategy> downstream_start =
-      MostForwardCaretPosition(position);
+      MostForwardCaretPosition(position, boundary_rule);
   const PositionTemplate<Strategy> upstream_start =
-      MostBackwardCaretPosition(position);
+      MostBackwardCaretPosition(position, boundary_rule);
 
   p.Increment();
   while (!p.AtEnd()) {
     PositionTemplate<Strategy> candidate = p.ComputePosition();
+
+    // Skip candidates inside non-editable content when starting from
+    // an editable position, but only if the candidate is within the same
+    // editable root.
+    if (skip_non_editable && !IsEditablePosition(candidate)) {
+      Element* start_root = RootEditableElementOf(position);
+      Node* candidate_node = candidate.AnchorNode();
+      if (start_root && candidate_node &&
+          candidate_node->IsDescendantOf(start_root)) {
+        p.Increment();
+        continue;
+      }
+    }
+
     if (IsVisuallyEquivalentCandidate(candidate) &&
-        MostForwardCaretPosition(candidate) != downstream_start &&
-        MostBackwardCaretPosition(candidate) != upstream_start)
+        MostForwardCaretPosition(candidate, boundary_rule) !=
+            downstream_start &&
+        MostBackwardCaretPosition(candidate, boundary_rule) != upstream_start) {
       return candidate;
+    }
 
     p.Increment();
   }
@@ -419,14 +470,17 @@ static PositionTemplate<Strategy> NextVisuallyDistinctCandidateAlgorithm(
   return PositionTemplate<Strategy>();
 }
 
-Position NextVisuallyDistinctCandidate(const Position& position) {
-  return NextVisuallyDistinctCandidateAlgorithm<EditingStrategy>(position);
+Position NextVisuallyDistinctCandidate(const Position& position,
+                                       EditingBoundaryCrossingRule rule) {
+  return NextVisuallyDistinctCandidateAlgorithm<EditingStrategy>(position,
+                                                                 rule);
 }
 
 PositionInFlatTree NextVisuallyDistinctCandidate(
-    const PositionInFlatTree& position) {
+    const PositionInFlatTree& position,
+    EditingBoundaryCrossingRule rule) {
   return NextVisuallyDistinctCandidateAlgorithm<EditingInFlatTreeStrategy>(
-      position);
+      position, rule);
 }
 
 template <typename Strategy>
@@ -460,25 +514,50 @@ PositionInFlatTree PreviousCandidate(const PositionInFlatTree& position) {
 // |downstream()|.
 template <typename Strategy>
 PositionTemplate<Strategy> PreviousVisuallyDistinctCandidateAlgorithm(
-    const PositionTemplate<Strategy>& position) {
+    const PositionTemplate<Strategy>& position,
+    EditingBoundaryCrossingRule rule) {
   TRACE_EVENT0("input",
                "EditingUtility::previousVisuallyDistinctCandidateAlgorithm");
   if (position.IsNull())
     return PositionTemplate<Strategy>();
 
   PositionIteratorAlgorithm<Strategy> p(position);
-  PositionTemplate<Strategy> downstream_start =
-      MostForwardCaretPosition(position);
+  // Only skip non-editable content when explicitly requested via
+  // kCanSkipOverEditingBoundary (used for caret navigation).
+  const bool skip_non_editable =
+      rule == kCanSkipOverEditingBoundary &&
+      RuntimeEnabledFeatures::SkipNonEditableInAtomicMoveEnabled() &&
+      IsEditablePosition(position);
+  const EditingBoundaryCrossingRule boundary_rule =
+      skip_non_editable ? kCanCrossEditingBoundary : rule;
+  const PositionTemplate<Strategy> downstream_start =
+      MostForwardCaretPosition(position, boundary_rule);
   const PositionTemplate<Strategy> upstream_start =
-      MostBackwardCaretPosition(position);
+      MostBackwardCaretPosition(position, boundary_rule);
 
   p.Decrement();
   while (!p.AtStart()) {
     PositionTemplate<Strategy> candidate = p.ComputePosition();
+
+    // Skip candidates inside non-editable content when starting from
+    // an editable position, but only if the candidate is within the same
+    // editable root.
+    if (skip_non_editable && !IsEditablePosition(candidate)) {
+      Element* start_root = RootEditableElementOf(position);
+      Node* candidate_node = candidate.AnchorNode();
+      if (start_root && candidate_node &&
+          candidate_node->IsDescendantOf(start_root)) {
+        p.Decrement();
+        continue;
+      }
+    }
+
     if (IsVisuallyEquivalentCandidate(candidate) &&
-        MostForwardCaretPosition(candidate) != downstream_start &&
-        MostBackwardCaretPosition(candidate) != upstream_start)
+        MostForwardCaretPosition(candidate, boundary_rule) !=
+            downstream_start &&
+        MostBackwardCaretPosition(candidate, boundary_rule) != upstream_start) {
       return candidate;
+    }
 
     p.Decrement();
   }
@@ -486,14 +565,17 @@ PositionTemplate<Strategy> PreviousVisuallyDistinctCandidateAlgorithm(
   return PositionTemplate<Strategy>();
 }
 
-Position PreviousVisuallyDistinctCandidate(const Position& position) {
-  return PreviousVisuallyDistinctCandidateAlgorithm<EditingStrategy>(position);
+Position PreviousVisuallyDistinctCandidate(const Position& position,
+                                           EditingBoundaryCrossingRule rule) {
+  return PreviousVisuallyDistinctCandidateAlgorithm<EditingStrategy>(position,
+                                                                     rule);
 }
 
 PositionInFlatTree PreviousVisuallyDistinctCandidate(
-    const PositionInFlatTree& position) {
+    const PositionInFlatTree& position,
+    EditingBoundaryCrossingRule rule) {
   return PreviousVisuallyDistinctCandidateAlgorithm<EditingInFlatTreeStrategy>(
-      position);
+      position, rule);
 }
 
 template <typename Strategy>
@@ -734,7 +816,7 @@ PositionTemplate<Strategy> PreviousPositionOfAlgorithm(
         return PositionTemplate<Strategy>(
             node, PreviousGraphemeBoundaryOf(*node, offset));
       default:
-        NOTREACHED() << "Unhandled moveType: " << move_type;
+        NOTREACHED() << "Unhandled moveType: " << ToString(move_type);
     }
   }
 
@@ -796,7 +878,7 @@ PositionTemplate<Strategy> NextPositionOfAlgorithm(
         return PositionTemplate<Strategy>::EditingPositionOf(
             node, NextGraphemeBoundaryOf(*node, offset));
       default:
-        NOTREACHED() << "Unhandled moveType: " << move_type;
+        NOTREACHED() << "Unhandled moveType: " << ToString(move_type);
     }
   }
 
@@ -909,7 +991,7 @@ const ComputedStyle* GetComputedStyleForElementOrLayoutObject(
   return nullptr;
 }
 
-String StringWithRebalancedWhitespace(const String& string,
+String StringWithRebalancedWhitespace(const StringView& string,
                                       bool start_is_start_of_paragraph,
                                       bool should_emit_nbs_pbefore_end) {
   unsigned length = string.length();
@@ -1178,7 +1260,7 @@ bool IsTabHTMLSpanElement(const Node* node) {
   if (!first_child_text_node) {
     return false;
   }
-  if (!first_child_text_node->data().Contains('\t')) {
+  if (!first_child_text_node->data().contains('\t')) {
     return false;
   }
   // TODO(editing-dev): Hoist the call of UpdateStyleAndLayoutTree to callers.
@@ -1597,7 +1679,7 @@ gfx::QuadF LocalToAbsoluteQuadOf(const LocalCaretRect& caret_rect) {
   return caret_rect.layout_object->LocalRectToAbsoluteQuad(caret_rect.rect);
 }
 
-const StaticRangeVector* TargetRangesForInputEvent(const Node& node) {
+const GCedStaticRangeVector* TargetRangesForInputEvent(const Node& node) {
   // TODO(editing-dev): The use of UpdateStyleAndLayout
   // needs to be audited. see http://crbug.com/590369 for more details.
   node.GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
@@ -1610,14 +1692,15 @@ const StaticRangeVector* TargetRangesForInputEvent(const Node& node) {
                                 .ComputeVisibleSelectionInDOMTree());
   if (range.IsNull())
     return nullptr;
-  return MakeGarbageCollected<StaticRangeVector>(1, StaticRange::Create(range));
+  return MakeGarbageCollected<GCedStaticRangeVector>(
+      1, StaticRange::Create(range));
 }
 
 DispatchEventResult DispatchBeforeInputInsertText(
     Node* target,
     const String& data,
     InputEvent::InputType input_type,
-    const StaticRangeVector* ranges) {
+    const GCedStaticRangeVector* ranges) {
   if (!target)
     return DispatchEventResult::kNotCanceled;
   // TODO(editing-dev): Pass appropriate |ranges| after it's defined on spec.
@@ -1631,7 +1714,7 @@ DispatchEventResult DispatchBeforeInputInsertText(
 DispatchEventResult DispatchBeforeInputEditorCommand(
     Node* target,
     InputEvent::InputType input_type,
-    const StaticRangeVector* ranges) {
+    const GCedStaticRangeVector* ranges) {
   if (!target)
     return DispatchEventResult::kNotCanceled;
   InputEvent* before_input_event = InputEvent::CreateBeforeInput(
@@ -1660,7 +1743,7 @@ DispatchEventResult DispatchBeforeInputDataTransfer(
         input_type, data_transfer, InputEvent::EventIsComposing::kNotComposing,
         TargetRangesForInputEvent(*target));
   } else {
-    const String& data = data_transfer->getData(kMimeTypeTextPlain);
+    const String& data = data_transfer->getData(ui::kMimeTypePlainText);
     // TODO(editing-dev): Pass appropriate |ranges| after it's defined on spec.
     // http://w3c.github.io/editing/input-events.html#dom-inputevent-inputtype
     before_input_event = InputEvent::CreateBeforeInput(
@@ -1725,10 +1808,16 @@ void InsertTextAndSendInputEventsOfTypeInsertReplacementText(
   if (is_canceled) {
     return;
   }
-
-  frame.GetEditor().InsertTextWithoutSendingTextEvent(
-      replacement, false, nullptr,
-      InputEvent::InputType::kInsertReplacementText);
+  if (RuntimeEnabledFeatures::InputEventDataTransferForInsertCmdEnabled()) {
+    frame.GetEditor().InsertTextWithoutSendingTextEvent(
+        replacement, false, nullptr,
+        InputEvent::InputType::kInsertReplacementText,
+        EditCommand::PasswordEchoBehavior::kDoNotEcho, data_transfer);
+  } else {
+    frame.GetEditor().InsertTextWithoutSendingTextEvent(
+        replacement, false, nullptr,
+        InputEvent::InputType::kInsertReplacementText);
+  }
 }
 
 // |IsEmptyNonEditableNodeInEditable()| is introduced for fixing
@@ -1777,7 +1866,7 @@ static scoped_refptr<Image> ImageFromNode(const Node& node) {
 
   if (layout_object->IsCanvas()) {
     return To<HTMLCanvasElement>(const_cast<Node&>(node))
-        .Snapshot(FlushReason::kClipboard, kFrontBuffer);
+        .Snapshot(kFrontBuffer);
   }
 
   if (!layout_object->IsImage())
@@ -1818,7 +1907,7 @@ void WriteImageNodeToClipboard(SystemClipboard& system_clipboard,
   if (!image.get())
     return;
   const KURL url_string = node.GetDocument().CompleteURL(
-      StripLeadingAndTrailingHTMLSpaces(GetUrlStringFromNode(node)));
+      StripLeadingAndTrailingHtmlSpaces(GetUrlStringFromNode(node)));
   WriteImageToClipboard(system_clipboard, image, url_string, title);
 }
 

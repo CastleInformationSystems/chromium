@@ -39,14 +39,9 @@ BASE_DECLARE_FEATURE(kLauncherImageSearchIndexingLimit);
 // certain tast test and will introduce extra logs to help debug.
 BASE_DECLARE_FEATURE(kLauncherImageSearchDebug);
 
-BASE_DECLARE_FEATURE(kLauncherSystemInfoAnswerCards);
-
 // Enables file scan in launcher. This is used as a stopper if the file scan ran
 // into any issues.
 BASE_DECLARE_FEATURE(kLauncherSearchFileScan);
-
-// Allows keyboard shortcut results to appear in best match and answer card.
-BASE_DECLARE_FEATURE(kLauncherKeyShortcutInBestMatch);
 
 bool IsLauncherGameSearchEnabled();
 bool IsLauncherKeywordExtractionScoringEnabled();
@@ -55,9 +50,7 @@ bool IsLauncherImageSearchIcaEnabled();
 bool IsLauncherImageSearchOcrEnabled();
 bool IsLauncherImageSearchIndexingLimitEnabled();
 bool IsLauncherImageSearchDebugEnabled();
-bool IsLauncherSystemInfoAnswerCardsEnabled();
 bool IsLauncherSearchFileScanEnabled();
-bool IskLauncherKeyShortcutInBestMatchEnabled();
 }  // namespace search_features
 
 #endif  // CHROME_BROWSER_ASH_APP_LIST_SEARCH_SEARCH_FEATURES_H_

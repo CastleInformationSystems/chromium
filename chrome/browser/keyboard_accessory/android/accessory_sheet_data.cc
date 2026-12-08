@@ -5,11 +5,14 @@
 #include "chrome/browser/keyboard_accessory/android/accessory_sheet_data.h"
 
 #include <algorithm>
+#include <ios>
+#include <utility>
 
 #include "base/base64.h"
 #include "base/logging.h"
-#include "base/types/cxx23_to_underlying.h"
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/keyboard_accessory/android/accessory_sheet_enums.h"
+#include "components/password_manager/core/browser/origin_credential_store.h"
 
 namespace autofill {
 
@@ -28,7 +31,7 @@ AccessorySheetField& AccessorySheetField::operator=(AccessorySheetField&&) =
     default;
 
 std::ostream& operator<<(std::ostream& os, const AccessorySheetField& field) {
-  os << "(suggestion_type: " << base::to_underlying(field.suggestion_type())
+  os << "(suggestion_type: " << std::to_underlying(field.suggestion_type())
      << ", " << "display text: \"" << field.display_text() << "\", "
      << "text_to_fill: \"" << field.text_to_fill() << "\", "
      << "a11y_description: \"" << field.a11y_description() << "\", " << "id: \""
@@ -109,17 +112,33 @@ UserInfo::UserInfo(std::string origin)
     : UserInfo(std::move(origin), IsExactMatch(true)) {}
 
 UserInfo::UserInfo(std::string origin, IsExactMatch is_exact_match)
-    : UserInfo(std::move(origin), is_exact_match, GURL()) {}
-
-UserInfo::UserInfo(std::string origin, GURL icon_url)
-    : UserInfo(std::move(origin), IsExactMatch(true), std::move(icon_url)) {}
+    : UserInfo(std::move(origin),
+               is_exact_match,
+               GURL(),
+               IsBackupCredential(false)) {}
 
 UserInfo::UserInfo(std::string origin,
                    IsExactMatch is_exact_match,
-                   GURL icon_url)
+                   IsBackupCredential is_backup_credential)
+    : UserInfo(std::move(origin),
+               is_exact_match,
+               GURL(),
+               is_backup_credential) {}
+
+UserInfo::UserInfo(std::string origin, GURL icon_url)
+    : UserInfo(std::move(origin),
+               IsExactMatch(true),
+               std::move(icon_url),
+               IsBackupCredential(false)) {}
+
+UserInfo::UserInfo(std::string origin,
+                   IsExactMatch is_exact_match,
+                   GURL icon_url,
+                   IsBackupCredential is_backup_credential)
     : origin_(std::move(origin)),
       is_exact_match_(is_exact_match),
-      icon_url_(std::move(icon_url)) {}
+      icon_url_(std::move(icon_url)),
+      is_backup_credential_(is_backup_credential) {}
 
 UserInfo::UserInfo(const UserInfo&) = default;
 
@@ -136,6 +155,8 @@ std::ostream& operator<<(std::ostream& os, const UserInfo& user_info) {
      << "is_exact_match: " << std::boolalpha << user_info.is_exact_match()
      << ", "
      << "icon_url: " << user_info.icon_url() << ","
+     << "is_backup_credential: " << std::boolalpha
+     << user_info.is_backup_credential() << ", "
      << "fields: [\n";
   for (const AccessorySheetField& field : user_info.fields()) {
     os << field << ", \n";
@@ -294,6 +315,34 @@ std::ostream& operator<<(std::ostream& os, const IbanInfo& iban_info) {
   return os;
 }
 
+LoyaltyCardInfo::LoyaltyCardInfo(std::string merchant_name,
+                                 GURL program_logo_url,
+                                 std::u16string loyalty_card_number)
+    : merchant_name_(std::move(merchant_name)),
+      program_logo_url_(std::move(program_logo_url)),
+      value_(AccessorySheetField::Builder()
+                 .SetSuggestionType(AccessorySuggestionType::kLoyaltyCard)
+                 .SetDisplayText(loyalty_card_number)
+                 .SetSelectable(true)
+                 .Build()) {}
+
+LoyaltyCardInfo::LoyaltyCardInfo(const LoyaltyCardInfo&) = default;
+
+LoyaltyCardInfo& LoyaltyCardInfo::operator=(const LoyaltyCardInfo&) = default;
+
+LoyaltyCardInfo::LoyaltyCardInfo(LoyaltyCardInfo&&) = default;
+
+LoyaltyCardInfo& LoyaltyCardInfo::operator=(LoyaltyCardInfo&&) = default;
+
+LoyaltyCardInfo::~LoyaltyCardInfo() = default;
+
+std::ostream& operator<<(std::ostream& os,
+                         const LoyaltyCardInfo& loyalty_card) {
+  os << "merchant_name: \"" << loyalty_card.merchant_name()
+     << "\", loyalty_card_number=\"" << loyalty_card.value() << "\"";
+  return os;
+}
+
 FooterCommand::FooterCommand(std::u16string display_text,
                              AccessoryAction action)
     : display_text_(std::move(display_text)), accessory_action_(action) {}
@@ -404,6 +453,11 @@ std::ostream& operator<<(std::ostream& os, const AccessorySheetData& data) {
   for (const IbanInfo& iban_info : data.iban_info_list()) {
     os << iban_info << ", ";
   }
+  os << "], and loyalty card info list: [";
+  for (const LoyaltyCardInfo& loyatly_card_info :
+       data.loyalty_card_info_list()) {
+    os << loyatly_card_info << ", ";
+  }
   os << "], and plus address section: " << data.plus_address_section();
   os << ", footer commands: [";
   for (const FooterCommand& footer_command : data.footer_commands()) {
@@ -453,18 +507,21 @@ AccessorySheetData::Builder& AccessorySheetData::Builder::SetOptionToggle(
 AccessorySheetData::Builder&& AccessorySheetData::Builder::AddUserInfo(
     std::string origin,
     UserInfo::IsExactMatch is_exact_match,
-    GURL icon_url) && {
+    GURL icon_url,
+    UserInfo::IsBackupCredential is_backup_credential) && {
   // Calls AddUserInfo()& since |this| is an lvalue.
-  return std::move(
-      AddUserInfo(std::move(origin), is_exact_match, std::move(icon_url)));
+  return std::move(AddUserInfo(std::move(origin), is_exact_match,
+                               std::move(icon_url), is_backup_credential));
 }
 
 AccessorySheetData::Builder& AccessorySheetData::Builder::AddUserInfo(
     std::string origin,
     UserInfo::IsExactMatch is_exact_match,
-    GURL icon_url) & {
+    GURL icon_url,
+    UserInfo::IsBackupCredential is_backup_credential) & {
   accessory_sheet_data_.add_user_info(
-      UserInfo(std::move(origin), is_exact_match, std::move(icon_url)));
+      UserInfo(std::move(origin), is_exact_match, std::move(icon_url),
+               UserInfo::IsBackupCredential(false)));
   return *this;
 }
 
@@ -639,6 +696,26 @@ AccessorySheetData::Builder& AccessorySheetData::Builder::AddIbanInfo(
     std::string id) & {
   accessory_sheet_data_.add_iban_info(
       (IbanInfo(std::move(value), std::move(text_to_fill), std::move(id))));
+  return *this;
+}
+
+AccessorySheetData::Builder&& AccessorySheetData::Builder::AddLoyaltyCardInfo(
+    std::string merchant_name,
+    GURL program_logo_url,
+    std::u16string loyalty_card_number) && {
+  // Calls AddLoyaltyCardInfo(...)& since `this` is an lvalue.
+  return std::move(AddLoyaltyCardInfo(std::move(merchant_name),
+                                      std::move(program_logo_url),
+                                      std::move(loyalty_card_number)));
+}
+
+AccessorySheetData::Builder& AccessorySheetData::Builder::AddLoyaltyCardInfo(
+    std::string merchant_name,
+    GURL program_logo_url,
+    std::u16string loyalty_card_number) & {
+  accessory_sheet_data_.add_loyalty_card_info(
+      (LoyaltyCardInfo(std::move(merchant_name), std::move(program_logo_url),
+                       std::move(loyalty_card_number))));
   return *this;
 }
 

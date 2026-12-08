@@ -12,12 +12,15 @@
 #include "base/test/test_file_util.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/background/glic/glic_controller.h"
-#include "chrome/browser/background/glic/glic_launcher_configuration.h"
+#include "chrome/browser/glic/glic_pref_names.h"
+#include "chrome/browser/glic/host/glic.mojom.h"
+#include "chrome/browser/glic/test_support/glic_test_environment.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/status_icons/status_icon.h"
 #include "chrome/browser/status_icons/status_tray.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/whats_new/whats_new_ui.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/fake_profile_manager.h"
@@ -63,47 +66,37 @@ class MockStatusTray : public StatusTray {
 
 class MockGlicController : public GlicController {
  public:
-  MOCK_METHOD1(Toggle, void(InvocationSource));
-  MOCK_METHOD1(Show, void(InvocationSource));
+  MOCK_METHOD1(Toggle, void(mojom::InvocationSource));
+  MOCK_METHOD1(Show, void(mojom::InvocationSource));
 };
 
 }  // namespace
 
 class GlicStatusIconTest : public testing::Test {
  public:
-  GlicStatusIconTest() {
-    scoped_feature_list_.InitWithFeatures(
-        /*enabled_features=*/{features::kGlic, features::kTabstripComboButton},
-        /*disabled_features=*/{});
-  }
   ~GlicStatusIconTest() override = default;
 
   void SetUp() override {
-    // Pref registrations needed for GlobalFeatures or GlicStatusIcon
-    GlicLauncherConfiguration::RegisterLocalStatePrefs(local_state_.registry());
-    WhatsNewUI::RegisterLocalStatePrefs(local_state_.registry());
-    profiles::RegisterPrefs(local_state_.registry());
-    ProfileAttributesStorage::RegisterPrefs(local_state_.registry());
-
-    TestingBrowserProcess::GetGlobal()->SetLocalState(&local_state_);
-
-    auto profile_manager_unique = std::make_unique<FakeProfileManager>(
-        base::CreateUniqueTempDirectoryScopedToTest());
-    TestingBrowserProcess::GetGlobal()->SetProfileManager(
-        std::move(profile_manager_unique));
-
-    TestingBrowserProcess::GetGlobal()->CreateGlobalFeaturesForTesting();
+    TestingBrowserProcess::GetGlobal()->SetUpGlobalFeaturesForTesting(
+        /*profile_manager=*/true);
 
     glic_status_icon_ =
-        std::make_unique<GlicStatusIcon>(&glic_controller_, &status_tray_);
+        GlicStatusIcon::Create(&glic_controller_, &status_tray_);
+    feature_list_.InitWithFeatures(
+        /*enabled_features=*/
+        {
+#if BUILDFLAG(IS_CHROMEOS)
+            features::kGlicShowStatusTrayIcon
+#endif
+        },
+        /*disabled_features=*/{features::kGlicMultiInstance});
+    glic_status_icon_->Init();
   }
 
   void TearDown() override {
     glic_status_icon_.reset();
 
-    TestingBrowserProcess::GetGlobal()->GetFeatures()->Shutdown();
-    TestingBrowserProcess::GetGlobal()->SetLocalState(nullptr);
-    TestingBrowserProcess::GetGlobal()->SetProfileManager(nullptr);
+    TestingBrowserProcess::GetGlobal()->TearDownGlobalFeaturesForTesting();
   }
 
   GlicStatusIcon* glic_status_icon() { return glic_status_icon_.get(); }
@@ -116,12 +109,13 @@ class GlicStatusIconTest : public testing::Test {
  private:
   content::BrowserTaskEnvironment task_environment_{
       base::test::TaskEnvironment::MainThreadType::UI};
-  TestingPrefServiceSimple local_state_;
+  GlicUnitTestEnvironment glic_test_env_;
+
   std::unique_ptr<GlicStatusIcon> glic_status_icon_;
   MockStatusTray status_tray_;
   MockGlicController glic_controller_;
-  base::test::ScopedFeatureList scoped_feature_list_;
   base::HistogramTester histogram_;
+  base::test::ScopedFeatureList feature_list_;
 };
 
 #if !BUILDFLAG(IS_LINUX)

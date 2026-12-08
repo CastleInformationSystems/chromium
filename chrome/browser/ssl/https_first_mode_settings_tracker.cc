@@ -10,6 +10,7 @@
 #include "base/functional/bind.h"
 #include "base/json/values_util.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/thread_pool.h"
 #include "base/time/default_clock.h"
 #include "base/values.h"
@@ -17,6 +18,7 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
 #include "chrome/browser/safe_browsing/advanced_protection_status_manager_factory.h"
 #include "chrome/browser/ssl/chrome_security_blocking_page_factory.h"
 #include "chrome/browser/ssl/https_upgrades_interceptor.h"
@@ -31,6 +33,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/storage_partition.h"
 #include "net/base/url_util.h"
+#include "third_party/blink/public/mojom/site_engagement/site_engagement.mojom.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/profiles/profile_helper.h"
@@ -150,37 +153,12 @@ GURL GetHttpUrlFromHttps(const GURL& https_url) {
     // TODO(crbug.com/40904694): Remove this exception.
     if (https_url != GURL(security_interstitials::HttpsOnlyModeBlockingPage::
                               kLearnMoreLink)) {
-      DCHECK(!https_url.port().empty());
+      DCHECK(!https_url.GetPort().empty());
       upgrade_url.SetPortStr(port_str);
     }
   }
 
   return https_url.ReplaceComponents(upgrade_url);
-}
-
-// Returns the HTTPS URL from `http_url` using the test port numbers, if any.
-// TODO(crbug.com/40904694): Refactor and merge with UpgradeUrlToHttps().
-GURL GetHttpsUrlFromHttp(const GURL& http_url) {
-  DCHECK(!http_url.SchemeIsCryptographic());
-
-  // Replace scheme with HTTPS.
-  GURL::Replacements upgrade_url;
-  upgrade_url.SetSchemeStr(url::kHttpsScheme);
-
-  // For tests that use the EmbeddedTestServer, the server's port needs to be
-  // specified as it can't use the default ports.
-  int https_port_for_testing =
-      HttpsUpgradesInterceptor::GetHttpsPortForTesting();
-  // `port_str` must be in scope for the call to ReplaceComponents() below.
-  const std::string port_str = base::NumberToString(https_port_for_testing);
-  if (https_port_for_testing) {
-    // Only reached in testing, where the original URL will always have a
-    // non-default port.
-    DCHECK(!http_url.port().empty());
-    upgrade_url.SetPortStr(port_str);
-  }
-
-  return http_url.ReplaceComponents(upgrade_url);
 }
 
 std::unique_ptr<KeyedService> BuildService(content::BrowserContext* context) {
@@ -196,7 +174,7 @@ std::unique_ptr<KeyedService> BuildService(content::BrowserContext* context) {
   return std::make_unique<HttpsFirstModeService>(profile, GetClock());
 }
 
-base::Time GetTimestamp(const base::Value::Dict& dict, const char* key) {
+base::Time GetTimestamp(const base::DictValue& dict, const char* key) {
   const auto* timestamp_string = dict.Find(key);
   if (timestamp_string) {
     const auto timestamp = base::ValueToTime(timestamp_string);
@@ -236,20 +214,6 @@ HttpsFirstModeService::HttpsFirstModeService(Profile* profile,
       prefs::kHttpsFirstBalancedMode,
       base::BindRepeating(&HttpsFirstModeService::OnHttpsFirstModePrefChanged,
                           base::Unretained(this)));
-
-  // Track Advanced Protection status.
-  if (base::FeatureList::IsEnabled(
-          features::kHttpsFirstModeForAdvancedProtectionUsers)) {
-    obs_.Observe(
-        safe_browsing::AdvancedProtectionStatusManagerFactory::GetForProfile(
-            profile_));
-    // On startup, AdvancedProtectionStatusManager runs before this class so we
-    // don't get called back. Run the callback to get the AP setting.
-    OnAdvancedProtectionStatusChanged(
-        safe_browsing::AdvancedProtectionStatusManagerFactory::GetForProfile(
-            profile_)
-            ->IsUnderAdvancedProtection());
-  }
 
   // Make sure the pref state is logged and the synthetic field trial state is
   // created at startup (as the pref may never change over the session).
@@ -330,17 +294,6 @@ void HttpsFirstModeService::OnHttpsFirstModePrefChanged() {
   profile_->GetPrefs()->SetBoolean(prefs::kHttpsOnlyModeAutoEnabled, false);
 }
 
-void HttpsFirstModeService::OnAdvancedProtectionStatusChanged(bool enabled) {
-  DCHECK(base::FeatureList::IsEnabled(
-      features::kHttpsFirstModeForAdvancedProtectionUsers));
-  // Override the pref if AP is enabled. We explicitly don't unset the pref if
-  // the user is no longer under Advanced Protection.
-  if (enabled &&
-      !profile_->GetPrefs()->GetBoolean(prefs::kHttpsOnlyModeEnabled)) {
-    profile_->GetPrefs()->SetBoolean(prefs::kHttpsOnlyModeEnabled, true);
-  }
-}
-
 bool HttpsFirstModeService::
     IsInterstitialEnabledByTypicallySecureUserHeuristic() const {
   return !MustDisableTypicallySecureUserHeuristic(profile_) &&
@@ -373,16 +326,16 @@ bool HttpsFirstModeService::UpdateFallbackEntries(bool add_new_entry) {
     return false;
   }
   base::Time now = clock_->Now();
-  const base::Value::Dict& base_pref =
+  const base::DictValue& base_pref =
       profile_->GetPrefs()->GetDict(prefs::kHttpsUpgradeFallbacks);
 
-  base::Value::List new_entries;
-  const base::Value::List* fallback_events =
+  base::ListValue new_entries;
+  const base::ListValue* fallback_events =
       base_pref.FindList(kFallbackEventsKey);
   base::Time latest_fallback_timestamp;
   if (fallback_events) {
     for (const auto& event : *fallback_events) {
-      const base::Value::Dict* fallback_event = event.GetIfDict();
+      const base::DictValue* fallback_event = event.GetIfDict();
       if (!fallback_event) {
         continue;
       }
@@ -413,7 +366,7 @@ bool HttpsFirstModeService::UpdateFallbackEntries(bool add_new_entry) {
 
   // Add the new fallback entry.
   if (add_new_entry) {
-    base::Value::Dict new_event;
+    base::DictValue new_event;
     new_event.Set(kFallbackEventsPrefTimestampKey, base::TimeToValue(now));
     new_entries.Append(std::move(new_event));
   }
@@ -440,7 +393,7 @@ bool HttpsFirstModeService::UpdateFallbackEntries(bool add_new_entry) {
        kMinRecentNavigationsForTypicallySecureUser.Get());
 
   // Update the pref with the new fallback events.
-  base::Value::Dict new_base_pref;
+  base::DictValue new_base_pref;
   new_base_pref.Set(kFallbackEventsKey, std::move(new_entries));
   new_base_pref.Set(kHeuristicStartTimestampKey,
                     base::TimeToValue(heuristic_start_timestamp));
@@ -472,6 +425,10 @@ void HttpsFirstModeService::MaybeEnableHttpsFirstModeForEngagedSites(
     }
     return;
   }
+  // Consider amending the SiteEngagementService API to take a callback so we
+  // can exactly retrieve all the origins with score >= kHttpsAddThreshold.
+  DCHECK_GE(kHttpsAddThreshold.Get(),
+            site_engagement::SiteEngagementScore::GetHighEngagementBoundary());
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE,
       {base::TaskPriority::USER_BLOCKING,
@@ -481,7 +438,8 @@ void HttpsFirstModeService::MaybeEnableHttpsFirstModeForEngagedSites(
           clock_->Now(),
           base::WrapRefCounted(
               HostContentSettingsMapFactory::GetForProfile(profile_)),
-          site_engagement::SiteEngagementService::URLSets::HTTP),
+          site_engagement::SiteEngagementService::URLSets::HTTP,
+          blink::mojom::EngagementLevel::HIGH),
       base::BindOnce(&HttpsFirstModeService::ProcessEngagedSitesList,
                      weak_factory_.GetWeakPtr(), std::move(done_callback)));
 }
@@ -502,19 +460,54 @@ void HttpsFirstModeService::ProcessEngagedSitesList(
   auto* engagement_service =
       site_engagement::SiteEngagementService::Get(profile_);
 
-  // Get all hostnames that have HTTPS enforced on them at some point. Some
-  // hostnames may no longer have a site engagement score thus be missing from
-  // `details`. We still want to process those hostnames because we want to
-  // unenforce HTTPS on these hostnames if the conditions no longer hold.
-  std::set<GURL> origins =
-      state->GetHttpsEnforcedHosts(profile_->GetDefaultStoragePartition());
+  // If a non-unique hostname is in the enforcement list, it must have been
+  // added by a previous version of Chrome, so remove it. Otherwise, ignore
+  // non-unique hostnames.
+  //
+  // Complete Enforcement logic:
+  // - Enforce on non-enforced (unique) hosts whose https score >=
+  //   kHttpsAddThreshold and http score <= kHttpAddThreshold and have empty /
+  //   default ports. We do this via tracking https origins in `details` which
+  //   tracks highly engaged sites.
+  // - Stop enforcing on enforced hosts whose https score <=
+  //   kHttpsRemoveThreshold OR http score >= kHttpRemoveThreshold OR have non
+  //   unique host names. We do this via the existing enforced sites in
+  //   `GetHttpsEnforcedHosts`.
+
+  content::StoragePartition* partition = profile_->GetDefaultStoragePartition();
+  std::set<GURL> enabled_origins = state->GetHttpsEnforcedHosts(partition);
+
+  // Enable highly engaged https origins.
   for (const site_engagement::mojom::SiteEngagementDetails& detail : details) {
-    origins.insert(detail.origin);
+    const GURL& origin = detail.origin;
+    DCHECK(origin.SchemeIsHTTPOrHTTPS());
+    DCHECK_GE(
+        detail.total_score,
+        site_engagement::SiteEngagementScore::GetHighEngagementBoundary());
+    if (origin.SchemeIsCryptographic() && origin.port().empty() &&
+        detail.total_score >= kHttpsAddThreshold.Get() &&
+        engagement_service->GetScore(GetHttpUrlFromHttps(origin)) <=
+            kHttpAddThreshold.Get() &&
+        !enabled_origins.contains(origin) &&
+        !net::IsHostnameNonUnique(origin.host())) {
+      state->SetHttpsEnforcementForHost(origin.GetHost(), /*enforced=*/true,
+                                        partition);
+    }
   }
 
-  for (const GURL& origin : origins) {
-    if (origin.SchemeIsHTTPOrHTTPS() && origin.port().empty()) {
-      MaybeEnableHttpsFirstModeForUrl(origin, engagement_service, state);
+  // Disable low engaged origins that are already enabled.
+  for (const GURL& origin : enabled_origins) {
+    DCHECK(state->IsHttpsEnforcedForUrl(origin, partition));
+    DCHECK(origin.SchemeIsCryptographic());
+    DCHECK(origin.SchemeIsHTTPOrHTTPS());
+    DCHECK(origin.port().empty());
+    DCHECK(state->IsHttpsEnforcedForUrl(origin, partition));
+    if (engagement_service->GetScore(origin) <= kHttpsRemoveThreshold.Get() ||
+        engagement_service->GetScore(GetHttpUrlFromHttps(origin)) >=
+            kHttpRemoveThreshold.Get() ||
+        net::IsHostnameNonUnique(origin.host())) {
+      state->SetHttpsEnforcementForHost(origin.GetHost(), /*enforced=*/false,
+                                        partition);
     }
   }
 
@@ -523,54 +516,18 @@ void HttpsFirstModeService::ProcessEngagedSitesList(
   }
 }
 
-void HttpsFirstModeService::MaybeEnableHttpsFirstModeForUrl(
-    const GURL& url,
-    site_engagement::SiteEngagementService* engagement_service,
-    StatefulSSLHostStateDelegate* state) {
-  DCHECK(IsBalancedModeAvailable());
-
-  DCHECK(url.port().empty()) << "Url should have a default port";
-  bool enforced =
-      state->IsHttpsEnforcedForUrl(url, profile_->GetDefaultStoragePartition());
-  GURL https_url = url.SchemeIsCryptographic() ? url : GetHttpsUrlFromHttp(url);
-  GURL http_url = !url.SchemeIsCryptographic() ? url : GetHttpUrlFromHttps(url);
-
-  // If a non-unique hostname is in the enforcement list, it must have been
-  // added by a previous version of Chrome, so remove it. Otherwise, ignore
-  // non-unique hostnames.
-  if (net::IsHostnameNonUnique(url.host())) {
-    if (enforced) {
-      state->SetHttpsEnforcementForHost(url.host(),
-                                        /*enforced=*/false,
-                                        profile_->GetDefaultStoragePartition());
-    }
-    return;
-  }
-
-  double https_score = engagement_service->GetScore(https_url);
-  double http_score = engagement_service->GetScore(http_url);
-  bool should_enable = https_score >= kHttpsAddThreshold.Get() &&
-                       http_score <= kHttpAddThreshold.Get();
-
-  if (!enforced && should_enable) {
-    state->SetHttpsEnforcementForHost(url.host(),
-                                      /*enforced=*/true,
-                                      profile_->GetDefaultStoragePartition());
-    return;
-  }
-
-  bool should_disable = https_score <= kHttpsRemoveThreshold.Get() ||
-                        http_score >= kHttpRemoveThreshold.Get();
-  if (enforced && should_disable) {
-    state->SetHttpsEnforcementForHost(url.host(),
-                                      /*enforced=*/false,
-                                      profile_->GetDefaultStoragePartition());
-    return;
-  }
-  // Don't change the state otherwise.
-}
-
 HttpsFirstModeSetting HttpsFirstModeService::GetCurrentSetting() const {
+  if (base::FeatureList::IsEnabled(
+          features::kHttpsFirstModeForAdvancedProtectionUsers)) {
+    auto* advanced_protection_manager =
+        safe_browsing::AdvancedProtectionStatusManagerFactory::GetForProfile(
+            profile_);
+    if (advanced_protection_manager &&
+        advanced_protection_manager->IsUnderAdvancedProtection()) {
+      return HttpsFirstModeSetting::kEnabledFull;
+    }
+  }
+
   if (profile_->GetPrefs()->GetBoolean(prefs::kHttpsOnlyModeEnabled)) {
     return HttpsFirstModeSetting::kEnabledFull;
   }
@@ -652,9 +609,9 @@ void HttpsFirstModeService::SetClockForTesting(base::Clock* clock) {
 }
 
 size_t HttpsFirstModeService::GetFallbackEntryCountForTesting() const {
-  const base::Value::Dict& base_pref =
+  const base::DictValue& base_pref =
       profile_->GetPrefs()->GetDict(prefs::kHttpsUpgradeFallbacks);
-  const base::Value::List* fallback_events =
+  const base::ListValue* fallback_events =
       base_pref.FindList(kFallbackEventsKey);
   return fallback_events ? fallback_events->size() : 0;
 }

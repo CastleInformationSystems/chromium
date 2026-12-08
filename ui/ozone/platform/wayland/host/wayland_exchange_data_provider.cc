@@ -15,10 +15,12 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "net/base/mime_util.h"
 #include "ui/base/clipboard/clipboard_constants.h"
 #include "ui/base/clipboard/clipboard_format_type.h"
+#include "ui/base/clipboard/clipboard_util_linux.h"
 #include "ui/base/clipboard/file_info.h"
 #include "ui/base/dragdrop/os_exchange_data.h"
 #include "ui/base/dragdrop/os_exchange_data_provider.h"
@@ -53,13 +55,17 @@ std::string GetApplicationOctetStreamName(const std::string& mime_type) {
 // Converts mime type string to OSExchangeData::Format, if supported, otherwise
 // 0 is returned.
 int MimeTypeToFormat(const std::string& mime_type) {
-  if (mime_type == ui::kMimeTypeText || mime_type == ui::kMimeTypeTextUtf8)
+  if (mime_type == ui::kMimeTypePlainText ||
+      mime_type == ui::kMimeTypeUtf8PlainText) {
     return OSExchangeData::STRING;
-  if (mime_type == ui::kMimeTypeURIList)
+  }
+  if (mime_type == ui::kMimeTypeUriList) {
     return OSExchangeData::FILE_NAME;
-  if (mime_type == ui::kMimeTypeMozillaURL)
+  }
+  if (mime_type == ui::kMimeTypeMozillaUrl) {
     return OSExchangeData::URL;
-  if (mime_type == ui::kMimeTypeHTML || mime_type == ui::kMimeTypeHTMLUtf8) {
+  }
+  if (mime_type == ui::kMimeTypeHtml || mime_type == ui::kMimeTypeUtf8Html) {
     return OSExchangeData::HTML;
   }
   if (!GetApplicationOctetStreamName(mime_type).empty()) {
@@ -68,6 +74,12 @@ int MimeTypeToFormat(const std::string& mime_type) {
   if (mime_type == ui::kMimeTypeDataTransferCustomData) {
     return OSExchangeData::PICKLED_DATA;
   }
+#if BUILDFLAG(IS_LINUX)
+  if (mime_type == ui::kMimeTypePortalFileTransfer ||
+      mime_type == ui::kMimeTypePortalFiles) {
+    return OSExchangeData::PICKLED_DATA;
+  }
+#endif
   return 0;
 }
 
@@ -133,11 +145,8 @@ void AddFiles(PlatformClipboard::Data data, OSExchangeDataProvider* provider) {
       continue;
     }
 
-    url::RawCanonOutputT<char16_t> unescaped;
-    url::DecodeURLEscapeSequences(
-        url.path_piece(), url::DecodeURLMode::kUTF8OrIsomorphic, &unescaped);
-
-    const base::FilePath path(base::UTF16ToUTF8(unescaped.view()));
+    const base::FilePath path(url::DecodeUrlEscapeSequences(
+        url.path(), url::DecodeUrlMode::kUtf8OrIsomorphic));
     filenames.emplace_back(path, path.BaseName());
   }
   if (filenames.empty())
@@ -187,7 +196,8 @@ void AddUrl(PlatformClipboard::Data data, OSExchangeDataProvider* provider) {
     return;
   }
 
-  provider->SetURL(url, lines[1]);
+  ClipboardUrlInfo url_info(url, lines[1]);
+  provider->SetURLs(base::span_from_ref(url_info));
 }
 
 }  // namespace
@@ -200,7 +210,25 @@ std::unique_ptr<OSExchangeDataProvider> WaylandExchangeDataProvider::Clone()
     const {
   auto clone = std::make_unique<WaylandExchangeDataProvider>();
   CopyData(clone.get());
+#if BUILDFLAG(IS_LINUX)
+  clone->additional_data_ = additional_data_;
+#endif
   return clone;
+}
+
+void WaylandExchangeDataProvider::SetFilenames(
+    const std::vector<FileInfo>& filenames) {
+  OSExchangeDataProviderNonBacked::SetFilenames(filenames);
+
+#if BUILDFLAG(IS_LINUX)
+  // Synchronously register files to get the key. This blocks the UI thread
+  // briefly but ensures the key is ready for the data offer.
+  std::string key = ui::clipboard_util::RegisterFilesWithPortal(filenames);
+  if (!key.empty()) {
+    additional_data_[kMimeTypePortalFileTransfer] = key;
+    additional_data_[kMimeTypePortalFiles] = key;
+  }
+#endif
 }
 
 std::vector<std::string> WaylandExchangeDataProvider::BuildMimeTypesList()
@@ -211,18 +239,18 @@ std::vector<std::string> WaylandExchangeDataProvider::BuildMimeTypesList()
   // practice: begin with URIs and end with plain text.  Just in case.
   std::vector<std::string> mime_types;
   if (HasFile())
-    mime_types.push_back(ui::kMimeTypeURIList);
+    mime_types.push_back(ui::kMimeTypeUriList);
 
   if (HasURL(kFilenameToURLPolicy))
-    mime_types.push_back(ui::kMimeTypeMozillaURL);
+    mime_types.push_back(ui::kMimeTypeMozillaUrl);
 
   if (HasHtml()) {
-    mime_types.push_back(ui::kMimeTypeHTML);
+    mime_types.push_back(ui::kMimeTypeHtml);
   }
 
   if (HasString()) {
-    mime_types.push_back(ui::kMimeTypeTextUtf8);
-    mime_types.push_back(ui::kMimeTypeText);
+    mime_types.push_back(ui::kMimeTypeUtf8PlainText);
+    mime_types.push_back(ui::kMimeTypePlainText);
   }
 
   if (HasFileContents()) {
@@ -236,6 +264,12 @@ std::vector<std::string> WaylandExchangeDataProvider::BuildMimeTypesList()
     mime_types.push_back(mime_type);
   }
 
+#if BUILDFLAG(IS_LINUX)
+  for (const auto& item : additional_data_) {
+    mime_types.push_back(item.first);
+  }
+#endif
+
   for (auto item : pickle_data())
     mime_types.push_back(item.first.GetName());
 
@@ -247,6 +281,15 @@ void WaylandExchangeDataProvider::AddData(PlatformClipboard::Data data,
                                           const std::string& mime_type) {
   DCHECK(data);
   DCHECK(IsMimeTypeSupported(mime_type));
+
+#if BUILDFLAG(IS_LINUX)
+  if (mime_type == ui::kMimeTypePortalFileTransfer ||
+      mime_type == ui::kMimeTypePortalFiles) {
+    additional_data_[mime_type] = base::as_string_view(*data);
+    return;
+  }
+#endif
+
   int format = MimeTypeToFormat(mime_type);
   switch (format) {
     case OSExchangeData::STRING:
@@ -272,13 +315,29 @@ bool WaylandExchangeDataProvider::ExtractData(const std::string& mime_type,
                                               std::string* out_content) const {
   DCHECK(out_content);
   DCHECK(IsMimeTypeSupported(mime_type));
-  if (std::optional<ui::OSExchangeData::UrlInfo> url_info;
-      mime_type == ui::kMimeTypeMozillaURL &&
-      (url_info = GetURLAndTitle(kFilenameToURLPolicy)).has_value()) {
-    out_content->append(url_info->url.spec());
+
+  if (mime_type == ui::kMimeTypeMozillaUrl ||
+      mime_type == ui::kMimeTypeUriList) {
+    const std::vector<ClipboardUrlInfo> url_infos =
+        GetURLs(kFilenameToURLPolicy);
+    if (url_infos.empty()) {
+      return false;
+    }
+    // Mozilla format: URL\nTitle\n for each entry
+    for (const auto& url_info : url_infos) {
+      if (!out_content->empty()) {
+        out_content->append("\n");
+      }
+      out_content->append(url_info.url.spec());
+      if (url_info.title.empty()) {
+        continue;
+      }
+      out_content->append("\n");
+      out_content->append(base::UTF16ToUTF8(url_info.title));
+    }
     return true;
   }
-  if ((mime_type == ui::kMimeTypeHTML || mime_type == ui::kMimeTypeHTMLUtf8) &&
+  if ((mime_type == ui::kMimeTypeHtml || mime_type == ui::kMimeTypeUtf8Html) &&
       HasHtml()) {
     const std::optional<ui::OSExchangeData::HtmlInfo>& html_content = GetHtml();
     out_content->append(base::UTF16ToUTF8(html_content->html));
@@ -293,10 +352,16 @@ bool WaylandExchangeDataProvider::ExtractData(const std::string& mime_type,
       HasCustomFormat(ui::ClipboardFormatType::DataTransferCustomType())) {
     std::optional<base::Pickle> pickle =
         GetPickledData(ui::ClipboardFormatType::DataTransferCustomType());
-    *out_content = std::string(reinterpret_cast<const char*>(pickle->data()),
-                               pickle->size());
+    *out_content = std::string(pickle->AsStringView());
     return true;
   }
+#if BUILDFLAG(IS_LINUX)
+  auto it = additional_data_.find(mime_type);
+  if (it != additional_data_.end()) {
+    *out_content = it->second;
+    return true;
+  }
+#endif
   // Lastly, attempt to extract string data. Note: Keep this as the last
   // condition otherwise, for data maps that contain both string and custom
   // data, for example, it may result in subtle issues, such as,

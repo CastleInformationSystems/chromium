@@ -1,9 +1,10 @@
 Name: potential_utf
 URL: https://crates.io/crates/potential_utf
-Version: 0.1.0
-Revision: a55a78a30248fbd3b888fbb33ba19d9233059941
+Version: 0.1.4
+Revision: 29dfe2790b6cfdab94ca6a6b69f58ce54802dbf7
+Update Mechanism: Manual (https://crbug.com/449898466)
 License: Unicode-3.0
-License File: //third_party/rust/chromium_crates_io/vendor/potential_utf-0.1.0/LICENSE
+License File: //third_party/rust/chromium_crates_io/vendor/potential_utf-v0_1/LICENSE
 Shipped: yes
 Security Critical: yes
 

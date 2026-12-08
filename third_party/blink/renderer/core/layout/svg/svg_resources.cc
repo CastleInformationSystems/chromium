@@ -28,6 +28,7 @@
 #include "third_party/blink/renderer/core/paint/filter_effect_builder.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/style/reference_clip_path_operation.h"
+#include "third_party/blink/renderer/core/style/reference_offset_path_operation.h"
 #include "third_party/blink/renderer/core/style/style_svg_resource.h"
 #include "third_party/blink/renderer/core/svg/graphics/filters/svg_filter_builder.h"
 #include "third_party/blink/renderer/core/svg/svg_filter_primitive_standard_attributes.h"
@@ -112,7 +113,7 @@ void SVGResources::UpdateEffects(LayoutObject& object,
     style.Filter().AddClient(EnsureClient(object));
   // FilterChanged() includes changes from more than just the 'filter'
   // property, so explicitly check that a filter existed or exists.
-  if (diff.FilterChanged() &&
+  if (diff.filter_changed &&
       (style.HasFilter() || (old_style && old_style->HasFilter()))) {
     // We either created one above, or had one already.
     DCHECK(GetClient(object));
@@ -210,6 +211,9 @@ class SVGElementResourceClient::FilterData final
       : last_effect_(last_effect), node_map_(node_map) {}
 
   bool HasEffects() const { return last_effect_ != nullptr; }
+  bool OriginTainted() const {
+    return last_effect_ ? last_effect_->OriginTainted() : false;
+  }
   sk_sp<PaintFilter> BuildPaintFilter() {
     return paint_filter_builder::Build(last_effect_.Get(),
                                        kInterpolationSpaceSRGB);
@@ -299,8 +303,7 @@ void SVGElementResourceClient::ResourceContentChanged(SVGResource* resource) {
       ContainsResource(style.MarkerEndResource(), resource)) {
     // Within layout a <marker> with a percentage length can invalidate its
     // clients if the viewport has changed. Skip layout invalidation.
-    if (RuntimeEnabledFeatures::SvgViewportOptimizationEnabled() &&
-        layout_object->GetFrameView()->IsInPerformLayout()) {
+    if (layout_object->GetFrameView()->IsInPerformLayout()) {
       layout_object->SetShouldDoFullPaintInvalidation();
     } else {
       needs_layout = true;
@@ -313,6 +316,14 @@ void SVGElementResourceClient::ResourceContentChanged(SVGResource* resource) {
   if (ContainsResource(clip_reference, resource)) {
     // TODO(fs): "Downgrade" to non-subtree?
     layout_object->SetSubtreeShouldDoFullPaintInvalidation();
+    layout_object->SetNeedsPaintPropertyUpdate();
+  }
+
+  const auto* offset_path_reference =
+      DynamicTo<ReferenceOffsetPathOperation>(style.OffsetPath());
+  if (ContainsResource(offset_path_reference, resource)) {
+    needs_layout = true;
+    layout_object->SetNeedsTransformUpdate();
     layout_object->SetNeedsPaintPropertyUpdate();
   }
 
@@ -383,6 +394,9 @@ void SVGElementResourceClient::UpdateFilterData(
       if (filter_data_->HasEffects()) {
         // BuildPaintFilter() can return null which means pass-through.
         operations.AppendReferenceFilter(filter_data_->BuildPaintFilter());
+        if (filter_data_->OriginTainted()) {
+          operations.SetOriginTainted();
+        }
       } else {
         // Create a filter chain that yields transparent black.
         operations.AppendOpacityFilter(0);
@@ -415,7 +429,8 @@ void SVGElementResourceClient::InvalidateFilterData() {
 
 void SVGElementResourceClient::MarkFilterDataDirty() {
   DCHECK(element_->GetLayoutObject());
-  DCHECK(element_->GetLayoutObject()->NeedsPaintPropertyUpdate());
+  DCHECK(element_->GetLayoutObject()->NeedsPaintPropertyUpdate() ||
+         !element_->GetDocument().IsActive());
   filter_data_dirty_ = true;
 }
 

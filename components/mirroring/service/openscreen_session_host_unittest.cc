@@ -8,11 +8,11 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/functional/callback_forward.h"
 #include "base/run_loop.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
@@ -185,6 +185,14 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
   }
 
  protected:
+  void PauseCapturingVideo() { session_host().PauseCapturingVideo(); }
+
+  bool TryResumeCapturingVideo() {
+    return session_host().TryResumeCapturingVideo();
+  }
+
+  MirrorSettings* mirror_settings() { return &session_host_->mirror_settings_; }
+
   // mojom::SessionObserver implementation.
   MOCK_METHOD(void, OnError, (SessionError));
   MOCK_METHOD(void, DidStart, ());
@@ -217,7 +225,7 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
     last_sent_offer_ = parsed_message.value();
     if (parsed_message.value().type == SenderMessage::Type::kOffer) {
       EXPECT_GT(parsed_message.value().sequence_number, 0);
-      const auto offer = absl::get<Offer>(parsed_message.value().body);
+      const auto offer = std::get<Offer>(parsed_message.value().body);
 
       for (const openscreen::cast::AudioStream& stream : offer.audio_streams) {
         EXPECT_EQ(
@@ -280,7 +288,7 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
     ASSERT_TRUE(session_host_);
     ASSERT_TRUE(last_sent_offer_);
 
-    const Offer& offer = absl::get<Offer>(last_sent_offer_->body);
+    const Offer& offer = std::get<Offer>(last_sent_offer_->body);
     openscreen::cast::Answer answer{.udp_port = 1234};
 
     if (!offer.audio_streams.empty()) {
@@ -504,7 +512,10 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
         .WillOnce(InvokeWithoutArgs(&run_loop, &base::RunLoop::Quit));
     EXPECT_CALL(*this, OnRemotingStateChanged(true));
     if (is_remote_playback_) {
-      EXPECT_TRUE(video_host_ && video_host_->paused());
+      EXPECT_TRUE(video_host_);
+      if (video_host_) {
+        EXPECT_TRUE(video_host_->paused());
+      }
     }
     remoter_->Start();
     run_loop.Run();
@@ -628,7 +639,6 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
 
     // A pending reinitialization should not stop the session entirely.
     ASSERT_NE(session_host_->state_, OpenscreenSessionHost::State::kStopped);
-    ASSERT_TRUE(session_host_->is_video_capture_paused_);
 
     // Then restart the encoder.
     PushVideoEncoderStatus(config,
@@ -637,7 +647,6 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
     // The session should be still going and the video encoder should be
     // started.
     ASSERT_NE(session_host_->state_, OpenscreenSessionHost::State::kStopped);
-    ASSERT_FALSE(session_host_->is_video_capture_paused_);
   }
 
   void SetTargetPlayoutDelay(int target_playout_delay_ms) {
@@ -681,7 +690,7 @@ class OpenscreenSessionHostTest : public mojom::ResourceProvider,
   void AssertCodecWasOffered(media::VideoCodec codec,
                              bool use_hardware_encoder = false) {
     // First check that is was actually included in the offer.
-    const auto& offer = absl::get<Offer>(last_sent_offer().body);
+    const auto& offer = std::get<Offer>(last_sent_offer().body);
     ASSERT_TRUE(std::any_of(
         offer.video_streams.begin(), offer.video_streams.end(),
         [codec](const VideoStream& stream) {
@@ -799,6 +808,32 @@ TEST_F(OpenscreenSessionHostTest,
   CreateSession(SessionType::AUDIO_AND_VIDEO);
   StartSession();
   RestartVideoEncoderDueToError();
+  StopSession();
+}
+
+TEST_F(OpenscreenSessionHostTest, ResumeVideoCapture) {
+  CreateSession(SessionType::VIDEO_ONLY);
+  StartSession();
+
+  // WE should pause the session twice, and only resume once.
+  EXPECT_CALL(*video_host_, OnPaused()).Times(2);
+  EXPECT_CALL(*video_host_, OnResumed());
+
+  // Pause video capture.
+  PauseCapturingVideo();
+
+  // Resume with the same parameters.
+  EXPECT_TRUE(TryResumeCapturingVideo());
+
+  // Pause again.
+  PauseCapturingVideo();
+
+  // Change the video capture parameters.
+  mirror_settings()->SetResolutionConstraints(1280, 720);
+
+  // Resume with different parameters.
+  EXPECT_FALSE(TryResumeCapturingVideo());
+
   StopSession();
 }
 

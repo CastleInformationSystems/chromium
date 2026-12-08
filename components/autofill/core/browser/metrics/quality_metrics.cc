@@ -7,10 +7,11 @@
 #include <memory>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
+#include "base/containers/span.h"
 #include "base/i18n/char_iterator.h"
 #include "base/metrics/histogram_functions.h"
+#include "components/autofill/core/browser/autofill_browser_util.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/data_quality/autofill_data_util.h"
 #include "components/autofill/core/browser/data_quality/validation.h"
@@ -24,7 +25,9 @@
 #include "components/autofill/core/browser/metrics/form_interactions_ukm_logger.h"
 #include "components/autofill/core/browser/metrics/prediction_quality_metrics.h"
 #include "components/autofill/core/browser/metrics/quality_metrics_filling.h"
+#include "components/autofill/core/common/autofill_data_validation.h"
 #include "components/autofill/core/common/autofill_features.h"
+#include "components/autofill/core/common/autofill_util.h"
 #include "components/optimization_guide/machine_learning_tflite_buildflags.h"
 #include "third_party/icu/source/common/unicode/uscript.h"
 
@@ -37,8 +40,8 @@ void LogPerfectFillingMetric(const FormStructure& form) {
   // last filled with this product (and maybe user/JS edited afterwards).
   const base::flat_map<FillingProduct, bool> filling_product_was_used =
       base::MakeFlatMap<FillingProduct, bool>(
-          std::vector<FillingProduct>{FillingProduct::kAddress,
-                                      FillingProduct::kCreditCard},
+          base::span<const FillingProduct, 2>(
+              {FillingProduct::kAddress, FillingProduct::kCreditCard}),
           {}, [&form](FillingProduct filling_product) {
             return std::make_pair(
                 filling_product,
@@ -51,10 +54,8 @@ void LogPerfectFillingMetric(const FormStructure& form) {
   // without subsequent changes. This means that in a perfect filling
   // scenario, a field is either autofilled, empty, has value at page load or
   // has value set by JS.
-  const bool perfect_filling =
-      std::ranges::none_of(form, [](const auto& field) {
-        return field->is_user_edited() && !field->is_autofilled();
-      });
+  const bool perfect_filling = IsFormStructurePerfectlyFilled(form);
+
   // The perfect filling metric is only recorded if Autofill was used on at
   // least one field. This conditions this metric on Assistance, Readiness and
   // Acceptance. Perfect filling is recorded for addresses and credit cards
@@ -71,31 +72,35 @@ void LogPerfectFillingMetric(const FormStructure& form) {
 
 // Logs metrics related to how long it took the user from load/interaction time
 // till form submission.
-void LogDurationMetrics(const FormStructure& form,
-                        base::TimeTicks load_time,
-                        base::TimeTicks interaction_time,
-                        base::TimeTicks submission_time) {
+void LogDurationMetrics(
+    const FormStructure& form,
+    base::TimeTicks load_time,
+    base::TimeTicks interaction_time,
+    base::TimeTicks now,
+    AutocompleteUnrecognizedBehavior ac_unrecognized_behavior) {
   size_t num_detected_field_types =
       std::ranges::count_if(form, &FieldHasMeaningfulPossibleFieldTypes,
                             &std::unique_ptr<AutofillField>::operator*);
   bool form_has_autofilled_fields = std::ranges::any_of(
-      form, [](const auto& field) { return field->is_autofilled(); });
-  bool has_observed_one_time_code_field =
-      std::ranges::any_of(form, [](const auto& field) {
-        return field->Type().html_type() == HtmlFieldType::kOneTimeCode;
+      form.fields(), [](const std::unique_ptr<AutofillField>& field) {
+        return field->last_modifier() == FieldModifier::kAutofill;
+      });
+  bool has_observed_one_time_code_field = std::ranges::any_of(
+      form.fields(), [](const std::unique_ptr<AutofillField>& field) {
+        return field->html_type() == HtmlFieldType::kOneTimeCode;
       });
   if (num_detected_field_types >= kMinRequiredFieldsForHeuristics ||
       num_detected_field_types >= kMinRequiredFieldsForQuery) {
-    // `submission_time` should always be available.
-    CHECK(!submission_time.is_null());
+    // `now` should always be available.
+    CHECK(!now.is_null());
     // The |load_time| might be unset, in the case that the form was
     // dynamically added to the DOM.
     // Submission should chronologically follow form load, however
     // this might not be true in case of a timezone change. Therefore make
     // sure to log the elapsed time between submission time and load time only
     // if it is positive. Same is applied below.
-    if (!load_time.is_null() && submission_time >= load_time) {
-      base::TimeDelta elapsed = submission_time - load_time;
+    if (!load_time.is_null() && now >= load_time) {
+      base::TimeDelta elapsed = now - load_time;
       if (form_has_autofilled_fields) {
         AutofillMetrics::LogFormFillDurationFromLoadWithAutofill(elapsed);
       } else {
@@ -104,19 +109,20 @@ void LogDurationMetrics(const FormStructure& form,
     }
     // The |interaction_time| might be unset, in the case that the user
     // submitted a blank form.
-    if (!interaction_time.is_null() && submission_time >= interaction_time) {
-      base::TimeDelta elapsed = submission_time - interaction_time;
+    if (!interaction_time.is_null() && now >= interaction_time) {
+      base::TimeDelta elapsed = now - interaction_time;
       AutofillMetrics::LogFormFillDurationFromInteraction(
-          form.GetFormTypes(), form_has_autofilled_fields, elapsed);
+          form.GetFormTypes(ac_unrecognized_behavior),
+          form_has_autofilled_fields, elapsed);
     }
   }
   if (has_observed_one_time_code_field) {
-    if (!load_time.is_null() && submission_time >= load_time) {
-      base::TimeDelta elapsed = submission_time - load_time;
+    if (!load_time.is_null() && now >= load_time) {
+      base::TimeDelta elapsed = now - load_time;
       AutofillMetrics::LogFormFillDurationFromLoadForOneTimeCode(elapsed);
     }
-    if (!interaction_time.is_null() && submission_time >= interaction_time) {
-      base::TimeDelta elapsed = submission_time - interaction_time;
+    if (!interaction_time.is_null() && now >= interaction_time) {
+      base::TimeDelta elapsed = now - interaction_time;
       AutofillMetrics::LogFormFillDurationFromInteractionForOneTimeCode(
           elapsed);
     }
@@ -148,12 +154,11 @@ void LogSubmittedAlternativeNameCharacterSetValues(const FormStructure& form) {
     return;
   }
   for (const std::unique_ptr<AutofillField>& field : form) {
-    if (IsAlternativeNameType(field->Type().GetStorableType()) &&
-        !field->value(ValueSemantics::kCurrent).empty()) {
+    if (IsAlternativeNameType(field->Type().GetAddressType()) &&
+        !field->value().empty()) {
       base::UmaHistogramEnumeration(
           "Autofill.SubmittedAlternativeNameFieldValueCharacterSet",
-          GetAlternativeNameFieldValueCharacterSet(
-              field->value(ValueSemantics::kCurrent)));
+          GetAlternativeNameFieldValueCharacterSet(field->value()));
     }
   }
 }
@@ -173,61 +178,58 @@ void LogPredictionMetrics(
     const FormStructure& form,
     FormInteractionsUkmLogger& form_interactions_ukm_logger,
     ukm::SourceId source_id,
-    bool observed_submission) {
+    bool observed_submission,
+    base::TimeTicks now) {
   const QualityMetricType metric_type =
       observed_submission ? TYPE_SUBMISSION : TYPE_NO_SUBMISSION;
   for (const std::unique_ptr<AutofillField>& field : form) {
+    LogFieldTypeAtSubmissionMetrics(*field);
     LogHeuristicPredictionQualityMetrics(form_interactions_ukm_logger,
-                                         source_id, form, *field, metric_type);
+                                         source_id, form, *field, metric_type,
+                                         now);
     LogServerPredictionQualityMetrics(form_interactions_ukm_logger, source_id,
-                                      form, *field, metric_type);
+                                      form, *field, metric_type, now);
     LogOverallPredictionQualityMetrics(form_interactions_ukm_logger, source_id,
-                                       form, *field, metric_type);
+                                       form, *field, metric_type, now);
     LogEmailFieldPredictionMetrics(*field);
     LogFieldPredictionOverlapMetrics(*field);
-#if BUILDFLAG(BUILD_WITH_TFLITE_LIB)
-    // If ML predictions are the active heuristic source, don't record samples
-    // as these would be redundant to the ".Heuristic" sub-metric of
-    // `LogHeuristicPredictionQualityMetrics()`.
-    if (base::FeatureList::IsEnabled(features::kAutofillModelPredictions) &&
-        GetActiveHeuristicSource() !=
-            HeuristicSource::kAutofillMachineLearning) {
-      LogMlPredictionQualityMetrics(form_interactions_ukm_logger, source_id,
-                                    form, *field, metric_type);
-    }
-#endif
+    LogPhoneNumberDetectionExperimentMetrics(*field);
   }
 }
 
-void LogFillingMetrics(const FormStructure& form,
-                       FormInteractionsUkmLogger& form_interactions_ukm_logger,
-                       ukm::SourceId source_id,
-                       bool observed_submission) {
+void LogFillingMetrics(
+    const FormStructure& form,
+    FormInteractionsUkmLogger& form_interactions_ukm_logger,
+    ukm::SourceId source_id,
+    bool observed_submission,
+    base::TimeTicks now,
+    AutocompleteUnrecognizedBehavior ac_unrecognized_behavior) {
   const QualityMetricType metric_type =
       observed_submission ? TYPE_SUBMISSION : TYPE_NO_SUBMISSION;
   for (const std::unique_ptr<AutofillField>& field : form) {
     form_interactions_ukm_logger.LogFieldFillStatus(source_id, form, *field,
-                                                    metric_type);
+                                                    metric_type, now);
   }
   if (!observed_submission) {
     return;
   }
   LogPerfectFillingMetric(form);
-  LogFieldFillingStatsAndScore(form);
-  LogFillingQualityMetrics(form);
+  LogFieldFillingStatsAndScore(form, ac_unrecognized_behavior);
+  LogFillingQualityMetrics(form, ac_unrecognized_behavior);
 
   FieldTypeSet autofilled_field_types;
   for (const std::unique_ptr<AutofillField>& field : form) {
-    if (field->is_autofilled() || field->previously_autofilled()) {
+    if (field->all_modifiers().contains(FieldModifier::kAutofill)) {
       AutofillMetrics::LogEditedAutofilledFieldAtSubmission(
           form_interactions_ukm_logger, source_id, form, *field);
     }
     if (FieldHasMeaningfulPossibleFieldTypes(*field) &&
-        field->is_autofilled()) {
-      autofilled_field_types.insert(field->Type().GetStorableType());
+        field->last_modifier() == FieldModifier::kAutofill) {
+      autofilled_field_types.insert_all(field->Type().GetTypes());
     }
   }
-  if (base::Contains(form.GetFormTypes(), FormType::kCreditCardForm)) {
+  if (form.GetFormTypes(ac_unrecognized_behavior)
+          .contains(FormType::kCreditCardForm)) {
     AutofillMetrics::LogCreditCardSeamlessnessAtSubmissionTime(
         autofilled_field_types);
   }
@@ -235,27 +237,27 @@ void LogFillingMetrics(const FormStructure& form,
 
 }  // namespace
 
-void LogQualityMetrics(const FormStructure& form_structure,
-                       base::TimeTicks load_time,
-                       base::TimeTicks interaction_time,
-                       base::TimeTicks submission_time,
-                       FormInteractionsUkmLogger& form_interactions_ukm_logger,
-                       ukm::SourceId source_id,
-                       bool observed_submission) {
-  // Use the same timestamp on UKM Metrics generated within this method's scope.
-  UkmTimestampPin timestamp_pin(&form_interactions_ukm_logger);
-
+void LogQualityMetrics(
+    const FormStructure& form_structure,
+    base::TimeTicks load_time,
+    base::TimeTicks interaction_time,
+    base::TimeTicks submission_time,
+    FormInteractionsUkmLogger& form_interactions_ukm_logger,
+    ukm::SourceId source_id,
+    bool observed_submission,
+    AutocompleteUnrecognizedBehavior ac_unrecognized_behavior) {
+  base::TimeTicks now = base::TimeTicks::Now();
   LogPredictionMetrics(form_structure, form_interactions_ukm_logger, source_id,
-                       observed_submission);
+                       observed_submission, now);
   LogFillingMetrics(form_structure, form_interactions_ukm_logger, source_id,
-                    observed_submission);
+                    observed_submission, now, ac_unrecognized_behavior);
   if (observed_submission) {
     // TODO(crbug.com/359768803): Remove this metric once the feature is
     // launched.
     LogSubmittedAlternativeNameCharacterSetValues(form_structure);
     LogExtractionMetrics(form_structure);
     LogDurationMetrics(form_structure, load_time, interaction_time,
-                       submission_time);
+                       submission_time, ac_unrecognized_behavior);
   }
 }
 
@@ -267,14 +269,16 @@ void LogQualityMetricsBasedOnAutocomplete(
     FormInteractionsUkmLogger& form_interactions_ukm_logger,
     ukm::SourceId source_id) {
   const QualityMetricType metric_type = TYPE_AUTOCOMPLETE_BASED;
+  base::TimeTicks now = base::TimeTicks::Now();
   for (const auto& field : form_structure) {
     if (field->html_type() != HtmlFieldType::kUnspecified &&
         field->html_type() != HtmlFieldType::kUnrecognized) {
       LogHeuristicPredictionQualityMetrics(form_interactions_ukm_logger,
                                            source_id, form_structure, *field,
-                                           metric_type);
+                                           metric_type, now);
       LogServerPredictionQualityMetrics(form_interactions_ukm_logger, source_id,
-                                        form_structure, *field, metric_type);
+                                        form_structure, *field, metric_type,
+                                        now);
     }
   }
 }

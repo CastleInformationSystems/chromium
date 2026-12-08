@@ -10,8 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/to_vector.h"
 #include "base/format_macros.h"
-#include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
@@ -21,6 +21,7 @@
 #include "components/autofill/core/browser/autofill_type.h"
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile_comparator.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
 #include "components/autofill/core/browser/data_quality/addresses/profile_token_quality.h"
 #include "components/autofill/core/browser/data_quality/addresses/profile_token_quality_test_api.h"
 #include "components/autofill/core/browser/field_types.h"
@@ -37,28 +38,37 @@
 namespace autofill {
 
 using base::UTF8ToUTF16;
+using testing::IsEmpty;
 using ObservationType = ProfileTokenQuality::ObservationType;
-
-constexpr VerificationStatus kObserved = VerificationStatus::kObserved;
 
 namespace {
 
 std::u16string GetSuggestionLabel(AutofillProfile* profile) {
-  std::vector<raw_ptr<const AutofillProfile, VectorExperimental>> profiles;
-  profiles.push_back(profile);
-  return AutofillProfile::CreateDifferentiatingLabels(profiles, "en-US")[0];
+  return AutofillProfile::CreateDifferentiatingLabels(
+      base::span_from_ref(profile), "en-US")[0];
 }
 
 void SetupTestProfile(AutofillProfile& profile) {
   profile.set_guid(base::Uuid::GenerateRandomV4().AsLowercaseString());
-  test::SetProfileInfo(&profile, "Marion", "Mitchell", "Morrison",
-                       "marion@me.xyz", "Fox", "123 Zoo St.", "unit 5",
-                       "Hollywood", "CA", "91601", "US", "12345678910");
+  test::SetProfileInfo(&profile, test::SetProfileInfoOptionsBuilder()
+                                     .with_first_name("Marion")
+                                     .with_middle_name("Mitchell")
+                                     .with_last_name("Morrison")
+                                     .with_email("marion@me.xyz")
+                                     .with_company("Fox")
+                                     .with_address1("123 Zoo St.")
+                                     .with_address2("unit 5")
+                                     .with_city("Hollywood")
+                                     .with_state("CA")
+                                     .with_zipcode("91601")
+                                     .with_country("US")
+                                     .with_phone("12345678910")
+                                     .Build());
 }
 
-std::vector<raw_ptr<const AutofillProfile, VectorExperimental>>
-ToRawPointerVector(const std::vector<std::unique_ptr<AutofillProfile>>& list) {
-  std::vector<raw_ptr<const AutofillProfile, VectorExperimental>> result;
+std::vector<const AutofillProfile*> ToRawPointerVector(
+    const std::vector<std::unique_ptr<AutofillProfile>>& list) {
+  std::vector<const AutofillProfile*> result;
   for (const auto& item : list) {
     result.push_back(item.get());
   }
@@ -93,83 +103,171 @@ TEST_F(AutofillProfileTest, PreviewSummaryString) {
   // Case 0a/empty name and address, so the first two fields of the rest of the
   // data is used: "Hollywood, CA"
   AutofillProfile profile00(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile00, "", "", "", "johnwayne@me.xyz", "Fox", "",
-                       "", "Hollywood", "CA", "91601", "US", "16505678910");
+  test::SetProfileInfo(&profile00, test::SetProfileInfoOptionsBuilder()
+                                       .with_email("johnwayne@me.xyz")
+                                       .with_company("Fox")
+                                       .with_city("Hollywood")
+                                       .with_state("CA")
+                                       .with_zipcode("91601")
+                                       .with_country("US")
+                                       .with_phone("16505678910")
+                                       .Build());
   std::u16string summary00 = GetSuggestionLabel(&profile00);
   EXPECT_EQ(u"Hollywood, CA", summary00);
 
   // Case 1: "<address>" without line 2.
   AutofillProfile profile1(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile1, "", "", "", "johnwayne@me.xyz", "Fox",
-                       "123 Zoo St.", "", "Hollywood", "CA", "91601", "US",
-                       "16505678910");
+  test::SetProfileInfo(&profile1, test::SetProfileInfoOptionsBuilder()
+                                      .with_email("johnwayne@me.xyz")
+                                      .with_company("Fox")
+                                      .with_address1("123 Zoo St.")
+                                      .with_city("Hollywood")
+                                      .with_state("CA")
+                                      .with_zipcode("91601")
+                                      .with_country("US")
+                                      .with_phone("16505678910")
+                                      .Build());
   std::u16string summary1 = GetSuggestionLabel(&profile1);
   EXPECT_EQ(u"123 Zoo St., Hollywood", summary1);
 
   // Case 1a: "<address>" with line 2.
   AutofillProfile profile1a(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile1a, "", "", "", "johnwayne@me.xyz", "Fox",
-                       "123 Zoo St.", "unit 5", "Hollywood", "CA", "91601",
-                       "US", "16505678910");
+  test::SetProfileInfo(&profile1a, test::SetProfileInfoOptionsBuilder()
+                                       .with_email("johnwayne@me.xyz")
+                                       .with_company("Fox")
+                                       .with_address1("123 Zoo St.")
+                                       .with_address2("unit 5")
+                                       .with_city("Hollywood")
+                                       .with_state("CA")
+                                       .with_zipcode("91601")
+                                       .with_country("US")
+                                       .with_phone("16505678910")
+                                       .Build());
   std::u16string summary1a = GetSuggestionLabel(&profile1a);
   EXPECT_EQ(u"123 Zoo St., unit 5", summary1a);
 
   // Case 2: "<lastname>"
   AutofillProfile profile2(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile2, "", "Mitchell", "Morrison",
-                       "johnwayne@me.xyz", "Fox", "", "", "Hollywood", "CA",
-                       "91601", "US", "16505678910");
+  test::SetProfileInfo(&profile2, test::SetProfileInfoOptionsBuilder()
+                                      .with_middle_name("Mitchell")
+                                      .with_last_name("Morrison")
+                                      .with_email("johnwayne@me.xyz")
+                                      .with_company("Fox")
+                                      .with_city("Hollywood")
+                                      .with_state("CA")
+                                      .with_zipcode("91601")
+                                      .with_country("US")
+                                      .with_phone("16505678910")
+                                      .Build());
   std::u16string summary2 = GetSuggestionLabel(&profile2);
   // Summary includes full name, to the maximal extent available.
   EXPECT_EQ(u"Mitchell Morrison, Hollywood", summary2);
 
   // Case 3: "<lastname>, <address>"
   AutofillProfile profile3(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile3, "", "Mitchell", "Morrison",
-                       "johnwayne@me.xyz", "Fox", "123 Zoo St.", "",
-                       "Hollywood", "CA", "91601", "US", "16505678910");
+  test::SetProfileInfo(&profile3, test::SetProfileInfoOptionsBuilder()
+                                      .with_middle_name("Mitchell")
+                                      .with_last_name("Morrison")
+                                      .with_email("johnwayne@me.xyz")
+                                      .with_company("Fox")
+                                      .with_address1("123 Zoo St.")
+                                      .with_city("Hollywood")
+                                      .with_state("CA")
+                                      .with_zipcode("91601")
+                                      .with_country("US")
+                                      .with_phone("16505678910")
+                                      .Build());
   std::u16string summary3 = GetSuggestionLabel(&profile3);
   EXPECT_EQ(u"Mitchell Morrison, 123 Zoo St.", summary3);
 
   // Case 4: "<firstname>"
   AutofillProfile profile4(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile4, "Marion", "Mitchell", "", "johnwayne@me.xyz",
-                       "Fox", "", "", "Hollywood", "CA", "91601", "US",
-                       "16505678910");
+  test::SetProfileInfo(&profile4, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Marion")
+                                      .with_middle_name("Mitchell")
+                                      .with_email("johnwayne@me.xyz")
+                                      .with_company("Fox")
+                                      .with_city("Hollywood")
+                                      .with_state("CA")
+                                      .with_zipcode("91601")
+                                      .with_country("US")
+                                      .with_phone("16505678910")
+                                      .Build());
   std::u16string summary4 = GetSuggestionLabel(&profile4);
   EXPECT_EQ(u"Marion Mitchell, Hollywood", summary4);
 
   // Case 5: "<firstname>, <address>"
   AutofillProfile profile5(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile5, "Marion", "Mitchell", "", "johnwayne@me.xyz",
-                       "Fox", "123 Zoo St.", "unit 5", "Hollywood", "CA",
-                       "91601", "US", "16505678910");
+  test::SetProfileInfo(&profile5, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Marion")
+                                      .with_middle_name("Mitchell")
+                                      .with_email("johnwayne@me.xyz")
+                                      .with_company("Fox")
+                                      .with_address1("123 Zoo St.")
+                                      .with_address2("unit 5")
+                                      .with_city("Hollywood")
+                                      .with_state("CA")
+                                      .with_zipcode("91601")
+                                      .with_country("US")
+                                      .with_phone("16505678910")
+                                      .Build());
   std::u16string summary5 = GetSuggestionLabel(&profile5);
   EXPECT_EQ(u"Marion Mitchell, 123 Zoo St.", summary5);
 
   // Case 6: "<firstname> <lastname>"
   AutofillProfile profile6(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile6, "Marion", "Mitchell", "Morrison",
-                       "johnwayne@me.xyz", "Fox", "", "", "Hollywood", "CA",
-                       "91601", "US", "16505678910");
+  test::SetProfileInfo(&profile6, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Marion")
+                                      .with_middle_name("Mitchell")
+                                      .with_last_name("Morrison")
+                                      .with_email("johnwayne@me.xyz")
+                                      .with_company("Fox")
+                                      .with_city("Hollywood")
+                                      .with_state("CA")
+                                      .with_zipcode("91601")
+                                      .with_country("US")
+                                      .with_phone("16505678910")
+                                      .Build());
   std::u16string summary6 = GetSuggestionLabel(&profile6);
   EXPECT_EQ(u"Marion Mitchell Morrison, Hollywood", summary6);
 
   // Case 7: "<firstname> <lastname>, <address>"
   AutofillProfile profile7(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile7, "Marion", "Mitchell", "Morrison",
-                       "johnwayne@me.xyz", "Fox", "123 Zoo St.", "unit 5",
-                       "Hollywood", "CA", "91601", "US", "16505678910");
+  test::SetProfileInfo(&profile7, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Marion")
+                                      .with_middle_name("Mitchell")
+                                      .with_last_name("Morrison")
+                                      .with_email("johnwayne@me.xyz")
+                                      .with_company("Fox")
+                                      .with_address1("123 Zoo St.")
+                                      .with_address2("unit 5")
+                                      .with_city("Hollywood")
+                                      .with_state("CA")
+                                      .with_zipcode("91601")
+                                      .with_country("US")
+                                      .with_phone("16505678910")
+                                      .Build());
   std::u16string summary7 = GetSuggestionLabel(&profile7);
   EXPECT_EQ(u"Marion Mitchell Morrison, 123 Zoo St.", summary7);
 
   // Case 7a: "<firstname> <lastname>, <address>" - same as #7, except for
   // e-mail.
   AutofillProfile profile7a(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile7a, "Marion", "Mitchell", "Morrison",
-                       "marion@me.xyz", "Fox", "123 Zoo St.", "unit 5",
-                       "Hollywood", "CA", "91601", "US", "16505678910");
-  std::vector<raw_ptr<const AutofillProfile, VectorExperimental>> profiles;
+  test::SetProfileInfo(&profile7a, test::SetProfileInfoOptionsBuilder()
+                                       .with_first_name("Marion")
+                                       .with_middle_name("Mitchell")
+                                       .with_last_name("Morrison")
+                                       .with_email("marion@me.xyz")
+                                       .with_company("Fox")
+                                       .with_address1("123 Zoo St.")
+                                       .with_address2("unit 5")
+                                       .with_city("Hollywood")
+                                       .with_state("CA")
+                                       .with_zipcode("91601")
+                                       .with_country("US")
+                                       .with_phone("16505678910")
+                                       .Build());
+  std::vector<const AutofillProfile*> profiles;
   profiles.push_back(&profile7);
   profiles.push_back(&profile7a);
   std::vector<std::u16string> labels =
@@ -186,14 +284,32 @@ TEST_F(AutofillProfileTest, AdjustInferredLabels) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[0].get(), "John", "", "Doe",
-                       "johndoe@hades.com", "Underworld", "666 Erebus St.", "",
-                       "Elysium", "CA", "91111", "US", "16502111111");
+  test::SetProfileInfo(profiles[0].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("johndoe@hades.com")
+                                              .with_company("Underworld")
+                                              .with_address1("666 Erebus St.")
+                                              .with_city("Elysium")
+                                              .with_state("CA")
+                                              .with_zipcode("91111")
+                                              .with_country("US")
+                                              .with_phone("16502111111")
+                                              .Build());
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[1].get(), "Jane", "", "Doe",
-                       "janedoe@tertium.com", "Pluto Inc.", "123 Letha Shore.",
-                       "", "Dis", "CA", "91222", "US", "12345678910");
+  test::SetProfileInfo(profiles[1].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("Jane")
+                                              .with_last_name("Doe")
+                                              .with_email("janedoe@tertium.com")
+                                              .with_company("Pluto Inc.")
+                                              .with_address1("123 Letha Shore.")
+                                              .with_city("Dis")
+                                              .with_state("CA")
+                                              .with_zipcode("91222")
+                                              .with_country("US")
+                                              .with_phone("12345678910")
+                                              .Build());
   std::vector<std::u16string> labels =
       AutofillProfile::CreateDifferentiatingLabels(ToRawPointerVector(profiles),
                                                    "en-US");
@@ -203,9 +319,18 @@ TEST_F(AutofillProfileTest, AdjustInferredLabels) {
 
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[2].get(), "John", "", "Doe",
-                       "johndoe@tertium.com", "Underworld", "666 Erebus St.",
-                       "", "Elysium", "CA", "91111", "US", "16502111111");
+  test::SetProfileInfo(profiles[2].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("johndoe@tertium.com")
+                                              .with_company("Underworld")
+                                              .with_address1("666 Erebus St.")
+                                              .with_city("Elysium")
+                                              .with_state("CA")
+                                              .with_zipcode("91111")
+                                              .with_country("US")
+                                              .with_phone("16502111111")
+                                              .Build());
   labels = AutofillProfile::CreateDifferentiatingLabels(
       ToRawPointerVector(profiles), "en-US");
 
@@ -219,10 +344,19 @@ TEST_F(AutofillProfileTest, AdjustInferredLabels) {
 
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[2].get(), "John", "", "Doe",
-                       "johndoe@hades.com", "Underworld", "666 Erebus St.", "",
-                       "Elysium", "CO",  // State is different
-                       "91111", "US", "16502111111");
+  test::SetProfileInfo(profiles[2].get(),
+                       test::SetProfileInfoOptionsBuilder()
+                           .with_first_name("John")
+                           .with_last_name("Doe")
+                           .with_email("johndoe@hades.com")
+                           .with_company("Underworld")
+                           .with_address1("666 Erebus St.")
+                           .with_city("Elysium")
+                           .with_state("CO")  // State is different
+                           .with_zipcode("91111")
+                           .with_country("US")
+                           .with_phone("16502111111")
+                           .Build());
 
   labels = AutofillProfile::CreateDifferentiatingLabels(
       ToRawPointerVector(profiles), "en-US");
@@ -235,11 +369,18 @@ TEST_F(AutofillProfileTest, AdjustInferredLabels) {
 
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[3].get(), "John", "", "Doe",
-                       "johndoe@hades.com", "Underworld", "666 Erebus St.", "",
-                       "Elysium", "CO",  // State is different for some.
-                       "91111", "US",
-                       "16504444444");  // Phone is different for some.
+  test::SetProfileInfo(profiles[3].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("johndoe@hades.com")
+                                              .with_company("Underworld")
+                                              .with_address1("666 Erebus St.")
+                                              .with_city("Elysium")
+                                              .with_state("CO")
+                                              .with_zipcode("91111")
+                                              .with_country("US")
+                                              .with_phone("16504444444")
+                                              .Build());
 
   labels = AutofillProfile::CreateDifferentiatingLabels(
       ToRawPointerVector(profiles), "en-US");
@@ -253,12 +394,18 @@ TEST_F(AutofillProfileTest, AdjustInferredLabels) {
 
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[4].get(), "John", "", "Doe",
-                       "johndoe@styx.com",  // E-Mail is different for some.
-                       "Underworld", "666 Erebus St.", "", "Elysium",
-                       "CO",  // State is different for some.
-                       "91111", "US",
-                       "16504444444");  // Phone is different for some.
+  test::SetProfileInfo(profiles[4].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("johndoe@styx.com")
+                                              .with_company("Underworld")
+                                              .with_address1("666 Erebus St.")
+                                              .with_city("Elysium")
+                                              .with_state("CO")
+                                              .with_zipcode("91111")
+                                              .with_country("US")
+                                              .with_phone("16504444444")
+                                              .Build());
 
   labels = AutofillProfile::CreateDifferentiatingLabels(
       ToRawPointerVector(profiles), "en-US");
@@ -278,10 +425,19 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_CH) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles.back().get(), "H.", "R.", "Giger",
-                       "hrgiger@beispiel.com", "Beispiel Inc",
-                       "Brandschenkestrasse 110", "", "Zurich", "", "8002",
-                       "CH", "+41 44-668-1800");
+  test::SetProfileInfo(profiles.back().get(),
+                       test::SetProfileInfoOptionsBuilder()
+                           .with_first_name("H.")
+                           .with_middle_name("R.")
+                           .with_last_name("Giger")
+                           .with_email("hrgiger@beispiel.com")
+                           .with_company("Beispiel Inc")
+                           .with_address1("Brandschenkestrasse 110")
+                           .with_city("Zurich")
+                           .with_zipcode("8002")
+                           .with_country("CH")
+                           .with_phone("+41 44-668-1800")
+                           .Build());
   profiles.back()->set_language_code("de_CH");
   static constexpr auto kExpectedLabels = std::to_array<std::u16string_view>(
       {u"", u"H. R. Giger", u"H. R. Giger, Brandschenkestrasse 110",
@@ -298,8 +454,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_CH) {
   for (size_t i = 0; i < kExpectedLabels.size(); ++i) {
     std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
         ToRawPointerVector(profiles),
-        /*suggested_fields=*/std::nullopt,
-        /*triggering_field_type=*/std::nullopt, /*excluded_fields=*/{},
+        /*suggested_fields=*/std::nullopt, /*excluded_fields=*/{},
         /*minimal_fields_shown=*/i, "en-US");
     ASSERT_FALSE(labels.empty());
     EXPECT_EQ(kExpectedLabels[i], labels.back());
@@ -310,9 +465,18 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_FR) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles.back().get(), "Antoine", "", "de Saint-Exupéry",
-                       "antoine@exemple.com", "Exemple Inc", "8 Rue de Londres",
-                       "", "Paris", "", "75009", "FR", "+33 (0) 1 42 68 53 00");
+  test::SetProfileInfo(profiles.back().get(),
+                       test::SetProfileInfoOptionsBuilder()
+                           .with_first_name("Antoine")
+                           .with_last_name("de Saint-Exupéry")
+                           .with_email("antoine@exemple.com")
+                           .with_company("Exemple Inc")
+                           .with_address1("8 Rue de Londres")
+                           .with_city("Paris")
+                           .with_zipcode("75009")
+                           .with_country("FR")
+                           .with_phone("+33 (0) 1 42 68 53 00")
+                           .Build());
   profiles.back()->set_language_code("fr_FR");
   static constexpr auto kExpectedLabels = std::to_array<std::u16string_view>(
       {u"", u"Antoine de Saint-Exupéry",
@@ -332,8 +496,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_FR) {
   for (size_t i = 0; i < kExpectedLabels.size(); ++i) {
     std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
         ToRawPointerVector(profiles),
-        /*suggested_fields=*/std::nullopt,
-        /*triggering_field_type=*/std::nullopt, /*excluded_fields=*/{},
+        /*suggested_fields=*/std::nullopt, /*excluded_fields=*/{},
         /*minimal_fields_shown=*/i, "en-US");
     ASSERT_FALSE(labels.empty());
     EXPECT_EQ(kExpectedLabels[i], labels.back());
@@ -344,10 +507,20 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_KR) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles.back().get(), "Park", "", "Jae-sang",
-                       "park@yeleul.com", "Yeleul Inc",
-                       "Gangnam Finance Center", "152 Teheran-ro", "Gangnam-Gu",
-                       "Seoul", "135-984", "KR", "+82-2-531-9000");
+  test::SetProfileInfo(profiles.back().get(),
+                       test::SetProfileInfoOptionsBuilder()
+                           .with_first_name("Park")
+                           .with_last_name("Jae-sang")
+                           .with_email("park@yeleul.com")
+                           .with_company("Yeleul Inc")
+                           .with_address1("Gangnam Finance Center")
+                           .with_address2("152 Teheran-ro")
+                           .with_city("Gangnam-Gu")
+                           .with_state("Seoul")
+                           .with_zipcode("135-984")
+                           .with_country("KR")
+                           .with_phone("+82-2-531-9000")
+                           .Build());
   profiles.back()->set_language_code("ko_Latn");
   profiles.back()->SetInfo(ADDRESS_HOME_DEPENDENT_LOCALITY, u"Yeoksam-Dong",
                            "en-US");
@@ -375,8 +548,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_KR) {
   for (size_t i = 0; i < kExpectedLabels.size(); ++i) {
     std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
         ToRawPointerVector(profiles),
-        /*suggested_fields=*/std::nullopt,
-        /*triggering_field_type=*/std::nullopt, /*excluded_fields=*/{},
+        /*suggested_fields=*/std::nullopt, /*excluded_fields=*/{},
         /*minimal_fields_shown=*/i, "en-US");
     ASSERT_FALSE(labels.empty());
     EXPECT_EQ(kExpectedLabels[i], labels.back());
@@ -387,10 +559,19 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_JP_Latn) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles.back().get(), "Miku", "", "Hatsune",
-                       "miku@rei.com", "Rei Inc", "Roppongi Hills Mori Tower",
-                       "6-10-1 Roppongi, Minato-ku", "", "Tokyo", "106-6126",
-                       "JP", "+81-3-6384-9000");
+  test::SetProfileInfo(profiles.back().get(),
+                       test::SetProfileInfoOptionsBuilder()
+                           .with_first_name("Miku")
+                           .with_last_name("Hatsune")
+                           .with_email("miku@rei.com")
+                           .with_company("Rei Inc")
+                           .with_address1("Roppongi Hills Mori Tower")
+                           .with_address2("6-10-1 Roppongi, Minato-ku")
+                           .with_state("Tokyo")
+                           .with_zipcode("106-6126")
+                           .with_country("JP")
+                           .with_phone("+81-3-6384-9000")
+                           .Build());
   profiles.back()->set_language_code("ja_Latn");
   static constexpr auto kExpectedLabels = std::to_array<std::u16string_view>(
       {u"", u"Miku Hatsune", u"Miku Hatsune, Roppongi Hills Mori Tower",
@@ -411,8 +592,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_JP_Latn) {
   for (size_t i = 0; i < kExpectedLabels.size(); ++i) {
     std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
         ToRawPointerVector(profiles),
-        /*suggested_fields=*/std::nullopt,
-        /*triggering_field_type=*/std::nullopt, /*excluded_fields=*/{},
+        /*suggested_fields=*/std::nullopt, /*excluded_fields=*/{},
         /*minimal_fields_shown=*/i, "en-US");
     ASSERT_FALSE(labels.empty());
     EXPECT_EQ(kExpectedLabels[i], labels.back());
@@ -423,10 +603,19 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_JP_ja) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles.back().get(), "ミク", "", "初音",
-                       "miku@rei.com", "例", "港区六本木ヒルズ森タワー",
-                       "六本木 6-10-1", "", "東京都", "106-6126", "JP",
-                       "03-6384-9000");
+  test::SetProfileInfo(profiles.back().get(),
+                       test::SetProfileInfoOptionsBuilder()
+                           .with_first_name("ミク")
+                           .with_last_name("初音")
+                           .with_email("miku@rei.com")
+                           .with_company("例")
+                           .with_address1("港区六本木ヒルズ森タワー")
+                           .with_address2("六本木 6-10-1")
+                           .with_state("東京都")
+                           .with_zipcode("106-6126")
+                           .with_country("JP")
+                           .with_phone("03-6384-9000")
+                           .Build());
   profiles.back()->set_language_code("ja_JP");
   static constexpr auto kExpectedLabels = std::to_array<std::u16string_view>(
       {u"", u"初音ミク", u"港区六本木ヒルズ森タワー初音ミク",
@@ -446,8 +635,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_JP_ja) {
   for (size_t i = 0; i < kExpectedLabels.size(); ++i) {
     std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
         ToRawPointerVector(profiles),
-        /*suggested_fields=*/std::nullopt,
-        /*triggering_field_type=*/std::nullopt, /*excluded_fields=*/{},
+        /*suggested_fields=*/std::nullopt, /*excluded_fields=*/{},
         /*minimal_fields_shown=*/i, "en-US");
     ASSERT_FALSE(labels.empty());
     EXPECT_EQ(kExpectedLabels[i], labels.back());
@@ -458,19 +646,36 @@ TEST_F(AutofillProfileTest, CreateInferredLabels) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[0].get(), "John", "", "Doe",
-                       "johndoe@hades.com", "Underworld", "666 Erebus St.", "",
-                       "Elysium", "CA", "91111", "US", "16502111111");
+  test::SetProfileInfo(profiles[0].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("johndoe@hades.com")
+                                              .with_company("Underworld")
+                                              .with_address1("666 Erebus St.")
+                                              .with_city("Elysium")
+                                              .with_state("CA")
+                                              .with_zipcode("91111")
+                                              .with_country("US")
+                                              .with_phone("16502111111")
+                                              .Build());
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[1].get(), "Jane", "", "Doe",
-                       "janedoe@tertium.com", "Pluto Inc.", "123 Letha Shore.",
-                       "", "Dis", "CA", "91222", "US", "12345678910");
+  test::SetProfileInfo(profiles[1].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("Jane")
+                                              .with_last_name("Doe")
+                                              .with_email("janedoe@tertium.com")
+                                              .with_company("Pluto Inc.")
+                                              .with_address1("123 Letha Shore.")
+                                              .with_city("Dis")
+                                              .with_state("CA")
+                                              .with_zipcode("91222")
+                                              .with_country("US")
+                                              .with_phone("12345678910")
+                                              .Build());
   // Two fields at least - no filter.
   std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
       ToRawPointerVector(profiles),
       /*suggested_fields=*/std::nullopt,
-      /*triggering_field_type=*/std::nullopt,
       /*excluded_fields=*/{}, /*minimal_fields_shown=*/2, "en-US");
   EXPECT_EQ(u"John Doe, 666 Erebus St.", labels[0]);
   EXPECT_EQ(u"Jane Doe, 123 Letha Shore.", labels[1]);
@@ -479,7 +684,6 @@ TEST_F(AutofillProfileTest, CreateInferredLabels) {
   labels = AutofillProfile::CreateInferredLabels(
       ToRawPointerVector(profiles),
       /*suggested_fields=*/std::nullopt,
-      /*triggering_field_type=*/std::nullopt,
       /*excluded_fields=*/{}, /*minimal_fields_shown=*/3, "en-US");
   EXPECT_EQ(u"John Doe, 666 Erebus St., Elysium", labels[0]);
   EXPECT_EQ(u"Jane Doe, 123 Letha Shore., Dis", labels[1]);
@@ -490,7 +694,6 @@ TEST_F(AutofillProfileTest, CreateInferredLabels) {
   // Two fields at least, from suggested fields - no filter.
   labels = AutofillProfile::CreateInferredLabels(
       ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt,
       /*excluded_fields=*/{}, /*minimal_fields_shown=*/2, "en-US");
   EXPECT_EQ(u"Elysium 91111", labels[0]);
   EXPECT_EQ(u"Dis 91222", labels[1]);
@@ -498,7 +701,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabels) {
   // Three fields at least, from suggested fields - no filter.
   labels = AutofillProfile::CreateInferredLabels(
       ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt, /*excluded_fields=*/{},
+      /*excluded_fields=*/{},
       /*minimal_fields_shown=*/3, "en-US");
   EXPECT_EQ(u"Elysium, CA 91111", labels[0]);
   EXPECT_EQ(u"Dis, CA 91222", labels[1]);
@@ -506,8 +709,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabels) {
   // Three fields at least, from suggested fields - but filter reduces available
   // fields to two.
   labels = AutofillProfile::CreateInferredLabels(
-      ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt, {ADDRESS_HOME_ZIP},
+      ToRawPointerVector(profiles), suggested_fields, {ADDRESS_HOME_ZIP},
       /*minimal_fields_shown=*/3, "en-US");
   EXPECT_EQ(u"Elysium, CA", labels[0]);
   EXPECT_EQ(u"Dis, CA", labels[1]);
@@ -517,7 +719,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabels) {
   // One field at least, from suggested fields - no filter.
   labels = AutofillProfile::CreateInferredLabels(
       ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt, /*excluded_fields*/ {},
+      /*excluded_fields*/ {},
       /*minimal_fields_shown=*/1, "en-US");
   EXPECT_EQ(u"John Doe", labels[0]);
   EXPECT_EQ(u"Jane Doe", labels[1]);
@@ -525,8 +727,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabels) {
   // One field at least, from suggested fields - filter the same as suggested
   // field.
   labels = AutofillProfile::CreateInferredLabels(
-      ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt, {NAME_MIDDLE},
+      ToRawPointerVector(profiles), suggested_fields, {NAME_MIDDLE},
       /*minimal_fields_shown=*/1, "en-US");
   EXPECT_EQ(std::u16string(), labels[0]);
   EXPECT_EQ(std::u16string(), labels[1]);
@@ -536,7 +737,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabels) {
   // One field at least, from suggested fields - no filter.
   labels = AutofillProfile::CreateInferredLabels(
       ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt, /*excluded_fields*/ {},
+      /*excluded_fields*/ {},
       /*minimal_fields_shown=*/1, "en-US");
   EXPECT_EQ(u"John Doe", labels[0]);
   EXPECT_EQ(u"Jane Doe", labels[1]);
@@ -545,8 +746,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabels) {
   // unknown suggested field.
   suggested_fields = {UNKNOWN_TYPE, NAME_FULL, ADDRESS_HOME_LINE1};
   labels = AutofillProfile::CreateInferredLabels(
-      ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt, {NAME_FULL},
+      ToRawPointerVector(profiles), suggested_fields, {NAME_FULL},
       /*minimal_fields_shown=*/1, "en-US");
   EXPECT_EQ(std::u16string(u"666 Erebus St."), labels[0]);
   EXPECT_EQ(std::u16string(u"123 Letha Shore."), labels[1]);
@@ -554,8 +754,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabels) {
   // No suggested fields, but non-unknown excluded field.
   labels = AutofillProfile::CreateInferredLabels(
       ToRawPointerVector(profiles),
-      /*suggested_fields=*/std::nullopt,
-      /*triggering_field_type=*/std::nullopt, {NAME_FULL},
+      /*suggested_fields=*/std::nullopt, {NAME_FULL},
       /*minimal_fields_shown=*/1, "en-US");
   EXPECT_EQ(std::u16string(u"666 Erebus St."), labels[0]);
   EXPECT_EQ(std::u16string(u"123 Letha Shore."), labels[1]);
@@ -567,21 +766,28 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsFallsBackToFullName) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[0].get(), "John", "", "Doe", "doe@example.com",
-                       "", "88 Nowhere Ave.", "", "", "", "", "", "");
+  test::SetProfileInfo(profiles[0].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("doe@example.com")
+                                              .with_address1("88 Nowhere Ave.")
+                                              .Build());
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[1].get(), "Johnny", "K", "Doe",
-                       "doe@example.com", "", "88 Nowhere Ave.", "", "", "", "",
-                       "", "");
+  test::SetProfileInfo(profiles[1].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("Johnny")
+                                              .with_middle_name("K")
+                                              .with_last_name("Doe")
+                                              .with_email("doe@example.com")
+                                              .with_address1("88 Nowhere Ave.")
+                                              .Build());
 
   // If the only name field in the suggested fields is the excluded field, we
   // should not fall back to the full name as a distinguishing field.
   FieldTypeSet suggested_fields = {NAME_LAST, ADDRESS_HOME_LINE1,
                                    EMAIL_ADDRESS};
   std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
-      ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt, {NAME_LAST},
+      ToRawPointerVector(profiles), suggested_fields, {NAME_LAST},
       /*minimal_fields_shown=*/1, "en-US");
   ASSERT_EQ(2U, labels.size());
   EXPECT_EQ(u"88 Nowhere Ave.", labels[0]);
@@ -590,66 +796,11 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsFallsBackToFullName) {
   // Otherwise, we should.
   suggested_fields.insert(NAME_FIRST);
   labels = AutofillProfile::CreateInferredLabels(
-      ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt, {NAME_LAST},
+      ToRawPointerVector(profiles), suggested_fields, {NAME_LAST},
       /*minimal_fields_shown=*/1, "en-US");
   ASSERT_EQ(2U, labels.size());
   EXPECT_EQ(u"88 Nowhere Ave., John Doe", labels[0]);
   EXPECT_EQ(u"88 Nowhere Ave., Johnny K Doe", labels[1]);
-}
-
-// Test that we use the triggering field to decide whether an additional
-// differentiating label should be added.
-TEST_F(
-    AutofillProfileTest,
-    CreateInferredLabels_TriggeringFieldUsedToDecideWhetherToAddADifferentiatingLabel) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeatureWithParameters(
-      features::kAutofillImprovedLabels,
-      {{features::
-            kAutofillImprovedLabelsParamWithDifferentiatingLabelsInFrontParam
-                .name,
-        "true"}});
-
-  AutofillProfile profile1 = test::GetFullProfile();
-  AutofillProfile profile2 = test::GetFullProfile();
-  profile1.SetRawInfo(EMAIL_ADDRESS, u"hoa@gmail.com");
-  profile2.SetRawInfo(EMAIL_ADDRESS, u"pham@gmail.com");
-
-  // First check that when `triggering_field_type` is not present, a second
-  // differentiating label is added.
-  std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
-      {&profile1, &profile2},
-      /*suggested_fields=*/std::nullopt,
-      /*triggering_field_type=*/std::nullopt,
-      /*excluded_fields=*/{}, /*minimal_fields_shown=*/1, "en-US");
-  ASSERT_EQ(2U, labels.size());
-  EXPECT_EQ(u"John H. Doe, hoa@gmail.com", labels[0]);
-  EXPECT_EQ(u"John H. Doe, pham@gmail.com", labels[1]);
-
-  // If the `triggering_field_type` is present and is unique, there is no need
-  // for a second differentiating label.
-  labels = AutofillProfile::CreateInferredLabels(
-      {&profile1, &profile2},
-      /*suggested_fields=*/std::nullopt,
-      /*triggering_field_type=*/EMAIL_ADDRESS,
-      /*excluded_fields=*/{}, /*minimal_fields_shown=*/1, "en-US",
-      /*use_improved_labels_order=*/true);
-  ASSERT_EQ(2U, labels.size());
-  EXPECT_EQ(u"John H. Doe", labels[0]);
-  EXPECT_EQ(u"John H. Doe", labels[1]);
-
-  // If the `triggering_field_type` is present and is not unique, a second
-  // differentiating label is added.
-  labels = AutofillProfile::CreateInferredLabels(
-      {&profile1, &profile2},
-      /*suggested_fields=*/std::nullopt,
-      /*triggering_field_type=*/NAME_FIRST,
-      /*excluded_fields=*/{}, /*minimal_fields_shown=*/1, "en-US",
-      /*use_improved_labels_order=*/true);
-  ASSERT_EQ(2U, labels.size());
-  EXPECT_EQ(u"hoa@gmail.com, John H. Doe", labels[0]);
-  EXPECT_EQ(u"pham@gmail.com, John H. Doe", labels[1]);
 }
 
 // Test that we do not show duplicate fields in the labels.
@@ -657,19 +808,26 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsNoDuplicatedFields) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[0].get(), "John", "", "Doe", "doe@example.com",
-                       "", "88 Nowhere Ave.", "", "", "", "", "", "");
+  test::SetProfileInfo(profiles[0].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("doe@example.com")
+                                              .with_address1("88 Nowhere Ave.")
+                                              .Build());
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[1].get(), "John", "", "Doe", "dojo@example.com",
-                       "", "88 Nowhere Ave.", "", "", "", "", "", "");
+  test::SetProfileInfo(profiles[1].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("dojo@example.com")
+                                              .with_address1("88 Nowhere Ave.")
+                                              .Build());
 
   // If the only name field in the suggested fields is the excluded field, we
   // should not fall back to the full name as a distinguishing field.
   FieldTypeSet suggested_fields = {ADDRESS_HOME_LINE1, EMAIL_ADDRESS};
   std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
       ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt,
       /*excluded_fields=*/{}, /*minimal_fields_shown=*/2, "en-US");
   ASSERT_EQ(2U, labels.size());
   EXPECT_EQ(u"88 Nowhere Ave., doe@example.com", labels[0]);
@@ -681,22 +839,32 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsSkipsEmptyFields) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[0].get(), "John", "", "Doe", "doe@example.com",
-                       "Gogole", "", "", "", "", "", "", "");
+  test::SetProfileInfo(profiles[0].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("doe@example.com")
+                                              .with_company("Gogole")
+                                              .Build());
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[1].get(), "John", "", "Doe", "doe@example.com",
-                       "Ggoole", "", "", "", "", "", "", "");
+  test::SetProfileInfo(profiles[1].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("doe@example.com")
+                                              .with_company("Ggoole")
+                                              .Build());
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[2].get(), "John", "", "Doe",
-                       "john.doe@example.com", "Goolge", "", "", "", "", "", "",
-                       "");
+  test::SetProfileInfo(profiles[2].get(), test::SetProfileInfoOptionsBuilder()
+                                           .with_first_name("John")
+                                           .with_last_name("Doe")
+                                           .with_email("john.doe@example.com")
+                                           .with_company("Goolge")
+                                           .Build());
 
   std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
       ToRawPointerVector(profiles),
       /*suggested_fields=*/std::nullopt,
-      /*triggering_field_type=*/std::nullopt,
       /*excluded_fields=*/{}, /*minimal_fields_shown=*/3, "en-US");
   ASSERT_EQ(3U, labels.size());
   EXPECT_EQ(u"John Doe, doe@example.com, Gogole", labels[0]);
@@ -709,7 +877,6 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsSkipsEmptyFields) {
   labels = AutofillProfile::CreateInferredLabels(
       ToRawPointerVector(profiles),
       /*suggested_fields=*/std::nullopt,
-      /*triggering_field_type=*/std::nullopt,
       /*excluded_fields=*/{}, /*minimal_fields_shown=*/1, "en-US");
   ASSERT_EQ(3U, labels.size());
   EXPECT_EQ(u"John Doe, doe@example.com, Gogole", labels[0]);
@@ -723,49 +890,22 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsFlattensMultiLineValues) {
   std::vector<std::unique_ptr<AutofillProfile>> profiles;
   profiles.push_back(std::make_unique<AutofillProfile>(
       i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[0].get(), "John", "", "Doe", "doe@example.com",
-                       "", "88 Nowhere Ave.", "Apt. 42", "", "", "", "", "");
+  test::SetProfileInfo(profiles[0].get(), test::SetProfileInfoOptionsBuilder()
+                                              .with_first_name("John")
+                                              .with_last_name("Doe")
+                                              .with_email("doe@example.com")
+                                              .with_address1("88 Nowhere Ave.")
+                                              .with_address2("Apt. 42")
+                                              .Build());
 
   // If the only name field in the suggested fields is the excluded field, we
   // should not fall back to the full name as a distinguishing field.
   FieldTypeSet suggested_fields = {NAME_FULL, ADDRESS_HOME_STREET_ADDRESS};
   std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
-      ToRawPointerVector(profiles), suggested_fields,
-      /*triggering_field_type=*/std::nullopt, {NAME_FULL},
+      ToRawPointerVector(profiles), suggested_fields, {NAME_FULL},
       /*minimal_fields_shown=*/1, "en-US");
   ASSERT_EQ(1U, labels.size());
   EXPECT_EQ(u"88 Nowhere Ave., Apt. 42", labels[0]);
-}
-
-// Test that `ADDRESS_HOME_LINE2` is used as a differentiating label if
-// necessary.
-TEST_F(AutofillProfileTest, CreateInferredLabelsDifferentiateByAddressLine2) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeatureWithParameters(
-      features::kAutofillImprovedLabels,
-      {{features::
-            kAutofillImprovedLabelsParamWithDifferentiatingLabelsInFrontParam
-                .name,
-        "true"}});
-
-  std::vector<std::unique_ptr<AutofillProfile>> profiles;
-  profiles.push_back(std::make_unique<AutofillProfile>(
-      i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[0].get(), "John", "", "Doe", "", "",
-                       "88 Nowhere Ave.", "Apt. 42", "", "", "", "", "");
-  profiles.push_back(std::make_unique<AutofillProfile>(
-      i18n_model_definition::kLegacyHierarchyCountryCode));
-  test::SetProfileInfo(profiles[1].get(), "John", "", "Doe", "", "",
-                       "88 Nowhere Ave.", "Apt. 43", "", "", "", "", "");
-
-  std::vector<std::u16string> labels = AutofillProfile::CreateInferredLabels(
-      ToRawPointerVector(profiles), /*suggested_fields=*/std::nullopt,
-      /*triggering_field_type=*/NAME_FULL, {NAME_FULL},
-      /*minimal_fields_shown=*/1, "en-US",
-      /*use_improved_labels_order=*/true);
-  ASSERT_EQ(2U, labels.size());
-  EXPECT_EQ(u"Apt. 42, 88 Nowhere Ave.", labels[0]);
-  EXPECT_EQ(u"Apt. 43, 88 Nowhere Ave.", labels[1]);
 }
 
 TEST_F(AutofillProfileTest, IsSubsetOf) {
@@ -783,16 +923,27 @@ TEST_F(AutofillProfileTest, IsSubsetOf) {
 
 TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentMiddleNames) {
   AutofillProfile profile1(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile1, "Genevieve", "", "Fox", "", "", "", "", "",
-                       "", "", "US", "");
+  test::SetProfileInfo(&profile1, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Genevieve")
+                                      .with_last_name("Fox")
+                                      .with_country("US")
+                                      .Build());
 
   AutofillProfile profile2(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile2, "Genevieve", "M", "Fox", "", "", "", "", "",
-                       "", "", "US", "");
+  test::SetProfileInfo(&profile2, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Genevieve")
+                                      .with_middle_name("M")
+                                      .with_last_name("Fox")
+                                      .with_country("US")
+                                      .Build());
 
   AutofillProfile profile3(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile3, "Genevieve", "Marie", "Fox", "", "", "", "",
-                       "", "", "", "US", "");
+  test::SetProfileInfo(&profile3, test::SetProfileInfoOptionsBuilder()
+                                   .with_first_name("Genevieve")
+                                   .with_middle_name("Marie")
+                                   .with_last_name("Fox")
+                                   .with_country("US")
+                                   .Build());
 
   const AutofillProfileComparator comparator("en-US");
 
@@ -831,12 +982,18 @@ TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentMiddleNames) {
 
 TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentFirstNames) {
   AutofillProfile profile1(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile1, "Cynthia", "", "Fox", "", "", "", "", "", "",
-                       "", "US", "");
+  test::SetProfileInfo(&profile1, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Cynthia")
+                                      .with_last_name("Fox")
+                                      .with_country("US")
+                                      .Build());
 
   AutofillProfile profile2(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile2, "Genevieve", "", "Fox", "", "", "", "", "",
-                       "", "", "US", "");
+  test::SetProfileInfo(&profile2, test::SetProfileInfoOptionsBuilder()
+                                   .with_first_name("Genevieve")
+                                   .with_last_name("Fox")
+                                   .with_country("US")
+                                   .Build());
 
   const AutofillProfileComparator comparator("en-US");
 
@@ -852,12 +1009,18 @@ TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentFirstNames) {
 
 TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentLastNames) {
   AutofillProfile profile1(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile1, "Genevieve", "", "Fuller", "", "", "", "", "",
-                       "", "", "US", "");
+  test::SetProfileInfo(&profile1, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Genevieve")
+                                      .with_last_name("Fuller")
+                                      .with_country("US")
+                                      .Build());
 
   AutofillProfile profile2(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile2, "Genevieve", "", "Fox", "", "", "", "", "",
-                       "", "", "US", "");
+  test::SetProfileInfo(&profile2, test::SetProfileInfoOptionsBuilder()
+                                   .with_first_name("Genevieve")
+                                   .with_last_name("Fox")
+                                   .with_country("US")
+                                   .Build());
 
   const AutofillProfileComparator comparator("en-US");
 
@@ -889,12 +1052,22 @@ TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentStreetAddresses) {
 
 TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentNonStreetAddresses) {
   AutofillProfile profile1(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile1, "Genevieve", "", "Fox", "", "", "274 Main St",
-                       "", "Northhampton", "", "", "US", "");
+  test::SetProfileInfo(&profile1, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Genevieve")
+                                      .with_last_name("Fox")
+                                      .with_address1("274 Main St")
+                                      .with_city("Northhampton")
+                                      .with_country("US")
+                                      .Build());
 
   AutofillProfile profile2(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile2, "Genevieve", "", "Fox", "", "", "274 Main St",
-                       "", "Sturbridge", "", "", "US", "");
+  test::SetProfileInfo(&profile2, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Genevieve")
+                                      .with_last_name("Fox")
+                                      .with_address1("274 Main St")
+                                      .with_city("Sturbridge")
+                                      .with_country("US")
+                                      .Build());
 
   const AutofillProfileComparator comparator("en-US");
 
@@ -906,15 +1079,119 @@ TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentNonStreetAddresses) {
       {NAME_FULL, ADDRESS_HOME_STREET_ADDRESS, ADDRESS_HOME_CITY}));
 }
 
+TEST_F(AutofillProfileTest, SetInfo_DynamicallyCreatingAlternativeNameTree) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillSupportPhoneticNameForJP};
+  // Initially the profile's country does not support alternative names, so
+  // setting it should do nothing.
+  AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
+  profile.SetInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
+                                        "en-US", VerificationStatus::kObserved);
+  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+
+  // Changing the profile's country does to one that supports alternative names
+  // should result in the value being stored correctly.
+  profile.SetInfoWithVerificationStatus(ADDRESS_HOME_COUNTRY, u"JP", "en-US",
+                                        VerificationStatus::kObserved);
+  profile.SetInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
+                                        "en-US", VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+}
+
+TEST_F(AutofillProfileTest, SetInfo_DynamicallyDeletingAlternativeNameTree) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillSupportPhoneticNameForJP};
+  // Initially the profile's country supports alternative names, so setting it
+  // should store the value as usual.
+  AutofillProfile profile(AddressCountryCode("JP"));
+  profile.SetInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
+                                        "en-US", VerificationStatus::kObserved);
+  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+
+  // Changing the profile's country to one that doesn't support alternative
+  // names should result in the value being wiped and not set in the future.
+  profile.SetInfoWithVerificationStatus(ADDRESS_HOME_COUNTRY, u"XX", "en-US",
+                                        VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+  profile.SetInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
+                                        "en-US", VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+}
+
+TEST_F(AutofillProfileTest,
+       SetInfo_AlternativeNameTreeNotRecratedIfCountryDoesNotChange) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillSupportPhoneticNameForJP};
+  // Initially the profile's country supports alternative names, so setting it
+  // should store the value as usual.
+  AutofillProfile profile(AddressCountryCode("JP"));
+  profile.SetInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
+                                        "en-US", VerificationStatus::kObserved);
+  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+
+  // Setting the profile's country value to the existing one, shouldn't wipe the
+  // data in the tree.
+  profile.SetInfoWithVerificationStatus(ADDRESS_HOME_COUNTRY, u"Japan", "en-US",
+                                        VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+}
+
+TEST_F(AutofillProfileTest, SetRawInfo_DynamicallyCreatingAlternativeNameTree) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillSupportPhoneticNameForJP};
+  // Initially the profile's country does not support alternative names, so
+  // setting it should do nothing.
+  AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
+  profile.SetRawInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
+                                           VerificationStatus::kObserved);
+  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+
+  // Changing the profile's country does to one that supports alternative names
+  // should result in the value being stored correctly.
+  profile.SetRawInfoWithVerificationStatus(ADDRESS_HOME_COUNTRY, u"JP",
+                                           VerificationStatus::kObserved);
+  profile.SetRawInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
+                                           VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+}
+
+TEST_F(AutofillProfileTest, SetRawInfo_DynamicallyDeletingAlternativeNameTree) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillSupportPhoneticNameForJP};
+  // Initially the profile's country supports alternative names, so setting it
+  // should store the value as usual.
+  AutofillProfile profile(AddressCountryCode("JP"));
+  profile.SetRawInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
+                                           VerificationStatus::kObserved);
+  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+
+  // Changing the profile's country to one that doesn't support alternative
+  // names should result in the value being wiped and not set in the future.
+  profile.SetRawInfoWithVerificationStatus(ADDRESS_HOME_COUNTRY, u"XX",
+                                           VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+  profile.SetRawInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
+                                           VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+}
+
 TEST_F(AutofillProfileTest,
        IsSubsetOfForFieldSet_PostalCodesWithAndWithoutSpaces) {
   AutofillProfile profile1(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile1, "Genevieve", "", "Fox", "", "", "", "", "",
-                       "", "H3B 2Y5", "CA", "");
+  test::SetProfileInfo(&profile1, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Genevieve")
+                                      .with_last_name("Fox")
+                                      .with_zipcode("H3B 2Y5")
+                                      .with_country("CA")
+                                      .Build());
 
   AutofillProfile profile2(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile2, "Genevieve", "", "Fox", "", "", "", "", "",
-                       "", "H3B2Y5", "CA", "");
+  test::SetProfileInfo(&profile2, test::SetProfileInfoOptionsBuilder()
+                                   .with_first_name("Genevieve")
+                                   .with_last_name("Fox")
+                                   .with_zipcode("H3B2Y5")
+                                   .with_country("CA")
+                                   .Build());
 
   const AutofillProfileComparator comparator("en-CA");
 
@@ -927,12 +1204,20 @@ TEST_F(AutofillProfileTest,
 TEST_F(AutofillProfileTest,
        IsSubsetOfForFieldSet_PhoneNumbersWithAndWithoutSpacesAndPunctuation) {
   AutofillProfile profile1(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile1, "Genevieve", "", "Fox", "", "", "", "", "",
-                       "", "", "CA", "+1 (514) 444-5454");
+  test::SetProfileInfo(&profile1, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Genevieve")
+                                      .with_last_name("Fox")
+                                      .with_country("CA")
+                                      .with_phone("+1 (514) 444-5454")
+                                      .Build());
 
   AutofillProfile profile2(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile2, "Genevieve", "", "Fox", "", "", "", "", "",
-                       "", "", "CA", "15144445454");
+  test::SetProfileInfo(&profile2, test::SetProfileInfoOptionsBuilder()
+                                   .with_first_name("Genevieve")
+                                   .with_last_name("Fox")
+                                   .with_country("CA")
+                                   .with_phone("15144445454")
+                                   .Build());
 
   const AutofillProfileComparator comparator("en-CA");
 
@@ -950,18 +1235,30 @@ TEST_F(AutofillProfileTest,
        IsSubsetOfForFieldSet_PhoneNumbersWithAndWithoutCodes_US) {
   // Has country and city codes.
   AutofillProfile profile1(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile1, "Genevieve", "", "Fox", "", "", "", "", "",
-                       "", "", "US", "+1 (508) 444-5454");
+  test::SetProfileInfo(&profile1, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Genevieve")
+                                      .with_last_name("Fox")
+                                      .with_country("US")
+                                      .with_phone("+1 (508) 444-5454")
+                                      .Build());
 
   // Has a city code.
   AutofillProfile profile2(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile2, "Genevieve", "", "Fox", "", "", "", "", "",
-                       "", "", "US", "5084445454");
+  test::SetProfileInfo(&profile2, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Genevieve")
+                                      .with_last_name("Fox")
+                                      .with_country("US")
+                                      .with_phone("5084445454")
+                                      .Build());
 
   // Has neither a country nor a city code.
   AutofillProfile profile3(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile3, "Genevieve", "", "Fox", "", "", "", "", "",
-                       "", "", "US", "4445454");
+  test::SetProfileInfo(&profile3, test::SetProfileInfoOptionsBuilder()
+                                   .with_first_name("Genevieve")
+                                   .with_last_name("Fox")
+                                   .with_country("US")
+                                   .with_phone("4445454")
+                                   .Build());
 
   const AutofillProfileComparator comparator("en-US");
 
@@ -996,18 +1293,30 @@ TEST_F(AutofillProfileTest,
        IsSubsetOfForFieldSet_PhoneNumbersWithAndWithoutCodes_BR) {
   // Has country and city codes.
   AutofillProfile profile1(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile1, "Thiago", "", "Avila", "", "", "", "", "", "",
-                       "", "", "BR", "5521987650000");
+  test::SetProfileInfo(&profile1, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Thiago")
+                                      .with_last_name("Avila")
+                                      .with_country("BR")
+                                      .with_phone("5521987650000")
+                                      .Build());
 
   // Has a city code.
   AutofillProfile profile2(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile2, "Thiago", "", "Avila", "", "", "", "", "", "",
-                       "", "", "BR", "21987650000");
+  test::SetProfileInfo(&profile2, test::SetProfileInfoOptionsBuilder()
+                                      .with_first_name("Thiago")
+                                      .with_last_name("Avila")
+                                      .with_country("BR")
+                                      .with_phone("21987650000")
+                                      .Build());
 
   // Has neither a country nor a city code.
   AutofillProfile profile3(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&profile3, "Thiago", "", "Avila", "", "", "", "", "", "",
-                       "", "", "BR", "987650000");
+  test::SetProfileInfo(&profile3, test::SetProfileInfoOptionsBuilder()
+                                   .with_first_name("Thiago")
+                                   .with_last_name("Avila")
+                                   .with_country("BR")
+                                   .with_phone("987650000")
+                                   .Build());
 
   const AutofillProfileComparator comparator("pt-BR");
 
@@ -1335,9 +1644,20 @@ TEST_F(AutofillProfileTest, OverwriteName_DifferentCase) {
 
 TEST_F(AutofillProfileTest, AssignmentOperator) {
   AutofillProfile a(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&a, "Marion", "Mitchell", "Morrison", "marion@me.xyz",
-                       "Fox", "123 Zoo St.", "unit 5", "Hollywood", "CA",
-                       "91601", "US", "12345678910");
+  test::SetProfileInfo(&a, test::SetProfileInfoOptionsBuilder()
+                               .with_first_name("Marion")
+                               .with_middle_name("Mitchell")
+                               .with_last_name("Morrison")
+                               .with_email("marion@me.xyz")
+                               .with_company("Fox")
+                               .with_address1("123 Zoo St.")
+                               .with_address2("unit 5")
+                               .with_city("Hollywood")
+                               .with_state("CA")
+                               .with_zipcode("91601")
+                               .with_country("US")
+                               .with_phone("12345678910")
+                               .Build());
 
   // Result of assignment should be logically equal to the original profile.
   AutofillProfile b(i18n_model_definition::kLegacyHierarchyCountryCode);
@@ -1351,9 +1671,20 @@ TEST_F(AutofillProfileTest, AssignmentOperator) {
 
 TEST_F(AutofillProfileTest, Copy) {
   AutofillProfile a(i18n_model_definition::kLegacyHierarchyCountryCode);
-  test::SetProfileInfo(&a, "Marion", "Mitchell", "Morrison", "marion@me.xyz",
-                       "Fox", "123 Zoo St.", "unit 5", "Hollywood", "CA",
-                       "91601", "US", "12345678910");
+  test::SetProfileInfo(&a, test::SetProfileInfoOptionsBuilder()
+                               .with_first_name("Marion")
+                               .with_middle_name("Mitchell")
+                               .with_last_name("Morrison")
+                               .with_email("marion@me.xyz")
+                               .with_company("Fox")
+                               .with_address1("123 Zoo St.")
+                               .with_address2("unit 5")
+                               .with_city("Hollywood")
+                               .with_state("CA")
+                               .with_zipcode("91601")
+                               .with_country("US")
+                               .with_phone("12345678910")
+                               .Build());
 
   // Clone should be logically equal to the original.
   AutofillProfile b(a);
@@ -1373,31 +1704,35 @@ TEST_F(AutofillProfileTest, Compare) {
   EXPECT_EQ(0, a.Compare(b));
 
   // Different values produce non-zero results.
-  test::SetProfileInfo(&a, "Jimmy", nullptr, nullptr, nullptr, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
-  test::SetProfileInfo(&b, "Ringo", nullptr, nullptr, nullptr, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+  test::SetProfileInfo(
+      &a,
+      test::SetProfileInfoOptionsBuilder().with_first_name("Jimmy").Build());
+  test::SetProfileInfo(
+      &b,
+      test::SetProfileInfoOptionsBuilder().with_first_name("Ringo").Build());
 
   EXPECT_GT(0, a.Compare(b));
   EXPECT_LT(0, b.Compare(a));
 
   // Phone numbers are compared by the full number, including the area code.
   // This is a regression test for http://crbug.com/163024
-  test::SetProfileInfo(&a, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, nullptr,
-                       "650.555.4321");
-  test::SetProfileInfo(&b, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, nullptr,
-                       "408.555.4321");
+  test::SetProfileInfo(
+      &a,
+      test::SetProfileInfoOptionsBuilder().with_phone("650.555.4321").Build());
+  test::SetProfileInfo(
+      &b,
+      test::SetProfileInfoOptionsBuilder().with_phone("408.555.4321").Build());
   EXPECT_GT(0, a.Compare(b));
   EXPECT_LT(0, b.Compare(a));
 
   // Addresses are compared in full. Regression test for http://crbug.com/375545
-  test::SetProfileInfo(&a, "John", nullptr, nullptr, nullptr, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+  test::SetProfileInfo(&a, test::SetProfileInfoOptionsBuilder()
+                               .with_first_name("John")
+                               .Build());
   a.SetRawInfo(ADDRESS_HOME_STREET_ADDRESS, u"line one\nline two");
-  test::SetProfileInfo(&b, "John", nullptr, nullptr, nullptr, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+  test::SetProfileInfo(&b, test::SetProfileInfoOptionsBuilder()
+                               .with_first_name("John")
+                               .Build());
   b.SetRawInfo(ADDRESS_HOME_STREET_ADDRESS, u"line one\nline two\nline three");
   EXPECT_GT(0, a.Compare(b));
   EXPECT_LT(0, b.Compare(a));
@@ -1407,12 +1742,8 @@ TEST_F(AutofillProfileTest, Compare) {
 // value and the status.
 // TODO(crbug.com/40275657): Extend this test to cover i18n profiles.
 TEST_F(AutofillProfileTest, Compare_StructuredTypes) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({features::kAutofillUseFRAddressModel,
-                                 features::kAutofillUseINAddressModel,
-                                 features::kAutofillUseNLAddressModel,
-                                 features::kAutofillUseITAddressModel},
-                                {});
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillUseINAddressModel};
   // Those types do store a verification status.
   FieldTypeSet structured_types{
       NAME_FULL,
@@ -1459,12 +1790,10 @@ TEST_F(AutofillProfileTest, Compare_StructuredTypes) {
 
   ASSERT_NE(value1, value2);
   ASSERT_NE(status1, status2);
-  std::vector<AddressCountryCode> country_codes;
-  std::ranges::transform(country_data_map->country_codes(),
-                         back_inserter(country_codes),
-                         [](const std::string& country_code) {
-                           return AddressCountryCode(country_code);
-                         });
+  std::vector<AddressCountryCode> country_codes = base::ToVector(
+      country_data_map->country_codes(), [](const std::string& country_code) {
+        return AddressCountryCode(country_code);
+      });
   // Include the legacy country code as well.
   country_codes.push_back(i18n_model_definition::kLegacyHierarchyCountryCode);
 
@@ -1632,20 +1961,6 @@ TEST_F(AutofillProfileTest, RecordUseAndLog_Delay) {
   EXPECT_EQ(profile.usage_history().use_count(), 2u);
 }
 
-// Tests that the |HasStructuredData| returns whether the profile has structured
-// data or not.
-TEST_F(AutofillProfileTest, HasStructuredData) {
-  AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
-  profile.SetRawInfoWithVerificationStatus(
-      NAME_FULL, u"marion mitchell morrison", kObserved);
-  EXPECT_FALSE(profile.HasStructuredData());
-
-  profile.SetRawInfoWithVerificationStatus(NAME_FIRST, u"marion", kObserved);
-  profile.SetRawInfoWithVerificationStatus(NAME_MIDDLE, u"mitchell", kObserved);
-  profile.SetRawInfoWithVerificationStatus(NAME_LAST, u"morrison", kObserved);
-  EXPECT_TRUE(profile.HasStructuredData());
-}
-
 TEST_F(AutofillProfileTest, ConvertToAccountProfile) {
   const AutofillProfile kLocalProfile = test::GetFullProfile();
   ASSERT_EQ(kLocalProfile.record_type(),
@@ -1655,11 +1970,23 @@ TEST_F(AutofillProfileTest, ConvertToAccountProfile) {
   EXPECT_EQ(kAccountProfile.record_type(),
             AutofillProfile::RecordType::kAccount);
   EXPECT_EQ(kAccountProfile.initial_creator_id(),
-            AutofillProfile::kInitialCreatorOrModifierChrome);
-  EXPECT_EQ(kAccountProfile.last_modifier_id(),
-            AutofillProfile::kInitialCreatorOrModifierChrome);
+            AutofillProfile::kInitialCreatorChrome);
   EXPECT_NE(kLocalProfile.guid(), kAccountProfile.guid());
   EXPECT_EQ(kLocalProfile.Compare(kAccountProfile), 0);
+}
+
+TEST_F(AutofillProfileTest, ConvertToLocalOrSyncableProfile) {
+  const AutofillProfile account_name_email_profile =
+      test::AccountNameEmailProfile();
+  ASSERT_EQ(account_name_email_profile.record_type(),
+            AutofillProfile::RecordType::kAccountNameEmail);
+  const AutofillProfile local_or_syncable_profile =
+      account_name_email_profile.ConvertToLocalOrSyncableProfile();
+  EXPECT_EQ(local_or_syncable_profile.record_type(),
+            AutofillProfile::RecordType::kLocalOrSyncable);
+  EXPECT_NE(account_name_email_profile.guid(),
+            local_or_syncable_profile.guid());
+  EXPECT_EQ(account_name_email_profile.Compare(local_or_syncable_profile), 0);
 }
 
 TEST_F(AutofillProfileTest, RemoveInaccessibleProfileValues) {
@@ -1787,62 +2114,17 @@ TEST_F(AutofillProfileTest, EmitsDaysUntilFirstUsageProfile) {
       1UL);
 }
 
-enum Expectation { GREATER, LESS };
-struct ProfileRankingTestCase {
-  const int use_count_a;
-  const base::TimeDelta days_since_last_use_a;
-  const int use_count_b;
-  const base::TimeDelta days_since_last_use_b;
-  const Expectation expectation;
-};
+TEST_F(AutofillProfileTest, GetMatchingTypes_EmptyValuePlaceholder) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillIntroduceGlobalEmptyValueRewriterRules);
 
-class ProfileRankingTest
-    : public AutofillProfileTest,
-      public testing::WithParamInterface<ProfileRankingTestCase> {
- private:
-  base::test::ScopedFeatureList feature_{
-      features::kAutofillEnableRankingFormulaAddressProfiles};
-};
+  AutofillProfile profile(AddressCountryCode("US"));
+  profile.SetRawInfo(ADDRESS_HOME_STATE, u"none");
 
-TEST_P(ProfileRankingTest, HasGreaterRankingThan) {
-  const ProfileRankingTestCase& test_case = GetParam();
-
-  const base::Time now = base::Time::Now();
-  AutofillProfile profile1 = test::GetFullProfile();
-  profile1.usage_history().set_use_count(test_case.use_count_a);
-  profile1.usage_history().set_use_date(now - test_case.days_since_last_use_a);
-
-  AutofillProfile profile2 = test::GetFullProfile();
-  profile2.usage_history().set_use_count(test_case.use_count_b);
-  profile2.usage_history().set_use_date(now - test_case.days_since_last_use_b);
-
-  EXPECT_EQ(test_case.expectation == GREATER,
-            profile1.HasGreaterRankingThan(&profile2, now));
-  EXPECT_NE(test_case.expectation == GREATER,
-            profile2.HasGreaterRankingThan(&profile1, now));
+  FieldTypeSet matching_types;
+  profile.GetMatchingTypes(u"none", "en-US", &matching_types);
+  EXPECT_THAT(matching_types, IsEmpty());
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    AutofillProfileTest,
-    ProfileRankingTest,
-    testing::Values(
-        // Same days since last use, profile1 has a bigger use count.
-        ProfileRankingTestCase{10, base::Days(0), 8, base::Days(0), GREATER},
-        // Same days since last use, profile1 has a smaller use count.
-        ProfileRankingTestCase{8, base::Days(0), 10, base::Days(0), LESS},
-        // Same use count, profile1 has smaller days since last use.
-        ProfileRankingTestCase{8, base::Days(0), 8, base::Days(1), GREATER},
-        // Same use count, profile2 has smaller days since last use.
-        ProfileRankingTestCase{8, base::Days(1), 8, base::Days(0), LESS},
-        // Special case: occasional profiles. A profile with relatively low
-        // usage and used recently (profile2) should not rank higher than a more
-        // used profile that has been unused for a short amount of time
-        // (profile1).
-        ProfileRankingTestCase{300, base::Days(5), 10, base::Days(1), GREATER},
-        // Special case: moving. A new profile used frequently (profile2) should
-        // rank higher than a profile with more usage that has not been used for
-        // a while (profile1).
-        ProfileRankingTestCase{90, base::Days(20), 10, base::Days(5), LESS}));
 
 }  // namespace
 

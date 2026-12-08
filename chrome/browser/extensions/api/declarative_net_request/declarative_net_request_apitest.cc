@@ -5,8 +5,10 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/strings/stringprintf.h"
 #include "base/threading/thread_restrictions.h"
 #include "build/build_config.h"
+#include "chrome/browser/extensions/extension_apitest.h"
 #include "chrome/common/chrome_features.h"
 #include "components/version_info/version_info.h"
 #include "content/public/common/content_features.h"
@@ -14,6 +16,7 @@
 #include "content/public/test/prerender_test_util.h"
 #include "extensions/browser/api/declarative_net_request/constants.h"
 #include "extensions/browser/api/declarative_net_request/utils.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension_features.h"
 #include "extensions/common/features/feature_channel.h"
 #include "extensions/test/extension_test_message_listener.h"
@@ -22,24 +25,14 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "third_party/blink/public/common/features.h"
 
-#if BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/extensions/extension_platform_apitest.h"
-#else
-#include "chrome/browser/extensions/extension_apitest.h"
-#endif
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace {
 
 using ContextType = extensions::browser_test_util::ContextType;
 using extensions::ScopedCurrentChannel;
 
-#if BUILDFLAG(IS_ANDROID)
-using ExtensionApiTestBase = extensions::ExtensionPlatformApiTest;
-#else
-using ExtensionApiTestBase = extensions::ExtensionApiTest;
-#endif
-
-class DeclarativeNetRequestApiTest : public ExtensionApiTestBase {
+class DeclarativeNetRequestApiTest : public extensions::ExtensionApiTest {
  public:
   DeclarativeNetRequestApiTest() {
     feature_list_.InitWithFeatures(
@@ -49,7 +42,7 @@ class DeclarativeNetRequestApiTest : public ExtensionApiTestBase {
         /*disabled_features=*/{features::kHttpsUpgrades});
   }
   explicit DeclarativeNetRequestApiTest(ContextType context_type)
-      : ExtensionApiTestBase(context_type) {
+      : extensions::ExtensionApiTest(context_type) {
     feature_list_.InitWithFeatures(
         /*enabled_features=*/{},
         // TODO(crbug.com/40248833): Use HTTPS URLs in tests to avoid having to
@@ -64,7 +57,7 @@ class DeclarativeNetRequestApiTest : public ExtensionApiTestBase {
  protected:
   // ExtensionApiTest override.
   void SetUpOnMainThread() override {
-    ExtensionApiTestBase::SetUpOnMainThread();
+    extensions::ExtensionApiTest::SetUpOnMainThread();
     ASSERT_TRUE(StartEmbeddedTestServer());
 
     // Map all hosts to localhost.
@@ -182,7 +175,7 @@ IN_PROC_BROWSER_TEST_P(DeclarativeNetRequestSafeRulesLazyApiTest,
 }
 
 #if !BUILDFLAG(IS_ANDROID)
-// TODO(crbug.com/391932982): Port to desktop Android when chrome.tabs API is
+// TODO(crbug.com/371432155): Port to desktop Android when chrome.tabs API is
 // available.
 IN_PROC_BROWSER_TEST_P(DeclarativeNetRequestLazyApiTest, OnRulesMatchedDebug) {
   ASSERT_TRUE(RunExtensionTest("on_rules_matched_debug")) << message_;
@@ -194,7 +187,7 @@ IN_PROC_BROWSER_TEST_F(DeclarativeNetRequestApiTest, ModifyHeaders) {
   ASSERT_TRUE(RunExtensionTest("modify_headers")) << message_;
 }
 
-// TODO(crbug.com/391932982): Port to desktop Android when chrome.tabs API is
+// TODO(crbug.com/371432155): Port to desktop Android when chrome.tabs API is
 // available.
 IN_PROC_BROWSER_TEST_P(DeclarativeNetRequestLazyApiTest, GetMatchedRules) {
   ASSERT_TRUE(RunExtensionTest("get_matched_rules")) << message_;
@@ -260,7 +253,7 @@ INSTANTIATE_TEST_SUITE_P(ServiceWorker,
                          DeclarativeNetRequestApiPrerenderingTest,
                          ::testing::Values(ContextType::kServiceWorker));
 
-// TODO(crbug.com/391932982): Port to desktop Android when chrome.tabs API is
+// TODO(crbug.com/371432155): Port to desktop Android when chrome.tabs API is
 // available.
 IN_PROC_BROWSER_TEST_P(DeclarativeNetRequestApiPrerenderingTest,
                        PrerenderedPageInterception) {

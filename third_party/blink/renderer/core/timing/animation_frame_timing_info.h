@@ -6,16 +6,18 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_TIMING_ANIMATION_FRAME_TIMING_INFO_H_
 
 #include "base/time/time.h"
-#include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "components/viz/common/frame_sinks/begin_frame_args.h"
 #include "third_party/blink/renderer/platform/bindings/source_location.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+#include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 
 namespace blink {
 
 class ExecutionContext;
 class SourceLocation;
+class LocalDOMWindow;
 
 class ScriptTimingInfo : public GarbageCollected<ScriptTimingInfo> {
  public:
@@ -33,8 +35,8 @@ class ScriptTimingInfo : public GarbageCollected<ScriptTimingInfo> {
   // even in simple cases. We often only need the URL (e.g script blocks) so
   // this is a lighter-weight version.
   struct ScriptSourceLocation {
-    WTF::String url;
-    WTF::String function_name;
+    String url;
+    String function_name;
     int char_position = -1;
     int line_number = -1;
     int column_number = -1;
@@ -62,13 +64,7 @@ class ScriptTimingInfo : public GarbageCollected<ScriptTimingInfo> {
   const ScriptSourceLocation& GetSourceLocation() const {
     return source_location_;
   }
-  void SetSourceLocation(const ScriptSourceLocation& location) {
-    source_location_ = location;
-    if (KURL(location.url).ProtocolIsData()) {
-      source_location_.url = "data:";
-    }
-  }
-
+  void SetSourceLocation(const ScriptSourceLocation& location);
   const AtomicString& ClassLikeName() const { return class_like_name_; }
   void SetClassLikeName(const AtomicString& name) { class_like_name_ = name; }
   const AtomicString& PropertyLikeName() const { return property_like_name_; }
@@ -82,8 +78,8 @@ class ScriptTimingInfo : public GarbageCollected<ScriptTimingInfo> {
 
  private:
   InvokerType invoker_type_;
-  AtomicString class_like_name_ = WTF::g_empty_atom;
-  AtomicString property_like_name_ = WTF::g_empty_atom;
+  AtomicString class_like_name_ = g_empty_atom;
+  AtomicString property_like_name_ = g_empty_atom;
   base::TimeTicks start_time_;
   base::TimeTicks execution_start_time_;
   base::TimeTicks end_time_;
@@ -137,6 +133,18 @@ class AnimationFrameTimingInfo
     total_blocking_duration_ = duration;
   }
 
+  base::TimeDelta StyleDuration() const { return style_duration_; }
+
+  void SetStyleDuration(base::TimeDelta duration) {
+    style_duration_ = duration;
+  }
+
+  base::TimeDelta LayoutDuration() const { return layout_duration_; }
+
+  void SetLayoutDuration(base::TimeDelta duration) {
+    layout_duration_ = duration;
+  }
+
   void SetBeginFrameId(viz::BeginFrameId begin_frame_id) {
     begin_frame_id_ = begin_frame_id;
   }
@@ -169,6 +177,12 @@ class AnimationFrameTimingInfo
 
   // Collecting durations of all tasks in the LoAF, not including rendering.
   base::TimeDelta total_blocking_duration_;
+
+  // Render-phase style recalculation duration.
+  base::TimeDelta style_duration_;
+
+  // Render-phase layout duration.
+  base::TimeDelta layout_duration_;
 
   HeapVector<Member<ScriptTimingInfo>> scripts_;
 

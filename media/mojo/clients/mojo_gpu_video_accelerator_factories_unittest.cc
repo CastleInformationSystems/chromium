@@ -59,7 +59,6 @@
 #endif
 
 using ::testing::_;
-using ::testing::Invoke;
 using ::testing::NiceMock;
 using ::testing::Return;
 using ::testing::UnorderedElementsAre;
@@ -140,7 +139,7 @@ class TestGpuChannelHost : public gpu::GpuChannelHost {
 
 class MockOverlayInfoCbHandler {
  public:
-  MOCK_METHOD2(Call, void(bool, media::ProvideOverlayInfoCB));
+  MOCK_METHOD1(Call, void(media::ProvideOverlayInfoCB));
 };
 
 class MockContextProviderCommandBuffer
@@ -148,16 +147,7 @@ class MockContextProviderCommandBuffer
  public:
   explicit MockContextProviderCommandBuffer(
       scoped_refptr<gpu::GpuChannelHost> channel)
-      : viz::ContextProviderCommandBuffer(
-            std::move(channel),
-            kGpuStreamIdDefault,
-            kGpuStreamPriorityDefault,
-            GURL(),
-            false,
-            true,
-            gpu::SharedMemoryLimits(),
-            gpu::ContextCreationAttribs(),
-            viz::command_buffer_metrics::ContextType::FOR_TESTING) {}
+      : viz::ContextProviderCommandBuffer(std::move(channel)) {}
 
   MOCK_METHOD(gpu::CommandBufferProxyImpl*,
               GetCommandBufferProxy,
@@ -169,7 +159,6 @@ class MockContextProviderCommandBuffer
   MOCK_METHOD(gpu::gles2::GLES2Interface*, ContextGL, (), (override));
   MOCK_METHOD(gpu::raster::RasterInterface*, RasterInterface, (), (override));
   MOCK_METHOD(gpu::ContextSupport*, ContextSupport, (), (override));
-  MOCK_METHOD(class GrDirectContext*, GrContext, (), (override));
   MOCK_METHOD(gpu::SharedImageInterface*, SharedImageInterface, (), (override));
   MOCK_METHOD(viz::ContextCacheController*, CacheController, (), (override));
   MOCK_METHOD(base::Lock*, GetLock, (), (override));
@@ -246,8 +235,8 @@ class FakeMojoMediaClient : public media::MojoMediaClient {
       media::mojom::CommandBufferIdPtr command_buffer_id,
       media::RequestOverlayInfoCB request_overlay_info_cb,
       const gfx::ColorSpace& target_color_space,
-      mojo::PendingRemote<media::stable::mojom::StableVideoDecoder>
-          oop_video_decoder) override {
+      mojo::PendingRemote<media::mojom::VideoDecoder> oop_video_decoder)
+      override {
     return std::make_unique<media::FakeVideoDecoder>(
         0 /* decoder_id */, 0 /* decoding_delay */,
         13 /* max_parallel_decoding_requests */, media::BytesDecodedCB());
@@ -287,20 +276,19 @@ class FakeInterfaceFactory : public media::mojom::InterfaceFactory {
   // FakeMojoMediaClient will create a FakeGpuVideoDecoder.
   void CreateVideoDecoder(
       mojo::PendingReceiver<media::mojom::VideoDecoder> receiver,
-      mojo::PendingRemote<media::stable::mojom::StableVideoDecoder>
-          dst_video_decoder) override {
+      mojo::PendingRemote<media::mojom::VideoDecoder> dst_video_decoder)
+      override {
     video_decoder_receivers_.Add(
         std::make_unique<media::MojoVideoDecoderService>(
             &mojo_media_client_, &cdm_service_context_,
-            mojo::PendingRemote<media::stable::mojom::StableVideoDecoder>()),
+            mojo::PendingRemote<media::mojom::VideoDecoder>()),
         std::move(receiver));
   }
 
 #if BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
-  void CreateStableVideoDecoder(
-      mojo::PendingReceiver<media::stable::mojom::StableVideoDecoder>
-          video_decoder) override {
-    // TODO(b/327268445): we'll need to complete this for GTFO OOP-VD testing.
+  void CreateVideoDecoderWithTracker(
+      mojo::PendingReceiver<media::mojom::VideoDecoder> receiver,
+      mojo::PendingRemote<media::mojom::VideoDecoderTracker> tracker) override {
   }
 #endif  // BUILDFLAG(ALLOW_OOP_VIDEO_DECODER)
 
@@ -323,21 +311,13 @@ class FakeInterfaceFactory : public media::mojom::InterfaceFactory {
       mojo::PendingRemote<media::mojom::FlingingRendererClientExtension>
           client_extension,
       mojo::PendingReceiver<media::mojom::Renderer> receiver) override {}
-  void CreateMediaPlayerRenderer(
-      mojo::PendingRemote<media::mojom::MediaPlayerRendererClientExtension>
-          client_extension_remote,
-      mojo::PendingReceiver<media::mojom::Renderer> receiver,
-      mojo::PendingReceiver<media::mojom::MediaPlayerRendererExtension>
-          renderer_extension_receiver) override {}
 #endif  // BUILDFLAG(IS_ANDROID)
 #if BUILDFLAG(IS_WIN)
   void CreateMediaFoundationRenderer(
       mojo::PendingRemote<media::mojom::MediaLog> media_log_remote,
       mojo::PendingReceiver<media::mojom::Renderer> receiver,
       mojo::PendingReceiver<media::mojom::MediaFoundationRendererExtension>
-          renderer_extension_receiver,
-      mojo::PendingRemote<media::mojom::MediaFoundationRendererClientExtension>
-          client_extension_remote) override {}
+          renderer_extension_receiver) override {}
 #endif  // BUILDFLAG(IS_WIN)
   void CreateCdm(const media::CdmConfig& cdm_config,
                  CreateCdmCallback callback) override {}
@@ -421,7 +401,7 @@ class MojoGpuVideoAcceleratorFactoriesTest : public testing::Test {
     // Simulate success, since we're not actually talking to the service
     // in this test suite.
     ON_CALL(mock_gpu_channel_, CreateCommandBuffer(_, _, _, _, _, _, _, _))
-        .WillByDefault(Invoke(
+        .WillByDefault(
             [&](gpu::mojom::CreateCommandBufferParamsPtr params,
                 int32_t routing_id, base::UnsafeSharedMemoryRegion shared_state,
                 mojo::PendingAssociatedReceiver<gpu::mojom::CommandBuffer>
@@ -437,12 +417,12 @@ class MojoGpuVideoAcceleratorFactoriesTest : public testing::Test {
               receiver.EnableUnassociatedUsage();
               *result = gpu::ContextResult::kSuccess;
               return true;
-            }));
+            });
     ON_CALL(mock_gpu_channel_, GetChannelToken(_))
-        .WillByDefault(Invoke(
+        .WillByDefault(
             [&](gpu::MockGpuChannel::GetChannelTokenCallback callback) -> void {
               std::move(callback).Run(base::UnguessableToken::Create());
-            }));
+            });
   }
 
   void MockContextProvider() {
@@ -456,9 +436,11 @@ class MojoGpuVideoAcceleratorFactoriesTest : public testing::Test {
     gpu_command_buffer_proxy_ = std::make_unique<gpu::CommandBufferProxyImpl>(
         gpu_channel_host_, kGpuStreamIdDefault,
         task_environment_.GetMainThreadTaskRunner());
-    gpu_command_buffer_proxy_->Initialize(nullptr, kGpuStreamPriorityDefault,
-                                          gpu::ContextCreationAttribs(),
-                                          GURL());
+    gpu_command_buffer_proxy_->Initialize(
+        kGpuStreamPriorityDefault,
+        gpu::mojom::ContextCreationAttribs::NewGles(
+            gpu::mojom::GLESCreationAttribs::New()),
+        GURL());
     ON_CALL(*mock_context_provider_, GetCommandBufferProxy())
         .WillByDefault(Return(gpu_command_buffer_proxy_.get()));
   }
@@ -534,6 +516,7 @@ class MojoGpuVideoAcceleratorFactoriesTest : public testing::Test {
   scoped_refptr<TestGpuChannelHost> gpu_channel_host_;
   scoped_refptr<MockContextProviderCommandBuffer> mock_context_provider_;
   std::unique_ptr<gpu::CommandBufferProxyImpl> gpu_command_buffer_proxy_;
+  NullMediaLog media_log_;
   FakeVEAProviderImpl fake_vea_provider_;
 
 #if BUILDFLAG(ENABLE_MOJO_VIDEO_DECODER)
@@ -638,7 +621,7 @@ TEST_F(MojoGpuVideoAcceleratorFactoriesDeathTest, CreateVideoDecoderFailed) {
 
   EXPECT_DCHECK_DEATH({
     EXPECT_EQ(gpu_video_accelerator_factories->CreateVideoDecoder(
-                  nullptr, std::move(mock_cb)),
+                  &media_log_, std::move(mock_cb)),
               nullptr);
   });
 }
@@ -725,7 +708,7 @@ TEST_F(MojoGpuVideoAcceleratorFactoriesTest, CreateVideoDecoder) {
       CreateGpuVideoAcceleratorFactories(true, false);
 
   EXPECT_NE(gpu_video_accelerator_factories->CreateVideoDecoder(
-                nullptr, std::move(mock_cb)),
+                &media_log_, std::move(mock_cb)),
             nullptr);
 }
 #else

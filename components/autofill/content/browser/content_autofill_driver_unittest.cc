@@ -16,9 +16,11 @@
 
 #include "base/check.h"
 #include "base/command_line.h"
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
+#include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
@@ -39,6 +41,7 @@
 #include "components/autofill/core/browser/ui/autofill_external_delegate.h"
 #include "components/autofill/core/common/aliases.h"
 #include "components/autofill/core/common/autofill_constants.h"
+#include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_switches.h"
 #include "components/autofill/core/common/form_data_predictions.h"
@@ -73,14 +76,13 @@ namespace {
 
 using ::autofill::test::LazyRef;
 using ::autofill::test::SaveArgPtr;
+using ::base::test::RunOnceCallback;
 using ::testing::_;
 using ::testing::AllOf;
-using ::testing::DoAll;
 using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::Field;
 using ::testing::Gt;
-using ::testing::Invoke;
 using ::testing::IsEmpty;
 using ::testing::IsNull;
 using ::testing::Optional;
@@ -88,7 +90,6 @@ using ::testing::Pointwise;
 using ::testing::Property;
 using ::testing::SaveArg;
 using ::testing::SizeIs;
-using ::testing::WithArg;
 
 MATCHER(EqualsFillData, "") {
   FormFieldData lhs_field = std::get<0>(arg);
@@ -96,7 +97,8 @@ MATCHER(EqualsFillData, "") {
   return lhs_field.value() == rhs_field.value &&
          lhs_field.renderer_id() == rhs_field.renderer_id &&
          lhs_field.host_form_id() == rhs_field.host_form_id &&
-         lhs_field.is_autofilled() == rhs_field.is_autofilled &&
+         lhs_field.is_autofilled_according_to_renderer() ==
+             rhs_field.is_autofilled &&
          lhs_field.force_override() == rhs_field.force_override;
 }
 
@@ -186,14 +188,15 @@ class FakeAutofillAgent : public mojom::AutofillAgent {
               (base::OnceCallback<void(bool)>),
               (override));
   MOCK_METHOD(void,
-              ExtractForm,
-              (FormRendererId,
+              ExtractFormWithField,
+              (FieldRendererId,
                base::OnceCallback<void(const std::optional<FormData>&)>),
               (override));
   MOCK_METHOD(void,
               GetPotentialLastFourCombinationsForStandaloneCvc,
               (base::OnceCallback<void(const std::vector<std::string>&)>),
               (override));
+  MOCK_METHOD(void, ExposeDomNodeIds, (), (override));
   MOCK_METHOD(void,
               ExtractLabeledTextNodeValue,
               (const std::u16string&,
@@ -201,20 +204,30 @@ class FakeAutofillAgent : public mojom::AutofillAgent {
                uint32_t number_of_ancestor_levels_to_search,
                base::OnceCallback<void(const std::string&)>),
               (override));
+  MOCK_METHOD(void,
+              DispatchEmailVerifiedEvent,
+              (FieldRendererId, const std::string&),
+              (override));
+  MOCK_METHOD(void,
+              FindPotentialSiwgButtons,
+              (FindPotentialSiwgButtonsCallback),
+              (override));
 
  private:
   void CallDone() {
-    if (!quit_closure_.is_null())
+    if (!quit_closure_.is_null()) {
       std::move(quit_closure_).Run();
+    }
   }
 
   // mojom::AutofillAgent:
   void TriggerFormExtraction() override {}
 
-  void ApplyFieldsAction(
-      mojom::FormActionType action_type,
-      mojom::ActionPersistence action_persistence,
-      const std::vector<FormFieldData::FillData>& fields) override {
+  void ApplyFieldsAction(mojom::FormActionType action_type,
+                         mojom::ActionPersistence action_persistence,
+                         const std::vector<FormFieldData::FillData>& fields,
+                         const FillId& fill_id,
+                         bool supports_refill) override {
     switch (action_persistence) {
       case mojom::ActionPersistence::kPreview:
         preview_form_fields_ = fields;
@@ -230,8 +243,6 @@ class FakeAutofillAgent : public mojom::AutofillAgent {
                         mojom::ActionPersistence action_persistence,
                         FieldRendererId field,
                         const std::u16string& value) override {
-    CHECK_EQ(action_type, mojom::FieldActionType::kReplaceAll)
-        << "FakeAutofillAgent only supports kReplaceAll";
     value_renderer_id_ = field;
     switch (action_persistence) {
       case mojom::ActionPersistence::kPreview:
@@ -290,6 +301,8 @@ class FakeAutofillAgent : public mojom::AutofillAgent {
   void PreviewPasswordGenerationSuggestion(
       const std::u16string& password) override {}
 
+  void ScrollFieldIntoView(FieldRendererId field_id) override {}
+
   mojo::AssociatedReceiverSet<mojom::AutofillAgent> receivers_;
 
   base::OnceClosure quit_closure_;
@@ -328,7 +341,8 @@ class MockBrowserAutofillManager : public BrowserAutofillManager {
               (const FormData&,
                const FieldGlobalId&,
                const gfx::Rect&,
-               AutofillSuggestionTriggerSource),
+               AutofillSuggestionTriggerSource,
+               std::optional<PasswordSuggestionRequest>),
               (override));
   MOCK_METHOD(void,
               OnFormsSeen,
@@ -434,7 +448,7 @@ class ContentAutofillDriverTest : public content::RenderViewHostTestHarness {
     }
     std::vector<FormData> augmented_forms;
     EXPECT_CALL(manager(target_rfh), OnFormsSeen(_, _))
-        .WillOnce(DoAll(SaveArg<0>(&augmented_forms)));
+        .WillOnce(SaveArg<0>(&augmented_forms));
     driver(source_rfh)
         .renderer_events()
         .FormsSeen(/*updated_forms=*/{std::move(form)},
@@ -545,9 +559,6 @@ class ContentAutofillDriverWithMultiFrameCreditCardForm
 };
 
 TEST_F(ContentAutofillDriverTest, Lift_Form) {
-  base::test::ScopedFeatureList features;
-  features.InitAndDisableFeature(features::kAutofillIncludeUrlInCrowdsourcing);
-
   NavigateAndCommit(GURL("https://username:password@a.test/path?query#hash"));
   FormData form;
   test_api(form).Append(FormFieldData());
@@ -555,27 +566,13 @@ TEST_F(ContentAutofillDriverTest, Lift_Form) {
 
   EXPECT_EQ(form.host_frame(), frame_token());
   EXPECT_EQ(form.url(), GURL("https://a.test/path"));
-  EXPECT_EQ(form.full_url(), GURL());
+  EXPECT_EQ(form.full_url(), GURL("https://a.test/path?query#hash"));
   EXPECT_EQ(form.main_frame_origin(),
             web_contents()->GetPrimaryMainFrame()->GetLastCommittedOrigin());
   EXPECT_EQ(form.main_frame_origin(),
             url::Origin::CreateFromNormalizedTuple("https", "a.test", 443));
   ASSERT_EQ(form.fields().size(), 1u);
   EXPECT_EQ(form.fields().front().host_frame(), frame_token());
-}
-
-// Tests that if `kAutofillIncludeUrlInCrowdsourcing` is enabled, the
-// FormData::full_url() returns the current URL stripped of auth parameters.
-TEST_F(ContentAutofillDriverTest, Lift_Form_WithUrlCrowdsourcing) {
-  base::test::ScopedFeatureList features{
-      features::kAutofillIncludeUrlInCrowdsourcing};
-
-  NavigateAndCommit(GURL("https://username:password@a.test/path?query#hash"));
-  FormData form;
-  test_api(form).Append(FormFieldData());
-  test_api(driver()).LiftForTest(form);
-
-  EXPECT_EQ(form.full_url(), GURL("https://a.test/path?query#hash"));
 }
 
 // Test that forms in "about:" without parents have an empty FormData::url.
@@ -622,8 +619,7 @@ TEST_F(ContentAutofillDriverTest,
 TEST_F(ContentAutofillDriverTest, WithNewVersion) {
   FormData form = test::CreateTestAddressFormData();
   std::vector<FormData> augmented_forms;
-  EXPECT_CALL(manager(), OnFormsSeen)
-      .WillOnce(DoAll(SaveArg<0>(&augmented_forms)));
+  EXPECT_CALL(manager(), OnFormsSeen).WillOnce(SaveArg<0>(&augmented_forms));
   driver().renderer_events().FormsSeen(/*updated_forms=*/{form},
                                        /*removed_forms=*/{});
   ASSERT_EQ(augmented_forms.size(), 1u);
@@ -703,7 +699,8 @@ TEST_F(ContentAutofillDriverTestWithAddressForm,
   agent().SetQuitLoopClosure(run_loop.QuitClosure());
   driver().browser_events().ApplyFormAction(
       mojom::FormActionType::kFill, mojom::ActionPersistence::kFill,
-      address_form().fields(), triggered_origin, {});
+      address_form().fields(), FillId::Create(),
+      /*supports_refill=*/false, triggered_origin, {}, Section());
 
   run_loop.RunUntilIdle();
 
@@ -729,7 +726,8 @@ TEST_F(ContentAutofillDriverTestWithAddressForm,
   agent().SetQuitLoopClosure(run_loop.QuitClosure());
   driver().browser_events().ApplyFormAction(
       mojom::FormActionType::kFill, mojom::ActionPersistence::kPreview,
-      address_form().fields(), triggered_origin, {});
+      address_form().fields(), FillId::Create(),
+      /*supports_refill=*/false, triggered_origin, {}, Section());
 
   run_loop.RunUntilIdle();
 
@@ -743,34 +741,32 @@ TEST_F(ContentAutofillDriverTestWithAddressForm,
 
 TEST_F(ContentAutofillDriverTest, TypePredictionsSentToRendererWhenEnabled) {
   base::test::ScopedFeatureList features;
-  features.InitAndEnableFeature(features::test::kAutofillShowTypePredictions);
+  features.InitAndEnableFeature(features::debug::kAutofillShowTypePredictions);
   base::CommandLine::ForCurrentProcess()->AppendSwitch(
       switches::kShowAutofillTypePredictions);
 
   FormData form = test::CreateTestAddressFormData();
+  form.set_is_action_empty(false);
+  form.set_submission_event(mojom::SubmissionIndicatorEvent::NONE);
   std::vector<FormData> augmented_forms;
-  EXPECT_CALL(manager(), OnFormsSeen)
-      .WillOnce(DoAll(SaveArg<0>(&augmented_forms)));
+  EXPECT_CALL(manager(), OnFormsSeen).WillOnce(SaveArg<0>(&augmented_forms));
   driver().renderer_events().FormsSeen(/*updated_forms=*/{form},
                                        /*removed_forms=*/{});
 
   test_api(driver()).LiftForTest(form);
   ASSERT_EQ(augmented_forms.size(), 1u);
-  EXPECT_TRUE(FormData::DeepEqual(augmented_forms.front(), form));
+  EXPECT_EQ(test::WithoutUnserializedData(augmented_forms.front()),
+            test::WithoutUnserializedData(form));
 
   FormStructure form_structure(form);
-  std::vector<raw_ptr<FormStructure, VectorExperimental>> form_structures(
-      1, &form_structure);
-  std::vector<FormDataPredictions> expected_type_predictions =
-      FormStructure::GetFieldTypePredictions(form_structures);
 
   base::RunLoop run_loop;
   agent().SetQuitLoopClosure(run_loop.QuitClosure());
-  driver().browser_events().SendTypePredictionsToRenderer(form_structures);
+  driver().browser_events().SendTypePredictionsToRenderer(form_structure);
   run_loop.RunUntilIdle();
 
-  EXPECT_EQ(expected_type_predictions,
-            agent().GetFieldTypePredictionsAvailable());
+  EXPECT_THAT(agent().GetFieldTypePredictionsAvailable(),
+              Optional(ElementsAre(form_structure.GetFieldTypePredictions())));
 }
 
 TEST_F(ContentAutofillDriverTestWithAddressForm, AcceptDataListSuggestion) {
@@ -857,27 +853,29 @@ TEST_F(ContentAutofillDriverTest, TriggerFormExtractionInAllFrames) {
 }
 
 TEST_F(ContentAutofillDriverWithMultiFrameCreditCardForm,
-       ExtractForm_NotFound) {
+       ExtractFormWithField_NotFound) {
   using RendererResponseHandler =
       base::OnceCallback<void(const std::optional<FormData>&)>;
   using BrowserResponseHandler = AutofillDriver::BrowserFormHandler;
-  EXPECT_CALL(agent(), ExtractForm)
+  EXPECT_CALL(agent(), ExtractFormWithField)
       .WillRepeatedly(
-          [](FormRendererId form_id, RendererResponseHandler callback) {
+          [](FieldRendererId field_id, RendererResponseHandler callback) {
             std::move(callback).Run(std::nullopt);
           });
   base::MockCallback<BrowserResponseHandler> cb;
   EXPECT_CALL(cb, Run(IsNull(), Eq(std::nullopt)));
-  driver().browser_events().ExtractForm(test::MakeFormGlobalId(), cb.Get());
+  driver().browser_events().ExtractFormWithField(test::MakeFieldGlobalId(),
+                                                 cb.Get());
 }
 
-TEST_F(ContentAutofillDriverWithMultiFrameCreditCardForm, ExtractForm_Found) {
+TEST_F(ContentAutofillDriverWithMultiFrameCreditCardForm,
+       ExtractFormWithField_Found) {
   using RendererResponseHandler =
       base::OnceCallback<void(const std::optional<FormData>&)>;
   using BrowserResponseHandler = AutofillDriver::BrowserFormHandler;
-  EXPECT_CALL(agent(rfh(kNumber)), ExtractForm)
+  EXPECT_CALL(agent(rfh(kNumber)), ExtractFormWithField)
       .WillRepeatedly(
-          [this](FormRendererId form_id, RendererResponseHandler callback) {
+          [this](FieldRendererId field_id, RendererResponseHandler callback) {
             std::move(callback).Run(form(kNumber));
           });
   base::MockCallback<BrowserResponseHandler> cb;
@@ -894,19 +892,17 @@ TEST_F(ContentAutofillDriverWithMultiFrameCreditCardForm, ExtractForm_Found) {
                                &FormFieldData::global_id, field_id(kExp)),
                       Property("FormFieldData::global_id",
                                &FormFieldData::global_id, field_id(kCvc)))))));
-  driver(main_frame()).browser_events().ExtractForm(form_id(kNumber), cb.Get());
+  driver(main_frame())
+      .browser_events()
+      .ExtractFormWithField(field_id(kNumber), cb.Get());
   task_environment()->RunUntilIdle();
 }
 
 TEST_F(ContentAutofillDriverTest, GetFourDigitCombinationsFromDom_NoMatches) {
   base::RunLoop run_loop;
-  auto cb =
-      [](base::OnceCallback<void(const std::vector<std::string>&)> callback) {
-        std::vector<std::string> matches;
-        std::move(callback).Run(matches);
-      };
+  std::vector<std::string> empty_matches;
   EXPECT_CALL(agent(), GetPotentialLastFourCombinationsForStandaloneCvc)
-      .WillOnce(WithArg<0>(Invoke(cb)));
+      .WillOnce(RunOnceCallback<0>(empty_matches));
 
   std::vector<std::string> matches = {"dummy data"};
   driver().browser_events().GetFourDigitCombinationsFromDom(
@@ -915,27 +911,23 @@ TEST_F(ContentAutofillDriverTest, GetFourDigitCombinationsFromDom_NoMatches) {
         run_loop.Quit();
       }));
   run_loop.Run();
-  EXPECT_TRUE(matches.empty());
+  EXPECT_THAT(matches, IsEmpty());
 }
 
 TEST_F(ContentAutofillDriverTest,
        GetFourDigitCombinationsFromDom_SuccessfulMatches) {
   base::RunLoop run_loop;
-  auto cb =
-      [](base::OnceCallback<void(const std::vector<std::string>&)> callback) {
-        std::vector<std::string> matches = {"1234"};
-        std::move(callback).Run(matches);
-      };
+  std::vector<std::string> expected_matches = {"1234"};
   EXPECT_CALL(agent(), GetPotentialLastFourCombinationsForStandaloneCvc)
-      .WillOnce(WithArg<0>(Invoke(cb)));
-  std::vector<std::string> matches;
+      .WillOnce(RunOnceCallback<0>(expected_matches));
+  std::vector<std::string> actual_matches;
   driver().browser_events().GetFourDigitCombinationsFromDom(
       base::BindLambdaForTesting([&](const std::vector<std::string>& result) {
-        matches = result;
+        actual_matches = result;
         run_loop.Quit();
       }));
   run_loop.Run();
-  EXPECT_THAT(matches, ElementsAre("1234"));
+  EXPECT_EQ(expected_matches, actual_matches);
 }
 
 // Tests that calls from the renderer with trigger source
@@ -948,7 +940,8 @@ TEST_F(ContentAutofillDriverTest, AskForValuesToFillChecksTriggerSource) {
                   "trigger source in the renderer"));
   driver().renderer_events().AskForValuesToFill(
       FormData(), FieldRendererId(), gfx::Rect(),
-      AutofillSuggestionTriggerSource::kPlusAddressUpdatedInBrowserProcess);
+      AutofillSuggestionTriggerSource::kPlusAddressUpdatedInBrowserProcess,
+      std::nullopt);
 }
 
 // Test that the inactive render frame does not trigger the DOM search and
@@ -1038,7 +1031,8 @@ TEST_F(ContentAutofillDriverTest, BadMessageIfFieldWithoutForm) {
   FormData form = test::CreateTestAddressFormData();
   FieldRendererId field = test::MakeFieldRendererId();
   driver().renderer_events().AskForValuesToFill(
-      form, field, gfx::Rect(), AutofillSuggestionTriggerSource::kUnspecified);
+      form, field, gfx::Rect(), AutofillSuggestionTriggerSource::kUnspecified,
+      std::nullopt);
 }
 
 }  // namespace

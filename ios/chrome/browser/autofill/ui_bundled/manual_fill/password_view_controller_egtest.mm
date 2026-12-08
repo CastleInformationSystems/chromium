@@ -2,26 +2,29 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#import "base/i18n/message_formatter.h"
 #import "base/ios/ios_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/test/ios/wait_util.h"
+#import "components/password_manager/core/browser/features/password_features.h"
 #import "components/password_manager/core/browser/password_ui_utils.h"
 #import "components/strings/grit/components_strings.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/autofill/form_input_accessory/test/form_input_accessory_app_interface.h"
 #import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
-#import "ios/chrome/browser/autofill/ui_bundled/form_input_accessory/form_input_accessory_app_interface.h"
 #import "ios/chrome/browser/autofill/ui_bundled/manual_fill/manual_fill_constants.h"
 #import "ios/chrome/browser/autofill/ui_bundled/manual_fill/manual_fill_matchers.h"
+#import "ios/chrome/browser/infobars/ui_bundled/banners/infobar_banner_constants.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
-#import "ios/chrome/browser/passwords/ui_bundled/bottom_sheet/password_suggestion_bottom_sheet_app_interface.h"
+#import "ios/chrome/browser/passwords/bottom_sheet/test/credential_suggestion_bottom_sheet_app_interface.h"
+#import "ios/chrome/browser/passwords/password_suggestion/public/password_suggestion_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/google_services/manage_sync_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_details/password_details_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_manager_egtest_utils.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/passwords_table_view_constants.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
@@ -32,9 +35,11 @@
 #import "ios/testing/earl_grey/earl_grey_test.h"
 #import "ios/web/public/test/element_selector.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
+#import "ui/base/l10n/l10n_util.h"
 #import "ui/base/l10n/l10n_util_mac.h"
 #import "url/gurl.h"
 
+using chrome_test_util::ActionSheetItemWithAccessibilityLabelId;
 using chrome_test_util::ButtonWithAccessibilityLabelId;
 using chrome_test_util::CancelButton;
 using chrome_test_util::NavigationBarCancelButton;
@@ -47,6 +52,7 @@ using chrome_test_util::StaticTextWithAccessibilityLabelId;
 using chrome_test_util::TapWebElementWithId;
 using chrome_test_util::TapWebElementWithIdInFrame;
 using chrome_test_util::UseSuggestedPasswordMatcher;
+using ::password_manager_test_utils::kScrollAmount;
 
 namespace {
 
@@ -56,6 +62,8 @@ const char kFormElementPassword[] = "password";
 NSString* const kPassphrase = @"hello";
 
 const char kExampleUsername[] = "concrete username";
+const char kExamplePassword[] = "concrete password";
+const char kExampleBackupPassword[] = "backup password";
 
 const char kFormHTMLFile[] = "/username_password_field_form.html";
 const char kIFrameHTMLFile[] = "/iframe_form.html";
@@ -71,19 +79,6 @@ id<GREYMatcher> NotSecureWebsiteAlert() {
       IDS_IOS_MANUAL_FALLBACK_NOT_SECURE_TITLE);
 }
 
-// Matcher for the confirmation dialog Continue button.
-id<GREYMatcher> ConfirmUsingOtherPasswordButton() {
-  return grey_allOf(ButtonWithAccessibilityLabelId(
-                        IDS_IOS_CONFIRM_USING_OTHER_PASSWORD_CONTINUE),
-                    grey_interactable(), nullptr);
-}
-
-// Matcher for the confirmation dialog Cancel button.
-id<GREYMatcher> CancelUsingOtherPasswordButton() {
-  return grey_allOf(ButtonWithAccessibilityLabelId(IDS_CANCEL),
-                    grey_interactable(), nullptr);
-}
-
 // Matcher for the overflow menu button shown in the password cells.
 id<GREYMatcher> OverflowMenuButton(NSInteger cell_index) {
   return grey_allOf(grey_accessibilityID([ManualFillUtil
@@ -97,7 +92,7 @@ id<GREYMatcher> OverflowMenuEditAction() {
                     grey_interactable(), nullptr);
 }
 
-// Matcher for the "Autofill Form" button shown in the password cells.
+// Matcher for the "Autofill form" button shown in the password cells.
 id<GREYMatcher> AutofillFormButton() {
   return grey_allOf(grey_accessibilityID(
                         manual_fill::kExpandedManualFillAutofillFormButtonID),
@@ -109,26 +104,59 @@ id<GREYMatcher> PasswordDetailsPage() {
   return grey_accessibilityID(kPasswordDetailsViewControllerID);
 }
 
+// Matcher for a cell displaying a backup password. A backup password cell
+// should come with a backup credential icon and no overflow menu.
+id<GREYMatcher> BackupCredentialCell(NSString* host,
+                                     int cell_index,
+                                     int password_count) {
+  NSString* cell_position = base::SysUTF16ToNSString(
+      base::i18n::MessageFormatter::FormatWithNamedArgs(
+          l10n_util::GetStringUTF16(
+              IDS_IOS_MANUAL_FALLBACK_PASSWORD_CELL_INDEX),
+          "count", password_count, "position", cell_index + 1));
+
+  NSString* cell_label = [NSString
+      stringWithFormat:
+          @"%@\n%@",
+          l10n_util::GetNSString(
+              IDS_IOS_MANUAL_FALLBACK_RECOVERY_PASSWORD_SUGGESTION_TITLE),
+          host];
+
+  NSString* accessibility_label =
+      [NSString stringWithFormat:@"%@, %@", cell_position, cell_label];
+
+  id<GREYMatcher> backup_icon = grey_accessibilityID(
+      kRecoveryPasswordSuggestionIconAccessibilityIdentifier);
+
+  return grey_allOf(grey_accessibilityLabel(accessibility_label),
+                    grey_descendant(backup_icon),
+                    grey_not(grey_descendant(OverflowMenuButton(cell_index))),
+                    nullptr);
+}
+
+// Matcher for the "Autofill form" button shown in a backup password cell.
+id<GREYMatcher> BackupCredentialAutofillFormButton(NSString* host,
+                                                   int cell_index,
+                                                   int password_count) {
+  return grey_allOf(
+      AutofillFormButton(),
+      grey_ancestor(BackupCredentialCell(host, cell_index, password_count)),
+      nullptr);
+}
+
 // Opens the password manual fill view and verifies that the password view
 // controller is visible afterwards.
 void OpenPasswordManualFillView(bool has_suggestions) {
-  id<GREYMatcher> button_to_tap;
-  if ([AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    button_to_tap = has_suggestions
-                        ? grey_accessibilityLabel(l10n_util::GetNSString(
-                              IDS_IOS_AUTOFILL_ACCNAME_AUTOFILL_DATA))
-                        : manual_fill::PasswordManualFillViewButton();
-  } else {
-    button_to_tap = manual_fill::PasswordIconMatcher();
-    [[EarlGrey
-        selectElementWithMatcher:manual_fill::FormSuggestionViewMatcher()]
-        performAction:grey_scrollToContentEdge(kGREYContentEdgeRight)];
-  }
+  id<GREYMatcher> button_to_tap =
+      has_suggestions ? manual_fill::KeyboardAccessoryManualFillButton()
+                      : manual_fill::PasswordManualFillViewButton();
 
   // Tap the button that'll open the password manual fill view.
   [[EarlGrey selectElementWithMatcher:button_to_tap] performAction:grey_tap()];
 
   // Verify the password controller table view is visible.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
+                      manual_fill::PasswordTableViewMatcher()];
   [[EarlGrey selectElementWithMatcher:manual_fill::PasswordTableViewMatcher()]
       assertWithMatcher:grey_sufficientlyVisible()];
 }
@@ -194,6 +222,11 @@ void CheckPasswordManagerUIDismissesAfterFailedAuthentication(
 
 // Checks that the password manual filling option is as expected and visible.
 void CheckPasswordFillingOptionIsVisible(NSString* site) {
+  [[EarlGrey selectElementWithMatcher:
+                 grey_accessibilityID(
+                     manual_fill::kExpandedManualFillPasswordFaviconID)]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
   [[EarlGrey selectElementWithMatcher:grey_text(site)]
       assertWithMatcher:grey_sufficientlyVisible()];
 
@@ -231,10 +264,6 @@ void CheckKeyboardIsUpAndNotCovered() {
 
 @implementation PasswordViewControllerTestCase
 
-- (BOOL)shouldEnableKeyboardAccessoryUpgradeFeature {
-  return YES;
-}
-
 - (void)setUp {
   [super setUp];
   GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
@@ -253,6 +282,8 @@ void CheckKeyboardIsUpAndNotCovered() {
   chrome_test_util::GREYAssertErrorNil(
       [MetricsAppInterface setupHistogramTester]);
   [MetricsAppInterface overrideMetricsAndCrashReportingForTesting];
+  chrome_test_util::GREYAssertErrorNil(
+      [MetricsAppInterface setupUserActionTester]);
 }
 
 - (void)tearDownHelper {
@@ -262,6 +293,8 @@ void CheckKeyboardIsUpAndNotCovered() {
   // Clean up histogram tester.
   [MetricsAppInterface stopOverridingMetricsAndCrashReportingForTesting];
   chrome_test_util::GREYAssertErrorNil(
+      [MetricsAppInterface releaseUserActionTester]);
+  chrome_test_util::GREYAssertErrorNil(
       [MetricsAppInterface releaseHistogramTester]);
   [super tearDownHelper];
 }
@@ -269,11 +302,10 @@ void CheckKeyboardIsUpAndNotCovered() {
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config;
 
-  if ([self shouldEnableKeyboardAccessoryUpgradeFeature]) {
-    config.features_enabled.push_back(kIOSKeyboardAccessoryUpgradeForIPad);
-  } else {
-    config.features_disabled.push_back(kIOSKeyboardAccessoryUpgradeForIPad);
-  }
+  // The proactive password generation bottom sheet isn't tested here, it
+  // is tested in its own suite in password_suggestion_egtest.mm.
+  config.features_disabled.push_back(
+      password_manager::features::kIOSProactivePasswordGenerationBottomSheet);
 
   return config;
 }
@@ -304,18 +336,23 @@ void CheckKeyboardIsUpAndNotCovered() {
   NSString* message = l10n_util::GetNSStringF(
       IDS_IOS_MANUAL_FALLBACK_SELECT_PASSWORD_DIALOG_MESSAGE, origin);
 
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:grey_text(message)];
   [[EarlGrey selectElementWithMatcher:grey_text(message)]
       assertWithMatcher:grey_notNil()];
 
   // Acknowledge concerns using other passwords on a website.
-  [[EarlGrey selectElementWithMatcher:ConfirmUsingOtherPasswordButton()]
+  [[EarlGrey selectElementWithMatcher:
+                 ActionSheetItemWithAccessibilityLabelId(
+                     IDS_IOS_CONFIRM_USING_OTHER_PASSWORD_CONTINUE)]
       performAction:grey_tap()];
 }
 
+#pragma mark - Tests
+
 // Tests that the passwords view controller appears on screen.
 - (void)testPasswordsViewControllerIsPresented {
-  // Disable the password bottom sheet.
-  [PasswordSuggestionBottomSheetAppInterface disableBottomSheet];
+  // Disable the credential bottom sheet.
+  [CredentialSuggestionBottomSheetAppInterface disableBottomSheet];
 
   // Save password for site.
   NSString* URLString = base::SysUTF8ToNSString(self.URL.spec());
@@ -331,12 +368,10 @@ void CheckKeyboardIsUpAndNotCovered() {
   // table view is visible.
   OpenPasswordManualFillView(/*has_suggestions=*/true);
 
-  // Verify that the number of visible suggestions in the keyboard accessory was
+  // Verify that the number of visible suggestions in the manual fallback was
   // correctly recorded.
   NSString* histogram =
-      [AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]
-          ? @"ManualFallback.VisibleSuggestions.ExpandIcon.OpenPasswords"
-          : @"ManualFallback.VisibleSuggestions.OpenPasswords";
+      @"ManualFallback.VisibleSuggestions.ExpandIcon.OpenPasswords";
   GREYAssertNil(
       [MetricsAppInterface expectUniqueSampleWithCount:1
                                              forBucket:1
@@ -497,14 +532,6 @@ void CheckKeyboardIsUpAndNotCovered() {
   // Open the password manual fill view.
   OpenPasswordManualFillView(/*has_suggestions=*/false);
 
-  // Icons are not present when the Keyboard Accessory Upgrade feature is
-  // enabled.
-  if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    // Verify the status of the icon.
-    [[EarlGrey selectElementWithMatcher:manual_fill::PasswordIconMatcher()]
-        assertWithMatcher:grey_not(grey_userInteractionEnabled())];
-  }
-
   // Tap the "Manage Passwords..." action.
   [[EarlGrey selectElementWithMatcher:manual_fill::ManageSettingsMatcher()]
       performAction:grey_tap()];
@@ -516,24 +543,6 @@ void CheckKeyboardIsUpAndNotCovered() {
   // Tap Done Button.
   [[EarlGrey selectElementWithMatcher:NavigationBarDoneButton()]
       performAction:grey_tap()];
-
-  // TODO(crbug.com/332956674): Keyboard and keyboard accessory are not present
-  // on iOS 17.4+, remove version check once fixed.
-  if (@available(iOS 17.4, *)) {
-    // Skip verifications.
-  } else {
-    // Icons are not present when the Keyboard Accessory Upgrade feature is
-    // enabled.
-    if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-      // Verify the status of the icons.
-      [[EarlGrey selectElementWithMatcher:manual_fill::PasswordIconMatcher()]
-          assertWithMatcher:grey_sufficientlyVisible()];
-      [[EarlGrey selectElementWithMatcher:manual_fill::PasswordIconMatcher()]
-          assertWithMatcher:grey_userInteractionEnabled()];
-      [[EarlGrey selectElementWithMatcher:manual_fill::KeyboardIconMatcher()]
-          assertWithMatcher:grey_not(grey_sufficientlyVisible())];
-    }
-  }
 
   // Verify that the keyboard is not covered by the password view.
   CheckKeyboardIsUpAndNotCovered();
@@ -562,7 +571,8 @@ void CheckKeyboardIsUpAndNotCovered() {
       performAction:grey_tap()];
 
   // Cancel using other passwords on a website.
-  [[EarlGrey selectElementWithMatcher:CancelUsingOtherPasswordButton()]
+  [[EarlGrey selectElementWithMatcher:ActionSheetItemWithAccessibilityLabelId(
+                                          IDS_CANCEL)]
       performAction:grey_tap()];
 
   // Verify that the other password list is not opened.
@@ -598,11 +608,6 @@ void CheckKeyboardIsUpAndNotCovered() {
 // Tests that the "Select Password..." action is only availbale when there are
 // saved passwords in the password stores.
 - (void)testSelectPasswordActionAvailability {
-  if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    EARL_GREY_TEST_DISABLED(@"This test is not relevant when the Keyboard "
-                            @"Accessory Upgrade feature is disabled.")
-  }
-
   // Delete all saved passwords.
   [AutofillAppInterface clearProfilePasswordStore];
 
@@ -673,32 +678,13 @@ void CheckKeyboardIsUpAndNotCovered() {
   [[EarlGrey selectElementWithMatcher:NavigationBarDoneButton()]
       performAction:grey_tap()];
 
-  // TODO(crbug.com/332956674): Keyboard and keyboard accessory are not present
-  // on iOS 17.4+, remove version check once fixed.
-  if (@available(iOS 17.4, *)) {
-    // Skip verifications.
-  } else {
-    // Icons are not present when the Keyboard Accessory Upgrade feature is
-    // enabled.
-    if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-      // Verify the status of the icons.
-      [[EarlGrey selectElementWithMatcher:manual_fill::PasswordIconMatcher()]
-          assertWithMatcher:grey_sufficientlyVisible()];
-      [[EarlGrey selectElementWithMatcher:manual_fill::PasswordIconMatcher()]
-          assertWithMatcher:grey_userInteractionEnabled()];
-      [[EarlGrey selectElementWithMatcher:manual_fill::KeyboardIconMatcher()]
-          assertWithMatcher:grey_not(grey_sufficientlyVisible())];
-    }
-  }
-
   // Verify that the keyboard is not covered by the password view.
   CheckKeyboardIsUpAndNotCovered();
 }
 
 // Tests that the Password View Controller is still present after tapping the
 // search bar.
-// TODO(crbug.com/362893177): Deflake and reenable the test.
-- (void)DISABLED_testPasswordControllerWhileSearching {
+- (void)testPasswordControllerWhileSearching {
   // Bring up the keyboard.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
       performAction:TapWebElementWithId(kFormElementUsername)];
@@ -711,7 +697,9 @@ void CheckKeyboardIsUpAndNotCovered() {
       performAction:grey_tap()];
 
   // Acknowledge concerns using other passwords on a website.
-  [[EarlGrey selectElementWithMatcher:ConfirmUsingOtherPasswordButton()]
+  [[EarlGrey selectElementWithMatcher:
+                 ActionSheetItemWithAccessibilityLabelId(
+                     IDS_IOS_CONFIRM_USING_OTHER_PASSWORD_CONTINUE)]
       performAction:grey_tap()];
 
   // Verify that the all saved password list is visible.
@@ -721,55 +709,24 @@ void CheckKeyboardIsUpAndNotCovered() {
   CheckPasswordFillingOptionIsVisible(/*site=*/@"example.com");
 
   // Tap the password search.
-  [[EarlGrey selectElementWithMatcher:manual_fill::PasswordSearchBarMatcher()]
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::SearchBar()]
       performAction:grey_tap()];
 
-  // Verify keyboard is shown and that the password controller is still present
-  // in the background.
-  [ChromeEarlGrey waitForKeyboardToAppear];
+  // Verify that the password controller is still present.
   [[EarlGrey selectElementWithMatcher:manual_fill::PasswordTableViewMatcher()]
       assertWithMatcher:grey_minimumVisiblePercent(0.5)];
   CheckPasswordFillingOptionIsVisible(/*site=*/@"example.com");
 
   // Search for a term that shouldn't give any results.
-  [[EarlGrey selectElementWithMatcher:manual_fill::PasswordSearchBarMatcher()]
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::SearchBar()]
       performAction:grey_replaceText(@"example1")];
   [[EarlGrey selectElementWithMatcher:grey_text(@"example.com")]
       assertWithMatcher:grey_notVisible()];
 
   // Search for a term that matches with the saved credential.
-  [[EarlGrey selectElementWithMatcher:manual_fill::PasswordSearchBarMatcher()]
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::SearchBar()]
       performAction:grey_replaceText(@"AMPL")];
   CheckPasswordFillingOptionIsVisible(/*site=*/@"example.com");
-}
-
-// Tests that the Password View Controller is dismissed when tapping the
-// keyboard icon.
-- (void)testKeyboardIconDismissPasswordController {
-  if ([ChromeEarlGrey isIPadIdiom] ||
-      [AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    EARL_GREY_TEST_SKIPPED(
-        @"The keyboard icon is never present on iPads or when the Keyboard "
-        @"Accessory Upgrade feature is enabled.");
-  }
-
-  // Bring up the keyboard.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:TapWebElementWithId(kFormElementUsername)];
-
-  // Open the password manual fill view.
-  OpenPasswordManualFillView(/*has_suggestions=*/false);
-
-  // Tap on the keyboard icon.
-  [[EarlGrey selectElementWithMatcher:manual_fill::KeyboardIconMatcher()]
-      performAction:grey_tap()];
-
-  // Verify the password controller table view and the password icon is NOT
-  // visible.
-  [[EarlGrey selectElementWithMatcher:manual_fill::PasswordTableViewMatcher()]
-      assertWithMatcher:grey_notVisible()];
-  [[EarlGrey selectElementWithMatcher:manual_fill::KeyboardIconMatcher()]
-      assertWithMatcher:grey_notVisible()];
 }
 
 // Tests that the Password View Controller is dismissed when tapping the outside
@@ -792,16 +749,6 @@ void CheckKeyboardIsUpAndNotCovered() {
   // icon is visible.
   [[EarlGrey selectElementWithMatcher:manual_fill::PasswordTableViewMatcher()]
       assertWithMatcher:grey_notVisible()];
-
-  // Icons are not present when the Keyboard Accessory Upgrade feature is
-  // enabled.
-  if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    [[EarlGrey selectElementWithMatcher:manual_fill::PasswordIconMatcher()]
-        assertWithMatcher:grey_interactable()];
-    // Verify the interaction status of the password icon.
-    [[EarlGrey selectElementWithMatcher:manual_fill::PasswordIconMatcher()]
-        assertWithMatcher:grey_userInteractionEnabled()];
-  }
 }
 
 // Tests that the Password View Controller is dismissed when tapping the
@@ -839,8 +786,8 @@ void CheckKeyboardIsUpAndNotCovered() {
   // Open the password manual fill view.
   OpenPasswordManualFillView(/*has_suggestions=*/false);
 
-  [EarlGrey rotateDeviceToOrientation:UIDeviceOrientationLandscapeLeft
-                                error:nil];
+  [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationLandscapeLeft
+                                   error:nil];
 
   // Verify the password controller table view is still visible.
   [[EarlGrey selectElementWithMatcher:manual_fill::PasswordTableViewMatcher()]
@@ -849,8 +796,8 @@ void CheckKeyboardIsUpAndNotCovered() {
 
 // Tests that content is injected in iframe messaging.
 - (void)testPasswordControllerSupportsIFrameMessaging {
-  // Disable the password bottom sheet.
-  [PasswordSuggestionBottomSheetAppInterface disableBottomSheet];
+  // Disable the credential bottom sheet.
+  [CredentialSuggestionBottomSheetAppInterface disableBottomSheet];
 
   const GURL URL = self.testServer->GetURL(kIFrameHTMLFile);
   NSString* URLString = base::SysUTF8ToNSString(URL.spec());
@@ -869,7 +816,7 @@ void CheckKeyboardIsUpAndNotCovered() {
   OpenPasswordManualFillView(/*has_suggestions=*/true);
 
   CheckPasswordFillingOptionIsVisible(
-      /*site=*/base::SysUTF8ToNSString(self.URL.host()));
+      /*site=*/base::SysUTF8ToNSString(self.URL.GetHost()));
 
   // Select a username.
   [[EarlGrey selectElementWithMatcher:UsernameButtonMatcher()]
@@ -886,8 +833,8 @@ void CheckKeyboardIsUpAndNotCovered() {
 // Tests that an alert is shown when trying to fill a password in an unsecure
 // field.
 - (void)testPasswordControllerPresentsUnsecureAlert {
-  // Disable the password bottom sheet.
-  [PasswordSuggestionBottomSheetAppInterface disableBottomSheet];
+  // Disable the credential bottom sheet.
+  [CredentialSuggestionBottomSheetAppInterface disableBottomSheet];
 
   // Only Objc objects can cross the EDO portal.
   NSString* URLString = base::SysUTF8ToNSString(self.URL.spec());
@@ -906,7 +853,7 @@ void CheckKeyboardIsUpAndNotCovered() {
   OpenPasswordManualFillView(/*has_suggestions=*/true);
 
   CheckPasswordFillingOptionIsVisible(
-      /*site=*/base::SysUTF8ToNSString(self.URL.host()));
+      /*site=*/base::SysUTF8ToNSString(self.URL.GetHost()));
 
   // Select a password.
   [[EarlGrey selectElementWithMatcher:manual_fill::PasswordButtonMatcher()]
@@ -917,38 +864,13 @@ void CheckKeyboardIsUpAndNotCovered() {
       assertWithMatcher:grey_not(grey_nil())];
 
   // Dismiss the alert.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::OKButton()]
-      performAction:grey_tap()];
-
-  [ChromeEarlGreyUI cleanupAfterShowingAlert];
-}
-
-// Tests that the password icon is not present when no passwords are available.
-- (void)testPasswordIconIsNotVisibleWhenPasswordStoreEmpty {
-  if ([AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    EARL_GREY_TEST_SKIPPED(@"This test is not relevant when the Keyboard "
-                           @"Accessory Upgrade feature is enabled.");
-  }
-
-  [AutofillAppInterface clearProfilePasswordStore];
-
-  // Bring up the keyboard.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:TapWebElementWithId(kFormElementUsername)];
-
-  // Assert the password icon is not enabled and not visible.
-  [[EarlGrey selectElementWithMatcher:manual_fill::PasswordIconMatcher()]
-      assertWithMatcher:grey_notVisible()];
+  [[EarlGrey selectElementWithMatcher:ActionSheetItemWithAccessibilityLabelId(
+                                          IDS_OK)] performAction:grey_tap()];
 }
 
 // Tests that the "no passwords found" message is visible when no password
 // suggestions are available for the current website.
 - (void)testNoPasswordsFoundMessageIsVisibleWhenNoPasswordSuggestions {
-  if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    EARL_GREY_TEST_SKIPPED(@"This test is not relevant when the Keyboard "
-                           @"Accessory Upgrade feature is disabled.");
-  }
-
   [AutofillAppInterface clearProfilePasswordStore];
 
   // Bring up the keyboard.
@@ -964,7 +886,7 @@ void CheckKeyboardIsUpAndNotCovered() {
   [[EarlGrey selectElementWithMatcher:noPasswordsFoundMessage]
       assertWithMatcher:grey_sufficientlyVisible()];
 
-  // Verify that the number of visible suggestions in the keyboard accessory was
+  // Verify that the number of visible suggestions in the manual fallback was
   // correctly recorded.
   GREYAssertNil(
       [MetricsAppInterface
@@ -1002,43 +924,33 @@ void CheckKeyboardIsUpAndNotCovered() {
       [NSString stringWithFormat:@"document.getElementById('%s').value !== ''",
                                  kFormElementPassword];
   [ChromeEarlGrey waitForJavaScriptCondition:javaScriptCondition];
+
+  // Verify actions.
+  GREYAssertNil(
+      [MetricsAppInterface
+            expectCount:1
+          forUserAction:@"IOS.PasswordManager.PasswordGenerationSheet."
+                        @"Present"],
+      @"Incorrect user action count for Present");
+  GREYAssertNil(
+      [MetricsAppInterface
+            expectCount:1
+          forUserAction:@"IOS.PasswordManager.PasswordGenerationSheet."
+                        @"Accept"],
+      @"Incorrect user action count for Accept");
 }
 
-// Tests password generation on manual fallback for signed in not syncing users.
-- (void)testPasswordGenerationOnManualFallbackSignedInNotSyncingAccount {
-  [SigninEarlGreyUI signinWithFakeIdentity:[FakeSystemIdentity fakeIdentity1]];
-  [ChromeEarlGrey waitForSyncTransportStateActiveWithTimeout:base::Seconds(10)];
-
-  [self loadLoginPage];
-
-  // Bring up the keyboard.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:TapWebElementWithId(kFormElementPassword)];
-
-  // Open the password manual fill view.
-  OpenPasswordManualFillView(/*has_suggestions=*/false);
-
-  // Verify a suggest password option is showing.
-  [[EarlGrey selectElementWithMatcher:manual_fill::SuggestPasswordMatcher()]
-      assertWithMatcher:grey_sufficientlyVisible()];
-
-  // Select a suggest password option.
-  [[EarlGrey selectElementWithMatcher:manual_fill::SuggestPasswordMatcher()]
-      performAction:grey_tap()];
-}
-
-// Tests password generation on manual fallback not showing for signed in not
-// syncing users with Passwords toggle in account settings disbaled.
+// Tests password generation on manual fallback not showing for signed in users
+// with Passwords toggle in account settings disabled.
 // TODO(crbug.com/371189341): Test fails on device.
-#if TARGET_IPHONE_SIMULATOR
-#define MAYBE_testPasswordGenerationFallbackSignedInNotSyncingPasswordsDisabled \
-  testPasswordGenerationFallbackSignedInNotSyncingPasswordsDisabled
+#if TARGET_OS_SIMULATOR
+#define MAYBE_testPasswordGenerationFallbackSignedInPasswordsDisabled \
+  testPasswordGenerationFallbackSignedInPasswordsDisabled
 #else
-#define MAYBE_testPasswordGenerationFallbackSignedInNotSyncingPasswordsDisabled \
-  DISABLED_testPasswordGenerationFallbackSignedInNotSyncingPasswordsDisabled
+#define MAYBE_testPasswordGenerationFallbackSignedInPasswordsDisabled \
+  DISABLED_testPasswordGenerationFallbackSignedInPasswordsDisabled
 #endif
-- (void)
-    MAYBE_testPasswordGenerationFallbackSignedInNotSyncingPasswordsDisabled {
+- (void)MAYBE_testPasswordGenerationFallbackSignedInPasswordsDisabled {
   [SigninEarlGreyUI signinWithFakeIdentity:[FakeSystemIdentity fakeIdentity1]];
   [ChromeEarlGrey waitForSyncTransportStateActiveWithTimeout:base::Seconds(10)];
 
@@ -1065,17 +977,22 @@ void CheckKeyboardIsUpAndNotCovered() {
       assertWithMatcher:grey_notVisible()];
 }
 
-// Tests password generation on manual fallback not showing for signed in not
-// syncing users with encryption error.
+// Tests password generation on manual fallback not showing for signed in users
+// with encryption error.
 // TODO(crbug.com/371189341): Test fails on device.
-#if TARGET_IPHONE_SIMULATOR
-#define MAYBE_testPasswordGenerationFallbackSignedInNotSyncingEncryptionError \
-  testPasswordGenerationFallbackSignedInNotSyncingEncryptionError
+#if TARGET_OS_SIMULATOR
+#define MAYBE_testPasswordGenerationFallbackSignedInEncryptionError \
+  testPasswordGenerationFallbackSignedInEncryptionError
 #else
-#define MAYBE_testPasswordGenerationFallbackSignedInNotSyncingEncryptionError \
-  DISABLED_testPasswordGenerationFallbackSignedInNotSyncingEncryptionError
+#define MAYBE_testPasswordGenerationFallbackSignedInEncryptionError \
+  DISABLED_testPasswordGenerationFallbackSignedInEncryptionError
 #endif
-- (void)MAYBE_testPasswordGenerationFallbackSignedInNotSyncingEncryptionError {
+- (void)MAYBE_testPasswordGenerationFallbackSignedInEncryptionError {
+  // TODO(crbug.com/455768802): Re-enable the test.
+  if (@available(iOS 26.1, *)) {
+    EARL_GREY_TEST_DISABLED(@"Test disabled on iOS 26.1.");
+  }
+
   // Encrypt synced data with a passphrase to enable passphrase encryption for
   // the signed in account.
   [ChromeEarlGrey addSyncPassphrase:kPassphrase];
@@ -1095,6 +1012,11 @@ void CheckKeyboardIsUpAndNotCovered() {
 
   [self loadLoginPage];
 
+  // Swipe up the sync infobar error.
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kInfobarBannerViewIdentifier)]
+      performAction:grey_swipeFastInDirection(kGREYDirectionUp)];
+
   // Bring up the keyboard.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
       performAction:TapWebElementWithId(kFormElementPassword)];
@@ -1107,11 +1029,10 @@ void CheckKeyboardIsUpAndNotCovered() {
       assertWithMatcher:grey_notVisible()];
 }
 
-// Tests that the overflow menu button is only visible when the Keyboard
-// Accessory Upgrade feature is enabled.
+// Tests that the overflow menu button is visible.
 - (void)testOverflowMenuVisibility {
-  // Disable the password bottom sheet.
-  [PasswordSuggestionBottomSheetAppInterface disableBottomSheet];
+  // Disable the credential bottom sheet.
+  [CredentialSuggestionBottomSheetAppInterface disableBottomSheet];
 
   // Save password for site.
   NSString* URLString = base::SysUTF8ToNSString(self.URL.spec());
@@ -1129,25 +1050,15 @@ void CheckKeyboardIsUpAndNotCovered() {
   // Open the password manual fill view.
   OpenPasswordManualFillView(/*has_suggestions=*/true);
 
-  if ([AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    [[EarlGrey selectElementWithMatcher:OverflowMenuButton(/*cell_index=*/0)]
-        assertWithMatcher:grey_sufficientlyVisible()];
-  } else {
-    [[EarlGrey selectElementWithMatcher:OverflowMenuButton(/*cell_index=*/0)]
-        assertWithMatcher:grey_notVisible()];
-  }
+  [[EarlGrey selectElementWithMatcher:OverflowMenuButton(/*cell_index=*/0)]
+      assertWithMatcher:grey_sufficientlyVisible()];
 }
 
 // Tests the "Edit" action of the overflow menu button displays the password's
 // details in edit mode.
 - (void)testEditPasswordFromOverflowMenu {
-  if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    EARL_GREY_TEST_DISABLED(@"This test is not relevant when the Keyboard "
-                            @"Accessory Upgrade feature is disabled.")
-  }
-
-  // Disable the password bottom sheet.
-  [PasswordSuggestionBottomSheetAppInterface disableBottomSheet];
+  // Disable the credential bottom sheet.
+  [CredentialSuggestionBottomSheetAppInterface disableBottomSheet];
 
   // Save password for site.
   NSString* URLString = base::SysUTF8ToNSString(self.URL.spec());
@@ -1188,13 +1099,8 @@ void CheckKeyboardIsUpAndNotCovered() {
 // Tests the "Edit" action of the overflow menu button in the all password list
 // displays the password's details in edit mode.
 - (void)testEditPasswordFromAllPasswordListOverflowMenu {
-  if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    EARL_GREY_TEST_DISABLED(@"This test is not relevant when the Keyboard "
-                            @"Accessory Upgrade feature is disabled.")
-  }
-
-  // Disable the password bottom sheet.
-  [PasswordSuggestionBottomSheetAppInterface disableBottomSheet];
+  // Disable the credential bottom sheet.
+  [CredentialSuggestionBottomSheetAppInterface disableBottomSheet];
 
   [self loadLoginPage];
 
@@ -1215,20 +1121,15 @@ void CheckKeyboardIsUpAndNotCovered() {
       performAction:grey_tap()];
 }
 
-// Tests that tapping the "Autofill Form" button fills the password form with
+// Tests that tapping the "Autofill form" button fills the password form with
 // the right data.
 - (void)testAutofillFormButtonFillsForm {
-  if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    EARL_GREY_TEST_DISABLED(@"This test is not relevant when the Keyboard "
-                            @"Accessory Upgrade feature is disabled.")
-  }
-
   [FormInputAccessoryAppInterface setUpMockReauthenticationModule];
   [FormInputAccessoryAppInterface mockReauthenticationModuleExpectedResult:
                                       ReauthenticationResult::kSuccess];
 
-  // Disable the password bottom sheet.
-  [PasswordSuggestionBottomSheetAppInterface disableBottomSheet];
+  // Disable the credential bottom sheet.
+  [CredentialSuggestionBottomSheetAppInterface disableBottomSheet];
 
   // Save password for site.
   NSString* URLString = base::SysUTF8ToNSString(self.URL.spec());
@@ -1246,13 +1147,15 @@ void CheckKeyboardIsUpAndNotCovered() {
   // Open the password manual fill view.
   OpenPasswordManualFillView(/*has_suggestions=*/true);
 
-  // Tap the "Autofill Form" button.
+  // Tap the "Autofill form" button.
   [[EarlGrey selectElementWithMatcher:AutofillFormButton()]
       performAction:grey_tap()];
 
   // Verify that the page is filled properly.
-  [self verifyPasswordInfoHasBeenFilled:base::SysUTF8ToNSString(
-                                            kExampleUsername)];
+  [self
+      verifyPasswordInfoHasBeenFilled:base::SysUTF8ToNSString(kExampleUsername)
+                             password:base::SysUTF8ToNSString(
+                                          kExamplePassword)];
 
   // Verify that the acceptance of the password suggestion at index 0 was
   // correctly recorded.
@@ -1261,20 +1164,15 @@ void CheckKeyboardIsUpAndNotCovered() {
   [FormInputAccessoryAppInterface removeMockReauthenticationModule];
 }
 
-// Tests that tapping the "Autofill Form" button doesn't fill the password form
+// Tests that tapping the "Autofill form" button doesn't fill the password form
 // if reauth failed.
 - (void)testAutofillFormButtonWithFailedAuth {
-  if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    EARL_GREY_TEST_DISABLED(@"This test is not relevant when the Keyboard "
-                            @"Accessory Upgrade feature is disabled.")
-  }
-
   [FormInputAccessoryAppInterface setUpMockReauthenticationModule];
   [FormInputAccessoryAppInterface mockReauthenticationModuleExpectedResult:
                                       ReauthenticationResult::kFailure];
 
-  // Disable the password bottom sheet.
-  [PasswordSuggestionBottomSheetAppInterface disableBottomSheet];
+  // Disable the credential bottom sheet.
+  [CredentialSuggestionBottomSheetAppInterface disableBottomSheet];
 
   // Save password for site.
   NSString* URLString = base::SysUTF8ToNSString(self.URL.spec());
@@ -1292,7 +1190,7 @@ void CheckKeyboardIsUpAndNotCovered() {
   // Open the password manual fill view.
   OpenPasswordManualFillView(/*has_suggestions=*/true);
 
-  // Tap the "Autofill Form" button.
+  // Tap the "Autofill form" button.
   [[EarlGrey selectElementWithMatcher:AutofillFormButton()]
       performAction:grey_tap()];
 
@@ -1302,28 +1200,37 @@ void CheckKeyboardIsUpAndNotCovered() {
   [FormInputAccessoryAppInterface removeMockReauthenticationModule];
 }
 
-// Tests that tapping the "Autofill Form" button in the all password list fills
+// Tests that tapping the "Autofill form" button in the all password list fills
 // the password form with the right data.
-- (void)testAutofillFormButtonInAllPasswordListFillsForm {
-  if (![AutofillAppInterface isKeyboardAccessoryUpgradeEnabled]) {
-    EARL_GREY_TEST_DISABLED(@"This test is not relevant when the Keyboard "
-                            @"Accessory Upgrade feature is disabled.")
+#if TARGET_OS_SIMULATOR
+#define MAYBE_testAutofillFormButtonInAllPasswordListFillsForm \
+  FLAKY_testAutofillFormButtonInAllPasswordListFillsForm
+#else
+#define MAYBE_testAutofillFormButtonInAllPasswordListFillsForm \
+  testAutofillFormButtonInAllPasswordListFillsForm
+#endif
+- (void)MAYBE_testAutofillFormButtonInAllPasswordListFillsForm {
+  // TODO(crbug.com/426435086): Test consistently fails on ipad.
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_DISABLED(@"Fails on iPad.");
   }
 
-  // Disable the password bottom sheet.
-  [PasswordSuggestionBottomSheetAppInterface disableBottomSheet];
+  // Disable the credential bottom sheet.
+  [CredentialSuggestionBottomSheetAppInterface disableBottomSheet];
 
   [self loadLoginPage];
 
   [self openOtherPasswords];
 
-  // Tap the "Autofill Form" button.
+  // Tap the "Autofill form" button.
   [[EarlGrey selectElementWithMatcher:AutofillFormButton()]
       performAction:grey_tap()];
 
   // Verify that the page is filled properly.
-  [self verifyPasswordInfoHasBeenFilled:base::SysUTF8ToNSString(
-                                            kExampleUsername)];
+  [self
+      verifyPasswordInfoHasBeenFilled:base::SysUTF8ToNSString(kExampleUsername)
+                             password:base::SysUTF8ToNSString(
+                                          kExamplePassword)];
 
   // Verify that the acceptance of the password suggestion at index 0 was
   // correctly recorded.
@@ -1331,19 +1238,69 @@ void CheckKeyboardIsUpAndNotCovered() {
       /*suggestion_index=*/0, /*from_all_password_context=*/true);
 }
 
+// Tests that tapping the "Autofill form" button for a backup credential fills
+// the password form with the right data.
+- (void)testAutofillFormButtonForBackupCredentialFillsForm {
+  [FormInputAccessoryAppInterface setUpMockReauthenticationModule];
+  [FormInputAccessoryAppInterface mockReauthenticationModuleExpectedResult:
+                                      ReauthenticationResult::kSuccess];
+
+  // Disable the credential bottom sheet.
+  [CredentialSuggestionBottomSheetAppInterface disableBottomSheet];
+
+  // Save a credential with a backup password for the current site.
+  NSString* URLString = base::SysUTF8ToNSString(self.URL.spec());
+  [AutofillAppInterface savePasswordFormWithBackupForURLSpec:URLString];
+
+  [self loadLoginPage];
+
+  // Bring up the keyboard.
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:TapWebElementWithId(kFormElementUsername)];
+
+  // Wait for the keyboard to appear.
+  [ChromeEarlGrey waitForKeyboardToAppear];
+
+  // Open the password manual fill view.
+  OpenPasswordManualFillView(/*has_suggestions=*/true);
+
+  // Scroll down to the backup credential cell and tap the "Autofill form"
+  // button.
+  NSString* host = base::SysUTF8ToNSString(self.URL.GetHost());
+  int password_index = 1;
+  [[[EarlGrey selectElementWithMatcher:BackupCredentialAutofillFormButton(
+                                           host, password_index,
+                                           /*password_count=*/2)]
+         usingSearchAction:grey_scrollInDirection(kGREYDirectionDown,
+                                                  kScrollAmount)
+      onElementWithMatcher:manual_fill::PasswordTableViewMatcher()]
+      performAction:grey_tap()];
+
+  // Verify that the page is filled properly.
+  [self
+      verifyPasswordInfoHasBeenFilled:base::SysUTF8ToNSString(kExampleUsername)
+                             password:base::SysUTF8ToNSString(
+                                          kExampleBackupPassword)];
+
+  // Verify that the acceptance of the password suggestion at index 0 was
+  // correctly recorded.
+  CheckAutofillSuggestionAcceptedIndexMetricsCount(password_index);
+}
+
 #pragma mark - Private
 
 // Verify that the password info has been filled.
-- (void)verifyPasswordInfoHasBeenFilled:(NSString*)username {
+- (void)verifyPasswordInfoHasBeenFilled:(NSString*)username
+                               password:(NSString*)password {
   // Username.
   NSString* usernameCondition = [NSString
       stringWithFormat:@"window.document.getElementById('%s').value === '%@'",
                        kFormElementUsername, username];
 
   // Password.
-  NSString* passwordCondition =
-      [NSString stringWithFormat:@"document.getElementById('%s').value !== ''",
-                                 kFormElementPassword];
+  NSString* passwordCondition = [NSString
+      stringWithFormat:@"window.document.getElementById('%s').value === '%@'",
+                       kFormElementPassword, password];
 
   NSString* condition = [NSString
       stringWithFormat:@"%@ && %@", usernameCondition, passwordCondition];
@@ -1365,27 +1322,6 @@ void CheckKeyboardIsUpAndNotCovered() {
   NSString* condition = [NSString
       stringWithFormat:@"%@ && %@", usernameCondition, passwordCondition];
   [ChromeEarlGrey waitForJavaScriptCondition:condition];
-}
-
-@end
-
-// Rerun all the tests in this file but with kIOSKeyboardAccessoryUpgradeForIPad
-// disabled. This will be removed once that feature launches fully, but ensures
-// regressions aren't introduced in the meantime.
-@interface PasswordViewControllerKeyboardAccessoryUpgradeDisabledTestCase
-    : PasswordViewControllerTestCase
-
-@end
-
-@implementation PasswordViewControllerKeyboardAccessoryUpgradeDisabledTestCase
-
-- (BOOL)shouldEnableKeyboardAccessoryUpgradeFeature {
-  return NO;
-}
-
-// This causes the test case to actually be detected as a test case. The actual
-// tests are all inherited from the parent class.
-- (void)testEmpty {
 }
 
 @end

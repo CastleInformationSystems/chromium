@@ -15,7 +15,6 @@ import android.text.TextUtils;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Log;
-import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.Contract;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -36,8 +35,11 @@ import java.util.Set;
  * Finds installed native Android payment apps and verifies their signatures according to the
  * payment method manifests. The manifests are located based on the payment method name, which is a
  * URL that starts with "https://" (localhosts can be "http://", however). The W3C-published non-URL
- * payment method names are exceptions: these are common payment method names that do not have a
+ * payment method names[1] are exceptions: these are common payment method names that do not have a
  * manifest and can be used by any payment app.
+ *
+ * <p>[1] <a href="https://w3c.github.io/payment-method-id/#registry">Registry of standardized
+ * payment methods</a>.
  */
 @NullMarked
 public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
@@ -48,17 +50,7 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
     /** The maximum number of payment method manifests to download. */
     private static final int MAX_NUMBER_OF_MANIFESTS = 10;
 
-    /**
-     * The name of the intent for the service that updates the payment method, the shipping address,
-     * or the shipping option in response to user actions in the payment app.
-     */
-    @VisibleForTesting
-    public static final String ACTION_UPDATE_PAYMENT_DETAILS =
-            "org.chromium.intent.action.UPDATE_PAYMENT_DETAILS";
-
-    /** The name of the intent for the service to check whether an app is ready to pay. */
-    public static final String ACTION_IS_READY_TO_PAY =
-            "org.chromium.intent.action.IS_READY_TO_PAY";
+    private static final int DEFAULT_PAYMENT_DETAILS_UPDATE_SERVICE_MAX_RETRY_NUMBER = 5;
 
     /** Meta data name of an app's supported payment method names. */
     public static final String META_DATA_NAME_OF_PAYMENT_METHOD_NAMES =
@@ -75,11 +67,17 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
     private static @Nullable PackageManagerDelegate sPackageManagerDelegateForTest;
     private static @Nullable PaymentManifestDownloader sDownloaderForTest;
     private static boolean sBypassIsReadyToPayServiceInTest;
+    private static boolean sIsReadyToPayResponseInTest = true;
     private static @Nullable AndroidIntentLauncher sAndroidIntentLauncherForTest;
 
-    private final Set<GURL> mUrlPaymentMethods = new HashSet<>();
+    /**
+     * The set of payment methods that the merchant website has specified in the Payment Request
+     * API. This is the set of payment methods that the merchant supports.
+     */
+    private final Set<GURL> mMerchantRequestedUrlPaymentMethods = new HashSet<>();
+
     private final PaymentManifestDownloader mDownloader;
-    private final PaymentManifestWebDataService mWebDataService;
+    private final WebPaymentsWebDataService mWebDataService;
     private final PaymentManifestParser mParser;
     private final PackageManagerDelegate mPackageManagerDelegate;
     private final PaymentAppFactoryDelegate mFactoryDelegate;
@@ -157,9 +155,12 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
      */
     private final Map<String, String> mUpdatePaymentDetailsServices = new HashMap<>();
 
+    private final int mPaymentDetailsUpdateServiceMaxRetryNumber;
+
     private int mPendingVerifiersCount;
     private int mPendingIsReadyToPayQueries;
     private int mPendingResourceUsersCount;
+    private boolean mIsCanMakePaymentReportedToFactoryDelegate;
 
     /**
      * @param delegate The package manager delegate to use in testing.
@@ -177,10 +178,26 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
         sDownloaderForTest = downloader;
     }
 
+    /**
+     * @param bypass Whether to bypass the IS_READY_TO_PAY service in testing (by not opening a
+     *     connection to it).
+     */
+    @VisibleForTesting
+    public static void bypassIsReadyToPayServiceInTest(boolean bypass) {
+        sBypassIsReadyToPayServiceInTest = bypass;
+    }
+
     /** Do not open a connection to the IS_READY_TO_PAY service in testing. */
     @VisibleForTesting
     public static void bypassIsReadyToPayServiceInTest() {
         sBypassIsReadyToPayServiceInTest = true;
+    }
+
+    /**
+     * @param isReadyToPay The response of IS_READY_TO_PAY in test. The default is true.
+     */
+    public static void setIsReadyToPayResponseInTest(boolean isReadyToPay) {
+        sIsReadyToPayResponseInTest = isReadyToPay;
     }
 
     /**
@@ -204,7 +221,7 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
      *     call.
      */
     public AndroidPaymentAppFinder(
-            PaymentManifestWebDataService webDataService,
+            WebPaymentsWebDataService webDataService,
             PaymentManifestDownloader downloader,
             PaymentManifestParser parser,
             PackageManagerDelegate packageManagerDelegate,
@@ -235,6 +252,13 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
         mFactory = factory;
         assert mFactoryDelegate.getParams() != null;
         mIsOffTheRecord = mFactoryDelegate.getParams().isOffTheRecord();
+
+        mPaymentDetailsUpdateServiceMaxRetryNumber =
+                PaymentFeatureList.isEnabledOrExperimentalFeaturesEnabled(
+                                PaymentFeatureList
+                                        .RECONNECT_ON_LOST_CONNECTION_TO_UPDATE_PAYMENT_DETAILS_SERVICE)
+                        ? DEFAULT_PAYMENT_DETAILS_UPDATE_SERVICE_MAX_RETRY_NUMBER
+                        : 0; // No reconnect attempts.
     }
 
     private void findAppStoreBillingApp(List<ResolveInfo> allInstalledPaymentApps) {
@@ -310,9 +334,20 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
         for (String method : mFactoryDelegate.getParams().getMethodData().keySet()) {
             assert !TextUtils.isEmpty(method);
             GURL url = new GURL(method); // Only URL payment method names are supported.
-            if (mAppStores.containsValue(url)) continue;
+            if (mAppStores.containsValue(url)) {
+                Log.i(TAG, "App store method \"%s\".", method);
+                continue;
+            }
+            if (methodHandledByInternalFactory(method)) {
+                Log.i(TAG, "Skipping method \"%s\" to be handled by internal factory.", method);
+                continue;
+            }
+
             if (UrlUtil.isValidUrlBasedPaymentMethodIdentifier(url)) {
-                mUrlPaymentMethods.add(url);
+                Log.i(TAG, "PaymentRequest API supportedMethods: \"%s\".", method);
+                mMerchantRequestedUrlPaymentMethods.add(url);
+            } else {
+                Log.e(TAG, "Invalid method \"%s\".", method);
             }
         }
 
@@ -320,18 +355,33 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
                 mPackageManagerDelegate.getActivitiesThatCanRespondToIntentWithMetaData(
                         new Intent(WebPaymentIntentHelper.ACTION_PAY));
         if (allInstalledPaymentApps.isEmpty()) {
+            Log.e(TAG, "No apps with \"%s\" intent filter.", WebPaymentIntentHelper.ACTION_PAY);
             onAllAppsFoundAndValidated();
             return;
+        } else {
+            Log.i(
+                    TAG,
+                    "\"%s\" intent apps: %s.",
+                    WebPaymentIntentHelper.ACTION_PAY,
+                    String.join(", ", getActivityPackageNames(allInstalledPaymentApps)));
         }
 
-        if (!mIsOffTheRecord) {
-            addIntentServiceToServiceMap(ACTION_IS_READY_TO_PAY, mIsReadyToPayServices);
+        if (mIsOffTheRecord) {
+            Log.i(TAG, "Off the record, skipping isReadyToPay service registration.");
+        } else if (!mFactoryDelegate.getParams().prefsCanMakePayment()) {
+            Log.i(
+                    TAG,
+                    "Payment app checking disabled, skipping isReadyToPay service registration.");
+        } else {
+            addIntentServiceToServiceMap(
+                    WebPaymentIntentHelper.ACTION_IS_READY_TO_PAY, mIsReadyToPayServices);
         }
 
         if (PaymentFeatureList.isEnabledOrExperimentalFeaturesEnabled(
                 PaymentFeatureList.UPDATE_PAYMENT_DETAILS_INTENT_FILTER_IN_PAYMENT_APP)) {
             addIntentServiceToServiceMap(
-                    ACTION_UPDATE_PAYMENT_DETAILS, mUpdatePaymentDetailsServices);
+                    WebPaymentIntentHelper.ACTION_UPDATE_PAYMENT_DETAILS,
+                    mUpdatePaymentDetailsServices);
         }
 
         if (!PaymentOptionsUtils.requestAnyInformation(
@@ -348,7 +398,10 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
         // in this set:
         //
         // ("https://bobpay.com/personal", "https://alicepay.com/webpay")
-        Set<GURL> urlMethods = new HashSet<>(mUrlPaymentMethods);
+        //
+        // Manifests from all of these URLs will be downloaded for verification of app package
+        // names, versions, signatures, and "supported_origins".
+        Set<GURL> urlMethodsForManifestDownload = new HashSet<>();
 
         // A mapping from all known payment method names to the corresponding payment apps that
         // claim to support these payment methods. Example contents:
@@ -388,6 +441,13 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
             GURL appOrigin = null;
             GURL defaultUrlMethod = null;
             if (!TextUtils.isEmpty(defaultMethod)) {
+                Log.i(
+                        TAG,
+                        "\"%s\" meta-data \"%s\": \"%s\".",
+                        app.activityInfo.name,
+                        META_DATA_NAME_OF_DEFAULT_PAYMENT_METHOD_NAME,
+                        defaultMethod);
+
                 defaultUrlMethod = new GURL(defaultMethod);
 
                 // Do not download any manifests for the app whose default payment method identifier
@@ -399,80 +459,110 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
 
                 if (UrlUtil.isURLValid(defaultUrlMethod)) {
                     defaultMethod = urlToStringWithoutTrailingSlash(defaultUrlMethod);
+                } else {
+                    Log.e(
+                            TAG,
+                            "Activity \"%s\" meta-data \"%s\" has invalid URL \"%s\".",
+                            app.activityInfo.name,
+                            META_DATA_NAME_OF_DEFAULT_PAYMENT_METHOD_NAME,
+                            defaultMethod);
                 }
+
                 if (!methodToAppsMapping.containsKey(defaultMethod)) {
-                    methodToAppsMapping.put(defaultMethod, new HashSet<ResolveInfo>());
+                    methodToAppsMapping.put(defaultMethod, new HashSet<>());
                 }
                 methodToAppsMapping.get(defaultMethod).add(app);
 
                 if (UrlUtil.isURLValid(defaultUrlMethod)) {
-                    urlMethods.add(defaultUrlMethod);
-
                     if (!urlMethodToDefaultAppsMapping.containsKey(defaultUrlMethod)) {
-                        urlMethodToDefaultAppsMapping.put(
-                                defaultUrlMethod, new HashSet<ResolveInfo>());
+                        urlMethodToDefaultAppsMapping.put(defaultUrlMethod, new HashSet<>());
                     }
                     urlMethodToDefaultAppsMapping.get(defaultUrlMethod).add(app);
 
                     appOrigin = defaultUrlMethod.getOrigin();
                     if (!mOriginToUrlDefaultMethodsMapping.containsKey(appOrigin)) {
-                        mOriginToUrlDefaultMethodsMapping.put(appOrigin, new HashSet<GURL>());
+                        mOriginToUrlDefaultMethodsMapping.put(appOrigin, new HashSet<>());
                     }
                     mOriginToUrlDefaultMethodsMapping.get(appOrigin).add(defaultUrlMethod);
                 }
+            } else {
+                Log.e(
+                        TAG,
+                        "Activity \"%s\" lacks \"%s\" meta-data",
+                        app.activityInfo.name,
+                        META_DATA_NAME_OF_DEFAULT_PAYMENT_METHOD_NAME);
             }
 
             // Note that a payment app with non-URL default payment method (e.g., "basic-card")
             // can support URL payment methods (e.g., "https://bobpay.com/public-standard").
             Set<String> supportedMethods = getSupportedPaymentMethods(app.activityInfo);
+
+            if (!supportedMethods.isEmpty()) {
+                Log.i(
+                        TAG,
+                        "\"%s\" meta-data \"%s\": %s.",
+                        app.activityInfo.name,
+                        META_DATA_NAME_OF_PAYMENT_METHOD_NAMES,
+                        String.join(", ", supportedMethods));
+            }
+
+            Set<GURL> supportedUrlMethods = new HashSet<>();
             for (String supportedMethod : supportedMethods) {
                 GURL supportedUrlMethod = new GURL(supportedMethod);
                 if (!UrlUtil.isURLValid(supportedUrlMethod)) supportedUrlMethod = null;
+
                 if (supportedUrlMethod != null && supportedUrlMethod.equals(defaultUrlMethod)) {
+                    Log.w(TAG, "Ignore duplicate method \"%s\".", supportedMethod);
                     continue;
                 }
 
                 // Ignore payment method identifiers of app stores, because app store method URLs
                 // are used only for identification and do not host manifest files.
                 if (mAppStores.values().contains(supportedUrlMethod)) {
+                    Log.w(TAG, "Ignore app store method \"%s\".", supportedMethod);
                     continue;
                 }
 
                 if (!methodToAppsMapping.containsKey(supportedMethod)) {
-                    methodToAppsMapping.put(supportedMethod, new HashSet<ResolveInfo>());
+                    methodToAppsMapping.put(supportedMethod, new HashSet<>());
                 }
                 methodToAppsMapping.get(supportedMethod).add(app);
 
-                if (supportedUrlMethod == null) continue;
+                if (supportedUrlMethod == null) {
+                    Log.e(TAG, "Method \"%s\" invalid URL.", supportedMethod);
+                    continue;
+                }
+
+                supportedUrlMethods.add(supportedUrlMethod);
 
                 if (!mMethodToSupportedAppsMapping.containsKey(supportedUrlMethod)) {
-                    mMethodToSupportedAppsMapping.put(
-                            supportedUrlMethod, new HashSet<ResolveInfo>());
+                    mMethodToSupportedAppsMapping.put(supportedUrlMethod, new HashSet<>());
                 }
                 mMethodToSupportedAppsMapping.get(supportedUrlMethod).add(app);
 
                 if (appOrigin == null) continue;
 
                 if (!urlMethodToSupportedOriginsMapping.containsKey(supportedUrlMethod)) {
-                    urlMethodToSupportedOriginsMapping.put(supportedUrlMethod, new HashSet<GURL>());
+                    urlMethodToSupportedOriginsMapping.put(supportedUrlMethod, new HashSet<>());
                 }
                 urlMethodToSupportedOriginsMapping.get(supportedUrlMethod).add(appOrigin);
             }
 
-            // Record the total number of payment methods that this activity `ResolveInfo app`
-            // declares to support in its metadata.
-            if (!TextUtils.isEmpty(defaultMethod)) supportedMethods.add(defaultMethod);
-            RecordHistogram.recordCustomCountHistogram(
-                    /* name= */ "PaymentRequest.NumberOfSupportedMethods.AndroidApp",
-                    /* sample= */ supportedMethods.size(),
-                    /* min= */ 1,
-                    /* max= */ 10,
-                    /* numBuckets= */ 10);
+            urlMethodsForManifestDownload.addAll(
+                    PaymentManifestResolver.getManifestsToDownload(
+                            defaultUrlMethod,
+                            supportedUrlMethods,
+                            mMerchantRequestedUrlPaymentMethods));
         }
 
         List<PaymentManifestVerifier> manifestVerifiers = new ArrayList<>();
-        for (GURL urlMethodName : urlMethods) {
-            if (!methodToAppsMapping.containsKey(urlToStringWithoutTrailingSlash(urlMethodName))) {
+        for (GURL urlMethodNameForManifestDownload : urlMethodsForManifestDownload) {
+            if (!methodToAppsMapping.containsKey(
+                    urlToStringWithoutTrailingSlash(urlMethodNameForManifestDownload))) {
+                Log.e(
+                        TAG,
+                        "No apps support method \"%s\".",
+                        urlMethodNameForManifestDownload.getSpec());
                 continue;
             }
 
@@ -485,15 +575,16 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
             if (!mDownloader.isInitialized()) {
                 mDownloader.initialize(
                         mFactoryDelegate.getParams().getWebContents(),
-                        mFactoryDelegate.getCSPChecker());
+                        mFactoryDelegate.getParams().getRenderFrameHost(),
+                        mFactoryDelegate.getParams().getCSPChecker());
             }
 
             manifestVerifiers.add(
                     new PaymentManifestVerifier(
                             mFactoryDelegate.getParams().getPaymentRequestSecurityOrigin(),
-                            urlMethodName,
-                            urlMethodToDefaultAppsMapping.get(urlMethodName),
-                            urlMethodToSupportedOriginsMapping.get(urlMethodName),
+                            urlMethodNameForManifestDownload,
+                            urlMethodToDefaultAppsMapping.get(urlMethodNameForManifestDownload),
+                            urlMethodToSupportedOriginsMapping.get(urlMethodNameForManifestDownload),
                             mWebDataService,
                             mDownloader,
                             mParser,
@@ -507,6 +598,7 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
         }
 
         if (manifestVerifiers.isEmpty()) {
+            Log.e(TAG, "No manifests to verify.");
             onAllAppsFoundAndValidated();
             return;
         }
@@ -518,6 +610,18 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
         }
     }
 
+    private static List<String> getActivityPackageNames(List<ResolveInfo> resolveInfos) {
+        List<String> result = new ArrayList<>();
+        for (ResolveInfo resolveInfo : resolveInfos) {
+            if (resolveInfo != null
+                    && resolveInfo.activityInfo != null
+                    && !TextUtils.isEmpty(resolveInfo.activityInfo.packageName)) {
+                result.add(resolveInfo.activityInfo.packageName);
+            }
+        }
+        return result;
+    }
+
     private void addIntentServiceToServiceMap(
             String intentName, Map<String, String> packageNameToServiceNameMap) {
         List<ResolveInfo> services =
@@ -525,6 +629,13 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
         for (int i = 0; i < services.size(); i++) {
             ServiceInfo service = services.get(i).serviceInfo;
             packageNameToServiceNameMap.put(service.packageName, service.name);
+        }
+        if (!packageNameToServiceNameMap.isEmpty()) {
+            Log.i(
+                    TAG,
+                    "\"%s\" intent apps: %s.",
+                    intentName,
+                    String.join(", ", packageNameToServiceNameMap.keySet()));
         }
     }
 
@@ -579,6 +690,11 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
 
     @Override
     public void onValidSupportedOrigin(GURL methodName, GURL supportedOrigin) {
+        Log.i(
+                TAG,
+                "Apps from \"%s\" validated for \"%s\".",
+                supportedOrigin.getSpec(),
+                methodName.getSpec());
         getOrCreateVerifiedPaymentMethod(methodName).supportedOrigins.add(supportedOrigin);
     }
 
@@ -593,6 +709,7 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
 
     @Override
     public void onVerificationError(String errorMessage) {
+        Log.e(TAG, errorMessage);
         mFactoryDelegate.onPaymentAppCreationError(errorMessage, AppCreationFailureReason.UNKNOWN);
     }
 
@@ -603,7 +720,9 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
 
         for (Map.Entry<GURL, PaymentMethod> nameAndMethod : mVerifiedPaymentMethods.entrySet()) {
             GURL methodName = nameAndMethod.getKey();
-            if (!mUrlPaymentMethods.contains(methodName)) continue;
+            if (!mMerchantRequestedUrlPaymentMethods.contains(methodName)) {
+                continue;
+            }
 
             PaymentMethod method = nameAndMethod.getValue();
             String methodNameString = urlToStringWithoutTrailingSlash(methodName);
@@ -641,8 +760,13 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
     private void onAllAppsFoundAndValidated() {
         assert mPendingVerifiersCount == 0;
 
-        mFactoryDelegate.onCanMakePaymentCalculated(mValidApps.size() > 0);
-        if (mValidApps.isEmpty() || mFactoryDelegate.getParams().hasClosed()) {
+        boolean hasValidApps = mValidApps.size() > 0;
+        if (!hasValidApps) {
+            onCanMakePaymentCalculated(false);
+            Log.e(TAG, "No valid apps found.");
+        }
+
+        if (!hasValidApps || mFactoryDelegate.getParams().hasClosed()) {
             mFactoryDelegate.onDoneCreatingPaymentApps(mFactory);
             return;
         }
@@ -650,7 +774,10 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
         mPendingIsReadyToPayQueries = mValidApps.size();
         for (Map.Entry<String, AndroidPaymentApp> entry : mValidApps.entrySet()) {
             AndroidPaymentApp app = entry.getValue();
-            if (sBypassIsReadyToPayServiceInTest) app.bypassIsReadyToPayServiceInTest();
+            if (sBypassIsReadyToPayServiceInTest) {
+                app.bypassIsReadyToPayServiceInTest();
+                app.setIsReadyToPayResponseInTest(sIsReadyToPayResponseInTest);
+            }
             app.maybeQueryIsReadyToPayService(
                     filterMethodDataForApp(
                             mFactoryDelegate.getParams().getMethodData(),
@@ -688,9 +815,30 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
     }
 
     private void onIsReadyToPayResponse(AndroidPaymentApp app, boolean isReadyToPay) {
-        if (isReadyToPay) mFactoryDelegate.onPaymentAppCreated(app);
+        Log.i(
+                TAG,
+                "Android app id \"%s\" ready to pay: \"%b\".",
+                app.getIdentifier(),
+                isReadyToPay);
+
+        app.setHasEnrolledInstrument(isReadyToPay);
+
+        // Whether or not the underlying app reports that it has an enrolled instrument, we should
+        // still register the app. It is up to the website to ultimately decide if it wants to
+        // invoke the payment app via show().
+        onCanMakePaymentCalculated(true);
+        mFactoryDelegate.onPaymentAppCreated(app);
+
         if (--mPendingIsReadyToPayQueries == 0) {
             mFactoryDelegate.onDoneCreatingPaymentApps(mFactory);
+        }
+    }
+
+    private void onCanMakePaymentCalculated(boolean value) {
+        if (!mIsCanMakePaymentReportedToFactoryDelegate) {
+            mIsCanMakePaymentReportedToFactoryDelegate = true;
+            Log.i(TAG, "Can make payment: \"%b\".", value);
+            mFactoryDelegate.onCanMakePaymentCalculated(value);
         }
     }
 
@@ -698,10 +846,9 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
      * Enables the given payment app to use this method name.
      *
      * @param resolveInfo The payment app that's allowed to use the method name.
-     * @param methodName  The method name that can be used by the app.
+     * @param methodName The method name that can be used by the app.
      */
-    private void onValidPaymentAppForPaymentMethodName(
-            ResolveInfo resolveInfo, String methodName) {
+    private void onValidPaymentAppForPaymentMethodName(ResolveInfo resolveInfo, String methodName) {
         if (mFactoryDelegate.getParams().hasClosed()) return;
         String packageName = resolveInfo.activityInfo.packageName;
 
@@ -709,7 +856,7 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
                 getAppsSupportedDelegations(resolveInfo.activityInfo);
         // Allow-lists the Play Billing method for this feature in order for the Play Billing case
         // to skip the sheet in this case.
-        if (PaymentFeatureList.isEnabled(PaymentFeatureList.ENFORCE_FULL_DELEGATION)
+        if (mFactoryDelegate.getParams().isFullDelegationRequired()
                 || methodName.equals(MethodStrings.GOOGLE_PLAY_BILLING)) {
             if (!appSupportedDelegations.providesAll(
                     mFactoryDelegate.getParams().getPaymentOptions())) {
@@ -726,6 +873,18 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
                 return;
             }
 
+            String readyToPayServiceName = mIsReadyToPayServices.get(packageName);
+            debugLogPaymentAppServicePresence(
+                    packageName,
+                    WebPaymentIntentHelper.ACTION_IS_READY_TO_PAY,
+                    readyToPayServiceName);
+
+            String updatePaymentDetailsServiceName = mUpdatePaymentDetailsServices.get(packageName);
+            debugLogPaymentAppServicePresence(
+                    packageName,
+                    WebPaymentIntentHelper.ACTION_UPDATE_PAYMENT_DETAILS,
+                    updatePaymentDetailsServiceName);
+
             // Dedupe corresponding payment handler which is registered with the default
             // payment method name as the scope and the scope is used as the app Id.
             String webAppIdCanDeduped =
@@ -736,13 +895,14 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
             app =
                     new AndroidPaymentApp(
                             sAndroidIntentLauncherForTest == null
-                                    ? assumeNonNull(mFactoryDelegate.getAndroidIntentLauncher())
+                                    ? assumeNonNull(
+                                            mFactoryDelegate.getParams().getAndroidIntentLauncher())
                                     : sAndroidIntentLauncherForTest,
-                            mFactoryDelegate.getDialogController(),
+                            mFactoryDelegate.getParams().getDialogController(),
                             packageName,
                             resolveInfo.activityInfo.name,
-                            mIsReadyToPayServices.get(packageName),
-                            mUpdatePaymentDetailsServices.get(packageName),
+                            readyToPayServiceName,
+                            updatePaymentDetailsServiceName,
                             label.toString(),
                             mPackageManagerDelegate.getAppIcon(resolveInfo),
                             mIsOffTheRecord,
@@ -753,12 +913,31 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
                             /* removeDeprecatedFields= */ PaymentFeatureList
                                     .isEnabledOrExperimentalFeaturesEnabled(
                                             PaymentFeatureList
-                                                    .ANDROID_PAYMENT_INTENTS_OMIT_DEPRECATED_PARAMETERS));
+                                                    .ANDROID_PAYMENT_INTENTS_OMIT_DEPRECATED_PARAMETERS),
+                            mPaymentDetailsUpdateServiceMaxRetryNumber);
             mValidApps.put(packageName, app);
         }
 
         // The same method may be added multiple times.
         app.addMethodName(methodName);
+        Log.i(
+                TAG,
+                "Activity \"%s\" in package \"%s\" validated for \"%s\".",
+                resolveInfo.activityInfo.name,
+                packageName,
+                methodName);
+    }
+
+    private static void debugLogPaymentAppServicePresence(
+            String packageName, String actionIntentFilterName, @Nullable String serviceName) {
+        if (!TextUtils.isEmpty(serviceName)) {
+            Log.i(
+                    TAG,
+                    "Payment app \"%s\": \"%s\" service in \"%s\".",
+                    packageName,
+                    actionIntentFilterName,
+                    serviceName);
+        }
     }
 
     private SupportedDelegations getAppsSupportedDelegations(ActivityInfo activityInfo) {
@@ -807,5 +986,28 @@ public class AndroidPaymentAppFinder implements ManifestVerifyCallback {
     public void addAppStoreForTest(String packageName, GURL paymentMethod) {
         assert paymentMethod.isValid();
         mAppStores.put(packageName, paymentMethod);
+    }
+
+    /**
+     * Determine whether this factory should yield to the internal factory to handle a given method.
+     *
+     * <p>TODO(crbug.com/400531531): Stop special-casing individual payment apps in Chrome.
+     */
+    private boolean methodHandledByInternalFactory(String method) {
+        if (!PaymentFeatureList.isEnabled(PaymentFeatureList.DEDUPLICATE_NATIVE_PAYMENT_APPS)) {
+            return false;
+        }
+
+        if (PaymentFeatureList.isEnabledOrExperimentalFeaturesEnabled(
+                PaymentFeatureList.GOOGLE_PAY_VIA_ANDROID_INTENTS)) {
+            return false;
+        }
+
+        if (!mFactoryDelegate.internalPaymentAppFactoryPresent()) {
+            return false;
+        }
+
+        return method.equals(MethodStrings.GOOGLE_PAY)
+                || method.equals(MethodStrings.GOOGLE_PAY_AUTHENTICATION);
     }
 }

@@ -61,6 +61,8 @@ TEST_F(ControlledFramePermissionsTest, Verify) {
       case WEB_VIEW_PERMISSION_TYPE_MEDIA:
       case WEB_VIEW_PERMISSION_TYPE_NEW_WINDOW:
       case WEB_VIEW_PERMISSION_TYPE_POINTER_LOCK:
+      case WEB_VIEW_PERMISSION_TYPE_CLIPBOARD_READ_WRITE:
+      case WEB_VIEW_PERMISSION_TYPE_CLIPBOARD_SANITIZED_WRITE:
         break;
       default:
         web_view_permissions.push_back(i);
@@ -75,10 +77,11 @@ TEST_F(ControlledFramePermissionsTest, Verify) {
        i <= static_cast<int>(ContentSettingsType::kMaxValue); ++i) {
     switch (static_cast<ContentSettingsType>(i)) {
       case ContentSettingsType::GEOLOCATION:
+      case ContentSettingsType::GEOLOCATION_WITH_OPTIONS:
       case ContentSettingsType::NOTIFICATIONS:
       case ContentSettingsType::MIDI:
       case ContentSettingsType::MIDI_SYSEX:
-      case ContentSettingsType::DURABLE_STORAGE:
+      case ContentSettingsType::PERSISTENT_STORAGE:
       case ContentSettingsType::MEDIASTREAM_CAMERA:
       case ContentSettingsType::MEDIASTREAM_MIC:
       case ContentSettingsType::BACKGROUND_SYNC:
@@ -148,7 +151,6 @@ TEST_F(ControlledFramePermissionsTest, Verify) {
       case ContentSettingsType::BLUETOOTH_CHOOSER_DATA:
       case ContentSettingsType::SAFE_BROWSING_URL_CHECK_DATA:
       case ContentSettingsType::FILE_SYSTEM_READ_GUARD:
-      case ContentSettingsType::INSECURE_PRIVATE_NETWORK:
       case ContentSettingsType::PERMISSION_AUTOREVOCATION_DATA:
       case ContentSettingsType::FILE_SYSTEM_LAST_PICKED_DIRECTORY:
       case ContentSettingsType::FILE_SYSTEM_ACCESS_CHOOSER_DATA:
@@ -163,8 +165,6 @@ TEST_F(ControlledFramePermissionsTest, Verify) {
       case ContentSettingsType::NOTIFICATION_INTERACTIONS:
       case ContentSettingsType::REDUCED_ACCEPT_LANGUAGE:
       case ContentSettingsType::NOTIFICATION_PERMISSION_REVIEW:
-      case ContentSettingsType::PRIVATE_NETWORK_GUARD:
-      case ContentSettingsType::PRIVATE_NETWORK_CHOOSER_DATA:
       case ContentSettingsType::
           FEDERATED_IDENTITY_IDENTITY_PROVIDER_SIGNIN_STATUS:
       case ContentSettingsType::REVOKED_UNUSED_SITE_PERMISSIONS:
@@ -172,22 +172,17 @@ TEST_F(ControlledFramePermissionsTest, Verify) {
       case ContentSettingsType::
           FEDERATED_IDENTITY_IDENTITY_PROVIDER_REGISTRATION:
       case ContentSettingsType::ANTI_ABUSE:
-      case ContentSettingsType::THIRD_PARTY_STORAGE_PARTITIONING:
       case ContentSettingsType::HTTPS_ENFORCED:
       case ContentSettingsType::ALL_SCREEN_CAPTURE:
       case ContentSettingsType::COOKIE_CONTROLS_METADATA:
       case ContentSettingsType::TPCD_HEURISTICS_GRANTS:
       case ContentSettingsType::TPCD_METADATA_GRANTS:
-      case ContentSettingsType::TPCD_TRIAL:
-      case ContentSettingsType::TOP_LEVEL_TPCD_TRIAL:
-      case ContentSettingsType::TOP_LEVEL_TPCD_ORIGIN_TRIAL:
       case ContentSettingsType::AUTO_PICTURE_IN_PICTURE:
       case ContentSettingsType::FILE_SYSTEM_ACCESS_EXTENDED_PERMISSION:
       case ContentSettingsType::FILE_SYSTEM_ACCESS_RESTORE_PERMISSION:
       case ContentSettingsType::SUB_APP_INSTALLATION_PROMPTS:
       case ContentSettingsType::DIRECT_SOCKETS:
       case ContentSettingsType::REVOKED_ABUSIVE_NOTIFICATION_PERMISSIONS:
-      case ContentSettingsType::TRACKING_PROTECTION:
       case ContentSettingsType::DISPLAY_MEDIA_SYSTEM_AUDIO:
       case ContentSettingsType::JAVASCRIPT_OPTIMIZER:
       case ContentSettingsType::STORAGE_ACCESS_HEADER_ORIGIN_TRIAL:
@@ -197,6 +192,16 @@ TEST_F(ControlledFramePermissionsTest, Verify) {
           ARE_SUSPICIOUS_NOTIFICATIONS_ALLOWLISTED_BY_USER:
       case ContentSettingsType::CONTROLLED_FRAME:
       case ContentSettingsType::REVOKED_DISRUPTIVE_NOTIFICATION_PERMISSIONS:
+      case ContentSettingsType::LOCAL_NETWORK_ACCESS:
+      case ContentSettingsType::LOCAL_NETWORK:
+      case ContentSettingsType::LOOPBACK_NETWORK:
+      case ContentSettingsType::
+          ON_DEVICE_SPEECH_RECOGNITION_LANGUAGES_DOWNLOADED:
+      case ContentSettingsType::INITIALIZED_TRANSLATIONS:
+      case ContentSettingsType::SUSPICIOUS_NOTIFICATION_IDS:
+      case ContentSettingsType::DEVICE_ATTRIBUTES:
+      case ContentSettingsType::PERMISSION_ACTIONS_HISTORY:
+      case ContentSettingsType::SUSPICIOUS_NOTIFICATION_SHOW_ORIGINAL:
         break;
 
       default:
@@ -221,9 +226,10 @@ TEST_F(ControlledFramePermissionsTest, Verify) {
       case blink::PermissionType::MIDI_SYSEX:
       case blink::PermissionType::NOTIFICATIONS:
       case blink::PermissionType::GEOLOCATION:
+      case blink::PermissionType::GEOLOCATION_APPROXIMATE:
       case blink::PermissionType::PROTECTED_MEDIA_IDENTIFIER:
       case blink::PermissionType::MIDI:
-      case blink::PermissionType::DURABLE_STORAGE:
+      case blink::PermissionType::PERSISTENT_STORAGE:
       case blink::PermissionType::AUDIO_CAPTURE:
       case blink::PermissionType::VIDEO_CAPTURE:
       case blink::PermissionType::BACKGROUND_SYNC:
@@ -254,6 +260,9 @@ TEST_F(ControlledFramePermissionsTest, Verify) {
       case blink::PermissionType::AUTOMATIC_FULLSCREEN:
       case blink::PermissionType::HAND_TRACKING:
       case blink::PermissionType::WEB_APP_INSTALLATION:
+      case blink::PermissionType::LOCAL_NETWORK_ACCESS:
+      case blink::PermissionType::LOCAL_NETWORK:
+      case blink::PermissionType::LOOPBACK_NETWORK:
         break;
 
       default:

@@ -5,14 +5,10 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_SHARED_STORAGE_UTIL_H_
 #define THIRD_PARTY_BLINK_RENDERER_MODULES_SHARED_STORAGE_UTIL_H_
 
-#include "base/memory/scoped_refptr.h"
+#include "services/network/public/mojom/shared_storage.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/shared_storage/shared_storage.mojom-blink-forward.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "v8/include/v8-isolate.h"
-
-namespace WTF {
-class String;
-}
 
 namespace blink {
 
@@ -45,14 +41,20 @@ enum class SharedStorageDataOrigin {
   kInvalid = 3,
 };
 
-// Helper method to convert v8 string to WTF::String.
-bool StringFromV8(v8::Isolate* isolate,
-                  v8::Local<v8::Value> val,
-                  WTF::String* out);
+// Helper method to convert v8 string to blink::String.
+bool StringFromV8(v8::Isolate* isolate, v8::Local<v8::Value> val, String* out);
 
 // Whether `lock_name` is a reserved lock resource name.
 // See https://w3c.github.io/web-locks/#resource-name
 bool IsReservedLockName(const String& lock_name);
+
+// Whether `methods_with_options` is a valid batchUpdate() argument: according
+// to the specification (https://wicg.github.io/shared-storage/#batch-update),
+// none of the inner methods should specify the `with_lock` option.
+bool IsValidSharedStorageBatchUpdateMethodsArgument(
+    const Vector<
+        network::mojom::blink::SharedStorageModifierMethodWithOptionsPtr>&
+        methods_with_options);
 
 // Return if there is a valid browsing context associated with `script_state`.
 // Throw an error via `exception_state` if invalid.

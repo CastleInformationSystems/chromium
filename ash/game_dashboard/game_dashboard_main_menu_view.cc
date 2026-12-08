@@ -258,7 +258,7 @@ views::BoxLayout* ConfigureFeatureRowLayout(views::Button* button,
       views::BoxLayout::CrossAxisAlignment::kCenter);
   button->SetNotifyEnterExitOnChild(true);
   button->SetEnabled(enabled);
-  button->SetBackground(views::CreateThemedRoundedRectBackground(
+  button->SetBackground(views::CreateRoundedRectBackground(
       enabled ? cros_tokens::kCrosSysSystemOnBase
               : cros_tokens::kCrosSysSystemOnBaseOpaque,
       corners));
@@ -274,7 +274,7 @@ views::BoxLayout* ConfigureFeatureRowLayout(views::Button* button,
   ink_drop->GetInkDrop()->SetShowHighlightOnHover(false);
   ink_drop->GetInkDrop()->SetShowHighlightOnFocus(false);
   ink_drop->SetVisibleOpacity(1.0f);
-  ink_drop->SetBaseColorId(cros_tokens::kCrosSysRippleNeutralOnSubtle);
+  ink_drop->SetBaseColor(cros_tokens::kCrosSysRippleNeutralOnSubtle);
 
   // Set up focus ring.
   auto* focus_ring = views::FocusRing::Get(button);
@@ -307,9 +307,9 @@ class FeatureHeader : public views::View {
 
     // Add icon.
     icon_view_ = AddChildView(std::make_unique<views::ImageView>());
-    icon_view_->SetBackground(views::CreateThemedRoundedRectBackground(
-        cros_tokens::kCrosSysSystemOnBase,
-        /*radius=*/12.0f));
+    icon_view_->SetBackground(
+        views::CreateRoundedRectBackground(cros_tokens::kCrosSysSystemOnBase,
+                                           /*radius=*/12.0f));
     icon_view_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(6, 6)));
     icon_view_->SetProperty(views::kMarginsKey, gfx::Insets::TLBR(0, 0, 0, 16));
 
@@ -632,7 +632,7 @@ class GameDashboardMainMenuView::GameControlsDetailsRow : public views::Button {
   }
 
   void UpdateColors(bool enabled) {
-    SetBackground(views::CreateThemedRoundedRectBackground(
+    SetBackground(views::CreateRoundedRectBackground(
         enabled ? cros_tokens::kCrosSysSystemOnBase
                 : cros_tokens::kCrosSysSystemOnBaseOpaque,
         kTopMultiRowCorners));
@@ -814,7 +814,7 @@ GameDashboardMainMenuView::GameDashboardMainMenuView(
     : context_(context) {
   DCHECK(context_);
   DCHECK(context_->game_dashboard_button_widget());
-  set_background_color(cros_tokens::kCrosSysSystemBaseElevatedOpaque);
+  SetBackgroundColor(cros_tokens::kCrosSysSystemBaseElevatedOpaque);
   SetBorder(views::CreateRoundedRectBorder(
       /*thickness=*/1, kBubbleCornerRadius,
       cros_tokens::kCrosSysSystemHighlight1));
@@ -991,7 +991,7 @@ void GameDashboardMainMenuView::OnFeedbackButtonPressed() {
 }
 
 void GameDashboardMainMenuView::OnHelpButtonPressed() {
-  NewWindowDelegate::GetPrimary()->OpenUrl(
+  NewWindowDelegate::GetInstance()->OpenUrl(
       GURL(kHelpUrl), NewWindowDelegate::OpenUrlFrom::kUserInteraction,
       NewWindowDelegate::Disposition::kNewForegroundTab);
   RecordGameDashboardFunctionTriggered(context_->app_id(),
@@ -1360,16 +1360,15 @@ void GameDashboardMainMenuView::AddWelcomeDialogSettingsRow() {
   welcome_settings_container->SetOrientation(
       views::BoxLayout::Orientation::kHorizontal);
   welcome_settings_container->SetInsideBorderInsets(gfx::Insets::VH(16, 16));
-  welcome_settings_container->SetBackground(
-      views::CreateThemedRoundedRectBackground(
-          cros_tokens::kCrosSysSystemOnBase, kBubbleCornerRadius));
+  welcome_settings_container->SetBackground(views::CreateRoundedRectBackground(
+      cros_tokens::kCrosSysSystemOnBase, kBubbleCornerRadius));
 
   // Add icon.
   auto* icon_container = welcome_settings_container->AddChildView(
       std::make_unique<views::FlexLayoutView>());
-  icon_container->SetBackground(views::CreateThemedRoundedRectBackground(
-      cros_tokens::kCrosSysSystemOnBase,
-      /*radius=*/12.0f));
+  icon_container->SetBackground(
+      views::CreateRoundedRectBackground(cros_tokens::kCrosSysSystemOnBase,
+                                         /*radius=*/12.0f));
   icon_container->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(6, 6)));
   icon_container->SetProperty(views::kMarginsKey,
                               gfx::Insets::TLBR(0, 0, 0, 16));

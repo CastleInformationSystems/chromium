@@ -7,9 +7,9 @@ module remoting.mojom;
 import "mojo/public/mojom/base/byte_string.mojom";
 import "mojo/public/mojom/base/file_path.mojom";
 import "mojo/public/mojom/base/shared_memory.mojom";
+import "mojo/public/mojom/base/time.mojom";
 import "remoting/host/mojom/keyboard_layout.mojom";
 import "remoting/host/mojom/webrtc_types.mojom";
-import "remoting/host/mojom/wrapped_primitives.mojom";
 import "ui/gfx/geometry/mojom/geometry.mojom";
 
 // Contains captured audio data.
@@ -85,8 +85,8 @@ struct KeyEvent {
   // Keyboard lock states. The field should be specified only if the state can
   // be reliably determined by the client. E.g., OS X does not have num lock, so
   // only caps_lock should be provided by a client running on OS X.
-  Bool? caps_lock_state;
-  Bool? num_lock_state;
+  bool? caps_lock_state;
+  bool? num_lock_state;
 };
 
 // This enum mirrors the remoting::protocol::MouseEvent::MouseButton enum.
@@ -106,25 +106,29 @@ struct MouseEvent {
   // coordinates are in DIPs. Otherwise they are in host's physical pixels. In
   // both coordinates systems, the top-left monitor on the system always starts
   // from (0, 0).
-  Int32? x;
-  Int32? y;
+  int32? x;
+  int32? y;
 
   // Mouse button event.
   MouseButton button;
   // |button_down| is not set when |button| is kUndefined.
-  Bool? button_down;
+  bool? button_down;
 
   // Mouse wheel information.
   // These values encode the number of pixels and 'ticks' of movement that
   // would result from the wheel event on the client system.
-  Float? wheel_delta_x;
-  Float? wheel_delta_y;
-  Float? wheel_ticks_x;
-  Float? wheel_ticks_y;
+  float? wheel_delta_x;
+  float? wheel_delta_y;
+  float? wheel_ticks_x;
+  float? wheel_ticks_y;
 
   // Mouse movement information. Provided only when mouse lock is engaged.
-  Int32? delta_x;
-  Int32? delta_y;
+  int32? delta_x;
+  int32? delta_y;
+
+  // Fractional coordinate information. Provided only for absolute mouse events
+  // (i.e. when mouse lock is *not* engaged).
+  FractionalCoordinate? fractional_coordinate;
 };
 
 // Text input event for input method different from physical keyboards,
@@ -178,6 +182,16 @@ struct TouchEvent {
   array<TouchEventPoint> touch_points;
 };
 
+// Fractional coordinate information. Fractional coordinates define a location
+// as a number in the range [0, 1], interpreted relative to the bounds of a
+// monitor identified by `screen_id` in the most recent VideoLayout message sent
+// by the host.
+struct FractionalCoordinate {
+  float x;
+  float y;
+  int64 screen_id;
+};
+
 // The state of the URL forwarder setup.
 enum UrlForwarderState {
   kUnknown = 0,
@@ -220,19 +234,40 @@ interface DesktopSessionRequestHandler {
   CrashNetworkProcess();
 };
 
+// A set of options used when creating the desktop session.
+struct DesktopSessionOptions {
+  // The initial screen resolution.
+  ScreenResolution screen_resolution;
+
+  // Whether the desktop session should be curtained. Note that Linux currently
+  // does not support non-curtained sessions, and this option will be ignored.
+  bool is_curtained;
+
+  // If non-empty, the login user of the desktop session must match `username`.
+  string required_username;
+};
+
 // Allows the network process to ask the daemon process to create, update, or
 // destroy the current desktop session.
 // The remote for this interface is owned in the low-privilege network process
 // and the receiver is bound in the high-privilege daemon process.
 interface DesktopSessionManager {
   // Creates a chromoting desktop environment for the session identified by
-  // |terminal_id|. This is done by injecting a desktop agent process and
+  // `terminal_id`. This is done by injecting a desktop agent process and
   // establishing IPC channels between the daemon, desktop, and network
   // processes.
-  CreateDesktopSession(int32 terminal_id, ScreenResolution screen_resolution,
-                       bool is_virtual_terminal);
+  CreateDesktopSession(int32 terminal_id, DesktopSessionOptions options);
 
-  // Closes the desktop session identified by |terminal_id|. This involves
+  // Request the desktop process to reconnect the network channel, i.e. create
+  // a new DesktopSessionAgent and pass a new desktop pipe to the network
+  // process via the daemon process. `terminal_id` must be the terminal ID of
+  // a previously created desktop session that has been disconnected from the
+  // network process, but not closed by calling CloseDesktopSession(). The
+  // desktop process will look at `options` and may terminate itself if the
+  // session is deemed not reconnectable, e.g. `required_username` has changed.
+  ReconnectDesktopSession(int32 terminal_id, DesktopSessionOptions options);
+
+  // Closes the desktop session identified by `terminal_id`. This involves
   // terminating the desktop agent process and removing any references to the
   // session being closed in the daemon and network processes. Not changes are
   // made at an OS level, meaning the user can reconnect to the same session
@@ -240,7 +275,7 @@ interface DesktopSessionManager {
   CloseDesktopSession(int32 terminal_id);
 
   // Sends the updated screen resolution to the desktop agent running in the
-  // |terminal_id| session.
+  // `terminal_id` session.
   SetScreenResolution(int32 terminal_id, ScreenResolution screen_resolution);
 };
 
@@ -350,7 +385,7 @@ struct FileTransferError {
     kNotLoggedIn = 7,
   };
   Type type;
-  Int32? api_error_code;
+  int32? api_error_code;
   string function;
   string source_file;
   uint32 line_number;
@@ -434,6 +469,14 @@ interface DesktopSessionControl {
   // Opens a new file for writing when the remote user chooses to upload a file.
   BeginFileWrite(mojo_base.mojom.FilePath file_path)
       => (BeginFileWriteResult result);
+
+  // Informs the desktop process that the host cursor should be rendered by the
+  // client. In other words, it should just send cursor positions to the network
+  // process so that they can be used by the client to render the host's cursor,
+  // instead of composing the cursor onto the desktop frame.
+  // TODO: crbug.com/455622961 - Remove this once the clientRenderedHostCursor
+  // experiment is fully rolled out, where this function is always called.
+  SetHostCursorRenderedByClient();
 };
 
 struct CreateVideoCapturerResult {
@@ -445,11 +488,22 @@ struct CreateVideoCapturerResult {
 // The remote for this interface is owned in the low-privilege network process
 // and the receiver is bound in the high-privilege desktop integration process.
 interface VideoCapturer {
-  // Requests that a new frame be captured. Video-frames are returned via
-  // VideoCapturerEventHandler (rather than in response to this CaptureFrame()
-  // request). This ensures the frames are correctly ordered relative to the
-  // shared-memory events.
-  CaptureFrame();
+  // Starts capturing. Video-frames are returned via VideoCapturerEventHandler,
+  // ordered relative to the shared-memory events.
+  Start();
+
+  // Indicates whether the mouse cursor should be embedded in the video frame.
+  SetComposeEnabled(bool enabled);
+
+  // Sets the maximum frame rate for the capturer.
+  SetMaxFrameRate(uint32 max_frame_rate);
+
+  // Pauses or unpauses the capturer.
+  Pause(bool pause);
+
+  // Temporarily boosts the capture rate.
+  BoostCaptureRate(mojo_base.mojom.TimeDelta capture_interval,
+                   mojo_base.mojom.TimeDelta duration);
 };
 
 // Enables receiving capture information (shared-memory, video-frames) from a
@@ -468,6 +522,10 @@ interface VideoCapturerEventHandler {
   // Notifies the network process that a shared memory region has been released
   // and should no longer be used.
   OnSharedMemoryRegionReleased(int32 id);
+
+  // Notifies the network process that a frame capture has started at the
+  // specified time.
+  OnFrameCaptureStart(mojo_base.mojom.TimeTicks start_time);
 
   // Notifies the network process that new frame data is available in the shared
   // memory region along with the details on how to access it (e.g. stride,
@@ -540,8 +598,18 @@ interface DesktopSessionEventHandler {
   // Notifies the network process that the mouse cursor has changed.
   OnMouseCursorChanged(MouseCursor mouse_cursor);
 
+  // Notifies the network process that the fractional position of the mouse
+  // cursor has changed.
+  OnMouseCursorFractionalPositionChanged(FractionalCoordinate position);
+
   // Notifies the network process that the keyboard layout has changed.
   OnKeyboardLayoutChanged(KeyboardLayout keyboard_layout);
+
+  // Notifies the network process that local mouse movement was detected.
+  OnLocalMouseMoveDetected(DesktopVector new_position);
+
+  // Notifies the network process that local keyboard input was detected.
+  OnLocalKeyboardInputDetected(int32 usb_keycode);
 };
 
 // This enum mirrors the remoting::protocol::ErrorCode enum.
@@ -571,6 +639,18 @@ enum ProtocolErrorCode {
   kNoCommonAuthMethod = 22,
   kLoginScreenNotSupported = 23,
   kSessionPoliciesChanged = 24,
+  kUnexpectedAuthenticatorError = 25,
+  kInvalidState = 26,
+  kInvalidArgument = 27,
+  kNetworkFailure = 28,
+  kOperationTimeout = 29,
+};
+
+// This struct mirrors remoting::SourceLocation.
+struct SourceLocation {
+  string? function_name;
+  string? file_name;
+  int32 line_number;
 };
 
 // Provides the desktop integration process with a mechanism for controlling the
@@ -579,12 +659,19 @@ enum ProtocolErrorCode {
 // integration process and the receiver is bound in the low-privilege network
 // process.
 interface DesktopSessionStateHandler {
-  // Disconnects the remote client from the host machine, |error_code| is
-  // passed to the remote client as the reason for the disconnection. An example
-  // usage is when the 'disconnect' button is clicked on the local disconnect
-  // window. The desktop process should expect to be terminated shortly after
-  // calling this method.
-  DisconnectSession(ProtocolErrorCode error_code);
+  // Disconnects the remote client from the host machine. All arguments will
+  // be passed to the website client as the reason for the disconnection.
+  // `error_code` is the general error category, while `error_details` is a
+  // human readable string without PII that provides details for
+  // troubleshooting. `error_location` has information about where the
+  // disconnection was initiated.
+  // An example usage is when the 'disconnect' button is clicked on the local
+  // disconnect window. The desktop process should expect to be terminated
+  // shortly after calling this method.
+  DisconnectSession(
+    ProtocolErrorCode error_code,
+    string error_details,
+    SourceLocation error_location);
 };
 
 // Allows the worker process launcher to send messages to a child process.
@@ -595,4 +682,13 @@ interface DesktopSessionStateHandler {
 interface WorkerProcessControl {
   // Instructs the receiving process to crash itself.
   CrashProcess(string function_name, string file_name, int32 line_number);
+};
+
+// Allows the high-privilege daemon process to control the high-privilege
+// desktop process.
+interface DesktopProcessControl {
+  // Request the desktop process to reconnect the network channel, i.e. create
+  // a new DesktopSessionAgent and pass a new desktop pipe to the network
+  // process via the daemon process.
+  ReconnectNetworkChannel();
 };

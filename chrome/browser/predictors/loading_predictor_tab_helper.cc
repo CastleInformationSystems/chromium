@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 
+#include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
@@ -26,7 +27,7 @@
 #include "chrome/common/chrome_features.h"
 #include "components/google/core/common/google_util.h"
 #include "components/no_state_prefetch/browser/no_state_prefetch_manager.h"
-#include "components/optimization_guide/core/optimization_guide_decider.h"
+#include "components/optimization_guide/core/hints/optimization_guide_decider.h"
 #include "components/optimization_guide/proto/hints.pb.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_handle.h"
@@ -85,6 +86,7 @@ net::RequestPriority GetRequestPriority(
     case network::mojom::RequestDestination::kXslt:
     case network::mojom::RequestDestination::kFencedframe:
     case network::mojom::RequestDestination::kWebIdentity:
+    case network::mojom::RequestDestination::kEmailVerification:
     case network::mojom::RequestDestination::kDictionary:
     case network::mojom::RequestDestination::kSpeculationRules:
     case network::mojom::RequestDestination::kSharedStorageWorklet:
@@ -171,6 +173,28 @@ enum class LcppHintStatus {
   kMaxValue = kConversionFailure,
 };
 
+std::optional<blink::mojom::LCPCriticalPathPredictorNavigationTimeHint>
+GetLCPPHint(content::NavigationHandle& navigation_handle,
+            LoadingPredictor& predictor) {
+  std::optional<LcppStat> lcpp_stat =
+      predictor.resource_prefetch_predictor()->GetLcppStat(
+          navigation_handle.GetInitiatorOrigin(), navigation_handle.GetURL());
+  if (!lcpp_stat) {
+    base::UmaHistogramEnumeration(
+        "LoadingPredictor.SetLCPPNavigationHint.Status",
+        LcppHintStatus::kNoLcppData);
+    return std::nullopt;
+  }
+  if (!IsValidLcppStat(*lcpp_stat)) {
+    base::UmaHistogramEnumeration(
+        "LoadingPredictor.SetLCPPNavigationHint.Status",
+        LcppHintStatus::kInvalidLcppStat);
+    return std::nullopt;
+  }
+
+  return ConvertLcppStatToLCPCriticalPathPredictorNavigationTimeHint(
+      *lcpp_stat);
+}
 // Attach LCP Critical Path Predictor hint to NavigationHandle, so that it
 // would be sent to the renderer process upon navigation commit.
 void MaybeSetLCPPNavigationHint(content::NavigationHandle& navigation_handle,
@@ -185,23 +209,17 @@ void MaybeSetLCPPNavigationHint(content::NavigationHandle& navigation_handle,
   if (!navigation_url.is_valid() || !navigation_url.SchemeIsHTTPOrHTTPS()) {
     return;
   }
-  std::optional<LcppStat> lcpp_stat =
-      predictor.resource_prefetch_predictor()->GetLcppStat(
-          navigation_handle.GetInitiatorOrigin(), navigation_url);
-  if (!lcpp_stat) {
-    base::UmaHistogramEnumeration(
-        "LoadingPredictor.SetLCPPNavigationHint.Status",
-        LcppHintStatus::kNoLcppData);
-    return;
-  }
-  if (!IsValidLcppStat(*lcpp_stat)) {
-    base::UmaHistogramEnumeration(
-        "LoadingPredictor.SetLCPPNavigationHint.Status",
-        LcppHintStatus::kInvalidLcppStat);
-    return;
-  }
+
   std::optional<blink::mojom::LCPCriticalPathPredictorNavigationTimeHint> hint =
-      ConvertLcppStatToLCPCriticalPathPredictorNavigationTimeHint(*lcpp_stat);
+      GetLCPPHint(navigation_handle, predictor);
+  if (predictor.IsLCPPTestingEnabled()) {
+    CHECK_IS_TEST();
+    if (!hint) {
+      hint = blink::mojom::LCPCriticalPathPredictorNavigationTimeHint(
+          {}, {}, {}, {}, {}, {}, /*for_testing=*/false);
+    }
+    hint->for_testing = true;
+  }
   if (hint) {
     navigation_handle.SetLCPPNavigationHint(*hint);
     base::UmaHistogramEnumeration(
@@ -340,8 +358,9 @@ void LoadingPredictorTabHelper::DidStartNavigation(
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   TRACE_EVENT("navigation", "LoadingPredictorTabHelper::DidStartNavigation");
 
-  if (!predictor_)
+  if (!predictor_ || predictor_->WasShutdown()) {
     return;
+  }
 
   MaybeSetLCPPNavigationHint(*navigation_handle, *predictor_);
 
@@ -352,44 +371,71 @@ void LoadingPredictorTabHelper::DidStartNavigation(
     return;
   }
 
+  const bool should_consult_optimization_guide = ShouldConsultOptimizationGuide(
+      navigation_handle->GetURL(), web_contents());
+
   PageData& page_data = PageData::CreateForNavigationHandle(*navigation_handle);
   page_data.predictor_ = predictor_;
 
-  page_data.has_local_preconnect_predictions_for_current_navigation_ =
-      predictor_->OnNavigationStarted(
-          page_data.navigation_id_,
-          ukm::ConvertToSourceId(navigation_handle->GetNavigationId(),
-                                 ukm::SourceIdType::NAVIGATION_ID),
-          navigation_handle->GetInitiatorOrigin(), navigation_handle->GetURL(),
-          navigation_handle->NavigationStart());
-  if (page_data.has_local_preconnect_predictions_for_current_navigation_ &&
-      !features::ShouldAlwaysRetrieveOptimizationGuidePredictions()) {
+  predictor_->OnNavigationStarted(
+      page_data.navigation_id_,
+      ukm::ConvertToSourceId(navigation_handle->GetNavigationId(),
+                             ukm::SourceIdType::NAVIGATION_ID),
+      navigation_handle->GetURL(), navigation_handle->NavigationStart());
+
+  if (base::FeatureList::IsEnabled(
+          blink::features::kLCPPPrefetchSubresourceAsync)) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            &LoadingPredictorTabHelper::PrepareForPageLoad,
+            weak_ptr_factory_.GetWeakPtr(), base::WrapRefCounted(&page_data),
+            navigation_handle->GetInitiatorOrigin(),
+            navigation_handle->GetURL(), should_consult_optimization_guide));
+  } else {
+    PrepareForPageLoad(base::WrapRefCounted(&page_data),
+                       navigation_handle->GetInitiatorOrigin(),
+                       navigation_handle->GetURL(),
+                       should_consult_optimization_guide);
+  }
+}
+
+void LoadingPredictorTabHelper::PrepareForPageLoad(
+    scoped_refptr<PageData> page_data,
+    const std::optional<url::Origin> initiator_origin,
+    const GURL main_frame_url,
+    bool should_consult_optimization_guide) {
+  TRACE_EVENT("navigation", "LoadingPredictorTabHelper::PrepareForPageLoad.");
+  is_prepare_for_pageload_called_for_testing_ = true;
+  if (!predictor_ || predictor_->WasShutdown()) {
     return;
   }
+  page_data->has_local_preconnect_predictions_for_current_navigation_ =
+      predictor_->PrepareForPageLoad(initiator_origin, main_frame_url,
+                                     HintOrigin::NAVIGATION);
 
-  if (!optimization_guide_decider_)
-    return;
-
-  if (!ShouldConsultOptimizationGuide(navigation_handle->GetURL(),
-                                      web_contents())) {
+  if ((page_data->has_local_preconnect_predictions_for_current_navigation_ &&
+       !features::ShouldAlwaysRetrieveOptimizationGuidePredictions()) ||
+      !optimization_guide_decider_ || !should_consult_optimization_guide) {
     return;
   }
 
   TRACE_EVENT("navigation",
-              "LoadingPredictorTabHelper::DidStartNavigation."
+              "LoadingPredictorTabHelper::PrepareForPageLoad."
               "OptimizationGuidePrediction");
-
-  page_data.last_optimization_guide_prediction_ = OptimizationGuidePrediction();
-  page_data.last_optimization_guide_prediction_->decision =
+  page_data->last_optimization_guide_prediction_ =
+      OptimizationGuidePrediction();
+  page_data->last_optimization_guide_prediction_->decision =
       optimization_guide::OptimizationGuideDecision::kUnknown;
 
   optimization_guide_decider_->CanApplyOptimization(
-      navigation_handle->GetURL(), optimization_guide::proto::LOADING_PREDICTOR,
+      main_frame_url, optimization_guide::proto::LOADING_PREDICTOR,
       base::BindOnce(
           &LoadingPredictorTabHelper::OnOptimizationGuideDecision,
-          weak_ptr_factory_.GetWeakPtr(), base::WrapRefCounted(&page_data),
-          navigation_handle->GetInitiatorOrigin(), navigation_handle->GetURL(),
-          !page_data.has_local_preconnect_predictions_for_current_navigation_));
+          weak_ptr_factory_.GetWeakPtr(), std::move(page_data),
+          initiator_origin, main_frame_url,
+          !page_data
+               ->has_local_preconnect_predictions_for_current_navigation_));
 }
 
 void LoadingPredictorTabHelper::DidRedirectNavigation(

@@ -28,8 +28,9 @@
 
 #include <memory>
 
-#include "base/memory/scoped_refptr.h"
 #include "third_party/blink/renderer/core/core_export.h"
+#include "third_party/blink/renderer/core/css/css_font_face_rule.h"
+#include "third_party/blink/renderer/core/css/css_font_feature_values_rule.h"
 #include "third_party/blink/renderer/core/css/css_font_palette_values_rule.h"
 #include "third_party/blink/renderer/core/css/css_property_source_data.h"
 #include "third_party/blink/renderer/core/css/css_scope_rule.h"
@@ -47,7 +48,9 @@ namespace blink {
 class CSSKeyframeRule;
 class CSSMediaRule;
 class CSSContainerRule;
+class CSSNavigationRule;
 class CSSPositionTryRule;
+class CSSPropertySourceData;
 class CSSPropertyRule;
 class CSSStyleDeclaration;
 class CSSStyleRule;
@@ -59,6 +62,7 @@ class ExceptionState;
 class InspectorNetworkAgent;
 class InspectorResourceContainer;
 class InspectorStyleSheetBase;
+class SourceRange;
 
 typedef HeapVector<Member<CSSRule>> CSSRuleVector;
 
@@ -187,27 +191,33 @@ class InspectorStyleSheet : public InspectorStyleSheetBase {
                         const String& text,
                         SourceRange* new_range,
                         String* old_selector,
+                        StyleRuleFontFeature::FeatureType* font_feature_type,
                         ExceptionState&);
   CSSMediaRule* SetMediaRuleText(const SourceRange&,
-                                 const String& selector,
+                                 const String& text,
                                  SourceRange* new_range,
-                                 String* old_selector,
+                                 String* old_text,
                                  ExceptionState&);
   CSSContainerRule* SetContainerRuleText(const SourceRange&,
-                                         const String& selector,
+                                         const String& text,
                                          SourceRange* new_range,
-                                         String* old_selector,
+                                         String* old_text,
                                          ExceptionState&);
   CSSScopeRule* SetScopeRuleText(const SourceRange&,
-                                 const String& selector,
+                                 const String& text,
                                  SourceRange* new_range,
-                                 String* old_selector,
+                                 String* old_text,
                                  ExceptionState&);
   CSSSupportsRule* SetSupportsRuleText(const SourceRange&,
-                                       const String& selector,
+                                       const String& text,
                                        SourceRange* new_range,
-                                       String* old_selector,
+                                       String* old_text,
                                        ExceptionState&);
+  CSSNavigationRule* SetNavigationRuleText(const SourceRange&,
+                                           const String& text,
+                                           SourceRange* new_range,
+                                           String* old_text,
+                                           ExceptionState&);
   CSSStyleRule* AddRule(const String& rule_text,
                         const SourceRange& location,
                         SourceRange* added_range,
@@ -229,8 +239,16 @@ class InspectorStyleSheet : public InspectorStyleSheetBase {
                                                                     bool);
   std::unique_ptr<protocol::CSS::CSSPositionTryRule>
   BuildObjectForPositionTryRule(CSSPositionTryRule*, bool active);
-  std::unique_ptr<protocol::CSS::CSSFontPaletteValuesRule>
-  BuildObjectForFontPaletteValuesRule(CSSFontPaletteValuesRule*);
+  std::unique_ptr<protocol::CSS::CSSAtRule>
+  BuildAtRuleObjectForFontPaletteValuesRule(CSSFontPaletteValuesRule*);
+  std::unique_ptr<protocol::CSS::CSSAtRule> BuildAtRuleObjectForFontFaceRule(
+      CSSFontFaceRule*);
+  std::unique_ptr<protocol::CSS::CSSStyle> BuildStyleObjectForFontFeatureRule(
+      CSSFontFeatureValuesRule*,
+      StyleRuleFontFeature::FeatureType);
+  std::unique_ptr<protocol::CSS::CSSAtRule>
+  BuildAtRuleObjectForFontFeatureValuesRule(CSSFontFeatureValuesRule*,
+                                            StyleRuleFontFeature::FeatureType);
   std::unique_ptr<protocol::CSS::CSSPropertyRule> BuildObjectForPropertyRule(
       CSSPropertyRule*);
   std::unique_ptr<protocol::CSS::CSSKeyframeRule> BuildObjectForKeyframeRule(
@@ -300,7 +318,7 @@ class InspectorStyleSheet : public InspectorStyleSheetBase {
   Member<CSSStyleSheet> page_style_sheet_;
   String origin_;
   String document_url_;
-  Member<CSSRuleSourceDataList> source_data_;
+  Member<GCedCSSRuleSourceDataList> source_data_;
   String text_;
   CSSRuleVector cssom_flat_rules_;
   CSSRuleVector parsed_flat_rules_;

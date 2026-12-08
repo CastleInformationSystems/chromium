@@ -21,11 +21,11 @@
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
 #include "ipc/ipc_channel_proxy.h"
-#include "ipc/ipc_message.h"
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
 #include "mojo/public/cpp/bindings/scoped_interface_endpoint_handle.h"
 #include "mojo/public/cpp/system/message_pipe.h"
 #include "remoting/base/auto_thread_task_runner.h"
+#include "remoting/base/errors.h"
 #include "remoting/host/action_executor.h"
 #include "remoting/host/audio_capturer.h"
 #include "remoting/host/base/desktop_environment_options.h"
@@ -36,7 +36,6 @@
 #include "remoting/host/desktop_environment.h"
 #include "remoting/host/input_injector.h"
 #include "remoting/host/keyboard_layout_monitor.h"
-#include "remoting/host/mojom/desktop_session.mojom-shared.h"
 #include "remoting/host/mojom/desktop_session.mojom.h"
 #include "remoting/host/mouse_shape_pump.h"
 #include "remoting/host/remote_input_filter.h"
@@ -48,7 +47,6 @@
 #include "remoting/proto/event.pb.h"
 #include "remoting/proto/url_forwarder_control.pb.h"
 #include "remoting/protocol/clipboard_stub.h"
-#include "remoting/protocol/errors.h"
 #include "remoting/protocol/input_event_tracker.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_geometry.h"
 #include "third_party/webrtc/modules/desktop_capture/mouse_cursor.h"
@@ -107,11 +105,6 @@ DesktopSessionAgent::DesktopSessionAgent(
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
 }
 
-bool DesktopSessionAgent::OnMessageReceived(const IPC::Message& message) {
-  DCHECK(caller_task_runner_->BelongsToCurrentThread());
-  NOTREACHED() << "Received unexpected IPC type: " << message.type();
-}
-
 void DesktopSessionAgent::OnChannelConnected(std::int32_t peer_pid) {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
 
@@ -165,9 +158,13 @@ const std::string& DesktopSessionAgent::client_jid() const {
   return client_jid_;
 }
 
-void DesktopSessionAgent::DisconnectSession(protocol::ErrorCode error) {
+void DesktopSessionAgent::DisconnectSession(
+    ErrorCode error,
+    std::string_view error_details,
+    const SourceLocation& error_location) {
   if (desktop_session_state_handler_) {
-    desktop_session_state_handler_->DisconnectSession(error);
+    desktop_session_state_handler_->DisconnectSession(
+        error, std::string(error_details), error_location);
   }
 }
 
@@ -175,6 +172,10 @@ void DesktopSessionAgent::OnLocalKeyPressed(std::uint32_t usb_keycode) {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
 
   remote_input_filter_->LocalKeyPressed(usb_keycode);
+
+  if (desktop_session_event_handler_) {
+    desktop_session_event_handler_->OnLocalKeyboardInputDetected(usb_keycode);
+  }
 }
 
 void DesktopSessionAgent::OnLocalPointerMoved(
@@ -183,6 +184,13 @@ void DesktopSessionAgent::OnLocalPointerMoved(
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
 
   remote_input_filter_->LocalPointerMoved(new_pos, type);
+
+  if (desktop_session_event_handler_) {
+    // |type| is always kMouseMoved, if this changes, we need to convey this
+    // information to the network process.
+    DCHECK_EQ(type, ui::EventType::kMouseMoved);
+    desktop_session_event_handler_->OnLocalMouseMoveDetected(new_pos);
+  }
 }
 
 void DesktopSessionAgent::SetDisableInputs(bool disable_inputs) {
@@ -245,23 +253,34 @@ void DesktopSessionAgent::Start(
                      std::move(callback)));
 }
 
-void DesktopSessionAgent::OnMouseCursor(webrtc::MouseCursor* cursor) {
+void DesktopSessionAgent::OnMouseCursor(
+    std::unique_ptr<webrtc::MouseCursor> cursor) {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
 
-  std::unique_ptr<webrtc::MouseCursor> owned_cursor(cursor);
-
   if (desktop_session_event_handler_) {
-    desktop_session_event_handler_->OnMouseCursorChanged(*owned_cursor);
+    desktop_session_event_handler_->OnMouseCursorChanged(*cursor);
   }
 
-  video_capturers_.SetMouseCursor(*owned_cursor);
+  video_capturers_.SetMouseCursor(*cursor);
 }
 
 void DesktopSessionAgent::OnMouseCursorPosition(
     const webrtc::DesktopVector& position) {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
 
-  video_capturers_.SetMouseCursorPosition(position);
+  if (!host_cursor_rendered_by_client_) {
+    video_capturers_.SetMouseCursorPosition(position);
+  }
+}
+
+void DesktopSessionAgent::OnMouseCursorFractionalPosition(
+    const protocol::FractionalCoordinate& position) {
+  DCHECK(caller_task_runner_->BelongsToCurrentThread());
+
+  if (desktop_session_event_handler_) {
+    desktop_session_event_handler_->OnMouseCursorFractionalPositionChanged(
+        position);
+  }
 }
 
 void DesktopSessionAgent::OnClipboardEvent(
@@ -402,8 +421,10 @@ void DesktopSessionAgent::InjectMouseEvent(const protocol::MouseEvent& event) {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
   CHECK(started_);
 
-  video_capturers_.SetComposeEnabled(event.has_delta_x() ||
-                                     event.has_delta_y());
+  if (!host_cursor_rendered_by_client_) {
+    video_capturers_.SetComposeEnabled(event.has_delta_x() ||
+                                       event.has_delta_y());
+  }
 
   // InputStub implementations must verify events themselves, so we don't need
   // verification here. This matches HostEventDispatcher.
@@ -499,6 +520,21 @@ void DesktopSessionAgent::BeginFileWrite(const base::FilePath& file_path,
                                                    std::move(callback));
 }
 
+void DesktopSessionAgent::SetHostCursorRenderedByClient() {
+  DCHECK(caller_task_runner_->BelongsToCurrentThread());
+
+  if (host_cursor_rendered_by_client_) {
+    return;
+  }
+
+  host_cursor_rendered_by_client_ = true;
+  // Hide the host cursor from the desktop frames.
+  video_capturers_.SetComposeEnabled(false);
+  if (mouse_shape_pump_) {
+    mouse_shape_pump_->SetSendCursorPositionToClient(true);
+  }
+}
+
 void DesktopSessionAgent::OnDesktopEnvironmentCreated(
     const ScreenResolution& resolution,
     StartCallback callback,
@@ -520,8 +556,15 @@ void DesktopSessionAgent::OnDesktopEnvironmentCreated(
   // Hook up the input filter.
   input_tracker_ =
       std::make_unique<protocol::InputEventTracker>(input_injector_.get());
-  remote_input_filter_ =
-      std::make_unique<RemoteInputFilter>(input_tracker_.get());
+  // TODO: crbug.com/456252029 - Verify that `remote_input_filter_` is a no-op
+  // then remove it.
+  remote_input_filter_ = std::make_unique<RemoteInputFilter>(
+      input_tracker_.get(),
+      // Unretained() is safe because `remote_input_filter_` will be destroyed
+      // before `input_tracker_`, after which the callback will no longer be
+      // called.
+      base::BindRepeating(&protocol::InputEventTracker::ReleaseAll,
+                          base::Unretained(input_tracker_.get())));
 
 #if BUILDFLAG(IS_WIN)
   // LocalInputMonitorWin filters out an echo of the injected input before it
@@ -547,6 +590,12 @@ void DesktopSessionAgent::OnDesktopEnvironmentCreated(
       desktop_environment_->CreateMouseCursorMonitor(),
       /*CursorShapeStub*/ nullptr);
   mouse_shape_pump_->SetMouseCursorMonitorCallback(this);
+  if (host_cursor_rendered_by_client_) {
+    // Just always send cursor positions to the "client", i.e. the network
+    // process. The MouseShapePump in the network process will decide whether
+    // they should actually be sent to the client.
+    mouse_shape_pump_->SetSendCursorPositionToClient(true);
+  }
 
   // Unretained is sound because callback will never be invoked after
   // |keyboard_layout_monitor_| is destroyed.

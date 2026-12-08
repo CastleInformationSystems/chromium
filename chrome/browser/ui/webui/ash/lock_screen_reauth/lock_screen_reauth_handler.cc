@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/webui/ash/lock_screen_reauth/lock_screen_reauth_handler.h"
 
+#include <algorithm>
 #include <memory>
 
 #include "ash/constants/ash_features.h"
@@ -24,9 +25,7 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/ash/login/login_display_host_webui.h"
 #include "chrome/browser/ui/webui/ash/lock_screen_reauth/lock_screen_reauth_dialogs.h"
-#include "chrome/browser/ui/webui/ash/login/check_passwords_against_cryptohome_helper.h"
 #include "chrome/browser/ui/webui/ash/login/online_login_utils.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/installer/util/google_update_settings.h"
@@ -115,7 +114,7 @@ LockScreenReauthHandler::LockScreenReauthHandler(const std::string& email)
 LockScreenReauthHandler::~LockScreenReauthHandler() = default;
 
 void LockScreenReauthHandler::HandleStartOnlineAuth(
-    const base::Value::List& value) {
+    const base::ListValue& value) {
   AllowJavascript();
   OnReauthDialogReadyForTesting();
 
@@ -125,7 +124,7 @@ void LockScreenReauthHandler::HandleStartOnlineAuth(
 }
 
 void LockScreenReauthHandler::HandleAuthenticatorLoaded(
-    const base::Value::List& value) {
+    const base::ListValue& value) {
   VLOG(1) << "Authenticator finished loading";
   authenticator_state_ = AuthenticatorState::LOADED;
 
@@ -224,7 +223,7 @@ void LockScreenReauthHandler::OnSetCookieForLoadGaiaWithPartition(
     const bool force_reauth_gaia_page,
     const std::string& partition_name,
     net::CookieAccessResult result) {
-  base::Value::Dict params;
+  base::DictValue params;
 
   params.Set("webviewPartitionName", partition_name);
   signin_partition_name_ = partition_name;
@@ -239,14 +238,14 @@ void LockScreenReauthHandler::OnSetCookieForLoadGaiaWithPartition(
 
   // Path without the leading slash, as expected by authenticator.js.
   const std::string default_gaia_path =
-      gaia_urls.embedded_setup_chromeos_url().path().substr(1);
+      gaia_urls.embedded_setup_chromeos_url().GetPath().substr(1);
   params.Set("fallbackGaiaPath", default_gaia_path);
   if (do_saml_redirect) {
     params.Set("gaiaPath",
-               gaia_urls.saml_redirect_chromeos_url().path().substr(1));
+               gaia_urls.saml_redirect_chromeos_url().GetPath().substr(1));
   } else if (!context.email.empty()) {
     params.Set("gaiaPath",
-               gaia_urls.embedded_reauth_chromeos_url().path().substr(1));
+               gaia_urls.embedded_reauth_chromeos_url().GetPath().substr(1));
   } else {
     params.Set("gaiaPath", default_gaia_path);
   }
@@ -269,8 +268,7 @@ void LockScreenReauthHandler::OnSetCookieForLoadGaiaWithPartition(
   params.Set("hl", app_locale);
   params.Set("email", context.email);
   params.Set("gaiaId", context.gaia_id.ToString());
-  params.Set("extractSamlPasswordAttributes",
-             login::ExtractSamlPasswordAttributesEnabled());
+  params.Set("extractSamlPasswordAttributes", true);
   params.Set("clientVersion", version_info::GetVersionNumber());
   params.Set("readOnlyEmail", true);
   PrefService* local_state = g_browser_process->local_state();
@@ -288,7 +286,7 @@ void LockScreenReauthHandler::OnSetCookieForLoadGaiaWithPartition(
 }
 
 void LockScreenReauthHandler::UpdateOrientationAndWidth() {
-  gfx::Size display = display::Screen::GetScreen()->GetPrimaryDisplay().size();
+  gfx::Size display = display::Screen::Get()->GetPrimaryDisplay().size();
   bool is_horizontal = display.width() >= display.height();
   CallJavascript("setOrientation", is_horizontal);
   const LockScreenStartReauthDialog* lock_screen_online_reauth_dialog =
@@ -303,7 +301,7 @@ void LockScreenReauthHandler::CallJavascript(const std::string& function,
 }
 
 void LockScreenReauthHandler::HandleCompleteAuthentication(
-    const base::Value::List& params) {
+    const base::ListValue& params) {
   absl::Cleanup run_callback_on_return = [this] {
     auth_flow_auto_reload_manager_.Terminate();
   };
@@ -311,8 +309,8 @@ void LockScreenReauthHandler::HandleCompleteAuthentication(
   CHECK_EQ(params.size(), 7u);
   bool using_saml;
   GaiaId gaia_id(params[0].GetString());
-  std::string email = params[1].GetString();
-  std::string password = params[2].GetString();
+  const std::string& email = params[1].GetString();
+  const std::string& password = params[2].GetString();
   auto scraped_saml_passwords =
       ::login::ConvertToStringList(params[3].GetList());
   using_saml = params[4].GetBool();
@@ -413,9 +411,9 @@ void LockScreenReauthHandler::CheckCredentials(
 }
 
 void LockScreenReauthHandler::HandleUpdateUserPassword(
-    const base::Value::List& value) {
+    const base::ListValue& value) {
   DCHECK(!value.empty());
-  std::string old_password = value[0].GetString();
+  const std::string& old_password = value[0].GetString();
   lock_screen_reauth_manager_->UpdateUserPassword(old_password);
 }
 
@@ -429,13 +427,13 @@ void LockScreenReauthHandler::ShowSamlConfirmPasswordScreen() {
 }
 
 void LockScreenReauthHandler::HandleOnPasswordTyped(
-    const base::Value::List& value) {
+    const base::ListValue& value) {
   OnPasswordTyped(value[0].GetString());
 }
 
 void LockScreenReauthHandler::OnPasswordTyped(const std::string& password) {
   if (scraped_saml_passwords_.empty() ||
-      base::Contains(scraped_saml_passwords_, password)) {
+      std::ranges::contains(scraped_saml_passwords_, password)) {
     OnPasswordConfirmed(password);
     return;
   }
@@ -458,22 +456,7 @@ void LockScreenReauthHandler::SamlConfirmPassword(
     std::unique_ptr<UserContext> user_context) {
   scraped_saml_passwords_ = scraped_saml_passwords;
   user_context_ = std::move(user_context);
-
-  if (!features::IsCheckPasswordsAgainstCryptohomeHelperEnabled() ||
-      scraped_saml_passwords_.empty()) {
-    ShowSamlConfirmPasswordScreen();
-    return;
-  }
-
-  // TODO(crbug.com/40214270) Eliminate redundant cryptohome check.
-  check_passwords_against_cryptohome_helper_ =
-      std::make_unique<CheckPasswordsAgainstCryptohomeHelper>(
-          *user_context_.get(), scraped_saml_passwords_,
-          base::BindOnce(
-              &LockScreenReauthHandler::ShowSamlConfirmPasswordScreen,
-              weak_factory_.GetWeakPtr()),
-          base::BindOnce(&LockScreenReauthHandler::OnPasswordConfirmed,
-                         weak_factory_.GetWeakPtr()));
+  ShowSamlConfirmPasswordScreen();
 }
 
 void LockScreenReauthHandler::HandleWebviewLoadAborted(int error_code) {

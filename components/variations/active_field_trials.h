@@ -9,16 +9,16 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/component_export.h"
 #include "base/metrics/field_trial.h"
 #include "base/process/launch.h"
 
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
-#include "base/files/platform_file.h"
-#include "base/posix/global_descriptors.h"
-#endif
+namespace base::shared_memory {
+struct SharedMemorySwitch;
+}  // namespace base::shared_memory
 
 namespace variations {
 
@@ -38,11 +38,8 @@ struct COMPONENT_EXPORT(VARIATIONS) ActiveGroupId {
 // Returns an ActiveGroupId struct for the given trial and group names.
 COMPONENT_EXPORT(VARIATIONS)
 ActiveGroupId MakeActiveGroupId(std::string_view trial_name,
-                                std::string_view group_name);
-COMPONENT_EXPORT(VARIATIONS)
-ActiveGroupId MakeActiveGroupId(std::string_view trial_name,
                                 std::string_view group_name,
-                                bool is_overridden);
+                                bool is_overridden = false);
 
 // We need to supply a Compare class for templates since ActiveGroupId is a
 // user-defined type.
@@ -51,8 +48,9 @@ struct COMPONENT_EXPORT(VARIATIONS) ActiveGroupIdCompare {
     // The group and name fields are just SHA-1 Hashes, so we just need to treat
     // them as IDs and do a less-than comparison. We test group first, since
     // name is more likely to collide.
-    if (lhs.group != rhs.group)
+    if (lhs.group != rhs.group) {
       return lhs.group < rhs.group;
+    }
     return lhs.name < rhs.name;
   }
 };
@@ -125,20 +123,20 @@ void GetSyntheticTrialGroupIdsAsString(std::vector<std::string>* output);
 // Returns true if a synthetic trial with the name `trial_name` is currently
 // active, i.e. the named trial has chosen a group. Returns false otherwise.
 COMPONENT_EXPORT(VARIATIONS)
-bool HasSyntheticTrial(const std::string& trial_name);
+bool HasSyntheticTrial(std::string_view trial_name);
 
 // Returns true if a synthetic trial with the name `trial_name` is active
 // with its chosen group matching `trial_group`. Returns false otherwise.
 COMPONENT_EXPORT(VARIATIONS)
-bool IsInSyntheticTrialGroup(const std::string& trial_name,
-                             const std::string& trial_group);
+bool IsInSyntheticTrialGroup(std::string_view trial_name,
+                             std::string_view trial_group);
 
 // Sets the version of the seed that the current set of FieldTrials was
 // generated from.
 // TODO(crbug.com/41187035): Move this to field_trials_provider once it moves
 // into components/variations
 COMPONENT_EXPORT(VARIATIONS)
-void SetSeedVersion(const std::string& seed_version);
+void SetSeedVersion(std::string_view seed_version);
 
 // Gets the version of the seed that the current set of FieldTrials was
 // generated from.
@@ -155,17 +153,14 @@ const std::string& GetSeedVersion();
 // info.
 COMPONENT_EXPORT(VARIATIONS)
 void PopulateLaunchOptionsWithVariationsInfo(
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
-    base::GlobalDescriptors::Key descriptor_key,
-    base::ScopedFD& descriptor_to_share,
-#endif
+    base::shared_memory::SharedMemorySwitch* shared_memory_switch,
     base::CommandLine* command_line,
     base::LaunchOptions* launch_options);
 #endif  // !BUILDFLAG(USE_BLINK)
 
 // Expose some functions for testing. These functions just wrap functionality
 // that is implemented above.
-namespace testing {
+namespace test {
 
 COMPONENT_EXPORT(VARIATIONS)
 void TestGetFieldTrialActiveGroupIds(
@@ -173,7 +168,7 @@ void TestGetFieldTrialActiveGroupIds(
     const base::FieldTrial::ActiveGroups& active_groups,
     std::vector<ActiveGroupId>* name_group_ids);
 
-}  // namespace testing
+}  // namespace test
 
 }  // namespace variations
 

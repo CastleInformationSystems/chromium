@@ -67,7 +67,7 @@ class WebUIBubbleManagerTest : public ChromeViewsTestBase {
     ASSERT_TRUE(profile_manager_.SetUp());
     testing_profile_ = profile_manager_.CreateTestingProfile("Person 1");
     browser_window_interface_ = std::make_unique<MockBrowserWindowInterface>();
-    ON_CALL(*browser_window_interface_, GetProfile)
+    ON_CALL(*browser_window_interface_, GetProfile())
         .WillByDefault(::testing::Return(testing_profile_.get()));
     ChromeViewsTestBase::SetUp();
   }
@@ -84,7 +84,7 @@ class WebUIBubbleManagerTest : public ChromeViewsTestBase {
 
 TEST_F(WebUIBubbleManagerTest, CreateWebUIBubbleDialogWithAnchorProvided) {
   std::unique_ptr<views::Widget> anchor_widget =
-      CreateTestWidget(views::Widget::InitParams::WIDGET_OWNS_NATIVE_WIDGET,
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET,
                        views::Widget::InitParams::TYPE_WINDOW);
   auto bubble_manager = WebUIBubbleManager::Create<TestWebUIController>(
       anchor_widget->GetContentsView(), browser_window_interface(),

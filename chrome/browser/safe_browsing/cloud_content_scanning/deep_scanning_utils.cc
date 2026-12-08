@@ -9,11 +9,12 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "chrome/browser/enterprise/connectors/analysis/content_analysis_info.h"
 #include "chrome/browser/enterprise/connectors/common.h"
-#include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router.h"
-#include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router_factory.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/binary_upload_service.h"
+#include "chrome/browser/enterprise/connectors/reporting/reporting_event_router_factory.h"
+#include "chrome/browser/profiles/profile.h"
 #include "components/crash/core/common/crash_key.h"
+#include "components/enterprise/connectors/core/reporting_constants.h"
 
 namespace safe_browsing {
 
@@ -21,29 +22,6 @@ namespace {
 
 constexpr int kMinBytesPerSecond = 1;
 constexpr int kMaxBytesPerSecond = 100 * 1024 * 1024;  // 100 MB/s
-
-std::string MaybeGetUnscannedReason(BinaryUploadService::Result result) {
-  switch (result) {
-    case BinaryUploadService::Result::SUCCESS:
-    case BinaryUploadService::Result::UNAUTHORIZED:
-      // Don't report an unscanned file event on these results.
-      return "";
-
-    case BinaryUploadService::Result::FILE_TOO_LARGE:
-      return "FILE_TOO_LARGE";
-    case BinaryUploadService::Result::TOO_MANY_REQUESTS:
-      return "TOO_MANY_REQUESTS";
-    case BinaryUploadService::Result::TIMEOUT:
-      return "TIMEOUT";
-    case BinaryUploadService::Result::UNKNOWN:
-    case BinaryUploadService::Result::UPLOAD_FAILURE:
-    case BinaryUploadService::Result::FAILED_TO_GET_TOKEN:
-    case BinaryUploadService::Result::INCOMPLETE_RESPONSE:
-      return "SERVICE_UNAVAILABLE";
-    case BinaryUploadService::Result::FILE_ENCRYPTED:
-      return "FILE_PASSWORD_PROTECTED";
-  }
-}
 
 crash_reporter::CrashKeyString<7>* GetScanCrashKey(ScanningCrashKey key) {
   static crash_reporter::CrashKeyString<7> pending_file_uploads(
@@ -143,65 +121,9 @@ void AddCustomMessageRule(
 
 }  // namespace
 
-void MaybeReportDeepScanningVerdict(
-    Profile* profile,
-    const GURL& url,
-    const GURL& tab_url,
-    const std::string& source,
-    const std::string& destination,
-    const std::string& file_name,
-    const std::string& download_digest_sha256,
-    const std::string& mime_type,
-    const std::string& trigger,
-    const std::string& content_transfer_method,
-    DeepScanAccessPoint access_point,
-    const int64_t content_size,
-    BinaryUploadService::Result result,
-    const enterprise_connectors::ContentAnalysisResponse& response,
-    enterprise_connectors::EventResult event_result) {
-  DCHECK(std::ranges::all_of(download_digest_sha256, base::IsHexDigit<char>));
-  auto* router =
-      extensions::SafeBrowsingPrivateEventRouterFactory::GetForProfile(profile);
-  if (!router)
-    return;
-
-  std::string unscanned_reason = MaybeGetUnscannedReason(result);
-  if (!unscanned_reason.empty()) {
-    router->OnUnscannedFileEvent(
-        url, tab_url, source, destination, file_name, download_digest_sha256,
-        mime_type, trigger, access_point, unscanned_reason,
-        content_transfer_method, content_size, event_result);
-  }
-
-  if (result != BinaryUploadService::Result::SUCCESS)
-    return;
-
-  for (const auto& response_result : response.results()) {
-    if (response_result.status() !=
-        enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS) {
-      unscanned_reason = "UNSCANNED_REASON_UNKNOWN";
-      if (response_result.tag() == "malware")
-        unscanned_reason = "MALWARE_SCAN_FAILED";
-      else if (response_result.tag() == "dlp")
-        unscanned_reason = "DLP_SCAN_FAILED";
-
-      router->OnUnscannedFileEvent(
-          url, tab_url, source, destination, file_name, download_digest_sha256,
-          mime_type, trigger, access_point, std::move(unscanned_reason),
-          content_transfer_method, content_size, event_result);
-    } else if (response_result.triggered_rules_size() > 0) {
-      router->OnAnalysisConnectorResult(
-          url, tab_url, source, destination, file_name, download_digest_sha256,
-          mime_type, trigger, response.request_token(), content_transfer_method,
-          access_point, response_result, content_size, event_result);
-    }
-  }
-}
-
 void ReportAnalysisConnectorWarningBypass(
     Profile* profile,
-    const GURL& url,
-    const GURL& tab_url,
+    const enterprise_connectors::ContentAnalysisInfo& content_analysis_info,
     const std::string& source,
     const std::string& destination,
     const std::string& file_name,
@@ -209,56 +131,45 @@ void ReportAnalysisConnectorWarningBypass(
     const std::string& mime_type,
     const std::string& trigger,
     const std::string& content_transfer_method,
-    DeepScanAccessPoint access_point,
     const int64_t content_size,
+    const safe_browsing::ReferrerChain& referrer_chain,
     const enterprise_connectors::ContentAnalysisResponse& response,
     std::optional<std::u16string> user_justification) {
   DCHECK(std::ranges::all_of(download_digest_sha256, base::IsHexDigit<char>));
-  auto* router =
-      extensions::SafeBrowsingPrivateEventRouterFactory::GetForProfile(profile);
-  if (!router)
+  auto* reporting_event_router =
+      enterprise_connectors::ReportingEventRouterFactory::GetForBrowserContext(
+          profile);
+  if (!reporting_event_router) {
     return;
+  }
 
   for (const auto& result : response.results()) {
     // Only report results with triggered rules.
     if (result.triggered_rules().empty())
       continue;
 
-    router->OnAnalysisConnectorWarningBypassed(
-        url, tab_url, source, destination, file_name, download_digest_sha256,
-        mime_type, trigger, response.request_token(), content_transfer_method,
-        access_point, result, content_size, user_justification);
+    reporting_event_router->OnSensitiveDataEvent(
+        GURL(content_analysis_info.url()), content_analysis_info.tab_url(),
+        source, destination, file_name, download_digest_sha256, mime_type,
+        trigger, response.request_token(), content_transfer_method,
+        /*source_email=*/"", content_analysis_info.GetContentAreaAccountEmail(),
+        user_justification, result, content_size, referrer_chain,
+        content_analysis_info.frame_url_chain(),
+        enterprise_connectors::EventResult::BYPASSED);
   }
-}
-
-std::string DeepScanAccessPointToString(DeepScanAccessPoint access_point) {
-  switch (access_point) {
-    case DeepScanAccessPoint::DOWNLOAD:
-      return "Download";
-    case DeepScanAccessPoint::UPLOAD:
-      return "Upload";
-    case DeepScanAccessPoint::DRAG_AND_DROP:
-      return "DragAndDrop";
-    case DeepScanAccessPoint::PASTE:
-      return "Paste";
-    case DeepScanAccessPoint::PRINT:
-      return "Print";
-    case DeepScanAccessPoint::FILE_TRANSFER:
-      return "FileTransfer";
-  }
-  NOTREACHED();
 }
 
 void RecordDeepScanMetrics(
     bool is_cloud,
-    DeepScanAccessPoint access_point,
+    enterprise_connectors::DeepScanAccessPoint access_point,
     base::TimeDelta duration,
     int64_t total_bytes,
-    const BinaryUploadService::Result& result,
+    const enterprise_connectors::ScanRequestUploadResult& result,
     const enterprise_connectors::ContentAnalysisResponse& response) {
   // Don't record UMA metrics for this result.
-  if (result == BinaryUploadService::Result::UNAUTHORIZED)
+  if (result == enterprise_connectors::ScanRequestUploadResult::kUnauthorized) {
     return;
+  }
   bool dlp_verdict_success = true;
   bool malware_verdict_success = true;
   for (const auto& response_result : response.results()) {
@@ -278,18 +189,20 @@ void RecordDeepScanMetrics(
   std::string result_value = BinaryUploadServiceResultToString(result, success);
 
   // Update |success| so non-SUCCESS results don't log the bytes/sec metric.
-  success &= (result == BinaryUploadService::Result::SUCCESS);
+  success &=
+      (result == enterprise_connectors::ScanRequestUploadResult::kSuccess);
 
   RecordDeepScanMetrics(is_cloud, access_point, duration, total_bytes,
                         result_value, success);
 }
 
-void RecordDeepScanMetrics(bool is_cloud,
-                           DeepScanAccessPoint access_point,
-                           base::TimeDelta duration,
-                           int64_t total_bytes,
-                           const std::string& result,
-                           bool success) {
+void RecordDeepScanMetrics(
+    bool is_cloud,
+    enterprise_connectors::DeepScanAccessPoint access_point,
+    base::TimeDelta duration,
+    int64_t total_bytes,
+    const std::string& result,
+    bool success) {
   // Don't record metrics if the duration is unusable.
   if (duration.InMilliseconds() == 0)
     return;
@@ -358,31 +271,31 @@ SimpleContentAnalysisResponseForTesting(std::optional<bool> dlp_success,
 }
 
 std::string BinaryUploadServiceResultToString(
-    const BinaryUploadService::Result& result,
+    const enterprise_connectors::ScanRequestUploadResult& result,
     bool success) {
   switch (result) {
-    case BinaryUploadService::Result::SUCCESS:
+    case enterprise_connectors::ScanRequestUploadResult::kSuccess:
       if (success)
         return "Success";
       else
         return "FailedToGetVerdict";
-    case BinaryUploadService::Result::UPLOAD_FAILURE:
+    case enterprise_connectors::ScanRequestUploadResult::kUploadFailure:
       return "UploadFailure";
-    case BinaryUploadService::Result::TIMEOUT:
+    case enterprise_connectors::ScanRequestUploadResult::kTimeout:
       return "Timeout";
-    case BinaryUploadService::Result::FILE_TOO_LARGE:
+    case enterprise_connectors::ScanRequestUploadResult::kFileTooLarge:
       return "FileTooLarge";
-    case BinaryUploadService::Result::FAILED_TO_GET_TOKEN:
+    case enterprise_connectors::ScanRequestUploadResult::kFailedToGetToken:
       return "FailedToGetToken";
-    case BinaryUploadService::Result::UNKNOWN:
+    case enterprise_connectors::ScanRequestUploadResult::kUnknown:
       return "Unknown";
-    case BinaryUploadService::Result::UNAUTHORIZED:
+    case enterprise_connectors::ScanRequestUploadResult::kUnauthorized:
       return "";
-    case BinaryUploadService::Result::FILE_ENCRYPTED:
+    case enterprise_connectors::ScanRequestUploadResult::kFileEncrypted:
       return "FileEncrypted";
-    case BinaryUploadService::Result::TOO_MANY_REQUESTS:
+    case enterprise_connectors::ScanRequestUploadResult::kTooManyRequests:
       return "TooManyRequests";
-    case BinaryUploadService::Result::INCOMPLETE_RESPONSE:
+    case enterprise_connectors::ScanRequestUploadResult::kIncompleteResponse:
       return "IncompleteResponse";
   }
 }
@@ -397,7 +310,8 @@ void DecrementCrashKey(ScanningCrashKey key, int delta) {
   ModifyKey(key, -delta);
 }
 
-bool IsConsumerScanRequest(const BinaryUploadService::Request& request) {
+bool IsConsumerScanRequest(
+    const enterprise_connectors::BinaryUploadRequest& request) {
   if (request.cloud_or_local_settings().is_local_analysis()) {
     return false;
   }

@@ -8,39 +8,54 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
+#include "base/feature_list.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
+#include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "base/time/time.h"
+#include "components/os_crypt/async/browser/key_provider.h"
+#include "components/os_crypt/async/browser/os_crypt_async.h"
 #include "components/os_crypt/async/browser/test_utils.h"
+#include "components/os_crypt/async/common/algorithm.mojom.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/signin/internal/identity_manager/fake_profile_oauth2_token_service_delegate.h"
 #include "components/signin/internal/identity_manager/mock_profile_oauth2_token_service_observer.h"
 #include "components/signin/internal/identity_manager/primary_account_manager.h"
 #include "components/signin/internal/identity_manager/profile_oauth2_token_service.h"
+#include "components/signin/internal/identity_manager/token_binding_helper.h"
 #include "components/signin/public/base/account_consistency_method.h"
 #include "components/signin/public/base/device_id_helper.h"
+#include "components/signin/public/base/hybrid_encryption_key.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/base/test_signin_client.h"
 #include "components/signin/public/identity_manager/account_info.h"
+#include "components/signin/public/identity_manager/load_credentials_state.h"
 #include "components/signin/public/webdata/token_service_table.h"
 #include "components/signin/public/webdata/token_web_data.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
+#include "components/unexportable_keys/fake_unexportable_key_service.h"
+#include "components/unexportable_keys/features.h"
+#include "components/unexportable_keys/mock_unexportable_key_service.h"
 #include "components/webdata/common/web_data_service_base.h"
 #include "components/webdata/common/web_database_service.h"
+#include "crypto/kdf.h"
 #include "google_apis/gaia/core_account_id.h"
+#include "google_apis/gaia/gaia_config.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "google_apis/gaia/gaia_urls.h"
@@ -48,6 +63,7 @@
 #include "google_apis/gaia/oauth2_access_token_consumer.h"
 #include "google_apis/gaia/oauth2_access_token_fetcher.h"
 #include "google_apis/gaia/oauth2_access_token_manager_test_util.h"
+#include "google_apis/google_api_keys.h"
 #include "net/http/http_status_code.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/test/test_network_connection_tracker.h"
@@ -56,20 +72,19 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-#include "base/test/test_future.h"
-#include "components/signin/internal/identity_manager/token_binding_helper.h"  // nogncheck
-#include "components/signin/public/base/hybrid_encryption_key.h"
-#include "components/unexportable_keys/fake_unexportable_key_service.h"  // nogncheck
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
+namespace {
 
 using TokenWithBindingKey = TokenServiceTable::TokenWithBindingKey;
+using ::testing::_;
+using ::testing::ElementsAre;
+using ::testing::Eq;
+using ::testing::Field;
+using ::testing::IsEmpty;
+using ::testing::Key;
+using ::testing::SizeIs;
 
-namespace {
 constexpr char kTestTokenDatabase[] = "TestTokenDatabase";
 constexpr char kNoBindingChallenge[] = "";
-
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
 
 struct ExtractCredentialsTestCase {
   struct AccountCredentials {
@@ -82,6 +97,7 @@ struct ExtractCredentialsTestCase {
   AccountCredentials account_before_move;
   std::vector<AccountCredentials> existing_accounts;
   AccountCredentials account_after_move;
+  AccountMoveDecision expected_move_decision;
 };
 
 const ExtractCredentialsTestCase kExtractCredentialsTestCases[] = {
@@ -89,33 +105,64 @@ const ExtractCredentialsTestCase kExtractCredentialsTestCases[] = {
      .account_before_move = {GaiaId("A"), "new_tokenA", {1}},
      .existing_accounts = {{GaiaId("A"), "old_tokenA", {2}},
                            {GaiaId("B"), "old_tokenB", {2}}},
-     .account_after_move = {GaiaId("A"), "old_tokenA", {2}}},
+     .account_after_move = {GaiaId("A"), "old_tokenA", {2}},
+     .expected_move_decision = AccountMoveDecision::kCannotMoveAlreadyExists},
     {.test_suffix = "NotMovedKeyConflictExistingUnbound",
      .account_before_move = {GaiaId("A"), "new_tokenA", {1}},
      .existing_accounts = {{GaiaId("A"), "old_tokenA"},
                            {GaiaId("B"), "old_tokenB", {2}}},
-     .account_after_move = {GaiaId("A"), "old_tokenA"}},
+     .account_after_move = {GaiaId("A"), "old_tokenA"},
+     .expected_move_decision = AccountMoveDecision::kCannotMoveAlreadyExists},
     {.test_suffix = "MovedBoundOverridesExisting",
      .account_before_move = {GaiaId("A"), "new_tokenA", {1}},
      .existing_accounts = {{GaiaId("A"), "old_tokenA", {2}},
                            {GaiaId("B"), "old_tokenB"}},
-     .account_after_move = {GaiaId("A"), "new_tokenA", {1}}},
+     .account_after_move = {GaiaId("A"), "new_tokenA", {1}},
+     .expected_move_decision = AccountMoveDecision::kCanMoveWithRefreshToken},
     {.test_suffix = "MovedUnboundOverridesExisting",
      .account_before_move = {GaiaId("A"), "new_tokenA"},
      .existing_accounts = {{GaiaId("A"), "old_tokenA", {2}},
                            {GaiaId("B"), "old_tokenB", {2}}},
-     .account_after_move = {GaiaId("A"), "new_tokenA"}},
+     .account_after_move = {GaiaId("A"), "new_tokenA"},
+     .expected_move_decision = AccountMoveDecision::kCanMoveWithRefreshToken},
     {.test_suffix = "MovedBoundNoExisting",
      .account_before_move = {GaiaId("A"), "new_tokenA", {1}},
      .existing_accounts = {{GaiaId("B"), "old_tokenB"}},
-     .account_after_move = {GaiaId("A"), "new_tokenA", {1}}},
+     .account_after_move = {GaiaId("A"), "new_tokenA", {1}},
+     .expected_move_decision = AccountMoveDecision::kCanMoveWithRefreshToken},
     {.test_suffix = "MovedWithoutTokenKeyConflictNoExisting",
      .account_before_move = {GaiaId("A"), "new_tokenA", {1}},
      .existing_accounts = {{GaiaId("B"), "old_tokenB", {2}}},
-     .account_after_move = {GaiaId("A"), GaiaConstants::kInvalidRefreshToken}},
+     .account_after_move = {GaiaId("A"), GaiaConstants::kInvalidRefreshToken},
+     .expected_move_decision =
+         AccountMoveDecision::kCannotMoveInsertWithoutRefreshToken},
 };
 
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
+// A test key provider that takes a name and produces a deterministic key based
+// on that name.
+class TestKeyProvider : public os_crypt_async::KeyProvider {
+ public:
+  explicit TestKeyProvider(const std::string& name, bool use_for_encryption)
+      : name_(name), use_for_encryption_(use_for_encryption) {}
+
+ private:
+  void GetKey(KeyCallback callback) final {
+    std::move(callback).Run(
+        name_, os_crypt_async::Encryptor::Key(
+                   crypto::kdf::Hkdf<
+                       os_crypt_async::Encryptor::Key::kAES256GCMKeySize>(
+                       crypto::hash::kSha256, base::as_byte_span(name_),
+                       /*salt=*/{}, /*info=*/{}),
+                   os_crypt_async::mojom::Algorithm::kAES256GCM));
+  }
+
+  bool UseForEncryption() final { return use_for_encryption_; }
+  bool IsCompatibleWithOsCryptSync() final { return false; }
+
+  const std::string name_;
+  const bool use_for_encryption_;
+};
+
 }  // namespace
 
 class MutableProfileOAuth2TokenServiceDelegateTest
@@ -124,26 +171,11 @@ class MutableProfileOAuth2TokenServiceDelegateTest
       public ProfileOAuth2TokenServiceObserver,
       public WebDataServiceConsumer {
  public:
-  MutableProfileOAuth2TokenServiceDelegateTest()
-      : task_environment_(
-            base::test::TaskEnvironment::MainThreadType::UI,
-            base::test::TaskEnvironment::ThreadPoolExecutionMode::ASYNC),
-        os_crypt_(os_crypt_async::GetTestOSCryptAsyncForTesting(
-            /*is_sync_for_unittests=*/true)),
-        access_token_success_count_(0),
-        access_token_failure_count_(0),
-        access_token_failure_(GoogleServiceAuthError::NONE),
-        token_available_count_(0),
-        token_revoked_count_(0),
-        tokens_loaded_count_(0),
-        end_batch_changes_(0),
-        auth_error_changed_count_(0),
-        revoke_all_tokens_on_load_(RevokeAllTokensOnLoad::kNo) {}
-
   void SetUp() override {
     ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
     AccountTrackerService::RegisterPrefs(pref_service_.registry());
     PrimaryAccountManager::RegisterProfilePrefs(pref_service_.registry());
+    ProfileOAuth2TokenService::RegisterProfilePrefs(pref_service_.registry());
     client_ = std::make_unique<TestSigninClient>(&pref_service_);
     client_->GetTestURLLoaderFactory()->AddResponse(
         GaiaUrls::GetInstance()->oauth2_revoke_url().spec(), "");
@@ -167,25 +199,34 @@ class MutableProfileOAuth2TokenServiceDelegateTest
     base::RunLoop().RunUntilIdle();
   }
 
-  void LoadTokenDatabase() {
+  // Supply an `os_crypt_override` if the caller wishes to override the default
+  // one. The `os_crypt_override` must remain valid until the
+  // `UnloadTokenDatabase` call is made.
+  void LoadTokenDatabase(
+      os_crypt_async::OSCryptAsync* os_crypt_override = nullptr) {
     scoped_refptr<WebDatabaseService> web_database = new WebDatabaseService(
         temp_dir_.GetPath().AppendASCII(kTestTokenDatabase),
         base::SingleThreadTaskRunner::GetCurrentDefault(),
         base::SingleThreadTaskRunner::GetCurrentDefault());
     web_database->AddTable(std::make_unique<TokenServiceTable>());
-    web_database->LoadDatabase(os_crypt_.get());
+    web_database->LoadDatabase(os_crypt_override ? os_crypt_override
+                                                 : os_crypt_.get());
     token_web_data_ = new TokenWebData(
         web_database, base::SingleThreadTaskRunner::GetCurrentDefault());
     token_web_data_->Init(base::NullCallback());
   }
 
+  // "/GetToken" is a default endpoint for issuing access tokens.
   void AddSuccessfulOAuthTokenResponse() {
     client_->GetTestURLLoaderFactory()->AddResponse(
         GaiaUrls::GetInstance()->oauth2_token_url().spec(),
         GetValidTokenResponse("token", 3600));
   }
 
-  void AddSuccessfulBoundTokenResponse() {
+  // "/IssueToken" is an endpoint for issuing access tokens used with bound
+  // refresh tokens or when `switches::kUseIssueTokenToFetchAccessTokens` is
+  // enabled.
+  void AddSuccessfulIssueTokenResponse() {
     client_->GetTestURLLoaderFactory()->AddResponse(
         GaiaUrls::GetInstance()->oauth2_issue_token_url().spec(),
         GetValidBoundTokenResponse("access_token", base::Seconds(3600),
@@ -194,19 +235,13 @@ class MutableProfileOAuth2TokenServiceDelegateTest
 
   std::unique_ptr<MutableProfileOAuth2TokenServiceDelegate>
   CreateOAuth2ServiceDelegate(
-      signin::AccountConsistencyMethod account_consistency
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-      ,
-      std::unique_ptr<TokenBindingHelper> token_binding_helper = nullptr
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-  ) {
+      signin::AccountConsistencyMethod account_consistency,
+      std::unique_ptr<TokenBindingHelper> token_binding_helper = nullptr) {
     return std::make_unique<MutableProfileOAuth2TokenServiceDelegate>(
         client_.get(), &account_tracker_service_,
         network::TestNetworkConnectionTracker::GetInstance(), token_web_data_,
         account_consistency, revoke_all_tokens_on_load_,
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
         std::move(token_binding_helper),
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
         MutableProfileOAuth2TokenServiceDelegate::FixRequestErrorCallback());
   }
 
@@ -230,10 +265,13 @@ class MutableProfileOAuth2TokenServiceDelegateTest
   void OnWebDataServiceRequestDone(
       WebDataServiceBase::Handle h,
       std::unique_ptr<WDTypedResult> result) override {
-    DCHECK(!token_web_data_result_);
-    DCHECK_EQ(TOKEN_RESULT, result->GetType());
-    token_web_data_result_.reset(
-        static_cast<WDResult<TokenResult>*>(result.release()));
+    CHECK(!token_web_data_result_.IsReady())
+        << "Call `token_web_data_result_.Clear()` before scheduling a new "
+           "request";
+    CHECK(result);
+    CHECK_EQ(TOKEN_RESULT, result->GetType());
+    token_web_data_result_.SetValue(base::WrapUnique(
+        static_cast<WDResult<TokenResult>*>(result.release())));
   }
 
   // OAuth2AccessTokenConusmer implementation
@@ -332,7 +370,10 @@ class MutableProfileOAuth2TokenServiceDelegateTest
   }
 
  protected:
-  base::test::TaskEnvironment task_environment_;
+  base::test::TaskEnvironment task_environment_{
+      base::test::TaskEnvironment::MainThreadType::UI,
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME,
+      base::test::TaskEnvironment::ThreadPoolExecutionMode::ASYNC};
   std::unique_ptr<TestSigninClient> client_;
   std::unique_ptr<MutableProfileOAuth2TokenServiceDelegate>
       oauth2_service_delegate_;
@@ -343,18 +384,21 @@ class MutableProfileOAuth2TokenServiceDelegateTest
   sync_preferences::TestingPrefServiceSyncable pref_service_;
   AccountTrackerService account_tracker_service_;
   base::ScopedTempDir temp_dir_;
-  std::unique_ptr<os_crypt_async::OSCryptAsync> os_crypt_;
+  std::unique_ptr<os_crypt_async::OSCryptAsync> os_crypt_{
+      os_crypt_async::GetTestOSCryptAsyncForTesting(
+          /*is_sync_for_unittests=*/true)};
   scoped_refptr<TokenWebData> token_web_data_;
-  std::unique_ptr<WDResult<TokenResult>> token_web_data_result_;
-  int access_token_success_count_;
-  int access_token_failure_count_;
-  GoogleServiceAuthError access_token_failure_;
-  int token_available_count_;
-  int token_revoked_count_;
-  int tokens_loaded_count_;
-  int end_batch_changes_;
-  int auth_error_changed_count_;
-  RevokeAllTokensOnLoad revoke_all_tokens_on_load_;
+  base::test::TestFuture<std::unique_ptr<WDResult<TokenResult>>>
+      token_web_data_result_;
+  int access_token_success_count_ = 0;
+  int access_token_failure_count_ = 0;
+  GoogleServiceAuthError access_token_failure_{GoogleServiceAuthError::NONE};
+  int token_available_count_ = 0;
+  int token_revoked_count_ = 0;
+  int tokens_loaded_count_ = 0;
+  int end_batch_changes_ = 0;
+  int auth_error_changed_count_ = 0;
+  RevokeAllTokensOnLoad revoke_all_tokens_on_load_ = RevokeAllTokensOnLoad::kNo;
   std::unique_ptr<base::RunLoop> refresh_tokens_loaded_loop_{
       std::make_unique<base::RunLoop>()};
   std::unique_ptr<base::RunLoop> get_token_completed_loop_{
@@ -374,8 +418,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, PersistenceDBUpgrade) {
   AddAuthTokenManually("kObfuscatedGaiaId", "primaryLegacyRefreshToken");
 
   // Force LoadCredentials.
-  oauth2_service_delegate_->LoadCredentials(primary_account_id,
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(primary_account_id);
   WaitForRefreshTokensLoaded();
 
   // 1. Legacy tokens get all discarded.
@@ -428,6 +471,104 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
 }
 
 TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
+       UpdateCredentialsClearsUnreadableTokens) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
+  oauth2_service_delegate_->LoadCredentials(
+      /*primary_account_id=*/CoreAccountId());
+  WaitForRefreshTokensLoaded();
+  oauth2_service_delegate_->set_load_credentials_state(
+      signin::LoadCredentialsState::
+          LOAD_CREDENTIALS_FINISHED_WITH_DECRYPT_ERRORS);
+
+  // Simulate unreadable tokens in the database by adding them after the
+  // delegate completed database load.
+  CoreAccountId account_a = CoreAccountId::FromGaiaId(GaiaId("a"));
+  CoreAccountId account_b = CoreAccountId::FromGaiaId(GaiaId("b"));
+  AddAuthTokenManually("AccountId-" + account_a.ToString(), "refresh_token");
+  AddAuthTokenManually("AccountId-" + account_b.ToString(), "refresh_token");
+
+  // Update credentials for account "a". This should trigger the cleanup of
+  // unreadable tokens.
+  oauth2_service_delegate_->UpdateCredentials(account_a, "new_token_a");
+  EXPECT_THAT(oauth2_service_delegate_->GetAccounts(), SizeIs(1));
+
+  // Verify that token "b" has been removed from the database.
+  token_web_data_->GetAllTokens(this);
+  EXPECT_THAT(token_web_data_result_.Get()->GetValue().tokens,
+              ElementsAre(Key("AccountId-a")));
+
+  // Add a new account to the DB to verify that the cleanup happens only once
+  // per delegate lifetime.
+  CoreAccountId account_c = CoreAccountId::FromGaiaId(GaiaId("c"));
+  AddAuthTokenManually("AccountId-" + account_c.ToString(), "refresh_token");
+  oauth2_service_delegate_->UpdateCredentials(account_a, "newest_token_a");
+  token_web_data_result_.Clear();
+  token_web_data_->GetAllTokens(this);
+  EXPECT_THAT(token_web_data_result_.Get()->GetValue().tokens,
+              ElementsAre(Key("AccountId-a"), Key("AccountId-c")));
+}
+
+// This test is similar to `UpdateCredentialsCleansUnreadableTokens` but it
+// doesn't modify the `load_credentials_state()`, so that the cleaning doesn't
+// actually happens.
+TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
+       UpdateCredentialsWithNoErrorDoesNotClearUnreadableTokens) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
+  oauth2_service_delegate_->LoadCredentials(
+      /*primary_account_id=*/CoreAccountId());
+  WaitForRefreshTokensLoaded();
+  EXPECT_EQ(
+      oauth2_service_delegate_->load_credentials_state(),
+      signin::LoadCredentialsState::LOAD_CREDENTIALS_FINISHED_WITH_SUCCESS);
+
+  // Simulate unreadable tokens in the database by adding them after the
+  // delegate completed database load.
+  CoreAccountId account_a = CoreAccountId::FromGaiaId(GaiaId("a"));
+  CoreAccountId account_b = CoreAccountId::FromGaiaId(GaiaId("b"));
+  AddAuthTokenManually("AccountId-" + account_a.ToString(), "refresh_token");
+  AddAuthTokenManually("AccountId-" + account_b.ToString(), "refresh_token");
+
+  oauth2_service_delegate_->UpdateCredentials(account_a, "new_token_a");
+  EXPECT_THAT(oauth2_service_delegate_->GetAccounts(), SizeIs(1));
+
+  // Verify that token "b" has not been removed from the database.
+  token_web_data_->GetAllTokens(this);
+  EXPECT_THAT(token_web_data_result_.Get()->GetValue().tokens,
+              ElementsAre(Key("AccountId-a"), Key("AccountId-b")));
+}
+
+TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
+       UpdateCredentialsBeforeLoadCompletesDoesNotClearUnreadableTokens) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
+
+  // Populate the database with some tokens.
+  CoreAccountId account_a = CoreAccountId::FromGaiaId(GaiaId("a"));
+  CoreAccountId account_b = CoreAccountId::FromGaiaId(GaiaId("b"));
+  AddAuthTokenManually("AccountId-" + account_a.ToString(), "refresh_token");
+  AddAuthTokenManually("AccountId-" + account_b.ToString(), "refresh_token");
+
+  CoreAccountId account_c = CoreAccountId::FromGaiaId(GaiaId("c"));
+  // Add new credentials before the database load completes. This should not
+  // trigger the cleanup of unreadable tokens.
+  oauth2_service_delegate_->UpdateCredentials(account_c, "new_token_c");
+  EXPECT_THAT(oauth2_service_delegate_->GetAccounts(), SizeIs(1));
+
+  oauth2_service_delegate_->LoadCredentials(
+      /*primary_account_id=*/CoreAccountId());
+  WaitForRefreshTokensLoaded();
+  oauth2_service_delegate_->set_load_credentials_state(
+      signin::LoadCredentialsState::
+          LOAD_CREDENTIALS_FINISHED_WITH_DECRYPT_ERRORS);
+
+  // Verify that all three tokens are available now.
+  EXPECT_THAT(oauth2_service_delegate_->GetAccounts(), SizeIs(3));
+
+  // Verify that a database contains all tokens.
+  token_web_data_->GetAllTokens(this);
+  EXPECT_THAT(token_web_data_result_.Get()->GetValue().tokens, SizeIs(3));
+}
+
+TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
        LoadCredentialsStateEmptyPrimaryAccountId) {
   InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDisabled);
   // Verify DB is clean.
@@ -435,8 +576,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
 
   EXPECT_EQ(signin::LoadCredentialsState::LOAD_CREDENTIALS_NOT_STARTED,
             oauth2_service_delegate_->load_credentials_state());
-  oauth2_service_delegate_->LoadCredentials(CoreAccountId(),
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(CoreAccountId());
   WaitForRefreshTokensLoaded();
   EXPECT_EQ(
       signin::LoadCredentialsState::LOAD_CREDENTIALS_FINISHED_WITH_SUCCESS,
@@ -477,8 +617,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
 
   AddAuthTokenManually("AccountId-" + account1.ToString(), "refresh_token");
   AddAuthTokenManually("AccountId-" + account2.ToString(), "refresh_token");
-  oauth2_service_delegate_->LoadCredentials(CoreAccountId(),
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(CoreAccountId());
   WaitForRefreshTokensLoaded();
 
   EXPECT_EQ(1, tokens_loaded_count_);
@@ -508,7 +647,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
   // Perform a load from an empty DB.
   EXPECT_EQ(signin::LoadCredentialsState::LOAD_CREDENTIALS_NOT_STARTED,
             oauth2_service_delegate_->load_credentials_state());
-  oauth2_service_delegate_->LoadCredentials(account_id, /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(account_id);
   EXPECT_EQ(signin::LoadCredentialsState::LOAD_CREDENTIALS_IN_PROGRESS,
             oauth2_service_delegate_->load_credentials_state());
   WaitForRefreshTokensLoaded();
@@ -546,7 +685,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
   EXPECT_EQ(2, auth_error_changed_count_);
   ResetObserverCounts();
 
-  oauth2_service_delegate_->LoadCredentials(account_id, /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(account_id);
   EXPECT_EQ(signin::LoadCredentialsState::LOAD_CREDENTIALS_IN_PROGRESS,
             oauth2_service_delegate_->load_credentials_state());
   WaitForRefreshTokensLoaded();
@@ -588,8 +727,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
   // Perform a load from an empty DB.
   EXPECT_EQ(signin::LoadCredentialsState::LOAD_CREDENTIALS_NOT_STARTED,
             oauth2_service_delegate_->load_credentials_state());
-  oauth2_service_delegate_->LoadCredentials(CoreAccountId(),
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(CoreAccountId());
   EXPECT_EQ(signin::LoadCredentialsState::LOAD_CREDENTIALS_IN_PROGRESS,
             oauth2_service_delegate_->load_credentials_state());
   WaitForRefreshTokensLoaded();
@@ -613,8 +751,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
   EXPECT_EQ(2, auth_error_changed_count_);
   ResetObserverCounts();
 
-  oauth2_service_delegate_->LoadCredentials(CoreAccountId(),
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(CoreAccountId());
   EXPECT_EQ(signin::LoadCredentialsState::LOAD_CREDENTIALS_IN_PROGRESS,
             oauth2_service_delegate_->load_credentials_state());
   WaitForRefreshTokensLoaded();
@@ -648,7 +785,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
 
   InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDisabled);
   oauth2_service_delegate_->LoadCredentials(
-      /*primary_account_id=*/CoreAccountId(), /*is_syncing=*/false);
+      /*primary_account_id=*/CoreAccountId());
   WaitForRefreshTokensLoaded();
 
   // No tokens were loaded.
@@ -660,9 +797,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
 
   // Handle to the request reading tokens from database.
   token_web_data_->GetAllTokens(this);
-  base::RunLoop().RunUntilIdle();
-  ASSERT_TRUE(token_web_data_result_.get());
-  ASSERT_EQ(0u, token_web_data_result_->GetValue().tokens.size());
+  ASSERT_EQ(token_web_data_result_.Get()->GetValue().tokens.size(), 0u);
 }
 
 // Tests that calling UpdateCredentials revokes the old token, without sending
@@ -837,7 +972,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
   // This will be fired from UpdateCredentials.
   EXPECT_CALL(observer,
               OnAuthErrorChanged(
-                  ::testing::_, GoogleServiceAuthError::AuthErrorNone(),
+                  _, GoogleServiceAuthError::AuthErrorNone(),
                   signin_metrics::SourceForRefreshTokenOperation::kUnknown))
       .Times(2);
   oauth2_service_delegate_->UpdateCredentials(account_id1, "refresh_token1");
@@ -861,6 +996,80 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
             GoogleServiceAuthError::NONE);
 
   oauth2_service_delegate_->RemoveObserver(&observer);
+}
+
+TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
+       LoadTokenWithInvalidAccountId) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
+  std::map<std::string, TokenWithBindingKey> tokens;
+  // Account ID without the "AccountId-" prefix.
+  tokens["invalid_account_id"] = TokenWithBindingKey("refresh_token");
+
+  base::HistogramTester histogram_tester;
+  oauth2_service_delegate_->LoadAllCredentialsIntoMemory(tokens);
+
+  EXPECT_THAT(oauth2_service_delegate_->GetAccounts(), IsEmpty());
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.LoadTokenFromDB",
+      LoadTokenFromDBStatus::kTokenRevokedInvalidAccountId, 1);
+}
+
+TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
+       LoadTokenWithInvalidCharacters) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
+  std::map<std::string, TokenWithBindingKey> tokens;
+  const CoreAccountId account_id =
+      CoreAccountId::FromGaiaId(GaiaId("account_id"));
+  // Token with a non-printable character.
+  tokens["AccountId-account_id"] = TokenWithBindingKey("invalid\ntoken");
+
+  base::HistogramTester histogram_tester;
+  oauth2_service_delegate_->LoadAllCredentialsIntoMemory(tokens);
+
+  EXPECT_THAT(oauth2_service_delegate_->GetAccounts(), IsEmpty());
+  EXPECT_FALSE(oauth2_service_delegate_->RefreshTokenIsAvailable(account_id));
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.LoadTokenFromDB",
+      LoadTokenFromDBStatus::kTokenRevokedInvalidTokenCharacters, 1);
+
+  // Verify that the token is removed from the database.
+  token_web_data_->GetAllTokens(this);
+  EXPECT_THAT(token_web_data_result_.Get()->GetValue().tokens, SizeIs(0));
+}
+
+TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
+       LoadPrimaryTokenWithInvalidCharacters) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
+  std::map<std::string, TokenWithBindingKey> tokens;
+  const CoreAccountId account_id =
+      CoreAccountId::FromGaiaId(GaiaId("account_id"));
+  // Token with a non-printable character.
+  tokens["AccountId-account_id"] = TokenWithBindingKey("invalid\ntoken");
+
+  oauth2_service_delegate_->loading_primary_account_id_ = account_id;
+
+  base::HistogramTester histogram_tester;
+  oauth2_service_delegate_->LoadAllCredentialsIntoMemory(tokens);
+
+  // Primary account must be kept.
+  EXPECT_THAT(oauth2_service_delegate_->GetAccounts(), ElementsAre(account_id));
+  EXPECT_TRUE(oauth2_service_delegate_->RefreshTokenIsAvailable(account_id));
+  EXPECT_EQ(oauth2_service_delegate_->GetRefreshToken(account_id),
+            GaiaConstants::kInvalidRefreshToken);
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.LoadTokenFromDB",
+      LoadTokenFromDBStatus::kTokenRevokedInvalidTokenCharacters, 1);
+
+  // Verify that the token is updated to invalid in the database.
+  token_web_data_->GetAllTokens(this);
+  EXPECT_THAT(
+      token_web_data_result_.Get()->GetValue().tokens,
+      ElementsAre(Pair("AccountId-account_id",
+                       Field(&TokenWithBindingKey::token,
+                             Eq(GaiaConstants::kInvalidRefreshToken)))));
 }
 
 TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, LoadInvalidToken) {
@@ -1026,11 +1235,94 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, GetAccounts) {
   EXPECT_EQ(1, count(accounts.begin(), accounts.end(), account_id1));
 }
 
-TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, FetchPersistentError) {
+// Tests the access token fetcher choice without any test overrides. The choice
+// depends on whether the build uses official Google Chrome API keys or not.
+TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, AccessTokenFetchSuccess) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
+
+  const CoreAccountId account_id = account_tracker_service_.SeedAccountInfo(
+      GaiaId("account_id"), "test@google.com");
+
+  oauth2_service_delegate_->UpdateCredentials(
+      account_id, "refresh_token",
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown);
+
+  if (google_apis::IsGoogleChromeAPIKeyUsed()) {
+    // "/IssueToken" should be used in the official builds.
+    AddSuccessfulIssueTokenResponse();
+  } else {
+    // "/GetToken" is used as a fallback in non-official builds.
+    AddSuccessfulOAuthTokenResponse();
+  }
+
+  EXPECT_EQ(0, access_token_success_count_);
+  EXPECT_EQ(0, access_token_failure_count_);
+  std::unique_ptr<OAuth2AccessTokenFetcher> fetcher =
+      oauth2_service_delegate_->CreateAccessTokenFetcher(
+          account_id, oauth2_service_delegate_->GetURLLoaderFactory(), this,
+          kNoBindingChallenge);
+  fetcher->Start("foo", "bar", {"scope"});
+  WaitForGetTokenCompleted();
+  EXPECT_EQ(1, access_token_success_count_);
+  EXPECT_EQ(0, access_token_failure_count_);
+}
+
+class MutableProfileOAuth2TokenServiceDelegateAccessTokenFetchTest
+    : public MutableProfileOAuth2TokenServiceDelegateTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  MutableProfileOAuth2TokenServiceDelegateAccessTokenFetchTest() {
+    // Use `GaiaConfig` to force the choice of the access token endpoint.
+    auto config_dict = base::DictValue().SetByDottedPath(
+        "flags.enable_issue_token_fetch", ShouldUseIssueToken());
+    scoped_config_override_ = GaiaConfig::SetScopedConfigForTesting(
+        std::make_unique<GaiaConfig>(std::move(config_dict)));
+  }
+
+  void AddSuccessfulAccessTokenResponse() {
+    if (ShouldUseIssueToken()) {
+      AddSuccessfulIssueTokenResponse();
+    } else {
+      AddSuccessfulOAuthTokenResponse();
+    }
+  }
+
+  bool ShouldUseIssueToken() { return GetParam(); }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_{
+      switches::kUseIssueTokenToFetchAccessTokens};
+  base::ScopedClosureRunner scoped_config_override_;
+};
+
+TEST_P(MutableProfileOAuth2TokenServiceDelegateAccessTokenFetchTest,
+       FetchSuccess) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
+  const CoreAccountId account_id = account_tracker_service_.SeedAccountInfo(
+      GaiaId("account_id"), "test@google.com");
+  oauth2_service_delegate_->UpdateCredentials(
+      account_id, "refresh_token",
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown);
+
+  AddSuccessfulAccessTokenResponse();
+
+  EXPECT_EQ(0, access_token_success_count_);
+  EXPECT_EQ(0, access_token_failure_count_);
+  std::unique_ptr<OAuth2AccessTokenFetcher> fetcher =
+      oauth2_service_delegate_->CreateAccessTokenFetcher(
+          account_id, oauth2_service_delegate_->GetURLLoaderFactory(), this,
+          kNoBindingChallenge);
+  fetcher->Start("foo", "bar", {"scope"});
+  WaitForGetTokenCompleted();
+  EXPECT_EQ(1, access_token_success_count_);
+  EXPECT_EQ(0, access_token_failure_count_);
+}
+
+TEST_P(MutableProfileOAuth2TokenServiceDelegateAccessTokenFetchTest,
+       FetchPersistentError) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
   const CoreAccountId account_id =
       CoreAccountId::FromGaiaId(GaiaId("account_id"));
-
-  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDisabled);
   oauth2_service_delegate_->UpdateCredentials(account_id, "refreshToken");
   EXPECT_EQ(GoogleServiceAuthError::AuthErrorNone(),
             oauth2_service_delegate_->GetAuthError(account_id));
@@ -1042,7 +1334,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, FetchPersistentError) {
             oauth2_service_delegate_->GetAuthError(account_id));
 
   // Create a "success" fetch we don't expect to get called.
-  AddSuccessfulOAuthTokenResponse();
+  AddSuccessfulAccessTokenResponse();
 
   EXPECT_EQ(0, access_token_success_count_);
   EXPECT_EQ(0, access_token_failure_count_);
@@ -1058,11 +1350,11 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, FetchPersistentError) {
   EXPECT_EQ(1, access_token_failure_count_);
 }
 
-TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, RetryBackoff) {
+TEST_P(MutableProfileOAuth2TokenServiceDelegateAccessTokenFetchTest,
+       RetryBackoff) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
   const CoreAccountId account_id =
       CoreAccountId::FromGaiaId(GaiaId("account_id"));
-
-  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDisabled);
   oauth2_service_delegate_->UpdateCredentials(account_id, "refreshToken");
   EXPECT_EQ(GoogleServiceAuthError::AuthErrorNone(),
             oauth2_service_delegate_->GetAuthError(account_id));
@@ -1073,7 +1365,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, RetryBackoff) {
             oauth2_service_delegate_->GetAuthError(account_id));
 
   // Create a "success" fetch we don't expect to get called just yet.
-  AddSuccessfulOAuthTokenResponse();
+  AddSuccessfulAccessTokenResponse();
 
   // Transient error will repeat until backoff period expires.
   EXPECT_EQ(0, access_token_success_count_);
@@ -1105,8 +1397,9 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, RetryBackoff) {
   EXPECT_EQ(1, access_token_failure_count_);
 }
 
-TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, ResetBackoff) {
-  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDisabled);
+TEST_P(MutableProfileOAuth2TokenServiceDelegateAccessTokenFetchTest,
+       ResetBackoff) {
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
   const CoreAccountId account_id =
       CoreAccountId::FromGaiaId(GaiaId("account_id"));
   oauth2_service_delegate_->UpdateCredentials(account_id, "refreshToken");
@@ -1119,7 +1412,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, ResetBackoff) {
             oauth2_service_delegate_->GetAuthError(account_id));
 
   // Create a "success" fetch we don't expect to get called just yet.
-  AddSuccessfulOAuthTokenResponse();
+  AddSuccessfulAccessTokenResponse();
 
   // Transient error will repeat until backoff period expires.
   EXPECT_EQ(0, access_token_success_count_);
@@ -1137,7 +1430,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, ResetBackoff) {
 
   // Notify of network change and ensure that request now runs.
   oauth2_service_delegate_->OnConnectionChanged(
-      network::mojom::ConnectionType::CONNECTION_WIFI);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_WIFI);
   std::unique_ptr<OAuth2AccessTokenFetcher> fetcher2 =
       oauth2_service_delegate_->CreateAccessTokenFetcher(
           account_id, oauth2_service_delegate_->GetURLLoaderFactory(), this,
@@ -1147,6 +1440,12 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, ResetBackoff) {
   EXPECT_EQ(1, access_token_success_count_);
   EXPECT_EQ(1, access_token_failure_count_);
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    MutableProfileOAuth2TokenServiceDelegateAccessTokenFetchTest,
+    testing::Bool(),
+    [](const auto& info) { return info.param ? "IssueToken" : "GetToken"; });
 
 TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
        LoadPrimaryAccountOnlyWhenAccountConsistencyDisabled) {
@@ -1163,8 +1462,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
                        "refresh_token");
   AddAuthTokenManually("AccountId-" + secondary_account.ToString(),
                        "refresh_token");
-  oauth2_service_delegate_->LoadCredentials(primary_account,
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(primary_account);
   WaitForRefreshTokensLoaded();
 
   EXPECT_EQ(1, tokens_loaded_count_);
@@ -1241,13 +1539,12 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
 
   {
     testing::InSequence sequence;
-    // `OnAuthErrorChanged()` is called *before* `OnRefreshTokenAvailable()`
-    // after adding a new account on Desktop.
-    EXPECT_CALL(
-        observer,
-        OnAuthErrorChanged(account_id, GoogleServiceAuthError::AuthErrorNone(),
-                           testing::_));
     EXPECT_CALL(observer, OnRefreshTokenAvailable(account_id));
+    // `OnAuthErrorChanged()` is called after `OnRefreshTokenAvailable()`
+    // after adding a new account on Desktop.
+    EXPECT_CALL(observer,
+                OnAuthErrorChanged(account_id,
+                                   GoogleServiceAuthError::AuthErrorNone(), _));
     EXPECT_CALL(observer, OnEndBatchChanges());
     oauth2_service_delegate_->UpdateCredentials(account_id, "first_token");
     testing::Mock::VerifyAndClearExpectations(&observer);
@@ -1255,10 +1552,11 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
 
   {
     testing::InSequence sequence;
-    // `OnAuthErrorChanged()` is not called when a token is updated without
-    // changing its error state.
-    EXPECT_CALL(observer, OnAuthErrorChanged).Times(0);
     EXPECT_CALL(observer, OnRefreshTokenAvailable(account_id));
+    // `OnAuthErrorChanged()` is also called when a token is updated.
+    EXPECT_CALL(observer,
+                OnAuthErrorChanged(account_id,
+                                   GoogleServiceAuthError::AuthErrorNone(), _));
     EXPECT_CALL(observer, OnEndBatchChanges());
 
     oauth2_service_delegate_->UpdateCredentials(account_id, "second_token");
@@ -1297,16 +1595,17 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, GetAuthError) {
             oauth2_service_delegate_->GetAuthError(account_id_2));
 }
 
-// Checks that OnAuthErrorChanged() is called before OnRefreshTokenAvailable,
-// and that the error state is correctly available from within both calls.
+// Checks that the error state is correctly available from within both
+// `OnAuthErrorChanged()` and `OnRefreshTokenAvailable()` observer events.
 // Regression test for https://crbug.com/824791.
 TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
-       InvalidTokenObserverCallsOrdering) {
+       TokenUpdateDoesntExposeIntermediateState) {
   class TokenServiceErrorObserver : public ProfileOAuth2TokenServiceObserver {
    public:
     explicit TokenServiceErrorObserver(
-        MutableProfileOAuth2TokenServiceDelegate* delegate)
-        : delegate_(delegate) {}
+        MutableProfileOAuth2TokenServiceDelegate* delegate) {
+      scoped_observation_.Observe(delegate);
+    }
 
     TokenServiceErrorObserver(const TokenServiceErrorObserver&) = delete;
     TokenServiceErrorObserver& operator=(const TokenServiceErrorObserver&) =
@@ -1317,9 +1616,8 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
         const GoogleServiceAuthError& auth_error,
         signin_metrics::SourceForRefreshTokenOperation source) override {
       error_changed_ = true;
-      EXPECT_FALSE(token_available_)
-          << "OnAuthErrorChanged() should be called first";
-      EXPECT_EQ(auth_error, delegate_->GetAuthError(account_id));
+      EXPECT_EQ(auth_error,
+                scoped_observation_.GetSource()->GetAuthError(account_id));
       CheckTokenState(account_id);
       EXPECT_EQ(signin_metrics::SourceForRefreshTokenOperation::
                     kDiceResponseHandler_Signout,
@@ -1328,21 +1626,22 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
 
     void OnRefreshTokenAvailable(const CoreAccountId& account_id) override {
       token_available_ = true;
-      EXPECT_TRUE(error_changed_)
-          << "OnAuthErrorChanged() should be called first";
       CheckTokenState(account_id);
     }
 
     void CheckTokenState(const CoreAccountId& account_id) {
       EXPECT_EQ("account_id", account_id.ToString());
-      EXPECT_TRUE(delegate_->RefreshTokenIsAvailable(account_id));
+      EXPECT_TRUE(
+          scoped_observation_.GetSource()->RefreshTokenIsAvailable(account_id));
       EXPECT_EQ(GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
                     GoogleServiceAuthError::InvalidGaiaCredentialsReason::
                         CREDENTIALS_REJECTED_BY_CLIENT),
-                delegate_->GetAuthError(account_id));
+                scoped_observation_.GetSource()->GetAuthError(account_id));
     }
 
-    raw_ptr<MutableProfileOAuth2TokenServiceDelegate> delegate_;
+    base::ScopedObservation<MutableProfileOAuth2TokenServiceDelegate,
+                            ProfileOAuth2TokenServiceObserver>
+        scoped_observation_{this};
     bool error_changed_ = false;
     bool token_available_ = false;
   };
@@ -1350,7 +1649,6 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
   InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDisabled);
   TokenServiceErrorObserver token_service_observer(
       oauth2_service_delegate_.get());
-  oauth2_service_delegate_->AddObserver(&token_service_observer);
   oauth2_service_delegate_->UpdateCredentials(
       CoreAccountId::FromGaiaId(GaiaId("account_id")),
       GaiaConstants::kInvalidRefreshToken,
@@ -1358,14 +1656,13 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
           kDiceResponseHandler_Signout);
   EXPECT_TRUE(token_service_observer.token_available_);
   EXPECT_TRUE(token_service_observer.error_changed_);
-  oauth2_service_delegate_->RemoveObserver(&token_service_observer);
 }
 
 // Checks that set_revoke_all_tokens_on_first_load() revokes the tokens,
 // updates the database, and is applied only once.
 TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, ClearTokensOnStartup) {
   client_->SetNetworkCallsDelayed(true);
-  revoke_all_tokens_on_load_ = RevokeAllTokensOnLoad::kDeleteSiteDataOnExit;
+  revoke_all_tokens_on_load_ = RevokeAllTokensOnLoad::kExplicitRevoke;
   InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDisabled);
   CoreAccountId primary_account =
       CoreAccountId::FromGaiaId(GaiaId("primaryaccount"));
@@ -1379,9 +1676,10 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, ClearTokensOnStartup) {
                        "refresh_token");
   AddAuthTokenManually("AccountId-" + secondary_account.ToString(),
                        "refresh_token");
-  // With explicit signin, tokens are only cleared at startup for syncing users.
-  oauth2_service_delegate_->LoadCredentials(primary_account,
-                                            /*is_syncing=*/true);
+
+  // When signed in, tokens are only cleared when using
+  // `RevokeAllTokensOnLoad::kExplicitRevoke`.
+  oauth2_service_delegate_->LoadCredentials(primary_account);
   WaitForRefreshTokensLoaded();
 
   EXPECT_EQ(1, tokens_loaded_count_);
@@ -1409,8 +1707,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, ClearTokensOnStartup) {
   // Check that the changes have been persisted in the database: tokens are not
   // revoked again on the server.
   client_->SetNetworkCallsDelayed(true);
-  oauth2_service_delegate_->LoadCredentials(primary_account,
-                                            /*is_syncing=*/true);
+  oauth2_service_delegate_->LoadCredentials(primary_account);
   WaitForRefreshTokensLoaded();
   EXPECT_TRUE(
       oauth2_service_delegate_->RefreshTokenIsAvailable(primary_account));
@@ -1431,7 +1728,6 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
   const CoreAccountId account_id =
       CoreAccountId::FromGaiaId(GaiaId("account_id"));
 
-  ProfileOAuth2TokenService::RegisterProfilePrefs(pref_service_.registry());
   ProfileOAuth2TokenService token_service(
       &pref_service_,
       CreateOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDisabled));
@@ -1447,7 +1743,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
   {
     base::HistogramTester h_tester;
     AddAuthTokenManually("account_id", "refresh_token");
-    token_service.LoadCredentials(account_id, /*is_syncing=*/false);
+    token_service.LoadCredentials(account_id);
     base::RunLoop().RunUntilIdle();
 
     EXPECT_EQ("TokenService::LoadCredentials",
@@ -1460,12 +1756,12 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
   {
     base::HistogramTester h_tester;
     token_service.UpdateCredentials(account_id, "refresh_token",
-                                    Source::kInlineLoginHandler_Signin);
-    EXPECT_EQ("InlineLoginHandler::Signin",
+                                    Source::kDiceResponseHandler_Signin);
+    EXPECT_EQ("DiceResponseHandler::Signin",
               source_for_refresh_token_available_);
     h_tester.ExpectUniqueSample(
         "Signin.RefreshTokenUpdated.ToValidToken.Source",
-        Source::kInlineLoginHandler_Signin, 1);
+        Source::kDiceResponseHandler_Signin, 1);
 
     token_service.RevokeCredentials(
         account_id, Source::kAccountReconcilor_GaiaCookiesUpdated);
@@ -1509,8 +1805,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
 
 TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, ExtractCredentials) {
   InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
-  oauth2_service_delegate_->LoadCredentials(CoreAccountId(),
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(CoreAccountId());
   const CoreAccountId account_id =
       CoreAccountId::FromGaiaId(GaiaId("account_id"));
 
@@ -1521,7 +1816,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, ExtractCredentials) {
       std::make_unique<FakeProfileOAuth2TokenServiceDelegate>();
   FakeProfileOAuth2TokenServiceDelegate* other_delegate = delegate.get();
   ProfileOAuth2TokenService other_token_service(&prefs, std::move(delegate));
-  other_token_service.LoadCredentials(CoreAccountId(), /*is_syncing=*/false);
+  other_token_service.LoadCredentials(CoreAccountId());
 
   // Add credentials to the first token service delegate.
   oauth2_service_delegate_->UpdateCredentials(account_id, "token");
@@ -1550,21 +1845,32 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, TokenReencryption) {
   // cleanup at the end of the scope of the test.
   auto SetUpTestAndReturnScopedCleanup =
       [this](bool new_encryption_enabled, bool expect_reencrypt,
-             std::string_view key_prefix,
              base::HistogramBase::Count32 expected_writes)
       -> base::ScopedClosureRunner {
-    auto histograms = std::make_unique<base::HistogramTester>();
-    auto features = std::make_unique<base::test::ScopedFeatureList>();
-    features->InitWithFeatureState(features::kUseNewEncryptionKeyForWebData,
-                                   new_encryption_enabled);
+    std::vector<std::pair<size_t, std::unique_ptr<os_crypt_async::KeyProvider>>>
+        providers;
+    providers.emplace_back(
+        /*precedence=*/5u,
+        std::make_unique<TestKeyProvider>("v1", /*use_for_encryption=*/true));
+    // If `new_encryption_enabled` is true then v2 will be used for encryption
+    // and should trigger a re-encrypt of data previous encrypted to v1 key.
+    providers.emplace_back(
+        /*precedence=*/10u,
+        std::make_unique<TestKeyProvider>(
+            "v2", /*use_for_encryption=*/new_encryption_enabled));
+    const std::string expected_prefix = new_encryption_enabled ? "v2" : "v1";
 
-    LoadTokenDatabase();
+    auto os_crypt =
+        std::make_unique<os_crypt_async::OSCryptAsync>(std::move(providers));
+    auto histograms = std::make_unique<base::HistogramTester>();
+
+    LoadTokenDatabase(os_crypt.get());
     InitializeOAuth2ServiceDelegate(
         signin::AccountConsistencyMethod::kDisabled);
 
     return base::ScopedClosureRunner(base::BindLambdaForTesting(
-        [this, key_prefix, expect_reencrypt, expected_writes,
-         histograms = std::move(histograms), feature = std::move(features)]() {
+        [this, expected_prefix, expect_reencrypt, expected_writes,
+         histograms = std::move(histograms), os_crypt = std::move(os_crypt)]() {
           UnloadTokenDatabase();
           {
             // The APIs available via WebData always return plaintext data so
@@ -1577,9 +1883,8 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, TokenReencryption) {
             sql::Statement s(db.GetUniqueStatement(
                 "SELECT encrypted_token FROM token_service"));
             ASSERT_TRUE(s.Step());
-            std::string encrypted_data;
-            ASSERT_TRUE(s.ColumnBlobAsString(0, &encrypted_data));
-            EXPECT_TRUE(base::StartsWith(encrypted_data, key_prefix,
+            std::string encrypted_data = s.ColumnBlobAsString(0);
+            EXPECT_TRUE(base::StartsWith(encrypted_data, expected_prefix,
                                          base::CompareCase::SENSITIVE));
             // Should only be one row, the "invalid-token" should be deleted by
             // the time the database is unloaded, and never re-encrypted.
@@ -1599,7 +1904,6 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, TokenReencryption) {
     // to set up the database.
     auto cleanup = SetUpTestAndReturnScopedCleanup(
         /*new_encryption_enabled=*/false, /*expect_reencrypt=*/false,
-        os_crypt_async::kOsCryptSyncCompatibleTestKeyPrefix,
         /*expected_writes=*/2);
 
     // Verify DB is clean.
@@ -1611,8 +1915,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, TokenReencryption) {
     AddAuthTokenManually("invalid-token", "foo");
 
     ResetObserverCounts();
-    oauth2_service_delegate_->LoadCredentials(primary_account,
-                                              /*is_syncing=*/false);
+    oauth2_service_delegate_->LoadCredentials(primary_account);
     WaitForRefreshTokensLoaded();
 
     EXPECT_EQ(1, tokens_loaded_count_);
@@ -1629,15 +1932,14 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, TokenReencryption) {
     // re-encrypted to the database, as expected.
     auto cleanup = SetUpTestAndReturnScopedCleanup(
         /*new_encryption_enabled=*/true, /*expect_reencrypt=*/true,
-        os_crypt_async::kDefaultTestKeyPrefix, /*expected_writes=*/2);
+        /*expected_writes=*/2);
 
     // Add another invalid token. This will be not re-encrypted, and removed
     // during LoadAllCredentialsIntoMemory.
     AddAuthTokenManually("invalid-token", "foo");
 
     ResetObserverCounts();
-    oauth2_service_delegate_->LoadCredentials(primary_account,
-                                              /*is_syncing=*/false);
+    oauth2_service_delegate_->LoadCredentials(primary_account);
     WaitForRefreshTokensLoaded();
 
     EXPECT_EQ(1, tokens_loaded_count_);
@@ -1653,11 +1955,10 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, TokenReencryption) {
     // no writes are needed.
     auto cleanup = SetUpTestAndReturnScopedCleanup(
         /*new_encryption_enabled=*/true, /*expect_reencrypt=*/false,
-        os_crypt_async::kDefaultTestKeyPrefix, /*expected_writes=*/0);
+        /*expected_writes=*/0);
 
     ResetObserverCounts();
-    oauth2_service_delegate_->LoadCredentials(primary_account,
-                                              /*is_syncing=*/false);
+    oauth2_service_delegate_->LoadCredentials(primary_account);
     WaitForRefreshTokensLoaded();
 
     EXPECT_EQ(1, tokens_loaded_count_);
@@ -1672,12 +1973,10 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, TokenReencryption) {
     // key.
     auto cleanup = SetUpTestAndReturnScopedCleanup(
         /*new_encryption_enabled=*/false, /*expect_reencrypt=*/true,
-        os_crypt_async::kOsCryptSyncCompatibleTestKeyPrefix,
         /*expected_writes=*/1);
 
     ResetObserverCounts();
-    oauth2_service_delegate_->LoadCredentials(primary_account,
-                                              /*is_syncing=*/false);
+    oauth2_service_delegate_->LoadCredentials(primary_account);
     WaitForRefreshTokensLoaded();
 
     EXPECT_EQ(1, tokens_loaded_count_);
@@ -1687,17 +1986,26 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateTest, TokenReencryption) {
   }
 }
 
-#if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
 class MutableProfileOAuth2TokenServiceDelegateBoundTokensTest
     : public MutableProfileOAuth2TokenServiceDelegateTest {
  public:
   void InitializeOAuth2ServiceDelegateWithTokenBinding() {
     oauth2_service_delegate_ = CreateOAuth2ServiceDelegate(
         signin::AccountConsistencyMethod::kDice,
-        std::make_unique<TokenBindingHelper>(fake_unexportable_key_service_));
+        std::make_unique<TokenBindingHelper>(std::visit(
+            [](auto& uks) -> unexportable_keys::UnexportableKeyService& {
+              return uks;
+            },
+            unexportable_key_service_)));
     oauth2_service_delegate_->SetOnRefreshTokenRevokedNotified(
         base::DoNothing());
     test_service_observation_.Observe(oauth2_service_delegate_.get());
+  }
+
+  unexportable_keys::MockUnexportableKeyService&
+  SwitchToMockUnexportableKeyService() {
+    return unexportable_key_service_
+        .emplace<unexportable_keys::MockUnexportableKeyService>();
   }
 
   void ShutdownOAuth2ServiceDelegate() {
@@ -1706,7 +2014,9 @@ class MutableProfileOAuth2TokenServiceDelegateBoundTokensTest
   }
 
  private:
-  unexportable_keys::FakeUnexportableKeyService fake_unexportable_key_service_;
+  std::variant<unexportable_keys::FakeUnexportableKeyService,
+               unexportable_keys::MockUnexportableKeyService>
+      unexportable_key_service_;
 };
 
 TEST_F(MutableProfileOAuth2TokenServiceDelegateBoundTokensTest,
@@ -1792,8 +2102,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateBoundTokensTest,
   ShutdownOAuth2ServiceDelegate();
   InitializeOAuth2ServiceDelegateWithTokenBinding();
   base::HistogramTester histogram_tester;
-  oauth2_service_delegate_->LoadCredentials(CoreAccountId(),
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(CoreAccountId());
   WaitForRefreshTokensLoaded();
 
   EXPECT_TRUE(oauth2_service_delegate_->RefreshTokenIsAvailable(kAccountId));
@@ -1841,8 +2150,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateBoundTokensTest,
   ShutdownOAuth2ServiceDelegate();
   InitializeOAuth2ServiceDelegateWithTokenBinding();
   base::HistogramTester histogram_tester;
-  oauth2_service_delegate_->LoadCredentials(CoreAccountId(),
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(CoreAccountId());
   WaitForRefreshTokensLoaded();
 
   for (const CoreAccountId& account_id :
@@ -1877,8 +2185,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateBoundTokensTest,
                        "refresh_token", kFakePrimaryWrappedBindingKey);
   AddAuthTokenManually("AccountId-" + kSecondaryAccount.ToString(),
                        "refresh_token", kFakeSecondaryWrappedBindingKey);
-  oauth2_service_delegate_->LoadCredentials(kPrimaryAccount,
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(kPrimaryAccount);
   WaitForRefreshTokensLoaded();
 
   EXPECT_TRUE(
@@ -1899,8 +2206,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateBoundTokensTest,
   // Check that the changes have been persisted in the database: tokens are not
   // revoked again on the server.
   client_->SetNetworkCallsDelayed(true);
-  oauth2_service_delegate_->LoadCredentials(kPrimaryAccount,
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(kPrimaryAccount);
   WaitForRefreshTokensLoaded();
   EXPECT_TRUE(
       oauth2_service_delegate_->RefreshTokenIsAvailable(kPrimaryAccount));
@@ -1932,8 +2238,45 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateBoundTokensTest,
           kAccountId, "challenge", "ephemeral_pubkey", future.GetCallback());
   // The test uses fake binding keys, so we cannot verify assertion contents.
   // TODO(alexilin): convert this test file to use the real unexportable key
-  // service with `ScopedMockUnexportableKeyProvider` to increase coverage.
+  // service with `ScopedFakeUnexportableKeyProvider` to increase coverage.
   EXPECT_TRUE(future.Wait());
+}
+
+TEST_F(MutableProfileOAuth2TokenServiceDelegateBoundTokensTest,
+       ExtractCredentialsCopiesBindingKey) {
+  // Initialize the source service.
+  InitializeOAuth2ServiceDelegateWithTokenBinding();
+  oauth2_service_delegate_->LoadCredentials(CoreAccountId());
+  WaitForRefreshTokensLoaded();
+
+  // Setup destination service.
+  unexportable_keys::MockUnexportableKeyService& dest_uks =
+      SwitchToMockUnexportableKeyService();
+  sync_preferences::TestingPrefServiceSyncable dest_prefs;
+  ProfileOAuth2TokenService::RegisterProfilePrefs(dest_prefs.registry());
+  auto dest_delegate = CreateOAuth2ServiceDelegate(
+      signin::AccountConsistencyMethod::kDice,
+      std::make_unique<TokenBindingHelper>(dest_uks));
+  ProfileOAuth2TokenService dest_token_service(&dest_prefs,
+                                               std::move(dest_delegate));
+  dest_token_service.LoadCredentials(CoreAccountId());
+
+  // Add bound token to the source service.
+  const CoreAccountId account_id =
+      CoreAccountId::FromGaiaId(GaiaId("account_id"));
+  const std::vector<uint8_t> kFakeWrappedBindingKey = {1, 2, 3};
+  oauth2_service_delegate_->UpdateCredentials(
+      account_id, "refresh_token",
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown,
+      kFakeWrappedBindingKey);
+
+  // Verify that the binding key is added to the destination service.
+  EXPECT_CALL(dest_uks,
+              FromWrappedSigningKeySlowlyAsync(
+                  Eq(kFakeWrappedBindingKey),
+                  unexportable_keys::BackgroundTaskPriority::kBestEffort, _));
+
+  oauth2_service_delegate_->ExtractCredentials(&dest_token_service, account_id);
 }
 
 class MutableProfileOAuth2TokenServiceDelegateWithChallengeParamTest
@@ -1942,7 +2285,6 @@ class MutableProfileOAuth2TokenServiceDelegateWithChallengeParamTest
 
 TEST_P(MutableProfileOAuth2TokenServiceDelegateWithChallengeParamTest,
        FetchWithBoundToken) {
-  ProfileOAuth2TokenService::RegisterProfilePrefs(pref_service_.registry());
   InitializeOAuth2ServiceDelegateWithTokenBinding();
 
   const CoreAccountId account_id = account_tracker_service_.SeedAccountInfo(
@@ -1954,7 +2296,38 @@ TEST_P(MutableProfileOAuth2TokenServiceDelegateWithChallengeParamTest,
       signin_metrics::SourceForRefreshTokenOperation::kUnknown,
       kFakeWrappedBindingKey);
 
-  AddSuccessfulBoundTokenResponse();
+  AddSuccessfulIssueTokenResponse();
+
+  EXPECT_EQ(0, access_token_success_count_);
+  EXPECT_EQ(0, access_token_failure_count_);
+  std::unique_ptr<OAuth2AccessTokenFetcher> fetcher =
+      oauth2_service_delegate_->CreateAccessTokenFetcher(
+          account_id, oauth2_service_delegate_->GetURLLoaderFactory(), this,
+          GetParam());
+  fetcher->Start("foo", "bar", {"scope"});
+  WaitForGetTokenCompleted();
+  EXPECT_EQ(1, access_token_success_count_);
+  EXPECT_EQ(0, access_token_failure_count_);
+}
+
+TEST_P(MutableProfileOAuth2TokenServiceDelegateWithChallengeParamTest,
+       UseIssueTokenToFetchAccessTokensFeature) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      switches::kUseIssueTokenToFetchAccessTokens};
+  MutableProfileOAuth2TokenServiceDelegate::
+      SetIgnoreNonOfficialApiKeysForTesting();
+
+  // Initialize the delegate without the token binding support.
+  InitializeOAuth2ServiceDelegate(signin::AccountConsistencyMethod::kDice);
+
+  const CoreAccountId account_id = account_tracker_service_.SeedAccountInfo(
+      GaiaId("account_id"), "test@google.com");
+
+  oauth2_service_delegate_->UpdateCredentials(
+      account_id, "refresh_token",
+      signin_metrics::SourceForRefreshTokenOperation::kUnknown);
+
+  AddSuccessfulIssueTokenResponse();
 
   EXPECT_EQ(0, access_token_success_count_);
   EXPECT_EQ(0, access_token_failure_count_);
@@ -2000,8 +2373,7 @@ TEST_P(MutableProfileOAuth2TokenServiceDelegateExtractCredentialsParamTest,
 
   // Initialize the source token service.
   InitializeOAuth2ServiceDelegateWithTokenBinding();
-  oauth2_service_delegate_->LoadCredentials(CoreAccountId(),
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(CoreAccountId());
   // Create the target token service.
   sync_preferences::TestingPrefServiceSyncable prefs;
   ProfileOAuth2TokenService::RegisterProfilePrefs(prefs.registry());
@@ -2009,7 +2381,7 @@ TEST_P(MutableProfileOAuth2TokenServiceDelegateExtractCredentialsParamTest,
       std::make_unique<FakeProfileOAuth2TokenServiceDelegate>();
   FakeProfileOAuth2TokenServiceDelegate* target_delegate = delegate.get();
   ProfileOAuth2TokenService target_token_service(&prefs, std::move(delegate));
-  target_token_service.LoadCredentials(CoreAccountId(), /*is_syncing=*/false);
+  target_token_service.LoadCredentials(CoreAccountId());
 
   // Add credentials to the source token service.
   AddAccount(*oauth2_service_delegate_, GetParam().account_before_move);
@@ -2020,6 +2392,7 @@ TEST_P(MutableProfileOAuth2TokenServiceDelegateExtractCredentialsParamTest,
 
   // Extract the credentials.
   ResetObserverCounts();
+  base::HistogramTester histogram_tester;
   const CoreAccountId account_to_move =
       CoreAccountId::FromGaiaId(GetParam().account_before_move.gaia_id);
   oauth2_service_delegate_->ExtractCredentials(&target_token_service,
@@ -2035,6 +2408,8 @@ TEST_P(MutableProfileOAuth2TokenServiceDelegateExtractCredentialsParamTest,
             GetParam().account_after_move.refresh_token);
   EXPECT_EQ(target_delegate->GetWrappedBindingKey(account_to_move),
             GetParam().account_after_move.binding_key);
+  histogram_tester.ExpectUniqueSample("Signin.MoveAccount.CanMoveToService",
+                                      GetParam().expected_move_decision, 1);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -2043,19 +2418,10 @@ INSTANTIATE_TEST_SUITE_P(
     testing::ValuesIn(kExtractCredentialsTestCases),
     [](const auto& info) { return info.param.test_suffix; });
 
-#endif  // BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
-
-class MutableProfileOAuth2TokenServiceDelegateWithUnoDesktopTest
-    : public MutableProfileOAuth2TokenServiceDelegateTest {
- private:
-  base::test::ScopedFeatureList scoped_feature_list_{
-      switches::kExplicitBrowserSigninUIOnDesktop};
-};
-
 // Checks that, for a signed in non-syncing account in UNO with clear on exit,
 // set_revoke_all_tokens_on_first_load() keeps the tokens for the primary and
 // secondary accounts, updates the database, and is applied only once.
-TEST_F(MutableProfileOAuth2TokenServiceDelegateWithUnoDesktopTest,
+TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
        KeepPrimaryAccountTokenOnStartupWithClearOnExit) {
   client_->SetNetworkCallsDelayed(true);
   revoke_all_tokens_on_load_ = RevokeAllTokensOnLoad::kDeleteSiteDataOnExit;
@@ -2074,8 +2440,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateWithUnoDesktopTest,
                        refresh_token_primary);
   AddAuthTokenManually("AccountId-" + secondary_account.ToString(),
                        refresh_token_secondary);
-  oauth2_service_delegate_->LoadCredentials(primary_account,
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(primary_account);
   WaitForRefreshTokensLoaded();
 
   EXPECT_EQ(1, tokens_loaded_count_);
@@ -2101,8 +2466,7 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateWithUnoDesktopTest,
   // Check that the changes have been persisted in the database: tokens are not
   // revoked again on the server.
   client_->SetNetworkCallsDelayed(true);
-  oauth2_service_delegate_->LoadCredentials(primary_account,
-                                            /*is_syncing=*/false);
+  oauth2_service_delegate_->LoadCredentials(primary_account);
   WaitForRefreshTokensLoaded();
   EXPECT_TRUE(
       oauth2_service_delegate_->RefreshTokenIsAvailable(primary_account));
@@ -2113,3 +2477,54 @@ TEST_F(MutableProfileOAuth2TokenServiceDelegateWithUnoDesktopTest,
       oauth2_service_delegate_->GetRefreshToken(primary_account).c_str());
   EXPECT_TRUE(oauth2_service_delegate_->server_revokes_.empty());
 }
+
+TEST_F(MutableProfileOAuth2TokenServiceDelegateTest,
+       AddEmptyBindingKeyToService) {
+  testing::StrictMock<unexportable_keys::MockUnexportableKeyService>
+      mock_unexportable_key_service;
+  oauth2_service_delegate_ = CreateOAuth2ServiceDelegate(
+      signin::AccountConsistencyMethod::kDice,
+      std::make_unique<TokenBindingHelper>(mock_unexportable_key_service));
+
+  EXPECT_CALL(mock_unexportable_key_service, FromWrappedSigningKeySlowlyAsync)
+      .Times(0);
+
+  // Should not crash when passing an empty key or call anything on the mock.
+  oauth2_service_delegate_->AddBindingKeyToService({});
+}
+
+class MutableProfileOAuth2TokenServiceDelegateGarbageCollectionTest
+    : public MutableProfileOAuth2TokenServiceDelegateTest,
+      public testing::WithParamInterface<bool> {};
+
+TEST_P(MutableProfileOAuth2TokenServiceDelegateGarbageCollectionTest,
+       UnexportableKeyDeletion) {
+  const bool enable_unexportable_key_deletion = GetParam();
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatureState(
+      unexportable_keys::kUnexportableKeyDeletion,
+      enable_unexportable_key_deletion);
+
+  testing::StrictMock<unexportable_keys::MockUnexportableKeyService>
+      mock_unexportable_key_service;
+  oauth2_service_delegate_ = CreateOAuth2ServiceDelegate(
+      signin::AccountConsistencyMethod::kDice,
+      std::make_unique<TokenBindingHelper>(mock_unexportable_key_service));
+  oauth2_service_delegate_->SetOnRefreshTokenRevokedNotified(base::DoNothing());
+  test_service_observation_.Observe(oauth2_service_delegate_.get());
+
+  oauth2_service_delegate_->LoadCredentials(CoreAccountId());
+  WaitForRefreshTokensLoaded();
+
+  EXPECT_CALL(mock_unexportable_key_service,
+              GetAllSigningKeysForGarbageCollectionSlowlyAsync)
+      .Times(enable_unexportable_key_deletion ? 1 : 0);
+
+  task_environment_.FastForwardUntilNoTasksRemain();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    MutableProfileOAuth2TokenServiceDelegateGarbageCollectionTest,
+    testing::Bool(),
+    [](const auto& info) { return info.param ? "Enabled" : "Disabled"; });

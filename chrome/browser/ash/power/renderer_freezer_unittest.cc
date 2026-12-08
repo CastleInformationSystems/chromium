@@ -24,6 +24,7 @@
 #include "content/public/browser/site_instance.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/mock_render_process_host.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/browser/process_map.h"
 #include "extensions/common/extension_builder.h"
@@ -145,6 +146,7 @@ class RendererFreezerTest : public testing::Test {
 
   void SimulateRenderProcessHostCreated(content::RenderProcessHost* rph) {
     renderer_freezer_->OnRenderProcessHostCreated(rph);
+    renderer_freezer_->OnRenderProcessLaunched(rph);
   }
 
  protected:
@@ -243,8 +245,6 @@ class RendererFreezerTestWithExtensions : public RendererFreezerTest {
         false /* autoupdate_enabled*/);
   }
   void TearDown() override {
-    extensions::ExtensionSystem::Get(profile_)->Shutdown();
-
     profile_ = nullptr;
 
     profile_manager_->DeleteAllTestingProfiles();
@@ -306,22 +306,20 @@ TEST_F(RendererFreezerTestWithExtensions, DoesNotFreezeGcmExtensionRenderers) {
   scoped_refptr<const extensions::Extension> gcm_app =
       extensions::ExtensionBuilder()
           .SetManifest(
-              base::Value::Dict()
+              base::DictValue()
                   .Set("name", "GCM App")
                   .Set("version", "1.0.0")
                   .Set("manifest_version", 2)
-                  .Set("app", base::Value::Dict().Set(
+                  .Set("app", base::DictValue().Set(
                                   "background",
-                                  base::Value::Dict().Set(
-                                      "scripts", base::Value::List().Append(
+                                  base::DictValue().Set(
+                                      "scripts", base::ListValue().Append(
                                                      "background.js"))))
-                  .Set("permissions", base::Value::List().Append("gcm")))
+                  .Set("permissions", base::ListValue().Append("gcm")))
           .Build();
 
   // Now install it and give it a renderer.
-  extensions::ExtensionSystem::Get(profile_)
-      ->extension_service()
-      ->AddExtension(gcm_app.get());
+  extensions::ExtensionRegistrar::Get(profile_)->AddExtension(gcm_app.get());
   CreateRenderProcessForExtension(gcm_app.get());
 
   EXPECT_EQ(kSetShouldNotFreezeRenderer, test_delegate_->GetActions());
@@ -336,21 +334,20 @@ TEST_F(RendererFreezerTestWithExtensions, FreezesNonGcmExtensionRenderers) {
   scoped_refptr<const extensions::Extension> background_app =
       extensions::ExtensionBuilder()
           .SetManifest(
-              base::Value::Dict()
+              base::DictValue()
                   .Set("name", "Background App")
                   .Set("version", "1.0.0")
                   .Set("manifest_version", 2)
-                  .Set("app", base::Value::Dict().Set(
+                  .Set("app", base::DictValue().Set(
                                   "background",
-                                  base::Value::Dict().Set(
-                                      "scripts", base::Value::List().Append(
+                                  base::DictValue().Set(
+                                      "scripts", base::ListValue().Append(
                                                      "background.js")))))
           .Build();
 
   // Now install it and give it a renderer.
-  extensions::ExtensionSystem::Get(profile_)
-      ->extension_service()
-      ->AddExtension(background_app.get());
+  extensions::ExtensionRegistrar::Get(profile_)->AddExtension(
+      background_app.get());
   CreateRenderProcessForExtension(background_app.get());
 
   EXPECT_EQ(kSetShouldFreezeRenderer, test_delegate_->GetActions());

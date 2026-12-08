@@ -26,7 +26,7 @@
 #include "net/dns/mock_host_resolver.h"
 
 namespace {
-constexpr base::TimeDelta kShortDelay = base::Seconds(1);
+inline constexpr base::TimeDelta kShortDelay = base::Seconds(1);
 }  // namespace
 
 // Template to be used as a mixin class for memory saver tests extending
@@ -95,7 +95,7 @@ class MemorySaverBrowserTestMixin : public T {
   }
 
   void SetTabDiscardExceptionsMap(std::vector<std::string> patterns) {
-    base::Value::Dict exclusion_map;
+    base::DictValue exclusion_map;
     for (auto pattern : patterns) {
       exclusion_map.Set(pattern, base::TimeToValue(base::Time::Now()));
     }

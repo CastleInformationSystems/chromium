@@ -6,19 +6,21 @@
 #define GPU_COMMAND_BUFFER_SERVICE_SERVICE_UTILS_H_
 
 #include "base/command_line.h"
+#include "base/memory/memory_pressure_listener.h"
+#include "gpu/command_buffer/common/context_creation_attribs.h"
 #include "gpu/config/gpu_preferences.h"
 #include "gpu/gpu_gles2_export.h"
 #include "ui/gl/gl_context.h"
 
 namespace gpu {
-struct ContextCreationAttribs;
 class GpuDriverBugWorkarounds;
 
 namespace gles2 {
 class ContextGroup;
 
 GPU_GLES2_EXPORT gl::GLContextAttribs GenerateGLContextAttribsForDecoder(
-    const ContextCreationAttribs& attribs_helper,
+    ContextType context_type,
+    gl::GpuPreference gpu_preference,
     const ContextGroup* context_group);
 
 GPU_GLES2_EXPORT gl::GLContextAttribs GenerateGLContextAttribsForCompositor(
@@ -34,9 +36,8 @@ ParseGpuPreferences(const base::CommandLine* command_line);
 // Determine which Skia GrContext backend will be used for GPU compositing and
 // rasterization (if enabled) by checking the feature flags for Vulkan and/or
 // Graphite. If they are not enabled, default to GL.
-// If Graphite is enabled, the backend is Dawn by default or cn be specified
-// using the --skia-graphite-backend flag. On iOS, the backend is Metal by
-// default if skia_use_metal is set to true via gn args.
+// If Graphite is enabled, its Dawn backend can be selected by using the
+// --skia-graphite-dawn-backend flag.
 GPU_GLES2_EXPORT GrContextType
 ParseGrContextType(const base::CommandLine* command_line);
 
@@ -49,6 +50,10 @@ bool MSAAIsSlow(const GpuDriverBugWorkarounds& workarounds);
 // the current GL implementation.
 GPU_GLES2_EXPORT uint32_t GetTextureTargetForIOSurfaces();
 #endif  // BUILDFLAG(IS_MAC)
+
+GPU_GLES2_EXPORT size_t UpdateShaderCacheSizeOnMemoryPressure(
+    size_t max_cache_size,
+    base::MemoryPressureLevel memory_pressure_level);
 
 }  // namespace gpu
 

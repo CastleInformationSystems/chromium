@@ -17,11 +17,17 @@ buildflag_header("buildflags") {
   header = "buildflags.h"
 
   flags = [
+    "USE_AV1_HW_DECODER=$use_av1_hw_decoder",
     "USE_VAAPI=$use_vaapi",
     "USE_VAAPI_IMAGE_CODECS=$use_vaapi_image_codecs",
     "USE_V4L2_CODEC=$use_v4l2_codec",
     "USE_LIBV4L2=$use_v4lplugin",
+    "USE_LINUX_VIDEO_ACCELERATION=$use_linux_video_acceleration",
   ]
+}
+
+if (use_linux_video_acceleration) {
+  assert(is_linux || is_chromeos)
 }
 
 component("gpu") {
@@ -42,6 +48,7 @@ component("gpu") {
     "//content/gpu:*",
     "//content/renderer:*",
     "//media/audio:unit_tests",
+    "//media/gpu/fuzzers/av1_builder/*",
     "//media/gpu/ipc/*",
     "//media/gpu/test/*",
     "//media/gpu/vaapi/*",
@@ -50,9 +57,6 @@ component("gpu") {
     "//third_party/blink/renderer/modules:unit_tests",
     "//third_party/blink/renderer/modules/mediarecorder",
     "//ui/gl:gl_unittests",
-
-    # TODO(crbug.com/40752360): Remove //remoting/host:common when the usage is removed.
-    "//remoting/host:common",
   ]
 
   if (is_apple) {
@@ -77,12 +81,16 @@ component("gpu") {
     "gpu_video_encode_accelerator_factory.h",
   ]
 
+  configs += [
+    "//build/config/compiler:wexit_time_destructors",
+    "//build/config/compiler:wglobal_constructors",
+  ]
+
   public_deps = [
     ":buildflags",
     ":command_buffer_helper",
     ":common",
     "//base",
-    "//gpu",
     "//media",
     "//third_party/angle:includes",
     "//ui/gfx/geometry",
@@ -100,8 +108,7 @@ component("gpu") {
   # V4L2 and VAAPI for video acceleration should not be enabled simultaneously.
   assert(!(use_v4l2_codec && use_vaapi))
 
-  # TODO(crbug.com/1006266): consider using |use_chromeos_video_acceleration|.
-  if (use_v4l2_codec || use_vaapi) {
+  if (use_linux_video_acceleration) {
     public_deps += [
       ":video_frame_mapper",
       "//media/gpu/chromeos",
@@ -114,8 +121,6 @@ component("gpu") {
 
   if (is_android) {
     sources += [
-      "android/android_video_encode_accelerator.cc",
-      "android/android_video_encode_accelerator.h",
       "android/android_video_surface_chooser.cc",
       "android/android_video_surface_chooser.h",
       "android/android_video_surface_chooser_impl.cc",
@@ -148,6 +153,8 @@ component("gpu") {
       "android/ndk_media_codec_wrapper.h",
       "android/ndk_video_encode_accelerator.cc",
       "android/ndk_video_encode_accelerator.h",
+      "android/ndk_video_encode_accelerator_svc_api.cc",
+      "android/ndk_video_encode_accelerator_svc_api.h",
       "android/pooled_shared_image_video_provider.cc",
       "android/pooled_shared_image_video_provider.h",
       "android/promotion_hint_aggregator.h",
@@ -162,6 +169,8 @@ component("gpu") {
       "android/video_frame_factory.h",
       "android/video_frame_factory_impl.cc",
       "android/video_frame_factory_impl.h",
+      "android/video_frame_gl_surface_renderer.cc",
+      "android/video_frame_gl_surface_renderer.h",
     ]
     if (proprietary_codecs) {
       sources += [
@@ -177,11 +186,11 @@ component("gpu") {
       # TODO(crbug.com/40552063): This can be removed once CdmManager is removed.
       "//gpu/ipc/common",
       "//media/mojo:buildflags",
-      "//services/service_manager/public/cpp:cpp",
+      "//services/service_manager/public/cpp",
       "//third_party/libgav1:libgav1_parser",
     ]
     if (enable_vulkan) {
-      deps += [ "//gpu/vulkan:vulkan" ]
+      deps += [ "//gpu/vulkan" ]
     }
   }
 
@@ -241,10 +250,14 @@ component("gpu") {
       "windows/d3d12_fence.h",
       "windows/d3d12_helpers.cc",
       "windows/d3d12_helpers.h",
+      "windows/d3d12_video_decode_task.cc",
+      "windows/d3d12_video_decode_task.h",
       "windows/d3d12_video_decoder_wrapper.cc",
       "windows/d3d12_video_decoder_wrapper.h",
       "windows/d3d12_video_encode_accelerator.cc",
       "windows/d3d12_video_encode_accelerator.h",
+      "windows/d3d12_video_encode_av1_delegate.cc",
+      "windows/d3d12_video_encode_av1_delegate.h",
       "windows/d3d12_video_encode_delegate.cc",
       "windows/d3d12_video_encode_delegate.h",
       "windows/d3d12_video_encode_h264_delegate.cc",
@@ -293,7 +306,7 @@ component("gpu") {
       ]
     }
     deps += [
-      "//gpu/ipc/common:common",
+      "//gpu/ipc/common",
       "//media/base/win:color_space_util_win",
       "//third_party/angle:includes",
       "//third_party/libaom:libaomrc",
@@ -372,13 +385,17 @@ source_set("common") {
     ]
   }
 
+  configs += [
+    "//build/config/compiler:wexit_time_destructors",
+    "//build/config/compiler:wglobal_constructors",
+  ]
+
   visibility = [
     ":gpu",
     "//media/gpu/*",
   ]
 
-  # TODO(crbug.com/1006266): consider using |use_chromeos_video_acceleration|.
-  if (use_v4l2_codec || use_vaapi) {
+  if (use_linux_video_acceleration) {
     sources += [
       "vp8_decoder.cc",
       "vp8_decoder.h",
@@ -428,19 +445,21 @@ source_set("common") {
   }
 }
 
-# The buffer validation functionality is in its own component so that it can be
-# depended on without pulling the entire //media/gpu target.
-component("buffer_validation") {
-  defines = [ "IS_MEDIA_GPU_BUFFER_VALIDATION_IMPL" ]
-  sources = [
-    "buffer_validation.cc",
-    "buffer_validation.h",
-  ]
+if (is_linux || is_chromeos) {
+  # The buffer validation functionality is in its own component so that it can be
+  # depended on without pulling the entire //media/gpu target.
+  component("buffer_validation") {
+    defines = [ "IS_MEDIA_GPU_BUFFER_VALIDATION_IMPL" ]
+    sources = [
+      "buffer_validation.cc",
+      "buffer_validation.h",
+    ]
 
-  public_deps = [
-    "//base",
-    "//media",
-  ]
+    public_deps = [
+      "//base",
+      "//media",
+    ]
+  }
 }
 
 source_set("command_buffer_helper") {
@@ -448,6 +467,11 @@ source_set("command_buffer_helper") {
   sources = [
     "command_buffer_helper.cc",
     "command_buffer_helper.h",
+  ]
+
+  configs += [
+    "//build/config/compiler:wexit_time_destructors",
+    "//build/config/compiler:wglobal_constructors",
   ]
 
   public_deps = [
@@ -461,18 +485,14 @@ source_set("command_buffer_helper") {
   ]
 }
 
-# TODO(crbug.com/1006266): consider using |use_chromeos_video_acceleration|.
-if (use_v4l2_codec || use_vaapi) {
+if (use_linux_video_acceleration) {
   source_set("video_frame_mapper") {
     defines = [ "MEDIA_GPU_IMPLEMENTATION" ]
     sources = [ "video_frame_mapper_factory.cc" ]
     public_deps = [ ":video_frame_mapper_common" ]
-    deps = []
 
     # generic_dmabuf_video_frame_mapper
-    if (use_v4l2_codec || use_vaapi) {
-      deps += [ "//media/gpu/chromeos:video_frame_mapper" ]
-    }
+    deps = [ "//media/gpu/chromeos:video_frame_mapper" ]
 
     # vaapi_dmabuf_video_frame_mapper
     if (use_vaapi) {
@@ -489,6 +509,11 @@ if (use_v4l2_codec || use_vaapi) {
       "video_frame_mapper.cc",
       "video_frame_mapper.h",
       "video_frame_mapper_factory.h",
+    ]
+
+    configs += [
+      "//build/config/compiler:wexit_time_destructors",
+      "//build/config/compiler:wglobal_constructors",
     ]
 
     public_deps = [
@@ -564,6 +589,7 @@ source_set("android_video_decode_accelerator_unittests") {
       "android/promotion_hint_aggregator_impl_unittest.cc",
       "android/surface_chooser_helper_unittest.cc",
       "android/video_frame_factory_impl_unittest.cc",
+      "android/video_frame_gl_surface_renderer_test.cc",
     ]
     deps = [
       ":gpu",
@@ -574,7 +600,8 @@ source_set("android_video_decode_accelerator_unittests") {
       "//media:test_support",
       "//testing/gmock",
       "//testing/gtest",
-      "//third_party/libyuv:libyuv",
+      "//third_party/libvpx",
+      "//third_party/libyuv",
       "//ui/gl",
       "//ui/gl/init",
     ]
@@ -659,6 +686,7 @@ source_set("unit_tests") {
       "windows/d3d11_video_processor_proxy_unittest.cc",
       "windows/d3d12_helpers_unittest.cc",
       "windows/d3d12_video_encode_accelerator_unittest.cc",
+      "windows/d3d12_video_encode_av1_delegate_unittest.cc",
       "windows/d3d12_video_encode_delegate_unittest.cc",
       "windows/d3d12_video_encode_delegate_unittest.h",
       "windows/d3d12_video_encode_h264_delegate_unittest.cc",
@@ -674,7 +702,10 @@ source_set("unit_tests") {
     ]
 
     if (enable_hevc_parser_and_hw_decoder) {
-      sources += [ "windows/d3d12_video_encode_h265_delegate_unittest.cc" ]
+      sources += [
+        "h265_builder_unittest.cc",
+        "windows/d3d12_video_encode_h265_delegate_unittest.cc",
+      ]
     }
   }
 
@@ -689,6 +720,10 @@ source_set("unit_tests") {
       "svc_layers_unittest.cc",
     ]
   }
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 if (enable_hevc_parser_and_hw_decoder) {
@@ -737,6 +772,20 @@ if (use_av1_hw_decoder) {
   }
 }
 
+if (is_win) {
+  fuzzer_test("media_d3d12_video_encode_delegate_fuzzer") {
+    sources = [ "windows/d3d12_video_encode_delegate_fuzzer.cc" ]
+    deps = [
+      ":gpu",
+      "//base",
+      "//media:test_support",
+      "//media/base/win:test_support",
+      "//testing/gmock",
+      "//testing/gtest",
+    ]
+  }
+}
+
 fuzzer_test("media_vp9_decoder_fuzzer") {
   sources = [ "vp9_decoder_fuzzer.cc" ]
   deps = [
@@ -745,4 +794,11 @@ fuzzer_test("media_vp9_decoder_fuzzer") {
     "//media:test_support",
   ]
   seed_corpuses = [ "//media/test/data" ]
+}
+
+if (is_win || use_vaapi) {
+  group("stream_builder_fuzzers") {
+    testonly = true
+    public_deps = [ "//media/gpu/fuzzers/av1_builder:av1_builder_fuzzer" ]
+  }
 }

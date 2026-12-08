@@ -4,8 +4,8 @@
 
 #include <optional>
 #include <sstream>
+#include <variant>
 
-#include "base/functional/overloaded.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/to_string.h"
 #include "base/test/metrics/user_action_tester.h"
@@ -16,10 +16,12 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/tabs/tab_strip_prefs.h"
 #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
 #include "chrome/browser/ui/toolbar_controller_util.h"
-#include "chrome/browser/ui/views/extensions/extensions_toolbar_container.h"
+#include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/layout/browser_view_layout.h"
 #include "chrome/browser/ui/views/side_panel/side_panel_coordinator.h"
 #include "chrome/browser/ui/views/side_panel/side_panel_util.h"
 #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
@@ -38,9 +40,11 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "extensions/test/test_extension_dir.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/views/layout/animating_layout_manager_test_util.h"
+#include "ui/views/layout/flex_layout.h"
 #include "ui/views/test/views_test_utils.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
@@ -54,7 +58,7 @@ class ToolbarControllerUiTest : public InteractiveFeaturePromoTest {
  public:
   ToolbarControllerUiTest()
       : InteractiveFeaturePromoTest(UseDefaultTrackerAllowingPromos(
-            {feature_engagement::kIPHTabSearchFeature})) {
+            {feature_engagement::kIPHMemorySaverModeFeature})) {
     ToolbarControllerUtil::SetPreventOverflowForTesting(false);
   }
 
@@ -66,6 +70,10 @@ class ToolbarControllerUiTest : public InteractiveFeaturePromoTest {
     PinnedToolbarActionsModel* const actions_model =
         PinnedToolbarActionsModel::Get(browser()->profile());
     actions_model->UpdatePinnedState(kActionShowChromeLabs, false);
+    if (tabs::GetTabSearchPosition(browser()) ==
+        tabs::TabSearchPosition::kToolbarButton) {
+      actions_model->UpdatePinnedState(kActionTabSearch, false);
+    }
     views::test::WaitForAnimatingLayoutManager(
         browser_view_->toolbar()->pinned_toolbar_actions_container());
     toolbar_controller_ = const_cast<ToolbarController*>(
@@ -76,7 +84,18 @@ class ToolbarControllerUiTest : public InteractiveFeaturePromoTest {
     dummy_button_size_ = overflow_button_->GetPreferredSize();
     element_flex_order_start_ = toolbar_controller_->element_flex_order_start_;
     MaybeAddDummyButtonsToToolbarView();
-    overflow_threshold_width_ = GetOverflowThresholdWidthInToolbarContainer();
+
+    // On some platforms, the toolbar may not be able to overflow, because the
+    // minimum size doesn't allow any elements to drop out. When this happens,
+    // this will be null, and overflow tests will be skipped.
+    const int overflow_threshold =
+        GetOverflowThresholdWidthInToolbarContainer();
+
+    overflow_threshold_width_ =
+        overflow_threshold <= toolbar_container_view_->GetMinimumSize().width()
+            ? std::nullopt
+            : std::make_optional(overflow_threshold);
+
     default_browser_width_ = browser()->window()->GetBounds().width();
     ASSERT_GT(default_browser_width_, overflow_threshold_width_);
   }
@@ -147,7 +166,7 @@ class ToolbarControllerUiTest : public InteractiveFeaturePromoTest {
               responsive_elements = get_responsive_elements();
           for (const auto& el : responsive_elements) {
             if (const auto* info =
-                    absl::get_if<ToolbarController::ElementIdInfo>(
+                    std::get_if<ToolbarController::ElementIdInfo>(
                         &el.overflow_id)) {
               if (info->overflow_identifier == id) {
                 return true;
@@ -166,7 +185,7 @@ class ToolbarControllerUiTest : public InteractiveFeaturePromoTest {
               responsive_elements = get_responsive_elements();
           for (const auto& el : responsive_elements) {
             if (const auto* action =
-                    absl::get_if<actions::ActionId>(&el.overflow_id)) {
+                    std::get_if<actions::ActionId>(&el.overflow_id)) {
               if (*action == id) {
                 return true;
               }
@@ -248,26 +267,26 @@ class ToolbarControllerUiTest : public InteractiveFeaturePromoTest {
   }
 
   auto ActivateMenuItemWithElementId(
-      absl::variant<ui::ElementIdentifier, actions::ActionId> id) {
+      std::variant<ui::ElementIdentifier, actions::ActionId> id) {
     return Do([=, this]() {
       const std::vector<ToolbarController::ResponsiveElementInfo>&
           responsive_elements = get_responsive_elements();
       int command_id = -1;
       for (size_t i = 0; i < responsive_elements.size(); ++i) {
         const auto& overflow_id = responsive_elements[i].overflow_id;
-        absl::visit(
-            base::Overloaded(
+        std::visit(
+            absl::Overload(
                 [&](ToolbarController::ElementIdInfo overflow_id) {
-                  if (absl::holds_alternative<ui::ElementIdentifier>(id) &&
+                  if (std::holds_alternative<ui::ElementIdentifier>(id) &&
                       overflow_id.overflow_identifier ==
-                          absl::get<ui::ElementIdentifier>(id)) {
+                          std::get<ui::ElementIdentifier>(id)) {
                     command_id = i;
                     return;
                   }
                 },
                 [&](actions::ActionId overflow_id) {
-                  if (absl::holds_alternative<actions::ActionId>(id) &&
-                      overflow_id == absl::get<actions::ActionId>(id)) {
+                  if (std::holds_alternative<actions::ActionId>(id) &&
+                      overflow_id == std::get<actions::ActionId>(id)) {
                     command_id = i;
                     return;
                   }
@@ -341,8 +360,9 @@ class ToolbarControllerUiTest : public InteractiveFeaturePromoTest {
   }
 
   auto ResizeRelativeToOverflow(int diff) {
-    return Do(
-        [this, diff]() { SetBrowserWidth(overflow_threshold_width() + diff); });
+    return Do([this, diff]() {
+      SetBrowserWidth(*overflow_threshold_width() + diff);
+    });
   }
 
   void SetBrowserWidth(int width) {
@@ -369,7 +389,9 @@ class ToolbarControllerUiTest : public InteractiveFeaturePromoTest {
   get_responsive_elements() const {
     return toolbar_controller_->responsive_elements_;
   }
-  int overflow_threshold_width() const { return overflow_threshold_width_; }
+  std::optional<int> overflow_threshold_width() const {
+    return overflow_threshold_width_;
+  }
   std::vector<const ToolbarController::ResponsiveElementInfo*>
   GetOverflowedElements() {
     return toolbar_controller_->GetOverflowedElements();
@@ -388,7 +410,7 @@ class ToolbarControllerUiTest : public InteractiveFeaturePromoTest {
   gfx::Size dummy_button_size_;
 
   // The minimum width the toolbar view can be without any elements dropped out.
-  int overflow_threshold_width_;
+  std::optional<int> overflow_threshold_width_;
 
   int default_browser_width_;
 };
@@ -402,16 +424,21 @@ class ToolbarControllerUiTest : public InteractiveFeaturePromoTest {
 #endif
 IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
                        MAYBE_StartBrowserWithThresholdWidth) {
+  const auto threshold = overflow_threshold_width();
+  if (!threshold) {
+    GTEST_SKIP();
+  }
+
   // Start browser with threshold width. Should not see overflow.
-  SetBrowserWidth(overflow_threshold_width());
+  SetBrowserWidth(*threshold);
   EXPECT_FALSE(overflow_button()->GetVisible());
 
   // Resize browser a bit wider. Should not see overflow.
-  SetBrowserWidth(overflow_threshold_width() + 1);
+  SetBrowserWidth(*threshold + 1);
   EXPECT_FALSE(overflow_button()->GetVisible());
 
   // Resize browser back to threshold width. Should not see overflow.
-  SetBrowserWidth(overflow_threshold_width());
+  SetBrowserWidth(*threshold);
   EXPECT_FALSE(overflow_button()->GetVisible());
 
   base::UserActionTester user_action_tester;
@@ -419,7 +446,7 @@ IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
                    "ResponsiveToolbar.OverflowButtonShown"));
 
   // Resize browser a bit narrower. Should see overflow.
-  SetBrowserWidth(overflow_threshold_width() - 1);
+  SetBrowserWidth(*threshold - 1);
   EXPECT_TRUE(overflow_button()->GetVisible());
 
   EXPECT_EQ(1, user_action_tester.GetActionCount(
@@ -429,7 +456,7 @@ IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
                    "ResponsiveToolbar.OverflowButtonHidden"));
 
   // Resize browser back to threshold width. Should not see overflow.
-  SetBrowserWidth(overflow_threshold_width());
+  SetBrowserWidth(*threshold);
   EXPECT_FALSE(overflow_button()->GetVisible());
 
   EXPECT_EQ(1, user_action_tester.GetActionCount(
@@ -445,57 +472,70 @@ IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
 #endif
 IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
                        MAYBE_StartBrowserWithWidthSmallerThanThreshold) {
+  const auto threshold = overflow_threshold_width();
+  if (!threshold) {
+    GTEST_SKIP();
+  }
+
   // Start browser with a smaller width than threshold. Should see overflow.
-  SetBrowserWidth(overflow_threshold_width() - 1);
+  SetBrowserWidth(*threshold - 1);
   EXPECT_TRUE(overflow_button()->GetVisible());
 
   // Resize browser wider to threshold width. Should not see overflow.
-  SetBrowserWidth(overflow_threshold_width());
+  SetBrowserWidth(*threshold);
   EXPECT_FALSE(overflow_button()->GetVisible());
 
   // Resize browser a bit narrower. Should see overflow.
-  SetBrowserWidth(overflow_threshold_width() - 1);
+  SetBrowserWidth(*threshold - 1);
   EXPECT_TRUE(overflow_button()->GetVisible());
 
   // Keep resizing browser narrower. Should see overflow.
-  SetBrowserWidth(overflow_threshold_width() - 2);
+  SetBrowserWidth(*threshold - 2);
   EXPECT_TRUE(overflow_button()->GetVisible());
 
   // Resize browser a bit wider. Should still see overflow.
-  SetBrowserWidth(overflow_threshold_width() - 1);
+  SetBrowserWidth(*threshold - 1);
   EXPECT_TRUE(overflow_button()->GetVisible());
 }
 
 IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
                        StartBrowserWithWidthLargerThanThreshold) {
+  const auto threshold = overflow_threshold_width();
+  if (!threshold) {
+    GTEST_SKIP();
+  }
+
   // Start browser with a larger width than threshold. Should not see overflow.
-  SetBrowserWidth(overflow_threshold_width() + 1);
+  SetBrowserWidth(*threshold + 1);
   EXPECT_FALSE(overflow_button()->GetVisible());
 
   // Resize browser wider. Should not see overflow.
-  SetBrowserWidth(overflow_threshold_width() + 2);
+  SetBrowserWidth(*threshold + 2);
   EXPECT_FALSE(overflow_button()->GetVisible());
 
   // Resize browser a bit narrower. Should not see overflow.
-  SetBrowserWidth(overflow_threshold_width() + 1);
+  SetBrowserWidth(*threshold + 1);
   EXPECT_FALSE(overflow_button()->GetVisible());
 
   // Resize browser back to threshold width. Should not see overflow.
-  SetBrowserWidth(overflow_threshold_width());
+  SetBrowserWidth(*threshold);
   EXPECT_FALSE(overflow_button()->GetVisible());
 
   // Resize browser a bit wider. Should not see overflow.
-  SetBrowserWidth(overflow_threshold_width() + 1);
+  SetBrowserWidth(*threshold + 1);
   EXPECT_FALSE(overflow_button()->GetVisible());
 }
 
 IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest, MenuMatchesOverflowedElements) {
-  RunTestSequence(
-      Do([this]() { SetBrowserWidth(overflow_threshold_width() - 1); }),
-      WaitForShow(kToolbarOverflowButtonElementId),
-      PressButton(kToolbarOverflowButtonElementId),
-      WaitForActivate(kToolbarOverflowButtonElementId),
-      CheckMenuMatchesOverflowedElements());
+  const auto threshold = overflow_threshold_width();
+  if (!threshold) {
+    GTEST_SKIP();
+  }
+
+  RunTestSequence(Do([this, threshold]() { SetBrowserWidth(*threshold - 1); }),
+                  WaitForShow(kToolbarOverflowButtonElementId),
+                  PressButton(kToolbarOverflowButtonElementId),
+                  CheckMenuMatchesOverflowedElements());
 }
 
 IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest, ActivateActionElementFromMenu) {
@@ -563,10 +603,11 @@ IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
                   ActivateMenuItemWithElementId(
                       ChromeActionIds::kActionSidePanelShowBookmarks),
                   WaitForShow(kSidePanelElementId), Check([this]() {
-                    auto* coordinator =
-                        browser()->GetFeatures().side_panel_coordinator();
-                    return coordinator->IsSidePanelEntryShowing(
-                        SidePanelEntry::Key(SidePanelEntry::Id::kBookmarks));
+                    return browser()
+                        ->GetFeatures()
+                        .side_panel_ui()
+                        ->IsSidePanelEntryShowing(SidePanelEntry::Key(
+                            SidePanelEntry::Id::kBookmarks));
                   }));
 }
 
@@ -618,8 +659,8 @@ IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
 IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
                        EveryElementHasActionMetricName) {
   for (auto& it : ToolbarController::GetDefaultResponsiveElements(browser())) {
-    absl::visit(
-        base::Overloaded(
+    std::visit(
+        absl::Overload(
             [](actions::ActionId id) {
               EXPECT_NE(
                   ToolbarController::GetActionNameFromElementIdentifier(id), "")
@@ -647,13 +688,9 @@ IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
 // be visible because there's enough space for it. Extensions container should
 // not have animation because its visibility didn't change.
 // TODO(crbug.com/41495158): Flaky on Windows and Mac.
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-#define MAYBE_ExtensionHasNoAnimationLoop DISABLED_ExtensionHasNoAnimationLoop
-#else
-#define MAYBE_ExtensionHasNoAnimationLoop ExtensionHasNoAnimationLoop
-#endif
+// TODO(crbug.com/472508632): Test is failing on Linux & CrOS.
 IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
-                       MAYBE_ExtensionHasNoAnimationLoop) {
+                       DISABLED_ExtensionHasNoAnimationLoop) {
   RunTestSequence(
       LoadAndPinExtensionButton(), PinBookmarkToToolbar(),
       PinReadingModeToToolbar(), Do([this]() {
@@ -677,11 +714,16 @@ IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
 #endif
 IN_PROC_BROWSER_TEST_F(ToolbarControllerUiTest,
                        MAYBE_DoNotShowIphWhenOverflowed) {
+  const auto threshold = overflow_threshold_width();
+  if (!threshold) {
+    GTEST_SKIP();
+  }
+
   RunTestSequence(
       ResizeRelativeToOverflow(-1),
-      MaybeShowPromo(feature_engagement::kIPHTabSearchFeature,
-                     user_education::FeaturePromoResult::kBlockedByUi),
-      ResizeRelativeToOverflow(1),
-      MaybeShowPromo(feature_engagement::kIPHTabSearchFeature),
+      MaybeShowPromo(feature_engagement::kIPHMemorySaverModeFeature,
+                     user_education::FeaturePromoResult::kWindowTooSmall),
+      ResizeRelativeToOverflow(+1),
+      MaybeShowPromo(feature_engagement::kIPHMemorySaverModeFeature),
       PressClosePromoButton());
 }

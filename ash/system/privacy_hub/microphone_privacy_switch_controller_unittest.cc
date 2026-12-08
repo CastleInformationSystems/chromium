@@ -96,6 +96,10 @@ class MockFrontendAPI : public PrivacyHubDelegate {
  public:
   MOCK_METHOD(void, MicrophoneHardwareToggleChanged, (bool), (override));
   MOCK_METHOD(void, SetForceDisableCameraSwitch, (bool), (override));
+  MOCK_METHOD(void,
+              SystemGeolocationAccessLevelChanged,
+              (GeolocationAccessLevel),
+              (override));
 };
 
 }  // namespace
@@ -247,19 +251,22 @@ INSTANTIATE_TEST_SUITE_P(All,
                          PrivacyHubMicrophoneControllerTest,
                          testing::Bool());
 
-TEST_P(PrivacyHubMicrophoneControllerTest, SetSystemMuteOnLogin) {
+TEST_P(PrivacyHubMicrophoneControllerTest, SetSystemMuteOnSwitchUser) {
+  const AccountId user1_account_id =
+      Shell::Get()->session_controller()->GetActiveAccountId();
+  auto user2_account_id = SimulateUserLogin({"other@user.test"});
+  SwitchActiveUser(user1_account_id);
+
   for (bool microphone_allowed : {false, true, false}) {
     const bool microphone_muted = !microphone_allowed;
     SetUserPref(microphone_allowed);
     ASSERT_EQ(CrasAudioHandler::Get()->IsInputMuted(), microphone_muted);
-    const AccountId user1_account_id =
-        Shell::Get()->session_controller()->GetActiveAccountId();
 
-    SimulateUserLogin("other@user.test");
+    SwitchActiveUser(user2_account_id);
     SetUserPref(microphone_muted);
     EXPECT_EQ(CrasAudioHandler::Get()->IsInputMuted(), microphone_allowed);
 
-    SimulateUserLogin(user1_account_id);
+    SwitchActiveUser(user1_account_id);
     EXPECT_EQ(CrasAudioHandler::Get()->IsInputMuted(), microphone_muted);
   }
 }

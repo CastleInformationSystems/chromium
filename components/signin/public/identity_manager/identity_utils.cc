@@ -24,8 +24,6 @@
 
 namespace signin {
 
-namespace {
-
 bool IsUsernameAllowedByPattern(std::string_view username,
                                 std::string_view pattern) {
   if (pattern.empty()) {
@@ -62,32 +60,10 @@ bool IsUsernameAllowedByPattern(std::string_view username,
   return !!match;  // !! == convert from UBool to bool.
 }
 
-}  // namespace
-
 bool IsUsernameAllowedByPatternFromPrefs(const PrefService* prefs,
                                          const std::string& username) {
   return IsUsernameAllowedByPattern(
       username, prefs->GetString(prefs::kGoogleServicesUsernamePattern));
-}
-
-bool IsImplicitBrowserSigninOrExplicitDisabled(
-    const IdentityManager* identity_manager,
-    const PrefService* prefs) {
-  if (!switches::IsExplicitBrowserSigninUIOnDesktopEnabled()) {
-    return true;
-  }
-
-  // The feature is enabled, check if the user is implicitly signed in.
-  // Signed out users or signed in explicitly should return false.
-  return identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin) &&
-         !prefs->GetBoolean(prefs::kExplicitBrowserSignin);
-}
-
-bool AreGoogleCookiesRebuiltAfterClearingWhenSignedIn(
-    signin::IdentityManager& manager,
-    PrefService& prefs) {
-  return !signin::IsImplicitBrowserSigninOrExplicitDisabled(&manager, &prefs) &&
-         !manager.HasPrimaryAccount(signin::ConsentLevel::kSync);
 }
 
 base::flat_set<GaiaId> GetAllGaiaIdsForKeyedPreferences(

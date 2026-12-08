@@ -26,7 +26,7 @@ import type {SearchOptions} from './search.js';
 import {search} from './search.js';
 import type {SelectableLazyListElement} from './selectable_lazy_list.js';
 import {NO_SELECTION, selectorNavigationKeys} from './selectable_lazy_list.js';
-import {ariaLabel, getHostname, getTabGroupTitle, getTitle, type ItemData, normalizeURL, TabData, TabGroupData, TabItemType, tokenEquals, tokenToString} from './tab_data.js';
+import {ariaLabel, getDisplayHostnameForUrl, getHostname, getTabGroupTitle, getTitle, type ItemData, normalizeURL, TabData, TabGroupData, TabItemType, tokenEquals, tokenToString} from './tab_data.js';
 import type {ProfileData, RecentlyClosedTab, Tab, TabGroup, TabsRemovedInfo, TabUpdateInfo} from './tab_search.mojom-webui.js';
 import {TabSearchSection} from './tab_search.mojom-webui.js';
 import type {TabSearchApiProxy} from './tab_search_api_proxy.js';
@@ -41,6 +41,10 @@ import {TitleItem} from './title_item.js';
 // The minimum number of list items we allow viewing regardless of browser
 // height. Includes a half row that hints to the user the capability to scroll.
 const MINIMUM_AVAILABLE_HEIGHT_LIST_ITEM_COUNT: number = 5.5;
+
+// A maximum limit for search queries, to prevent  errors like
+// "SyntaxError: Invalid regular expression: ..."
+export const SEARCH_QUERY_MAX_LENGTH: number = 400;
 
 const TabSearchSearchFieldBase = CrSearchFieldMixinLit(CrLitElement);
 
@@ -68,6 +72,14 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
     return 'tab-search-page';
   }
 
+  static override get styles() {
+    return getCss();
+  }
+
+  override render() {
+    return getHtml.bind(this)();
+  }
+
   static override get properties() {
     return {
       // Text that describes the resulting tabs currently present in the list.
@@ -78,6 +90,7 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
       filteredItems_: {type: Array},
       listMaxHeight_: {type: Number},
       listItemSize_: {type: Number},
+      searchQueryMaxLength_: {type: Number},
 
       /**
        * Options for search. Controls how heavily weighted fields are relative
@@ -85,22 +98,16 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
        */
       searchOptions_: {type: Object},
       recentlyClosedDefaultItemDisplayCount_: {type: Number},
-
-      tabOrganizationEnabled: {
-        type: Boolean,
-        reflect: true,
-      },
     };
   }
 
-  tabOrganizationEnabled: boolean =
-      loadTimeData.getBoolean('tabOrganizationEnabled');
-  availableHeight?: number;
-  private searchText_: string = '';
-  protected listMaxHeight_?: number;
-  protected listItemSize_?: number;
-  protected filteredItems_: Array<TitleItem|TabData|TabGroupData> = [];
-  private searchOptions_: SearchOptions = {
+  accessor availableHeight: number|undefined;
+  private accessor searchText_: string = '';
+  protected accessor listMaxHeight_: number|undefined;
+  protected accessor listItemSize_: number|undefined;
+  protected accessor searchQueryMaxLength_: number = SEARCH_QUERY_MAX_LENGTH;
+  protected accessor filteredItems_: Array<TitleItem|TabData|TabGroupData> = [];
+  private accessor searchOptions_: SearchOptions = {
     includeScore: true,
     includeMatches: true,
     ignoreLocation: false,
@@ -125,11 +132,11 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
           },
         ],
   };
-  private recentlyClosedDefaultItemDisplayCount_: number =
+  private accessor recentlyClosedDefaultItemDisplayCount_: number =
       loadTimeData.getValue('recentlyClosedDefaultItemDisplayCount');
-  protected searchResultText_: string = '';
+  protected accessor searchResultText_: string = '';
   protected activeSelectionId_?: string;
-  protected shortcut_: string = loadTimeData.getString('shortcutText');
+  protected accessor shortcut_: string = loadTimeData.getString('shortcutText');
   override autofocus: boolean = false;
 
   private apiProxy_: TabSearchApiProxy = TabSearchApiProxyImpl.getInstance();
@@ -187,11 +194,6 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
     return this.metricsReporter_;
   }
 
-  override firstUpdated(changedProperties: PropertyValues<this>) {
-    super.firstUpdated(changedProperties);
-    this.listItemSize_ = this.getStylePropertyPixelValue_('--mwb-item-height');
-  }
-
   override connectedCallback() {
     super.connectedCallback();
 
@@ -226,6 +228,11 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
         'visibilitychange', this.documentVisibilityChangedListener_);
 
     this.elementVisibilityChangedListener_.disconnect();
+  }
+
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
+    this.listItemSize_ = this.getStylePropertyPixelValue_('--mwb-item-height');
   }
 
   override updated(changedProperties: PropertyValues<this>) {
@@ -306,8 +313,6 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
     }
 
     this.apiProxy_.getProfileData().then(({profileData}) => {
-      // TODO(crbug.com/40205026): this is a side-by-side comparison of metrics
-      // reporter histogram vs. old histogram. Cleanup when the experiment ends.
       this.metricsReporter.measure('TabListDataReceived')
           .then(
               e => this.metricsReporter.umaReportTime(
@@ -327,7 +332,7 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
       // or scroll position change triggers the viewport fill logic.
       listenOnce(
           this.$.tabsList, 'viewport-filled',
-          () => this.apiProxy_.notifySearchUiReadyToShow());
+          () => this.apiProxy_.maybeShowUi());
 
       this.tabsChanged_(profileData);
     });
@@ -511,7 +516,7 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
     });
   }
 
-  protected onItemKeyDown_(e: KeyboardEvent) {
+  protected onItemKeydown_(e: KeyboardEvent) {
     if (e.key !== 'Enter' && e.key !== ' ') {
       return;
     }
@@ -573,7 +578,7 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
     return item;
   }
 
-  protected async onTitleExpandChanged_(e: CustomEvent<{value: boolean}>) {
+  protected async onTitleExpandedChanged_(e: CustomEvent<{value: boolean}>) {
     // Instead of relying on two-way binding to update the `expanded` property,
     // we update the value directly as the `expanded-changed` event takes place
     // before a two way bound property update and we need the TitleItem
@@ -609,7 +614,7 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
   /**
    * Handles key events when the search field has focus.
    */
-  protected onSearchKeyDown_(e: KeyboardEvent) {
+  protected onSearchKeydown_(e: KeyboardEvent) {
     // In the event the search field has focus and the first item in the list is
     // selected and we receive a Shift+Tab navigation event, ensure All DOM
     // items are available so that the focus can transfer to the last item in
@@ -658,8 +663,8 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
   private tabData_(
       tab: Tab|RecentlyClosedTab, inActiveWindow: boolean, type: TabItemType,
       tabGroupsMap: Map<string, TabGroup>): TabData {
-    const tabData =
-        new TabData(tab, type, new URL(normalizeURL(tab.url.url)).hostname);
+    const tabData = new TabData(
+        tab, type, getDisplayHostnameForUrl(new URL(normalizeURL(tab.url))));
 
     if (tab.groupId) {
       tabData.tabGroup = tabGroupsMap.get(tokenToString(tab.groupId));
@@ -693,12 +698,12 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
     this.openTabs_.sort((a, b) => {
       const tabA = a.tab as Tab;
       const tabB = b.tab as Tab;
-      // Move the active tab to the bottom of the list
+      // Move the visible tab(s) to the bottom of the list
       // because it's not likely users want to click on it.
-      if (a.inActiveWindow && tabA.active) {
+      if (a.inActiveWindow && tabA.visible) {
         return 1;
       }
-      if (b.inActiveWindow && tabB.active) {
+      if (b.inActiveWindow && tabB.visible) {
         return -1;
       }
       return (tabB.lastActiveTimeTicks && tabA.lastActiveTimeTicks) ?
@@ -829,15 +834,7 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
     return this.searchText_;
   }
 
-  static override get styles() {
-    return getCss();
-  }
-
-  override render() {
-    return getHtml.bind(this)();
-  }
-
-  protected onSelectedChanged_(
+  protected onSelectedChange_(
       e: CustomEvent<
           {item: (TabSearchItemElement | TabSearchGroupItemElement | null)}>) {
     const itemData = e.detail.item ? e.detail.item.data : null;

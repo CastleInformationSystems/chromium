@@ -7,19 +7,22 @@
 #include <stddef.h>
 
 #include <array>
+#include <tuple>
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
+#include "base/feature_list.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/rand_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/gtest_util.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "cc/base/features.h"
 #include "cc/metrics/begin_main_frame_metrics.h"
 #include "cc/scheduler/scheduler.h"
+#include "cc/tiles/tile_priority.h"
+#include "components/viz/common/features.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
 #include "components/viz/test/begin_frame_args_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -232,6 +235,12 @@ class StateMachine : public SchedulerStateMachine {
 
   void SetActiveTreeNeedsFirstDraw(bool needs_first_draw) {
     active_tree_needs_first_draw_ = needs_first_draw;
+  }
+
+  void DidReceiveCompositorFrameAck() {
+    if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+      SchedulerStateMachine::DidReceiveCompositorFrameAck();
+    }
   }
 
   bool CanDraw() const { return can_draw_; }
@@ -1170,17 +1179,12 @@ bool RunOneFrameAndReturnWhetherMainFrameIsIssued(
   // If we send a BeginMainFrame(), simulate the fast path, where main is fast
   // enough to catch the next deadline.
   bool send_begin_main_frame = state.ShouldSendBeginMainFrame();
-  // If no BeginMainFrame is going to be sent, don't wait for it.
-  auto expected_state =
-      send_begin_main_frame
-          ? SchedulerStateMachine::BeginImplFrameDeadlineMode::LATE
-          : SchedulerStateMachine::BeginImplFrameDeadlineMode::IMMEDIATE;
-  EXPECT_EQ(expected_state, state.CurrentBeginImplFrameDeadlineMode());
   if (send_begin_main_frame) {
-    send_begin_main_frame = true;
     EXPECT_ACTION_UPDATE_STATE(
         SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
     EXPECT_MAIN_FRAME_STATE(SchedulerStateMachine::BeginMainFrameState::SENT);
+    EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::LATE,
+              state.CurrentBeginImplFrameDeadlineMode());
     EXPECT_FALSE(state.NeedsCommit());
     EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
     state.NotifyReadyToCommit();
@@ -1196,10 +1200,13 @@ bool RunOneFrameAndReturnWhetherMainFrameIsIssued(
   } else {
     // Still need to require a draw, otherwise nothing will happen below.
     state.SetNeedsRedraw(true);
+    EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::IMMEDIATE,
+              state.CurrentBeginImplFrameDeadlineMode());
   }
 
   // Expect to do nothing until BeginImplFrame deadline
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
+
   state.OnBeginImplFrameDeadline();
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::DRAW_IF_POSSIBLE);
   state.DidSubmitCompositorFrame();
@@ -1235,6 +1242,99 @@ TEST(SchedulerStateMachineTest, TestMainFrameThrottling) {
   }
 
   EXPECT_EQ(begin_main_frame_count, 5);
+}
+
+TEST(SchedulerStateMachineTest,
+     TestMainFrameThrottlingWithMainThreadScrolling) {
+  base::test::ScopedFeatureList scoped_feature_list_{
+      features::kThrottleMainFrameTo60Hz};
+
+  SchedulerSettings default_scheduler_settings;
+  StateMachine state(default_scheduler_settings);
+  SET_UP_STATE(state);
+
+  state.FrameIntervalUpdated(base::Hertz(120));
+  state.AdvanceTimeBy(base::Seconds(1280));  // Start at an arbitrary point.
+  // Main thread scrolling.
+  state.SetTreePrioritiesAndScrollState(
+      SMOOTHNESS_TAKES_PRIORITY,
+      ScrollHandlerState::SCROLL_AFFECTS_SCROLL_HANDLER, true);
+
+  int begin_main_frame_count = 0;
+  for (int i = 0; i < 10; i++) {
+    state.SetNeedsBeginMainFrame();
+    begin_main_frame_count +=
+        RunOneFrameAndReturnWhetherMainFrameIsIssued(state) ? 1 : 0;
+    state.AdvanceTimeBy(base::Hertz(120));
+  }
+
+  // No throttling.
+  EXPECT_EQ(begin_main_frame_count, 10);
+
+  // Non-passive scroll handler, but not blocking.
+  state.SetTreePrioritiesAndScrollState(
+      SMOOTHNESS_TAKES_PRIORITY,
+      ScrollHandlerState::SCROLL_AFFECTS_SCROLL_HANDLER, false);
+  begin_main_frame_count = 0;
+  for (int i = 0; i < 10; i++) {
+    state.SetNeedsBeginMainFrame();
+    begin_main_frame_count +=
+        RunOneFrameAndReturnWhetherMainFrameIsIssued(state) ? 1 : 0;
+    state.AdvanceTimeBy(base::Hertz(120));
+  }
+  // Throttling.
+  EXPECT_EQ(begin_main_frame_count, 5);
+}
+
+TEST(SchedulerStateMachineTest, TestProactiveMainFrameThrottling) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      features::kRenderThrottleFrameRate,
+      {{"render-throttled-frame-interval-hz", "30"}});
+  base::TimeDelta throttled_interval =
+      base::Hertz(features::kRenderThrottledFrameIntervalHz.Get());
+
+  SchedulerSettings default_scheduler_settings;
+  StateMachine state(default_scheduler_settings);
+  SET_UP_STATE(state);
+
+  state.FrameIntervalUpdated(base::Hertz(120));
+  state.AdvanceTimeBy(base::Seconds(1280));  // Start at an arbitrary point.
+
+  auto GetFrameCountFor10Intervals = [&state](int interval_hz) {
+    int begin_main_frame_count = 0;
+    for (int i = 0; i < 10; i++) {
+      state.SetNeedsBeginMainFrame();
+      begin_main_frame_count +=
+          RunOneFrameAndReturnWhetherMainFrameIsIssued(state) ? 1 : 0;
+      state.AdvanceTimeBy(base::Hertz(120));
+    }
+    return begin_main_frame_count;
+  };
+
+  // Prior to enabling proactive throttling, we are maybe throttled when at
+  // 120fps.
+  int expected_count = 10;
+  base::TimeDelta expected_interval = state.MainFrameThrottledInterval();
+  if (base::FeatureList::IsEnabled(features::kThrottleMainFrameTo60Hz)) {
+    expected_count = 5;
+    EXPECT_GT(expected_interval, base::Hertz(120));
+  } else {
+    EXPECT_EQ(expected_interval, base::TimeDelta());
+  }
+
+  EXPECT_EQ(GetFrameCountFor10Intervals(120), expected_count);
+  EXPECT_EQ(state.MainFrameThrottledInterval(), expected_interval);
+
+  // Throttling after starting the throttle.
+  state.SetShouldThrottleFrameRate(true);
+  EXPECT_EQ(GetFrameCountFor10Intervals(120), 2);
+  EXPECT_EQ(state.MainFrameThrottledInterval(), throttled_interval);
+
+  // Restore the previous behavior.
+  state.SetShouldThrottleFrameRate(false);
+  EXPECT_EQ(GetFrameCountFor10Intervals(120), expected_count);
+  EXPECT_EQ(state.MainFrameThrottledInterval(), expected_interval);
 }
 
 TEST(SchedulerStateMachineTest, TestMainFrameThrottlingIsNotSensitiveToDelays) {
@@ -1283,7 +1383,7 @@ TEST(SchedulerStateMachineTest, TestMainFrameThrottlingDifferentRates) {
   EXPECT_EQ(begin_main_frame_count, 5);
 
   state.FrameIntervalUpdated(base::Hertz(60));
-  EXPECT_EQ(base::TimeDelta(), state.main_frame_throttled_interval());
+  EXPECT_EQ(base::TimeDelta(), state.MainFrameThrottledInterval());
   begin_main_frame_count = 0;
   for (int i = 0; i < 10; i++) {
     state.SetNeedsBeginMainFrame();
@@ -1295,18 +1395,18 @@ TEST(SchedulerStateMachineTest, TestMainFrameThrottlingDifferentRates) {
 
   constexpr float kSlackFactor = .9;
   state.FrameIntervalUpdated(base::Hertz(90));
-  EXPECT_EQ(base::TimeDelta(), state.main_frame_throttled_interval());
+  EXPECT_EQ(base::TimeDelta(), state.MainFrameThrottledInterval());
   state.FrameIntervalUpdated(base::Hertz(120));
-  EXPECT_NEAR(state.main_frame_throttled_interval().InMillisecondsF(),
+  EXPECT_NEAR(state.MainFrameThrottledInterval().InMillisecondsF(),
               (base::Hertz(60) * kSlackFactor).InMillisecondsF(), 1e-2);
   state.FrameIntervalUpdated(base::Hertz(144));
-  EXPECT_NEAR(state.main_frame_throttled_interval().InMillisecondsF(),
+  EXPECT_NEAR(state.MainFrameThrottledInterval().InMillisecondsF(),
               (base::Hertz(72) * kSlackFactor).InMillisecondsF(), 1e-2);
   state.FrameIntervalUpdated(base::Hertz(240));
-  EXPECT_NEAR(state.main_frame_throttled_interval().InMillisecondsF(),
+  EXPECT_NEAR(state.MainFrameThrottledInterval().InMillisecondsF(),
               (base::Hertz(120) * kSlackFactor).InMillisecondsF(), 1e-2);
   state.FrameIntervalUpdated(base::Hertz(90));
-  EXPECT_EQ(base::TimeDelta(), state.main_frame_throttled_interval());
+  EXPECT_EQ(base::TimeDelta(), state.MainFrameThrottledInterval());
 }
 
 TEST(SchedulerStateMachineTest, TestMainFrameThrottlingWithUrgentUpdates) {
@@ -1351,6 +1451,80 @@ TEST(SchedulerStateMachineTest, TestMainFrameThrottlingWithUrgentUpdates) {
   }
   // One extra main frame, doesn't make all the subsequent ones urgent.
   EXPECT_EQ(begin_main_frame_count, 5 + 1);
+}
+
+TEST(SchedulerStateMachineTest,
+     TestMainFrameThrottlingWithHighFramerateRequest) {
+  base::test::ScopedFeatureList scoped_feature_list_;
+  scoped_feature_list_.InitWithFeatures(
+      {features::kThrottleMainFrameTo60Hz,
+       features::kHighFramerateRequestFromClient},
+      {});
+
+  SchedulerSettings default_scheduler_settings;
+  StateMachine state(default_scheduler_settings);
+  SET_UP_STATE(state);
+
+  state.FrameIntervalUpdated(base::Hertz(120));
+  state.AdvanceTimeBy(base::Seconds(1280));  // Start at an arbitrary point.
+
+  auto run_impl_frames = [&](int count) {
+    int begin_main_frame_count = 0;
+    for (int i = 0; i < count; i++) {
+      // One frame marked urgent.
+      state.SetNeedsBeginMainFrame();
+      begin_main_frame_count +=
+          RunOneFrameAndReturnWhetherMainFrameIsIssued(state) ? 1 : 0;
+      state.AdvanceTimeBy(base::Hertz(120));
+      state.SetNeedsBeginMainFrame(false);
+    }
+    return begin_main_frame_count;
+  };
+
+  EXPECT_EQ(run_impl_frames(10), 5);
+
+  state.SetRequestHighFramerate(true);
+  // No throttling.
+  EXPECT_EQ(run_impl_frames(10), 10);
+  state.SetRequestHighFramerate(false);
+  // Restored.
+  EXPECT_EQ(run_impl_frames(10), 5);
+
+  // Stacking
+  state.SetRequestHighFramerate(true);
+  state.SetRequestHighFramerate(true);
+  // No throttling.
+  EXPECT_EQ(run_impl_frames(10), 10);
+  state.SetRequestHighFramerate(false);
+  // Still no throttling, still one request in progress.
+  EXPECT_EQ(run_impl_frames(10), 10);
+  state.SetRequestHighFramerate(false);
+  // Still no throttling, still one request in progress.
+  EXPECT_EQ(run_impl_frames(10), 5);
+
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndDisableFeature(
+        features::kHighFramerateRequestFromClient);
+    state.SetRequestHighFramerate(true);
+    // No effect when the feature is disabled.
+    EXPECT_EQ(run_impl_frames(10), 5);
+    state.SetRequestHighFramerate(false);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+    base::MetricsSubSampler::ScopedAlwaysSampleForTesting always_sample;
+    state.SetRequestHighFramerate(true);
+    run_impl_frames(20);
+    histogram_tester.ExpectBucketCount(
+        "Compositing.Scheduler.HighFramerateRequested", true, 20);
+
+    state.SetRequestHighFramerate(false);
+    run_impl_frames(20);
+    histogram_tester.ExpectBucketCount(
+        "Compositing.Scheduler.HighFramerateRequested", false, 20);
+  }
 }
 
 TEST(SchedulerStateMachineTest, CommitWithoutDrawWithPendingTree) {
@@ -1465,7 +1639,33 @@ TEST(SchedulerStateMachineTest, AbortedMainFrameDoesNotResetPendingTree) {
   EXPECT_TRUE(state.has_pending_tree());
 }
 
-TEST(SchedulerStateMachineTest, TestFullCycleWithCommitToActive) {
+// When we are not using `CompositorFrameAck` as the source of throttling we can
+// continue work on the next frame ahead of the subsequent `OnBeginFrame`. This
+// test allows us to verify the standard behaviour of going idle after frame
+// submission, with that which allows `SendBeginMainFrame` to be sent.
+class BeginMainFrameSchedulerStateMachineTest
+    : public testing::Test,
+      public testing::WithParamInterface<bool> {
+ public:
+  BeginMainFrameSchedulerStateMachineTest();
+  ~BeginMainFrameSchedulerStateMachineTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+BeginMainFrameSchedulerStateMachineTest::
+    BeginMainFrameSchedulerStateMachineTest() {
+  if (GetParam()) {
+    scoped_feature_list_.InitAndEnableFeature(features::kNoCompositorFrameAcks);
+  } else {
+    scoped_feature_list_.InitAndDisableFeature(
+        features::kNoCompositorFrameAcks);
+  }
+}
+
+TEST_P(BeginMainFrameSchedulerStateMachineTest,
+       TestFullCycleWithCommitToActive) {
   SchedulerSettings scheduler_settings;
   scheduler_settings.commit_to_active_tree = true;
   StateMachine state(scheduler_settings);
@@ -1514,15 +1714,19 @@ TEST(SchedulerStateMachineTest, TestFullCycleWithCommitToActive) {
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::DRAW_IF_POSSIBLE);
   // Submit throttled from this point.
   state.DidSubmitCompositorFrame();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
+  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+    EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
+  }
 
   // Can't BeginMainFrame yet since we're submit-frame throttled.
   sequence_number++;
   state.IssueBeginImplFrame(sequence_number);
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
 
-  // CompositorFrameAck unblocks BeginMainFrame.
-  state.DidReceiveCompositorFrameAck();
+  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+    EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
+    // CompositorFrameAck unblocks BeginMainFrame.
+    state.DidReceiveCompositorFrameAck();
+  }
   EXPECT_ACTION_UPDATE_STATE(
       SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
   state.NotifyReadyToCommit();
@@ -1545,6 +1749,14 @@ TEST(SchedulerStateMachineTest, TestFullCycleWithCommitToActive) {
   EXPECT_NE(SchedulerStateMachine::BeginImplFrameDeadlineMode::BLOCKED,
             state.CurrentBeginImplFrameDeadlineMode());
 }
+
+INSTANTIATE_TEST_SUITE_P(,
+                         BeginMainFrameSchedulerStateMachineTest,
+                         testing::Bool(),
+                         [](auto& info) {
+                           return info.param ? "NoCompositorFrameAck"
+                                             : "CompositorFrameAck";
+                         });
 
 TEST(SchedulerStateMachineTest, TestFullCycleWithCommitRequestInbetween) {
   SchedulerSettings default_scheduler_settings;
@@ -2449,7 +2661,7 @@ TEST(SchedulerStateMachineTest, TestImplLatencyTakesPriorityImplInvalidations) {
   // Set smoothness priority (used while scrolling).
   state.SetTreePrioritiesAndScrollState(
       SMOOTHNESS_TAKES_PRIORITY,
-      ScrollHandlerState::SCROLL_DOES_NOT_AFFECT_SCROLL_HANDLER);
+      ScrollHandlerState::SCROLL_DOES_NOT_AFFECT_SCROLL_HANDLER, false);
 
   // Impl-side invalidation creates a pending tree which is not yet activated.
   bool needs_first_draw_on_activation = true;
@@ -2956,140 +3168,6 @@ TEST(SchedulerStateMachineTest, PrepareTilesWaitForImplSideInvalidation) {
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
 }
 
-TEST(SchedulerStateMachineTest, TestFullPipelineMode) {
-  SchedulerSettings scheduler_settings;
-  scheduler_settings.wait_for_all_pipeline_stages_before_draw = true;
-  StateMachine state(scheduler_settings);
-  SET_UP_STATE(state);
-
-  // Start clean and set commit.
-  state.SetNeedsBeginMainFrame();
-
-  // While we are waiting for an main frame or pending tree activation, we
-  // should even block while we can't draw.
-  state.SetCanDraw(false);
-
-  // Begin the frame.
-  uint64_t sequence_number = 10;
-  state.IssueBeginImplFrame(sequence_number);
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::BLOCKED,
-            state.CurrentBeginImplFrameDeadlineMode());
-
-  // If main thread defers commits, don't wait for it.
-  state.SetDeferBeginMainFrame(true);
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::IMMEDIATE,
-            state.CurrentBeginImplFrameDeadlineMode());
-  state.SetDeferBeginMainFrame(false);
-
-  EXPECT_ACTION_UPDATE_STATE(
-      SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
-  EXPECT_MAIN_FRAME_STATE(SchedulerStateMachine::BeginMainFrameState::SENT);
-  EXPECT_FALSE(state.NeedsCommit());
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  // We are blocking on the main frame.
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::BLOCKED,
-            state.CurrentBeginImplFrameDeadlineMode());
-
-  // Tell the scheduler the frame finished.
-  state.NotifyReadyToCommit();
-  EXPECT_MAIN_FRAME_STATE(
-      SchedulerStateMachine::BeginMainFrameState::READY_TO_COMMIT);
-  // We are blocking on commit.
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::BLOCKED,
-            state.CurrentBeginImplFrameDeadlineMode());
-  // Commit.
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::COMMIT);
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::POST_COMMIT);
-  // We are blocking on activation.
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::BLOCKED,
-            state.CurrentBeginImplFrameDeadlineMode());
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-
-  // We should prepare tiles even though we are not in the deadline, otherwise
-  // we would get stuck here.
-  EXPECT_FALSE(state.ShouldPrepareTiles());
-  state.SetNeedsPrepareTiles();
-  EXPECT_TRUE(state.ShouldPrepareTiles());
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::PREPARE_TILES);
-
-  // Ready to activate, but not draw.
-  state.NotifyReadyToActivate();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::ACTIVATE_SYNC_TREE);
-  // We should no longer block, because can_draw is still false, and we are no
-  // longer waiting for activation.
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::IMMEDIATE,
-            state.CurrentBeginImplFrameDeadlineMode());
-
-  // However, we should continue to block on ready to draw if we can draw.
-  state.SetCanDraw(true);
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::BLOCKED,
-            state.CurrentBeginImplFrameDeadlineMode());
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-
-  // Ready to draw triggers immediate deadline.
-  state.NotifyReadyToDraw();
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::IMMEDIATE,
-            state.CurrentBeginImplFrameDeadlineMode());
-
-  state.OnBeginImplFrameDeadline();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::DRAW_IF_POSSIBLE);
-  state.DidSubmitCompositorFrame();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  // In full-pipe mode, CompositorFrameAck should always arrive before any
-  // subsequent BeginFrame.
-  state.DidReceiveCompositorFrameAck();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-
-  // Request a redraw without main frame.
-  state.SetNeedsRedraw(true);
-
-  // Redraw should happen immediately since there is no pending tree and active
-  // tree is ready to draw.
-  sequence_number++;
-  state.IssueBeginImplFrame(sequence_number);
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::IMMEDIATE,
-            state.CurrentBeginImplFrameDeadlineMode());
-
-  // Redraw on impl-side only.
-  state.OnBeginImplFrameDeadline();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::DRAW_IF_POSSIBLE);
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  state.DidSubmitCompositorFrame();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  // In full-pipe mode, CompositorFrameAck should always arrive before any
-  // subsequent BeginFrame.
-  state.DidReceiveCompositorFrameAck();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-
-  // Request a redraw on active frame and a main frame.
-  state.SetNeedsRedraw(true);
-  state.SetNeedsBeginMainFrame();
-
-  sequence_number++;
-  state.IssueBeginImplFrame(sequence_number);
-  EXPECT_ACTION_UPDATE_STATE(
-      SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  // Blocked on main frame.
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::BLOCKED,
-            state.CurrentBeginImplFrameDeadlineMode());
-
-  // Even with SMOOTHNESS_TAKES_PRIORITY, we don't prioritize impl thread and we
-  // should wait for main frame.
-  state.SetTreePrioritiesAndScrollState(
-      SMOOTHNESS_TAKES_PRIORITY,
-      ScrollHandlerState::SCROLL_DOES_NOT_AFFECT_SCROLL_HANDLER);
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::BLOCKED,
-            state.CurrentBeginImplFrameDeadlineMode());
-
-  // Abort commit and ensure that we don't block anymore.
-  state.BeginMainFrameAborted(CommitEarlyOutReason::kFinishedNoUpdates);
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  EXPECT_MAIN_FRAME_STATE(SchedulerStateMachine::BeginMainFrameState::IDLE);
-  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::IMMEDIATE,
-            state.CurrentBeginImplFrameDeadlineMode());
-}
 
 TEST(SchedulerStateMachineTest, AllowSkippingActiveTreeFirstDraws) {
   SchedulerSettings settings;
@@ -3269,53 +3347,6 @@ TEST(SchedulerStateMachineTest,
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::ACTIVATE_SYNC_TREE);
 }
 
-TEST(SchedulerStateMachineTest, TestFullPipelineModeDoesntBlockAfterCommit) {
-  SchedulerSettings settings;
-  settings.wait_for_all_pipeline_stages_before_draw = true;
-  StateMachine state(settings);
-  SET_UP_STATE(state);
-
-  const bool needs_first_draw_on_activation = true;
-  state.SetNeedsImplSideInvalidation(needs_first_draw_on_activation);
-  state.SetNeedsBeginMainFrame();
-  state.SetNeedsRedraw(true);
-
-  uint64_t sequence_number = 10;
-  state.IssueBeginImplFrame(sequence_number);
-  EXPECT_ACTION_UPDATE_STATE(
-      SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
-  state.NotifyReadyToCommit();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::COMMIT);
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::POST_COMMIT);
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-
-  state.NotifyReadyToActivate();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::ACTIVATE_SYNC_TREE);
-  state.NotifyReadyToDraw();
-
-  EXPECT_TRUE(state.active_tree_needs_first_draw());
-  EXPECT_IMPL_FRAME_STATE(
-      SchedulerStateMachine::BeginImplFrameState::INSIDE_BEGIN_FRAME);
-  // Go all the way until ready to draw, but make sure we're not within
-  // the frame deadline, so actual draw doesn't happen...
-  EXPECT_FALSE(state.ShouldDraw());
-
-  // ... then have another commit ...
-  state.SetNeedsBeginMainFrame();
-  sequence_number++;
-  state.IssueBeginImplFrame(sequence_number);
-  EXPECT_ACTION_UPDATE_STATE(
-      SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
-  state.NotifyReadyToCommit();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::COMMIT);
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::POST_COMMIT);
-  // ... and make sure we're in a state where we can proceed,
-  // rather than draw being blocked by the pending tree.
-  state.OnBeginImplFrameDeadline();
-  EXPECT_TRUE(state.ShouldDraw());
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::DRAW_IF_POSSIBLE);
-}
-
 TEST(SchedulerStateMachineTest,
      PauseRenderingSuppressesCommitsAndInvalidations) {
   SchedulerSettings settings;
@@ -3398,15 +3429,30 @@ TEST(SchedulerStateMachineTest,
 // or not i.e. whether the disable_frame_rate_limit flag is set.
 class DisableFrameRateLimitSchedulerStateMachineTests
     : public testing::Test,
-      public testing::WithParamInterface<bool> {
+      public testing::WithParamInterface<std::tuple<bool, bool>> {
  public:
+  DisableFrameRateLimitSchedulerStateMachineTests();
+  ~DisableFrameRateLimitSchedulerStateMachineTests() override = default;
+
   SchedulerSettings GetSchedulerSettings() {
     SchedulerSettings settings;
-    settings.disable_frame_rate_limit = GetParam();
+    settings.disable_frame_rate_limit = std::get<0>(GetParam());
     return settings;
   }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
+DisableFrameRateLimitSchedulerStateMachineTests::
+    DisableFrameRateLimitSchedulerStateMachineTests() {
+  if (std::get<1>(GetParam())) {
+    scoped_feature_list_.InitAndEnableFeature(features::kNoCompositorFrameAcks);
+  } else {
+    scoped_feature_list_.InitAndDisableFeature(
+        features::kNoCompositorFrameAcks);
+  }
+}
 TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
        TestImplLatencyTakesPriority) {
   SchedulerSettings default_scheduler_settings = GetSchedulerSettings();
@@ -3427,7 +3473,7 @@ TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
   EXPECT_FALSE(state.ShouldTriggerBeginImplFrameDeadlineImmediately());
   state.SetTreePrioritiesAndScrollState(
       SMOOTHNESS_TAKES_PRIORITY,
-      ScrollHandlerState::SCROLL_DOES_NOT_AFFECT_SCROLL_HANDLER);
+      ScrollHandlerState::SCROLL_DOES_NOT_AFFECT_SCROLL_HANDLER, false);
   EXPECT_TRUE(state.ShouldTriggerBeginImplFrameDeadlineImmediately());
 
   // Trigger the deadline.
@@ -3435,7 +3481,9 @@ TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::DRAW_IF_POSSIBLE);
   state.DidSubmitCompositorFrame();
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  state.DidReceiveCompositorFrameAck();
+  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+    state.DidReceiveCompositorFrameAck();
+  }
 
   // Request a new commit and finish the previous one.
   state.SetNeedsBeginMainFrame();
@@ -3443,8 +3491,10 @@ TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
   EXPECT_ACTION_UPDATE_STATE(
       SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  state.DidReceiveCompositorFrameAck();
-  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
+  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+    state.DidReceiveCompositorFrameAck();
+    EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
+  }
 
   // Finish the previous commit and draw it.
   FinishPreviousCommitAndDrawWithoutExitingDeadline(&state);
@@ -3457,7 +3507,12 @@ TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
   state.IssueNextBeginImplFrame();
   // If disable_frame_rate_limit is enabled, then draws aren't throttled in
   // the SchedulerStateMachine. We need to update the expectations accordingly.
-  if (default_scheduler_settings.disable_frame_rate_limit) {
+  // If `NoCompositorFrameAcks` is enabled, then draws aren't throttled either.
+  // Instead the actual frame submission will occur in response to
+  // `OnBeginFrame` while `BeginMainFrame` will be sent to continue to have
+  // content ready.
+  if (default_scheduler_settings.disable_frame_rate_limit ||
+      base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
     EXPECT_ACTION_UPDATE_STATE(
         SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
   } else {
@@ -3470,7 +3525,15 @@ TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
 
 INSTANTIATE_TEST_SUITE_P(DisableFrameRateLimitSchedulerStateMachineTests,
                          DisableFrameRateLimitSchedulerStateMachineTests,
-                         testing::Bool());
+                         testing::Combine(testing::Bool(), testing::Bool()),
+                         [](auto& info) {
+                           return base::StringPrintf(
+                               "%s_%s",
+                               std::get<0>(info.param) ? "DisableFrameRateLimit"
+                                                       : "FrameRateLimit",
+                               std::get<1>(info.param) ? "NoCompositorFrameAck"
+                                                       : "CompositorFrameAck");
+                         });
 
 // Text fixture class for the ScrollingSchedulerStateMachineTest tests.
 // Parameterized to include a boolean which indicates whether frame rate limits
@@ -3516,7 +3579,7 @@ void ScrollingSchedulerStateMachineTest::SetUp() {
   state.set_is_scrolling(true);
   state.SetTreePrioritiesAndScrollState(
       SMOOTHNESS_TAKES_PRIORITY,
-      ScrollHandlerState::SCROLL_DOES_NOT_AFFECT_SCROLL_HANDLER);
+      ScrollHandlerState::SCROLL_DOES_NOT_AFFECT_SCROLL_HANDLER, false);
 }
 
 // Tests that when we should wait for scroll events, that we do not send
@@ -3565,7 +3628,8 @@ TEST_P(ScrollingSchedulerStateMachineTest, ScrollModeBlockedByNoImmediateMode) {
   // The disable_frame_rate_limit switch is not enabled by default. It is
   // likely that some of the assumptions made in the SchedulerStateMachine
   // class are not true and we need further testing.
-  if (scheduler_settings_.disable_frame_rate_limit) {
+  if (scheduler_settings_.disable_frame_rate_limit ||
+      base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
     EXPECT_TRUE(state.ShouldTriggerBeginImplFrameDeadlineImmediately());
   } else {
     EXPECT_FALSE(state.ShouldTriggerBeginImplFrameDeadlineImmediately());
@@ -3574,7 +3638,8 @@ TEST_P(ScrollingSchedulerStateMachineTest, ScrollModeBlockedByNoImmediateMode) {
   // If disable_frame_rate_limit is set, then draws are not throttled. The
   // ShouldTriggerBeginImplFrameDeadlineImmediately() function returns true
   // in this case. Adjust the expectations accordingly.
-  if (scheduler_settings_.disable_frame_rate_limit) {
+  if (scheduler_settings_.disable_frame_rate_limit ||
+      base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
     EXPECT_EQ(
         SchedulerStateMachine::BeginImplFrameDeadlineMode::WAIT_FOR_SCROLL,
         state.CurrentBeginImplFrameDeadlineMode());
@@ -3584,9 +3649,11 @@ TEST_P(ScrollingSchedulerStateMachineTest, ScrollModeBlockedByNoImmediateMode) {
         state.CurrentBeginImplFrameDeadlineMode());
   }
 
-  // When we receive the Ack then we should be able select scroll deadline
-  // again.
-  state.DidReceiveCompositorFrameAck();
+  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+    // When we receive the Ack then we should be able select scroll deadline
+    // again.
+    state.DidReceiveCompositorFrameAck();
+  }
   EXPECT_TRUE(state.ShouldTriggerBeginImplFrameDeadlineImmediately());
   EXPECT_TRUE(state.ShouldWaitForScrollEvent());
   EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::WAIT_FOR_SCROLL,
@@ -3595,22 +3662,20 @@ TEST_P(ScrollingSchedulerStateMachineTest, ScrollModeBlockedByNoImmediateMode) {
 
 INSTANTIATE_TEST_SUITE_P(ScrollingSchedulerStateMachineTest,
                          ScrollingSchedulerStateMachineTest,
-                         testing::Bool());
-
-class WarmUpCompositorSchedulerStateMachineTest : public testing::Test {
- public:
-  WarmUpCompositorSchedulerStateMachineTest() {
-    scoped_feature_list_.InitAndEnableFeature(features::kWarmUpCompositor);
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
+                         testing::Combine(testing::Bool(), testing::Bool()),
+                         [](auto& info) {
+                           return base::StringPrintf(
+                               "%s_%s",
+                               std::get<0>(info.param) ? "DisableFrameRateLimit"
+                                                       : "FrameRateLimit",
+                               std::get<1>(info.param) ? "NoCompositorFrameAck"
+                                                       : "CompositorFrameAck");
+                         });
 
 // Tests that `SetShouldWarmUp()` will start initial `LayerTreeFrameSink`
 // creation even if invisible.
-TEST_F(WarmUpCompositorSchedulerStateMachineTest,
-       SetShouldWarmUpWillStartLayerTreeFrameSinkCreation) {
+TEST(SchedulerStateMachineTest,
+     SetShouldWarmUpWillStartLayerTreeFrameSinkCreation) {
   SchedulerSettings default_scheduler_settings;
   StateMachine state(default_scheduler_settings);
   state.SetVisible(false);

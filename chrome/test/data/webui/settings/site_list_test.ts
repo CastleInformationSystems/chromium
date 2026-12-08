@@ -8,13 +8,13 @@
 import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
 import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import type {AddSiteDialogElement, SettingsEditExceptionDialogElement, SiteException, SiteListElement} from 'chrome://settings/lazy_load.js';
-import {CookiesExceptionType, ContentSetting, ContentSettingsTypes, SITE_EXCEPTION_WILDCARD, SiteSettingSource, SiteSettingsPrefsBrowserProxyImpl} from 'chrome://settings/lazy_load.js';
+import {CookiesExceptionType, ContentSetting, ContentSettingsTypes, SITE_EXCEPTION_WILDCARD, SiteSettingSource, SiteSettingsBrowserProxyImpl} from 'chrome://settings/lazy_load.js';
 import {CrSettingsPrefs, loadTimeData, Router} from 'chrome://settings/settings.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
+import {eventToPromise, isChildVisible, isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
 
-import {TestSiteSettingsPrefsBrowserProxy} from './test_site_settings_prefs_browser_proxy.js';
+import {TestSiteSettingsBrowserProxy} from './test_site_settings_browser_proxy.js';
 import type {SiteSettingsPref} from './test_util.js';
 import {createContentSettingTypeToValuePair, createRawSiteException, createSiteSettingsPrefs} from './test_util.js';
 // clang-format on
@@ -136,13 +136,19 @@ function populateTestExceptions() {
     createContentSettingTypeToValuePair(
         ContentSettingsTypes.GEOLOCATION,
         [
-          createRawSiteException('https://bar-allow.com:443'),
-          createRawSiteException('https://foo-allow.com:443'),
+          createRawSiteException('https://bar-allow.com:443', {
+            embeddingOrigin: '',
+          }),
+          createRawSiteException('https://foo-allow.com:443', {
+            embeddingOrigin: '',
+          }),
           createRawSiteException('https://bar-block.com:443', {
             setting: ContentSetting.BLOCK,
+            embeddingOrigin: '',
           }),
           createRawSiteException('https://foo-block.com:443', {
             setting: ContentSetting.BLOCK,
+            embeddingOrigin: '',
           }),
         ]),
   ]);
@@ -450,7 +456,7 @@ suite('SiteListEmbargoedOrigin', function() {
   /**
    * The mock proxy object to use during test.
    */
-  let browserProxy: TestSiteSettingsPrefsBrowserProxy;
+  let browserProxy: TestSiteSettingsBrowserProxy;
 
   suiteSetup(function() {
     CrSettingsPrefs.setInitialized();
@@ -464,8 +470,8 @@ suite('SiteListEmbargoedOrigin', function() {
   setup(function() {
     populateTestExceptions();
 
-    browserProxy = new TestSiteSettingsPrefsBrowserProxy();
-    SiteSettingsPrefsBrowserProxyImpl.setInstance(browserProxy);
+    browserProxy = new TestSiteSettingsBrowserProxy();
+    SiteSettingsBrowserProxyImpl.setInstance(browserProxy);
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     testElement = document.createElement('site-list');
     testElement.searchFilter = '';
@@ -523,7 +529,7 @@ suite('SiteListCookiesExceptionTypes', function() {
   /**
    * The mock proxy object to use during test.
    */
-  let browserProxy: TestSiteSettingsPrefsBrowserProxy;
+  let browserProxy: TestSiteSettingsBrowserProxy;
 
   suiteSetup(function() {
     CrSettingsPrefs.setInitialized();
@@ -537,8 +543,8 @@ suite('SiteListCookiesExceptionTypes', function() {
   setup(function() {
     populateTestExceptions();
 
-    browserProxy = new TestSiteSettingsPrefsBrowserProxy();
-    SiteSettingsPrefsBrowserProxyImpl.setInstance(browserProxy);
+    browserProxy = new TestSiteSettingsBrowserProxy();
+    SiteSettingsBrowserProxyImpl.setInstance(browserProxy);
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     testElement = document.createElement('site-list');
     testElement.searchFilter = '';
@@ -616,7 +622,7 @@ suite('DISABLED_SiteList', function() {
   /**
    * The mock proxy object to use during test.
    */
-  let browserProxy: TestSiteSettingsPrefsBrowserProxy;
+  let browserProxy: TestSiteSettingsBrowserProxy;
 
   suiteSetup(function() {
     // clang-format off
@@ -632,8 +638,8 @@ suite('DISABLED_SiteList', function() {
   setup(function() {
     populateTestExceptions();
 
-    browserProxy = new TestSiteSettingsPrefsBrowserProxy();
-    SiteSettingsPrefsBrowserProxyImpl.setInstance(browserProxy);
+    browserProxy = new TestSiteSettingsBrowserProxy();
+    SiteSettingsBrowserProxyImpl.setInstance(browserProxy);
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     testElement = document.createElement('site-list');
     testElement.searchFilter = '';
@@ -701,7 +707,7 @@ suite('SiteList', function() {
   /**
    * The mock proxy object to use during test.
    */
-  let browserProxy: TestSiteSettingsPrefsBrowserProxy;
+  let browserProxy: TestSiteSettingsBrowserProxy;
 
   suiteSetup(function() {
     // clang-format off
@@ -717,8 +723,8 @@ suite('SiteList', function() {
   setup(function() {
     populateTestExceptions();
 
-    browserProxy = new TestSiteSettingsPrefsBrowserProxy();
-    SiteSettingsPrefsBrowserProxyImpl.setInstance(browserProxy);
+    browserProxy = new TestSiteSettingsBrowserProxy();
+    SiteSettingsBrowserProxyImpl.setInstance(browserProxy);
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     testElement = document.createElement('site-list');
     testElement.searchFilter = '';
@@ -738,9 +744,12 @@ suite('SiteList', function() {
    *     open the action menu for.
    */
   function openActionMenu(index: number) {
-    const actionMenuButton =
-        testElement.$.listContainer.querySelectorAll('site-list-entry')[index]!
-            .$.actionMenuButton;
+    const siteListEntry =
+        testElement.$.listContainer.querySelectorAll('site-list-entry')[index];
+    assertTrue(!!siteListEntry);
+    const actionMenuButton: HTMLElement|null =
+        siteListEntry.shadowRoot!.querySelector('#actionMenuButton');
+    assertTrue(!!actionMenuButton);
     actionMenuButton.click();
     flush();
   }
@@ -763,7 +772,7 @@ suite('SiteList', function() {
     const menuItems = menu.querySelectorAll('button:not([hidden])');
     assertEquals(items.length, menuItems.length);
     for (let i = 0; i < items.length; i++) {
-      assertEquals(items[i], menuItems[i]!.textContent!.trim());
+      assertEquals(items[i], menuItems[i]!.textContent.trim());
     }
   }
 
@@ -788,16 +797,17 @@ suite('SiteList', function() {
     await browserProxy.whenCalled('getExceptionList');
     // Flush to be sure list container is populated.
     flush();
-    const dotsMenu =
-        testElement.shadowRoot!.querySelector(
-                                   'site-list-entry')!.$.actionMenuButton;
-    assertFalse(dotsMenu.hidden);
+    const siteListEntry =
+        testElement.shadowRoot!.querySelector('site-list-entry');
+    assertTrue(!!siteListEntry);
+
+    assertTrue(isChildVisible(siteListEntry, '#actionMenuButton'));
     testElement.toggleAttribute('read-only-list', true);
     flush();
-    assertTrue(dotsMenu.hidden);
+    assertFalse(isChildVisible(siteListEntry, '#actionMenuButton'));
     testElement.removeAttribute('read-only-list');
     flush();
-    assertFalse(dotsMenu.hidden);
+    assertTrue(isChildVisible(siteListEntry, '#actionMenuButton'));
   });
 
   test('getExceptionList API used', async function() {
@@ -1103,16 +1113,11 @@ suite('SiteList', function() {
 
     const item = testElement.shadowRoot!.querySelector('site-list-entry')!;
 
-    // Assert action button is hidden.
-    const dots = item.$.actionMenuButton;
-    assertTrue(!!dots);
-    assertTrue(dots.hidden);
-
-    // Assert reset button is visible.
+    assertFalse(isChildVisible(item, '#actionMenuButton'));
     const resetButton =
         item.shadowRoot!.querySelector<HTMLElement>('#resetSite');
     assertTrue(!!resetButton);
-    assertFalse(resetButton.hidden);
+    assertTrue(isVisible(resetButton));
 
     resetButton.click();
     const args =
@@ -1245,14 +1250,12 @@ suite('SiteList', function() {
     // Validate that embeddingOrigin sites cannot be edited.
     const entries = testElement.shadowRoot!.querySelectorAll('site-list-entry');
     const firstItem = entries[0]!;
-    assertTrue(firstItem.$.actionMenuButton.hidden);
-    assertFalse(
-        firstItem.shadowRoot!.querySelector<HTMLElement>('#resetSite')!.hidden);
+    assertFalse(isChildVisible(firstItem, '#actionMenuButton'));
+    assertTrue(isChildVisible(firstItem, '#resetSite'));
     // Validate that non-embeddingOrigin sites can be edited.
     const secondItem = entries[1]!;
-    assertFalse(secondItem.$.actionMenuButton.hidden);
-    assertTrue(secondItem.shadowRoot!.querySelector<HTMLElement>(
-                                         '#resetSite')!.hidden);
+    assertTrue(isChildVisible(secondItem, '#actionMenuButton'));
+    assertFalse(isChildVisible(secondItem, '#resetSite'));
   });
 
   test('Isolated Web Apps', async function() {
@@ -1267,28 +1270,26 @@ suite('SiteList', function() {
     // Validate that IWAs cannot be edited.
     const entries = testElement.shadowRoot!.querySelectorAll('site-list-entry');
     const firstItem = entries[0]!;
-    assertTrue(firstItem.$.actionMenuButton.hidden);
-    assertFalse(
-        firstItem.shadowRoot!.querySelector<HTMLElement>('#resetSite')!.hidden);
+    assertFalse(isChildVisible(firstItem, '#actionMenuButton'));
+    assertTrue(isChildVisible(firstItem, '#resetSite'));
 
     // Validate that IWA displays app name and not origin.
     assertEquals(
         firstItem.shadowRoot!.querySelector<HTMLElement>(
-                                 '.url-directionality')!.textContent!.trim(),
+                                 '.url-directionality')!.textContent.trim(),
         prefsIsolatedWebApp!.exceptions.notifications[0]!.displayName);
 
     // Validate that non-IWAs can be edited.
     const secondItem = entries[1]!;
-    assertFalse(secondItem.$.actionMenuButton.hidden);
-    assertTrue(secondItem.shadowRoot!.querySelector<HTMLElement>(
-                                         '#resetSite')!.hidden);
+    assertTrue(isChildVisible(secondItem, '#actionMenuButton'));
+    assertFalse(isChildVisible(secondItem, '#resetSite'));
 
     // Validate that non-IWA displays the displayName (in most cases same as
     // the origin).
     assertEquals(
         secondItem.shadowRoot!
             .querySelector<HTMLElement>(
-                '.url-directionality')!.textContent!.trim(),
+                '.url-directionality')!.textContent.trim(),
         prefsIsolatedWebApp!.exceptions.notifications[1]!.displayName);
   });
 
@@ -1562,7 +1563,7 @@ suite('SiteListSearchTests', function() {
   let testElement: SiteListElement;
 
   /** The mock proxy object to use during test. */
-  let browserProxy: TestSiteSettingsPrefsBrowserProxy;
+  let browserProxy: TestSiteSettingsBrowserProxy;
 
   suiteSetup(function() {
     CrSettingsPrefs.setInitialized();
@@ -1576,8 +1577,8 @@ suite('SiteListSearchTests', function() {
   setup(function() {
     populateTestExceptions();
 
-    browserProxy = new TestSiteSettingsPrefsBrowserProxy();
-    SiteSettingsPrefsBrowserProxyImpl.setInstance(browserProxy);
+    browserProxy = new TestSiteSettingsBrowserProxy();
+    SiteSettingsBrowserProxyImpl.setInstance(browserProxy);
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     testElement = document.createElement('site-list');
     document.body.appendChild(testElement);
@@ -1637,7 +1638,7 @@ suite('EditExceptionDialog', function() {
    */
   let cookieException: SiteException;
 
-  let browserProxy: TestSiteSettingsPrefsBrowserProxy;
+  let browserProxy: TestSiteSettingsBrowserProxy;
 
   setup(function() {
     cookieException = {
@@ -1653,8 +1654,8 @@ suite('EditExceptionDialog', function() {
       description: '',
     };
 
-    browserProxy = new TestSiteSettingsPrefsBrowserProxy();
-    SiteSettingsPrefsBrowserProxyImpl.setInstance(browserProxy);
+    browserProxy = new TestSiteSettingsBrowserProxy();
+    SiteSettingsBrowserProxyImpl.setInstance(browserProxy);
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     dialog = document.createElement('settings-edit-exception-dialog');
     dialog.model = cookieException;
@@ -1732,7 +1733,7 @@ suite('EditExceptionDialog', function() {
 
 suite('AddExceptionDialog', function() {
   let dialog: AddSiteDialogElement;
-  let browserProxy: TestSiteSettingsPrefsBrowserProxy;
+  let browserProxy: TestSiteSettingsBrowserProxy;
 
   async function inputText(expectedPattern: string) {
     const actionButton = dialog.$.add;
@@ -1755,8 +1756,8 @@ suite('AddExceptionDialog', function() {
   setup(function() {
     populateTestExceptions();
 
-    browserProxy = new TestSiteSettingsPrefsBrowserProxy();
-    SiteSettingsPrefsBrowserProxyImpl.setInstance(browserProxy);
+    browserProxy = new TestSiteSettingsBrowserProxy();
+    SiteSettingsBrowserProxyImpl.setInstance(browserProxy);
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     dialog = document.createElement('add-site-dialog');
     dialog.category = ContentSettingsTypes.GEOLOCATION;
@@ -1860,21 +1861,5 @@ suite('AddExceptionDialog', function() {
         await browserProxy.whenCalled('setCategoryPermissionForPattern');
     assertEquals(primaryPattern, expectedPattern);
     assertEquals(secondaryPattern, SITE_EXCEPTION_WILDCARD);
-  });
-
-  test('add tracking protection exception', async function() {
-    dialog.set('category', ContentSettingsTypes.TRACKING_PROTECTION);
-    flush();
-
-    // Enter a pattern and click the button.
-    const expectedPattern = 'foo-bar.com';
-    await inputText(expectedPattern);
-    dialog.$.add.click();
-
-    // The created exception has primary pattern wildcard.
-    const [primaryPattern, secondaryPattern] =
-        await browserProxy.whenCalled('setCategoryPermissionForPattern');
-    assertEquals(primaryPattern, SITE_EXCEPTION_WILDCARD);
-    assertEquals(secondaryPattern, expectedPattern);
   });
 });

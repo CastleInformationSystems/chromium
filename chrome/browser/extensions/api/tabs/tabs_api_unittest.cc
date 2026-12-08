@@ -4,13 +4,14 @@
 
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <optional>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
@@ -22,22 +23,27 @@
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_tab_helper_factory.h"
+#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
-#include "chrome/browser/ui/tabs/tab_group.h"
+#include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/test_browser_window.h"
+#include "chrome/test/base/ui_test_utils.h"
 #include "components/saved_tab_groups/public/features.h"
 #include "components/saved_tab_groups/public/saved_tab_group.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/saved_tab_groups/public/types.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tab_groups/tab_group_id.h"
+#include "components/tabs/public/split_tab_collection.h"
+#include "components/tabs/public/tab_group.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/web_contents_tester.h"
 #include "extensions/browser/api_test_utils.h"
@@ -55,9 +61,9 @@ namespace extensions {
 
 namespace {
 
-base::Value::List RunTabsQueryFunction(content::BrowserContext* browser_context,
-                                       const Extension* extension,
-                                       const std::string& query_info) {
+base::ListValue RunTabsQueryFunction(content::BrowserContext* browser_context,
+                                     const Extension* extension,
+                                     const std::string& query_info) {
   auto function = base::MakeRefCounted<TabsQueryFunction>();
   function->set_extension(extension);
   std::optional<base::Value> value =
@@ -119,11 +125,8 @@ class TabsApiUnitTest : public ExtensionServiceTestBase {
   }
 
   tab_groups::TabGroupSyncService* sync_service() {
-    return tab_groups::SavedTabGroupUtils::GetServiceForProfile(
-        browser()->profile());
+    return tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile());
   }
-
-  void MaybeSaveLocalTabGroup(const tab_groups::LocalTabGroupID& local_id);
 
 #if BUILDFLAG(IS_CHROMEOS)
   aura::Window* root_window() { return test_helper_.GetContext(); }
@@ -133,13 +136,15 @@ class TabsApiUnitTest : public ExtensionServiceTestBase {
   bool CommitPendingLoadForController(
       content::NavigationController& controller);
 
+  std::vector<content::WebContents*> CreateAndGetWebContents(int count);
+
  private:
   // ExtensionServiceTestBase:
   void SetUp() override;
   void TearDown() override;
 
   // The browser (and accompanying window).
-  std::unique_ptr<TestBrowserWindow> browser_window_;
+  raw_ptr<TestBrowserWindow> browser_window_;
   std::unique_ptr<Browser> browser_;
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -159,11 +164,12 @@ void TabsApiUnitTest::SetUp() {
   ExtensionServiceTestBase::SetUp();
   InitializeEmptyExtensionService();
 
-  browser_window_ = std::make_unique<TestBrowserWindow>();
+  auto browser_window = std::make_unique<TestBrowserWindow>();
+  browser_window_ = browser_window.get();
   Browser::CreateParams params(profile(), true);
   params.type = Browser::TYPE_NORMAL;
-  params.window = browser_window_.get();
-  browser_.reset(Browser::Create(params));
+  params.window = browser_window.release();
+  browser_ = Browser::DeprecatedCreateOwnedForTesting(params);
 
   tab_groups::TabGroupSyncService* saved_service = sync_service();
   ASSERT_TRUE(saved_service);
@@ -174,27 +180,12 @@ void TabsApiUnitTest::TearDown() {
   // Do this first before resetting `browser_`.
   GetTabStripModel()->CloseAllTabs();
 
+  browser_window_ = nullptr;
   browser_.reset();
-  browser_window_.reset();
   ExtensionServiceTestBase::TearDown();
 #if BUILDFLAG(IS_CHROMEOS)
   test_helper_.TearDown();
 #endif
-}
-
-void TabsApiUnitTest::MaybeSaveLocalTabGroup(
-    const tab_groups::LocalTabGroupID& local_id) {
-  if (tab_groups::IsTabGroupsSaveV2Enabled()) {
-    // In V2, all tab groups are automatically saved by default. For this
-    // reason, there is no need to manually save the group again.
-    return;
-  }
-
-  tab_groups::SavedTabGroup saved_group =
-      tab_groups::SavedTabGroupUtils::CreateSavedTabGroupFromLocalId(local_id);
-  sync_service()->SaveGroup(std::move(saved_group));
-
-  ASSERT_TRUE(sync_service()->GetGroup(local_id));
 }
 
 bool TabsApiUnitTest::CommitPendingLoadForController(
@@ -205,6 +196,26 @@ bool TabsApiUnitTest::CommitPendingLoadForController(
 
   content::RenderFrameHostTester::CommitPendingLoad(&controller);
   return true;
+}
+
+std::vector<content::WebContents*> TabsApiUnitTest::CreateAndGetWebContents(
+    int count) {
+  std::vector<int> tab_ids;
+  std::vector<content::WebContents*> web_contentses;
+  for (int i = 0; i < count; ++i) {
+    std::unique_ptr<content::WebContents> contents(
+        content::WebContentsTester::CreateTestWebContents(profile(), nullptr));
+
+    CreateSessionServiceTabHelper(contents.get());
+    tab_ids.push_back(
+        sessions::SessionTabHelper::IdForTab(contents.get()).id());
+    web_contentses.push_back(contents.get());
+
+    GetTabStripModel()->AppendWebContents(std::move(contents),
+                                          /*foreground=*/true);
+  }
+  CHECK_EQ(count, GetTabStripModel()->count());
+  return web_contentses;
 }
 
 // Bug fix for crbug.com/1196309. Ensure that an extension can't update the tab
@@ -240,7 +251,7 @@ TEST_F(TabsApiUnitTest, IsTabStripEditable) {
   }
 
   // Start logical drag.
-  browser_window()->SetIsTabStripEditable(false);
+  browser_window()->DisableTabStripEditingForTesting();
   ASSERT_FALSE(browser_window()->IsTabStripEditable());
 
   // Succeed with updates that don't interact with the tab strip model.
@@ -283,7 +294,7 @@ TEST_F(TabsApiUnitTest, IsTabStripEditable) {
   // Bug fix for crbug.com/1198717. Error updating tabs while drag in progress.
   {
     std::string args =
-        base::StringPrintf("[%d, {\"highlighted\": true}]", tab_ids[0]);
+        base::StringPrintf("[%d, {\"highlighted\": true}]", tab_ids[1]);
     auto function = base::MakeRefCounted<TabsUpdateFunction>();
     function->set_extension(extension);
     std::string error = api_test_utils::RunFunctionAndReturnError(
@@ -345,7 +356,7 @@ TEST_F(TabsApiUnitTest, QueryWithoutTabsPermission) {
 
   // An extension without "tabs" permission will see none of the 3 tabs.
   scoped_refptr<const Extension> extension = ExtensionBuilder("Test").Build();
-  base::Value::List tabs_list_without_permission =
+  base::ListValue tabs_list_without_permission =
       RunTabsQueryFunction(profile(), extension.get(), kTitleAndURLQueryInfo);
   EXPECT_EQ(0u, tabs_list_without_permission.size());
 
@@ -353,13 +364,13 @@ TEST_F(TabsApiUnitTest, QueryWithoutTabsPermission) {
   scoped_refptr<const Extension> extension_with_permission =
       ExtensionBuilder()
           .SetManifest(
-              base::Value::Dict()
+              base::DictValue()
                   .Set("name", "Extension with tabs permission")
                   .Set("version", "1.0")
                   .Set("manifest_version", 2)
-                  .Set("permissions", base::Value::List().Append("tabs")))
+                  .Set("permissions", base::ListValue().Append("tabs")))
           .Build();
-  base::Value::List tabs_list_with_permission = RunTabsQueryFunction(
+  base::ListValue tabs_list_with_permission = RunTabsQueryFunction(
       profile(), extension_with_permission.get(), kTitleAndURLQueryInfo);
   ASSERT_EQ(1u, tabs_list_with_permission.size());
 
@@ -400,16 +411,16 @@ TEST_F(TabsApiUnitTest, QueryWithHostPermission) {
   // An extension with "host" permission will only see the third tab.
   scoped_refptr<const Extension> extension_with_permission =
       ExtensionBuilder()
-          .SetManifest(base::Value::Dict()
+          .SetManifest(base::DictValue()
                            .Set("name", "Extension with tabs permission")
                            .Set("version", "1.0")
                            .Set("manifest_version", 2)
-                           .Set("permissions", base::Value::List().Append(
+                           .Set("permissions", base::ListValue().Append(
                                                    "*://www.google.com/*")))
           .Build();
 
   {
-    base::Value::List tabs_list_with_permission = RunTabsQueryFunction(
+    base::ListValue tabs_list_with_permission = RunTabsQueryFunction(
         profile(), extension_with_permission.get(), kTitleAndURLQueryInfo);
     ASSERT_EQ(1u, tabs_list_with_permission.size());
 
@@ -422,7 +433,7 @@ TEST_F(TabsApiUnitTest, QueryWithHostPermission) {
   // Try the same without title, first and third tabs will match.
   const char* kURLQueryInfo = "[{\"url\": \"*://www.google.com/*\"}]";
   {
-    base::Value::List tabs_list_with_permission = RunTabsQueryFunction(
+    base::ListValue tabs_list_with_permission = RunTabsQueryFunction(
         profile(), extension_with_permission.get(), kURLQueryInfo);
     ASSERT_EQ(2u, tabs_list_with_permission.size());
 
@@ -437,23 +448,23 @@ TEST_F(TabsApiUnitTest, QueryWithHostPermission) {
 
     std::optional<int> first_tab_id = first_tab_info.GetDict().FindInt("id");
     ASSERT_TRUE(first_tab_id);
-    EXPECT_TRUE(base::Contains(expected_tabs_ids, *first_tab_id));
+    EXPECT_TRUE(std::ranges::contains(expected_tabs_ids, *first_tab_id));
 
     std::optional<int> third_tab_id = third_tab_info.GetDict().FindInt("id");
     ASSERT_TRUE(third_tab_id);
-    EXPECT_TRUE(base::Contains(expected_tabs_ids, *third_tab_id));
+    EXPECT_TRUE(std::ranges::contains(expected_tabs_ids, *third_tab_id));
   }
 }
 
 // Test that using the PDF extension for tab updates is treated as a
-// renderer-initiated navigation. crbug.com/660498
+// renderer-initiated navigation. crbug.com/40085816
 TEST_F(TabsApiUnitTest, PDFExtensionNavigation) {
-  auto manifest = base::Value::Dict()
+  auto manifest = base::DictValue()
                       .Set("name", "pdfext")
                       .Set("description", "desc")
                       .Set("version", "0.1")
                       .Set("manifest_version", 2)
-                      .Set("permissions", base::Value::List().Append("tabs"));
+                      .Set("permissions", base::ListValue().Append("tabs"));
   scoped_refptr<const Extension> extension =
       ExtensionBuilder()
           .SetManifest(std::move(manifest))
@@ -494,7 +505,7 @@ TEST_F(TabsApiUnitTest, PDFExtensionNavigation) {
 
 // Tests that non-validation failure in tabs.executeScript results in error, and
 // not bad_message.
-// Regression test for https://crbug.com/642794.
+// Regression test for https://crbug.com/40482984.
 TEST_F(TabsApiUnitTest, ExecuteScriptNoTabIsNonFatalError) {
   scoped_refptr<const Extension> extension_with_tabs_permission =
       CreateTabsExtension();
@@ -589,16 +600,15 @@ TEST_F(TabsApiUnitTest, TabsUpdateSavedTabGroupTab) {
       {GetTabStripModel()->GetIndexOfWebContents(raw_contents)});
   tab_groups::TabGroupVisualData visual_data(
       u"Initial title", tab_groups::TabGroupColorId::kBlue);
-  browser()
-      ->tab_strip_model()
-      ->group_model()
-      ->GetTabGroup(group)
-      ->SetVisualData(visual_data);
+  browser()->tab_strip_model()->ChangeTabGroupVisuals(group, visual_data);
 
-  MaybeSaveLocalTabGroup(group);
-
-  EXPECT_TRUE(
-      ExtensionTabUtil::TabIsInSavedTabGroup(raw_contents, GetTabStripModel()));
+  // Check that the tab is in a saved tab group.
+  TabStripModel* tab_strip_model = GetTabStripModel();
+  int index = tab_strip_model->GetIndexOfWebContents(raw_contents);
+  std::optional<tab_groups::TabGroupId> tab_group_id =
+      tab_strip_model->GetTabGroupForTab(index);
+  ASSERT_TRUE(tab_group_id.has_value());
+  EXPECT_TRUE(saved_service->GetGroup(tab_group_id.value()).has_value());
 
   {  // Test the active state change for a saved tab.
     GetTabStripModel()->ActivateTabAt(
@@ -619,11 +629,9 @@ TEST_F(TabsApiUnitTest, TabsUpdateSavedTabGroupTab) {
   {  // Reset the active states, and then test highlighted for a saved tab.
     GetTabStripModel()->ActivateTabAt(
         GetTabStripModel()->GetIndexOfWebContents(raw_non_updated_contents));
-    if (GetTabStripModel()->IsTabSelected(
-            GetTabStripModel()->GetIndexOfWebContents(raw_contents))) {
-      GetTabStripModel()->ToggleSelectionAt(
-          GetTabStripModel()->GetIndexOfWebContents(raw_contents));
-    }
+    GetTabStripModel()->DeselectTabAt(
+        GetTabStripModel()->GetIndexOfWebContents(raw_contents));
+
     scoped_refptr<const Extension> extension =
         ExtensionBuilder("UpdateTest").Build();
     auto function = base::MakeRefCounted<TabsUpdateFunction>();
@@ -640,11 +648,9 @@ TEST_F(TabsApiUnitTest, TabsUpdateSavedTabGroupTab) {
   {  // Reset the active states, and then test selected state for a saved tab.
     GetTabStripModel()->ActivateTabAt(
         GetTabStripModel()->GetIndexOfWebContents(raw_non_updated_contents));
-    if (GetTabStripModel()->IsTabSelected(
-            GetTabStripModel()->GetIndexOfWebContents(raw_contents))) {
-      GetTabStripModel()->ToggleSelectionAt(
-          GetTabStripModel()->GetIndexOfWebContents(raw_contents));
-    }
+    GetTabStripModel()->DeselectTabAt(
+        GetTabStripModel()->GetIndexOfWebContents(raw_contents));
+
     scoped_refptr<const Extension> extension =
         ExtensionBuilder("UpdateTest").Build();
     auto function = base::MakeRefCounted<TabsUpdateFunction>();
@@ -735,11 +741,11 @@ TEST_F(TabsApiUnitTest, TabsUpdateJavaScriptUrlNotAllowed) {
   // An extension with access to www.example.com.
   scoped_refptr<const Extension> extension =
       ExtensionBuilder()
-          .SetManifest(base::Value::Dict()
+          .SetManifest(base::DictValue()
                            .Set("name", "Extension with a host permission")
                            .Set("version", "1.0")
                            .Set("manifest_version", 2)
-                           .Set("permissions", base::Value::List().Append(
+                           .Set("permissions", base::ListValue().Append(
                                                    "http://www.example.com/*")))
           .Build();
   auto function = base::MakeRefCounted<TabsUpdateFunction>();
@@ -835,12 +841,9 @@ TEST_F(TabsApiUnitTest, TabsMoveAcrossWindows) {
   auto window2 = std::make_unique<TestBrowserWindow>();
   Browser::CreateParams params(profile(), /* user_gesture */ true);
   params.type = Browser::TYPE_NORMAL;
-  params.window = window2.get();
-  // TestBrowserWindowOwner handles its own lifetime, and also cleans up
-  // |window2|.
-  new TestBrowserWindowOwner(std::move(window2));
-  std::unique_ptr<Browser> browser2(Browser::Create(params));
-  BrowserList::SetLastActive(browser2.get());
+  params.window = window2.release();
+  auto browser2 = Browser::DeprecatedCreateOwnedForTesting(params);
+  ui_test_utils::DeprecatedFakeActivateBrowser(browser2.get());
   int window_id2 = ExtensionTabUtil::GetWindowId(browser2.get());
 
   constexpr int kNumTabs2 = 3;
@@ -906,12 +909,9 @@ TEST_F(TabsApiUnitTest, TabsMoveAcrossWindowsShouldRespectGroupContiguity) {
   auto window2 = std::make_unique<TestBrowserWindow>();
   Browser::CreateParams params(profile(), /* user_gesture */ true);
   params.type = Browser::TYPE_NORMAL;
-  params.window = window2.get();
-  // TestBrowserWindowOwner handles its own lifetime, and also cleans up
-  // |window2|.
-  new TestBrowserWindowOwner(std::move(window2));
-  std::unique_ptr<Browser> browser2(Browser::Create(params));
-  BrowserList::SetLastActive(browser2.get());
+  params.window = window2.release();
+  auto browser2 = Browser::DeprecatedCreateOwnedForTesting(params);
+  ui_test_utils::DeprecatedFakeActivateBrowser(browser2.get());
   int window_id2 = ExtensionTabUtil::GetWindowId(browser2.get());
 
   constexpr int kNumTabs2 = 3;
@@ -975,13 +975,7 @@ TEST_F(TabsApiUnitTest, TabsMoveSavedTabGroupTabAllowed) {
   tab_groups::TabGroupId group = GetTabStripModel()->AddToNewGroup({0, 1, 2});
   tab_groups::TabGroupVisualData visual_data(
       u"Initial title", tab_groups::TabGroupColorId::kBlue);
-  browser()
-      ->tab_strip_model()
-      ->group_model()
-      ->GetTabGroup(group)
-      ->SetVisualData(visual_data);
-
-  MaybeSaveLocalTabGroup(group);
+  browser()->tab_strip_model()->ChangeTabGroupVisuals(group, visual_data);
 
   // Use the TabsUpdateFunction to navigate to chromium.org
   int tab_extension_id = sessions::SessionTabHelper::IdForTab(
@@ -1021,7 +1015,7 @@ TEST_F(TabsApiUnitTest, TabsGroupWithinWindow) {
     web_contentses.push_back(contents.get());
 
     GetTabStripModel()->AppendWebContents(std::move(contents),
-                                          /* foreground */ true);
+                                          /*foreground=*/true);
   }
   ASSERT_EQ(kNumTabs, GetTabStripModel()->count());
 
@@ -1175,11 +1169,8 @@ TEST_F(TabsApiUnitTest, TabsGroupAcrossWindows) {
   auto window2 = std::make_unique<TestBrowserWindow>();
   Browser::CreateParams params(profile(), /* user_gesture */ true);
   params.type = Browser::TYPE_NORMAL;
-  params.window = window2.get();
-  // TestBrowserWindowOwner handles its own lifetime, and also cleans up
-  // |window2|.
-  new TestBrowserWindowOwner(std::move(window2));
-  std::unique_ptr<Browser> browser2(Browser::Create(params));
+  params.window = window2.release();
+  auto browser2 = Browser::DeprecatedCreateOwnedForTesting(params);
 
   constexpr int kNumTabs2 = 3;
   for (int i = 0; i < kNumTabs2; ++i) {
@@ -1244,7 +1235,6 @@ TEST_F(TabsApiUnitTest, TabsGroupForSavedTabGroupTab) {
 
   // group the first tab. make sure its saved.
   tab_groups::TabGroupId old_group = GetTabStripModel()->AddToNewGroup({0});
-  MaybeSaveLocalTabGroup(old_group);
 
   // with extensions group the 2 tabs into a new group.
   auto function = base::MakeRefCounted<TabsGroupFunction>();
@@ -1336,13 +1326,7 @@ TEST_F(TabsApiUnitTest, TabsUngroupSingleGroupForSavedTabGroup) {
   tab_groups::TabGroupId group = GetTabStripModel()->AddToNewGroup({0});
   tab_groups::TabGroupVisualData visual_data(
       u"Initial title", tab_groups::TabGroupColorId::kBlue);
-  browser()
-      ->tab_strip_model()
-      ->group_model()
-      ->GetTabGroup(group)
-      ->SetVisualData(visual_data);
-
-  MaybeSaveLocalTabGroup(group);
+  browser()->tab_strip_model()->ChangeTabGroupVisuals(group, visual_data);
 
   auto function = base::MakeRefCounted<TabsUngroupFunction>();
   function->set_extension(extension);
@@ -1504,13 +1488,7 @@ TEST_F(TabsApiUnitTest, TabsGoForwardAndBackSavedTabGroupTab) {
       {GetTabStripModel()->GetIndexOfWebContents(web_contents)});
   tab_groups::TabGroupVisualData visual_data(
       u"Initial title", tab_groups::TabGroupColorId::kBlue);
-  browser()
-      ->tab_strip_model()
-      ->group_model()
-      ->GetTabGroup(group)
-      ->SetVisualData(visual_data);
-
-  MaybeSaveLocalTabGroup(group);
+  browser()->tab_strip_model()->ChangeTabGroupVisuals(group, visual_data);
 
   {
     auto goback_function = base::MakeRefCounted<TabsGoBackFunction>();
@@ -1664,7 +1642,7 @@ TEST_F(TabsApiUnitTest, DontCreateTabsInLockedFullscreenMode) {
   function->set_extension(extension_with_tabs_permission.get());
 
   // In locked fullscreen mode we should not be able to create any tabs.
-  PinWindow(browser_window()->GetNativeWindow(), /*trusted=*/true);
+  ash::PinWindow(browser_window()->GetNativeWindow(), /*trusted=*/true);
 
   EXPECT_EQ(ExtensionTabUtil::kLockedFullscreenModeNewTabError,
             api_test_utils::RunFunctionAndReturnError(
@@ -1694,8 +1672,7 @@ TEST_F(TabsApiUnitTest, ScreenshotDisabledInProfilePreferences) {
   web_contents_tester->NavigateAndCommit(kGoogle);
 
   // Disable screenshot.
-  browser()->profile()->GetPrefs()->SetBoolean(prefs::kDisableScreenshots,
-                                               true);
+  profile()->GetPrefs()->SetBoolean(prefs::kDisableScreenshots, true);
 
   // Run the function and check result.
   std::string error = api_test_utils::RunFunctionAndReturnError(
@@ -1709,9 +1686,9 @@ TEST_F(TabsApiUnitTest, CannotDuplicatePictureInPictureWindows) {
   auto pip_window = std::make_unique<TestBrowserWindow>();
   Browser::CreateParams params(profile(), true);
   params.type = Browser::TYPE_PICTURE_IN_PICTURE;
-  params.window = pip_window.get();
+  params.window = pip_window.release();
   std::unique_ptr<Browser> pip_browser;
-  pip_browser.reset(Browser::Create(params));
+  pip_browser = Browser::DeprecatedCreateOwnedForTesting(params);
   std::unique_ptr<content::WebContents> contents(
       content::WebContentsTester::CreateTestWebContents(profile(), nullptr));
   CreateSessionServiceTabHelper(contents.get());
@@ -1735,7 +1712,6 @@ TEST_F(TabsApiUnitTest, CannotDuplicatePictureInPictureWindows) {
   // Tear down picture-in-picture browser.
   pip_browser->tab_strip_model()->DetachAndDeleteWebContentsAt(0);
   pip_browser.reset();
-  pip_window.reset();
 }
 
 // Tests that calling chrome.tabs.discard discards the tab.
@@ -1767,14 +1743,14 @@ TEST_F(TabsApiUnitTest, TabsDiscard) {
   const std::string args = base::StringPrintf(kFormatArgs, tab_id);
   ASSERT_TRUE(api_test_utils::RunFunction(function.get(), args, profile(),
                                           api_test_utils::FunctionMode::kNone));
-  // check that the tab has discarded
+  // Check that the tab has discarded
   content::WebContents* new_contents_at_index =
       GetTabStripModel()->GetWebContentsAt(index);
   EXPECT_TRUE(new_contents_at_index->WasDiscarded());
 }
 
-// Tests that calling chrome.tabs.discard on a saved tab does not discard.
-TEST_F(TabsApiUnitTest, TabsDiscardSavedTabGroupTabNotAllowed) {
+// Tests that calling chrome.tabs.discard on a saved tab does discard.
+TEST_F(TabsApiUnitTest, TabsDiscardSavedTabGroupTabAllowed) {
   scoped_refptr<const Extension> extension =
       ExtensionBuilder("DiscardTest").Build();
   const GURL kExampleCom("http://example.com");
@@ -1802,20 +1778,50 @@ TEST_F(TabsApiUnitTest, TabsDiscardSavedTabGroupTabNotAllowed) {
       {GetTabStripModel()->GetIndexOfWebContents(web_contents)});
   tab_groups::TabGroupVisualData visual_data(
       u"Initial title", tab_groups::TabGroupColorId::kBlue);
-  browser()
-      ->tab_strip_model()
-      ->group_model()
-      ->GetTabGroup(group)
-      ->SetVisualData(visual_data);
+  browser()->tab_strip_model()->ChangeTabGroupVisuals(group, visual_data);
 
-  MaybeSaveLocalTabGroup(group);
-
-  // The tab discard function should fail.
   auto function = base::MakeRefCounted<TabsDiscardFunction>();
   function->set_extension(extension);
   EXPECT_TRUE(api_test_utils::RunFunction(
       function.get(), base::StringPrintf("[%d]", tab_id), profile(),
       api_test_utils::FunctionMode::kNone));
+
+  // Check that the tab has discarded
+  content::WebContents* new_contents_at_index =
+      GetTabStripModel()->GetWebContentsAt(0);
+  EXPECT_TRUE(new_contents_at_index->WasDiscarded());
+}
+
+TEST_F(TabsApiUnitTest, SplitTabsWithHighlightFunction) {
+  // Add a couple of web contents to the browser and mark them as split.
+  for (int i = 0; i < /*numTabs=*/2; ++i) {
+    std::unique_ptr<content::WebContents> contents(
+        content::WebContentsTester::CreateTestWebContents(profile(), nullptr));
+    CreateSessionServiceTabHelper(contents.get());
+    GetTabStripModel()->AppendWebContents(std::move(contents),
+                                          /*foreground=*/true);
+  }
+  GetTabStripModel()->ActivateTabAt(0);
+  GetTabStripModel()->AddToNewSplit(
+      {1}, split_tabs::SplitTabVisualData(),
+      split_tabs::SplitTabCreatedSource::kLinkContextMenu);
+
+  // Run extension to highlight tabs
+  auto extension = CreateTabsExtension();
+  std::string args = base::StringPrintf("[{\"tabs\": [%d]}]", 0);
+  scoped_refptr<TabsHighlightFunction> function =
+      base::MakeRefCounted<TabsHighlightFunction>();
+  function->set_extension(extension);
+  ASSERT_TRUE(api_test_utils::RunFunction(function.get(), args, profile(),
+                                          api_test_utils::FunctionMode::kNone));
+
+  // Check that both sides of the split are selected.
+  ASSERT_TRUE(
+      GetTabStripModel()->selection_model().GetListSelectionModel().IsSelected(
+          0));
+  ASSERT_TRUE(
+      GetTabStripModel()->selection_model().GetListSelectionModel().IsSelected(
+          1));
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -1855,13 +1861,7 @@ TEST_F(TabsApiUnitTest,
       {GetTabStripModel()->GetIndexOfWebContents(web_contents)});
   tab_groups::TabGroupVisualData visual_data(
       u"Initial title", tab_groups::TabGroupColorId::kBlue);
-  browser()
-      ->tab_strip_model()
-      ->group_model()
-      ->GetTabGroup(group)
-      ->SetVisualData(visual_data);
-
-  MaybeSaveLocalTabGroup(group);
+  browser()->tab_strip_model()->ChangeTabGroupVisuals(group, visual_data);
 
   // The tab discard function should not fail.
   auto function = base::MakeRefCounted<TabsDiscardFunction>();
@@ -1875,5 +1875,329 @@ TEST_F(TabsApiUnitTest,
   EXPECT_TRUE(new_contents_at_index->WasDiscarded());
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+// Tests that calling chrome.tabs.move() works when a tab is moved within a
+// split view.
+TEST_F(TabsApiUnitTest, TabsMoveWithinSplitView) {
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsMoveWithinSplitView").Build();
+
+  // Add several web contents to the browser and get their tab IDs.
+  std::vector<content::WebContents*> web_contentses =
+      CreateAndGetWebContents(5);
+
+  // Create a split with tabs 3 and 4.
+  GetTabStripModel()->AddToNewSplit(
+      {3}, split_tabs::SplitTabVisualData(),
+      split_tabs::SplitTabCreatedSource::kTabContextMenu);
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(3).has_value());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(4).has_value());
+
+  // Use the TabsMoveFunction to move tab at index 0 to the middle of the split
+  // view with tabs 3 and 4.
+  int tab_extension_id = sessions::SessionTabHelper::IdForTab(
+                             GetTabStripModel()->GetWebContentsAt(0))
+                             .id();
+  auto function = base::MakeRefCounted<TabsMoveFunction>();
+  function->set_extension(extension);
+  constexpr char kFormatArgs[] = R"([[%d], {"index": 3}])";
+  const std::string args = base::StringPrintf(kFormatArgs, tab_extension_id);
+
+  EXPECT_TRUE(api_test_utils::RunFunction(function.get(), args, profile(),
+                                          api_test_utils::FunctionMode::kNone));
+
+  EXPECT_EQ(ExtensionFunction::ResponseType::kSucceeded,
+            *function->response_type());
+
+  // Expect that the tab has been moved between the two tabs previously in a
+  // split view and that the split view has been destroyed.
+  EXPECT_EQ(GetTabStripModel()->GetWebContentsAt(2), web_contentses[3]);
+  EXPECT_EQ(GetTabStripModel()->GetWebContentsAt(3), web_contentses[0]);
+  EXPECT_EQ(GetTabStripModel()->GetWebContentsAt(4), web_contentses[4]);
+  EXPECT_FALSE(GetTabStripModel()->GetSplitForTab(2).has_value());
+  EXPECT_FALSE(GetTabStripModel()->GetSplitForTab(4).has_value());
+}
+
+// Tests that calling chrome.tabs.move() works when a tab within a split view is
+// moved.
+TEST_F(TabsApiUnitTest, TabsMoveFromSplitView) {
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsMoveFromSplitView").Build();
+
+  // Add several web contents to the browser and get their tab IDs.
+  std::vector<content::WebContents*> web_contentses =
+      CreateAndGetWebContents(5);
+
+  // Create a split with tabs 3 and 4.
+  GetTabStripModel()->AddToNewSplit({3}, split_tabs::SplitTabVisualData(),
+                                    split_tabs::SplitTabCreatedSource());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(3).has_value());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(4).has_value());
+
+  // Use the TabsMoveFunction to move split tab at index 3 to index 0.
+  int tab_extension_id = sessions::SessionTabHelper::IdForTab(
+                             GetTabStripModel()->GetWebContentsAt(3))
+                             .id();
+  auto function = base::MakeRefCounted<TabsMoveFunction>();
+  function->set_extension(extension);
+  constexpr char kFormatArgs[] = R"([[%d], {"index": 0}])";
+  const std::string args = base::StringPrintf(kFormatArgs, tab_extension_id);
+
+  EXPECT_TRUE(api_test_utils::RunFunction(function.get(), args, profile(),
+                                          api_test_utils::FunctionMode::kNone));
+  EXPECT_EQ(ExtensionFunction::ResponseType::kSucceeded,
+            *function->response_type());
+
+  // Expect that the tab has been moved to index 0 and the original split view
+  // is removed.
+  EXPECT_EQ(GetTabStripModel()->GetWebContentsAt(0), web_contentses[3]);
+  EXPECT_EQ(GetTabStripModel()->GetWebContentsAt(1), web_contentses[0]);
+  EXPECT_FALSE(GetTabStripModel()->GetSplitForTab(0).has_value());
+  EXPECT_FALSE(GetTabStripModel()->GetSplitForTab(4).has_value());
+}
+
+// Tests that chrome.tabs.duplicate removes split view.
+TEST_F(TabsApiUnitTest, TabsDuplicateSplitView) {
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsDuplicateSplitView").Build();
+
+  // Add a couple of web contents to the browser and mark them as split.
+  CreateAndGetWebContents(2);
+  GetTabStripModel()->ActivateTabAt(0);
+  GetTabStripModel()->AddToNewSplit({1}, split_tabs::SplitTabVisualData(),
+                                    split_tabs::SplitTabCreatedSource());
+
+  // Check that the two tabs are split
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(1).has_value());
+
+  // Use the TabsDuplicateFunction to duplicate the tab at index 0.
+  int tab_extension_id = sessions::SessionTabHelper::IdForTab(
+                             GetTabStripModel()->GetWebContentsAt(0))
+                             .id();
+  auto function = base::MakeRefCounted<TabsDuplicateFunction>();
+  function->set_extension(extension);
+  constexpr char kFormatArgs[] = R"([%d])";
+  const std::string args = base::StringPrintf(kFormatArgs, tab_extension_id);
+
+  EXPECT_TRUE(api_test_utils::RunFunction(function.get(), args, profile(),
+                                          api_test_utils::FunctionMode::kNone));
+  EXPECT_EQ(ExtensionFunction::ResponseType::kSucceeded,
+            *function->response_type());
+
+  // Expect that there is one new tab in the tab strip the split view has been
+  // removed.
+  EXPECT_EQ(3, GetTabStripModel()->count());
+  EXPECT_FALSE(GetTabStripModel()->GetSplitForTab(0).has_value());
+  EXPECT_FALSE(GetTabStripModel()->GetSplitForTab(1).has_value());
+  EXPECT_FALSE(GetTabStripModel()->GetSplitForTab(2).has_value());
+}
+
+// Tests that calling chrome.tabs.discard on an inactive tab in an active split
+// will discard that tab.
+TEST_F(TabsApiUnitTest, TabsDiscardInactiveTabInActiveSplitView) {
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsDeleteFromSplitView").Build();
+
+  // Add a couple of web contents to the browser and mark them as split.
+  CreateAndGetWebContents(2);
+  GetTabStripModel()->ActivateTabAt(0);
+  GetTabStripModel()->AddToNewSplit({1}, split_tabs::SplitTabVisualData(),
+                                    split_tabs::SplitTabCreatedSource());
+
+  // Check that the two tabs are split and the tab at index 0 is active.
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(1).has_value());
+  EXPECT_EQ(0, GetTabStripModel()->active_index());
+
+  // The tab discard function should succeed.
+  int tab_extension_id = sessions::SessionTabHelper::IdForTab(
+                             GetTabStripModel()->GetWebContentsAt(1))
+                             .id();
+  auto function = base::MakeRefCounted<TabsDiscardFunction>();
+  function->set_extension(extension);
+  EXPECT_TRUE(api_test_utils::RunFunction(
+      function.get(), base::StringPrintf("[%d]", tab_extension_id), profile(),
+      api_test_utils::FunctionMode::kNone));
+  EXPECT_EQ(ExtensionFunction::ResponseType::kSucceeded,
+            *function->response_type());
+
+  // The tab should be discarded.
+  content::WebContents* new_contents_at_index =
+      GetTabStripModel()->GetWebContentsAt(1);
+  EXPECT_TRUE(new_contents_at_index->WasDiscarded());
+}
+
+// Tests that calling chrome.tabs.delete works when a tab within a split view
+// is deleted.
+TEST_F(TabsApiUnitTest, TabsDeleteFromSplitView) {
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsDeleteFromSplitView").Build();
+
+  // Add a couple of web contents to the browser and mark them as split.
+  CreateAndGetWebContents(2);
+  GetTabStripModel()->ActivateTabAt(0);
+  GetTabStripModel()->AddToNewSplit({1}, split_tabs::SplitTabVisualData(),
+                                    split_tabs::SplitTabCreatedSource());
+
+  // Check that the two tabs are split
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(1).has_value());
+
+  // Use the TabsRemoveFunction to remove the tab at index 0.
+  int tab_extension_id = sessions::SessionTabHelper::IdForTab(
+                             GetTabStripModel()->GetWebContentsAt(0))
+                             .id();
+  auto function = base::MakeRefCounted<TabsRemoveFunction>();
+  function->set_extension(extension);
+  constexpr char kFormatArgs[] = R"([[%d]])";
+  const std::string args = base::StringPrintf(kFormatArgs, tab_extension_id);
+
+  EXPECT_TRUE(api_test_utils::RunFunction(function.get(), args, profile(),
+                                          api_test_utils::FunctionMode::kNone));
+  EXPECT_EQ(ExtensionFunction::ResponseType::kSucceeded,
+            *function->response_type());
+
+  // Expect that the tab has been removed and the remaining tab is not in a
+  // split view.
+  EXPECT_EQ(1, GetTabStripModel()->count());
+  EXPECT_FALSE(GetTabStripModel()->GetSplitForTab(0).has_value());
+}
+
+TEST_F(TabsApiUnitTest, TabsQueryWithSplitView) {
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsDeleteFromSplitView").Build();
+
+  // Add a couple of web contents to the browser and mark the first two as
+  // split.
+  CreateAndGetWebContents(5);
+  GetTabStripModel()->ActivateTabAt(0);
+  GetTabStripModel()->AddToNewSplit({1}, split_tabs::SplitTabVisualData(),
+                                    split_tabs::SplitTabCreatedSource());
+
+  // Check that the two tabs are split
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(1).has_value());
+
+  // Use the TabsQueryFunction to get the list of tabs without a split.
+  const char* kNoSplitQueryInfo = "[{\"splitViewId\": -1}]";
+  base::ListValue tabs_list_without_split =
+      RunTabsQueryFunction(profile(), extension.get(), kNoSplitQueryInfo);
+  EXPECT_EQ(3u, tabs_list_without_split.size());
+
+  int split_id = ExtensionTabUtil::GetSplitId(
+      GetTabStripModel()->GetSplitForTab(0).value());
+
+  constexpr char kFormatArgs[] = R"([{"splitViewId": %d}])";
+  const std::string args = base::StringPrintf(kFormatArgs, split_id);
+  base::ListValue tabs_list_with_split =
+      RunTabsQueryFunction(profile(), extension.get(), args);
+  EXPECT_EQ(2u, tabs_list_with_split.size());
+  EXPECT_EQ(split_id, tabs_list_with_split[0].GetDict().FindInt("splitViewId"));
+}
+
+TEST_F(TabsApiUnitTest, TabsUngroupSingleTabFromSplitView) {
+  ASSERT_TRUE(GetTabStripModel()->SupportsTabGroups());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsUngroupSingleTabFromSplitView").Build();
+
+  // Add a couple of web contents to the browser and mark the first two as
+  // split.
+  std::vector<content::WebContents*> wc = CreateAndGetWebContents(5);
+  GetTabStripModel()->ActivateTabAt(0);
+  GetTabStripModel()->AddToNewSplit({1}, split_tabs::SplitTabVisualData(),
+                                    split_tabs::SplitTabCreatedSource());
+
+  // Add tabs 0 and 1 to a group.
+  GetTabStripModel()->AddToNewGroup({0, 1});
+
+  // Use the TabsUngroupFunction to ungroup tab 1
+  auto function = base::MakeRefCounted<TabsUngroupFunction>();
+  function->set_extension(extension);
+  constexpr char kFormatArgs[] = R"([[%d]])";
+  const std::string args = base::StringPrintf(
+      kFormatArgs, sessions::SessionTabHelper::IdForTab(wc[1]).id());
+  ASSERT_TRUE(api_test_utils::RunFunction(function.get(), args, profile(),
+                                          api_test_utils::FunctionMode::kNone));
+
+  // Expect the group to be deleted because all tabs were ungrouped from it but
+  // the split view will remain.
+  TabStripModel* tab_strip_model = GetTabStripModel();
+  EXPECT_FALSE(tab_strip_model->GetTabGroupForTab(0));
+  EXPECT_FALSE(tab_strip_model->GetTabGroupForTab(1));
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(1).has_value());
+}
+
+TEST_F(TabsApiUnitTest, TabsUngroupBothTabsFromSplitView) {
+  ASSERT_TRUE(GetTabStripModel()->SupportsTabGroups());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsUngroupBothTabsFromSplitView").Build();
+
+  // Add a couple of web contents to the browser and mark the first two as
+  // split.
+  std::vector<content::WebContents*> wc = CreateAndGetWebContents(5);
+  GetTabStripModel()->ActivateTabAt(0);
+  GetTabStripModel()->AddToNewSplit({1}, split_tabs::SplitTabVisualData(),
+                                    split_tabs::SplitTabCreatedSource());
+
+  // Add tabs 0 and 1 to a group.
+  GetTabStripModel()->AddToNewGroup({0, 1});
+
+  // Use the TabsUngroupFunction to ungroup tabs 0 and 1
+  auto function = base::MakeRefCounted<TabsUngroupFunction>();
+  function->set_extension(extension);
+  constexpr char kFormatArgs[] = R"([[%d, %d]])";
+  const std::string args = base::StringPrintf(
+      kFormatArgs, sessions::SessionTabHelper::IdForTab(wc[0]).id(),
+      sessions::SessionTabHelper::IdForTab(wc[1]).id());
+  ASSERT_TRUE(api_test_utils::RunFunction(function.get(), args, profile(),
+                                          api_test_utils::FunctionMode::kNone));
+
+  // Expect the group to be deleted because all tabs were ungrouped from it but
+  // the split view will remain.
+  TabStripModel* tab_strip_model = GetTabStripModel();
+  EXPECT_FALSE(tab_strip_model->GetTabGroupForTab(0));
+  EXPECT_FALSE(tab_strip_model->GetTabGroupForTab(1));
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(1).has_value());
+}
+
+TEST_F(TabsApiUnitTest, TabsGroupSingleTabInSplitView) {
+  ASSERT_TRUE(GetTabStripModel()->SupportsTabGroups());
+
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("TabsGroupSingleTabInSplitView").Build();
+
+  // Add a couple of web contents to the browser and mark them as split.
+  std::vector<content::WebContents*> wc = CreateAndGetWebContents(2);
+  GetTabStripModel()->ActivateTabAt(0);
+  GetTabStripModel()->AddToNewSplit({1}, split_tabs::SplitTabVisualData(),
+                                    split_tabs::SplitTabCreatedSource());
+
+  // Verify that tabs are in a split view.
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(1).has_value());
+
+  // Use the TabsGroupFunction to group tab 0.
+  auto function = base::MakeRefCounted<TabsGroupFunction>();
+  function->set_extension(extension);
+  constexpr char kFormatArgs[] = R"([{"tabIds": [%d]}])";
+  const std::string args = base::StringPrintf(
+      kFormatArgs, sessions::SessionTabHelper::IdForTab(wc[0]).id());
+  ASSERT_TRUE(api_test_utils::RunFunction(function.get(), args, profile(),
+                                          api_test_utils::FunctionMode::kNone));
+
+  // Expect both tabs to be in the same group and still in a split view.
+  TabStripModel* tab_strip_model = GetTabStripModel();
+  std::optional<tab_groups::TabGroupId> group =
+      tab_strip_model->GetTabGroupForTab(0);
+  EXPECT_TRUE(group.has_value());
+  EXPECT_EQ(group, tab_strip_model->GetTabGroupForTab(1));
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(0).has_value());
+  EXPECT_TRUE(GetTabStripModel()->GetSplitForTab(1).has_value());
+}
 
 }  // namespace extensions

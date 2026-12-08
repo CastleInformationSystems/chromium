@@ -15,7 +15,6 @@
 #include "ash/system/diagnostics/diagnostics_log_controller.h"
 #include "ash/test/ash_test_base.h"
 #include "ash/webui/shimless_rma/backend/fake_shimless_rma_delegate.h"
-#include "ash/webui/shimless_rma/mojom/shimless_rma.mojom-shared.h"
 #include "ash/webui/shimless_rma/mojom/shimless_rma.mojom.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
@@ -162,7 +161,9 @@ class ShimlessRmaServiceTest : public NoSessionAshTestBase {
     base::RunLoop().RunUntilIdle();
     // ShimlessRmaService has to be shutdown before RmadClient or there will be
     // a null ptr dereference in the service destructor.
+    version_updater_ = nullptr;
     shimless_rma_provider_.reset();
+    rmad_client_ = nullptr;
     RmadClient::Shutdown();
     NetworkHandler::Shutdown();
     cros_network_config_test_helper_.reset();
@@ -323,9 +324,8 @@ class ShimlessRmaServiceTest : public NoSessionAshTestBase {
   }
 
   std::unique_ptr<ShimlessRmaService> shimless_rma_provider_;
-  raw_ptr<RmadClient, DanglingUntriaged> rmad_client_ =
-      nullptr;  // Unowned convenience pointer.
-  raw_ptr<VersionUpdater, DanglingUntriaged> version_updater_ = nullptr;
+  raw_ptr<RmadClient> rmad_client_ = nullptr;  // Unowned convenience pointer.
+  raw_ptr<VersionUpdater> version_updater_ = nullptr;
 
  private:
   std::unique_ptr<user_manager::ScopedUserManager> scoped_user_manager_;
@@ -3746,16 +3746,14 @@ class FakeHardwareVerificationStatusObserver
     : public mojom::HardwareVerificationStatusObserver {
  public:
   struct Observation {
-    bool is_compliant;
-    std::string error_message;
+    mojom::HardwareVerificationResultPtr result;
   };
 
-  void OnHardwareVerificationResult(bool is_compliant,
-                                    const std::string& error_message) override {
+  void OnHardwareVerificationResult(
+      mojom::HardwareVerificationResultPtr result) override {
     Observation observation;
-    observation.is_compliant = is_compliant;
-    observation.error_message = error_message;
-    observations.push_back(observation);
+    observation.result = std::move(result);
+    observations.push_back(std::move(observation));
   }
 
   std::vector<Observation> observations;
@@ -3767,24 +3765,23 @@ TEST_F(ShimlessRmaServiceTest, ObserveHardwareVerification) {
   shimless_rma_provider_->ObserveHardwareVerificationStatus(
       fake_observer.receiver.BindNewPipeAndPassRemote());
   base::RunLoop run_loop;
-  fake_rmad_client_()->TriggerHardwareVerificationResultObservation(true, "ok");
+  fake_rmad_client_()->TriggerHardwareVerificationResultObservation(true, "",
+                                                                    false);
   run_loop.RunUntilIdle();
   EXPECT_EQ(fake_observer.observations.size(), 1UL);
-  EXPECT_EQ(fake_observer.observations[0].is_compliant, true);
-  EXPECT_EQ(fake_observer.observations[0].error_message, "ok");
+  EXPECT_TRUE(fake_observer.observations[0].result->is_pass_result());
 }
 
 TEST_F(ShimlessRmaServiceTest, ObserveHardwareVerificationAfterSignal) {
-  fake_rmad_client_()->TriggerHardwareVerificationResultObservation(true,
-                                                                    "also ok");
+  fake_rmad_client_()->TriggerHardwareVerificationResultObservation(true, "",
+                                                                    false);
   FakeHardwareVerificationStatusObserver fake_observer;
   shimless_rma_provider_->ObserveHardwareVerificationStatus(
       fake_observer.receiver.BindNewPipeAndPassRemote());
   base::RunLoop run_loop;
   run_loop.RunUntilIdle();
   EXPECT_EQ(fake_observer.observations.size(), 1UL);
-  EXPECT_EQ(fake_observer.observations[0].is_compliant, true);
-  EXPECT_EQ(fake_observer.observations[0].error_message, "also ok");
+  EXPECT_TRUE(fake_observer.observations[0].result->is_pass_result());
 }
 
 class FakeFinalizationObserver : public mojom::FinalizationObserver {

@@ -4,17 +4,22 @@
 
 #include "chrome/browser/supervised_user/supervised_user_service_factory.h"
 
+#include <memory>
+
+#include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/version_info/channel.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_key.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/supervised_user/family_link_settings_service_factory.h"
 #include "chrome/browser/supervised_user/supervised_user_browser_utils.h"
-#include "chrome/browser/supervised_user/supervised_user_settings_service_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
+#include "components/supervised_user/core/browser/device_parental_controls.h"
+#include "components/supervised_user/core/browser/family_link_url_filter.h"
+#include "components/supervised_user/core/browser/kids_chrome_management_url_checker_client.h"
 #include "components/supervised_user/core/browser/supervised_user_service.h"
-#include "components/supervised_user/core/browser/supervised_user_url_filter.h"
 #include "components/sync/service/sync_service.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/storage_partition.h"
@@ -32,7 +37,7 @@
 #endif
 
 class FilterDelegateImpl
-    : public supervised_user::SupervisedUserURLFilter::Delegate {
+    : public supervised_user::FamilyLinkUrlFilter::Delegate {
  public:
   bool SupportsWebstoreURL(const GURL& url) const override {
     return supervised_user::IsSupportedChromeExtensionURL(url);
@@ -68,16 +73,31 @@ SupervisedUserServiceFactory* SupervisedUserServiceFactory::GetInstance() {
 // static
 std::unique_ptr<KeyedService> SupervisedUserServiceFactory::BuildInstanceFor(
     Profile* profile) {
-  return std::make_unique<supervised_user::SupervisedUserService>(
-      IdentityManagerFactory::GetForProfile(profile),
+  std::unique_ptr<SupervisedUserServicePlatformDelegate> platform_delegate =
+      std::make_unique<SupervisedUserServicePlatformDelegate>(*profile);
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile);
+  scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory =
       profile->GetDefaultStoragePartition()
-          ->GetURLLoaderFactoryForBrowserProcess(),
-      *profile->GetPrefs(),
-      *SupervisedUserSettingsServiceFactory::GetInstance()->GetForKey(
-          profile->GetProfileKey()),
+          ->GetURLLoaderFactoryForBrowserProcess();
+  supervised_user::FamilyLinkSettingsService& family_link_settings_service =
+      CHECK_DEREF(
+          supervised_user::FamilyLinkSettingsServiceFactory::GetInstance()
+              ->GetForKey(profile->GetProfileKey()));
+  return std::make_unique<supervised_user::SupervisedUserService>(
+      identity_manager, url_loader_factory, *profile->GetPrefs(),
+      family_link_settings_service,
       SyncServiceFactory::GetInstance()->GetForProfile(profile),
-      std::make_unique<FilterDelegateImpl>(),
-      std::make_unique<SupervisedUserServicePlatformDelegate>(*profile));
+      std::make_unique<supervised_user::FamilyLinkUrlFilter>(
+          family_link_settings_service, *profile->GetPrefs(),
+          std::make_unique<FilterDelegateImpl>(),
+          std::make_unique<
+              supervised_user::KidsChromeManagementURLCheckerClient>(
+              identity_manager, url_loader_factory, *profile->GetPrefs(),
+              platform_delegate->GetCountryCode(),
+              platform_delegate->GetChannel())),
+      std::move(platform_delegate),
+      g_browser_process->device_parental_controls());
 }
 
 SupervisedUserServiceFactory::SupervisedUserServiceFactory()
@@ -90,7 +110,7 @@ SupervisedUserServiceFactory::SupervisedUserServiceFactory()
 #endif
   DependsOn(IdentityManagerFactory::GetInstance());
   DependsOn(SyncServiceFactory::GetInstance());
-  DependsOn(SupervisedUserSettingsServiceFactory::GetInstance());
+  DependsOn(supervised_user::FamilyLinkSettingsServiceFactory::GetInstance());
 }
 
 SupervisedUserServiceFactory::~SupervisedUserServiceFactory() = default;

@@ -54,6 +54,7 @@
 #include "extensions/browser/app_window/app_window.h"
 #include "extensions/browser/app_window/app_window_registry.h"
 #include "extensions/browser/browsertest_util.h"
+#include "extensions/browser/extension_host.h"
 #include "extensions/common/manifest_handlers/background_info.h"
 #include "extensions/common/manifest_handlers/web_accessible_resources_info.h"
 #include "extensions/common/permissions/permissions_data.h"
@@ -220,7 +221,7 @@ class ProcessManagerBrowserTest : public ExtensionBrowserTest {
     TestExtensionDir dir;
 
     auto manifest =
-        base::Value::Dict()
+        base::DictValue()
             .Set("name", name)
             .Set("version", "1")
             .Set("manifest_version", 2)
@@ -228,13 +229,13 @@ class ProcessManagerBrowserTest : public ExtensionBrowserTest {
             .Set("content_security_policy",
                  "script-src 'self' 'unsafe-eval'; object-src 'self'")
             .Set("sandbox",
-                 base::Value::Dict().Set(
-                     "pages", base::Value::List().Append("sandboxed.html")))
+                 base::DictValue().Set(
+                     "pages", base::ListValue().Append("sandboxed.html")))
             .Set("web_accessible_resources",
-                 base::Value::List().Append("*.html"));
+                 base::ListValue().Append("*.html"));
 
     if (has_background_process) {
-      manifest.Set("background", base::Value::Dict().Set("page", "bg.html"));
+      manifest.Set("background", base::DictValue().Set("page", "bg.html"));
       dir.WriteFile(FILE_PATH_LITERAL("bg.html"),
                     "<iframe id='bgframe' src='empty.html'></iframe>");
     }
@@ -464,9 +465,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest, HttpHostMatchingExtensionId) {
   url = url.ReplaceComponents(replace_host);
 
   // Load a page from the test host in a new tab.
-  ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  NavigateToURLInNewTab(url);
 
   // Sanity check that there's no bleeding between the extension and the tab.
   content::WebContents* tab_web_contents =
@@ -504,16 +503,14 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest, NoBackgroundPage) {
   NavigateToURL(embedded_test_server()->GetURL("/empty.html"));
   EXPECT_EQ(0u, pm->GetRenderFrameHostsForExtension(extension->id()).size());
 
-  const GURL extension_url = extension->url().Resolve("manifest.json");
+  const GURL extension_url = extension->GetResourceURL("manifest.json");
   NavigateToURL(extension_url);
   EXPECT_EQ(1u, pm->GetRenderFrameHostsForExtension(extension->id()).size());
 
   NavigateToURL(GURL("about:blank"));
   EXPECT_EQ(0u, pm->GetRenderFrameHostsForExtension(extension->id()).size());
 
-  ui_test_utils::NavigateToURLWithDisposition(
-      browser(), extension_url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  NavigateToURLInNewTab(extension_url);
   EXPECT_EQ(1u, pm->GetRenderFrameHostsForExtension(extension->id()).size());
 }
 
@@ -522,7 +519,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest, NoBackgroundPage) {
 // Child extension frames should only appear if it is hosted in an extension
 // process (i.e. if the top-level frame is an extension page, or if OOP frames
 // are enabled for extensions).
-// Disabled due to flake: https://crbug.com/693287.
+// Disabled due to flake: https://crbug.com/40507025.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        DISABLED_FrameClassification) {
   const Extension* extension1 = CreateExtension("Extension 1", false);
@@ -530,10 +527,10 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
   embedded_test_server()->ServeFilesFromDirectory(extension1->path());
   ASSERT_TRUE(embedded_test_server()->Start());
 
-  const GURL kExt1TwoFramesUrl(extension1->url().Resolve("two_iframes.html"));
-  const GURL kExt1EmptyUrl(extension1->url().Resolve("empty.html"));
-  const GURL kExt2TwoFramesUrl(extension2->url().Resolve("two_iframes.html"));
-  const GURL kExt2EmptyUrl(extension2->url().Resolve("empty.html"));
+  const GURL kExt1TwoFramesUrl(extension1->GetResourceURL("two_iframes.html"));
+  const GURL kExt1EmptyUrl(extension1->GetResourceURL("empty.html"));
+  const GURL kExt2TwoFramesUrl(extension2->GetResourceURL("two_iframes.html"));
+  const GURL kExt2EmptyUrl(extension2->GetResourceURL("empty.html"));
 
   ProcessManager* pm = ProcessManager::Get(profile());
 
@@ -593,31 +590,30 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
   EXPECT_EQ(1u, pm->GetRenderFrameHostsForExtension(extension2->id()).size());
 
   // Destroy all existing frames by navigating to another extension.
-  NavigateToURL(extension2->url().Resolve("empty.html"));
+  NavigateToURL(extension2->GetResourceURL("empty.html"));
   EXPECT_EQ(1u, pm->GetAllFrames().size());
   EXPECT_EQ(0u, pm->GetRenderFrameHostsForExtension(extension1->id()).size());
   EXPECT_EQ(1u, pm->GetRenderFrameHostsForExtension(extension2->id()).size());
 
   // Test about:blank and about:srcdoc child frames.
-  NavigateToURL(extension2->url().Resolve("srcdoc_iframe.html"));
+  NavigateToURL(extension2->GetResourceURL("srcdoc_iframe.html"));
   // 1 top-level frame + 1 child frame from Extension 2.
   EXPECT_EQ(2u, pm->GetAllFrames().size());
   EXPECT_EQ(2u, pm->GetRenderFrameHostsForExtension(extension2->id()).size());
 
-  NavigateToURL(extension2->url().Resolve("blank_iframe.html"));
+  NavigateToURL(extension2->GetResourceURL("blank_iframe.html"));
   // 1 top-level frame + 1 child frame from Extension 2.
   EXPECT_EQ(2u, pm->GetAllFrames().size());
   EXPECT_EQ(2u, pm->GetRenderFrameHostsForExtension(extension2->id()).size());
 
   // Sandboxed frames are not viewed as extension frames.
-  EXPECT_TRUE(content::NavigateIframeToURL(tab, "frame0",
-                                           extension2->url()
-                                           .Resolve("sandboxed.html")));
+  EXPECT_TRUE(content::NavigateIframeToURL(
+      tab, "frame0", extension2->GetResourceURL("sandboxed.html")));
   // 1 top-level frame from Extension 2.
   EXPECT_EQ(1u, pm->GetAllFrames().size());
   EXPECT_EQ(1u, pm->GetRenderFrameHostsForExtension(extension2->id()).size());
 
-  NavigateToURL(extension2->url().Resolve("sandboxed.html"));
+  NavigateToURL(extension2->GetResourceURL("sandboxed.html"));
   EXPECT_EQ(0u, pm->GetAllFrames().size());
   EXPECT_EQ(0u, pm->GetRenderFrameHostsForExtension(extension2->id()).size());
 
@@ -674,7 +670,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 }
 
 // Verify correct keepalive count behavior on network request events.
-// Regression test for http://crbug.com/535716.
+// Regression test for http://crbug.com/40437330.
 // Disabled on Linux for flakiness: http://crbug.com/1030435.
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_KeepaliveOnNetworkRequest DISABLED_KeepaliveOnNetworkRequest
@@ -761,7 +757,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest, ExtensionProcessReuse) {
   // Interact with each extension background page by setting and reading back
   // the cookie. This would fail for one of the two extensions in a shared
   // process, if that process is locked to a single origin. This is a regression
-  // test for http://crbug.com/600441.
+  // test for http://crbug.com/40463566.
   for (const Extension* extension : installed_extensions) {
     ExtensionHost* host =
         ProcessManager::Get(profile())->GetBackgroundHostForExtension(
@@ -780,14 +776,14 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest, ExtensionProcessReuse) {
 }
 
 // Test that navigations to blob: URLs with extension origins are disallowed
-// when initiated from non-extension processes.  See https://crbug.com/645028
-// and https://crbug.com/644426.
+// when initiated from non-extension processes.  See https://crbug.com/40085339
+// and https://crbug.com/40085322.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        NestedURLNavigationsToExtensionBlocked) {
   // Disabling web security is necessary to test the browser enforcement;
   // without it, the loads in this test would be blocked by
   // SecurityOrigin::canDisplay() as invalid local resource loads.
-  PrefService* prefs = browser()->profile()->GetPrefs();
+  PrefService* prefs = profile()->GetPrefs();
   prefs->SetBoolean(prefs::kWebKitWebSecurityEnabled, false);
 
   // Create a simple extension without a background page.
@@ -807,7 +803,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
   // Navigate first subframe to an extension URL. This will go into a new
   // extension process.
-  const GURL extension_empty_resource(extension->url().Resolve("empty.html"));
+  const GURL extension_empty_resource(extension->GetResourceURL("empty.html"));
   EXPECT_TRUE(
       content::NavigateIframeToURL(tab, "frame1", extension_empty_resource));
   EXPECT_EQ(1u, pm->GetRenderFrameHostsForExtension(extension->id()).size());
@@ -868,7 +864,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
   EXPECT_TRUE(ExecJs(popup, "location.href = '" + blob_url.spec() + "';"));
 
   // If a navigation was started, wait for it to finish.  This can't just use
-  // a TestNavigationObserver, since after https://crbug.com/811558 blob: and
+  // a TestNavigationObserver, since after https://crbug.com/40090464 blob: and
   // filesystem: navigations have different failure modes: blob URLs will be
   // blocked on the browser side, and filesystem URLs on the renderer side,
   // without notifying the browser.  Since these navigations are scheduled in
@@ -910,13 +906,13 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 }
 
 // Check that browser-side restrictions on extension blob URLs allow
-// navigations that will result in downloads.  See https://crbug.com/714373.
+// navigations that will result in downloads.  See https://crbug.com/40516916.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        BlobURLDownloadsToExtensionAllowed) {
   // Disabling web security is necessary to test the browser enforcement;
   // without it, the loads in this test would be blocked by
   // SecurityOrigin::CanDisplay() as invalid local resource loads.
-  PrefService* prefs = browser()->profile()->GetPrefs();
+  PrefService* prefs = profile()->GetPrefs();
   prefs->SetBoolean(prefs::kWebKitWebSecurityEnabled, false);
 
   // Create a simple extension without a background page.
@@ -935,7 +931,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
       browser()->tab_strip_model()->GetActiveWebContents();
 
   // Navigate iframe to an extension URL.
-  const GURL extension_url(extension->url().Resolve("empty.html"));
+  const GURL extension_url(extension->GetResourceURL("empty.html"));
   EXPECT_TRUE(content::NavigateIframeToURL(tab, "frame0", extension_url));
   EXPECT_EQ(1u, pm->GetRenderFrameHostsForExtension(extension->id()).size());
   EXPECT_EQ(1u, pm->GetAllFrames().size());
@@ -983,13 +979,13 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
 // Test that navigations to blob: URLs with extension origins  are disallowed
 // in subframes when initiated from non-extension processes, even when the main
-// frame lies about its origin.  See https://crbug.com/836858.
+// frame lies about its origin.  See https://crbug.com/40091207.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        NestedURLNavigationsToExtensionBlockedInSubframe) {
   // Disabling web security is necessary to test the browser enforcement;
   // without it, the loads in this test would be blocked by
   // SecurityOrigin::canDisplay() as invalid local resource loads.
-  PrefService* prefs = browser()->profile()->GetPrefs();
+  PrefService* prefs = profile()->GetPrefs();
   prefs->SetBoolean(prefs::kWebKitWebSecurityEnabled, false);
 
   // Create a simple extension without a background page.
@@ -1009,7 +1005,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
   // Navigate first subframe to an extension URL. This will go into a new
   // extension process.
-  const GURL extension_url(extension->url().Resolve("empty.html"));
+  const GURL extension_url(extension->GetResourceURL("empty.html"));
   EXPECT_TRUE(content::NavigateIframeToURL(tab, "frame1", extension_url));
   EXPECT_EQ(1u, pm->GetRenderFrameHostsForExtension(extension->id()).size());
   EXPECT_EQ(1u, pm->GetAllFrames().size());
@@ -1048,7 +1044,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
 // Test that navigations to blob: and filesystem: URLs with extension origins
 // are allowed when initiated from extension processes.  See
-// https://crbug.com/645028 and https://crbug.com/644426.
+// https://crbug.com/40085339 and https://crbug.com/40085322.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        NestedURLNavigationsToExtensionAllowed) {
   // Create a simple extension without a background page.
@@ -1057,7 +1053,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
   ASSERT_TRUE(embedded_test_server()->Start());
 
   // Navigate main tab to an extension URL with a blank subframe.
-  const GURL extension_url(extension->url().Resolve("blank_iframe.html"));
+  const GURL extension_url(extension->GetResourceURL("blank_iframe.html"));
   NavigateToURL(extension_url);
   ProcessManager* pm = ProcessManager::Get(profile());
   EXPECT_EQ(2u, pm->GetAllFrames().size());
@@ -1107,17 +1103,17 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 // Test that navigations to blob: and filesystem: URLs with extension origins
 // are disallowed in an unprivileged, non-guest web process when the extension
 // origin corresponds to a Chrome app with the "webview" permission.  See
-// https://crbug.com/656752.  These requests should still be allowed inside
+// https://crbug.com/40085725.  These requests should still be allowed inside
 // actual <webview> guest processes created by a Chrome app; this is checked in
 // WebViewTest.Shim_TestBlobURL.
 // TODO(alexmos): Enable this test once checks are implemented in the
-// extensions NavigationThrottle. See https://crbug.com/919194.
+// extensions NavigationThrottle. See https://crbug.com/41434069.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        DISABLED_NestedURLNavigationsToAppBlocked) {
   // Disabling web security is necessary to test the browser enforcement;
   // without it, the loads in this test would be blocked by
   // SecurityOrigin::canDisplay() as invalid local resource loads.
-  PrefService* prefs = browser()->profile()->GetPrefs();
+  PrefService* prefs = profile()->GetPrefs();
   prefs->SetBoolean(prefs::kWebKitWebSecurityEnabled, false);
 
   // Load a simple app that has the "webview" permission.  The app will also
@@ -1133,8 +1129,8 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
   EXPECT_TRUE(app->permissions_data()->HasAPIPermission(
       mojom::APIPermissionID::kWebView));
 
-  auto app_windows = AppWindowRegistry::Get(browser()->profile())
-                         ->GetAppWindowsForApp(app->id());
+  auto app_windows =
+      AppWindowRegistry::Get(profile())->GetAppWindowsForApp(app->id());
   EXPECT_EQ(1u, app_windows.size());
   content::WebContents* app_tab = (*app_windows.begin())->web_contents();
   content::RenderFrameHost* app_render_frame_host =
@@ -1146,8 +1142,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
   // Wait for the app's guest WebContents to load.
   guest_view::TestGuestViewManager* guest_manager =
       static_cast<guest_view::TestGuestViewManager*>(
-          guest_view::TestGuestViewManager::FromBrowserContext(
-              browser()->profile()));
+          guest_view::TestGuestViewManager::FromBrowserContext(profile()));
   auto* guest_view = guest_manager->WaitForSingleGuestViewCreated();
   guest_manager->WaitUntilAttached(guest_view);
   auto* guest_render_frame_host =
@@ -1207,7 +1202,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 }
 
 // Test that a web frame can't navigate a proxy for an extension frame to a
-// blob/filesystem extension URL.  See https://crbug.com/656752.
+// blob/filesystem extension URL.  See https://crbug.com/40085725.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        NestedURLNavigationsViaProxyBlocked) {
   // Create a simple extension without a background page.
@@ -1228,7 +1223,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
   // Have the web page navigate the popup to each nested URL with extension
   // origin via the window reference it obtained earlier from window.open.
-  const GURL extension_url(extension->url().Resolve("empty.html"));
+  const GURL extension_url(extension->GetResourceURL("empty.html"));
   for (auto create_function : {&CreateBlobURL, &CreateFileSystemURL}) {
     // Setup the test by navigating popup to an extension page. This is allowed
     // because it's web accessible.
@@ -1288,7 +1283,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
   EXPECT_EQ(0u, pm->GetAllFrames().size());
 
   // Navigate popup to an extension page.
-  const GURL extension_url(extension->url().Resolve("empty.html"));
+  const GURL extension_url(extension->GetResourceURL("empty.html"));
   content::TestNavigationObserver observer(popup);
   EXPECT_TRUE(ExecJs(popup, "location.href = '" + extension_url.spec() + "';"));
   observer.Wait();
@@ -1345,7 +1340,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
   // "manifest.json" doesn't match that pattern, so it shouldn't be possible for
   // a webpage to initiate such a navigation.
   const GURL inaccessible_extension_resource(
-      extension->url().Resolve("manifest.json"));
+      extension->GetResourceURL("manifest.json"));
   // This is an HTTP request that redirects to a non-webaccessible resource.
   const GURL redirect_to_inaccessible(embedded_test_server()->GetURL(
       "/server-redirect?" + inaccessible_extension_resource.spec()));
@@ -1379,7 +1374,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
   ASSERT_TRUE(embedded_test_server()->Start());
 
   // Navigate to the "extension 1" page with two iframes.
-  auto url = extension1->url().Resolve("two_iframes.html");
+  auto url = extension1->GetResourceURL("two_iframes.html");
   NavigateToURL(url);
   const auto initiator_origin = url::Origin::Create(url);
 
@@ -1390,9 +1385,9 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
   // Navigate the first iframe to a webaccessible resource of extension 2. This
   // should work.
-  GURL extension2_empty = extension2->url().Resolve("/empty.html");
+  GURL extension2_empty = extension2->GetResourceURL("empty.html");
   EXPECT_TRUE(WebAccessibleResourcesInfo::IsResourceWebAccessible(
-      extension2, extension2_empty.path(), &initiator_origin));
+      extension2, extension2_empty.GetPath(), &initiator_origin));
   {
     content::RenderFrameDeletedObserver frame_deleted_observer(
         ChildFrameAt(main_frame, 0));
@@ -1407,9 +1402,9 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
   // Manifest.json is not a webaccessible resource. extension1 should not be
   // able to navigate to extension2's manifest.json.
-  GURL extension2_manifest = extension2->url().Resolve("/manifest.json");
+  GURL extension2_manifest = extension2->GetResourceURL("manifest.json");
   EXPECT_FALSE(WebAccessibleResourcesInfo::IsResourceWebAccessible(
-      extension2, extension2_manifest.path(), &initiator_origin));
+      extension2, extension2_manifest.GetPath(), &initiator_origin));
   {
     content::TestNavigationObserver nav_observer(tab, 1);
     EXPECT_TRUE(
@@ -1471,7 +1466,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
 // Verify that a web popup created via window.open from an extension page can
 // communicate with the extension page via window.opener.  See
-// https://crbug.com/590068.
+// https://crbug.com/41241280.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        WebPopupFromExtensionMainFrameHasValidOpener) {
   // Create a simple extension without a background page.
@@ -1508,7 +1503,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
 // Verify that a web popup created via window.open from an extension subframe
 // can communicate with the extension page via window.opener.  Similar to the
-// test above, but for subframes.  See https://crbug.com/590068.
+// test above, but for subframes.  See https://crbug.com/41241280.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        WebPopupFromExtensionSubframeHasValidOpener) {
   // Create a simple extension without a background page.
@@ -1555,7 +1550,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
 // Test that when a web site has an extension iframe, navigating that iframe to
 // a different web site without --site-per-process will place it in the parent
-// frame's process.  See https://crbug.com/711006.
+// frame's process.  See https://crbug.com/40515345.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        ExtensionFrameNavigatesToParentSiteInstance) {
   // This test matters only *without* --site-per-process.
@@ -1579,7 +1574,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
   // Navigate subframe to an extension URL.  This should go into a new
   // extension process.
-  const GURL extension_url(extension->url().Resolve("empty.html"));
+  const GURL extension_url(extension->GetResourceURL("empty.html"));
   EXPECT_TRUE(content::NavigateIframeToURL(tab, "frame0", extension_url));
   EXPECT_EQ(1u, pm->GetRenderFrameHostsForExtension(extension->id()).size());
   EXPECT_EQ(1u, pm->GetAllFrames().size());
@@ -1609,7 +1604,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 // Verify that web iframes on extension frames do not attempt to aggressively
 // reuse existing processes for the same site.  This helps prevent a
 // misbehaving web iframe on an extension from slowing down other processes.
-// See https://crbug.com/899418.
+// See https://crbug.com/40599941.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
                        WebSubframeOnExtensionDoesNotReuseExistingProcess) {
   // This test matters only *with* --site-per-process.  It depends on process
@@ -1664,7 +1659,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest,
 
 // Test to verify that loading a resource other than an icon file is
 // disallowed for hosted apps, while icons are allowed.
-// See https://crbug.com/717626.
+// See https://crbug.com/41316576.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest, HostedAppFilesAccess) {
   // Load an extension with a background page.
   scoped_refptr<const Extension> extension =
@@ -1677,7 +1672,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest, HostedAppFilesAccess) {
   // Navigating to the manifest should be blocked with an error page.
   {
     content::TestNavigationObserver observer(tab);
-    NavigateToURL(extension->GetResourceURL("/manifest.json"));
+    NavigateToURL(extension->GetResourceURL("manifest.json"));
     EXPECT_FALSE(observer.last_navigation_succeeded());
     EXPECT_EQ(tab->GetController().GetLastCommittedEntry()->GetPageType(),
               content::PAGE_TYPE_ERROR);
@@ -1686,7 +1681,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest, HostedAppFilesAccess) {
   // Navigation to the icon file should succeed.
   {
     content::TestNavigationObserver observer(tab);
-    NavigateToURL(extension->GetResourceURL("/icon.png"));
+    NavigateToURL(extension->GetResourceURL("icon.png"));
     EXPECT_TRUE(observer.last_navigation_succeeded());
     EXPECT_EQ(tab->GetController().GetLastCommittedEntry()->GetPageType(),
               content::PAGE_TYPE_NORMAL);
@@ -1695,7 +1690,7 @@ IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest, HostedAppFilesAccess) {
 
 // Tests that we correctly account for vanilla web URLs that may be in the
 // same SiteInstance as a hosted app, and display alerts correctly.
-// https://crbug.com/746517.
+// https://crbug.com/40088404.
 IN_PROC_BROWSER_TEST_F(ProcessManagerBrowserTest, HostedAppAlerts) {
   ASSERT_TRUE(embedded_test_server()->Start());
   scoped_refptr<const Extension> extension =

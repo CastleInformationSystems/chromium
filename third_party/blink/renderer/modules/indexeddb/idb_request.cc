@@ -33,8 +33,6 @@
 #include <optional>
 #include <utility>
 
-#include "base/debug/stack_trace.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "third_party/blink/public/platform/web_blob_info.h"
 #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
@@ -43,6 +41,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_union_idbcursor_idbindex_idbobjectstore.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_union_idbindex_idbobjectstore.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
+#include "third_party/blink/renderer/core/dom/quota_exceeded_error.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
 #include "third_party/blink/renderer/modules/indexed_db_names.h"
@@ -56,7 +55,9 @@
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace blink {
 
@@ -129,51 +130,23 @@ const char* RequestTypeToName(IDBRequest::TypeForMetrics type) {
 
 void RecordHistogram(IDBRequest::TypeForMetrics type,
                      bool success,
-                     base::TimeDelta duration,
-                     bool is_fg_client) {
+                     base::TimeDelta duration) {
   switch (type) {
     case IDBRequest::TypeForMetrics::kObjectStorePut:
       UMA_HISTOGRAM_TIMES("WebCore.IndexedDB.RequestDuration2.ObjectStorePut",
                           duration);
-      if (is_fg_client) {
-        UMA_HISTOGRAM_TIMES(
-            "WebCore.IndexedDB.RequestDuration2.ObjectStorePut.Foreground",
-            duration);
-      }
-      base::UmaHistogramBoolean(
-          "WebCore.IndexedDB.RequestDispatchOutcome.ObjectStorePut", success);
       break;
     case IDBRequest::TypeForMetrics::kObjectStoreAdd:
       UMA_HISTOGRAM_TIMES("WebCore.IndexedDB.RequestDuration2.ObjectStoreAdd",
                           duration);
-      if (is_fg_client) {
-        UMA_HISTOGRAM_TIMES(
-            "WebCore.IndexedDB.RequestDuration2.ObjectStoreAdd.Foreground",
-            duration);
-      }
-      base::UmaHistogramBoolean(
-          "WebCore.IndexedDB.RequestDispatchOutcome.ObjectStoreAdd", success);
       break;
     case IDBRequest::TypeForMetrics::kObjectStoreGet:
       UMA_HISTOGRAM_TIMES("WebCore.IndexedDB.RequestDuration2.ObjectStoreGet",
                           duration);
-      if (is_fg_client) {
-        UMA_HISTOGRAM_TIMES(
-            "WebCore.IndexedDB.RequestDuration2.ObjectStoreGet.Foreground",
-            duration);
-      }
-      base::UmaHistogramBoolean(
-          "WebCore.IndexedDB.RequestDispatchOutcome.ObjectStoreGet", success);
       break;
 
     case IDBRequest::TypeForMetrics::kFactoryOpen:
       UMA_HISTOGRAM_TIMES("WebCore.IndexedDB.RequestDuration2.Open", duration);
-      if (is_fg_client) {
-        UMA_HISTOGRAM_TIMES(
-            "WebCore.IndexedDB.RequestDuration2.Open.Foreground", duration);
-      }
-      base::UmaHistogramBoolean("WebCore.IndexedDB.RequestDispatchOutcome.Open",
-                                success);
       break;
 
     case IDBRequest::TypeForMetrics::kCursorAdvance:
@@ -210,22 +183,21 @@ IDBRequest::AsyncTraceState::AsyncTraceState(TypeForMetrics type)
     : type_(type), start_time_(base::TimeTicks::Now()) {
   static std::atomic<size_t> counter(0);
   id_ = counter.fetch_add(1, std::memory_order_relaxed);
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("IndexedDB", RequestTypeToName(type),
-                                    TRACE_ID_LOCAL(id_));
+  TRACE_EVENT_BEGIN("IndexedDB",
+                    perfetto::DynamicString(RequestTypeToName(type)),
+                    perfetto::Track(id_));
 }
 
 void IDBRequest::AsyncTraceState::WillDispatchResult(bool success) {
   if (type_) {
-    RecordHistogram(*type_, success, base::TimeTicks::Now() - start_time_,
-                    is_fg_client_);
+    RecordHistogram(*type_, success, base::TimeTicks::Now() - start_time_);
     RecordAndReset();
   }
 }
 
 void IDBRequest::AsyncTraceState::RecordAndReset() {
   if (type_) {
-    TRACE_EVENT_NESTABLE_ASYNC_END0("IndexedDB", RequestTypeToName(*type_),
-                                    TRACE_ID_LOCAL(id_));
+    TRACE_EVENT_END("IndexedDB", perfetto::Track(id_));
     type_.reset();
   }
 }
@@ -377,12 +349,12 @@ void IDBRequest::Abort(bool queue_dispatch) {
 
   request_aborted_ = true;
   auto send_exception =
-      WTF::BindOnce(&IDBRequest::SendError, WrapWeakPersistent(this),
-                    WrapPersistent(MakeGarbageCollected<DOMException>(
-                        DOMExceptionCode::kAbortError,
-                        "The transaction was aborted, so the "
-                        "request cannot be fulfilled.")),
-                    /*force=*/true);
+      BindOnce(&IDBRequest::SendError, WrapWeakPersistent(this),
+               WrapPersistent(MakeGarbageCollected<DOMException>(
+                   DOMExceptionCode::kAbortError,
+                   "The transaction was aborted, so the "
+                   "request cannot be fulfilled.")),
+               /*force=*/true);
   if (queue_dispatch) {
     GetExecutionContext()
         ->GetTaskRunner(TaskType::kDatabaseAccess)
@@ -457,29 +429,29 @@ bool IDBRequest::CanStillSendResult() const {
 void IDBRequest::HandleResponse(std::unique_ptr<IDBKey> key) {
   transaction_->EnqueueResult(std::make_unique<IDBRequestQueueItem>(
       this, std::move(key),
-      WTF::BindOnce(&IDBTransaction::OnResultReady,
-                    WrapPersistent(transaction_.Get()))));
+      BindOnce(&IDBTransaction::OnResultReady,
+               WrapPersistent(transaction_.Get()))));
 }
 
 void IDBRequest::HandleResponse(int64_t value) {
   transaction_->EnqueueResult(std::make_unique<IDBRequestQueueItem>(
       this, value,
-      WTF::BindOnce(&IDBTransaction::OnResultReady,
-                    WrapPersistent(transaction_.Get()))));
+      BindOnce(&IDBTransaction::OnResultReady,
+               WrapPersistent(transaction_.Get()))));
 }
 
 void IDBRequest::HandleResponse() {
   transaction_->EnqueueResult(std::make_unique<IDBRequestQueueItem>(
-      this, WTF::BindOnce(&IDBTransaction::OnResultReady,
-                          WrapPersistent(transaction_.Get()))));
+      this, BindOnce(&IDBTransaction::OnResultReady,
+                     WrapPersistent(transaction_.Get()))));
 }
 
 void IDBRequest::HandleResponse(std::unique_ptr<IDBValue> value) {
   value->SetIsolate(GetIsolate());
   transaction_->EnqueueResult(std::make_unique<IDBRequestQueueItem>(
       this, std::move(value),
-      WTF::BindOnce(&IDBTransaction::OnResultReady,
-                    WrapPersistent(transaction_.Get()))));
+      BindOnce(&IDBTransaction::OnResultReady,
+               WrapPersistent(transaction_.Get()))));
 }
 
 void IDBRequest::HandleResponseAdvanceCursor(
@@ -487,14 +459,12 @@ void IDBRequest::HandleResponseAdvanceCursor(
     std::unique_ptr<IDBKey> primary_key,
     std::unique_ptr<IDBValue> optional_value) {
   std::unique_ptr<IDBValue> value =
-      optional_value
-          ? std::move(optional_value)
-          : std::make_unique<IDBValue>(Vector<char>(), Vector<WebBlobInfo>());
+      optional_value ? std::move(optional_value) : std::make_unique<IDBValue>();
   value->SetIsolate(GetIsolate());
   transaction_->EnqueueResult(std::make_unique<IDBRequestQueueItem>(
       this, std::move(key), std::move(primary_key), std::move(value),
-      WTF::BindOnce(&IDBTransaction::OnResultReady,
-                    WrapPersistent(transaction_.Get()))));
+      BindOnce(&IDBTransaction::OnResultReady,
+               WrapPersistent(transaction_.Get()))));
 }
 
 void IDBRequest::OnClear(bool success) {
@@ -507,14 +477,15 @@ void IDBRequest::OnClear(bool success) {
 
 void IDBRequest::OnGetAll(
     mojom::blink::IDBGetAllResultType result_type,
+    Vector<mojom::blink::IDBRecordPtr> initial_records,
     mojo::PendingAssociatedReceiver<mojom::blink::IDBDatabaseGetAllResultSink>
         receiver) {
   probe::AsyncTask async_task(GetExecutionContext(), &async_task_context_,
                               "success");
   transaction_->EnqueueResult(std::make_unique<IDBRequestQueueItem>(
-      this, result_type, std::move(receiver),
-      WTF::BindOnce(&IDBTransaction::OnResultReady,
-                    WrapPersistent(transaction_.Get()))));
+      this, result_type, std::move(initial_records), std::move(receiver),
+      BindOnce(&IDBTransaction::OnResultReady,
+               WrapPersistent(transaction_.Get()))));
 }
 
 void IDBRequest::OnDelete(bool success) {
@@ -581,7 +552,7 @@ void IDBRequest::OnOpenCursor(
   if (result->get_value()->value) {
     value = std::move(*result->get_value()->value);
   } else {
-    value = std::make_unique<IDBValue>(Vector<char>(), Vector<WebBlobInfo>());
+    value = std::make_unique<IDBValue>();
   }
 
   value->SetIsolate(GetIsolate());
@@ -590,8 +561,8 @@ void IDBRequest::OnOpenCursor(
       this, std::move(result->get_value()->cursor),
       std::move(result->get_value()->key),
       std::move(result->get_value()->primary_key), std::move(value),
-      WTF::BindOnce(&IDBTransaction::OnResultReady,
-                    WrapPersistent(transaction_.Get()))));
+      BindOnce(&IDBTransaction::OnResultReady,
+               WrapPersistent(transaction_.Get()))));
 }
 
 void IDBRequest::OnAdvanceCursor(mojom::blink::IDBCursorResultPtr result) {
@@ -664,14 +635,21 @@ void IDBRequest::HandleError(mojom::blink::IDBErrorPtr error) {
   }
   probe::AsyncTask async_task(GetExecutionContext(), &async_task_context_,
                               "error");
-  auto* exception = MakeGarbageCollected<DOMException>(
-      static_cast<DOMExceptionCode>(code),
-      error ? error->error_message : "Invalid response");
+
+  DOMException* dom_exception;
+  auto message = error ? error->error_message : "Invalid response";
+  if (code == mojom::blink::IDBException::kQuotaError &&
+      RuntimeEnabledFeatures::QuotaExceededErrorUpdateEnabled()) {
+    dom_exception = MakeGarbageCollected<QuotaExceededError>(message);
+  } else {
+    dom_exception = MakeGarbageCollected<DOMException>(
+        static_cast<DOMExceptionCode>(code), message);
+  }
 
   transaction_->EnqueueResult(std::make_unique<IDBRequestQueueItem>(
-      this, exception,
-      WTF::BindOnce(&IDBTransaction::OnResultReady,
-                    WrapPersistent(transaction_.Get()))));
+      this, dom_exception,
+      BindOnce(&IDBTransaction::OnResultReady,
+               WrapPersistent(transaction_.Get()))));
 }
 
 void IDBRequest::SendResultCursor(
@@ -754,22 +732,6 @@ void IDBRequest::SendResult(IDBAny* result) {
 void IDBRequest::AssignNewMetrics(AsyncTraceState metrics) {
   DCHECK(metrics_.IsEmpty());
   metrics_ = std::move(metrics);
-
-  // Grab the lifecycle state for metrics. This should be temporary code.
-  // `transaction_` only keeps track of an integral `scheduling_priority`.
-  if (GetExecutionContext()) {
-    std::ignore = GetExecutionContext()->GetScheduler()->AddLifecycleObserver(
-        FrameOrWorkerScheduler::ObserverType::kWorkerScheduler,
-        WTF::BindRepeating(
-            [](scheduler::SchedulingLifecycleState lifecycle_state) {
-              base::UmaHistogramEnumeration(
-                  "WebCore.IndexedDB.SchedulingLifecycleState", lifecycle_state,
-                  scheduler::SchedulingLifecycleState::kStopped);
-            }));
-  }
-
-  metrics_.set_is_fg_client(transaction_ &&
-                            (transaction_->db().scheduling_priority() == 0));
 }
 
 void IDBRequest::SetResult(IDBAny* result) {
@@ -786,7 +748,7 @@ void IDBRequest::SendResultValue(std::unique_ptr<IDBValue> value) {
 
   if (pending_cursor_) {
     // Value should be empty, signifying the end of the cursor's range.
-    DCHECK(!value->DataSize());
+    DCHECK(!value->Data().size());
     DCHECK(!value->BlobInfo().size());
     pending_cursor_->Close();
     pending_cursor_.Clear();
@@ -874,7 +836,7 @@ DispatchEventResult IDBRequest::DispatchEventInternal(Event& event) {
     return DispatchEventResult::kCanceledBeforeDispatch;
   DCHECK_EQ(ready_state_, PENDING);
   DCHECK(has_pending_activity_);
-  DCHECK_EQ(event.target(), this);
+  DCHECK_EQ(event.RawTarget(), this);
 
   if (event.type() != event_type_names::kBlocked) {
     ready_state_ = DONE;

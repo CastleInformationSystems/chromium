@@ -10,7 +10,7 @@ import androidx.activity.BackEventCompat;
 import androidx.annotation.IntDef;
 
 import org.chromium.base.metrics.RecordHistogram;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.Type;
 import org.chromium.ui.UiUtils;
 import org.chromium.ui.base.BackGestureEventSwipeEdge;
@@ -22,7 +22,14 @@ import java.lang.annotation.RetentionPolicy;
  * A utility class to record back press related histograms. TODO(crbug.com/41481803): Move other
  * histogram recording to this class.
  */
+@NullMarked
 public class BackPressMetrics {
+    /**
+     * The delay used by the fallback of NTP smooth transition in case the restoring state is not
+     * correctly supplied.
+     */
+    public static final long MAX_FALLBACK_DELAY_NTP_SMOOTH_TRANSITION = 1500;
+
     private static final String EDGE_HISTOGRAM = "Android.BackPress.SwipeEdge";
     private static final String TAB_HISTORY_EDGE_HISTOGRAM =
             "Android.BackPress.SwipeEdge.TabHistoryNavigation";
@@ -34,7 +41,9 @@ public class BackPressMetrics {
             "Android.BackPress.IncorrectEdgeSwipe";
     private static final String INCORRECT_EDGE_SWIPE_COUNT_CHAINED_HISTOGRAM =
             "Android.BackPress.IncorrectEdgeSwipe.CountChained";
-    private static final String BACK_FALSING_HISTOGRAM = "Android.BackPress.Backfalsing";
+    private static final String BACK_FALSING_HISTOGRAM = "Android.BackPress.Backfalsing2";
+    private static final String STRICT_BACK_FALSING_HISTOGRAM =
+            "Android.BackPress.StrictBackfalsing";
 
     @IntDef({
         PredictiveGestureNavPhase.ACTIVATED,
@@ -73,6 +82,8 @@ public class BackPressMetrics {
         int NUM_ENTRIES = 4;
     }
 
+    // These values are persisted to logs. Entries should not be renumbered and numeric values
+    // should never be reused.
     @IntDef({
         NavigationDirection.FORWARD,
         NavigationDirection.BACKWARD,
@@ -93,6 +104,16 @@ public class BackPressMetrics {
     public static void recordBackFalsing(@NavigationDirection int navigationDirection) {
         RecordHistogram.recordEnumeratedHistogram(
                 BACK_FALSING_HISTOGRAM, navigationDirection, NavigationDirection.NUM_ENTRIES);
+    }
+
+    /**
+     * @param navigationDirection The direction of the navigation.
+     */
+    public static void recordStrictBackFalsing(@NavigationDirection int navigationDirection) {
+        RecordHistogram.recordEnumeratedHistogram(
+                STRICT_BACK_FALSING_HISTOGRAM,
+                navigationDirection,
+                NavigationDirection.NUM_ENTRIES);
     }
 
     /**
@@ -225,19 +246,5 @@ public class BackPressMetrics {
                 "Android.PredictiveNavigationTransition.CaptureNativeViewResult",
                 reason,
                 CaptureNativeViewResult.NUM_ENTRIES);
-    }
-
-    /**
-     * The delay used by the fallback of NTP smooth transition in case the restoring state is not
-     * correctly supplied.
-     *
-     * @return The max fallback delay.
-     */
-    public static long maxFallbackDelayOfNtpSmoothTransition() {
-        return (long)
-                ChromeFeatureList.getFieldTrialParamByFeatureAsInt(
-                        ChromeFeatureList.BACK_FORWARD_TRANSITIONS,
-                        "max_fallback_delay_ntp_smooth_transition",
-                        1500);
     }
 }

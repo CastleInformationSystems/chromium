@@ -10,9 +10,13 @@
 #include <vector>
 
 #include "services/on_device_model/ml/chrome_ml_audio_buffer.h"
-#include "third_party/skia/include/core/SkBitmap.h"
+
+class SkBitmap;
 
 namespace ml {
+
+inline constexpr uint32_t kMinTopK = 1;
+inline constexpr float kMinTemperature = 0.0f;
 
 enum class Token {
   // Prefix for system text.
@@ -23,6 +27,10 @@ enum class Token {
   kUser,
   // End a system/model/user section.
   kEnd,
+  // Prefix for tool call (function invocation by the model).
+  kToolCall,
+  // Prefix for tool response (results from tool execution).
+  kToolResponse,
 };
 
 // If an InputPiece holds a `bool`, then the operation should fail. This means
@@ -38,12 +46,14 @@ enum class ModelPerformanceHint {
 };
 
 // Type of the backend to run the model.
-enum ModelBackendType {
+enum class ModelBackendType {
   // The default WebGPU backend.
-  kGpuBackend = 0,
+  kGpuBackend,
   // The APU accelerator backend. Only available on devices with APU, and need
   // special APU model files.
-  kApuBackend = 1,
+  kApuBackend,
+  // The CPU backend.
+  kCpuBackend,
 };
 
 }  // namespace ml

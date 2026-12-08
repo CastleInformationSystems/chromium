@@ -34,13 +34,18 @@ renderer processes require almost no DEX.
 Chrome's splits look like:
 
 ```
-base.apk <-- chrome.apk <-- image_editor.apk
-                        <-- feedv2.apk
-                        <-- ...
+base.apk <-- chrome.apk <-- on_demand.apk
+                        <-- xr.apk
+                        <-- dev_ui.apk
 ```
 
 * The browser process loads the `chrome` split on start-up, and other splits are
   loaded on-demand.
+  * `on_demand` is always installed, but contains code that is not necessary to
+    handle VIEW intents.
+  * `xr` is installed only for XR devices.
+  * `dev_ui` is downloaded and and installed the first time you visit a
+    chrome:// internals page (and remains installed forevermore).
 * Renderer and GPU processes do not load any feature splits.
   * The `chrome` split exists to minimize the amount of DEX loaded by renderer
     processes. However, it also enables faster browser process start-up by
@@ -334,10 +339,11 @@ Having Android Framework call `Bundle.setClassLoader()` is tracked in
 [a custom ClassLoader]: https://source.chromium.org/search?q=symbol:ChromeBaseAppCompatActivity.getClassLoader&ss=chromium
 [b/260574161]: https://issuetracker.google.com/260574161
 
-### Calling Methods Across a Split Boundary
+### Package Private Methods
 
 Due to having different ClassLoaders, package-private methods don't work across
-the boundary, even though they will compile.
+the boundary, even though they will compile. Release builds will fail during
+the R8 step, which has a check for cross-split package-private access.
 
 **Work around:**
 

@@ -6,6 +6,8 @@
 // that callbacks are correctly invoked, expected parameters are correct,
 // and failures are detected.
 
+const AttributeTypeDataType = chrome.autofillPrivate.AttributeTypeDataType;
+
 // Constants for the tests.
 var FIRST_NAME = 'Firstname';
 var LAST_NAME = 'Lastname';
@@ -32,22 +34,49 @@ var MASKED_CVC = '•••';
 var NICKNAME = 'nickname';
 var IBAN_VALUE = 'AD1400080001001234567890';
 var INVALID_IBAN_VALUE = 'AD14000800010012345678900';
+var OBFUSCATION_DOT = '\u2022\u2060\u2006\u2060';
 var ENTITY_INSTANCE = {
   type: {
     typeName: 1,
-    typeNameAsString: 'Car',
-    addEntityString: 'Add car',
-    editEntityString: 'Edit car',
+    typeNameAsString: 'Driver\'s license',
+    addEntityTypeString: 'Add driver\'s license',
+    editEntityTypeString: 'Edit driver\'s license',
+    deleteEntityTypeString: 'Delete driver\'s license',
+    supportsWalletStorage: false,
   },
-  attributes: [
-    {type: {typeName: 6, typeNameAsString: 'License plate'}, value: 'ABCDE'},
-    {type: {typeName: 8, typeNameAsString: 'Make'}, value: 'Toyota'},
+  attributeInstances: [
+    {
+      type: {
+        typeName: 5,
+        typeNameAsString: 'Name',
+        dataType: AttributeTypeDataType.STRING,
+      },
+      value: 'John Dolan',
+    },
+    {
+      type: {
+        typeName: 8,
+        typeNameAsString: 'Issue date',
+        dataType: AttributeTypeDataType.DATE,
+      },
+      value: {
+        month: '5',
+        day: '20',
+        year: '2015',
+      }
+    },
   ],
   guid: GUID,
-  nickname: 'Personal car'
+  nickname: 'Personal car',
+  shouldAuthenticateToView: false,
+  storedInWallet: false,
 };
 
-var UPDATED_ENTITY_INSTANCE = {...ENTITY_INSTANCE, nickname: 'Work car'};
+var UPDATED_ENTITY_INSTANCE = structuredClone(ENTITY_INSTANCE);
+UPDATED_ENTITY_INSTANCE.attributeInstances[0].value = 'Mark Hanks';
+
+var ENTITY_INSTANCE_WITH_INCOMPLETE_DATE = structuredClone(ENTITY_INSTANCE);
+ENTITY_INSTANCE_WITH_INCOMPLETE_DATE.attributeInstances[1].value.month = '';
 
 var failOnceCalled = function() {
   chrome.test.fail();
@@ -183,13 +212,35 @@ function updateCreditCardForCvc(updatedCvcValue) {
       }));
 };
 
-function entityInstaceToEntityInstanceWithLabels(entityInstance) {
+function entityInstaceToEntityInstanceWithLabels(entityInstance, sublabel) {
   return ({
     guid: entityInstance.guid,
-    entityLabel: entityInstance.attributes[0].value,
-    entitySubLabel: entityInstance.type.typeNameAsString,
+    type: entityInstance.type,
+    entityInstanceLabel: entityInstance.type.typeNameAsString,
+    entityInstanceSubLabel: sublabel,
+    storedInWallet: false,
   });
 };
+
+function assertExpectedLabelsAreCorrect(actualList, expectedList) {
+  const sortByGuid = (instances) => {
+    return instances.sort((a, b) => {
+      if (a.guid < b.guid) {
+        return -1;
+      }
+      if (a.guid > b.guid) {
+        return 1;
+      }
+      return 0;
+    });
+  };
+  var expectedInstances = expectedList.map(
+      (entityWithExpectedLabels) => entityInstaceToEntityInstanceWithLabels(
+          entityWithExpectedLabels.entity,
+          entityWithExpectedLabels.expectedLabel));
+  chrome.test.assertEq(
+      sortByGuid(expectedInstances), sortByGuid(actualList));
+}
 
 var availableTests = [
   function getCountryList() {
@@ -227,7 +278,7 @@ var availableTests = [
     };
 
     chrome.autofillPrivate.getCountryList(
-        /*forAccountAddressProfile=*/ false, handler);
+        /*forAccountStorage=*/ false, handler);
   },
 
   function getAddressComponents() {
@@ -416,6 +467,10 @@ var availableTests = [
                 type: chrome.autofillPrivate.FieldType.ALTERNATIVE_FULL_NAME,
                 value: ALTERNATIVE_FULL_NAME
               },
+              {
+                type: chrome.autofillPrivate.FieldType.ADDRESS_HOME_COUNTRY,
+                value: "JP"
+              }
             ],
           });
           // Alternative name set with a separator. Metric is emitted.
@@ -426,6 +481,10 @@ var availableTests = [
                 type: chrome.autofillPrivate.FieldType.ALTERNATIVE_FULL_NAME,
                 value: ALTERNATIVE_FULL_NAME_SEPARATOR
               },
+              {
+                type: chrome.autofillPrivate.FieldType.ADDRESS_HOME_COUNTRY,
+                value: "JP"
+              }
             ],
           });
         }));
@@ -832,28 +891,6 @@ var availableTests = [
     chrome.test.succeed();
   },
 
-  function isUserEligibleForAutofillImprovements() {
-    chrome.autofillPrivate.isUserEligibleForAutofillImprovements(function(
-        isEligible) {
-      // TODO(crbug.com/373609897): Override account info status in the test
-      // setup to verify this properly.
-      chrome.test.assertFalse(isEligible, "Expected not eligible");
-      chrome.test.succeed();
-    });
-  },
-
-  function predictionImprovementsIphFeatureUsed() {
-    chrome.autofillPrivate.predictionImprovementsIphFeatureUsed();
-    chrome.test.assertNoLastError();
-    chrome.test.succeed();
-  },
-
-  function migrateCreditCards() {
-    chrome.autofillPrivate.migrateCreditCards();
-    chrome.test.assertNoLastError();
-    chrome.test.succeed();
-  },
-
   function logServerCardLinkClicked() {
     chrome.autofillPrivate.logServerCardLinkClicked();
     chrome.test.assertNoLastError();
@@ -885,19 +922,424 @@ var availableTests = [
   },
 
   async function addEntityInstance() {
-    await chrome.autofillPrivate.addOrUpdateEntityInstance(ENTITY_INSTANCE);
-    chrome.test.succeed();
+    chrome.test.listenOnce(
+        chrome.autofillPrivate.onEntityInstancesChanged,
+        chrome.test.callbackPass(function(entityInstancesWithLabelsList) {
+          chrome.test.assertEq(
+              [ENTITY_INSTANCE.guid],
+              entityInstancesWithLabelsList.map((instance) => instance.guid));
+        }));
+    chrome.autofillPrivate.addOrUpdateEntityInstance(ENTITY_INSTANCE);
+  },
+
+  async function testExpectedLabelsAreGenerated() {
+    // Since there is only one driver's license, its label should be:
+    //
+    // Driver's License
+    // John Dolan
+    //
+    // This is because since there is no need to disambiguation, only one label
+    // is required.
+    var entityInstancesWithExpectedLabels = [
+      {
+        entity: {
+          type: {
+            typeName: 1,
+            typeNameAsString: 'Driver\'s license',
+            addEntityTypeString: 'Add driver\'s license',
+            editEntityTypeString: 'Edit driver\'s license',
+            deleteEntityTypeString: 'Delete driver\'s license',
+            supportsWalletStorage: false,
+          },
+          attributeInstances: [
+            {
+              type: {
+                typeName: 5,
+                typeNameAsString: 'Name',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'John Dolan',
+            },
+            {
+              type: {
+                typeName: 8,
+                typeNameAsString: 'Issue date',
+                dataType: AttributeTypeDataType.DATE,
+              },
+              value: {
+                month: '5',
+                day: '20',
+                year: '2015',
+              }
+            },
+          ],
+          guid: 'e4bbe384-ee63-45a4-8df3-713a58fdc181',
+          nickname: 'Personal car'
+        },
+        expectedLabel: 'John Dolan'
+      },
+      // Now we add 3 passports, their labels should be:
+      //
+      // Passport
+      // John Dolan · Germany
+      //
+      // Passport
+      // Sansa · Italy
+      //
+      // Passport
+      // John Dolan · Germany
+      //
+      // Note that in this case we need the country to disambiguate because "Jon
+      // Dolan" has the same name in two passports.
+      {
+        entity: {
+          type: {
+            typeName: 0,
+            typeNameAsString: 'Passport',
+            addEntityTypeString: 'Add passport',
+            editEntityTypeString: 'Edit passport',
+            deleteEntityTypeString: 'Delete passport',
+            supportsWalletStorage: false,
+          },
+          attributeInstances: [
+            {
+              type: {
+                typeName: 0,
+                typeNameAsString: 'Name',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'John Dolan',
+            },
+            {
+              type: {
+                typeName: 1,
+                typeNameAsString: 'Country',
+                dataType: AttributeTypeDataType.COUNTRY,
+              },
+              value: 'DE'
+            },
+            {
+              type: {
+                typeName: 2,
+                typeNameAsString: 'Number',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'RO23512'
+            }
+          ],
+          guid: 'e4bbe384-ee63-45a4-8df3-713a58fdc182',
+          nickname: 'Personal passport 1',
+        },
+        expectedLabel: 'John Dolan · Germany'
+      },
+      {
+        entity: {
+          type: {
+            typeName: 0,
+            typeNameAsString: 'Passport',
+            addEntityTypeString: 'Add passport',
+            editEntityTypeString: 'Edit passport',
+            deleteEntityTypeString: 'Delete passport',
+            supportsWalletStorage: false,
+          },
+          attributeInstances: [
+            {
+              type: {
+                typeName: 0,
+                typeNameAsString: 'Name',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'Sansa',
+            },
+            {
+              type: {
+                typeName: 1,
+                typeNameAsString: 'Country',
+                dataType: AttributeTypeDataType.COUNTRY,
+              },
+              value: 'IT'
+            },
+            {
+              type: {
+                typeName: 2,
+                typeNameAsString: 'Number',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'CHT23512'
+            }
+          ],
+          guid: 'e4bbe384-ee63-45a4-8df3-713a58fdc183',
+          nickname: 'Personal passport 1',
+        },
+        expectedLabel: 'Sansa · Italy'
+      },
+      {
+        entity: {
+          type: {
+            typeName: 0,
+            typeNameAsString: 'Passport',
+            addEntityTypeString: 'Add passport',
+            editEntityTypeString: 'Edit passport',
+            deleteEntityTypeString: 'Delete passport',
+            supportsWalletStorage: false,
+          },
+          attributeInstances: [
+            {
+              type: {
+                typeName: 0,
+                typeNameAsString: 'Name',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'John Dolan',
+            },
+            {
+              type: {
+                typeName: 1,
+                typeNameAsString: 'Country',
+                dataType: AttributeTypeDataType.COUNTRY,
+              },
+              value: 'BR'
+            },
+            {
+              type: {
+                typeName: 2,
+                typeNameAsString: 'Number',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'CHT23512'
+            }
+          ],
+          guid: 'e4bbe384-ee63-45a4-8df3-713a58fdc185',
+          nickname: 'Personal passport 1',
+        },
+        expectedLabel: 'John Dolan · Brazil'
+      },
+      // Now we add 2 Vehicles, their labels should be:
+      //
+      // Vehicle
+      // Uno
+      //
+      // Vehicle
+      // Linea
+      //
+      // Note that in this case we need do not mention the maker "fiat" because
+      // it repeats in both vehicles.
+      {
+        entity: {
+          type: {
+            typeName: 2,
+            typeNameAsString: 'Vehicle',
+            addEntityTypeString: 'Add vehicle',
+            editEntityTypeString: 'Edit vehicle',
+            deleteEntityTypeString: 'Delete vehicle',
+            supportsWalletStorage: false,
+          },
+          attributeInstances: [
+            {
+              type: {
+                typeName: 10,
+                typeNameAsString: 'Make',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'Fiat',
+            },
+            {
+              type: {
+                typeName: 11,
+                typeNameAsString: 'Model',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'Uno'
+            },
+          ],
+          guid: 'e4bbe384-ee63-45a4-8df3-713a58fdc187',
+          nickname: 'Vehicle 1',
+        },
+        expectedLabel: 'Uno'
+      },
+      {
+        entity: {
+          type: {
+            typeName: 2,
+            typeNameAsString: 'Vehicle',
+            addEntityTypeString: 'Add vehicle',
+            editEntityTypeString: 'Edit vehicle',
+            deleteEntityTypeString: 'Delete vehicle',
+            supportsWalletStorage: false,
+          },
+          attributeInstances: [
+            {
+              type: {
+                typeName: 10,
+                typeNameAsString: 'Make',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'Fiat',
+            },
+            {
+              type: {
+                typeName: 11,
+                typeNameAsString: 'Model',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: 'Linea'
+            },
+          ],
+          guid: 'e4bbe384-ee63-45a4-8df3-713a58fdc186',
+          nickname: 'Vehicle 2',
+        },
+        expectedLabel: 'Linea'
+      },
+    ];
+
+    var done = chrome.test.listenForever(
+        chrome.autofillPrivate.onEntityInstancesChanged,
+        function(entityInstancesWithLabelsList) {
+          // The test callback should only run when all expected entities were
+          // added.
+          if (entityInstancesWithLabelsList.length ==
+              entityInstancesWithExpectedLabels.length) {
+            chrome.test.callbackPass(function(entityInstancesWithLabelsList) {
+              assertExpectedLabelsAreCorrect(
+                  entityInstancesWithLabelsList,
+                  entityInstancesWithExpectedLabels);
+              done();
+            })(entityInstancesWithLabelsList);
+          }
+        });
+    entityInstancesWithExpectedLabels.forEach(
+        async (entityWithExpectedLabel) =>
+            chrome.autofillPrivate.addOrUpdateEntityInstance(
+                entityWithExpectedLabel.entity));
+  },
+
+  async function testExpectedObfuscatedLabelsAreGenerated() {
+    // Add 2 Passports, their labels should be:
+    //
+    // Passport
+    // •⁠ ⁠•⁠ ⁠•⁠ ⁠•⁠ ⁠•⁠ ⁠•⁠ ⁠1234
+    //
+    // Passport
+    // •⁠ ⁠•⁠ ⁠•⁠ ⁠•⁠ ⁠•⁠ ⁠•⁠ ⁠5678
+    var entityInstancesWithExpectedLabels = [
+      {
+        entity: {
+          type: {
+            typeName: 0,
+            typeNameAsString: 'Passport',
+            addEntityTypeString: 'Add passport',
+            editEntityTypeString: 'Edit passport',
+            deleteEntityTypeString: 'Delete passport',
+            supportsWalletStorage: false,
+          },
+          attributeInstances: [
+            {
+              type: {
+                typeName: 2,
+                typeNameAsString: 'Number',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: '1111111234'
+            },
+          ],
+          guid: 'e4bbe384-ee63-45a4-8df3-713a58fdc192',
+          nickname: 'Passport 1',
+        },
+        // Obfuscated Number
+        // "...1234"
+        expectedLabel: OBFUSCATION_DOT + OBFUSCATION_DOT +
+            OBFUSCATION_DOT + OBFUSCATION_DOT + OBFUSCATION_DOT +
+            OBFUSCATION_DOT + '1234'
+      },
+      {
+        entity: {
+          type: {
+            typeName: 0,
+            typeNameAsString: 'Passport',
+            addEntityTypeString: 'Add passport',
+            editEntityTypeString: 'Edit passport',
+            deleteEntityTypeString: 'Delete passport',
+            supportsWalletStorage: false,
+          },
+          attributeInstances: [
+            {
+              type: {
+                typeName: 2,
+                typeNameAsString: 'Number',
+                dataType: AttributeTypeDataType.STRING,
+              },
+              value: '2222225678'
+            },
+          ],
+          guid: 'e4bbe384-ee63-45a4-8df3-713a58fdc193',
+          nickname: 'Passport 2',
+        },
+        // "...5678"
+        expectedLabel: OBFUSCATION_DOT + OBFUSCATION_DOT +
+            OBFUSCATION_DOT + OBFUSCATION_DOT + OBFUSCATION_DOT +
+            OBFUSCATION_DOT + '5678'
+      },
+    ];
+
+    var done = chrome.test.listenForever(
+        chrome.autofillPrivate.onEntityInstancesChanged,
+        function(entityInstancesWithLabelsList) {
+          // The test callback should only run when all expected entities were
+          // added.
+          if (entityInstancesWithLabelsList.length ==
+              entityInstancesWithExpectedLabels.length) {
+            chrome.test.callbackPass(function(entityInstancesWithLabelsList) {
+              assertExpectedLabelsAreCorrect(
+                  entityInstancesWithLabelsList,
+                  entityInstancesWithExpectedLabels);
+              done();
+            })(entityInstancesWithLabelsList);
+          }
+        });
+    entityInstancesWithExpectedLabels.forEach(
+        async (entityWithExpectedLabel) =>
+            chrome.autofillPrivate.addOrUpdateEntityInstance(
+                entityWithExpectedLabel.entity));
+  },
+
+  async function addEntityInstanceWithIncompleteDate() {
+    chrome.autofillPrivate.addOrUpdateEntityInstance(
+        ENTITY_INSTANCE_WITH_INCOMPLETE_DATE, () => {
+          chrome.test.assertLastError(
+              'Add or update entity instance - The provided Autofill AI entity/attribute is invalid.');
+          chrome.test.succeed();
+        });
   },
 
   async function updateEntityInstance() {
-    await chrome.autofillPrivate.addOrUpdateEntityInstance(
-        UPDATED_ENTITY_INSTANCE);
-    chrome.test.succeed();
+    chrome.test.listenOnce(
+        chrome.autofillPrivate.onEntityInstancesChanged,
+        chrome.test.callbackPass(function(entityInstancesWithLabelsList) {
+          chrome.test.assertEq(
+              [UPDATED_ENTITY_INSTANCE.guid],
+              entityInstancesWithLabelsList.map(entity => entity.guid));
+        }));
+    chrome.autofillPrivate.addOrUpdateEntityInstance(UPDATED_ENTITY_INSTANCE);
+  },
+
+  async function entitiesHaveCorrectLabels() {
+    chrome.test.listenOnce(
+        chrome.autofillPrivate.onEntityInstancesChanged,
+        chrome.test.callbackPass(function(entityInstancesWithLabelsList) {
+          chrome.test.assertEq(
+              [UPDATED_ENTITY_INSTANCE.guid],
+              entityInstancesWithLabelsList.map(entity => entity.guid));
+        }));
+    chrome.autofillPrivate.addOrUpdateEntityInstance(UPDATED_ENTITY_INSTANCE);
   },
 
   async function removeEntityInstance() {
-    await chrome.autofillPrivate.removeEntityInstance(GUID);
-    chrome.test.succeed();
+    chrome.test.listenOnce(
+        chrome.autofillPrivate.onEntityInstancesChanged,
+        chrome.test.callbackPass(function(entityInstancesWithLabelsList) {
+          chrome.test.assertEq([], entityInstancesWithLabelsList);
+        }));
+    chrome.autofillPrivate.removeEntityInstance(GUID);
   },
 
   async function loadEmptyEntityInstancesList() {
@@ -911,8 +1353,8 @@ var availableTests = [
     const entityInstancesWithLabelsList =
         await chrome.autofillPrivate.loadEntityInstances();
     chrome.test.assertEq(
-        [entityInstaceToEntityInstanceWithLabels(ENTITY_INSTANCE)],
-        entityInstancesWithLabelsList);
+        [ENTITY_INSTANCE.guid],
+        entityInstancesWithLabelsList.map(entity => entity.guid));
     chrome.test.succeed();
   },
 
@@ -920,8 +1362,8 @@ var availableTests = [
     const entityInstancesWithLabelsList =
         await chrome.autofillPrivate.loadEntityInstances();
     chrome.test.assertEq(
-        [entityInstaceToEntityInstanceWithLabels(UPDATED_ENTITY_INSTANCE)],
-        entityInstancesWithLabelsList);
+        [UPDATED_ENTITY_INSTANCE.guid],
+        entityInstancesWithLabelsList.map(entity => entity.guid));
     chrome.test.succeed();
   },
 
@@ -932,26 +1374,33 @@ var availableTests = [
     chrome.test.succeed();
   },
 
-  async function getAllEntityTypes() {
-    const entityTypesList = await chrome.autofillPrivate.getAllEntityTypes();
+  async function getWritableEntityTypes() {
+    const entityTypesList =
+        await chrome.autofillPrivate.getWritableEntityTypes();
     const expectedEntityTypesList = [
       {
         typeName: 0,
         typeNameAsString: 'Passport',
-        addEntityString: 'Add passport',
-        editEntityString: 'Edit passport'
+        addEntityTypeString: 'Add passport',
+        editEntityTypeString: 'Edit passport',
+        deleteEntityTypeString: 'Delete passport',
+        supportsWalletStorage: false,
       },
       {
         typeName: 1,
-        typeNameAsString: 'Car',
-        addEntityString: 'Add car',
-        editEntityString: 'Edit car'
+        typeNameAsString: 'Driver\'s license',
+        addEntityTypeString: 'Add driver\'s license',
+        editEntityTypeString: 'Edit driver\'s license',
+        deleteEntityTypeString: 'Delete driver\'s license',
+        supportsWalletStorage: false,
       },
       {
         typeName: 2,
-        typeNameAsString: 'Driver\'s license',
-        addEntityString: 'Add driver\'s license',
-        editEntityString: 'Edit driver\'s license'
+        typeNameAsString: 'Vehicle',
+        addEntityTypeString: 'Add vehicle',
+        editEntityTypeString: 'Edit vehicle',
+        deleteEntityTypeString: 'Delete vehicle',
+        supportsWalletStorage: false,
       },
     ];
     for (const index in expectedEntityTypesList) {
@@ -961,16 +1410,61 @@ var availableTests = [
     chrome.test.succeed();
   },
 
-  async function getAllAttributeTypesForEntity() {
+  async function verifyWritableEntityTypesDoesNotIncludeReadOnlyTypes() {
+    const entityTypesList =
+        await chrome.autofillPrivate.getWritableEntityTypes();
+    for (const index in entityTypesList) {
+      chrome.test.assertFalse(
+          entityTypesList[index].typeName === 6);  // Flight reservation
+    }
+    chrome.test.succeed();
+  },
+
+  async function getAllAttributeTypesForEntityTypeName() {
     const attributeTypesList =
-        await chrome.autofillPrivate.getAllAttributeTypesForEntity(
-            /*entityTypeName=*/ 2);
+        await chrome.autofillPrivate.getAllAttributeTypesForEntityTypeName(
+            /*entityTypeName=*/ 1);
     const expectedAttributeTypesList = [
-      {typeName: 10, typeNameAsString: 'Name'},
-      {typeName: 11, typeNameAsString: 'Region'},
-      {typeName: 12, typeNameAsString: 'Number'},
-      {typeName: 13, typeNameAsString: 'Expiration date'},
-      {typeName: 14, typeNameAsString: 'Issue date'},
+      {
+        typeName: 5,
+        typeNameAsString: 'Name',
+        dataType: AttributeTypeDataType.STRING,
+      },
+      {
+        typeName: 6,
+        typeNameAsString: 'State',
+        dataType: AttributeTypeDataType.STRING,
+      },
+      {
+        typeName: 7,
+        typeNameAsString: 'Number',
+        dataType: AttributeTypeDataType.STRING,
+      },
+      {
+        typeName: 8,
+        typeNameAsString: 'Issue date',
+        dataType: AttributeTypeDataType.DATE,
+      },
+      {
+        typeName: 9,
+        typeNameAsString: 'Expiration date',
+        dataType: AttributeTypeDataType.DATE,
+      },
+    ];
+    chrome.test.assertEq(expectedAttributeTypesList, attributeTypesList);
+    chrome.test.succeed();
+  },
+
+  async function getAllAttributeTypesForEntityTypeName() {
+    const attributeTypesList =
+        await chrome.autofillPrivate.getRequiredAttributeTypesForEntityTypeName(
+            /*entityTypeName=*/ 1);
+    const expectedAttributeTypesList = [
+      {
+        typeName: 7,
+        typeNameAsString: 'Number',
+        dataType: AttributeTypeDataType.STRING,
+      },
     ];
     chrome.test.assertEq(expectedAttributeTypesList, attributeTypesList);
     chrome.test.succeed();
@@ -980,6 +1474,159 @@ var availableTests = [
     const payOverTimeIssuerList =
         await chrome.autofillPrivate.getPayOverTimeIssuerList();
     chrome.test.assertEq([], payOverTimeIssuerList);
+    chrome.test.succeed();
+  },
+
+  async function optIntoAutofillAi() {
+    await chrome.autofillPrivate.setAutofillAiOptInStatus(true);
+    chrome.test.succeed();
+  },
+
+  async function optOutOfAutofillAi() {
+    await chrome.autofillPrivate.setAutofillAiOptInStatus(false);
+    chrome.test.succeed();
+  },
+
+  async function verifyUserOptedIntoAutofillAi() {
+    chrome.test.assertEq(
+        true, await chrome.autofillPrivate.getAutofillAiOptInStatus());
+    chrome.test.succeed();
+  },
+
+  async function verifyUserOptedOutOfAutofillAi() {
+    chrome.test.assertEq(
+        false, await chrome.autofillPrivate.getAutofillAiOptInStatus());
+    chrome.test.succeed();
+  },
+
+  async function testEntityTypeInEntityInstanceWithLabels() {
+    // Add an entity to ensure there is something to load.
+    await new Promise(resolve => {
+      chrome.test.listenOnce(
+          chrome.autofillPrivate.onEntityInstancesChanged, resolve);
+      chrome.autofillPrivate.addOrUpdateEntityInstance(ENTITY_INSTANCE);
+    });
+
+    const entityInstancesWithLabelsList =
+        await chrome.autofillPrivate.loadEntityInstances();
+    chrome.test.assertEq(1, entityInstancesWithLabelsList.length);
+    const entityInstanceWithLabels = entityInstancesWithLabelsList[0];
+
+    chrome.test.assertTrue(
+        !!entityInstanceWithLabels.type,
+        'EntityInstanceWithLabels should have a type property');
+    chrome.test.assertEq(
+        ENTITY_INSTANCE.type, entityInstanceWithLabels.type,
+        'The type property should match the entity type');
+
+    chrome.test.succeed();
+  },
+
+  async function optIntoWalletablePassDetection() {
+    chrome.test.assertTrue(
+        await chrome.autofillPrivate.setWalletablePassDetectionOptInStatus(
+            true));
+    chrome.test.succeed();
+  },
+
+  async function optOutOfWalletablePassDetection() {
+    chrome.test.assertTrue(
+        await chrome.autofillPrivate.setWalletablePassDetectionOptInStatus(
+            false));
+    chrome.test.succeed();
+  },
+
+  async function optIntoWalletablePassDetectionExpectingFailure() {
+    chrome.test.assertFalse(
+        await chrome.autofillPrivate.setWalletablePassDetectionOptInStatus(
+            true));
+    chrome.test.succeed();
+  },
+
+  async function verifyUserOptedIntoWalletablePassDetection() {
+    chrome.test.assertEq(
+        true,
+        await chrome.autofillPrivate.getWalletablePassDetectionOptInStatus());
+    chrome.test.succeed();
+  },
+
+  async function verifyUserOptedOutOfWalletablePassDetection() {
+    chrome.test.assertEq(
+        false,
+        await chrome.autofillPrivate.getWalletablePassDetectionOptInStatus());
+    chrome.test.succeed();
+  },
+
+  async function shouldAuthenticateToView() {
+    const obfuscatedEntityGuid = 'e4bbe384-ee63-45a4-8df3-713a58fdc188';
+    const nonObfuscatedEntityGuid = 'e4bbe384-ee63-45a4-8df3-713a58fdc189';
+
+    // Entity with obfuscated field.
+    const obfuscatedEntity = {
+      type: {
+        typeName: 0,
+        typeNameAsString: 'Passport',
+        addEntityTypeString: 'Add passport',
+        editEntityTypeString: 'Edit passport',
+        deleteEntityTypeString: 'Delete passport',
+        supportsWalletStorage: false,
+      },
+      attributeInstances: [{
+        type: {
+          typeName: 2,  // Passport Number (Obfuscated)
+          typeNameAsString: 'Number',
+          dataType: AttributeTypeDataType.STRING,
+        },
+        value: '123456',
+      }],
+      guid: obfuscatedEntityGuid,
+      nickname: 'Obfuscated Passport',
+    };
+
+    // Entity without obfuscated field
+    const nonObfuscatedEntity = {
+      type: {
+        typeName: 0,
+        typeNameAsString: 'Passport',
+        addEntityTypeString: 'Add passport',
+        editEntityTypeString: 'Edit passport',
+        deleteEntityTypeString: 'Delete passport',
+        supportsWalletStorage: false,
+      },
+      attributeInstances: [{
+        type: {
+          typeName: 0,  // Passport Name (Not obfuscated)
+          typeNameAsString: 'Name',
+          dataType: AttributeTypeDataType.STRING,
+        },
+        value: 'John Doe',
+      }],
+      guid: nonObfuscatedEntityGuid,
+      nickname: 'Clear Passport',
+    };
+
+    const addEntity = async (entity) => {
+      await new Promise(resolve => {
+        chrome.test.listenOnce(
+            chrome.autofillPrivate.onEntityInstancesChanged, resolve);
+        chrome.autofillPrivate.addOrUpdateEntityInstance(entity);
+      });
+    };
+
+    await addEntity(obfuscatedEntity);
+    const loadedObfuscated =
+        await chrome.autofillPrivate.getEntityInstanceByGuid(
+            obfuscatedEntityGuid);
+    chrome.test.assertTrue(!!loadedObfuscated);
+    chrome.test.assertTrue(loadedObfuscated.shouldAuthenticateToView);
+
+    await addEntity(nonObfuscatedEntity);
+    const loadedClear =
+        await chrome.autofillPrivate.
+          getEntityInstanceByGuid(nonObfuscatedEntityGuid);
+    chrome.test.assertTrue(!!loadedClear);
+    chrome.test.assertFalse(loadedClear.shouldAuthenticateToView);
+
     chrome.test.succeed();
   },
 ];
@@ -1020,26 +1667,38 @@ var TESTS_FOR_CONFIG = {
       ['authenticateUserAndFlipMandatoryAuthToggle'],
   'getLocalCard': ['addNewCreditCard', 'getLocalCard'],
   'bulkDeleteAllCvcs': ['bulkDeleteAllCvcs'],
-  'isUserEligibleForAutofillImprovements':
-      ['isUserEligibleForAutofillImprovements'],
-  'predictionImprovementsIphFeatureUsed':
-      ['predictionImprovementsIphFeatureUsed'],
-  'migrateCreditCards': ['migrateCreditCards'],
   'logServerCardLinkClicked': ['logServerCardLinkClicked'],
   'addVirtualCard': ['addVirtualCard'],
   'removeVirtualCard': ['removeVirtualCard'],
   'setAutofillSyncToggleEnabled': ['setAutofillSyncToggleEnabled'],
   'logServerIbanLinkClicked': ['logServerIbanLinkClicked'],
   'addEntityInstance': ['addEntityInstance'],
+  'addEntityInstanceWithIncompleteDate':
+      ['addEntityInstanceWithIncompleteDate'],
   'updateEntityInstance': ['updateEntityInstance'],
   'removeEntityInstance': ['removeEntityInstance'],
   'loadEmptyEntityInstancesList': ['loadEmptyEntityInstancesList'],
   'loadFirstEntityInstance': ['loadFirstEntityInstance'],
   'loadUpdatedEntityInstance': ['loadUpdatedEntityInstance'],
   'getEntityInstanceByGuid': ['getEntityInstanceByGuid'],
-  'getAllEntityTypes': ['getAllEntityTypes'],
-  'getAllAttributeTypesForEntity': ['getAllAttributeTypesForEntity'],
+  'shouldAuthenticateToView': ['shouldAuthenticateToView'],
+  'getWritableEntityTypes': ['getWritableEntityTypes'],
+  'verifyWritableEntityTypesDoesNotIncludeReadOnlyTypes':
+      ['verifyWritableEntityTypesDoesNotIncludeReadOnlyTypes'],
+  'getAllAttributeTypesForEntityTypeName':
+      ['getAllAttributeTypesForEntityTypeName'],
+  'testExpectedLabelsAreGenerated': ['testExpectedLabelsAreGenerated'],
+  'testExpectedObfuscatedLabelsAreGenerated':
+      ['testExpectedObfuscatedLabelsAreGenerated'],
+  'testEntityTypeInEntityInstanceWithLabels':
+      ['testEntityTypeInEntityInstanceWithLabels'],
   'getEmptyPayOverTimeIssuerList': ['getEmptyPayOverTimeIssuerList'],
+  'optIntoAutofillAi': ['optIntoAutofillAi'],
+  'optOutOfAutofillAi': ['optOutOfAutofillAi'],
+  'verifyUserOptedIntoAutofillAi': ['verifyUserOptedIntoAutofillAi'],
+  'verifyUserOptedOutOfAutofillAi': ['verifyUserOptedOutOfAutofillAi'],
+  'optIntoWalletablePassDetectionExpectingFailure':
+      ['optIntoWalletablePassDetectionExpectingFailure'],
 };
 
 var testConfig = window.location.search.substring(1);

@@ -20,7 +20,6 @@ PrerenderNewTabHandle::PrerenderNewTabHandle(
     const PrerenderAttributes& attributes,
     BrowserContext& browser_context)
     : attributes_(attributes), web_contents_create_params_(&browser_context) {
-  CHECK(base::FeatureList::IsEnabled(blink::features::kPrerender2InNewTab));
   CHECK(!attributes.IsBrowserInitiated());
 
   auto* initiator_render_frame_host = RenderFrameHostImpl::FromFrameToken(
@@ -61,11 +60,12 @@ PrerenderNewTabHandle::PrerenderNewTabHandle(
 }
 
 PrerenderNewTabHandle::~PrerenderNewTabHandle() {
-  if (web_contents_)
+  if (web_contents_) {
     web_contents_->SetDelegate(nullptr);
+  }
 }
 
-FrameTreeNodeId PrerenderNewTabHandle::StartPrerendering(
+PrerenderHostId PrerenderNewTabHandle::StartPrerendering(
     const PreloadingPredictor& creating_predictor,
     const PreloadingPredictor& enacting_predictor,
     PreloadingConfidence confidence) {
@@ -81,11 +81,12 @@ FrameTreeNodeId PrerenderNewTabHandle::StartPrerendering(
   ukm::SourceId triggered_primary_page_source_id =
       attributes_.initiator_web_contents->GetPrimaryMainFrame()
           ->GetPageUkmSourceId();
+  // TODO(https://crbug.com/428500219): Update the logic for
+  // prerender-until-script.
   auto* preloading_attempt =
       static_cast<PreloadingAttemptImpl*>(preloading_data->AddPreloadingAttempt(
           creating_predictor, enacting_predictor, PreloadingType::kPrerender,
-          std::move(same_url_matcher),
-          triggered_primary_page_source_id));
+          std::move(same_url_matcher), triggered_primary_page_source_id));
   preloading_data->AddPreloadingPrediction(
       enacting_predictor, confidence,
       PreloadingData::GetSameURLMatcher(attributes_.prerendering_url),
@@ -94,8 +95,8 @@ FrameTreeNodeId PrerenderNewTabHandle::StartPrerendering(
       *PreloadingDataImpl::GetOrCreateForWebContents(
           attributes_.initiator_web_contents.get()),
       {creating_predictor, enacting_predictor});
-  CHECK(attributes_.eagerness.has_value());
-  preloading_attempt->SetSpeculationEagerness(attributes_.eagerness.value());
+  CHECK(eagerness().has_value());
+  preloading_attempt->SetSpeculationEagerness(eagerness().value());
 
   prerender_host_id_ = GetPrerenderHostRegistry().CreateAndStartHost(
       attributes_, preloading_attempt);

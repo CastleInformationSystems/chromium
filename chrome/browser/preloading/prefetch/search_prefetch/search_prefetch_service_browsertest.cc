@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <optional>
 
-#include "base/containers/contains.h"
 #include "base/memory/memory_pressure_listener.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/with_feature_override.h"
 #include "base/time/time.h"
@@ -28,11 +30,16 @@
 #include "chrome/browser/preloading/prefetch/search_prefetch/search_prefetch_service_factory.h"
 #include "chrome/browser/preloading/prefetch/search_prefetch/streaming_search_prefetch_url_loader.h"
 #include "chrome/browser/preloading/preloading_prefs.h"
+#include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/omnibox/omnibox_controller.h"
+#include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/search_test_utils.h"
@@ -41,16 +48,17 @@
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/metrics/content/subprocess_metrics_provider.h"
 #include "components/omnibox/browser/autocomplete_input.h"
-#include "components/omnibox/browser/omnibox_controller.h"
-#include "components/omnibox/browser/omnibox_edit_model.h"
-#include "components/omnibox/browser/omnibox_view.h"
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/security_state/content/security_state_tab_helper.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/preloading.h"
 #include "content/public/browser/service_worker_context.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/back_forward_cache_util.h"
@@ -442,7 +450,9 @@ class SearchPrefetchServiceEnabledBrowserTest
          {{"max_attempts_per_caching_duration", "3"},
           {"cache_size", "1"},
           {"device_memory_threshold_MB", "0"}}},
-        {kSuppressesSearchPrefetchOnSlowNetwork, {}}};
+        {kSuppressesSearchPrefetchOnSlowNetwork, {}},
+        {features::kPreloadingRespectUserAgentOverride, {}},
+        {features::kRespectUserAgentOverrideInSearchPrefetch, {}}};
     feature_list_.InitWithFeaturesAndParameters(enabled_features, {});
   }
 
@@ -483,19 +493,16 @@ class SearchPrefetchServiceEnabledBrowserTest
   }
 
  private:
+  // TODO(https://crbug.com/423465927): Explore a better approach to make the
+  // existing tests run with the prewarm feature enabled.
+  test::ScopedPrewarmFeatureList scoped_prewarm_feature_list_{
+      test::ScopedPrewarmFeatureList::PrewarmState::kDisabled};
   base::ScopedMockElapsedTimersForTest scoped_test_timer_;
   base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<ukm::TestAutoSetUkmRecorder> test_ukm_recorder_;
   std::unique_ptr<content::test::PreloadingAttemptUkmEntryBuilder>
       attempt_entry_builder_;
 };
-
-IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
-                       ServiceNotCreatedWhenIncognito) {
-  EXPECT_EQ(nullptr, SearchPrefetchServiceFactory::GetForProfile(
-                         browser()->profile()->GetPrimaryOTRProfile(
-                             /*create_if_needed=*/true)));
-}
 
 IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
                        BasicPrefetchFunctionality) {
@@ -529,15 +536,15 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
   EXPECT_NE(std::string::npos,
             search_server_requests()[0].GetURL().spec().find(search_terms));
   auto headers = search_server_requests()[0].headers;
-  ASSERT_TRUE(base::Contains(headers, "Accept"));
-  EXPECT_TRUE(base::Contains(headers["Accept"], "text/html"));
+  ASSERT_TRUE(headers.contains("Accept"));
+  EXPECT_TRUE(headers["Accept"].contains("text/html"));
   EXPECT_EQ(1u, search_server_request_count());
   EXPECT_EQ(1u, search_server_prefetch_request_count());
   // Make sure we don't get client hints headers by default.
-  EXPECT_FALSE(base::Contains(headers, "viewport-width"));
-  EXPECT_TRUE(base::Contains(headers, "User-Agent"));
-  ASSERT_TRUE(base::Contains(headers, "Upgrade-Insecure-Requests"));
-  EXPECT_TRUE(base::Contains(headers["Upgrade-Insecure-Requests"], "1"));
+  EXPECT_FALSE(headers.contains("viewport-width"));
+  EXPECT_TRUE(headers.contains("User-Agent"));
+  ASSERT_TRUE(headers.contains("Upgrade-Insecure-Requests"));
+  EXPECT_TRUE(headers["Upgrade-Insecure-Requests"].contains("1"));
 
   prefetch_status = search_prefetch_service->GetSearchPrefetchStatusForTesting(
       canonical_search_url);
@@ -682,8 +689,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
 
   auto headers = search_server_requests()[0].headers;
   EXPECT_EQ(1u, search_server_requests().size());
-  ASSERT_TRUE(base::Contains(headers, kThrottleHeader));
-  EXPECT_TRUE(base::Contains(headers[kThrottleHeader], kThrottleHeaderValue));
+  ASSERT_TRUE(headers.contains(kThrottleHeader));
+  EXPECT_TRUE(headers[kThrottleHeader].contains(kThrottleHeaderValue));
 
   prefetch_status = search_prefetch_service->GetSearchPrefetchStatusForTesting(
       canonical_search_url);
@@ -1024,7 +1031,7 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
   auto headers = search_server_requests()[0].headers;
 
   // Make sure we can get client hints headers.
-  EXPECT_TRUE(base::Contains(headers, "viewport-width"));
+  EXPECT_TRUE(headers.contains("viewport-width"));
 }
 
 IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
@@ -1282,11 +1289,15 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
 
   auto inner_html = GetDocumentInnerHTML();
 
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   histogram_tester.ExpectUniqueSample(
       "Omnibox.SearchPrefetch.PrefetchFinalStatus.SuggestionPrefetch",
       SearchPrefetchStatus::kPrefetchServedForRealNavigation, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Omnibox.SearchPrefetch.TakePrefetchResponseFromMemoryCache."
+      "ResourceResponseReceived",
+      true, 1);
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.ClickToNavigationIntercepted", 1);
   histogram_tester.ExpectTotalCount(
@@ -1294,6 +1305,13 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
   CheckCorrectForwardingResultMetric(
       histogram_tester,
       StreamingSearchPrefetchURLLoader::ForwardingResult::kCompleted, 1);
+
+  content::RenderFrameHost* frame = GetWebContents()->GetPrimaryMainFrame();
+  EXPECT_EQ(
+      "navigational-prefetch",
+      content::EvalJs(
+          frame, "performance.getEntriesByType('navigation')[0].deliveryType"));
+
   {
     ukm::SourceId ukm_source_id =
         GetWebContents()->GetPrimaryMainFrame()->GetPageUkmSourceId();
@@ -1320,21 +1338,66 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
   }
 }
 
+IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
+                       DuplicateSearchTermMetricsAreRecorded) {
+  base::HistogramTester histogram_tester;
+  auto* search_prefetch_service =
+      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
+  EXPECT_NE(nullptr, search_prefetch_service);
+
+  std::string search_terms = "prefetch_content";
+
+  auto [prefetch_url, search_url] =
+      GetSearchPrefetchAndNonPrefetch(search_terms);
+  GURL canonical_search_url = GetCanonicalSearchURL(prefetch_url);
+
+  EXPECT_TRUE(search_prefetch_service->MaybePrefetchURL(prefetch_url,
+                                                        GetWebContents()));
+  histogram_tester.ExpectUniqueSample(
+      "Omnibox.SearchPrefetch.PrefetchEligibilityReason2.SuggestionPrefetch",
+      SearchPrefetchEligibilityReason::kPrefetchStarted, 1);
+  WaitUntilStatusChangesTo(canonical_search_url,
+                           SearchPrefetchStatus::kComplete);
+
+  ASSERT_TRUE(content::NavigateToURL(GetWebContents(), search_url));
+  histogram_tester.ExpectTotalCount(
+      "Omnibox.SearchPrefetch.DuplicateSearchTermsAge", 0);
+  ASSERT_TRUE(content::NavigateToURL(GetWebContents(), search_url));
+  histogram_tester.ExpectTotalCount(
+      "Omnibox.SearchPrefetch.DuplicateSearchTermsAge", 1);
+}
+
+enum class NVSDiskCacheEnabled {
+  kDisableAll = 0,
+  kEnableHttpCacheNoVarySearchOnly = 1,
+  kEnableSearchPrefetchWithNoVarySearchDiskCache = 2,
+};
 // Tests used for integrating to No-Vary-Search Disk Cache.
 class SearchPrefetchServiceEnabledWithNVSBrowserTest
-    : public testing::WithParamInterface<bool>,
+    : public testing::WithParamInterface<NVSDiskCacheEnabled>,
       public SearchPrefetchServiceEnabledBrowserTest {
  public:
   SearchPrefetchServiceEnabledWithNVSBrowserTest() {
-    if (GetParam()) {
-      feature_list_.InitWithFeaturesAndParameters(
-          {{net::features::kHttpCacheNoVarySearch, {{"max_entries", "1"}}},
-           {kSearchPrefetchWithNoVarySearchDiskCache, {}}},
-          /*disabled_features=*/{});
-    } else {
-      feature_list_.InitWithFeatures(
-          {}, {net::features::kHttpCacheNoVarySearch,
-               kSearchPrefetchWithNoVarySearchDiskCache});
+    switch (GetParam()) {
+      case NVSDiskCacheEnabled::kDisableAll:
+        feature_list_.InitWithFeatures(
+            /*enabled_features=*/{},
+            {net::features::kHttpCacheNoVarySearch,
+             kSearchPrefetchWithNoVarySearchDiskCache});
+        break;
+      case NVSDiskCacheEnabled::kEnableHttpCacheNoVarySearchOnly:
+        feature_list_.InitWithFeaturesAndParameters(
+            {
+                {net::features::kHttpCacheNoVarySearch, {{"max_entries", "1"}}},
+            },
+            {kSearchPrefetchWithNoVarySearchDiskCache});
+        break;
+      case NVSDiskCacheEnabled::kEnableSearchPrefetchWithNoVarySearchDiskCache:
+        feature_list_.InitWithFeaturesAndParameters(
+            {{net::features::kHttpCacheNoVarySearch, {{"max_entries", "1"}}},
+             {kSearchPrefetchWithNoVarySearchDiskCache, {}}},
+            /*disabled_features=*/{});
+        break;
     }
   }
   void SetUpOnMainThread() override {
@@ -1350,9 +1413,13 @@ class SearchPrefetchServiceEnabledWithNVSBrowserTest
   base::test::ScopedFeatureList feature_list_;
 };
 
-INSTANTIATE_TEST_SUITE_P(All,
-                         SearchPrefetchServiceEnabledWithNVSBrowserTest,
-                         testing::Bool());
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    SearchPrefetchServiceEnabledWithNVSBrowserTest,
+    testing::ValuesIn(
+        {NVSDiskCacheEnabled::kDisableAll,
+         NVSDiskCacheEnabled::kEnableHttpCacheNoVarySearchOnly,
+         NVSDiskCacheEnabled::kEnableSearchPrefetchWithNoVarySearchDiskCache}));
 
 IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
                        BackPrefetchServed) {
@@ -1378,8 +1445,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // The prefetch should be served, and only 1 request should be issued.
   EXPECT_EQ(1u, search_server_requests().size());
   auto inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.ClickToNavigationIntercepted", 1);
   histogram_tester.ExpectTotalCount(
@@ -1408,8 +1475,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // request) should be issued.
   EXPECT_EQ(2u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.ClickToNavigationIntercepted", 2);
   histogram_tester.ExpectTotalCount(
@@ -1423,8 +1490,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // request.
   EXPECT_EQ(3u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.ClickToNavigationIntercepted", 2);
   histogram_tester.ExpectTotalCount(
@@ -1438,17 +1505,15 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // network request.
   EXPECT_EQ(3u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.ClickToNavigationIntercepted", 2);
-  // When NoVarySearchDiskCache is enabled, the request is not handled by
-  // CacheAliasSearchPrefetchURLLoader, so it should not record anything
-  // new.
-  const int expected_count = IsNoVarySearchDiskCacheEnabled() ? 2 : 3;
+
   histogram_tester.ExpectTotalCount(
-      "Omnibox.SearchPrefetch.NavigationInterceptedToForwardingComplete",
-      expected_count);
+      "Omnibox.SearchPrefetch.NavigationInterceptedToForwardingComplete", 3);
+  histogram_tester.ExpectTotalCount(
+      "Omnibox.SearchPrefetch.DuplicateSearchTermsAge", 0);
 }
 
 IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
@@ -1485,8 +1550,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // The prefetch should be served, and only 1 request should be issued.
   EXPECT_EQ(1u, search_server_requests().size());
   auto inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.ClickToNavigationIntercepted", 1);
   histogram_tester.ExpectTotalCount(
@@ -1509,8 +1574,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // request) should be issued.
   EXPECT_EQ(2u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.ClickToNavigationIntercepted", 2);
   histogram_tester.ExpectTotalCount(
@@ -1524,8 +1589,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // request.
   EXPECT_EQ(3u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.ClickToNavigationIntercepted", 2);
   histogram_tester.ExpectTotalCount(
@@ -1539,17 +1604,13 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // network request.
   EXPECT_EQ(3u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.ClickToNavigationIntercepted", 2);
-  // When NoVarySearchDiskCache is enabled, the request is not handled by
-  // CacheAliasSearchPrefetchURLLoader, so it should not record anything
-  // new.
-  const int expected_count = IsNoVarySearchDiskCacheEnabled() ? 2 : 3;
+
   histogram_tester.ExpectTotalCount(
-      "Omnibox.SearchPrefetch.NavigationInterceptedToForwardingComplete",
-      expected_count);
+      "Omnibox.SearchPrefetch.NavigationInterceptedToForwardingComplete", 3);
 }
 
 IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
@@ -1576,8 +1637,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // The prefetch should be served, and only 1 request should be issued.
   EXPECT_EQ(1u, search_server_requests().size());
   auto inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 
   search_terms = "prefetch_content_2";
   prefetch_url = GetSearchServerQueryURL(search_terms + "&pf=cs");
@@ -1593,8 +1654,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // request) should be issued.
   EXPECT_EQ(2u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 
   content::TestNavigationObserver back_load_observer(GetWebContents());
   GetWebContents()->GetController().GoBack();
@@ -1604,8 +1665,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // request.
   EXPECT_EQ(3u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
 
   // Reload the map from prefs.
   EXPECT_FALSE(search_prefetch_service->LoadFromPrefsForTesting());
@@ -1618,8 +1679,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // network request.
   EXPECT_EQ(3u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 }
 
 IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
@@ -1646,8 +1707,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // The prefetch should be served, and only 1 request should be issued.
   EXPECT_EQ(1u, search_server_requests().size());
   auto inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 
   search_terms = "prefetch_content_2";
   ASSERT_TRUE(content::NavigateToURL(GetWebContents(),
@@ -1657,8 +1718,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // request) should be issued.
   EXPECT_EQ(2u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
 
   // Reload the map from prefs.
   EXPECT_FALSE(search_prefetch_service->LoadFromPrefsForTesting());
@@ -1671,8 +1732,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // network request.
   EXPECT_EQ(2u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 }
 
 IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
@@ -1699,11 +1760,10 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
 
   // The prefetch should be served, and only 1 request should be issued.
   ASSERT_EQ(1u, search_server_requests().size());
-  EXPECT_TRUE(
-      base::Contains(search_server_requests()[0].GetURL().spec(), "pf=cs"));
+  EXPECT_TRUE(search_server_requests()[0].GetURL().spec().contains("pf=cs"));
   auto inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 
   ASSERT_TRUE(content::NavigateToURL(GetWebContents(),
                                      GetSearchServerQueryURL("search")));
@@ -1712,8 +1772,8 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // request) should be issued.
   EXPECT_EQ(2u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
 
   // Clearing cache should cause the back forward loader to fail over to the
   // regular URL.
@@ -1733,19 +1793,16 @@ IN_PROC_BROWSER_TEST_P(SearchPrefetchServiceEnabledWithNVSBrowserTest,
   // There should not be a cached prefetch request, so there should be a network
   // request.
   ASSERT_EQ(3u, search_server_requests().size());
-  EXPECT_FALSE(
-      base::Contains(search_server_requests()[2].GetURL().spec(), "pf=cs"));
+  EXPECT_FALSE(search_server_requests()[2].GetURL().spec().contains("pf=cs"));
   inner_html = GetDocumentInnerHTML();
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
 
-  // If NVS is enabled, we do not rely on CacheAlias hack.
-  if (IsNoVarySearchDiskCacheEnabled()) {
-    return;
-  }
   histogram_tester.ExpectUniqueSample(
       "Omnibox.SearchPrefetch.CacheAliasFallbackReason",
       CacheAliasSearchPrefetchURLLoader::FallbackReason::kErrorOnComplete, 1);
+  histogram_tester.ExpectTotalCount(
+      "Omnibox.SearchPrefetch.CacheAliasOnCompleteNetError", 1);
   histogram_tester.ExpectTotalCount(
       "Omnibox.SearchPrefetch.CacheAliasElapsedTimeToFallback", 1);
 }
@@ -1831,8 +1888,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
 
   auto inner_html = GetDocumentInnerHTML();
 
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
   histogram_tester.ExpectUniqueSample(
       "Omnibox.SearchPrefetch.PrefetchServingReason2",
       SearchPrefetchServingReason::kNoPrefetch, 1);
@@ -1869,8 +1926,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
 
   auto inner_html = GetDocumentInnerHTML();
 
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
   histogram_tester.ExpectUniqueSample(
       "Omnibox.SearchPrefetch.PrefetchServingReason2",
       SearchPrefetchServingReason::kNoPrefetch, 1);
@@ -1962,14 +2019,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       base::ASCIIToUTF16(search_terms), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -1989,8 +2043,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
 
   auto inner_html = GetDocumentInnerHTML();
 
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 }
 
 IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
@@ -2002,14 +2056,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       base::ASCIIToUTF16(search_terms), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -2034,14 +2085,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       base::ASCIIToUTF16(search_terms), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -2059,8 +2107,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
 
   auto inner_html = GetDocumentInnerHTML();
 
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
 }
 
 IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
@@ -2076,14 +2124,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       base::ASCIIToUTF16(search_terms), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -2098,7 +2143,7 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
   ASSERT_TRUE(prefetch_status.has_value());
   EXPECT_EQ(SearchPrefetchStatus::kCanBeServed, prefetch_status.value());
 
-  omnibox->model()->OpenSelection();
+  location_bar->GetOmniboxController()->edit_model()->OpenCurrentSelection();
 
   WaitUntilStatusChangesTo(canonical_search_url, std::nullopt);
 
@@ -2120,14 +2165,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       base::ASCIIToUTF16(search_terms), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -2140,7 +2182,7 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
   ASSERT_TRUE(prefetch_status.has_value());
   EXPECT_EQ(SearchPrefetchStatus::kCanBeServed, prefetch_status.value());
 
-  omnibox->model()->OpenSelection();
+  location_bar->GetOmniboxController()->edit_model()->OpenCurrentSelection();
 
   WaitUntilStatusChangesTo(canonical_search_url, std::nullopt);
 
@@ -2151,6 +2193,7 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
                        PrefetchServedBeforeHeaders) {
+  base::HistogramTester histogram_tester;
   set_service_deferral_type(
       SearchPreloadTestResponseDeferralType::kDeferHeader);
   std::string search_terms = kOmniboxSuggestPrefetchQuery;
@@ -2160,30 +2203,33 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       base::ASCIIToUTF16(search_terms), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
   GURL canonical_search_url = GetCanonicalSearchURL(
       autocomplete_controller->result().match_at(0).destination_url);
 
-  omnibox->model()->OpenSelection();
+  location_bar->GetOmniboxController()->edit_model()->OpenCurrentSelection();
   WaitUntilStatusChangesTo(canonical_search_url, std::nullopt);
+
+  histogram_tester.ExpectUniqueSample(
+      "Omnibox.SearchPrefetch.TakePrefetchResponseFromMemoryCache."
+      "ResourceResponseReceived",
+      false, 1);
+
   DispatchDelayedResponseTask();
 
   content::WaitForLoadStop(GetWebContents());
 
   auto inner_html = GetDocumentInnerHTML();
 
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 }
 
 // After search prefetch is activated, it can fallback to a real navigation
@@ -2203,14 +2249,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       base::ASCIIToUTF16(search_terms), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -2219,7 +2262,7 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
   WaitUntilStatusChangesTo(canonical_search_url,
                            SearchPrefetchStatus::kCanBeServed);
 
-  omnibox->model()->OpenSelection();
+  location_bar->GetOmniboxController()->edit_model()->OpenCurrentSelection();
 
   // Wait until it is served to a real navigation.
   WaitUntilStatusChangesTo(canonical_search_url, std::nullopt);
@@ -2233,8 +2276,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
 
   auto inner_html = GetDocumentInnerHTML();
 
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
 
   EXPECT_FALSE(search_prefetch_service->MaybePrefetchURL(
       GetSearchServerQueryURL("other_query"), GetWebContents()));
@@ -2253,6 +2296,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       "Omnibox.SearchPrefetch.ReceivedServableResponse2.Fallback."
       "SuggestionPrefetch",
       /*can_be_served*/ true, 1);
+  content::RenderFrameHost* frame = GetWebContents()->GetPrimaryMainFrame();
+  EXPECT_EQ(
+      "",
+      content::EvalJs(
+          frame, "performance.getEntriesByType('navigation')[0].deliveryType"));
 }
 
 IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
@@ -2266,14 +2314,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       base::ASCIIToUTF16(search_terms), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -2283,7 +2328,7 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       SecurityStateTabHelper::FromWebContents(GetWebContents());
   WaitUntilStatusChangesTo(canonical_search_url,
                            SearchPrefetchStatus::kCanBeServed);
-  omnibox->model()->OpenSelection();
+  location_bar->GetOmniboxController()->edit_model()->OpenCurrentSelection();
 
   // Wait until it is served to a real navigation.
   WaitUntilStatusChangesTo(canonical_search_url, std::nullopt);
@@ -2295,8 +2340,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
   auto inner_html = GetDocumentInnerHTML();
 
   // Check we are on the prefetched page, and the security level is correct.
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   EXPECT_EQ(helper->GetSecurityLevel(), security_state::SECURE);
 }
 
@@ -2311,14 +2356,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
       base::ASCIIToUTF16(search_terms), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -2329,7 +2371,7 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
   WaitUntilStatusChangesTo(canonical_search_url,
                            SearchPrefetchStatus::kCanBeServed);
 
-  omnibox->model()->OpenSelection();
+  location_bar->GetOmniboxController()->edit_model()->OpenCurrentSelection();
   // Wait until it is served to the navigation.
   WaitUntilStatusChangesTo(canonical_search_url, std::nullopt);
 
@@ -2346,8 +2388,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
 
   // Check we fell back to the regular page, and the security level is
   // correct.
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
   EXPECT_EQ(helper->GetSecurityLevel(), security_state::SECURE);
 }
 
@@ -2962,8 +3004,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
 
   auto inner_html = GetDocumentInnerHTML();
 
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 
   prefetch_status = search_prefetch_service->GetSearchPrefetchStatusForTesting(
       canonical_search_url);
@@ -3025,6 +3067,107 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
   EXPECT_LE(0, content::EvalJs(frame, script));
 }
 
+// WebContentsDelegate to set UserAgentOverrideOption for SearchPrefetch.
+class ScopedUserAgentOverrideTestDelegate
+    : public content::WebContentsDelegate {
+ public:
+  explicit ScopedUserAgentOverrideTestDelegate(
+      content::WebContents& web_contents)
+      : web_contents_(web_contents.GetWeakPtr()) {
+    web_contents_->SetDelegate(this);
+  }
+  ~ScopedUserAgentOverrideTestDelegate() override {
+    if (web_contents_) {
+      web_contents_->SetDelegate(nullptr);
+    }
+  }
+
+  content::NavigationController::UserAgentOverrideOption
+  ShouldOverrideUserAgentForPreloading(const GURL& url) override {
+    return override_option_;
+  }
+
+  void ForceEnableOverride() {
+    override_option_ = content::NavigationController::UA_OVERRIDE_TRUE;
+  }
+  void ForceDisableOverride() {
+    override_option_ = content::NavigationController::UA_OVERRIDE_FALSE;
+  }
+
+ private:
+  content::NavigationController::UserAgentOverrideOption override_option_ =
+      content::NavigationController::UA_OVERRIDE_INHERIT;
+  base::WeakPtr<content::WebContents> web_contents_;
+};
+
+// Tests that User-Agent header override is correctly reflected based on the
+// value of UserAgentOverrideOption.
+IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceEnabledBrowserTest,
+                       RespectUserAgentOverride) {
+  const std::string search_terms_1 = "prefetch_content_1";
+  const std::string search_terms_2 = "prefetch_content_2";
+
+  auto* search_prefetch_service =
+      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
+  EXPECT_NE(nullptr, search_prefetch_service);
+
+  // Set User-Agent override.
+  const std::string fake_user_agent = "fake";
+  GetWebContents()->SetUserAgentOverride(
+      blink::UserAgentOverride::UserAgentOnly(fake_user_agent),
+      /*override_in_new_tabs=*/false);
+  ScopedUserAgentOverrideTestDelegate ua_override_delegate(*GetWebContents());
+
+  // Enable UA override and start prefetching.
+  {
+    ua_override_delegate.ForceEnableOverride();
+    auto [prefetch_url, search_url] =
+        GetSearchPrefetchAndNonPrefetch(search_terms_1);
+    GURL canonical_search_url = GetCanonicalSearchURL(prefetch_url);
+    EXPECT_TRUE(search_prefetch_service->MaybePrefetchURL(prefetch_url,
+                                                          GetWebContents()));
+    WaitUntilStatusChangesTo(canonical_search_url,
+                             SearchPrefetchStatus::kComplete);
+    auto prefetch_status =
+        search_prefetch_service->GetSearchPrefetchStatusForTesting(
+            canonical_search_url);
+    ASSERT_TRUE(prefetch_status.has_value());
+    EXPECT_EQ(SearchPrefetchStatus::kComplete, prefetch_status.value());
+
+    const auto& requests = this->search_server_requests();
+    EXPECT_EQ(requests.size(), 1u);
+
+    // Overriding User-Agent is used.
+    const auto& headers = requests[0].headers;
+    EXPECT_TRUE(headers.contains("User-Agent"));
+    ASSERT_EQ(headers.at("User-Agent"), fake_user_agent);
+  }
+  // Disable UA override and start prefetching.
+  {
+    ua_override_delegate.ForceDisableOverride();
+    auto [prefetch_url, search_url] =
+        GetSearchPrefetchAndNonPrefetch(search_terms_2);
+    GURL canonical_search_url = GetCanonicalSearchURL(prefetch_url);
+    EXPECT_TRUE(search_prefetch_service->MaybePrefetchURL(prefetch_url,
+                                                          GetWebContents()));
+    WaitUntilStatusChangesTo(canonical_search_url,
+                             SearchPrefetchStatus::kComplete);
+    auto prefetch_status =
+        search_prefetch_service->GetSearchPrefetchStatusForTesting(
+            canonical_search_url);
+    ASSERT_TRUE(prefetch_status.has_value());
+    EXPECT_EQ(SearchPrefetchStatus::kComplete, prefetch_status.value());
+
+    const auto& requests = this->search_server_requests();
+    EXPECT_EQ(requests.size(), 2u);
+
+    // Overriding User-Agent is ignored correctly.
+    const auto& headers = requests[1].headers;
+    EXPECT_TRUE(headers.contains("User-Agent"));
+    ASSERT_NE(headers.at("User-Agent"), fake_user_agent);
+  }
+}
+
 class SearchPrefetchServiceBFCacheTest : public SearchPrefetchBaseBrowserTest {
  public:
   SearchPrefetchServiceBFCacheTest() {
@@ -3064,8 +3207,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceBFCacheTest,
   // The prefetch should be served, and only 1 request should be issued.
   EXPECT_EQ(1u, search_server_requests().size());
   auto inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 
   search_terms = "prefetch_content_2";
   prefetch_url = GetSearchServerQueryURL(search_terms + "&pf=cs");
@@ -3080,8 +3223,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceBFCacheTest,
   // The page should be restored from BF cache.
   EXPECT_EQ(2u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   histogram_tester.ExpectTotalCount("BackForwardCache.HistoryNavigationOutcome",
                                     0);
 
@@ -3092,8 +3235,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceBFCacheTest,
   // The page should be restored from BF cache.
   EXPECT_EQ(2u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   histogram_tester.ExpectUniqueSample(
       "BackForwardCache.HistoryNavigationOutcome", 0 /* Restored */, 1);
 
@@ -3104,8 +3247,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceBFCacheTest,
   // The page should be restored from BF cache.
   EXPECT_EQ(2u, search_server_requests().size());
   inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
   histogram_tester.ExpectUniqueSample(
       "BackForwardCache.HistoryNavigationOutcome", 0 /* Restored */, 2);
 }
@@ -3297,7 +3440,7 @@ IN_PROC_BROWSER_TEST_F(GooglePFTest, BaseGoogleSearchHasPFForPrefetch) {
 
   std::string generated_url = default_search->url_ref().ReplaceSearchTerms(
       search_terms_args, template_url_service->search_terms_data(), nullptr);
-  EXPECT_TRUE(base::Contains(generated_url, "pf=cs"));
+  EXPECT_TRUE(generated_url.contains("pf=cs"));
 }
 
 IN_PROC_BROWSER_TEST_F(GooglePFTest, BaseGoogleSearchNoPFForNonPrefetch) {
@@ -3311,7 +3454,7 @@ IN_PROC_BROWSER_TEST_F(GooglePFTest, BaseGoogleSearchNoPFForNonPrefetch) {
 
   std::string generated_url = default_search->url_ref().ReplaceSearchTerms(
       search_terms_args, template_url_service->search_terms_data(), nullptr);
-  EXPECT_FALSE(base::Contains(generated_url, "pf="));
+  EXPECT_FALSE(generated_url.contains("pf="));
 }
 
 class GooglePFTestFieldTrialOverride : public GooglePFTest {
@@ -3342,7 +3485,7 @@ IN_PROC_BROWSER_TEST_F(GooglePFTestFieldTrialOverride,
       default_search->url_ref().ReplaceSearchTerms(
           search_terms_args, template_url_service->search_terms_data(),
           nullptr);
-  EXPECT_TRUE(base::Contains(suggest_generated_url, "pf=spp"));
+  EXPECT_TRUE(suggest_generated_url.contains("pf=spp"));
 
   // Check kNavigationPrefetchParam.
   search_terms_args.prefetch_param = kNavigationPrefetchParam.Get();
@@ -3351,7 +3494,7 @@ IN_PROC_BROWSER_TEST_F(GooglePFTestFieldTrialOverride,
       default_search->url_ref().ReplaceSearchTerms(
           search_terms_args, template_url_service->search_terms_data(),
           nullptr);
-  EXPECT_TRUE(base::Contains(navigation_generated_url, "pf=npp"));
+  EXPECT_TRUE(navigation_generated_url.contains("pf=npp"));
 }
 
 class GooglePFTestDefaultFieldTrialValue : public GooglePFTest {
@@ -3380,7 +3523,7 @@ IN_PROC_BROWSER_TEST_F(GooglePFTestDefaultFieldTrialValue,
       default_search->url_ref().ReplaceSearchTerms(
           search_terms_args, template_url_service->search_terms_data(),
           nullptr);
-  EXPECT_TRUE(base::Contains(suggest_generated_url, "pf=cs"));
+  EXPECT_TRUE(suggest_generated_url.contains("pf=cs"));
 
   // Check kNavigationPrefetchParam.
   search_terms_args.prefetch_param = kNavigationPrefetchParam.Get();
@@ -3389,7 +3532,7 @@ IN_PROC_BROWSER_TEST_F(GooglePFTestDefaultFieldTrialValue,
       default_search->url_ref().ReplaceSearchTerms(
           search_terms_args, template_url_service->search_terms_data(),
           nullptr);
-  EXPECT_TRUE(base::Contains(navigation_generated_url, "pf=op"));
+  EXPECT_TRUE(navigation_generated_url.contains("pf=op"));
 }
 
 class SearchPrefetchServiceNavigationPrefetchBrowserTest
@@ -3434,6 +3577,54 @@ class SearchPrefetchServiceNavigationPrefetchBrowserTest
   std::unique_ptr<ukm::TestAutoSetUkmRecorder> test_ukm_recorder_;
 };
 
+// Tests DuplicateSearchTermsAgeAheadOfNavigationalPrefetch is recorded as
+// expected.
+IN_PROC_BROWSER_TEST_F(
+    SearchPrefetchServiceNavigationPrefetchBrowserTest,
+    RecordDuplicateSearchTermsAgeAheadOfNavigationalPrefetch) {
+  SetDSEWithURL(
+      GetSearchServerQueryURL(
+          "{searchTerms}&{google:assistedQueryStats}{google:prefetchSource}"),
+      true);
+  base::HistogramTester histogram_tester;
+
+  auto* search_prefetch_service =
+      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
+  std::string search_terms = "terms of service";
+  std::string user_input = "terms";
+
+  auto [prefetch_url, search_url] =
+      GetSearchPrefetchAndNonPrefetch(search_terms);
+  ASSERT_TRUE(content::NavigateToURL(GetWebContents(), search_url));
+
+  AutocompleteMatch autocomplete_match =
+      CreateSearchSuggestionMatch(search_terms, search_terms, false);
+  SearchPrefetchServiceFactory::GetForProfile(browser()->profile())
+      ->OnNavigationLikely(1, autocomplete_match,
+                           NavigationPredictor::kMouseDown, GetWebContents());
+
+  WaitUntilStatusChangesTo(
+      GetCanonicalSearchURL(autocomplete_match.destination_url),
+      SearchPrefetchStatus::kComplete);
+  auto prefetch_status =
+      search_prefetch_service->GetSearchPrefetchStatusForTesting(
+          GetCanonicalSearchURL(autocomplete_match.destination_url));
+  ASSERT_TRUE(prefetch_status.has_value());
+  EXPECT_EQ(SearchPrefetchStatus::kComplete, prefetch_status.value());
+
+  GURL canonical_search_url = GetCanonicalSearchURL(prefetch_url);
+  // Navigate.
+  ASSERT_TRUE(content::NavigateToURL(GetWebContents(), search_url));
+
+  auto inner_html = GetDocumentInnerHTML();
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
+  histogram_tester.ExpectTotalCount(
+      "Omnibox.SearchPrefetch."
+      "DuplicateSearchTermsAgeAheadOfNavigationalPrefetch",
+      1);
+}
+
 IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
                        NavigationPrefetchIsServedMouseDown) {
   SetDSEWithURL(
@@ -3471,8 +3662,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
   EXPECT_FALSE(prefetch_status.has_value());
 
   auto inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 
   {
     ukm::SourceId ukm_source_id =
@@ -3555,8 +3746,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
   EXPECT_FALSE(prefetch_status.has_value());
 
   auto inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 
   {
     ukm::SourceId ukm_source_id =
@@ -3638,8 +3829,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
   EXPECT_FALSE(prefetch_status.has_value());
 
   auto inner_html = GetDocumentInnerHTML();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
 
   {
     ukm::SourceId ukm_source_id =
@@ -3702,14 +3893,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
       base::ASCIIToUTF16(user_input), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -3727,7 +3915,8 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
   ASSERT_TRUE(prefetch_status.has_value());
   EXPECT_EQ(SearchPrefetchStatus::kRequestFailed, prefetch_status.value());
 
-  omnibox->model()->SetPopupSelection(OmniboxPopupSelection(1));
+  location_bar->GetOmniboxController()->edit_model()->SetPopupSelection(
+      OmniboxPopupSelection(1));
 
   prefetch_status = search_prefetch_service->GetSearchPrefetchStatusForTesting(
       canonical_search_url);
@@ -3753,14 +3942,11 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
       base::ASCIIToUTF16(user_input), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -3779,14 +3965,15 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
   ASSERT_TRUE(prefetch_status.has_value());
   EXPECT_EQ(SearchPrefetchStatus::kComplete, prefetch_status.value());
 
-  omnibox->model()->SetPopupSelection(OmniboxPopupSelection(1));
+  location_bar->GetOmniboxController()->edit_model()->SetPopupSelection(
+      OmniboxPopupSelection(1));
 
   prefetch_status = search_prefetch_service->GetSearchPrefetchStatusForTesting(
       canonical_search_url);
   ASSERT_TRUE(prefetch_status.has_value());
   EXPECT_EQ(SearchPrefetchStatus::kComplete, prefetch_status.value());
 
-  omnibox->model()->OpenSelection();
+  location_bar->GetOmniboxController()->edit_model()->OpenCurrentSelection();
 
   // Wait until it is served to the navigation.
   WaitUntilStatusChangesTo(canonical_search_url, std::nullopt);
@@ -3810,28 +3997,26 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
       base::ASCIIToUTF16(user_input), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
   GURL canonical_search_url = GetCanonicalSearchURL(
       autocomplete_controller->result().match_at(0).destination_url);
 
-  omnibox->model()->SetPopupSelection(OmniboxPopupSelection(1));
+  location_bar->GetOmniboxController()->edit_model()->SetPopupSelection(
+      OmniboxPopupSelection(1));
 
   auto prefetch_status =
       search_prefetch_service->GetSearchPrefetchStatusForTesting(
           canonical_search_url);
   EXPECT_FALSE(prefetch_status.has_value());
 
-  omnibox->model()->OpenSelection();
+  location_bar->GetOmniboxController()->edit_model()->OpenCurrentSelection();
 
   // Suggestion server does not suggest the user agent to prefetch the resource,
   // so there should be no prefetch attempt.
@@ -3840,8 +4025,46 @@ IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
   content::WaitForLoadStop(GetWebContents());
 
   auto inner_html = GetDocumentInnerHTML();
-  EXPECT_TRUE(base::Contains(inner_html, "regular"));
-  EXPECT_FALSE(base::Contains(inner_html, "prefetch"));
+  EXPECT_TRUE(inner_html.contains("regular"));
+  EXPECT_FALSE(inner_html.contains("prefetch"));
+}
+
+IN_PROC_BROWSER_TEST_F(SearchPrefetchServiceNavigationPrefetchBrowserTest,
+                       PrefetchIsNotCancelled) {
+  set_service_deferral_type(
+      SearchPreloadTestResponseDeferralType::kDeferHeader);
+  auto* search_prefetch_service =
+      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
+  std::string search_terms = kOmniboxSuggestPrefetchQuery;
+
+  AutocompleteMatch autocomplete_match =
+      CreateSearchSuggestionMatch(search_terms, search_terms, true);
+  AutocompleteResult autocomplete_result;
+  autocomplete_result.AppendMatches({autocomplete_match});
+  SearchPrefetchServiceFactory::GetForProfile(browser()->profile())
+      ->OnResultChanged(GetWebContents(), autocomplete_result);
+
+  WaitUntilStatusChangesTo(
+      GetCanonicalSearchURL(autocomplete_match.destination_url),
+      SearchPrefetchStatus::kCanBeServed);
+  auto prefetch_status =
+      search_prefetch_service->GetSearchPrefetchStatusForTesting(
+          GetCanonicalSearchURL(autocomplete_match.destination_url));
+  ASSERT_TRUE(prefetch_status.has_value());
+  EXPECT_EQ(SearchPrefetchStatus::kCanBeServed, prefetch_status.value());
+
+  // Change the autocomplete to remove "porgs" entirely.
+  autocomplete_match =
+      CreateSearchSuggestionMatch(search_terms, search_terms, true);
+  autocomplete_result.Reset();
+  autocomplete_result.AppendMatches({autocomplete_match});
+  SearchPrefetchServiceFactory::GetForProfile(browser()->profile())
+      ->OnResultChanged(GetWebContents(), autocomplete_result);
+
+  prefetch_status = search_prefetch_service->GetSearchPrefetchStatusForTesting(
+      GetCanonicalSearchURL(autocomplete_match.destination_url));
+  ASSERT_TRUE(prefetch_status.has_value());
+  EXPECT_EQ(SearchPrefetchStatus::kCanBeServed, prefetch_status.value());
 }
 
 // Test suite to check the PreloadingAttempt with prefetch_holdback.
@@ -3938,86 +4161,6 @@ IN_PROC_BROWSER_TEST_F(SearchNavigationPrefetchHoldbackBrowserTest,
   }
 }
 
-// Test suite to check that prefetches are not cancelled.
-class SearchNavigationPrefetchNoCancelBrowserTest
-    : public SearchPrefetchBaseBrowserTest {
- public:
-  SearchNavigationPrefetchNoCancelBrowserTest() {
-    std::vector<base::test::FeatureRefAndParams> enabled_features = {
-        {kSearchPrefetchServicePrefetching,
-         {{"max_attempts_per_caching_duration", "3"},
-          {"cache_size", "1"},
-          {"device_memory_threshold_MB", "0"}}},
-        {kSearchNavigationPrefetch, {{}}}};
-    std::vector<base::test::FeatureRef> disabled_features = {};
-
-    feature_list_.InitWithFeaturesAndParameters(enabled_features,
-                                                disabled_features);
-  }
-
-  void SetUpOnMainThread() override {
-    SearchPrefetchBaseBrowserTest::SetUpOnMainThread();
-    // Initialize PreloadingAttempt for the test suite.
-    test_ukm_recorder_ = std::make_unique<ukm::TestAutoSetUkmRecorder>();
-    attempt_entry_builder_ =
-        std::make_unique<content::test::PreloadingAttemptUkmEntryBuilder>(
-            chrome_preloading_predictor::kOmniboxSearchPredictor);
-  }
-
-  ukm::TestAutoSetUkmRecorder* test_ukm_recorder() {
-    return test_ukm_recorder_.get();
-  }
-
-  const content::test::PreloadingAttemptUkmEntryBuilder&
-  attempt_entry_builder() {
-    return *attempt_entry_builder_;
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-  std::unique_ptr<ukm::TestAutoSetUkmRecorder> test_ukm_recorder_;
-  std::unique_ptr<content::test::PreloadingAttemptUkmEntryBuilder>
-      attempt_entry_builder_;
-};
-
-IN_PROC_BROWSER_TEST_F(SearchNavigationPrefetchNoCancelBrowserTest,
-                       PrefetchIsNotCancelled) {
-  set_service_deferral_type(
-      SearchPreloadTestResponseDeferralType::kDeferHeader);
-  auto* search_prefetch_service =
-      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
-  std::string search_terms = kOmniboxSuggestPrefetchQuery;
-
-  AutocompleteMatch autocomplete_match =
-      CreateSearchSuggestionMatch(search_terms, search_terms, true);
-  AutocompleteResult autocomplete_result;
-  autocomplete_result.AppendMatches({autocomplete_match});
-  SearchPrefetchServiceFactory::GetForProfile(browser()->profile())
-      ->OnResultChanged(GetWebContents(), autocomplete_result);
-
-  WaitUntilStatusChangesTo(
-      GetCanonicalSearchURL(autocomplete_match.destination_url),
-      SearchPrefetchStatus::kCanBeServed);
-  auto prefetch_status =
-      search_prefetch_service->GetSearchPrefetchStatusForTesting(
-          GetCanonicalSearchURL(autocomplete_match.destination_url));
-  ASSERT_TRUE(prefetch_status.has_value());
-  EXPECT_EQ(SearchPrefetchStatus::kCanBeServed, prefetch_status.value());
-
-  // Change the autocomplete to remove "porgs" entirely.
-  autocomplete_match =
-      CreateSearchSuggestionMatch(search_terms, search_terms, true);
-  autocomplete_result.Reset();
-  autocomplete_result.AppendMatches({autocomplete_match});
-  SearchPrefetchServiceFactory::GetForProfile(browser()->profile())
-      ->OnResultChanged(GetWebContents(), autocomplete_result);
-
-  prefetch_status = search_prefetch_service->GetSearchPrefetchStatusForTesting(
-      GetCanonicalSearchURL(autocomplete_match.destination_url));
-  ASSERT_TRUE(prefetch_status.has_value());
-  EXPECT_EQ(SearchPrefetchStatus::kCanBeServed, prefetch_status.value());
-}
-
 class SearchNavigationPrefetchDefaultMatchBrowserTest
     : public testing::WithParamInterface<bool>,
       public SearchPrefetchBaseBrowserTest {
@@ -4077,14 +4220,11 @@ IN_PROC_BROWSER_TEST_P(SearchNavigationPrefetchDefaultMatchBrowserTest,
       base::ASCIIToUTF16(user_input), metrics::OmniboxEventProto::BLANK,
       ChromeAutocompleteSchemeClassifier(browser()->profile()));
   LocationBar* location_bar = browser()->window()->GetLocationBar();
-  OmniboxView* omnibox = location_bar->GetOmniboxView();
   AutocompleteController* autocomplete_controller =
-      omnibox->controller()->autocomplete_controller();
+      location_bar->GetOmniboxController()->autocomplete_controller();
 
-  // Prevent the stop timer from killing the hints fetch early.
-  autocomplete_controller->SetStartStopTimerDurationForTesting(
-      base::Seconds(10));
-  autocomplete_controller->Start(input);
+  InitializeAutocompleteControllerWithExtendedTimer(autocomplete_controller,
+                                                    input);
 
   ui_test_utils::WaitForAutocompleteDone(browser());
   EXPECT_TRUE(autocomplete_controller->done());
@@ -4110,115 +4250,6 @@ IN_PROC_BROWSER_TEST_P(SearchNavigationPrefetchDefaultMatchBrowserTest,
   }
 }
 
-// Test suite to check the AutocompleteDictionaryPreload feature.
-class AutocompleteDictionaryPreloadBrowserTest
-    : public SearchPrefetchBaseBrowserTest {
- public:
-  AutocompleteDictionaryPreloadBrowserTest() {
-    std::vector<base::test::FeatureRefAndParams> enabled_features = {
-        {kAutocompleteDictionaryPreload,
-         {{"autocomplete_preloaded_dictionary_timeout", "10ms"}}}};
-    feature_list_.InitWithFeaturesAndParameters(enabled_features, {});
-  }
-
- protected:
-  bool HasPreloadedSharedDictionaryInfo() {
-    bool result = false;
-    base::RunLoop run_loop;
-    browser()
-        ->profile()
-        ->GetDefaultStoragePartition()
-        ->GetNetworkContext()
-        ->HasPreloadedSharedDictionaryInfoForTesting(
-            base::BindLambdaForTesting([&](bool value) {
-              result = value;
-              run_loop.Quit();
-            }));
-    run_loop.Run();
-    return result;
-  }
-
-  void SendMemoryPressureToNetworkService() {
-    content::GetNetworkService()->OnMemoryPressure(
-        base::MemoryPressureListener::MemoryPressureLevel::
-            MEMORY_PRESSURE_LEVEL_CRITICAL);
-    // To make sure that OnMemoryPressure has been received by the network
-    // service, send a GetNetworkList IPC and wait for the result.
-    base::RunLoop run_loop;
-    content::GetNetworkService()->GetNetworkList(
-        net::INCLUDE_HOST_SCOPE_VIRTUAL_INTERFACES,
-        base::BindLambdaForTesting(
-            [&](const std::optional<net::NetworkInterfaceList>&
-                    interface_list) { run_loop.Quit(); }));
-    run_loop.Run();
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(AutocompleteDictionaryPreloadBrowserTest,
-                       PreloadDictionayAndDiscard) {
-  auto* search_prefetch_service =
-      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
-  std::string search_terms = kOmniboxSuggestPrefetchQuery;
-  AutocompleteMatch autocomplete_match =
-      CreateSearchSuggestionMatch(search_terms, search_terms, false);
-  AutocompleteResult autocomplete_result;
-  autocomplete_result.AppendMatches({autocomplete_match});
-  search_prefetch_service->OnResultChanged(GetWebContents(),
-                                           autocomplete_result);
-  EXPECT_TRUE(HasPreloadedSharedDictionaryInfo());
-  WaitForDuration(base::Milliseconds(11));
-  EXPECT_FALSE(HasPreloadedSharedDictionaryInfo());
-}
-
-IN_PROC_BROWSER_TEST_F(AutocompleteDictionaryPreloadBrowserTest,
-                       NonHttpFamilyAreIgnored) {
-  auto* search_prefetch_service =
-      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
-  std::string search_terms = kOmniboxSuggestPrefetchQuery;
-  AutocompleteMatch autocomplete_match =
-      CreateSearchSuggestionMatch(search_terms, search_terms, false);
-  autocomplete_match.destination_url = GURL("chrome://blank");
-  AutocompleteResult autocomplete_result;
-  autocomplete_result.AppendMatches({autocomplete_match});
-  search_prefetch_service->OnResultChanged(GetWebContents(),
-                                           autocomplete_result);
-  EXPECT_FALSE(HasPreloadedSharedDictionaryInfo());
-}
-
-IN_PROC_BROWSER_TEST_F(AutocompleteDictionaryPreloadBrowserTest,
-                       DoNotPreloadDictionayUnderMemoryPressure) {
-  auto* search_prefetch_service =
-      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
-  std::string search_terms = kOmniboxSuggestPrefetchQuery;
-  AutocompleteMatch autocomplete_match =
-      CreateSearchSuggestionMatch(search_terms, search_terms, false);
-  AutocompleteResult autocomplete_result;
-  autocomplete_result.AppendMatches({autocomplete_match});
-  SendMemoryPressureToNetworkService();
-  search_prefetch_service->OnResultChanged(GetWebContents(),
-                                           autocomplete_result);
-  EXPECT_FALSE(HasPreloadedSharedDictionaryInfo());
-}
-
-IN_PROC_BROWSER_TEST_F(AutocompleteDictionaryPreloadBrowserTest,
-                       PreloadedDictionayDiscardedByMemoryPressure) {
-  auto* search_prefetch_service =
-      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
-  std::string search_terms = kOmniboxSuggestPrefetchQuery;
-  AutocompleteMatch autocomplete_match =
-      CreateSearchSuggestionMatch(search_terms, search_terms, false);
-  AutocompleteResult autocomplete_result;
-  autocomplete_result.AppendMatches({autocomplete_match});
-  search_prefetch_service->OnResultChanged(GetWebContents(),
-                                           autocomplete_result);
-  EXPECT_TRUE(HasPreloadedSharedDictionaryInfo());
-  SendMemoryPressureToNetworkService();
-  EXPECT_FALSE(HasPreloadedSharedDictionaryInfo());
-}
-
 class SearchNavigationPrefetchIncognitoBrowserTest
     : public SearchPrefetchBaseBrowserTest {
  public:
@@ -4238,9 +4269,10 @@ class SearchNavigationPrefetchIncognitoBrowserTest
   void SetUpOnMainThread() override {
     // Close normal browser and switch the test's browser instance to an
     // incognito instance.
-    Browser* incognito = CreateIncognitoBrowser(browser()->profile());
+    BrowserWindowInterface* const incognito =
+        CreateIncognitoBrowser(browser()->profile());
     CloseBrowserSynchronously(browser());
-    SelectFirstBrowser();
+    SetBrowser(incognito);
     ASSERT_EQ(browser(), incognito);
 
     SearchPrefetchBaseBrowserTest::SetUpOnMainThread();
@@ -4293,6 +4325,169 @@ IN_PROC_BROWSER_TEST_F(SearchNavigationPrefetchIncognitoBrowserTest,
       content::EvalJs(browser()->tab_strip_model()->GetActiveWebContents(),
                       "document.documentElement.innerHTML")
           .ExtractString();
-  EXPECT_FALSE(base::Contains(inner_html, "regular"));
-  EXPECT_TRUE(base::Contains(inner_html, "prefetch"));
+  EXPECT_FALSE(inner_html.contains("regular"));
+  EXPECT_TRUE(inner_html.contains("prefetch"));
+}
+
+class SearchKeepAliveRequestTrackerBrowserTest
+    : public SearchPrefetchBaseBrowserTest {
+ public:
+  SearchKeepAliveRequestTrackerBrowserTest() {
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {
+        {kSearchPrefetchServicePrefetching,
+         {{"max_attempts_per_caching_duration", "3"},
+          {"cache_size", "1"},
+          {"device_memory_threshold_MB", "0"}}},
+        {
+            kSearchPrefetchBeaconLogging,
+            {{"search_prefetch_beacon_host", ""}},
+        }};
+    feature_list_.InitWithFeaturesAndParameters(enabled_features, {});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(SearchKeepAliveRequestTrackerBrowserTest,
+                       BasicPrefetchFunctionality) {
+  base::HistogramTester histogram_tester;
+  auto* search_prefetch_service =
+      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
+  ASSERT_NE(nullptr, search_prefetch_service);
+
+  std::string search_terms = "prefetch_content";
+
+  auto [prefetch_url, search_url] =
+      GetSearchPrefetchAndNonPrefetch(search_terms);
+  GURL canonical_search_url = GetCanonicalSearchURL(prefetch_url);
+
+  EXPECT_TRUE(search_prefetch_service->MaybePrefetchURL(prefetch_url,
+                                                        GetWebContents()));
+  histogram_tester.ExpectUniqueSample(
+      "Omnibox.SearchPrefetch.PrefetchEligibilityReason2.SuggestionPrefetch",
+      SearchPrefetchEligibilityReason::kPrefetchStarted, 1);
+  auto prefetch_status =
+      search_prefetch_service->GetSearchPrefetchStatusForTesting(
+          canonical_search_url);
+  WaitUntilStatusChangesTo(canonical_search_url,
+                           SearchPrefetchStatus::kComplete);
+
+  prefetch_status = search_prefetch_service->GetSearchPrefetchStatusForTesting(
+      canonical_search_url);
+  ASSERT_TRUE(prefetch_status.has_value());
+  EXPECT_EQ(SearchPrefetchStatus::kComplete, prefetch_status.value());
+
+  ASSERT_TRUE(content::NavigateToURL(GetWebContents(), search_url));
+
+  histogram_tester.ExpectUniqueSample(
+      "Omnibox.SearchPrefetch.PrefetchFinalStatus.SuggestionPrefetch",
+      SearchPrefetchStatus::kPrefetchServedForRealNavigation, 1);
+
+  content::RenderFrameHost* frame = GetWebContents()->GetPrimaryMainFrame();
+  std::string js_template = R"(
+      fetch("$1", { method: "POST", keepalive: true})
+    )";
+  GURL ack_url = GetSearchServerQueryURLWithNoQuery(
+      "/ack?pf=" + kSuggestPrefetchParam.Get());
+  EXPECT_EQ(true, content::ExecJs(
+                      frame, base::ReplaceStringPlaceholders(js_template,
+                                                             {
+                                                                 ack_url.spec(),
+                                                             },
+                                                             nullptr)));
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    auto count_map = histogram_tester.GetTotalCountsForPrefix(
+        "Omnibox.SearchPrefetch.KeepAliveRequestFinalStage");
+    int num = count_map["Omnibox.SearchPrefetch.KeepAliveRequestFinalStage"];
+    return num > 0;
+  })) << "Timeout waiting keep alive loader finishes";
+  histogram_tester.ExpectUniqueSample(
+      "Omnibox.SearchPrefetch.KeepAliveRequestFinalStage",
+      content::KeepAliveRequestTracker::RequestStageType::kLoaderCompleted, 1);
+}
+
+// Test suite for `kSuppressPrefetchForUnsupportedSearchMode`.
+class SearchPrefetchUnsupportedModeBrowserTest
+    : public SearchPrefetchServiceEnabledBrowserTest {
+ public:
+  SearchPrefetchUnsupportedModeBrowserTest() {
+    feature_list_.InitWithFeaturesAndParameters(
+        {{kSuppressPrefetchForUnsupportedSearchMode,
+          {{"unsupported_search_prefetch_modes", "udm=50,foo=bar"}}}},
+        {});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(SearchPrefetchUnsupportedModeBrowserTest,
+                       UnsupportedModeFromURLNotPrefetched) {
+  SetDSEWithURL(
+      GetSearchServerQueryURL(
+          "{searchTerms}&{google:assistedQueryStats}{google:prefetchSource}"),
+      true);
+  auto* search_prefetch_service =
+      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
+  ASSERT_NE(nullptr, search_prefetch_service);
+
+  std::string search_terms = "search";
+  AutocompleteMatch match =
+      CreateSearchSuggestionMatch(search_terms, search_terms,
+                                  /*prefetch_hint=*/true);
+  match.destination_url =
+      GetSearchServerQueryURL(std::string(search_terms) + "&udm=50");
+  AutocompleteResult result;
+  result.AppendMatches({match});
+
+  search_prefetch_service->OnResultChanged(GetWebContents(), result);
+
+  GURL canonical_search_url;
+  HasCanonicalPreloadingOmniboxSearchURL(match.destination_url,
+                                         browser()->profile(),
+                                         &canonical_search_url, nullptr);
+  auto prefetch_status =
+      search_prefetch_service->GetSearchPrefetchStatusForTesting(
+          canonical_search_url);
+  EXPECT_FALSE(prefetch_status.has_value());
+}
+
+IN_PROC_BROWSER_TEST_F(SearchPrefetchUnsupportedModeBrowserTest,
+                       AimSuggestionNotPrefetched) {
+  SetDSEWithURL(
+      GetSearchServerQueryURL(
+          "{searchTerms}&{google:assistedQueryStats}{google:prefetchSource}"),
+      true);
+  auto* search_prefetch_service =
+      SearchPrefetchServiceFactory::GetForProfile(browser()->profile());
+  ASSERT_NE(nullptr, search_prefetch_service);
+
+  std::string search_terms = "search";
+
+  // Create an AIM suggestion.
+  AutocompleteMatch match(nullptr, 0, false,
+                          AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED);
+  match.destination_url = GetSearchServerQueryURL(search_terms);
+  match.search_terms_args = std::make_unique<TemplateURLRef::SearchTermsArgs>(
+      base::UTF8ToUTF16(search_terms));
+  omnibox::SuggestTemplateInfo suggest_template;
+  (*suggest_template.mutable_default_search_parameters())["udm"] = "50";
+  match.suggest_template = suggest_template;
+  AutocompleteResult result;
+  result.AppendMatches({match});
+
+  // This will trigger the prefetch check.
+  search_prefetch_service->OnResultChanged(GetWebContents(), result);
+
+  // Check that no prefetch was started.
+  GURL canonical_search_url;
+  HasCanonicalPreloadingOmniboxSearchURL(match.destination_url,
+                                         browser()->profile(),
+                                         &canonical_search_url, nullptr);
+  auto prefetch_status =
+      search_prefetch_service->GetSearchPrefetchStatusForTesting(
+          canonical_search_url);
+  EXPECT_FALSE(prefetch_status.has_value());
 }

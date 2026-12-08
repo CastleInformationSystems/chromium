@@ -6,6 +6,7 @@
 #define UI_ANDROID_OVERSCROLL_REFRESH_H_
 
 #include "base/memory/raw_ptr.h"
+#include "third_party/blink/public/common/input/web_gesture_device.h"
 #include "ui/android/ui_android_export.h"
 #include "ui/gfx/geometry/size_f.h"
 #include "ui/gfx/geometry/vector2d_f.h"
@@ -63,8 +64,12 @@ class UI_ANDROID_EXPORT OverscrollRefresh {
   // is true which happens when the scroll update is not consumed and the
   // overscroll_behavior on y axis is 'auto'.
   // This method is made virtual for mocking.
-  virtual void OnOverscrolled(
-      const cc::OverscrollBehavior& overscroll_behavior);
+  virtual void OnOverscrolled(const cc::OverscrollBehavior& behavior,
+                              gfx::Vector2dF accumulated_overscroll,
+                              blink::WebGestureDevice source_device);
+
+  // Disables scroll consumption if the activation shouldn't have happened.
+  void MaybeDisableScrollConsumption(const gfx::Vector2dF& scroll_delta);
 
   // Returns true if the effect has consumed the |scroll_delta|.
   bool WillHandleScrollUpdate(const gfx::Vector2dF& scroll_delta);
@@ -92,6 +97,8 @@ class UI_ANDROID_EXPORT OverscrollRefresh {
   // Returns true if the effect is waiting for an unconsumed scroll to start.
   // This method is made virtual for mocking.
   virtual bool IsAwaitingScrollUpdateAck() const;
+
+  void SetTouchpadOverscrollHistoryNavigation(bool enabled);
 
  protected:
   // This constructor is for mocking only.
@@ -121,8 +128,8 @@ class UI_ANDROID_EXPORT OverscrollRefresh {
   float scroll_begin_x_;
   float scroll_begin_y_;
   const float edge_width_;  // in px
-  gfx::Vector2dF cumulative_scroll_;
   const raw_ptr<OverscrollRefreshHandler, DanglingUntriaged> handler_;
+  bool touchpad_overscroll_history_navigation_enabled_ = false;
 };
 
 }  // namespace ui

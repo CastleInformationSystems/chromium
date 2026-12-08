@@ -13,10 +13,12 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/unguessable_token.h"
-#include "chrome/browser/ui/tabs/public/tab_interface.h"
 #include "chrome/browser/web_applications/web_app_install_manager.h"
 #include "chrome/browser/web_applications/web_app_install_manager_observer.h"
+#include "chrome/browser/web_applications/web_app_registrar_observer.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/webapps/common/web_app_id.h"
+#include "content/public/browser/page_manifest_manager.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 
@@ -24,15 +26,21 @@ namespace content {
 class WebContents;
 }
 
+namespace webapps {
+class LaunchQueue;
+}
+
 namespace web_app {
 
 class WebAppProvider;
-class WebAppLaunchQueue;
+class WebAppRegistrar;
+class WebAppBrowserController;
 
 // Per-tab web app helper. Allows to associate a tab (web page) with a web app.
 class WebAppTabHelper : public content::WebContentsUserData<WebAppTabHelper>,
                         public content::WebContentsObserver,
-                        public WebAppInstallManagerObserver {
+                        public WebAppInstallManagerObserver,
+                        public WebAppRegistrarObserver {
  public:
   // `contents` can be different from `tab->GetContents()` during tab discard.
   // TODO(https://crbug.com/347770670): This method can be simplified to not
@@ -64,11 +72,14 @@ class WebAppTabHelper : public content::WebContentsUserData<WebAppTabHelper>,
   // explicitly from elsewhere.
   void SetAppId(std::optional<webapps::AppId> app_id);
 
-  // Called by `WebAppBrowserController` and `WebKioskBrowserControllerBase`'s
+  // Called by `WebAppBrowserController` and `KioskWebAppBrowserController`'s
   // `OnTabInserted` and `OnTabRemoved` methods to indicate if this web contents
   // is currently being displayed inside an app window. `window_app_id` is the
   // id of the app.
   void SetIsInAppWindow(std::optional<webapps::AppId> window_app_id);
+
+  void NotifyIsFirstWebContentsInAppWindow(
+      base::PassKey<WebAppBrowserController>);
 
   void SetCallbackToRunOnTabChanges(base::OnceClosure callback);
 
@@ -101,6 +112,9 @@ class WebAppTabHelper : public content::WebContentsUserData<WebAppTabHelper>,
   // Note: If we are in an app window, this is not guaranteed to match
   // `window_app_id()` - for example, if the web contents of an app navigates
   // out of scope of the app, this will be std::nullopt.
+  //
+  // Note: Isolated Web Apps don't 'control' browser app tab
+  // even if they have scope extended url that includes this tab.
   const std::optional<webapps::AppId>& app_id() const { return app_id_; }
 
   // Returns the installed web app window that contains this tab, or
@@ -115,23 +129,30 @@ class WebAppTabHelper : public content::WebContentsUserData<WebAppTabHelper>,
   // window instead of in a browser tab.
   bool is_in_app_window() const { return window_app_id_.has_value(); }
 
-  bool is_pinned_home_tab() const { return is_pinned_home_tab_; }
-  void set_is_pinned_home_tab(bool is_pinned_home_tab) {
-    is_pinned_home_tab_ = is_pinned_home_tab;
-  }
-
-  WebAppLaunchQueue& EnsureLaunchQueue();
+  webapps::LaunchQueue& EnsureLaunchQueue();
 
   // content::WebContentsObserver:
   void ReadyToCommitNavigation(
       content::NavigationHandle* navigation_handle) override;
   void PrimaryPageChanged(content::Page& page) override;
+  void DidFinishLoad(content::RenderFrameHost* render_frame_host,
+                     const GURL& validated_url) override;
 
   // Because the launch queue is communicated via a dedicated mojo pipe,
   // ordering can be tricky in tests. This method allows tests to call
   // `FlushForTesting()` on the launch queue mojo connection to ensure that all
   // launch queue messages have been sent to the renderer.
   void FlushLaunchQueueForTesting() const;
+
+  // Returns if the current web contents can be used for the 'focus-existing'
+  // behavior of navigation capturing, where the tab is focused and a
+  // 'LaunchParams' is given to a javascript 'launch consumer' on the page. This
+  // returns if the current page can feasibly run javascript to actually set
+  // this launch consumer, as without that, any captured links would simply do
+  // nothing.
+  // Specifically, this turns `true` if the current page's mime-type is html or
+  // xhtml.
+  bool CanBeUsedForFocusExisting() const;
 
  private:
   friend class WebAppAudioFocusBrowserTest;
@@ -143,13 +164,18 @@ class WebAppTabHelper : public content::WebContentsUserData<WebAppTabHelper>,
       const webapps::AppId& uninstalled_app_id) override;
   void OnWebAppInstallManagerDestroyed() override;
 
-  void ResetTabSubscriptions(tabs::TabInterface* tab);
+  // WebAppRegistrarObserver:
+  void OnWebAppPendingMigrationInfoChanged(const webapps::AppId& app_id,
+                                           bool has_pending_migration) override;
+  void OnAppRegistrarDestroyed() override;
 
   // Sets the state of this tab helper. This will call
   // `WebAppUiManager::OnAssociatedAppChanged` if the id has changed, and
   // `UpdateAudioFocusGroupId()` if either has changed.
   void SetState(std::optional<webapps::AppId> app_id,
                 std::optional<webapps::AppId> window_app_id);
+
+  void MaybeShowBlockedMigrationInfoBar();
 
   // Runs any logic when the associated app is added, changed or removed.
   void OnAssociatedAppChanged(
@@ -170,6 +196,23 @@ class WebAppTabHelper : public content::WebContentsUserData<WebAppTabHelper>,
   // changed.
   void MaybeNotifyTabChanged();
 
+  // Cache the information that an app launch has happened and a WebFeature use
+  // counter needs to be measured. Trigger measurement which may or may not
+  // happen depending on whether page load has finished.
+  void ScheduleManifestAppliedUseCounter();
+
+  // Record the `UseCounter` for an app launch after page loading has
+  // completed. Resets all flags post `UseCounter` measurement so that this
+  // happens only once.
+  void MaybeRecordManifestAppliedUseCounter();
+
+  // Schedules a preinstall update if the current page is not in-scope of the
+  // app, and we are in the window of the preinstall app.
+  void MaybeSchedulePreinstallUpdate();
+
+  void OnManifestSpecifiedOnPrimaryPage(
+      const content::PageManifestManager::ManifestResult& result);
+
   std::optional<webapps::AppId> app_id_;
   std::optional<webapps::AppId> window_app_id_;
 
@@ -182,7 +225,7 @@ class WebAppTabHelper : public content::WebContentsUserData<WebAppTabHelper>,
 
   // Use unique_ptr for lazy instantiation as most browser tabs have no need to
   // incur this memory overhead.
-  std::unique_ptr<WebAppLaunchQueue> launch_queue_;
+  std::unique_ptr<webapps::LaunchQueue> launch_queue_;
 
   // A callback that runs whenever the `tab` is destroyed, navigates or goes to
   // the background.
@@ -192,9 +235,22 @@ class WebAppTabHelper : public content::WebContentsUserData<WebAppTabHelper>,
   // `TabInterface`.
   std::vector<base::CallbackListSubscription> tab_subscriptions_;
 
+  // Listen to whether page load has completed in the web contents to measure
+  // the `UseCounter` of launching a web app.
+  bool can_record_manifest_applied_ = false;
+
+  // Cache the information that an app launch `UseCounter` needs to be measured.
+  bool meaure_manifest_applied_use_counter_ = false;
+
+  bool check_preinstall_for_update_on_next_navigation_ = false;
+
   base::ScopedObservation<WebAppInstallManager, WebAppInstallManagerObserver>
       observation_{this};
+  base::ScopedObservation<WebAppRegistrar, WebAppRegistrarObserver>
+      registrar_observation_{this};
   raw_ptr<WebAppProvider> provider_ = nullptr;
+
+  base::CallbackListSubscription get_all_specified_manifests_subscription_;
 
   base::WeakPtrFactory<WebAppTabHelper> weak_factory_{this};
 

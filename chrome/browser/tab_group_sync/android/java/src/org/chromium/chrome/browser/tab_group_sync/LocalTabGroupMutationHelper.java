@@ -4,13 +4,20 @@
 
 package org.chromium.chrome.browser.tab_group_sync;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.chrome.browser.tabmodel.TabGroupTitleUtils.UNSET_TAB_GROUP_TITLE;
+
 import android.text.TextUtils;
 
+import org.chromium.base.Token;
 import org.chromium.base.metrics.RecordUserAction;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncControllerImpl.TabCreationDelegate;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
+import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter.MergeNotificationType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.components.tab_group_sync.ClosingSource;
@@ -32,6 +39,7 @@ import java.util.Set;
  * Helper class to create, modify, overwrite local tab groups in response to sync updates and
  * startup.
  */
+@NullMarked
 public class LocalTabGroupMutationHelper {
     private static final String TAG = "TG.LocalMutation";
     private final TabGroupModelFilter mTabGroupModelFilter;
@@ -67,37 +75,44 @@ public class LocalTabGroupMutationHelper {
         int position = getTabModel().getCount();
         List<Tab> tabs = new ArrayList<>();
         for (SavedTabGroupTab savedTab : tabGroup.savedTabs) {
+            String title = savedTab.title == null ? UNSET_TAB_GROUP_TITLE : savedTab.title;
             Tab newTab =
                     mTabCreationDelegate.createBackgroundTab(
-                            savedTab.url, savedTab.title, /* parent= */ null, position++);
+                            assertNonNull(savedTab.url), title, /* parent= */ null, position++);
+            assert newTab != null;
             tabs.add(newTab);
-            tabIdMappings.put(savedTab.syncId, newTab.getId());
+            tabIdMappings.put(assertNonNull(savedTab.syncId), newTab.getId());
             RecordUserAction.record("TabGroups.Sync.CreatedNewTab");
         }
 
         // Create a new tab group and add the tabs just created. Group ID is the ID of the first new
         // tab.
         Tab rootTab = tabs.get(0);
-        int rootId = rootTab.getId();
-        updateTabGroupVisuals(tabGroup, rootId);
         if (tabs.size() == 1) {
             mTabGroupModelFilter.createSingleTabGroup(rootTab);
         } else {
-            mTabGroupModelFilter.mergeListOfTabsToGroup(tabs, rootTab, /* notify= */ false);
+            mTabGroupModelFilter.mergeListOfTabsToGroup(
+                    tabs, rootTab, /* notify= */ MergeNotificationType.DONT_NOTIFY);
         }
+        Token tabGroupId = rootTab.getTabGroupId();
+        assert tabGroupId != null;
+        updateTabGroupVisuals(tabGroup, tabGroupId);
         // Remote group should start collapsed. Do this after the merge to avoid auto expand.
-        mTabGroupModelFilter.setTabGroupCollapsed(rootId, true);
+        mTabGroupModelFilter.setTabGroupCollapsed(tabGroupId, true);
 
         // Notify sync backend about IDs of the newly created group and tabs.
         LocalTabGroupId localTabGroupId =
-                TabGroupSyncUtils.getLocalTabGroupId(mTabGroupModelFilter, rootId);
+                TabGroupSyncUtils.getLocalTabGroupId(mTabGroupModelFilter, tabGroupId);
         assert localTabGroupId != null : "Local tab group ID is null after creating a group!";
         mTabGroupSyncService.updateLocalTabGroupMapping(
-                tabGroup.syncId, localTabGroupId, openingSource);
+                assertNonNull(tabGroup.syncId), localTabGroupId, openingSource);
         for (String syncTabId : tabIdMappings.keySet()) {
             mTabGroupSyncService.updateLocalTabId(
                     localTabGroupId, syncTabId, tabIdMappings.get(syncTabId));
         }
+
+        // On any tab group open through the sync service, reset the archival timestamp and status.
+        mTabGroupSyncService.updateArchivalStatus(tabGroup.syncId, /* archivalStatus= */ false);
     }
 
     /**
@@ -134,8 +149,8 @@ public class LocalTabGroupMutationHelper {
         LogUtils.log(TAG, "reconcileGroup " + tabGroup);
         assert tabGroup.localId != null;
 
-        int rootId = TabGroupSyncUtils.getRootId(mTabGroupModelFilter, tabGroup.localId);
-        List<Tab> tabs = mTabGroupModelFilter.getRelatedTabListForRootId(rootId);
+        Token tabGroupId = tabGroup.localId.tabGroupId;
+        List<Tab> tabs = mTabGroupModelFilter.getTabsInGroup(tabGroupId);
         assert !tabs.isEmpty();
         if (tabs.isEmpty()) {
             LogUtils.log(TAG, "Found no tabs in the local group");
@@ -157,12 +172,9 @@ public class LocalTabGroupMutationHelper {
 
         // Update the remaining tabs. If the tab is already there, ensure its URL is up-to-date.
         // If the tab doesn't exist yet, create a new one.
-        // Note, root ID might have changed due to the close operations. Query it again.
-        rootId = TabGroupSyncUtils.getRootId(mTabGroupModelFilter, tabGroup.localId);
-        tabs = mTabGroupModelFilter.getRelatedTabListForRootId(rootId);
         int groupStartIndex = TabModelUtils.getTabIndexById(getTabModel(), tabs.get(0).getId());
         Tab parent = tabs.get(0);
-        boolean wasCollapsed = mTabGroupModelFilter.getTabGroupCollapsed(rootId);
+        boolean wasCollapsed = mTabGroupModelFilter.getTabGroupCollapsed(tabGroupId);
         for (int i = 0; i < tabGroup.savedTabs.size(); i++) {
             SavedTabGroupTab savedTab = tabGroup.savedTabs.get(i);
             int desiredTabModelIndex = groupStartIndex + i;
@@ -171,18 +183,23 @@ public class LocalTabGroupMutationHelper {
             if (isOnStartup) {
                 localTab = i < tabs.size() ? tabs.get(i) : null;
             } else {
-                localTab = getLocalTabInGroup(savedTab.localId, rootId);
+                localTab = getLocalTabInGroup(savedTab.localId, tabGroupId);
             }
 
             // If the tab exists, navigate to the desired URL. Otherwise, create a new tab.
+            String title = savedTab.title == null ? UNSET_TAB_GROUP_TITLE : savedTab.title;
             if (localTab != null) {
-                maybeNavigateToUrl(localTab, savedTab.url, savedTab.title);
+                maybeNavigateToUrl(localTab, assertNonNull(savedTab.url), title);
             } else {
                 localTab =
                         createTabAndAddToGroup(
-                                savedTab.url, savedTab.title, desiredTabModelIndex, parent, rootId);
+                                assertNonNull(savedTab.url),
+                                title,
+                                desiredTabModelIndex,
+                                parent,
+                                tabGroupId);
                 mTabGroupSyncService.updateLocalTabId(
-                        tabGroup.localId, savedTab.syncId, localTab.getId());
+                        tabGroup.localId, assertNonNull(savedTab.syncId), localTab.getId());
             }
 
             // Move tab if required.
@@ -195,24 +212,29 @@ public class LocalTabGroupMutationHelper {
                     .forceCloseTabs(
                             TabClosureParams.closeTabs(tabsToClose).allowUndo(false).build());
         }
-        updateTabGroupVisuals(tabGroup, rootId);
+        updateTabGroupVisuals(tabGroup, tabGroupId);
         // TODO(crbug.com/346406221): This currently causes the layout strip to flicker as events
         // still escape the filter and kick off animations. Rework somehow to avoid.
-        mTabGroupModelFilter.setTabGroupCollapsed(rootId, wasCollapsed);
+        mTabGroupModelFilter.setTabGroupCollapsed(tabGroupId, wasCollapsed);
     }
 
     /** Helper method to create a tab with a given URL and add it to the tab group. */
     private Tab createTabAndAddToGroup(
-            GURL url, String title, int desiredTabModelIndex, Tab parentTab, int rootId) {
+            GURL url, String title, int desiredTabModelIndex, Tab parentTab, Token tabGroupId) {
         Tab newTab =
                 mTabCreationDelegate.createBackgroundTab(
                         url, title, parentTab, desiredTabModelIndex);
+        assert newTab != null;
         RecordUserAction.record("TabGroups.Sync.CreatedNewTab");
 
         List<Tab> tabsToMerge = new ArrayList<>();
         tabsToMerge.add(newTab);
+        int lastTabId = mTabGroupModelFilter.getGroupLastShownTabId(tabGroupId);
+        assert lastTabId != Tab.INVALID_TAB_ID;
         mTabGroupModelFilter.mergeListOfTabsToGroup(
-                tabsToMerge, getTabModel().getTabById(rootId), /* notify= */ false);
+                tabsToMerge,
+                getTabModel().getTabByIdChecked(lastTabId),
+                /* notify= */ MergeNotificationType.DONT_NOTIFY);
         return newTab;
     }
 
@@ -222,19 +244,19 @@ public class LocalTabGroupMutationHelper {
      * during the next startup of the window. This function is responsible for notifying sync that
      * the group has been closed and drop the mapping.
      *
-     * @param tabGroupId The local ID of the tab group.
+     * @param localGroupId The local ID of the tab group.
      * @param closingSource The source of the tab closure.
      */
-    public void closeTabGroup(LocalTabGroupId tabGroupId, @ClosingSource int closingSource) {
-        LogUtils.log(TAG, "closeTabGroup " + tabGroupId);
-        int rootId = TabGroupSyncUtils.getRootId(mTabGroupModelFilter, tabGroupId);
-        assert rootId != Tab.INVALID_TAB_ID;
+    public void closeTabGroup(LocalTabGroupId localGroupId, @ClosingSource int closingSource) {
+        LogUtils.log(TAG, "closeTabGroup " + localGroupId);
+        Token tabGroupId = localGroupId.tabGroupId;
+        assert mTabGroupModelFilter.tabGroupExists(tabGroupId);
 
-        SavedTabGroup group = mTabGroupSyncService.getGroup(tabGroupId);
+        SavedTabGroup group = mTabGroupSyncService.getGroup(localGroupId);
         boolean isCollaboration = group != null && !TextUtils.isEmpty(group.collaborationId);
 
         // Close the tabs.
-        List<Tab> tabs = mTabGroupModelFilter.getRelatedTabListForRootId(rootId);
+        List<Tab> tabs = mTabGroupModelFilter.getTabsInGroup(tabGroupId);
         getTabModel()
                 .getTabRemover()
                 .forceCloseTabs(
@@ -244,7 +266,7 @@ public class LocalTabGroupMutationHelper {
                                 .build());
 
         // Remove mapping from service. Collect metrics before that.
-        mTabGroupSyncService.removeLocalTabGroupMapping(tabGroupId, closingSource);
+        mTabGroupSyncService.removeLocalTabGroupMapping(localGroupId, closingSource);
     }
 
     private List<Tab> findLocalTabsNotInSyncPostStartup(SavedTabGroup savedTabGroup) {
@@ -260,8 +282,7 @@ public class LocalTabGroupMutationHelper {
         }
 
         List<Tab> tabsNotInSync = new ArrayList<>();
-        int rootId = TabGroupSyncUtils.getRootId(mTabGroupModelFilter, savedTabGroup.localId);
-        for (Tab localTab : mTabGroupModelFilter.getRelatedTabListForRootId(rootId)) {
+        for (Tab localTab : mTabGroupModelFilter.getTabsInGroup(savedTabGroup.localId.tabGroupId)) {
             if (!savedTabIds.contains(localTab.getId())) {
                 tabsNotInSync.add(localTab);
             }
@@ -295,16 +316,17 @@ public class LocalTabGroupMutationHelper {
         mTabCreationDelegate.navigateToUrl(tab, syncUrl, title, isCurrentTab);
     }
 
-    private Tab getLocalTabInGroup(Integer tabId, int rootId) {
+    private @Nullable Tab getLocalTabInGroup(@Nullable Integer tabId, Token tabGroupId) {
         Tab tab = tabId == null ? null : getTabModel().getTabById(tabId);
-        // Check if the tab is still attached to the same root ID. If not, it belongs to another
+        // Check if the tab is still attached to the same group. If not, it belongs to another
         // group. Don't touch it and rather create a new one in subsequent step.
-        return tab != null && tab.getRootId() == rootId ? tab : null;
+        return tab != null && tabGroupId.equals(tab.getTabGroupId()) ? tab : null;
     }
 
-    private void updateTabGroupVisuals(SavedTabGroup tabGroup, int rootId) {
-        mTabGroupModelFilter.setTabGroupTitle(rootId, tabGroup.title);
-        mTabGroupModelFilter.setTabGroupColor(rootId, tabGroup.color);
+    private void updateTabGroupVisuals(SavedTabGroup tabGroup, Token tabGroupId) {
+        mTabGroupModelFilter.setTabGroupTitle(
+                tabGroupId, tabGroup.title == null ? UNSET_TAB_GROUP_TITLE : tabGroup.title);
+        mTabGroupModelFilter.setTabGroupColor(tabGroupId, tabGroup.color);
     }
 
     private TabModel getTabModel() {

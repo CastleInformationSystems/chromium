@@ -35,6 +35,7 @@
 #include "cc/tiles/tile_priority.h"
 #include "cc/trees/damage_reason.h"
 #include "cc/trees/target_property.h"
+#include "cc/trees/tracked_element_bounds.h"
 #include "components/viz/common/quads/shared_quad_state.h"
 #include "components/viz/common/surfaces/region_capture_bounds.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -85,6 +86,12 @@ class CC_EXPORT LayerImpl {
   LayerImpl& operator=(const LayerImpl&) = delete;
 
   int id() const { return layer_id_; }
+
+  int stable_id_for_shared_quad_state() const {
+    return stable_id_for_shared_quad_state_;
+  }
+
+  static int GetNextStableIdForSharedQuadState();
 
   // Whether this layer is on the active tree, return false if it's on the
   // pending tree.
@@ -155,7 +162,7 @@ class CC_EXPORT LayerImpl {
                                      gfx::Size* resource_size,
                                      gfx::SizeF* resource_uv_size) const;
 
-  virtual void NotifyTileStateChanged(const Tile* tile) {}
+  virtual void NotifyTileStateChanged(const Tile* tile, bool update_damage) {}
 
   virtual bool IsScrollbarLayer() const;
 
@@ -165,6 +172,7 @@ class CC_EXPORT LayerImpl {
   void SetDrawsContent(bool draws_content);
   bool draws_content() const { return draws_content_; }
 
+  HitTestOpaqueness hit_test_opaqueness() const { return hit_test_opaqueness_; }
   void SetHitTestOpaqueness(HitTestOpaqueness opaqueness);
   bool HitTestable() const;
   bool OpaqueToHitTest() const;
@@ -214,11 +222,8 @@ class CC_EXPORT LayerImpl {
   gfx::Transform ScreenSpaceTransform() const;
 
   // Setter for draw_properties_.
-  void set_visible_layer_rect(const gfx::Rect& visible_rect) {
+  void SetVisibleLayerRectForTesting(const gfx::Rect& visible_rect) {
     draw_properties_.visible_layer_rect = visible_rect;
-  }
-  void set_clip_rect(const gfx::Rect& clip_rect) {
-    draw_properties_.clip_rect = clip_rect;
   }
 
   // The following are shortcut accessors to get various information from
@@ -262,6 +267,8 @@ class CC_EXPORT LayerImpl {
     // The bounds of elements marked for potential region capture, stored in
     // the coordinate space of this layer.
     viz::RegionCaptureBounds capture_bounds;
+    TrackedElementBounds tracked_element_bounds;
+
     Region main_thread_scroll_hit_test_region;
     std::vector<ScrollHitTestRect> non_composited_scroll_hit_test_rects;
     Region wheel_event_handler_region;
@@ -269,6 +276,8 @@ class CC_EXPORT LayerImpl {
     PaintFlags::DynamicRangeLimitMixture dynamic_range_limit{
         PaintFlags::DynamicRangeLimit::kHigh};
   };
+
+  bool HasAnyRarePropertySet() { return !!rare_properties_; }
 
   RareProperties& EnsureRareProperties() {
     if (!rare_properties_)
@@ -324,6 +333,12 @@ class CC_EXPORT LayerImpl {
     return rare_properties_ ? &rare_properties_->capture_bounds : nullptr;
   }
 
+  void SetTrackedElementBounds(TrackedElementBounds bounds);
+  const TrackedElementBounds* tracked_element_bounds() const {
+    return rare_properties_ ? &rare_properties_->tracked_element_bounds
+                            : nullptr;
+  }
+
   // Set or get the region that contains wheel event handler.
   // The |wheel_event_handler_region| specify the area where wheel event handler
   // could block impl scrolling.
@@ -352,10 +367,16 @@ class CC_EXPORT LayerImpl {
   virtual gfx::Rect GetDamageRect() const;
 
   // Damage tracker will consider layer damaged if `LayerPropertyChanged` is
-  // true, or update_rect() or GetDamageRect() are non-empty. This method
+  // true, or `update_rect()` or `GetDamageRect()` are non-empty. This method
   // returns damage reasons for any and all of these cases. The default
-  // implementation adds kUntracked for all of these cases.
+  // implementation uses `GetDamageReasonsFromLayerPropertyChange` for
+  // `LayerPropertyChanged` and kUntracked for non-empty `update_rect()` or
+  // `GetDamageRect()`.
   virtual DamageReasonSet GetDamageReasons() const;
+
+  // Get damage reasons for `LayerPropertyChanged`. Returns empty set if
+  // `LayerPropertyChanged` is false.
+  DamageReasonSet GetDamageReasonsFromLayerPropertyChange() const;
 
   // This includes |layer_property_changed_not_from_property_trees_| and
   // property_trees changes.
@@ -429,9 +450,6 @@ class CC_EXPORT LayerImpl {
   bool contributes_to_drawn_render_surface() const {
     return contributes_to_drawn_render_surface_;
   }
-
-  void SetMayContainVideo(bool);
-  bool may_contain_video() const { return may_contain_video_; }
 
   // Layers that share a sorting context id will be sorted together in 3d
   // space.  0 is a special value that means this layer will not be sorted and
@@ -513,7 +531,9 @@ class CC_EXPORT LayerImpl {
   enum : uint8_t {
     kChangedPropertyTreeIndex = 1 << 0,
     kChangedGeneralProperty = 1 << 1,
-    kChangedAllProperties = kChangedPropertyTreeIndex | kChangedGeneralProperty,
+    kChangedTile = 1 << 2,  // Only used by PictureLayerImpl.
+    kChangedAllProperties =
+        kChangedPropertyTreeIndex | kChangedGeneralProperty | kChangedTile,
   };
 
   bool GetChangeFlag(uint8_t mask) const { return changed_properties_ & mask; }
@@ -522,9 +542,7 @@ class CC_EXPORT LayerImpl {
   // When |will_always_push_properties| is true, the layer will not itself set
   // its SetNeedsPushProperties() state, as it expects to be always pushed to
   // the active tree regardless.
-  LayerImpl(LayerTreeImpl* layer_impl,
-            int id,
-            bool will_always_push_properties = false);
+  LayerImpl(LayerTreeImpl* layer_impl, int id);
 
   // Get the color and size of the layer's debug border.
   virtual void GetDebugBorderProperties(SkColor4f* color, float* width) const;
@@ -543,18 +561,16 @@ class CC_EXPORT LayerImpl {
   static float GetPreferredRasterScale(
       gfx::Vector2dF raster_space_scale_factor);
 
-  // Appends a solid-color quad with color `color`.
-  void AppendSolidQuad(viz::CompositorRenderPass* render_pass,
-                       AppendQuadsData* append_quads_data,
-                       SkColor4f color);
-
  private:
   void ValidateQuadResourcesInternal(viz::DrawQuad* quad) const;
   gfx::Transform GetScaledDrawTransform(float layer_to_content_scale) const;
 
   const int layer_id_;
   const raw_ptr<LayerTreeImpl> layer_tree_impl_;
-  const bool will_always_push_properties_ : 1;
+
+  // This id shares namespace with RenderSurfaceImpl, and is only used to
+  // set the SharedQuadState::layer_id_.
+  const int stable_id_for_shared_quad_state_;
 
   // Properties synchronized from the associated Layer.
   gfx::Size bounds_;
@@ -571,7 +587,6 @@ class CC_EXPORT LayerImpl {
   bool layer_property_changed_not_from_property_trees_ : 1 = false;
   bool layer_property_changed_from_property_trees_ : 1 = false;
 
-  bool may_contain_video_ : 1 = false;
   bool contents_opaque_ : 1 = false;
   bool contents_opaque_for_text_ : 1 = false;
   bool should_check_backface_visibility_ : 1 = false;

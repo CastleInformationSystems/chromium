@@ -18,6 +18,7 @@
 #include "base/functional/bind.h"
 #include "base/json/values_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/not_fatal_until.h"
 #include "base/notreached.h"
@@ -32,7 +33,6 @@
 #include "base/values.h"
 #include "build/buildflag.h"
 #include "chrome/browser/app_mode/app_mode_utils.h"
-#include "chrome/browser/apps/app_service/app_launch_params.h"
 #include "chrome/browser/apps/app_service/launch_utils.h"
 #include "chrome/browser/apps/link_capturing/enable_link_capturing_infobar_delegate.h"
 #include "chrome/browser/profiles/profile.h"
@@ -49,7 +49,9 @@
 #include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/intent_picker_tab_helper.h"
+#include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -64,11 +66,11 @@
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom-shared.h"
 #include "chrome/browser/web_applications/navigation_capturing_log.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
+#include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
+#include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_install_utils.h"
-#include "chrome/browser/web_applications/web_app_launch_params.h"
-#include "chrome/browser/web_applications/web_app_launch_queue.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
@@ -76,8 +78,11 @@
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
 #include "chromeos/constants/chromeos_features.h"
+#include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
 #include "components/site_engagement/content/site_engagement_service.h"
+#include "components/webapps/browser/launch_queue/launch_params.h"
+#include "components/webapps/browser/launch_queue/launch_queue.h"
 #include "components/webapps/common/web_app_id.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -103,8 +108,8 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
-#include "chrome/browser/ash/app_mode/web_app/web_kiosk_browser_controller_ash.h"
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
+#include "chrome/browser/chromeos/app_mode/kiosk_web_app_browser_controller.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
 #include "chrome/browser/web_applications/chromeos_web_app_experiments.h"
 #include "chromeos/ash/experiences/system_web_apps/types/system_web_app_delegate.h"
@@ -118,16 +123,15 @@
 namespace web_app {
 namespace {
 
-Browser* ReparentWebContentsIntoAppBrowser(content::WebContents* contents,
-                                           Browser* target_browser,
-                                           const webapps::AppId& app_id,
-                                           bool insert_as_pinned_home_tab) {
-  DCHECK(target_browser->is_type_app());
+BrowserWindowInterface* ReparentWebContentsIntoAppBrowser(
+    content::WebContents* contents,
+    BrowserWindowInterface* target_browser,
+    const webapps::AppId& app_id,
+    bool insert_as_pinned_home_tab) {
+  DCHECK(target_browser->GetType() == BrowserWindowInterface::TYPE_APP);
   Browser* source_browser = chrome::FindBrowserWithTab(contents);
   CHECK(contents);
 
-  TabStripModel* target_tabstrip = target_browser->tab_strip_model();
-  bool target_has_pinned_home_tab = HasPinnedHomeTab(target_tabstrip);
   if (!insert_as_pinned_home_tab) {
     MaybeAddPinnedHomeTab(target_browser, app_id);
   }
@@ -135,18 +139,12 @@ Browser* ReparentWebContentsIntoAppBrowser(content::WebContents* contents,
   // Avoid causing an existing non-app browser window to close if this is the
   // last tab remaining.
   if (source_browser->tab_strip_model()->count() == 1) {
-    chrome::NewTab(source_browser);
+    chrome::NewTab(source_browser, NewTabTypes::kNoUserAction);
   }
 
   ReparentWebContentsIntoBrowserImpl(
       source_browser, contents, target_browser,
-      /*insert_as_pinned_first_tab=*/insert_as_pinned_home_tab);
-  if (insert_as_pinned_home_tab) {
-    if (target_has_pinned_home_tab) {
-      target_tabstrip->DetachAndDeleteWebContentsAt(1);
-    }
-    SetWebContentsIsPinnedHomeTab(target_tabstrip->GetWebContentsAt(0));
-  }
+      /*insert_as_pinned_home_tab=*/insert_as_pinned_home_tab);
   return target_browser;
 }
 
@@ -169,8 +167,8 @@ std::unique_ptr<AppBrowserController> CreateWebKioskBrowserController(
     Browser* browser,
     WebAppProvider* provider,
     const webapps::AppId& app_id) {
-  return std::make_unique<ash::WebKioskBrowserControllerAsh>(*provider, browser,
-                                                             app_id);
+  return std::make_unique<chromeos::KioskWebAppBrowserController>(
+      *provider, browser, app_id);
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -210,8 +208,8 @@ std::unique_ptr<AppBrowserController> MaybeCreateHostedAppBrowserController(
   return nullptr;
 }
 
-base::Value::Dict ToDebugDict(const apps::AppLaunchParams& params) {
-  base::Value::Dict value;
+base::DictValue ToDebugDict(const apps::AppLaunchParams& params) {
+  base::DictValue value;
   value.Set("app_id", params.app_id);
   value.Set("launch_id", params.launch_id);
   value.Set("container", static_cast<int>(params.container));
@@ -230,14 +228,12 @@ base::Value::Dict ToDebugDict(const apps::AppLaunchParams& params) {
             base::FilePathToValue(params.current_directory));
   value.Set("launch_source", static_cast<int>(params.launch_source));
   value.Set("display_id", base::saturated_cast<int>(params.display_id));
-  base::Value::List files_list;
+  base::ListValue files_list;
   for (const base::FilePath& file : params.launch_files) {
     files_list.Append(base::FilePathToValue(file));
   }
   value.Set("launch_files", std::move(files_list));
   value.Set("intent", params.intent ? "<set>" : "<not set>");
-  value.Set("url_handler_launch_url",
-            params.url_handler_launch_url.value_or(GURL()).spec());
   value.Set("protocol_handler_launch_url",
             params.protocol_handler_launch_url.value_or(GURL()).spec());
   value.Set("omit_from_session_restore", params.omit_from_session_restore);
@@ -299,14 +295,14 @@ void RecordDiyOrCraftedAppLaunch(const WebApp& web_app) {
 
 void ReparentWebContentsIntoBrowserImpl(Browser* source_browser,
                                         content::WebContents* web_contents,
-                                        Browser* target_browser,
-                                        bool insert_as_first_tab) {
+                                        BrowserWindowInterface* target_browser,
+                                        bool insert_as_pinned_home_tab) {
   CHECK(source_browser);
   CHECK(web_contents);
   CHECK(target_browser);
-  CHECK(AreWebAppsEnabled(target_browser->profile()));
+  CHECK(AreWebAppsEnabled(target_browser->GetProfile()));
   CHECK(AreWebAppsEnabled(source_browser->profile()));
-  CHECK_EQ(source_browser->profile(), target_browser->profile());
+  CHECK_EQ(source_browser->profile(), target_browser->GetProfile());
 
   // In a reparent, the owning session service needs to be told it's tab
   // has been removed, otherwise it will reopen the tab on restoration.
@@ -332,7 +328,7 @@ void ReparentWebContentsIntoBrowserImpl(Browser* source_browser,
           : std::optional<webapps::AppId>(std::nullopt);
   const std::optional<webapps::AppId> target_app_id =
       AppBrowserController::IsWebApp(target_browser)
-          ? target_browser->app_controller()->app_id()
+          ? AppBrowserController::From(target_browser)->app_id()
           : std::optional<webapps::AppId>(std::nullopt);
 
   // Always reset the window controls overlay titlebar area when going to a
@@ -344,21 +340,35 @@ void ReparentWebContentsIntoBrowserImpl(Browser* source_browser,
 
   std::unique_ptr<content::WebContents> contents_move =
       source_tabstrip->DetachWebContentsAtForInsertion(found_tab_index.value());
-  int location = target_browser->tab_strip_model()->count();
+
+  // Clear omnibox state to prevent stale user-typed text from appearing in the
+  // target browser. When reparenting between app windows and browser windows,
+  // the omnibox context changes significantly and old state is inappropriate.
+  // See https://crbug.com/40697091
+  OmniboxTabHelper::ClearOmniboxInputState(web_contents);
+
+  TabStripModel* const target_tab_strip_model =
+      target_browser->GetTabStripModel();
+  int location = target_tab_strip_model->count();
   int add_types = (AddTabTypes::ADD_INHERIT_OPENER | AddTabTypes::ADD_ACTIVE);
-  if (insert_as_first_tab) {
+  if (insert_as_pinned_home_tab) {
     location = 0;
     add_types |= AddTabTypes::ADD_PINNED;
   }
+  const bool target_has_pinned_home_tab =
+      HasPinnedHomeTab(target_tab_strip_model);
   // This method moves a WebContents from a non-normal browser window to a
   // normal browser window. We cannot move the Tab over directly since TabModel
   // enforces the requirement that it cannot move between window types.
   // https://crbug.com/334281979): Non-normal browser windows should not have a
   // tab to begin with.
-  target_browser->tab_strip_model()->InsertWebContentsAt(
+  target_tab_strip_model->InsertWebContentsAt(
       location, std::move(contents_move), add_types);
-  CHECK_EQ(web_contents,
-           target_browser->tab_strip_model()->GetActiveWebContents());
+  CHECK_EQ(web_contents, target_tab_strip_model->GetActiveWebContents());
+
+  if (insert_as_pinned_home_tab && target_has_pinned_home_tab) {
+    target_tab_strip_model->DetachAndDeleteWebContentsAt(1);
+  }
 
   if (!target_app_id) {
     IntentPickerTabHelper* helper =
@@ -371,13 +381,13 @@ void ReparentWebContentsIntoBrowserImpl(Browser* source_browser,
     apps::EnableLinkCapturingInfoBarDelegate::RemoveInfoBar(web_contents);
   }
 #endif
-  target_browser->window()->Show();
+  target_browser->GetWindow()->Show();
 
   // The window will be registered correctly, however the tab will not be
   // correctly tracked. We need to do a reset to get the tab correctly tracked
   // by either the app service or the regular service
-  SessionServiceBase* target_service =
-      GetAppropriateSessionServiceForProfile(target_browser);
+  SessionServiceBase* target_service = GetAppropriateSessionServiceForProfile(
+      target_browser->GetBrowserForMigrationOnly());
   target_service->ResetFromCurrentBrowsers();
 }
 
@@ -421,18 +431,30 @@ bool MaybeHandleIntentPickerFocusExistingOrNavigateExisting(
     const GURL& launch_url,
     content::WebContents* contents,
     const webapps::AppId& app_id,
+    base::TimeTicks time_reparent_started,
     WebAppRegistrar& registrar) {
   LaunchHandler::ClientMode client_mode = registrar.GetAppById(app_id)
                                               ->launch_handler()
                                               .value_or(LaunchHandler())
                                               .parsed_client_mode();
+
   if (client_mode != LaunchHandler::ClientMode::kFocusExisting &&
       client_mode != LaunchHandler::ClientMode::kNavigateExisting) {
     return false;
   }
+
+  // For IWA navigate existing is the same as focus existing,
+  // because IWA does not support navigation to non isolate-app:// schemes.
+  if (registrar.AppMatches(app_id, WebAppFilter::IsIsolatedApp()) ||
+      registrar.AppMatches(app_id, WebAppFilter::IsIsolatedSubApp())) {
+    client_mode = LaunchHandler::ClientMode::kFocusExisting;
+  }
+
   std::optional<AppBrowserController::BrowserAndTabIndex> existing_app_host =
       AppBrowserController::FindTopLevelBrowsingContextForWebApp(
-          *profile, app_id, Browser::TYPE_APP);
+          *profile, app_id, /*for_app_browser=*/true,
+          /*for_focus_existing=*/client_mode ==
+              LaunchHandler::ClientMode::kFocusExisting);
   if (!existing_app_host.has_value()) {
     return false;
   }
@@ -441,7 +463,7 @@ bool MaybeHandleIntentPickerFocusExistingOrNavigateExisting(
   CHECK_NE(existing_app_host->tab_index, -1);
 
   content::WebContents* preexisting_web_contents =
-      existing_app_host->browser->tab_strip_model()->GetWebContentsAt(
+      existing_app_host->browser->GetTabStripModel()->GetWebContentsAt(
           existing_app_host->tab_index);
   CHECK(preexisting_web_contents != contents);
 
@@ -450,7 +472,7 @@ bool MaybeHandleIntentPickerFocusExistingOrNavigateExisting(
   // Picker was clicked) goes away without its containing browser closing.
   Browser* foreground_browser = chrome::FindBrowserWithTab(contents);
   if (foreground_browser->tab_strip_model()->count() == 1) {
-    chrome::NewTab(foreground_browser);
+    chrome::NewTab(foreground_browser, NewTabTypes::kNewTabCommand);
   }
 
   contents->Close();
@@ -458,8 +480,9 @@ bool MaybeHandleIntentPickerFocusExistingOrNavigateExisting(
   FocusAppContainer(existing_app_host->browser, existing_app_host->tab_index);
 
   if (client_mode == LaunchHandler::ClientMode::kNavigateExisting) {
-    NavigateParams nav_params(existing_app_host->browser, launch_url,
-                              ui::PageTransition::PAGE_TRANSITION_LINK);
+    NavigateParams nav_params(
+        existing_app_host->browser->GetBrowserForMigrationOnly(), launch_url,
+        ui::PageTransition::PAGE_TRANSITION_LINK);
     Navigate(&nav_params);
   }
 
@@ -468,11 +491,12 @@ bool MaybeHandleIntentPickerFocusExistingOrNavigateExisting(
                       preexisting_web_contents);
   EnqueueLaunchParams(preexisting_web_contents, app_id, launch_url,
                       /*wait_for_navigation_to_complete=*/client_mode ==
-                          LaunchHandler::ClientMode::kNavigateExisting);
+                          LaunchHandler::ClientMode::kNavigateExisting,
+                      time_reparent_started);
   return true;
 }
 
-Browser* ReparentWebAppForActiveTab(Browser* browser) {
+BrowserWindowInterface* ReparentWebAppForActiveTab(Browser* browser) {
   std::optional<webapps::AppId> app_id = GetWebAppForActiveTab(browser);
   if (!app_id) {
     return nullptr;
@@ -481,10 +505,11 @@ Browser* ReparentWebAppForActiveTab(Browser* browser) {
       browser->tab_strip_model()->GetActiveWebContents(), *app_id);
 }
 
-Browser* ReparentWebContentsIntoAppBrowser(
+BrowserWindowInterface* ReparentWebContentsIntoAppBrowser(
     content::WebContents* contents,
     const webapps::AppId& app_id,
     base::OnceCallback<void(content::WebContents*)> completion_callback) {
+  base::TimeTicks time_reparent_started = base::TimeTicks::Now();
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
   // Incognito tabs reparent correctly, but remain incognito without any
   // indication to the user, so disallow it.
@@ -502,11 +527,12 @@ Browser* ReparentWebContentsIntoAppBrowser(
     std::move(completion_callback).Run(contents);
     return nullptr;
   }
-
-  if (registrar.IsInstallState(
-          app_id, {proto::InstallState::SUGGESTED_FROM_ANOTHER_DEVICE,
-                   proto::InstallState::INSTALLED_WITHOUT_OS_INTEGRATION,
-                   proto::InstallState::INSTALLED_WITH_OS_INTEGRATION})) {
+  bool is_iwa = registrar.AppMatches(app_id, WebAppFilter::IsIsolatedApp()) ||
+                registrar.AppMatches(app_id, WebAppFilter::IsIsolatedSubApp());
+  // Since iwa will result in a new app open and this web contents closed,
+  // History pruning is not necessary.
+  if (!is_iwa &&
+      registrar.AppMatches(app_id, WebAppFilter::IsAppSurfaceableToUser())) {
     std::optional<GURL> app_scope = registrar.GetAppScope(app_id);
     if (!app_scope) {
       app_scope = registrar.GetAppStartUrl(app_id).GetWithoutFilename();
@@ -536,9 +562,29 @@ Browser* ReparentWebContentsIntoAppBrowser(
     // by focusing such apps in the background instead of re-parenting the
     // current contents.
     if (MaybeHandleIntentPickerFocusExistingOrNavigateExisting(
-            profile, launch_url, contents, app_id, registrar)) {
+            profile, launch_url, contents, app_id, time_reparent_started,
+            registrar)) {
       return nullptr;
     }
+  }
+
+  if (is_iwa) {
+    provider->scheduler().LaunchApp(
+        app_id, launch_url,
+        base::BindOnce(
+            [](base::WeakPtr<content::WebContents> old_contents,
+               base::WeakPtr<Browser> browser,
+               base::WeakPtr<content::WebContents> web_contents,
+               apps::LaunchContainer container) {
+              if (old_contents) {
+                old_contents->Close();
+              }
+              return web_contents.get();
+            },
+            contents->GetWeakPtr())
+            .Then(std::move(completion_callback)));
+
+    return nullptr;
   }
 
   if (web_app->launch_handler()
@@ -562,7 +608,7 @@ Browser* ReparentWebContentsIntoAppBrowser(
     }
   }
 
-  Browser* browser = nullptr;
+  BrowserWindowInterface* browser = nullptr;
 
   if (registrar.IsTabbedWindowModeEnabled(app_id)) {
     browser = AppBrowserController::FindForWebApp(*profile, app_id);
@@ -575,36 +621,31 @@ Browser* ReparentWebContentsIntoAppBrowser(
 
     // If the current url isn't in scope, then set the initial url on the
     // AppBrowserController so that the 'x' button still shows up.
-    CHECK(browser->app_controller());
-    browser->app_controller()->MaybeSetInitialUrlOnReparentTab();
+    auto* const app_controller = AppBrowserController::From(browser);
+    CHECK(app_controller);
+    app_controller->MaybeSetInitialUrlOnReparentTab();
   }
 
   bool as_pinned_home_tab =
-      browser->app_controller()->IsUrlInHomeTabScope(launch_url);
+      AppBrowserController::From(browser)->IsUrlInHomeTabScope(launch_url);
 
-  Browser* reparented_browser = ReparentWebContentsIntoAppBrowser(
-      contents, browser, app_id, as_pinned_home_tab);
+  BrowserWindowInterface* reparented_browser =
+      ReparentWebContentsIntoAppBrowser(contents, browser, app_id,
+                                        as_pinned_home_tab);
   std::move(completion_callback).Run(contents);
   return reparented_browser;
 }
 
-void SetWebContentsIsPinnedHomeTab(content::WebContents* contents) {
-  auto* helper = WebAppTabHelper::FromWebContents(contents);
-  helper->set_is_pinned_home_tab(true);
-}
-
 std::unique_ptr<AppBrowserController> MaybeCreateAppBrowserController(
-    Browser* browser) {
+    BrowserWindowInterface* bwi) {
+  Browser* const browser = bwi->GetBrowserForMigrationOnly();
   std::unique_ptr<AppBrowserController> controller;
   const webapps::AppId app_id =
       GetAppIdFromApplicationName(browser->app_name());
   auto* const provider =
       WebAppProvider::GetForLocalAppsUnchecked(browser->profile());
-  if (provider &&
-      provider->registrar_unsafe().IsInstallState(
-          app_id, {proto::InstallState::SUGGESTED_FROM_ANOTHER_DEVICE,
-                   proto::InstallState::INSTALLED_WITHOUT_OS_INTEGRATION,
-                   proto::InstallState::INSTALLED_WITH_OS_INTEGRATION})) {
+  if (provider && provider->registrar_unsafe().AppMatches(
+                      app_id, WebAppFilter::IsAppSurfaceableToUser())) {
 #if BUILDFLAG(IS_CHROMEOS)
     if (chromeos::IsKioskSession()) {
       controller = CreateWebKioskBrowserController(browser, provider, app_id);
@@ -623,28 +664,25 @@ std::unique_ptr<AppBrowserController> MaybeCreateAppBrowserController(
   return controller;
 }
 
-void MaybeAddPinnedHomeTab(Browser* browser, const std::string& app_id) {
+void MaybeAddPinnedHomeTab(BrowserWindowInterface* browser,
+                           const std::string& app_id) {
+  CHECK(browser);
+
   WebAppRegistrar& registrar =
-      WebAppProvider::GetForLocalAppsUnchecked(browser->profile())
+      WebAppProvider::GetForLocalAppsUnchecked(browser->GetProfile())
           ->registrar_unsafe();
   std::optional<GURL> pinned_home_tab_url =
       registrar.GetAppPinnedHomeTabUrl(app_id);
 
   if (registrar.IsTabbedWindowModeEnabled(app_id) &&
-      !HasPinnedHomeTab(browser->tab_strip_model()) &&
+      !HasPinnedHomeTab(browser->GetTabStripModel()) &&
       pinned_home_tab_url.has_value()) {
-    NavigateParams home_tab_nav_params(browser, pinned_home_tab_url.value(),
+    NavigateParams home_tab_nav_params(browser->GetBrowserForMigrationOnly(),
+                                       pinned_home_tab_url.value(),
                                        ui::PAGE_TRANSITION_AUTO_BOOKMARK);
     home_tab_nav_params.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
     home_tab_nav_params.tabstrip_add_types |= AddTabTypes::ADD_PINNED;
     Navigate(&home_tab_nav_params);
-
-    content::WebContents* const web_contents =
-        home_tab_nav_params.navigated_or_inserted_contents;
-
-    if (web_contents) {
-      SetWebContentsIsPinnedHomeTab(web_contents);
-    }
   }
 }
 
@@ -693,30 +731,21 @@ Browser* CreateWebAppWindowMaybeWithHomeTab(
   return browser;
 }
 
-Browser* CreateWebAppWindowFromNavigationParams(
-    const webapps::AppId& app_id,
-    const NavigateParams& navigate_params,
-    bool should_create_app_popup = false) {
-  Browser::CreateParams app_browser_params = CreateParamsForApp(
-      app_id, should_create_app_popup, navigate_params.trusted_source,
-      navigate_params.window_features.bounds,
-      navigate_params.initiating_profile, navigate_params.user_gesture);
-  Browser* created_browser =
-      CreateWebAppWindowMaybeWithHomeTab(app_id, app_browser_params);
-  return created_browser;
-}
-
-content::WebContents* NavigateWebAppUsingParams(const std::string& app_id,
-                                                NavigateParams& nav_params) {
+content::WebContents* NavigateWebAppUsingParams(NavigateParams& nav_params) {
   nav_params.pwa_navigation_capturing_force_off = true;
-  if (nav_params.browser->app_controller() &&
-      nav_params.browser->app_controller()->IsUrlInHomeTabScope(
-          nav_params.url)) {
+  if (nav_params.browser->GetBrowserForMigrationOnly()->app_controller() &&
+      nav_params.browser->GetBrowserForMigrationOnly()
+          ->app_controller()
+          ->IsUrlInHomeTabScope(nav_params.url)) {
     // Navigations to the home tab URL in tabbed apps should happen in the home
     // tab.
-    nav_params.browser->tab_strip_model()->ActivateTabAt(0);
+    nav_params.browser->GetBrowserForMigrationOnly()
+        ->tab_strip_model()
+        ->ActivateTabAt(0);
     content::WebContents* home_tab_web_contents =
-        nav_params.browser->tab_strip_model()->GetWebContentsAt(0);
+        nav_params.browser->GetBrowserForMigrationOnly()
+            ->tab_strip_model()
+            ->GetWebContentsAt(0);
     GURL previous_home_tab_url = home_tab_web_contents->GetLastCommittedURL();
     if (previous_home_tab_url == nav_params.url) {
       // URL is identical so no need for the navigation.
@@ -726,7 +755,7 @@ content::WebContents* NavigateWebAppUsingParams(const std::string& app_id,
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
-  Browser* browser = nav_params.browser;
+  Browser* browser = nav_params.browser->GetBrowserForMigrationOnly();
   const std::optional<ash::SystemWebAppType> capturing_system_app_type =
       ash::GetCapturingSystemAppForURL(browser->profile(), nav_params.url);
   if (capturing_system_app_type &&
@@ -888,28 +917,13 @@ void LaunchWebApp(apps::AppLaunchParams params,
                   Profile& profile,
                   WithAppResources& lock,
                   LaunchWebAppDebugValueCallback callback) {
-  base::Value::Dict debug_value;
+  base::DictValue debug_value;
   debug_value.Set("launch_params", ToDebugDict(params));
   debug_value.Set("launch_window_setting", static_cast<int>(launch_setting));
 
   if (launch_setting == LaunchWebAppWindowSetting::kOverrideWithWebAppConfig) {
-    DisplayMode display_mode =
-        lock.registrar().GetAppEffectiveDisplayMode(params.app_id);
-    switch (display_mode) {
-      case DisplayMode::kUndefined:
-      case DisplayMode::kFullscreen:
-      case DisplayMode::kBrowser:
-        params.container = apps::LaunchContainer::kLaunchContainerTab;
-        break;
-      case DisplayMode::kMinimalUi:
-      case DisplayMode::kWindowControlsOverlay:
-      case DisplayMode::kTabbed:
-      case DisplayMode::kBorderless:
-      case DisplayMode::kPictureInPicture:
-      case DisplayMode::kStandalone:
-        params.container = apps::LaunchContainer::kLaunchContainerWindow;
-        break;
-    }
+    params.container = ConvertDisplayModeToAppLaunchContainer(
+        lock.registrar().GetAppEffectiveDisplayMode(params.app_id));
   }
 
   DCHECK_NE(params.container, apps::LaunchContainer::kLaunchContainerNone);
@@ -920,11 +934,10 @@ void LaunchWebApp(apps::AppLaunchParams params,
   // Do not launch anything if the profile is being deleted.
   if (Browser::GetCreationStatusForProfile(&profile) ==
       Browser::CreationStatus::kOk) {
-    if (lock.registrar().IsInstallState(
-            params.app_id,
-            {proto::InstallState::SUGGESTED_FROM_ANOTHER_DEVICE,
-             proto::InstallState::INSTALLED_WITHOUT_OS_INTEGRATION,
-             proto::InstallState::INSTALLED_WITH_OS_INTEGRATION})) {
+    // TODO(crbug.com/379136842): This is likely too 'permissive' of a check,
+    // and different more restrictive filter should likely be used instead.
+    if (lock.registrar().AppMatches(params.app_id,
+                                    WebAppFilter::IsAppSurfaceableToUser())) {
       container = params.container;
       if (WebAppLaunchProcess::GetOpenApplicationCallbackForTesting()) {
         WebAppLaunchProcess::GetOpenApplicationCallbackForTesting().Run(
@@ -966,29 +979,34 @@ void LaunchWebApp(apps::AppLaunchParams params,
 void EnqueueLaunchParams(content::WebContents* contents,
                          const webapps::AppId& app_id,
                          const GURL& url,
-                         bool wait_for_navigation_to_complete) {
+                         bool wait_for_navigation_to_complete,
+                         base::TimeTicks time_navigation_started) {
   CHECK(contents);
-  WebAppLaunchParams launch_params;
+  webapps::LaunchParams launch_params;
   launch_params.started_new_navigation = wait_for_navigation_to_complete;
   launch_params.app_id = app_id;
   launch_params.target_url = url;
+  if (!time_navigation_started.is_null()) {
+    launch_params.time_navigation_started_for_enqueue = time_navigation_started;
+  }
   WebAppTabHelper::FromWebContents(contents)->EnsureLaunchQueue().Enqueue(
       std::move(launch_params));
 }
 
-void FocusAppContainer(Browser* browser, int tab_index) {
+void FocusAppContainer(BrowserWindowInterface* browser, int tab_index) {
   CHECK(browser);
+  TabStripModel* const tab_strip_model = browser->GetTabStripModel();
   content::WebContents* const web_contents =
-      browser->tab_strip_model()->GetWebContentsAt(tab_index);
+      tab_strip_model->GetWebContentsAt(tab_index);
   CHECK(web_contents);
   web_contents->Focus();
   // ActivateTabAt() does not work for PWA windows.
   if (!WebAppBrowserController::IsWebApp(browser)) {
     // Note: This will CHECK-fail if tab_index is invalid.
-    browser->tab_strip_model()->ActivateTabAt(tab_index);
+    tab_strip_model->ActivateTabAt(tab_index);
   }
   // This call will un-minimize the window.
-  browser->GetBrowserView().Activate();
+  browser->GetBrowserForMigrationOnly()->GetBrowserView().Activate();
 }
 
 }  // namespace web_app

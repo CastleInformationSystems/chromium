@@ -6,6 +6,8 @@
 
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
+#include "build/build_config.h"
+#include "chrome/browser/enterprise/browser_management/management_identity.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
@@ -95,6 +97,8 @@ IN_PROC_BROWSER_TEST_F(
 #endif
 }
 
+// TODO(https://crbug.com/410751413): Deleting temporary directories using
+// test_file_util is flaky on Windows.
 IN_PROC_BROWSER_TEST_F(ManagedUiTest, ShouldDisplayManagedUiSupervised) {
   TestingProfile::Builder builder;
   builder.SetIsSupervisedProfile();
@@ -128,6 +132,7 @@ IN_PROC_BROWSER_TEST_F(ManagedUiTest, GetDeviceManagedUiHelpLabelEnterprise) {
           .GetProfileAttributesWithPath(profile_with_hosted_domain->GetPath());
   ASSERT_TRUE(entry);
   entry->SetHostedDomain("hosteddomain.com");
+  entry->SetIsManaged(signin::Tribool::kTrue);
 
   // Simulate a supervised profile.
   TestingProfile::Builder builder_supervised;
@@ -298,6 +303,7 @@ IN_PROC_BROWSER_TEST_F(ManagedUiTest, GetManagedUiMenuItemLabelEnterprise) {
           .GetProfileAttributesWithPath(profile_with_hosted_domain->GetPath());
   ASSERT_TRUE(entry);
   entry->SetHostedDomain("hosteddomain.com");
+  entry->SetIsManaged(signin::Tribool::kTrue);
 
   // Simulate a supervised profile.
   TestingProfile::Builder builder_supervised;
@@ -447,6 +453,7 @@ IN_PROC_BROWSER_TEST_F(ManagedUiTest, GetManagedUiMenuItemTooltipEnterprise) {
           .GetProfileAttributesWithPath(profile_with_hosted_domain->GetPath());
   ASSERT_TRUE(entry);
   entry->SetHostedDomain("hosteddomain.com");
+  entry->SetIsManaged(signin::Tribool::kTrue);
 
   // Simulate a supervised profile.
   TestingProfile::Builder builder_supervised;
@@ -646,6 +653,7 @@ IN_PROC_BROWSER_TEST_F(ManagedUiTest, GetManagedUiWebUILabelEnterprise) {
           .GetProfileAttributesWithPath(profile_with_hosted_domain->GetPath());
   ASSERT_TRUE(entry);
   entry->SetHostedDomain("hosteddomain.com");
+  entry->SetIsManaged(signin::Tribool::kTrue);
 
   // Simulate a supervised profile.
   TestingProfile::Builder builder_supervised;
@@ -831,6 +839,7 @@ IN_PROC_BROWSER_TEST_F(ManagedUiTest, GetManagementPageSubtitle) {
           .GetProfileAttributesWithPath(profile_with_hosted_domain->GetPath());
   ASSERT_TRUE(entry);
   entry->SetHostedDomain("hosteddomain.com");
+  entry->SetIsManaged(signin::Tribool::kTrue);
 
   // Simulate a supervised profile.
   TestingProfile::Builder builder_supervised;
@@ -989,6 +998,7 @@ IN_PROC_BROWSER_TEST_F(ManagedUiTest, GetManagementBubbleTitle) {
           .GetProfileAttributesWithPath(profile_with_hosted_domain->GetPath());
   ASSERT_TRUE(entry);
   entry->SetHostedDomain("hosteddomain.com");
+  entry->SetIsManaged(signin::Tribool::kTrue);
 
   // Simulate a supervised profile.
   TestingProfile::Builder builder_supervised;

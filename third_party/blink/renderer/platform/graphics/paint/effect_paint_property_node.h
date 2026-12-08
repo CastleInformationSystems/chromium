@@ -14,11 +14,13 @@
 #include "third_party/blink/renderer/platform/graphics/paint/paint_property_node.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/blink/renderer/platform/restriction_target_id.h"
+#include "third_party/skia/include/core/SkPath.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/rrect_f.h"
 
 namespace blink {
 
+class ClipPaintPropertyNode;
 class ClipPaintPropertyNodeOrAlias;
 class PropertyTreeState;
 class TransformPaintPropertyNodeOrAlias;
@@ -83,14 +85,38 @@ class PLATFORM_EXPORT EffectPaintPropertyNode final
     STACK_ALLOCATED();
   };
 
+  struct FilterInfo {
+    CompositorFilterOperations operations;
+    gfx::Rect output_bounds;
+
+    USING_FAST_MALLOC(FilterInfo);
+  };
+
   struct BackdropFilterInfo {
     CompositorFilterOperations operations;
-    gfx::RRectF bounds;
+    SkPath bounds;
     // The compositor element id for any masks that are applied to elements that
     // also have backdrop-filters applied.
     CompositorElementId mask_element_id;
 
     USING_FAST_MALLOC(BackdropFilterInfo);
+  };
+
+  // Used to associate this effect with a direct child of a canvas element for
+  // DrawElementImage.
+  struct PLATFORM_EXPORT CanvasChildState {
+    DISALLOW_NEW();
+
+   public:
+    bool operator==(const CanvasChildState&) const = default;
+
+    DOMNodeId id = kInvalidDOMNodeId;
+    gfx::SizeF box_size;
+    float effective_zoom = 1.f;
+    Member<const EffectPaintPropertyNodeOrAlias> content_effect;
+    Member<const ClipPaintPropertyNodeOrAlias> content_clip;
+
+    void Trace(Visitor*) const;
   };
 
   // To make it less verbose and more readable to construct and update a node,
@@ -111,7 +137,7 @@ class PLATFORM_EXPORT EffectPaintPropertyNode final
     // Optionally a number of effects can be applied to the composited output.
     // The chain of effects will be applied in the following order:
     // === Begin of effects ===
-    CompositorFilterOperations filter;
+    std::unique_ptr<FilterInfo> filter_info;
     std::unique_ptr<BackdropFilterInfo> backdrop_filter_info;
     float opacity = 1;
     SkBlendMode blend_mode = SkBlendMode::kSrcOver;
@@ -127,13 +153,17 @@ class PLATFORM_EXPORT EffectPaintPropertyNode final
     // Used to associate this effect node with its originating Element.
     RestrictionTargetId restriction_target_id;
 
+    CanvasChildState canvas_child_state;
+
     // When set, the affected elements should avoid doing clipping for
     // optimization purposes (like off-screen clipping). This is set by view
     // transition code to ensure that the element is fully painted since it will
-    // likely be drawn by pseudo elements that themselves can reposition and
+    // likely be drawn by pseudo-elements that themselves can reposition and
     // resize the painted output of the element. Note that this bit is
     // propagated to the subtree of the effect tree.
     bool self_or_ancestor_participates_in_view_transition = false;
+
+    bool needs_effect_for_2d_scale_transform = false;
 
     PaintPropertyChangeType ComputeChange(
         const State& other,
@@ -202,7 +232,13 @@ class PLATFORM_EXPORT EffectPaintPropertyNode final
 
   SkBlendMode BlendMode() const { return state_.blend_mode; }
   float Opacity() const { return state_.opacity; }
-  const CompositorFilterOperations& Filter() const { return state_.filter; }
+  const CompositorFilterOperations* Filter() const {
+    return state_.filter_info ? &state_.filter_info->operations : nullptr;
+  }
+  const gfx::Rect& FilterOutputBounds() const {
+    CHECK(state_.filter_info);
+    return state_.filter_info->output_bounds;
+  }
 
   const CompositorFilterOperations* BackdropFilter() const {
     if (!state_.backdrop_filter_info) {
@@ -212,7 +248,7 @@ class PLATFORM_EXPORT EffectPaintPropertyNode final
     return &state_.backdrop_filter_info->operations;
   }
 
-  const gfx::RRectF& BackdropFilterBounds() const {
+  const SkPath& BackdropFilterBounds() const {
     DCHECK(state_.backdrop_filter_info);
     return state_.backdrop_filter_info->bounds;
   }
@@ -222,34 +258,38 @@ class PLATFORM_EXPORT EffectPaintPropertyNode final
     return state_.backdrop_filter_info->mask_element_id;
   }
 
+  bool HasReferenceFilter() const {
+    return state_.filter_info &&
+           state_.filter_info->operations.HasReferenceFilter();
+  }
   bool HasFilterThatMovesPixels() const {
-    return state_.filter.HasFilterThatMovesPixels();
+    return state_.filter_info &&
+           state_.filter_info->operations.HasFilterThatMovesPixels();
   }
 
   bool HasRealEffects() const {
     return Opacity() != 1.0f || BlendMode() != SkBlendMode::kSrcOver ||
-           !Filter().IsEmpty() || BackdropFilter();
+           Filter() || BackdropFilter();
   }
 
   bool IsOpacityOnly() const {
-    return BlendMode() == SkBlendMode::kSrcOver && Filter().IsEmpty() &&
+    return BlendMode() == SkBlendMode::kSrcOver && !Filter() &&
            !BackdropFilter();
   }
 
   // Returns a rect covering the pixels that can be affected by pixels in
-  // |inputRect|. The rects are in the space of localTransformSpace.
-  gfx::RectF MapRect(const gfx::RectF& input_rect) const;
+  // `input_rect`. The rects are in the space of `LocalTransformSpace`.
+  gfx::Rect MapRect(const gfx::Rect& input_rect) const;
 
   bool HasDirectCompositingReasons() const {
     return state_.direct_compositing_reasons != CompositingReason::kNone;
   }
-  bool RequiresCompositingFor2DScaleTransformWithCompositedDescendants() const {
-    return state_.direct_compositing_reasons &
-           CompositingReason::k2DScaleTransformWithCompositedDescendants;
-  }
   bool RequiresCompositingForBackdropFilterMask() const {
     return state_.direct_compositing_reasons &
            CompositingReason::kBackdropFilterMask;
+  }
+  bool RequiresCompositingForCanvasChild() const {
+    return state_.direct_compositing_reasons & CompositingReason::kCanvasChild;
   }
 
   bool FlattensAtLeafOf3DScene() const {
@@ -292,7 +332,7 @@ class PLATFORM_EXPORT EffectPaintPropertyNode final
   // True if the filter is not empty, or could become non-empty without a
   // compositing update via a compositor animation or direct update.
   bool MayHaveFilter() const {
-    return !Filter().IsEmpty() || HasActiveFilterAnimation() ||
+    return Filter() || HasActiveFilterAnimation() ||
            RequiresCompositingForWillChangeFilter();
   }
   // True if the backdrop filter is not empty, or could become non-empty
@@ -300,6 +340,12 @@ class PLATFORM_EXPORT EffectPaintPropertyNode final
   bool MayHaveBackdropFilter() const {
     return BackdropFilter() || HasActiveBackdropFilterAnimation() ||
            RequiresCompositingForWillChangeBackdropFilter();
+  }
+
+  bool NeedsPixelMovingFilterClipExpander() const {
+    return HasActiveFilterAnimation() ||
+           RequiresCompositingForWillChangeFilter() ||
+           HasFilterThatMovesPixels();
   }
 
   // Whether the effect node uses the backdrop as an input. This includes
@@ -334,8 +380,29 @@ class PLATFORM_EXPORT EffectPaintPropertyNode final
     return state_.restriction_target_id;
   }
 
+  bool HasCanvasChildState() const {
+    return state_.canvas_child_state.id != kInvalidDOMNodeId;
+  }
+
+  DOMNodeId CanvasChildId() const { return state_.canvas_child_state.id; }
+
+  gfx::SizeF CanvasChildBoxSize() const {
+    return state_.canvas_child_state.box_size;
+  }
+
+  float CanvasChildEffectiveZoom() const {
+    return state_.canvas_child_state.effective_zoom;
+  }
+
+  const EffectPaintPropertyNode& CanvasChildContentEffect() const;
+  const ClipPaintPropertyNode& CanvasChildContentClip() const;
+
   bool SelfOrAncestorParticipatesInViewTransition() const {
     return state_.self_or_ancestor_participates_in_view_transition;
+  }
+
+  bool NeedsEffectFor2DScaleTransform() const {
+    return state_.needs_effect_for_2d_scale_transform;
   }
 
   std::unique_ptr<JSONObject> ToJSON() const final;

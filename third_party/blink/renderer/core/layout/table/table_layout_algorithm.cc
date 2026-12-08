@@ -359,10 +359,9 @@ scoped_refptr<const TableConstraintSpaceData> CreateConstraintSpaceData(
   return data;
 }
 
-// Columns do not generate fragments.
-// Column geometry is needed for painting, and is stored
-// in TableFragmentData. Geometry data is also copied
-// back to LayoutObject.
+// Columns do not generate fragments. Column geometry is needed for painting,
+// and is stored in TableColumnGeometry. Geometry data is also copied back to
+// LayoutObject.
 class ColumnGeometriesBuilder {
   STACK_ALLOCATED();
 
@@ -407,8 +406,7 @@ class ColumnGeometriesBuilder {
     // - parent COLGROUP must come before child COLs.
     // - child COLs are in ascending order.
     std::sort(column_geometries.begin(), column_geometries.end(),
-              [](const TableFragmentData::ColumnGeometry& a,
-                 const TableFragmentData::ColumnGeometry& b) {
+              [](const TableColumnGeometry& a, const TableColumnGeometry& b) {
                 if (a.node.IsTableCol() && b.node.IsTableCol()) {
                   return a.start_column < b.start_column;
                 }
@@ -442,7 +440,7 @@ class ColumnGeometriesBuilder {
                           LayoutUnit table_column_block_size)
       : column_locations(column_locations),
         table_column_block_size(table_column_block_size) {}
-  TableFragmentData::ColumnGeometries column_geometries;
+  TableColumnGeometries column_geometries;
   const Vector<TableColumnLocation>& column_locations;
   const LayoutUnit table_column_block_size;
 };
@@ -873,9 +871,8 @@ void TableLayoutAlgorithm::ComputeTableSpecificFragmentData(
   }
   // Collapsed borders.
   if (!table_borders.IsEmpty()) {
-    std::unique_ptr<TableFragmentData::CollapsedBordersGeometry>
-        fragment_borders_geometry =
-            std::make_unique<TableFragmentData::CollapsedBordersGeometry>();
+    std::unique_ptr<CollapsedTableBordersGeometry> fragment_borders_geometry =
+        std::make_unique<CollapsedTableBordersGeometry>();
     for (const auto& column : column_locations)
       fragment_borders_geometry->columns.push_back(column.offset);
     DCHECK_NE(column_locations.size(), 0u);
@@ -1516,23 +1513,28 @@ const LayoutResult* TableLayoutAlgorithm::GenerateFragment(
     const LayoutResult* result = grouped_children.footer.LayoutRepeatableRoot(
         child_space, entry.GetBreakToken());
 
-    BreakStatus break_status = BreakStatus::kContinue;
+    LayoutUnit fragmentainer_block_offset =
+        FragmentainerOffsetForChildren() + offset.block_offset;
+    bool needs_break_before = false;
     if (!entry.GetBreakToken() || entry.GetBreakToken()->IsBreakBefore()) {
       // Although there are rules that make sure that a footer normally fits (it
       // should only be a quarter of the fragmentainer's block-size), if the
       // table box starts near the end of the fragmentainer, we may still run
       // out of space before a repeatable footer. So insert a break if
       // necessary.
-      LayoutUnit fragmentainer_block_offset =
-          FragmentainerOffsetForChildren() + offset.block_offset;
-      break_status = BreakBeforeChildIfNeeded(grouped_children.footer, *result,
-                                              fragmentainer_block_offset,
-                                              has_container_separation);
+      needs_break_before = !::blink::MovePastBreakpoint(
+          GetConstraintSpace(), grouped_children.footer, *result,
+          fragmentainer_block_offset, FragmentainerCapacityForChildren(),
+          kBreakAppealLastResort, /*builder=*/nullptr);
     }
-    if (break_status == BreakStatus::kContinue) {
-      container_builder_.AddResult(*result, offset);
+    if (needs_break_before) {
+      BreakBeforeChild(GetConstraintSpace(), grouped_children.footer, result,
+                       fragmentainer_block_offset,
+                       FragmentainerCapacityForChildren(),
+                       kBreakAppealLastResort, /*is_forced_break=*/false,
+                       &container_builder_);
     } else {
-      DCHECK_EQ(break_status, BreakStatus::kBrokeBefore);
+      container_builder_.AddResult(*result, offset);
     }
   }
 
@@ -1695,8 +1697,7 @@ const LayoutResult* TableLayoutAlgorithm::GenerateFragment(
 
     container_builder_.SetBreakTokenData(
         MakeGarbageCollected<TableBreakTokenData>(
-            container_builder_.GetBreakTokenData(), rows,
-            cell_block_constraints, sections, total_table_min_block_size_,
+            rows, cell_block_constraints, sections, total_table_min_block_size_,
             consumed_table_box_block_size, has_entered_table_box,
             is_past_table_box));
   }

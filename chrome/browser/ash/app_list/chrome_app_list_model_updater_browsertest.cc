@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "base/run_loop.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
+#include "chrome/browser/apps/app_service/chrome_app_deprecation/chrome_app_deprecation.h"
 #include "chrome/browser/ash/app_list/app_list_client_impl.h"
 #include "chrome/browser/ash/app_list/app_list_model_updater.h"
 #include "chrome/browser/ash/app_list/app_list_syncable_service_factory.h"
@@ -51,8 +53,9 @@ std::vector<std::string> GetOrderedShelfItems(
     const std::set<std::string>& filter) {
   std::vector<std::string> result;
   for (const auto& item : ash::ShelfModel::Get()->items()) {
-    if (base::Contains(filter, item.id.app_id))
+    if (filter.contains(item.id.app_id)) {
       result.push_back(item.id.app_id);
+    }
   }
   return result;
 }
@@ -358,11 +361,11 @@ IN_PROC_BROWSER_TEST_F(ChromeAppListModelUpdaterTest,
   std::vector<std::string> top_level_id_list =
       app_list_test_api_.GetTopLevelViewIdList();
   ASSERT_GT(top_level_id_list.size(), 2u);
-  EXPECT_TRUE(base::Contains(top_level_id_list, folder_id));
+  EXPECT_TRUE(std::ranges::contains(top_level_id_list, folder_id));
   model->MoveItemToRootAt(app1_item, app2_item->position().CreateBefore());
 
   top_level_id_list = app_list_test_api_.GetTopLevelViewIdList();
-  EXPECT_FALSE(base::Contains(top_level_id_list, folder_id));
+  EXPECT_FALSE(std::ranges::contains(top_level_id_list, folder_id));
 
   std::vector<std::string> leading_items = {
       top_level_id_list[0],
@@ -458,8 +461,9 @@ IN_PROC_BROWSER_TEST_F(ChromeAppListModelUpdaterTest,
       app_list_test_api_.GetTopLevelViewIdList();
   std::vector<std::string> filtered_top_level_id_list;
   for (const auto& item : top_level_id_list) {
-    if (base::Contains(app_filter, item))
+    if (app_filter.contains(item)) {
       filtered_top_level_id_list.push_back(item);
+    }
   }
 
   EXPECT_EQ(std::vector<std::string>({app_constants::kChromeAppId,
@@ -574,6 +578,11 @@ IN_PROC_BROWSER_TEST_F(ChromeAppListModelUpdaterTest, IsNewInstall) {
       LoadExtension(test_data_dir_.AppendASCII("app2"))->id();
   ASSERT_FALSE(app2_id.empty());
 
+  apps::chrome_app_deprecation::ScopedAddAppToAllowlistForTesting allowlist1(
+      app1_id);
+  apps::chrome_app_deprecation::ScopedAddAppToAllowlistForTesting allowlist2(
+      app2_id);
+
   // Both apps are new installs.
   ChromeAppListItem* item1 = model_updater->FindItem(app1_id);
   ASSERT_TRUE(item1);
@@ -606,6 +615,11 @@ IN_PROC_BROWSER_TEST_F(ChromeAppListModelUpdaterTest, IsNewInstallInFolder) {
   const std::string app2_id =
       LoadExtension(test_data_dir_.AppendASCII("app2"))->id();
   ASSERT_FALSE(app2_id.empty());
+
+  apps::chrome_app_deprecation::ScopedAddAppToAllowlistForTesting allowlist1(
+      app1_id);
+  apps::chrome_app_deprecation::ScopedAddAppToAllowlistForTesting allowlist2(
+      app2_id);
 
   ShowAppList();
 

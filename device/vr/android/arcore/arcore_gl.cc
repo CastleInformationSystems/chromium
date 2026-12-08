@@ -9,10 +9,8 @@
 #include <limits>
 #include <utility>
 
-#include "base/android/android_hardware_buffer_compat.h"
 #include "base/android/jni_android.h"
 #include "base/barrier_callback.h"
-#include "base/containers/contains.h"
 #include "base/containers/queue.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -30,10 +28,14 @@
 #include "device/vr/android/web_xr_presentation_state.h"
 #include "device/vr/android/xr_java_coordinator.h"
 #include "device/vr/public/cpp/xr_frame_sink_client.h"
+#include "device/vr/public/mojom/anchor_id.h"
+#include "device/vr/public/mojom/hit_test_subscription_id.h"
+#include "device/vr/public/mojom/plane_id.h"
 #include "device/vr/public/mojom/pose.h"
 #include "device/vr/public/mojom/vr_service.mojom.h"
 #include "device/vr/public/mojom/xr_session.mojom.h"
 #include "device/vr/util/transform_utils.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/transform_util.h"
@@ -191,8 +193,10 @@ void ArCoreGl::Initialize(
   // mojo_from_view is set on every frame in ArCoreGl::GetFrameData and
   // field_of_view is set in ArCoreGl::RecalculateUvsAndProjection, which is
   // called one time on the first frame.
-  view_.mojo_from_view = gfx::Transform();
-  view_.field_of_view = mojom::VRFieldOfView::New(0.0f, 0.0f, 0.0f, 0.0f);
+  view_.geometry = mojom::XRViewGeometry::New();
+  view_.geometry->mojo_from_view = gfx::Transform();
+  view_.geometry->field_of_view =
+      mojom::VRFieldOfView::New(0.0f, 0.0f, 0.0f, 0.0f);
 
   if (!InitializeGl()) {
     std::move(callback).Run(
@@ -214,16 +218,17 @@ void ArCoreGl::Initialize(
   if (depth_options) {
     depth_sensing_config = ArCore::DepthSensingConfiguration(
         depth_options->usage_preferences,
-        depth_options->data_format_preferences);
+        depth_options->data_format_preferences,
+        depth_options->depth_type_request);
   }
 
   device::DomOverlaySetup dom_setup = device::DomOverlaySetup::kNone;
   if (CanRenderDOMContent()) {
-    if (base::Contains(required_features,
-                       device::mojom::XRSessionFeature::DOM_OVERLAY)) {
+    if (required_features.contains(
+            device::mojom::XRSessionFeature::DOM_OVERLAY)) {
       dom_setup = device::DomOverlaySetup::kRequired;
-    } else if (base::Contains(optional_features,
-                              device::mojom::XRSessionFeature::DOM_OVERLAY)) {
+    } else if (optional_features.contains(
+                   device::mojom::XRSessionFeature::DOM_OVERLAY)) {
       dom_setup = device::DomOverlaySetup::kOptional;
     }
   }
@@ -566,13 +571,14 @@ void ArCoreGl::RecalculateUvsAndProjection() {
            << " left=" << field_of_view->left_degrees
            << " right=" << field_of_view->right_degrees;
 
-  view_.field_of_view = std::move(field_of_view);
+  view_.geometry->field_of_view = std::move(field_of_view);
 }
 
 void ArCoreGl::GetFrameData(
     mojom::XRFrameDataRequestOptionsPtr options,
     mojom::XRFrameDataProvider::GetFrameDataCallback callback) {
-  TRACE_EVENT1("gpu", __func__, "frame", webxr_->PeekNextFrameIndex());
+  TRACE_EVENT1("gpu", "ArCoreGl::GetFrameData", "frame",
+               webxr_->PeekNextFrameIndex());
 
   if (!CanStartNewAnimatingFrame()) {
     pending_getframedata_ =
@@ -658,7 +664,8 @@ void ArCoreGl::GetFrameData(
 
   frame_data->render_info->frame_id = webxr_->StartFrameAnimating();
   DVLOG(3) << __func__ << " frame=" << frame_data->render_info->frame_id;
-  TRACE_EVENT1("gpu", __func__, "frame", frame_data->render_info->frame_id);
+  TRACE_EVENT1("gpu", "ArCoreGl::GetFrameData-StartAnimating", "frame",
+               frame_data->render_info->frame_id);
 
   WebXrFrame* xrframe = webxr_->GetAnimatingFrame();
 
@@ -726,7 +733,7 @@ void ArCoreGl::GetFrameData(
     // The view properties besides the transform are calculated by
     // ArCoreGl::RecalculateUvsAndProjection() as needed. IF we don't have a
     // pose, the transform from the previous frame is used.
-    view_.mojo_from_view = vr_utils::VrPoseToTransform(pose.get());
+    view_.geometry->mojo_from_view = vr_utils::VrPoseToTransform(pose.get());
   }
 
   frame_data->render_info->views.push_back(view_.Clone());
@@ -923,7 +930,7 @@ void ArCoreGl::FinishRenderingFrame(WebXrFrame* frame) {
   }
   DVLOG(3) << __func__ << " frame=" << frame->index;
 
-  TRACE_EVENT1("gpu", __func__, "frame", frame->index);
+  TRACE_EVENT1("gpu", "ArCoreGl::FinishRenderingFrame", "frame", frame->index);
 
   // Even though we may be told that the frame is done, it may still actually
   // be in use. In this case, we'll have received sync tokens to wait on until
@@ -956,7 +963,8 @@ void ArCoreGl::FinishRenderingFrame(WebXrFrame* frame) {
 void ArCoreGl::OnReclaimedGpuFenceAvailable(
     WebXrFrame* frame,
     std::vector<std::unique_ptr<gfx::GpuFence>> gpu_fences) {
-  TRACE_EVENT1("gpu", __func__, "frame", frame->index);
+  TRACE_EVENT1("gpu", "ArCoreGl::OnReclaimedGpuFenceAvailable", "frame",
+               frame->index);
   DVLOG(3) << __func__ << ": frame=" << frame->index;
 
   for (auto& gpu_fence : gpu_fences) {
@@ -975,7 +983,7 @@ void ArCoreGl::OnReclaimedGpuFenceAvailable(
 }
 
 void ArCoreGl::ClearRenderingFrame(WebXrFrame* frame) {
-  TRACE_EVENT1("gpu", __func__, "frame", frame->index);
+  TRACE_EVENT1("gpu", "ArCoreGl::ClearRenderingFrame", "frame", frame->index);
   DVLOG(3) << __func__ << ": frame=" << frame->index;
 
   // Ensure that we're totally finished with the rendering frame, then collect
@@ -998,7 +1006,7 @@ void ArCoreGl::FinishFrame(int16_t frame_index) {
   // SharedBuffer mode handles it's transitions/rendering separately from this.
   DCHECK(!ar_compositor_);
 
-  TRACE_EVENT1("gpu", __func__, "frame", frame_index);
+  TRACE_EVENT1("gpu", "ArCoreGl::FinishFrame", "frame", frame_index);
   DVLOG(3) << __func__;
   surface_->SwapBuffers(base::DoNothing(), gfx::FrameData());
 
@@ -1084,27 +1092,25 @@ void ArCoreGl::GetRenderedFrameStats(WebXrFrame* frame) {
   static uint32_t frame_id_for_tracing = 0;
   uint32_t trace_id = ++frame_id_for_tracing;
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP1(
-      "xr", "Animating", trace_id, frame->time_pose, "frame", frame->index);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP1("xr", "Animating", trace_id,
-                                                 frame->time_js_submit, "frame",
-                                                 frame->index);
+  TRACE_EVENT_BEGIN("xr", "ArCoreGl::Animating", perfetto::Track(trace_id),
+                    frame->time_pose, "frame", frame->index);
+  TRACE_EVENT_END("xr", /*"ArCoreGl::Animating"*/ perfetto::Track(trace_id),
+                  frame->time_js_submit, "frame", frame->index);
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP1("xr", "Processing", trace_id,
-                                                   frame->time_js_submit,
-                                                   "frame", frame->index);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP1(
-      "xr", "Processing", trace_id, frame->time_copied, "frame", frame->index);
+  TRACE_EVENT_BEGIN("xr", "ArCoreGl::Processing", perfetto::Track(trace_id),
+                    frame->time_js_submit, "frame", frame->index);
+  TRACE_EVENT_END("xr", /*"ArCoreGl::Processing"*/ perfetto::Track(trace_id),
+                  frame->time_copied, "frame", frame->index);
 
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN_WITH_TIMESTAMP1(
-      "xr", "Rendering", trace_id, frame->time_copied, "frame", frame->index);
-  TRACE_EVENT_NESTABLE_ASYNC_END_WITH_TIMESTAMP1(
-      "xr", "Rendering", trace_id, completion_time, "frame", frame->index);
+  TRACE_EVENT_BEGIN("xr", "ArCoreGl::Rendering", perfetto::Track(trace_id),
+                    frame->time_copied, "frame", frame->index);
+  TRACE_EVENT_END("xr", /*"ArCoreGl::Rendering"*/ perfetto::Track(trace_id),
+                  completion_time, "frame", frame->index);
 }
 
 void ArCoreGl::SubmitFrameMissing(int16_t frame_index,
                                   const gpu::SyncToken& sync_token) {
-  TRACE_EVENT1("gpu", __func__, "frame", frame_index);
+  TRACE_EVENT1("gpu", "ArCoreGl::SubmitFrameMissing", "frame", frame_index);
   DVLOG(2) << __func__;
 
   if (!IsSubmitFrameExpected(frame_index))
@@ -1159,7 +1165,6 @@ void ArCoreGl::DidNotProduceVizFrame(int16_t frame_index) {
 }
 
 void ArCoreGl::SubmitFrame(int16_t frame_index,
-                           const gpu::MailboxHolder& mailbox,
                            base::TimeDelta time_waited) {
   NOTREACHED();
 }
@@ -1200,12 +1205,21 @@ void ArCoreGl::TransitionProcessingFrameToRendering() {
   }
 }
 
-void ArCoreGl::SubmitFrameDrawnIntoTexture(int16_t frame_index,
-                                           const gpu::SyncToken& sync_token,
-                                           base::TimeDelta time_waited) {
-  TRACE_EVENT1("gpu", __func__, "frame", frame_index);
+void ArCoreGl::SubmitFrameDrawnIntoTexture(
+    int16_t frame_index,
+    const std::vector<LayerId>& layer_ids,
+    const gpu::SyncToken& sync_token,
+    base::TimeDelta time_waited) {
+  TRACE_EVENT1("gpu", "ArCoreGl::SubmitFrameDrawnIntoTexture", "frame",
+               frame_index);
   DVLOG(2) << __func__ << ": frame=" << frame_index;
   DCHECK(ar_compositor_);
+
+  if (!layer_ids.empty()) {
+    presentation_receiver_.ReportBadMessage(
+        "Layers feature not enabled for this session");
+    return;
+  }
 
   if (!IsSubmitFrameExpected(frame_index))
     return;
@@ -1234,7 +1248,7 @@ void ArCoreGl::SubmitVizFrame(int16_t frame_index,
   // we didn't get a shutdown triggered in the meantime.
   if (pending_shutdown_)
     return;
-  TRACE_EVENT1("gpu", __func__, "frame", frame_index);
+  TRACE_EVENT1("gpu", "ArCoreGl::SubmitVizFrame", "frame", frame_index);
   DCHECK(webxr_->HaveProcessingFrame());
   DCHECK(ar_compositor_);
 
@@ -1324,23 +1338,16 @@ void ArCoreGl::SubscribeToHitTest(
     DVLOG(1) << __func__
              << ": ARCore device supports only transient input sources for "
                 "now. Rejecting subscription request.";
-    std::move(callback).Run(
-        device::mojom::SubscribeToHitTestResult::FAILURE_GENERIC, 0);
+    std::move(callback).Run(std::nullopt);
     return;
   }
 
-  std::optional<uint64_t> maybe_subscription_id = arcore_->SubscribeToHitTest(
-      std::move(native_origin_information), entity_types, std::move(ray));
-
-  if (maybe_subscription_id) {
-    DVLOG(2) << __func__ << ": subscription_id=" << *maybe_subscription_id;
-    std::move(callback).Run(device::mojom::SubscribeToHitTestResult::SUCCESS,
-                            *maybe_subscription_id);
-  } else {
-    DVLOG(1) << __func__ << ": subscription failed";
-    std::move(callback).Run(
-        device::mojom::SubscribeToHitTestResult::FAILURE_GENERIC, 0);
-  }
+  std::optional<HitTestSubscriptionId> maybe_subscription_id =
+      arcore_->SubscribeToHitTest(std::move(native_origin_information),
+                                  entity_types, std::move(ray));
+  DVLOG(2) << __func__ << ": subscription_id="
+           << maybe_subscription_id.value_or(kInvalidHitTestSubscriptionId);
+  std::move(callback).Run(maybe_subscription_id);
 }
 
 void ArCoreGl::SubscribeToHitTestForTransientInput(
@@ -1352,22 +1359,16 @@ void ArCoreGl::SubscribeToHitTestForTransientInput(
   DVLOG(2) << __func__ << ": ray origin=" << ray->origin.ToString()
            << ", ray direction=" << ray->direction.ToString();
 
-  std::optional<uint64_t> maybe_subscription_id =
+  std::optional<HitTestSubscriptionId> maybe_subscription_id =
       arcore_->SubscribeToHitTestForTransientInput(profile_name, entity_types,
                                                    std::move(ray));
-
-  if (maybe_subscription_id) {
-    DVLOG(2) << __func__ << ": subscription_id=" << *maybe_subscription_id;
-    std::move(callback).Run(device::mojom::SubscribeToHitTestResult::SUCCESS,
-                            *maybe_subscription_id);
-  } else {
-    DVLOG(1) << __func__ << ": subscription failed";
-    std::move(callback).Run(
-        device::mojom::SubscribeToHitTestResult::FAILURE_GENERIC, 0);
-  }
+  DVLOG(2) << __func__ << ": subscription_id="
+           << maybe_subscription_id.value_or(kInvalidHitTestSubscriptionId);
+  std::move(callback).Run(maybe_subscription_id);
 }
 
-void ArCoreGl::UnsubscribeFromHitTest(uint64_t subscription_id) {
+void ArCoreGl::UnsubscribeFromHitTest(
+    const HitTestSubscriptionId& subscription_id) {
   DVLOG(2) << __func__;
 
   arcore_->UnsubscribeFromHitTest(subscription_id);
@@ -1376,31 +1377,17 @@ void ArCoreGl::UnsubscribeFromHitTest(uint64_t subscription_id) {
 void ArCoreGl::CreateAnchor(
     mojom::XRNativeOriginInformationPtr native_origin_information,
     const device::Pose& native_origin_from_anchor,
+    const std::optional<PlaneId>& plane_id,
     CreateAnchorCallback callback) {
   DVLOG(2) << __func__;
 
   DCHECK(native_origin_information);
 
   arcore_->CreateAnchor(*native_origin_information, native_origin_from_anchor,
-                        std::move(callback));
+                        plane_id, std::move(callback));
 }
 
-void ArCoreGl::CreatePlaneAnchor(
-    mojom::XRNativeOriginInformationPtr native_origin_information,
-    const device::Pose& native_origin_from_anchor,
-    uint64_t plane_id,
-    CreatePlaneAnchorCallback callback) {
-  DVLOG(2) << __func__ << ": plane_id=" << plane_id;
-
-  DCHECK(native_origin_information);
-  DCHECK(plane_id);
-
-  arcore_->CreatePlaneAttachedAnchor(*native_origin_information,
-                                     native_origin_from_anchor, plane_id,
-                                     std::move(callback));
-}
-
-void ArCoreGl::DetachAnchor(uint64_t anchor_id) {
+void ArCoreGl::DetachAnchor(const AnchorId& anchor_id) {
   DVLOG(2) << __func__;
 
   arcore_->DetachAnchor(anchor_id);
@@ -1471,7 +1458,8 @@ void ArCoreGl::ProcessFrame(
     frame_data->light_estimation_data = arcore_->GetLightEstimationData();
   }
 
-  if (IsFeatureEnabled(device::mojom::XRSessionFeature::DEPTH)) {
+  if (IsFeatureEnabled(device::mojom::XRSessionFeature::DEPTH) && options &&
+      options->depth_active) {
     // We only return a single view.
     CHECK(frame_data->render_info->views.size() > 0);
     frame_data->render_info->views[0]->depth_data = arcore_->GetDepthData();
@@ -1496,7 +1484,7 @@ void ArCoreGl::OnScreenTouch(bool is_primary,
            << ", pointer_id=" << pointer_id << ", touching=" << touching
            << ", touch_point=" << touch_point.ToString();
 
-  if (!base::Contains(pointer_id_to_input_source_id_, pointer_id)) {
+  if (!pointer_id_to_input_source_id_.contains(pointer_id)) {
     // assign ID
     DCHECK(next_input_source_id_ != 0) << "ID equal to 0 cannot be used!";
     pointer_id_to_input_source_id_[pointer_id] = next_input_source_id_;
@@ -1677,7 +1665,7 @@ std::vector<mojom::XRInputSourceStatePtr> ArCoreGl::GetInputSourceStates() {
 }
 
 bool ArCoreGl::IsFeatureEnabled(mojom::XRSessionFeature feature) {
-  return base::Contains(enabled_features_, feature);
+  return enabled_features_.contains(feature);
 }
 
 void ArCoreGl::Pause() {
@@ -1742,7 +1730,8 @@ void ArCoreGl::OnBeginFrame(const viz::BeginFrameArgs& args,
   // request any frames unless we actually have a frame to animate.
   DCHECK(webxr_->HaveAnimatingFrame());
 
-  TRACE_EVENT1("gpu", __func__, "frame", webxr_->GetAnimatingFrame()->index);
+  TRACE_EVENT1("gpu", "ArCoreGl::OnBeginFrame", "frame",
+               webxr_->GetAnimatingFrame()->index);
   DVLOG(3) << __func__;
   webxr_->GetAnimatingFrame()->begin_frame_args =
       std::make_unique<viz::BeginFrameArgs>(args);

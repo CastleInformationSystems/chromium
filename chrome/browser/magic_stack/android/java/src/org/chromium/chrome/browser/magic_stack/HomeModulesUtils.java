@@ -4,35 +4,50 @@
 
 package org.chromium.chrome.browser.magic_stack;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.ADDRESS_BAR_PLACEMENT_PROMO;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.AUXILIARY_SEARCH;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.DEFAULT_BROWSER_PROMO;
+import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.ENHANCED_SAFE_BROWSING_PROMO;
+import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.HISTORY_SYNC_PROMO;
+import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.PASSWORD_CHECKUP_PROMO;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.PRICE_CHANGE;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.QUICK_DELETE_PROMO;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.SAFETY_HUB;
+import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.SAVE_PASSWORDS_PROMO;
+import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.SETUP_LIST_CELEBRATORY_PROMO;
+import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.SIGN_IN_PROMO;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.SINGLE_TAB;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.TAB_GROUP_PROMO;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.TAB_GROUP_SYNC_PROMO;
-import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.TAB_RESUMPTION;
+import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.TIPS_NOTIFICATIONS_PROMO;
 
-import android.content.res.Resources;
+import android.content.Context;
 import android.os.SystemClock;
 
-import androidx.annotation.NonNull;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.TimeUtils;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.components.segmentation_platform.InputContext;
 import org.chromium.components.segmentation_platform.ProcessedValue;
+import org.chromium.components.user_prefs.UserPrefs;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /** Utility class for the magic stack. */
+@NullMarked
 public class HomeModulesUtils {
     static final long INVALID_TIMESTAMP = -1;
     static final int INVALID_FRESHNESS_SCORE = -1;
@@ -41,8 +56,6 @@ public class HomeModulesUtils {
     private static final String SINGLE_TAB_FRESHNESS_INPUT_CONTEXT = "single_tab_freshness";
 
     private static final String PRICE_CHANGE_FRESHNESS_INPUT_CONTEXT = "price_change_freshness";
-
-    private static final String TAB_RESUMPTION_FRESHNESS_INPUT_CONTEXT = "tab_resumption_freshness";
 
     private static final String SAFETY_HUB_FRESHNESS_INPUT_CONTEXT = "safety_hub_freshness";
 
@@ -56,7 +69,15 @@ public class HomeModulesUtils {
                             DEFAULT_BROWSER_PROMO,
                             TAB_GROUP_PROMO,
                             TAB_GROUP_SYNC_PROMO,
-                            QUICK_DELETE_PROMO));
+                            QUICK_DELETE_PROMO,
+                            HISTORY_SYNC_PROMO,
+                            TIPS_NOTIFICATIONS_PROMO,
+                            ENHANCED_SAFE_BROWSING_PROMO,
+                            ADDRESS_BAR_PLACEMENT_PROMO,
+                            SIGN_IN_PROMO,
+                            SAVE_PASSWORDS_PROMO,
+                            PASSWORD_CHECKUP_PROMO,
+                            SETUP_LIST_CELEBRATORY_PROMO));
 
     static boolean belongsToEducationalTipModule(@ModuleType int moduleType) {
         return sEducationalTipCardList.contains(moduleType);
@@ -77,45 +98,48 @@ public class HomeModulesUtils {
                 return SINGLE_TAB_FRESHNESS_INPUT_CONTEXT;
             case PRICE_CHANGE:
                 return PRICE_CHANGE_FRESHNESS_INPUT_CONTEXT;
-            case TAB_RESUMPTION:
-                return TAB_RESUMPTION_FRESHNESS_INPUT_CONTEXT;
             case SAFETY_HUB:
                 return SAFETY_HUB_FRESHNESS_INPUT_CONTEXT;
             case AUXILIARY_SEARCH:
                 return AUXILIARY_SEARCH_FRESHNESS_INPUT_CONTEXT;
             default:
                 assert false : "Module type not supported!";
-                return null;
+                return assumeNonNull(null);
         }
     }
 
     /**
      * @param moduleType Type of the home module
-     * @param resources The {@link Resources} instance to load Android resources from.
+     * @param context The application {@link Context} instance.
      * @return The string of switch title for the module type.
      */
-    @NonNull
-    public static String getTitleForModuleType(
-            @ModuleType int moduleType, @NonNull Resources resources) {
+    public static String getTitleForModuleType(@ModuleType int moduleType, Context context) {
         switch (moduleType) {
             case SINGLE_TAB:
-            case TAB_RESUMPTION:
-                return resources.getQuantityString(R.plurals.home_modules_tab_resumption_title, 1);
+                return context.getString(R.string.home_modules_single_tab_title);
             case PRICE_CHANGE:
-                return resources.getString(R.string.price_change_module_name);
+                return context.getString(R.string.price_change_module_name);
             case SAFETY_HUB:
-                return resources.getString(R.string.safety_hub_magic_stack_module_name);
+                return context.getString(R.string.safety_hub_magic_stack_module_name);
             case DEFAULT_BROWSER_PROMO:
             case TAB_GROUP_PROMO:
             case TAB_GROUP_SYNC_PROMO:
             case QUICK_DELETE_PROMO:
+            case HISTORY_SYNC_PROMO:
+            case TIPS_NOTIFICATIONS_PROMO:
+            case ENHANCED_SAFE_BROWSING_PROMO:
+            case ADDRESS_BAR_PLACEMENT_PROMO:
+            case SIGN_IN_PROMO:
+            case SAVE_PASSWORDS_PROMO:
+            case PASSWORD_CHECKUP_PROMO:
+            case SETUP_LIST_CELEBRATORY_PROMO:
                 // All tips use the same name.
-                return resources.getString(R.string.educational_tip_module_name);
+                return context.getString(R.string.educational_tip_module_name);
             case AUXILIARY_SEARCH:
-                return resources.getString(R.string.auxiliary_search_module_name);
+                return context.getString(R.string.auxiliary_search_module_name);
             default:
                 assert false : "Module type not supported!";
-                return null;
+                return assumeNonNull(null);
         }
     }
 
@@ -278,5 +302,53 @@ public class HomeModulesUtils {
         SharedPreferencesManager sharedPreferencesManager = ChromeSharedPreferences.getInstance();
         String freshnessScoreKey = getFreshnessTimeStampPreferenceKey(moduleType);
         sharedPreferencesManager.removeKey(freshnessScoreKey);
+    }
+
+    /** Returns the preference key of the module type. */
+    public static String getSettingsPreferenceKey(@ModuleType int moduleType) {
+        assert 0 <= moduleType && moduleType < ModuleType.NUM_ENTRIES;
+
+        // All the educational tip modules are controlled by the same preference key.
+        if (HomeModulesUtils.belongsToEducationalTipModule(moduleType)) {
+            return ChromePreferenceKeys.HOME_MODULES_MODULE_TYPE.createKey(
+                    String.valueOf(DEFAULT_BROWSER_PROMO));
+        }
+
+        return ChromePreferenceKeys.HOME_MODULES_MODULE_TYPE.createKey(String.valueOf(moduleType));
+    }
+
+    /**
+     * Updates the C++ boolean user pref for profile {@param profile} with key {@param cKey}, to
+     * have the same value as the Java SharedPreference with key {@param javaKey}.
+     *
+     * @param javaKey The key of the Java preference.
+     * @param cKey The key of the C++ preference.
+     * @param profile The profile that the preference is associated with.
+     */
+    public static void updateBooleanUserPrefs(String javaKey, String cKey, Profile profile) {
+        SharedPreferencesManager sharedPreferencesManager = ChromeSharedPreferences.getInstance();
+        if (sharedPreferencesManager.contains(javaKey)) {
+            // Default value should not be read since we already checked that the key was set.
+            boolean value =
+                    sharedPreferencesManager.readBoolean(javaKey, /* defaultValue= */ false);
+            UserPrefs.get(profile).setBoolean(cKey, value);
+        }
+    }
+
+    /**
+     * Sorts a list of module types based on a provided rank map.
+     *
+     * @param rankMap A map from ModuleType to its integer rank.
+     * @return List of sorted modules
+     */
+    public static List<Integer> sortModulesByRank(Map<Integer, Integer> rankMap) {
+        List<Integer> modules = new ArrayList<>(rankMap.keySet());
+        modules.sort(
+                (a, b) -> {
+                    int orderA = Objects.requireNonNull(rankMap.get(a));
+                    int orderB = Objects.requireNonNull(rankMap.get(b));
+                    return Integer.compare(orderA, orderB);
+                });
+        return modules;
     }
 }

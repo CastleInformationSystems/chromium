@@ -46,12 +46,7 @@ void PartitionAllocGlobalInit(OomFunction on_out_of_memory) {
       (internal::PartitionPageSize() & internal::SystemPageOffsetMask()) == 0,
       "ok partition page multiple");
   static_assert(
-      sizeof(
-          internal::PartitionPageMetadata<internal::MetadataKind::kReadOnly>) <=
-              internal::kPageMetadataSize &&
-          sizeof(internal::PartitionPageMetadata<
-                 internal::MetadataKind::kWritable>) <=
-              internal::kPageMetadataSize,
+      sizeof(internal::PartitionPageMetadata) <= internal::kPageMetadataSize,
       "PartitionPage should not be too big");
   STATIC_ASSERT_OR_PA_CHECK(
       internal::kPageMetadataSize * internal::NumPartitionPagesPerSuperPage() <=
@@ -65,9 +60,10 @@ void PartitionAllocGlobalInit(OomFunction on_out_of_memory) {
       "maximum direct mapped allocation");
 
   // Check that some of our zanier calculations worked out as expected.
-  static_assert(internal::kSmallestBucket == internal::kAlignment,
+  static_assert(BucketIndexLookup::kMinBucketSize == internal::kAlignment,
                 "generic smallest bucket");
-  static_assert(internal::kMaxBucketed == 983040, "generic max bucketed");
+  static_assert(BucketIndexLookup::kMaxBucketSize == 983040,
+                "generic max bucketed");
   STATIC_ASSERT_OR_PA_CHECK(
       internal::MaxSystemPagesPerRegularSlotSpan() <= 16,
       "System pages per slot span must be no greater than 16.");
@@ -114,9 +110,14 @@ PartitionAllocator::~PartitionAllocator() {
 
 void PartitionAllocator::init(PartitionOptions opts) {
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
-  PA_CHECK(opts.thread_cache == PartitionOptions::kDisabled)
-      << "Cannot use a thread cache when PartitionAlloc is malloc().";
+  PA_CHECK(opts.thread_cache == PartitionOptions::kDisabled ||
+           opts.thread_cache_index >= kNumDefaultPartitions)
+      << "Cannot use a thread cache at indices used by default partitions when "
+         "PartitionAlloc is malloc().";
 #endif
+  PA_CHECK(opts.thread_cache == PartitionOptions::kDisabled ||
+           opts.thread_cache_index < internal::kMaxThreadCacheIndex)
+      << "Thread cache index must be less than kMaxThreadCacheIndex";
   partition_root_.Init(opts);
 #if PA_BUILDFLAG(ENABLE_THREAD_ISOLATION)
   // The MemoryReclaimer won't have write access to the partition, so skip

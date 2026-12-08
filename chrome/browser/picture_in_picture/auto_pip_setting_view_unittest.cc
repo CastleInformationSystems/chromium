@@ -8,6 +8,8 @@
 #include <utility>
 
 #include "base/memory/raw_ptr.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/mock_callback.h"
 #include "build/build_config.h"
 #include "components/url_formatter/url_formatter.h"
@@ -135,7 +137,7 @@ TEST_F(AutoPipSettingViewTest, TestBubbleTitleNoElide) {
   widget->Show();
 
   // Verify that the bubble title contains the origin.
-  EXPECT_EQ(base::UTF16ToUTF8(origin_text), origin().host());
+  EXPECT_EQ(base::UTF16ToUTF8(origin_text), origin().GetHost());
 }
 
 TEST_F(AutoPipSettingViewTest, TestBubbleTitleElideBehaviorForNonFileURL) {

@@ -4,14 +4,14 @@
 
 package org.chromium.components.browser_ui.display_cutout;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.app.Activity;
 import android.graphics.Rect;
 import android.os.Build;
 import android.view.Window;
 import android.view.WindowManager.LayoutParams;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 
@@ -19,13 +19,15 @@ import org.chromium.base.Callback;
 import org.chromium.base.Log;
 import org.chromium.base.UserData;
 import org.chromium.base.UserDataHost;
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.blink.mojom.ViewportFit;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsObserver;
-import org.chromium.ui.InsetObserver;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.insets.InsetObserver;
 
 /**
  * Controls the display safe area for a {@link WebContents} and the cutout mode for an {@link
@@ -35,6 +37,7 @@ import org.chromium.ui.base.WindowAndroid;
  * Delegate#getAttachedActivity()} returns a non-null value. The cutout mode is set on the
  * Activity's window only in P+, and only when the associated WebContents is fullscreen.
  */
+@NullMarked
 public class DisplayCutoutController implements InsetObserver.WindowInsetObserver, UserData {
     private static final String TAG = "E2E_DCController";
 
@@ -42,7 +45,7 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
             DisplayCutoutController.class;
 
     /** {@link Window} of the current {@link Activity}. */
-    private Window mWindow;
+    private @Nullable Window mWindow;
 
     /** The current viewport fit value. */
     private @WebContentsObserver.ViewportFitType int mViewportFit = ViewportFit.AUTO;
@@ -57,7 +60,7 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
      * Provides the activity-specific (vs tab-specific) cutout mode. The activity-specific
      * cutout mode takes precedence over the tab-specific cutout mode.
      */
-    private @Nullable ObservableSupplier<Integer> mBrowserCutoutModeSupplier;
+    private @Nullable MonotonicObservableSupplier<Integer> mBrowserCutoutModeSupplier;
 
     /** Observes {@link mBrowserCutoutModeSupplier}. */
     private @Nullable Callback<Integer> mBrowserCutoutModeObserver;
@@ -118,21 +121,18 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
     public interface Delegate {
 
         /** Returns the activity this controller is associated with, if there is one. */
-        @Nullable
-        Activity getAttachedActivity();
+        @Nullable Activity getAttachedActivity();
 
         /**
          * Returns the {@link WebContents} this controller should update the safe area for, if there
          * is one.
          */
-        @Nullable
-        WebContents getWebContents();
+        @Nullable WebContents getWebContents();
 
         /**
          * Returns the InsetObserver this controller uses for safe area updates, if there is one.
          */
-        @Nullable
-        InsetObserver getInsetObserver();
+        @Nullable InsetObserver getInsetObserver();
 
         /** Returns whether the user can interact with the associated WebContents/UI element. */
         boolean isInteractable();
@@ -141,7 +141,7 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
          * Returns the activity-specific (vs tab-specific) cutout mode. The activity-specific cutout
          * mode takes precedence over the tab-specific cutout mode.
          */
-        ObservableSupplier<Integer> getBrowserDisplayCutoutModeSupplier();
+        @Nullable MonotonicObservableSupplier<Integer> getBrowserDisplayCutoutModeSupplier();
 
         /** Whether the activity is in browser (not-HTML) fullscreen. */
         boolean isInBrowserFullscreen();
@@ -170,6 +170,7 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
      * {@code null} is returned.
      */
     private static @Nullable DisplayCutoutController from(Tab tab) {
+        if (tab.isDestroyed()) return null;
         UserDataHost host = tab.getUserDataHost();
         return host.getUserData(USER_DATA_KEY);
     }
@@ -180,7 +181,7 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
      * @param tab The Tab to get the controller from.
      * @param delegate A delegate to embedder-specific behavior to the controller.
      */
-    public static @NonNull DisplayCutoutController createForTab(Tab tab, Delegate delegate) {
+    public static DisplayCutoutController createForTab(Tab tab, Delegate delegate) {
         UserDataHost host = tab.getUserDataHost();
         DisplayCutoutController controller = host.getUserData(USER_DATA_KEY);
         return controller != null
@@ -229,7 +230,7 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
         mWindow = null;
     }
 
-    private void updateInsetObserver(InsetObserver observer) {
+    private void updateInsetObserver(@Nullable InsetObserver observer) {
         if (mInsetObserver == observer) return;
 
         if (mInsetObserver != null) {
@@ -246,10 +247,11 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
         }
     }
 
-    private void updateBrowserCutoutObserver(ObservableSupplier<Integer> supplier) {
+    private void updateBrowserCutoutObserver(
+            @Nullable MonotonicObservableSupplier<Integer> supplier) {
         if (mBrowserCutoutModeSupplier == supplier) return;
 
-        if (mBrowserCutoutModeObserver != null) {
+        if (mBrowserCutoutModeObserver != null && mBrowserCutoutModeSupplier != null) {
             mBrowserCutoutModeSupplier.removeObserver(mBrowserCutoutModeObserver);
         }
         mBrowserCutoutModeSupplier = supplier;
@@ -259,7 +261,7 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
                     (browserDisplayCutoutMode) -> {
                         maybeUpdateLayout();
                     };
-            mBrowserCutoutModeSupplier.addObserver(mBrowserCutoutModeObserver);
+            mBrowserCutoutModeSupplier.addSyncObserverAndPostIfNonNull(mBrowserCutoutModeObserver);
         }
     }
 
@@ -297,7 +299,7 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
         // TODO(crbug.com/40281421): Investigate whether if() can be turned into assert.
         // Most likely we will need to just remove this section when E2E is launched.
         if (!mDelegate.isDrawEdgeToEdgeEnabled()
-                && !mDelegate.getWebContents().isFullscreenForCurrentTab()
+                && !assumeNonNull(mDelegate.getWebContents()).isFullscreenForCurrentTab()
                 && !mDelegate.isInBrowserFullscreen()) {
             value = ViewportFit.AUTO;
         }
@@ -372,7 +374,9 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
 
     @VisibleForTesting
     protected float getDipScale() {
-        return mDelegate.getWebContents().getTopLevelNativeWindow().getDisplay().getDipScale();
+        return assumeNonNull(assumeNonNull(mDelegate.getWebContents()).getTopLevelNativeWindow())
+                .getDisplay()
+                .getDipScale();
     }
 
     /**
@@ -388,15 +392,18 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
             return LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
         }
 
-        if (mBrowserCutoutModeSupplier != null && mBrowserCutoutModeSupplier.hasValue()) {
-            int browserCutoutMode = mBrowserCutoutModeSupplier.get();
-            if (browserCutoutMode != LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT) {
-                return browserCutoutMode;
+        if (mBrowserCutoutModeSupplier != null) {
+            Integer mode = mBrowserCutoutModeSupplier.get();
+            if (mode != null) {
+                int browserCutoutMode = mode;
+                if (browserCutoutMode != LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT) {
+                    return browserCutoutMode;
+                }
             }
         }
 
         // Never draw under notch if it is not in fullscreen mode.
-        if (!mDelegate.getWebContents().isFullscreenForCurrentTab()) {
+        if (!assumeNonNull(mDelegate.getWebContents()).isFullscreenForCurrentTab()) {
             return LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
         }
 
@@ -409,12 +416,13 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
     }
 
     @VisibleForTesting
-    protected LayoutParams getWindowAttributes() {
+    protected @Nullable LayoutParams getWindowAttributes() {
         return mWindow == null ? null : mWindow.getAttributes();
     }
 
     @VisibleForTesting
     protected void setWindowAttributes(LayoutParams attributes) {
+        assumeNonNull(mWindow);
         mWindow.setAttributes(attributes);
     }
 
@@ -446,7 +454,7 @@ public class DisplayCutoutController implements InsetObserver.WindowInsetObserve
         updateWebContentObserver(mDelegate.getWebContents());
     }
 
-    public WebContentsObserver getWebContentObserverForTesting() {
+    public @Nullable WebContentsObserver getWebContentObserverForTesting() {
         return mWebContentsObserver;
     }
 }

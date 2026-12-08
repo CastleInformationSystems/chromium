@@ -8,7 +8,6 @@
 #import "base/ios/ios_util.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
-#import "base/test/task_environment.h"
 #import "components/optimization_guide/core/optimization_guide_enums.h"
 #import "components/policy/core/common/policy_pref_names.h"
 #import "components/prefs/testing_pref_service.h"
@@ -16,19 +15,23 @@
 #import "components/signin/public/identity_manager/identity_test_environment.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/context_menu/ui_bundled/context_menu_configuration_provider+Testing.h"
+#import "ios/chrome/browser/enterprise/data_controls/model/data_controls_tab_helper.h"
 #import "ios/chrome/browser/menu/ui_bundled/browser_action_factory.h"
 #import "ios/chrome/browser/menu/ui_bundled/menu_histograms.h"
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_service.h"
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_service_factory.h"
+#import "ios/chrome/browser/photos/model/photos_service_factory.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
 #import "ios/chrome/browser/shared/public/commands/activity_service_commands.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
+#import "ios/chrome/browser/shared/public/commands/bwg_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/enhanced_calendar_commands.h"
 #import "ios/chrome/browser/shared/public/commands/mini_map_commands.h"
 #import "ios/chrome/browser/shared/public/commands/save_to_photos_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/unit_conversion_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
@@ -37,6 +40,7 @@
 #import "ios/chrome/browser/signin/model/identity_test_environment_browser_state_adaptor.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
+#import "ios/web/public/test/web_task_environment.h"
 #import "ios/web/public/ui/context_menu_params.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
@@ -93,11 +97,14 @@ class ContextMenuConfigurationProviderTest : public PlatformTest {
     builder.AddTestingFactory(
         OptimizationGuideServiceFactory::GetInstance(),
         OptimizationGuideServiceFactory::GetDefaultFactory());
+    builder.AddTestingFactory(PhotosServiceFactory::GetInstance(),
+                              PhotosServiceFactory::GetDefaultFactory());
     profile_ = std::move(builder).Build();
     browser_ = std::make_unique<TestBrowser>(profile_.get());
     std::unique_ptr<web::FakeWebState> web_state =
         std::make_unique<web::FakeWebState>();
     web_state->SetBrowserState(profile_.get());
+    data_controls::DataControlsTabHelper::CreateForWebState(web_state.get());
     browser_->GetWebStateList()->InsertWebState(
         std::move(web_state),
         WebStateList::InsertionParams::Automatic().Activate());
@@ -107,11 +114,10 @@ class ContextMenuConfigurationProviderTest : public PlatformTest {
            initWithBrowser:browser_.get()
         baseViewController:base_view_controller_];
 
-    mock_application_command_handler =
-        OCMStrictProtocolMock(@protocol(ApplicationCommands));
+    mock_scene_handler = OCMStrictProtocolMock(@protocol(SceneCommands));
     [browser_->GetCommandDispatcher()
-        startDispatchingToTarget:mock_application_command_handler
-                     forProtocol:@protocol(ApplicationCommands)];
+        startDispatchingToTarget:mock_scene_handler
+                     forProtocol:@protocol(SceneCommands)];
     mock_mini_map_commands_handler =
         OCMStrictProtocolMock(@protocol(MiniMapCommands));
     [browser_->GetCommandDispatcher()
@@ -132,6 +138,15 @@ class ContextMenuConfigurationProviderTest : public PlatformTest {
     [browser_->GetCommandDispatcher()
         startDispatchingToTarget:mock_activity_service_commands_handler
                      forProtocol:@protocol(ActivityServiceCommands)];
+    mock_enhanced_calendar_handler =
+        OCMStrictProtocolMock(@protocol(EnhancedCalendarCommands));
+    [browser_->GetCommandDispatcher()
+        startDispatchingToTarget:mock_enhanced_calendar_handler
+                     forProtocol:@protocol(EnhancedCalendarCommands)];
+    mock_gemini_handler = OCMStrictProtocolMock(@protocol(BWGCommands));
+    [browser_->GetCommandDispatcher()
+        startDispatchingToTarget:mock_gemini_handler
+                     forProtocol:@protocol(BWGCommands)];
   }
 
   void TearDown() final {
@@ -169,7 +184,7 @@ class ContextMenuConfigurationProviderTest : public PlatformTest {
   }
 
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
-  base::test::TaskEnvironment task_environment_;
+  web::WebTaskEnvironment task_environment_;
   std::unique_ptr<TestProfileIOS> profile_;
   std::unique_ptr<TestBrowser> browser_;
   UIViewController* base_view_controller_;
@@ -179,14 +194,68 @@ class ContextMenuConfigurationProviderTest : public PlatformTest {
   id mock_unit_conversion_handler;
   id mock_save_to_photos_commands_handler;
   id mock_activity_service_commands_handler;
-  id mock_application_command_handler;
+  id mock_scene_handler;
+  id mock_enhanced_calendar_handler;
+  id mock_gemini_handler;
 };
 
+// TODO(crbug.com/484919846): Remove this test once the "Save to Photos for
+// signed-out users" experiment is fully launched.
 // Test that the "Save Image in Google Photos" action is added to the context
-// menu if enough conditions are met.
-TEST_F(ContextMenuConfigurationProviderTest, HasSaveImageToPhotosMenuElement) {
-  // The action is only available if the user is signed-in.
+// menu if enough conditions are met when signed-in.
+TEST_F(ContextMenuConfigurationProviderTest,
+       HasSaveImageToPhotosMenuElementWhenSignedIn) {
   SignIn();
+
+  // Get menu with params containing image source URL.
+  web::ContextMenuParams paramsWithImage =
+      GetContextMenuParamsWithImageUrl(kImageUrl);
+  UIMenu* menu = GetContextMenuForParams(paramsWithImage);
+
+  // Test that there is a UImenu within the image context menu.
+  NSUInteger indexOfFoundSubMenu =
+      [menu.children indexOfObjectPassingTest:^BOOL(UIMenuElement* menuElement,
+                                                    NSUInteger, BOOL*) {
+        return [menuElement isKindOfClass:[UIMenu class]];
+      }];
+  ASSERT_TRUE(indexOfFoundSubMenu != NSNotFound);
+
+  UIMenu* subMenu = (UIMenu*)menu.children[indexOfFoundSubMenu];
+  BrowserActionFactory* actionFactory = GetBrowserActionFactory();
+  UIMenuElement* expectedMenuElement =
+      [actionFactory actionToSaveToPhotosWithImageURL:GURL(kImageUrl)
+                                             referrer:web::Referrer()
+                                             webState:GetActiveWebState()
+                                                block:nil];
+
+  // Test that there is an element with the expected title in the submenu.
+  NSUInteger indexOfFoundMenuElement =
+      [subMenu.children indexOfObjectPassingTest:^BOOL(
+                            UIMenuElement* menuElement, NSUInteger, BOOL*) {
+        return [menuElement.title isEqualToString:expectedMenuElement.title];
+      }];
+  ASSERT_TRUE(indexOfFoundMenuElement != NSNotFound);
+
+  UIMenuElement* foundMenuElement = subMenu.children[indexOfFoundMenuElement];
+  // Test that the element has the expected subtitle.
+  EXPECT_EQ(foundMenuElement.subtitle, expectedMenuElement.subtitle);
+  // Test that the element has the expected image.
+  EXPECT_TRUE([foundMenuElement.image isEqual:expectedMenuElement.image]);
+  // Test that the element is not disabled.
+  EXPECT_NE(base::apple::ObjCCast<UIAction>(foundMenuElement).attributes,
+            UIMenuElementAttributesDisabled);
+}
+
+// TODO(crbug.com/484919846): Rename test to HasSaveImageToPhotosMenuElement
+// once the "Save to Photos for signed-out users" experiment is fully launched.
+
+// Test that the "Save Image in Google Photos" action is added to the context
+// menu if enough conditions are met when signed-out.
+TEST_F(ContextMenuConfigurationProviderTest,
+       HasSaveImageToPhotosMenuElementWhenSignedOut) {
+  // Enables the flag to show the "Save Image in Photos" action when signed-out.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kIOSSaveToPhotosSignedOut);
 
   // Get menu with params containing image source URL.
   web::ContextMenuParams paramsWithImage =
@@ -230,9 +299,6 @@ TEST_F(ContextMenuConfigurationProviderTest, HasSaveImageToPhotosMenuElement) {
 // Test that the "Share" action is added to the context
 // menu if enough conditions are met.
 TEST_F(ContextMenuConfigurationProviderTest, HasShareInWebContextMenuElement) {
-  // Enable the Share in web context menu flag.
-  base::test::ScopedFeatureList feature_list(kShareInWebContextMenuIOS);
-
   // Get menu with params containing url.
   web::ContextMenuParams params_with_link =
       GetContextMenuParamsWithLinkURL(kLinkUrl, CGPointMake(0, 0));

@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "base/compiler_specific.h"
-#include "base/containers/contains.h"
 #include "base/logging.h"
 #include "base/memory/singleton.h"
 #include "base/notreached.h"
@@ -22,11 +21,14 @@
 #include "content/public/common/bindings_policy.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/url_constants.h"
+#include "third_party/blink/public/common/mediastream/media_stream_request.h"
 #include "third_party/blink/public/common/security/protocol_handler_security_level.h"
+#include "third_party/blink/public/mojom/input/pointer_lock_result.mojom.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/ui_base_types.h"
 #include "ui/gfx/geometry/rect.h"
+#include "url/gurl.h"
 
 namespace content {
 
@@ -53,6 +55,10 @@ WebContents* WebContentsDelegate::AddNewContents(
     bool user_gesture,
     bool* was_blocked) {
   return nullptr;
+}
+
+bool WebContentsDelegate::IsContentsActive(WebContents* contents) {
+  return true;
 }
 
 bool WebContentsDelegate::CanOverscrollContent() {
@@ -109,12 +115,6 @@ bool WebContentsDelegate::HandleContextMenu(RenderFrameHost& render_frame_host,
   return false;
 }
 
-bool WebContentsDelegate::PreHandleMouseEvent(
-    WebContents* source,
-    const blink::WebMouseEvent& event) {
-  return false;
-}
-
 KeyboardEventProcessingResult WebContentsDelegate::PreHandleKeyboardEvent(
     WebContents* source,
     const input::NativeWebKeyboardEvent& event) {
@@ -145,6 +145,7 @@ bool WebContentsDelegate::OnGoToEntryOffset(int offset) {
 }
 
 bool WebContentsDelegate::IsWebContentsCreationOverridden(
+    RenderFrameHost* opener,
     SiteInstance* source_site_instance,
     mojom::WindowContainerType window_container_type,
     const GURL& opener_url,
@@ -160,6 +161,8 @@ WebContents* WebContentsDelegate::CreateCustomWebContents(
     const GURL& opener_url,
     const std::string& frame_name,
     const GURL& target_url,
+    WindowOpenDisposition disposition,
+    const blink::mojom::WindowFeatures& window_features,
     const StoragePartitionConfig& partition_config,
     SessionStorageNamespace* session_storage_namespace) {
   return nullptr;
@@ -177,14 +180,16 @@ void WebContentsDelegate::CreateSmsPrompt(
     base::OnceCallback<void()> on_confirm,
     base::OnceCallback<void()> on_cancel) {}
 
+bool WebContentsDelegate::GetCanResize() {
+  return false;
+}
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 bool WebContentsDelegate::CanUseWindowingControls(
     RenderFrameHost* requesting_frame) {
   return false;
 }
-
-bool WebContentsDelegate::GetCanResize() {
-  return false;
-}
+#endif
 
 ui::mojom::WindowShowState WebContentsDelegate::GetWindowShowState() const {
   return ui::mojom::WindowShowState::kDefault;
@@ -226,6 +231,11 @@ void WebContentsDelegate::RequestPointerLock(WebContents* web_contents,
                                              bool last_unlocked_by_target) {
   web_contents->GotResponseToPointerLockRequest(
       blink::mojom::PointerLockResult::kUnknownError);
+}
+
+bool WebContentsDelegate::AllowKeyboardLockForInnerContents(
+    WebContents* web_contents) {
+  return false;
 }
 
 void WebContentsDelegate::RequestKeyboardLock(WebContents* web_contents,
@@ -326,22 +336,18 @@ WebContentsDelegate::~WebContentsDelegate() {
 }
 
 void WebContentsDelegate::Attach(WebContents* web_contents) {
-  DCHECK(!base::Contains(attached_contents_, web_contents));
+  DCHECK(!attached_contents_.contains(web_contents));
   attached_contents_.insert(web_contents);
 }
 
 void WebContentsDelegate::Detach(WebContents* web_contents) {
-  DCHECK(base::Contains(attached_contents_, web_contents));
+  DCHECK(attached_contents_.contains(web_contents));
   attached_contents_.erase(web_contents);
 }
 
 gfx::Size WebContentsDelegate::GetSizeForNewRenderView(
     WebContents* web_contents) {
   return gfx::Size();
-}
-
-bool WebContentsDelegate::IsNeverComposited(WebContents* web_contents) {
-  return false;
 }
 
 bool WebContentsDelegate::GuestSaveFrame(WebContents* guest_web_contents) {
@@ -400,6 +406,10 @@ PictureInPictureResult WebContentsDelegate::EnterPictureInPicture(
   return PictureInPictureResult::kNotSupported;
 }
 
+std::optional<gfx::Rect> WebContentsDelegate::GetWindowBoundsInScreen() {
+  return std::nullopt;
+}
+
 bool WebContentsDelegate::ShouldAllowLazyLoad() {
   return true;
 }
@@ -416,13 +426,11 @@ PreloadingEligibility WebContentsDelegate::IsPrerender2Supported(
 }
 
 int WebContentsDelegate::AllowedPrerenderingCount(WebContents& web_contents) {
-  return base::GetFieldTrialParamByFeatureAsInt(
-      features::kPrerender2NewLimitAndScheduler,
-      "max_num_of_running_embedder_prerenders", 2);
+  return 2;
 }
 
 NavigationController::UserAgentOverrideOption
-WebContentsDelegate::ShouldOverrideUserAgentForPrerender2() {
+WebContentsDelegate::ShouldOverrideUserAgentForPreloading(const GURL& url) {
   return NavigationController::UA_OVERRIDE_INHERIT;
 }
 
@@ -456,12 +464,24 @@ bool WebContentsDelegate::MaybeCopyContentAreaAsBitmap(
   return false;
 }
 
+void WebContentsDelegate::GetAIPageContent(
+    WebContents* web_contents,
+    bool include_actionable_elements,
+    base::OnceCallback<void(const std::string&)> callback) {
+  std::move(callback).Run(std::string());
+}
+
 bool WebContentsDelegate::IsWaitingForPointerLockPrompt(
     WebContents* web_contents) {
   return false;
 }
 
 #if BUILDFLAG(IS_ANDROID)
+
+bool WebContentsDelegate::MaybeCopyContentAreaAsHardwareBuffer(
+    HardwareBufferResultCallback callback) {
+  return false;
+}
 SkBitmap WebContentsDelegate::MaybeCopyContentAreaAsBitmapSync() {
   return SkBitmap();
 }
@@ -476,5 +496,15 @@ WebContentsDelegate::GetBackForwardTransitionFallbackUXConfig() {
   return BackForwardTransitionAnimationManager::FallbackUXConfig();
 }
 #endif  // BUILDFLAG(IS_ANDROID)
+
+std::vector<blink::mojom::RelatedApplicationPtr>
+WebContentsDelegate::GetSavedRelatedApplications(WebContents* web_contents) {
+  return {};
+}
+
+WebContents* WebContentsDelegate::GetResponsibleWebContents(
+    WebContents* web_contents) {
+  return nullptr;
+}
 
 }  // namespace content

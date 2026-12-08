@@ -4,6 +4,8 @@
 
 #include "content/browser/accessibility/browser_accessibility_state_impl.h"
 
+#include "base/debug/crash_logging.h"
+
 namespace content {
 
 class BrowserAccessibilityStateImplChromeOS
@@ -13,8 +15,8 @@ class BrowserAccessibilityStateImplChromeOS
 
  protected:
   // BrowserAccessibilityStateImpl:
-  void SetKnownScreenReaderAppActive(bool is_active) override {
-    is_chromevox_active_ = is_active;
+  void RefreshAssistiveTech() override {
+    bool is_active = GetAccessibilityMode().has_mode(ui::AXMode::kScreenReader);
 
     // Set/clear crash key (similar to crash keys for other screen readers).
     static auto* ax_chromevox_crash_key = base::debug::AllocateCrashKeyString(
@@ -24,12 +26,10 @@ class BrowserAccessibilityStateImplChromeOS
     } else {
       base::debug::ClearCrashKeyString(ax_chromevox_crash_key);
     }
+
+    OnAssistiveTechFound(is_active ? ui::AssistiveTech::kChromeVox
+                                   : ui::AssistiveTech::kNone);
   }
-
-  bool IsKnownScreenReaderAppActive() override { return is_chromevox_active_; }
-
- private:
-  bool is_chromevox_active_ = false;
 };
 
 // static

@@ -4,6 +4,9 @@
 
 #import "ios/chrome/browser/autofill/ui_bundled/manual_fill/manual_fill_constants.h"
 
+#import "base/feature_list.h"
+#import "components/autofill/core/common/autofill_features.h"
+
 namespace manual_fill {
 
 // Passwords
@@ -11,11 +14,11 @@ namespace manual_fill {
 NSString* const kAccessoryPasswordAccessibilityIdentifier =
     @"ManualFillAccessoryPasswordAccessibilityIdentifier";
 
+NSString* const kExpandedManualFillPasswordFaviconID =
+    @"ExpandedManualFillPasswordFaviconID";
+
 NSString* const kPasswordDoneButtonAccessibilityIdentifier =
     @"ManualFillPasswordDoneButtonAccessibilityIdentifier";
-
-NSString* const kPasswordSearchBarAccessibilityIdentifier =
-    @"ManualFillPasswordSearchBarAccessibilityIdentifier";
 
 NSString* const kPasswordTableViewAccessibilityIdentifier =
     @"ManualFillPasswordTableViewAccessibilityIdentifier";
@@ -36,9 +39,6 @@ NSString* const kMaskedPasswordButtonText = @"••••••••";
 
 // Payments
 
-NSString* const kAccessoryAddressAccessibilityIdentifier =
-    @"ManualFillAccessoryAddressAccessibilityIdentifier";
-
 NSString* const kPaymentManualFillGPayLogoID = @"PaymentManualFillGPayLogoID";
 
 NSString* const kCardTableViewAccessibilityIdentifier =
@@ -51,9 +51,6 @@ NSString* const kAddPaymentMethodAccessibilityIdentifier =
     @"ManualFillAddPaymentMethodAccessibilityIdentifier";
 
 // Addresses
-
-NSString* const kAccessoryCreditCardAccessibilityIdentifier =
-    @"ManualFillAccessoryCreditCardAccessibilityIdentifier";
 
 NSString* const kAddressTableViewAccessibilityIdentifier =
     @"ManualFillManualFillAddressTableViewAccessibilityIdentifier";
@@ -71,6 +68,9 @@ NSString* const kCreatePlusAddressAccessibilityIdentifier =
 
 NSString* const kSelectPlusAddressAccessibilityIdentifier =
     @"SelectPlusAddressAccessibilityIdentifier";
+
+NSString* const kExpandedManualFillPlusAddressFaviconID =
+    @"ExpandedManualFillPlusAddressFaviconID";
 
 NSString* const kExpandedManualFillPlusAddressOverflowMenuID =
     @"ExpandedManualFillPlusAddressOverflowMenuID";
@@ -107,6 +107,16 @@ NSString* const kAccessoryKeyboardAccessibilityIdentifier =
 + (manual_fill::ManualFillDataType)manualFillDataTypeFromFillingProduct:
     (autofill::FillingProduct)fillingProduct {
   switch (fillingProduct) {
+    case autofill::FillingProduct::kAutofillAi:
+      // For AutofillAi suggestions, the manual fill menu opens to the Address
+      // tab and scrolls to the "Manage Addresses and More..." button, allowing
+      // users to manage AutofillAi related data.
+      if (!base::FeatureList::IsEnabled(
+              autofill::features::kAutofillAiWithDataSchema)) {
+        // Only allow kAutofillAi if the associated feature is enabled.
+        NOTREACHED();
+      }
+      [[fallthrough]];
     case autofill::FillingProduct::kAddress:
     case autofill::FillingProduct::kPlusAddresses:
       return manual_fill::ManualFillDataType::kAddress;
@@ -116,11 +126,16 @@ NSString* const kAccessoryKeyboardAccessibilityIdentifier =
     case autofill::FillingProduct::kPassword:
       return manual_fill::ManualFillDataType::kPassword;
     case autofill::FillingProduct::kAutocomplete:
+    case autofill::FillingProduct::kDataList:
+    case autofill::FillingProduct::kPasskey:
     case autofill::FillingProduct::kNone:
       return manual_fill::ManualFillDataType::kOther;
     case autofill::FillingProduct::kCompose:
-    case autofill::FillingProduct::kAutofillAi:
     case autofill::FillingProduct::kMerchantPromoCode:
+    case autofill::FillingProduct::kLoyaltyCard:
+    case autofill::FillingProduct::kIdentityCredential:
+    case autofill::FillingProduct::kOneTimePassword:
+    case autofill::FillingProduct::kAtMemory:
       // These cases are currently not available on iOS.
       NOTREACHED();
   }

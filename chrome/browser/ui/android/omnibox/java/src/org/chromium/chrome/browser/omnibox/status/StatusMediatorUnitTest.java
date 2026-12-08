@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -36,7 +37,7 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.ContextUtils;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
@@ -48,13 +49,14 @@ import org.chromium.chrome.browser.omnibox.UrlBarEditingTextStateProvider;
 import org.chromium.chrome.browser.omnibox.status.StatusProperties.StatusIconResource;
 import org.chromium.chrome.browser.omnibox.status.StatusView.IconTransitionType;
 import org.chromium.chrome.browser.omnibox.test.R;
-import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
-import org.chromium.components.content_settings.CookieBlocking3pcdStatus;
+import org.chromium.components.content_settings.ContentSetting;
+import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.components.content_settings.CookieControlsBridge;
 import org.chromium.components.content_settings.CookieControlsBridgeJni;
+import org.chromium.components.content_settings.CookieControlsState;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.metrics.OmniboxEventProtos.OmniboxEventProto.PageClassification;
 import org.chromium.components.permissions.PermissionDialogController;
@@ -97,10 +99,11 @@ public final class StatusMediatorUnitTest {
     private @Mock Tab mTab;
 
     private @Mock WebContents mWebContents;
-    private @Mock StatusView mStatusView;
     @Mock UserPrefsJni mMockUserPrefsJni;
     @Mock private PrefService mPrefs;
     @Mock private Tracker mTracker;
+
+    private PermissionDialogController.Observer mPermissionObserver;
 
     Context mContext;
 
@@ -127,14 +130,23 @@ public final class StatusMediatorUnitTest {
 
         doReturn(false).when(mLocationBarDataProvider).isIncognito();
         doReturn(mNewTabPageDelegate).when(mLocationBarDataProvider).getNewTabPageDelegate();
-        doReturn(logo).when(mSearchEngineUtils).getSearchEngineLogo(BrandedColorScheme.APP_DEFAULT);
 
         UserPrefsJni.setInstanceForTesting(mMockUserPrefsJni);
         doReturn(mPrefs).when(mMockUserPrefsJni).get(mProfile);
 
         TrackerFactory.setTrackerForTests(mTracker);
 
+        doAnswer(
+                        invocation -> {
+                            mPermissionObserver = invocation.getArgument(0);
+                            return null;
+                        })
+                .when(mPermissionDialogController)
+                .addObserver(any());
+
         setupStatusMediator(/* isTablet= */ false);
+
+        mMediator.onSearchEngineIconChanged(logo);
     }
 
     @After
@@ -145,8 +157,6 @@ public final class StatusMediatorUnitTest {
 
     private void setupStatusMediator(boolean isTablet) {
         mTemplateUrlServiceSupplier = new OneshotSupplierImpl<>();
-        ObservableSupplierImpl<MerchantTrustSignalsCoordinator>
-                merchantTrustSignalsCoordinatorObservableSupplier = new ObservableSupplierImpl<>();
         mMediator =
                 new StatusMediator(
                         mModel,
@@ -156,12 +166,28 @@ public final class StatusMediatorUnitTest {
                         mLocationBarDataProvider,
                         mPermissionDialogController,
                         mTemplateUrlServiceSupplier,
-                        () -> mProfile,
+                        ObservableSuppliers.createNonNull(mProfile),
                         mPageInfoIphController,
                         mWindowAndroid,
-                        merchantTrustSignalsCoordinatorObservableSupplier);
+                        () -> mMerchantTrustSignalsCoordinator);
         mTemplateUrlServiceSupplier.set(mTemplateUrlService);
-        merchantTrustSignalsCoordinatorObservableSupplier.set(mMerchantTrustSignalsCoordinator);
+    }
+
+    @Test
+    @SmallTest
+    public void testPermissionIconShown() {
+        mPermissionObserver.onDialogResult(
+                mWindowAndroid,
+                new int[] {ContentSettingsType.MEDIASTREAM_CAMERA},
+                ContentSetting.ALLOW);
+
+        StatusIconResource icon = mModel.get(StatusProperties.STATUS_ICON_RESOURCE);
+        Assert.assertNotNull("Permission icon should be shown", icon);
+        Assert.assertEquals(IconTransitionType.ROTATE, icon.getTransitionType());
+        icon.getAnimationFinishedCallback().run();
+        verify(mPageInfoIphController, times(1))
+                .onPermissionDialogShown(
+                        any(), eq(mMediator.getPermissionStatusHandler().getIphTimeoutMs()));
     }
 
     @Test
@@ -171,7 +197,7 @@ public final class StatusMediatorUnitTest {
         mMediator.setShowIconsWhenUrlFocused(true);
         Assert.assertEquals(
                 R.drawable.ic_logo_googleg_20dp,
-                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconResForTesting());
+                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
     }
 
     @Test
@@ -179,33 +205,41 @@ public final class StatusMediatorUnitTest {
     public void testStatusViewHoverActions() {
         doReturn(PageClassification.NTP_VALUE)
                 .when(mLocationBarDataProvider)
-                .getPageClassification(false);
+                .getPageClassification(/* prefetch= */ false);
 
-        // Tooltip and hover highlight should be set when StatusViewIcon is visible.
+        // Tooltip and background should be set when StatusViewIcon is visible.
         mMediator.setStatusIconShown(true);
         Assert.assertEquals(
                 R.string.accessibility_menu_info,
                 mModel.get(StatusProperties.STATUS_VIEW_TOOLTIP_TEXT));
-        Assert.assertEquals(
-                R.drawable.status_view_ripple,
-                mModel.get(StatusProperties.STATUS_VIEW_HOVER_HIGHLIGHT));
+        Assert.assertNotNull(mModel.get(StatusProperties.STATUS_VIEW_BACKGROUND));
 
-        // Tooltip and hover highlight should NOT be set when StatusViewIcon is gone.
+        // Tooltip and background should NOT be set when StatusViewIcon is gone.
         mMediator.setStatusIconShown(false);
         Assert.assertEquals(
                 Resources.ID_NULL, mModel.get(StatusProperties.STATUS_VIEW_TOOLTIP_TEXT));
-        Assert.assertEquals(
-                Resources.ID_NULL, mModel.get(StatusProperties.STATUS_VIEW_HOVER_HIGHLIGHT));
+        Assert.assertNull(mModel.get(StatusProperties.STATUS_VIEW_BACKGROUND));
     }
 
     @Test
     @SmallTest
-    public void searchEngineLogo_isGoogleLogo_hideAfterUnfocusFinished() {
+    // OmniboxMobileParityUpdate is now always enabled
+    public void searchEngineLogoPersistent() {
         doReturn(true).when(mNewTabPageDelegate).isCurrentlyVisible();
 
         mMediator.setUrlHasFocus(true);
         mMediator.setUrlHasFocus(false);
-        Assert.assertFalse(mModel.get(StatusProperties.SHOW_STATUS_ICON));
+        Assert.assertTrue(mModel.get(StatusProperties.SHOW_STATUS_ICON));
+        Assert.assertTrue(mMediator.shouldDisplaySearchEngineIcon());
+
+        mMediator.setUrlFocusChangePercent(0.5f);
+        Assert.assertEquals(1f, mModel.get(StatusProperties.STATUS_ICON_ALPHA), 0f);
+
+        doReturn(false).when(mNewTabPageDelegate).isCurrentlyVisible();
+
+        mMediator.setUrlHasFocus(true);
+        mMediator.setUrlHasFocus(false);
+        Assert.assertFalse(mMediator.shouldDisplaySearchEngineIcon());
     }
 
     @Test
@@ -221,42 +255,6 @@ public final class StatusMediatorUnitTest {
 
     @Test
     @SmallTest
-    public void searchEngineLogo_isGoogleLogoOnNtp() {
-        doReturn(true).when(mNewTabPageDelegate).isCurrentlyVisible();
-
-        mMediator.setUrlHasFocus(false);
-        mMediator.setShowIconsWhenUrlFocused(true);
-        Assert.assertTrue(mModel.get(StatusProperties.SHOW_STATUS_ICON));
-        Assert.assertFalse(mMediator.shouldDisplaySearchEngineIcon());
-    }
-
-    @Test
-    @SmallTest
-    public void searchEngineLogo_isGoogleLogoOnNtpTablet() {
-        setupStatusMediator(/* isTablet= */ true);
-        doReturn(true).when(mNewTabPageDelegate).isCurrentlyVisible();
-
-        mMediator.setUrlHasFocus(false);
-        Assert.assertTrue(mModel.get(StatusProperties.SHOW_STATUS_ICON));
-        Assert.assertFalse(mMediator.shouldDisplaySearchEngineIcon());
-    }
-
-    @Test
-    @SmallTest
-    public void searchEngineLogoTablet() {
-        setupStatusMediator(/* isTablet= */ true);
-        mMediator.setUrlHasFocus(true);
-
-        Assert.assertTrue(mModel.get(StatusProperties.SHOW_STATUS_ICON));
-        Assert.assertTrue(mMediator.shouldDisplaySearchEngineIcon());
-
-        doReturn(true).when(mLocationBarDataProvider).isIncognitoBranded();
-        Assert.assertTrue(mModel.get(StatusProperties.SHOW_STATUS_ICON));
-        Assert.assertFalse(mMediator.shouldDisplaySearchEngineIcon());
-    }
-
-    @Test
-    @SmallTest
     public void searchEngineLogo_isGoogleLogo_whenScrolled() {
         doReturn(false).when(mLocationBarDataProvider).isLoading();
         doReturn(true).when(mNewTabPageDelegate).isCurrentlyVisible();
@@ -266,7 +264,7 @@ public final class StatusMediatorUnitTest {
         mMediator.setUrlFocusChangePercent(1f);
         Assert.assertEquals(
                 R.drawable.ic_logo_googleg_20dp,
-                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconResForTesting());
+                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
     }
 
     @Test
@@ -279,7 +277,7 @@ public final class StatusMediatorUnitTest {
         mMediator.updateLocationBarIconForDefaultMatchCategory(false);
         Assert.assertEquals(
                 R.drawable.ic_globe_24dp,
-                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconResForTesting());
+                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
     }
 
     @Test
@@ -292,7 +290,7 @@ public final class StatusMediatorUnitTest {
         mMediator.updateLocationBarIconForDefaultMatchCategory(false);
         Assert.assertEquals(
                 R.drawable.ic_globe_24dp,
-                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconResForTesting());
+                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
     }
 
     @Test
@@ -305,7 +303,7 @@ public final class StatusMediatorUnitTest {
         mMediator.updateLocationBarIconForDefaultMatchCategory(true);
         Assert.assertNotEquals(
                 R.drawable.ic_globe_24dp,
-                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconResForTesting());
+                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
     }
 
     @Test
@@ -320,16 +318,7 @@ public final class StatusMediatorUnitTest {
         mMediator.updateLocationBarIconForDefaultMatchCategory(true);
         Assert.assertNotEquals(
                 R.drawable.ic_globe_24dp,
-                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconResForTesting());
-    }
-
-    @Test
-    @SmallTest
-    public void searchEngineLogo_incognitoStateChanged() {
-        mMediator.onIncognitoStateChanged();
-
-        Assert.assertEquals(false, mModel.get(StatusProperties.SHOW_STATUS_ICON));
-        Assert.assertEquals(1f, mModel.get(StatusProperties.STATUS_ICON_ALPHA), 0f);
+                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
     }
 
     @Test
@@ -354,7 +343,7 @@ public final class StatusMediatorUnitTest {
         Assert.assertTrue(mMediator.maybeUpdateStatusIconForSearchEngineIcon());
         Assert.assertEquals(
                 R.drawable.ic_logo_googleg_20dp,
-                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconResForTesting());
+                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
     }
 
     @Test
@@ -365,32 +354,6 @@ public final class StatusMediatorUnitTest {
         mMediator.updateSecurityIcon(0, 0, 0);
 
         Assert.assertFalse(mMediator.maybeUpdateStatusIconForSearchEngineIcon());
-    }
-
-    @Test
-    @SmallTest
-    public void searchEngineLogo_intermediateUrlFocusPercent() {
-        doReturn(true).when(mNewTabPageDelegate).isCurrentlyVisible();
-        mMediator.setUrlFocusChangePercent(0f);
-
-        Assert.assertEquals(false, mModel.get(StatusProperties.SHOW_STATUS_ICON));
-
-        mMediator.setUrlFocusChangePercent(0.1f);
-        Assert.assertEquals(true, mModel.get(StatusProperties.SHOW_STATUS_ICON));
-
-        mMediator.setUrlFocusChangePercent(0.4f);
-        Assert.assertEquals(true, mModel.get(StatusProperties.SHOW_STATUS_ICON));
-
-        mMediator.setUrlFocusChangePercent(0.7f);
-        Assert.assertEquals(true, mModel.get(StatusProperties.SHOW_STATUS_ICON));
-
-        mMediator.setUrlFocusChangePercent(0.9f);
-        Assert.assertEquals(true, mModel.get(StatusProperties.SHOW_STATUS_ICON));
-
-        verify(mSearchEngineUtils, times(1)).getSearchEngineLogo(BrandedColorScheme.APP_DEFAULT);
-
-        mMediator.setUrlFocusChangePercent(0.0f);
-        Assert.assertEquals(false, mModel.get(StatusProperties.SHOW_STATUS_ICON));
     }
 
     @Test
@@ -416,26 +379,26 @@ public final class StatusMediatorUnitTest {
 
     @Test
     @SmallTest
-    public void testIncognitoStateChange_goingToIncognito() {
+    public void testIncognitoStateChange() {
         mMediator.setShowIconsWhenUrlFocused(true);
-
         doReturn(true).when(mLocationBarDataProvider).isIncognito();
         mMediator.onIncognitoStateChanged();
-        Assert.assertEquals(null, mModel.get(StatusProperties.STATUS_ICON_RESOURCE));
-        Assert.assertEquals(1f, mModel.get(StatusProperties.STATUS_ICON_ALPHA), 0f);
-    }
+        Assert.assertEquals(true, mModel.get(StatusProperties.SHOW_STATUS_ICON));
+        Assert.assertFalse(mModel.get(StatusProperties.INCOGNITO_BADGE_VISIBLE));
 
-    @Test
-    @SmallTest
-    public void testIncognitoStateChange_backFromIncognito() {
-        mMediator.setShowIconsWhenUrlFocused(true);
+        doReturn(true).when(mNewTabPageDelegate).isIncognitoNewTabPageCurrentlyVisible();
+        mMediator.updateLocationBarIcon(IconTransitionType.CROSSFADE);
 
-        doReturn(true).when(mLocationBarDataProvider).isIncognito();
-        mMediator.onIncognitoStateChanged();
-        doReturn(false).when(mLocationBarDataProvider).isIncognito();
-        mMediator.onIncognitoStateChanged();
-        Assert.assertEquals(null, mModel.get(StatusProperties.STATUS_ICON_RESOURCE));
-        Assert.assertEquals(1f, mModel.get(StatusProperties.STATUS_ICON_ALPHA), 0f);
+        Assert.assertEquals(
+                R.drawable.ic_logo_googleg_20dp,
+                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
+        Assert.assertFalse(mModel.get(StatusProperties.INCOGNITO_BADGE_VISIBLE));
+
+        mMediator.setUrlHasFocus(true);
+        Assert.assertEquals(
+                R.drawable.ic_logo_googleg_20dp,
+                mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
+        Assert.assertFalse(mModel.get(StatusProperties.INCOGNITO_BADGE_VISIBLE));
     }
 
     @Test
@@ -459,9 +422,7 @@ public final class StatusMediatorUnitTest {
                 mContext.getColor(R.color.locationbar_status_preview_color_dark),
                 mModel.get(StatusProperties.VERBOSE_STATUS_TEXT_COLOR));
 
-        Assert.assertEquals(
-                R.drawable.status_view_verbose_ripple,
-                mModel.get(StatusProperties.STATUS_VIEW_HOVER_HIGHLIGHT));
+        Assert.assertNotNull(mModel.get(StatusProperties.STATUS_VIEW_BACKGROUND));
 
         // When only offline is enabled, it should be shown.
         mMediator.updateVerboseStatus(ConnectionSecurityLevel.SECURE, true, false);
@@ -479,16 +440,6 @@ public final class StatusMediatorUnitTest {
                 "Incorrect color for offline page status text",
                 mContext.getColor(R.color.locationbar_status_offline_color_dark),
                 mModel.get(StatusProperties.VERBOSE_STATUS_TEXT_COLOR));
-    }
-
-    @Test
-    @SmallTest
-    public void testTemplateUrlServiceChanged() {
-        mMediator.setShowIconsWhenUrlFocused(true);
-        mMediator.setUrlHasFocus(true);
-
-        mMediator.onTemplateURLServiceChanged();
-        verify(mSearchEngineUtils, times(2)).getSearchEngineLogo(BrandedColorScheme.APP_DEFAULT);
     }
 
     @Test
@@ -568,7 +519,7 @@ public final class StatusMediatorUnitTest {
         // Test default behaviour first.
         doReturn(PageClassification.NTP_VALUE)
                 .when(mLocationBarDataProvider)
-                .getPageClassification(false);
+                .getPageClassification(/* prefetch= */ false);
         mMediator.updateLocationBarIcon(IconTransitionType.CROSSFADE);
         Assert.assertEquals(
                 R.string.accessibility_toolbar_view_site_info,
@@ -576,7 +527,7 @@ public final class StatusMediatorUnitTest {
 
         doReturn(PageClassification.ANDROID_HUB_VALUE)
                 .when(mLocationBarDataProvider)
-                .getPageClassification(false);
+                .getPageClassification(/* prefetch= */ false);
         mMediator.updateLocationBarIcon(IconTransitionType.CROSSFADE);
 
         Assert.assertTrue(mModel.get(StatusProperties.SHOW_STATUS_ICON));
@@ -585,8 +536,7 @@ public final class StatusMediatorUnitTest {
                 mModel.get(StatusProperties.STATUS_ICON_DESCRIPTION_RES));
         Assert.assertEquals(
                 Resources.ID_NULL, mModel.get(StatusProperties.STATUS_VIEW_TOOLTIP_TEXT));
-        Assert.assertEquals(
-                Resources.ID_NULL, mModel.get(StatusProperties.STATUS_VIEW_HOVER_HIGHLIGHT));
+        Assert.assertNull(mModel.get(StatusProperties.STATUS_VIEW_BACKGROUND));
         Assert.assertEquals(
                 R.string.accessibility_toolbar_exit_hub_search,
                 mModel.get(StatusProperties.STATUS_ACCESSIBILITY_DOUBLE_TAP_DESCRIPTION_RES));
@@ -597,7 +547,7 @@ public final class StatusMediatorUnitTest {
     public void testSetTooltipText() {
         doReturn(PageClassification.NTP_VALUE)
                 .when(mLocationBarDataProvider)
-                .getPageClassification(false);
+                .getPageClassification(/* prefetch= */ false);
 
         mModel.set(StatusProperties.SHOW_STATUS_ICON, true);
         mMediator.setTooltipText(Resources.ID_NULL);
@@ -609,18 +559,15 @@ public final class StatusMediatorUnitTest {
 
     @Test
     @SmallTest
-    public void testSetHoverHighlight() {
+    public void testSetBackground() {
         doReturn(PageClassification.NTP_VALUE)
                 .when(mLocationBarDataProvider)
-                .getPageClassification(false);
+                .getPageClassification(/* prefetch= */ false);
 
         mModel.set(StatusProperties.SHOW_STATUS_ICON, true);
-        mMediator.setHoverHighlight(Resources.ID_NULL);
-        // Assert that the below non verbose drawable is always set when #setHoverHighlight is
-        // called.
-        Assert.assertEquals(
-                R.drawable.status_view_ripple,
-                mModel.get(StatusProperties.STATUS_VIEW_HOVER_HIGHLIGHT));
+        mMediator.setBackground();
+        // Assert that the non verbose drawable is always set when #setBackground is called.
+        Assert.assertNotNull(mModel.get(StatusProperties.STATUS_VIEW_BACKGROUND));
     }
 
     @Test
@@ -670,56 +617,21 @@ public final class StatusMediatorUnitTest {
 
     @Test
     @SmallTest
-    public void iphCookieControls_showIphOnlyWhenNotIn3pcd() {
+    public void iphCookieControls() {
         setupCookieControlsTest();
         mMediator.onStatusChanged(
-                /* controlsVisible= */ true,
-                /* protectionsOn= */ true,
-                /* enforcement= */ 0,
-                CookieBlocking3pcdStatus.NOT_IN3PCD,
-                /* expiration= */ 0);
+                CookieControlsState.BLOCKED3PC, /* enforcement= */ 0, /* expiration= */ 0);
 
         mMediator.onHighlightCookieControl(true);
         Assert.assertEquals(COOKIE_CONTROLS_ICON, getIconIdentifierForTesting());
         mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getAnimationFinishedCallback().run();
-        // Not in 3PCD, IPH is shown.
         verify(mPageInfoIphController, times(1)).showCookieControlsIph(anyInt(), anyInt());
-
-        mMediator.onStatusChanged(
-                /* controlsVisible= */ true,
-                /* protectionsOn= */ true,
-                /* enforcement= */ 0,
-                CookieBlocking3pcdStatus.LIMITED,
-                /* expiration= */ 0);
-
-        mMediator.onHighlightCookieControl(true);
-        Assert.assertEquals(COOKIE_CONTROLS_ICON, getIconIdentifierForTesting());
-        // Limited 3PCD, IPH is NOT shown.
-        verify(mPageInfoIphController, times(1)).showCookieControlsIph(anyInt(), anyInt());
-    }
-
-    @Test
-    @SmallTest
-    public void iphCookieControls_onboardingNoticeNotYetAcked() {
-        setupCookieControlsTest();
-
-        // No interaction with the Tracking Protection onboarding notice yet.
-        doReturn(0).when(mPrefs).getInteger(Pref.TRACKING_PROTECTION_ONBOARDING_ACK_ACTION);
-
-        mMediator.onHighlightCookieControl(true);
-        mMediator.onPageLoadStopped();
-        Assert.assertEquals(COOKIE_CONTROLS_ICON, getIconIdentifierForTesting());
-
-        mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getAnimationFinishedCallback().run();
-        verify(mPageInfoIphController, times(1)).showCookieControlsIph(anyInt(), anyInt());
-        verify(mCookieControlsBridge, times(1)).onEntryPointAnimated();
     }
 
     private void setupCookieControlsTest() {
         mMediator.setUrlHasFocus(true);
         mMediator.updateVerboseStatus(ConnectionSecurityLevel.SECURE, false, false);
         mMediator.setCookieControlsBridge(mCookieControlsBridge);
-        doReturn(2).when(mPrefs).getInteger(Pref.TRACKING_PROTECTION_ONBOARDING_ACK_ACTION);
         doReturn(true).when(mTracker).wouldTriggerHelpUi(any());
         doReturn(mWebContents).when(mTab).getWebContents();
         doReturn(mTab).when(mLocationBarDataProvider).getTab();
@@ -733,14 +645,10 @@ public final class StatusMediatorUnitTest {
         doReturn(null).when(mTab).getWebContents();
 
         mMediator.onStatusChanged(
-                /* controlsVisible= */ true,
-                /* protectionsOn= */ true,
-                /* enforcement= */ 0,
-                CookieBlocking3pcdStatus.LIMITED,
-                /* expiration= */ 0);
+                CookieControlsState.BLOCKED3PC, /* enforcement= */ 0, /* expiration= */ 0);
         Assert.assertNotEquals(COOKIE_CONTROLS_ICON, getIconIdentifierForTesting());
 
-        mMediator.onPageLoadStopped();
+        mMediator.onHighlightCookieControl(true);
 
         // Cookie controls icon should NOT be shown.
         Assert.assertNotEquals(COOKIE_CONTROLS_ICON, getIconIdentifierForTesting());
@@ -759,14 +667,14 @@ public final class StatusMediatorUnitTest {
 
         doReturn(CURRENT_TAB_ID).when(mTab).getId();
 
-        mMediator.onUrlChanged();
+        mMediator.onUrlChanged(false);
         verify(mCookieControlsBridge, times(1)).updateWebContents(any(), any(), anyBoolean());
 
-        mMediator.onUrlChanged();
+        mMediator.onUrlChanged(false);
         verify(mCookieControlsBridge, times(1)).updateWebContents(any(), any(), anyBoolean());
 
         doReturn(NEW_TAB_ID).when(mTab).getId();
-        mMediator.onUrlChanged();
+        mMediator.onUrlChanged(false);
         verify(mCookieControlsBridge, times(2)).updateWebContents(any(), any(), anyBoolean());
     }
 
@@ -779,10 +687,10 @@ public final class StatusMediatorUnitTest {
 
         doReturn(CURRENT_TAB_ID).when(mTab).getId();
 
-        mMediator.onUrlChanged();
+        mMediator.onUrlChanged(false);
         verify(mCookieControlsBridge, times(1)).updateWebContents(any(), any(), anyBoolean());
 
-        mMediator.onUrlChanged();
+        mMediator.onUrlChanged(false);
         verify(mCookieControlsBridge, times(1)).updateWebContents(any(), any(), anyBoolean());
     }
 
@@ -795,16 +703,16 @@ public final class StatusMediatorUnitTest {
 
         doReturn(CURRENT_TAB_ID).when(mTab).getId();
 
-        mMediator.onUrlChanged();
+        mMediator.onUrlChanged(false);
         verify(mCookieControlsBridge, times(1)).updateWebContents(any(), any(), anyBoolean());
 
         // Tab crashed, need to update the web contents at next url change.
         mMediator.onTabCrashed();
-        mMediator.onUrlChanged();
+        mMediator.onUrlChanged(false);
         verify(mCookieControlsBridge, times(2)).updateWebContents(any(), any(), anyBoolean());
 
         // Subsequent url changes on the same tab should not trigger any web contents update.
-        mMediator.onUrlChanged();
+        mMediator.onUrlChanged(false);
         verify(mCookieControlsBridge, times(2)).updateWebContents(any(), any(), anyBoolean());
     }
 
@@ -816,7 +724,7 @@ public final class StatusMediatorUnitTest {
 
         Assert.assertEquals(mMediator.getCookieControlsBridge(), null);
 
-        mMediator.onUrlChanged();
+        mMediator.onUrlChanged(false);
 
         Assert.assertNotEquals(mMediator.getCookieControlsBridge(), null);
     }
@@ -830,7 +738,7 @@ public final class StatusMediatorUnitTest {
         doReturn(true).when(mProfile).isIncognitoBranded();
         doReturn(CURRENT_TAB_ID).when(mTab).getId();
 
-        mMediator.onUrlChanged();
+        mMediator.onUrlChanged(false);
         verify(mCookieControlsBridge, times(1))
                 .updateWebContents(any(), any(), /* isIncognitoBranded= */ eq(true));
     }
@@ -841,6 +749,25 @@ public final class StatusMediatorUnitTest {
         mMediator.setShowStatusView(false);
         Assert.assertFalse(mModel.get(StatusProperties.SHOW_STATUS_VIEW));
         mMediator.setShowStatusView(true);
+        Assert.assertTrue(mModel.get(StatusProperties.SHOW_STATUS_VIEW));
+    }
+
+    @Test
+    @SmallTest
+    public void hideViewForSecureOrigins() {
+        mMediator.updateVerboseStatus(ConnectionSecurityLevel.SECURE, false, false);
+        Assert.assertTrue(mModel.get(StatusProperties.SHOW_STATUS_VIEW));
+
+        mMediator.setShowStatusIconForSecureOrigins(false);
+        Assert.assertFalse(mModel.get(StatusProperties.SHOW_STATUS_VIEW));
+
+        mMediator.updateVerboseStatus(ConnectionSecurityLevel.WARNING, false, false);
+        Assert.assertTrue(mModel.get(StatusProperties.SHOW_STATUS_VIEW));
+
+        mMediator.updateVerboseStatus(ConnectionSecurityLevel.SECURE, false, false);
+        Assert.assertFalse(mModel.get(StatusProperties.SHOW_STATUS_VIEW));
+
+        mMediator.setShowStatusIconForSecureOrigins(true);
         Assert.assertTrue(mModel.get(StatusProperties.SHOW_STATUS_VIEW));
     }
 

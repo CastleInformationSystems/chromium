@@ -15,6 +15,7 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/ui/autofill/autofill_popup_controller.h"
 #include "chrome/browser/ui/autofill/autofill_popup_hide_helper.h"
+#include "chrome/browser/ui/autofill/autofill_popup_view.h"
 #include "chrome/browser/ui/autofill/next_idle_barrier.h"
 #include "chrome/browser/ui/autofill/popup_controller_common.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
@@ -23,7 +24,6 @@
 #include "components/autofill/core/browser/ui/popup_open_enums.h"
 #include "components/autofill/core/common/aliases.h"
 #include "content/public/browser/render_widget_host.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 
 namespace content {
 class WebContents;
@@ -74,7 +74,9 @@ class AutofillPopupControllerImpl : public AutofillPopupController,
 
   // AutofillSuggestionController:
   void OnSuggestionsChanged() override;
-  void AcceptSuggestion(int index) override;
+  void AcceptSuggestion(
+      int index,
+      AutofillMetrics::SuggestionAcceptedMethod accept_method) override;
   bool RemoveSuggestion(
       int list_index,
       AutofillMetrics::SingleEntryRemovalMethod removal_method) override;
@@ -82,14 +84,13 @@ class AutofillPopupControllerImpl : public AutofillPopupController,
   const std::vector<Suggestion>& GetSuggestions() const override;
   const Suggestion& GetSuggestionAt(int row) const override;
   FillingProduct GetMainFillingProduct() const override;
-  std::optional<AutofillClient::PopupScreenLocation> GetPopupScreenLocation()
-      const override;
   void Hide(SuggestionHidingReason reason) override;
   void ViewDestroyed() override;
   void Show(UiSessionId ui_session_id,
             std::vector<Suggestion> suggestions,
             AutofillSuggestionTriggerSource trigger_source,
-            AutoselectFirstSuggestion autoselect_first_suggestion) override;
+            AutoselectFirstSuggestion autoselect_first_suggestion,
+            AutofillSuggestionsIgnoreFocusLoss ignore_focus_loss) override;
   std::optional<UiSessionId> GetUiSessionId() const override;
   void SetKeepPopupOpenForTesting(bool keep_popup_open_for_testing) override;
   void UpdateDataListValues(base::span<const SelectOption> options) override;
@@ -150,6 +151,9 @@ class AutofillPopupControllerImpl : public AutofillPopupController,
   // Hides `view_` unless it is null and then deletes `this`.
   virtual void HideViewAndDie();
 
+  // Returns true if the suggestions are credit card suggestions.
+  bool HasCreditCardSuggestions() const;
+
  private:
   friend class AutofillPopupControllerImplTestApi;
   friend class AutofillSuggestionController;
@@ -171,9 +175,14 @@ class AutofillPopupControllerImpl : public AutofillPopupController,
   // the first preferred when recalculating the popup position.
   void OnSuggestionsChanged(bool prefer_prev_arrow_side);
 
+  // Returns the search bar configuration for the given `trigger_source`.
+  std::optional<AutofillPopupView::SearchBarConfig> GetSearchBarConfig(
+      AutofillSuggestionTriggerSource trigger_source) const;
+
   void UpdateFilteredSuggestions();
 
   UiSessionId ui_session_id_;
+  AutofillSuggestionsIgnoreFocusLoss ignore_focus_loss_{false};
   base::WeakPtr<content::WebContents> web_contents_;
   PopupControllerCommon controller_common_;
   base::WeakPtr<AutofillPopupView> view_;
@@ -200,10 +209,6 @@ class AutofillPopupControllerImpl : public AutofillPopupController,
   // quickly after a the popup view was shown (see the `show_threshold`
   // parameter of `AcceptSuggestion`).
   std::optional<NextIdleBarrier> barrier_for_accepting_;
-
-  // The time of the latest successful (the view is created and shown) `Show()`
-  // call.
-  std::optional<base::TimeTicks> shown_time_;
 
   // An override to suppress minimum show thresholds. It should only be set
   // during tests that cannot mock time (e.g. the autofill interactive

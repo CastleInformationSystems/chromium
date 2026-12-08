@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #ifndef CC_PAINT_PAINT_OP_WRITER_H_
 #define CC_PAINT_PAINT_OP_WRITER_H_
 
@@ -15,6 +10,7 @@
 #include <vector>
 
 #include "base/bits.h"
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/memory/aligned_memory.h"
 #include "base/memory/raw_ptr.h"
@@ -26,9 +22,10 @@
 #include "cc/paint/paint_op_buffer_serializer.h"
 #include "third_party/abseil-cpp/absl/container/inlined_vector.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
+#include "third_party/skia/include/core/SkPathTypes.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
 #include "third_party/skia/include/core/SkYUVAInfo.h"
-#include "third_party/skia/include/effects/SkGradientShader.h"
+#include "third_party/skia/include/effects/SkGradient.h"
 
 struct SkGainmapInfo;
 struct SkHighContrastConfig;
@@ -90,7 +87,7 @@ class CC_PAINT_EXPORT PaintOpWriter {
         size_(base::bits::AlignDown(size, kDefaultAlignment)),
         options_(options),
         enable_security_constraints_(enable_security_constraints) {
-    memory_end_ = memory_ + size_;
+    memory_end_ = UNSAFE_TODO(memory_ + size_);
     AssertAlignment(memory_, BufferAlignment());
   }
 
@@ -270,7 +267,7 @@ class CC_PAINT_EXPORT PaintOpWriter {
   void Write(SkYUVAInfo::Subsampling subsampling);
   void Write(const gpu::Mailbox& mailbox);
   void Write(const SkHighContrastConfig& config);
-  void Write(const SkGradientShader::Interpolation& interpolation);
+  void Write(const SkGradient::Interpolation& interpolation);
 
   // Shaders and filters need to know the current transform in order to lock in
   // the scale factor they will be evaluated at after deserialization. This is
@@ -305,6 +302,7 @@ class CC_PAINT_EXPORT PaintOpWriter {
   void Write(SkTileMode tile_mode) { WriteEnum(tile_mode); }
   void Write(SkFilterMode filter_mode) { WriteEnum(filter_mode); }
   void Write(SkMipmapMode mipmap_mode) { WriteEnum(mipmap_mode); }
+  void Write(SkPathFillType fill_type) { WriteEnum(fill_type); }
 
   void Write(bool data) { Write(static_cast<uint8_t>(data)); }
 
@@ -379,7 +377,8 @@ class CC_PAINT_EXPORT PaintOpWriter {
         [&] {
           static_assert(std::is_trivially_copyable_v<decltype(vals)>);
           reinterpret_cast<decltype(vals)*>(ptr)[0] = vals;
-          ptr += base::bits::AlignUp(sizeof(vals), kDefaultAlignment);
+          UNSAFE_TODO(ptr +=
+                      base::bits::AlignUp(sizeof(vals), kDefaultAlignment));
         }(),
         ...);
 
@@ -410,7 +409,7 @@ class CC_PAINT_EXPORT PaintOpWriter {
 
     reinterpret_cast<T*>(memory_)[0] = val;
 
-    memory_ += size;
+    UNSAFE_TODO(memory_ += size);
     AssertFieldAlignment();
   }
 
@@ -468,7 +467,7 @@ class CC_PAINT_EXPORT PaintOpWriter {
     size_t aligned_bytes =
         base::bits::AlignUp(bytes_written, kDefaultAlignment);
     DCHECK_LE(aligned_bytes, remaining_bytes());
-    memory_ += aligned_bytes;
+    UNSAFE_TODO(memory_ += aligned_bytes);
   }
   void EnsureBytes(size_t required_bytes) {
     if (remaining_bytes() < required_bytes) {

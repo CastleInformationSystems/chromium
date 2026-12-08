@@ -10,6 +10,8 @@
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/web/model/choose_file/choose_file_event.h"
+#import "ios/chrome/browser/web/model/choose_file/choose_file_event_holder.h"
+#import "ios/chrome/browser/web/model/choose_file/choose_file_tab_helper.h"
 #import "ios/web/public/test/fakes/fake_web_client.h"
 #import "ios/web/public/test/js_test_util.h"
 #import "ios/web/public/test/scoped_testing_web_client.h"
@@ -22,20 +24,41 @@
 
 namespace {
 // A page template that contains a file input in different states.
-const char kPageHtml[] = "<html><body>"
-                         "<input type=\"file\" id=\"choose_file\" "
-                         "ACCEPT_PLACEHOLDER MULTIPLE_PLACEHOLDER/>"
-                         "SET_FILE_PLACEHOLDER"
-                         "</body></html>";
+const char kPageHtml[] =
+    "<html><body>"
+    "<input type=\"file\" id=\"choose_file\" "
+    "ACCEPT_PLACEHOLDER MULTIPLE_PLACEHOLDER WEBKITDIRECTORY_PLACEHOLDER "
+    "CAPTURE_PLACEHOLDER/>"
+    "<script>"
+    "const input = document.getElementById(\"choose_file\");"
+    "SET_FILE_PLACEHOLDER"
+    "</script>"
+    "</body></html>";
+
+// A page template that contains a button which, when clicked, creates a file
+// input in different states and calls `click()` on it.
+const char kPageHtmlForSimulatedClick[] =
+    "<html><body>"
+    "<button id=\"choose_file\" onclick=\"createInput()\"/>Choose file</button>"
+    "<script>"
+    "function createInput() {"
+    "  const input = document.createElement('input');"
+    "  input.type = 'file';"
+    "  ACCEPT_PLACEHOLDER"
+    "  MULTIPLE_PLACEHOLDER"
+    "  WEBKITDIRECTORY_PLACEHOLDER"
+    "  CAPTURE_PLACEHOLDER"
+    "  SET_FILE_PLACEHOLDER"
+    "  input.click();"
+    "}"
+    "</script>"
+    "</body></html>";
 
 // A script that adds a dummy file to the input.
-const char kSetFileScript[] =
-    "<script>"
-    "f = new File([], \"bar\");"
-    "dt = new DataTransfer();"
-    "dt.items.add(f);"
-    "document.getElementById(\"choose_file\").files = dt.files;"
-    "</script>";
+const char kSetFileScript[] = "f = new File([], \"bar\");"
+                              "dt = new DataTransfer();"
+                              "dt.items.add(f);"
+                              "input.files = dt.files;";
 
 // A page with t normal (not file) button.
 const char kPageHtmlWithButton[] = "<html><body>"
@@ -43,11 +66,18 @@ const char kPageHtmlWithButton[] = "<html><body>"
                                    "</body></html>";
 }  // namespace
 
+struct FeatureParam {
+  bool test_simulated_click;
+};
+
 // Tests metrics are logged when tapping choose file input.
-class ChooseFileJavaScriptFeatureTest : public PlatformTest {
+class ChooseFileJavaScriptFeatureTest
+    : public testing::WithParamInterface<FeatureParam>,
+      public PlatformTest {
  protected:
   ChooseFileJavaScriptFeatureTest()
-      : web_client_(std::make_unique<web::FakeWebClient>()) {}
+      : web_client_(std::make_unique<web::FakeWebClient>()) {
+  }
 
   void SetUp() override {
     PlatformTest::SetUp();
@@ -59,9 +89,9 @@ class ChooseFileJavaScriptFeatureTest : public PlatformTest {
     web_state_->GetView();
     web_state_->SetKeepRenderProcessAlive(true);
 
-    ChooseFileJavaScriptFeature* feature =
-        ChooseFileJavaScriptFeature::GetInstance();
-    GetWebClient()->SetJavaScriptFeatures({feature});
+    ChooseFileTabHelper::CreateForWebState(web_state_.get());
+    java_script_feature_ = std::make_unique<ChooseFileJavaScriptFeature>();
+    GetWebClient()->SetJavaScriptFeatures({java_script_feature_.get()});
   }
 
   web::FakeWebClient* GetWebClient() {
@@ -73,24 +103,64 @@ class ChooseFileJavaScriptFeatureTest : public PlatformTest {
   void LoadHtml(bool has_multiple,
                 bool has_accept,
                 NSString* accept_value,
-                BOOL already_has_file) {
-    NSString* html = base::SysUTF8ToNSString(kPageHtml);
+                BOOL already_has_file,
+                bool has_webkitdirectory,
+                NSString* capture_value = nil) {
+    NSString* html = GetParam().test_simulated_click
+                         ? @(kPageHtmlForSimulatedClick)
+                         : @(kPageHtml);
     if (has_multiple) {
+      NSString* replacement = GetParam().test_simulated_click
+                                  ? @"input.setAttribute('multiple', true);"
+                                  : @"multiple";
       html = [html stringByReplacingOccurrencesOfString:@"MULTIPLE_PLACEHOLDER"
-                                             withString:@"multiple"];
+                                             withString:replacement];
     } else {
       html = [html stringByReplacingOccurrencesOfString:@"MULTIPLE_PLACEHOLDER"
                                              withString:@""];
     }
+    if (has_webkitdirectory) {
+      NSString* replacement =
+          GetParam().test_simulated_click
+              ? @"input.setAttribute('webkitdirectory', true);"
+              : @"webkitdirectory";
+      html = [html
+          stringByReplacingOccurrencesOfString:@"WEBKITDIRECTORY_PLACEHOLDER"
+                                    withString:replacement];
+    } else {
+      html = [html
+          stringByReplacingOccurrencesOfString:@"WEBKITDIRECTORY_PLACEHOLDER"
+                                    withString:@""];
+    }
     if (has_accept) {
+      NSString* replacement_template =
+          GetParam().test_simulated_click
+              ? @"input.setAttribute('accept', '%@');"
+              : @"accept=\"%@\"";
       html = [html
           stringByReplacingOccurrencesOfString:@"ACCEPT_PLACEHOLDER"
-                                    withString:[NSString stringWithFormat:
-                                                             @"accept=\"%@\"",
-                                                             accept_value]];
+                                    withString:[NSString
+                                                   stringWithFormat:
+                                                       replacement_template,
+                                                       accept_value]];
 
     } else {
       html = [html stringByReplacingOccurrencesOfString:@"ACCEPT_PLACEHOLDER"
+                                             withString:@""];
+    }
+    if (capture_value) {
+      NSString* replacement_template =
+          GetParam().test_simulated_click
+              ? @"input.setAttribute('capture', '%@');"
+              : @"capture=\"%@\"";
+      html = [html
+          stringByReplacingOccurrencesOfString:@"CAPTURE_PLACEHOLDER"
+                                    withString:[NSString
+                                                   stringWithFormat:
+                                                       replacement_template,
+                                                       capture_value]];
+    } else {
+      html = [html stringByReplacingOccurrencesOfString:@"CAPTURE_PLACEHOLDER"
                                              withString:@""];
     }
     if (already_has_file) {
@@ -104,6 +174,8 @@ class ChooseFileJavaScriptFeatureTest : public PlatformTest {
     web::test::LoadHtml(html, web_state());
   }
 
+  base::test::ScopedFeatureList feature_list_;
+  std::unique_ptr<ChooseFileJavaScriptFeature> java_script_feature_;
   web::ScopedTestingWebClient web_client_;
   web::WebTaskEnvironment task_environment_;
   std::unique_ptr<TestProfileIOS> profile_;
@@ -112,7 +184,7 @@ class ChooseFileJavaScriptFeatureTest : public PlatformTest {
 
 // Tests that metrics are logged with correct bucket when tapping on an input
 // file. One case for each bucket.
-TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLogging) {
+TEST_P(ChooseFileJavaScriptFeatureTest, TestMetricsLogging) {
   // See definitions of ChooseFileAccept enum in
   // choose_file_javascript_feature.mm for the order and values.
   NSArray* accept_attributes = @[
@@ -124,30 +196,36 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLogging) {
   for (int accept_index = 0; accept_index < 9; accept_index++) {
     for (int multiple_index = 0; multiple_index < 2; multiple_index++) {
       for (int has_file_index = 0; has_file_index < 2; has_file_index++) {
-        base::HistogramTester histogram_tester;
-        LoadHtml([bool_attributes[multiple_index] boolValue], true,
-                 accept_attributes[accept_index],
-                 [bool_attributes[has_file_index] boolValue]);
-        ASSERT_TRUE(
-            web::test::TapWebViewElementWithId(web_state(), "choose_file"));
-        histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
-        histogram_tester.ExpectBucketCount(
-            "IOS.Web.FileInput.Clicked", 2 * accept_index + multiple_index, 1);
-        histogram_tester.ExpectTotalCount("IOS.Web.FileInput.ContentState", 1);
-        histogram_tester.ExpectBucketCount("IOS.Web.FileInput.ContentState",
-                                           2 * multiple_index + has_file_index,
-                                           1);
+        for (int webkitdirectory_index = 0; webkitdirectory_index < 2;
+             webkitdirectory_index++) {
+          base::HistogramTester histogram_tester;
+          LoadHtml([bool_attributes[multiple_index] boolValue], true,
+                   accept_attributes[accept_index],
+                   [bool_attributes[has_file_index] boolValue],
+                   [bool_attributes[webkitdirectory_index] boolValue]);
+          ASSERT_TRUE(
+              web::test::TapWebViewElementWithId(web_state(), "choose_file"));
+          histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
+          histogram_tester.ExpectBucketCount("IOS.Web.FileInput.Clicked",
+                                             2 * accept_index + multiple_index,
+                                             1);
+          histogram_tester.ExpectTotalCount("IOS.Web.FileInput.ContentState",
+                                            1);
+          histogram_tester.ExpectBucketCount(
+              "IOS.Web.FileInput.ContentState",
+              2 * multiple_index + has_file_index, 1);
+        }
       }
     }
   }
 }
 
 // Extra test cases for metrics logging that test corner cases.
-TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
+TEST_P(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
   base::HistogramTester histogram_tester;
   int total_count = 0;
   // No accept, no multiple
-  LoadHtml(false, false, @"", false);
+  LoadHtml(false, false, @"", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -155,7 +233,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kNoAccept*/ 0, 1);
 
   // No accept, multiple
-  LoadHtml(true, false, @"", false);
+  LoadHtml(true, false, @"", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -163,7 +241,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kNoAcceptMultiple*/ 1, 1);
 
   // Multiple empty
-  LoadHtml(false, true, @",,,  ,  ,", false);
+  LoadHtml(false, true, @",,,  ,  ,", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -171,7 +249,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kNoAccept*/ 0, 2);
 
   // Image extension with a dot
-  LoadHtml(false, true, @".png", false);
+  LoadHtml(false, true, @".png", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -179,7 +257,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kImageAccept*/ 6, 1);
 
   // Image extension without a dot
-  LoadHtml(false, true, @"jpg", false);
+  LoadHtml(false, true, @"jpg", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -187,7 +265,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kImageAccept*/ 6, 2);
 
   // Image mime
-  LoadHtml(false, true, @"image/png", false);
+  LoadHtml(false, true, @"image/png", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -195,7 +273,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kImageAccept*/ 6, 3);
 
   // Generic Image mime
-  LoadHtml(false, true, @"image/*", false);
+  LoadHtml(false, true, @"image/*", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -203,7 +281,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kImageAccept*/ 6, 4);
 
   // Two Image types
-  LoadHtml(false, true, @"png, jpg", false);
+  LoadHtml(false, true, @"png, jpg", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -211,7 +289,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kImageAccept*/ 6, 5);
 
   // Video with spaces
-  LoadHtml(false, true, @"  .mp4  ", false);
+  LoadHtml(false, true, @"  .mp4  ", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -219,7 +297,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kVideoAccept*/ 8, 1);
 
   // Audio without dot
-  LoadHtml(false, true, @"mp3", false);
+  LoadHtml(false, true, @"mp3", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -227,7 +305,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kAudioAccept*/ 10, 1);
 
   // Archive
-  LoadHtml(false, true, @"zip , rar ", false);
+  LoadHtml(false, true, @"zip , rar ", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -235,7 +313,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
                                      /*kArchiveAccept*/ 12, 1);
 
   // Unknown and image
-  LoadHtml(false, true, @"unknown, jpg", false);
+  LoadHtml(false, true, @"unknown, jpg", false, false);
   total_count++;
   ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", total_count);
@@ -244,7 +322,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestMetricsLoggingExtra) {
 }
 
 // Tests that no metrics are logged when tapping on a normal button.
-TEST_F(ChooseFileJavaScriptFeatureTest, TestNoMetricsLoggingOnButtonClick) {
+TEST_P(ChooseFileJavaScriptFeatureTest, TestNoMetricsLoggingOnButtonClick) {
   base::HistogramTester histogram_tester;
   web::test::LoadHtml(base::SysUTF8ToNSString(kPageHtmlWithButton),
                       web_state());
@@ -253,64 +331,93 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestNoMetricsLoggingOnButtonClick) {
 }
 
 // Tests that no metrics are logged when tapping on a normal button.
-TEST_F(ChooseFileJavaScriptFeatureTest, TestInvalidPayload) {
+TEST_P(ChooseFileJavaScriptFeatureTest, TestInvalidPayload) {
   base::HistogramTester histogram_tester;
   web::test::LoadHtml(base::SysUTF8ToNSString(kPageHtmlWithButton),
                       web_state());
-  // Test synchronisation
   web::test::ExecuteJavaScriptForFeature(
       web_state_.get(),
       @"window.webkit.messageHandlers['ChooseFileHandler'].postMessage("
-      @"{'acceptType':0,'hasMultiple':true,'hasSelectedFile':false});",
-      ChooseFileJavaScriptFeature::GetInstance());
+      @"{'acceptType':0,'hasMultiple':true,'hasSelectedFile':false,"
+      @"'hasWebkitdirectory':false, 'capture': 0});",
+      java_script_feature_.get());
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
 
   web::test::ExecuteJavaScriptForFeature(
       web_state_.get(),
       @"window.webkit.messageHandlers['ChooseFileHandler'].postMessage({});",
-      ChooseFileJavaScriptFeature::GetInstance());
+      java_script_feature_.get());
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
 
   web::test::ExecuteJavaScriptForFeature(
       web_state_.get(),
       @"window.webkit.messageHandlers['ChooseFileHandler'].postMessage("
-      @"{'acceptType':-2, 'hasMultiple':true,'hasSelectedFile':false});",
-      ChooseFileJavaScriptFeature::GetInstance());
+      @"{'acceptType':-2, 'hasMultiple':true,'hasSelectedFile':false, "
+      @"'capture': 0});",
+      java_script_feature_.get());
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
 
   web::test::ExecuteJavaScriptForFeature(
       web_state_.get(),
       @"window.webkit.messageHandlers['ChooseFileHandler'].postMessage("
-      @"{'acceptType':37, 'hasMultiple':true,'hasSelectedFile':false});",
-      ChooseFileJavaScriptFeature::GetInstance());
+      @"{'acceptType':37, 'hasMultiple':true,'hasSelectedFile':false, "
+      @"'capture': 0});",
+      java_script_feature_.get());
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
 
   web::test::ExecuteJavaScriptForFeature(
       web_state_.get(),
       @"window.webkit.messageHandlers['ChooseFileHandler'].postMessage("
-      @"{'acceptType':'invalid', 'hasMultiple':true,'hasSelectedFile':false});",
-      ChooseFileJavaScriptFeature::GetInstance());
+      @"{'acceptType':'invalid', 'hasMultiple':true,'hasSelectedFile':false, "
+      @"'capture': 0});",
+      java_script_feature_.get());
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
 
   web::test::ExecuteJavaScriptForFeature(
       web_state_.get(),
       @"window.webkit.messageHandlers['ChooseFileHandler'].postMessage("
-      @"{'missing':'invalid', 'hasMultiple':true,'hasSelectedFile':false});",
-      ChooseFileJavaScriptFeature::GetInstance());
+      @"{'missing':'invalid', 'hasMultiple':true,'hasSelectedFile':false, "
+      @"'capture': 0});",
+      java_script_feature_.get());
+  histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
+
+  web::test::ExecuteJavaScriptForFeature(
+      web_state_.get(),
+      @"window.webkit.messageHandlers['ChooseFileHandler'].postMessage("
+      @"{'acceptType':0,'hasMultiple':true,'hasSelectedFile':false,"
+      @"'hasWebkitdirectory':false, 'capture': -1});",
+      java_script_feature_.get());
+  histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
+
+  web::test::ExecuteJavaScriptForFeature(
+      web_state_.get(),
+      @"window.webkit.messageHandlers['ChooseFileHandler'].postMessage("
+      @"{'acceptType':0,'hasMultiple':true,'hasSelectedFile':false,"
+      @"'hasWebkitdirectory':false, 'capture': 3});",
+      java_script_feature_.get());
+  histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
+
+  web::test::ExecuteJavaScriptForFeature(
+      web_state_.get(),
+      @"window.webkit.messageHandlers['ChooseFileHandler'].postMessage("
+      @"{'acceptType':0,'hasMultiple':true,'hasSelectedFile':false,"
+      @"'hasWebkitdirectory':false, 'capture': 'invalid'});",
+      java_script_feature_.get());
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 1);
 
   // Test synchronisation
   web::test::ExecuteJavaScriptForFeature(
       web_state_.get(),
       @"window.webkit.messageHandlers['ChooseFileHandler'].postMessage("
-      @"{'acceptType':0,'hasMultiple':true,'hasSelectedFile':false});",
-      ChooseFileJavaScriptFeature::GetInstance());
+      @"{'acceptType':0,'hasMultiple':true,'hasSelectedFile':false,"
+      @"'hasWebkitdirectory':false, 'capture': 0});",
+      java_script_feature_.get());
   histogram_tester.ExpectTotalCount("IOS.Web.FileInput.Clicked", 2);
 }
 
 // Tests that `ResetLastChooseFileEvent()` returns the expected file extensions
 // and resets the last event.
-TEST_F(ChooseFileJavaScriptFeatureTest,
+TEST_P(ChooseFileJavaScriptFeatureTest,
        TestResetLastChooseFileEventFileExtensions) {
   base::test::ScopedFeatureList feature_list(kIOSChooseFromDrive);
   const std::map<std::string, std::vector<std::string>>
@@ -335,20 +442,22 @@ TEST_F(ChooseFileJavaScriptFeatureTest,
        accept_attributes_file_extensions) {
     for (const auto& multiple_attribute : bool_attributes) {
       for (const auto& has_file_attributes : bool_attributes) {
-        const bool has_accept = accept_attribute.empty() == false;
-        LoadHtml(multiple_attribute, has_accept, @(accept_attribute.c_str()),
-                 has_file_attributes);
-        ASSERT_TRUE(
-            web::test::TapWebViewElementWithId(web_state(), "choose_file"));
-        const std::optional<ChooseFileEvent> event =
-            ChooseFileJavaScriptFeature::GetInstance()
-                ->ResetLastChooseFileEvent();
-        ASSERT_TRUE(event.has_value());
-        EXPECT_EQ(expected_file_extensions, event->accept_file_extensions);
-        EXPECT_EQ(multiple_attribute, event->allow_multiple_files);
-        EXPECT_EQ(has_file_attributes, event->has_selected_file);
-        EXPECT_FALSE(ChooseFileJavaScriptFeature::GetInstance()
-                         ->ResetLastChooseFileEvent());
+        for (const auto& only_allow_directory : bool_attributes) {
+          const bool has_accept = accept_attribute.empty() == false;
+          LoadHtml(multiple_attribute, has_accept, @(accept_attribute.c_str()),
+                   has_file_attributes, only_allow_directory);
+          ASSERT_TRUE(
+              web::test::TapWebViewElementWithId(web_state(), "choose_file"));
+          const std::optional<ChooseFileEvent> event =
+              ChooseFileEventHolder::GetInstance()->ResetLastChooseFileEvent();
+          ASSERT_TRUE(event.has_value());
+          EXPECT_EQ(expected_file_extensions, event->accept_file_extensions);
+          EXPECT_EQ(multiple_attribute, event->allow_multiple_files);
+          EXPECT_EQ(only_allow_directory, event->only_allow_directory);
+          EXPECT_EQ(has_file_attributes, event->has_selected_file);
+          EXPECT_FALSE(
+              ChooseFileEventHolder::GetInstance()->ResetLastChooseFileEvent());
+        }
       }
     }
   }
@@ -356,7 +465,7 @@ TEST_F(ChooseFileJavaScriptFeatureTest,
 
 // Tests that `ResetLastChooseFileEvent()` returns the expected MIME types and
 // resets the last event.
-TEST_F(ChooseFileJavaScriptFeatureTest, TestResetLastChooseFileEventMimeTypes) {
+TEST_P(ChooseFileJavaScriptFeatureTest, TestResetLastChooseFileEventMimeTypes) {
   base::test::ScopedFeatureList feature_list(kIOSChooseFromDrive);
   const std::map<std::string, std::vector<std::string>>
       accept_attributes_mime_types = {
@@ -383,21 +492,85 @@ TEST_F(ChooseFileJavaScriptFeatureTest, TestResetLastChooseFileEventMimeTypes) {
        accept_attributes_mime_types) {
     for (const auto& multiple_attribute : bool_attributes) {
       for (const auto& has_file_attributes : bool_attributes) {
-        const bool has_accept = accept_attribute.empty() == false;
-        LoadHtml(multiple_attribute, has_accept, @(accept_attribute.c_str()),
-                 has_file_attributes);
-        ASSERT_TRUE(
-            web::test::TapWebViewElementWithId(web_state(), "choose_file"));
-        const std::optional<ChooseFileEvent> event =
-            ChooseFileJavaScriptFeature::GetInstance()
-                ->ResetLastChooseFileEvent();
-        ASSERT_TRUE(event.has_value());
-        EXPECT_EQ(expected_mime_types, event->accept_mime_types);
-        EXPECT_EQ(multiple_attribute, event->allow_multiple_files);
-        EXPECT_EQ(has_file_attributes, event->has_selected_file);
-        EXPECT_FALSE(ChooseFileJavaScriptFeature::GetInstance()
-                         ->ResetLastChooseFileEvent());
+        for (const auto& only_allow_directory : bool_attributes) {
+          const bool has_accept = accept_attribute.empty() == false;
+          LoadHtml(multiple_attribute, has_accept, @(accept_attribute.c_str()),
+                   has_file_attributes, only_allow_directory);
+          ASSERT_TRUE(
+              web::test::TapWebViewElementWithId(web_state(), "choose_file"));
+          const std::optional<ChooseFileEvent> event =
+              ChooseFileEventHolder::GetInstance()->ResetLastChooseFileEvent();
+          ASSERT_TRUE(event.has_value());
+          EXPECT_EQ(expected_mime_types, event->accept_mime_types);
+          EXPECT_EQ(multiple_attribute, event->allow_multiple_files);
+          EXPECT_EQ(only_allow_directory, event->only_allow_directory);
+          EXPECT_EQ(has_file_attributes, event->has_selected_file);
+          EXPECT_FALSE(
+              ChooseFileEventHolder::GetInstance()->ResetLastChooseFileEvent());
+        }
       }
     }
   }
 }
+
+// Tests that `ResetLastChooseFileEvent()` returns the expected event and resets
+// it when `kIOSCustomFileUploadMenu` is enabled.
+TEST_P(ChooseFileJavaScriptFeatureTest,
+       TestResetLastChooseFileEventCustomMenu) {
+  base::test::ScopedFeatureList feature_list(kIOSCustomFileUploadMenu);
+  ChooseFileTabHelper* tab_helper =
+      ChooseFileTabHelper::FromWebState(web_state());
+
+  for (const bool only_allow_directory : {false, true}) {
+    LoadHtml(/*has_multiple=*/true, /*has_accept=*/true, @".jpg",
+             /*already_has_file=*/true, only_allow_directory);
+    ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
+
+    EXPECT_FALSE(
+        ChooseFileEventHolder::GetInstance()->HasLastChooseFileEvent());
+    EXPECT_TRUE(tab_helper->HasLastChooseFileEvent());
+    const std::optional<ChooseFileEvent> event =
+        tab_helper->ResetLastChooseFileEvent();
+    ASSERT_TRUE(event.has_value());
+    EXPECT_EQ(std::vector<std::string>{".jpg"}, event->accept_file_extensions);
+    EXPECT_EQ(true, event->allow_multiple_files);
+    EXPECT_EQ(only_allow_directory, event->only_allow_directory);
+    EXPECT_EQ(true, event->has_selected_file);
+    EXPECT_FALSE(tab_helper->HasLastChooseFileEvent());
+  }
+}
+
+// Tests that `ResetLastChooseFileEvent()` returns the expected capture type and
+// resets the last event.
+TEST_P(ChooseFileJavaScriptFeatureTest, TestResetLastChooseFileEventCapture) {
+  base::test::ScopedFeatureList feature_list(kIOSChooseFromDrive);
+  const std::map<std::optional<std::string>, ChooseFileCaptureType>
+      capture_attributes_capture_types = {
+          {std::nullopt, ChooseFileCaptureType::kNone},
+          {"", ChooseFileCaptureType::kEnvironment},
+          {"user", ChooseFileCaptureType::kUser},
+          {"environment", ChooseFileCaptureType::kEnvironment},
+          {"invalid", ChooseFileCaptureType::kEnvironment},
+      };
+
+  for (const auto& [capture_attribute, expected_capture_type] :
+       capture_attributes_capture_types) {
+    LoadHtml(
+        /*has_multiple=*/false, /*has_accept=*/false, @"",
+        /*already_has_file=*/false, /*has_webkitdirectory=*/false,
+        capture_attribute ? base::SysUTF8ToNSString(*capture_attribute) : nil);
+    ASSERT_TRUE(web::test::TapWebViewElementWithId(web_state(), "choose_file"));
+    const std::optional<ChooseFileEvent> event =
+        ChooseFileEventHolder::GetInstance()->ResetLastChooseFileEvent();
+    ASSERT_TRUE(event.has_value());
+    EXPECT_EQ(expected_capture_type, event->capture);
+    EXPECT_FALSE(
+        ChooseFileEventHolder::GetInstance()->ResetLastChooseFileEvent());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    /* No InstantiationName */,
+    ChooseFileJavaScriptFeatureTest,
+    testing::Values(FeatureParam{/* test_simulated_click= */ false},
+                    FeatureParam{/* test_simulated_click= */ true}));

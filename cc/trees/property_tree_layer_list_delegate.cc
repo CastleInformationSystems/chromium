@@ -50,6 +50,7 @@ void PropertyTreeLayerListDelegate::UpdatePropertyTreesIfNeeded() {
 void PropertyTreeLayerListDelegate::UpdateScrollOffsetFromImpl(
     const ElementId& id,
     const gfx::Vector2dF& delta,
+    ScrollSourceType type,
     const std::optional<TargetSnapAreaElementIds>& snap_target_ids) {
   auto& scroll_tree = host()->property_trees()->scroll_tree_mutable();
   auto new_offset = scroll_tree.current_scroll_offset(id) + delta;
@@ -70,10 +71,10 @@ void PropertyTreeLayerListDelegate::UpdateScrollOffsetFromImpl(
     TransformTree& transform_tree =
         host()->property_trees()->transform_tree_mutable();
     auto* transform_node = transform_tree.Node(scroll_node->transform_id);
-    if (transform_node && transform_node->scroll_offset != new_offset) {
-      transform_node->scroll_offset = new_offset;
+    if (transform_node && transform_node->scroll_offset() != new_offset) {
+      transform_node->SetScrollOffset(new_offset, DamageReason::kUntracked);
       transform_node->needs_local_transform_update = true;
-      transform_node->transform_changed = true;
+      transform_node->SetTransformChanged(DamageReason::kUntracked);
       transform_tree.set_needs_update(true);
 
       // If the scroll was realized on the compositor, then its transform node
@@ -92,7 +93,7 @@ void PropertyTreeLayerListDelegate::UpdateScrollOffsetFromImpl(
     host()->SetNeedsUpdateLayers();
   }
 
-  scroll_tree.NotifyDidCompositorScroll(id, new_offset, snap_target_ids);
+  scroll_tree.NotifyDidCompositorScroll(id, new_offset, type, snap_target_ids);
 }
 
 void PropertyTreeLayerListDelegate::OnAnimateLayers() {

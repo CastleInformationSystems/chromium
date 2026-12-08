@@ -507,7 +507,6 @@ void CameraEffectsController::SetBackgroundImageFromContent(
       << "Can't use an image that is larger than 30M as a background";
 
   // Write images to disk;
-  // TODO(b/321122378) remove unnecessary copy of SeaPenImage.
   blocking_task_runner_->PostTaskAndReplyWithResult(
       FROM_HERE,
       base::BindOnce(&WriteImageToBackgroundDir, camera_background_img_dir_,
@@ -925,12 +924,6 @@ void CameraEffectsController::SetCameraEffects(
 
   // Update effects config with settings from feature flags.
   config->segmentation_model = GetSegmentationModelType();
-  double intensity = GetFieldTrialParamByFeatureAsDouble(
-      ash::features::kVcLightIntensity, "light_intensity", -1.0);
-  // Only set if its overridden by flags, otherwise use default from lib.
-  if (intensity > 0.0) {
-    config->light_intensity = intensity;
-  }
 
   config->segmentation_inference_backend =
       GetInferenceBackend(ash::features::kVcSegmentationInferenceBackend);

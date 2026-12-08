@@ -2,15 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/modules/webcodecs/audio_data.h"
 
 #include <optional>
 
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "media/base/audio_sample_types.h"
 #include "media/base/test_helpers.h"
@@ -50,20 +46,25 @@ class AudioDataTest : public testing::Test {
  protected:
   void VerifyPlanarData(float* data, float start_value, int count) {
     for (int i = 0; i < count; ++i)
-      ASSERT_NEAR(data[i], start_value + i * kIncrement, kEpsilon) << "i=" << i;
+      UNSAFE_TODO(ASSERT_NEAR(data[i], start_value + i * kIncrement, kEpsilon))
+          << "i=" << i;
   }
 
   AllowSharedBufferSource* CreateDefaultData() {
     return CreateCustomData(kChannels, kFrames);
   }
 
+  float GetCustomValue(int index, int frame, int channels) {
+    return static_cast<float>((index + frame * channels) * kIncrement);
+  }
+
   AllowSharedBufferSource* CreateCustomData(int channels, int frames) {
     auto* buffer = DOMArrayBuffer::Create(channels * frames, sizeof(float));
     for (int ch = 0; ch < channels; ++ch) {
       float* plane_start =
-          reinterpret_cast<float*>(buffer->Data()) + ch * frames;
+          UNSAFE_TODO(reinterpret_cast<float*>(buffer->Data()) + ch * frames);
       for (int i = 0; i < frames; ++i) {
-        plane_start[i] = static_cast<float>((i + ch * frames) * kIncrement);
+        UNSAFE_TODO(plane_start[i]) = GetCustomValue(i, frames, ch);
       }
     }
     return MakeGarbageCollected<AllowSharedBufferSource>(buffer);
@@ -76,7 +77,7 @@ class AudioDataTest : public testing::Test {
     audio_data_init->setNumberOfChannels(kChannels);
     audio_data_init->setNumberOfFrames(kFrames);
     audio_data_init->setSampleRate(kSampleRate);
-    audio_data_init->setFormat("f32-planar");
+    audio_data_init->setFormat(V8AudioSampleFormat::Enum::kF32Planar);
     return audio_data_init;
   }
 
@@ -141,7 +142,7 @@ TEST_F(AudioDataTest, ConstructFromMediaBuffer) {
 
   auto* frame = MakeGarbageCollected<AudioData>(media_buffer);
 
-  EXPECT_EQ(frame->format(), "s16");
+  EXPECT_EQ(frame->format(), V8AudioSampleFormat::Enum::kS16);
   EXPECT_EQ(frame->sampleRate(), static_cast<uint32_t>(kSampleRate));
   EXPECT_EQ(frame->numberOfFrames(), static_cast<uint32_t>(kFrames));
   EXPECT_EQ(frame->numberOfChannels(), static_cast<uint32_t>(kChannels));
@@ -172,7 +173,7 @@ TEST_F(AudioDataTest, ConstructFromAudioDataInit) {
   auto* frame = MakeGarbageCollected<AudioData>(
       scope.GetScriptState(), audio_data_init, scope.GetExceptionState());
 
-  EXPECT_EQ(frame->format(), "f32-planar");
+  EXPECT_EQ(frame->format(), V8AudioSampleFormat::Enum::kF32Planar);
   EXPECT_EQ(frame->sampleRate(), static_cast<uint32_t>(kSampleRate));
   EXPECT_EQ(frame->numberOfFrames(), static_cast<uint32_t>(kFrames));
   EXPECT_EQ(frame->numberOfChannels(), static_cast<uint32_t>(kChannels));
@@ -191,7 +192,7 @@ TEST_F(AudioDataTest, ConstructFromAudioDataInit_HighChannelCount) {
   auto* frame = MakeGarbageCollected<AudioData>(
       scope.GetScriptState(), audio_data_init, scope.GetExceptionState());
 
-  EXPECT_EQ(frame->format(), "f32-planar");
+  EXPECT_EQ(frame->format(), V8AudioSampleFormat::Enum::kF32Planar);
   EXPECT_EQ(frame->sampleRate(), static_cast<uint32_t>(kSampleRate));
   EXPECT_EQ(frame->numberOfFrames(), static_cast<uint32_t>(kFrames));
   EXPECT_EQ(frame->numberOfChannels(),
@@ -301,7 +302,7 @@ TEST_F(AudioDataTest, TransferBuffer) {
   audio_data_init->setNumberOfChannels(1);
   audio_data_init->setNumberOfFrames(static_cast<uint32_t>(data.size()));
   audio_data_init->setSampleRate(kSampleRate);
-  audio_data_init->setFormat("u8");
+  audio_data_init->setFormat(V8AudioSampleFormat::Enum::kU8);
   HeapVector<Member<DOMArrayBuffer>> transfer;
   transfer.push_back(Member<DOMArrayBuffer>(buffer));
   audio_data_init->setTransfer(std::move(transfer));
@@ -309,7 +310,7 @@ TEST_F(AudioDataTest, TransferBuffer) {
   auto* audio_data = MakeGarbageCollected<AudioData>(
       scope.GetScriptState(), audio_data_init, scope.GetExceptionState());
 
-  EXPECT_EQ(audio_data->format(), "u8");
+  EXPECT_EQ(audio_data->format(), V8AudioSampleFormat::Enum::kU8);
   EXPECT_EQ(audio_data->numberOfFrames(), data.size());
   EXPECT_EQ(audio_data->numberOfChannels(), 1u);
 
@@ -343,7 +344,7 @@ TEST_F(AudioDataTest, FailToTransferUnAlignedBuffer) {
   audio_data_init->setNumberOfChannels(1);
   audio_data_init->setNumberOfFrames(frames);
   audio_data_init->setSampleRate(kSampleRate);
-  audio_data_init->setFormat("s32");
+  audio_data_init->setFormat(V8AudioSampleFormat::Enum::kS32);
   HeapVector<Member<DOMArrayBuffer>> transfer;
   transfer.push_back(Member<DOMArrayBuffer>(buffer));
   audio_data_init->setTransfer(std::move(transfer));
@@ -361,6 +362,46 @@ TEST_F(AudioDataTest, FailToTransferUnAlignedBuffer) {
   // Even though we copied the data, the buffer still needs to be aligned.
   EXPECT_TRUE(buffer->IsDetached());
   EXPECT_EQ(allocations_size, frames * sizeof(int32_t));
+}
+
+TEST_F(AudioDataTest, CopyTo_UnalignedConversion) {
+  V8TestingScope scope;
+
+  // Create F32Planar AudioData.
+  auto* frame =
+      CreateDefaultAudioData(scope.GetScriptState(), scope.GetExceptionState());
+
+  // Copy to S16 interleaved format. Needs conversion (F32 -> S16).
+  auto* options = AudioDataCopyToOptions::Create();
+  options->setFormat(V8AudioSampleFormat::Enum::kS16);
+
+  const uint32_t total_samples = kChannels * kFrames;
+  const uint32_t dest_size_bytes = total_samples * sizeof(int16_t);
+
+  // Unaligned destination for S16 (2 bytes). Offset of 1 byte is enough.
+  DOMArrayBuffer* buffer = DOMArrayBuffer::Create(dest_size_bytes + 1, 1);
+  auto* view = DOMDataView::Create(buffer, 1, dest_size_bytes);
+  auto* dest = MakeGarbageCollected<AllowSharedBufferSource>(
+      MaybeShared<DOMArrayBufferView>(view));
+
+  frame->copyTo(dest, options, scope.GetExceptionState());
+  EXPECT_FALSE(scope.GetExceptionState().HadException())
+      << scope.GetExceptionState().Message();
+
+  // Verify the data.
+  std::vector<int16_t> actual_data(total_samples);
+  base::as_writable_byte_span(actual_data)
+      .copy_from_nonoverlapping(AsSpan<uint8_t>(dest));
+
+  for (int i = 0; i < kFrames; ++i) {
+    for (int ch = 0; ch < kChannels; ++ch) {
+      float original_value = GetCustomValue(i, kFrames, ch);
+      int16_t expected_value =
+          media::SignedInt16SampleTypeTraits::FromFloat(original_value);
+      EXPECT_EQ(actual_data[i * kChannels + ch], expected_value)
+          << "i=" << i << ", ch=" << ch;
+    }
+  }
 }
 
 TEST_F(AudioDataTest, CopyTo_Offset) {
@@ -453,7 +494,7 @@ TEST_F(AudioDataTest, Interleaved) {
 
   auto* frame = MakeGarbageCollected<AudioData>(media_buffer);
 
-  EXPECT_EQ("s16", frame->format());
+  EXPECT_EQ(V8AudioSampleFormat::Enum::kS16, frame->format());
 
   auto* options = CreateCopyToOptions(/*index=*/1, kOffset, kPartialFrameCount);
 
@@ -496,33 +537,43 @@ TEST_F(AudioDataTest, Interleaved) {
     int block_index = i * kInterleavedChannels;
     int16_t base_value = kOffset + i;
 
-    EXPECT_EQ(copy[block_index], base_value);                    // channel 0
-    EXPECT_EQ(copy[block_index + 1], base_value + kFrames);      // channel 1
-    EXPECT_EQ(copy[block_index + 2], base_value + 2 * kFrames);  // channel 2
+    UNSAFE_TODO(EXPECT_EQ(copy[block_index], base_value));  // channel 0
+    UNSAFE_TODO(
+        EXPECT_EQ(copy[block_index + 1], base_value + kFrames));  // channel 1
+    UNSAFE_TODO(EXPECT_EQ(copy[block_index + 2],
+                          base_value + 2 * kFrames));  // channel 2
   }
 }
 
 struct U8Traits {
-  static constexpr std::string Format = "u8";
-  static constexpr std::string PlanarFormat = "u8-planar";
+  static constexpr V8AudioSampleFormat::Enum Format =
+      V8AudioSampleFormat::Enum::kU8;
+  static constexpr V8AudioSampleFormat::Enum PlanarFormat =
+      V8AudioSampleFormat::Enum::kU8Planar;
   using Traits = media::UnsignedInt8SampleTypeTraits;
 };
 
 struct S16Traits {
-  static constexpr std::string Format = "s16";
-  static constexpr std::string PlanarFormat = "s16-planar";
+  static constexpr V8AudioSampleFormat::Enum Format =
+      V8AudioSampleFormat::Enum::kS16;
+  static constexpr V8AudioSampleFormat::Enum PlanarFormat =
+      V8AudioSampleFormat::Enum::kS16Planar;
   using Traits = media::SignedInt16SampleTypeTraits;
 };
 
 struct S32Traits {
-  static constexpr std::string Format = "s32";
-  static constexpr std::string PlanarFormat = "s32-planar";
+  static constexpr V8AudioSampleFormat::Enum Format =
+      V8AudioSampleFormat::Enum::kS32;
+  static constexpr V8AudioSampleFormat::Enum PlanarFormat =
+      V8AudioSampleFormat::Enum::kS32Planar;
   using Traits = media::SignedInt32SampleTypeTraits;
 };
 
 struct F32Traits {
-  static constexpr std::string Format = "f32";
-  static constexpr std::string PlanarFormat = "f32-planar";
+  static constexpr V8AudioSampleFormat::Enum Format =
+      V8AudioSampleFormat::Enum::kF32;
+  static constexpr V8AudioSampleFormat::Enum PlanarFormat =
+      V8AudioSampleFormat::Enum::kF32Planar;
   using Traits = media::Float32SampleTypeTraits;
 };
 
@@ -531,7 +582,8 @@ struct ConversionConfig {
   using From = SourceTraits;
   using To = TargetTraits;
   static std::string config_name() {
-    return From::Format + "_to_" + To::Format;
+    return std::string(V8AudioSampleFormat(From::Format).AsCStr()) + "_to_" +
+           std::string(V8AudioSampleFormat(To::Format).AsCStr());
   }
 };
 
@@ -539,14 +591,14 @@ template <typename TestConfig>
 class AudioDataConversionTest : public testing::Test {
  protected:
   AudioDataInit* CreateAudioDataInit(AllowSharedBufferSource* data,
-                                     std::string format) {
+                                     V8AudioSampleFormat::Enum format) {
     auto* audio_data_init = AudioDataInit::Create();
     audio_data_init->setData(data);
     audio_data_init->setTimestamp(kTimestampInMicroSeconds);
     audio_data_init->setNumberOfChannels(kChannels);
     audio_data_init->setNumberOfFrames(kFrames);
     audio_data_init->setSampleRate(kSampleRate);
-    audio_data_init->setFormat(String(format));
+    audio_data_init->setFormat(format);
     return audio_data_init;
   }
 
@@ -555,7 +607,7 @@ class AudioDataConversionTest : public testing::Test {
   // kZeroPointValue; if `use_frame_count`, the last sample of every channel
   // will be kZeroPointValue. This allows us to verify that we respect bounds
   // when copying.
-  AudioData* CreateAudioData(std::string format,
+  AudioData* CreateAudioData(V8AudioSampleFormat::Enum format,
                              bool planar,
                              bool use_offset,
                              bool use_frame_count,
@@ -571,12 +623,12 @@ class AudioDataConversionTest : public testing::Test {
   // Creates CopyToOptions. If `use_offset` is true, we exclude the first
   // sample. If `use_frame_count`, we exclude the last sample.
   AudioDataCopyToOptions* CreateCopyToOptions(int plane_index,
-                                              std::string format,
+                                              V8AudioSampleFormat::Enum format,
                                               bool use_offset,
                                               bool use_frame_count) {
     auto* copy_to_options = AudioDataCopyToOptions::Create();
     copy_to_options->setPlaneIndex(plane_index);
-    copy_to_options->setFormat(String(format));
+    copy_to_options->setFormat(format);
     int total_frames = kFrames;
 
     if (use_offset) {
@@ -605,27 +657,27 @@ class AudioDataConversionTest : public testing::Test {
 
     ValueType* plane_start = reinterpret_cast<ValueType*>(buffer->Data());
     for (int i = 0; i < kFrames; ++i) {
-      plane_start[i] = SourceTraits::kMinValue;
+      UNSAFE_TODO(plane_start[i]) = SourceTraits::kMinValue;
     }
 
     if (use_offset) {
       plane_start[0] = SourceTraits::kZeroPointValue;
     }
     if (use_frame_count) {
-      plane_start[kFrames - 1] = SourceTraits::kZeroPointValue;
+      UNSAFE_TODO(plane_start[kFrames - 1]) = SourceTraits::kZeroPointValue;
     }
 
-    plane_start += kFrames;
+    UNSAFE_TODO(plane_start += kFrames);
 
     for (int i = 0; i < kFrames; ++i) {
-      plane_start[i] = SourceTraits::kMaxValue;
+      UNSAFE_TODO(plane_start[i]) = SourceTraits::kMaxValue;
     }
 
     if (use_offset) {
       plane_start[0] = SourceTraits::kZeroPointValue;
     }
     if (use_frame_count) {
-      plane_start[kFrames - 1] = SourceTraits::kZeroPointValue;
+      UNSAFE_TODO(plane_start[kFrames - 1]) = SourceTraits::kZeroPointValue;
     }
 
     return MakeGarbageCollected<AllowSharedBufferSource>(buffer);
@@ -646,18 +698,20 @@ class AudioDataConversionTest : public testing::Test {
 
     ValueType* plane_start = reinterpret_cast<ValueType*>(buffer->Data());
     for (int i = 0; i < kTotalSamples; i += 2) {
-      plane_start[i] = SourceTraits::kMinValue;
-      plane_start[i + 1] = SourceTraits::kMaxValue;
+      UNSAFE_TODO(plane_start[i]) = SourceTraits::kMinValue;
+      UNSAFE_TODO(plane_start[i + 1]) = SourceTraits::kMaxValue;
     }
 
     if (use_offset) {
       plane_start[0] = SourceTraits::kZeroPointValue;
-      plane_start[1] = SourceTraits::kZeroPointValue;
+      UNSAFE_TODO(plane_start[1]) = SourceTraits::kZeroPointValue;
     }
 
     if (use_frame_count) {
-      plane_start[kTotalSamples - 2] = SourceTraits::kZeroPointValue;
-      plane_start[kTotalSamples - 1] = SourceTraits::kZeroPointValue;
+      UNSAFE_TODO(plane_start[kTotalSamples - 2]) =
+          SourceTraits::kZeroPointValue;
+      UNSAFE_TODO(plane_start[kTotalSamples - 1]) =
+          SourceTraits::kZeroPointValue;
     }
 
     return MakeGarbageCollected<AllowSharedBufferSource>(buffer);
@@ -681,7 +735,7 @@ class AudioDataConversionTest : public testing::Test {
     using TargetType = Config::To::Traits::ValueType;
     constexpr int kChannelToCopy = 1;
 
-    std::string source_format =
+    V8AudioSampleFormat::Enum source_format =
         source_is_planar ? Config::From::PlanarFormat : Config::From::Format;
 
     // Create original data. The first and last frame will be zero'ed, if
@@ -713,7 +767,7 @@ class AudioDataConversionTest : public testing::Test {
 
     // `kChannelToCopy` should only contain kMaxValue
     for (int i = 0; i < frames_to_copy; ++i) {
-      ASSERT_EQ(copied_data[i], Config::To::Traits::kMaxValue);
+      UNSAFE_TODO(ASSERT_EQ(copied_data[i], Config::To::Traits::kMaxValue));
     }
   }
 
@@ -723,7 +777,7 @@ class AudioDataConversionTest : public testing::Test {
     using Config = TestConfig;
     using TargetType = Config::To::Traits::ValueType;
 
-    std::string source_format =
+    V8AudioSampleFormat::Enum source_format =
         source_is_planar ? Config::From::PlanarFormat : Config::From::Format;
 
     // Create original data. The first and last frame will be zero'ed, if
@@ -757,8 +811,8 @@ class AudioDataConversionTest : public testing::Test {
     // The interleaved data should have kMinValue in
     // channel 0 and kMaxValue in channel 1.
     for (int i = 0; i < total_frames; i += 2) {
-      ASSERT_EQ(copied_data[i], Config::To::Traits::kMinValue);
-      ASSERT_EQ(copied_data[i + 1], Config::To::Traits::kMaxValue);
+      UNSAFE_TODO(ASSERT_EQ(copied_data[i], Config::To::Traits::kMinValue));
+      UNSAFE_TODO(ASSERT_EQ(copied_data[i + 1], Config::To::Traits::kMaxValue));
     }
   }
 

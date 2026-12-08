@@ -24,8 +24,7 @@
 namespace update_client {
 
 TestInstaller::TestInstaller()
-    : error_(0),
-      install_count_(0),
+    : install_count_(0),
       install_error_(InstallError::NONE),
       task_runner_(base::SequencedTaskRunner::GetCurrentDefault()) {}
 
@@ -36,10 +35,6 @@ TestInstaller::~TestInstaller() {
   if (!unpack_path_.empty()) {
     EXPECT_FALSE(base::DirectoryExists(unpack_path_));
   }
-}
-
-void TestInstaller::OnUpdateError(int error) {
-  error_ = error;
 }
 
 void TestInstaller::Install(const base::FilePath& unpack_path,
@@ -81,7 +76,7 @@ ReadOnlyTestInstaller::~ReadOnlyTestInstaller() = default;
 
 std::optional<base::FilePath> ReadOnlyTestInstaller::GetInstalledFile(
     const std::string& file) {
-  return install_directory_.AppendASCII(file);
+  return install_directory_.AppendUTF8(file);
 }
 
 VersionedTestInstaller::VersionedTestInstaller() {
@@ -98,7 +93,7 @@ void VersionedTestInstaller::Install(
     std::unique_ptr<InstallParams> /*install_params*/,
     ProgressCallback progress_callback,
     Callback callback) {
-  std::optional<base::Value::Dict> manifest =
+  std::optional<base::DictValue> manifest =
       update_client::ReadManifest(unpack_path);
   if (!manifest) {
     return;
@@ -110,7 +105,7 @@ void VersionedTestInstaller::Install(
 
   const base::Version version(*version_string);
   const base::FilePath path =
-      install_directory_.AppendASCII(version.GetString());
+      install_directory_.AppendUTF8(version.GetString());
   base::CreateDirectory(path.DirName());
   if (!base::Move(unpack_path, path)) {
     InstallComplete(std::move(callback), progress_callback,
@@ -126,8 +121,8 @@ void VersionedTestInstaller::Install(
 
 std::optional<base::FilePath> VersionedTestInstaller::GetInstalledFile(
     const std::string& file) {
-  return install_directory_.AppendASCII(current_version_.GetString())
-      .AppendASCII(file);
+  return install_directory_.AppendUTF8(current_version_.GetString())
+      .AppendUTF8(file);
 }
 
 }  // namespace update_client

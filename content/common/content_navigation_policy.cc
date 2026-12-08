@@ -11,6 +11,7 @@
 #include "base/system/sys_info.h"
 #include "build/build_config.h"
 #include "content/common/features.h"
+#include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "net/base/features.h"
@@ -38,7 +39,8 @@ bool DeviceHasEnoughMemoryForBackForwardCache() {
         features::kBackForwardCacheMemoryControls,
         "memory_threshold_for_back_forward_cache_in_mb",
         default_memory_threshold_mb);
-    return base::SysInfo::AmountOfPhysicalMemoryMB() > memory_threshold_mb;
+    return base::SysInfo::AmountOfPhysicalMemory().InMiB() >
+           memory_threshold_mb;
   }
 
   // If the feature kBackForwardCacheMemoryControls is not enabled, all the
@@ -83,8 +85,6 @@ bool CanCrossSiteNavigationsProactivelySwapBrowsingInstances() {
   return IsBackForwardCacheEnabled();
 }
 
-const char kRenderDocumentLevelParameterName[] = "level";
-
 constexpr base::FeatureParam<RenderDocumentLevel>::Option
     render_document_levels[] = {
         {RenderDocumentLevel::kCrashedFrame, "crashed-frame"},
@@ -93,7 +93,8 @@ constexpr base::FeatureParam<RenderDocumentLevel>::Option
         {RenderDocumentLevel::kAllFrames, "all-frames"}};
 const base::FeatureParam<RenderDocumentLevel> render_document_level{
     &features::kRenderDocument, kRenderDocumentLevelParameterName,
-    RenderDocumentLevel::kSubframe, &render_document_levels};
+    RenderDocumentLevel::kAllFrames,
+    &render_document_levels};
 
 RenderDocumentLevel GetRenderDocumentLevel() {
   if (base::FeatureList::IsEnabled(features::kRenderDocument))
@@ -109,12 +110,18 @@ bool ShouldCreateNewRenderFrameHostOnSameSiteNavigation(
     bool is_main_frame,
     bool is_local_root,
     bool has_committed_any_navigation,
-    bool must_be_replaced) {
+    bool must_be_replaced,
+    bool client_overrides_level) {
   if (must_be_replaced) {
     return true;
   }
   if (!has_committed_any_navigation) {
     return false;
+  }
+  if (client_overrides_level) {
+    // If the client overrides the level, allow swapping regardless of the
+    // level.
+    return true;
   }
   RenderDocumentLevel level = GetRenderDocumentLevel();
   if (is_main_frame) {
@@ -178,7 +185,8 @@ bool ShouldCreateSiteInstanceForDataUrls() {
 }
 
 bool ShouldUseDefaultSiteInstanceGroup() {
-  return base::FeatureList::IsEnabled(features::kDefaultSiteInstanceGroups);
+  return GetContentClient()->ShouldAllowDefaultSiteInstanceGroup() &&
+         base::FeatureList::IsEnabled(features::kDefaultSiteInstanceGroups);
 }
 
 }  // namespace content

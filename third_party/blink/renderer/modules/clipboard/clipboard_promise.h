@@ -9,6 +9,8 @@
 
 #include "base/sequence_checker.h"
 #include "base/task/single_thread_task_runner.h"
+#include "build/build_config.h"
+#include "third_party/blink/public/mojom/clipboard/clipboard.mojom-blink.h"
 #include "third_party/blink/public/mojom/permissions/permission.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/native_value_traits_impl.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
@@ -22,6 +24,7 @@
 #include "third_party/blink/renderer/modules/modules_export.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_wrapper_mode.h"
+#include "third_party/blink/renderer/platform/wtf/hash_set.h"
 
 namespace blink {
 
@@ -29,7 +32,7 @@ class ClipboardWriter;
 class LocalFrame;
 class ExceptionState;
 class ExecutionContext;
-class ClipboardUnsanitizedFormats;
+class ClipboardReadOptions;
 
 // Represents a promise to execute Async Clipboard API functions off the main
 // thread. It handles read and write operations on the clipboard, including
@@ -49,7 +52,7 @@ class MODULES_EXPORT ClipboardPromise final
   static ScriptPromise<IDLSequence<ClipboardItem>> CreateForRead(
       ExecutionContext* execution_context,
       ScriptState* script_state,
-      ClipboardUnsanitizedFormats* formats,
+      ClipboardReadOptions* options,
       ExceptionState& exception_state);
 
   // Creates a promise for reading plain text from the clipboard.
@@ -108,9 +111,9 @@ class MODULES_EXPORT ClipboardPromise final
   class ClipboardItemDataPromiseReject;
 
   void HandlePromiseWrite(
-      HeapVector<Member<V8UnionBlobOrString>>* clipboard_item_list);
+      GCedHeapVector<Member<V8UnionBlobOrString>>* clipboard_item_list);
   void WriteClipboardItemData(
-      HeapVector<Member<V8UnionBlobOrString>>* clipboard_item_list);
+      GCedHeapVector<Member<V8UnionBlobOrString>>* clipboard_item_list);
 
   // Rejects the promise for blobs that have invalid MIME types or got rejected
   // with the given exception.
@@ -118,7 +121,7 @@ class MODULES_EXPORT ClipboardPromise final
   void WriteNextRepresentation();
 
   // Checks Read/Write permission (interacting with `PermissionService`).
-  void HandleRead(ClipboardUnsanitizedFormats* formats);
+  void HandleRead(ClipboardReadOptions* options);
   void HandleReadText();
   void HandleWrite(const HeapVector<Member<ClipboardItem>>& items);
   void HandleWriteText(const String& text);
@@ -128,6 +131,16 @@ class MODULES_EXPORT ClipboardPromise final
   void HandleReadTextWithPermission(mojom::blink::PermissionStatus permission);
   void HandleWriteWithPermission(mojom::blink::PermissionStatus permission);
   void HandleWriteTextWithPermission(mojom::blink::PermissionStatus permission);
+
+#if BUILDFLAG(IS_MAC)
+  // Callback for macOS platform permission check for readText()
+  void OnPlatformPermissionResultForReadText(
+      mojom::blink::PlatformClipboardPermissionState state);
+
+  // Callback for macOS platform permission check for read()
+  void OnPlatformPermissionResultForRead(
+      mojom::blink::PlatformClipboardPermissionState state);
+#endif
 
   // Callback function called when the available format names for reading are
   // received from the clipboard.
@@ -181,6 +194,9 @@ class MODULES_EXPORT ClipboardPromise final
   Vector<String> write_custom_format_types_;
   // Stores the types provided by the web authors.
   Vector<String> write_clipboard_item_types_;
+  // Stores the types that the web author requested to receive for a clipboard
+  // read operation
+  std::optional<HashSet<String>> read_clipboard_item_types_;
   SEQUENCE_CHECKER(sequence_checker_);
 };
 

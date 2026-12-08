@@ -8,7 +8,6 @@
 #include <string>
 #include <type_traits>
 
-#include "base/containers/contains.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_i18n_formatting_expressions.h"
@@ -45,21 +44,11 @@ bool IsTree(AddressComponent* node, FieldTypeSet* visited_types) {
 
 class AutofillI18nApiTest : public testing::Test {
  public:
-  AutofillI18nApiTest() {
-    feature_list_.InitWithFeatures(
-        {
-            features::kAutofillUseFRAddressModel,
-            features::kAutofillUseINAddressModel,
-            features::kAutofillUseITAddressModel,
-            features::kAutofillUseNLAddressModel,
-            features::kAutofillUsePLAddressModel,
-        },
-        {});
-  }
   ~AutofillI18nApiTest() override = default;
 
  private:
-  base::test::ScopedFeatureList feature_list_;
+  base::test::ScopedFeatureList feature_list_{
+      features::kAutofillUseINAddressModel};
 };
 
 TEST_F(AutofillI18nApiTest, GetAddressComponentModel_ReturnsNonEmptyModel) {

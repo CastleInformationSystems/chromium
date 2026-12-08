@@ -6,18 +6,18 @@
 
 #include <utility>
 
+#include "ash/constants/webui_url_constants.h"
 #include "ash/webui/common/trusted_types_util.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/values.h"
 #include "chrome/browser/ui/webui/ash/smb_shares/smb_handler.h"
-#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/browser_resources.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/strings/grit/components_strings.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
-#include "ui/webui/color_change_listener/color_change_handler.h"
 #include "ui/webui/webui_util.h"
 
 namespace ash::smb_dialog {
@@ -42,7 +42,7 @@ void AddSmbCredentialsDialogStrings(content::WebUIDataSource* html_source) {
 }
 
 std::string GetDialogId(const std::string& mount_id) {
-  return chrome::kChromeUISmbCredentialsURL + mount_id;
+  return ash::kChromeUISmbCredentialsURL + mount_id;
 }
 
 SmbCredentialsDialog* GetDialog(const std::string& id) {
@@ -76,7 +76,6 @@ SmbCredentialsDialog::SmbCredentialsDialog(const std::string& mount_id,
                                            RequestCallback callback)
     : SystemWebDialogDelegate(GURL(GetDialogId(mount_id)),
                               std::u16string() /* title */),
-      mount_id_(mount_id),
       share_path_(share_path),
       callback_(std::move(callback)) {}
 
@@ -99,18 +98,15 @@ void SmbCredentialsDialog::GetDialogSize(gfx::Size* size) const {
 }
 
 std::string SmbCredentialsDialog::GetDialogArgs() const {
-  base::Value::Dict args;
-  args.Set("mid", mount_id_);
+  base::DictValue args;
   args.Set("path", share_path_);
-  std::string json;
-  base::JSONWriter::Write(args, &json);
-  return json;
+  return base::WriteJson(args).value_or("");
 }
 
 SmbCredentialsDialogUI::SmbCredentialsDialogUI(content::WebUI* web_ui)
     : ui::WebDialogUI(web_ui) {
   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
-      Profile::FromWebUI(web_ui), chrome::kChromeUISmbCredentialsHost);
+      Profile::FromWebUI(web_ui), ash::kChromeUISmbCredentialsHost);
   ash::EnableTrustedTypesCSP(source);
 
   AddSmbCredentialsDialogStrings(source);
@@ -135,12 +131,6 @@ void SmbCredentialsDialogUI::OnUpdateCredentials(const std::string& username,
   if (dialog) {
     dialog->Respond(username, password);
   }
-}
-
-void SmbCredentialsDialogUI::BindInterface(
-    mojo::PendingReceiver<color_change_listener::mojom::PageHandler> receiver) {
-  color_provider_handler_ = std::make_unique<ui::ColorChangeHandler>(
-      web_ui()->GetWebContents(), std::move(receiver));
 }
 
 bool SmbCredentialsDialog::ShouldShowCloseButton() const {

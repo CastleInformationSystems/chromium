@@ -5,6 +5,7 @@
 #include "chrome/browser/ash/crostini/crostini_util.h"
 
 #include <utility>
+#include <variant>
 
 #include "ash/constants/ash_features.h"
 #include "base/feature_list.h"
@@ -39,7 +40,6 @@
 #include "chrome/browser/ui/ash/shelf/shelf_spinner_controller.h"
 #include "chrome/browser/ui/ash/shelf/shelf_spinner_item_controller.h"
 #include "chrome/browser/ui/views/crostini/crostini_recovery_view.h"
-#include "chrome/browser/ui/webui/ash/crostini_upgrader/crostini_upgrader_dialog.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/ui/base/app_types.h"
@@ -53,6 +53,7 @@
 namespace crostini {
 namespace {
 
+// Keep 'penguin' terminal label for backwards-consistent appearance.
 constexpr char kCrostiniAppLaunchHistogram[] = "Crostini.AppLaunch";
 constexpr char kCrostiniAppLaunchResultHistogram[] = "Crostini.AppLaunchResult";
 constexpr char kCrostiniAppLaunchResultHistogramTerminal[] =
@@ -149,14 +150,14 @@ void LaunchApplication(
   auto paths_or_error = share_path->ConvertArgsToPathsToShare(
       registration, args, crostini::ContainerChromeOSBaseDirectory(),
       /*map_crostini_home=*/true);
-  if (absl::holds_alternative<std::string>(paths_or_error)) {
+  if (std::holds_alternative<std::string>(paths_or_error)) {
     OnLaunchFailed(app_id, std::move(callback),
-                   absl::get<std::string>(paths_or_error),
+                   std::get<std::string>(paths_or_error),
                    CrostiniResult::SHARE_PATHS_FAILED);
     return;
   }
   const auto& paths =
-      absl::get<guest_os::GuestOsSharePath::PathsToShare>(paths_or_error);
+      std::get<guest_os::GuestOsSharePath::PathsToShare>(paths_or_error);
   share_path->SharePaths(
       vm_name, vm_info->seneschal_server_handle(),
       std::move(paths.paths_to_share),
@@ -187,17 +188,9 @@ bool IsCrostiniRunning(Profile* profile) {
 }
 
 bool ShouldConfigureDefaultContainer(Profile* profile) {
-  const base::FilePath ansible_playbook_file_path =
-      profile->GetPrefs()->GetFilePath(prefs::kCrostiniAnsiblePlaybookFilePath);
   bool default_container_configured = profile->GetPrefs()->GetBoolean(
       prefs::kCrostiniDefaultContainerConfigured);
-  return !default_container_configured && !ansible_playbook_file_path.empty();
-}
-
-bool ShouldAllowContainerUpgrade(Profile* profile) {
-  return CrostiniFeatures::Get()->IsContainerUpgradeUIAllowed(profile) &&
-         crostini::CrostiniManager::GetForProfile(profile)
-             ->IsContainerUpgradeable(DefaultContainerId());
+  return !default_container_configured;
 }
 
 void AddSpinner(crostini::CrostiniManager::RestartId restart_id,
@@ -300,15 +293,6 @@ void LaunchCrostiniAppWithIntent(Profile* profile,
         args, std::move(callback));
   }
 
-  if (crostini_manager->GetCrostiniDialogStatus(DialogType::UPGRADER)) {
-    // Reshow the existing dialog.
-    ash::CrostiniUpgraderDialog::Reshow();
-    VLOG(1) << "Reshowing upgrade dialog";
-    std::move(callback).Run(
-        false, "LaunchCrostiniApp called while upgrade dialog showing");
-    return;
-  }
-
   LaunchCrostiniAppImpl(profile, app_id, std::move(*registration), container_id,
                         display_id, args, std::move(callback));
 }
@@ -373,7 +357,7 @@ base::FilePath ContainerChromeOSBaseDirectory() {
 
 void AddNewLxdContainerToPrefs(Profile* profile,
                                const guest_os::GuestId& container_id) {
-  base::Value::Dict properties;
+  base::DictValue properties;
   properties.Set(guest_os::prefs::kContainerOsVersionKey,
                  static_cast<int>(ContainerOsVersion::kUnknown));
   properties.Set(guest_os::prefs::kContainerOsPrettyNameKey, "");
@@ -447,6 +431,13 @@ std::u16string GetTimeRemainingMessage(base::TimeTicks start, int percent) {
 const guest_os::GuestId& DefaultContainerId() {
   static const base::NoDestructor<guest_os::GuestId> container_id(
       kCrostiniDefaultVmType, kCrostiniDefaultVmName,
+      kCrostiniDefaultContainerName);
+  return *container_id;
+}
+
+const guest_os::GuestId& DefaultBaguetteContainerId() {
+  static const base::NoDestructor<guest_os::GuestId> container_id(
+      kBaguetteDefaultVmType, kCrostiniDefaultVmName,
       kCrostiniDefaultContainerName);
   return *container_id;
 }

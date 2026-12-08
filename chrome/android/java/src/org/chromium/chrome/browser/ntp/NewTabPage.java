@@ -4,16 +4,15 @@
 
 package org.chromium.chrome.browser.ntp;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
-import android.animation.ObjectAnimator;
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Point;
 import android.graphics.Rect;
-import android.graphics.drawable.Drawable;
-import android.os.Handler;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
@@ -22,30 +21,31 @@ import android.view.ViewStub;
 import android.widget.FrameLayout;
 
 import androidx.annotation.ColorInt;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
-import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 
-import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
+import org.chromium.base.CallbackUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ObserverList;
 import org.chromium.base.TimeUtils;
 import org.chromium.base.TraceEvent;
-import org.chromium.base.jank_tracker.JankScenario;
-import org.chromium.base.jank_tracker.JankTracker;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplier;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
+import org.chromium.build.annotations.EnsuresNonNull;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.app.feed.FeedActionDelegateImpl;
-import org.chromium.chrome.browser.back_press.BackPressMetrics;
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
+import org.chromium.chrome.browser.device_lock.DeviceLockActivityLauncherImpl;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.feed.FeedActionDelegate;
 import org.chromium.chrome.browser.feed.FeedReliabilityLogger;
@@ -53,11 +53,10 @@ import org.chromium.chrome.browser.feed.FeedSurfaceCoordinator;
 import org.chromium.chrome.browser.feed.FeedSurfaceDelegate;
 import org.chromium.chrome.browser.feed.FeedSurfaceLifecycleManager;
 import org.chromium.chrome.browser.feed.FeedSurfaceProvider;
-import org.chromium.chrome.browser.feed.FeedSurfaceProvider.RestoringState;
 import org.chromium.chrome.browser.feed.FeedSwipeRefreshLayout;
 import org.chromium.chrome.browser.feed.NtpFeedSurfaceLifecycleManager;
 import org.chromium.chrome.browser.feed.componentinterfaces.SurfaceCoordinator;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.LifecycleObserver;
 import org.chromium.chrome.browser.lifecycle.PauseResumeWithNativeObserver;
@@ -67,16 +66,26 @@ import org.chromium.chrome.browser.magic_stack.HomeModulesMetricsUtils;
 import org.chromium.chrome.browser.magic_stack.ModuleDelegateHost;
 import org.chromium.chrome.browser.magic_stack.ModuleRegistry;
 import org.chromium.chrome.browser.metrics.StartupMetricsTracker;
-import org.chromium.chrome.browser.native_page.ContextMenuManager;
-import org.chromium.chrome.browser.omnibox.OmniboxFocusReason;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinatorFactory;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
+import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo;
+import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
 import org.chromium.chrome.browser.omnibox.OmniboxStub;
 import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionHandler;
 import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManagerImpl;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.readaloud.ReadAloudController;
+import org.chromium.chrome.browser.readaloud.ReadAloudController.Entrypoint;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.search_resumption.SearchResumptionModuleCoordinator;
 import org.chromium.chrome.browser.search_resumption.SearchResumptionModuleUtils;
+import org.chromium.chrome.browser.setup_list.SetupListManager;
 import org.chromium.chrome.browser.share.ShareDelegate;
+import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
 import org.chromium.chrome.browser.single_tab.SingleTabSwitcherCoordinator;
 import org.chromium.chrome.browser.suggestions.SuggestionsMetrics;
 import org.chromium.chrome.browser.suggestions.SuggestionsNavigationDelegate;
@@ -99,28 +108,37 @@ import org.chromium.chrome.browser.tasks.HomeSurfaceTracker;
 import org.chromium.chrome.browser.tasks.ReturnToChromeUtil;
 import org.chromium.chrome.browser.toolbar.top.Toolbar;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
+import org.chromium.chrome.browser.ui.edge_to_edge.TopInsetProvider;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.native_page.NativePage;
 import org.chromium.chrome.browser.ui.native_page.NativePageHost;
+import org.chromium.chrome.browser.url_constants.UrlConstantResolver;
+import org.chromium.chrome.browser.url_constants.UrlConstantResolverFactory;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
-import org.chromium.components.browser_ui.styles.ChromeColors;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.browser_ui.widget.displaystyle.UiConfig;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.omnibox.AutocompleteInput;
+import org.chromium.components.omnibox.AutocompleteRequestType;
+import org.chromium.components.omnibox.OmniboxFocusReason;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.search_engines.TemplateUrlService.TemplateUrlServiceObserver;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.NavigationController;
+import org.chromium.ui.base.ActivityResultTracker;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.url.GURL;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 /** Provides functionality when the user interacts with the NTP. */
+@NullMarked
 public class NewTabPage
         implements NativePage,
                 InvalidationAwareThumbnailProvider,
@@ -134,30 +152,35 @@ public class NewTabPage
     // Key for the scroll position data that may be stored in a navigation entry.
     public static final String CONTEXT_MENU_USER_ACTION_PREFIX = "Suggestions";
 
+    // This is to count simultaneous NTP for the "NewTabPage.Count" UMA metric. This is
+    // incremented/decremented on the UI thread.
+    private static int sTotalCount;
+
     protected final Tab mTab;
-    private final Supplier<Tab> mActivityTabProvider;
+    private final Supplier<@Nullable Tab> mActivityTabProvider;
     private final ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
 
     private final String mTitle;
-    private final JankTracker mJankTracker;
+    private final Point mLastTouchPosition = new Point(-1, -1);
     private final Context mContext;
     private final int mBackgroundColor;
     protected final NewTabPageManagerImpl mNewTabPageManager;
     protected final TileGroup.Delegate mTileGroupDelegate;
     private final boolean mIsTablet;
     private final BrowserControlsStateProvider mBrowserControlsStateProvider;
-    private final ContextMenuManager mContextMenuManager;
     private final ObserverList<MostVisitedTileClickObserver> mMostVisitedTileClickObservers;
     private final BottomSheetController mBottomSheetController;
+    private final WindowAndroid mWindowAndroid;
     private FeedSurfaceProvider mFeedSurfaceProvider;
 
     private NewTabPageLayout mNewTabPageLayout;
-    private TabObserver mTabObserver;
-    private LifecycleObserver mLifecycleObserver;
+    private @Nullable TabObserver mTabObserver;
+    private @Nullable LifecycleObserver mLifecycleObserver;
     protected boolean mSearchProviderHasLogo;
+    protected boolean mIsDefaultSearchEngineGoogle;
 
-    protected OmniboxStub mOmniboxStub;
-    private VoiceRecognitionHandler mVoiceRecognitionHandler;
+    protected @Nullable OmniboxStub mOmniboxStub;
+    private @Nullable VoiceRecognitionHandler mVoiceRecognitionHandler;
 
     // The timestamp at which the constructor was called.
     protected final long mConstructedTimeNs;
@@ -175,126 +198,40 @@ public class NewTabPage
     private final Supplier<Toolbar> mToolbarSupplier;
     private final TabModelSelector mTabModelSelector;
     private final TemplateUrlService mTemplateUrlService;
-    private final ObservableSupplier<TabContentManager> mTabContentManagerSupplier;
-    private final ObservableSupplier<Integer> mTabStripHeightSupplier;
+    private final MonotonicObservableSupplier<TabContentManager> mTabContentManagerSupplier;
+    private final NonNullObservableSupplier<Integer> mTabStripHeightSupplier;
 
-    private SingleTabSwitcherCoordinator mSingleTabSwitcherCoordinator;
-    private ViewGroup mSingleTabCardContainer;
-    @Nullable private HomeModulesCoordinator mHomeModulesCoordinator;
-    @Nullable private ViewGroup mHomeModulesContainer;
-    private ObservableSupplierImpl<Tab> mMostRecentTabSupplier = new ObservableSupplierImpl<>();
-    @Nullable private Point mContextMenuStartPosition;
+    private @Nullable SingleTabSwitcherCoordinator mSingleTabSwitcherCoordinator;
+    private @Nullable ViewGroup mSingleTabCardContainer;
+    private @Nullable HomeModulesCoordinator mHomeModulesCoordinator;
+    private SetupListManager.@Nullable Observer mSetupListObserver;
+    private @Nullable ViewGroup mHomeModulesContainer;
+    private final SettableNullableObservableSupplier<Tab> mMostRecentTabSupplier =
+            ObservableSuppliers.createNullable();
+    private @Nullable Point mContextMenuStartPosition;
 
     private final Activity mActivity;
-    @Nullable private final HomeSurfaceTracker mHomeSurfaceTracker;
+    private final @Nullable HomeSurfaceTracker mHomeSurfaceTracker;
     private boolean mSnapshotSingleTabCardChanged;
     private final boolean mIsInNightMode;
-    @Nullable private final OneshotSupplier<ModuleRegistry> mModuleRegistrySupplier;
+    private final @Nullable OneshotSupplier<ModuleRegistry> mModuleRegistrySupplier;
+    private final boolean mCanSupportEdgeToEdgeForCustomizedTheme;
+    private final TopInsetProvider mTopInsetProvider;
+    private TopInsetProvider.@Nullable Observer mTopInsetChangeObserver;
+    private boolean mIsUseEdgeToEdgeForCustomizedTheme;
 
-    @Nullable private SearchResumptionModuleCoordinator mSearchResumptionModuleCoordinator;
-    private NtpSmoothTransitionDelegate mSmoothTransitionDelegate;
+    private NtpCustomizationConfigManager.@org.chromium.build.annotations.Nullable
+            HomepageStateListener
+            mHomepageStateListener;
 
-    private CallbackController mCallbackController = new CallbackController();
+    // A flag to use light tint on toolbar and status bar icons. The light tint isn't applied on
+    // tablet mode.
+    private boolean mUseLightIconTint;
 
-    @VisibleForTesting
-    public static class NtpSmoothTransitionDelegate implements SmoothTransitionDelegate {
-        private static final int SMOOTH_TRANSITION_DURATION_MS = 100;
+    private @Nullable SearchResumptionModuleCoordinator mSearchResumptionModuleCoordinator;
+    private @Nullable NtpSmoothTransitionDelegate mSmoothTransitionDelegate;
 
-        private View mView;
-        private Animator mAnimator;
-        private ObservableSupplier<Integer> mRestoringState;
-        private boolean mAnimatorStarted;
-        private final Handler mHandler = new Handler();
-        final Callback<Integer> mOnScrollStateChanged =
-                new Callback<>() {
-                    @Override
-                    public void onResult(Integer restoreState) {
-                        if (restoreState == RestoringState.NO_STATE_TO_RESTORE
-                                || restoreState == RestoringState.RESTORED) {
-                            mAnimator.start();
-                            mRestoringState.removeObserver(this);
-                            mAnimatorStarted = true;
-                            mHandler.removeCallbacks(mFallback);
-                            BackPressMetrics.recordNTPSmoothTransitionMethod(false);
-                        }
-                    }
-                };
-        private final Runnable mFallback =
-                () -> {
-                    if (!mAnimatorStarted) {
-                        mAnimator.start();
-                        mAnimatorStarted = true;
-                        mRestoringState.removeObserver(mOnScrollStateChanged);
-                        BackPressMetrics.recordNTPSmoothTransitionMethod(true);
-                    }
-                };
-
-        public NtpSmoothTransitionDelegate(View view, ObservableSupplier<Integer> restoringState) {
-            mView = view;
-            mAnimator = buildSmoothTransition(view);
-            mRestoringState = restoringState;
-
-            // Fallback added for metric records only.
-            restoringState.addObserver(
-                    new Callback<Integer>() {
-                        long mStart;
-
-                        @Override
-                        public void onResult(Integer result) {
-                            if (result == RestoringState.WAITING_TO_RESTORE) {
-                                mStart = TimeUtils.currentTimeMillis();
-                            } else if (result == RestoringState.RESTORED) {
-                                BackPressMetrics.recordNTPFeedRestorationDuration(
-                                        TimeUtils.currentTimeMillis() - mStart);
-                            }
-                        }
-                    });
-        }
-
-        @Override
-        public void prepare() {
-            assert !mAnimator.isRunning() : "Previous animation should not be running";
-            assert !mAnimatorStarted : "Previous animation should not be finished or cancelled.";
-            cancel();
-            mView.setAlpha(0f);
-        }
-
-        @Override
-        public void start(Runnable onEnd) {
-            assert !mAnimator.isRunning() : "Previous animation have been done or cancelled";
-            mAnimatorStarted = false;
-
-            mAnimator.addListener(
-                    new AnimatorListenerAdapter() {
-                        @Override
-                        public void onAnimationEnd(Animator animation) {
-                            onEnd.run();
-                        }
-                    });
-            mRestoringState.addObserver(mOnScrollStateChanged);
-            mHandler.postDelayed(
-                    mFallback, BackPressMetrics.maxFallbackDelayOfNtpSmoothTransition());
-        }
-
-        @Override
-        public void cancel() {
-            mRestoringState.removeObserver(mOnScrollStateChanged);
-            mHandler.removeCallbacks(mFallback);
-            mAnimator.cancel();
-            mView.setAlpha(1f);
-        }
-
-        private static Animator buildSmoothTransition(View view) {
-            var animator = ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f);
-            animator.setInterpolator(new FastOutSlowInInterpolator());
-            animator.setDuration(SMOOTH_TRANSITION_DURATION_MS);
-            return animator;
-        }
-
-        public Animator getAnimatorForTesting() {
-            return mAnimator;
-        }
-    }
+    private final CallbackController mCallbackController = new CallbackController();
 
     @Override
     public void onControlsOffsetChanged(
@@ -315,16 +252,13 @@ public class NewTabPage
         updateMargins();
     }
 
-    /**
-     * Allows clients to listen for updates to the scroll changes of the search box on the
-     * NTP.
-     */
+    /** Allows clients to listen for updates to the scroll changes of the search box on the NTP. */
     public interface OnSearchBoxScrollListener {
         /**
          * Callback to be notified when the scroll position of the search box on the NTP has
-         * changed.  A scroll percentage of 0, means the search box has no scroll applied and
-         * is in it's natural resting position.  A value of 1 means the search box is scrolled
-         * entirely to the top of the screen viewport.
+         * changed. A scroll percentage of 0, means the search box has no scroll applied and is in
+         * it's natural resting position. A value of 1 means the search box is scrolled entirely to
+         * the top of the screen viewport.
          *
          * @param scrollPercentage The percentage the search box has been scrolled off the page.
          */
@@ -335,6 +269,7 @@ public class NewTabPage
     public interface MostVisitedTileClickObserver {
         /**
          * Called when a most visited tile is clicked.
+         *
          * @param tile The most visited tile that was clicked.
          * @param tab The tab hosting the most visited tile section.
          */
@@ -367,7 +302,10 @@ public class NewTabPage
         }
 
         @Override
-        public void focusSearchBox(boolean beginVoiceSearch, String pastedText) {
+        public void focusSearchBox(
+                boolean beginVoiceSearch,
+                @AutocompleteRequestType int requestType,
+                @Nullable String pastedText) {
             if (mIsDestroyed) return;
             FeedReliabilityLogger feedReliabilityLogger =
                     mFeedSurfaceProvider.getReliabilityLogger();
@@ -376,18 +314,28 @@ public class NewTabPage
                     feedReliabilityLogger.onVoiceSearch();
                 }
                 mVoiceRecognitionHandler.startVoiceRecognition(
-                        VoiceRecognitionHandler.VoiceInteractionSource.NTP);
+                        VoiceRecognitionHandler.VoiceInteractionSource.NTP,
+                        CallbackUtils.emptyRunnable());
                 mTracker.notifyEvent(EventConstants.NTP_VOICE_SEARCH_BUTTON_CLICKED);
             } else if (mOmniboxStub != null) {
                 if (feedReliabilityLogger != null) {
                     feedReliabilityLogger.onOmniboxFocused();
                 }
-                mOmniboxStub.setUrlBarFocus(
-                        true,
-                        pastedText,
+
+                @OmniboxFocusReason
+                int focusReason =
                         pastedText == null
                                 ? OmniboxFocusReason.FAKE_BOX_TAP
-                                : OmniboxFocusReason.FAKE_BOX_LONG_PRESS);
+                                : OmniboxFocusReason.FAKE_BOX_LONG_PRESS;
+                if (requestType == AutocompleteRequestType.AI_MODE) {
+                    focusReason = OmniboxFocusReason.NTP_AI_MODE;
+                }
+
+                mOmniboxStub.beginInput(
+                        new AutocompleteInput()
+                                .setUserText(pastedText)
+                                .setFocusReason(focusReason)
+                                .setRequestType(requestType));
             }
         }
 
@@ -398,9 +346,10 @@ public class NewTabPage
             return getNewTabPageForCurrentTab() == NewTabPage.this;
         }
 
-        private NewTabPage getNewTabPageForCurrentTab() {
+        private @Nullable NewTabPage getNewTabPageForCurrentTab() {
             Tab currentTab = mActivityTabProvider.get();
-            NativePage nativePage = currentTab != null ? currentTab.getNativePage() : null;
+            if (currentTab == null) return null;
+            NativePage nativePage = currentTab.getNativePage();
             return (nativePage instanceof NewTabPage) ? (NewTabPage) nativePage : null;
         }
 
@@ -409,6 +358,10 @@ public class NewTabPage
             if (mIsDestroyed) return;
             mIsLoaded = true;
             NewTabPageUma.recordNtpImpression(NewTabPageUma.NTP_IMPRESSION_REGULAR);
+
+            var state = NewTabPageCreationState.from(mTab);
+            if (state != null) state.onNtpLoaded(this);
+
             // If not visible when loading completes, wait until onShown is received.
             if (!mTab.isHidden()) recordNtpShown();
         }
@@ -453,11 +406,12 @@ public class NewTabPage
      * @param browserControlsStateProvider {@link BrowserControlsStateProvider} to observe for
      *     offset changes.
      * @param activityTabProvider Provides the current active tab.
+     * @param modalDialogManager The {@link ModalDialogManager}.
      * @param snackbarManager {@link SnackbarManager} object.
      * @param lifecycleDispatcher Activity lifecycle dispatcher.
      * @param tabModelSelector {@link TabModelSelector} object.
      * @param isTablet {@code true} if running on a Tablet device.
-     * @param uma {@link NewTabPageUma} object recording user metrics.
+     * @param tabCreationTracker {@link NewTabPageCreationTracker} object recording user metrics.
      * @param isInNightMode {@code true} if the night mode setting is on.
      * @param nativePageHost The host that is showing this new tab page.
      * @param tab The {@link Tab} that contains this new tab page.
@@ -465,39 +419,44 @@ public class NewTabPage
      * @param bottomSheetController The controller for bottom sheets, used by the feed.
      * @param shareDelegateSupplier Supplies the Delegate used to open SharingHub.
      * @param windowAndroid The containing window of this page.
-     * @param jankTracker {@link JankTracker} object to measure jankiness while NTP is visible.
      * @param toolbarSupplier Supplies the {@link Toolbar}.
+     * @param activityResultTracker Tracker of activity results.
      * @param homeSurfaceTracker Used to decide whether we are the home surface.
      * @param tabContentManagerSupplier Used to create tab thumbnails.
      * @param tabStripHeightSupplier Supplier for the tab strip height.
      * @param moduleRegistrySupplier Supplier for the {@link ModuleRegistry}.
      * @param edgeToEdgeControllerSupplier Supplier for the {@link EdgeToEdgeController}.
      * @param startupMetricsTracker Used to record NTP startup metric.
+     * @param multiInstanceManager multiInstanceManager An instance of the {@link
+     *     MultiInstanceManager}.
      */
     public NewTabPage(
             Activity activity,
             BrowserControlsStateProvider browserControlsStateProvider,
-            Supplier<Tab> activityTabProvider,
+            Supplier<@Nullable Tab> activityTabProvider,
+            ModalDialogManager modalDialogManager,
             SnackbarManager snackbarManager,
             ActivityLifecycleDispatcher lifecycleDispatcher,
             TabModelSelector tabModelSelector,
             boolean isTablet,
-            NewTabPageUma uma,
+            NewTabPageCreationTracker tabCreationTracker,
             boolean isInNightMode,
             NativePageHost nativePageHost,
             Tab tab,
             String url,
             BottomSheetController bottomSheetController,
-            Supplier<ShareDelegate> shareDelegateSupplier,
+            Supplier<@Nullable ShareDelegate> shareDelegateSupplier,
             WindowAndroid windowAndroid,
-            JankTracker jankTracker,
             Supplier<Toolbar> toolbarSupplier,
-            HomeSurfaceTracker homeSurfaceTracker,
-            ObservableSupplier<TabContentManager> tabContentManagerSupplier,
-            ObservableSupplier<Integer> tabStripHeightSupplier,
+            @Nullable HomeSurfaceTracker homeSurfaceTracker,
+            ActivityResultTracker activityResultTracker,
+            MonotonicObservableSupplier<TabContentManager> tabContentManagerSupplier,
+            NonNullObservableSupplier<Integer> tabStripHeightSupplier,
             OneshotSupplier<ModuleRegistry> moduleRegistrySupplier,
-            ObservableSupplier<EdgeToEdgeController> edgeToEdgeControllerSupplier,
-            StartupMetricsTracker startupMetricsTracker) {
+            MonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeControllerSupplier,
+            TopInsetProvider topInsetProvider,
+            StartupMetricsTracker startupMetricsTracker,
+            MultiInstanceManager multiInstanceManager) {
         mConstructedTimeNs = System.nanoTime();
         TraceEvent.begin(TAG);
 
@@ -505,7 +464,6 @@ public class NewTabPage
         mActivityTabProvider = activityTabProvider;
         mActivityLifecycleDispatcher = lifecycleDispatcher;
         mTab = tab;
-        mJankTracker = jankTracker;
         mToolbarSupplier = toolbarSupplier;
         mMostVisitedTileClickObservers = new ObserverList<>();
         mBrowserControlsStateProvider = browserControlsStateProvider;
@@ -516,12 +474,19 @@ public class NewTabPage
         mIsInNightMode = isInNightMode;
         mTabStripHeightSupplier = tabStripHeightSupplier;
         mModuleRegistrySupplier = moduleRegistrySupplier;
+        mTopInsetProvider = topInsetProvider;
+        mWindowAndroid = windowAndroid;
 
         Profile profile = mTab.getProfile();
 
         SuggestionsNavigationDelegate navigationDelegate =
                 new SuggestionsNavigationDelegate(
-                        activity, profile, nativePageHost, tabModelSelector, mTab);
+                        activity,
+                        profile,
+                        nativePageHost,
+                        tabModelSelector,
+                        mTab,
+                        multiInstanceManager);
         mNewTabPageManager =
                 new NewTabPageManagerImpl(
                         navigationDelegate, profile, nativePageHost, snackbarManager);
@@ -532,9 +497,8 @@ public class NewTabPage
         mContext = activity;
         mTitle = activity.getResources().getString(R.string.new_tab_title);
 
-        mBackgroundColor =
-                ChromeColors.getSurfaceColor(
-                        mContext, R.dimen.home_surface_background_color_elevation);
+        mBackgroundColor = ContextCompat.getColor(mContext, R.color.home_surface_background_color);
+
         mIsTablet = isTablet;
         mTemplateUrlService = TemplateUrlServiceFactory.getForProfile(profile);
         mTemplateUrlService.addObserver(this);
@@ -544,7 +508,10 @@ public class NewTabPage
                     @Override
                     public void onShown(Tab tab, @TabSelectionType int type) {
                         // Showing the NTP is only meaningful when the page has been loaded already.
-                        if (mIsLoaded) recordNtpShown();
+                        if (mIsLoaded) {
+                            recordNtpShown();
+                        }
+                        maybeUpdateMagicStack();
                         mNewTabPageLayout.onSwitchToForeground();
                     }
 
@@ -557,26 +524,15 @@ public class NewTabPage
                             mSingleTabSwitcherCoordinator.hide();
                         }
                     }
-
-                    @Override
-                    public void onInteractabilityChanged(Tab tab, boolean isInteractable) {
-                        // We start/stop tracking based on InteractabilityChanged in addition to
-                        // Shown/Hidden because those events don't trigger for switching to tab
-                        // switcher, we don't rely solely on this event because it doesn't
-                        // trigger when the user navigates to a website.
-                        if (isInteractable) {
-                            mJankTracker.startTrackingScenario(JankScenario.NEW_TAB_PAGE);
-                        } else {
-                            mJankTracker.finishTrackingScenario(JankScenario.NEW_TAB_PAGE);
-                        }
-                    }
                 };
         mTab.addObserver(mTabObserver);
 
         mLifecycleObserver =
                 new PauseResumeWithNativeObserver() {
                     @Override
-                    public void onResumeWithNative() {}
+                    public void onResumeWithNative() {
+                        maybeUpdateMagicStack();
+                    }
 
                     @Override
                     public void onPauseWithNative() {
@@ -588,13 +544,15 @@ public class NewTabPage
                 };
         mActivityLifecycleDispatcher.register(mLifecycleObserver);
 
-        updateSearchProviderHasLogo();
+        updateSearchProvider();
         initializeMainView(
                 activity,
                 windowAndroid,
+                activityResultTracker,
                 snackbarManager,
                 isInNightMode,
                 shareDelegateSupplier,
+                modalDialogManager,
                 url,
                 edgeToEdgeControllerSupplier,
                 startupMetricsTracker);
@@ -607,52 +565,67 @@ public class NewTabPage
                 mCallbackController.makeCancelable(
                         unusedTabModelSelector -> mayCreateSearchResumptionModule(profile)));
 
-        getView()
-                .addOnAttachStateChangeListener(
-                        new View.OnAttachStateChangeListener() {
+        View view = getView();
+        view.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
 
-                            @Override
-                            public void onViewAttachedToWindow(View view) {
-                                updateMargins();
-                                getView().removeOnAttachStateChangeListener(this);
-                            }
+                    @Override
+                    public void onViewAttachedToWindow(View view) {
+                        updateMargins();
+                        view.removeOnAttachStateChangeListener(this);
+                    }
 
-                            @Override
-                            public void onViewDetachedFromWindow(View view) {}
-                        });
+                    @Override
+                    public void onViewDetachedFromWindow(View view) {}
+                });
         mBrowserControlsStateProvider.addObserver(this);
 
         mToolbarHeight =
                 activity.getResources().getDimensionPixelSize(R.dimen.toolbar_height_no_shadow);
 
-        uma.recordContentSuggestionsDisplayStatus(profile);
+        mCanSupportEdgeToEdgeForCustomizedTheme =
+                NtpCustomizationUtils.canEnableEdgeToEdgeForCustomizedTheme(
+                        windowAndroid, mIsTablet);
+        if (mCanSupportEdgeToEdgeForCustomizedTheme) {
+            // Apply edge-to-edge adjustments exclusively to phones. These are not required for LFF
+            // devices.
+            initTopInsetProviderObserver();
+            initUseLightIconTint();
+        }
 
-        // TODO(twellington): Move this somewhere it can be shared with NewTabPageView?
-        Runnable closeContextMenuCallback = activity::closeContextMenu;
-        mContextMenuManager =
-                new ContextMenuManager(
-                        mNewTabPageManager.getNavigationDelegate(),
-                        mFeedSurfaceProvider.getTouchEnabledDelegate(),
-                        closeContextMenuCallback,
-                        NewTabPage.CONTEXT_MENU_USER_ACTION_PREFIX);
-        windowAndroid.addContextMenuCloseListener(mContextMenuManager);
+        // The listener to observe custom background changes are added in all form factors as long
+        // as the feature is enabled.
+        if (NtpCustomizationUtils.isNtpThemeCustomizationEnabled()) {
+            setIsUseEdgeToEdgeForCustomizedTheme();
+            initHomepageStateListener();
+        }
+
+        NewTabPageUma.recordContentSuggestionsDisplayStatus(profile);
 
         mNewTabPageLayout.initialize(
                 mNewTabPageManager,
                 activity,
                 mTileGroupDelegate,
                 mSearchProviderHasLogo,
-                mTemplateUrlService.isDefaultSearchEngineGoogle(),
+                mIsDefaultSearchEngineGoogle,
                 mFeedSurfaceProvider.getScrollDelegate(),
                 mFeedSurfaceProvider.getTouchEnabledDelegate(),
                 mFeedSurfaceProvider.getUiConfig(),
                 lifecycleDispatcher,
                 mTab.getProfile(),
                 windowAndroid,
+                activityResultTracker,
+                bottomSheetController,
+                modalDialogManager,
+                snackbarManager,
                 mIsTablet,
-                mTabStripHeightSupplier);
+                mTabStripHeightSupplier,
+                () -> assumeNonNull(mTemplateUrlService.getComposeplateUrl()));
 
         initializeHomeModules();
+
+        sTotalCount++;
+        NewTabPageUma.recordSimultaneousNtpCount(sTotalCount);
 
         TraceEvent.end(TAG);
     }
@@ -662,6 +635,7 @@ public class NewTabPage
      *
      * @param activity The activity used to initialize the view.
      * @param windowAndroid Provides the current active tab.
+     * @param activityResultTracker Tracker of activity results.
      * @param snackbarManager {@link SnackbarManager} object.
      * @param isInNightMode {@code true} if the night mode setting is on.
      * @param shareDelegateSupplier Supplies a delegate used to open SharingHub.
@@ -669,14 +643,17 @@ public class NewTabPage
      * @param edgeToEdgeControllerSupplier The supplier to {@link EdgeToEdgeController}.
      * @param startupMetricsTracker Used to record NTP startup metric.
      */
+    @EnsuresNonNull({"mNewTabPageLayout", "mFeedSurfaceProvider"})
     protected void initializeMainView(
             Activity activity,
             WindowAndroid windowAndroid,
+            ActivityResultTracker activityResultTracker,
             SnackbarManager snackbarManager,
             boolean isInNightMode,
-            Supplier<ShareDelegate> shareDelegateSupplier,
+            Supplier<@Nullable ShareDelegate> shareDelegateSupplier,
+            ModalDialogManager modalDialogManager,
             String url,
-            ObservableSupplier<EdgeToEdgeController> edgeToEdgeControllerSupplier,
+            MonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeControllerSupplier,
             StartupMetricsTracker startupMetricsTracker) {
         Profile profile = mTab.getProfile();
 
@@ -685,28 +662,33 @@ public class NewTabPage
         Log.i(TAG, "NewTabPageLayout inflate");
         mNewTabPageLayout = (NewTabPageLayout) inflater.inflate(R.layout.new_tab_page_layout, null);
 
-        FeedActionDelegate actionDelegate =
-                new FeedActionDelegateImpl(
-                        activity,
-                        snackbarManager,
-                        mNewTabPageManager.getNavigationDelegate(),
-                        BookmarkModel.getForProfile(profile),
-                        mTabModelSelector,
-                        profile,
-                        mBottomSheetController) {
-                    @Override
-                    public void openHelpPage() {
-                        NewTabPageUma.recordAction(NewTabPageUma.ACTION_CLICKED_LEARN_MORE);
-                        super.openHelpPage();
-                    }
-                };
+        FeedSurfaceCoordinator.ActionDelegateFactory createActionDelegate =
+                () ->
+                        new FeedActionDelegateImpl(
+                                activity,
+                                windowAndroid,
+                                activityResultTracker,
+                                SigninAndHistorySyncActivityLauncherImpl.get(),
+                                DeviceLockActivityLauncherImpl.get(),
+                                snackbarManager,
+                                modalDialogManager,
+                                mNewTabPageManager.getNavigationDelegate(),
+                                BookmarkModel.getForProfile(profile),
+                                mTabModelSelector,
+                                profile,
+                                mBottomSheetController) {
+                            @Override
+                            public void openHelpPage() {
+                                NewTabPageUma.recordAction(NewTabPageUma.ACTION_CLICKED_LEARN_MORE);
+                                super.openHelpPage();
+                            }
+                        };
 
         mFeedSurfaceProvider =
                 new FeedSurfaceCoordinator(
                         activity,
                         snackbarManager,
                         windowAndroid,
-                        mJankTracker,
                         new SnapScrollHelperImpl(mNewTabPageManager, mNewTabPageLayout),
                         mNewTabPageLayout,
                         mBrowserControlsStateProvider.getTopControlsHeight(),
@@ -723,9 +705,10 @@ public class NewTabPage
                         FeedSwipeRefreshLayout.create(activity, R.id.toolbar_container),
                         /* overScrollDisabled= */ false,
                         /* viewportView= */ null,
-                        actionDelegate,
+                        createActionDelegate,
                         mTabStripHeightSupplier,
-                        edgeToEdgeControllerSupplier);
+                        edgeToEdgeControllerSupplier,
+                        assumeNonNull(mModuleRegistrySupplier).get());
         startupMetricsTracker.registerNtpViewObserver(mFeedSurfaceProvider.getView());
     }
 
@@ -744,6 +727,7 @@ public class NewTabPage
             mContextMenuStartPosition =
                     ReturnToChromeUtil.calculateContextMenuStartPosition(mActivity.getResources());
             if (isTrackingTabReady) {
+                assumeNonNull(mHomeSurfaceTracker);
                 // Case 2) on home surface NTP via back operations.
                 showMagicStack(mHomeSurfaceTracker.getLastActiveTabToTrack());
             } else if (mTab.getLaunchType() != TabLaunchType.FROM_STARTUP) {
@@ -751,6 +735,7 @@ public class NewTabPage
                 showMagicStack(null);
             }
         } else if (isTrackingTabReady) { // On NTP home surface with magic stack disabled.
+            assumeNonNull(mHomeSurfaceTracker);
             showHomeSurfaceUi(mHomeSurfaceTracker.getLastActiveTabToTrack());
         }
 
@@ -759,19 +744,99 @@ public class NewTabPage
         }
     }
 
-    /**
-     * @param isTablet Whether the activity is running in tablet mode.
-     * @param searchProviderHasLogo Whether the default search engine has logo.
-     * @return Whether the NTP is in single url bar mode, i.e. the url bar is shown in-line on the
-     *     NTP.
-     */
-    public static boolean isInSingleUrlBarMode(boolean isTablet, boolean searchProviderHasLogo) {
-        return !isTablet && searchProviderHasLogo;
+    private void initTopInsetProviderObserver() {
+        mTopInsetChangeObserver = this::onToEdgeChange;
+        mTopInsetProvider.addObserver(mTopInsetChangeObserver);
+    }
+
+    // Called when ChromeFeatureList.sNewTabPageCustomizationV2 is enabled to add a
+    // HomepageStateListener.
+    private void initHomepageStateListener() {
+        mHomepageStateListener =
+                new NtpCustomizationConfigManager.HomepageStateListener() {
+                    @Override
+                    public void onBackgroundImageChanged(
+                            Bitmap originalBitmap,
+                            BackgroundImageInfo backgroundImageInfo,
+                            boolean fromInitialization,
+                            @NtpBackgroundType int oldType,
+                            @NtpBackgroundType int newType) {
+                        onBackgroundChangedImpl(/* applyWhiteBackgroundOnSearchBox= */ true);
+                    }
+
+                    @Override
+                    public void onBackgroundColorChanged(
+                            @Nullable NtpThemeColorInfo ntpThemeColorInfo,
+                            @ColorInt int backgroundColor,
+                            boolean fromInitialization,
+                            @NtpBackgroundType int oldType,
+                            @NtpBackgroundType int newType) {
+                        onBackgroundChangedImpl(/* applyWhiteBackgroundOnSearchBox= */ false);
+                    }
+
+                    @Override
+                    public void onBackgroundReset(@NtpBackgroundType int oldType) {
+                        onBackgroundChangedImpl(/* applyWhiteBackgroundOnSearchBox= */ false);
+                    }
+                };
+        NtpCustomizationConfigManager.getInstance()
+                .addListener(mHomepageStateListener, mContext, /* skipNotify= */ false);
+    }
+
+    private void onBackgroundChangedImpl(boolean applyWhiteBackgroundOnSearchBox) {
+        setIsUseEdgeToEdgeForCustomizedTheme();
+
+        if (!mIsTablet) {
+            mUseLightIconTint = applyWhiteBackgroundOnSearchBox;
+        }
+        mNewTabPageLayout.onCustomizedBackgroundChanged(applyWhiteBackgroundOnSearchBox);
+    }
+
+    /** Initializes whether to use a light tint color on icons of toolbar and status bar. */
+    private void initUseLightIconTint() {
+        if (mIsTablet) return;
+
+        @NtpBackgroundType
+        int imageType = NtpCustomizationConfigManager.getInstance().getBackgroundType();
+        if (imageType == NtpBackgroundType.IMAGE_FROM_DISK
+                || imageType == NtpBackgroundType.THEME_COLLECTION) {
+            mUseLightIconTint = true;
+        } else {
+            mUseLightIconTint = false;
+        }
     }
 
     /**
-     * Update the margins for the content when browser controls constraints or bottom control
-     *  height are changed.
+     * Called when the layout changes between edge-to-edge and standard.
+     *
+     * @param systemTopInset The system's top inset, i.e., the height of the Status bar. While
+     *     usually greater than zero, it can be zero in split-screen mode.
+     * @param consumeTopInset Whether the parent layout will consume the top inset.
+     * @param layoutType The current active layout type from {@link LayoutType}.
+     */
+    void onToEdgeChange(int systemTopInset, boolean consumeTopInset, @LayoutType int layoutType) {
+        // When consumeTopInset is false, it is possible: 1) the next Tab isn't NTP and 2) the next
+        // Tab is NTP while NTP should show regular toolbar. NewTabPageLayout should only be
+        // adjusted based on supportsEdgeToEdgeOnTop(), not the parent view's decision.
+        // However, consumeTopInset being false takes priority — if the parent is not consuming top
+        // insets (e.g. status indicator is visible), the NTP must not apply its own top inset
+        // either, since the content view already has the system top padding.
+        mNewTabPageLayout.onToEdgeChange(
+                systemTopInset, consumeTopInset && supportsEdgeToEdgeOnTop());
+    }
+
+    /**
+     * @param isTablet Whether the activity is running in tablet mode.
+     * @return Whether the NTP is in single url bar mode, i.e. the url bar is shown in-line on the
+     *     NTP.
+     */
+    public static boolean isInSingleUrlBarMode(boolean isTablet) {
+        return !isTablet;
+    }
+
+    /**
+     * Update the margins for the content when browser controls constraints or bottom control height
+     * are changed.
      */
     private void updateMargins() {
         // TODO(mdjones): can this be merged with BasicNativePage's updateMargins?
@@ -825,6 +890,7 @@ public class NewTabPage
 
     /**
      * Updates whether the NewTabPage should animate on URL focus changes.
+     *
      * @param disable Whether to disable the animations.
      */
     public void setUrlFocusAnimationsDisabled(boolean disable) {
@@ -832,35 +898,28 @@ public class NewTabPage
     }
 
     private boolean isInSingleUrlBarMode() {
-        return isInSingleUrlBarMode(mIsTablet, mSearchProviderHasLogo);
+        return isInSingleUrlBarMode(mIsTablet);
     }
 
-    private void updateSearchProviderHasLogo() {
+    /** Updates the search provider params. */
+    private void updateSearchProvider() {
         mSearchProviderHasLogo = mTemplateUrlService.doesDefaultSearchEngineHaveLogo();
+        mIsDefaultSearchEngineGoogle = mTemplateUrlService.isDefaultSearchEngineGoogle();
     }
 
     private void onSearchEngineUpdated() {
-        updateSearchProviderHasLogo();
-        setSearchProviderInfoOnView(
-                mSearchProviderHasLogo, mTemplateUrlService.isDefaultSearchEngineGoogle());
+        updateSearchProvider();
+
+        mNewTabPageLayout.setSearchProviderInfo(
+                mSearchProviderHasLogo, mIsDefaultSearchEngineGoogle);
         // TODO(crbug.com/40226731): Remove this call when the Feed position experiment is
         // cleaned up.
         updateMargins();
     }
 
     /**
-     * Set the search provider info on the main child view, so that it can change layouts if
-     * needed.
-     * @param hasLogo Whether the search provider has a logo.
-     * @param isGoogle Whether the search provider is Google.
-     */
-    private void setSearchProviderInfoOnView(boolean hasLogo, boolean isGoogle) {
-        mNewTabPageLayout.setSearchProviderInfo(hasLogo, isGoogle);
-    }
-
-    /**
-     * Specifies the percentage the URL is focused during an animation.  1.0 specifies that the URL
-     * bar has focus and has completed the focus animation.  0 is when the URL bar is does not have
+     * Specifies the percentage the URL is focused during an animation. 1.0 specifies that the URL
+     * bar has focus and has completed the focus animation. 0 is when the URL bar is does not have
      * any focus.
      *
      * @param percent The percentage of the URL bar focus animation.
@@ -874,10 +933,19 @@ public class NewTabPage
      *
      * @param bounds The current drawing location of the search box.
      * @param translation The translation applied to the search box by the parent view hierarchy up
-     *                    to the NewTabPage view.
+     *     to the NewTabPage view.
      */
     public void getSearchBoxBounds(Rect bounds, Point translation) {
         mNewTabPageLayout.getSearchBoxBounds(bounds, translation, getView());
+    }
+
+    /**
+     * Get the vertical inset applied to the search box bounds.
+     *
+     * @return The vertical inset in pixels.
+     */
+    public int getSearchBoxBoundsVerticalInset() {
+        return mNewTabPageLayout.getSearchBoxBoundsVerticalInset();
     }
 
     /**
@@ -899,22 +967,15 @@ public class NewTabPage
     }
 
     /**
-     * Set the search box background drawable.
-     *
-     * @param drawable The search box background.
-     */
-    public void setSearchBoxBackground(Drawable drawable) {
-        mNewTabPageLayout.setSearchBoxBackground(drawable);
-    }
-
-    /**
      * @return Whether the location bar is shown in the NTP.
      */
     public boolean isLocationBarShownInNtp() {
         return mNewTabPageManager.isLocationBarShownInNtp();
     }
 
-    /** @see org.chromium.chrome.browser.omnibox.NewTabPageDelegate#hasCompletedFirstLayout(). */
+    /**
+     * @see org.chromium.chrome.browser.omnibox.NewTabPageDelegate#hasCompletedFirstLayout().
+     */
     public boolean hasCompletedFirstLayout() {
         return mNewTabPageLayout.getHeight() > 0;
     }
@@ -928,9 +989,10 @@ public class NewTabPage
 
     /**
      * Sets the listener for search box scroll changes.
+     *
      * @param listener The listener to be notified on changes.
      */
-    public void setSearchBoxScrollListener(OnSearchBoxScrollListener listener) {
+    public void setSearchBoxScrollListener(@Nullable OnSearchBoxScrollListener listener) {
         mNewTabPageLayout.setSearchBoxScrollListener(listener);
     }
 
@@ -956,6 +1018,14 @@ public class NewTabPage
             mVoiceRecognitionHandler.addObserver(this);
             mNewTabPageLayout.updateActionButtonVisibility();
         }
+    }
+
+    /**
+     * Returns the last touch position in the view. It will be (-1, -1) if no touches have been
+     * received.
+     */
+    public Point getLastTouchPosition() {
+        return mLastTouchPosition;
     }
 
     @Override
@@ -988,13 +1058,17 @@ public class NewTabPage
     private void recordNtpShown() {
         mLastShownTimeNs = System.nanoTime();
         RecordUserAction.record("MobileNTPShown");
-        mJankTracker.startTrackingScenario(JankScenario.NEW_TAB_PAGE);
         SuggestionsMetrics.recordSurfaceVisible();
+    }
+
+    private void maybeUpdateMagicStack() {
+        if (mIsLoaded && mHomeModulesCoordinator != null) {
+            mHomeModulesCoordinator.updateModules();
+        }
     }
 
     /** Records UMA for the NTP being hidden and the time spent on it. */
     private void recordNtpHidden() {
-        mJankTracker.finishTrackingScenario(JankScenario.NEW_TAB_PAGE);
         RecordHistogram.deprecatedRecordMediumTimesHistogram(
                 "NewTabPage.TimeSpent",
                 (System.nanoTime() - mLastShownTimeNs) / TimeUtils.NANOSECONDS_PER_MILLISECOND);
@@ -1009,13 +1083,13 @@ public class NewTabPage
      *     extras.
      * @param key The string previously used to tag this piece of data.
      * @return The value previously stored with the given key.
-     *     <p>TODO(crbug.com/40618119): Refactor this to be reusable across NativePage components.
      */
     public static String getStringFromNavigationEntry(Tab tab, String key) {
         if (tab.getWebContents() == null) return "";
         NavigationController controller = tab.getWebContents().getNavigationController();
         int index = controller.getLastCommittedEntryIndex();
-        return controller.getEntryExtraData(index, key);
+        String value = controller.getEntryExtraData(index, key);
+        return value != null ? value : "";
     }
 
     /**
@@ -1035,6 +1109,7 @@ public class NewTabPage
     // NativePage overrides
 
     @Override
+    @SuppressWarnings("NullAway")
     public void destroy() {
         assert !mIsDestroyed;
         assert !ViewCompat.isAttachedToWindow(getView())
@@ -1056,7 +1131,6 @@ public class NewTabPage
             mOmniboxStub.removeUrlFocusChangeListener(feedReliabilityLogger);
         }
         mFeedSurfaceProvider.destroy();
-        mTab.getWindowAndroid().removeContextMenuCloseListener(mContextMenuManager);
         if (mVoiceRecognitionHandler != null) {
             mVoiceRecognitionHandler.removeObserver(this);
         }
@@ -1069,12 +1143,32 @@ public class NewTabPage
         if (mHomeModulesCoordinator != null) {
             mHomeModulesCoordinator.destroy();
         }
+
+        if (mSetupListObserver != null) {
+            SetupListManager.getInstance().removeObserver(mSetupListObserver);
+            mSetupListObserver = null;
+        }
+
+        if (mTopInsetChangeObserver != null) {
+            mTopInsetProvider.removeObserver(mTopInsetChangeObserver);
+            mTopInsetChangeObserver = null;
+        }
+
+        if (mHomepageStateListener != null) {
+            NtpCustomizationConfigManager.getInstance().removeListener(mHomepageStateListener);
+            mHomepageStateListener = null;
+        }
+
+        sTotalCount--;
         mIsDestroyed = true;
     }
 
     @Override
     public String getUrl() {
-        return UrlConstants.NTP_URL;
+        Profile currentProfile = mTab.getProfile();
+        UrlConstantResolver urlConstantResolver =
+                UrlConstantResolverFactory.getForProfile(currentProfile);
+        return urlConstantResolver.getNtpUrl();
     }
 
     @Override
@@ -1088,16 +1182,25 @@ public class NewTabPage
     }
 
     @Override
+    public boolean useLightIconTint() {
+        return mUseLightIconTint;
+    }
+
+    @Override
     public boolean supportsEdgeToEdge() {
-        return !ChromeFeatureList.sDrawKeyNativeEdgeToEdgeDisableNtpE2e.getValue();
+        return true;
+    }
+
+    @Override
+    public boolean supportsEdgeToEdgeOnTop() {
+        return mIsUseEdgeToEdgeForCustomizedTheme;
     }
 
     @Override
     public @ColorInt int getToolbarTextBoxBackgroundColor(@ColorInt int defaultColor) {
         if (isLocationBarShownInNtp()) {
             if (!isLocationBarScrolledToTopInNtp()) {
-                return ChromeColors.getSurfaceColor(
-                        mContext, R.dimen.home_surface_background_color_elevation);
+                return ContextCompat.getColor(mContext, R.color.home_surface_background_color);
             }
 
             if (mIsInNightMode) {
@@ -1143,6 +1246,11 @@ public class NewTabPage
         mNewTabPageLayout.reload();
     }
 
+    @Override
+    public int getTopInset() {
+        return mNewTabPageLayout.getTopInset();
+    }
+
     // InvalidationAwareThumbnailProvider
 
     @Override
@@ -1168,9 +1276,28 @@ public class NewTabPage
     }
 
     @Override
+    public void sendMotionEventForInputTracking(MotionEvent ev) {
+        if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+            mLastTouchPosition.x = Math.round(ev.getX());
+            mLastTouchPosition.y = Math.round(ev.getY());
+        }
+    }
+
+    @Override
     public boolean onInterceptTouchEvent(MotionEvent ev) {
-        return !(mTab != null && DeviceFormFactor.isWindowOnTablet(mTab.getWindowAndroid()))
+        return !(mTab != null && DeviceFormFactor.isWindowOnTablet(mTab.getWindowAndroidChecked()))
                 && (mOmniboxStub != null && mOmniboxStub.isUrlBarFocused());
+    }
+
+    public void listenToFeed(
+            MonotonicObservableSupplier<ReadAloudController> readAloudControllerSupplier) {
+        ReadAloudController readAloudController = readAloudControllerSupplier.get();
+        if (readAloudController == null) return;
+
+        List<String> feedUrls = mFeedSurfaceProvider.getFeedUrls();
+        if (feedUrls == null || feedUrls.isEmpty()) return;
+
+        readAloudController.playOverviewForUrls(feedUrls, Entrypoint.FEED_PLAYBACK);
     }
 
     public FeedSurfaceCoordinator getCoordinatorForTesting() {
@@ -1190,7 +1317,7 @@ public class NewTabPage
                 .getActionDelegateForTesting(); // IN-TEST
     }
 
-    TabObserver getTabObserverForTesting() {
+    @Nullable TabObserver getTabObserverForTesting() {
         return mTabObserver;
     }
 
@@ -1208,12 +1335,10 @@ public class NewTabPage
     }
 
     /**
-     * Shows the home surface UI on this NTP.
-     * TODO(crbug.com/40263286): Investigate better solution to show Home surface UI on NTP upon
-     * creation.
-     * to show Home surface UI on NTP upon creation.
+     * Shows the home surface UI on this NTP. TODO(crbug.com/40263286): Investigate better solution
+     * to show Home surface UI on NTP upon creation. to show Home surface UI on NTP upon creation.
      */
-    public void showHomeSurfaceUi(Tab mostRecentTab) {
+    public void showHomeSurfaceUi(@Nullable Tab mostRecentTab) {
         if (mSingleTabSwitcherCoordinator == null) {
             initializeSingleTabCard(mostRecentTab);
         } else {
@@ -1226,13 +1351,18 @@ public class NewTabPage
      *
      * @param mostRecentTab The last shown Tab if exists. It is non null for NTP home surface only.
      */
-    public void showMagicStack(Tab mostRecentTab) {
-        if (mModuleRegistrySupplier.get() == null) {
+    public void showMagicStack(@Nullable Tab mostRecentTab) {
+        if (mModuleRegistrySupplier == null || mModuleRegistrySupplier.get() == null) {
             return;
         }
 
         if (mostRecentTab != null && !UrlUtilities.isNtpUrl(mostRecentTab.getUrl())) {
             mMostRecentTabSupplier.set(mostRecentTab);
+        }
+
+        Profile profile = mTab.getProfile();
+        if (profile != null) {
+            SetupListManager.getInstance().maybePrimeCompletionStatus(profile.getOriginalProfile());
         }
 
         if (mHomeModulesCoordinator == null) {
@@ -1242,7 +1372,7 @@ public class NewTabPage
     }
 
     /** Show the module when the current new tab page is been used as the home surface. */
-    private void initializeSingleTabCard(Tab mostRecentTab) {
+    private void initializeSingleTabCard(@Nullable Tab mostRecentTab) {
         if (mostRecentTab == null || UrlUtilities.isNtpUrl(mostRecentTab.getUrl())) {
             return;
         }
@@ -1263,7 +1393,7 @@ public class NewTabPage
                         this::onSingleTabCardClicked,
                         /* seeMoreLinkClickedCallback= */ null,
                         () -> mSnapshotSingleTabCardChanged = true,
-                        mTabContentManagerSupplier.get()
+                        assertNonNull(mTabContentManagerSupplier.get())
                         /* tabContentManager= */ ,
                         mIsTablet ? mFeedSurfaceProvider.getUiConfig() : null,
                         /* moduleDelegate= */ null);
@@ -1274,6 +1404,7 @@ public class NewTabPage
      * Initializes the magic stack to show home modules on the current new tab page which is used as
      * the home surface.
      */
+    @EnsuresNonNull({"mHomeModulesContainer", "mHomeModulesCoordinator"})
     private void initializeMagicStack() {
         mHomeModulesContainer =
                 (ViewGroup)
@@ -1281,8 +1412,8 @@ public class NewTabPage
                                         mNewTabPageLayout.findViewById(
                                                 R.id.home_modules_recycler_view_stub))
                                 .inflate();
-        ObservableSupplier<Profile> profileSupplier =
-                new ObservableSupplierImpl<>(mTab.getProfile());
+        MonotonicObservableSupplier<Profile> profileSupplier =
+                ObservableSuppliers.createMonotonic(mTab.getProfile());
         mHomeModulesCoordinator =
                 new HomeModulesCoordinator(
                         mActivity,
@@ -1290,10 +1421,21 @@ public class NewTabPage
                         mNewTabPageLayout,
                         HomeModulesConfigManager.getInstance(),
                         profileSupplier,
-                        mModuleRegistrySupplier.get());
+                        assertNonNull(assumeNonNull(mModuleRegistrySupplier).get()));
+
+        if (SetupListManager.getInstance().isSetupListActive()) {
+            mSetupListObserver =
+                    () -> {
+                        if (mHomeModulesCoordinator != null) {
+                            mHomeModulesCoordinator.refreshModules();
+                        }
+                    };
+            SetupListManager.getInstance().addObserver(mSetupListObserver);
+        }
     }
 
     private void onMagicStackShown(boolean isVisible) {
+        assumeNonNull(mHomeModulesContainer);
         mHomeModulesContainer.setVisibility(isVisible ? View.VISIBLE : View.GONE);
     }
 
@@ -1320,6 +1462,15 @@ public class NewTabPage
         }
     }
 
+    /** Sets whether the NTP is currently set as edge-to-edge. */
+    private void setIsUseEdgeToEdgeForCustomizedTheme() {
+        mIsUseEdgeToEdgeForCustomizedTheme =
+                mCanSupportEdgeToEdgeForCustomizedTheme
+                        && !mIsTablet
+                        && NtpCustomizationConfigManager.getInstance().getBackgroundType()
+                                != NtpBackgroundType.DEFAULT;
+    }
+
     public boolean isSingleTabCardVisibleForTesting() {
         if (mSingleTabSwitcherCoordinator == null) return false;
 
@@ -1332,12 +1483,14 @@ public class NewTabPage
         return mHomeModulesContainer.getVisibility() == View.VISIBLE;
     }
 
-    /* Destroy the single tab card on the {@link NewTabPageLayout}. */
+    /** Destroy the single tab card on the {@link NewTabPageLayout}. */
     @VisibleForTesting
     void destroySingleTabCard() {
-        mSingleTabCardContainer.removeAllViews();
-        mSingleTabSwitcherCoordinator.hide();
-        mSingleTabSwitcherCoordinator.destroy();
+        if (mSingleTabCardContainer != null) mSingleTabCardContainer.removeAllViews();
+        if (mSingleTabSwitcherCoordinator != null) {
+            mSingleTabSwitcherCoordinator.hide();
+            mSingleTabSwitcherCoordinator.destroy();
+        }
         mSingleTabSwitcherCoordinator = null;
     }
 
@@ -1346,12 +1499,12 @@ public class NewTabPage
     }
 
     @Override
-    public Point getContextMenuStartPoint() {
+    public @Nullable Point getContextMenuStartPoint() {
         return mContextMenuStartPosition;
     }
 
     @Override
-    public UiConfig getUiConfig() {
+    public @Nullable UiConfig getUiConfig() {
         return mIsTablet ? mFeedSurfaceProvider.getUiConfig() : null;
     }
 
@@ -1372,14 +1525,22 @@ public class NewTabPage
 
     @Override
     public void customizeSettings() {
-        HomeModulesConfigManager.getInstance().onMenuClick(mContext);
+        NtpCustomizationCoordinatorFactory.getInstance()
+                .create(
+                        mContext,
+                        mBottomSheetController,
+                        mTab::getProfile,
+                        NtpCustomizationCoordinator.BottomSheetType.NTP_CARDS,
+                        mWindowAndroid,
+                        assumeNonNull(mModuleRegistrySupplier).get())
+                .showBottomSheet();
     }
 
     @Override
     public int getStartMargin() {
         boolean isInNarrowWindowOnTablet =
                 mIsTablet
-                        && NewTabPageLayout.isInNarrowWindowOnTablet(
+                        && NtpCustomizationUtils.isInNarrowWindowOnTablet(
                                 mIsTablet, mFeedSurfaceProvider.getUiConfig());
         int marginResourceId =
                 isInNarrowWindowOnTablet
@@ -1391,7 +1552,8 @@ public class NewTabPage
     @Nullable
     @Override
     public Tab getTrackingTab() {
-        if (!mMostRecentTabSupplier.hasValue()) {
+        var mostRecentTab = mMostRecentTabSupplier.get();
+        if (mostRecentTab == null) {
             return null;
         }
 
@@ -1402,7 +1564,7 @@ public class NewTabPage
     public boolean isHomeSurface() {
         // Can only show a local tab to resume if we we have a tracked tab. The presence of the
         // local tab to resume module is effectively what being a home surface is.
-        return mMostRecentTabSupplier.hasValue();
+        return mMostRecentTabSupplier.get() != null;
     }
 
     @Override
@@ -1415,7 +1577,11 @@ public class NewTabPage
         return mSmoothTransitionDelegate;
     }
 
-    public SmoothTransitionDelegate getSmoothTransitionDelegateForTesting() {
+    public @Nullable SmoothTransitionDelegate getSmoothTransitionDelegateForTesting() {
         return mSmoothTransitionDelegate;
+    }
+
+    public void enableSearchBoxEditText(boolean enable) {
+        mNewTabPageLayout.enableSearchBoxEditText(enable);
     }
 }

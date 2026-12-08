@@ -1,0 +1,72 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/buildflag_header.gni")
+import("//build/config/jatter_args.gni")
+import("//testing/test.gni")
+
+# The Jatter web app's URLs for this build's environment (see
+# //build/config/jatter_args.gni). A generated header rather than a define, so
+# that code which forgets the dependency fails to compile instead of quietly
+# getting another environment's host. Read them through jatter_prompt_url.h.
+buildflag_header("buildflags") {
+  header = "jatter_buildflags.h"
+  flags = [
+    "JATTER_APP_HOST=\"$jatter_app_host\"",
+    "JATTER_WEB_APP_URL=\"https://$jatter_app_host/\"",
+    "JATTER_PROMPT_URL_TEMPLATE=\"https://$jatter_app_host/prompt?q={searchTerms}\"",
+  ]
+}
+
+# Pieces of Jatter that desktop, Android and iOS share, free of //chrome and
+# //ios: the URL that opens a Jatter chat with a prompt, the on-device
+# heuristic that tells questions and tasks from searches and navigations, the
+# feature that turns the omnibox's Ask Jatter on and off, and its setting for
+# what Enter opens. Low enough in
+# the dependency graph for //components/search_engines and
+# //components/omnibox to use.
+static_library("core") {
+  sources = [
+    "jatter_features.cc",
+    "jatter_features.h",
+    "jatter_pref_names.h",
+    "jatter_prefs.cc",
+    "jatter_prefs.h",
+    "jatter_prompt_url.cc",
+    "jatter_prompt_url.h",
+    "jatter_query_classifier.cc",
+    "jatter_query_classifier.h",
+  ]
+
+  deps = [
+    "//base:i18n",
+    "//components/prefs",
+  ]
+
+  public_deps = [
+    ":buildflags",
+    "//base",
+    "//url",
+  ]
+}
+
+# Standalone, so that it builds in seconds without components_unittests.
+test("jatter_core_unittests") {
+  sources = [
+    "jatter_prefs_unittest.cc",
+    "jatter_prompt_url_unittest.cc",
+    "jatter_query_classifier_unittest.cc",
+  ]
+
+  deps = [
+    ":core",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//components/prefs:test_support",
+    "//net",
+    "//testing/gtest",
+    "//url",
+  ]
+}

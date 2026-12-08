@@ -2,13 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
-#include "third_party/blink/renderer/core/html/lazy_load_image_observer.h"
-
+#include <array>
 #include <optional>
 #include <tuple>
 
@@ -18,6 +12,7 @@
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/html/html_iframe_element.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
+#include "third_party/blink/renderer/core/html/media/lazy_load_media_observer.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/loader/resource/image_resource.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
@@ -78,7 +73,8 @@ TEST_F(LazyLoadImagesSimTest, ImgSrcset) {
 
   // Scrolling down should load the larger image.
   GetDocument().View()->LayoutViewport()->SetScrollOffset(
-      ScrollOffset(0, 10000), mojom::blink::ScrollType::kProgrammatic);
+      ScrollOffset(0, 10000), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
   SimRequest image_resource("https://example.com/img.png?200w", "image/png");
   Compositor().BeginFrame();
   test::RunPendingTasks();
@@ -121,8 +117,8 @@ class LazyLoadImagesParamsTest
   }
 
   int GetMargin() const {
-    static constexpr int kDistanceThresholdByEffectiveConnectionType[] = {
-        200, 300, 400, 500, 600, 700};
+    static constexpr auto kDistanceThresholdByEffectiveConnectionType =
+        std::to_array<int>({200, 300, 400, 500, 600, 700});
     return kDistanceThresholdByEffectiveConnectionType[static_cast<int>(
         GetParam())];
   }
@@ -278,7 +274,8 @@ TEST_P(LazyLoadImagesParamsTest, FarFromViewport) {
 
   // Scroll down so that the images are near the viewport.
   GetDocument().View()->LayoutViewport()->SetScrollOffset(
-      ScrollOffset(0, 150), mojom::blink::ScrollType::kProgrammatic);
+      ScrollOffset(0, 150), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
 
   Compositor().BeginFrame();
   test::RunPendingTasks();
@@ -328,14 +325,14 @@ class LazyLoadImagesTest : public SimTest {
   }
 
   String MakeMainResourceString(const char* image_attributes) {
-    return String::Format(
+    return UNSAFE_TODO(String::Format(
         R"HTML(
         <body onload='console.log("main body onload");'>
         <div style='height: %dpx;'></div>
         <img src='https://example.com/image.png' %s
              onload='console.log("image onload");' />
         </body>)HTML",
-        kViewportHeight + kLoadingDistanceThreshold + 100, image_attributes);
+        kViewportHeight + kLoadingDistanceThreshold + 100, image_attributes));
   }
 
   void LoadMainResourceWithImageFarFromViewport(
@@ -558,7 +555,8 @@ TEST_F(LazyLoadImagesTest, ImageInsideLazyLoadedFrame) {
   // Scroll down so that the iframe is near the viewport, but the images within
   // it aren't near the viewport yet.
   GetDocument().View()->LayoutViewport()->SetScrollOffset(
-      ScrollOffset(0, 150), mojom::blink::ScrollType::kProgrammatic);
+      ScrollOffset(0, 150), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
 
   Compositor().BeginFrame();
   test::RunPendingTasks();
@@ -620,7 +618,8 @@ TEST_F(LazyLoadImagesTest, ImageInsideLazyLoadedFrame) {
                                       "image/png");
 
   GetDocument().View()->LayoutViewport()->SetScrollOffset(
-      ScrollOffset(0, 250), mojom::blink::ScrollType::kProgrammatic);
+      ScrollOffset(0, 250), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
 
   Compositor().BeginFrame();
   test::RunPendingTasks();
@@ -662,7 +661,7 @@ TEST_F(LazyLoadImagesTest, LazyLoadFileUrls) {
   // Scroll down such that the image is visible.
   GetDocument().View()->LayoutViewport()->SetScrollOffset(
       ScrollOffset(0, kViewportHeight + kLoadingDistanceThreshold),
-      mojom::blink::ScrollType::kProgrammatic);
+      mojom::blink::ScrollType::kProgrammatic, cc::ScrollSourceType::kNone);
 
   Compositor().BeginFrame();
   test::RunPendingTasks();

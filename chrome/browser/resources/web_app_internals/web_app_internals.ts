@@ -137,7 +137,7 @@ async function iwaDevProxyInstall() {
 
   setDevInstallMessageText(`Installing IWA: ${iwaDevProxyInstallUrl.value}...`);
 
-  const location: Url = {url: iwaDevProxyInstallUrl.value};
+  const location: Url = iwaDevProxyInstallUrl.value;
 
   const result: InstallIsolatedWebAppResult =
       (await webAppInternalsHandler.installIsolatedWebAppFromDevProxy(location))
@@ -204,7 +204,7 @@ async function iwaDevFetchUpdateManifest() {
   setDevInstallMessageText(
       `Fetching the update manifest at ${iwaDevUpdateManifestUrl.value}...`);
 
-  const updateManifestUrl: Url = {url: iwaDevUpdateManifestUrl.value};
+  const updateManifestUrl: Url = iwaDevUpdateManifestUrl.value;
 
   const result: ParseUpdateManifestFromUrlResult =
       (await webAppInternalsHandler.parseUpdateManifestFromUrl(
@@ -225,6 +225,27 @@ async function iwaDevFetchUpdateManifest() {
       'iwa-update-manifest-version-select');
   select.replaceChildren();
 
+  function compareStringVersions(v1: string, v2: string): number {
+    const parts1 = v1.split('.').map(Number);
+    const parts2 = v2.split('.').map(Number);
+
+    for (let i = 0; i < Math.max(parts1.length, parts2.length); i++) {
+      const part1 = parts1[i] || 0;
+      const part2 = parts2[i] || 0;
+
+      if (part1 < part2) {
+        return -1;
+      } else if (part1 > part2) {
+        return 1;
+      }
+    }
+
+    return 0;
+  }
+
+  // Sort versions in descending order
+  versions.sort((a, b) => -compareStringVersions(a.version, b.version));
+
   for (const versionEntry of versions) {
     const option = document.createElement('option');
     option.value = versionEntry.version;
@@ -235,14 +256,21 @@ async function iwaDevFetchUpdateManifest() {
   const installButton = getRequiredElement<HTMLButtonElement>(
       'iwa-update-manifest-dialog-install');
 
+  const closeButton =
+      getRequiredElement<HTMLButtonElement>('iwa-update-manifest-dialog-close');
+
+  closeButton.addEventListener('click', () => {
+    iwaDevUpdateManifestDialog.close();
+  }, {once: true});
+
   const installEventListener = async () => {
     installButton.removeEventListener('click', installEventListener);
 
     const selectedVersion = select.value;
     iwaDevUpdateManifestDialog.close();
 
-    setDevInstallMessageText(`Installing version ${selectedVersion} from ${
-        updateManifestUrl.url}...`);
+    setDevInstallMessageText(
+        `Installing version ${selectedVersion} from ${updateManifestUrl}...`);
     const selectedVersionEntry: VersionEntry|null =
         versions.find(
             versionEntry => versionEntry.version === selectedVersion) ||
@@ -250,7 +278,7 @@ async function iwaDevFetchUpdateManifest() {
 
     if (!selectedVersionEntry) {
       setDevInstallMessageText(`Installing version ${selectedVersion} from ${
-          updateManifestUrl.url} failed: no such version`);
+          updateManifestUrl} failed: no such version`);
       return;
     }
 
@@ -267,10 +295,10 @@ async function iwaDevFetchUpdateManifest() {
         })).result;
     if (installResult.success) {
       setDevInstallMessageText(`Installing version ${selectedVersion} from ${
-          updateManifestUrl.url}: success!`);
+          updateManifestUrl}: success!`);
     } else {
       setDevInstallMessageText(`Installing version ${selectedVersion} from ${
-          updateManifestUrl.url} failed: ${installResult.error}`);
+          updateManifestUrl} failed: ${installResult.error}`);
     }
 
     refreshDevModeAppList();
@@ -416,27 +444,27 @@ iwaRotateKeyButton.addEventListener('click', () => {
     return;
   }
 
-  let publicKeyBytes: number[]|null = null;
-  if (publicKeyBase64.value.length > 0) {
-    try {
-      const pk = atob(publicKeyBase64.value);
+  if (publicKeyBase64.value.length === 0) {
+    keyRotationMessageDiv.innerText = `rotated-key must not be empty.`;
+    return;
+  }
 
-      publicKeyBytes = [];
-      for (let i = 0; i < pk.length; i++) {
-        publicKeyBytes.push(pk.charCodeAt(i));
-      }
-    } catch (err) {
-      // This block handles `atob()` errors.
-      keyRotationMessageDiv.innerText =
-          `${publicKeyBase64.value} is not a base64 encoded key.`;
-      return;
+  let publicKeyBytes: number[] = [];
+  try {
+    const pk = atob(publicKeyBase64.value);
+
+    publicKeyBytes = [];
+    for (let i = 0; i < pk.length; i++) {
+      publicKeyBytes.push(pk.charCodeAt(i));
     }
+  } catch (err) {
+    // This block handles `atob()` errors.
+    keyRotationMessageDiv.innerText =
+        `${publicKeyBase64.value} is not a base64 encoded key.`;
+    return;
   }
 
   iwaRotateKeyButton.disabled = true;
-
-  // If `publicKeyBytes` are `null`, the app with this `webBundleId` will be
-  // disabled.
   webAppInternalsHandler.rotateKey(webBundleId.value, publicKeyBytes);
 
   // Improve end user experience by providing a delay of 1000 ms to enable the
@@ -467,7 +495,7 @@ function describeIsolatedWebApp(
   if (updateInfo) {
     const pinnedVersionValue =
         updateInfo.pinnedVersion ? updateInfo.pinnedVersion : '-';
-    updateMsg += ` ${updateInfo.updateManifestUrl.url} ( update_channel: ${
+    updateMsg += ` ${updateInfo.updateManifestUrl} ( update_channel: ${
         updateInfo.updateChannel} | pinned_version: ${
         pinnedVersionValue} | allow_downgrades: ${updateInfo.allowDowngrades})`;
   } else {
@@ -495,8 +523,8 @@ async function refreshDevModeAppList() {
     devModeUpdatesMessage.innerText = 'None';
   } else {
     devModeUpdatesMessage.innerText = '';
-    for (const {appId, name, location, installedVersion, updateInfo} of
-             devModeApps) {
+    for (const {appId, webBundleId, name, location,
+      installedVersion, updateInfo} of devModeApps) {
       const li = document.createElement('li');
       li.innerText =
           describeIsolatedWebApp(name, installedVersion, location, updateInfo);
@@ -504,7 +532,7 @@ async function refreshDevModeAppList() {
 
 
       const {updateMsg, buttonsSection} =
-          prepareAppButtons(appId, name, location, updateInfo);
+          prepareAppButtons(appId, webBundleId, name, location, updateInfo);
 
       li.appendChild(buttonsSection);
       li.appendChild(updateMsg);
@@ -516,6 +544,7 @@ async function refreshDevModeAppList() {
 
 function prepareAppButtons(
     appId: string,
+    webBundleId: string,
     name: string,
     location: IwaDevModeLocation,
     updateInfo: UpdateInfo|null,
@@ -556,6 +585,40 @@ function prepareAppButtons(
     }
   };
   buttonsSection.appendChild(updateBtn);
+
+  const deleteBtn = document.createElement('button');
+  deleteBtn.innerText = 'Delete IWA';
+  deleteBtn.onclick = async () => {
+
+    const oldText = deleteBtn.innerText;
+    try {
+      deleteBtn.disabled = true;
+      deleteBtn.innerText = 'Deleting IWA...';
+      const {success} =
+          await webAppInternalsHandler.deleteIsolatedWebApp(appId);
+
+      if (success) {
+        await refreshDevModeAppList();
+        setDevInstallMessageText(`Successfully uninstalled ${name} \
+          (${webBundleId})`);
+      } else {
+        updateMsg.innerText =
+            `Could not uninstall Isolated Web App "${name}" (${webBundleId})`;
+        deleteBtn.disabled = false;
+      }
+    } catch (e) {
+      updateMsg.innerText =
+          `An error occurred during deletion of isolated Web App "${name}" \
+          (${webBundleId})`;
+      deleteBtn.disabled = false;
+      console.error(e);
+    } finally {
+      if (!deleteBtn.disabled) {
+          deleteBtn.innerText = oldText;
+      }
+    }
+  };
+  buttonsSection.appendChild(deleteBtn);
 
   if (updateInfo) {
     const switchChannelBtn = document.createElement('button');

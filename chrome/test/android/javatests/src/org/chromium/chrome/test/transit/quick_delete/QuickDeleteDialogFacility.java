@@ -7,24 +7,16 @@ package org.chromium.chrome.test.transit.quick_delete;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
-import static org.chromium.base.test.transit.ViewSpec.viewSpec;
-
 import android.util.Pair;
 import android.view.View;
 import android.widget.Spinner;
 import android.widget.TextView;
 
-import androidx.test.espresso.Espresso;
-
-import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.transit.ConditionStatus;
-import org.chromium.base.test.transit.Elements;
 import org.chromium.base.test.transit.Facility;
-import org.chromium.base.test.transit.Station;
 import org.chromium.base.test.transit.UiThreadCondition;
 import org.chromium.base.test.transit.ViewElement;
 import org.chromium.base.test.transit.ViewSpec;
-import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.browsing_data.ClearBrowsingDataFragment;
 import org.chromium.chrome.browser.browsing_data.TimePeriod;
 import org.chromium.chrome.browser.browsing_data.TimePeriodUtils;
@@ -32,42 +24,16 @@ import org.chromium.chrome.browser.browsing_data.TimePeriodUtils.TimePeriodSpinn
 import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.transit.settings.SettingsStation;
-import org.chromium.components.browser_ui.modaldialog.ModalDialogView;
+import org.chromium.chrome.test.transit.ui.ModalDialogFacility;
 
 /** Confirmation dialog that appears when "Delete browsing data" is chosen from the app menu. */
-public class QuickDeleteDialogFacility extends Facility<Station<ChromeTabbedActivity>> {
-    public static final ViewSpec DIALOG = viewSpec(withId(R.id.modal_dialog_view));
-    public static final ViewSpec CUSTOM_VIEW =
-            DIALOG.descendant(withId(R.id.custom_view_not_in_scrollable));
-    public static final ViewSpec TITLE =
-            DIALOG.descendant(withText(R.string.quick_delete_dialog_title));
-    public static final ViewSpec SPINNER = DIALOG.descendant(withId(R.id.quick_delete_spinner));
-    public static final ViewSpec HISTORY_INFO =
-            DIALOG.descendant(withId(R.id.quick_delete_history_row_title));
-    public static final ViewSpec HISTORY_SYNCED_INFO =
-            DIALOG.descendant(withId(R.id.quick_delete_history_row_subtitle));
-    public static final ViewSpec TABS_INFO =
-            DIALOG.descendant(withId(R.id.quick_delete_tabs_row_title));
-    public static final ViewSpec COOKIES_INFO =
-            DIALOG.descendant(
-                    withText(R.string.quick_delete_dialog_cookies_cache_and_other_site_data_text));
-    public static final ViewSpec MORE_OPTIONS =
-            DIALOG.descendant(withId(R.id.quick_delete_more_options));
-    public static final ViewSpec SEARCH_HISTORY_DISAMBIGUATION =
-            DIALOG.descendant(withId(R.id.search_history_disambiguation));
-    public static final ViewSpec CANCEL_BUTTON =
-            DIALOG.descendant(withId(R.id.negative_button), withText("Cancel"));
-    public static final ViewSpec DELETE_BUTTON =
-            DIALOG.descendant(withId(R.id.positive_button), withText("Delete data"));
-
+public class QuickDeleteDialogFacility extends ModalDialogFacility {
     private final int mTimePeriod;
 
-    private ViewElement mDialog;
-    private ViewElement mCustomView;
-    private ViewElement mSpinner;
-    private ViewElement mHistoryInfo;
-    private ViewElement mHistorySyncedInfo;
-    private ViewElement mTabsInfo;
+    public ViewElement<Spinner> spinnerElement;
+    public ViewElement<TextView> historyInfoElement;
+    public ViewElement<TextView> tabsInfoElement;
+    public ViewElement<View> moreOptionsElement;
 
     public QuickDeleteDialogFacility() {
         // Default selection is LAST_15_MINUTES.
@@ -75,70 +41,55 @@ public class QuickDeleteDialogFacility extends Facility<Station<ChromeTabbedActi
     }
 
     public QuickDeleteDialogFacility(@TimePeriod int timePeriod) {
+        super();
+
         mTimePeriod = timePeriod;
-    }
 
-    @Override
-    public void declareElements(Elements.Builder elements) {
-        mDialog = elements.declareView(DIALOG);
-        mCustomView = elements.declareView(CUSTOM_VIEW);
-        elements.declareView(TITLE);
-        mSpinner = elements.declareView(SPINNER);
-        mHistoryInfo = elements.declareView(HISTORY_INFO);
-        mTabsInfo = elements.declareView(TABS_INFO, ViewElement.allowDisabledOption());
-        elements.declareView(COOKIES_INFO);
-        elements.declareView(MORE_OPTIONS);
-        elements.declareView(CANCEL_BUTTON);
-        elements.declareView(DELETE_BUTTON);
-        elements.declareEnterCondition(new TimePeriodSelectedCondition());
-    }
+        declareCustomView();
+        declareNegativeButton("Cancel");
+        declarePositiveButton("Delete data");
 
-    /** Click Cancel to close the dialog with no action. */
-    public void clickCancel() {
-        mHostStation.exitFacilitySync(this, CANCEL_BUTTON::click);
+        // Not an actual ModalDialog title, so don't use declareTitle() here.
+        declareView(dialogElement.descendant(withText(R.string.quick_delete_dialog_title)));
+        spinnerElement =
+                declareView(
+                        dialogElement.descendant(Spinner.class, withId(R.id.quick_delete_spinner)));
+        historyInfoElement =
+                declareView(
+                        dialogElement.descendant(
+                                TextView.class, withId(R.id.quick_delete_history_row_title)));
+        tabsInfoElement =
+                declareView(
+                        dialogElement.descendant(
+                                TextView.class, withId(R.id.quick_delete_tabs_row_title)),
+                        ViewElement.allowDisabledOption());
+        declareView(
+                dialogElement.descendant(
+                        withText(
+                                R.string
+                                        .quick_delete_dialog_cookies_cache_and_other_site_data_text)));
+        moreOptionsElement =
+                declareView(dialogElement.descendant(withId(R.id.quick_delete_more_options)));
+
+        declareEnterCondition(new TimePeriodSelectedCondition());
     }
 
     /**
      * Click Delete to delete the selected time period, go to the tab switcher and show a snackbar.
+     *
+     * @param regularTabsExistAfterDeletion True if there are any regular tabs to display in the tab
+     *     switcher post-deletion. This should typically be false if all tabs are deleted or if the
+     *     last tab in the tab switcher is closed.
      */
-    public Pair<RegularTabSwitcherStation, QuickDeleteSnackbarFacility> confirmDelete() {
+    public Pair<RegularTabSwitcherStation, QuickDeleteSnackbarFacility> confirmDelete(
+            boolean regularTabsExistAfterDeletion) {
         RegularTabSwitcherStation tabSwitcher =
                 new RegularTabSwitcherStation(
-                        /* regularTabsExist= */ true, /* incognitoTabsExist= */ false);
+                        regularTabsExistAfterDeletion, /* incognitoTabsExist= */ false);
         QuickDeleteSnackbarFacility snackbar = new QuickDeleteSnackbarFacility(mTimePeriod);
-        tabSwitcher.addInitialFacility(snackbar);
 
-        mHostStation.travelToSync(tabSwitcher, DELETE_BUTTON::click);
-
+        positiveButtonElement.clickTo().arriveAt(tabSwitcher, snackbar);
         return Pair.create(tabSwitcher, snackbar);
-    }
-
-    /** Returns the parent ModalDialogView. */
-    public ModalDialogView getModalDialog() {
-        assertSuppliersCanBeUsed();
-        return (ModalDialogView) mDialog.get();
-    }
-
-    /** Returns the custom View in the ModalDialog (without the button bar). */
-    public View getModalDialogCustomView() {
-        assertSuppliersCanBeUsed();
-        return (View) mCustomView.get();
-    }
-
-    /** Returns the Spinner to select the time period to delete. */
-    public Spinner getSpinner() {
-        assertSuppliersCanBeUsed();
-        return (Spinner) mSpinner.get();
-    }
-
-    public TextView getHistoryInfo() {
-        assertSuppliersCanBeUsed();
-        return (TextView) mHistoryInfo.get();
-    }
-
-    public TextView getTabsInfo() {
-        assertSuppliersCanBeUsed();
-        return (TextView) mTabsInfo.get();
     }
 
     /** Set the time period to delete in the Spinner. */
@@ -147,10 +98,9 @@ public class QuickDeleteDialogFacility extends Facility<Station<ChromeTabbedActi
                 TimePeriodUtils.getTimePeriodSpinnerOptions(mHostStation.getActivity());
         final int positionToSet = getSpinnerPositionForTimePeriod(timePeriod, options);
 
-        return mHostStation.swapFacilitySync(
-                this,
-                new QuickDeleteDialogFacility(timePeriod),
-                () -> ThreadUtils.runOnUiThread(() -> getSpinner().setSelection(positionToSet)));
+        return runOnUiThreadTo(() -> spinnerElement.value().setSelection(positionToSet))
+                .exitFacilityAnd()
+                .enterFacility(new QuickDeleteDialogFacility(timePeriod));
     }
 
     private static int getSpinnerPositionForTimePeriod(
@@ -164,35 +114,44 @@ public class QuickDeleteDialogFacility extends Facility<Station<ChromeTabbedActi
                 "Time period " + timePeriod + " not found in spinner options.");
     }
 
-    /** Press the back button to dismiss the dialog. */
-    public void pressBackToDismiss() {
-        mHostStation.exitFacilitySync(this, Espresso::pressBack);
-    }
-
     /** Click the "More options" button to open the in Settings. */
     public SettingsStation<ClearBrowsingDataFragment> clickMoreOptions() {
-        return mHostStation.travelToSync(
-                new SettingsStation<>(ClearBrowsingDataFragment.class), MORE_OPTIONS::click);
+        return moreOptionsElement
+                .clickTo()
+                .arriveAt(new SettingsStation<>(ClearBrowsingDataFragment.class));
     }
 
-    public SearchHistoryDisambiguiationFacility expectSearchHistoryDisambiguation(boolean shown) {
-        return mHostStation.enterFacilitySync(
-                new SearchHistoryDisambiguiationFacility(shown), /* trigger= */ null);
+    public void expectSearchHistoryDisambiguation(boolean shown) {
+        var facility = new Facility<>("SearchHistoryDisambiguation" + (shown ? "Shown" : "Hidden"));
+        ViewSpec<View> spec = dialogElement.descendant(withId(R.id.search_history_disambiguation));
+        if (shown) {
+            facility.declareView(spec);
+        } else {
+            facility.declareNoView(spec);
+        }
+        noopTo().enterFacility(facility);
     }
 
-    public SitesSubtitleFacility expectMoreOnSyncedDevices(boolean shown) {
-        return mHostStation.enterFacilitySync(
-                new SitesSubtitleFacility(shown), /* trigger= */ null);
+    public void expectMoreOnSyncedDevices(boolean shown) {
+        var facility = new Facility<>("MoreOnSyncedDevices" + (shown ? "Shown" : "Hidden"));
+        ViewSpec<View> spec =
+                dialogElement.descendant(withId(R.id.quick_delete_history_row_subtitle));
+        if (shown) {
+            facility.declareView(spec);
+        } else {
+            facility.declareNoView(spec);
+        }
+        noopTo().enterFacility(facility);
     }
 
     private class TimePeriodSelectedCondition extends UiThreadCondition {
         public TimePeriodSelectedCondition() {
-            dependOnSupplier(mSpinner, "Spinner View");
+            dependOnSupplier(spinnerElement, "Spinner View");
         }
 
         @Override
         protected ConditionStatus checkWithSuppliers() {
-            Spinner spinner = (Spinner) mSpinner.get();
+            Spinner spinner = spinnerElement.value();
             var item = (TimePeriodUtils.TimePeriodSpinnerOption) spinner.getSelectedItem();
             int timePeriod = item.getTimePeriod();
             return whether(
@@ -205,41 +164,6 @@ public class QuickDeleteDialogFacility extends Facility<Station<ChromeTabbedActi
         @Override
         public String buildDescription() {
             return "Spinner selected TimePeriod " + mTimePeriod;
-        }
-    }
-
-    public static class SearchHistoryDisambiguiationFacility
-            extends Facility<Station<ChromeTabbedActivity>> {
-        private final boolean mExpectPresent;
-
-        public SearchHistoryDisambiguiationFacility(boolean expectPresent) {
-            mExpectPresent = expectPresent;
-        }
-
-        @Override
-        public void declareElements(Elements.Builder elements) {
-            if (mExpectPresent) {
-                elements.declareView(SEARCH_HISTORY_DISAMBIGUATION);
-            } else {
-                elements.declareNoView(SEARCH_HISTORY_DISAMBIGUATION);
-            }
-        }
-    }
-
-    public static class SitesSubtitleFacility extends Facility<Station<ChromeTabbedActivity>> {
-        private final boolean mExpectPresent;
-
-        public SitesSubtitleFacility(boolean expectPresent) {
-            mExpectPresent = expectPresent;
-        }
-
-        @Override
-        public void declareElements(Elements.Builder elements) {
-            if (mExpectPresent) {
-                elements.declareView(HISTORY_SYNCED_INFO);
-            } else {
-                elements.declareNoView(HISTORY_SYNCED_INFO);
-            }
         }
     }
 }

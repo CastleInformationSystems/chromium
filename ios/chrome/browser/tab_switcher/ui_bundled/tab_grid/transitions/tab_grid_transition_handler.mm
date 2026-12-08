@@ -6,54 +6,119 @@
 
 #import "base/check.h"
 #import "base/ios/block_types.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/named_guide.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
-#import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/animations/centered_zoom_transition_animation.h"
-#import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/animations/point_zoom_transition_animation.h"
+#import "ios/chrome/browser/shared/ui/util/util_swift.h"
+#import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/animations/grid_to_tab_animation.h"
+#import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/animations/tab_grid_animation_parameters.h"
+#import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/animations/tab_grid_reduced_animation.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/animations/tab_grid_transition_animation.h"
-#import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/animations/tab_grid_transition_animation_group.h"
+#import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/animations/tab_to_grid_animation.h"
+#import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/tab_grid_transition_context_provider.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/tab_grid_transition_item.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/tab_grid_transition_layout.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/transitions/tab_grid_transition_layout_providing.h"
+#import "ios/chrome/common/ui/util/constraints_ui_util.h"
+
+namespace {
+// Transition types available.
+enum class TabGridTransitionType {
+  kNormal,
+  kReducedMotion,
+  kDisabledAnimation,
+};
+}  // namespace
 
 @implementation TabGridTransitionHandler {
   TabGridTransitionType _transitionType;
-  TabGridTransitionDirection _direction;
 
-  UIViewController<TabGridTransitionLayoutProviding>* _tabGridViewController;
-  UIViewController* _BVCContainerViewController;
+  // The common parameters for all transitions.
+  std::unique_ptr<TabGridTransitionHandlerInitParams> _params;
+
+  // Transition layout provider for the tab grid.
+  __weak id<TabGridTransitionLayoutProviding> _tabGridTransitionLayoutProvider;
 
   // Transition item for the selected cell in tab grid.
   TabGridTransitionItem* _tabGridCellItem;
 
-  // Transition animation to execute.
-  id<TabGridTransitionAnimation> _animation;
+  // The view controller of the currently active tab grid.
+  UIViewController* _activeGrid;
+
+  // The view controller of the pinned tabs.
+  UIViewController* _pinnedTabsViewController;
+
+  // Whether the active cell if from a pinned tab.
+  BOOL _activeCellPinned;
+
+  // The layout guide center associated to the current browser.
+  LayoutGuideCenter* _browserLayoutGuideCenter;
+
+  // Whether the transition is for a tab that is a regular (non-icongnito) NTP.
+  BOOL _isRegularBrowserNTP;
+
+  // Whether the transition is for an incognito tab.
+  BOOL _incognito;
+
+  // The top and bottom toolbar snapshot views.
+  UIView* _topToolbarSnapshotView;
+  UIView* _bottomToolbarSnapshotView;
 }
 
 #pragma mark - Public
 
-- (instancetype)initWithTransitionType:(TabGridTransitionType)transitionType
-                             direction:(TabGridTransitionDirection)direction
-                 tabGridViewController:
-                     (UIViewController<TabGridTransitionLayoutProviding>*)
-                         tabGridViewController
-            bvcContainerViewController:
-                (UIViewController*)bvcContainerViewController {
+- (instancetype)initWithCommonParams:
+                    (std::unique_ptr<TabGridTransitionHandlerInitParams>)params
+     tabGridTransitionLayoutProvider:
+         (id<TabGridTransitionLayoutProviding>)tabGridTransitionLayoutProvider
+            browserLayoutGuideCenter:
+                (LayoutGuideCenter*)browserLayoutGuideCenter
+                 isRegularBrowserNTP:(BOOL)isRegularBrowserNTP
+                           incognito:(BOOL)incognito {
   self = [super init];
   if (self) {
-    CHECK(tabGridViewController.transitionLayout);
+    _transitionType = TabGridTransitionType::kNormal;
+    _params = std::move(params);
 
-    _transitionType = transitionType;
-    _direction = direction;
-    _tabGridViewController = tabGridViewController;
-    _BVCContainerViewController = bvcContainerViewController;
-    _tabGridCellItem = tabGridViewController.transitionLayout.activeCell;
+    // Full animation setup
+    TabGridTransitionLayout* transitionLayout = [tabGridTransitionLayoutProvider
+        transitionLayoutForIsIncognito:incognito];
+    _tabGridTransitionLayoutProvider = tabGridTransitionLayoutProvider;
+    _tabGridCellItem = transitionLayout.activeCell;
+    _activeGrid = transitionLayout.activeGrid;
+    _pinnedTabsViewController = transitionLayout.pinnedTabs;
+    _activeCellPinned = transitionLayout.isActiveCellPinned;
+    _browserLayoutGuideCenter = browserLayoutGuideCenter;
+    _isRegularBrowserNTP = isRegularBrowserNTP;
+    _incognito = incognito;
+  }
+  return self;
+}
+
+- (instancetype)initWithReducedMotionCommonParams:
+    (std::unique_ptr<TabGridTransitionHandlerInitParams>)params {
+  self = [super init];
+  if (self) {
+    _transitionType = TabGridTransitionType::kReducedMotion;
+    _params = std::move(params);
+  }
+  return self;
+}
+
+- (instancetype)initWithNoAnimationCommonParams:
+    (std::unique_ptr<TabGridTransitionHandlerInitParams>)params {
+  self = [super init];
+  if (self) {
+    _transitionType = TabGridTransitionType::kDisabledAnimation;
+    _params = std::move(params);
   }
   return self;
 }
 
 - (void)performTransitionWithCompletion:(ProceduralBlock)completion {
-  switch (_direction) {
+  CHECK(_params);
+  switch (_params->direction) {
     case TabGridTransitionDirection::kFromBrowserToTabGrid:
       [self performBrowserToTabGridTransitionWithCompletion:completion];
       break;
@@ -65,6 +130,34 @@
 }
 
 #pragma mark - Private
+
+// Takes snapshots of the top and bottom toolbars, for normal transitions.
+- (void)takeToolbarSnapshots {
+  if (_transitionType != TabGridTransitionType::kNormal) {
+    return;
+  }
+
+  CGRect contentAreaFrame = [self contentAreaFrame];
+
+  // No top toolbar snapshot for regular browser NTPs in grid to tab
+  // animations. `shouldHideTopToolbar` is not directly used here as the
+  // screenshot of the content below the status bar is needed when doing a Tab
+  // to Grid transition.
+  BOOL shouldSkipTopToolbarSnapshot =
+      [self shouldHideTopToolbar] &&
+      _params->direction == TabGridTransitionDirection::kFromTabGridToBrowser;
+
+  UIViewController* browserLayout = _params->browser_layout_view_controller;
+  if (!shouldSkipTopToolbarSnapshot) {
+    _topToolbarSnapshotView =
+        [self snapshotOfViewPortionAboveRect:browserLayout.view
+                                  middleRect:contentAreaFrame];
+  }
+
+  _bottomToolbarSnapshotView =
+      [self snapshotOfViewPortionBelowRect:browserLayout.view
+                                middleRect:contentAreaFrame];
+}
 
 // Performs the Browser to Tab Grid transition with a `completion` block.
 - (void)performBrowserToTabGridTransitionWithCompletion:
@@ -79,8 +172,7 @@
   };
 
   [self prepareBrowserToTabGridTransition];
-  [self performBrowserToTabGridTransitionAnimationWithCompletion:
-            animationCompletion];
+  [self performTransitionAnimationWithCompletion:animationCompletion];
 }
 
 // Performs the Tab Grid to Browser transition with a `completion` block.
@@ -96,148 +188,226 @@
   };
 
   [self prepareTabGridToBrowserTransition];
-  [self performTabGridToBrowserTransitionAnimationWithCompletion:
-            animationCompletion];
+  [self performTransitionAnimationWithCompletion:animationCompletion];
 }
 
 // Prepares items for the Browser to Tab Grid transition.
 - (void)prepareBrowserToTabGridTransition {
-  [_BVCContainerViewController willMoveToParentViewController:nil];
+  // Take the toolbar snapshots before adding the `_browserLayoutViewController`
+  // to the hierarchy (since taking the snapshots forces a screen update). This
+  // fixes some transition issues.
+  [self takeToolbarSnapshots];
+
+  [_params->browser_layout_view_controller willMoveToParentViewController:nil];
 }
 
 // Prepares items for the Tab Grid to Browser transition.
 - (void)prepareTabGridToBrowserTransition {
-  [_tabGridViewController addChildViewController:_BVCContainerViewController];
-  _BVCContainerViewController.view.frame = _tabGridViewController.view.bounds;
-  [_tabGridViewController.view addSubview:_BVCContainerViewController.view];
+  UIViewController* tabGrid = _params->tab_grid_view_controller;
+  UIViewController* browserLayout = _params->browser_layout_view_controller;
+  if (IsChromeNextIaEnabled()) {
+    // Remove from superview to ensure all constraints are gone.
+    [browserLayout.view removeFromSuperview];
 
-  _BVCContainerViewController.view.accessibilityViewIsModal = YES;
-}
+    UIView* appContentGuide = _params->app_content_view;
+    browserLayout.view.frame = [tabGrid.view convertRect:appContentGuide.bounds
+                                                fromView:appContentGuide];
+    [tabGrid.view addSubview:browserLayout.view];
+    AddSameConstraints(browserLayout.view, appContentGuide);
+  } else {
+    browserLayout.view.frame = tabGrid.view.bounds;
+    [tabGrid.view addSubview:browserLayout.view];
+  }
 
-// Performs Browser to TabGrid transition animation.
-- (void)performBrowserToTabGridTransitionAnimationWithCompletion:
-    (ProceduralBlock)completion {
-  _animation = [self determineAnimationForBrowserToTabGridTransition];
-  [self performTransitionAnimationWithCompletion:completion];
-}
+  // Take the toolbar snapshots before adding the `_browserLayoutViewController`
+  // to the hierarchy (since taking the snapshots forces a screen update). This
+  // fixes some transition issues.
+  [self takeToolbarSnapshots];
 
-// Performs TabGrid to Browser transition animation.
-- (void)performTabGridToBrowserTransitionAnimationWithCompletion:
-    (ProceduralBlock)completion {
-  _animation = [self determineAnimationForTabGridToBrowserTransition];
-  [self performTransitionAnimationWithCompletion:completion];
+  [tabGrid addChildViewController:browserLayout];
+  [tabGrid.view addSubview:browserLayout.view];
+  // `didMoveToParentViewController` is called in
+  // `finalizeTabGridToBrowserTransition`, no need to call here.
+  browserLayout.view.accessibilityViewIsModal = YES;
 }
 
 // Takes all necessary actions to finish Browser to TabGrid transition.
 - (void)finalizeBrowserToTabGridTransition {
-  [_BVCContainerViewController.view removeFromSuperview];
-  [_BVCContainerViewController removeFromParentViewController];
+  UIViewController* tabGrid = _params->tab_grid_view_controller;
+  UIViewController* browserLayout = _params->browser_layout_view_controller;
+  [browserLayout.view removeFromSuperview];
+  [browserLayout removeFromParentViewController];
 
-  [_tabGridViewController setNeedsStatusBarAppearanceUpdate];
+  [tabGrid setNeedsStatusBarAppearanceUpdate];
 }
 
 // Takes all necessary actions to finish TabGrid to Browser transition.
 - (void)finalizeTabGridToBrowserTransition {
-  [_BVCContainerViewController
-      didMoveToParentViewController:_tabGridViewController];
+  UIViewController* tabGrid = _params->tab_grid_view_controller;
+  UIViewController* browserLayout = _params->browser_layout_view_controller;
+  [browserLayout didMoveToParentViewController:tabGrid];
 
-  [_BVCContainerViewController setNeedsStatusBarAppearanceUpdate];
+  [browserLayout setNeedsStatusBarAppearanceUpdate];
 }
 
 // Performs transition animation.
 - (void)performTransitionAnimationWithCompletion:(ProceduralBlock)completion {
-  if (_animation) {
-    [_animation animateWithCompletion:completion];
-
-  } else if (completion) {
-    completion();
+  // The animation is ugly or crashes when the selected cell is not visible.
+  TabGridTransitionType transitionType = _transitionType;
+  if (transitionType == TabGridTransitionType::kNormal && !_tabGridCellItem) {
+    transitionType = TabGridTransitionType::kReducedMotion;
   }
-}
 
-// Determines the proper animation that should be used in Browser to TabGrid
-// transition.
-- (id<TabGridTransitionAnimation>)
-    determineAnimationForBrowserToTabGridTransition {
-  switch (_transitionType) {
-    case TabGridTransitionType::kNormal:
-      return [self browserToTabGridNormalAnimation];
-    case TabGridTransitionType::kReducedMotion:
-      return [self browserToTabGridReducedMotionAnimation];
-    case TabGridTransitionType::kAnimationDisabled:
-      return nil;
+  // The tab grid transition animation to be performed.
+  id<TabGridTransitionAnimation> animation;
+  switch (transitionType) {
+    case TabGridTransitionType::kNormal: {
+      TabGridAnimationParameters* animationParameters =
+          [self createAnimationParameters];
+
+      switch (_params->direction) {
+        case TabGridTransitionDirection::kFromTabGridToBrowser: {
+          animation = [[GridToTabAnimation alloc]
+              initWithAnimationParameters:animationParameters];
+          break;
+        }
+
+        case TabGridTransitionDirection::kFromBrowserToTabGrid: {
+          animation = [[TabToGridAnimation alloc]
+              initWithAnimationParameters:animationParameters];
+          break;
+        }
+      }
+
+      break;
+    }
+
+    case TabGridTransitionType::kReducedMotion: {
+      animation = [[TabGridReducedAnimation alloc]
+          initWithAnimatedView:_params->browser_layout_view_controller.view
+                beingPresented:_params->direction ==
+                               TabGridTransitionDirection::
+                                   kFromTabGridToBrowser];
+      break;
+    }
+
+    case TabGridTransitionType::kDisabledAnimation:
+      completion();
+      return;
   }
+
+  CHECK(animation);
+  [animation animateWithCompletion:completion];
 }
 
-// Determines the proper animation that should be used in TabGrid to Browser
-// transition.
-- (id<TabGridTransitionAnimation>)
-    determineAnimationForTabGridToBrowserTransition {
-  switch (_transitionType) {
-    case TabGridTransitionType::kNormal:
-      return [self tabGridToBrowserNormalAnimation];
-    case TabGridTransitionType::kReducedMotion:
-      return [self tabGridToBrowserReducedMotionAnimation];
-    case TabGridTransitionType::kAnimationDisabled:
-      return nil;
+// Creates animation parameters for the transition.
+- (TabGridAnimationParameters*)createAnimationParameters {
+  UIViewController* tabGrid = _params->tab_grid_view_controller;
+  UIViewController* browserLayout = _params->browser_layout_view_controller;
+  CGRect contentAreaFrame = [self contentAreaFrame];
+
+  // Get the "top toolbar height" (everything above the web content area) by
+  // using the `contentAreaFrame.origin.y`. This dynamically handles the
+  // presence of the Tab Strip and Toolbar across different devices.
+  BOOL topToolbarHidden = [self shouldHideTopToolbar];
+  CGFloat topToolbarHeight = topToolbarHidden ? tabGrid.view.safeAreaInsets.top
+                                              : contentAreaFrame.origin.y;
+
+  // Get the "bottom toolbar height" (everything below the web content area).
+  UIView* bottomToolbarView = [_browserLayoutGuideCenter
+      referencedViewUnderName:kSecondaryToolbarGuide];
+  CGRect bottomToolbarFrameInWindow =
+      [bottomToolbarView.superview convertRect:bottomToolbarView.frame
+                                        toView:nil];
+  CGFloat bottomToolbarHeight = bottomToolbarView.window.bounds.size.height -
+                                CGRectGetMinY(bottomToolbarFrameInWindow);
+
+  // Whether the top toolbar should be scaled during the transition,
+  // disabled for regular browser NTPs and iPads.
+  BOOL scaleTopToolbar =
+      !_isRegularBrowserNTP && IsSplitToolbarMode(_activeGrid);
+
+  // Get the animation's destination and origin frames.
+  CGRect destinationFrame =
+      _params->direction == TabGridTransitionDirection::kFromBrowserToTabGrid
+          ? _tabGridCellItem.originalFrame
+          : browserLayout.view.frame;
+
+  CGRect originFrame =
+      _params->direction == TabGridTransitionDirection::kFromBrowserToTabGrid
+          ? browserLayout.view.frame
+          : _tabGridCellItem.originalFrame;
+
+  CHECK(_tabGridCellItem);
+
+  return [[TabGridAnimationParameters alloc]
+       initWithDestinationFrame:destinationFrame
+                    originFrame:originFrame
+                     activeGrid:_activeGrid
+                     pinnedTabs:_pinnedTabsViewController
+               activeCellPinned:_activeCellPinned
+                   animatedView:browserLayout.view
+                contentSnapshot:_tabGridCellItem.snapshot
+               topToolbarHeight:topToolbarHeight
+            bottomToolbarHeight:bottomToolbarHeight
+         topToolbarSnapshotView:_topToolbarSnapshotView
+      bottomToolbarSnapshotView:_bottomToolbarSnapshotView
+          shouldScaleTopToolbar:scaleTopToolbar
+                      incognito:_incognito
+               topToolbarHidden:topToolbarHidden];
+}
+
+// Returns a snapshot of the portion of the view that is above the given rect.
+- (UIView*)snapshotOfViewPortionAboveRect:(UIView*)view
+                               middleRect:(CGRect)rect {
+  if (view != nil && rect.origin.y > 0) {
+    // `topRect` starts from the origin of the view, and ends at the top of
+    // `rect`.
+    CGRect topRect = CGRectMake(0, 0, view.bounds.size.width, rect.origin.y);
+    return [view resizableSnapshotViewFromRect:topRect
+                            afterScreenUpdates:YES
+                                 withCapInsets:UIEdgeInsetsZero];
   }
+
+  return nil;
 }
 
-// Returns Browser to TabGrid normal motion animation.
-// TODO(crbug.com/40287759): Finish this animation.
-- (id<TabGridTransitionAnimation>)browserToTabGridNormalAnimation {
-  // Main animation.
-  PointZoomAnimationParameters animationParam = PointZoomAnimationParameters{
-      .direction =
-          PointZoomAnimationParameters::AnimationDirection::kContracting,
-      .destinationFrame = _tabGridCellItem.originalFrame,
-      .destinationCornerRadius = _tabGridCellItem.view.layer.cornerRadius};
-  id<TabGridTransitionAnimation> mainAnimation =
-      [[PointZoomTransitionAnimation alloc]
-                 initWithView:_BVCContainerViewController.view
-          animationParameters:animationParam];
+// Returns a snapshot of the portion of the view that is below the given rect.
+- (UIView*)snapshotOfViewPortionBelowRect:(UIView*)view
+                               middleRect:(CGRect)rect {
+  CGSize viewSize = view.bounds.size;
+  CGFloat middleRectBottom = CGRectGetMaxY(rect);
+  CGFloat bottomHeight = viewSize.height - middleRectBottom;
 
-  // Combine animation.
-  id<TabGridTransitionAnimation> combinedIntroAndMainAnimations =
-      [[TabGridTransitionAnimationGroup alloc]
-          initWithAnimations:@[ mainAnimation ]];
-  return combinedIntroAndMainAnimations;
+  if (bottomHeight > 0) {
+    // `bottomRect` start at the bottom of `rect` and ends at the bottom of
+    // `view`.
+    CGRect bottomRect =
+        CGRectMake(0, middleRectBottom, viewSize.width, bottomHeight);
+    return [view resizableSnapshotViewFromRect:bottomRect
+                            afterScreenUpdates:YES
+                                 withCapInsets:UIEdgeInsetsZero];
+  }
+
+  return nil;
 }
 
-// Returns TabGrid to Browser normal motion animation.
-// TODO(crbug.com/40287759): Finish this animation.
-- (id<TabGridTransitionAnimation>)tabGridToBrowserNormalAnimation {
-  // Set the frame to be the same as the active cell.
-  _BVCContainerViewController.view.frame = _tabGridCellItem.originalFrame;
-
-  // Set the frame to be the same as the active cell.
-  PointZoomAnimationParameters animationParam = PointZoomAnimationParameters{
-      .direction = PointZoomAnimationParameters::AnimationDirection::kExpanding,
-      .destinationFrame = _tabGridViewController.view.bounds,
-      .destinationCornerRadius = DeviceCornerRadius()};
-  id<TabGridTransitionAnimation> mainAnimation =
-      [[PointZoomTransitionAnimation alloc]
-                 initWithView:_BVCContainerViewController.view
-          animationParameters:animationParam];
-
-  // Combine animation.
-  id<TabGridTransitionAnimation> combinedIntroAndMainAnimations =
-      [[TabGridTransitionAnimationGroup alloc]
-          initWithAnimations:@[ mainAnimation ]];
-  return combinedIntroAndMainAnimations;
+// Returns YES if the transition should hide the top toolbar (use the safe area
+// insets instead of the top toolbar LayoutGuide).
+- (BOOL)shouldHideTopToolbar {
+  UIViewController* tabGrid = _params->tab_grid_view_controller;
+  return _isRegularBrowserNTP && !CanShowTabStrip(tabGrid) &&
+         IsSplitToolbarMode(tabGrid);
 }
 
-// Returns Browser to TabGrid reduced motion animation.
-- (id<TabGridTransitionAnimation>)browserToTabGridReducedMotionAnimation {
-  return [[CenteredZoomTransitionAnimation alloc]
-      initWithView:_BVCContainerViewController.view
-         direction:CenteredZoomTransitionAnimationDirection::kContracting];
-}
+// Get the content area's frame.
+- (CGRect)contentAreaFrame {
+  UIViewController<TabGridTransitionContextProvider>* browserLayout =
+      _params->browser_layout_view_controller;
 
-// Returns TabGrid to Browser reduced motion animation.
-- (id<TabGridTransitionAnimation>)tabGridToBrowserReducedMotionAnimation {
-  return [[CenteredZoomTransitionAnimation alloc]
-      initWithView:_BVCContainerViewController.view
-         direction:CenteredZoomTransitionAnimationDirection::kExpanding];
+  NamedGuide* contentAreaGuide = [browserLayout contentAreaGuide];
+  return [contentAreaGuide.owningView convertRect:contentAreaGuide.layoutFrame
+                                           toView:browserLayout.view];
 }
 
 @end

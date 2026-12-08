@@ -4,7 +4,10 @@
 
 package org.chromium.chrome.browser.logo;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -13,28 +16,32 @@ import static org.mockito.Mockito.when;
 import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.APP_LAUNCH_SEARCH_ENGINE_HAD_LOGO;
 
 import android.content.Context;
+import android.graphics.drawable.Drawable;
 
 import androidx.test.core.app.ApplicationProvider;
 
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.homepage.HomepageManager;
 import org.chromium.chrome.browser.logo.LogoBridge.Logo;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
-import org.chromium.components.image_fetcher.ImageFetcher;
 import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.content_public.browser.LoadUrlParams;
@@ -45,13 +52,12 @@ import org.chromium.ui.modelutil.PropertyModel;
 @Config(manifest = Config.NONE)
 public class LogoMediatorUnitTest {
 
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private Profile mProfile;
 
     @Mock LogoBridge.Natives mLogoBridgeJniMock;
 
     @Mock LogoBridge mLogoBridge;
-
-    @Mock ImageFetcher mImageFetcher;
 
     @Mock TemplateUrlService mTemplateUrlService;
 
@@ -61,17 +67,19 @@ public class LogoMediatorUnitTest {
 
     @Mock Callback<Logo> mOnLogoAvailableCallback;
 
+    @Mock DoodleCache mDoodleCache;
+
     @Captor
     private ArgumentCaptor<TemplateUrlService.TemplateUrlServiceObserver>
             mTemplateUrlServiceObserverArgumentCaptor;
+
+    @Captor private ArgumentCaptor<LogoBridge.LogoObserver> mLogoObserverArgumentCaptor;
 
     private Context mContext;
     private PropertyModel mLogoModel;
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
-
         mContext = ApplicationProvider.getApplicationContext();
 
         TemplateUrlServiceFactory.setInstanceForTesting(mTemplateUrlService);
@@ -80,18 +88,24 @@ public class LogoMediatorUnitTest {
         when(mTemplateUrlService.getDefaultSearchEngineTemplateUrl()).thenReturn(mTemplateUrl);
         when(mTemplateUrl.getKeyword()).thenReturn(null);
 
+        DoodleCache.setInstanceForTesting(mDoodleCache);
         LogoBridgeJni.setInstanceForTesting(mLogoBridgeJniMock);
 
         ThreadUtils.runOnUiThreadBlocking(
-                () -> HomepageManager.getInstance().setPrefHomepageEnabled(true));
+                () -> HomepageManager.getInstance().setJavaPrefHomepageEnabled(true));
 
         mLogoModel = new PropertyModel(LogoProperties.ALL_KEYS);
     }
 
+    @After
+    public void tearDown() {
+        DoodleCache.setInstanceForTesting(null);
+    }
+
     @Test
     public void testDseChangedAndGoogleIsDseAndDoodleIsSupported() {
-        LogoMediator logoMediator = createMediator();
-        Assert.assertNotNull(logoMediator.getDefaultGoogleLogo(mContext));
+        LogoMediator logoMediator = createMediator(mContext.getDrawable(R.drawable.ic_google_logo));
+        Assert.assertNotNull(logoMediator.getDefaultGoogleLogoDrawable());
 
         verify(mTemplateUrlService)
                 .addObserver(mTemplateUrlServiceObserverArgumentCaptor.capture());
@@ -102,9 +116,9 @@ public class LogoMediatorUnitTest {
 
     @Test
     public void testDseChangedAndGoogleIsNotDse() {
-        LogoMediator logoMediator = createMediator();
+        LogoMediator logoMediator = createMediator(mContext.getDrawable(R.drawable.ic_google_logo));
         when(mTemplateUrlService.isDefaultSearchEngineGoogle()).thenReturn(false);
-        Assert.assertNull(logoMediator.getDefaultGoogleLogo(mContext));
+        Assert.assertNull(logoMediator.getDefaultGoogleLogoDrawable());
 
         verify(mTemplateUrlService)
                 .addObserver(mTemplateUrlServiceObserverArgumentCaptor.capture());
@@ -137,6 +151,37 @@ public class LogoMediatorUnitTest {
     }
 
     @Test
+    public void testLoadLogoUpdatesCache() {
+        LogoMediator logoMediator = createMediator();
+        logoMediator.setHasLogoLoadedForCurrentSearchEngineForTesting(false);
+        when(mTemplateUrlService.isDefaultSearchEngineGoogle()).thenReturn(false);
+        Logo logo = mock(Logo.class);
+
+        logoMediator.updateVisibility(/* animationEnabled= */ false);
+
+        verify(mLogoBridge).getCurrentLogo(mLogoObserverArgumentCaptor.capture());
+        mLogoObserverArgumentCaptor.getValue().onLogoAvailable(logo, false);
+
+        verify(mDoodleCache).updateCachedDoodle(logo, null);
+    }
+
+    @Test
+    public void testLoadLogoFromCache() {
+        LogoMediator logoMediator = createMediator();
+        logoMediator.setHasLogoLoadedForCurrentSearchEngineForTesting(false);
+        Logo cachedLogo = mock(Logo.class);
+        when(mDoodleCache.getCachedDoodle(any())).thenReturn(cachedLogo);
+
+        logoMediator.updateVisibility(/* animationEnabled= */ true);
+
+        // Should use cached logo and not call bridge
+        verify(mLogoBridge, never()).getCurrentLogo(any());
+        assertEquals(cachedLogo, mLogoModel.get(LogoProperties.LOGO));
+        // Animation should be disabled when loading from cache
+        Assert.assertFalse(mLogoModel.get(LogoProperties.ANIMATION_ENABLED));
+    }
+
+    @Test
     public void testLoadLogoWhenLogoHasLoaded() {
         LogoMediator logoMediator = createMediator();
         logoMediator.setHasLogoLoadedForCurrentSearchEngineForTesting(true);
@@ -152,17 +197,18 @@ public class LogoMediatorUnitTest {
         LogoMediator logoMediator = createMediatorWithoutNative();
         logoMediator.updateVisibility(/* animationEnabled= */ false);
 
-        Assert.assertTrue(logoMediator.isLogoVisible());
+        assertTrue(logoMediator.isLogoVisible());
         // When parent surface is shown while native library isn't loaded, calling
         // updateVisibilityAndMaybeCleanUp() will add a pending load task.
-        Assert.assertTrue(logoMediator.getIsLoadPendingForTesting());
+        assertTrue(logoMediator.getIsLoadPendingForTesting());
         logoMediator.initWithNative(mProfile);
 
-        Assert.assertTrue(logoMediator.isLogoVisible());
+        assertTrue(logoMediator.isLogoVisible());
         verify(mLogoBridge, times(1)).getCurrentLogo(any());
         verify(mTemplateUrlService).addObserver(logoMediator);
     }
 
+    @SuppressWarnings("DirectInvocationOnMock")
     @Test
     public void testInitWithoutNativeWhenDseDoesNotHaveLogo() {
         LogoMediator logoMediator = createMediatorWithoutNative();
@@ -189,7 +235,7 @@ public class LogoMediatorUnitTest {
         // destroyed.
         logoMediator.setLogoBridgeForTesting(mLogoBridge);
         logoMediator.updateVisibility(/* animationEnabled= */ false);
-        Assert.assertTrue(logoMediator.isLogoVisible());
+        assertTrue(logoMediator.isLogoVisible());
         verify(mLogoBridge).getCurrentLogo(any());
         verify(mLogoBridge, never()).destroy();
         Assert.assertFalse(mLogoModel.get(LogoProperties.ANIMATION_ENABLED));
@@ -197,7 +243,7 @@ public class LogoMediatorUnitTest {
         // Attached the test for animationEnabled.
         logoMediator.setHasLogoLoadedForCurrentSearchEngineForTesting(false);
         logoMediator.updateVisibility(/* animationEnabled= */ true);
-        Assert.assertTrue(mLogoModel.get(LogoProperties.ANIMATION_ENABLED));
+        assertTrue(mLogoModel.get(LogoProperties.ANIMATION_ENABLED));
     }
 
     @Test
@@ -208,22 +254,65 @@ public class LogoMediatorUnitTest {
         verify(mTemplateUrlService).removeObserver(logoMediator);
     }
 
+    @Test
+    public void testIsDefaultGoogleLogoShown() {
+        LogoMediator logoMediator = createMediator();
+
+        when(mTemplateUrlService.isDefaultSearchEngineGoogle()).thenReturn(true);
+        verify(mTemplateUrlService)
+                .addObserver(mTemplateUrlServiceObserverArgumentCaptor.capture());
+        mTemplateUrlServiceObserverArgumentCaptor.getValue().onTemplateURLServiceChanged();
+
+        logoMediator.setShouldShowLogoForTesting(true);
+        mLogoModel.set(LogoProperties.VISIBILITY, true);
+        assertTrue(logoMediator.isDefaultGoogleLogoShown());
+
+        logoMediator.setShouldShowLogoForTesting(false);
+        Assert.assertFalse(logoMediator.isDefaultGoogleLogoShown());
+
+        logoMediator.setShouldShowLogoForTesting(true);
+        mLogoModel.set(LogoProperties.VISIBILITY, false);
+        Assert.assertFalse(logoMediator.isDefaultGoogleLogoShown());
+
+        when(mTemplateUrlService.isDefaultSearchEngineGoogle()).thenReturn(false);
+        mTemplateUrlServiceObserverArgumentCaptor.getValue().onTemplateURLServiceChanged();
+        logoMediator.setShouldShowLogoForTesting(true);
+        mLogoModel.set(LogoProperties.VISIBILITY, true);
+        Assert.assertFalse(logoMediator.isDefaultGoogleLogoShown());
+    }
+
+    @Test
+    public void testUpdateDefaultGoogleLogo() {
+        LogoMediator logoMediator = createMediator();
+        Drawable drawable = mock(Drawable.class);
+        logoMediator.updateDefaultGoogleLogo(drawable);
+
+        assertEquals(drawable, logoMediator.getDefaultGoogleLogoDrawable());
+        assertTrue(mLogoModel.get(LogoProperties.SHOW_DEFAULT_GOOGLE_LOGO));
+    }
+
     private LogoMediator createMediator() {
-        LogoMediator logoMediator = createMediatorWithoutNative();
+        return createMediator(null);
+    }
+
+    private LogoMediator createMediator(@Nullable Drawable defaultGoogleLogoDrawable) {
+        LogoMediator logoMediator = createMediatorWithoutNative(defaultGoogleLogoDrawable);
         logoMediator.initWithNative(mProfile);
         return logoMediator;
     }
 
     private LogoMediator createMediatorWithoutNative() {
+        return createMediatorWithoutNative(null);
+    }
+
+    private LogoMediator createMediatorWithoutNative(@Nullable Drawable defaultGoogleLogoDrawable) {
         LogoMediator logoMediator =
                 new LogoMediator(
-                        mContext,
                         mLogoClickedCallback,
                         mLogoModel,
                         mOnLogoAvailableCallback,
                         null,
-                        new CachedTintedBitmap(
-                                R.drawable.google_logo, R.color.google_logo_tint_color));
+                        defaultGoogleLogoDrawable);
         logoMediator.setLogoBridgeForTesting(mLogoBridge);
         return logoMediator;
     }

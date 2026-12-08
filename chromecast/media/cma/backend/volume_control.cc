@@ -11,7 +11,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -113,9 +112,7 @@ class VolumeControlInternal : public SystemVolumeControl::Delegate {
 
   void RemoveVolumeObserver(VolumeObserver* observer) {
     base::AutoLock lock(observer_lock_);
-    volume_observers_.erase(std::remove(volume_observers_.begin(),
-                                        volume_observers_.end(), observer),
-                            volume_observers_.end());
+    std::erase(volume_observers_, observer);
   }
 
   float GetVolume(AudioContentType type) {
@@ -246,7 +243,7 @@ class VolumeControlInternal : public SystemVolumeControl::Delegate {
     DCHECK(thread_.task_runner()->BelongsToCurrentThread());
     DCHECK_NE(AudioContentType::kOther, type);
     DCHECK(!from_system || type == AudioContentType::kMedia);
-    DCHECK(base::Contains(volume_multipliers_, type));
+    DCHECK(volume_multipliers_.contains(type));
 
     {
       base::AutoLock lock(volume_lock_);
@@ -277,9 +274,8 @@ class VolumeControlInternal : public SystemVolumeControl::Delegate {
     }
 
     stored_values_.SetByDottedPath(ContentTypeToDbFSPath(type), dbfs);
-    std::string output_js;
-    base::JSONWriter::Write(stored_values_, &output_js);
-    saved_volumes_writer_->WriteNow(std::move(output_js));
+    saved_volumes_writer_->WriteNow(
+        base::WriteJson(stored_values_).value_or(""));
   }
 
   void SetVolumeMultiplierOnThread(AudioContentType type, float multiplier) {
@@ -360,7 +356,7 @@ class VolumeControlInternal : public SystemVolumeControl::Delegate {
   }
 
   base::FilePath storage_path_;
-  base::Value::Dict stored_values_;
+  base::DictValue stored_values_;
 
   base::Lock volume_lock_;
   base::flat_map<AudioContentType, float> volumes_;

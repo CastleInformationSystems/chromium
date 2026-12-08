@@ -42,7 +42,8 @@ bool KeyStorageKWallet::InitWithKWalletDBus(
     dbus::Bus::Options options;
     options.bus_type = dbus::Bus::SESSION;
     options.connection_type = dbus::Bus::PRIVATE;
-    kwallet_dbus_->SetSessionBus(base::MakeRefCounted<dbus::Bus>(options));
+    kwallet_dbus_->SetSessionBus(
+        base::MakeRefCounted<dbus::Bus>(std::move(options)));
   }
 
   InitResult result = InitWallet();
@@ -118,9 +119,9 @@ std::optional<std::string> KeyStorageKWallet::GetKeyImpl() {
 
   if (entry_type != KWalletDBus::Type::kPassword) {
     int ret = 0;
-    base::IgnoreResult(
+    std::ignore =
         kwallet_dbus_->RemoveEntry(handle_, KeyStorageLinux::kFolderName,
-                                   KeyStorageLinux::kKey, app_name_, &ret));
+                                   KeyStorageLinux::kKey, app_name_, &ret);
     return GenerateAndStorePassword();
   }
 

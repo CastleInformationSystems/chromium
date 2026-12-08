@@ -4,13 +4,14 @@
 
 #include "chrome/browser/ui/views/permissions/permission_prompt_bubble_one_origin_view.h"
 
+#include <algorithm>
 #include <memory>
 
-#include "base/containers/contains.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
-#include "base/time/time.h"
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/extensions/extension_ui_util.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/profiles/profile.h"
@@ -58,15 +59,11 @@
 #include "ui/views/views_features.h"
 #include "ui/views/widget/widget.h"
 
-#if !BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/ui/views/media_preview/media_preview_feature.h"
-#endif
-
 namespace {
 
 std::u16string GetAccessibleWindowTitleInternal(
     const std::u16string display_name,
-    std::vector<raw_ptr<permissions::PermissionRequest, VectorExperimental>>
+    std::vector<base::WeakPtr<permissions::PermissionRequest>>
         visible_requests) {
   // Generate one of:
   //   $origin wants to: $permission
@@ -102,20 +99,19 @@ bool ShouldShowRequest(permissions::PermissionPrompt::Delegate& delegate,
                        permissions::RequestType type) {
   if (type == permissions::RequestType::kCameraStream) {
     // Hide camera request if camera PTZ request is present as well.
-    return !base::Contains(delegate.Requests(),
-                           permissions::RequestType::kCameraPanTiltZoom,
-                           &permissions::PermissionRequest::request_type);
+    return !std::ranges::contains(
+        delegate.Requests(), permissions::RequestType::kCameraPanTiltZoom,
+        &permissions::PermissionRequest::request_type);
   }
   return true;
 }
 
-std::vector<raw_ptr<permissions::PermissionRequest, VectorExperimental>>
-GetVisibleRequests(permissions::PermissionPrompt::Delegate& delegate) {
-  std::vector<raw_ptr<permissions::PermissionRequest, VectorExperimental>>
-      visible_requests;
-  for (permissions::PermissionRequest* request : delegate.Requests()) {
+std::vector<base::WeakPtr<permissions::PermissionRequest>> GetVisibleRequests(
+    permissions::PermissionPrompt::Delegate& delegate) {
+  std::vector<base::WeakPtr<permissions::PermissionRequest>> visible_requests;
+  for (const auto& request : delegate.Requests()) {
     if (ShouldShowRequest(delegate, request->request_type())) {
-      visible_requests.push_back(request);
+      visible_requests.push_back(request->GetWeakPtr());
     }
   }
   return visible_requests;
@@ -144,16 +140,14 @@ std::optional<std::u16string> GetExtraText(
 PermissionPromptBubbleOneOriginView::PermissionPromptBubbleOneOriginView(
     Browser* browser,
     base::WeakPtr<permissions::PermissionPrompt::Delegate> delegate,
-    base::TimeTicks permission_requested_time,
     PermissionPromptStyle prompt_style)
     : PermissionPromptBubbleBaseView(browser,
                                      delegate,
-                                     permission_requested_time,
                                      prompt_style) {
   std::vector<std::string> requested_audio_capture_device_ids;
   std::vector<std::string> requested_video_capture_device_ids;
-  std::vector<raw_ptr<permissions::PermissionRequest, VectorExperimental>>
-      visible_requests = GetVisibleRequests(*delegate.get());
+  std::vector<base::WeakPtr<permissions::PermissionRequest>> visible_requests =
+      GetVisibleRequests(*delegate.get());
 
   SetAccessibleTitle(GetAccessibleWindowTitleInternal(
       GetUrlIdentityObject().name, visible_requests));
@@ -172,7 +166,8 @@ PermissionPromptBubbleOneOriginView::PermissionPromptBubbleOneOriginView(
     CreateExtraTextLabel(extra_text.value());
   }
 
-  CreatePermissionButtons(GetAllowAlwaysText(visible_requests));
+  CreatePermissionButtons(GetAllowAlwaysText(visible_requests),
+                          GetBlockText(visible_requests));
 
   for (std::size_t i = 0; i < visible_requests.size(); i++) {
     AddRequestLine(visible_requests[i], i);
@@ -188,6 +183,7 @@ PermissionPromptBubbleOneOriginView::PermissionPromptBubbleOneOriginView(
           visible_requests[i]->GetRequestedAudioCaptureDeviceIds();
     }
   }
+
   MaybeAddMediaPreview(requested_audio_capture_device_ids,
                        requested_video_capture_device_ids,
                        visible_requests.size());
@@ -210,7 +206,7 @@ void PermissionPromptBubbleOneOriginView::RunButtonCallback(int button_id) {
 }
 
 void PermissionPromptBubbleOneOriginView::AddRequestLine(
-    permissions::PermissionRequest* request,
+    const base::WeakPtr<permissions::PermissionRequest>& request,
     std::size_t index) {
   ChromeLayoutProvider* provider = ChromeLayoutProvider::Get();
 
@@ -274,14 +270,6 @@ void PermissionPromptBubbleOneOriginView::MaybeAddMediaPreview(
 
   if (!camera_permission_label_ && !mic_permission_label_ &&
       !ptz_camera_permission_label_) {
-    return;
-  }
-
-  // Check this last, as it queries the origin trials service.
-  if (!media_preview_feature::ShouldShowMediaPreview(
-          *browser()->profile(), delegate()->GetRequestingOrigin(),
-          delegate()->GetEmbeddingOrigin(),
-          media_preview_metrics::UiLocation::kPermissionPrompt)) {
     return;
   }
 

@@ -4,10 +4,14 @@
 
 #include "chrome/browser/ui/webui/intro/intro_ui.h"
 
+#include "base/check_deref.h"
 #include "base/feature_list.h"
+#include "base/logging.h"
 #include "base/notreached.h"
+#include "build/branding_buildflags.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/regional_capabilities/regional_capabilities_service_factory.h"
 #include "chrome/browser/ui/webui/intro/intro_handler.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
@@ -16,9 +20,11 @@
 #include "chrome/grit/intro_resources.h"
 #include "chrome/grit/intro_resources_map.h"
 #include "chrome/grit/signin_resources.h"
+#include "components/regional_capabilities/regional_capabilities_service.h"
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/strings/grit/components_branded_strings.h"
+#include "components/sync/base/features.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/webui/webui_util.h"
@@ -29,10 +35,17 @@ IntroUI::IntroUI(content::WebUI* web_ui) : content::WebUIController(web_ui) {
   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
       profile, chrome::kChromeUIIntroHost);
 
-  webui::SetupWebUIDataSource(source, kIntroResources, IDR_INTRO_INTRO_HTML);
+  const bool is_in_search_engine_choice_region =
+      CHECK_DEREF(regional_capabilities::RegionalCapabilitiesServiceFactory::
+                      GetForProfile(profile))
+          .IsInSearchEngineChoiceScreenRegion();
+  const bool is_first_run_desktop_refresh_enabled =
+      switches::IsFirstRunDesktopRefreshEnabled(
+          is_in_search_engine_choice_region);
+  webui::SetupWebUIDataSource(source, kIntroResources,
+                              IDR_INTRO_JATTER_WELCOME_HTML);
 
   int title_id = IDS_FRE_SIGN_IN_TITLE_0;
-  int backupCardDescription = IDS_UNO_FRE_BACKUP_CARD_DESCRIPTION;
 
   // Setting the title here instead of relying on the one provided from the
   // page itself makes it available much earlier, and avoids having to fallback
@@ -40,16 +53,13 @@ IntroUI::IntroUI(content::WebUI* web_ui) : content::WebUIController(web_ui) {
   // ends up being the URL) when we try to get it on startup for a11y purposes.
   web_ui->OverrideTitle(l10n_util::GetStringUTF16(title_id));
 
-  webui::LocalizedString localized_strings[] = {
-      {"pageTitle", title_id},
+  constexpr webui::LocalizedString localized_strings[] = {
       {"pageSubtitle", IDS_FRE_SIGN_IN_SUBTITLE_0},
       {"devicesCardTitle", IDS_FRE_DEVICES_CARD_TITLE},
       {"devicesCardDescription", IDS_FRE_DEVICES_CARD_DESCRIPTION},
       {"securityCardTitle", IDS_FRE_SECURITY_CARD_TITLE},
       {"securityCardDescription", IDS_FRE_SECURITY_CARD_DESCRIPTION},
       {"backupCardTitle", IDS_FRE_BACKUP_CARD_TITLE},
-      {"backupCardDescription", backupCardDescription},
-      {"declineSignInButtonTitle", IDS_FRE_DECLINE_SIGN_IN_BUTTON_TITLE},
       {"acceptSignInButtonTitle", IDS_FRE_ACCEPT_SIGN_IN_BUTTON_TITLE},
       {"productLogoAltText", IDS_SHORT_PRODUCT_LOGO_ALT_TEXT},
       // Strings for default browser promo subpage.
@@ -59,8 +69,29 @@ IntroUI::IntroUI(content::WebUI* web_ui) : content::WebUIController(web_ui) {
        IDS_FRE_DEFAULT_BROWSER_ILLUSTRATION_ALT_TEXT},
       {"defaultBrowserSetAsDefault", IDS_FRE_DEFAULT_BROWSER_SET_AS_DEFAULT},
       {"defaultBrowserSkip", IDS_FRE_DEFAULT_BROWSER_SKIP},
+      // Strings for refreshed default browser promo subpage.
+      {"refreshDefaultBrowserTitle", IDS_FRE_REFRESH_DEFAULT_BROWSER_TITLE},
+      {"refreshDefaultBrowserSubtitle",
+       IDS_FRE_REFRESH_DEFAULT_BROWSER_SUBTITLE},
+      {"refreshDefaultBrowserSetAsDefault",
+       IDS_FRE_REFRESH_DEFAULT_BROWSER_SET_AS_DEFAULT},
+      {"refreshDefaultBrowserNoThanks",
+       IDS_FRE_REFRESH_DEFAULT_BROWSER_NO_THANKS},
   };
   source->AddLocalizedStrings(localized_strings);
+
+  source->AddLocalizedString("pageTitle", title_id);
+  source->AddLocalizedString(
+      "backupCardDescription",
+      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
+          ? IDS_UNO_FRE_BACKUP_CARD_DESCRIPTION_WITH_PASSWORDS
+          : IDS_UNO_FRE_BACKUP_CARD_DESCRIPTION);
+  source->AddLocalizedString(
+      "declineSignInButtonTitle",
+      base::FeatureList::IsEnabled(
+          switches::kProfileCreationDeclineSigninCTAExperiment)
+          ? IDS_FRE_STAY_SIGNED_OUT_BUTTON_TITLE
+          : IDS_FRE_DECLINE_SIGN_IN_BUTTON_TITLE);
 
   const bool is_device_managed =
       policy::ManagementServiceFactory::GetForPlatform()->IsManaged();
@@ -78,10 +109,26 @@ IntroUI::IntroUI(content::WebUI* web_ui) : content::WebUIController(web_ui) {
   source->AddResourcePath("signin_vars.css.js", IDR_SIGNIN_SIGNIN_VARS_CSS_JS);
 
   source->AddBoolean("isDeviceManaged", is_device_managed);
+  source->AddBoolean("usePrimaryAndTonalButtonsForPromos",
+                     base::FeatureList::IsEnabled(
+                         switches::kUsePrimaryAndTonalButtonsForPromos));
 
   // Setup chrome://intro/default-browser UI.
-  source->AddResourcePath(chrome::kChromeUIIntroDefaultBrowserSubPage,
-                          IDR_INTRO_DEFAULT_BROWSER_DEFAULT_BROWSER_HTML);
+  source->AddResourcePath(
+      chrome::kChromeUIIntroDefaultBrowserSubPage,
+      is_first_run_desktop_refresh_enabled
+          ? IDR_INTRO_DEFAULT_BROWSER_DEFAULT_BROWSER_REFRESH_HTML
+          : IDR_INTRO_DEFAULT_BROWSER_DEFAULT_BROWSER_HTML);
+
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  source->AddResourcePath(
+      "images/refresh_showcase_illustration.png",
+      IDR_DEFAULT_BROWSER_SHOWCASE_CHROME);
+#else
+  source->AddResourcePath(
+      "images/refresh_showcase_illustration.png",
+      IDR_INTRO_IMAGES_REFRESH_SHOWCASE_ILLUSTRATION_CHROMIUM_PNG);
+#endif
 
   source->AddResourcePath("images/product-logo.svg", IDR_PRODUCT_LOGO_SVG);
   source->AddResourcePath("images/product-logo-animation.svg",
@@ -89,13 +136,42 @@ IntroUI::IntroUI(content::WebUI* web_ui) : content::WebUIController(web_ui) {
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   source->AddResourcePath("images/gshield.svg", IDR_GSHIELD_ICON_SVG);
 #endif
+  
+  source->AddResourcePath("images/jatter_mascot.svg",
+                          IDR_INTRO_IMAGES_JATTER_MASCOT_SVG);
+  source->AddResourcePath("images/background.png",
+                          IDR_INTRO_IMAGES_BACKGROUND_PNG);
+  
+  source->AddResourcePath("jatter_susi_prompt.html", IDR_INTRO_JATTER_SUSI_PROMPT_HTML);
+  source->AddResourcePath("jatter_susi_prompt.css", IDR_INTRO_JATTER_SUSI_PROMPT_CSS);
+  source->AddResourcePath("jatter_susi_prompt.js", IDR_INTRO_JATTER_SUSI_PROMPT_JS);
+
+  source->AddResourcePath("jatter_welcome.html", IDR_INTRO_JATTER_WELCOME_HTML);
+  source->AddResourcePath("jatter_welcome.css", IDR_INTRO_JATTER_WELCOME_CSS);
+  source->AddResourcePath("jatter_welcome.js", IDR_INTRO_JATTER_WELCOME_JS);
+  source->AddResourcePath("susi", IDR_INTRO_JATTER_SUSI_PROMPT_HTML);
+
+  source->AddResourcePath("jatter_learn_settings.html", IDR_INTRO_JATTER_LEARN_SETTINGS_HTML);
+  source->AddResourcePath("jatter_learn_settings.css", IDR_INTRO_JATTER_LEARN_SETTINGS_CSS);
+  source->AddResourcePath("jatter_learn_settings.js", IDR_INTRO_JATTER_LEARN_SETTINGS_JS);
+  source->AddResourcePath("learn", IDR_INTRO_JATTER_LEARN_SETTINGS_HTML);
+
+  source->AddResourcePath("jatter_history_import.html", IDR_INTRO_JATTER_HISTORY_IMPORT_HTML);
+  source->AddResourcePath("jatter_history_import.css", IDR_INTRO_JATTER_HISTORY_IMPORT_CSS);
+  source->AddResourcePath("jatter_history_import.js", IDR_INTRO_JATTER_HISTORY_IMPORT_JS);
+  source->AddResourcePath("history", IDR_INTRO_JATTER_HISTORY_IMPORT_HTML);
+
+  source->AddResourcePath("jatter_plus.html", IDR_INTRO_JATTER_PLUS_HTML);
+  source->AddResourcePath("jatter_plus.css", IDR_INTRO_JATTER_PLUS_CSS);
+  source->AddResourcePath("jatter_plus.js", IDR_INTRO_JATTER_PLUS_JS);
+  source->AddResourcePath("plus", IDR_INTRO_JATTER_PLUS_HTML);
 
   // Unretained ok: `this` owns the handler.
   auto intro_handler = std::make_unique<IntroHandler>(
       base::BindRepeating(&IntroUI::HandleSigninChoice, base::Unretained(this)),
       base::BindOnce(&IntroUI::HandleDefaultBrowserChoice,
                      base::Unretained(this)),
-      is_device_managed);
+      is_device_managed, chrome::kChromeUIIntroHost);
   intro_handler_ = intro_handler.get();
   web_ui->AddMessageHandler(std::move(intro_handler));
 }
@@ -137,6 +213,10 @@ void IntroUI::HandleDefaultBrowserChoice(DefaultBrowserChoice choice) {
   } else {
     std::move(default_browser_callback_.value()).Run(choice);
   }
+}
+
+void IntroUI::SetCanPinToTaskbar(bool can_pin) {
+  intro_handler_->SetCanPinToTaskbar(can_pin);
 }
 
 WEB_UI_CONTROLLER_TYPE_IMPL(IntroUI)

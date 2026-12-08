@@ -4,6 +4,7 @@
 
 #include "ash/ambient/managed/screensaver_images_policy_handler.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -20,11 +21,9 @@
 #include "ash/test/ash_test_base.h"
 #include "ash/test/ash_test_helper.h"
 #include "base/base_paths.h"
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
-#include "base/hash/sha1.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
@@ -32,6 +31,7 @@
 #include "base/test/test_future.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/user_manager/user_type.h"
+#include "crypto/obsolete/sha1.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -155,8 +155,7 @@ TEST_F(ScreensaverImagesPolicyHandlerTest, FactoryFunctionTestSignin) {
 }
 TEST_F(ScreensaverImagesPolicyHandlerTest, FactoryFunctionTestUser) {
   // User
-  SimulateUserLogin(AccountId::FromUserEmail(kUserEmail),
-                    user_manager::UserType::kRegular);
+  SimulateUserLogin({kUserEmail});
   auto handler = ScreensaverImagesPolicyHandler::Create(active_prefs());
   // Verify that the policy handler detected the new user and created a new
   // image downloader instance.
@@ -167,8 +166,7 @@ TEST_F(ScreensaverImagesPolicyHandlerTest, FactoryFunctionTestUser) {
 TEST_F(ScreensaverImagesPolicyHandlerTest, FactoryFunctionTestManagedGuest) {
   // Managed Guest
   GetSessionControllerClient()->RequestSignOut();
-  SimulateUserLogin(AccountId::FromUserEmail(kUserEmail),
-                    user_manager::UserType::kPublicAccount);
+  SimulateUserLogin({kUserEmail, user_manager::UserType::kPublicAccount});
   auto handler = ScreensaverImagesPolicyHandler::Create(
       Shell::Get()->session_controller()->GetActivePrefService());
   // Verify that the policy handler detected the new user and created a new
@@ -196,14 +194,12 @@ class ScreensaverImagesPolicyHandlerForAnySessionTest
     ScreensaverImagesPolicyHandlerTestCase test_case = GetParam();
     switch (test_case.handle_type) {
       case ScreensaverImagesPolicyHandler::HandlerType::kUser:
-        SimulateUserLogin(AccountId::FromUserEmail(kUserEmail),
-                          user_manager::UserType::kRegular);
+        SimulateUserLogin({kUserEmail});
         break;
       case ScreensaverImagesPolicyHandler::HandlerType::kSignin: {
       } break;
       case ScreensaverImagesPolicyHandler::HandlerType::kManagedGuest:
-        SimulateUserLogin(AccountId::FromUserEmail(kUserEmail),
-                          user_manager::UserType::kPublicAccount);
+        SimulateUserLogin({kUserEmail, user_manager::UserType::kPublicAccount});
         break;
     }
   }
@@ -235,7 +231,7 @@ class ScreensaverImagesPolicyHandlerForAnySessionTest
   void ResetScreensaverImagesPolicyHandler() { policy_handler_.reset(); }
 
   base::FilePath GetExpectedFilePath(const std::string& url) {
-    auto hash = base::SHA1Hash(base::as_byte_span(url));
+    auto hash = crypto::obsolete::Sha1::HashForTesting(base::as_byte_span(url));
     return temp_dir_.GetPath()
         .AppendASCII(GetParam().base_directory)
         .AppendASCII(base::HexEncode(hash) + kCacheFileExt);
@@ -289,8 +285,8 @@ TEST_P(ScreensaverImagesPolicyHandlerForAnySessionTest,
     EXPECT_TRUE(test_future.Wait());
     std::vector<base::FilePath> file_paths = test_future.Take();
     ASSERT_EQ(2u, file_paths.size());
-    EXPECT_TRUE(base::Contains(file_paths, file_path1));
-    EXPECT_TRUE(base::Contains(file_paths, file_path2));
+    EXPECT_TRUE(std::ranges::contains(file_paths, file_path1));
+    EXPECT_TRUE(std::ranges::contains(file_paths, file_path2));
   }
 
   EXPECT_FALSE(test_future.IsReady());
@@ -304,7 +300,7 @@ TEST_P(ScreensaverImagesPolicyHandlerForAnySessionTest, DownloadImagesTest) {
   ASSERT_NE(GetExpectedFilePath(kImageUrl1),
             GetExpectedFilePath(kImageUrl1Alt));
 
-  base::Value::List image_urls;
+  base::ListValue image_urls;
   image_urls.Append(kImageUrl1);
   image_urls.Append(kImageUrl1Alt);
   image_urls.Append(kImageUrl2);
@@ -337,8 +333,10 @@ TEST_P(ScreensaverImagesPolicyHandlerForAnySessionTest, DownloadImagesTest) {
     EXPECT_TRUE(test_future.Wait());
     std::vector<base::FilePath> file_paths = test_future.Take();
     EXPECT_EQ(2u, file_paths.size());
-    EXPECT_TRUE(base::Contains(file_paths, GetExpectedFilePath(kImageUrl1)));
-    EXPECT_TRUE(base::Contains(file_paths, GetExpectedFilePath(kImageUrl2)));
+    EXPECT_TRUE(
+        std::ranges::contains(file_paths, GetExpectedFilePath(kImageUrl1)));
+    EXPECT_TRUE(
+        std::ranges::contains(file_paths, GetExpectedFilePath(kImageUrl2)));
   }
 }
 
@@ -347,7 +345,7 @@ TEST_P(ScreensaverImagesPolicyHandlerForAnySessionTest, VerifyPolicyLimit) {
   policy_handler()->SetScreensaverImagesUpdatedCallback(
       test_future.GetRepeatingCallback<const std::vector<base::FilePath>&>());
 
-  base::Value::List image_urls;
+  base::ListValue image_urls;
   // Append the same URL request `kMaxUrlsToProcessFromPolicy` times. This
   // should be the only URL that can be requested.
   for (size_t i = 0; i < kMaxUrlsToProcessFromPolicy; ++i) {

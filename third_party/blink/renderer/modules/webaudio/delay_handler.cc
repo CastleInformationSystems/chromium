@@ -35,13 +35,13 @@ DelayHandler::DelayHandler(AudioNode& node,
                            float sample_rate,
                            AudioParamHandler& delay_time,
                            double max_delay_time)
-    : AudioHandler(kNodeTypeDelay, node, sample_rate),
+    : AudioHandler(NodeType::kNodeTypeDelay, node, sample_rate),
       number_of_channels_(kDefaultNumberOfChannels),
       sample_rate_(sample_rate),
-      render_quantum_frames_(
-          node.context()->GetDeferredTaskHandler().RenderQuantumFrames()),
+      render_quantum_frames_(node.context()->renderQuantumSize()),
       delay_time_(&delay_time),
-      max_delay_time_(max_delay_time) {
+      max_delay_time_(max_delay_time),
+      delay_time_sample_accurate_values_(render_quantum_frames_) {
   AddInput();
   AddOutput(kNumberOfOutputs);
   Initialize();
@@ -71,18 +71,18 @@ void DelayHandler::Process(uint32_t frames_to_process) {
           // Assumes that the automation rate cannot change in the middle of
           // the process function. (See crbug.com/357391257)
           CHECK(delay_time_->IsAudioRate());
-          delay_time_->CalculateSampleAccurateValues(kernels_[i]->DelayTimes(),
-                                                     frames_to_process);
-          kernels_[i]->ProcessARate(source_bus->Channel(i)->Data(),
-                                    destination_bus->Channel(i)->MutableData(),
+          delay_time_->CalculateSampleAccurateValues(
+              kernels_[i]->DelayTimes().first(frames_to_process));
+          kernels_[i]->ProcessARate(source_bus->Channel(i)->Span(),
+                                    destination_bus->Channel(i)->MutableSpan(),
                                     frames_to_process);
         }
       } else {
         for (unsigned i = 0; i < kernels_.size(); ++i) {
           CHECK(!delay_time_->IsAudioRate());
           kernels_[i]->SetDelayTime(delay_time_->FinalValue());
-          kernels_[i]->ProcessKRate(source_bus->Channel(i)->Data(),
-                                    destination_bus->Channel(i)->MutableData(),
+          kernels_[i]->ProcessKRate(source_bus->Channel(i)->Span(),
+                                    destination_bus->Channel(i)->MutableSpan(),
                                     frames_to_process);
         }
       }
@@ -96,14 +96,11 @@ void DelayHandler::ProcessOnlyAudioParams(uint32_t frames_to_process) {
   if (!IsInitialized()) {
     return;
   }
-  // TODO(crbug.com/40637820): Eventually, the render quantum size will no
-  // longer be hardcoded as 128. At that point, we'll need to switch from
-  // stack allocation to heap allocation.
-  constexpr unsigned render_quantum_frames_expected = 128;
-  CHECK_EQ(render_quantum_frames_, render_quantum_frames_expected);
-  DCHECK_LE(frames_to_process, render_quantum_frames_expected);
-  float values[render_quantum_frames_expected];
-  delay_time_->CalculateSampleAccurateValues(values, frames_to_process);
+
+  DCHECK_LE(frames_to_process, render_quantum_frames_);
+
+  delay_time_->CalculateSampleAccurateValues(
+      delay_time_sample_accurate_values_.as_span().first(frames_to_process));
 }
 
 void DelayHandler::Initialize() {

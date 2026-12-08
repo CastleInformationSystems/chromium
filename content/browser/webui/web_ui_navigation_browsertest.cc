@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 
 #include "base/command_line.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "build/build_config.h"
 #include "content/browser/child_process_security_policy_impl.h"
@@ -12,6 +14,7 @@
 #include "content/browser/site_info.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/common/frame.mojom.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/webui_config_map.h"
 #include "content/public/common/bindings_policy.h"
@@ -29,7 +32,6 @@
 #include "content/shell/browser/shell.h"
 #include "content/shell/common/shell_switches.h"
 #include "content/test/content_browser_test_utils_internal.h"
-#include "ipc/ipc_security_test_util.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "ui/webui/untrusted_web_ui_browsertest_util.h"
@@ -680,8 +682,8 @@ IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
   EXPECT_EQ(main_frame_url, webui_rfh->GetLastCommittedURL());
   EXPECT_TRUE(ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
       webui_rfh->GetProcess()->GetDeprecatedID()));
-  EXPECT_FALSE(
-      webui_site_instance->GetSiteInfo().process_lock_url().is_empty());
+  EXPECT_TRUE(
+      webui_site_instance->GetProcess()->GetProcessLock().IsLockedToSite());
   EXPECT_EQ(root->current_frame_host()->GetProcess()->GetProcessLock(),
             ProcessLock::FromSiteInfo(webui_site_instance->GetSiteInfo()));
 
@@ -1062,6 +1064,39 @@ IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
   TestWebUISubframeNewWindowToWebAllowed(kWebUIBindingsPolicySet);
 }
 
+// Verify that adding a sandboxed iframe to a WebUI page doesn't lead to a
+// CANNOT_COMMIT_URL failure when verifying the committing URL. See
+// https://crbug.com/382005745.
+IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest, SandboxedFrameInWebUI) {
+  // Navigate to a WebUI page.
+  GURL chrome_url(GetWebUIURL("web-ui/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), chrome_url));
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+
+  // Create sandboxed same-origin child frame with frame-ancestors that allows
+  // it to load.
+  GURL iframe_url(GetWebUIURL("web-ui/title1.html?frameancestors=" +
+                              GetWebUIURLString("web-ui")));
+  {
+    std::string js_str = base::StringPrintf(
+        "var frame = document.createElement('iframe'); "
+        "frame.id = 'sandboxed_webui'; "
+        "frame.sandbox = ''; "
+        "frame.src = '%s'; "
+        "document.body.appendChild(frame);",
+        iframe_url.spec().c_str());
+    EXPECT_TRUE(ExecJs(shell(), js_str));
+    ASSERT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  }
+  FrameTreeNode* child = root->child_at(0);
+  scoped_refptr<SiteInstanceImpl> child_instance =
+      child->current_frame_host()->GetSiteInstance();
+  EXPECT_TRUE(child_instance->GetSecurityPrincipal().IsSandboxed());
+  EXPECT_EQ(iframe_url, child->current_frame_host()->GetLastCommittedURL());
+}
+
 IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
                        WebUIOriginsRequireDedicatedProcess) {
   // chrome:// URLs should require a dedicated process.
@@ -1093,7 +1128,7 @@ IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
   GURL blob_url(
       EvalJs(shell(), kScript, EXECUTE_SCRIPT_DEFAULT_OPTIONS, 1 /* world_id */)
           .ExtractString());
-  EXPECT_EQ(url::kBlobScheme, blob_url.scheme());
+  EXPECT_EQ(url::kBlobScheme, blob_url.GetScheme());
 
   // Verify that the blob also requires a dedicated process and that it would
   // use the same site url as the original page.
@@ -1138,7 +1173,7 @@ IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
   GURL blob_url(
       EvalJs(shell(), kScript, EXECUTE_SCRIPT_DEFAULT_OPTIONS, 1 /* world_id */)
           .ExtractString());
-  EXPECT_EQ(url::kBlobScheme, blob_url.scheme());
+  EXPECT_EQ(url::kBlobScheme, blob_url.GetScheme());
 
   // Verify that the blob also requires a dedicated process and that it would
   // use the same site url as the original page.

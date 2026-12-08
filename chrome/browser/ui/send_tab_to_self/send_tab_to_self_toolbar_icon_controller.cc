@@ -14,13 +14,15 @@
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
-#include "chrome/browser/ui/send_tab_to_self/send_tab_to_self_toolbar_icon_controller_delegate.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/send_tab_to_self/send_tab_to_self_toolbar_bubble_controller.h"
 #include "chrome/browser/ui/views/send_tab_to_self/send_tab_to_self_toolbar_bubble_view.h"
-#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
+#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_controller.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "components/send_tab_to_self/metrics_util.h"
+#include "components/send_tab_to_self/page_context.h"
 #include "components/send_tab_to_self/send_tab_to_self_entry.h"
 #include "components/send_tab_to_self/send_tab_to_self_model.h"
 #include "components/send_tab_to_self/send_tab_to_self_sync_service.h"
@@ -32,8 +34,9 @@ SendTabToSelfToolbarIconController::SendTabToSelfToolbarIconController(
     : profile_(profile) {}
 
 // static
-bool SendTabToSelfToolbarIconController::CanShowOnBrowser(Browser* browser) {
-  return browser->is_type_normal();
+bool SendTabToSelfToolbarIconController::CanShowOnBrowser(
+    BrowserWindowInterface* bwi) {
+  return bwi->GetType() == BrowserWindowInterface::TYPE_NORMAL;
 }
 
 void SendTabToSelfToolbarIconController::DisplayNewEntries(
@@ -73,13 +76,14 @@ void SendTabToSelfToolbarIconController::StorePendingEntry(
       new_entry_pending_notification->GetTitle(),
       new_entry_pending_notification->GetSharedTime(),
       new_entry_pending_notification->GetDeviceName(),
-      new_entry_pending_notification->GetTargetDeviceSyncCacheGuid());
-
+      new_entry_pending_notification->GetTargetDeviceSyncCacheGuid(),
+      PageContext());
   // Prevent adding the observer several times. This might happen when the
   // window is inactive and this method is called more than once (i.e. the
   // server sends multiple entry batches).
   if (!had_entry_pending_notification) {
-    BrowserList::AddObserver(this);
+    browser_collection_observer_.Observe(
+        ProfileBrowserCollection::GetForProfile(profile_));
   }
 }
 
@@ -92,13 +96,9 @@ void SendTabToSelfToolbarIconController::DismissEntries(
   }
 }
 
-void SendTabToSelfToolbarIconController::OnBrowserSetLastActive(
-    Browser* browser) {
-  if (!GetActiveDelegate() || browser->profile() != profile_.get()) {
-    return;
-  }
-
-  BrowserList::RemoveObserver(this);
+void SendTabToSelfToolbarIconController::OnBrowserActivated(
+    BrowserWindowInterface* browser) {
+  browser_collection_observer_.Reset();
 
   // Reset |pending_entry_| because it's used to determine if the
   // BrowserListObserver is added in `DisplayNewEntries()`.
@@ -116,58 +116,20 @@ void SendTabToSelfToolbarIconController::OnBrowserSetLastActive(
 
 void SendTabToSelfToolbarIconController::ShowToolbarButton(
     const SendTabToSelfEntry& entry,
-    Browser* browser) {
+    BrowserWindowInterface* browser) {
   CHECK(browser);
-  auto* container = BrowserView::GetBrowserViewForBrowser(browser)
-                        ->toolbar()
-                        ->pinned_toolbar_actions_container();
-  CHECK(container);
-  container->ShowActionEphemerallyInToolbar(kActionSendTabToSelf, true);
-  auto* button = container->GetButtonFor(kActionSendTabToSelf);
+  PinnedToolbarActionsController* controller =
+      browser->GetFeatures().pinned_toolbar_actions_controller();
+  CHECK(controller);
+
+  controller->ShowActionEphemerallyInToolbar(kActionSendTabToSelf, true);
+  auto* button = controller->GetButtonFor(kActionSendTabToSelf);
   CHECK(button);
-  browser->browser_window_features()
-      ->send_tab_to_self_toolbar_bubble_controller()
+  browser->GetFeatures()
+      .send_tab_to_self_toolbar_bubble_controller()
       ->ShowBubble(entry, button);
 
   send_tab_to_self::RecordNotificationShown();
-}
-
-void SendTabToSelfToolbarIconController::AddDelegate(
-    SendTabToSelfToolbarIconControllerDelegate* delegate) {
-  delegate_list_.push_back(delegate);
-}
-
-void SendTabToSelfToolbarIconController::RemoveDelegate(
-    SendTabToSelfToolbarIconControllerDelegate* delegate) {
-  for (unsigned int i = 0; i < delegate_list_.size(); i++) {
-    if (delegate_list_[i] == delegate) {
-      delegate_list_.erase(delegate_list_.begin() + i);
-      return;
-    }
-  }
-}
-
-SendTabToSelfToolbarIconControllerDelegate*
-SendTabToSelfToolbarIconController::GetActiveDelegate() {
-  for (send_tab_to_self::SendTabToSelfToolbarIconControllerDelegate* delegate :
-       delegate_list_) {
-    if (delegate->IsActive()) {
-      return delegate;
-    }
-  }
-  return nullptr;
-}
-
-const Profile* SendTabToSelfToolbarIconController::profile() const {
-  return profile_;
-}
-
-void SendTabToSelfToolbarIconController::LogNotificationOpened() {
-  send_tab_to_self::RecordNotificationOpened();
-}
-
-void SendTabToSelfToolbarIconController::LogNotificationDismissed() {
-  send_tab_to_self::RecordNotificationDismissed();
 }
 
 SendTabToSelfToolbarIconController::~SendTabToSelfToolbarIconController() =

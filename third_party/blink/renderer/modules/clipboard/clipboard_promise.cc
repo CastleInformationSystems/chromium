@@ -10,6 +10,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "build/build_config.h"
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
 #include "third_party/blink/public/common/features.h"
@@ -19,14 +20,14 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_function.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
-#include "third_party/blink/renderer/bindings/modules/v8/v8_clipboard_unsanitized_formats.h"
-#include "third_party/blink/renderer/core/clipboard/clipboard_mime_types.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_clipboard_read_options.h"
 #include "third_party/blink/renderer/core/clipboard/system_clipboard.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/editing/commands/clipboard_commands.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/modules/clipboard/clipboard.h"
 #include "third_party/blink/renderer/modules/clipboard/clipboard_item.h"
 #include "third_party/blink/renderer/modules/clipboard/clipboard_reader.h"
@@ -34,11 +35,13 @@
 #include "third_party/blink/renderer/modules/permissions/permission_utils.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
 #include "third_party/blink/renderer/platform/scheduler/public/worker_pool.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "ui/base/clipboard/clipboard_constants.h"
 
 // There are 2 clipboard permissions defined in the spec:
@@ -72,7 +75,7 @@ class ClipboardPromise::ClipboardItemDataPromiseFulfill final
   void React(ScriptState* script_state,
              HeapVector<Member<V8UnionBlobOrString>> clipboard_item_list) {
     auto* list_copy =
-        MakeGarbageCollected<HeapVector<Member<V8UnionBlobOrString>>>(
+        MakeGarbageCollected<GCedHeapVector<Member<V8UnionBlobOrString>>>(
             std::move(clipboard_item_list));
     clipboard_promise_->HandlePromiseWrite(list_copy);
   }
@@ -104,7 +107,7 @@ class ClipboardPromise::ClipboardItemDataPromiseReject final
 ScriptPromise<IDLSequence<ClipboardItem>> ClipboardPromise::CreateForRead(
     ExecutionContext* context,
     ScriptState* script_state,
-    ClipboardUnsanitizedFormats* formats,
+    ClipboardReadOptions* options,
     ExceptionState& exception_state) {
   if (!script_state->ContextIsValid()) {
     return ScriptPromise<IDLSequence<ClipboardItem>>();
@@ -115,7 +118,7 @@ ScriptPromise<IDLSequence<ClipboardItem>> ClipboardPromise::CreateForRead(
   auto promise = resolver->Promise();
   ClipboardPromise* clipboard_promise = MakeGarbageCollected<ClipboardPromise>(
       context, resolver, exception_state);
-  clipboard_promise->HandleRead(formats);
+  clipboard_promise->HandleRead(options);
   return promise;
 }
 
@@ -216,7 +219,7 @@ void ClipboardPromise::WriteNextRepresentation() {
   if (!clipboard_writer_) {
     script_promise_resolver_->RejectWithDOMException(
         DOMExceptionCode::kNotAllowedError,
-        "Type " + type + " is not supported");
+        StrCat({"Type ", type, " is not supported"}));
     return;
   }
   clipboard_writer_->WriteToSystem(clipboard_item_data);
@@ -234,38 +237,50 @@ void ClipboardPromise::RejectFromReadOrDecodeFailure() {
           : "Failed to read or decode Blob for clipboard item type ";
   script_promise_resolver_->RejectWithDOMException(
       DOMExceptionCode::kDataError,
-      exception_text +
-          clipboard_item_data_[clipboard_representation_index_].first + ".");
+      StrCat({exception_text,
+              clipboard_item_data_[clipboard_representation_index_].first,
+              "."}));
 }
 
-void ClipboardPromise::HandleRead(ClipboardUnsanitizedFormats* formats) {
+void ClipboardPromise::HandleRead(ClipboardReadOptions* options) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  if (formats && formats->hasUnsanitized() && !formats->unsanitized().empty()) {
-    Vector<String> unsanitized_formats = formats->unsanitized();
+  if (options && options->hasUnsanitized() && !options->unsanitized().empty()) {
+    Vector<String> unsanitized_formats = options->unsanitized();
     if (unsanitized_formats.size() > 1) {
       script_promise_resolver_->RejectWithDOMException(
           DOMExceptionCode::kNotAllowedError,
           "Reading multiple unsanitized formats is not supported.");
       return;
     }
-    if (unsanitized_formats[0] != kMimeTypeTextHTML) {
+    if (unsanitized_formats[0] != ui::kMimeTypeHtml) {
       script_promise_resolver_->RejectWithDOMException(
-          DOMExceptionCode::kNotAllowedError, "The unsanitized type " +
-                                                  unsanitized_formats[0] +
-                                                  " is not supported.");
+          DOMExceptionCode::kNotAllowedError,
+          StrCat({"The unsanitized type ", unsanitized_formats[0],
+                  " is not supported."}));
       return;
     }
-    // HTML is the only standard format that can be read without any processing
-    // for now.
+    // HTML is the only standard format that can be read without any
+    // processing for now.
     will_read_unprocessed_html_ = true;
   }
 
-  ValidatePreconditions(
-      mojom::blink::PermissionName::CLIPBOARD_READ,
-      /*will_be_sanitized=*/false,
-      WTF::BindOnce(&ClipboardPromise::HandleReadWithPermission,
-                    WrapPersistent(this)));
+  if (RuntimeEnabledFeatures::SelectiveClipboardFormatReadEnabled() &&
+      options && options->hasTypes()) {
+    read_clipboard_item_types_ = HashSet<String>();
+    if (options->types().has_value()) {
+      const auto& types = options->types();
+      for (const String& type : *types) {
+        if (ClipboardItem::supports(type)) {
+          read_clipboard_item_types_->insert(type);
+        }
+      }
+    }
+  }
+  ValidatePreconditions(mojom::blink::PermissionName::CLIPBOARD_READ,
+                        /*will_be_sanitized=*/false,
+                        BindOnce(&ClipboardPromise::HandleReadWithPermission,
+                                 WrapPersistent(this)));
 }
 
 void ClipboardPromise::HandleReadText() {
@@ -273,8 +288,8 @@ void ClipboardPromise::HandleReadText() {
   ValidatePreconditions(
       mojom::blink::PermissionName::CLIPBOARD_READ,
       /*will_be_sanitized=*/true,
-      WTF::BindOnce(&ClipboardPromise::HandleReadTextWithPermission,
-                    WrapPersistent(this)));
+      BindOnce(&ClipboardPromise::HandleReadTextWithPermission,
+               WrapPersistent(this)));
 }
 
 void ClipboardPromise::HandleWrite(
@@ -312,8 +327,8 @@ void ClipboardPromise::HandleWrite(
   ValidatePreconditions(
       mojom::blink::PermissionName::CLIPBOARD_WRITE,
       /*will_be_sanitized=*/write_custom_format_types_.empty(),
-      WTF::BindOnce(&ClipboardPromise::HandleWriteWithPermission,
-                    WrapPersistent(this)));
+      BindOnce(&ClipboardPromise::HandleWriteWithPermission,
+               WrapPersistent(this)));
 }
 
 void ClipboardPromise::HandleWriteText(const String& data) {
@@ -322,8 +337,8 @@ void ClipboardPromise::HandleWriteText(const String& data) {
   ValidatePreconditions(
       mojom::blink::PermissionName::CLIPBOARD_WRITE,
       /*will_be_sanitized=*/true,
-      WTF::BindOnce(&ClipboardPromise::HandleWriteTextWithPermission,
-                    WrapPersistent(this)));
+      BindOnce(&ClipboardPromise::HandleWriteTextWithPermission,
+               WrapPersistent(this)));
 }
 
 void ClipboardPromise::HandleReadWithPermission(
@@ -338,8 +353,18 @@ void ClipboardPromise::HandleReadWithPermission(
     return;
   }
 
+#if BUILDFLAG(IS_MAC)
+  // Check macOS platform permission state if the runtime flag is enabled
+  if (RuntimeEnabledFeatures::MacSystemClipboardPermissionCheckEnabled()) {
+    GetLocalFrame()->GetSystemClipboard()->GetPlatformPermissionState(
+        BindOnce(&ClipboardPromise::OnPlatformPermissionResultForRead,
+                 WrapPersistent(this)));
+    return;
+  }
+#endif
+  // Non-Mac platforms or when flag is disabled proceed directly
   SystemClipboard* system_clipboard = GetLocalFrame()->GetSystemClipboard();
-  system_clipboard->ReadAvailableCustomAndStandardFormats(WTF::BindOnce(
+  system_clipboard->ReadAvailableCustomAndStandardFormats(BindOnce(
       &ClipboardPromise::OnReadAvailableFormatNames, WrapPersistent(this)));
 }
 
@@ -366,7 +391,10 @@ void ClipboardPromise::ResolveRead() {
     items.emplace_back(item.first, promise);
   }
   HeapVector<Member<ClipboardItem>> clipboard_items = {
-      MakeGarbageCollected<ClipboardItem>(items)};
+      RuntimeEnabledFeatures::ClipboardItemGetTypeCounterEnabled()
+          ? MakeGarbageCollected<ClipboardItem>(
+                items, GetLocalFrame()->GetSystemClipboard()->SequenceNumber())
+          : MakeGarbageCollected<ClipboardItem>(items)};
   script_promise_resolver_->DowncastTo<IDLSequence<ClipboardItem>>()->Resolve(
       clipboard_items);
 }
@@ -378,9 +406,22 @@ void ClipboardPromise::OnReadAvailableFormatNames(
     return;
   }
 
-  clipboard_item_data_.ReserveInitialCapacity(format_names.size());
+  const bool check_types_to_read =
+      RuntimeEnabledFeatures::SelectiveClipboardFormatReadEnabled() &&
+      read_clipboard_item_types_.has_value();
+  if (check_types_to_read && read_clipboard_item_types_->empty()) {
+    ResolveRead();  // No supported types to read.
+    return;
+  }
+
+  clipboard_item_data_.ReserveInitialCapacity(
+      check_types_to_read
+          ? std::min(format_names.size(), read_clipboard_item_types_->size())
+          : format_names.size());
   for (const String& format_name : format_names) {
-    if (ClipboardItem::supports(format_name)) {
+    if (ClipboardItem::supports(format_name) &&
+        (!check_types_to_read ||
+         read_clipboard_item_types_->Contains(format_name))) {
       clipboard_item_data_.emplace_back(format_name,
                                         /* Placeholder value. */ nullptr);
     }
@@ -430,23 +471,76 @@ void ClipboardPromise::HandleReadTextWithPermission(
     return;
   }
 
+#if BUILDFLAG(IS_MAC)
+  // Check macOS platform permission state if the runtime flag is enabled
+  if (RuntimeEnabledFeatures::MacSystemClipboardPermissionCheckEnabled()) {
+    GetLocalFrame()->GetSystemClipboard()->GetPlatformPermissionState(
+        BindOnce(&ClipboardPromise::OnPlatformPermissionResultForReadText,
+                 WrapPersistent(this)));
+    return;
+  }
+#endif
+  // Non-Mac platforms or when flag is disabled proceed directly
   String text = GetLocalFrame()->GetSystemClipboard()->ReadPlainText(
       mojom::blink::ClipboardBuffer::kStandard);
   script_promise_resolver_->DowncastTo<IDLString>()->Resolve(text);
 }
 
+#if BUILDFLAG(IS_MAC)
+void ClipboardPromise::OnPlatformPermissionResultForReadText(
+    mojom::blink::PlatformClipboardPermissionState state) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!GetExecutionContext()) {
+    return;
+  }
+
+  if (state == mojom::blink::PlatformClipboardPermissionState::kDeny) {
+    UseCounter::Count(GetExecutionContext(),
+                      WebFeature::kClipboardPlatformPermissionDenied);
+    script_promise_resolver_->RejectWithDOMException(
+        DOMExceptionCode::kNotAllowedError, "Permission denied by system.");
+    return;
+  }
+
+  String text = GetLocalFrame()->GetSystemClipboard()->ReadPlainText(
+      mojom::blink::ClipboardBuffer::kStandard);
+  script_promise_resolver_->DowncastTo<IDLString>()->Resolve(text);
+}
+
+void ClipboardPromise::OnPlatformPermissionResultForRead(
+    mojom::blink::PlatformClipboardPermissionState state) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!GetExecutionContext()) {
+    return;
+  }
+
+  if (state == mojom::blink::PlatformClipboardPermissionState::kDeny) {
+    UseCounter::Count(GetExecutionContext(),
+                      WebFeature::kClipboardPlatformPermissionDenied);
+    script_promise_resolver_->RejectWithDOMException(
+        DOMExceptionCode::kNotAllowedError, "Permission denied by system.");
+    return;
+  }
+
+  // For read operations, proceed to read available formats
+  SystemClipboard* system_clipboard = GetLocalFrame()->GetSystemClipboard();
+  system_clipboard->ReadAvailableCustomAndStandardFormats(BindOnce(
+      &ClipboardPromise::OnReadAvailableFormatNames, WrapPersistent(this)));
+}
+#endif
+
 void ClipboardPromise::HandlePromiseWrite(
-    HeapVector<Member<V8UnionBlobOrString>>* clipboard_item_list) {
+    GCedHeapVector<Member<V8UnionBlobOrString>>* clipboard_item_list) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   GetClipboardTaskRunner()->PostTask(
       FROM_HERE,
-      WTF::BindOnce(&ClipboardPromise::WriteClipboardItemData,
-                    WrapPersistent(this), WrapPersistent(clipboard_item_list)));
+      BindOnce(&ClipboardPromise::WriteClipboardItemData, WrapPersistent(this),
+               WrapPersistent(clipboard_item_list)));
 }
 
 void ClipboardPromise::WriteClipboardItemData(
-    HeapVector<Member<V8UnionBlobOrString>>* clipboard_item_list) {
+    GCedHeapVector<Member<V8UnionBlobOrString>>* clipboard_item_list) {
   wtf_size_t clipboard_item_index = 0;
   CHECK_EQ(write_clipboard_item_types_.size(), clipboard_item_list->size());
   for (const auto& clipboard_item_data : *clipboard_item_list) {
@@ -467,14 +561,14 @@ void ClipboardPromise::WriteClipboardItemData(
       // have args (ex. 'text/plain' only), so ensure that Blob->type is
       // contained in type.
       String web_custom_format = Clipboard::ParseWebCustomFormat(type);
-      if ((!type_with_args.Contains(type.LowerASCII()) &&
+      if ((!type_with_args.contains(type.LowerASCII()) &&
            web_custom_format.empty()) ||
           (!web_custom_format.empty() &&
-           !type_with_args.Contains(web_custom_format))) {
+           !type_with_args.contains(web_custom_format))) {
         script_promise_resolver_->RejectWithDOMException(
             DOMExceptionCode::kNotAllowedError,
-            "Type " + type + " does not match the blob's type " +
-                type_with_args);
+            StrCat({"Type ", type, " does not match the blob's type ",
+                    type_with_args}));
         return;
       }
     }
@@ -512,7 +606,7 @@ void ClipboardPromise::HandleWriteWithPermission(
     if (!ClipboardItem::supports(type)) {
       script_promise_resolver_->RejectWithDOMException(
           DOMExceptionCode::kNotAllowedError,
-          "Type " + type + " not supported on write.");
+          StrCat({"Type ", type, " not supported on write."}));
       return;
     }
   }
@@ -580,8 +674,8 @@ void ClipboardPromise::ValidatePreconditions(
 
   constexpr char kFeaturePolicyMessage[] =
       "The Clipboard API has been blocked because of a permissions policy "
-      "applied to the current document. See https://goo.gl/EuHzyv for more "
-      "details.";
+      "applied to the current document. See https://crbug.com/414348233 for "
+      "more details.";
 
   if ((permission == mojom::blink::PermissionName::CLIPBOARD_READ &&
        !window.IsFeatureEnabled(
@@ -607,8 +701,8 @@ void ClipboardPromise::ValidatePreconditions(
             ->GetContentSettingsClient()
             ->AllowWriteToClipboard()))) {
     GetClipboardTaskRunner()->PostTask(
-        FROM_HERE, WTF::BindOnce(std::move(callback),
-                                 mojom::blink::PermissionStatus::GRANTED));
+        FROM_HERE, blink::BindOnce(std::move(callback),
+                                   mojom::blink::PermissionStatus::GRANTED));
     return;
   }
 
@@ -617,8 +711,8 @@ void ClipboardPromise::ValidatePreconditions(
       (permission == mojom::blink::PermissionName::CLIPBOARD_READ &&
        ClipboardCommands::IsExecutingPaste(*context))) {
     GetClipboardTaskRunner()->PostTask(
-        FROM_HERE, WTF::BindOnce(std::move(callback),
-                                 mojom::blink::PermissionStatus::GRANTED));
+        FROM_HERE, blink::BindOnce(std::move(callback),
+                                   mojom::blink::PermissionStatus::GRANTED));
     return;
   }
 

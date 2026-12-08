@@ -22,7 +22,7 @@
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
-#include "ui/base/ui_base_switches_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/compositor/layer.h"
 #include "ui/events/event.h"
 #include "ui/events/event_utils.h"
@@ -210,8 +210,6 @@ class PreEventDispatchHandler : public ui::EventHandler {
   // ui::EventHandler:
   void OnKeyEvent(ui::KeyEvent* event) override {
     CHECK_EQ(ui::EP_PRETARGET, event->phase());
-// macOS doesn't have keyboard-triggered context menus.
-#if !BUILDFLAG(IS_MAC)
     if (event->handled()) {
       return;
     }
@@ -220,10 +218,23 @@ class PreEventDispatchHandler : public ui::EventHandler {
     if (owner_->GetFocusManager()) {  // Can be NULL in unittests.
       v = owner_->GetFocusManager()->GetFocusedView();
     }
+    bool is_shift_f10 =
+#if BUILDFLAG(IS_MAC)
+        false;
+#else
+        event->key_code() == ui::VKEY_F10 && event->IsShiftDown();
+#endif
+
     // Special case to handle keyboard-triggered context menus.
-    if (v && v->GetEnabled() &&
-        ((event->key_code() == ui::VKEY_APPS) ||
-         (event->key_code() == ui::VKEY_F10 && event->IsShiftDown()))) {
+    bool is_valid_menu_key = event->key_code() == ui::VKEY_APPS;
+#if BUILDFLAG(IS_MAC)
+    // ui::VKEY_APPS aliases right command on macOS. Avoid using command
+    // modifier transitions as context menu triggers.
+    is_valid_menu_key &=
+        event->type() == ui::EventType::kKeyPressed && !event->IsCommandDown();
+#endif
+    if (v && v->GetEnabledInViewsSubtree() &&
+        (is_valid_menu_key || is_shift_f10)) {
       // Clamp the menu location within the visible bounds of each ancestor view
       // to avoid showing the menu over a completely different view or window.
       gfx::Point location = v->GetKeyboardContextMenuLocation();
@@ -235,7 +246,6 @@ class PreEventDispatchHandler : public ui::EventHandler {
       v->ShowContextMenu(location, ui::mojom::MenuSourceType::kKeyboard);
       event->StopPropagation();
     }
-#endif
   }
 
   std::string_view GetLogContext() const override {
@@ -251,7 +261,7 @@ class PreEventDispatchHandler : public ui::EventHandler {
 class PostEventDispatchHandler : public ui::EventHandler {
  public:
   PostEventDispatchHandler()
-      : touch_dnd_enabled_(::switches::IsTouchDragDropEnabled()) {}
+      : touch_dnd_enabled_(::features::IsTouchDragAndDropEnabled()) {}
   PostEventDispatchHandler(const PostEventDispatchHandler&) = delete;
   PostEventDispatchHandler& operator=(const PostEventDispatchHandler&) = delete;
   ~PostEventDispatchHandler() override = default;
@@ -265,6 +275,9 @@ class PostEventDispatchHandler : public ui::EventHandler {
     }
 
     View* target = static_cast<View*>(event->target());
+    if (!target->GetEnabledInViewsSubtree()) {
+      return;
+    }
 
     gfx::Point location = event->location();
     if (touch_dnd_enabled_ &&
@@ -538,7 +551,6 @@ bool RootView::OnMousePressed(const ui::MouseEvent& event) {
        mouse_pressed_handler_ = mouse_pressed_handler_->parent()) {
     DVLOG(1) << "OnMousePressed testing "
              << mouse_pressed_handler_->GetClassName();
-    DCHECK(mouse_pressed_handler_->GetEnabled());
 
     // See if this view wants to handle the mouse press.
     ui::MouseEvent mouse_pressed_event(event, static_cast<View*>(this),
@@ -776,7 +788,10 @@ void RootView::ViewHierarchyChanged(
     const ViewHierarchyChangedDetails& details) {
   widget_->ViewHierarchyChanged(details);
 
-  if (!details.is_add && !details.move_view) {
+  const bool is_removal = !details.is_add && !details.move_view;
+  const bool is_moved_to_another_tree =
+      !details.is_add && !Contains(details.move_view);
+  if (is_removal || is_moved_to_another_tree) {
     if (mouse_pressed_handler_ == details.child) {
       SetMouseHandler(nullptr);
     }
@@ -860,7 +875,7 @@ void RootView::HandleMouseEnteredOrMoved(const ui::MouseEvent& event) {
   // disabled while handling moves, it's wrong to suddenly send
   // EventType::kMouseExited and EventType::kMouseEntered events, because the
   // mouse hasn't actually exited yet.
-  if (mouse_move_handler_ && !mouse_move_handler_->GetEnabled() &&
+  if (mouse_move_handler_ && !mouse_move_handler_->GetEnabledInViewsSubtree() &&
       v->Contains(mouse_move_handler_)) {
     v = mouse_move_handler_;
   }

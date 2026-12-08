@@ -4,34 +4,27 @@
 
 package org.chromium.chrome.browser.tasks.tab_management;
 
-import static org.chromium.chrome.browser.tasks.tab_management.TabGroupListBottomSheetProperties.ADD_TO_GROUP_VISIBLE;
-
 import android.content.Context;
 
 import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 
-import org.chromium.base.Token;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.collaboration.CollaborationServiceFactory;
-import org.chromium.chrome.browser.data_sharing.DataSharingServiceFactory;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabFavicon;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tab_ui.TabListFaviconProvider;
 import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
+import org.chromium.chrome.browser.tabmodel.TabGroupUtils.TabGroupCreationCallback;
+import org.chromium.chrome.browser.tabmodel.TabGroupUtils.TabMovedCallback;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
-import org.chromium.components.collaboration.CollaborationService;
-import org.chromium.components.data_sharing.DataSharingService;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.ui.modelutil.LayoutViewBuilder;
 import org.chromium.ui.modelutil.MVCListAdapter;
-import org.chromium.ui.modelutil.PropertyModel;
-import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
 
 import java.lang.annotation.Retention;
@@ -48,25 +41,12 @@ public class TabGroupListBottomSheetCoordinator {
         int EXISTING_GROUP = 1;
     }
 
-    interface TabGroupParityBottomSheetCoordinatorDelegate {
+    interface TabGroupListBottomSheetCoordinatorDelegate {
         /** Requests to show the bottom sheet content. */
         boolean requestShowContent();
 
         /** Hides the bottom sheet. */
         void hide(@StateChangeReason int hideReason);
-
-        /** To be run on sheet close. */
-        void onSheetClosed();
-    }
-
-    /** A callback to run after a tab group is created. */
-    public interface TabGroupCreationCallback {
-        /**
-         * Responds to tab group creation.
-         *
-         * @param tabGroupId The tab group ID of the newly-created tab group.
-         */
-        void onTabGroupCreated(Token tabGroupId);
     }
 
     private final TabGroupListBottomSheetView mView;
@@ -79,16 +59,24 @@ public class TabGroupListBottomSheetCoordinator {
      * @param context The {@link Context} to attach the bottom sheet to.
      * @param profile The current user profile.
      * @param tabGroupCreationCallback Used to follow up on tab group creation.
+     * @param tabMovedCallback Used to follow up on a tab being moved groups or ungrouped.
      * @param filter Used to read current tab groups.
      * @param bottomSheetController Used to interact with the bottom sheet.
+     * @param supportsShowNewGroup Whether the 'New Tab Group' row is supported.
+     * @param destroyOnHide Whether this object should be destroyed on hiding the bottom sheet.
      */
     public TabGroupListBottomSheetCoordinator(
             Context context,
             Profile profile,
             TabGroupCreationCallback tabGroupCreationCallback,
+            @Nullable TabMovedCallback tabMovedCallback,
             TabGroupModelFilter filter,
-            BottomSheetController bottomSheetController) {
-        mView = new TabGroupListBottomSheetView(context);
+            BottomSheetController bottomSheetController,
+            boolean supportsShowNewGroup,
+            boolean destroyOnHide) {
+        mView =
+                new TabGroupListBottomSheetView(
+                        context, bottomSheetController, supportsShowNewGroup);
         mBottomSheetController = bottomSheetController;
 
         MVCListAdapter.ModelList modelList = new MVCListAdapter.ModelList();
@@ -119,36 +107,34 @@ public class TabGroupListBottomSheetCoordinator {
                         /* isTabStrip= */ false,
                         R.dimen.default_favicon_corner_radius,
                         TabFavicon::getBitmap);
+
+        boolean isProfileOffTheRecord = profile.isOffTheRecord();
         FaviconResolver faviconResolver =
-                TabGroupListFaviconResolverFactory.build(context, profile, mTabListFaviconProvider);
+                isProfileOffTheRecord
+                        ? TabGroupListFaviconResolverFactory.buildLocal(
+                                context, profile, mTabListFaviconProvider)
+                        : TabGroupListFaviconResolverFactory.build(
+                                context, profile, mTabListFaviconProvider);
         @Nullable TabGroupSyncService tabGroupSyncService =
-                TabGroupSyncServiceFactory.getForProfile(profile);
-
-        CollaborationService collaborationService =
-                CollaborationServiceFactory.getForProfile(profile);
-
-        DataSharingService dataSharingService = DataSharingServiceFactory.getForProfile(profile);
+                isProfileOffTheRecord ? null : TabGroupSyncServiceFactory.getForProfile(profile);
 
         mMediator =
                 new TabGroupListBottomSheetMediator(
                         modelList,
                         filter,
                         tabGroupCreationCallback,
+                        tabMovedCallback,
                         faviconResolver,
                         tabGroupSyncService,
-                        dataSharingService,
-                        collaborationService,
                         bottomSheetController,
-                        createModel(),
-                        createDelegate());
-        PropertyModelChangeProcessor.create(
-                createModel(), mView, TabGroupListBottomSheetViewBinder::bind);
+                        createDelegate(destroyOnHide),
+                        supportsShowNewGroup);
     }
 
     /** Creates the delegate. */
     @VisibleForTesting
-    TabGroupParityBottomSheetCoordinatorDelegate createDelegate() {
-        return new TabGroupParityBottomSheetCoordinatorDelegate() {
+    TabGroupListBottomSheetCoordinatorDelegate createDelegate(boolean destroyOnHide) {
+        return new TabGroupListBottomSheetCoordinatorDelegate() {
             @Override
             public boolean requestShowContent() {
                 return mBottomSheetController.requestShowContent(mView, /* animate= */ true);
@@ -157,11 +143,9 @@ public class TabGroupListBottomSheetCoordinator {
             @Override
             public void hide(@StateChangeReason int hideReason) {
                 mBottomSheetController.hideContent(mView, /* animate= */ true, hideReason);
-            }
-
-            @Override
-            public void onSheetClosed() {
-                destroy();
+                if (destroyOnHide) {
+                    destroy();
+                }
             }
         };
     }
@@ -170,10 +154,8 @@ public class TabGroupListBottomSheetCoordinator {
      * Requests to show the bottom sheet.
      *
      * @param tabs The list of tabs to be added to a group.
-     * @param showAddToGroupRow Whether the 'Add To Group' row should be displayed.
      */
-    public void showBottomSheet(List<Tab> tabs, boolean showAddToGroupRow) {
-        mMediator.setShowAddToGroupRow(showAddToGroupRow);
+    public void showBottomSheet(List<Tab> tabs) {
         mMediator.requestShowContent(tabs);
     }
 
@@ -181,11 +163,5 @@ public class TabGroupListBottomSheetCoordinator {
     public void destroy() {
         mSimpleRecyclerViewAdapter.destroy();
         mTabListFaviconProvider.destroy();
-    }
-
-    private PropertyModel createModel() {
-        return new PropertyModel.Builder(TabGroupListBottomSheetProperties.ALL_KEYS)
-                .with(ADD_TO_GROUP_VISIBLE, true)
-                .build();
     }
 }

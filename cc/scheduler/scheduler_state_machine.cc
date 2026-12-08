@@ -4,21 +4,57 @@
 
 #include "cc/scheduler/scheduler_state_machine.h"
 
+#include <algorithm>
+
 #include "base/check_op.h"
 #include "base/format_macros.h"
+#include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
+#include "base/rand_util.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/traced_value.h"
 #include "base/values.h"
+#include "build/build_config.h"
 #include "cc/base/features.h"
+#include "cc/scheduler/commit_earlyout_reason.h"
+#include "components/viz/common/features.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/device_info.h"
+#endif
 
 namespace cc {
 
 namespace {
 // Surfaces and CompositorTimingHistory don't support more than 1 pending swap.
 const int kMaxPendingSubmitFrames = 1;
+
+bool IsEligibleToThrottleMainFrameRate() {
+#if BUILDFLAG(IS_ANDROID)
+  // Still requires balancing tradeoffs for desktop Android, not enabled yet.
+  return !base::android::device_info::is_desktop();
+#else
+  return true;
+#endif
+}
+
+bool ShouldThrottleMainFrameRate(const SchedulerSettings& settings) {
+  if (!features::IsEligibleForThrottleMainFrameTo60Hz()) {
+    return false;
+  }
+#if BUILDFLAG(IS_ANDROID)
+  bool is_webview = settings.using_synchronous_renderer_compositor;
+  return is_webview
+             ? base::FeatureList::IsEnabled(
+                   features::kThrottleMainFrameTo60HzWebView)
+             : base::FeatureList::IsEnabled(features::kThrottleMainFrameTo60Hz);
+#else
+  return base::FeatureList::IsEnabled(features::kThrottleMainFrameTo60Hz);
+#endif  // BUILDFLAG(IS_ANDROID)
+}
 
 }  // namespace
 
@@ -280,7 +316,7 @@ void SchedulerStateMachine::AsProtozeroInto(
       processing_animation_worklets_for_pending_tree_);
   minor_state->set_processing_paint_worklets_for_pending_tree(
       processing_paint_worklets_for_pending_tree_);
-  minor_state->set_processing_paint_worklets_for_pending_tree(should_warm_up_);
+  minor_state->set_should_warm_up(should_warm_up_);
 }
 
 bool SchedulerStateMachine::PendingDrawsShouldBeAborted() const {
@@ -359,6 +395,13 @@ bool SchedulerStateMachine::ShouldBeginLayerTreeFrameSinkCreation() const {
   return layer_tree_frame_sink_state_ == LayerTreeFrameSinkState::NONE;
 }
 
+bool SchedulerStateMachine::CheckShouldDraw() const {
+  // Wait for ready to draw in full-pipeline mode or the browser compositor's
+  // commit-to-active-tree mode.
+  // When
+  return (settings_.commit_to_active_tree && !active_tree_is_ready_to_draw_);
+}
+
 bool SchedulerStateMachine::ShouldDraw() const {
   // If we need to abort draws, we should do so ASAP since the draw could
   // be blocking other important actions (like output surface initialization),
@@ -390,11 +433,7 @@ bool SchedulerStateMachine::ShouldDraw() const {
   if (begin_impl_frame_state_ != BeginImplFrameState::INSIDE_DEADLINE)
     return false;
 
-  // Wait for ready to draw in full-pipeline mode or the browser compositor's
-  // commit-to-active-tree mode.
-  if ((settings_.wait_for_all_pipeline_stages_before_draw ||
-       settings_.commit_to_active_tree) &&
-      !active_tree_is_ready_to_draw_) {
+  if (CheckShouldDraw()) {
     return false;
   }
 
@@ -410,6 +449,11 @@ bool SchedulerStateMachine::ShouldDraw() const {
   return needs_redraw_;
 }
 
+bool SchedulerStateMachine::ShouldActivateSyncTreeBeforeDraw() const {
+  return (!settings_.using_synchronous_renderer_compositor &&
+          active_tree_needs_first_draw_);
+}
+
 bool SchedulerStateMachine::ShouldActivateSyncTree() const {
   // There is nothing to activate.
   if (!has_pending_tree_) {
@@ -421,11 +465,8 @@ bool SchedulerStateMachine::ShouldActivateSyncTree() const {
 
   // We should not activate a second tree before drawing the first one.
   // Even if we need to force activation of the pending tree, we should abort
-  // drawing the active tree first. Relax this requirement for synchronous
-  // compositor where scheduler does not control draw, and blocking commit
-  // may lead to bad scheduling.
-  if (!settings_.using_synchronous_renderer_compositor &&
-      active_tree_needs_first_draw_) {
+  // drawing the active tree first.
+  if (ShouldActivateSyncTreeBeforeDraw()) {
     TRACE_EVENT_INSTANT0(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
                          "Not activating before drawing active first",
                          TRACE_EVENT_SCOPE_THREAD);
@@ -564,6 +605,11 @@ bool SchedulerStateMachine::CouldSendBeginMainFrame() const {
   return true;
 }
 
+bool SchedulerStateMachine::ShouldBeginMainFrameWhenIdle() const {
+  return (!settings_.using_synchronous_renderer_compositor &&
+          begin_impl_frame_state_ == BeginImplFrameState::IDLE);
+}
+
 bool SchedulerStateMachine::ShouldSendBeginMainFrame() const {
   if (!CouldSendBeginMainFrame())
     return false;
@@ -613,13 +659,10 @@ bool SchedulerStateMachine::ShouldSendBeginMainFrame() const {
   }
 
   // We should not send BeginMainFrame while we are in the idle state since we
-  // might have new user input arriving soon. It's okay to send BeginMainFrame
-  // for the synchronous compositor because the main thread is always high
-  // latency in that case.
+  // might have new user input arriving soon.
   // TODO(brianderson): Allow sending BeginMainFrame while idle when the main
   // thread isn't consuming user input for non-synchronous compositor.
-  if (!settings_.using_synchronous_renderer_compositor &&
-      begin_impl_frame_state_ == BeginImplFrameState::IDLE) {
+  if (ShouldBeginMainFrameWhenIdle()) {
     return false;
   }
 
@@ -661,10 +704,19 @@ bool SchedulerStateMachine::ShouldSendBeginMainFrame() const {
 
 bool SchedulerStateMachine::ShouldThrottleSendBeginMainFrame() const {
   bool result = false;
-  if (main_frame_throttled_interval_.is_positive() &&
+  auto throttled_interval = MainFrameThrottledInterval();
+  if (throttled_interval.is_positive() &&
       last_begin_impl_frame_time_ - last_sent_begin_main_frame_time_ <
-          main_frame_throttled_interval_) {
+          throttled_interval) {
     result = true;
+  }
+
+  // Throttling main frame production when the current scroll is blocked on it
+  // is visually bad, as it loses the benefit of high refresh rate. Don't
+  // throttle. This is more expensive, but is required to reach perceptual
+  // visual parity between throttled and non-throttled scrolling.
+  if (is_current_scroll_main_painted_) {
+    result = false;
   }
 
   TRACE_EVENT_INSTANT("cc", __PRETTY_FUNCTION__, "result", result);
@@ -708,11 +760,6 @@ void SchedulerStateMachine::DidPostCommit() {
 }
 
 bool SchedulerStateMachine::ShouldPrepareTiles() const {
-  // In full-pipeline mode, we need to prepare tiles ASAP to ensure that we
-  // don't get stuck.
-  if (settings_.wait_for_all_pipeline_stages_before_draw)
-    return needs_prepare_tiles_;
-
   // Do not prepare tiles if we've already done so in commit or impl side
   // invalidation.
   if (did_prepare_tiles_)
@@ -947,6 +994,10 @@ void SchedulerStateMachine::WillNotifyBeginMainFrameNotExpectedSoon() {
   did_notify_begin_main_frame_not_expected_soon_ = true;
 }
 
+bool SchedulerStateMachine::CheckWillCommit() const {
+  return true;
+}
+
 void SchedulerStateMachine::WillCommit(bool commit_has_no_updates) {
   bool can_have_pending_tree =
       commit_has_no_updates &&
@@ -988,11 +1039,9 @@ void SchedulerStateMachine::WillCommit(bool commit_has_no_updates) {
     has_pending_tree_ = true;
     pending_tree_needs_first_draw_on_activation_ = true;
     pending_tree_is_ready_for_activation_ = false;
-    if (!active_tree_needs_first_draw_ ||
-        !settings_.wait_for_all_pipeline_stages_before_draw) {
+    if (CheckWillCommit()) {
       // Wait for the new pending tree to become ready to draw, which may happen
-      // before or after activation (unless we're in full-pipeline mode and
-      // need first draw to come through).
+      // before or after activation.
       active_tree_is_ready_to_draw_ = false;
     }
   }
@@ -1208,14 +1257,6 @@ bool SchedulerStateMachine::ShouldSubscribeToBeginFrames() const {
   if (!HasInitializedLayerTreeFrameSink())
     return false;
 
-  // The propagation of the needsBeginFrame signal to viz is inherently racy
-  // with issuing the next BeginFrame. In full-pipe mode, it is important we
-  // don't miss a BeginFrame because our needsBeginFrames signal propagated to
-  // viz too slowly. To avoid the race, we simply always request BeginFrames
-  // from viz.
-  if (settings_.wait_for_all_pipeline_stages_before_draw)
-    return true;
-
   // If we are not visible, we don't need BeginFrame messages.
   if (!visible_)
     return false;
@@ -1240,16 +1281,6 @@ void SchedulerStateMachine::SetPauseRendering(bool pause_rendering) {
   }
 
   pause_rendering_ = pause_rendering;
-
-  // If we're resuming rendering, we shouldn't already have a pending tree from
-  // the main thread.
-  // Note: This is possible if the main thread does the following:
-  // 1. Pause rendering followed by a commit for the ongoing BeginMainFrame.
-  // 2. Resume rendering before the above commit activates.
-  // The current users of PauseRendering wait on the commit in #1 to be flushed
-  // so it can never happen.
-  DCHECK(pause_rendering_ || !has_pending_tree_);
-
   // When resuming rendering, main thread always commits at least one frame.
   // Dont draw any impl frames until this commit is activated.
   waiting_for_activation_after_rendering_resumed_ = !pause_rendering_;
@@ -1345,6 +1376,11 @@ void SchedulerStateMachine::OnBeginImplFrame(const viz::BeginFrameArgs& args) {
   did_invalidate_layer_tree_frame_sink_ = false;
   did_perform_impl_side_invalidation_ = false;
   waiting_for_scroll_event_ = false;
+
+  if (base::ShouldRecordSubsampledMetric(0.001)) {
+    UMA_HISTOGRAM_BOOLEAN("Compositing.Scheduler.HighFramerateRequested",
+                          high_framerate_requests_count_ > 0);
+  }
 }
 
 void SchedulerStateMachine::OnBeginImplFrameDeadline() {
@@ -1438,21 +1474,8 @@ bool SchedulerStateMachine::ShouldTriggerBeginImplFrameDeadlineImmediately()
   if (processing_animation_worklets_for_active_tree_)
     return false;
 
-  // In full-pipe mode, we just gave all pipeline stages a chance to contribute.
-  // We shouldn't wait any longer in any case - even if there are no updates.
-  if (settings_.wait_for_all_pipeline_stages_before_draw)
-    return true;
-
   if (active_tree_needs_first_draw_)
     return true;
-
-  // We did not send a BeginMainFrame(), don't expect a commit.
-  //
-  // Order matters here: if we have !needs_redraw_ (which is typical), if we
-  // move that further down, then there is an unconditional "return false".
-  if (ShouldThrottleSendBeginMainFrame()) {
-    return true;
-  }
 
   // TODO(XXX): This condition should not need to be there. There was an attempt
   // to remove it, which was reverted due to regressions (see
@@ -1461,13 +1484,23 @@ bool SchedulerStateMachine::ShouldTriggerBeginImplFrameDeadlineImmediately()
   if (!needs_redraw_)
     return false;
 
+  // We did not send a BeginMainFrame() and main is not busy, we can trigger the
+  // deadline immediately.
+  bool wait_for_main = CommitPending() || has_pending_tree_;
+  if (last_begin_impl_frame_time_ != last_sent_begin_main_frame_time_ &&
+      !wait_for_main) {
+    TRACE_EVENT_INSTANT("cc", "TriggerDeadlineDueToThrottling");
+    return true;
+  }
+
   // This is used to prioritize impl-thread draws when the main thread isn't
   // producing anything, e.g., after an aborted commit. We also check that we
   // don't have a pending tree -- otherwise we should give it a chance to
   // activate.
   // TODO(skyostil): Revisit this when we have more accurate deadline estimates.
-  if (!CommitPending() && !has_pending_tree_)
+  if (!wait_for_main) {
     return true;
+  }
 
   // Prioritize impl-thread draws in ImplLatencyTakesPriority mode.
   if (ImplLatencyTakesPriority())
@@ -1476,9 +1509,12 @@ bool SchedulerStateMachine::ShouldTriggerBeginImplFrameDeadlineImmediately()
   return false;
 }
 
+bool SchedulerStateMachine::CheckShouldBlockDeadlineIndefinitely() const {
+  return !settings_.commit_to_active_tree;
+}
+
 bool SchedulerStateMachine::ShouldBlockDeadlineIndefinitely() const {
-  if (!settings_.wait_for_all_pipeline_stages_before_draw &&
-      !settings_.commit_to_active_tree) {
+  if (CheckShouldBlockDeadlineIndefinitely()) {
     return false;
   }
 
@@ -1489,14 +1525,6 @@ bool SchedulerStateMachine::ShouldBlockDeadlineIndefinitely() const {
 
   if (!visible_)
     return false;
-
-  // Do not wait for main frame to be ready for commits if in full-pipe mode,
-  // if we're deferring commits, as the main thread may be blocked on paused
-  // virtual time, causing deadlock against external frame control.
-  if (defer_begin_main_frame_ &&
-      settings_.wait_for_all_pipeline_stages_before_draw) {
-    return false;
-  }
 
   // Wait for main frame if one is in progress or about to be started.
   if (ShouldSendBeginMainFrame())
@@ -1524,30 +1552,39 @@ bool SchedulerStateMachine::ShouldBlockDeadlineIndefinitely() const {
 
 void SchedulerStateMachine::FrameIntervalUpdated(
     base::TimeDelta frame_interval) {
-  // Only query the feature (and thus enter the experiment group) if we see a
-  // short interval. This ignores 90Hz displays, on purpose, and adds some
+  unthrottled_frame_interval_ = frame_interval;
+  // We only want to evaluate the feature on clients that see short VSync
+  // intervals, to have the control and experiment only contain high refresh
+  // rate clients. This ignores 90Hz displays, on purpose, and adds some
   // leeway.
   //
   // Apply some slack, so that if for some reason the interval is a bit larger
   // than 8.33333333333333ms, then we catch it still.
   constexpr float kSlackFactor = .9;
-  if (frame_interval < base::Hertz(120) * (1 / kSlackFactor) &&
-      base::FeatureList::IsEnabled(features::kThrottleMainFrameTo60Hz)) {
+  bool fast_vsync_interval =
+      frame_interval < base::Hertz(120) * (1 / kSlackFactor);
+  if (fast_vsync_interval && IsEligibleToThrottleMainFrameRate()) {
+    features::SetIsEligibleForThrottleMainFrameTo60Hz(true);
+  }
+  if (fast_vsync_interval && ShouldThrottleMainFrameRate(settings_)) {
     // Here as well, use a slack factor, to make sure that small timing
     // variations don't result in uneven pacing.
     //
     // Use interval / 2 rather than an actual interval as refresh rates are
     // not necessarily 120: it could be something really close, or it could be
     // 144Hz for instance.
-    base::TimeDelta throttled_interval = kSlackFactor * frame_interval * 2;
-    TRACE_EVENT("cc", "ThrottleMainFrame", "interval", throttled_interval);
-    main_frame_throttled_interval_ = throttled_interval;
+    main_frame_throttled_interval_ = kSlackFactor * frame_interval * 2;
+    TRACE_EVENT("cc", "ThrottleMainFrame", "interval",
+                main_frame_throttled_interval_);
   } else {
     main_frame_throttled_interval_ = base::TimeDelta();
   }
 }
 
 bool SchedulerStateMachine::IsDrawThrottled() const {
+  if (base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+    return false;
+  }
   return pending_submit_frames_ >= kMaxPendingSubmitFrames &&
          !settings_.disable_frame_rate_limit;
 }
@@ -1567,7 +1604,6 @@ void SchedulerStateMachine::SetVisible(bool visible) {
 }
 
 void SchedulerStateMachine::SetShouldWarmUp() {
-  CHECK(base::FeatureList::IsEnabled(features::kWarmUpCompositor));
   should_warm_up_ = true;
 }
 
@@ -1603,25 +1639,27 @@ void SchedulerStateMachine::SetNeedsPrepareTiles() {
   }
 }
 void SchedulerStateMachine::DidSubmitCompositorFrame() {
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN1("cc", "Scheduler:pending_submit_frames",
-                                    TRACE_ID_LOCAL(this), "pending_frames",
-                                    pending_submit_frames_);
+  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+    TRACE_EVENT_BEGIN("cc", "Scheduler:pending_submit_frames",
+                      perfetto::Track::FromPointer(this), "pending_frames",
+                      pending_submit_frames_);
 
-  // If we are running with no frame rate limits, the GPU process can submit
-  // a new BeginFrame request if the deadline for the pending BeginFrame
-  // request expires. It will basically cause this DCHECK to fire as we may
-  // not have received acks for previously submitted requests.
-  // Please see SchedulerStateMachine::IsDrawThrottled() where throttling
-  // is disabled when the disable_frame_rate_limit setting is enabled.
-  // TODO(ananta/jonross/sunnyps)
-  // http://crbug.com/346931323
-  // We should remove or change this once VRR support is implemented for
-  // Windows and other platforms potentially.
-  if (!settings_.disable_frame_rate_limit) {
-    DCHECK_LT(pending_submit_frames_, kMaxPendingSubmitFrames);
+    // If we are running with no frame rate limits, the GPU process can submit
+    // a new BeginFrame request if the deadline for the pending BeginFrame
+    // request expires. It will basically cause this DCHECK to fire as we may
+    // not have received acks for previously submitted requests.
+    // Please see SchedulerStateMachine::IsDrawThrottled() where throttling
+    // is disabled when the disable_frame_rate_limit setting is enabled.
+    // TODO(ananta/jonross/sunnyps)
+    // http://crbug.com/346931323
+    // We should remove or change this once VRR support is implemented for
+    // Windows and other platforms potentially.
+    if (!settings_.disable_frame_rate_limit) {
+      DCHECK_LT(pending_submit_frames_, kMaxPendingSubmitFrames);
+    }
+
+    pending_submit_frames_++;
   }
-
-  pending_submit_frames_++;
   submit_frames_with_current_layer_tree_frame_sink_++;
 
   did_submit_in_last_frame_ = true;
@@ -1629,17 +1667,23 @@ void SchedulerStateMachine::DidSubmitCompositorFrame() {
 }
 
 void SchedulerStateMachine::DidReceiveCompositorFrameAck() {
-  TRACE_EVENT_NESTABLE_ASYNC_END1("cc", "Scheduler:pending_submit_frames",
-                                  TRACE_ID_LOCAL(this), "pending_frames",
-                                  pending_submit_frames_);
-  pending_submit_frames_--;
+  if (base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+    NOTREACHED();
+  } else {
+    TRACE_EVENT_END("cc", /*"Scheduler:pending_submit_frames"*/
+                    perfetto::Track::FromPointer(this), "pending_frames",
+                    pending_submit_frames_);
+    pending_submit_frames_--;
+  }
 }
 
 void SchedulerStateMachine::SetTreePrioritiesAndScrollState(
     TreePriority tree_priority,
-    ScrollHandlerState scroll_handler_state) {
+    ScrollHandlerState scroll_handler_state,
+    bool is_current_scroll_main_painted) {
   tree_priority_ = tree_priority;
   scroll_handler_state_ = scroll_handler_state;
+  is_current_scroll_main_painted_ = is_current_scroll_main_painted;
 }
 
 void SchedulerStateMachine::SetCriticalBeginMainFrameToActivateIsFast(
@@ -1663,6 +1707,7 @@ bool SchedulerStateMachine::ImplLatencyTakesPriority() const {
 }
 
 void SchedulerStateMachine::SetNeedsBeginMainFrame(bool now) {
+  TRACE_EVENT1("cc", __PRETTY_FUNCTION__, "now", now);
   needs_begin_main_frame_ = true;
 
   if (now) {
@@ -1706,6 +1751,9 @@ void SchedulerStateMachine::BeginMainFrameAborted(CommitEarlyOutReason reason) {
       case CommitEarlyOutReason::kFinishedNoUpdates:
         WillCommit(/*commit_had_no_updates=*/true);
         break;
+      case CommitEarlyOutReason::kNoEarlyOut:
+        // Not a real case, only used for metrics.
+        NOTREACHED();
     }
   } else {
     DCHECK(settings_.main_frame_before_commit_enabled);
@@ -1721,6 +1769,9 @@ void SchedulerStateMachine::BeginMainFrameAborted(CommitEarlyOutReason reason) {
       case CommitEarlyOutReason::kFinishedNoUpdates:
         commit_count_++;
         break;
+      case CommitEarlyOutReason::kNoEarlyOut:
+        // Not a real case, only used for metrics.
+        NOTREACHED();
     }
   }
 }
@@ -1820,6 +1871,43 @@ bool SchedulerStateMachine::HasInitializedLayerTreeFrameSink() const {
       return true;
   }
   NOTREACHED();
+}
+
+void SchedulerStateMachine::SetShouldThrottleFrameRate(bool flag) {
+  if (base::FeatureList::IsEnabled(features::kRenderThrottleFrameRate)) {
+    throttle_frame_rate_ = flag;
+  }
+}
+
+void SchedulerStateMachine::SetRequestHighFramerate(bool flag) {
+  TRACE_EVENT("blink", __PRETTY_FUNCTION__);
+  if (flag) {
+    high_framerate_requests_count_ += 1;
+  } else {
+    DCHECK_GE(high_framerate_requests_count_, 1u);
+    high_framerate_requests_count_ =
+        std::max(static_cast<uint64_t>(1), high_framerate_requests_count_) - 1;
+  }
+}
+
+base::TimeDelta SchedulerStateMachine::MainFrameThrottledInterval() const {
+  if (!throttle_frame_rate_) {
+    if (high_framerate_requests_count_ &&
+        base::FeatureList::IsEnabled(
+            features::kHighFramerateRequestFromClient)) {
+      return base::TimeDelta();
+    } else {
+      return main_frame_throttled_interval_;
+    }
+  } else {
+    auto throttled_interval =
+        std::max(base::Hertz(features::kRenderThrottledFrameIntervalHz.Get()),
+                 main_frame_throttled_interval_);
+    if (throttled_interval < unthrottled_frame_interval_) {
+      return base::TimeDelta();
+    }
+    return throttled_interval;
+  }
 }
 
 }  // namespace cc

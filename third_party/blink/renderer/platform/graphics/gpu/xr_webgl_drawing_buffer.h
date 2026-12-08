@@ -5,6 +5,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_GPU_XR_WEBGL_DRAWING_BUFFER_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_GPU_XR_WEBGL_DRAWING_BUFFER_H_
 
+#include "base/containers/flat_set.h"
 #include "base/threading/platform_thread.h"
 #include "cc/layers/texture_layer_client.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
@@ -18,7 +19,7 @@
 namespace blink {
 
 class DrawingBuffer;
-class StaticBitmapImage;
+struct SharedImageHolder;
 
 class PLATFORM_EXPORT XRWebGLDrawingBuffer
     : public RefCounted<XRWebGLDrawingBuffer> {
@@ -43,7 +44,7 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
 
   void Resize(const gfx::Size&);
 
-  scoped_refptr<StaticBitmapImage> TransferToStaticBitmapImage();
+  std::unique_ptr<SharedImageHolder> TransferToSharedImageHolder();
 
   void UseSharedBuffer(
       const scoped_refptr<gpu::ClientSharedImage>& buffer_shared_image,
@@ -176,6 +177,17 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
   base::flat_set<scoped_refptr<ColorBuffer>> exported_color_buffers_;
 
   base::WeakPtrFactory<XRWebGLDrawingBuffer> weak_factory_;
+};
+
+struct PLATFORM_EXPORT SharedImageHolder {
+  SharedImageHolder(scoped_refptr<gpu::ClientSharedImage> shared_image,
+                    const gpu::SyncToken& sync_token,
+                    viz::ReleaseCallback release_callback);
+  ~SharedImageHolder();
+
+  scoped_refptr<gpu::ClientSharedImage> shared_image;
+  gpu::SyncToken sync_token;
+  viz::ReleaseCallback release_callback;
 };
 
 }  // namespace blink

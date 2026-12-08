@@ -4,12 +4,13 @@
 
 #include "components/autofill/core/common/mojom/autofill_types_mojom_traits.h"
 
+#include <variant>
+
 #include "base/i18n/rtl.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/html_field_types.h"
 #include "mojo/public/cpp/base/string16_mojom_traits.h"
 #include "mojo/public/cpp/base/time_mojom_traits.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "ui/gfx/geometry/mojom/geometry_mojom_traits.h"
 #include "url/mojom/origin_mojom_traits.h"
 #include "url/mojom/url_gurl_mojom_traits.h"
@@ -59,6 +60,18 @@ bool StructTraits<autofill::mojom::FieldRendererIdDataView,
 }
 
 // static
+bool StructTraits<autofill::mojom::FillIdDataView, autofill::FillId>::Read(
+    autofill::mojom::FillIdDataView data,
+    autofill::FillId* out) {
+  base::UnguessableToken id;
+  if (!data.ReadId(&id)) {
+    return false;
+  }
+  *out = autofill::FillId(id);
+  return true;
+}
+
+// static
 bool StructTraits<
     autofill::mojom::SelectOptionDataView,
     autofill::SelectOption>::Read(autofill::mojom::SelectOptionDataView data,
@@ -68,83 +81,6 @@ bool StructTraits<
   if (!data.ReadText(&out->text)) {
     return false;
   }
-  return true;
-}
-
-// static
-autofill::mojom::SectionValueDataView::Tag
-UnionTraits<autofill::mojom::SectionValueDataView,
-            autofill::Section::SectionValue>::
-    GetTag(const autofill::Section::SectionValue& r) {
-  if (absl::holds_alternative<autofill::Section::Default>(r))
-    return autofill::mojom::SectionValueDataView::Tag::kDefaultSection;
-  if (absl::holds_alternative<autofill::Section::Autocomplete>(r)) {
-    return autofill::mojom::SectionValueDataView::Tag::kAutocomplete;
-  }
-  if (absl::holds_alternative<autofill::Section::FieldIdentifier>(r))
-    return autofill::mojom::SectionValueDataView::Tag::kFieldIdentifier;
-
-  NOTREACHED();
-}
-
-// static
-bool UnionTraits<autofill::mojom::SectionValueDataView,
-                 autofill::Section::SectionValue>::
-    Read(autofill::mojom::SectionValueDataView data,
-         autofill::Section::SectionValue* out) {
-  switch (data.tag()) {
-    case autofill::mojom::SectionValueDataView::Tag::kDefaultSection:
-      *out = autofill::Section::Default();
-      break;
-    case autofill::mojom::SectionValueDataView::Tag::kAutocomplete: {
-      autofill::Section::Autocomplete autocomplete;
-      if (!data.ReadAutocomplete(&autocomplete))
-        return false;
-      *out = std::move(autocomplete);
-      break;
-    }
-    case autofill::mojom::SectionValueDataView::Tag::kFieldIdentifier: {
-      autofill::Section::FieldIdentifier field_identifier;
-      if (!data.ReadFieldIdentifier(&field_identifier))
-        return false;
-      *out = std::move(field_identifier);
-      break;
-    }
-  }
-  return true;
-}
-
-// static
-bool StructTraits<autofill::mojom::SectionAutocompleteDataView,
-                  autofill::Section::Autocomplete>::
-    Read(autofill::mojom::SectionAutocompleteDataView data,
-         autofill::Section::Autocomplete* out) {
-  if (!data.ReadSection(&out->section))
-    return false;
-  if (!data.ReadHtmlFieldMode(&out->mode))
-    return false;
-  return true;
-}
-
-// static
-bool StructTraits<autofill::mojom::SectionFieldIdentifierDataView,
-                  autofill::Section::FieldIdentifier>::
-    Read(autofill::mojom::SectionFieldIdentifierDataView data,
-         autofill::Section::FieldIdentifier* out) {
-  if (!data.ReadFieldName(&out->field_name))
-    return false;
-  out->local_frame_id = data.local_frame_id();
-  if (!data.ReadFieldRendererId(&out->field_renderer_id))
-    return false;
-  return true;
-}
-
-// static
-bool StructTraits<autofill::mojom::SectionDataView, autofill::Section>::Read(
-    autofill::mojom::SectionDataView data,
-    autofill::Section* out) {
-  if (!data.ReadValue(&out->value_))
-    return false;
   return true;
 }
 
@@ -160,6 +96,7 @@ bool StructTraits<autofill::mojom::AutocompleteParsingResultDataView,
   if (!data.ReadFieldType(&out->field_type))
     return false;
   out->webauthn = data.webauthn();
+  out->webidentity = data.webidentity();
   return true;
 }
 
@@ -202,6 +139,15 @@ bool StructTraits<
       return false;
     }
     out->set_value(std::move(value));
+  }
+  {
+    std::optional<std::u16string> selected_option_text;
+    if (!data.ReadSelectedOptionText(&selected_option_text)) {
+      return false;
+    }
+    if (selected_option_text) {
+      out->set_selected_option_text(*std::move(selected_option_text));
+    }
   }
   {
     std::u16string selected_text;
@@ -274,11 +220,11 @@ bool StructTraits<
   }
 
   {
-    autofill::Section section;
-    if (!data.ReadSection(&section)) {
+    std::u16string nonce;
+    if (!data.ReadNonce(&nonce)) {
       return false;
     }
-    out->set_section(std::move(section));
+    out->set_nonce(std::move(nonce));
   }
 
   out->set_properties_mask(data.properties_mask());
@@ -301,8 +247,8 @@ bool StructTraits<
 
   out->set_form_control_ax_id(data.form_control_ax_id());
   out->set_max_length(data.max_length());
-  out->set_is_user_edited(data.is_user_edited());
-  out->set_is_autofilled(data.is_autofilled());
+  out->set_is_autofilled_according_to_renderer(
+      data.is_autofilled_according_to_renderer());
 
   {
     autofill::FormFieldData::CheckStatus check_status;
@@ -387,6 +333,9 @@ bool StructTraits<autofill::mojom::FormFieldData_FillDataDataView,
     Read(autofill::mojom::FormFieldData_FillDataDataView data,
          autofill::FormFieldData::FillData* out) {
   if (!data.ReadValue(&out->value)) {
+    return false;
+  }
+  if (!data.ReadSelectedOptionText(&out->selected_option_text)) {
     return false;
   }
   if (!data.ReadRendererId(&out->renderer_id)) {
@@ -509,6 +458,9 @@ bool StructTraits<autofill::mojom::FormFieldDataPredictionsDataView,
   if (!data.ReadHeuristicType(&out->heuristic_type)) {
     return false;
   }
+  if (!data.ReadPwmMlType(&out->pwm_ml_type)) {
+    return false;
+  }
   if (!data.ReadServerType(&out->server_type)) {
     return false;
   }
@@ -516,6 +468,12 @@ bool StructTraits<autofill::mojom::FormFieldDataPredictionsDataView,
     return false;
   }
   if (!data.ReadOverallType(&out->overall_type)) {
+    return false;
+  }
+  if (!data.ReadAttributeTypes(&out->attribute_types)) {
+    return false;
+  }
+  if (!data.ReadFormatString(&out->format_string)) {
     return false;
   }
   if (!data.ReadParseableName(&out->parseable_name)) {
@@ -546,6 +504,9 @@ bool StructTraits<autofill::mojom::FormDataPredictionsDataView,
   if (!data.ReadSignature(&out->signature))
     return false;
   if (!data.ReadAlternativeSignature(&out->alternative_signature)) {
+    return false;
+  }
+  if (!data.ReadStructuralFormSignature(&out->structural_form_signature)) {
     return false;
   }
   if (!data.ReadFields(&out->fields))
@@ -590,10 +551,6 @@ bool StructTraits<autofill::mojom::PasswordFormFillDataDataView,
   }
 
   out->wait_for_username = data.wait_for_username();
-  out->username_may_use_prefilled_placeholder =
-      data.username_may_use_prefilled_placeholder();
-  out->notify_browser_of_successful_filling =
-      data.notify_browser_of_successful_filling();
 
   return true;
 }
@@ -628,20 +585,29 @@ bool StructTraits<autofill::mojom::PasswordGenerationUIDataDataView,
 }
 
 // static
+bool StructTraits<autofill::mojom::TriggeringFieldDataView,
+                  autofill::TriggeringField>::
+    Read(autofill::mojom::TriggeringFieldDataView data,
+         autofill::TriggeringField* out) {
+  out->show_webauthn_credentials = data.show_webauthn_credentials();
+  out->show_identity_credentials = data.show_identity_credentials();
+
+  return data.ReadElementId(&out->element_id) &&
+         data.ReadTriggerSource(&out->trigger_source) &&
+         data.ReadTextDirection(&out->text_direction) &&
+         data.ReadTypedUsername(&out->typed_username) &&
+         data.ReadBounds(&out->bounds);
+}
+
+// static
 bool StructTraits<autofill::mojom::PasswordSuggestionRequestDataView,
                   autofill::PasswordSuggestionRequest>::
     Read(autofill::mojom::PasswordSuggestionRequestDataView data,
          autofill::PasswordSuggestionRequest* out) {
   out->username_field_index = data.username_field_index();
   out->password_field_index = data.password_field_index();
-  out->show_webauthn_credentials = data.show_webauthn_credentials();
 
-  return data.ReadElementId(&out->element_id) &&
-         data.ReadFormData(&out->form_data) &&
-         data.ReadTriggerSource(&out->trigger_source) &&
-         data.ReadTextDirection(&out->text_direction) &&
-         data.ReadTypedUsername(&out->typed_username) &&
-         data.ReadBounds(&out->bounds);
+  return data.ReadField(&out->field) && data.ReadFormData(&out->form_data);
 }
 
 bool StructTraits<

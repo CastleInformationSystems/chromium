@@ -2,7 +2,7 @@
 # annotation auditor. Please refer to README.md for more details.
 
 # Low-level networking code is deliberately excluded from the analysis.
-all,tools/*,*test*,*fuzzer*,*mock*,*fake*,weblayer/*
+all,tools/*,*test*,*fuzzer*,*mock*,*fake*
 all,net/android/java/src/org/chromium/net/NetworkTrafficAnnotationTag.java
 missing,remoting/host/token_validator_factory_impl.cc
 missing,components/cronet/cronet_url_request.cc
@@ -13,6 +13,7 @@ test_annotation,components/safe_search_api/stub_url_checker.cc
 test_annotation,net/quic/quic_chromium_client_session_peer.cc
 all,ash/ambient/backdrop/ambient_backend_controller_impl.cc
 all,chromeos/ash/services/libassistant/chromium_http_connection.cc
+all,services/network/cors/cors_url_loader_factory.cc
 
 # ChromeOS-specific annotations.
 all,chromeos/ash/components/geolocation/simple_geolocation_request.cc
@@ -25,7 +26,6 @@ all,chrome/browser/ash/app_list/search/arc/recommend_apps_fetcher_impl.cc
 all,chrome/browser/ui/ash/projector/screencast_manager.cc
 all,chrome/services/cups_proxy/socket_manager.cc
 missing,ash/birch/birch_item.cc
-missing,chrome/browser/ash/lobster/lobster_image_provider_from_snapper.cc
 missing,chrome/browser/ui/webui/ash/emoji/seal.cc
 missing,components/manta/scanner_provider.cc
 missing,components/manta/sparky/sparky_provider.cc
@@ -46,7 +46,11 @@ missing,chrome/browser/tab/java/src/org/chromium/chrome/browser/tab/state/StoreP
 missing,net/proxy_resolution/proxy_config_service_android.cc
 
 # Desktop platform specific annotations.
-missing,components/optimization_guide/core/model_execution/model_execution_fetcher.cc
+missing,components/optimization_guide/core/model_execution/model_execution_fetcher_impl.cc
+
+# For prototyping and will be removed (either by adding a proper traffic
+# annotation or by removing the code). b/491080183
+missing,chrome/browser/indigo/indigo_script_loader.cc
 
 # Android annotations missing fields internal::contact:email, user_data::type, last_reviewed
 missing_new_fields,missing,android_webview/browser/network_service/aw_proxy_config_monitor.cc
@@ -80,7 +84,6 @@ missing_new_fields,ash/webui/projector_app/projector_xhr_sender.cc
 missing_new_fields,chrome/browser/apps/app_preload_service/app_preload_server_connector.cc
 missing_new_fields,chrome/browser/ash/ambient/ambient_client_impl.cc
 missing_new_fields,chrome/browser/ash/app_list/search/files/item_suggest_cache.cc
-missing_new_fields,chrome/browser/ash/app_mode/web_app/web_kiosk_app_data.cc
 missing_new_fields,chrome/browser/ash/bruschetta/bruschetta_installer.cc
 missing_new_fields,chrome/browser/ash/customization/customization_document.cc
 missing_new_fields,chrome/browser/ash/customization/customization_wallpaper_downloader.cc
@@ -138,10 +141,8 @@ missing_new_fields,chrome/browser/profile_resetter/brandcode_config_fetcher.cc
 missing_new_fields,chrome/browser/profile_resetter/reset_report_uploader.cc
 missing_new_fields,chrome/browser/profiles/profile_avatar_downloader.cc
 missing_new_fields,chrome/browser/renderer_context_menu/render_view_context_menu.cc
-missing_new_fields,chrome/browser/safe_browsing/chrome_enterprise_url_lookup_service.cc
 missing_new_fields,chrome/browser/safe_browsing/download_protection/check_client_download_request_base.cc
 missing_new_fields,chrome/browser/safe_browsing/download_protection/download_feedback.cc
-missing_new_fields,chrome/browser/safe_browsing/download_protection/ppapi_download_request.cc
 missing_new_fields,chrome/browser/safe_browsing/extension_telemetry/extension_telemetry_uploader.cc
 missing_new_fields,chrome/browser/safe_browsing/incident_reporting/incident_report_uploader_impl.cc
 missing_new_fields,chrome/browser/sharing/shared_clipboard/remote_copy_message_handler.cc
@@ -204,9 +205,9 @@ missing_new_fields,components/omnibox/browser/remote_suggestions_service.cc
 missing_new_fields,components/omnibox/browser/search_provider.cc
 missing_new_fields,components/openscreen_platform/tls_connection_factory.cc
 missing_new_fields,components/openscreen_platform/udp_socket.cc
-missing_new_fields,components/optimization_guide/core/hints_fetcher.cc
-missing_new_fields,components/optimization_guide/core/prediction_model_download_manager.cc
-missing_new_fields,components/optimization_guide/core/prediction_model_fetcher_impl.cc
+missing_new_fields,components/optimization_guide/core/hints/hints_fetcher.cc
+missing_new_fields,components/optimization_guide/core/delivery/prediction_model_download_manager.cc
+missing_new_fields,components/optimization_guide/core/delivery/prediction_model_fetcher_impl.cc
 missing_new_fields,components/password_manager/core/browser/generation/password_requirements_spec_fetcher_impl.cc
 missing_new_fields,components/password_manager/core/browser/well_known_change_password_state.cc
 missing_new_fields,components/payments/core/payment_manifest_downloader.cc
@@ -217,14 +218,13 @@ missing_new_fields,components/policy/core/common/cloud/device_management_service
 missing_new_fields,components/policy/core/common/cloud/external_policy_data_fetcher.cc
 missing_new_fields,components/policy/core/common/cloud/user_info_fetcher.cc
 missing_new_fields,components/proxy_config/pref_proxy_config_tracker_impl.cc
-missing_new_fields,components/query_tiles/internal/cached_image_loader.cc
-missing_new_fields,components/query_tiles/internal/tile_fetcher.cc
 missing_new_fields,components/safe_browsing/content/browser/client_side_detection_service.cc
 missing_new_fields,components/safe_browsing/content/browser/threat_details_cache.cc
 missing_new_fields,components/safe_browsing/core/browser/db/v4_get_hash_protocol_manager.cc
 missing_new_fields,components/safe_browsing/core/browser/db/v4_update_protocol_manager.cc
 missing_new_fields,components/safe_browsing/core/browser/password_protection/password_protection_request.cc
 missing_new_fields,components/safe_browsing/core/browser/ping_manager.cc
+missing_new_fields,components/safe_browsing/core/browser/realtime/chrome_enterprise_url_lookup_service.cc
 missing_new_fields,components/safe_browsing/core/browser/realtime/url_lookup_service.cc
 missing_new_fields,components/safe_browsing/core/browser/tailored_security_service/tailored_security_service.cc
 missing_new_fields,components/safety_check/update_check_helper.cc
@@ -262,7 +262,7 @@ missing_new_fields,content/browser/loader/navigation_early_hints_manager.cc
 missing_new_fields,content/browser/loader/navigation_url_loader_impl.cc
 missing_new_fields,content/browser/media/url_provision_fetcher.cc
 missing_new_fields,content/browser/preloading/prefetch/prefetch_origin_prober.cc
-missing_new_fields,content/browser/preloading/prefetch/prefetch_service.cc
+missing_new_fields,content/browser/preloading/prefetch/prefetch_resource_request_utils.cc
 missing_new_fields,content/browser/renderer_host/pending_beacon_service.cc
 missing_new_fields,content/browser/renderer_host/pepper/pepper_socket_utils.cc
 missing_new_fields,content/browser/renderer_host/render_frame_host_impl.cc
@@ -295,7 +295,6 @@ missing_new_fields,google_apis/gcm/engine/unregistration_request.cc
 missing_new_fields,headless/lib/browser/headless_request_context_manager.cc
 missing_new_fields,media/cast/net/udp_transport_impl.cc
 missing_new_fields,net/cert_net/cert_net_fetcher_url_request.cc
-missing_new_fields,net/dns/dns_transaction.cc
 missing_new_fields,net/http/bidirectional_stream.cc
 missing_new_fields,net/proxy_resolution/proxy_config_service.cc
 missing_new_fields,net/proxy_resolution/proxy_config_with_annotation.cc

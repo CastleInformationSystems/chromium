@@ -8,9 +8,12 @@
 #include "base/containers/flat_map.h"
 #include "base/containers/to_vector.h"
 #include "base/files/file_util.h"
+#include "base/files/memory_mapped_file.h"
 #include "base/location.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/notimplemented.h"
+#include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/system/sys_info.h"
 #include "base/task/task_traits.h"
@@ -20,7 +23,9 @@
 #include "services/webnn/buildflags.h"
 #include "services/webnn/error.h"
 #include "services/webnn/public/cpp/webnn_trace.h"
+#include "services/webnn/public/cpp/webnn_types.h"
 #include "services/webnn/public/mojom/webnn_context_provider.mojom.h"
+#include "services/webnn/public/mojom/webnn_device.mojom.h"
 #include "services/webnn/public/mojom/webnn_error.mojom.h"
 #include "services/webnn/public/mojom/webnn_graph.mojom.h"
 #include "services/webnn/queueable_resource_state.h"
@@ -34,9 +39,31 @@
 #include "services/webnn/webnn_constant_operand.h"
 #include "services/webnn/webnn_graph_impl.h"
 #include "services/webnn/webnn_switches.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "third_party/flatbuffers/src/include/flatbuffers/flatbuffers.h"
+#include "third_party/tflite/buildflags.h"
+#include "third_party/tflite/src/tensorflow/lite/c/common.h"
 #include "third_party/tflite/src/tensorflow/lite/interpreter_builder.h"
 #include "third_party/tflite/src/tensorflow/lite/stderr_reporter.h"
+
+#if BUILDFLAG(BUILD_TFLITE_WITH_NNAPI)
+#include "third_party/tflite/src/tensorflow/lite/core/c/c_api_types.h"
+#include "third_party/tflite/src/tensorflow/lite/delegates/nnapi/nnapi_delegate.h"
+#endif
+
+#if BUILDFLAG(BUILD_TFLITE_WITH_OPENCL)
+#include "third_party/tflite/src/tensorflow/lite/delegates/gpu/delegate.h"
+#endif
+
+#if BUILDFLAG(BUILD_TFLITE_WITH_XNNPACK)
+#include "third_party/tflite/src/tensorflow/lite/delegates/xnnpack/xnnpack_delegate.h"
+#include "third_party/xnnpack/src/include/xnnpack.h"  // nogncheck
+#endif
+
+#if BUILDFLAG(WEBNN_USE_CHROME_ML_API)
+#include "services/on_device_model/ml/chrome_ml.h"      // nogncheck
+#include "services/on_device_model/ml/chrome_ml_api.h"  // nogncheck
+#endif
 
 #if BUILDFLAG(WEBNN_ENABLE_TFLITE_PROFILER)
 #include "third_party/tflite/src/tensorflow/lite/profiling/buffered_profiler.h"
@@ -104,14 +131,13 @@ base::span<uint8_t> SpanFromTensor(TfLiteTensor* tensor) {
 class GraphImplTflite::ComputeResources {
  public:
   static base::expected<std::unique_ptr<ComputeResources>, mojom::ErrorPtr>
-  Create(WebNNContextImpl* context,
-         flatbuffers::DetachedBuffer buffer,
-         std::vector<uint8_t> buffer_data,
-         const base::flat_map<uint64_t, std::unique_ptr<WebNNConstantOperand>>&
-             constant_operands) {
-    auto self = std::make_unique<ComputeResources>();
+  Create(mojom::Device context_device,
+         GraphBuilderTflite::Result build_graph_result) {
+    auto self = std::make_unique<ComputeResources>(
+        std::move(build_graph_result.input_name_to_descriptor),
+        std::move(build_graph_result.output_name_to_descriptor));
 
-    self->model_content_ = std::move(buffer);
+    self->model_content_ = std::move(build_graph_result.buffer);
     self->model_ = ::tflite::FlatBufferModel::BuildFromBuffer(
         reinterpret_cast<const char*>(self->model_content_.data()),
         self->model_content_.size(), ::tflite::DefaultErrorReporter());
@@ -126,12 +152,18 @@ class GraphImplTflite::ComputeResources {
       DumpModelToFile(self->model_content_);
     }
 
-    OpResolver op_resolver(context->options());
-
-    self->model_weights_ = std::move(buffer_data);
-    self->allocation_ = std::make_unique<::tflite::MemoryAllocation>(
-        self->model_weights_.data(), self->model_weights_.size(),
-        ::tflite::DefaultErrorReporter());
+    OpResolver op_resolver;
+    if (build_graph_result.weights_file.IsValid()) {
+      if (!self->weights_mapped_file_.Initialize(
+              std::move(build_graph_result.weights_file))) {
+        return base::unexpected(mojom::Error::New(
+            mojom::Error::Code::kUnknownError, "Failed to map weights file."));
+      }
+      self->allocation_ = std::make_unique<::tflite::MemoryAllocation>(
+          self->weights_mapped_file_.data(),
+          self->weights_mapped_file_.length(),
+          ::tflite::DefaultErrorReporter());
+    }
 
     ::tflite::InterpreterBuilder builder(
         self->model_->GetModel(), op_resolver, ::tflite::DefaultErrorReporter(),
@@ -139,9 +171,38 @@ class GraphImplTflite::ComputeResources {
     // On a lower-end system, use only one thread for 1 or 2 cores, use half
     // of the cores for less than 8 cores. On systems with more cores, the max
     // number threads is 4 to be used for inference.
-    builder.SetNumThreads(
-        std::min(4, (base::SysInfo::NumberOfProcessors() + 1) / 2));
+    int num_of_threads =
+        std::min(4, (base::SysInfo::NumberOfProcessors() + 1) / 2);
+    builder.SetNumThreads(num_of_threads);
+    self->SetUpDelegates(builder, context_device,
+                         build_graph_result.graph_requires_fp32_precision,
+                         num_of_threads);
+
     TfLiteStatus status = builder(&self->interpreter_);
+
+    // If failed to build interpreter with delegates, re-build the interpreter
+    // with just the XNNPack delegate, then try again with no delegate.
+    if (status == kTfLiteDelegateError) {
+      self->delegates_.clear();
+      ::tflite::InterpreterBuilder builder_with_xnnpack(
+          self->model_->GetModel(), op_resolver,
+          ::tflite::DefaultErrorReporter(),
+          /*options=*/nullptr, self->allocation_.get());
+      builder_with_xnnpack.SetNumThreads(num_of_threads);
+      self->SetUpXNNPackDelegate(builder_with_xnnpack, num_of_threads);
+      status = builder_with_xnnpack(&self->interpreter_);
+    }
+
+    if (status == kTfLiteDelegateError) {
+      self->delegates_.clear();
+      ::tflite::InterpreterBuilder default_builder(
+          self->model_->GetModel(), op_resolver,
+          ::tflite::DefaultErrorReporter(),
+          /*options=*/nullptr, self->allocation_.get());
+      default_builder.SetNumThreads(num_of_threads);
+      status = default_builder(&self->interpreter_);
+    }
+
     if (status != kTfLiteOk) {
       return base::unexpected(
           mojom::Error::New(mojom::Error::Code::kUnknownError,
@@ -165,10 +226,51 @@ class GraphImplTflite::ComputeResources {
                                           TfLiteStatusToString(status)})));
     }
 
+    // Check that the input and output tensor sizes match the model.
+    for (auto [name, descriptor] : self->input_name_to_descriptor) {
+      TfLiteTensor* tensor =
+          self->interpreter_->tensor(descriptor.tensor_index);
+      if (tensor->bytes != descriptor.descriptor.PackedByteLength()) {
+        return base::unexpected(mojom::Error::New(
+            mojom::Error::Code::kUnknownError,
+            base::StrCat({"Input tensor size mismatch: ", name})));
+      }
+    }
+    for (auto [name, descriptor] : self->output_name_to_descriptor) {
+      TfLiteTensor* tensor =
+          self->interpreter_->tensor(descriptor.tensor_index);
+      if (tensor->bytes != descriptor.descriptor.PackedByteLength()) {
+        return base::unexpected(mojom::Error::New(
+            mojom::Error::Code::kUnknownError,
+            base::StrCat({"Output tensor size mismatch: ", name})));
+      }
+    }
+
+    absl::flat_hash_set<mojom::Device> devices;
+    for (int i : self->interpreter_->execution_plan()) {
+      const auto& [node, registration] =
+          *self->interpreter_->node_and_registration(i);
+      // Delegate is nullptr if it's the default delegate.
+      if (!node.delegate) {
+        devices.insert(mojom::Device::kCpu);
+      } else {
+        auto result = std::ranges::find(
+            self->delegates_, node.delegate,
+            [](const DelegateInfo& info) { return info.delegate.get(); });
+        CHECK(result != self->delegates_.end());
+        devices.insert(result->device);
+      }
+    }
+    self->devices.assign(devices.begin(), devices.end());
+
     return self;
   }
 
-  ComputeResources() = default;
+  ComputeResources(
+      base::flat_map<std::string, TensorDescriptor> input_name_to_descriptor,
+      base::flat_map<std::string, TensorDescriptor> output_name_to_descriptor)
+      : input_name_to_descriptor(std::move(input_name_to_descriptor)),
+        output_name_to_descriptor(std::move(output_name_to_descriptor)) {}
 
   ~ComputeResources() {
 #if BUILDFLAG(WEBNN_ENABLE_TFLITE_PROFILER)
@@ -198,6 +300,8 @@ class GraphImplTflite::ComputeResources {
       }
 
       base::span<uint8_t> data = buffer->AsSpan();
+      CHECK_EQ(data.size(), tensor->bytes);
+
       TfLiteStatus status = interpreter_->SetCustomAllocationForTensor(
           tensor_idx, {data.data(), data.size()});
       if (status != kTfLiteOk) {
@@ -260,18 +364,117 @@ class GraphImplTflite::ComputeResources {
 
     return buffers;
   }
+  std::vector<mojom::Device> devices;
+
+  // Used for getting queueable input/output resources.
+  base::flat_map<std::string, TensorDescriptor> input_name_to_descriptor;
+  base::flat_map<std::string, TensorDescriptor> output_name_to_descriptor;
 
  private:
+  using TfLiteDelegatePtr =
+      std::unique_ptr<TfLiteDelegate, void (*)(TfLiteDelegate*)>;
+
+  struct DelegateInfo {
+    DelegateInfo(
+        std::unique_ptr<TfLiteDelegate, void (*)(TfLiteDelegate*)> delegate,
+        mojom::Device device)
+        : delegate(std::move(delegate)), device(device) {}
+    ~DelegateInfo() = default;
+
+    DelegateInfo(const DelegateInfo&) = delete;
+    DelegateInfo& operator=(const DelegateInfo&) = delete;
+
+    DelegateInfo(DelegateInfo&&) = default;
+    DelegateInfo& operator=(DelegateInfo&&) = default;
+
+    TfLiteDelegatePtr delegate;
+    mojom::Device device;
+  };
+
+  void SetUpDelegates(::tflite::InterpreterBuilder& builder,
+                      mojom::Device context_device,
+                      bool graph_requires_fp32_precision,
+                      int num_of_threads) {
+#if BUILDFLAG(BUILD_TFLITE_WITH_NNAPI)
+    if (context_device == mojom::Device::kNpu) {
+      TfLiteDelegate* delegate = new ::tflite::StatefulNnApiDelegate();
+      builder.AddDelegate(delegate);
+      delegates_.emplace_back(
+          TfLiteDelegatePtr(
+              delegate,
+              [](TfLiteDelegate* delegate) {
+                // Cast `delegate` back to a C++ object type so that the correct
+                // destructor is invoked.
+                delete static_cast<::tflite::StatefulNnApiDelegate*>(delegate);
+              }),
+          mojom::Device::kNpu);
+    }
+#endif
+
+    if (context_device == mojom::Device::kGpu) {
+#if BUILDFLAG(WEBNN_USE_CHROME_ML_API)
+      // TODO(crbug.com/394119734): Simplify this check once these functions are
+      // always available.
+      auto* chrome_ml = ml::ChromeML::Get();
+      if (chrome_ml && chrome_ml->api().CreateGpuDelegate &&
+          chrome_ml->api().DestroyGpuDelegate) {
+        GpuDelegatePrecision precision = GpuDelegatePrecision::kFp16;
+        if (graph_requires_fp32_precision) {
+          precision = GpuDelegatePrecision::kFp32;
+        }
+        TfLiteDelegate* delegate =
+            ml::ChromeML::Get()->api().CreateGpuDelegateWithPrecision(
+                precision);
+        builder.AddDelegate(delegate);
+        delegates_.emplace_back(
+            TfLiteDelegatePtr(delegate,
+                              [](TfLiteDelegate* delegate) {
+                                ml::ChromeML::Get()->api().DestroyGpuDelegate(
+                                    delegate);
+                              }),
+            mojom::Device::kGpu);
+      }
+
+#elif BUILDFLAG(BUILD_TFLITE_WITH_OPENCL)
+      TfLiteDelegate* delegate = TfLiteGpuDelegateV2Create(nullptr);
+      builder.AddDelegate(delegate);
+      delegates_.emplace_back(
+          TfLiteDelegatePtr(delegate, TfLiteGpuDelegateV2Delete),
+          mojom::Device::kGpu);
+#endif
+    }
+
+    SetUpXNNPackDelegate(builder, num_of_threads);
+  }
+
+  void SetUpXNNPackDelegate(::tflite::InterpreterBuilder& builder,
+                            int num_of_threads) {
+#if BUILDFLAG(BUILD_TFLITE_WITH_XNNPACK)
+    auto opts = TfLiteXNNPackDelegateOptionsDefault();
+    opts.num_threads = num_of_threads;
+#if BUILDFLAG(WEBNN_ENABLE_TFLITE_PROFILER)
+    opts.runtime_flags = XNN_FLAG_BASIC_PROFILING;
+#endif
+    TfLiteDelegate* delegate = TfLiteXNNPackDelegateCreate(&opts);
+    builder.AddDelegate(delegate);
+    delegates_.emplace_back(
+        TfLiteDelegatePtr(delegate, TfLiteXNNPackDelegateDelete),
+        mojom::Device::kCpu);
+#endif
+  }
+
   flatbuffers::DetachedBuffer model_content_;
-  std::vector<uint8_t> model_weights_;
+  base::MemoryMappedFile weights_mapped_file_;
+  std::vector<DelegateInfo> delegates_;
 
   // `model_` depends on `model_content_` outliving it.
   std::unique_ptr<::tflite::FlatBufferModel> model_;
 
-  // `allocation_` depends on `model_weights_` outliving it.
+  // `allocation_` depends on `weights_mapped_file_` outliving it.
   std::unique_ptr<::tflite::Allocation> allocation_;
 
-  // `interpreter_` depends on `model_` and `allocation_` outliving it.
+  // `interpreter_` depends on `model_`, `allocation_`, and `delegates_`
+  // outliving it.
   std::unique_ptr<::tflite::Interpreter> interpreter_;
 
 #if BUILDFLAG(WEBNN_ENABLE_TFLITE_PROFILER)
@@ -280,53 +483,122 @@ class GraphImplTflite::ComputeResources {
 };
 
 // static
-base::expected<std::unique_ptr<GraphImplTflite>, mojom::ErrorPtr>
-GraphImplTflite::CreateAndBuild(
+void GraphImplTflite::CreateAndBuild(
+    mojo::PendingAssociatedReceiver<mojom::WebNNGraph> receiver,
     mojom::GraphInfoPtr graph_info,
     ComputeResourceInfo compute_resource_info,
-    base::flat_map<uint64_t, std::unique_ptr<WebNNConstantOperand>>
+    base::flat_map<OperandId, std::unique_ptr<WebNNConstantOperand>>
         constant_operands,
-    ContextImplTflite* context) {
-  ASSIGN_OR_RETURN(GraphBuilderTflite::Result result,
-                   GraphBuilderTflite::CreateAndBuild(
-                       context->properties(), *graph_info, constant_operands),
-                   [](std::string error) {
-                     return mojom::Error::New(
-                         mojom::Error::Code::kNotSupportedError,
-                         std::move(error));
-                   });
+    base::flat_map<OperandId, scoped_refptr<WebNNTensorImpl>>
+        constant_tensor_operands,
+    ContextImplTflite* context,
+    base::File weights_file,
+    WebNNContextImpl::CreateGraphImplCallback callback) {
+  base::flat_map<OperandId, base::flat_set<OperationId>>
+      operand_to_dependent_operations =
+          std::move(compute_resource_info.operand_to_dependent_operations);
+  base::flat_map<OperandId, OperationId> operand_to_producing_operation =
+      std::move(compute_resource_info.operand_to_producing_operation);
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE,
+      {base::TaskPriority::USER_BLOCKING,
+       base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN, base::MayBlock()},
+      base::BindOnce(&GraphImplTflite::CreateAndBuildOnBackgroundThread,
+                     context->properties(), context->options().device,
+                     std::move(graph_info), std::move(constant_operands),
+                     std::move(operand_to_dependent_operations),
+                     std::move(operand_to_producing_operation),
+                     std::move(weights_file)),
+      base::BindOnce(&GraphImplTflite::DidCreateAndBuild, std::move(receiver),
+                     context->AsWeakPtr(), std::move(compute_resource_info),
+                     std::move(callback)));
+}
+
+// static
+base::expected<std::unique_ptr<GraphImplTflite::ComputeResources>,
+               mojom::ErrorPtr>
+GraphImplTflite::CreateAndBuildOnBackgroundThread(
+    ContextProperties context_properties,
+    mojom::Device context_device,
+    mojom::GraphInfoPtr graph_info,
+    base::flat_map<OperandId, std::unique_ptr<WebNNConstantOperand>>
+        constant_operands,
+    base::flat_map<OperandId, base::flat_set<OperationId>>
+        operand_to_dependent_operations,
+    base::flat_map<OperandId, OperationId> operand_to_producing_operation,
+    base::File weights_file) {
+  ASSIGN_OR_RETURN(
+      GraphBuilderTflite::Result result,
+      GraphBuilderTflite::CreateAndBuild(
+          context_properties, *graph_info, std::move(constant_operands),
+          std::move(operand_to_dependent_operations),
+          std::move(operand_to_producing_operation), std::move(weights_file)),
+      [](std::string error) {
+        return mojom::Error::New(mojom::Error::Code::kNotSupportedError,
+                                 std::move(error));
+      });
 
   ASSIGN_OR_RETURN(std::unique_ptr<ComputeResources> compute_resources,
-                   ComputeResources::Create(context, std::move(result.buffer),
-                                            std::move(result.buffer_data),
-                                            constant_operands));
+                   ComputeResources::Create(context_device, std::move(result)));
+  return compute_resources;
+}
 
+void GraphImplTflite::DidCreateAndBuild(
+    mojo::PendingAssociatedReceiver<mojom::WebNNGraph> receiver,
+    base::WeakPtr<WebNNContextImpl> context,
+    ComputeResourceInfo compute_resource_info,
+    WebNNContextImpl::CreateGraphImplCallback callback,
+    base::expected<std::unique_ptr<ComputeResources>, mojom::ErrorPtr>
+        compute_resources) {
+  if (!context) {
+    return;
+  }
+
+  if (!compute_resources.has_value()) {
+    std::move(callback).Run(
+        base::unexpected(std::move(compute_resources.error())));
+    return;
+  }
+
+  auto devices = std::move((*compute_resources)->devices);
+  auto input_name_to_descriptor =
+      std::move((*compute_resources)->input_name_to_descriptor);
+  auto output_name_to_descriptor =
+      std::move((*compute_resources)->output_name_to_descriptor);
   auto compute_resources_state =
       base::MakeRefCounted<QueueableResourceState<ComputeResources>>(
-          std::move(compute_resources));
-  return base::WrapUnique(new GraphImplTflite(
-      std::move(compute_resource_info), std::move(result.input_name_to_index),
-      std::move(result.output_name_to_index),
-      std::move(compute_resources_state), context));
+          std::move(*compute_resources));
+  std::move(callback).Run(base::MakeRefCounted<GraphImplTflite>(
+      std::move(receiver), std::move(compute_resource_info),
+      std::move(input_name_to_descriptor), std::move(output_name_to_descriptor),
+      std::move(compute_resources_state), std::move(context),
+      std::move(devices)));
 }
 
 GraphImplTflite::~GraphImplTflite() = default;
 
 GraphImplTflite::GraphImplTflite(
+    mojo::PendingAssociatedReceiver<mojom::WebNNGraph> receiver,
     ComputeResourceInfo compute_resource_info,
-    base::flat_map<std::string, int> input_name_to_index,
-    base::flat_map<std::string, int> output_name_to_index,
+    base::flat_map<std::string, TensorDescriptor> input_name_to_descriptor,
+    base::flat_map<std::string, TensorDescriptor> output_name_to_descriptor,
     scoped_refptr<QueueableResourceState<ComputeResources>>
         compute_resources_state,
-    ContextImplTflite* context)
-    : WebNNGraphImpl(context, std::move(compute_resource_info)),
+    base::WeakPtr<WebNNContextImpl> context,
+    std::vector<mojom::Device> devices)
+    : WebNNGraphImpl(std::move(receiver),
+                     std::move(context),
+                     std::move(compute_resource_info),
+                     std::move(devices)),
       compute_resources_state_(std::move(compute_resources_state)),
-      input_name_to_index_(std::move(input_name_to_index)),
-      output_name_to_index_(std::move(output_name_to_index)) {}
+      input_name_to_descriptor_(std::move(input_name_to_descriptor)),
+      output_name_to_descriptor_(std::move(output_name_to_descriptor)) {}
 
 void GraphImplTflite::DispatchImpl(
-    const base::flat_map<std::string_view, WebNNTensorImpl*>& named_inputs,
-    const base::flat_map<std::string_view, WebNNTensorImpl*>& named_outputs) {
+    const base::flat_map<std::string, scoped_refptr<WebNNTensorImpl>>
+        named_inputs,
+    const base::flat_map<std::string, scoped_refptr<WebNNTensorImpl>>
+        named_outputs) {
   ScopedTrace scoped_trace("GraphImplTflite::DispatchImpl");
 
   std::vector<
@@ -337,14 +609,16 @@ void GraphImplTflite::DispatchImpl(
 
   // The caller guarantees that all expected tensors have been provided.
   for (const auto& [name, tensor] : named_inputs) {
+    auto* tflite_tensor = static_cast<TensorImplTflite*>(tensor.get());
     input_buffer_states.emplace_back(
-        input_name_to_index_.at(name),
-        static_cast<TensorImplTflite*>(tensor)->GetBufferState());
+        input_name_to_descriptor_.at(name).tensor_index,
+        tflite_tensor->GetBufferState());
   }
   for (const auto& [name, tensor] : named_outputs) {
+    auto* tflite_tensor = static_cast<TensorImplTflite*>(tensor.get());
     output_buffer_states.emplace_back(
-        output_name_to_index_.at(name),
-        static_cast<TensorImplTflite*>(tensor)->GetBufferState());
+        output_name_to_descriptor_.at(name).tensor_index,
+        tflite_tensor->GetBufferState());
   }
 
   // Input tensors will be read from while the graph is executing, so lock them

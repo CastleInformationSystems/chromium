@@ -4,7 +4,10 @@
 
 #include "chrome/browser/apps/app_service/metrics/app_platform_input_metrics.h"
 
+#include <string_view>
+
 #include "ash/shell.h"
+#include "base/containers/fixed_flat_map.h"
 #include "base/metrics/histogram_macros.h"
 #include "chrome/browser/apps/app_service/metrics/app_platform_metrics.h"
 #include "chrome/browser/apps/app_service/metrics/app_platform_metrics_utils.h"
@@ -36,19 +39,13 @@ constexpr char kInputEventStylusKey[] = "stylus";
 constexpr char kInputEventTouchKey[] = "touch";
 constexpr char kInputEventKeyboardKey[] = "keyboard";
 
-base::flat_map<std::string, InputEventSource>& GetInputEventSourceMap() {
-  static base::NoDestructor<base::flat_map<std::string, InputEventSource>>
-      input_event_source_map;
-  if (input_event_source_map->empty()) {
-    *input_event_source_map = {
+constexpr auto kInputEventSourceMap =
+    base::MakeFixedFlatMap<std::string_view, InputEventSource>({
         {kInputEventMouseKey, InputEventSource::kMouse},
         {kInputEventStylusKey, InputEventSource::kStylus},
         {kInputEventTouchKey, InputEventSource::kTouch},
         {kInputEventKeyboardKey, InputEventSource::kKeyboard},
-    };
-  }
-  return *input_event_source_map;
-}
+    });
 
 InputEventSource GetInputEventSource(ui::EventPointerType type) {
   switch (type) {
@@ -68,10 +65,9 @@ InputEventSource GetInputEventSource(ui::EventPointerType type) {
 // Returns the input event source for the given `event_source` string.
 InputEventSource GetInputEventSourceFromString(
     const std::string& event_source) {
-  const auto& input_event_source_map = GetInputEventSourceMap();
-  auto it = input_event_source_map.find(event_source);
-  return (it != input_event_source_map.end()) ? it->second
-                                              : InputEventSource::kUnknown;
+  auto it = kInputEventSourceMap.find(event_source);
+  return (it != kInputEventSourceMap.end()) ? it->second
+                                            : InputEventSource::kUnknown;
 }
 
 // Returns the string key for `event_source` to save input events in the user
@@ -91,11 +87,11 @@ std::string GetInputEventSourceKey(InputEventSource event_source) {
   }
 }
 
-base::Value::Dict ConvertEventCountsToValue(
+base::DictValue ConvertEventCountsToValue(
     const AppPlatformInputMetrics::EventSourceToCounts& event_counts) {
-  base::Value::Dict event_counts_dict;
+  base::DictValue event_counts_dict;
   for (const auto& counts : event_counts) {
-    base::Value::Dict count_dict;
+    base::DictValue count_dict;
     for (const auto& it : counts.second) {
       count_dict.Set(GetAppTypeHistogramName(it.first), it.second);
     }
@@ -106,7 +102,7 @@ base::Value::Dict ConvertEventCountsToValue(
 }
 
 AppPlatformInputMetrics::EventSourceToCounts ConvertDictValueToEventCounts(
-    const base::Value::Dict& event_counts) {
+    const base::DictValue& event_counts) {
   AppPlatformInputMetrics::EventSourceToCounts ret;
   for (const auto [app_id, counts] : event_counts) {
     auto event_source = GetInputEventSourceFromString(app_id);
@@ -114,7 +110,7 @@ AppPlatformInputMetrics::EventSourceToCounts ConvertDictValueToEventCounts(
       continue;
     }
 
-    const base::Value::Dict* counts_dict = counts.GetIfDict();
+    const base::DictValue* counts_dict = counts.GetIfDict();
     if (!counts_dict) {
       continue;
     }
@@ -212,7 +208,7 @@ void AppPlatformInputMetrics::OnInstanceUpdate(const InstanceUpdate& update) {
   // For apps, not opened with browser windows, the app id and app type should
   // not change. So if we have the app info for the window, we don't need to
   // update it.
-  if (base::Contains(window_to_app_info_, window) &&
+  if (window_to_app_info_.contains(window) &&
       !IsAppOpenedWithBrowserWindow(profile_, app_type, app_id)) {
     return;
   }
@@ -385,7 +381,7 @@ void AppPlatformInputMetrics::RecordInputEventsAppKMFromPref() {
       continue;
     }
 
-    const base::Value::Dict* events_dict = events.GetIfDict();
+    const base::DictValue* events_dict = events.GetIfDict();
     if (!events_dict) {
       continue;
     }

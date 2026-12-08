@@ -79,18 +79,15 @@ bool WebViewSyncClient::IsCustomPassphraseAllowed() {
   return true;
 }
 
-bool WebViewSyncClient::IsPasswordSyncAllowed() {
-  return true;
-}
-
-void WebViewSyncClient::SetPasswordSyncAllowedChangeCb(
-    const base::RepeatingClosure& cb) {
-  // IsPasswordSyncAllowed() doesn't change on //ios/web_view/.
-}
-
 void WebViewSyncClient::RegisterTrustedVaultAutoUpgradeSyntheticFieldTrial(
     const syncer::TrustedVaultAutoUpgradeSyntheticFieldTrialGroup& group) {
   // This code might be reached but synthetic field trials are not supported on
   // iOS webview.
 }
+
+bool WebViewSyncClient::IsMetricsAndCrashReportingEnabled() {
+  // iOS webview doesn't use Chromium's metrics and crash reporting.
+  return false;
+}
+
 }  // namespace ios_web_view

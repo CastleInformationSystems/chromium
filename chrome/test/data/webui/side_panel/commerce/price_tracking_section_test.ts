@@ -12,7 +12,6 @@ import type {PriceInsightsInfo} from 'chrome://resources/cr_components/commerce/
 import {PriceInsightsInfo_PriceBucket} from 'chrome://resources/cr_components/commerce/shopping_service.mojom-webui.js';
 import {ShoppingServiceBrowserProxyImpl} from 'chrome://resources/cr_components/commerce/shopping_service_browser_proxy.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import {stringToMojoString16} from 'chrome://resources/js/mojo_type_util.js';
 import type {PriceTrackingSection} from 'chrome://shopping-insights-side-panel.top-chrome/price_tracking_section.js';
 import {assertEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import type {MetricsTracker} from 'chrome://webui-test/metrics_test_support.js';
@@ -33,8 +32,8 @@ suite('PriceTrackingSectionTest', () => {
     title: 'Product Foo',
     clusterTitle: 'Product Cluster Foo',
     domain: 'foo.com',
-    imageUrl: {url: 'https://foo.com/image'},
-    productUrl: {url: 'https://foo.com/product'},
+    imageUrl: 'https://foo.com/image',
+    productUrl: 'https://foo.com/product',
     currentPrice: '$12',
     previousPrice: '$34',
     clusterId: BigInt(12345),
@@ -47,7 +46,7 @@ suite('PriceTrackingSectionTest', () => {
     typicalLowPrice: '$100',
     typicalHighPrice: '$200',
     catalogAttributes: 'Unlocked, 4GB',
-    jackpot: {url: 'https://foo.com/jackpot'},
+    jackpot: 'https://foo.com/jackpot',
     bucket: PriceInsightsInfo_PriceBucket.kLow,
     hasMultipleCatalogs: true,
     history: [{
@@ -108,7 +107,7 @@ suite('PriceTrackingSectionTest', () => {
     priceTrackingProxy.setResultFor('getCallbackRouter', callbackRouter);
     priceTrackingProxy.setResultFor(
         'getParentBookmarkFolderNameForCurrentUrl',
-        Promise.resolve({name: stringToMojoString16('Parent folder')}));
+        Promise.resolve({name: 'Parent folder'}));
     callbackRouterRemote = callbackRouter.$.bindNewPipeAndPassRemote();
     PriceTrackingBrowserProxyImpl.setInstance(priceTrackingProxy);
 
@@ -168,8 +167,8 @@ suite('PriceTrackingSectionTest', () => {
         title: 'Product Bar',
         clusterTitle: 'Product Cluster Bar',
         domain: 'bar.com',
-        imageUrl: {url: 'https://bar.com/image'},
-        productUrl: {url: 'https://bar.com/product'},
+        imageUrl: 'https://bar.com/image',
+        productUrl: 'https://bar.com/product',
         currentPrice: '$12',
         previousPrice: '$34',
         clusterId: BigInt(54321),
@@ -274,7 +273,7 @@ suite('PriceTrackingSectionTest', () => {
 
     priceTrackingProxy.setResultFor(
         'getParentBookmarkFolderNameForCurrentUrl',
-        Promise.resolve({name: stringToMojoString16('New folder')}));
+        Promise.resolve({name: 'New folder'}));
     callbackRouterRemote.onProductBookmarkMoved(bookmarkProductInfo);
     await flushTasks();
 

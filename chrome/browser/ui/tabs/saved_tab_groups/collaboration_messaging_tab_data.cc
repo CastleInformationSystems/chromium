@@ -4,21 +4,26 @@
 
 #include "chrome/browser/ui/tabs/saved_tab_groups/collaboration_messaging_tab_data.h"
 
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/data_sharing/data_sharing_service_factory.h"
 #include "chrome/browser/image_fetcher/image_fetcher_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_key.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "components/collaboration/public/messaging/message.h"
 #include "components/data_sharing/public/data_sharing_service.h"
 #include "components/image_fetcher/core/image_fetcher_service.h"
 #include "components/signin/public/base/avatar_icon_util.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "ui/compositor/compositor.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/image/image.h"
+#include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_util.h"
 #include "ui/gfx/paint_vector_icon.h"
 #include "ui/views/widget/widget.h"
@@ -26,10 +31,39 @@
 using collaboration::messaging::PersistentMessage;
 
 namespace tab_groups {
+namespace {
+struct CollaborationFallbackAvatarParameters {
+  float scale_factor;
+  const raw_ptr<const ui::ColorProvider> color_provider;
+};
 
-CollaborationMessagingTabData::CollaborationMessagingTabData(Profile* profile)
-    : profile_(profile) {}
+const CollaborationFallbackAvatarParameters
+GetCollaborationAvatarFallbackParametersFromWidget(
+    const views::Widget* widget) {
+  CHECK(widget);
+
+  // Get devices scale factor for scaling the bitmaps.
+  const float scale_factor =
+      widget->GetCompositor() ? widget->GetCompositor()->device_scale_factor()
+                              : 1.0f;
+
+  return CollaborationFallbackAvatarParameters(scale_factor,
+                                               widget->GetColorProvider());
+}
+}  // namespace
+
+DEFINE_USER_DATA(CollaborationMessagingTabData);
+
+CollaborationMessagingTabData::CollaborationMessagingTabData(
+    tabs::TabInterface* tab)
+    : profile_(tab->GetBrowserWindowInterface()->GetProfile()),
+      scoped_unowned_user_data_(tab->GetUnownedUserDataHost(), *this) {}
 CollaborationMessagingTabData::~CollaborationMessagingTabData() = default;
+
+CollaborationMessagingTabData* CollaborationMessagingTabData::From(
+    tabs::TabInterface* tab) {
+  return Get(tab->GetUnownedUserDataHost());
+}
 
 void CollaborationMessagingTabData::SetMessage(PersistentMessage message) {
   using collaboration::messaging::CollaborationEvent;
@@ -148,47 +182,54 @@ void CollaborationMessagingTabData::CommitMessage(
 
 ui::ImageModel CollaborationMessagingTabData::GetPageActionImage(
     const views::Widget* widget) const {
-  if (!HasMessage()) {
-    return ui::ImageModel();
-  }
+  auto fallback_params =
+      GetCollaborationAvatarFallbackParametersFromWidget(widget);
 
-  const int icon_width = GetLayoutConstant(LOCATION_BAR_TRAILING_ICON_SIZE);
-  if (!avatar_.IsEmpty()) {
-    return ui::ImageModel::FromImage(
-        gfx::ResizedImage(avatar_, gfx::Size(icon_width, icon_width)));
-  }
+  return GetPageActionImage(fallback_params.scale_factor,
+                            fallback_params.color_provider);
+}
 
-  return CreateSizedFallback(widget, icon_width, /*add_border=*/true);
+ui::ImageModel CollaborationMessagingTabData::GetPageActionImage(
+    float scale_factor,
+    const ui::ColorProvider* color_provider) const {
+  const int icon_width =
+      GetLayoutConstant(LayoutConstant::kLocationBarTrailingIconSize);
+  return GetImage(scale_factor, color_provider, icon_width,
+                  /*add_border=*/true);
 }
 
 ui::ImageModel CollaborationMessagingTabData::GetHoverCardImage(
     const views::Widget* widget) const {
+  auto fallback_params =
+      GetCollaborationAvatarFallbackParametersFromWidget(widget);
+  const int icon_width =
+      GetLayoutConstant(LayoutConstant::kTabAlertIndicatorIconWidth);
+  return GetImage(fallback_params.scale_factor, fallback_params.color_provider,
+                  icon_width,
+                  /*add_border=*/false);
+}
+
+ui::ImageModel CollaborationMessagingTabData::GetImage(
+    float scale_factor,
+    const ui::ColorProvider* color_provider,
+    int icon_width,
+    bool add_border) const {
   if (!HasMessage()) {
     return ui::ImageModel();
   }
-
-  const int icon_width = GetLayoutConstant(TAB_ALERT_INDICATOR_ICON_WIDTH);
   if (!avatar_.IsEmpty()) {
     return ui::ImageModel::FromImage(
         gfx::ResizedImage(avatar_, gfx::Size(icon_width, icon_width)));
   }
-
-  return CreateSizedFallback(widget, icon_width, /*add_border=*/false);
+  return CreateSizedFallback(scale_factor, color_provider, icon_width,
+                             add_border);
 }
 
 ui::ImageModel CollaborationMessagingTabData::CreateSizedFallback(
-    const views::Widget* widget,
+    float scale_factor,
+    const ui::ColorProvider* color_provider,
     int icon_width,
     bool add_border) const {
-  CHECK(widget);
-
-  // Get devices scale factor for scaling the bitmaps.
-  float scale_factor = 1.0f;
-  if (widget->GetCompositor()) {
-    scale_factor = widget->GetCompositor()->device_scale_factor();
-  }
-
-  const ui::ColorProvider* color_provider = widget->GetColorProvider();
   const int icon_padding = ChromeLayoutProvider::Get()->GetDistanceMetric(
       DISTANCE_COLLABORATION_MESSAGING_AVATAR_FALLBACK_ICON_PADDING);
 

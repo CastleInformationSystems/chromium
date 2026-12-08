@@ -16,7 +16,6 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import android.accounts.Account;
 import android.app.Activity;
 import android.app.PendingIntent;
 
@@ -29,7 +28,6 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
 import org.chromium.base.FakeTimeTestRule;
@@ -38,6 +36,7 @@ import org.chromium.base.TimeUtils;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.preferences.Pref;
@@ -51,7 +50,9 @@ import org.chromium.components.signin.base.CoreAccountInfo;
 import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.test.util.FakeAccountManagerFacade;
+import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.sync.SyncService;
+import org.chromium.components.trusted_vault.TrustedVaultUserActionTriggerForUMA;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.user_prefs.UserPrefsJni;
 import org.chromium.ui.base.WindowAndroid;
@@ -93,20 +94,16 @@ public class PasswordManagerErrorMessageHelperBridgeTest {
 
     private SharedPreferencesManager mSharedPrefsManager;
 
-    private CoreAccountInfo mCoreAccountInfo;
-
-    private static final String TEST_EMAIL = "test.account@gmail.com";
-
     @Before
     public void setUp() {
         UserPrefsJni.setInstanceForTesting(mUserPrefsJniMock);
         when(mUserPrefsJniMock.get(mProfile)).thenReturn(mPrefService);
         mSharedPrefsManager = ChromeSharedPreferences.getInstance();
-        mCoreAccountInfo = mAccountManagerTestRule.addAccount(TEST_EMAIL);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         when(mIdentityServicesProviderMock.getIdentityManager(mProfile))
                 .thenReturn(mIdentityManagerMock);
         when(mIdentityManagerMock.getPrimaryAccountInfo(ConsentLevel.SIGNIN))
-                .thenReturn(mCoreAccountInfo);
+                .thenReturn(TestAccounts.ACCOUNT1);
         IdentityServicesProvider.setInstanceForTests(mIdentityServicesProviderMock);
         TrustedVaultClient.get().setBackendForTesting(mTrustedVaultBackend);
         SyncServiceFactory.setInstanceForTesting(mSyncService);
@@ -165,26 +162,6 @@ public class PasswordManagerErrorMessageHelperBridgeTest {
     }
 
     @Test
-    public void testEnoughTimeSinceLastUpmError() {
-        final long timeOfFirstUpmPrompt = TimeUtils.currentTimeMillis();
-        when(mPrefService.getString(Pref.UPM_ERROR_UI_SHOWN_TIMESTAMP))
-                .thenReturn(Long.toString(timeOfFirstUpmPrompt));
-        mFakeTimeTestRule.advanceMillis(
-                PasswordManagerErrorMessageHelperBridge.MINIMAL_INTERVAL_BETWEEN_PROMPTS_MS + 1);
-        assertTrue(
-                PasswordManagerErrorMessageHelperBridge.shouldShowUpdateGMSCoreErrorUi(mProfile));
-    }
-
-    @Test
-    public void testNotEnoughTimeSinceLastUpmError() {
-        final long timeOfFirstUpmPrompt = TimeUtils.currentTimeMillis();
-        when(mPrefService.getString(Pref.UPM_ERROR_UI_SHOWN_TIMESTAMP))
-                .thenReturn(Long.toString(timeOfFirstUpmPrompt));
-        assertFalse(
-                PasswordManagerErrorMessageHelperBridge.shouldShowUpdateGMSCoreErrorUi(mProfile));
-    }
-
-    @Test
     public void testSaveErrorUiShownTimestamp() {
         final long currentTimeMs = TimeUtils.currentTimeMillis();
         final long timeIncrementMs = 30;
@@ -207,10 +184,7 @@ public class PasswordManagerErrorMessageHelperBridgeTest {
                             return null;
                         })
                 .when(mFakeAccountManagerFacade)
-                .updateCredentials(
-                        eq(CoreAccountInfo.getAndroidAccountFrom(mCoreAccountInfo)),
-                        eq(activity),
-                        any());
+                .updateCredentials(eq(TestAccounts.ACCOUNT1), eq(activity), any());
 
         PasswordManagerErrorMessageHelperBridge.startUpdateAccountCredentialsFlow(
                 mWindowAndroidMock, mProfile);
@@ -235,10 +209,7 @@ public class PasswordManagerErrorMessageHelperBridgeTest {
                             return null;
                         })
                 .when(mFakeAccountManagerFacade)
-                .updateCredentials(
-                        eq(CoreAccountInfo.getAndroidAccountFrom(mCoreAccountInfo)),
-                        eq(activity),
-                        any());
+                .updateCredentials(eq(TestAccounts.ACCOUNT1), eq(activity), any());
 
         PasswordManagerErrorMessageHelperBridge.startUpdateAccountCredentialsFlow(
                 mWindowAndroidMock, mProfile);
@@ -281,23 +252,24 @@ public class PasswordManagerErrorMessageHelperBridgeTest {
         PasswordManagerErrorMessageHelperBridge.startUpdateAccountCredentialsFlow(
                 mWindowAndroidMock, mProfile);
         verify(mFakeAccountManagerFacade, never())
-                .updateCredentials(any(Account.class), any(Activity.class), any(Callback.class));
+                .updateCredentials(
+                        any(CoreAccountInfo.class), any(Activity.class), any(Callback.class));
     }
 
     @Test
     public void testStartTrustedVaultKeyRetrievalFlow() {
         final Activity activity = mock(Activity.class);
         when(mWindowAndroidMock.getActivity()).thenReturn(new WeakReference<>(activity));
-        when(mSyncService.getAccountInfo()).thenReturn(mCoreAccountInfo);
+        when(mSyncService.getAccountInfo()).thenReturn(TestAccounts.ACCOUNT1);
 
         Promise<PendingIntent> intentPromise = new Promise<>();
         when(mTrustedVaultBackend.createKeyRetrievalIntent(any())).thenReturn(intentPromise);
 
         PasswordManagerErrorMessageHelperBridge.startTrustedVaultKeyRetrievalFlow(
-                mWindowAndroidMock, mProfile);
+                mWindowAndroidMock, mProfile, TrustedVaultUserActionTriggerForUMA.ACCOUNT_MENU);
 
         intentPromise.fulfill(mPendingIntent);
-        ShadowLooper.idleMainLooper();
+        RobolectricUtil.runAllBackgroundAndUi();
 
         verify(activity).startActivity(any(), any());
     }

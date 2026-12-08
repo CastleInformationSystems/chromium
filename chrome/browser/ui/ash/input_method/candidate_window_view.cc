@@ -68,7 +68,7 @@ class CandidateWindowBorder : public views::BubbleBorder {
     // because the arrow must be in the content's edge. But CandidateWindow has
     // to be visible even when |anchor_rect| is out of the screen.
     gfx::Rect work_area =
-        display::Screen::GetScreen()->GetDisplayForNewWindows().work_area();
+        display::Screen::Get()->GetDisplayForNewWindows().work_area();
     if (bounds.right() > work_area.right()) {
       bounds.set_x(work_area.right() - bounds.width());
     }
@@ -135,7 +135,7 @@ class InformationTextArea : public views::View {
     label_->SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(2, 2, 2, 4)));
 
     SetLayoutManager(std::make_unique<views::FillLayout>());
-    AddChildView(label_.get());
+    AddChildViewRaw(label_.get());
   }
 
   InformationTextArea(const InformationTextArea&) = delete;
@@ -220,16 +220,16 @@ CandidateWindowView::CandidateWindowView(gfx::NativeView parent)
   candidate_area_->SetVisible(false);
   preedit_->SetBorderFromPosition(InformationTextArea::BOTTOM);
   if (candidate_window_.orientation() == ui::CandidateWindow::VERTICAL) {
-    AddChildView(preedit_.get());
-    AddChildView(candidate_area_.get());
-    AddChildView(auxiliary_text_.get());
+    AddChildViewRaw(preedit_.get());
+    AddChildViewRaw(candidate_area_.get());
+    AddChildViewRaw(auxiliary_text_.get());
     auxiliary_text_->SetBorderFromPosition(InformationTextArea::TOP);
     candidate_area_->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical));
   } else {
-    AddChildView(preedit_.get());
-    AddChildView(auxiliary_text_.get());
-    AddChildView(candidate_area_.get());
+    AddChildViewRaw(preedit_.get());
+    AddChildViewRaw(auxiliary_text_.get());
+    AddChildViewRaw(candidate_area_.get());
     auxiliary_text_->SetAlignment(gfx::ALIGN_LEFT);
     auxiliary_text_->SetBorderFromPosition(InformationTextArea::BOTTOM);
     candidate_area_->SetLayoutManager(std::make_unique<views::BoxLayout>(
@@ -346,13 +346,17 @@ void CandidateWindowView::UpdateCandidates(
         candidate_view->SetEnabled(false);
         candidate_view->SetInfolistIcon(false);
       }
+      int shortcut_width = 0;
+      int candidate_width = 0;
+      candidate_views_[i]->GetPreferredWidths(&shortcut_width,
+                                              &candidate_width);
       if (new_candidate_window.orientation() == ui::CandidateWindow::VERTICAL) {
-        int shortcut_width = 0;
-        int candidate_width = 0;
-        candidate_views_[i]->GetPreferredWidths(&shortcut_width,
-                                                &candidate_width);
         max_shortcut_width = std::max(max_shortcut_width, shortcut_width);
         max_candidate_width = std::max(max_candidate_width, candidate_width);
+      } else {
+        // For horizontal mode, each candidate uses its natural width instead of
+        // max width
+        candidate_views_[i]->SetWidths(shortcut_width, candidate_width);
       }
     }
     if (new_candidate_window.orientation() == ui::CandidateWindow::VERTICAL) {

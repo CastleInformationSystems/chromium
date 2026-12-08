@@ -5,6 +5,7 @@
 #include "components/bookmarks/common/bookmark_metrics.h"
 
 #include <string>
+#include <string_view>
 
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
@@ -24,24 +25,37 @@ void RecordBookmarkParentFolderType(BookmarkFolderTypeForUMA parent) {
   base::UmaHistogramEnumeration("Bookmarks.ParentFolderType", parent);
 }
 
-std::string GetStorageStateSuffixForMetrics(StorageStateForUma storage_state) {
+std::string_view GetStorageStateSuffixForMetrics(
+    StorageStateForUma storage_state) {
   switch (storage_state) {
     case StorageStateForUma::kAccount:
-      return std::string(".AccountStorage");
+      return ".AccountStorage";
     case StorageStateForUma::kLocalOnly:
-      return std::string(".LocalStorage");
+      return ".LocalStorage";
     case StorageStateForUma::kSyncEnabled:
-      return std::string(".LocalStorageSyncing");
+      return ".LocalStorageSyncing";
   }
   NOTREACHED();
 }
 
-std::string GetStorageFileSuffixForMetrics(StorageFileForUma storage_file) {
+std::string_view GetStorageFileSuffixForMetrics(
+    StorageFileForUma storage_file) {
   switch (storage_file) {
     case StorageFileForUma::kLocalOrSyncable:
-      return std::string(".LocalOrSyncable");
+      return ".LocalOrSyncable";
     case StorageFileForUma::kAccount:
-      return std::string(".Account");
+      return ".Account";
+  }
+  NOTREACHED();
+}
+
+std::string_view GetEncryptionTypeSuffixForMetrics(
+    EncryptionTypeForUma encryption_type) {
+  switch (encryption_type) {
+    case EncryptionTypeForUma::kClearText:
+      return ".ClearText";
+    case EncryptionTypeForUma::kEncrypted:
+      return ".Encrypted";
   }
   NOTREACHED();
 }
@@ -109,10 +123,14 @@ void RecordTimeToLoadAtStartup(base::TimeDelta delta) {
   UmaHistogramTimes("Bookmarks.Storage.TimeToLoadAtStartup2", delta);
 }
 
-void RecordFileSizeAtStartup(int64_t total_bytes) {
+void RecordFileSizeAtStartup(EncryptionTypeForUma encryption_type,
+                             int64_t total_bytes) {
   int total_size_kb = base::saturated_cast<int>(total_bytes / kBytesPerKB);
-  base::UmaHistogramCounts1M("Bookmarks.Storage.FileSizeAtStartup2",
-                             total_size_kb);
+  base::UmaHistogramCounts1M(
+      encryption_type == EncryptionTypeForUma::kClearText
+          ? "Bookmarks.Storage.FileSizeAtStartup2"
+          : "Bookmarks.Storage.EncryptedFileSizeAtStartup",
+      total_size_kb);
 }
 
 void RecordURLEdit(BookmarkEditSource source) {
@@ -184,6 +202,10 @@ void RecordUserFolderLoadStatsOnProfileLoad(const UserFolderLoadStats& stats) {
   base::UmaHistogramCustomCounts("Bookmarks.UserFolder.OnProfileLoad.Count",
                                  stats.total_folders, /*min=*/1,
                                  /*exclusive_max=*/300, /*buckets=*/100);
+
+  base::UmaHistogramCounts100(
+      "Bookmarks.UserFolder.OnProfileLoad.BookmarkBarTopLevelItems",
+      stats.bookmark_bar_top_level_items);
 }
 
 void RecordCloneBookmarkNode(int num_cloned) {
@@ -197,9 +219,47 @@ void RecordAverageNodeSizeAtStartup(size_t size_in_bytes) {
 void RecordIdsReassignedOnProfileLoad(StorageFileForUma storage_file,
                                       bool ids_reassigned) {
   base::UmaHistogramBoolean(
-      base::StrCat({"Bookmarks.IdsReassigned.OnProfileLoad",
+      base::StrCat({"Bookmarks.IdsReassigned2.OnProfileLoad",
                     GetStorageFileSuffixForMetrics(storage_file)}),
       ids_reassigned);
+}
+
+void RecordBookmarksExistInStorageType(
+    bool bookmark_bar_only,
+    BookmarksExistInStorageType storage_type) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"Bookmarks.BookmarksExistInStorageType.",
+                    bookmark_bar_only ? "UnderBookmarksBar"
+                                      : "ConsideringAllBookmarks"}),
+      storage_type);
+}
+
+void RecordBookmarksFileLoadResult(StorageFileForUma storage_file,
+                                   EncryptionTypeForUma encryption_type,
+                                   BookmarksFileLoadResult result) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"Bookmarks.BookmarksFileLoadResult",
+                    GetStorageFileSuffixForMetrics(storage_file),
+                    GetEncryptionTypeSuffixForMetrics(encryption_type)}),
+      result);
+}
+
+void RecordEncryptedBookmarksFileMatchesResult(StorageFileForUma storage_file,
+                                               bool file_matches) {
+  base::UmaHistogramBoolean(
+      base::StrCat({"Bookmarks.EncryptedBookmarksFileMatchesResult",
+                    GetStorageFileSuffixForMetrics(storage_file)}),
+      file_matches);
+}
+
+void RecordTimeToReadFile(StorageFileForUma storage_file,
+                          EncryptionTypeForUma encryption_type,
+                          base::TimeDelta delta) {
+  base::UmaHistogramTimes(
+      base::StrCat({"Bookmarks.TimeToReadFile",
+                    GetStorageFileSuffixForMetrics(storage_file),
+                    GetEncryptionTypeSuffixForMetrics(encryption_type)}),
+      delta);
 }
 
 }  // namespace bookmarks::metrics

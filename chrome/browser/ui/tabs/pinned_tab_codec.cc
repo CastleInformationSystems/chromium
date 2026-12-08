@@ -12,6 +12,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/pref_names.h"
 #include "components/pref_registry/pref_registry_syncable.h"
@@ -27,18 +28,23 @@ namespace {
 // Key used in dictionaries for the url.
 const char kURL[] = "url";
 
-// Returns a Value::Dict representing the supplied StartupTab.
-base::Value::Dict EncodeTab(const GURL& url) {
-  base::Value::Dict dict;
+// Returns a base::DictValue representing the supplied StartupTab.
+base::DictValue EncodeTab(const GURL& url) {
+  base::DictValue dict;
   dict.Set(kURL, url.spec());
   return dict;
 }
 
 // Encodes all the pinned tabs from |browser| into |serialized_tabs|.
-void EncodePinnedTabs(Browser* browser, base::Value::List& serialized_tabs) {
-  TabStripModel* tab_model = browser->tab_strip_model();
-  for (int i = 0; i < tab_model->count() && tab_model->IsTabPinned(i); ++i) {
-    content::WebContents* web_contents = tab_model->GetWebContentsAt(i);
+void EncodePinnedTabs(BrowserWindowInterface* browser,
+                      base::ListValue& serialized_tabs) {
+  const TabStripModel* const tab_model = browser->GetTabStripModel();
+  for (const tabs::TabInterface* tab : *tab_model) {
+    if (!tab->IsPinned()) {
+      break;
+    }
+
+    content::WebContents* web_contents = tab->GetContents();
     NavigationEntry* entry =
         web_contents->GetController().GetLastCommittedEntry();
     if (entry) {
@@ -49,7 +55,7 @@ void EncodePinnedTabs(Browser* browser, base::Value::List& serialized_tabs) {
 
 // Decodes the previously written values in |value| to |tab|, returning true
 // on success.
-std::optional<StartupTab> DecodeTab(const base::Value::Dict& value) {
+std::optional<StartupTab> DecodeTab(const base::DictValue& value) {
   const std::string* const url_string = value.FindString(kURL);
   return url_string ? std::make_optional(StartupTab(GURL(*url_string),
                                                     StartupTab::Type::kPinned))
@@ -71,12 +77,15 @@ void PinnedTabCodec::WritePinnedTabs(Profile* profile) {
     return;
   }
 
-  base::Value::List values;
-  for (Browser* browser : *BrowserList::GetInstance()) {
-    if (browser->is_type_normal() && browser->profile() == profile) {
-      EncodePinnedTabs(browser, values);
-    }
-  }
+  base::ListValue values;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [profile, &values](BrowserWindowInterface* browser) {
+        if (browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+            browser->GetProfile() == profile) {
+          EncodePinnedTabs(browser, values);
+        }
+        return true;
+      });
   prefs->SetList(prefs::kPinnedTabs, std::move(values));
 }
 
@@ -89,7 +98,7 @@ void PinnedTabCodec::WritePinnedTabs(Profile* profile,
   }
 
   ScopedListPrefUpdate update(prefs, prefs::kPinnedTabs);
-  base::Value::List& values = update.Get();
+  base::ListValue& values = update.Get();
   values.clear();
   for (const auto& tab : tabs) {
     values.Append(EncodeTab(tab.url));

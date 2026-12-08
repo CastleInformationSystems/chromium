@@ -113,6 +113,7 @@ export class KeyboardRemapModifierKeyRowElement extends
   metaKey: MetaKey;
   key: ModifierKey;
   defaultRemappings: {[key: number]: ModifierKey};
+  removeTopBorder: boolean;
 
   override ready(): void {
     super.ready();
@@ -150,6 +151,8 @@ export class KeyboardRemapModifierKeyRowElement extends
       case MetaKey.kSearch:
       case MetaKey.kLauncherRefresh:
         return this.i18n('perDeviceKeyboardKeySearch');
+      default:
+        assertNotReached();
     }
   }
 

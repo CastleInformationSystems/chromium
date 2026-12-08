@@ -29,13 +29,11 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "extensions/browser/api_test_utils.h"
-#include "extensions/browser/extension_function_dispatcher.h"
 #include "extensions/common/extension_builder.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 using testing::_;
-using testing::Invoke;
 using testing::NiceMock;
 
 namespace extensions {
@@ -66,7 +64,7 @@ class EPKChallengeKeyTestBase : public BrowserWithTestWindowTest {
 
   void SetUp() override {
     BrowserWithTestWindowTest::SetUp();
-    prefs_ = browser()->profile()->GetPrefs();
+    prefs_ = profile()->GetPrefs();
     SetAuthenticatedUser();
 
     // UserPrivateTokenKeyPermissionsManagerService and the underlying
@@ -77,7 +75,7 @@ class EPKChallengeKeyTestBase : public BrowserWithTestWindowTest {
     ash::platform_keys::UserPrivateTokenKeyPermissionsManagerServiceFactory::
         GetInstance()
             ->SetTestingFactory(
-                browser()->profile(),
+                profile(),
                 base::BindRepeating(&EPKChallengeKeyTestBase::
                                         CreateKeyPermissionsManagerService,
                                     base::Unretained(this)));
@@ -129,7 +127,7 @@ class EPKChallengeKeyTestBase : public BrowserWithTestWindowTest {
   // user in the IdentityManager class.
   virtual void SetAuthenticatedUser() {
     signin::MakePrimaryAccountAvailable(
-        IdentityManagerFactory::GetForProfile(browser()->profile()), kUserEmail,
+        IdentityManagerFactory::GetForProfile(profile()), kUserEmail,
         signin::ConsentLevel::kSync);
   }
 
@@ -137,14 +135,13 @@ class EPKChallengeKeyTestBase : public BrowserWithTestWindowTest {
   // args.
   std::string RunFunctionAndReturnError(
       ExtensionFunction* function,
-      base::Value::List args,
+      base::ListValue args,
       content::BrowserContext* browser_context) {
-    auto dispatcher =
-        std::make_unique<ExtensionFunctionDispatcher>(browser_context);
     api_test_utils::RunFunction(
-        function, std::move(args), std::move(dispatcher),
+        function, std::move(args), browser_context,
         extensions::api_test_utils::FunctionMode::kNone);
-    EXPECT_EQ(ExtensionFunction::FAILED, *function->response_type());
+    EXPECT_EQ(ExtensionFunction::ResponseType::kFailed,
+              *function->response_type());
     return function->GetError();
   }
 
@@ -152,15 +149,13 @@ class EPKChallengeKeyTestBase : public BrowserWithTestWindowTest {
   // list of args.
   base::Value RunFunctionAndReturnSingleResult(
       ExtensionFunction* function,
-      base::Value::List args,
+      base::ListValue args,
       content::BrowserContext* browser_context) {
     scoped_refptr<ExtensionFunction> function_owner(function);
     // Without a callback the function will not generate a result.
     function->set_has_callback(true);
-    auto dispatcher =
-        std::make_unique<ExtensionFunctionDispatcher>(browser_context);
     api_test_utils::RunFunction(
-        function, std::move(args), std::move(dispatcher),
+        function, std::move(args), browser_context,
         extensions::api_test_utils::FunctionMode::kNone);
     EXPECT_TRUE(function->GetError().empty())
         << "Unexpected error: " << function->GetError();
@@ -187,20 +182,19 @@ class EPKChallengeMachineKeyTest : public EPKChallengeKeyTestBase {
     func_->set_extension(extension_.get());
   }
 
-  base::Value::List CreateArgs() { return CreateArgsInternal(std::nullopt); }
+  base::ListValue CreateArgs() { return CreateArgsInternal(std::nullopt); }
 
-  base::Value::List CreateArgsNoRegister() {
+  base::ListValue CreateArgsNoRegister() {
     return CreateArgsInternal(base::Value(false));
   }
 
-  base::Value::List CreateArgsRegister() {
+  base::ListValue CreateArgsRegister() {
     return CreateArgsInternal(base::Value(true));
   }
 
-  base::Value::List CreateArgsInternal(
-      std::optional<base::Value> register_key) {
+  base::ListValue CreateArgsInternal(std::optional<base::Value> register_key) {
     static constexpr std::string_view kData = "challenge";
-    base::Value::List args;
+    base::ListValue args;
     args.Append(base::Value(base::as_byte_span(kData)));
     if (register_key) {
       args.Append(std::move(*register_key));
@@ -212,7 +206,7 @@ class EPKChallengeMachineKeyTest : public EPKChallengeKeyTestBase {
 };
 
 TEST_F(EPKChallengeMachineKeyTest, ExtensionNotAllowed) {
-  base::Value::List empty_allowlist;
+  base::ListValue empty_allowlist;
   prefs_->SetList(prefs::kAttestationExtensionAllowlist,
                   std::move(empty_allowlist));
 
@@ -224,7 +218,7 @@ TEST_F(EPKChallengeMachineKeyTest, ExtensionNotAllowed) {
 TEST_F(EPKChallengeMachineKeyTest, Success) {
   SetMockTpmChallenger();
 
-  base::Value::List allowlist;
+  base::ListValue allowlist;
   allowlist.Append(extension_->id());
   prefs_->SetList(prefs::kAttestationExtensionAllowlist, std::move(allowlist));
 
@@ -239,7 +233,7 @@ TEST_F(EPKChallengeMachineKeyTest, Success) {
 TEST_F(EPKChallengeMachineKeyTest, BadChallengeThenErrorMessageReturned) {
   SetMockTpmChallengerBadBase64Error();
 
-  base::Value::List allowlist;
+  base::ListValue allowlist;
   allowlist.Append(extension_->id());
   prefs_->SetList(prefs::kAttestationExtensionAllowlist, std::move(allowlist));
 
@@ -254,16 +248,15 @@ TEST_F(EPKChallengeMachineKeyTest, BadChallengeThenErrorMessageReturned) {
 TEST_F(EPKChallengeMachineKeyTest, KeyNotRegisteredByDefault) {
   SetMockTpmChallenger();
 
-  base::Value::List allowlist;
+  base::ListValue allowlist;
   allowlist.Append(extension_->id());
   prefs_->SetList(prefs::kAttestationExtensionAllowlist, std::move(allowlist));
 
   EXPECT_CALL(*mock_tpm_challenge_key_, BuildResponse)
-      .WillOnce(Invoke(FakeRunCheckNotRegister));
+      .WillOnce(FakeRunCheckNotRegister);
 
-  auto dispatcher = std::make_unique<ExtensionFunctionDispatcher>(profile());
   EXPECT_TRUE(api_test_utils::RunFunction(
-      func_.get(), CreateArgs(), std::move(dispatcher),
+      func_.get(), CreateArgs(), profile(),
       extensions::api_test_utils::FunctionMode::kNone));
 }
 
@@ -275,13 +268,13 @@ class EPKChallengeUserKeyTest : public EPKChallengeKeyTestBase {
     func_->set_extension(extension_.get());
   }
 
-  base::Value::List CreateArgs() { return CreateArgsInternal(true); }
+  base::ListValue CreateArgs() { return CreateArgsInternal(true); }
 
-  base::Value::List CreateArgsNoRegister() { return CreateArgsInternal(false); }
+  base::ListValue CreateArgsNoRegister() { return CreateArgsInternal(false); }
 
-  base::Value::List CreateArgsInternal(bool register_key) {
+  base::ListValue CreateArgsInternal(bool register_key) {
     static constexpr std::string_view kData = "challenge";
-    base::Value::List args;
+    base::ListValue args;
     args.Append(base::Value(base::as_byte_span(kData)));
     args.Append(register_key);
     return args;
@@ -293,7 +286,7 @@ class EPKChallengeUserKeyTest : public EPKChallengeKeyTestBase {
 TEST_F(EPKChallengeUserKeyTest, Success) {
   SetMockTpmChallenger();
 
-  base::Value::List allowlist;
+  base::ListValue allowlist;
   allowlist.Append(extension_->id());
   prefs_->SetList(prefs::kAttestationExtensionAllowlist, std::move(allowlist));
 
@@ -308,7 +301,7 @@ TEST_F(EPKChallengeUserKeyTest, Success) {
 TEST_F(EPKChallengeUserKeyTest, BadChallengeThenErrorMessageReturned) {
   SetMockTpmChallengerBadBase64Error();
 
-  base::Value::List allowlist;
+  base::ListValue allowlist;
   allowlist.Append(extension_->id());
   prefs_->SetList(prefs::kAttestationExtensionAllowlist, std::move(allowlist));
 
@@ -321,7 +314,7 @@ TEST_F(EPKChallengeUserKeyTest, BadChallengeThenErrorMessageReturned) {
 }
 
 TEST_F(EPKChallengeUserKeyTest, ExtensionNotAllowedThenErrorMessageReturned) {
-  base::Value::List empty_allowlist;
+  base::ListValue empty_allowlist;
   prefs_->SetList(prefs::kAttestationExtensionAllowlist,
                   std::move(empty_allowlist));
 
@@ -345,13 +338,13 @@ class EPKChallengeKeyTest
   }
 
   void AllowlistExtension() {
-    base::Value::List allowlist;
+    base::ListValue allowlist;
     allowlist.Append(extension_->id());
     prefs_->SetList(prefs::kAttestationExtensionAllowlist,
                     std::move(allowlist));
   }
 
-  base::Value::List CreateArgs(
+  base::ListValue CreateArgs(
       std::optional<api::enterprise_platform_keys::RegisterKeyOptions>
           register_key,
       api::enterprise_platform_keys::Scope scope) {
@@ -363,13 +356,13 @@ class EPKChallengeKeyTest
     }
     options.scope = scope;
 
-    base::Value::List args;
+    base::ListValue args;
     args.Append(options.ToValue());
     return args;
   }
 
   scoped_refptr<EnterprisePlatformKeysChallengeKeyFunction> func_;
-  base::Value::List args_;
+  base::ListValue args_;
 };
 
 // This test ensures challengeKey propagates algorithm, scope, and registerKey
@@ -423,7 +416,7 @@ TEST_P(EPKChallengeKeyTest, Success) {
 // This test ensures challengeKey cannot be called by extensions not on the
 // allow list.
 TEST_P(EPKChallengeKeyTest, ExtensionNotAllowed) {
-  base::Value::List empty_allowlist;
+  base::ListValue empty_allowlist;
   prefs_->SetList(prefs::kAttestationExtensionAllowlist,
                   std::move(empty_allowlist));
 

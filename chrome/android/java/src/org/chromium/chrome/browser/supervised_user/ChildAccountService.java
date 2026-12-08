@@ -4,7 +4,8 @@
 
 package org.chromium.chrome.browser.supervised_user;
 
-import android.accounts.Account;
+import static org.chromium.build.NullUtil.assertNonNull;
+
 import android.app.Activity;
 
 import androidx.annotation.VisibleForTesting;
@@ -16,11 +17,13 @@ import org.jni_zero.NativeMethods;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.components.signin.AccountManagerFacadeProvider;
-import org.chromium.components.signin.AccountUtils;
+import org.chromium.components.signin.base.CoreAccountInfo;
 import org.chromium.ui.base.WindowAndroid;
 
 /** This class serves as a simple interface for native code to re-authenticate a child account. */
+@NullMarked
 public class ChildAccountService {
     private ChildAccountService() {
         // Only for static usage.
@@ -30,7 +33,7 @@ public class ChildAccountService {
     @CalledByNative
     static void reauthenticateChildAccount(
             WindowAndroid windowAndroid,
-            @JniType("std::string") String accountName,
+            @JniType("CoreAccountInfo") CoreAccountInfo accountInfo,
             final long nativeOnFailureCallback) {
         ThreadUtils.assertOnUiThread();
         final Activity activity = windowAndroid.getActivity().get();
@@ -43,10 +46,9 @@ public class ChildAccountService {
                     });
             return;
         }
-        Account account = AccountUtils.createAccountFromName(accountName);
         AccountManagerFacadeProvider.getInstance()
                 .updateCredentials(
-                        account,
+                        assertNonNull(accountInfo),
                         activity,
                         success -> {
                             if (!success) {

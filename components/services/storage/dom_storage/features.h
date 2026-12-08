@@ -1,24 +1,28 @@
-// Copyright 2024 The Chromium Authors
+// Copyright 2026 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
 #ifndef COMPONENTS_SERVICES_STORAGE_DOM_STORAGE_FEATURES_H_
 #define COMPONENTS_SERVICES_STORAGE_DOM_STORAGE_FEATURES_H_
 
+#include "base/component_export.h"
 #include "base/features.h"
 
 namespace storage {
 
-BASE_DECLARE_FEATURE(kCoalesceStorageAreaCommits);
+// Enable to use a SQLite database with local storage and session storage
+// instead of LevelDB. See "crbug.com/377242771: Migrate DOMStorage to use
+// SQLite" for more details. When enabled, SQLite is used for both in-memory
+// and on-disk storage.
+COMPONENT_EXPORT(STORAGE_FEATURES) BASE_DECLARE_FEATURE(kDomStorageSqlite);
 
-// Clears local storage for opaque origins used in prior browsing sessions as
-// they will no longer be reachable. See crbug.com/40281870 for more info.
-// If kDeleteStaleLocalStorageOnStartup is off this has no impact.
-BASE_DECLARE_FEATURE(kDeleteOrphanLocalStorageOnStartup);
-
-// Clears local storage last accessed/modified more than 400 days ago on
-// startup. See crbug.com/40281870 for more info.
-BASE_DECLARE_FEATURE(kDeleteStaleLocalStorageOnStartup);
+// Enable to use a SQLite database for in-memory local storage and session
+// storage only. When enabled, the SQLite backend will be used for in-memory
+// scenarios (e.g., Incognito mode) while on-disk storage continues to use
+// LevelDB. If `kDomStorageSqlite` is enabled, SQLite is used for all scenarios
+// regardless of this feature's state.
+COMPONENT_EXPORT(STORAGE_FEATURES)
+BASE_DECLARE_FEATURE(kDomStorageSqliteInMemory);
 
 }  // namespace storage
 

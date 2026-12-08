@@ -7,6 +7,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/memory/ptr_util.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -18,6 +19,7 @@
 #include "chrome/browser/policy/value_provider/policy_value_provider.h"
 #include "components/policy/core/browser/webui/policy_status_provider.h"
 #include "components/policy/core/browser/webui/policy_webui_constants.h"
+#include "components/policy/core/common/features.h"
 #include "components/policy/core/common/management/management_service.h"
 #include "components/policy/core/common/policy_logger.h"
 
@@ -46,6 +48,8 @@
 #endif  // BUILDFLAG(IS_WIN) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
+#include "chrome/browser/policy/cloud/extension_install_policy_service_factory.h"
+#include "chrome/browser/policy/value_provider/extension_install_policies_value_provider.h"
 #include "chrome/browser/policy/value_provider/extension_policies_value_provider.h"
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
@@ -54,8 +58,8 @@
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 namespace {
-void AppendPolicyIdsToList(const base::Value::Dict& policy_values,
-                           base::Value::List& policy_ids) {
+void AppendPolicyIdsToList(const base::DictValue& policy_values,
+                           base::ListValue& policy_ids) {
   for (const auto id_policy_pair : policy_values) {
     policy_ids.Append(id_policy_pair.first);
   }
@@ -63,9 +67,9 @@ void AppendPolicyIdsToList(const base::Value::Dict& policy_values,
 
 // Appends the ID of `policy_values` to `policy_ids` and merges it to
 // `out_policy_values`.
-void MergePolicyValuesAndIds(base::Value::Dict policy_values,
-                             base::Value::Dict& out_policy_values,
-                             base::Value::List& out_policy_ids) {
+void MergePolicyValuesAndIds(base::DictValue policy_values,
+                             base::DictValue& out_policy_values,
+                             base::ListValue& out_policy_ids) {
   AppendPolicyIdsToList(policy_values, out_policy_ids);
   out_policy_values.Merge(std::move(policy_values));
 }
@@ -150,12 +154,22 @@ std::unique_ptr<PolicyValueAndStatusAggregator>
 PolicyValueAndStatusAggregator::CreateDefaultPolicyValueAndStatusAggregator(
     Profile* profile) {
   std::unique_ptr<PolicyValueAndStatusAggregator> aggregator =
-      base::WrapUnique(new PolicyValueAndStatusAggregator());
+      base::WrapUnique(new PolicyValueAndStatusAggregator(profile));
 
   // Add PolicyValueProviders.
   aggregator->AddPolicyValueProvider(
       std::make_unique<ChromePoliciesValueProvider>(profile));
 #if BUILDFLAG(ENABLE_EXTENSIONS)
+  if (base::FeatureList::IsEnabled(
+          policy::features::kEnableExtensionInstallPolicyFetching)) {
+    if (auto* extension_install_policy_service =
+            policy::ExtensionInstallPolicyServiceFactory::GetForBrowserContext(
+                profile)) {
+      aggregator->AddPolicyValueProvider(
+          std::make_unique<ExtensionInstallPoliciesValueProvider>(
+              profile, extension_install_policy_service));
+    }
+  }
   aggregator->AddPolicyValueProvider(
       std::make_unique<ExtensionPoliciesValueProvider>(profile));
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
@@ -202,11 +216,17 @@ PolicyValueAndStatusAggregator::CreateDefaultPolicyValueAndStatusAggregator(
   return aggregator;
 }
 
-PolicyValueAndStatusAggregator::PolicyValueAndStatusAggregator() = default;
+PolicyValueAndStatusAggregator::PolicyValueAndStatusAggregator(
+    Profile* profile) {
+  if (profile) {
+    profile_observation_.Observe(profile);
+  }
+}
+
 PolicyValueAndStatusAggregator::~PolicyValueAndStatusAggregator() = default;
 
-base::Value::Dict PolicyValueAndStatusAggregator::GetAggregatedPolicyStatus() {
-  base::Value::Dict status;
+base::DictValue PolicyValueAndStatusAggregator::GetAggregatedPolicyStatus() {
+  base::DictValue status;
   for (auto& status_provider_description_pair : status_providers_) {
     DVLOG_POLICY(3, POLICY_PROCESSING)
         << status_provider_description_pair.first
@@ -217,9 +237,9 @@ base::Value::Dict PolicyValueAndStatusAggregator::GetAggregatedPolicyStatus() {
   return status;
 }
 
-base::Value::Dict PolicyValueAndStatusAggregator::GetAggregatedPolicyValues() {
-  base::Value::Dict policy_values;
-  base::Value::List policy_ids;
+base::DictValue PolicyValueAndStatusAggregator::GetAggregatedPolicyValues() {
+  base::DictValue policy_values;
+  base::ListValue policy_ids;
   for (auto& value_provider : value_providers_) {
     MergePolicyValuesAndIds(value_provider->GetValues(), policy_values,
                             policy_ids);
@@ -229,14 +249,14 @@ base::Value::Dict PolicyValueAndStatusAggregator::GetAggregatedPolicyValues() {
     MergePolicyValuesAndIds(value_provider->GetValues(), policy_values,
                             policy_ids);
   }
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set(kPolicyValuesKey, std::move(policy_values));
   dict.Set(kPolicyIdsKey, std::move(policy_ids));
   return dict;
 }
 
-base::Value::Dict PolicyValueAndStatusAggregator::GetAggregatedPolicyNames() {
-  base::Value::Dict policy_names;
+base::DictValue PolicyValueAndStatusAggregator::GetAggregatedPolicyNames() {
+  base::DictValue policy_names;
   for (auto& value_provider : value_providers_) {
     policy_names.Merge(value_provider->GetNames());
   }
@@ -269,6 +289,14 @@ void PolicyValueAndStatusAggregator::OnPolicyValueChanged() {
 
 void PolicyValueAndStatusAggregator::OnPolicyStatusChanged() {
   NotifyValueAndStatusChange();
+}
+
+void PolicyValueAndStatusAggregator::OnProfileWillBeDestroyed(
+    Profile* profile) {
+  DCHECK(profile_observation_.IsObservingSource(profile));
+  profile_observation_.Reset();
+  policy_value_provider_observations_.RemoveAllObservations();
+  value_providers_.clear();
 }
 
 void PolicyValueAndStatusAggregator::NotifyValueAndStatusChange() {

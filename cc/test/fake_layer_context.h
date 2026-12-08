@@ -5,7 +5,10 @@
 #ifndef CC_TEST_FAKE_LAYER_CONTEXT_H_
 #define CC_TEST_FAKE_LAYER_CONTEXT_H_
 
+#include <vector>
+
 #include "cc/trees/layer_context.h"
+#include "ui/latency/latency_info.h"
 
 namespace cc {
 
@@ -16,15 +19,20 @@ class FakeLayerContext : public LayerContext {
 
   void SetVisible(bool visible) override;
 
-  void UpdateDisplayTreeFrom(
+  base::TimeTicks UpdateDisplayTreeFrom(
       LayerTreeImpl& tree,
       viz::ClientResourceProvider& resource_provider,
-      viz::RasterContextProvider& context_provider) override;
+      gpu::SharedImageInterface* shared_image_interface,
+      const gfx::Rect& viewport_damage_rect,
+      const viz::LocalSurfaceId& target_local_surface_id,
+      bool frame_has_damage,
+      std::vector<ui::LatencyInfo> latency_info) override;
 
   void UpdateDisplayTile(PictureLayerImpl& layer,
                          const Tile& tile,
                          viz::ClientResourceProvider& resource_provider,
-                         viz::RasterContextProvider& context_provider) override;
+                         gpu::SharedImageInterface* shared_image_interface,
+                         bool update_damage) override;
 };
 
 }  // namespace cc

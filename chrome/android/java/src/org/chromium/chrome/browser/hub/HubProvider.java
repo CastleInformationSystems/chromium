@@ -4,18 +4,20 @@
 
 package org.chromium.chrome.browser.hub;
 
-import android.app.Activity;
+import static org.chromium.build.NullUtil.assumeNonNull;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
+import android.app.Activity;
 
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.supplier.LazyOneshotSupplier;
-import org.chromium.base.supplier.ObservableSupplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.base.supplier.OneshotSupplier;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.tab.Tab;
@@ -26,17 +28,20 @@ import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.searchactivityutils.SearchActivityClient;
 import org.chromium.components.browser_ui.widget.MenuOrKeyboardActionController;
 
+import java.util.function.Supplier;
+
 /**
  * Main entrypoint for providing core Hub objects to Chrome.
  *
  * <p>Part of chrome/android/ to use {@link HubManagerFactory} and to use as glue code.
  */
+@NullMarked
 public class HubProvider {
-    private final @NonNull LazyOneshotSupplier<HubManager> mHubManagerSupplier;
-    private final @NonNull PaneListBuilder mPaneListBuilder;
-    private final @NonNull Supplier<TabModelSelector> mTabModelSelectorSupplier;
-    private final @NonNull Callback<Pane> mOnPaneFocused;
-    private final @NonNull HubShowPaneHelper mHubShowPaneHelper;
+    private final LazyOneshotSupplier<HubManager> mHubManagerSupplier;
+    private final PaneListBuilder mPaneListBuilder;
+    private final Supplier<TabModelSelector> mTabModelSelectorSupplier;
+    private final Callback<Pane> mOnPaneFocused;
+    private final HubShowPaneHelper mHubShowPaneHelper;
 
     private @Nullable CallbackController mCallbackController = new CallbackController();
     private @Nullable HubTabSwitcherMetricsRecorder mHubTabSwitcherMetricsRecorder;
@@ -53,28 +58,33 @@ public class HubProvider {
      * @param menuButtonCoordinatorSupplier A supplier for the root component for the app menu.
      * @param edgeToEdgeSupplier A supplier for the {@link EdgeToEdgeController}.
      * @param searchActivityClient A client for the search activity, used to launch search.
+     * @param xrSpaceModeObservableSupplier Supplies current XR space mode status. True for XR full
+     *     space mode, false otherwise.
+     * @param defaultPaneId The default pane's Id.
      */
     public HubProvider(
-            @NonNull Activity activity,
-            @NonNull OneshotSupplier<ProfileProvider> profileProviderSupplier,
-            @NonNull PaneOrderController orderController,
-            @NonNull BackPressManager backPressManager,
-            @NonNull MenuOrKeyboardActionController menuOrKeyboardActionController,
-            @NonNull Supplier<SnackbarManager> snackbarManagerSupplier,
-            @NonNull Supplier<TabModelSelector> tabModelSelectorSupplier,
-            @NonNull Supplier<MenuButtonCoordinator> menuButtonCoordinatorSupplier,
-            @NonNull ObservableSupplier<EdgeToEdgeController> edgeToEdgeSupplier,
-            @NonNull SearchActivityClient searchActivityClient) {
+            Activity activity,
+            OneshotSupplier<ProfileProvider> profileProviderSupplier,
+            PaneOrderController orderController,
+            BackPressManager backPressManager,
+            MenuOrKeyboardActionController menuOrKeyboardActionController,
+            Supplier<SnackbarManager> snackbarManagerSupplier,
+            Supplier<TabModelSelector> tabModelSelectorSupplier,
+            Supplier<MenuButtonCoordinator> menuButtonCoordinatorSupplier,
+            MonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeSupplier,
+            SearchActivityClient searchActivityClient,
+            NonNullObservableSupplier<Boolean> xrSpaceModeObservableSupplier,
+            @PaneId int defaultPaneId) {
         mPaneListBuilder = new PaneListBuilder(orderController);
         mTabModelSelectorSupplier = tabModelSelectorSupplier;
-        mHubShowPaneHelper = new HubShowPaneHelper();
+        mHubShowPaneHelper = new HubShowPaneHelper(defaultPaneId);
         mHubManagerSupplier =
                 LazyOneshotSupplier.fromSupplier(
                         () -> {
-                            assert tabModelSelectorSupplier.hasValue();
-                            ObservableSupplier<Tab> tabSupplier =
+                            assert tabModelSelectorSupplier.get() != null;
+                            NullableObservableSupplier<Tab> tabSupplier =
                                     tabModelSelectorSupplier.get().getCurrentTabSupplier();
-                            assert menuButtonCoordinatorSupplier.hasValue();
+                            assert menuButtonCoordinatorSupplier.get() != null;
 
                             SnackbarManager snackbarManager = snackbarManagerSupplier.get();
                             assert snackbarManager != null;
@@ -89,7 +99,9 @@ public class HubProvider {
                                     menuButtonCoordinatorSupplier.get(),
                                     mHubShowPaneHelper,
                                     edgeToEdgeSupplier,
-                                    searchActivityClient);
+                                    searchActivityClient,
+                                    xrSpaceModeObservableSupplier,
+                                    defaultPaneId);
                         });
 
         mOnPaneFocused =
@@ -101,12 +113,12 @@ public class HubProvider {
                     selector.commitAllTabClosures();
                     selector.selectModel(isIncognito);
                     if (isIncognito) {
-                        Integer tabCount = selector.getCurrentModelTabCountSupplier().get();
+                        int tabCount = selector.getCurrentModelTabCountSupplier().get();
                         RecordHistogram.recordBooleanHistogram(
-                                "Android.TabSwitcher.IncognitoClickedIsEmpty",
-                                tabCount == null ? true : tabCount.intValue() == 0);
+                                "Android.TabSwitcher.IncognitoClickedIsEmpty", tabCount == 0);
                     }
                 };
+        assumeNonNull(mCallbackController);
         mHubManagerSupplier.onAvailable(
                 mCallbackController.makeCancelable(this::onHubManagerAvailable));
     }
@@ -124,14 +136,14 @@ public class HubProvider {
         }
 
         if (mHubManagerSupplier.hasValue()) {
-            HubManager hubManager = mHubManagerSupplier.get();
+            HubManager hubManager = assumeNonNull(mHubManagerSupplier.get());
             hubManager.getPaneManager().getFocusedPaneSupplier().removeObserver(mOnPaneFocused);
             hubManager.destroy();
         }
     }
 
     /** Returns the lazy supplier for {@link HubManager}. */
-    public @NonNull LazyOneshotSupplier<HubManager> getHubManagerSupplier() {
+    public LazyOneshotSupplier<HubManager> getHubManagerSupplier() {
         return mHubManagerSupplier;
     }
 
@@ -140,7 +152,7 @@ public class HubProvider {
      * throws an {@link IllegalStateException} once {@code #get()} is invoked on the result of
      * {@link #getHubManagerSupplier()}.
      */
-    public @NonNull PaneListBuilder getPaneListBuilder() {
+    public PaneListBuilder getPaneListBuilder() {
         return mPaneListBuilder;
     }
 
@@ -148,13 +160,13 @@ public class HubProvider {
      * Returns the {@link HubShowPaneHelper} used to select a pane to before opening the {@link
      * HubLayout}.
      */
-    public @NonNull HubShowPaneHelper getHubShowPaneHelper() {
+    public HubShowPaneHelper getHubShowPaneHelper() {
         return mHubShowPaneHelper;
     }
 
-    private void onHubManagerAvailable(@NonNull HubManager hubManager) {
+    private void onHubManagerAvailable(HubManager hubManager) {
         var focusedPaneSupplier = hubManager.getPaneManager().getFocusedPaneSupplier();
-        focusedPaneSupplier.addObserver(mOnPaneFocused);
+        focusedPaneSupplier.addSyncObserverAndPostIfNonNull(mOnPaneFocused);
         mHubTabSwitcherMetricsRecorder =
                 new HubTabSwitcherMetricsRecorder(
                         mTabModelSelectorSupplier.get(),

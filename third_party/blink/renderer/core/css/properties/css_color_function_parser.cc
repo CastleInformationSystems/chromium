@@ -15,6 +15,7 @@
 #include "third_party/blink/renderer/core/css/css_relative_color_value.h"
 #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
 #include "third_party/blink/renderer/core/css/css_unresolved_color_value.h"
+#include "third_party/blink/renderer/core/css/parser/css_parser_local_context.h"
 #include "third_party/blink/renderer/core/css/parser/css_parser_save_point.h"
 #include "third_party/blink/renderer/core/css/properties/css_parsing_utils.h"
 #include "third_party/blink/renderer/core/css_value_keywords.h"
@@ -72,10 +73,22 @@ Color::ColorSpace ColorSpaceFromColorSpaceArgument(CSSValueID id) {
       return Color::ColorSpace::kSRGB;
     case CSSValueID::kRec2020:
       return Color::ColorSpace::kRec2020;
+    case CSSValueID::kRec2100Linear:
+      if (RuntimeEnabledFeatures::ColorSpaceRec2100LinearEnabled()) {
+        return Color::ColorSpace::kRec2100Linear;
+      } else {
+        return Color::ColorSpace::kNone;
+      }
     case CSSValueID::kSRGBLinear:
       return Color::ColorSpace::kSRGBLinear;
     case CSSValueID::kDisplayP3:
       return Color::ColorSpace::kDisplayP3;
+    case CSSValueID::kDisplayP3Linear:
+      if (RuntimeEnabledFeatures::ColorSpaceDisplayP3LinearEnabled()) {
+        return Color::ColorSpace::kDisplayP3Linear;
+      } else {
+        return Color::ColorSpace::kNone;
+      }
     case CSSValueID::kA98Rgb:
       return Color::ColorSpace::kA98RGB;
     case CSSValueID::kProphotoRgb:
@@ -106,64 +119,10 @@ bool ColorChannelIsHue(Color::ColorSpace color_space, int channel) {
   return false;
 }
 
-// If the CSSValue is an absolute color, return the corresponding Color.
-std::optional<Color> TryResolveAtParseTime(const CSSValue& value) {
-  if (auto* color_value = DynamicTo<cssvalue::CSSColor>(value)) {
-    return color_value->Value();
-  }
-  if (auto* identifier_value = DynamicTo<CSSIdentifierValue>(value)) {
-    // We can resolve <named-color> and 'transparent' at parse-time.
-    CSSValueID value_id = identifier_value->GetValueID();
-    if ((value_id >= CSSValueID::kAqua && value_id <= CSSValueID::kYellow) ||
-        (value_id >= CSSValueID::kAliceblue &&
-         value_id <= CSSValueID::kYellowgreen) ||
-        value_id == CSSValueID::kTransparent || value_id == CSSValueID::kGrey) {
-      // We're passing 'light' as the color-scheme, but nothing above should
-      // depend on that value (i.e it's a dummy argument). Ditto for the null
-      // color provider.
-      return StyleColor::ColorFromKeyword(
-          value_id, mojom::blink::ColorScheme::kLight, nullptr,
-          /*is_in_web_app_scope=*/false);
-    }
-    return std::nullopt;
-  }
-  if (auto* color_mix_value = DynamicTo<cssvalue::CSSColorMixValue>(value)) {
-    auto color1 = TryResolveAtParseTime(color_mix_value->Color1());
-    auto color2 = TryResolveAtParseTime(color_mix_value->Color2());
-    if (!color1 || !color2) {
-      return std::nullopt;
-    }
-    // We can only mix with percentages being numeric literals from here,
-    // as we don't have a length conversion data to resolve against yet.
-    if ((!color_mix_value->Percentage1() ||
-         color_mix_value->Percentage1()->IsNumericLiteralValue()) &&
-        (!color_mix_value->Percentage2() ||
-         color_mix_value->Percentage2()->IsNumericLiteralValue())) {
-      return color_mix_value->Mix(
-          *color1, *color2, CSSToLengthConversionData(/*element=*/nullptr));
-    }
-  }
-  if (auto* relative_color_value =
-          DynamicTo<cssvalue::CSSRelativeColorValue>(value)) {
-    auto origin_color =
-        TryResolveAtParseTime(relative_color_value->OriginColor());
-    if (!origin_color) {
-      return std::nullopt;
-    }
-    StyleColor::UnresolvedRelativeColor* unresolved_relative_color =
-        MakeGarbageCollected<StyleColor::UnresolvedRelativeColor>(
-            StyleColor(origin_color.value()),
-            relative_color_value->ColorInterpolationSpace(),
-            relative_color_value->Channel0(), relative_color_value->Channel1(),
-            relative_color_value->Channel2(), relative_color_value->Alpha());
-    return unresolved_relative_color->Resolve(Color());
-  }
-  return std::nullopt;
-}
-
 CSSValue* ConsumeRelativeColorChannel(
     CSSParserTokenStream& stream,
     const CSSParserContext& context,
+    CSSParserLocalContext& local_context,
     const CSSColorChannelMap& color_channel_map,
     CalculationResultCategorySet expected_categories,
     const double percentage_base = 0) {
@@ -180,8 +139,8 @@ CSSValue* ConsumeRelativeColorChannel(
     stream.ConsumeWhitespace();
     CSSMathFunctionValue* calc_value = CSSMathFunctionValue::Create(
         CSSMathExpressionNode::ParseMathFunction(
-            token.FunctionId(), stream, context, Flags({AllowPercent}),
-            kCSSAnchorQueryTypesNone, color_channel_map),
+            token.FunctionId(), stream, context, local_context,
+            Flags({AllowPercent}), kCSSAnchorQueryTypesNone, color_channel_map),
         CSSPrimitiveValue::ValueRange::kAll);
     if (calc_value) {
       const CalculationResultCategory category = calc_value->Category();
@@ -219,13 +178,13 @@ bool IsInGamutRec2020(Color color) {
 bool ColorFunctionParser::ConsumeColorSpaceAndOriginColor(
     CSSParserTokenStream& stream,
     CSSValueID function_id,
-    const CSSParserContext& context) {
+    const CSSParserContext& context,
+    CSSParserLocalContext& local_context,
+    const css_parsing_utils::ColorParserContext& color_parser_context) {
   // [from <color>]?
   if (css_parsing_utils::ConsumeIdent<CSSValueID::kFrom>(stream)) {
-    if (!RuntimeEnabledFeatures::CSSRelativeColorEnabled()) {
-      return false;
-    }
-    unresolved_origin_color_ = css_parsing_utils::ConsumeColor(stream, context);
+    unresolved_origin_color_ = css_parsing_utils::ConsumeColor(
+        stream, context, local_context, color_parser_context);
     if (!unresolved_origin_color_) {
       return false;
     }
@@ -250,60 +209,40 @@ bool ColorFunctionParser::ConsumeColorSpaceAndOriginColor(
   function_metadata_ = &ColorFunction::MetadataForColorSpace(color_space_);
 
   if (unresolved_origin_color_) {
-    origin_color_ = TryResolveAtParseTime(*unresolved_origin_color_);
-    if (origin_color_.has_value() &&
-        !RuntimeEnabledFeatures::CSSRelativeColorLateResolveAlwaysEnabled()) {
-      origin_color_->ConvertToColorSpace(color_space_);
-      // Relative color syntax requires "channel keyword" substitutions for
-      // color channels. Each color space has three "channel keywords", plus
-      // "alpha", that correspond to the three parameters stored on the origin
-      // color. This function generates a map between the channel keywords and
-      // the stored values in order to make said substitutions. e.g. color(from
-      // magenta srgb r g b) will need to generate srgb keyword values for the
-      // origin color "magenta". This will produce a map like: {CSSValueID::kR:
-      // 1, CSSValueID::kG: 0, CSSValueID::kB: 1, CSSValueID::kAlpha: 1}.
-      std::array<double, 3> channel_values = {origin_color_->Param0(),
-                                              origin_color_->Param1(),
-                                              origin_color_->Param2()};
-
-      // Convert from the [0 1] range to the [0 100] range for hsl() and
-      // hwb(). This is the inverse of the transform in
-      // MakePerColorSpaceAdjustments().
-      if (color_space_ == Color::ColorSpace::kHSL ||
-          color_space_ == Color::ColorSpace::kHWB) {
-        channel_values[1] *= 100;
-        channel_values[2] *= 100;
-      }
-
-      color_channel_map_ = {
-          {function_metadata_->channel_name[0], channel_values[0]},
-          {function_metadata_->channel_name[1], channel_values[1]},
-          {function_metadata_->channel_name[2], channel_values[2]},
-          {CSSValueID::kAlpha, origin_color_->Alpha()},
-      };
-    } else {
-      if (!origin_color_.has_value() &&
-          !RuntimeEnabledFeatures::
-              CSSRelativeColorSupportsCurrentcolorEnabled()) {
-        return false;
-      }
-      // If the origin color is not resolvable at parse time, fill out the map
-      // with just the valid channel names. We still need that information to
-      // parse the remainder of the color function.
-      color_channel_map_ = {
-          {function_metadata_->channel_name[0], std::nullopt},
-          {function_metadata_->channel_name[1], std::nullopt},
-          {function_metadata_->channel_name[2], std::nullopt},
-          {CSSValueID::kAlpha, std::nullopt},
-      };
-    }
+    // Fill out the map with the valid channel names. We need that information
+    // to parse the remainder of the color function.
+    color_channel_map_ = {
+        {function_metadata_->channel_name[0], std::nullopt},
+        {function_metadata_->channel_name[1], std::nullopt},
+        {function_metadata_->channel_name[2], std::nullopt},
+        {CSSValueID::kAlpha, std::nullopt},
+    };
   }
   return true;
 }
 
-bool ColorFunctionParser::ConsumeChannel(CSSParserTokenStream& stream,
-                                         const CSSParserContext& context,
-                                         int i) {
+namespace {
+
+bool IsAllowedValueInParserContext(
+    const CSSValue* value,
+    const css_parsing_utils::ColorParserContext& color_parser_context) {
+  if (auto* primitive_value = DynamicTo<CSSPrimitiveValue>(value)) {
+    return (color_parser_context.InElementContext() ||
+            !primitive_value->IsElementDependent()) &&
+           (color_parser_context.InPropertyContext() ||
+            !primitive_value->HasRandomFunctions());
+  }
+  return true;
+}
+
+}  // namespace
+
+bool ColorFunctionParser::ConsumeChannel(
+    CSSParserTokenStream& stream,
+    const CSSParserContext& context,
+    CSSParserLocalContext& local_context,
+    int i,
+    const css_parsing_utils::ColorParserContext& color_parser_context) {
   if (css_parsing_utils::ConsumeIdent<CSSValueID::kNone>(stream)) {
     unresolved_channels_[i] = CSSIdentifierValue::Create(CSSValueID::kNone);
     channel_types_[i] = ChannelType::kNone;
@@ -312,16 +251,17 @@ bool ColorFunctionParser::ConsumeChannel(CSSParserTokenStream& stream,
   }
 
   if (ColorChannelIsHue(color_space_, i)) {
-    if ((unresolved_channels_[i] =
-             css_parsing_utils::ConsumeAngle(stream, context, std::nullopt))) {
+    if ((unresolved_channels_[i] = css_parsing_utils::ConsumeAngle(
+             stream, context, local_context, std::nullopt))) {
       channel_types_[i] = ChannelType::kNumber;
     } else if ((unresolved_channels_[i] = css_parsing_utils::ConsumeNumber(
-                    stream, context, CSSPrimitiveValue::ValueRange::kAll))) {
+                    stream, context, local_context,
+                    CSSPrimitiveValue::ValueRange::kAll))) {
       channel_types_[i] = ChannelType::kNumber;
     } else if (IsRelativeColor()) {
-      if ((unresolved_channels_[i] =
-               ConsumeRelativeColorChannel(stream, context, color_channel_map_,
-                                           {kCalcNumber, kCalcAngle}))) {
+      if ((unresolved_channels_[i] = ConsumeRelativeColorChannel(
+               stream, context, local_context, color_channel_map_,
+               {kCalcNumber, kCalcAngle}))) {
         channel_types_[i] = ChannelType::kRelative;
       }
     }
@@ -330,27 +270,34 @@ bool ColorFunctionParser::ConsumeChannel(CSSParserTokenStream& stream,
       return false;
     }
 
-    return true;
+    return IsAllowedValueInParserContext(unresolved_channels_[i],
+                                         color_parser_context);
   }
 
   if ((unresolved_channels_[i] = css_parsing_utils::ConsumeNumber(
-           stream, context, CSSPrimitiveValue::ValueRange::kAll))) {
+           stream, context, local_context,
+           CSSPrimitiveValue::ValueRange::kAll))) {
     channel_types_[i] = ChannelType::kNumber;
-    return true;
+    return IsAllowedValueInParserContext(unresolved_channels_[i],
+                                         color_parser_context);
   }
 
   if ((unresolved_channels_[i] = css_parsing_utils::ConsumePercent(
-           stream, context, CSSPrimitiveValue::ValueRange::kAll))) {
+           stream, context, local_context,
+           CSSPrimitiveValue::ValueRange::kAll))) {
     channel_types_[i] = ChannelType::kPercentage;
-    return true;
+    return IsAllowedValueInParserContext(unresolved_channels_[i],
+                                         color_parser_context);
   }
 
   if (IsRelativeColor()) {
     channel_types_[i] = ChannelType::kRelative;
     if ((unresolved_channels_[i] = ConsumeRelativeColorChannel(
-             stream, context, color_channel_map_, {kCalcNumber, kCalcPercent},
+             stream, context, local_context, color_channel_map_,
+             {kCalcNumber, kCalcPercent},
              function_metadata_->channel_percentage[i]))) {
-      return true;
+      return IsAllowedValueInParserContext(unresolved_channels_[i],
+                                           color_parser_context);
     }
   }
 
@@ -358,18 +305,25 @@ bool ColorFunctionParser::ConsumeChannel(CSSParserTokenStream& stream,
   return false;
 }
 
-bool ColorFunctionParser::ConsumeAlpha(CSSParserTokenStream& stream,
-                                       const CSSParserContext& context) {
+bool ColorFunctionParser::ConsumeAlpha(
+    CSSParserTokenStream& stream,
+    const CSSParserContext& context,
+    CSSParserLocalContext& local_context,
+    const css_parsing_utils::ColorParserContext& color_parser_context) {
   if ((unresolved_alpha_ = css_parsing_utils::ConsumeNumber(
-           stream, context, CSSPrimitiveValue::ValueRange::kAll))) {
+           stream, context, local_context,
+           CSSPrimitiveValue::ValueRange::kAll))) {
     alpha_channel_type_ = ChannelType::kNumber;
-    return true;
+    return IsAllowedValueInParserContext(unresolved_alpha_,
+                                         color_parser_context);
   }
 
   if ((unresolved_alpha_ = css_parsing_utils::ConsumePercent(
-           stream, context, CSSPrimitiveValue::ValueRange::kAll))) {
+           stream, context, local_context,
+           CSSPrimitiveValue::ValueRange::kAll))) {
     alpha_channel_type_ = ChannelType::kPercentage;
-    return true;
+    return IsAllowedValueInParserContext(unresolved_alpha_,
+                                         color_parser_context);
   }
 
   if (css_parsing_utils::ConsumeIdent<CSSValueID::kNone>(stream)) {
@@ -379,11 +333,13 @@ bool ColorFunctionParser::ConsumeAlpha(CSSParserTokenStream& stream,
     return true;
   }
 
-  if (IsRelativeColor() && (unresolved_alpha_ = ConsumeRelativeColorChannel(
-                                stream, context, color_channel_map_,
-                                {kCalcNumber, kCalcPercent}, 1.0))) {
+  if (IsRelativeColor() &&
+      (unresolved_alpha_ = ConsumeRelativeColorChannel(
+           stream, context, local_context, color_channel_map_,
+           {kCalcNumber, kCalcPercent}, 1.0))) {
     alpha_channel_type_ = ChannelType::kRelative;
-    return true;
+    return IsAllowedValueInParserContext(unresolved_alpha_,
+                                         color_parser_context);
   }
 
   return false;
@@ -437,116 +393,94 @@ void ColorFunctionParser::MakePerColorSpaceAdjustments(
     for (int i : {1, 2}) {
       // Raw numbers are interpreted as percentages in these color spaces.
       if (channels[i].has_value()) {
-        channels[i] = channels[i].value() / 100.0;
+        double val = channels[i].value() / 100.0;
 
         if (is_legacy_syntax) {
-          channels[i] = ClampTo<double>(channels[i].value(), 0.0, 1.0);
+          val = ClampTo<double>(val, 0.0, 1.0);
+        } else if (!is_relative_color) {
+          // In absolute colors, S/L/W/B are non-negative.
+          val = std::max(0.0, val);
         }
+        // Relative colors preserve out-of-gamut values for use in calculations.
+
+        channels[i] = val;
       }
     }
   }
 }
 
-double ColorFunctionParser::ResolveColorChannel(
-    const CSSValue* value,
-    ChannelType channel_type,
-    double percentage_base,
-    const CSSColorChannelMap& color_channel_map) {
-  if (const CSSPrimitiveValue* primitive_value =
-          DynamicTo<CSSPrimitiveValue>(value)) {
-    switch (channel_type) {
-      case ChannelType::kNumber:
-        if (primitive_value->IsAngle()) {
-          return primitive_value->ComputeDegrees();
-        } else {
-          return primitive_value->GetDoubleValueWithoutClamping();
-        }
-      case ChannelType::kPercentage:
-        return (primitive_value->GetDoubleValue() / 100.0) * percentage_base;
-      case ChannelType::kRelative:
-        // Proceed to relative channel value resolution below.
-        break;
-      default:
-        NOTREACHED();
-    }
-  }
+namespace {
 
-  return ResolveRelativeChannelValue(value, channel_type, percentage_base,
-                                     color_channel_map);
+const CSSNumericLiteralValue& GetNumericLiteralValue(const CSSValue& value) {
+  // We can reach here with calc(NumericLiteral) as per ChannelIsResolvable.
+  if (auto* math_value = DynamicTo<CSSMathFunctionValue>(value)) {
+    const CSSMathExpressionNode* expression = math_value->ExpressionNode();
+    DCHECK(expression->IsNumericLiteral());
+    return *MakeGarbageCollected<CSSNumericLiteralValue>(
+        expression->DoubleValue(), expression->ResolvedUnitType());
+  }
+  return To<CSSNumericLiteralValue>(value);
 }
 
-double ColorFunctionParser::ResolveAlpha(
-    const CSSValue* value,
-    ChannelType channel_type,
-    const CSSColorChannelMap& color_channel_map) {
-  if (const CSSPrimitiveValue* primitive_value =
-          DynamicTo<CSSPrimitiveValue>(value)) {
-    switch (channel_type) {
-      case ChannelType::kNumber:
-        return ClampTo<double>(primitive_value->GetDoubleValue(), 0.0, 1.0);
-      case ChannelType::kPercentage:
-        return ClampTo<double>(primitive_value->GetDoubleValue() / 100.0, 0.0,
-                               1.0);
-      case ChannelType::kRelative:
-        // Proceed to relative channel value resolution below.
-        break;
-      default:
-        NOTREACHED();
-    }
+double ResolveColorChannelForNumericLiteral(
+    const CSSNumericLiteralValue& value,
+    ColorFunctionParser::ChannelType channel_type,
+    double percentage_base) {
+  using ChannelType = ColorFunctionParser::ChannelType;
+  switch (channel_type) {
+    case ChannelType::kNumber:
+      if (value.IsAngle()) {
+        return value.ComputeDegrees();
+      } else {
+        return value.DoubleValue();
+      }
+    case ChannelType::kPercentage:
+      return (value.ClampedDoubleValue() / 100.0) * percentage_base;
+    case ChannelType::kRelative:
+    case ChannelType::kNone:
+      NOTREACHED();
   }
-
-  return ResolveRelativeChannelValue(
-      value, channel_type, /*percentage_base=*/1.0, color_channel_map);
 }
 
-double ColorFunctionParser::ResolveRelativeChannelValue(
-    const CSSValue* value,
-    ChannelType channel_type,
-    double percentage_base,
-    const CSSColorChannelMap& color_channel_map) {
-  if (const CSSIdentifierValue* identifier_value =
-          DynamicTo<CSSIdentifierValue>(value)) {
-    // This is for just single variable swaps without calc(). e.g. The "l" in
-    // "lab(from cyan l 0.5 0.5)".
-    if (auto it = color_channel_map.find(identifier_value->GetValueID());
-        it != color_channel_map.end()) {
-      return it->value.value();
-    }
+double ResolveAlphaForNumericLiteral(
+    const CSSNumericLiteralValue& value,
+    ColorFunctionParser::ChannelType channel_type) {
+  using ChannelType = ColorFunctionParser::ChannelType;
+  switch (channel_type) {
+    case ChannelType::kNumber:
+      return ClampTo<double>(value.ClampedDoubleValue(), 0.0, 1.0);
+    case ChannelType::kPercentage:
+      return ClampTo<double>(value.ClampedDoubleValue() / 100.0, 0.0, 1.0);
+    case ChannelType::kRelative:
+    case ChannelType::kNone:
+      NOTREACHED();
   }
-
-  if (const CSSMathFunctionValue* calc_value =
-          DynamicTo<CSSMathFunctionValue>(value)) {
-    switch (calc_value->Category()) {
-      case kCalcNumber:
-        return calc_value->DoubleValue();
-      case kCalcPercent:
-        return (CSSValueClampingUtils::ClampDouble(calc_value->DoubleValue()) /
-                100) *
-               percentage_base;
-      case kCalcAngle:
-        return calc_value->ComputeDegrees();
-      default:
-        NOTREACHED();
-    }
-  }
-
-  NOTREACHED();
 }
+
+}  // namespace
 
 bool ColorFunctionParser::IsRelativeColor() const {
   return !!unresolved_origin_color_;
 }
 
-static bool ChannelIsResolvable(const CSSValue* channel) {
+static bool ChannelIsResolvable(const CSSValue* channel,
+                                Color::ColorSpace color_space) {
   if (IsA<CSSIdentifierValue>(channel)) {
     // Channel identifiers for relative colors (e.g. “r”).
     return true;
   }
 
-  const CSSPrimitiveValue* color = DynamicTo<CSSPrimitiveValue>(channel);
-  if (color && color->IsNumericLiteralValue()) {
+  if (IsA<CSSNumericLiteralValue>(channel)) {
     // Numeric literals.
     return true;
+  }
+
+  // Lab/OkLab/Lch/OkLch preserve calc().
+  if (color_space == Color::ColorSpace::kLab ||
+      color_space == Color::ColorSpace::kOklab ||
+      color_space == Color::ColorSpace::kLch ||
+      color_space == Color::ColorSpace::kOklch) {
+    return false;
   }
 
   const CSSMathFunctionValue* calc = DynamicTo<CSSMathFunctionValue>(channel);
@@ -563,13 +497,13 @@ static bool ChannelIsResolvable(const CSSValue* channel) {
 
 bool ColorFunctionParser::AllChannelsAreResolvable() const {
   for (int i = 0; i < 3; i++) {
-    if (!ChannelIsResolvable(unresolved_channels_[i])) {
+    if (!ChannelIsResolvable(unresolved_channels_[i], color_space_)) {
       return false;
     }
   }
 
   if (unresolved_alpha_) {
-    return ChannelIsResolvable(unresolved_alpha_);
+    return ChannelIsResolvable(unresolved_alpha_, color_space_);
   }
 
   return true;
@@ -577,52 +511,60 @@ bool ColorFunctionParser::AllChannelsAreResolvable() const {
 
 CSSValue* ColorFunctionParser::ConsumeFunctionalSyntaxColor(
     CSSParserTokenStream& stream,
-    const CSSParserContext& context) {
+    const CSSParserContext& context,
+    CSSParserLocalContext& local_context,
+    const css_parsing_utils::ColorParserContext& color_parser_context) {
   CSSValueID function_id = stream.Peek().FunctionId();
   if (!IsValidColorFunction(function_id)) {
     return nullptr;
   }
 
+  CSSParserLocalContext::FunctionLocalContext function_context(function_id,
+                                                               local_context);
+
   if (function_id == CSSValueID::kColor) {
     context.Count(WebFeature::kCSSColorFunction);
   }
 
-  std::optional<Color> resolved_color;
   bool has_alpha = false;
+  bool is_legacy_syntax = false;
   {
     CSSParserTokenStream::RestoringBlockGuard guard(stream);
     stream.ConsumeWhitespace();
-    if (!ConsumeColorSpaceAndOriginColor(stream, function_id, context)) {
+    if (!ConsumeColorSpaceAndOriginColor(stream, function_id, context,
+                                         local_context, color_parser_context)) {
       return nullptr;
     }
 
     // Parse the three color channel params.
+    std::array<bool, 2> separator_is_comma{};
     for (int i = 0; i < 3; i++) {
-      if (!ConsumeChannel(stream, context, i)) {
+      if (!ConsumeChannel(stream, context, local_context, i,
+                          color_parser_context)) {
         return nullptr;
       }
       // Potentially expect a separator after the first and second channel. The
       // separator for a potential alpha channel is handled below.
       if (i < 2) {
-        const bool matched_comma =
+        separator_is_comma[i] =
             css_parsing_utils::ConsumeCommaIncludingWhitespace(stream);
-        if (is_legacy_syntax_) {
-          // We've parsed one separating comma token, so we expect the second
-          // separator to match.
-          if (!matched_comma) {
-            return nullptr;
-          }
-        } else if (matched_comma) {
-          if (IsRelativeColor()) {
-            return nullptr;
-          }
-          is_legacy_syntax_ = true;
-        }
       }
     }
 
+    // Validate that separators are consistent.
+    if (separator_is_comma[0] != separator_is_comma[1]) {
+      return nullptr;
+    }
+    // Legacy colors have commas separating their channels. This syntax is
+    // incompatible with CSSColor4 features like "none" or alpha with a slash.
+    is_legacy_syntax = separator_is_comma[0];
+
     // Parse alpha.
-    if (is_legacy_syntax_) {
+    if (is_legacy_syntax) {
+      // Relative colors can't use legacy syntax.
+      if (IsRelativeColor()) {
+        return nullptr;
+      }
       if (!Color::IsLegacyColorSpace(color_space_)) {
         return nullptr;
       }
@@ -637,7 +579,7 @@ CSSValue* ColorFunctionParser::ConsumeFunctionalSyntaxColor(
       }
     }
     if (has_alpha) {
-      if (!ConsumeAlpha(stream, context)) {
+      if (!ConsumeAlpha(stream, context, local_context, color_parser_context)) {
         return nullptr;
       }
     }
@@ -646,7 +588,7 @@ CSSValue* ColorFunctionParser::ConsumeFunctionalSyntaxColor(
       return nullptr;
     }
 
-    if (is_legacy_syntax_) {
+    if (is_legacy_syntax) {
       // "None" is not a part of the legacy syntax.
       if (has_none_) {
         return nullptr;
@@ -697,44 +639,34 @@ CSSValue* ColorFunctionParser::ConsumeFunctionalSyntaxColor(
   stream.ConsumeWhitespace();
 
   // For non-relative colors, resolve channel values at parse time.
-  // For relative colors:
-  // - (Legacy behavior) Resolve channel values at parse time if the origin
-  //   color is resolvable at parse time.
-  // - (WPT-compliant behavior) Always defer resolution until used-value time.
-  if (AllChannelsAreResolvable() &&
-      (!IsRelativeColor() ||
-       (origin_color_.has_value() &&
-        !RuntimeEnabledFeatures::CSSRelativeColorLateResolveAlwaysEnabled()))) {
+  // For relative colors, always defer resolution until used-value time.
+  std::optional<Color> resolved_color;
+  if (!IsRelativeColor() && AllChannelsAreResolvable()) {
     // Resolve channel values.
     std::array<std::optional<double>, 3> channels;
     for (int i = 0; i < 3; i++) {
       if (channel_types_[i] != ChannelType::kNone) {
-        channels[i] = ResolveColorChannel(
-            unresolved_channels_[i], channel_types_[i],
-            function_metadata_->channel_percentage[i], color_channel_map_);
+        channels[i] = ResolveColorChannelForNumericLiteral(
+            GetNumericLiteralValue(*unresolved_channels_[i]), channel_types_[i],
+            function_metadata_->channel_percentage[i]);
       }
     }
 
     std::optional<double> alpha = 1.0;
     if (has_alpha) {
       if (alpha_channel_type_ != ChannelType::kNone) {
-        alpha = ResolveAlpha(unresolved_alpha_, alpha_channel_type_,
-                             color_channel_map_);
+        alpha = ResolveAlphaForNumericLiteral(
+            GetNumericLiteralValue(*unresolved_alpha_), alpha_channel_type_);
       } else {
         alpha.reset();
       }
-    } else if (IsRelativeColor()) {
-      alpha = color_channel_map_.at(CSSValueID::kAlpha);
     }
 
-    MakePerColorSpaceAdjustments(IsRelativeColor(), is_legacy_syntax_,
+    MakePerColorSpaceAdjustments(/*is_relative_color=*/false, is_legacy_syntax,
                                  color_space_, channels, alpha);
 
     resolved_color = Color::FromColorSpace(color_space_, channels[0],
                                            channels[1], channels[2], alpha);
-    if (IsRelativeColor() && Color::IsLegacyColorSpace(color_space_)) {
-      resolved_color->ConvertToColorSpace(Color::ColorSpace::kSRGB);
-    }
   }
 
   if (IsRelativeColor()) {
@@ -744,9 +676,11 @@ CSSValue* ColorFunctionParser::ConsumeFunctionalSyntaxColor(
       case Color::ColorSpace::kSRGB:
       case Color::ColorSpace::kSRGBLinear:
       case Color::ColorSpace::kDisplayP3:
+      case Color::ColorSpace::kDisplayP3Linear:
       case Color::ColorSpace::kA98RGB:
       case Color::ColorSpace::kProPhotoRGB:
       case Color::ColorSpace::kRec2020:
+      case Color::ColorSpace::kRec2100Linear:
         context.Count(WebFeature::kCSSColor_SpaceRGB);
         if (resolved_color.has_value() && !IsInGamutRec2020(*resolved_color)) {
           context.Count(WebFeature::kCSSColor_SpaceRGB_outOfRec2020);

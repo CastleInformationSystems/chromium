@@ -7,9 +7,9 @@
 
 #include <memory>
 #include <optional>
+#include <variant>
 #include <vector>
 
-#include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
@@ -18,7 +18,7 @@
 #include "components/autofill/core/browser/foundations/autofill_driver.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/unique_ids.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
 namespace autofill::internal {
 
@@ -136,7 +136,8 @@ namespace autofill::internal {
 //    long as the renderer form is known to the FormForest).
 // 3. Call GetRendererFormsOfBrowserFields(browser_fields) only if
 //    `browser_fields` was previously returned by GetBrowserForm(), perhaps with
-//    different FormFieldData::value, FormFieldData::is_autofilled.
+//    different FormFieldData::value,
+//    FormFieldData::is_autofilled_according_to_renderer.
 //
 // For FormForest to be memory safe,
 // 1. UpdateTreeOfRendererForm() and GetRendererFormsOfBrowserFields() must only
@@ -212,7 +213,7 @@ class FormForest {
     // frame. When a parent form can Resolve() a child's FrameToken, it sets
     // itself as the parent of the child frame, even if no form in this frame
     // has been seen yet.
-    std::optional<FormGlobalId> parent_form = std::nullopt;
+    std::optional<FormGlobalId> parent_form;
     // Pointer to the frame's AutofillDriver. This may be null because an
     // empty FrameData is created when a parent form can Resolve() a child's
     // LocalFrameToken and no form from that child frame has been seen yet.
@@ -246,7 +247,7 @@ class FormForest {
     SecurityOptions(
         const url::Origin* main_origin,
         const url::Origin* triggered_origin,
-        const base::flat_map<FieldGlobalId, FieldType>* field_type_map);
+        const absl::flat_hash_map<FieldGlobalId, FieldType>* field_type_map);
 
     bool all_origins_are_trusted() const { return !main_origin_; }
     const url::Origin& main_origin() const { return *main_origin_; }
@@ -261,7 +262,7 @@ class FormForest {
     // The origin of the field from which Autofill was queried.
     const raw_ptr<const url::Origin> triggered_origin_ = nullptr;
     // Contains the field types of the fields in the browser form.
-    const raw_ptr<const base::flat_map<FieldGlobalId, FieldType>>
+    const raw_ptr<const absl::flat_hash_map<FieldGlobalId, FieldType>>
         field_type_map_ = nullptr;
   };
 
@@ -290,10 +291,10 @@ class FormForest {
   // (1) All origins are trusted (that's dangerous!).
   // (2) The field's origin is the triggered origin.
   // (3) The field's origin is the main origin, the field's type is
-  //     non-sensitive, and the policy-controlled feature shared-autofill is
-  //     enabled in the field's frame.
+  //     non-sensitive, and the policy-controlled feature "autofill" is enabled
+  //     in the field's frame.
   // (4) The triggered origin is the main origin and the policy-controlled
-  //     feature shared-autofill is enabled in the field's frame.
+  //     feature "autofill" is enabled in the field's frame.
   // (5) The field is in the same frame tree as the field on which Autofill was
   //     triggered.
   //
@@ -313,7 +314,7 @@ class FormForest {
   // expiration dates.
   //
   // The "allow" attribute of the <iframe> element controls whether the
-  // *policy-controlled feature shared-autofill* is enabled in a document
+  // *policy-controlled feature "autofill"* is enabled in a document
   // (see https://www.w3.org/TR/permissions-policy-1/).
   RendererForms GetRendererFormsOfBrowserFields(
       base::span<const FormFieldData> browser_fields,
@@ -389,7 +390,7 @@ class FormForest {
   // erased before its ancestors, since otherwise |frame_or_form| is
   // disconnected from its root already.
   void EraseReferencesTo(
-      absl::variant<LocalFrameToken, FormGlobalId> frame_or_form,
+      std::variant<LocalFrameToken, FormGlobalId> frame_or_form,
       base::flat_set<FormGlobalId>* forms_with_removed_fields);
 
   // Adds |renderer_form| and |driver| to the relevant tree, where |driver| must

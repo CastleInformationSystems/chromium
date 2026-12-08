@@ -5,12 +5,16 @@
 #include "chrome/browser/safe_browsing/cloud_content_scanning/cloud_binary_upload_service.h"
 
 #include <algorithm>
+#include <memory>
 
 #include "base/base64.h"
 #include "base/command_line.h"
+#include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/strings/strcat.h"
+#include "base/task/thread_pool.h"
+#include "build/build_config.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
-#include "chrome/browser/enterprise/connectors/analysis/content_analysis_features.h"
 #include "chrome/browser/enterprise/connectors/common.h"
 #include "chrome/browser/enterprise/connectors/connectors_service.h"
 #include "chrome/browser/enterprise/util/affiliation.h"
@@ -18,23 +22,29 @@
 #include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
 #include "chrome/browser/safe_browsing/advanced_protection_status_manager_factory.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/deep_scanning_utils.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/multipart_uploader.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/resumable_uploader.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "chromeos/components/mgs/managed_guest_session_utils.h"
+#include "components/enterprise/common/proto/connectors.pb.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/multipart_uploader.h"
+#include "components/enterprise/connectors/core/cloud_content_scanning/resumable_uploader.h"
+#include "components/enterprise/connectors/core/features.h"
+#include "components/enterprise/connectors/core/reporting_utils.h"
 #include "components/policy/core/common/management/management_service.h"
-#include "components/safe_browsing/content/browser/web_ui/safe_browsing_ui.h"
+#include "components/safe_browsing/content/browser/web_ui/web_ui_content_info_singleton.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safebrowsing_switches.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "net/http/http_status_code.h"
 
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chromeos/components/mgs/managed_guest_session_utils.h"
+#endif
+
 namespace safe_browsing {
 namespace {
 
-// TODO(crbug.com/40174400): Tweak this number to an "optimal" value.
-constexpr int kDefaultMaxParallelActiveRequests = 5;
+using ::enterprise_connectors::BinaryUploadRequest;
+using ::enterprise_connectors::GetBrowserPolicyConnector;
 
 constexpr base::TimeDelta kAuthTimeout = base::Seconds(10);
 constexpr base::TimeDelta kScanningTimeout = base::Minutes(5);
@@ -148,12 +158,12 @@ net::NetworkTrafficAnnotationTag GetTrafficAnnotationTag(bool is_app) {
   }
 }
 
-bool CanUseAccessToken(const BinaryUploadService::Request& request,
-                       Profile* profile) {
+bool CanUseAccessToken(const BinaryUploadRequest& request, Profile* profile) {
   DCHECK(profile);
   // Consumer requests never need to use the access token.
-  if (IsConsumerScanRequest(request))
+  if (IsConsumerScanRequest(request)) {
     return false;
+  }
 
   // Allow the access token to be used on unmanaged devices, but not on
   // managed devices that aren't affiliated.
@@ -173,62 +183,45 @@ bool CanUseAccessToken(const BinaryUploadService::Request& request,
   return request.per_profile_request();
 }
 
-bool IgnoreErrorResultForResumableUpload(BinaryUploadService::Request* request,
-                                         BinaryUploadService::Result result) {
+bool IgnoreErrorResultForResumableUpload(
+    BinaryUploadRequest* request,
+    enterprise_connectors::ScanRequestUploadResult result) {
   return enterprise_connectors::IsResumableUpload(*request) &&
-         (result == BinaryUploadService::Result::FILE_TOO_LARGE ||
-          result == BinaryUploadService::Result::FILE_ENCRYPTED);
+         (result ==
+              enterprise_connectors::ScanRequestUploadResult ::kFileTooLarge ||
+          result ==
+              enterprise_connectors::ScanRequestUploadResult ::kFileEncrypted);
 }
 
 }  // namespace
 
 // static
 size_t CloudBinaryUploadService::GetParallelActiveRequestsMax() {
-  base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-  if (command_line->HasSwitch(switches::kWpMaxParallelActiveRequests)) {
-    int parsed_max;
-    if (base::StringToInt(command_line->GetSwitchValueASCII(
-                              switches::kWpMaxParallelActiveRequests),
-                          &parsed_max) &&
-        parsed_max > 0) {
-      return parsed_max;
-    } else {
-      LOG(ERROR) << "wp-max-parallel-active-requests had invalid value";
-    }
+  size_t experiment_max =
+      enterprise_connectors::kParallelContentAnalysisRequestCountMax.Get();
+  if (experiment_max > 0) {
+    return experiment_max;
   }
 
-  return kDefaultMaxParallelActiveRequests;
+  return enterprise_connectors::kDefaultMaxParallelActiveRequests;
 }
 
 CloudBinaryUploadService::CloudBinaryUploadService(Profile* profile)
     : url_loader_factory_(profile->GetURLLoaderFactory()),
       profile_(profile),
-      weakptr_factory_(this) {
-  // Only initialize binary_fcm_service_ if the experiment is off.
-  if (!enterprise_connectors::IsStopRegisterFcmEnabled()) {
-    binary_fcm_service_ = BinaryFCMService::Create(profile);
-  }
-}
+      weakptr_factory_(this) {}
 
 CloudBinaryUploadService::CloudBinaryUploadService(
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
-    Profile* profile,
-    std::unique_ptr<BinaryFCMService> binary_fcm_service)
+    Profile* profile)
     : url_loader_factory_(url_loader_factory),
       profile_(profile),
-      weakptr_factory_(this) {
-  {
-    // Only initialize binary_fcm_service_ if the experiment is off.
-    if (!enterprise_connectors::IsStopRegisterFcmEnabled()) {
-      binary_fcm_service_ = std::move(binary_fcm_service);
-    }
-  }
-}
+      weakptr_factory_(this) {}
 
 CloudBinaryUploadService::~CloudBinaryUploadService() = default;
 
 void CloudBinaryUploadService::MaybeUploadForDeepScanning(
-    std::unique_ptr<CloudBinaryUploadService::Request> request) {
+    std::unique_ptr<BinaryUploadRequest> request) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
   if (IsConsumerScanRequest(*request)) {
@@ -240,9 +233,11 @@ void CloudBinaryUploadService::MaybeUploadForDeepScanning(
     const bool is_enhanced_protection =
         profile_ && IsEnhancedProtectionEnabled(*profile_->GetPrefs());
 
-    const Result is_deep_scan_authorized =
-        is_advanced_protection || is_enhanced_protection ? Result::SUCCESS
-                                                         : Result::UNAUTHORIZED;
+    const enterprise_connectors::ScanRequestUploadResult
+        is_deep_scan_authorized =
+            is_advanced_protection || is_enhanced_protection
+                ? enterprise_connectors::ScanRequestUploadResult::kSuccess
+                : enterprise_connectors::ScanRequestUploadResult::kUnauthorized;
     MaybeUploadForDeepScanningCallback(
         std::move(request),
         /*auth_check_result=*/is_deep_scan_authorized);
@@ -255,15 +250,18 @@ void CloudBinaryUploadService::MaybeUploadForDeepScanning(
   TokenAndConnector token_and_connector = {dm_token, connector};
 
   if (dm_token.empty()) {
-    MaybeUploadForDeepScanningCallback(std::move(request),
-                                       /*authorized*/ Result::UNAUTHORIZED);
+    MaybeUploadForDeepScanningCallback(
+        std::move(request),
+        /*authorized*/ enterprise_connectors::ScanRequestUploadResult::
+            kUnauthorized);
     return;
   }
 
   // Validate if `token_and_connector` is authorized to upload data if this is
   // the first time or the previous check failed.
   if (!can_upload_enterprise_data_.contains(token_and_connector) ||
-      can_upload_enterprise_data_[token_and_connector] != Result::SUCCESS) {
+      can_upload_enterprise_data_[token_and_connector] !=
+          enterprise_connectors::ScanRequestUploadResult::kSuccess) {
     // Get data from `request` before calling `IsAuthorized` since it is about
     // to move.
     GURL url = request->GetUrlWithParams();
@@ -281,28 +279,29 @@ void CloudBinaryUploadService::MaybeUploadForDeepScanning(
       std::move(request), can_upload_enterprise_data_[token_and_connector]);
 }
 
-void CloudBinaryUploadService::MaybeAcknowledge(std::unique_ptr<Ack> ack) {
+void CloudBinaryUploadService::MaybeAcknowledge(
+    std::unique_ptr<enterprise_connectors::BinaryUploadAck> ack) {
   // Nothing to do for cloud upload service.
 }
 
 void CloudBinaryUploadService::MaybeCancelRequests(
-    std::unique_ptr<CancelRequests> cancel) {
+    std::unique_ptr<enterprise_connectors::BinaryUploadCancelRequests> cancel) {
   // Nothing to do for cloud upload service.
   // TODO(crbug.com/40242713): Might consider canceling requests in
   // `request_queue_`.
 }
 
-base::WeakPtr<BinaryUploadService> CloudBinaryUploadService::AsWeakPtr() {
+base::WeakPtr<enterprise_connectors::BinaryUploadService>
+CloudBinaryUploadService::AsWeakPtr() {
   return weakptr_factory_.GetWeakPtr();
 }
 
 void CloudBinaryUploadService::MaybeUploadForDeepScanningCallback(
-    std::unique_ptr<CloudBinaryUploadService::Request> request,
-    Result auth_check_result) {
+    std::unique_ptr<BinaryUploadRequest> request,
+    enterprise_connectors::ScanRequestUploadResult auth_check_result) {
   // Ignore the request if the browser cannot upload data.
-  if (auth_check_result != Result::SUCCESS) {
-    // TODO(crbug.com/40660637): Add extra logic to handle UX for non-authorized
-    // users.
+  if (auth_check_result !=
+      enterprise_connectors::ScanRequestUploadResult::kSuccess) {
     request->FinishRequest(auth_check_result,
                            enterprise_connectors::ContentAnalysisResponse());
     return;
@@ -311,19 +310,20 @@ void CloudBinaryUploadService::MaybeUploadForDeepScanningCallback(
 }
 
 void CloudBinaryUploadService::QueueForDeepScanning(
-    std::unique_ptr<CloudBinaryUploadService::Request> request) {
-  if (active_requests_.size() >= GetParallelActiveRequestsMax())
+    std::unique_ptr<BinaryUploadRequest> request) {
+  if (active_requests_.size() >= GetParallelActiveRequestsMax()) {
     request_queue_.push(std::move(request));
-  else
+  } else {
     UploadForDeepScanning(std::move(request));
+  }
 }
 
 void CloudBinaryUploadService::UploadForDeepScanning(
-    std::unique_ptr<Request> request) {
+    std::unique_ptr<BinaryUploadRequest> request) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
-  Request* raw_request = request.get();
-  Request::Id id = request_id_generator_.GenerateNextId();
+  BinaryUploadRequest* raw_request = request.get();
+  BinaryUploadRequest::Id id = request_id_generator_.GenerateNextId();
   request->set_id(id);
   request->StartRequest();
   active_requests_[id] = std::move(request);
@@ -332,42 +332,31 @@ void CloudBinaryUploadService::UploadForDeepScanning(
   std::string token = raw_request->SetRandomRequestToken();
   active_tokens_[id] = token;
 
-  MaybeConnectToFCM(id);
+  PrepareRequestForUpload(id);
 }
 
-void CloudBinaryUploadService::MaybeConnectToFCM(Request::Id request_id) {
-  Request* request = GetRequest(request_id);
+void CloudBinaryUploadService::PrepareRequestForUpload(
+    BinaryUploadRequest::Id request_id) {
+  BinaryUploadRequest* request = GetRequest(request_id);
   if (!request) {
     return;
   }
 
-  bool is_auth_request = request->IsAuthRequest();
-  // Auth requests and paste requests are never going to need waiting for an
-  // async response, so don't bother getting a token from `binary_fcm_service_`.
-  if (is_auth_request) {
+  if (request->IsAuthRequest()) {
     request->GetRequestData(
         base::BindOnce(&CloudBinaryUploadService::OnGetRequestData,
                        weakptr_factory_.GetWeakPtr(), request_id));
-  } else if (request->analysis_connector() ==
-             enterprise_connectors::AnalysisConnector::BULK_DATA_ENTRY) {
-    MaybeGetAccessToken(request_id);
-  } else if (!binary_fcm_service_ || !binary_fcm_service_->Connected()) {
-    // If the `binary_fcm_service_` instance is not connected, proceeds to the
-    // next step.
-    MaybeGetAccessToken(request_id);
-  } else {
-    binary_fcm_service_->SetCallbackForToken(
-        request->request_token(),
-        base::BindRepeating(&CloudBinaryUploadService::OnGetResponse,
-                            weakptr_factory_.GetWeakPtr(), request_id));
-    binary_fcm_service_->GetInstanceID(
-        base::BindOnce(&CloudBinaryUploadService::OnGetInstanceID,
+  } else if (!IsConsumerScanRequest(*request)) {
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&::enterprise_connectors::GetLocalIpAddresses),
+        base::BindOnce(&CloudBinaryUploadService::OnIpAddressesFetched,
                        weakptr_factory_.GetWeakPtr(), request_id));
+  } else {
+    MaybeGetAccessToken(request_id);
   }
 
-  // `request` might have been destroyed by:
-  // - `OnGetRequestData` or
-  // - `OnGetInstanceID`.
+  // `request` might have been destroyed by `OnGetRequestData`
   request = GetRequest(request_id);
   if (!request) {
     return;
@@ -375,34 +364,16 @@ void CloudBinaryUploadService::MaybeConnectToFCM(Request::Id request_id) {
 
   active_timers_[request_id] = std::make_unique<base::OneShotTimer>();
   active_timers_[request_id]->Start(
-      FROM_HERE, is_auth_request ? kAuthTimeout : kScanningTimeout,
+      FROM_HERE, request->IsAuthRequest() ? kAuthTimeout : kScanningTimeout,
       base::BindOnce(&CloudBinaryUploadService::FinishIfActive,
-                     weakptr_factory_.GetWeakPtr(), request_id, Result::TIMEOUT,
+                     weakptr_factory_.GetWeakPtr(), request_id,
+                     enterprise_connectors::ScanRequestUploadResult::kTimeout,
                      enterprise_connectors::ContentAnalysisResponse()));
 }
 
-void CloudBinaryUploadService::OnGetInstanceID(Request::Id request_id,
-                                               const std::string& instance_id) {
-  Request* request = GetRequest(request_id);
-  if (!request) {
-    return;
-  }
-
-  if (instance_id != BinaryFCMService::kInvalidId) {
-    request->set_fcm_token(instance_id);
-
-    // Record FCM token fetching duration only if it is successful.
-    base::UmaHistogramCustomTimes(
-        "SafeBrowsingBinaryUploadRequest.TimeToGetFCMToken",
-        base::TimeTicks::Now() - start_times_[request_id],
-        base::Milliseconds(1), base::Minutes(6), 50);
-  }
-
-  MaybeGetAccessToken(request_id);
-}
-
-void CloudBinaryUploadService::MaybeGetAccessToken(Request::Id request_id) {
-  Request* request = GetRequest(request_id);
+void CloudBinaryUploadService::MaybeGetAccessToken(
+    BinaryUploadRequest::Id request_id) {
+  BinaryUploadRequest* request = GetRequest(request_id);
   if (!request) {
     return;
   }
@@ -424,9 +395,9 @@ void CloudBinaryUploadService::MaybeGetAccessToken(Request::Id request_id) {
 }
 
 void CloudBinaryUploadService::OnGetAccessToken(
-    Request::Id request_id,
+    BinaryUploadRequest::Id request_id,
     const std::string& access_token) {
-  Request* request = GetRequest(request_id);
+  BinaryUploadRequest* request = GetRequest(request_id);
   if (!request) {
     return;
   }
@@ -437,33 +408,59 @@ void CloudBinaryUploadService::OnGetAccessToken(
                      weakptr_factory_.GetWeakPtr(), request_id));
 }
 
-void CloudBinaryUploadService::OnGetRequestData(Request::Id request_id,
-                                                Result result,
-                                                Request::Data data) {
-  Request* request = GetRequest(request_id);
+void CloudBinaryUploadService::OnIpAddressesFetched(
+    BinaryUploadRequest::Id request_id,
+    std::vector<std::string> ip_addresses) {
+  BinaryUploadRequest* request = GetRequest(request_id);
   if (!request) {
     return;
   }
 
-  if (result != Result::SUCCESS) {
+  for (const auto& ip_address : ip_addresses) {
+    request->add_local_ips(ip_address);
+  }
+
+  MaybeGetAccessToken(request_id);
+}
+
+void CloudBinaryUploadService::OnGetRequestData(
+    BinaryUploadRequest::Id request_id,
+    enterprise_connectors::ScanRequestUploadResult result,
+    BinaryUploadRequest::Data data) {
+  BinaryUploadRequest* request = GetRequest(request_id);
+  if (!request) {
+    return;
+  }
+
+  if (result != enterprise_connectors::ScanRequestUploadResult::kSuccess) {
     if (!IgnoreErrorResultForResumableUpload(request, result)) {
       FinishAndCleanupRequest(request, result,
                               enterprise_connectors::ContentAnalysisResponse());
       return;
     }
 
-    // If the error is not unrecoverable, chrome can attempt to sent the
-    // file contents to the content analysis service.  Let the service know that
-    // a metadata-only analysis is required.
-    request->set_require_metadata_verdict(true);
+    // If the file is encrypted, let the service know that the file is
+    // encrypted.
+    if (result ==
+        enterprise_connectors::ScanRequestUploadResult::kFileEncrypted) {
+      request->set_is_content_encrypted(true);
+    }
+    if (result ==
+        enterprise_connectors::ScanRequestUploadResult::kFileTooLarge) {
+      request->set_is_content_too_large(true);
+    }
   }
+
+  request->set_should_skip_malware_scan(
+      data.size > BinaryUploadService::kMaxUploadSizeBytes);
 
   if (!request->IsAuthRequest() && data.size == 0) {
     // A size of 0 implies an edge case like an empty file being uploaded. In
     // such a case, the file doesn't need to scan so the request can simply
     // finish early.
-    FinishAndCleanupRequest(request, Result::SUCCESS,
-                            enterprise_connectors::ContentAnalysisResponse());
+    FinishAndCleanupRequest(
+        request, enterprise_connectors::ScanRequestUploadResult::kSuccess,
+        enterprise_connectors::ContentAnalysisResponse());
     return;
   }
 
@@ -472,30 +469,66 @@ void CloudBinaryUploadService::OnGetRequestData(Request::Id request_id,
   metadata = base::Base64Encode(metadata);
 
   GURL url = request->GetUrlWithParams();
-  if (!url.is_valid())
+  if (!url.is_valid()) {
     url = GetUploadUrl(IsConsumerScanRequest(*request));
+  }
   net::NetworkTrafficAnnotationTag traffic_annotation =
       GetTrafficAnnotationTag(IsConsumerScanRequest(*request));
   std::string histogram_suffix =
       IsConsumerScanRequest(*request) ? "ConsumerUpload" : "EnterpriseUpload";
   auto callback = base::BindOnce(&CloudBinaryUploadService::OnUploadComplete,
                                  weakptr_factory_.GetWeakPtr(), request_id);
-  std::unique_ptr<ConnectorUploadRequest> upload_request;
-  if (request->IsAuthRequest() || !data.contents.empty()) {
+  auto verdict_received_callback =
+      base::BindOnce(&CloudBinaryUploadService::OnGetContentAnalysisResponse,
+                     weakptr_factory_.GetWeakPtr(), request_id);
+  auto content_uploaded_callback =
+      base::BindOnce(&CloudBinaryUploadService::OnContentUploaded,
+                     weakptr_factory_.GetWeakPtr(), request_id);
+  std::unique_ptr<enterprise_connectors::ConnectorUploadRequest> upload_request;
+  // The downloaded file will not be available for deep scan upload due to the
+  // newly introduced download obfuscation step. We must wait for deobfuscation
+  // to complete before uploading, which is guaranteed under the pre-async
+  // upload behaviour.
+  bool force_sync_upload =
+      request->analysis_connector() == enterprise_connectors::FILE_DOWNLOADED;
+  if (request->IsAuthRequest()) {
     upload_request = MultipartUploadRequest::CreateStringRequest(
         url_loader_factory_, url, metadata, data.contents, histogram_suffix,
-        std::move(traffic_annotation), std::move(callback));
+        std::move(traffic_annotation), std::move(callback),
+        content::GetUIThreadTaskRunner({}));
+  } else if (!data.contents.empty()) {
+    upload_request =
+        (enterprise_connectors::IsResumableUpload(*request) &&
+         base::FeatureList::IsEnabled(
+             enterprise_connectors::kDlpScanPastedImages))
+            ? ResumableUploadRequest::CreateStringRequest(
+                  url_loader_factory_, url, metadata, data.contents,
+                  request->image_paste()
+                      ? enterprise_connectors::ConnectorUploadRequest::IMAGE
+                      : enterprise_connectors::ConnectorUploadRequest::STRING,
+                  histogram_suffix, std::move(traffic_annotation),
+                  std::move(verdict_received_callback),
+                  std::move(content_uploaded_callback), force_sync_upload,
+                  content::GetUIThreadTaskRunner({}))
+            : MultipartUploadRequest::CreateStringRequest(
+                  url_loader_factory_, url, metadata, data.contents,
+                  histogram_suffix, std::move(traffic_annotation),
+                  std::move(callback), content::GetUIThreadTaskRunner({}));
   } else if (!data.path.empty()) {
     upload_request =
         enterprise_connectors::IsResumableUpload(*request)
             ? ResumableUploadRequest::CreateFileRequest(
                   url_loader_factory_, url, metadata, result, data.path,
                   data.size, data.is_obfuscated, histogram_suffix,
-                  std::move(traffic_annotation), std::move(callback))
+                  std::move(traffic_annotation),
+                  std::move(verdict_received_callback),
+                  std::move(content_uploaded_callback), force_sync_upload,
+                  content::GetUIThreadTaskRunner({}))
             : MultipartUploadRequest::CreateFileRequest(
                   url_loader_factory_, url, metadata, data.path, data.size,
                   data.is_obfuscated, histogram_suffix,
-                  std::move(traffic_annotation), std::move(callback));
+                  std::move(traffic_annotation), std::move(callback),
+                  content::GetUIThreadTaskRunner({}));
 
   } else if (data.page.IsValid()) {
     upload_request =
@@ -503,17 +536,22 @@ void CloudBinaryUploadService::OnGetRequestData(Request::Id request_id,
             ? ResumableUploadRequest::CreatePageRequest(
                   url_loader_factory_, url, metadata, result,
                   std::move(data.page), histogram_suffix,
-                  std::move(traffic_annotation), std::move(callback))
+                  std::move(traffic_annotation),
+                  std::move(verdict_received_callback),
+                  std::move(content_uploaded_callback), force_sync_upload,
+                  content::GetUIThreadTaskRunner({}))
             : MultipartUploadRequest::CreatePageRequest(
                   url_loader_factory_, url, metadata, std::move(data.page),
                   histogram_suffix, std::move(traffic_annotation),
-                  std::move(callback));
+                  std::move(callback), content::GetUIThreadTaskRunner({}));
   } else {
     NOTREACHED();
   }
+  // TODO(b/485578457): Add test validation to check that the
+  // `access_token` is indeed set for the `upload_request`.
   upload_request->set_access_token(request->access_token());
 
-  WebUIInfoSingleton::GetInstance()->AddToDeepScanRequests(
+  WebUIContentInfoSingleton::GetInstance()->AddToDeepScanRequests(
       request->per_profile_request(), request->access_token(),
       upload_request->GetUploadInfo(), url.spec(),
       request->content_analysis_request());
@@ -525,37 +563,58 @@ void CloudBinaryUploadService::OnGetRequestData(Request::Id request_id,
 }
 
 void CloudBinaryUploadService::OnUploadComplete(
-    Request::Id request_id,
+    BinaryUploadRequest::Id request_id,
     bool success,
     int http_status,
     const std::string& response_data) {
-  Request* request = GetRequest(request_id);
+  OnGetContentAnalysisResponse(request_id, success, http_status, response_data);
+  OnContentUploaded(request_id);
+}
+
+void CloudBinaryUploadService::OnContentUploaded(
+    BinaryUploadRequest::Id request_id) {
+  if (BinaryUploadRequest* request = GetRequest(request_id); request) {
+    CleanupRequest(request);
+  }
+}
+
+void CloudBinaryUploadService::OnGetContentAnalysisResponse(
+    BinaryUploadRequest::Id request_id,
+    bool success,
+    int http_status,
+    const std::string& response_data) {
+  BinaryUploadRequest* request = GetRequest(request_id);
   if (!request) {
     return;
   }
 
   if (http_status == net::HTTP_UNAUTHORIZED) {
-    FinishAndCleanupRequest(request, Result::UNAUTHORIZED,
-                            enterprise_connectors::ContentAnalysisResponse());
+    FinishRequest(request,
+                  enterprise_connectors::ScanRequestUploadResult::kUnauthorized,
+                  enterprise_connectors::ContentAnalysisResponse());
     return;
   }
 
   if (http_status == net::HTTP_TOO_MANY_REQUESTS) {
-    FinishAndCleanupRequest(request, Result::TOO_MANY_REQUESTS,
-                            enterprise_connectors::ContentAnalysisResponse());
+    FinishRequest(
+        request,
+        enterprise_connectors::ScanRequestUploadResult::kTooManyRequests,
+        enterprise_connectors::ContentAnalysisResponse());
     return;
   }
 
   if (!success) {
-    FinishAndCleanupRequest(request, Result::UPLOAD_FAILURE,
-                            enterprise_connectors::ContentAnalysisResponse());
+    FinishRequest(
+        request, enterprise_connectors::ScanRequestUploadResult::kUploadFailure,
+        enterprise_connectors::ContentAnalysisResponse());
     return;
   }
 
   enterprise_connectors::ContentAnalysisResponse response;
   if (!response.ParseFromString(response_data)) {
-    FinishAndCleanupRequest(request, Result::UPLOAD_FAILURE,
-                            enterprise_connectors::ContentAnalysisResponse());
+    FinishRequest(
+        request, enterprise_connectors::ScanRequestUploadResult::kUploadFailure,
+        enterprise_connectors::ContentAnalysisResponse());
     return;
   }
 
@@ -565,16 +624,16 @@ void CloudBinaryUploadService::OnUploadComplete(
 }
 
 void CloudBinaryUploadService::OnGetResponse(
-    Request::Id request_id,
+    BinaryUploadRequest::Id request_id,
     enterprise_connectors::ContentAnalysisResponse response) {
-  Request* request = GetRequest(request_id);
+  BinaryUploadRequest* request = GetRequest(request_id);
   if (!request) {
     return;
   }
 
   for (const auto& result : response.results()) {
     if (result.has_tag() && !result.tag().empty()) {
-      DVLOG(1) << "Request " << request->request_token()
+      DVLOG(1) << "BinaryUploadRequest " << request->request_token()
                << " finished scanning tag <" << result.tag() << ">";
       received_connector_results_[request_id][result.tag()] = result;
     }
@@ -583,15 +642,10 @@ void CloudBinaryUploadService::OnGetResponse(
   MaybeFinishRequest(request_id);
 }
 
-void CloudBinaryUploadService::MaybeFinishRequest(Request::Id request_id) {
-  Request* request = GetRequest(request_id);
+void CloudBinaryUploadService::MaybeFinishRequest(
+    BinaryUploadRequest::Id request_id) {
+  BinaryUploadRequest* request = GetRequest(request_id);
   if (!request) {
-    return;
-  }
-
-  bool response_is_complete = ResponseIsComplete(request_id);
-  // Only wait for incomplete requests that have fcm token.
-  if (!response_is_complete && !request->fcm_notification_token().empty()) {
     return;
   }
 
@@ -602,34 +656,43 @@ void CloudBinaryUploadService::MaybeFinishRequest(Request::Id request_id) {
     *response.add_results() = std::move(tag_and_result.second);
   }
 
-  // Set `result` to be unknown, if the request is terminated with incomplete
+  // Set `result` to be INCOMPLETE_RESPONSE, if the request is terminated with incomplete
   // response.
-  Result result =
-      response_is_complete ? Result::SUCCESS : Result::INCOMPLETE_RESPONSE;
-  FinishAndCleanupRequest(request, result, std::move(response));
+  enterprise_connectors::ScanRequestUploadResult result =
+      enterprise_connectors::ScanRequestUploadResult::kSuccess;
+  if (!ResponseIsComplete(request_id)) {
+    result =
+        enterprise_connectors::ScanRequestUploadResult::kIncompleteResponse;
+  } else if (request->is_content_too_large()) {
+    result = enterprise_connectors::ScanRequestUploadResult::kFileTooLarge;
+  } else if (request->is_content_encrypted()) {
+    result = enterprise_connectors::ScanRequestUploadResult::kFileEncrypted;
+  }
+
+  FinishRequest(request, result, std::move(response));
 }
 
 void CloudBinaryUploadService::FinishIfActive(
-    Request::Id request_id,
-    Result result,
+    BinaryUploadRequest::Id request_id,
+    enterprise_connectors::ScanRequestUploadResult result,
     enterprise_connectors::ContentAnalysisResponse response) {
-  Request* request = GetRequest(request_id);
+  BinaryUploadRequest* request = GetRequest(request_id);
   if (request) {
     FinishAndCleanupRequest(request, result, response);
   }
 }
 
 void CloudBinaryUploadService::FinishAndCleanupRequest(
-    Request* request,
-    Result result,
+    BinaryUploadRequest* request,
+    enterprise_connectors::ScanRequestUploadResult result,
     enterprise_connectors::ContentAnalysisResponse response) {
   FinishRequest(request, result, response);
   CleanupRequest(request);
 }
 
 void CloudBinaryUploadService::FinishRequest(
-    Request* request,
-    Result result,
+    BinaryUploadRequest* request,
+    enterprise_connectors::ScanRequestUploadResult result,
     enterprise_connectors::ContentAnalysisResponse response) {
   RecordRequestMetrics(request->id(), result, response);
   std::string upload_info = "None";
@@ -639,75 +702,36 @@ void CloudBinaryUploadService::FinishRequest(
 
   // We add the request here in case we never actually uploaded anything, so
   // it wasn't added in OnGetRequestData
-  WebUIInfoSingleton::GetInstance()->AddToDeepScanRequests(
+  WebUIContentInfoSingleton::GetInstance()->AddToDeepScanRequests(
       request->per_profile_request(), request->access_token(), upload_info,
       request->GetUrlWithParams().spec(), request->content_analysis_request());
-  WebUIInfoSingleton::GetInstance()->AddToDeepScanResponses(
-      active_tokens_[request->id()], ResultToString(result), response);
+  WebUIContentInfoSingleton::GetInstance()->AddToDeepScanResponses(
+      active_tokens_[request->id()],
+      enterprise_connectors::ScanRequestUploadResultToString(result), response);
 
   request->FinishRequest(result, response);
 }
 
-void CloudBinaryUploadService::CleanupRequest(Request* request) {
-  std::string instance_id = request->fcm_notification_token();
-  Request::Id request_id = request->id();
+void CloudBinaryUploadService::CleanupRequest(BinaryUploadRequest* request) {
+  BinaryUploadRequest::Id request_id = request->id();
   std::string dm_token = request->device_token();
   auto connector = request->analysis_connector();
   active_requests_.erase(request_id);
   active_timers_.erase(request_id);
   active_uploads_.erase(request_id);
   received_connector_results_.erase(request_id);
+  active_tokens_.erase(request_id);
 
-  auto token_it = active_tokens_.find(request_id);
-  if (binary_fcm_service_ && token_it != active_tokens_.end())
-    binary_fcm_service_->ClearCallbackForToken(token_it->second);
-
-  if (binary_fcm_service_ && instance_id != BinaryFCMService::kInvalidId) {
-    // The BinaryFCMService will handle all recoverable errors. In case of
-    // unrecoverable error, there's nothing we can do here.
-    binary_fcm_service_->UnregisterInstanceID(
-        instance_id,
-        base::BindOnce(
-            &CloudBinaryUploadService::InstanceIDUnregisteredCallback,
-            weakptr_factory_.GetWeakPtr(), dm_token, connector));
-  } else {
-    // `binary_fcm_service_` can be null in tests and `instance_id` can be
-    // invalid if getting an FCM token failed, timed out or for an auth request.
-    // InstanceIDUnregisteredCallback should be called anyway so the requests
-    // waiting on authentication can complete.
-    InstanceIDUnregisteredCallback(dm_token, connector, true);
-  }
-
-  // Re-obtain `token_it` as auth requests calls to
-  // InstanceIDUnregisteredCallback can result in new requests that invalidate
-  // the iterator.
-  token_it = active_tokens_.find(request_id);
-  if (token_it != active_tokens_.end()) {
-    active_tokens_.erase(token_it);
-  }
+  MaybeRunAuthorizationCallbacks(dm_token, connector);
 
   // Now that a request has been cleaned up, we can try to allocate resources
   // for queued uploads.
   PopRequestQueue();
 }
 
-void CloudBinaryUploadService::InstanceIDUnregisteredCallback(
-    const std::string& dm_token,
-    enterprise_connectors::AnalysisConnector connector,
-    bool) {
-  TokenAndConnector token_and_connector = {dm_token, connector};
-  // Calling RunAuthorizationCallbacks after the instance ID of the initial
-  // authentication is unregistered avoids registration/unregistration conflicts
-  // with normal requests.
-  if (authorization_callbacks_.contains(token_and_connector) &&
-      !authorization_callbacks_[token_and_connector].empty() &&
-      can_upload_enterprise_data_.contains(token_and_connector)) {
-    RunAuthorizationCallbacks(dm_token, connector);
-  }
-}
-
-void CloudBinaryUploadService::RecordRequestMetrics(Request::Id request_id,
-                                                    Result result) {
+void CloudBinaryUploadService::RecordRequestMetrics(
+    BinaryUploadRequest::Id request_id,
+    enterprise_connectors::ScanRequestUploadResult result) {
   base::UmaHistogramEnumeration("SafeBrowsingBinaryUploadRequest.Result",
                                 result);
 
@@ -716,7 +740,7 @@ void CloudBinaryUploadService::RecordRequestMetrics(Request::Id request_id,
                                 duration, base::Milliseconds(1),
                                 base::Minutes(6), 50);
 
-  Request* request = GetRequest(request_id);
+  BinaryUploadRequest* request = GetRequest(request_id);
   if (request && !IsConsumerScanRequest(*request)) {
     std::string request_type;
     switch (request->analysis_connector()) {
@@ -758,8 +782,8 @@ void CloudBinaryUploadService::RecordRequestMetrics(Request::Id request_id,
 }
 
 void CloudBinaryUploadService::RecordRequestMetrics(
-    Request::Id request_id,
-    Result result,
+    BinaryUploadRequest::Id request_id,
+    enterprise_connectors::ScanRequestUploadResult result,
     const enterprise_connectors::ContentAnalysisResponse& response) {
   RecordRequestMetrics(request_id, result);
   for (const auto& response_result : response.results()) {
@@ -778,28 +802,29 @@ void CloudBinaryUploadService::RecordRequestMetrics(
   }
 }
 
-bool CloudBinaryUploadService::ResponseIsComplete(Request::Id request_id) {
-  Request* request = GetRequest(request_id);
+bool CloudBinaryUploadService::ResponseIsComplete(
+    BinaryUploadRequest::Id request_id) {
+  BinaryUploadRequest* request = GetRequest(request_id);
   if (!request) {
     return false;
   }
 
-  bool response_is_complete = true;
   for (const std::string& tag : request->content_analysis_request().tags()) {
+    if (tag == enterprise_connectors::kMalwareTag &&
+        request->should_skip_malware_scan()) {
+      // If the content is too large, we don't do a malware scan.
+      continue;
+    }
     if (received_connector_results_[request_id].count(tag) == 0) {
-      response_is_complete = false;
-      if (!request->fcm_notification_token().empty()) {
-        DVLOG(1) << "Request " << request->request_token()
-                 << " is waiting for <" << tag << "> scanning to complete.";
-      }
+      return false;
     }
   }
 
-  return response_is_complete;
+  return true;
 }
 
-BinaryUploadService::Request* CloudBinaryUploadService::GetRequest(
-    Request::Id request_id) {
+BinaryUploadRequest* CloudBinaryUploadService::GetRequest(
+    BinaryUploadRequest::Id request_id) {
   auto it = active_requests_.find(request_id);
   if (it != active_requests_.end()) {
     return it->second.get();
@@ -808,30 +833,31 @@ BinaryUploadService::Request* CloudBinaryUploadService::GetRequest(
   return nullptr;
 }
 
-class ValidateDataUploadRequest : public CloudBinaryUploadService::Request {
+class ValidateDataUploadRequest : public BinaryUploadRequest {
  public:
   ValidateDataUploadRequest(
-      CloudBinaryUploadService::ContentAnalysisCallback callback,
+      BinaryUploadRequest::ContentAnalysisCallback callback,
       enterprise_connectors::CloudAnalysisSettings settings)
-      : CloudBinaryUploadService::Request(
-            std::move(callback),
-            enterprise_connectors::CloudOrLocalAnalysisSettings(
-                std::move(settings))) {}
+      : BinaryUploadRequest(std::move(callback),
+                            enterprise_connectors::CloudOrLocalAnalysisSettings(
+                                std::move(settings)),
+                            base::BindRepeating(&GetBrowserPolicyConnector)) {}
   ValidateDataUploadRequest(const ValidateDataUploadRequest&) = delete;
   ValidateDataUploadRequest& operator=(const ValidateDataUploadRequest&) =
       delete;
   ~ValidateDataUploadRequest() override = default;
 
  private:
-  // CloudBinaryUploadService::Request implementation.
+  // BinaryUploadRequest implementation.
   void GetRequestData(DataCallback callback) override;
 
   bool IsAuthRequest() const override;
 };
 
 inline void ValidateDataUploadRequest::GetRequestData(DataCallback callback) {
-  std::move(callback).Run(CloudBinaryUploadService::Result::SUCCESS,
-                          CloudBinaryUploadService::Request::Data());
+  std::move(callback).Run(
+      enterprise_connectors::ScanRequestUploadResult::kSuccess,
+      BinaryUploadRequest::Data());
 }
 
 bool ValidateDataUploadRequest::IsAuthRequest() const {
@@ -857,10 +883,15 @@ void CloudBinaryUploadService::IsAuthorized(
   // Validate if `token_and_connector` is authorized to upload data if this is
   // the first time or the previous check failed.
   if (!can_upload_enterprise_data_.contains(token_and_connector) ||
-      can_upload_enterprise_data_[token_and_connector] != Result::SUCCESS) {
+      can_upload_enterprise_data_[token_and_connector] !=
+          enterprise_connectors::ScanRequestUploadResult::kSuccess) {
     // Send a request to check if the browser can upload data.
-    authorization_callbacks_[token_and_connector].push_back(
-        std::move(callback));
+    auto [iter, inserted] = authorization_callbacks_.try_emplace(
+        token_and_connector,
+        std::make_unique<base::OnceCallbackList<void(
+            enterprise_connectors::ScanRequestUploadResult)>>());
+    iter->second->AddUnsafe(std::move(callback));
+
     if (!pending_validate_data_upload_request_.contains(token_and_connector)) {
       pending_validate_data_upload_request_.insert(token_and_connector);
       enterprise_connectors::CloudAnalysisSettings settings;
@@ -895,24 +926,34 @@ void CloudBinaryUploadService::IsAuthorized(
 void CloudBinaryUploadService::ValidateDataUploadRequestConnectorCallback(
     const std::string& dm_token,
     enterprise_connectors::AnalysisConnector connector,
-    CloudBinaryUploadService::Result result,
+    enterprise_connectors::ScanRequestUploadResult result,
     enterprise_connectors::ContentAnalysisResponse response) {
   TokenAndConnector token_and_connector = {dm_token, connector};
   pending_validate_data_upload_request_.erase(token_and_connector);
   can_upload_enterprise_data_[token_and_connector] = result;
 }
 
-void CloudBinaryUploadService::RunAuthorizationCallbacks(
+void CloudBinaryUploadService::MaybeRunAuthorizationCallbacks(
     const std::string& dm_token,
     enterprise_connectors::AnalysisConnector connector) {
   TokenAndConnector token_and_connector = {dm_token, connector};
-  DCHECK(can_upload_enterprise_data_.contains(token_and_connector));
-
-  auto it = authorization_callbacks_[token_and_connector].begin();
-  while (it != authorization_callbacks_[token_and_connector].end()) {
-    std::move(*it).Run(can_upload_enterprise_data_[token_and_connector]);
-    it = authorization_callbacks_[token_and_connector].erase(it);
+  if (!can_upload_enterprise_data_.contains(token_and_connector)) {
+    return;
   }
+
+  // TODO(crbug.com/402435358): Add test coverage to catch this regression
+  // after FCM service is completely removed.
+  auto it = authorization_callbacks_.find(token_and_connector);
+  if (it == authorization_callbacks_.end()) {
+    return;
+  }
+  // To avoid race condition, save the callback and erase it from the map
+  // before running it.
+  std::unique_ptr<base::OnceCallbackList<void(
+      enterprise_connectors::ScanRequestUploadResult)>>
+      callbacks = std::move(it->second);
+  authorization_callbacks_.erase(it);
+  callbacks->Notify(can_upload_enterprise_data_[token_and_connector]);
 }
 
 void CloudBinaryUploadService::ResetAuthorizationData(const GURL& url) {
@@ -928,22 +969,18 @@ void CloudBinaryUploadService::ResetAuthorizationData(const GURL& url) {
   }
 }
 
-void CloudBinaryUploadService::Shutdown() {
-  if (binary_fcm_service_)
-    binary_fcm_service_->Shutdown();
-}
-
-void CloudBinaryUploadService::SetAuthForTesting(const std::string& dm_token,
-                                                 Result auth_check_result) {
+void CloudBinaryUploadService::SetAuthForTesting(
+    const std::string& dm_token,
+    enterprise_connectors::ScanRequestUploadResult auth_check_result) {
   for (enterprise_connectors::AnalysisConnector connector : {
-         enterprise_connectors::AnalysisConnector::
-             ANALYSIS_CONNECTOR_UNSPECIFIED,
-             enterprise_connectors::AnalysisConnector::FILE_DOWNLOADED,
-             enterprise_connectors::AnalysisConnector::FILE_ATTACHED,
-             enterprise_connectors::AnalysisConnector::BULK_DATA_ENTRY,
-             enterprise_connectors::AnalysisConnector::PRINT,
-#if BUILDFLAG(IS_CHROMEOS_ASH)
-             enterprise_connectors::AnalysisConnector::FILE_TRANSFER,
+           enterprise_connectors::AnalysisConnector::
+               ANALYSIS_CONNECTOR_UNSPECIFIED,
+           enterprise_connectors::AnalysisConnector::FILE_DOWNLOADED,
+           enterprise_connectors::AnalysisConnector::FILE_ATTACHED,
+           enterprise_connectors::AnalysisConnector::BULK_DATA_ENTRY,
+           enterprise_connectors::AnalysisConnector::PRINT,
+#if BUILDFLAG(IS_CHROMEOS)
+           enterprise_connectors::AnalysisConnector::FILE_TRANSFER,
 #endif
        }) {
     TokenAndConnector token_and_connector = {dm_token, connector};
@@ -968,7 +1005,7 @@ GURL CloudBinaryUploadService::GetUploadUrl(bool is_consumer_scan_eligible) {
 void CloudBinaryUploadService::PopRequestQueue() {
   while (active_requests_.size() < GetParallelActiveRequestsMax() &&
          !request_queue_.empty()) {
-    std::unique_ptr<Request> request = std::move(request_queue_.front());
+    auto request = std::move(request_queue_.front());
     request_queue_.pop();
     UploadForDeepScanning(std::move(request));
   }

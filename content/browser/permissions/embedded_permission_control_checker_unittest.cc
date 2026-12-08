@@ -16,6 +16,7 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/mojom/permissions/permission.mojom.h"
 #include "third_party/blink/public/mojom/permissions/permission_status.mojom.h"
@@ -33,7 +34,14 @@ namespace content {
 
 namespace {
 
-constexpr static int kMaxPEPCPerPage = 2;
+enum class CapabilityElementSource {
+  kUserMedia,
+  kGeolocation,
+  kInstall,
+};
+
+constexpr static int kMaxPEPCPerPage = 3;
+constexpr static int kMaxInstallElementsPerPage = 24;
 
 class MockEmbeddedPermissionControlClient
     : public EmbeddedPermissionControlClient {
@@ -72,8 +80,12 @@ class MockEmbeddedPermissionControlClient
 class EmbeddedPermissionControlCheckerTest
     : public content::RenderViewHostTestHarness {
  public:
-  EmbeddedPermissionControlCheckerTest()
-      : scoped_feature_list_(blink::features::kPermissionElement) {}
+  EmbeddedPermissionControlCheckerTest() {
+    scoped_feature_list_.InitWithFeatures(
+        /* enabled_features */ {blink::features::kUserMediaElement,
+                                blink::features::kGeolocationElement},
+        /* disabled_features */ {});
+  }
   EmbeddedPermissionControlCheckerTest(
       const EmbeddedPermissionControlCheckerTest&) = delete;
   EmbeddedPermissionControlCheckerTest& operator=(
@@ -92,7 +104,8 @@ class EmbeddedPermissionControlCheckerTest
 
   std::unique_ptr<MockEmbeddedPermissionControlClient>
   CreateEmbeddedPermissionControlClient(
-      std::vector<PermissionName> permissions) {
+      std::vector<PermissionName> permissions,
+      CapabilityElementSource source = CapabilityElementSource::kUserMedia) {
     mojo::PendingRemote<EmbeddedPermissionControlClient> mojo_client;
     auto client = std::make_unique<MockEmbeddedPermissionControlClient>(
         mojo_client.InitWithNewPipeAndPassReceiver());
@@ -107,8 +120,32 @@ class EmbeddedPermissionControlCheckerTest
                              return descriptor;
                            });
 
+    auto request_descriptor =
+        blink::mojom::EmbeddedPermissionRequestDescriptor::New();
+    switch (source) {
+      case CapabilityElementSource::kUserMedia:
+        request_descriptor->detail = blink::mojom::
+            EmbeddedPermissionControlDescriptorExtension::NewUserMedia(
+                blink::mojom::UserMediaEmbeddedPermissionRequestDescriptor::
+                    New());
+        break;
+      case CapabilityElementSource::kGeolocation:
+        request_descriptor->detail = blink::mojom::
+            EmbeddedPermissionControlDescriptorExtension::NewGeolocation(
+                blink::mojom::GeolocationEmbeddedPermissionRequestDescriptor::
+                    New());
+        break;
+      case CapabilityElementSource::kInstall:
+        request_descriptor->detail = blink::mojom::
+            EmbeddedPermissionControlDescriptorExtension::NewInstall(
+                blink::mojom::InstallEmbeddedPermissionRequestDescriptor::
+                    New());
+        break;
+    }
+
     permission_service()->RegisterPageEmbeddedPermissionControl(
-        std::move(permission_descriptors), std::move(mojo_client));
+        std::move(permission_descriptors), std::move(request_descriptor),
+        std::move(mojo_client));
     return client;
   }
 
@@ -116,6 +153,22 @@ class EmbeddedPermissionControlCheckerTest
   mojo::Remote<PermissionService> permission_service_;
   base::test::ScopedFeatureList scoped_feature_list_;
 };
+
+TEST_F(EmbeddedPermissionControlCheckerTest,
+       IgnoreRegisteregisterPageEmbeddedPermissionCheck) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(blink::features::kBypassPepcSecurityForTesting);
+  for (PermissionName name :
+       {PermissionName::AUDIO_CAPTURE, PermissionName::VIDEO_CAPTURE,
+        PermissionName::GEOLOCATION}) {
+    std::vector<std::unique_ptr<MockEmbeddedPermissionControlClient>> clients(
+        kMaxPEPCPerPage + 3);
+    for (size_t i = 0; i < kMaxPEPCPerPage + 3; ++i) {
+      clients[i] = CreateEmbeddedPermissionControlClient({name});
+      clients[i]->ExpectEmbeddedPermissionControlRegistered();
+    }
+  }
+}
 
 TEST_F(EmbeddedPermissionControlCheckerTest,
        RegisterPageEmbeddedPermissionSinglePermission) {
@@ -176,6 +229,143 @@ TEST_F(EmbeddedPermissionControlCheckerTest,
   pending_client_2->ExpectEmbeddedPermissionControlNotRegistered();
   grouped_clients.pop_back();
   pending_client_2->ExpectEmbeddedPermissionControlRegistered();
+}
+
+class GeolocationEmbeddedPermissionControlCheckerTest
+    : public EmbeddedPermissionControlCheckerTest {
+ public:
+  GeolocationEmbeddedPermissionControlCheckerTest() = default;
+  GeolocationEmbeddedPermissionControlCheckerTest(
+      const GeolocationEmbeddedPermissionControlCheckerTest&) = delete;
+  ~GeolocationEmbeddedPermissionControlCheckerTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList features_{blink::features::kGeolocationElement};
+};
+
+TEST_F(GeolocationEmbeddedPermissionControlCheckerTest,
+       DecouplePermissionSources) {
+  // Register `kMaxPEPCPerPage` clients for the permission element source.
+  std::vector<std::unique_ptr<MockEmbeddedPermissionControlClient>>
+      permission_clients(kMaxPEPCPerPage);
+  for (size_t i = 0; i < kMaxPEPCPerPage; ++i) {
+    permission_clients[i] = CreateEmbeddedPermissionControlClient(
+        {PermissionName::GEOLOCATION}, CapabilityElementSource::kUserMedia);
+    permission_clients[i]->ExpectEmbeddedPermissionControlRegistered();
+  }
+
+  // Register `kMaxPEPCPerPage` clients for the geolocation element source.
+  // These should also be registered, as the sources are decoupled.
+  std::vector<std::unique_ptr<MockEmbeddedPermissionControlClient>>
+      geolocation_clients(kMaxPEPCPerPage);
+  for (size_t i = 0; i < kMaxPEPCPerPage; ++i) {
+    geolocation_clients[i] = CreateEmbeddedPermissionControlClient(
+        {PermissionName::GEOLOCATION}, CapabilityElementSource::kGeolocation);
+    geolocation_clients[i]->ExpectEmbeddedPermissionControlRegistered();
+  }
+
+  // Create one more client for each source, which should not be registered yet.
+  auto pending_permission_client = CreateEmbeddedPermissionControlClient(
+      {PermissionName::GEOLOCATION}, CapabilityElementSource::kUserMedia);
+  pending_permission_client->ExpectEmbeddedPermissionControlNotRegistered();
+
+  auto pending_geolocation_client = CreateEmbeddedPermissionControlClient(
+      {PermissionName::GEOLOCATION}, CapabilityElementSource::kGeolocation);
+  pending_geolocation_client->ExpectEmbeddedPermissionControlNotRegistered();
+
+  // Disconnect one client from the permission element source.
+  permission_clients.pop_back();
+  // The pending permission client should now be registered.
+  pending_permission_client->ExpectEmbeddedPermissionControlRegistered();
+  // The pending geolocation client should still not be registered.
+  pending_geolocation_client->ExpectEmbeddedPermissionControlNotRegistered();
+
+  // Disconnect one client from the geolocation element source.
+  geolocation_clients.pop_back();
+  // The pending geolocation client should now be registered.
+  pending_geolocation_client->ExpectEmbeddedPermissionControlRegistered();
+}
+
+class InstallEmbeddedPermissionControlCheckerTest
+    : public EmbeddedPermissionControlCheckerTest {
+ public:
+  InstallEmbeddedPermissionControlCheckerTest() = default;
+  InstallEmbeddedPermissionControlCheckerTest(
+      const InstallEmbeddedPermissionControlCheckerTest&) = delete;
+  ~InstallEmbeddedPermissionControlCheckerTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList features_{blink::features::kInstallElement};
+};
+
+TEST_F(InstallEmbeddedPermissionControlCheckerTest, InstallElementHigherLimit) {
+  // Install elements should support up to 24 registrations per page.
+  std::vector<std::unique_ptr<MockEmbeddedPermissionControlClient>>
+      install_clients(kMaxInstallElementsPerPage);
+  for (size_t i = 0; i < kMaxInstallElementsPerPage; ++i) {
+    install_clients[i] = CreateEmbeddedPermissionControlClient(
+        {PermissionName::WEB_APP_INSTALLATION},
+        CapabilityElementSource::kInstall);
+    install_clients[i]->ExpectEmbeddedPermissionControlRegistered();
+  }
+
+  // The 25th install element should not be registered yet.
+  auto pending_install_client = CreateEmbeddedPermissionControlClient(
+      {PermissionName::WEB_APP_INSTALLATION},
+      CapabilityElementSource::kInstall);
+  pending_install_client->ExpectEmbeddedPermissionControlNotRegistered();
+
+  // Disconnect one install element.
+  install_clients.pop_back();
+  // The pending install element should now be registered.
+  pending_install_client->ExpectEmbeddedPermissionControlRegistered();
+}
+
+TEST_F(InstallEmbeddedPermissionControlCheckerTest,
+       DecoupleInstallFromOtherSources) {
+  // Register `kMaxPEPCPerPage` (3) clients for the permission element source.
+  std::vector<std::unique_ptr<MockEmbeddedPermissionControlClient>>
+      permission_clients(kMaxPEPCPerPage);
+  for (size_t i = 0; i < kMaxPEPCPerPage; ++i) {
+    permission_clients[i] = CreateEmbeddedPermissionControlClient(
+        {PermissionName::WEB_APP_INSTALLATION},
+        CapabilityElementSource::kUserMedia);
+    permission_clients[i]->ExpectEmbeddedPermissionControlRegistered();
+  }
+
+  // Register `kMaxInstallElementsPerPage` (24) clients for the install element
+  // source. These should also be registered, as the sources are decoupled.
+  std::vector<std::unique_ptr<MockEmbeddedPermissionControlClient>>
+      install_clients(kMaxInstallElementsPerPage);
+  for (size_t i = 0; i < kMaxInstallElementsPerPage; ++i) {
+    install_clients[i] = CreateEmbeddedPermissionControlClient(
+        {PermissionName::WEB_APP_INSTALLATION},
+        CapabilityElementSource::kInstall);
+    install_clients[i]->ExpectEmbeddedPermissionControlRegistered();
+  }
+
+  // Create one more client for each source, which should not be registered yet.
+  auto pending_permission_client = CreateEmbeddedPermissionControlClient(
+      {PermissionName::WEB_APP_INSTALLATION},
+      CapabilityElementSource::kUserMedia);
+  pending_permission_client->ExpectEmbeddedPermissionControlNotRegistered();
+
+  auto pending_install_client = CreateEmbeddedPermissionControlClient(
+      {PermissionName::WEB_APP_INSTALLATION},
+      CapabilityElementSource::kInstall);
+  pending_install_client->ExpectEmbeddedPermissionControlNotRegistered();
+
+  // Disconnect one client from the permission element source.
+  permission_clients.pop_back();
+  // The pending permission client should now be registered.
+  pending_permission_client->ExpectEmbeddedPermissionControlRegistered();
+  // The pending install client should still not be registered.
+  pending_install_client->ExpectEmbeddedPermissionControlNotRegistered();
+
+  // Disconnect one client from the install element source.
+  install_clients.pop_back();
+  // The pending install client should now be registered.
+  pending_install_client->ExpectEmbeddedPermissionControlRegistered();
 }
 
 }  // namespace content

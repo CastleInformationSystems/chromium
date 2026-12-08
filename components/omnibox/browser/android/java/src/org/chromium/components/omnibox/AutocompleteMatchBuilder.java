@@ -9,6 +9,7 @@ import androidx.collection.ArraySet;
 
 import org.chromium.chrome.browser.omnibox.MatchClassificationStyle;
 import org.chromium.components.omnibox.AnswerTypeProto.AnswerType;
+import org.chromium.components.omnibox.SuggestTemplateInfoProto.SuggestTemplateInfo;
 import org.chromium.components.omnibox.action.OmniboxAction;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
@@ -26,6 +27,7 @@ public class AutocompleteMatchBuilder {
     private @OmniboxSuggestionType int mType;
     private Set<Integer> mSubtypes;
     private boolean mIsSearchType;
+    private int mIconType;
     private String mDisplayText;
     private List<AutocompleteMatch.MatchClassification> mDisplayTextClassifications;
     private String mDescription;
@@ -47,6 +49,10 @@ public class AutocompleteMatchBuilder {
     private boolean mAllowedToBeDefaultMatch;
     private String mInlineAutocompletion;
     private String mAdditionalText;
+    private String mTabGroupUuid;
+    private String mAssociatedKeyword;
+    private byte[] mSerializedSuggestTemplate;
+    private boolean mIsJatterAsk; // JATTER(omnibox-ask)
 
     /**
      * Create a suggestion builder for a search suggestion.
@@ -97,6 +103,10 @@ public class AutocompleteMatchBuilder {
         mAllowedToBeDefaultMatch = false;
         mInlineAutocompletion = null;
         mAdditionalText = null;
+        mTabGroupUuid = null;
+        mAssociatedKeyword = null;
+        mSerializedSuggestTemplate = null;
+        mIsJatterAsk = false; // JATTER(omnibox-ask)
 
         mDisplayTextClassifications.add(
                 new AutocompleteMatch.MatchClassification(0, MatchClassificationStyle.NONE));
@@ -111,10 +121,19 @@ public class AutocompleteMatchBuilder {
      * @return New AutocompleteMatch.
      */
     public AutocompleteMatch build() {
+        // --- JATTER(omnibox-ask): upstream's build() is now buildWithoutJatter(). ---
+        AutocompleteMatch match = buildWithoutJatter();
+        match.setIsJatterAsk(mIsJatterAsk);
+        return match;
+    }
+
+    private AutocompleteMatch buildWithoutJatter() {
+        // --- JATTER END ---
         return new AutocompleteMatch(
                 mType,
                 mSubtypes,
                 mIsSearchType,
+                mIconType,
                 mTransition,
                 mDisplayText,
                 mDisplayTextClassifications,
@@ -135,7 +154,10 @@ public class AutocompleteMatchBuilder {
                 mActions,
                 mAllowedToBeDefaultMatch,
                 mInlineAutocompletion,
-                mAdditionalText);
+                mAdditionalText,
+                mTabGroupUuid,
+                mAssociatedKeyword,
+                mSerializedSuggestTemplate);
     }
 
     /**
@@ -225,6 +247,15 @@ public class AutocompleteMatchBuilder {
      */
     public AutocompleteMatchBuilder setIsSearch(boolean isSearch) {
         mIsSearchType = isSearch;
+        return this;
+    }
+
+    /**
+     * @param iconType The icon type to apply to newly built suggestion.
+     * @return Omnibox suggestion builder.
+     */
+    public AutocompleteMatchBuilder setIconType(SuggestTemplateInfo.IconType iconType) {
+        mIconType = iconType.getNumber();
         return this;
     }
 
@@ -326,6 +357,45 @@ public class AutocompleteMatchBuilder {
      */
     public AutocompleteMatchBuilder setSerializedAnswerTemplate(byte[] serializedAnswerTemplate) {
         mSerializedAnswerTemplate = serializedAnswerTemplate;
+        return this;
+    }
+
+    /**
+     * @param tabGroupUuid Matching tab group's uuid.
+     * @return Omnibox suggestion builder.
+     */
+    public AutocompleteMatchBuilder setTabGroupUuid(String tabGroupUuid) {
+        mTabGroupUuid = tabGroupUuid;
+        return this;
+    }
+
+    /**
+     * @param associatedKeyword Associated keyword.
+     * @return Omnibox suggestion builder.
+     */
+    public AutocompleteMatchBuilder setAssociatedKeyword(String associatedKeyword) {
+        mAssociatedKeyword = associatedKeyword;
+        return this;
+    }
+
+    // --- JATTER(omnibox-ask) ---
+    /**
+     * @param isJatterAsk Whether the suggestion is the "Ask Jatter" row.
+     * @return Omnibox suggestion builder.
+     */
+    public AutocompleteMatchBuilder setIsJatterAsk(boolean isJatterAsk) {
+        mIsJatterAsk = isJatterAsk;
+        return this;
+    }
+
+    // --- JATTER END ---
+
+    /**
+     * @param serializedSuggestTemplate Serialized SuggestTemplateInfo proto.
+     * @return Omnibox suggestion builder.
+     */
+    public AutocompleteMatchBuilder setSerializedSuggestTemplate(byte[] serializedSuggestTemplate) {
+        mSerializedSuggestTemplate = serializedSuggestTemplate;
         return this;
     }
 }

@@ -8,7 +8,10 @@
 #include <optional>
 
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/types/optional_ref.h"
+#include "base/types/zip.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/data_model/data_model_utils.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
@@ -35,7 +38,7 @@ namespace {
 // Gets the expiration month `value` inside the <select> `field`. Since `value`
 // is well defined but the website's `field` option values may not be, some
 // heuristics are run to cover all observed cases.
-std::u16string GetExpirationMonthSelectControlValue(
+std::optional<SelectOption> GetExpirationMonthSelectControlValue(
     const std::u16string& value,
     const std::string& app_locale,
     base::span<const SelectOption> field_options,
@@ -46,20 +49,20 @@ std::u16string GetExpirationMonthSelectControlValue(
     if (failure_to_fill) {
       *failure_to_fill += "Cannot parse month, or value is < 1 or >12. ";
     }
-    return {};
+    return std::nullopt;
   }
 
   // Trim the whitespace and specific prefixes used in AngularJS from the
   // select values before attempting to convert them to months.
   std::vector<std::u16string> trimmed_values(field_options.size());
-  const std::u16string kNumberPrefix = u"number:";
-  const std::u16string kStringPrefix = u"string:";
-  for (size_t i = 0; i < field_options.size(); ++i) {
-    base::TrimWhitespace(field_options[i].value, base::TRIM_ALL,
-                         &trimmed_values[i]);
-    base::ReplaceFirstSubstringAfterOffset(&trimmed_values[i], 0, kNumberPrefix,
+  static constexpr char16_t kNumberPrefix[] = u"number:";
+  static constexpr char16_t kStringPrefix[] = u"string:";
+  for (auto [field_option, trimmed_value] :
+       base::zip(field_options, trimmed_values)) {
+    base::TrimWhitespace(field_option.value, base::TRIM_ALL, &trimmed_value);
+    base::ReplaceFirstSubstringAfterOffset(&trimmed_value, 0, kNumberPrefix,
                                            u"");
-    base::ReplaceFirstSubstringAfterOffset(&trimmed_values[i], 0, kStringPrefix,
+    base::ReplaceFirstSubstringAfterOffset(&trimmed_value, 0, kStringPrefix,
                                            u"");
   }
 
@@ -92,32 +95,33 @@ std::u16string GetExpirationMonthSelectControlValue(
   }
 
   // Attempt to match the user's `month` with the field's value attributes.
-  for (size_t i = 0; i < trimmed_values.size(); ++i) {
-    int converted_value = 0;
+  for (auto [field_option, trimmed_value] :
+       base::zip(field_options, trimmed_values)) {
     // We use the trimmed value to match with `month`, but the original select
     // value to fill the field (otherwise filling wouldn't work).
-    if (data_util::ParseExpirationMonth(trimmed_values[i], app_locale,
-                                        &converted_value) &&
-        month == converted_value) {
-      return field_options[i].value;
+    if (std::optional<int> parsed_month =
+            data_util::ParseMonthFromString(trimmed_value, app_locale)) {
+      if (month == *parsed_month) {
+        return field_option;
+      }
     }
   }
 
   // Attempt to match with each of the options' content.
   for (const SelectOption& option : field_options) {
-    int converted_contents = 0;
-    if (data_util::ParseExpirationMonth(option.text, app_locale,
-                                        &converted_contents) &&
-        month == converted_contents) {
-      return option.value;
+    if (std::optional<int> parsed_month =
+            data_util::ParseMonthFromString(option.text, app_locale)) {
+      if (month == *parsed_month) {
+        return option;
+      }
     }
   }
-  if (std::optional<std::u16string> numeric_value =
-          GetNumericSelectControlValue(month, field_options, failure_to_fill)) {
-    return *numeric_value;
+  if (std::optional<SelectOption> numeric_option =
+          GetNumericSelectControlOption(month, field_options,
+                                        failure_to_fill)) {
+    return numeric_option;
   }
-  return GetSelectControlValue(value, field_options, failure_to_fill)
-      .value_or(u"");
+  return GetSelectControlOption(value, field_options, failure_to_fill);
 }
 
 // Returns true if the last two digits in `year` match those in `str`.
@@ -132,25 +136,25 @@ bool LastTwoDigitsMatch(const std::u16string& year,
 // Gets the year `value` in a select control to fill into the given `field` by
 // comparing the last two digits of the year to the field's options.
 // Returns an empty string if no value for filling was found.
-std::u16string GetYearSelectControlValue(
+std::optional<SelectOption> GetYearSelectControlValue(
     const std::u16string& value,
     base::span<const SelectOption> field_options,
     std::string* failure_to_fill) {
-  if (std::optional<std::u16string> select_control_value =
-          GetSelectControlValue(value, field_options, failure_to_fill)) {
-    return *select_control_value;
+  if (std::optional<SelectOption> select_control_option =
+          GetSelectControlOption(value, field_options, failure_to_fill)) {
+    return select_control_option;
   }
   if (value.size() != 2U && value.size() != 4U) {
     if (failure_to_fill) {
       *failure_to_fill += "Year to fill does not have length 2 or 4. ";
     }
-    return {};
+    return std::nullopt;
   }
 
   for (const SelectOption& option : field_options) {
     if (LastTwoDigitsMatch(value, option.value) ||
         LastTwoDigitsMatch(value, option.text)) {
-      return option.value;
+      return option;
     }
   }
 
@@ -158,39 +162,40 @@ std::u16string GetYearSelectControlValue(
     *failure_to_fill +=
         "Year to fill was not found in select control element. ";
   }
-  return {};
+  return std::nullopt;
 }
 
 // Gets the credit card type `value` (Visa, Mastercard, etc.) to fill into the
 // given `field`. We ignore whitespace when filling credit card types to
 // allow for cases such as "Master card".
 // Returns an empty string if no value for filling was found.
-std::u16string GetCreditCardTypeSelectControlValue(
+std::optional<SelectOption> GetCreditCardTypeSelectControlValue(
     const std::u16string& value,
     base::span<const SelectOption> field_options,
     std::string* failure_to_fill) {
-  if (std::optional<std::u16string> select_control_value =
-          GetSelectControlValue(value, field_options, failure_to_fill)) {
-    return *select_control_value;
+  if (std::optional<SelectOption> select_control_option =
+          GetSelectControlOption(value, field_options, failure_to_fill)) {
+    return select_control_option;
   }
-  if (std::optional<std::u16string> select_control_value =
-          GetSelectControlValueSubstringMatch(value, /*ignore_whitespace=*/true,
-                                              field_options, failure_to_fill)) {
-    return *select_control_value;
+  if (std::optional<SelectOption> select_control_option =
+          GetSelectControlOptionSubstringMatch(
+              value, /*ignore_whitespace=*/true, field_options,
+              failure_to_fill)) {
+    return select_control_option;
   }
   if (value == l10n_util::GetStringUTF16(IDS_AUTOFILL_CC_AMEX)) {
-    if (std::optional<std::u16string> select_control_value =
-            GetSelectControlValueSubstringMatch(
+    if (std::optional<SelectOption> select_control_option =
+            GetSelectControlOptionSubstringMatch(
                 u"AmEx",
                 /*ignore_whitespace=*/true, field_options, failure_to_fill)) {
-      return *select_control_value;
+      return select_control_option;
     }
   }
 
   if (failure_to_fill) {
     *failure_to_fill += "Failed to fill credit card type. ";
   }
-  return {};
+  return std::nullopt;
 }
 
 std::u16string TruncateCardNumberIfNecessary(size_t card_number_offset,
@@ -280,8 +285,9 @@ std::u16string GetVirtualCardNumberForPreviewInput(
 // Returns the credit card CVC for Preview or Fill.
 std::u16string GetCreditCardVerificationCodeForInput(
     const CreditCard& credit_card,
-    mojom::ActionPersistence action_persistence) {
-  if (credit_card.cvc().empty()) {
+    mojom::ActionPersistence action_persistence,
+    bool is_cvc_filling_supported) {
+  if (!is_cvc_filling_supported || credit_card.cvc().empty()) {
     return {};
   }
   switch (action_persistence) {
@@ -330,23 +336,23 @@ std::u16string GetExpirationDateForInput(const CreditCard& credit_card,
   std::u16string yy = credit_card.Expiration2DigitYearAsString();
   std::u16string yyyy = credit_card.Expiration4DigitYearAsString();
 
-  FieldType field_type = field.Type().GetStorableType();
   // At this point the field type is determined, so we pass it even as
   // `forced_field_type`.
   CreditCardFieldParser::ExpirationDateFormat format;
   if (base::FeatureList::IsEnabled(
           features::kAutofillEnableExpirationDateImprovements)) {
+    const FieldType field_type = field.Type().GetCreditCardType();
     format = CreditCardFieldParser::DetermineExpirationDateFormat(
         field, /*fallback_type=*/field_type,
         /*server_hint=*/field_type, /*forced_field_type=*/field_type);
   } else {
     // Before the experiment, the type was not fully determined yet. That
     // happened at field filling time like in this else-branch.
-    FieldType server_hint = field.server_type();
-    FieldType forced_field_type = field.server_type_prediction_is_override()
-                                      ? server_hint
-                                      : NO_SERVER_DATA;
-    FieldType fallback_type = field.Type().GetStorableType();
+    const FieldType server_hint = field.server_type();
+    const FieldType forced_field_type =
+        field.server_type_prediction_is_override() ? server_hint
+                                                   : NO_SERVER_DATA;
+    const FieldType fallback_type = field.Type().GetCreditCardType();
     format = CreditCardFieldParser::DetermineExpirationDateFormat(
         field, fallback_type, server_hint, forced_field_type);
   }
@@ -372,9 +378,11 @@ std::u16string GetFillingValueForCreditCardForInput(
     const std::string& app_locale,
     mojom::ActionPersistence action_persistence,
     const AutofillField& field,
+    bool is_cvc_filling_supported,
     std::string* failure_to_fill) {
+  const FieldType field_type = field.Type().GetCreditCardType();
   // Do not fill expired CC expiration dates.
-  if (data_util::IsCreditCardExpirationType(field.Type().GetStorableType()) &&
+  if (data_util::IsCreditCardExpirationType(field_type) &&
       credit_card.IsExpired(base::Time::Now())) {
     if (failure_to_fill) {
       *failure_to_fill += "Autofill doesn't fill expired CC expiration dates. ";
@@ -384,11 +392,11 @@ std::u16string GetFillingValueForCreditCardForInput(
   if (field.form_control_type() == FormControlType::kInputMonth) {
     return GetExpirationForMonthControl(credit_card);
   }
-  switch (FieldType storable_type = field.Type().GetStorableType()) {
+  switch (field_type) {
     case CREDIT_CARD_VERIFICATION_CODE:
     case CREDIT_CARD_STANDALONE_VERIFICATION_CODE:
-      return GetCreditCardVerificationCodeForInput(credit_card,
-                                                   action_persistence);
+      return GetCreditCardVerificationCodeForInput(
+          credit_card, action_persistence, is_cvc_filling_supported);
     case CREDIT_CARD_NUMBER:
       return GetCreditCardNumberForInput(
           credit_card, field.credit_card_number_offset(), field.max_length(),
@@ -398,11 +406,11 @@ std::u16string GetFillingValueForCreditCardForInput(
       return GetExpirationDateForInput(credit_card, field, failure_to_fill);
     case CREDIT_CARD_EXP_2_DIGIT_YEAR:
     case CREDIT_CARD_EXP_4_DIGIT_YEAR:
-      return GetExpirationYearForInput(credit_card, storable_type,
+      return GetExpirationYearForInput(credit_card, field_type,
                                        field.max_length());
     default:
       // All other cases handled here.
-      return credit_card.GetInfo(storable_type, app_locale);
+      return credit_card.GetInfo(field_type, app_locale);
   }
 }
 
@@ -424,7 +432,7 @@ std::u16string GetValueForVirtualCardInputPreview(
     const AutofillField& field,
     std::string* failure_to_fill) {
   CHECK_EQ(virtual_card.record_type(), CreditCard::RecordType::kVirtualCard);
-  switch (FieldType storable_type = field.Type().GetStorableType()) {
+  switch (const FieldType field_type = field.Type().GetCreditCardType()) {
     case CREDIT_CARD_VERIFICATION_CODE:
     case CREDIT_CARD_STANDALONE_VERIFICATION_CODE:
       // For preview virtual card CVC, return three dots unless for American
@@ -443,19 +451,19 @@ std::u16string GetValueForVirtualCardInputPreview(
       return ReplaceDigitsWithCenterDots(GetFillingValueForCreditCardForInput(
           virtual_card, app_locale,
           /*action_persistence=*/mojom::ActionPersistence::kPreview, field,
-          failure_to_fill));
+          /*is_cvc_filling_supported=*/true, failure_to_fill));
     default:
       // All other cases handled here.
-      return virtual_card.GetInfo(storable_type, app_locale);
+      return virtual_card.GetInfo(field_type, app_locale);
   }
 }
 
-std::u16string GetFillingValueForCreditCardSelectControl(
+std::optional<SelectOption> GetFillingOptionForCreditCardSelectControl(
     const std::u16string& value,
     const std::string& app_locale,
     const AutofillField& field,
     std::string* failure_to_fill) {
-  switch (field.Type().GetStorableType()) {
+  switch (field.Type().GetCreditCardType()) {
     case CREDIT_CARD_EXP_MONTH:
       return GetExpirationMonthSelectControlValue(
           value, app_locale, field.options(), failure_to_fill);
@@ -466,46 +474,58 @@ std::u16string GetFillingValueForCreditCardSelectControl(
       return GetCreditCardTypeSelectControlValue(value, field.options(),
                                                  failure_to_fill);
     default:
-      return GetSelectControlValue(value, field.options(), failure_to_fill)
-          .value_or(u"");
+      return GetSelectControlOption(value, field.options(), failure_to_fill);
   }
 }
 
 }  // namespace
 
-std::u16string GetFillingValueForCreditCard(
+FillingValueAndType GetFillingValueAndTypeForCreditCard(
     const CreditCard& credit_card,
     const std::string& app_locale,
     mojom::ActionPersistence action_persistence,
     const AutofillField& field,
+    bool is_cvc_filling_supported,
     std::string* failure_to_fill) {
-  CHECK(FieldTypeGroupSet(
-            {FieldTypeGroup::kCreditCard, FieldTypeGroup::kStandaloneCvcField})
-            .contains(field.Type().group()));
-  std::u16string value =
+  CHECK(field.Type().GetGroups().contains_any(
+      {FieldTypeGroup::kCreditCard, FieldTypeGroup::kStandaloneCvcField}));
+  FillingValueAndType filling_value_and_type(
       credit_card.record_type() == CreditCard::RecordType::kVirtualCard &&
               action_persistence == mojom::ActionPersistence::kPreview
           ? GetValueForVirtualCardInputPreview(credit_card, app_locale, field,
                                                failure_to_fill)
-          : GetFillingValueForCreditCardForInput(credit_card, app_locale,
-                                                 action_persistence, field,
-                                                 failure_to_fill);
+          : GetFillingValueForCreditCardForInput(
+                credit_card, app_locale, action_persistence, field,
+                is_cvc_filling_supported, failure_to_fill),
+      field.Type().GetCreditCardType());
 
-  return field.IsSelectElement() && !value.empty()
-             ? GetFillingValueForCreditCardSelectControl(value, app_locale,
-                                                         field, failure_to_fill)
-             : value;
+  if (field.IsSelectElement() && !filling_value_and_type.value.empty()) {
+    std::optional<SelectOption> select_control_option =
+        GetFillingOptionForCreditCardSelectControl(
+            filling_value_and_type.value, app_locale, field, failure_to_fill);
+
+    filling_value_and_type.value =
+        select_control_option ? std::move(select_control_option->value) : u"";
+    filling_value_and_type.select_text =
+        select_control_option
+            ? std::optional(std::move(select_control_option->text))
+            : std::nullopt;
+  }
+
+  return filling_value_and_type;
 }
 
 bool WillFillCreditCardNumberOrCvc(
     base::span<const FormFieldData> fields,
     base::span<const std::unique_ptr<AutofillField>> autofill_fields,
     const AutofillField& trigger_autofill_field,
-    bool card_has_cvc) {
+    AutofillTriggerSource trigger_source,
+    bool card_has_cvc,
+    AutocompleteUnrecognizedBehavior ac_unrecognized_behavior) {
   if (fields.size() != autofill_fields.size()) {
     return false;
   }
-  DenseSet<FieldType> fillable_field_types({CREDIT_CARD_NUMBER});
+  FieldTypeSet fillable_field_types({CREDIT_CARD_NUMBER});
   // Add CVC field types to `fillable_field_types` if CVC storage is enabled and
   // the card to be filled has a CVC saved.
   if (card_has_cvc && base::FeatureList::IsEnabled(
@@ -514,7 +534,7 @@ bool WillFillCreditCardNumberOrCvc(
     fillable_field_types.insert(CREDIT_CARD_STANDALONE_VERIFICATION_CODE);
   }
   if (fillable_field_types.contains(
-          trigger_autofill_field.Type().GetStorableType())) {
+          trigger_autofill_field.Type().GetCreditCardType())) {
     return true;
   }
 
@@ -522,40 +542,40 @@ bool WillFillCreditCardNumberOrCvc(
   // than the `autofill_fields` stored in the cache. Therefore, we need
   // to validate for each `field` in the cache we try to fill whether it still
   // exists in the renderer and whether it is fillable.
-  auto IsFillableField =
-      [&fields, &trigger_autofill_field](const AutofillField& autofill_field) {
-        auto field = std::ranges::find(fields, autofill_field.global_id(),
-                                       &FormFieldData::global_id);
-        if (field == fields.end()) {
-          return false;
-        }
+  auto is_fillable_field = [&](const AutofillField& autofill_field) {
+    auto field = std::ranges::find(fields, autofill_field.global_id(),
+                                   &FormFieldData::global_id);
+    if (field == fields.end()) {
+      return false;
+    }
 
-        // Needed for FormFiller::GetFieldSkipReason() but unnecessary for this
-        // case as only finding 1 fillable credit card or CVC field is needed.
-        base::flat_map<FieldType, size_t> type_count;
+    // Needed for FormFiller::GetFieldSkipReason() but unnecessary for this
+    // case as only finding 1 fillable credit card or CVC field is needed.
+    base::flat_map<FieldType, size_t> type_count;
 
-        // TODO(crbug.com/328478565): Cover cases where filling is skipped due
-        // to the iframe security policy.
-        return FormFiller::GetFillingSkipReasonsForField(
-                   *field, autofill_field, trigger_autofill_field, type_count,
-                   /*type_groups_originally_filled=*/std::nullopt,
-                   /*blocked_fields=*/{}, FillingProduct::kCreditCard)
-            .empty();
-      };
+    // TODO(crbug.com/328478565): Cover cases where filling is skipped due
+    // to the iframe security policy.
+    return FormFiller::GetFillingSkipReasonsForField(
+               *field, autofill_field, trigger_autofill_field,
+               FormFiller::RefillOptions::NotRefill(), type_count,
+               /*blocked_fields=*/{}, FillingProduct::kCreditCard,
+               trigger_source, ac_unrecognized_behavior)
+        .empty();
+  };
 
-  auto IsFillableCreditCardNumberOrCvcField =
-      [&trigger_autofill_field, &fillable_field_types,
-       &IsFillableField](const std::unique_ptr<AutofillField>& autofill_field) {
+  auto is_fillable_credit_card_number_or_cvc_field =
+      [&trigger_autofill_field, &fillable_field_types, &is_fillable_field](
+          const std::unique_ptr<AutofillField>& autofill_field) {
         return fillable_field_types.contains(
-                   autofill_field->Type().GetStorableType()) &&
+                   autofill_field->Type().GetCreditCardType()) &&
                autofill_field->section() == trigger_autofill_field.section() &&
-               IsFillableField(*autofill_field);
+               is_fillable_field(*autofill_field);
       };
 
   // This runs O(N^2) in the worst case, but usually there aren't too many
   // credit card number or CVC fields in a form.
   return std::ranges::any_of(autofill_fields,
-                             IsFillableCreditCardNumberOrCvcField);
+                             is_fillable_credit_card_number_or_cvc_field);
 }
 
 }  // namespace autofill

@@ -27,6 +27,7 @@
 #include "net/base/network_anonymization_key.h"
 #include "net/base/network_change_notifier.h"
 #include "net/base/network_isolation_key.h"
+#include "net/dns/dns_attempt.h"
 #include "net/dns/dns_config.h"
 #include "net/dns/dns_server_iterator.h"
 #include "net/dns/dns_session.h"
@@ -1559,6 +1560,89 @@ TEST_F(ResolveContextTest, SessionChange_NoDohServers) {
   EXPECT_EQ(observer.server_unavailable_notifications(), 0);
 
   context.UnregisterDohStatusObserver(&observer);
+}
+
+// Expect that DnsServerIterator correctly handles server index when DNS
+// rotation config changes. Regression test for https://crbug.com/441324507.
+TEST_F(ResolveContextTest, ClassicDnsServerIndexRotation) {
+  ResolveContext context(nullptr /* url_request_context */,
+                         false /* enable_caching */);
+
+  DnsConfig config1 =
+      CreateDnsConfig(4 /* num_servers */, 0 /* num_doh_servers */);
+  config1.rotate = true;
+  scoped_refptr<DnsSession> session1 = CreateDnsSession(config1);
+  context.InvalidateCachesAndPerSessionData(session1.get(),
+                                            /*network_change=*/false);
+
+  // Confirm that when rotation is enabled, each new DnsServerIterator instance
+  // starts at an incremented index.
+  {
+    std::unique_ptr<DnsServerIterator> classic_itr1_0 =
+        context.GetClassicDnsIterator(session1->config(), session1.get());
+    EXPECT_EQ(classic_itr1_0->GetNextAttemptIndex(), 0u);
+
+    std::unique_ptr<DnsServerIterator> classic_itr1_1 =
+        context.GetClassicDnsIterator(session1->config(), session1.get());
+    EXPECT_EQ(classic_itr1_1->GetNextAttemptIndex(), 1u);
+
+    std::unique_ptr<DnsServerIterator> classic_itr1_2 =
+        context.GetClassicDnsIterator(session1->config(), session1.get());
+    EXPECT_EQ(classic_itr1_2->GetNextAttemptIndex(), 2u);
+  }
+
+  DnsConfig config2 =
+      CreateDnsConfig(2 /* num_servers */, 0 /* num_doh_servers */);
+  config2.rotate = false;
+  scoped_refptr<DnsSession> session2 = CreateDnsSession(config2);
+  context.InvalidateCachesAndPerSessionData(session2.get(),
+                                            /*network_change=*/false);
+
+  // Confirm that the index always within the valid server range.
+  std::unique_ptr<DnsServerIterator> classic_itr2 =
+      context.GetClassicDnsIterator(session2->config(), session2.get());
+  EXPECT_LT(classic_itr2->GetNextAttemptIndex(), 2u);
+}
+
+TEST_F(ResolveContextTest, RecordDohSessionStatus) {
+  DnsConfig config = CreateDnsConfig(/*num_servers=*/0, /*num_doh_servers=*/1);
+  config.secure_dns_mode = SecureDnsMode::kAutomatic;
+  scoped_refptr<DnsSession> session = CreateDnsSession(config);
+
+  auto request_context = CreateTestURLRequestContextBuilder()->Build();
+  ResolveContext context(request_context.get(), /*enable_caching=*/true);
+  context.InvalidateCachesAndPerSessionData(session.get(),
+                                            /*network_change=*/false);
+
+  base::HistogramTester histogram_tester;
+
+  DnsHTTPAttempt::DnsHttpAttemptInfo info;
+  info.session_source = SessionSource::kNew;
+  info.connection_info = HttpConnectionInfoCoarse::kHTTP2;
+
+  context.RecordDohSessionStatus(/*server_index=*/0u, info,
+                                 base::Milliseconds(100), OK, session.get());
+
+  histogram_tester.ExpectBucketCount(
+      "Net.DNS.DnsTransaction.Other.Http2.SessionSource", SessionSource::kNew,
+      1);
+  histogram_tester.ExpectUniqueTimeSample(
+      "Net.DNS.DnsTransaction.Other.Http2.New.SuccessTime",
+      base::Milliseconds(100), 1);
+
+  info.session_source = SessionSource::kExisting;
+  info.connection_info = HttpConnectionInfoCoarse::kQUIC;
+  context.RecordDohSessionStatus(/*server_index=*/0u, info,
+                                 base::Milliseconds(50), ERR_FAILED,
+                                 session.get());
+
+  histogram_tester.ExpectBucketCount(
+      "Net.DNS.DnsTransaction.Other.Http3.SessionSource",
+      SessionSource::kExisting, 1);
+  histogram_tester.ExpectUniqueTimeSample(
+      "Net.DNS.DnsTransaction.Other.Http3.Existing."
+      "FailureTime",
+      base::Milliseconds(50), 1);
 }
 
 }  // namespace

@@ -5,8 +5,8 @@
 [
     TargetOfExposed=ChromeOSExtensions
 ] interface ChromeOS {
-  [RuntimeEnabled=BlinkExtensionDiagnostics,CallWith=ExecutionContext]
-  readonly attribute CrosDiagnostics diagnostics;
+  [IsolatedContext, CallWith=ExecutionContext]
+  readonly attribute IsolatedWebApp isolatedWebApp;
 
   [RuntimeEnabled=BlinkExtensionChromeOSKiosk,CallWith=ExecutionContext]
   readonly attribute CrosKiosk kiosk;

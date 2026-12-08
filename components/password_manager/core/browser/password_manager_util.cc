@@ -11,13 +11,12 @@
 #include <tuple>
 #include <utility>
 
-#include "base/containers/contains.h"
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
@@ -28,9 +27,7 @@
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
 #include "components/autofill/core/common/password_generation_util.h"
 #include "components/password_manager/core/browser/features/password_features.h"
-#include "components/password_manager/core/browser/features/password_manager_features_util.h"
 #include "components/password_manager/core/browser/password_bubble_experiment.h"
-#include "components/password_manager/core/browser/password_feature_manager.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_form_digest.h"
 #include "components/password_manager/core/browser/password_generation_frame_helper.h"
@@ -39,8 +36,7 @@
 #include "components/password_manager/core/browser/password_manager_driver.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
-#include "components/password_manager/core/browser/split_stores_and_local_upm.h"
-#include "components/password_manager/core/common/password_manager_features.h"
+#include "components/password_manager/core/browser/password_store/password_store_util.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_metrics.h"
@@ -48,7 +44,6 @@
 #include "url/url_util.h"
 
 #if BUILDFLAG(IS_ANDROID)
-#include "base/android/build_info.h"
 #include "components/password_manager/core/browser/password_sync_util.h"
 
 using password_manager::sync_util::IsSyncFeatureEnabledIncludingPasswords;
@@ -106,23 +101,6 @@ bool ManualPasswordGenerationEnabled(
   return true;
 }
 
-bool ShowAllSavedPasswordsContextMenuEnabled(
-    password_manager::PasswordManagerDriver* driver) {
-  password_manager::PasswordManagerInterface* password_manager =
-      driver ? driver->GetPasswordManager() : nullptr;
-  if (!password_manager) {
-    return false;
-  }
-
-  password_manager::PasswordManagerClient* client =
-      password_manager->GetClient();
-  if (!client || !client->IsFillingEnabled(driver->GetLastCommittedURL())) {
-    return false;
-  }
-
-  return true;
-}
-
 void UserTriggeredManualGenerationFromContextMenu(
     password_manager::PasswordManagerClient* password_manager_client,
     autofill::AutofillClient* autofill_client) {
@@ -139,26 +117,25 @@ void UserTriggeredManualGenerationFromContextMenu(
 
 bool IsAbleToSavePasswords(password_manager::PasswordManagerClient* client) {
 #if BUILDFLAG(IS_ANDROID)
-  if (password_manager::UsesSplitStoresAndUPMForLocal(client->GetPrefs()) &&
-      password_manager::sync_util::HasChosenToSyncPasswords(
+  if (password_manager::sync_util::HasChosenToSyncPasswords(
           client->GetSyncService())) {
     // After store split on Android, AccountPasswordStore is a default store for
     // saving passwords when sync is enabled. If either of conditions above is
     // not satisfied fallback to ProfilePasswordStore.
     return client->GetAccountPasswordStore() &&
-           client->GetAccountPasswordStore()->IsAbleToSavePasswords();
+           IsAbleToSavePasswords(client->GetAccountPasswordStore()->GetError());
   }
 #endif
   // TODO(b/324054761): Check AccountPasswordStore store when needed.
   return client->GetProfilePasswordStore() &&
-         client->GetProfilePasswordStore()->IsAbleToSavePasswords();
+         IsAbleToSavePasswords(client->GetProfilePasswordStore()->GetError());
 }
 
 std::string_view GetSignonRealmWithProtocolExcluded(const PasswordForm& form) {
   std::string_view signon_realm = form.signon_realm;
 
   // Find the web origin (with protocol excluded) in the signon_realm.
-  const size_t after_protocol = signon_realm.find(form.url.host_piece());
+  const size_t after_protocol = signon_realm.find(form.url.host());
 
   // Keep the string starting with position |after_protocol|.
   return signon_realm.substr(std::min(after_protocol, signon_realm.size()));
@@ -213,8 +190,9 @@ std::vector<PasswordForm> FindBestMatches(base::span<PasswordForm> matches) {
     } else {
       // Insert another credential only if the store is different as well as the
       // password value.
-      if (base::Contains(it->second, match.in_store,
-                         [](const auto& form) { return form.in_store; })) {
+      if (std::ranges::contains(
+              it->second, match.in_store,
+              [](const auto& form) { return form.in_store; })) {
         continue;
       };
       // If 2 credential have the same password and the same username, update
@@ -257,6 +235,19 @@ const PasswordForm* FindFormByUsername(
   return nullptr;
 }
 
+const password_manager::PasswordForm* FindChangedPasswordLoginWithBackup(
+    const password_manager::PasswordFormManagerForUI& submitted_manager) {
+  const password_manager::PasswordForm* match = FindFormByUsername(
+      submitted_manager.GetBestMatches(),
+      submitted_manager.GetPendingCredentials().username_value);
+  return match &&
+                 match->type ==
+                     password_manager::PasswordForm::Type::kChangeSubmission &&
+                 match->GetPasswordBackup().has_value()
+             ? match
+             : nullptr;
+}
+
 const PasswordForm* GetMatchForUpdating(
     const PasswordForm& submitted_form,
     const std::vector<raw_ptr<const PasswordForm, VectorExperimental>>&
@@ -273,10 +264,14 @@ const PasswordForm* GetMatchForUpdating(
   const PasswordForm* username_match =
       FindFormByUsername(credentials, submitted_form.username_value);
   if (username_match) {
-    if (!IsCredentialWeakMatch(*username_match)) {
+    const bool password_change_should_update_match =
+        submitted_form.type == PasswordForm::Type::kChangeSubmission &&
+        // Password change should update all matches that are PSL or stronger.
+        username_match->match_type < PasswordForm::MatchType::kGrouped;
+    if (!IsCredentialWeakMatch(*username_match) ||
+        password_change_should_update_match) {
       return username_match;
     }
-
     const auto& password_to_save = submitted_form.new_password_value.empty()
                                        ? submitted_form.password_value
                                        : submitted_form.new_password_value;
@@ -344,25 +339,12 @@ PasswordForm MakeNormalizedBlocklistedForm(
 // ChromeOS.
 bool ShouldBiometricAuthenticationForFillingToggleBeVisible(
     const PrefService* local_state) {
-  bool hadBiometricsAvailable =
-      local_state->GetBoolean(password_manager::prefs::kHadBiometricsAvailable);
-#if BUILDFLAG(IS_CHROMEOS)
-  // We only want to check for feature flag if the device supports biometrics,
-  // else we dilute experiment population.
-  return hadBiometricsAvailable &&
-         base::FeatureList::IsEnabled(
-             password_manager::features::kBiometricsAuthForPwdFill);
-#else
-  return hadBiometricsAvailable;
-#endif
+  return local_state->GetBoolean(
+      password_manager::prefs::kHadBiometricsAvailable);
 }
 
 bool ShouldShowBiometricAuthenticationBeforeFillingPromo(
     password_manager::PasswordManagerClient* client) {
-  // The following order of preference checks need to happen in order for us to
-  // preserve the experiment setup. Specifically, we only want to check for
-  // feature flag if the device supports biometrics, else we dilute experiment
-  // population.
   if (!client) {
     return false;
   }
@@ -375,15 +357,6 @@ bool ShouldShowBiometricAuthenticationBeforeFillingPromo(
   if (!device_authenticator->CanAuthenticateWithBiometrics()) {
     return false;
   }
-#if BUILDFLAG(IS_CHROMEOS)
-  // Note: Hitting IsEnabled enrolls users in the experiment. Therefore, we only
-  // want to limit this call to users who can authenticate with biometrics and
-  // if we are here, then we know that to be the case.
-  if (!base::FeatureList::IsEnabled(
-          password_manager::features::kBiometricsAuthForPwdFill)) {
-    return false;
-  }
-#endif
   return !client->GetPrefs()->GetBoolean(
       password_manager::prefs::kBiometricAuthenticationBeforeFilling);
 }
@@ -403,7 +376,7 @@ GURL ConstructGURLWithScheme(const std::string& url) {
   if (!gurl.has_scheme()) {
     GURL https_url(
         base::StrCat({url::kHttpsScheme, url::kStandardSchemeSeparator, url}));
-    if (url::HostIsIPAddress(https_url.host())) {
+    if (url::HostIsIPAddress(https_url.GetHost())) {
       GURL::Replacements replacements;
       replacements.SetSchemeStr(url::kHttpScheme);
       return https_url.ReplaceComponents(replacements);
@@ -455,18 +428,15 @@ bool IsUppercaseLetter(char16_t c) {
 bool IsSpecialSymbol(char16_t c) {
   // The static assert is intended to ensure that the underlying type of
   // `kSpecialSymbols` does not become a char. If that happened, the call to
-  // `base::Contains` would lead to (silent) overflow.
+  // `std::ranges::contains` would lead to (silent) overflow.
   static_assert(sizeof(decltype(kSpecialSymbols)::value_type) == sizeof(c));
-  return base::Contains(kSpecialSymbols, c);
+  return kSpecialSymbols.contains(c);
 }
 
 bool IsSingleUsernameType(autofill::FieldType type) {
   return type == autofill::SINGLE_USERNAME ||
          type == autofill::SINGLE_USERNAME_FORGOT_PASSWORD ||
-         (type == autofill::SINGLE_USERNAME_WITH_INTERMEDIATE_VALUES &&
-          base::FeatureList::IsEnabled(
-              password_manager::features::
-                  kUsernameFirstFlowWithIntermediateValuesPredictions));
+         type == autofill::SINGLE_USERNAME_WITH_INTERMEDIATE_VALUES;
 }
 
 std::u16string GetHumanReadableRealm(const std::string& signon_realm) {
@@ -479,10 +449,23 @@ std::u16string GetHumanReadableRealm(const std::string& signon_realm) {
                              maybe_facet_uri.android_package_name() + "/");
   }
   GURL realm(signon_realm);
-  if (realm.is_valid()) {
-    return base::UTF8ToUTF16(realm.host());
+  if (realm.is_valid() && realm.has_host()) {
+    return base::UTF8ToUTF16(realm.GetHost());
   }
   return base::UTF8ToUTF16(signon_realm);
 }
+
+#if !BUILDFLAG(IS_IOS)
+bool ShouldUploadActorLoginMqls() {
+  return base::FeatureList::IsEnabled(
+             password_manager::features::kActorLoginQualityLogs) &&
+         // Disable MQLS upload if FedCM support is enabled while prototyping to
+         // not upload wrong logs.
+         // TODO(crbug.com/480920277): Remove this check once the prototyping is
+         // complete.
+         !base::FeatureList::IsEnabled(
+             password_manager::features::kActorLoginFederatedLoginSupport);
+}
+#endif  // !BUILDFLAG(IS_IOS)
 
 }  // namespace password_manager_util

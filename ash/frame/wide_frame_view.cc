@@ -6,7 +6,7 @@
 
 #include <memory>
 
-#include "ash/frame/non_client_frame_view_ash.h"
+#include "ash/frame/frame_view_ash.h"
 #include "ash/public/cpp/window_properties.h"
 #include "ash/screen_util.h"
 #include "ash/shell.h"
@@ -97,9 +97,6 @@ WideFrameView::WideFrameView(views::Widget* target)
     : target_(target),
       frame_context_menu_controller_(
           std::make_unique<FrameContextMenuController>(target_, this)) {
-  // WideFrameView is owned by its client, not by Views.
-  SetOwnedByWidget(false);
-
   aura::Window* target_window = target->GetNativeWindow();
   target_window->AddObserver(this);
   // Use the HeaderView itself as a frame view because WideFrameView is
@@ -133,7 +130,7 @@ WideFrameView::WideFrameView(views::Widget* target)
   window->SetProperty(kHideInOverviewKey, true);
   window->SetProperty(kForceVisibleInMiniViewKey, true);
   window->SetEventTargeter(std::make_unique<WideFrameTargeter>(header_view()));
-  set_owned_by_client();
+  set_owned_by_client(OwnedByClientPassKey());
   WindowState::Get(window)->set_allow_set_bounds_direct(true);
 
   paint_as_active_subscription_ =
@@ -194,7 +191,7 @@ void WideFrameView::OnDisplayMetricsChanged(const display::Display& display,
   if (!target_window->GetRootWindow())
     return;
 
-  display::Screen* screen = display::Screen::GetScreen();
+  display::Screen* screen = display::Screen::Get();
   if (screen->GetDisplayNearestWindow(target_->GetNativeWindow()).id() !=
           display.id() ||
       !widget_) {
@@ -254,8 +251,8 @@ bool WideFrameView::ShouldShowContextMenu(
 }
 
 chromeos::HeaderView* WideFrameView::GetTargetHeaderView() {
-  auto* frame_view = static_cast<NonClientFrameViewAsh*>(
-      target_->non_client_view()->frame_view());
+  auto* frame_view =
+      static_cast<FrameViewAsh*>(target_->non_client_view()->frame_view());
   return frame_view->GetHeaderView();
 }
 

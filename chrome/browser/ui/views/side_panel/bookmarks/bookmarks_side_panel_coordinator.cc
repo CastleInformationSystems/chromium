@@ -10,9 +10,9 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/side_panel/side_panel_entry.h"
+#include "chrome/browser/ui/side_panel/side_panel_registry.h"
 #include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_entry.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_registry.h"
 #include "chrome/browser/ui/views/side_panel/side_panel_web_ui_view.h"
 #include "chrome/browser/ui/webui/side_panel/bookmarks/bookmarks_side_panel_ui.h"
 #include "chrome/common/webui_url_constants.h"
@@ -31,18 +31,16 @@ BEGIN_TEMPLATE_METADATA(SidePanelWebUIViewT_BookmarksSidePanelUI,
                         SidePanelWebUIViewT)
 END_METADATA
 
-BookmarksSidePanelCoordinator::BookmarksSidePanelCoordinator(Browser* browser)
-    : BrowserUserData<BookmarksSidePanelCoordinator>(*browser) {}
-
-BookmarksSidePanelCoordinator::~BookmarksSidePanelCoordinator() = default;
+BookmarksSidePanelCoordinator::BookmarksSidePanelCoordinator() = default;
 
 void BookmarksSidePanelCoordinator::CreateAndRegisterEntry(
     SidePanelRegistry* global_registry) {
   global_registry->Register(std::make_unique<SidePanelEntry>(
-      SidePanelEntry::Id::kBookmarks,
+      SidePanelEntry::Key(SidePanelEntry::Id::kBookmarks),
       base::BindRepeating(
           &BookmarksSidePanelCoordinator::CreateBookmarksWebView,
-          base::Unretained(this))));
+          base::Unretained(this)),
+      /*default_content_width_callback=*/base::NullCallback()));
 }
 
 std::unique_ptr<views::View>
@@ -53,7 +51,8 @@ BookmarksSidePanelCoordinator::CreateBookmarksWebView(
           scope, base::RepeatingClosure(), base::RepeatingClosure(),
           std::make_unique<WebUIContentsWrapperT<BookmarksSidePanelUI>>(
               GURL(chrome::kChromeUIBookmarksSidePanelURL),
-              GetBrowser().profile(), IDS_BOOKMARK_MANAGER_TITLE,
+              scope.GetBrowserWindowInterface().GetProfile(),
+              IDS_BOOKMARK_MANAGER_TITLE,
               /*esc_closes_ui=*/false));
   bookmarks_web_view->SetProperty(views::kElementIdentifierKey,
                                   kBookmarkSidePanelWebViewElementId);
@@ -61,5 +60,3 @@ BookmarksSidePanelCoordinator::CreateBookmarksWebView(
       bookmarks_web_view.get()->contents_wrapper()->web_contents());
   return bookmarks_web_view;
 }
-
-BROWSER_USER_DATA_KEY_IMPL(BookmarksSidePanelCoordinator);

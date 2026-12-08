@@ -4,16 +4,22 @@
 
 package org.chromium.chrome.browser.ephemeraltab;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 
 import org.chromium.base.Callback;
 import org.chromium.base.SysUtils;
-import org.chromium.base.supplier.Supplier;
 import org.chromium.base.version_info.VersionInfo;
+import org.chromium.build.annotations.EnsuresNonNull;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.content.ContentUtils;
 import org.chromium.chrome.browser.content.WebContentsFactory;
+import org.chromium.chrome.browser.desktop_site.DesktopSiteUtils;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
@@ -26,6 +32,7 @@ import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.bottomsheet.EmptyBottomSheetObserver;
+import org.chromium.components.embedder_support.contextmenu.ContextMenuPopulatorFactory;
 import org.chromium.components.embedder_support.view.ContentView;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
@@ -38,10 +45,13 @@ import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.ViewAndroidDelegate;
 import org.chromium.url.GURL;
 
+import java.util.function.Supplier;
+
 /**
  * Central class for ephemeral tab, responsible for spinning off other classes necessary to display
  * short-lived WebContents on bottom sheet UI.
  */
+@NullMarked
 public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
     private final Context mContext;
     private final ActivityWindowAndroid mWindow;
@@ -50,15 +60,16 @@ public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
     private final Supplier<TabCreator> mTabCreator;
     private final BottomSheetController mBottomSheetController;
     private final EphemeralTabMediator mMediator;
-    private final boolean mCanPromoteToNewTab;
+    private final ContextMenuPopulatorFactory mContextMenuPopulatorFactory;
+    private boolean mCanPromoteToNewTab;
 
-    private WebContents mWebContents;
-    private ContentView mContentView;
-    private EphemeralTabSheetContent mSheetContent;
-    private EmptyBottomSheetObserver mSheetObserver;
+    private @Nullable WebContents mWebContents;
+    private @Nullable ContentView mContentView;
+    private @Nullable EphemeralTabSheetContent mSheetContent;
+    private @Nullable EmptyBottomSheetObserver mSheetObserver;
 
-    private GURL mUrl;
-    private GURL mFullPageUrl;
+    private @MonotonicNonNull GURL mUrl;
+    private @Nullable GURL mFullPageUrl;
     private int mCurrentMaxViewHeight;
     private boolean mPeeked;
     private boolean mFullyOpened;
@@ -72,7 +83,7 @@ public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
      * @param tabProvider Provider of the current activity tab.
      * @param tabCreator Supplier for {@link TabCreator} handling a new tab creation.
      * @param bottomSheetController {@link BottomSheetController} as the container of the tab.
-     * @param canPromoteToNewTab Whether the tab can be promoted to a normal tab.
+     * @param contextMenuPopulatorFactory The factory used to create the context menu populator.
      */
     public EphemeralTabCoordinator(
             Context context,
@@ -81,14 +92,14 @@ public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
             Supplier<Tab> tabProvider,
             Supplier<TabCreator> tabCreator,
             BottomSheetController bottomSheetController,
-            boolean canPromoteToNewTab) {
+            ContextMenuPopulatorFactory contextMenuPopulatorFactory) {
         mContext = context;
         mWindow = window;
         mLayoutView = layoutView;
         mTabProvider = tabProvider;
         mTabCreator = tabCreator;
         mBottomSheetController = bottomSheetController;
-        mCanPromoteToNewTab = canPromoteToNewTab;
+        mContextMenuPopulatorFactory = contextMenuPopulatorFactory;
 
         float topControlsHeight =
                 mContext.getResources().getDimensionPixelSize(R.dimen.toolbar_height_no_shadow)
@@ -113,18 +124,6 @@ public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
         return mPeeked || mFullyOpened;
     }
 
-    /**
-     * Entry point for ephemeral tab flow. This will create an ephemeral tab and show it in the
-     * bottom sheet.
-     *
-     * @param url The URL to be shown.
-     * @param title The title to be shown.
-     * @param profile Profile associated with the ephemeral tab.
-     */
-    public void requestOpenSheet(GURL url, String title, Profile profile) {
-        requestOpenSheetWithFullPageUrl(url, null, title, profile);
-    }
-
     /** Add observer to be notified of ephemeral tab events. */
     public void addObserver(EphemeralTabObserver ephemeralTabObserver) {
         mMediator.addObserver(ephemeralTabObserver);
@@ -136,26 +135,35 @@ public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
     }
 
     /**
-     * Alternative entry point for ephemeral tab flow. This will create an ephemeral tab and show it
-     * in the bottom sheet. When the tab is opened in a fullPage, an alternative URL is opened.
+     * Entry point for the ephemeral tab flow. This will create an ephemeral tab and show it in the
+     * bottom sheet. When the tab is opened in a fullPage, an alternative URL is opened.
      *
      * @param url The URL to be shown in the bottomsheet.
      * @param fullPageUrl The URL that will be opened when the bottomsheet is transformed to a full
      *     page.
      * @param title The title to be shown.
      * @param profile Profile associated with the ephemeral tab.
+     * @param canPromoteToNewTab Whether the tab can be promoted to a normal tab.
+     * @param shouldHaveContextMenu Whether the tab should have a context menu.
      */
-    public void requestOpenSheetWithFullPageUrl(
-            GURL url, GURL fullPageUrl, String title, Profile profile) {
+    public void requestOpenSheet(
+            GURL url,
+            @Nullable GURL fullPageUrl,
+            String title,
+            Profile profile,
+            boolean canPromoteToNewTab,
+            boolean shouldHaveContextMenu) {
+        assert !isOpened() : "Avoid making new requests when an ephemeral tab is showing.";
         mUrl = url;
         mFullPageUrl = fullPageUrl;
+        mCanPromoteToNewTab = canPromoteToNewTab;
         if (mWebContents == null) {
             assert mSheetContent == null;
             createWebContents(profile);
             mSheetObserver =
                     new EmptyBottomSheetObserver() {
                         @Override
-                        public void onSheetContentChanged(BottomSheetContent newContent) {
+                        public void onSheetContentChanged(@Nullable BottomSheetContent newContent) {
                             if (newContent != mSheetContent) {
                                 mPeeked = false;
                                 destroyWebContents();
@@ -198,7 +206,8 @@ public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
                             this::close,
                             getMaxViewHeight(),
                             intentRequestTracker,
-                            (toolbarView) -> mMediator.onToolbarCreated(toolbarView));
+                            (toolbarView) -> mMediator.onToolbarCreated(toolbarView),
+                            shouldHaveContextMenu ? mContextMenuPopulatorFactory : null);
             mMediator.init(mWebContents, mContentView, mSheetContent, profile);
             mLayoutView.addOnLayoutChangeListener(this);
         }
@@ -211,11 +220,14 @@ public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
         if (tracker.isInitialized()) tracker.notifyEvent(EventConstants.EPHEMERAL_TAB_USED);
     }
 
+    @EnsuresNonNull({"mWebContents", "mContentView"})
     private void createWebContents(Profile profile) {
         assert mWebContents == null;
 
         // Creates an initially hidden WebContents which gets shown when the panel is opened.
-        mWebContents = WebContentsFactory.createWebContents(profile, true, false);
+        mWebContents =
+                WebContentsFactory.createWebContents(
+                        profile, /* initiallyHidden= */ true, /* initializeRenderer= */ false);
 
         mContentView = ContentView.createContentView(mContext, mWebContents);
 
@@ -225,7 +237,17 @@ public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
                 mContentView,
                 mWindow,
                 WebContents.createDefaultInternalsHolder());
+        // Set UA override in renderer preferences.
         ContentUtils.setUserAgentOverride(mWebContents, /* overrideInNewTabs= */ false);
+        // Set UA override in WebContents preferences.
+        boolean shouldUseDesktopUserAgent =
+                DesktopSiteUtils.shouldOverrideDesktopSite(profile, mUrl, mContext);
+        mWebContents
+                .getNavigationController()
+                .setUseDesktopUserAgent(
+                        shouldUseDesktopUserAgent,
+                        /* reloadOnChange= */ false,
+                        /* skipOnInitialNavigation= */ false);
     }
 
     private void destroyWebContents() {
@@ -248,6 +270,7 @@ public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
 
     private void openInNewTab() {
         if (mCanPromoteToNewTab && mUrl != null) {
+            assumeNonNull(mSheetContent);
             mBottomSheetController.hideContent(
                     mSheetContent, /* animate= */ true, StateChangeReason.PROMOTE_TAB);
             GURL url = mFullPageUrl != null ? mFullPageUrl : mUrl;
@@ -269,29 +292,24 @@ public class EphemeralTabCoordinator implements View.OnLayoutChangeListener {
         }
     }
 
-    /**
-     * @return The WebContents that this Ephemeral tab currently holds.
-     */
-    public WebContents getWebContentsForTesting() {
+    /** Returns the WebContents that this Ephemeral tab currently holds. */
+    public @Nullable WebContents getWebContentsForTesting() {
         return mWebContents;
     }
 
-    /**
-     * @return The current url that this Ephemeral tab is displaying.
-     */
-    public GURL getUrlForTesting() {
+    /** Returns the current url that this Ephemeral tab is displaying. */
+    public @Nullable GURL getUrlForTesting() {
         return mUrl;
     }
 
-    /**
-     * @return The current full page url that this Ephemeral tab is displaying.
-     */
-    public GURL getFullPageUrlForTesting() {
+    /** Returns the current full page url that this Ephemeral tab is displaying. */
+    public @Nullable GURL getFullPageUrlForTesting() {
         return mFullPageUrl;
     }
 
     /** Close the ephemeral tab. */
     public void close() {
+        assumeNonNull(mSheetContent);
         mBottomSheetController.hideContent(mSheetContent, /* animate= */ true);
     }
 

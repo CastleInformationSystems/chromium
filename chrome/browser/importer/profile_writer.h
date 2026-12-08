@@ -11,12 +11,13 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "build/build_config.h"
+#include "chrome/common/importer/profile_import.mojom.h"
 #include "components/favicon_base/favicon_usage_data.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/search_engines/template_url_service.h"
+#include "components/user_data_importer/common/importer_visit_row.h"
 #include "url/gurl.h"
 
-struct ImportedBookmarkEntry;
 class Profile;
 
 namespace autofill {
@@ -26,6 +27,10 @@ class AutocompleteEntry;
 namespace password_manager {
 struct PasswordForm;
 }  // namespace password_manager
+
+namespace user_data_importer {
+struct ImportedBookmarkEntry;
+}  // namespace user_data_importer
 
 // ProfileWriter encapsulates profile for writing entries into it.
 // This object must be invoked on UI thread.
@@ -47,6 +52,8 @@ class ProfileWriter : public base::RefCountedThreadSafe<ProfileWriter> {
 
   virtual void AddHistoryPage(const history::URLRows& page,
                               history::VisitSource visit_source);
+  virtual void AddHistoryVisits(
+    std::vector<chrome::mojom::ImporterVisitRowPtr> visits);
 
   virtual void AddHomepage(const GURL& homepage);
 
@@ -68,8 +75,9 @@ class ProfileWriter : public base::RefCountedThreadSafe<ProfileWriter> {
   // For example, if |first_folder_name| is 'Imported from IE' and a folder with
   // the name 'Imported from IE' already exists in the bookmarks toolbar, then
   // we will instead create a subfolder named 'Imported from IE (1)'.
-  virtual void AddBookmarks(const std::vector<ImportedBookmarkEntry>& bookmarks,
-                            const std::u16string& top_level_folder_name);
+  virtual void AddBookmarks(
+      const std::vector<user_data_importer::ImportedBookmarkEntry>& bookmarks,
+      const std::u16string& top_level_folder_name);
 
   virtual void AddFavicons(const favicon_base::FaviconUsageDataList& favicons);
 

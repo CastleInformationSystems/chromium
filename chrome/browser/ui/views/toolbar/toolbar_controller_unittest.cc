@@ -7,12 +7,16 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <variant>
 
 #include "base/memory/raw_ptr.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/toolbar/overflow_button.h"
 #include "chrome/browser/ui/views/toolbar/pinned_toolbar_button_status_indicator.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
 #include "components/vector_icons/vector_icons.h"
@@ -73,10 +77,10 @@ class TestDelegate : public ToolbarController::PinnedActionsDelegate {
   }
   ~TestDelegate() override = default;
 
-  actions::ActionItem* GetActionItemFor(const actions::ActionId& id) override {
+  actions::ActionItem* GetActionItemFor(actions::ActionId id) override {
     return kIdToItemMap_.at(id);
   }
-  bool IsOverflowed(const actions::ActionId& id) override {
+  bool IsOverflowed(actions::ActionId id) override {
     return kIdToOverflowedMap_.at(id);
   }
   views::View* GetContainerView() override { return container_view_; }
@@ -112,7 +116,7 @@ class TestDelegateFromModel : public ToolbarController::PinnedActionsDelegate {
   }
   ~TestDelegateFromModel() override = default;
 
-  actions::ActionItem* GetActionItemFor(const actions::ActionId& id) override {
+  actions::ActionItem* GetActionItemFor(actions::ActionId id) override {
     for (const auto& action_item : action_items_) {
       if (action_item->GetActionId() == id) {
         return action_item.get();
@@ -130,7 +134,7 @@ class TestDelegateFromModel : public ToolbarController::PinnedActionsDelegate {
             .Build());
     return action_items_.back().get();
   }
-  bool IsOverflowed(const actions::ActionId& id) override { return false; }
+  bool IsOverflowed(actions::ActionId id) override { return false; }
   views::View* GetContainerView() override { return &container_view_; }
   bool ShouldAnyButtonsOverflow(gfx::Size available_size) const override {
     return false;
@@ -250,7 +254,7 @@ TEST_F(PopOutHandlerTest, PopOutAndEndPopOut) {
   views::View* view = container_view()->AddChildView(std::move(observed_view));
 
   EXPECT_CALL(toolbar_controller, EndPopOut(kDummyButton));
-  container_view()->RemoveChildView(view);
+  container_view()->RemoveChildViewT<views::View>(view);
 }
 
 constexpr int kElementFlexOrderStart = 1;
@@ -285,7 +289,7 @@ class TestToolbarController : public ToolbarController {
                                  {kDummyButton4, u"DummyButton4"}};
 
     return kToolbarToMenuTextMap.at(
-        absl::get<ToolbarController::ElementIdInfo>(element_info.overflow_id)
+        std::get<ToolbarController::ElementIdInfo>(element_info.overflow_id)
             .overflow_identifier);
   }
 };
@@ -864,7 +868,7 @@ TEST_F(ToolbarControllerUnitTest, MenuItemUsability) {
     if (IsOverflowed(responsive_elements[i])) {
       EXPECT_EQ(ToolbarController::FindToolbarElementWithId(
                     toolbar_container_view(),
-                    absl::get<ToolbarController::ElementIdInfo>(
+                    std::get<ToolbarController::ElementIdInfo>(
                         responsive_elements[i].overflow_id)
                         .overflow_identifier)
                     ->GetEnabled(),
@@ -901,19 +905,19 @@ TEST_F(ToolbarControllerUnitTest, ResponsiveActionsAreOrdered) {
   EXPECT_EQ(int(elements.size()), 6);
 
   // Both sections of actions are reordered
-  EXPECT_EQ(absl::get<ActionId>(elements[0].overflow_id),
-            absl::get<ActionId>(action0.overflow_id));
-  EXPECT_EQ(absl::get<ActionId>(elements[1].overflow_id),
-            absl::get<ActionId>(action1.overflow_id));
-  EXPECT_EQ(absl::get<ActionId>(elements[2].overflow_id),
-            absl::get<ActionId>(action2.overflow_id));
+  EXPECT_EQ(std::get<ActionId>(elements[0].overflow_id),
+            std::get<ActionId>(action0.overflow_id));
+  EXPECT_EQ(std::get<ActionId>(elements[1].overflow_id),
+            std::get<ActionId>(action1.overflow_id));
+  EXPECT_EQ(std::get<ActionId>(elements[2].overflow_id),
+            std::get<ActionId>(action2.overflow_id));
   EXPECT_EQ(
-      absl::get<ElementIdInfo>(elements[3].overflow_id).overflow_identifier,
-      absl::get<ElementIdInfo>(element0.overflow_id).overflow_identifier);
-  EXPECT_EQ(absl::get<ActionId>(elements[4].overflow_id),
-            absl::get<ActionId>(action0.overflow_id));
-  EXPECT_EQ(absl::get<ActionId>(elements[5].overflow_id),
-            absl::get<ActionId>(action2.overflow_id));
+      std::get<ElementIdInfo>(elements[3].overflow_id).overflow_identifier,
+      std::get<ElementIdInfo>(element0.overflow_id).overflow_identifier);
+  EXPECT_EQ(std::get<ActionId>(elements[4].overflow_id),
+            std::get<ActionId>(action0.overflow_id));
+  EXPECT_EQ(std::get<ActionId>(elements[5].overflow_id),
+            std::get<ActionId>(action2.overflow_id));
 }
 
 TEST_F(ToolbarControllerUnitTest, ResponsiveActionsRemainOrdered) {
@@ -923,8 +927,8 @@ TEST_F(ToolbarControllerUnitTest, ResponsiveActionsRemainOrdered) {
   ResponsiveElementInfo action0(0);
   ResponsiveElementInfo action1(1);
   PinnedToolbarActionsModel* model = GetPinnedToolbarActionsModel();
-  model->UpdatePinnedState(absl::get<ActionId>(action0.overflow_id), true);
-  model->UpdatePinnedState(absl::get<ActionId>(action1.overflow_id), true);
+  model->UpdatePinnedState(std::get<ActionId>(action0.overflow_id), true);
+  model->UpdatePinnedState(std::get<ActionId>(action1.overflow_id), true);
   auto delegate = std::make_unique<TestDelegateFromModel>(model);
 
   // Create the controller with the ActionIds in the reversed order
@@ -939,19 +943,19 @@ TEST_F(ToolbarControllerUnitTest, ResponsiveActionsRemainOrdered) {
   std::vector<ResponsiveElementInfo> elements =
       GetResponsiveElements(&controller);
   EXPECT_EQ(int(elements.size()), 2);
-  EXPECT_EQ(absl::get<ActionId>(elements[0].overflow_id),
-            absl::get<ActionId>(action0.overflow_id));
-  EXPECT_EQ(absl::get<ActionId>(elements[1].overflow_id),
-            absl::get<ActionId>(action1.overflow_id));
+  EXPECT_EQ(std::get<ActionId>(elements[0].overflow_id),
+            std::get<ActionId>(action0.overflow_id));
+  EXPECT_EQ(std::get<ActionId>(elements[1].overflow_id),
+            std::get<ActionId>(action1.overflow_id));
 
   // Move action1 to the first index. responsive_elements should be reordered.
-  model->MovePinnedAction(absl::get<ActionId>(action1.overflow_id), 0);
+  model->MovePinnedAction(std::get<ActionId>(action1.overflow_id), 0);
   elements = GetResponsiveElements(&controller);
   EXPECT_EQ(int(elements.size()), 2);
-  EXPECT_EQ(absl::get<ActionId>(elements[0].overflow_id),
-            absl::get<ActionId>(action1.overflow_id));
-  EXPECT_EQ(absl::get<ActionId>(elements[1].overflow_id),
-            absl::get<ActionId>(action0.overflow_id));
+  EXPECT_EQ(std::get<ActionId>(elements[0].overflow_id),
+            std::get<ActionId>(action1.overflow_id));
+  EXPECT_EQ(std::get<ActionId>(elements[1].overflow_id),
+            std::get<ActionId>(action0.overflow_id));
 }
 
 TEST_F(ToolbarControllerUnitTest, ResponsiveActionsAreNotOrdered) {
@@ -988,23 +992,23 @@ TEST_F(ToolbarControllerUnitTest, ResponsiveActionsAreNotOrdered) {
   // Only sections of actions are reordered, so we
   // expect the order not to change
   EXPECT_EQ(
-      absl::get<ElementIdInfo>(elements[0].overflow_id).overflow_identifier,
-      absl::get<ElementIdInfo>(element1.overflow_id).overflow_identifier);
+      std::get<ElementIdInfo>(elements[0].overflow_id).overflow_identifier,
+      std::get<ElementIdInfo>(element1.overflow_id).overflow_identifier);
   EXPECT_EQ(
-      absl::get<ElementIdInfo>(elements[1].overflow_id).overflow_identifier,
-      absl::get<ElementIdInfo>(element0.overflow_id).overflow_identifier);
-  EXPECT_EQ(absl::get<ActionId>(elements[2].overflow_id),
-            absl::get<ActionId>(action2.overflow_id));
+      std::get<ElementIdInfo>(elements[1].overflow_id).overflow_identifier,
+      std::get<ElementIdInfo>(element0.overflow_id).overflow_identifier);
+  EXPECT_EQ(std::get<ActionId>(elements[2].overflow_id),
+            std::get<ActionId>(action2.overflow_id));
   EXPECT_EQ(
-      absl::get<ElementIdInfo>(elements[3].overflow_id).overflow_identifier,
-      absl::get<ElementIdInfo>(element0.overflow_id).overflow_identifier);
-  EXPECT_EQ(absl::get<ActionId>(elements[4].overflow_id),
-            absl::get<ActionId>(action0.overflow_id));
+      std::get<ElementIdInfo>(elements[3].overflow_id).overflow_identifier,
+      std::get<ElementIdInfo>(element0.overflow_id).overflow_identifier);
+  EXPECT_EQ(std::get<ActionId>(elements[4].overflow_id),
+            std::get<ActionId>(action0.overflow_id));
   EXPECT_EQ(
-      absl::get<ElementIdInfo>(elements[5].overflow_id).overflow_identifier,
-      absl::get<ElementIdInfo>(element0.overflow_id).overflow_identifier);
-  EXPECT_EQ(absl::get<ActionId>(elements[6].overflow_id),
-            absl::get<ActionId>(action1.overflow_id));
+      std::get<ElementIdInfo>(elements[5].overflow_id).overflow_identifier,
+      std::get<ElementIdInfo>(element0.overflow_id).overflow_identifier);
+  EXPECT_EQ(std::get<ActionId>(elements[6].overflow_id),
+            std::get<ActionId>(action1.overflow_id));
 }
 
 TEST_F(ToolbarControllerUnitTest, SupportActionIds) {
@@ -1091,7 +1095,7 @@ TEST_F(ToolbarControllerUnitTest, StatusIndicatorVisibilityUpdates) {
   for (size_t i = 0; i < responsive_elements.size(); ++i) {
     if (IsOverflowed(responsive_elements[i])) {
       actions::ActionId element_action_id =
-          absl::get<actions::ActionId>(responsive_elements[i].overflow_id);
+          std::get<actions::ActionId>(responsive_elements[i].overflow_id);
       test_delegate->GetActionItemFor(element_action_id)
           ->SetProperty(kActionItemUnderlineIndicatorKey, false);
 
@@ -1108,7 +1112,7 @@ TEST_F(ToolbarControllerUnitTest, StatusIndicatorVisibilityUpdates) {
   for (size_t i = 0; i < responsive_elements.size(); ++i) {
     if (IsOverflowed(responsive_elements[i])) {
       actions::ActionId element_action_id =
-          absl::get<actions::ActionId>(responsive_elements[i].overflow_id);
+          std::get<actions::ActionId>(responsive_elements[i].overflow_id);
       test_delegate->GetActionItemFor(element_action_id)
           ->SetProperty(kActionItemUnderlineIndicatorKey, true);
 

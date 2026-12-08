@@ -12,7 +12,6 @@
 #include "base/stl_util.h"
 #include "base/task/thread_pool.h"
 #include "base/trace_event/trace_event.h"
-#include "components/send_tab_to_self/target_device_info.h"
 #include "components/sharing_message/features.h"
 #include "components/sharing_message/proto/sharing_message.pb.h"
 #include "components/sharing_message/sharing_constants.h"
@@ -20,6 +19,7 @@
 #include "components/sharing_message/sharing_utils.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync_device_info/device_info.h"
+#include "components/sync_device_info/device_name_util.h"
 #include "components/sync_device_info/local_device_info_provider.h"
 #include "components/sync_device_info/local_device_info_util.h"
 
@@ -37,8 +37,8 @@ SharingTargetDeviceInfo ConvertDeviceInfo(const syncer::DeviceInfo* device,
                                           bool use_short_name) {
   CHECK(device);
 
-  const send_tab_to_self::SharingDeviceNames device_names =
-      send_tab_to_self::GetSharingDeviceNames(device);
+  const syncer::DeviceDisplayNames device_names =
+      syncer::GetDeviceDisplayNames(device);
 
   const std::string& client_name =
       use_short_name ? device_names.short_name : device_names.full_name;
@@ -58,14 +58,6 @@ SharingDeviceSourceSync::SharingDeviceSourceSync(
     : sync_service_(sync_service),
       local_device_info_provider_(local_device_info_provider),
       device_info_tracker_(device_info_tracker) {
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE,
-      {base::MayBlock(), base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-      base::BindOnce(syncer::GetPersonalizableDeviceNameBlocking),
-      base::BindOnce(
-          &SharingDeviceSourceSync::InitPersonalizableLocalDeviceName,
-          weak_ptr_factory_.GetWeakPtr()));
-
   if (!device_info_tracker_->IsSyncing()) {
     device_info_tracker_->AddObserver(this);
   }
@@ -111,8 +103,7 @@ SharingDeviceSourceSync::GetDeviceCandidates(
 
 bool SharingDeviceSourceSync::IsReady() {
   return IsSyncDisabledForSharing(sync_service_) ||
-         (personalizable_local_device_name_ &&
-          device_info_tracker_->IsSyncing() &&
+         (device_info_tracker_->IsSyncing() &&
           local_device_info_provider_->GetLocalDeviceInfo());
 }
 
@@ -134,13 +125,6 @@ void SharingDeviceSourceSync::SetDeviceInfoTrackerForTesting(
   MaybeRunReadyCallbacks();
 }
 
-void SharingDeviceSourceSync::InitPersonalizableLocalDeviceName(
-    std::string personalizable_local_device_name) {
-  personalizable_local_device_name_ =
-      std::move(personalizable_local_device_name);
-  MaybeRunReadyCallbacks();
-}
-
 void SharingDeviceSourceSync::OnLocalDeviceInfoProviderReady() {
   DCHECK(local_device_info_provider_->GetLocalDeviceInfo());
   local_device_info_ready_subscription_ = {};
@@ -153,18 +137,9 @@ SharingDeviceSourceSync::FilterDeviceCandidates(
     sync_pb::SharingSpecificFields::EnabledFeatures required_feature) const {
   std::set<SharingSpecificFields::EnabledFeatures> accepted_features{
       required_feature};
-  if (required_feature == SharingSpecificFields::CLICK_TO_CALL_V2) {
-    accepted_features.insert(SharingSpecificFields::CLICK_TO_CALL_VAPID);
-  }
-  if (required_feature == SharingSpecificFields::SHARED_CLIPBOARD_V2) {
-    accepted_features.insert(SharingSpecificFields::SHARED_CLIPBOARD_VAPID);
-  }
-
-  bool can_send_via_vapid = CanSendViaVapid(sync_service_);
   bool can_send_via_sender_id = CanSendViaSenderID(sync_service_);
 
-  std::erase_if(devices, [accepted_features, can_send_via_vapid,
-                          can_send_via_sender_id](
+  std::erase_if(devices, [accepted_features, can_send_via_sender_id](
                              const syncer::DeviceInfo* device) {
     // Checks if |last_updated_timestamp| is not too old.
     if (IsStale(*device)) {
@@ -177,21 +152,16 @@ SharingDeviceSourceSync::FilterDeviceCandidates(
     }
 
     // Checks if message can be sent via either VAPID or sender ID.
-    auto& vapid_target_info = device->sharing_info()->vapid_target_info;
     auto& sender_id_target_info = device->sharing_info()->sender_id_target_info;
-    bool vapid_channel_valid =
-        (can_send_via_vapid && !vapid_target_info.fcm_token.empty() &&
-         !vapid_target_info.p256dh.empty() &&
-         !vapid_target_info.auth_secret.empty());
     bool sender_id_channel_valid =
         (can_send_via_sender_id && !sender_id_target_info.fcm_token.empty() &&
          !sender_id_target_info.p256dh.empty() &&
          !sender_id_target_info.auth_secret.empty());
-    if (!vapid_channel_valid && !sender_id_channel_valid) {
+    if (!sender_id_channel_valid) {
       return true;
     }
 
-    // Checks whether |device| supports any of |accepted_features|.
+    // Checks whether `device` supports any of `accepted_features`.
     return base::STLSetIntersection<
                std::vector<SharingSpecificFields::EnabledFeatures>>(
                device->sharing_info()->enabled_features, accepted_features)
@@ -210,22 +180,19 @@ SharingDeviceSourceSync::ConvertAndDeduplicateDevices(
                      device2->last_updated_timestamp();
             });
 
-  std::unordered_map<const syncer::DeviceInfo*,
-                     send_tab_to_self::SharingDeviceNames>
+  std::unordered_map<const syncer::DeviceInfo*, syncer::DeviceDisplayNames>
       device_names_map;
   std::unordered_set<std::string> full_names;
   std::unordered_map<std::string, int> short_names_counter;
 
   // To prevent adding candidates with same full name as local device.
-  full_names.insert(send_tab_to_self::GetSharingDeviceNames(
+  full_names.insert(syncer::GetDeviceDisplayNames(
                         local_device_info_provider_->GetLocalDeviceInfo())
                         .full_name);
-  // To prevent M78- instances of Chrome with same device model from showing up.
-  full_names.insert(*personalizable_local_device_name_);
 
   for (const syncer::DeviceInfo* device : devices) {
-    send_tab_to_self::SharingDeviceNames device_names =
-        send_tab_to_self::GetSharingDeviceNames(device);
+    syncer::DeviceDisplayNames device_names =
+        syncer::GetDeviceDisplayNames(device);
 
     // Only insert the first occurrence of each device name.
     auto inserted = full_names.insert(device_names.full_name);
@@ -246,7 +213,7 @@ SharingDeviceSourceSync::ConvertAndDeduplicateDevices(
       continue;
     }
 
-    const send_tab_to_self::SharingDeviceNames& device_names = it->second;
+    const syncer::DeviceDisplayNames& device_names = it->second;
     bool unique_short_name = short_names_counter[device_names.short_name] == 1;
 
     converted_devices.push_back(

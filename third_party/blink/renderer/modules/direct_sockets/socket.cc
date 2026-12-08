@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "base/notreached.h"
+#include "base/task/single_thread_task_runner.h"
 #include "net/base/net_errors.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-shared.h"
 #include "third_party/blink/public/mojom/frame/lifecycle.mojom-shared.h"
@@ -39,9 +40,9 @@ CreateDOMExceptionCodeAndMessageFromNetErrorCode(int32_t net_error) {
               "Access to the requested host or port is blocked."};
     case net::ERR_NETWORK_ACCESS_DENIED:
       return {DOMExceptionCode::kInvalidAccessError, "Firewall error."};
-    case net::ERR_BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS:
+    case net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS:
       return {DOMExceptionCode::kInvalidAccessError,
-              "Access to private network is blocked."};
+              "Access to local network is blocked."};
     default:
       return {DOMExceptionCode::kNetworkError, "Network Error."};
   }
@@ -70,7 +71,7 @@ Socket::Socket(ScriptState* script_state)
       service_.BindNewPipeAndPassReceiver(
           GetExecutionContext()->GetTaskRunner(TaskType::kNetworking)));
   service_.set_disconnect_handler(
-      WTF::BindOnce(&Socket::OnServiceConnectionError, WrapPersistent(this)));
+      BindOnce(&Socket::OnServiceConnectionError, WrapPersistent(this)));
 
   // |closed| promise is just one of the ways to learn that the socket state has
   // changed. Therefore it's not necessary to force developers to handle
@@ -91,6 +92,8 @@ bool Socket::CheckContextAndPermissions(ScriptState* script_state,
 
   ExecutionContext* execution_context = ExecutionContext::From(script_state);
   if (execution_context->IsWindow()) {
+    // TODO(crbug.com/407883159): Replace IsFeatureEnabled() with
+    // CrossOriginIsolatedCapability() once Chrome Apps are deprecated.
     if (!execution_context->IsIsolatedContext() ||
         !execution_context->IsFeatureEnabled(
             network::mojom::PermissionsPolicyFeature::kCrossOriginIsolated)) {
@@ -108,8 +111,11 @@ bool Socket::CheckContextAndPermissions(ScriptState* script_state,
     }
     return true;
   } else if (execution_context->IsWorkerGlobalScope()) {
-    if (!execution_context->CrossOriginIsolatedCapability() ||
-        !execution_context->IsIsolatedContext()) {
+    // TODO(crbug.com/407883159): Replace IsFeatureEnabled() with
+    // CrossOriginIsolatedCapability() once Chrome Apps are deprecated.
+    if (!execution_context->IsIsolatedContext() ||
+        !execution_context->IsFeatureEnabled(
+            network::mojom::PermissionsPolicyFeature::kCrossOriginIsolated)) {
       exception_state.ThrowDOMException(
           DOMExceptionCode::kNotAllowedError,
           "Frame is not sufficiently isolated to use Direct Sockets.");
@@ -138,6 +144,17 @@ void Socket::Trace(Visitor* visitor) const {
 void Socket::ResetServiceAndFeatureHandle() {
   feature_handle_for_scheduler_.reset();
   service_.reset();
+}
+
+// static
+protocol::Network::DirectSocketDnsQueryType Socket::MapProbeDnsQueryType(
+    V8SocketDnsQueryType dns_query_type) {
+  switch (dns_query_type.AsEnum()) {
+    case V8SocketDnsQueryType::Enum::kIpv4:
+      return protocol::Network::DirectSocketDnsQueryTypeEnum::Ipv4;
+    case V8SocketDnsQueryType::Enum::kIpv6:
+      return protocol::Network::DirectSocketDnsQueryTypeEnum::Ipv6;
+  }
 }
 
 }  // namespace blink

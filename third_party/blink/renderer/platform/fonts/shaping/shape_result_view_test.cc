@@ -11,7 +11,6 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/renderer/platform/fonts/character_range.h"
 #include "third_party/blink/renderer/platform/fonts/font.h"
-#include "third_party/blink/renderer/platform/fonts/font_cache.h"
 #include "third_party/blink/renderer/platform/fonts/font_test_utilities.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/harfbuzz_shaper.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/shape_result.h"
@@ -29,7 +28,6 @@ class ShapeResultViewTest : public FontTestBase {
 
   void TearDown() override {}
 
-  FontCachePurgePreventer font_cache_purge_preventer;
   FontDescription font_description;
 };
 
@@ -411,23 +409,6 @@ TEST_F(ShapeResultViewTest, TrimEndOfView) {
   const ShapeResultView* view2 = ShapeResultView::Create(view1, 5, 19);
   EXPECT_EQ(view2->NumCharacters(), 14u);
   EXPECT_EQ(view2->NumGlyphs(), 14u);
-}
-
-TEST_F(ShapeResultViewTest, MarkerAndTrailingSpace) {
-  Font* font = MakeGarbageCollected<Font>(font_description);
-
-  String string = u"\u2067\u2022\u0020";
-  TextDirection direction = TextDirection::kRtl;
-  LayoutUnit symbol_width = LayoutUnit(7);
-  const ShapeResult* result =
-      ShapeResult::CreateForSpaces(font, direction, 1, 2, symbol_width);
-
-  ShapeResultView::Segment segments[] = {{result, 1, 2}};
-  auto* shape_result_view = ShapeResultView::Create(segments);
-  const ShapeResult* shape_result = shape_result_view->CreateShapeResult();
-
-  Vector<CharacterRange> ranges;
-  shape_result->IndividualCharacterRanges(&ranges);
 }
 
 TEST_F(ShapeResultViewTest, SpacesInLTR) {

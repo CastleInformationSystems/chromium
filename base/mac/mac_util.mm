@@ -267,6 +267,26 @@ bool WasLaunchedAsHiddenLoginItem() {
 }
 
 bool RemoveQuarantineAttribute(const FilePath& file_path) {
+  // It is critical that NSURLQuarantinePropertiesKey not be used here; it is
+  // irredeemably broken.
+  //
+  // Before macOS 26.1, attempting to remove a quarantine attribute using
+  // NSURLQuarantinePropertiesKey would fail if the file didn't already have a
+  // quarantine attribute. But even after that, while
+  // NSURLQuarantinePropertiesKey appears to successfully remove the quarantine
+  // attribute in testing, in deployment it fails to reliably do so, and in the
+  // process that breaks the updater (no bug filed as it was caught early in a
+  // panic) and app links (https://crbug.com/488020336).
+  //
+  // It's not clear how to test NSURLQuarantinePropertiesKey for any further
+  // attempt to use it. The previous land/revert cycle
+  // (https://crrev.com/c/7551491 and https://crrev.com/c/7602582) came with
+  // extensive testing that passed, and in informal experience, things would
+  // work fine for, say, seven times before failing on the eighth.
+  //
+  // Given the criticality of the updater, it's hard to find an incentive to do
+  // experimentation in this area. Stay away.
+
   const char kQuarantineAttrName[] = "com.apple.quarantine";
   int status = removexattr(file_path.value().c_str(), kQuarantineAttrName, 0);
   return status == 0 || errno == ENOATTR;
@@ -330,11 +350,12 @@ int ParseOSProductVersion(const std::string_view& version) {
     macos_version *= 100;
   }
 
-  // Checks that the value is within expected bounds corresponding to released
-  // OS version numbers. The most important bit is making sure that the "10.16"
-  // compatibility mode isn't engaged.
+  // Check that the value is within expected bounds corresponding to released
+  // OS version numbers. Specifically, ensure that neither the "macOS 10.16" nor
+  // the "macOS 16" compatibility modes are engaged.
   CHECK(macos_version >= 10'00'00);
   CHECK(macos_version < 10'16'00 || macos_version >= 11'00'00);
+  CHECK(macos_version < 16'00'00 || macos_version >= 26'00'00);
 
   return macos_version;
 }
@@ -350,6 +371,13 @@ int MacOSVersion() {
       StringSysctlByName("kern.osproductversion").value());
 
   return macos_version;
+}
+
+bool IsVirtualMachine() {
+  int ret;
+  size_t size = sizeof(ret);
+  PCHECK(sysctlbyname("kern.hv_vmm_present", &ret, &size, nullptr, 0) != -1);
+  return ret;
 }
 
 namespace {
@@ -386,7 +414,7 @@ std::string GetOSDisplayName() {
 
 std::string GetPlatformSerialNumber() {
   base::mac::ScopedIOObject<io_service_t> expert_device(
-      IOServiceGetMatchingService(kIOMasterPortDefault,
+      IOServiceGetMatchingService(kIOMainPortDefault,
                                   IOServiceMatching("IOPlatformExpertDevice")));
   if (!expert_device) {
     DLOG(ERROR) << "Error retrieving the machine serial number.";
@@ -573,6 +601,12 @@ void OpenSystemSettingsPane(SystemSettingsPane pane,
       } else {
         pane_file = @"/System/Library/PreferencePanes/Trackpad.prefPane";
       }
+      break;
+    case SystemSettingsPane::kPrivacySecurity_Pasteboard:
+      // Pasteboard permissions were added in macOS 15.
+      DCHECK_GE(MacOSMajorVersion(), 15);
+      url = @"x-apple.systempreferences:com.apple.settings.PrivacySecurity."
+            @"extension?Privacy_Pasteboard";
       break;
   }
 

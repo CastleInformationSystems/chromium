@@ -21,9 +21,9 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/memory/ref_counted.h"
-#include "base/run_loop.h"
 #include "base/scoped_observation.h"
 #include "base/test/bind.h"
+#include "base/test/gmock_callback_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
@@ -44,6 +44,7 @@
 #include "components/policy/core/common/cloud/mock_signing_service.h"
 #include "components/policy/core/common/cloud/realtime_reporting_job_configuration.h"
 #include "components/policy/core/common/cloud/reporting_job_configuration_base.h"
+#include "components/policy/core/common/features.h"
 #include "components/policy/core/common/policy_types.h"
 #include "components/policy/core/common/remote_commands/remote_commands_fetch_reason.h"
 #include "components/policy/proto/device_management_backend.pb.h"
@@ -58,6 +59,8 @@
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #endif
 
+using base::test::RunOnceClosure;
+using base::test::TaskEnvironment;
 using testing::_;
 using testing::Contains;
 using testing::DoAll;
@@ -99,6 +102,9 @@ constexpr CloudPolicyClient::MacAddress kDockMacAddress = {170, 187, 204,
                                                            221, 238, 255};
 constexpr char kDockMacAddressStr[] = "AABBCCDDEEFF";
 constexpr char kManufactureDate[] = "fake-manufacture-date";
+constexpr char kFlexSysVendor[] = "fake-flex-sys-vendor";
+constexpr char kFlexProductName[] = "fake-flex-product-name";
+constexpr char kFlexProductVersion[] = "fake-flex-product-version";
 constexpr char kOAuthToken[] = "fake-oauth-token";
 constexpr char kDMToken[] = "fake-dm-token";
 constexpr char kDeviceDMToken[] = "fake-device-dm-token";
@@ -149,6 +155,19 @@ MATCHER_P(MatchProto, expected, "matches protobuf") {
   return arg.SerializePartialAsString() == expected.SerializePartialAsString();
 }
 
+class FakeExtensionsProvider : public PolicyTypeToFetch::ExtensionsProvider {
+ public:
+  explicit FakeExtensionsProvider(std::set<ExtensionIdAndVersion> extensions)
+      : extensions_(std::move(extensions)) {}
+
+  std::set<ExtensionIdAndVersion> GetExtensions() override {
+    return extensions_;
+  }
+
+ private:
+  std::set<ExtensionIdAndVersion> extensions_;
+};
+
 struct MockDeviceDMTokenCallbackObserver {
   MOCK_METHOD(std::string,
               OnDeviceDMTokenRequested,
@@ -182,7 +201,7 @@ class FakeClientDataDelegate : public ClientDataDelegate {
 
 std::string CreatePolicyData(const std::string& policy_value) {
   em::PolicyData policy_data;
-  policy_data.set_policy_type(dm_protocol::kChromeUserPolicyType);
+  policy_data.set_policy_type(dm_protocol::GetChromeUserPolicyType());
   policy_data.set_policy_value(policy_value);
   return policy_data.SerializeAsString();
 }
@@ -192,7 +211,7 @@ em::DeviceManagementRequest GetPolicyRequest() {
 
   em::PolicyFetchRequest* policy_fetch_request =
       policy_request.mutable_policy_request()->add_requests();
-  policy_fetch_request->set_policy_type(dm_protocol::kChromeUserPolicyType);
+  policy_fetch_request->set_policy_type(dm_protocol::GetChromeUserPolicyType());
   policy_fetch_request->set_signature_type(em::PolicyFetchRequest::SHA256_RSA);
   policy_fetch_request->set_verification_key_hash(kPolicyVerificationKeyHash);
   policy_fetch_request->set_device_dm_token(kDeviceDMToken);
@@ -245,6 +264,7 @@ em::DeviceManagementResponse GetTokenBasedRegistrationResponse() {
   return registration_response;
 }
 
+#if BUILDFLAG(IS_CHROMEOS)
 em::DeviceManagementRequest GetReregistrationRequest() {
   em::DeviceManagementRequest request;
 
@@ -269,6 +289,8 @@ em::DeviceManagementRequest GetReregistrationRequest() {
   return request;
 }
 
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
 em::DeviceManagementRequest GetTokenBasedDeviceRegistrationRequest() {
   em::DeviceManagementRequest request;
   em::DeviceRegisterRequest* register_request =
@@ -280,6 +302,10 @@ em::DeviceManagementRequest GetTokenBasedDeviceRegistrationRequest() {
   register_request->set_brand_code(kBrandCode);
   register_request->set_ethernet_mac_address(kEthernetMacAddressStr);
   register_request->set_dock_mac_address(kDockMacAddressStr);
+  register_request->mutable_smbios_info()->set_sys_vendor(kFlexSysVendor);
+  register_request->mutable_smbios_info()->set_product_name(kFlexProductName);
+  register_request->mutable_smbios_info()->set_product_version(
+      kFlexProductVersion);
   register_request->set_lifetime(
       em::DeviceRegisterRequest::LIFETIME_INDEFINITE);
   register_request->set_flavor(
@@ -461,7 +487,7 @@ class CloudPolicyClientTest : public testing::Test {
       : task_environment_(std::move(task_env)),
         job_type_(DeviceManagementService::JobConfiguration::TYPE_INVALID),
         client_id_(kClientID),
-        policy_type_(dm_protocol::kChromeUserPolicyType) {
+        policy_type_(dm_protocol::GetChromeUserPolicyType()) {
 #if BUILDFLAG(IS_CHROMEOS)
     fake_statistics_provider_.SetMachineStatistic(ash::system::kSerialNumberKey,
                                                   "fake_serial_number");
@@ -472,7 +498,8 @@ class CloudPolicyClientTest : public testing::Test {
 
   CloudPolicyClientTest()
       : CloudPolicyClientTest(
-            std::make_unique<base::test::SingleThreadTaskEnvironment>()) {}
+            std::make_unique<base::test::SingleThreadTaskEnvironment>(
+                TaskEnvironment::TimeSource::MOCK_TIME)) {}
 
   void RegisterClient(const std::string& device_dm_token) {
     StrictMock<MockCloudPolicyClientObserverWithObservation> client_observer(
@@ -488,26 +515,30 @@ class CloudPolicyClientTest : public testing::Test {
 
   void RegisterClient() { RegisterClient(kDeviceDMToken); }
 
-  void CreateClient() { CreateClient(kAttestedDeviceId, kManufactureDate); }
+  void CreateClient() {
+    CreateClient(kAttestedDeviceId, kManufactureDate, "", "", "");
+  }
 
   // Flex devices don't have VPD so will not have attested device ID or
   // manufacture date.
-  void CreateFlexClient() { CreateClient("", ""); }
+  void CreateFlexClient() {
+    CreateClient("", "", kFlexSysVendor, kFlexProductName, kFlexProductVersion);
+  }
 
-  base::Value::Dict MakeDefaultRealtimeReport() {
-    base::Value::Dict context;
+  base::DictValue MakeDefaultRealtimeReport() {
+    base::DictValue context;
     context.SetByDottedPath("profile.gaiaEmail", "name@gmail.com");
     context.SetByDottedPath("browser.userAgent", "User-Agent");
     context.SetByDottedPath("profile.profileName", "Profile 1");
     context.SetByDottedPath("profile.profilePath", "C:\\User Data\\Profile 1");
 
-    base::Value::Dict event;
+    base::DictValue event;
     event.Set("time", "2019-05-22T13:01:45Z");
     event.SetByDottedPath("foo.prop1", "value1");
     event.SetByDottedPath("foo.prop2", "value2");
     event.SetByDottedPath("foo.prop3", "value3");
 
-    base::Value::List event_list;
+    base::ListValue event_list;
     event_list.Append(std::move(event));
     return policy::RealtimeReportingJobConfiguration::BuildReport(
         std::move(event_list), std::move(context));
@@ -536,36 +567,34 @@ class CloudPolicyClientTest : public testing::Test {
   void RunClientTaskAndWaitRegistration(base::OnceClosure task) {
     NiceMock<MockCloudPolicyClientObserverWithObservation> client_observer(
         client_.get());
-    base::RunLoop run_loop;
+    base::test::TestFuture<void> future;
     EXPECT_CALL(client_observer, OnRegistrationStateChanged)
-        .WillOnce([&run_loop]() { run_loop.Quit(); });
+        .WillOnce(RunOnceClosure(future.GetCallback()));
 
     std::move(task).Run();
-    run_loop.Run();
+    EXPECT_TRUE(future.Wait());
   }
 
   void RunClientTaskAndWaitPolicyFetch(base::OnceClosure task) {
     NiceMock<MockCloudPolicyClientObserverWithObservation> client_observer(
         client_.get());
-    base::RunLoop run_loop;
-    EXPECT_CALL(client_observer, OnPolicyFetched).WillOnce([&run_loop]() {
-      run_loop.Quit();
-    });
+    base::test::TestFuture<void> future;
+    EXPECT_CALL(client_observer, OnPolicyFetched)
+        .WillOnce(RunOnceClosure(future.GetCallback()));
 
     std::move(task).Run();
-    run_loop.Run();
+    EXPECT_TRUE(future.Wait());
   }
 
   void RunClientTaskAndWaitError(base::OnceClosure task) {
     NiceMock<MockCloudPolicyClientObserverWithObservation> client_observer(
         client_.get());
-    base::RunLoop run_loop;
-    EXPECT_CALL(client_observer, OnClientError).WillOnce([&run_loop]() {
-      run_loop.Quit();
-    });
+    base::test::TestFuture<void> future;
+    EXPECT_CALL(client_observer, OnClientError)
+        .WillOnce(RunOnceClosure(future.GetCallback()));
 
     std::move(task).Run();
-    run_loop.Run();
+    EXPECT_TRUE(future.Wait());
   }
 
   void ExpectAndCaptureJob(const em::DeviceManagementResponse& response) {
@@ -575,6 +604,7 @@ class CloudPolicyClientTest : public testing::Test {
                         service_.CaptureQueryParams(&query_params_),
                         service_.CaptureTimeout(&timeout_),
                         service_.CaptureRequest(&job_request_),
+                        service_.CaptureSendsCookies(&sends_cookies_),
                         service_.SendJobOKAsync(response)));
   }
 
@@ -622,6 +652,7 @@ class CloudPolicyClientTest : public testing::Test {
   std::string job_payload_;
   std::string client_id_;
   std::string policy_type_;
+  bool sends_cookies_;
   StrictMock<MockJobCreationHandler> job_creation_handler_;
   FakeDeviceManagementService service_{&job_creation_handler_};
   StrictMock<MockDeviceDMTokenCallbackObserver>
@@ -635,16 +666,20 @@ class CloudPolicyClientTest : public testing::Test {
 
  private:
   void CreateClient(std::string_view attested_device_id,
-                    std::string_view manufacture_date) {
+                    std::string_view manufacture_date,
+                    std::string_view flex_sys_vendor,
+                    std::string_view flex_product_name,
+                    std::string_view flex_product_version) {
     service_.ScheduleInitialization(0);
-    base::RunLoop().RunUntilIdle();
+    task_environment_->FastForwardBy(base::Seconds(60));
 
     shared_url_loader_factory_ =
         base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
             &url_loader_factory_);
     client_ = std::make_unique<CloudPolicyClient>(
         kMachineID, kMachineModel, kBrandCode, attested_device_id,
-        kEthernetMacAddress, kDockMacAddress, manufacture_date, &service_,
+        kEthernetMacAddress, kDockMacAddress, manufacture_date, flex_sys_vendor,
+        flex_product_name, flex_product_version, &service_,
         shared_url_loader_factory_,
         base::BindRepeating(
             &MockDeviceDMTokenCallbackObserver::OnDeviceDMTokenRequested,
@@ -657,14 +692,68 @@ class CloudPolicyClientTest : public testing::Test {
 class CloudPolicyClientMultipleThreadsTest : public CloudPolicyClientTest {
  public:
   CloudPolicyClientMultipleThreadsTest()
-      : CloudPolicyClientTest(std::make_unique<base::test::TaskEnvironment>()) {
-  }
+      : CloudPolicyClientTest(std::make_unique<base::test::TaskEnvironment>(
+            TaskEnvironment::TimeSource::MOCK_TIME)) {}
 };
 
 TEST_F(CloudPolicyClientTest, Init) {
   EXPECT_FALSE(client_->is_registered());
   EXPECT_FALSE(client_->GetPolicyFor(policy_type_, std::string()));
   EXPECT_EQ(0, client_->fetched_invalidation_version());
+}
+
+TEST_F(CloudPolicyClientTest, AddPolicyTypeToFetch) {
+  client_->AddPolicyTypeToFetch({policy_type_, std::string()});
+  EXPECT_THAT(client_->types_to_fetch(),
+              testing::UnorderedElementsAre(
+                  PolicyTypeToFetch(policy_type_, std::string())));
+  EXPECT_THAT(client_->types_to_fetch(), testing::SizeIs(1));
+
+  FakeExtensionsProvider extensions_provider({});
+  std::string policy_type2 =
+      dm_protocol::kChromeExtensionInstallUserCloudPolicyType;
+  client_->AddPolicyTypeToFetch({policy_type2, &extensions_provider});
+  EXPECT_THAT(client_->types_to_fetch(),
+              testing::UnorderedElementsAre(
+                  PolicyTypeToFetch(policy_type_, std::string()),
+                  PolicyTypeToFetch(policy_type2, &extensions_provider)));
+  EXPECT_THAT(client_->types_to_fetch(), testing::SizeIs(2));
+
+  // Call a second time with the same object, no effect.
+  client_->AddPolicyTypeToFetch({policy_type2, &extensions_provider});
+  EXPECT_THAT(client_->types_to_fetch(),
+              testing::UnorderedElementsAre(
+                  PolicyTypeToFetch(policy_type_, std::string()),
+                  PolicyTypeToFetch(policy_type2, &extensions_provider)));
+  EXPECT_THAT(client_->types_to_fetch(), testing::SizeIs(2));
+
+  // Same provider, different policy type.
+  std::string policy_type3 =
+      dm_protocol::kChromeExtensionInstallMachineLevelCloudPolicyType;
+  client_->AddPolicyTypeToFetch({policy_type3, &extensions_provider});
+  EXPECT_THAT(client_->types_to_fetch(),
+              testing::UnorderedElementsAre(
+                  PolicyTypeToFetch(policy_type_, std::string()),
+                  PolicyTypeToFetch(policy_type2, &extensions_provider),
+                  PolicyTypeToFetch(policy_type3, &extensions_provider)));
+  EXPECT_THAT(client_->types_to_fetch(), testing::SizeIs(3));
+
+  // Remove one by one.
+  client_->RemovePolicyTypeToFetch({policy_type_, std::string()});
+  EXPECT_THAT(client_->types_to_fetch(),
+              testing::UnorderedElementsAre(
+                  PolicyTypeToFetch(policy_type2, &extensions_provider),
+                  PolicyTypeToFetch(policy_type3, &extensions_provider)));
+  EXPECT_THAT(client_->types_to_fetch(), testing::SizeIs(2));
+
+  client_->RemovePolicyTypeToFetch({policy_type2, &extensions_provider});
+  EXPECT_THAT(client_->types_to_fetch(),
+              testing::UnorderedElementsAre(
+                  PolicyTypeToFetch(policy_type3, &extensions_provider)));
+  EXPECT_THAT(client_->types_to_fetch(), testing::SizeIs(1));
+
+  client_->RemovePolicyTypeToFetch({policy_type3, &extensions_provider});
+  EXPECT_THAT(client_->types_to_fetch(), testing::IsEmpty());
 }
 
 TEST_F(CloudPolicyClientTest, SetupRegistrationAndPolicyFetch) {
@@ -1517,10 +1606,9 @@ TEST_F(CloudPolicyClientTest, RetryRegistration) {
 
   StrictMock<MockCloudPolicyClientObserverWithObservation> client_observer(
       client_.get());
-  base::RunLoop run_loop;
-  EXPECT_CALL(client_observer, OnClientError).WillOnce([&run_loop]() {
-    run_loop.Quit();
-  });
+  base::test::TestFuture<void> future;
+  EXPECT_CALL(client_observer, OnClientError)
+      .WillOnce(RunOnceClosure(future.GetCallback()));
 
   CloudPolicyClient::RegistrationParameters register_user(
       em::DeviceRegisterRequest::USER,
@@ -1528,8 +1616,8 @@ TEST_F(CloudPolicyClientTest, RetryRegistration) {
   client_->Register(register_user, std::string() /* no client_id*/,
                     kOAuthToken);
   // Verify that registration request is still pending.
-  base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(run_loop.AnyQuitCalled());
+  task_environment_->FastForwardBy(base::Seconds(60));
+  EXPECT_FALSE(future.IsReady());
 
   EXPECT_EQ(DeviceManagementService::JobConfiguration::TYPE_REGISTRATION,
             job_type);
@@ -1549,7 +1637,7 @@ TEST_F(CloudPolicyClientTest, RetryRegistration) {
 
   // Expect failure with yet another retry.
   service_.SendJobResponseNow(&job, net::ERR_NETWORK_CHANGED, 0);
-  run_loop.Run();
+  EXPECT_TRUE(future.Wait());
   EXPECT_FALSE(job.IsActive());
   EXPECT_FALSE(client_->is_registered());
 }
@@ -1619,6 +1707,7 @@ TEST_F(CloudPolicyClientTest, PolicyFetchSHA256) {
 }
 
 TEST_F(CloudPolicyClientTest, PolicyFetchDisabledSHA256) {
+  // Proto-based reporting is not applicable to tests for deprecated reporting.
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndDisableFeature(policy::kPolicyFetchWithSha256);
   RegisterClient();
@@ -1762,7 +1851,7 @@ TEST_F(CloudPolicyClientMultipleThreadsTest,
       expected_requests;
   // Expected user policy fetch request.
   std::pair<std::string, std::string> user_policy_key(
-      dm_protocol::kChromeUserPolicyType, std::string());
+      dm_protocol::GetChromeUserPolicyType(), std::string());
   expected_requests[user_policy_key] =
       GetPolicyRequest().policy_request().requests(0);
   // Expected user cloud policy fetch request.
@@ -1887,6 +1976,178 @@ TEST_F(CloudPolicyClientTest, PolicyRequestFailure) {
       1);
 }
 
+TEST_F(CloudPolicyClientTest,
+       PolicyFetchWithSingleExtensionInstallCloudPolicies) {
+  RegisterClient();
+
+  em::DeviceManagementResponse policy_response = GetPolicyResponse();
+
+  // Set up the |expected_responses| and |policy_response|.
+  static const ExtensionIdAndVersion kExtension{"extension_id_1", "1.1.1"};
+
+  typedef std::map<std::pair<std::string, std::string>, em::PolicyFetchResponse>
+      ResponseMap;
+  ResponseMap expected_responses;
+  std::set<std::pair<std::string, std::string>> expected_namespaces;
+  std::pair<std::string, std::string> key(
+      dm_protocol::GetChromeUserPolicyType(), std::string());
+  // Copy the user policy fetch request.
+  expected_responses[key].CopyFrom(
+      policy_response.policy_response().responses(0));
+  expected_namespaces.insert(key);
+
+  key.first = dm_protocol::kChromeExtensionInstallUserCloudPolicyType;
+
+  em::PolicyData policy_data;
+  policy_data.set_policy_type(key.first);
+  expected_responses[key].set_policy_data(policy_data.SerializeAsString());
+  policy_response.mutable_policy_response()->add_responses()->CopyFrom(
+      expected_responses[key]);
+  expected_namespaces.insert(key);
+
+  // Make a policy fetch.
+  em::DeviceManagementRequest request;
+  DeviceManagementService::JobConfiguration::JobType job_type;
+  EXPECT_CALL(job_creation_handler_, OnJobCreation)
+      .WillOnce(DoAll(service_.CaptureJobType(&job_type),
+                      service_.CaptureRequest(&request),
+                      service_.SendJobOKAsync(policy_response)));
+
+  FakeExtensionsProvider fake_extensions_provider({kExtension});
+  client_->AddPolicyTypeToFetch(
+      {dm_protocol::kChromeExtensionInstallUserCloudPolicyType,
+       &fake_extensions_provider});
+  RunClientTaskAndWaitPolicyFetch(base::BindLambdaForTesting(
+      [this]() { client_->FetchPolicy(kPolicyFetchReason); }));
+
+  EXPECT_EQ(DeviceManagementService::JobConfiguration::TYPE_POLICY_FETCH,
+            job_type);
+
+  // Verify that the request includes the expected namespaces.
+  ASSERT_TRUE(request.has_policy_request());
+  const em::DevicePolicyRequest& policy_request = request.policy_request();
+  ASSERT_EQ(2, policy_request.requests_size());
+  for (int i = 0; i < policy_request.requests_size(); ++i) {
+    const em::PolicyFetchRequest& fetch_request = policy_request.requests(i);
+    ASSERT_TRUE(fetch_request.has_policy_type());
+    if (fetch_request.policy_type() ==
+        dm_protocol::kChromeExtensionInstallUserCloudPolicyType) {
+      EXPECT_EQ(fetch_request.extension_ids_and_version().size(), 1);
+      EXPECT_EQ(fetch_request.extension_ids_and_version(0).extension_id(),
+                kExtension.extension_id);
+      EXPECT_EQ(fetch_request.extension_ids_and_version(0).extension_version(),
+                kExtension.extension_version);
+      EXPECT_FALSE(fetch_request.has_settings_entity_id());
+    } else {
+      EXPECT_FALSE(fetch_request.has_settings_entity_id());
+    }
+    key = {fetch_request.policy_type(), std::string()};
+    EXPECT_EQ(1u, expected_namespaces.erase(key));
+  }
+  EXPECT_TRUE(expected_namespaces.empty());
+
+  // Verify that the client got all the responses mapped to their namespaces.
+  for (auto it = expected_responses.begin(); it != expected_responses.end();
+       ++it) {
+    const em::PolicyFetchResponse* response =
+        client_->GetPolicyFor(it->first.first, it->first.second);
+    ASSERT_TRUE(response);
+    EXPECT_EQ(it->second.SerializeAsString(), response->SerializeAsString());
+  }
+}
+
+TEST_F(CloudPolicyClientTest,
+       PolicyFetchWithMultipleExtensionInstallCloudPolicies) {
+  RegisterClient();
+
+  em::DeviceManagementResponse policy_response = GetPolicyResponse();
+
+  // Set up the |expected_responses| and |policy_response|.
+  static std::vector<ExtensionIdAndVersion> kExtensions = {
+      {"extension_id_1", "1.1.1"},
+      {"extension_id_2", "2.2.2"},
+      {"extension_id_3", "3.3.3"},
+  };
+
+  typedef std::map<std::pair<std::string, std::string>, em::PolicyFetchResponse>
+      ResponseMap;
+  ResponseMap expected_responses;
+  std::set<std::pair<std::string, std::string>> expected_namespaces;
+  std::pair<std::string, std::string> key(
+      dm_protocol::GetChromeUserPolicyType(), std::string());
+  // Copy the user policy fetch request.
+  expected_responses[key].CopyFrom(
+      policy_response.policy_response().responses(0));
+  expected_namespaces.insert(key);
+
+  key.first = dm_protocol::kChromeExtensionInstallUserCloudPolicyType;
+
+  em::PolicyData policy_data;
+  policy_data.set_policy_type(key.first);
+  expected_responses[key].set_policy_data(policy_data.SerializeAsString());
+  policy_response.mutable_policy_response()->add_responses()->CopyFrom(
+      expected_responses[key]);
+  expected_namespaces.insert(key);
+
+  // Make a policy fetch.
+  em::DeviceManagementRequest request;
+  DeviceManagementService::JobConfiguration::JobType job_type;
+  EXPECT_CALL(job_creation_handler_, OnJobCreation)
+      .WillOnce(DoAll(service_.CaptureJobType(&job_type),
+                      service_.CaptureRequest(&request),
+                      service_.SendJobOKAsync(policy_response)));
+
+  std::set<ExtensionIdAndVersion> extensions_set(kExtensions.begin(),
+                                                 kExtensions.end());
+  FakeExtensionsProvider fake_extensions_provider(extensions_set);
+  client_->AddPolicyTypeToFetch(
+      {dm_protocol::kChromeExtensionInstallUserCloudPolicyType,
+       &fake_extensions_provider});
+  RunClientTaskAndWaitPolicyFetch(base::BindLambdaForTesting(
+      [this]() { client_->FetchPolicy(kPolicyFetchReason); }));
+
+  EXPECT_EQ(DeviceManagementService::JobConfiguration::TYPE_POLICY_FETCH,
+            job_type);
+
+  // Verify that the request includes the expected namespaces.
+  ASSERT_TRUE(request.has_policy_request());
+  const em::DevicePolicyRequest& policy_request = request.policy_request();
+  ASSERT_EQ(2, policy_request.requests_size());
+  for (int i = 0; i < policy_request.requests_size(); ++i) {
+    const em::PolicyFetchRequest& fetch_request = policy_request.requests(i);
+    ASSERT_TRUE(fetch_request.has_policy_type());
+    EXPECT_FALSE(fetch_request.has_settings_entity_id());
+    if (fetch_request.policy_type() ==
+        dm_protocol::kChromeExtensionInstallUserCloudPolicyType) {
+      EXPECT_EQ(fetch_request.extension_ids_and_version().size(), 3);
+      EXPECT_EQ(fetch_request.extension_ids_and_version(0).extension_id(),
+                kExtensions[0].extension_id);
+      EXPECT_EQ(fetch_request.extension_ids_and_version(0).extension_version(),
+                kExtensions[0].extension_version);
+      EXPECT_EQ(fetch_request.extension_ids_and_version(1).extension_id(),
+                kExtensions[1].extension_id);
+      EXPECT_EQ(fetch_request.extension_ids_and_version(1).extension_version(),
+                kExtensions[1].extension_version);
+      EXPECT_EQ(fetch_request.extension_ids_and_version(2).extension_id(),
+                kExtensions[2].extension_id);
+      EXPECT_EQ(fetch_request.extension_ids_and_version(2).extension_version(),
+                kExtensions[2].extension_version);
+    }
+    key = {fetch_request.policy_type(), std::string()};
+    EXPECT_EQ(1u, expected_namespaces.erase(key));
+  }
+  EXPECT_TRUE(expected_namespaces.empty());
+
+  // Verify that the client got all the responses mapped to their namespaces.
+  for (auto it = expected_responses.begin(); it != expected_responses.end();
+       ++it) {
+    const em::PolicyFetchResponse* response =
+        client_->GetPolicyFor(it->first.first, it->first.second);
+    ASSERT_TRUE(response);
+    EXPECT_EQ(it->second.SerializeAsString(), response->SerializeAsString());
+  }
+}
+
 TEST_F(CloudPolicyClientTest, PolicyFetchWithExtensionPolicy) {
   RegisterClient();
 
@@ -1902,8 +2163,8 @@ TEST_F(CloudPolicyClientTest, PolicyFetchWithExtensionPolicy) {
       ResponseMap;
   ResponseMap expected_responses;
   std::set<std::pair<std::string, std::string>> expected_namespaces;
-  std::pair<std::string, std::string> key(dm_protocol::kChromeUserPolicyType,
-                                          std::string());
+  std::pair<std::string, std::string> key(
+      dm_protocol::GetChromeUserPolicyType(), std::string());
   // Copy the user policy fetch request.
   expected_responses[key].CopyFrom(
       policy_response.policy_response().responses(0));
@@ -2355,7 +2616,8 @@ TEST_F(CloudPolicyClientTest, UploadChromeProfile) {
       std::make_unique<em::ChromeProfileReportRequest>();
   chrome_profile_report->mutable_os_report()->set_name(kOsName);
   base::test::TestFuture<CloudPolicyClient::Result> result_future;
-  client_->UploadChromeProfileReport(std::move(chrome_profile_report),
+  client_->UploadChromeProfileReport(/*use_cookies=*/false,
+                                     std::move(chrome_profile_report),
                                      result_future.GetCallback());
 
   const CloudPolicyClient::Result result = result_future.Get();
@@ -2364,6 +2626,37 @@ TEST_F(CloudPolicyClientTest, UploadChromeProfile) {
       DeviceManagementService::JobConfiguration::TYPE_CHROME_PROFILE_REPORT,
       job_type_);
   EXPECT_EQ(auth_data_, DMAuth::FromDMToken(kDMToken));
+  EXPECT_FALSE(sends_cookies_);
+  EXPECT_EQ(job_request_.SerializePartialAsString(),
+            device_managment_request.SerializePartialAsString());
+  EXPECT_EQ(DM_STATUS_SUCCESS, client_->last_dm_status());
+}
+
+TEST_F(CloudPolicyClientTest, UploadChromeProfileWithCookies) {
+  RegisterClient();
+
+  em::DeviceManagementRequest device_managment_request;
+  device_managment_request.mutable_chrome_profile_report_request()
+      ->mutable_os_report()
+      ->set_name(kOsName);
+
+  ExpectAndCaptureJob(GetEmptyResponse());
+
+  auto chrome_profile_report =
+      std::make_unique<em::ChromeProfileReportRequest>();
+  chrome_profile_report->mutable_os_report()->set_name(kOsName);
+  base::test::TestFuture<CloudPolicyClient::Result> result_future;
+  client_->UploadChromeProfileReport(/*use_cookies=*/true,
+                                     std::move(chrome_profile_report),
+                                     result_future.GetCallback());
+
+  const CloudPolicyClient::Result result = result_future.Get();
+  EXPECT_TRUE(result.IsSuccess());
+  EXPECT_EQ(
+      DeviceManagementService::JobConfiguration::TYPE_CHROME_PROFILE_REPORT,
+      job_type_);
+  EXPECT_EQ(auth_data_, DMAuth::FromDMToken(kDMToken));
+  EXPECT_TRUE(sends_cookies_);
   EXPECT_EQ(job_request_.SerializePartialAsString(),
             device_managment_request.SerializePartialAsString());
   EXPECT_EQ(DM_STATUS_SUCCESS, client_->last_dm_status());
@@ -2373,7 +2666,8 @@ TEST_F(CloudPolicyClientTest, UploadChromeProfileNotRegistered) {
   base::test::TestFuture<CloudPolicyClient::Result> result_future;
   auto chrome_profile_report =
       std::make_unique<em::ChromeProfileReportRequest>();
-  client_->UploadChromeProfileReport(std::move(chrome_profile_report),
+  client_->UploadChromeProfileReport(/*use_cookies=*/false,
+                                     std::move(chrome_profile_report),
                                      result_future.GetCallback());
 
   const CloudPolicyClient::Result result = result_future.Get();
@@ -2450,6 +2744,11 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST_F(CloudPolicyClientTest,
        UploadSecurityEventReportDeprecatedNotRegistered) {
+  // Proto-based reporting is not applicable to tests for deprecated reporting.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      kUploadRealtimeReportingEventsUsingProto);
+
   ASSERT_FALSE(client_->is_registered());
 
   base::test::TestFuture<CloudPolicyClient::Result> result_future;
@@ -2466,7 +2765,7 @@ TEST_F(CloudPolicyClientTest,
 TEST_F(CloudPolicyClientTest, UploadSecurityEventNotRegistered) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndEnableFeature(
-      policy::kUploadRealtimeReportingEventsUsingProto);
+      kUploadRealtimeReportingEventsUsingProto);
   ASSERT_FALSE(client_->is_registered());
 
   base::test::TestFuture<CloudPolicyClient::Result> result_future;
@@ -2484,7 +2783,17 @@ class CloudPolicyClientUploadSecurityEventReportDeprecatedTest
     : public CloudPolicyClientTest,
       public testing::WithParamInterface<bool> {
  public:
+  CloudPolicyClientUploadSecurityEventReportDeprecatedTest() {
+    scoped_feature_list_
+        .InitWithFeatures(/*enabled_features=*/
+                          {policy::features::kEnhancedSecurityEventFields},
+                          /*disabled_features=*/{
+                              kUploadRealtimeReportingEventsUsingProto});
+  }
   bool include_device_info() const { return GetParam(); }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(
@@ -2511,9 +2820,10 @@ TEST_P(CloudPolicyClientUploadSecurityEventReportDeprecatedTest,
   EXPECT_EQ(auth_data_, DMAuth::FromDMToken(kDMToken));
   EXPECT_EQ(DM_STATUS_SUCCESS, client_->last_dm_status());
 
-  std::optional<base::Value> payload = base::JSONReader::Read(job_payload_);
+  std::optional<base::Value> payload = base::JSONReader::Read(
+      job_payload_, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   ASSERT_TRUE(payload);
-  const base::Value::Dict& payload_dict = payload->GetDict();
+  const base::DictValue& payload_dict = payload->GetDict();
 
   ASSERT_FALSE(policy::GetDeviceName().empty());
   EXPECT_EQ(version_info::GetVersionNumber(),
@@ -2544,6 +2854,14 @@ TEST_P(CloudPolicyClientUploadSecurityEventReportDeprecatedTest,
               *payload_dict.FindStringByDottedPath(
                   ReportingJobConfigurationBase::DeviceDictionaryBuilder::
                       GetNamePath()));
+    EXPECT_EQ(policy::GetDeviceFqdn(),
+              *payload_dict.FindStringByDottedPath(
+                  ReportingJobConfigurationBase::DeviceDictionaryBuilder::
+                      GetDeviceFqdnPath()));
+    EXPECT_EQ(policy::GetNetworkName(),
+              *payload_dict.FindStringByDottedPath(
+                  ReportingJobConfigurationBase::DeviceDictionaryBuilder::
+                      GetNetworkNamePath()));
   } else {
     EXPECT_FALSE(payload_dict.FindStringByDottedPath(
         ReportingJobConfigurationBase::DeviceDictionaryBuilder::
@@ -2562,6 +2880,12 @@ TEST_P(CloudPolicyClientUploadSecurityEventReportDeprecatedTest,
             GetOSVersionPath()));
     EXPECT_FALSE(payload_dict.FindStringByDottedPath(
         ReportingJobConfigurationBase::DeviceDictionaryBuilder::GetNamePath()));
+    EXPECT_FALSE(payload_dict.FindStringByDottedPath(
+        ReportingJobConfigurationBase::DeviceDictionaryBuilder::
+            GetDeviceFqdnPath()));
+    EXPECT_FALSE(payload_dict.FindStringByDottedPath(
+        ReportingJobConfigurationBase::DeviceDictionaryBuilder::
+            GetNetworkNamePath()));
   }
 
   const base::Value* events =
@@ -2570,11 +2894,56 @@ TEST_P(CloudPolicyClientUploadSecurityEventReportDeprecatedTest,
   EXPECT_EQ(1u, events->GetList().size());
 }
 
+TEST_F(CloudPolicyClientTest, UploadSecurityEventReportNoResponse) {
+  // Proto-based reporting is not applicable to tests for deprecated reporting.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      kUploadRealtimeReportingEventsUsingProto);
+
+  RegisterClient();
+
+  ExpectAndCaptureJSONJob(/*response=*/"");
+
+  base::test::TestFuture<CloudPolicyClient::Result> result_future;
+
+  client_->UploadSecurityEventReport(/*include_device_info=*/false,
+                                     MakeDefaultRealtimeReport(),
+                                     result_future.GetCallback());
+
+  const CloudPolicyClient::Result result = result_future.Get();
+  EXPECT_TRUE(result.IsSuccess());
+  EXPECT_EQ(
+      DeviceManagementService::JobConfiguration::TYPE_UPLOAD_REAL_TIME_REPORT,
+      job_type_);
+  EXPECT_EQ(auth_data_, DMAuth::FromDMToken(kDMToken));
+  EXPECT_EQ(DM_STATUS_SUCCESS, client_->last_dm_status());
+
+  std::optional<base::Value> payload = base::JSONReader::Read(
+      job_payload_, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+  ASSERT_TRUE(payload);
+  const base::DictValue& payload_dict = payload->GetDict();
+
+  ASSERT_FALSE(policy::GetDeviceName().empty());
+  EXPECT_EQ(version_info::GetVersionNumber(),
+            *payload_dict.FindStringByDottedPath(
+                ReportingJobConfigurationBase::BrowserDictionaryBuilder::
+                    GetChromeVersionPath()));
+}
+
 class CloudPolicyClientUploadSecurityEventTest
     : public CloudPolicyClientTest,
       public testing::WithParamInterface<bool> {
  public:
+  CloudPolicyClientUploadSecurityEventTest() {
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{kUploadRealtimeReportingEventsUsingProto,
+                              policy::features::kEnhancedSecurityEventFields},
+        /*disabled_features=*/{});
+  }
   bool include_device_info() const { return GetParam(); }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(,
@@ -2582,10 +2951,6 @@ INSTANTIATE_TEST_SUITE_P(,
                          testing::Bool());
 
 TEST_P(CloudPolicyClientUploadSecurityEventTest, TestWithProtoFormat) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      policy::kUploadRealtimeReportingEventsUsingProto);
-
   RegisterClient();
 
   ExpectAndCaptureJSONJob(/*response=*/"{}");
@@ -2618,6 +2983,8 @@ TEST_P(CloudPolicyClientUploadSecurityEventTest, TestWithProtoFormat) {
     EXPECT_EQ(GetOSPlatform(), request.device().os_platform());
     EXPECT_EQ(GetOSVersion(), request.device().os_version());
     EXPECT_EQ(policy::GetDeviceName(), request.device().name());
+    EXPECT_EQ(policy::GetDeviceFqdn(), request.device().device_fqdn());
+    EXPECT_EQ(policy::GetNetworkName(), request.device().network_name());
   } else {
     EXPECT_EQ(request.device().dm_token(), "");
     EXPECT_EQ(request.device().client_id(), "");
@@ -2625,6 +2992,8 @@ TEST_P(CloudPolicyClientUploadSecurityEventTest, TestWithProtoFormat) {
     EXPECT_EQ(request.device().os_platform(), "");
     EXPECT_EQ(request.device().os_version(), "");
     EXPECT_EQ(request.device().name(), "");
+    EXPECT_EQ(request.device().device_fqdn(), "");
+    EXPECT_EQ(request.device().network_name(), "");
   }
 
   EXPECT_EQ(1, request.events_size());
@@ -2633,7 +3002,7 @@ TEST_P(CloudPolicyClientUploadSecurityEventTest, TestWithProtoFormat) {
 TEST_F(CloudPolicyClientTest, RealtimeReportMerge) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndEnableFeature(
-      policy::kUploadRealtimeReportingEventsUsingProto);
+      kUploadRealtimeReportingEventsUsingProto);
 
   auto config = std::make_unique<RealtimeReportingJobConfiguration>(
       client_.get(), service_.configuration()->GetRealtimeReportingServerUrl(),
@@ -2691,6 +3060,11 @@ TEST_F(CloudPolicyClientTest, RealtimeReportMerge) {
 }
 
 TEST_F(CloudPolicyClientTest, RealtimeReportMergeDeprecated) {
+  // Proto-based reporting is not applicable to tests for deprecated reporting.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      kUploadRealtimeReportingEventsUsingProto);
+
   auto config = std::make_unique<RealtimeReportingJobConfiguration>(
       client_.get(), service_.configuration()->GetRealtimeReportingServerUrl(),
       /*include_device_info*/ true,
@@ -2698,22 +3072,22 @@ TEST_F(CloudPolicyClientTest, RealtimeReportMergeDeprecated) {
 
   // Add one report to the config.
   {
-    base::Value::Dict context;
+    base::DictValue context;
     context.SetByDottedPath("profile.gaiaEmail", "name@gmail.com");
     context.SetByDottedPath("browser.userAgent", "User-Agent");
     context.SetByDottedPath("profile.profileName", "Profile 1");
     context.SetByDottedPath("profile.profilePath", "C:\\User Data\\Profile 1");
 
-    base::Value::Dict event;
+    base::DictValue event;
     event.Set("time", "2019-09-10T20:01:45Z");
     event.SetByDottedPath("foo.prop1", "value1");
     event.SetByDottedPath("foo.prop2", "value2");
     event.SetByDottedPath("foo.prop3", "value3");
 
-    base::Value::List events;
+    base::ListValue events;
     events.Append(std::move(event));
 
-    base::Value::Dict report;
+    base::DictValue report;
     report.Set(RealtimeReportingJobConfiguration::kEventListKey,
                std::move(events));
     report.Set(RealtimeReportingJobConfiguration::kContextKey,
@@ -2724,21 +3098,21 @@ TEST_F(CloudPolicyClientTest, RealtimeReportMergeDeprecated) {
 
   // Add a second report to the config with a different context.
   {
-    base::Value::Dict context;
+    base::DictValue context;
     context.SetByDottedPath("profile.gaiaEmail", "name2@gmail.com");
     context.SetByDottedPath("browser.userAgent", "User-Agent2");
     context.SetByDottedPath("browser.version", "1.0.0.0");
 
-    base::Value::Dict event;
+    base::DictValue event;
     event.Set("time", "2019-09-10T20:02:45Z");
     event.SetByDottedPath("foo.prop1", "value1");
     event.SetByDottedPath("foo.prop2", "value2");
     event.SetByDottedPath("foo.prop3", "value3");
 
-    base::Value::List events;
+    base::ListValue events;
     events.Append(std::move(event));
 
-    base::Value::Dict report;
+    base::DictValue report;
     report.Set(RealtimeReportingJobConfiguration::kEventListKey,
                std::move(events));
     report.Set(RealtimeReportingJobConfiguration::kContextKey,
@@ -2749,10 +3123,10 @@ TEST_F(CloudPolicyClientTest, RealtimeReportMergeDeprecated) {
 
   // The second config should trump the first.
   DeviceManagementService::JobConfiguration* job_config = config.get();
-  std::optional<base::Value> payload =
-      base::JSONReader::Read(job_config->GetPayload());
+  std::optional<base::Value> payload = base::JSONReader::Read(
+      job_config->GetPayload(), base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   ASSERT_TRUE(payload);
-  const base::Value::Dict& payload_dict = payload->GetDict();
+  const base::DictValue& payload_dict = payload->GetDict();
 
   ASSERT_EQ("name2@gmail.com",
             *payload_dict.FindStringByDottedPath("profile.gaiaEmail"));
@@ -2769,6 +3143,11 @@ TEST_F(CloudPolicyClientTest, RealtimeReportMergeDeprecated) {
 }
 
 TEST_F(CloudPolicyClientTest, UploadAppInstallReportNotRegistered) {
+  // Proto-based reporting is not applicable to tests for deprecated reporting.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      kUploadRealtimeReportingEventsUsingProto);
+
   ASSERT_FALSE(client_->is_registered());
 
   base::test::TestFuture<CloudPolicyClient::Result> result_future;
@@ -2782,6 +3161,11 @@ TEST_F(CloudPolicyClientTest, UploadAppInstallReportNotRegistered) {
 }
 
 TEST_F(CloudPolicyClientTest, UploadAppInstallReport) {
+  // Proto-based reporting is not applicable to tests for deprecated reporting.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      kUploadRealtimeReportingEventsUsingProto);
+
   RegisterClient();
 
   ExpectAndCaptureJSONJob(/*response=*/"{}");
@@ -2800,6 +3184,11 @@ TEST_F(CloudPolicyClientTest, UploadAppInstallReport) {
 }
 
 TEST_F(CloudPolicyClientTest, CancelUploadAppInstallReport) {
+  // Proto-based reporting is not applicable to tests for deprecated reporting.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      kUploadRealtimeReportingEventsUsingProto);
+
   RegisterClient();
 
   ExpectAndCaptureJSONJob(/*response=*/"{}");
@@ -2825,6 +3214,11 @@ TEST_F(CloudPolicyClientTest, CancelUploadAppInstallReport) {
 }
 
 TEST_F(CloudPolicyClientTest, UploadAppInstallReportSupersedesPending) {
+  // Proto-based reporting is not applicable to tests for deprecated reporting.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      kUploadRealtimeReportingEventsUsingProto);
+
   RegisterClient();
 
   ExpectAndCaptureJSONJob(/*response=*/"{}");
@@ -3190,6 +3584,7 @@ TEST_F(CloudPolicyClientTest, RequestGcmIdUpdate) {
             gcm_id_update_request.SerializePartialAsString());
 }
 
+#if BUILDFLAG(IS_CHROMEOS)
 TEST_F(CloudPolicyClientTest, PolicyReregistration) {
   RegisterClient();
 
@@ -3283,58 +3678,21 @@ TEST_F(CloudPolicyClientTest, PolicyReregistrationFailsWithNonMatchingDMToken) {
   EXPECT_EQ(DM_STATUS_SERVICE_MANAGEMENT_TOKEN_INVALID,
             client_->last_dm_status());
 }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
-#if !BUILDFLAG(IS_CHROMEOS)
-TEST_F(CloudPolicyClientTest, PolicyReregistrationAfterDMTokenDeletion) {
-  RegisterClient();
-  EXPECT_TRUE(client_->is_registered());
-  EXPECT_FALSE(client_->requires_reregistration());
+TEST_F(CloudPolicyClientTest, ResultCopyAssignment) {
+  CloudPolicyClient::Result result1 =
+      CloudPolicyClient::Result(DM_STATUS_SUCCESS, 400, base::DictValue());
+  CloudPolicyClient::Result result2 =
+      CloudPolicyClient::Result(DM_STATUS_REQUEST_FAILED);
 
-  // Handle 410 (device needs reset) on policy fetch.
-  DeviceManagementService::JobConfiguration::JobType upload_type;
-  em::DeviceManagementResponse response;
-  response.add_error_detail(em::CBCM_DELETION_POLICY_PREFERENCE_DELETE_TOKEN);
-  EXPECT_CALL(job_creation_handler_, OnJobCreation)
-      .WillOnce(DoAll(
-          service_.CaptureJobType(&upload_type),
-          service_.SendJobResponseAsync(
-              net::OK, DeviceManagementService::kDeviceNotFound, response)));
+  result2 = result1;
 
-  RunClientTaskAndWaitError(base::BindLambdaForTesting(
-      [this]() { client_->FetchPolicy(kPolicyFetchReason); }));
-
-  EXPECT_EQ(DM_STATUS_SERVICE_DEVICE_NEEDS_RESET, client_->last_dm_status());
-  EXPECT_FALSE(client_->GetPolicyFor(policy_type_, std::string()));
-  EXPECT_FALSE(client_->is_registered());
-  EXPECT_TRUE(client_->requires_reregistration());
-
-  // Re-register.
-  ExpectAndCaptureJob(GetRegistrationResponse());
-  EXPECT_CALL(device_dmtoken_callback_observer_,
-              OnDeviceDMTokenRequested(
-                  /*user_affiliation_ids=*/std::vector<std::string>()))
-      .WillOnce(Return(kDeviceDMToken));
-  RunClientTaskAndWaitRegistration(base::BindLambdaForTesting([this]() {
-    CloudPolicyClient::RegistrationParameters user_recovery(
-        em::DeviceRegisterRequest::USER,
-        em::DeviceRegisterRequest::FLAVOR_ENROLLMENT_RECOVERY);
-    client_->Register(user_recovery, client_id_, kOAuthToken);
-  }));
-
-  EXPECT_EQ(DeviceManagementService::JobConfiguration::TYPE_POLICY_FETCH,
-            upload_type);
-  EXPECT_EQ(DeviceManagementService::JobConfiguration::TYPE_REGISTRATION,
-            job_type_);
-  EXPECT_EQ(auth_data_, DMAuth::NoAuth());
-  VerifyQueryParameter();
-  EXPECT_EQ(job_request_.SerializePartialAsString(),
-            GetReregistrationRequest().SerializePartialAsString());
-  EXPECT_TRUE(client_->is_registered());
-  EXPECT_FALSE(client_->requires_reregistration());
-  EXPECT_FALSE(client_->GetPolicyFor(policy_type_, std::string()));
-  EXPECT_EQ(DM_STATUS_SUCCESS, client_->last_dm_status());
+  ASSERT_TRUE(result2.IsSuccess());
+  EXPECT_EQ(DM_STATUS_SUCCESS, result2.GetDMServerError());
+  EXPECT_EQ(400, result2.GetNetError());
+  EXPECT_EQ(result1.GetResponse(), result2.GetResponse());
 }
-#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 TEST_F(CloudPolicyClientTest, RequestFetchRobotAuthCodes) {
   RegisterClient();
@@ -3457,18 +3815,14 @@ TEST_F(CloudPolicyClientTest, DeterminePromotionEligibilityRequest) {
 
   ExpectAndCaptureJob(outer_response);
 
-  base::test::TestFuture<
-      const em::GetUserEligiblePromotionsResponse>
+  base::test::TestFuture<const em::GetUserEligiblePromotionsResponse>
       result_future;
 
-
-  base::RunLoop run_loop;
-  client_->DeterminePromotionEligibility(
-      result_future.GetCallback().Then(run_loop.QuitClosure()));
+  client_->DeterminePromotionEligibility(result_future.GetCallback());
 
   client_->SetOAuthTokenAsAdditionalAuth(kOAuthToken);
-  run_loop.Run();
 
+  EXPECT_TRUE(result_future.Wait());
   EXPECT_EQ(DeviceManagementService::JobConfiguration::
                 TYPE_DETERMINE_PROMOTION_ELIGIBILITY,
             job_type_);

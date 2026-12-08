@@ -7,6 +7,7 @@
 
 #include <memory>
 
+#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
@@ -14,8 +15,15 @@
 #include "base/types/pass_key.h"
 #include "build/build_config.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/webapps/common/manifest_id_constants.h"
+#include "components/webapps/common/web_app_id.h"
+#include "url/gurl.h"
 
 class Profile;
+
+namespace base {
+class Clock;
+}  // namespace base
 
 namespace content {
 class WebContents;
@@ -29,9 +37,10 @@ class ExternallyManagedAppManager;
 class FakeWebAppProvider;
 class FileUtilsWrapper;
 class GeneratedIconFixManager;
-class IsolatedWebAppInstallationManager;
+class IsolatedWebAppDevInstallManager;
 class IsolatedWebAppPolicyManager;
 class IsolatedWebAppUpdateManager;
+class IsolatedWebAppUserInstalledManager;
 class ManifestUpdateManager;
 class NavigationCapturingLog;
 class OsIntegrationManager;
@@ -52,9 +61,11 @@ class WebAppTranslationManager;
 class WebAppUiManager;
 class WebContentsManager;
 class WebAppProfileDeletionManager;
+struct FetchManifestAndUpdateCompletionInfo;
 
 #if BUILDFLAG(IS_CHROMEOS)
 class WebAppRunOnOsLoginManager;
+class IwaBundleCacheManager;
 #endif
 
 // WebAppProvider is the heart of Chrome web app code.
@@ -73,7 +84,7 @@ class WebAppRunOnOsLoginManager;
 //       FROM_HERE,
 //       base::BindOnce([](WebAppProvider& provider) {
 //         ...
-//       }, std::ref(*provider));
+//       }, std::ref(*provider)));
 // - All subsystems are constructed independently of each other in the
 //   WebAppProvider constructor.
 // - Subsystem construction should have no side effects and start no tasks.
@@ -81,9 +92,6 @@ class WebAppRunOnOsLoginManager;
 // - Similarly, in destruction, subsystems should not refer to each other.
 class WebAppProvider : public KeyedService {
  public:
-  // Deprecated: Use GetForWebApps instead.
-  static WebAppProvider* GetDeprecated(Profile* profile);
-
   // This returns a WebAppProvider for the given `profile`, or `nullptr` if
   // installed web apps are not supported on the given `profile`. Use
   // `web_app::AreWebAppsEnabled` to determine if web apps are supported on a
@@ -165,19 +173,25 @@ class WebAppProvider : public KeyedService {
   // Clients can use WebAppPolicyManager to request updates of policy installed
   // Web Apps.
   WebAppPolicyManager& policy_manager();
-  // `IsolatedWebAppInstallationManager` is the entry point for Isolated Web App
+  // `IsolatedWebAppDevInstallManager` is the entry point for Isolated Web App
   // installation.
-  IsolatedWebAppInstallationManager& isolated_web_app_installation_manager();
+  IsolatedWebAppDevInstallManager& isolated_web_app_dev_install_manager();
   // Keeps Isolated Web Apps up to date by regularly checking for updates,
   // downloading them, and applying them.
-  IsolatedWebAppUpdateManager& iwa_update_manager();
+  IsolatedWebAppUpdateManager& isolated_web_app_update_manager();
+  // Manages the lifetime of IsolatedWebApps, e.g., removes apps that are added
+  // to the blocklist
+  IsolatedWebAppUserInstalledManager& isolated_web_app_user_installed_manager();
 
 #if BUILDFLAG(IS_CHROMEOS)
   // Runs web apps on OS login.
   WebAppRunOnOsLoginManager& run_on_os_login_manager();
+
+  // Isolated Web App bundle cache manager.
+  IwaBundleCacheManager& isolated_web_app_cache_manager();
 #endif
 
-  IsolatedWebAppPolicyManager& iwa_policy_manager();
+  IsolatedWebAppPolicyManager& isolated_web_app_policy_manager();
 
   WebAppUiManager& ui_manager();
 
@@ -212,6 +226,12 @@ class WebAppProvider : public KeyedService {
 
   NavigationCapturingLog& navigation_capturing_log();
 
+  base::Clock& clock();
+
+  // TODO(https://crbug.com/440635434): Move this to the FakeWebAppProvider when
+  // it can be used in browsertests.
+  void SetClockForTesting(base::Clock* clock);
+
   // KeyedService:
   void Shutdown() override;
 
@@ -238,6 +258,15 @@ class WebAppProvider : public KeyedService {
   // Returns a nullptr in the default implementation
   virtual FakeWebAppProvider* AsFakeWebAppProviderForTesting();
 
+  // Calling this will prevent the delayed post-startup work (e.g. the
+  // `DoDelayedPostStartupWork` method) from being scheduled as a delayed task.
+  // This will CHECK-fail if the system has already started.
+  // Returns a callback that, when called, calls `DoDelayedPostStartupWork`. It
+  // is repeating so tests can test the throttle logic.
+  base::RepeatingClosure DisableDelayedPostStartupWorkForTesting();
+
+  Profile* profile() const { return profile_.get(); }
+
  protected:
   virtual void StartImpl();
 
@@ -252,6 +281,12 @@ class WebAppProvider : public KeyedService {
 
   void CheckIsConnected() const;
 
+  void DoDelayedPostStartupWork();
+
+  void OnDefaultAppUpdateComplete(
+      const webapps::AppId& app_id,
+      FetchManifestAndUpdateCompletionInfo completion_info);
+
   std::unique_ptr<AbstractWebAppDatabaseFactory> database_factory_;
   std::unique_ptr<WebAppRegistrarMutable> registrar_;
   std::unique_ptr<WebAppSyncBridge> sync_bridge_;
@@ -264,11 +299,14 @@ class WebAppProvider : public KeyedService {
   std::unique_ptr<WebAppAudioFocusIdMap> audio_focus_id_map_;
   std::unique_ptr<WebAppInstallManager> install_manager_;
   std::unique_ptr<WebAppPolicyManager> web_app_policy_manager_;
-  std::unique_ptr<IsolatedWebAppInstallationManager>
-      isolated_web_app_installation_manager_;
-  std::unique_ptr<IsolatedWebAppUpdateManager> iwa_update_manager_;
+  std::unique_ptr<IsolatedWebAppDevInstallManager>
+      isolated_web_app_dev_install_manager_;
+  std::unique_ptr<IsolatedWebAppUpdateManager> isolated_web_app_update_manager_;
+  std::unique_ptr<IsolatedWebAppUserInstalledManager>
+      isolated_web_app_user_installed_manager_;
   std::unique_ptr<IsolatedWebAppPolicyManager> isolated_web_app_policy_manager_;
 #if BUILDFLAG(IS_CHROMEOS)
+  std::unique_ptr<IwaBundleCacheManager> isolated_web_app_cache_manager_;
   std::unique_ptr<WebAppRunOnOsLoginManager> web_app_run_on_os_login_manager_;
 #endif  // BUILDFLAG(IS_CHROMEOS)
   std::unique_ptr<WebAppUiManager> ui_manager_;
@@ -283,6 +321,7 @@ class WebAppProvider : public KeyedService {
   std::unique_ptr<VisitedManifestManager> visited_manifest_manager_;
   std::unique_ptr<NavigationCapturingLog> navigation_capturing_log_;
   std::unique_ptr<WebAppProfileDeletionManager> profile_deletion_manager_;
+  raw_ptr<base::Clock> clock_;
 
   base::OneShotEvent on_registry_ready_;
   base::OneShotEvent on_external_managers_synchronized_;
@@ -293,6 +332,7 @@ class WebAppProvider : public KeyedService {
   bool started_ = false;
   bool connected_ = false;
   bool is_registry_ready_ = false;
+  bool prevent_delayed_startup_tasks_for_testing_ = false;
 
   base::WeakPtrFactory<WebAppProvider> weak_ptr_factory_{this};
 };

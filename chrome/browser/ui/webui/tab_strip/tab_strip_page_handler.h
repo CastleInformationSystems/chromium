@@ -11,12 +11,12 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/themes/theme_service_observer.h"
 #include "chrome/browser/ui/tabs/tab_change_type.h"
-#include "chrome/browser/ui/tabs/tab_group.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/thumbnails/thumbnail_tracker.h"
 #include "chrome/browser/ui/webui/tab_strip/tab_before_unload_tracker.h"
 #include "chrome/browser/ui/webui/tab_strip/tab_strip.mojom.h"
-#include "chrome/browser/ui/webui/tab_strip/thumbnail_tracker.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
+#include "components/tabs/public/tab_group.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -26,6 +26,10 @@
 
 class Browser;
 class TabStripUIEmbedder;
+
+namespace tabs {
+class TabInterface;
+}  // namespace tabs
 
 class TabStripPageHandler : public tab_strip::mojom::PageHandler,
                             public TabStripModelObserver,
@@ -58,14 +62,10 @@ class TabStripPageHandler : public tab_strip::mojom::PageHandler,
       TabStripModel* tab_strip_model,
       const TabStripModelChange& change,
       const TabStripSelectionChange& selection) override;
-  void TabChangedAt(content::WebContents* contents,
-                    int index,
-                    TabChangeType change_type) override;
-  void TabPinnedStateChanged(TabStripModel* tab_strip_model,
-                             content::WebContents* contents,
-                             int index) override;
-  void TabBlockedStateChanged(content::WebContents* contents,
-                              int index) override;
+  void OnTabChangedAt(tabs::TabInterface* tab,
+                      int index,
+                      TabChangeType change_type) override;
+  void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override;
 
   // content::WebContentsDelegate:
   bool PreHandleGestureEvent(content::WebContents* source,
@@ -97,14 +97,12 @@ class TabStripPageHandler : public tab_strip::mojom::PageHandler,
 
   void OnLongPressTimer();
   tab_strip::mojom::TabPtr GetTabData(content::WebContents* contents,
+                                      const tabs::TabInterface* tab,
                                       int index);
   tab_strip::mojom::TabGroupVisualDataPtr GetTabGroupData(TabGroup* group);
   void HandleThumbnailUpdate(content::WebContents* tab,
                              ThumbnailTracker::CompressedThumbnailData image);
-  void OnTabCloseCancelled(content::WebContents* tab);
-  void ReportTabDurationHistogram(const char* histogram_fragment,
-                                  int tab_count,
-                                  base::TimeDelta duration);
+  void HandleTabCloseCancelled(content::WebContents* tab);
   gfx::ImageSkia ThemeFavicon(const gfx::ImageSkia& source,
                               bool active_tab_icon);
 
@@ -135,19 +133,7 @@ class TabStripPageHandler : public tab_strip::mojom::PageHandler,
   void MoveGroup(const std::string& group_id, int32_t to_index) override;
   void MoveTab(int32_t tab_id, int32_t to_index) override;
   void SetThumbnailTracked(int32_t tab_id, bool thumbnail_tracked) override;
-  void ReportTabActivationDuration(uint32_t duration_ms) override;
-  void ReportTabDataReceivedDuration(uint32_t tab_count,
-                                     uint32_t duration_ms) override;
-  void ReportTabCreationDuration(uint32_t tab_count,
-                                 uint32_t duration_ms) override;
   void ActivateTab(int32_t tab_id) override;
-
-  // Similar implementations present in
-  // chrome/browser/ui/views/tabs/tab_drag_controller.h. If logic  is updated in
-  // one, the other should also be updated.
-  void MaybePauseTrackingSavedTabGroup(Browser* browser,
-                                       const tab_groups::TabGroupId& group_id);
-  void MaybeResumeTrackingSavedTabGroup(Browser* browser);
 
   mojo::Receiver<tab_strip::mojom::PageHandler> receiver_;
   mojo::Remote<tab_strip::mojom::Page> page_;
@@ -158,11 +144,6 @@ class TabStripPageHandler : public tab_strip::mojom::PageHandler,
   const raw_ptr<TabStripUIEmbedder> embedder_;
   ThumbnailTracker thumbnail_tracker_;
   tab_strip_ui::TabBeforeUnloadTracker tab_before_unload_tracker_;
-
-  // Used to pause observation of all open SavedTabGroups when a drag is
-  // occurring. This object is assigned when MaybePauseTrackingSavedTabGroup()
-  // is called and reset when MaybeResumeTrackingSavedTabGroup() is called.
-  std::unique_ptr<tab_groups::ScopedLocalObservationPauser> observation_pauser_;
 
   // Tracks whether we are currently handling a gesture scroll event sequence.
   bool handling_gesture_scroll_ = false;

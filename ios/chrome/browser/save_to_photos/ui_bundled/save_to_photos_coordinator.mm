@@ -12,26 +12,28 @@
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_coordinator.h"
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_coordinator_delegate.h"
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_logger.h"
+#import "ios/chrome/browser/authentication/ui_bundled/continuation.h"
+#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator.h"
 #import "ios/chrome/browser/photos/model/photos_service_factory.h"
 #import "ios/chrome/browser/save_to_photos/ui_bundled/save_to_photos_mediator.h"
 #import "ios/chrome/browser/save_to_photos/ui_bundled/save_to_photos_mediator_delegate.h"
 #import "ios/chrome/browser/shared/coordinator/alert/alert_coordinator.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/google_one_commands.h"
 #import "ios/chrome/browser/shared/public/commands/manage_storage_alert_commands.h"
 #import "ios/chrome/browser/shared/public/commands/save_to_photos_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
+#import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/store_kit/model/store_kit_coordinator.h"
 #import "ios/chrome/browser/store_kit/model/store_kit_coordinator_delegate.h"
 #import "ios/chrome/grit/ios_strings.h"
-#import "ios/web/public/browser_state.h"
 #import "ios/web/public/navigation/referrer.h"
 #import "ios/web/public/web_state.h"
 #import "ui/base/l10n/l10n_util_mac.h"
@@ -78,11 +80,11 @@
                            forProtocol:@protocol(ManageStorageAlertCommands)];
   id<ManageStorageAlertCommands> manageStorageAlertHandler =
       HandlerForProtocol(dispatcher, ManageStorageAlertCommands);
-  id<ApplicationCommands> applicationHandler =
-      HandlerForProtocol(dispatcher, ApplicationCommands);
+  id<SceneCommands> sceneHandler =
+      HandlerForProtocol(dispatcher, SceneCommands);
   id<GoogleOneCommands> googleOneHandler =
       HandlerForProtocol(dispatcher, GoogleOneCommands);
-  ProfileIOS* profile = self.browser->GetProfile();
+  ProfileIOS* profile = self.profile;
   PhotosService* photosService = PhotosServiceFactory::GetForProfile(profile);
   PrefService* prefService = profile->GetPrefs();
   ChromeAccountManagerService* accountManagerService =
@@ -93,9 +95,11 @@
           initWithPhotosService:photosService
                     prefService:prefService
           accountManagerService:accountManagerService
+          authenticationService:AuthenticationServiceFactory::GetForProfile(
+                                    self.profile)
                 identityManager:identityManager
       manageStorageAlertHandler:manageStorageAlertHandler
-             applicationHandler:applicationHandler
+                   sceneHandler:sceneHandler
                googleOneHandler:googleOneHandler];
   _mediator.delegate = self;
   [_mediator startWithImageURL:_imageURL
@@ -125,7 +129,8 @@
   _accountPickerCoordinator = [[AccountPickerCoordinator alloc]
       initWithBaseViewController:self.baseViewController
                          browser:self.browser
-                   configuration:configuration];
+                   configuration:configuration
+                     accessPoint:signin_metrics::AccessPoint::kSaveToPhotosIos];
   _accountPickerCoordinator.delegate = self;
   _accountPickerCoordinator.logger = self;
   [_accountPickerCoordinator start];
@@ -247,34 +252,12 @@
 
 - (void)accountPickerCoordinator:
             (AccountPickerCoordinator*)accountPickerCoordinator
-    openAddAccountWithCompletion:(void (^)(id<SystemIdentity>))completion {
-  id<ApplicationCommands> applicationCommandsHandler = HandlerForProtocol(
-      self.browser->GetCommandDispatcher(), ApplicationCommands);
-  ShowSigninCommand* addAccountCommand = [[ShowSigninCommand alloc]
-      initWithOperation:AuthenticationOperation::kAddAccount
-               identity:nil
-            accessPoint:signin_metrics::AccessPoint::kSaveToPhotosIos
-            promoAction:signin_metrics::PromoAction::
-                            PROMO_ACTION_NO_SIGNIN_PROMO
-             completion:^(SigninCoordinatorResult result,
-                          id<SystemIdentity> completionIdentity) {
-               if (completion) {
-                 completion(completionIdentity);
-               }
-             }];
-  [applicationCommandsHandler
-              showSignin:addAccountCommand
-      baseViewController:accountPickerCoordinator.viewController];
-}
-
-- (void)accountPickerCoordinator:
-            (AccountPickerCoordinator*)accountPickerCoordinator
                didSelectIdentity:(id<SystemIdentity>)identity
                     askEveryTime:(BOOL)askEveryTime {
   [_mediator accountPickerDidSelectIdentity:identity askEveryTime:askEveryTime];
 }
 
-- (void)accountPickerCoordinatorCancel:
+- (void)accountPickerCoordinatorWantsToBeStopped:
     (AccountPickerCoordinator*)accountPickerCoordinator {
   [_mediator accountPickerDidCancel];
 }

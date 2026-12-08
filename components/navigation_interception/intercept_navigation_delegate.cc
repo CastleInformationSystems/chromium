@@ -19,6 +19,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/page_visibility_state.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+#include "net/http/http_response_headers.h"
 #include "net/http/http_status_code.h"
 #include "net/http/http_util.h"
 #include "net/url_request/redirect_info.h"
@@ -84,7 +85,8 @@ class RedirectURLLoader : public network::mojom::URLLoader {
         net::RedirectInfo::ComputeRedirectInfo(
             request_.method, request_.url, request_.site_for_cookies,
             first_party_url_policy, request_.referrer_policy,
-            request_.referrer.spec(), response_code, *url, std::nullopt,
+            request_.referrer.spec(), request_.request_initiator, response_code,
+            *url, std::nullopt,
             /*insecure_scheme_was_upgraded=*/false,
             /*copy_fragment=*/false),
         std::move(response_head));
@@ -121,8 +123,12 @@ class RedirectURLLoader : public network::mojom::URLLoader {
 void InterceptNavigationDelegate::Associate(
     WebContents* web_contents,
     std::unique_ptr<InterceptNavigationDelegate> delegate) {
-  web_contents->SetUserData(kInterceptNavigationDelegateUserDataKey,
-                            std::move(delegate));
+  if (!delegate) {
+    web_contents->RemoveUserData(kInterceptNavigationDelegateUserDataKey);
+  } else {
+    web_contents->SetUserData(kInterceptNavigationDelegateUserDataKey,
+                              std::move(delegate));
+  }
 }
 
 // static
@@ -133,9 +139,8 @@ InterceptNavigationDelegate* InterceptNavigationDelegate::Get(
 }
 
 // static
-std::unique_ptr<content::NavigationThrottle>
-InterceptNavigationDelegate::MaybeCreateThrottleFor(
-    content::NavigationHandle* handle,
+void InterceptNavigationDelegate::MaybeCreateAndAdd(
+    content::NavigationThrottleRegistry& registry,
     navigation_interception::SynchronyMode mode) {
   // Navigations in a subframe or non-primary frame tree should not be
   // intercepted. As examples of a non-primary frame tree, a navigation
@@ -149,26 +154,28 @@ InterceptNavigationDelegate::MaybeCreateThrottleFor(
   // have been launched (without launching the intent). It's also not clear
   // what the right behavior for <portal> elements is.
   // https://crbug.com/1227659.
-  if (!handle->IsInPrimaryMainFrame())
-    return nullptr;
-
-  InterceptNavigationDelegate* intercept_navigation_delegate =
-      InterceptNavigationDelegate::Get(handle->GetWebContents());
-
-  if (!intercept_navigation_delegate) {
-    return std::make_unique<InterceptNavigationThrottle>(
-        handle, base::BindRepeating(&AllowNavigationToProceed), mode,
-        base::DoNothing());
+  if (!registry.GetNavigationHandle().IsInPrimaryMainFrame()) {
+    return;
   }
 
-  return std::make_unique<InterceptNavigationThrottle>(
-      handle,
+  InterceptNavigationDelegate* intercept_navigation_delegate =
+      InterceptNavigationDelegate::Get(
+          registry.GetNavigationHandle().GetWebContents());
+
+  if (!intercept_navigation_delegate) {
+    registry.AddThrottle(std::make_unique<InterceptNavigationThrottle>(
+        registry, base::BindRepeating(&AllowNavigationToProceed), mode,
+        base::DoNothing()));
+  } else {
+  registry.AddThrottle(std::make_unique<InterceptNavigationThrottle>(
+      registry,
       base::BindRepeating(&InterceptNavigationDelegate::ShouldIgnoreNavigation,
                           base::Unretained(intercept_navigation_delegate)),
       mode,
       base::BindRepeating(
           &InterceptNavigationDelegate::RequestFinishPendingShouldIgnoreCheck,
-          base::Unretained(intercept_navigation_delegate)));
+          base::Unretained(intercept_navigation_delegate))));
+  }
 }
 
 InterceptNavigationDelegate::InterceptNavigationDelegate(
@@ -265,6 +272,24 @@ void InterceptNavigationDelegate::HandleSubframeExternalProtocol(
     bool has_user_gesture,
     const std::optional<url::Origin>& initiating_origin,
     mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) {
+  JNIEnv* env = base::android::AttachCurrentThread();
+  ScopedJavaLocalRef<jobject> jdelegate = weak_jdelegate_.get(env);
+
+  if (jdelegate.is_null()) {
+    return;
+  }
+
+  // We don't support checking for subframes and main frames in parallel. Try to
+  // finish the main frame check.
+  if (should_ignore_result_callback_) {
+    Java_InterceptNavigationDelegate_requestFinishPendingShouldIgnoreCheck(
+        env, jdelegate);
+    // If we are still doing a main frame check, block the subframe check.
+    if (should_ignore_result_callback_) {
+      return;
+    }
+  }
+
   // If there's a pending async subframe action, don't consider external
   // navigation for the current navigation.
   if (subframe_redirect_url_ || url_loader_) {
@@ -274,21 +299,18 @@ void InterceptNavigationDelegate::HandleSubframeExternalProtocol(
   GURL escaped_url = escape_external_handler_value_
                          ? GURL(base::EscapeExternalHandlerValue(url.spec()))
                          : url;
-  if (!escaped_url.is_valid())
+  if (!escaped_url.is_valid()) {
     return;
+  }
 
-  JNIEnv* env = base::android::AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> jdelegate = weak_jdelegate_.get(env);
-
-  if (jdelegate.is_null())
-    return;
   ScopedJavaLocalRef<jobject> j_gurl =
       Java_InterceptNavigationDelegate_handleSubframeExternalProtocol(
           env, jdelegate, url::GURLAndroid::FromNativeGURL(env, escaped_url),
           page_transition, has_user_gesture,
           initiating_origin ? initiating_origin->ToJavaObject(env) : nullptr);
-  if (j_gurl.is_null())
+  if (j_gurl.is_null()) {
     return;
+  }
   subframe_redirect_url_ =
       std::make_unique<GURL>(url::GURLAndroid::ToNativeGURL(env, j_gurl));
 
@@ -331,14 +353,15 @@ void InterceptNavigationDelegate::MaybeHandleSubframeAction() {
 void InterceptNavigationDelegate::OnResourceRequestWithGesture() {
   JNIEnv* env = base::android::AttachCurrentThread();
   ScopedJavaLocalRef<jobject> jdelegate = weak_jdelegate_.get(env);
-  if (jdelegate.is_null())
+  if (jdelegate.is_null()) {
     return;
+  }
   Java_InterceptNavigationDelegate_onResourceRequestWithGesture(env, jdelegate);
 }
 
 void InterceptNavigationDelegate::OnSubframeAsyncActionTaken(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& j_gurl) {
+    const base::android::JavaRef<jobject>& j_gurl) {
   // subframe_redirect_url_ no longer empty indicates the async action has been
   // taken.
   subframe_redirect_url_ =
@@ -350,8 +373,8 @@ void InterceptNavigationDelegate::OnSubframeAsyncActionTaken(
 
 static void JNI_InterceptNavigationDelegate_OnShouldIgnoreNavigationResult(
     JNIEnv* env,
-    const base::android::JavaParamRef<jobject>& jweb_contents,
-    jboolean should_ignore) {
+    const base::android::JavaRef<jobject>& jweb_contents,
+    bool should_ignore) {
   content::WebContents* web_contents =
       content::WebContents::FromJavaWebContents(jweb_contents);
   if (!web_contents) {
@@ -364,3 +387,5 @@ static void JNI_InterceptNavigationDelegate_OnShouldIgnoreNavigationResult(
 }
 
 }  // namespace navigation_interception
+
+DEFINE_JNI(InterceptNavigationDelegate)

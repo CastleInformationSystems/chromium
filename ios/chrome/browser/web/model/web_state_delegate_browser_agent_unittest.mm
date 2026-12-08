@@ -4,6 +4,10 @@
 
 #import "ios/chrome/browser/web/model/web_state_delegate_browser_agent.h"
 
+#import "base/functional/callback_helpers.h"
+#import "base/run_loop.h"
+#import "base/test/bind.h"
+#import "ios/chrome/browser/enterprise/data_controls/model/data_controls_tab_helper.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue.h"
 #import "ios/chrome/browser/overlays/model/public/web_content_area/http_auth_overlay.h"
@@ -13,6 +17,7 @@
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
+#import "ios/chrome/browser/snapshots/model/snapshot_source_tab_helper.h"
 #import "ios/chrome/browser/snapshots/model/snapshot_tab_helper.h"
 #import "ios/chrome/browser/tab_insertion/model/tab_insertion_browser_agent.h"
 #import "ios/chrome/browser/web/model/blocked_popup_tab_helper.h"
@@ -34,8 +39,7 @@ class WebStateDelegateBrowserAgentTest : public PlatformTest {
     profile_ = TestProfileIOS::Builder().Build();
     browser_ = std::make_unique<TestBrowser>(profile_.get());
     TabInsertionBrowserAgent::CreateForBrowser(browser_.get());
-    WebStateDelegateBrowserAgent::CreateForBrowser(
-        browser_.get(), TabInsertionBrowserAgent::FromBrowser(browser_.get()));
+    WebStateDelegateBrowserAgent::CreateForBrowser(browser_.get());
   }
   ~WebStateDelegateBrowserAgentTest() override = default;
 
@@ -53,8 +57,10 @@ class WebStateDelegateBrowserAgentTest : public PlatformTest {
     std::unique_ptr<web::WebState> web_state =
         web::WebState::Create(create_params);
     OverlayRequestQueue::CreateForWebState(web_state.get());
-    BlockedPopupTabHelper::GetOrCreateForWebState(web_state.get());
+    BlockedPopupTabHelper::CreateForWebState(web_state.get());
     SnapshotTabHelper::CreateForWebState(web_state.get());
+    SnapshotSourceTabHelper::CreateForWebState(web_state.get());
+    data_controls::DataControlsTabHelper::CreateForWebState(web_state.get());
     web_state->GetNavigationManager()->LoadURLWithParams(load_params);
 
     WebStateList* web_state_list = browser_->GetWebStateList();
@@ -89,7 +95,7 @@ TEST_F(WebStateDelegateBrowserAgentTest, CreateNewWebStateAndPopup) {
 
   // Verify that this webstate's popups are blocked
   BlockedPopupTabHelper* popup_helper =
-      BlockedPopupTabHelper::GetOrCreateForWebState(web_state);
+      BlockedPopupTabHelper::FromWebState(web_state);
   EXPECT_TRUE(popup_helper->ShouldBlockPopup(GURL(kURL1)));
   // Create a new webstate without user initiation.
   web::WebState* web_state2 =
@@ -153,7 +159,7 @@ TEST_F(WebStateDelegateBrowserAgentTest, OnAuthRequired) {
       [[NSURLCredential alloc] initWithUser:@""
                                    password:@""
                                 persistence:NSURLCredentialPersistenceNone];
-  web::WebStateDelegate::AuthCallback callback =
+  web::WebStateDelegate::HTTPAuthCallback callback =
       base::BindOnce(^(NSString* user, NSString* password){
       });
   web::WebState* web_state = InsertNewWebState(GURL(kURL1));
@@ -180,8 +186,8 @@ TEST_F(WebStateDelegateBrowserAgentTest, GetJavaScriptDialogPresenter) {
 
   // Present a JavaScript alert.
   GURL kOriginUrl("http://chromium.test");
-  presenter->RunJavaScriptAlertDialog(web_state, kOriginUrl, @"",
-                                      base::DoNothing());
+  presenter->RunJavaScriptAlertDialog(
+      web_state, url::Origin::Create(kOriginUrl), @"", base::DoNothing());
 
   // Verify that JavaScript alert OverlayRequest has been added to the
   // WebState's queue.
@@ -191,4 +197,40 @@ TEST_F(WebStateDelegateBrowserAgentTest, GetJavaScriptDialogPresenter) {
   OverlayRequest* request = queue->front_request();
   EXPECT_TRUE(request);
   EXPECT_TRUE(request->GetConfig<JavaScriptAlertDialogRequest>());
+}
+
+// Tests that copy is allowed by default for non-enterprise profiles.
+TEST_F(WebStateDelegateBrowserAgentTest, ShouldAllowCopy) {
+  web::WebState* web_state = InsertNewWebState(GURL(kURL1));
+  base::RunLoop run_loop;
+  delegate()->ShouldAllowCopy(web_state,
+                              base::BindLambdaForTesting([&](bool allowed) {
+                                EXPECT_TRUE(allowed);
+                                run_loop.Quit();
+                              }));
+  run_loop.Run();
+}
+
+// Tests that paste is allowed by default for non-enterprise profiles.
+TEST_F(WebStateDelegateBrowserAgentTest, ShouldAllowPaste) {
+  web::WebState* web_state = InsertNewWebState(GURL(kURL1));
+  base::RunLoop run_loop;
+  delegate()->ShouldAllowPaste(web_state,
+                               base::BindLambdaForTesting([&](bool allowed) {
+                                 EXPECT_TRUE(allowed);
+                                 run_loop.Quit();
+                               }));
+  run_loop.Run();
+}
+
+// Tests that cut is allowed by default for non-enterprise profiles.
+TEST_F(WebStateDelegateBrowserAgentTest, ShouldAllowCut) {
+  web::WebState* web_state = InsertNewWebState(GURL(kURL1));
+  base::RunLoop run_loop;
+  delegate()->ShouldAllowCut(web_state,
+                             base::BindLambdaForTesting([&](bool allowed) {
+                               EXPECT_TRUE(allowed);
+                               run_loop.Quit();
+                             }));
+  run_loop.Run();
 }

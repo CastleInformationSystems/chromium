@@ -10,9 +10,12 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "components/signin/public/identity_manager/access_token_info.h"
 #include "components/signin/public/identity_manager/account_info.h"
+#include "components/signin/public/identity_manager/account_managed_status_finder_outcome.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/sync/engine/connection_status.h"
 #include "components/sync/service/sync_token_status.h"
@@ -21,7 +24,7 @@
 
 namespace signin {
 class AccessTokenFetcher;
-struct AccessTokenInfo;
+class AccountManagedStatusFinder;
 }  // namespace signin
 
 namespace syncer {
@@ -31,6 +34,11 @@ struct SyncCredentials;
 struct SyncAccountInfo {
   CoreAccountInfo account_info;
   bool is_sync_consented = false;
+  signin::AccountManagedStatusFinderOutcome managed_status =
+      signin::AccountManagedStatusFinderOutcome::kPending;
+
+  friend bool operator==(const SyncAccountInfo&,
+                         const SyncAccountInfo&) = default;
 };
 
 // SyncAuthManager tracks the account to be used for Sync and its authentication
@@ -95,8 +103,6 @@ class SyncAuthManager : public signin::IdentityManager::Observer {
   // Returns the credentials to be passed to the SyncEngine.
   SyncCredentials GetCredentials() const;
 
-  const std::string& access_token() const { return access_token_; }
-
   // Returns the state of the access token and token request, for display in
   // internals UI.
   SyncTokenStatus GetSyncTokenStatus() const;
@@ -127,20 +133,58 @@ class SyncAuthManager : public signin::IdentityManager::Observer {
       signin_metrics::SourceForRefreshTokenOperation token_operation_source)
       override;
   void OnRefreshTokensLoaded() override;
+  void OnIdentityManagerShutdown(
+      signin::IdentityManager* identity_manager) override;
 
   // Test-only methods for inspecting/modifying internal state.
   bool IsRetryingAccessTokenFetchForTest() const;
   void ResetRequestAccessTokenBackoffForTest();
 
  private:
-  SyncAccountInfo DetermineAccountToUse() const;
+  // Helper class that ensures the account's managed-status gets queried
+  // whenever the account itself changes.
+  class ActiveAccount {
+   public:
+    // The `account_changed_callback` will be called whenever an account's
+    // managed-ness is determined asynchronously.
+    ActiveAccount(signin::IdentityManager* identity_manager,
+                  base::RepeatingClosure account_changed_callback);
+    ~ActiveAccount();
+
+    ActiveAccount(const ActiveAccount&) = delete;
+    ActiveAccount& operator=(const ActiveAccount&) = delete;
+
+    // To be called when the basic account info changes (e.g. sign in or sign
+    // out). Will kick off determining the managed-ness status, which may
+    // complete synchronously or asynchronously.
+    void Set(const SyncAccountInfo& new_account);
+
+    const SyncAccountInfo& Get() const;
+
+   private:
+    // Starts the process of determining the account type (managed or not). This
+    // may be synchronous or asynchronous.
+    void StartDeterminingAccountType();
+    // Callback for the async case.
+    void AccountTypeDeterminedAsynchronously();
+
+    const raw_ptr<signin::IdentityManager> identity_manager_;
+    base::RepeatingClosure account_changed_callback_;
+    SyncAccountInfo account_info_;
+    std::unique_ptr<signin::AccountManagedStatusFinder> managed_status_finder_;
+    base::Time managed_status_finder_start_time_;
+  };
 
   // Updates `sync_account_` to the appropriate account (i.e.
-  // DetermineAccountToUse) if necessary, and notifies observers of any changes
-  // (sign-in/sign-out/"primary" bit change). Note that changing from one
-  // account to another is exposed to observers as a sign-out + sign-in.
+  // DetermineAccountToUse()) if necessary, and notifies observers of any
+  // changes (sign-in/sign-out/"primary" bit change). Note that changing from
+  // one account to another is exposed to observers as a sign-out + sign-in.
   // Returns whether the syncing account was updated.
   bool UpdateSyncAccountIfNecessary();
+
+  // Called by ActiveAccount when the account's managed-ness has been determined
+  // asynchronously.
+  void AccountManagednessDetermined();
 
   // Invalidates any current access token, which means invalidating it with the
   // IdentityManager and also dropping our own cached copy. Meant to be called
@@ -168,6 +212,9 @@ class SyncAuthManager : public signin::IdentityManager::Observer {
   void SetLastAuthError(const GoogleServiceAuthError& error);
 
   const raw_ptr<signin::IdentityManager> identity_manager_;
+  base::ScopedObservation<signin::IdentityManager,
+                          signin::IdentityManager::Observer>
+      identity_manager_observation_{this};
   const raw_ptr<Delegate> delegate_;
 
   bool registered_for_auth_notifications_ = false;
@@ -175,7 +222,7 @@ class SyncAuthManager : public signin::IdentityManager::Observer {
   // The account which we are using to sync. If this is non-empty, that does
   // *not* necessarily imply that Sync is actually running, e.g. because of
   // delayed startup.
-  SyncAccountInfo sync_account_;
+  ActiveAccount sync_account_;
 
   // This is a cache of the last authentication response we received from
   // Chrome's identity/token management system.
@@ -193,7 +240,7 @@ class SyncAuthManager : public signin::IdentityManager::Observer {
   // `ongoing_access_token_fetch_` and `request_access_token_retry_timer_`:
   // We have at most one of a) an access token OR b) a pending request OR c) a
   // pending retry i.e. a scheduled request.
-  std::string access_token_;
+  signin::AccessTokenInfo access_token_info_;
 
   // Pending request for an access token. Non-null iff there is a request
   // ongoing.

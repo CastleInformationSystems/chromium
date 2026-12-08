@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "remoting/host/it2me/it2me_native_messaging_host.h"
 
 #include <memory>
@@ -41,20 +36,17 @@
 #include "remoting/host/base/host_exit_codes.h"
 #include "remoting/host/chromeos/chromeos_enterprise_params.h"
 #include "remoting/host/chromoting_host_context.h"
+#include "remoting/host/corp_register_support_host_request.h"
 #include "remoting/host/it2me/it2me_confirmation_dialog.h"
 #include "remoting/host/it2me/it2me_constants.h"
 #include "remoting/host/it2me/it2me_helpers.h"
+#include "remoting/host/it2me/it2me_host.h"
 #include "remoting/host/native_messaging/native_messaging_helpers.h"
 #include "remoting/host/policy_watcher.h"
 #include "remoting/host/remoting_register_support_host_request.h"
-#include "remoting/host/xmpp_register_support_host_request.h"
 #include "remoting/protocol/ice_config.h"
-#include "remoting/signaling/delegating_signal_strategy.h"
 #include "remoting/signaling/ftl_signal_strategy.h"
 #include "remoting/signaling/ftl_support_host_device_id_provider.h"
-#include "remoting/signaling/remoting_log_to_server.h"
-#include "remoting/signaling/server_log_entry.h"
-#include "remoting/signaling/xmpp_log_to_server.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -77,14 +69,12 @@ const base::FilePath::CharType kElevatedHostBinaryName[] =
     FILE_PATH_LITERAL("remote_assistance_host_uiaccess.exe");
 #endif  // BUILDFLAG(IS_WIN)
 
-constexpr char kAnonymousUserName[] = "anonymous_user";
-
 // Helper functions to run |callback| asynchronously on the correct thread
 // using |task_runner|.
 void PolicyUpdateCallback(
     scoped_refptr<base::SingleThreadTaskRunner> task_runner,
     remoting::PolicyWatcher::PolicyUpdatedCallback callback,
-    base::Value::Dict policies) {
+    base::DictValue policies) {
   DCHECK(callback);
   task_runner->PostTask(FROM_HERE,
                         base::BindOnce(callback, std::move(policies)));
@@ -107,51 +97,38 @@ bool IsValidEmailAddress(const std::string& email) {
 }
 
 std::unique_ptr<It2MeHost::DeferredConnectContext>
-CreateDelegatedSignalingDeferredConnectContext(
-    std::unique_ptr<remoting::SignalStrategy> signal_strategy,
-    ChromotingHostContext* context) {
-  auto connection_context =
-      std::make_unique<It2MeHost::DeferredConnectContext>();
-  connection_context->register_request =
-      std::make_unique<XmppRegisterSupportHostRequest>(kDirectoryBotJidValue);
-  connection_context->log_to_server = std::make_unique<XmppLogToServer>(
-      ServerLogEntry::IT2ME, signal_strategy.get(), kDirectoryBotJidValue,
-      context->network_task_runner());
-  connection_context->signal_strategy = std::move(signal_strategy);
-  return connection_context;
-}
-
-std::unique_ptr<It2MeHost::DeferredConnectContext>
 CreateNativeSignalingDeferredConnectContext(
     scoped_refptr<base::SequencedTaskRunner> oauth_token_getter_task_runner,
     base::WeakPtr<OAuthTokenGetter> signaling_token_getter,
     base::WeakPtr<OAuthTokenGetter> api_token_getter,
     const std::string& ftl_device_id,
-    bool use_corp_session_authz,
+    bool is_corp_user,
     ChromotingHostContext* host_context) {
   std::string device_id =
       ftl_device_id.empty() ? base::Uuid::GenerateRandomV4().AsLowercaseString()
                             : ftl_device_id;
   auto connection_context =
       std::make_unique<It2MeHost::DeferredConnectContext>();
-  connection_context->use_corp_session_authz = use_corp_session_authz;
-  connection_context->use_ftl_signaling = true;
+  connection_context->is_corp_user = is_corp_user;
   connection_context->signal_strategy = std::make_unique<FtlSignalStrategy>(
       std::make_unique<OAuthTokenGetterProxy>(signaling_token_getter,
                                               oauth_token_getter_task_runner),
       host_context->url_loader_factory(),
       std::make_unique<FtlSupportHostDeviceIdProvider>(device_id));
   connection_context->ftl_device_id = std::move(device_id);
-  connection_context->register_request =
-      std::make_unique<RemotingRegisterSupportHostRequest>(
-          std::make_unique<OAuthTokenGetterProxy>(
-              api_token_getter, oauth_token_getter_task_runner),
-          host_context->url_loader_factory());
-  connection_context->log_to_server = std::make_unique<RemotingLogToServer>(
-      ServerLogEntry::IT2ME,
-      std::make_unique<OAuthTokenGetterProxy>(api_token_getter,
-                                              oauth_token_getter_task_runner),
-      host_context->url_loader_factory());
+  if (is_corp_user) {
+    connection_context->register_request =
+        std::make_unique<CorpRegisterSupportHostRequest>(
+            std::make_unique<OAuthTokenGetterProxy>(
+                api_token_getter, oauth_token_getter_task_runner),
+            host_context->url_loader_factory());
+  } else {
+    connection_context->register_request =
+        std::make_unique<RemotingRegisterSupportHostRequest>(
+            std::make_unique<OAuthTokenGetterProxy>(
+                api_token_getter, oauth_token_getter_task_runner),
+            host_context->url_loader_factory());
+  }
   connection_context->signaling_token_getter =
       std::make_unique<OAuthTokenGetterProxy>(signaling_token_getter,
                                               oauth_token_getter_task_runner);
@@ -199,16 +176,16 @@ void It2MeNativeMessagingHost::OnMessage(const std::string& message) {
   DCHECK(task_runner()->BelongsToCurrentThread());
 
   std::string type;
-  base::Value::Dict request;
+  base::DictValue request;
   if (!ParseNativeMessageJson(message, type, request)) {
     client_->CloseChannel(std::string());
     return;
   }
 
-  std::optional<base::Value::Dict> response =
+  std::optional<base::DictValue> response =
       CreateNativeMessageResponse(request);
   if (!response.has_value()) {
-    SendErrorAndExit(base::Value::Dict(), ErrorCode::INCOMPATIBLE_PROTOCOL);
+    SendErrorAndExit(base::DictValue(), ErrorCode::INVALID_ARGUMENT);
     return;
   }
 
@@ -218,8 +195,6 @@ void It2MeNativeMessagingHost::OnMessage(const std::string& message) {
     ProcessConnect(std::move(request), std::move(*response));
   } else if (type == kDisconnectMessage) {
     ProcessDisconnect(std::move(request), std::move(*response));
-  } else if (type == kIncomingIqMessage) {
-    ProcessIncomingIq(std::move(request), std::move(*response));
   } else if (type == kUpdateAccessTokensMessage) {
     ProcessUpdateAccessTokens(std::move(request), std::move(*response));
   } else {
@@ -239,30 +214,27 @@ void It2MeNativeMessagingHost::Start(Client* client) {
 }
 
 void It2MeNativeMessagingHost::SendMessageToClient(
-    base::Value::Dict message) const {
+    base::DictValue message) const {
   DCHECK(task_runner()->BelongsToCurrentThread());
-  std::string message_json;
-  base::JSONWriter::Write(message, &message_json);
-  client_->PostMessageFromNativeHost(message_json);
+  client_->PostMessageFromNativeHost(base::WriteJson(message).value_or(""));
 }
 
-void It2MeNativeMessagingHost::ProcessHello(base::Value::Dict message,
-                                            base::Value::Dict response) const {
+void It2MeNativeMessagingHost::ProcessHello(base::DictValue message,
+                                            base::DictValue response) const {
   DCHECK(task_runner()->BelongsToCurrentThread());
 
   // No need to forward to the elevated process since no internal state is set.
 
-  base::Value::List features;
+  base::ListValue features;
   features.Append(kFeatureAccessTokenAuth);
-  features.Append(kFeatureDelegatedSignaling);
   features.Append(kFeatureAuthorizedHelper);
 
   ProcessNativeMessageHelloResponse(response, std::move(features));
   SendMessageToClient(std::move(response));
 }
 
-void It2MeNativeMessagingHost::ProcessConnect(base::Value::Dict message,
-                                              base::Value::Dict response) {
+void It2MeNativeMessagingHost::ProcessConnect(base::DictValue message,
+                                              base::DictValue response) {
   DCHECK(task_runner()->BelongsToCurrentThread());
 
   if (!policy_received_) {
@@ -309,9 +281,6 @@ void It2MeNativeMessagingHost::ProcessConnect(base::Value::Dict message,
     return;
   }
 
-  bool use_signaling_proxy =
-      message.FindBool(kUseSignalingProxy).value_or(false);
-
   std::string username;
   const std::string* username_from_message = message.FindString(kUserName);
   if (username_from_message) {
@@ -325,7 +294,7 @@ void It2MeNativeMessagingHost::ProcessConnect(base::Value::Dict message,
     authorized_helper = *authorized_helper_value;
     if (!IsValidEmailAddress(authorized_helper)) {
       LOG(ERROR) << "Invalid authorized_helper value: " << authorized_helper;
-      SendErrorAndExit(std::move(response), ErrorCode::INCOMPATIBLE_PROTOCOL);
+      SendErrorAndExit(std::move(response), ErrorCode::INVALID_ARGUMENT);
       return;
     }
   }
@@ -346,66 +315,52 @@ void It2MeNativeMessagingHost::ProcessConnect(base::Value::Dict message,
 #endif
 
   It2MeHost::CreateDeferredConnectContext create_connection_context;
-  if (use_signaling_proxy) {
-    if (username.empty()) {
-      // Allow unauthenticated users for the delegated signal strategy case.
-      username = kAnonymousUserName;
-    }
-    auto signal_strategy = CreateDelegatedSignalStrategy(message);
-    if (signal_strategy) {
-      create_connection_context =
-          base::BindOnce(&CreateDelegatedSignalingDeferredConnectContext,
-                         std::move(signal_strategy));
-    }
-  } else {
-    if (!username.empty()) {
-      signaling_token_getter_.set_username(username);
-      api_token_getter_.set_username(username);
-      std::string* signaling_access_token =
-          message.FindString(kSignalingAccessToken);
-      std::string* api_access_token = message.FindString(kApiAccessToken);
-      if (signaling_access_token && api_access_token) {
-        signaling_token_getter_.set_access_token(*signaling_access_token);
-        api_token_getter_.set_access_token(*api_access_token);
-      } else if (signaling_access_token || api_access_token) {
-        LOG(ERROR) << "The website did not provide both the signaling access "
-                   << "token and the API access token.";
-        SendErrorAndExit(std::move(response), ErrorCode::INCOMPATIBLE_PROTOCOL);
-        return;
-      } else {
-        HOST_LOG << "The website did not provide signaling and API access "
-                 << "tokens separately. Will use the same access token for "
-                 << "both scenarios.";
-        std::string access_token = ExtractAccessToken(message);
-        signaling_token_getter_.set_access_token(access_token);
-        api_token_getter_.set_access_token(access_token);
-      }
-      std::string ftl_device_id;
-      if (reconnect_params.has_value()) {
-        ftl_device_id = reconnect_params->ftl_device_id;
-      }
-      bool use_corp_session_authz =
-          message.FindBool(kUseCorpSessionAuthz).value_or(false);
-      create_connection_context = base::BindOnce(
-          &CreateNativeSignalingDeferredConnectContext, task_runner(),
-          signaling_token_getter_.GetWeakPtr(), api_token_getter_.GetWeakPtr(),
-          ftl_device_id, use_corp_session_authz);
+  if (!username.empty()) {
+    signaling_token_getter_.set_username(username);
+    api_token_getter_.set_username(username);
+    std::string* signaling_access_token =
+        message.FindString(kSignalingAccessToken);
+    std::string* api_access_token = message.FindString(kApiAccessToken);
+    if (signaling_access_token && api_access_token) {
+      signaling_token_getter_.set_access_token(*signaling_access_token);
+      api_token_getter_.set_access_token(*api_access_token);
+    } else if (signaling_access_token || api_access_token) {
+      LOG(ERROR) << "The website did not provide both the signaling access "
+                 << "token and the API access token.";
+      SendErrorAndExit(std::move(response), ErrorCode::INVALID_ARGUMENT);
+      return;
     } else {
-      LOG(ERROR) << kUserName << " not found in request.";
+      HOST_LOG << "The website did not provide signaling and API access "
+               << "tokens separately. Will use the same access token for "
+               << "both scenarios.";
+      std::string access_token = ExtractAccessToken(message);
+      signaling_token_getter_.set_access_token(access_token);
+      api_token_getter_.set_access_token(access_token);
     }
+    std::string ftl_device_id;
+    if (reconnect_params.has_value()) {
+      ftl_device_id = reconnect_params->ftl_device_id;
+    }
+    bool is_corp_user = message.FindBool(kIsCorpUser).value_or(false);
+    create_connection_context = base::BindOnce(
+        &CreateNativeSignalingDeferredConnectContext, task_runner(),
+        signaling_token_getter_.GetWeakPtr(), api_token_getter_.GetWeakPtr(),
+        ftl_device_id, is_corp_user);
+  } else {
+    LOG(ERROR) << kUserName << " not found in request.";
   }
   if (!create_connection_context) {
-    SendErrorAndExit(std::move(response), ErrorCode::INCOMPATIBLE_PROTOCOL);
+    SendErrorAndExit(std::move(response), ErrorCode::INVALID_STATE);
     return;
   }
 
   protocol::IceConfig ice_config;
-  base::Value::Dict* ice_config_dict = message.FindDict(kIceConfig);
+  base::DictValue* ice_config_dict = message.FindDict(kIceConfig);
   if (ice_config_dict) {
     ice_config = protocol::IceConfig::Parse(*ice_config_dict);
   }
 
-  base::Value::Dict policies = policy_watcher_->GetEffectivePolicies();
+  base::DictValue policies = policy_watcher_->GetEffectivePolicies();
   if (policies.empty()) {
     // At this point policies have been read, so if there are none set then
     // it indicates an error. Since this can be fixed by end users it has a
@@ -420,11 +375,17 @@ void It2MeNativeMessagingHost::ProcessConnect(base::Value::Dict message,
   it2me_host_->set_authorized_helper(authorized_helper);
 
   auto dialog_style = It2MeConfirmationDialog::DialogStyle::kConsumer;
+  base::TimeDelta connection_auto_accept_timeout;
 #if BUILDFLAG(IS_CHROMEOS) || !defined(NDEBUG)
   if (is_enterprise_admin_user) {
-    dialog_style = It2MeConfirmationDialog::DialogStyle::kEnterprise;
+    auto chromeos_enterprise_params =
+        ChromeOsEnterpriseParams::FromDict(message);
+    connection_auto_accept_timeout =
+        chromeos_enterprise_params.connection_auto_accept_timeout;
     it2me_host_->set_chrome_os_enterprise_params(
-        ChromeOsEnterpriseParams::FromDict(message));
+        std::move(chromeos_enterprise_params));
+
+    dialog_style = It2MeConfirmationDialog::DialogStyle::kEnterprise;
 
     if (reconnect_params.has_value()) {
       it2me_host_->set_reconnect_params(std::move(*reconnect_params));
@@ -432,16 +393,17 @@ void It2MeNativeMessagingHost::ProcessConnect(base::Value::Dict message,
   }
 #endif
 
-  it2me_host_->Connect(
-      host_context_->Copy(), std::move(policies),
-      std::make_unique<It2MeConfirmationDialogFactory>(dialog_style), weak_ptr_,
-      std::move(create_connection_context), username, ice_config);
+  it2me_host_->Connect(host_context_->Copy(), std::move(policies),
+                       std::make_unique<It2MeConfirmationDialogFactory>(
+                           dialog_style, connection_auto_accept_timeout),
+                       weak_ptr_, std::move(create_connection_context),
+                       username, ice_config);
 
   SendMessageToClient(std::move(response));
 }
 
-void It2MeNativeMessagingHost::ProcessDisconnect(base::Value::Dict message,
-                                                 base::Value::Dict response) {
+void It2MeNativeMessagingHost::ProcessDisconnect(base::DictValue message,
+                                                 base::DictValue response) {
   DCHECK(task_runner()->BelongsToCurrentThread());
   DCHECK(policy_received_);
 
@@ -465,40 +427,9 @@ void It2MeNativeMessagingHost::ProcessDisconnect(base::Value::Dict message,
   SendMessageToClient(std::move(response));
 }
 
-void It2MeNativeMessagingHost::ProcessIncomingIq(base::Value::Dict message,
-                                                 base::Value::Dict response) {
-  if (use_elevated_host_) {
-    // Attempt to pass the current message to the elevated process.  This method
-    // will spin up the elevated process if it is not already running.  On
-    // success, the elevated process will process the message and respond.
-    // If the process cannot be started or message passing fails, then return an
-    // error to the message sender.
-    if (!DelegateToElevatedHost(std::move(message))) {
-      LOG(ERROR) << "Failed to send message to elevated host.";
-      SendErrorAndExit(std::move(response), ErrorCode::ELEVATION_ERROR);
-    }
-    return;
-  }
-
-  const std::string* iq = message.FindString(kIq);
-  if (!iq) {
-    LOG(ERROR) << "Invalid incomingIq() data.";
-    return;
-  }
-
-  if (incoming_message_callback_) {
-    incoming_message_callback_.Run(*iq);
-  } else {
-    LOG(WARNING) << "Dropping message because signaling is not connected. "
-                 << "Current It2MeHost state: "
-                 << It2MeHostStateToString(state_);
-  }
-  SendMessageToClient(std::move(response));
-}
-
 void It2MeNativeMessagingHost::ProcessUpdateAccessTokens(
-    base::Value::Dict message,
-    base::Value::Dict response) {
+    base::DictValue message,
+    base::DictValue response) {
   DCHECK(task_runner()->BelongsToCurrentThread());
 
   const std::string* signaling_access_token =
@@ -506,7 +437,7 @@ void It2MeNativeMessagingHost::ProcessUpdateAccessTokens(
   if (!signaling_access_token) {
     LOG(ERROR) << "Cannot find " << kSignalingAccessToken << " in the "
                << kUpdateAccessTokensMessage << " message.";
-    SendErrorAndExit(std::move(response), ErrorCode::INCOMPATIBLE_PROTOCOL);
+    SendErrorAndExit(std::move(response), ErrorCode::INVALID_ARGUMENT);
     return;
   }
 
@@ -514,7 +445,7 @@ void It2MeNativeMessagingHost::ProcessUpdateAccessTokens(
   if (!api_access_token) {
     LOG(ERROR) << "Cannot find " << kApiAccessToken << " in the "
                << kUpdateAccessTokensMessage << " message.";
-    SendErrorAndExit(std::move(response), ErrorCode::INCOMPATIBLE_PROTOCOL);
+    SendErrorAndExit(std::move(response), ErrorCode::INVALID_ARGUMENT);
     return;
   }
 
@@ -525,16 +456,8 @@ void It2MeNativeMessagingHost::ProcessUpdateAccessTokens(
   SendMessageToClient(std::move(response));
 }
 
-void It2MeNativeMessagingHost::SendOutgoingIq(const std::string& iq) {
-  base::Value::Dict message;
-  message.Set(kMessageType, kSendOutgoingIqMessage);
-  message.Set(kIq, iq);
-
-  SendMessageToClient(std::move(message));
-}
-
 void It2MeNativeMessagingHost::SendErrorAndExit(
-    base::Value::Dict response,
+    base::DictValue response,
     protocol::ErrorCode error_code) const {
   DCHECK(task_runner()->BelongsToCurrentThread());
   response.Set(kMessageType, kErrorMessage);
@@ -548,7 +471,7 @@ void It2MeNativeMessagingHost::SendErrorAndExit(
 void It2MeNativeMessagingHost::SendPolicyErrorAndExit() const {
   DCHECK(task_runner()->BelongsToCurrentThread());
 
-  base::Value::Dict message;
+  base::DictValue message;
   message.Set(kMessageType, kPolicyErrorMessage);
   SendMessageToClient(std::move(message));
   client_->CloseChannel(std::string());
@@ -560,7 +483,7 @@ void It2MeNativeMessagingHost::OnStateChanged(It2MeHostState state,
 
   state_ = state;
 
-  base::Value::Dict message;
+  base::DictValue message;
 
   message.Set(kMessageType, kHostStateChangedMessage);
   message.Set(kState, It2MeHostStateToString(state));
@@ -568,7 +491,7 @@ void It2MeNativeMessagingHost::OnStateChanged(It2MeHostState state,
   switch (state_) {
     case It2MeHostState::kReceivedAccessCode:
       message.Set(kAccessCode, access_code_);
-      // base::Value::Dict does not support setting int64_t due to JSON spec's
+      // base::DictValue does not support setting int64_t due to JSON spec's
       // limitation (see comments in values.h). The cast should be safe given
       // the lifetime is relatively short.
       message.Set(kAccessCodeLifetime,
@@ -614,7 +537,7 @@ void It2MeNativeMessagingHost::OnNatPoliciesChanged(
     bool relay_connections_allowed) {
   DCHECK(task_runner()->BelongsToCurrentThread());
 
-  base::Value::Dict message;
+  base::DictValue message;
 
   message.Set(kMessageType, kNatPolicyChangedMessage);
   message.Set(kNatPolicyChangedMessageNatEnabled, nat_traversal_enabled);
@@ -645,7 +568,7 @@ It2MeNativeMessagingHost::task_runner() const {
 
 /* static */
 
-void It2MeNativeMessagingHost::OnPolicyUpdate(base::Value::Dict policies) {
+void It2MeNativeMessagingHost::OnPolicyUpdate(base::DictValue policies) {
   // If an It2MeHost exists, provide it with the updated policies first.
   // That way it won't appear that the policies have changed if the pending
   // connect callback is run. If done the other way around, there is a race
@@ -667,7 +590,7 @@ std::optional<bool>
 It2MeNativeMessagingHost::GetAllowElevatedHostPolicyValue() {
   DCHECK(policy_received_);
 #if BUILDFLAG(IS_WIN)
-  base::Value::Dict platform_policies = policy_watcher_->GetPlatformPolicies();
+  base::DictValue platform_policies = policy_watcher_->GetPlatformPolicies();
   auto* platform_policy_value = platform_policies.FindByDottedPath(
       policy::key::kRemoteAccessHostAllowUiAccessForRemoteAssistance);
   if (platform_policy_value) {
@@ -703,26 +626,8 @@ void It2MeNativeMessagingHost::OnPolicyError() {
   }
 }
 
-std::unique_ptr<SignalStrategy>
-It2MeNativeMessagingHost::CreateDelegatedSignalStrategy(
-    const base::Value::Dict& message) {
-  const std::string* local_jid = message.FindString(kLocalJid);
-  if (!local_jid) {
-    LOG(ERROR) << "'localJid' not found in request.";
-    return nullptr;
-  }
-
-  auto delegating_signal_strategy = std::make_unique<DelegatingSignalStrategy>(
-      SignalingAddress(*local_jid), host_context_->network_task_runner(),
-      base::BindRepeating(&It2MeNativeMessagingHost::SendOutgoingIq,
-                          weak_factory_.GetWeakPtr()));
-  incoming_message_callback_ =
-      delegating_signal_strategy->GetIncomingMessageCallback();
-  return delegating_signal_strategy;
-}
-
 std::string It2MeNativeMessagingHost::ExtractAccessToken(
-    const base::Value::Dict& message) {
+    const base::DictValue& message) {
   const std::string* access_token = message.FindString(kAccessToken);
   if (!access_token) {
     LOG(ERROR) << kAccessToken << " field not found in request.";
@@ -746,8 +651,7 @@ std::string It2MeNativeMessagingHost::ExtractAccessToken(
 
 #if BUILDFLAG(IS_WIN)
 
-bool It2MeNativeMessagingHost::DelegateToElevatedHost(
-    base::Value::Dict message) {
+bool It2MeNativeMessagingHost::DelegateToElevatedHost(base::DictValue message) {
   DCHECK(task_runner()->BelongsToCurrentThread());
   DCHECK(use_elevated_host_);
 
@@ -777,8 +681,7 @@ bool It2MeNativeMessagingHost::DelegateToElevatedHost(
 
 #else  // !BUILDFLAG(IS_WIN)
 
-bool It2MeNativeMessagingHost::DelegateToElevatedHost(
-    base::Value::Dict message) {
+bool It2MeNativeMessagingHost::DelegateToElevatedHost(base::DictValue message) {
   NOTREACHED();
 }
 

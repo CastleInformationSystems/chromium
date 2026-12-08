@@ -17,7 +17,6 @@
 #include "base/scoped_observation.h"
 #include "content/common/content_export.h"
 #include "device/fido/virtual_fido_device.h"
-#include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "services/data_decoder/public/cpp/data_decoder.h"
 
@@ -71,6 +70,7 @@ class CONTENT_EXPORT VirtualAuthenticator
     bool has_cred_blob = false;
     bool has_min_pin_length = false;
     bool has_prf = false;
+    bool has_hmac_secret_mc = false;
     bool default_backup_eligibility = false;
     bool default_backup_state = false;
   };
@@ -210,6 +210,7 @@ class CONTENT_EXPORT VirtualAuthenticator
   const bool has_cred_blob_;
   const bool has_min_pin_length_;
   const bool has_prf_;
+  const bool has_hmac_secret_mc_;
   bool is_user_verified_ = true;
   const std::string unique_id_;
   bool is_user_present_;

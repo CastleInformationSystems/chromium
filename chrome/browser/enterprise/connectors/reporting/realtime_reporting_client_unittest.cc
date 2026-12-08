@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "base/test/bind.h"
 #include "base/test/gmock_move_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
@@ -26,8 +27,8 @@
 #include "components/enterprise/connectors/core/reporting_service_settings.h"
 #include "components/policy/core/common/cloud/mock_cloud_policy_client.h"
 #include "components/policy/core/common/cloud/realtime_reporting_job_configuration.h"
+#include "components/safe_browsing/core/common/features.h"
 #include "content/public/test/browser_task_environment.h"
-#include "extensions/browser/test_event_router.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -40,6 +41,7 @@
 #endif
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+#include "base/notreached.h"
 #include "chrome/browser/enterprise/profile_management/profile_management_features.h"
 #include "chrome/browser/enterprise/signin/enterprise_signin_prefs.h"
 #include "components/device_signals/core/browser/signals_types.h"
@@ -50,6 +52,91 @@ using testing::_;
 namespace enterprise_connectors {
 
 namespace {
+
+using Event = ::chrome::cros::reporting::proto::Event;
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+
+using SecurityAgent = ::chrome::cros::reporting::proto::SecurityAgent;
+
+Event GetTestEvent(Event::EventCase event_case) {
+  Event event;
+  switch (event_case) {
+    case Event::kPasswordReuseEvent:
+      event.mutable_password_reuse_event();
+      break;
+    case Event::kPasswordChangedEvent:
+      event.mutable_password_changed_event();
+      break;
+    case Event::kDangerousDownloadEvent:
+      event.mutable_dangerous_download_event();
+      break;
+    case Event::kInterstitialEvent:
+      event.mutable_interstitial_event();
+      break;
+    case Event::kSensitiveDataEvent:
+      event.mutable_sensitive_data_event();
+      break;
+    case Event::kUnscannedFileEvent:
+      event.mutable_unscanned_file_event();
+      break;
+    case Event::kLoginEvent:
+      event.mutable_login_event();
+      break;
+    case Event::kPasswordBreachEvent:
+      event.mutable_password_breach_event();
+      break;
+    case Event::kBrowserExtensionInstallEvent:
+      event.mutable_browser_extension_install_event();
+      break;
+    case Event::kBrowserCrashEvent:
+      event.mutable_browser_crash_event();
+      break;
+    case Event::kUrlFilteringInterstitialEvent:
+      event.mutable_url_filtering_interstitial_event();
+      break;
+    case Event::kExtensionTelemetryEvent:
+      event.mutable_extension_telemetry_event();
+      break;
+    default:
+      NOTREACHED();
+  }
+  return event;
+}
+
+google::protobuf::RepeatedPtrField<SecurityAgent> GetSecurityAgents(
+    Event event) {
+  switch (event.event_case()) {
+    case Event::kPasswordReuseEvent:
+      return event.password_reuse_event().security_agents();
+    case Event::kPasswordChangedEvent:
+      return event.password_changed_event().security_agents();
+    case Event::kDangerousDownloadEvent:
+      return event.dangerous_download_event().security_agents();
+    case Event::kInterstitialEvent:
+      return event.interstitial_event().security_agents();
+    case Event::kSensitiveDataEvent:
+      return event.sensitive_data_event().security_agents();
+    case Event::kUnscannedFileEvent:
+      return event.unscanned_file_event().security_agents();
+    case Event::kLoginEvent:
+      return event.login_event().security_agents();
+    case Event::kPasswordBreachEvent:
+      return event.password_breach_event().security_agents();
+    case Event::kBrowserExtensionInstallEvent:
+      return event.browser_extension_install_event().security_agents();
+    case Event::kBrowserCrashEvent:
+      return event.browser_crash_event().security_agents();
+    case Event::kUrlFilteringInterstitialEvent:
+      return event.url_filtering_interstitial_event().security_agents();
+    case Event::kExtensionTelemetryEvent:
+      return event.extension_telemetry_event().security_agents();
+    default:
+      NOTREACHED();
+  }
+}
+
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 std::unique_ptr<KeyedService> BuildRealtimeReportingClient(
     content::BrowserContext* context) {
@@ -90,7 +177,6 @@ class RealtimeReportingClientTestBase : public testing::Test {
   std::unique_ptr<policy::MockCloudPolicyClient> client_;
   TestingProfileManager profile_manager_;
   raw_ptr<TestingProfile> profile_ = nullptr;
-  raw_ptr<extensions::TestEventRouter> event_router_ = nullptr;
 };
 }  // namespace
 
@@ -129,7 +215,8 @@ class RealtimeReportingClientUmaTest
  protected:
   base::HistogramTester histogram_;
   raw_ptr<RealtimeReportingClient> reporting_client_ = nullptr;
-  policy::CloudPolicyClient::ResultCallback upload_callback;
+  policy::CloudPolicyClient::ResultCallback upload_callback_;
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 TEST_P(RealtimeReportingClientUmaTest, TestDeprecatedUmaEventUploadSucceeds) {
@@ -140,21 +227,32 @@ TEST_P(RealtimeReportingClientUmaTest, TestDeprecatedUmaEventUploadSucceeds) {
   }
 #endif
 
+  // Disable proto-based reporting, since this test case uses deprecated
+  // reporting methods.
+  scoped_feature_list_.InitAndDisableFeature(
+      policy::kUploadRealtimeReportingEventsUsingProto);
+
   is_profile_reporting()
       ? reporting_client_->SetProfileCloudPolicyClientForTesting(client_.get())
       : reporting_client_->SetBrowserCloudPolicyClientForTesting(client_.get());
 
   ReportingSettings settings;
   settings.per_profile = is_profile_reporting();
-  base::Value::Dict event;
+  base::DictValue event;
 
+  base::RunLoop run_loop;
   EXPECT_CALL(*client_.get(), UploadSecurityEventReport(_, _, _))
-      .WillOnce(MoveArg<2>(&upload_callback));
-
+      .WillOnce([&](bool include_device_info, base::DictValue&& report,
+                    policy::CloudPolicyClient::ResultCallback callback) {
+        upload_callback_ = std::move(callback);
+        run_loop.Quit();
+      });
   reporting_client_->ReportRealtimeEvent(kExtensionInstallEvent,
                                          std::move(settings), std::move(event));
+  run_loop.Run();
 
-  std::move(upload_callback)
+  ASSERT_TRUE(upload_callback_);
+  std::move(upload_callback_)
       .Run(policy::CloudPolicyClient::Result(policy::DM_STATUS_SUCCESS));
 
   histogram_.ExpectUniqueSample(
@@ -171,7 +269,6 @@ TEST_P(RealtimeReportingClientUmaTest, TestUmaEventUploadSucceeds) {
   }
 #endif
 
-  base::test::ScopedFeatureList scoped_feature_list_;
   scoped_feature_list_.InitAndEnableFeature(
       policy::kUploadRealtimeReportingEventsUsingProto);
 
@@ -192,13 +289,21 @@ TEST_P(RealtimeReportingClientUmaTest, TestUmaEventUploadSucceeds) {
                 kBrowserExtensionInstallEvent,
             extension_install_event.event_case());
 
+  base::RunLoop run_loop;
   EXPECT_CALL(*client_.get(), UploadSecurityEvent(_, _, _))
-      .WillOnce(MoveArg<2>(&upload_callback));
-
+      .WillOnce(
+          [&](bool include_device_info,
+              ::chrome::cros::reporting::proto::UploadEventsRequest&& request,
+              policy::CloudPolicyClient::ResultCallback callback) {
+            upload_callback_ = std::move(callback);
+            run_loop.Quit();
+          });
   reporting_client_->ReportEvent(std::move(extension_install_event),
                                  std::move(settings));
+  run_loop.Run();
 
-  std::move(upload_callback)
+  ASSERT_TRUE(upload_callback_);
+  std::move(upload_callback_)
       .Run(policy::CloudPolicyClient::Result(policy::DM_STATUS_SUCCESS));
 
   histogram_.ExpectUniqueSample(
@@ -215,21 +320,32 @@ TEST_P(RealtimeReportingClientUmaTest, TestDeprecatedUmaEventUploadFails) {
   }
 #endif
 
+  // Disable proto-based reporting, since this test case uses deprecated
+  // reporting methods.
+  scoped_feature_list_.InitAndDisableFeature(
+      policy::kUploadRealtimeReportingEventsUsingProto);
+
   is_profile_reporting()
       ? reporting_client_->SetProfileCloudPolicyClientForTesting(client_.get())
       : reporting_client_->SetBrowserCloudPolicyClientForTesting(client_.get());
 
   ReportingSettings settings;
   settings.per_profile = is_profile_reporting();
-  base::Value::Dict event;
+  base::DictValue event;
 
+  base::RunLoop run_loop;
   EXPECT_CALL(*client_.get(), UploadSecurityEventReport(_, _, _))
-      .WillOnce(MoveArg<2>(&upload_callback));
-
+      .WillOnce([&](bool include_device_info, base::DictValue&& report,
+                    policy::CloudPolicyClient::ResultCallback callback) {
+        upload_callback_ = std::move(callback);
+        run_loop.Quit();
+      });
   reporting_client_->ReportRealtimeEvent(kExtensionInstallEvent,
                                          std::move(settings), std::move(event));
+  run_loop.Run();
 
-  std::move(upload_callback)
+  ASSERT_TRUE(upload_callback_);
+  std::move(upload_callback_)
       .Run(policy::CloudPolicyClient::Result(policy::DM_STATUS_REQUEST_FAILED));
 
   histogram_.ExpectUniqueSample(
@@ -246,7 +362,6 @@ TEST_P(RealtimeReportingClientUmaTest, TestUmaEventUploadFails) {
   }
 #endif
 
-  base::test::ScopedFeatureList scoped_feature_list_;
   scoped_feature_list_.InitAndEnableFeature(
       policy::kUploadRealtimeReportingEventsUsingProto);
 
@@ -267,13 +382,21 @@ TEST_P(RealtimeReportingClientUmaTest, TestUmaEventUploadFails) {
                 kBrowserExtensionInstallEvent,
             extension_install_event.event_case());
 
+  base::RunLoop run_loop;
   EXPECT_CALL(*client_.get(), UploadSecurityEvent(_, _, _))
-      .WillOnce(MoveArg<2>(&upload_callback));
-
+      .WillOnce(
+          [&](bool include_device_info,
+              ::chrome::cros::reporting::proto::UploadEventsRequest&& request,
+              policy::CloudPolicyClient::ResultCallback callback) {
+            upload_callback_ = std::move(callback);
+            run_loop.Quit();
+          });
   reporting_client_->ReportEvent(std::move(extension_install_event),
                                  std::move(settings));
+  run_loop.Run();
 
-  std::move(upload_callback)
+  ASSERT_TRUE(upload_callback_);
+  std::move(upload_callback_)
       .Run(policy::CloudPolicyClient::Result(policy::DM_STATUS_REQUEST_FAILED));
 
   histogram_.ExpectUniqueSample(
@@ -282,7 +405,9 @@ TEST_P(RealtimeReportingClientUmaTest, TestUmaEventUploadFails) {
   histogram_.ExpectTotalCount("Enterprise.ReportingEventUploadSuccess", 0);
 }
 
-INSTANTIATE_TEST_SUITE_P(All, RealtimeReportingClientUmaTest, testing::Bool());
+INSTANTIATE_TEST_SUITE_P(All,
+                         RealtimeReportingClientUmaTest,
+                         /* is_profile_reporting */ testing::Bool());
 
 TEST_F(RealtimeReportingClientTestBase,
        TestEventNameToUmaEnumMapIncludesAllEvents) {
@@ -291,6 +416,9 @@ TEST_F(RealtimeReportingClientTestBase,
                               kAllReportingEnabledEvents.end());
   all_reporting_events.insert(kAllReportingOptInEvents.begin(),
                               kAllReportingOptInEvents.end());
+  // Saas usage event is independent from reporting connector, so it is
+  // neither enabled nor opt-in event.
+  all_reporting_events.insert(kKeySaasUsageEvent);
 
   EXPECT_EQ(all_reporting_events.size(), kEventNameToUmaEnumMap.size());
   for (std::string eventName : all_reporting_events) {
@@ -307,7 +435,7 @@ TEST_F(RealtimeReportingClientTestBase,
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 TEST_F(RealtimeReportingClientTestBase, TestCrowdstrikeSignalsPopulated) {
-  base::Value::Dict event;
+  base::DictValue event;
   device_signals::CrowdStrikeSignals signals;
   signals.agent_id = "agent-123";
   signals.customer_id = "customer-123";
@@ -316,9 +444,9 @@ TEST_F(RealtimeReportingClientTestBase, TestCrowdstrikeSignalsPopulated) {
   device_signals::SignalsAggregationResponse response;
   response.agent_signals_response = agent_signals;
   AddCrowdstrikeSignalsToEvent(event, response);
-  const base::Value::List& agentList = event.Find("securityAgents")->GetList();
+  const base::ListValue& agentList = event.Find("securityAgents")->GetList();
   ASSERT_EQ(agentList.size(), 1u);
-  const base::Value::Dict& signalValues =
+  const base::DictValue& signalValues =
       agentList[0].GetDict().Find("crowdstrike")->GetDict();
   EXPECT_EQ(signalValues.Find("agent_id")->GetString(), "agent-123");
   EXPECT_EQ(signalValues.Find("customer_id")->GetString(), "customer-123");
@@ -326,7 +454,7 @@ TEST_F(RealtimeReportingClientTestBase, TestCrowdstrikeSignalsPopulated) {
 
 TEST_F(RealtimeReportingClientTestBase,
        TestCrowdstrikeSignalsNotPopulatedForEmptyResponse) {
-  base::Value::Dict event;
+  base::DictValue event;
   device_signals::SignalsAggregationResponse response;
   response.agent_signals_response = std::nullopt;
   AddCrowdstrikeSignalsToEvent(event, response);
@@ -341,5 +469,363 @@ TEST_F(RealtimeReportingClientOidcTest, Username) {
 // TODO(b/342232001): Add more tests for the `RealtimeReportingClientOidcTest`
 // fixture to cover key use cases.
 
+class ProtoBasedCrowdStrikeSignalTest
+    : public RealtimeReportingClientTestBase,
+      public testing::WithParamInterface<Event::EventCase> {
+ public:
+  ProtoBasedCrowdStrikeSignalTest() = default;
+};
+
+TEST_P(ProtoBasedCrowdStrikeSignalTest, TestCrowdstrikeSignalsPopulated) {
+  device_signals::CrowdStrikeSignals signals;
+  signals.agent_id = "agent-123";
+  signals.customer_id = "customer-123";
+  device_signals::AgentSignalsResponse agent_signals;
+  agent_signals.crowdstrike_signals = signals;
+  device_signals::SignalsAggregationResponse response;
+  response.agent_signals_response = agent_signals;
+
+  auto event = GetTestEvent(GetParam());
+  AddCrowdstrikeSignalsToEvent(event, response);
+  auto security_agents = GetSecurityAgents(event);
+
+  ASSERT_EQ(security_agents.size(), 1);
+  auto security_agent = security_agents[0];
+  ASSERT_TRUE(security_agent.has_crowdstrike());
+  EXPECT_EQ(security_agent.crowdstrike().agent_id(), "agent-123");
+  EXPECT_EQ(security_agent.crowdstrike().customer_id(), "customer-123");
+}
+
+TEST_P(ProtoBasedCrowdStrikeSignalTest,
+       TestCrowdstrikeSignalsNotPopulatedForEmptyResponse) {
+  device_signals::SignalsAggregationResponse response;
+  auto event = GetTestEvent(GetParam());
+  AddCrowdstrikeSignalsToEvent(event, response);
+  auto security_agents = GetSecurityAgents(event);
+
+  ASSERT_EQ(security_agents.size(), 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(,
+                         ProtoBasedCrowdStrikeSignalTest,
+                         testing::Values(Event::kPasswordReuseEvent,
+                                         Event::kPasswordChangedEvent,
+                                         Event::kDangerousDownloadEvent,
+                                         Event::kInterstitialEvent,
+                                         Event::kSensitiveDataEvent,
+                                         Event::kUnscannedFileEvent,
+                                         Event::kLoginEvent,
+                                         Event::kPasswordBreachEvent,
+                                         Event::kBrowserExtensionInstallEvent,
+                                         Event::kBrowserCrashEvent,
+                                         Event::kUrlFilteringInterstitialEvent,
+                                         Event::kExtensionTelemetryEvent));
+
 #endif
+
+class RealtimeReportingClientUrlTruncationTest
+    : public RealtimeReportingClientTestBase,
+      public testing::WithParamInterface<Event::EventCase> {
+ protected:
+  base::test::ScopedFeatureList scoped_feature_list_{
+      policy::kUploadRealtimeReportingEventsUsingProto};
+};
+
+TEST_P(RealtimeReportingClientUrlTruncationTest, TestUrlTruncation) {
+  RealtimeReportingClient* reporting_client =
+      enterprise_connectors::RealtimeReportingClientFactory::GetForProfile(
+          profile_);
+  reporting_client->SetBrowserCloudPolicyClientForTesting(client_.get());
+
+  ReportingSettings settings;
+  settings.per_profile = false;
+
+  Event event_variant;
+  Event::EventCase event_case = GetParam();
+
+  std::string long_url(4242, 'a');
+  std::string truncated_url(2048, 'a');
+
+  switch (event_case) {
+    case Event::kDangerousDownloadEvent: {
+      auto* event = event_variant.mutable_dangerous_download_event();
+      event->set_url(long_url);
+      event->set_tab_url(long_url);
+      event->mutable_url_info()->set_url(long_url);
+      event->mutable_tab_url_info()->set_url(long_url);
+      event->add_referral_urls(long_url);
+      event->add_referrers()->set_url(long_url);
+      event->add_iframe_urls(long_url);
+      break;
+    }
+    case Event::kUrlFilteringInterstitialEvent: {
+      auto* event = event_variant.mutable_url_filtering_interstitial_event();
+      event->set_url(long_url);
+      event->mutable_url_info()->set_url(long_url);
+      event->add_referrer_urls(long_url);
+      event->add_referrers()->set_url(long_url);
+      break;
+    }
+    case Event::kPasswordBreachEvent: {
+      auto* event = event_variant.mutable_password_breach_event();
+      event->add_identities()->set_url(long_url);
+      break;
+    }
+    case Event::kLoginEvent: {
+      auto* event = event_variant.mutable_login_event();
+      event->set_url(long_url);
+      event->set_federated_origin(long_url);
+      break;
+    }
+    case Event::kUnscannedFileEvent: {
+      auto* event = event_variant.mutable_unscanned_file_event();
+      event->set_url(long_url);
+      event->set_tab_url(long_url);
+      event->add_referral_urls(long_url);
+      break;
+    }
+    case Event::kSensitiveDataEvent: {
+      auto* event = event_variant.mutable_sensitive_data_event();
+      event->set_url(long_url);
+      event->set_tab_url(long_url);
+      event->mutable_url_info()->set_url(long_url);
+      event->add_referral_urls(long_url);
+      event->add_referrers()->set_url(long_url);
+      event->add_iframe_urls(long_url);
+      break;
+    }
+    case Event::kInterstitialEvent: {
+      auto* event = event_variant.mutable_interstitial_event();
+      event->set_url(long_url);
+      event->add_referral_urls(long_url);
+      event->mutable_url_info()->set_url(long_url);
+      event->add_referrers()->set_url(long_url);
+      break;
+    }
+    case Event::kPasswordReuseEvent: {
+      auto* event = event_variant.mutable_password_reuse_event();
+      event->set_url(long_url);
+      event->add_referral_urls(long_url);
+      break;
+    }
+    default:
+      GTEST_SKIP() << "Event type not yet supported for this test.";
+  }
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(*client_.get(), UploadSecurityEvent(_, _, _))
+      .WillOnce(
+          [event_case, truncated_url, &run_loop](
+              bool include_device_info,
+              ::chrome::cros::reporting::proto::UploadEventsRequest&& request,
+              policy::CloudPolicyClient::ResultCallback callback) {
+            ASSERT_EQ(request.events_size(), 1);
+            const auto& reported_event = request.events(0);
+            ASSERT_EQ(reported_event.event_case(), event_case);
+
+            switch (event_case) {
+              case Event::kDangerousDownloadEvent: {
+                const auto& event = reported_event.dangerous_download_event();
+                EXPECT_EQ(event.url(), truncated_url);
+                EXPECT_EQ(event.tab_url(), truncated_url);
+                EXPECT_EQ(event.url_info().url(), truncated_url);
+                EXPECT_EQ(event.tab_url_info().url(), truncated_url);
+                ASSERT_EQ(event.referral_urls_size(), 1);
+                EXPECT_EQ(event.referral_urls(0), truncated_url);
+                ASSERT_EQ(event.referrers_size(), 1);
+                EXPECT_EQ(event.referrers(0).url(), truncated_url);
+                ASSERT_EQ(event.iframe_urls_size(), 1);
+                EXPECT_EQ(event.iframe_urls(0), truncated_url);
+                break;
+              }
+              case Event::kUrlFilteringInterstitialEvent: {
+                const auto& event =
+                    reported_event.url_filtering_interstitial_event();
+                EXPECT_EQ(event.url(), truncated_url);
+                EXPECT_EQ(event.url_info().url(), truncated_url);
+                ASSERT_EQ(event.referrer_urls_size(), 1);
+                EXPECT_EQ(event.referrer_urls(0), truncated_url);
+                ASSERT_EQ(event.referrers_size(), 1);
+                EXPECT_EQ(event.referrers(0).url(), truncated_url);
+                break;
+              }
+              case Event::kPasswordBreachEvent: {
+                const auto& event = reported_event.password_breach_event();
+                ASSERT_EQ(event.identities_size(), 1);
+                EXPECT_EQ(event.identities(0).url(), truncated_url);
+                break;
+              }
+              case Event::kLoginEvent: {
+                const auto& event = reported_event.login_event();
+                EXPECT_EQ(event.url(), truncated_url);
+                EXPECT_EQ(event.federated_origin(), truncated_url);
+                break;
+              }
+              case Event::kUnscannedFileEvent: {
+                const auto& event = reported_event.unscanned_file_event();
+                EXPECT_EQ(event.url(), truncated_url);
+                EXPECT_EQ(event.tab_url(), truncated_url);
+                ASSERT_EQ(event.referral_urls_size(), 1);
+                EXPECT_EQ(event.referral_urls(0), truncated_url);
+                break;
+              }
+              case Event::kSensitiveDataEvent: {
+                const auto& event = reported_event.sensitive_data_event();
+                EXPECT_EQ(event.url(), truncated_url);
+                EXPECT_EQ(event.tab_url(), truncated_url);
+                EXPECT_EQ(event.url_info().url(), truncated_url);
+                ASSERT_EQ(event.referral_urls_size(), 1);
+                EXPECT_EQ(event.referral_urls(0), truncated_url);
+                ASSERT_EQ(event.referrers_size(), 1);
+                EXPECT_EQ(event.referrers(0).url(), truncated_url);
+                ASSERT_EQ(event.iframe_urls_size(), 1);
+                EXPECT_EQ(event.iframe_urls(0), truncated_url);
+                break;
+              }
+              case Event::kInterstitialEvent: {
+                const auto& event = reported_event.interstitial_event();
+                EXPECT_EQ(event.url(), truncated_url);
+                ASSERT_EQ(event.referral_urls_size(), 1);
+                EXPECT_EQ(event.referral_urls(0), truncated_url);
+                EXPECT_EQ(event.url_info().url(), truncated_url);
+                ASSERT_EQ(event.referrers_size(), 1);
+                EXPECT_EQ(event.referrers(0).url(), truncated_url);
+                break;
+              }
+              case Event::kPasswordReuseEvent: {
+                const auto& event = reported_event.password_reuse_event();
+                EXPECT_EQ(event.url(), truncated_url);
+                ASSERT_EQ(event.referral_urls_size(), 1);
+                EXPECT_EQ(event.referral_urls(0), truncated_url);
+                break;
+              }
+              default:
+                break;
+            }
+            std::move(callback).Run(
+                policy::CloudPolicyClient::Result(policy::DM_STATUS_SUCCESS));
+            run_loop.Quit();
+          });
+  reporting_client->ReportEvent(std::move(event_variant), std::move(settings));
+  run_loop.Run();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AllEventTypes,
+    RealtimeReportingClientUrlTruncationTest,
+    testing::Values(Event::kDangerousDownloadEvent,
+                    Event::kUrlFilteringInterstitialEvent,
+                    Event::kPasswordBreachEvent,
+                    Event::kLoginEvent,
+                    Event::kUnscannedFileEvent,
+                    Event::kSensitiveDataEvent,
+                    Event::kInterstitialEvent,
+                    Event::kPasswordReuseEvent),
+    [](const testing::TestParamInfo<Event::EventCase>& info) {
+      switch (info.param) {
+        case Event::kDangerousDownloadEvent:
+          return "DangerousDownloadEvent";
+        case Event::kUrlFilteringInterstitialEvent:
+          return "UrlFilteringInterstitialEvent";
+        case Event::kPasswordBreachEvent:
+          return "PasswordBreachEvent";
+        case Event::kLoginEvent:
+          return "LoginEvent";
+        case Event::kUnscannedFileEvent:
+          return "UnscannedFileEvent";
+        case Event::kSensitiveDataEvent:
+          return "SensitiveDataEvent";
+        case Event::kInterstitialEvent:
+          return "InterstitialEvent";
+        case Event::kPasswordReuseEvent:
+          return "PasswordReuseEvent";
+        default:
+          return "UnknownEvent";
+      }
+    });
+
+class RealtimeReportingClientSaasTest
+    : public RealtimeReportingClientTestBase,
+      public testing::WithParamInterface<
+          std::tuple<bool, policy::DeviceManagementStatus>> {
+ public:
+  bool is_profile_reporting() const { return std::get<0>(GetParam()); }
+
+  policy::DeviceManagementStatus dm_status() const {
+    return std::get<1>(GetParam());
+  }
+
+  bool should_succeed() const {
+    return dm_status() == policy::DM_STATUS_SUCCESS;
+  }
+
+  void SetUp() override {
+    RealtimeReportingClientTestBase::SetUp();
+    reporting_client_ =
+        enterprise_connectors::RealtimeReportingClientFactory::GetForProfile(
+            profile_);
+  }
+
+ protected:
+  base::HistogramTester histogram_;
+  raw_ptr<RealtimeReportingClient> reporting_client_ = nullptr;
+};
+
+TEST_P(RealtimeReportingClientSaasTest, ReportSaasUsageEvent) {
+#if BUILDFLAG(IS_CHROMEOS)
+  if (is_profile_reporting()) {
+    return;
+  }
+#endif
+
+  is_profile_reporting()
+      ? reporting_client_->SetProfileCloudPolicyClientForTesting(client_.get())
+      : reporting_client_->SetBrowserCloudPolicyClientForTesting(client_.get());
+
+  ::chrome::cros::reporting::proto::Event event;
+  event.mutable_saas_usage_report_event();
+
+  base::RunLoop run_loop;
+  bool success_result = false;
+
+  EXPECT_CALL(*client_.get(), UploadSecurityEvent(_, _, _))
+      .WillOnce(
+          [&](bool include_device_info,
+              ::chrome::cros::reporting::proto::UploadEventsRequest&& request,
+              policy::CloudPolicyClient::ResultCallback callback) {
+            EXPECT_EQ(request.events_size(), 1);
+            EXPECT_TRUE(request.events(0).has_saas_usage_report_event());
+            std::move(callback).Run(
+                policy::CloudPolicyClient::Result(dm_status()));
+          });
+
+  reporting_client_->ReportSaasUsageEvent(
+      event, is_profile_reporting(), "fake-token",
+      base::BindLambdaForTesting([&](bool success) {
+        success_result = success;
+        run_loop.Quit();
+      }));
+
+  run_loop.Run();
+  EXPECT_EQ(success_result, should_succeed());
+  if (should_succeed()) {
+    histogram_.ExpectUniqueSample(
+        "Enterprise.ReportingEventUploadSuccess",
+        EnterpriseReportingEventType::kSaasUsageReportEvent, 1);
+    histogram_.ExpectTotalCount("Enterprise.ReportingEventUploadFailure", 0);
+  } else {
+    histogram_.ExpectUniqueSample(
+        "Enterprise.ReportingEventUploadFailure",
+        EnterpriseReportingEventType::kSaasUsageReportEvent, 1);
+    histogram_.ExpectTotalCount("Enterprise.ReportingEventUploadSuccess", 0);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    RealtimeReportingClientSaasTest,
+    testing::Combine(testing::Bool(),  // is_profile_reporting
+                     testing::Values(policy::DM_STATUS_SUCCESS,
+                                     policy::DM_STATUS_REQUEST_FAILED)));
+
 }  // namespace enterprise_connectors

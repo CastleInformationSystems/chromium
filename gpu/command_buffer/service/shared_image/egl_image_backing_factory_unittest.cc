@@ -2,23 +2,19 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "gpu/command_buffer/service/shared_image/egl_image_backing_factory.h"
 
 #include <optional>
 #include <thread>
 
 #include "base/bits.h"
+#include "base/compiler_specific.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/run_until.h"
 #include "base/test/test_timeouts.h"
 #include "build/build_config.h"
-#include "components/viz/common/resources/resource_sizes.h"
+#include "components/viz/common/resources/shared_image_format.h"
 #include "gpu/command_buffer/common/mailbox.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/service_utils.h"
@@ -41,7 +37,6 @@
 #include "third_party/skia/include/gpu/ganesh/GrBackendSurface.h"
 #include "third_party/skia/include/gpu/ganesh/SkImageGanesh.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
-#include "ui/gfx/buffer_format_util.h"
 #include "ui/gfx/color_space.h"
 #include "ui/gl/gl_bindings.h"
 #include "ui/gl/gl_context.h"
@@ -87,8 +82,7 @@ bool IsEglImageSupported() {
 void CreateSharedContext(const GpuDriverBugWorkarounds& workarounds,
                          scoped_refptr<gl::GLSurface>& surface,
                          scoped_refptr<gl::GLContext>& context,
-                         scoped_refptr<SharedContextState>& context_state,
-                         scoped_refptr<gles2::FeatureInfo>& feature_info) {
+                         scoped_refptr<SharedContextState>& context_state) {
   surface = gl::init::CreateOffscreenGLSurface(gl::GetDefaultDisplayEGL(),
                                                gfx::Size());
   ASSERT_TRUE(surface);
@@ -99,14 +93,12 @@ void CreateSharedContext(const GpuDriverBugWorkarounds& workarounds,
   ASSERT_TRUE(result);
 
   scoped_refptr<gl::GLShareGroup> share_group = new gl::GLShareGroup();
-  feature_info =
-      base::MakeRefCounted<gles2::FeatureInfo>(workarounds, GpuFeatureInfo());
   context_state = base::MakeRefCounted<SharedContextState>(
       std::move(share_group), surface, context,
       /*use_virtualized_gl_contexts=*/false, base::DoNothing(),
       GrContextType::kGL);
   context_state->InitializeSkia(GpuPreferences(), workarounds);
-  context_state->InitializeGL(GpuPreferences(), feature_info);
+  context_state->InitializeGL(GpuPreferences(), workarounds, GpuFeatureInfo());
 }
 
 class EGLImageBackingFactoryThreadSafeTest
@@ -142,9 +134,7 @@ class EGLImageBackingFactoryThreadSafeTest
 
     GpuDriverBugWorkarounds workarounds;
 
-    scoped_refptr<gles2::FeatureInfo> feature_info;
-    CreateSharedContext(workarounds, surface_, context_, context_state_,
-                        feature_info);
+    CreateSharedContext(workarounds, surface_, context_, context_state_);
 
     GpuPreferences preferences;
     preferences.use_passthrough_cmd_decoder = use_passthrough();
@@ -156,11 +146,7 @@ class EGLImageBackingFactoryThreadSafeTest
         std::make_unique<SharedImageRepresentationFactory>(
             shared_image_manager_.get(), nullptr);
 
-    // Create 2nd context/context_state which are not part of same shared group.
-    scoped_refptr<gles2::FeatureInfo> feature_info2;
-    CreateSharedContext(workarounds, surface2_, context2_, context_state2_,
-                        feature_info2);
-    feature_info2.reset();
+    CreateSharedContext(workarounds, surface2_, context2_, context_state2_);
   }
 
   bool use_passthrough() {
@@ -211,11 +197,11 @@ class EGLImageBackingFactoryThreadSafeTest
 
     for (int i = 0; i < num_pixels; i++) {
       // Compare the pixel values.
-      const uint8_t* pixel = dst_pixels.data() + (i * 4);
+      const uint8_t* pixel = UNSAFE_TODO(dst_pixels.data() + (i * 4));
       EXPECT_EQ(pixel[0], expected_color[0]);
-      EXPECT_EQ(pixel[1], expected_color[1]);
-      EXPECT_EQ(pixel[2], expected_color[2]);
-      EXPECT_EQ(pixel[3], expected_color[3]);
+      UNSAFE_TODO(EXPECT_EQ(pixel[1], expected_color[1]));
+      UNSAFE_TODO(EXPECT_EQ(pixel[2], expected_color[2]));
+      UNSAFE_TODO(EXPECT_EQ(pixel[3], expected_color[3]));
     }
   }
 
@@ -260,11 +246,12 @@ class EGLImageBackingFactoryThreadSafeTest
     for (int row = 0; row < size.height(); row++) {
       for (int col = 0; col < size.width(); col++) {
         // Compare the pixel values.
-        const uint8_t* pixel = dst_pixels + (row * buffer_stride) + col * 4;
+        const uint8_t* pixel =
+            UNSAFE_TODO(dst_pixels + (row * buffer_stride) + col * 4);
         EXPECT_EQ(pixel[0], expected_color[0]);
-        EXPECT_EQ(pixel[1], expected_color[1]);
-        EXPECT_EQ(pixel[2], expected_color[2]);
-        EXPECT_EQ(pixel[3], expected_color[3]);
+        UNSAFE_TODO(EXPECT_EQ(pixel[1], expected_color[1]));
+        UNSAFE_TODO(EXPECT_EQ(pixel[2], expected_color[2]));
+        UNSAFE_TODO(EXPECT_EQ(pixel[3], expected_color[3]));
       }
     }
   }
@@ -499,11 +486,10 @@ TEST_P(EGLImageBackingFactoryThreadSafeTest, Dawn_SampledTexture) {
   DawnProcTable procs = dawn::native::GetProcs();
   dawnProcSetProcs(&procs);
 
+  static constexpr auto kTimedWaitAny = wgpu::InstanceFeatureName::TimedWaitAny;
   wgpu::InstanceDescriptor instance_desc = {
-      .capabilities =
-          {
-              .timedWaitAnyEnable = true,
-          },
+      .requiredFeatureCount = 1,
+      .requiredFeatures = &kTimedWaitAny,
   };
   dawn::native::Instance instance(&instance_desc);
 
@@ -681,11 +667,12 @@ CreateAndValidateSharedImageRepresentations::
   // GL.
   gpu::SharedImageUsageSet usage =
       SHARED_IMAGE_USAGE_GLES2_WRITE | SHARED_IMAGE_USAGE_RASTER_WRITE;
-  if (!is_thread_safe)
+  if (!is_thread_safe) {
     usage |= SHARED_IMAGE_USAGE_DISPLAY_READ;
+  }
   if (upload_initial_data) {
-    std::vector<uint8_t> initial_data(
-        viz::ResourceSizes::CheckedSizeInBytes<unsigned int>(size_, format));
+    size_t required_size = format.MaybeEstimatedSizeInBytes(size_).value();
+    std::vector<uint8_t> initial_data(required_size);
     backing_ = backing_factory->CreateSharedImage(
         mailbox_, format, size_, color_space, surface_origin, alpha_type, usage,
         "TestLabel", /*is_thread_safe=*/true, initial_data);

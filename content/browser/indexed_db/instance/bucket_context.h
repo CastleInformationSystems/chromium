@@ -7,24 +7,24 @@
 
 #include <stdint.h>
 
-#include <list>
 #include <memory>
+#include <optional>
 #include <queue>
 #include <string>
+#include <tuple>
 
+#include "base/auto_reset.h"
 #include "base/containers/flat_map.h"
-#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_forward.h"
+#include "base/functional/callback_helpers.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
-#include "base/sequence_checker.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/trace_event/memory_dump_provider.h"
 #include "components/services/storage/indexed_db/locks/partitioned_lock_manager.h"
-#include "components/services/storage/indexed_db/transactional_leveldb/transactional_leveldb_factory.h"
 #include "components/services/storage/privileged/cpp/bucket_client_info.h"
 #include "components/services/storage/privileged/mojom/indexed_db_client_state_checker.mojom.h"
 #include "components/services/storage/privileged/mojom/indexed_db_control_test.mojom.h"
@@ -33,19 +33,15 @@
 #include "components/services/storage/public/cpp/quota_error_or.h"
 #include "components/services/storage/public/mojom/blob_storage_context.mojom.h"
 #include "components/services/storage/public/mojom/file_system_access_context.mojom.h"
-#include "content/browser/indexed_db/blob_reader.h"
 #include "content/browser/indexed_db/indexed_db_data_loss_info.h"
 #include "content/browser/indexed_db/indexed_db_database_error.h"
 #include "content/browser/indexed_db/indexed_db_external_object.h"
+#include "content/browser/indexed_db/instance/blob_reader.h"
 #include "content/browser/indexed_db/status.h"
 #include "content/common/content_export.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "third_party/blink/public/mojom/indexeddb/indexeddb.mojom.h"
-
-namespace base {
-class UpdateableSequencedTaskRunner;
-}
 
 namespace storage {
 class QuotaManagerProxy;
@@ -54,10 +50,20 @@ class QuotaManagerProxy;
 namespace content::indexed_db {
 
 class BackingStore;
-class BackingStorePreCloseTaskQueue;
 class BucketContextHandle;
 class Database;
-struct PendingConnection;
+
+// Used as a feature param by `kIdbSqliteOnDiskRollout`. Adding, removing and
+// reordering values is fine; just make sure to update
+// `kIdbSqliteOnDiskRolloutStages` when adding new values.
+enum class SqliteRolloutStage {
+  // Use LevelDB exclusively; delete SQLite stores if found.
+  kUseLevelDbOnly,
+  // Use SQLite for new stores and existing LevelDB stores that are corrupted.
+  kUseSqliteForNewStores,
+  // Use SQLite exclusively; delete LevelDB stores if found.
+  kUseSqliteOnly,
+};
 
 // BucketContext manages the per-bucket IndexedDB state, and other important
 // context like the backing store and lock manager.
@@ -71,7 +77,7 @@ struct PendingConnection;
 // `ResetBackingStore()`, which returns `this` to an uninitialized state.
 //
 // Each instance of this class is created and run on a unique thread pool
-// SequencedTaskRunner, i.e. the "bucket thread".
+// SequencedTaskRunner, i.e. the "bucket sequence".
 class CONTENT_EXPORT BucketContext
     : public blink::mojom::IDBFactory,
       public base::trace_event::MemoryDumpProvider {
@@ -97,8 +103,8 @@ class CONTENT_EXPORT BucketContext
 
   // This structure defines the interface between `BucketContext` and the
   // broader context that exists per Storage Partition (i.e. BrowserContext).
-  // TODO(crbug.com/40279485): for now these callbacks execute on the current
-  // sequence, but in the future they should be bound to the main IDB sequence.
+  // The callbacks are invoked on the bucket sequence, but almost all are bound
+  // to run on the main IDB sequence (see IndexedDBContextImpl).
   struct CONTENT_EXPORT Delegate {
     Delegate();
     Delegate(Delegate&&);
@@ -106,6 +112,8 @@ class CONTENT_EXPORT BucketContext
 
     Delegate(const Delegate&) = delete;
     Delegate& operator=(const Delegate&) = delete;
+
+    base::OnceClosure on_destroyed;
 
     // Called when the bucket context is ready to be destroyed. After this is
     // called, the bucket context will no longer accept new IDBFactory
@@ -136,54 +144,73 @@ class CONTENT_EXPORT BucketContext
     base::RepeatingCallback<void(bool /*did_sync*/)> on_files_written;
   };
 
-  BucketContext(
-      storage::BucketInfo bucket_info,
-      const base::FilePath& data_path,
-      Delegate&& delegate,
-      scoped_refptr<base::UpdateableSequencedTaskRunner> updateable_task_runner,
-      scoped_refptr<storage::QuotaManagerProxy> quota_manager_proxy,
-      mojo::PendingRemote<storage::mojom::BlobStorageContext>
-          blob_storage_context,
-      mojo::PendingRemote<storage::mojom::FileSystemAccessContext>
-          file_system_access_context);
+  BucketContext(storage::BucketInfo bucket_info,
+                const base::FilePath& data_path,
+                Delegate&& delegate,
+                scoped_refptr<storage::QuotaManagerProxy> quota_manager_proxy,
+                mojo::PendingRemote<storage::mojom::BlobStorageContext>
+                    blob_storage_context,
+                mojo::PendingRemote<storage::mojom::FileSystemAccessContext>
+                    file_system_access_context);
 
   BucketContext(const BucketContext&) = delete;
   BucketContext& operator=(const BucketContext&) = delete;
 
   ~BucketContext() override;
 
+  // Calculate the usage of the bucket by directly examining the disk. Should be
+  // used in lieu of `GetUsage()` only when there is no live `BucketContext` for
+  // the given bucket.
+  static uint64_t ReadUsageFromDisk(
+      const storage::BucketLocator& bucket_locator,
+      const base::FilePath& data_path);
+
+  // All `BucketContext` instances created during the lifetime of the returned
+  // object will use SQLite iff `use_sqlite` is true, unless overridden for a
+  // specific instance with `SetSqliteRolloutStageForTesting()`.
+  static base::AutoReset<std::optional<bool>> OverrideShouldUseSqliteForTesting(
+      bool use_sqlite);
+
+  // Inserts an extra step during BackingStore teardown; used for testing
+  // crbug.com/340398745.
+  static void InsertTeardownStepForTesting(base::OnceClosure on_teardown);
+
+  static base::TimeDelta GetIdleTimeoutForTesting();
+
+  // Whether the backing store is using SQLite. `CHECK`s that the backing store
+  // exists.
+  bool IsUsingSqlite() const;
+
+  // Returns the suffix to append to histogram names based on the backing store
+  // type. `CHECK`s that the backing store exists.
+  std::string_view GetHistogramSuffix() const;
+
   void QueueRunTasks();
 
-  // Normally, in-memory bucket contexts never self-close. If this is called
-  // with `doom` set to true, they will self-close.
-  void ForceClose(bool doom);
+  // Returns true if a RunTask invocation is queued. To be used by metrics.
+  bool task_run_queued() const { return task_run_queued_; }
+
+  // Closes the bucket context, i.e. closes the backing store and closes Mojo
+  // connections to renderers. When `doom` is true, the directories containing
+  // data will also be deleted. Normally, in-memory bucket contexts never close.
+  // If this is called with `doom` set to true, they will close.
+  void ForceClose(bool doom, const std::string& message);
 
   // Starts capturing state data for indexeddb-internals. The data will be
   // returned the next time `StopMetadataRecording()` is invoked.
   void StartMetadataRecording();
   std::vector<storage::mojom::IdbBucketMetadataPtr> StopMetadataRecording();
 
-  int64_t GetInMemorySize();
+  // Returns the current usage of the bucket, in bytes. `write_in_progress` is
+  // true iff the last readwrite transaction did not flush changes to disk
+  // (i.e., had relaxed durability).
+  uint64_t GetUsage(bool write_in_progress);
 
-  bool IsClosing() const {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    return closing_stage_ != ClosingState::kNotClosing;
-  }
+  bool IsClosing() const { return closing_stage_ != ClosingState::kNotClosing; }
 
-  ClosingState closing_stage() const {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    return closing_stage_;
-  }
+  ClosingState closing_stage() const { return closing_stage_; }
 
   void ReportOutstandingBlobs(bool blobs_outstanding);
-
-  // Called whenever some active or new connection's scheduling priority has
-  // changed.
-  void OnConnectionPriorityUpdated();
-
-  // Determines the scheduling priority for this bucket (which is the highest of
-  // all active connections). Public for testing.
-  std::optional<int> CalculateSchedulingPriority();
 
   // Called when `space_requested` bytes are about to be used by committing a
   // transaction. Will invoke `disk_space_check_callback` if this usage is
@@ -197,6 +224,7 @@ class CONTENT_EXPORT BucketContext
 
   // Create external objects from |objects| and store the results in
   // |mojo_objects|. |mojo_objects| must be the same length as |objects|.
+  // Only used for LevelDB.
   void CreateAllExternalObjects(
       const std::vector<IndexedDBExternalObject>& objects,
       std::vector<blink::mojom::IDBExternalObjectPtr>* mojo_objects);
@@ -206,32 +234,15 @@ class CONTENT_EXPORT BucketContext
     return bucket_info_.ToBucketLocator();
   }
   BackingStore* backing_store() {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    return backing_store_.get();
+    return backing_store_ ? std::get<0>(*backing_store_).get() : nullptr;
   }
-  const DBMap& GetDatabasesForTesting() const {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    return databases_;
-  }
-  PartitionedLockManager& lock_manager() {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    return *lock_manager_;
-  }
-  const PartitionedLockManager& lock_manager() const {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    return *lock_manager_;
-  }
-  BackingStorePreCloseTaskQueue* pre_close_task_queue() const {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    return pre_close_task_queue_.get();
-  }
+  const DBMap& GetDatabasesForTesting() const { return databases_; }
+  PartitionedLockManager& lock_manager() { return *lock_manager_; }
+  const PartitionedLockManager& lock_manager() const { return *lock_manager_; }
 
   Delegate& delegate() { return delegate_; }
 
-  base::OneShotTimer* close_timer() {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    return &close_timer_;
-  }
+  base::OneShotTimer* close_timer() { return &close_timer_; }
 
   base::WeakPtr<BucketContext> AsWeakPtr() {
     return weak_factory_.GetWeakPtr();
@@ -246,10 +257,6 @@ class CONTENT_EXPORT BucketContext
   }
   storage::mojom::FileSystemAccessContext* file_system_access_context() {
     return file_system_access_context_.get();
-  }
-
-  TransactionalLevelDBFactory* transactional_leveldb_factory() {
-    return transactional_leveldb_factory_.get();
   }
 
   void AddReceiver(
@@ -287,37 +294,48 @@ class CONTENT_EXPORT BucketContext
   // `SequenceBound`, it's not possible to directly grab pointer to `this`.
   BucketContext* GetReferenceForTesting();
 
-  void CompactBackingStoreForTesting();
-  void WriteToIndexedDBForTesting(const std::string& key,
-                                  const std::string& value);
+  void FlushBackingStoreForTesting();
   void BindMockFailureSingletonForTesting(
       mojo::PendingReceiver<storage::mojom::MockFailureInjector> receiver);
 
   // Called when a fatal error has occurred that should result in tearing down
   // the backing store. `BucketContext` *may* be synchronously destroyed after
   // this is invoked. The string, if non-empty, is used as an error message.
-  void OnDatabaseError(Status status, const std::string& message);
+  // `database` is used in SQLite mode only.
+  void OnDatabaseError(Database* database,
+                       Status status,
+                       const std::string& message);
 
   // Called when the backing store has been corrupted.
-  void HandleBackingStoreCorruption(const DatabaseError& error);
+  void HandleBackingStoreCorruption(const std::string& error_message);
 
   // base::trace_event::MemoryDumpProvider:
   bool OnMemoryDump(const base::trace_event::MemoryDumpArgs& args,
                     base::trace_event::ProcessMemoryDump* pmd) override;
 
+  bool in_memory() const { return data_path_.empty(); }
+
  private:
   friend BucketContextHandle;
-  friend class BackingStoreTest;
+  friend class BackingStoreTestBase;
   friend class DatabaseTest;
-  friend class IndexedDBTest;
-  friend class TransactionTest;
+  friend class IndexedDBTestBase;
+  friend class TransactionTestBase;
 
   FRIEND_TEST_ALL_PREFIXES(IndexedDBTest, CompactionKillSwitchWorks);
   FRIEND_TEST_ALL_PREFIXES(IndexedDBTest, TooLongOrigin);
   FRIEND_TEST_ALL_PREFIXES(IndexedDBTest, BasicFactoryCreationAndTearDown);
-  FRIEND_TEST_ALL_PREFIXES(IndexedDBTest, TaskRunnerPriority);
+  FRIEND_TEST_ALL_PREFIXES(IndexedDBTestWithBucketType,
+                           ChangingEngineDeletesOtherEngineFiles);
+  FRIEND_TEST_ALL_PREFIXES(IndexedDBTestWithBucketType, UseSqliteForNewStores);
   FRIEND_TEST_ALL_PREFIXES(BucketContextTest, BucketSpaceDecay);
   FRIEND_TEST_ALL_PREFIXES(BucketContextTest, MetadataRecordingStateHistory);
+  FRIEND_TEST_ALL_PREFIXES(BucketContextTest,
+                           OverrideShouldUseSqliteForTesting);
+
+  // Overrides the rollout stage for this instance only. Must be called before
+  // backing store initialization.
+  void SetSqliteRolloutStageForTesting(SqliteRolloutStage stage);
 
   // The data structure that stores everything bound to the receiver. This will
   // be stored together with the receiver in the `mojo::ReceiverSet`.
@@ -339,8 +357,7 @@ class CONTENT_EXPORT BucketContext
         client_state_checker_remote;
   };
 
-  Database* AddDatabase(const std::u16string& name,
-                        std::unique_ptr<Database> database);
+  Database* CreateAndAddDatabase(const std::u16string& name);
 
   void OnHandleCreated();
   void OnHandleDestruction();
@@ -353,6 +370,7 @@ class CONTENT_EXPORT BucketContext
   void StartClosing();
   void CloseNow();
   void StartPreCloseTasks();
+  void RunIdleTasks();
 
   void RunTasks();
 
@@ -370,8 +388,8 @@ class CONTENT_EXPORT BucketContext
   // Removes all readers for this file path.
   void RemoveBoundReaders(const base::FilePath& path);
 
-  std::tuple<Status, DatabaseError, IndexedDBDataLossInfo>
-  InitBackingStoreIfNeeded(bool create_if_missing);
+  std::tuple<Status, DatabaseError, IndexedDBDataLossInfo> InitBackingStore(
+      bool create_if_missing);
 
   // Destroys `backing_store_` and all associated state. If there are no
   // receivers remaining, it will also destroy `this`.
@@ -385,16 +403,16 @@ class CONTENT_EXPORT BucketContext
   // Records one tick of Metadata during a metadata recording session.
   void RecordInternalsSnapshot();
 
-  SEQUENCE_CHECKER(sequence_checker_);
+  std::string SanitizeErrorMessage(const std::string& message);
 
   const storage::BucketInfo bucket_info_;
 
-  // The task runner `this` runs on, if `this` runs on a task runner that can be
-  // updated with different task traits (priority).
-  scoped_refptr<base::UpdateableSequencedTaskRunner> updateable_task_runner_;
-
   // Base directory for blobs and backing store files.
   const base::FilePath data_path_;
+
+  // Set at construction. Can be overridden by
+  // `SetSqliteRolloutStageForTesting()`.
+  SqliteRolloutStage sqlite_rollout_stage_;
 
   // True if there are blobs referencing this backing store that are still
   // alive. This is used as closing criteria for this object, see CanClose.
@@ -404,10 +422,15 @@ class CONTENT_EXPORT BucketContext
   bool running_tasks_ = false;
 
   ClosingState closing_stage_ = ClosingState::kNotClosing;
+  base::RetainingOneShotTimer idle_timer_;
+  std::optional<base::TimeTicks> last_idle_tasks_completion_time_;
   base::OneShotTimer close_timer_;
   std::unique_ptr<PartitionedLockManager> lock_manager_;
-  std::unique_ptr<TransactionalLevelDBFactory> transactional_leveldb_factory_;
-  std::unique_ptr<BackingStore> backing_store_;
+  // <BackingStore, is_sqlite, histogram_suffix>. Set only after a successful
+  // call to `InitBackingStore()`.
+  std::optional<
+      std::tuple<std::unique_ptr<BackingStore>, bool, std::string_view>>
+      backing_store_;
   scoped_refptr<storage::QuotaManagerProxy> quota_manager_proxy_;
 
   // Databases in the backing store which are already loaded/represented by
@@ -418,9 +441,6 @@ class CONTENT_EXPORT BucketContext
   // this bucket context using OpenReference. This is used as closing criteria
   // for this object, see CanClose.
   int64_t open_handles_ = 0;
-
-  // Pending connections are also inputs to the calculated scheduling priority.
-  std::list<base::WeakPtr<PendingConnection>> pending_connections_;
 
   // A queue of callbacks representing `CheckCanUseDiskSpace()` requests.
   std::queue<std::tuple<int64_t /*space_requested*/,
@@ -446,8 +466,6 @@ class CONTENT_EXPORT BucketContext
            std::tuple<std::unique_ptr<BlobReader>,
                       base::ScopedClosureRunner /*release_callback*/>>
       file_reader_map_;
-
-  std::unique_ptr<BackingStorePreCloseTaskQueue> pre_close_task_queue_;
 
   Delegate delegate_;
 

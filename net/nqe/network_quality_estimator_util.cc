@@ -27,7 +27,7 @@ bool IsPrivateHost(HostResolver* host_resolver,
                    url::SchemeHostPort scheme_host_port,
                    const NetworkAnonymizationKey& network_anonymization_key,
                    NetLogWithSource net_log) {
-  // Try resolving |host_port_pair.host()| synchronously.
+  // Try resolving `host_port_pair.host()` synchronously.
   HostResolver::ResolveHostParameters parameters;
   parameters.source = HostResolverSource::LOCAL_ONLY;
   std::unique_ptr<HostResolver::ResolveHostRequest> request =
@@ -38,13 +38,13 @@ bool IsPrivateHost(HostResolver* host_resolver,
   int rv = request->Start(base::BindOnce([](int error) { NOTREACHED(); }));
   DCHECK_NE(rv, ERR_IO_PENDING);
 
-  if (rv == OK && request->GetAddressResults() &&
-      !request->GetAddressResults()->empty()) {
+  if (rv == OK && !request->GetAddressResults().empty()) {
     // Checking only the first address should be sufficient.
-    IPEndPoint ip_endpoint = request->GetAddressResults()->front();
+    IPEndPoint ip_endpoint = request->GetAddressResults().front();
     IPAddress ip_address = ip_endpoint.address();
-    if (!ip_address.IsPubliclyRoutable())
+    if (!ip_address.IsPubliclyRoutable()) {
       return true;
+    }
   }
 
   return false;

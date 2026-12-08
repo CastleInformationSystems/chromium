@@ -7,8 +7,9 @@
 #include <algorithm>
 #include <iterator>
 #include <optional>
+#include <variant>
 
-#include "base/notreached.h"
+#include "base/notimplemented.h"
 #include "base/rand_util.h"
 #include "base/time/time.h"
 #include "components/sync/protocol/webauthn_credential_specifics.pb.h"
@@ -40,7 +41,7 @@ TestPasskeyModel::GetDataTypeControllerDelegate() {
 }
 
 bool TestPasskeyModel::IsReady() const {
-  return true;
+  return is_ready_;
 }
 
 bool TestPasskeyModel::IsEmpty() const {
@@ -55,39 +56,38 @@ base::flat_set<std::string> TestPasskeyModel::GetAllSyncIds() const {
   return ids;
 }
 
-std::vector<sync_pb::WebauthnCredentialSpecifics>
-TestPasskeyModel::GetAllPasskeys() const {
-  return credentials_;
+std::vector<sync_pb::WebauthnCredentialSpecifics> TestPasskeyModel::GetPasskeys(
+    std::variant<AnyRp, std::string_view> rp_id,
+    ShadowedCredentials shadowed_credentials) const {
+  std::vector<sync_pb::WebauthnCredentialSpecifics> passkeys;
+
+  const std::string_view* specific_rp_id =
+      std::get_if<std::string_view>(&rp_id);
+  for (const sync_pb::WebauthnCredentialSpecifics& passkey : credentials_) {
+    if (!specific_rp_id || passkey.rp_id() == *specific_rp_id) {
+      passkeys.emplace_back(passkey);
+    }
+  }
+
+  if (shadowed_credentials == PasskeyModel::ShadowedCredentials::kExclude) {
+    return passkey_model_utils::FilterShadowedCredentials(passkeys);
+  }
+
+  return passkeys;
 }
 
 std::optional<sync_pb::WebauthnCredentialSpecifics>
-TestPasskeyModel::GetPasskeyByCredentialId(
-    const std::string& rp_id,
-    const std::string& credential_id) const {
-  std::vector<sync_pb::WebauthnCredentialSpecifics> rp_passkeys;
-  std::ranges::copy_if(
-      credentials_, std::back_inserter(rp_passkeys),
-      [&rp_id](const auto& passkey) { return passkey.rp_id() == rp_id; });
-  rp_passkeys = passkey_model_utils::FilterShadowedCredentials(rp_passkeys);
-  std::vector<sync_pb::WebauthnCredentialSpecifics> result;
-  std::ranges::copy_if(rp_passkeys, std::back_inserter(result),
-                       [&credential_id](const auto& passkey) {
-                         return passkey.credential_id() == credential_id;
-                       });
-  if (result.empty()) {
-    return std::nullopt;
+TestPasskeyModel::GetPasskey(std::variant<AnyRp, std::string_view> rp_id,
+                             std::string_view credential_id,
+                             ShadowedCredentials shadowed_credentials) const {
+  for (const sync_pb::WebauthnCredentialSpecifics& passkey :
+       GetPasskeys(rp_id, shadowed_credentials)) {
+    if (passkey.credential_id() == credential_id) {
+      return passkey;
+    }
   }
-  CHECK_EQ(result.size(), 1u);
-  return result.front();
-}
 
-std::vector<sync_pb::WebauthnCredentialSpecifics>
-TestPasskeyModel::GetPasskeysForRelyingPartyId(const std::string& rp_id) const {
-  std::vector<sync_pb::WebauthnCredentialSpecifics> passkeys;
-  std::ranges::copy_if(
-      credentials_, std::back_inserter(passkeys),
-      [&rp_id](const auto& passkey) { return passkey.rp_id() == rp_id; });
-  return passkey_model_utils::FilterShadowedCredentials(passkeys);
+  return std::nullopt;
 }
 
 sync_pb::WebauthnCredentialSpecifics TestPasskeyModel::CreatePasskey(
@@ -146,6 +146,35 @@ bool TestPasskeyModel::DeletePasskey(const std::string& credential_id,
   return true;
 }
 
+bool TestPasskeyModel::HidePasskey(const std::string& credential_id,
+                                   base::Time hidden_time) {
+  const auto credential_it =
+      std::ranges::find(credentials_, credential_id,
+                        &sync_pb::WebauthnCredentialSpecifics::credential_id);
+  if (credential_it == credentials_.end()) {
+    return false;
+  }
+  credential_it->set_hidden(true);
+  credential_it->set_hidden_time(hidden_time.InMillisecondsSinceUnixEpoch());
+  NotifyPasskeysChanged({PasskeyModelChange(
+      PasskeyModelChange::ChangeType::UPDATE, *credential_it)});
+  return true;
+}
+
+bool TestPasskeyModel::UnhidePasskey(const std::string& credential_id) {
+  const auto credential_it =
+      std::ranges::find(credentials_, credential_id,
+                        &sync_pb::WebauthnCredentialSpecifics::credential_id);
+  if (credential_it == credentials_.end()) {
+    return false;
+  }
+  credential_it->set_hidden(false);
+  credential_it->clear_hidden_time();
+  NotifyPasskeysChanged({PasskeyModelChange(
+      PasskeyModelChange::ChangeType::UPDATE, *credential_it)});
+  return true;
+}
+
 void TestPasskeyModel::DeleteAllPasskeys() {
   credentials_.clear();
 }
@@ -186,6 +215,21 @@ bool TestPasskeyModel::UpdatePasskeyTimestamp(const std::string& credential_id,
   return true;
 }
 
+bool TestPasskeyModel::UpdatePasskeyEncryptedBlob(
+    const std::string& credential_id,
+    const std::string& new_encrypted_blob) {
+  auto it =
+      std::ranges::find(credentials_, credential_id,
+                        &sync_pb::WebauthnCredentialSpecifics::credential_id);
+  if (it == credentials_.end()) {
+    return false;
+  }
+  it->set_encrypted(new_encrypted_blob);
+  NotifyPasskeysChanged(
+      {PasskeyModelChange(PasskeyModelChange::ChangeType::UPDATE, *it)});
+  return true;
+}
+
 void TestPasskeyModel::NotifyPasskeysChanged(
     const std::vector<PasskeyModelChange>& changes) {
   for (auto& observer : observers_) {
@@ -201,6 +245,13 @@ void TestPasskeyModel::AddShadowedCredentialIdsToNewPasskey(
       passkey.add_newly_shadowed_credential_ids(
           existing_passkey.credential_id());
     }
+  }
+}
+
+void TestPasskeyModel::SetReady(bool is_ready) {
+  is_ready_ = is_ready;
+  for (auto& observer : observers_) {
+    observer.OnPasskeyModelIsReady(is_ready_);
   }
 }
 

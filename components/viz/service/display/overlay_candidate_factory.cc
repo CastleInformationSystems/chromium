@@ -4,7 +4,9 @@
 
 #include "components/viz/service/display/overlay_candidate_factory.h"
 
-#include "base/containers/contains.h"
+#include <algorithm>
+#include <variant>
+
 #include "build/build_config.h"
 #include "cc/base/math_util.h"
 #include "components/viz/common/quads/aggregated_render_pass_draw_quad.h"
@@ -19,7 +21,6 @@
 #include "components/viz/service/debugger/viz_debugger.h"
 #include "components/viz/service/display/display_resource_provider.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "ui/gfx/buffer_format_util.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -212,13 +213,11 @@ OverlayCandidateFactory::OverlayCandidateFactory(
     const SurfaceDamageRectList* surface_damage_rect_list,
     const SkM44* output_color_matrix,
     const gfx::RectF primary_rect,
-    const OverlayProcessorInterface::FilterOperationsMap* render_pass_filters,
     const OverlayContext& context)
     : render_pass_(render_pass),
       resource_provider_(resource_provider),
       surface_damage_rect_list_(surface_damage_rect_list),
       primary_rect_(primary_rect),
-      render_pass_filters_(render_pass_filters),
       context_(context) {
   DCHECK(context_.supports_clip_rect || !context_.supports_arbitrary_transform);
   DCHECK(!context_.disable_wire_size_optimization ||
@@ -281,10 +280,7 @@ float OverlayCandidateFactory::EstimateVisibleDamage(
 bool OverlayCandidateFactory::IsOccludedByFilteredQuad(
     const DrawQuad& quad,
     QuadList::ConstIterator quad_list_begin,
-    QuadList::ConstIterator quad_list_end,
-    const base::flat_map<AggregatedRenderPassId,
-                         raw_ptr<cc::FilterOperations, CtnExperimental>>&
-        render_pass_backdrop_filters) {
+    QuadList::ConstIterator quad_list_end) {
   const gfx::RectF target_rect =
       quad.shared_quad_state->quad_to_target_transform.MapRect(
           gfx::RectF(quad.visible_rect));
@@ -295,10 +291,8 @@ bool OverlayCandidateFactory::IsOccludedByFilteredQuad(
       gfx::RectF overlap_rect = cc::MathUtil::MapClippedRect(
           overlap_iter->shared_quad_state->quad_to_target_transform,
           gfx::RectF(overlap_iter->rect));
-
       if (target_rect.Intersects(overlap_rect) &&
-          render_pass_backdrop_filters.count(
-              render_pass_draw_quad->render_pass_id)) {
+          !render_pass_draw_quad->backdrop_filters.IsEmpty()) {
         return true;
       }
     }
@@ -351,10 +345,12 @@ OverlayCandidate::CandidateStatus OverlayCandidateFactory::FromDrawQuadResource(
     candidate.needs_detiling =
         resource_provider_->GetNeedsDetiling(resource_id);
     candidate.hdr_metadata = resource_provider_->GetHDRMetadata(resource_id);
+    candidate.low_latency_rendering =
+        resource_provider_->IsLowLatencyRendering(resource_id);
 
     if (!context_.is_delegated_context &&
-        !base::Contains(kOverlayFormats, candidate.format)) {
-      return CandidateStatus::kFailBufferFormat;
+        !std::ranges::contains(kOverlayFormats, candidate.format)) {
+      return CandidateStatus::kFailFormat;
     }
   }
 
@@ -411,7 +407,7 @@ OverlayCandidate::CandidateStatus OverlayCandidateFactory::FromDrawQuadResource(
         primary_rect_.Contains(candidate.display_rect);
     const bool transform_supports_clipping =
         context_.supports_arbitrary_transform ||
-        absl::holds_alternative<gfx::OverlayTransform>(candidate.transform);
+        std::holds_alternative<gfx::OverlayTransform>(candidate.transform);
     bool can_delegate_clipping =
         context_.supports_clip_rect &&
         (quad_within_window || context_.supports_out_of_window_clip_rect) &&
@@ -433,7 +429,7 @@ OverlayCandidate::CandidateStatus OverlayCandidateFactory::FromDrawQuadResource(
     } else {
       // Clipping is applied after transforms, so we can't delegate transforms
       // if we can't delegate clipping.
-      if (absl::holds_alternative<gfx::Transform>(candidate.transform)) {
+      if (std::holds_alternative<gfx::Transform>(candidate.transform)) {
         return CandidateStatus::kFailHasTransformButCantClip;
       }
 
@@ -477,10 +473,9 @@ void OverlayCandidateFactory::SetDisplayRect(
     // Expand display_rect if quad is a render pass with a filter that expands
     // its bounds.
     if (auto* rpdq = quad.DynamicCast<AggregatedRenderPassDrawQuad>()) {
-      auto filter_it = render_pass_filters_->find(rpdq->render_pass_id);
-      if (filter_it != render_pass_filters_->end()) {
-        candidate.display_rect = gfx::RectF(
-            filter_it->second->ExpandRectForPixelMovement(quad.visible_rect));
+      if (!rpdq->filters.IsEmpty()) {
+        candidate.display_rect =
+            gfx::RectF(GetExpandedRectForPixelMovingFilters(*rpdq));
         // uv_rect will be updated in SkiaRenderer because the buffer size will
         // be rounded up some.
       }
@@ -551,6 +546,10 @@ OverlayCandidate::CandidateStatus OverlayCandidateFactory::ApplyTransform(
 OverlayCandidate::CandidateStatus OverlayCandidateFactory::FromAggregateQuad(
     const AggregatedRenderPassDrawQuad* quad,
     OverlayCandidate& candidate) const {
+  if (!quad->backdrop_filters.IsEmpty()) {
+    return CandidateStatus::kFailBackdropFilter;
+  }
+
   auto rtn = FromDrawQuadResource(quad, kInvalidResourceId, false, candidate);
   if (rtn == CandidateStatus::kSuccess) {
     candidate.rpdq = quad;
@@ -658,7 +657,11 @@ OverlayCandidate::CandidateStatus OverlayCandidateFactory::FromTextureQuad(
     return CandidateStatus::kFailBlending;
   }
 
-  candidate.uv_rect = BoundingRect(quad->uv_top_left, quad->uv_bottom_right);
+  if (quad->resource_id != kInvalidResourceId) {
+    auto resource_size_in_pixels =
+        resource_provider_->GetResourceBackedSize(quad->resource_id);
+    candidate.uv_rect = quad->GetNormalizedTexCoords(resource_size_in_pixels);
+  }
 
   const bool y_flipped = resource_provider_->GetOrigin(quad->resource_id) ==
                          kBottomLeft_GrSurfaceOrigin;
@@ -670,10 +673,6 @@ OverlayCandidate::CandidateStatus OverlayCandidateFactory::FromTextureQuad(
       HandleClipAndSubsampling(candidate);
     }
 
-    // Texture quads for UI elements like scroll bars have empty
-    // |size_in_pixels| as 'set_resource_size_in_pixels' is not called as these
-    // quads are not intended to become overlays.
-    if (!quad->resource_size_in_pixels().IsEmpty()) {
       if (candidate.requires_overlay) {
         candidate.priority_hint = gfx::OverlayPriorityHint::kHardwareProtection;
       } else if (quad->is_video_frame) {
@@ -681,17 +680,12 @@ OverlayCandidate::CandidateStatus OverlayCandidateFactory::FromTextureQuad(
       } else {
         candidate.priority_hint = gfx::OverlayPriorityHint::kRegular;
       }
-    }
+
+    candidate.protected_video_type = quad->protected_video_type;
 
 #if BUILDFLAG(IS_ANDROID)
     candidate.is_video_in_surface_view =
-        quad->is_stream_video &&
-        !resource_provider_->IsBackedBySurfaceTexture(quad->resource_id);
-    if (quad->is_stream_video) {
-      // StreamVideoDrawQuad used to set the resource_size_in_pixels directly
-      // from the quad rather than from the resource.
-      candidate.resource_size_in_pixels = quad->resource_size_in_pixels();
-    }
+        resource_provider_->IsBackedBySurfaceView(quad->resource_id);
 #endif
 
     candidate.has_rounded_display_masks =
@@ -725,15 +719,15 @@ void OverlayCandidateFactory::HandleClipAndSubsampling(
   // Baking |clip_rect| into the |uv_rect| and |display_rect| doesn't make sense
   // when there is an arbitrary transform between the two because the transform
   // may not preserve axis alignment.
-  DCHECK(absl::holds_alternative<gfx::OverlayTransform>(candidate.transform));
+  DCHECK(std::holds_alternative<gfx::OverlayTransform>(candidate.transform));
 
   // Candidates that need detiling have a UV rect that indicates the
   // relationship between the visible rect and the backing buffer dimensions
   // (coded size). This rect is calculated assuming no rotation, so we need to
   // rotate it before applying our own clipping.
   if (candidate.needs_detiling &&
-      absl::holds_alternative<gfx::OverlayTransform>(candidate.transform)) {
-    switch (absl::get<gfx::OverlayTransform>(candidate.transform)) {
+      std::holds_alternative<gfx::OverlayTransform>(candidate.transform)) {
+    switch (std::get<gfx::OverlayTransform>(candidate.transform)) {
       case gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_90:
         candidate.uv_rect =
             gfx::RectF(1.0f - candidate.uv_rect.height(), candidate.uv_rect.x(),

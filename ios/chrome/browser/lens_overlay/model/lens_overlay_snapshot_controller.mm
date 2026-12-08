@@ -5,10 +5,13 @@
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_snapshot_controller.h"
 
 #import <map>
+#import <utility>
 
+#import "base/functional/callback_helpers.h"
 #import "base/task/bind_post_task.h"
 #import "base/task/thread_pool.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
+#import "ios/chrome/browser/lens_overlay/model/lens_overlay_presentation_type.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_tab_helper.h"
 #import "ios/chrome/browser/lens_overlay/model/snapshot_cover_view_controller.h"
 #import "ios/chrome/browser/snapshots/model/snapshot_tab_helper.h"
@@ -18,10 +21,10 @@ namespace {
 
 // The number of rows the infill mechanism should take into account when
 // computing the average color.
-CGFloat const kNumberOfRowsForInfill = 5;
+constexpr CGFloat kNumberOfRowsForInfill = 5;
 
 // Number of bytes per pixel.
-size_t const kBytesPerPixel = 4;
+constexpr size_t kBytesPerPixel = 4;
 
 }  // namespace
 
@@ -34,39 +37,41 @@ size_t const kBytesPerPixel = 4;
 UIColor* DominantColor(UIImage* image) {
   CGImageRef imageRef = [image CGImage];
 
-  size_t width = CGImageGetWidth(imageRef);
-  size_t height = CGImageGetHeight(imageRef);
-  size_t numberOfPixels = width * height;
-  CGFloat dominantColorThreshold = numberOfPixels / 2;
+  const size_t width = CGImageGetWidth(imageRef);
+  const size_t height = CGImageGetHeight(imageRef);
+  const size_t numberOfPixels = width * height;
+  const CGFloat dominantColorThreshold = numberOfPixels / 2;
 
   CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-  uint8_t* rawData = new uint8_t[numberOfPixels * kBytesPerPixel]();
 
-  NSUInteger bytesPerRow = kBytesPerPixel * width;
-  CGContextRef context =
-      CGBitmapContextCreate(rawData, width, height, 8, bytesPerRow, colorSpace,
-                            (uint32_t)kCGImageAlphaPremultipliedLast |
-                                (uint32_t)kCGImageByteOrder32Big);
+  std::vector<uint8_t> rawData;
+  rawData.resize(numberOfPixels * kBytesPerPixel);
+
+  const NSUInteger bytesPerRow = kBytesPerPixel * width;
+  CGContextRef context = CGBitmapContextCreate(
+      rawData.data(), width, height, 8, bytesPerRow, colorSpace,
+      std::to_underlying(kCGImageAlphaPremultipliedLast) |
+          std::to_underlying(kCGImageByteOrder32Big));
+
   CGColorSpaceRelease(colorSpace);
   CGContextDrawImage(context, CGRectMake(0, 0, width, height), imageRef);
   CGContextRelease(context);
 
   std::map<uint32_t, uint32_t> colorsMapping;
 
-  size_t columnIndex = 0;
-  size_t rowIndex = 0;
+  base::span<const uint8_t> pixelView;
+  base::span<const uint8_t> view = base::span(rawData);
   for (size_t n = 0; n < numberOfPixels; ++n) {
-    size_t index = (bytesPerRow * rowIndex) + columnIndex * kBytesPerPixel;
+    std::tie(pixelView, view) = view.split_at(kBytesPerPixel);
 
-    uint32_t red = rawData[index];
-    uint32_t green = rawData[index + 1];
-    uint32_t blue = rawData[index + 2];
-    uint32_t alpha = rawData[index + 3];
+    uint32_t red = pixelView[0];
+    uint32_t green = pixelView[1];
+    uint32_t blue = pixelView[2];
+    uint32_t alpha = pixelView[3];
     uint32_t color = (red << 24) | (green << 16) | (blue << 8) | alpha;
 
     uint32_t colorCount = colorsMapping[color] + 1;
     if (colorCount >= dominantColorThreshold) {
-      delete[] rawData;
       return [[UIColor alloc] initWithRed:CGFloat(red) / 256
                                     green:CGFloat(green) / 256
                                      blue:CGFloat(blue) / 256
@@ -74,15 +79,8 @@ UIColor* DominantColor(UIImage* image) {
     }
 
     colorsMapping[color] = colorCount;
-
-    rowIndex++;
-    if (rowIndex == height) {
-      rowIndex = 0;
-      ++columnIndex;
-    }
   }
 
-  delete[] rawData;
   return nil;
 }
 
@@ -162,10 +160,10 @@ UIWindow* CreateMirrorWindowFromBaseWindow(
 // The top edge is filled with the most prominent color found at the top of the
 // original snapshot. The bottom edge is extended using the background color of
 // the UI elements.
-void PreprocessSnapshot(UIImage* snapshot,
-                        CGSize expected_snapshot_size,
-                        UIEdgeInsets viewport_insets,
-                        base::OnceCallback<void(UIImage*)> callback) {
+void ExtendSnapshot(UIImage* snapshot,
+                    CGSize expected_snapshot_size,
+                    UIEdgeInsets viewport_insets,
+                    base::OnceCallback<void(UIImage*)> callback) {
   // The color used by the omnibox and the bottom toolbar.
   UIColor* elementsBackgroundColor = [UIColor colorNamed:kBackgroundColor];
 
@@ -249,8 +247,14 @@ UIImage* LensOverlaySnapshotController::CropSnapshotToWindowSafeArea(
       (base_window_.bounds.size.height - viewportInsets.bottom) *
           snapshot.scale);
 
-  return [[UIImage alloc] initWithCGImage:CGImageCreateWithImageInRect(
-                                              snapshot.CGImage, croppingRect)];
+  CGImageRef imageRef =
+      CGImageCreateWithImageInRect(snapshot.CGImage, croppingRect);
+  UIImage* croppedImage = [[UIImage alloc] initWithCGImage:imageRef];
+
+  // We are responsible for releasing the `CGImageRef` after being consumed.
+  CGImageRelease(imageRef);
+
+  return croppedImage;
 }
 
 UIImage* LensOverlaySnapshotController::CaptureSnapshotOfBaseWindow() {
@@ -432,11 +436,29 @@ void LensOverlaySnapshotController::ProcessRawSnapshot(UIImage* snapshot) {
     mirror_window_.windowLevel = base_window_.windowLevel - 1;
   }
 
+  if (!snapshot) {
+    NotifySnapshotComplete(nil);
+    return;
+  }
+
   base::OnceCallback<void(UIImage*)> snapshotCapturedCallback =
       base::BindOnce(&LensOverlaySnapshotController::NotifySnapshotComplete,
                      weak_ptr_factory_.GetWeakPtr());
   auto callbackOnInitialSequence = base::BindPostTask(
       task_runner_.get(), std::move(snapshotCapturedCallback));
+
+  if (lens::ContainerPresentationFor(base_window_) ==
+      lens::ContainerPresentationType::kContentAreaCover) {
+    // Content area cover presentation does not require any preprocessing.
+    // Lens requires the image to be 1.0 scale.
+    UIImage* rescaledSnapshot =
+        [[UIImage alloc] initWithCGImage:snapshot.CGImage
+                                   scale:1
+                             orientation:UIImageOrientationUp];
+
+    std::move(callbackOnInitialSequence).Run(rescaledSnapshot);
+    return;
+  }
 
   scoped_refptr<base::SequencedTaskRunner> backgroundRunner =
       base::ThreadPool::CreateSequencedTaskRunner(
@@ -453,10 +475,10 @@ void LensOverlaySnapshotController::ProcessRawSnapshot(UIImage* snapshot) {
     viewportInsets.top = topInsetForNTP;
   }
 
-  auto preprocessCallback =
-      base::BindOnce(&PreprocessSnapshot, snapshot, expected_window_size_,
+  auto extendSnapshotCallback =
+      base::BindOnce(&ExtendSnapshot, snapshot, expected_window_size_,
                      viewportInsets, std::move(callbackOnInitialSequence));
-  backgroundRunner->PostTask(FROM_HERE, std::move(preprocessCallback));
+  backgroundRunner->PostTask(FROM_HERE, std::move(extendSnapshotCallback));
 }
 
 void LensOverlaySnapshotController::NotifySnapshotComplete(UIImage* snapshot) {

@@ -5,8 +5,10 @@
 #import "components/autofill/ios/browser/autofill_agent.h"
 
 #import <string>
+#import <variant>
 
 #import "base/apple/bundle_locations.h"
+#import "base/functional/callback_helpers.h"
 #import "base/json/json_writer.h"
 #import "base/memory/raw_ptr.h"
 #import "base/memory/weak_ptr.h"
@@ -16,8 +18,11 @@
 #import "base/strings/utf_string_conversions.h"
 #import "base/test/gtest_util.h"
 #import "base/test/ios/wait_util.h"
+#import "base/test/scoped_feature_list.h"
+#import "base/test/test_future.h"
 #import "base/test/test_timeouts.h"
 #import "base/values.h"
+#import "components/autofill/core/browser/autofill_field.h"
 #import "components/autofill/core/browser/data_model/payments/credit_card.h"
 #import "components/autofill/core/browser/filling/filling_product.h"
 #import "components/autofill/core/browser/foundations/test_autofill_client.h"
@@ -30,7 +35,7 @@
 #import "components/autofill/core/common/autofill_prefs.h"
 #import "components/autofill/core/common/field_data_manager.h"
 #import "components/autofill/core/common/form_data.h"
-#include "components/autofill/core/common/form_field_data.h"
+#import "components/autofill/core/common/form_field_data.h"
 #import "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #import "components/autofill/core/common/unique_ids.h"
 #import "components/autofill/ios/browser/autofill_driver_ios.h"
@@ -40,9 +45,9 @@
 #import "components/autofill/ios/browser/mock_password_autofill_agent_delegate.h"
 #import "components/autofill/ios/browser/password_autofill_agent.h"
 #import "components/autofill/ios/browser/test_autofill_client_ios.h"
+#import "components/autofill/ios/common/features.h"
 #import "components/autofill/ios/common/field_data_manager_factory_ios.h"
 #import "components/autofill/ios/form_util/form_handlers_java_script_feature.h"
-#import "components/autofill/ios/form_util/form_util_java_script_feature.h"
 #import "components/prefs/pref_service.h"
 #import "ios/web/public/test/fakes/fake_browser_state.h"
 #import "ios/web/public/test/fakes/fake_web_frame.h"
@@ -54,7 +59,6 @@
 #import "testing/gmock/include/gmock/gmock.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
-#import "third_party/abseil-cpp/absl/types/variant.h"
 #import "ui/base/resource/resource_bundle.h"
 #import "ui/gfx/image/image_unittest_util.h"
 #import "url/gurl.h"
@@ -64,6 +68,7 @@ using autofill::FieldDataManager;
 using autofill::FieldRendererId;
 using autofill::FillingProduct;
 using autofill::FormRendererId;
+using autofill::Section;
 using autofill::SuggestionType;
 using base::test::ios::WaitUntilConditionOrTimeout;
 
@@ -72,6 +77,8 @@ namespace {
 using autofill::AutofillDriverIOS;
 using autofill::AutofillDriverIOSFactory;
 
+constexpr char kTestFrameId[] = "11111111111111111111111111111111";
+
 // Returns the minimal FormData content for testing filling.
 std::vector<autofill::FormFieldData::FillData>
 MinimalFormFieldDataForFilling() {
@@ -79,7 +86,7 @@ MinimalFormFieldDataForFilling() {
   field.set_value(u"test-username");
   field.set_host_form_id(FormRendererId(1));
   field.set_renderer_id(FieldRendererId(2));
-  field.set_is_autofilled(true);
+  field.set_is_autofilled_according_to_renderer(true);
   return {autofill::FormFieldData::FillData(std::move(field))};
 }
 
@@ -126,8 +133,7 @@ class AutofillAgentTests : public web::WebTest {
 
     OverrideJavaScriptFeatures(
         {autofill::AutofillJavaScriptFeature::GetInstance(),
-         autofill::FormHandlersJavaScriptFeature::GetInstance(),
-         autofill::FormUtilJavaScriptFeature::GetInstance()});
+         autofill::FormHandlersJavaScriptFeature::GetInstance()});
 
     fake_web_state_.SetBrowserState(GetBrowserState());
     fake_web_state_.SetContentIsHTML(true);
@@ -146,7 +152,7 @@ class AutofillAgentTests : public web::WebTest {
 
     GURL url("https://example.com");
     fake_web_state_.SetCurrentURL(url);
-    auto main_frame = web::FakeWebFrame::Create("frameID", true, url);
+    auto main_frame = web::FakeWebFrame::Create(kTestFrameId, true, url);
     main_frame->set_browser_state(GetBrowserState());
     fake_main_frame_ = main_frame.get();
     AddWebFrame(std::move(main_frame));
@@ -188,15 +194,14 @@ class AutofillAgentTests : public web::WebTest {
   // frames.
   std::unique_ptr<autofill::TestAutofillClientIOS> client_;
   web::FakeWebState fake_web_state_;
-  raw_ptr<web::FakeWebFrame> fake_main_frame_ = nullptr;
+  raw_ptr<web::FakeWebFrame, DanglingUntriaged> fake_main_frame_ = nullptr;
   raw_ptr<web::FakeWebFramesManager> fake_web_frames_manager_ = nullptr;
   AutofillAgent* autofill_agent_;
   autofill::MockPasswordAutofillAgentDelegate delegate_mock_;
 };
 
 // Tests that form's name and fields' identifiers, values, and whether they are
-// autofilled are sent to the JS. Fields with empty values and those that are
-// not autofilled are skipped. Tests logic based on renderer ids usage.
+// autofilled are sent to the JS.
 TEST_F(AutofillAgentTests,
        OnFormDataFilledTestWithFrameMessagingUsingRendererIDs) {
   std::vector<autofill::FormFieldData::FillData> fill_data;
@@ -207,7 +212,7 @@ TEST_F(AutofillAgentTests,
   field.set_name_attribute(field.name());
   field.set_id_attribute(u"number");
   field.set_value(u"number_value");
-  field.set_is_autofilled(true);
+  field.set_is_autofilled_according_to_renderer(true);
   field.set_renderer_id(FieldRendererId(2));
   fill_data.push_back(autofill::FormFieldData::FillData(field));
   field.set_label(u"Name on Card");
@@ -215,7 +220,7 @@ TEST_F(AutofillAgentTests,
   field.set_name_attribute(field.name());
   field.set_id_attribute(u"name");
   field.set_value(u"name_value");
-  field.set_is_autofilled(true);
+  field.set_is_autofilled_according_to_renderer(true);
   field.set_renderer_id(FieldRendererId(3));
   fill_data.push_back(autofill::FormFieldData::FillData(field));
   field.set_label(u"Expiry Month");
@@ -223,7 +228,7 @@ TEST_F(AutofillAgentTests,
   field.set_name_attribute(field.name());
   field.set_id_attribute(u"expiry_month");
   field.set_value(u"01");
-  field.set_is_autofilled(false);
+  field.set_is_autofilled_according_to_renderer(false);
   field.set_renderer_id(FieldRendererId(4));
   fill_data.push_back(autofill::FormFieldData::FillData(field));
   field.set_label(u"Unknown field");
@@ -231,18 +236,24 @@ TEST_F(AutofillAgentTests,
   field.set_name_attribute(field.name());
   field.set_id_attribute(u"unknown");
   field.set_value(u"");
-  field.set_is_autofilled(true);
+  field.set_is_autofilled_according_to_renderer(true);
   field.set_renderer_id(FieldRendererId(5));
   fill_data.push_back(autofill::FormFieldData::FillData(field));
 
   [autofill_agent_ fillData:fill_data
-                    inFrame:fake_web_frames_manager_->GetMainWebFrame()];
+                    section:Section()
+                    inFrame:fake_web_frames_manager_->GetMainWebFrame()
+             withActionType:autofill::mojom::FormActionType::kFill];
   fake_web_state_.WasShown();
 
-  EXPECT_EQ(u"__gCrWeb.autofill.fillForm({\"fields\":{\"2\":{\"hostFormId\":0,"
-            u"\"section\":\"-default\",\"value\":\"number_value\"},\"3\":{"
-            u"\"hostFormId\":0,\"section\":\"-default\","
-            u"\"value\":\"name_value\"}}}, 0);",
+  EXPECT_EQ(u"__gCrWeb.callFunctionInGcrWeb('autofill', 'fillForm', "
+            u"[{\"fields\":{\"2\":{\"hostFormId\":0,\"isAutofilled\":true,"
+            u"\"section\":\"-default\",\"value\":\"number_value\"},"
+            u"\"3\":{\"hostFormId\":0,\"isAutofilled\":true,\"section\":"
+            u"\"-default\",\"value\":\"name_value\"},\"4\":{\"hostFormId\":0,"
+            u"\"isAutofilled\":false,\"section\":\"-default\","
+            u"\"value\":\"01\"},\"5\":{\"hostFormId\":0,\"isAutofilled\":true,"
+            u"\"section\":\"-default\",\"value\":\"\"}}}, 0]);",
             fake_main_frame_->GetLastJavaScriptCall());
 }
 
@@ -256,7 +267,7 @@ TEST_F(AutofillAgentTests, FillSpecificFormField) {
   field.set_name_attribute(field.name());
   field.set_id_attribute(u"number");
   field.set_value(u"number_value");
-  field.set_is_autofilled(true);
+  field.set_is_autofilled_according_to_renderer(true);
   field.set_renderer_id(FieldRendererId(2));
 
   [autofill_agent_
@@ -264,9 +275,10 @@ TEST_F(AutofillAgentTests, FillSpecificFormField) {
                   withValue:u"mattwashere"
                     inFrame:fake_web_frames_manager_->GetMainWebFrame()];
   fake_web_state_.WasShown();
-  EXPECT_EQ(u"__gCrWeb.autofill.fillSpecificFormField({\"renderer_id\":"
-            u"2,\"value\":\"mattwashere\"});",
-            fake_main_frame_->GetLastJavaScriptCall());
+  EXPECT_EQ(
+      u"__gCrWeb.callFunctionInGcrWeb('autofill', 'fillSpecificFormField', "
+      u"[{\"renderer_id\":2,\"value\":\"mattwashere\"}]);",
+      fake_main_frame_->GetLastJavaScriptCall());
 }
 
 // Test that the updates are applied when filling specific form field is done
@@ -349,21 +361,31 @@ TEST_F(AutofillAgentTests, DriverFillSpecificFormField) {
   field.set_name_attribute(field.name());
   field.set_id_attribute(u"number");
   field.set_value(u"number_value");
-  field.set_is_autofilled(true);
+  field.set_is_autofilled_according_to_renderer(true);
   field.set_renderer_id(FieldRendererId(2));
 
   AutofillDriverIOS* main_frame_driver =
       AutofillDriverIOS::FromWebStateAndWebFrame(
           &fake_web_state_, fake_web_frames_manager_->GetMainWebFrame());
+  field.set_host_frame(main_frame_driver->GetFrameToken());
+
+  autofill::FormData form;
+  form.set_host_frame(main_frame_driver->GetFrameToken());
+  form.set_renderer_id(autofill::FormRendererId(1));
+  field.set_host_form_id(form.renderer_id());
+  form.set_fields({field});
+  main_frame_driver->FormsSeen({form}, {});
+
   main_frame_driver->ApplyFieldAction(
       autofill::mojom::FieldActionType::kReplaceAll,
       autofill::mojom::ActionPersistence::kFill, field.global_id(),
       u"mattwashere");
 
   fake_web_state_.WasShown();
-  EXPECT_EQ(u"__gCrWeb.autofill.fillSpecificFormField({\"renderer_id\":"
-            u"2,\"value\":\"mattwashere\"});",
-            fake_main_frame_->GetLastJavaScriptCall());
+  EXPECT_EQ(
+      u"__gCrWeb.callFunctionInGcrWeb('autofill', 'fillSpecificFormField', "
+      u"[{\"renderer_id\":2,\"value\":\"mattwashere\"}]);",
+      fake_main_frame_->GetLastJavaScriptCall());
 }
 
 // Tests that `ApplyFieldAction` with `ActionPersistence::kPreview`in
@@ -376,12 +398,21 @@ TEST_F(AutofillAgentTests, DriverPreviewSpecificFormField) {
   field.set_name_attribute(field.name());
   field.set_id_attribute(u"number");
   field.set_value(u"number_value");
-  field.set_is_autofilled(true);
+  field.set_is_autofilled_according_to_renderer(true);
   field.set_renderer_id(FieldRendererId(2));
 
   AutofillDriverIOS* main_frame_driver =
       AutofillDriverIOS::FromWebStateAndWebFrame(
           &fake_web_state_, fake_web_frames_manager_->GetMainWebFrame());
+  field.set_host_frame(main_frame_driver->GetFrameToken());
+
+  autofill::FormData form;
+  form.set_host_frame(main_frame_driver->GetFrameToken());
+  form.set_renderer_id(autofill::FormRendererId(1));
+  field.set_host_form_id(form.renderer_id());
+  form.set_fields({field});
+  main_frame_driver->FormsSeen({form}, {});
+
   // Preview is not currently supported; no JS should be run.
   main_frame_driver->ApplyFieldAction(
       autofill::mojom::FieldActionType::kReplaceAll,
@@ -400,16 +431,16 @@ TEST_F(AutofillAgentTests,
   __block BOOL completion_handler_success = NO;
   __block BOOL completion_handler_called = NO;
 
-  FormSuggestionProviderQuery* form_query =
-      [[FormSuggestionProviderQuery alloc] initWithFormName:@"form"
-                                             formRendererID:FormRendererId(1)
-                                            fieldIdentifier:@"address"
-                                            fieldRendererID:FieldRendererId(2)
-                                                  fieldType:@"text"
-                                                       type:@"focus"
-                                                 typedValue:@""
-                                                    frameID:@"frameID"
-                                               onlyPassword:NO];
+  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
+      initWithFormName:@"form"
+        formRendererID:FormRendererId(1)
+       fieldIdentifier:@"address"
+       fieldRendererID:FieldRendererId(2)
+             fieldType:@"text"
+                  type:@"focus"
+            typedValue:@""
+               frameID:base::SysUTF8ToNSString(kTestFrameId)
+          onlyPassword:NO];
   [autofill_agent_ checkIfSuggestionsAvailableForForm:form_query
                                        hasUserGesture:NO
                                              webState:&fake_web_state_
@@ -425,55 +456,6 @@ TEST_F(AutofillAgentTests,
         return completion_handler_called;
       }));
   EXPECT_FALSE(completion_handler_success);
-}
-
-// Tests that "Show credit cards from account" opt-in is shown.
-TEST_F(AutofillAgentTests, onSuggestionsReady_ShowAccountCards) {
-  __block NSArray<FormSuggestion*>* completion_handler_suggestions = nil;
-  __block BOOL completion_handler_called = NO;
-
-  autofill::MockAutofillSuggestionDelegate mock_delegate;
-  EXPECT_CALL(mock_delegate, OnSuggestionsShown);
-
-  // Make the suggestions available to AutofillAgent.
-  std::vector<autofill::Suggestion> autofillSuggestions;
-  autofillSuggestions.push_back(
-      autofill::Suggestion("", "", autofill::Suggestion::Icon::kNoIcon,
-                           SuggestionType::kShowAccountCards));
-  [autofill_agent_ showAutofillPopup:autofillSuggestions
-                  suggestionDelegate:mock_delegate.GetWeakPtr()];
-
-  // Retrieves the suggestions.
-  auto completionHandler = ^(NSArray<FormSuggestion*>* suggestions,
-                             id<FormSuggestionProvider> delegate) {
-    completion_handler_suggestions = [suggestions copy];
-    completion_handler_called = YES;
-  };
-  FormSuggestionProviderQuery* form_query =
-      [[FormSuggestionProviderQuery alloc] initWithFormName:@"form"
-                                             formRendererID:FormRendererId(1)
-                                            fieldIdentifier:@"address"
-                                            fieldRendererID:FieldRendererId(2)
-                                                  fieldType:@"text"
-                                                       type:@"focus"
-                                                 typedValue:@""
-                                                    frameID:@"frameID"
-                                               onlyPassword:NO];
-  [autofill_agent_ retrieveSuggestionsForForm:form_query
-                                     webState:&fake_web_state_
-                            completionHandler:completionHandler];
-  fake_web_state_.WasShown();
-
-  // Wait until the expected handler is called.
-  ASSERT_TRUE(
-      WaitUntilConditionOrTimeout(TestTimeouts::action_timeout(), ^bool() {
-        return completion_handler_called;
-      }));
-
-  // "Show credit cards from account" should be the only suggestion.
-  EXPECT_EQ(1U, completion_handler_suggestions.count);
-  EXPECT_EQ(SuggestionType::kShowAccountCards,
-            completion_handler_suggestions[0].type);
 }
 
 // Tests that virtual cards are being served as suggestions with the
@@ -500,12 +482,14 @@ TEST_F(AutofillAgentTests, showAutofillPopup_ShowVirtualCards) {
       {autofill::test::NextMonth(), "/", autofill::test::NextYear().substr(2)});
 
   // Initialize suggestion.
+  std::vector<std::u16string> minor_texts = {u"Quicksilver ••1111"};
   std::vector<autofill::Suggestion> autofillSuggestions = {
-      autofill::Suggestion("Virtual card", "Quicksilver ••1111",
-                           expiration_date_label,
+      autofill::Suggestion(u"Virtual card", minor_texts,
+                           base::UTF8ToUTF16(expiration_date_label),
                            autofill::Suggestion::Icon::kCardVisa,
                            autofill::SuggestionType::kVirtualCreditCardEntry),
-      autofill::Suggestion("Quicksilver ••1111", "", expiration_date_label,
+      autofill::Suggestion(u"Quicksilver ••1111",
+                           base::UTF8ToUTF16(expiration_date_label),
                            autofill::Suggestion::Icon::kCardVisa,
                            autofill::SuggestionType::kCreditCardEntry),
   };
@@ -575,58 +559,6 @@ TEST_F(AutofillAgentTests, showAutofillPopup_ShowVirtualCards) {
   EXPECT_NSEQ(nil, credit_card_suggestion.acceptanceA11yAnnouncement);
 }
 
-// Tests that only credit card suggestions would have icons.
-TEST_F(AutofillAgentTests,
-       showAutofillPopup_ShowIconForCreditCardSuggestionsOnly) {
-  __block UIImage* completion_handler_icon = nil;
-
-  // Mock different popup types.
-  testing::NiceMock<autofill::MockAutofillSuggestionDelegate> mock_delegate;
-  EXPECT_CALL(mock_delegate, GetMainFillingProduct)
-      .WillOnce(testing::Return(FillingProduct::kCreditCard))
-      .WillOnce(testing::Return(FillingProduct::kAddress))
-      .WillOnce(testing::Return(FillingProduct::kNone));
-  // Initialize suggestion.
-  std::vector<autofill::Suggestion> autofillSuggestions = {
-      autofill::Suggestion("", "", autofill::Suggestion::Icon::kCardVisa,
-                           autofill::SuggestionType::kCreditCardEntry),
-      // This suggestion has a valid credit card icon, but the Suggestion type
-      // (kShowAccountCards) is wrong.
-      autofill::Suggestion("", "", autofill::Suggestion::Icon::kCardVisa,
-                           autofill::SuggestionType::kShowAccountCards),
-  };
-  // Completion handler to retrieve suggestions.
-  auto completionHandler = ^(NSArray<FormSuggestion*>* suggestions,
-                             id<FormSuggestionProvider> delegate) {
-    ASSERT_EQ(2U, suggestions.count);
-    completion_handler_icon = [suggestions[0].icon copy];
-    // The non-credit card suggestion should never have an icon.
-    EXPECT_EQ(nil, suggestions[1].icon);
-  };
-
-  // Make credit card suggestion.
-  [autofill_agent_ showAutofillPopup:autofillSuggestions
-                  suggestionDelegate:mock_delegate.GetWeakPtr()];
-  [autofill_agent_ retrieveSuggestionsForForm:nil
-                                     webState:&fake_web_state_
-                            completionHandler:completionHandler];
-  EXPECT_NE(nil, completion_handler_icon);
-  // Make address suggestion.
-  [autofill_agent_ showAutofillPopup:autofillSuggestions
-                  suggestionDelegate:mock_delegate.GetWeakPtr()];
-  [autofill_agent_ retrieveSuggestionsForForm:nil
-                                     webState:&fake_web_state_
-                            completionHandler:completionHandler];
-  EXPECT_EQ(nil, completion_handler_icon);
-  // Make unspecified suggestion.
-  [autofill_agent_ showAutofillPopup:autofillSuggestions
-                  suggestionDelegate:mock_delegate.GetWeakPtr()];
-  [autofill_agent_ retrieveSuggestionsForForm:nil
-                                     webState:&fake_web_state_
-                            completionHandler:completionHandler];
-  EXPECT_EQ(nil, completion_handler_icon);
-}
-
 // Tests that an empty network icon in a credit card suggestion will not cause
 // any problems. Regression test for crbug.com/1446933
 TEST_F(AutofillAgentTests, showAutofillPopup_EmptyIconInCreditCardSuggestion) {
@@ -640,7 +572,7 @@ TEST_F(AutofillAgentTests, showAutofillPopup_EmptyIconInCreditCardSuggestion) {
       .WillRepeatedly(testing::Return(FillingProduct::kCreditCard));
 
   std::vector<autofill::Suggestion> autofillSuggestions = {
-      autofill::Suggestion("", "", autofill::Suggestion::Icon::kNoIcon,
+      autofill::Suggestion(u"", u"", autofill::Suggestion::Icon::kNoIcon,
                            autofill::SuggestionType::kCreditCardEntry)};
 
   // Completion handler to retrieve suggestions.
@@ -665,13 +597,9 @@ TEST_F(AutofillAgentTests, showAutofillPopup_PlusAddresses) {
   __block BOOL completion_handler_called = NO;
   testing::NiceMock<autofill::MockAutofillSuggestionDelegate> mock_delegate;
 
-  const std::string createSuggestionText = "create";
   const std::string fillExistingSuggestionText = "existing";
   std::vector<autofill::Suggestion> autofillSuggestions = {
-      autofill::Suggestion(createSuggestionText, "",
-                           autofill::Suggestion::Icon::kNoIcon,
-                           autofill::SuggestionType::kCreateNewPlusAddress),
-      autofill::Suggestion(fillExistingSuggestionText, "",
+      autofill::Suggestion(base::UTF8ToUTF16(fillExistingSuggestionText), u"",
                            autofill::Suggestion::Icon::kNoIcon,
                            autofill::SuggestionType::kFillExistingPlusAddress)};
 
@@ -698,15 +626,11 @@ TEST_F(AutofillAgentTests, showAutofillPopup_PlusAddresses) {
 
   // The plus address suggestions should be handled by the conversion to
   // `FormSuggestion` objects.
-  EXPECT_EQ(2U, completion_handler_suggestions.count);
-  EXPECT_EQ(SuggestionType::kCreateNewPlusAddress,
-            completion_handler_suggestions[0].type);
-  EXPECT_NSEQ(base::SysUTF8ToNSString(createSuggestionText),
-              completion_handler_suggestions[0].value);
+  EXPECT_EQ(1U, completion_handler_suggestions.count);
   EXPECT_EQ(autofill::SuggestionType::kFillExistingPlusAddress,
-            completion_handler_suggestions[1].type);
+            completion_handler_suggestions[0].type);
   EXPECT_NSEQ(base::SysUTF8ToNSString(fillExistingSuggestionText),
-              completion_handler_suggestions[1].value);
+              completion_handler_suggestions[0].value);
 }
 
 // Tests that for credit cards, a custom icon is preferred over the default
@@ -735,12 +659,12 @@ TEST_F(AutofillAgentTests,
 
   // Initialize suggestion, initially without a custom icon.
   std::vector<autofill::Suggestion> autofillSuggestions = {
-      autofill::Suggestion("", "", suggestion_network_icon,
+      autofill::Suggestion(u"", u"", suggestion_network_icon,
                            autofill::SuggestionType::kCreditCardEntry)};
   ASSERT_TRUE(
-      absl::holds_alternative<gfx::Image>(autofillSuggestions[0].custom_icon));
+      std::holds_alternative<gfx::Image>(autofillSuggestions[0].custom_icon));
   ASSERT_TRUE(
-      absl::get<gfx::Image>(autofillSuggestions[0].custom_icon).IsEmpty());
+      std::get<gfx::Image>(autofillSuggestions[0].custom_icon).IsEmpty());
 
   // When the custom icon is not present, the default icon should be used.
   [autofill_agent_ showAutofillPopup:autofillSuggestions
@@ -772,13 +696,13 @@ TEST_F(AutofillAgentTests, onSuggestionsReady_ClearForm) {
   // Make the suggestions available to AutofillAgent.
   std::vector<autofill::Suggestion> autofillSuggestions;
   autofillSuggestions.push_back(
-      autofill::Suggestion("", "", autofill::Suggestion::Icon::kNoIcon,
+      autofill::Suggestion(u"", u"", autofill::Suggestion::Icon::kNoIcon,
                            autofill::SuggestionType::kAddressEntry));
   autofillSuggestions.push_back(
-      autofill::Suggestion("", "", autofill::Suggestion::Icon::kNoIcon,
+      autofill::Suggestion(u"", u"", autofill::Suggestion::Icon::kNoIcon,
                            autofill::SuggestionType::kAddressEntry));
   autofillSuggestions.push_back(
-      autofill::Suggestion("", "", autofill::Suggestion::Icon::kNoIcon,
+      autofill::Suggestion(u"", u"", autofill::Suggestion::Icon::kNoIcon,
                            SuggestionType::kUndoOrClear));
   [autofill_agent_
        showAutofillPopup:autofillSuggestions
@@ -790,16 +714,16 @@ TEST_F(AutofillAgentTests, onSuggestionsReady_ClearForm) {
     completion_handler_suggestions = [suggestions copy];
     completion_handler_called = YES;
   };
-  FormSuggestionProviderQuery* form_query =
-      [[FormSuggestionProviderQuery alloc] initWithFormName:@"form"
-                                             formRendererID:FormRendererId(1)
-                                            fieldIdentifier:@"address"
-                                            fieldRendererID:FieldRendererId(2)
-                                                  fieldType:@"text"
-                                                       type:@"focus"
-                                                 typedValue:@""
-                                                    frameID:@"frameID"
-                                               onlyPassword:NO];
+  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
+      initWithFormName:@"form"
+        formRendererID:FormRendererId(1)
+       fieldIdentifier:@"address"
+       fieldRendererID:FieldRendererId(2)
+             fieldType:@"text"
+                  type:@"focus"
+            typedValue:@""
+               frameID:base::SysUTF8ToNSString(kTestFrameId)
+          onlyPassword:NO];
   [autofill_agent_ retrieveSuggestionsForForm:form_query
                                      webState:&fake_web_state_
                             completionHandler:completionHandler];
@@ -831,13 +755,13 @@ TEST_F(AutofillAgentTests, onSuggestionsReady_ClearFormWithGPay) {
   // Make the suggestions available to AutofillAgent.
   std::vector<autofill::Suggestion> autofillSuggestions;
   autofillSuggestions.push_back(
-      autofill::Suggestion("", "", autofill::Suggestion::Icon::kNoIcon,
+      autofill::Suggestion(u"", u"", autofill::Suggestion::Icon::kNoIcon,
                            autofill::SuggestionType::kCreditCardEntry));
   autofillSuggestions.push_back(
-      autofill::Suggestion("", "", autofill::Suggestion::Icon::kNoIcon,
+      autofill::Suggestion(u"", u"", autofill::Suggestion::Icon::kNoIcon,
                            autofill::SuggestionType::kCreditCardEntry));
   autofillSuggestions.push_back(
-      autofill::Suggestion("", "", autofill::Suggestion::Icon::kNoIcon,
+      autofill::Suggestion(u"", u"", autofill::Suggestion::Icon::kNoIcon,
                            SuggestionType::kUndoOrClear));
   [autofill_agent_
        showAutofillPopup:autofillSuggestions
@@ -849,16 +773,16 @@ TEST_F(AutofillAgentTests, onSuggestionsReady_ClearFormWithGPay) {
     completion_handler_suggestions = [suggestions copy];
     completion_handler_called = YES;
   };
-  FormSuggestionProviderQuery* form_query =
-      [[FormSuggestionProviderQuery alloc] initWithFormName:@"form"
-                                             formRendererID:FormRendererId(1)
-                                            fieldIdentifier:@"address"
-                                            fieldRendererID:FieldRendererId(2)
-                                                  fieldType:@"text"
-                                                       type:@"focus"
-                                                 typedValue:@""
-                                                    frameID:@"frameID"
-                                               onlyPassword:NO];
+  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
+      initWithFormName:@"form"
+        formRendererID:FormRendererId(1)
+       fieldIdentifier:@"address"
+       fieldRendererID:FieldRendererId(2)
+             fieldType:@"text"
+                  type:@"focus"
+            typedValue:@""
+               frameID:base::SysUTF8ToNSString(kTestFrameId)
+          onlyPassword:NO];
   [autofill_agent_ retrieveSuggestionsForForm:form_query
                                      webState:&fake_web_state_
                             completionHandler:completionHandler];
@@ -908,9 +832,10 @@ TEST_F(AutofillAgentTestFrameInitializationOrderFrames,
   AutofillDriverIOS* main_frame_driver =
       AutofillDriverIOS::FromWebStateAndWebFrame(&fake_web_state_, main_frame);
   auto iframe_unique = CreateChildWebFrame();
-  iframe_unique->set_call_java_script_function_callback(base::BindRepeating(^{
-    EXPECT_TRUE(main_frame_driver->is_processed());
-  }));
+  iframe_unique->SetJavaScriptFunctionCallback(
+      "autofill.fillForm", base::BindRepeating(^{
+        EXPECT_TRUE(main_frame_driver->is_processed());
+      }));
   web::FakeWebFrame* iframe = iframe_unique.get();
   AddWebFrame(std::move(iframe_unique));
   AutofillDriverIOS* iframe_driver =
@@ -933,9 +858,10 @@ TEST_F(AutofillAgentTestFrameInitializationOrderFrames,
   auto* main_frame_driver =
       AutofillDriverIOS::FromWebStateAndWebFrame(&fake_web_state_, main_frame);
   std::unique_ptr<web::FakeWebFrame> iframe_unique = CreateChildWebFrame();
-  iframe_unique->set_call_java_script_function_callback(base::BindRepeating(^{
-    EXPECT_TRUE(main_frame_driver->is_processed());
-  }));
+  iframe_unique->SetJavaScriptFunctionCallback(
+      "autofill.fillForm", base::BindRepeating(^{
+        EXPECT_TRUE(main_frame_driver->is_processed());
+      }));
   web::FakeWebFrame* iframe = iframe_unique.get();
   auto* iframe_driver =
       AutofillDriverIOS::FromWebStateAndWebFrame(&fake_web_state_, iframe);
@@ -962,9 +888,10 @@ TEST_F(AutofillAgentTestFrameInitializationOrderFrames,
   auto* main_frame_driver =
       AutofillDriverIOS::FromWebStateAndWebFrame(&fake_web_state_, main_frame);
   std::unique_ptr<web::FakeWebFrame> iframe_unique = CreateChildWebFrame();
-  iframe_unique->set_call_java_script_function_callback(base::BindRepeating(^{
-    EXPECT_TRUE(main_frame_driver->is_processed());
-  }));
+  iframe_unique->SetJavaScriptFunctionCallback(
+      "autofill.fillForm", base::BindRepeating(^{
+        EXPECT_TRUE(main_frame_driver->is_processed());
+      }));
   web::FakeWebFrame* iframe = iframe_unique.get();
   auto* iframe_driver =
       AutofillDriverIOS::FromWebStateAndWebFrame(&fake_web_state_, iframe);
@@ -991,9 +918,10 @@ TEST_F(AutofillAgentTestFrameInitializationOrderFrames,
   auto* main_frame_driver =
       AutofillDriverIOS::FromWebStateAndWebFrame(&fake_web_state_, main_frame);
   std::unique_ptr<web::FakeWebFrame> iframe_unique = CreateChildWebFrame();
-  iframe_unique->set_call_java_script_function_callback(base::BindRepeating(^{
-    EXPECT_TRUE(main_frame_driver->is_processed());
-  }));
+  iframe_unique->SetJavaScriptFunctionCallback(
+      "autofill.fillForm", base::BindRepeating(^{
+        EXPECT_TRUE(main_frame_driver->is_processed());
+      }));
   web::FakeWebFrame* iframe = iframe_unique.get();
   auto* iframe_driver =
       AutofillDriverIOS::FromWebStateAndWebFrame(&fake_web_state_, iframe);
@@ -1024,8 +952,8 @@ TEST_F(AutofillAgentTests, FillData_UpdateWithResults) {
   // Set the result returned from filling.
   std::string serializedResult;
   ASSERT_TRUE(base::JSONWriter::Write(
-      base::Value::Dict().Set(base::NumberToString(field_id.value()),
-                              base::UTF16ToUTF8(field_value)),
+      base::DictValue().Set(base::NumberToString(field_id.value()),
+                            base::UTF16ToUTF8(field_value)),
       &serializedResult));
   base::Value result(serializedResult);
   fake_main_frame_->AddJsResultForFunctionCall(&result, "autofill.fillForm");
@@ -1039,7 +967,10 @@ TEST_F(AutofillAgentTests, FillData_UpdateWithResults) {
   fake_web_state_.WasShown();
 
   // Fill form data.
-  [autofill_agent_ fillData:fields inFrame:fake_main_frame_];
+  [autofill_agent_ fillData:fields
+                    section:Section()
+                    inFrame:fake_main_frame_
+             withActionType:autofill::mojom::FormActionType::kFill];
 
   // Run queues to yield the filling results.
   web::test::WaitForBackgroundTasks();
@@ -1068,8 +999,8 @@ TEST_F(AutofillAgentTests, FillData_UnknowFieldIdInResults) {
   // Set the result returned from filling.
   std::string serializedResult;
   ASSERT_TRUE(base::JSONWriter::Write(
-      base::Value::Dict().Set(base::NumberToString(unknown_field_id.value()),
-                              base::UTF16ToUTF8(fields[0].value)),
+      base::DictValue().Set(base::NumberToString(unknown_field_id.value()),
+                            base::UTF16ToUTF8(fields[0].value)),
       &serializedResult));
   base::Value result(serializedResult);
   fake_main_frame_->AddJsResultForFunctionCall(&result, "autofill.fillForm");
@@ -1080,7 +1011,10 @@ TEST_F(AutofillAgentTests, FillData_UnknowFieldIdInResults) {
   fake_web_state_.WasShown();
 
   // Fill form data.
-  [autofill_agent_ fillData:fields inFrame:fake_main_frame_];
+  [autofill_agent_ fillData:fields
+                    section:Section()
+                    inFrame:fake_main_frame_
+             withActionType:autofill::mojom::FormActionType::kFill];
 
   // Run queues to yield the filling results.
   web::test::WaitForBackgroundTasks();
@@ -1110,8 +1044,7 @@ TEST_F(AutofillAgentTests, DidSelectSuggestion_AutocompleteEntry) {
                         formRendererID:form_id
                        fieldIdentifier:@"username-field-1"
                        fieldRendererID:field1_id
-                               frameID:base::SysUTF8ToNSString(
-                                           fake_main_frame_->GetFrameId())
+                               frameID:base::SysUTF8ToNSString(kTestFrameId)
                      completionHandler:^() {
                        completion_handler_called = YES;
                      }];
@@ -1143,7 +1076,7 @@ TEST_F(AutofillAgentTests, DidSelectSuggestion_ClearFormEntry) {
   // Set the result returned from filling.
   std::string serializedResult;
   ASSERT_TRUE(base::JSONWriter::Write(
-      base::Value::List()
+      base::ListValue()
           .Append(base::Value(base::NumberToString(field1_id.value())))
           .Append(base::Value(base::NumberToString(field2_id.value()))),
       &serializedResult));
@@ -1164,8 +1097,7 @@ TEST_F(AutofillAgentTests, DidSelectSuggestion_ClearFormEntry) {
                         formRendererID:form_id
                        fieldIdentifier:@"username-field-1"
                        fieldRendererID:field1_id
-                               frameID:base::SysUTF8ToNSString(
-                                           fake_main_frame_->GetFrameId())
+                               frameID:base::SysUTF8ToNSString(kTestFrameId)
                      completionHandler:^() {
                        completion_handler_called = YES;
                      }];
@@ -1191,4 +1123,39 @@ TEST_F(AutofillAgentTests, DidSelectSuggestion_ClearFormEntry) {
   // Check that the completion handler was called after handling the results
   // from the JS call.
   EXPECT_TRUE(completion_handler_called);
+}
+
+// Tests selecting the Undo autofill suggestion.
+TEST_F(AutofillAgentTests, DidSelectSuggestion_Undo) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kAutofillUndoIos);
+
+  // Mock the suggestion delegate that will be called by the "Undo" action
+  autofill::MockAutofillSuggestionDelegate mock_delegate;
+  EXPECT_CALL(mock_delegate,
+              DidAcceptSuggestion(
+                  ::testing::Field(&autofill::Suggestion::type,
+                                   autofill::SuggestionType::kUndoOrClear),
+                  ::testing::_));
+
+  // Show the popup to set the delegate used by didSelectSuggestion.
+  std::vector<autofill::Suggestion> suggestions;
+  suggestions.emplace_back(u"", autofill::SuggestionType::kUndoOrClear);
+  [autofill_agent_ showAutofillPopup:suggestions
+                  suggestionDelegate:mock_delegate.GetWeakPtr()];
+
+  // Select suggestion to trigger undo.
+  FormRendererId form_id(1);
+  FieldRendererId field1_id(2);
+  FormSuggestion* form_suggestion =
+      SimpleFormSuggestion(u"", autofill::SuggestionType::kUndoOrClear);
+  [autofill_agent_ didSelectSuggestion:form_suggestion
+                               atIndex:0
+                                  form:@"single-username-form"
+                        formRendererID:form_id
+                       fieldIdentifier:@"username-field-1"
+                       fieldRendererID:field1_id
+                               frameID:base::SysUTF8ToNSString(kTestFrameId)
+                     completionHandler:^(){
+                     }];
 }

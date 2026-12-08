@@ -107,8 +107,8 @@ class PageSwitcherButton : public IconButton {
   // Paints a button based on the |info|.
   void PaintButton(gfx::Canvas* canvas, PaintButtonInfo info) {
     gfx::Rect rect(GetContentsBounds());
-    SkPath path;
-    path.addCircle(rect.CenterPoint().x(), rect.CenterPoint().y(), info.radius);
+    const SkPath path = SkPath::Circle(rect.CenterPoint().x(),
+                                       rect.CenterPoint().y(), info.radius);
 
     cc::PaintFlags flags;
     flags.setAntiAlias(true);
@@ -140,7 +140,7 @@ PageSwitcher::PageSwitcher(PaginationModel* model)
       views::BoxLayout::Orientation::kVertical, gfx::Insets(),
       kVerticalButtonPadding));
 
-  AddChildView(buttons_.get());
+  AddChildViewRaw(buttons_.get());
 
   TotalPagesChanged(0, model->total_pages());
   SelectedPageChanged(-1, model->selected_page());

@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "chrome/browser/page_content_annotations/page_content_annotations_web_contents_observer.h"
+#include "components/page_content_annotations/content/page_content_annotations_web_contents_observer.h"
 
 #include <string>
 #include <utility>
@@ -10,6 +10,7 @@
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
@@ -21,6 +22,7 @@
 #include "chrome/browser/autocomplete/zero_suggest_cache_service_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/page_content_annotations/page_content_annotations_service_factory.h"
+#include "chrome/browser/page_content_annotations/page_content_extraction_service_factory.h"
 #include "chrome/browser/search_engine_choice/search_engine_choice_service_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/search_engines/template_url_service_test_util.h"
@@ -33,7 +35,7 @@
 #include "components/omnibox/browser/fake_autocomplete_provider_client.h"
 #include "components/omnibox/browser/zero_suggest_cache_service.h"
 #include "components/omnibox/browser/zero_suggest_provider.h"
-#include "components/optimization_guide/core/test_optimization_guide_model_provider.h"
+#include "components/optimization_guide/core/delivery/test_optimization_guide_model_provider.h"
 #include "components/page_content_annotations/core/page_content_annotations_features.h"
 #include "components/page_content_annotations/core/page_content_annotations_service.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_service.h"
@@ -78,6 +80,14 @@ GenerateMockRelatedSearchExtractorResults(
   return results;
 }
 
+// Generates a unique id for tab's WebContents that's sufficient for test
+// purposes.
+// TODO(crbug.com/440643544): Update if/when a usable tab ID is implemented in
+// production for all platforms.
+std::optional<int64_t> MakeTabId(content::WebContents* web_contents) {
+  return reinterpret_cast<int64_t>(web_contents);
+}
+
 }  // namespace
 
 const TemplateURLService::Initializer kTemplateURLData[] = {
@@ -97,18 +107,18 @@ class FakePageContentAnnotationsService : public PageContentAnnotationsService {
       history::HistoryService* history_service,
       ZeroSuggestCacheService* zero_suggest_cache_service,
       TemplateURLService* template_url_service)
-      : PageContentAnnotationsService(
-            "en-US",
-            "us",
-            optimization_guide_model_provider,
-            history_service,
-            template_url_service,
-            zero_suggest_cache_service,
-            nullptr,
-            base::FilePath(),
-            nullptr,
-            nullptr,
-            nullptr) {}
+      : PageContentAnnotationsService("en-US",
+                                      "us",
+                                      optimization_guide_model_provider,
+                                      history_service,
+                                      template_url_service,
+                                      zero_suggest_cache_service,
+                                      nullptr,
+                                      base::FilePath(),
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr) {}
   ~FakePageContentAnnotationsService() override = default;
 
   void Annotate(const HistoryVisit& visit) override {
@@ -209,7 +219,12 @@ class PageContentAnnotationsWebContentsObserverTest
         history::TestHistoryDatabaseParamsForPath(temp_dir_.GetPath())));
 
     PageContentAnnotationsWebContentsObserver::CreateForWebContents(
-        web_contents());
+        web_contents(),
+        *PageContentAnnotationsServiceFactory::GetForProfile(profile()),
+        PageContentExtractionServiceFactory::GetForProfile(profile()),
+        // Passing DoNothing() since fetching the page context is not required
+        // in the tests below.
+        base::DoNothing(), base::BindRepeating(&MakeTabId));
   }
 
   void TearDown() override {

@@ -6,6 +6,7 @@ package org.chromium.chrome.browser.pdf;
 
 import android.app.Activity;
 import android.net.Uri;
+import android.os.SystemClock;
 
 import androidx.annotation.VisibleForTesting;
 
@@ -19,11 +20,12 @@ import org.chromium.components.embedder_support.util.UrlConstants;
 /** Native page that displays pdf file. */
 @NullMarked
 public class PdfPage extends BasicNativePage {
-    @VisibleForTesting final PdfCoordinator mPdfCoordinator;
+    @VisibleForTesting public final PdfCoordinator mPdfCoordinator;
     private String mTitle;
     private final String mUrl;
-    private boolean mIsIncognito;
+    private final boolean mIsIncognito;
     private boolean mIsDownloadSafe;
+    private long mTransientDownloadStartTimestamp;
 
     /**
      * Create a new instance of the pdf page.
@@ -57,9 +59,13 @@ public class PdfPage extends BasicNativePage {
                         ? PdfUtils.getFileNameFromUrl(decodedUrl, defaultTitle)
                         : pdfInfo.filename;
         mUrl = url;
-        mPdfCoordinator = new PdfCoordinator(profile, activity, filepath, tabId);
+        mPdfCoordinator = new PdfCoordinator(host, profile, activity, filepath, tabId, url);
         mIsIncognito = profile.isOffTheRecord();
         initWithView(mPdfCoordinator.getView());
+        // PDF is downloading when the filepath is null.
+        if (filepath == null) {
+            mTransientDownloadStartTimestamp = SystemClock.elapsedRealtime();
+        }
     }
 
     @Override
@@ -113,6 +119,8 @@ public class PdfPage extends BasicNativePage {
     public void onDownloadComplete(String pdfFileName, String pdfFilePath, boolean isDownloadSafe) {
         mTitle = pdfFileName;
         mIsDownloadSafe = isDownloadSafe;
+        PdfUtils.recordPdfTransientDownloadTime(
+                SystemClock.elapsedRealtime() - mTransientDownloadStartTimestamp);
         // TODO(b/348701300): check if pdf should be opened inline.
         if (mIsIncognito) {
             Uri uri = PdfContentProvider.createContentUri(pdfFilePath, pdfFileName);

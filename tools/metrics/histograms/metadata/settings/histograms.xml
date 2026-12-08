@@ -22,6 +22,17 @@ chromium-metrics-reviews@google.com.
 
 <histograms>
 
+<variants name="PrefValueType">
+  <variant name="Binary" summary="binary"/>
+  <variant name="Boolean" summary="boolean"/>
+  <variant name="Dictionary" summary="dictionary"/>
+  <variant name="Double" summary="double"/>
+  <variant name="Integer" summary="integer"/>
+  <variant name="List" summary="list"/>
+  <variant name="None" summary="none"/>
+  <variant name="String" summary="string"/>
+</variants>
+
 <!-- Each profile on a client is assigned a unique bucket, see go/profile-metrics.
 Regular profiles start at bucket 1. Incognito profiles count towards the original profile. -->
 
@@ -45,6 +56,12 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 
 <!-- LINT.ThenChange(//tools/metrics/histograms/metadata/privacy/histograms.xml:Profile) -->
 
+<variants name="RegrantType">
+  <variant name="InSafetyHub" summary="Regrant in Safety Hub UI."/>
+  <variant name="OutsideSafetyHub"
+      summary="Regrant outside of Safety Hub UI (e.g. via permission prompt)."/>
+</variants>
+
 <variants name="SafetyHubDashboardModuleType">
   <variant name="AccountPasswords"/>
   <variant name="BrowserState"/>
@@ -52,6 +69,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   <variant name="NotificationReview"/>
   <variant name="RevokedPermissions"/>
   <variant name="SafeBrowsing"/>
+  <variant name="UnifiedPasswords"/>
   <variant name="UpdateCheck"/>
 </variants>
 
@@ -72,6 +90,9 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   <variant name="IdleDetection"/>
   <variant name="KeyboardLock"/>
   <variant name="LocalFonts"/>
+  <variant name="LocalNetwork"/>
+  <variant name="LocalNetworkAccess"/>
+  <variant name="LoopbackNetwork"/>
   <variant name="MidiSysEx"/>
   <variant name="MultipleDownload"/>
   <variant name="Nfc"/>
@@ -92,6 +113,21 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 
 <!-- LINT.ThenChange(//tools/metrics/histograms/metadata/permissions/histograms.xml:AllPermissionTypes) -->
 
+<variants name="TrackedPreferencesExternalValidators">
+  <variant name=".FromRegistry"
+      summary="Validation using MACs in the Windows Registry."/>
+</variants>
+
+<histogram name="Settings.AddSiteDialog.Incognito" enum="BooleanEnabled"
+    expires_after="2026-05-10">
+  <owner>fmacintosh@google.com</owner>
+  <owner>koilos@google.com</owner>
+  <summary>
+    Records whether a content setting was submitted for incognito via the add
+    site dialog. Recorded only when the incognito checkbox is available.
+  </summary>
+</histogram>
+
 <histogram name="Settings.AdvancedSpellcheck.OnStartup2" enum="BooleanEnabled"
     expires_after="2024-10-13">
   <owner>harrisonsean@chromium.org</owner>
@@ -104,18 +140,8 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
-<histogram name="Settings.AiPage.Compare.Interactions"
-    enum="SettingsAiPageCompareInteractions" expires_after="2025-08-03">
-  <owner>zalmashni@google.com</owner>
-  <owner>rainhard@chromium.org</owner>
-  <owner>chrome-browser-privacy-team@google.com</owner>
-  <summary>
-    Captures the user interaction with all elements in AI Compare settings page.
-  </summary>
-</histogram>
-
 <histogram name="Settings.AiPage.Compose.Interactions"
-    enum="SettingsAiPageComposeInteractions" expires_after="2025-06-01">
+    enum="SettingsAiPageComposeInteractions" expires_after="2026-06-21">
   <owner>zalmashni@google.com</owner>
   <owner>rainhard@chromium.org</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
@@ -125,7 +151,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.AiPage.ElementVisibility.{FeatureName}"
-    enum="BooleanVisible" expires_after="2025-08-03">
+    enum="BooleanVisible" expires_after="2026-06-21">
   <owner>zalmashni@google.com</owner>
   <owner>rainhard@chromium.org</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
@@ -144,7 +170,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.AiPage.HistorySearch.Interactions"
-    enum="SettingsAiPageHistorySearchInteractions" expires_after="2025-08-03">
+    enum="SettingsAiPageHistorySearchInteractions" expires_after="2026-08-23">
   <owner>zalmashni@google.com</owner>
   <owner>rainhard@chromium.org</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
@@ -155,7 +181,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.AiPage.Interactions"
-    enum="SettingsAiPageInteractions" expires_after="2025-08-03">
+    enum="SettingsAiPageInteractions" expires_after="2026-06-21">
   <owner>zalmashni@google.com</owner>
   <owner>rainhard@chromium.org</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
@@ -165,7 +191,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.AiPage.TabOrganization.Interactions"
-    enum="SettingsAiPageTabOrganizationInteractions" expires_after="2025-06-01">
+    enum="SettingsAiPageTabOrganizationInteractions" expires_after="2026-06-21">
   <owner>zalmashni@google.com</owner>
   <owner>rainhard@chromium.org</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
@@ -186,7 +212,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.AutocompleteSearches.OnStartup2"
-    enum="BooleanEnabled" expires_after="2025-08-24">
+    enum="BooleanEnabled" expires_after="2025-12-28">
   <owner>harrisonsean@chromium.org</owner>
   <owner>chrome-privacy-controls@google.com</owner>
   <summary>
@@ -196,7 +222,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.ClearBrowsingData.Advanced.TimePeriod"
-    enum="SettingsClearBrowsingDataTimePeriod" expires_after="2025-07-13">
+    enum="SettingsClearBrowsingDataTimePeriod" expires_after="2026-07-26">
   <owner>rainhard@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -207,7 +233,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.ClearBrowsingData.Basic.TimePeriod"
-    enum="SettingsClearBrowsingDataTimePeriod" expires_after="2025-07-13">
+    enum="SettingsClearBrowsingDataTimePeriod" expires_after="2026-05-24">
   <owner>rainhard@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -218,7 +244,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.ClearBrowsingData.OpenMyActivity"
-    enum="ClearBrowsingDataMyActivityNavigation" expires_after="2025-07-20">
+    enum="ClearBrowsingDataMyActivityNavigation" expires_after="2026-01-25">
   <owner>andzaytsev@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
   <summary>
@@ -226,21 +252,8 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
-<histogram name="Settings.Cookies.TrackingProtectionRedirect"
-    enum="BooleanRedirected" expires_after="2025-11-20">
-  <owner>mjenn@google.com</owner>
-  <owner>koilos@google.com</owner>
-  <summary>
-    Whether or not navigations to the cookies page occured because the user was
-    redirected from the deprecated tracking protections page. Records true on
-    redirect from chrome://settings/trackingProtection to
-    chrome://settings/cookies. Records false on standard navigation to
-    chrome://settings/cookies.
-  </summary>
-</histogram>
-
 <histogram name="Settings.DefaultBrowserFromSource"
-    enum="IOSDefaultBrowserSettingsPageSource" expires_after="2025-08-24">
+    enum="IOSDefaultBrowserSettingsPageSource" expires_after="2026-07-12">
   <owner>gayane@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -250,19 +263,8 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
-<histogram name="Settings.FingerprintingProtection.Enabled"
-    enum="BooleanEnabled" expires_after="2025-06-22">
-  <owner>fmacintosh@google.com</owner>
-  <owner>koilos@google.com</owner>
-  <summary>
-    Records the state of the pref that represents whether the user has chosen to
-    enable Fingerprinting Protection via the Tracking Protection settings page.
-    Logged on profile startup.
-  </summary>
-</histogram>
-
 <histogram name="Settings.FirstPartySets.State" enum="FirstPartySetsState"
-    expires_after="2025-08-24">
+    expires_after="2026-05-03">
   <owner>alimariam@google.com</owner>
   <owner>olesiamarukhno@google.com</owner>
   <owner>sauski@google.com</owner>
@@ -273,7 +275,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.FragmentAttached"
-    enum="AndroidSettingsFragmentHashes" expires_after="M140">
+    enum="AndroidSettingsFragmentHashes" expires_after="2026-08-16">
   <owner>dullweber@chromium.org</owner>
   <owner>chrome-browser-privacy@google.com</owner>
   <summary>
@@ -289,7 +291,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.GivenShowHomeButton_HomePageIsNewTabPage2"
-    enum="Boolean" expires_after="2026-01-23">
+    enum="Boolean" expires_after="2026-08-02">
   <owner>mpearson@chromium.org</owner>
   <owner>twellington@chromium.org</owner>
   <summary>
@@ -303,8 +305,20 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
+<histogram name="Settings.Homepage.HomeButtonStatus" enum="HomeButtonStatus"
+    expires_after="2026-08-16">
+  <owner>jthiesen@chromium.org</owner>
+  <owner>twellington@chromium.org</owner>
+  <owner>wenyufu@chromium.org</owner>
+  <summary>
+    The status of the home button, whether turned on or off, and by who. Is
+    affected by several homepage related policies, as well as user and
+    potentially partner actions. Recorded on deferred startup. Android only.
+  </summary>
+</histogram>
+
 <histogram name="Settings.Homepage.LocationType" enum="HomepageLocationType"
-    expires_after="2025-08-24">
+    expires_after="2026-07-05">
   <owner>bttk@chromium.org</owner>
   <owner>twellington@chromium.org</owner>
   <owner>wenyufu@chromium.org</owner>
@@ -332,7 +346,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.HoverCards.ImagePreview.Enabled"
-    enum="BooleanEnabled" expires_after="2025-06-22">
+    enum="BooleanEnabled" expires_after="2026-04-12">
   <owner>charlesmeng@chromium.org</owner>
   <owner>estalin@chromium.org</owner>
   <summary>
@@ -341,14 +355,15 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
-<histogram name="Settings.IpProtection.Enabled" enum="BooleanEnabled"
-    expires_after="2025-08-24">
-  <owner>fmacintosh@google.com</owner>
-  <owner>koilos@google.com</owner>
+<histogram name="Settings.NonSettingsFragmentAttached"
+    enum="AndroidSettingsFragmentHashes" expires_after="2026-04-25">
+  <owner>hidehiko@chromium.org</owner>
+  <owner>nya@chromium.org</owner>
   <summary>
-    Records the state of the pref that represents whether the user has chosen to
-    enable IP Protection via the Tracking Protection settings page. Logged on
-    profile startup.
+    Records the classname of a Fragment when it is attached to a
+    SettingsActivity but not implements SettingsFragment interface. The name is
+    hashed using String.hashCode. All fragment attached to SettingsActivity
+    should implement SettingsFragment and this helps to identify missing ones.
   </summary>
 </histogram>
 
@@ -362,7 +377,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.OverscrollHistoryNavigation.Enabled"
-    enum="BooleanEnabled" expires_after="2025-07-13">
+    enum="BooleanEnabled" expires_after="2025-11-16">
   <owner>charlesmeng@chromium.org</owner>
   <owner>estalin@chromium.org</owner>
   <summary>
@@ -375,18 +390,21 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.PinUnlockSetup" enum="LockScreenProgress"
-    expires_after="2025-06-29">
+    expires_after="2026-11-25">
   <owner>antrim@chromium.org</owner>
   <owner>teresachow@google.com</owner>
   <owner>cros-lurs@google.com</owner>
   <summary>
     The users progress through the pin unlock setup wizard. Each type
     corresponds to the user completing a different stage of the setup wizard.
+
+    Warning: this histogram was expired from 2025-08-31 to 2025-11-25; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="Settings.PreloadStatus.OnStartup3" enum="PreloadPagesState"
-    expires_after="2025-08-24">
+    expires_after="2026-07-05">
   <owner>rainhard@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -398,7 +416,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.PrivacyElementInteractions"
-    enum="SettingsPrivacyElementInteractions" expires_after="2025-08-24">
+    enum="SettingsPrivacyElementInteractions" expires_after="2026-07-05">
   <owner>harrisonsean@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
   <owner>sauski@chromium.org</owner>
@@ -409,7 +427,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.PrivacyGuide.EntryExit"
-    enum="SettingsPrivacyGuideInteractions" expires_after="2025-08-24">
+    enum="SettingsPrivacyGuideInteractions" expires_after="2026-05-03">
   <owner>harrisonsean@chromium.org</owner>
   <owner>rainhard@chromium.org</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -420,7 +438,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.PrivacyGuide.FlowLength" units="steps"
-    expires_after="2025-06-22">
+    expires_after="2026-05-03">
   <owner>rainhard@chromium.org</owner>
   <owner>aisulu@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -432,7 +450,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.PrivacyGuide.NextNavigation"
-    enum="SettingsPrivacyGuideInteractions" expires_after="2025-08-24">
+    enum="SettingsPrivacyGuideInteractions" expires_after="2026-05-03">
   <owner>harrisonsean@chromium.org</owner>
   <owner>rainhard@chromium.org</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -442,7 +460,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.PrivacyGuide.SettingsStates"
-    enum="SettingsPrivacyGuideSettingsStates" expires_after="2025-06-22">
+    enum="SettingsPrivacyGuideSettingsStates" expires_after="2026-05-03">
   <owner>harrisonsean@chromium.org</owner>
   <owner>rainhard@chromium.org</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -455,7 +473,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 
 <histogram name="Settings.PrivacyGuide.StepsEligibleAndReached"
     enum="SettingsPrivacyGuideStepsEligibleAndReached"
-    expires_after="2025-08-24">
+    expires_after="2026-05-03">
   <owner>rainhard@chromium.org</owner>
   <owner>aisulu@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -467,7 +485,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.PrivacySandbox.AdMeasurement.Enabled"
-    enum="BooleanEnabled" expires_after="2025-08-03">
+    enum="BooleanEnabled" expires_after="2026-07-12">
   <owner>boujane@google.com</owner>
   <owner>koilos@google.com</owner>
   <summary>
@@ -476,8 +494,18 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
+<histogram name="Settings.PrivacySandbox.AdMeasurement.EnabledForProfile"
+    enum="SettingsPrivacySandboxProfileEnabledState" expires_after="2026-05-07">
+  <owner>boujane@google.com</owner>
+  <owner>koilos@google.com</owner>
+  <summary>
+    Records the startup state of the ad measurement API on a Profile for Privacy
+    Sandbox GA M1. This is recorded during the profile start up.
+  </summary>
+</histogram>
+
 <histogram name="Settings.PrivacySandbox.ConsentCheckIsMismatched"
-    enum="Boolean" expires_after="2025-05-04">
+    enum="Boolean" expires_after="2026-05-07">
   <owner>boujane@google.com</owner>
   <owner>koilos@google.com</owner>
   <summary>
@@ -486,32 +514,8 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
-<histogram name="Settings.PrivacySandbox.DialogDisplayHost"
-    enum="SettingsPrivacySandboxDialogDisplayHostHash"
-    expires_after="2024-09-01">
-  <owner>boujane@google.com</owner>
-  <owner>koilos@google.com</owner>
-  <summary>
-    Records the host portion of the URL of the tab that the Privacy Sandbox
-    dialog was displayed over. As the Privacy Sandbox dialog is only shown over
-    chrome:// URLs (or about:blank), and we only record the host portion, this
-    will never include the user's browsing information (which may be present in
-    query parameters of chrome:// urls).
-  </summary>
-</histogram>
-
-<histogram name="Settings.PrivacySandbox.DialogLoadTime" units="ms"
-    expires_after="2024-09-01">
-  <owner>boujane@google.com</owner>
-  <owner>koilos@google.com</owner>
-  <summary>
-    Records the load time of the Privacy Sandbox Dialog. The load time is the
-    time between the dialog view created and HTML loaded (DOMContentLoaded).
-  </summary>
-</histogram>
-
 <histogram name="Settings.PrivacySandbox.Fledge.Enabled" enum="BooleanEnabled"
-    expires_after="2025-08-03">
+    expires_after="2026-07-12">
   <owner>boujane@google.com</owner>
   <owner>koilos@google.com</owner>
   <summary>
@@ -520,8 +524,18 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
+<histogram name="Settings.PrivacySandbox.Fledge.EnabledForProfile"
+    enum="SettingsPrivacySandboxProfileEnabledState" expires_after="2026-05-07">
+  <owner>boujane@google.com</owner>
+  <owner>koilos@google.com</owner>
+  <summary>
+    Records the startup state of the fledge API on a Profile for Privacy Sandbox
+    GA M1. This is recorded during the profile start up.
+  </summary>
+</histogram>
+
 <histogram name="Settings.PrivacySandbox.NoticeCheckIsMismatched"
-    enum="Boolean" expires_after="2025-07-06">
+    enum="Boolean" expires_after="2026-05-07">
   <owner>boujane@google.com</owner>
   <owner>koilos@google.com</owner>
   <summary>
@@ -545,25 +559,8 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
-<histogram name="Settings.PrivacySandbox.PromptHelperEvent"
-    enum="SettingsPrivacySandboxPromptHelperEvent" expires_after="2025-11-03">
-  <owner>boujane@google.com</owner>
-  <owner>koilos@google.com</owner>
-  <summary>
-    Records each event that occurs when the Privacy Sandbox prompt helper is
-    attempting to find a suitable location to show any pending Privacy Sandbox
-    prompt.
-
-    The helper is only created and attached to the tab when a prompt is
-    required, and so these metrics are only recorded when a prompt is required.
-    Value 1 is recorded on navigations that occur while the helper still exists,
-    but after the prompt has been shown (as the tab that created the helper can
-    outlive the prompt)
-  </summary>
-</histogram>
-
 <histogram name="Settings.PrivacySandbox.PromptStartupState"
-    enum="SettingsPrivacySandboxPromptStartupState" expires_after="2025-07-13">
+    enum="SettingsPrivacySandboxPromptStartupState" expires_after="2026-07-12">
   <owner>boujane@google.com</owner>
   <owner>koilos@google.com</owner>
   <summary>
@@ -573,7 +570,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.PrivacySandbox.RestrictedNoticeCheckIsMismatched"
-    enum="Boolean" expires_after="2025-04-13">
+    enum="Boolean" expires_after="2026-07-12">
   <owner>boujane@google.com</owner>
   <owner>koilos@google.com</owner>
   <summary>
@@ -582,17 +579,8 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
-<histogram name="Settings.PrivacySandbox.StartupState"
-    enum="SettingsPrivacySandboxStartupStates" expires_after="2024-09-01">
-  <owner>boujane@google.com</owner>
-  <owner>koilos@google.com</owner>
-  <summary>
-    Records the startup state of user prefs controlling Privacy Sandbox.
-  </summary>
-</histogram>
-
 <histogram name="Settings.PrivacySandbox.Topics.Enabled" enum="BooleanEnabled"
-    expires_after="2025-07-13">
+    expires_after="2026-07-12">
   <owner>boujane@google.com</owner>
   <owner>koilos@google.com</owner>
   <summary>
@@ -601,8 +589,18 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
+<histogram name="Settings.PrivacySandbox.Topics.EnabledForProfile"
+    enum="SettingsPrivacySandboxProfileEnabledState" expires_after="2026-05-07">
+  <owner>boujane@google.com</owner>
+  <owner>koilos@google.com</owner>
+  <summary>
+    Records the startup state of the topics API on a Profile for Privacy Sandbox
+    GA M1. This is recorded during the profile start up.
+  </summary>
+</histogram>
+
 <histogram name="Settings.PrivacySandbox.{Profile}.PromptStartupState"
-    enum="SettingsPrivacySandboxPromptStartupState" expires_after="2025-11-11">
+    enum="SettingsPrivacySandboxPromptStartupState" expires_after="2026-05-07">
   <owner>boujane@google.com</owner>
   <owner>koilos@google.com</owner>
   <summary>
@@ -613,7 +611,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyCheck.Interactions"
-    enum="SettingsSafetyCheckInteractions" expires_after="2025-07-13">
+    enum="SettingsSafetyCheckInteractions" expires_after="2026-07-26">
   <owner>rainhard@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
   <owner>anaudrey@chromium.org</owner>
@@ -625,7 +623,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyCheck.PasswordsResult2"
-    enum="SafetyCheckPasswordsStatus" expires_after="2025-08-24">
+    enum="SafetyCheckPasswordsStatus" expires_after="2026-05-03">
   <owner>rainhard@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
   <summary>
@@ -644,7 +642,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyCheck.UnusedSitePermissionsAllowAgainDays"
-    units="days" expires_after="2025-07-13">
+    units="days" expires_after="2025-11-16">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
   <summary>
@@ -657,7 +655,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyCheck.UnusedSitePermissionsMigrationFail"
-    units="type" expires_after="2025-08-10">
+    units="type" expires_after="2025-12-14">
   <owner>alimariam@google.com</owner>
   <owner>sideyilmaz@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
@@ -671,7 +669,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 
 <histogram name="Settings.SafetyCheck.UnusedSitePermissionsModuleInteractions"
     enum="SafetyCheckUnusedSitePermissionsModuleInteractions"
-    expires_after="2025-07-06">
+    expires_after="2026-07-19">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
   <summary>
@@ -683,7 +681,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 
 <histogram
     name="Settings.SafetyCheck.UnusedSitePermissionsRegrantDays{SourceUI}.All"
-    units="days" expires_after="2025-03-01">
+    units="days" expires_after="2026-07-27">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>tov@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
@@ -702,7 +700,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 
 <histogram
     name="Settings.SafetyCheck.UnusedSitePermissionsRegrantDays{SourceUI}.{PermissionType}"
-    units="days" expires_after="2025-03-01">
+    units="days" expires_after="2026-07-27">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>tov@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
@@ -729,7 +727,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 
 <histogram
     name="Settings.SafetyHub.AbusiveNotificationPermissionRevocation.BlocklistCheckCount"
-    units="checks" expires_after="2025-09-13">
+    units="checks" expires_after="2026-07-26">
   <owner>skrakowi@chromium.org</owner>
   <owner>chrome-counter-abuse-alerts@google.com</owner>
   <summary>
@@ -742,7 +740,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 <histogram
     name="Settings.SafetyHub.AbusiveNotificationPermissionRevocation.Interactions"
     enum="SafetyCheckUnusedSitePermissionsModuleInteractions"
-    expires_after="2025-08-10">
+    expires_after="2026-08-30">
   <owner>skrakowi@chromium.org</owner>
   <owner>chrome-counter-abuse-alerts@google.com</owner>
   <summary>
@@ -753,9 +751,32 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
+<histogram
+    name="Settings.SafetyHub.AbusiveNotificationPermissionRevocation.{NotificationRevocationSource}.{RevokedStatus}.PermissionChanged"
+    enum="ContentSetting" expires_after="2026-07-12">
+  <owner>skrakowi@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    Recorded when the user changes notification permission outside of Safety Hub
+    for sites previously {RevokedStatus} due to abusive notification with reason
+    {NotificationRevocationSource}.
+
+    This detects occurrence of false positive abusive auto-revocations.
+  </summary>
+  <token key="RevokedStatus">
+    <variant name="Ignored"/>
+    <variant name="Revoked"/>
+  </token>
+  <token key="NotificationRevocationSource">
+    <variant name="ManualSafeBrowsingRevocation"/>
+    <variant name="SocialEngineeringBlocklist"/>
+    <variant name="SuspiciousContentAutoRevocation"/>
+    <variant name="Unknown"/>
+  </token>
+</histogram>
+
 <histogram name="Settings.SafetyHub.AutorevokeUnusedSitePermissions.Changed"
-    enum="BooleanEnabled" expires_after="2025-08-10">
-  <owner>rubindl@google.com</owner>
+    enum="BooleanEnabled" expires_after="2026-08-30">
   <owner>zalmashni@google.com</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
   <summary>
@@ -767,7 +788,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 
 <histogram
     name="Settings.SafetyHub.AutorevokeUnusedSitePermissions.StateOnStartup"
-    enum="BooleanEnabled" expires_after="2025-08-24">
+    enum="BooleanEnabled" expires_after="2026-07-05">
   <owner>fsenra@google.com</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
   <summary>
@@ -778,8 +799,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.Dashboard.Interactions"
-    enum="SafetyHubDashboardInteractions" expires_after="2025-08-10">
-  <owner>rubindl@google.com</owner>
+    enum="SafetyHubDashboardInteractions" expires_after="2026-06-28">
   <owner>zalmashni@google.com</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
   <summary>
@@ -790,7 +810,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.DashboardWarning"
-    enum="SafetyHubModuleType" expires_after="2025-03-01">
+    enum="SafetyHubModuleType" expires_after="2026-07-26">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>chrome-privacy-controls@google.com</owner>
   <summary>
@@ -799,8 +819,292 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.DailyDistribution.{RevocationState}.SiteEngagement"
+    units="EngagementScore" expires_after="2026-08-26">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Records the site engagement for revoked disruptive notification sites.
+    Recorded on every run of the disruptive notification sites Safety Hub check.
+  </summary>
+  <token key="RevocationState">
+    <variant name="Acknowledged"/>
+    <variant name="Proposed"/>
+    <variant name="Regranted"/>
+    <variant name="Revoked"/>
+  </token>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.DailyDistribution.{RevocationState}.SiteEngagement{SiteEngagement}.DaysSinceRevocation"
+    units="days" expires_after="2026-07-05">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Records the number of days since revocation for revoked disruptive
+    notification sites, and their current state and site engagement. Recorded on
+    every run of the disruptive notification sites Safety Hub check. For
+    proposed revocation, days are computed since the proposal.
+  </summary>
+  <token key="RevocationState">
+    <variant name="Acknowledged"/>
+    <variant name="Proposed"/>
+    <variant name="Regranted"/>
+    <variant name="Revoked"/>
+  </token>
+  <token key="SiteEngagement">
+    <variant name="0"/>
+    <variant name="1"/>
+    <variant name="2"/>
+    <variant name="3"/>
+    <variant name="4"/>
+    <variant name="5"/>
+    <variant name="6-7"/>
+    <variant name="8-10"/>
+    <variant name="11-15"/>
+    <variant name="&gt;15"/>
+  </token>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.FalsePositive.DailyAverageVolume"
+    units="count" expires_after="2026-05-03">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks the distribution of the average daily notification volume for
+    detected false positive sites that were previously marked for revocation of
+    disruptive notifications.
+
+    The metric is only reported if all false positive conditions are satified
+    (the interaction happened within min, max days since the revocation, site
+    engagement score has increased by min delta).
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.FalsePositive.DaysSinceProposedRevocation"
+    units="count" expires_after="2026-07-05">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks the distribution of the days since proposed revocation for detected
+    false positive sites that were previously marked for revocation of
+    disruptive notifications.
+
+    The metric is only reported if all false positive conditions are satified
+    (the interaction happened within min, max days since the revocation, site
+    engagement score has increased by min delta).
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.FalsePositive.NotificationClickCount"
+    units="count" expires_after="2026-08-26">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks the distribution of the number of notification clicks that occured
+    during the cooldown period for detected false positive sites that were
+    previously marked for revocation of disruptive notifications.
+
+    The metric is only reported if all false positive conditions are satified
+    (the interaction happened within min, max days since the revocation, site
+    engagement score has increased by min delta).
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.FalsePositive.PageVisitCount"
+    units="count" expires_after="2026-05-03">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks the distribution of the number of page visits that occured during the
+    cooldown period for detected false positive sites that were previously
+    marked for revocation of disruptive notifications.
+
+    The metric is only reported if all false positive conditions are satified
+    (the interaction happened within min, max days since the revocation, site
+    engagement score has increased by min delta).
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.FalsePositive.SiteEngagement"
+    units="EngagementScore" expires_after="2026-05-03">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks the distribution of the site engagement score for detected false
+    positive sites that were previously marked for revocation of disruptive
+    notifications.
+
+    The metric is only reported if all false positive conditions are satified
+    (the interaction happened within min, max days since the revocation, site
+    engagement score has increased by min delta).
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.HasReportedMetricsBeforeRevocation"
+    units="count" expires_after="2026-05-03">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks how often a disruptive notification is revoked without reporting a
+    proposed disruptive notification UKM beforehand. The UKM can only be
+    reported on a notification interaction or a page visit. The revocation is
+    delayed to report the proposed metric when a notification is shown. After
+    the cooldown runs out, the revocation will happen even without reporting
+    metrics.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.NotDisruptiveAnymore.DaysSinceProposedRevocation"
+    units="count" expires_after="2026-08-26">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks the distribution of the days since proposed revocation for sites that
+    were previously marked for revocation of disruptive notifications but are
+    not classified as disruptive anymore (due to site engagement score increase
+    or decline in the daily average notification count).
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.NotDisruptiveAnymore.NotificationCountDecreased"
+    units="count" expires_after="2026-08-26">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks the distribution of the new daily average notification count (over
+    the last 7 days) for sites that were previously marked for revocation of
+    disruptive notifications but are not classified as disruptive anymore, due
+    to the notification count decrease.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.NotDisruptiveAnymore.SiteEngagementIncreased"
+    units="count" expires_after="2026-07-05">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks the distribution of the new site engagement score for sites that were
+    previously marked for revocation of disruptive notifications but are not
+    classified as disruptive anymore, due to the site engagement score increase.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.Proposed.NotificationCount"
+    units="count" expires_after="2026-07-05">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks the distribution of the average daily notification count for proposed
+    revocation of disruptive notifications.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.RevocationResult"
+    enum="DisruptiveNotificationRevocationResult" expires_after="2026-08-26">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks results of the disruptive notification feature. Recorded every time
+    the safety hub check runs (once a day). The metric is recorded per each
+    notification content setting. It indicates whether the notification should
+    be revoked, or the reason why it shouldn't be revoked.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.Revoke.DaysSinceProposedRevocation"
+    units="count" expires_after="2026-08-26">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks how many days has passed since a disruptive notification revocation
+    was proposed to when it was actually revoked. The delay is caused by waiting
+    for metrics to be reported when a notification for a site is shown.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.RevokedWebsitesCount"
+    units="count" expires_after="2026-07-05">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Records the number of revoked disruptive notification sites per a Safety Hub
+    run. Note that this are actually proposed revocations, which will
+    potentially become effective only in successive runs.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.UserRegrant.{RegrantType}.DaysSinceProposedRevocation"
+    units="days" expires_after="2026-07-05">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Recorded when users regrant notification permissions after a disruptive
+    notification revocation. Measures how many days passed since the proposed
+    revocation.
+  </summary>
+  <token key="RegrantType" variants="RegrantType"/>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.UserRegrant.{RegrantType}.NewSiteEngagement"
+    units="days" expires_after="2026-05-03">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Recorded when users regrant notification permissions after a disruptive
+    notification revocation. Measures how many days passed since the proposed
+    revocation.
+  </summary>
+  <token key="RegrantType" variants="RegrantType"/>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.UserRegrant.{RegrantType}.PreviousNotificationCount"
+    units="count" expires_after="2026-07-05">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Recorded when users regrant notification permissions after a disruptive
+    notification revocation. Reports the average daily notification count when
+    the revocation was proposed.
+  </summary>
+  <token key="RegrantType" variants="RegrantType"/>
+</histogram>
+
+<histogram
+    name="Settings.SafetyHub.DisruptiveNotificationRevocations.{RevocationState}.FalsePositiveInteraction"
+    enum="DisruptiveNotificationFalsePositiveReason" expires_after="2026-07-05">
+  <owner>olesiamarukhnno@google.com</owner>
+  <owner>antoniosartori@chromium.org</owner>
+  <summary>
+    Tracks the distribution of the interactions with sites that were previously
+    marked for revocation of disruptive notifications. The metric is reported
+    when the interaction with the site occurs.
+  </summary>
+  <token key="RevocationState">
+    <variant name="Proposed"/>
+    <variant name="Revoked"/>
+  </token>
+</histogram>
+
 <histogram name="Settings.SafetyHub.EntryPointImpression"
-    enum="SafetyHubEntryPoint" expires_after="2025-07-27">
+    enum="SafetyHubEntryPoint" expires_after="2026-08-09">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>tov@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
@@ -810,7 +1114,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.EntryPointInteraction"
-    enum="SafetyHubEntryPoint" expires_after="2025-07-27">
+    enum="SafetyHubEntryPoint" expires_after="2026-06-07">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>tov@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
@@ -822,8 +1126,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.ExternalInteractions"
-    enum="SafetyHubExternalInteractions" expires_after="2025-08-10">
-  <owner>rubindl@google.com</owner>
+    enum="SafetyHubExternalInteractions" expires_after="2026-06-28">
   <owner>zalmashni@google.com</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
   <summary>
@@ -833,7 +1136,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.HasDashboardShowAnyWarning"
-    enum="BooleanVisible" expires_after="2025-05-25">
+    enum="BooleanVisible" expires_after="2026-06-21">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>chrome-privacy-controls@google.com</owner>
   <summary>
@@ -843,7 +1146,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.Impression" enum="SafetyHubSurfaces"
-    expires_after="2025-03-01">
+    expires_after="2026-07-27">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>tov@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
@@ -854,7 +1157,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.Interaction" enum="SafetyHubSurfaces"
-    expires_after="2025-07-27">
+    expires_after="2026-08-09">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>tov@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
@@ -865,17 +1168,18 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.MagicStack.StateOnStartup"
-    enum="BooleanEnabled" expires_after="2025-08-24">
+    enum="BooleanEnabled" expires_after="2026-04-05">
   <owner>fsenra@google.com</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
   <summary>
-    Captures whether the Safety Hub Magic Stack module is enabled. Recorded when
-    the SafetyHubMagicStackBuilder is created on browser start up. Android-only.
+    Captures the user preference for whether the Safety Hub Magic Stack module
+    is enabled. Recorded when the SafetyHubMagicStackBuilder is created on
+    browser start up. Android-only.
   </summary>
 </histogram>
 
 <histogram name="Settings.SafetyHub.MenuNotificationClicked"
-    enum="SafetyHubModuleType" expires_after="2025-07-27">
+    enum="SafetyHubModuleType" expires_after="2026-06-07">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>tov@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
@@ -886,7 +1190,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.MenuNotificationImpression"
-    enum="SafetyHubModuleType" expires_after="2025-07-27">
+    enum="SafetyHubModuleType" expires_after="2026-06-07">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>tov@chromium.org</owner>
   <owner>msramek@chromium.org</owner>
@@ -898,7 +1202,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 
 <histogram name="Settings.SafetyHub.NotificationPermissionsModule.Interactions"
     enum="SafetyCheckNotificationsModuleInteractions"
-    expires_after="2025-08-24">
+    expires_after="2026-07-05">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>aisulu@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -910,7 +1214,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.NotificationPermissionsModule.ListCount"
-    units="suggestions" expires_after="2025-08-24">
+    units="suggestions" expires_after="2026-07-05">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>aisulu@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -921,7 +1225,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.PasswordsCard.StatusOnClick"
-    enum="SafetyHubCardState" expires_after="2025-06-29">
+    enum="SafetyHubCardState" expires_after="2026-08-31">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>aisulu@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -932,7 +1236,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.SafeBrowsingCard.StatusOnClick"
-    enum="SafetyHubCardState" expires_after="2025-06-29">
+    enum="SafetyHubCardState" expires_after="2026-08-31">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>aisulu@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -944,7 +1248,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.UnusedSitePermissionsModule.AutoRevoked2"
-    enum="ContentType" expires_after="2025-03-01">
+    enum="ContentType" expires_after="2026-07-27">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>aisulu@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -958,7 +1262,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 
 <histogram name="Settings.SafetyHub.UnusedSitePermissionsModule.Interactions"
     enum="SafetyCheckUnusedSitePermissionsModuleInteractions"
-    expires_after="2025-08-24">
+    expires_after="2026-07-05">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>aisulu@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -970,7 +1274,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.UnusedSitePermissionsModule.ListCount"
-    units="suggestions" expires_after="2025-08-24">
+    units="suggestions" expires_after="2026-07-05">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>aisulu@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -981,7 +1285,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.VersionCard.StatusOnClick"
-    enum="SafetyHubCardState" expires_after="2025-07-06">
+    enum="SafetyHubCardState" expires_after="2026-08-31">
   <owner>sideyilmaz@chromium.org</owner>
   <owner>aisulu@google.com</owner>
   <owner>chrome-privacy-controls@google.com</owner>
@@ -992,8 +1296,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.SafetyHub.{ModuleType}.{LifecycleEvent}"
-    enum="SafetyHubModuleState" expires_after="2025-08-10">
-  <owner>rubindl@google.com</owner>
+    enum="SafetyHubModuleState" expires_after="2026-08-30">
   <owner>zalmashni@google.com</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
   <summary>
@@ -1003,8 +1306,19 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   <token key="LifecycleEvent" variants="SafetyHubLifecycleEvent"/>
 </histogram>
 
+<histogram name="Settings.SearchEngines.GoogleIconMismatches" enum="Boolean"
+    expires_after="2027-01-15">
+  <owner>alsan@chromium.org</owner>
+  <owner>chrome-desktop-ui-waterloo@google.com</owner>
+  <summary>
+    Records the number of times a Google Search icon was loaded for a non-Google
+    search engine on the settings page. The boolean value indicates whether the
+    search engine is the current default.
+  </summary>
+</histogram>
+
 <histogram name="Settings.SearchEngines.Interactions"
-    enum="SettingsSearchEnginesInteractions" expires_after="2025-07-13">
+    enum="SettingsSearchEnginesInteractions" expires_after="2026-07-26">
   <owner>yoangela@chromium.org</owner>
   <owner>chrome-omnibox-team@google.com</owner>
   <summary>
@@ -1013,17 +1327,29 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
-<histogram name="Settings.ShowHomeButton2" enum="BooleanEnabled"
-    expires_after="2025-03-09">
-  <owner>mpearson@chromium.org</owner>
-  <owner>twellington@chromium.org</owner>
+<histogram name="Settings.SessionDuration" units="ms"
+    expires_after="2026-08-23">
+  <owner>adelm@google.com</owner>
+  <owner>jinsukkim@chromium.org</owner>
   <summary>
-    Whether or not the home button is enabled in user preferences when a regular
-    profile is loaded.
+    The amount of time in ms the user spent in the Settings menu. Recorded when
+    user quits Settings Activity. A session lasts across the activities being
+    exited and re-created due to configuration change or memory pressure, till
+    the user actually quits the Settings. Only the Activity started for the main
+    settings is considered, and those starting sub-settings are ignored. Android
+    only.
+  </summary>
+</histogram>
 
-    To be explicit: not logged when an Incognito profile is opened because that
-    inherits the settings from its parent profile. As such, it's not necessary
-    to log the Incognito profile's settings.
+<histogram name="Settings.SessionDuration.SearchCompleted" units="ms"
+    expires_after="2026-08-23">
+  <owner>adelm@google.com</owner>
+  <owner>jinsukkim@chromium.org</owner>
+  <summary>
+    The duration of the Settings session in ms where the user completed the
+    critical user journey for search i.e. performed search, and then clicked one
+    of the search results. Recorded when the user quits the Settings activity
+    started for the main settings. Android only.
   </summary>
 </histogram>
 
@@ -1038,7 +1364,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.StartupPageEngineTypes2"
-    enum="OmniboxSearchEngineType" expires_after="2025-06-30">
+    enum="OmniboxSearchEngineType" expires_after="2026-05-10">
   <owner>mpearson@chromium.org</owner>
   <owner>csharp@chromium.org</owner>
   <summary>
@@ -1055,7 +1381,7 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
 </histogram>
 
 <histogram name="Settings.StartupPageLoadSettings2" enum="SessionStartupPref"
-    expires_after="2025-08-10">
+    expires_after="2026-08-30">
   <owner>mpearson@chromium.org</owner>
   <owner>tiborg@chromium.org</owner>
   <owner>chrome-desktop-ntp@google.com</owner>
@@ -1077,8 +1403,31 @@ Regular profiles start at bucket 1. Incognito profiles count towards the origina
   </summary>
 </histogram>
 
-<histogram name="Settings.TrackedPreferenceChanged" enum="TrackedPreference"
-    expires_after="2026-01-06">
+<histogram name="Settings.TrackedPreferenceChangedEncrypted"
+    enum="TrackedPreference" expires_after="2026-07-05">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The id of a tracked preference whose value has been changed since the last
+    time Chrome set it. This histogram is emitted after a validation check using
+    the encrypted hash stored in the JSON pref files.
+  </summary>
+</histogram>
+
+<histogram name="Settings.TrackedPreferenceChangedViaHmacFallback"
+    enum="TrackedPreference" expires_after="2026-07-05">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The id of a tracked preference whose value has been changed since the last
+    time Chrome set it. Only emitted if the encrypted hash verification is not
+    available causing the verification to fallback to HMAC-based verification.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.TrackedPreferenceChanged{TrackedPreferencesExternalValidators}"
+    enum="TrackedPreference" expires_after="2026-08-09">
 <!-- Note to owner: This histogram can be renewed 1 full year if it is still
 useful for Chirp alerts (go/crca-alerts). -->
 
@@ -1088,31 +1437,59 @@ useful for Chirp alerts (go/crca-alerts). -->
     The id of a tracked preference whose value has been changed since the last
     time Chrome set it. Without a suffix, this histogram stands for preference
     validation using MACs in the JSON pref files.
+    {TrackedPreferencesExternalValidators}
+  </summary>
+  <token key="TrackedPreferencesExternalValidators"
+      variants="TrackedPreferencesExternalValidators">
+    <variant name=""/>
+  </token>
+</histogram>
+
+<histogram name="Settings.TrackedPreferenceClearedEncrypted"
+    enum="TrackedPreference" expires_after="2026-07-05">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The id of a tracked preference whose value has been cleared since the last
+    time Chrome set it. This histogram is emitted after a validation check using
+    the encrypted hash stored in the JSON pref files.
   </summary>
 </histogram>
 
-<histogram name="Settings.TrackedPreferenceCleared" enum="TrackedPreference"
-    expires_after="2022-12-22">
-  <expired_intentionally>
-    Kept as test chrome/browser/prefs/tracked/pref_hash_browsertest.cc depends
-    on this histogram.
-  </expired_intentionally>
-  <owner>drubery@chromium.org</owner>
+<histogram name="Settings.TrackedPreferenceClearedViaHmacFallback"
+    enum="TrackedPreference" expires_after="2026-07-05">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The id of a tracked preference whose value has been cleared since the last
+    time Chrome set it. Only emitted if the encrypted hash verification is not
+    available causing the verification to fallback to HMAC-based verification.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.TrackedPreferenceCleared{TrackedPreferencesExternalValidators}"
+    enum="TrackedPreference" expires_after="2026-08-09">
+  <owner>anunoy@chromium.org</owner>
   <owner>junhao.huang@microsoft.com</owner>
   <summary>
     The id of a tracked preference whose value has been cleared since the last
     time Chrome set it. Without a suffix, this histogram stands for preference
     validation using MACs in the JSON pref files.
+
+    Warning: This histogram was expired from 2022-12 to 2025-03; data may be
+    missing. {TrackedPreferencesExternalValidators}
   </summary>
+  <token key="TrackedPreferencesExternalValidators"
+      variants="TrackedPreferencesExternalValidators">
+    <variant name=""/>
+  </token>
 </histogram>
 
-<histogram name="Settings.TrackedPreferenceInitialized"
-    enum="TrackedPreference" expires_after="2022-12-22">
-  <expired_intentionally>
-    Kept as test chrome/browser/prefs/tracked/pref_hash_browsertest.cc depends
-    on this histogram.
-  </expired_intentionally>
-  <owner>drubery@chromium.org</owner>
+<histogram
+    name="Settings.TrackedPreferenceInitialized{TrackedPreferencesExternalValidators}"
+    enum="TrackedPreference" expires_after="2026-06-07">
+  <owner>anunoy@chromium.org</owner>
   <owner>junhao.huang@microsoft.com</owner>
   <summary>
     The id of a tracked preference whose last value isn't known. We may be just
@@ -1120,82 +1497,163 @@ useful for Chirp alerts (go/crca-alerts). -->
     outside of Chrome. This should only happen once per pref per profile.
     Without a suffix, this histogram stands for preference validation using MACs
     in the JSON pref files.
+
+    Warning: This histogram was expired from 2022-12 to 2025-03; data may be
+    missing. {TrackedPreferencesExternalValidators}
   </summary>
+  <token key="TrackedPreferencesExternalValidators"
+      variants="TrackedPreferencesExternalValidators">
+    <variant name=""/>
+  </token>
 </histogram>
 
-<histogram name="Settings.TrackedPreferenceMigratedLegacyDeviceId"
-    enum="TrackedPreference" expires_after="2022-12-22">
-  <expired_intentionally>
-    Kept as test chrome/browser/prefs/tracked/pref_hash_browsertest.cc depends
-    on this histogram.
-  </expired_intentionally>
-  <owner>drubery@chromium.org</owner>
-  <owner>junhao.huang@microsoft.com</owner>
-  <summary>
-    The id of a tracked preference whose value has not changed since the last
-    time Chrome set it, but which was last set using a legacy device ID. Each
-    user should report this at most once per preference id and immediately be
-    migrated to the latest hashing model. Without a suffix, this histogram
-    stands for preference validation using MACs in the JSON pref files.
-  </summary>
-</histogram>
-
-<histogram name="Settings.TrackedPreferenceNullInitialized"
-    enum="TrackedPreference" expires_after="2022-12-22">
-  <expired_intentionally>
-    Kept as test chrome/browser/prefs/tracked/pref_hash_browsertest.cc depends
-    on this histogram.
-  </expired_intentionally>
-  <owner>drubery@chromium.org</owner>
+<histogram
+    name="Settings.TrackedPreferenceNullInitialized{TrackedPreferencesExternalValidators}"
+    enum="TrackedPreference" expires_after="2026-04-05">
+  <owner>anunoy@chromium.org</owner>
   <owner>junhao.huang@microsoft.com</owner>
   <summary>
     The id of a tracked preference which was initialized despite the absence of
     a MAC as its value was NULL. Without a suffix, this histogram stands for
     preference validation using MACs in the JSON pref files.
+
+    Warning: This histogram was expired from 2022-12 to 2025-03; data may be
+    missing. {TrackedPreferencesExternalValidators}
   </summary>
+  <token key="TrackedPreferencesExternalValidators"
+      variants="TrackedPreferencesExternalValidators">
+    <variant name=""/>
+  </token>
 </histogram>
 
 <histogram name="Settings.TrackedPreferenceReset" enum="TrackedPreference"
-    expires_after="2025-08-24">
+    expires_after="2026-08-09">
   <owner>anunoy@chromium.org</owner>
   <owner>junhao.huang@microsoft.com</owner>
   <summary>The id of a tracked preference which was reset by Chrome.</summary>
 </histogram>
 
-<histogram name="Settings.TrackedPreferenceTrustedInitialized"
-    enum="TrackedPreference" expires_after="2022-12-22">
-  <expired_intentionally>
-    Kept as test chrome/browser/prefs/tracked/pref_hash_browsertest.cc depends
-    on this histogram.
-  </expired_intentionally>
-  <owner>drubery@chromium.org</owner>
+<histogram name="Settings.TrackedPreferenceResetEncrypted"
+    enum="TrackedPreference" expires_after="2026-08-30">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The id of a tracked preference which was reset by Chrome via the encrypted
+    hash verification.
+  </summary>
+</histogram>
+
+<histogram name="Settings.TrackedPreferenceResets.Count" units="resets"
+    expires_after="2026-08-25">
+  <owner>zackhan@google.com</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The number of preferences that were reset by the TrackedPreference
+    validation system during startup. This is recorded when the PrefHashFilter
+    is initialized.
+  </summary>
+</histogram>
+
+<histogram name="Settings.TrackedPreferenceResetViaHmacFallback"
+    enum="TrackedPreference" expires_after="2026-06-22">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The id of a tracked preference which was reset by Chrome via the old HMAC
+    fallback verification. Only emitted if the encrypted hash verification is
+    not available causing the verification to fallback to HMAC-based
+    verification.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.TrackedPreferences.TypeMismatch.Combination.{RegisteredType}To{LoadedType}"
+    enum="TrackedPreference" expires_after="2026-11-26">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    Records the TrackedPreference ID of a preference that had a type mismatch
+    between the registered type ({RegisteredType}) and the loaded type
+    ({LoadedType}).
+  </summary>
+  <token key="RegisteredType" variants="PrefValueType"/>
+  <token key="LoadedType" variants="PrefValueType"/>
+</histogram>
+
+<histogram name="Settings.TrackedPreferences.WeakAlgorithm"
+    enum="TrackedPreference" expires_after="2026-07-05">
+  <owner>wfh@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The id of a tracked preference which was determined during decryption to be
+    using a weak algorithm, and was thus treated as invalid.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.TrackedPreferenceTrustedInitialized{TrackedPreferencesExternalValidators}"
+    enum="TrackedPreference" expires_after="2026-06-07">
+  <owner>anunoy@chromium.org</owner>
   <owner>junhao.huang@microsoft.com</owner>
   <summary>
     The id of a tracked preference which was initialized despite the absence of
     a MAC as the current MACs are trusted, inferring that this is a newly
     tracked pref. Without a suffix, this histogram stands for preference
     validation using MACs in the JSON pref files.
+
+    Warning: This histogram was expired from 2022-12 to 2025-03; data may be
+    missing. {TrackedPreferencesExternalValidators}
+  </summary>
+  <token key="TrackedPreferencesExternalValidators"
+      variants="TrackedPreferencesExternalValidators">
+    <variant name=""/>
+  </token>
+</histogram>
+
+<histogram name="Settings.TrackedPreferenceUnchangedEncrypted"
+    enum="TrackedPreference" expires_after="2026-07-05">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The id of a tracked preference whose value has not changed since the last
+    time Chrome set it. This histogram is emitted after preference validation
+    using the encrypted hash stored in the JSON pref files.
   </summary>
 </histogram>
 
-<histogram name="Settings.TrackedPreferenceUnchanged" enum="TrackedPreference"
-    expires_after="2022-12-22">
-  <expired_intentionally>
-    Kept as test chrome/browser/prefs/tracked/pref_hash_browsertest.cc depends
-    on this histogram.
-  </expired_intentionally>
-  <owner>drubery@chromium.org</owner>
+<histogram name="Settings.TrackedPreferenceUnchangedViaHmacFallback"
+    enum="TrackedPreference" expires_after="2026-07-05">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The id of a tracked preference whose value has not changed since the last
+    time Chrome set it. Only emitted if the encrypted hash verification is not
+    available causing the verification to fallback to HMAC-based verification.
+  </summary>
+</histogram>
+
+<histogram
+    name="Settings.TrackedPreferenceUnchanged{TrackedPreferencesExternalValidators}"
+    enum="TrackedPreference" expires_after="2026-08-09">
+  <owner>anunoy@chromium.org</owner>
   <owner>junhao.huang@microsoft.com</owner>
   <summary>
     The id of a tracked preference whose value has not changed since the last
     time Chrome set it. Without a suffix, this histogram stands for preference
     validation using MACs in the JSON pref files.
+
+    Warning: This histogram was expired from 2022-12 to 2025-03; data may be
+    missing. {TrackedPreferencesExternalValidators}
   </summary>
+  <token key="TrackedPreferencesExternalValidators"
+      variants="TrackedPreferencesExternalValidators">
+    <variant name=""/>
+  </token>
 </histogram>
 
 <histogram name="Settings.TrackedPreferenceWantedReset"
-    enum="TrackedPreference" expires_after="2025-08-24">
-  <owner>drubery@chromium.org</owner>
+    enum="TrackedPreference" expires_after="2026-08-09">
+  <owner>anunoy@chromium.org</owner>
   <owner>junhao.huang@microsoft.com</owner>
   <summary>
     The id of a tracked preference which Chrome would have reset had the config
@@ -1203,19 +1661,30 @@ useful for Chirp alerts (go/crca-alerts). -->
   </summary>
 </histogram>
 
-<histogram name="Settings.TrackingProtection.BlockAllThirdParty" enum="Boolean"
-    expires_after="2025-08-24">
-  <owner>fmacintosh@google.com</owner>
-  <owner>koilos@google.com</owner>
+<histogram name="Settings.TrackedPreferenceWantedResetEncrypted"
+    enum="TrackedPreference" expires_after="2026-07-05">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
   <summary>
-    Records the state of the pref that represents whether the user has chosen to
-    block all third-party cookies on the Tracking Protection settings page.
-    Logged on startup.
+    The id of a tracked preference which Chrome would have reset via the
+    encrypted hash reset flow had the config allowed it.
+  </summary>
+</histogram>
+
+<histogram name="Settings.TrackedPreferenceWantedResetViaHmacFallback"
+    enum="TrackedPreference" expires_after="2026-07-05">
+  <owner>zackhan@chromium.org</owner>
+  <owner>chrome-counter-abuse-alerts@google.com</owner>
+  <summary>
+    The id of a tracked preference which Chrome would have reset via the old
+    HMAC fallback reset flow had the config allowed it. Only emitted if the
+    encrypted hash verification is not available causing the verification to
+    fallback to HMAC-based verification.
   </summary>
 </histogram>
 
 <histogram name="Settings.TrackingProtection.Enabled" enum="BooleanEnabled"
-    expires_after="2025-08-24">
+    expires_after="2026-07-05">
   <owner>fmacintosh@google.com</owner>
   <owner>koilos@google.com</owner>
   <summary>

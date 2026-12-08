@@ -4,8 +4,10 @@
 
 #include "components/search_engines/template_url_data_util.h"
 
+#include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -32,7 +34,7 @@ std::u16string_view ToU16StringView(const char16_t* str) {
 }  // namespace
 
 std::unique_ptr<TemplateURLData> TemplateURLDataFromDictionary(
-    const base::Value::Dict& dict) {
+    const base::DictValue& dict) {
   const std::string* search_url = dict.FindString(DefaultSearchManager::kURL);
   const std::string* keyword = dict.FindString(DefaultSearchManager::kKeyword);
   const std::string* short_name =
@@ -136,7 +138,7 @@ std::unique_ptr<TemplateURLData> TemplateURLDataFromDictionary(
     result->image_search_branding_label =
         base::UTF8ToUTF16(*image_search_branding_label);
   }
-  const base::Value::List* additional_params_list =
+  const base::ListValue* additional_params_list =
       dict.FindList(DefaultSearchManager::kSearchIntentParams);
   if (additional_params_list) {
     for (const auto& additional_param_value : *additional_params_list) {
@@ -171,45 +173,52 @@ std::unique_ptr<TemplateURLData> TemplateURLDataFromDictionary(
   }
 
   int64_t date_created = 0;
-  if (base::StringToInt64(date_created_str, &date_created))
+  if (base::StringToInt64(date_created_str, &date_created)) {
     result->date_created = base::Time::FromInternalValue(date_created);
+  }
 
   int64_t last_modified = 0;
-  if (base::StringToInt64(last_modified_str, &last_modified))
+  if (base::StringToInt64(last_modified_str, &last_modified)) {
     result->last_modified = base::Time::FromInternalValue(last_modified);
+  }
 
   int64_t last_visited = 0;
-  if (base::StringToInt64(last_visited_str, &last_visited))
+  if (base::StringToInt64(last_visited_str, &last_visited)) {
     result->last_visited = base::Time::FromInternalValue(last_visited);
+  }
 
   result->usage_count = dict.FindInt(DefaultSearchManager::kUsageCount)
                             .value_or(result->usage_count);
 
-  const base::Value::List* alternate_urls =
+  const base::ListValue* alternate_urls =
       dict.FindList(DefaultSearchManager::kAlternateURLs);
   if (alternate_urls) {
     for (const auto& it : *alternate_urls) {
-      if (it.is_string())
+      if (it.is_string()) {
         result->alternate_urls.push_back(it.GetString());
+      }
     }
   }
 
-  const base::Value::List* encodings =
+  const base::ListValue* encodings =
       dict.FindList(DefaultSearchManager::kInputEncodings);
   if (encodings) {
     for (const auto& it : *encodings) {
       std::string encoding;
-      if (it.is_string())
+      if (it.is_string()) {
         result->input_encodings.push_back(it.GetString());
+      }
     }
   }
 
   result->policy_origin = static_cast<TemplateURLData::PolicyOrigin>(
       dict.FindInt(DefaultSearchManager::kPolicyOrigin)
           .value_or(static_cast<int>(result->policy_origin)));
-  result->created_from_play_api =
-      dict.FindBool(DefaultSearchManager::kCreatedFromPlayAPI)
-          .value_or(result->created_from_play_api);
+  // TODO(b:322513019): recognize all programs, not just AndroidEEA
+  result->regulatory_origin =
+      dict.FindBool(DefaultSearchManager::kCreatedFromPlayAPI).value_or(false)
+          ? RegulatoryExtensionType::kAndroidEEA
+          : RegulatoryExtensionType::kDefault;
   result->featured_by_policy =
       dict.FindBool(DefaultSearchManager::kFeaturedByPolicy)
           .value_or(result->featured_by_policy);
@@ -228,8 +237,8 @@ std::unique_ptr<TemplateURLData> TemplateURLDataFromDictionary(
   return result;
 }
 
-base::Value::Dict TemplateURLDataToDictionary(const TemplateURLData& data) {
-  base::Value::Dict url_dict;
+base::DictValue TemplateURLDataToDictionary(const TemplateURLData& data) {
+  base::DictValue url_dict;
   url_dict.Set(DefaultSearchManager::kID, base::NumberToString(data.id));
   url_dict.Set(DefaultSearchManager::kShortName, data.short_name());
   url_dict.Set(DefaultSearchManager::kKeyword, data.keyword());
@@ -264,7 +273,7 @@ base::Value::Dict TemplateURLDataToDictionary(const TemplateURLData& data) {
   url_dict.Set(DefaultSearchManager::kImageSearchBrandingLabel,
                data.image_search_branding_label);
 
-  base::Value::List additional_params_list;
+  base::ListValue additional_params_list;
   for (const auto& additional_param : data.search_intent_params) {
     additional_params_list.Append(additional_param);
   }
@@ -282,21 +291,24 @@ base::Value::Dict TemplateURLDataToDictionary(const TemplateURLData& data) {
                base::NumberToString(data.last_visited.ToInternalValue()));
   url_dict.Set(DefaultSearchManager::kUsageCount, data.usage_count);
 
-  base::Value::List alternate_urls;
-  for (const auto& alternate_url : data.alternate_urls)
+  base::ListValue alternate_urls;
+  for (const auto& alternate_url : data.alternate_urls) {
     alternate_urls.Append(alternate_url);
+  }
 
   url_dict.Set(DefaultSearchManager::kAlternateURLs, std::move(alternate_urls));
 
-  base::Value::List encodings;
-  for (const auto& input_encoding : data.input_encodings)
+  base::ListValue encodings;
+  for (const auto& input_encoding : data.input_encodings) {
     encodings.Append(input_encoding);
+  }
   url_dict.Set(DefaultSearchManager::kInputEncodings, std::move(encodings));
 
   url_dict.Set(DefaultSearchManager::kPolicyOrigin,
                static_cast<int>(data.policy_origin));
+  // TODO(b:322513019): recognize all programs, not just AndroidEEA
   url_dict.Set(DefaultSearchManager::kCreatedFromPlayAPI,
-               data.created_from_play_api);
+               data.regulatory_origin == RegulatoryExtensionType::kAndroidEEA);
   url_dict.Set(DefaultSearchManager::kFeaturedByPolicy,
                data.featured_by_policy);
   url_dict.Set(DefaultSearchManager::kPreconnectToSearchUrl,
@@ -317,7 +329,7 @@ std::unique_ptr<TemplateURLData> TemplateURLDataFromPrepopulatedEngine(
     search_intent_params.emplace_back(search_intent_param);
   }
 
-  base::Value::List alternate_urls;
+  base::ListValue alternate_urls;
   for (const auto* alternate_url : engine.alternate_urls) {
     alternate_urls.Append(std::string(alternate_url));
   }
@@ -326,7 +338,7 @@ std::unique_ptr<TemplateURLData> TemplateURLDataFromPrepopulatedEngine(
       engine.image_search_branding_label ? engine.image_search_branding_label
                                          : std::u16string();
 
-  return std::make_unique<TemplateURLData>(
+  auto data = std::make_unique<TemplateURLData>(
       ToU16StringView(engine.name), ToU16StringView(engine.keyword),
       ToStringView(engine.search_url), ToStringView(engine.suggest_url),
       ToStringView(engine.image_url), ToStringView(engine.image_translate_url),
@@ -344,10 +356,12 @@ std::unique_ptr<TemplateURLData> TemplateURLDataFromPrepopulatedEngine(
       ToStringView(engine.preconnect_to_search_url) == "ALLOWED",
       ToStringView(engine.prefetch_likely_navigations) == "ALLOWED", engine.id,
       engine.regulatory_extensions);
+  data->migrate_to_id = engine.migrate_to_id;
+  return data;
 }
 
 std::unique_ptr<TemplateURLData> TemplateURLDataFromOverrideDictionary(
-    const base::Value::Dict& engine_dict) {
+    const base::DictValue& engine_dict) {
   const std::string* string_value = nullptr;
 
   std::u16string name;
@@ -382,11 +396,12 @@ std::unique_ptr<TemplateURLData> TemplateURLDataFromOverrideDictionary(
   if (!name.empty() && !keyword.empty() && !search_url.empty() &&
       !favicon_url.empty() && !encoding.empty() && id.has_value()) {
     // These fields are optional.
-    base::Value::List empty_list;
-    const base::Value::List* alternate_urls =
+    base::ListValue empty_list;
+    const base::ListValue* alternate_urls =
         engine_dict.FindList("alternate_urls");
-    if (!alternate_urls)
+    if (!alternate_urls) {
       alternate_urls = &empty_list;
+    }
 
     std::string suggest_url;
     std::string image_url;
@@ -459,7 +474,7 @@ std::unique_ptr<TemplateURLData> TemplateURLDataFromOverrideDictionary(
     if (string_value) {
       image_search_branding_label = base::UTF8ToUTF16(*string_value);
     }
-    const base::Value::List* additional_params_list =
+    const base::ListValue* additional_params_list =
         engine_dict.FindList(DefaultSearchManager::kSearchIntentParams);
     if (additional_params_list) {
       for (const auto& additional_param_value : *additional_params_list) {
@@ -494,13 +509,13 @@ std::unique_ptr<TemplateURLData> TemplateURLDataFromOverrideDictionary(
 }
 
 std::unique_ptr<TemplateURLData> TemplateURLDataFromStarterPackEngine(
-    const TemplateURLStarterPackData::StarterPackEngine& engine) {
+    const template_url_starter_pack_data::StarterPackEngine& engine) {
   auto turl = std::make_unique<TemplateURLData>();
   turl->SetShortName(l10n_util::GetStringUTF16(engine.name_message_id));
   turl->SetKeyword(u"@" + l10n_util::GetStringUTF16(engine.keyword_message_id));
   turl->SetURL(engine.search_url);
   turl->favicon_url = GURL(ToStringView(engine.favicon_url));
-  turl->starter_pack_id = engine.id;
+  turl->starter_pack_id = static_cast<int>(engine.id);
   turl->GenerateSyncGUID();
   turl->safe_for_autoreplace = true;
   turl->is_active = TemplateURLData::ActiveStatus::kTrue;

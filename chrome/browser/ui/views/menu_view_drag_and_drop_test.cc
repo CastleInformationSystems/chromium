@@ -16,7 +16,7 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/compositor/layer_tree_owner.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/controls/menu/menu_controller.h"
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/menu/menu_runner.h"
@@ -280,7 +280,7 @@ void MenuViewDragAndDropTest::OnDragEntered() {
       FROM_HERE,
       base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseEvents),
                      ui_controls::LEFT, ui_controls::UP,
-                     ui_controls::kNoAccelerator, ui_controls::kNoWindowHint));
+                     ui_controls::kNoAccelerator, gfx::NativeWindow()));
 }
 
 bool MenuViewDragAndDropTest::GetDropFormats(
@@ -367,9 +367,8 @@ void MenuViewDragAndDropTestTestInMenuDrag::OnWidgetDragWillStart(
   const gfx::Point target =
       ui_test_utils::GetCenterInScreenCoordinates(drop_target_view);
   GetDragTaskRunner()->PostTask(
-      FROM_HERE,
-      base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseMove),
-                     target.x(), target.y(), ui_controls::kNoWindowHint));
+      FROM_HERE, base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseMove),
+                                target.x(), target.y(), gfx::NativeWindow()));
 }
 
 void MenuViewDragAndDropTestTestInMenuDrag::OnWidgetDragComplete(
@@ -382,7 +381,7 @@ void MenuViewDragAndDropTestTestInMenuDrag::OnWidgetDragComplete(
 
 // TODO(crbug.com/375959961): For X11, the menu is always closed on drag
 // completion because the native widget's state is not properly updated.
-#if !BUILDFLAG(IS_OZONE_X11)
+#if !BUILDFLAG(SUPPORTS_OZONE_X11)
   EXPECT_TRUE(menu()->GetSubmenu()->IsShowing());
 #endif
 
@@ -459,7 +458,7 @@ void MenuViewDragAndDropTestTestInMenuDragNoDrop::OnWidgetDragWillStart(
       FROM_HERE,
       base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseEvents),
                      ui_controls::LEFT, ui_controls::UP,
-                     ui_controls::kNoAccelerator, ui_controls::kNoWindowHint));
+                     ui_controls::kNoAccelerator, gfx::NativeWindow()));
 }
 
 void MenuViewDragAndDropTestTestInMenuDragNoDrop::OnWidgetDragComplete(
@@ -501,7 +500,7 @@ void MenuViewDragAndDropTestTestInMenuDragNoDrop::StartDrag() {
 
 // TODO(crbug.com/375959961): For X11, the menu is closed on drag completion
 // because the native widget's state is not properly updated.
-#if BUILDFLAG(IS_OZONE_X11)
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
 #define MAYBE_TestInMenuDragNoDrop DISABLED_TestInMenuDragNoDrop
 #else
 #define MAYBE_TestInMenuDragNoDrop TestInMenuDragNoDrop
@@ -538,9 +537,8 @@ void MenuViewDragAndDropTestNestedDrag::OnWidgetDragWillStart(
   const gfx::Point target =
       ui_test_utils::GetCenterInScreenCoordinates(drop_target_view);
   GetDragTaskRunner()->PostTask(
-      FROM_HERE,
-      base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseMove),
-                     target.x(), target.y(), ui_controls::kNoWindowHint));
+      FROM_HERE, base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseMove),
+                                target.x(), target.y(), gfx::NativeWindow()));
 }
 
 void MenuViewDragAndDropTestNestedDrag::OnWidgetDragComplete(
@@ -560,7 +558,7 @@ void MenuViewDragAndDropTestNestedDrag::OnWidgetDragComplete(
   // all subsequent mouse movements will be delivered as "MouseDragged" events
   // to MenuController.
   // Until this is fixed, the menu closes at the end of drags.
-  EXPECT_NE(submenu->IsShowing(), BUILDFLAG(IS_OZONE_X11));
+  EXPECT_NE(submenu->IsShowing(), BUILDFLAG(SUPPORTS_OZONE_X11));
 
   // Clean up.
   submenu->Close();
@@ -605,7 +603,7 @@ void MenuViewDragAndDropTestNestedDrag::StartDrag() {
 // after the drag.
 // TODO(pkasting): https://crbug.com/939621 Fails on Mac.
 // TODO(crbug.com/41496561): Test is failing under ChromeRefresh2023 on wayland.
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_OZONE_WAYLAND)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
 #define MAYBE_MenuViewDragAndDropNestedDrag \
   DISABLED_MenuViewDragAndDropNestedDrag
 #else

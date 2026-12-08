@@ -16,15 +16,19 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_view_util.h"
 #include "base/test/bind.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
-#include "crypto/ec_private_key.h"
-#include "crypto/sha2.h"
+#include "crypto/hash.h"
+#include "crypto/keypair.h"
 #include "mojo/public/cpp/base/proto_wrapper.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "net/base/features.h"
 #include "net/base/net_errors.h"
 #include "net/cert/cert_status_flags.h"
 #include "net/cert/cert_verify_result.h"
@@ -151,6 +155,16 @@ void EnableChromeRootStoreIfOptional(CertVerifierServiceFactoryImpl* factory) {
   }
 #endif
 }
+
+#if BUILDFLAG(IS_CT_SUPPORTED)
+std::string Sha256AsByteString(std::string_view str) {
+  return std::string(base::as_string_view(crypto::hash::Sha256(str)));
+}
+
+std::string Sha256AsByteString(base::span<const uint8_t> str) {
+  return std::string(base::as_string_view(crypto::hash::Sha256(str)));
+}
+#endif
 
 }  // namespace
 
@@ -482,11 +496,162 @@ TEST(CertVerifierServiceFactoryTest, RootStoreInfoWithUpdatedRootStore) {
   net::SHA256HashValue root_hash =
       net::X509Certificate::CalculateFingerprint256(root->GetCertBuffer());
   EXPECT_EQ(info_ptr->root_cert_info[0]->sha256hash_hex,
-            base::HexEncode(root_hash.data));
+            base::HexEncode(root_hash));
   EXPECT_TRUE(net::x509_util::CryptoBufferEqual(
       net::x509_util::CreateCryptoBuffer(info_ptr->root_cert_info[0]->cert)
           .get(),
       root->GetCertBuffer()));
+}
+
+void SetFakeProtoTrustedSubtreeData(
+    chrome_root_store::MtcAnchorData* mtc_anchor_metadata) {
+  chrome_root_store::MtcSubTree* subtree =
+      mtc_anchor_metadata->add_trusted_subtrees();
+  subtree->set_start_inclusive(1);
+  subtree->set_end_exclusive(2);
+  std::array<uint8_t, crypto::hash::kSha256Size> hash;
+  hash.fill(0);
+  subtree->set_hash(base::as_string_view(hash));
+}
+
+TEST(CertVerifierServiceFactoryTest, RootStoreInfoWithMerkleTreeCertAnchors) {
+  base::test::ScopedFeatureList feature_list_{net::features::kVerifyMTCs};
+
+  // Create leaf and root certs.
+  base::test::TaskEnvironment task_environment;
+  auto [leaf, root] = net::CertBuilder::CreateSimpleChain2();
+
+  base::Time now = base::Time::Now();
+  base::Time now_truncated_to_seconds =
+      base::Time::FromMillisecondsSinceUnixEpoch(
+          now.InMillisecondsSinceUnixEpoch() / 1000 * 1000);
+  leaf->SetValidity(now - base::Days(1), now + base::Days(1));
+
+  mojo::Remote<mojom::CertVerifierServiceFactory> cv_service_factory_remote;
+  CertVerifierServiceFactoryImpl cv_service_factory_impl(
+      cv_service_factory_remote.BindNewPipeAndPassReceiver());
+
+  int64_t kRootStoreVersion = net::CompiledChromeRootStoreVersion() + 1;
+
+  {
+    // Create updated Chrome Root Store with a regular anchor and 2 MTC anchors.
+    chrome_root_store::RootStore root_store;
+    root_store.set_version_major(kRootStoreVersion);
+    chrome_root_store::TrustAnchor* anchor = root_store.add_trust_anchors();
+    anchor->set_der(root->GetDER());
+
+    // Two anchors that will have matching MTC metadata
+    chrome_root_store::MtcAnchor* mtc_anchor = root_store.add_mtc_anchors();
+    mtc_anchor->set_log_id({0x01, 0x02, 0x03});
+    mtc_anchor->set_tls_trust_anchor(true);
+
+    mtc_anchor = root_store.add_mtc_anchors();
+    mtc_anchor->set_log_id({0x21, 0x22});
+    mtc_anchor->set_tls_trust_anchor(true);
+
+    // One anchor that doesn't match the MTC metadata.
+    mtc_anchor = root_store.add_mtc_anchors();
+    mtc_anchor->set_log_id({0x31, 0x32});
+    mtc_anchor->set_tls_trust_anchor(true);
+
+    // Feed factory the new Chrome Root Store.
+    base::RunLoop update_run_loop;
+    cv_service_factory_impl.UpdateChromeRootStore(
+        mojo_base::ProtoWrapper(root_store), update_run_loop.QuitClosure());
+    update_run_loop.Run();
+  }
+
+  {
+    cert_verifier::mojom::ChromeRootStoreInfoPtr info_ptr;
+    base::RunLoop request_completed_run_loop;
+    cv_service_factory_remote->GetChromeRootStoreInfo(
+        base::BindOnce(&GetRootStoreInfo, &info_ptr,
+                       request_completed_run_loop.QuitClosure()));
+    request_completed_run_loop.Run();
+    ASSERT_TRUE(info_ptr);
+    EXPECT_EQ(info_ptr->version, kRootStoreVersion);
+    ASSERT_EQ(info_ptr->root_cert_info.size(), 1u);
+
+    EXPECT_EQ(info_ptr->mtc_metadata_update_time, std::nullopt);
+    ASSERT_EQ(info_ptr->root_mtc_info.size(), 0u);
+  }
+
+  {
+    // Now create MTC Metadata proto as well.
+    chrome_root_store::MtcMetadata mtc_metadata_proto;
+    mtc_metadata_proto.set_update_time_seconds(
+        now.InMillisecondsSinceUnixEpoch() / 1000);
+
+    // Two anchor metadatas that match the MTC anchors above.
+    chrome_root_store::MtcAnchorData* mtc_anchor_metadata =
+        mtc_metadata_proto.add_mtc_anchor_data();
+    mtc_anchor_metadata->set_log_id({0x01, 0x02, 0x03});
+    mtc_anchor_metadata->mutable_trusted_landmark_ids_range()->set_base_id(
+        {0x04, 0x05});
+    mtc_anchor_metadata->mutable_trusted_landmark_ids_range()
+        ->set_min_active_landmark_inclusive(1);
+    mtc_anchor_metadata->mutable_trusted_landmark_ids_range()
+        ->set_last_landmark_inclusive(42);
+    SetFakeProtoTrustedSubtreeData(mtc_anchor_metadata);
+
+    mtc_anchor_metadata = mtc_metadata_proto.add_mtc_anchor_data();
+    mtc_anchor_metadata->set_log_id({0x21, 0x22});
+    mtc_anchor_metadata->mutable_trusted_landmark_ids_range()->set_base_id(
+        {0x24, 0x25});
+    mtc_anchor_metadata->mutable_trusted_landmark_ids_range()
+        ->set_min_active_landmark_inclusive(21);
+    mtc_anchor_metadata->mutable_trusted_landmark_ids_range()
+        ->set_last_landmark_inclusive(242);
+    SetFakeProtoTrustedSubtreeData(mtc_anchor_metadata);
+
+    // One anchor metadata that doesn't match the MTC anchors above.
+    mtc_anchor_metadata = mtc_metadata_proto.add_mtc_anchor_data();
+    mtc_anchor_metadata->set_log_id({0x41, 0x42});
+    mtc_anchor_metadata->mutable_trusted_landmark_ids_range()->set_base_id(
+        {0x44, 0x45});
+    mtc_anchor_metadata->mutable_trusted_landmark_ids_range()
+        ->set_min_active_landmark_inclusive(41);
+    mtc_anchor_metadata->mutable_trusted_landmark_ids_range()
+        ->set_last_landmark_inclusive(442);
+    SetFakeProtoTrustedSubtreeData(mtc_anchor_metadata);
+
+    // Feed factory the new MTC metadata.
+    base::RunLoop update_run_loop;
+    cv_service_factory_impl.UpdateMtcMetadata(
+        mojo_base::ProtoWrapper(mtc_metadata_proto),
+        update_run_loop.QuitClosure());
+    update_run_loop.Run();
+  }
+
+  {
+    cert_verifier::mojom::ChromeRootStoreInfoPtr info_ptr;
+    base::RunLoop request_completed_run_loop;
+    cv_service_factory_remote->GetChromeRootStoreInfo(
+        base::BindOnce(&GetRootStoreInfo, &info_ptr,
+                       request_completed_run_loop.QuitClosure()));
+    request_completed_run_loop.Run();
+    ASSERT_TRUE(info_ptr);
+    EXPECT_EQ(info_ptr->version, kRootStoreVersion);
+    ASSERT_EQ(info_ptr->root_cert_info.size(), 1u);
+
+    EXPECT_EQ(info_ptr->mtc_metadata_update_time, now_truncated_to_seconds);
+
+    // root_mtc_info only includes anchors that were present in both the root
+    // store mtc_anchors and the mtc metadata.
+    ASSERT_EQ(info_ptr->root_mtc_info.size(), 2u);
+    {
+      const auto& mtc_info = *info_ptr->root_mtc_info[0];
+      EXPECT_EQ(mtc_info.log_id_text, "1.2.3");
+      EXPECT_EQ(mtc_info.min_landmark_id_text, "4.5.1");
+      EXPECT_EQ(mtc_info.last_landmark_id_text, "4.5.42");
+    }
+    {
+      const auto& mtc_info = *info_ptr->root_mtc_info[1];
+      EXPECT_EQ(mtc_info.log_id_text, "33.34");
+      EXPECT_EQ(mtc_info.min_landmark_id_text, "36.37.21");
+      EXPECT_EQ(mtc_info.last_landmark_id_text, "36.37.242");
+    }
+  }
 }
 
 std::string CurVersionString() {
@@ -600,8 +765,8 @@ TEST(CertVerifierServiceFactoryTest, RootStoreInfoWithVersionConstraintMet) {
 
 TEST(CertVerifierServiceFactoryTest, RootStoreInfoWithCompiledRootStore) {
   base::test::TaskEnvironment task_environment;
-  std::vector<net::ChromeRootStoreData::Anchor> anchors =
-      net::CompiledChromeRootStoreAnchors();
+  net::ChromeRootStoreData root_store_data =
+      net::ChromeRootStoreData::CreateFromCompiledRootStore();
 
   mojo::Remote<mojom::CertVerifierServiceFactory> cv_service_factory_remote;
   CertVerifierServiceFactoryImpl cv_service_factory_impl(
@@ -617,7 +782,8 @@ TEST(CertVerifierServiceFactoryTest, RootStoreInfoWithCompiledRootStore) {
   // In cases where the compiled Chrome Root Store has roots with version
   // constraints, there might be less trusted roots depending on what version #
   // the test is running at.
-  EXPECT_LE(info_ptr->root_cert_info.size(), anchors.size());
+  EXPECT_LE(info_ptr->root_cert_info.size(),
+            root_store_data.trust_anchors().size());
   EXPECT_GT(info_ptr->root_cert_info.size(), static_cast<std::size_t>(0));
 }
 
@@ -634,16 +800,12 @@ TEST(CertVerifierServiceFactoryTest, UpdateCtLogList) {
   EXPECT_EQ(cv_service_factory_impl.get_impl_params().ct_logs.size(), 0u);
   EXPECT_FALSE(cv_service_factory_impl.get_impl_params().ct_policy_enforcer);
 
-  auto log1_private_key = crypto::ECPrivateKey::Create();
-  std::vector<uint8_t> log1_spki;
-  ASSERT_TRUE(log1_private_key->ExportPublicKey(&log1_spki));
-  const std::string log1_id =
-      crypto::SHA256HashString(std::string(log1_spki.begin(), log1_spki.end()));
-  auto log2_private_key = crypto::ECPrivateKey::Create();
-  std::vector<uint8_t> log2_spki;
-  ASSERT_TRUE(log2_private_key->ExportPublicKey(&log2_spki));
-  const std::string log2_id =
-      crypto::SHA256HashString(std::string(log2_spki.begin(), log2_spki.end()));
+  auto log1_spki =
+      crypto::keypair::PrivateKey::GenerateEcP256().ToSubjectPublicKeyInfo();
+  const auto log1_id = Sha256AsByteString(log1_spki);
+  auto log2_spki =
+      crypto::keypair::PrivateKey::GenerateEcP256().ToSubjectPublicKeyInfo();
+  const auto log2_id = Sha256AsByteString(log2_spki);
   const std::string kLog1Operator = "log operator";
   const std::string kLog2Operator = "log2 operator";
   const std::string kLog3Operator = "log3 operator";
@@ -653,7 +815,7 @@ TEST(CertVerifierServiceFactoryTest, UpdateCtLogList) {
     std::vector<network::mojom::CTLogInfoPtr> log_list_mojo;
     {
       network::mojom::CTLogInfoPtr log_info = network::mojom::CTLogInfo::New();
-      log_info->public_key = std::string(log1_spki.begin(), log1_spki.end());
+      log_info->public_key = std::string(base::as_string_view(log1_spki));
       log_info->id = log1_id;
       log_info->name = "log name";
       log_info->current_operator = kLog1Operator;
@@ -661,7 +823,7 @@ TEST(CertVerifierServiceFactoryTest, UpdateCtLogList) {
     }
     {
       network::mojom::CTLogInfoPtr log_info = network::mojom::CTLogInfo::New();
-      log_info->public_key = std::string(log2_spki.begin(), log2_spki.end());
+      log_info->public_key = std::string(base::as_string_view(log2_spki));
       log_info->id = log2_id;
       log_info->name = "log2 name";
       log_info->current_operator = kLog2Operator;
@@ -677,11 +839,9 @@ TEST(CertVerifierServiceFactoryTest, UpdateCtLogList) {
 
     ASSERT_EQ(cv_service_factory_impl.get_impl_params().ct_logs.size(), 2u);
     EXPECT_EQ(cv_service_factory_impl.get_impl_params().ct_logs[0]->key_id(),
-              crypto::SHA256HashString(
-                  std::string(log1_spki.begin(), log1_spki.end())));
+              log1_id);
     EXPECT_EQ(cv_service_factory_impl.get_impl_params().ct_logs[1]->key_id(),
-              crypto::SHA256HashString(
-                  std::string(log2_spki.begin(), log2_spki.end())));
+              log2_id);
 
     net::CTPolicyEnforcer* request_enforcer =
         cv_service_factory_impl.get_impl_params().ct_policy_enforcer.get();
@@ -710,7 +870,7 @@ TEST(CertVerifierServiceFactoryTest, UpdateCtLogList) {
       log_list_mojo.push_back(std::move(log_info));
     }
     const std::string log3_public_key = "bad public key";
-    const std::string log3_id = crypto::SHA256HashString(log3_public_key);
+    const std::string log3_id = Sha256AsByteString(log3_public_key);
     {
       network::mojom::CTLogInfoPtr log_info = network::mojom::CTLogInfo::New();
       log_info->public_key = log3_public_key;
@@ -730,8 +890,7 @@ TEST(CertVerifierServiceFactoryTest, UpdateCtLogList) {
     // The log with the bad key should have been ignored.
     ASSERT_EQ(cv_service_factory_impl.get_impl_params().ct_logs.size(), 1u);
     EXPECT_EQ(cv_service_factory_impl.get_impl_params().ct_logs[0]->key_id(),
-              crypto::SHA256HashString(
-                  std::string(log1_spki.begin(), log1_spki.end())));
+              log1_id);
 
     net::CTPolicyEnforcer* request_enforcer =
         cv_service_factory_impl.get_impl_params().ct_policy_enforcer.get();
@@ -804,14 +963,13 @@ TEST(CertVerifierServiceFactoryTest, CTPolicyEnforcerConfig) {
       std::is_sorted(policy_enforcer->disqualified_logs_for_testing().begin(),
                      policy_enforcer->disqualified_logs_for_testing().end()));
 
-  EXPECT_THAT(policy_enforcer->disqualified_logs_for_testing(),
-              ::testing::UnorderedElementsAre(
-                  ::testing::Pair(crypto::SHA256HashString("AAAA"),
-                                  base::Time::FromTimeT(0)),
-                  ::testing::Pair(crypto::SHA256HashString("BBBB"),
-                                  base::Time::FromTimeT(1)),
-                  ::testing::Pair(crypto::SHA256HashString("CCCC"),
-                                  base::Time::FromTimeT(2))));
+  EXPECT_THAT(
+      policy_enforcer->disqualified_logs_for_testing(),
+      ::testing::UnorderedElementsAre(
+          ::testing::Pair(Sha256AsByteString("AAAA"), base::Time::FromTimeT(0)),
+          ::testing::Pair(Sha256AsByteString("BBBB"), base::Time::FromTimeT(1)),
+          ::testing::Pair(Sha256AsByteString("CCCC"),
+                          base::Time::FromTimeT(2))));
 
   std::map<std::string, certificate_transparency::LogInfo> log_info =
       policy_enforcer->log_info_for_testing();
@@ -874,16 +1032,16 @@ TEST(CertVerifierServiceFactoryTest,
   std::map<std::string, certificate_transparency::LogInfo> log_info_map =
       policy_enforcer->log_info_for_testing();
 
-  EXPECT_EQ(log_info_map[crypto::SHA256HashString("0000")]
+  EXPECT_EQ(log_info_map[Sha256AsByteString("0000")]
                 .operator_history.current_operator,
             "Forever Operator");
-  EXPECT_TRUE(log_info_map[crypto::SHA256HashString("0000")]
+  EXPECT_TRUE(log_info_map[Sha256AsByteString("0000")]
                   .operator_history.previous_operators.empty());
 
-  EXPECT_EQ(log_info_map[crypto::SHA256HashString("AAAA")]
+  EXPECT_EQ(log_info_map[Sha256AsByteString("AAAA")]
                 .operator_history.current_operator,
             "Changed Operator");
-  EXPECT_THAT(log_info_map[crypto::SHA256HashString("AAAA")]
+  EXPECT_THAT(log_info_map[Sha256AsByteString("AAAA")]
                   .operator_history.previous_operators,
               ::testing::ElementsAre(
                   ::testing::Pair("Operator 0", base::Time::FromTimeT(0)),

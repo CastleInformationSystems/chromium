@@ -14,13 +14,13 @@
 #include <set>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/check.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/debug/crash_logging.h"
-#include "base/functional/overloaded.h"
 #include "base/i18n/case_conversion.h"
 #include "base/logging.h"
 #include "base/notreached.h"
@@ -47,6 +47,7 @@
 #include "components/autofill/core/browser/payments/payments_customer_data.h"
 #include "components/autofill/core/browser/webdata/autofill_change.h"
 #include "components/autofill/core/browser/webdata/autofill_table_utils.h"
+#include "components/autofill/core/browser/webdata/payments/server_cvc.h"
 #include "components/autofill/core/common/autofill_clock.h"
 #include "components/autofill/core/common/autofill_constants.h"
 #include "components/autofill/core/common/autofill_features.h"
@@ -58,6 +59,7 @@
 #include "components/webdata/common/web_database.h"
 #include "sql/statement.h"
 #include "sql/transaction.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -101,6 +103,8 @@ constexpr std::string_view kProductDescription = "product_description";
 constexpr std::string_view kProductTermsUrl = "product_terms_url";
 constexpr std::string_view kCardInfoRetrievalEnrollmentState =
     "card_info_retrieval_enrollment_state";
+constexpr std::string_view kCardBenefitSource = "card_benefit_source";
+constexpr std::string_view kCardCreationSource = "card_creation_source";
 
 constexpr std::string_view kServerCardCloudTokenDataTable =
     "server_card_cloud_token_data";
@@ -250,13 +254,16 @@ constexpr std::initializer_list<std::pair<std::string_view, std::string_view>>
 constexpr std::string_view kPaymentInstrumentCreationOptionsTable =
     "payment_instrument_creation_options";
 
+constexpr std::string_view kClearTimestampForLocalCvcs =
+    "1747828800";  // May 21, 2025.
+
 void BindEncryptedStringToColumn(sql::Statement* s,
                                  int column_index,
                                  const std::string& value,
                                  const os_crypt_async::Encryptor& encryptor) {
   std::string encrypted_data;
   std::ignore = encryptor.EncryptString(value, &encrypted_data);
-  s->BindBlob(column_index, encrypted_data);
+  s->BindBlob(column_index, std::move(encrypted_data));
 }
 
 void BindEncryptedU16StringToColumn(
@@ -266,7 +273,7 @@ void BindEncryptedU16StringToColumn(
     const os_crypt_async::Encryptor& encryptor) {
   std::string encrypted_data;
   std::ignore = encryptor.EncryptString16(value, &encrypted_data);
-  s->BindBlob(column_index, encrypted_data);
+  s->BindBlob(column_index, std::move(encrypted_data));
 }
 
 void BindCreditCardToStatement(const CreditCard& credit_card,
@@ -375,7 +382,7 @@ VirtualCardUsageData GetVirtualCardUsageDataFromStatement(sql::Statement& s) {
   int index = 0;
   std::string id = s.ColumnString(index++);
   int64_t instrument_id = s.ColumnInt64(index++);
-  std::string merchant_domain = s.ColumnString(index++);
+  std::string_view merchant_domain = s.ColumnStringView(index++);
   std::u16string last_four = s.ColumnString16(index++);
 
   return {VirtualCardUsageData::UsageDataId(id),
@@ -389,8 +396,7 @@ std::string DecryptStringFromColumn(
     int column_index,
     const os_crypt_async::Encryptor& encryptor) {
   std::string value;
-  std::string encrypted_value;
-  s.ColumnBlobAsString(column_index, &encrypted_value);
+  std::string encrypted_value = s.ColumnBlobAsString(column_index);
   if (!encrypted_value.empty()) {
     std::ignore = encryptor.DecryptString(encrypted_value, &value);
   }
@@ -402,8 +408,7 @@ std::u16string DecryptU16StringFromColumn(
     int column_index,
     const os_crypt_async::Encryptor& encryptor) {
   std::u16string value;
-  std::string encrypted_value;
-  s.ColumnBlobAsString(column_index, &encrypted_value);
+  std::string encrypted_value = s.ColumnBlobAsString(column_index);
   if (!encrypted_value.empty()) {
     std::ignore = encryptor.DecryptString16(encrypted_value, &value);
   }
@@ -478,6 +483,20 @@ WebDatabaseTable::TypeKey GetKey() {
   return reinterpret_cast<void*>(&table_key);
 }
 
+// TODO(crbug.com/417251716): Add logic to check `num` is a valid enum entry.
+template <typename T>
+  requires(std::is_enum_v<T>)
+bool IsValidValue(int num, T enum_type) {
+  return num >= 0 && num <= static_cast<int>(T::kMaxValue);
+}
+
+std::string_view ConvertToBenefitSource(int benefit_source_from_table) {
+  return IsValidValue(benefit_source_from_table, CreditCard::BenefitSource())
+             ? CreditCard::GetBenefitSourceStringFromEnum(
+                   static_cast<CreditCard::BenefitSource>(
+                       benefit_source_from_table))
+             : "";
+}
 }  // namespace
 
 PaymentsAutofillTable::PaymentsAutofillTable() = default;
@@ -485,7 +504,8 @@ PaymentsAutofillTable::~PaymentsAutofillTable() = default;
 
 // static
 PaymentsAutofillTable* PaymentsAutofillTable::FromWebDatabase(WebDatabase* db) {
-  return static_cast<PaymentsAutofillTable*>(db->GetTable(GetKey()));
+  return static_cast<PaymentsAutofillTable*>(
+      CHECK_DEREF(db).GetTable(GetKey()));
 }
 
 WebDatabaseTable::TypeKey PaymentsAutofillTable::GetTypeKey() const {
@@ -598,6 +618,12 @@ bool PaymentsAutofillTable::MigrateToVersion(int version,
     case 136:
       *update_compatible_version = false;
       return MigrateToVersion136AddPaymentInstrumentCreationOptionsTable();
+    case 141:
+      *update_compatible_version = false;
+      return MigrateToVersion141AddCardBenefitSourceColumn();
+    case 144:
+      *update_compatible_version = false;
+      return MigrateToVersion144AddCardCreationSourceColumn();
   }
   return true;
 }
@@ -926,7 +952,9 @@ bool PaymentsAutofillTable::GetServerCreditCards(
                  kCardArtUrl,
                  kProductDescription,
                  kProductTermsUrl,
-                 kCardInfoRetrievalEnrollmentState},
+                 kCardInfoRetrievalEnrollmentState,
+                 kCardBenefitSource,
+                 kCardCreationSource},
                 "LEFT OUTER JOIN server_card_metadata AS metadata USING (id)");
   while (s.Step()) {
     int index = 0;
@@ -946,7 +974,7 @@ bool PaymentsAutofillTable::GetServerCreditCards(
     std::string card_network = s.ColumnString(index++);
     // The issuer network must be set after setting the number to override the
     // autodetected issuer network.
-    card->SetNetworkForMaskedCard(card_network.c_str());
+    card->SetNetworkForMaskedCard(card_network);
 
     card->SetRawInfo(CREDIT_CARD_NAME_FULL, s.ColumnString16(index++));
     card->SetRawInfo(CREDIT_CARD_EXP_MONTH, s.ColumnString16(index++));
@@ -964,9 +992,9 @@ bool PaymentsAutofillTable::GetServerCreditCards(
     card->set_virtual_card_enrollment_type(
         static_cast<CreditCard::VirtualCardEnrollmentType>(
             s.ColumnInt(index++)));
-    card->set_card_art_url(GURL(s.ColumnString(index++)));
+    card->set_card_art_url(GURL(s.ColumnStringView(index++)));
     card->set_product_description(s.ColumnString16(index++));
-    card->set_product_terms_url(GURL(s.ColumnString(index++)));
+    card->set_product_terms_url(GURL(s.ColumnStringView(index++)));
     if (base::FeatureList::IsEnabled(
             features::kAutofillEnableCardInfoRuntimeRetrieval)) {
       card->set_card_info_retrieval_enrollment_state(
@@ -975,6 +1003,9 @@ bool PaymentsAutofillTable::GetServerCreditCards(
     } else {
       index++;
     }
+    card->set_benefit_source(ConvertToBenefitSource(s.ColumnInt(index++)));
+    card->set_card_creation_source(
+        static_cast<CreditCard::CardCreationSource>(s.ColumnInt(index++)));
     // Add CVC to the the `card` if the CVC storage flag is enabled.
     if (base::FeatureList::IsEnabled(
             features::kAutofillEnableCvcStorageAndFilling)) {
@@ -1075,43 +1106,26 @@ bool PaymentsAutofillTable::ClearLocalCvcs() {
   return db()->GetLastChangeCount() > 0;
 }
 
-bool PaymentsAutofillTable::AddServerCardMetadata(
-    const PaymentsMetadata& card_metadata) {
-  sql::Statement s;
-  InsertBuilder(db(), s, kServerCardMetadataTable,
-                {kUseCount, kUseDate, kBillingAddressId, kId});
-  s.BindInt64(0, card_metadata.use_count);
-  s.BindTime(1, card_metadata.use_date);
-  s.BindString(2, card_metadata.billing_address_id);
-  s.BindString(3, card_metadata.id);
-  s.Run();
-
+bool PaymentsAutofillTable::ClearLocalCvcsUpToMay2025() {
+  Delete(
+      db(), kLocalStoredCvcTable,
+      base::StrCat({kLastUpdatedTimestamp, "<", kClearTimestampForLocalCvcs}));
   return db()->GetLastChangeCount() > 0;
 }
 
-bool PaymentsAutofillTable::UpdateServerCardMetadata(const CreditCard& credit_card) {
-  DCHECK_NE(CreditCard::RecordType::kLocalCard, credit_card.record_type());
-
-  DeleteWhereColumnEq(db(), kServerCardMetadataTable, kId,
-                      credit_card.server_id());
-
-  sql::Statement s;
-  InsertBuilder(db(), s, kServerCardMetadataTable,
-                {kUseCount, kUseDate, kBillingAddressId, kId});
-  s.BindInt64(0, credit_card.usage_history().use_count());
-  s.BindTime(1, credit_card.usage_history().use_date());
-  s.BindString(2, credit_card.billing_address_id());
-  s.BindString(3, credit_card.server_id());
-  s.Run();
-
+#if BUILDFLAG(IS_IOS)
+bool PaymentsAutofillTable::CleanupForCrbug445879524() {
+  Delete(db(), kCreditCardsTable);
   return db()->GetLastChangeCount() > 0;
 }
+#endif  // BUILDFLAG(IS_IOS)
 
-bool PaymentsAutofillTable::UpdateServerCardMetadata(
+bool PaymentsAutofillTable::AddOrUpdateServerCardMetadata(
     const PaymentsMetadata& card_metadata) {
   // Do not check if there was a record that got deleted. Inserting a new one is
   // also fine.
   RemoveServerCardMetadata(card_metadata.id);
+
   sql::Statement s;
   InsertBuilder(db(), s, kServerCardMetadataTable,
                 {kUseCount, kUseDate, kBillingAddressId, kId});
@@ -1204,12 +1218,13 @@ void PaymentsAutofillTable::SetServerCardsData(
 
   // Add all the masked cards.
   sql::Statement masked_insert;
-  InsertBuilder(db(), masked_insert, kMaskedCreditCardsTable,
-                {kId, kNetwork, kNameOnCard, kLastFour, kExpMonth, kExpYear,
-                 kBankName, kNickname, kCardIssuer, kCardIssuerId,
-                 kInstrumentId, kVirtualCardEnrollmentState,
-                 kVirtualCardEnrollmentType, kCardArtUrl, kProductDescription,
-                 kProductTermsUrl, kCardInfoRetrievalEnrollmentState});
+  InsertBuilder(
+      db(), masked_insert, kMaskedCreditCardsTable,
+      {kId, kNetwork, kNameOnCard, kLastFour, kExpMonth, kExpYear, kBankName,
+       kNickname, kCardIssuer, kCardIssuerId, kInstrumentId,
+       kVirtualCardEnrollmentState, kVirtualCardEnrollmentType, kCardArtUrl,
+       kProductDescription, kProductTermsUrl, kCardInfoRetrievalEnrollmentState,
+       kCardBenefitSource, kCardCreationSource});
 
   int index;
   for (const CreditCard& card : credit_cards) {
@@ -1236,6 +1251,11 @@ void PaymentsAutofillTable::SetServerCardsData(
     masked_insert.BindString(index++, card.product_terms_url().spec());
     masked_insert.BindInt(
         index++, static_cast<int>(card.card_info_retrieval_enrollment_state()));
+    masked_insert.BindInt(
+        index++, static_cast<int>(CreditCard::GetEnumFromBenefitSourceString(
+                     card.benefit_source())));
+    masked_insert.BindInt(index++,
+                          static_cast<int>(card.card_creation_source()));
     masked_insert.Run();
     masked_insert.Reset(/*clear_bound_vars=*/true);
   }
@@ -1308,7 +1328,7 @@ bool PaymentsAutofillTable::GetServerIbans(std::vector<std::unique_ptr<Iban>>& i
   while (s.Step()) {
     int index = 0;
     int64_t instrument_id = 0;
-    if (!base::StringToInt64(s.ColumnString(index++), &instrument_id)) {
+    if (!base::StringToInt64(s.ColumnStringView(index++), &instrument_id)) {
       continue;
     }
     std::unique_ptr<Iban> iban =
@@ -1463,7 +1483,7 @@ bool PaymentsAutofillTable::GetAutofillOffers(
     std::string offer_reward_amount = s.ColumnString(index++);
     base::Time expiry = base::Time::FromDeltaSinceWindowsEpoch(
         base::Milliseconds(s.ColumnInt64(index++)));
-    GURL offer_details_url = GURL(s.ColumnString(index++));
+    GURL offer_details_url = GURL(s.ColumnStringView(index++));
     std::string promo_code = s.ColumnString(index++);
     std::string value_prop_text = s.ColumnString(index++);
     std::string see_details_text = s.ColumnString(index++);
@@ -1629,24 +1649,24 @@ bool PaymentsAutofillTable::SetCreditCardBenefits(
   }
 
   for (const CreditCardBenefit& credit_card_benefit : credit_card_benefits) {
-    if (!absl::visit([](const auto& a) { return a.IsValidForWriteFromSync(); },
-                     credit_card_benefit)) {
+    if (!std::visit([](const auto& a) { return a.IsValidForWriteFromSync(); },
+                    credit_card_benefit)) {
       continue;
     }
-    const CreditCardBenefitBase& benefit_base = absl::visit(
+    const CreditCardBenefitBase& benefit_base = std::visit(
         [](const auto& a) -> const CreditCardBenefitBase& { return a; },
         credit_card_benefit);
 
     int benefit_type =
-        absl::visit(base::Overloaded{
-                        // WARNING: Do not renumber, since the identifiers are
-                        // stored in the database.
-                        [](const CreditCardFlatRateBenefit&) { return 0; },
-                        [](const CreditCardCategoryBenefit&) { return 1; },
-                        [](const CreditCardMerchantBenefit&) { return 2; },
-                        // Next free benefit type: 3.
-                    },
-                    credit_card_benefit);
+        std::visit(absl::Overload{
+                       // WARNING: Do not renumber, since the identifiers are
+                       // stored in the database.
+                       [](const CreditCardFlatRateBenefit&) { return 0; },
+                       [](const CreditCardCategoryBenefit&) { return 1; },
+                       [](const CreditCardMerchantBenefit&) { return 2; },
+                       // Next free benefit type: 3.
+                   },
+                   credit_card_benefit);
 
     // Insert new card benefit data.
     sql::Statement insert_benefit;
@@ -1659,8 +1679,8 @@ bool PaymentsAutofillTable::SetCreditCardBenefits(
                              *benefit_base.linked_card_instrument_id());
     insert_benefit.BindInt(index++, benefit_type);
     insert_benefit.BindInt(
-        index++, base::to_underlying(absl::visit(
-                     base::Overloaded{
+        index++, std::to_underlying(std::visit(
+                     absl::Overload{
                          [](const CreditCardCategoryBenefit& a) {
                            return a.benefit_category();
                          },
@@ -1679,7 +1699,7 @@ bool PaymentsAutofillTable::SetCreditCardBenefits(
 
     // Insert merchant domains linked with the benefit.
     if (const auto* merchant_benefit =
-            absl::get_if<CreditCardMerchantBenefit>(&credit_card_benefit)) {
+            std::get_if<CreditCardMerchantBenefit>(&credit_card_benefit)) {
       for (const url::Origin& domain : merchant_benefit->merchant_domains()) {
         sql::Statement insert_benefit_merchant_domain;
         InsertBuilder(db(), insert_benefit_merchant_domain,
@@ -2163,16 +2183,28 @@ bool PaymentsAutofillTable::
                       {kSerializedValueEncrypted, "VARCHAR NOT NULL"}});
 }
 
+bool PaymentsAutofillTable::MigrateToVersion141AddCardBenefitSourceColumn() {
+  return AddColumn(db(), "masked_credit_cards", "card_benefit_source",
+                   "INTEGER DEFAULT 0");
+}
+
+bool PaymentsAutofillTable::MigrateToVersion144AddCardCreationSourceColumn() {
+  return db()->DoesTableExist(kMaskedCreditCardsTable) &&
+         AddColumnIfNotExists(db(), kMaskedCreditCardsTable,
+                              kCardCreationSource, "INTEGER DEFAULT 0");
+}
+
 void PaymentsAutofillTable::AddMaskedCreditCards(
     const std::vector<CreditCard>& credit_cards) {
   DCHECK_GT(db()->transaction_nesting(), 0);
   sql::Statement masked_insert;
-  InsertBuilder(db(), masked_insert, kMaskedCreditCardsTable,
-                {kId, kNetwork, kNameOnCard, kLastFour, kExpMonth, kExpYear,
-                 kBankName, kNickname, kCardIssuer, kCardIssuerId,
-                 kInstrumentId, kVirtualCardEnrollmentState,
-                 kVirtualCardEnrollmentType, kCardArtUrl, kProductDescription,
-                 kProductTermsUrl, kCardInfoRetrievalEnrollmentState});
+  InsertBuilder(
+      db(), masked_insert, kMaskedCreditCardsTable,
+      {kId, kNetwork, kNameOnCard, kLastFour, kExpMonth, kExpYear, kBankName,
+       kNickname, kCardIssuer, kCardIssuerId, kInstrumentId,
+       kVirtualCardEnrollmentState, kVirtualCardEnrollmentType, kCardArtUrl,
+       kProductDescription, kProductTermsUrl, kCardInfoRetrievalEnrollmentState,
+       kCardBenefitSource, kCardCreationSource});
 
   int index;
   for (const CreditCard& card : credit_cards) {
@@ -2199,11 +2231,16 @@ void PaymentsAutofillTable::AddMaskedCreditCards(
     masked_insert.BindString(index++, card.product_terms_url().spec());
     masked_insert.BindInt(
         index++, static_cast<int>(card.card_info_retrieval_enrollment_state()));
+    masked_insert.BindInt(
+        index++, static_cast<int>(CreditCard::GetEnumFromBenefitSourceString(
+                     card.benefit_source())));
+    masked_insert.BindInt(index++,
+                          static_cast<int>(card.card_creation_source()));
     masked_insert.Run();
     masked_insert.Reset(/*clear_bound_vars=*/true);
 
     // Save the use count and use date of the card.
-    UpdateServerCardMetadata(card);
+    AddOrUpdateServerCardMetadata(card.GetMetadata());
   }
 }
 
@@ -2221,7 +2258,7 @@ PaymentsAutofillTable::GetMerchantDomainsForBenefitId(
                 "WHERE benefit_id = ?");
   s.BindString(0, *benefit_id);
   while (s.Step()) {
-    merchant_domains.insert(url::Origin::Create(GURL(s.ColumnString(0))));
+    merchant_domains.insert(url::Origin::Create(GURL(s.ColumnStringView(0))));
   }
   return merchant_domains;
 }
@@ -2269,7 +2306,9 @@ bool PaymentsAutofillTable::InitMaskedCreditCardsTable() {
        {kCardIssuerId, "VARCHAR"},
        {kVirtualCardEnrollmentType, "INTEGER DEFAULT 0"},
        {kProductTermsUrl, "VARCHAR"},
-       {kCardInfoRetrievalEnrollmentState, "INTEGER DEFAULT 0"}});
+       {kCardInfoRetrievalEnrollmentState, "INTEGER DEFAULT 0"},
+       {kCardBenefitSource, "INTEGER DEFAULT 0"},
+       {kCardCreationSource, "INTEGER DEFAULT 0"}});
 }
 
 bool PaymentsAutofillTable::InitMaskedIbansTable() {
@@ -2388,49 +2427,6 @@ bool PaymentsAutofillTable::InitPaymentInstrumentCreationOptionsTable() {
       db(), kPaymentInstrumentCreationOptionsTable,
       {{kId, "VARCHAR PRIMARY KEY NOT NULL"},
        {kSerializedValueEncrypted, "VARCHAR NOT NULL"}});
-}
-
-PaymentsAutofillTable::Dropper::Dropper() = default;
-PaymentsAutofillTable::Dropper::~Dropper() = default;
-
-WebDatabaseTable::TypeKey PaymentsAutofillTable::Dropper::GetTypeKey() const {
-  static int table_key = 0;
-  return reinterpret_cast<void*>(&table_key);
-}
-
-bool PaymentsAutofillTable::Dropper::CreateTablesIfNecessary() {
-  return true;
-}
-
-bool PaymentsAutofillTable::Dropper::MigrateToVersion(
-    int version,
-    bool* update_compatible_version) {
-  static constexpr auto kTables =
-      std::to_array<std::string_view>({kBenefitMerchantDomainsTable,
-                                       kCreditCardsTable,
-                                       kGenericPaymentInstrumentsTable,
-                                       kIbansTable,
-                                       kLocalIbansTable,
-                                       kLocalStoredCvcTable,
-                                       kMaskedBankAccountsMetadataTable,
-                                       kMaskedBankAccountsTable,
-                                       kMaskedCreditCardBenefitsTable,
-                                       kMaskedCreditCardsTable,
-                                       kMaskedIbansMetadataTable,
-                                       kMaskedIbansTable,
-                                       kOfferDataTable,
-                                       kOfferEligibleInstrumentTable,
-                                       kOfferMerchantDomainTable,
-                                       kPaymentInstrumentCreationOptionsTable,
-                                       kPaymentsCustomerDataTable,
-                                       kPaymentsUpiVpaTable,
-                                       kServerCardCloudTokenDataTable,
-                                       kServerCardMetadataTable,
-                                       kServerStoredCvcTable,
-                                       kVirtualCardUsageDataTable});
-  return std::ranges::all_of(kTables, [this](std::string_view table_name) {
-    return DropTableIfExists(db(), table_name);
-  });
 }
 
 }  // namespace autofill

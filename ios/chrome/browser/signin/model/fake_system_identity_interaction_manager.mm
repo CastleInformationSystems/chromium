@@ -6,7 +6,6 @@
 
 #import <UIKit/UIKit.h>
 
-#import "ios/chrome/browser/authentication/ui_bundled/signin/interruptible_chrome_coordinator.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/signin/model/test_constants.h"
@@ -55,9 +54,23 @@ BOOL gUsingUnknownCapabilities;
       [self createButtonWithTitle:@"Cancel"
                            action:@selector(didTapCancel:)
            accessibilitIdentifier:kFakeAuthCancelButtonIdentifier];
+  NSMutableArray<UIButton*>* subviews =
+      [NSMutableArray arrayWithObjects:addAccountButton, cancelButton, nil];
+  if (!@available(iOS 26, *)) {
+    // Up to iOS 18, the view can disappear without calling the callback. This
+    // occur when the user turn off and on the screen while iOS asks whether
+    // they accept to use google.com to authentify. This button simulate this
+    // issue. It can be removed once the minimal version is iOS 26.  See
+    // crbug.com/395959814.
+    UIButton* dismissButton =
+        [self createButtonWithTitle:@"Dismiss without callback"
+                             action:@selector(didTapDismiss:)
+             accessibilitIdentifier:kFakeAuthDismissButtonIdentifier];
+    [subviews addObject:dismissButton];
+  }
   // Container StackView
-  UIStackView* stackView = [[UIStackView alloc]
-      initWithArrangedSubviews:@[ addAccountButton, cancelButton ]];
+  UIStackView* stackView =
+      [[UIStackView alloc] initWithArrangedSubviews:subviews];
   stackView.axis = UILayoutConstraintAxisHorizontal;
   stackView.translatesAutoresizingMaskIntoConstraints = false;
   [self.view addSubview:stackView];
@@ -93,6 +106,16 @@ BOOL gUsingUnknownCapabilities;
   [_manager simulateDidTapCancel];
 }
 
+// Dismiss the view without informing the manager.
+// This simulates UIKit bug crbug.com/395959814.
+- (void)didTapDismiss:(id)sender {
+  if (@available(iOS 26, *)) {
+    // The bug simulated by this function is fixed in iOS 26.
+    NOTREACHED();
+  }
+  [self dismissViewControllerAnimated:YES completion:nil];
+}
+
 @end
 
 @implementation FakeSystemIdentityInteractionManager {
@@ -123,20 +146,18 @@ BOOL gUsingUnknownCapabilities;
 
   [self dismissAndRunCompletionCallbackWithError:nil
                                         identity:identity
-                                        animated:YES
-                                      completion:nil];
+                                        animated:YES];
 }
 
 - (void)simulateDidTapCancel {
-  [self cancelAuthActivityAnimated:YES completion:nil];
+  [self cancelAuthActivityAnimated:YES];
 }
 
 - (void)simulateDidThrowUnhandledError {
   NSError* error = [NSError errorWithDomain:@"Unhandled" code:-1 userInfo:nil];
   [self dismissAndRunCompletionCallbackWithError:error
                                         identity:nil
-                                        animated:YES
-                                      completion:nil];
+                                        animated:YES];
 }
 
 - (void)simulateDidInterrupt {
@@ -145,12 +166,17 @@ BOOL gUsingUnknownCapabilities;
   [self simulateDidTapCancel];
 }
 
+- (void)simulateDisappearingView {
+  [self dismissViewAnimated:NO];
+}
+
 #pragma mark - SystemIdentityInteractionManager
 
 - (void)startAuthActivityWithViewController:(UIViewController*)viewController
                                   userEmail:(NSString*)userEmail
                                  completion:(SigninCompletionBlock)completion {
-  DCHECK(completion);
+  CHECK(completion, base::NotFatalUntil::M140);
+  CHECK(viewController, base::NotFatalUntil::M140);
   _lastStartAuthActivityUserEmail = userEmail;
   if (userEmail.length) {
     [FakeSystemIdentityInteractionManager
@@ -173,16 +199,11 @@ BOOL gUsingUnknownCapabilities;
                              }];
 }
 
-- (void)cancelAuthActivityAnimated:(BOOL)animated
-                        completion:(ProceduralBlock)completion {
-  if (IsInterruptibleCoordinatorStoppedSynchronouslyEnabled()) {
-    CHECK(!completion);
-  }
+- (void)cancelAuthActivityAnimated:(BOOL)animated {
   NSError* error = ios::provider::CreateUserCancelledSigninError();
   [self dismissAndRunCompletionCallbackWithError:error
                                         identity:nil
-                                        animated:animated
-                                      completion:completion];
+                                        animated:animated];
 }
 
 #pragma mark - Properties
@@ -199,8 +220,7 @@ BOOL gUsingUnknownCapabilities;
 
 - (void)dismissAndRunCompletionCallbackWithError:(NSError*)error
                                         identity:(id<SystemIdentity>)identity
-                                        animated:(BOOL)animated
-                                      completion:(ProceduralBlock)completion {
+                                        animated:(BOOL)animated {
   DCHECK(_authActivityViewController);
   DCHECK(_isActivityViewPresented);
   DCHECK(error || identity)
@@ -212,7 +232,10 @@ BOOL gUsingUnknownCapabilities;
   if (identity) {
     FakeSystemIdentityManager* manager = _manager.get();
     if (manager) {
-      if (gUsingUnknownCapabilities) {
+      if (manager->ContainsIdentity(identity)) {
+        manager->ClearPersistentAuthErrorForAccount(
+            CoreAccountId::FromGaiaId(identity.gaiaId));
+      } else if (gUsingUnknownCapabilities) {
         manager->AddIdentityWithUnknownCapabilities(identity);
       } else {
         manager->AddIdentity(identity);
@@ -224,42 +247,31 @@ BOOL gUsingUnknownCapabilities;
     }
   }
 
-  __weak FakeSystemIdentityInteractionManager* weakSelf = self;
-  auto dismissCompletion = ^{
-    [weakSelf runCompletionCallbackWithError:error
-                                    identity:identity
-                                  completion:completion];
-  };
-  if (IsInterruptibleCoordinatorStoppedSynchronouslyEnabled()) {
-    [_authActivityViewController.presentingViewController
-        dismissViewControllerAnimated:animated
-                           completion:nil];
-    dismissCompletion();
-  } else {
-    [_authActivityViewController.presentingViewController
-        dismissViewControllerAnimated:animated
-                           completion:dismissCompletion];
-  }
-}
-
-- (void)runCompletionCallbackWithError:(NSError*)error
-                              identity:(id<SystemIdentity>)identity
-                            completion:(ProceduralBlock)completion {
-  _authActivityViewController = nil;
+  [self dismissViewAnimated:animated];
   if (_signinCompletion) {
     SigninCompletionBlock signinCompletion = nil;
     std::swap(_signinCompletion, signinCompletion);
     signinCompletion(identity, error);
   }
-  if (completion) {
-    completion();
-  }
-  _isActivityViewPresented = NO;
 }
 
 - (void)onActivityViewPresented {
   DCHECK(!_isActivityViewPresented);
   _isActivityViewPresented = YES;
+}
+
+- (void)onActivityViewDismissed {
+  _authActivityViewController = nil;
+  _isActivityViewPresented = NO;
+}
+
+- (void)dismissViewAnimated:(BOOL)animated {
+  __weak FakeSystemIdentityInteractionManager* weakSelf = self;
+  [_authActivityViewController.presentingViewController
+      dismissViewControllerAnimated:animated
+                         completion:^{
+                           [weakSelf onActivityViewDismissed];
+                         }];
 }
 
 @end

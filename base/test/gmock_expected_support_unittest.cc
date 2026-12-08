@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "base/test/gmock_expected_support.h"
 
@@ -18,6 +14,22 @@
 
 namespace base::test {
 namespace {
+
+TEST(GmockExpectedSupportTest, ExpectOk) {
+  const expected<void, std::string> e_void;
+  EXPECT_OK(e_void);
+
+  const expected<int, std::string> e_int = 1;
+  EXPECT_OK(e_int);
+}
+
+TEST(GmockExpectedSupportTest, AssertOk) {
+  const expected<void, std::string> e_void;
+  ASSERT_OK(e_void);
+
+  const expected<int, std::string> e_int = 1;
+  ASSERT_OK(e_int);
+}
 
 TEST(GmockExpectedSupportTest, AssertOkAndAssign) {
   const expected<int, std::string> e_int = 1;

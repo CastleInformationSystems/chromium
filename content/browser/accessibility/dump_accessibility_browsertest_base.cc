@@ -4,12 +4,12 @@
 
 #include "content/browser/accessibility/dump_accessibility_browsertest_base.h"
 
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/files/file_util.h"
 #include "base/path_service.h"
 #include "base/scoped_observation.h"
@@ -31,11 +31,14 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_utils.h"
+#include "content/public/test/scoped_accessibility_mode_override.h"
 #include "content/public/test/test_utils.h"
 #include "content/shell/browser/shell.h"
 #include "content/test/content_browser_test_utils_internal.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/http_response.h"
 #include "third_party/blink/public/common/frame/frame_owner_element_type.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_node.h"
@@ -55,7 +58,7 @@ namespace {
 bool SkipUrlMatch(const std::vector<std::string>& skip_urls,
                   const std::string& url) {
   for (const auto& skip_url : skip_urls) {
-    if (base::Contains(url, skip_url)) {
+    if (url.contains(skip_url)) {
       return true;
     }
   }
@@ -242,10 +245,6 @@ void DumpAccessibilityTestBase::ChooseFeatures(
   // markers.
   enabled_features->emplace_back(features::kUseAXPositionForDocumentMarkers);
   // For improved test coverage ahead of a finch trial, enable the feature that
-  // prunes redundant text for inline text boxes.
-  enabled_features->emplace_back(
-      features::kAccessibilityPruneRedundantInlineText);
-  // For improved test coverage ahead of a finch trial, enable the feature that
   // prunes redundant (next|previous) on line IDs.
   enabled_features->emplace_back(
       features::kAccessibilityPruneRedundantInlineConnectivity);
@@ -265,6 +264,39 @@ DumpAccessibilityTestBase::DumpUnfilteredAccessibilityTreeAsString() {
   formatter->SetPropertyFilters({{"*", AXPropertyFilter::ALLOW}});
   formatter->set_show_ids(true);
   return FormatWebContentsTree(*formatter);
+}
+
+std::vector<ui::AXPropertyFilter> DumpAccessibilityTestBase::DefaultFilters()
+    const {
+  std::vector<ui::AXPropertyFilter> property_filters;
+  if (GetParam() == ui::AXApiType::kMac) {
+    return property_filters;
+  }
+
+  property_filters.emplace_back("value='*'", ui::AXPropertyFilter::ALLOW);
+  // The value attribute on the document object contains the URL of the
+  // current page which will not be the same every time the test is run.
+  property_filters.emplace_back("value='http*'", ui::AXPropertyFilter::DENY);
+  // Object attributes.value
+  property_filters.emplace_back("layout-guess:*", ui::AXPropertyFilter::ALLOW);
+  property_filters.emplace_back("details-from:*", ui::AXPropertyFilter::ALLOW);
+
+  property_filters.emplace_back("select*", ui::AXPropertyFilter::ALLOW);
+  property_filters.emplace_back("selectedFromFocus=*",
+                                ui::AXPropertyFilter::DENY);
+  property_filters.emplace_back("descript*", ui::AXPropertyFilter::ALLOW);
+  property_filters.emplace_back("check*", ui::AXPropertyFilter::ALLOW);
+  property_filters.emplace_back("horizontal", ui::AXPropertyFilter::ALLOW);
+  property_filters.emplace_back("multiselectable", ui::AXPropertyFilter::ALLOW);
+  property_filters.emplace_back("placeholder=*", ui::AXPropertyFilter::ALLOW);
+  property_filters.emplace_back("ispopup*", ui::AXPropertyFilter::ALLOW);
+
+  // Deny most empty values.
+  property_filters.emplace_back("*=''", ui::AXPropertyFilter::DENY);
+  // After denying empty values, we need to add the following filter because we
+  // want to allow name=''.
+  property_filters.emplace_back("name=*", ui::AXPropertyFilter::ALLOW_EMPTY);
+  return property_filters;
 }
 
 std::string DumpAccessibilityTestBase::FormatWebContentsTree(
@@ -314,7 +346,7 @@ void DumpAccessibilityTestBase::RunTest(
     const base::FilePath file_path,
     const char* file_dir,
     const base::FilePath::StringType& expectations_qualifier) {
-  RunTestForPlatform(ui::kAXModeComplete, file_path, file_dir,
+  RunTestForPlatform(ui::kAXModeDefaultForTests, file_path, file_dir,
                      expectations_qualifier);
 }
 
@@ -322,7 +354,10 @@ void DumpAccessibilityTestBase::RunTest(
 // WaitForAccessibiltiyClean(), Action::kRequestAccessibilityCleanNotification,
 // Event::kAccessibilityClean, etc. because this can be used multiple times
 // per test.
-void DumpAccessibilityTestBase::WaitForEndOfTest(ui::AXMode mode) const {
+void DumpAccessibilityTestBase::WaitForEndOfTest() const {
+  AccessibilityNotificationWaiter waiter(GetWebContents(),
+                                         ax::mojom::Event::kEndOfTest);
+
   // To make sure we've handled all accessibility events, add a sentinel by
   // calling SignalEndOfTest on each frame and waiting for a kEndOfTest event
   // in response.
@@ -333,13 +368,10 @@ void DumpAccessibilityTestBase::WaitForEndOfTest(ui::AXMode mode) const {
     host->AccessibilityPerformAction(action_data);
   }
 
-  AccessibilityNotificationWaiter waiter(GetWebContents(), mode,
-                                         ax::mojom::Event::kEndOfTest);
   ASSERT_TRUE(waiter.WaitForNotification(true));
 }
 
-void DumpAccessibilityTestBase::PerformAndWaitForDefaultActions(
-    ui::AXMode mode) {
+void DumpAccessibilityTestBase::PerformAndWaitForDefaultActions() {
   // Only perform actions the first call, as they are only allowed once per
   // test, e.g. only perform the action once if this is  script is executed
   // multiple times.
@@ -352,12 +384,7 @@ void DumpAccessibilityTestBase::PerformAndWaitForDefaultActions(
 
   // Perform default action on any elements specified by the test.
   for (const auto& str : scenario_.default_action_on) {
-    // TODO(accessibility) Consider waiting for kEndOfTest instead (but change
-    // the name to something more like kAccessibilityClean).
-    AccessibilityNotificationWaiter waiter(GetWebContents(), mode,
-                                           ax::mojom::Event::kClicked);
     ui::BrowserAccessibility* action_element;
-
     // TODO(accessibility) base/strings/string_split.h might be cleaner here.
     size_t parent_node_delimiter_index = str.find(",");
     if (parent_node_delimiter_index != std::string::npos) {
@@ -371,6 +398,18 @@ void DumpAccessibilityTestBase::PerformAndWaitForDefaultActions(
       action_element = FindNode(str);
     }
 
+    // TODO(accessibility) Consider waiting for kEndOfTest instead (but change
+    // the name to something more like kAccessibilityClean).
+    bool is_listbox =
+        action_element->GetData().role == ax::mojom::Role::kListBoxOption;
+    // Options in ListBox select elements emit a click when the select isn't
+    // focused yet, but don't emit a click when the select is already focused.
+    // In this case, we have to wait for something other than the click. See
+    // HTMLSelectElement::SelectOptionByAccessKey.
+    AccessibilityNotificationWaiter waiter(
+        GetWebContents(), is_listbox ? ax::mojom::Event::kCheckedStateChanged
+                                     : ax::mojom::Event::kClicked);
+
     ui::AXActionData action_data;
     action_data.action = ax::mojom::Action::kDoDefault;
     action_element->AccessibilityPerformAction(action_data);
@@ -379,7 +418,7 @@ void DumpAccessibilityTestBase::PerformAndWaitForDefaultActions(
   }
 }
 
-void DumpAccessibilityTestBase::WaitForExpectedText(ui::AXMode mode) {
+void DumpAccessibilityTestBase::WaitForExpectedText() {
   // If the original page has a @WAIT-FOR directive, don't break until
   // the text we're waiting for appears in the full text dump of the
   // accessibility tree, either.
@@ -390,7 +429,7 @@ void DumpAccessibilityTestBase::WaitForExpectedText(ui::AXMode mode) {
     bool all_wait_for_strings_found = true;
     std::string tree_dump = DumpTreeAsString();
     for (const auto& str : scenario_.wait_for) {
-      if (!base::Contains(tree_dump, str)) {
+      if (!tree_dump.contains(str)) {
         VLOG(1) << "Still waiting on this text to be found: " << str;
         all_wait_for_strings_found = false;
         break;
@@ -409,23 +448,23 @@ void DumpAccessibilityTestBase::WaitForExpectedText(ui::AXMode mode) {
   }
 }
 
-void DumpAccessibilityTestBase::WaitForFinalTreeContents(ui::AXMode mode) {
+void DumpAccessibilityTestBase::WaitForFinalTreeContents() {
   // If @DEFAULT-ACTION-ON:[name] is used, perform the action and wait until it
   // is complete.
-  PerformAndWaitForDefaultActions(mode);
+  PerformAndWaitForDefaultActions();
 
   if (scenario_.wait_for.size()) {
     // Wait for expected text from @WAIT-FOR.
-    WaitForExpectedText(mode);
+    WaitForExpectedText();
   } else {
     // Wait until all accessibility events and dirty objects have been
     // processed.
-    WaitForEndOfTest(mode);
+    WaitForEndOfTest();
   }
 }
 
 void DumpAccessibilityTestBase::RunTestForPlatform(
-    ui::AXMode mode,
+    ui::AXMode ax_mode_for_test,
     const base::FilePath file_path,
     const char* file_dir,
     const base::FilePath::StringType& expectations_qualifier) {
@@ -478,39 +517,33 @@ void DumpAccessibilityTestBase::RunTestForPlatform(
       "/" + std::string(file_dir) + "/" + file_path.BaseName().MaybeAsASCII()));
   WebContentsImpl* web_contents = GetWebContents();
 
-  // Start with no AXMode, so that in case the test was run with
-  // --force-renderer-accessibility, we can still set the correct mode for the
-  // test, e.g. form controls mode.
-  BrowserAccessibilityState::GetInstance()->DisableAccessibility();
+  std::optional<ScopedAccessibilityModeOverride> accessibility_mode;
 
   if (enable_accessibility_after_navigating_ &&
       web_contents->GetAccessibilityMode().is_mode_off()) {
     // Load the url, then enable accessibility.
     EXPECT_TRUE(NavigateToURL(shell(), url));
-    AccessibilityNotificationWaiter accessibility_waiter(
-        web_contents, mode, ax::mojom::Event::kNone);
-    static_cast<BrowserAccessibilityStateImpl*>(
-        BrowserAccessibilityState::GetInstance())
-        ->SetAXModeChangeAllowed(false);
+    AccessibilityNotificationWaiter accessibility_waiter(web_contents);
+    accessibility_mode.emplace(ax_mode_for_test);
+    BrowserAccessibilityStateImpl::GetInstance()->SetAXModeChangeAllowed(false);
     ASSERT_TRUE(accessibility_waiter.WaitForNotification());
   } else {
     // Enable accessibility, then load the test html and wait for the
     // "load complete" AX event.
     AccessibilityNotificationWaiter accessibility_waiter(
-        web_contents, mode, ax::mojom::Event::kLoadComplete);
-    static_cast<BrowserAccessibilityStateImpl*>(
-        BrowserAccessibilityState::GetInstance())
-        ->SetAXModeChangeAllowed(false);
+        web_contents, ax::mojom::Event::kLoadComplete);
+    accessibility_mode.emplace(ax_mode_for_test);
+    BrowserAccessibilityStateImpl::GetInstance()->SetAXModeChangeAllowed(false);
     EXPECT_TRUE(NavigateToURL(shell(), url));
     // TODO(crbug.com/40844856): Investigate why this does not return
     // true.
     ASSERT_TRUE(accessibility_waiter.WaitForNotification());
   }
 
-  WaitForAllFramesLoaded(mode);
+  WaitForAllFramesLoaded();
 
   // Call the subclass to dump the output.
-  std::vector<std::string> actual_lines = Dump(mode);
+  std::vector<std::string> actual_lines = Dump();
 
   // Execute and wait for specified string
   for (const auto& function_name : scenario_.execute) {
@@ -523,10 +556,10 @@ void DumpAccessibilityTestBase::RunTestForPlatform(
     while (wait_for_string) {
       // Loop until specified string is found.
       std::string tree_dump = DumpUnfilteredAccessibilityTreeAsString();
-      if (base::Contains(tree_dump, str)) {
+      if (tree_dump.contains(str)) {
         wait_for_string = false;
         // Append an additional dump if the specified string was found.
-        std::vector<std::string> additional_dump = Dump(mode);
+        std::vector<std::string> additional_dump = Dump();
         actual_lines.emplace_back("=== Start Continuation ===");
         actual_lines.insert(actual_lines.end(), additional_dump.begin(),
                             additional_dump.end());
@@ -580,7 +613,7 @@ std::map<std::string, unsigned> DumpAccessibilityTestBase::CollectAllFrameUrls(
   return all_frame_urls;
 }
 
-void DumpAccessibilityTestBase::WaitForAllFramesLoaded(ui::AXMode mode) {
+void DumpAccessibilityTestBase::WaitForAllFramesLoaded() {
   // Wait for the accessibility tree to fully load for all frames,
   // by searching for the WEB_AREA node in the accessibility tree
   // with the url of each frame in our frame tree. If all frames
@@ -662,9 +695,8 @@ std::unique_ptr<AXTreeFormatter> DumpAccessibilityTestBase::CreateFormatter()
   return AXInspectFactory::CreateFormatter(GetParam());
 }
 
-std::pair<EvalJsResult, std::vector<std::string>>
-DumpAccessibilityTestBase::CaptureEvents(InvokeAction invoke_action,
-                                         ui::AXMode mode) {
+std::pair<base::Value, std::vector<std::string>>
+DumpAccessibilityTestBase::CaptureEvents(InvokeAction invoke_action) {
   // Create a new Event Recorder for the run.
   ui::BrowserAccessibilityManager* manager = GetManager();
   ui::AXTreeSelector selector(manager->GetBrowserAccessibilityRoot()
@@ -681,7 +713,7 @@ DumpAccessibilityTestBase::CaptureEvents(InvokeAction invoke_action,
 
   // If @DEFAULT-ACTION-ON:[name] is used, perform the action and wait until
   // it is complete.
-  PerformAndWaitForDefaultActions(mode);
+  PerformAndWaitForDefaultActions();
 
   // Create a waiter that waits for any one accessibility event.
   // This will ensure that after calling the go() function, we
@@ -693,7 +725,7 @@ DumpAccessibilityTestBase::CaptureEvents(InvokeAction invoke_action,
   // If an action was performed, we already waited for the kClicked event in
   // PerformAndWaitForDefaultActions(), which means the action is already
   // completed.
-  EvalJsResult action_result = std::move(invoke_action).Run();
+  base::Value action_result = std::move(invoke_action).Run();
 
   // If we didn't already wait for a default action to complete, then
   // wait for at least one event. This may unblock either when |waiter|
@@ -709,7 +741,7 @@ DumpAccessibilityTestBase::CaptureEvents(InvokeAction invoke_action,
   // To make sure we've received all accessibility events, add a
   // sentinel by calling SignalEndOfTest and waiting for a kEndOfTest
   // event in response.
-  WaitForEndOfTest(mode);
+  WaitForEndOfTest();
   event_recorder->WaitForDoneRecording();
 
   LOG(INFO) << "-------------- Stop listening to events --------------";
@@ -788,6 +820,58 @@ void DumpAccessibilityTestBase::UseHttpsTestServer() {
   https_test_server_.get()->AddDefaultHandlers(GetTestDataFilePath());
   https_test_server_.get()->SetSSLConfig(
       net::EmbeddedTestServer::CERT_TEST_NAMES);
+}
+
+void DumpAccessibilityTestBase::SetUpMaterialDesignRequestHandler() {
+  base::FilePath src_root;
+  base::PathService::Get(base::DIR_SRC_TEST_DATA_ROOT, &src_root);
+  node_modules_dir_ = src_root.AppendASCII("third_party")
+                          .AppendASCII("material_web_components")
+                          .AppendASCII("components-chromium")
+                          .AppendASCII("node_modules");
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      &DumpAccessibilityTestBase::HandleMaterialDesignRequest,
+      base::Unretained(this)));
+}
+
+std::unique_ptr<net::test_server::HttpResponse>
+DumpAccessibilityTestBase::HandleMaterialDesignRequest(
+    const net::test_server::HttpRequest& request) {
+  std::string path = request.relative_url;
+  if (path.empty() || path[0] != '/') {
+    return nullptr;
+  }
+
+  // Only handle Material Design component requests.
+  if (!base::StartsWith(path, "/@material/") &&
+      !base::StartsWith(path, "/lit") && !base::StartsWith(path, "/@lit/") &&
+      !base::StartsWith(path, "/tslib/")) {
+    return nullptr;
+  }
+
+  base::FilePath full_path = node_modules_dir_.AppendASCII(path.substr(1));
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  if (!base::PathExists(full_path)) {
+    return nullptr;
+  }
+
+  std::string content;
+  if (!base::ReadFileToString(full_path, &content)) {
+    return nullptr;
+  }
+
+  auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+  response->set_code(net::HTTP_OK);
+  response->set_content(content);
+
+  if (base::EndsWith(path, ".js", base::CompareCase::INSENSITIVE_ASCII)) {
+    response->set_content_type("application/javascript");
+  } else if (base::EndsWith(path, ".css",
+                            base::CompareCase::INSENSITIVE_ASCII)) {
+    response->set_content_type("text/css");
+  }
+
+  return response;
 }
 
 }  // namespace content

@@ -34,7 +34,7 @@ suite('CompletionFragment', function() {
     loadTimeData.overrideValues({
       isPrivacySandboxRestricted: false,
       isPrivacySandboxRestrictedNoticeEnabled: false,
-      showAdvancedFeaturesMainControl: true,
+      showAiPage: true,
     });
     resetRouterForTesting();
   });
@@ -166,7 +166,7 @@ suite('CompletionFragment', function() {
 
   test('aiRowNotShownWhenAiPageHidden', function() {
     loadTimeData.overrideValues({
-      showAdvancedFeaturesMainControl: false,
+      showAiPage: false,
     });
     createPage();
 
@@ -297,43 +297,5 @@ suite('CompletionFragmentWithAdTopicsCard', function() {
         fragment.i18n(
             'privacyGuideCompletionCardPrivacySandboxSubLabelAdTopics'),
         privacySandboxRow.subLabel);
-  });
-});
-
-// TODO(crbug.com/362225975): Remove after PrivacyGuideAiSettings is launched.
-suite('CompletionFragmentAiSettingsInPrivacyGuideDisabled', function() {
-  let fragment: PrivacyGuideCompletionFragmentElement;
-
-  suiteSetup(function() {
-    loadTimeData.overrideValues({
-      enableAiSettingsInPrivacyGuide: false,
-      showAdvancedFeaturesMainControl: true,
-    });
-    resetRouterForTesting();
-  });
-
-  setup(function() {
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
-
-    assertTrue(loadTimeData.getBoolean('showPrivacyGuide'));
-    fragment = document.createElement('privacy-guide-completion-fragment');
-    document.body.appendChild(fragment);
-
-    return flushTasks();
-  });
-
-  teardown(function() {
-    fragment.remove();
-    // The browser instance is shared among the tests, hence the route needs to
-    // be reset between tests.
-    Router.getInstance().navigateTo(routes.BASIC);
-  });
-
-  test('aiRowNotShown', function() {
-    setSignInState(false);
-    assertFalse(isChildVisible(fragment, '#aiRow'));
-
-    setSignInState(true);
-    assertFalse(isChildVisible(fragment, '#aiRow'));
   });
 });

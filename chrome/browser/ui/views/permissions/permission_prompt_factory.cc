@@ -19,18 +19,20 @@
 #include "chrome/browser/ui/views/permissions/permission_prompt_chip.h"
 #include "chrome/browser/ui/views/permissions/permission_prompt_quiet_icon.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
-#include "chrome/common/chrome_features.h"
+#include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/permissions/permission_request.h"
 #include "components/permissions/permission_uma_util.h"
 #include "components/permissions/permission_util.h"
 #include "components/permissions/request_type.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "third_party/blink/public/common/features_generated.h"
 
 #if BUILDFLAG(IS_MAC)
 #include "chrome/browser/ui/views/permissions/permission_prompt_notifications_mac.h"
+#include "chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.h"
 #endif
 
 namespace {
@@ -48,15 +50,15 @@ bool IsFullScreenMode(Browser* browser) {
     return false;
   }
 
-  LocationBarView* location_bar = browser_view->GetLocationBarView();
+  LocationBar* location_bar = browser_view->GetLocationBar();
 
   return !location_bar || !location_bar->IsDrawn() ||
-         location_bar->GetWidget()->GetTopLevelWidget()->IsFullscreen();
+         location_bar->IsFullscreen();
 }
 
-LocationBarView* GetLocationBarView(Browser* browser) {
+LocationBar* GetLocationBar(Browser* browser) {
   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
-  return browser_view ? browser_view->GetLocationBarView() : nullptr;
+  return browser_view ? browser_view->GetLocationBar() : nullptr;
 }
 
 // A permission request should be auto-ignored if:
@@ -72,14 +74,22 @@ bool ShouldIgnorePermissionRequest(
   DCHECK(web_contents);
   DCHECK(browser);
 
-  // In case of the NTP, `WebContents::GetVisibleURL()` is equal to
-  // `chrome://newtab/`, but the `LocationBarView` will be empty.
-  if (web_contents->GetVisibleURL() == GURL(chrome::kChromeUINewTabURL)) {
+  // Allow permission prompts for WebUI pages that should bypass the omnibox
+  // empty or editing state check:
+  // - NTP has an empty omnibox.
+  // - Contextual Tasks Tab has an empty omnibox.
+  // - Omnibox Popup is an embedded WebUI that itself may request permissions.
+  const GURL visible_url = web_contents->GetVisibleURL();
+  const GURL committed_url = web_contents->GetLastCommittedURL();
+  if (visible_url == GURL(chrome::kChromeUINewTabURL) ||
+      committed_url.host() == chrome::kChromeUIOmniboxPopupHost ||
+      committed_url.host() == chrome::kChromeUIContextualTasksHost) {
     return false;
   }
 
-  LocationBarView* location_bar = GetLocationBarView(browser);
-  bool cant_display_prompt = location_bar && location_bar->IsEditingOrEmpty();
+  // Suppress permission prompts if the omnibox is being edited or is empty.
+  LocationBar* location_bar = GetLocationBar(browser);
+  bool can_display_prompt = !(location_bar && location_bar->IsEditingOrEmpty());
 
   LensOverlayController* lens_overlay_controller =
       browser->tab_strip_model()
@@ -89,13 +99,13 @@ bool ShouldIgnorePermissionRequest(
   // Don't show prompt if Lens Overlay is showing
   // TODO(b/331940245): Refactor to be decoupled from LensOverlayController
   if (lens_overlay_controller && lens_overlay_controller->IsOverlayShowing()) {
-    cant_display_prompt = true;
+    can_display_prompt = false;
   }
 
   permissions::PermissionUmaUtil::RecordPermissionPromptAttempt(
-      delegate->Requests(), cant_display_prompt);
+      delegate->Requests(), can_display_prompt);
 
-  return cant_display_prompt;
+  return !can_display_prompt;
 }
 
 bool ShouldUseChip(permissions::PermissionPrompt::Delegate* delegate) {
@@ -105,10 +115,9 @@ bool ShouldUseChip(permissions::PermissionPrompt::Delegate* delegate) {
     return false;
   }
 
-  std::vector<raw_ptr<permissions::PermissionRequest, VectorExperimental>>
-      requests = delegate->Requests();
+  const auto& requests = delegate->Requests();
   return std::ranges::all_of(
-      requests, [](permissions::PermissionRequest* request) {
+      requests, [](const auto& request) {
         return request
             ->GetRequestChipText(
                 permissions::PermissionRequest::ChipTextType::LOUD_REQUEST)
@@ -117,17 +126,15 @@ bool ShouldUseChip(permissions::PermissionPrompt::Delegate* delegate) {
 }
 
 bool IsLocationBarDisplayed(Browser* browser) {
-  LocationBarView* lbv = GetLocationBarView(browser);
-  return lbv && lbv->IsDrawn() &&
-         !lbv->GetWidget()->GetTopLevelWidget()->IsFullscreen();
+  LocationBar* lb = GetLocationBar(browser);
+  return lb && lb->IsDrawn() && !lb->IsFullscreen();
 }
 
 bool ShouldCurrentRequestUseQuietChip(
     permissions::PermissionPrompt::Delegate* delegate) {
-  std::vector<raw_ptr<permissions::PermissionRequest, VectorExperimental>>
-      requests = delegate->Requests();
+  const auto& requests = delegate->Requests();
   return std::ranges::all_of(
-      requests, [](permissions::PermissionRequest* request) {
+      requests, [](const auto& request) {
         return request->request_type() ==
                    permissions::RequestType::kNotifications ||
                request->request_type() ==
@@ -137,16 +144,19 @@ bool ShouldCurrentRequestUseQuietChip(
 
 bool ShouldCurrentRequestUseExclusiveAccessUI(
     permissions::PermissionPrompt::Delegate* delegate) {
-  std::vector<raw_ptr<permissions::PermissionRequest, VectorExperimental>>
-      requests = delegate->Requests();
+  const auto& requests = delegate->Requests();
   return permissions::feature_params::kKeyboardLockPromptUIStyle.Get() &&
          std::ranges::all_of(
-             requests, [](permissions::PermissionRequest* request) {
+             requests, [](const auto& request) {
                return request->request_type() ==
                           permissions::RequestType::kPointerLock ||
                       request->request_type() ==
                           permissions::RequestType::kKeyboardLock;
              });
+}
+
+bool CanCurrentRequestUseModalUI(content::WebContents* web_contents) {
+  return tabs::TabInterface::GetFromContents(web_contents)->CanShowModalUI();
 }
 
 std::unique_ptr<permissions::PermissionPrompt> CreatePwaPrompt(
@@ -155,8 +165,12 @@ std::unique_ptr<permissions::PermissionPrompt> CreatePwaPrompt(
     permissions::PermissionPrompt::Delegate* delegate) {
   if (permissions::PermissionUtil::
           ShouldCurrentRequestUsePermissionElementSecondaryUI(delegate)) {
-    return std::make_unique<EmbeddedPermissionPrompt>(browser, web_contents,
-                                                      delegate);
+    // Run this check inside the if statement to avoid creating another prompt
+    // type for embedded permission prompts.
+    return CanCurrentRequestUseModalUI(web_contents)
+               ? std::make_unique<EmbeddedPermissionPrompt>(
+                     browser, web_contents, delegate)
+               : nullptr;
   } else if (delegate->ShouldCurrentRequestUseQuietUI()) {
     return std::make_unique<PermissionPromptQuietIcon>(browser, web_contents,
                                                        delegate);
@@ -173,13 +187,19 @@ std::unique_ptr<permissions::PermissionPrompt> CreateNormalPrompt(
   DCHECK(!delegate->ShouldCurrentRequestUseQuietUI());
 
   if (ShouldCurrentRequestUseExclusiveAccessUI(delegate)) {
-    return std::make_unique<ExclusiveAccessPermissionPrompt>(
-        browser, web_contents, delegate);
+    return CanCurrentRequestUseModalUI(web_contents)
+               ? std::make_unique<ExclusiveAccessPermissionPrompt>(
+                     browser, web_contents, delegate)
+               : nullptr;
   } else if (permissions::PermissionUtil::
                  ShouldCurrentRequestUsePermissionElementSecondaryUI(
                      delegate)) {
-    return std::make_unique<EmbeddedPermissionPrompt>(browser, web_contents,
-                                                      delegate);
+    // Run this check inside the if statement to avoid creating another prompt
+    // type for embedded permission prompts.
+    return CanCurrentRequestUseModalUI(web_contents)
+               ? std::make_unique<EmbeddedPermissionPrompt>(
+                     browser, web_contents, delegate)
+               : nullptr;
   } else if (ShouldUseChip(delegate) && IsLocationBarDisplayed(browser)) {
     return std::make_unique<PermissionPromptChip>(browser, web_contents,
                                                   delegate);
@@ -217,6 +237,15 @@ std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPrompt(
     permissions::PermissionPrompt::Delegate* delegate) {
   Browser* browser = chrome::FindBrowserWithTab(web_contents);
   if (!browser) {
+    // For embedded WebUIs (e.g., Omnibox Popup and Contextual Tasks), try
+    // getting the browser window that contains this WebContents.
+    BrowserWindowInterface* browser_window =
+        webui::GetBrowserWindowInterface(web_contents);
+    if (browser_window) {
+      browser = browser_window->GetBrowserForMigrationOnly();
+    }
+  }
+  if (!browser) {
     DLOG(WARNING) << "Permission prompt suppressed because the WebContents is "
                      "not attached to any Browser window.";
     return nullptr;
@@ -227,7 +256,6 @@ std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPrompt(
     return nullptr;
   }
 
-  // Auto-ignore the permission request if a user is typing into location bar.
   if (ShouldIgnorePermissionRequest(web_contents, browser, delegate)) {
     return nullptr;
   }
@@ -238,7 +266,7 @@ std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPrompt(
   // this request, try using a OS-native permission prompt. If showing the
   // prompt fails, it will trigger the view to be recreated for the request, at
   // which point we end up in the normal code path below.
-  if (base::FeatureList::IsEnabled(features::kAppShimNotificationAttribution) &&
+  if (web_app::UseNotificationAttributionForWebAppShims() &&
       !delegate->WasCurrentRequestAlreadyDisplayed() &&
       PermissionPromptNotificationsMac::CanHandleRequest(web_contents,
                                                          delegate)) {

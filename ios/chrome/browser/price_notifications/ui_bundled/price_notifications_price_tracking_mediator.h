@@ -15,7 +15,7 @@
 
 @protocol BookmarksCommands;
 @protocol PriceNotificationsAlertPresenter;
-@protocol PriceNotificationsCommands;
+@protocol PriceTrackedItemsCommands;
 @protocol PriceNotificationsConsumer;
 @protocol PriceInsightsConsumer;
 class PushNotificationService;
@@ -27,6 +27,8 @@ class BookmarkModel;
 namespace commerce {
 class ShoppingService;
 }  // namespace commerce
+
+class GaiaId;
 
 namespace image_fetcher {
 class ImageDataFetcher;
@@ -60,12 +62,12 @@ class WebState;
 
 @property(nonatomic, weak) id<PriceInsightsConsumer> priceInsightsConsumer;
 
-@property(nonatomic, weak) id<PriceNotificationsCommands> handler;
+@property(nonatomic, weak) id<PriceTrackedItemsCommands> handler;
 
 @property(nonatomic, weak) id<PriceNotificationsAlertPresenter> presenter;
 
 // The GAIA ID of the user currently signed into Chrome;
-@property(nonatomic, copy) NSString* gaiaID;
+@property(nonatomic, assign) GaiaId gaiaID;
 
 @end
 

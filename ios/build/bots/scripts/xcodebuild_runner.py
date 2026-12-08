@@ -14,6 +14,7 @@ import sys
 import time
 from typing import Tuple, List, Optional
 
+import constants
 import iossim_util
 import test_apps
 import test_runner_errors
@@ -121,6 +122,7 @@ class LaunchCommand(object):
                clones,
                retries,
                readline_timeout,
+               exception_checker,
                out_dir=os.path.basename(os.getcwd()),
                use_clang_coverage=False,
                env=None,
@@ -135,6 +137,8 @@ class LaunchCommand(object):
       clones: (int) A number of simulator clones to run test cases against.
       readline_timeout: (int) Timeout to kill a test process when it doesn't
         have output (in seconds).
+      exception_checker: (ExceptionChecker) Checks logs for possible infra
+        issues and raises them as exceptions.
       retries: (int) A number of retries.
       out_dir: (str) A folder in which xcodebuild will generate test output.
         By default it is a current directory.
@@ -160,6 +164,7 @@ class LaunchCommand(object):
     self.test_plugin_service = test_plugin_service
     self.cert_path = cert_path
     self.erase_simulators = erase_simulators
+    self.exception_checker = exception_checker
 
   def launch_attempt(self, cmd):
     """Launch a process and do logging simultaneously.
@@ -176,7 +181,10 @@ class LaunchCommand(object):
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
-    return test_runner.print_process_output(proc, timeout=self.readline_timeout)
+    return test_runner.print_process_output(
+        proc,
+        timeout=self.readline_timeout,
+        exception_checker=self.exception_checker)
 
   def launch(self):
     """Launches tests using xcodebuild."""
@@ -201,6 +209,16 @@ class LaunchCommand(object):
           erase_all_simulators(XTDEVICE_FOLDER)
         if self.cert_path:
           iossim_util.copy_trusted_certificate(self.cert_path, self.udid)
+
+        with measures.time_consumption('Simulator full boot',
+                                       'XcodeBuildRunner',
+                                       'Pre launch For testing',
+                                       f'Test attempt {attempt}'):
+          if not iossim_util.ensure_simulator_fully_booted(self.udid):
+            LOGGER.info("Failed to manually boot simulator. "
+                        "Wiping simulator and continuing.")
+            iossim_util.wipe_simulator_by_udid(self.udid)
+
 
         # ideally this should be the last step before running tests, because
         # it boots the simulator.
@@ -361,6 +379,16 @@ class SimulatorParallelTestRunner(test_runner.SimulatorTestRunner):
     all_test_classes = []
     error_message = ""
     num_attempts = 4
+
+    # Preboot simulator and measure boot time
+    if iossim_util.is_device_with_udid_simulator(self.udid):
+      with measures.time_consumption('Simulator full boot', 'XcodeBuildRunner',
+                                     'Pre launch for enumerate test cases'):
+        if not iossim_util.ensure_simulator_fully_booted(self.udid):
+          LOGGER.info("Failed to manually boot simulator. "
+                      "Wiping simulator and continuing.")
+          iossim_util.wipe_simulator_by_udid(self.udid)
+
     for attempt in range(num_attempts):
       # reset error_message with each attempt
       error_message = ""
@@ -383,7 +411,10 @@ class SimulatorParallelTestRunner(test_runner.SimulatorTestRunner):
           stdout=subprocess.PIPE,
           stderr=subprocess.STDOUT,
       )
-      test_runner.print_process_output(proc, timeout=self.readline_timeout)
+      test_runner.print_process_output(
+          proc,
+          timeout=self.readline_timeout,
+          exception_checker=self.exception_checker)
       end = time.perf_counter()
       elapsed = end - start
       LOGGER.info(f'xcodebuild -enumerate-tests (attempt {attempt + 1} of '
@@ -402,9 +433,14 @@ class SimulatorParallelTestRunner(test_runner.SimulatorTestRunner):
         error_message = '\n'.join(json_output['errors'])
         LOGGER.error(error_message)
       else:
-        all_test_classes = json_output['values'][0]['children'][0]['children']
-        if all_test_classes:
-          break
+        try:
+          all_test_classes = json_output['values'][0]['children'][0]['children']
+          if all_test_classes:
+            break
+        except (KeyError, IndexError, TypeError):
+          # retry if keys or list elements are missing
+          LOGGER.exception('Failed to parse enumerate-tests json output')
+          continue
 
     # on certain occasions -enumerate-tests will return code 0 and have an empty
     # "errors" list in its json output, but still have failed, in which case
@@ -417,7 +453,7 @@ class SimulatorParallelTestRunner(test_runner.SimulatorTestRunner):
     all_test_names = []
     for test_class in all_test_classes:
       test_class_name = test_class['name']
-      test_methods = test_class['children']
+      test_methods = test_class.get('children', [])
 
       for test_method in test_methods:
         all_test_names.append((test_class_name, test_method['name']))
@@ -453,6 +489,7 @@ class SimulatorParallelTestRunner(test_runner.SimulatorTestRunner):
     return test_apps.EgtestsApp(
         self.app_path,
         self.all_eg_test_names,
+        self.platform_type,
         included_tests=self.test_cases,
         env_vars=self.env_vars,
         test_args=self.test_args,
@@ -476,7 +513,8 @@ class SimulatorParallelTestRunner(test_runner.SimulatorTestRunner):
         use_clang_coverage=(hasattr(self, 'use_clang_coverage') and
                             self.use_clang_coverage),
         env=self.get_launch_env(),
-        test_plugin_service=self.test_plugin_service)
+        test_plugin_service=self.test_plugin_service,
+        exception_checker=self.exception_checker)
 
     try:
       overall_result = launch_command.launch()
@@ -573,6 +611,13 @@ class DeviceXcodeTestRunner(SimulatorParallelTestRunner,
       XCTestPlugInNotFoundError: If the .xctest PlugIn does not exist.
     """
     test_runner.DeviceTestRunner.__init__(self, app_path, out_dir, **kwargs)
+
+    # SimulatorParallelTestRunner.get_launch_test_app() needs
+    # self.platform_type, which is set in its constructor, but it is not
+    # called by this constructor. Since device tests are only supported on iOS
+    # at the moment, just hardcode its value here.
+    self.platform_type = constants.IOSPlatformType.IPHONEOS
+
     self.clones = 1  # For tests on real devices clones=1
     self.version = None
     self.platform = None

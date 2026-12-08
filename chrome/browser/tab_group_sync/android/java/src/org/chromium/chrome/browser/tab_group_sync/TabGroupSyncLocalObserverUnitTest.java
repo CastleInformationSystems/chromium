@@ -20,6 +20,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import static org.chromium.chrome.browser.tabmodel.TabGroupTitleUtils.UNSET_TAB_GROUP_TITLE;
+
 import androidx.annotation.Nullable;
 
 import org.junit.After;
@@ -34,11 +36,11 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Token;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.UserActionTester;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
@@ -125,8 +127,8 @@ public class TabGroupSyncLocalObserverUnitTest {
 
         when(mTabGroupModelFilter.isTabInTabGroup(mTab1)).thenReturn(true);
         when(mTabGroupModelFilter.isTabInTabGroup(mTab2)).thenReturn(true);
-        when(mTabGroupModelFilter.getRootIdFromTabGroupId(eq(TOKEN_1))).thenReturn(ROOT_ID_1);
-        when(mTabGroupModelFilter.getTabGroupIdFromRootId(eq(ROOT_ID_1))).thenReturn(TOKEN_1);
+        when(mTabGroupModelFilter.getGroupLastShownTabId(TOKEN_1)).thenReturn(ROOT_ID_1);
+        when(mTabGroupModelFilter.tabGroupExists(TOKEN_1)).thenReturn(true);
 
         mTabModel = spy(new MockTabModel(mProfile, null));
         when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
@@ -168,6 +170,7 @@ public class TabGroupSyncLocalObserverUnitTest {
         savedTab2.localId = TAB_ID_2;
         savedGroup.savedTabs.add(savedTab1);
         savedGroup.savedTabs.add(savedTab2);
+        savedTab2.lastUpdaterCacheGuid = remoteGuid;
         when(mTabGroupSyncService.getGroup(LOCAL_TAB_GROUP_ID_1)).thenReturn(savedGroup);
         when(mTabGroupSyncService.isRemoteDevice(remoteGuid)).thenReturn(true);
 
@@ -296,7 +299,7 @@ public class TabGroupSyncLocalObserverUnitTest {
     public void testWillCloseMultipleTabs_GroupHiding() {
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab1, mTab2));
         when(mTabGroupModelFilter.getLazyAllTabGroupIds(any(), anyBoolean()))
-                .thenReturn(LazyOneshotSupplier.fromValue(new HashSet<Token>()));
+                .thenReturn(LazyOneshotSupplier.fromValue(new HashSet<>()));
         when(mTabGroupModelFilter.isTabGroupHiding(TOKEN_1)).thenReturn(true);
         mTabModelObserverCaptor.getValue().willCloseMultipleTabs(/* allowUndo= */ true, tabs);
 
@@ -380,8 +383,7 @@ public class TabGroupSyncLocalObserverUnitTest {
         when(mTabGroupSyncService.getGroup(LOCAL_TAB_GROUP_ID_1)).thenReturn(savedTabGroup);
         boolean hiding = true;
         when(mTabGroupModelFilter.isTabGroupHiding(TOKEN_1)).thenReturn(hiding);
-        when(mTabGroupModelFilter.getRelatedTabListForRootId(ROOT_ID_1))
-                .thenReturn(List.of(mTab1, mTab2));
+        when(mTabGroupModelFilter.getTabsInGroup(TOKEN_1)).thenReturn(List.of(mTab1, mTab2));
         TabModelObserver modelObserver = mTabModelObserverCaptor.getValue();
         TabGroupModelFilterObserver groupObserver = mTabGroupModelFilterObserverCaptor.getValue();
 
@@ -397,7 +399,7 @@ public class TabGroupSyncLocalObserverUnitTest {
         modelObserver.tabClosureUndone(mTab2);
         assertFalse(mLocalObserver.hasAnyPendingTabGroupClosuresForTesting());
 
-        ShadowLooper.runUiThreadTasks();
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mLocalTabGroupMutationHelper).updateTabGroup(savedTabGroup);
         verify(mTabGroupSyncService, never()).addGroup(any());
         verify(mTabGroupSyncService, never()).removeLocalTabGroupMapping(any(), anyInt());
@@ -417,8 +419,7 @@ public class TabGroupSyncLocalObserverUnitTest {
         when(mTabGroupSyncService.getGroup(LOCAL_TAB_GROUP_ID_1)).thenReturn(savedTabGroup);
         boolean hiding = true;
         when(mTabGroupModelFilter.isTabGroupHiding(TOKEN_1)).thenReturn(hiding);
-        when(mTabGroupModelFilter.getRelatedTabListForRootId(ROOT_ID_1))
-                .thenReturn(List.of(mTab1, mTab2));
+        when(mTabGroupModelFilter.getTabsInGroup(TOKEN_1)).thenReturn(List.of(mTab1, mTab2));
         TabModelObserver modelObserver = mTabModelObserverCaptor.getValue();
         TabGroupModelFilterObserver groupObserver = mTabGroupModelFilterObserverCaptor.getValue();
 
@@ -438,7 +439,7 @@ public class TabGroupSyncLocalObserverUnitTest {
         assertFalse(mLocalObserver.hasAnyPendingTabGroupClosuresForTesting());
 
         // This should no-op since restoring could cause issues as the group was deleted remotely.
-        ShadowLooper.runUiThreadTasks();
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mLocalTabGroupMutationHelper, never()).updateTabGroup(any());
         verify(mTabGroupSyncService, never()).addGroup(any());
         verify(mTabGroupSyncService, never()).removeLocalTabGroupMapping(any(), anyInt());
@@ -474,7 +475,7 @@ public class TabGroupSyncLocalObserverUnitTest {
         verify(mTabGroupSyncService)
                 .removeLocalTabGroupMapping(LOCAL_TAB_GROUP_ID_1, ClosingSource.CLOSED_BY_USER);
 
-        ShadowLooper.runUiThreadTasks();
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mLocalTabGroupMutationHelper, never()).updateTabGroup(any());
     }
 
@@ -511,7 +512,7 @@ public class TabGroupSyncLocalObserverUnitTest {
         assertFalse(mLocalObserver.hasAnyPendingTabGroupClosuresForTesting());
 
         // Group is recreated not reconciled.
-        ShadowLooper.runUiThreadTasks();
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mTabGroupSyncService).addGroup(any());
         verify(mLocalTabGroupMutationHelper, never()).updateTabGroup(any());
     }
@@ -547,31 +548,35 @@ public class TabGroupSyncLocalObserverUnitTest {
         groupObserver.committedTabGroupClosure(TOKEN_1, hiding);
         assertFalse(mLocalObserver.hasAnyPendingTabGroupClosuresForTesting());
 
-        ShadowLooper.runUiThreadTasks();
+        RobolectricUtil.runAllBackgroundAndUi();
         verify(mTabGroupSyncService, never()).addGroup(any());
         verify(mLocalTabGroupMutationHelper, never()).updateTabGroup(any());
     }
 
     @Test
     public void testDidMergeTabToGroup() {
-        mTabGroupModelFilterObserverCaptor.getValue().didMergeTabToGroup(mTab1);
+        mTabGroupModelFilterObserverCaptor
+                .getValue()
+                .didMergeTabToGroup(mTab1, /* isDestinationTab= */ true);
         verify(mTabGroupSyncService, times(1)).addGroup(mSavedTabGroupCaptor.capture());
         Assert.assertEquals(LOCAL_TAB_GROUP_ID_1, mSavedTabGroupCaptor.getValue().localId);
         verify(mTabGroupModelFilter, never()).getRelatedTabList(anyInt());
-        verify(mTabGroupModelFilter, times(1)).getRelatedTabListForRootId(1);
+        verify(mTabGroupModelFilter, times(1)).getTabsInGroup(TOKEN_1);
     }
 
     @Test
-    public void testDidMoveTabOutOfGroup() {
+    public void testWillMoveTabOutOfGroup() {
         // Add tab 1 and 2 to the tab model and create a group.
         mTabModel.addTab(
                 mTab1, 0, TabLaunchType.FROM_TAB_GROUP_UI, TabCreationState.LIVE_IN_BACKGROUND);
         mTabModel.addTab(
                 mTab2, 1, TabLaunchType.FROM_TAB_GROUP_UI, TabCreationState.LIVE_IN_BACKGROUND);
-        when(mTabGroupModelFilter.getTabAt(0)).thenReturn(mTab1);
+        when(mTabGroupModelFilter.getRepresentativeTabAt(0)).thenReturn(mTab1);
 
         // Move tab 2 out of group and verify.
-        mTabGroupModelFilterObserverCaptor.getValue().didMoveTabOutOfGroup(mTab2, 0);
+        mTabGroupModelFilterObserverCaptor
+                .getValue()
+                .willMoveTabOutOfGroup(mTab2, /* destinationTabGroupId= */ null);
         verify(mTabGroupSyncService, times(1)).removeTab(eq(LOCAL_TAB_GROUP_ID_1), eq(2));
     }
 
@@ -595,43 +600,43 @@ public class TabGroupSyncLocalObserverUnitTest {
     @Test
     public void testDidChangeTitle() {
         // Valid title.
-        when(mTabGroupModelFilter.getTabGroupTitle(ROOT_ID_1)).thenReturn(TITLE_1);
-        mTabGroupModelFilterObserverCaptor.getValue().didChangeTabGroupTitle(ROOT_ID_1, TITLE_1);
+        when(mTabGroupModelFilter.getTabGroupTitle(TOKEN_1)).thenReturn(TITLE_1);
+        mTabGroupModelFilterObserverCaptor.getValue().didChangeTabGroupTitle(TOKEN_1, TITLE_1);
         verify(mTabGroupSyncService, times(1))
                 .updateVisualData(eq(LOCAL_TAB_GROUP_ID_1), eq(TITLE_1), anyInt());
 
-        // Null title.
-        when(mTabGroupModelFilter.getTabGroupTitle(ROOT_ID_1)).thenReturn(null);
-        mTabGroupModelFilterObserverCaptor.getValue().didChangeTabGroupTitle(ROOT_ID_1, null);
+        // Unset title.
+        when(mTabGroupModelFilter.getTabGroupTitle(TOKEN_1)).thenReturn(UNSET_TAB_GROUP_TITLE);
+        mTabGroupModelFilterObserverCaptor
+                .getValue()
+                .didChangeTabGroupTitle(TOKEN_1, UNSET_TAB_GROUP_TITLE);
         verify(mTabGroupSyncService, times(1))
-                .updateVisualData(eq(LOCAL_TAB_GROUP_ID_1), eq(new String()), anyInt());
+                .updateVisualData(eq(LOCAL_TAB_GROUP_ID_1), eq(UNSET_TAB_GROUP_TITLE), anyInt());
     }
 
     @Test
     public void testDidChangeColor() {
         // Mock that we have a stored color (red) stored with reference to ROOT_ID_1.
-        when(mTabGroupModelFilter.getTabGroupColor(ROOT_ID_1)).thenReturn(TabGroupColorId.RED);
+        when(mTabGroupModelFilter.getTabGroupColor(TOKEN_1)).thenReturn(TabGroupColorId.RED);
 
         mTabGroupModelFilterObserverCaptor
                 .getValue()
-                .didChangeTabGroupColor(ROOT_ID_1, TabGroupColorId.RED);
+                .didChangeTabGroupColor(TOKEN_1, TabGroupColorId.RED);
         verify(mTabGroupSyncService, times(1))
                 .updateVisualData(eq(LOCAL_TAB_GROUP_ID_1), any(), eq(TabGroupColorId.RED));
     }
 
     @Test
     public void testDidChangeTitleAndColorForNonExistingGroup() {
+        when(mTabGroupModelFilter.tabGroupExists(TOKEN_1)).thenReturn(false);
         // Handle updates for non-existing groups.
-        when(mTabGroupModelFilter.getTabGroupTitle(12)).thenReturn(null);
-        mTabGroupModelFilterObserverCaptor.getValue().didChangeTabGroupTitle(12, TITLE_1);
+        mTabGroupModelFilterObserverCaptor.getValue().didChangeTabGroupTitle(TOKEN_1, TITLE_1);
         verify(mTabGroupSyncService, never()).updateVisualData(any(), any(), anyInt());
 
         // Handle updates for non-existing groups.
-        when(mTabGroupModelFilter.getTabGroupColorWithFallback(12))
-                .thenReturn(TabGroupColorId.BLUE);
         mTabGroupModelFilterObserverCaptor
                 .getValue()
-                .didChangeTabGroupColor(12, TabGroupColorId.BLUE);
+                .didChangeTabGroupColor(new Token(437289L, 783492L), TabGroupColorId.BLUE);
         verify(mTabGroupSyncService, never()).updateVisualData(any(), any(), anyInt());
     }
 

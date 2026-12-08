@@ -18,7 +18,8 @@
 #include "cc/paint/paint_filter.h"
 #include "cc/paint/paint_op_writer.h"
 #include "cc/paint/transfer_cache_deserialize_helper.h"
-#include "third_party/skia/include/effects/SkGradientShader.h"
+#include "third_party/skia/include/core/SkPathTypes.h"
+#include "third_party/skia/include/effects/SkGradient.h"
 
 struct SkGainmapInfo;
 struct SkHighContrastConfig;
@@ -87,8 +88,7 @@ class CC_PAINT_EXPORT PaintOpReader {
   void Read(SkPath* path);
   void Read(PaintFlags* flags);
   void Read(CorePaintFlags* flags);
-  void Read(PaintImage* image,
-            PaintFlags::DynamicRangeLimitMixture dynamic_range_limit);
+  void Read(PaintImage* image);
   void Read(sk_sp<SkData>* data);
   void Read(sk_sp<sktext::gpu::Slug>* slug);
   void Read(sk_sp<DrawLooper>* looper);
@@ -106,7 +106,7 @@ class CC_PAINT_EXPORT PaintOpReader {
   void Read(gpu::Mailbox* mailbox);
   void Read(SkHighContrastConfig* config);
   void Read(gfx::HDRMetadata* hdr_metadata);
-  void Read(SkGradientShader::Interpolation* interpolation);
+  void Read(SkGradient::Interpolation* interpolation);
   void Read(scoped_refptr<SkottieWrapper>* skottie);
   void Read(SkString* sk_string);
   void Read(std::vector<PaintShader::FloatUniform>* uniforms);
@@ -144,6 +144,9 @@ class CC_PAINT_EXPORT PaintOpReader {
   }
   void Read(SkMipmapMode* mipmap_mode) {
     ReadEnum<SkMipmapMode, SkMipmapMode::kLast>(mipmap_mode);
+  }
+  void Read(SkPathFillType* fill_type) {
+    ReadEnum<SkPathFillType, SkPathFillType::kInverseEvenOdd>(fill_type);
   }
 
   void Read(bool* data) {
@@ -256,8 +259,9 @@ class CC_PAINT_EXPORT PaintOpReader {
     kHdrMetadataDeserializeFailure = 55,
     kNonFiniteSkColor4f = 56,
     kInvalidSkColor4fAlpha = 57,
+    kInvalidColorsSize_Read_PaintShader_ColorSize = 58,
 
-    kMaxValue = kInvalidSkColor4fAlpha
+    kMaxValue = kInvalidColorsSize_Read_PaintShader_ColorSize
   };
 
   template <typename T>

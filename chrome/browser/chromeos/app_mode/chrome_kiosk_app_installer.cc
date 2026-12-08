@@ -17,17 +17,19 @@
 #include "base/check_op.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/strings/string_util.h"
 #include "base/syslog_logging.h"
+#include "chrome/browser/ash/app_mode/kiosk_app_types.h"
 #include "chrome/browser/chromeos/app_mode/chrome_kiosk_external_loader_broker.h"
 #include "chrome/browser/chromeos/app_mode/startup_app_launcher_update_checker.h"
-#include "chrome/browser/extensions/extension_service.h"
-#include "chrome/browser/extensions/forced_extensions/install_stage_tracker.h"
+#include "chrome/browser/extensions/forced_extensions/install_stage_tracker_factory.h"
 #include "chrome/browser/extensions/install_tracker_factory.h"
-#include "chrome/browser/extensions/pending_extension_manager.h"
 #include "chrome/browser/profiles/profile.h"
+#include "content/public/browser/browser_context.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_system.h"
+#include "extensions/browser/forced_extensions/install_stage_tracker.h"
+#include "extensions/browser/pending_extension_manager.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/file_util.h"
@@ -38,43 +40,35 @@ namespace chromeos {
 
 namespace {
 
-const std::string_view kChromeKioskExtensionUpdateErrorHistogram =
-    "Kiosk.ChromeApp.ExtensionUpdateError";
-
-const std::string_view kChromeKioskExtensionHasUpdateDurationHistogram =
-    "Kiosk.ChromeApp.ExtensionUpdateDuration.HasUpdate";
-
-const std::string_view kChromeKioskExtensionNoUpdateDurationHistogram =
-    "Kiosk.ChromeApp.ExtensionUpdateDuration.NoUpdate";
-
 // Returns true if the app with `id` is pending an install or update.
-bool IsExtensionInstallPending(Profile& profile, const std::string& id) {
-  return extensions::ExtensionSystem::Get(&profile)
-      ->extension_service()
-      ->pending_extension_manager()
+bool IsExtensionInstallPending(content::BrowserContext& browser_context,
+                               const std::string& id) {
+  return extensions::PendingExtensionManager::Get(&browser_context)
       ->IsIdPending(id);
 }
 
-// Returns the `Extension` corresponding to `id` installed in `profile`, or null
-// if the extension is not installed.
+// Returns the `Extension` corresponding to `id` installed in `browser_context`,
+// or null if the extension is not installed.
 const extensions::Extension* FindInstalledExtension(
-    Profile& profile,
+    content::BrowserContext& browser_context,
     const extensions::ExtensionId& id) {
-  return extensions::ExtensionRegistry::Get(&profile)->GetInstalledExtension(
-      id);
+  return extensions::ExtensionRegistry::Get(&browser_context)
+      ->GetInstalledExtension(id);
 }
 
-// Returns true if the extension with `id` is installed in `profile`.
-bool IsExtensionInstalled(Profile& profile, const extensions::ExtensionId& id) {
-  return FindInstalledExtension(profile, id) != nullptr;
+// Returns true if the extension with `id` is installed in `browser_context`.
+bool IsExtensionInstalled(content::BrowserContext& browser_context,
+                          const extensions::ExtensionId& id) {
+  return FindInstalledExtension(browser_context, id) != nullptr;
 }
 
-// Returns true if all extensions in `ids` are installed in `profile`.
-bool AreExtensionsInstalled(Profile& profile,
+// Returns true if all extensions in `ids` are installed in `browser_context`.
+bool AreExtensionsInstalled(content::BrowserContext& browser_context,
                             const std::vector<extensions::ExtensionId>& ids) {
-  return std::ranges::all_of(
-      ids.begin(), ids.end(),
-      [&profile](const auto& id) { return IsExtensionInstalled(profile, id); });
+  return std::ranges::all_of(ids.begin(), ids.end(),
+                             [&browser_context](const auto& id) {
+                               return IsExtensionInstalled(browser_context, id);
+                             });
 }
 
 // Returns true if the secondary apps of `app` contain the given `id`.
@@ -102,24 +96,24 @@ std::vector<extensions::ExtensionId> SecondaryAppIdsOf(
 
 // Returns the subset of `app_ids` that is pending install or update.
 std::vector<extensions::ExtensionId> CopyIdsPendingInstall(
-    Profile& profile,
+    content::BrowserContext& browser_context,
     const std::vector<extensions::ExtensionId>& app_ids) {
   std::vector<extensions::ExtensionId> result;
   std::ranges::copy_if(app_ids, std::back_inserter(result),
-                       [&profile](const auto& id) {
-                         return IsExtensionInstallPending(profile, id);
+                       [&browser_context](const auto& id) {
+                         return IsExtensionInstallPending(browser_context, id);
                        });
   return result;
 }
 
 // Inserts the shared modules `extension` imports into the set of `ids` that are
 // pending install.
-void InsertPendingSharedModules(Profile& profile,
+void InsertPendingSharedModules(content::BrowserContext& browser_context,
                                 base::flat_set<extensions::ExtensionId>& ids,
                                 const extensions::Extension& extension) {
   const auto& imports = extensions::SharedModuleInfo::GetImports(&extension);
   for (const auto& import_info : imports) {
-    if (IsExtensionInstallPending(profile, import_info.extension_id)) {
+    if (IsExtensionInstallPending(browser_context, import_info.extension_id)) {
       ids.insert(import_info.extension_id);
     }
   }
@@ -129,8 +123,9 @@ void InsertPendingSharedModules(Profile& profile,
 
 ChromeKioskAppInstaller::ChromeKioskAppInstaller(
     Profile* profile,
-    const AppInstallParams& install_data)
-    : profile_(CHECK_DEREF(profile)), primary_app_install_data_(install_data) {}
+    ash::KioskAppInstallParams install_data)
+    : profile_(CHECK_DEREF(profile)),
+      primary_app_install_data_(std::move(install_data)) {}
 
 ChromeKioskAppInstaller::~ChromeKioskAppInstaller() = default;
 
@@ -148,7 +143,7 @@ void ChromeKioskAppInstaller::BeginInstall(InstallCallback callback) {
 
   if (primary_app_install_data_.crx_file_location.empty() &&
       primary_app == nullptr) {
-    ReportInstallFailure(InstallResult::kPrimaryAppNotCached);
+    ReportInstallFailure(ash::KioskInstallResult::kPrimaryAppNotCached);
     return;
   }
 
@@ -161,13 +156,13 @@ void ChromeKioskAppInstaller::BeginInstall(InstallCallback callback) {
 
   if (primary_app == nullptr) {
     // The extension is skipped for installation due to some error.
-    ReportInstallFailure(InstallResult::kPrimaryAppInstallFailed);
+    ReportInstallFailure(ash::KioskInstallResult::kPrimaryAppInstallFailed);
     return;
   }
 
   if (!extensions::KioskModeInfo::IsKioskEnabled(primary_app)) {
     // The installed primary app is not kiosk enabled.
-    ReportInstallFailure(InstallResult::kPrimaryAppNotKioskEnabled);
+    ReportInstallFailure(ash::KioskInstallResult::kPrimaryAppNotKioskEnabled);
     return;
   }
 
@@ -185,10 +180,10 @@ void ChromeKioskAppInstaller::MaybeInstallSecondaryApps(
 
   auto secondary_app_ids = SecondaryAppIdsOf(primary_app);
 
-  if (!secondary_app_ids.empty()) {
-    ChromeKioskExternalLoaderBroker::Get()->TriggerSecondaryAppInstall(
-        secondary_app_ids);
+  ChromeKioskExternalLoaderBroker::Get()->UpdateSecondaryAppList(
+      secondary_app_ids);
 
+  if (!secondary_app_ids.empty()) {
     auto pending_ids = CopyIdsPendingInstall(profile_.get(), secondary_app_ids);
     if (!pending_ids.empty()) {
       ObserveInstallations(pending_ids);
@@ -197,7 +192,7 @@ void ChromeKioskAppInstaller::MaybeInstallSecondaryApps(
   }
 
   if (!AreExtensionsInstalled(profile_.get(), secondary_app_ids)) {
-    ReportInstallFailure(InstallResult::kSecondaryAppInstallFailed);
+    ReportInstallFailure(ash::KioskInstallResult::kSecondaryAppInstallFailed);
     return;
   }
 
@@ -218,12 +213,13 @@ void ChromeKioskAppInstaller::MaybeCheckExtensionUpdate() {
 
   // Observe installation failures.
   install_stage_observation_.Observe(
-      extensions::InstallStageTracker::Get(&profile_.get()));
+      extensions::InstallStageTrackerFactory::GetForBrowserContext(
+          &profile_.get()));
 
   // Enforce an immediate version update check for all extensions before
   // launching the primary app. After the chromeos is updated, the shared
   // module (e.g. ARC runtime) may need to be updated to a newer version
-  // compatible with the new chromeos. See crbug.com/555083.
+  // compatible with the new chromeos. See crbug.com/41217680.
   update_checker_ =
       std::make_unique<StartupAppLauncherUpdateChecker>(&profile_.get());
   if (!update_checker_->Run(base::BindOnce(
@@ -252,17 +248,11 @@ void ChromeKioskAppInstaller::OnExtensionUpdateCheckFinished(
     // Reload the primary app to make sure any reference to the previous version
     // of the shared module, extension, etc will be cleaned up and the new
     // version will be loaded.
-    extensions::ExtensionSystem::Get(&profile_.get())
-        ->extension_service()
+    extensions::ExtensionRegistrar::Get(&profile_.get())
         ->ReloadExtension(primary_app_id());
 
     SYSLOG(INFO) << "Reloaded extension with id " << primary_app_id();
   }
-
-  base::UmaHistogramMediumTimes(
-      update_found ? kChromeKioskExtensionHasUpdateDurationHistogram
-                   : kChromeKioskExtensionNoUpdateDurationHistogram,
-      base::Time::Now() - extension_update_start_time_);
 
   FinalizeAppInstall();
 }
@@ -273,11 +263,9 @@ void ChromeKioskAppInstaller::FinalizeAppInstall() {
   install_complete_ = true;
 
   if (primary_app_update_failed_) {
-    ReportInstallFailure(
-        ChromeKioskAppInstaller::InstallResult::kPrimaryAppUpdateFailed);
+    ReportInstallFailure(ash::KioskInstallResult::kPrimaryAppUpdateFailed);
   } else if (secondary_app_update_failed_) {
-    ReportInstallFailure(
-        ChromeKioskAppInstaller::InstallResult::kSecondaryAppUpdateFailed);
+    ReportInstallFailure(ash::KioskInstallResult::kSecondaryAppUpdateFailed);
   } else {
     ReportInstallSuccess();
   }
@@ -313,14 +301,14 @@ void ChromeKioskAppInstaller::OnFinishCrxInstall(
     // Primary or secondary app install failed. Abort and report the failure.
     if (primary_app == nullptr && extension_id == primary_app_id()) {
       install_observation_.Reset();
-      ReportInstallFailure(InstallResult::kPrimaryAppInstallFailed);
+      ReportInstallFailure(ash::KioskInstallResult::kPrimaryAppInstallFailed);
       return;
     }
     if (primary_app != nullptr &&
         SecondaryAppsContain(*primary_app, extension_id) &&
         !IsExtensionInstalled(profile_.get(), extension_id)) {
       install_observation_.Reset();
-      ReportInstallFailure(InstallResult::kSecondaryAppInstallFailed);
+      ReportInstallFailure(ash::KioskInstallResult::kSecondaryAppInstallFailed);
       return;
     }
     // Primary or secondary app update failed, but there is an installed version
@@ -343,12 +331,12 @@ void ChromeKioskAppInstaller::OnFinishCrxInstall(
   install_observation_.Reset();
 
   if (primary_app == nullptr) {
-    ReportInstallFailure(InstallResult::kPrimaryAppInstallFailed);
+    ReportInstallFailure(ash::KioskInstallResult::kPrimaryAppInstallFailed);
     return;
   }
 
   if (!extensions::KioskModeInfo::IsKioskEnabled(primary_app)) {
-    ReportInstallFailure(InstallResult::kPrimaryAppNotKioskEnabled);
+    ReportInstallFailure(ash::KioskInstallResult::kPrimaryAppNotKioskEnabled);
     return;
   }
 
@@ -359,25 +347,17 @@ void ChromeKioskAppInstaller::OnFinishCrxInstall(
   }
 }
 
-void ChromeKioskAppInstaller::OnExtensionInstallationFailed(
-    const extensions::ExtensionId& id,
-    extensions::InstallStageTracker::FailureReason reason) {
-  base::UmaHistogramEnumeration(kChromeKioskExtensionUpdateErrorHistogram,
-                                reason);
-}
-
 void ChromeKioskAppInstaller::ReportInstallSuccess() {
   DCHECK(install_complete_);
   SYSLOG(INFO) << "Kiosk app install succeeded";
 
-  std::move(on_ready_callback_)
-      .Run(ChromeKioskAppInstaller::InstallResult::kSuccess);
+  std::move(on_ready_callback_).Run(ash::KioskInstallResult::kSuccess);
 }
 
 void ChromeKioskAppInstaller::ReportInstallFailure(
-    ChromeKioskAppInstaller::InstallResult error) {
+    ash::KioskInstallResult error) {
   SYSLOG(ERROR) << "App install failed, error: " << static_cast<int>(error);
-  DCHECK_NE(ChromeKioskAppInstaller::InstallResult::kSuccess, error);
+  DCHECK_NE(ash::KioskInstallResult::kSuccess, error);
 
   std::move(on_ready_callback_).Run(error);
 }

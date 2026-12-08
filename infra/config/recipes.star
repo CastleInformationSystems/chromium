@@ -2,8 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-load("//lib/bootstrap.star", "POLYMORPHIC", "register_recipe_bootstrappability")
-load("//lib/recipe_experiments.star", "register_recipe_experiments")
+load("@chromium-luci//bootstrap.star", "POLYMORPHIC", "register_recipe_bootstrappability")
+load("@chromium-luci//recipe_experiments.star", "register_recipe_experiments")
 
 _RECIPE_NAME_PREFIX = "recipe:"
 
@@ -63,7 +63,6 @@ def _recipe_for_package(cipd_package):
             cipd_version = cipd_version,
             recipe = recipe,
             use_bbagent = True,
-            use_python3 = True,
         )
 
         register_recipe_bootstrappability(name, bootstrappable)
@@ -108,6 +107,9 @@ build_recipe(
 
 build_recipe(
     name = "recipe:binary_size_trybot",
+    # Can't be bootstrapped since it interferes with the recipe's custom
+    # bot_update sync'ing behavior.
+    bootstrappable = False,
 )
 
 build_recipe(
@@ -162,6 +164,11 @@ build_recipe(
 )
 
 build_recipe(
+    name = "recipe:chromium/autosharder_test",
+    bootstrappable = True,
+)
+
+build_recipe(
     name = "recipe:chromium/generic_script_runner",
 )
 
@@ -189,10 +196,6 @@ build_recipe(
 )
 
 build_recipe(
-    name = "recipe:chromium_licenses/scan",
-)
-
-build_recipe(
     name = "recipe:chromium_polymorphic/launcher",
 )
 
@@ -207,6 +210,11 @@ build_recipe(
 
 build_recipe(
     name = "recipe:chromium_3pp",
+)
+
+build_recipe(
+    name = "recipe:chromium/eval_prompts",
+    bootstrappable = True,
 )
 
 build_recipe(
@@ -273,10 +281,6 @@ build_recipe(
 )
 
 build_recipe(
-    name = "recipe:cronet",
-)
-
-build_recipe(
     name = "recipe:flakiness/reproducer",
 )
 
@@ -309,6 +313,10 @@ build_recipe(
 build_recipe(
     name = "recipe:reviver/chromium/runner",
     bootstrappable = POLYMORPHIC,
+)
+
+build_recipe(
+    name = "recipe:security/metadata_validator",
 )
 
 build_recipe(

@@ -10,7 +10,6 @@
 #include <set>
 #include <utility>
 
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
@@ -18,6 +17,7 @@
 #include "content/browser/service_worker/embedded_worker_test_helper.h"
 #include "content/browser/service_worker/fake_embedded_worker_instance_client.h"
 #include "content/browser/service_worker/fake_service_worker.h"
+#include "content/browser/service_worker/service_worker_context_core.h"
 #include "content/browser/service_worker/service_worker_context_wrapper.h"
 #include "content/browser/storage_partition_impl.h"
 #include "content/public/test/browser_task_environment.h"
@@ -204,9 +204,13 @@ PaymentAppContentUnitTestBase::CreateUninitializedPaymentManager(
   registration_opt.scope = scope_url;
   const blink::StorageKey key =
       blink::StorageKey::CreateFirstParty(url::Origin::Create(scope_url));
+  auto fetch_client_settings_object =
+      blink::mojom::FetchClientSettingsObject::New();
+  fetch_client_settings_object->policy_container_policies =
+      blink::mojom::PolicyContainerPolicies::New();
   worker_helper_->context()->RegisterServiceWorker(
       sw_script_url, key, registration_opt,
-      blink::mojom::FetchClientSettingsObject::New(),
+      std::move(fetch_client_settings_object),
       base::BindOnce(&RegisterServiceWorkerCallback, &called, &registration_id),
       /*requesting_frame_id=*/GlobalRenderFrameHostId(),
       PolicyContainerPolicies());
@@ -248,7 +252,7 @@ PaymentAppContentUnitTestBase::CreateUninitializedPaymentManager(
   // Find a last registered payment manager.
   for (const auto& candidate_manager :
        payment_app_context()->payment_managers_) {
-    if (!base::Contains(existing_managers, candidate_manager.first)) {
+    if (!existing_managers.contains(candidate_manager.first)) {
       return candidate_manager.first;
     }
   }
@@ -274,6 +278,7 @@ void PaymentAppContentUnitTestBase::UnregisterServiceWorker(
   bool called = false;
   worker_helper_->context()->UnregisterServiceWorker(
       scope_url, key, /*is_immediate=*/false,
+      ServiceWorkerRegistration::DeleteInitiator::kTest,
       base::BindOnce(&UnregisterServiceWorkerCallback, &called));
   base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(called);

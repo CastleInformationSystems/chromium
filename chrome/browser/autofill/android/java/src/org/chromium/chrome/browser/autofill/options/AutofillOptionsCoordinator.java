@@ -4,8 +4,6 @@
 
 package org.chromium.chrome.browser.autofill.options;
 
-import static org.chromium.chrome.browser.autofill.options.AutofillOptionsProperties.ON_THIRD_PARTY_TOGGLE_CHANGED;
-
 import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 import androidx.lifecycle.DefaultLifecycleObserver;
@@ -14,20 +12,24 @@ import androidx.lifecycle.LifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.Observer;
 
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.autofill.R;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.components.autofill.AutofillFeatures;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.function.Supplier;
+
 /**
- * Coordinator for the autofill options settings screen. Connects the settings fragment with ...
- *   ... a model keeping track of the settings state, and
- *   ... a mediator to ensure the settings UI is consistent with prefs.
+ * Coordinator for the autofill options settings screen. Connects the settings fragment with a model
+ * keeping track of the settings state, and a mediator to ensure the settings UI is consistent with
+ * prefs.
  */
+@NullMarked
 public class AutofillOptionsCoordinator {
     final AutofillOptionsFragment mFragment;
     final AutofillOptionsMediator mMediator;
@@ -41,6 +43,7 @@ public class AutofillOptionsCoordinator {
 
                 @Override
                 public void onDestroy(LifecycleOwner lifecycleOwner) {
+                    mMediator.destroy();
                     lifecycleOwner.getLifecycle().removeObserver(this);
                 }
             };
@@ -54,7 +57,7 @@ public class AutofillOptionsCoordinator {
      */
     public static void createFor(
             AutofillOptionsFragment fragment,
-            Supplier<ModalDialogManager> modalDialogManagerSupplier,
+            Supplier<@Nullable ModalDialogManager> modalDialogManagerSupplier,
             Runnable restartRunnable) {
         new AutofillOptionsCoordinator(fragment, modalDialogManagerSupplier, restartRunnable)
                 .initializeOnViewCreated();
@@ -63,10 +66,9 @@ public class AutofillOptionsCoordinator {
     @VisibleForTesting
     AutofillOptionsCoordinator(
             AutofillOptionsFragment fragment,
-            Supplier<ModalDialogManager> modalDialogManagerSupplier,
+            Supplier<@Nullable ModalDialogManager> modalDialogManagerSupplier,
             Runnable restartRunnable) {
-        assert ChromeFeatureList.isEnabled(
-                AutofillFeatures.AUTOFILL_VIRTUAL_VIEW_STRUCTURE_ANDROID);
+
         mFragment = fragment;
         mMediator =
                 new AutofillOptionsMediator(
@@ -95,11 +97,9 @@ public class AutofillOptionsCoordinator {
      */
     @VisibleForTesting
     PropertyModel initializeNow() {
-        PropertyModel model =
-                new PropertyModel.Builder(AutofillOptionsProperties.ALL_KEYS)
-                        .with(ON_THIRD_PARTY_TOGGLE_CHANGED, mMediator::onThirdPartyToggleChanged)
-                        .build();
-        mMediator.initialize(model, mFragment.getReferrer(), mFragment.getContext());
+        mMediator.initialize(
+                mFragment.getReferrer(), mFragment.getContext(), mFragment.getActivity());
+        PropertyModel model = mMediator.getModel();
 
         PropertyModelChangeProcessor.create(model, mFragment, AutofillOptionsViewBinder::bind);
         return model;
@@ -120,25 +120,33 @@ public class AutofillOptionsCoordinator {
     }
 
     private PropertyModel buildRestartConfirmationDialog() {
-        return new PropertyModel.Builder(ModalDialogProperties.ALL_KEYS)
-                .with(
+        PropertyModel.Builder builder =
+                new PropertyModel.Builder(ModalDialogProperties.ALL_KEYS)
+                        .with(
+                                ModalDialogProperties.POSITIVE_BUTTON_TEXT,
+                                getString(R.string.autofill_options_confirm_restart))
+                        .with(
+                                ModalDialogProperties.BUTTON_STYLES,
+                                ModalDialogProperties.ButtonStyles.PRIMARY_FILLED_NEGATIVE_OUTLINE)
+                        .with(
+                                ModalDialogProperties.NEGATIVE_BUTTON_TEXT,
+                                getString(R.string.autofill_options_undo_toggle_change))
+                        .with(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE, true)
+                        .with(ModalDialogProperties.CONTROLLER, mMediator);
+        builder.with(
                         ModalDialogProperties.TITLE,
-                        getString(R.string.autofill_options_restart_prompt_title))
+                        getString(R.string.autofill_options_change_autofill_service_title))
                 .with(
-                        ModalDialogProperties.MESSAGE_PARAGRAPH_1,
-                        getString(R.string.autofill_options_restart_prompt_text))
-                .with(
-                        ModalDialogProperties.POSITIVE_BUTTON_TEXT,
-                        getString(R.string.autofill_options_confirm_restart))
-                .with(
-                        ModalDialogProperties.BUTTON_STYLES,
-                        ModalDialogProperties.ButtonStyles.PRIMARY_FILLED_NEGATIVE_OUTLINE)
-                .with(
-                        ModalDialogProperties.NEGATIVE_BUTTON_TEXT,
-                        getString(R.string.autofill_options_undo_toggle_change))
-                .with(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE, true)
-                .with(ModalDialogProperties.CONTROLLER, mMediator)
-                .build();
+                        ModalDialogProperties.MESSAGE_PARAGRAPHS,
+                        new ArrayList<>(
+                                Arrays.asList(
+                                        getString(
+                                                R.string
+                                                        .autofill_options_restart_prompt_paragraph_1_text),
+                                        getString(
+                                                R.string
+                                                        .autofill_options_restart_prompt_paragraph_2_text))));
+        return builder.build();
     }
 
     @VisibleForTesting

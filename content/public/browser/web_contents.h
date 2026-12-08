@@ -17,8 +17,8 @@
 #include "base/functional/callback_helpers.h"
 #include "base/functional/function_ref.h"
 #include "base/location.h"
+#include "base/memory/advanced_memory_safety_checks.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/safety_checks.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/process/kill.h"
@@ -29,41 +29,40 @@
 #include "content/common/content_export.h"
 #include "content/public/browser/frame_tree_node_id.h"
 #include "content/public/browser/invalidate_type.h"
-#include "content/public/browser/mhtml_generation_result.h"
-#include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/page.h"
 #include "content/public/browser/page_navigator.h"
-#include "content/public/browser/prefetch_handle.h"
+#include "content/public/browser/prefetch_priority.h"
 #include "content/public/browser/preloading.h"
 #include "content/public/browser/preloading_trigger_type.h"
-#include "content/public/browser/prerender_handle.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/save_page_type.h"
+#include "content/public/browser/session_storage_namespace.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents_capability_type.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/stop_find_action.h"
+#include "ipc/constants.mojom-forward.h"
 #include "net/base/network_handle.h"
-#include "net/http/http_request_headers.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"
 #include "third_party/blink/public/mojom/favicon/favicon_url.mojom-forward.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom-forward.h"
 #include "third_party/blink/public/mojom/frame/remote_frame.mojom-forward.h"
-#include "third_party/blink/public/mojom/input/pointer_lock_result.mojom.h"
+#include "third_party/blink/public/mojom/input/pointer_lock_result.mojom-forward.h"
 #include "third_party/blink/public/mojom/media/capture_handle_config.mojom-forward.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom-forward.h"
 #include "third_party/blink/public/mojom/picture_in_picture_window_options/picture_in_picture_window_options.mojom.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "ui/accessibility/ax_mode.h"
+#include "ui/accessibility/ax_enums.mojom-forward.h"
+#include "ui/accessibility/ax_node_id_forward.h"
 #include "ui/accessibility/platform/inspect/ax_api_type.h"
-#include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 #include "ui/color/color_provider_key.h"
-#include "ui/display/types/display_constants.h"
-#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "content/public/browser/android/child_process_importance.h"
+#include "content/public/browser/android/selection_popup_delegate.h"
 #include "third_party/jni_zero/jni_zero.h"
 #endif
 
@@ -93,6 +92,7 @@ class WakeLockContext;
 
 namespace net {
 class HttpNoVarySearchData;
+class HttpRequestHeaders;
 struct LoadStateWithParam;
 }  // namespace net
 
@@ -103,10 +103,16 @@ class InterfaceProvider;
 namespace ui {
 struct AXPropertyFilter;
 struct AXTreeUpdate;
+class AXMode;
 class AXNode;
 class ColorProvider;
 class ColorProviderSource;
 }  // namespace ui
+
+namespace gfx {
+class PointF;
+class Rect;
+}  // namespace gfx
 
 namespace content {
 
@@ -114,16 +120,28 @@ class BackForwardTransitionAnimationManager;
 class BrowserContext;
 class BrowserPluginGuestDelegate;
 class GuestPageHolder;
+class NavigationController;
+class NavigationEntry;
+class Page;
+class PrefetchHandle;
+class PreloadPipelineInfo;
+class PrerenderHandle;
 class RenderFrameHost;
 class RenderViewHost;
+class RenderWidgetHost;
 class RenderWidgetHostView;
 class ScreenOrientationDelegate;
 class SiteInstance;
+class UnownedInnerWebContentsClient;
 class WebContentsDelegate;
 class WebUI;
 struct DropData;
+struct GlobalRenderFrameHostId;
 struct MHTMLGenerationParams;
 class PreloadingAttempt;
+#if BUILDFLAG(IS_ANDROID)
+class SelectionPopupDelegate;
+#endif
 
 // WebContents is the core class in content/. A WebContents renders web content
 // (usually HTML) in a rectangular area.
@@ -176,7 +194,7 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
     int opener_render_process_id = content::ChildProcessHost::kInvalidUniqueID;
 
     // The routing id of the frame initiating the open.
-    int opener_render_frame_id = MSG_ROUTING_NONE;
+    int opener_render_frame_id = IPC::mojom::kRoutingIdNone;
 
     // If the opener is suppressed, then the new WebContents doesn't hold a
     // reference to its opener.
@@ -201,6 +219,14 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
 
     // True if the contents should be initially hidden.
     bool initially_hidden = false;
+
+    // Returns true if the WebContents is never user-visible, thus the renderer
+    // need never produce pixels for display.
+    bool is_never_composited = false;
+
+    // True if newly created WebContents should defer all autofill to the
+    // platform.
+    bool initially_use_platform_autofill = false;
 
     // If non-null then this WebContents will be hosted by a BrowserPlugin.
     raw_ptr<BrowserPluginGuestDelegate> guest_delegate = nullptr;
@@ -414,6 +440,7 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // Gets the NavigationController for primary frame tree of this WebContents.
   // See comments on NavigationController for more details.
   virtual NavigationController& GetController() = 0;
+  virtual const NavigationController& GetController() const = 0;
 
   // Returns the user browser context associated with this WebContents (via the
   // NavigationController).
@@ -421,6 +448,10 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
 
   // Returns a weak pointer.
   virtual base::WeakPtr<WebContents> GetWeakPtr() = 0;
+
+  // Returns true if the WebContents is never user-visible and thus never need
+  // to generate pixels for display.
+  virtual bool IsNeverComposited() = 0;
 
   // Gets the URL that is currently being displayed, if there is one.
   // This method is deprecated. DO NOT USE! Pick either |GetVisibleURL| or
@@ -440,7 +471,7 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // See also GetVisibleURL above, which may differ from this URL. Note that
   // this might return an empty GURL if no navigation has committed in the
   // WebContents' main frame.
-  virtual const GURL& GetLastCommittedURL() = 0;
+  virtual const GURL& GetLastCommittedURL() const = 0;
 
   // Returns the primary main frame for the currently active page. Always
   // non-null except during WebContents destruction. This WebContents may
@@ -531,6 +562,14 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // menus.
   virtual RenderWidgetHostView* GetTopLevelRenderWidgetHostView() = 0;
 
+  // Returns the RenderWidgetHost at the point in web contents coordinate space.
+  // Might be nullptr if nothing hits.
+  virtual RenderWidgetHost* FindWidgetAtPoint(const gfx::PointF& point) = 0;
+
+  // Returns all popup widget views (e.g. <select> dropdowns, color pickers)
+  // associated with this WebContents.
+  virtual std::vector<RenderWidgetHostView*> GetPopupWidgets() = 0;
+
   // This determines which RenderFrameHosts will contribute to the
   // `AXTreeUpdate` generated by the `RequestAXTreeSnapshot` call:
   // - kAll will use all reachable RenderFrameHosts.
@@ -552,6 +591,14 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
                                      size_t max_nodes,
                                      base::TimeDelta timeout,
                                      AXTreeSnapshotPolicy policy) = 0;
+
+  // Request a one-time snapshot of the accessibility tree, without going
+  // through the renderer process. This method constructs the tree based on the
+  // current AXTree's in the browser-side RenderFrameHosts. This will only work
+  // if an accessibility mode is already enabled. Unlike RequestAXTreeSnapshot,
+  // the AXMode is not an input; rather, the AXMode that was used to construct
+  // the existing tree must be used.
+  virtual ui::AXTreeUpdate RequestAXTreeSnapshotWithinBrowserProcess() = 0;
 
   // Causes the current page to be closed, including running its onunload event
   // handler.
@@ -608,13 +655,6 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   virtual void SetUserAgentOverride(const blink::UserAgentOverride& ua_override,
                                     bool override_in_new_tabs) = 0;
 
-  // Configures the value of is-overriding-user-agent for renderer initiated
-  // navigations. The default is UA_OVERRIDE_INHERIT. This value does not apply
-  // to the first renderer initiated navigation if the tab has no navigations.
-  // See SetUserAgentOverride() for details on that.
-  virtual void SetRendererInitiatedUserAgentOverrideOption(
-      NavigationController::UserAgentOverrideOption option) = 0;
-
   virtual const blink::UserAgentOverride& GetUserAgentOverride() = 0;
 
   // Updates all renderers to start sending subresource notifications since a
@@ -647,6 +687,11 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   virtual std::string DumpAccessibilityTree(
       ui::AXApiType::Type api_type,
       std::vector<ui::AXPropertyFilter> property_filters) = 0;
+
+  // Applies a fix to an AXTree from an AXTreeFixing service.
+  virtual void ApplyAXTreeFixingResult(ui::AXTreeID tree_id,
+                                       ui::AXNodeID node_id,
+                                       ax::mojom::Role role) = 0;
 
   // A callback that takes a string which contains accessibility event
   // information.
@@ -691,6 +736,22 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // Returns whether this WebContents is loading a resource.
   virtual bool IsLoading() = 0;
 
+  // Returns whether this WebContents is loading a resource but excluding
+  // loadings in ad subframes.
+  //
+  // Note: For top-level navigation, this returns true until the top-level
+  // document, all of its subresources, all subframes, and their subresources
+  // have completed loading.
+  //
+  // In other words, for top-level navigation, even if only ad subframes remain
+  // loading, the main frame is still considered loading by this function.
+  //
+  // This function is useful in determining whether an already loaded page
+  // becomes loading due to ad subframes loading.
+  // TODO(crbug.com/461821799): Expand this to work with top-level navigation
+  // like the scenario described in the note.
+  virtual bool IsLoadingExcludingAdSubframes() const = 0;
+
   // Returns the current load progress.
   virtual double GetLoadProgress() = 0;
 
@@ -727,7 +788,15 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   virtual const std::string& GetEncoding() = 0;
 
   // Discards the RenderFrame. Use is guarded by kWebContentsDiscard.
-  virtual void Discard() = 0;
+  // `on_discarded_cb` will be called immediately after the discard operation
+  // has completed. A discard operation may complete after being successfully
+  // processed in the renderer and acknowledged by the Browser, or if the
+  // discarded WebContents' renderer was proactively terminated.
+  // Discard can fail if attempted on a WebContents with a speculative RFH that
+  // has a navigation waiting to commit or it is already discarded.
+  // TODO(crbug.com/441841249): Consider updating `on_discarded_cb` to return a
+  // bool to indicate whether the operation completed successfully.
+  virtual void Discard(base::OnceClosure on_discarded_cb) = 0;
 
   // Indicates that the tab was previously discarded.
   // wasDiscarded is exposed on Document after discard, see:
@@ -809,6 +878,13 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // calls to IncrementCapturerCount().
   virtual bool IsBeingVisiblyCaptured() = 0;
 
+#if BUILDFLAG(IS_MAC) && BUILDFLAG(USE_EXTERNAL_POPUP_MENU)
+  // Temporarily forbids this WebContents from using external popup menus for
+  // the lifetime of the returned ScopedClosureRunner. Nested calls are allowed.
+  [[nodiscard]] virtual base::ScopedClosureRunner
+  ForbidExternalPopupMenus() = 0;
+#endif  // BUILDFLAG(IS_MAC) && BUILDFLAG(USE_EXTERNAL_POPUP_MENU)
+
   // Indicates/Sets whether all audio output from this WebContents is muted.
   // This does not affect audio capture, just local/system output.
   virtual bool IsAudioMuted() = 0;
@@ -851,6 +927,17 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // aware of all of its potential sources of audio and needs to poll them
   // directly to determine its aggregate audio state.
   virtual void OnAudioStateChanged() = 0;
+
+  // Signals that the main frame is currently a source of audio.
+  //
+  // Returns a base::ScopedClosureRunner. The WebContents will be considered
+  // audible as long as this ScopedClosureRunner instance is alive.
+  //
+  // When the WebContents is no longer audible, call RunAndReset() on the
+  // returned ScopedClosureRunner. If the WebContents remains audible until it
+  // is destroyed, you can simply let the ScopedClosureRunner go out of scope
+  // when the WebContents is destroyed.
+  [[nodiscard]] virtual base::ScopedClosureRunner MarkAudible() = 0;
 
   // Get/Set the last time ticks that the WebContents was made active (either
   // when it was created or shown with WasShown()). Note: GetLastActiveTimeTicks
@@ -915,6 +1002,27 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
       std::unique_ptr<WebContents> inner_web_contents,
       RenderFrameHost* render_frame_host,
       bool is_full_page) = 0;
+
+  // The unowned version of AttachInnerWebContents(). The caller should manage
+  // the lifetime of the inner WebContents.
+  // WARNING: this is for prototyping purposes only. You should not use this in
+  // production. In the long term, the concept of inner WebContents should
+  // probably be removed from the WebContents API.
+  // TODO(crbug.com/416609971): Remove this method once we find a way to attach
+  // inner WebContents without using WebContents trees.
+  virtual void AttachUnownedInnerWebContents(
+      base::PassKey<UnownedInnerWebContentsClient>,
+      WebContents* inner_web_contents,
+      RenderFrameHost* render_frame_host) = 0;
+
+  // Detaches the unowned `inner_web_contents` from this outer WebContents.
+  // WARNING: this is for prototyping purposes only. You should not use this in
+  // production.
+  // TODO(crbug.com/416609971): Remove this method once we find a way to attach
+  // inner WebContents without using WebContents trees.
+  virtual void DetachUnownedInnerWebContents(
+      base::PassKey<UnownedInnerWebContentsClient>,
+      WebContents* inner_web_contents) = 0;
 
   // Attaches `guest_page` to the container frame `outer_render_frame_host`,
   // which must be in a FrameTree for this WebContents. Note:
@@ -1121,18 +1229,9 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // the callback. See MHTMLGenerationParams for details on generation settings.
   // A resulting |file_size| of -1 represents a failure. Any other value
   // represents the size of the successfully generated file.
-  //
-  // TODO(crbug.com/40606905): GenerateMHTML will eventually be removed
-  // and GenerateMHTMLWithResult will be renamed to GenerateMHTML to replace it.
-  // Both GenerateMHTML and GenerateMHTMLWithResult perform the same operation.
-  // however, GenerateMHTMLWithResult provides a struct as output, that contains
-  // the file size and more.
   virtual void GenerateMHTML(
       const MHTMLGenerationParams& params,
       base::OnceCallback<void(int64_t /* file_size */)> callback) = 0;
-  virtual void GenerateMHTMLWithResult(
-      const MHTMLGenerationParams& params,
-      MHTMLGenerationResult::GenerateMHTMLCallback callback) = 0;
 
   // Returns the MIME type bound to the primary page contents after a primary
   // page navigation.
@@ -1158,6 +1257,10 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
 
   // Set the renderer's page scale to the given factor.
   virtual void SetPageScale(float page_scale_factor) = 0;
+
+  // Controls whether the WebContents should consume and discard gesture events
+  // that trigger page zooming (Pinch and Double-Tap) in the browser process.
+  virtual void SetIgnoreZoomGestures(bool ignore) = 0;
 
   // Gets the preferred size of the contents.
   virtual gfx::Size GetPreferredSize() = 0;
@@ -1382,7 +1485,7 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // Sets whether the WebContents is for overlaying content on a page.
   virtual void SetIsOverlayContent(bool is_overlay_content) = 0;
 
-  virtual int GetCurrentlyPlayingVideoCount() = 0;
+  virtual int GetCurrentlyPlayingVideoCount() const = 0;
 
   virtual std::optional<gfx::Size> GetFullscreenVideoSize() = 0;
 
@@ -1425,6 +1528,36 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // scoped to this WebContents. This provides access to interfaces implemented
   // in Java in the browser process to C++ code in the browser process.
   virtual service_manager::InterfaceProvider* GetJavaInterfaces() = 0;
+
+  // Returns the primary main frame importance. This is for testing only.
+  virtual ChildProcessImportance GetPrimaryMainFrameImportanceForTesting() = 0;
+
+  // Returns the primary page's subframe importance cached. This is for testing
+  // only.
+  virtual ChildProcessImportance
+  GetPrimaryPageSubframeImportanceForTesting() = 0;
+
+  // Set importance for main frame and subframes of the page in the primary
+  // frame tree.
+  //
+  // The subframe importance will be set to new subframes in the primary frame
+  // tree when they are created as well. Also the subframe importance will be
+  // set to subframes when they are restored (e.g. from BFCache) to the primary
+  // frame tree.
+  //
+  // SubframeImportance feature is required to set subframe importance to other
+  // than NORMAL.
+  //
+  // The subframe_importance must be less than or equal to the
+  // main_frame_importance.
+  virtual void SetPrimaryPageImportance(
+      ChildProcessImportance main_frame_importance,
+      ChildProcessImportance subframe_importance) = 0;
+
+  // Set a SelectionPopupDelegate (see documentation of SelectionPopupDelegate
+  // methods).
+  virtual void SetSelectionPopupDelegate(
+      std::unique_ptr<SelectionPopupDelegate> delegate) = 0;
 #endif  // BUILDFLAG(IS_ANDROID)
 
   // Returns true if the WebContents has completed its first meaningful paint
@@ -1438,19 +1571,43 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // user activation work: crbug.com/848778
   virtual bool HasRecentInteraction() = 0;
 
+  // Returns the time ticks of the last user interaction.
+  virtual base::TimeTicks GetLastInteractionTimeTicks() = 0;
+
   // Causes the WebContents to ignore input events for at least as long as the
   // token exists. In the event of multiple calls, input events will be ignored
   // until all tokens have been destroyed.
   // If WebInputEventAuditCallback is given, it can audits WebInputEvent based
   // input events and ignore only events that the callback returns false for the
-  // event. Other kind of events, such as focus event or ui::Events will be
-  // always ignored without asking the callback. The given callback will be
-  // invoked only while the returned ScopedIgnoreInputEvents alives.
+  // event. This however will only start ignoring input events from the next
+  // input sequence, i.e., this will have no impact on the current input
+  // sequence when input is being handled on VizCompositorThread (with
+  // InputVizard). Call ResetGestureDetection explicitly if the current input
+  // sequence needs to be stopped. Other kind of events, such as focus event or
+  // ui::Events will be always ignored without asking the callback. The given
+  // callback will be invoked only while the returned ScopedIgnoreInputEvents
+  // alives.
+  // By default, this also blocks all interactive accessibility actions,
+  // treating them as standard user input, while still permitting hit testing
+  // for screenreaders.
   using WebInputEventAuditCallback =
       base::RepeatingCallback<bool(const blink::WebInputEvent&)>;
+  [[nodiscard]] inline ScopedIgnoreInputEvents IgnoreInputEvents(
+      std::optional<WebInputEventAuditCallback> audit_callback) {
+    return IgnoreInputEvents(std::move(audit_callback),
+                             /*should_ignore_a11y_input=*/true);
+  }
+  // If `should_ignore_a11y_input` is true, this also blocks all
+  // accessibility actions from interacting with the WebContents, other than the
+  // hit test.
+  // TODO(crbug.com/452693512): Remove this overloaded method and the
+  // `should_ignore_a11y_input` parameter once all callers have been migrated to
+  // the 1-argument version.
   [[nodiscard]] virtual ScopedIgnoreInputEvents IgnoreInputEvents(
-      std::optional<WebInputEventAuditCallback> audit_callback) = 0;
+      std::optional<WebInputEventAuditCallback> audit_callback,
+      bool should_ignore_a11y_input) = 0;
   virtual bool ShouldIgnoreInputEventsForTesting() = 0;
+  virtual bool ShouldIgnoreA11yInputEventsForTesting() = 0;
 
   // Returns the group id for all audio streams that correspond to a single
   // WebContents. This can be used to determine if a AudioOutputStream was
@@ -1497,6 +1654,10 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
       const std::optional<cc::BrowserControlsOffsetTagModifications>&
           offset_tag_modifications) = 0;
 
+  // Indicates that the primary main frame should collect draggable regions set
+  // using the app-region CSS property.
+  virtual void SetSupportsDraggableRegions(bool supports_draggable_regions) = 0;
+
   // Transmits data to V8CrowdsourcedCompileHintsConsumer in the renderer. The
   // data is a model describing which JavaScript functions on the page should be
   // eagerly parsed & compiled by the JS engine.
@@ -1533,6 +1694,8 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // - `prefetch_url` is the url the prefetch will be performed.
   // - If `use_prefetch_proxy` is set to true, private prefetch proxy is used in
   //   this prefetch request.
+  // - `embedder_histogram_suffix` is used for generating internal histogram
+  //   names recorded per trigger.
   // - `referrer` is utilized as a value of Referer HTTP request header in this
   //   prefetch request.
   // - `referring_origin` represents the initiator origin of prefetch request,
@@ -1540,20 +1703,31 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   //   perspectives. Normally it should be nullopt and then the opaque origin is
   //   used internally, but if necessary, custom value from trusted surfaces can
   //   be embedded into it here.
+  // - `priority is an optimization hint of how quickly this prefetch should be
+  //    available. Performs no relevant optimization if passing `std::nullopt`
+  // - `preload_pipeline_info` is used to designate what pipeline this prefetch
+  //   belongs to.
   // - `attempt` is used to record some metrics associated with this prefetch
   //   request.
   // - `holdback_status_override` is used to override holdback status, if
-  //   specified.
-  //  - Returns `PrefetchHandle` to control prefetch resources. This can be
-  //    nullptr when this function can't add `PrefetchContainer` to
-  //    `PrefetchService`.
-  virtual std::unique_ptr<PrefetchHandle> StartPrefetch(
+  //   not `PreloadingHoldbackStatus::kUnspecified`.
+  // - `ttl`: TTL; `PrefetchService` holds prefetch in `ttl`. Uses default value
+  // if `std::nullopt`.
+  // - Returns `PrefetchHandle` to control prefetch resources. This can be
+  //   nullptr when this function can't add `PrefetchContainer` to
+  //   `PrefetchService`.
+  [[nodiscard]] virtual std::unique_ptr<PrefetchHandle> StartPrefetch(
       const GURL& prefetch_url,
       bool use_prefetch_proxy,
+      const std::string& embedder_histogram_suffix,
       const blink::mojom::Referrer& referrer,
       const std::optional<url::Origin>& referring_origin,
+      std::optional<net::HttpNoVarySearchData> no_vary_search_hint,
+      std::optional<PrefetchPriority> priority,
+      scoped_refptr<PreloadPipelineInfo> preload_pipeline_info,
       base::WeakPtr<PreloadingAttempt> attempt,
-      std::optional<PreloadingHoldbackStatus> holdback_status_override) = 0;
+      PreloadingHoldbackStatus holdback_status_override,
+      std::optional<base::TimeDelta> ttl) = 0;
 
   // Starts an embedder triggered (browser-initiated) prerendering page and
   // returns the unique_ptr<PrerenderHandle>, which cancels prerendering on its
@@ -1580,12 +1754,14 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
       bool should_warm_up_compositor,
       bool should_prepare_paint_tree,
       PreloadingHoldbackStatus holdback_status_override,
+      scoped_refptr<PreloadPipelineInfo> preload_pipeline_info,
       PreloadingAttempt* preloading_attempt,
       base::RepeatingCallback<bool(const GURL&,
                                    const std::optional<UrlMatchType>&)>
           url_match_predicate,
       base::RepeatingCallback<void(NavigationHandle&)>
-          prerender_navigation_handle_callback) = 0;
+          prerender_navigation_handle_callback,
+      bool allow_reuse) = 0;
 
   // Cancels all prerendering hosted on this WebContents.
   virtual void CancelAllPrerendering() = 0;
@@ -1630,8 +1806,8 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
       base::OnceCallback<void(std::vector<std::string>)> callback) = 0;
 
   // Returns an animation manager that displays a preview of the history page
-  // during a session history navigation gesture. Only non-null if
-  // `features::kBackForwardTransitions` is enabled for the supported platform.
+  // during a session history navigation gesture. Only non-null if supported for
+  // the platform.
   virtual BackForwardTransitionAnimationManager*
   GetBackForwardTransitionAnimationManager() = 0;
 
@@ -1639,6 +1815,16 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // `kInvalidNetworkHandle` indicates that the current default network will
   // be bound.
   virtual net::handles::NetworkHandle GetTargetNetwork() = 0;
+
+  // Returns the window open disposition that was originally requested
+  // when this WebContents was created.
+  // This method provides the disposition specified by the opener of this
+  // WebContents, indicating how the content was initially intended to be
+  // displayed (e.g., as a new foreground tab, a background tab, a new window,
+  // a popup, etc.). This value is determined at the point of
+  // creation, such as during a navigation that results in a new WebContents
+  // (e.g., from a link click with `target="_blank"`, `window.open()`).
+  virtual WindowOpenDisposition GetOriginalWindowOpenDisposition() const = 0;
 
  private:
   // This interface should only be implemented inside content.

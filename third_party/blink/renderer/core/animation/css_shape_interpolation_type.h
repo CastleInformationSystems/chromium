@@ -6,6 +6,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_ANIMATION_CSS_SHAPE_INTERPOLATION_TYPE_H_
 
 #include "third_party/blink/renderer/core/animation/css_interpolation_type.h"
+#include "third_party/blink/renderer/core/animation/non_interpolable_value.h"
 
 namespace blink {
 
@@ -22,10 +23,12 @@ class CSSShapeInterpolationType : public CSSInterpolationType {
                  const InterpolationValue&,
                  double interpolation_fraction) const final;
 
-  static CORE_EXPORT scoped_refptr<BasicShape> CreateShape(
-      const InterpolableValue&,
-      const NonInterpolableValue*,
-      const CSSToLengthConversionData&);
+  static CORE_EXPORT bool IsShapeNonInterpolableValue(
+      const NonInterpolableValue*);
+
+  static CORE_EXPORT BasicShape* CreateShape(const InterpolableValue&,
+                                             const NonInterpolableValue*,
+                                             const CSSToLengthConversionData&);
 
  protected:
   InterpolationValue MaybeConvertNeutral(const InterpolationValue& underlying,
@@ -35,7 +38,7 @@ class CSSShapeInterpolationType : public CSSInterpolationType {
   InterpolationValue MaybeConvertInherit(const StyleResolverState&,
                                          ConversionCheckers&) const final;
   InterpolationValue MaybeConvertValue(const CSSValue&,
-                                       const StyleResolverState*,
+                                       const StyleResolverState&,
                                        ConversionCheckers&) const final;
   InterpolationValue MaybeConvertStandardPropertyUnderlyingValue(
       const ComputedStyle&) const final;

@@ -61,7 +61,7 @@ void* LoadLibrary(const std::string& library_name,
       BundleUtils::ResolveLibraryPath(library_name, module_name);
   library_handle = dlopen(library_path.c_str(), RTLD_LOCAL);
 #else
-#error "Unsupported configuration."
+  library_handle = dlopen(nullptr, RTLD_NOW);
 #endif  // defined(COMPONENT_BUILD)
   CHECK(library_handle != nullptr)
       << "Could not open feature library " << library_name << ": " << dlerror();
@@ -89,11 +89,10 @@ void LoadResources(const std::string& pak, const std::string& name) {
 
 static void JNI_Module_LoadNative(
     JNIEnv* env,
-    const base::android::JavaParamRef<jstring>& jname,
-    const base::android::JavaParamRef<jobjectArray>& jlibraries,
-    const base::android::JavaParamRef<jobjectArray>& jpaks) {
-  std::string name;
-  base::android::ConvertJavaStringToUTF8(env, jname, &name);
+    const base::android::JavaRef<jstring>& jname,
+    const base::android::JavaRef<jobjectArray>& jlibraries,
+    const base::android::JavaRef<jobjectArray>& jpaks) {
+  std::string name = base::android::ConvertJavaStringToUTF8(env, jname);
   std::vector<std::string> libraries;
   base::android::AppendJavaStringArrayToStringVector(env, jlibraries,
                                                      &libraries);
@@ -115,3 +114,5 @@ static void JNI_Module_LoadNative(
 }
 
 }  // namespace module_installer
+
+DEFINE_JNI(Module)

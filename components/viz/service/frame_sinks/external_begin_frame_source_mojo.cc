@@ -48,9 +48,24 @@ void ExternalBeginFrameSourceMojo::IssueExternalBeginFrame(
   // if it doesn't currently need it. This way, we ensure that
   // OnDisplayDidFinishFrame will be called for this BeginFrame.
   DCHECK(display_);
-  display_->SetNeedsOneBeginFrame();
+  display_->SetNeedsOneBeginFrame(args);
   MaybeProduceFrameCallback();
 }
+
+#if BUILDFLAG(IS_MAC)
+void ExternalBeginFrameSourceMojo::IssueExternalVSync(
+    const CADisplayLinkParams& params) {
+  // For ExternalBeginFrameSourceMojoMac only.
+  NOTREACHED();
+}
+
+void ExternalBeginFrameSourceMojo::SetSupportedDisplayLinkId(
+    int64_t display_id,
+    bool is_supported) {
+  // For ExternalBeginFrameSourceMojoMac only.
+  NOTREACHED();
+}
+#endif
 
 void ExternalBeginFrameSourceMojo::OnDestroyedCompositorFrameSink(
     const FrameSinkId& sink_id) {

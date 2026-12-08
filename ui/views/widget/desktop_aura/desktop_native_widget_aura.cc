@@ -80,6 +80,7 @@
 
 #if BUILDFLAG(IS_WIN)
 #include "ui/base/win/shell.h"
+#include "ui/gfx/win/hwnd_util.h"
 #include "ui/views/widget/desktop_aura/desktop_native_cursor_manager_win.h"
 #endif
 
@@ -549,6 +550,18 @@ void DesktopNativeWidgetAura::UpdateWindowTransparency() {
   content_window_->SetFillsBoundsCompletely(true);
 }
 
+Widget::Widgets DesktopNativeWidgetAura::GetOwnedDesktopWidgets() {
+  Widget::Widgets widgets;
+  // Adds any Widgets owned by this NativeWidget's tree host.
+  DesktopWindowTreeHost::WindowTreeHosts owned_tree_hosts =
+      desktop_window_tree_host_->GetOwnedWindowTreeHosts();
+  for (aura::WindowTreeHost* owned_tree_host : owned_tree_hosts) {
+    widgets.merge(
+        NativeWidgetPrivate::GetAllOwnedWidgets(owned_tree_host->window()));
+  }
+  return widgets;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // DesktopNativeWidgetAura, internal::NativeWidgetPrivate implementation:
 void DesktopNativeWidgetAura::InitNativeWidget(Widget::InitParams params) {
@@ -620,10 +633,10 @@ void DesktopNativeWidgetAura::InitNativeWidget(Widget::InitParams params) {
       cursor_manager_ = new wm::CursorManager(
           std::unique_ptr<wm::NativeCursorManager>(native_cursor_manager_));
       cursor_manager_->SetDisplay(
-          display::Screen::GetScreen()->GetDisplayNearestWindow(
-              host_->window()));
-      if (features::IsSystemCursorSizeSupported()) {
-        native_cursor_manager_->InitCursorSizeObserver(cursor_manager_);
+          display::Screen::Get()->GetDisplayNearestWindow(host_->window()));
+      if (features::IsSystemCursorSizeSupported() ||
+          features::ShouldUseCursorEventHook()) {
+        native_cursor_manager_->InitSystemCursorObservers(cursor_manager_);
       }
     }
     aura::client::SetCursorClient(host_->window(), cursor_manager_);
@@ -709,9 +722,8 @@ void DesktopNativeWidgetAura::ReparentNativeViewImpl(
                  : gfx::kNullAcceleratedWidget);
 }
 
-std::unique_ptr<NonClientFrameView>
-DesktopNativeWidgetAura::CreateNonClientFrameView() {
-  return desktop_window_tree_host_->CreateNonClientFrameView();
+std::unique_ptr<FrameView> DesktopNativeWidgetAura::CreateFrameView() {
+  return desktop_window_tree_host_->CreateFrameView();
 }
 
 bool DesktopNativeWidgetAura::ShouldUseNativeFrame() const {
@@ -769,6 +781,12 @@ void DesktopNativeWidgetAura::ReorderNativeViews() {
 void DesktopNativeWidgetAura::ViewRemoved(View* view) {
   DCHECK(drop_helper_.get() != nullptr);
   drop_helper_->ResetTargetViewIfEquals(view);
+}
+
+void DesktopNativeWidgetAura::ClientDestroyedWidget() {
+  if (desktop_window_tree_host_) {
+    desktop_window_tree_host_->ClientDestroyedWidget();
+  }
 }
 
 void DesktopNativeWidgetAura::SetNativeWindowProperty(const char* name,
@@ -852,11 +870,8 @@ void DesktopNativeWidgetAura::InitModalType(ui::mojom::ModalType modal_type) {
   desktop_window_tree_host_->InitModalType(modal_type);
 }
 
-void DesktopNativeWidgetAura::SetColorMode(
-    ui::ColorProviderKey::ColorMode color_mode) {
-  // Intentional no-op.
-  // The window frame is drawn by views. The OS does not need to know about
-  // which color mode the window is using.
+void DesktopNativeWidgetAura::SetBackgroundColor(SkColor background_color) {
+  desktop_window_tree_host_->SetBackgroundColor(background_color);
 }
 
 gfx::Rect DesktopNativeWidgetAura::GetWindowBoundsInScreen() const {
@@ -964,6 +979,32 @@ bool DesktopNativeWidgetAura::IsVisible() const {
   // short-circuit a call to show this widget if they think its already visible.
   return content_window_ && content_window_->TargetVisibility() &&
          desktop_window_tree_host_ && desktop_window_tree_host_->IsVisible();
+}
+
+bool DesktopNativeWidgetAura::IsVisibleOnScreen() const {
+  if (!IsVisible() || IsMinimized()) {
+    return false;
+  }
+
+  if (!desktop_window_tree_host_) {
+    return false;
+  }
+
+  // Determine if the window is hidden in some other way, such as on a different
+  // desktop.
+  // TODO(crbug.com/410938804): implement workspace handling on other platforms.
+#if BUILDFLAG(IS_WIN)
+  // If a window is cloaked, it is not visible on screen because e.g., it is
+  // on an invisible virtual desktop.
+  // https://devblogs.microsoft.com/oldnewthing/20200302-00/?p=103507
+  aura::WindowTreeHost* host = desktop_window_tree_host_->AsWindowTreeHost();
+  if (gfx::IsWindowCloaked(host->GetAcceleratedWidget())) {
+    return false;
+  }
+#endif
+
+  // All checks pass, the window is visible on screen.
+  return true;
 }
 
 void DesktopNativeWidgetAura::Activate() {
@@ -1258,6 +1299,10 @@ bool DesktopNativeWidgetAura::AreScreenshotsAllowed() {
   return desktop_window_tree_host_
              ? desktop_window_tree_host_->AreScreenshotsAllowed()
              : true;
+}
+
+bool DesktopNativeWidgetAura::IsDesktopNativeWidget() const {
+  return true;
 }
 
 std::string DesktopNativeWidgetAura::GetName() const {

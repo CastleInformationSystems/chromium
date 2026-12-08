@@ -10,20 +10,20 @@
 #include "base/auto_reset.h"
 #include "base/check_is_test.h"
 #include "base/functional/bind.h"
-#include "base/notreached.h"
+#include "base/notimplemented.h"
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/extensions/api/permissions/permissions_api_helpers.h"
 #include "chrome/browser/extensions/chrome_extension_function_details.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
-#include "chrome/browser/extensions/permissions/permissions_updater.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/extensions/api/permissions.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/extension_api_frame_id_map.h"
 #include "extensions/browser/extension_function.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/permissions/permissions_updater.h"
 #include "extensions/browser/permissions_manager.h"
 #include "extensions/common/error_utils.h"
 #include "extensions/common/extension.h"
@@ -158,8 +158,9 @@ ExtensionFunction::ResponseAction PermissionsContainsFunction::Run() {
               ->AllowFileAccess(extension()->id()),
           &error);
 
-  if (!unpack_result)
+  if (!unpack_result) {
     return RespondNow(Error(std::move(error)));
+  }
 
   const PermissionSet& active_permissions =
       extension()->permissions_data()->active_permissions();
@@ -217,8 +218,9 @@ ExtensionFunction::ResponseAction PermissionsRemoveFunction::Run() {
               ->AllowFileAccess(extension_->id()),
           &error);
 
-  if (!unpack_result)
+  if (!unpack_result) {
     return RespondNow(Error(std::move(error)));
+  }
 
   // We can't remove any permissions that weren't specified in the manifest.
   if (!unpack_result->unlisted_apis.empty() ||
@@ -258,7 +260,8 @@ ExtensionFunction::ResponseAction PermissionsRemoveFunction::Run() {
 
   PermissionsUpdater(browser_context())
       .RevokeOptionalPermissions(
-          *extension(), *permissions_to_revoke, PermissionsUpdater::REMOVE_SOFT,
+          *extension(), *permissions_to_revoke,
+          PermissionsUpdater::RemoveType::kSoft,
           base::BindOnce(
               &PermissionsRemoveFunction::Respond, this,
               ArgumentList(api::permissions::Remove::Results::Create(true))));
@@ -269,7 +272,6 @@ ExtensionFunction::ResponseAction PermissionsRemoveFunction::Run() {
 base::AutoReset<PermissionsRequestFunction::DialogAction>
 PermissionsRequestFunction::SetDialogActionForTests(
     DialogAction dialog_action) {
-  CHECK_IS_TEST();
   return base::AutoReset<PermissionsRequestFunction::DialogAction>(
       &g_dialog_action, dialog_action);
 }
@@ -278,7 +280,6 @@ PermissionsRequestFunction::SetDialogActionForTests(
 base::AutoReset<PermissionsRequestFunction::ShowDialogCallback*>
 PermissionsRequestFunction::SetShowDialogCallbackForTests(
     ShowDialogCallback* callback) {
-  CHECK_IS_TEST();
   return base::AutoReset<ShowDialogCallback*>(&g_show_dialog_callback,
                                               callback);
 }
@@ -286,7 +287,6 @@ PermissionsRequestFunction::SetShowDialogCallbackForTests(
 // static
 void PermissionsRequestFunction::ResolvePendingDialogForTests(
     bool accept_dialog) {
-  CHECK_IS_TEST();
   CHECK(g_pending_request_function);
   PermissionsRequestFunction* pending_function = g_pending_request_function;
   // Clear out the pending function now. After Release() below, it's unsafe to
@@ -303,7 +303,6 @@ void PermissionsRequestFunction::ResolvePendingDialogForTests(
 // static
 void PermissionsRequestFunction::SetIgnoreUserGestureForTests(
     bool ignore) {
-  CHECK_IS_TEST();
   ignore_user_gesture_for_tests = ignore;
 }
 
@@ -340,8 +339,9 @@ ExtensionFunction::ResponseAction PermissionsRequestFunction::Run() {
               ->AllowFileAccess(extension_->id()),
           &error);
 
-  if (!unpack_result)
+  if (!unpack_result) {
     return RespondNow(Error(std::move(error)));
+  }
 
   // Don't allow the extension to request any permissions that weren't specified
   // in the manifest.
@@ -514,8 +514,9 @@ void PermissionsRequestFunction::OnInstallPromptDone(
   }
 
   // Grant{Runtime|Optional}Permissions calls above can finish synchronously.
-  if (!did_respond())
+  if (!did_respond()) {
     RespondIfRequestsFinished();
+  }
 }
 
 void PermissionsRequestFunction::OnRuntimePermissionsGranted() {
@@ -529,8 +530,9 @@ void PermissionsRequestFunction::OnOptionalPermissionsGranted() {
 }
 
 void PermissionsRequestFunction::RespondIfRequestsFinished() {
-  if (requesting_withheld_permissions_ || requesting_optional_permissions_)
+  if (requesting_withheld_permissions_ || requesting_optional_permissions_) {
     return;
+  }
 
   Respond(ArgumentList(api::permissions::Request::Results::Create(true)));
 }

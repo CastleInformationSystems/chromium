@@ -17,6 +17,7 @@ import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
 import org.jni_zero.NativeMethods;
 
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.components.thinwebview.CompositorView;
 import org.chromium.components.thinwebview.ThinWebViewConstraints;
 import org.chromium.ui.base.WindowAndroid;
@@ -27,6 +28,7 @@ import org.chromium.ui.base.WindowAndroid;
  * provided in the native.
  */
 @JNINamespace("thin_webview::android")
+@NullMarked
 public class CompositorViewImpl implements CompositorView {
     private final Context mContext;
     private final View mView;
@@ -35,20 +37,20 @@ public class CompositorViewImpl implements CompositorView {
 
     /**
      * Creates a {@link CompositorView} backed by a {@link Surface}. The surface is provided by
-     * a either a {@link TextureView} or {@link SurfaceView}.
+     * either a {@link TextureView} or a {@link SurfaceView}.
+     *
      * @param context The context to create this view.
      * @param windowAndroid The associated {@code WindowAndroid} on which the view is to be
-     *         displayed.
+     *     displayed.
      * @param constraints A set of constraints associated with this view.
      */
     public CompositorViewImpl(
             Context context, WindowAndroid windowAndroid, ThinWebViewConstraints constraints) {
         mContext = context;
         mViewConstraints = constraints.clone();
-        mView = useSurfaceView() ? createSurfaceView() : createTextureView();
         mNativeCompositorViewImpl =
-                CompositorViewImplJni.get()
-                        .init(CompositorViewImpl.this, windowAndroid, constraints.backgroundColor);
+                CompositorViewImplJni.get().init(this, windowAndroid, constraints.backgroundColor);
+        mView = useSurfaceView() ? createSurfaceView() : createTextureView();
     }
 
     @Override
@@ -59,7 +61,7 @@ public class CompositorViewImpl implements CompositorView {
     @Override
     public void destroy() {
         if (mNativeCompositorViewImpl != 0) {
-            CompositorViewImplJni.get().destroy(mNativeCompositorViewImpl, CompositorViewImpl.this);
+            CompositorViewImplJni.get().destroy(mNativeCompositorViewImpl);
             mNativeCompositorViewImpl = 0;
         }
     }
@@ -67,8 +69,7 @@ public class CompositorViewImpl implements CompositorView {
     @Override
     public void requestRender() {
         if (mNativeCompositorViewImpl != 0) {
-            CompositorViewImplJni.get()
-                    .setNeedsComposite(mNativeCompositorViewImpl, CompositorViewImpl.this);
+            CompositorViewImplJni.get().setNeedsComposite(mNativeCompositorViewImpl);
         }
     }
 
@@ -90,8 +91,7 @@ public class CompositorViewImpl implements CompositorView {
                             public void surfaceCreated(SurfaceHolder surfaceHolder) {
                                 if (mNativeCompositorViewImpl == 0) return;
                                 CompositorViewImplJni.get()
-                                        .surfaceCreated(
-                                                mNativeCompositorViewImpl, CompositorViewImpl.this);
+                                        .surfaceCreated(mNativeCompositorViewImpl);
                             }
 
                             @Override
@@ -104,7 +104,6 @@ public class CompositorViewImpl implements CompositorView {
                                 CompositorViewImplJni.get()
                                         .surfaceChanged(
                                                 mNativeCompositorViewImpl,
-                                                CompositorViewImpl.this,
                                                 format,
                                                 width,
                                                 height,
@@ -116,8 +115,7 @@ public class CompositorViewImpl implements CompositorView {
                             public void surfaceDestroyed(SurfaceHolder surfaceHolder) {
                                 if (mNativeCompositorViewImpl == 0) return;
                                 CompositorViewImplJni.get()
-                                        .surfaceDestroyed(
-                                                mNativeCompositorViewImpl, CompositorViewImpl.this);
+                                        .surfaceDestroyed(mNativeCompositorViewImpl);
                             }
                         });
 
@@ -138,7 +136,6 @@ public class CompositorViewImpl implements CompositorView {
                         CompositorViewImplJni.get()
                                 .surfaceChanged(
                                         mNativeCompositorViewImpl,
-                                        CompositorViewImpl.this,
                                         PixelFormat.OPAQUE,
                                         width,
                                         height,
@@ -149,9 +146,7 @@ public class CompositorViewImpl implements CompositorView {
                     @Override
                     public boolean onSurfaceTextureDestroyed(SurfaceTexture surfaceTexture) {
                         if (mNativeCompositorViewImpl == 0) return false;
-                        CompositorViewImplJni.get()
-                                .surfaceDestroyed(
-                                        mNativeCompositorViewImpl, CompositorViewImpl.this);
+                        CompositorViewImplJni.get().surfaceDestroyed(mNativeCompositorViewImpl);
                         return false;
                     }
 
@@ -159,12 +154,10 @@ public class CompositorViewImpl implements CompositorView {
                     public void onSurfaceTextureAvailable(
                             SurfaceTexture surfaceTexture, int width, int height) {
                         if (mNativeCompositorViewImpl == 0) return;
-                        CompositorViewImplJni.get()
-                                .surfaceCreated(mNativeCompositorViewImpl, CompositorViewImpl.this);
+                        CompositorViewImplJni.get().surfaceCreated(mNativeCompositorViewImpl);
                         CompositorViewImplJni.get()
                                 .surfaceChanged(
                                         mNativeCompositorViewImpl,
-                                        CompositorViewImpl.this,
                                         PixelFormat.OPAQUE,
                                         width,
                                         height,
@@ -191,30 +184,32 @@ public class CompositorViewImpl implements CompositorView {
 
     private boolean useSurfaceView() {
         if (mViewConstraints.supportsOpacity) return false;
-        // TODO(shaktisahu): Use TextureView for M81. Revert back in M82 when surface control is
-        // fully enabled in Q (crbug/1031636).
-        return false;
+
+        // TODO(crbug.com/40110537): Temporary check during feature rollout. Once verified,
+        // SurfaceView should be used by default.
+        return CompositorViewImplJni.get().shouldUseSurfaceView();
     }
 
     @NativeMethods
     interface Natives {
         long init(CompositorViewImpl caller, WindowAndroid windowAndroid, int backgroundColor);
 
-        void destroy(long nativeCompositorViewImpl, CompositorViewImpl caller);
+        void destroy(long nativeCompositorViewImpl);
 
-        void surfaceCreated(long nativeCompositorViewImpl, CompositorViewImpl caller);
+        void surfaceCreated(long nativeCompositorViewImpl);
 
-        void surfaceDestroyed(long nativeCompositorViewImpl, CompositorViewImpl caller);
+        void surfaceDestroyed(long nativeCompositorViewImpl);
 
         void surfaceChanged(
                 long nativeCompositorViewImpl,
-                CompositorViewImpl caller,
                 int format,
                 int width,
                 int height,
                 boolean canBeUsedWithSurfaceControl,
                 Surface surface);
 
-        void setNeedsComposite(long nativeCompositorViewImpl, CompositorViewImpl caller);
+        void setNeedsComposite(long nativeCompositorViewImpl);
+
+        boolean shouldUseSurfaceView();
     }
 }

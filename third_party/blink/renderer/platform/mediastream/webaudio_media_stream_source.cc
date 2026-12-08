@@ -10,6 +10,7 @@
 #include "base/logging.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "media/base/audio_bus.h"
 #include "media/base/audio_glitch_info.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 
@@ -18,16 +19,14 @@ namespace blink {
 WebAudioMediaStreamSource::WebAudioMediaStreamSource(
     scoped_refptr<base::SingleThreadTaskRunner> task_runner)
     : MediaStreamAudioSource(std::move(task_runner), false /* is_remote */),
-      is_registered_consumer_(false),
       fifo_(ConvertToBaseRepeatingCallback(CrossThreadBindRepeating(
           &WebAudioMediaStreamSource::DeliverRebufferedAudio,
-          WTF::CrossThreadUnretained(this)))) {
+          CrossThreadUnretained(this)))) {
   DVLOG(1) << "WebAudioMediaStreamSource::WebAudioMediaStreamSource()";
 }
 
 WebAudioMediaStreamSource::~WebAudioMediaStreamSource() {
   DVLOG(1) << "WebAudioMediaStreamSource::~WebAudioMediaStreamSource()";
-  EnsureSourceIsStopped();
 }
 
 void WebAudioMediaStreamSource::SetFormat(int number_of_channels,
@@ -36,47 +35,20 @@ void WebAudioMediaStreamSource::SetFormat(int number_of_channels,
   VLOG(1) << "WebAudio media stream source changed format to: channels="
           << number_of_channels << ", sample_rate=" << sample_rate;
 
-  // If the channel count is greater than 8, use discrete layout. However,
-  // anything beyond 8 is ignored by some audio tracks/sinks.
-  media::ChannelLayout channel_layout =
-      number_of_channels > 8 ? media::CHANNEL_LAYOUT_DISCRETE
-                             : media::GuessChannelLayout(number_of_channels);
+  CHECK_LE(number_of_channels, 32, base::NotFatalUntil::M151);
 
   // Set the format used by this WebAudioMediaStreamSource. We are using 10ms
   // data as a buffer size since that is the native buffer size of WebRtc packet
   // running on.
   fifo_.Reset(sample_rate / 100);
-  media::AudioParameters params(media::AudioParameters::AUDIO_PCM_LOW_LATENCY,
-                                {channel_layout, number_of_channels},
-                                sample_rate, fifo_.frames_per_buffer());
+  media::AudioParameters params(
+      media::AudioParameters::AUDIO_PCM_LOW_LATENCY,
+      media::ChannelLayoutConfig::Guess(number_of_channels), sample_rate,
+      fifo_.frames_per_buffer());
   MediaStreamAudioSource::SetFormat(params);
 
   if (!wrapper_bus_ || wrapper_bus_->channels() != params.channels())
     wrapper_bus_ = media::AudioBus::CreateWrapper(params.channels());
-}
-
-bool WebAudioMediaStreamSource::EnsureSourceIsStarted() {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  if (is_registered_consumer_)
-    return true;
-  if (!media_stream_source_ || !media_stream_source_->RequiresAudioConsumer())
-    return false;
-  VLOG(1) << "Starting WebAudio media stream source.";
-  media_stream_source_->SetAudioConsumer(this);
-  is_registered_consumer_ = true;
-  return true;
-}
-
-void WebAudioMediaStreamSource::EnsureSourceIsStopped() {
-  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
-  if (!is_registered_consumer_)
-    return;
-  is_registered_consumer_ = false;
-  DCHECK(media_stream_source_);
-  media_stream_source_->RemoveAudioConsumer();
-  media_stream_source_ = nullptr;
-  VLOG(1) << "Stopped WebAudio media stream source. Final audio parameters={"
-          << GetAudioParameters().AsHumanReadableString() << "}.";
 }
 
 void WebAudioMediaStreamSource::ConsumeAudio(

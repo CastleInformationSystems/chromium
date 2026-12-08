@@ -10,6 +10,7 @@
 #include "third_party/blink/renderer/core/layout/geometry/logical_rect.h"
 #include "third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h"
 #include "third_party/blink/renderer/core/layout/layout_image_resource_style_image.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/layout/layout_text_combine.h"
 #include "third_party/blink/renderer/core/layout/layout_text_fragment.h"
 #include "third_party/blink/renderer/core/layout/list/layout_inline_list_item.h"
@@ -162,14 +163,14 @@ ListMarker::MarkerTextType ListMarker::MarkerText(
   DCHECK_EQ(Get(&marker), this);
   if (!marker.StyleRef().ContentBehavesAsNormal())
     return kNotText;
-  if (IsMarkerImage(marker)) {
+  LayoutObject* list_item = ListItem(marker);
+  const ComputedStyle& style = list_item->StyleRef();
+  if (style.GeneratesMarkerImage()) {
     if (format == kWithPrefixSuffix)
       text->Append(' ');
     return kNotText;
   }
 
-  LayoutObject* list_item = ListItem(marker);
-  const ComputedStyle& style = list_item->StyleRef();
   switch (GetListStyleCategory(marker.GetDocument(), style)) {
     case ListStyleCategory::kNone:
       return kNotText;
@@ -238,7 +239,7 @@ String ListMarker::TextAlternative(const LayoutObject& marker) const {
       return text;
     }
 
-    // Pseudo element list markers may return empty text as their text
+    // Pseudo-element list markers may return empty text as their text
     // alternative, so obtain the text from its child as a fallback mechanism.
     auto* text_child = GetContentChild(marker);
     if (text_child && !text_child->NextSibling() &&
@@ -274,7 +275,7 @@ void ListMarker::UpdateMarkerContentIfNeeded(LayoutObject& marker) {
   LayoutObject* child = GetContentChild(marker);
 
   const ComputedStyle& style = ListItem(marker)->StyleRef();
-  if (IsMarkerImage(marker)) {
+  if (style.GeneratesMarkerImage()) {
     StyleImage* list_style_image = style.ListStyleImage();
     if (child) {
       // If the url of `list-style-image` changed, create a new LayoutImage.
@@ -339,12 +340,6 @@ LayoutObject* ListMarker::SymbolMarkerLayoutText(
   if (marker_text_type_ != kSymbolValue)
     return nullptr;
   return GetContentChild(marker);
-}
-
-bool ListMarker::IsMarkerImage(const LayoutObject& marker) const {
-  DCHECK_EQ(Get(&marker), this);
-  return marker.StyleRef().ContentBehavesAsNormal() &&
-         ListItem(marker)->StyleRef().GeneratesMarkerImage();
 }
 
 LayoutUnit ListMarker::WidthOfSymbol(const ComputedStyle& style,

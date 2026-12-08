@@ -123,8 +123,8 @@ public class RenderFrameHostImpl implements RenderFrameHost {
     }
 
     @Override
-    public @Nullable List<RenderFrameHost> getAllRenderFrameHosts() {
-        if (mNativeRenderFrameHostAndroid == 0) return null;
+    public List<RenderFrameHost> getAllRenderFrameHosts() {
+        if (mNativeRenderFrameHostAndroid == 0) return List.of();
         return RenderFrameHostImplJni.get().getAllRenderFrameHosts(mNativeRenderFrameHostAndroid);
     }
 
@@ -212,6 +212,7 @@ public class RenderFrameHostImpl implements RenderFrameHost {
             String relyingPartyId,
             Origin effectiveOrigin,
             boolean isPaymentCredentialGetAssertion,
+            @Nullable Origin remoteDesktopClientOverrideOrigin,
             Callback<RenderFrameHost.WebAuthSecurityChecksResults> callback) {
         if (mNativeRenderFrameHostAndroid == 0) {
             var result =
@@ -226,6 +227,7 @@ public class RenderFrameHostImpl implements RenderFrameHost {
                         relyingPartyId,
                         effectiveOrigin,
                         isPaymentCredentialGetAssertion,
+                        remoteDesktopClientOverrideOrigin,
                         callback);
     }
 
@@ -245,6 +247,7 @@ public class RenderFrameHostImpl implements RenderFrameHost {
             String relyingPartyId,
             Origin effectiveOrigin,
             boolean isPaymentCredentialCreation,
+            @Nullable Origin remoteDesktopClientOverrideOrigin,
             Callback<RenderFrameHost.WebAuthSecurityChecksResults> callback) {
         if (mNativeRenderFrameHostAndroid == 0) {
             var result =
@@ -260,7 +263,26 @@ public class RenderFrameHostImpl implements RenderFrameHost {
                         relyingPartyId,
                         effectiveOrigin,
                         isPaymentCredentialCreation,
+                        remoteDesktopClientOverrideOrigin,
                         callback);
+    }
+
+    @Override
+    public void performReportWebAuthSecurityChecks(
+            String relyingPartyId,
+            Origin effectiveOrigin,
+            Callback<WebAuthSecurityChecksResults> callback) {
+        if (mNativeRenderFrameHostAndroid == 0) {
+            var result =
+                    new WebAuthSecurityChecksResults(
+                            AuthenticatorStatus.UNKNOWN_ERROR, /* isCrossOrigin= */ false);
+            callback.onResult(result);
+            return;
+        }
+
+        RenderFrameHostImplJni.get()
+                .performReportWebAuthSecurityChecks(
+                        mNativeRenderFrameHostAndroid, relyingPartyId, effectiveOrigin, callback);
     }
 
     @Override
@@ -292,6 +314,17 @@ public class RenderFrameHostImpl implements RenderFrameHost {
                         mNativeRenderFrameHostAndroid, script, worldId, callback);
     }
 
+    @Override
+    public boolean hasHitTestDataForTesting() {
+        return RenderFrameHostImplJni.get()
+                .hasHitTestDataForTesting(mNativeRenderFrameHostAndroid); // IN-TEST
+    }
+
+    @Override
+    public void viewSource() {
+        RenderFrameHostImplJni.get().viewSource(mNativeRenderFrameHostAndroid);
+    }
+
     @NativeMethods
     interface Natives {
         GURL getLastCommittedURL(long nativeRenderFrameHostAndroid);
@@ -301,7 +334,9 @@ public class RenderFrameHostImpl implements RenderFrameHost {
         RenderFrameHost getMainFrame(long nativeRenderFrameHostAndroid);
 
         void getCanonicalUrlForSharing(
-                long nativeRenderFrameHostAndroid, Callback<@Nullable GURL> callback);
+                long nativeRenderFrameHostAndroid,
+                @JniType("base::OnceCallback<void(const std::optional<GURL>&)>")
+                        Callback<@Nullable GURL> callback);
 
         @JniType("std::vector")
         List<RenderFrameHost> getAllRenderFrameHosts(long nativeRenderFrameHostAndroid);
@@ -334,6 +369,7 @@ public class RenderFrameHostImpl implements RenderFrameHost {
                 String relyingPartyId,
                 Origin effectiveOrigin,
                 boolean isPaymentCredentialGetAssertion,
+                @Nullable Origin remoteDesktopClientOverrideOrigin,
                 Callback<RenderFrameHost.WebAuthSecurityChecksResults> callback);
 
         void performMakeCredentialWebAuthSecurityChecks(
@@ -341,17 +377,29 @@ public class RenderFrameHostImpl implements RenderFrameHost {
                 String relyingPartyId,
                 Origin effectiveOrigin,
                 boolean isPaymentCredentialCreation,
+                @Nullable Origin remoteDesktopClientOverrideOrigin,
+                Callback<RenderFrameHost.WebAuthSecurityChecksResults> callback);
+
+        void performReportWebAuthSecurityChecks(
+                long nativeRenderFrameHostAndroid,
+                String relyingPartyId,
+                Origin effectiveOrigin,
                 Callback<RenderFrameHost.WebAuthSecurityChecksResults> callback);
 
         int getLifecycleState(long nativeRenderFrameHostAndroid);
 
         void insertVisualStateCallback(
-                long nativeRenderFrameHostAndroid, Callback<Boolean> callback);
+                long nativeRenderFrameHostAndroid,
+                @JniType("base::OnceCallback<void(bool)>") Callback<Boolean> callback);
 
         void executeJavaScriptInIsolatedWorld(
                 long nativeRenderFrameHostAndroid,
                 String stript,
                 int isolatedWorldId,
                 @Nullable JavaScriptCallback callback);
+
+        boolean hasHitTestDataForTesting(long nativeRenderFrameHostAndroid);
+
+        void viewSource(long nativeRenderFrameHostAndroid);
     }
 }

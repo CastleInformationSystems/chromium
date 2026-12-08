@@ -54,9 +54,49 @@ interface CanvasRenderingContext2D {
     void drawFocusIfNeeded(Element element);
     void drawFocusIfNeeded(Path2D path, Element element);
 
-    // placeElement: https://github.com/Igalia/explainers/blob/main/canvas-formatted-text/html-in-canvas.md
-    [RuntimeEnabled=CanvasPlaceElement, RaisesException] void placeElement(Element element, unrestricted double x,
-                                        unrestricted double y);
+  [RuntimeEnabled=CanvasDrawElement, RaisesException]
+  DOMMatrix drawElement(Element element,
+                        unrestricted double dx,
+                        unrestricted double dy);
+
+  [RuntimeEnabled=CanvasDrawElement, RaisesException]
+  DOMMatrix drawElement(Element element,
+                        unrestricted double dx,
+                        unrestricted double dy,
+                        unrestricted double dwidth,
+                        unrestricted double dheight);
+
+  [RuntimeEnabled=CanvasDrawElement, RaisesException]
+  DOMMatrix drawElementImage(Element element,
+                             unrestricted double dx,
+                             unrestricted double dy);
+
+  [RuntimeEnabled=CanvasDrawElement, RaisesException]
+  DOMMatrix drawElementImage(Element element,
+                             unrestricted double dx,
+                             unrestricted double dy,
+                             unrestricted double dwidth,
+                             unrestricted double dheight);
+
+  [RuntimeEnabled=CanvasDrawElement, RaisesException]
+  DOMMatrix drawElementImage(Element element,
+                             unrestricted double sx,
+                             unrestricted double sy,
+                             unrestricted double swidth,
+                             unrestricted double sheight,
+                             unrestricted double dx,
+                             unrestricted double dy);
+
+  [RuntimeEnabled=CanvasDrawElement, RaisesException]
+  DOMMatrix drawElementImage(Element element,
+                             unrestricted double sx,
+                             unrestricted double sy,
+                             unrestricted double swidth,
+                             unrestricted double sheight,
+                             unrestricted double dx,
+                             unrestricted double dy,
+                             unrestricted double dwidth,
+                             unrestricted double dheight);
 
     [MeasureAs=GetCanvas2DContextAttributes] CanvasRenderingContext2DSettings getContextAttributes();
 };
@@ -64,4 +104,4 @@ interface CanvasRenderingContext2D {
 CanvasRenderingContext2D includes BaseRenderingContext2D;
 CanvasRenderingContext2D includes CanvasPath;
 CanvasRenderingContext2D includes Canvas2dGPUTransfer;
-CanvasRenderingContext2D includes CanvasRecordingContext2D;
+CanvasRenderingContext2D includes Canvas2DRecorderContext;

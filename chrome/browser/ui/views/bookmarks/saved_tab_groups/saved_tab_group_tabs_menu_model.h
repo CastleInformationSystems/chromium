@@ -6,10 +6,14 @@
 #define CHROME_BROWSER_UI_VIEWS_BOOKMARKS_SAVED_TAB_GROUPS_SAVED_TAB_GROUP_TABS_MENU_MODEL_H_
 
 #include <map>
+#include <optional>
+#include <variant>
 
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/uuid.h"
+#include "chrome/browser/ui/tabs/saved_tab_groups/tab_group_menu_utils.h"
 #include "components/saved_tab_groups/public/saved_tab_group.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/menus/simple_menu_model.h"
@@ -29,14 +33,17 @@ class STGTabsMenuModel : public ui::SimpleMenuModel,
  public:
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kDeleteGroupMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kLeaveGroupMenuItem);
+  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kConvertToBookmarkMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kMoveGroupToNewWindowMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kOpenGroup);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kToggleGroupPinStateMenuItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kTabsTitleItem);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kTab);
 
-  explicit STGTabsMenuModel(Browser* browser);
-  STGTabsMenuModel(ui::SimpleMenuModel::Delegate* delegate, Browser* browser);
+  explicit STGTabsMenuModel(Browser* browser, TabGroupMenuContext menu_context);
+  STGTabsMenuModel(ui::SimpleMenuModel::Delegate* delegate,
+                   Browser* browser,
+                   TabGroupMenuContext menu_context);
 
   STGTabsMenuModel(const STGTabsMenuModel&) = delete;
   STGTabsMenuModel& operator=(const STGTabsMenuModel&) = delete;
@@ -52,30 +59,11 @@ class STGTabsMenuModel : public ui::SimpleMenuModel,
   bool IsCommandIdEnabled(int command_id) const override;
   void ExecuteCommand(int command_id, int event_flags) override;
 
+  // Returns the sync_id of the group this menu is showing the tabs for.
+  // This will return nullopt until Build() has been called.
+  std::optional<base::Uuid> sync_id() { return sync_id_.value(); }
+
  private:
-  // The action users can perform on a saved tab group's submenu.
-  struct Action {
-    enum class Type {
-      DEFAULT = -1,
-      OPEN_IN_BROWSER,
-      OPEN_OR_MOVE_TO_NEW_WINDOW,
-      PIN_OR_UNPIN_GROUP,
-      DELETE_GROUP,
-      LEAVE_GROUP,
-      OPEN_URL,
-    };
-
-    Action(Type type, std::variant<base::Uuid, GURL> element);
-    Action(const Action&);
-    ~Action();
-
-    Type type = Type::DEFAULT;
-
-    // The action needs either a Uuid (e.g. Open group in new window) or a Url
-    // (e.g. Open tab) to perform.
-    std::variant<base::Uuid, GURL> element;
-  };
-
   void OnFaviconDataAvailable(
       int command_id,
       const favicon_base::FaviconImageResult& image_result);
@@ -83,6 +71,9 @@ class STGTabsMenuModel : public ui::SimpleMenuModel,
   raw_ptr<Browser> browser_;
   base::CancelableTaskTracker cancelable_task_tracker_;
   bool should_enable_move_menu_item_;
+  bool should_enable_open_menu_item_;
+  std::optional<base::Uuid> sync_id_ = std::nullopt;
+  TabGroupMenuContext context_;
 
   // The key is a submenu command id, i.e. one of the following:
   //        Open Group
@@ -94,7 +85,7 @@ class STGTabsMenuModel : public ui::SimpleMenuModel,
   // will then delegate to `this` to execute. See `AppMenu::ExecuteCommand`.
   // `this` only gets a command id from AppMenu, so `this` needs to know which
   // action should be performed. That is why this map exists.
-  std::map<int, Action> command_id_to_action_;
+  std::map<int, TabGroupMenuAction> command_id_to_action_;
 
   base::WeakPtrFactory<STGTabsMenuModel> weak_ptr_factory_{this};
 };

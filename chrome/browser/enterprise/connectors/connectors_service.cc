@@ -5,27 +5,22 @@
 #include "chrome/browser/enterprise/connectors/connectors_service.h"
 
 #include <memory>
+#include <variant>
 
 #include "base/check_op.h"
 #include "base/memory/singleton.h"
 #include "base/no_destructor.h"
-#include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/browser_management/management_identity.h"
 #include "chrome/browser/enterprise/connectors/connectors_manager.h"
-#include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client_factory.h"
-#include "chrome/browser/enterprise/util/affiliation.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
 #include "chrome/browser/policy/dm_token_utils.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/profiles/profile_attributes_entry.h"
-#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/reporting_util.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/deep_scanning_utils.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "chrome/browser/ui/managed_ui.h"
-#include "components/embedder_support/user_agent_utils.h"
 #include "components/enterprise/browser/controller/browser_dm_token_storage.h"
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/enterprise/common/proto/connectors.pb.h"
@@ -34,13 +29,11 @@
 #include "components/enterprise/connectors/core/service_provider_config.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/policy/core/common/cloud/cloud_policy_store.h"
-#include "components/policy/core/common/cloud/cloud_policy_util.h"
 #include "components/policy/core/common/cloud/dm_token.h"
 #include "components/policy/core/common/cloud/machine_level_user_cloud_policy_manager.h"
 #include "components/policy/core/common/cloud/machine_level_user_cloud_policy_store.h"
 #include "components/policy/core/common/policy_types.h"
 #include "components/safe_browsing/buildflags.h"
-#include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/user_prefs/user_prefs.h"
 #include "components/version_info/version_info.h"
@@ -74,61 +67,26 @@ namespace enterprise_connectors {
 
 namespace {
 
-void PopulateBrowserMetadata(bool include_device_info,
-                             ClientMetadata::Browser* browser_proto) {
-  base::FilePath browser_id;
-  if (base::PathService::Get(base::DIR_EXE, &browser_id))
-    browser_proto->set_browser_id(browser_id.AsUTF8Unsafe());
-  browser_proto->set_chrome_version(
-      std::string(version_info::GetVersionNumber()));
-  if (include_device_info)
-    browser_proto->set_machine_user(policy::GetOSUsername());
-}
-
 std::string GetClientId(Profile* profile) {
   std::string client_id;
 #if BUILDFLAG(IS_CHROMEOS)
   auto* manager = profile->GetUserCloudPolicyManagerAsh();
-  if (manager && manager->core() && manager->core()->client())
+  if (manager && manager->core() && manager->core()->client()) {
     client_id = manager->core()->client()->client_id();
+  }
 #else
   client_id = policy::BrowserDMTokenStorage::Get()->RetrieveClientId();
 #endif
   return client_id;
 }
 
-void PopulateDeviceMetadata(const ReportingSettings& reporting_settings,
-                            Profile* profile,
-                            ClientMetadata::Device* device_proto) {
-  if (!reporting_settings.per_profile && !device_proto->has_dm_token()) {
-    device_proto->set_dm_token(reporting_settings.dm_token);
-  }
-  device_proto->set_client_id(GetClientId(profile));
-  device_proto->set_os_version(policy::GetOSVersion());
-  device_proto->set_os_platform(policy::GetOSPlatform());
-  device_proto->set_name(policy::GetDeviceName());
-}
-
-bool IsURLExemptFromAnalysis(const GURL& url) {
-  if (url.SchemeIs(content::kChromeUIScheme))
-    return true;
-
-#if BUILDFLAG(IS_CHROMEOS)
-  if (url.SchemeIs(extensions::kExtensionScheme) &&
-      extension_misc::IsSystemUIApp(url.host_piece())) {
-    return true;
-  }
-#endif
-
-  return false;
-}
-
 #if BUILDFLAG(IS_CHROMEOS)
 std::optional<std::string> GetDeviceDMToken() {
   const enterprise_management::PolicyData* policy_data =
       ash::DeviceSettingsService::Get()->policy_data();
-  if (policy_data && policy_data->has_request_token())
+  if (policy_data && policy_data->has_request_token()) {
     return policy_data->request_token();
+  }
   return std::nullopt;
 }
 #endif
@@ -146,11 +104,11 @@ bool IsManagedGuestSession() {
 // ConnectorsService implementation
 // --------------------------------
 
-ConnectorsService::ConnectorsService(content::BrowserContext* context,
-                                     std::unique_ptr<ConnectorsManager> manager)
-    : context_(context), connectors_manager_(std::move(manager)) {
+ConnectorsService::ConnectorsService(
+    content::BrowserContext* context,
+    std::unique_ptr<ConnectorsManagerBase> manager)
+    : ConnectorsServiceBase(std::move(manager)), context_(context) {
   DCHECK(context_);
-  DCHECK(connectors_manager_);
 }
 
 ConnectorsService::~ConnectorsService() = default;
@@ -185,9 +143,10 @@ std::optional<ReportingSettings> ConnectorsService::GetReportingSettings() {
   }
 
   std::optional<ReportingSettings> settings =
-      connectors_manager_->GetReportingSettings();
-  if (!settings.has_value())
+      connectors_manager_base_->GetReportingSettings();
+  if (!settings.has_value()) {
     return std::nullopt;
+  }
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   Profile* profile = Profile::FromBrowserContext(context_);
@@ -208,146 +167,30 @@ std::optional<ReportingSettings> ConnectorsService::GetReportingSettings() {
   return ConnectorsServiceBase::GetReportingSettings();
 }
 
-std::optional<AnalysisSettings> ConnectorsService::GetAnalysisSettings(
-    const GURL& url,
-    AnalysisConnector connector) {
-  DCHECK_NE(connector, AnalysisConnector::FILE_TRANSFER);
-  if (!ConnectorsEnabled())
-    return std::nullopt;
-
-  if (IsURLExemptFromAnalysis(url))
-    return std::nullopt;
-
-  if (url.SchemeIsBlob() || url.SchemeIsFileSystem()) {
-    GURL inner = url.inner_url() ? *url.inner_url() : GURL(url.path());
-    return GetCommonAnalysisSettings(
-        connectors_manager_->GetAnalysisSettings(inner, connector), connector);
-  }
-
-  return GetCommonAnalysisSettings(
-      connectors_manager_->GetAnalysisSettings(url, connector), connector);
-}
-
 #if BUILDFLAG(IS_CHROMEOS)
 std::optional<AnalysisSettings> ConnectorsService::GetAnalysisSettings(
     const storage::FileSystemURL& source_url,
     const storage::FileSystemURL& destination_url,
     AnalysisConnector connector) {
   DCHECK_EQ(connector, AnalysisConnector::FILE_TRANSFER);
-  if (!ConnectorsEnabled())
+  if (!ConnectorsEnabled()) {
     return std::nullopt;
+  }
+
+  auto* connectors_manager =
+      static_cast<ConnectorsManager*>(connectors_manager_base_.get());
 
   return GetCommonAnalysisSettings(
-      connectors_manager_->GetAnalysisSettings(context_, source_url,
-                                               destination_url, connector),
+      connectors_manager->GetAnalysisSettings(context_, source_url,
+                                              destination_url, connector),
       connector);
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-std::optional<AnalysisSettings> ConnectorsService::GetCommonAnalysisSettings(
-    std::optional<AnalysisSettings> settings,
-    AnalysisConnector connector) {
-  if (!settings.has_value())
-    return std::nullopt;
-
-#if !BUILDFLAG(ENTERPRISE_LOCAL_CONTENT_ANALYSIS)
-  if (settings->cloud_or_local_settings.is_local_analysis()) {
-    return std::nullopt;
-  }
-#endif
-
-  std::optional<DmToken> dm_token =
-      GetDmToken(AnalysisConnectorScopePref(connector));
-  bool is_cloud = settings.value().cloud_or_local_settings.is_cloud_analysis();
-
-  if (is_cloud) {
-    if (!dm_token.has_value())
-      return std::nullopt;
-
-    absl::get<CloudAnalysisSettings>(settings.value().cloud_or_local_settings)
-        .dm_token = dm_token.value().value;
-  }
-
-  settings.value().per_profile =
-      (dm_token.has_value() &&
-       dm_token.value().scope == policy::POLICY_SCOPE_USER) ||
-      GetPolicyScope(AnalysisConnectorScopePref(connector)) ==
-          policy::POLICY_SCOPE_USER;
-  settings.value().client_metadata = BuildClientMetadata(is_cloud);
-
-  return settings;
-}
-
-bool ConnectorsService::IsConnectorEnabled(AnalysisConnector connector) const {
-  if (!ConnectorsEnabled())
-    return false;
-
-  return connectors_manager_->IsAnalysisConnectorEnabled(connector);
-}
-
-std::vector<const AnalysisConfig*> ConnectorsService::GetAnalysisServiceConfigs(
-    AnalysisConnector connector) {
-  if (!ConnectorsEnabled())
-    return {};
-
-  return connectors_manager_->GetAnalysisServiceConfigs(connector);
-}
-
-bool ConnectorsService::DelayUntilVerdict(AnalysisConnector connector) {
-  if (!ConnectorsEnabled())
-    return false;
-
-  return connectors_manager_->DelayUntilVerdict(connector);
-}
-
-std::optional<std::u16string> ConnectorsService::GetCustomMessage(
-    AnalysisConnector connector,
-    const std::string& tag) {
-  if (!ConnectorsEnabled())
-    return std::nullopt;
-
-  return connectors_manager_->GetCustomMessage(connector, tag);
-}
-
-std::optional<GURL> ConnectorsService::GetLearnMoreUrl(
-    AnalysisConnector connector,
-    const std::string& tag) {
-  if (!ConnectorsEnabled())
-    return std::nullopt;
-
-  return connectors_manager_->GetLearnMoreUrl(connector, tag);
-}
-
-bool ConnectorsService::GetBypassJustificationRequired(
-    AnalysisConnector connector,
-    const std::string& tag) {
-  if (!ConnectorsEnabled())
-    return false;
-
-  return connectors_manager_->GetBypassJustificationRequired(connector, tag);
-}
-
-bool ConnectorsService::HasExtraUiToDisplay(AnalysisConnector connector,
-                                            const std::string& tag) {
-  return GetCustomMessage(connector, tag) || GetLearnMoreUrl(connector, tag) ||
-         GetBypassJustificationRequired(connector, tag);
-}
-
-std::vector<std::string> ConnectorsService::GetAnalysisServiceProviderNames(
-    AnalysisConnector connector) {
-  if (!ConnectorsEnabled())
-    return {};
-
-  if (!GetDmToken(AnalysisConnectorScopePref(connector)).has_value()) {
-    return {};
-  }
-
-  return connectors_manager_->GetAnalysisServiceProviderNames(connector);
-}
-
 std::string ConnectorsService::GetManagementDomain() {
-  if (!ConnectorsEnabled())
+  if (!ConnectorsEnabled()) {
     return std::string();
+  }
 
   std::optional<policy::PolicyScope> scope = std::nullopt;
   for (const char* scope_pref :
@@ -363,13 +206,15 @@ std::string ConnectorsService::GetManagementDomain() {
 
       // Having one CBCM Connector policy set implies that profile ones will be
       // ignored for another domain, so the loop can stop immediately.
-      if (scope == policy::PolicyScope::POLICY_SCOPE_MACHINE)
+      if (scope == policy::PolicyScope::POLICY_SCOPE_MACHINE) {
         break;
+      }
     }
   }
 
-  if (!scope.has_value())
+  if (!scope.has_value()) {
     return std::string();
+  }
 
 #if BUILDFLAG(IS_CHROMEOS)
   return GetAccountManagerIdentity(Profile::FromBrowserContext(context_))
@@ -383,8 +228,9 @@ std::string ConnectorsService::GetManagementDomain() {
   policy::MachineLevelUserCloudPolicyManager* manager =
       g_browser_process->browser_policy_connector()
           ->machine_level_user_cloud_policy_manager();
-  if (!manager)
+  if (!manager) {
     return std::string();
+  }
 
   policy::CloudPolicyStore* store = manager->store();
   return (store && store->has_policy())
@@ -416,15 +262,6 @@ std::string ConnectorsService::GetRealTimeUrlCheckIdentifier() const {
 #endif
 }
 
-ConnectorsManager* ConnectorsService::ConnectorsManagerForTesting() {
-  return connectors_manager_.get();
-}
-
-void ConnectorsService::ObserveTelemetryReporting(
-    base::RepeatingCallback<void()> callback) {
-  connectors_manager_->SetTelemetryObserverCallback(callback);
-}
-
 std::optional<ConnectorsService::DmToken> ConnectorsService::GetDmToken(
     const char* scope_pref) const {
 #if BUILDFLAG(IS_CHROMEOS)
@@ -450,8 +287,9 @@ std::optional<std::string> ConnectorsService::GetBrowserDmToken() const {
   policy::DMToken dm_token =
       policy::GetDMToken(Profile::FromBrowserContext(context_));
 
-  if (!dm_token.is_valid())
+  if (!dm_token.is_valid()) {
     return std::nullopt;
+  }
 
   return dm_token.value();
 }
@@ -463,7 +301,7 @@ policy::PolicyScope ConnectorsService::GetPolicyScope(
   // scope should always be POLICY_SCOPE_MACHINE.
   return policy::PolicyScope::POLICY_SCOPE_MACHINE;
 #else
-  return static_cast<policy::PolicyScope>(GetPrefs()->GetInteger(scope_pref));
+  return ConnectorsServiceBase::GetPolicyScope(scope_pref);
 #endif
 }
 
@@ -477,12 +315,14 @@ bool ConnectorsService::ConnectorsEnabled() const {
   // from guest profiles, the menu item "New incognito window" is not
   // available.  So, if this is a guest session, allow it only if it is a
   // child OTR profile as well.
-  if (profile->IsGuestSession())
+  if (profile->IsGuestSession()) {
     return profile->GetOriginalProfile() != profile;
+  }
 
   // Never allow system profiles.
-  if (profile->IsSystemProfile())
+  if (profile->IsSystemProfile()) {
     return false;
+  }
 #endif
 
   return !profile->IsOffTheRecord() || profile->IsGuestSession();
@@ -494,15 +334,6 @@ PrefService* ConnectorsService::GetPrefs() {
 
 const PrefService* ConnectorsService::GetPrefs() const {
   return Profile::FromBrowserContext(context_)->GetPrefs();
-}
-
-ConnectorsManagerBase* ConnectorsService::GetConnectorsManagerBase() {
-  return connectors_manager_.get();
-}
-
-const ConnectorsManagerBase* ConnectorsService::GetConnectorsManagerBase()
-    const {
-  return connectors_manager_.get();
 }
 
 policy::CloudPolicyManager*
@@ -540,12 +371,23 @@ std::unique_ptr<ClientMetadata> ConnectorsService::BuildClientMetadata(
   PopulateBrowserMetadata(include_device_info, metadata->mutable_browser());
 
   if (include_device_info) {
-    PopulateDeviceMetadata(reporting_settings.value(), profile,
-                           metadata->mutable_device());
+    PopulateDeviceMetadata(GetClientId(profile), metadata->mutable_device());
   }
 #endif
 
   return metadata;
+}
+
+bool ConnectorsService::IsURLExemptFromAnalysis(const GURL& url,
+                                                AnalysisConnector connector) {
+#if BUILDFLAG(IS_CHROMEOS)
+  if (url.SchemeIs(extensions::kExtensionScheme) &&
+      extension_misc::IsSystemUIApp(url.host())) {
+    return true;
+  }
+#endif
+
+  return ConnectorsServiceBase::IsURLExemptFromAnalysis(url, connector);
 }
 
 // ---------------------------------------
@@ -599,7 +441,8 @@ content::BrowserContext* ConnectorsServiceFactory::GetBrowserContextToUse(
   // However, the primary/main profile might not exist in tests - then the
   // provided |context| is still used.
   if (context && !context->IsOffTheRecord() &&
-      !Profile::FromBrowserContext(context)->AsTestingProfile()) {
+      !Profile::FromBrowserContext(context)->AsTestingProfile() &&
+      !context->ShutdownStarted()) {
 #if BUILDFLAG(IS_CHROMEOS)
     auto* user_manager = user_manager::UserManager::Get();
     if (auto* primary_user = user_manager->GetPrimaryUser()) {

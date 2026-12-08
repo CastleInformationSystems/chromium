@@ -5,11 +5,15 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_CSS_PROPERTIES_CSS_COLOR_FUNCTION_PARSER_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_CSS_PROPERTIES_CSS_COLOR_FUNCTION_PARSER_H_
 
+#include <array>
+
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/css/color_function.h"
 #include "third_party/blink/renderer/core/css/css_color_channel_map.h"
 #include "third_party/blink/renderer/core/css/parser/css_parser_context.h"
+#include "third_party/blink/renderer/core/css/parser/css_parser_local_context.h"
 #include "third_party/blink/renderer/core/css/parser/css_parser_token_stream.h"
+#include "third_party/blink/renderer/core/css/properties/css_parsing_utils.h"
 #include "third_party/blink/renderer/platform/graphics/color.h"
 
 namespace blink {
@@ -23,8 +27,11 @@ class CORE_EXPORT ColorFunctionParser {
   ColorFunctionParser() = default;
   // Parses the color inputs rgb(), rgba(), hsl(), hsla(), hwb(), lab(),
   // oklab(), lch(), oklch() and color(). https://www.w3.org/TR/css-color-4/
-  CSSValue* ConsumeFunctionalSyntaxColor(CSSParserTokenStream& stream,
-                                         const CSSParserContext& context);
+  CSSValue* ConsumeFunctionalSyntaxColor(
+      CSSParserTokenStream& stream,
+      const CSSParserContext& context,
+      CSSParserLocalContext&,
+      const css_parsing_utils::ColorParserContext& color_parser_context);
 
   // These are exposed so that StyleColor::UnresolvedRelativeColor
   // or similar can reuse our logic.
@@ -37,29 +44,23 @@ class CORE_EXPORT ColorFunctionParser {
       std::optional<double>& alpha);
 
  private:
-  bool ConsumeColorSpaceAndOriginColor(CSSParserTokenStream& stream,
-                                       CSSValueID function_id,
-                                       const CSSParserContext& context);
-  bool ConsumeChannel(CSSParserTokenStream& stream,
-                      const CSSParserContext& context,
-                      int index);
-  bool ConsumeAlpha(CSSParserTokenStream& stream,
-                    const CSSParserContext& context);
-  void MakePerColorSpaceAdjustments();
-
-  static double ResolveColorChannel(
-      const CSSValue* value,
-      ChannelType channel_type,
-      double percentage_base,
-      const CSSColorChannelMap& color_channel_map);
-  static double ResolveAlpha(const CSSValue* value,
-                             ChannelType channel_type,
-                             const CSSColorChannelMap& color_channel_map);
-  static double ResolveRelativeChannelValue(
-      const CSSValue* value,
-      ChannelType channel_type,
-      double percentage_base,
-      const CSSColorChannelMap& color_channel_map);
+  bool ConsumeColorSpaceAndOriginColor(
+      CSSParserTokenStream& stream,
+      CSSValueID function_id,
+      const CSSParserContext& context,
+      CSSParserLocalContext&,
+      const css_parsing_utils::ColorParserContext& color_parser_context);
+  bool ConsumeChannel(
+      CSSParserTokenStream& stream,
+      const CSSParserContext& context,
+      CSSParserLocalContext&,
+      int index,
+      const css_parsing_utils::ColorParserContext& color_parser_context);
+  bool ConsumeAlpha(
+      CSSParserTokenStream& stream,
+      const CSSParserContext& context,
+      CSSParserLocalContext&,
+      const css_parsing_utils::ColorParserContext& color_parser_context);
 
   bool IsRelativeColor() const;
   bool AllChannelsAreResolvable() const;
@@ -75,14 +76,10 @@ class CORE_EXPORT ColorFunctionParser {
   // function.
   const ColorFunction::Metadata* function_metadata_ = nullptr;
 
-  // Legacy colors have commas separating their channels. This syntax is
-  // incompatible with CSSColor4 features like "none" or alpha with a slash.
-  bool is_legacy_syntax_ = false;
   bool has_none_ = false;
 
   // For relative colors
   const CSSValue* unresolved_origin_color_ = nullptr;
-  std::optional<Color> origin_color_;
   CSSColorChannelMap color_channel_map_;
 };
 

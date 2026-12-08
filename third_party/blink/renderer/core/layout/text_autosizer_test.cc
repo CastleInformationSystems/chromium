@@ -13,7 +13,6 @@
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
-#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "ui/gfx/geometry/rect.h"
 
@@ -58,7 +57,11 @@ class TextAutosizerTest : public RenderingTest {
   }
 
  private:
+  base::test::ScopedFeatureList feature_list;
+
   void SetUp() override {
+    feature_list.InitAndDisableFeature(
+        blink::features::kForceOffTextAutosizing);
     GetTextAutosizerClient().set_device_scale_factor(1.f);
     RenderingTest::SetUp();
     GetDocument().GetSettings()->SetTextAutosizingEnabled(true);
@@ -90,6 +93,30 @@ TEST_F(TextAutosizerTest, SimpleParagraph) {
   // (window width = 320px) = 40px.
   EXPECT_FLOAT_EQ(40.f,
                   autosized->GetLayoutObject()->StyleRef().ComputedFontSize());
+}
+
+TEST_F(TextAutosizerTest, NoEffectForFlexItems) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      html { font-size: 16px; }
+      body { width: 800px; margin: 0; overflow-y: hidden; }
+    </style>
+    <div id='autosized' style="display: flex;">
+      Lorem ipsum dolor sit amet, consectetur adipisicing elit, sed do
+      eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim
+      ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut
+      aliquip ex ea commodo consequat. Duis aute irure dolor in
+      reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla
+      pariatur. Excepteur sint occaecat cupidatat non proident, sunt in
+      culpa qui officia deserunt mollit anim id est laborum.
+    </div>
+  )HTML");
+  Element* autosized = GetElementById("autosized");
+  EXPECT_FLOAT_EQ(16.f,
+                  autosized->GetLayoutObject()->StyleRef().SpecifiedFontSize());
+  EXPECT_FLOAT_EQ(16.f,
+                  autosized->GetLayoutObject()->StyleRef().ComputedFontSize())
+      << "Same test case as SimpleParagraph except in a flexbox.";
 }
 
 TEST_F(TextAutosizerTest, TextSizeAdjustDisablesAutosizing) {
@@ -467,7 +494,7 @@ TEST_F(TextAutosizerTest, ChangingSuperClusterFirstText) {
   UpdateAllLifecyclePhasesForTest();
 
   Element* long_text_element = GetElementById("longText");
-  long_text_element->setInnerHTML(
+  long_text_element->SetInnerHTMLWithoutTrustedTypes(
       "    Lorem ipsum dolor sit amet, consectetur adipisicing elit, sed "
       "do eiusmod tempor"
       "    incididunt ut labore et dolore magna aliqua. Ut enim ad minim "
@@ -510,7 +537,7 @@ TEST_F(TextAutosizerTest, ChangingSuperClusterSecondText) {
   UpdateAllLifecyclePhasesForTest();
 
   Element* long_text_element = GetElementById("longText");
-  long_text_element->setInnerHTML(
+  long_text_element->SetInnerHTMLWithoutTrustedTypes(
       "    Lorem ipsum dolor sit amet, consectetur adipisicing elit, sed "
       "do eiusmod tempor"
       "    incididunt ut labore et dolore magna aliqua. Ut enim ad minim "
@@ -553,7 +580,7 @@ TEST_F(TextAutosizerTest, AddingSuperCluster) {
   UpdateAllLifecyclePhasesForTest();
 
   Element* container = GetElementById("container");
-  container->setInnerHTML(
+  container->SetInnerHTMLWithoutTrustedTypes(
       "<div class='supercluster' id='longText'>"
       "    Lorem ipsum dolor sit amet, consectetur adipisicing elit, sed "
       "do eiusmod tempor"
@@ -599,7 +626,7 @@ TEST_F(TextAutosizerTest, ChangingInheritedClusterTextInsideSuperCluster) {
   UpdateAllLifecyclePhasesForTest();
 
   Element* long_text_element = GetElementById("longText");
-  long_text_element->setInnerHTML(
+  long_text_element->SetInnerHTMLWithoutTrustedTypes(
       "    Lorem ipsum dolor sit amet, consectetur adipisicing elit, sed "
       "do eiusmod tempor"
       "    incididunt ut labore et dolore magna aliqua. Ut enim ad minim "
@@ -684,7 +711,7 @@ TEST_F(TextAutosizerTest, ResizeAndGlyphOverflowChanged) {
   GetDocument().GetSettings()->SetTextAutosizingWindowSizeOverride(
       gfx::Size(360, 640));
   Element* html = GetDocument().body()->parentElement();
-  html->setInnerHTML(
+  html->SetInnerHTMLWithoutTrustedTypes(
       "<head>"
       "  <meta name='viewport' content='width=800'>"
       "  <style>"
@@ -724,7 +751,7 @@ TEST_F(TextAutosizerTest, ResizeAndGlyphOverflowChanged) {
 
 TEST_F(TextAutosizerTest, narrowContentInsideNestedWideBlock) {
   Element* html = GetDocument().body()->parentElement();
-  html->setInnerHTML(
+  html->SetInnerHTMLWithoutTrustedTypes(
       "<head>"
       "  <meta name='viewport' content='width=800'>"
       "  <style>"
@@ -760,7 +787,7 @@ TEST_F(TextAutosizerTest, narrowContentInsideNestedWideBlock) {
 
 TEST_F(TextAutosizerTest, LayoutViewWidthProvider) {
   Element* html = GetDocument().body()->parentElement();
-  html->setInnerHTML(
+  html->SetInnerHTMLWithoutTrustedTypes(
       "<head>"
       "  <meta name='viewport' content='width=800'>"
       "  <style>"
@@ -789,8 +816,8 @@ TEST_F(TextAutosizerTest, LayoutViewWidthProvider) {
   EXPECT_FLOAT_EQ(40.f,
                   content->GetLayoutObject()->StyleRef().ComputedFontSize());
 
-  GetElementById("panel")->setInnerHTML("insert text");
-  content->setInnerHTML(content->innerHTML());
+  GetElementById("panel")->SetInnerHTMLWithoutTrustedTypes("insert text");
+  content->SetInnerHTMLWithoutTrustedTypes(content->GetInnerHTMLString());
   UpdateAllLifecyclePhasesForTest();
 
   // (specified font-size = 16px) * (viewport width = 800px) /
@@ -801,7 +828,7 @@ TEST_F(TextAutosizerTest, LayoutViewWidthProvider) {
 
 TEST_F(TextAutosizerTest, MultiColumns) {
   Element* html = GetDocument().body()->parentElement();
-  html->setInnerHTML(
+  html->SetInnerHTMLWithoutTrustedTypes(
       "<head>"
       "  <meta name='viewport' content='width=800'>"
       "  <style>"
@@ -835,7 +862,7 @@ TEST_F(TextAutosizerTest, MultiColumns) {
 
 TEST_F(TextAutosizerTest, MultiColumns2) {
   Element* html = GetDocument().body()->parentElement();
-  html->setInnerHTML(
+  html->SetInnerHTMLWithoutTrustedTypes(
       "<head>"
       "  <meta name='viewport' content='width=800'>"
       "  <style>"
@@ -1095,7 +1122,10 @@ class TextAutosizerSimTest : public SimTest {
   TextAutosizerSimTest() {}
 
  private:
+  base::test::ScopedFeatureList feature_list;
   void SetUp() override {
+    feature_list.InitAndDisableFeature(
+        blink::features::kForceOffTextAutosizing);
     SimTest::SetUp();
 
     WebSettings* web_settings = WebView().GetSettings();

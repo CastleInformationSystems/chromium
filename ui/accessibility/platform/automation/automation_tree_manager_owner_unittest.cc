@@ -4,6 +4,8 @@
 
 #include "ui/accessibility/platform/automation/automation_tree_manager_owner.h"
 
+#include <algorithm>
+#include <iterator>
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
@@ -14,6 +16,7 @@
 #include "gin/public/context_holder.h"
 #include "gin/public/isolate_holder.h"
 #include "gin/v8_initializer.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/accessibility/ax_enum_util.h"
 #include "ui/accessibility/ax_tree_id.h"
@@ -127,7 +130,7 @@ class FakeAutomationV8Router : public AutomationV8Router {
                                 handler_function_wrapper) override {}
 
   void DispatchEvent(const std::string& event_name,
-                     const base::Value::List& event_args) const override {
+                     const base::ListValue& event_args) const override {
     if (!notify_event_ && !notify_tree_destroyed_ &&
         !notify_get_text_location_) {
       return;
@@ -135,7 +138,7 @@ class FakeAutomationV8Router : public AutomationV8Router {
 
     if (notify_event_ &&
         event_name == "automationInternal.onAccessibilityEvent") {
-      const base::Value::Dict* dict = event_args[0].GetIfDict();
+      const base::DictValue* dict = event_args[0].GetIfDict();
       ASSERT_TRUE(dict);
       const std::string* event_type_string = dict->FindString("eventType");
       ASSERT_TRUE(event_type_string);
@@ -152,7 +155,7 @@ class FakeAutomationV8Router : public AutomationV8Router {
 
     if (notify_get_text_location_ &&
         event_name == "automationInternal.onGetTextLocationResult") {
-      const base::Value::Dict* params = event_args[0].GetIfDict();
+      const base::DictValue* params = event_args[0].GetIfDict();
       ASSERT_TRUE(params);
       AXActionData data;
       const std::string* tree_id = params->FindString("treeID");
@@ -846,8 +849,11 @@ TEST_F(AutomationTreeManagerOwnerTest, GetMultipleChildRootsAppIdConstruction) {
   EXPECT_EQ(2U, child_roots.size());
   EXPECT_EQ(tree_1_id, child_roots[0]->tree()->GetAXTreeID());
   EXPECT_EQ(tree_1_id, child_roots[1]->tree()->GetAXTreeID());
-  EXPECT_EQ(2, child_roots[0]->id());
-  EXPECT_EQ(3, child_roots[1]->id());
+
+  std::vector<AXNodeID> child_root_node_ids;
+  std::ranges::transform(child_roots, std::back_inserter(child_root_node_ids),
+                         [](AXNode* node) { return node->id(); });
+  EXPECT_THAT(child_root_node_ids, testing::UnorderedElementsAre(2, 3));
 }
 
 TEST_F(AutomationTreeManagerOwnerTest, FireEventsWithListeners) {

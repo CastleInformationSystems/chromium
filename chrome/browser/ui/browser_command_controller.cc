@@ -6,26 +6,36 @@
 
 #include <stddef.h>
 
+#include <algorithm>
 #include <string>
 
+#include "base/check_deref.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/debug/debugging_buildflags.h"
 #include "base/debug/profiler.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/i18n/rtl.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
 #include "base/time/time.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/actor/ui/actor_overlay_web_view.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/commerce/browser_utils.h"
 #include "chrome/browser/defaults.h"
 #include "chrome/browser/devtools/devtools_window.h"
-#include "chrome/browser/extensions/extension_service.h"
+#include "chrome/browser/devtools/features.h"
 #include "chrome/browser/feedback/public/feedback_source.h"
+#include "chrome/browser/feedback/show_feedback_page.h"
+#include "chrome/browser/glic/fre/glic_fre_controller.h"
+#include "chrome/browser/glic/glic_enums.h"
+#include "chrome/browser/glic/glic_pref_names.h"
+#include "chrome/browser/glic/glic_profile_manager.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+#include "chrome/browser/glic/widget/glic_window_controller.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/profile.h"
@@ -36,38 +46,44 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_promo.h"
 #include "chrome/browser/signin/signin_ui_util.h"
-#include "chrome/browser/ui/apps/app_info_dialog.h"
+#include "chrome/browser/sync/sync_ui_util.h"
+#include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/bookmarks/bookmark_tab_helper.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_dialogs.h"
 #include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/bubble_anchor_util.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/customize_chrome/side_panel_controller.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/lens/lens_overlay_controller.h"
 #include "chrome/browser/ui/managed_ui.h"
 #include "chrome/browser/ui/page_info/page_info_dialog.h"
 #include "chrome/browser/ui/passwords/ui_utils.h"
 #include "chrome/browser/ui/profiles/profile_picker.h"
 #include "chrome/browser/ui/profiles/profile_view_utils.h"
+#include "chrome/browser/ui/read_anything/read_anything_controller.h"
+#include "chrome/browser/ui/read_anything/read_anything_entry_point_controller.h"
+#include "chrome/browser/ui/side_panel/side_panel_entry_id.h"
+#include "chrome/browser/ui/side_panel/side_panel_ui.h"
 #include "chrome/browser/ui/singleton_tabs.h"
 #include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_manager.h"
 #include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_prefs.h"
+#include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/browser/ui/tabs/split_tab_metrics.h"
+#include "chrome/browser/ui/tabs/tab_change_type.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.h"
 #include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_entry_id.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_enums.h"
-#include "chrome/browser/ui/views/side_panel/side_panel_ui.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/web_app_dialog_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
@@ -102,13 +118,19 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/profiling.h"
 #include "content/public/common/url_constants.h"
-#include "extensions/browser/extension_system.h"
+#include "extensions/browser/extension_registrar.h"
+#include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension_urls.h"
 #include "printing/buildflags/buildflags.h"
+#include "ui/accessibility/accessibility_features.h"
 #include "ui/actions/actions.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/devtools/devtools_policy_dialog.h"
+#endif
 
 #if BUILDFLAG(IS_MAC)
 #include "chrome/browser/ui/browser_commands_mac.h"
@@ -120,6 +142,7 @@
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/ash/boca/on_task/on_task_locked_controller.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/ui/ash/multi_user/multi_user_context_menu.h"
 #include "chrome/browser/ui/browser_commands_chromeos.h"
@@ -128,6 +151,7 @@
 #endif
 
 #if BUILDFLAG(IS_LINUX)
+#include "ui/base/ime/text_edit_commands.h"
 #include "ui/base/ime/text_input_flags.h"
 #include "ui/linux/linux_ui.h"
 #endif
@@ -140,11 +164,13 @@
 #include "chrome/browser/ui/shortcuts/desktop_shortcuts_utils.h"
 #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
 
-#if BUILDFLAG(ENABLE_GLIC)
-#include "chrome/browser/glic/glic_enabling.h"
-#include "chrome/browser/glic/glic_pref_names.h"
-#endif
 
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS));
+
+using Extension = extensions::Extension;
+using ExtensionRegistry = extensions::ExtensionRegistry;
+using ExtensionRegistryObserver = extensions::ExtensionRegistryObserver;
+using UnloadedExtensionReason = extensions::UnloadedExtensionReason;
 using WebExposedIsolationLevel = content::WebExposedIsolationLevel;
 
 namespace chrome {
@@ -206,10 +232,44 @@ void InvokeAction(actions::ActionId id, actions::ActionItem* scope) {
 }  // namespace
 
 ///////////////////////////////////////////////////////////////////////////////
+// BrowserCommandController::ExtensionStateObserver
+
+// Observes for extension state changes and notifies the controller.
+class BrowserCommandController::ExtensionStateObserver
+    : public ExtensionRegistryObserver {
+ public:
+  ExtensionStateObserver(BrowserCommandController* controller, Profile* profile)
+      : controller_(CHECK_DEREF(controller)) {
+    registry_observation_.Observe(ExtensionRegistry::Get(profile));
+  }
+  ExtensionStateObserver(const ExtensionStateObserver&) = delete;
+  ExtensionStateObserver& operator=(const ExtensionStateObserver&) = delete;
+  ~ExtensionStateObserver() override = default;
+
+  // ExtensionRegistryObserver:
+  void OnExtensionLoaded(content::BrowserContext* browser_context,
+                         const Extension* extension) override {
+    controller_->ExtensionStateChanged();
+  }
+  void OnExtensionUnloaded(content::BrowserContext* browser_context,
+                           const Extension* extension,
+                           UnloadedExtensionReason reason) override {
+    controller_->ExtensionStateChanged();
+  }
+
+ private:
+  raw_ref<BrowserCommandController> controller_;
+  base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
+      registry_observation_{this};
+};
+
+///////////////////////////////////////////////////////////////////////////////
 // BrowserCommandController, public:
 
-BrowserCommandController::BrowserCommandController(Browser* browser)
-    : browser_(browser), command_updater_(nullptr) {
+// TODO(crbug.com/434734349): Implement dependency injection for this class to
+// allow removing the Browser dependency.
+BrowserCommandController::BrowserCommandController(BrowserWindowInterface* bwi)
+    : browser_(bwi->GetBrowserForMigrationOnly()) {
   browser_->tab_strip_model()->AddObserver(this);
   PrefService* local_state = g_browser_process->local_state();
   if (local_state) {
@@ -222,10 +282,23 @@ BrowserCommandController::BrowserCommandController(Browser* browser)
   }
 
   profile_pref_registrar_.Init(profile()->GetPrefs());
-  profile_pref_registrar_.Add(
-      prefs::kDevToolsAvailability,
-      base::BindRepeating(&BrowserCommandController::UpdateCommandsForDevTools,
-                          base::Unretained(this)));
+  if (!base::FeatureList::IsEnabled(features::kDevToolsShowPolicyDialog)) {
+    profile_pref_registrar_.Add(
+        prefs::kDevToolsAvailability,
+        base::BindRepeating(
+            &BrowserCommandController::UpdateCommandsForDevTools,
+            base::Unretained(this)));
+    profile_pref_registrar_.Add(
+        prefs::kDeveloperToolsAvailabilityAllowlist,
+        base::BindRepeating(
+            &BrowserCommandController::UpdateCommandsForDevTools,
+            base::Unretained(this)));
+    profile_pref_registrar_.Add(
+        prefs::kDeveloperToolsAvailabilityBlocklist,
+        base::BindRepeating(
+            &BrowserCommandController::UpdateCommandsForDevTools,
+            base::Unretained(this)));
+  }
   profile_pref_registrar_.Add(
       bookmarks::prefs::kEditBookmarksEnabled,
       base::BindRepeating(
@@ -257,7 +330,37 @@ BrowserCommandController::BrowserCommandController(Browser* browser)
       base::BindRepeating(
           &BrowserCommandController::UpdateCommandsForFullscreenMode,
           base::Unretained(this)));
-#endif
+#endif  //! BUILDFLAG(IS_MAC)
+
+  if (glic::GlicEnabling::IsEnabledByFlags()) {
+    auto* glic_service =
+        glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile());
+    if (glic_service) {
+      glic_enabling_subscription_ = std::make_unique<
+          base::CallbackListSubscription>(
+
+          glic_service->enabling().RegisterAllowedChanged(base::BindRepeating(
+              &BrowserCommandController::UpdateCommandsForEnableGlicChanged,
+              base::Unretained(this))));
+    }
+  }
+
+  if (glic::GlicEnabling::IsEnabledByFlags()) {
+    auto* service =
+        glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile());
+    if (service) {
+      glic_window_activation_subscription_ =
+          service->window_controller().AddWindowActivationChangedCallback(
+              base::BindRepeating(
+                  &BrowserCommandController::GlicWindowActivationChanged,
+                  base::Unretained(this)));
+      glic_fre_state_change_subscription_ =
+          service->fre_controller().AddWebUiStateChangedCallback(
+              base::BindRepeating(
+                  &BrowserCommandController::GlicFreStateChanged,
+                  base::Unretained(this)));
+    }
+  }
 
   InitCommandState();
 
@@ -269,9 +372,13 @@ BrowserCommandController::BrowserCommandController(Browser* browser)
       tab_restore_service->LoadTabsFromLastSession();
     }
   }
+
+  extension_state_observer_ =
+      std::make_unique<ExtensionStateObserver>(this, profile());
 }
 
 BrowserCommandController::~BrowserCommandController() {
+  extension_state_observer_.reset();
   // TabRestoreService may have been shutdown by the time we get here. Don't
   // trigger creating it.
   sessions::TabRestoreService* tab_restore_service =
@@ -281,7 +388,7 @@ BrowserCommandController::~BrowserCommandController() {
   }
   profile_pref_registrar_.RemoveAll();
   local_pref_registrar_.RemoveAll();
-  browser_->tab_strip_model()->RemoveObserver(this);
+  glic_enabling_subscription_.reset();
 }
 
 bool BrowserCommandController::IsReservedCommandOrKey(
@@ -334,8 +441,9 @@ bool BrowserCommandController::IsReservedCommandOrKey(
   // it is not reserved.
   auto* linux_ui = ui::LinuxUi::instance();
   if (linux_ui && event.os_event &&
-      linux_ui->GetTextEditCommandsForEvent(
-          *event.os_event, ui::TEXT_INPUT_FLAG_NONE, nullptr)) {
+      linux_ui->GetTextEditCommandForEvent(*event.os_event,
+                                           ui::TEXT_INPUT_FLAG_NONE) !=
+          ui::TextEditCommand::INVALID_COMMAND) {
     return false;
   }
 #endif
@@ -379,8 +487,28 @@ void BrowserCommandController::LoadingStateChanged(bool is_loading,
   UpdateReloadStopState(is_loading, force);
 }
 
+void BrowserCommandController::GlicWindowActivationChanged(bool active) {
+  UpdateGlicState();
+}
+
+void BrowserCommandController::GlicFreStateChanged(
+    glic::mojom::FreWebUiState new_state) {
+  UpdateGlicState();
+}
+
 void BrowserCommandController::FindBarVisibilityChanged() {
-  if (is_locked_fullscreen_) {
+  // Block find command updates in locked fullscreen mode unless the instance is
+  // locked for OnTask (only relevant for non-web browser scenarios).
+  // TODO(crbug.com/365146870): Remove once we consolidate locked fullscreen
+  // with OnTask.
+  bool should_block_command_update = is_locked_fullscreen_;
+#if BUILDFLAG(IS_CHROMEOS)
+  if (ash::boca::OnTaskLockedController::From(browser_)
+          ->is_locked_for_on_task()) {
+    should_block_command_update = false;
+  }
+#endif
+  if (should_block_command_update) {
     return;
   }
   UpdateCloseFindOrStop();
@@ -398,6 +526,26 @@ void BrowserCommandController::TabKeyboardFocusChangedTo(
 
 void BrowserCommandController::WebContentsFocusChanged() {
   UpdateCommandsForWebContentsFocus();
+}
+
+void BrowserCommandController::ShowCustomizeChromeSidePanel(
+    SidePanelOpenTrigger trigger,
+    std::optional<CustomizeChromeSection> section) {
+  tabs::TabInterface* tab = browser_->tab_strip_model()->GetActiveTab();
+  if (!tab || !tab->GetTabFeatures() ||
+      !tab->GetTabFeatures()->customize_chrome_side_panel_controller()) {
+    return;
+  }
+
+  customize_chrome::SidePanelController* side_panel_controller =
+      tab->GetTabFeatures()->customize_chrome_side_panel_controller();
+
+  if (!side_panel_controller ||
+      !side_panel_controller->IsCustomizeChromeEntryAvailable()) {
+    return;
+  }
+
+  side_panel_controller->OpenSidePanel(trigger, section);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -478,7 +626,16 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
     case IDC_TAB_SEARCH_CLOSE:
       CloseTabSearch(browser_);
       break;
-
+    case IDC_TOGGLE_VERTICAL_TABS:
+      ToggleVerticalTabs(browser_);
+      break;
+    case IDC_VERTICAL_TABS_SEND_FEEDBACK:
+      chrome::ShowFeedbackPage(browser_, feedback::kFeedbackSourceVerticalTabs,
+                               /*description_template=*/"",
+                               /*description_placeholder_text=*/"",
+                               /*category_tag=*/"vertical_tabs",
+                               /*extra_diagnostics=*/"");
+      break;
     // Window management commands
     case IDC_NEW_WINDOW:
       NewWindow(browser_);
@@ -562,6 +719,12 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
     case IDC_MOVE_TAB_TO_NEW_WINDOW:
       MoveActiveTabToNewWindow(browser_);
       break;
+    case IDC_NEW_SPLIT_TAB:
+      if (!browser_->tab_strip_model()->GetActiveTab()->IsSplit()) {
+        NewSplitTab(browser_,
+                    split_tabs::SplitTabCreatedSource::kKeyboardShortcut);
+      }
+      break;
     case IDC_NAME_WINDOW:
       PromptToNameWindow(browser_);
       break;
@@ -622,12 +785,19 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
     case IDC_BOOKMARK_ALL_TABS:
       BookmarkAllTabs(browser_);
       break;
-    case IDC_VIEW_SOURCE:
-      browser_->tab_strip_model()
-          ->GetActiveWebContents()
-          ->GetPrimaryMainFrame()
-          ->ViewSource();
+    case IDC_VIEW_SOURCE: {
+      content::WebContents* web_contents =
+          browser_->tab_strip_model()->GetActiveWebContents();
+      if (base::FeatureList::IsEnabled(features::kDevToolsShowPolicyDialog) &&
+          !DevToolsWindow::AllowDevToolsFor(profile(), web_contents)) {
+#if !BUILDFLAG(IS_ANDROID)
+        DevToolsPolicyDialog::Show(web_contents);
+#endif
+      } else {
+        web_contents->GetPrimaryMainFrame()->ViewSource();
+      }
       break;
+    }
     case IDC_PRINT:
       Print(browser_);
       break;
@@ -650,17 +820,27 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
     case IDC_AUTOFILL_MANDATORY_REAUTH:
       ShowMandatoryReauthOptInPrompt(browser_);
       break;
-    case IDC_MIGRATE_LOCAL_CREDIT_CARD_FOR_PAGE:
-      MigrateLocalCards(browser_);
-      break;
     case IDC_SAVE_AUTOFILL_ADDRESS:
       SaveAutofillAddress(browser_);
       break;
     case IDC_SHOW_SYNC_SETTINGS:
       chrome::ShowSettingsSubPage(browser_, chrome::kSyncSetupSubPage);
       break;
+#if !BUILDFLAG(IS_CHROMEOS)
+    case IDC_SHOW_SYNC_PASSPHRASE_DIALOG:
+      ShowSyncPassphraseDialogAndDecryptData(*browser_);
+      break;
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+    case IDC_SHOW_CONTEXTUAL_TASKS_SIDE_PANEL:
+      ToggleContextualTasksSidePanel(browser_);
+      break;
     case IDC_TURN_ON_SYNC:
       signin_ui_util::EnableSyncFromSingleAccountPromo(
+          browser_->profile(), GetAccountInfoFromProfile(browser_->profile()),
+          signin_metrics::AccessPoint::kMenu);
+      break;
+    case IDC_SHOW_SIGNIN:
+      signin_ui_util::SignInFromSingleAccountPromo(
           browser_->profile(), GetAccountInfoFromProfile(browser_->profile()),
           signin_metrics::AccessPoint::kMenu);
       break;
@@ -680,6 +860,15 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
     case IDC_SHOW_ADDRESSES:
       ShowAddresses(browser_);
       break;
+    case IDC_SHOW_CONTACT_INFO:
+      ShowContactInfo(browser_);
+      break;
+    case IDC_SHOW_IDENTITY_DOCS:
+      ShowIdentityDocs(browser_);
+      break;
+    case IDC_SHOW_TRAVEL:
+      ShowTravel(browser_);
+      break;
     case IDC_FILLED_CARD_INFORMATION:
       ShowFilledCardInformationBubble(browser_);
       break;
@@ -688,9 +877,6 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
       break;
     case IDC_ORGANIZE_TABS:
       StartTabOrganizationRequest(browser_);
-      break;
-    case IDC_DECLUTTER_TABS:
-      ShowTabDeclutter(browser_);
       break;
     case IDC_SEND_SHARED_TAB_GROUP_FEEDBACK:
       OpenFeedbackDialog(browser_, feedback::kFeedbackSourceDesktopTabGroups,
@@ -851,6 +1037,9 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
     case IDC_FEEDBACK:
       OpenFeedbackDialog(browser_, feedback::kFeedbackSourceBrowserCommand);
       break;
+    case IDC_REPORT_UNSAFE_SITE:
+      OpenReportUnsafeSiteDialog(browser_);
+      break;
 #endif
     case IDC_SHOW_CHROME_LABS:
       window()->ShowChromeLabs();
@@ -858,14 +1047,17 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
     case IDC_SHOW_BOOKMARK_BAR:
       ToggleBookmarkBar(browser_);
       break;
-    case IDC_SHOW_ALL_COMPARISON_TABLES:
-      ShowAllComparisonTables(browser_);
-      break;
     case IDC_SHOW_FULL_URLS:
       ToggleShowFullURLs(browser_);
       break;
     case IDC_SHOW_GOOGLE_LENS_SHORTCUT:
       ToggleShowGoogleLensShortcut(browser_);
+      break;
+    case IDC_SHOW_AI_MODE_OMNIBOX_BUTTON:
+      ToggleShowAiModeOmniboxButton(browser_);
+      break;
+    case IDC_SHOW_SEARCH_TOOLS:
+      ToggleShowSearchTools(browser_);
       break;
     case IDC_PROFILING_ENABLED:
       content::Profiling::Toggle();
@@ -876,6 +1068,10 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
     case IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS:
       ShowSettingsSubPage(browser_->GetBrowserForOpeningWebUi(),
                           chrome::kPeopleSubPage);
+      break;
+    case IDC_RECENT_TABS_SEE_DEVICE_TABS:
+      ShowHistorySubPage(browser_->GetBrowserForOpeningWebUi(),
+                         kChromeUIHistorySyncedTabs);
       break;
     case IDC_SHOW_BOOKMARK_MANAGER:
       ShowBookmarkManager(browser_->GetBrowserForOpeningWebUi());
@@ -901,16 +1097,19 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
     case IDC_SHOW_DOWNLOADS:
       ShowDownloads(browser_->GetBrowserForOpeningWebUi());
       break;
+    case IDC_SHOW_COMMENTS_SIDE_PANEL:
+      browser_->GetFeatures().side_panel_ui()->Show(
+          SidePanelEntryId::kComments, SidePanelOpenTrigger::kAppMenu);
+      break;
     case IDC_MANAGE_EXTENSIONS:
     case IDC_SAFETY_HUB_MANAGE_EXTENSIONS:
       ShowExtensions(browser_->GetBrowserForOpeningWebUi());
       break;
     case IDC_EXTENSIONS_SUBMENU_MANAGE_EXTENSIONS:
-      CHECK(features::IsExtensionMenuInRootAppMenu());
       ShowExtensions(browser_->GetBrowserForOpeningWebUi());
       break;
     case IDC_EXTENSIONS_SUBMENU_VISIT_CHROME_WEB_STORE:
-      CHECK(features::IsExtensionMenuInRootAppMenu());
+    case IDC_FIND_EXTENSIONS:
       ShowWebStore(browser_, extension_urls::kAppMenuUtmSource);
       break;
     case IDC_PERFORMANCE:
@@ -954,10 +1153,10 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
                           chrome::kSafetyHubSubPage);
       break;
     case IDC_HELP_PAGE_VIA_KEYBOARD:
-      ShowHelp(browser_, HELP_SOURCE_KEYBOARD);
+      ShowHelp(browser_, chrome::HelpSource::kKeyboard);
       break;
     case IDC_HELP_PAGE_VIA_MENU:
-      ShowHelp(browser_, HELP_SOURCE_MENU);
+      ShowHelp(browser_, chrome::HelpSource::kMenu);
       break;
     case IDC_CHROME_TIPS:
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
@@ -990,8 +1189,54 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
     case IDC_WINDOW_GROUP_TAB:
       GroupTab(browser_);
       break;
+
+    // Tab group commands.
+    case IDC_FOCUS_NEXT_TAB_GROUP:
+      if (base::i18n::IsRTL()) {
+        FocusPreviousTabGroup(browser_);
+      } else {
+        FocusNextTabGroup(browser_);
+      }
+      base::UmaHistogramEnumeration("TabGroups.Shortcuts",
+                                    TabGroupShortcut::kFocusNextTabGroup);
+      break;
+    case IDC_FOCUS_PREV_TAB_GROUP:
+      if (base::i18n::IsRTL()) {
+        FocusNextTabGroup(browser_);
+      } else {
+        FocusPreviousTabGroup(browser_);
+      }
+      base::UmaHistogramEnumeration("TabGroups.Shortcuts",
+                                    TabGroupShortcut::kFocusPrevTabGroup);
+      break;
+    case IDC_CLOSE_TAB_GROUP:
+      CloseTabGroup(browser_);
+      base::UmaHistogramEnumeration("TabGroups.Shortcuts",
+                                    TabGroupShortcut::kCloseTabGroup);
+      break;
     case IDC_CREATE_NEW_TAB_GROUP:
       CreateNewTabGroup(browser_);
+      base::UmaHistogramEnumeration("TabGroups.Shortcuts",
+                                    TabGroupShortcut::kCreateNewTabGroup);
+      break;
+    case IDC_CREATE_NEW_TAB_GROUP_TOP_LEVEL:
+      CreateNewTabGroup(browser_);
+      break;
+    case IDC_ADD_NEW_TAB_TO_GROUP:
+      AddNewTabToGroup(browser_);
+      base::UmaHistogramEnumeration("TabGroups.Shortcuts",
+                                    TabGroupShortcut::kAddNewTabToGroup);
+      break;
+    case IDC_GROUP_UNGROUPED_TABS:
+      GroupAllUngroupedTabs(browser_);
+      base::RecordAction(
+          base::UserMetricsAction("TabGroups_GroupAllUngroupedTabs"));
+      break;
+    case IDC_ADD_NEW_TAB_RECENT_GROUP:
+      AddNewTabToRecentGroup(browser_);
+      break;
+    case IDC_UNFOCUS_TAB_GROUP:
+      UnfocusTabGroup(browser_);
       break;
     case IDC_WINDOW_CLOSE_TABS_TO_RIGHT:
       CloseTabsToRight(browser_);
@@ -1070,18 +1315,20 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
 
     case IDC_SHOW_READING_MODE_SIDE_PANEL: {
       // Yes. This is a separate feature from the reading list.
-      browser_->GetFeatures().side_panel_ui()->Show(
-          SidePanelEntryId::kReadAnything, SidePanelOpenTrigger::kAppMenu);
+      read_anything::ReadAnythingEntryPointController::ShowUI(
+          browser_, ReadAnythingOpenTrigger::kAppMenu);
       break;
     }
 
     case IDC_SHOW_CUSTOMIZE_CHROME_SIDE_PANEL: {
-      ShowCustomizeChromeSidePanel(CustomizeChromeSection::kAppearance);
+      ShowCustomizeChromeSidePanel(SidePanelOpenTrigger::kAppMenu,
+                                   CustomizeChromeSection::kAppearance);
       break;
     }
 
     case IDC_SHOW_CUSTOMIZE_CHROME_TOOLBAR: {
-      ShowCustomizeChromeSidePanel(CustomizeChromeSection::kToolbar);
+      ShowCustomizeChromeSidePanel(SidePanelOpenTrigger::kAppMenu,
+                                   CustomizeChromeSection::kToolbar);
       break;
     }
 
@@ -1094,8 +1341,7 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
       break;
     case IDC_CLOSE_PROFILE: {
       if (browser_->profile()->IsIncognitoProfile()) {
-        BrowserList::CloseAllBrowsersWithIncognitoProfile(
-            browser_->profile(), base::DoNothing(), base::DoNothing(), true);
+        chrome::CloseAllBrowsersWithIncognitoProfile(browser_->profile());
       } else {
         profiles::CloseProfileWindows(browser_->profile());
       }
@@ -1130,27 +1376,13 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
       base::MakeRefCounted<shell_integration::DefaultBrowserWorker>()
           ->StartSetAsDefault(base::DoNothing());
 
-      // Log metrics before clearing prefs and closing prompts.
-      if (g_browser_process->local_state()->HasPrefPath(
-              prefs::kDefaultBrowserFirstShownTime)) {
-        base::UmaHistogramCounts100(
-            "DefaultBrowser.AppMenu.TimesShownBeforeAccept",
-            g_browser_process->local_state()->GetInteger(
-                prefs::kDefaultBrowserDeclinedCount) +
-                1);
-        base::UmaHistogramCustomTimes(
-            "DefaultBrowser.AppMenu.TimeToSetDefault",
-            base::Time::Now() - g_browser_process->local_state()->GetTime(
-                                    prefs::kDefaultBrowserFirstShownTime),
-            base::Milliseconds(1), base::Days(7), 50);
-      }
+      // Clear prefs and close prompts.
       chrome::startup::default_prompt::UpdatePrefsForDismissedPrompt(
           browser_->profile());
       DefaultBrowserPromptManager::GetInstance()->CloseAllPrompts(
           DefaultBrowserPromptManager::CloseReason::kAccept);
       break;
 #endif
-#if BUILDFLAG(ENABLE_GLIC)
     case IDC_GLIC_TOGGLE_PIN: {
       PrefService* profile_prefs = profile()->GetPrefs();
       profile_prefs->SetBoolean(
@@ -1158,7 +1390,17 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
           !profile_prefs->GetBoolean(glic::prefs::kGlicPinnedToTabstrip));
       break;
     }
-#endif
+    case IDC_OPEN_GLIC: {
+      auto* service =
+          glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile());
+      if (service) {
+        glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile())->ToggleUI(
+            browser_,
+            /*prevent_close=*/true,
+            glic::mojom::InvocationSource::kThreeDotsMenu);
+      }
+      break;
+    }
     default:
       LOG(WARNING) << "Received Unimplemented Command: " << id;
       break;
@@ -1184,7 +1426,19 @@ void BrowserCommandController::RemoveCommandObserver(
 }
 
 bool BrowserCommandController::UpdateCommandEnabled(int id, bool state) {
-  if (is_locked_fullscreen_) {
+  // Block individual command updates in locked fullscreen mode unless the
+  // instance is locked for OnTask (only relevant for non-web browser
+  // scenarios).
+  // TODO(crbug.com/365146870): Remove once we consolidate locked fullscreen
+  // with OnTask.
+  bool should_block_command_update = is_locked_fullscreen_;
+#if BUILDFLAG(IS_CHROMEOS)
+  if (ash::boca::OnTaskLockedController::From(browser_)
+          ->is_locked_for_on_task()) {
+    should_block_command_update = false;
+  }
+#endif
+  if (should_block_command_update) {
     return false;
   }
 
@@ -1200,13 +1454,15 @@ void BrowserCommandController::OnTabStripModelChanged(
   UpdateCommandsForTabStripStateChanged();
 }
 
-void BrowserCommandController::TabBlockedStateChanged(
-    content::WebContents* contents,
-    int index) {
-  PrintingStateChanged();
-  FullscreenStateChanged();
-  UpdateCommandsForFind();
-  UpdateCommandsForMediaRouter();
+void BrowserCommandController::OnTabChangedAt(tabs::TabInterface* tab,
+                                              int index,
+                                              TabChangeType change_type) {
+  if (change_type == TabChangeType::kBlockedOnly) {
+    PrintingStateChanged();
+    FullscreenStateChanged();
+    UpdateCommandsForFind();
+    UpdateCommandsForMediaRouter();
+  }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1231,11 +1487,13 @@ void BrowserCommandController::TabRestoreServiceLoaded(
 // BrowserCommandController, private:
 
 bool BrowserCommandController::IsShowingMainUI() {
-  return browser_->SupportsWindowFeature(Browser::FEATURE_TABSTRIP);
+  return browser_->SupportsWindowFeature(
+      Browser::WindowFeature::kFeatureTabStrip);
 }
 
 bool BrowserCommandController::IsShowingLocationBar() {
-  return browser_->SupportsWindowFeature(Browser::FEATURE_LOCATIONBAR);
+  return browser_->SupportsWindowFeature(
+      Browser::WindowFeature::kFeatureLocationBar);
 }
 
 void BrowserCommandController::InitCommandState() {
@@ -1253,6 +1511,24 @@ void BrowserCommandController::InitCommandState() {
   command_updater_.UpdateCommandEnabled(IDC_RELOAD_BYPASSING_CACHE, can_reload);
   command_updater_.UpdateCommandEnabled(IDC_RELOAD_CLEARING_CACHE, can_reload);
 
+  // Tab group commands
+  command_updater_.UpdateCommandEnabled(IDC_ADD_NEW_TAB_TO_GROUP, true);
+  command_updater_.UpdateCommandEnabled(IDC_CREATE_NEW_TAB_GROUP, true);
+  command_updater_.UpdateCommandEnabled(IDC_FOCUS_NEXT_TAB_GROUP, true);
+  command_updater_.UpdateCommandEnabled(IDC_FOCUS_PREV_TAB_GROUP, true);
+  command_updater_.UpdateCommandEnabled(IDC_CLOSE_TAB_GROUP, true);
+  command_updater_.UpdateCommandEnabled(IDC_GROUP_UNGROUPED_TABS, true);
+  command_updater_.UpdateCommandEnabled(IDC_CREATE_NEW_TAB_GROUP_TOP_LEVEL,
+                                        true);
+  command_updater_.UpdateCommandEnabled(IDC_ADD_NEW_TAB_RECENT_GROUP, true);
+  command_updater_.UpdateCommandEnabled(IDC_UNFOCUS_TAB_GROUP, true);
+
+  // Omnibox commands
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_FULL_URLS, true);
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_GOOGLE_LENS_SHORTCUT, true);
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_SEARCH_TOOLS, true);
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_AI_MODE_OMNIBOX_BUTTON, true);
+
   // Window management commands
   command_updater_.UpdateCommandEnabled(IDC_CLOSE_WINDOW, true);
   command_updater_.UpdateCommandEnabled(
@@ -1265,8 +1541,8 @@ void BrowserCommandController::InitCommandState() {
   command_updater_.UpdateCommandEnabled(IDC_EXIT, true);
   command_updater_.UpdateCommandEnabled(IDC_NAME_WINDOW, true);
   command_updater_.UpdateCommandEnabled(IDC_ORGANIZE_TABS, true);
-  command_updater_.UpdateCommandEnabled(IDC_CREATE_NEW_TAB_GROUP, true);
-  command_updater_.UpdateCommandEnabled(IDC_DECLUTTER_TABS, true);
+  command_updater_.UpdateCommandEnabled(IDC_TOGGLE_VERTICAL_TABS, true);
+  command_updater_.UpdateCommandEnabled(IDC_VERTICAL_TABS_SEND_FEEDBACK, true);
 #if BUILDFLAG(IS_CHROMEOS)
   command_updater_.UpdateCommandEnabled(IDC_TOGGLE_MULTITASK_MENU, true);
   command_updater_.UpdateCommandEnabled(IDC_MINIMIZE_WINDOW, true);
@@ -1315,8 +1591,28 @@ void BrowserCommandController::InitCommandState() {
       << "Ought to never have browser for the system profile.";
   const bool normal_window = browser_->is_type_normal();
   const bool guest_session = profile()->IsGuestSession();
+
   command_updater_.UpdateCommandEnabled(IDC_OPEN_FILE, CanOpenFile(browser_));
-  UpdateCommandsForDevTools();
+
+  if (base::FeatureList::IsEnabled(features::kDevToolsShowPolicyDialog)) {
+    const bool dev_tools_enabled = true;
+    command_updater_.UpdateCommandEnabled(IDC_DEV_TOOLS, dev_tools_enabled);
+    command_updater_.UpdateCommandEnabled(IDC_DEV_TOOLS_CONSOLE,
+                                          dev_tools_enabled);
+    command_updater_.UpdateCommandEnabled(IDC_DEV_TOOLS_DEVICES,
+                                          dev_tools_enabled);
+    command_updater_.UpdateCommandEnabled(IDC_DEV_TOOLS_INSPECT,
+                                          dev_tools_enabled);
+    command_updater_.UpdateCommandEnabled(IDC_DEV_TOOLS_TOGGLE,
+                                          dev_tools_enabled);
+    command_updater_.UpdateCommandEnabled(IDC_VIEW_SOURCE, dev_tools_enabled);
+#if BUILDFLAG(IS_MAC)
+    command_updater_.UpdateCommandEnabled(IDC_TOGGLE_JAVASCRIPT_APPLE_EVENTS,
+                                          dev_tools_enabled);
+#endif
+  } else {
+    UpdateCommandsForDevTools();
+  }
   command_updater_.UpdateCommandEnabled(IDC_TASK_MANAGER, CanOpenTaskManager());
   command_updater_.UpdateCommandEnabled(IDC_TASK_MANAGER_APP_MENU,
                                         CanOpenTaskManager());
@@ -1333,6 +1629,7 @@ void BrowserCommandController::InitCommandState() {
       IDC_SHOW_HISTORY_CLUSTERS_SIDE_PANEL,
       (!guest_session && !profile()->IsSystemProfile()));
   command_updater_.UpdateCommandEnabled(IDC_SHOW_DOWNLOADS, true);
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_COMMENTS_SIDE_PANEL, true);
   command_updater_.UpdateCommandEnabled(IDC_FIND_AND_EDIT_MENU, true);
   command_updater_.UpdateCommandEnabled(IDC_SAVE_AND_SHARE_MENU, true);
   command_updater_.UpdateCommandEnabled(IDC_SHOW_READING_MODE_SIDE_PANEL, true);
@@ -1351,9 +1648,14 @@ void BrowserCommandController::InitCommandState() {
   command_updater_.UpdateCommandEnabled(IDC_SHOW_PAYMENT_METHODS,
                                         !guest_session);
   command_updater_.UpdateCommandEnabled(IDC_SHOW_SYNC_SETTINGS, true);
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_SYNC_PASSPHRASE_DIALOG, true);
   command_updater_.UpdateCommandEnabled(IDC_TURN_ON_SYNC, true);
   command_updater_.UpdateCommandEnabled(IDC_SHOW_SIGNIN_WHEN_PAUSED, true);
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_SIGNIN, true);
   command_updater_.UpdateCommandEnabled(IDC_SHOW_ADDRESSES, !guest_session);
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_CONTACT_INFO, !guest_session);
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_IDENTITY_DOCS, !guest_session);
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_TRAVEL, !guest_session);
   command_updater_.UpdateCommandEnabled(IDC_HELP_MENU, true);
   command_updater_.UpdateCommandEnabled(IDC_HELP_PAGE_VIA_KEYBOARD, true);
   command_updater_.UpdateCommandEnabled(IDC_HELP_PAGE_VIA_MENU, true);
@@ -1366,6 +1668,10 @@ void BrowserCommandController::InitCommandState() {
                              !profile()->IsIncognitoProfile()));
   command_updater_.UpdateCommandEnabled(
       IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS,
+      (!guest_session && !profile()->IsSystemProfile() &&
+       !profile()->IsIncognitoProfile()));
+  command_updater_.UpdateCommandEnabled(
+      IDC_RECENT_TABS_SEE_DEVICE_TABS,
       (!guest_session && !profile()->IsSystemProfile() &&
        !profile()->IsIncognitoProfile()));
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -1417,7 +1723,7 @@ void BrowserCommandController::InitCommandState() {
 
   // Tab management commands
   const bool supports_tabs =
-      browser_->SupportsWindowFeature(Browser::FEATURE_TABSTRIP);
+      browser_->SupportsWindowFeature(Browser::WindowFeature::kFeatureTabStrip);
   command_updater_.UpdateCommandEnabled(IDC_SELECT_NEXT_TAB, supports_tabs);
   command_updater_.UpdateCommandEnabled(IDC_SELECT_PREVIOUS_TAB, supports_tabs);
   command_updater_.UpdateCommandEnabled(IDC_MOVE_TAB_NEXT, supports_tabs);
@@ -1454,6 +1760,9 @@ void BrowserCommandController::InitCommandState() {
   command_updater_.UpdateCommandEnabled(IDC_TAB_SEARCH_CLOSE,
                                         enable_tab_search_commands);
 
+  command_updater_.UpdateCommandEnabled(IDC_SHOW_CONTEXTUAL_TASKS_SIDE_PANEL,
+                                        true);
+
   if (base::FeatureList::IsEnabled(features::kUIDebugTools)) {
     command_updater_.UpdateCommandEnabled(IDC_DEBUG_TOGGLE_TABLET_MODE, true);
     command_updater_.UpdateCommandEnabled(IDC_DEBUG_PRINT_VIEW_TREE, true);
@@ -1473,18 +1782,10 @@ void BrowserCommandController::InitCommandState() {
     command_updater_.UpdateCommandEnabled(IDC_SHOW_CHROME_LABS, true);
   }
 
-  // Compare commands.
-  command_updater_.UpdateCommandEnabled(IDC_COMPARE_MENU, true);
-  command_updater_.UpdateCommandEnabled(IDC_SHOW_ALL_COMPARISON_TABLES, true);
-  command_updater_.UpdateCommandEnabled(IDC_ADD_TO_COMPARISON_TABLE_MENU, true);
-  command_updater_.UpdateCommandEnabled(
-      IDC_CREATE_NEW_COMPARISON_TABLE_WITH_TAB, true);
-
-#if BUILDFLAG(ENABLE_GLIC)
   // Glic commands.
   command_updater_.UpdateCommandEnabled(
       IDC_GLIC_TOGGLE_PIN, glic::GlicEnabling::IsProfileEligible(profile()));
-#endif
+  UpdateGlicState();
 
   // Initialize other commands whose state changes based on various conditions.
   UpdateCommandsForFullscreenMode();
@@ -1517,13 +1818,10 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
   command_updater->UpdateCommandEnabled(
       IDC_SHOW_BOOKMARK_MANAGER,
       browser_defaults::bookmarks_enabled && !forced_incognito && !is_guest);
-  extensions::ExtensionService* extension_service =
-      extensions::ExtensionSystem::Get(profile)->extension_service();
+  extensions::ExtensionRegistrar* extension_registrar =
+      extensions::ExtensionRegistrar::Get(profile);
   const bool enable_extensions =
-      extension_service && extension_service->extensions_enabled();
-
-  command_updater->UpdateCommandEnabled(IDC_SHOW_FULL_URLS, true);
-  command_updater->UpdateCommandEnabled(IDC_SHOW_GOOGLE_LENS_SHORTCUT, true);
+      extension_registrar && extension_registrar->extensions_enabled();
 
   // Bookmark manager and settings page/subpages are forced to open in normal
   // mode. For this reason we disable these commands when incognito is forced.
@@ -1552,9 +1850,7 @@ void BrowserCommandController::UpdateCommandsForIncognitoAvailability() {
   // be done in UpdateSharedCommandsForIncognitoAvailability as the method is
   // static to also handle states for NSApplication where no browser window are
   // open.
-  if (auto* incognito_action = actions::ActionManager::Get().FindAction(
-          kActionNewIncognitoWindow,
-          browser_->GetActions()->root_action_item())) {
+  if (auto* const incognito_action = FindAction(kActionNewIncognitoWindow)) {
     incognito_action->SetEnabled(
         IncognitoModePrefs::IsIncognitoAllowed(profile()));
   }
@@ -1572,13 +1868,13 @@ void BrowserCommandController::UpdateCommandsForExtensionsMenu() {
     return;
   }
 
-  if (features::IsExtensionMenuInRootAppMenu()) {
-    command_updater_.UpdateCommandEnabled(
-        IDC_EXTENSIONS_SUBMENU_MANAGE_EXTENSIONS,
-        /*state=*/true);
-    command_updater_.UpdateCommandEnabled(
-        IDC_EXTENSIONS_SUBMENU_VISIT_CHROME_WEB_STORE, /*state=*/true);
-  }
+  command_updater_.UpdateCommandEnabled(
+      IDC_EXTENSIONS_SUBMENU_MANAGE_EXTENSIONS,
+      /*state=*/true);
+  command_updater_.UpdateCommandEnabled(
+      IDC_EXTENSIONS_SUBMENU_VISIT_CHROME_WEB_STORE, /*state=*/true);
+  command_updater_.UpdateCommandEnabled(IDC_FIND_EXTENSIONS,
+                                        /*state=*/true);
 }
 
 void BrowserCommandController::UpdateCommandsForTabState() {
@@ -1589,7 +1885,8 @@ void BrowserCommandController::UpdateCommandsForTabState() {
   // OnTask.
   bool skip_all_command_updates = is_locked_fullscreen_;
 #if BUILDFLAG(IS_CHROMEOS)
-  if (browser_->IsLockedForOnTask()) {
+  if (ash::boca::OnTaskLockedController::From(browser_)
+          ->is_locked_for_on_task()) {
     skip_all_command_updates = false;
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -1604,8 +1901,10 @@ void BrowserCommandController::UpdateCommandsForTabState() {
   }
 
   // Navigation commands
-  command_updater_.UpdateCommandEnabled(IDC_BACK, CanGoBack(browser_));
-  command_updater_.UpdateCommandEnabled(IDC_FORWARD, CanGoForward(browser_));
+  command_updater_.UpdateCommandEnabled(IDC_BACK,
+                                        ShouldEnableBackButton(browser_));
+  command_updater_.UpdateCommandEnabled(IDC_FORWARD,
+                                        ShouldEnableForwardButton(browser_));
   const bool can_reload = CanReload(browser_);
   command_updater_.UpdateCommandEnabled(IDC_RELOAD, can_reload);
   command_updater_.UpdateCommandEnabled(IDC_RELOAD_BYPASSING_CACHE, can_reload);
@@ -1642,7 +1941,8 @@ void BrowserCommandController::UpdateCommandsForTabState() {
 
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
   command_updater_.UpdateCommandEnabled(
-      IDC_CREATE_SHORTCUT, shortcuts::CanCreateDesktopShortcut(browser_));
+      IDC_CREATE_SHORTCUT,
+      shortcuts::CanCreateDesktopShortcut(current_web_contents));
 #else
   command_updater_.UpdateCommandEnabled(IDC_CREATE_SHORTCUT,
                                         can_create_web_app);
@@ -1686,13 +1986,15 @@ void BrowserCommandController::UpdateCommandsForTabState() {
   // Update the zoom commands when an active tab is selected.
   UpdateCommandsForZoomState();
   UpdateCommandsForTabKeyboardFocus(GetKeyboardFocusedTabIndex(browser_));
-
-  // Disable the add to comparison table menu when the page is not a standard
-  // webpage.
-  command_updater_.UpdateCommandEnabled(
-      IDC_ADD_TO_COMPARISON_TABLE_MENU,
-      commerce::IsUrlEligibleForProductSpecs(
-          current_web_contents->GetLastCommittedURL()));
+  if (!base::FeatureList::IsEnabled(features::kDevToolsShowPolicyDialog)) {
+    UpdateCommandsForDevTools();
+  } else {
+    // Block the View Source command if DevTools are disabled.
+    command_updater_.UpdateCommandEnabled(
+        IDC_VIEW_SOURCE,
+        DevToolsWindow::AllowDevToolsFor(
+            profile(), browser_->tab_strip_model()->GetActiveWebContents()));
+  }
 }
 
 void BrowserCommandController::UpdateCommandsForZoomState() {
@@ -1720,6 +2022,7 @@ void BrowserCommandController::UpdateCommandsForContentRestrictionState() {
   UpdatePrintingState();
 }
 
+// TODO(crbug.com/442892562): Remove this function once the feature is launched.
 void BrowserCommandController::UpdateCommandsForDevTools() {
   if (is_locked_fullscreen_) {
     return;
@@ -1819,6 +2122,7 @@ void BrowserCommandController::UpdateCommandsForFullscreenMode() {
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   command_updater_.UpdateCommandEnabled(
       IDC_FEEDBACK, show_main_ui || browser_->is_type_devtools());
+  command_updater_.UpdateCommandEnabled(IDC_REPORT_UNSAFE_SITE, show_main_ui);
 #endif
 
   command_updater_.UpdateCommandEnabled(IDC_EDIT_SEARCH_ENGINES, show_main_ui);
@@ -1881,7 +2185,7 @@ void NonAllowlistedCommandsAreDisabled(CommandUpdaterImpl* command_updater) {
 
   // Go through all the command ids, skip the allowlisted ones.
   for (int id : command_updater->GetAllIds()) {
-    if (base::Contains(kAllowlistedIds, id)) {
+    if (std::ranges::contains(kAllowlistedIds, id)) {
       continue;
     }
     DCHECK(!command_updater->IsCommandEnabled(id));
@@ -1912,14 +2216,17 @@ void BrowserCommandController::UpdateCommandsForLockedFullscreenMode() {
 #if DCHECK_IS_ON()
     NonAllowlistedCommandsAreDisabled(&command_updater_);
 #endif
-    // Enable commands that allow users to switch between tabs if the webapp is
-    // locked for OnTask (only relevant for non-web browser scenarios).
-    if (browser_->IsLockedForOnTask()) {
-      bool supports_tabs =
-          browser_->SupportsWindowFeature(Browser::FEATURE_TABSTRIP);
+    // Enable commands that allow users to switch between tabs and find content
+    // within a webpage if the webapp is locked for OnTask
+    // (only relevant for non-web browser scenarios).
+    if (ash::boca::OnTaskLockedController::From(browser_)
+            ->is_locked_for_on_task()) {
+      bool supports_tabs = browser_->SupportsWindowFeature(
+          Browser::WindowFeature::kFeatureTabStrip);
       command_updater_.UpdateCommandEnabled(IDC_SELECT_NEXT_TAB, supports_tabs);
       command_updater_.UpdateCommandEnabled(IDC_SELECT_PREVIOUS_TAB,
                                             supports_tabs);
+      UpdateCommandsForFind();
     }
   } else {
     // Do an init call to re-initialize command state after the
@@ -1941,6 +2248,18 @@ void BrowserCommandController::UpdatePrintingState() {
 #endif
 }
 
+void BrowserCommandController::UpdateGlicState() {
+  if (glic::GlicEnabling::IsEnabledByFlags()) {
+    auto* service =
+        glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile());
+    if (service) {
+      command_updater_.UpdateCommandEnabled(
+          IDC_OPEN_GLIC, glic::GlicEnabling::IsEnabledForProfile(profile()) &&
+                             !service->IsWindowOrFreShowing());
+    }
+  }
+}
+
 void BrowserCommandController::UpdateSaveAsState() {
   if (is_locked_fullscreen_) {
     return;
@@ -1951,7 +2270,18 @@ void BrowserCommandController::UpdateSaveAsState() {
 
 void BrowserCommandController::UpdateReloadStopState(bool is_loading,
                                                      bool force) {
-  if (is_locked_fullscreen_) {
+  // Skip command updates when in locked fullscreen mode unless the instance is
+  // locked for OnTask (only relevant for non-web browser scenarios).
+  // TODO(crbug.com/365146870): Remove once we consolidate locked fullscreen
+  // with OnTask.
+  bool should_skip_command_updates = is_locked_fullscreen_;
+#if BUILDFLAG(IS_CHROMEOS)
+  if (ash::boca::OnTaskLockedController::From(browser_)
+          ->is_locked_for_on_task()) {
+    should_skip_command_updates = false;
+  }
+#endif
+  if (should_skip_command_updates) {
     return;
   }
 
@@ -1978,10 +2308,28 @@ void BrowserCommandController::UpdateTabRestoreCommandState() {
 void BrowserCommandController::UpdateCommandsForFind() {
   TabStripModel* model = browser_->tab_strip_model();
   int active_index = model->active_index();
+  bool is_actor_overlay_visible = false;
+
+  // If the actor overlay is visible, we disable find and close it if it's open.
+  if (base::FeatureList::IsEnabled(features::kGlicActorUi) &&
+      features::kGlicActorUiOverlay.Get()) {
+    if (BrowserView* browser_view =
+            BrowserView::GetBrowserViewForBrowser(browser_)) {
+      if (auto* active_container =
+              browser_view->GetActiveContentsContainerView()) {
+        if (active_container->actor_overlay_web_view()->GetVisible()) {
+          is_actor_overlay_visible = true;
+          if (CanCloseFind(browser_)) {
+            CloseFind(browser_);
+          }
+        }
+      }
+    }
+  }
 
   bool enabled = active_index != TabStripModel::kNoTab &&
                  !model->IsTabBlocked(active_index) &&
-                 !browser_->is_type_devtools();
+                 !browser_->is_type_devtools() && !is_actor_overlay_visible;
 
   command_updater_.UpdateCommandEnabled(IDC_FIND, enabled);
   command_updater_.UpdateCommandEnabled(IDC_FIND_NEXT, enabled);
@@ -2048,21 +2396,23 @@ void BrowserCommandController::UpdateCommandsForTabStripStateChanged() {
                                         CanCloseOtherTabs(browser_));
   command_updater_.UpdateCommandEnabled(IDC_MOVE_TAB_TO_NEW_WINDOW,
                                         CanMoveActiveTabToNewWindow(browser_));
+  command_updater_.UpdateCommandEnabled(IDC_NEW_SPLIT_TAB,
+                                        browser_->is_type_normal());
   UpdateCommandsForBookmarkEditing();
 }
 
 actions::ActionItem* BrowserCommandController::FindAction(
     actions::ActionId action_id) {
-  BrowserActions* browser_actions = browser_->browser_actions();
+  actions::ActionItem* const root_action_item =
+      browser_->GetActions()->root_action_item();
 
   // If there is no root action item then ActionManager falls back to the
   // root_action_parent_ which might contain actions from other browser windows.
-  if (!browser_actions->root_action_item()) {
+  if (!root_action_item) {
     return nullptr;
   }
 
-  return actions::ActionManager::Get().FindAction(
-      action_id, browser_actions->root_action_item());
+  return actions::ActionManager::Get().FindAction(action_id, root_action_item);
 }
 
 void BrowserCommandController::UpdateCommandAndActionEnabled(
@@ -2075,31 +2425,17 @@ void BrowserCommandController::UpdateCommandAndActionEnabled(
   }
 }
 
+void BrowserCommandController::UpdateCommandsForEnableGlicChanged() {
+  command_updater_.UpdateCommandEnabled(
+      IDC_OPEN_GLIC, glic::GlicEnabling::IsEnabledForProfile(profile()));
+}
+
 BrowserWindow* BrowserCommandController::window() {
   return browser_->window();
 }
 
 Profile* BrowserCommandController::profile() {
   return browser_->profile();
-}
-
-void BrowserCommandController::ShowCustomizeChromeSidePanel(
-    std::optional<CustomizeChromeSection> section) {
-  tabs::TabInterface* tab = browser_->tab_strip_model()->GetActiveTab();
-  if (!tab || !tab->GetTabFeatures() ||
-      !tab->GetTabFeatures()->customize_chrome_side_panel_controller()) {
-    return;
-  }
-
-  customize_chrome::SidePanelController* side_panel_controller =
-      tab->GetTabFeatures()->customize_chrome_side_panel_controller();
-
-  if (!side_panel_controller ||
-      !side_panel_controller->IsCustomizeChromeEntryAvailable()) {
-    return;
-  }
-
-  side_panel_controller->OpenSidePanel(SidePanelOpenTrigger::kAppMenu, section);
 }
 
 }  // namespace chrome

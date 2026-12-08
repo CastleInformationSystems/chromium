@@ -6,7 +6,6 @@
 
 #include "base/test/task_environment.h"
 #include "chrome/browser/glic/glic_pref_names.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "components/prefs/testing_pref_service.h"
 #include "content/public/test/browser_task_environment.h"
@@ -24,7 +23,7 @@ class MockObserver : public GlicLauncherConfiguration::Observer {
  public:
   // void OnEnabledChanged(bool enabled) override {}
   MOCK_METHOD1(OnEnabledChanged, void(bool));
-  MOCK_METHOD1(OnGlobalHotkeyChanged, void(ui::Accelerator));
+  MOCK_METHOD0(OnGlobalHotkeyChanged, void());
 };
 }  // namespace
 
@@ -33,21 +32,13 @@ class GlicLauncherConfigurationTest : public testing::Test {
   GlicLauncherConfigurationTest() = default;
   ~GlicLauncherConfigurationTest() override = default;
 
-  void SetUp() override {
-    GlicLauncherConfiguration::RegisterLocalStatePrefs(local_state_.registry());
-    TestingBrowserProcess::GetGlobal()->SetLocalState(local_state());
+  PrefService* local_state() {
+    return TestingBrowserProcess::GetGlobal()->local_state();
   }
-
-  void TearDown() override {
-    TestingBrowserProcess::GetGlobal()->SetLocalState(nullptr);
-  }
-
-  PrefService* local_state() { return &local_state_; }
 
  private:
   content::BrowserTaskEnvironment task_environment_{
       base::test::TaskEnvironment::MainThreadType::UI};
-  TestingPrefServiceSimple local_state_;
 };
 
 TEST_F(GlicLauncherConfigurationTest, IsEnabled) {
@@ -66,6 +57,10 @@ TEST_F(GlicLauncherConfigurationTest, GetGlobalHotkey_Default) {
   EXPECT_TRUE(accelerator.IsCtrlDown());
   EXPECT_FALSE(accelerator.IsAltDown());
   EXPECT_FALSE(accelerator.IsCmdDown());
+#elif BUILDFLAG(IS_CHROMEOS)
+  EXPECT_FALSE(accelerator.IsCtrlDown());
+  EXPECT_FALSE(accelerator.IsAltDown());
+  EXPECT_TRUE(accelerator.IsCmdDown());
 #else
   EXPECT_FALSE(accelerator.IsCtrlDown());
   EXPECT_TRUE(accelerator.IsAltDown());
@@ -86,7 +81,7 @@ TEST_F(GlicLauncherConfigurationTest, Observer) {
   EXPECT_CALL(observer, OnEnabledChanged(true)).Times(1);
   local_state()->SetBoolean(prefs::kGlicLauncherEnabled, true);
 
-  EXPECT_CALL(observer, OnGlobalHotkeyChanged(testing::_)).Times(1);
+  EXPECT_CALL(observer, OnGlobalHotkeyChanged()).Times(1);
   const ui::Accelerator hotkey(ui::VKEY_K, ui::EF_ALT_DOWN);
   local_state()->SetString(prefs::kGlicLauncherHotkey,
                            ui::Command::AcceleratorToString(hotkey));

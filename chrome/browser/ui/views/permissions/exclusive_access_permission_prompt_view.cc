@@ -4,6 +4,8 @@
 
 #include "chrome/browser/ui/views/permissions/exclusive_access_permission_prompt_view.h"
 
+#include <string_view>
+
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -55,6 +57,20 @@ void AddElementIdentifierToLabel(views::Label& label, size_t index) {
   label.SetProperty(views::kElementIdentifierKey, id);
 }
 
+std::string_view GetPermissionActionString(
+    ExclusiveAccessPermissionPromptView::ButtonType button) {
+  switch (button) {
+    case ExclusiveAccessPermissionPromptView::ButtonType::kAlwaysAllow:
+      return "Accepted";
+    case ExclusiveAccessPermissionPromptView::ButtonType::kAllowThisTime:
+      return "AcceptedOnce";
+    case ExclusiveAccessPermissionPromptView::ButtonType::kNeverAllow:
+      return "Denied";
+    default:
+      NOTREACHED();
+  }
+}
+
 }  // namespace
 
 ExclusiveAccessPermissionPromptView::ExclusiveAccessPermissionPromptView(
@@ -99,12 +115,15 @@ void ExclusiveAccessPermissionPromptView::RunButtonCallback(int button_id) {
     return;
   }
   ButtonType button = GetButtonType(button_id);
+  permissions::PermissionUmaUtil::RecordActionBrowserAlwaysActive(
+      request_type(), GetPermissionActionString(button),
+      record_browser_always_active_value());
   if (button == ButtonType::kAllowThisTime) {
-    delegate_->AcceptThisTime();
+    delegate_->AcceptThisTime(/*prompt_options=*/std::monostate());
   } else if (button == ButtonType::kAlwaysAllow) {
-    delegate_->Accept();
+    delegate_->Accept(/*prompt_options=*/std::monostate());
   } else if (button == ButtonType::kNeverAllow) {
-    delegate_->Deny();
+    delegate_->Deny(/*prompt_options=*/std::monostate());
   }
 }
 
@@ -178,7 +197,7 @@ void ExclusiveAccessPermissionPromptView::Init() {
                      base::Unretained(this)));
 
   int index = 0;
-  for (permissions::PermissionRequest* request : delegate_->Requests()) {
+  for (const auto& request : delegate_->Requests()) {
     AddRequestLine(&permissions::GetIconId(request->request_type()),
                    request->GetMessageTextFragment(), index++);
   }
@@ -194,13 +213,9 @@ void ExclusiveAccessPermissionPromptView::InitButtons() {
       views::BoxLayout::Orientation::kVertical, gfx::Insets(),
       kButtonVerticalDistance));
 
-  if (permissions::feature_params::kShowAllowAlwaysAsFirstButton.Get()) {
-    AddAlwaysAllowButton(*buttons_container);
-    AddAllowThisTimeButton(*buttons_container);
-  } else {
-    AddAllowThisTimeButton(*buttons_container);
-    AddAlwaysAllowButton(*buttons_container);
-  }
+  AddAlwaysAllowButton(*buttons_container);
+  AddAllowThisTimeButton(*buttons_container);
+
   AddButton(*buttons_container,
             l10n_util::GetStringUTF16(IDS_PERMISSION_NEVER_ALLOW),
             ButtonType::kNeverAllow, ui::ButtonStyle::kTonal, kNeverAllowId);
@@ -283,7 +298,9 @@ void ExclusiveAccessPermissionPromptView::AddAllowThisTimeButton(
 
 void ExclusiveAccessPermissionPromptView::ClosingPermission() {
   if (delegate_) {
-    delegate_->Dismiss();
+    permissions::PermissionUmaUtil::RecordActionBrowserAlwaysActive(
+        request_type(), "Dismissed", record_browser_always_active_value());
+    delegate_->Dismiss(/*prompt_options=*/std::monostate());
   }
 }
 

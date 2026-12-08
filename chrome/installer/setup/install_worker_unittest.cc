@@ -9,6 +9,7 @@
 #include <tuple>
 
 #include "base/rand_util.h"
+#include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_os_info_override_win.h"
@@ -67,11 +68,9 @@ class MockWorkItemList : public WorkItemList {
  public:
   MockWorkItemList() = default;
 
-  MOCK_METHOD5(AddCopyTreeWorkItem,
+  MOCK_METHOD3(AddCopyTreeWorkItem,
                WorkItem*(const base::FilePath&,
                          const base::FilePath&,
-                         const base::FilePath&,
-                         CopyOverWriteOption,
                          const base::FilePath&));
   MOCK_METHOD1(AddCreateDirWorkItem, WorkItem*(const base::FilePath&));
   MOCK_METHOD3(AddCreateRegKeyWorkItem,
@@ -87,7 +86,7 @@ class MockWorkItemList : public WorkItemList {
                WorkItem*(const base::FilePath&,
                          const base::FilePath&,
                          const base::FilePath&,
-                         MoveTreeOption));
+                         MoveTreeOptions));
   // Workaround for gmock problems with disambiguating between string pointers
   // and DWORD.
   WorkItem* AddSetRegValueWorkItem(HKEY a1,
@@ -256,8 +255,6 @@ class InstallWorkerTest : public testing::Test {
     // Don't bother ensuring that these paths exist. Since we're just
     // building the work item lists and not running them, they shouldn't
     // actually be touched.
-    archive_path_ =
-        base::FilePath(L"C:\\UnlikelyPath\\Temp\\chrome_123\\chrome.7z");
     src_path_ = base::FilePath(
         L"C:\\UnlikelyPath\\Temp\\chrome_123\\source\\Chrome-bin");
     setup_path_ =
@@ -268,7 +265,6 @@ class InstallWorkerTest : public testing::Test {
  protected:
   std::unique_ptr<base::Version> current_version_;
   std::unique_ptr<base::Version> new_version_;
-  base::FilePath archive_path_;
   base::FilePath setup_path_;
   base::FilePath src_path_;
   base::FilePath temp_dir_;
@@ -306,8 +302,7 @@ TEST_F(InstallWorkerTest, TestInstallChromeSystem) {
 
   // Set up some expectations.
   // TODO(robertshield): Set up some real expectations.
-  EXPECT_CALL(work_item_list, AddCopyTreeWorkItem(_, _, _, _, _))
-      .Times(AtLeast(1));
+  EXPECT_CALL(work_item_list, AddCopyTreeWorkItem(_, _, _)).Times(AtLeast(1));
   EXPECT_CALL(work_item_list, AddCreateRegKeyWorkItem(_, _, _))
       .WillRepeatedly(Return(create_reg_key_work_item.get()));
   EXPECT_CALL(work_item_list, AddSetRegStringValueWorkItem(_, _, _, _, _, _))
@@ -322,8 +317,8 @@ TEST_F(InstallWorkerTest, TestInstallChromeSystem) {
   const base::Version current_version(
       installer_state->GetCurrentVersion(*installation_state));
   installer::InstallParams install_params = {
-      *installer_state, *installation_state, setup_path_, current_version,
-      archive_path_,    src_path_,           temp_dir_,   *new_version_,
+      *installer_state, *installation_state, setup_path_,   current_version,
+      src_path_,        temp_dir_,           *new_version_,
   };
 
   // Set up expectations for setup.exe's on-os-upgrade handler.
@@ -431,10 +426,19 @@ class AddUpdateBrandCodeWorkItemTest
                                   REG_BINARY));
     }
 
-    if ((!installer::GetUpdatedBrandCode(brand).empty() ||
-         !installer::TransformCloudManagementBrandCode(brand, is_cbcm_enrolled)
-              .empty()) &&
+    if (!installer::GetUpdatedBrandCode(brand, true).empty() &&
         (is_domain_joined_ || (is_registered_ && !is_home_edition_))) {
+      EXPECT_CALL(*work_item_list,
+                  AddSetRegStringValueWorkItem(_, _, _, _, _, _))
+          .WillOnce(Return(nullptr));  // Return value ignored.
+    } else if (!installer::GetUpdatedBrandCode(brand, false).empty() &&
+               (!is_domain_joined_ && (!is_registered_ || is_home_edition_))) {
+      EXPECT_CALL(*work_item_list,
+                  AddSetRegStringValueWorkItem(_, _, _, _, _, _))
+          .WillOnce(Return(nullptr));  // Return value ignored.
+    } else if (!installer::TransformCloudManagementBrandCode(brand,
+                                                             is_cbcm_enrolled)
+                    .empty()) {
       EXPECT_CALL(*work_item_list,
                   AddSetRegStringValueWorkItem(_, _, _, _, _, _))
           .WillOnce(Return(nullptr));  // Return value ignored.
@@ -505,6 +509,24 @@ TEST_P(AddUpdateBrandCodeWorkItemTest, GTPM_CBCM) {
 TEST_P(AddUpdateBrandCodeWorkItemTest, TEST) {
   StrictMock<MockWorkItemList> work_item_list;
   SetupExpectations(L"TEST", false, &work_item_list);
+  installer::AddUpdateBrandCodeWorkItem(*installer_state(), &work_item_list);
+}
+
+TEST_P(AddUpdateBrandCodeWorkItemTest, GCEU) {
+  StrictMock<MockWorkItemList> work_item_list;
+  SetupExpectations(L"GCEU", false, &work_item_list);
+  installer::AddUpdateBrandCodeWorkItem(*installer_state(), &work_item_list);
+}
+
+TEST_P(AddUpdateBrandCodeWorkItemTest, GCEV) {
+  StrictMock<MockWorkItemList> work_item_list;
+  SetupExpectations(L"GCEV", false, &work_item_list);
+  installer::AddUpdateBrandCodeWorkItem(*installer_state(), &work_item_list);
+}
+
+TEST_P(AddUpdateBrandCodeWorkItemTest, GCER) {
+  StrictMock<MockWorkItemList> work_item_list;
+  SetupExpectations(L"GCER", false, &work_item_list);
   installer::AddUpdateBrandCodeWorkItem(*installer_state(), &work_item_list);
 }
 

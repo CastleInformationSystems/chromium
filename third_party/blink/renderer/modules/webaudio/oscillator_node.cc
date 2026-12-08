@@ -55,20 +55,20 @@ OscillatorNode::OscillatorNode(BaseAudioContext& context,
                                PeriodicWave* wave_table)
     : AudioScheduledSourceNode(context),
       // Use musical pitch standard A440 as a default.
-      frequency_(
-          AudioParam::Create(context,
-                             Uuid(),
-                             AudioParamHandler::kParamTypeOscillatorFrequency,
-                             kDefaultFrequencyValue,
-                             AudioParamHandler::AutomationRate::kAudio,
-                             AudioParamHandler::AutomationRateMode::kVariable,
-                             /*min_value=*/-context.sampleRate() / 2,
-                             /*max_value=*/context.sampleRate() / 2)),
+      frequency_(AudioParam::Create(
+          context,
+          Uuid(),
+          AudioParamHandler::AudioParamType::kParamTypeOscillatorFrequency,
+          kDefaultFrequencyValue,
+          AudioParamHandler::AutomationRate::kAudio,
+          AudioParamHandler::AutomationRateMode::kVariable,
+          /*min_value=*/-context.sampleRate() / 2,
+          /*max_value=*/context.sampleRate() / 2)),
       // Default to no detuning.
       detune_(AudioParam::Create(
           context,
           Uuid(),
-          AudioParamHandler::kParamTypeOscillatorDetune,
+          AudioParamHandler::AudioParamType::kParamTypeOscillatorDetune,
           kDefaultDetuneValue,
           AudioParamHandler::AutomationRate::kAudio,
           AudioParamHandler::AutomationRateMode::kVariable,
@@ -93,7 +93,8 @@ OscillatorNode* OscillatorNode::Create(BaseAudioContext& context,
 OscillatorNode* OscillatorNode::Create(BaseAudioContext* context,
                                        const OscillatorOptions* options,
                                        ExceptionState& exception_state) {
-  if (options->type() == "custom" && !options->hasPeriodicWave()) {
+  if (options->type() == V8OscillatorType::Enum::kCustom &&
+      !options->hasPeriodicWave()) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kInvalidStateError,
         "A PeriodicWave must be specified if the type is set to \"custom\"");
@@ -102,7 +103,7 @@ OscillatorNode* OscillatorNode::Create(BaseAudioContext* context,
 
   // TODO(crbug.com/1070871): Use periodicWaveOr(nullptr).
   OscillatorNode* node =
-      Create(*context, IDLEnumAsString(options->type()),
+      Create(*context, options->type().AsString(),
              options->hasPeriodicWave() ? options->periodicWave() : nullptr,
              exception_state);
 

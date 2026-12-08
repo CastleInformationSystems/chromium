@@ -57,7 +57,7 @@ void RecordFileSizeHistogram(const base::FilePath& path_to_database) {
   if (size_bytes.has_value()) {
     base::UmaHistogramCounts1M(
         "PrivacySandbox.PrivateAggregation.BudgetStorage.DbSize",
-        base::MakeClampedNum(size_bytes.value() / 1024));
+        base::ClampedNumeric(size_bytes.value() / 1024));
   }
 }
 
@@ -113,7 +113,7 @@ PrivateAggregationBudgetStorage::PrivateAggregationBudgetStorage(
                     kFlushDelay),
       db_task_runner_(std::move(db_task_runner)),
       db_(std::make_unique<sql::Database>(
-          sql::DatabaseOptions().set_page_size(4096).set_cache_size(32),
+          sql::DatabaseOptions().set_cache_size(32),
           sql::Database::Tag("PrivateAggregation"))) {}
 
 PrivateAggregationBudgetStorage::~PrivateAggregationBudgetStorage() {

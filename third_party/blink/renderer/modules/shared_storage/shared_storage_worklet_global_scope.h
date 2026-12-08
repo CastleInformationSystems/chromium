@@ -10,12 +10,9 @@
 #include "base/check.h"
 #include "base/functional/callback_forward.h"
 #include "mojo/public/cpp/base/big_buffer.h"
-#include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
-#include "mojo/public/cpp/bindings/receiver.h"
-#include "mojo/public/cpp/bindings/remote.h"
 #include "services/network/public/mojom/url_loader_factory.mojom-blink-forward.h"
 #include "third_party/abseil-cpp/absl/numeric/int128.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
@@ -106,7 +103,8 @@ class MODULES_EXPORT SharedStorageWorkletGlobalScope final
                       mojom::blink::SharedStorageWorkletServiceClient> client,
                   mojom::blink::SharedStorageWorkletPermissionsPolicyStatePtr
                       permissions_policy_state,
-                  const String& embedder_context) override;
+                  const String& embedder_context,
+                  InitializeCallback callback) override;
   void AddModule(mojo::PendingRemote<network::mojom::blink::URLLoaderFactory>
                      pending_url_loader_factory,
                  const KURL& script_source_url,
@@ -153,7 +151,7 @@ class MODULES_EXPORT SharedStorageWorkletGlobalScope final
   void OnModuleScriptDownloaded(
       const KURL& script_source_url,
       mojom::blink::SharedStorageWorkletService::AddModuleCallback callback,
-      std::unique_ptr<std::string> response_body,
+      std::optional<std::string> response_body,
       std::string error_message,
       network::mojom::URLResponseHeadPtr response_head);
 
@@ -181,13 +179,16 @@ class MODULES_EXPORT SharedStorageWorkletGlobalScope final
 
   // Sets continuation-preserved embedder data to allow us to identify this
   // particular operation invocation later, even after asynchronous operations.
-  // Returns a closure that should be run when the operation finishes.
-  base::OnceClosure StartOperation(
+  // Returns a callback that should be run when the operation finishes.
+  base::OnceCallback<void(PrivateAggregation::TerminationStatus)>
+  StartOperation(
       mojom::blink::PrivateAggregationOperationDetailsPtr pa_operation_details);
 
   // Notifies the `private_aggregation_` that the operation with the given ID
-  // has finished.
-  void FinishOperation(int64_t operation_id);
+  // has finished and whether it finished due to an uncaught error.
+  void FinishOperation(
+      int64_t operation_id,
+      PrivateAggregation::TerminationStatus termination_status);
 
   PrivateAggregation* GetOrCreatePrivateAggregation();
 

@@ -5,17 +5,17 @@
 #import "base/strings/stringprintf.h"
 #import "base/test/ios/wait_util.h"
 #import "base/threading/platform_thread.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
+#import "ios/chrome/browser/authentication/test/signin_matchers.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey.h"
-#import "ios/chrome/browser/first_run/ui_bundled/first_run_constants.h"
-#import "ios/chrome/browser/push_notification/ui_bundled/scoped_notification_auth_swizzler.h"
+#import "ios/chrome/browser/content_suggestions/set_up_list/public/set_up_list_constants.h"
+#import "ios/chrome/browser/content_suggestions/test/new_tab_page_app_interface.h"
+#import "ios/chrome/browser/first_run/public/first_run_constants.h"
+#import "ios/chrome/browser/push_notification/test/scoped_notification_auth_swizzler.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/tips_notifications/model/utils.h"
-#import "ios/chrome/browser/ui/content_suggestions/new_tab_page_app_interface.h"
-#import "ios/chrome/browser/ui/content_suggestions/set_up_list/constants.h"
-#import "ios/chrome/common/ui/confirmation_alert/constants.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
@@ -96,27 +96,13 @@ void MaybeDismissNotification() {
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config;
 
-  std::string triggerTime = "3s";
-
-  if ([self isRunningTest:@selector(testToggleTipsNotificationsMenuItem)]) {
-    triggerTime = "72h";
-  }
-
-  // Enable Tips Notifications with trigger time params.
-  std::string enableFeatures = base::StringPrintf(
-      "--enable-features=%s:%s/%s/%s/%s/%s/%s", kIOSTipsNotifications.name,
-      kIOSTipsNotificationsUnknownTriggerTimeParam, triggerTime.c_str(),
-      kIOSTipsNotificationsLessEngagedTriggerTimeParam, triggerTime.c_str(),
-      kIOSTipsNotificationsActiveSeekerTriggerTimeParam, triggerTime.c_str());
-
   if ([self isRunningTest:@selector(testReactivation)]) {
-    std::string enableReactivation =
-        base::StringPrintf(",%s", kIOSReactivationNotifications.name);
-    enableFeatures.append(enableReactivation);
+    config.features_enabled.push_back(kIOSReactivationNotifications);
   } else {
     config.features_disabled.push_back(kIOSReactivationNotifications);
   }
-  config.additional_args.push_back(enableFeatures);
+
+  config.features_disabled.push_back(kIOSOneTimeDefaultBrowserNotification);
 
   return config;
 }
@@ -135,9 +121,14 @@ void MaybeDismissNotification() {
   [ChromeEarlGrey
       resetDataForLocalStatePref:prefs::kAppLevelPushNotificationPermissions];
   [ChromeEarlGrey openNewTab];
+  if (![self isRunningTest:@selector(testToggleTipsNotificationsMenuItem)]) {
+    [ChromeEarlGrey setUserDefaultsObject:@(3)
+                                   forKey:@"TipsNotificationTrigger"];
+  }
 }
 
 - (void)tearDownHelper {
+  [ChromeEarlGrey removeUserDefaultsObjectForKey:@"TipsNotificationTrigger"];
   [ChromeEarlGrey
       resetDataForLocalStatePref:prefs::kAppLevelPushNotificationPermissions];
   [ChromeEarlGrey removeUserDefaultsObjectForKey:@"edoTestPort"];
@@ -149,9 +140,6 @@ void MaybeDismissNotification() {
 // Opt in to Tips Notications via the SetUpList long-press menu. Mark all
 // Tips Notifications as "sent", except for the ones included in `types`.
 - (void)optInToTipsNotifications:(std::vector<TipsNotificationType>)types {
-  // Ensure that the SetUpList reloads.
-  [ChromeEarlGrey closeCurrentTab];
-  [ChromeEarlGrey openNewTab];
   // Long press the SetUpList module.
   id<GREYMatcher> setUpList =
       grey_accessibilityID(set_up_list::kSetUpListContainerID);
@@ -201,7 +189,13 @@ void MaybeDismissNotification() {
 }
 
 // Tests triggering and interacting with each of the Tips notifications.
-- (void)testTriggerNotifications {
+// TODO(crbug.com/455768805): Test is flaky.
+- (void)FLAKY_testTriggerNotifications {
+  // TODO(crbug.com/455768805): Re-enable the test.
+  if (@available(iOS 26.1, *)) {
+    EARL_GREY_TEST_DISABLED(@"Test disabled on iOS 26.1.");
+  }
+
   [SigninEarlGrey addFakeIdentity:[FakeSystemIdentity fakeIdentity1]];
   [ChromeEarlGreyUI waitForAppToIdle];
 
@@ -240,9 +234,9 @@ void MaybeDismissNotification() {
         first_run::kFirstRunOmniboxPositionChoiceScreenAccessibilityIdentifier);
     [ChromeEarlGrey waitForUIElementToAppearWithMatcher:omniboxPositionView];
 
-    // Dismiss the Omnibox Position view.
     [[EarlGrey selectElementWithMatcher:
-                   chrome_test_util::PromoStyleSecondaryActionButtonMatcher()]
+                   grey_allOf(chrome_test_util::ButtonStackSecondaryButton(),
+                              grey_sufficientlyVisible(), nil)]
         performAction:grey_tap()];
   }
 
@@ -270,8 +264,7 @@ void MaybeDismissNotification() {
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:dockingPromoView];
 
   // Tap "Got It" on the Docking promo view.
-  id<GREYMatcher> gotItButton = grey_accessibilityID(
-      kConfirmationAlertPrimaryActionAccessibilityIdentifier);
+  id<GREYMatcher> gotItButton = chrome_test_util::ButtonStackPrimaryButton();
   [ChromeEarlGrey waitForAndTapButton:gotItButton];
 
   // Wait for and tap the Signin notification.
@@ -280,12 +273,12 @@ void MaybeDismissNotification() {
 
   // Verify the signin screen is showing.
   id<GREYMatcher> signinView =
-      grey_accessibilityID(kWebSigninAccessibilityIdentifier);
+      grey_accessibilityID(kConsistencySigninAccessibilityIdentifier);
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:signinView];
 
   // Dismiss Signin.
-  [[EarlGrey
-      selectElementWithMatcher:chrome_test_util::NavigationBarCancelButton()]
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::
+                                          ConsistencySigninSkipButtonMatcher()]
       performAction:grey_tap()];
 }
 
@@ -305,8 +298,10 @@ void MaybeDismissNotification() {
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:grey_accessibilityID(
                                                           @"kLensPromoAXID")];
   // Tap "Show me how".
+  // Use `grey_sufficientlyVisible()` to target the visible secondary button.
   [[EarlGrey selectElementWithMatcher:
-                 chrome_test_util::PromoStyleSecondaryActionButtonMatcher()]
+                 grey_allOf(chrome_test_util::ButtonStackSecondaryButton(),
+                            grey_sufficientlyVisible(), nil)]
       performAction:grey_tap()];
   id<GREYMatcher> instructions =
       grey_accessibilityID(@"kLensPromoInstructionsAXID");
@@ -323,16 +318,26 @@ void MaybeDismissNotification() {
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:grey_accessibilityID(
                                                           @"kLensPromoAXID")];
   // Tap "Show me how" again.
+  // Use `grey_sufficientlyVisible()` to target the visible secondary button.
   [[EarlGrey selectElementWithMatcher:
-                 chrome_test_util::PromoStyleSecondaryActionButtonMatcher()]
+                 grey_allOf(chrome_test_util::ButtonStackSecondaryButton(),
+                            grey_sufficientlyVisible(), nil)]
       performAction:grey_tap()];
   // Tap "Go To Lens".
-  [[EarlGrey selectElementWithMatcher:
-                 grey_accessibilityID(
-                     kConfirmationAlertPrimaryActionAccessibilityIdentifier)]
+  // Use `grey_sufficientlyVisible()` to target the visible primary button.
+  [[EarlGrey
+      selectElementWithMatcher:grey_allOf(
+                                   chrome_test_util::ButtonStackPrimaryButton(),
+                                   grey_sufficientlyVisible(), nil)]
       performAction:grey_tap()];
   MaybeTapAllowOnPopup();
   [ChromeEarlGrey simulatePhysicalKeyboardEvent:@"escape" flags:0];
+}
+
+// Tests that a Tips notification can be triggered and tapped when multiprofile
+// is enabled.
+- (void)testNotificationMIM {
+  [self testLensNotification];
 }
 
 // Tests that the ESB Promo appears when tapping on the ESB notification.
@@ -348,8 +353,8 @@ void MaybeDismissNotification() {
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
                       grey_accessibilityID(@"kEnhancedSafeBrowsingPromoAXID")];
   // Tap "Show me how".
-  [[EarlGrey selectElementWithMatcher:
-                 chrome_test_util::PromoStyleSecondaryActionButtonMatcher()]
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::ButtonStackSecondaryButton()]
       performAction:grey_tap()];
   id<GREYMatcher> instructions =
       grey_accessibilityID(@"kEnhancedSafeBrowsingPromoInstructionsAXID");
@@ -357,13 +362,15 @@ void MaybeDismissNotification() {
   [[EarlGrey selectElementWithMatcher:instructions]
       performAction:grey_swipeFastInDirection(kGREYDirectionDown)];
   // Tap "Show me how" again.
-  [[EarlGrey selectElementWithMatcher:
-                 chrome_test_util::PromoStyleSecondaryActionButtonMatcher()]
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::ButtonStackSecondaryButton()]
       performAction:grey_tap()];
-  // Tap "Go To Settings".
-  [[EarlGrey selectElementWithMatcher:
-                 grey_accessibilityID(
-                     kConfirmationAlertPrimaryActionAccessibilityIdentifier)]
+  // Use `grey_sufficientlyVisible()` to target the visible primary button on
+  // the instructions view, avoiding conflicts with the underlying promo view.
+  [[EarlGrey
+      selectElementWithMatcher:grey_allOf(
+                                   chrome_test_util::ButtonStackPrimaryButton(),
+                                   grey_sufficientlyVisible(), nil)]
       performAction:grey_tap()];
 
   // Request the notification a second time.
@@ -403,6 +410,24 @@ void MaybeDismissNotification() {
 
   GREYAssert(notificationRequested,
              @"Reactivation notification request was not added.");
+}
+
+// Tests that the CPE Promo appears when tapping on the CPE tip notification.
+- (void)testCPENotification {
+  MaybeDismissNotification();
+  [ChromeEarlGreyUI waitForAppToIdle];
+  [self optInToTipsNotifications:{}];
+
+  // Request the notification and tap it.
+  [ChromeEarlGrey requestTipsNotification:TipsNotificationType::kCPE];
+  TapNotification();
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:
+          grey_accessibilityID(@"kCredentialProviderPromoAccessibilityId")];
+  // Close the promo.
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::NavigationBarDoneButton()]
+      performAction:grey_tap()];
 }
 
 @end

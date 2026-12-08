@@ -56,6 +56,7 @@
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/web_test_support.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
 #include "ui/display/mojom/screen_orientation.mojom-blink.h"
 #include "ui/display/screen_info.h"
 
@@ -128,8 +129,8 @@ bool IsElementVisible(Element& element) {
     return false;
 
   if (inline_style->HasProperty(CSSPropertyID::kOpacity) &&
-      inline_style->GetPropertyValue(CSSPropertyID::kOpacity).ToDouble() ==
-          0.0) {
+      StringToDouble(inline_style->GetPropertyValue(CSSPropertyID::kOpacity))
+              .value_or(0) == 0.0) {
     return false;
   }
 
@@ -157,17 +158,13 @@ enum DownloadActionMetrics {
 
 class MediaControlsImplTest
     : public PageTestBase,
-      private ScopedMediaCastOverlayButtonForTest,
       private ScopedMediaControlsOverlayPlayButtonForTest {
  public:
   explicit MediaControlsImplTest(
       base::test::TaskEnvironment::TimeSource time_source)
       : PageTestBase(time_source),
-        ScopedMediaCastOverlayButtonForTest(true),
         ScopedMediaControlsOverlayPlayButtonForTest(true) {}
-  MediaControlsImplTest()
-      : ScopedMediaCastOverlayButtonForTest(true),
-        ScopedMediaControlsOverlayPlayButtonForTest(true) {}
+  MediaControlsImplTest() : ScopedMediaControlsOverlayPlayButtonForTest(true) {}
 
  protected:
   void SetUp() override {
@@ -317,6 +314,29 @@ class MediaControlsImplTest
   void SetReady() {
     MediaControls().MediaElement().SetReadyState(
         HTMLMediaElement::kHaveEnoughData);
+  }
+
+  // Set the focus .
+  void FocusElement(
+      Element* element,
+      mojom::blink::FocusType focus_type = blink::mojom::FocusType::kMouse) {
+    // GetDocument().SetLastFocusType(focus_type);
+    FocusParams params(SelectionBehaviorOnFocus::kNone, focus_type, nullptr);
+    GetDocument().SetFocusedElement(element, params);
+    // element->SetFocused(true, focus_type);
+    //  Doesn't matter what, but we want some event to trigger the show / hide
+    //  logic in the controls.
+    // MediaControls().DispatchEvent(*Event::Create(event_type_names::kPointerout));
+  }
+
+  // Clear the focus from `element`, as if some other element was focused.
+  void UnfocusElement(
+      Element* element,
+      mojom::blink::FocusType focus_type = blink::mojom::FocusType::kMouse) {
+    GetDocument().SetLastFocusType(focus_type);
+    element->SetFocused(false, focus_type);
+    MediaControls().DispatchEvent(
+        *Event::Create(event_type_names::kPointerout));
   }
 
   void MouseDownAt(gfx::PointF pos);
@@ -504,20 +524,6 @@ TEST_F(MediaControlsImplTest, CastOverlayDefault) {
   ASSERT_TRUE(IsElementVisible(*cast_overlay_button));
 }
 
-TEST_F(MediaControlsImplTest, CastOverlayDisabled) {
-  MediaControls().MediaElement().SetBooleanAttribute(html_names::kControlsAttr,
-                                                     false);
-
-  ScopedMediaCastOverlayButtonForTest media_cast_overlay_button(false);
-
-  Element* cast_overlay_button = GetElementByShadowPseudoId(
-      MediaControls(), "-internal-media-controls-overlay-cast-button");
-  ASSERT_NE(nullptr, cast_overlay_button);
-
-  SimulateRemotePlaybackAvailable();
-  ASSERT_FALSE(IsElementVisible(*cast_overlay_button));
-}
-
 TEST_F(MediaControlsImplTest, CastOverlayDisableRemotePlaybackAttr) {
   MediaControls().MediaElement().SetBooleanAttribute(html_names::kControlsAttr,
                                                      false);
@@ -558,27 +564,6 @@ TEST_F(MediaControlsImplTest, CastOverlayMediaControlsDisabled) {
 
   GetDocument().GetSettings()->SetMediaControlsEnabled(true);
   EXPECT_TRUE(IsElementVisible(*cast_overlay_button));
-}
-
-TEST_F(MediaControlsImplTest, CastOverlayDisabledMediaControlsDisabled) {
-  MediaControls().MediaElement().SetBooleanAttribute(html_names::kControlsAttr,
-                                                     false);
-
-  ScopedMediaCastOverlayButtonForTest media_cast_overlay_button(false);
-
-  Element* cast_overlay_button = GetElementByShadowPseudoId(
-      MediaControls(), "-internal-media-controls-overlay-cast-button");
-  ASSERT_NE(nullptr, cast_overlay_button);
-
-  EXPECT_FALSE(IsElementVisible(*cast_overlay_button));
-  SimulateRemotePlaybackAvailable();
-  EXPECT_FALSE(IsElementVisible(*cast_overlay_button));
-
-  GetDocument().GetSettings()->SetMediaControlsEnabled(false);
-  EXPECT_FALSE(IsElementVisible(*cast_overlay_button));
-
-  GetDocument().GetSettings()->SetMediaControlsEnabled(true);
-  EXPECT_FALSE(IsElementVisible(*cast_overlay_button));
 }
 
 TEST_F(MediaControlsImplTest, CastOverlayDisabledAutoplayMuted) {
@@ -670,6 +655,24 @@ TEST_F(MediaControlsImplTest, DownloadButtonNotDisplayedEmptyUrl) {
   test::RunPendingTasks();
   SimulateLoadedMetadata();
   EXPECT_FALSE(IsOverflowElementVisible(*download_button));
+}
+
+TEST_F(MediaControlsImplTest, DownloadButtonNotDisplayedForContentUrl) {
+  EnsureSizing();
+
+  MediaControlDownloadButtonElement* download_button = DownloadButtonElement();
+  ASSERT_NE(nullptr, download_button);
+
+  // Download button should not be displayed for content URLs.
+  MediaControls().MediaElement().SetSrc(
+      AtomicString("content://media/external/video/media/1"));
+  test::RunPendingTasks();
+  SimulateLoadedMetadata();
+#if BUILDFLAG(IS_ANDROID)
+  EXPECT_FALSE(IsOverflowElementVisible(*download_button));
+#else
+  EXPECT_TRUE(IsOverflowElementVisible(*download_button));
+#endif
 }
 
 TEST_F(MediaControlsImplTest, DownloadButtonNotDisplayedInfiniteDuration) {
@@ -1020,8 +1023,8 @@ TEST_F(MediaControlsImplTestWithMockScheduler,
 
   // Mouse move while focused
   MediaControls().DispatchEvent(*Event::Create(event_type_names::kFocusin));
-  MediaControls().MediaElement().SetFocused(true,
-                                            mojom::blink::FocusType::kNone);
+
+  FocusElement(&MediaControls().MediaElement());
   MediaControls().DispatchEvent(
       *CreatePointerEvent(event_type_names::kPointermove));
 
@@ -1048,10 +1051,66 @@ TEST_F(MediaControlsImplTestWithMockScheduler,
 
   // Mouse move out while focused, controls should hide
   MediaControls().DispatchEvent(*Event::Create(event_type_names::kFocusin));
-  MediaControls().MediaElement().SetFocused(true,
-                                            mojom::blink::FocusType::kNone);
+  FocusElement(&MediaControls().MediaElement());
   MediaControls().DispatchEvent(*Event::Create(event_type_names::kPointerout));
   EXPECT_FALSE(IsElementVisible(*panel));
+}
+
+TEST_F(MediaControlsImplTestWithMockScheduler,
+       ControlsDoNotHideOnKeyboardFocus) {
+  EnsureSizing();
+
+  Element* panel = MediaControls().PanelElement();
+  auto* player = &MediaControls().MediaElement();
+  player->SetSrc(AtomicString("http://example.com"));
+  player->Play();
+
+  // Controls start out visible
+  EXPECT_TRUE(IsElementVisible(*panel));
+  EXPECT_TRUE(IsElementVisible(*player));
+  FastForwardBy(base::Seconds(1));
+
+  // Focus via keyboard.
+  EXPECT_TRUE(player->IsFocusable());
+  FocusElement(player, mojom::blink::FocusType::kNone);
+  EXPECT_TRUE(player->IsFocused());
+
+  // Controls should remain visible.
+  FastForwardBy(base::Seconds(5));
+  EXPECT_TRUE(IsElementVisible(*panel));
+
+  // Unfocus the element.  Controls should hide, even if the unfocus was via
+  // keyboard.  They will re-show when the user refocuses the video player.
+  // This behavior was tested above.
+  EXPECT_TRUE(player->IsFocused());
+  UnfocusElement(player, mojom::blink::FocusType::kNone);
+
+  EXPECT_FALSE(player->IsFocused());
+  FastForwardBy(base::Seconds(5));
+  EXPECT_FALSE(IsElementVisible(*panel));
+}
+
+TEST_F(MediaControlsImplTestWithMockScheduler,
+       ControlsDoNotHideIfPlaybackSpeedWanted) {
+  EnsureSizing();
+
+  Element* panel = MediaControls().PanelElement();
+  auto* player = &MediaControls().MediaElement();
+  player->SetSrc(AtomicString("http://example.com"));
+  player->Play();
+
+  // Controls start out visible
+  EXPECT_TRUE(IsElementVisible(*panel));
+  FastForwardBy(base::Seconds(1));
+
+  // Pretend that the user has the playback speed button pressed, and then
+  // unfocuses the panel.
+  MediaControls().TogglePlaybackSpeedList();
+  UnfocusElement(player);
+
+  // Controls should remain visible.
+  FastForwardBy(base::Seconds(5));
+  EXPECT_TRUE(IsElementVisible(*panel));
 }
 
 TEST_F(MediaControlsImplTestWithMockScheduler, CursorHidesWhenControlsHide) {
@@ -1124,7 +1183,7 @@ TEST_F(MediaControlsImplTest,
   WeakPersistent<HTMLMediaElement> weak_persistent_video = element;
   {
     Persistent<HTMLMediaElement> persistent_video = element;
-    page_holder->GetDocument().body()->setInnerHTML("");
+    page_holder->GetDocument().body()->SetInnerHTMLWithoutTrustedTypes("");
 
     // When removed from the document, the event listeners should have been
     // dropped.

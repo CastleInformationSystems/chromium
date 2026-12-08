@@ -146,9 +146,9 @@ source_set("shared") {
     "//components/history/core/common",
     "//components/keyed_service/core",
     "//components/prefs",
+    "//components/split_tabs",
     "//components/tab_groups",
     "//components/variations",
-    "//crypto",
     "//skia",
     "//ui/base",
     "//ui/gfx",
@@ -161,6 +161,8 @@ static_library("test_support") {
   sources = [
     "core/command_storage_manager_test_helper.cc",
     "core/command_storage_manager_test_helper.h",
+    "core/mock_tab_restore_service.cc",
+    "core/mock_tab_restore_service.h",
     "core/serialized_navigation_entry_test_helper.cc",
     "core/serialized_navigation_entry_test_helper.h",
   ]
@@ -185,6 +187,10 @@ static_library("test_support") {
       "//content/public/common",
     ]
   }
+
+  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+  # enable the diagnostic by removing this line.
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }
 
 source_set("unit_tests") {
@@ -239,7 +245,13 @@ source_set("unit_tests") {
 bundle_data("unit_tests_bundle_data") {
   visibility = [ ":unit_tests" ]
   testonly = true
-  sources = [ "//components/test/data/sessions/last_session" ]
+  sources = [
+    "//components/test/data/sessions/Session-v1NoMarker",
+    "//components/test/data/sessions/Session-v2NoMarkerEncrypted",
+    "//components/test/data/sessions/Session-v3With2Appends",
+    "//components/test/data/sessions/Session-v3WithMarker",
+    "//components/test/data/sessions/Session-v4WithMarkerEncrypted",
+  ]
   outputs = [ "{{bundle_resources_dir}}/" +
               "{{source_root_relative_dir}}/{{source_file_part}}" ]
 }

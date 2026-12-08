@@ -14,12 +14,8 @@
 
 namespace features {
 
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kAlignSurfaceLayerImplToPixelGrid);
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kComputeRasterTranslateForExternalScale);
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kSynchronizedScrolling);
-
-// Sets raster tree priority to NEW_CONTENT_TAKES_PRIORITY when performing a
-// unified scroll with main-thread repaint reasons.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kMainRepaintScrollPrefersNewContent);
 
 // When enabled, the scheduler will allow deferring impl invalidation frames
 // for N frames (default 1) to reduce contention with main frames, allowing
@@ -30,20 +26,6 @@ CC_BASE_EXPORT extern const base::FeatureParam<int>
 
 // Use DMSAA instead of MSAA for rastering tiles.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kUseDMSAAForTiles);
-
-// Enables shared image cache for gpu used by CC instances instantiated for UI.
-// TODO(https://crbug.com/c/1378251): this shall also be possible to use by
-// renderers.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kUIEnableSharedImageCacheForGpu);
-
-// When LayerTreeHostImpl::ReclaimResources() is called in background, trigger a
-// additional delayed flush to reclaim resources.
-//
-// Enabled 03/2024, kept to run a holdback experiment.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kReclaimResourcesDelayedFlushInBackground);
-
-// Use 4x MSAA (vs 8) on High DPI screens.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kDetectHiDpiForMsaa);
 
 // When no frames are produced in a certain time interval, reclaim prepaint
 // tiles.
@@ -61,32 +43,13 @@ CC_BASE_EXPORT extern const base::FeatureParam<int> kInterestAreaSizeInPixels;
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kReclaimOldPrepaintTiles);
 CC_BASE_EXPORT extern const base::FeatureParam<int> kReclaimDelayInSeconds;
 
-// Kill switch for using MapRect() to compute filter pixel movement.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kUseMapRectForPixelMovement);
-
-// When enabled, we will not schedule drawing for viz::Surfaces that have been
-// evicted. Instead waiting for an ActiveTree that is defining a newer
-// viz::Surface.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kEvictionThrottlesDraw);
-
-// Permits adjusting the threshold we use for determining if main thread updates
-// are fast. Specifically, via a scalar on the range [0,1] that we multiply with
-// the existing threshold. I.e., |new_threshold| = |scalar| * |old_threshold|.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kAdjustFastMainThreadThreshold);
+// When enabled, TileManager running into OOM will forcibly mark tiles as OOM so
+// that it doesn't wait for resource releases that will never come.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kTileOOMFreezeMitigation);
 
 // When a LayerTreeHostImpl is not visible, clear its transferable resources
 // that haven't been imported into viz.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kClearCanvasResourcesInBackground);
-
-// Currently CC Metrics does a lot of calculations for UMA and Tracing. While
-// Traces themselves won't run when we are not tracing, some of the calculation
-// work is done regardless. When enabled this feature reduces extra calculation
-// to when tracing is enabled.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kMetricsTracingCalculationReduction);
-
-// When enabled we will submit the 'CopySharedImage' in one call and not batch
-// it up into 4MiB increments.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kNonBatchedCopySharedImage);
 
 // Currently there is a race between OnBeginFrames from the GPU process and
 // input arriving from the Browser process. Due to this we can start to produce
@@ -99,19 +62,9 @@ CC_BASE_EXPORT BASE_DECLARE_FEATURE(kWaitForLateScrollEvents);
 CC_BASE_EXPORT extern const base::FeatureParam<double>
     kWaitForLateScrollEventsDeadlineRatio;
 
-// When enabled we stop always pushing PictureLayerImpl properties on
-// tree Activation. See crbug.com/40335690.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kDontAlwaysPushPictureLayerImpls);
-
 // When enabled, image quality settings will be preserved in the discardable
 // image map.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kPreserveDiscardableImageMapQuality);
-
-// When enabled, the renderer asks the compositor to request warming up and
-// create FrameSink speculatively even if invisible. Currently, this is intended
-// to be used when prerender initial navigation is happening in background.
-// Please see crbug.com/41496019 for more details.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kWarmUpCompositor);
 
 // Kill switch for a bunch of optimizations for cc-slimming project.
 // Please see crbug.com/335450599 for more details.
@@ -171,28 +124,23 @@ CC_BASE_EXPORT BASE_DECLARE_FEATURE(kTreeAnimationsInViz);
 // away rather than piggy-backing on the next BeginMainFrame.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kSendExplicitDecodeRequestsImmediately);
 
-// Whether frame rate should be throttled when there were many "did not produce
-// frame" recently.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kThrottleFrameRateOnManyDidNotProduceFrame);
-CC_BASE_EXPORT extern const base::FeatureParam<int>
-    kNumDidNotProduceFrameBeforeThrottle;
-
 // When enabled, the CC tree priority will be switched to
 // NEW_CONTENT_TAKES_PRIORITY during long scroll that cause checkerboarding.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kNewContentForCheckerboardedScrolls);
+// When kNewContentForCheckerboardedScrolls is enabled with this param, the tree
+// priority will be changed *after* a frame is drawn with checkerboarding, and
+// will remain changed until the current scroll ends.
+CC_BASE_EXPORT extern const char kNewContentForCheckerboardedScrollsPerScroll[];
+// When kNewContentForCheckerboardedScrolls is enabled with this param, the tree
+// priority will be changed *before* a frame is drawn with checkerboarding, and
+// will be reset at the first frame that is painted without checkerboarding.
+CC_BASE_EXPORT extern const char kNewContentForCheckerboardedScrollsPerFrame[];
+CC_BASE_EXPORT extern const base::FeatureParam<std::string>
+    kNewContentForCheckerboardedScrollsParam;
 
 // When enabled, LCD text is allowed with some filters and backdrop filters.
 // Killswitch M135.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kAllowLCDTextWithFilter);
-
-// When enabled, impl-only scroll animations may execute concurrently.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kMultipleImplOnlyScrollAnimations);
-CC_BASE_EXPORT extern bool MultiImplOnlyScrollAnimationsSupported();
-
-// When enabled, for a render surface with fractional translation, we'll try to
-// align the texels in the render surface to screen pixels to avoid blurriness
-// during compositing.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kRenderSurfacePixelAlignment);
 
 // When enabled, and an image decode is requested by both a tile task and
 // explicitly via img.decode(), it will be decoded only once.
@@ -202,33 +150,175 @@ CC_BASE_EXPORT BASE_DECLARE_FEATURE(kPreventDuplicateImageDecodes);
 // initialized to 0 instead of now.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kInitImageDecodeLastUseTime);
 
-// The position affected by the safe area inset bottom will be handled by CC in
-// the Render Compositor Thread. The transform metrix y is adjusted for all
-// affected nodes.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kDynamicSafeAreaInsetsSupportedByCC);
-
 // On devices with a high refresh rate, whether to throttle main (not impl)
 // frame production to 60Hz.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kThrottleMainFrameTo60Hz);
+
+#if BUILDFLAG(IS_ANDROID)
+// Same as above, for WebView.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kThrottleMainFrameTo60HzWebView);
+#endif
+
+// When enabled, clients can request a high framerate, which disables
+// throttling. This is intended to be used when the client knows that the
+// current use case likely warrants higher framerates. Examples include gaming
+// and VR experiences.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kHighFramerateRequestFromClient);
+
+// We only want to test the feature value if the client satisfies an eligibility
+// criteria, as testing the value enters the client into an experimental group,
+// and we only want the groups (including control) to only contain eligibilie
+// clients. This is also used for other feature that want to select from the
+// samt pool.
+CC_BASE_EXPORT bool IsEligibleForThrottleMainFrameTo60Hz();
+CC_BASE_EXPORT void SetIsEligibleForThrottleMainFrameTo60Hz(bool is_eligible);
 
 // A mode of ViewTransition capture that does not display unstyled frame,
 // instead displays the properly constructed frame while at the same doing
 // capture.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kViewTransitionCaptureAndDisplay);
 
-// When enabled, stops the export of most DFCMetrics.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kStopExportDFCMetrics);
-CC_BASE_EXPORT extern bool StopExportDFCMetrics();
-
-// When enabled, we save the `EventMetrics` for a scroll, even when the result
-// is no damage. So that the termination can be per properly attributed to the
-// end of frame production for the given VSync.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kZeroScrollMetricsUpdate);
-
 // When enabled, the view transition capture transform is floored instead of
 // rounded and we use the render surface pixel snapping to counteract the blurry
 // effect.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kViewTransitionFloorTransform);
+
+// Allow the main thread to throttle the main frame rate.
+// Note that the composited animations will not be affected.
+// Typically the throttle is triggered with the render-blocking API <link
+// rel="expect" blocking="full-frame-rate"/>.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kRenderThrottleFrameRate);
+// The throttled frame rate when the main thread requests a throttle.
+CC_BASE_EXPORT extern const base::FeatureParam<int>
+    kRenderThrottledFrameIntervalHz;
+
+// Adds a fast path to avoid waking up the thread pool when there are no raster
+// tasks.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kFastPathNoRaster);
+
+// When enabled, internal begin frame source will be used in cc to reduce IPC
+// between cc and viz when there were many "did not produce frame" recently,
+// and SetAutoNeedsBeginFrame will be called on CompositorFrameSink.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(
+    kInternalBeginFrameSourceOnManyDidNotProduceFrame);
+CC_BASE_EXPORT extern const base::FeatureParam<int>
+    kNumDidNotProduceFrameBeforeInternalBeginFrameSource;
+
+// When enabled, the LayerTreeHost will expect to use layer lists instead of
+// layer trees by default; the caller can explicitly opt into enabled or
+// disabled if need be to override this.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kUseLayerListsByDefault);
+
+// When enabled, the default programmatic scroll animation curve can be
+// overridden with extra params.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kProgrammaticScrollAnimationOverride);
+// Extra params to override the programmatic scroll animation.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(double, kCubicBezierX1);
+CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(double, kCubicBezierY1);
+CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(double, kCubicBezierX2);
+CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(double, kCubicBezierY2);
+CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(base::TimeDelta,
+                                          kMaxAnimationDuration);
+
+// When enabled, slim will receive CompositorFrameSink messages directly without
+// the intermediate IO-thread hop.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kSlimDirectReceiverIpc);
+
+// When enabled, the overscroll behavior will be respected on all scroll
+// containers.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(
+    kOverscrollBehaviorRespectedOnAllScrollContainers);
+
+// When enabled, the overscroll effect will display on non-root scrollers.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kOverscrollEffectOnNonRootScrollers);
+
+// A kill switch in case skipping finish causes unexpected issues.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kSkipFinishDuringReleaseLayerTreeFrameSink);
+
+// When enabled, the V4 scroll jank metric will be emitted.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kScrollJankV4Metric);
+CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    double,
+    kScrollJankV4MetricStabilityCorrection);
+CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(double,
+                                          kScrollJankV4MetricDiscountFactor);
+CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    double,
+    kScrollJankV4MetricFastScrollContinuityThreshold);
+CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    double,
+    kScrollJankV4MetricFlingContinuityThreshold);
+
+// Whether the scroll jank V4 metric should handle non-damaging inputs. See
+// `ScrollJankV4Frame::ScrollDamage` for the definition of non-damaging inputs
+// and frames.
+//
+// When disabled, `ScrollJankV4Processor` will ignore non-damaging inputs
+// (legacy behavior similar to the scroll jank v1 metric). See
+// `ScrollJankV4FrameStage::CalculateStages()` for more details.
+//
+// When enabled, `ScrollJankV4Processor` will reconstruct a timeline of
+// non-damaging and damaging frames for the purposes of evaluating scroll jank.
+// See `ScrollJankV4Frame::CalculateTimeline()` for more details.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(
+    kHandleNonDamagingInputsInScrollJankV4Metric);
+
+// `ScrollJankV4HistogramEmitter`'s histogram emission policy with regards to
+// non-damaging frames and scrolls.
+//
+// `kEmitForAllScrolls`: all frames in ALL scrolls (regardless of damage, even
+// if the scroll is completely non-damaging) count towards the UMA histograms.
+//
+// `kEmitForDamagingScrolls`: all frames in DAMAGING scrolls (containing at
+// least one damaging frame) count towards the UMA histograms. Jank identified
+// in frames in a non-damaging scroll (containing only non-damaging frames)
+// won't be reported in the UMA histograms.
+CC_BASE_EXPORT extern const base::FeatureParam<std::string>
+    kHistogramEmissionPolicy;
+CC_BASE_EXPORT extern const char kEmitForAllScrolls[];
+CC_BASE_EXPORT extern const char kEmitForDamagingScrolls[];
+
+// When disabled, the scroll jank V4 metric orders scroll starts, updates and
+// ends within a single frame based on their
+// `EventMetrics::DispatchStage::kGenerated` timestamps. When enabled, it orders
+// them based on their
+// `EventMetrics::DispatchStage::kArrivedInRendererCompositor` timestamps
+// instead.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(
+    kOrderScrollJankV4EventMetricsByArrivedInRendererCompositor);
+
+// When enabled, AsyncLayerTreeFrameSink will generate its own BeginFrameArgs
+// when auto_needs_begin_frame_ is enabled.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kManualBeginFrame);
+
+// When enabled, GpuImageDecodeCache will release its lock during the expensive
+// transfer cache entry serialization and upload steps, as well as during
+// raster dark mode filter generation.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kUnlockDuringGpuImageOperations);
+
+// Controls whether ProxyMain will post a state change to the cc/scheduler when
+// idle time is requested.
+// When enabled, ProxyMain will try to determine if it's safe to idle using it's
+// own state. When disabled, ProxyMain will rely on state change callbacks from
+// the scheduler.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kMainIdleBypassScheduler);
+
+// When enabled, UKM will be reported for compositor frames.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kReportUkm);
+
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kBrowserControlsSmoothScroll);
+
+// When enabled, browser controls height changed that does not request animation
+// will cancel the ongoing animation.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(
+    kBrowserControlsHeightChangeCancelAnimations);
+
+// When enabled uses derived state machine for Webview.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kWebviewSchedulerStateMachine);
+
+// When enabled, the browser controls will snap to their fully shown or hidden
+// positions on scroll instead of moving exactly by the scroll delta.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kBrowserControlsScrollSnapAnimation);
 
 }  // namespace features
 

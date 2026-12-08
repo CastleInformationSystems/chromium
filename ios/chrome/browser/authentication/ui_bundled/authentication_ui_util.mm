@@ -6,6 +6,7 @@
 
 #import "base/check.h"
 #import "base/format_macros.h"
+#import "base/i18n/number_formatting.h"
 #import "base/metrics/user_metrics.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
@@ -15,20 +16,26 @@
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/strings/grit/components_strings.h"
 #import "components/sync/base/account_pref_utils.h"
+#import "components/sync/service/sync_service.h"
+#import "components/sync_bookmarks/constants.h"
+#import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/policy/model/browser_policy_connector_ios.h"
-#import "ios/chrome/browser/policy/model/cloud/user_policy_switch.h"
 #import "ios/chrome/browser/shared/coordinator/alert/action_sheet_coordinator.h"
 #import "ios/chrome/browser/shared/coordinator/alert/alert_coordinator.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
+#import "ios/chrome/browser/shared/model/profile/features.h"
+#import "ios/chrome/browser/shared/model/profile/profile_attributes_storage_ios.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/model/profile/profile_ios_util.h"
+#import "ios/chrome/browser/shared/model/profile/profile_manager_ios.h"
 #import "ios/chrome/browser/signin/model/account_profile_mapper.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/l10n/l10n_util.h"
@@ -73,31 +80,40 @@ NSString* GetActionSheetCoordinatorTitle(
 // `signed_in_user_state` sign-in&sync state for the current primary account.
 NSString* GetActionSheetCoordinatorMessage(
     AuthenticationService* authentication_service,
+    syncer::SyncService* sync_service,
     SignedInUserState signed_in_user_state,
     bool account_profile_switch) {
   switch (signed_in_user_state) {
     case SignedInUserState::kNotSyncingAndReplaceSyncWithSignin: {
       // This dialog is triggered only if there is unsync data.
-      NSString* userEmail =
-          authentication_service
-              ->GetPrimaryIdentity(signin::ConsentLevel::kSignin)
-              .userEmail;
-      return account_profile_switch
-                 ? l10n_util::GetNSStringF(
-                       IDS_IOS_DATA_NOT_UPLOADED_SWITCH_DIALOG_BODY,
-                       base::SysNSStringToUTF16(userEmail))
-                 : l10n_util::GetNSString(
-                       IDS_IOS_SIGNOUT_DIALOG_MESSAGE_WITH_NOT_SAVED_DATA);
+      if (account_profile_switch) {
+        NSString* userEmail =
+            authentication_service
+                ->GetPrimaryIdentity(signin::ConsentLevel::kSignin)
+                .userEmail;
+        return l10n_util::GetNSStringF(
+            IDS_IOS_DATA_NOT_UPLOADED_SWITCH_DIALOG_BODY,
+            base::SysNSStringToUTF16(userEmail));
+      }
+
+      if (sync_service && sync_service->GetUserActionableError() ==
+                              syncer::SyncService::UserActionableError::
+                                  kBookmarksLimitExceeded) {
+        return l10n_util::GetNSStringF(
+            IDS_IOS_SIGNOUT_DIALOG_MESSAGE_WITH_BOOKMARKS_LIMIT_EXCEEDED,
+            base::FormatNumber(sync_bookmarks::kSyncBookmarksLimit));
+      }
+
+      return l10n_util::GetNSString(
+          IDS_IOS_SIGNOUT_DIALOG_MESSAGE_WITH_NOT_SAVED_DATA);
     }
     case SignedInUserState::kManagedAccountClearsDataOnSignout:
-      // If `kIdentityDiscAccountMenu` is enabled, signing out may also cause
-      // tabs to be closed, see `MainControllerAuthenticationServiceDelegate::
+      // Signing out may also cause tabs to be closed, see
+      // `MainControllerAuthenticationServiceDelegate::
       //    ClearBrowsingDataForSignedinPeriod`.
-      return base::FeatureList::IsEnabled(kIdentityDiscAccountMenu)
-                 ? l10n_util::GetNSString(
-                       IDS_IOS_SIGNOUT_CLOSES_TABS_AND_CLEARS_DATA_DIALOG_MESSAGE_WITH_MANAGED_ACCOUNT)
-                 : l10n_util::GetNSString(
-                       IDS_IOS_SIGNOUT_CLEARS_DATA_DIALOG_MESSAGE_WITH_MANAGED_ACCOUNT);
+      return l10n_util::GetNSString(
+          IDS_IOS_SIGNOUT_CLOSES_TABS_AND_CLEARS_DATA_DIALOG_MESSAGE_WITH_MANAGED_ACCOUNT);
+
     case SignedInUserState::kManagedAccountAndMigratedFromSyncing: {
       return nil;
     }
@@ -113,7 +129,8 @@ std::u16string HostedDomainForPrimaryAccount(
       identity_manager
           ->FindExtendedAccountInfo(identity_manager->GetPrimaryAccountInfo(
               signin::ConsentLevel::kSignin))
-          .hosted_domain);
+          .GetHostedDomain()
+          .value_or(std::string()));
 }
 
 AlertCoordinator* ErrorCoordinator(NSError* error,
@@ -200,19 +217,14 @@ AlertCoordinator* ManagedConfirmationDialogContentForHostedDomain(
     UIViewController* view_controller,
     ProceduralBlock accept_block,
     ProceduralBlock cancel_block) {
-  // Show the legacy managed confirmation dialog if User Policy is disabled.
-  // Otherwise, show the release version of the managed confirmation dialog for
-  // User Policy if User Policy is enabled and there is no Sync consent.
-  bool user_policy_enabled = policy::IsAnyUserPolicyFeatureEnabled();
   NSString* title = l10n_util::GetNSString(IDS_IOS_MANAGED_SIGNIN_TITLE);
-  NSString* subtitle = l10n_util::GetNSStringF(
-      user_policy_enabled ? IDS_IOS_MANAGED_SIGNIN_WITH_USER_POLICY_SUBTITLE
-                          : IDS_IOS_MANAGED_SIGNIN_SUBTITLE,
-      base::SysNSStringToUTF16(hosted_domain));
-  NSString* accept_label = l10n_util::GetNSString(
-      user_policy_enabled
-          ? IDS_IOS_MANAGED_SIGNIN_WITH_USER_POLICY_CONTINUE_BUTTON_LABEL
-          : IDS_IOS_MANAGED_SIGNIN_ACCEPT_BUTTON);
+  NSString* subtitle =
+      l10n_util::GetNSStringF(IDS_IOS_MANAGED_SIGNIN_WITH_USER_POLICY_SUBTITLE,
+                              base::SysNSStringToUTF16(hosted_domain));
+  // If we ever use this method in a test where migration was forced, the button
+  // should be IDS_IOS_ENTERPRISE_PROFILE_CREATION_GOTIT.
+  NSString* accept_label =
+      l10n_util::GetNSString(IDS_IOS_ENTERPRISE_PROFILE_CREATION_CONTINUE);
   NSString* cancel_label = l10n_util::GetNSString(IDS_CANCEL);
 
   AlertCoordinator* managed_confirmation_alert_coordinator =
@@ -248,7 +260,7 @@ bool HasMachineLevelPolicies() {
 BOOL ShouldShowManagedConfirmationForHostedDomain(
     NSString* hosted_domain,
     signin_metrics::AccessPoint access_point,
-    NSString* gaia_id,
+    const GaiaId& gaia_id,
     PrefService* prefs) {
   if ([hosted_domain length] == 0) {
     // No hosted domain, don't show the dialog as there is no host.
@@ -278,8 +290,7 @@ BOOL ShouldShowManagedConfirmationForHostedDomain(
     return NO;
   }
 
-  // Show the dialog if User Policy is enabled.
-  return policy::IsAnyUserPolicyFeatureEnabled();
+  return YES;
 }
 
 SignedInUserState GetSignedInUserState(
@@ -302,19 +313,21 @@ SignedInUserState GetSignedInUserState(
 }
 
 bool ForceLeavingPrimaryAccountConfirmationDialog(
-    SignedInUserState signed_in_user_state) {
+    SignedInUserState signed_in_user_state,
+    ProfileIOS* profile) {
   switch (signed_in_user_state) {
     case SignedInUserState::kNotSyncingAndReplaceSyncWithSignin:
       return false;
     case SignedInUserState::kManagedAccountClearsDataOnSignout:
     case SignedInUserState::kManagedAccountAndMigratedFromSyncing:
-      if (base::FeatureList::IsEnabled(kSeparateProfilesForManagedAccounts)) {
-        // TODO(crbug.com/375604649): Might need to update this implementation
-        // for pre-existing managed account in the personal profile.
-        return false;
-      } else {
+      if (!AreSeparateProfilesForManagedAccountsEnabled()) {
         return true;
       }
+
+      // Show the dialog only if a managed account is signing out from the
+      // personal profile. (This can only happen for managed accounts that were
+      // already signed in before there was multi-profile support.)
+      return IsPersonalProfile(profile);
   }
   NOTREACHED();
 }
@@ -334,8 +347,11 @@ ActionSheetCoordinator* GetLeavingPrimaryAccountConfirmationDialog(
       identity_manager, signed_in_user_state, account_profile_switch);
   AuthenticationService* authentication_service =
       AuthenticationServiceFactory::GetForProfile(profile);
+  syncer::SyncService* sync_service =
+      SyncServiceFactory::GetForProfile(profile);
   NSString* message = GetActionSheetCoordinatorMessage(
-      authentication_service, signed_in_user_state, account_profile_switch);
+      authentication_service, sync_service, signed_in_user_state,
+      account_profile_switch);
   ActionSheetCoordinator* actionSheetCoordinator =
       [[ActionSheetCoordinator alloc]
           initWithBaseViewController:base_view_controller
@@ -419,9 +435,7 @@ ActionSheetCoordinator* GetLeavingPrimaryAccountConfirmationDialog(
       break;
     }
     case SignedInUserState::kManagedAccountAndMigratedFromSyncing: {
-      if (base::FeatureList::IsEnabled(kIdentityDiscAccountMenu)) {
-        actionSheetCoordinator.alertStyle = UIAlertControllerStyleAlert;
-      }
+      actionSheetCoordinator.alertStyle = UIAlertControllerStyleAlert;
       NSString* const clearFromDeviceTitle =
           l10n_util::GetNSString(IDS_IOS_SIGNOUT_DIALOG_CLEAR_DATA_BUTTON);
       [actionSheetCoordinator

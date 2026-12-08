@@ -12,6 +12,7 @@
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/notreached.h"
@@ -24,8 +25,6 @@
 #include "remoting/host/base/desktop_environment_options.h"
 #include "remoting/host/base/screen_controls.h"
 #include "remoting/host/client_session_control.h"
-#include "remoting/host/desktop_capturer_proxy.h"
-#include "remoting/host/desktop_capturer_wrapper.h"
 #include "remoting/host/desktop_display_info_monitor.h"
 #include "remoting/host/desktop_interaction_strategy.h"
 #include "remoting/host/file_transfer/file_operations.h"
@@ -38,58 +37,18 @@
 #include "remoting/host/webauthn/remote_webauthn_extension_notifier.h"
 #include "remoting/host/webauthn/remote_webauthn_state_change_notifier.h"
 #include "remoting/protocol/desktop_capturer.h"
+#include "remoting/protocol/desktop_capturer_proxy.h"
+#include "remoting/protocol/desktop_capturer_wrapper.h"
+#include "remoting/protocol/mouse_cursor_monitor.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_capture_options.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_capture_types.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_capturer.h"
-#include "third_party/webrtc/modules/desktop_capture/mouse_cursor_monitor.h"
 
 #if BUILDFLAG(IS_WIN)
 #include "remoting/host/win/evaluate_d3d.h"
 #endif
 
-#if defined(REMOTING_USE_X11)
-#include "base/threading/watchdog.h"
-#endif
-
 namespace remoting {
-
-#if defined(REMOTING_USE_X11)
-
-namespace {
-
-// The maximum amount of time we will wait for the IgnoreXServerGrabs() to
-// return before we crash the host.
-constexpr base::TimeDelta kWaitForIgnoreXServerGrabsTimeout = base::Seconds(30);
-
-// Helper class to monitor the call to
-// webrtc::SharedXDisplay::IgnoreXServerGrabs() (on a temporary thread), which
-// has been observed to occasionally hang forever and zombify the host.
-// This class crashes the host if the IgnoreXServerGrabs() call takes too long,
-// so that the ME2ME daemon process can respawn the host.
-// See: crbug.com/1130090
-class IgnoreXServerGrabsWatchdog : public base::Watchdog::Delegate {
- public:
-  IgnoreXServerGrabsWatchdog()
-      : watchdog_(kWaitForIgnoreXServerGrabsTimeout,
-                  "IgnoreXServerGrabs Watchdog",
-                  /*enabled=*/true,
-                  this) {}
-  ~IgnoreXServerGrabsWatchdog() override = default;
-
-  void Arm() { watchdog_.Arm(); }
-
-  void Alarm() override {
-    // Crash the host if IgnoreXServerGrabs() takes too long.
-    NOTREACHED() << "IgnoreXServerGrabs() timed out.";
-  }
-
- private:
-  base::Watchdog watchdog_;
-};
-
-}  // namespace
-
-#endif  // defined(REMOTING_USE_X11)
 
 BasicDesktopEnvironment::~BasicDesktopEnvironment() {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
@@ -132,23 +91,26 @@ DesktopDisplayInfoMonitor* BasicDesktopEnvironment::GetDisplayInfoMonitor() {
         base::BindRepeating(&ClientSessionControl::OnDesktopDisplayChanged,
                             client_session_control_);
 
+    display_info_monitor_ = interaction_strategy_->CreateDisplayInfoMonitor();
     // |video_layout_callback| is bound to |client_session_control_| which is a
     // WeakPtr, but it accepts a VideoLayout proto as the parameter. DDIM needs
     // a callback that accepts a DesktopDisplayInfo& instead.
-    auto converting_callback =
-        base::BindRepeating([](const DesktopDisplayInfo& info) {
-          return info.GetVideoLayoutProto();
-        });
-    DesktopDisplayInfoMonitor::Callback callback =
-        std::move(converting_callback).Then(std::move(video_layout_callback));
-
-    display_info_monitor_ = interaction_strategy_->CreateDisplayInfoMonitor();
+    // Safe to bind raw pointer of `display_info_monitor_`, since the callback
+    // won't be called after `display_info_monitor_` is destroyed.
+    base::RepeatingClosure callback = base::BindRepeating(
+        [](DesktopDisplayInfoMonitor* monitor,
+           VideoLayoutCallback video_layout_callback) {
+          const auto* info = monitor->GetLatestDisplayInfo();
+          DCHECK(info);
+          video_layout_callback.Run(info->GetVideoLayoutProto());
+        },
+        display_info_monitor_.get(), std::move(video_layout_callback));
     display_info_monitor_->AddCallback(std::move(callback));
   }
   return display_info_monitor_.get();
 }
 
-std::unique_ptr<webrtc::MouseCursorMonitor>
+std::unique_ptr<protocol::MouseCursorMonitor>
 BasicDesktopEnvironment::CreateMouseCursorMonitor() {
   return interaction_strategy_->CreateMouseCursorMonitor();
 }
@@ -211,14 +173,7 @@ BasicDesktopEnvironment::BasicDesktopEnvironment(
       client_session_control_(client_session_control),
       options_(options) {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
-#if defined(REMOTING_USE_X11)
-  // TODO(yuweih): The watchdog is just to test the hypothesis.
-  // The IgnoreXServerGrabs() call should probably be moved to whichever
-  // thread that created desktop_capture_options().x_display().
-  IgnoreXServerGrabsWatchdog watchdog;
-  watchdog.Arm();
-  desktop_capture_options().x_display()->IgnoreXServerGrabs();
-#elif BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN)
   // Check whether D3D is available as long as the DirectX capturer wasn't
   // explicitly disabled. This check is necessary because the network process
   // runs in Session 0 and cannot check whether D3D is available or not so the

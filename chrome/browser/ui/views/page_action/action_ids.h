@@ -6,19 +6,51 @@
 #define CHROME_BROWSER_UI_VIEWS_PAGE_ACTION_ACTION_IDS_H_
 
 #include <array>
-#include <map>
 
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 
 namespace page_actions {
 
 // All ActionIds associated with a page action.
-inline constexpr std::array<actions::ActionId, 4> kActionIds = {
+// For now, the order of the page actions will be based on their position in
+// the array.
+inline constexpr auto kActionIds = std::to_array<actions::ActionId>({
+    kActionAiMode,
     kActionSidePanelShowLensOverlayResults,
+    kActionLensOverlayHomework,
     kActionShowTranslate,
+    kActionIndigo,
     kActionShowMemorySaverChip,
+    kActionShowJsOptimizationsIcon,
+    kActionRecordReplay,
     kActionShowIntentPicker,
-};
+    kActionSidePanelShowReadAnything,
+    kActionZoomNormal,
+    kActionOffersAndRewardsForPage,
+    kActionShowFileSystemAccess,
+    kActionInstallPwa,
+    kActionCommercePriceInsights,
+    kActionCommerceDiscounts,
+    kActionShowPasswordsBubbleOrPage,
+    kActionShowCollaborationRecentActivity,
+    kActionAutofillMandatoryReauth,
+    kActionFind,
+    kActionShowCookieControls,
+    kActionShowAddressesBubbleOrPage,
+    kActionVirtualCardEnroll,
+    kActionFilledCardInformation,
+    kActionShowPaymentsBubbleOrPage,
+    kActionSidePanelShowContextualTasks,
+    kActionBookmarkThisTab,
+});
+
+static_assert(kActionIds[0] == kActionAiMode,
+              "kActionAiMode must be the first entry in kActionIds to ensure "
+              "it's the left-most page action");
+static_assert(
+    kActionIds.back() == kActionBookmarkThisTab,
+    "kActionBookmarkThisTab must be the last entry in kActionIds to ensure "
+    "it's the right-most page action");
 
 }  // namespace page_actions
 

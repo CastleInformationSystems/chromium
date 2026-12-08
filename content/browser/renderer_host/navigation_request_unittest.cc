@@ -11,15 +11,20 @@
 #include "base/containers/flat_map.h"
 #include "base/functional/bind.h"
 #include "base/i18n/number_formatting.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
+#include "content/browser/renderer_host/navigation_throttle_runner.h"
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/browser/origin_trials_controller_delegate.h"
+#include "content/public/browser/process_selection_user_data.h"
 #include "content/public/browser/ssl_status.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/url_constants.h"
+#include "content/public/test/mock_web_contents_observer.h"
 #include "content/public/test/test_browser_context.h"
 #include "content/public/test/test_navigation_throttle.h"
 #include "content/test/fenced_frame_test_utils.h"
@@ -27,17 +32,38 @@
 #include "content/test/test_content_browser_client.h"
 #include "content/test/test_render_frame_host.h"
 #include "content/test/test_web_contents.h"
+#include "net/base/features.h"
 #include "net/ssl/ssl_connection_status_flags.h"
 #include "services/network/public/cpp/content_security_policy/content_security_policy.h"
 #include "services/network/public/cpp/features.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/navigation/navigation_params.h"
+#include "third_party/blink/public/common/navigation/navigation_params_mojom_traits.h"
 #include "third_party/blink/public/common/origin_trials/scoped_test_origin_trial_policy.h"
 #include "third_party/blink/public/common/runtime_feature_state/runtime_feature_state_context.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom.h"
 
 namespace content {
+
+namespace {
+
+// A simple ProcessSelectionUserData::Data implementation for testing.
+class ProcessSelectionTestData
+    : public ProcessSelectionUserData::Data<ProcessSelectionTestData> {
+ public:
+  explicit ProcessSelectionTestData(int value) : value_(value) {}
+  int value() const { return value_; }
+
+ private:
+  friend ProcessSelectionUserData::Data<ProcessSelectionTestData>;
+  PROCESS_SELECTION_USER_DATA_KEY_DECL();
+  int value_;
+};
+
+PROCESS_SELECTION_USER_DATA_KEY_IMPL(ProcessSelectionTestData);
+
+}  // namespace
 
 class NavigationRequestTest : public RenderViewHostImplTestHarness {
  public:
@@ -123,6 +149,7 @@ class NavigationRequestTest : public RenderViewHostImplTestHarness {
         base::BindOnce(&NavigationRequestTest::UpdateThrottleCheckResult,
                        base::Unretained(this)));
 
+    GetNavigationRequest()->ComputePoliciesToCommit();
     GetNavigationRequest()->WillCommitWithoutUrlLoader();
   }
 
@@ -161,8 +188,8 @@ class NavigationRequestTest : public RenderViewHostImplTestHarness {
   // synchronously return |result| on checks by default.
   TestNavigationThrottle* CreateTestNavigationThrottle(
       NavigationThrottle::ThrottleCheckResult result) {
-    TestNavigationThrottle* test_throttle =
-        new TestNavigationThrottle(GetNavigationRequest());
+    TestNavigationThrottle* test_throttle = new TestNavigationThrottle(
+        *GetNavigationRequest()->GetNavigationThrottleRegistryForTesting());
     test_throttle->SetResponseForAllMethods(TestNavigationThrottle::SYNCHRONOUS,
                                             result);
     GetNavigationRequest()->RegisterThrottleForTesting(
@@ -570,8 +597,8 @@ class GetRenderFrameHostOnFailureNavigationThrottle
     : public NavigationThrottle {
  public:
   explicit GetRenderFrameHostOnFailureNavigationThrottle(
-      NavigationHandle* handle)
-      : NavigationThrottle(handle) {}
+      NavigationThrottleRegistry& registry)
+      : NavigationThrottle(registry) {}
 
   GetRenderFrameHostOnFailureNavigationThrottle(
       const GetRenderFrameHostOnFailureNavigationThrottle&) = delete;
@@ -591,13 +618,11 @@ class GetRenderFrameHostOnFailureNavigationThrottle
 };
 
 class ThrottleTestContentBrowserClient : public ContentBrowserClient {
-  std::vector<std::unique_ptr<NavigationThrottle>> CreateThrottlesForNavigation(
-      NavigationHandle* navigation_handle) override {
-    std::vector<std::unique_ptr<NavigationThrottle>> throttle;
-    throttle.push_back(
+  void CreateThrottlesForNavigation(
+      NavigationThrottleRegistry& registry) override {
+    registry.AddThrottle(
         std::make_unique<GetRenderFrameHostOnFailureNavigationThrottle>(
-            navigation_handle));
-    return throttle;
+            registry));
   }
 };
 
@@ -623,9 +648,11 @@ TEST_F(NavigationRequestTest, WillFailRequestCanAccessRenderFrameHost) {
       NavigationRequest::WILL_FAIL_REQUEST,
       NavigationRequest::From(navigation->GetNavigationHandle())->state());
   EXPECT_TRUE(navigation->GetNavigationHandle()->GetRenderFrameHost());
-  NavigationRequest::From(navigation->GetNavigationHandle())
-      ->GetNavigationThrottleRunnerForTesting()
-      ->CallResumeForTesting();
+  auto* registry = NavigationRequest::From(navigation->GetNavigationHandle())
+                       ->GetNavigationThrottleRegistryForTesting();
+  ASSERT_EQ(1u, registry->GetDeferringThrottles().size());
+  registry->ResumeProcessingNavigationEvent(
+      *registry->GetDeferringThrottles().cbegin());
   EXPECT_TRUE(navigation->GetNavigationHandle()->GetRenderFrameHost());
 
   SetBrowserClientForTesting(old_browser_client);
@@ -728,6 +755,27 @@ TEST_F(NavigationRequestTest, NoDnsAliases) {
   EXPECT_TRUE(navigation->GetNavigationHandle()->GetDnsAliases().empty());
 }
 
+TEST_F(NavigationRequestTest, ProcessSelectionUserDataIsAvailableFromUrlInfo) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      features::kProcessSelectionDeferringConditions);
+
+  NavigationRequest* request =
+      main_test_rfh()->frame_tree_node()->navigation_request();
+  ProcessSelectionUserData& user_data = request->GetProcessSelectionUserData();
+  user_data.SetUserData(ProcessSelectionTestData::UserDataKey(),
+                        std::make_unique<ProcessSelectionTestData>(42));
+
+  UrlInfo url_info = request->GetUrlInfo();
+  ASSERT_TRUE(url_info.process_selection_user_data);
+
+  const ProcessSelectionTestData* retrieved_data_from_url_info =
+      ProcessSelectionTestData::FromProcessSelectionUserData(
+          url_info.process_selection_user_data);
+  ASSERT_TRUE(retrieved_data_from_url_info);
+  EXPECT_EQ(42, retrieved_data_from_url_info->value());
+}
+
 TEST_F(NavigationRequestTest, StorageKeyToCommit) {
   TestRenderFrameHost* child_document = static_cast<TestRenderFrameHost*>(
       content::RenderFrameHostTester::For(main_rfh())->AppendChild(""));
@@ -753,139 +801,6 @@ TEST_F(NavigationRequestTest, StorageKeyToCommit) {
                 url::Origin::Create(kUrl),
                 child_document->GetPage().credentialless_iframes_nonce()),
             child_document->GetStorageKey());
-}
-
-// Test that the StorageKey's value is correctly affected by the
-// RuntimeFeatureStateContext.
-TEST_F(NavigationRequestTest, RuntimeFeatureStateStorageKey) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  // Because the StorageKey's (and Storage Partitioning's) usage of
-  // RuntimeFeatureState is only meant to disable partitioning (i.e.:
-  // first-party only), we need the make sure the net::features is always
-  // enabled.
-  scoped_feature_list.InitAndEnableFeature(
-      net::features::kThirdPartyStoragePartitioning);
-
-  // This lambda performs the navigation and compares the commit_params'
-  // StorageKey against the passed in one. If `disable_sp` is true then it will
-  // also enable the deprecation trial feature in the RFSC. It returns
-  // the new TestRenderFrameHost* to the navigated frame.
-  auto NavigateAndCompareKeys =
-      [](NavigationSimulator* navigation, const blink::StorageKey& key,
-         bool disable_sp = false) -> TestRenderFrameHost* {
-    navigation->Start();
-
-    NavigationRequest* request =
-        NavigationRequest::From(navigation->GetNavigationHandle());
-
-    if (disable_sp) {
-      request->GetMutableRuntimeFeatureStateContext()
-          .SetDisableThirdPartyStoragePartitioning3Enabled(true);
-    }
-
-    navigation->ReadyToCommit();
-
-    EXPECT_EQ(key, request->commit_params().storage_key);
-
-    navigation->Commit();
-    return static_cast<TestRenderFrameHost*>(
-        navigation->GetFinalRenderFrameHost());
-  };
-
-  // Throughout the test we'll be creating a frame tree with a main frame, a
-  // child frame, and a grandchild frame.
-  GURL main_url("https://main.com");
-  GURL b_url("https://b.com");
-  GURL c_url("https://c.com");
-
-  url::Origin main_origin = url::Origin::Create(main_url);
-  url::Origin b_origin = url::Origin::Create(b_url);
-  url::Origin c_origin = url::Origin::Create(c_url);
-
-  // Begin by testing with Storage Partitioning enabled.
-
-  auto main_navigation =
-      NavigationSimulatorImpl::CreateBrowserInitiated(main_url, contents());
-
-  // By definition the main frame's StorageKey will always be first party
-  blink::StorageKey main_frame_key =
-      blink::StorageKey::CreateFirstParty(main_origin);
-
-  NavigateAndCompareKeys(main_navigation.get(), main_frame_key);
-
-  TestRenderFrameHost* child_frame = static_cast<TestRenderFrameHost*>(
-      content::RenderFrameHostTester::For(main_rfh())->AppendChild("child"));
-
-  auto child_navigation =
-      NavigationSimulatorImpl::CreateRendererInitiated(b_url, child_frame);
-
-  // The child and grandchild should both be third-party keys.
-  blink::StorageKey child_frame_key =
-      blink::StorageKey::Create(b_origin, net::SchemefulSite(main_origin),
-                                blink::mojom::AncestorChainBit::kCrossSite);
-
-  child_frame = NavigateAndCompareKeys(child_navigation.get(), child_frame_key);
-
-  TestRenderFrameHost* grandchild_frame =
-      child_frame->AppendChild("grandchild");
-
-  auto grandchild_navigation =
-      NavigationSimulatorImpl::CreateRendererInitiated(c_url, grandchild_frame);
-
-  blink::StorageKey grandchild_frame_key =
-      blink::StorageKey::Create(c_origin, net::SchemefulSite(main_origin),
-                                blink::mojom::AncestorChainBit::kCrossSite);
-  grandchild_frame =
-      NavigateAndCompareKeys(grandchild_navigation.get(), grandchild_frame_key);
-
-  // Only the RuntimeFeatureStateContext in the main frame's matters. So
-  // disabling Storage Partitioning in the child_frame shouldn't affect the
-  // child's or the grandchild's StorageKey.
-  child_navigation =
-      NavigationSimulatorImpl::CreateRendererInitiated(b_url, child_frame);
-
-  child_frame = NavigateAndCompareKeys(child_navigation.get(), child_frame_key,
-                                       /*disable_sp=*/true);
-
-  grandchild_frame = child_frame->AppendChild("grandchild");
-
-  grandchild_navigation =
-      NavigationSimulatorImpl::CreateRendererInitiated(c_url, grandchild_frame);
-
-  grandchild_frame =
-      NavigateAndCompareKeys(grandchild_navigation.get(), grandchild_frame_key);
-
-  // Disabling Storage Partitioning on the main frame should cause the child's
-  // and grandchild's StorageKey to be first-party.
-  main_navigation =
-      NavigationSimulatorImpl::CreateBrowserInitiated(main_url, contents());
-
-  NavigateAndCompareKeys(main_navigation.get(), main_frame_key,
-                         /*disable_sp=*/true);
-
-  child_frame = static_cast<TestRenderFrameHost*>(
-      content::RenderFrameHostTester::For(main_rfh())->AppendChild("child"));
-
-  child_navigation =
-      NavigationSimulatorImpl::CreateRendererInitiated(b_url, child_frame);
-
-  // The child and grandchild should both be first-party keys.
-  blink::StorageKey child_frame_key_1p =
-      blink::StorageKey::CreateFirstParty(b_origin);
-
-  child_frame =
-      NavigateAndCompareKeys(child_navigation.get(), child_frame_key_1p);
-
-  grandchild_frame = child_frame->AppendChild("grandchild");
-
-  blink::StorageKey grandchild_frame_key_1p =
-      blink::StorageKey::CreateFirstParty(c_origin);
-
-  grandchild_navigation =
-      NavigationSimulatorImpl::CreateRendererInitiated(c_url, grandchild_frame);
-
-  grandchild_frame = NavigateAndCompareKeys(grandchild_navigation.get(),
-                                            grandchild_frame_key_1p);
 }
 
 TEST_F(NavigationRequestTest,
@@ -925,6 +840,106 @@ TEST_F(NavigationRequestTest, UpdatePrivateNetworkRequestPolicy) {
       NavigationRequest::From(navigation->GetNavigationHandle());
   EXPECT_FALSE(request->GetSocketAddress().address().IsValid());
   navigation->Commit();
+}
+
+// Test to ensure that the SanitizeRedirectsForCommit method correctly removes
+// the query parameters parts of the URL that can contain sensitive information.
+TEST_F(NavigationRequestTest, SanitizeRedirectsForCommit) {
+  const GURL start_url("https://a.com?param=1");
+  const GURL url_2("https://b.com?param=2#foo");
+  const GURL url_3("https://c.com?param=3");
+  const GURL final_url("https://d.com?param=4");
+  std::unique_ptr<NavigationSimulator> navigation =
+      NavigationSimulator::CreateRendererInitiated(start_url, main_test_rfh());
+  navigation->Start();
+  navigation->Redirect(url_2);
+  navigation->Redirect(url_3);
+  navigation->Redirect(final_url);
+
+  NavigationRequest* request =
+      NavigationRequest::From(navigation->GetNavigationHandle());
+  auto commit_params = request->commit_params().Clone();
+  request->SanitizeRedirectsForCommit(commit_params);
+
+  // redirect_infos contains entries for B, C, and D, but not the starting URL.
+  // Ensure that the full URL for D is preserved.
+  EXPECT_EQ(3, commit_params->redirect_infos.size());
+  EXPECT_EQ(GURL("https://b.com"), commit_params->redirect_infos[0].new_url);
+  EXPECT_EQ(GURL("https://c.com"), commit_params->redirect_infos[1].new_url);
+  EXPECT_EQ(final_url, commit_params->redirect_infos[2].new_url);
+
+  // In contrast, redirects contains A, B, and C (i.e., the starting URL but not
+  // the final URL).
+  EXPECT_EQ(3, commit_params->redirects.size());
+  EXPECT_EQ(GURL("https://a.com"), commit_params->redirects[0]);
+  EXPECT_EQ(GURL("https://b.com"), commit_params->redirects[1]);
+  EXPECT_EQ(GURL("https://c.com"), commit_params->redirects[2]);
+}
+
+// Test to ensure that SanitizeRedirectsForCommit is called when a navigation
+// fails and commits an error page.
+TEST_F(NavigationRequestTest, SanitizeRedirectsForCommitErrorPage) {
+  const GURL start_url("https://a.com?param=1");
+  const GURL url_2("https://b.com?param=2#foo");
+  const GURL final_url("https://d.com?param=4");
+
+  std::unique_ptr<NavigationSimulator> navigation =
+      NavigationSimulator::CreateRendererInitiated(start_url, main_test_rfh());
+  navigation->Start();
+  navigation->Redirect(url_2);
+  navigation->Redirect(final_url);
+  navigation->Fail(net::ERR_CONNECTION_RESET);
+
+  NavigationRequest* request =
+      NavigationRequest::From(navigation->GetNavigationHandle());
+
+  // We expect the redirects in the NavigationRequest's commit_params_ to be
+  // sanitized.
+  const auto& commit_params = request->commit_params();
+
+  // redirects contains entries for A and B.
+  EXPECT_EQ(2u, commit_params.redirects.size());
+  EXPECT_EQ(GURL("https://a.com"), commit_params.redirects[0]);
+  EXPECT_EQ(GURL("https://b.com"), commit_params.redirects[1]);
+
+  // redirect_infos contains entries for B and D.
+  // The last entry (D) should NOT be sanitized.
+  EXPECT_EQ(2u, commit_params.redirect_infos.size());
+  EXPECT_EQ(GURL("https://b.com"), commit_params.redirect_infos[0].new_url);
+  EXPECT_EQ(final_url, commit_params.redirect_infos[1].new_url);
+}
+
+TEST_F(NavigationRequestTest, AbortsDeletedNavigationInProgress) {
+  const GURL kUrl1 = GURL("http://a.com");
+  std::unique_ptr<NavigationSimulator> navigation =
+      NavigationSimulatorImpl::CreateRendererInitiated(kUrl1, main_rfh());
+  navigation->Start();
+
+  testing::NiceMock<MockWebContentsObserver> failed_observer(web_contents());
+  EXPECT_CALL(failed_observer, DidFinishNavigation(testing::_))
+      .WillOnce([](NavigationHandle* navigation_handle) {
+        EXPECT_EQ(navigation_handle->GetNetErrorCode(),
+                  net::Error::ERR_ABORTED);
+      });
+  DeleteContents();
+}
+
+TEST_F(NavigationRequestTest, AbortsDeletedNavigationInProgressWithRedirect) {
+  const GURL kUrl1 = GURL("http://a.com");
+  const GURL kUrl2 = GURL("http://b.com");
+
+  std::unique_ptr<NavigationSimulator> navigation =
+      NavigationSimulatorImpl::CreateRendererInitiated(kUrl1, main_rfh());
+  navigation->Start();
+  navigation->Redirect(kUrl2);
+
+  testing::NiceMock<MockWebContentsObserver> failed_observer(web_contents());
+  EXPECT_CALL(failed_observer, DidFinishNavigation(testing::_))
+      .WillOnce([](NavigationHandle* navigation_handle) {
+        EXPECT_EQ(navigation_handle->GetNetErrorCode(),
+                  net::Error::ERR_ABORTED);
+      });
+  DeleteContents();
 }
 
 // Test that the required CSP of every frame is computed/inherited correctly and
@@ -1190,7 +1205,6 @@ class PersistentOriginTrialNavigationRequestTest
  public:
   PersistentOriginTrialNavigationRequestTest()
       : delegate_mock_(std::make_unique<OriginTrialsControllerDelegateMock>()) {
-
   }
   ~PersistentOriginTrialNavigationRequestTest() override = default;
 
@@ -1257,9 +1271,9 @@ class ResponseBodyNavigationThrottle : public NavigationThrottle {
  public:
   using ResponseBodyCallback = base::OnceCallback<void(const std::string&)>;
 
-  ResponseBodyNavigationThrottle(NavigationHandle* handle,
+  ResponseBodyNavigationThrottle(NavigationThrottleRegistry& registry,
                                  ResponseBodyCallback callback)
-      : NavigationThrottle(handle), callback_(std::move(callback)) {}
+      : NavigationThrottle(registry), callback_(std::move(callback)) {}
   ResponseBodyNavigationThrottle(const ResponseBodyNavigationThrottle&) =
       delete;
   ResponseBodyNavigationThrottle& operator=(
@@ -1281,8 +1295,8 @@ class ResponseBodyNavigationThrottle : public NavigationThrottle {
   void OnResponseBodyReady(const std::string& response_body) {
     std::move(callback_).Run(response_body);
     NavigationRequest::From(navigation_handle())
-        ->GetNavigationThrottleRunnerForTesting()
-        ->CallResumeForTesting();
+        ->GetNavigationThrottleRegistryForTesting()
+        ->ResumeProcessingNavigationEvent(this);
   }
 
   ResponseBodyCallback callback_;
@@ -1300,12 +1314,12 @@ class NavigationRequestResponseBodyTest : public NavigationRequestTest {
     navigation->Start();
     // It is safe to use base::Unretained as the NavigationThrottle will not be
     // destroyed before the callback is called.
+    auto& registry = navigation->GetNavigationThrottleRegistry();
     auto throttle = std::make_unique<ResponseBodyNavigationThrottle>(
-        navigation->GetNavigationHandle(),
+        registry,
         base::BindOnce(&NavigationRequestResponseBodyTest::UpdateResponseBody,
                        base::Unretained(this)));
-    navigation->GetNavigationHandle()->RegisterThrottleForTesting(
-        std::move(throttle));
+    registry.AddThrottle(std::move(throttle));
     return navigation;
   }
 
@@ -1410,19 +1424,6 @@ TEST_F(NavigationRequestResponseBodyTest, PipeClosed) {
       NavigationRequest::From(navigation->GetNavigationHandle())->state());
   EXPECT_TRUE(was_callback_called());
   EXPECT_EQ(std::string(), response_body());
-}
-
-TEST_F(NavigationRequestTest, ViewTransitionForceEnablesPageSwap) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({blink::features::kViewTransitionOnNavigation},
-                                {});
-
-  GURL main_url = GURL("https://main.com");
-  auto main_navigation =
-      NavigationSimulatorImpl::CreateBrowserInitiated(main_url, contents());
-  main_navigation->Start();
-  ASSERT_TRUE(
-      main_navigation->GetNavigationHandle()->ShouldDispatchPageSwapEvent());
 }
 
 }  // namespace content

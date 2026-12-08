@@ -7,13 +7,14 @@
 #include <optional>
 #include <string>
 
-#include "ash/public/cpp/style/color_provider.h"
 #include "ash/style/ash_color_id.h"
 #include "ash/style/typography.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ash/policy/dlp/dialogs/files_policy_dialog.h"
 #include "chrome/browser/ash/policy/dlp/dialogs/files_policy_dialog_utils.h"
 #include "chrome/browser/ash/policy/dlp/files_policy_string_util.h"
@@ -51,7 +52,7 @@ std::u16string GetDestinationURL(DlpFileDestination destination) {
   DCHECK(destination.url()->is_valid());
   GURL gurl = *destination.url();
   if (gurl.has_host()) {
-    return base::UTF8ToUTF16(gurl.host());
+    return base::UTF8ToUTF16(gurl.GetHost());
   }
   return base::UTF8ToUTF16(gurl.spec());
 }
@@ -319,9 +320,7 @@ void FilesPolicyWarnDialog::MaybeAddJustificationPanel() {
   justification_field_label->SetFontList(
       ash::TypographyProvider::Get()->ResolveTypographyToken(
           ash::TypographyToken::kCrosLabel1));
-  justification_field_label->SetEnabledColor(
-      ash::ColorProvider::Get()->GetContentLayerColor(
-          ash::ColorProvider::ContentLayerType::kTextColorPrimary));
+  justification_field_label->SetEnabledColor(cros_tokens::kTextColorPrimary);
 
   // Setting a themed rounded background does not work for text areas. As a
   // workaround we set it for an external container and set the text area
@@ -331,7 +330,7 @@ void FilesPolicyWarnDialog::MaybeAddJustificationPanel() {
   justification_field_container->SetLayoutManager(
       std::make_unique<views::FillLayout>());
   justification_field_container->SetBackground(
-      views::CreateThemedRoundedRectBackground(
+      views::CreateRoundedRectBackground(
           ash::kColorAshControlBackgroundColorInactive, 8, 0));
 
   justification_field_ = justification_field_container->AddChildView(

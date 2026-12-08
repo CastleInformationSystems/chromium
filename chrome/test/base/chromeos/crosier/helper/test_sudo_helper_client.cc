@@ -15,6 +15,7 @@
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_file.h"
@@ -71,7 +72,7 @@ TestSudoHelperClient::~TestSudoHelperClient() {
 bool TestSudoHelperClient::WaitForServer(base::TimeDelta max_wait) {
   base::ElapsedTimer elapsed;
 
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set(kKeyMethod, kMethodRunCommand);
   dict.Set(kKeyCommand, "true");
 
@@ -100,7 +101,7 @@ TestSudoHelperClient::Result TestSudoHelperClient::RunCommand(
   // expected in this testing context.
   base::ScopedAllowBlockingForTesting allow_blocking;
 
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set(kKeyMethod, kMethodRunCommand);
   dict.Set(kKeyCommand, command);
 
@@ -116,11 +117,16 @@ TestSudoHelperClient::Result TestSudoHelperClient::StartSessionManager(
 
   session_manager_stopped_callback_ = std::move(stopped_callback);
 
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set(kKeyMethod, kMethodStartSessionManager);
 
   base::ScopedFD sock;
   Result result = SendDictAndGetResult(dict, &sock);
+
+  // If session_manager failed to start, we should not start the watcher thread.
+  if (result.return_code != 0) {
+    return result;
+  }
 
   session_manager_watcher_thread_ =
       std::make_unique<base::Thread>("SessionManagerWatcherThread");
@@ -141,7 +147,7 @@ TestSudoHelperClient::Result TestSudoHelperClient::StopSessionManager() {
   CHECK(session_manager_watcher_thread_)
       << "Unsupported because session manager is not started from this client.";
 
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set(kKeyMethod, kMethodStopSessionManager);
 
   return SendDictAndGetResult(dict);
@@ -167,7 +173,8 @@ base::ScopedFD TestSudoHelperClient::ConnectToServer(
 
   struct sockaddr_un addr = {0};
   addr.sun_family = AF_UNIX;
-  strncpy(addr.sun_path, server_path_.c_str(), sizeof(sockaddr_un::sun_path));
+  UNSAFE_TODO(strncpy(addr.sun_path, server_path_.c_str(),
+                      sizeof(sockaddr_un::sun_path)));
 
   socklen_t addr_len =
       offsetof(struct sockaddr_un, sun_path) + server_path_.size();
@@ -179,7 +186,7 @@ base::ScopedFD TestSudoHelperClient::ConnectToServer(
 }
 
 TestSudoHelperClient::Result TestSudoHelperClient::SendDictAndGetResult(
-    const base::Value::Dict& dict,
+    const base::DictValue& dict,
     base::ScopedFD* out_sock,
     bool fatal_on_connection_error) {
   Result result;

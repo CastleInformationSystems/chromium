@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.back_press;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.os.Build.VERSION;
 import android.os.Build.VERSION_CODES;
 import android.util.Pair;
@@ -14,22 +16,31 @@ import org.chromium.base.Callback;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.lifetime.Destroyable;
 import org.chromium.base.metrics.RecordHistogram;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.NullableObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tab.TabAssociatedApp;
 import org.chromium.chrome.browser.ui.native_page.NativePage;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
+import org.chromium.components.browser_ui.widget.gesture.OnSystemNavigationObserver;
 import org.chromium.content_public.browser.WebContents;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.util.function.Predicate;
 
 /**
  * The back press handler as the final step of back press handling. This is always enabled in order
  * to manually minimize app and close tab if necessary.
  */
-public class MinimizeAppAndCloseTabBackPressHandler implements BackPressHandler, Destroyable {
+@NullMarked
+public class MinimizeAppAndCloseTabBackPressHandler
+        implements BackPressHandler, OnSystemNavigationObserver, Destroyable {
     static final String HISTOGRAM = "Android.BackPress.MinimizeAppAndCloseTab";
+    static final String HISTOGRAM_TAB_CLOSURE = "Android.BackPress.TabClosureType";
     static final String HISTOGRAM_CUSTOM_TAB_SAME_TASK =
             "Android.BackPress.MinimizeAppAndCloseTab.CustomTab.SameTask";
     static final String HISTOGRAM_CUSTOM_TAB_SEPARATE_TASK =
@@ -37,19 +48,21 @@ public class MinimizeAppAndCloseTabBackPressHandler implements BackPressHandler,
 
     // A conditionally enabled supplier, whose value is false only when minimizing app without
     // closing tabs in the 'system back' arm.
-    private final ObservableSupplierImpl<Boolean> mSystemBackPressSupplier =
-            new ObservableSupplierImpl<>();
+    private final SettableNonNullObservableSupplier<Boolean> mSystemBackPressSupplier =
+            ObservableSuppliers.createNonNull(false);
 
     // An always-enabled supplier since this handler is the final step of back press handling.
-    private final ObservableSupplierImpl<Boolean> mNonSystemBackPressSupplier =
-            new ObservableSupplierImpl<>();
+    private final NonNullObservableSupplier<Boolean> mNonSystemBackPressSupplier =
+            ObservableSuppliers.alwaysTrue();
     private final Predicate<Tab> mBackShouldCloseTab;
-    private final Callback<Tab> mSendToBackground;
-    private final Callback<Tab> mOnTabChanged = this::onTabChanged;
-    private final ObservableSupplier<Tab> mActivityTabSupplier;
+    private final Predicate<Tab> mMinimizationShouldCloseTab;
+    private final Callback<@Nullable Tab> mSendToBackground;
+    private final Callback<Tab> mCloseTabUponMinimization;
+    private final Callback<@Nullable Tab> mOnTabChanged = this::onTabChanged;
+    private final NullableObservableSupplier<Tab> mActivityTabSupplier;
     private final boolean mUseSystemBack;
 
-    private static Integer sVersionForTesting;
+    private static @Nullable Integer sVersionForTesting;
 
     @IntDef({
         MinimizeAppAndCloseTabType.MINIMIZE_APP,
@@ -64,8 +77,35 @@ public class MinimizeAppAndCloseTabBackPressHandler implements BackPressHandler,
         int NUM_TYPES = 3;
     }
 
+    // These values are persisted to logs. Entries should not be renumbered and numeric values
+    // should never be reused.
+    // LINT.IfChange(TabClosureType)
+    @IntDef({
+        TabClosureType.WITHOUT_MINIMIZATION,
+        TabClosureType.CHROME_MINIMIZATION,
+        TabClosureType.OS_MINIMIZATION,
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface TabClosureType {
+        int WITHOUT_MINIMIZATION = 0;
+        int CHROME_MINIMIZATION = 1;
+        int OS_MINIMIZATION = 2;
+        int NUM_ENTRIES = 3;
+    }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/android/enums.xml:BackPressTabCloseType)
+
+    /** Whether the feature of closing tab during minimization is supported. */
+    public static boolean supportCloseTabUponMinimization() {
+        boolean isAtLeastB =
+                (sVersionForTesting == null ? VERSION.SDK_INT : sVersionForTesting)
+                        >= VERSION_CODES.BAKLAVA;
+        return isAtLeastB;
+    }
+
     /**
      * Record metrics of how back press is finally consumed by the app.
+     *
      * @param type The action we do when back press is consumed.
      */
     public static void record(@MinimizeAppAndCloseTabType int type) {
@@ -88,22 +128,36 @@ public class MinimizeAppAndCloseTabBackPressHandler implements BackPressHandler,
     }
 
     /**
+     * This method records when the tab is closed by the back press.
+     *
+     * @param type The type of the scenario in which the tab is closed.
+     */
+    private static void recordTabClosureType(@TabClosureType int type) {
+        RecordHistogram.recordEnumeratedHistogram(
+                HISTOGRAM_TAB_CLOSURE, type, TabClosureType.NUM_ENTRIES);
+    }
+
+    /**
      * @param activityTabSupplier Supplier giving the current interact-able tab.
-     * @param backShouldCloseTab Test whether the current tab should be closed on back press.
+     * @param backShouldCloseTab Test whether the back press should be intercepted to close tab.
+     * @param minimizationShouldCloseTab Test whether the tab should be closed during minimization.
+     * @param closeTabUponMinimization Callback triggered during minimization to close tab.
      * @param sendToBackground Callback when app should be sent to background on back press.
-     * @param callbackOnBackPress Callback when back press is handled.
      */
     public MinimizeAppAndCloseTabBackPressHandler(
-            ObservableSupplier<Tab> activityTabSupplier,
+            NullableObservableSupplier<Tab> activityTabSupplier,
             Predicate<Tab> backShouldCloseTab,
-            Callback<Tab> sendToBackground) {
+            Predicate<Tab> minimizationShouldCloseTab,
+            Callback<Tab> closeTabUponMinimization,
+            Callback<@Nullable Tab> sendToBackground) {
         mBackShouldCloseTab = backShouldCloseTab;
+        mMinimizationShouldCloseTab = minimizationShouldCloseTab;
+        mCloseTabUponMinimization = closeTabUponMinimization;
         mSendToBackground = sendToBackground;
         mActivityTabSupplier = activityTabSupplier;
         mUseSystemBack = shouldUseSystemBack();
-        mNonSystemBackPressSupplier.set(true);
 
-        mActivityTabSupplier.addObserver(mOnTabChanged);
+        mActivityTabSupplier.addSyncObserverAndPostIfNonNull(mOnTabChanged);
         // Init system back arm, using the current tab to determine whether back press should be
         // handled.
         onTabChanged(mActivityTabSupplier.get());
@@ -129,17 +183,22 @@ public class MinimizeAppAndCloseTabBackPressHandler implements BackPressHandler,
             }
         }
 
+        if (supportCloseTabUponMinimization()) assert !minimizeApp : "Should be minimized by OS";
+
         if (minimizeApp) {
             record(
                     shouldCloseTab
                             ? MinimizeAppAndCloseTabType.MINIMIZE_APP_AND_CLOSE_TAB
                             : MinimizeAppAndCloseTabType.MINIMIZE_APP);
+            if (shouldCloseTab) recordTabClosureType(TabClosureType.CHROME_MINIMIZATION);
             // If system back is enabled, we should let system handle the back press when
             // no tab is about to be closed.
             assert shouldCloseTab || !mUseSystemBack;
             mSendToBackground.onResult(shouldCloseTab ? currentTab : null);
         } else { // shouldCloseTab is always true if minimizeApp is false.
+            assumeNonNull(currentTab);
             record(MinimizeAppAndCloseTabType.CLOSE_TAB);
+            recordTabClosureType(TabClosureType.WITHOUT_MINIMIZATION);
             WebContents webContents = currentTab.getWebContents();
             if (webContents != null) webContents.dispatchBeforeUnload(false);
         }
@@ -147,13 +206,25 @@ public class MinimizeAppAndCloseTabBackPressHandler implements BackPressHandler,
         return BackPressResult.SUCCESS;
     }
 
-    private Pair<Boolean, Boolean> determineBackPressAction(Tab currentTab) {
+    @Override
+    public void onSystemNavigation() {
+        Tab currentTab = mActivityTabSupplier.get();
+        if (currentTab != null && mMinimizationShouldCloseTab.test(currentTab)) {
+            mCloseTabUponMinimization.onResult(currentTab);
+            recordTabClosureType(TabClosureType.OS_MINIMIZATION);
+        }
+    }
+
+    @Override
+    public boolean invokeBackActionOnEscape() {
+        return false;
+    }
+
+    private Pair<Boolean, Boolean> determineBackPressAction(@Nullable Tab currentTab) {
         boolean minimizeApp;
         boolean shouldCloseTab;
 
         if (currentTab == null) {
-            assert !mUseSystemBack
-                    : "Should be disabled when there is no valid tab and back press is consumed.";
             minimizeApp = true;
             shouldCloseTab = false;
         } else {
@@ -161,16 +232,15 @@ public class MinimizeAppAndCloseTabBackPressHandler implements BackPressHandler,
 
             // Minimize the app if either:
             // - we decided not to close the tab
-            // - we decided to close the tab, but it was opened by an external app, so we will go
-            //   exit Chrome on top of closing the tab
-            minimizeApp = !shouldCloseTab || TabAssociatedApp.isOpenedFromExternalApp(currentTab);
+            // - we decided to close the tab, but this can be closed during minimization.
+            minimizeApp = !shouldCloseTab || mMinimizationShouldCloseTab.test(currentTab);
         }
 
         return new Pair(minimizeApp, shouldCloseTab);
     }
 
     @Override
-    public ObservableSupplier<Boolean> getHandleBackPressChangedSupplier() {
+    public NonNullObservableSupplier<Boolean> getHandleBackPressChangedSupplier() {
         return mUseSystemBack ? mSystemBackPressSupplier : mNonSystemBackPressSupplier;
     }
 
@@ -179,8 +249,14 @@ public class MinimizeAppAndCloseTabBackPressHandler implements BackPressHandler,
         mActivityTabSupplier.removeObserver(mOnTabChanged);
     }
 
-    private void onTabChanged(Tab tab) {
-        mSystemBackPressSupplier.set(tab != null && mBackShouldCloseTab.test(tab));
+    private void onTabChanged(@Nullable Tab tab) {
+        if (supportCloseTabUponMinimization()) {
+            Pair<Boolean, Boolean> backPressAction = determineBackPressAction(tab);
+            boolean minimizeApp = backPressAction.first;
+            mSystemBackPressSupplier.set(!minimizeApp);
+        } else {
+            mSystemBackPressSupplier.set(tab != null && mBackShouldCloseTab.test(tab));
+        }
     }
 
     static boolean shouldUseSystemBack() {

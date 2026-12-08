@@ -2,15 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/342213636): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include <stdlib.h>
 
 #include <iostream>
 
+#include "base/compiler_specific.h"
 #include "base/json/json_writer.h"
 #include "base/strings/strcat.h"
 #include "content/browser/first_party_sets/first_party_set_parser.h"
@@ -48,19 +44,20 @@ constexpr char const* kTlds[2] = {
 std::string ConvertSite(const related_website_sets::proto::Site& site) {
   std::string out = "https://";
   if (site.has_subdomain_index()) {
-    base::StrAppend(&out, {kSubdomains[site.subdomain_index()], "."});
+    base::StrAppend(&out,
+                    {UNSAFE_TODO(kSubdomains[site.subdomain_index()]), "."});
   }
   base::StrAppend(&out, {
-                            kSites[site.site_index()],
+                            UNSAFE_TODO(kSites[site.site_index()]),
                             ".",
-                            kTlds[site.tld()],
+                            UNSAFE_TODO(kTlds[site.tld()]),
                         });
 
   return out;
 }
 
-base::Value::Dict ConvertSet(const related_website_sets::proto::Set& set) {
-  base::Value::Dict json_set;
+base::DictValue ConvertSet(const related_website_sets::proto::Set& set) {
+  base::DictValue json_set;
   json_set.Set(kPrimary, ConvertSite(set.primary()));
   for (const auto& site : set.associated()) {
     json_set.EnsureList(kAssociated)->Append(ConvertSite(site));
@@ -88,9 +85,9 @@ std::string ConvertProto(
   return out;
 }
 
-base::Value::Dict ConvertProto(
+base::DictValue ConvertProto(
     const related_website_sets::proto::Policy& policy) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   for (const related_website_sets::proto::Set& set : policy.replacements()) {
     dict.EnsureList(kReplacements)->Append(ConvertSet(set));
   }
@@ -115,7 +112,7 @@ std::string ConvertProto(
 
 struct NativeInputs {
   std::string public_sets;
-  base::Value::Dict policy;
+  base::DictValue policy;
   std::string command_line_switch;
 };
 

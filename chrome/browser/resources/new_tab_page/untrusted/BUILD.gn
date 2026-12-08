@@ -16,12 +16,13 @@ build_webui("build") {
     "one_google_bar.html",
   ]
 
-  non_web_component_files = [
+  ts_files = [
     "background_image.ts",
     "microsoft_auth.ts",
     "microsoft_auth_proxy.ts",
     "msal_browser.ts",
     "one_google_bar.ts",
+    "one_google_bar_api.ts",
   ]
 
   extra_grdp_files = [ "$target_gen_dir/msal_browser_resources.grdp" ]

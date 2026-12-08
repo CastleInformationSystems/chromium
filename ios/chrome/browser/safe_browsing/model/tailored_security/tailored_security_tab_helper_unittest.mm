@@ -15,6 +15,7 @@
 #import "ios/chrome/browser/shared/model/prefs/browser_prefs.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
+#import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/web/public/test/fakes/fake_navigation_context.h"
 #import "ios/web/public/test/fakes/fake_navigation_manager.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
@@ -75,9 +76,9 @@ class TailoredSecurityTabHelperTest : public PlatformTest {
     RegisterProfilePrefs(registry.get());
     sync_preferences::PrefServiceMockFactory factory;
 
-    TestProfileIOS::Builder test_cbs_builder;
-    test_cbs_builder.SetPrefService(factory.CreateSyncable(registry.get()));
-    profile_ = std::move(test_cbs_builder).Build();
+    TestProfileIOS::Builder test_profile_builder;
+    test_profile_builder.SetPrefService(factory.CreateSyncable(registry.get()));
+    profile_ = std::move(test_profile_builder).Build();
     web_state_.SetBrowserState(profile_.get());
     // Needed to create InfoBarManager.
     web_state_.SetNavigationManager(
@@ -102,6 +103,7 @@ class TailoredSecurityTabHelperTest : public PlatformTest {
   }
 
   web::WebTaskEnvironment task_environment_;
+  IOSChromeScopedTestingLocalState scoped_testing_local_state_;
   std::unique_ptr<TestProfileIOS> profile_;
   web::FakeWebState web_state_;
   std::unique_ptr<MockTailoredSecurityService> mock_service_;

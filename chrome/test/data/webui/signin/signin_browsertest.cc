@@ -3,10 +3,13 @@
 // found in the LICENSE file.
 
 #include "base/strings/stringprintf.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/ui/webui/signin/signin_url_utils.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/web_ui_mocha_browser_test.h"
+#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/base/signin_metrics.h"
+#include "components/sync/base/features.h"
 #include "content/public/test/browser_test.h"
 
 using SigninTest = WebUIMochaBrowserTest;
@@ -50,7 +53,38 @@ IN_PROC_BROWSER_TEST_F(SigninTest, ProfileCustomizationTest) {
   RunTest("signin/profile_customization_test.js", "mocha.run()");
 }
 
-IN_PROC_BROWSER_TEST_F(SigninTest, SigninLegacyManagedUserProfileNotice) {
+IN_PROC_BROWSER_TEST_F(SigninTest, SigninManagedUserProfileNotice) {
   set_test_loader_host(chrome::kChromeUIManagedUserProfileNoticeHost);
-  RunTest("signin/legacy_managed_user_profile_notice_test.js", "mocha.run()");
+  RunTest("signin/managed_user_profile_notice_test.js", "mocha.run()");
+}
+
+class SigninTestWithHistorySync : public SigninTest {
+ protected:
+  SigninTestWithHistorySync() {
+    feature_list_.InitAndEnableFeature(
+        syncer::kReplaceSyncPromosWithSignInPromos);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(SigninTestWithHistorySync, HistorySyncOptIn) {
+  set_test_loader_host(chrome::kChromeUIHistorySyncOptinHost);
+  RunTest("signin/history_sync_optin_test.js", "mocha.run()");
+}
+
+class SigninTestWithHistorySyncRefresh : public SigninTestWithHistorySync {
+ protected:
+  SigninTestWithHistorySyncRefresh() {
+    feature_list_.InitAndEnableFeature(switches::kFirstRunDesktopRefresh);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(SigninTestWithHistorySyncRefresh, HistorySyncOptIn) {
+  set_test_loader_host(chrome::kChromeUIHistorySyncOptinHost);
+  RunTest("signin/history_sync_optin_app_refresh_test.js", "mocha.run()");
 }

@@ -93,6 +93,7 @@ class ChromotingHost : public ClientSession::EventHandler,
   ChromotingHost(
       DesktopEnvironmentFactory* desktop_environment_factory,
       std::unique_ptr<protocol::SessionManager> session_manager,
+      std::unique_ptr<protocol::SessionManager> secondary_session_manager,
       scoped_refptr<protocol::TransportContext> transport_context,
       scoped_refptr<base::SingleThreadTaskRunner> audio_task_runner,
       scoped_refptr<base::SingleThreadTaskRunner> video_encode_task_runner,
@@ -162,7 +163,9 @@ class ChromotingHost : public ClientSession::EventHandler,
   // Callback for SessionManager to accept incoming sessions.
   void OnIncomingSession(
       protocol::Session* session,
-      protocol::SessionManager::IncomingSessionResponse* response);
+      protocol::SessionManager::IncomingSessionResponse* response,
+      std::string* rejection_reason,
+      base::Location* rejection_location);
 
   // The host uses a pairing registry to generate and store pairing information
   // for clients for PIN-less authentication.
@@ -180,6 +183,11 @@ class ChromotingHost : public ClientSession::EventHandler,
     return transport_context_;
   }
 
+  const DesktopEnvironmentOptions& desktop_environment_options_for_tests()
+      const {
+    return desktop_environment_options_;
+  }
+
  private:
   // Returns the currently connected client session, or nullptr if not found.
   ClientSession* GetConnectedClientSession() const;
@@ -192,6 +200,7 @@ class ChromotingHost : public ClientSession::EventHandler,
   // Parameters specified when the host was created.
   raw_ptr<DesktopEnvironmentFactory> desktop_environment_factory_;
   std::unique_ptr<protocol::SessionManager> session_manager_;
+  std::unique_ptr<protocol::SessionManager> secondary_session_manager_;
   scoped_refptr<protocol::TransportContext> transport_context_;
   scoped_refptr<base::SingleThreadTaskRunner> audio_task_runner_;
   scoped_refptr<base::SingleThreadTaskRunner> video_encode_task_runner_;

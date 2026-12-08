@@ -5,9 +5,9 @@
 #include "sandbox/policy/win/sandbox_win.h"
 
 #include <windows.h>
+#include <winternl.h>
 
 #include <stddef.h>
-#include <winternl.h>
 
 #include <map>
 #include <optional>
@@ -17,8 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "base/byte_count.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -30,6 +30,7 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/metrics/metrics_hashes.h"
 #include "base/no_destructor.h"
+#include "base/notreached.h"
 #include "base/path_service.h"
 #include "base/process/launch.h"
 #include "base/process/process.h"
@@ -62,6 +63,7 @@
 #include "sandbox/win/src/app_container.h"
 #include "sandbox/win/src/process_mitigations.h"
 #include "sandbox/win/src/sandbox.h"
+#include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 namespace sandbox {
 namespace policy {
@@ -77,19 +79,23 @@ BrokerServices* g_broker_services = NULL;
 // For more information about how this list is generated, and how to get off
 // of it, see:
 // https://sites.google.com/a/chromium.org/dev/Home/third-party-developers
-const wchar_t* const kTroublesomeDlls[] = {
-    L"btkeyind.dll",               // Widcomm Bluetooth.
-    L"dockshellhook.dll",          // Stardock Objectdock.
-    L"easyhook32.dll",             // GDIPP and others.
-    L"easyhook64.dll",             // Symantec BlueCoat and others.
-    L"guard64.dll",                // Comodo Internet Security x64.
-    L"mdnsnsp.dll",                // Bonjour.
-    L"n64hooks.dll",               // Neilsen//NetRatings NetSight.
-    L"pmls64.dll",                 // PremierOpinion and Relevant-Knowledge.
-    L"prochook.dll",               // Unknown (GBill-Tools?) (crbug.com/974722).
-    L"rlls.dll",                   // PremierOpinion and Relevant-Knowledge.
-    L"rlls64.dll",                 // PremierOpinion and Relevant-Knowledge.
-    L"rpchromebrowserrecordhelper.dll",    // RealPlayer.
+//
+// If modifying this list, be sure to update WinTroublesomeDllName enum in
+// tools/metrics/histograms/metadata/others/enums.xml.
+const base::wcstring_view kTroublesomeDlls[] = {
+    L"btkeyind.dll",       // Widcomm Bluetooth.
+    L"dockshellhook.dll",  // Stardock Objectdock.
+    L"easyhook32.dll",     // GDIPP and others.
+    L"easyhook64.dll",     // Symantec BlueCoat and others.
+    L"guard64.dll",        // Comodo Internet Security x64.
+    L"kwsui64.dll",        // Kingsoft Antivirus (crbug.com/426094102).
+    L"mdnsnsp.dll",        // Bonjour.
+    L"n64hooks.dll",       // Neilsen//NetRatings NetSight.
+    L"pmls64.dll",         // PremierOpinion and Relevant-Knowledge.
+    L"prochook.dll",       // Unknown (GBill-Tools?) (crbug.com/974722).
+    L"rlls.dll",           // PremierOpinion and Relevant-Knowledge.
+    L"rlls64.dll",         // PremierOpinion and Relevant-Knowledge.
+    L"rpchromebrowserrecordhelper.dll",  // RealPlayer.
 };
 
 // Return a mapping between the long and short names for all loaded modules in
@@ -110,7 +116,7 @@ std::map<std::wstring, std::wstring> GetShortNameModules() {
     base::FilePath module_path(path);
     base::FilePath name = module_path.BaseName();
     if (name.RemoveExtension().value().size() > 8 ||
-        name.Extension().size() > 4 || !base::Contains(name.value(), L"~")) {
+        name.Extension().size() > 4 || !name.value().contains(L"~")) {
       continue;
     }
     base::FilePath fname = base::MakeLongFilePath(module_path);
@@ -126,18 +132,18 @@ std::map<std::wstring, std::wstring> GetShortNameModules() {
 // attempt to map a long name to the actual loaded name, this can be initialized
 // with a call to GetShortNameModules. Returns true if the DLL is loaded and
 // will be blocked in the child.
-bool BlocklistAddOneDll(const wchar_t* module_name,
+bool BlocklistAddOneDll(base::wcstring_view module_name,
                         const std::map<std::wstring, std::wstring>& modules,
                         TargetConfig* config) {
   DCHECK(!config->IsConfigured());
-  if (::GetModuleHandleW(module_name) != nullptr) {
+  if (::GetModuleHandleW(module_name.c_str()) != nullptr) {
     config->AddDllToUnload(module_name);
     DVLOG(1) << "dll to unload found: " << module_name;
     return true;
   } else {
     auto short_name = modules.find(base::ToLowerASCII(module_name));
     if (short_name != modules.end()) {
-      config->AddDllToUnload(short_name->second.c_str());
+      config->AddDllToUnload(short_name->second);
       config->AddDllToUnload(module_name);
       return true;
     }
@@ -157,7 +163,7 @@ ResultCode AddGenericConfig(sandbox::TargetConfig* config) {
   base::FilePath pdb_path = exe.DirName().Append(L"*.pdb");
   {
     ResultCode result = config->AllowFileAccess(FileSemantics::kAllowReadonly,
-                                                pdb_path.value().c_str());
+                                                pdb_path.value());
     if (result != SBOX_ALL_OK) {
       return result;
     }
@@ -180,7 +186,7 @@ ResultCode AddGenericConfig(sandbox::TargetConfig* config) {
         base::FilePath(coverage_dir).Append(L"*.sancov");
     {
       ResultCode result = config->AllowFileAccess(FileSemantics::kAllowAny,
-                                                  sancov_path.value().c_str());
+                                                  sancov_path.value());
       if (result != SBOX_ALL_OK) {
         return result;
       }
@@ -192,7 +198,7 @@ ResultCode AddGenericConfig(sandbox::TargetConfig* config) {
   // Adds policy rules for unloading the known dlls that cause Chrome to crash.
   // Eviction of injected DLLs is done by the sandbox so that the injected
   // module does not get a chance to execute any code.
-  for (const wchar_t* blocklist_dll : kTroublesomeDlls) {
+  for (const auto& blocklist_dll : kTroublesomeDlls) {
     if (BlocklistAddOneDll(blocklist_dll, modules, config)) {
       // Log the module to help with list cleanup.
       base::UmaHistogramSparse("Process.Sandbox.DllBlocked",
@@ -323,34 +329,33 @@ bool IsAppContainerEnabled() {
   return base::FeatureList::IsEnabled(features::kRendererAppContainer);
 }
 
+std::string_view GetAppContainerNameFromType(Sandbox sandbox_type) {
+  switch (sandbox_type) {
+    case Sandbox::kXrCompositing:
+      return "cr.sb.xr";
+    case Sandbox::kMediaFoundationCdm:
+      return "cr.sb.cdm";
+    case Sandbox::kNetwork:
+      return "cr.sb.net";
+    case Sandbox::kOnDeviceModelExecution:
+      return "cr.sb.odm";
+    case Sandbox::kPrintCompositor:
+      return "cr.sb.prnc";
+    case Sandbox::kProxyResolver:
+      return "cr.sb.pxy";
+    default:
+      return {};
+  }
+}
+
 // Generate a unique sandbox AC profile for the appcontainer based on the SHA1
 // hash of the appcontainer_id. This does not need to be secure so using SHA1
 // isn't a security concern.
-std::wstring GetAppContainerProfileName(const std::string& appcontainer_id,
+std::wstring GetAppContainerProfileName(std::string_view appcontainer_id,
                                         Sandbox sandbox_type) {
-  std::string sandbox_base_name;
-  switch (sandbox_type) {
-    case Sandbox::kXrCompositing:
-      sandbox_base_name = std::string("cr.sb.xr");
-      break;
-    case Sandbox::kMediaFoundationCdm:
-      sandbox_base_name = std::string("cr.sb.cdm");
-      break;
-    case Sandbox::kNetwork:
-      sandbox_base_name = std::string("cr.sb.net");
-      break;
-    case Sandbox::kOnDeviceModelExecution:
-      sandbox_base_name = std::string("cr.sb.odm");
-      break;
-    case Sandbox::kPrintCompositor:
-      sandbox_base_name = std::string("cr.sb.prnc");
-      break;
-    case Sandbox::kWindowsSystemProxyResolver:
-      sandbox_base_name = std::string("cr.sb.pxy");
-      break;
-    default:
-      DCHECK(0);
-  }
+  std::string_view sandbox_base_name =
+      GetAppContainerNameFromType(sandbox_type);
+  DCHECK(!sandbox_base_name.empty());
 
   auto sha1 = base::SHA1HashString(appcontainer_id);
   std::string profile_name =
@@ -364,10 +369,10 @@ std::wstring GetAppContainerProfileName(const std::string& appcontainer_id,
 }
 
 void AddCapabilitiesFromString(AppContainer* container,
-                               const std::wstring& caps) {
+                               std::wstring_view caps) {
   for (const std::wstring& cap : base::SplitString(
            caps, L",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
-    container->AddCapability(cap.c_str());
+    container->AddCapability(cap);
   }
 }
 
@@ -381,7 +386,7 @@ ResultCode SetupAppContainerProfile(AppContainer* container,
       !(sandbox_type == Sandbox::kPrintCompositor &&
         base::FeatureList::IsEnabled(
             sandbox::policy::features::kPrintCompositorLPAC)) &&
-      sandbox_type != Sandbox::kWindowsSystemProxyResolver) {
+      sandbox_type != Sandbox::kProxyResolver) {
     return SBOX_ERROR_UNSUPPORTED;
   }
 
@@ -441,7 +446,7 @@ ResultCode SetupAppContainerProfile(AppContainer* container,
     container->SetEnableLowPrivilegeAppContainer(true);
   }
 
-  if (sandbox_type == Sandbox::kWindowsSystemProxyResolver) {
+  if (sandbox_type == Sandbox::kProxyResolver) {
     container->AddCapability(base::win::WellKnownCapability::kInternetClient);
     container->AddCapability(kLpacServicesManagement);
     container->AddCapability(kLpacEnterprisePolicyChangeNotifications);
@@ -454,66 +459,88 @@ ResultCode SetupAppContainerProfile(AppContainer* container,
 ResultCode GenerateConfigForSandboxedProcess(const base::CommandLine& cmd_line,
                                              SandboxDelegate* delegate,
                                              TargetConfig* config) {
-  DCHECK(!config->IsConfigured());
-
-  // Pre-startup mitigations.
-  MitigationFlags mitigations =
-      MITIGATION_HEAP_TERMINATE | MITIGATION_BOTTOM_UP_ASLR | MITIGATION_DEP |
-      MITIGATION_DEP_NO_ATL_THUNK | MITIGATION_EXTENSION_POINT_DISABLE |
-      MITIGATION_SEHOP | MITIGATION_NONSYSTEM_FONT_DISABLE |
-      MITIGATION_IMAGE_LOAD_NO_REMOTE | MITIGATION_IMAGE_LOAD_NO_LOW_LABEL |
-      MITIGATION_RESTRICT_INDIRECT_BRANCH_PREDICTION |
-      MITIGATION_KTM_COMPONENT | MITIGATION_FSCTL_DISABLED;
-
-  // CET is enabled with the CETCOMPAT bit on chrome.exe so must be
-  // disabled for processes we know are not compatible.
-  if (!delegate->CetCompatible())
-    mitigations |= MITIGATION_CET_DISABLED;
-
   const Sandbox sandbox_type = delegate->GetSandboxType();
 
-  if (sandbox_type == Sandbox::kRenderer &&
-      base::FeatureList::IsEnabled(
-          sandbox::policy::features::kWinSboxRestrictCoreSharingOnRenderer)) {
-    mitigations |= MITIGATION_RESTRICT_CORE_SHARING;
+  DCHECK(!config->IsConfigured());
+
+  {
+    // Pre-startup mitigations.
+    MitigationFlags mitigations =
+        MITIGATION_HEAP_TERMINATE | MITIGATION_BOTTOM_UP_ASLR | MITIGATION_DEP |
+        MITIGATION_DEP_NO_ATL_THUNK | MITIGATION_EXTENSION_POINT_DISABLE |
+        MITIGATION_SEHOP | MITIGATION_NONSYSTEM_FONT_DISABLE |
+        MITIGATION_IMAGE_LOAD_NO_REMOTE | MITIGATION_IMAGE_LOAD_NO_LOW_LABEL |
+        MITIGATION_RESTRICT_INDIRECT_BRANCH_PREDICTION |
+        MITIGATION_KTM_COMPONENT | MITIGATION_FSCTL_DISABLED;
+
+    // CET is enabled with the CETCOMPAT bit on chrome.exe so must be
+    // disabled for processes we know are not compatible.
+    if (!delegate->CetCompatible()) {
+      mitigations |= MITIGATION_CET_DISABLED;
+    }
+
+    if (delegate->RestrictCoreSharing()) {
+      mitigations |= MITIGATION_RESTRICT_CORE_SHARING;
+    }
+
+    if (const auto result = config->SetProcessMitigations(mitigations);
+        result != SBOX_ALL_OK) {
+      return result;
+    }
   }
 
-  ResultCode result = config->SetProcessMitigations(mitigations);
-  if (result != SBOX_ALL_OK)
-    return result;
+  {
+    // Post-startup mitigations.
+    MitigationFlags mitigations = MITIGATION_DLL_SEARCH_ORDER;
+    if (!cmd_line.HasSwitch(switches::kAllowThirdPartyModules) &&
+        sandbox_type != Sandbox::kScreenAI &&
+        sandbox_type != Sandbox::kSpeechRecognition &&
+        sandbox_type != Sandbox::kMediaFoundationCdm) {
+      mitigations |= MITIGATION_FORCE_MS_SIGNED_BINS;
+    }
 
-  // Post-startup mitigations.
-  mitigations = MITIGATION_DLL_SEARCH_ORDER;
-  if (!cmd_line.HasSwitch(switches::kAllowThirdPartyModules) &&
-      sandbox_type != Sandbox::kScreenAI &&
-      sandbox_type != Sandbox::kSpeechRecognition &&
-      sandbox_type != Sandbox::kMediaFoundationCdm) {
-    mitigations |= MITIGATION_FORCE_MS_SIGNED_BINS;
+    if (sandbox_type == Sandbox::kNetwork || sandbox_type == Sandbox::kAudio ||
+        sandbox_type == Sandbox::kIconReader) {
+      mitigations |= MITIGATION_DYNAMIC_CODE_DISABLE;
+    }
+
+    if (base::FeatureList::IsEnabled(features::kWinSboxStrictHandleChecks)) {
+      mitigations |= MITIGATION_STRICT_HANDLE_CHECKS;
+    }
+
+    if (const auto result = config->SetDelayedProcessMitigations(mitigations);
+        result != SBOX_ALL_OK) {
+      return result;
+    }
   }
 
-  if (sandbox_type == Sandbox::kNetwork || sandbox_type == Sandbox::kAudio ||
-      sandbox_type == Sandbox::kIconReader) {
-    mitigations |= MITIGATION_DYNAMIC_CODE_DISABLE;
+  if (const auto security_attribute_name = delegate->GetSecurityAttributeName();
+      security_attribute_name.has_value()) {
+    const auto token = base::win::AccessToken::FromCurrentProcess();
+    // Only pass the name to the sandbox config if the attribute is present on
+    // the current process token, otherwise the restricted token cannot be
+    // created. This can happen if the browser is not running isolated.
+    if (token &&
+        token->GetSecurityAttribute(*security_attribute_name).has_value()) {
+      config->SetSecurityAttributeName(*security_attribute_name);
+    }
   }
-
-  result = config->SetDelayedProcessMitigations(mitigations);
-  if (result != SBOX_ALL_OK)
-    return result;
 
   if (sandbox_type == Sandbox::kRenderer) {
     // TODO(crbug.com/40088338) Remove if we can reliably not load
     // cryptbase.dll.
     config->AddKernelObjectToClose(HandleToClose::kKsecDD);
-    result = SandboxWin::AddWin32kLockdownPolicy(config);
-    if (result != SBOX_ALL_OK) {
+    if (const auto result = SandboxWin::AddWin32kLockdownPolicy(config);
+        result != SBOX_ALL_OK) {
       return result;
     }
   }
 
   if (!delegate->DisableDefaultPolicy()) {
-    result = AddDefaultConfigForSandboxedProcess(config);
-    if (result != SBOX_ALL_OK)
+    if (const auto result = AddDefaultConfigForSandboxedProcess(config);
+        result != SBOX_ALL_OK) {
       return result;
+    }
   }
 
   // Disable apphelp for tightly sandboxed processes that are not running
@@ -527,38 +554,38 @@ ResultCode GenerateConfigForSandboxedProcess(const base::CommandLine& cmd_line,
     }
   }
 
-  result =
-      SandboxWin::SetJobLevel(sandbox_type, JobLevel::kLockdown, 0, config);
-  if (result != SBOX_ALL_OK)
+  if (const auto result =
+          SandboxWin::SetJobLevel(sandbox_type, JobLevel::kLockdown, 0, config);
+      result != SBOX_ALL_OK) {
     return result;
+  }
 
   if (sandbox_type == Sandbox::kGpu) {
     config->SetLockdownDefaultDacl();
     config->AddRestrictingRandomSid();
   }
 
-  result = AddGenericConfig(config);
-  if (result != SBOX_ALL_OK) {
-    NOTREACHED();
-  }
+  CHECK_EQ(AddGenericConfig(config), SBOX_ALL_OK);
 
   std::string appcontainer_id;
   if (SandboxWin::IsAppContainerEnabledForSandbox(cmd_line, sandbox_type) &&
       delegate->GetAppContainerId(&appcontainer_id)) {
-    result = SandboxWin::AddAppContainerProfileToConfig(
-        cmd_line, sandbox_type, appcontainer_id, config);
-    DCHECK_EQ(result, SBOX_ALL_OK);
-    if (result != SBOX_ALL_OK)
+    if (const auto result = SandboxWin::AddAppContainerProfileToConfig(
+            cmd_line, sandbox_type, appcontainer_id, config);
+        result != SBOX_ALL_OK) {
+      DCHECK(false);
       return result;
+    }
   }
 
   if (sandbox_type == Sandbox::kMediaFoundationCdm) {
     // Set a policy that would normally allow for process creation. This allows
     // the mf cdm process to launch the protected media pipeline process
     // (mfpmp.exe) without process interception.
-    result = config->SetJobLevel(JobLevel::kInteractive, 0);
-    if (result != SBOX_ALL_OK)
+    if (const auto result = config->SetJobLevel(JobLevel::kInteractive, 0);
+        result != SBOX_ALL_OK) {
       return result;
+    }
   }
 
   if (!delegate->InitializeConfig(config)) {
@@ -696,7 +723,7 @@ void SandboxWin::AddBaseHandleClosePolicy(TargetConfig* config) {
 
 // static
 ResultCode SandboxWin::AddAppContainerPolicy(TargetConfig* config,
-                                             const wchar_t* sid) {
+                                             base::wcstring_view sid) {
   DCHECK(!config->IsConfigured());
   if (IsAppContainerEnabled()) {
     ResultCode result = config->SetLowBox(sid);
@@ -733,7 +760,7 @@ ResultCode SandboxWin::AddWin32kLockdownPolicy(TargetConfig* config) {
 ResultCode SandboxWin::AddAppContainerProfileToConfig(
     const base::CommandLine& command_line,
     Sandbox sandbox_type,
-    const std::string& appcontainer_id,
+    std::string_view appcontainer_id,
     TargetConfig* config) {
   DCHECK(!config->IsConfigured());
   if (base::win::GetVersion() < base::win::Version::WIN10_RS1)
@@ -741,7 +768,7 @@ ResultCode SandboxWin::AddAppContainerProfileToConfig(
   std::wstring profile_name =
       GetAppContainerProfileName(appcontainer_id, sandbox_type);
 
-  ResultCode result = config->AddAppContainerProfile(profile_name.c_str());
+  ResultCode result = config->AddAppContainerProfile(profile_name);
   if (result != SBOX_ALL_OK)
     return result;
 
@@ -752,15 +779,16 @@ ResultCode SandboxWin::AddAppContainerProfileToConfig(
 
   DWORD granted_access;
   BOOL granted_access_status;
-  bool access_check =
-      config->GetAppContainer()->AccessCheck(
-          command_line.GetProgram().value().c_str(),
-          base::win::SecurityObjectType::kFile, GENERIC_READ | GENERIC_EXECUTE,
-          &granted_access, &granted_access_status) &&
-      granted_access_status;
+  const base::FilePath program = command_line.GetProgram();
+  bool access_check = config->GetAppContainer()->AccessCheck(
+                          program.value(), base::win::SecurityObjectType::kFile,
+                          GENERIC_READ | GENERIC_EXECUTE, &granted_access,
+                          &granted_access_status) &&
+                      granted_access_status;
   if (!access_check) {
-    PLOG(ERROR) << "Sandbox cannot access executable. Check filesystem "
-                   "permissions are valid. See https://bit.ly/31yqMJR.";
+    PLOG(ERROR) << "Sandbox cannot access executable " << program
+                << ". Check filesystem permissions are valid. See "
+                   "https://bit.ly/31yqMJR.";
     return SBOX_ERROR_CREATE_APPCONTAINER_ACCESS_CHECK;
   }
 
@@ -790,18 +818,15 @@ bool SandboxWin::IsAppContainerEnabledForSandbox(
         sandbox::policy::features::kPrintCompositorLPAC);
   }
 
-  if (sandbox_type == Sandbox::kWindowsSystemProxyResolver)
+  if (sandbox_type == Sandbox::kProxyResolver) {
     return true;
+  }
 
   return false;
 }
 
 class BrokerServicesDelegateImpl : public BrokerServicesDelegate {
  public:
-  bool ParallelLaunchEnabled() override {
-    return features::IsParallelLaunchEnabled();
-  }
-
   void ParallelLaunchPostTaskAndReplyWithResult(
       const base::Location& from_here,
       base::OnceCallback<CreateTargetResult()> task,
@@ -815,19 +840,14 @@ class BrokerServicesDelegateImpl : public BrokerServicesDelegate {
 
   void BeforeTargetProcessCreateOnCreationThread(
       const void* trace_id) override {
-    int active_threads = ++creation_threads_in_use_;
-    base::UmaHistogramCounts100("MPArch.ChildProcessLaunchActivelyInParallel",
-                                active_threads);
-
-    TRACE_EVENT_NESTABLE_ASYNC_BEGIN0("startup", "TargetProcess::Create",
-                                      trace_id);
+    TRACE_EVENT_BEGIN("startup", "TargetProcess::Create",
+                      perfetto::Track::FromPointer(trace_id));
   }
 
   void AfterTargetProcessCreateOnCreationThread(const void* trace_id,
                                                 DWORD process_id) override {
-    creation_threads_in_use_--;
-    TRACE_EVENT_NESTABLE_ASYNC_END1("startup", "TargetProcess::Create",
-                                    trace_id, "pid", process_id);
+    TRACE_EVENT_END("startup", perfetto::Track::FromPointer(trace_id), "pid",
+                    process_id);
   }
 
   void OnCreateThreadActionCreateFailure(DWORD last_error) override {
@@ -839,12 +859,6 @@ class BrokerServicesDelegateImpl : public BrokerServicesDelegate {
     UMA_HISTOGRAM_SPARSE("Process.Sandbox.IPC.ThreadDuplicateHandleErrorCode",
                          last_error);
   }
-
- private:
-  // When parallel launching is enabled, target creation will happen on the
-  // thread pool. This is atomic to keep track of the number of threads that are
-  // currently creating processes.
-  std::atomic<int> creation_threads_in_use_ = 0;
 };
 
 // static
@@ -965,12 +979,11 @@ ResultCode SandboxWin::StartSandboxedProcess(
   timer.OnPolicyGenerated();
 
   int64_t trace_event_id = timer.GetStartTimeInMicroseconds();
-  TRACE_EVENT_NESTABLE_ASYNC_BEGIN0(
-      "startup", "StartProcessWithAccess::LAUNCHPROCESS", trace_event_id);
+  TRACE_EVENT_BEGIN("startup", "StartProcessWithAccess::LAUNCHPROCESS",
+                    perfetto::Track(trace_event_id));
 
   g_broker_services->SpawnTargetAsync(
-      cmd_line.GetProgram().value().c_str(),
-      cmd_line.GetCommandLineString().c_str(), std::move(policy),
+      cmd_line, std::move(policy),
       base::BindOnce(&SandboxWin::FinishStartSandboxedProcess, delegate,
                      std::move(timer), std::move(result_callback)));
   return SBOX_ALL_OK;
@@ -985,8 +998,7 @@ void SandboxWin::FinishStartSandboxedProcess(
     DWORD last_error,
     ResultCode result) {
   int64_t trace_event_id = timer.GetStartTimeInMicroseconds();
-  TRACE_EVENT_NESTABLE_ASYNC_END0(
-      "startup", "StartProcessWithAccess::LAUNCHPROCESS", trace_event_id);
+  TRACE_EVENT_END("startup", perfetto::Track(trace_event_id));
   if (SBOX_ALL_OK != result) {
     base::UmaHistogramSparse("Process.Sandbox.Launch.Error", last_error);
     if (result == SBOX_ERROR_GENERIC) {
@@ -1022,7 +1034,7 @@ ResultCode SandboxWin::GetPolicyDiagnostics(
   return g_broker_services->GetPolicyDiagnostics(std::move(receiver));
 }
 
-void BlocklistAddOneDllForTesting(const wchar_t* module_name,
+void BlocklistAddOneDllForTesting(base::wcstring_view module_name,
                                   TargetConfig* config) {
   std::map<std::wstring, std::wstring> modules = GetShortNameModules();
   BlocklistAddOneDll(module_name, modules, config);
@@ -1073,9 +1085,10 @@ std::string SandboxWin::GetSandboxTypeInEnglish(
       return "Service With Jit";
     case Sandbox::kIconReader:
       return "Icon Reader";
-    case Sandbox::kWindowsSystemProxyResolver:
-      return "Windows System Proxy Resolver";
+    case Sandbox::kProxyResolver:
+      return "Proxy Resolver";
   }
+  NOTREACHED();
 }
 
 // static
@@ -1096,16 +1109,15 @@ std::optional<size_t> SandboxWin::GetJobMemoryLimit(Sandbox sandbox_type) {
 
   if (sandbox_type == Sandbox::kGpu ||
       sandbox_type == Sandbox::kOnDeviceModelExecution) {
-    // Allow the GPU process's sandbox to access more physical memory if it's
-    // available on the system.
-    //
-    // GPU processes are allowed to access up to 64 GB.
-    uint64_t physical_memory = base::SysInfo::AmountOfPhysicalMemory();
-    if (sandbox_type == Sandbox::kGpu && physical_memory > 64 * GB) {
+    // Allow the GPU and ODML process sandboxes to access more physical memory
+    // if it's available on the system, up to 64GB.
+    const base::ByteCount physical_memory =
+        base::SysInfo::AmountOfPhysicalMemory();
+    if (physical_memory > base::GiB(64)) {
       memory_limit = 64 * GB;
-    } else if (sandbox_type == Sandbox::kGpu && physical_memory > 32 * GB) {
+    } else if (physical_memory > base::GiB(32)) {
       memory_limit = 32 * GB;
-    } else if (physical_memory > 16 * GB) {
+    } else if (physical_memory > base::GiB(16)) {
       memory_limit = 16 * GB;
     } else {
       memory_limit = 8 * GB;

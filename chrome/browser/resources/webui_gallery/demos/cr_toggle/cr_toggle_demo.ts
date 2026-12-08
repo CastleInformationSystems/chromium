@@ -29,10 +29,16 @@ export class CrToggleDemoElement extends CrLitElement {
     };
   }
 
-  protected checked_?: boolean;
+  protected accessor checked_: boolean|undefined;
 
   protected onCheckedChanged_(e: CustomEvent<{value: boolean}>) {
     this.checked_ = e.detail.value;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'cr-toggle-demo': CrToggleDemoElement;
   }
 }
 

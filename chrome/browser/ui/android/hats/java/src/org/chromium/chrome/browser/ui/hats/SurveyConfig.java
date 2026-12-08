@@ -6,6 +6,7 @@ package org.chromium.chrome.browser.ui.hats;
 
 import android.text.TextUtils;
 
+import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
@@ -17,9 +18,10 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Java equivalent of C++ survey::SurveyConfig. All member variable are kept package protected, as
@@ -29,6 +31,16 @@ import java.util.Optional;
 @JNINamespace("hats")
 @NullMarked
 public class SurveyConfig {
+
+    // LINT.IfChange(RequestedBrowserType)
+    @IntDef({RequestedBrowserType.REGULAR, RequestedBrowserType.INCOGNITO})
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface RequestedBrowserType {
+        int REGULAR = 0;
+        int INCOGNITO = 1;
+    }
+
+    // LINT.ThenChange(//chrome/browser/ui/hats/survey_config.h:RequestedBrowserType)
 
     private static boolean sForceUsingTestingConfig;
     private static @Nullable SurveyConfig sConfigForTesting;
@@ -64,7 +76,10 @@ public class SurveyConfig {
      * SurveyThrottler#MIN_DAYS_BETWEEN_ANY_PROMPT_DISPLAYED}. This value is set only if the survey
      * feature launched for a specific list of users defined by some Google group.
      */
-    final Optional<Integer> mCooldownPeriodOverride;
+    final @Nullable Integer mCooldownPeriodOverride;
+
+    /** Requested browser type decides where the survey can be shown. */
+    final @RequestedBrowserType int mRequestedBrowserType;
 
     /** Not generated from java. */
     @VisibleForTesting
@@ -75,7 +90,8 @@ public class SurveyConfig {
             boolean userPrompted,
             String[] psdBitDataFields,
             String[] psdStringDataFields,
-            Optional<Integer> cooldownPeriodOverride) {
+            @Nullable Integer cooldownPeriodOverride,
+            @RequestedBrowserType int requestedBrowserType) {
         mTrigger = trigger;
         mTriggerId = triggerId;
         mProbability = probability;
@@ -83,6 +99,7 @@ public class SurveyConfig {
         mPsdBitDataFields = psdBitDataFields;
         mPsdStringDataFields = psdStringDataFields;
         mCooldownPeriodOverride = cooldownPeriodOverride;
+        mRequestedBrowserType = requestedBrowserType;
     }
 
     /**
@@ -119,7 +136,7 @@ public class SurveyConfig {
     }
 
     /** Return the dump of input Survey config for debugging purposes. */
-    public static String toString(SurveyConfig config) {
+    public static String toString(@Nullable SurveyConfig config) {
         if (config == null) return "";
 
         StringBuilder sb = new StringBuilder();
@@ -170,7 +187,8 @@ public class SurveyConfig {
                     config.mUserPrompted,
                     config.mPsdBitDataFields,
                     config.mPsdStringDataFields,
-                    config.mCooldownPeriodOverride);
+                    config.mCooldownPeriodOverride,
+                    config.mRequestedBrowserType);
         }
         return config;
     }
@@ -184,7 +202,8 @@ public class SurveyConfig {
             boolean userPrompted,
             String[] psdBitDataFields,
             String[] psdStringDataFields,
-            int cooldownPeriodOverride) {
+            int cooldownPeriodOverride,
+            @RequestedBrowserType int requestedBrowserType) {
         holder.mTriggers.put(
                 trigger,
                 new SurveyConfig(
@@ -194,9 +213,8 @@ public class SurveyConfig {
                         userPrompted,
                         psdBitDataFields,
                         psdStringDataFields,
-                        cooldownPeriodOverride == 0
-                                ? Optional.empty()
-                                : Optional.of(cooldownPeriodOverride)));
+                        cooldownPeriodOverride == 0 ? null : cooldownPeriodOverride,
+                        requestedBrowserType));
     }
 
     /** Holder that stores all the active surveys for Android. */

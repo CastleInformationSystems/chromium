@@ -4,15 +4,18 @@
 
 package org.chromium.chrome.browser.gesturenav;
 
-import android.os.Build;
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.view.ViewGroup;
 
-import androidx.annotation.Nullable;
-
-import org.chromium.base.BuildInfo;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.Supplier;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.base.DeviceInfo;
+import org.chromium.base.supplier.NullableObservableSupplier;
+import org.chromium.build.annotations.EnsuresNonNull;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.NullUnmarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
@@ -24,14 +27,17 @@ import org.chromium.chrome.browser.toolbar.ToolbarManager;
 import org.chromium.components.browser_ui.widget.TouchEventObserver;
 import org.chromium.components.browser_ui.widget.TouchEventProvider;
 import org.chromium.content_public.browser.WebContents;
-import org.chromium.ui.InsetObserver;
 import org.chromium.ui.UiUtils;
 import org.chromium.ui.base.BackGestureEventSwipeEdge;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.insets.InsetObserver;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 
+import java.util.function.Supplier;
+
 /** Coordinator object for gesture navigation. */
+@NullMarked
 public class HistoryNavigationCoordinator
         implements InsetObserver.WindowInsetObserver, PauseResumeWithNativeObserver {
     private final Runnable mUpdateNavigationStateRunnable = this::onNavigationStateChanged;
@@ -43,18 +49,17 @@ public class HistoryNavigationCoordinator
     private CurrentTabObserver mCurrentTabObserver;
     private ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
     private BackActionDelegate mBackActionDelegate;
-    private Tab mTab;
-    @Nullable private FullscreenManager mFullscreenManager;
-    @Nullable private FullscreenManager.Observer mFullscreenObserver;
+    private @Nullable Tab mTab;
+    private @Nullable FullscreenManager mFullscreenManager;
+    private FullscreenManager.@Nullable Observer mFullscreenObserver;
     private boolean mEnabled;
-    private boolean mIsAutomotiveFullscreenImprovementsEnabled;
     private boolean mIsFullscreen;
 
-    private NavigationHandler mNavigationHandler;
+    private @MonotonicNonNull NavigationHandler mNavigationHandler;
 
     private Supplier<TouchEventProvider> mTouchEventProvider;
 
-    private Boolean mForceFeatureEnabledForTesting;
+    private @Nullable Boolean mForceFeatureEnabledForTesting;
 
     /**
      * Creates the coordinator for gesture navigation and initializes internal objects.
@@ -75,7 +80,7 @@ public class HistoryNavigationCoordinator
             ActivityLifecycleDispatcher lifecycleDispatcher,
             ViewGroup parentView,
             Runnable requestRunnable,
-            ObservableSupplier<Tab> tabSupplier,
+            NullableObservableSupplier<Tab> tabSupplier,
             InsetObserver insetObserver,
             BackActionDelegate backActionDelegate,
             Supplier<TouchEventProvider> touchEventProvider,
@@ -94,11 +99,12 @@ public class HistoryNavigationCoordinator
     }
 
     /** Initializes the navigation layout and internal objects. */
+    @Initializer
     private void init(
             WindowAndroid window,
             ActivityLifecycleDispatcher lifecycleDispatcher,
             ViewGroup parentView,
-            ObservableSupplier<Tab> tabSupplier,
+            NullableObservableSupplier<Tab> tabSupplier,
             InsetObserver insetObserver,
             BackActionDelegate backActionDelegate,
             Supplier<TouchEventProvider> touchEventProvider,
@@ -107,7 +113,10 @@ public class HistoryNavigationCoordinator
         mNavigationLayout =
                 new HistoryNavigationLayout(
                         parentView.getContext(),
-                        (direction) -> mNavigationHandler.navigate(direction));
+                        direction -> {
+                            assumeNonNull(mNavigationHandler);
+                            mNavigationHandler.navigate(direction);
+                        });
 
         mWindow = window;
         mParentView = parentView;
@@ -143,29 +152,23 @@ public class HistoryNavigationCoordinator
         // if tabProvider.get() != null. Do here what we do when tab switching happens.
         // Otherwise, just initialize |mEnabled| in preparation of the initialization of
         // NavigationHandler for later tab switching/init.
-        if (tabSupplier.get() != null) {
-            mTab = tabSupplier.get();
+        Tab tab = tabSupplier.get();
+        if (tab != null) {
+            mTab = tab;
             onNavigationStateChanged();
         } else {
             mEnabled = isFeatureEnabled();
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            mInsetObserver = insetObserver;
-            insetObserver.addObserver(this);
-        }
-
-        mIsAutomotiveFullscreenImprovementsEnabled =
-                BuildInfo.getInstance().isAutomotive
-                        && ChromeFeatureList.isEnabled(
-                                ChromeFeatureList.AUTOMOTIVE_FULLSCREEN_TOOLBAR_IMPROVEMENTS);
-        if (mIsAutomotiveFullscreenImprovementsEnabled) {
+        mInsetObserver = insetObserver;
+        insetObserver.addObserver(this);
+        if (DeviceInfo.isAutomotive()) {
             mFullscreenObserver =
                     new FullscreenManager.Observer() {
                         @Override
                         public void onEnterFullscreen(Tab tab, FullscreenOptions options) {
                             mIsFullscreen = true;
-                            if (mTouchEventProvider.get() != null) {
+                            if (mTouchEventProvider.get() != null && mNavigationHandler != null) {
                                 mTouchEventProvider
                                         .get()
                                         .removeTouchEventObserver(mNavigationHandler);
@@ -175,7 +178,7 @@ public class HistoryNavigationCoordinator
                         @Override
                         public void onExitFullscreen(Tab tab) {
                             mIsFullscreen = false;
-                            if (mTouchEventProvider.get() != null) {
+                            if (mTouchEventProvider.get() != null && mNavigationHandler != null) {
                                 mTouchEventProvider.get().addTouchEventObserver(mNavigationHandler);
                             }
                         }
@@ -193,7 +196,7 @@ public class HistoryNavigationCoordinator
         return mNavigationHandler;
     }
 
-    private static boolean isDetached(Tab tab) {
+    private static boolean isDetached(@Nullable Tab tab) {
         return tab == null
                 || tab.getWebContents() == null
                 || tab.getWebContents().getTopLevelNativeWindow() == null;
@@ -207,19 +210,15 @@ public class HistoryNavigationCoordinator
             return mForceFeatureEnabledForTesting;
         }
 
-        if (mIsAutomotiveFullscreenImprovementsEnabled && mIsFullscreen) {
+        if (DeviceInfo.isAutomotive() && mIsFullscreen) {
             return false;
         }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return true;
-        } else {
-            // Preserve the previous enabled status if queried when there is no Window.
-            if (mWindow.getWindow() == null) {
-                return mEnabled;
-            }
-            return !UiUtils.isGestureNavigationMode(mWindow.getWindow());
+        // Preserve the previous enabled status if queried when there is no Window.
+        if (mWindow.getWindow() == null) {
+            return mEnabled;
         }
+        return !UiUtils.isGestureNavigationMode(mWindow.getWindow());
     }
 
     @Override
@@ -264,6 +263,7 @@ public class HistoryNavigationCoordinator
     }
 
     /** Initialize {@link NavigationHandler} object. */
+    @EnsuresNonNull("mNavigationHandler")
     private void initNavigationHandler() {
         PropertyModel model =
                 new PropertyModel.Builder(GestureNavigationProperties.ALL_KEYS).build();
@@ -336,6 +336,7 @@ public class HistoryNavigationCoordinator
     }
 
     /** Destroy HistoryNavigationCoordinator object. */
+    @SuppressWarnings("NullAway")
     public void destroy() {
         if (mCurrentTabObserver != null) {
             mCurrentTabObserver.destroy();
@@ -366,6 +367,7 @@ public class HistoryNavigationCoordinator
         }
     }
 
+    @NullUnmarked
     NavigationHandler getNavigationHandlerForTesting() {
         return mNavigationHandler;
     }

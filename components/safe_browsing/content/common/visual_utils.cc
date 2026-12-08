@@ -18,9 +18,9 @@
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #include "skia/ext/image_operations.h"
 #include "third_party/skia/include/core/SkBitmap.h"
-#include "third_party/skia/include/core/SkColorPriv.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkPixmap.h"
+#include "third_party/skia/include/private/chromium/SkPMColor.h"
 #include "ui/gfx/color_utils.h"
 
 namespace safe_browsing::visual_utils {
@@ -125,6 +125,32 @@ bool GetBlurredImage(const SkBitmap& image,
   return true;
 }
 
+void EncodeScreenshot(const SkBitmap& screenshot,
+                      VisualFeatures::Screenshot* encoded_screenshot) {
+  TRACE_EVENT0("safe_browsing", "EncodeScreenshot");
+  if (screenshot.drawsNothing()) {
+    return;
+  }
+
+  encoded_screenshot->set_width(screenshot.width());
+  encoded_screenshot->set_height(screenshot.height());
+
+  const int data_size = screenshot.width() * screenshot.height();
+  encoded_screenshot->mutable_data()->reserve(data_size);
+
+  for (int y = 0; y < screenshot.height(); ++y) {
+    for (int x = 0; x < screenshot.width(); ++x) {
+      SkColor color = screenshot.getColor(x, y);
+      *encoded_screenshot->mutable_data() +=
+          static_cast<char>(SkColorGetR(color));
+      *encoded_screenshot->mutable_data() +=
+          static_cast<char>(SkColorGetG(color));
+      *encoded_screenshot->mutable_data() +=
+          static_cast<char>(SkColorGetB(color));
+    }
+  }
+}
+
 std::unique_ptr<SkBitmap> BlockMeanAverage(const SkBitmap& image,
                                            int block_size) {
   // Compute the number of blocks in the target image, rounding up to account
@@ -167,7 +193,7 @@ std::unique_ptr<SkBitmap> BlockMeanAverage(const SkBitmap& image,
       int b_mean = b_total / sample_count;
 
       *target->getAddr32(block_x, block_y) =
-          SkPackARGB32(255, r_mean, g_mean, b_mean);
+          SkPMColorSetARGB(255, r_mean, g_mean, b_mean);
     }
   }
 
@@ -175,19 +201,18 @@ std::unique_ptr<SkBitmap> BlockMeanAverage(const SkBitmap& image,
 }
 
 #if BUILDFLAG(IS_ANDROID)
-CanExtractVisualFeaturesResult CanExtractVisualFeatures(
-    bool is_extended_reporting,
-    bool is_off_the_record,
-    gfx::Size size) {
+CanExtractVisualFeaturesResult CanExtractVisualFeatures(bool is_user_opted_in,
+                                                        bool is_off_the_record,
+                                                        gfx::Size size) {
 #else
-CanExtractVisualFeaturesResult CanExtractVisualFeatures(
-    bool is_extended_reporting,
-    bool is_off_the_record,
-    gfx::Size size,
-    double zoom_level) {
+CanExtractVisualFeaturesResult CanExtractVisualFeatures(bool is_user_opted_in,
+                                                        bool is_off_the_record,
+                                                        gfx::Size size,
+                                                        double zoom_level) {
 #endif
-  if (!is_extended_reporting)
-    return CanExtractVisualFeaturesResult::kNotExtendedReporting;
+  if (!is_user_opted_in) {
+    return CanExtractVisualFeaturesResult::kUserNotOptedIn;
+  }
 
   if (is_off_the_record)
     return CanExtractVisualFeaturesResult::kOffTheRecord;

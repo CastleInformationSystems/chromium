@@ -250,7 +250,12 @@ function setUpStopRecording() {
   resetTimeout();
 }
 
-function setUpAutofillInternals() {
+interface OnLoadArgument {
+  autofillAiServerModelEnabled: boolean;
+  showDomNodeIDsEnabled: boolean;
+}
+
+function setUpAutofillInternals(onLoadArgument: OnLoadArgument) {
   document.title = 'Autofill Internals';
   getRequiredElement('h1-title').textContent = 'Autofill Internals';
   getRequiredElement('logging-note').innerText =
@@ -261,8 +266,16 @@ function setUpAutofillInternals() {
   setUpScopeCheckboxes();
   setUpSettingCheckboxe();
   setUpMarker();
+  setUpDumpAddressesButton();
   setUpSubmittedFormsJSONDataDownload();
+  setUpCheckAutofillAiPermissions();
+  if (onLoadArgument.showDomNodeIDsEnabled) {
+    setUpButtonForDomNodeIdCapture();
+  }
   setUpDownload('autofill');
+  if (onLoadArgument.autofillAiServerModelEnabled) {
+    addAutofillTabs();
+  }
   setUpStopRecording();
 }
 
@@ -278,23 +291,11 @@ function setUpPasswordManagerInternals() {
   setUpMarker();
   setUpDownload('password-manager');
   setUpStopRecording();
-  // <if expr="is_android">
-  getRequiredElement('reset-upm-eviction-fake-button').style.display = 'inline';
-  addWebUiListener(
-      'enable-reset-upm-eviction-button', enableResetUpmEvictionButton);
-  // </if>
 }
 
 function enableResetCacheButton() {
   getRequiredElement('reset-cache-fake-button').style.display = 'inline';
 }
-
-// <if expr="is_android">
-function enableResetUpmEvictionButton(isEnabled: boolean) {
-  getRequiredElement('reset-upm-eviction-fake-button').innerText =
-      isEnabled ? 'Reset UPM eviction' : 'Evict from UPM';
-}
-// </if>
 
 function notifyAboutIncognito(isIncognito: boolean) {
   document.body.dataset['incognito'] = isIncognito.toString();
@@ -408,7 +409,7 @@ function getSubmittedFormTopLevelData(form: HTMLElement):
   // Include the submission timestamp information.
   const getSubmissionTimestamp = (): string => {
     // Find the substring "timestamp: 123456789";
-    const timestampSection = form.textContent!.match(/timestamp: ([0-9]+)/);
+    const timestampSection = form.textContent.match(/timestamp: ([0-9]+)/);
     return timestampSection ? timestampSection[1]! : 'Not found';
   };
 
@@ -523,6 +524,26 @@ function setUpSubmittedFormsJSONDataDownload() {
   // </if>
 }
 
+function setUpCheckAutofillAiPermissions() {
+  // <if expr="not is_android and not is_ios" >
+  const button = document.getElementById('check-autofill-ai-permissions')!;
+  button.style.display = 'inline';
+  button.addEventListener('click', () => {
+    chrome.send('checkAutofillAiPermissions');
+  });
+  // </if>
+}
+
+function setUpButtonForDomNodeIdCapture() {
+  // <if expr="not is_android and not is_ios" >
+  const button = document.getElementById('set-dom-node-id')!;
+  button.style.display = 'inline';
+  button.addEventListener('click', () => {
+    chrome.send('setDomNodeId');
+  });
+  // </if>
+}
+
 interface CheckboxInfo {
   id: string;
   label?: string;
@@ -574,9 +595,9 @@ function setUpScopeCheckboxes() {
     {id: 'Metrics'},
     {id: 'AddressProfileFormImport'},
     {id: 'WebsiteModifiedFieldValue'},
-    {id: 'FastCheckout', uncheckedByDefault: true},
     {id: 'TouchToFill'},
     {id: 'AutofillAi'},
+    {id: 'AutofillActor'},
   ];
   for (const scope of SCOPES) {
     const input = createCheckbox(scope);
@@ -624,13 +645,98 @@ function setUpSettingCheckboxe() {
   }
 }
 
+function addTabLink(linkText: string, tabId: string) {
+  const tabsDiv = getRequiredElement('tab-links');
+  const link = document.createElement('a');
+  link.innerText = linkText;
+  link.addEventListener('click', () => {
+    const tabsContainer = getRequiredElement('tabs-container');
+    for (const tab of tabsContainer.children) {
+      if (tab instanceof HTMLElement) {
+        tab.style.display = 'none';
+      }
+    }
+    getRequiredElement(tabId).style.display = 'block';
+    onTabShown(tabId);
+  });
+  tabsDiv.appendChild(link);
+}
+
+function onTabShown(tabId: string) {
+  if (tabId === 'tab-autofill-ai-cache') {
+    chrome.send('getAutofillAiCache');
+  }
+}
+
+function addAutofillTabs() {
+  addTabLink('Autofill logs', 'tab-logs');
+  addTabLink('AutofillAI cache', 'tab-autofill-ai-cache');
+  getRequiredElement('tab-links').style.display = 'block';
+}
+
+interface AutofillAiFieldCacheEntry {
+  signature: string;
+  rank: string;
+  type: string;
+  format?: string;
+}
+
+interface AutofillAiCacheEntry {
+  formSignature: string;
+  creationTime: string;
+  fields: AutofillAiFieldCacheEntry[];
+}
+
+function displayAutofillAiCache(entries: AutofillAiCacheEntry[]) {
+  const container = getRequiredElement('tab-autofill-ai-cache');
+  if (entries.length === 0) {
+    container.innerText = 'Cache is empty.';
+    return;
+  }
+
+  container.innerText = '';
+  for (const entry of entries) {
+    const entryTable = document.createElement('table');
+    entryTable.className = 'cache-entry';
+    const entryHeader = document.createElement('th');
+
+    entryHeader.innerText = `Form signature: ${
+        entry.formSignature}, creation time: ${entry.creationTime}.`;
+    const deleteButton = document.createElement('span');
+    deleteButton.innerText = 'Remove';
+    deleteButton.className = 'fake-button delete-cache-entry-button';
+    deleteButton.addEventListener('click', () => {
+      chrome.send('removeAutofillAiCacheEntry', [entry.formSignature]);
+      chrome.send('getAutofillAiCache');
+    });
+    entryHeader.appendChild(deleteButton);
+    entryTable.appendChild(entryHeader);
+
+    for (const field of entry.fields) {
+      const row = document.createElement('tr');
+      row.innerText = `Signature = ${field.signature}, rank = ${
+          field.rank}, type = ${field.type}`;
+      if (field.format) {
+        row.innerText += `, format = ${field.format}`;
+      }
+      entryTable.appendChild(row);
+    }
+    container.appendChild(entryTable);
+    container.appendChild(document.createElement('hr'));
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   addWebUiListener('enable-reset-cache-button', enableResetCacheButton);
   addWebUiListener('notify-about-incognito', notifyAboutIncognito);
   addWebUiListener('notify-about-variations', notifyAboutVariations);
   addWebUiListener(
       'notify-reset-done', (message: string) => showModalDialog(message));
+  addWebUiListener(
+      'on-autofill-ai-permission-check-done',
+      (message: string) => showModalDialog(message));
   addWebUiListener('add-structured-log', addStructuredLog);
+  addWebUiListener('display-autofill-ai-cache', displayAutofillAiCache);
   addWebUiListener('setup-autofill-internals', setUpAutofillInternals);
   addWebUiListener(
       'setup-password-manager-internals', setUpPasswordManagerInternals);
@@ -642,9 +748,13 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.send('resetCache');
   });
 
-  const resetUpmEvictionButton =
-      getRequiredElement('reset-upm-eviction-fake-button');
-  resetUpmEvictionButton.addEventListener('click', () => {
-    chrome.send('resetUpmEviction');
+  const dumpAddressesFakeButton =
+      getRequiredElement('dump-addresses-fake-button');
+  dumpAddressesFakeButton.addEventListener('click', () => {
+    chrome.send('dumpAddresses');
   });
 });
+
+function setUpDumpAddressesButton() {
+  getRequiredElement('dump-addresses-fake-button').style.display = 'inline';
+}

@@ -7,21 +7,26 @@
 #include <optional>
 #include <utility>
 
+#include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/test/scoped_feature_list.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/autofill/mock_autofill_agent.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/autofill/ui/ui_util.h"
 #include "chrome/browser/plus_addresses/plus_address_service_factory.h"
 #include "chrome/browser/ssl/chrome_security_state_tab_helper.h"
-#include "chrome/browser/ui/autofill/autofill_field_promo_controller.h"
 #include "chrome/browser/ui/autofill/edit_address_profile_dialog_controller_impl.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/hats/hats_service.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+#include "chrome/browser/user_education/user_education_service.h"
+#include "chrome/browser/user_education/user_education_service_factory.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+#include "chrome/test/user_education/mock_browser_user_education_interface.h"
 #include "components/autofill/content/browser/autofill_test_utils.h"
 #include "components/autofill/content/browser/test_autofill_client_injector.h"
 #include "components/autofill/content/browser/test_autofill_driver_injector.h"
@@ -30,26 +35,27 @@
 #include "components/autofill/core/browser/data_manager/test_personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile_test_api.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/foundations/test_autofill_manager_waiter.h"
 #include "components/autofill/core/browser/foundations/test_browser_autofill_manager.h"
-#include "components/autofill/core/browser/integrators/mock_fast_checkout_client.h"
 #include "components/autofill/core/browser/integrators/password_form_classification.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
 #include "components/autofill/core/browser/ui/mock_autofill_suggestion_delegate.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/autofill/core/common/autofill_test_utils.h"
 #include "components/autofill/core/common/form_field_data.h"
-#include "components/autofill/core/common/form_interactions_flow.h"
 #include "components/feature_engagement/public/feature_constants.h"
-#include "components/plus_addresses/fake_plus_address_service.h"
-#include "components/plus_addresses/features.h"
-#include "components/plus_addresses/plus_address_hats_utils.h"
+#include "components/plus_addresses/core/browser/fake_plus_address_service.h"
+#include "components/plus_addresses/core/browser/plus_address_hats_utils.h"
+#include "components/plus_addresses/core/common/features.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/unified_consent/pref_names.h"
 #include "components/user_education/common/feature_promo/feature_promo_result.h"
-#include "components/user_education/test/mock_feature_promo_controller.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -63,12 +69,12 @@
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/fast_checkout/fast_checkout_client_impl.h"
 #include "chrome/browser/ui/android/autofill/autofill_cvc_save_message_delegate.h"
 #include "chrome/browser/ui/android/autofill/autofill_save_card_bottom_sheet_bridge.h"
 #include "chrome/browser/ui/android/autofill/autofill_save_card_delegate_android.h"
 #include "components/autofill/core/browser/payments/autofill_save_card_ui_info.h"
 #else
+#include "chrome/browser/ui/autofill/autofill_field_promo_controller.h"
 #include "chrome/browser/ui/autofill/payments/save_card_bubble_controller_impl.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
 #include "chrome/browser/ui/hats/mock_hats_service.h"
@@ -94,7 +100,6 @@ using ::testing::Ref;
 using ::testing::Return;
 using ::testing::ReturnRef;
 using ::testing::UnorderedElementsAre;
-using ::user_education::test::MockFeaturePromoController;
 
 #if !BUILDFLAG(IS_ANDROID)
 class MockSaveCardBubbleController : public SaveCardBubbleControllerImpl {
@@ -107,6 +112,7 @@ class MockSaveCardBubbleController : public SaveCardBubbleControllerImpl {
       void,
       ShowConfirmationBubbleView,
       (bool,
+       bool,
        std::optional<
            payments::PaymentsAutofillClient::OnConfirmationClosedCallback>),
       (override));
@@ -114,6 +120,7 @@ class MockSaveCardBubbleController : public SaveCardBubbleControllerImpl {
 };
 #endif
 
+#if !BUILDFLAG(IS_ANDROID)
 class MockAutofillFieldPromoController : public AutofillFieldPromoController {
  public:
   ~MockAutofillFieldPromoController() override = default;
@@ -122,6 +129,7 @@ class MockAutofillFieldPromoController : public AutofillFieldPromoController {
   MOCK_METHOD(bool, IsMaybeShowing, (), (const override));
   MOCK_METHOD(const base::Feature&, GetFeaturePromo, (), (const override));
 };
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 // This test class is needed to make the constructor public.
 class TestChromeAutofillClient : public ChromeAutofillClient {
@@ -139,10 +147,6 @@ class ChromeAutofillClientTest : public ChromeRenderViewHostTestHarness {
 
   void SetUp() override {
     ChromeRenderViewHostTestHarness::SetUp();
-    // Enable MSBB by default. If MSBB has been explicitly turned off, Fast
-    // Checkout is not supported.
-    profile()->GetPrefs()->SetBoolean(
-        unified_consent::prefs::kUrlKeyedAnonymizedDataCollectionEnabled, true);
     // Creates the AutofillDriver and AutofillManager.
     NavigateAndCommit(GURL("about:blank"));
 
@@ -157,6 +161,7 @@ class ChromeAutofillClientTest : public ChromeRenderViewHostTestHarness {
 #endif
   }
 
+#if !BUILDFLAG(IS_ANDROID)
   void SetUpIphForTesting(const base::Feature& feature_promo) {
     auto autofill_field_promo_controller =
         std::make_unique<MockAutofillFieldPromoController>();
@@ -168,10 +173,13 @@ class ChromeAutofillClientTest : public ChromeRenderViewHostTestHarness {
     client()->SetAutofillFieldPromoTesting(
         std::move(autofill_field_promo_controller));
   }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
   void TearDown() override {
     // Avoid that the raw pointer becomes dangling.
+#if !BUILDFLAG(IS_ANDROID)
     autofill_field_promo_controller_ = nullptr;
+#endif  // !BUILDFLAG(IS_ANDROID)
     ChromeRenderViewHostTestHarness::TearDown();
   }
 
@@ -184,9 +192,11 @@ class ChromeAutofillClientTest : public ChromeRenderViewHostTestHarness {
     return ContentAutofillDriver::GetForRenderFrameHost(rfh);
   }
 
+#if !BUILDFLAG(IS_ANDROID)
   MockAutofillFieldPromoController* autofill_field_promo_controller() {
     return autofill_field_promo_controller_;
   }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 #if !BUILDFLAG(IS_ANDROID)
   MockSaveCardBubbleController& save_card_bubble_controller() {
@@ -223,7 +233,9 @@ class ChromeAutofillClientTest : public ChromeRenderViewHostTestHarness {
       {.disable_server_communication = true}};
   base::test::ScopedFeatureList scoped_feature_list_{
       plus_addresses::features::kPlusAddressesEnabled};
+#if !BUILDFLAG(IS_ANDROID)
   raw_ptr<MockAutofillFieldPromoController> autofill_field_promo_controller_;
+#endif  // !BUILDFLAG(IS_ANDROID)
   TestAutofillClientInjector<TestChromeAutofillClient>
       test_autofill_client_injector_;
   base::OnceCallback<void()> setup_flags_;
@@ -325,48 +337,6 @@ TEST_F(ChromeAutofillClientTest, ClassifiesLoginFormOnChildFrame) {
             expected);
 }
 
-TEST_F(ChromeAutofillClientTest, GetFormInteractionsFlowId_BelowMaxFlowTime) {
-  base::TimeDelta below_max_flow_time = base::Minutes(10);
-
-  FormInteractionsFlowId first_interaction_flow_id =
-      client()->GetCurrentFormInteractionsFlowId();
-
-  task_environment()->FastForwardBy(below_max_flow_time);
-
-  EXPECT_EQ(first_interaction_flow_id,
-            client()->GetCurrentFormInteractionsFlowId());
-}
-
-TEST_F(ChromeAutofillClientTest, GetFormInteractionsFlowId_AboveMaxFlowTime) {
-  base::TimeDelta above_max_flow_time = base::Minutes(21);
-
-  FormInteractionsFlowId first_interaction_flow_id =
-      client()->GetCurrentFormInteractionsFlowId();
-
-  task_environment()->FastForwardBy(above_max_flow_time);
-
-  EXPECT_NE(first_interaction_flow_id,
-            client()->GetCurrentFormInteractionsFlowId());
-}
-
-TEST_F(ChromeAutofillClientTest, GetFormInteractionsFlowId_AdvancedTwice) {
-  base::TimeDelta above_half_max_flow_time = base::Minutes(15);
-
-  FormInteractionsFlowId first_interaction_flow_id =
-      client()->GetCurrentFormInteractionsFlowId();
-
-  task_environment()->FastForwardBy(above_half_max_flow_time);
-
-  FormInteractionsFlowId second_interaction_flow_id =
-      client()->GetCurrentFormInteractionsFlowId();
-
-  task_environment()->FastForwardBy(above_half_max_flow_time);
-
-  EXPECT_EQ(first_interaction_flow_id, second_interaction_flow_id);
-  EXPECT_NE(first_interaction_flow_id,
-            client()->GetCurrentFormInteractionsFlowId());
-}
-
 // Ensure that, by default, the plus address service is not available.
 // The positive case (feature enabled) will be tested in plus_addresses browser
 // tests; this test is intended to ensure the default state does not behave
@@ -407,7 +377,7 @@ TEST_F(ChromeAutofillClientTest,
                    std::string("-1")),
               Pair(plus_addresses::hats::kLastPlusAddressFillingTime,
                    std::string("-1"))),
-          HatsService::NavigationBehaviour::ALLOW_ANY, _, _, _, _));
+          HatsService::NavigationBehavior::ALLOW_ANY, _, _, _, _));
 
   client()->TriggerPlusAddressUserPerceptionSurvey(
       plus_addresses::hats::SurveyType::kAcceptedFirstTimeCreate);
@@ -441,7 +411,7 @@ TEST_F(ChromeAutofillClientTest, TriggerPlusAddressUserPerceptionSurvey) {
                    std::string("-1")),
               Pair(plus_addresses::hats::kLastPlusAddressFillingTime,
                    std::string("-1"))),
-          HatsService::NavigationBehaviour::ALLOW_ANY, _, _, _, _));
+          HatsService::NavigationBehavior::ALLOW_ANY, _, _, _, _));
 
   client()->TriggerPlusAddressUserPerceptionSurvey(
       plus_addresses::hats::SurveyType::kAcceptedFirstTimeCreate);
@@ -466,6 +436,145 @@ TEST_F(ChromeAutofillClientTest, TriggerUserPerceptionOfAutofillAddressSurvey) {
                                                   field_filling_stats_data);
 }
 
+// Test that the Autofill AI filling journey survey calls the hats service with
+// the expected params.
+TEST_F(ChromeAutofillClientTest,
+       TriggerUserAutofillAiFillingJourneySurvey_Vehicle_SuggestionAccepted) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(features::kAutofillAiFillingSurvey);
+
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+  EXPECT_CALL(*mock_hats_service, CanShowAnySurvey)
+      .WillRepeatedly(Return(true));
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillAiFilling, _, _,
+          Eq(SurveyBitsData({{"User accepted suggestion", true}})),
+          Eq(SurveyStringData({{"Entity type", "Vehicle"},
+                               {"Saved entities", "Vehicle"},
+                               {"Triggering field types", "NAME_FULL"}})),
+          _, _, _, _, _));
+
+  client()->TriggerAutofillAiFillingJourneySurvey(
+      /*suggestion_accepted=*/true, EntityType(EntityTypeName::kVehicle),
+      base::flat_set<EntityTypeName>({EntityTypeName::kVehicle}), {NAME_FULL});
+}
+
+// Test that some entities (such as passports) does not trigger AutofillAi
+// filling surveys.
+TEST_F(ChromeAutofillClientTest,
+       TriggerUserAutofillAiFillingJourneySurvey_Passport_SurveyNotTriggered) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(features::kAutofillAiFillingSurvey);
+
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+  EXPECT_CALL(*mock_hats_service, CanShowAnySurvey)
+      .WillRepeatedly(Return(true));
+
+  EXPECT_CALL(*mock_hats_service, LaunchDelayedSurveyForWebContents).Times(0);
+
+  client()->TriggerAutofillAiFillingJourneySurvey(
+      /*suggestion_accepted=*/true, EntityType(EntityTypeName::kPassport),
+      base::flat_set<EntityTypeName>({EntityTypeName::kPassport}),
+      {PASSPORT_NUMBER});
+}
+
+TEST_F(
+    ChromeAutofillClientTest,
+    TriggerUserAutofillAiFillingJourneySurvey_FlightReservation_SuggestionDeclined) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(features::kAutofillAiFillingSurvey);
+
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+  EXPECT_CALL(*mock_hats_service, CanShowAnySurvey)
+      .WillRepeatedly(Return(true));
+
+  EXPECT_CALL(
+      *mock_hats_service,
+      LaunchDelayedSurveyForWebContents(
+          kHatsSurveyTriggerAutofillAiFilling, _, _,
+          Eq(SurveyBitsData({{"User accepted suggestion", false}})),
+          Eq(SurveyStringData(
+              {{"Entity type",
+                std::string(EntityType(EntityTypeName::kFlightReservation)
+                                .name_as_string())},
+               {"Triggering field types", "FLIGHT_RESERVATION_FLIGHT_NUMBER"},
+               {"Saved entities", "Passport,Flight Reservation"}})),
+          _, _, _, _, _));
+
+  client()->TriggerAutofillAiFillingJourneySurvey(
+      /*suggestion_accepted=*/false,
+      EntityType(EntityTypeName::kFlightReservation),
+      base::flat_set<EntityTypeName>(
+          {EntityTypeName::kPassport, EntityTypeName::kFlightReservation}),
+      FieldTypeSet({FLIGHT_RESERVATION_FLIGHT_NUMBER}));
+}
+
+// Test that the Autofill AI save prompt survey calls the hats service with
+// the expected params.
+TEST_F(ChromeAutofillClientTest,
+       TriggerUserAutofillAiSavePromptSurvey_Accepted) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      /*enabled_features=*/{{features::kAutofillAiSavePromptSurvey,
+                             {{"autofill_ai_walletable_entity_save_prompt_"
+                               "survey_accepted_trigger_id",
+                               "12345"}}}},
+      /*disabled_features=*/{});
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+  EXPECT_CALL(*mock_hats_service, CanShowAnySurvey)
+      .WillRepeatedly(Return(true));
+
+  EXPECT_CALL(*mock_hats_service,
+              LaunchDelayedSurveyForWebContents(
+                  kHatsSurveyTriggerAutofillAiSavePrompt, _, _, _,
+                  Eq(SurveyStringData({{"Entity type", "Vehicle"},
+                                       {"Saved entities", "Vehicle"}})),
+                  _, _, _, Eq("12345"), _));
+
+  client()->TriggerAutofillAiSavePromptSurvey(
+      /*prompt_accepted=*/true, EntityType(EntityTypeName::kVehicle),
+      base::flat_set<EntityTypeName>({EntityTypeName::kVehicle}));
+}
+
+TEST_F(ChromeAutofillClientTest,
+       TriggerUserAutofillAiSavePromptSurvey_Declined) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      /*enabled_features=*/{{features::kAutofillAiSavePromptSurvey,
+                             {{"autofill_ai_walletable_entity_save_prompt_"
+                               "survey_declined_trigger_id",
+                               "12345"}}}},
+      /*disabled_features=*/{});
+
+  MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
+      HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+          profile(), base::BindRepeating(&BuildMockHatsService)));
+  EXPECT_CALL(*mock_hats_service, CanShowAnySurvey)
+      .WillRepeatedly(Return(true));
+
+  EXPECT_CALL(*mock_hats_service,
+              LaunchDelayedSurveyForWebContents(
+                  kHatsSurveyTriggerAutofillAiSavePrompt, _, _, _,
+                  Eq(SurveyStringData({{"Entity type", "Vehicle"},
+                                       {"Saved entities", "Vehicle"}})),
+                  _, _, _, Eq("12345"), _));
+
+  client()->TriggerAutofillAiSavePromptSurvey(
+      /*prompt_accepted=*/false, EntityType(EntityTypeName::kVehicle),
+      base::flat_set<EntityTypeName>({EntityTypeName::kVehicle}));
+}
+
 TEST_F(ChromeAutofillClientTest,
        TriggerUserPerceptionOfAutofillCreditCardSurvey) {
   MockHatsService* mock_hats_service = static_cast<MockHatsService*>(
@@ -488,8 +597,9 @@ TEST_F(ChromeAutofillClientTest,
        CreditCardUploadCompleted_ShowConfirmationBubbleView_CardSaved) {
   EXPECT_CALL(save_card_bubble_controller(),
               ShowConfirmationBubbleView(
-                  true, A<std::optional<payments::PaymentsAutofillClient::
-                                            OnConfirmationClosedCallback>>()));
+                  /*card_saved=*/true, /*is_for_save_and_fill=*/true,
+                  A<std::optional<payments::PaymentsAutofillClient::
+                                      OnConfirmationClosedCallback>>()));
   client()->GetPaymentsAutofillClient()->CreditCardUploadCompleted(
       payments::PaymentsAutofillClient::PaymentsRpcResult::kSuccess,
       /*on_confirmation_closed_callback=*/std::nullopt);
@@ -499,8 +609,9 @@ TEST_F(ChromeAutofillClientTest,
        CreditCardUploadCompleted_ShowConfirmationBubbleView_CardNotSaved) {
   EXPECT_CALL(save_card_bubble_controller(),
               ShowConfirmationBubbleView(
-                  false, A<std::optional<payments::PaymentsAutofillClient::
-                                             OnConfirmationClosedCallback>>()));
+                  /*card_saved=*/false, /*is_for_save_and_fill=*/false,
+                  A<std::optional<payments::PaymentsAutofillClient::
+                                      OnConfirmationClosedCallback>>()));
   client()->GetPaymentsAutofillClient()->CreditCardUploadCompleted(
       payments::PaymentsAutofillClient::PaymentsRpcResult::kPermanentFailure,
       /*on_confirmation_closed_callback=*/std::nullopt);
@@ -513,17 +624,18 @@ TEST_F(ChromeAutofillClientTest,
   EXPECT_CALL(save_card_bubble_controller(), HideSaveCardBubble());
   EXPECT_CALL(save_card_bubble_controller(),
               ShowConfirmationBubbleView(
-                  false, A<std::optional<payments::PaymentsAutofillClient::
-                                             OnConfirmationClosedCallback>>()))
+                  /*card_saved=*/false, /*is_for_save_and_fill=*/false,
+                  A<std::optional<payments::PaymentsAutofillClient::
+                                      OnConfirmationClosedCallback>>()))
       .Times(0);
   client()->GetPaymentsAutofillClient()->CreditCardUploadCompleted(
       payments::PaymentsAutofillClient::PaymentsRpcResult::kClientSideTimeout,
       /*on_confirmation_closed_callback=*/std::nullopt);
 }
 
+#if !BUILDFLAG(IS_ANDROID)
 TEST_F(ChromeAutofillClientTest, AutofillFieldIPH_NotShownByPromoController) {
-  SetUpIphForTesting(
-      feature_engagement::kIPHAutofillPredictionImprovementsFeature);
+  SetUpIphForTesting(feature_engagement::kIPHAutofillAiOptInFeature);
 
   EXPECT_CALL(*autofill_field_promo_controller(), IsMaybeShowing)
       .WillRepeatedly(Return(false));
@@ -533,8 +645,7 @@ TEST_F(ChromeAutofillClientTest, AutofillFieldIPH_NotShownByPromoController) {
 }
 
 TEST_F(ChromeAutofillClientTest, AutofillFieldIPH_IsShown) {
-  SetUpIphForTesting(
-      feature_engagement::kIPHAutofillPredictionImprovementsFeature);
+  SetUpIphForTesting(feature_engagement::kIPHAutofillAiOptInFeature);
 
   InSequence sequence;
   EXPECT_CALL(*autofill_field_promo_controller(), IsMaybeShowing)
@@ -548,8 +659,7 @@ TEST_F(ChromeAutofillClientTest, AutofillFieldIPH_IsShown) {
 }
 
 TEST_F(ChromeAutofillClientTest, AutofillImprovedPredictionsIPH_IsShown) {
-  SetUpIphForTesting(
-      feature_engagement::kIPHAutofillPredictionImprovementsFeature);
+  SetUpIphForTesting(feature_engagement::kIPHAutofillAiOptInFeature);
 
   InSequence sequence;
   EXPECT_CALL(*autofill_field_promo_controller(), IsMaybeShowing)
@@ -564,8 +674,7 @@ TEST_F(ChromeAutofillClientTest, AutofillImprovedPredictionsIPH_IsShown) {
 
 TEST_F(ChromeAutofillClientTest,
        AutofillFieldIPH_HideOnShowAutofillSuggestions) {
-  SetUpIphForTesting(
-      feature_engagement::kIPHAutofillPredictionImprovementsFeature);
+  SetUpIphForTesting(feature_engagement::kIPHAutofillAiOptInFeature);
   auto delegate = std::make_unique<MockAutofillSuggestionDelegate>();
 
   EXPECT_CALL(*autofill_field_promo_controller(), Hide);
@@ -577,22 +686,27 @@ TEST_F(ChromeAutofillClientTest,
 
   testing::Mock::VerifyAndClearExpectations(autofill_field_promo_controller());
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 class ChromeAutofillClientTestWithWindow : public BrowserWithTestWindowTest {
  public:
   void SetUp() override {
+    user_ed_override_ =
+        BrowserWindowFeatures::GetUserDataFactoryForTesting()
+            .AddOverrideForTesting(
+                base::BindRepeating([](BrowserWindowInterface& window) {
+                  return std::make_unique<MockBrowserUserEducationInterface>(
+                      &window);
+                }));
+
     BrowserWithTestWindowTest::SetUp();
     // Create the first tab so that `web_contents()` exists.
     AddTab(browser(), GURL(chrome::kChromeUINewTabURL));
-
-    static_cast<TestBrowserWindow*>(window())->SetFeaturePromoController(
-        std::make_unique<MockFeaturePromoController>());
   }
 
-  MockFeaturePromoController* feature_promo_controller() {
-    return static_cast<MockFeaturePromoController*>(
-        static_cast<TestBrowserWindow*>(window())
-            ->GetFeaturePromoControllerForTesting());
+  MockBrowserUserEducationInterface* user_education() {
+    return static_cast<MockBrowserUserEducationInterface*>(
+        BrowserUserEducationInterface::From(browser()));
   }
 
   content::WebContents* web_contents() {
@@ -606,16 +720,17 @@ class ChromeAutofillClientTestWithWindow : public BrowserWithTestWindowTest {
  private:
   TestAutofillClientInjector<TestChromeAutofillClient>
       test_autofill_client_injector_;
+  ui::UserDataFactory::ScopedOverride user_ed_override_;
 };
 
 TEST_F(ChromeAutofillClientTestWithWindow, AutofillFieldIPH_NotifyFeatureUsed) {
-  EXPECT_CALL(
-      *feature_promo_controller(),
-      EndPromo(
-          Ref(feature_engagement::kIPHAutofillPredictionImprovementsFeature),
-          user_education::EndFeaturePromoReason::kFeatureEngaged));
+  EXPECT_CALL(*user_education(),
+              NotifyFeaturePromoFeatureUsed(
+                  Ref(feature_engagement::kIPHAutofillAiOptInFeature),
+                  FeaturePromoFeatureUsedAction::kClosePromoIfPresent));
   client()->NotifyIphFeatureUsed(AutofillClient::IphFeature::kAutofillAi);
 }
 #endif
+
 }  // namespace
 }  // namespace autofill

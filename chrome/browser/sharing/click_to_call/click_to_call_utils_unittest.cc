@@ -19,7 +19,6 @@
 #include "components/sharing_message/sharing_handler_registry.h"
 #include "components/sharing_message/sharing_service.h"
 #include "components/sharing_message/sharing_sync_preference.h"
-#include "components/sharing_message/vapid_key_manager.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -119,7 +118,7 @@ TEST_F(ClickToCallUtilsTest, NonTelLink_DoNotOfferForLink) {
 TEST_F(ClickToCallUtilsTest, TelLinkWithFragment) {
   GURL fragment("tel:123#456");
   EXPECT_TRUE(ShouldOfferClickToCallForURL(&profile_, fragment));
-  EXPECT_EQ("123", fragment.GetContent());
+  EXPECT_EQ("123", fragment.GetContentPiece());
 }
 
 TEST_F(ClickToCallUtilsTest, TelLinkWithEncodedCharacters) {

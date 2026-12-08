@@ -19,11 +19,6 @@
  *
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "third_party/blink/renderer/platform/text/text_break_iterator.h"
 
 #include <unicode/rbbi.h>
@@ -47,13 +42,17 @@ namespace blink {
 
 namespace {
 
+inline icu::Locale CurrentTextBreakIcuLocale() {
+  return icu::Locale(CurrentTextBreakLocaleID());
+}
+
 class LineBreakIteratorPool final {
   USING_FAST_MALLOC(LineBreakIteratorPool);
 
  public:
   static LineBreakIteratorPool& SharedPool() {
-    static WTF::ThreadSpecific<LineBreakIteratorPool>* pool =
-        new WTF::ThreadSpecific<LineBreakIteratorPool>;
+    static ThreadSpecific<LineBreakIteratorPool>* pool =
+        new ThreadSpecific<LineBreakIteratorPool>;
     return **pool;
   }
 
@@ -75,7 +74,7 @@ class LineBreakIteratorPool final {
       UErrorCode open_status = U_ZERO_ERROR;
       bool locale_is_empty = locale.empty();
       iterator = icu::BreakIterator::createLineInstance(
-          locale_is_empty ? icu::Locale(CurrentTextBreakLocaleID())
+          locale_is_empty ? CurrentTextBreakIcuLocale()
                           : icu::Locale(locale.Utf8().c_str()),
           open_status);
       // locale comes from a web page and it can be invalid, leading ICU
@@ -83,7 +82,7 @@ class LineBreakIteratorPool final {
       if (!locale_is_empty && U_FAILURE(open_status)) {
         open_status = U_ZERO_ERROR;
         iterator = icu::BreakIterator::createLineInstance(
-            icu::Locale(CurrentTextBreakLocaleID()), open_status);
+            CurrentTextBreakIcuLocale(), open_status);
       }
 
       if (U_FAILURE(open_status)) {
@@ -117,8 +116,8 @@ class LineBreakIteratorPool final {
   Pool pool_;
   HashMap<icu::BreakIterator*, AtomicString> vended_iterators_;
 
-  friend WTF::ThreadSpecific<
-      LineBreakIteratorPool>::operator LineBreakIteratorPool*();
+  friend ThreadSpecific<LineBreakIteratorPool>::
+  operator LineBreakIteratorPool*();
 };
 
 enum TextContext { kNoContext, kPriorContext, kPrimaryContext };
@@ -149,18 +148,19 @@ void TextFixPointer(const UText* source,
                     UText* destination,
                     const void*& pointer) {
   if (pointer >= source->pExtra &&
-      pointer < static_cast<char*>(source->pExtra) + source->extraSize) {
+      pointer <
+          UNSAFE_TODO(static_cast<char*>(source->pExtra) + source->extraSize)) {
     // Pointer references source extra buffer.
-    pointer = static_cast<char*>(destination->pExtra) +
-              (static_cast<const char*>(pointer) -
-               static_cast<const char*>(source->pExtra));
+    pointer = UNSAFE_TODO(static_cast<char*>(destination->pExtra) +
+                          (static_cast<const char*>(pointer) -
+                           static_cast<const char*>(source->pExtra)));
   } else if (pointer >= source &&
-             pointer <
-                 reinterpret_cast<const char*>(source) + source->sizeOfStruct) {
+             pointer < UNSAFE_TODO(reinterpret_cast<const char*>(source) +
+                                   source->sizeOfStruct)) {
     // Pointer references source text structure, but not source extra buffer.
-    pointer = reinterpret_cast<char*>(destination) +
-              (static_cast<const char*>(pointer) -
-               reinterpret_cast<const char*>(source));
+    pointer = UNSAFE_TODO(reinterpret_cast<char*>(destination) +
+                          (static_cast<const char*>(pointer) -
+                           reinterpret_cast<const char*>(source)));
   }
 }
 
@@ -180,11 +180,11 @@ UText* TextClone(UText* destination,
   void* extra_new = destination->pExtra;
   int32_t flags = destination->flags;
   int size_to_copy = std::min(source->sizeOfStruct, destination->sizeOfStruct);
-  memcpy(destination, source, size_to_copy);
+  UNSAFE_TODO(memcpy(destination, source, size_to_copy));
   destination->pExtra = extra_new;
   destination->flags = flags;
   if (extra_size > 0) {
-    memcpy(destination->pExtra, source->pExtra, extra_size);
+    UNSAFE_TODO(memcpy(destination->pExtra, source->pExtra, extra_size));
   }
   TextFixPointer(source, destination, destination->context);
   TextFixPointer(source, destination, destination->p);
@@ -262,11 +262,11 @@ void TextLatin1MoveInPrimaryContext(UText* text,
                           : 0;
   text->nativeIndexingLimit = text->chunkLength;
   text->chunkOffset = forward ? 0 : text->chunkLength;
-  auto source = base::span(
+  auto source = UNSAFE_TODO(base::span(
       static_cast<const LChar*>(text->p) + (text->chunkNativeStart - text->b),
-      static_cast<unsigned>(text->chunkLength));
-  auto dest = base::span(const_cast<UChar*>(text->chunkContents),
-                         static_cast<unsigned>(text->chunkLength));
+      static_cast<unsigned>(text->chunkLength)));
+  auto dest = UNSAFE_TODO(base::span(const_cast<UChar*>(text->chunkContents),
+                                     static_cast<unsigned>(text->chunkLength)));
   StringImpl::CopyChars(dest, source);
 }
 
@@ -604,20 +604,7 @@ UText* TextOpenUTF16(UText* text,
 
 constexpr UText g_empty_text = UTEXT_INITIALIZER;
 
-TextBreakIterator* WordBreakIterator(base::span<const LChar> string) {
-  UErrorCode error_code = U_ZERO_ERROR;
-  static TextBreakIterator* break_iter = nullptr;
-  if (!break_iter) {
-    break_iter = icu::BreakIterator::createWordInstance(
-        icu::Locale(CurrentTextBreakLocaleID()), error_code);
-    DCHECK(U_SUCCESS(error_code))
-        << "ICU could not open a break iterator: " << u_errorName(error_code)
-        << " (" << error_code << ")";
-    if (!break_iter) {
-      return nullptr;
-    }
-  }
-
+bool SetText8(TextBreakIterator* break_iter, base::span<const LChar> string) {
   UTextWithBuffer text_local;
   text_local.text = g_empty_text;
   text_local.text.extraSize = sizeof(text_local.buffer);
@@ -627,7 +614,7 @@ TextBreakIterator* WordBreakIterator(base::span<const LChar> string) {
   UText* text = TextOpenLatin1(&text_local, string, nullptr, 0, &open_status);
   if (U_FAILURE(open_status)) {
     DLOG(ERROR) << "textOpenLatin1 failed with status " << open_status;
-    return nullptr;
+    return false;
   }
 
   UErrorCode set_text_status = U_ZERO_ERROR;
@@ -638,8 +625,7 @@ TextBreakIterator* WordBreakIterator(base::span<const LChar> string) {
   }
 
   utext_close(text);
-
-  return break_iter;
+  return true;
 }
 
 void SetText16(TextBreakIterator* iter, base::span<const UChar> string) {
@@ -652,54 +638,88 @@ void SetText16(TextBreakIterator* iter, base::span<const UChar> string) {
   iter->setText(&u_text, error_code);
 }
 
-TextBreakIterator* GetNonSharedCharacterBreakIterator() {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-      ThreadSpecific<std::unique_ptr<TextBreakIterator>>, thread_specific, ());
+class WordBreakIteratorPool {
+ public:
+  explicit WordBreakIteratorPool(const char* locale = nullptr)
+      : locale_(locale) {}
 
-  std::unique_ptr<TextBreakIterator>& iterator = *thread_specific;
+  TextBreakIterator* Get(base::span<const LChar> string);
+  TextBreakIterator* Get(base::span<const UChar> string);
 
-  if (!iterator) {
-    ICUError error_code;
-    iterator = base::WrapUnique(icu::BreakIterator::createCharacterInstance(
-        icu::Locale(CurrentTextBreakLocaleID()), error_code));
-    DCHECK(U_SUCCESS(error_code) && iterator)
+  static std::unique_ptr<TextBreakIterator> Create(
+      const char* locale = nullptr) {
+    UErrorCode error_code = U_ZERO_ERROR;
+    std::unique_ptr<TextBreakIterator> break_iter =
+        base::WrapUnique(icu::BreakIterator::createWordInstance(
+            locale ? icu::Locale(locale) : CurrentTextBreakIcuLocale(),
+            error_code));
+    DCHECK(U_SUCCESS(error_code))
         << "ICU could not open a break iterator: " << u_errorName(error_code)
         << " (" << error_code << ")";
+    return break_iter;
   }
 
-  DCHECK(iterator);
-  return iterator.get();
+ private:
+  TextBreakIterator* Get() {
+    if (!pool_) {
+      pool_ = Create(locale_);
+    }
+    return pool_.get();
+  }
+
+  std::unique_ptr<TextBreakIterator> pool_;
+  const char* locale_ = nullptr;
+};
+
+TextBreakIterator* WordBreakIteratorPool::Get(base::span<const LChar> string) {
+  if (TextBreakIterator* break_iter = Get()) {
+    if (SetText8(break_iter, string)) {
+      return break_iter;
+    }
+  }
+  return nullptr;
+}
+
+TextBreakIterator* WordBreakIteratorPool::Get(base::span<const UChar> string) {
+  if (TextBreakIterator* break_iter = Get()) {
+    SetText16(break_iter, string);
+    return break_iter;
+  }
+  return nullptr;
 }
 
 }  // namespace
 
 TextBreakIterator* WordBreakIterator(base::span<const UChar> string) {
-  UErrorCode error_code = U_ZERO_ERROR;
-  static TextBreakIterator* break_iter = nullptr;
-  if (!break_iter) {
-    break_iter = icu::BreakIterator::createWordInstance(
-        icu::Locale(CurrentTextBreakLocaleID()), error_code);
-    DCHECK(U_SUCCESS(error_code))
-        << "ICU could not open a break iterator: " << u_errorName(error_code)
-        << " (" << error_code << ")";
-    if (!break_iter) {
-      return nullptr;
-    }
-  }
-  SetText16(break_iter, string);
-  return break_iter;
+  DEFINE_THREAD_SAFE_STATIC_LOCAL(WordBreakIteratorPool, pool, ());
+  return pool.Get(string);
 }
 
-TextBreakIterator* WordBreakIterator(const String& string,
-                                     wtf_size_t start,
-                                     wtf_size_t length) {
+TextBreakIterator* WordBreakIterator(const StringView& string) {
   if (string.empty()) {
     return nullptr;
   }
   if (string.Is8Bit()) {
-    return WordBreakIterator(string.Span8().subspan(start, length));
+    DEFINE_THREAD_SAFE_STATIC_LOCAL(WordBreakIteratorPool, pool, ());
+    return pool.Get(string.Span8());
   }
-  return WordBreakIterator(string.Span16().subspan(start, length));
+  return WordBreakIterator(string.Span16());
+}
+
+std::unique_ptr<TextBreakIterator> CreateWordBreakIteratorForTest(
+    const StringView& string,
+    const String& locale) {
+  if (string.empty()) {
+    return nullptr;
+  }
+  std::unique_ptr<TextBreakIterator> break_iter =
+      WordBreakIteratorPool::Create(locale.Utf8().c_str());
+  if (string.Is8Bit()) {
+    SetText8(break_iter.get(), string.Span8());
+  } else {
+    SetText16(break_iter.get(), string.Span16());
+  }
+  return break_iter;
 }
 
 PooledBreakIterator AcquireLineBreakIterator(
@@ -785,52 +805,77 @@ void ReturnBreakIteratorToPool::operator()(void* ptr) const {
   LineBreakIteratorPool::SharedPool().Put(iterator);
 }
 
-NonSharedCharacterBreakIterator::NonSharedCharacterBreakIterator(
-    const StringView& string)
-    : is_8bit_(true),
-      charaters8_(nullptr),
-      offset_(0),
-      length_(0),
-      iterator_(nullptr) {
+//
+// A simple pool of `icu::BreakIterator` without any keys, as
+// `CharacterBreakIterator` is locale-independent.
+//
+class CharacterBreakIterator::Pool {
+ public:
+  static Pool& Get() {
+    DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<Pool>, pool, ());
+    return *pool;
+  }
+
+  PooledIterator TakeOrCreate() {
+    if (!pool_.empty()) {
+      PooledIterator iterator(pool_.back().release());
+      pool_.pop_back();
+      return iterator;
+    }
+
+    ICUError error_code;
+    PooledIterator iterator(icu::BreakIterator::createCharacterInstance(
+        CurrentTextBreakIcuLocale(), error_code));
+    DCHECK(U_SUCCESS(error_code) && iterator)
+        << "ICU could not open a break iterator: " << u_errorName(error_code)
+        << " (" << error_code << ")";
+    return iterator;
+  }
+
+  void Put(icu::BreakIterator* iterator) { pool_.push_back(iterator); }
+
+ private:
+  static constexpr size_t kCapacity = 4;
+  Vector<std::unique_ptr<icu::BreakIterator>, kCapacity> pool_;
+};
+
+void CharacterBreakIterator::ReturnToPool::operator()(void* ptr) const {
+  icu::BreakIterator* iterator = static_cast<icu::BreakIterator*>(ptr);
+  DCHECK(iterator);
+  Pool::Get().Put(iterator);
+}
+
+CharacterBreakIterator::CharacterBreakIterator(const StringView& string) {
   if (string.empty()) {
+    is_8bit_ = true;
     return;
   }
 
   is_8bit_ = string.Is8Bit();
 
   if (is_8bit_) {
-    charaters8_ = string.Characters8();
+    base::span<const LChar> chars = string.Span8();
+    charaters8_ = chars.data();
     offset_ = 0;
-    length_ = string.length();
+    // static_cast<> is safe because `chars` came from a StringView.
+    length_ = static_cast<unsigned>(chars.size());
     return;
   }
 
   CreateIteratorForBuffer(string.Span16());
 }
 
-NonSharedCharacterBreakIterator::NonSharedCharacterBreakIterator(
-    base::span<const UChar> buffer)
-    : is_8bit_(false),
-      charaters8_(nullptr),
-      offset_(0),
-      length_(0),
-      iterator_(nullptr) {
+CharacterBreakIterator::CharacterBreakIterator(base::span<const UChar> buffer) {
   CreateIteratorForBuffer(buffer);
 }
 
-void NonSharedCharacterBreakIterator::CreateIteratorForBuffer(
+void CharacterBreakIterator::CreateIteratorForBuffer(
     base::span<const UChar> buffer) {
-  iterator_ = GetNonSharedCharacterBreakIterator();
-  SetText16(iterator_, buffer);
+  iterator_ = Pool::Get().TakeOrCreate();
+  SetText16(iterator_.get(), buffer);
 }
 
-NonSharedCharacterBreakIterator::~NonSharedCharacterBreakIterator() {
-  if (is_8bit_) {
-    return;
-  }
-}
-
-int NonSharedCharacterBreakIterator::Next() {
+int CharacterBreakIterator::Next() {
   if (!is_8bit_) {
     return iterator_->next();
   }
@@ -843,21 +888,21 @@ int NonSharedCharacterBreakIterator::Next() {
   return offset_;
 }
 
-int NonSharedCharacterBreakIterator::Current() {
+int CharacterBreakIterator::Current() {
   if (!is_8bit_) {
     return iterator_->current();
   }
   return offset_;
 }
 
-bool NonSharedCharacterBreakIterator::IsBreak(int offset) const {
+bool CharacterBreakIterator::IsBreak(int offset) const {
   if (!is_8bit_) {
     return iterator_->isBoundary(offset);
   }
   return !IsLFAfterCR(offset);
 }
 
-int NonSharedCharacterBreakIterator::Preceding(int offset) const {
+int CharacterBreakIterator::Preceding(int offset) const {
   if (!is_8bit_) {
     return iterator_->preceding(offset);
   }
@@ -870,7 +915,7 @@ int NonSharedCharacterBreakIterator::Preceding(int offset) const {
   return offset - 1;
 }
 
-int NonSharedCharacterBreakIterator::Following(int offset) const {
+int CharacterBreakIterator::Following(int offset) const {
   if (!is_8bit_) {
     return iterator_->following(offset);
   }
@@ -885,7 +930,7 @@ TextBreakIterator* SentenceBreakIterator(base::span<const UChar> string) {
   static TextBreakIterator* iterator = nullptr;
   if (!iterator) {
     iterator = icu::BreakIterator::createSentenceInstance(
-        icu::Locale(CurrentTextBreakLocaleID()), open_status);
+        CurrentTextBreakIcuLocale(), open_status);
     DCHECK(U_SUCCESS(open_status))
         << "ICU could not open a break iterator: " << u_errorName(open_status)
         << " (" << open_status << ")";
@@ -903,121 +948,6 @@ bool IsWordTextBreak(TextBreakIterator* iterator) {
       static_cast<icu::RuleBasedBreakIterator*>(iterator);
   int rule_status = rule_based_break_iterator->getRuleStatus();
   return rule_status != UBRK_WORD_NONE;
-}
-
-TextBreakIterator* CursorMovementIterator(base::span<const UChar> string) {
-  // This rule set is based on character-break iterator rules of ICU 4.0
-  // <http://source.icu-project.org/repos/icu/icu/tags/release-4-0/source/data/brkitr/char.txt>.
-  // The major differences from the original ones are listed below:
-  // * Replaced '[\p{Grapheme_Cluster_Break = SpacingMark}]' with
-  //   '[\p{General_Category = Spacing Mark} - $Extend]' for ICU 3.8 or earlier;
-  // * Removed rules that prevent a cursor from moving after prepend characters
-  //   (Bug 24342);
-  // * Added rules that prevent a cursor from moving after virama signs of Indic
-  //   languages except Tamil (Bug 15790), and;
-  // * Added rules that prevent a cursor from moving before Japanese half-width
-  //   katakara voiced marks.
-  // * Added rules for regional indicator symbols.
-  static const char* const kRules =
-      "$CR      = [\\p{Grapheme_Cluster_Break = CR}];"
-      "$LF      = [\\p{Grapheme_Cluster_Break = LF}];"
-      "$Control = [\\p{Grapheme_Cluster_Break = Control}];"
-      "$VoiceMarks = [\\uFF9E\\uFF9F];"  // Japanese half-width katakana voiced
-                                         // marks
-      "$Extend  = [\\p{Grapheme_Cluster_Break = Extend} $VoiceMarks - [\\u0E30 "
-      "\\u0E32 \\u0E45 \\u0EB0 \\u0EB2]];"
-      "$SpacingMark = [[\\p{General_Category = Spacing Mark}] - $Extend];"
-      "$L       = [\\p{Grapheme_Cluster_Break = L}];"
-      "$V       = [\\p{Grapheme_Cluster_Break = V}];"
-      "$T       = [\\p{Grapheme_Cluster_Break = T}];"
-      "$LV      = [\\p{Grapheme_Cluster_Break = LV}];"
-      "$LVT     = [\\p{Grapheme_Cluster_Break = LVT}];"
-      "$Hin0    = [\\u0905-\\u0939];"          // Devanagari Letter A,...,Ha
-      "$HinV    = \\u094D;"                    // Devanagari Sign Virama
-      "$Hin1    = [\\u0915-\\u0939];"          // Devanagari Letter Ka,...,Ha
-      "$Ben0    = [\\u0985-\\u09B9];"          // Bengali Letter A,...,Ha
-      "$BenV    = \\u09CD;"                    // Bengali Sign Virama
-      "$Ben1    = [\\u0995-\\u09B9];"          // Bengali Letter Ka,...,Ha
-      "$Pan0    = [\\u0A05-\\u0A39];"          // Gurmukhi Letter A,...,Ha
-      "$PanV    = \\u0A4D;"                    // Gurmukhi Sign Virama
-      "$Pan1    = [\\u0A15-\\u0A39];"          // Gurmukhi Letter Ka,...,Ha
-      "$Guj0    = [\\u0A85-\\u0AB9];"          // Gujarati Letter A,...,Ha
-      "$GujV    = \\u0ACD;"                    // Gujarati Sign Virama
-      "$Guj1    = [\\u0A95-\\u0AB9];"          // Gujarati Letter Ka,...,Ha
-      "$Ori0    = [\\u0B05-\\u0B39];"          // Oriya Letter A,...,Ha
-      "$OriV    = \\u0B4D;"                    // Oriya Sign Virama
-      "$Ori1    = [\\u0B15-\\u0B39];"          // Oriya Letter Ka,...,Ha
-      "$Tel0    = [\\u0C05-\\u0C39];"          // Telugu Letter A,...,Ha
-      "$TelV    = \\u0C4D;"                    // Telugu Sign Virama
-      "$Tel1    = [\\u0C14-\\u0C39];"          // Telugu Letter Ka,...,Ha
-      "$Kan0    = [\\u0C85-\\u0CB9];"          // Kannada Letter A,...,Ha
-      "$KanV    = \\u0CCD;"                    // Kannada Sign Virama
-      "$Kan1    = [\\u0C95-\\u0CB9];"          // Kannada Letter A,...,Ha
-      "$Mal0    = [\\u0D05-\\u0D39];"          // Malayalam Letter A,...,Ha
-      "$MalV    = \\u0D4D;"                    // Malayalam Sign Virama
-      "$Mal1    = [\\u0D15-\\u0D39];"          // Malayalam Letter A,...,Ha
-      "$RI      = [\\U0001F1E6-\\U0001F1FF];"  // Emoji regional indicators
-      "!!chain;"
-      "!!forward;"
-      "$CR $LF;"
-      "$L ($L | $V | $LV | $LVT);"
-      "($LV | $V) ($V | $T);"
-      "($LVT | $T) $T;"
-      "[^$Control $CR $LF] $Extend;"
-      "[^$Control $CR $LF] $SpacingMark;"
-      "$RI $RI / $RI;"
-      "$RI $RI;"
-      "$Hin0 $HinV $Hin1;"  // Devanagari Virama (forward)
-      "$Ben0 $BenV $Ben1;"  // Bengali Virama (forward)
-      "$Pan0 $PanV $Pan1;"  // Gurmukhi Virama (forward)
-      "$Guj0 $GujV $Guj1;"  // Gujarati Virama (forward)
-      "$Ori0 $OriV $Ori1;"  // Oriya Virama (forward)
-      "$Tel0 $TelV $Tel1;"  // Telugu Virama (forward)
-      "$Kan0 $KanV $Kan1;"  // Kannada Virama (forward)
-      "$Mal0 $MalV $Mal1;"  // Malayalam Virama (forward)
-      "!!reverse;"
-      "$LF $CR;"
-      "($L | $V | $LV | $LVT) $L;"
-      "($V | $T) ($LV | $V);"
-      "$T ($LVT | $T);"
-      "$Extend      [^$Control $CR $LF];"
-      "$SpacingMark [^$Control $CR $LF];"
-      "$RI $RI / $RI $RI;"
-      "$RI $RI;"
-      "$Hin1 $HinV $Hin0;"  // Devanagari Virama (backward)
-      "$Ben1 $BenV $Ben0;"  // Bengali Virama (backward)
-      "$Pan1 $PanV $Pan0;"  // Gurmukhi Virama (backward)
-      "$Guj1 $GujV $Guj0;"  // Gujarati Virama (backward)
-      "$Ori1 $OriV $Ori0;"  // Gujarati Virama (backward)
-      "$Tel1 $TelV $Tel0;"  // Telugu Virama (backward)
-      "$Kan1 $KanV $Kan0;"  // Kannada Virama (backward)
-      "$Mal1 $MalV $Mal0;"  // Malayalam Virama (backward)
-      "!!safe_reverse;"
-      "!!safe_forward;";
-
-  if (string.empty()) {
-    return nullptr;
-  }
-
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-      ThreadSpecific<std::unique_ptr<icu::RuleBasedBreakIterator>>,
-      thread_specific, ());
-
-  std::unique_ptr<icu::RuleBasedBreakIterator>& iterator = *thread_specific;
-
-  if (!iterator) {
-    UParseError parse_status;
-    UErrorCode open_status = U_ZERO_ERROR;
-    // break_rules is ASCII. Pick the most efficient UnicodeString ctor.
-    iterator = std::make_unique<icu::RuleBasedBreakIterator>(
-        icu::UnicodeString(kRules, -1, US_INV), parse_status, open_status);
-    DCHECK(U_SUCCESS(open_status))
-        << "ICU could not open a break iterator: " << u_errorName(open_status)
-        << " (" << open_status << ")";
-  }
-
-  SetText16(iterator.get(), string);
-  return iterator.get();
 }
 
 }  // namespace blink

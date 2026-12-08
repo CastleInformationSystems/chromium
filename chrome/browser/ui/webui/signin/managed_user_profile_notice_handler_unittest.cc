@@ -7,22 +7,24 @@
 #include <memory>
 
 #include "base/functional/callback_helpers.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/mock_callback.h"
 #include "base/test/task_environment.h"
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/browser_management/management_identity.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/managed_ui.h"
 #include "chrome/browser/ui/webui/signin/signin_utils.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/browser_with_test_window_test.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
+#include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/user_manager/user_names.h"
 #include "content/public/test/browser_task_environment.h"
@@ -37,7 +39,6 @@
 #endif  //  !BUILDFLAG(IS_CHROMEOS)
 
 using testing::_;
-using testing::Invoke;
 
 namespace {
 
@@ -177,12 +178,13 @@ TEST_P(ManagedUserProfileNoticeHandleProceedTest, HandleProceed) {
       std::make_unique<signin::EnterpriseProfileCreationDialogParams>(
           account_info(),
           /*is_oidc_account=*/false,
+          /*user_already_signed_in=*/false,
           GetParam().profile_creation_required_by_policy,
           /*show_link_data_option=*/false,
           /*process_user_choice_callback=*/
           mock_process_user_choice_callback.Get(), mock_done_callback.Get()));
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(GetParam().state);
   args.Append(GetParam().should_link_data);
 
@@ -202,12 +204,13 @@ TEST_P(ManagedUserProfileNoticeHandleProceedTest,
       std::make_unique<signin::EnterpriseProfileCreationDialogParams>(
           account_info(),
           /*is_oidc_account=*/false,
+          /*user_already_signed_in=*/false,
           GetParam().profile_creation_required_by_policy,
           /*show_link_data_option=*/true,
           /*process_user_choice_callback=*/
           mock_process_user_choice_callback.Get(), mock_done_callback.Get()));
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(GetParam().state);
   args.Append(GetParam().should_link_data);
 
@@ -218,7 +221,7 @@ TEST_P(ManagedUserProfileNoticeHandleProceedTest,
 
   // When disclosure is shown, the next state shown is the data handling one.
   if (GetParam().state == ManagedUserProfileNoticeHandler::State::kDisclosure) {
-    base::Value::List data_handling_args;
+    base::ListValue data_handling_args;
     data_handling_args.Append(
         ManagedUserProfileNoticeHandler::State::kUserDataHandling);
     data_handling_args.Append(GetParam().should_link_data);
@@ -242,12 +245,13 @@ TEST_P(ManagedUserProfileNoticeHandleProceedTest,
       std::make_unique<signin::EnterpriseProfileCreationDialogParams>(
           account_info(),
           /*is_oidc_account=*/false,
+          /*user_already_signed_in=*/false,
           GetParam().profile_creation_required_by_policy,
           /*show_link_data_option=*/false,
           /*process_user_choice_callback=*/
           mock_process_user_choice_callback.Get(), mock_done_callback.Get()));
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(ManagedUserProfileNoticeHandler::State::kDisclosure);
   args.Append(GetParam().should_link_data);
   base::RunLoop run_loop;
@@ -280,12 +284,13 @@ TEST_P(ManagedUserProfileNoticeHandleProceedTest,
       std::make_unique<signin::EnterpriseProfileCreationDialogParams>(
           account_info(),
           /*is_oidc_account=*/false,
+          /*user_already_signed_in=*/false,
           GetParam().profile_creation_required_by_policy,
           /*show_link_data_option=*/false,
           /*process_user_choice_callback=*/
           mock_process_user_choice_callback.Get(), mock_done_callback.Get()));
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(ManagedUserProfileNoticeHandler::State::kDisclosure);
   args.Append(GetParam().should_link_data);
   base::RunLoop run_loop;
@@ -305,7 +310,7 @@ TEST_P(ManagedUserProfileNoticeHandleProceedTest,
 
   // When disclosure is shown, the next state shown is the data handling one.
   if (GetParam().state == ManagedUserProfileNoticeHandler::State::kDisclosure) {
-    base::Value::List data_handling_args;
+    base::ListValue data_handling_args;
     data_handling_args.Append(
         ManagedUserProfileNoticeHandler::State::kUserDataHandling);
     data_handling_args.Append(GetParam().should_link_data);
@@ -327,12 +332,13 @@ TEST_P(ManagedUserProfileNoticeHandleProceedTest,
       std::make_unique<signin::EnterpriseProfileCreationDialogParams>(
           account_info(),
           /*is_oidc_account=*/false,
+          /*user_already_signed_in=*/false,
           GetParam().profile_creation_required_by_policy,
           /*show_link_data_option=*/false,
           /*process_user_choice_callback=*/
           mock_process_user_choice_callback.Get(), mock_done_callback.Get()));
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(ManagedUserProfileNoticeHandler::State::kDisclosure);
   args.Append(GetParam().should_link_data);
   base::RunLoop run_loop;
@@ -374,6 +380,7 @@ TEST_F(ManagedUserProfileNoticeHandlerTest,
   auto& managed_profile = profiles::testing::CreateProfileSync(
       profile_manager(), profile_manager()->GenerateNextProfileDirectoryPath());
   GetProfileEntry(&managed_profile)->SetHostedDomain("example.com");
+  GetProfileEntry(&managed_profile)->SetIsManaged(signin::Tribool::kTrue);
 
   policy::ScopedManagementServiceOverrideForTesting browser_management(
       policy::ManagementServiceFactory::GetForProfile(&managed_profile),
@@ -383,9 +390,9 @@ TEST_F(ManagedUserProfileNoticeHandlerTest,
       profile_manager(), profile_manager()->GenerateNextProfileDirectoryPath());
 
   managed_profile.GetPrefs()->SetList(
-      prefs::kProfileSeparationDomainExceptionList, base::Value::List());
+      prefs::kProfileSeparationDomainExceptionList, base::ListValue());
   unmanaged_profile.GetPrefs()->SetList(
-      prefs::kProfileSeparationDomainExceptionList, base::Value::List());
+      prefs::kProfileSeparationDomainExceptionList, base::ListValue());
 
   // No account manager, no device manager
   {
@@ -454,6 +461,7 @@ TEST_F(ManagedUserProfileNoticeHandlerTest,
   auto& managed_profile = profiles::testing::CreateProfileSync(
       profile_manager(), profile_manager()->GenerateNextProfileDirectoryPath());
   GetProfileEntry(&managed_profile)->SetHostedDomain("example.com");
+  GetProfileEntry(&managed_profile)->SetIsManaged(signin::Tribool::kTrue);
 
   policy::ScopedManagementServiceOverrideForTesting browser_management(
       policy::ManagementServiceFactory::GetForProfile(&managed_profile),
@@ -555,6 +563,7 @@ TEST_F(
         policy::EnterpriseManagementAuthority::CLOUD);
     // Set account manager
     GetProfileEntry(&profile)->SetHostedDomain("example.com");
+    GetProfileEntry(&profile)->SetIsManaged(signin::Tribool::kTrue);
     std::string title =
         ManagedUserProfileNoticeHandler::GetManagedAccountTitleWithEmail(
             &profile, GetProfileEntry(&profile), "intercepted.com",
@@ -580,6 +589,7 @@ TEST_F(ManagedUserProfileNoticeHandleCancelTest, HandleCancelNoUseAfterFree) {
       std::make_unique<signin::EnterpriseProfileCreationDialogParams>(
           account_info(),
           /*is_oidc_account=*/false,
+          /*user_already_signed_in=*/false,
           /*profile_creation_required_by_policy=*/true,
           /*show_link_data_option=*/true,
           /*process_user_choice_callback=*/
@@ -589,7 +599,7 @@ TEST_F(ManagedUserProfileNoticeHandleCancelTest, HandleCancelNoUseAfterFree) {
               Run(signin::SIGNIN_CHOICE_CANCEL))
       .WillOnce([&]() { DeleteHandler(); });
   EXPECT_CALL(mock_done_callback, Run());
-  web_ui()->HandleReceivedMessage("cancel", base::Value::List());
+  web_ui()->HandleReceivedMessage("cancel", base::ListValue());
   EXPECT_EQ(handler(), nullptr);
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)

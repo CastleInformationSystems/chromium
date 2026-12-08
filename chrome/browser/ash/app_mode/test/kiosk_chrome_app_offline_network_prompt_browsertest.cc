@@ -33,6 +33,7 @@ using kiosk::test::CurrentProfile;
 using kiosk::test::IsAppInstalled;
 using kiosk::test::OfflineEnabledChromeAppV1;
 using kiosk::test::TheKioskApp;
+using kiosk::test::WaitKioskLaunched;
 using kiosk::test::WaitNetworkScreen;
 using kiosk::test::WaitSplashScreen;
 
@@ -81,7 +82,6 @@ class KioskChromeAppOfflineNetworkPromptTest
       public testing::WithParamInterface<PolicyValue> {
  public:
   KioskChromeAppOfflineNetworkPromptTest() = default;
-
   KioskChromeAppOfflineNetworkPromptTest(
       const KioskChromeAppOfflineNetworkPromptTest&) = delete;
   KioskChromeAppOfflineNetworkPromptTest& operator=(
@@ -118,7 +118,7 @@ IN_PROC_BROWSER_TEST_P(KioskChromeAppOfflineNetworkPromptEnabledTest,
   WaitNetworkScreen();
 
   network_state_.SimulateOnline();
-  ASSERT_TRUE(kiosk_.WaitSessionLaunched());
+  ASSERT_TRUE(WaitKioskLaunched());
 }
 
 INSTANTIATE_TEST_SUITE_P(All,
@@ -135,15 +135,11 @@ IN_PROC_BROWSER_TEST_P(KioskChromeAppOfflineNetworkPromptDisabledTest,
                        NetworkScreenDoesNotAppear) {
   network_state_.SimulateOffline();
 
-  const test::UIPath kConfigNetworkLink = {"app-launch-splash",
-                                           "configNetwork"};
-
   WaitSplashScreen();
   WaitNetworkTimeoutMessage();
-  test::OobeJS().ExpectHiddenPath(kConfigNetworkLink);
 
   network_state_.SimulateOnline();
-  ASSERT_TRUE(kiosk_.WaitSessionLaunched());
+  ASSERT_TRUE(WaitKioskLaunched());
 }
 
 INSTANTIATE_TEST_SUITE_P(All,

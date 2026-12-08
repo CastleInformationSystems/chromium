@@ -6,12 +6,14 @@
 
 #include "base/unguessable_token.h"
 #include "services/network/public/mojom/blocked_by_response_reason.mojom-blink.h"
+#include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/capture_source_location.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_security_policy_violation_event_init.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/core/frame/ad_tracker.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
@@ -65,6 +67,40 @@ void AuditsIssue::ReportQuirksModeIssue(ExecutionContext* execution_context,
   execution_context->AddInspectorIssue(AuditsIssue(std::move(issue)));
 }
 
+std::unique_ptr<protocol::Audits::SourceCodeLocation> CreateProtocolLocation(
+    const SourceLocation& location) {
+  auto protocol_location = protocol::Audits::SourceCodeLocation::create()
+                               .setUrl(location.Url())
+                               .setLineNumber(location.LineNumber() - 1)
+                               .setColumnNumber(location.ColumnNumber())
+                               .build();
+  if (location.ScriptId()) {
+    protocol_location->setScriptId(String::Number(location.ScriptId()));
+  }
+  return protocol_location;
+}
+
+void AuditsIssue::ReportDocumentCookiePerformanceIssue(
+    ExecutionContext* execution_context) {
+  auto* source_location = CaptureSourceLocation(execution_context);
+  auto performance_issue_details =
+      protocol::Audits::PerformanceIssueDetails::create()
+          .setSourceCodeLocation(CreateProtocolLocation(*source_location))
+          .setPerformanceIssueType(
+              protocol::Audits::PerformanceIssueTypeEnum::DocumentCookie)
+          .build();
+  auto issue_details =
+      protocol::Audits::InspectorIssueDetails::create()
+          .setPerformanceIssueDetails(std::move(performance_issue_details))
+          .build();
+  auto issue =
+      protocol::Audits::InspectorIssue::create()
+          .setCode(protocol::Audits::InspectorIssueCodeEnum::PerformanceIssue)
+          .setDetails(std::move(issue_details))
+          .build();
+  execution_context->AddInspectorIssue(AuditsIssue(std::move(issue)));
+}
+
 namespace {
 
 protocol::Network::CorsError RendererCorsIssueCodeToProtocol(
@@ -79,19 +115,6 @@ protocol::Network::CorsError RendererCorsIssueCodeToProtocol(
   }
 }
 }  // namespace
-
-std::unique_ptr<protocol::Audits::SourceCodeLocation> CreateProtocolLocation(
-    const SourceLocation& location) {
-  auto protocol_location = protocol::Audits::SourceCodeLocation::create()
-                               .setUrl(location.Url())
-                               .setLineNumber(location.LineNumber() - 1)
-                               .setColumnNumber(location.ColumnNumber())
-                               .build();
-  if (location.ScriptId()) {
-    protocol_location->setScriptId(WTF::String::Number(location.ScriptId()));
-  }
-  return protocol_location;
-}
 
 protocol::Audits::GenericIssueErrorType
 AuditsIssue::GenericIssueErrorTypeToProtocol(
@@ -114,17 +137,17 @@ AuditsIssue::GenericIssueErrorTypeToProtocol(
       return protocol::Audits::GenericIssueErrorTypeEnum::
           FormEmptyIdAndNameAttributesForInputError;
     case mojom::blink::GenericIssueErrorType::
-        kFormAriaLabelledByToNonExistingId:
+        kFormAriaLabelledByToNonExistingIdError:
       return protocol::Audits::GenericIssueErrorTypeEnum::
-          FormAriaLabelledByToNonExistingId;
+          FormAriaLabelledByToNonExistingIdError;
     case mojom::blink::GenericIssueErrorType::
         kFormInputAssignedAutocompleteValueToIdOrNameAttributeError:
       return protocol::Audits::GenericIssueErrorTypeEnum::
           FormInputAssignedAutocompleteValueToIdOrNameAttributeError;
     case mojom::blink::GenericIssueErrorType::
-        kFormLabelHasNeitherForNorNestedInput:
+        kFormLabelHasNeitherForNorNestedInputError:
       return protocol::Audits::GenericIssueErrorTypeEnum::
-          FormLabelHasNeitherForNorNestedInput;
+          FormLabelHasNeitherForNorNestedInputError;
     case mojom::blink::GenericIssueErrorType::
         kFormLabelForMatchesNonExistingIdError:
       return protocol::Audits::GenericIssueErrorTypeEnum::
@@ -136,6 +159,25 @@ AuditsIssue::GenericIssueErrorTypeToProtocol(
     case mojom::blink::GenericIssueErrorType::kResponseWasBlockedByORB:
       return protocol::Audits::GenericIssueErrorTypeEnum::
           ResponseWasBlockedByORB;
+    case mojom::blink::GenericIssueErrorType::kNavigationEntryMarkedSkippable:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          NavigationEntryMarkedSkippable;
+    case mojom::blink::GenericIssueErrorType::
+        kAutofillAndManualTextPolicyControlledFeaturesInfo:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          AutofillAndManualTextPolicyControlledFeaturesInfo;
+    case mojom::blink::GenericIssueErrorType::
+        kAutofillPolicyControlledFeatureInfo:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          AutofillPolicyControlledFeatureInfo;
+    case mojom::blink::GenericIssueErrorType::
+        kManualTextPolicyControlledFeatureInfo:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          ManualTextPolicyControlledFeatureInfo;
+    case mojom::blink::GenericIssueErrorType::
+        kFormModelContextParameterMissingTitleAndDescription:
+      return protocol::Audits::GenericIssueErrorTypeEnum::
+          FormModelContextParameterMissingTitleAndDescription;
   }
 }
 
@@ -162,7 +204,7 @@ void AuditsIssue::ReportCorsIssue(
           .setCorsErrorStatus(std::move(protocol_cors_error_status))
           .build();
   cors_issue_details->setInitiatorOrigin(initiator_origin);
-  auto location = CaptureSourceLocation(execution_context);
+  auto* location = CaptureSourceLocation(execution_context);
   if (location) {
     cors_issue_details->setLocation(CreateProtocolLocation(*location));
   }
@@ -468,7 +510,7 @@ void AuditsIssue::ReportSharedArrayBufferIssue(
     ExecutionContext* execution_context,
     bool shared_buffer_transfer_allowed,
     SharedArrayBufferIssueType issue_type) {
-  auto source_location = CaptureSourceLocation(execution_context);
+  auto* source_location = CaptureSourceLocation(execution_context);
   auto sab_issue_details =
       protocol::Audits::SharedArrayBufferIssueDetails::create()
           .setSourceCodeLocation(CreateProtocolLocation(*source_location))
@@ -491,7 +533,7 @@ void AuditsIssue::ReportSharedArrayBufferIssue(
 // static
 void AuditsIssue::ReportDeprecationIssue(ExecutionContext* execution_context,
                                          String type) {
-  auto source_location = CaptureSourceLocation(execution_context);
+  auto* source_location = CaptureSourceLocation(execution_context);
   auto deprecation_issue_details =
       protocol::Audits::DeprecationIssueDetails::create()
           .setSourceCodeLocation(CreateProtocolLocation(*source_location))
@@ -534,7 +576,7 @@ protocol::Audits::ClientHintIssueReason ClientHintIssueReasonToProtocol(
 // static
 void AuditsIssue::ReportClientHintIssue(LocalDOMWindow* local_dom_window,
                                         ClientHintIssueReason reason) {
-  auto source_location = CaptureSourceLocation(local_dom_window);
+  auto* source_location = CaptureSourceLocation(local_dom_window);
   auto client_hint_issue_details =
       protocol::Audits::ClientHintIssueDetails::create()
           .setSourceCodeLocation(CreateProtocolLocation(*source_location))
@@ -719,8 +761,8 @@ void AuditsIssue::ReportPartitioningBlobURLIssue(
 void AuditsIssue::ReportPropertyRuleIssue(
     Document* document,
     const KURL& url,
-    WTF::OrdinalNumber line,
-    WTF::OrdinalNumber column,
+    OrdinalNumber line,
+    OrdinalNumber column,
     protocol::Audits::PropertyRuleIssueReason reason,
     const String& propertyValue) {
   if (!document || !document->GetExecutionContext()) {
@@ -753,11 +795,10 @@ void AuditsIssue::ReportPropertyRuleIssue(
       AuditsIssue(std::move(issue)));
 }
 
-void AuditsIssue::ReportStylesheetLoadingLateImportIssue(
-    Document* document,
-    const KURL& url,
-    WTF::OrdinalNumber line,
-    WTF::OrdinalNumber column) {
+void AuditsIssue::ReportStylesheetLoadingLateImportIssue(Document* document,
+                                                         const KURL& url,
+                                                         OrdinalNumber line,
+                                                         OrdinalNumber column) {
   if (!document || !document->GetExecutionContext()) {
     return;
   }
@@ -791,8 +832,8 @@ void AuditsIssue::ReportStylesheetLoadingRequestFailedIssue(
     const KURL& url,
     const String& request_id,
     const KURL& initiator_url,
-    WTF::OrdinalNumber initiator_line,
-    WTF::OrdinalNumber initiator_column,
+    OrdinalNumber initiator_line,
+    OrdinalNumber initiator_column,
     const String& failureMessage) {
   if (!document || !document->GetExecutionContext()) {
     return;
@@ -833,26 +874,29 @@ void AuditsIssue::ReportStylesheetLoadingRequestFailedIssue(
 
 namespace {
 
-protocol::Audits::SelectElementAccessibilityIssueReason
-SelectElementAccessibilityIssueReasonToProtocol(
-    SelectElementAccessibilityIssueReason reason) {
+protocol::Audits::ElementAccessibilityIssueReason
+ElementAccessibilityIssueReasonToProtocol(
+    ElementAccessibilityIssueReason reason) {
   switch (reason) {
-    case SelectElementAccessibilityIssueReason::kDisallowedSelectChild:
-      return protocol::Audits::SelectElementAccessibilityIssueReasonEnum::
+    case ElementAccessibilityIssueReason::kDisallowedSelectChild:
+      return protocol::Audits::ElementAccessibilityIssueReasonEnum::
           DisallowedSelectChild;
-    case SelectElementAccessibilityIssueReason::kDisallowedOptGroupChild:
-      return protocol::Audits::SelectElementAccessibilityIssueReasonEnum::
+    case ElementAccessibilityIssueReason::kDisallowedOptGroupChild:
+      return protocol::Audits::ElementAccessibilityIssueReasonEnum::
           DisallowedOptGroupChild;
-    case SelectElementAccessibilityIssueReason::kNonPhrasingContentOptionChild:
-      return protocol::Audits::SelectElementAccessibilityIssueReasonEnum::
+    case ElementAccessibilityIssueReason::kNonPhrasingContentOptionChild:
+      return protocol::Audits::ElementAccessibilityIssueReasonEnum::
           NonPhrasingContentOptionChild;
-    case SelectElementAccessibilityIssueReason::kInteractiveContentOptionChild:
-      return protocol::Audits::SelectElementAccessibilityIssueReasonEnum::
+    case ElementAccessibilityIssueReason::kInteractiveContentOptionChild:
+      return protocol::Audits::ElementAccessibilityIssueReasonEnum::
           InteractiveContentOptionChild;
-    case SelectElementAccessibilityIssueReason::kInteractiveContentLegendChild:
-      return protocol::Audits::SelectElementAccessibilityIssueReasonEnum::
+    case ElementAccessibilityIssueReason::kInteractiveContentLegendChild:
+      return protocol::Audits::ElementAccessibilityIssueReasonEnum::
           InteractiveContentLegendChild;
-    case SelectElementAccessibilityIssueReason::kValidChild:
+    case ElementAccessibilityIssueReason::kInteractiveContentSummaryDescendant:
+      return protocol::Audits::ElementAccessibilityIssueReasonEnum::
+          InteractiveContentSummaryDescendant;
+    case ElementAccessibilityIssueReason::kValidChild:
       NOTREACHED();
   }
 }
@@ -860,36 +904,197 @@ SelectElementAccessibilityIssueReasonToProtocol(
 }  // namespace
 
 // static
-void AuditsIssue::ReportSelectElementAccessibilityIssue(
+void AuditsIssue::ReportElementAccessibilityIssue(
     Document* document,
     DOMNodeId node_id,
-    SelectElementAccessibilityIssueReason issue_reason,
+    ElementAccessibilityIssueReason issue_reason,
     bool has_disallowed_attributes) {
-  CHECK(HTMLSelectElement::CustomizableSelectEnabled(document));
-  CHECK(RuntimeEnabledFeatures::
-            CustomizableSelectElementAccessibilityIssuesEnabled());
+  if (!document->GetExecutionContext()) {
+    return;
+  }
 
   auto select_accessibility_issue_details =
-      protocol::Audits::SelectElementAccessibilityIssueDetails::create()
+      protocol::Audits::ElementAccessibilityIssueDetails::create()
           .setNodeId(node_id)
-          .setSelectElementAccessibilityIssueReason(
-              SelectElementAccessibilityIssueReasonToProtocol(issue_reason))
+          .setElementAccessibilityIssueReason(
+              ElementAccessibilityIssueReasonToProtocol(issue_reason))
           .setHasDisallowedAttributes(has_disallowed_attributes)
           .build();
 
   auto details = protocol::Audits::InspectorIssueDetails::create()
-                     .setSelectElementAccessibilityIssueDetails(
+                     .setElementAccessibilityIssueDetails(
                          std::move(select_accessibility_issue_details))
                      .build();
 
   auto issue = protocol::Audits::InspectorIssue::create()
                    .setCode(protocol::Audits::InspectorIssueCodeEnum::
-                                SelectElementAccessibilityIssue)
+                                ElementAccessibilityIssue)
                    .setDetails(std::move(details))
                    .build();
 
   document->GetExecutionContext()->AddInspectorIssue(
       AuditsIssue(std::move(issue)));
+}
+
+// static
+void AuditsIssue::ReportUserReidentificationResourceBlockedIssue(
+    LocalFrame* frame,
+    std::optional<std::string> devtools_request_id,
+    const KURL& affected_request_url) {
+  auto reidentification_issue_details =
+      protocol::Audits::UserReidentificationIssueDetails::create()
+          .setType(protocol::Audits::UserReidentificationIssueTypeEnum::
+                       BlockedSubresource)
+          .setRequest(
+              protocol::Audits::AffectedRequest::create()
+                  .setRequestId(devtools_request_id.has_value()
+                                    ? String(devtools_request_id.value())
+                                    : String())
+                  .setUrl(affected_request_url)
+                  .build())
+          .build();
+
+  auto protocol_issue_details =
+      protocol::Audits::InspectorIssueDetails::create()
+          .setUserReidentificationIssueDetails(
+              std::move(reidentification_issue_details))
+          .build();
+
+  auto issue = protocol::Audits::InspectorIssue::create()
+                   .setCode(protocol::Audits::InspectorIssueCodeEnum::
+                                UserReidentificationIssue)
+                   .setDetails(std::move(protocol_issue_details))
+                   .build();
+
+  frame->DomWindow()->AddInspectorIssue(AuditsIssue(std::move(issue)));
+}
+
+// static
+void AuditsIssue::ReportUserReidentificationCanvasNoisedIssue(
+    SourceLocation* source_location,
+    ExecutionContext* execution_context) {
+  auto reidentification_issue_details =
+      protocol::Audits::UserReidentificationIssueDetails::create()
+          .setType(protocol::Audits::UserReidentificationIssueTypeEnum::
+                       NoisedCanvasReadback)
+          .setSourceCodeLocation(CreateProtocolLocation(*source_location))
+          .build();
+
+  auto protocol_issue_details =
+      protocol::Audits::InspectorIssueDetails::create()
+          .setUserReidentificationIssueDetails(
+              std::move(reidentification_issue_details))
+          .build();
+
+  auto issue = protocol::Audits::InspectorIssue::create()
+                   .setCode(protocol::Audits::InspectorIssueCodeEnum::
+                                UserReidentificationIssue)
+                   .setDetails(std::move(protocol_issue_details))
+                   .build();
+
+  execution_context->AddInspectorIssue(AuditsIssue(std::move(issue)));
+}
+
+// static
+void AuditsIssue::ReportPermissionElementIssue(
+    ExecutionContext* execution_context,
+    DOMNodeId node_id,
+    protocol::Audits::PermissionElementIssueType issue_type,
+    const String& type,
+    bool is_warning,
+    const String& permissionName,
+    const String& occluderNodeInfo,
+    const String& occluderParentNodeInfo,
+    const String& disableReason) {
+  auto permission_element_issue_details =
+      protocol::Audits::PermissionElementIssueDetails::create()
+          .setIssueType(issue_type)
+          .setIsWarning(is_warning)
+          .build();
+
+  if (node_id != kInvalidDOMNodeId) {
+    permission_element_issue_details->setNodeId(node_id);
+  }
+  if (!type.IsNull()) {
+    permission_element_issue_details->setType(type);
+  }
+  if (!permissionName.IsNull()) {
+    permission_element_issue_details->setPermissionName(permissionName);
+  }
+  if (!occluderNodeInfo.IsNull()) {
+    permission_element_issue_details->setOccluderNodeInfo(occluderNodeInfo);
+  }
+  if (!occluderParentNodeInfo.IsNull()) {
+    permission_element_issue_details->setOccluderParentNodeInfo(
+        occluderParentNodeInfo);
+  }
+  if (!disableReason.IsNull()) {
+    permission_element_issue_details->setDisableReason(disableReason);
+  }
+
+  auto issue_details = protocol::Audits::InspectorIssueDetails::create()
+                           .setPermissionElementIssueDetails(
+                               std::move(permission_element_issue_details))
+                           .build();
+
+  auto issue =
+      protocol::Audits::InspectorIssue::create()
+          .setCode(
+              protocol::Audits::InspectorIssueCodeEnum::PermissionElementIssue)
+          .setDetails(std::move(issue_details))
+          .build();
+  execution_context->AddInspectorIssue(AuditsIssue(std::move(issue)));
+}
+
+// static
+void AuditsIssue::ReportSelectivePermissionsInterventionIssue(
+    ExecutionContext* execution_context,
+    const String& api_name,
+    const AdTracker::AdScriptAncestry& ad_ancestry,
+    const SourceLocation& source_location) {
+  auto ancestry_chain =
+      std::make_unique<protocol::Array<protocol::Audits::AdScriptIdentifier>>();
+  for (const auto& ad_script : ad_ancestry.ancestry_chain) {
+    ancestry_chain->emplace_back(
+        protocol::Audits::AdScriptIdentifier::create()
+            .setScriptId(String::Number(ad_script.id.value()))
+            .setDebuggerId(
+                ToCoreString(ad_script.context_id.toString()->string()))
+            .setName(ad_script.name)
+            .build());
+  }
+
+  auto ad_ancestry_protocol = protocol::Audits::AdAncestry::create()
+                                  .setAdAncestryChain(std::move(ancestry_chain))
+                                  .build();
+
+  if (ad_ancestry.root_script_filterlist_rule.IsValid()) {
+    ad_ancestry_protocol->setRootScriptFilterlistRule(
+        String::FromUTF8(ad_ancestry.root_script_filterlist_rule.ToString()));
+  }
+
+  auto intervention_details =
+      protocol::Audits::SelectivePermissionsInterventionIssueDetails::create()
+          .setApiName(api_name)
+          .setAdAncestry(std::move(ad_ancestry_protocol))
+          .build();
+
+  if (source_location.HasStackTrace()) {
+    intervention_details->setStackTrace(source_location.BuildInspectorObject());
+  }
+
+  auto details = protocol::Audits::InspectorIssueDetails::create()
+                     .setSelectivePermissionsInterventionIssueDetails(
+                         std::move(intervention_details))
+                     .build();
+
+  auto issue = protocol::Audits::InspectorIssue::create()
+                   .setCode(protocol::Audits::InspectorIssueCodeEnum::
+                                SelectivePermissionsInterventionIssue)
+                   .setDetails(std::move(details))
+                   .build();
+
+  execution_context->AddInspectorIssue(AuditsIssue(std::move(issue)));
 }
 
 AuditsIssue AuditsIssue::CreateContentSecurityPolicyIssue(

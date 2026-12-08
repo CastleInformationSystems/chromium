@@ -15,7 +15,6 @@
 #include "build/build_config.h"
 #include "components/input/render_input_router.mojom.h"
 #include "components/viz/common/vertical_scroll_direction.h"
-#include "content/browser/renderer_host/render_widget_host_view_child_frame.h"
 #include "content/common/content_export.h"
 #include "content/public/common/drop_data.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
@@ -27,8 +26,9 @@
 #include "third_party/blink/public/mojom/manifest/display_mode.mojom.h"
 #include "ui/base/mojom/window_show_state.mojom-forward.h"
 #include "ui/base/ui_base_types.h"
+#include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/mojom/delegated_ink_point_renderer.mojom.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 
 namespace blink {
 class WebMouseEvent;
@@ -56,6 +56,7 @@ namespace content {
 
 class RenderFrameProxyHost;
 class RenderWidgetHostImpl;
+class RenderWidgetHostViewBase;
 class RenderViewHostDelegateView;
 class TextInputManager;
 class VisibleTimeRequestTrigger;
@@ -102,12 +103,6 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
   virtual void ResizeDueToAutoResize(RenderWidgetHostImpl* render_widget_host,
                                      const gfx::Size& new_size) {}
 
-  // Callback to give the browser a chance to handle the specified mouse
-  // event before sending it to the renderer. Returns true if the event was
-  // handled, false otherwise. A true value means no more processing should
-  // happen on the event. The default return value is false.
-  virtual bool PreHandleMouseEvent(const blink::WebMouseEvent& event);
-
   // Callback to give the browser a chance to handle the specified keyboard
   // event before sending it to the renderer. See enum for details on return
   // value.
@@ -133,6 +128,11 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
   // widget.
   virtual void DidReceiveInputEvent(RenderWidgetHostImpl* render_widget_host,
                                     const blink::WebInputEvent& event) {}
+
+  // Method that exposes a way to manually trigger a user interaction
+  // notification without the need for a real InputEvent.
+  virtual void SimulateUserInteraction(RenderWidgetHostImpl* render_widget_host,
+                                       const blink::WebInputEvent& event) {}
 
   // Asks whether the page is in a state of ignoring input events.
   virtual bool ShouldIgnoreWebInputEvents(const blink::WebInputEvent& event);
@@ -215,12 +215,10 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
 
   // Requests to lock the mouse. Once the request is approved or rejected,
   // GotResponseToLockPointerRequest() will be called on the requesting render
-  // widget host. |privileged| means that the request is always granted, used
-  // for Pepper Flash.
+  // widget host.
   virtual void RequestToLockPointer(RenderWidgetHostImpl* render_widget_host,
                                     bool user_gesture,
-                                    bool last_unlocked_by_target,
-                                    bool privileged) {}
+                                    bool last_unlocked_by_target) {}
 
   virtual void UnlockPointer(RenderWidgetHostImpl* render_widget_host) {}
 
@@ -374,9 +372,11 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
   // Notifies when an input event is ignored.
   virtual void OnInputIgnored(const blink::WebInputEvent& event) {}
 
-  // Get remote for making calls to RenderInputRouterDelegate interface.
-  virtual input::mojom::RenderInputRouterDelegate*
-  GetRenderInputRouterDelegateRemote();
+#if BUILDFLAG(IS_ANDROID)
+  // Get the offset for the current touch sequence. e.g. visible top controls or
+  // side UI will result in a nonzero offset being added to touch events.
+  virtual gfx::PointF GetCurrentTouchSequenceOffset();
+#endif
 
  protected:
   virtual ~RenderWidgetHostDelegate() {}

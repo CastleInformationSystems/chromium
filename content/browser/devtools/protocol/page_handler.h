@@ -7,9 +7,10 @@
 
 #include <stddef.h>
 
-#include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -29,7 +30,6 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/common/javascript_dialog_type.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "third_party/blink/public/mojom/manifest/manifest.mojom-forward.h"
 #include "url/gurl.h"
 
@@ -89,15 +89,19 @@ class PageHandler : public DevToolsDomainHandler,
   using JavaScriptDialogCallback =
       content::JavaScriptDialogManager::DialogClosedCallback;
   void DidRunJavaScriptDialog(const GURL& url,
+                              const base::UnguessableToken& frame_id,
                               const std::u16string& message,
                               const std::u16string& default_prompt,
                               JavaScriptDialogType dialog_type,
                               bool has_non_devtools_handlers,
                               JavaScriptDialogCallback callback);
   void DidRunBeforeUnloadConfirm(const GURL& url,
+                                 const base::UnguessableToken& frame_id,
                                  bool has_non_devtools_handlers,
                                  JavaScriptDialogCallback callback);
-  void DidCloseJavaScriptDialog(bool success, const std::u16string& user_input);
+  void DidCloseJavaScriptDialog(const base::UnguessableToken& frame_id,
+                                bool success,
+                                const std::u16string& user_input);
   void NavigationReset(NavigationRequest* navigation_request);
   void DownloadWillBegin(FrameTreeNode* ftn, download::DownloadItem* item);
   void DidStartNavigating(FrameTreeNode& ftn,
@@ -189,6 +193,9 @@ class PageHandler : public DevToolsDomainHandler,
                                const Binary& data) override;
 
   Response SetPrerenderingAllowed(bool is_allowed) override;
+  void GetAnnotatedPageContent(
+      std::optional<bool> include_actionable_information,
+      std::unique_ptr<GetAnnotatedPageContentCallback> callback) override;
 
   Response AssureTopLevelActiveFrame();
 
@@ -229,7 +236,7 @@ class PageHandler : public DevToolsDomainHandler,
 
   // Returns WebContents only if `host_` is a top level frame. Otherwise, it
   // returns Response with an error.
-  using ResponseOrWebContents = absl::variant<Response, WebContentsImpl*>;
+  using ResponseOrWebContents = std::variant<Response, WebContentsImpl*>;
   ResponseOrWebContents GetWebContentsForTopLevelActiveFrame();
 
   const bool allow_unsafe_operations_;

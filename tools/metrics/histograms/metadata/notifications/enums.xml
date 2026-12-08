@@ -55,6 +55,7 @@ chromium-metrics-reviews@google.com.
   <int value="5" label="Notification displayed"/>
   <int value="6" label="Notification closed by user"/>
   <int value="7" label="Notification closed by system"/>
+  <int value="8" label="Notification Open Settings button clicked"/>
 </enum>
 
 <enum name="NotificationDatabaseStatus">
@@ -130,12 +131,6 @@ chromium-metrics-reviews@google.com.
   <int value="13" label="PENDING_JOB_REASON_JOB_SCHEDULER_OPTIMIZATION"/>
   <int value="14" label="PENDING_JOB_REASON_QUOTA"/>
   <int value="15" label="PENDING_JOB_REASON_USER"/>
-</enum>
-
-<enum name="NotificationSchedulerActionButtonEvent">
-  <int value="0" label="Shown"/>
-  <int value="1" label="Helpful"/>
-  <int value="2" label="Unhelpful"/>
 </enum>
 
 <enum name="NotificationSchedulerNotificationLifeCycleEvent">
@@ -231,7 +226,42 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="event.waitUntil promise rejected"/>
   <int value="4" label="Database error"/>
   <int value="5" label="No permission granted"/>
+  <int value="6" label="Canceled by app terminating"/>
 </enum>
+
+<!-- LINT.IfChange(TipsNotificationsFeatureTipPromoEventType) -->
+
+<enum name="TipsNotificationsFeatureTipPromoEventType">
+  <int value="0" label="Shown"/>
+  <int value="1" label="Dismissed"/>
+  <int value="2" label="Accepted"/>
+  <int value="3" label="Detail page clicked"/>
+  <int value="4" label="Detail page back button"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/notifications/tips/TipsPromoCoordinator.java:FeatureTipPromoEventType) -->
+
+<enum name="TipsNotificationsFeatureType">
+  <int value="0" label="Enhanced Safe Browsing"/>
+  <int value="1" label="Quick Delete"/>
+  <int value="2" label="Google Lens"/>
+  <int value="3" label="Bottom Omnibox"/>
+  <int value="4" label="Password Autofill"/>
+  <int value="5" label="Signin"/>
+  <int value="6" label="Create Tab Groups"/>
+  <int value="7" label="Customize MVT"/>
+  <int value="8" label="Recent Tabs"/>
+</enum>
+
+<!-- LINT.IfChange(TipsNotificationsOptInPromoEventType) -->
+
+<enum name="TipsNotificationsOptInPromoEventType">
+  <int value="0" label="Shown"/>
+  <int value="1" label="Accepted"/>
+  <int value="2" label="Ignored"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/notifications/tips/TipsOptInCoordinator.java:OptInPromoEventType) -->
 
 <enum name="UNNotificationPermissionRequestResult">
   <int value="0" label="Permission request failed"/>

@@ -5,12 +5,16 @@
 #include "chrome/browser/ui/ash/capture_mode/search_results_view.h"
 
 #include "ash/capture_mode/capture_mode_controller.h"
+#include "ash/capture_mode/capture_mode_session.h"
 #include "ash/constants/ash_features.h"
 #include "ash/public/cpp/capture_mode/capture_mode_api.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/ash/web_view/ash_web_view_impl.h"
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_navigator_params.h"
+#include "content/public/browser/web_contents.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/window_open_disposition.h"
 
 namespace ash {
 
@@ -28,7 +32,7 @@ AshWebView::InitParams GetInitParams() {
 
 // Modifies `new_tab_params` to open in a new tab.
 void OpenURLFromTabInternal(NavigateParams& new_tab_params) {
-  new_tab_params.window_action = NavigateParams::SHOW_WINDOW;
+  new_tab_params.window_action = NavigateParams::WindowAction::kShowWindow;
   Navigate(&new_tab_params);
 }
 
@@ -49,9 +53,28 @@ content::WebContents* SearchResultsView::OpenURLFromTab(
     base::OnceCallback<void(content::NavigationHandle&)>
         navigation_handle_callback) {
   // Open the URL specified by `params` in a new tab.
-  NavigateParams new_tab_params(static_cast<Browser*>(nullptr), params.url,
-                                params.transition);
-  new_tab_params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  NavigateParams new_tab_params(static_cast<BrowserWindowInterface*>(nullptr),
+                                params.url, params.transition);
+  switch (params.disposition) {
+    case WindowOpenDisposition::UNKNOWN:
+    case WindowOpenDisposition::NEW_BACKGROUND_TAB:
+    case WindowOpenDisposition::CURRENT_TAB:
+    case WindowOpenDisposition::SINGLETON_TAB:
+      new_tab_params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+      break;
+    case WindowOpenDisposition::NEW_FOREGROUND_TAB:
+    case WindowOpenDisposition::NEW_POPUP:
+    case WindowOpenDisposition::NEW_WINDOW:
+    case WindowOpenDisposition::SAVE_TO_DISK:
+    case WindowOpenDisposition::OFF_THE_RECORD:
+    case WindowOpenDisposition::IGNORE_ACTION:
+    case WindowOpenDisposition::SWITCH_TO_TAB:
+    case WindowOpenDisposition::NEW_PICTURE_IN_PICTURE:
+      // These other dispositions will open new windows / tabs, so use these
+      // dispositions as-is.
+      new_tab_params.disposition = params.disposition;
+      break;
+  }
   new_tab_params.initiating_profile =
       Profile::FromBrowserContext(source->GetBrowserContext());
   OpenURLFromTabInternal(new_tab_params);
@@ -63,6 +86,7 @@ content::WebContents* SearchResultsView::OpenURLFromTab(
 }
 
 bool SearchResultsView::IsWebContentsCreationOverridden(
+    content::RenderFrameHost* opener,
     content::SiteInstance* source_site_instance,
     content::mojom::WindowContainerType window_container_type,
     const GURL& opener_url,
@@ -89,6 +113,36 @@ bool SearchResultsView::IsWebContentsCreationOverridden(
           },
           weak_factory_.GetWeakPtr(), target_url));
   return false;
+}
+
+bool SearchResultsView::TakeFocus(content::WebContents* web_contents,
+                                  bool reverse) {
+  // If we are in a capture session, we need the `CaptureModeSessionFocusCycler`
+  // to handle focus traversal differently.
+  auto* controller = CaptureModeController::Get();
+  if (controller->IsActive()) {
+    return controller->capture_mode_session()->TakeFocusForSearchResultsPanel(
+        reverse);
+  }
+
+  return AshWebViewImpl::TakeFocus(web_contents, reverse);
+}
+
+void SearchResultsView::OnWebContentsFocused(
+    content::RenderWidgetHost* render_widget_host) {
+  // Make sure we aren't pseudo focusing another capture session item when the
+  // web contents take focus.
+  auto* controller = CaptureModeController::Get();
+  if (controller->IsActive()) {
+    controller->capture_mode_session()->ClearPseudoFocus();
+    // The session focus cycler may have set a different a11y override window
+    // when the web contents take focus, so we'll need to set it back to the
+    // panel for screenreaders like ChromeVox to work properly.
+    controller->capture_mode_session()
+        ->SetA11yOverrideWindowToSearchResultsPanel();
+  }
+
+  AshWebViewImpl::OnWebContentsFocused(render_widget_host);
 }
 
 BEGIN_METADATA(SearchResultsView)

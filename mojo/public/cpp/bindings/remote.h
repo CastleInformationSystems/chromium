@@ -23,6 +23,8 @@
 
 namespace mojo {
 
+class MessageFilter;
+
 // A Remote is used to issue Interface method calls to a single connected
 // Receiver or PendingReceiver. The Remote must be bound in order to issue those
 // method calls, and it becomes bound by consuming a PendingRemote either at
@@ -144,8 +146,9 @@ class Remote {
   // If invoked at all, |handler| will be scheduled asynchronously using the
   // Remote's bound SequencedTaskRunner.
   void set_disconnect_handler(base::OnceClosure handler) {
-    if (is_connected())
+    if (is_connected()) {
       internal_state_.set_connection_error_handler(std::move(handler));
+    }
   }
 
   // Like above but also receives extra user-defined metadata about why the
@@ -218,9 +221,19 @@ class Remote {
 
   // Similar to the method above, but also specifies a disconnect reason.
   void ResetWithReason(uint32_t custom_reason, const std::string& description) {
-    if (internal_state_.is_bound())
+    if (internal_state_.is_bound()) {
       internal_state_.CloseWithReason(custom_reason, description);
+    }
     reset();
+  }
+
+  // Sets the message filter to be notified of each outgoing message before
+  // dispatch. If a filter returns |false| from WillDispatch(), the message is
+  // not dispatched and the pip is closed. Filters cannot be removed once
+  // added and only one can be set.
+  void SetFilter(std::unique_ptr<MessageFilter> filter) {
+    CHECK(is_bound()) << "Remote must be bound before setting the filter";
+    internal_state_.SetFilter(std::move(filter));
   }
 
   // Returns the version of Interface used by this Remote. Defaults to 0 but can

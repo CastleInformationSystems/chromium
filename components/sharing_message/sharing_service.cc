@@ -6,12 +6,12 @@
 
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/logging.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "components/favicon/core/favicon_service.h"
-#include "components/favicon_base/favicon_types.h"
 #include "components/send_tab_to_self/features.h"
 #include "components/send_tab_to_self/send_tab_to_self_entry.h"
 #include "components/send_tab_to_self/send_tab_to_self_model.h"
@@ -26,38 +26,29 @@
 #include "components/sharing_message/sharing_sync_preference.h"
 #include "components/sharing_message/sharing_target_device_info.h"
 #include "components/sharing_message/sharing_utils.h"
-#include "components/sharing_message/vapid_key_manager.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/sync/protocol/unencrypted_sharing_message.pb.h"
 #include "components/sync/service/sync_service.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "url/gurl.h"
 
-namespace {
-constexpr int kMinimumFaviconSize = 32;
-}  // namespace
-
 SharingService::SharingService(
     std::unique_ptr<SharingSyncPreference> sync_prefs,
-    std::unique_ptr<VapidKeyManager> vapid_key_manager,
     std::unique_ptr<SharingDeviceRegistration> sharing_device_registration,
     std::unique_ptr<SharingMessageSender> message_sender,
     std::unique_ptr<SharingDeviceSource> device_source,
     std::unique_ptr<SharingHandlerRegistry> handler_registry,
     std::unique_ptr<SharingFCMHandler> fcm_handler,
     syncer::SyncService* sync_service,
-    favicon::FaviconService* favicon_service,
     send_tab_to_self::SendTabToSelfModel* send_tab_model,
     scoped_refptr<base::SingleThreadTaskRunner> task_runner)
     : sync_prefs_(std::move(sync_prefs)),
-      vapid_key_manager_(std::move(vapid_key_manager)),
       sharing_device_registration_(std::move(sharing_device_registration)),
       message_sender_(std::move(message_sender)),
       device_source_(std::move(device_source)),
       handler_registry_(std::move(handler_registry)),
       fcm_handler_(std::move(fcm_handler)),
       sync_service_(sync_service),
-      favicon_service_(favicon_service),
       task_runner_(std::move(task_runner)),
       backoff_entry_(&kRetryBackoffPolicy),
       state_(State::DISABLED) {
@@ -79,17 +70,14 @@ SharingService::SharingService(
   }
 
   // `send_tab_model_` can be null in tests.
-  if (send_tab_model &&
-      base::FeatureList::IsEnabled(
-          send_tab_to_self::kSendTabToSelfIOSPushNotifications)) {
+  if (send_tab_model) {
     send_tab_to_self_scoped_observation_.Observe(send_tab_model);
   }
 }
 
 SharingService::~SharingService() {
-  if (sync_service_ && sync_service_->HasObserver(this)) {
-    sync_service_->RemoveObserver(this);
-  }
+  // `sync_service_` should be reset in `Shutdown` method.
+  DCHECK(!sync_service_);
 }
 
 std::optional<SharingTargetDeviceInfo> SharingService::GetDeviceByGuid(
@@ -179,10 +167,6 @@ SharingMessageHandler* SharingService::GetSharingHandlerForTesting(
 
 void SharingService::EntryAddedLocally(
     const send_tab_to_self::SendTabToSelfEntry* entry) {
-  if (!base::FeatureList::IsEnabled(
-          send_tab_to_self::kSendTabToSelfIOSPushNotifications)) {
-    return;
-  }
 
   std::optional<SharingTargetDeviceInfo> target_device_info =
       GetDeviceByGuid(entry->GetTargetDeviceSyncCacheGuid());
@@ -194,33 +178,26 @@ void SharingService::EntryAddedLocally(
   if (target_device_info.value().platform() != SharingDevicePlatform::kIOS) {
     return;
   }
-
-  if (send_tab_to_self::IsSendTabIOSPushNotificationsEnabledWithURLImage()) {
-    auto large_icon_types = std::vector<favicon_base::IconTypeSet>(
-        {{favicon_base::IconType::kWebManifestIcon},
-         {favicon_base::IconType::kFavicon},
-         {favicon_base::IconType::kTouchIcon},
-         {favicon_base::IconType::kTouchPrecomposedIcon}});
-
-    // Retrieve favicon to issue notification.
-    favicon_service_->GetLargestRawFaviconForPageURL(
-        entry->GetURL(), large_icon_types, kMinimumFaviconSize,
-        base::BindOnce(&SharingService::SendNotificationForSendTabToSelfPush,
-                       weak_ptr_factory_.GetWeakPtr(),
-                       send_tab_to_self::SendTabToSelfEntry(*entry)),
-        &task_tracker_);
-  } else {
-    SendNotificationForSendTabToSelfPush(
-        send_tab_to_self::SendTabToSelfEntry(*entry),
-        favicon_base::FaviconRawBitmapResult{});
-  }
+  SendNotificationForSendTabToSelfPush(
+      send_tab_to_self::SendTabToSelfEntry(*entry));
 }
 
-void SharingService::OnSyncShutdown(syncer::SyncService* sync) {
+void SharingService::ResetConnectionToSyncService() {
   if (sync_service_ && sync_service_->HasObserver(this)) {
     sync_service_->RemoveObserver(this);
   }
   sync_service_ = nullptr;
+}
+
+void SharingService::Shutdown() {
+  // Avoid dangling `raw_ptr`s by explicitly resetting/destroying early fields
+  // and objects that maintain `raw_ptr`s to things owned by other services.
+  ResetConnectionToSyncService();
+  sharing_device_registration_.reset();
+}
+
+void SharingService::OnSyncShutdown(syncer::SyncService* sync) {
+  ResetConnectionToSyncService();
 }
 
 void SharingService::OnStateChanged(syncer::SyncService* sync) {
@@ -231,14 +208,7 @@ void SharingService::OnStateChanged(syncer::SyncService* sync) {
              state_ == State::ACTIVE) {
     state_ = State::UNREGISTERING;
     fcm_handler_->StopListening();
-    sync_prefs_->ClearVapidKeyChangeObserver();
     UnregisterDevice();
-  }
-}
-
-void SharingService::RefreshVapidKey() {
-  if (vapid_key_manager_ && vapid_key_manager_->RefreshCachedKey()) {
-    RegisterDevice();
   }
 }
 
@@ -270,19 +240,12 @@ void SharingService::OnDeviceRegistered(
         if (IsSyncEnabledForSharing(sync_service_)) {
           state_ = State::ACTIVE;
           fcm_handler_->StartListening();
-          // Listen for further VAPID key changes for re-registration.
-          // state_ is kept as State::ACTIVE during re-registration.
-          sync_prefs_->SetVapidKeyChangeObserver(
-              base::BindRepeating(&SharingService::RefreshVapidKey,
-                                  weak_ptr_factory_.GetWeakPtr()));
         } else if (IsSyncDisabledForSharing(sync_service_)) {
           // In case sync is disabled during registration, unregister it.
           state_ = State::UNREGISTERING;
           UnregisterDevice();
         }
       }
-      // For registration as result of VAPID key change, state_ will be
-      // State::ACTIVE, and we don't need to start listeners.
       break;
     case SharingDeviceRegistrationResult::kFcmTransientError:
     case SharingDeviceRegistrationResult::kSyncServiceError:
@@ -338,8 +301,7 @@ void SharingService::OnDeviceUnregistered(
 }
 
 void SharingService::SendNotificationForSendTabToSelfPush(
-    const send_tab_to_self::SendTabToSelfEntry& entry,
-    const favicon_base::FaviconRawBitmapResult& result) {
+    const send_tab_to_self::SendTabToSelfEntry& entry) {
   std::optional<SharingTargetDeviceInfo> target_device_info =
       GetDeviceByGuid(entry.GetTargetDeviceSyncCacheGuid());
 
@@ -352,7 +314,7 @@ void SharingService::SendNotificationForSendTabToSelfPush(
       base::UTF8ToUTF16(entry.GetDeviceName()));
   std::string body = l10n_util::GetStringFUTF8(
       IDS_SEND_TAB_PUSH_NOTIFICATION_BODY, base::UTF8ToUTF16(entry.GetTitle()),
-      base::UTF8ToUTF16(entry.GetURL().host()));
+      base::UTF8ToUTF16(entry.GetURL().GetHost()));
 
   push_notification_entry->set_title(title);
   push_notification_entry->set_text(body);
@@ -362,9 +324,6 @@ void SharingService::SendNotificationForSendTabToSelfPush(
   push_notification_entry->set_placeholder_body(l10n_util::GetStringUTF8(
       IDS_SEND_TAB_PUSH_NOTIFICATION_PLACEHOLDER_BODY));
   push_notification_entry->set_entry_unique_guid(entry.GetGUID());
-
-  auto* icon = push_notification_entry->add_icon();
-  icon->set_url(result.icon_url.spec());
 
   SendUnencryptedMessageToDevice(target_device_info.value(),
                                  std::move(sharing_message),

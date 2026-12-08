@@ -7,7 +7,6 @@
 #include <optional>
 #include <string>
 
-#include "base/containers/contains.h"
 #include "base/files/file_path.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/url_identity.h"
@@ -21,6 +20,15 @@
 #endif
 
 namespace {
+
+// The denominator for calculating the available pixel width for different file
+// name. For example, if the file name contains space, the file name should be
+// elided to 2/6 of the modal width.
+// Previously this was introduced as 4 in http://crrev.com/c/3955966, but it
+// needs to be larger to make the string takes less space, so the extension is
+// displayed without clipping.
+// See http://crbug.com/421950224.
+constexpr int kAvailablePixelWidthDenominator = 6;
 
 base::FilePath GetPathForDisplayAsPath(const content::PathInfo& path_info) {
   // Use display_name for android content-URIs.
@@ -64,11 +72,10 @@ std::u16string GetElidedPathForDisplayAsTitle(
   // containing a space will bump to the next line if the file name + preceding
   // text in the title is too long, which is still easy to read because the file
   // name is contiguous.
-  int scalar_quarters =
-      base::Contains(GetPathForDisplayAsPath(path_info).value(),
-                     FILE_PATH_LITERAL(" "))
-          ? 2
-          : 3;
+  int scalar_numerators = GetPathForDisplayAsPath(path_info).value().contains(
+                              FILE_PATH_LITERAL(" "))
+                              ? 2
+                              : 3;
   std::optional<int> preferred_width;
 #if defined(TOOLKIT_VIEWS)
   // views::LayoutProvider::Get() may be null in tests.
@@ -77,8 +84,9 @@ std::u16string GetElidedPathForDisplayAsTitle(
         views::DISTANCE_MODAL_DIALOG_PREFERRED_WIDTH);
   }
 #endif
-  const int available_pixel_width =
-      preferred_width.value_or(400) * scalar_quarters / 4;
+  const int available_pixel_width = preferred_width.value_or(400) *
+                                    scalar_numerators /
+                                    kAvailablePixelWidthDenominator;
   return gfx::ElideFilename(GetPathForDisplayAsPath(path_info), gfx::FontList(),
                             available_pixel_width);
 }

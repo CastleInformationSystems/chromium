@@ -176,7 +176,7 @@ class TestURLLoader : public URLLoaderWrapper {
                            gfx::Range(position, position + size));
   }
 
-  void ReadResponseBody(base::span<char> /*buffer*/,
+  void ReadResponseBody(base::span<uint8_t> /*buffer*/,
                         base::OnceCallback<void(int)> callback) override {
     data_->SetReadCallback(std::move(callback));
   }
@@ -641,28 +641,33 @@ TEST_F(DocumentLoaderImplTest, ClearPendingRequests) {
 
 TEST_F(DocumentLoaderImplTest, GetBlock) {
   std::vector<char> buffer(kDefaultRequestSize);
+  auto buffer_span = base::as_writable_byte_span(buffer);
   TestClient client;
   client.SetCanUsePartialLoading();
   client.full_page_loader_data()->set_content_length(kDefaultRequestSize * 20 +
                                                      58383);
   DocumentLoaderImpl loader(&client);
   loader.Init(client.CreateFullPageLoader(), "http://url.com");
-  EXPECT_FALSE(loader.GetBlock(0, 1000, buffer.data()));
+  EXPECT_FALSE(loader.GetBlock(0, buffer_span.first<1000u>()));
   client.full_page_loader_data()->CallReadCallback(kDefaultRequestSize);
-  EXPECT_TRUE(loader.GetBlock(0, 1000, buffer.data()));
-  EXPECT_FALSE(loader.GetBlock(kDefaultRequestSize, 1500, buffer.data()));
+  EXPECT_TRUE(loader.GetBlock(0, buffer_span.first<1000u>()));
+  EXPECT_FALSE(
+      loader.GetBlock(kDefaultRequestSize, buffer_span.first<1500u>()));
   client.full_page_loader_data()->CallReadCallback(kDefaultRequestSize);
-  EXPECT_TRUE(loader.GetBlock(kDefaultRequestSize, 1500, buffer.data()));
+  EXPECT_TRUE(loader.GetBlock(kDefaultRequestSize, buffer_span.first<1500u>()));
 
-  EXPECT_FALSE(loader.GetBlock(17 * kDefaultRequestSize, 3000, buffer.data()));
+  EXPECT_FALSE(
+      loader.GetBlock(17 * kDefaultRequestSize, buffer_span.first<3000u>()));
   loader.RequestData(17 * kDefaultRequestSize + 100, 10);
-  EXPECT_FALSE(loader.GetBlock(17 * kDefaultRequestSize, 3000, buffer.data()));
+  EXPECT_FALSE(
+      loader.GetBlock(17 * kDefaultRequestSize, buffer_span.first<3000u>()));
 
   // Requests queue is processed only on receiving data.
   client.full_page_loader_data()->CallReadCallback(kDefaultRequestSize);
 
   client.SendAllPartialData();
-  EXPECT_TRUE(loader.GetBlock(17 * kDefaultRequestSize, 3000, buffer.data()));
+  EXPECT_TRUE(
+      loader.GetBlock(17 * kDefaultRequestSize, buffer_span.first<3000u>()));
 }
 
 TEST_F(DocumentLoaderImplTest, IsDataAvailable) {
@@ -976,7 +981,7 @@ TEST_F(DocumentLoaderImplTest, PartialConnectionErrorOnRead) {
 }
 
 TEST_F(DocumentLoaderImplTest, ClientCompleteCallbacks) {
-  MockClient client;
+  NiceMock<MockClient> client;
   client.SetCanUsePartialLoading();
   client.full_page_loader_data()->set_content_length(kDefaultRequestSize * 20);
   DocumentLoaderImpl loader(&client);
@@ -987,13 +992,13 @@ TEST_F(DocumentLoaderImplTest, ClientCompleteCallbacks) {
     client.full_page_loader_data()->CallReadCallback(kDefaultRequestSize);
   Mock::VerifyAndClear(&client);
 
-  EXPECT_CALL(client, OnDocumentComplete()).Times(1);
+  EXPECT_CALL(client, OnDocumentComplete());
   client.full_page_loader_data()->CallReadCallback(kDefaultRequestSize);
   Mock::VerifyAndClear(&client);
 }
 
 TEST_F(DocumentLoaderImplTest, ClientCompleteCallbacksNoContentLength) {
-  MockClient client;
+  NiceMock<MockClient> client;
   DocumentLoaderImpl loader(&client);
   loader.Init(client.CreateFullPageLoader(), "http://url.com");
 
@@ -1004,13 +1009,13 @@ TEST_F(DocumentLoaderImplTest, ClientCompleteCallbacksNoContentLength) {
   Mock::VerifyAndClear(&client);
 
   EXPECT_CALL(client, OnDocumentCanceled()).Times(0);
-  EXPECT_CALL(client, OnDocumentComplete()).Times(1);
+  EXPECT_CALL(client, OnDocumentComplete());
   client.full_page_loader_data()->CallReadCallback(0);
   Mock::VerifyAndClear(&client);
 }
 
 TEST_F(DocumentLoaderImplTest, ClientCancelCallback) {
-  MockClient client;
+  NiceMock<MockClient> client;
   client.SetCanUsePartialLoading();
   client.full_page_loader_data()->set_content_length(kDefaultRequestSize * 20);
   DocumentLoaderImpl loader(&client);
@@ -1023,7 +1028,7 @@ TEST_F(DocumentLoaderImplTest, ClientCancelCallback) {
   Mock::VerifyAndClear(&client);
 
   EXPECT_CALL(client, OnDocumentComplete()).Times(0);
-  EXPECT_CALL(client, OnDocumentCanceled()).Times(1);
+  EXPECT_CALL(client, OnDocumentCanceled());
   client.full_page_loader_data()->CallReadCallback(-3);
   Mock::VerifyAndClear(&client);
 }
@@ -1035,39 +1040,39 @@ TEST_F(DocumentLoaderImplTest, NewDataAvailable) {
   DocumentLoaderImpl loader(&client);
   loader.Init(client.CreateFullPageLoader(), "http://url.com");
 
-  EXPECT_CALL(client, OnNewDataReceived()).Times(1);
+  EXPECT_CALL(client, OnNewDataReceived());
   client.full_page_loader_data()->CallReadCallback(kDefaultRequestSize);
   Mock::VerifyAndClear(&client);
 
-  EXPECT_CALL(client, OnNewDataReceived()).Times(1);
+  EXPECT_CALL(client, OnNewDataReceived());
   client.full_page_loader_data()->CallReadCallback(kDefaultRequestSize - 100);
   Mock::VerifyAndClear(&client);
 
-  EXPECT_CALL(client, OnNewDataReceived()).Times(1);
+  EXPECT_CALL(client, OnNewDataReceived());
   client.full_page_loader_data()->CallReadCallback(100);
   Mock::VerifyAndClear(&client);
 }
 
 TEST_F(DocumentLoaderImplTest, ClientPendingRequestCompleteFullLoader) {
-  MockClient client;
+  NiceMock<MockClient> client;
   client.SetCanUsePartialLoading();
   DocumentLoaderImpl loader(&client);
   loader.Init(client.CreateFullPageLoader(), "http://url.com");
 
   loader.RequestData(1000, 4000);
 
-  EXPECT_CALL(client, OnPendingRequestComplete()).Times(1);
+  EXPECT_CALL(client, OnPendingRequestComplete());
   client.full_page_loader_data()->CallReadCallback(kDefaultRequestSize);
   Mock::VerifyAndClear(&client);
 }
 
 TEST_F(DocumentLoaderImplTest, ClientPendingRequestCompletePartialLoader) {
-  MockClient client;
+  NiceMock<MockClient> client;
   client.SetCanUsePartialLoading();
   DocumentLoaderImpl loader(&client);
   loader.Init(client.CreateFullPageLoader(), "http://url.com");
 
-  EXPECT_CALL(client, OnPendingRequestComplete()).Times(1);
+  EXPECT_CALL(client, OnPendingRequestComplete());
   loader.RequestData(15 * kDefaultRequestSize + 4000, 4000);
 
   // Always send initial data from FullPageLoader.
@@ -1079,12 +1084,12 @@ TEST_F(DocumentLoaderImplTest, ClientPendingRequestCompletePartialLoader) {
 
 TEST_F(DocumentLoaderImplTest,
        ClientPendingRequestCompletePartialAndFullLoader) {
-  MockClient client;
+  NiceMock<MockClient> client;
   client.SetCanUsePartialLoading();
   DocumentLoaderImpl loader(&client);
   loader.Init(client.CreateFullPageLoader(), "http://url.com");
 
-  EXPECT_CALL(client, OnPendingRequestComplete()).Times(1);
+  EXPECT_CALL(client, OnPendingRequestComplete());
   loader.RequestData(16 * kDefaultRequestSize + 4000, 4000);
   loader.RequestData(4 * kDefaultRequestSize + 4000, 4000);
 
@@ -1093,7 +1098,7 @@ TEST_F(DocumentLoaderImplTest,
 
   Mock::VerifyAndClear(&client);
 
-  EXPECT_CALL(client, OnPendingRequestComplete()).Times(1);
+  EXPECT_CALL(client, OnPendingRequestComplete());
   client.SendAllPartialData();
   Mock::VerifyAndClear(&client);
 }
@@ -1191,6 +1196,125 @@ TEST_F(DocumentLoaderImplTest, IgnoreDataMoreThanExpectedWithPartialAtFileEnd) {
   // The downloads should be finished.
   EXPECT_TRUE(client.full_page_loader_data()->closed());
   EXPECT_TRUE(client.partial_loader_data()->closed());
+}
+
+// Tests for the Chunk class.
+class DocumentLoaderImplChunkTest : public testing::Test {
+ protected:
+  using Chunk = DocumentLoaderImpl::Chunk;
+  using DataStream = DocumentLoaderImpl::DataStream;
+};
+
+TEST_F(DocumentLoaderImplChunkTest, InitialState) {
+  Chunk chunk;
+  EXPECT_TRUE(chunk.IsEmpty());
+  EXPECT_FALSE(chunk.IsFull());
+  EXPECT_EQ(0u, chunk.index());
+  EXPECT_EQ(0u, chunk.EndPosition());
+}
+
+TEST_F(DocumentLoaderImplChunkTest, SetIndex) {
+  Chunk chunk;
+  chunk.SetIndex(5);
+  EXPECT_EQ(5u, chunk.index());
+  EXPECT_EQ(5u * kDefaultRequestSize, chunk.EndPosition());
+}
+
+TEST_F(DocumentLoaderImplChunkTest, AppendDataPartialWrite) {
+  Chunk chunk;
+  std::vector<uint8_t> data(100, 0xAB);
+  size_t bytes_copied = chunk.AppendData(data);
+
+  EXPECT_EQ(100u, bytes_copied);
+  EXPECT_FALSE(chunk.IsEmpty());
+  EXPECT_FALSE(chunk.IsFull());
+  EXPECT_EQ(100u, chunk.EndPosition());
+}
+
+TEST_F(DocumentLoaderImplChunkTest, AppendDataFillsChunk) {
+  Chunk chunk;
+  std::vector<uint8_t> data(kDefaultRequestSize, 0xCD);
+  size_t bytes_copied = chunk.AppendData(data);
+
+  EXPECT_EQ(kDefaultRequestSize, bytes_copied);
+  EXPECT_FALSE(chunk.IsEmpty());
+  EXPECT_TRUE(chunk.IsFull());
+  EXPECT_EQ(kDefaultRequestSize, chunk.EndPosition());
+}
+
+TEST_F(DocumentLoaderImplChunkTest, AppendDataMultipleWrites) {
+  Chunk chunk;
+  std::vector<uint8_t> data1(100, 0x11);
+  std::vector<uint8_t> data2(200, 0x22);
+
+  size_t bytes1 = chunk.AppendData(data1);
+  size_t bytes2 = chunk.AppendData(data2);
+
+  EXPECT_EQ(100u, bytes1);
+  EXPECT_EQ(200u, bytes2);
+  EXPECT_EQ(300u, chunk.EndPosition());
+}
+
+TEST_F(DocumentLoaderImplChunkTest, AppendDataOverflow) {
+  Chunk chunk;
+  // Try to append more data than chunk can hold
+  std::vector<uint8_t> data(kDefaultRequestSize + 100, 0xEF);
+  size_t bytes_copied = chunk.AppendData(data);
+
+  // Should only copy up to kChunkSize
+  EXPECT_EQ(kDefaultRequestSize, bytes_copied);
+  EXPECT_TRUE(chunk.IsFull());
+}
+
+TEST_F(DocumentLoaderImplChunkTest, AppendDataEmpty) {
+  Chunk chunk;
+  std::vector<uint8_t> empty_data;
+  size_t bytes_copied = chunk.AppendData(empty_data);
+
+  EXPECT_EQ(0u, bytes_copied);
+  EXPECT_TRUE(chunk.IsEmpty());
+}
+
+TEST_F(DocumentLoaderImplChunkTest, TakeDataAndAdvance) {
+  Chunk chunk;
+  chunk.SetIndex(3);
+  std::vector<uint8_t> data(100, 0x55);
+  chunk.AppendData(data);
+
+  auto chunk_data = chunk.TakeDataAndAdvance();
+
+  ASSERT_TRUE(chunk_data);
+  EXPECT_EQ(kDefaultRequestSize, chunk_data->size());
+  // Verify the returned buffer preserves the 0x55 pattern for the first 100
+  // bytes that were appended.
+  EXPECT_THAT(base::span(*chunk_data).first(data.size()),
+              testing::Each(testing::Eq(0x55)));
+  EXPECT_TRUE(chunk.IsEmpty());
+  EXPECT_EQ(4u, chunk.index());  // Index should be incremented
+  EXPECT_EQ(4u * kDefaultRequestSize, chunk.EndPosition());
+}
+
+TEST_F(DocumentLoaderImplChunkTest, Clear) {
+  Chunk chunk;
+  chunk.SetIndex(5);
+  std::vector<uint8_t> data(100, 0x77);
+  chunk.AppendData(data);
+
+  chunk.Clear();
+
+  EXPECT_TRUE(chunk.IsEmpty());
+  EXPECT_EQ(0u, chunk.index());
+  EXPECT_EQ(0u, chunk.EndPosition());
+}
+
+TEST_F(DocumentLoaderImplChunkTest, EndPositionWithIndexAndData) {
+  Chunk chunk;
+  chunk.SetIndex(2);
+  std::vector<uint8_t> data(500, 0x99);
+  chunk.AppendData(data);
+
+  // EndPosition = chunk_index * kChunkSize + data_size
+  EXPECT_EQ(2u * kDefaultRequestSize + 500u, chunk.EndPosition());
 }
 
 }  // namespace chrome_pdf

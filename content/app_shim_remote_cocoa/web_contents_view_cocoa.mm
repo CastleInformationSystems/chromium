@@ -6,7 +6,6 @@
 
 #include <AppKit/AppKit.h>
 
-#include "base/containers/contains.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #import "base/mac/mac_util.h"
@@ -16,7 +15,6 @@
 #import "content/app_shim_remote_cocoa/web_drag_source_mac.h"
 #import "content/browser/web_contents/web_contents_view_mac.h"
 #import "content/browser/web_contents/web_drag_dest_mac.h"
-#include "content/common/features.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/common/content_client.h"
 #include "ui/base/clipboard/clipboard_constants.h"
@@ -75,10 +73,10 @@ class DroppedScreenShotCopierMac {
  private:
   bool IsPathScreenShot(const base::FilePath& path) const {
     const std::string& value = path.value();
-    if (!base::Contains(value, "/var")) {
+    if (!value.contains("/var")) {
       return false;
     }
-    if (!base::Contains(value, "screencaptureui")) {
+    if (!value.contains("screencaptureui")) {
       return false;
     }
     return true;
@@ -123,8 +121,6 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
   // Drag variables.
   WebDragSource* __strong _dragSource;
   NSDragOperation _dragOperation;
-
-  gfx::Rect _windowControlsOverlayRect;
 
   BOOL _willSetWebContentsOccludedAfterDelay;
 }
@@ -203,7 +199,7 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
     NSPasteboardTypeFileURL, NSPasteboardTypeHTML, NSPasteboardTypeRTF,
     NSPasteboardTypeString, NSPasteboardTypeURL,
     ui::kUTTypeChromiumInitiatedDrag, ui::kUTTypeChromiumDataTransferCustomData,
-    ui::kUTTypeWebKitWebURLsWithTitles
+    ui::kUTTypeWebKitWebUrlsWithTitles
   ]];
 }
 
@@ -547,28 +543,6 @@ STATIC_ASSERT_ENUM(NSDragOperationMove, ui::DragDropTypes::DRAG_MOVE);
 // ViewsHostable protocol implementation.
 - (ui::ViewsHostableView*)viewsHostableView {
   return _viewsHostableView;
-}
-
-- (void)updateWindowControlsOverlay:(const gfx::Rect&)boundingRect {
-  _windowControlsOverlayRect = boundingRect;
-}
-
-- (NSView*)hitTest:(NSPoint)point {
-  if (!_windowControlsOverlayRect.IsEmpty()) {
-    // _windowControlsOverlayRect represents the area at the top of the web
-    // contents that is available for the web. As such, if the y coordinate
-    // falls within this rect, but the x coordinate doesn't we want to route
-    // events to the BridgedContentView (our superview) instead.
-    gfx::Point p = gfx::Point(point);
-    p.set_y(NSHeight(self.bounds) - p.y());
-    if (p.y() >= _windowControlsOverlayRect.y() &&
-        p.y() < _windowControlsOverlayRect.bottom() &&
-        (p.x() < _windowControlsOverlayRect.x() ||
-         p.x() >= _windowControlsOverlayRect.right())) {
-      return self.superview;
-    }
-  }
-  return [super hitTest:point];
 }
 
 @end

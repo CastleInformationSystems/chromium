@@ -27,11 +27,6 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_DEQUE_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_DEQUE_H_
 
@@ -43,10 +38,11 @@
 #include "base/check_op.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/construct_traits.h"
+#include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "third_party/blink/renderer/platform/wtf/type_traits.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
-namespace WTF {
+namespace blink {
 
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 class DequeIteratorBase;
@@ -55,9 +51,7 @@ class DequeIterator;
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 class DequeConstIterator;
 
-template <typename T,
-          wtf_size_t InlineCapacity = 0,
-          typename Allocator = PartitionAllocator>
+template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 class Deque {
   USE_ALLOCATOR(Deque, Allocator);
 
@@ -106,11 +100,11 @@ class Deque {
 
   T& front() {
     DCHECK_NE(start_, end_);
-    return buffer_.Buffer()[start_];
+    return buffer_[start_];
   }
   const T& front() const {
     DCHECK_NE(start_, end_);
-    return buffer_.Buffer()[start_];
+    return buffer_[start_];
   }
   T TakeFirst();
 
@@ -127,14 +121,12 @@ class Deque {
   T& at(wtf_size_t i) {
     CHECK_LT(i, size());
     wtf_size_t right = buffer_.capacity() - start_;
-    return i < right ? buffer_.Buffer()[start_ + i]
-                     : buffer_.Buffer()[i - right];
+    return i < right ? buffer_[start_ + i] : buffer_[i - right];
   }
   const T& at(wtf_size_t i) const {
     CHECK_LT(i, size());
     wtf_size_t right = buffer_.capacity() - start_;
-    return i < right ? buffer_.Buffer()[start_ + i]
-                     : buffer_.Buffer()[i - right];
+    return i < right ? buffer_[start_ + i] : buffer_[i - right];
   }
 
   T& operator[](wtf_size_t i) { return at(i); }
@@ -182,6 +174,14 @@ class Deque {
     BackingBuffer& operator=(const BackingBuffer&) = delete;
 
     void SetSize(wtf_size_t size) { size_ = size; }
+    inline T& operator[](wtf_size_t index) {
+      // SAFETY: Call sites must ensure `index` is valid.
+      return UNSAFE_BUFFERS(Base::Buffer()[index]);
+    }
+    inline const T& operator[](wtf_size_t index) const {
+      // SAFETY: Call sites must ensure `index` is valid.
+      return UNSAFE_BUFFERS(Base::Buffer()[index]);
+    }
   };
 
   typedef VectorTypeOperations<T, Allocator> TypeOperations;
@@ -208,7 +208,7 @@ class Deque {
                         !VectorTraits<T>::kCanInitializeWithMemset,
                     "Cannot initialize with memset if there is a vtable");
       static_assert(Allocator::kIsGarbageCollected || !IsDisallowNew<T> ||
-                        !IsTraceable<T>::value,
+                        !IsTraceableV<T>,
                     "Cannot put DISALLOW_NEW objects that "
                     "have trace methods into an off-heap Deque");
       static_assert(
@@ -277,7 +277,6 @@ class DequeIterator : public DequeIteratorBase<T, InlineCapacity, Allocator> {
   T* operator->() const { return Base::After(); }
 
   bool operator==(const Iterator& other) const { return Base::IsEqual(other); }
-  bool operator!=(const Iterator& other) const { return !Base::IsEqual(other); }
 
   Iterator& operator++() {
     Base::Increment();
@@ -339,7 +338,6 @@ class DequeConstIterator
   const T* operator->() const { return Base::After(); }
 
   bool operator==(const Iterator& other) const { return Base::IsEqual(other); }
-  bool operator!=(const Iterator& other) const { return !Base::IsEqual(other); }
 
   Iterator& operator++() {
     Base::Increment();
@@ -372,18 +370,20 @@ inline Deque<T, InlineCapacity, Allocator>::Deque(const Deque& other)
     : buffer_(other.buffer_.capacity()),
       start_(other.start_),
       end_(other.end_) {
-  const T* other_buffer = other.buffer_.Buffer();
+  const auto other_buffer = other.buffer_.BufferSpan();
+  auto this_buffer = buffer_.BufferSpan();
   if (start_ <= end_) {
     TypeOperations::UninitializedCopy(
-        other_buffer + start_, other_buffer + end_, buffer_.Buffer() + start_,
+        other_buffer.subspan(start_, end_ - start_),
+        this_buffer.subspan(start_, end_ - start_),
         VectorOperationOrigin::kConstruction);
   } else {
-    TypeOperations::UninitializedCopy(other_buffer, other_buffer + end_,
-                                      buffer_.Buffer(),
+    TypeOperations::UninitializedCopy(other_buffer.first(end_),
+                                      this_buffer.first(end_),
                                       VectorOperationOrigin::kConstruction);
-    TypeOperations::UninitializedCopy(
-        other_buffer + start_, other_buffer + buffer_.capacity(),
-        buffer_.Buffer() + start_, VectorOperationOrigin::kConstruction);
+    TypeOperations::UninitializedCopy(other_buffer.subspan(start_),
+                                      this_buffer.subspan(start_),
+                                      VectorOperationOrigin::kConstruction);
   }
 }
 
@@ -410,18 +410,19 @@ Deque<T, InlineCapacity, Allocator>::operator=(Deque&& other) {
 
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 inline void Deque<T, InlineCapacity, Allocator>::DestroyAll() {
+  T* begin = buffer_.Buffer();
+  T* end = UNSAFE_TODO(begin + end_);
   if (start_ <= end_) {
-    TypeOperations::Destruct(buffer_.Buffer() + start_,
-                             buffer_.Buffer() + end_);
-    buffer_.ClearUnusedSlots(buffer_.Buffer() + start_,
-                             buffer_.Buffer() + end_);
+    UNSAFE_TODO(begin += start_);
+    TypeOperations::Destruct(begin, end);
+    buffer_.ClearUnusedSlots(begin, end);
   } else {
-    TypeOperations::Destruct(buffer_.Buffer(), buffer_.Buffer() + end_);
-    buffer_.ClearUnusedSlots(buffer_.Buffer(), buffer_.Buffer() + end_);
-    TypeOperations::Destruct(buffer_.Buffer() + start_,
-                             buffer_.Buffer() + buffer_.capacity());
-    buffer_.ClearUnusedSlots(buffer_.Buffer() + start_,
-                             buffer_.Buffer() + buffer_.capacity());
+    TypeOperations::Destruct(begin, end);
+    buffer_.ClearUnusedSlots(begin, end);
+    T* leading_begin = UNSAFE_TODO(begin + start_);
+    T* leading_end = UNSAFE_TODO(begin + buffer_.capacity());
+    TypeOperations::Destruct(leading_begin, leading_end);
+    buffer_.ClearUnusedSlots(leading_begin, leading_end);
   }
 }
 
@@ -525,31 +526,36 @@ void Deque<T, InlineCapacity, Allocator>::ExpandCapacity() {
     } else {
       wtf_size_t new_start = buffer_.capacity() - (old_capacity - start_);
       TypeOperations::MoveOverlapping(
-          old_buffer + start_, old_buffer + old_capacity,
-          buffer_.Buffer() + new_start,
+          UNSAFE_TODO(old_buffer + start_),
+          UNSAFE_TODO(old_buffer + old_capacity),
+          UNSAFE_TODO(buffer_.Buffer() + new_start),
           VectorOperationOrigin::kRegularModification);
-      buffer_.ClearUnusedSlots(old_buffer + start_,
-                               old_buffer + std::min(old_capacity, new_start));
+      buffer_.ClearUnusedSlots(
+          UNSAFE_TODO(old_buffer + start_),
+          UNSAFE_TODO(old_buffer + std::min(old_capacity, new_start)));
       start_ = new_start;
     }
     return;
   }
   buffer_.AllocateBuffer(new_capacity,
                          VectorOperationOrigin::kRegularModification);
+  T* old_begin = UNSAFE_TODO(old_buffer + start_);
+  T* old_end = UNSAFE_TODO(old_buffer + end_);
   if (start_ <= end_) {
-    TypeOperations::Move(old_buffer + start_, old_buffer + end_,
-                         buffer_.Buffer() + start_,
+    TypeOperations::Move(old_begin, old_end,
+                         UNSAFE_TODO(buffer_.Buffer() + start_),
                          VectorOperationOrigin::kRegularModification);
-    buffer_.ClearUnusedSlots(old_buffer + start_, old_buffer + end_);
+    buffer_.ClearUnusedSlots(old_begin, old_end);
   } else {
-    TypeOperations::Move(old_buffer, old_buffer + end_, buffer_.Buffer(),
+    TypeOperations::Move(old_buffer, old_end, buffer_.Buffer(),
                          VectorOperationOrigin::kRegularModification);
-    buffer_.ClearUnusedSlots(old_buffer, old_buffer + end_);
+    buffer_.ClearUnusedSlots(old_buffer, old_end);
+    T* old_buffer_end = UNSAFE_TODO(old_buffer + old_capacity);
     wtf_size_t new_start = buffer_.capacity() - (old_capacity - start_);
-    TypeOperations::Move(old_buffer + start_, old_buffer + old_capacity,
-                         buffer_.Buffer() + new_start,
+    TypeOperations::Move(old_begin, old_buffer_end,
+                         UNSAFE_TODO(buffer_.Buffer() + new_start),
                          VectorOperationOrigin::kRegularModification);
-    buffer_.ClearUnusedSlots(old_buffer + start_, old_buffer + old_capacity);
+    buffer_.ClearUnusedSlots(old_begin, old_buffer_end);
     start_ = new_start;
   }
   buffer_.DeallocateBuffer(old_buffer);
@@ -573,7 +579,7 @@ template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 template <typename U>
 inline void Deque<T, InlineCapacity, Allocator>::push_back(U&& value) {
   ExpandCapacityIfNeeded();
-  T* new_element = &buffer_.Buffer()[end_];
+  T* new_element = &buffer_[end_];
   if (end_ == buffer_.capacity() - 1)
     end_ = 0;
   else
@@ -591,14 +597,14 @@ inline void Deque<T, InlineCapacity, Allocator>::push_front(U&& value) {
   else
     --start_;
   ConstructTraits<T, VectorTraits<T>, Allocator>::ConstructAndNotifyElement(
-      &buffer_.Buffer()[start_], std::forward<U>(value));
+      &buffer_[start_], std::forward<U>(value));
 }
 
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 template <typename... Args>
 inline void Deque<T, InlineCapacity, Allocator>::emplace_back(Args&&... args) {
   ExpandCapacityIfNeeded();
-  T* new_element = &buffer_.Buffer()[end_];
+  T* new_element = &buffer_[end_];
   if (end_ == buffer_.capacity() - 1)
     end_ = 0;
   else
@@ -616,16 +622,16 @@ inline void Deque<T, InlineCapacity, Allocator>::emplace_front(Args&&... args) {
   else
     --start_;
   ConstructTraits<T, VectorTraits<T>, Allocator>::ConstructAndNotifyElement(
-      &buffer_.Buffer()[start_], std::forward<Args>(args)...);
+      &buffer_[start_], std::forward<Args>(args)...);
 }
 
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 inline void Deque<T, InlineCapacity, Allocator>::pop_front() {
   DCHECK(!empty());
-  TypeOperations::Destruct(&buffer_.Buffer()[start_],
-                           &buffer_.Buffer()[start_ + 1]);
-  buffer_.ClearUnusedSlots(&buffer_.Buffer()[start_],
-                           &buffer_.Buffer()[start_ + 1]);
+  T* begin = &buffer_[start_];
+  T* end = UNSAFE_TODO(begin + 1);
+  TypeOperations::Destruct(begin, end);
+  buffer_.ClearUnusedSlots(begin, end);
   if (start_ == buffer_.capacity() - 1)
     start_ = 0;
   else
@@ -639,10 +645,10 @@ inline void Deque<T, InlineCapacity, Allocator>::pop_back() {
     end_ = buffer_.capacity() - 1;
   else
     --end_;
-  TypeOperations::Destruct(&buffer_.Buffer()[end_],
-                           &buffer_.Buffer()[end_ + 1]);
-  buffer_.ClearUnusedSlots(&buffer_.Buffer()[end_],
-                           &buffer_.Buffer()[end_ + 1]);
+  T* begin = &buffer_[end_];
+  T* end = UNSAFE_TODO(begin + 1);
+  TypeOperations::Destruct(begin, end);
+  buffer_.ClearUnusedSlots(begin, end);
 }
 
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
@@ -661,21 +667,26 @@ inline void Deque<T, InlineCapacity, Allocator>::erase(wtf_size_t position) {
     return;
 
   T* buffer = buffer_.Buffer();
-  TypeOperations::Destruct(&buffer[position], &buffer[position + 1]);
+  TypeOperations::Destruct(&UNSAFE_TODO(buffer[position]),
+                           &UNSAFE_TODO(buffer[position + 1]));
 
   // Find which segment of the circular buffer contained the remove element,
   // and only move elements in that part.
   if (position >= start_) {
+    T* source_begin = UNSAFE_TODO(buffer + start_);
+    T* destination_begin = UNSAFE_TODO(source_begin + 1);
     TypeOperations::MoveOverlapping(
-        buffer + start_, buffer + position, buffer + start_ + 1,
+        source_begin, UNSAFE_TODO(buffer + position), destination_begin,
         VectorOperationOrigin::kRegularModification);
-    buffer_.ClearUnusedSlots(buffer + start_, buffer + start_ + 1);
+    buffer_.ClearUnusedSlots(source_begin, destination_begin);
     start_ = (start_ + 1) % buffer_.capacity();
   } else {
+    T* source_end = UNSAFE_TODO(buffer + end_);
+    T* destination_begin = UNSAFE_TODO(buffer + position);
     TypeOperations::MoveOverlapping(
-        buffer + position + 1, buffer + end_, buffer + position,
+        UNSAFE_TODO(destination_begin + 1), source_end, destination_begin,
         VectorOperationOrigin::kRegularModification);
-    buffer_.ClearUnusedSlots(buffer + end_ - 1, buffer + end_);
+    buffer_.ClearUnusedSlots(UNSAFE_TODO(source_end - 1), source_end);
     end_ = (end_ - 1 + buffer_.capacity()) % buffer_.capacity();
   }
 }
@@ -734,15 +745,15 @@ inline void DequeIteratorBase<T, InlineCapacity, Allocator>::Decrement() {
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 inline T* DequeIteratorBase<T, InlineCapacity, Allocator>::After() const {
   CHECK_NE(index_, deque_->end_);
-  return &deque_->buffer_.Buffer()[index_];
+  return &deque_->buffer_[index_];
 }
 
 template <typename T, wtf_size_t InlineCapacity, typename Allocator>
 inline T* DequeIteratorBase<T, InlineCapacity, Allocator>::Before() const {
   CHECK_NE(index_, deque_->start_);
   if (!index_)
-    return &deque_->buffer_.buffer()[deque_->buffer_.capacity() - 1];
-  return &deque_->buffer_.buffer()[index_ - 1];
+    return &deque_->buffer_[deque_->buffer_.capacity() - 1];
+  return &deque_->buffer_[index_ - 1];
 }
 
 // This is only defined if the allocator is a HeapAllocator. It is used when
@@ -767,8 +778,6 @@ inline void swap(Deque<T, InlineCapacity, Allocator>& a,
   a.Swap(b);
 }
 
-}  // namespace WTF
-
-using WTF::Deque;
+}  // namespace blink
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_DEQUE_H_

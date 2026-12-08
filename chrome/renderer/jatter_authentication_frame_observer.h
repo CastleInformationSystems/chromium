@@ -9,8 +9,11 @@ class JatterAuthenticationFrameObserver : public content::RenderFrameObserver {
  public:
   explicit JatterAuthenticationFrameObserver(
       content::RenderFrame* render_frame);
+  JatterAuthenticationFrameObserver(const JatterAuthenticationFrameObserver&) = delete;
+  JatterAuthenticationFrameObserver& operator=(const JatterAuthenticationFrameObserver&) = delete;
   ~JatterAuthenticationFrameObserver() override;
-
+ 
+ private:
   void DidCreateScriptContext(v8::Local<v8::Context> context,
                               int32_t world_id) override;
 

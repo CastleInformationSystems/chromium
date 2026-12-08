@@ -6,28 +6,41 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "base/check.h"
-#include "base/containers/contains.h"
+#include "base/check_deref.h"
 #include "base/containers/span.h"
 #include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/time/time.h"
 #include "cc/animation/animation.h"
 #include "cc/animation/animation_host.h"
 #include "cc/animation/animation_timeline.h"
 #include "cc/animation/keyframe_effect.h"
 #include "cc/animation/keyframe_model.h"
+#include "cc/input/browser_controls_offset_manager.h"
+#include "cc/layers/heads_up_display_layer_impl.h"
 #include "cc/layers/layer_impl.h"
+#include "cc/layers/mirror_layer_impl.h"
+#include "cc/layers/nine_patch_layer_impl.h"
+#include "cc/layers/nine_patch_thumb_scrollbar_layer_impl.h"
+#include "cc/layers/painted_scrollbar_layer_impl.h"
 #include "cc/layers/picture_layer_impl.h"
+#include "cc/layers/solid_color_scrollbar_layer_impl.h"
 #include "cc/layers/surface_layer_impl.h"
+#include "cc/layers/texture_layer_impl.h"
+#include "cc/layers/ui_resource_layer_impl.h"
+#include "cc/layers/view_transition_content_layer_impl.h"
 #include "cc/tiles/picture_layer_tiling.h"
 #include "cc/trees/layer_tree_impl.h"
 #include "cc/trees/property_tree.h"
 #include "components/viz/client/client_resource_provider.h"
+#include "gpu/command_buffer/client/shared_image_interface.h"
 #include "services/viz/public/mojom/compositing/layer.mojom.h"
 #include "services/viz/public/mojom/compositing/layer_context.mojom.h"
 #include "ui/gfx/animation/keyframe/animation_curve.h"
@@ -35,48 +48,17 @@
 #include "ui/gfx/animation/keyframe/timing_function.h"
 #include "ui/gfx/geometry/cubic_bezier.h"
 #include "ui/gfx/geometry/transform_operation.h"
+#include "ui/latency/latency_info.h"
 
 namespace cc::mojo_embedder {
 
 namespace {
 
-void ComputePropertyTreeNodeUpdate(
-    const TransformNode* old_node,
+void AddTransformNodeUpdate(
     const TransformNode& new_node,
     std::vector<viz::mojom::TransformNodePtr>& container) {
   // TODO(https://crbug.com/40902503): This is a subset of the properties we
   // need to sync.
-  if (old_node && old_node->id == new_node.id &&
-      old_node->parent_id == new_node.parent_id &&
-      old_node->parent_frame_id == new_node.parent_frame_id &&
-      old_node->element_id == new_node.element_id &&
-      old_node->local == new_node.local &&
-      old_node->origin == new_node.origin &&
-      old_node->sticky_position_constraint_id ==
-          new_node.sticky_position_constraint_id &&
-      old_node->anchor_position_scroll_data_id ==
-          new_node.anchor_position_scroll_data_id &&
-      old_node->sorting_context_id == new_node.sorting_context_id &&
-      old_node->scroll_offset == new_node.scroll_offset &&
-      old_node->snap_amount == new_node.snap_amount &&
-      old_node->has_potential_animation == new_node.has_potential_animation &&
-      old_node->is_currently_animating == new_node.is_currently_animating &&
-      old_node->flattens_inherited_transform ==
-          new_node.flattens_inherited_transform &&
-      old_node->scrolls == new_node.scrolls &&
-      old_node->should_undo_overscroll == new_node.should_undo_overscroll &&
-      old_node->should_be_snapped == new_node.should_be_snapped &&
-      old_node->moved_by_outer_viewport_bounds_delta_y ==
-          new_node.moved_by_outer_viewport_bounds_delta_y &&
-      old_node->in_subtree_of_page_scale_layer ==
-          new_node.in_subtree_of_page_scale_layer &&
-      old_node->delegates_to_parent_for_backface ==
-          new_node.delegates_to_parent_for_backface &&
-      old_node->will_change_transform == new_node.will_change_transform &&
-      old_node->visible_frame_element_id == new_node.visible_frame_element_id) {
-    return;
-  }
-
   auto wire = viz::mojom::TransformNode::New();
   wire->id = new_node.id;
   wire->parent_id = new_node.parent_id;
@@ -84,6 +66,8 @@ void ComputePropertyTreeNodeUpdate(
   wire->element_id = new_node.element_id;
   wire->local = new_node.local;
   wire->origin = new_node.origin;
+  wire->post_translation = new_node.post_translation;
+  wire->to_parent = new_node.to_parent;
   if (new_node.sticky_position_constraint_id >= 0) {
     wire->sticky_position_constraint_id =
         base::checked_cast<uint32_t>(new_node.sticky_position_constraint_id);
@@ -93,7 +77,7 @@ void ComputePropertyTreeNodeUpdate(
         base::checked_cast<uint32_t>(new_node.anchor_position_scroll_data_id);
   }
   wire->sorting_context_id = new_node.sorting_context_id;
-  wire->scroll_offset = new_node.scroll_offset;
+  wire->scroll_offset = new_node.scroll_offset();
   wire->snap_amount = new_node.snap_amount;
   wire->has_potential_animation = new_node.has_potential_animation;
   wire->is_currently_animating = new_node.is_currently_animating;
@@ -108,7 +92,18 @@ void ComputePropertyTreeNodeUpdate(
   wire->delegates_to_parent_for_backface =
       new_node.delegates_to_parent_for_backface;
   wire->will_change_transform = new_node.will_change_transform;
+  wire->transform_changed = new_node.transform_changed();
+  wire->maximum_animation_scale = new_node.maximum_animation_scale;
+  wire->node_and_ancestors_are_animated_or_invertible =
+      new_node.node_and_ancestors_are_animated_or_invertible;
+  wire->is_invertible = new_node.is_invertible;
+  wire->ancestors_are_invertible = new_node.ancestors_are_invertible;
+  wire->node_and_ancestors_are_flat = new_node.node_and_ancestors_are_flat;
+  wire->node_or_ancestors_will_change_transform =
+      new_node.node_or_ancestors_will_change_transform;
   wire->visible_frame_element_id = new_node.visible_frame_element_id;
+  wire->damage_reasons_bit_mask = new_node.damage_reasons().ToEnumBitmask();
+  wire->moved_by_safe_area_bottom = new_node.moved_by_safe_area_bottom;
   container.push_back(std::move(wire));
 }
 
@@ -146,14 +141,59 @@ void ComputePropertyTreeNodeUpdate(
       old_node->opacity == new_node.opacity &&
       old_node->render_surface_reason == new_node.render_surface_reason &&
       old_node->surface_contents_scale == new_node.surface_contents_scale &&
+      old_node->subtree_capture_id == new_node.subtree_capture_id &&
+      old_node->subtree_size == new_node.subtree_size &&
       old_node->blend_mode == new_node.blend_mode &&
       old_node->target_id == new_node.target_id &&
-      old_node->backdrop_mask_element_id == new_node.backdrop_mask_element_id &&
-      old_node->has_copy_request == new_node.has_copy_request &&
-      old_node->subtree_has_copy_request == new_node.subtree_has_copy_request &&
+      old_node->view_transition_target_id ==
+          new_node.view_transition_target_id &&
+      old_node->closest_ancestor_with_cached_render_surface_id ==
+          new_node.closest_ancestor_with_cached_render_surface_id &&
       old_node->closest_ancestor_with_copy_request_id ==
           new_node.closest_ancestor_with_copy_request_id &&
+      old_node->closest_ancestor_being_captured_id ==
+          new_node.closest_ancestor_being_captured_id &&
+      old_node->closest_ancestor_with_shared_element_id ==
+          new_node.closest_ancestor_with_shared_element_id &&
+      old_node->view_transition_element_resource_id ==
+          new_node.view_transition_element_resource_id &&
+      old_node->has_copy_request == new_node.has_copy_request &&
+      old_node->filters == new_node.filters &&
       old_node->backdrop_filters == new_node.backdrop_filters &&
+      old_node->backdrop_filter_bounds == new_node.backdrop_filter_bounds &&
+      old_node->backdrop_filter_quality == new_node.backdrop_filter_quality &&
+      old_node->backdrop_mask_element_id == new_node.backdrop_mask_element_id &&
+      old_node->mask_filter_info == new_node.mask_filter_info &&
+      old_node->cache_render_surface == new_node.cache_render_surface &&
+      old_node->hidden_by_backface_visibility ==
+          new_node.hidden_by_backface_visibility &&
+      old_node->double_sided == new_node.double_sided &&
+      old_node->trilinear_filtering == new_node.trilinear_filtering &&
+      old_node->is_drawn == new_node.is_drawn &&
+      old_node->only_draws_visible_content ==
+          new_node.only_draws_visible_content &&
+      old_node->subtree_hidden == new_node.subtree_hidden &&
+      old_node->has_potential_filter_animation ==
+          new_node.has_potential_filter_animation &&
+      old_node->has_potential_backdrop_filter_animation ==
+          new_node.has_potential_backdrop_filter_animation &&
+      old_node->has_potential_opacity_animation ==
+          new_node.has_potential_opacity_animation &&
+      old_node->has_masking_child == new_node.has_masking_child &&
+      // Since |effect_changed| is transient, we only need to check for it's
+      // current state instead of comparing to old one.
+      !new_node.effect_changed &&
+      old_node->subtree_has_copy_request == new_node.subtree_has_copy_request &&
+      old_node->is_fast_rounded_corner == new_node.is_fast_rounded_corner &&
+      old_node->node_or_ancestor_has_fast_rounded_corner ==
+          new_node.node_or_ancestor_has_fast_rounded_corner &&
+      old_node->lcd_text_disallowed_by_filter ==
+          new_node.lcd_text_disallowed_by_filter &&
+      old_node->lcd_text_disallowed_by_backdrop_filter ==
+          new_node.lcd_text_disallowed_by_backdrop_filter &&
+      old_node->may_have_backdrop_effect == new_node.may_have_backdrop_effect &&
+      old_node->needs_effect_for_2d_scale_transform ==
+          new_node.needs_effect_for_2d_scale_transform &&
       copy_requests.empty()) {
     return;
   }
@@ -165,17 +205,49 @@ void ComputePropertyTreeNodeUpdate(
   wire->clip_id = new_node.clip_id;
   wire->element_id = new_node.element_id;
   wire->opacity = new_node.opacity;
-  wire->has_render_surface =
-      new_node.render_surface_reason != RenderSurfaceReason::kNone;
+  wire->render_surface_reason = new_node.render_surface_reason;
   wire->surface_contents_scale = new_node.surface_contents_scale;
+  wire->subtree_capture_id = new_node.subtree_capture_id;
+  wire->subtree_size = new_node.subtree_size;
   wire->blend_mode = base::checked_cast<uint32_t>(new_node.blend_mode);
   wire->target_id = new_node.target_id;
-  wire->backdrop_mask_element_id = new_node.backdrop_mask_element_id;
-  wire->copy_output_requests = std::move(copy_requests);
-  wire->subtree_has_copy_request = new_node.subtree_has_copy_request;
+  wire->view_transition_target_id = new_node.view_transition_target_id;
+  wire->closest_ancestor_with_cached_render_surface_id =
+      new_node.closest_ancestor_with_cached_render_surface_id;
   wire->closest_ancestor_with_copy_request_id =
       new_node.closest_ancestor_with_copy_request_id;
+  wire->closest_ancestor_being_captured_id =
+      new_node.closest_ancestor_being_captured_id;
+  wire->closest_ancestor_with_shared_element_id =
+      new_node.closest_ancestor_with_shared_element_id;
+  wire->view_transition_element_resource_id =
+      new_node.view_transition_element_resource_id;
+  wire->copy_output_requests = std::move(copy_requests);
+  wire->filters = new_node.filters;
   wire->backdrop_filters = new_node.backdrop_filters;
+  wire->backdrop_filter_bounds = new_node.backdrop_filter_bounds;
+  wire->backdrop_filter_quality = new_node.backdrop_filter_quality;
+  wire->backdrop_mask_element_id = new_node.backdrop_mask_element_id;
+  wire->mask_filter_info = new_node.mask_filter_info;
+
+  wire->cache_render_surface = new_node.cache_render_surface;
+  wire->double_sided = new_node.double_sided;
+  wire->trilinear_filtering = new_node.trilinear_filtering;
+  wire->subtree_hidden = new_node.subtree_hidden;
+  wire->has_potential_filter_animation =
+      new_node.has_potential_filter_animation;
+  wire->has_potential_backdrop_filter_animation =
+      new_node.has_potential_backdrop_filter_animation;
+  wire->has_potential_opacity_animation =
+      new_node.has_potential_opacity_animation;
+  wire->effect_changed = new_node.effect_changed;
+  wire->subtree_has_copy_request = new_node.subtree_has_copy_request;
+  wire->is_fast_rounded_corner = new_node.is_fast_rounded_corner;
+  wire->may_have_backdrop_effect = new_node.may_have_backdrop_effect;
+  wire->needs_effect_for_2d_scale_transform =
+      new_node.needs_effect_for_2d_scale_transform;
+  wire->only_draws_visible_content = new_node.only_draws_visible_content;
+
   container.push_back(std::move(wire));
 }
 
@@ -234,6 +306,41 @@ void ComputePropertyTreeUpdate(const TreeType& old_tree,
   }
 }
 
+void ComputeTransformTreeUpdate(
+    TransformTree& old_tree,
+    const TransformTree& new_tree,
+    std::vector<viz::mojom::TransformNodePtr>& updates,
+    uint32_t& new_num_nodes) {
+  new_num_nodes = base::checked_cast<uint32_t>(new_tree.size());
+
+  const auto& new_nodes = new_tree.nodes();
+  auto& old_nodes = old_tree.nodes();
+
+  for (size_t i = 0; i < new_nodes.size(); ++i) {
+    bool changed = false;
+    auto& new_node = new_nodes[i];
+    if (i >= old_nodes.size()) {
+      changed = true;
+      old_nodes.push_back(new_node);
+    } else {
+      // Since |transform_changed| is transient, we need to check for its
+      // current state instead of comparing to the old one.
+      if (new_node.transform_changed() || new_node != old_nodes[i]) {
+        changed = true;
+        old_nodes[i] = new_node;
+      }
+    }
+
+    if (changed) {
+      AddTransformNodeUpdate(new_node, updates);
+    }
+  }
+
+  if (old_nodes.size() > new_nodes.size()) {
+    old_nodes.resize(new_nodes.size());
+  }
+}
+
 void ComputeEffectTreeUpdate(const EffectTree& old_tree,
                              EffectTree& new_tree,
                              std::vector<::viz::mojom::EffectNodePtr>& updates,
@@ -276,6 +383,7 @@ std::vector<viz::mojom::StickyPositionNodeDataPtr> SerializeStickyPositionData(
         data.constraints.scroll_container_relative_sticky_box_rect;
     wire->scroll_container_relative_containing_block_rect =
         data.constraints.scroll_container_relative_containing_block_rect;
+    wire->pixel_snap_offset = data.constraints.pixel_snap_offset;
     wire->nearest_node_shifting_sticky_box =
         data.nearest_node_shifting_sticky_box;
     wire->nearest_node_shifting_containing_block =
@@ -312,9 +420,13 @@ viz::mojom::TransformTreeUpdatePtr ComputeTransformTreePropertiesUpdate(
           new_tree.device_transform_scale_factor() &&
       old_tree.nodes_affected_by_outer_viewport_bounds_delta() ==
           new_tree.nodes_affected_by_outer_viewport_bounds_delta() &&
+      old_tree.nodes_affected_by_safe_area_bottom() ==
+          new_tree.nodes_affected_by_safe_area_bottom() &&
       old_tree.sticky_position_data() == new_tree.sticky_position_data() &&
       old_tree.anchor_position_scroll_data() ==
-          new_tree.anchor_position_scroll_data()) {
+          new_tree.anchor_position_scroll_data() &&
+      old_tree.drawn_elastic_overscroll() ==
+          new_tree.drawn_elastic_overscroll()) {
     return nullptr;
   }
 
@@ -325,26 +437,82 @@ viz::mojom::TransformTreeUpdatePtr ComputeTransformTreePropertiesUpdate(
       new_tree.device_transform_scale_factor();
   wire->nodes_affected_by_outer_viewport_bounds_delta =
       new_tree.nodes_affected_by_outer_viewport_bounds_delta();
+  wire->nodes_affected_by_safe_area_bottom =
+      new_tree.nodes_affected_by_safe_area_bottom();
   wire->sticky_position_data =
       SerializeStickyPositionData(new_tree.sticky_position_data());
   wire->anchor_position_scroll_data =
       SerializeAnchorPositionScrollData(new_tree.anchor_position_scroll_data());
+  wire->drawn_elastic_overscroll = new_tree.drawn_elastic_overscroll();
   return wire;
+}
+
+viz::mojom::ScrollTreeUpdatePtr ComputeScrollTreePropertiesUpdate(
+    const ScrollTree& old_tree,
+    const ScrollTree& new_tree) {
+  if (old_tree.synced_scroll_offset_map() ==
+          new_tree.synced_scroll_offset_map() &&
+      old_tree.scrolling_contents_cull_rects() ==
+          new_tree.scrolling_contents_cull_rects() &&
+      old_tree.elastic_overscroll() == new_tree.elastic_overscroll()) {
+    return nullptr;
+  }
+
+  auto wire = viz::mojom::ScrollTreeUpdate::New();
+  wire->synced_scroll_offsets = new_tree.synced_scroll_offset_map();
+  wire->scrolling_contents_cull_rects =
+      new_tree.scrolling_contents_cull_rects();
+  wire->elastic_overscroll = new_tree.elastic_overscroll();
+
+  return wire;
+}
+
+void SerializeUIResourceRequest(
+    cc::LayerTreeHostImpl& host_impl,
+    gpu::SharedImageInterface* shared_image_interface,
+    viz::mojom::LayerTreeUpdate& update,
+    cc::UIResourceId uid,
+    viz::mojom::TransferableUIResourceRequest::Type type) {
+  if (type == viz::mojom::TransferableUIResourceRequest::Type::kCreate) {
+    std::vector<viz::ResourceId> ids;
+    std::vector<viz::TransferableResource> resources;
+
+    viz::ResourceId resource_id = host_impl.ResourceIdForUIResource(uid);
+    bool opaque = host_impl.IsUIResourceOpaque(uid);
+    ids.push_back(resource_id);
+    host_impl.resource_provider()->PrepareSendToParent(ids, &resources,
+                                                       shared_image_interface);
+    CHECK_EQ(resources.size(), ids.size());
+
+    auto& request = update.ui_resource_requests.emplace_back(
+        viz::mojom::TransferableUIResourceRequest::New());
+    request->type = type;
+    request->uid = uid;
+    request->transferable_resource = resources[0];
+    request->opaque = opaque;
+  } else {
+    CHECK_EQ(type, viz::mojom::TransferableUIResourceRequest::Type::kDelete);
+    auto& request = update.ui_resource_requests.emplace_back(
+        viz::mojom::TransferableUIResourceRequest::New());
+    request->type = type;
+    request->uid = uid;
+  }
 }
 
 viz::mojom::TileResourcePtr SerializeTileResource(
     const Tile& tile,
     viz::ClientResourceProvider& resource_provider,
-    viz::RasterContextProvider& context_provider) {
+    gpu::SharedImageInterface* shared_image_interface) {
   const auto& draw_info = tile.draw_info();
   std::vector<viz::ResourceId> ids(1, draw_info.resource_id_for_export());
   std::vector<viz::TransferableResource> resources;
-  resource_provider.PrepareSendToParent(ids, &resources, &context_provider);
+  resource_provider.PrepareSendToParent(ids, &resources,
+                                        shared_image_interface);
   CHECK_EQ(resources.size(), 1u);
 
   auto wire = viz::mojom::TileResource::New();
   wire->resource = resources[0];
-  wire->is_premultiplied = draw_info.is_premultiplied();
+
   wire->is_checkered = draw_info.is_checker_imaged();
   return wire;
 }
@@ -352,14 +520,17 @@ viz::mojom::TileResourcePtr SerializeTileResource(
 viz::mojom::TilePtr SerializeTile(
     const Tile& tile,
     viz::ClientResourceProvider& resource_provider,
-    viz::RasterContextProvider& context_provider) {
+    gpu::SharedImageInterface* shared_image_interface,
+    bool update_damage) {
   auto wire = viz::mojom::Tile::New();
   wire->column_index = tile.tiling_i_index();
   wire->row_index = tile.tiling_j_index();
+  wire->update_damage = update_damage;
+
   switch (tile.draw_info().mode()) {
     case TileDrawInfo::OOM_MODE:
       wire->contents = viz::mojom::TileContents::NewMissingReason(
-          viz::mojom::MissingTileReason::kOutOfMemory);
+          mojom::MissingTileReason::kOutOfMemory);
       break;
 
     case TileDrawInfo::SOLID_COLOR_MODE:
@@ -370,68 +541,282 @@ viz::mojom::TilePtr SerializeTile(
     case TileDrawInfo::RESOURCE_MODE:
       if (tile.draw_info().has_resource() &&
           tile.draw_info().is_resource_ready_to_draw()) {
-        wire->contents = viz::mojom::TileContents::NewResource(
-            SerializeTileResource(tile, resource_provider, context_provider));
+        wire->contents =
+            viz::mojom::TileContents::NewResource(SerializeTileResource(
+                tile, resource_provider, shared_image_interface));
       } else {
         wire->contents = viz::mojom::TileContents::NewMissingReason(
-            viz::mojom::MissingTileReason::kResourceNotReady);
+            mojom::MissingTileReason::kResourceNotReady);
       }
       break;
   }
   return wire;
 }
 
+// Serializes a set of tile updates (live or deleted) into a mojo Tiling object.
+// Handles nullptr tiling as a deleted tiling, and wraps valid and missing
+// tiles.
 viz::mojom::TilingPtr SerializeTiling(
     PictureLayerImpl& layer,
-    const PictureLayerTiling& tiling,
-    base::span<const Tile*> tiles,
+    const PictureLayerTiling* tiling,
+    float scale_key,
+    base::span<const std::pair<PictureLayerImpl::TileUpdateIndex, const Tile*>>
+        tile_updates,
     viz::ClientResourceProvider& resource_provider,
-    viz::RasterContextProvider& context_provider) {
+    gpu::SharedImageInterface* shared_image_interface) {
+  // Handle the case where the tiling no longer exists (deleted).
+  if (!tiling) {
+    auto deleted_tiling = viz::mojom::Tiling::New();
+    deleted_tiling->layer_id = layer.id();
+    deleted_tiling->scale_key = scale_key;
+    deleted_tiling->is_deleted = true;
+    return deleted_tiling;
+  }
+
   std::vector<viz::mojom::TilePtr> wire_tiles;
-  for (const Tile* tile : tiles) {
-    if (auto wire_tile =
-            SerializeTile(*tile, resource_provider, context_provider)) {
-      wire_tiles.push_back(std::move(wire_tile));
+
+  // Serialize both live and deleted tiles into mojo wire format.
+  for (const auto& [index, tile] : tile_updates) {
+    if (tile && !tile->deleted()) {
+      // Serialize a live tile with content.
+      if (auto wire_tile =
+              SerializeTile(*tile, resource_provider, shared_image_interface,
+                            index.update_damage)) {
+        wire_tiles.push_back(std::move(wire_tile));
+      }
+    } else {
+      // Tile was deleted or missing, serialize a tile with deletion reason.
+      // Mark the reason as kTileDeleted. This is essential to distinguish
+      // deleted tiles from OOMed OR RESOURCE_MODE tiles with no resources.
+      // OOMed tiles have no content but are still required in order to perform
+      // checkerboard.
+      auto deleted_tile = viz::mojom::Tile::New();
+      deleted_tile->column_index = index.i;
+      deleted_tile->row_index = index.j;
+      // |index.update_damage| could be set to true from earlier
+      // NotifyTileStateChanged() in the same frame.
+      // Do not track damage rect if the tile is to be deleted.
+      deleted_tile->update_damage = false;
+      deleted_tile->contents = viz::mojom::TileContents::NewMissingReason(
+          mojom::MissingTileReason::kTileDeleted);
+      wire_tiles.push_back(std::move(deleted_tile));
     }
   }
+
   if (wire_tiles.empty()) {
     return nullptr;
   }
 
+  // Wrap into a mojo Tiling object.
   auto wire = viz::mojom::Tiling::New();
   wire->layer_id = layer.id();
-  wire->raster_translation = tiling.raster_transform().translation();
-  wire->raster_scale = tiling.raster_transform().scale();
-  wire->tile_size = tiling.tile_size();
-  wire->tiling_rect = tiling.tiling_rect();
+  wire->scale_key = scale_key;
+  wire->raster_translation = tiling->raster_transform().translation();
+  wire->raster_scale = tiling->raster_transform().scale();
+  wire->tile_size = tiling->tile_size();
+  wire->tiling_rect = tiling->tiling_rect();
   wire->tiles = std::move(wire_tiles);
+  wire->is_deleted = false;
   return wire;
 }
 
+// Collects updated tile indices and serializes them into tilings for the given
+// layer.
 void SerializePictureLayerTileUpdates(
     PictureLayerImpl& layer,
     viz::ClientResourceProvider& resource_provider,
-    viz::RasterContextProvider& context_provider,
-    std::vector<viz::mojom::TilingPtr>& tilings) {
-  auto updates = layer.TakeUpdatedTiles();
-  for (const auto& [scale_key, tile_indices] : updates) {
-    if (const auto* tiling =
-            layer.picture_layer_tiling_set()->FindTilingWithScaleKey(
-                scale_key)) {
-      std::vector<const Tile*> tiles;
-      tiles.reserve(tile_indices.size());
-      for (const auto& index : tile_indices) {
-        if (auto* tile = tiling->TileAt(index)) {
-          tiles.push_back(tile);
-        }
-      }
+    gpu::SharedImageInterface* shared_image_interface,
+    std::vector<viz::mojom::TilingPtr>& tilings,
+    bool needs_full_sync) {
+  auto updates =
+      needs_full_sync ? layer.TakeAllTiles() : layer.TakeUpdatedTiles();
 
-      if (auto wire_tiling = SerializeTiling(
-              layer, *tiling, tiles, resource_provider, context_provider)) {
-        tilings.push_back(std::move(wire_tiling));
-      }
+  for (const auto& [scale_key, tile_indices] : updates) {
+    const auto* tiling =
+        layer.picture_layer_tiling_set()->FindTilingWithScaleKey(scale_key);
+
+    // Create a unified vector of tile updates, marking missing tiles with
+    // nullptr.
+    std::vector<std::pair<PictureLayerImpl::TileUpdateIndex, const Tile*>>
+        tile_updates;
+    tile_updates.reserve(tile_indices.size());
+    for (const auto& index : tile_indices) {
+      const Tile* tile = tiling ? tiling->TileAt(index) : nullptr;
+      tile_updates.emplace_back(index, tile);
+    }
+
+    // Serialize the tiling and push to output.
+    if (auto wire_tiling =
+            SerializeTiling(layer, tiling, scale_key, tile_updates,
+                            resource_provider, shared_image_interface)) {
+      tilings.push_back(std::move(wire_tiling));
     }
   }
+}
+
+// Serializes HUD-specific data into a TextureLayerExtra mojom object.
+// HUD layers are treated as Texture layers by Viz.
+void SerializeHudLayerExtra(HeadsUpDisplayLayerImpl& layer,
+                            viz::mojom::TextureLayerExtraPtr& extra,
+                            viz::ClientResourceProvider& resource_provider,
+                            gpu::SharedImageInterface* shared_image_interface) {
+  // HUD layers are typically drawn onto a transparent background and then
+  // composited. They don't have a specific background color to blend with.
+  extra->blend_background_color = false;
+  // HUD content (text, graphs) often has alpha.
+  extra->force_texture_to_opaque = false;
+
+  viz::ResourceId resource_id = viz::kInvalidResourceId;
+  gfx::Size resource_size_in_pixels;
+  gfx::SizeF resource_uv_size;
+  layer.GetContentsResourceId(&resource_id, &resource_size_in_pixels,
+                              &resource_uv_size);
+
+  if (resource_id != viz::kInvalidResourceId) {
+    std::vector<viz::ResourceId> ids = {resource_id};
+    std::vector<viz::TransferableResource> resources;
+    resource_provider.PrepareSendToParent(ids, &resources,
+                                          shared_image_interface);
+    CHECK_EQ(resources.size(), 1u);
+    extra->transferable_resource = resources[0];
+    extra->uv_top_left = gfx::PointF();
+    extra->uv_bottom_right =
+        gfx::PointF(resource_uv_size.width(), resource_uv_size.height());
+  } else {
+    extra->transferable_resource = std::nullopt;
+  }
+}
+
+void SerializeMirrorLayerExtra(MirrorLayerImpl& layer,
+                               viz::mojom::MirrorLayerExtraPtr& extra) {
+  extra->mirrored_layer_id = layer.mirrored_layer_id();
+}
+
+void SerializeTextureLayerExtra(
+    TextureLayerImpl& layer,
+    viz::mojom::TextureLayerExtraPtr& extra,
+    viz::ClientResourceProvider& resource_provider,
+    gpu::SharedImageInterface* shared_image_interface) {
+  extra->blend_background_color = layer.blend_background_color();
+  extra->force_texture_to_opaque = layer.force_texture_to_opaque();
+  extra->uv_top_left = layer.uv_top_left();
+  extra->uv_bottom_right = layer.uv_bottom_right();
+
+  extra->update_transferable_resource = layer.needs_set_resource_push();
+  if (layer.needs_set_resource_push()) {
+    if (layer.resource_id() != viz::kInvalidResourceId) {
+      std::vector<viz::ResourceId> ids(1, layer.resource_id());
+      std::vector<viz::TransferableResource> resources;
+      resource_provider.PrepareSendToParent(ids, &resources,
+                                            shared_image_interface);
+      CHECK_EQ(resources.size(), 1u);
+      extra->transferable_resource = resources[0];
+    } else {
+      extra->transferable_resource = std::nullopt;
+    }
+
+    layer.ClearNeedsSetResourcePush();
+  }
+}
+
+void SerializeScrollbarLayerBaseExtra(
+    ScrollbarLayerImplBase& layer,
+    viz::mojom::ScrollbarLayerBaseExtraPtr& extra) {
+  extra = viz::mojom::ScrollbarLayerBaseExtra::New();
+  extra->scroll_element_id = layer.scroll_element_id();
+  extra->is_overlay_scrollbar = layer.is_overlay_scrollbar();
+  extra->is_web_test = layer.is_web_test();
+  extra->thumb_thickness_scale_factor = layer.thumb_thickness_scale_factor();
+  extra->current_pos = layer.current_pos();
+  extra->clip_layer_length = layer.clip_layer_length();
+  extra->scroll_layer_length = layer.scroll_layer_length();
+  extra->is_horizontal_orientation =
+      layer.orientation() == ScrollbarOrientation::kHorizontal;
+  extra->is_left_side_vertical_scrollbar =
+      layer.is_left_side_vertical_scrollbar();
+  extra->vertical_adjust = layer.vertical_adjust();
+  extra->has_find_in_page_tickmarks = layer.has_find_in_page_tickmarks();
+}
+
+void SerializeNinePatchThumbScrollbarLayerExtra(
+    NinePatchThumbScrollbarLayerImpl& layer,
+    viz::mojom::NinePatchThumbScrollbarLayerExtraPtr& extra) {
+  SerializeScrollbarLayerBaseExtra(static_cast<ScrollbarLayerImplBase&>(layer),
+                                   extra->scrollbar_base_extra);
+
+  extra->thumb_thickness = layer.thumb_thickness();
+  extra->minimum_thumb_length = layer.minimum_thumb_length();
+  extra->track_start = layer.track_start();
+  extra->track_length = layer.track_length();
+  extra->image_bounds = layer.image_bounds();
+  extra->aperture = layer.aperture();
+  extra->thumb_ui_resource_id = layer.thumb_ui_resource_id();
+  extra->track_and_buttons_ui_resource_id =
+      layer.track_and_buttons_ui_resource_id();
+}
+
+void SerializePaintedScrollbarLayerExtra(
+    PaintedScrollbarLayerImpl& layer,
+    viz::mojom::PaintedScrollbarLayerExtraPtr& extra) {
+  SerializeScrollbarLayerBaseExtra(static_cast<ScrollbarLayerImplBase&>(layer),
+                                   extra->scrollbar_base_extra);
+  extra->internal_contents_scale = layer.internal_contents_scale();
+  extra->internal_content_bounds = layer.internal_content_bounds();
+  extra->jump_on_track_click = layer.jump_on_track_click();
+  extra->supports_drag_snap_back = layer.supports_drag_snap_back();
+  extra->thumb_thickness = layer.thumb_thickness();
+  extra->minimum_thumb_length = layer.minimum_thumb_length();
+  extra->back_button_rect = layer.back_button_rect();
+  extra->forward_button_rect = layer.forward_button_rect();
+  extra->track_rect = layer.track_rect();
+  extra->track_and_buttons_ui_resource_id =
+      layer.track_and_buttons_ui_resource_id();
+  extra->thumb_ui_resource_id = layer.thumb_ui_resource_id();
+  extra->uses_nine_patch_track_and_buttons =
+      layer.uses_nine_patch_track_and_buttons();
+  extra->painted_opacity = layer.painted_opacity();
+  extra->thumb_color = layer.thumb_color();
+  extra->track_and_buttons_image_bounds =
+      layer.track_and_buttons_image_bounds();
+  extra->track_and_buttons_aperture = layer.track_and_buttons_aperture();
+}
+
+void SerializeSolidColorScrollbarLayerExtra(
+    SolidColorScrollbarLayerImpl& layer,
+    viz::mojom::SolidColorScrollbarLayerExtraPtr& extra) {
+  SerializeScrollbarLayerBaseExtra(static_cast<ScrollbarLayerImplBase&>(layer),
+                                   extra->scrollbar_base_extra);
+  extra->thumb_thickness = layer.thumb_thickness();
+  extra->track_start = layer.track_start();
+  extra->color = layer.color();
+}
+
+void SerializeUIResourceLayerExtra(UIResourceLayerImpl& layer,
+                                   viz::mojom::UIResourceLayerExtraPtr& extra) {
+  extra->ui_resource_id = layer.ui_resource_id();
+  extra->image_bounds = layer.image_bounds();
+  extra->uv_top_left = layer.uv_top_left();
+  extra->uv_bottom_right = layer.uv_bottom_right();
+}
+
+void SerializeViewTransitionContentLayerExtra(
+    ViewTransitionContentLayerImpl& layer,
+    viz::mojom::ViewTransitionContentLayerExtraPtr& extra) {
+  extra->resource_id = layer.resource_id();
+  extra->is_live_content_layer = layer.is_live_content_layer();
+  extra->max_extents_rect = layer.max_extents_rect();
+}
+
+void SerializeNinePatchLayerExtra(NinePatchLayerImpl& layer,
+                                  viz::mojom::NinePatchLayerExtraPtr& extra) {
+  extra->image_aperture = layer.quad_generator().image_aperture();
+  extra->border = layer.quad_generator().border();
+  extra->layer_occlusion = layer.quad_generator().output_occlusion();
+  extra->fill_center = layer.quad_generator().fill_center();
+  extra->ui_resource_id = layer.ui_resource_id();
+  extra->image_bounds = layer.image_bounds();
+  extra->uv_top_left = layer.uv_top_left();
+  extra->uv_bottom_right = layer.uv_bottom_right();
 }
 
 void SerializeSurfaceLayerExtra(SurfaceLayerImpl& layer,
@@ -451,47 +836,215 @@ void SerializeSurfaceLayerExtra(SurfaceLayerImpl& layer,
 
 void SerializeLayer(LayerImpl& layer,
                     viz::ClientResourceProvider& resource_provider,
-                    viz::RasterContextProvider& context_provider,
-                    viz::mojom::LayerTreeUpdate& update) {
+                    gpu::SharedImageInterface* shared_image_interface,
+                    viz::mojom::LayerTreeUpdate& update,
+                    bool needs_full_sync) {
   auto& wire = *update.layers.emplace_back(viz::mojom::Layer::New());
   wire.id = layer.id();
-  wire.element_id = layer.element_id();
-  wire.type = layer.GetLayerType();
-  wire.bounds = layer.bounds();
-  wire.is_drawable = layer.draws_content();
-  wire.contents_opaque = layer.contents_opaque();
-  wire.contents_opaque_for_text = layer.contents_opaque_for_text();
-  wire.background_color = layer.background_color();
-  wire.safe_opaque_background_color = layer.safe_opaque_background_color();
-  wire.update_rect = layer.update_rect();
-  wire.offset_to_transform_parent = layer.offset_to_transform_parent();
+
+  switch (layer.GetLayerType()) {
+    // The following layer types map directly to Viz layer types.
+    case mojom::LayerType::kLayer:
+    case mojom::LayerType::kMirror:
+    case mojom::LayerType::kNinePatch:
+    case mojom::LayerType::kNinePatchThumbScrollbar:
+    case mojom::LayerType::kPaintedScrollbar:
+    case mojom::LayerType::kSolidColorScrollbar:
+    case mojom::LayerType::kSolidColor:
+    case mojom::LayerType::kSurface:
+    case mojom::LayerType::kTexture:
+    case mojom::LayerType::kUIResource:
+    case mojom::LayerType::kViewTransitionContent:
+      wire.type = layer.GetLayerType();
+      break;
+
+    // The following layer types are mapped to different types in Viz.
+    case mojom::LayerType::kHeadsUpDisplay:
+      wire.type = mojom::LayerType::kTexture;
+      break;
+    case mojom::LayerType::kPicture:
+      wire.type = mojom::LayerType::kTileDisplay;
+      break;
+
+    // Unhandled layer types: set them to SolidColor. This is because
+    // Viz side defaults to SolidColor. Avoid a layer type mismatch
+    // in LayerContextImpl which leads to mojo error and test failure.
+    default:
+      wire.type = mojom::LayerType::kSolidColor;
+  }
+
   wire.transform_tree_index = layer.transform_tree_index();
   wire.clip_tree_index = layer.clip_tree_index();
   wire.effect_tree_index = layer.effect_tree_index();
   wire.scroll_tree_index = layer.scroll_tree_index();
-  switch (layer.GetLayerType()) {
-    case mojom::LayerType::kSurface: {
-      auto surface_layer_extra = viz::mojom::SurfaceLayerExtra::New();
-      SerializeSurfaceLayerExtra(static_cast<SurfaceLayerImpl&>(layer),
-                                 surface_layer_extra);
-      wire.layer_extra = viz::mojom::LayerExtra::NewSurfaceLayerExtra(
-          std::move(surface_layer_extra));
-      break;
-    }
-    case mojom::LayerType::kPicture: {
-      PictureLayerImpl& picture_layer = static_cast<PictureLayerImpl&>(layer);
-      wire.is_backdrop_filter_mask = picture_layer.is_backdrop_filter_mask();
+  if (needs_full_sync ||
+      layer.GetChangeFlag(LayerImpl::kChangedGeneralProperty)) {
+    auto general = viz::mojom::LayerGeneralProperties::New();
+    general->element_id = layer.element_id();
+    general->bounds = layer.bounds();
+    general->is_drawable = layer.draws_content();
+    general->layer_property_changed_not_from_property_trees =
+        layer.LayerPropertyChangedNotFromPropertyTrees();
+    general->layer_property_changed_from_property_trees =
+        layer.LayerPropertyChangedFromPropertyTrees();
+    general->contents_opaque = layer.contents_opaque();
+    general->contents_opaque_for_text = layer.contents_opaque_for_text();
+    general->hit_test_opaqueness = layer.hit_test_opaqueness();
+    general->background_color = layer.background_color();
+    general->safe_opaque_background_color =
+        layer.safe_opaque_background_color();
+    general->update_rect = layer.update_rect();
+    general->offset_to_transform_parent = layer.offset_to_transform_parent();
+    general->should_check_backface_visibility =
+        layer.should_check_backface_visibility();
+    if (layer.HasAnyRarePropertySet()) {
+      auto rare_properties = viz::mojom::RareProperties::New();
+      rare_properties->filter_quality = layer.GetFilterQuality();
+      rare_properties->dynamic_range_limit = layer.GetDynamicRangeLimit();
 
-      if (picture_layer.GetRasterSource()->IsSolidColor()) {
-        wire.solid_color = picture_layer.GetRasterSource()->GetSolidColor();
-      }
-      SerializePictureLayerTileUpdates(picture_layer, resource_provider,
-                                       context_provider, update.tilings);
-      break;
+      // NOTE: If the layer's RareProperties is present, then `capture_bounds()`
+      // is guaranteed to be non-null.
+      rare_properties->capture_bounds = CHECK_DEREF(layer.capture_bounds());
+      general->rare_properties = std::move(rare_properties);
     }
-    default:
-      // TODO(zmo): handle other types of LayerImpl.
-      break;
+    switch (layer.GetLayerType()) {
+      case mojom::LayerType::kLayer: {
+        // This is intentionally empty, as there are no extra properties
+        // to serialize.
+        break;
+      }
+      case mojom::LayerType::kHeadsUpDisplay: {
+        auto texture_layer_extra = viz::mojom::TextureLayerExtra::New();
+        SerializeHudLayerExtra(static_cast<HeadsUpDisplayLayerImpl&>(layer),
+                               texture_layer_extra, resource_provider,
+                               shared_image_interface);
+        general->layer_extra = viz::mojom::LayerExtra::NewTextureLayerExtra(
+            std::move(texture_layer_extra));
+        break;
+      }
+      case mojom::LayerType::kMirror: {
+        auto mirror_layer_extra = viz::mojom::MirrorLayerExtra::New();
+        SerializeMirrorLayerExtra(static_cast<MirrorLayerImpl&>(layer),
+                                  mirror_layer_extra);
+        general->layer_extra = viz::mojom::LayerExtra::NewMirrorLayerExtra(
+            std::move(mirror_layer_extra));
+        break;
+      }
+      case mojom::LayerType::kNinePatchThumbScrollbar: {
+        auto nine_patch_thumb_scrollbar_layer_extra =
+            viz::mojom::NinePatchThumbScrollbarLayerExtra::New();
+        SerializeNinePatchThumbScrollbarLayerExtra(
+            static_cast<NinePatchThumbScrollbarLayerImpl&>(layer),
+            nine_patch_thumb_scrollbar_layer_extra);
+        general->layer_extra =
+            viz::mojom::LayerExtra::NewNinePatchThumbScrollbarLayerExtra(
+                std::move(nine_patch_thumb_scrollbar_layer_extra));
+        break;
+      }
+      case mojom::LayerType::kNinePatch: {
+        auto nine_patch_layer_extra = viz::mojom::NinePatchLayerExtra::New();
+        SerializeNinePatchLayerExtra(static_cast<NinePatchLayerImpl&>(layer),
+                                     nine_patch_layer_extra);
+        general->layer_extra = viz::mojom::LayerExtra::NewNinePatchLayerExtra(
+            std::move(nine_patch_layer_extra));
+        break;
+      }
+      case mojom::LayerType::kPaintedScrollbar: {
+        auto painted_scrollbar_layer_extra =
+            viz::mojom::PaintedScrollbarLayerExtra::New();
+        SerializePaintedScrollbarLayerExtra(
+            static_cast<PaintedScrollbarLayerImpl&>(layer),
+            painted_scrollbar_layer_extra);
+        general->layer_extra =
+            viz::mojom::LayerExtra::NewPaintedScrollbarLayerExtra(
+                std::move(painted_scrollbar_layer_extra));
+        break;
+      }
+      case mojom::LayerType::kSolidColorScrollbar: {
+        auto solid_color_scrollbar_layer_extra =
+            viz::mojom::SolidColorScrollbarLayerExtra::New();
+        SerializeSolidColorScrollbarLayerExtra(
+            static_cast<SolidColorScrollbarLayerImpl&>(layer),
+            solid_color_scrollbar_layer_extra);
+        general->layer_extra =
+            viz::mojom::LayerExtra::NewSolidColorScrollbarLayerExtra(
+                std::move(solid_color_scrollbar_layer_extra));
+        break;
+      }
+      case mojom::LayerType::kSolidColor: {
+        // This is intentionally empty, as there are no extra properties
+        // to serialize for SolidColorLayerImpls.
+        break;
+      }
+      case mojom::LayerType::kSurface: {
+        auto surface_layer_extra = viz::mojom::SurfaceLayerExtra::New();
+        SerializeSurfaceLayerExtra(static_cast<SurfaceLayerImpl&>(layer),
+                                   surface_layer_extra);
+        general->layer_extra = viz::mojom::LayerExtra::NewSurfaceLayerExtra(
+            std::move(surface_layer_extra));
+        break;
+      }
+      case mojom::LayerType::kPicture: {
+        auto& picture_layer = static_cast<PictureLayerImpl&>(layer);
+        auto tile_display_extra = viz::mojom::TileDisplayLayerExtra::New();
+        if (picture_layer.GetRasterSource()->IsSolidColor()) {
+          tile_display_extra->solid_color =
+              picture_layer.GetRasterSource()->GetSolidColor();
+        }
+        tile_display_extra->is_backdrop_filter_mask =
+            picture_layer.is_backdrop_filter_mask();
+        tile_display_extra->is_directly_composited_image =
+            picture_layer.IsDirectlyCompositedImage();
+        tile_display_extra->nearest_neighbor = picture_layer.nearest_neighbor();
+        tile_display_extra->content_color_usage =
+            picture_layer.GetContentColorUsage();
+        tile_display_extra->recorded_bounds =
+            picture_layer.GetRasterSource()->recorded_bounds();
+        tile_display_extra->proposed_tiling_scales_for_deletion =
+            picture_layer.TakeProposedTilingScalesForDeletion();
+        general->layer_extra = viz::mojom::LayerExtra::NewTileDisplayLayerExtra(
+            std::move(tile_display_extra));
+        break;
+      }
+      case mojom::LayerType::kTexture: {
+        auto texture_layer_extra = viz::mojom::TextureLayerExtra::New();
+        SerializeTextureLayerExtra(static_cast<TextureLayerImpl&>(layer),
+                                   texture_layer_extra, resource_provider,
+                                   shared_image_interface);
+        general->layer_extra = viz::mojom::LayerExtra::NewTextureLayerExtra(
+            std::move(texture_layer_extra));
+        break;
+      }
+      case mojom::LayerType::kUIResource: {
+        auto ui_resource_layer_extra = viz::mojom::UIResourceLayerExtra::New();
+        SerializeUIResourceLayerExtra(static_cast<UIResourceLayerImpl&>(layer),
+                                      ui_resource_layer_extra);
+        general->layer_extra = viz::mojom::LayerExtra::NewUiResourceLayerExtra(
+            std::move(ui_resource_layer_extra));
+        break;
+      }
+      case mojom::LayerType::kViewTransitionContent: {
+        auto view_transition_content_layer_extra =
+            viz::mojom::ViewTransitionContentLayerExtra::New();
+        SerializeViewTransitionContentLayerExtra(
+            static_cast<ViewTransitionContentLayerImpl&>(layer),
+            view_transition_content_layer_extra);
+        general->layer_extra =
+            viz::mojom::LayerExtra::NewViewTransitionContentLayerExtra(
+                std::move(view_transition_content_layer_extra));
+        break;
+      }
+      default:
+        // TODO(zmo): handle other types of LayerImpl.
+    }
+    wire.general_properties = std::move(general);
+  }
+  if (layer.GetLayerType() == mojom::LayerType::kPicture &&
+      (needs_full_sync || layer.GetChangeFlag(LayerImpl::kChangedTile))) {
+    auto& picture_layer = static_cast<PictureLayerImpl&>(layer);
+    SerializePictureLayerTileUpdates(picture_layer, resource_provider,
+                                     shared_image_interface, update.tilings,
+                                     needs_full_sync);
   }
 }
 
@@ -728,6 +1281,36 @@ viz::mojom::AnimationPtr SerializeAnimation(cc::Animation& animation) {
   return wire;
 }
 
+viz::mojom::ViewTransitionRequestPtr SerializeViewTransitionRequest(
+    const cc::ViewTransitionRequest& request) {
+  auto wire = viz::mojom::ViewTransitionRequest::New();
+  switch (request.type()) {
+    case cc::ViewTransitionRequest::Type::kSave:
+      wire->type = viz::mojom::CompositorFrameTransitionDirectiveType::kSave;
+      break;
+    case cc::ViewTransitionRequest::Type::kAnimateRenderer:
+      wire->type =
+          viz::mojom::CompositorFrameTransitionDirectiveType::kAnimateRenderer;
+      break;
+    case cc::ViewTransitionRequest::Type::kRelease:
+      wire->type = viz::mojom::CompositorFrameTransitionDirectiveType::kRelease;
+      break;
+  }
+  wire->transition_token = request.token();
+  wire->maybe_cross_frame_sink = request.maybe_cross_frame_sink();
+  wire->sequence_id = request.sequence_id();
+  if (request.type() == cc::ViewTransitionRequest::Type::kSave &&
+      !request.capture_resource_ids().empty()) {
+    wire->capture_resource_ids.reserve(request.capture_resource_ids().size());
+    for (const auto& id : request.capture_resource_ids()) {
+      wire->capture_resource_ids.push_back(id);
+    }
+  } else {
+    DCHECK(request.capture_resource_ids().empty());
+  }
+  return wire;
+}
+
 }  // namespace
 
 VizLayerContext::VizLayerContext(viz::mojom::CompositorFrameSink& frame_sink,
@@ -736,7 +1319,35 @@ VizLayerContext::VizLayerContext(viz::mojom::CompositorFrameSink& frame_sink,
   auto context = viz::mojom::PendingLayerContext::New();
   context->receiver = service_.BindNewEndpointAndPassReceiver();
   context->client = client_receiver_.BindNewEndpointAndPassRemote();
-  frame_sink.BindLayerContext(std::move(context));
+  client_receiver_.set_disconnect_with_reason_handler(base::BindOnce(
+      &VizLayerContext::OnMojoConnectionError, weak_factory_.GetWeakPtr()));
+  auto settings = viz::mojom::LayerContextSettings::New();
+  settings->draw_mode_is_gpu = host_impl.GetDrawMode() == DRAW_MODE_HARDWARE;
+  settings->enable_early_damage_check =
+      host_impl.settings().enable_early_damage_check;
+  settings->damaged_frame_limit = host_impl.settings().damaged_frame_limit;
+  settings->scrollbar_animator = host_impl.settings().scrollbar_animator;
+  settings->scrollbar_fade_delay = host_impl.settings().scrollbar_fade_delay;
+  settings->scrollbar_fade_duration =
+      host_impl.settings().scrollbar_fade_duration;
+  settings->scrollbar_thinning_duration =
+      host_impl.settings().scrollbar_thinning_duration;
+  settings->idle_thickness_scale = host_impl.settings().idle_thickness_scale;
+  settings->top_controls_show_threshold =
+      host_impl.settings().top_controls_show_threshold;
+  settings->top_controls_hide_threshold =
+      host_impl.settings().top_controls_hide_threshold;
+  settings->minimum_occlusion_tracking_size =
+      host_impl.settings().minimum_occlusion_tracking_size;
+  settings->enable_edge_anti_aliasing =
+      host_impl.settings().enable_edge_anti_aliasing;
+  settings->enable_backface_visibility_interop =
+      host_impl.settings().enable_backface_visibility_interop;
+  settings->enable_fluent_scrollbar =
+      host_impl.settings().enable_fluent_scrollbar;
+  settings->enable_fluent_overlay_scrollbar =
+      host_impl.settings().enable_fluent_overlay_scrollbar;
+  frame_sink.BindLayerContext(std::move(context), std::move(settings));
 }
 
 VizLayerContext::~VizLayerContext() = default;
@@ -745,66 +1356,180 @@ void VizLayerContext::SetVisible(bool visible) {
   service_->SetVisible(visible);
 }
 
-void VizLayerContext::UpdateDisplayTreeFrom(
+base::TimeTicks VizLayerContext::UpdateDisplayTreeFrom(
     LayerTreeImpl& tree,
     viz::ClientResourceProvider& resource_provider,
-    viz::RasterContextProvider& context_provider) {
+    gpu::SharedImageInterface* shared_image_interface,
+    const gfx::Rect& viewport_damage_rect,
+    const viz::LocalSurfaceId& target_local_surface_id,
+    bool frame_has_damage,
+    std::vector<ui::LatencyInfo> latency_info) {
+  TRACE_EVENT0("viz", "VizLayerContext::UpdateDisplayTreeFrom");
+
   auto& property_trees = *tree.property_trees();
   auto update = viz::mojom::LayerTreeUpdate::New();
+  update->begin_frame_args = tree.CurrentBeginFrameArgs();
   update->source_frame_number = tree.source_frame_number();
   update->trace_id = tree.trace_id().value();
+  update->primary_main_frame_item_sequence_number =
+      tree.primary_main_frame_item_sequence_number();
+  update->selection = tree.selection();
+  update->page_scale_factor = tree.page_scale_factor()->Current(true);
+  update->min_page_scale_factor = tree.min_page_scale_factor();
+  update->max_page_scale_factor = tree.max_page_scale_factor();
+  update->external_page_scale_factor = tree.external_page_scale_factor();
+  update->frame_has_damage = frame_has_damage;
+  update->latency_info = std::move(latency_info);
   update->device_viewport = tree.GetDeviceViewport();
   update->device_scale_factor = tree.device_scale_factor();
   update->painted_device_scale_factor = tree.painted_device_scale_factor();
+  update->display_color_spaces = tree.display_color_spaces();
   if (tree.local_surface_id_from_parent().is_valid()) {
     update->local_surface_id_from_parent = tree.local_surface_id_from_parent();
   }
+  update->current_local_surface_id = host_impl_->GetCurrentLocalSurfaceId();
+  if (target_local_surface_id.is_valid()) {
+    update->target_local_surface_id = target_local_surface_id;
+  }
+  DCHECK_NE(host_impl_->next_frame_token(), viz::kInvalidFrameToken);
+  update->next_frame_token = host_impl_->next_frame_token();
+  update->send_frame_token_to_embedder =
+      host_impl_->send_frame_token_to_embedder();
   update->background_color = tree.background_color();
 
   const ViewportPropertyIds& property_ids = tree.viewport_property_ids();
   update->overscroll_elasticity_transform =
       property_ids.overscroll_elasticity_transform;
   update->page_scale_transform = property_ids.page_scale_transform;
+  update->display_transform_hint = tree.display_transform_hint();
+  update->is_handling_interaction = host_impl_->IsHandlingInteraction();
+  if (tree.delegated_ink_metadata()) {
+    update->delegated_ink_metadata =
+        std::make_unique<gfx::DelegatedInkMetadata>(
+            *tree.delegated_ink_metadata());
+  }
+  update->may_throttle_if_undrawn_frames =
+      host_impl_->may_throttle_if_undrawn_frames();
+  update->is_viewport_mobile_optimized =
+      host_impl_->viewport_mobile_optimized();
+  update->is_animating_hud_contents = tree.IsAnimatingHUDContents();
+  update->max_safe_area_inset_bottom = tree.max_safe_area_inset_bottom();
+  update->browser_controls_params = tree.browser_controls_params();
+  update->browser_controls_offset_tag_modifications =
+      host_impl_->browser_controls_manager()->GetOffsetTagModifications();
+  update->top_controls_shown_ratio =
+      host_impl_->browser_controls_manager()->TopControlsShownRatio();
+  update->bottom_controls_shown_ratio =
+      host_impl_->browser_controls_manager()->BottomControlsShownRatio();
   update->inner_scroll = property_ids.inner_scroll;
   update->outer_clip = property_ids.outer_clip;
   update->outer_scroll = property_ids.outer_scroll;
+
+  update->viewport_damage_rect = viewport_damage_rect;
+  if (tree.RootRenderSurface()) {
+    // Store the damage rect of the root render surface in the update.  This
+    // allows us to verify that it matches the viz service calculation.
+    // Note: The client might report damage outside the root surface content
+    // rect (e.g. from a filter), so we must intersect with the content rect.
+    gfx::Rect damage_rect = tree.RootRenderSurface()->GetDamageRect();
+    damage_rect.Intersect(tree.RootRenderSurface()->content_rect());
+    update->root_layer_damage_rect = damage_rect;
+  }
+  update->full_tree_damaged = property_trees.full_tree_damaged();
+  update->debug_state = host_impl_->debug_state();
+
+  // Sync changes to UI resources
+  {
+    auto resource_changes = host_impl_->TakeUIResourceChanges(needs_full_sync_);
+    for (const auto& [uid, change] : resource_changes) {
+      if (change.resource_deleted) {
+        SerializeUIResourceRequest(
+            *host_impl_, shared_image_interface, *update, uid,
+            viz::mojom::TransferableUIResourceRequest::Type::kDelete);
+      }
+      if (change.resource_created) {
+        SerializeUIResourceRequest(
+            *host_impl_, shared_image_interface, *update, uid,
+            viz::mojom::TransferableUIResourceRequest::Type::kCreate);
+      }
+    }
+  }
 
   // This flag will be set if and only if a new layer list was pushed to the
   // active tree during activation, implying that at least one layer addition or
   // removal happened since our last update. In this case only, we push the full
   // ordered list of layer IDs.
-  if (tree.needs_full_tree_sync()) {
-    update->layer_order.emplace();
-    update->layer_order->reserve(tree.NumLayers());
-    for (LayerImpl* layer : tree) {
-      update->layer_order->push_back(layer->id());
+  {
+    TRACE_EVENT0("viz", "Serialize Layer Updates");
+
+    if (tree.needs_full_tree_sync() || needs_full_sync_) {
+      update->layer_order.emplace();
+      update->layer_order->reserve(tree.NumLayers());
+      for (LayerImpl* layer : tree) {
+        update->layer_order->push_back(layer->id());
+      }
+      tree.set_needs_full_tree_sync(false);
     }
+
+    if (needs_full_sync_) {
+      for (LayerImpl* layer : tree) {
+        SerializeLayer(*layer, resource_provider, shared_image_interface,
+                       *update,
+                       /*needs_full_sync=*/true);
+      }
+    } else {
+      for (LayerImpl* layer : tree.LayersThatShouldPushProperties()) {
+        SerializeLayer(*layer, resource_provider, shared_image_interface,
+                       *update,
+                       /*needs_full_sync=*/false);
+      }
+    }
+    tree.ClearLayersThatShouldPushProperties();
   }
 
-  for (LayerImpl* layer : tree.LayersThatShouldPushProperties()) {
-    SerializeLayer(*layer, resource_provider, context_provider, *update);
+  {
+    TRACE_EVENT0("viz", "Serialize PropertyTree Updates");
+
+    // TODO(rockot): Granular change tracking for property trees, so we aren't
+    // diffing every time.
+    if (needs_full_sync_) {
+      last_committed_property_trees_.clear();
+    }
+    PropertyTrees& old_trees = last_committed_property_trees_;
+    ComputeTransformTreeUpdate(
+        old_trees.transform_tree_mutable(), property_trees.transform_tree(),
+        update->transform_nodes, update->num_transform_nodes);
+
+    ComputePropertyTreeUpdate(old_trees.clip_tree(), property_trees.clip_tree(),
+                              update->clip_nodes, update->num_clip_nodes);
+    ComputeEffectTreeUpdate(old_trees.effect_tree(),
+                            property_trees.effect_tree_mutable(),
+                            update->effect_nodes, update->num_effect_nodes);
+    ComputePropertyTreeUpdate(old_trees.scroll_tree(),
+                              property_trees.scroll_tree(),
+                              update->scroll_nodes, update->num_scroll_nodes);
+    update->transform_tree_update = ComputeTransformTreePropertiesUpdate(
+        old_trees.transform_tree(), property_trees.transform_tree());
+
+    update->scroll_tree_update = ComputeScrollTreePropertiesUpdate(
+        old_trees.scroll_tree(), property_trees.scroll_tree());
+
+    old_trees.transform_tree_mutable().CopyFromPreservingNodes(
+        property_trees.transform_tree());
+    old_trees.clip_tree_mutable() = property_trees.clip_tree();
+    old_trees.effect_tree_mutable() = property_trees.effect_tree();
+    old_trees.scroll_tree_mutable() = property_trees.scroll_tree();
+
+    // Some deltas are normally not copied when adopting a new pending tree.
+    // See details in ScrollTree::operator=(const ScrollTree& from).
+    // However, we want to remember the last updates committed to viz.
+    old_trees.scroll_tree_mutable().synced_scroll_offset_map() =
+        property_trees.scroll_tree().synced_scroll_offset_map();
+    old_trees.scroll_tree_mutable().elastic_overscroll() =
+        property_trees.scroll_tree().elastic_overscroll();
   }
 
-  // TODO(rockot): Granular change tracking for property trees, so we aren't
-  // diffing every time.
-  PropertyTrees& old_trees = last_committed_property_trees_;
-  ComputePropertyTreeUpdate(
-      old_trees.transform_tree(), property_trees.transform_tree(),
-      update->transform_nodes, update->num_transform_nodes);
-  ComputePropertyTreeUpdate(old_trees.clip_tree(), property_trees.clip_tree(),
-                            update->clip_nodes, update->num_clip_nodes);
-  ComputeEffectTreeUpdate(old_trees.effect_tree(),
-                          property_trees.effect_tree_mutable(),
-                          update->effect_nodes, update->num_effect_nodes);
-  ComputePropertyTreeUpdate(old_trees.scroll_tree(),
-                            property_trees.scroll_tree(), update->scroll_nodes,
-                            update->num_scroll_nodes);
-  update->transform_tree_update = ComputeTransformTreePropertiesUpdate(
-      old_trees.transform_tree(), property_trees.transform_tree());
-
-  last_committed_property_trees_ = property_trees;
-
-  if (tree.needs_surface_ranges_sync()) {
+  if (tree.needs_surface_ranges_sync() || needs_full_sync_) {
     update->surface_ranges.emplace();
     update->surface_ranges->reserve(tree.SurfaceRanges().size());
     for (const auto& surface_range : tree.SurfaceRanges()) {
@@ -812,26 +1537,70 @@ void VizLayerContext::UpdateDisplayTreeFrom(
     }
     tree.set_needs_surface_ranges_sync(false);
   }
+  if (tree.HasViewTransitionRequests()) {
+    auto requests = tree.TakeViewTransitionRequests(
+        /*should_set_needs_update_draw_properties=*/false);
+    update->view_transition_requests.emplace();
+    update->view_transition_requests->reserve(requests.size());
+    for (const auto& request : requests) {
+      auto data = SerializeViewTransitionRequest(*request);
+      update->view_transition_requests->push_back(std::move(data));
+    }
+  }
 
   if (base::FeatureList::IsEnabled(features::kTreeAnimationsInViz)) {
     SerializeAnimationUpdates(tree, *update);
   }
-  service_->UpdateDisplayTree(std::move(update));
+
+  base::TimeTicks time_sent_to_service = base::TimeTicks::Now();
+  {
+    TRACE_EVENT0("viz", "Send UpdateDisplayTree");
+    service_->UpdateDisplayTree(std::move(update));
+  }
+
+  needs_full_sync_ = false;
+  return time_sent_to_service;
 }
 
+// Sends a single-tile update to the Viz service by serializing it as a tiling.
 void VizLayerContext::UpdateDisplayTile(
     PictureLayerImpl& layer,
     const Tile& tile,
     viz::ClientResourceProvider& resource_provider,
-    viz::RasterContextProvider& context_provider) {
-  const Tile* tiles[] = {&tile};
-  if (auto tiling = SerializeTiling(layer, *tile.tiling(), tiles,
-                                    resource_provider, context_provider)) {
+    gpu::SharedImageInterface* shared_image_interface,
+    bool update_damage) {
+  if (needs_full_sync_) {
+    // If |needs_full_sync_| is set due to context lost, we will need to sync
+    // the entire tree and all tiles from PictureLayers through
+    // UpdateDisplayTreeFrom(). Incremental tiles updates is paused until
+    // UpdateDisplayTreeFrom() clears the |needs_full_sync_|.
+    return;
+  }
+  // Create a one-element update list for the given tile.
+  PictureLayerImpl::TileUpdateIndex index(tile.tiling_i_index(),
+                                          tile.tiling_j_index(), update_damage);
+  const Tile* tile_ptr = &tile;
+  std::pair<PictureLayerImpl::TileUpdateIndex, const Tile*> tile_updates[] = {
+      {index, tile_ptr}};
+
+  // Serialize the tile and send it to the display service.
+  if (auto tiling = SerializeTiling(
+          layer, tile.tiling(), tile.contents_scale_key(), tile_updates,
+          resource_provider, shared_image_interface)) {
     service_->UpdateDisplayTiling(std::move(tiling));
   }
 }
 
 void VizLayerContext::OnRequestCommitForFrame(const viz::BeginFrameArgs& args) {
+}
+
+void VizLayerContext::OnTilingsReadyForCleanup(
+    int32_t layer_id,
+    const std::vector<float>& tiling_scales_to_clean_up) {
+  if (auto* layer = static_cast<PictureLayerImpl*>(
+          host_impl_->active_tree()->LayerById(layer_id))) {
+    layer->CleanUpTilings(tiling_scales_to_clean_up);
+  }
 }
 
 void VizLayerContext::SerializeAnimationUpdates(
@@ -847,11 +1616,14 @@ void VizLayerContext::SerializeAnimationUpdates(
 
   animation_host->ResetNeedsPushProperties();
 
+  if (needs_full_sync_) {
+    pushed_animation_timelines_.clear();
+  }
   const auto& current_timelines = animation_host->timelines();
   auto& pushed_timelines = pushed_animation_timelines_;
   std::vector<int32_t> removed_timelines;
   for (auto it = pushed_timelines.begin(); it != pushed_timelines.end();) {
-    if (!base::Contains(current_timelines, it->first)) {
+    if (!current_timelines.contains(it->first)) {
       removed_timelines.push_back(it->first);
       it = pushed_timelines.erase(it);
     } else {
@@ -879,7 +1651,7 @@ VizLayerContext::MaybeSerializeAnimationTimeline(
   auto& pushed_animations = pushed_animation_timelines_[timeline.id()];
   std::vector<int32_t> removed_animations;
   for (auto it = pushed_animations.begin(); it != pushed_animations.end();) {
-    if (!base::Contains(current_animations, *it)) {
+    if (!current_animations.contains(*it)) {
       removed_animations.push_back(*it);
       it = pushed_animations.erase(it);
     } else {
@@ -903,6 +1675,20 @@ VizLayerContext::MaybeSerializeAnimationTimeline(
   wire->new_animations = std::move(new_animations);
   wire->removed_animations = std::move(removed_animations);
   return wire;
+}
+
+void VizLayerContext::OnMojoConnectionError(uint32_t custom_reason,
+                                            const std::string& description) {
+  if (!custom_reason) {
+    // When LayerContextImpl drops the connection on its destruction, we will
+    // receive a connection error here with no custom reason. In this case there
+    // is no action necessary. In all cases where action is necessary on this
+    // side, LayerContextImpl will give a reason for the connection error.
+    return;
+  }
+
+  DLOG(ERROR) << description;
+  host_impl_->DidLoseLayerTreeFrameSink();
 }
 
 }  // namespace cc::mojo_embedder

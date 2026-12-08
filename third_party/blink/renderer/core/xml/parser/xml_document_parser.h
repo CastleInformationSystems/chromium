@@ -204,15 +204,13 @@ class XMLDocumentParser final : public ScriptableDocumentParser,
   Vector<xmlChar> buffered_text_;
 
   Member<ContainerNode> current_node_;
+  // In fragment parsing, track a parent element that has reset the default
+  // namespace, in order not to apply the surrounding element's default
+  // namespace when fixing-up fragment element's namespace information.
+  Member<ContainerNode> ancestor_resetting_namespace_ = nullptr;
   HeapVector<Member<ContainerNode>> current_node_stack_;
 
   Member<Text> leaf_text_node_;
-
-  // Tracks whether we're processing a new input chunk. This is set right before
-  // submitting a new chunk to libxml and is reset by most emitted parse events.
-  // We use this as a signal to merge CDATA sections when they span a chunk
-  // boundary.
-  bool is_start_of_new_chunk_ = false;
 
   bool is_currently_parsing8_bit_chunk_;
   bool saw_error_;

@@ -44,6 +44,8 @@ void HTMLCanvasPainter::PaintReplaced(const PaintInfo& paint_info,
         .MarkFirstContentfulPaint();
   }
 
+  canvas->TakeGridScaleFactorSnapshot();
+
   if (auto* layer = canvas->ContentsCcLayer()) {
     // TODO(crbug.com/705019): For a texture layer canvas, setting the layer
     // background color to an opaque color will cause the layer to be treated as
@@ -62,7 +64,6 @@ void HTMLCanvasPainter::PaintReplaced(const PaintInfo& paint_info,
       layer->SetBounds(pixel_snapped_rect.size());
       layer->SetIsDrawable(true);
       layer->SetHitTestable(true);
-      canvas->PaintPlacedElements();
       RecordForeignLayer(context, layout_html_canvas_,
                          DisplayItem::kForeignLayerCanvas, layer,
                          pixel_snapped_rect.origin());

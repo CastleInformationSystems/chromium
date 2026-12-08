@@ -48,6 +48,9 @@
 // Removes all credentials from both the profile and the account store.
 + (BOOL)clearPasswordStores;
 
+// Removes all passkeys from the passkey store.
++ (void)clearPasskeyStore;
+
 // Creates multiple password form with index being part of the username,
 // password, origin and realm in the profile store.
 + (void)saveExamplePasswordToProfileWithCount:(NSInteger)count;
@@ -93,6 +96,12 @@
                          username:(NSString*)username
                   userDisplayName:(NSString*)userDisplayName;
 
+// Creates a hidden passkey in the passkey store.
++ (void)saveHiddenPasskeyToStore:(NSString*)rpId
+                          userId:(NSString*)userId
+                        username:(NSString*)username
+                 userDisplayName:(NSString*)userDisplayName;
+
 // Returns the number of password forms stored in the profile store.
 + (NSInteger)passwordProfileStoreResultsCount;
 
@@ -102,8 +111,16 @@
 // Returns YES if credential service is enabled.
 + (BOOL)isCredentialsServiceEnabled;
 
+// Returns YES if automatic passkey upgrades are enabled
++ (BOOL)isAutomaticPasskeyUpgradesEnabled;
+
 // Sets the FakeBulkLeakCheck's buffered state.
 + (void)setFakeBulkLeakCheckBufferedState:
+    (password_manager::BulkLeakCheckServiceInterface::State)state;
+
+// Sets the FakeBulkLeakCheck's buffered state and makes the
+// FakeBulkLeakCheckService propagate it to its observers.
++ (void)setFakeBulkLeakCheckBufferedStateAndNotifyObservers:
     (password_manager::BulkLeakCheckServiceInterface::State)state;
 
 // Returns YES if the Passcode Settings page can be opened from the app.

@@ -2,44 +2,52 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'chrome://settings/settings.js';
+import 'chrome://settings/lazy_load.js';
+
 // clang-format off
-import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import type {DomIf} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
-import type {SettingsAutofillSectionElement, SettingsPaymentsSectionElement, SettingsAutofillAiSectionElement} from 'chrome://settings/lazy_load.js';
-import {AutofillManagerImpl, EntityDataManagerProxyImpl, PaymentsManagerImpl} from 'chrome://settings/lazy_load.js';
-import {resetRouterForTesting} from 'chrome://settings/settings.js';
+import type {SettingsAutofillSectionElement, SettingsPaymentsSectionElement} from 'chrome://settings/lazy_load.js';
+import {AutofillManagerImpl, PaymentsManagerImpl} from 'chrome://settings/lazy_load.js';
 import type {CrLinkRowElement, SettingsAutofillPageElement, SettingsPrefsElement} from 'chrome://settings/settings.js';
-import {CrSettingsPrefs, OpenWindowProxyImpl, PasswordManagerImpl, SettingsPluralStringProxyImpl, PasswordManagerPage} from 'chrome://settings/settings.js';
-import {assertEquals, assertDeepEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {AutofillSettingsReferrer, CrSettingsPrefs, loadTimeData, MetricsBrowserProxyImpl, OpenWindowProxyImpl, PasswordManagerImpl, PasswordManagerPage, resetRouterForTesting, SettingsPluralStringProxyImpl} from 'chrome://settings/settings.js';
+import {assertEquals, assertDeepEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {FakeSettingsPrivate} from 'chrome://webui-test/fake_settings_private.js';
 import {TestPluralStringProxy} from 'chrome://webui-test/test_plural_string_proxy.js';
 import {TestOpenWindowProxy} from 'chrome://webui-test/test_open_window_proxy.js';
-import {Router, routes} from 'chrome://settings/settings.js';
 
 import {AutofillManagerExpectations, createAddressEntry, createCreditCardEntry, createIbanEntry, createPayOverTimeIssuerEntry, PaymentsManagerExpectations, STUB_USER_ACCOUNT_INFO, TestAutofillManager, TestPaymentsManager} from './autofill_fake_data.js';
 import {TestPasswordManagerProxy} from './test_password_manager_proxy.js';
-import {TestEntityDataManagerProxy} from './test_entity_data_manager_proxy.js';
+import {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
 
 // clang-format on
 
+/**
+ * Creates a new passwords and forms element.
+ */
+function createAutofillElement(prefsElement: SettingsPrefsElement):
+    SettingsAutofillPageElement {
+  const element = document.createElement('settings-autofill-page');
+  element.prefs = prefsElement.prefs;
+  document.body.appendChild(element);
+  flush();
+  return element;
+}
+
 suite('PasswordsAndForms', function() {
-  /**
-   * Creates a new passwords and forms element.
-   */
-  function createAutofillElement(prefsElement: SettingsPrefsElement):
-      SettingsAutofillPageElement {
-    const element = document.createElement('settings-autofill-page');
-    element.prefs = prefsElement.prefs;
+  function createPaymentSectionElement(prefsElement: SettingsPrefsElement) {
+    const element = document.createElement('settings-payments-section');
+    element.prefs = prefsElement.prefs!;
     document.body.appendChild(element);
     flush();
+    return element;
+  }
 
-    // Force-render all subppages.
-    element.shadowRoot!.querySelector<DomIf>(
-                           'dom-if[route-path="/payments"]')!.if = true;
-    element.shadowRoot!.querySelector<DomIf>(
-                           'dom-if[route-path="/addresses"]')!.if = true;
+  function createAutofillSectionElement(prefsElement: SettingsPrefsElement) {
+    const element = document.createElement('settings-autofill-section');
+    element.prefs = prefsElement.prefs!;
+    document.body.appendChild(element);
     flush();
     return element;
   }
@@ -91,6 +99,7 @@ suite('PasswordsAndForms', function() {
 
         },
       ]));
+      document.body.appendChild(prefs);
 
       CrSettingsPrefs.initialized.then(function() {
         resolve(prefs);
@@ -134,19 +143,15 @@ suite('PasswordsAndForms', function() {
 
   let autofillManager: TestAutofillManager;
   let paymentsManager: TestPaymentsManager;
-  let entityDataManager: TestEntityDataManagerProxy;
   let prefs: SettingsPrefsElement;
-  let element: SettingsAutofillPageElement;
 
-  const testEntityWithLabels:
-      chrome.autofillPrivate.EntityInstanceWithLabels = {
-    guid: 'e4bbe384-ee63-45a4-8df3-713a58fdc181',
-    entityLabel: 'Toyota',
-    entitySubLabel: 'Car',
-  };
+  let element: SettingsAutofillPageElement;
+  let paymentsSection: SettingsPaymentsSectionElement;
+  let autofillSection: SettingsAutofillSectionElement;
 
   setup(async function() {
     loadTimeData.overrideValues({
+      enableYourSavedInfoSettingsPage: false,
       shouldShowPayOverTimeSettings: true,
     });
 
@@ -160,12 +165,10 @@ suite('PasswordsAndForms', function() {
     paymentsManager = new TestPaymentsManager();
     PaymentsManagerImpl.setInstance(paymentsManager);
 
-    // Override EntityDataManagerProxyImpl for testing.
-    entityDataManager = new TestEntityDataManagerProxy();
-    EntityDataManagerProxyImpl.setInstance(entityDataManager);
-
     prefs = await createPrefs(true, true);
     element = createAutofillElement(prefs);
+    paymentsSection = createPaymentSectionElement(prefs);
+    autofillSection = createAutofillSectionElement(prefs);
   });
 
   teardown(function() {
@@ -180,6 +183,8 @@ suite('PasswordsAndForms', function() {
     paymentsManager.assertExpectations(paymentsExpectations);
 
     element.remove();
+    paymentsSection.remove();
+    autofillSection.remove();
     flush();
 
     autofillExpectations.listeningAddresses = 0;
@@ -189,71 +194,30 @@ suite('PasswordsAndForms', function() {
     paymentsManager.assertExpectations(paymentsExpectations);
   });
 
-  // The Autofill AI button is hidden if the user is not eligible and if the
-  // user has no data saved.
-  test('autofillAiButtonHiddenIfFeatureNotEnabled', async function() {
+  test('autofillAiButtonHidden', async function() {
     loadTimeData.overrideValues({
-      autofillAiFeatureEnabled: false,
-      userEligibleForAutofillAi: true,
+      showAutofillAiControl: false,
     });
     // Recreate the element with the new `loadTimeData`.
     element.remove();
     element = createAutofillElement(prefs);
     // Make sure that the button is not created asynchronously.
     await flushTasks();
+    // Assert that the button is not visible.
     const autofillAiManagerButton =
         element.shadowRoot!.querySelector<CrLinkRowElement>(
             '#autofillAiManagerButton');
     assertTrue(autofillAiManagerButton === null);
   });
 
-  // The Autofill AI button is hidden if the user is not eligible and if the
-  // user has no data saved.
-  test('AutofillAIHiddenIfFeatureEnabled', async function() {
+  test('AutofillAIButtonVisible', function() {
     loadTimeData.overrideValues({
-      autofillAiFeatureEnabled: true,
-      userEligibleForAutofillAi: false,
+      showAutofillAiControl: true,
     });
     // Recreate the element with the new `loadTimeData`.
     element.remove();
     element = createAutofillElement(prefs);
-    // Make sure that the button is not created asynchronously.
-    await flushTasks();
-    const autofillAiManagerButton =
-        element.shadowRoot!.querySelector<CrLinkRowElement>(
-            '#autofillAiManagerButton');
-    assertTrue(autofillAiManagerButton === null);
-  });
-
-  // The Autofill AI button is visible if the user is eligible, but has no data
-  // saved.
-  test('AutofillAIVisibleIfUserIsEligible', function() {
-    loadTimeData.overrideValues({
-      autofillAiFeatureEnabled: true,
-      userEligibleForAutofillAi: true,
-    });
-    // Recreate the element with the new `loadTimeData`.
-    element.remove();
-    element = createAutofillElement(prefs);
-    const autofillAiManagerButton =
-        element.shadowRoot!.querySelector<CrLinkRowElement>(
-            '#autofillAiManagerButton');
-    assertTrue(autofillAiManagerButton !== null);
-  });
-
-  // The Autofill AI button is visible if the user has data saved, but is not
-  // eligible.
-  test('AutofillAIVisibleIfUserHasDataSaved', async function() {
-    entityDataManager.setloadEntityInstancesResponse([testEntityWithLabels]);
-    loadTimeData.overrideValues({
-      autofillAiFeatureEnabled: true,
-      userEligibleForAutofillAi: false,
-    });
-    // Recreate the element with the new `loadTimeData` and entities.
-    element.remove();
-    element = createAutofillElement(prefs);
-    // Make sure that the entities were loaded.
-    await flushTasks();
+    // Assert that the button is visible.
     const autofillAiManagerButton =
         element.shadowRoot!.querySelector<CrLinkRowElement>(
             '#autofillAiManagerButton');
@@ -274,11 +238,7 @@ suite('PasswordsAndForms', function() {
         (addressList, cardList, ibanList, payOverTimeIssuerList, accountInfo);
     flush();
 
-    assertDeepEquals(
-        addressList,
-        element.shadowRoot!
-            .querySelector<SettingsAutofillSectionElement>(
-                '#autofillSection')!.addresses);
+    assertDeepEquals(addressList, autofillSection.addresses);
 
     // The callback is coming from the manager, so the element shouldn't
     // have additional calls to the manager after the base expectations.
@@ -300,9 +260,6 @@ suite('PasswordsAndForms', function() {
         (addressList, cardList, ibanList, issuerList, accountInfo);
     flush();
 
-    const paymentsSection =
-        element.shadowRoot!.querySelector<SettingsPaymentsSectionElement>(
-            '#paymentsSection');
     assertTrue(!!paymentsSection);
     assertEquals(
         cardList, paymentsSection.creditCards,
@@ -373,61 +330,76 @@ suite('PasswordsUITest', function() {
   });
 });
 
-suite('AutofillAiRedirectTest', function() {
-  let section: SettingsAutofillAiSectionElement;
-  let entityDataManager: TestEntityDataManagerProxy;
+suite('AutofillPageMetricsTest', function() {
+  let autofillPage: SettingsAutofillPageElement;
+  let metricsBrowserProxy: TestMetricsBrowserProxy;
 
   setup(function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
-
-    // Enable the Autofill AI feature so that the route is defined.
+    metricsBrowserProxy = new TestMetricsBrowserProxy();
+    MetricsBrowserProxyImpl.setInstance(metricsBrowserProxy);
     loadTimeData.overrideValues({
-      autofillAiFeatureEnabled: true,
+      showAutofillAiControl: false,
     });
-
     resetRouterForTesting();
 
-    entityDataManager = new TestEntityDataManagerProxy();
-    EntityDataManagerProxyImpl.setInstance(entityDataManager);
-
-    // Simulate navigating to the AUTOFILL_AI route.
-    Router.getInstance().navigateTo(routes.AUTOFILL_AI);
+    autofillPage = document.createElement('settings-autofill-page');
+    document.body.appendChild(autofillPage);
+    return flushTasks();
   });
 
-  test('Redirects to Autofill when disabled and no entries', async function() {
-    section = document.createElement('settings-autofill-ai-section');
-    section.ineligibleUser = true;
+  test('recordMetricsWhenClickingAddresses', async function() {
+    const addressesManagerButton =
+        autofillPage.shadowRoot!.querySelector<HTMLElement>(
+            '#addressesManagerButton');
+    assertTrue(!!addressesManagerButton);
+    addressesManagerButton.click();
 
-    document.body.appendChild(section);
-    await flushTasks();
-
-    assertEquals(routes.AUTOFILL, Router.getInstance().getCurrentRoute());
+    const [histogramName, referrer] = await metricsBrowserProxy.whenCalled(
+        'recordAutofillSettingsReferrer');
+    assertEquals('Autofill.AddressesSettingsPage.VisitReferrer', histogramName);
+    assertEquals(
+        AutofillSettingsReferrer.AUTOFILL_AND_PASSWORDS_PAGE, referrer);
   });
-});
 
-// This suite simulates that the private API will always throw an error, which
-// happens when the feature is disabled. This is done by not instantiating the
-// `EntityDataManagerProxyImpl`.
-suite('AutofillAiFeatureDisabledAndPrivateApiThrowsError', function() {
-  setup(function() {
+  test('recordMetricsWhenClickingPayments', async function() {
+    const paymentManagerButton =
+        autofillPage.shadowRoot!.querySelector<HTMLElement>(
+            '#paymentManagerButton');
+    assertTrue(!!paymentManagerButton);
+    paymentManagerButton.click();
+
+    const [histogramName, referrer] = await metricsBrowserProxy.whenCalled(
+        'recordAutofillSettingsReferrer');
+    assertEquals('Autofill.PaymentMethodsSettingsPage.VisitReferrer',
+      histogramName);
+    assertEquals(
+        AutofillSettingsReferrer.AUTOFILL_AND_PASSWORDS_PAGE, referrer);
+  });
+
+  test('recordMetricsWhenClickingAutofillAi', async function() {
+    loadTimeData.overrideValues({
+      showAutofillAiControl: true,
+    });
+    resetRouterForTesting();
+
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    loadTimeData.overrideValues({
-      autofillAiFeatureEnabled: false,
-    });
-  });
-
-  test('AutofillAiHiddenWithoutErrors', async function() {
-    // Make sure the button is not displayed even if the user is eligible for
-    // Autofill with Ai.
-    loadTimeData.overrideValues({
-      userEligibleForAutofillAi: true,
-    });
-    const element = document.createElement('settings-autofill-page');
-    document.body.appendChild(element);
+    const prefs = document.createElement('settings-prefs');
+    autofillPage = createAutofillElement(prefs);
+    autofillPage = document.createElement('settings-autofill-page');
+    document.body.appendChild(autofillPage);
     await flushTasks();
 
     const autofillAiManagerButton =
-        element.shadowRoot!.querySelector('#autofillAiManagerButton');
-    assertFalse(!!autofillAiManagerButton);
+        autofillPage.shadowRoot!.querySelector<HTMLElement>(
+            '#autofillAiManagerButton');
+    assertTrue(!!autofillAiManagerButton);
+    autofillAiManagerButton.click();
+
+    const [histogramName, referrer] = await metricsBrowserProxy.whenCalled(
+        'recordAutofillSettingsReferrer');
+    assertEquals('Autofill.FormsAiSettingsPage.VisitReferrer', histogramName);
+    assertEquals(
+        AutofillSettingsReferrer.AUTOFILL_AND_PASSWORDS_PAGE, referrer);
   });
 });

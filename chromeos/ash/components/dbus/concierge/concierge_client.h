@@ -36,7 +36,7 @@ class COMPONENT_EXPORT(CONCIERGE) ConciergeClient
   };
 
   // Used for observing VMs starting and stopping.
-  class VmObserver {
+  class VmObserver : public base::CheckedObserver {
    public:
     // OnVmStarted is signaled by Concierge when a VM starts.
     virtual void OnVmStarted(
@@ -53,23 +53,17 @@ class COMPONENT_EXPORT(CONCIERGE) ConciergeClient
     // OnVmSwapping is signaled by Concierge when a VM is swapping.
     virtual void OnVmSwapping(
         const vm_tools::concierge::VmSwappingSignal& signal) {}
-
-   protected:
-    virtual ~VmObserver() = default;
   };
 
   // Used for observing all concierge signals related to VM disk image
   // operations, e.g. importing.
-  class DiskImageObserver {
+  class DiskImageObserver : public base::CheckedObserver {
    public:
     // OnDiskImageProgress is signaled by Concierge after an
     // {Import,Export}DiskImage call has been made and an update about the
     // status of the import/export is available.
     virtual void OnDiskImageProgress(
         const vm_tools::concierge::DiskImageStatusResponse& signal) = 0;
-
-   protected:
-    virtual ~DiskImageObserver() = default;
   };
 
   ConciergeClient(const ConciergeClient&) = delete;
@@ -317,6 +311,19 @@ class COMPONENT_EXPORT(CONCIERGE) ConciergeClient
       const vm_tools::concierge::MuteVmAudioRequest& request,
       chromeos::DBusMethodCallback<vm_tools::concierge::SuccessFailureResponse>
           callback) = 0;
+
+  // Sets up a vm user via maitred.
+  // |callback| is called after the method call finishes.
+  virtual void SetUpVmUser(
+      const vm_tools::concierge::SetUpVmUserRequest& request,
+      chromeos::DBusMethodCallback<vm_tools::concierge::SetUpVmUserResponse>
+          callback) = 0;
+
+  // Returns Baguette image URL information.
+  // |callback| is called after the method call finishes.
+  virtual void GetBaguetteImageUrl(
+      chromeos::DBusMethodCallback<
+          vm_tools::concierge::GetBaguetteImageUrlResponse> callback) = 0;
 
   // Creates and initializes the global instance. |bus| must not be null.
   static void Initialize(dbus::Bus* bus);

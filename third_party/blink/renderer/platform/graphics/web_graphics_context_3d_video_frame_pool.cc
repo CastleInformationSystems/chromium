@@ -4,17 +4,18 @@
 
 #include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_video_frame_pool.h"
 
+#include "base/command_line.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
-#include "base/trace_event/trace_event_impl.h"
+#include "base/task/common/task_annotator.h"
+#include "base/trace_event/trace_event.h"
 #include "components/viz/common/gpu/raster_context_provider.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "gpu/GLES2/gl2extchromium.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/context_support.h"
-#include "gpu/command_buffer/client/gpu_memory_buffer_manager.h"
 #include "gpu/command_buffer/client/raster_interface.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/command_buffer/common/shared_image_capabilities.h"
@@ -23,8 +24,9 @@
 #include "media/base/video_frame.h"
 #include "media/renderers/video_frame_rgba_to_yuva_converter.h"
 #include "media/video/gpu_video_accelerator_factories.h"
-#include "media/video/renderable_gpu_memory_buffer_video_frame_pool.h"
+#include "media/video/renderable_mappable_shared_image_video_frame_pool.h"
 #include "perfetto/tracing/track_event_args.h"
+#include "third_party/blink/public/common/switches.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_wrapper.h"
@@ -36,21 +38,12 @@ namespace blink {
 
 namespace {
 
-BASE_FEATURE(kUseCopyToGpuMemoryBufferAsync,
-             "UseCopyToGpuMemoryBufferAsync",
-#if BUILDFLAG(IS_WIN)
-             base::FEATURE_ENABLED_BY_DEFAULT
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT
-#endif
-);
-
-class Context : public media::RenderableGpuMemoryBufferVideoFramePool::Context {
+class Context
+    : public media::RenderableMappableSharedImageVideoFramePool::Context {
  public:
   explicit Context(base::WeakPtr<blink::WebGraphicsContext3DProviderWrapper>
-                       context_provider,
-                   gpu::GpuMemoryBufferManager* gmb_manager)
-      : weak_context_provider_(context_provider), gmb_manager_(gmb_manager) {}
+                       context_provider)
+      : weak_context_provider_(context_provider) {}
 
   scoped_refptr<gpu::ClientSharedImage> CreateSharedImage(
       const gfx::Size& size,
@@ -70,9 +63,6 @@ class Context : public media::RenderableGpuMemoryBufferVideoFramePool::Context {
     if (!client_shared_image) {
       return nullptr;
     }
-#if BUILDFLAG(IS_MAC)
-    client_shared_image->SetColorSpaceOnNativeBuffer(color_space);
-#endif
     sync_token = sii->GenVerifiedSyncToken();
     return client_shared_image;
   }
@@ -97,7 +87,6 @@ class Context : public media::RenderableGpuMemoryBufferVideoFramePool::Context {
 
   base::WeakPtr<blink::WebGraphicsContext3DProviderWrapper>
       weak_context_provider_;
-  raw_ptr<gpu::GpuMemoryBufferManager> gmb_manager_;
 };
 
 }  // namespace
@@ -105,17 +94,9 @@ class Context : public media::RenderableGpuMemoryBufferVideoFramePool::Context {
 WebGraphicsContext3DVideoFramePool::WebGraphicsContext3DVideoFramePool(
     base::WeakPtr<blink::WebGraphicsContext3DProviderWrapper>
         weak_context_provider)
-    : WebGraphicsContext3DVideoFramePool(
-          std::move(weak_context_provider),
-          SharedGpuContext::GetGpuMemoryBufferManager()) {}
-
-WebGraphicsContext3DVideoFramePool::WebGraphicsContext3DVideoFramePool(
-    base::WeakPtr<blink::WebGraphicsContext3DProviderWrapper>
-        weak_context_provider,
-    gpu::GpuMemoryBufferManager* gmb_manager)
     : weak_context_provider_(weak_context_provider),
-      pool_(media::RenderableGpuMemoryBufferVideoFramePool::Create(
-          std::make_unique<Context>(weak_context_provider, gmb_manager))) {}
+      pool_(media::RenderableMappableSharedImageVideoFramePool::Create(
+          std::make_unique<Context>(weak_context_provider))) {}
 
 WebGraphicsContext3DVideoFramePool::~WebGraphicsContext3DVideoFramePool() =
     default;
@@ -171,10 +152,10 @@ void SignalGpuCompletion(
 void CopyToGpuMemoryBuffer(
     base::WeakPtr<blink::WebGraphicsContext3DProviderWrapper> ctx_wrapper,
     media::VideoFrame* dst_frame,
+    const gpu::SyncToken& blit_done_sync_token,
     base::OnceClosure callback) {
-  CHECK(dst_frame->HasMappableGpuBuffer());
-  CHECK(!dst_frame->HasNativeGpuMemoryBuffer());
-  CHECK(dst_frame->HasSharedImage());
+  CHECK(dst_frame->HasMappableSharedImage());
+  CHECK(!dst_frame->HasNativeMappableSharedImage());
 
   DCHECK(ctx_wrapper);
   auto& context_provider = ctx_wrapper->ContextProvider();
@@ -182,9 +163,6 @@ void CopyToGpuMemoryBuffer(
   DCHECK(raster_context_provider);
   auto* ri = raster_context_provider->RasterInterface();
   DCHECK(ri);
-
-  gpu::SyncToken blit_done_sync_token;
-  ri->GenUnverifiedSyncTokenCHROMIUM(blit_done_sync_token.GetData());
 
   auto* sii = context_provider.SharedImageInterface();
   DCHECK(sii);
@@ -238,7 +216,16 @@ void CopyToGpuMemoryBuffer(
 }
 }  // namespace
 
-bool WebGraphicsContext3DVideoFramePool::CopyRGBATextureToVideoFrame(
+BASE_FEATURE(kUseCopyToGpuMemoryBufferAsync,
+#if BUILDFLAG(IS_WIN)
+             base::FEATURE_ENABLED_BY_DEFAULT
+#else
+             base::FEATURE_DISABLED_BY_DEFAULT
+#endif
+);
+
+std::optional<gpu::SyncToken>
+WebGraphicsContext3DVideoFramePool::CopyRGBATextureToVideoFrame(
     const gfx::Size& src_size,
     scoped_refptr<gpu::ClientSharedImage> src_shared_image,
     const gpu::SyncToken& acquire_sync_token,
@@ -249,11 +236,11 @@ bool WebGraphicsContext3DVideoFramePool::CopyRGBATextureToVideoFrame(
   TRACE_EVENT_INSTANT("media", "CopyRGBATextureToVideoFrame",
                       perfetto::Flow::ProcessScoped(flow_id));
   if (!weak_context_provider_)
-    return false;
+    return std::nullopt;
   auto& context_provider = weak_context_provider_->ContextProvider();
   auto* raster_context_provider = context_provider.RasterContextProvider();
   if (!raster_context_provider)
-    return false;
+    return std::nullopt;
 
 #if BUILDFLAG(IS_WIN)
   // CopyToGpuMemoryBuffer is only supported for D3D shared images on Windows.
@@ -261,20 +248,22 @@ bool WebGraphicsContext3DVideoFramePool::CopyRGBATextureToVideoFrame(
            ->GetCapabilities()
            .shared_image_d3d) {
     DVLOG(1) << "CopyToGpuMemoryBuffer not supported.";
-    return false;
+    return std::nullopt;
   }
 #endif  // BUILDFLAG(IS_WIN)
 
   auto dst_frame = pool_->MaybeCreateVideoFrame(src_size, dst_color_space);
   if (!dst_frame) {
-    return false;
+    return std::nullopt;
   }
   CHECK(dst_frame->HasSharedImage());
 
-  if (!media::CopyRGBATextureToVideoFrame(raster_context_provider, src_size,
-                                          src_shared_image, acquire_sync_token,
-                                          dst_frame.get())) {
-    return false;
+  std::optional<gpu::SyncToken> completion_sync_token =
+      media::CopyRGBATextureToVideoFrame(raster_context_provider, src_size,
+                                         src_shared_image, acquire_sync_token,
+                                         dst_frame.get());
+  if (!completion_sync_token) {
+    return std::nullopt;
   }
 
   // VideoFrame::UpdateAcquireSyncToken requires that the video frame have
@@ -302,10 +291,11 @@ bool WebGraphicsContext3DVideoFramePool::CopyRGBATextureToVideoFrame(
           },
           std::move(dst_frame), std::move(callback), flow_id));
 
-  if (!dst_frame_ptr->HasNativeGpuMemoryBuffer()) {
+  if (!dst_frame_ptr->HasNativeMappableSharedImage()) {
     // For shared memory GMBs we needed to explicitly request a copy
     // from the shared image GPU texture to the GMB.
     CopyToGpuMemoryBuffer(weak_context_provider_, dst_frame_ptr,
+                          completion_sync_token.value(),
                           wrapped_callback->callback());
   } else {
     // QueryEXT functions are used to make sure that
@@ -323,7 +313,7 @@ bool WebGraphicsContext3DVideoFramePool::CopyRGBATextureToVideoFrame(
   }
   pending_gpu_completion_callbacks_.push_back(std::move(wrapped_callback));
 
-  return true;
+  return completion_sync_token;
 }
 
 namespace {
@@ -349,15 +339,6 @@ void ApplyMetadataAndRunCallback(
   std::move(orig_callback).Run(std::move(wrapped));
 }
 
-BASE_FEATURE(kGpuMemoryBufferReadbackFromTexture,
-             "GpuMemoryBufferReadbackFromTexture",
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
-    BUILDFLAG(IS_LINUX)
-             base::FEATURE_ENABLED_BY_DEFAULT
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT
-#endif
-);
 }  // namespace
 
 bool WebGraphicsContext3DVideoFramePool::ConvertVideoFrame(
@@ -372,17 +353,23 @@ bool WebGraphicsContext3DVideoFramePool::ConvertVideoFrame(
       << "Invalid format " << format;
   DCHECK(src_video_frame->HasSharedImage());
   return CopyRGBATextureToVideoFrame(
-      src_video_frame->coded_size(),
-      src_video_frame->shared_image(), src_video_frame->acquire_sync_token(),
-      dst_color_space,
-      WTF::BindOnce(ApplyMetadataAndRunCallback, src_video_frame,
-                    std::move(callback)));
+             src_video_frame->coded_size(), src_video_frame->shared_image(),
+             src_video_frame->acquire_sync_token(), dst_color_space,
+             blink::BindOnce(ApplyMetadataAndRunCallback, src_video_frame,
+                             std::move(callback)))
+      .has_value();
 }
 
 // static
 bool WebGraphicsContext3DVideoFramePool::
     IsGpuMemoryBufferReadbackFromTextureEnabled() {
-  return base::FeatureList::IsEnabled(kGpuMemoryBufferReadbackFromTexture);
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
+    BUILDFLAG(IS_LINUX)
+  return !base::CommandLine::ForCurrentProcess()->HasSwitch(
+      switches::kGpuMemoryBufferReadbackFromTextureForceDisabledForDebugging);
+#else
+  return false;
+#endif
 }
 
 }  // namespace blink

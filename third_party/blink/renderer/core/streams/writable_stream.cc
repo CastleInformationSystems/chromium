@@ -6,6 +6,7 @@
 
 #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
 #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_microtasks_scope.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_queuing_strategy_init.h"
 #include "third_party/blink/renderer/core/dom/abort_signal.h"
 #include "third_party/blink/renderer/core/streams/count_queuing_strategy.h"
@@ -198,7 +199,7 @@ WritableStream* WritableStream::Create(ScriptState* script_state,
       exception_state);
 
   //  8. Return stream.
-  return stream;
+  return exception_state.HadException() ? nullptr : stream;
 }
 
 // static
@@ -217,9 +218,7 @@ WritableStream* WritableStream::CreateWithCountQueueingStrategy(
     size_t high_water_mark,
     std::unique_ptr<WritableStreamTransferringOptimizer> optimizer) {
   v8::Isolate* isolate = script_state->GetIsolate();
-  v8::MicrotasksScope microtasks_scope(
-      isolate, ToMicrotaskQueue(script_state),
-      v8::MicrotasksScope::kDoNotRunMicrotasks);
+  V8DoNotRunMicrotasksScope microtasks_scope(script_state);
   auto* stream = MakeGarbageCollected<WritableStream>();
   stream->InitWithCountQueueingStrategy(script_state, underlying_sink,
                                         high_water_mark, std::move(optimizer),
@@ -433,6 +432,8 @@ ScriptPromise<IDLUndefined> WritableStream::Close(ScriptState* script_state,
   //  5. Let promise be a new promise.
   auto* resolver =
       MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+
+  resolver->SuppressDetachCheck();
 
   //  6. Set stream.[[closeRequest]] to promise.
   stream->SetCloseRequest(resolver);
@@ -865,8 +866,9 @@ v8::Local<v8::String> WritableStream::CreateCannotActionOnStateStreamMessage(
     v8::Isolate* isolate,
     const char* action,
     const char* state_name) {
-  return V8String(isolate, String::Format("Cannot %s a %s writable stream",
-                                          action, state_name));
+  return V8String(isolate,
+                  UNSAFE_TODO(String::Format("Cannot %s a %s writable stream",
+                                             action, state_name)));
 }
 
 // static

@@ -11,13 +11,13 @@ export function getHtml(this: DownloadsItemElement) {
   return html`<!--_html_template_start_-->
 <div id="date" role="heading" aria-level="2">${this.computeDate_()}</div>
 
-<div id="content" @dragstart="${this.onDragStart_}"
+<div id="content" @dragstart="${this.onDragstart_}"
     class="${this.computeClass_()}" focus-row-container>
   <div id="main-content">
     <div id="file-icon-wrapper" class="icon-wrapper" role="img"
         aria-label="${this.computeIconAriaLabel_()}"
         aria-hidden="${this.computeIconAriaHidden_()}">
-      <img class="icon" id="file-icon" alt="" ?hidden="${!this.useFileIcon_}"
+      <img class="icon" id="fileIcon" alt="" ?hidden="${!this.useFileIcon_}"
           icon-color="${this.computeIconColor_()}">
       <cr-icon class="icon" ?hidden="${this.useFileIcon_}"
           .icon="${this.computeIcon_()}"
@@ -28,8 +28,8 @@ export function getHtml(this: DownloadsItemElement) {
     <div id="details">
       <div id="title-area" role="gridcell"><!--
         Can't have any line breaks.
-        --><a is="action-link" id="file-link"
-            href="${this.data?.url?.url || ''}"
+        --><a is="action-link" id="fileLink"
+            href="${this.data?.url || ''}"
             @click="${this.onFileLinkClick_}" focus-row-control
             focus-type="fileLink"
             title="${this.data?.fileName || ''}"
@@ -45,13 +45,9 @@ export function getHtml(this: DownloadsItemElement) {
       </div>
 
       <div role="gridcell">
-        <div id="referrer-url"
-            ?hidden="${!this.shouldShowReferrerUrl_()}">
-          <!-- Text populated dynamically -->
+        <div id="initiator-origin">
+          ${this.computeInitiatorOriginText_()}
         </div>
-        <a id="url" ?hidden="${this.showReferrerUrl_}" target="_blank"
-          @click="${this.onUrlClick_}" focus-row-control
-          focus-type="url">${this.getDisplayUrlStr_()}</a>
       </div>
 
       <div class="description" role="gridcell"
@@ -81,7 +77,7 @@ export function getHtml(this: DownloadsItemElement) {
           </cr-button>
         </span>
       </div>
-      <div id="controlled-by" ?hidden="${this.isDangerous_}"><!--
+      <div id="controlledBy" ?hidden="${this.isDangerous_}"><!--
         Text populated dynamically.
       --></div>
     </div>

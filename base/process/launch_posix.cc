@@ -29,7 +29,6 @@
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/debug/debugger.h"
-#include "base/debug/stack_trace.h"
 #include "base/files/dir_reader_posix.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_file.h"
@@ -42,7 +41,7 @@
 #include "base/threading/platform_thread.h"
 #include "base/threading/platform_thread_internal_posix.h"
 #include "base/threading/scoped_blocking_call.h"
-#include "base/trace_event/base_tracing.h"
+#include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_AIX)
@@ -266,7 +265,7 @@ void CloseSuperfluousFds(const base::InjectiveMultimap& saved_mapping) {
 
     char* endptr;
     errno = 0;
-    const long int fd = strtol(fd_dir.name(), &endptr, 10);
+    const long int fd = UNSAFE_TODO(strtol(fd_dir.name(), &endptr, 10));
     if (fd_dir.name()[0] == 0 || *endptr || fd < 0 || errno ||
         !IsValueInRangeForNumericType<int>(fd)) {
       continue;
@@ -715,6 +714,13 @@ bool GetAppOutputWithExitCode(const CommandLine& cl,
   // Run |execve()| with the current environment.
   return GetAppOutputInternal(cl.argv(), nullptr, false, output, true,
                               exit_code);
+}
+
+bool GetAppOutputWithExitCode(const std::vector<std::string>& argv,
+                              std::string* output,
+                              int* exit_code) {
+  // Run |execve()| with the current environment.
+  return GetAppOutputInternal(argv, nullptr, false, output, true, exit_code);
 }
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_AIX)

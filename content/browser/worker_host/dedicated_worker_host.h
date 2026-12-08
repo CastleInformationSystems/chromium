@@ -14,8 +14,11 @@
 #include "build/build_config.h"
 #include "content/browser/browser_interface_broker_impl.h"
 #include "content/browser/buckets/bucket_context.h"
+#include "content/browser/locks/lock_manager.h"
 #include "content/browser/renderer_host/code_cache_host_impl.h"
+#include "content/browser/renderer_host/policy_container_host.h"
 #include "content/browser/security/dip/document_isolation_policy_reporter.h"
+#include "content/browser/worker_host/worker_script_fetcher.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/dedicated_worker_creator.h"
 #include "content/public/browser/global_routing_id.h"
@@ -73,7 +76,6 @@ class CrossOriginEmbedderPolicyReporter;
 class DedicatedWorkerServiceImpl;
 class ServiceWorkerClient;
 class ServiceWorkerMainResourceHandle;
-class ServiceWorkerRegistration;
 class StoragePartitionImpl;
 struct WorkerScriptFetcherResult;
 
@@ -86,6 +88,7 @@ class CONTENT_EXPORT DedicatedWorkerHost final
     : public blink::mojom::DedicatedWorkerHost,
       public blink::mojom::BackForwardCacheControllerHost,
       public RenderProcessHostObserver,
+      public LockManager<storage::BucketId>::Observer,
       public BucketContext,
       public base::SupportsUserData {
  public:
@@ -101,6 +104,9 @@ class CONTENT_EXPORT DedicatedWorkerHost final
   //   must be specified.
   // - `creator_client_security_state` specifies the client security state of
   //   the creator frame or worker. It must not be nullptr.
+  // - `creator_policies` specifies the security policies of the creator.
+  // - `creator_network_restrictions_id` specifies the network restrictions of
+  //    the creator as per its connection allowlists.
   DedicatedWorkerHost(
       DedicatedWorkerServiceImpl* service,
       const blink::DedicatedWorkerToken& token,
@@ -111,9 +117,12 @@ class CONTENT_EXPORT DedicatedWorkerHost final
       const url::Origin& renderer_origin,
       const net::IsolationInfo& isolation_info,
       network::mojom::ClientSecurityStatePtr creator_client_security_state,
+      const PolicyContainerPolicies& creator_policies,
       base::WeakPtr<CrossOriginEmbedderPolicyReporter> creator_coep_reporter,
-      base::WeakPtr<CrossOriginEmbedderPolicyReporter> ancestor_coep_reporter,
-      mojo::PendingReceiver<blink::mojom::DedicatedWorkerHost> host);
+      const std::optional<base::UnguessableToken>&
+          creator_network_restrictions_id,
+      mojo::PendingReceiver<blink::mojom::DedicatedWorkerHost> host,
+      net::StorageAccessApiStatus storage_access_api_status);
 
   DedicatedWorkerHost(const DedicatedWorkerHost&) = delete;
   DedicatedWorkerHost& operator=(const DedicatedWorkerHost&) = delete;
@@ -132,6 +141,19 @@ class CONTENT_EXPORT DedicatedWorkerHost final
   DedicatedWorkerCreator GetCreator() const { return creator_; }
   const std::optional<GURL>& GetFinalResponseURL() const {
     return final_response_url_;
+  }
+
+  const base::UnguessableToken& network_restrictions_id() const {
+    return network_restrictions_id_;
+  }
+
+  const std::optional<base::UnguessableToken>& creator_network_restrictions_id()
+      const {
+    return creator_network_restrictions_id_;
+  }
+
+  const PolicyContainerPolicies& creator_policies() const {
+    return creator_policies_;
   }
 
   void CreateContentSecurityNotifier(
@@ -161,10 +183,13 @@ class CONTENT_EXPORT DedicatedWorkerHost final
       mojo::PendingReceiver<blink::mojom::CodeCacheHost> receiver);
   void CreateBroadcastChannelProvider(
       mojo::PendingReceiver<blink::mojom::BroadcastChannelProvider> receiver);
+  bool WasStorageAccessGranted();
   void CreateBlobUrlStoreProvider(
       mojo::PendingReceiver<blink::mojom::BlobURLStore> receiver);
   void CreateBucketManagerHost(
       mojo::PendingReceiver<blink::mojom::BucketManagerHost> receiver);
+  void CreateLockManager(
+      mojo::PendingReceiver<blink::mojom::LockManager> receiver);
   void GetFileSystemAccessManager(
       mojo::PendingReceiver<blink::mojom::FileSystemAccessManager> receiver);
 
@@ -179,7 +204,6 @@ class CONTENT_EXPORT DedicatedWorkerHost final
   void BindHidService(mojo::PendingReceiver<blink::mojom::HidService> receiver);
 #endif
 
-  // PlzDedicatedWorker:
   void StartScriptLoad(
       const GURL& script_url,
       network::mojom::CredentialsMode credentials_mode,
@@ -190,18 +214,6 @@ class CONTENT_EXPORT DedicatedWorkerHost final
       net::StorageAccessApiStatus storage_access_api_status);
 
   void ReportNoBinderForInterface(const std::string& error);
-
-  // TODO(crbug.com/40093136): Remove this method once PlzDedicatedWorker is
-  // enabled by default.
-  void MaybeCountWebFeature(const GURL& script_url);
-  // TODO(crbug.com/40093136): Remove this method once PlzDedicatedWorker is
-  // enabled by default.
-  void ContinueOnMaybeCountWebFeature(
-      const GURL& script_url,
-      base::WeakPtr<ServiceWorkerClient> service_worker_client,
-      blink::ServiceWorkerStatusCode status,
-      const std::vector<scoped_refptr<ServiceWorkerRegistration>>&
-          registrations);
 
   const net::NetworkIsolationKey& GetNetworkIsolationKey() const {
     return isolation_info_.network_isolation_key();
@@ -293,11 +305,16 @@ class CONTENT_EXPORT DedicatedWorkerHost final
   void InProcessRendererExiting(RenderProcessHost* host) override;
   void RenderProcessHostDestroyed(RenderProcessHost* host) override;
 
+  // LockObserver
+  void OnLockContention() override;
+
   // Called from `WorkerScriptFetcher`. Continues starting the dedicated worker
   // in the renderer process.
   void DidStartScriptLoad(std::optional<WorkerScriptFetcherResult> result);
 
   void ScriptLoadStartFailed(const network::URLLoaderCompletionStatus& status);
+
+  StoragePartitionImpl* GetStoragePartitionImpl();
 
   // Sets up the observer of network service crash.
   void ObserveNetworkServiceCrash(StoragePartitionImpl* storage_partition_impl);
@@ -313,9 +330,8 @@ class CONTENT_EXPORT DedicatedWorkerHost final
 
   void OnMojoDisconnect();
 
-  // Returns whether creator and worker's COEP and Document-Isolation-Policy
-  // values are compatible.
-  bool CheckWebSecurityPolicies();
+  // Returns whether creator and worker's COEP values are compatible.
+  bool CheckCOEP();
 
   base::WeakPtr<CrossOriginEmbedderPolicyReporter> GetWorkerCoepReporter();
 
@@ -374,15 +390,11 @@ class CONTENT_EXPORT DedicatedWorkerHost final
   // creator's client security state lazily instead of eagerly.
   const network::mojom::ClientSecurityStatePtr creator_client_security_state_;
 
-  // The client security state of this worker, used for subresource fetches.
-  //
-  // If PlzDedicatedWorker is disabled, it is cloned from
-  // `creator_client_security_state_` at construction time.
-  //
-  // Otherwise, it is nullptr until the script's response head is loaded, at
-  // which point it is calculated based on the response info. If the response is
-  // loaded from a URL with a local scheme, then the worker inherits its
-  // creator's client security state.
+  // The client security state of this worker, used for subresource fetches. It
+  // is nullptr until the script's response head is loaded, at which point it is
+  // calculated based on the response info. If the response is loaded from a URL
+  // with a local scheme, then the worker inherits its creator's client security
+  // state.
   network::mojom::ClientSecurityStatePtr worker_client_security_state_;
 
   // This is kept alive during the lifetime of the dedicated worker, since it's
@@ -398,7 +410,7 @@ class CONTENT_EXPORT DedicatedWorkerHost final
 #endif  // BUILDFLAG(ENABLE_COMPUTE_PRESSURE)
 
   // Script request URL used, only for DevTools and tracing. Only set after
-  // `StartScriptLoad()`. Only set and used if PlzDedicatedWorker is enabled.
+  // `StartScriptLoad()`.
   GURL script_request_url_;
 
   // BrowserInterfaceBroker implementation through which this
@@ -425,19 +437,12 @@ class CONTENT_EXPORT DedicatedWorkerHost final
   mojo::Remote<blink::mojom::SubresourceLoaderUpdater>
       subresource_loader_updater_;
 
-  // For the PlzDedicatedWorker case. `coep_reporter_` is valid after
-  // DidStartScriptLoad() and remains non-null for the lifetime of `this`.
+  // `coep_reporter_` is valid after DidStartScriptLoad() and remains non-null
+  // for the lifetime of `this`.
   std::unique_ptr<CrossOriginEmbedderPolicyReporter> coep_reporter_;
   // TODO(crbug.com/40054797): Remove `creator_coep_reporter_` after this
   // class's lifetime is aligned with the associated frame.
   base::WeakPtr<CrossOriginEmbedderPolicyReporter> creator_coep_reporter_;
-
-  // For the non-PlzDedicatedWorker case. Sending reports to the ancestor frame
-  // is not the behavior defined in the spec, but keep the current behavior and
-  // not to lose reports.
-  // TODO(crbug.com/40093136): Remove `ancestor_coep_reporter_` once
-  // PlzDedicatedWorker is enabled by default.
-  base::WeakPtr<CrossOriginEmbedderPolicyReporter> ancestor_coep_reporter_;
 
   // This is valid after DidStartScriptLoad() and remains non-null for the
   // lifetime of `this`.
@@ -451,6 +456,21 @@ class CONTENT_EXPORT DedicatedWorkerHost final
   CodeCacheHostImpl::ReceiverSet code_cache_host_receivers_;
 
   BackForwardCacheBlockingDetails bfcache_blocking_details_;
+
+  // This tracks whether the document that created this dedicated worker had
+  // been granted storage access when the dedicated worker was created, which
+  // also grants storage access to the dedicated worker.
+  net::StorageAccessApiStatus storage_access_api_status_;
+
+  // Nonce used to restrict network traffic for this worker.
+  const base::UnguessableToken network_restrictions_id_;
+
+  // Nonce used to restrict network traffic for the main script fetch of this
+  // worker.
+  const std::optional<base::UnguessableToken> creator_network_restrictions_id_;
+
+  // The policies of the creator context. Used for inheritance.
+  const PolicyContainerPolicies creator_policies_;
 
   base::WeakPtrFactory<DedicatedWorkerHost> weak_factory_{this};
 };

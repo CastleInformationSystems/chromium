@@ -29,7 +29,6 @@
 #include "content/public/renderer/render_frame.h"
 #include "content/public/renderer/render_thread.h"
 #include "gin/object_template_builder.h"
-#include "ipc/ipc_sync_channel.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
@@ -50,6 +49,8 @@
 #include "ui/gfx/geometry/size.h"
 #include "url/origin.h"
 #include "url/url_util.h"
+#include "v8/include/cppgc/allocation.h"
+#include "v8/include/v8-cppgc.h"
 
 using base::UserMetricsAction;
 using content::RenderThread;
@@ -90,9 +91,6 @@ class PlaceholderSet : public base::SupportsUserData::Data {
 
 }  // namespace
 
-gin::WrapperInfo ChromePluginPlaceholder::kWrapperInfo = {
-    gin::kEmbedderNativeGin};
-
 ChromePluginPlaceholder::ChromePluginPlaceholder(
     content::RenderFrame* render_frame,
     const blink::WebPluginParams& params,
@@ -106,6 +104,7 @@ ChromePluginPlaceholder::ChromePluginPlaceholder(
 
   // Keep track of all placeholders associated with |render_frame|.
   PlaceholderSet::GetOrCreate(render_frame)->placeholders().insert(this);
+  self_ = this;
 }
 
 ChromePluginPlaceholder::~ChromePluginPlaceholder() {
@@ -131,15 +130,16 @@ ChromePluginPlaceholder* ChromePluginPlaceholder::CreateLoadableMissingPlugin(
       ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
           IDR_BLOCKED_PLUGIN_HTML);
 
-  base::Value::Dict values;
+  base::DictValue values;
   values.Set("name", "");
   values.Set("message", l10n_util::GetStringUTF8(IDS_PLUGIN_NOT_SUPPORTED));
 
   std::string html_data = webui::GetI18nTemplateHtml(template_html, values);
-
-  // Will destroy itself when its WebViewPlugin is going away.
-  auto* placeholder = new ChromePluginPlaceholder(render_frame, params,
-                                                  params.mime_type.Utf16());
+  v8::Isolate* isolate = render_frame->GetAgentGroupScheduler().Isolate();
+  // Will be garbage collected when its WebViewPlugin is going away.
+  auto* placeholder = cppgc::MakeGarbageCollected<ChromePluginPlaceholder>(
+      isolate->GetCppHeap()->GetAllocationHandle(), render_frame, params,
+      params.mime_type.Utf16());
   placeholder->Init(html_data);
   return placeholder;
 }
@@ -153,7 +153,7 @@ ChromePluginPlaceholder* ChromePluginPlaceholder::CreateBlockedPlugin(
     const std::u16string& name,
     int template_id,
     const std::u16string& message) {
-  base::Value::Dict values;
+  base::DictValue values;
   values.Set("message", message);
   values.Set("name", name);
   values.Set("hide", l10n_util::GetStringUTF8(IDS_PLUGIN_HIDE));
@@ -172,9 +172,16 @@ ChromePluginPlaceholder* ChromePluginPlaceholder::CreateBlockedPlugin(
                                  << template_id;
   std::string html_data = webui::GetI18nTemplateHtml(template_html, values);
 
-  // |blocked_plugin| will destroy itself when its WebViewPlugin is going away.
+  // |blocked_plugin| will be garbage collected when its WebViewPlugin is going
+  // away.
   ChromePluginPlaceholder* blocked_plugin =
-      new ChromePluginPlaceholder(render_frame, params, name);
+      cppgc::MakeGarbageCollected<ChromePluginPlaceholder>(
+          render_frame->GetWebFrame()
+              ->GetAgentGroupScheduler()
+              ->Isolate()
+              ->GetCppHeap()
+              ->GetAllocationHandle(),
+          render_frame, params, name);
   blocked_plugin->Init(html_data);
   blocked_plugin->SetPluginInfo(info);
   blocked_plugin->SetIdentifier(identifier);
@@ -196,6 +203,10 @@ void ChromePluginPlaceholder::ForEach(
 
 void ChromePluginPlaceholder::SetStatus(chrome::mojom::PluginStatus status) {
   status_ = status;
+}
+
+void ChromePluginPlaceholder::OnDestruct() {
+  self_.Clear();
 }
 
 void ChromePluginPlaceholder::SetIsNoStatePrefetching(
@@ -226,7 +237,7 @@ void ChromePluginPlaceholder::PluginListChanged() {
 
 v8::Local<v8::Value> ChromePluginPlaceholder::GetV8Handle(
     v8::Isolate* isolate) {
-  return gin::CreateHandle(isolate, this).ToV8();
+  return GetWrapper(isolate).ToLocalChecked();
 }
 
 void ChromePluginPlaceholder::ShowContextMenu(
@@ -317,7 +328,11 @@ void ChromePluginPlaceholder::ContextMenuClosed(
 }
 
 blink::WebPlugin* ChromePluginPlaceholder::CreatePlugin() {
-  return render_frame()->CreatePlugin(GetPluginInfo(), GetPluginParams());
+  return nullptr;
+}
+
+const gin::WrapperInfo* ChromePluginPlaceholder::wrapper_info() const {
+  return &kWrapperInfo;
 }
 
 gin::ObjectTemplateBuilder ChromePluginPlaceholder::GetObjectTemplateBuilder(

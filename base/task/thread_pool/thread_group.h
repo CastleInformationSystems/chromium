@@ -52,10 +52,11 @@ class BASE_EXPORT ThreadGroup {
    public:
     virtual ~Delegate() = default;
 
-    // Invoked when a TaskSource with |traits| is non-empty after the
-    // ThreadGroup has run a task from it. The implementation must return the
-    // thread group in which the TaskSource should be reenqueued.
-    virtual ThreadGroup* GetThreadGroupForTraits(const TaskTraits& traits) = 0;
+    // Invoked when a TaskSource with `thread_type` and `policy` is non-empty
+    // after the ThreadGroup has run a task from it. The implementation must
+    // return the thread group in which the TaskSource should be reenqueued.
+    virtual ThreadGroup* GetThreadGroup(ThreadType thread_type,
+                                        ThreadPolicy policy) = 0;
   };
 
   enum class WorkerEnvironment {
@@ -95,7 +96,7 @@ class BASE_EXPORT ThreadGroup {
       WorkerThreadObserver* worker_thread_observer,
       WorkerEnvironment worker_environment,
       bool synchronous_thread_start_for_testing,
-      std::optional<TimeDelta> may_block_threshold) = 0;
+      std::optional<TimeDelta> may_block_threshold_for_testing) = 0;
 
   // Registers the thread group in TLS.
   void BindToCurrentThread();
@@ -135,13 +136,16 @@ class BASE_EXPORT ThreadGroup {
   virtual void PushTaskSourceAndWakeUpWorkers(
       RegisteredTaskSourceAndTransaction transaction_with_task_source) = 0;
 
-  // Move all task sources from this ThreadGroup's PriorityQueue to the
-  // |destination_thread_group|'s.
-  void HandoffAllTaskSourcesToOtherThreadGroup(
+  // Move all task sources at least `min_thread_type`, from this
+  // ThreadGroup's PriorityQueue to the |destination_thread_group|'s.
+  void HandoffTaskSourcesToOtherThreadGroupAtLeastThreadType(
+      ThreadType min_thread_type,
       ThreadGroup* destination_thread_group);
-  // Move all task sources except the ones with TaskPriority::USER_BLOCKING,
-  // from this ThreadGroup's PriorityQueue to the |destination_thread_group|'s.
-  void HandoffNonUserBlockingTaskSourcesToOtherThreadGroup(
+
+  // Move all task sources at most `max_thread_type`, from this
+  // ThreadGroup's PriorityQueue to the |destination_thread_group|'s.
+  void HandoffTaskSourcesToOtherThreadGroupAtMostThreadType(
+      ThreadType max_thread_type,
       ThreadGroup* destination_thread_group);
 
   // Returns true if a task with |sort_key| running in this thread group should
@@ -218,16 +222,17 @@ class BASE_EXPORT ThreadGroup {
               TrackedRef<TaskTracker> task_tracker,
               TrackedRef<Delegate> delegate);
 
-  void StartImpl(
+  void StartImplLockRequired(
       size_t max_tasks,
       size_t max_best_effort_tasks,
       TimeDelta suggested_reclaim_time,
       scoped_refptr<SingleThreadTaskRunner> service_thread_task_runner,
       WorkerThreadObserver* worker_thread_observer,
       WorkerEnvironment worker_environment,
-      bool synchronous_thread_start_for_testing = false,
-      std::optional<TimeDelta> may_block_threshold =
-          std::optional<TimeDelta>());
+      TimeDelta may_block_threshold,
+      TimeDelta blocked_workers_poll_period,
+      bool synchronous_thread_start_for_testing = false)
+      EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // Derived classes must implement a ScopedCommandsExecutor that derives from
   // this to perform operations at the end of a scope, when all locks have been
@@ -379,11 +384,12 @@ class BASE_EXPORT ThreadGroup {
   // or when a new task is added to |priority_queue_|.
   void UpdateMinAllowedPriorityLockRequired() EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
-  // Increments/decrements the number of tasks of |priority| that are currently
-  // running in this thread group. Must be invoked before/after running a task.
-  void DecrementTasksRunningLockRequired(TaskPriority priority)
+  // Increments/decrements the number of tasks of |thread_type| that are
+  // currently running in this thread group. Must be invoked before/after
+  // running a task.
+  void DecrementTasksRunningLockRequired(ThreadType thread_type)
       EXCLUSIVE_LOCKS_REQUIRED(lock_);
-  void IncrementTasksRunningLockRequired(TaskPriority priority)
+  void IncrementTasksRunningLockRequired(ThreadType thread_type)
       EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // Increments/decrements the number of [best effort] tasks that can run in
@@ -401,8 +407,12 @@ class BASE_EXPORT ThreadGroup {
     ~InitializedInStart();
 
 #if DCHECK_IS_ON()
-    // Set after all members of this struct are set.
+    // Set after all members of this struct are set to ensure
+    // `InitializedInStart` is read-only after initialization.
     bool initialized = false;
+    // Set to ensure Start() is only called once and that `ThreadGroup`
+    // operations only occur after it is called.
+    bool start_called = false;
 #endif
 
     // Initial value of |max_tasks_|.
@@ -453,11 +463,11 @@ class BASE_EXPORT ThreadGroup {
   PriorityQueue priority_queue_ GUARDED_BY(lock_);
 
   struct YieldSortKey {
-    TaskPriority priority;
+    ThreadType thread_type;
     uint8_t worker_count;
   };
   // Sort key which compares greater than or equal to any other sort key.
-  static constexpr YieldSortKey kMaxYieldSortKey = {TaskPriority::BEST_EFFORT,
+  static constexpr YieldSortKey kMaxYieldSortKey = {ThreadType::kBackground,
                                                     0U};
 
   // When the thread group is at or above capacity and has pending work, this is
@@ -472,7 +482,7 @@ class BASE_EXPORT ThreadGroup {
   std::atomic<YieldSortKey> max_allowed_sort_key_ GUARDED_BY(lock_){
       kMaxYieldSortKey};
 
-  const std::string histogram_label_;
+  const std::string unnecessary_wakeup_histogram_label_;
   const std::string thread_group_label_;
   const ThreadType thread_type_hint_;
 

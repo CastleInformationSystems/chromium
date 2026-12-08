@@ -25,57 +25,32 @@
 
 #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
 
+#include "base/byte_size.h"
+#include "base/strings/stringprintf.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/renderer/core/animation_frame/worker_animation_frame_provider.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_context_creation_attributes_core.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_image_source.h"
+#include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
+#include "third_party/blink/renderer/core/layout/layout_box.h"
+#include "third_party/blink/renderer/core/layout/layout_object.h"
+#include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
+#include "third_party/blink/renderer/core/paint/cull_rect_updater.h"
+#include "third_party/blink/renderer/core/paint/paint_layer.h"
+#include "third_party/blink/renderer/core/paint/paint_layer_painter.h"
 #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
+#include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
+#include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
+#include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+#include "ui/gfx/geometry/rect_conversions.h"
+#include "ui/gfx/geometry/size_conversions.h"
 
 namespace blink {
-
-namespace {
-
-// Serves as killswitch for changing CanCreateCanvasResourceProvider() to
-// create resource provider internally rather than Canvas2DLayerBridge.
-// TODO(crbug.com/40280152): Eliminate post safe-rollout.
-BASE_FEATURE(kAdjustCanCreateCanvas2dResourceProvider,
-             "AdjustCanCreateCanvas2dResourceProvider",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Serves as killswitch for migrating CanvasRenderingContext2D::IsPaintable()
-// from checking the existence of the canvas' Canvas2DLayerBridge to checking
-// for the existence of its resource provider.
-// NOTE: Do not check this feature directly: Check
-// CheckProviderInCanvas2DRenderingContextIsPaintable() instead.
-// TODO(crbug.com/40280152): Eliminate post safe-rollout.
-BASE_FEATURE(kIsPaintableChecksResourceProviderInsteadOfBridge,
-             "IsPaintableChecksResourceProviderInsteadOfBridge",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-}  // namespace
-
-bool CanvasRenderingContext::
-    CheckProviderInCanCreateCanvas2dResourceProvider() {
-  return base::FeatureList::IsEnabled(kAdjustCanCreateCanvas2dResourceProvider);
-}
-
-// static
-bool CanvasRenderingContext::
-    CheckProviderInCanvas2DRenderingContextIsPaintable() {
-  // The change to IsPaintable() is safe only if the below feature is enabled,
-  // as (a) our reasoning about the IsPaintable() change is built on the
-  // behavior enabled by this feature, and (b) if we were to ever disable this
-  // feature but leave the IsPaintable() change in place we would be putting
-  // the codebase in an untested state.
-  if (!CheckProviderInCanCreateCanvas2dResourceProvider()) {
-    return false;
-  }
-
-  return base::FeatureList::IsEnabled(
-      kIsPaintableChecksResourceProviderInsteadOfBridge);
-}
 
 CanvasRenderingContext::CanvasRenderingContext(
     CanvasRenderingContextHost* host,
@@ -112,11 +87,159 @@ void CanvasRenderingContext::Dispose() {
   }
 }
 
+// static
+CanvasRenderingContext*
+CanvasRenderingContext::GetEnclosingContextForDrawElement(
+    Element* element,
+    const String& func_name,
+    ExceptionState& exception_state) {
+  auto build_error = [&func_name](const char* format) {
+    StringBuilder builder;
+    UNSAFE_TODO(builder.AppendFormat(format, func_name.Utf8().c_str()));
+    return builder.ToString();
+  };
+
+  HTMLCanvasElement* canvas = nullptr;
+  for (Node* ancestor = element->parentNode(); ancestor && !canvas;
+       ancestor = ancestor->parentNode()) {
+    canvas = DynamicTo<HTMLCanvasElement>(ancestor);
+    if (!RuntimeEnabledFeatures::CanvasDrawElementInSubtreeEnabled()) {
+      break;
+    }
+  }
+  if (!canvas) {
+    exception_state.ThrowTypeError(build_error(
+        RuntimeEnabledFeatures::CanvasDrawElementInSubtreeEnabled()
+            ? ("Only descendants of the <canvas> element can be passed "
+               "to %s.")
+            : ("Only immediate children of the <canvas> element can be "
+               "passed to %s.")));
+
+    return nullptr;
+  }
+  CanvasRenderingContext* context = canvas->RenderingContext();
+  if (!context) {
+    exception_state.ThrowTypeError(
+        build_error("%s: containing canvas does not have a rendering "
+                    "context."));
+    return nullptr;
+  }
+  if (!context->IsDrawElementImageEligible(element, func_name,
+                                           exception_state)) {
+    return nullptr;
+  }
+  return context;
+}
+
+bool CanvasRenderingContext::IsDrawElementImageEligible(
+    Element* element,
+    const String& func_name,
+    ExceptionState& exception_state) {
+  if (!Host() || Host()->IsOffscreenCanvas()) {
+    return false;
+  }
+
+  HTMLCanvasElement* canvas_element = static_cast<HTMLCanvasElement*>(Host());
+  if (!canvas_element || !canvas_element->GetDocument().View()) {
+    return false;
+  }
+
+  auto build_error = [&func_name](const char* format) {
+    StringBuilder builder;
+    UNSAFE_TODO(builder.AppendFormat(format, func_name.Utf8().c_str()));
+    return builder.ToString();
+  };
+
+  if (element->parentElement() != canvas_element) {
+    exception_state.ThrowTypeError(
+        build_error("Only immediate children of the <canvas> element can be "
+                    "passed to %s."));
+    return false;
+  }
+
+  if (!canvas_element->layoutSubtree()) {
+    exception_state.ThrowTypeError(build_error(
+        "<canvas> elements without layoutsubtree do not support %s."));
+    return false;
+  }
+
+  return true;
+}
+
+std::optional<CanvasChildPaintRecord>
+CanvasRenderingContext::GetChildPaintRecord(Element* element) {
+  return Host()->GetCanvasChildPaintRecord(element->GetDomNodeId());
+}
+
+scoped_refptr<StaticBitmapImage> CanvasRenderingContext::GetElementImage(
+    Element* element,
+    std::optional<float> sx,
+    std::optional<float> sy,
+    std::optional<float> swidth,
+    std::optional<float> sheight,
+    std::optional<uint32_t> width,
+    std::optional<uint32_t> height,
+    const String& func_name,
+    ExceptionState& exception_state) {
+  if (!IsDrawElementImageEligible(element, func_name, exception_state)) {
+    return nullptr;
+  }
+
+  std::optional<CanvasChildPaintRecord> child_paint_record =
+      GetChildPaintRecord(element);
+  if (!child_paint_record) {
+    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                      "No cached paint record for element.");
+    return nullptr;
+  }
+
+  // Element size in physical coordinates.
+  gfx::RectF src_rect(child_paint_record->box_size);
+  if (sx && sy && swidth && sheight) {
+    float dpr = child_paint_record->scale;
+    src_rect = gfx::RectF(*sx * dpr, *sy * dpr, *swidth * dpr, *sheight * dpr);
+  }
+
+  HTMLCanvasElement* canvas_element = static_cast<HTMLCanvasElement*>(Host());
+
+  // The default destination size for GetElementImage is the source content
+  // size scaled to canvas grid coordinates. This causes the element to have
+  // the same proportions when appearing inside the canvas as it would have
+  // were it painted outside the canvas.
+  gfx::SizeF intrinsic_size(src_rect.size());
+  gfx::Vector2dF canvas_scale =
+      canvas_element->PhysicalPixelToCanvasGridScaleFactor();
+  intrinsic_size.Scale(canvas_scale.x(), canvas_scale.y());
+  gfx::Size intrinsic_dest_size = gfx::ToCeiledSize(intrinsic_size);
+  gfx::Size dest_size(intrinsic_dest_size);
+  if (width && height) {
+    dest_size = gfx::Size(width.value(), height.value());
+    canvas_scale.Scale(
+        static_cast<float>(dest_size.width()) / intrinsic_dest_size.width(),
+        static_cast<float>(dest_size.height()) / intrinsic_dest_size.height());
+  }
+
+  sk_sp<SkSurface> surface = SkSurfaces::Raster(
+      SkImageInfo::MakeN32Premul(dest_size.width(), dest_size.height()),
+      /*surface_props*/ nullptr);
+  if (!surface) {
+    return nullptr;
+  }
+
+  SkiaPaintCanvas skia_paint_canvas(surface->getCanvas());
+  skia_paint_canvas.scale(canvas_scale.x(), canvas_scale.y());
+  skia_paint_canvas.translate(-src_rect.x(), -src_rect.y());
+  skia_paint_canvas.drawPicture(child_paint_record->record);
+  return UnacceleratedStaticBitmapImage::Create(surface->makeImageSnapshot());
+}
+
 void CanvasRenderingContext::DidDraw(
     const SkIRect& dirty_rect,
     CanvasPerformanceMonitor::DrawType draw_type) {
   CanvasRenderingContextHost* const host = Host();
   host->DidDraw(dirty_rect);
+
+  did_draw_text_ |= (draw_type == CanvasPerformanceMonitor::DrawType::kText);
 
   auto& monitor = GetCanvasPerformanceMonitor();
   monitor.DidDraw(draw_type);
@@ -138,9 +261,7 @@ void CanvasRenderingContext::DidProcessTask(
 
   // The end of a script task that drew content to the canvas is the point
   // at which the current frame may be considered complete.
-  if (CanvasRenderingContextHost* host = Host()) [[likely]] {
-    host->PreFinalizeFrame();
-  }
+  PreFinalizeFrame();
   FlushReason reason = did_print_in_current_task_
                            ? FlushReason::kCanvasPushFrameWhilePrinting
                            : FlushReason::kCanvasPushFrame;
@@ -149,6 +270,63 @@ void CanvasRenderingContext::DidProcessTask(
   if (CanvasRenderingContextHost* host = Host()) [[likely]] {
     host->PostFinalizeFrame(reason);
   }
+
+  did_process_task_ = true;
+  MaybeRecordUKMCanvasAccessibility();
+}
+
+void CanvasRenderingContext::MaybeRecordUKMCanvasAccessibility() {
+  if (accessibility_ukm_recorded_ || !did_process_task_) {
+    return;
+  }
+
+  CanvasRenderingContextHost* const host = Host();
+  if (!host) {
+    return;
+  }
+
+  bool has_keyboard_listener = false;
+  bool has_mouse_listener = false;
+  bool is_offscreen = host->IsOffscreenCanvas();
+  if (is_offscreen) {
+    // Offscreen canvases are collected only if they push their rendered output
+    // to a placeholder element in DOM.
+    if (!static_cast<OffscreenCanvas*>(host)->HasPlaceholderCanvas()) {
+      return;
+    }
+  } else {
+    HTMLCanvasElement* canvas_element = static_cast<HTMLCanvasElement*>(host);
+    // Non offscreen canvases are only collected if they are visible.
+    if (!canvas_element->IsDisplayed()) {
+      return;
+    }
+
+    DEFINE_STATIC_LOCAL(
+        const Vector<AtomicString>, keyboard_event_types,
+        ({event_type_names::kKeydown, event_type_names::kKeypress,
+          event_type_names::kKeyup}));
+    DEFINE_STATIC_LOCAL(
+        const Vector<AtomicString>, mouse_event_types,
+        ({event_type_names::kClick, event_type_names::kMousedown,
+          event_type_names::kMouseup, event_type_names::kMousemove,
+          event_type_names::kMouseover, event_type_names::kMouseout}));
+
+    has_keyboard_listener =
+        canvas_element->HasAnyEventListeners(keyboard_event_types);
+    has_mouse_listener =
+        canvas_element->HasAnyEventListeners(mouse_event_types);
+  }
+
+  const auto& ukm_params = host->GetUkmParameters();
+  ukm::builders::Accessibility_Canvas(ukm_params.source_id)
+      .SetRenderingContext(static_cast<int>(canvas_rendering_type_))
+      .SetIsOffscreen(is_offscreen)
+      .SetHasKeyboardListener(has_keyboard_listener)
+      .SetHasMouseListener(has_mouse_listener)
+      .SetHasText(did_draw_text_)
+      .Record(ukm_params.ukm_recorder);
+
+  accessibility_ukm_recorded_ = true;
 }
 
 void CanvasRenderingContext::RecordUMACanvasRenderingAPI() {
@@ -259,7 +437,6 @@ CanvasRenderingContext::RenderingAPIFromId(const String& id) {
 
 void CanvasRenderingContext::Trace(Visitor* visitor) const {
   visitor->Trace(host_);
-  ScriptWrappable::Trace(visitor);
   ActiveScriptWrappable::Trace(visitor);
 }
 

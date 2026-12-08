@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "base/atomic_sequence_num.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/notreached.h"
@@ -23,7 +24,6 @@
 #include "cc/debug/layer_tree_debug_state.h"
 #include "cc/input/scroll_state.h"
 #include "cc/layers/layer.h"
-#include "cc/layers/solid_color_layer_impl.h"
 #include "cc/trees/clip_node.h"
 #include "cc/trees/draw_property_utils.h"
 #include "cc/trees/effect_node.h"
@@ -90,23 +90,29 @@ const char* LayerTypeAsString(mojom::LayerType type) {
   }
 }
 
+base::AtomicSequenceNumber g_next_stable_id_for_shared_quad_state;
+
 }  // namespace
 
 LayerImpl::RareProperties::RareProperties() = default;
 LayerImpl::RareProperties::RareProperties(const RareProperties&) = default;
 LayerImpl::RareProperties::~RareProperties() = default;
 
-LayerImpl::LayerImpl(LayerTreeImpl* tree_impl,
-                     int id,
-                     bool will_always_push_properties)
+int LayerImpl::GetNextStableIdForSharedQuadState() {
+  // Stable IDs start from 1.
+  return g_next_stable_id_for_shared_quad_state.GetNext() + 1;
+}
+
+LayerImpl::LayerImpl(LayerTreeImpl* tree_impl, int id)
     : layer_id_(id),
       layer_tree_impl_(tree_impl),
-      will_always_push_properties_(will_always_push_properties),
+      stable_id_for_shared_quad_state_(GetNextStableIdForSharedQuadState()),
       transform_tree_index_(kInvalidPropertyNodeId),
       effect_tree_index_(kInvalidPropertyNodeId),
       clip_tree_index_(kInvalidPropertyNodeId),
       scroll_tree_index_(kInvalidPropertyNodeId) {
   DCHECK_GT(layer_id_, 0);
+  DCHECK_GT(stable_id_for_shared_quad_state_, 0);
 
   DCHECK(layer_tree_impl_);
   layer_tree_impl_->RegisterLayer(this);
@@ -148,15 +154,6 @@ void LayerImpl::UpdateDebugInfo(LayerDebugInfo* debug_info) {
   debug_info_->invalidations.insert(debug_info_->invalidations.begin(),
                                     existing_invalidations.begin(),
                                     existing_invalidations.end());
-}
-
-void LayerImpl::SetMayContainVideo(bool may_contain_video) {
-  if (may_contain_video_ == may_contain_video) {
-    return;
-  }
-
-  may_contain_video_ = may_contain_video;
-  SetNeedsPushProperties();
 }
 
 void LayerImpl::SetHasTransformNode(bool val) {
@@ -234,7 +231,8 @@ void LayerImpl::PopulateSharedQuadState(viz::SharedQuadState* state,
                 draw_properties_.opacity,
                 effect_node->HasRenderSurface() ? SkBlendMode::kSrcOver
                                                 : effect_node->blend_mode,
-                GetSortingContextId(), static_cast<uint32_t>(id()),
+                GetSortingContextId(),
+                static_cast<uint32_t>(stable_id_for_shared_quad_state()),
                 draw_properties_.is_fast_rounded_corner);
 }
 
@@ -271,7 +269,8 @@ void LayerImpl::PopulateScaledSharedQuadStateWithContentRects(
                 draw_properties().opacity,
                 effect_node->HasRenderSurface() ? SkBlendMode::kSrcOver
                                                 : effect_node->blend_mode,
-                GetSortingContextId(), static_cast<uint32_t>(id()),
+                GetSortingContextId(),
+                static_cast<uint32_t>(stable_id_for_shared_quad_state()),
                 draw_properties().is_fast_rounded_corner);
 }
 
@@ -407,6 +406,13 @@ void LayerImpl::SetCaptureBounds(viz::RegionCaptureBounds bounds) {
   }
 }
 
+void LayerImpl::SetTrackedElementBounds(TrackedElementBounds bounds) {
+  if (rare_properties_ || !bounds.empty()) {
+    EnsureRareProperties().tracked_element_bounds = std::move(bounds);
+    SetNeedsPushProperties();
+  }
+}
+
 std::unique_ptr<LayerImpl> LayerImpl::CreateLayerImpl(
     LayerTreeImpl* tree_impl) const {
   return LayerImpl::Create(tree_impl, layer_id_);
@@ -436,7 +442,6 @@ void LayerImpl::PushPropertiesTo(LayerImpl* layer) {
     layer->offset_to_transform_parent_ = offset_to_transform_parent_;
     layer->contents_opaque_ = contents_opaque_;
     layer->contents_opaque_for_text_ = contents_opaque_for_text_;
-    layer->may_contain_video_ = may_contain_video_;
     layer->should_check_backface_visibility_ =
         should_check_backface_visibility_;
     layer->draws_content_ = draws_content_;
@@ -471,7 +476,7 @@ void LayerImpl::PushPropertiesTo(LayerImpl* layer) {
     }
   }
 
-  if (layer_tree_impl()->settings().UseLayerContextForDisplay()) {
+  if (layer_tree_impl()->settings().TreesInVizInClientProcess()) {
     // Ensure updates also propagate to the display tree on its next update.
     layer->SetNeedsPushProperties(changed_properties_);
   }
@@ -484,6 +489,27 @@ bool LayerImpl::IsAffectedByPageScale() const {
   TransformTree& transform_tree = GetTransformTree();
   return transform_tree.Node(transform_tree_index())
       ->in_subtree_of_page_scale_layer;
+}
+
+DamageReasonSet LayerImpl::GetDamageReasonsFromLayerPropertyChange() const {
+  DamageReasonSet reasons;
+  if (layer_property_changed_not_from_property_trees_ ||
+      layer_property_changed_from_property_trees_ ||
+      GetPropertyTrees()->full_tree_damaged()) {
+    reasons.Put(DamageReason::kUntracked);
+  }
+  if (transform_tree_index() != kInvalidPropertyNodeId) {
+    TransformNode* transform_node =
+        GetTransformTree().Node(transform_tree_index());
+    reasons.PutAll(transform_node->damage_reasons());
+  }
+  if (effect_tree_index() != kInvalidPropertyNodeId) {
+    EffectNode* effect_node = GetEffectTree().Node(effect_tree_index());
+    if (effect_node && effect_node->effect_changed) {
+      reasons.Put(DamageReason::kUntracked);
+    }
+  }
+  return reasons;
 }
 
 bool LayerImpl::LayerPropertyChanged() const {
@@ -499,8 +525,9 @@ bool LayerImpl::LayerPropertyChangedFromPropertyTrees() const {
     return false;
   TransformNode* transform_node =
       GetTransformTree().Node(transform_tree_index());
-  if (transform_node && transform_node->transform_changed)
+  if (transform_node && transform_node->transform_changed()) {
     return true;
+  }
   if (effect_tree_index() == kInvalidPropertyNodeId)
     return false;
   EffectNode* effect_node = GetEffectTree().Node(effect_tree_index());
@@ -515,11 +542,13 @@ bool LayerImpl::LayerPropertyChangedNotFromPropertyTrees() const {
 
 void LayerImpl::NoteLayerPropertyChanged() {
   layer_property_changed_not_from_property_trees_ = true;
+  SetNeedsPushProperties();
   layer_tree_impl()->set_needs_update_draw_properties();
 }
 
 void LayerImpl::NoteLayerPropertyChangedFromPropertyTrees() {
   layer_property_changed_from_property_trees_ = true;
+  SetNeedsPushProperties();
   layer_tree_impl()->set_needs_update_draw_properties();
 }
 
@@ -707,9 +736,8 @@ gfx::Rect LayerImpl::GetDamageRect() const {
 }
 
 DamageReasonSet LayerImpl::GetDamageReasons() const {
-  DamageReasonSet reasons;
-  if (LayerPropertyChanged() || !update_rect_.IsEmpty() ||
-      !GetDamageRect().IsEmpty()) {
+  DamageReasonSet reasons = GetDamageReasonsFromLayerPropertyChange();
+  if (!update_rect_.IsEmpty() || !GetDamageRect().IsEmpty()) {
     reasons.Put(DamageReason::kUntracked);
   }
   return reasons;
@@ -742,15 +770,9 @@ void LayerImpl::ReleaseTileResources() {}
 void LayerImpl::RecreateTileResources() {}
 
 void LayerImpl::SetNeedsPushProperties(uint8_t changed_props) {
-  // For the pending tree, there's no need to mark this layer to push properties
-  // when |will_always_push_properties_| is true.
-  if (will_always_push_properties_ && layer_tree_impl()->IsPendingTree()) {
-    return;
-  }
-
   // We never push properties from the active tree unless using a LayerContext.
   if (layer_tree_impl()->IsActiveTree() &&
-      !layer_tree_impl()->settings().UseLayerContextForDisplay()) {
+      !layer_tree_impl()->settings().TreesInVizInClientProcess()) {
     return;
   }
 
@@ -784,7 +806,7 @@ void LayerImpl::AsValueInto(base::trace_event::TracedValue* state) const {
   // consumers.
   viz::TracedValue::MakeDictIntoImplicitSnapshotWithCategory(
       TRACE_DISABLED_BY_DEFAULT("cc.debug"), state, "cc::LayerImpl",
-      LayerTypeAsString(GetLayerType()), this);
+      LayerTypeAsString(GetLayerType()), viz::TracedValue::Id(this));
   state->SetInteger("layer_id", id());
   MathUtil::AddToTracedValue("bounds", bounds_, state);
 
@@ -1067,40 +1089,6 @@ gfx::ContentColorUsage LayerImpl::GetContentColorUsage() const {
 viz::ViewTransitionElementResourceId LayerImpl::ViewTransitionResourceId()
     const {
   return viz::ViewTransitionElementResourceId();
-}
-
-void LayerImpl::AppendSolidQuad(viz::CompositorRenderPass* render_pass,
-                                AppendQuadsData* append_quads_data,
-                                SkColor4f color) {
-  // TODO(crbug.com/41468388): This is still hard-coded at 1.0. This has some
-  // history:
-  //   - for crbug.com/769319, the contents scale was allowed to change, to
-  //     avoid blurring on high-dpi screens.
-  //   - for crbug.com/796558, the max device scale was hard-coded back to 1.0
-  //     for single-tile masks, to avoid problems with transforms.
-  // To avoid those transform/scale bugs, this is currently left at 1.0. See
-  // crbug.com/979672 for more context and test links.
-  float max_contents_scale = 1;
-
-  // The downstream CA layers use shared_quad_state to generate resources of
-  // the right size even if it is a solid color picture layer.
-  viz::SharedQuadState* shared_quad_state =
-      render_pass->CreateAndAppendSharedQuadState();
-  PopulateScaledSharedQuadState(shared_quad_state, max_contents_scale,
-                                contents_opaque());
-
-  AppendDebugBorderQuad(render_pass, gfx::Rect(bounds()), shared_quad_state,
-                        append_quads_data);
-
-  gfx::Rect scaled_visible_layer_rect =
-      shared_quad_state->visible_quad_layer_rect;
-  Occlusion occlusion = draw_properties().occlusion_in_content_space;
-
-  EffectNode* effect_node = GetEffectTree().Node(effect_tree_index());
-  SolidColorLayerImpl::AppendSolidQuads(
-      render_pass, occlusion, shared_quad_state, scaled_visible_layer_rect,
-      color, !layer_tree_impl()->settings().enable_edge_anti_aliasing,
-      effect_node->blend_mode, append_quads_data);
 }
 
 }  // namespace cc

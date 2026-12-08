@@ -35,15 +35,17 @@
 #include "base/functional/callback_forward.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
-#include "third_party/blink/public/mojom/timing/resource_timing.mojom-blink.h"
+#include "third_party/blink/public/mojom/timing/resource_timing.mojom-blink-forward.h"
+#include "third_party/blink/public/web/web_performance_metrics_for_reporting.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_function.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/dom/dom_high_res_time_stamp.h"
 #include "third_party/blink/renderer/core/dom/events/event_target.h"
 #include "third_party/blink/renderer/core/loader/frame_loader_types.h"
 #include "third_party/blink/renderer/core/timing/performance_entry.h"
-#include "third_party/blink/renderer/core/timing/performance_navigation_timing.h"
 #include "third_party/blink/renderer/core/timing/performance_paint_timing.h"
+#include "third_party/blink/renderer/core/timing/performance_timeline_entry_id_generator.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_deque.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_linked_hash_set.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
@@ -67,16 +69,19 @@ class EventCounts;
 class ExceptionState;
 class ExecutionContext;
 class LargestContentfulPaint;
+class InteractionContentfulPaint;
 class LayoutShift;
 class MemoryInfo;
 class MemoryMeasurement;
 class Node;
+class PerformanceContainerTiming;
 class PerformanceElementTiming;
 class PerformanceEventTiming;
 class PerformanceMark;
 class PerformanceMarkOptions;
 class PerformanceMeasure;
 class PerformanceNavigation;
+class PerformanceNavigationTiming;
 class PerformanceObserver;
 class PerformanceTiming;
 class ScriptState;
@@ -116,6 +121,7 @@ class CORE_EXPORT Performance : public EventTarget {
       ExceptionState& exception_state) const;
   virtual EventCounts* eventCounts();
   virtual std::uint64_t interactionCount() const = 0;
+  virtual void PopulateContainerTimingEntries() {}
 
   // Reduce the resolution to prevent timing attacks. See:
   // http://www.w3.org/TR/hr-time-2/#privacy-security
@@ -156,8 +162,7 @@ class CORE_EXPORT Performance : public EventTarget {
   // getEntriesByType will only return all entries for existing types in
   // PerformanceEntry.IsValidTimelineEntryType.
   PerformanceEntryVector getBufferedEntriesByType(
-      const AtomicString& entry_type,
-      bool include_triggered_by_soft_navigation = false);
+      const AtomicString& entry_type);
 
   // Get performance entries of the current frame by type, and optionally,
   // nested same-origin iframes.
@@ -188,6 +193,10 @@ class CORE_EXPORT Performance : public EventTarget {
   DEFINE_ATTRIBUTE_EVENT_LISTENER(resourcetimingbufferfull,
                                   kResourcetimingbufferfull)
 
+  virtual uint64_t NavigationId() const {
+    return PerformanceTimelineEntryIdInfo::kNoId;
+  }
+
   void AddLongTaskTiming(base::TimeTicks start_time,
                          base::TimeTicks end_time,
                          const AtomicString& name,
@@ -202,6 +211,10 @@ class CORE_EXPORT Performance : public EventTarget {
 
   void NotifyNavigationTimingToObservers();
 
+  bool IsContainerTimingBufferFull() const;
+  void AddToContainerTimingBuffer(PerformanceContainerTiming&);
+  void NotifyObserversOfContainerTiming();
+
   bool IsElementTimingBufferFull() const;
   void AddToElementTimingBuffer(PerformanceElementTiming&);
 
@@ -213,6 +226,7 @@ class CORE_EXPORT Performance : public EventTarget {
   void AddToLayoutShiftBuffer(LayoutShift&);
 
   void AddLargestContentfulPaint(LargestContentfulPaint*);
+  void AddInteractionContentfulPaint(InteractionContentfulPaint*);
 
   void AddSoftNavigationToPerformanceTimeline(SoftNavigationEntry*);
 
@@ -227,7 +241,6 @@ class CORE_EXPORT Performance : public EventTarget {
   void AddBackForwardCacheRestoration(base::TimeTicks start_time,
                                       base::TimeTicks pageshow_start_time,
                                       base::TimeTicks pageshow_end_time);
-
 
   // This enum is used to index different possible strings for for UMA enum
   // histogram. New enum values can be added, but existing enums must never be
@@ -322,10 +335,6 @@ class CORE_EXPORT Performance : public EventTarget {
     return cross_origin_isolated_capability_;
   }
 
-  // TODO(https://crbug.com/1457049): remove this once visited links are
-  // partitioned.
-  bool softNavPaintMetricsSupported() const;
-
   base::SingleThreadTaskRunner& GetTaskRunner() { return *task_runner_; }
 
  private:
@@ -348,8 +357,7 @@ class CORE_EXPORT Performance : public EventTarget {
 
   PerformanceEntryVector getEntriesByTypeInternal(
       PerformanceEntry::EntryType type,
-      const AtomicString& maybe_name = g_null_atom,
-      bool include_triggered_by_soft_navigation = false);
+      const AtomicString& maybe_name = g_null_atom);
 
   // Get performance entries of the current frame, with an optional name filter.
   PerformanceEntryVector GetEntriesForCurrentFrame(
@@ -364,6 +372,13 @@ class CORE_EXPORT Performance : public EventTarget {
   void ProcessUserFeatureMark(const PerformanceMarkOptions* mark_options);
 
  protected:
+  enum class ParserYieldState {
+    kInitial = 0,
+    kPaused = 1,
+    kResumed = 2,
+    kMaxValue = kResumed
+  };
+
   Performance(base::TimeTicks time_origin,
               bool cross_origin_isolated_capability,
               scoped_refptr<base::SingleThreadTaskRunner>,
@@ -373,6 +388,7 @@ class CORE_EXPORT Performance : public EventTarget {
   void FireResourceTimingBufferFull(TimerBase*);
 
   void NotifyObserversOfEntry(PerformanceEntry&) const;
+  void NotifyObserversOfContainerEntry(PerformanceEntry&) const;
 
   void DeliverObservationsTimerFired(TimerBase*);
 
@@ -383,8 +399,7 @@ class CORE_EXPORT Performance : public EventTarget {
   virtual void BuildJSONValue(V8ObjectBuilder&) const;
 
   void AddPaintTiming(PerformancePaintTiming::PaintType,
-                      const DOMPaintTimingInfo& paint_timing_info,
-                      bool is_triggered_by_soft_navigation);
+                      const DOMPaintTimingInfo& paint_timing_info);
 
   PerformanceEntryVector resource_timing_buffer_;
   // The secondary RT buffer, used to store incoming entries after the main
@@ -397,10 +412,13 @@ class CORE_EXPORT Performance : public EventTarget {
   bool resource_timing_buffer_full_event_pending_ = false;
   PerformanceEntryVector event_timing_buffer_;
   unsigned event_timing_buffer_max_size_;
+  PerformanceEntryVector container_timing_buffer_;
+  unsigned container_timing_buffer_max_size_;
   PerformanceEntryVector element_timing_buffer_;
   unsigned element_timing_buffer_max_size_;
   PerformanceEntryVector layout_shift_buffer_;
   PerformanceEntryVector largest_contentful_paint_buffer_;
+  PerformanceEntryVector interaction_contentful_paint_buffer_;
   PerformanceEntryVector longtask_buffer_;
   PerformanceEntryVector visibility_state_buffer_;
   PerformanceEntryVector back_forward_cache_restoration_buffer_;
@@ -426,13 +444,20 @@ class CORE_EXPORT Performance : public EventTarget {
 
   // A map from entry types to the number of dropped entries of that given entry
   // type. Entries are dropped when the buffer from that entry type is full.
-  WTF::HashMap<PerformanceEntry::EntryType, int> dropped_entries_count_map_;
+  HashMap<PerformanceEntry::EntryType, int> dropped_entries_count_map_;
 
   // See crbug.com/1181774.
   Member<BackgroundTracingHelper> background_tracing_helper_;
 
   // Running counter for LongTask observations.
   size_t long_task_counter_ = 0;
+
+  // Telling a document to pause/resume the parser for more optimized task
+  // scheduling to priroitize key loading milestones. To explore this idea, the
+  // user timing API is used as a signal to the document. crbug.com/425962649
+  // for more details.
+  TaskHandle parser_yield_task_handle_;
+  ParserYieldState parser_yield_state_ = ParserYieldState::kInitial;
 };
 
 }  // namespace blink

@@ -11,9 +11,10 @@ import android.view.View;
 import android.view.ViewGroup.LayoutParams;
 import android.widget.ProgressBar;
 
-import androidx.annotation.Nullable;
-import androidx.annotation.StringRes;
+import com.airbnb.lottie.LottieAnimationView;
 
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.ui.signin.R;
 import org.chromium.chrome.browser.ui.signin.SigninUtils;
@@ -21,7 +22,10 @@ import org.chromium.chrome.browser.ui.signin.account_picker.ExistingAccountRowVi
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
 
+import java.util.Objects;
+
 /** Stateless FullscreenSignin view binder. */
+@NullMarked
 class FullscreenSigninViewBinder {
     static void bind(PropertyModel model, FullscreenSigninView view, PropertyKey propertyKey) {
         if (propertyKey == FullscreenSigninProperties.ON_CONTINUE_AS_CLICKED) {
@@ -45,13 +49,6 @@ class FullscreenSigninViewBinder {
         } else if (propertyKey == FullscreenSigninProperties.SELECTED_ACCOUNT_DATA) {
             updateSelectedAccount(view, model);
             updateBottomGroupVisibility(view, model);
-        } else if (propertyKey == FullscreenSigninProperties.IS_SELECTED_ACCOUNT_SUPERVISED) {
-            final boolean isSelectedAccountSupervised =
-                    model.get(FullscreenSigninProperties.IS_SELECTED_ACCOUNT_SUPERVISED);
-            view.getSelectedAccountView().setEnabled(!isSelectedAccountSupervised);
-
-            updateBrowserManagedHeaderView(view, model);
-            updateBottomGroupVisibility(view, model);
         } else if (propertyKey == FullscreenSigninProperties.SHOW_INITIAL_LOAD_PROGRESS_SPINNER) {
             final boolean showInitialLoadProgressSpinner =
                     model.get(FullscreenSigninProperties.SHOW_INITIAL_LOAD_PROGRESS_SPINNER);
@@ -66,14 +63,21 @@ class FullscreenSigninViewBinder {
                 initialLoadProgressSpinner.setVisibility(View.GONE);
             }
             updateBottomGroupVisibility(view, model);
-        } else if (propertyKey == FullscreenSigninProperties.SHOW_ENTERPRISE_MANAGEMENT_NOTICE) {
             updateBrowserManagedHeaderView(view, model);
+        } else if ((propertyKey == FullscreenSigninProperties.SHOW_ENTERPRISE_MANAGEMENT_NOTICE)
+                || (propertyKey == FullscreenSigninProperties.SHOW_ACCOUNT_SUPERVISION_NOTICE)) {
+            updateBrowserManagedHeaderView(view, model);
+        } else if (propertyKey == FullscreenSigninProperties.IS_SIGNIN_FORCED) {
+            final boolean isSigninForced = model.get(FullscreenSigninProperties.IS_SIGNIN_FORCED);
+            view.getSelectedAccountView().setEnabled(!isSigninForced);
+
+            updateBottomGroupVisibility(view, model);
         } else if (propertyKey == FullscreenSigninProperties.IS_SIGNIN_SUPPORTED) {
             updateSelectedAccount(view, model);
             updateBottomGroupVisibility(view, model);
         } else if (propertyKey == FullscreenSigninProperties.LOGO_DRAWABLE_ID) {
             int logoId = model.get(FullscreenSigninProperties.LOGO_DRAWABLE_ID);
-            LayoutParams params = view.getLogo().getLayoutParams();
+            LayoutParams params = view.getIcon().getLayoutParams();
 
             // TODO(crbug.com/390418475): Remove the if block below and
             // fullscreen_signin_logo_default_height when fre_product_logo will be a VectorDrawable
@@ -88,19 +92,35 @@ class FullscreenSigninViewBinder {
             } else {
                 params.height = LayoutParams.WRAP_CONTENT;
             }
-            view.getLogo().setLayoutParams(params);
-        } else if (propertyKey == FullscreenSigninProperties.TITLE_STRING_ID) {
-            @StringRes int textId = model.get(FullscreenSigninProperties.TITLE_STRING_ID);
-            view.getTitle().setText(textId);
-        } else if (propertyKey == FullscreenSigninProperties.SUBTITLE_STRING_ID) {
-            @StringRes int textId = model.get(FullscreenSigninProperties.SUBTITLE_STRING_ID);
-            if (textId != 0) {
-                view.getSubtitle().setText(textId);
+            view.getIcon().setImageResource(logoId);
+            view.getIcon().setLayoutParams(params);
+        } else if (propertyKey == FullscreenSigninProperties.PROFILE_PICTURE) {
+            view.getIcon().setImageDrawable(model.get(FullscreenSigninProperties.PROFILE_PICTURE));
+        } else if (propertyKey == FullscreenSigninProperties.SHOW_ANIMATION) {
+            boolean visible = model.get(FullscreenSigninProperties.SHOW_ANIMATION);
+            view.getAnimationView().setVisibility(visible ? View.VISIBLE : View.GONE);
+        } else if (propertyKey == FullscreenSigninProperties.START_ANIMATION) {
+            boolean startAnimation = model.get(FullscreenSigninProperties.START_ANIMATION);
+            LottieAnimationView animation = view.getAnimationView();
+            if (startAnimation) {
+                animation.playAnimation();
+            }
+        } else if (propertyKey == FullscreenSigninProperties.ANIMATOR_LISTENER) {
+            LottieAnimationView animation = view.getAnimationView();
+            animation.removeAllAnimatorListeners();
+            animation.addAnimatorListener(model.get(FullscreenSigninProperties.ANIMATOR_LISTENER));
+        } else if (Objects.equals(propertyKey, FullscreenSigninProperties.TITLE_STRING)) {
+            String text = model.get(FullscreenSigninProperties.TITLE_STRING);
+            view.getTitle().setText(text);
+        } else if (Objects.equals(propertyKey, FullscreenSigninProperties.SUBTITLE_STRING)) {
+            String text = model.get(FullscreenSigninProperties.SUBTITLE_STRING);
+            if (text != null) {
+                view.getSubtitle().setText(text);
             }
             updateBottomGroupVisibility(view, model);
-        } else if (propertyKey == FullscreenSigninProperties.DISMISS_BUTTON_STRING_ID) {
-            @StringRes int textId = model.get(FullscreenSigninProperties.DISMISS_BUTTON_STRING_ID);
-            view.getDismissButtonView().setText(textId);
+        } else if (Objects.equals(propertyKey, FullscreenSigninProperties.DISMISS_BUTTON_STRING)) {
+            String text = model.get(FullscreenSigninProperties.DISMISS_BUTTON_STRING);
+            view.getDismissButtonView().setText(text);
         } else if (propertyKey == FullscreenSigninProperties.FOOTER_STRING) {
             final CharSequence footerText = model.get(FullscreenSigninProperties.FOOTER_STRING);
             if (footerText == null) {
@@ -123,7 +143,12 @@ class FullscreenSigninViewBinder {
         // entangled nature of IS_SELECTED_ACCOUNT_SUPERVISED and SHOW_ENTERPRISE_MANAGEMENT_NOTICE
         // they are both handled in this function as one of these properties will get updated before
         // the other.
-        if (model.get(FullscreenSigninProperties.IS_SELECTED_ACCOUNT_SUPERVISED)) {
+
+        // Only display the managed header after all other elements have loaded
+        if (model.get(FullscreenSigninProperties.SHOW_INITIAL_LOAD_PROGRESS_SPINNER)) {
+            return;
+        }
+        if (model.get(FullscreenSigninProperties.SHOW_ACCOUNT_SUPERVISION_NOTICE)) {
             view.getBrowserManagedHeaderView().setVisibility(View.VISIBLE);
             view.getPrivacyDisclaimer().setText(R.string.fre_browser_managed_by_parent);
             view.getPrivacyDisclaimer()
@@ -133,8 +158,7 @@ class FullscreenSigninViewBinder {
             view.getBrowserManagedHeaderView().setVisibility(View.VISIBLE);
             view.getPrivacyDisclaimer().setText(R.string.fre_browser_managed_by_organization);
             view.getPrivacyDisclaimer()
-                    .setCompoundDrawablesRelativeWithIntrinsicBounds(
-                            R.drawable.ic_business, 0, 0, 0);
+                    .setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_domain, 0, 0, 0);
         } else {
             view.getBrowserManagedHeaderView().setVisibility(View.GONE);
         }
@@ -171,18 +195,19 @@ class FullscreenSigninViewBinder {
 
         final boolean showInitialLoadProgressSpinner =
                 model.get(FullscreenSigninProperties.SHOW_INITIAL_LOAD_PROGRESS_SPINNER);
-        final boolean isSelectedAccountSupervised =
-                model.get(FullscreenSigninProperties.IS_SELECTED_ACCOUNT_SUPERVISED);
+        final boolean showAccountSupervisionNotice =
+                model.get(FullscreenSigninProperties.SHOW_ACCOUNT_SUPERVISION_NOTICE);
         final boolean showManagementNotice =
                 model.get(FullscreenSigninProperties.SHOW_ENTERPRISE_MANAGEMENT_NOTICE);
-        final @StringRes int textId = model.get(FullscreenSigninProperties.SUBTITLE_STRING_ID);
+        final boolean isSigninForced = model.get(FullscreenSigninProperties.IS_SIGNIN_FORCED);
+        final String text = model.get(FullscreenSigninProperties.SUBTITLE_STRING);
         view.getTitle().setVisibility(showInitialLoadProgressSpinner ? View.GONE : View.VISIBLE);
         view.getSubtitle()
                 .setVisibility(
                         !showInitialLoadProgressSpinner
-                                        && !isSelectedAccountSupervised
+                                        && !showAccountSupervisionNotice
                                         && !showManagementNotice
-                                        && textId != 0
+                                        && text != null
                                 ? View.VISIBLE
                                 : View.GONE);
 
@@ -196,13 +221,13 @@ class FullscreenSigninViewBinder {
         view.getSelectedAccountView().setVisibility(selectedAccountVisibility);
         view.getExpandIconView()
                 .setVisibility(
-                        selectedAccountVisibility == View.VISIBLE && isSelectedAccountSupervised
+                        selectedAccountVisibility == View.VISIBLE && isSigninForced
                                 ? View.INVISIBLE
                                 : View.VISIBLE);
         final int dismissButtonVisibility =
                 !showInitialLoadProgressSpinner
                                 && model.get(FullscreenSigninProperties.IS_SIGNIN_SUPPORTED)
-                                && !isSelectedAccountSupervised
+                                && !isSigninForced
                         ? View.VISIBLE
                         : View.GONE;
         view.getDismissButtonView().setVisibility(dismissButtonVisibility);
@@ -220,8 +245,7 @@ class FullscreenSigninViewBinder {
         final boolean showSigninProgressSpinner =
                 model.get(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER_WITH_TEXT)
                         || model.get(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER);
-        final boolean isSelectedAccountSupervised =
-                model.get(FullscreenSigninProperties.IS_SELECTED_ACCOUNT_SUPERVISED);
+        final boolean isSigninForced = model.get(FullscreenSigninProperties.IS_SIGNIN_FORCED);
         final boolean showSigningInText =
                 model.get(FullscreenSigninProperties.SHOW_SIGNIN_PROGRESS_SPINNER_WITH_TEXT);
 
@@ -232,8 +256,8 @@ class FullscreenSigninViewBinder {
         }
         final int bottomGroupVisibility = showSigninProgressSpinner ? View.INVISIBLE : View.VISIBLE;
         view.getSelectedAccountView().setVisibility(bottomGroupVisibility);
-        if (!isSelectedAccountSupervised) {
-            // Only adjust dismiss button visibility if it's not already removed for a child user.
+        if (!isSigninForced) {
+            // Only adjust dismiss button visibility if it's not already removed.
             view.getDismissButtonView().setVisibility(bottomGroupVisibility);
         }
         view.getContinueButtonView().setVisibility(bottomGroupVisibility);

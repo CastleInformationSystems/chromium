@@ -32,7 +32,6 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.ParameterizedRobolectricTestRunner;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.LooperMode;
 import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.supplier.OneshotSupplierImpl;
@@ -60,7 +59,6 @@ import java.util.Collection;
  */
 @RunWith(ParameterizedRobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
-@LooperMode(LooperMode.Mode.PAUSED)
 @Batch(UNIT_TESTS)
 public class IncognitoReauthCoordinatorFactoryTest {
     public @Rule MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -184,6 +182,7 @@ public class IncognitoReauthCoordinatorFactoryTest {
 
             verify(mLayoutManagerMock).isLayoutVisible(LayoutType.TAB_SWITCHER);
             verify(mTabModelSelectorMock, times(1)).selectModel(/* incognito= */ eq(false));
+            verify(mPaneManagerMock).getDefaultPaneId();
             verify(mPaneManagerMock).focusPane(PaneId.TAB_SWITCHER);
         } else {
             doNothing().when(mContextMock).startActivity(mIntentMock);
@@ -224,6 +223,7 @@ public class IncognitoReauthCoordinatorFactoryTest {
 
         mHubManagerSupplier.set(mHubManagerMock);
         ShadowLooper.idleMainLooper();
+        verify(mPaneManagerMock).getDefaultPaneId();
         verify(mPaneManagerMock).focusPane(PaneId.TAB_SWITCHER);
     }
 
@@ -279,6 +279,7 @@ public class IncognitoReauthCoordinatorFactoryTest {
 
             verify(mLayoutManagerMock).isLayoutVisible(LayoutType.TAB_SWITCHER);
             verify(mTabModelSelectorMock, times(1)).selectModel(/* incognito= */ eq(false));
+            verify(mPaneManagerMock).getDefaultPaneId();
             verify(mPaneManagerMock).focusPane(PaneId.TAB_SWITCHER);
         } else {
             doNothing().when(mContextMock).startActivity(mIntentMock);

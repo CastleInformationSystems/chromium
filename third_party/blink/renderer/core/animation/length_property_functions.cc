@@ -39,6 +39,7 @@ Length::ValueRange LengthPropertyFunctions::GetValueRange(
     case CSSPropertyID::kColumnGap:
     case CSSPropertyID::kRowGap:
     case CSSPropertyID::kColumnWidth:
+    case CSSPropertyID::kColumnHeight:
     case CSSPropertyID::kWidth:
     case CSSPropertyID::kTabSize:
       return Length::ValueRange::kNonNegative;
@@ -315,23 +316,35 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
       break;
 
     case CSSPropertyID::kBorderBottomWidth:
-      result = Length::Fixed(style.BorderBottomWidth());
+      result =
+          RuntimeEnabledFeatures::DecoupleComputedBorderWidthFromStyleEnabled()
+              ? Length::Fixed(style.BorderBottomWidthInternal())
+              : Length::Fixed(style.BorderBottomWidth());
       success = true;
       break;
     case CSSPropertyID::kBorderLeftWidth:
-      result = Length::Fixed(style.BorderLeftWidth());
+      result =
+          RuntimeEnabledFeatures::DecoupleComputedBorderWidthFromStyleEnabled()
+              ? Length::Fixed(style.BorderLeftWidthInternal())
+              : Length::Fixed(style.BorderLeftWidth());
       success = true;
       break;
     case CSSPropertyID::kBorderRightWidth:
-      result = Length::Fixed(style.BorderRightWidth());
+      result =
+          RuntimeEnabledFeatures::DecoupleComputedBorderWidthFromStyleEnabled()
+              ? Length::Fixed(style.BorderRightWidthInternal())
+              : Length::Fixed(style.BorderRightWidth());
       success = true;
       break;
     case CSSPropertyID::kBorderTopWidth:
-      result = Length::Fixed(style.BorderTopWidth());
+      result =
+          RuntimeEnabledFeatures::DecoupleComputedBorderWidthFromStyleEnabled()
+              ? Length::Fixed(style.BorderTopWidthInternal())
+              : Length::Fixed(style.BorderTopWidth());
       success = true;
       break;
     case CSSPropertyID::kLetterSpacing:
-      result = Length::Fixed(style.LetterSpacing());
+      result = style.ComputedLetterSpacing();
       success = true;
       break;
     case CSSPropertyID::kOutlineOffset:
@@ -339,7 +352,10 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
       success = true;
       break;
     case CSSPropertyID::kOutlineWidth:
-      result = Length::Fixed(style.OutlineWidth());
+      result =
+          RuntimeEnabledFeatures::DecoupleComputedBorderWidthFromStyleEnabled()
+              ? Length::Fixed(style.OutlineWidthInternal())
+              : Length::Fixed(style.OutlineWidth());
       success = true;
       break;
     case CSSPropertyID::kWebkitBorderHorizontalSpacing:
@@ -362,24 +378,60 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
         success = true;
       }
       break;
+    case CSSPropertyID::kColumnRuleEdgeInsetEnd:
+      result = style.ColumnRuleEdgeInsetEnd();
+      success = true;
+      break;
+    case CSSPropertyID::kRowRuleEdgeInsetEnd:
+      result = style.RowRuleEdgeInsetEnd();
+      success = true;
+      break;
+    case CSSPropertyID::kColumnRuleEdgeInsetStart:
+      result = style.ColumnRuleEdgeInsetStart();
+      success = true;
+      break;
+    case CSSPropertyID::kRowRuleEdgeInsetStart:
+      result = style.RowRuleEdgeInsetStart();
+      success = true;
+      break;
+    case CSSPropertyID::kColumnRuleInteriorInsetEnd:
+      result = style.ColumnRuleInteriorInsetEnd();
+      success = true;
+      break;
+    case CSSPropertyID::kRowRuleInteriorInsetEnd:
+      result = style.RowRuleInteriorInsetEnd();
+      success = true;
+      break;
+    case CSSPropertyID::kColumnRuleInteriorInsetStart:
+      result = style.ColumnRuleInteriorInsetStart();
+      success = true;
+      break;
+    case CSSPropertyID::kRowRuleInteriorInsetStart:
+      result = style.RowRuleInteriorInsetStart();
+      success = true;
+      break;
     case CSSPropertyID::kColumnRuleWidth:
       // TODO(crbug.com/357648037): Investigate whether we'll need a new way of
       // handling multiple lengths.
-      result = Length::Fixed(style.ColumnRuleWidth().GetLegacyValue());
-      success = true;
+      if (style.ColumnRuleWidth().HasSingleValue()) {
+        result = Length::Fixed(style.ColumnRuleWidth().GetLegacyValue());
+        success = true;
+      }
       break;
     case CSSPropertyID::kRowRuleWidth:
       // TODO(crbug.com/357648037): Investigate whether we'll need a new way of
       // handling multiple lengths.
-      result = Length::Fixed(style.RowRuleWidth().GetLegacyValue());
-      success = true;
+      if (style.RowRuleWidth().HasSingleValue()) {
+        result = Length::Fixed(style.RowRuleWidth().GetLegacyValue());
+        success = true;
+      }
       break;
     case CSSPropertyID::kWebkitTransformOriginZ:
       result = Length::Fixed(style.GetTransformOrigin().Z());
       success = true;
       break;
     case CSSPropertyID::kWordSpacing:
-      result = Length::Fixed(style.WordSpacing());
+      result = style.ComputedWordSpacing();
       success = true;
       break;
 
@@ -424,6 +476,12 @@ bool LengthPropertyFunctions::GetLength(const CSSProperty& property,
     case CSSPropertyID::kColumnWidth:
       if (!style.HasAutoColumnWidth()) {
         result = Length::Fixed(style.ColumnWidth());
+        success = true;
+      }
+      break;
+    case CSSPropertyID::kColumnHeight:
+      if (!style.HasAutoColumnHeight()) {
+        result = Length::Fixed(style.ColumnHeight());
         success = true;
       }
       break;
@@ -567,27 +625,7 @@ bool LengthPropertyFunctions::SetLength(const CSSProperty& property,
 
     // TODO(alancutter): Support setters that take a numeric value (need to
     // resolve percentages).
-    case CSSPropertyID::kBorderBottomWidth:
-    case CSSPropertyID::kBorderLeftWidth:
-    case CSSPropertyID::kBorderRightWidth:
-    case CSSPropertyID::kBorderTopWidth:
-    case CSSPropertyID::kLetterSpacing:
-    case CSSPropertyID::kOutlineOffset:
-    case CSSPropertyID::kOutlineWidth:
-    case CSSPropertyID::kPerspective:
-    case CSSPropertyID::kStrokeWidth:
-    case CSSPropertyID::kVerticalAlign:
-    case CSSPropertyID::kWebkitBorderHorizontalSpacing:
-    case CSSPropertyID::kWebkitBorderVerticalSpacing:
-    case CSSPropertyID::kColumnGap:
-    case CSSPropertyID::kRowGap:
-    case CSSPropertyID::kColumnRuleWidth:
-    case CSSPropertyID::kRowRuleWidth:
-    case CSSPropertyID::kColumnWidth:
-    case CSSPropertyID::kWebkitTransformOriginZ:
-    case CSSPropertyID::kWordSpacing:
-    case CSSPropertyID::kTabSize:
-      return false;
+    // One example of such a property: border-bottom-width
 
     default:
       return false;

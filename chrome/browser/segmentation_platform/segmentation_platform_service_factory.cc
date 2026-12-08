@@ -10,6 +10,7 @@
 #include "base/files/file_path.h"
 #include "base/hash/hash.h"
 #include "base/no_destructor.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/default_clock.h"
@@ -47,10 +48,6 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
-
-#if BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/segmentation_platform/client_util/tab_data_collection_util.h"
-#endif
 
 namespace segmentation_platform {
 namespace {
@@ -91,17 +88,6 @@ void InitTabDataCollection(
     std::unique_ptr<TabFetcher> tab_fetcher) {
   auto rank_dispatcher = std::make_unique<TabRankDispatcher>(
       service, session_sync_service, std::move(tab_fetcher));
-#if BUILDFLAG(IS_ANDROID)
-  if (base::FeatureList::IsEnabled(
-          features::kSegmentationPlatformCollectTabRankData)) {
-    const char kSegmentationTabDataCollectionUtilUserDataKey[] =
-        "segmentation_tab_tab_data_collection_util";
-    auto tab_collection_util =
-        std::make_unique<TabDataCollectionUtil>(service, rank_dispatcher.get());
-    service->SetUserData(kSegmentationTabDataCollectionUtilUserDataKey,
-                         std::move(tab_collection_util));
-  }
-#endif
   service->SetUserData(kSegmentationTabRankDispatcherUserDataKey,
                        std::move(rank_dispatcher));
 }
@@ -176,8 +162,8 @@ SegmentationPlatformServiceFactory::BuildServiceInstanceForBrowserContext(
   auto tab_fetcher = std::make_unique<processing::LocalTabHandler>(
       session_sync_service, profile);
   auto home_modules_card_registry =
-      std::make_unique<home_modules::HomeModulesCardRegistry>(
-          profile->GetPrefs());
+      home_modules::HomeModulesCardRegistry::Create(
+          profile->GetPrefs(), g_browser_process->local_state());
 
   InitializeUkmDatabaseIfNeeded(profile);
 
@@ -187,12 +173,8 @@ SegmentationPlatformServiceFactory::BuildServiceInstanceForBrowserContext(
       base::PersistentHash(base::as_byte_span(profile_path)));
   params->history_service = HistoryServiceFactory::GetForProfile(
       profile, ServiceAccessType::IMPLICIT_ACCESS);
-  base::TaskPriority priority = base::TaskPriority::BEST_EFFORT;
-  if (base::FeatureList::IsEnabled(features::kSegmentationPlatformUserVisibleTaskRunner)) {
-    priority = base::TaskPriority::USER_VISIBLE;
-  }
   params->task_runner = base::ThreadPool::CreateSequencedTaskRunner(
-      {base::MayBlock(), priority});
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE});
   params->storage_dir =
       profile->GetPath().Append(chrome::kSegmentationPlatformStorageDirName);
   params->db_provider =

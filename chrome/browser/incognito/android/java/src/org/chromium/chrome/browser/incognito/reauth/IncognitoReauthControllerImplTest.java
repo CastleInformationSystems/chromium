@@ -20,17 +20,20 @@ import androidx.test.filters.SmallTest;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
-import org.robolectric.annotation.LooperMode;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider;
 import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
@@ -47,21 +50,19 @@ import org.chromium.components.user_prefs.UserPrefsJni;
 
 /** Unit tests for {@link IncognitoReauthControllerImpl}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@LooperMode(LooperMode.Mode.LEGACY)
 public class IncognitoReauthControllerImplTest {
     public static final int TASK_ID = 123;
 
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private ActivityLifecycleDispatcher mActivityLifecycleDispatcherMock;
     @Mock private LayoutStateProvider mLayoutStateProviderMock;
     @Mock private TabModelSelector mTabModelSelectorMock;
     @Mock private TabModel mIncognitoTabModelMock;
-    @Mock private TabModel mRegularTabModelMock;
     @Mock private Profile mProfileMock;
     @Mock private IncognitoReauthCoordinatorFactory mIncognitoReauthCoordinatorFactoryMock;
     @Mock private IncognitoReauthCoordinator mIncognitoReauthCoordinatorMock;
     @Mock private UserPrefs.Natives mUserPrefsJniMock;
     @Mock private PrefService mPrefServiceMock;
-    @Mock private Runnable mBackPressInReauthFullScreenRunnableMock;
     @Mock private IncognitoReauthManager.IncognitoReauthCallback mIncognitoReauthCallbackMock;
     @Mock private TabSwitcherCustomViewManager mTabSwitcherCustomViewManager;
 
@@ -76,7 +77,7 @@ public class IncognitoReauthControllerImplTest {
     private OneshotSupplierImpl<TabSwitcherCustomViewManager>
             mTabSwitcherCustomViewManagerOneshotSupplier;
     private boolean mCustomViewManagerHasValue;
-    private ObservableSupplierImpl<Profile> mProfileObservableSupplier;
+    private SettableMonotonicObservableSupplier<Profile> mProfileObservableSupplier;
 
     private boolean mIsIncognitoReauthPendingOnRestore;
 
@@ -92,8 +93,6 @@ public class IncognitoReauthControllerImplTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
-
         UserPrefsJni.setInstanceForTesting(mUserPrefsJniMock);
         when(mUserPrefsJniMock.get(mProfileMock)).thenReturn(mPrefServiceMock);
         when(mPrefServiceMock.getBoolean(Pref.INCOGNITO_REAUTHENTICATION_FOR_ANDROID))
@@ -118,7 +117,6 @@ public class IncognitoReauthControllerImplTest {
                 .getModel(/* incognito= */ true);
         doReturn(0).when(mIncognitoTabModelMock).getCount();
         doReturn(true).when(mIncognitoTabModelMock).isIncognito();
-        doReturn(false).when(mRegularTabModelMock).isIncognito();
         doReturn(false).when(mLayoutStateProviderMock).isLayoutVisible(LayoutType.TAB_SWITCHER);
         doReturn(mIncognitoReauthCoordinatorMock)
                 .when(mIncognitoReauthCoordinatorFactoryMock)
@@ -137,7 +135,7 @@ public class IncognitoReauthControllerImplTest {
         mLayoutStateProviderOneshotSupplier = new OneshotSupplierImpl<>();
         mLayoutStateProviderOneshotSupplier.set(mLayoutStateProviderMock);
 
-        mProfileObservableSupplier = new ObservableSupplierImpl<>();
+        mProfileObservableSupplier = ObservableSuppliers.createMonotonic();
 
         mIncognitoReauthController =
                 new IncognitoReauthControllerImpl(
@@ -149,6 +147,7 @@ public class IncognitoReauthControllerImplTest {
                         () -> mIsIncognitoReauthPendingOnRestore,
                         TASK_ID);
         mProfileObservableSupplier.set(mProfileMock);
+        RobolectricUtil.runAllBackgroundAndUi();
 
         verify(mLayoutStateProviderMock, times(1))
                 .addObserver(mLayoutStateObserverArgumentCaptor.capture());
@@ -285,6 +284,7 @@ public class IncognitoReauthControllerImplTest {
         mIncognitoReauthController.onTaskVisibilityChanged(TASK_ID, false);
 
         mTabSwitcherCustomViewManagerOneshotSupplier.set(mTabSwitcherCustomViewManager);
+        RobolectricUtil.runAllBackgroundAndUi();
         assertTrue(
                 "IncognitoReauthCoordinator should be created for tab switcher custom view manager",
                 mIncognitoReauthController.isReauthPageShowing());

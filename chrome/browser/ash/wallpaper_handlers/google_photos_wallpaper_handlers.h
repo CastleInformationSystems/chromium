@@ -18,13 +18,14 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
 #include "url/gurl.h"
 
 class Profile;
 
-namespace net {
-struct NetworkTrafficAnnotationTag;
-}  // namespace net
+namespace network {
+class SimpleURLLoader;
+}  // namespace network
 
 namespace signin {
 class PrimaryAccountAccessTokenFetcher;
@@ -60,7 +61,7 @@ class GooglePhotosFetcher : public signin::IdentityManager::Observer {
   // was an error in sending the request, receiving the response, or parsing the
   // response; otherwise, it will hold a response in the API's specified
   // structure.
-  virtual T ParseResponse(const base::Value::Dict* response) = 0;
+  virtual T ParseResponse(const base::DictValue* response) = 0;
 
   // Returns the count of results contained within the specified `result`.
   virtual std::optional<size_t> GetResultCount(const T& result) = 0;
@@ -84,7 +85,7 @@ class GooglePhotosFetcher : public signin::IdentityManager::Observer {
   void OnJsonReceived(std::unique_ptr<network::SimpleURLLoader> loader,
                       const GURL& service_url,
                       base::TimeTicks start_time,
-                      std::unique_ptr<std::string> response_body);
+                      std::optional<std::string> response_body);
   void OnResponseReady(const GURL& service_url,
                        base::TimeTicks start_time,
                        std::optional<base::Value> response);
@@ -132,7 +133,7 @@ class GooglePhotosAlbumsFetcher
 
   // GooglePhotosFetcher:
   GooglePhotosAlbumsCbkArgs ParseResponse(
-      const base::Value::Dict* response) override;
+      const base::DictValue* response) override;
   std::optional<size_t> GetResultCount(
       const GooglePhotosAlbumsCbkArgs& result) override;
 
@@ -168,7 +169,7 @@ class GooglePhotosSharedAlbumsFetcher
 
   // GooglePhotosFetcher:
   GooglePhotosAlbumsCbkArgs ParseResponse(
-      const base::Value::Dict* response) override;
+      const base::DictValue* response) override;
   std::optional<size_t> GetResultCount(
       const GooglePhotosAlbumsCbkArgs& result) override;
 
@@ -199,7 +200,7 @@ class GooglePhotosEnabledFetcher
 
   // GooglePhotosFetcher:
   GooglePhotosEnablementState ParseResponse(
-      const base::Value::Dict* response) override;
+      const base::DictValue* response) override;
   std::optional<size_t> GetResultCount(
       const GooglePhotosEnablementState& result) override;
 
@@ -235,7 +236,7 @@ class GooglePhotosPhotosFetcher
   // GooglePhotosFetcher:
   std::optional<base::Value> CreateErrorResponse(int error_code) override;
   GooglePhotosPhotosCbkArgs ParseResponse(
-      const base::Value::Dict* response) override;
+      const base::DictValue* response) override;
   std::optional<size_t> GetResultCount(
       const GooglePhotosPhotosCbkArgs& result) override;
 

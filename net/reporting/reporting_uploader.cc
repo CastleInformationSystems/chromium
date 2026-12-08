@@ -10,7 +10,6 @@
 
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
-#include "base/not_fatal_until.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "net/base/elements_upload_data_stream.h"
@@ -157,7 +156,7 @@ class ReportingUploaderImpl : public ReportingUploader, URLRequest::Delegate {
     upload->request->set_method("OPTIONS");
 
     upload->request->SetLoadFlags(LOAD_DISABLE_CACHE);
-    upload->request->set_allow_credentials(false);
+    upload->request->set_disallow_credentials();
     upload->request->set_isolation_info(upload->isolation_info);
 
     upload->request->set_initiator(upload->report_origin);
@@ -196,7 +195,9 @@ class ReportingUploaderImpl : public ReportingUploader, URLRequest::Delegate {
     // delivery agent determining that this is a V0 report, or by `StartUpload`
     // determining that this is a cross-origin case, and taking the CORS
     // preflight path).
-    upload->request->set_allow_credentials(eligible_for_credentials);
+    if (!eligible_for_credentials) {
+      upload->request->set_disallow_credentials();
+    }
     // The site for cookies is taken from the reporting source's IsolationInfo,
     // in the case of V1 reporting endpoints, and will be null for V0 reports.
     upload->request->set_site_for_cookies(
@@ -295,7 +296,7 @@ class ReportingUploaderImpl : public ReportingUploader, URLRequest::Delegate {
     // Grab Upload from map, and hold on to it in a local unique_ptr so it's
     // removed at the end of the method.
     auto it = uploads_.find(request);
-    CHECK(it != uploads_.end(), base::NotFatalUntil::M130);
+    CHECK(it != uploads_.end());
     std::unique_ptr<PendingUpload> upload = std::move(it->second);
     uploads_.erase(it);
 

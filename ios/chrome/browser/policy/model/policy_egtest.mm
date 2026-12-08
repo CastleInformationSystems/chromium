@@ -3,10 +3,13 @@
 // found in the LICENSE file.
 
 #import "base/strings/strcat.h"
+#import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "components/autofill/core/common/autofill_prefs.h"
 #import "components/enterprise/browser/enterprise_switches.h"
+#import "components/enterprise/connectors/core/features.h"
+#import "components/enterprise/connectors/core/reporting_test_utils.h"
 #import "components/history/core/common/pref_names.h"
 #import "components/password_manager/core/common/password_manager_pref_names.h"
 #import "components/policy/core/common/cloud/cloud_policy_constants.h"
@@ -17,12 +20,14 @@
 #import "components/policy/test_support/signature_provider.h"
 #import "components/safe_browsing/core/common/features.h"
 #import "components/strings/grit/components_strings.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/content_suggestions/public/content_suggestions_constants.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_constants.h"
 #import "ios/chrome/browser/policy/model/cloud/user_policy_constants.h"
 #import "ios/chrome/browser/policy/model/policy_app_interface.h"
 #import "ios/chrome/browser/policy/model/policy_earl_grey_utils.h"
+#import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/elements/elements_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/language/language_settings_ui_constants.h"
@@ -37,8 +42,6 @@
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/translate/model/translate_app_interface.h"
-#import "ios/chrome/browser/ui/content_suggestions/content_suggestions_constants.h"
-#import "ios/chrome/browser/ui/popup_menu/popup_menu_constants.h"
 #import "ios/chrome/common/ui/table_view/table_view_cells_constants.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
@@ -51,19 +54,13 @@
 #import "ios/testing/earl_grey/app_launch_configuration.h"
 #import "ios/testing/earl_grey/app_launch_manager.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
+#import "ios/web/public/test/element_selector.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
 #import "ui/base/l10n/l10n_util.h"
 
 using policy_test_utils::SetPolicy;
 
 namespace {
-
-// TODO(crbug.com/40124201): Add helpers as needed for:
-//    - STRING
-//    - LIST (and subtypes, e.g. int list, string list, etc)
-//    - DICTIONARY (and subtypes, e.g. int dictionary, string dictionary, etc)
-//    - Deleting a policy value
-//    - Setting multiple policies at once
 
 // Verifies that a bool type policy sets the pref properly.
 void VerifyBoolPolicy(const std::string& policy_key,
@@ -121,8 +118,30 @@ void VerifyManagedSettingItem(NSString* accessibilityID,
       assertWithMatcher:grey_notVisible()];
 }
 
+ElementSelector* VisibleElementSelector(NSString* element_id) {
+  NSString* selector =
+      [NSString stringWithFormat:
+                    @"(function() {"
+                     "  var element = document.getElementById('%@');"
+                     "  if (element == null) return false;"
+                     "  if (element.classList.contains('hidden')) return false;"
+                     "  return true;"
+                     "})()",
+                    element_id];
+  NSString* description =
+      [NSString stringWithFormat:@"Visible element with id: %@.", element_id];
+  return [ElementSelector selectorWithScript:selector
+                         selectorDescription:description];
+}
+
 NSString* const kDomain1 = @"domain1.com";
 NSString* const kDomain2 = @"domain2.com";
+constexpr char kEnrollmentToken[] = "fake-enrollment-token";
+
+// Path to the pony page.
+const char kTestPagePath[] = "/pony.html";
+// The text on the pony page.
+const char kTestPageText[] = "pony";
 
 }  // namespace
 
@@ -155,16 +174,6 @@ NSString* const kDomain2 = @"domain2.com";
   // "com.apple.configuration.managed" key.
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
   config.relaunch_policy = NoForceRelaunchAndResetState;
-
-  if ([self isRunningTest:@selector(testPopupMenuItemWithUserPolicy)] ||
-      [self isRunningTest:@selector(testManagementPageManagedWithUserPolicy)]) {
-    config.features_enabled.push_back(
-        policy::kUserPolicyForSigninAndNoSyncConsentLevel);
-  } else {
-    config.features_disabled.push_back(
-        policy::kUserPolicyForSigninAndNoSyncConsentLevel);
-  }
-
   return config;
 }
 
@@ -292,8 +301,7 @@ NSString* const kDomain2 = @"domain2.com";
 // Tests for the SavingBrowserHistoryDisabled policy.
 - (void)testSavingBrowserHistoryDisabled {
   GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
-  const GURL testURL = self.testServer->GetURL("/pony.html");
-  const std::string pageText = "pony";
+  const GURL testURL = self.testServer->GetURL(kTestPagePath);
 
   // Set history to a clean state and verify it is clean.
   if (![ChromeTestCase forceRestartAndWipe]) {
@@ -321,7 +329,7 @@ NSString* const kDomain2 = @"domain2.com";
 
   // Perform a navigation and make sure the history isn't changed.
   [ChromeEarlGrey loadURL:testURL];
-  [ChromeEarlGrey waitForWebStateContainingText:pageText];
+  [ChromeEarlGrey waitForWebStateContainingText:kTestPageText];
   GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 0,
                   @"History was unexpectedly non-empty");
 
@@ -333,7 +341,7 @@ NSString* const kDomain2 = @"domain2.com";
 
   // Perform a navigation and make sure history is being saved.
   [ChromeEarlGrey loadURL:testURL];
-  [ChromeEarlGrey waitForWebStateContainingText:pageText];
+  [ChromeEarlGrey waitForWebStateContainingText:kTestPageText];
   GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 1,
                   @"History had an unexpected entry count");
 }
@@ -348,8 +356,7 @@ NSString* const kDomain2 = @"domain2.com";
 // button is disabled when the pref kOfferTranslateEnabled is set to false.
 - (void)testTranslateEnabled {
   GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
-  const GURL testURL = self.testServer->GetURL("/pony.html");
-  const std::string pageText = "pony";
+  const GURL testURL = self.testServer->GetURL(kTestPagePath);
 
   // Set up a fake language detection observer.
   [TranslateAppInterface
@@ -374,9 +381,7 @@ NSString* const kDomain2 = @"domain2.com";
   // Make sure the Translate manual trigger button disabled.
   [ChromeEarlGreyUI openToolsMenu];
   id<GREYMatcher> toolsMenuMatcher =
-      [ChromeEarlGrey isNewOverflowMenuEnabled]
-          ? grey_accessibilityID(kPopupMenuToolsMenuActionListId)
-          : grey_accessibilityID(kPopupMenuToolsMenuTableViewId);
+      grey_accessibilityID(kPopupMenuToolsMenuActionListId);
   [[[EarlGrey selectElementWithMatcher:ToolsMenuTranslateButton()]
          usingSearchAction:grey_scrollInDirection(kGREYDirectionDown,
                                                   /*amount=*/200)
@@ -411,36 +416,6 @@ NSString* const kDomain2 = @"domain2.com";
                            @"block_popups_settings_view_controller");
 }
 
-// Tests that the feed is disappearing when the policy is set to false while it
-// is visible.
-- (void)testDisableContentSuggestions {
-  // Relaunch the app with Discover enabled, as it is required for this test.
-  AppLaunchConfiguration config = [self appConfigurationForTestCase];
-  config.relaunch_policy = ForceRelaunchByCleanShutdown;
-  config.features_disabled.push_back(kEnableFeedAblation);
-  [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
-
-  NSString* feedTitle = l10n_util::GetNSString(IDS_IOS_DISCOVER_FEED_TITLE);
-  [[[EarlGrey
-      selectElementWithMatcher:grey_allOf(grey_accessibilityLabel(feedTitle),
-                                          grey_sufficientlyVisible(), nil)]
-         usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 200)
-      onElementWithMatcher:grey_accessibilityID(kNTPCollectionViewIdentifier)]
-      assertWithMatcher:grey_sufficientlyVisible()];
-
-  SetPolicy(false, policy::key::kNTPContentSuggestionsEnabled);
-
-  [[EarlGrey
-      selectElementWithMatcher:grey_allOf(grey_accessibilityLabel(feedTitle),
-                                          grey_sufficientlyVisible(), nil)]
-      assertWithMatcher:grey_nil()];
-
-  // Open settings menu and check that it is disabled.
-  [self openSettingsMenu];
-  VerifyManagedSettingItem(kSettingsArticleSuggestionsCellId,
-                           kSettingsTableViewId);
-}
-
 - (void)testTranslateEnabledSettingsUI {
   // Disable TranslateEnabled policy.
   SetPolicy(false, policy::key::kTranslateEnabled);
@@ -471,20 +446,20 @@ NSString* const kDomain2 = @"domain2.com";
                                         IDS_IOS_MANAGEMENT_UI_DESC)];
 
   // Check the navigation.
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::OmniboxText(
-                                          kChromeUIManagementURL)]
-      assertWithMatcher:grey_notNil()];
+  [ChromeEarlGrey waitForWebStateVisibleURL:GURL(kChromeUIManagementURL)];
 }
 
 // Tests whether the managed item will be shown if UserPolicy is enabled and
 // the browser is signed in with a managed account.
-- (void)testPopupMenuItemWithUserPolicy {
+// TODO(crbug.com/435333773): Reenable this test.
+- (void)FLAKY_testPopupMenuItemWithUserPolicy {
   // Sign in with a managed account.
   NSString* managedAccountEmail = base::SysUTF8ToNSString(
       base::StrCat({"enterprise@", policy::SignatureProvider::kTestDomain1}));
   FakeSystemIdentity* fakeManagedIdentity =
       [FakeSystemIdentity identityWithEmail:managedAccountEmail];
-  [SigninEarlGrey signinWithFakeIdentity:fakeManagedIdentity];
+  [SigninEarlGrey
+      signinWithFakeManagedIdentityInPersonalProfile:fakeManagedIdentity];
 
   // Open the menu and click on the item.
   [ChromeEarlGreyUI openToolsMenu];
@@ -499,34 +474,7 @@ NSString* const kDomain2 = @"domain2.com";
 
   // Check the navigation without assert the content (which is done in another
   // test case).
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::OmniboxText(
-                                          kChromeUIManagementURL)]
-      assertWithMatcher:grey_notNil()];
-}
-
-// Tests whether the managed item won't be shown if the browser is signed in
-// with a managed account but UserPolicy is disabled.
-- (void)testPopupMenuItemWithManagedAccountButUserPolicyDisabled {
-  // Sign in with a managed account.
-  NSString* managedAccountEmail = base::SysUTF8ToNSString(
-      base::StrCat({"enterprise@", policy::SignatureProvider::kTestDomain1}));
-  FakeSystemIdentity* fakeManagedIdentity =
-      [FakeSystemIdentity identityWithEmail:managedAccountEmail];
-  [SigninEarlGrey signinWithFakeIdentity:fakeManagedIdentity];
-
-  // Open the menu and click on the item.
-  [ChromeEarlGreyUI openToolsMenu];
-
-  // Scroll to the bottom of the tools menu where the enterprise item is if
-  // displayed.
-  ScopedDisableTimerTracking disabler;
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::ToolsMenuView()]
-      performAction:grey_scrollToContentEdge(kGREYContentEdgeBottom)];
-
-  // Check that the enterprise item isn't there.
-  [[EarlGrey
-      selectElementWithMatcher:grey_accessibilityID(kTextMenuEnterpriseInfo)]
-      assertWithMatcher:grey_nil()];
+  [ChromeEarlGrey waitForWebStateVisibleURL:GURL(kChromeUIManagementURL)];
 }
 
 // Tests the chrome://management page when no machine level policy is set.
@@ -592,7 +540,8 @@ NSString* const kDomain2 = @"domain2.com";
       [@"enterprise@" stringByAppendingString:kDomain1];
   FakeSystemIdentity* fakeManagedIdentity =
       [FakeSystemIdentity identityWithEmail:managedAccountEmail];
-  [SigninEarlGrey signinWithFakeIdentity:fakeManagedIdentity];
+  [SigninEarlGrey
+      signinWithFakeManagedIdentityInPersonalProfile:fakeManagedIdentity];
 
   // Open the management page and check if the content is expected.
   [ChromeEarlGrey loadURL:GURL(kChromeUIManagementURL)];
@@ -600,6 +549,63 @@ NSString* const kDomain2 = @"domain2.com";
       waitForWebStateContainingText:
           l10n_util::GetStringFUTF8(IDS_MANAGEMENT_SUBTITLE_PROFILE_MANAGED_BY,
                                     base::SysNSStringToUTF16(kDomain1))];
+}
+
+// Tests the chrome://management page when reporting is disabled.
+- (void)testManagementPageManagedWithoutReporting {
+  // Open the management page.
+  [ChromeEarlGrey loadURL:GURL(kChromeUIManagementURL)];
+  [ChromeEarlGrey
+      waitForWebStateContainingText:l10n_util::GetStringUTF8(
+                                        IDS_MANAGEMENT_BROWSER_REPORTING)];
+
+  // Expect the profile reporting section to be invisible.
+  GREYAssertFalse(
+      [ChromeEarlGrey webStateContainsElement:VisibleElementSelector(
+                                                  @"profile-reporting-info")],
+      @"Profile reporting section is visible.");
+}
+
+// Tests the chrome://management page when browser reporting is enabled.
+- (void)testManagementPageManagedWithBrowserReporting {
+  // Set up profile reporting.
+  SetPolicy(true, policy::key::kCloudReportingEnabled);
+
+  // Open the management page and check if the content is expected.
+  [ChromeEarlGrey loadURL:GURL(kChromeUIManagementURL)];
+  [ChromeEarlGrey waitForWebStateContainingText:
+                      l10n_util::GetStringUTF8(
+                          IDS_MANAGEMENT_BROWSER_REPORTING_EXPLANATION)];
+}
+
+// Tests the chrome://management page when profile reporting is enabled.
+- (void)testManagementPageManagedWithProfileReporting {
+  // Set up profile reporting.
+  SetPolicy(true, policy::key::kCloudProfileReportingEnabled);
+
+  // Open the management page and check if the content is expected.
+  [ChromeEarlGrey loadURL:GURL(kChromeUIManagementURL)];
+  [ChromeEarlGrey waitForWebStateContainingText:
+                      l10n_util::GetStringUTF8(
+                          IDS_MANAGEMENT_PROFILE_REPORTING_EXPLANATION)];
+}
+
+// Tests the chrome://management page when browser reporting is enabled.
+- (void)testManagementPageManagedWithBrowserAndProfileReporting {
+  // Set up profile reporting.
+  SetPolicy(true, policy::key::kCloudReportingEnabled);
+
+  // Open the management page and check if the content is expected.
+  [ChromeEarlGrey loadURL:GURL(kChromeUIManagementURL)];
+  [ChromeEarlGrey waitForWebStateContainingText:
+                      l10n_util::GetStringUTF8(
+                          IDS_MANAGEMENT_BROWSER_REPORTING_EXPLANATION)];
+
+  // If both are enabled, only show the browser reporting section.
+  GREYAssertFalse(
+      [ChromeEarlGrey webStateContainsElement:VisibleElementSelector(
+                                                  @"profile-reporting-info")],
+      @"Profile reporting section is visible.");
 }
 
 // Tests the chrome://management page when there are machine level policies and
@@ -622,8 +628,6 @@ NSString* const kDomain2 = @"domain2.com";
   config.additional_args.push_back(
       base::StrCat({"--", policy::switches::kDeviceManagementUrl, "=",
                     _server->GetServiceURL().spec()}));
-  config.features_enabled.push_back(
-      policy::kUserPolicyForSigninOrSyncConsentLevel);
   [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
 
   // Set CBCM policies.
@@ -634,7 +638,8 @@ NSString* const kDomain2 = @"domain2.com";
       [@"enterprise@" stringByAppendingString:kDomain2];
   FakeSystemIdentity* fakeManagedIdentity =
       [FakeSystemIdentity identityWithEmail:managedAccountEmail];
-  [SigninEarlGrey signinWithFakeIdentity:fakeManagedIdentity];
+  [SigninEarlGrey
+      signinWithFakeManagedIdentityInPersonalProfile:fakeManagedIdentity];
 
   // Open the management page and check if the content is expected.
   [ChromeEarlGrey loadURL:GURL(kChromeUIManagementURL)];
@@ -666,8 +671,6 @@ NSString* const kDomain2 = @"domain2.com";
   config.additional_args.push_back(
       base::StrCat({"--", policy::switches::kDeviceManagementUrl, "=",
                     _server->GetServiceURL().spec()}));
-  config.features_enabled.push_back(
-      policy::kUserPolicyForSigninOrSyncConsentLevel);
   [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
 
   // Set CBCM policies.
@@ -678,7 +681,8 @@ NSString* const kDomain2 = @"domain2.com";
       [@"enterprise@" stringByAppendingString:kDomain1];
   FakeSystemIdentity* fakeManagedIdentity =
       [FakeSystemIdentity identityWithEmail:managedAccountEmail];
-  [SigninEarlGrey signinWithFakeIdentity:fakeManagedIdentity];
+  [SigninEarlGrey
+      signinWithFakeManagedIdentityInPersonalProfile:fakeManagedIdentity];
 
   // Open the management page and check if the content is expected.
   [ChromeEarlGrey loadURL:GURL(kChromeUIManagementURL)];
@@ -687,6 +691,50 @@ NSString* const kDomain2 = @"domain2.com";
           l10n_util::GetStringFUTF8(
               IDS_MANAGEMENT_SUBTITLE_BROWSER_AND_PROFILE_SAME_MANAGED_BY,
               base::SysNSStringToUTF16(kDomain1))];
+}
+
+// Tests the chrome://management page when the security event connector is
+// enabled.
+- (void)testManagementPageManagedSecurityEventConnector {
+  _server =
+      enterprise_connectors::test::CreatePolicyTestServerForSecurityEvents();
+  CHECK(_server);
+  CHECK(_server->Start());
+
+  AppLaunchConfiguration config;
+
+  config.additional_args.push_back(
+      base::StrCat({"--", switches::kEnableChromeBrowserCloudManagement}));
+  config.additional_args.push_back(base::StrCat(
+      {"-", base::SysNSStringToUTF8(kPolicyLoaderIOSConfigurationKey)}));
+  config.additional_args.push_back(
+      base::StrCat({"<dict><key>", policy::key::kCloudManagementEnrollmentToken,
+                    "</key><string>", kEnrollmentToken, "</string></dict>"}));
+  config.additional_args.push_back(
+      base::StrCat({"--", policy::switches::kDeviceManagementUrl, "=",
+                    _server->GetServiceURL().spec()}));
+
+  [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
+
+  [ChromeEarlGrey loadURL:GURL(kChromeUIManagementURL)];
+
+  // Check that the management domain is part of the connectors disclaimer.
+  [ChromeEarlGrey
+      waitForWebStateContainingText:
+          l10n_util::GetStringFUTF8(
+              IDS_MANAGEMENT_THREAT_PROTECTION_DESCRIPTION_BY, u"example.com")];
+
+  // Validate that the Connectors section is visible.
+  GREYAssertTrue(
+      [ChromeEarlGrey
+          webStateContainsElement:VisibleElementSelector(@"connectors-info")],
+      @"Connectors section is not visible.");
+
+  // Validate that the security event section is visible.
+  GREYAssertTrue(
+      [ChromeEarlGrey webStateContainsElement:VisibleElementSelector(
+                                                  @"security-event-section")],
+      @"Enterprise Security event section not shown.");
 }
 
 // Tests that when the BrowserSignin policy is updated while the app is not
@@ -764,7 +812,7 @@ NSString* const kDomain2 = @"domain2.com";
   [SigninEarlGrey signinWithFakeIdentity:fakeIdentity];
 
   // Set restrictions.
-  base::Value::List restrictions;
+  base::ListValue restrictions;
   restrictions.Append("restricted");
   SetPolicy(base::Value(std::move(restrictions)),
             policy::key::kRestrictAccountsToPatterns);
@@ -809,9 +857,9 @@ NSString* const kDomain2 = @"domain2.com";
 }
 
 // Tests enterprise mode in the Privacy Safe Browsing settings as if the
-// enterprise selected Enhanced Protection as the choice of protection.
-- (void)testEnhancedSafeBrowsing {
-  SetPolicy(2, policy::key::kSafeBrowsingProtectionLevel);
+// enterprise selected No Protection as the choice of protection.
+- (void)testEnterpriseBubbleInEnhancedSafeBrowsingPage {
+  SetPolicy(0, policy::key::kSafeBrowsingProtectionLevel);
   [ChromeEarlGreyUI openSettingsMenu];
   [ChromeEarlGreyUI
       tapSettingsMenuButton:chrome_test_util::SettingsMenuPrivacyButton()];
@@ -821,12 +869,12 @@ NSString* const kDomain2 = @"domain2.com";
 
   // Tap the info button on row. Accessibility point has been changed in this
   // TableViewInfoButtonItem to be on the center of the row instead of on the
-  // "i" button. To tap the "i" button, we select the info button as the matcher
-  // instead of the row.
+  // "i" button. To tap the "i" button, we select the info button as the
+  // matcher instead of the row.
   [[EarlGrey
       selectElementWithMatcher:
           grey_allOf(grey_ancestor(grey_accessibilityID(
-                         kSettingsSafeBrowsingStandardProtectionCellId)),
+                         kSettingsSafeBrowsingEnhancedProtectionCellId)),
                      grey_accessibilityID(kTableViewCellInfoButtonViewId),
                      grey_sufficientlyVisible(), nil)]
       performAction:grey_tap()];
@@ -839,13 +887,58 @@ NSString* const kDomain2 = @"domain2.com";
   // Tap outside of the bubble.
   [[EarlGrey
       selectElementWithMatcher:
-          grey_accessibilityID(kSettingsSafeBrowsingStandardProtectionCellId)]
+          grey_accessibilityID(kSettingsSafeBrowsingEnhancedProtectionCellId)]
       performAction:grey_tap()];
 
   // Check if the contextual bubble is hidden.
   [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
                                           kEnterpriseInfoBubbleViewId)]
       assertWithMatcher:grey_notVisible()];
+}
+
+// Tests print option is visible in share menu if PrintingEnabled is set to true
+// (default) and not visible when PrintingEnabled policy is set to false
+// (disabled).
+- (void)testPrintingDisabledInShare {
+  GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
+  const GURL testURL = self.testServer->GetURL(kTestPagePath);
+
+  // Set and verify that PrintingEnabled pref is set to false correctly.
+  SetPolicy(true, policy::key::kPrintingEnabled);
+  GREYAssertTrue([ChromeEarlGrey userBooleanPref:prefs::kPrintingEnabled],
+                 @"PrintingEnabled preference was unexpectedly false");
+  [ChromeEarlGrey loadURL:testURL];
+  [ChromeEarlGrey waitForPageToFinishLoading];
+
+  // Open the share menu and tap the "more" button to check for the "print"
+  // option if we are on iOS 26. Other iOS version does not require tapping the
+  // "more" button to see the "print" option.
+  [ChromeEarlGreyUI openShareMenu];
+  [ChromeEarlGrey verifyActivitySheetVisible];
+  XCUIApplication* app = [[XCUIApplication alloc] init];
+  [ChromeEarlGrey tapMoreOptionButtonInActivitySheet];
+
+  // Check that "print" option exist.
+  XCUIElementQuery* print = [[app staticTexts] matchingIdentifier:@"Print"];
+  GREYAssertTrue(print.count == 1,
+                 @"'Print' option should have been on the share menu");
+  [ChromeTestCase removeAnyOpenMenusAndInfoBars];
+  [ChromeEarlGrey verifyActivitySheetNotVisible];
+
+  // Set and verify that PrintingEnabled pref is set to false correctly.
+  SetPolicy(false, policy::key::kPrintingEnabled);
+  GREYAssertFalse([ChromeEarlGrey userBooleanPref:prefs::kPrintingEnabled],
+                  @"PrintingEnabled preference was unexpectedly true");
+
+  [ChromeEarlGreyUI openShareMenu];
+  [ChromeEarlGrey verifyActivitySheetVisible];
+
+  [ChromeEarlGrey tapMoreOptionButtonInActivitySheet];
+
+  // Check that "print" option does not exist.
+  print = [[app staticTexts] matchingIdentifier:@"Print"];
+  GREYAssertTrue(print.count == 0,
+                 @"'Print' option should not have been on the share menu");
 }
 
 @end

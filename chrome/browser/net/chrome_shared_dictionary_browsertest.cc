@@ -10,6 +10,8 @@
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
 #include "base/run_loop.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_view_util.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
@@ -203,13 +205,6 @@ std::string FetchUrlWithNoCorsModeScript(const GURL& url) {
 class ChromeSharedDictionaryBrowserTest : public InProcessBrowserTest {
  public:
   ChromeSharedDictionaryBrowserTest() {
-    scoped_feature_list_.InitWithFeatures(
-        /*enabled_features=*/
-        {network::features::kCompressionDictionaryTransportBackend,
-         network::features::kCompressionDictionaryTransport,
-         network::features::kSharedZstd},
-        /*disabled_features=*/{});
-
     embedded_test_server()->RegisterRequestHandler(
         base::BindRepeating(&ChromeSharedDictionaryBrowserTest::RequestHandler,
                             base::Unretained(this)));
@@ -397,7 +392,6 @@ class ChromeSharedDictionaryBrowserTest : public InProcessBrowserTest {
     return nullptr;
   }
   std::unique_ptr<net::EmbeddedTestServer> cross_origin_server_;
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_F(ChromeSharedDictionaryBrowserTest, BlockWriting) {
@@ -759,31 +753,18 @@ class SharedDictionaryDevToolsBrowserTest
     : public InProcessBrowserTest,
       public content::TestDevToolsProtocolClient {
  public:
-  explicit SharedDictionaryDevToolsBrowserTest(
-      bool enable_feature = true,
-      bool enable_navigation_feature = true) {
+  explicit SharedDictionaryDevToolsBrowserTest(bool enable_feature = true) {
     if (enable_feature) {
-      if (enable_navigation_feature) {
-        scoped_feature_list_.InitWithFeatures(
-            /*enabled_features=*/
-            {network::features::kCompressionDictionaryTransportBackend,
-             network::features::kCompressionDictionaryTransport,
-             network::features::kSharedDictionaryRegisterNavigationRequests},
-            /*disabled_features=*/
-            {});
-      } else {
-        scoped_feature_list_.InitWithFeatures(
-            /*enabled_features=*/
-            {network::features::kCompressionDictionaryTransportBackend,
-             network::features::kCompressionDictionaryTransport},
-            /*disabled_features=*/
-            {network::features::kSharedDictionaryRegisterNavigationRequests});
-      }
+      scoped_feature_list_.InitWithFeatures(
+          /*enabled_features=*/
+          {network::features::kCompressionDictionaryTransport,
+           network::features::kCompressionDictionaryTTL},
+          /*disabled_features=*/
+          {});
     } else {
       scoped_feature_list_.InitWithFeatures(
           /*enabled_features=*/
-          {network::features::kCompressionDictionaryTransportBackend,
-           network::features::kSharedDictionaryRegisterNavigationRequests},
+          {},
           /*disabled_features=*/
           {network::features::kCompressionDictionaryTransport});
     }
@@ -821,14 +802,14 @@ class SharedDictionaryDevToolsBrowserTest
     SendCommandSync("Network.enable");
     SendCommandSync("Audits.enable");
   }
-  base::Value::Dict WaitForSharedDictionaryIssueAdded(
+  base::DictValue WaitForSharedDictionaryIssueAdded(
       const std::string& expected_error_type) {
-    auto matcher = [](const base::Value::Dict& params) {
+    auto matcher = [](const base::DictValue& params) {
       const std::string* maybe_issue_code =
           params.FindStringByDottedPath("issue.code");
       return maybe_issue_code && *maybe_issue_code == "SharedDictionaryIssue";
     };
-    base::Value::Dict notification = WaitForMatchingNotification(
+    base::DictValue notification = WaitForMatchingNotification(
         "Audits.issueAdded", base::BindRepeating(matcher));
     EXPECT_EQ(*notification.FindStringByDottedPath("issue.code"),
               "SharedDictionaryIssue");
@@ -896,37 +877,6 @@ class DevToolsSharedDictionaryFeatureDisabledBrowserTest
       : SharedDictionaryDevToolsBrowserTest(/*enable_feature=*/false) {}
   ~DevToolsSharedDictionaryFeatureDisabledBrowserTest() override = default;
 };
-
-class SharedDictionaryNavigationFeatureDisabledDevToolsBrowserTest
-    : public SharedDictionaryDevToolsBrowserTest {
- public:
-  SharedDictionaryNavigationFeatureDisabledDevToolsBrowserTest()
-      : SharedDictionaryDevToolsBrowserTest(
-            /*enable_feature=*/true,
-            /*enable_navigation_feature=*/false) {}
-  ~SharedDictionaryNavigationFeatureDisabledDevToolsBrowserTest() override =
-      default;
-};
-
-IN_PROC_BROWSER_TEST_F(SharedDictionaryDevToolsBrowserTest,
-                       UseErrorCrossOriginNoCorsRequest) {
-  const std::string kHostName = "www.example.com";
-  const std::string kCrossOriginHostName = "other.example.com";
-  embedded_https_test_server().SetCertHostnames(
-      {kHostName, kCrossOriginHostName});
-  ASSERT_TRUE(embedded_https_test_server().Start());
-  NavigateAndEnableAudits(embedded_https_test_server().GetURL(
-      kHostName, "/shared_dictionary/blank.html"));
-  content::RenderFrameHost* rfh = GetPrimaryMainFrame();
-  EXPECT_TRUE(
-      ExecJs(rfh, FetchUrlScript(embedded_https_test_server().GetURL(
-                      kCrossOriginHostName, "/shared_dictionary/test.dict"))));
-  WaitUntilDictionaryRegistered();
-  EXPECT_TRUE(ExecJs(
-      rfh, FetchUrlWithNoCorsModeScript(embedded_https_test_server().GetURL(
-               kCrossOriginHostName, "/shared_dictionary/path/target"))));
-  WaitForSharedDictionaryIssueAdded("UseErrorCrossOriginNoCorsRequest");
-}
 
 // Can't cause the dictionary load failure by deletaing the disk cache directory
 // on Windows.
@@ -1076,18 +1026,6 @@ IN_PROC_BROWSER_TEST_F(SharedDictionaryDevToolsBrowserTest,
   RunCustomHeaderTest("WriteErrorInvalidStructuredHeader", "match=\"");
 }
 
-IN_PROC_BROWSER_TEST_F(
-    SharedDictionaryNavigationFeatureDisabledDevToolsBrowserTest,
-    WriteErrorNavigationRequest) {
-  ASSERT_TRUE(embedded_test_server()->Start());
-  NavigateAndEnableAudits(
-      embedded_test_server()->GetURL("/shared_dictionary/blank.html"));
-  EXPECT_TRUE(NavigateToURL(
-      browser()->tab_strip_model()->GetActiveWebContents(),
-      embedded_test_server()->GetURL("/shared_dictionary/test_dict.html")));
-  WaitForSharedDictionaryIssueAdded("WriteErrorNavigationRequest");
-}
-
 IN_PROC_BROWSER_TEST_F(SharedDictionaryDevToolsBrowserTest,
                        WriteErrorNoMatchField) {
   RunCustomHeaderTest("WriteErrorNoMatchField", "id=\"dict_id\"");
@@ -1132,6 +1070,17 @@ IN_PROC_BROWSER_TEST_F(SharedDictionaryDevToolsBrowserTest,
                        WriteErrorNonTokenTypeField) {
   RunCustomHeaderTest("WriteErrorNonTokenTypeField",
                       "match=\"/test/*\", type=\"raw\"");
+}
+
+IN_PROC_BROWSER_TEST_F(SharedDictionaryDevToolsBrowserTest,
+                       WriteErrorNonIntegerTTLField) {
+  RunCustomHeaderTest("WriteErrorNonIntegerTTLField",
+                      "match=\"/test/*\", ttl=token");
+}
+
+IN_PROC_BROWSER_TEST_F(SharedDictionaryDevToolsBrowserTest,
+                       WriteErrorInvalidTTLField) {
+  RunCustomHeaderTest("WriteErrorInvalidTTLField", "match=\"/test/*\", ttl=0");
 }
 
 IN_PROC_BROWSER_TEST_F(SharedDictionaryDevToolsBrowserTest,

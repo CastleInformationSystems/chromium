@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_paths.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/public/cpp/personalization_app/time_of_day_test_utils.h"
@@ -67,7 +68,9 @@
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/metrics_hashes.h"
+#include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/current_thread.h"
 #include "base/task/task_observer.h"
@@ -77,6 +80,7 @@
 #include "base/test/mock_callback.h"
 #include "base/test/repeating_test_future.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/scoped_path_override.h"
 #include "base/test/simple_test_clock.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "base/test/task_environment.h"
@@ -85,7 +89,10 @@
 #include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
 #include "base/time/time_override.h"
-#include "chromeos/ash/components/geolocation/simple_geolocation_provider.h"
+#include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
+#include "chromeos/ash/components/geolocation/location_fetcher.h"
+#include "chromeos/ash/components/geolocation/system_location_provider.h"
+#include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #include "chromeos/ash/components/system/statistics_provider.h"
 #include "chromeos/constants/chromeos_features.h"
@@ -104,7 +111,6 @@
 #include "ui/aura/window.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_tree_owner.h"
-#include "ui/compositor/scoped_animation_duration_scale_mode.h"
 #include "ui/compositor/test/layer_animator_test_controller.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
@@ -114,6 +120,7 @@
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
 #include "ui/gfx/image/image_unittest_util.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 
@@ -216,8 +223,8 @@ int ChildCountForContainer(int container_id) {
 // Steps a layer animation until it is completed. Animations must be enabled.
 void RunAnimationForLayer(ui::Layer* layer) {
   // Animations must be enabled for stepping to work.
-  ASSERT_NE(ui::ScopedAnimationDurationScaleMode::duration_multiplier(),
-            ui::ScopedAnimationDurationScaleMode::ZERO_DURATION);
+  ASSERT_NE(gfx::ScopedAnimationDurationScaleMode::duration_multiplier(),
+            gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION);
 
   ui::LayerAnimatorTestController controller(layer->GetAnimator());
   // Multiple steps are required to complete complex animations.
@@ -254,30 +261,31 @@ bool WriteJPEGFile(const base::FilePath& path,
 }
 
 // Returns custom wallpaper path. Creates the directory if it doesn't exist.
-base::FilePath GetCustomWallpaperPath(const char* sub_dir,
+base::FilePath GetCustomWallpaperPath(const WallpaperControllerImpl& controller,
+                                      const char* sub_dir,
                                       const std::string& wallpaper_files_id,
                                       const std::string& file_name) {
   base::ScopedAllowBlockingForTesting allow_blocking;
   base::FilePath wallpaper_path =
-      WallpaperControllerImpl::GetCustomWallpaperPath(
-          sub_dir, wallpaper_files_id, file_name);
+      controller.GetCustomWallpaperPath(sub_dir, wallpaper_files_id, file_name);
   if (!base::DirectoryExists(wallpaper_path.DirName()))
     base::CreateDirectory(wallpaper_path.DirName());
 
   return wallpaper_path;
 }
 
-void WaitUntilCustomWallpapersDeleted(const AccountId& account_id) {
+void WaitUntilCustomWallpapersDeleted(const WallpaperControllerImpl& controller,
+                                      const AccountId& account_id) {
   const std::string wallpaper_file_id = GetDummyFileId(account_id);
 
   base::FilePath small_wallpaper_dir =
-      WallpaperControllerImpl::GetCustomWallpaperDir(kSmallWallpaperSubDir)
+      controller.GetCustomWallpaperDir(kSmallWallpaperSubDir)
           .Append(wallpaper_file_id);
   base::FilePath large_wallpaper_dir =
-      WallpaperControllerImpl::GetCustomWallpaperDir(kLargeWallpaperSubDir)
+      controller.GetCustomWallpaperDir(kLargeWallpaperSubDir)
           .Append(wallpaper_file_id);
   base::FilePath original_wallpaper_dir =
-      WallpaperControllerImpl::GetCustomWallpaperDir(kOriginalWallpaperSubDir)
+      controller.GetCustomWallpaperDir(kOriginalWallpaperSubDir)
           .Append(wallpaper_file_id);
 
   while (base::PathExists(small_wallpaper_dir) ||
@@ -550,9 +558,9 @@ void InitTimeOfDayFeatureList(
       enabled_features = personalization_app::GetTimeOfDayFeatures();
       break;
   }
-  enabled_features.push_back(features::kSeaPen);
   enabled_features.push_back(features::kFeatureManagementSeaPen);
   enabled_features.push_back(features::kSeaPenDemoMode);
+  enabled_features.push_back(features::kDemoModeWallpaperUpdate);
   scoped_feature_list.InitWithFeatures(enabled_features, disabled_features);
 }
 
@@ -579,6 +587,9 @@ class WallpaperControllerTestBase : public NoSessionAshTestBase {
     WallpaperControllerImpl::SetWallpaperImageDownloaderForTesting(
         std::make_unique<TestWallpaperImageDownloader>());
 
+    // Isolate user data dir for each test.
+    user_data_dir_path_override_.emplace(ash::DIR_USER_DATA);
+
     NoSessionAshTestBase::SetUp();
 
     SeaPenWallpaperManager::GetInstance()->SetSessionDelegateForTesting(
@@ -586,12 +597,6 @@ class WallpaperControllerTestBase : public NoSessionAshTestBase {
     controller_ = Shell::Get()->wallpaper_controller();
     controller_->set_wallpaper_reload_no_delay_for_test();
 
-    ASSERT_TRUE(user_data_dir_.CreateUniqueTempDir());
-    ASSERT_TRUE(online_wallpaper_dir_.CreateUniqueTempDir());
-    ASSERT_TRUE(custom_wallpaper_dir_.CreateUniqueTempDir());
-    base::FilePath policy_wallpaper;
-    controller_->Init(user_data_dir_.GetPath(), online_wallpaper_dir_.GetPath(),
-                      custom_wallpaper_dir_.GetPath(), policy_wallpaper);
     client_.ResetCounts();
     controller_->SetClient(&client_);
     std::unique_ptr<TestWallpaperDriveFsDelegate> drivefs_delegate =
@@ -602,6 +607,13 @@ class WallpaperControllerTestBase : public NoSessionAshTestBase {
     client_.set_fake_files_id_for_account_id(kAccountId2, kWallpaperFilesId2);
 
     CreateDefaultWallpapers();
+  }
+
+  void TearDown() override {
+    drivefs_delegate_ = nullptr;
+    controller_ = nullptr;
+    pref_manager_ = nullptr;
+    NoSessionAshTestBase::TearDown();
   }
 
   WallpaperView* wallpaper_view() {
@@ -685,9 +697,9 @@ class WallpaperControllerTestBase : public NoSessionAshTestBase {
 
     std::string file_name = GetDummyFileName(account_id);
     base::FilePath small_wallpaper_path = GetCustomWallpaperPath(
-        kSmallWallpaperSubDir, wallpaper_files_id, file_name);
+        *controller_, kSmallWallpaperSubDir, wallpaper_files_id, file_name);
     base::FilePath large_wallpaper_path = GetCustomWallpaperPath(
-        kLargeWallpaperSubDir, wallpaper_files_id, file_name);
+        *controller_, kLargeWallpaperSubDir, wallpaper_files_id, file_name);
 
     // Saves the small/large resolution wallpapers to small/large custom
     // wallpaper paths.
@@ -858,7 +870,6 @@ class WallpaperControllerTestBase : public NoSessionAshTestBase {
   void CacheOnlineWallpaper(std::string path) {
     // Set an Online Wallpaper from Data, so syncing in doesn't need to download
     // an Online Wallpaper.
-    SimulateUserLogin(kAccountId1);
     ClearWallpaperCount();
     controller_->SetOnlineWallpaper(
         OnlineWallpaperParams(
@@ -939,22 +950,30 @@ class WallpaperControllerTestBase : public NoSessionAshTestBase {
     return base::Time();
   }
 
-  raw_ptr<WallpaperControllerImpl, DanglingUntriaged> controller_;
-  raw_ptr<WallpaperPrefManager, DanglingUntriaged> pref_manager_ =
-      nullptr;  // owned by controller
+  raw_ptr<WallpaperControllerImpl> controller_;
+  raw_ptr<WallpaperPrefManager> pref_manager_ = nullptr;  // owned by controller
 
-  base::ScopedTempDir user_data_dir_;
-  base::ScopedTempDir online_wallpaper_dir_;
-  base::ScopedTempDir custom_wallpaper_dir_;
+  base::FilePath GetUserDataDir() {
+    return base::PathService::CheckedGet(ash::DIR_USER_DATA);
+  }
+  base::FilePath GetOnlineWallpaperDir() {
+    return base::PathService::CheckedGet(ash::DIR_WALLPAPERS);
+  }
+  base::FilePath GetCustomWallpaperDir() {
+    return base::PathService::CheckedGet(ash::DIR_CUSTOM_WALLPAPERS);
+  }
+  std::optional<base::ScopedPathOverride> user_data_dir_path_override_;
   base::ScopedTempDir default_wallpaper_dir_;
   base::ScopedTempDir customization_wallpaper_dir_;
   base::HistogramTester histogram_tester_;
 
   TestWallpaperControllerClient client_;
-  raw_ptr<TestWallpaperDriveFsDelegate, DanglingUntriaged> drivefs_delegate_;
+  raw_ptr<TestWallpaperDriveFsDelegate> drivefs_delegate_;
 
   const AccountId kChildAccountId =
       AccountId::FromUserEmailGaiaId(kChildEmail, GaiaId("child_gaia_id"));
+
+  ScopedStubInstallAttributes scoped_stub_install_attributes_;
 
  private:
   InProcessDataDecoder decoder_;
@@ -1029,7 +1048,9 @@ class WallpaperControllerAutoScheduleTest : public WallpaperControllerTest,
             base::MakeRefCounted<TestGeolocationUrlLoaderFactory>();
     geolocation_url_loader_factory->SetValidPosition(
         kSanJoseGeoposition.latitude, kSanJoseGeoposition.longitude, Now());
-    SimpleGeolocationProvider::GetInstance()
+    SystemLocationProvider::GetInstance()
+        ->GetLocationProviderForTesting()
+        ->GetLocationFetcherForTesting()
         ->SetSharedUrlLoaderFactoryForTesting(
             std::move(geolocation_url_loader_factory));
 
@@ -1098,8 +1119,6 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST_P(WallpaperControllerTest, Client) {
   SimulateUserLogin(kAccountId1);
-  base::FilePath empty_path;
-  controller_->Init(empty_path, empty_path, empty_path, empty_path);
 
   EXPECT_EQ(0u, client_.open_count());
   controller_->OpenWallpaperPickerIfAllowed();
@@ -1137,8 +1156,8 @@ TEST_P(WallpaperControllerTest, SwitchWallpapersWhenNewWallpaperAnimationEnds) {
   SimulateUserLogin(kAccountId1);
 
   // We cannot short-circuit animations for this test.
-  ui::ScopedAnimationDurationScaleMode test_duration_mode(
-      ui::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+  gfx::ScopedAnimationDurationScaleMode test_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
 
   // Create the wallpaper and its view.
   WallpaperControllerImpl* controller = Shell::Get()->wallpaper_controller();
@@ -1162,8 +1181,8 @@ TEST_P(WallpaperControllerTest, WallpaperMovementDuringUnlock) {
   SimulateUserLogin(kAccountId1);
 
   // We cannot short-circuit animations for this test.
-  ui::ScopedAnimationDurationScaleMode test_duration_mode(
-      ui::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+  gfx::ScopedAnimationDurationScaleMode test_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
 
   // Reset wallpaper state, see ControllerOwnership above.
   WallpaperControllerImpl* controller = Shell::Get()->wallpaper_controller();
@@ -1179,8 +1198,6 @@ TEST_P(WallpaperControllerTest, WallpaperMovementDuringUnlock) {
   // that will animate in on top of the old one.
   controller->CreateEmptyWallpaperForTesting();
 
-  const bool forest_enabled = features::IsForestFeatureEnabled();
-
   // In this state we have a wallpaper views stored in
   // LockScreenWallpaperContainer.
   WallpaperWidgetController* widget_controller =
@@ -1190,13 +1207,9 @@ TEST_P(WallpaperControllerTest, WallpaperMovementDuringUnlock) {
   EXPECT_TRUE(widget_controller->IsAnimating());
   EXPECT_EQ(0, ChildCountForContainer(kWallpaperId));
   EXPECT_EQ(1, ChildCountForContainer(kLockScreenWallpaperId));
-  if (forest_enabled) {
-    // There must be four layers: shield, underlay, original and old layers.
-    ASSERT_EQ(4u, wallpaper_view()->layer()->parent()->children().size());
-  } else {
-    // There must be three layers: shield, original and old layers.
-    ASSERT_EQ(3u, wallpaper_view()->layer()->parent()->children().size());
-  }
+
+  // There must be four layers: shield, underlay, original and old layers.
+  ASSERT_EQ(4u, wallpaper_view()->layer()->parent()->children().size());
 
   // Before the wallpaper's animation completes, user unlocks the screen, which
   // moves the wallpaper to the back.
@@ -1204,25 +1217,18 @@ TEST_P(WallpaperControllerTest, WallpaperMovementDuringUnlock) {
 
   // Ensure that widget has moved.
   EXPECT_EQ(1, ChildCountForContainer(kWallpaperId));
+
   // The shield layer is gone during an active session.
-  if (forest_enabled) {
-    ASSERT_EQ(3u, wallpaper_view()->layer()->parent()->children().size());
-  } else {
-    ASSERT_EQ(2u, wallpaper_view()->layer()->parent()->children().size());
-  }
+  ASSERT_EQ(3u, wallpaper_view()->layer()->parent()->children().size());
   EXPECT_EQ(0, ChildCountForContainer(kLockScreenWallpaperId));
 
   // Finish the new wallpaper animation.
   RunDesktopControllerAnimation();
 
   EXPECT_EQ(1, ChildCountForContainer(kWallpaperId));
-  if (forest_enabled) {
-    // Now there is one wallpaper and two layers: underlay and original.
-    ASSERT_EQ(2u, wallpaper_view()->layer()->parent()->children().size());
-  } else {
-    // Now there is one wallpaper and the original layer.
-    ASSERT_EQ(1u, wallpaper_view()->layer()->parent()->children().size());
-  }
+
+  // Now there is one wallpaper and two layers: underlay and original.
+  ASSERT_EQ(2u, wallpaper_view()->layer()->parent()->children().size());
   EXPECT_EQ(0, ChildCountForContainer(kLockScreenWallpaperId));
 }
 
@@ -1232,8 +1238,8 @@ TEST_P(WallpaperControllerTest, ChangeWallpaperQuick) {
   SimulateUserLogin(kAccountId1);
 
   // We cannot short-circuit animations for this test.
-  ui::ScopedAnimationDurationScaleMode test_duration_mode(
-      ui::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+  gfx::ScopedAnimationDurationScaleMode test_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
 
   // Reset wallpaper state, see ControllerOwnership above.
   WallpaperControllerImpl* controller = Shell::Get()->wallpaper_controller();
@@ -1296,8 +1302,8 @@ TEST_P(WallpaperControllerTest, DontScaleWallpaperWithCenterLayout) {
   SimulateUserLogin(kAccountId1);
 
   // We cannot short-circuit animations for this test.
-  ui::ScopedAnimationDurationScaleMode test_duration_mode(
-      ui::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+  gfx::ScopedAnimationDurationScaleMode test_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
 
   const gfx::Size high_resolution(3600, 2400);
   const gfx::Size low_resolution(360, 240);
@@ -1603,6 +1609,8 @@ TEST_P(WallpaperControllerTest,
   // the on-screen wallpaper doesn't change since |kUser1| is not active, but
   // wallpaper info is updated properly.
   SimulateUserLogin(kAccountId2);
+  RunAllTasksUntilIdle();
+
   ClearWallpaperCount();
   const OnlineWallpaperParams& new_params = OnlineWallpaperParams(
       kAccountId1,
@@ -1668,8 +1676,8 @@ TEST_P(WallpaperControllerTest, SetOnlineWallpaper) {
   // an explicit event, but the production code does not need this and it's not
   // worthwhile to add something to the API just for tests.
   RunAllTasksUntilIdle();
-  EXPECT_TRUE(base::PathExists(online_wallpaper_dir_.GetPath().Append(
-      GURL(kDummyUrl).ExtractFileName())));
+  EXPECT_TRUE(base::PathExists(
+      GetOnlineWallpaperDir().Append(GURL(kDummyUrl).ExtractFileName())));
 }
 
 TEST_P(WallpaperControllerTest,
@@ -1736,10 +1744,13 @@ TEST_P(WallpaperControllerTest, SetTimeOfDayWallpaper) {
   ClearWallpaperCount();
   controller_->SetTimeOfDayWallpaper(
       kAccountId1,
-      base::BindLambdaForTesting([quit = run_loop.QuitClosure()](bool success) {
-        EXPECT_TRUE(success);
-        std::move(quit).Run();
-      }));
+      base::BindLambdaForTesting(
+          [quit = run_loop.QuitClosure()](uint64_t unit_id, bool success) {
+            EXPECT_EQ(unit_id,
+                      wallpaper_constants::kDefaultTimeOfDayWallpaperUnitId);
+            EXPECT_TRUE(success);
+            std::move(quit).Run();
+          }));
   run_loop.Run();
   EXPECT_EQ(1, GetWallpaperCount());
   EXPECT_EQ(controller_->GetWallpaperType(), WallpaperType::kOnline);
@@ -1758,7 +1769,7 @@ TEST_P(WallpaperControllerTest, SetTimeOfDayWallpaper) {
   // an explicit event, but the production code does not need this and it's not
   // worthwhile to add something to the API just for tests.
   RunAllTasksUntilIdle();
-  EXPECT_TRUE(base::PathExists(online_wallpaper_dir_.GetPath().Append(
+  EXPECT_TRUE(base::PathExists(GetOnlineWallpaperDir().Append(
       GURL(images[1].image_url()).ExtractFileName())));
 }
 
@@ -1771,7 +1782,7 @@ TEST_P(WallpaperControllerTest,
   client_.AddCollection(wallpaper_constants::kTimeOfDayWallpaperCollectionId,
                         images);
   WallpaperInfo local_info = InfoWithType(WallpaperType::kDefault);
-  pref_manager_->SetLocalWallpaperInfo(kAccountId1, local_info);
+  ASSERT_TRUE(pref_manager_->SetLocalWallpaperInfo(kAccountId1, local_info));
   SetSessionState(SessionState::OOBE);
   // Log in and trigger `OnActiveUserPrefServiceChange`.
   SimulateUserLogin(kAccountId1);
@@ -1783,8 +1794,36 @@ TEST_P(WallpaperControllerTest,
             actual_info.collection_id);
   EXPECT_EQ(wallpaper_constants::kDefaultTimeOfDayWallpaperUnitId,
             actual_info.unit_id.value_or(0));
-  histogram_tester().ExpectTotalCount("Ash.Wallpaper.IsSetToTimeOfDayAfterOobe",
-                                      1);
+  histogram_tester().ExpectUniqueSample(
+      "Ash.Wallpaper.SetTimeOfDayAfterOobe.Default", true, 1);
+}
+
+TEST_P(WallpaperControllerTest,
+       ActiveUserPrefServiceChanged_DemoMode_SetTimeOfDayWallpaper) {
+  if (!IsTimeOfDayEnabled()) {
+    return;
+  }
+
+  scoped_stub_install_attributes_.Get()->SetDemoMode();
+  ASSERT_TRUE(demo_mode::IsDeviceInDemoMode());
+
+  auto images = TimeOfDayImageSet();
+  client_.AddCollection(wallpaper_constants::kTimeOfDayWallpaperCollectionId,
+                        images);
+  WallpaperInfo local_info = InfoWithType(WallpaperType::kDefault);
+  ASSERT_TRUE(pref_manager_->SetLocalWallpaperInfo(kAccountId1, local_info));
+  // Demo mode skips OOBE state.
+  SetSessionState(SessionState::LOGIN_PRIMARY);
+  SimulateUserLogin(kAccountId1);
+  RunAllTasksUntilIdle();
+
+  WallpaperInfo actual_info;
+  EXPECT_TRUE(pref_manager_->GetUserWallpaperInfo(kAccountId1, &actual_info));
+  EXPECT_EQ(WallpaperType::kOnline, actual_info.type);
+  EXPECT_EQ(wallpaper_constants::kTimeOfDayWallpaperCollectionId,
+            actual_info.collection_id);
+  EXPECT_EQ(wallpaper_constants::kDefaultTimeOfDayWallpaperUnitId,
+            actual_info.unit_id.value_or(0));
 }
 
 TEST_P(WallpaperControllerTest,
@@ -1821,8 +1860,8 @@ TEST_P(WallpaperControllerTest,
             actual_info.collection_id);
   EXPECT_EQ(wallpaper_constants::kAlternateTimeOfDayWallpaperUnitId,
             actual_info.unit_id.value_or(0));
-  histogram_tester().ExpectTotalCount("Ash.Wallpaper.IsSetToTimeOfDayAfterOobe",
-                                      1);
+  histogram_tester().ExpectUniqueSample(
+      "Ash.Wallpaper.SetTimeOfDayAfterOobe.Alternate", true, 1);
 }
 
 TEST_P(WallpaperControllerTest,
@@ -1861,8 +1900,8 @@ TEST_P(WallpaperControllerTest,
   EXPECT_TRUE(pref_manager_->GetUserWallpaperInfo(kAccountId1, &actual_info));
   EXPECT_EQ(TestWallpaperControllerClient::kDummyCollectionId,
             actual_info.collection_id);
-  EXPECT_TRUE(base::PathExists(online_wallpaper_dir_.GetPath().Append(
-      GURL(kDummyUrl).ExtractFileName())));
+  EXPECT_TRUE(base::PathExists(
+      GetOnlineWallpaperDir().Append(GURL(kDummyUrl).ExtractFileName())));
 }
 
 TEST_P(WallpaperControllerTest,
@@ -1886,8 +1925,8 @@ TEST_P(WallpaperControllerTest,
   EXPECT_EQ(WallpaperType::kOnline, actual_info.type);
   EXPECT_EQ(wallpaper_constants::kTimeOfDayWallpaperCollectionId,
             actual_info.collection_id);
-  histogram_tester().ExpectTotalCount("Ash.Wallpaper.IsSetToTimeOfDayAfterOobe",
-                                      1);
+  histogram_tester().ExpectUniqueSample(
+      "Ash.Wallpaper.SetTimeOfDayAfterOobe.Default", true, 1);
 }
 
 TEST_P(
@@ -1996,7 +2035,7 @@ TEST_P(WallpaperControllerTest, SetAndRemovePolicyWallpaper) {
   // and the user is no longer policy controlled.
   ClearWallpaperCount();
   controller_->RemovePolicyWallpaper(kAccountId1);
-  WaitUntilCustomWallpapersDeleted(kAccountId1);
+  WaitUntilCustomWallpapersDeleted(*controller_, kAccountId1);
   EXPECT_TRUE(
       pref_manager_->GetUserWallpaperInfo(kAccountId1, &wallpaper_info));
   WallpaperInfo default_wallpaper_info(
@@ -2034,18 +2073,15 @@ TEST_P(WallpaperControllerTest, ShowUserWallpaper_OriginalFallback) {
   ASSERT_EQ("user1@test.com-hash/user1@test.com-file", wallpaper_info.location);
 
   // Move the wallpaper file to the original folder.
-  base::FilePath saved_wallpaper = custom_wallpaper_dir_.GetPath().Append(
+  base::FilePath saved_wallpaper = GetCustomWallpaperDir().Append(
       "small/user1@test.com-hash/user1@test.com-file");
   ASSERT_TRUE(base::PathExists(saved_wallpaper));
-  base::CreateDirectory(
-      WallpaperControllerImpl::GetCustomWallpaperDir("original")
-          .Append("user1@test.com-hash"));
-  ASSERT_TRUE(base::PathExists(
-      WallpaperControllerImpl::GetCustomWallpaperDir("original")));
+  base::CreateDirectory(controller_->GetCustomWallpaperDir("original")
+                            .Append("user1@test.com-hash"));
+  ASSERT_TRUE(base::PathExists(controller_->GetCustomWallpaperDir("original")));
   ASSERT_TRUE(
-      base::Move(saved_wallpaper,
-                 WallpaperControllerImpl::GetCustomWallpaperDir("original")
-                     .Append(wallpaper_info.location)));
+      base::Move(saved_wallpaper, controller_->GetCustomWallpaperDir("original")
+                                      .Append(wallpaper_info.location)));
   ASSERT_FALSE(base::PathExists(saved_wallpaper));
   ClearDecodeFilePaths();
 
@@ -2078,7 +2114,7 @@ TEST_P(WallpaperControllerTest, ShowUserWallpaper_MissingFile) {
 
   // Delete wallpaper file.
   controller_->RemoveUserWallpaper(kAccountId1, base::DoNothing());
-  WaitUntilCustomWallpapersDeleted(kAccountId1);
+  WaitUntilCustomWallpapersDeleted(*controller_, kAccountId1);
   ClearDecodeFilePaths();
 
   // Show wallpaper
@@ -2236,7 +2272,7 @@ TEST_P(WallpaperControllerTest, SetSeaPenWallpaper) {
       *expected_image.bitmap(), *controller_->GetWallpaperImage().bitmap(),
       /*max_deviation=*/1));
 
-  base::FileEnumerator file_enumerator(online_wallpaper_dir_.GetPath(),
+  base::FileEnumerator file_enumerator(GetOnlineWallpaperDir(),
                                        /*recursive=*/true,
                                        base::FileEnumerator::FileType::FILES);
 
@@ -2248,7 +2284,7 @@ TEST_P(WallpaperControllerTest, SetSeaPenWallpaper) {
 
   // One SeaPen image file saved to global wallpaper directory for account.
   EXPECT_EQ(std::vector<base::FilePath>(
-                {base::FilePath(online_wallpaper_dir_.GetPath())
+                {GetOnlineWallpaperDir()
                      .Append(wallpaper_constants::kSeaPenWallpaperDirName)
                      .Append(kAccountId1.GetAccountIdKey())
                      .Append("777")
@@ -2259,7 +2295,7 @@ TEST_P(WallpaperControllerTest, SetSeaPenWallpaper) {
 TEST_P(WallpaperControllerTest,
        SeaPenWallpaperRemovedAfterSettingAnotherWallpaperType) {
   const auto global_sea_pen_dir =
-      online_wallpaper_dir_.GetPath().Append("sea_pen").Append(
+      GetOnlineWallpaperDir().Append("sea_pen").Append(
           kAccountId1.GetAccountIdKey());
 
   SimulateUserLogin(kAccountId1);
@@ -2484,7 +2520,7 @@ TEST_P(WallpaperControllerTest, ConfirmSetSeaPenWallpaperInTabletMode) {
       *expected_image.bitmap(), *controller_->GetWallpaperImage().bitmap(),
       /*max_deviation=*/1));
 
-  base::FileEnumerator file_enumerator(online_wallpaper_dir_.GetPath(),
+  base::FileEnumerator file_enumerator(GetOnlineWallpaperDir(),
                                        /*recursive=*/true,
                                        base::FileEnumerator::FileType::FILES);
 
@@ -2496,7 +2532,7 @@ TEST_P(WallpaperControllerTest, ConfirmSetSeaPenWallpaperInTabletMode) {
 
   // One SeaPen image file saved to global wallpaper directory for account.
   EXPECT_EQ(std::vector<base::FilePath>(
-                {base::FilePath(online_wallpaper_dir_.GetPath())
+                {GetOnlineWallpaperDir()
                      .Append(wallpaper_constants::kSeaPenWallpaperDirName)
                      .Append(kAccountId1.GetAccountIdKey())
                      .Append("777")
@@ -2505,8 +2541,8 @@ TEST_P(WallpaperControllerTest, ConfirmSetSeaPenWallpaperInTabletMode) {
 }
 
 TEST_P(WallpaperControllerTest, SetSeaPenWallpaperForPublicAccount) {
-  const AccountId account_id = AccountId::FromUserEmail("public_session");
-  SimulateUserLogin(account_id, user_manager::UserType::kPublicAccount);
+  const auto account_id = SimulateUserLogin(
+      {"public_session", user_manager::UserType::kPublicAccount});
 
   gfx::ImageSkia expected_image;
   SetSeaPenWallpaper(account_id, SK_ColorBLUE, 12345u, /*preview_mode=*/false,
@@ -2523,7 +2559,7 @@ TEST_P(WallpaperControllerTest, SetSeaPenWallpaperForPublicAccount) {
       *expected_image.bitmap(), *controller_->GetWallpaperImage().bitmap(),
       /*max_deviation=*/1));
 
-  base::FileEnumerator file_enumerator(online_wallpaper_dir_.GetPath(),
+  base::FileEnumerator file_enumerator(GetOnlineWallpaperDir(),
                                        /*recursive=*/true,
                                        base::FileEnumerator::FileType::FILES);
 
@@ -2628,7 +2664,8 @@ TEST_P(WallpaperControllerTest, SetDefaultWallpaperForRegularAccount) {
 }
 
 TEST_P(WallpaperControllerTest, SetDefaultWallpaperForChildAccount) {
-  SimulateUserLogin(kChildAccountId, user_manager::UserType::kChild);
+  SimulateUserLogin({.user_type = user_manager::UserType::kChild},
+                    kChildAccountId);
 
   // Verify the large child wallpaper is set successfully with the correct file
   // path.
@@ -2679,9 +2716,7 @@ TEST_P(WallpaperControllerTest,
   ClearDecodeFilePaths();
 
   ClearLogin();
-  const AccountId guest_id =
-      AccountId::FromUserEmail(user_manager::kGuestUserName);
-  SimulateUserLogin(guest_id, user_manager::UserType::kGuest);
+  const auto guest_id = SimulateGuestLogin();
   controller_->SetDefaultWallpaper(guest_id, /*show_wallpaper=*/true,
                                    base::DoNothing());
   RunAllTasksUntilIdle();
@@ -2735,7 +2770,7 @@ TEST_P(WallpaperControllerTest, SetDefaultWallpaperForGuestSessionAndPreview) {
   const AccountId guest_id =
       AccountId::FromUserEmail(user_manager::kGuestUserName);
   controller_->ShowUserWallpaper(guest_id);
-  SimulateUserLogin(guest_id, user_manager::UserType::kGuest);
+  SimulateUserLogin({.user_type = user_manager::UserType::kGuest}, guest_id);
   WallpaperInfo wallpaper_info;
   EXPECT_TRUE(pref_manager_->GetUserWallpaperInfo(guest_id, &wallpaper_info));
   EXPECT_EQ(wallpaper_info.type, WallpaperType::kDefault);
@@ -2754,9 +2789,7 @@ TEST_P(WallpaperControllerTest, SetDefaultWallpaperForGuestSession) {
   EXPECT_NE(wallpaper_info.type, default_wallpaper_info.type);
 
   ClearLogin();
-  const AccountId guest_id =
-      AccountId::FromUserEmail(user_manager::kGuestUserName);
-  SimulateUserLogin(guest_id, user_manager::UserType::kGuest);
+  const AccountId guest_id = SimulateGuestLogin();
 
   // Verify that during a guest session, |SetDefaultWallpaper| removes the user
   // custom wallpaper info, but a guest specific wallpaper should be set,
@@ -2820,7 +2853,7 @@ TEST_P(WallpaperControllerTest, SetDefaultWallpaperCallbackTiming) {
 
 TEST_P(WallpaperControllerTest, IgnoreWallpaperRequestInKioskMode) {
   gfx::ImageSkia image = CreateImage(640, 480, kWallpaperColor);
-  SimulateUserLogin("kiosk", user_manager::UserType::kKioskApp);
+  SimulateUserLogin({"kiosk", user_manager::UserType::kKioskChromeApp});
 
   // Verify that |SetDecodedCustomWallpaper| doesn't set wallpaper in kiosk
   // mode, and |kAccountId1|'s wallpaper info is not updated.
@@ -3017,7 +3050,7 @@ TEST_P(WallpaperControllerTest, VerifyWallpaperCache) {
 
   // After |kUser2| is logged in, |user1|'s wallpaper cache should still be kept
   // (crbug.com/339576). Note the active user is still |user1|.
-  SimulateUserLogin(kUser2);
+  SimulateUserLogin({kUser2});
   SwitchActiveUser(kAccountId1);
   EXPECT_TRUE(
       controller_->GetWallpaperFromCache(kAccountId1, &cached_wallpaper));
@@ -3050,9 +3083,9 @@ TEST_P(WallpaperControllerTest, VerifyWallpaperCache) {
 // on the desktop resolution.
 TEST_P(WallpaperControllerTest, ShowCustomWallpaperWithCorrectResolution) {
   const base::FilePath small_custom_wallpaper_path = GetCustomWallpaperPath(
-      kSmallWallpaperSubDir, kWallpaperFilesId1, kFileName1);
+      *controller_, kSmallWallpaperSubDir, kWallpaperFilesId1, kFileName1);
   const base::FilePath large_custom_wallpaper_path = GetCustomWallpaperPath(
-      kLargeWallpaperSubDir, kWallpaperFilesId1, kFileName1);
+      *controller_, kLargeWallpaperSubDir, kWallpaperFilesId1, kFileName1);
 
   CreateAndSaveWallpapers(kAccountId1);
   ClearWallpaperCount();
@@ -3294,7 +3327,7 @@ TEST_P(WallpaperControllerTest, UpdateCurrentWallpaperLayout) {
 TEST_P(WallpaperControllerTest, RemoveUserWithCustomWallpaper) {
   SimulateUserLogin(kAccountId1);
   base::FilePath small_wallpaper_path_1 = GetCustomWallpaperPath(
-      kSmallWallpaperSubDir, kWallpaperFilesId1, kFileName1);
+      *controller_, kSmallWallpaperSubDir, kWallpaperFilesId1, kFileName1);
 
   // Set a custom wallpaper for |kUser1| and verify the wallpaper exists.
   CreateAndSaveWallpapers(kAccountId1);
@@ -3302,8 +3335,9 @@ TEST_P(WallpaperControllerTest, RemoveUserWithCustomWallpaper) {
 
   // Now login another user and set a custom wallpaper for the user.
   SimulateUserLogin(kAccountId2);
-  base::FilePath small_wallpaper_path_2 = GetCustomWallpaperPath(
-      kSmallWallpaperSubDir, kWallpaperFilesId2, GetDummyFileName(kAccountId2));
+  base::FilePath small_wallpaper_path_2 =
+      GetCustomWallpaperPath(*controller_, kSmallWallpaperSubDir,
+                             kWallpaperFilesId2, GetDummyFileName(kAccountId2));
   CreateAndSaveWallpapers(kAccountId2);
   EXPECT_TRUE(base::PathExists(small_wallpaper_path_2));
 
@@ -3311,7 +3345,7 @@ TEST_P(WallpaperControllerTest, RemoveUserWithCustomWallpaper) {
   controller_->RemoveUserWallpaper(kAccountId2, base::DoNothing());
   // Wait until all files under the user's custom wallpaper directory are
   // removed.
-  WaitUntilCustomWallpapersDeleted(kAccountId2);
+  WaitUntilCustomWallpapersDeleted(*controller_, kAccountId2);
   EXPECT_FALSE(base::PathExists(small_wallpaper_path_2));
 
   // Verify that the other user's wallpaper is not affected.
@@ -3323,7 +3357,7 @@ TEST_P(WallpaperControllerTest, RemoveUserWithCustomWallpaper) {
 TEST_P(WallpaperControllerTest, RemoveUserWithDefaultWallpaper) {
   SimulateUserLogin(kAccountId1);
   base::FilePath small_wallpaper_path_1 = GetCustomWallpaperPath(
-      kSmallWallpaperSubDir, kWallpaperFilesId1, kFileName1);
+      *controller_, kSmallWallpaperSubDir, kWallpaperFilesId1, kFileName1);
   // Set a custom wallpaper for |kUser1| and verify the wallpaper exists.
   CreateAndSaveWallpapers(kAccountId1);
   EXPECT_TRUE(base::PathExists(small_wallpaper_path_1));
@@ -3393,12 +3427,13 @@ TEST_P(WallpaperControllerTest,
   controller_->SetPolicyWallpaper(
       kAccountId1, user_manager::UserType::kPublicAccount,
       CreateEncodedImageForTesting(gfx::Size(10, 10)));
-  SimulateUserLogin(kAccountId1, user_manager::UserType::kPublicAccount);
+  ClearWallpaperCount();
+  SimulateUserLogin({.user_type = user_manager::UserType::kPublicAccount},
+                    kAccountId1);
   RunAllTasksUntilIdle();
   EXPECT_TRUE(controller_->IsWallpaperControlledByPolicy(kAccountId1));
 
   // Verify the wallpaper policy is applied after logging in.
-  ClearWallpaperCount();
   controller_->ShowUserWallpaper(kAccountId1);
   EXPECT_EQ(1, GetWallpaperCount());
   ASSERT_EQ(controller_->GetWallpaperType(), WallpaperType::kPolicy);
@@ -3452,8 +3487,8 @@ TEST_P(WallpaperControllerTest, WallpaperBlur) {
 TEST_P(WallpaperControllerTest, WallpaperBlurDuringLockScreenTransition) {
   SimulateUserLogin(kAccountId1);
 
-  ui::ScopedAnimationDurationScaleMode test_duration_mode(
-      ui::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+  gfx::ScopedAnimationDurationScaleMode test_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
 
   gfx::ImageSkia image = CreateImage(600, 400, kWallpaperColor);
   controller_->ShowWallpaperImage(
@@ -3466,23 +3501,14 @@ TEST_P(WallpaperControllerTest, WallpaperBlurDuringLockScreenTransition) {
       controller_->GetWallpaperType()));
   ASSERT_FALSE(controller_->IsWallpaperBlurredForLockState());
 
-  const bool forest_enabled = features::IsForestFeatureEnabled();
-  if (forest_enabled) {
-    // There are three layers: underlay, original and old layers.
-    ASSERT_EQ(3u, wallpaper_view()->layer()->parent()->children().size());
-    EXPECT_EQ(ui::LAYER_SOLID_COLOR,
-              wallpaper_view()->layer()->parent()->children()[0]->type());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[1]->type());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[2]->type());
-  } else {
-    ASSERT_EQ(2u, wallpaper_view()->layer()->parent()->children().size());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[0]->type());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[1]->type());
-  }
+  // There are three layers: underlay, original and old layers.
+  ASSERT_EQ(3u, wallpaper_view()->layer()->parent()->children().size());
+  EXPECT_EQ(ui::LAYER_SOLID_COLOR,
+            wallpaper_view()->layer()->parent()->children()[0]->type());
+  EXPECT_EQ(ui::LAYER_TEXTURED,
+            wallpaper_view()->layer()->parent()->children()[1]->type());
+  EXPECT_EQ(ui::LAYER_TEXTURED,
+            wallpaper_view()->layer()->parent()->children()[2]->type());
 
   // Simulate lock and unlock sequence.
   controller_->UpdateWallpaperBlurForLockState(true);
@@ -3491,48 +3517,32 @@ TEST_P(WallpaperControllerTest, WallpaperBlurDuringLockScreenTransition) {
 
   SetSessionState(SessionState::LOCKED);
   EXPECT_TRUE(controller_->IsWallpaperBlurredForLockState());
-  if (forest_enabled) {
-    // There are four layers: shield, underlay, original and old layers.
-    ASSERT_EQ(4u, wallpaper_view()->layer()->parent()->children().size());
-    EXPECT_EQ(ui::LAYER_SOLID_COLOR,
-              wallpaper_view()->layer()->parent()->children()[0]->type());
-    EXPECT_EQ(ui::LAYER_SOLID_COLOR,
-              wallpaper_view()->layer()->parent()->children()[1]->type());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[2]->type());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[3]->type());
-  } else {
-    ASSERT_EQ(3u, wallpaper_view()->layer()->parent()->children().size());
-    EXPECT_EQ(ui::LAYER_SOLID_COLOR,
-              wallpaper_view()->layer()->parent()->children()[0]->type());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[1]->type());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[2]->type());
-  }
+
+  // There are four layers: shield, underlay, original and old layers.
+  ASSERT_EQ(4u, wallpaper_view()->layer()->parent()->children().size());
+  EXPECT_EQ(ui::LAYER_SOLID_COLOR,
+            wallpaper_view()->layer()->parent()->children()[0]->type());
+  EXPECT_EQ(ui::LAYER_SOLID_COLOR,
+            wallpaper_view()->layer()->parent()->children()[1]->type());
+  EXPECT_EQ(ui::LAYER_TEXTURED,
+            wallpaper_view()->layer()->parent()->children()[2]->type());
+  EXPECT_EQ(ui::LAYER_TEXTURED,
+            wallpaper_view()->layer()->parent()->children()[3]->type());
 
   // Change of state to ACTIVE triggers post lock animation and
   // UpdateWallpaperBlur(false)
   SetSessionState(SessionState::ACTIVE);
   EXPECT_FALSE(controller_->IsWallpaperBlurredForLockState());
   EXPECT_EQ(2, observer.blur_changed_count());
-  if (forest_enabled) {
-    // There are three layers: underlay, original and old layers.
-    ASSERT_EQ(3u, wallpaper_view()->layer()->parent()->children().size());
-    EXPECT_EQ(ui::LAYER_SOLID_COLOR,
-              wallpaper_view()->layer()->parent()->children()[0]->type());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[1]->type());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[2]->type());
-  } else {
-    ASSERT_EQ(2u, wallpaper_view()->layer()->parent()->children().size());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[0]->type());
-    EXPECT_EQ(ui::LAYER_TEXTURED,
-              wallpaper_view()->layer()->parent()->children()[1]->type());
-  }
+
+  // There are three layers: underlay, original and old layers.
+  ASSERT_EQ(3u, wallpaper_view()->layer()->parent()->children().size());
+  EXPECT_EQ(ui::LAYER_SOLID_COLOR,
+            wallpaper_view()->layer()->parent()->children()[0]->type());
+  EXPECT_EQ(ui::LAYER_TEXTURED,
+            wallpaper_view()->layer()->parent()->children()[1]->type());
+  EXPECT_EQ(ui::LAYER_TEXTURED,
+            wallpaper_view()->layer()->parent()->children()[2]->type());
 }
 
 TEST_P(WallpaperControllerTest, LockDuringOverview) {
@@ -3576,13 +3586,13 @@ TEST_P(WallpaperControllerTest, DontLeakShieldView) {
 
 TEST_P(WallpaperControllerTest, OnlyShowDevicePolicyWallpaperOnLoginScreen) {
   // Make sure the device policy path exists so decoding succeeds.
-  ASSERT_TRUE(WriteJPEGFile(user_data_dir_.GetPath().Append(
-                                base::FilePath(kDefaultSmallWallpaperName)),
-                            /*width=*/2, /*height=*/2, kWallpaperColor));
+  ASSERT_TRUE(WriteJPEGFile(
+      GetUserDataDir().Append(base::FilePath(kDefaultSmallWallpaperName)),
+      /*width=*/2, /*height=*/2, kWallpaperColor));
   // Verify the device policy wallpaper is shown on login screen.
   SetSessionState(SessionState::LOGIN_PRIMARY);
-  controller_->SetDevicePolicyWallpaperPath(user_data_dir_.GetPath().Append(
-      base::FilePath(kDefaultSmallWallpaperName)));
+  controller_->SetDevicePolicyWallpaperPath(
+      GetUserDataDir().Append(base::FilePath(kDefaultSmallWallpaperName)));
   RunAllTasksUntilIdle();
   EXPECT_EQ(1, GetWallpaperCount());
   EXPECT_TRUE(IsDevicePolicyWallpaper());
@@ -4188,8 +4198,8 @@ TEST_P(WallpaperControllerTest, WallpaperSyncedDuringPreview) {
 }
 
 TEST_P(WallpaperControllerTest, AddFirstWallpaperAnimationEndCallback) {
-  ui::ScopedAnimationDurationScaleMode test_duration_mode(
-      ui::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+  gfx::ScopedAnimationDurationScaleMode test_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
   std::unique_ptr<aura::Window> test_window(
       CreateTestWindow(gfx::Rect(0, 0, 100, 100)));
 
@@ -4373,21 +4383,8 @@ TEST_P(WallpaperControllerEphemeralTest, ShowWallpaperForEphemeralUser) {
 
   // Add an ephemeral user session and simulate login.
   auto user_type = std::get<1>(GetParam());
-  if (user_type == user_manager::UserType::kRegular) {
-    // TODO(crbug.com/384740500): Use SimulateUserLogin.
-    UserSession session;
-    session.session_id = 0;
-    session.user_info.account_id = kAccountId1;
-    session.user_info.is_ephemeral = true;
-    ash_test_helper()->prefs_provider()->SetUserPrefs(
-        kAccountId1, TestPrefServiceProvider::CreateUserPrefServiceSimple());
-    Shell::Get()->session_controller()->UpdateUserSession(std::move(session));
-    TestSessionControllerClient* const client = GetSessionControllerClient();
-    client->SwitchActiveUser(kAccountId1);
-    client->SetSessionState(SessionState::ACTIVE);
-  } else {
-    SimulateUserLogin(kAccountId1, user_type);
-  }
+  SimulateUserLogin({.user_type = user_type, .is_ephemeral = true},
+                    kAccountId1);
 
   // The user doesn't have wallpaper cache in the beginning.
   gfx::ImageSkia cached_wallpaper;
@@ -4562,7 +4559,7 @@ class WallpaperControllerPrefTest : public AshTestBase {
   WallpaperControllerPrefTest() {
     scoped_feature_list_.InitWithFeatures(
         personalization_app::GetTimeOfDayFeatures(), {});
-    base::Value::Dict property;
+    base::DictValue property;
     property.Set("rotation", static_cast<int>(display::Display::ROTATE_90));
     property.Set("width", 800);
     property.Set("height", 600);
@@ -4590,15 +4587,15 @@ TEST_F(WallpaperControllerPrefTest, InitWithPrefs) {
   auto* root_window =
       wallpaper_view->GetWidget()->GetNativeWindow()->GetRootWindow();
 
-  EXPECT_EQ(gfx::Size(600, 800), display::Screen::GetScreen()
-                                     ->GetDisplayNearestWindow(root_window)
-                                     .size());
+  EXPECT_EQ(
+      gfx::Size(600, 800),
+      display::Screen::Get()->GetDisplayNearestWindow(root_window).size());
   EXPECT_EQ(root_window->bounds().size(), wallpaper_view->bounds().size());
 }
 
 TEST_P(WallpaperControllerTest, NoAnimationForNewRootWindowWhenLocked) {
-  ui::ScopedAnimationDurationScaleMode test_duration_mode(
-      ui::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+  gfx::ScopedAnimationDurationScaleMode test_duration_mode(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
   SimulateUserLogin(kAccountId1);
   SetSessionState(SessionState::LOCKED);
   UpdateDisplay("800x600, 800x600");
@@ -4618,6 +4615,7 @@ TEST_P(WallpaperControllerTest, SetCustomWallpaper) {
   WallpaperLayout layout = WALLPAPER_LAYOUT_CENTER;
 
   SimulateUserLogin(kAccountId1);
+  RunAllTasksUntilIdle();
 
   // Set a custom wallpaper for |kUser1|. Verify the wallpaper is set
   // successfully and wallpaper info is updated.
@@ -4643,6 +4641,9 @@ TEST_P(WallpaperControllerTest, SetCustomWallpaper) {
   // wallpaper doesn't change since |kUser1| is not active, but wallpaper info
   // is updated properly.
   SimulateUserLogin(kAccountId2);
+  RunAllTasksUntilIdle();
+  auto second_wallpaper_color = GetWallpaperColor();
+
   const SkColor custom_wallpaper_color = SK_ColorCYAN;
   image = CreateImage(640, 480, custom_wallpaper_color);
   ClearWallpaperCount();
@@ -4652,14 +4653,15 @@ TEST_P(WallpaperControllerTest, SetCustomWallpaper) {
                                          /*file_path=*/"", image);
   RunAllTasksUntilIdle();
   EXPECT_EQ(0, GetWallpaperCount());
-  EXPECT_EQ(kWallpaperColor, GetWallpaperColor());
+  EXPECT_EQ(second_wallpaper_color, GetWallpaperColor());
   EXPECT_TRUE(
       pref_manager_->GetUserWallpaperInfo(kAccountId1, &wallpaper_info));
   EXPECT_TRUE(wallpaper_info.MatchesSelection(expected_wallpaper_info));
 
   // Verify the updated wallpaper is shown after |kUser1| becomes active again.
-  SwitchActiveUser(kAccountId1);
   ClearWallpaperCount();
+  SwitchActiveUser(kAccountId1);
+
   controller_->ShowUserWallpaper(kAccountId1);
   RunAllTasksUntilIdle();
   EXPECT_EQ(1, GetWallpaperCount());
@@ -4670,7 +4672,7 @@ TEST_P(WallpaperControllerTest, OldOnlineInfoSynced_Discarded) {
   SimulateUserLogin(kAccountId1);
   // Create a dictionary that looks like the preference from crrev.com/a040384.
   // DO NOT CHANGE as there are preferences like this in production.
-  base::Value::Dict wallpaper_info_dict;
+  base::DictValue wallpaper_info_dict;
   wallpaper_info_dict.Set(
       WallpaperInfo::kNewWallpaperDateNodeName,
       base::NumberToString(
@@ -4775,6 +4777,7 @@ TEST_P(WallpaperControllerTest,
 
 TEST_P(WallpaperControllerTest,
        ActiveUserPrefServiceChangedSyncedInfoHandledLocally) {
+  SimulateUserLogin(kAccountId1);
   CacheOnlineWallpaper(kDummyUrl);
 
   WallpaperInfo synced_info = {kDummyUrl, WALLPAPER_LAYOUT_CENTER_CROPPED,
@@ -4798,6 +4801,7 @@ TEST_P(WallpaperControllerTest,
 }
 
 TEST_P(WallpaperControllerTest, ActiveUserPrefServiceChanged_SyncDisabled) {
+  SimulateUserLogin(kAccountId1);
   CacheOnlineWallpaper(kDummyUrl);
   WallpaperInfo synced_info = {kDummyUrl, WALLPAPER_LAYOUT_CENTER_CROPPED,
                                WallpaperType::kOnline, base::Time::Now()};
@@ -4821,6 +4825,7 @@ TEST_P(WallpaperControllerTest, ActiveUserPrefServiceChanged_SyncDisabled) {
 }
 
 TEST_P(WallpaperControllerTest, HandleWallpaperInfoSyncedLocalIsPolicy) {
+  SimulateUserLogin(kAccountId1);
   CacheOnlineWallpaper(kDummyUrl);
   ClearLogin();
 
@@ -4840,6 +4845,7 @@ TEST_P(WallpaperControllerTest, HandleWallpaperInfoSyncedLocalIsPolicy) {
 
 TEST_P(WallpaperControllerTest,
        HandleWallpaperInfoSyncedLocalIsCustomizedAndOlder) {
+  SimulateUserLogin(kAccountId1);
   CacheOnlineWallpaper(kDummyUrl);
   ClearLogin();
 
@@ -4862,13 +4868,14 @@ TEST_P(WallpaperControllerTest,
 
 TEST_P(WallpaperControllerTest,
        HandleWallpaperInfoSyncedLocalIsCustomizedAndNewer) {
+  SimulateUserLogin(kAccountId1);
   CacheOnlineWallpaper(kDummyUrl);
   pref_manager_->SetLocalWallpaperInfo(
       kAccountId1, InfoWithType(WallpaperType::kCustomized));
-
   WallpaperInfo synced_info = {kDummyUrl, WALLPAPER_LAYOUT_CENTER_CROPPED,
                                WallpaperType::kOnline, DayBeforeYesterdayish()};
   pref_manager_->SetSyncedWallpaperInfo(kAccountId1, synced_info);
+  ClearLogin();
   SimulateUserLogin(kAccountId1);
   pref_manager_->SetSyncedWallpaperInfo(kAccountId1, synced_info);
   RunAllTasksUntilIdle();
@@ -4879,6 +4886,7 @@ TEST_P(WallpaperControllerTest,
 }
 
 TEST_P(WallpaperControllerTest, HandleWallpaperInfoSyncedOnline) {
+  SimulateUserLogin(kAccountId1);
   CacheOnlineWallpaper(kDummyUrl);
 
   // Attempt to set an online wallpaper without providing the image data. Verify
@@ -4900,10 +4908,12 @@ TEST_P(WallpaperControllerTest, HandleWallpaperInfoSyncedOnline) {
 }
 
 TEST_P(WallpaperControllerTest, HandleWallpaperInfoSyncedInactiveUser) {
+  SimulateUserLogin(kAccountId1);
   CacheOnlineWallpaper(kDummyUrl);
 
   // Make kAccountId1 the inactive user.
   SimulateUserLogin(kAccountId2);
+  RunAllTasksUntilIdle();
 
   // Attempt to set an online wallpaper without providing the image data. Verify
   // it succeeds this time because |SetOnlineWallpaper| has saved the file.
@@ -5121,6 +5131,7 @@ TEST_P(WallpaperControllerTest, UpdateWallpaperOnScheduleCheckpointChanged) {
     } else {
       SimulateUserLogin(kAccountId1);
     }
+    RunAllTasksUntilIdle();
 
     const AccountId active_account_id =
         Shell::Get()->session_controller()->GetActiveAccountId();
@@ -5176,14 +5187,10 @@ TEST_P(WallpaperControllerTest, UpdateWallpaperOnScheduleCheckpointChanged) {
 }
 
 TEST_P(WallpaperControllerAutoScheduleTest, UpdateWallpaperOnAutoColorMode) {
-  base::expected<base::Time, GeolocationController::SunRiseSetError>
-      sunrise_time = Shell::Get()->geolocation_controller()->GetSunriseTime();
-  base::expected<base::Time, GeolocationController::SunRiseSetError>
-      sunset_time = Shell::Get()->geolocation_controller()->GetSunsetTime();
-  ASSERT_TRUE(sunrise_time.has_value());
-  ASSERT_TRUE(sunset_time.has_value());
+  auto time = Shell::Get()->geolocation_controller()->GetSunRiseSetTime();
+  ASSERT_TRUE(time.has_value());
 
-  SetSimulatedStartTime(sunrise_time.value());
+  SetSimulatedStartTime(time->sunrise);
   SimulateUserLogin(kAccountId1);
 
   ClearWallpaperCount();
@@ -5208,8 +5215,8 @@ TEST_P(WallpaperControllerAutoScheduleTest, UpdateWallpaperOnAutoColorMode) {
   base::Time original_timestamp = actual.date;
 
   // Forward time to trigger checkpoints.
-  ASSERT_GT(sunset_time.value(), Now());
-  task_environment()->FastForwardBy(sunset_time.value() - Now());
+  ASSERT_GT(time->sunset, Now());
+  task_environment()->FastForwardBy(time->sunset - Now());
   RunAllTasksUntilIdle();
 
   WallpaperInfo expected = WallpaperInfo(
@@ -5369,7 +5376,7 @@ TEST_P(WallpaperControllerTest,
   EXPECT_TRUE(pref_manager_->GetUserWallpaperInfo(kAccountId1, &actual));
   EXPECT_TRUE(actual.MatchesAsset(expected));
   // Verifies the new asset is downloaded and saved to disk.
-  EXPECT_TRUE(base::PathExists(online_wallpaper_dir_.GetPath().Append(
+  EXPECT_TRUE(base::PathExists(GetOnlineWallpaperDir().Append(
       GURL(updated_light_url).ExtractFileName())));
 }
 
@@ -5870,7 +5877,7 @@ TEST_P(WallpaperControllerTest, GooglePhotosAreCachedOnDisk) {
   EXPECT_TRUE(google_photos_future.Get());
   RunAllTasksUntilIdle();
 
-  base::FilePath saved_wallpaper = online_wallpaper_dir_.GetPath()
+  base::FilePath saved_wallpaper = GetOnlineWallpaperDir()
                                        .Append("google_photos/")
                                        .Append(kAccountId1.GetAccountIdKey())
                                        .Append(kFakeGooglePhotosPhotoId);
@@ -6129,7 +6136,7 @@ TEST_P(WallpaperControllerTest, UpdateGooglePhotosDailyRefreshWallpaper) {
   // The `TestWallpaperControllerClient` sends back the reversed
   // `collection_id` when asked to fetch a daily photo.
   std::string expected_photo_id = kFakeGooglePhotosAlbumId;
-  std::reverse(expected_photo_id.begin(), expected_photo_id.end());
+  std::ranges::reverse(expected_photo_id);
 
   SimulateUserLogin(kAccountId1);
 
@@ -6213,7 +6220,7 @@ TEST_P(WallpaperControllerTest, DailyGooglePhotosAreCached) {
   // The `TestWallpaperControllerClient` sends back the reversed
   // `collection_id` when asked to fetch a daily photo.
   std::string expected_photo_id = kFakeGooglePhotosAlbumId;
-  std::reverse(expected_photo_id.begin(), expected_photo_id.end());
+  std::ranges::reverse(expected_photo_id);
 
   base::test::TestFuture<bool> google_photos_future;
   controller_->SetGooglePhotosWallpaper(
@@ -6224,7 +6231,7 @@ TEST_P(WallpaperControllerTest, DailyGooglePhotosAreCached) {
   EXPECT_TRUE(google_photos_future.Get());
   RunAllTasksUntilIdle();
 
-  base::FilePath saved_wallpaper = online_wallpaper_dir_.GetPath()
+  base::FilePath saved_wallpaper = GetOnlineWallpaperDir()
                                        .Append("google_photos/")
                                        .Append(kAccountId1.GetAccountIdKey())
                                        .Append(expected_photo_id);

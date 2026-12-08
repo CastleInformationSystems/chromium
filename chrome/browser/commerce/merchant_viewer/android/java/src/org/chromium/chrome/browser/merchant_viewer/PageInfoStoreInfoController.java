@@ -8,9 +8,8 @@ import android.content.Context;
 import android.view.View;
 import android.view.ViewGroup;
 
-import androidx.annotation.Nullable;
-
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactory;
 import org.chromium.chrome.browser.merchant_viewer.MerchantTrustMessageViewModel.MessageDescriptionUi;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -22,7 +21,10 @@ import org.chromium.components.page_info.PageInfoRowView;
 import org.chromium.components.page_info.PageInfoSubpageController;
 import org.chromium.content_public.browser.WebContents;
 
+import java.util.function.Supplier;
+
 /** Class for controlling the {@link ChromePageInfo} "store info" section. */
+@NullMarked
 public class PageInfoStoreInfoController implements PageInfoSubpageController {
     public static final int STORE_INFO_ROW_ID = View.generateViewId();
 
@@ -32,7 +34,7 @@ public class PageInfoStoreInfoController implements PageInfoSubpageController {
         void onStoreInfoClicked(MerchantInfo merchantInfo);
     }
 
-    private final Supplier<StoreInfoActionHandler> mActionHandlerSupplier;
+    private final @Nullable Supplier<StoreInfoActionHandler> mActionHandlerSupplier;
     private final PageInfoMainController mMainController;
     private final PageInfoRowView mRowView;
     private final Context mContext;
@@ -80,7 +82,7 @@ public class PageInfoStoreInfoController implements PageInfoSubpageController {
             // If user enters page info via the store icon in omnibox, highlight the "Store info"
             // row.
             if (mPageInfoOpenedFromStoreIcon) {
-                rowParams.rowTint = R.color.iph_highlight_blue;
+                rowParams.rowTint = R.color.iph_highlight_color;
             }
             rowParams.clickCallback =
                     () -> {
@@ -115,7 +117,12 @@ public class PageInfoStoreInfoController implements PageInfoSubpageController {
     }
 
     @Override
-    public View createViewForSubpage(ViewGroup parent) {
+    public @Nullable View createViewForSubpage(ViewGroup parent) {
+        return null;
+    }
+
+    @Override
+    public @Nullable View getCurrentSubpageView() {
         return null;
     }
 
@@ -127,4 +134,7 @@ public class PageInfoStoreInfoController implements PageInfoSubpageController {
 
     @Override
     public void updateRowIfNeeded() {}
+
+    @Override
+    public void updateSubpageIfNeeded() {}
 }

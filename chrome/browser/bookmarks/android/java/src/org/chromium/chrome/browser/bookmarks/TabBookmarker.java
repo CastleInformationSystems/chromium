@@ -4,14 +4,15 @@
 
 package org.chromium.chrome.browser.bookmarks;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.app.Activity;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
-
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.supplier.NullableObservableSupplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.offlinepages.OfflinePageUtils;
+import org.chromium.chrome.browser.price_tracking.PriceDropNotificationManager;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.components.bookmarks.BookmarkId;
@@ -19,16 +20,23 @@ import org.chromium.components.bookmarks.BookmarkItem;
 import org.chromium.components.bookmarks.BookmarkType;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 
+import java.util.Objects;
+import java.util.function.Supplier;
+
 /**
  * Helper class for managing the UI flow for bookmarking the active tab and kicking off the backend.
  * Shows a snackbar if a new bookmark was added. If the bookmark already exists, kicks off edit
  * bookmark UI. Includes price tracking specific UI if the page is relevant for price tracking.
  */
+@NullMarked
 public class TabBookmarker {
     private final Activity mActivity;
-    private final Supplier<BookmarkModel> mBookmarkModelSupplier;
+    private final Supplier<@Nullable BookmarkModel> mBookmarkModelSupplier;
     private final Supplier<BottomSheetController> mBottomSheetControllerSupplier;
     private final Supplier<SnackbarManager> mSnackbarManagerSupplier;
+    private final BookmarkManagerOpener mBookmarkManagerOpener;
+    private final Supplier<PriceDropNotificationManager> mPriceDropNotificationManagerSupplier;
+    private final Supplier<Boolean> mBookmarkBarVisibilitySupplier;
 
     /**
      * Constructor.
@@ -38,18 +46,25 @@ public class TabBookmarker {
      * @param bottomSheetControllerSupplier Supplier of the {@link BottomSheetController} for this
      *     activity.
      * @param snackbarManagerSupplier Supplier of the {@link SnackbarManager}.
-     * @param isCustomTab Whether this is a custom tab activity.
+     * @param bookmarkManagerOpener Helper to open bookmark activities.
+     * @param priceDropNotificationManagerSupplier Supplies the {@link PriceDropNotificationManager}
+     *     which manages price drop notifications.
      */
     public TabBookmarker(
-            @NonNull Activity activity,
-            @NonNull ObservableSupplier<BookmarkModel> bookmarkModelSupplier,
-            @NonNull Supplier<BottomSheetController> bottomSheetControllerSupplier,
-            @NonNull Supplier<SnackbarManager> snackbarManagerSupplier,
-            boolean isCustomTab) {
+            Activity activity,
+            NullableObservableSupplier<BookmarkModel> bookmarkModelSupplier,
+            Supplier<BottomSheetController> bottomSheetControllerSupplier,
+            Supplier<SnackbarManager> snackbarManagerSupplier,
+            BookmarkManagerOpener bookmarkManagerOpener,
+            Supplier<PriceDropNotificationManager> priceDropNotificationManagerSupplier,
+            Supplier<Boolean> bookmarkBarVisibilitySupplier) {
         mActivity = activity;
         mBookmarkModelSupplier = bookmarkModelSupplier;
         mBottomSheetControllerSupplier = bottomSheetControllerSupplier;
         mSnackbarManagerSupplier = snackbarManagerSupplier;
+        mBookmarkManagerOpener = bookmarkManagerOpener;
+        mPriceDropNotificationManagerSupplier = priceDropNotificationManagerSupplier;
+        mBookmarkBarVisibilitySupplier = bookmarkBarVisibilitySupplier;
     }
 
     /**
@@ -78,8 +93,9 @@ public class TabBookmarker {
      *
      * @param currentTab The tab being currently shown.
      */
-    public void startOrModifyPriceTracking(Tab currentTab) {
-        BookmarkId bookmarkId = mBookmarkModelSupplier.get().getUserBookmarkIdForTab(currentTab);
+    public void startOrModifyPriceTracking(@Nullable Tab currentTab) {
+        BookmarkId bookmarkId =
+                assumeNonNull(mBookmarkModelSupplier.get()).getUserBookmarkIdForTab(currentTab);
         if (bookmarkId == null) {
             addOrEditBookmark(currentTab, BookmarkType.NORMAL, /* fromExplicitTrackUi= */ true);
         } else {
@@ -93,13 +109,17 @@ public class TabBookmarker {
                     bookmarkId,
                     /* fromExplicitTrackUi= */ true,
                     /* wasBookmarkMoved= */ false,
-                    /* isNewBookmark= */ false);
+                    /* isNewBookmark= */ false,
+                    mBookmarkManagerOpener,
+                    mPriceDropNotificationManagerSupplier.get());
         }
     }
 
     private void addOrEditBookmark(
-            final Tab tabToBookmark, @BookmarkType int bookmarkType, boolean fromExplicitTrackUi) {
-        if (tabToBookmark == null || tabToBookmark.isFrozen()) {
+            final @Nullable Tab tabToBookmark,
+            @BookmarkType int bookmarkType,
+            boolean fromExplicitTrackUi) {
+        if (tabToBookmark == null) {
             return;
         }
 
@@ -149,10 +169,14 @@ public class TabBookmarker {
                     BookmarkId currentBookmarkId =
                             (currentBookmarkItem == null) ? null : currentBookmarkItem.getId();
                     // Add offline page for a new bookmark.
-                    if (newBookmarkId != null && !newBookmarkId.equals(currentBookmarkId)) {
+                    if (newBookmarkId != null
+                            && !Objects.equals(newBookmarkId, currentBookmarkId)) {
                         OfflinePageUtils.saveBookmarkOffline(newBookmarkId, tabToBookmark);
                     }
                 },
-                fromExplicitTrackUi);
+                fromExplicitTrackUi,
+                mBookmarkManagerOpener,
+                mPriceDropNotificationManagerSupplier.get(),
+                mBookmarkBarVisibilitySupplier.get());
     }
 }

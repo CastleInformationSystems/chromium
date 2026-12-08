@@ -36,7 +36,7 @@ void AddIgnoredKeyMessage(ConsoleLogger& logger,
                           const String& reason) {
   logger.AddConsoleMessage(
       mojom::ConsoleMessageSource::kOther, mojom::ConsoleMessageLevel::kWarning,
-      "Ignored an import map key \"" + key + "\": " + reason);
+      StrCat({"Ignored an import map key \"", key, "\": ", reason}));
 }
 
 void AddIgnoredValueMessage(ConsoleLogger& logger,
@@ -44,7 +44,7 @@ void AddIgnoredValueMessage(ConsoleLogger& logger,
                             const String& reason) {
   logger.AddConsoleMessage(
       mojom::ConsoleMessageSource::kOther, mojom::ConsoleMessageLevel::kWarning,
-      "Ignored an import map value of \"" + key + "\": " + reason);
+      StrCat({"Ignored an import map value of \"", key, "\": ", reason}));
 }
 
 // <specdef
@@ -97,33 +97,36 @@ KURL NormalizeValue(const String& key,
       //
       // <spec step="2.5.1">Report a warning to the console that the address was
       // invalid.</spec>
-      AddIgnoredValueMessage(logger, key, "Invalid URL: " + value_string);
+      AddIgnoredValueMessage(logger, key,
+                             StrCat({"Invalid URL: ", value_string}));
 
       // <spec step="2.5.2">Set normalized[specifierKey] to null.</spec>
       //
       // <spec step="2.5.3">Continue.</spec>
-      return NullURL();
+      return NullUrl();
 
     case ParsedSpecifier::Type::kBare:
-      AddIgnoredValueMessage(logger, key, "Bare specifier: " + value_string);
-      return NullURL();
+      AddIgnoredValueMessage(logger, key,
+                             StrCat({"Bare specifier: ", value_string}));
+      return NullUrl();
 
     case ParsedSpecifier::Type::kURL:
       // <spec step="2.6">If specifierKey ends with U+002F (/), and the
       // serialization of addressURL does not end with U+002F (/), then:</spec>
-      if (key.EndsWith("/") && !value.GetUrl().GetString().EndsWith("/")) {
+      if (key.ends_with('/') && !value.GetUrl().GetString().ends_with("/")) {
         // <spec step="2.6.1">Report a warning to the console that an invalid
         // address was given for the specifier key specifierKey; since
         // specifierKey ended in a slash, so must the address.</spec>
         AddIgnoredValueMessage(
             logger, key,
-            "Since specifierKey ended in a slash, so must the address: " +
-                value_string);
+            StrCat(
+                {"Since specifierKey ended in a slash, so must the address: ",
+                 value_string}));
 
         // <spec step="2.6.2">Set normalized[specifierKey] to null.</spec>
         //
         // <spec step="2.6.3">Continue.</spec>
-        return NullURL();
+        return NullUrl();
       }
 
       DCHECK(value.GetUrl().IsValid());
@@ -149,8 +152,8 @@ void MergeModuleSpecifierMaps(ImportMap::SpecifierMap& old_map,
       // developer console.
       auto* message = MakeGarbageCollected<ConsoleMessage>(
           ConsoleMessage::Source::kJavaScript, ConsoleMessage::Level::kWarning,
-          "An import map rule for specifier '" + entry.key +
-              "' was removed, as it conflicted with an existing rule.");
+          StrCat({"An import map rule for specifier '", entry.key,
+                  "' was removed, as it conflicted with an existing rule."}));
       logger.AddConsoleMessage(message,
                                /*discard_duplicates=*/true);
       // 2.1.2. Continue.
@@ -274,11 +277,11 @@ ImportMap* ImportMap::Parse(const String& input,
         // potentialSpecifierMap is not a map, then throw a TypeError indicating
         // that the value of the scope with prefix scopePrefix must be a JSON
         // object.</spec>
-        *error_to_rethrow = ImportMapError(
-            ImportMapError::Type::kTypeError,
-            "Failed to parse import map: the value of the scope with prefix "
-            "\"" +
-                entry.first + "\" must be a JSON object.");
+        *error_to_rethrow =
+            ImportMapError(ImportMapError::Type::kTypeError,
+                           StrCat({"Failed to parse import map: the value of "
+                                   "the scope with prefix \"",
+                                   entry.first, "\" must be a JSON object."}));
         return MakeGarbageCollected<ImportMap>();
       }
 
@@ -292,10 +295,10 @@ ImportMap* ImportMap::Parse(const String& input,
       if (!prefix_url.IsValid()) {
         // <spec label="sort-and-normalize-scopes" step="2.3.1">Report a warning
         // to the console that the scope prefix URL was not parseable.</spec>
-        context.AddConsoleMessage(
-            mojom::ConsoleMessageSource::kOther,
-            mojom::ConsoleMessageLevel::kWarning,
-            "Ignored scope \"" + entry.first + "\": not parsable as a URL.");
+        context.AddConsoleMessage(mojom::ConsoleMessageSource::kOther,
+                                  mojom::ConsoleMessageLevel::kWarning,
+                                  StrCat({"Ignored scope \"", entry.first,
+                                          "\": not parsable as a URL."}));
 
         // <spec label="sort-and-normalize-scopes" step="2.3.2">Continue.</spec>
         continue;
@@ -325,8 +328,7 @@ ImportMap* ImportMap::Parse(const String& input,
   IntegrityMap normalized_integrity_map;
 
   // <spec step="8">If parsed["integrity"] exists, then:</spec>
-  if (RuntimeEnabledFeatures::ImportMapIntegrityEnabled() &&
-      parsed_map->Get("integrity")) {
+  if (parsed_map->Get("integrity")) {
     context.CountUse(WebFeature::kImportMapIntegrity);
     // <spec step="8.1">If parsed["integrity"] is not a map, then throw a
     // TypeError indicating that the "scopes" top-level key must be a JSON
@@ -436,7 +438,7 @@ ImportMap::SpecifierMap ImportMap::SortAndNormalizeSpecifierMap(
         if (!imports->GetString(entry.first, &value_string)) {
           AddIgnoredValueMessage(logger, entry.first,
                                  "Internal error in GetString().");
-          normalized.Set(normalized_specifier_key, NullURL());
+          normalized.Set(normalized_specifier_key, NullUrl());
           break;
         }
 
@@ -459,7 +461,7 @@ ImportMap::SpecifierMap ImportMap::SortAndNormalizeSpecifierMap(
         AddIgnoredValueMessage(logger, entry.first, "Invalid value type.");
 
         // <spec step="2.3.2">Set normalized[specifierKey] to null.</spec>
-        normalized.Set(normalized_specifier_key, NullURL());
+        normalized.Set(normalized_specifier_key, NullUrl());
 
         // <spec step="2.3.3">Continue.</spec>
         break;
@@ -493,11 +495,13 @@ std::optional<ImportMap::MatchResult> ImportMap::MatchPrefix(
   for (auto it = specifier_map.begin(); it != specifier_map.end(); ++it) {
     // <spec step="1.2">If specifierKey ends with U+002F (/) and
     // normalizedSpecifier starts with specifierKey, then:</spec>
-    if (!it->key.EndsWith('/'))
+    if (!it->key.ends_with('/')) {
       continue;
+    }
 
-    if (!key.StartsWith(it->key))
+    if (!key.starts_with(it->key)) {
       continue;
+    }
 
     // https://wicg.github.io/import-maps/#longer-or-code-unit-less-than
     // We omit code unit comparison, because there can be at most one
@@ -535,7 +539,7 @@ std::optional<KURL> ImportMap::Resolve(const ParsedSpecifier& parsed_specifier,
     // <spec step="8.1">If scopePrefix is baseURLString, or if scopePrefix ends
     // with U+002F (/) and baseURLString starts with scopePrefix, then:</spec>
     if (scope == base_url.GetString() ||
-        (scope.EndsWith("/") && base_url.GetString().StartsWith(scope))) {
+        (scope.ends_with('/') && base_url.GetString().starts_with(scope))) {
       // <spec step="8.1.1">Let scopeImportsMatch be the result of resolving an
       // imports match given normalizedSpecifier and scopeImports.</spec>
       std::optional<KURL> scope_match =
@@ -573,8 +577,9 @@ std::optional<KURL> ImportMap::ResolveImportsMatch(
   // <spec step="1.2">... either asURL is null, or asURL is special</spec>
   if (parsed_specifier.GetType() == ParsedSpecifier::Type::kURL &&
       !SchemeRegistry::IsSpecialScheme(parsed_specifier.GetUrl().Protocol())) {
-    *debug_message = "Import Map: \"" + key +
-                     "\" skips prefix match because of non-special URL scheme";
+    *debug_message =
+        StrCat({"Import Map: \"", key,
+                "\" skips prefix match because of non-special URL scheme"});
 
     return std::nullopt;
   }
@@ -585,8 +590,9 @@ std::optional<KURL> ImportMap::ResolveImportsMatch(
   }
 
   // <spec step="2">Return null.</spec>
-  *debug_message = "Import Map: \"" + key +
-                   "\" matches with no entries and thus is not mapped.";
+  *debug_message =
+      StrCat({"Import Map: \"", key,
+              "\" matches with no entries and thus is not mapped."});
   return std::nullopt;
 }
 
@@ -606,9 +612,10 @@ KURL ImportMap::ResolveImportsMatchInternal(const String& key,
   // indicating that resolution of specifierKey was blocked by a null
   // entry.</spec>
   if (!matched->value.IsValid()) {
-    *debug_message = "Import Map: \"" + key + "\" matches with \"" +
-                     matched->key + "\" but is blocked by a null value";
-    return NullURL();
+    *debug_message =
+        StrCat({"Import Map: \"", key, "\" matches with \"", matched->key,
+                "\" but is blocked by a null value"});
+    return NullUrl();
   }
 
   // <spec step="1.1">If specifierKey is normalizedSpecifier, then:</spec>
@@ -625,25 +632,27 @@ KURL ImportMap::ResolveImportsMatchInternal(const String& key,
   // that resolution of specifierKey was blocked due to a URL parse
   // failure.</spec>
   if (!url.IsValid()) {
-    *debug_message = "Import Map: \"" + key + "\" matches with \"" +
-                     matched->key +
-                     "\" but is blocked due to relative URL parse failure";
-    return NullURL();
+    *debug_message =
+        StrCat({"Import Map: \"", key, "\" matches with \"", matched->key,
+                "\" but is blocked due to relative URL parse failure"});
+    return NullUrl();
   }
 
   // <spec step="1.2.8">If the serialization of url does not start with the
   // serialization of resolutionResult, then throw a TypeError indicating that
   // resolution of normalizedSpecifier was blocked due to it backtracking above
   // its prefix specifierKey.</spec>
-  if (!url.GetString().StartsWith(matched->value.GetString())) {
-    *debug_message = "Import Map: \"" + key + "\" matches with \"" +
-                     matched->key + "\" but is blocked due to backtracking";
-    return NullURL();
+  if (!url.GetString().starts_with(matched->value.GetString())) {
+    *debug_message =
+        StrCat({"Import Map: \"", key, "\" matches with \"", matched->key,
+                "\" but is blocked due to backtracking"});
+    return NullUrl();
   }
 
   // <spec step="1.2.9">Return url.</spec>
-  *debug_message = "Import Map: \"" + key + "\" matches with \"" +
-                   matched->key + "\" and is mapped to " + url.ElidedString();
+  *debug_message =
+      StrCat({"Import Map: \"", key, "\" matches with \"", matched->key,
+              "\" and is mapped to ", url.ElidedString()});
   return url;
 }
 
@@ -707,13 +716,17 @@ void ImportMap::MergeExistingAndNewImportMaps(
   // the algorithm's mutations directly on them. That's fine because the move
   // guarantees that no one will use this map for anything else.
   ImportMap::ScopesMap& new_import_map_scopes = new_import_map->scopes_map_;
+  ImportMap::ScopesVector& new_import_map_scopes_vector =
+      new_import_map->scopes_vector_;
   ImportMap::SpecifierMap& new_import_map_imports = new_import_map->imports_;
   ImportMap::IntegrityMap& new_import_map_integrity =
       new_import_map->integrity_;
 
   // 3. For each scopePrefix → scopeImports of newImportMapScopes:
-  for (auto& scope : new_import_map_scopes) {
-    ImportMap::SpecifierMap& scope_imports = scope.value;
+  for (auto& scope : new_import_map_scopes_vector) {
+    ImportMap::ScopesMap::iterator it = new_import_map_scopes.find(scope);
+    CHECK(it != new_import_map_scopes.end());
+    ImportMap::SpecifierMap& scope_imports = it->value;
     // 3.1. For each pair of global's resolved module set:
     //
     // 3.1.1. If pair's referring script does not start with scopePrefix,
@@ -730,7 +743,7 @@ void ImportMap::MergeExistingAndNewImportMaps(
     // already exist in that scope. We grab the set of specifier prefixes using
     // the current scope and then iterate over the scope's imports, removing any
     // specifiers whose prefix is in the set.
-    const auto& current_set_it = scoped_resolved_module_map.find(scope.key);
+    const auto& current_set_it = scoped_resolved_module_map.find(scope);
     if (current_set_it != scoped_resolved_module_map.end()) {
       const auto& current_resolved_set = current_set_it->value;
       Vector<AtomicString> specifiers_to_remove;
@@ -746,9 +759,9 @@ void ImportMap::MergeExistingAndNewImportMaps(
         auto* message = MakeGarbageCollected<ConsoleMessage>(
             ConsoleMessage::Source::kJavaScript,
             ConsoleMessage::Level::kWarning,
-            "An import map scope rule for specifier '" + specifier +
-                "' was removed, as it conflicted with already resolved module "
-                "specifiers.");
+            StrCat({"An import map scope rule for specifier '", specifier,
+                    "' was removed, as it conflicted with already resolved "
+                    "module specifiers."}));
         logger.AddConsoleMessage(message, /*discard_duplicates=*/true);
         // 3.1.2.1.2. Remove scopeImports[specifier].
         scope_imports.erase(specifier);
@@ -759,7 +772,7 @@ void ImportMap::MergeExistingAndNewImportMaps(
     // oldImportMap's scopes[scopePrefix] to the result of merging module
     // specifier maps, given scopeImports and oldImportMap's
     // scopes[scopePrefix].
-    const auto old_scope_specifier_map_it = scopes_map_.find(scope.key);
+    const auto old_scope_specifier_map_it = scopes_map_.find(scope);
     if (old_scope_specifier_map_it != scopes_map_.end()) {
       ImportMap::SpecifierMap& old_scope_specifier_map =
           old_scope_specifier_map_it->value;
@@ -767,8 +780,8 @@ void ImportMap::MergeExistingAndNewImportMaps(
     } else {
       // 3.3 Otherwise, set oldImportMap's scopes[scopePrefix] to
       // scopeImports.
-      scopes_map_.insert(scope.key, std::move(scope_imports));
-      scopes_vector_.push_back(scope.key);
+      scopes_map_.insert(scope, std::move(scope_imports));
+      scopes_vector_.push_back(scope);
     }
   }
 
@@ -778,6 +791,7 @@ void ImportMap::MergeExistingAndNewImportMaps(
     // 4.2 Set oldImportMap's integrity[url] to integrity.
     // Reversing the order for efficiency reasons. `insert` does nothing if the
     // key already exists.
+    AtomicString url_string = url.GetString();
     auto iter = integrity_.insert(std::move(url), new_integrity_value);
     // 4.1 If url exists in oldImportMap's integrity, then:
     if (!iter.is_new_entry) {
@@ -785,9 +799,9 @@ void ImportMap::MergeExistingAndNewImportMaps(
       // developer console.
       auto* message = MakeGarbageCollected<ConsoleMessage>(
           ConsoleMessage::Source::kJavaScript, ConsoleMessage::Level::kWarning,
-          "An import map integrity rule for url '" + url.GetString() +
-              "' was removed, as it conflicted with already defined integrity "
-              "rules.");
+          StrCat({"An import map integrity rule for url '", url_string,
+                  "' was removed, as it conflicted with already defined "
+                  "integrity rules."}));
       logger.AddConsoleMessage(message, /*discard_duplicates=*/true);
       // 4.1.2 Continue.
     }
@@ -810,9 +824,9 @@ void ImportMap::MergeExistingAndNewImportMaps(
     // developer console.
     auto* message = MakeGarbageCollected<ConsoleMessage>(
         ConsoleMessage::Source::kJavaScript, ConsoleMessage::Level::kWarning,
-        "An import map rule for specifier '" + specifier +
-            "' was removed, as it conflicted with already resolved module "
-            "specifiers.");
+        StrCat({"An import map rule for specifier '", specifier,
+                "' was removed, as it conflicted with already resolved module "
+                "specifiers."}));
     logger.AddConsoleMessage(message, /*discard_duplicates=*/true);
     // 5.2. Remove newImportMapImports[specifier].
     new_import_map_imports.erase(specifier);
@@ -820,6 +834,9 @@ void ImportMap::MergeExistingAndNewImportMaps(
   // 6. Set oldImportMap's imports to the result of merge module specifier
   // maps, given newImportMapImports and oldImportMap's imports.
   MergeModuleSpecifierMaps(imports_, new_import_map_imports, logger);
+
+  // Re-sort scopes_vector_ to ensure proper ordering after merging.
+  InitializeScopesVector();
 }
 
 // To be called when scopes_map_ is set/updated to make scopes_vector_ and

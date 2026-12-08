@@ -17,6 +17,7 @@
 #include "base/numerics/safe_conversions.h"
 #include "cc/paint/paint_op_reader.h"
 #include "cc/paint/paint_op_writer.h"
+#include "third_party/skia/include/core/SkCPURecorder.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkPixmap.h"
@@ -28,7 +29,6 @@
 #include "third_party/skia/include/gpu/ganesh/SkImageGanesh.h"
 #include "third_party/skia/include/gpu/graphite/Image.h"
 #include "third_party/skia/include/gpu/graphite/Recorder.h"
-#include "ui/gfx/color_conversion_sk_filter_cache.h"
 #include "ui/gfx/hdr_metadata.h"
 #include "ui/gfx/mojom/hdr_metadata.mojom.h"
 
@@ -491,7 +491,7 @@ ClientImageTransferCacheEntry::Image::Image(
 ClientImageTransferCacheEntry::ClientImageTransferCacheEntry(
     const Image& image,
     bool needs_mips,
-    const std::optional<gfx::HDRMetadata>& hdr_metadata,
+    const gfx::HDRMetadata& hdr_metadata,
     sk_sp<SkColorSpace> target_color_space)
     : needs_mips_(needs_mips),
       target_color_space_(target_color_space),
@@ -538,9 +538,9 @@ bool ClientImageTransferCacheEntry::Serialize(base::span<uint8_t> data) const {
   bool has_gainmap = gainmap_image_.has_value();
   writer.Write(has_gainmap);
   writer.Write(needs_mips_);
-  writer.Write(hdr_metadata_.has_value());
-  if (hdr_metadata_.has_value()) {
-    writer.Write(hdr_metadata_.value());
+  writer.Write(!hdr_metadata_.IsEmpty());
+  if (!hdr_metadata_.IsEmpty()) {
+    writer.Write(hdr_metadata_);
   }
   writer.Write(target_color_space_.get());
   WriteImage(writer, image_);
@@ -561,8 +561,8 @@ void ClientImageTransferCacheEntry::ComputeSize() {
   safe_size += PaintOpWriter::SerializedSize<bool>();  // has_gainmap
   safe_size += PaintOpWriter::SerializedSize<bool>();  // needs_mips
   safe_size += PaintOpWriter::SerializedSize<bool>();  // has_hdr_metadata
-  if (hdr_metadata_.has_value()) {
-    safe_size += PaintOpWriter::SerializedSize(hdr_metadata_.value());
+  if (!hdr_metadata_.IsEmpty()) {
+    safe_size += PaintOpWriter::SerializedSize(hdr_metadata_);
   }
   safe_size += PaintOpWriter::SerializedSize(target_color_space_.get());
   safe_size += SafeSizeForImage(image_);
@@ -587,62 +587,6 @@ ServiceImageTransferCacheEntry::ServiceImageTransferCacheEntry(
     ServiceImageTransferCacheEntry&& other) = default;
 ServiceImageTransferCacheEntry& ServiceImageTransferCacheEntry::operator=(
     ServiceImageTransferCacheEntry&& other) = default;
-
-bool ServiceImageTransferCacheEntry::BuildFromHardwareDecodedImage(
-    GrDirectContext* gr_context,
-    std::vector<sk_sp<SkImage>> plane_images,
-    SkYUVAInfo::PlaneConfig plane_config,
-    SkYUVAInfo::Subsampling subsampling,
-    SkYUVColorSpace yuv_color_space,
-    size_t buffer_byte_size,
-    bool needs_mips) {
-  // Only supported on Ganesh for now since this code path is only used on CrOS.
-  CHECK(gr_context);
-  gr_context_ = gr_context;
-  size_ = buffer_byte_size;
-
-  // 1) Generate mipmap chains if requested.
-  if (needs_mips) {
-    DCHECK(plane_sizes_.empty());
-    base::CheckedNumeric<size_t> safe_total_size(0u);
-    for (size_t plane = 0; plane < plane_images.size(); plane++) {
-      plane_images[plane] = SkImages::TextureFromImage(
-          gr_context_, plane_images[plane], skgpu::Mipmapped::kYes,
-          skgpu::Budgeted::kNo);
-      if (!plane_images[plane]) {
-        DLOG(ERROR) << "Could not generate mipmap chain for plane " << plane;
-        return false;
-      }
-      plane_sizes_.push_back(plane_images[plane]->textureSize());
-      safe_total_size += plane_sizes_.back();
-    }
-    if (!safe_total_size.AssignIfValid(&size_)) {
-      DLOG(ERROR) << "Could not calculate the total image size";
-      return false;
-    }
-  }
-  plane_images_ = std::move(plane_images);
-  if (static_cast<size_t>(SkYUVAInfo::NumPlanes(plane_config)) !=
-      plane_images_.size()) {
-    DLOG(ERROR) << "Expected " << SkYUVAInfo::NumPlanes(plane_config)
-                << " planes, got " << plane_images_.size();
-    return false;
-  }
-  yuva_info_ = SkYUVAInfo(plane_images_[0]->dimensions(), plane_config,
-                          subsampling, yuv_color_space);
-
-  // 2) Create a SkImage backed by |plane_images|.
-  // TODO(andrescj): support embedded color profiles for hardware decodes and
-  // pass the color space to MakeYUVImageFromUploadedPlanes.
-  image_ = MakeYUVImageFromUploadedPlanes(
-      gr_context_, /*graphite_recorder=*/nullptr, plane_images_,
-      yuva_info_.value(), SkColorSpace::MakeSRGB());
-  if (!image_) {
-    return false;
-  }
-  DCHECK(image_->isTextureBacked());
-  return true;
-}
 
 size_t ServiceImageTransferCacheEntry::CachedSize() const {
   return size_;
@@ -725,7 +669,9 @@ bool ServiceImageTransferCacheEntry::Deserialize(
       // `graphite_recorder` to be nullptr if `image_` is not texture backed.
       // Need to handle this case (currently just goes through gr_context path
       // with nullptr context).
-      image_ = image_->makeColorSpace(gr_context_, target_color_space);
+      image_ = image_->makeColorSpace(
+          gr_context_ ? gr_context_->asRecorder() : skcpu::Recorder::TODO(),
+          target_color_space, {});
       if (needs_mips && gr_context_ && image_ && image_->isTextureBacked()) {
         image_ = SkImages::TextureFromImage(
             gr_context, image_, skgpu::Mipmapped::kYes, skgpu::Budgeted::kNo);

@@ -55,8 +55,8 @@
 #include "content/browser/aggregation_service/aggregation_service_test_utils.h"
 #include "content/browser/attribution_reporting/aggregatable_attribution_utils.h"
 #include "content/browser/attribution_reporting/aggregatable_debug_report.h"
+#include "content/browser/attribution_reporting/attribution_constants.h"
 #include "content/browser/attribution_reporting/attribution_debug_report.h"
-#include "content/browser/attribution_reporting/attribution_features.h"
 #include "content/browser/attribution_reporting/attribution_input_event.h"
 #include "content/browser/attribution_reporting/attribution_observer.h"
 #include "content/browser/attribution_reporting/attribution_os_level_manager.h"
@@ -166,15 +166,7 @@ auto InvokeReportSentCallback(SentResult result) {
 }
 
 AggregatableReport CreateExampleAggregatableReport() {
-  std::vector<AggregatableReport::AggregationServicePayload> payloads;
-  payloads.emplace_back(/*payload=*/kABCD1234AsBytes,
-                        /*key_id=*/"key_1",
-                        /*debug_cleartext_payload=*/std::nullopt);
-  payloads.emplace_back(/*payload=*/kEFGH5678AsBytes,
-                        /*key_id=*/"key_2",
-                        /*debug_cleartext_payload=*/std::nullopt);
-
-  base::Value::Dict additional_fields;
+  base::DictValue additional_fields;
   additional_fields.Set("source_registration_time", "1234569600");
   additional_fields.Set(
       "attribution_destination",
@@ -189,22 +181,18 @@ AggregatableReport CreateExampleAggregatableReport() {
       /*api_version=*/"",
       /*api_identifier=*/"attribution-reporting");
 
-  return AggregatableReport(std::move(payloads), shared_info.SerializeAsJson(),
+  return AggregatableReport(AggregatableReport::AggregationServicePayload(
+                                /*payload=*/kABCD1234AsBytes,
+                                /*key_id=*/"key_1",
+                                /*debug_cleartext_payload=*/std::nullopt),
+                            shared_info.SerializeAsJson(),
                             /*debug_key=*/std::nullopt,
                             /*additional_fields=*/{},
                             /*aggregation_coordinator_origin=*/std::nullopt);
 }
 
 AggregatableReport CreateExampleAggregatableDebugReport() {
-  std::vector<AggregatableReport::AggregationServicePayload> payloads;
-  payloads.emplace_back(/*payload=*/kABCD1234AsBytes,
-                        /*key_id=*/"key_1",
-                        /*debug_cleartext_payload=*/std::nullopt);
-  payloads.emplace_back(/*payload=*/kEFGH5678AsBytes,
-                        /*key_id=*/"key_2",
-                        /*debug_cleartext_payload=*/std::nullopt);
-
-  base::Value::Dict additional_fields;
+  base::DictValue additional_fields;
   additional_fields.Set(
       "attribution_destination",
       url::Origin::Create(GURL("https://example.destination")).Serialize());
@@ -218,7 +206,11 @@ AggregatableReport CreateExampleAggregatableDebugReport() {
       /*api_version=*/"0.1",
       /*api_identifier=*/"attribution-reporting-debug");
 
-  return AggregatableReport(std::move(payloads), shared_info.SerializeAsJson(),
+  return AggregatableReport(AggregatableReport::AggregationServicePayload(
+                                /*payload=*/kABCD1234AsBytes,
+                                /*key_id=*/"key_1",
+                                /*debug_cleartext_payload=*/std::nullopt),
+                            shared_info.SerializeAsJson(),
                             /*debug_key=*/std::nullopt,
                             /*additional_fields=*/{},
                             /*aggregation_coordinator_origin=*/std::nullopt);
@@ -233,7 +225,6 @@ constexpr base::TimeDelta kImpressionExpiry = base::Days(30);
 
 class MockReportSender : public AttributionReportSender {
  public:
-  MOCK_METHOD(void, SetInFirstBatch, (bool in_first_batch), (override));
   MOCK_METHOD(void,
               SendReport,
               (AttributionReport report,
@@ -249,7 +240,7 @@ class MockReportSender : public AttributionReportSender {
   MOCK_METHOD(void,
               SendReport,
               (AggregatableDebugReport,
-               base::Value::Dict report_body,
+               base::DictValue report_body,
                AggregatableDebugReportSentCallback),
               (override));
 };
@@ -391,7 +382,7 @@ class AttributionManagerImplTest : public testing::Test {
   void ForceGetReportsToSend() { attribution_manager_->GetReportsToSend(); }
 
   void SetConnectionTypeAndWaitForObserversToBeNotified(
-      network::mojom::ConnectionType connection_type) {
+      net::NetworkChangeNotifier::ConnectionType connection_type) {
     network::TestNetworkConnectionTracker::GetInstance()->SetConnectionType(
         connection_type);
     // Ensure that the network connection observers have been notified before
@@ -602,7 +593,7 @@ TEST_F(AttributionManagerImplTest,
   checkpoint.Call(2);
 
   SetConnectionTypeAndWaitForObserversToBeNotified(
-      network::mojom::ConnectionType::CONNECTION_2G);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_2G);
 
   // Second report delay.
   task_environment_.FastForwardBy(base::Minutes(15));
@@ -612,16 +603,6 @@ TEST_F(AttributionManagerImplTest,
 
   histograms.ExpectTotalCount(
       "Conversions.TimeFromTriggerToReportSentSuccessfully", 0);
-
-  static constexpr char kNetworkConnectionTypeOnFailureHistogram[] =
-      "Conversions.EventLevelReport.NetworkConnectionTypeOnFailure";
-
-  histograms.ExpectBucketCount(
-      kNetworkConnectionTypeOnFailureHistogram,
-      network::mojom::ConnectionType::CONNECTION_UNKNOWN, 2);
-  histograms.ExpectBucketCount(kNetworkConnectionTypeOnFailureHistogram,
-                               network::mojom::ConnectionType::CONNECTION_2G,
-                               1);
 }
 
 TEST_F(AttributionManagerImplTest, RetryLogicOverridesGetReportTimer) {
@@ -776,18 +757,49 @@ TEST_F(AttributionManagerImplTest, QueuedReportAlwaysFails_StopsSending) {
       "Conversions.TimeFromTriggerToReportSentSuccessfully", 0);
 
   histograms.ExpectUniqueSample(
-      "Conversions.EventLevelReport.ReportRetriesTillSuccessOrFailure", 3, 1);
+      "Conversions.EventLevelReport.ReportRetriesTillSuccessOrFailure2", 4, 1);
 }
 
-TEST_F(AttributionManagerImplTest, ReportExpiredAtStartup_Sent) {
+TEST_F(AttributionManagerImplTest, ReportExpiredAtStartup_Deleted) {
+  base::HistogramTester histograms;
+
+  EXPECT_CALL(*report_sender_, SendReport(_, /*is_debug_report=*/false, _))
+      .Times(0);
+
+  attribution_manager_->HandleSource(TestAggregatableSourceProvider()
+                                         .GetBuilder()
+                                         .SetExpiry(kImpressionExpiry)
+                                         .Build(),
+                                     kFrameId);
+  attribution_manager_->HandleTrigger(
+      DefaultAggregatableTriggerBuilder().Build(), kFrameId);
+
+  ShutdownManager();
+
+  // Fast-forward past report expiry.
+  task_environment_.FastForwardBy(kImpressionExpiry + kReportExpiry);
+
+  // Simulate startup and ensure the report is deleted.
+  CreateManager();
+
+  task_environment_.FastForwardBy(kDefaultOfflineReportDelay.max);
+  EXPECT_THAT(StoredReports(), IsEmpty());
+  // kExpired = 4
+  histograms.ExpectBucketCount("Conversions.ReportSendOutcome3", 4, 1);
+  histograms.ExpectBucketCount(
+      "Conversions.AggregatableReport.ReportSendOutcome2", 4, 1);
+}
+
+TEST_F(AttributionManagerImplTest, ReportSourceExpiredAtStartup_Sent) {
   attribution_manager_->HandleSource(
       SourceBuilder().SetExpiry(kImpressionExpiry).Build(), kFrameId);
+  task_environment_.FastForwardBy(base::Microseconds(1));
   attribution_manager_->HandleTrigger(DefaultTrigger(), kFrameId);
 
   ShutdownManager();
 
   // Fast-forward past source expiry.
-  task_environment_.FastForwardBy(kImpressionExpiry + base::Microseconds(1));
+  task_environment_.FastForwardBy(kImpressionExpiry - base::Microseconds(1));
 
   // Simulate startup and ensure the report is sent.
   // Advance by the max offline report delay, per
@@ -795,6 +807,8 @@ TEST_F(AttributionManagerImplTest, ReportExpiredAtStartup_Sent) {
   CreateManager();
 
   EXPECT_CALL(*report_sender_, SendReport(_, /*is_debug_report=*/false, _));
+  EXPECT_THAT(StoredReports(), SizeIs(1));
+  EXPECT_THAT(StoredSources(), IsEmpty());
   task_environment_.FastForwardBy(kDefaultOfflineReportDelay.max);
 }
 
@@ -813,6 +827,33 @@ TEST_F(AttributionManagerImplTest, ReportSent_Deleted) {
 
   // kSent = 0.
   histograms.ExpectUniqueSample("Conversions.ReportSendOutcome3", 0, 1);
+}
+
+TEST_F(AttributionManagerImplTest, ExpiredReportSend_Deleted) {
+  base::HistogramTester histograms;
+
+  EXPECT_CALL(*report_sender_, SendReport(_, /*is_debug_report=*/false, _))
+      .Times(0);
+
+  attribution_manager_->HandleSource(TestAggregatableSourceProvider()
+                                         .GetBuilder()
+                                         .SetExpiry(kImpressionExpiry)
+                                         .Build(),
+                                     kFrameId);
+  attribution_manager_->HandleTrigger(
+      DefaultAggregatableTriggerBuilder().Build(), kFrameId);
+  task_environment_.FastForwardBy(base::Microseconds(1));
+
+  // Delay report send until after report expiry.
+  task_environment_.AdvanceClock(kImpressionExpiry + kReportExpiry);
+
+  task_environment_.FastForwardBy(kDefaultOfflineReportDelay.max);
+
+  EXPECT_THAT(StoredReports(), IsEmpty());
+  // kExpired = 4
+  histograms.ExpectBucketCount("Conversions.ReportSendOutcome3", 4, 1);
+  histograms.ExpectBucketCount(
+      "Conversions.AggregatableReport.ReportSendOutcome2", 4, 1);
 }
 
 TEST_F(AttributionManagerImplTest, QueuedReportSent_ObserversNotified) {
@@ -1544,11 +1585,41 @@ TEST_F(AttributionManagerImplTest,
 }
 
 TEST_F(AttributionManagerImplTest, HandleSource_RecordsMetric) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(metrics::dwa::kDwaFeature);
+
+  metrics::dwa::DwaRecorder::Get()->EnableRecording();
+  metrics::dwa::DwaRecorder::Get()->Purge();
+  ASSERT_THAT(metrics::dwa::DwaRecorder::Get()->GetEntriesForTesting(),
+              IsEmpty());
+
   base::HistogramTester histograms;
+
   attribution_manager_->HandleSource(SourceBuilder().Build(), kFrameId);
   task_environment_.RunUntilIdle();
   histograms.ExpectUniqueSample("Conversions.SourceStoredStatus8",
                                 StorableSource::Result::kSuccess, 1);
+
+  ASSERT_THAT(metrics::dwa::DwaRecorder::Get()->GetEntriesForTesting().size(),
+              1);
+  EXPECT_THAT(metrics::dwa::DwaRecorder::Get()
+                  ->GetEntriesForTesting()
+                  .at(0)
+                  ->event_hash,
+              base::HashMetricName("AttributionConversionsStoreSource"));
+  // The content is set as the attribution source reporting origin. In unit
+  // tests, this value is set to "https://report.test". DWA content sanitization
+  // extracts the eTLD+1 from this value, yielding "report.test".
+  EXPECT_THAT(metrics::dwa::DwaRecorder::Get()
+                  ->GetEntriesForTesting()
+                  .at(0)
+                  ->content_hash,
+              base::HashMetricName("report.test"));
+  EXPECT_THAT(
+      metrics::dwa::DwaRecorder::Get()->GetEntriesForTesting().at(0)->metrics,
+      UnorderedElementsAre(testing::Pair(
+          base::HashMetricName("Status"),
+          static_cast<int64_t>(StorableSource::Result::kSuccess))));
 }
 
 TEST_F(AttributionManagerImplTest, OnReportSent_NotifiesObservers) {
@@ -1911,13 +1982,52 @@ TEST_F(AttributionManagerImplTest, Offline_NoReportSent) {
   EXPECT_THAT(StoredReports(), SizeIs(1));
 
   SetConnectionTypeAndWaitForObserversToBeNotified(
-      network::mojom::ConnectionType::CONNECTION_NONE);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_NONE);
   task_environment_.FastForwardBy(kFirstReportingWindow);
 
   checkpoint.Call(1);
 
   SetConnectionTypeAndWaitForObserversToBeNotified(
-      network::mojom::ConnectionType::CONNECTION_UNKNOWN);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_UNKNOWN);
+}
+
+TEST_F(AttributionManagerImplTest, Offline_ExpiredReportDeleted) {
+  base::HistogramTester histograms;
+  Checkpoint checkpoint;
+  {
+    InSequence seq;
+
+    EXPECT_CALL(*report_sender_, SendReport(_, /*is_debug_report=*/false, _))
+        .Times(0);
+    EXPECT_CALL(checkpoint, Call(1));
+    EXPECT_CALL(*report_sender_, SendReport(_, /*is_debug_report=*/false, _))
+        .Times(0);
+  }
+
+  attribution_manager_->HandleSource(TestAggregatableSourceProvider()
+                                         .GetBuilder()
+                                         .SetExpiry(kImpressionExpiry)
+                                         .Build(),
+                                     kFrameId);
+  attribution_manager_->HandleTrigger(
+      DefaultAggregatableTriggerBuilder().Build(), kFrameId);
+  EXPECT_THAT(StoredReports(), SizeIs(2));
+
+  SetConnectionTypeAndWaitForObserversToBeNotified(
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_NONE);
+  task_environment_.FastForwardBy(kImpressionExpiry + kReportExpiry);
+
+  checkpoint.Call(1);
+
+  SetConnectionTypeAndWaitForObserversToBeNotified(
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_UNKNOWN);
+
+  task_environment_.FastForwardBy(kDefaultOfflineReportDelay.max);
+  EXPECT_THAT(StoredReports(), IsEmpty());
+  // kExpired = 4
+  histograms.ExpectBucketCount("Conversions.ReportSendOutcome3", 4, 1);
+  histograms.ExpectBucketCount(
+      "Conversions.AggregatableReport.ReportSendOutcome2", 4, 1);
 }
 
 class AttributionManagerImplOnlineConnectionTypeTest
@@ -1952,7 +2062,7 @@ TEST_F(AttributionManagerImplOnlineConnectionTypeTest,
   EXPECT_CALL(*report_sender_, SendReport(_, /*is_debug_report=*/false, _));
 
   SetConnectionTypeAndWaitForObserversToBeNotified(
-      network::mojom::ConnectionType::CONNECTION_4G);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_4G);
 
   // Cause any scheduled tasks to run.
   task_environment_.FastForwardBy(base::TimeDelta());
@@ -1992,7 +2102,7 @@ TEST_F(AttributionManagerImplTest, TimeFromConversionToReportSendHistogram) {
       "Conversions.TimeFromTriggerToReportSentSuccessfully",
       kFirstReportingWindow.InHours() + 1, 1);
   histograms.ExpectUniqueSample(
-      "Conversions.EventLevelReport.ReportRetriesTillSuccessOrFailure", 0, 1);
+      "Conversions.EventLevelReport.ReportRetriesTillSuccessOrFailure2", 0, 1);
 }
 
 TEST_F(AttributionManagerImplTest, ReportRetriesTillSuccessHistogram) {
@@ -2037,7 +2147,7 @@ TEST_F(AttributionManagerImplTest, ReportRetriesTillSuccessHistogram) {
   histograms.ExpectUniqueSample("Conversions.ReportSendOutcome3", 0, 1);
 
   histograms.ExpectUniqueSample(
-      "Conversions.EventLevelReport.ReportRetriesTillSuccessOrFailure", 1, 1);
+      "Conversions.EventLevelReport.ReportRetriesTillSuccessOrFailure2", 1, 1);
 }
 
 TEST_F(AttributionManagerImplTest, SendReport_RecordsExtraReportDelay2) {
@@ -2063,13 +2173,13 @@ TEST_F(AttributionManagerImplTest, SendReport_RecordsExtraReportDelay2) {
 
   // Prevent the report from being sent until after its original report time.
   SetConnectionTypeAndWaitForObserversToBeNotified(
-      network::mojom::ConnectionType::CONNECTION_NONE);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_NONE);
   task_environment_.FastForwardBy(kFirstReportingWindow + base::Days(3));
 
   checkpoint.Call(1);
 
   SetConnectionTypeAndWaitForObserversToBeNotified(
-      network::mojom::ConnectionType::CONNECTION_UNKNOWN);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_UNKNOWN);
 
   task_environment_.FastForwardBy(kDefaultOfflineReportDelay.max);
 
@@ -2082,127 +2192,6 @@ TEST_F(AttributionManagerImplTest, SendReport_RecordsExtraReportDelay2) {
   histograms.ExpectUniqueTimeSample(
       "Conversions.AggregatableReport.NoContextID.ExtraReportDelay",
       base::Days(3) + kDefaultOfflineReportDelay.min, 1);
-}
-
-TEST_F(AttributionManagerImplTest,
-       30DaysBetweenTriggerAndReportSentSuccessfully) {
-  const struct {
-    base::TimeDelta time;
-    bool sample;
-  } kTestCases[] = {
-      // Offset by `kDefaultOfflineReportDelay.max`.
-      {base::Days(30) - kDefaultOfflineReportDelay.max, /*sample=*/false},
-      {base::Days(30) - kDefaultOfflineReportDelay.max + base::Microseconds(1),
-       /*sample=*/true},
-  };
-  for (const auto& test_case : kTestCases) {
-    base::HistogramTester histograms;
-    attribution_manager_->HandleSource(
-        SourceBuilder().SetExpiry(kImpressionExpiry).Build(), kFrameId);
-    attribution_manager_->HandleTrigger(
-        DefaultAggregatableTriggerBuilder().Build(), kFrameId);
-
-    ReportSentCallback report_sent_callback;
-    std::optional<AttributionReport> sent_report;
-
-    EXPECT_CALL(*report_sender_, SendReport(_, /*is_debug_report=*/false, _))
-        .WillOnce([&](AttributionReport report, bool is_debug_report,
-                      ReportSentCallback callback) {
-          report_sent_callback = std::move(callback);
-          sent_report = std::move(report);
-        });
-
-    SetConnectionTypeAndWaitForObserversToBeNotified(
-        network::mojom::ConnectionType::CONNECTION_NONE);
-
-    task_environment_.FastForwardBy(test_case.time);
-
-    SetConnectionTypeAndWaitForObserversToBeNotified(
-        network::mojom::ConnectionType::CONNECTION_UNKNOWN);
-
-    task_environment_.FastForwardBy(kDefaultOfflineReportDelay.max);
-
-    ASSERT_TRUE(report_sent_callback);
-    ASSERT_TRUE(sent_report);
-    std::move(report_sent_callback)
-        .Run(*std::move(sent_report), SendResult::Sent(SentResult::kSent,
-                                                       /*status=*/0));
-
-    histograms.ExpectUniqueSample(
-        "Conversions.TimeFromTriggerToReportSentSuccessfullyExceeds30Days",
-        test_case.sample, 1);
-  }
-}
-
-TEST_F(AttributionManagerImplTest, SendReport_RecordsSchedulerReportDelay) {
-  base::HistogramTester histograms;
-
-  attribution_manager_->HandleSource(TestAggregatableSourceProvider()
-                                         .GetBuilder()
-                                         .SetExpiry(kImpressionExpiry)
-                                         .Build(),
-                                     kFrameId);
-  attribution_manager_->HandleTrigger(
-      DefaultAggregatableTriggerBuilder().Build(), kFrameId);
-
-  EXPECT_THAT(StoredReports(), SizeIs(2));
-
-  // Deliberately avoid running tasks so that the scheduler is delayed.
-  task_environment_.AdvanceClock(kFirstReportingWindow + base::Seconds(1));
-
-  // Cause any scheduled tasks to run.
-  task_environment_.FastForwardBy(base::TimeDelta());
-
-  histograms.ExpectUniqueTimeSample("Conversions.SchedulerReportDelay",
-                                    base::Seconds(1), 1);
-  histograms.ExpectUniqueTimeSample(
-      "Conversions.AggregatableReport.SchedulerReportDelay", base::Seconds(1),
-      1);
-}
-
-TEST_F(AttributionManagerImplTest,
-       SendReport_RecordsTimeFromLastNavigation_Successful) {
-  base::HistogramTester histograms;
-
-  EXPECT_CALL(*report_sender_, SendReport(_, /*is_debug_report=*/false, _))
-      .WillOnce(InvokeReportSentCallback(SentResult::kSent));
-
-  base::Time start = base::Time::Now();
-  attribution_manager_->UpdateLastNavigationTime(start);
-
-  attribution_manager_->HandleSource(
-      SourceBuilder().SetExpiry(kImpressionExpiry).Build(), kFrameId);
-  attribution_manager_->HandleTrigger(DefaultTrigger(), kFrameId);
-
-  task_environment_.FastForwardBy(kFirstReportingWindow + base::Minutes(20));
-
-  histograms.ExpectTotalCount(
-      "Conversions.TimeFromLastNavigationToDelivery_Succeeded.EventLevelReport",
-      1);
-  histograms.ExpectUniqueSample("Conversions.ReportSendOutcome3", 0, 1);
-}
-
-TEST_F(AttributionManagerImplTest,
-       SendReport_RecordsTimeFromLastNavigation_Failure) {
-  base::HistogramTester histograms;
-
-  EXPECT_CALL(*report_sender_, SendReport(_, /*is_debug_report=*/false, _))
-      .WillRepeatedly(InvokeReportSentCallback(SentResult::kTransientFailure));
-
-  base::Time start = base::Time::Now();
-  attribution_manager_->UpdateLastNavigationTime(start);
-
-  attribution_manager_->HandleSource(
-      SourceBuilder().SetExpiry(kImpressionExpiry).Build(), kFrameId);
-  attribution_manager_->HandleTrigger(DefaultTrigger(), kFrameId);
-
-  // Reporting window + both retry attempts.
-  task_environment_.FastForwardBy(kFirstReportingWindow + base::Minutes(20));
-
-  histograms.ExpectTotalCount(
-      "Conversions.TimeFromLastNavigationToDelivery_Failed.EventLevelReport",
-      1);
-  histograms.ExpectUniqueSample("Conversions.ReportSendOutcome3", 1, 1);
 }
 
 TEST_F(AttributionManagerImplTest, SendReportsFromWebUI_DoesNotRecordMetrics) {
@@ -2446,17 +2435,13 @@ TEST_F(AttributionManagerImplTest, HandleTrigger_DebugKey) {
     }
     ScopedContentBrowserClientSetting setting(&browser_client);
 
-    attribution_manager_->HandleSource(SourceBuilder()
-                                           .SetExpiry(kImpressionExpiry)
-                                           .Build(),
-                                       kFrameId);
+    attribution_manager_->HandleSource(
+        SourceBuilder().SetExpiry(kImpressionExpiry).Build(), kFrameId);
 
     EXPECT_THAT(StoredSources(), SizeIs(1));
     EXPECT_CALL(observer, OnTriggerHandled(test_case.expected_cleared_key, _));
     attribution_manager_->HandleTrigger(
-        TriggerBuilder()
-            .SetDebugKey(test_case.input_debug_key)
-            .Build(),
+        TriggerBuilder().SetDebugKey(test_case.input_debug_key).Build(),
         kFrameId);
     EXPECT_THAT(
         StoredReports(),
@@ -2656,6 +2641,9 @@ TEST_F(AttributionManagerImplTest,
 TEST_F(AttributionManagerImplTest, OnReportSent_RecordReportDelay) {
   base::HistogramTester histograms;
 
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(metrics::dwa::kDwaFeature);
+
   attribution_manager_->HandleSource(TestAggregatableSourceProvider()
                                          .GetBuilder()
                                          .SetExpiry(kImpressionExpiry)
@@ -2679,11 +2667,16 @@ TEST_F(AttributionManagerImplTest, OnReportSent_RecordReportDelay) {
   }
 
   SetConnectionTypeAndWaitForObserversToBeNotified(
-      network::mojom::ConnectionType::CONNECTION_NONE);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_NONE);
 
   task_environment_.FastForwardBy(kFirstReportingWindow + base::Days(3));
 
   checkpoint.Call(1);
+
+  metrics::dwa::DwaRecorder::Get()->EnableRecording();
+  metrics::dwa::DwaRecorder::Get()->Purge();
+  ASSERT_THAT(metrics::dwa::DwaRecorder::Get()->GetEntriesForTesting(),
+              IsEmpty());
 
   std::vector<ReportSentCallback> report_sent_callbacks;
   std::vector<AttributionReport> sent_reports;
@@ -2697,7 +2690,7 @@ TEST_F(AttributionManagerImplTest, OnReportSent_RecordReportDelay) {
       });
 
   SetConnectionTypeAndWaitForObserversToBeNotified(
-      network::mojom::ConnectionType::CONNECTION_UNKNOWN);
+      net::NetworkChangeNotifier::ConnectionType::CONNECTION_UNKNOWN);
   task_environment_.FastForwardBy(base::Minutes(1));
 
   ASSERT_THAT(report_sent_callbacks, SizeIs(2));
@@ -2717,7 +2710,37 @@ TEST_F(AttributionManagerImplTest, OnReportSent_RecordReportDelay) {
       "Conversions.AggregatableReport.ExtraReportDelayForSuccessfulSend",
       base::Days(3) + base::Minutes(1), 1);
   histograms.ExpectUniqueSample(
-      "Conversions.AggregatableReport.ReportRetriesTillSuccessOrFailure", 0, 1);
+      "Conversions.AggregatableReport.ReportRetriesTillSuccessOrFailure2", 0,
+      1);
+
+  // The content is set as the reporting origin. In unit tests, this value is
+  // set to "https://report.test". DWA content sanitization extracts the eTLD+1
+  // from this value, yielding "report.test".
+  EXPECT_THAT(
+      metrics::dwa::DwaRecorder::Get()->GetEntriesForTesting(),
+      UnorderedElementsAre(
+          Pointee(AllOf(
+              Field(&metrics::dwa::mojom::DwaEntry::event_hash,
+                    base::HashMetricName("AttributionConversionsSendReport")),
+              Field(&metrics::dwa::mojom::DwaEntry::content_hash,
+                    base::HashMetricName("report.test")),
+              Field(&metrics::dwa::mojom::DwaEntry::metrics,
+                    UnorderedElementsAre(testing::Pair(
+                        base::HashMetricName("EventLevelExtraReportDelay"),
+                        // base::Days(3) + base::Minutes(1) bucketed to 2 days.
+                        base::Days(2).InMilliseconds()))))),
+          Pointee(AllOf(
+              Field(&metrics::dwa::mojom::DwaEntry::event_hash,
+                    base::HashMetricName("AttributionConversionsSendReport")),
+              Field(&metrics::dwa::mojom::DwaEntry::content_hash,
+                    base::HashMetricName("report.test")),
+              Field(&metrics::dwa::mojom::DwaEntry::metrics,
+                    UnorderedElementsAre(
+                        testing::Pair(base::HashMetricName(
+                                          "AggregatableReportDelayFromTrigger"),
+                                      // kFirstReportingWindow + base::Days(3) +
+                                      // base::Minutes(1) bucketed to 4 days.
+                                      base::Days(4).InMilliseconds())))))));
 }
 
 TEST_F(AttributionManagerImplTest,
@@ -2805,7 +2828,8 @@ TEST_F(AttributionManagerImplTest,
   histograms.ExpectUniqueSample(
       "Conversions.AggregatableReport.ReportSendOutcome2", 3, 1);
   histograms.ExpectUniqueSample(
-      "Conversions.AggregatableReport.ReportRetriesTillSuccessOrFailure", 3, 1);
+      "Conversions.AggregatableReport.ReportRetriesTillSuccessOrFailure2", 4,
+      1);
 }
 
 TEST_F(AttributionManagerImplTest, AggregationServiceDisabled_ReportNotSent) {
@@ -2838,18 +2862,19 @@ TEST_F(AttributionManagerImplTest, AggregationServiceDisabled_ReportNotSent) {
 }
 
 TEST_F(AttributionManagerImplTest, GetFailedReportDelay) {
+  base::Time now = base::Time::Now();
   const struct {
     int failed_send_attempts;
-    std::optional<base::TimeDelta> expected;
+    std::optional<base::Time> expected;
   } kTestCases[] = {
-      {1, base::Minutes(5)},
-      {2, base::Minutes(15)},
+      {1, now + base::Minutes(5)},
+      {2, now + base::Minutes(15)},
       {3, std::nullopt},
   };
 
   for (const auto& test_case : kTestCases) {
     EXPECT_EQ(test_case.expected,
-              GetFailedReportDelay(test_case.failed_send_attempts))
+              GetReportTimeForRetry(test_case.failed_send_attempts))
         << "failed_send_attempts=" << test_case.failed_send_attempts;
   }
 }
@@ -2900,10 +2925,7 @@ TEST_F(AttributionManagerImplTest, TriggerVerboseDebugReport_ReportSent) {
   // Trigger registered outside a fenced frame tree failed with debug reporting
   // but debug is not allowed, therefore no debug report is sent.
   attribution_manager_->HandleTrigger(
-      TriggerBuilder()
-          .SetDebugReporting(true)
-          .Build(),
-      kFrameId);
+      TriggerBuilder().SetDebugReporting(true).Build(), kFrameId);
   task_environment_.RunUntilIdle();
 
   checkpoint.Call(1);
@@ -2912,10 +2934,8 @@ TEST_F(AttributionManagerImplTest, TriggerVerboseDebugReport_ReportSent) {
 
   // Trigger registered outside a fenced frame tree failed with debug
   // reporting and debug cookie is set.
-  attribution_manager_->HandleTrigger(TriggerBuilder()
-                                          .SetDebugReporting(true)
-                                          .Build(),
-                                      kFrameId);
+  attribution_manager_->HandleTrigger(
+      TriggerBuilder().SetDebugReporting(true).Build(), kFrameId);
   task_environment_.RunUntilIdle();
 
   // kTriggerNoMatchingSource = 6
@@ -3036,20 +3056,15 @@ TEST_F(AttributionManagerImplCookieBasedDebugReportTest,
   // Source registered outside a fenced frame failed with debug reporting but
   // debug is not allowed, therefore no debug report is sent.
   attribution_manager_->HandleSource(
-      SourceBuilder()
-          .SetDebugReporting(true)
-          .Build(),
-      kFrameId);
+      SourceBuilder().SetDebugReporting(true).Build(), kFrameId);
   task_environment_.RunUntilIdle();
 
   checkpoint.Call(1);
 
   // Source registered outside a fenced frame with debug reporting and debug is
   // allowed.
-  attribution_manager_->HandleSource(SourceBuilder()
-                                         .SetDebugReporting(true)
-                                         .Build(),
-                                     kFrameId);
+  attribution_manager_->HandleSource(
+      SourceBuilder().SetDebugReporting(true).Build(), kFrameId);
   task_environment_.RunUntilIdle();
 }
 
@@ -3080,10 +3095,8 @@ TEST_F(AttributionManagerImplCookieBasedDebugReportTest,
   attribution_manager_->HandleSource(SourceBuilder().Build(), kFrameId);
   EXPECT_THAT(StoredSources(), SizeIs(1));
 
-  attribution_manager_->HandleSource(SourceBuilder()
-                                         .SetDebugReporting(true)
-                                         .Build(),
-                                     kFrameId);
+  attribution_manager_->HandleSource(
+      SourceBuilder().SetDebugReporting(true).Build(), kFrameId);
   EXPECT_THAT(StoredSources(), SizeIs(1));
 
   task_environment_.RunUntilIdle();
@@ -3372,7 +3385,7 @@ TEST_F(AttributionManagerImplTest, AggregatableDebugReport_ReportSent) {
   EXPECT_CALL(*report_sender_, SendReport(An<AggregatableDebugReport>(), _, _))
       .Times(3)
       .WillRepeatedly([&](AggregatableDebugReport report,
-                          base::Value::Dict report_body,
+                          base::DictValue report_body,
                           AggregatableDebugReportSentCallback callback) {
         EXPECT_THAT(report_body,
                     base::test::IsJson(assembled_report.GetAsJson()));

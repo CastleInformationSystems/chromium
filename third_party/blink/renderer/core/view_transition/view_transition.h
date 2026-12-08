@@ -51,6 +51,9 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
 
     virtual void AddPendingRequest(std::unique_ptr<ViewTransitionRequest>) = 0;
     virtual void OnTransitionFinished(ViewTransition*) = 0;
+    virtual void OnSkipTransitionWithPendingCallback(ViewTransition*) = 0;
+    virtual void OnSkippedTransitionDOMCallback(ViewTransition*) = 0;
+    virtual void OnTransitionCaptured(ViewTransition*) = 0;
   };
 
   // Creates and starts a same-document ViewTransition initiated using the
@@ -59,7 +62,8 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
       Element*,
       V8ViewTransitionCallback*,
       const std::optional<Vector<String>>& types,
-      Delegate*);
+      Delegate*,
+      ViewTransition* previously_active);
 
   // Creates a skipped transition that still runs the specified callbacks.
   static ViewTransition* CreateSkipped(Element*, V8ViewTransitionCallback*);
@@ -88,7 +92,8 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
                  Element*,
                  V8ViewTransitionCallback*,
                  const std::optional<Vector<String>>& types,
-                 Delegate*);
+                 Delegate*,
+                 ViewTransition* previously_active);
   // Skipped transition constructor.
   ViewTransition(PassKey, Element*, V8ViewTransitionCallback*);
   // Navigation-initiated for-snapshot constructor.
@@ -106,7 +111,7 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
   // GC functionality.
   void Trace(Visitor* visitor) const override;
 
-  // Returns true if the pseudo element corresponding to the given id and name
+  // Returns true if the pseudo-element corresponding to the given id and name
   // is the only child.
   bool MatchForOnlyChild(PseudoId pseudo_id,
                          const AtomicString& view_transition_name) const;
@@ -130,7 +135,7 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
   // painting in the snapshot.
   bool NeedsViewTransitionClipNode(const LayoutObject& object) const;
 
-  // Returns true if this object is painted via pseudo elements. Note that this
+  // Returns true if this object is painted via pseudo-elements. Note that this
   // is different from NeedsViewTransitionEffectNode() since the root may not
   // be a transitioning element, but require an effect node.
   bool IsRepresentedViaPseudoElements(const LayoutObject& object) const;
@@ -147,10 +152,11 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
   viz::ViewTransitionElementResourceId GetSnapshotId(
       const LayoutObject& object) const;
 
-  // The layer used to paint the old Document rendered in a LocalFrame subframe
-  // until the new Document can start rendering.
-  const scoped_refptr<cc::ViewTransitionContentLayer>&
-  GetSubframeSnapshotLayer() const;
+  // The layer used to paint the old contents of the transition scope until the
+  // transition can start animating. This is used for non-document scopes and
+  // for document scopes in local subframes.
+  const scoped_refptr<cc::ViewTransitionContentLayer>& GetScopeSnapshotLayer()
+      const;
 
   // Updates a clip node. The clip tracks the subset of the |object|'s ink
   // overflow rectangle which should be painted.The return value is a result of
@@ -178,12 +184,12 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
   // content-visibility locks.
   bool NeedsUpToDateTags() const;
 
-  // Creates a pseudo element for the given |pseudo_id|.
+  // Creates a pseudo-element for the given |pseudo_id|.
   PseudoElement* CreatePseudoElement(Element* parent,
                                      PseudoId pseudo_id,
                                      const AtomicString& view_transition_name);
 
-  // Returns the UA style sheet for the pseudo element tree generated during a
+  // Returns the UA style sheet for the pseudo-element tree generated during a
   // transition.
   CSSStyleSheet* UAStyleSheet() const;
 
@@ -207,6 +213,8 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
   gfx::Vector2d GetFrameToSnapshotRootOffset() const;
 
   bool IsDone() const { return IsTerminalState(state_); }
+
+  bool HasActiveAnimations() const;
 
   // Returns true if this object was created to cache a snapshot of the current
   // Document for a navigation.
@@ -264,6 +272,41 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
 
   Element* Scope() const { return scope_.Get(); }
 
+  // The start of a VT cancels the previous transition; however, first VT's
+  // DOM callback must still run. To avoid capturing its DOM changes are part
+  // of the new VT, we postpone advancement of the state until the fist VT's
+  // has started the DOM callback. We do not wait for completion as the callback
+  // may be asynchronous and might never complete.
+  void NotifySkippedTransitionDOMCallbackScheduled();
+  void NotifyInvokeDOMChangeCallback();
+  bool PendingDomCallback();
+
+  // Notifies the view transition object when we start or stop style processing
+  // for getComputedStyle.
+  void WillEnterGetComputedStyleScope();
+  void WillExitGetComputedStyleScope();
+
+  // If this transition is in a phase that has non-web exposed view transition
+  // pseudo-elements, then this invalidates the style for those pseudo-elements.
+  void InvalidateInternalPseudoStyle();
+
+  // Count the number of blocking promises for waitUntil() functionality.
+  void IncrementWaitUntilPromises();
+  void DecrementWaitUntilPromises();
+
+  bool IsCapturing() const { return state_ == State::kCapturing; }
+
+  // Each view transition is assigned a unique id in ascending order to
+  // facilitate triggering callbacks on transitions in creation order. Imposing
+  // and order on the fallback prevents non-deterministic behavior with DOM
+  // callbacks when there are multiple view transitions.
+  int Id() { return id_; }
+
+  // Multiple transitions could have captures running concurrently.This method
+  // is called once all captures are complete to advance to DOM callback in
+  // deterministic (creation) order.
+  void OnCapturePhaseComplete();
+
  private:
   friend class ViewTransitionTest;
   friend class AXViewTransitionTest;
@@ -307,6 +350,7 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
     kAnimateTagDiscovery,
     kAnimateRequestPending,
     kAnimating,
+    kPendingDone,
 
     // Terminal states.
     kFinished,
@@ -343,6 +387,12 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
   void OnRenderingPausedTimeout();
   void ResumeRendering();
 
+  // Returns true if unable to capture the view transition due to unsupported
+  // style or layout.
+  bool UnsupportedCapture();
+
+  void LogMessageToConsole(const String& message);
+
   // Cross-document navigations may span across multiple CompositorFrameSinks if
   // the old/new Documents render to different WebWidgets. This returns false if
   // the navigation triggering the transition is guaranteed to not change the
@@ -352,11 +402,23 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
   // API are never cross frame sink.
   bool MaybeCrossFrameSink() const;
 
+  void LogIfDocumentElementChanged() const;
+
+  static int NextId() { return next_id_++; }
+
   State state_ = State::kInitial;
   const CreationType creation_type_;
 
   Member<Document> document_;
+
+  // For a scoped transition, this is the element scope.
+  // For a document transition, this is the document element at the time the
+  // ViewTransition was created.
+  // TODO(crbug.com/394052227): Consider skipping the transition if the identity
+  // of the document element changes.
   Member<Element> scope_;
+  bool has_document_scope_ = false;
+
   Delegate* const delegate_ = nullptr;
 
   // Each transition is assigned a unique ID. For cross-document navigations
@@ -375,7 +437,7 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
   // selectively pausing animations for a CC instance is difficult.
   class ScopedPauseRendering {
    public:
-    explicit ScopedPauseRendering(const Document& document);
+    explicit ScopedPauseRendering(const Element&, bool has_document_scope);
     ~ScopedPauseRendering();
 
     bool ShouldThrottleRendering() const;
@@ -393,11 +455,27 @@ class CORE_EXPORT ViewTransition : public GarbageCollected<ViewTransition>,
 
   Member<ViewTransitionTypeSet> types_;
 
+  // Id is used for sorting transition callbacks in creation order, to provide
+  // deterministic behavior for DOM update callbacks.
+  int id_ = NextId();
+
+  // Synchronization of view-transitions. When starting a view transition, we
+  // cancel the previously active one. These members are used to ensure proper
+  // synchronization of the old and new transition. The old VT's DOM callback
+  // must run before the new VT can start.
+  Member<ViewTransition> blocked_on_;
+  Member<ViewTransition> blocking_;
+  bool pending_dom_callback_ = false;
+
   bool in_main_lifecycle_update_ = false;
   bool dom_callback_succeeded_ = false;
   bool first_animating_frame_ = true;
   bool context_destroyed_ = false;
   bool pending_skip_view_transitions_ = false;
+
+  int wait_until_pending_promise_count_ = 0;
+
+  static int next_id_;
 };
 
 }  // namespace blink

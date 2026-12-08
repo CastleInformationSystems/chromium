@@ -28,12 +28,6 @@ import {insertHighlightedTextWithMatchesIntoElement} from './utils.js';
  * @fileoverview This file provides a custom element displaying a cluster.
  */
 
-declare global {
-  interface HTMLElementTagNameMap {
-    'history-cluster': ClusterElement;
-  }
-}
-
 const ClusterElementBase = I18nMixinLit(CrLitElement);
 
 export interface ClusterElement {
@@ -108,17 +102,17 @@ export class ClusterElement extends ClusterElementBase {
   // Properties
   //============================================================================
 
-  cluster?: Cluster;
-  index: number = -1;  // Initialized to an invalid value.
-  inSidePanel: boolean = loadTimeData.getBoolean('inSidePanel');
-  query: string = '';
-  protected imageUrl_: string = '';
-  protected relatedSearches_: SearchQuery[] = [];
+  accessor cluster: Cluster|undefined;
+  accessor index: number = -1;  // Initialized to an invalid value.
+  accessor inSidePanel: boolean = loadTimeData.getBoolean('inSidePanel');
+  accessor query: string = '';
+  protected accessor imageUrl_: string = '';
+  protected accessor relatedSearches_: SearchQuery[] = [];
 
   private callbackRouter_: PageCallbackRouter;
   private onVisitsHiddenListenerId_: number|null = null;
   private onVisitsRemovedListenerId_: number|null = null;
-  private label_: string = 'no_label';
+  private accessor label_: string = 'no_label';
 
   //============================================================================
   // Overridden methods
@@ -157,7 +151,7 @@ export class ClusterElement extends ClusterElementBase {
     if (changedProperties.has('cluster')) {
       assert(this.cluster);
       this.label_ = this.cluster.label ? this.cluster.label : 'no_label';
-      this.imageUrl_ = this.cluster.imageUrl ? this.cluster.imageUrl.url : '';
+      this.imageUrl_ = this.cluster.imageUrl ? this.cluster.imageUrl : '';
       this.relatedSearches_ = this.cluster.relatedSearches.filter(
           (query: SearchQuery, index: number) => {
             return query && !(this.inSidePanel && index > 2);
@@ -202,7 +196,7 @@ export class ClusterElement extends ClusterElementBase {
 
   /* Clears selection on non alt mouse clicks. Need to wait for browser to
    *  update the DOM fully. */
-  protected clearSelection_(event: MouseEvent) {
+  protected onHorizontalCarouselPointerdown_(event: MouseEvent) {
     this.onBrowserIdle_().then(() => {
       if (window.getSelection() && !event.altKey) {
         window.getSelection()?.empty();
@@ -288,7 +282,7 @@ export class ClusterElement extends ClusterElementBase {
     assert(this.cluster);
     const visitHasBeenRemoved = (visit: URLVisit) => {
       return removedVisits.findIndex((removedVisit) => {
-        if (visit.normalizedUrl.url !== removedVisit.normalizedUrl.url) {
+        if (visit.normalizedUrl !== removedVisit.normalizedUrl) {
           return false;
         }
 
@@ -349,6 +343,12 @@ export class ClusterElement extends ClusterElementBase {
 
   protected visits_(): URLVisit[] {
     return this.cluster ? this.cluster.visits : [];
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'history-cluster': ClusterElement;
   }
 }
 

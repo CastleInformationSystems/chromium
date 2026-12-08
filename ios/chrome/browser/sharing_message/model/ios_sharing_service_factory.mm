@@ -7,6 +7,7 @@
 #import <memory>
 
 #import "base/feature_list.h"
+#import "base/functional/callback_helpers.h"
 #import "base/no_destructor.h"
 #import "build/build_config.h"
 #import "components/gcm_driver/crypto/gcm_encryption_provider.h"
@@ -14,7 +15,6 @@
 #import "components/gcm_driver/gcm_profile_service.h"
 #import "components/gcm_driver/instance_id/instance_id_profile_service.h"
 #import "components/keyed_service/core/service_access_type.h"
-#import "components/send_tab_to_self/features.h"
 #import "components/send_tab_to_self/send_tab_to_self_sync_service.h"
 #import "components/sharing_message/ios_push/sharing_ios_push_sender.h"
 #import "components/sharing_message/sharing_constants.h"
@@ -25,12 +25,10 @@
 #import "components/sharing_message/sharing_message_sender.h"
 #import "components/sharing_message/sharing_service.h"
 #import "components/sharing_message/sharing_sync_preference.h"
-#import "components/sharing_message/vapid_key_manager.h"
 #import "components/sync/service/sync_service.h"
 #import "components/sync_device_info/device_info_sync_service.h"
 #import "components/sync_device_info/device_info_tracker.h"
 #import "components/sync_device_info/local_device_info_provider.h"
-#import "ios/chrome/browser/favicon/model/favicon_service_factory.h"
 #import "ios/chrome/browser/gcm/model/instance_id/ios_chrome_instance_id_profile_service_factory.h"
 #import "ios/chrome/browser/gcm/model/ios_chrome_gcm_profile_service_factory.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
@@ -77,26 +75,20 @@ IOSSharingServiceFactory* IOSSharingServiceFactory::GetInstance() {
 
 IOSSharingServiceFactory::IOSSharingServiceFactory()
     : ProfileKeyedServiceFactoryIOS("SharingService",
-                                    ServiceCreation::kCreateWithProfile) {
+                                    ServiceCreation::kCreateWithProfile,
+                                    TestingCreation::kNoServiceForTests) {
   DependsOn(IOSChromeInstanceIDProfileServiceFactory::GetInstance());
   DependsOn(DeviceInfoSyncServiceFactory::GetInstance());
   DependsOn(SyncServiceFactory::GetInstance());
   DependsOn(IOSSharingMessageBridgeFactory::GetInstance());
   DependsOn(IOSChromeGCMProfileServiceFactory::GetInstance());
   DependsOn(SendTabToSelfSyncServiceFactory::GetInstance());
-  DependsOn(ios::FaviconServiceFactory::GetInstance());
 }
 
 IOSSharingServiceFactory::~IOSSharingServiceFactory() {}
 
 std::unique_ptr<KeyedService> IOSSharingServiceFactory::BuildServiceInstanceFor(
-    web::BrowserState* context) const {
-  if (!base::FeatureList::IsEnabled(
-          send_tab_to_self::kSendTabToSelfIOSPushNotifications)) {
-    return nullptr;
-  }
-
-  ProfileIOS* profile = ProfileIOS::FromBrowserState(context);
+    ProfileIOS* profile) const {
 
   syncer::SyncService* sync_service =
       SyncServiceFactory::GetForProfile(profile);
@@ -110,15 +102,12 @@ std::unique_ptr<KeyedService> IOSSharingServiceFactory::BuildServiceInstanceFor(
   auto sync_prefs = std::make_unique<SharingSyncPreference>(
       profile->GetPrefs(), device_info_sync_service);
 
-  auto vapid_key_manager =
-      std::make_unique<VapidKeyManager>(sync_prefs.get(), sync_service);
-
   instance_id::InstanceIDProfileService* instance_id_service =
       IOSChromeInstanceIDProfileServiceFactory::GetForProfile(profile);
   auto sharing_device_registration =
       std::make_unique<IOSSharingDeviceRegistrationImpl>(
-          profile->GetPrefs(), sync_prefs.get(), vapid_key_manager.get(),
-          instance_id_service->driver(), sync_service);
+          profile->GetPrefs(), sync_prefs.get(), instance_id_service->driver(),
+          sync_service);
 
   SharingMessageBridge* message_bridge =
       IOSSharingMessageBridgeFactory::GetForProfile(profile);
@@ -130,8 +119,7 @@ std::unique_ptr<KeyedService> IOSSharingServiceFactory::BuildServiceInstanceFor(
   syncer::LocalDeviceInfoProvider* local_device_info_provider =
       device_info_sync_service->GetLocalDeviceInfoProvider();
   auto fcm_sender = std::make_unique<SharingFCMSender>(
-      /*web_push_sender=*/nullptr, message_bridge, sync_prefs.get(),
-      vapid_key_manager.get(), gcm_driver, device_info_tracker,
+      message_bridge, sync_prefs.get(), gcm_driver, device_info_tracker,
       local_device_info_provider, sync_service,
       ios::sync_start_util::GetFlareForSyncableService(profile));
   SharingFCMSender* fcm_sender_ptr = fcm_sender.get();
@@ -156,18 +144,13 @@ std::unique_ptr<KeyedService> IOSSharingServiceFactory::BuildServiceInstanceFor(
   auto fcm_handler = std::make_unique<SharingFCMHandler>(
       gcm_driver, device_info_tracker, fcm_sender_ptr, handler_registry.get());
 
-  favicon::FaviconService* favicon_service =
-      ios::FaviconServiceFactory::GetForProfile(
-          profile, ServiceAccessType::IMPLICIT_ACCESS);
-
   send_tab_to_self::SendTabToSelfModel* send_tab_model =
       SendTabToSelfSyncServiceFactory::GetForProfile(profile)
           ->GetSendTabToSelfModel();
 
   return std::make_unique<SharingService>(
-      std::move(sync_prefs), std::move(vapid_key_manager),
-      std::move(sharing_device_registration), std::move(sharing_message_sender),
-      std::move(device_source), std::move(handler_registry),
-      std::move(fcm_handler), sync_service, favicon_service, send_tab_model,
-      std::move(task_runner));
+      std::move(sync_prefs), std::move(sharing_device_registration),
+      std::move(sharing_message_sender), std::move(device_source),
+      std::move(handler_registry), std::move(fcm_handler), sync_service,
+      send_tab_model, std::move(task_runner));
 }

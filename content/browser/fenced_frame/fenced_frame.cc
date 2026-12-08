@@ -13,7 +13,6 @@
 #include "third_party/blink/public/common/fenced_frame/fenced_frame_utils.h"
 #include "third_party/blink/public/common/frame/fenced_frame_sandbox_flags.h"
 #include "third_party/blink/public/common/frame/frame_owner_element_type.h"
-#include "third_party/blink/public/mojom/navigation/navigation_initiator_activation_and_ad_status.mojom.h"
 #include "url/gurl.h"
 
 namespace content {
@@ -63,8 +62,9 @@ FencedFrame::FencedFrame(
                                       /*manager_delegate=*/web_contents_,
                                       /*page_delegate=*/web_contents_,
                                       FrameTree::Type::kFencedFrame)) {
-  if (was_discarded)
+  if (was_discarded) {
     frame_tree_->root()->set_was_discarded();
+  }
 }
 
 FencedFrame::~FencedFrame() {
@@ -156,16 +156,17 @@ void FencedFrame::Navigate(
   // base url, so we pass nullopt for `initiator_base_url` to
   // NavigateFromFrameProxy.
 
-  // TODO(yaoxia): implement this. This information will be propagated to the
-  // `NavigationHandle`. Skip propagating here is fine for now, because we are
-  // currently only interested navigation that occurs in the outermost RFH.
-  blink::mojom::NavigationInitiatorActivationAndAdStatus
-      initiator_activation_and_ad_status =
-          blink::mojom::NavigationInitiatorActivationAndAdStatus::
-              kDidNotStartWithTransientActivation;
+  // TODO(crbug.com/470115250): Implement `started_by_ad` and
+  // `has_user_gesture`. This information will be propagated to the
+  // `NavigationHandle`. Skipping propagation here is fine for now, because we
+  // are currently only interested in navigation that occurs in the outermost
+  // RFH.
 
   // Embedder initiated fenced frame navigation should force a new browsing
   // instance.
+  // Note: `navigation_start_time` already comes from the renderer process in
+  // HTMLFencedFrameElement::FencedFrameDelegate::Navigate, so it is not
+  // necessary to record a different `actual_navigation_start_time`.
   inner_root->navigator().NavigateFromFrameProxy(
       inner_root->current_frame_host(), validated_url,
       /*initiator_frame_token=*/nullptr,
@@ -178,7 +179,9 @@ void FencedFrame::Navigate(
       /*blob_url_loader_factory=*/nullptr,
       network::mojom::SourceLocation::New(), /*has_user_gesture=*/false,
       /*is_form_submission=*/false,
-      /*impression=*/std::nullopt, initiator_activation_and_ad_status,
+      /*impression=*/std::nullopt,
+      /*started_by_ad=*/false,
+      /*actual_navigation_start_time=*/navigation_start_time,
       navigation_start_time,
       /*is_embedder_initiated_fenced_frame_navigation=*/true,
       /*is_unfenced_top_navigation=*/false,
@@ -214,7 +217,7 @@ void FencedFrame::SetFocusedFrame(FrameTreeNode* node,
   web_contents_->SetFocusedFrame(node, source);
 }
 
-FrameTree* FencedFrame::GetOwnedPictureInPictureFrameTree() {
+FrameTree* FencedFrame::GetOwnedDocumentPictureInPictureFrameTree() {
   return nullptr;
 }
 
@@ -224,7 +227,11 @@ bool FencedFrame::OnRenderFrameProxyVisibilityChanged(
   return false;
 }
 
-FrameTree* FencedFrame::GetPictureInPictureOpenerFrameTree() {
+PrerenderHostId FencedFrame::GetPrerenderHostId() {
+  return PrerenderHostId();
+}
+
+FrameTree* FencedFrame::GetDocumentPictureInPictureOpenerFrameTree() {
   return nullptr;
 }
 
@@ -309,7 +316,8 @@ FencedFrame::InitInnerFrameTreeAndReturnProxyToOuterFrameTree(
           inner_render_manager->current_frame_host()
               ->GetSiteInstance()
               ->group(),
-          static_cast<RenderViewHostImpl*>(rvh), nullptr)) {
+          static_cast<RenderViewHostImpl*>(rvh), /*proxy=*/nullptr,
+          /*navigation_metrics_token=*/std::nullopt)) {
     return proxy_host;
   }
 
@@ -353,6 +361,21 @@ bool FencedFrame::ShouldPreserveAbortedURLs() {
 }
 
 void FencedFrame::UpdateOverridingUserAgent() {}
+
+#if BUILDFLAG(IS_ANDROID)
+
+scoped_refptr<viz::RasterContextProvider>
+FencedFrame::GetRasterContextProvider() {
+  NOTREACHED();
+}
+
+gfx::ColorSpace FencedFrame::GetOutputColorSpace(
+    gfx::ContentColorUsage color_usage,
+    bool needs_alpha) {
+  NOTREACHED();
+}
+
+#endif  // BUILDFLAG(IS_ANDROID)
 
 void FencedFrame::DidChangeFramePolicy(const blink::FramePolicy& frame_policy) {
   FrameTreeNode* inner_root = frame_tree_->root();

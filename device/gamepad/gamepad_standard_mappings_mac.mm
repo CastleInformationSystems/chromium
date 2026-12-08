@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/351564777): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "device/gamepad/gamepad_standard_mappings.h"
 
@@ -139,6 +135,12 @@ void MapperXboxSeriesXBluetooth(const Gamepad& input, Gamepad* mapped) {
   mapped->axes_length = AXIS_INDEX_COUNT;
 }
 
+void Mapper8BitDoBluetooth(const Gamepad& input, Gamepad* mapped) {
+  MapperXboxBluetooth(input, mapped);
+  mapped->buttons[BUTTON_INDEX_LEFT_TRIGGER] = AxisToButton(input.axes[4]);
+  mapped->buttons[BUTTON_INDEX_RIGHT_TRIGGER] = AxisToButton(input.axes[3]);
+}
+
 void MapperPlaystationSixAxis(const Gamepad& input, Gamepad* mapped) {
   *mapped = input;
   mapped->buttons[BUTTON_INDEX_PRIMARY] = input.buttons[14];
@@ -176,11 +178,6 @@ void MapperPlaystationSixAxis(const Gamepad& input, Gamepad* mapped) {
 }
 
 void MapperDualshock4(const Gamepad& input, Gamepad* mapped) {
-  enum Dualshock4Buttons {
-    DUALSHOCK_BUTTON_TOUCHPAD = BUTTON_INDEX_COUNT,
-    DUALSHOCK_BUTTON_COUNT
-  };
-
   *mapped = input;
   mapped->buttons[BUTTON_INDEX_PRIMARY] = input.buttons[1];
   mapped->buttons[BUTTON_INDEX_SECONDARY] = input.buttons[2];
@@ -204,11 +201,6 @@ void MapperDualshock4(const Gamepad& input, Gamepad* mapped) {
 }
 
 void MapperDualSense(const Gamepad& input, Gamepad* mapped) {
-  enum DualSenseButtons {
-    DUAL_SENSE_BUTTON_TOUCHPAD = BUTTON_INDEX_COUNT,
-    DUAL_SENSE_BUTTON_COUNT
-  };
-
   *mapped = input;
   mapped->buttons[BUTTON_INDEX_PRIMARY] = input.buttons[1];
   mapped->buttons[BUTTON_INDEX_SECONDARY] = input.buttons[2];
@@ -782,6 +774,10 @@ constexpr struct MappingData {
 } kAvailableMappings[] = {
     // PowerA Wireless Controller - Nintendo GameCube style
     {GamepadId::kPowerALicPro, MapperSwitchPro},
+    // 8BitDo Ultimate Wireless 2C (Bluetooth)
+    {GamepadId::k8BitDoProduct301b, Mapper8BitDoBluetooth},
+    // 8BitDo Ultimate Wireless 2C 81HE (Bluetooth)
+    {GamepadId::k8BitDoProduct6012, Mapper8BitDoBluetooth},
     // Snakebyte iDroid:con
     {GamepadId::kBroadcomProduct8502, MapperSnakebyteIDroidCon},
     // DragonRise Generic USB
@@ -900,7 +896,8 @@ GamepadStandardMappingFunction GetGamepadStandardMappingFunction(
     const uint16_t product_id,
     const uint16_t hid_specification_version,
     const uint16_t version_number,
-    GamepadBusType bus_type) {
+    GamepadBusType bus_type,
+    GamepadDriver driver) {
   GamepadId gamepad_id =
       GamepadIdList::Get().GetGamepadId(product_name, vendor_id, product_id);
   const auto* find_it = std::ranges::find(kAvailableMappings, gamepad_id,

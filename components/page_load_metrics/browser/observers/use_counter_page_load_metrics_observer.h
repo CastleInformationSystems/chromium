@@ -56,6 +56,10 @@ class UseCounterMetricsRecorder {
   // Records WebDXFeatures that are based on other WebFeature use counters.
   void RecordWebDXFeatures(ukm::SourceId ukm_source_id);
 
+  // Records privacy sensitive WebFeatures that have been observed in the page
+  // while ad script was running.
+  void RecordPrivacySensitiveFeatures(ukm::SourceId ukm_source_id);
+
   using UkmFeatureList = base::flat_set<blink::mojom::WebFeature>;
 
   // Allow test access to assert each user defined feature is mapped correctly
@@ -67,18 +71,6 @@ class UseCounterMetricsRecorder {
  private:
   // Returns a list of opt-in UKM features for use counter.
   static const UkmFeatureList& GetAllowedUkmFeatures();
-
-  // Getters for mappings of WebFeature and CSSSampleId's to WebDXFeature use
-  // counters.
-  static const base::flat_map<blink::mojom::WebFeature,
-                              blink::mojom::WebDXFeature>&
-  GetWebFeatureToWebDXFeatureMap();
-  static const base::flat_map<blink::mojom::CSSSampleId,
-                              blink::mojom::WebDXFeature>&
-  GetCSSProperties2WebDXFeatureMap();
-  static const base::flat_map<blink::mojom::CSSSampleId,
-                              blink::mojom::WebDXFeature>&
-  GetAnimatedCSSProperties2WebDXFeatureMap();
 
   // To keep tracks of which features have been measured.
   // `uma_features_` and `uma_main_frame_features_` are also used for UKMs.

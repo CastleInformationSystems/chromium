@@ -73,7 +73,6 @@ class PopupSearchBarView : public views::View,
   void RemovedFromWidget() override;
 
   // views::FocusChangeListener:
-  void OnWillChangeFocus(View* focused_before, View* focused_now) override {}
   void OnDidChangeFocus(View* focused_before, View* focused_now) override;
 
   // views::TextfieldController:
@@ -82,6 +81,9 @@ class PopupSearchBarView : public views::View,
 
   // Focuses on the input field.
   void Focus();
+
+  // Returns the current text in the input field.
+  std::u16string GetText() const;
 
   void SetInputTextForTesting(const std::u16string& text);
   gfx::Point GetClearButtonScreenCenterPointForTesting() const;

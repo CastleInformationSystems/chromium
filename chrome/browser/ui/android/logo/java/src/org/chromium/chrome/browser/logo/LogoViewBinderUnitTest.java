@@ -10,26 +10,31 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.app.Activity;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
+import android.graphics.drawable.AnimatedImageDrawable;
+import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
 
+import androidx.core.content.ContextCompat;
 import androidx.test.filters.SmallTest;
 
 import jp.tomorrowkey.android.gifplayer.BaseGifImage;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
 
@@ -37,7 +42,7 @@ import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.chrome.browser.logo.LogoBridge.Logo;
-import org.chromium.chrome.browser.logo.LogoUtils.LogoSizeForLogoPolish;
+import org.chromium.chrome.browser.logo.LogoUtils.DoodleSize;
 import org.chromium.components.image_fetcher.ImageFetcher;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
@@ -50,6 +55,7 @@ import org.chromium.ui.widget.LoadingView;
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
 public class LogoViewBinderUnitTest {
+    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     private Activity mActivity;
     private PropertyModelChangeProcessor mPropertyModelChangeProcessor;
     private PropertyModel mLogoModel;
@@ -84,8 +90,6 @@ public class LogoViewBinderUnitTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
-        LogoBridgeJni.setInstanceForTesting(mLogoBridgeJniMock);
         mActivity = Robolectric.buildActivity(Activity.class).setup().get();
         mLogoView = new LogoView(mActivity, null);
         LayoutParams params =
@@ -96,12 +100,11 @@ public class LogoViewBinderUnitTest {
                 PropertyModelChangeProcessor.create(mLogoModel, mLogoView, new LogoViewBinder());
         mLogoMediator =
                 new LogoMediator(
-                        /* context= */ null,
                         /* logoClickedCallback= */ null,
                         mLogoModel,
                         /* onLogoAvailableCallback= */ null,
                         /* visibilityObserver= */ null,
-                        /* defaultGoogleLogo= */ null);
+                        /* defaultGoogleLogoDrawable= */ null);
     }
 
     @After
@@ -169,21 +172,20 @@ public class LogoViewBinderUnitTest {
                         null,
                         "https://www.gstatic.com/chrome/ntp/doodle_test/ddljson_android4.json");
         assertNull(mLogoView.getFadeAnimationForTesting());
-        assertNotEquals(logo.image, mLogoView.getNewLogoForTesting());
+        assertNotEquals(logo.image, mLogoView.getNewLogoDrawableBitmapForTesting());
         mLogoModel.set(LogoProperties.LOGO, logo);
         assertNotNull(mLogoView.getFadeAnimationForTesting());
-        assertEquals(logo.image, mLogoView.getNewLogoForTesting());
+        assertEquals(logo.image, mLogoView.getNewLogoDrawableBitmapForTesting());
     }
 
     @Test
     @SmallTest
     public void testDefaultGoogleLogo() {
-        Bitmap defaultLogo =
-                BitmapFactory.decodeResource(
-                        mLogoView.getContext().getResources(), R.drawable.google_logo);
-        assertNotEquals(defaultLogo, mLogoView.getDefaultGoogleLogoForTesting());
-        mLogoModel.set(LogoProperties.DEFAULT_GOOGLE_LOGO, defaultLogo);
-        assertEquals(defaultLogo, mLogoView.getDefaultGoogleLogoForTesting());
+        Drawable defaultLogo =
+                ContextCompat.getDrawable(mLogoView.getContext(), R.drawable.ic_google_logo);
+        assertNotEquals(defaultLogo, mLogoView.getDefaultGoogleLogoDrawableForTesting());
+        mLogoModel.set(LogoProperties.DEFAULT_GOOGLE_LOGO_DRAWABLE, defaultLogo);
+        assertEquals(defaultLogo, mLogoView.getDefaultGoogleLogoDrawableForTesting());
     }
 
     @Test
@@ -213,11 +215,11 @@ public class LogoViewBinderUnitTest {
     @Test
     @SmallTest
     public void testShowSearchProviderInitialView() {
-        PropertyModel LogoModel = new PropertyModel(LogoProperties.ALL_KEYS);
-        PropertyModelChangeProcessor.create(LogoModel, mMockLogoView, new LogoViewBinder());
-        LogoModel.set(LogoProperties.SHOW_SEARCH_PROVIDER_INITIAL_VIEW, true);
+        PropertyModel logoModel = new PropertyModel(LogoProperties.ALL_KEYS);
+        PropertyModelChangeProcessor.create(logoModel, mMockLogoView, new LogoViewBinder());
+        logoModel.set(LogoProperties.SHOW_SEARCH_PROVIDER_INITIAL_VIEW, true);
         verify(mMockLogoView).showSearchProviderInitialView();
-        LogoModel.set(LogoProperties.SHOW_SEARCH_PROVIDER_INITIAL_VIEW, true);
+        logoModel.set(LogoProperties.SHOW_SEARCH_PROVIDER_INITIAL_VIEW, true);
         verify(mMockLogoView, times(2)).showSearchProviderInitialView();
     }
 
@@ -231,23 +233,29 @@ public class LogoViewBinderUnitTest {
 
     @Test
     @SmallTest
-    public void testLogoPolishFlagEnabled() {
-        assertEquals(false, mLogoView.getIsLogoPolishFlagEnabledForTesting());
-        mLogoModel.set(LogoProperties.LOGO_POLISH_FLAG_ENABLED, true);
-        assertEquals(true, mLogoView.getIsLogoPolishFlagEnabledForTesting());
-        mLogoModel.set(LogoProperties.LOGO_POLISH_FLAG_ENABLED, false);
-        assertEquals(false, mLogoView.getIsLogoPolishFlagEnabledForTesting());
+    public void testLoadingViewWithAnimatedImageDrawable() {
+        mLogoView.setLoadingViewVisibilityForTesting(View.INVISIBLE);
+        mLogoModel.set(LogoProperties.ANIMATED_LOGO, mock(AnimatedImageDrawable.class));
+        assertEquals(View.GONE, mLogoView.getLoadingViewVisibilityForTesting());
     }
 
     @Test
     @SmallTest
-    public void testSetLogoSizeForLogoPolish() {
-        assertEquals(LogoSizeForLogoPolish.SMALL, mLogoView.getLogoSizeForLogoPolishForTesting());
-        mLogoModel.set(LogoProperties.LOGO_SIZE_FOR_LOGO_POLISH, LogoSizeForLogoPolish.MEDIUM);
-        assertEquals(LogoSizeForLogoPolish.MEDIUM, mLogoView.getLogoSizeForLogoPolishForTesting());
-        mLogoModel.set(LogoProperties.LOGO_SIZE_FOR_LOGO_POLISH, LogoSizeForLogoPolish.LARGE);
-        assertEquals(LogoSizeForLogoPolish.LARGE, mLogoView.getLogoSizeForLogoPolishForTesting());
-        mLogoModel.set(LogoProperties.LOGO_SIZE_FOR_LOGO_POLISH, LogoSizeForLogoPolish.SMALL);
-        assertEquals(LogoSizeForLogoPolish.SMALL, mLogoView.getLogoSizeForLogoPolishForTesting());
+    public void testSetDoodleSize() {
+        assertEquals(DoodleSize.TABLET_SPLIT_SCREEN, mLogoView.getDoodleSizeForTesting());
+        mLogoModel.set(LogoProperties.DOODLE_SIZE, DoodleSize.REGULAR);
+        assertEquals(DoodleSize.REGULAR, mLogoView.getDoodleSizeForTesting());
+        mLogoModel.set(LogoProperties.DOODLE_SIZE, DoodleSize.TABLET_SPLIT_SCREEN);
+        assertEquals(DoodleSize.TABLET_SPLIT_SCREEN, mLogoView.getDoodleSizeForTesting());
+    }
+
+    @Test
+    @SmallTest
+    public void testShowDefaultGoogleLogo() {
+        PropertyModel logoModel = new PropertyModel(LogoProperties.ALL_KEYS);
+        PropertyModelChangeProcessor.create(logoModel, mMockLogoView, new LogoViewBinder());
+
+        logoModel.set(LogoProperties.SHOW_DEFAULT_GOOGLE_LOGO, true);
+        verify(mMockLogoView).maybeShowDefaultLogoDrawable();
     }
 }

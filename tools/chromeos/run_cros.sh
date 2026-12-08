@@ -54,6 +54,15 @@ DISPLAY_CONFIG=${DISPLAY_RES[wxga]}
 
 FEATURES=
 
+# GLIC specific feature flags.
+GLIC_BASIC_FEATURES=Glic,TabstripComboButton,GlicUserStatusCheck,\
+ContextualCueing,GlicKeyboardShortcutNewBadge,GlicRollout,GlicUseNonClient,\
+GlicWindowDragRegions,GlicHandleDraggingNatively,GlicZeroStateSuggestions,\
+FeatureManagementGlic
+
+GLIC_SIDE_PANEL_FEATURES=GlicMultiInstance,GlicDefaultTabContextSetting,\
+GlicUnifiedFreScreen,GlicDaisyChainNewTabs,GlicLiveModeOnlyGlow
+
 export XDG_RUNTIME_DIR=${USER_TMP_DIR}/xdg1
 
 # Check if the directory contains chrome binary
@@ -199,9 +208,15 @@ do
     --wayland-debug)
       export WAYLAND_DEBUG=1
       ;;
+    --glic)
+      FEATURES=${FEATURES},${GLIC_BASIC_FEATURES}
+      ;;
+    --glic-side-panel)
+      FEATURES=${FEATURES},${GLIC_BASIC_FEATURES},${GLIC_SIDE_PANEL_FEATURES}
+      ;;
     --touch-device-id=*)
       id=${1:18}
-      TOUCH_DEVICE_OPTION="--touch-devices=${id} --force-show-cursor"
+      TOUCH_DEVICE_OPTION="--touch-devices=0,${id} --force-show-cursor"
       ;;
     --guest)
       GUEST_MODE=true

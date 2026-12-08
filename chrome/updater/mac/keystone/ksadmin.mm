@@ -40,12 +40,14 @@
 #include "base/task/single_thread_task_executor.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
 #include "chrome/updater/app/app.h"
 #include "chrome/updater/constants.h"
 #include "chrome/updater/ipc/ipc_support.h"
 #include "chrome/updater/mac/setup/ks_tickets.h"
 #include "chrome/updater/registration_data.h"
 #include "chrome/updater/service_proxy_factory.h"
+#include "chrome/updater/tag.h"
 #include "chrome/updater/update_service.h"
 #include "chrome/updater/updater_scope.h"
 #include "chrome/updater/updater_version.h"
@@ -124,6 +126,7 @@ constexpr char kCommandVersion[] = "version";
 constexpr char kCommandVersionKey[] = "version-key";
 constexpr char kCommandVersionPath[] = "version-path";
 constexpr char kCommandXCPath[] = "xcpath";
+constexpr char kCommandXattrTagBrand[] = "print-xattr-tag-brand";
 
 bool HasSwitch(const std::string& arg,
                const std::map<std::string, std::string>& switches) {
@@ -257,6 +260,7 @@ class KSAdminApp : public App {
   void PrintUsage(const std::string& error_message);
   void PrintVersion();
   void PrintTickets();
+  void PrintXattrTagBrand();
 
   void DoUpdateApp(UpdaterScope scope);
   void DoListAppUpdate(UpdaterScope scope);
@@ -290,13 +294,13 @@ class KSAdminApp : public App {
 
 KSTicket* KSAdminApp::TicketFromAppState(
     const updater::UpdateService::AppState& state) {
-  return [[KSTicket alloc]
-      initWithAppId:base::SysUTF8ToNSString(state.app_id)
-            version:base::SysUTF8ToNSString(state.version.GetString())
-                ecp:state.ecp
-                tag:base::SysUTF8ToNSString(state.ap)
-          brandCode:base::SysUTF8ToNSString(state.brand_code)
-          brandPath:state.brand_path];
+  return
+      [[KSTicket alloc] initWithAppId:base::SysUTF8ToNSString(state.app_id)
+                              version:base::SysUTF8ToNSString(state.version)
+                                  ecp:state.ecp
+                                  tag:base::SysUTF8ToNSString(state.ap)
+                            brandCode:base::SysUTF8ToNSString(state.brand_code)
+                            brandPath:state.brand_path];
 }
 
 scoped_refptr<UpdateService> KSAdminApp::ServiceProxy(
@@ -500,7 +504,7 @@ void KSAdminApp::Register() {
   registration.app_id = SwitchValue(kCommandProductId);
   registration.ap = SwitchValue(kCommandTag);
   registration.brand_path = base::FilePath(SwitchValue(kCommandBrandPath));
-  registration.version = base::Version(SwitchValue(kCommandVersion));
+  registration.version = SwitchValue(kCommandVersion);
   registration.existence_checker_path =
       base::FilePath(SwitchValue(kCommandXCPath));
   const std::string brand_key = SwitchValue(kCommandBrandKey);
@@ -608,8 +612,7 @@ void KSAdminApp::DoListAppUpdate(UpdaterScope scope) {
              const UpdateService::UpdateState& update_state) {
             if (update_state.state ==
                 UpdateService::UpdateState::State::kUpdateAvailable) {
-              update_check_result->set_next_version(
-                  update_state.next_version.GetString());
+              update_check_result->set_next_version(update_state.next_version);
             }
           },
           update_check_result),
@@ -794,6 +797,27 @@ void KSAdminApp::DoPrintTickets(UpdaterScope scope) {
       base::BindOnce(&KSAdminApp::Shutdown, this)));
 }
 
+void KSAdminApp::PrintXattrTagBrand() {
+  const std::string path_str = SwitchValue(kCommandXattrTagBrand);
+  if (path_str.empty()) {
+    LOG(ERROR) << kCommandXattrTagBrand << " requires a path.";
+    Shutdown(1);
+    return;
+  }
+  const base::FilePath path = base::FilePath(path_str);
+  base::expected<tagging::TagArgs, tagging::ErrorCode> tag_result =
+      tagging::ReadTagFromApplicationInstanceXattr(path);
+  if (!tag_result.has_value()) {
+    LOG(ERROR) << "Can't read tag: " << tag_result.error();
+    Shutdown(1);
+    return;
+  }
+
+  // Empty brand code is not an error.
+  printf("%s\n", tag_result->brand_code.c_str());
+  Shutdown(0);
+}
+
 void KSAdminApp::FirstTaskRun() {
   if ((geteuid() == 0) && (getuid() != 0)) {
     if (setuid(0) || setgid(0)) {
@@ -810,6 +834,7 @@ void KSAdminApp::FirstTaskRun() {
       {kCommandPrintTag, &KSAdminApp::PrintTag},
       {kCommandPrintTickets, &KSAdminApp::PrintTickets},
       {kCommandRegister, &KSAdminApp::Register},
+      {kCommandXattrTagBrand, &KSAdminApp::PrintXattrTagBrand},
   };
   for (const auto& [command, method] : commands) {
     if (HasSwitch(command)) {
@@ -843,7 +868,8 @@ int KSAdminAppMain(int argc, const char* argv[]) {
   InitializeThreadPool("keystone");
   const base::ScopedClosureRunner shutdown_thread_pool(
       base::BindOnce([] { base::ThreadPoolInstance::Get()->Shutdown(); }));
-  base::SingleThreadTaskExecutor main_task_executor(base::MessagePumpType::UI);
+  base::SingleThreadTaskExecutor main_task_executor(
+      base::MessagePumpType::DEFAULT, true);
 
   // base::CommandLine may reorder arguments and switches, this is not the exact
   // command line.

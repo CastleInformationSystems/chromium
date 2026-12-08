@@ -15,8 +15,11 @@
 #import "base/run_loop.h"
 #import "base/task/sequenced_task_runner.h"
 #import "base/task/thread_pool.h"
+#import "components/policy/core/common/policy_pref_names.h"
 #import "components/prefs/pref_change_registrar.h"
 #import "components/prefs/pref_service.h"
+#import "components/signin/public/base/signin_pref_names.h"
+#import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/sync/base/pref_names.h"
 #import "ios/chrome/app/application_delegate/app_state.h"
 #import "ios/chrome/app/profile/profile_state.h"
@@ -28,14 +31,11 @@
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/policy_change_commands.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
+#import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/web/public/thread/web_task_traits.h"
 
-NSString* kSyncDisabledAlertShownKey = @"SyncDisabledAlertShown";
-
-BROWSER_USER_DATA_KEY_IMPL(PolicyWatcherBrowserAgent)
-
 PolicyWatcherBrowserAgent::PolicyWatcherBrowserAgent(Browser* browser)
-    : browser_(browser) {
+    : BrowserUserData(browser) {
   DCHECK(!browser->GetProfile()->IsOffTheRecord());
   prefs_change_observer_.Init(GetApplicationContext()->GetLocalState());
   profile_prefs_change_observer_.Init(browser->GetProfile()->GetPrefs());
@@ -56,6 +56,10 @@ void PolicyWatcherBrowserAgent::Initialize(id<PolicyChangeCommands> handler) {
   DCHECK(!handler_);
   DCHECK(handler);
   handler_ = handler;
+
+  identity_manager_ =
+      IdentityManagerFactory::GetForProfile(browser_->GetProfile());
+  CHECK(identity_manager_);
 
   auth_service_ =
       AuthenticationServiceFactory::GetForProfile(browser_->GetProfile());
@@ -110,31 +114,26 @@ void PolicyWatcherBrowserAgent::ForceSignOutIfSigninDisabled() {
     for (auto& observer : observers_) {
       observer.OnSignInDisallowed(this);
     }
-    if (auth_service_->HasPrimaryIdentity(signin::ConsentLevel::kSignin)) {
+    if (identity_manager_->HasPrimaryAccount(signin::ConsentLevel::kSignin)) {
       sign_out_in_progress_ = true;
       base::UmaHistogramBoolean("Enterprise.BrowserSigninIOS.SignedOutByPolicy",
                                 true);
-      base::WeakPtr<PolicyWatcherBrowserAgent> weak_ptr =
-          weak_factory_.GetWeakPtr();
-      signin::MultiProfileSignOut(
-          browser_, signin_metrics::ProfileSignout::kPrefChanged,
-          /*force_snackbar_over_toolbar=*/false, /*snackbar_message=*/nil,
-          ^{
-          },
-          /*should_record_metrics=*/false);
+      signin::ProfileSignoutRequest(
+          signin_metrics::ProfileSignout::kPrefChanged)
+          .SetShouldRecordMetrics(false)
+          .Run(browser_);
     }
   }
 }
 
 void PolicyWatcherBrowserAgent::ShowSyncDisabledPromptIfNeeded() {
-  NSUserDefaults* standard_defaults = [NSUserDefaults standardUserDefaults];
+  auto* profile_prefs = browser_->GetProfile()->GetPrefs();
   BOOL syncDisabledAlertShown =
-      [standard_defaults boolForKey:kSyncDisabledAlertShownKey];
+      profile_prefs->GetBoolean(policy::policy_prefs::kSyncDisabledAlertShown);
   // TODO(crbug.com/40265119): Instead of directly accessing internal sync
   // prefs, go through proper APIs (SyncService/SyncUserSettings).
   BOOL isSyncDisabledByAdministrator =
-      browser_->GetProfile()->GetPrefs()->GetBoolean(
-          syncer::prefs::internal::kSyncManaged);
+      profile_prefs->GetBoolean(syncer::prefs::internal::kSyncManaged);
 
   if (!syncDisabledAlertShown && isSyncDisabledByAdministrator) {
     SceneState* scene_state = browser_->GetSceneState();
@@ -143,11 +142,13 @@ void PolicyWatcherBrowserAgent::ShowSyncDisabledPromptIfNeeded() {
     if (scene_is_active) {
       [handler_ showSyncDisabledPrompt];
       // Will never trigger again unless policy changes.
-      [standard_defaults setBool:YES forKey:kSyncDisabledAlertShownKey];
+      profile_prefs->SetBoolean(policy::policy_prefs::kSyncDisabledAlertShown,
+                                true);
     }
   } else if (syncDisabledAlertShown && !isSyncDisabledByAdministrator) {
     // Will trigger again, if policy is turned back on.
-    [standard_defaults setBool:NO forKey:kSyncDisabledAlertShownKey];
+    profile_prefs->SetBoolean(policy::policy_prefs::kSyncDisabledAlertShown,
+                              false);
   }
 }
 

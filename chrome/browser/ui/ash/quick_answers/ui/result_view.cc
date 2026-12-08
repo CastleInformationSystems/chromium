@@ -30,6 +30,7 @@
 #include "ui/views/layout/flex_layout_view.h"
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/layout/layout_types.h"
+#include "ui/views/metadata/view_factory.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
 
@@ -196,7 +197,7 @@ void ResultView::SetDesign(Design design) {
   phonetics_audio_button_->SetBackground(
       design == Design::kCurrent
           ? nullptr
-          : views::CreateThemedRoundedRectBackground(
+          : views::CreateRoundedRectBackground(
                 ui::ColorIds::kColorSysStateHoverOnSubtle,
                 kPhoneticsAudioButtonBackgroundRadiusDip));
   phonetics_audio_button_->SetProperty(

@@ -23,7 +23,6 @@
 #include "gpu/command_buffer/client/gles2_interface.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/command_buffer/common/mailbox.h"
-#include "gpu/command_buffer/common/mailbox_holder.h"
 #include "gpu/ipc/client/gpu_channel_host.h"
 #include "gpu/ipc/common/gpu_surface_tracker.h"
 #include "services/viz/public/cpp/gpu/context_provider_command_buffer.h"
@@ -31,17 +30,17 @@
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/transform.h"
-#include "ui/gfx/gpu_memory_buffer.h"
+#include "ui/gfx/gpu_memory_buffer_handle.h"
 #include "ui/gl/android/surface_texture.h"
 
 namespace webxr {
 
 MailboxToSurfaceBridgeImpl::MailboxToSurfaceBridgeImpl() {
-  DVLOG(1) << __FUNCTION__;
+  DVLOG(1) << __func__;
 }
 
 MailboxToSurfaceBridgeImpl::~MailboxToSurfaceBridgeImpl() {
-  DVLOG(1) << __FUNCTION__;
+  DVLOG(1) << __func__;
 }
 
 bool MailboxToSurfaceBridgeImpl::IsConnected() {
@@ -50,7 +49,7 @@ bool MailboxToSurfaceBridgeImpl::IsConnected() {
 
 void MailboxToSurfaceBridgeImpl::OnContextAvailableOnUiThread(
     scoped_refptr<viz::ContextProvider> provider) {
-  DVLOG(1) << __FUNCTION__;
+  DVLOG(1) << __func__;
   // Must save a reference to the viz::ContextProvider to keep it alive,
   // otherwise the GL context created from it becomes invalid on its
   // destruction.
@@ -83,7 +82,7 @@ void MailboxToSurfaceBridgeImpl::BindContextProviderToCurrentThread() {
     return;
   }
 
-  DVLOG(1) << __FUNCTION__ << ": Context ready";
+  DVLOG(1) << __func__ << ": Context ready";
   if (on_context_bound_) {
     std::move(on_context_bound_).Run();
   }
@@ -105,28 +104,27 @@ void MailboxToSurfaceBridgeImpl::CreateAndBindContextProvider(
       FROM_HERE, base::BindOnce(
                      [](content::Compositor::ContextProviderCallback callback) {
                        content::Compositor::CreateContextProvider(
-                           gpu::SharedMemoryLimits::ForMailboxContext(),
                            std::move(callback));
                      },
                      std::move(callback)));
 }
 
 void MailboxToSurfaceBridgeImpl::GenSyncToken(gpu::SyncToken* out_sync_token) {
-  TRACE_EVENT0("gpu", __FUNCTION__);
+  TRACE_EVENT0("gpu", "GenSyncToken");
   DCHECK(IsConnected());
   gl_->GenSyncTokenCHROMIUM(out_sync_token->GetData());
 }
 
 void MailboxToSurfaceBridgeImpl::WaitSyncToken(
     const gpu::SyncToken& sync_token) {
-  TRACE_EVENT0("gpu", __FUNCTION__);
+  TRACE_EVENT0("gpu", "WaitSyncToken");
   DCHECK(IsConnected());
   gl_->WaitSyncTokenCHROMIUM(sync_token.GetConstData());
 }
 
 void MailboxToSurfaceBridgeImpl::WaitForClientGpuFence(
     gfx::GpuFence& gpu_fence) {
-  TRACE_EVENT0("gpu", __FUNCTION__);
+  TRACE_EVENT0("gpu", "WaitForClientGpuFence");
   DCHECK(IsConnected());
   GLuint id = gl_->CreateClientGpuFenceCHROMIUM(gpu_fence.AsClientGpuFence());
   gl_->WaitGpuFenceCHROMIUM(id);
@@ -136,7 +134,7 @@ void MailboxToSurfaceBridgeImpl::WaitForClientGpuFence(
 void MailboxToSurfaceBridgeImpl::CreateGpuFence(
     const gpu::SyncToken& sync_token,
     base::OnceCallback<void(std::unique_ptr<gfx::GpuFence>)> callback) {
-  TRACE_EVENT0("gpu", __FUNCTION__);
+  TRACE_EVENT0("gpu", "CreateGpuFence");
   DCHECK(IsConnected());
   gl_->WaitSyncTokenCHROMIUM(sync_token.GetConstData());
   GLuint id = gl_->CreateGpuFenceCHROMIUM();
@@ -147,21 +145,20 @@ void MailboxToSurfaceBridgeImpl::CreateGpuFence(
 scoped_refptr<gpu::ClientSharedImage>
 MailboxToSurfaceBridgeImpl::CreateSharedImage(
     gfx::GpuMemoryBufferHandle buffer_handle,
-    gfx::BufferFormat buffer_format,
+    viz::SharedImageFormat format,
     const gfx::Size& size,
     const gfx::ColorSpace& color_space,
     gpu::SharedImageUsageSet usage,
     gpu::SyncToken& sync_token) {
-  TRACE_EVENT0("gpu", __FUNCTION__);
+  TRACE_EVENT0("gpu", "CreateSharedImage");
   DCHECK(IsConnected());
 
   auto* sii = context_provider_->SharedImageInterface();
   DCHECK(sii);
 
-  CHECK_EQ(buffer_format, gfx::BufferFormat::RGBA_8888);
+  CHECK_EQ(format, viz::SinglePlaneFormat::kRGBA_8888);
   auto client_shared_image = sii->CreateSharedImage(
-      {viz::SinglePlaneFormat::kRGBA_8888, size, color_space, usage,
-       "WebXrMailboxToSurfaceBridge"},
+      {format, size, color_space, usage, "WebXrMailboxToSurfaceBridge"},
       std::move(buffer_handle));
   CHECK(client_shared_image);
   sync_token = sii->GenVerifiedSyncToken();
@@ -172,13 +169,11 @@ MailboxToSurfaceBridgeImpl::CreateSharedImage(
 void MailboxToSurfaceBridgeImpl::DestroySharedImage(
     const gpu::SyncToken& sync_token,
     scoped_refptr<gpu::ClientSharedImage> shared_image) {
-  TRACE_EVENT0("gpu", __FUNCTION__);
+  TRACE_EVENT0("gpu", "CreateSharedImage");
   DCHECK(IsConnected());
   DCHECK(shared_image);
 
-  auto* sii = context_provider_->SharedImageInterface();
-  DCHECK(sii);
-  sii->DestroySharedImage(sync_token, std::move(shared_image));
+  shared_image->UpdateDestructionSyncToken(sync_token);
 }
 
 std::unique_ptr<device::MailboxToSurfaceBridge>

@@ -44,9 +44,12 @@ class BodyConsumerBase : public GarbageCollected<BodyConsumerBase>,
 
   ScriptPromiseResolverBase* Resolver() { return resolver_.Get(); }
   void DidFetchDataLoadFailed() override {
-    ScriptState::Scope scope(Resolver()->GetScriptState());
-    resolver_->Reject(V8ThrowException::CreateTypeError(
-        Resolver()->GetScriptState()->GetIsolate(), "Failed to fetch"));
+    ScriptState* state = resolver_->GetScriptState();
+    if (state->ContextIsValid()) {
+      ScriptState::Scope scope(state);
+      resolver_->Reject(V8ThrowException::CreateTypeError(
+          Resolver()->GetScriptState()->GetIsolate(), "Failed to fetch"));
+    }
   }
 
   void Abort() override {
@@ -59,9 +62,9 @@ class BodyConsumerBase : public GarbageCollected<BodyConsumerBase>,
   // TODO(yhirano): Fix this problem in a more sophisticated way.
   template <typename IDLType, typename T>
   void ResolveLater(const T& object) {
-    task_runner_->PostTask(
-        FROM_HERE, WTF::BindOnce(&BodyConsumerBase::ResolveNow<IDLType, T>,
-                                 WrapPersistent(this), object));
+    task_runner_->PostTask(FROM_HERE,
+                           BindOnce(&BodyConsumerBase::ResolveNow<IDLType, T>,
+                                    WrapPersistent(this), object));
   }
 
   void Trace(Visitor* visitor) const override {

@@ -7,16 +7,16 @@
 #include <algorithm>
 #include <set>
 #include <utility>
+#include <variant>
 #include <vector>
 
-#include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/constants/web_app_id_constants.h"
 #include "ash/public/cpp/app_list/app_list_config.h"
 #include "base/auto_reset.h"
 #include "base/check.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
@@ -25,6 +25,7 @@
 #include "base/strings/to_string.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/values.h"
+#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/apps/app_preload_service/app_preload_service.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
@@ -51,7 +52,6 @@
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/extensions/extension_constants.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/ash/components/file_manager/app_id.h"
 #include "chromeos/constants/chromeos_features.h"
@@ -64,6 +64,7 @@
 #include "components/sync/model/sync_change_processor.h"
 #include "components/sync/model/sync_data.h"
 #include "components/sync/protocol/app_list_specifics.pb.h"
+#include "components/sync/protocol/entity_data.h"
 #include "components/sync/protocol/entity_specifics.pb.h"
 #include "components/sync/service/sync_service.h"
 #include "extensions/browser/extension_prefs.h"
@@ -72,7 +73,6 @@
 #include "extensions/browser/install_prefs_helper.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/common/constants.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 #include "ui/base/l10n/l10n_util.h"
 
 using syncer::SyncChange;
@@ -166,12 +166,12 @@ bool IsUnRemovableDefaultApp(const std::string& id) {
          id == file_manager::kFileManagerAppId;
 }
 
-void UninstallExtension(extensions::ExtensionService* service,
+void UninstallExtension(extensions::ExtensionRegistrar* registrar,
                         extensions::ExtensionRegistry* registry,
                         const std::string& id) {
-  if (service && registry->GetInstalledExtension(id)) {
-    service->UninstallExtension(id, extensions::UNINSTALL_REASON_SYNC,
-                                nullptr /* error */);
+  if (registrar && registry && registry->GetInstalledExtension(id)) {
+    registrar->UninstallExtension(id, extensions::UNINSTALL_REASON_SYNC,
+                                  nullptr /* error */);
   }
 }
 
@@ -185,7 +185,7 @@ sync_pb::AppListSpecifics::AppListItemType GetAppListItemType(
 
 void RemoveSyncItemFromLocalStorage(Profile* profile,
                                     const std::string& item_id) {
-  ScopedDictPrefUpdate(profile->GetPrefs(), prefs::kAppListLocalState)
+  ScopedDictPrefUpdate(profile->GetPrefs(), ash::prefs::kAppListLocalState)
       ->Remove(item_id);
 }
 
@@ -197,8 +197,8 @@ void UpdateSyncItemInLocalStorage(
     return;
 
   ScopedDictPrefUpdate pref_update(profile->GetPrefs(),
-                                   prefs::kAppListLocalState);
-  base::Value::Dict* dict_item = pref_update->EnsureDict(sync_item->item_id);
+                                   ash::prefs::kAppListLocalState);
+  base::DictValue* dict_item = pref_update->EnsureDict(sync_item->item_id);
   dict_item->Set(kNameKey, sync_item->item_name);
   dict_item->Set(kPromisePackageIdKey, !sync_item->promise_package_id.empty()
                                            ? sync_item->promise_package_id
@@ -401,9 +401,9 @@ class AppListSyncableService::ModelUpdaterObserver
 // static
 void AppListSyncableService::RegisterProfilePrefs(
     user_prefs::PrefRegistrySyncable* registry) {
-  registry->RegisterDictionaryPref(prefs::kAppListLocalState);
+  registry->RegisterDictionaryPref(ash::prefs::kAppListLocalState);
   registry->RegisterIntegerPref(
-      prefs::kAppListPreferredOrder,
+      ash::prefs::kAppListPreferredOrder,
       static_cast<int>(ash::AppListSortOrder::kCustom),
       user_prefs::PrefRegistrySyncable::SYNCABLE_OS_PREF);
 }
@@ -423,7 +423,8 @@ void AppListSyncableService::SetAppIsDefaultForTest(Profile* profile,
 AppListSyncableService::AppListSyncableService(Profile* profile)
     : profile_(profile),
       extension_system_(extensions::ExtensionSystem::Get(profile)),
-      extension_registry_(extensions::ExtensionRegistry::Get(profile)) {
+      extension_registry_(extensions::ExtensionRegistry::Get(profile)),
+      extension_registrar_(extensions::ExtensionRegistrar::Get(profile)) {
   sync_model_sanitizer_ = std::make_unique<AppListSyncModelSanitizer>(this);
   if (g_model_updater_factory_callback_for_test_) {
     model_updater_ = g_model_updater_factory_callback_for_test_->Run(this);
@@ -480,8 +481,8 @@ void AppListSyncableService::InitFromLocalStorage() {
   DCHECK(!IsInitialized());
 
   // Restore initial state from local storage.
-  const base::Value::Dict& local_items =
-      profile_->GetPrefs()->GetDict(prefs::kAppListLocalState);
+  const base::DictValue& local_items =
+      profile_->GetPrefs()->GetDict(ash::prefs::kAppListLocalState);
   local_state_initially_empty_ = local_items.empty();
 
   for (auto [item_id, item] : local_items) {
@@ -567,19 +568,15 @@ void AppListSyncableService::BuildModel() {
 
   app_service_apps_builder_ =
       std::make_unique<AppServiceAppModelBuilder>(controller);
-  if (ash::features::ArePromiseIconsEnabled()) {
-    app_service_promise_apps_builder_ =
-        std::make_unique<AppServicePromiseAppModelBuilder>(controller);
-  }
+  app_service_promise_apps_builder_ =
+      std::make_unique<AppServicePromiseAppModelBuilder>(controller);
 
   DCHECK(profile_);
   SyncStarted();
 
   app_service_apps_builder_->Initialize(this, profile_, model_updater_.get());
-  if (ash::features::ArePromiseIconsEnabled()) {
-    app_service_promise_apps_builder_->Initialize(this, profile_,
-                                                  model_updater_.get());
-  }
+  app_service_promise_apps_builder_->Initialize(this, profile_,
+                                                model_updater_.get());
 
   HandleUpdateFinished(false /* clean_up_after_init_sync */);
 
@@ -1008,8 +1005,7 @@ bool AppListSyncableService::RemoveDefaultApp(const ChromeAppListItem* item,
       AppIsDefault(profile_, item->id())) {
     VLOG(2) << this
             << ": HandleDefaultApp: Uninstall: " << sync_item->ToString();
-    UninstallExtension(extension_system_->extension_service(),
-                       extension_registry_, item->id());
+    UninstallExtension(extension_registrar_, extension_registry_, item->id());
     return true;
   }
 
@@ -1250,8 +1246,9 @@ void AppListSyncableService::PruneEmptySyncFolders() {
     if (sync_item->item_id == ash::kOemFolderId)
       continue;
 
-    if (!base::Contains(parent_ids, sync_item->item_id))
+    if (!parent_ids.contains(sync_item->item_id)) {
       DeleteSyncItem(sync_item->item_id);
+    }
   }
 }
 
@@ -1294,7 +1291,7 @@ AppListSyncableService::MergeDataAndStartSyncing(
 
   // Reset local state and recreate from sync info.
   ScopedDictPrefUpdate pref_update(profile_->GetPrefs(),
-                                   prefs::kAppListLocalState);
+                                   ash::prefs::kAppListLocalState);
   pref_update->clear();
 
   sync_processor_ = std::move(sync_processor);
@@ -1361,7 +1358,7 @@ AppListSyncableService::MergeDataAndStartSyncing(
   oem_folder_using_provisional_default_position_ = false;
 
   // Fix items that do not contain valid app list position, required for
-  // builds prior to M53 (crbug.com/677647).
+  // builds prior to M53 (crbug.com/40499759).
   for (const auto& [item_id, sync_item] : sync_items_) {
     sync_item->ordinal_to_undo_on_non_empty_initial_sync.reset();
     if (sync_item->item_type != sync_pb::AppListSpecifics::TYPE_APP ||
@@ -1422,8 +1419,8 @@ std::optional<syncer::ModelError> AppListSyncableService::ProcessSyncChanges(
     const base::Location& from_here,
     const syncer::SyncChangeList& change_list) {
   if (!sync_processor_.get()) {
-    return syncer::ModelError(FROM_HERE,
-                              "App List syncable service is not started.");
+    return syncer::ModelError(
+        FROM_HERE, syncer::ModelError::Type::kAppListSyncableServiceNotStarted);
   }
 
   HandleUpdateStarted();
@@ -1452,17 +1449,24 @@ base::WeakPtr<syncer::SyncableService> AppListSyncableService::AsWeakPtr() {
   return weak_ptr_factory_.GetWeakPtr();
 }
 
+std::string AppListSyncableService::GetClientTag(
+    const syncer::EntityData& entity_data) const {
+  return entity_data.specifics.app_list().item_id();
+}
+
 void AppListSyncableService::Shutdown() {
   app_service_apps_builder_.reset();
-  if (ash::features::ArePromiseIconsEnabled()) {
-    app_service_promise_apps_builder_.reset();
-  }
+  app_service_promise_apps_builder_.reset();
+  // Set `extension_registrar_` and `extension_registry_` to be null to make
+  // sure they won't be used after `Shutdown`.
+  extension_registrar_ = nullptr;
+  extension_registry_ = nullptr;
 }
 
 void AppListSyncableService::SetAppListPreferredOrder(
     ash::AppListSortOrder order) {
   // Update the preferred order that is shared among syncable devices.
-  profile_->GetPrefs()->SetInteger(prefs::kAppListPreferredOrder,
+  profile_->GetPrefs()->SetInteger(ash::prefs::kAppListPreferredOrder,
                                    static_cast<int>(order));
 
   if (order == ash::AppListSortOrder::kCustom) {
@@ -1515,7 +1519,7 @@ bool AppListSyncableService::CalculateItemPositionInPermanentSortOrder(
 
 ash::AppListSortOrder AppListSyncableService::GetPermanentSortingOrder() const {
   return static_cast<ash::AppListSortOrder>(
-      profile_->GetPrefs()->GetInteger(prefs::kAppListPreferredOrder));
+      profile_->GetPrefs()->GetInteger(ash::prefs::kAppListPreferredOrder));
 }
 
 // AppListSyncableService private
@@ -1570,8 +1574,8 @@ void AppListSyncableService::ProcessNewSyncItem(SyncItem* sync_item) {
     }
     case sync_pb::AppListSpecifics::TYPE_REMOVE_DEFAULT_APP: {
       VLOG(2) << this << ": Uninstall: " << sync_item->ToString();
-      UninstallExtension(extension_system_->extension_service(),
-                         extension_registry_, sync_item->item_id);
+      UninstallExtension(extension_registrar_, extension_registry_,
+                         sync_item->item_id);
       return;
     }
     case sync_pb::AppListSpecifics::TYPE_FOLDER: {
@@ -1675,11 +1679,11 @@ AppListSyncableService::SyncItem* AppListSyncableService::CreateSyncItem(
     const std::string& item_id,
     sync_pb::AppListSpecifics::AppListItemType item_type,
     bool is_new) {
-  DCHECK(!base::Contains(sync_items_, item_id));
+  DCHECK(!sync_items_.contains(item_id));
   sync_items_[item_id] = std::make_unique<SyncItem>(item_id, item_type, is_new);
 
   // In case we have pending attributes to apply, process it asynchronously.
-  if (base::Contains(pending_transfer_map_, item_id)) {
+  if (pending_transfer_map_.contains(item_id)) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&AppListSyncableService::ApplyAppAttributes,
                                   weak_ptr_factory_.GetWeakPtr(), item_id,
@@ -1978,8 +1982,8 @@ void AppListSyncableService::SetOemFolderNameFromAppPreloadService(
   constexpr auto oem_type =
       apps::proto::AppPreloadListResponse_LauncherType_LAUNCHER_TYPE_FOLDER_OEM;
   for (auto const& [item, data] : root_folder->second) {
-    if (data.type == oem_type && absl::holds_alternative<std::string>(item)) {
-      oem_folder_name_ = absl::get<std::string>(item);
+    if (data.type == oem_type && std::holds_alternative<std::string>(item)) {
+      oem_folder_name_ = std::get<std::string>(item);
       return;
     }
   }

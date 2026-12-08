@@ -2,24 +2,20 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "components/browsing_topics/annotator_impl.h"
 
 #include <algorithm>
 #include <vector>
 
 #include "base/barrier_closure.h"
-#include "base/containers/contains.h"
+#include "base/compiler_specific.h"
+#include "base/containers/fixed_flat_set.h"
 #include "base/dcheck_is_on.h"
 #include "base/files/file_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
-#include "components/optimization_guide/core/optimization_guide_model_provider.h"
+#include "components/optimization_guide/core/delivery/optimization_guide_model_provider.h"
 #include "components/optimization_guide/proto/models.pb.h"
 #include "components/optimization_guide/proto/page_topics_model_metadata.pb.h"
 #include "components/optimization_guide/proto/page_topics_override_list.pb.h"
@@ -107,7 +103,7 @@ LoadOverrideListFromFile(const base::FilePath& path) {
 // The full list of meaningless prefixes are:
 //   ^(www[0-9]*|web|ftp|wap|home)$
 //   ^(m|mobile|amp|w)$
-int MeaninglessPrefixLength(const std::string& host) {
+int MeaninglessPrefixLength(std::string_view host) {
   size_t len = host.size();
 
   int dots = std::ranges::count(host, '.');
@@ -127,13 +123,14 @@ int MeaninglessPrefixLength(const std::string& host) {
       }
     }
   } else {
-    static const auto* kMeaninglessPrefixesLenMap = new std::set<std::string>(
-        {"web", "ftp", "wap", "home", "m", "w", "amp", "mobile"});
+    static constexpr auto kMeaninglessPrefixesLenSet =
+        base::MakeFixedFlatSet<std::string_view>(
+            {"web", "ftp", "wap", "home", "m", "w", "amp", "mobile"});
 
     size_t prefix_len = host.find('.');
-    std::string prefix = host.substr(0, prefix_len);
-    const auto& it = kMeaninglessPrefixesLenMap->find(prefix);
-    if (it != kMeaninglessPrefixesLenMap->end() && len > it->size() + 1) {
+    std::string_view prefix = host.substr(0, prefix_len);
+    const auto& it = kMeaninglessPrefixesLenSet.find(prefix);
+    if (it != kMeaninglessPrefixesLenSet.end() && len > it->size() + 1) {
       return it->size() + 1;
     }
   }
@@ -255,7 +252,7 @@ void AnnotatorImpl::StartBatchAnnotate(BatchAnnotationCallback callback,
   for (size_t i = 0; i < inputs.size(); i++) {
     AnnotateSingleInput(
         /*single_input_done_signal=*/barrier_closure,
-        /*annotation=*/(annotations_ptr->data() + i));
+        /*annotation=*/&(*annotations_ptr)[i]);
   }
 }
 

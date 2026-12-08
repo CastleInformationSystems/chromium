@@ -5,6 +5,7 @@
 #ifndef BASE_TASK_SEQUENCE_MANAGER_SEQUENCE_MANAGER_IMPL_H_
 #define BASE_TASK_SEQUENCE_MANAGER_SEQUENCE_MANAGER_IMPL_H_
 
+#include <array>
 #include <atomic>
 #include <deque>
 #include <map>
@@ -20,8 +21,8 @@
 #include "base/compiler_specific.h"
 #include "base/containers/circular_deque.h"
 #include "base/debug/crash_logging.h"
-#include "base/feature_list.h"
 #include "base/functional/callback_forward.h"
+#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/scoped_refptr.h"
@@ -132,6 +133,7 @@ class BASE_EXPORT SequenceManagerImpl
   void RemoveTaskObserver(TaskObserver* task_observer) override;
   std::optional<WakeUp> GetNextDelayedWakeUp() const override;
   TaskQueue::QueuePriority GetPriorityCount() const override;
+  std::vector<TaskQueue*> GetBestEffortTaskQueues() override;
 
   // SequencedTaskSource implementation:
   void SetRunTaskSynchronouslyAllowed(
@@ -143,7 +145,9 @@ class BASE_EXPORT SequenceManagerImpl
   using internal::SequencedTaskSource::GetPendingWakeUp;
   std::optional<WakeUp> GetPendingWakeUp(LazyNow* lazy_now,
                                          SelectTaskOption option) override;
-  bool HasPendingHighResolutionTasks() override;
+#if BUILDFLAG(IS_WIN)
+  bool NextWakeUpNeedsHighRes() override;
+#endif
   void OnBeginWork() override;
   bool OnIdle() override;
   void MaybeEmitTaskDetails(
@@ -162,7 +166,7 @@ class BASE_EXPORT SequenceManagerImpl
   scoped_refptr<SingleThreadTaskRunner> GetTaskRunner();
 
   bool IsBoundToCurrentThread() const;
-  MessagePump* GetMessagePump() const;
+  MessagePump* GetMessagePump() const override;
   bool IsType(MessagePumpType type) const;
   void SetAddQueueTimeToTasks(bool enable);
   void SetTaskExecutionAllowedInNativeNestedLoop(bool allowed);
@@ -198,6 +202,11 @@ class BASE_EXPORT SequenceManagerImpl
   // How frequently to perform housekeeping tasks (sweeping canceled tasks etc).
   static constexpr TimeDelta kReclaimMemoryInterval = Seconds(30);
 
+  // Allows SingleThreadTaskRunner to find the best-effort task queue for the
+  // current thread. Returns nullptr if there isn't one.
+  static scoped_refptr<SingleThreadTaskRunner> GetCurrentBestEffortTaskRunner(
+      PassKey<SingleThreadTaskRunner>);
+
  protected:
   static std::unique_ptr<ThreadControllerImpl>
   CreateThreadControllerImplForCurrentThread(const TickClock* clock);
@@ -212,6 +221,13 @@ class BASE_EXPORT SequenceManagerImpl
   friend class ::base::sequence_manager::SequenceManagerForTest;
 
  private:
+  FRIEND_TEST_ALL_PREFIXES(SequenceManagerTest,
+                           BestEffortPriority_SinglePriority);
+  FRIEND_TEST_ALL_PREFIXES(SequenceManagerTest,
+                           BestEffortPriority_ManyHighPriorities);
+  FRIEND_TEST_ALL_PREFIXES(SequenceManagerTest,
+                           BestEffortPriority_ManyLowPriorities);
+
   // Returns the SequenceManager running the
   // current thread. It must only be used on the thread it was obtained.
   // Only to be used by CurrentThread for the moment
@@ -400,9 +416,8 @@ class BASE_EXPORT SequenceManagerImpl
   std::unique_ptr<trace_event::ConvertableToTraceFormat>
   AsValueWithSelectorResultForTracing(internal::WorkQueue* selected_work_queue,
                                       bool force_verbose) const;
-  Value::Dict AsValueWithSelectorResult(
-      internal::WorkQueue* selected_work_queue,
-      bool force_verbose) const;
+  DictValue AsValueWithSelectorResult(internal::WorkQueue* selected_work_queue,
+                                      bool force_verbose) const;
 
   // Used in construction of TaskQueueImpl to obtain an AtomicFlag which it can
   // use to request reload by ReloadEmptyWorkQueues. The lifetime of
@@ -456,14 +471,14 @@ class BASE_EXPORT SequenceManagerImpl
 
   void MaybeAddLeewayToTask(Task& task) const;
 
-#if DCHECK_IS_ON()
-  void LogTaskDebugInfo(const internal::WorkQueue* work_queue) const;
-#endif
-
   // Determines if wall time or thread time should be recorded for the next
   // task.
   TaskQueue::TaskTiming InitializeTaskTiming(
       internal::TaskQueueImpl* task_queue);
+
+  // Returns the priority to use for CreateBestEffortTaskQueueEnabledVoters(),
+  // or nullopt if there's no appropriate priority defined.
+  std::optional<TaskQueue::QueuePriority> GetBestEffortPriority() const;
 
   const scoped_refptr<AssociatedThreadId> associated_thread_;
 

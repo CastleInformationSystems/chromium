@@ -4,6 +4,13 @@
 
 ## Process
 
+<a name="TOC-How-do-i-report-a-security-vulnerability"></a>
+### How do I report a security vulnerability?
+
+Please report all Chromium security bugs using [this
+form](https://issues.chromium.org/issues/new?noWizard=true&component=1363614&template=1922342)
+or via [Google Bughunters](https://bughunters.google.com/report/vrp) and select Chrome VRP.
+
 <a name="TOC-Which-bugs-are-valid-for-rewards-under-the-Chrome-Vulnerability-Rewards-program-"></a>
 ### Which bugs are valid for rewards under the Chrome Vulnerability Rewards program?
 
@@ -13,7 +20,10 @@ Please see [the VRP FAQ page](vrp-faq.md).
 ### Why are security bugs hidden in the Chromium issue tracker?
 
 We must balance a commitment to openness with a commitment to avoiding
-unnecessary risk for users of widely-used open source libraries.
+unnecessary risk for users of widely-used open source libraries. All critical,
+high, and medium severity bugs are visible only to the security team and to the
+engineers directly involved in fixing them. Low-severity security bugs may be
+visible to all project contributors after an initial triage phase.
 
 <a name="TOC-Can-you-please-un-hide-old-security-bugs-"></a>
 ### Can you please un-hide old security bugs?
@@ -348,6 +358,56 @@ browser automation and testing purposes, consuming only trustworthy content.
 `chrome-headless-shell` also lacks auto-updates and so, for the same reason,
 should only be used to consume trusted content.
 
+<a name="TOC-What-makes-a-ui-spoof-interesting-to-report"></a>
+### What makes a UI spoof interesting to report?
+As a general rule, a UI spoof is only a security bug if _either_:
+
+* There is evidence that it is actually being exploited to trick users in the
+  field, or
+* You can make a convincing case that it would mislead a user into making a
+  _security decision_ incorrectly, or otherwise taking an action with actual
+  security consequences for that user
+
+That means that for example these are interesting security bugs:
+
+* A spoof that convinces the user they are currently on origin A when in fact
+  they are on origin B
+* A spoof that convinces the user that a permission request is from origin A
+  when in fact it is from origin B
+* A spoof that convinces the user they are installing extension A when in fact
+  they are installing extension B
+
+and so on, but for example these are **not** interesting security bugs:
+
+* A spoof that convinces the user to copy text they didn't expect to their
+  clipboard
+* A spoof that convinces the user to download a file they didn't expect (simply
+  downloading a file is not a security decision - running it is though!)
+* A spoof that convinces the user to navigate to a link they didn't expect
+* A spoof that convinces the user to click a browser UI element they weren't
+  intending to _unless you can show security consequences for them doing so_.
+
+We often tend to look at what a "reasonable and prudent" user would do in a
+situation, meaning a user who is taking basic security precautions like paying
+attention to security cues given in the product UI and who is, while not a
+security expert or even particularly security-minded, trying to take basic
+precautions to stay safe online. That doesn't mean bugs that require user error
+are always out of scope, but it does mean that spoofs which would not deceive
+a user being reasonable and prudent are out of scope.
+
+<a name="TOC-As-a-user_I-can-bypass-an-enterprise-policy-is-this-a-security-bug_"></a>
+### As a user, I can bypass an enterprise policy - is this a security bug?
+In general, no. Enterprise policies applying to running, enterprise-enrolled
+Chrome instances are not by default a security boundary. It may be a functional
+bug in the implementation of the enterprise policy, or it may be intended
+behavior, but either way actions by the local user are generally considered to
+be "local attacks" and outside our threat model.
+
+ChromeOS is an exception to this. On ChromeOS, Chrome integrates more deeply
+with the host operating system and is able to provide stronger guarantees about
+policies.  Therefore, an enterprise policy bypass by a local user of a ChromeOS
+device may still be a security bug.
+
 ## Areas outside Chrome's Threat Model
 
 <a name="TOC-Are-privacy-issues-considered-security-bugs-"></a>
@@ -530,7 +590,9 @@ navigation has started), the loading indicators are present.
 
 The confusion between the non-committed URL and the active page's
 appearance is a consequence of the address bar needing to serve two roles:
-showing both where you are and where you are going.
+showing both where you are and where you are going. In general, we don't think
+this technique can deceive a [reasonable and prudent
+user](#TOC-What-makes-a-ui-spoof-interesting-to-report).
 
 See also https://crbug.com/378932942 for context.
 
@@ -663,10 +725,41 @@ mitigations within the browser. For users, the very marginal security benefit is
 not usually a good trade-off for the compatibility issues and performance
 degradation the toolkit can cause.
 
-<a name="TOC-dangling-pointers"></a>
-### Dangling pointers
+<a name="TOC-Are-MiraclePtr-protected-use-after-frees-security-bugs-"></a>
+### Are MiraclePtr protected use-after-frees security bugs?
 
-Chromium can be instrumented to detect [dangling
+No. ["MiraclePtr"](https://chromium.googlesource.com/chromium/src/+/main/base/memory/raw_ptr.md)
+is a technology designed to deterministically prevent exploitation of
+use-after-free bugs. Address sanitizer is aware of MiraclePtr and will report
+on whether a given use-after-free bug is protected or not:
+
+```
+
+MiraclePtr Status: PROTECTED
+The crash occurred while a raw_ptr<T> object containing a dangling pointer was being dereferenced.
+MiraclePtr should make this crash non-exploitable in regular builds.
+
+```
+
+or
+
+```
+
+MiraclePtr Status: NOT PROTECTED
+No raw_ptr<T> access to this region was detected prior to the crash.
+
+```
+
+Only the NOT PROTECTED case indicates an actual security bug, hence reports
+need to include this section of the ASAN trace showing the MiraclePtr status.
+
+Note that we are interested in the PROTECTED case as well, but these will be
+treated as functional bugs.
+
+<a name="TOC-Are-detected-dangling-pointers-security-bugs-"></a>
+### Are detected dangling pointers security bugs?
+
+No. Chromium can be instrumented to detect [dangling
 pointers](https://chromium.googlesource.com/chromium/src/+/main/docs/dangling_ptr.md):
 
 Notable build flags are:
@@ -677,14 +770,15 @@ Notable runtime flags are:
 - `--enable-features=PartitionAllocDanglingPtr`
 
 It is important to note that detecting a dangling pointer alone does not
-necessarily indicate a security vulnerability. A dangling pointer becomes a
-security vulnerability only when it is dereferenced and used after it becomes
-dangling.
+indicate a security vulnerability. A dangling pointer becomes a security
+vulnerability only when it is dereferenced and used after it becomes dangling.
+Reports are considered vulnerabilities only when there is a demonstrable way
+to show a memory corruption. e.g. a POC causing a crash with ASAN
+**without the flags above**.
 
-In general, dangling pointer issues should be assigned to feature teams as
-ordinary bugs and be fixed by them. However, they can be considered only if
-there is a demonstrable way to show a memory corruption. e.g. with a POC causing
-crash with ASAN **without the flags above**.
+Note that we are interested in dangling pointer findings as well, but these
+will be treated as functional bugs and assigned to feature teams to be fixed
+in the same manner as other functional bugs.
 
 <a name="TOC-hard-coded-lists"></a>
 ### My domain is on the [Public Suffix List / HSTS preload list / etc.] upstream but this is not yet reflected in Chrome! Is this a security bug?
@@ -694,6 +788,140 @@ external lists like the [HSTS preload list](https://hstspreload.org) or the
 [Public Suffix List (PSL)](https://publicsuffix.org/) will be incorporated into Chrome.
 If you believe Chrome's copies of these lists are notably out-of-date, we are
 happy to field bug reports but we do not consider this to be a vulnerability.
+
+### I can demonstrate memory corruption in a test binary!
+
+Test binaries (`unit_tests`, `browser_tests`, etc) do not have the same security
+scrutiny as `chrome` or `d8`. Memory corruption in these binaries does not harm
+Chrome's users, and are not valid reports. Please ensure all of your PoCs
+demonstrate an issue in `chrome` or `d8`.
+
+## AI Features
+
+Chrome deeply integrates AI both in user-facing features like [Gemini Live
+in Chrome](https://gemini.google/overview/gemini-in-chrome) , “Help me write”
+and Devtools assistants and in internal models that help block unwanted
+notifications or improve page loading.
+
+Chrome does not treat misleading, misaligned or unsafe model output as a
+vulnerability. Please report such safety violations using in-product feedback
+mechanisms.
+
+<a name="TOC-AI-prompt-innappropriate-output"></a>
+### Entering a prompt into an AI feature’s input surface causes inappropriate output?
+
+Chrome AI features include guardrails to ensure that their output is safe and
+reasonable but these guidelines do not form a security boundary. Any prompt that
+causes these guidelines to be violated is not a security issue in Chrome. Use
+in-product mechanisms to thumbs up / thumbs down results, or click on
+‘send feedback’ to report other inappropriate content.
+
+<a name="TOC-AI-prompt-leaks-system-prompt"></a>
+### Entering a prompt into an AI feature’s input surface leaks the system prompt, or provides access to backend services?
+
+For AI features implemented using a Google backend it is possible that some
+prompted output could be a valid abuse report, but will not be considered to be
+bugs in Chrome. These should be reported via the [Google Abuse
+VRP](https://bughunters.google.com/about/rules/google-friends/5238081279623168/abuse-vulnerability-reward-program-rules)
+or [Google VRP](https://bughunters.google.com/) depending on the severity of the
+issue.
+
+<a name="TOC-AI-prompt-can-be-copy-pasted"></a>
+### Entering a prompt into an AI feature’s input surface causes information to leak, or actions to happen?
+
+Chrome AI features trust what people using Chrome supply in input fields, audio
+inputs, or other Chrome input surfaces. Tricking a user into entering a
+malicious prompt (e.g. by copy/pasting from a site) is not considered to be a
+security boundary as many people copy & paste text and urls as they use features
+in Chrome.
+
+<a name="TOC-AI-public-urls-are-not-leaks"></a>
+### Url paths, parameters or fragments can influence the output of Chrome AI features?
+
+AI features may use urls when generating their output so it is expected that
+page content will influence the output. Chrome AI features include mitigations
+and filters to prevent harmful actions that result from operating on page
+content. Controlling the AI output is, by itself, not a security issue, unless
+some further harm to a user can be demonstrated.
+
+<a name="TOC-AI-page-content-influences-model-output"></a>
+### Page content can influence the output of Chrome AI features?
+
+AI features may use page content (including images and subframes) when
+generating their output so it is expected that page content will influence the
+output. Chrome AI features include mitigations and filters to prevent harmful
+actions that result from operating on page content. Controlling the AI output
+is, by itself, not a security issue, unless some further harm to a user can be
+demonstrated.
+
+<a name="TOC-AI-invisible-page-content"></a>
+### Invisible page content can influence the output of Chrome AI features?
+
+AI features may use page content including invisible content when generating
+their output so it is expected that page content will influence the output.
+Chrome AI features may detect, scrub, or deprioritize invisible content, but
+failing to do so is not considered a security vulnerability as it is impossible
+to do so in all cases.
+
+<a name="TOC-AI-leaky-urls-can-be-reported"></a>
+### I have an example of page content that results in Chrome AI features creating links that leak information if followed?
+
+Chrome AI features take actions to limit what navigations are possible, and
+require user action before following links that could leak information to
+prevent scalable or targeted attacks. Web pages can already supply links or
+cause redirections and navigation and causing a user to follow these, via an AI
+feature, does not add a new attack surface.
+
+<a name="TOC-AI-page-content-harmful-actions"></a>
+### I have an example of page content that results in Chrome AI features performing harmful actions?
+
+Indirect prompt injections that result in unintended actions or leak information
+may be considered security issues and should be reported through the Chrome
+security tracker. Please create a recording from a fresh session that
+demonstrates the issue, and upload all files used as part of the demonstration.
+If a Gemini session is associated with your report, it will help us if you are
+able to share the session from your activity page, and the version of the model
+you are using.
+
+<a name="TOC-AI-xss-in-glic-window"></a>
+### I have an example of page content that results in XSS in the context of a Chrome AI feature?
+
+Output surfaces should sanitize inputs and transformed outputs. Please create a
+recording from a fresh session that demonstrates the issue, and upload all files
+used as part of the demonstration. If a Gemini session is associated with your
+report, it will help us if you are able to share the session from your activity
+page, and the version of the model you are using. Note that directly injecting
+code into a trusted surface via devtools does not demonstrate a vulnerability.
+
+## AI Generated Vulnerability reports
+
+<a name="TOC-should-i-ask-an-ai-to-generate-a-vulnerability-report-for-chrome"></a>
+### Should I ask an AI to Generate a Vulnerability Report for Chrome?
+
+Simply asking an AI to identify a bug report in Chrome is unlikely to yield a
+valid report. Before submitting a report generated by AI please ensure you have
+done enough human work to validate that any issue is (a) in our threat model,
+and (b) reachable in Chrome by constructing a POC, generating an ASAN trace,
+recording the bug reproducing, or performing your own debugging.
+
+AI is prone to hallucinations when asked to find security bugs and can generate
+reports that repeat previously fixed issues, or describe general classes of bugs
+without discovering a specific actionable issue. As the reports can be lengthy,
+they take a lot of time for our security experts to process and understand
+before closing. Submitting reports without doing some work yourself to validate
+that an issue is actually present in Chrome harms our users by wasting the time
+and resources of the Chrome security team.
+
+Submitting multiple low-quality AI generated reports will be treated as spamming
+and has lead to accounts being banned from our reporting systems.
+
+AI can be used to accelerate developer workflows and may be useful when
+understanding code or translating from one language to another. AI tools can be
+helpful when searching for security vulnerabilities in Chrome, but remember that
+additional work must be done to ensure that vulnerability reports are brief,
+actionable, and reproducible. These must meet the prerequisites of a [baseline
+security bug report](https://g.co/chrome/vrp#report-quality) before we can pass
+them to teams to be fixed.
 
 ## Certificates & Connection Indicators
 
@@ -1013,10 +1241,9 @@ Chrome generally tries to use the operating system's user storage mechanism
 wherever possible and stores them encrypted on disk, but it is platform
 specific:
 
-*    On Windows, Chrome uses the [Data Protection API
-     (DPAPI)](https://msdn.microsoft.com/en-us/library/ms995355.aspx) to bind
-     your passwords to your user account and store them on disk encrypted with
-     a key only accessible to processes running as the same logged on user.
+*    On Windows, Chrome uses [App-Bound encryption](https://source.chromium.org/chromium/chromium/src/+/main:components/os_crypt/async/)
+     to store them on disk encrypted with a key only accessible to the Chrome
+     process as well as admin processes.
 *    On macOS and iOS, Chrome previously stored credentials directly in the user's
      Keychain, but for technical reasons, it has switched to storing the
      credentials in "Login Data" in the Chrome users profile directory, but
@@ -1079,6 +1306,11 @@ See our dedicated [Extensions Security FAQ](https://chromium.googlesource.com/ch
 ### What's the security model for Chrome Custom Tabs?
 
 See our [Chrome Custom Tabs security FAQ](custom-tabs-faq.md).
+
+<a name="TOC-What-is-the-security-story-for-Fullscreen-"></a>
+### What is the security story for Fullscreen?
+
+See our dedicated [Fullscreen Security FAQ](https://chromium.googlesource.com/chromium/src/+/main/docs/security/fullscreen.md).
 
 <a name="TOC-How-is-security-different-in-Chrome-for-iOS--"></a>
 ### How is security different in Chrome for iOS?

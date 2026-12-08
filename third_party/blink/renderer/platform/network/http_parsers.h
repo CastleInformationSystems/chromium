@@ -59,7 +59,6 @@ namespace blink {
 class HTTPHeaderMap;
 class KURL;
 class ResourceResponse;
-class UseCounter;
 
 enum ContentTypeOptionsDisposition {
   kContentTypeOptionsNone,
@@ -91,17 +90,17 @@ PLATFORM_EXPORT bool IsValidHTTPHeaderValue(const String&);
 // Checks whether the given string conforms to the |token| ABNF production
 // defined in the RFC 7230 or not.
 //
-// The ABNF is for validating octets, but this method takes a String instance
-// for convenience which consists of Unicode code points. When this method sees
-// non-ASCII characters, it just returns false.
-PLATFORM_EXPORT bool IsValidHTTPToken(const String&);
+// The ABNF is for validating octets, but this method takes a StringView
+// instance for convenience which consists of Unicode code points. When this
+// method sees non-ASCII characters, it just returns false.
+PLATFORM_EXPORT bool IsValidHTTPToken(const StringView&);
 // |matcher| specifies a function to check a whitespace character. if |nullptr|
 // is specified, ' ' and '\t' are treated as whitespace characters.
 PLATFORM_EXPORT bool ParseHTTPRefresh(const String& refresh,
-                                      WTF::CharacterMatchFunctionPtr matcher,
+                                      CharacterMatchFunctionPtr matcher,
                                       base::TimeDelta& delay,
                                       String& url);
-PLATFORM_EXPORT std::optional<base::Time> ParseDate(const String&, UseCounter&);
+PLATFORM_EXPORT std::optional<base::Time> ParseDate(const String&);
 
 // Given a Media Type (like "foo/bar; baz=gazonk" - usually from the
 // 'Content-Type' HTTP header), extract and return the "type/subtype" portion
@@ -119,11 +118,11 @@ PLATFORM_EXPORT AtomicString MinimizedMIMEType(const AtomicString&);
 PLATFORM_EXPORT CacheControlHeader
 ParseCacheControlDirectives(const AtomicString& cache_control_header,
                             const AtomicString& pragma_header);
-PLATFORM_EXPORT void ParseCommaDelimitedHeader(const String& header_value,
+PLATFORM_EXPORT void ParseCommaDelimitedHeader(const StringView& header_value,
                                                CommaDelimitedHeaderSet&);
 
 PLATFORM_EXPORT ContentTypeOptionsDisposition
-ParseContentTypeOptionsHeader(const String& header);
+ParseContentTypeOptionsHeader(const StringView& header);
 
 // Returns true and stores the position of the end of the headers to |*end|
 // if the headers part ends in |bytes[0..size]|. Returns false otherwise.

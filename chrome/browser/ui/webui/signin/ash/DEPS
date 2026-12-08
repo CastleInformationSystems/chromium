@@ -15,8 +15,6 @@ include_rules = [
   # refactor ash codes to break these dependencies; see b/332804822.
   # Whenever possible, avoid adding new //chrome dependencies to this list.
   "+chrome/browser/ash/account_manager",
-  "+chrome/browser/ash/crosapi",
-  "+chrome/browser/ash/login/users",
   "+chrome/browser/ash/profiles",
   "+chrome/browser/browser_process.h",
   "+chrome/browser/browser_process_platform_part.h",
@@ -33,3 +31,10 @@ include_rules = [
   "+chrome/common",
   "+chrome/test",
 ]
+
+specific_include_rules = {
+  ".*browsertest\.cc": [
+    "+chrome/browser/ash/test",
+    "+chrome/browser/policy/profile_policy_connector.h",
+  ]
+}

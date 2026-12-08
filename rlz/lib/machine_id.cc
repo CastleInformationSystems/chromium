@@ -11,7 +11,7 @@
 #include "base/hash/sha1.h"
 #include "base/rand_util.h"
 #include "base/strings/stringprintf.h"
-#include "build/chromeos_buildflags.h"
+#include "build/build_config.h"
 #include "rlz/lib/assert.h"
 #include "rlz/lib/crc8.h"
 #include "rlz/lib/string_utils.h"
@@ -22,7 +22,7 @@ bool GetMachineId(std::string* machine_id) {
   if (!machine_id)
     return false;
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
 
   // Generate a random machine Id each time this function is called.  This
   // prevents the RLZ server from correlating two RLZ pings from the same
@@ -35,7 +35,7 @@ bool GetMachineId(std::string* machine_id) {
   unsigned char bytes[23];
   std::string str_bytes;
   base::RandBytes(bytes);
-  rlz_lib::BytesToString(bytes, sizeof(bytes), &str_bytes);
+  rlz_lib::BytesToString(bytes, &str_bytes);
   str_bytes.resize(45);
   machine_id->clear();
   base::StringAppendF(machine_id, "NONCE%s", str_bytes.c_str());
@@ -63,7 +63,7 @@ bool GetMachineId(std::string* machine_id) {
   calculated_id = *machine_id;
   return true;
 
-#endif  // BUILDFLAG(IS_CHROMEOS_ASH)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
 namespace testing {
@@ -105,8 +105,7 @@ bool GetMachineIdImpl(const std::u16string& sid_string,
     rlz_lib::Crc8::Generate(id_binary.data(), kSizeWithoutChecksum,
                             &id_binary[kSizeWithoutChecksum]);
 
-  return rlz_lib::BytesToString(id_binary.data(), kSizeWithoutChecksum + 1,
-                                machine_id);
+  return rlz_lib::BytesToString(id_binary, machine_id);
 }
 
 }  // namespace testing

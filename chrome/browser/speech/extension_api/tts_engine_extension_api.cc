@@ -2,11 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "chrome/browser/speech/extension_api/tts_engine_extension_api.h"
 
 #include <stddef.h>
@@ -15,16 +10,15 @@
 #include <utility>
 #include <vector>
 
+#include "ash/webui/settings/public/constants/routes_util.h"
+#include "base/compiler_specific.h"
 #include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "build/chromeos_buildflags.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/speech/extension_api/tts_extension_api.h"
 #include "chrome/browser/speech/extension_api/tts_extension_api_constants.h"
-#include "chrome/browser/ui/chrome_pages.h"
-#include "chrome/common/extensions/api/speech/tts_engine_manifest_handler.h"
 #include "chrome/common/extensions/extension_constants.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
@@ -37,16 +31,17 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/process_manager.h"
+#include "extensions/common/api/speech/tts_engine_manifest_handler.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_set.h"
 #include "net/base/network_change_notifier.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_pref_names.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
-#endif  // BUILDFLAG(IS_CHROMEOS_ASH)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 using extensions::EventRouter;
 using extensions::Extension;
@@ -92,13 +87,13 @@ void WarnIfMissingPauseOrResumeListener(Profile* profile,
 
 std::unique_ptr<std::vector<extensions::TtsVoice>>
 ValidateAndConvertToTtsVoiceVector(const extensions::Extension* extension,
-                                   const base::Value::List& voices_data,
+                                   const base::ListValue& voices_data,
                                    bool return_after_first_error,
                                    const char** error) {
   auto tts_voices = std::make_unique<std::vector<extensions::TtsVoice>>();
   for (size_t i = 0; i < voices_data.size(); i++) {
     extensions::TtsVoice voice;
-    const base::Value::Dict& voice_data = voices_data[i].GetDict();
+    const base::DictValue& voice_data = voices_data[i].GetDict();
 
     // Note partial validation of these attributes occurs based on tts engine's
     // json schema (e.g. for data type matching). The missing checks follow
@@ -139,7 +134,7 @@ ValidateAndConvertToTtsVoiceVector(const extensions::Extension* extension,
         continue;
       }
     }
-    const base::Value::List* event_types =
+    const base::ListValue* event_types =
         voice_data.FindList(constants::kEventTypesKey);
 
     if (event_types) {
@@ -164,7 +159,7 @@ std::unique_ptr<std::vector<extensions::TtsVoice>> GetVoicesInternal(
     const extensions::Extension* extension) {
   // First try to get the saved set of voices from extension prefs.
   auto* extension_prefs = extensions::ExtensionPrefs::Get(context);
-  const base::Value::List* voices_data =
+  const base::ListValue* voices_data =
       extension_prefs->ReadPrefAsList(extension->id(), kPrefTtsVoices);
   if (voices_data) {
     const char* error = nullptr;
@@ -173,7 +168,7 @@ std::unique_ptr<std::vector<extensions::TtsVoice>> GetVoicesInternal(
   }
 
   // Fall back on the extension manifest.
-  auto* manifest_voices = extensions::TtsVoices::GetTtsVoices(extension);
+  auto* manifest_voices = extensions::TtsEngine::GetTtsVoices(extension);
   if (manifest_voices) {
     return std::make_unique<std::vector<extensions::TtsVoice>>(
         *manifest_voices);
@@ -232,15 +227,16 @@ content::LanguageInstallStatus VoicePackInstallStatusFromString(
   return content::LanguageInstallStatus::UNKNOWN;
 }
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
 
 bool CanUseEnhancedNetworkVoices(const GURL& source_url, Profile* profile) {
   // Currently only Select-to-speak and its settings page can use Enhanced
   // Network voices.
-  if (source_url.host() != extension_misc::kSelectToSpeakExtensionId &&
-      source_url != chrome::GetOSSettingsUrl(
-                        chromeos::settings::mojom::kSelectToSpeakSubpagePath))
+  if (source_url.GetHost() != extension_misc::kSelectToSpeakExtensionId &&
+      source_url != chromeos::settings::GetOSSettingsUrl(
+                        chromeos::settings::mojom::kSelectToSpeakSubpagePath)) {
     return false;
+  }
 
   // Check if these voices are disallowed by policy.
   if (!profile->GetPrefs()->GetBoolean(
@@ -254,11 +250,11 @@ bool CanUseEnhancedNetworkVoices(const GURL& source_url, Profile* profile) {
       ash::prefs::kAccessibilitySelectToSpeakEnhancedNetworkVoices);
 }
 
-#endif  // BUILDFLAG(IS_CHROMEOS_ASH)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace
 
-#if !BUILDFLAG(IS_CHROMEOS_ASH)
+#if !BUILDFLAG(IS_CHROMEOS)
 TtsExtensionEngine* TtsExtensionEngine::GetInstance() {
   static base::NoDestructor<TtsExtensionEngine> tts_extension_engine;
   return tts_extension_engine.get();
@@ -301,12 +297,12 @@ void TtsExtensionEngine::GetVoices(
     if (!tts_voices)
       continue;
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
     // Only authorized sources can use Enhanced Network voices.
     if (extension->id() == extension_misc::kEnhancedNetworkTtsExtensionId &&
         !CanUseEnhancedNetworkVoices(source_url, profile))
       continue;
-#endif  // BUILDFLAG(IS_CHROMEOS_ASH)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
     for (size_t i = 0; i < tts_voices->size(); ++i) {
       const extensions::TtsVoice& voice = tts_voices->at(i);
@@ -342,7 +338,7 @@ void TtsExtensionEngine::GetVoices(
 
 void TtsExtensionEngine::Speak(content::TtsUtterance* utterance,
                                const content::VoiceData& voice) {
-  base::Value::List args = BuildSpeakArgs(utterance, voice);
+  base::ListValue args = BuildSpeakArgs(utterance, voice);
   Profile* profile =
       Profile::FromBrowserContext(utterance->GetBrowserContext());
   extensions::EventRouter* event_router = EventRouter::Get(profile);
@@ -369,7 +365,7 @@ void TtsExtensionEngine::Stop(content::BrowserContext* browser_context,
   Profile* profile = Profile::FromBrowserContext(browser_context);
   auto event = std::make_unique<extensions::Event>(
       extensions::events::TTS_ENGINE_ON_STOP, tts_engine_events::kOnStop,
-      base::Value::List(), profile);
+      base::ListValue(), profile);
   EventRouter::Get(profile)->DispatchEventToExtension(engine_id,
                                                       std::move(event));
 }
@@ -383,7 +379,7 @@ void TtsExtensionEngine::Pause(content::BrowserContext* browser_context,
   Profile* profile = Profile::FromBrowserContext(browser_context);
   auto event = std::make_unique<extensions::Event>(
       extensions::events::TTS_ENGINE_ON_PAUSE, tts_engine_events::kOnPause,
-      base::Value::List(), profile);
+      base::ListValue(), profile);
   EventRouter* event_router = EventRouter::Get(profile);
   event_router->DispatchEventToExtension(engine_id, std::move(event));
   WarnIfMissingPauseOrResumeListener(profile, event_router, engine_id);
@@ -398,7 +394,7 @@ void TtsExtensionEngine::Resume(content::BrowserContext* browser_context,
   Profile* profile = Profile::FromBrowserContext(browser_context);
   auto event = std::make_unique<extensions::Event>(
       extensions::events::TTS_ENGINE_ON_RESUME, tts_engine_events::kOnResume,
-      base::Value::List(), profile);
+      base::ListValue(), profile);
   EventRouter* event_router = EventRouter::Get(profile);
   event_router->DispatchEventToExtension(engine_id, std::move(event));
   WarnIfMissingPauseOrResumeListener(profile, event_router, engine_id);
@@ -412,10 +408,10 @@ void TtsExtensionEngine::UninstallLanguageRequest(
     bool uninstall_immediately) {
   tts_engine_events::TtsClientSource tts_client_source =
       static_cast<tts_engine_events::TtsClientSource>(source);
-  base::Value::List args =
+  base::ListValue args =
       BuildLanguagePackArgs(lang, client_id, tts_client_source);
 
-  base::Value::Dict removal_options = base::Value::Dict().Set(
+  base::DictValue removal_options = base::DictValue().Set(
       constants::kUninstallImmediatelyKey, uninstall_immediately);
   args.Append((std::move(removal_options)));
 
@@ -435,7 +431,7 @@ void TtsExtensionEngine::InstallLanguageRequest(
     int source) {
   tts_engine_events::TtsClientSource tts_client_source =
       static_cast<tts_engine_events::TtsClientSource>(source);
-  base::Value::List args =
+  base::ListValue args =
       BuildLanguagePackArgs(lang, client_id, tts_client_source);
 
   Profile* profile = Profile::FromBrowserContext(browser_context);
@@ -455,7 +451,7 @@ void TtsExtensionEngine::LanguageStatusRequest(
   tts_engine_events::TtsClientSource tts_client_source =
       static_cast<tts_engine_events::TtsClientSource>(source);
 
-  base::Value::List args =
+  base::ListValue args =
       BuildLanguagePackArgs(lang, client_id, tts_client_source);
 
   Profile* profile = Profile::FromBrowserContext(browser_context);
@@ -478,14 +474,14 @@ bool TtsExtensionEngine::IsBuiltInTtsEngineInitialized(
   return true;
 }
 
-base::Value::List TtsExtensionEngine::BuildLanguagePackArgs(
+base::ListValue TtsExtensionEngine::BuildLanguagePackArgs(
     const std::string& lang,
     const std::string& client_id,
     tts_engine_events::TtsClientSource source) {
-  base::Value::List args;
+  base::ListValue args;
 
-  base::Value::Dict tts_client =
-      base::Value::Dict()
+  base::DictValue tts_client =
+      base::DictValue()
           .Set(constants::kIdKey, client_id)
           .Set(constants::kSourceKey, TtsClientSourceEnumToString(source));
 
@@ -494,7 +490,7 @@ base::Value::List TtsExtensionEngine::BuildLanguagePackArgs(
   return args;
 }
 
-base::Value::List TtsExtensionEngine::BuildSpeakArgs(
+base::ListValue TtsExtensionEngine::BuildSpeakArgs(
     content::TtsUtterance* utterance,
     const content::VoiceData& voice) {
   // See if the engine supports the "end" event; if so, we can keep the
@@ -503,12 +499,12 @@ base::Value::List TtsExtensionEngine::BuildSpeakArgs(
   bool sends_end_event =
       voice.events.find(content::TTS_EVENT_END) != voice.events.end();
 
-  base::Value::List args;
+  base::ListValue args;
   args.Append(utterance->GetText());
 
   // Pass through most options to the speech engine, but remove some
   // that are handled internally.
-  base::Value::Dict options = utterance->GetOptions()->Clone();
+  base::DictValue options = utterance->GetOptions()->Clone();
   options.Remove(constants::kRequiredEventTypesKey);
   options.Remove(constants::kDesiredEventTypesKey);
   if (sends_end_event)
@@ -519,7 +515,7 @@ base::Value::List TtsExtensionEngine::BuildSpeakArgs(
 
   // Get the volume, pitch, and rate, but only if they weren't already in
   // the options. TODO(dmazzoni): these shouldn't be redundant.
-  // http://crbug.com/463264
+  // http://crbug.com/41160370
   if (!options.Find(constants::kRateKey)) {
     options.Set(constants::kRateKey, utterance->GetContinuousParameters().rate);
   }
@@ -550,7 +546,7 @@ ExtensionTtsEngineUpdateLanguageFunction::Run() {
   EXTENSION_FUNCTION_VALIDATE(args().size() >= 1);
 
   EXTENSION_FUNCTION_VALIDATE(args()[0].is_dict());
-  const base::Value::Dict& voice_pack_status = args()[0].GetDict();
+  const base::DictValue& voice_pack_status = args()[0].GetDict();
 
   const std::string* lang = voice_pack_status.FindString(constants::kLangKey);
   EXTENSION_FUNCTION_VALIDATE(lang);
@@ -564,7 +560,8 @@ ExtensionTtsEngineUpdateLanguageFunction::Run() {
 
   // Notify that status of a language for a voice has changed.
   content::TtsController::GetInstance()->UpdateLanguageStatus(
-      *lang, VoicePackInstallStatusFromString(*install_status), error_message);
+      browser_context(), *lang,
+      VoicePackInstallStatusFromString(*install_status), error_message);
 
   return RespondNow(NoArguments());
 }
@@ -603,7 +600,7 @@ ExtensionTtsEngineSendTtsEventFunction::Run() {
   int utterance_id = utterance_id_value.GetInt();
 
   EXTENSION_FUNCTION_VALIDATE(args()[1].is_dict());
-  const base::Value::Dict& event = args()[1].GetDict();
+  const base::DictValue& event = args()[1].GetDict();
 
   const std::string* event_type = event.FindString(constants::kEventTypeKey);
   EXTENSION_FUNCTION_VALIDATE(event_type);
@@ -658,14 +655,14 @@ ExtensionTtsEngineSendTtsEventFunction::Run() {
 
 ExtensionFunction::ResponseAction
 ExtensionTtsEngineSendTtsAudioFunction::Run() {
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
   EXTENSION_FUNCTION_VALIDATE(args().size() >= 2);
 
   const auto& utterance_id_value = args()[0];
   EXTENSION_FUNCTION_VALIDATE(utterance_id_value.is_int());
   int utterance_id = utterance_id_value.GetInt();
 
-  const base::Value::Dict* audio = args()[1].GetIfDict();
+  const base::DictValue* audio = args()[1].GetIfDict();
   EXTENSION_FUNCTION_VALIDATE(audio);
 
   const std::vector<uint8_t>* audio_buffer_blob =
@@ -680,8 +677,9 @@ ExtensionTtsEngineSendTtsAudioFunction::Run() {
   size_t sample_count = audio_buffer_blob->size() / 4;
   std::vector<float> audio_buffer(sample_count);
   const float* view = reinterpret_cast<const float*>(&(*audio_buffer_blob)[0]);
-  for (size_t i = 0; i < sample_count; i++, view++)
+  for (size_t i = 0; i < sample_count; i++, UNSAFE_TODO(view++)) {
     audio_buffer[i] = *view;
+  }
 
   int char_index = 0;
   const base::Value* char_index_value =

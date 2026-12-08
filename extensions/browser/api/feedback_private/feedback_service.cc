@@ -9,16 +9,17 @@
 #include <utility>
 
 #include "base/barrier_closure.h"
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/metrics/statistics_recorder.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "build/chromeos_buildflags.h"
@@ -33,13 +34,14 @@
 #include "extensions/browser/api/extensions_api_client.h"
 #include "extensions/browser/api/feedback_private/feedback_private_delegate.h"
 #include "extensions/browser/blob_reader.h"
+#include "extensions/browser/extensions_browser_client.h"
 #include "net/base/network_change_notifier.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
-#include "ash/public/cpp/assistant/controller/assistant_controller.h"
+#include <optional>
+
 #include "base/base64.h"
 #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
-#include "chromeos/ash/services/assistant/public/cpp/assistant_service.h"
 #include "components/account_id/account_id.h"
 #include "components/user_manager/user_manager.h"
 #include "content/public/browser/storage_partition.h"
@@ -146,7 +148,7 @@ void IncludeVariations(scoped_refptr<feedback::FeedbackData> feedback_data) {
 #endif
 
 void RedactFeedbackData(scoped_refptr<feedback::FeedbackData> feedback_data) {
-  redaction::RedactionTool redactor(nullptr);
+  redaction::RedactionTool redactor;
   redactor.EnableCreditCardRedaction(true);
   feedback_data->RedactDescription(redactor);
 }
@@ -398,15 +400,6 @@ void FeedbackService::OnAllLogsFetched(
   DCHECK(feedback_data->attached_file_uuid().empty());
   DCHECK(feedback_data->screenshot_uuid().empty());
 
-#if BUILDFLAG(IS_CHROMEOS)
-  // Send feedback to Assistant server if triggered from Google Assistant.
-  if (feedback_data->from_assistant()) {
-    ash::AssistantController::Get()->SendAssistantFeedback(
-        feedback_data->assistant_debug_info_allowed(),
-        feedback_data->description(), feedback_data->image());
-  }
-#endif
-
   // Signal the feedback object that the data from the feedback page has been
   // filled - the object will manage sending of the actual report.
   feedback_data->OnFeedbackPageDataComplete();
@@ -487,7 +480,7 @@ void FeedbackService::OnVariationsFetchHpkeURL(
     std::unique_ptr<network::SimpleURLLoader> loader,
     scoped_refptr<feedback::FeedbackData> feedback_data,
     base::RepeatingClosure barrier_closure,
-    std::unique_ptr<std::string> hpke_public_key) {
+    std::optional<std::string> hpke_public_key) {
   if (!loader) {
     LOG(ERROR) << "invalid loader";
     return VariationsFinished(false, barrier_closure);
@@ -535,8 +528,8 @@ void FeedbackService::VariationsExtractHpkePublicKey(
     return VariationsFinished(false, barrier_closure);
   }
 
-  const base::Value::Dict& json_dict = result->GetDict();
-  const base::Value::List* key_list = json_dict.FindList("key");
+  const base::DictValue& json_dict = result->GetDict();
+  const base::ListValue* key_list = json_dict.FindList("key");
 
   if (!key_list || key_list->empty()) {
     LOG(ERROR) << "Key list not found or empty.";
@@ -545,7 +538,7 @@ void FeedbackService::VariationsExtractHpkePublicKey(
 
   // Get the first item in the "key" list
   const base::Value& key_item = (*key_list)[0];
-  const base::Value::Dict* key_dict = key_item.GetIfDict();
+  const base::DictValue* key_dict = key_item.GetIfDict();
 
   if (!key_dict) {
     LOG(ERROR) << "Unexpected format in 'key' item.";
@@ -553,7 +546,7 @@ void FeedbackService::VariationsExtractHpkePublicKey(
   }
 
   // Extract "keyData" dictionary
-  const base::Value::Dict* key_data_dict = key_dict->FindDict("keyData");
+  const base::DictValue* key_data_dict = key_dict->FindDict("keyData");
   if (!key_data_dict) {
     LOG(ERROR) << "Failed to find 'keyData' dictionary.";
     return VariationsFinished(false, barrier_closure);

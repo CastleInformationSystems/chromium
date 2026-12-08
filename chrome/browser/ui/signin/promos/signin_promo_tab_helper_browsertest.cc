@@ -9,7 +9,6 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/accounts_mutator.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
@@ -22,8 +21,6 @@ class SigninPromoTabHelperTest : public InProcessBrowserTest {
   }
 
  protected:
-  base::test::ScopedFeatureList scoped_feature_list_{
-      switches::kImprovedSigninUIOnDesktop};
   autofill::test::AutofillBrowserTestEnvironment autofill_test_environment_;
 };
 
@@ -38,13 +35,13 @@ IN_PROC_BROWSER_TEST_F(SigninPromoTabHelperTest,
 
   // Expect the callback for enabling account storage and moving the data to be
   // called.
-  base::MockOnceClosure move_callback;
-  EXPECT_CALL(move_callback, Run()).Times(1);
+  base::MockOnceClosure completed_callback;
+  EXPECT_CALL(completed_callback, Run()).Times(1);
 
   SigninPromoTabHelper* user_data =
       SigninPromoTabHelper::GetForWebContents(*sign_in_tab);
-  user_data->InitializeDataMoveAfterSignIn(
-      /*move_callback=*/move_callback.Get(),
+  user_data->InitializeCallbackAfterSignIn(
+      /*completed_callback=*/completed_callback.Get(),
       /*access_point=*/signin_metrics::AccessPoint::kPasswordBubble);
 
   // Sign in, which will execute the callback.
@@ -72,13 +69,13 @@ IN_PROC_BROWSER_TEST_F(SigninPromoTabHelperTest,
 
   // Expect the callback for enabling account storage and moving the data to be
   // called.
-  base::MockOnceClosure move_callback;
-  EXPECT_CALL(move_callback, Run()).Times(1);
+  base::MockOnceClosure completed_callback;
+  EXPECT_CALL(completed_callback, Run()).Times(1);
 
   SigninPromoTabHelper* user_data =
       SigninPromoTabHelper::GetForWebContents(*reauth_tab);
-  user_data->InitializeDataMoveAfterSignIn(
-      /*move_callback=*/move_callback.Get(),
+  user_data->InitializeCallbackAfterSignIn(
+      /*completed_callback=*/completed_callback.Get(),
       /*access_point=*/signin_metrics::AccessPoint::kAddressBubble);
 
   // Set a new refresh token for the primary account, which verifies the

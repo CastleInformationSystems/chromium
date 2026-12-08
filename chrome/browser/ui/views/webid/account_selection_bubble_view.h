@@ -5,38 +5,66 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_WEBID_ACCOUNT_SELECTION_BUBBLE_VIEW_H_
 #define CHROME_BROWSER_UI_VIEWS_WEBID_ACCOUNT_SELECTION_BUBBLE_VIEW_H_
 
-#include "base/functional/callback.h"
+#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/ui/views/webid/account_selection_view_base.h"
 #include "components/image_fetcher/core/image_fetcher.h"
-#include "content/public/browser/identity_request_account.h"
-#include "content/public/browser/identity_request_dialog_controller.h"
+#include "content/public/browser/webid/identity_request_account.h"
+#include "content/public/browser/webid/identity_request_dialog_controller.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "third_party/blink/public/mojom/webid/federated_auth_request.mojom.h"
 #include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/layout/box_layout_view.h"
 #include "ui/views/view.h"
 
 namespace views {
 class ImageButton;
 class Label;
+class Widget;
 }  // namespace views
 
 namespace webid {
 
+class AccountSelectionBubbleView;
+
+class AccountSelectionBubbleDelegate : public views::BubbleDialogDelegate {
+ public:
+  AccountSelectionBubbleDelegate(
+      std::unique_ptr<AccountSelectionBubbleView> account_selection_bubble_view,
+      views::View* anchor_view);
+  ~AccountSelectionBubbleDelegate() override;
+
+  AccountSelectionBubbleDelegate(const AccountSelectionBubbleDelegate&) =
+      delete;
+  AccountSelectionBubbleDelegate& operator=(
+      const AccountSelectionBubbleDelegate&) = delete;
+
+  // views::BubbleDialogDelegate overrides:
+  gfx::Rect GetBubbleBounds() override;
+
+  // TODO (kylixrd): Investigate removal of these overrides.
+  // views::WidgetDelegate overrides:
+  views::Widget* GetWidget() override;
+  const views::Widget* GetWidget() const override;
+
+ private:
+  AccountSelectionBubbleView* GetAccountSelectionView();
+};
+
 // Bubble dialog that is used in the FedCM flow. It creates a dialog with an
 // account chooser for the user, and it changes the content of that dialog as
 // user moves through the FedCM flow steps.
-class AccountSelectionBubbleView : public views::BubbleDialogDelegateView,
+class AccountSelectionBubbleView : public views::BoxLayoutView,
                                    public AccountSelectionViewBase {
-  METADATA_HEADER(AccountSelectionBubbleView, views::BubbleDialogDelegateView)
+  METADATA_HEADER(AccountSelectionBubbleView, views::BoxLayoutView)
 
  public:
   AccountSelectionBubbleView(
-      const std::u16string& rp_for_display,
+      const content::RelyingPartyData& rp_data,
       const std::optional<std::u16string>& idp_title,
       blink::mojom::RpContext rp_context,
-      views::View* anchor_view,
       scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
       FedCmAccountSelectionView* owner);
   ~AccountSelectionBubbleView() override;
@@ -45,8 +73,8 @@ class AccountSelectionBubbleView : public views::BubbleDialogDelegateView,
   void ShowMultiAccountPicker(
       const std::vector<IdentityRequestAccountPtr>& accounts,
       const std::vector<IdentityProviderDataPtr>& idp_list,
-      bool show_back_button,
-      bool is_choose_an_account) override;
+      const gfx::Image& rp_icon,
+      bool show_back_button) override;
   void ShowVerifyingSheet(const IdentityRequestAccountPtr& account,
                           const std::u16string& title) override;
 
@@ -64,28 +92,26 @@ class AccountSelectionBubbleView : public views::BubbleDialogDelegateView,
   void ShowRequestPermissionDialog(
       const IdentityRequestAccountPtr& account) override;
 
-  void ShowSingleReturningAccountDialog(
-      const std::vector<IdentityRequestAccountPtr>& accounts,
-      const std::vector<IdentityProviderDataPtr>& idp_list) override;
-
   std::string GetDialogTitle() const override;
+  std::optional<std::string> GetDialogSubtitle() const override;
 
-  // views::BubbleDialogDelegateView:
-  gfx::Rect GetBubbleBounds() override;
+  std::u16string dialog_title() const { return title_; }
+
+  gfx::Rect GetBubbleBounds(gfx::Rect proposed_bubble_bounds);
 
  private:
   FRIEND_TEST_ALL_PREFIXES(AccountSelectionBubbleViewTest,
                            WebContentsLargeEnoughToFitDialog);
 
-  // Returns a View containing the logo of the identity provider. Creates the
-  // `header_icon_view_` if `has_idp_icon` is true.
-  std::unique_ptr<views::View> CreateHeaderView(bool has_idp_icon);
+  // Returns a View containing the logo of the identity provider.
+  std::unique_ptr<views::View> CreateHeaderView();
 
-  // Returns a View for single account chooser. It contains the account
-  // information, disclosure text and a button for the user to confirm the
-  // selection.
-  std::unique_ptr<views::View> CreateSingleAccountChooser(
-      const IdentityRequestAccountPtr& account);
+  // Returns a pair <View, Button> where the first element is the View for
+  // single account chooser. This View contains the account information,
+  // disclosure text and a button for the user to confirm the selection. The
+  // second element is the button for the user to confirm the selection.
+  std::pair<std::unique_ptr<views::View>, views::MdTextButton*>
+  CreateSingleAccountChooser(const IdentityRequestAccountPtr& account);
 
   // Adds a separator as well as a multiple account chooser. The chooser
   // contains the info for each account in a button, so the user can pick an
@@ -100,32 +126,33 @@ class AccountSelectionBubbleView : public views::BubbleDialogDelegateView,
                    views::View* accounts_content,
                    bool is_multi_idp);
 
-  // Returns a View containing a single returning account as well as a button to
-  // 'choose an account' which will show all accounts and IDPs that are
-  // available.
-  std::unique_ptr<views::View> CreateSingleReturningAccountChooser(
-      const std::vector<IdentityRequestAccountPtr>& accounts,
-      const std::vector<IdentityProviderDataPtr>& idp_list);
+  // Invoked whenever the expandable account chooser is scrolled.
+  void OnExpandableAccountsScrolled();
 
   // Returns a view containing a button for the user to login to an IDP for
   // which there was a login status mismatch, to be used in the multiple account
   // chooser case.
-  std::unique_ptr<views::View> CreateIdpLoginRow(
+  std::unique_ptr<views::View> CreateMultiIdpLoginRow(
       const std::u16string& idp_for_display,
       const IdentityProviderDataPtr& idp_data);
 
-  // Creates the "Use other account" button.
-  std::unique_ptr<views::View> CreateUseOtherAccountButton(
+  // Creates the "Use other account" button when showing a dialog with one IDP.
+  std::unique_ptr<views::View> CreateSingleIdpUseOtherAccountButton(
       const content::IdentityProviderMetadata& idp_metadata,
       const std::u16string& title,
       int icon_margin);
 
   // Updates the header title, the header icon visibility and the header back
-  // button visibiltiy. `idp_image` is not empty when we need to set a header
-  // image based on the IDP.
+  // button visibility. `idp_image` is not empty when we need to set a header
+  // image based on the IDP. `should_circle_crop_header_icon` determines whether
+  // the icon passed should be cropped or not. Some icons like the RP icon are
+  // not meant to be cropped, and some icons like the badged account icon are
+  // cropped on the backend, so they should not be cropped here.
   void UpdateHeader(const gfx::Image& idp_image,
                     const std::u16string& title,
-                    bool show_back_button);
+                    const std::u16string& subtitle,
+                    bool show_back_button,
+                    bool should_circle_crop_header_icon);
 
   // Removes all children except for `header_view_`.
   void RemoveNonHeaderChildViews();
@@ -138,6 +165,9 @@ class AccountSelectionBubbleView : public views::BubbleDialogDelegateView,
 
   // The current title for the dialog.
   std::u16string title_;
+
+  // The current subtitle for the dialog.
+  std::u16string subtitle_;
 
   // The relying party context to show in the title.
   blink::mojom::RpContext rp_context_;
@@ -153,6 +183,9 @@ class AccountSelectionBubbleView : public views::BubbleDialogDelegateView,
 
   // View containing the bubble title.
   raw_ptr<views::Label> title_label_ = nullptr;
+
+  // View containing the bubble subtitle.
+  raw_ptr<views::Label> subtitle_label_ = nullptr;
 
   // Used to ensure that callbacks are not run if the AccountSelectionBubbleView
   // is destroyed.

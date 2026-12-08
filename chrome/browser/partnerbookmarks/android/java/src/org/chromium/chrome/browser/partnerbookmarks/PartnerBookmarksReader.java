@@ -4,7 +4,11 @@
 
 package org.chromium.chrome.browser.partnerbookmarks;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import android.content.Context;
+
+import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JniType;
@@ -12,6 +16,8 @@ import org.jni_zero.NativeMethods;
 
 import org.chromium.base.Log;
 import org.chromium.base.task.AsyncTask;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.partnercustomizations.PartnerBrowserCustomizations;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.ui.base.ViewUtils;
@@ -23,10 +29,12 @@ import java.util.Set;
 import javax.annotation.concurrent.GuardedBy;
 
 /** Reads bookmarks from the partner content provider (if any). */
+@NullMarked
 public class PartnerBookmarksReader {
     private static final String TAG = "PartnerBMReader";
-    private static Set<FaviconUpdateObserver> sFaviconUpdateObservers = new HashSet<>();
+    private static final Set<FaviconUpdateObserver> sFaviconUpdateObservers = new HashSet<>();
     private static final float DESIRED_FAVICON_SIZE_DP = 16.0f;
+    @VisibleForTesting static final long NULL_NATIVE_POINTER = 0;
 
     /** Root bookmark id reserved for the implied root of the bookmarks */
     static final long ROOT_FOLDER_ID = 0;
@@ -34,8 +42,8 @@ public class PartnerBookmarksReader {
     /** ID used to indicate an invalid bookmark node. */
     static final long INVALID_BOOKMARK_ID = -1;
 
-    /** Storage for failed favicon retrieval attempts to throttle future requests. * */
-    private PartnerBookmarksFaviconThrottle mFaviconThrottle;
+    /** Storage for failed favicon retrieval attempts to throttle future requests. */
+    private @Nullable PartnerBookmarksFaviconThrottle mFaviconThrottle;
 
     // JNI c++ pointer
     private long mNativePartnerBookmarksReader;
@@ -94,8 +102,25 @@ public class PartnerBookmarksReader {
      */
     public PartnerBookmarksReader(
             Context context, Profile profile, PartnerBrowserCustomizations browserCustomizations) {
+        this(context, browserCustomizations, PartnerBookmarksReaderJni.get().init(profile));
+    }
+
+    /**
+     * @param context A Context object.
+     * @param browserCustomizations Provides status of partner customizations.
+     * @param nativePartnerBookmarksReader Native counterpart to this class.
+     */
+    public PartnerBookmarksReader(
+            Context context,
+            PartnerBrowserCustomizations browserCustomizations,
+            long nativePartnerBookmarksReader) {
         mContext = context;
-        mNativePartnerBookmarksReader = PartnerBookmarksReaderJni.get().init(profile);
+        mNativePartnerBookmarksReader = nativePartnerBookmarksReader;
+        // Catch case where the underlying profile is null, bail out.
+        if (mNativePartnerBookmarksReader == NULL_NATIVE_POINTER) {
+            return;
+        }
+
         if (!browserCustomizations.isInitialized()) {
             browserCustomizations.initializeAsync(context);
         }
@@ -133,7 +158,7 @@ public class PartnerBookmarksReader {
     /** Asynchronously read bookmarks from the partner content provider */
     public void readBookmarks(PartnerBookmark.BookmarkIterator bookmarkIterator) {
         if (mNativePartnerBookmarksReader == 0) {
-            assert false : "readBookmarks called after PartnerBookmarksReaderJni.get().destroy.";
+            Log.e(TAG, "Partner bookmarks can't be read because the native counterpart is null.");
             return;
         }
         new ReadBookmarksTask(bookmarkIterator).executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
@@ -151,16 +176,17 @@ public class PartnerBookmarksReader {
      * @return NATIVE id of a bookmark
      */
     private long onBookmarkPush(
-            String url,
+            @Nullable String url,
             String title,
             boolean isFolder,
             long parentId,
-            byte[] favicon,
-            byte[] touchicon) {
+            byte @Nullable [] favicon,
+            byte @Nullable [] touchicon) {
         FetchFaviconCallback callback =
                 new FetchFaviconCallback() {
                     @Override
                     public void onFaviconFetched(@FaviconFetchResult int result) {
+                        assumeNonNull(url);
                         synchronized (mProgressLock) {
                             if (result == FaviconFetchResult.SUCCESS_FROM_SERVER) {
                                 // If we've fetched a new favicon from a server, store a flag to
@@ -173,7 +199,7 @@ public class PartnerBookmarksReader {
                                                     .getNativeUrlString(url));
                                 }
                             }
-                            mFaviconThrottle.onFaviconFetched(url, result);
+                            assumeNonNull(mFaviconThrottle).onFaviconFetched(url, result);
                             --mNumFaviconsInProgress;
                             if (canShutdown()) shutDown();
                         }
@@ -189,14 +215,13 @@ public class PartnerBookmarksReader {
         return PartnerBookmarksReaderJni.get()
                 .addPartnerBookmark(
                         mNativePartnerBookmarksReader,
-                        PartnerBookmarksReader.this,
                         url,
                         title,
                         isFolder,
                         parentId,
                         favicon,
                         touchicon,
-                        mFaviconThrottle.shouldFetchFromServerIfNecessary(url),
+                        assumeNonNull(mFaviconThrottle).shouldFetchFromServerIfNecessary(url),
                         ViewUtils.dpToPx(mContext, DESIRED_FAVICON_SIZE_DP),
                         callback);
     }
@@ -225,8 +250,7 @@ public class PartnerBookmarksReader {
         }
         Log.i(TAG, "Partner bookmarks creation complete.");
         PartnerBookmarksReaderJni.get()
-                .partnerBookmarksCreationComplete(
-                        mNativePartnerBookmarksReader, PartnerBookmarksReader.this);
+                .partnerBookmarksCreationComplete(mNativePartnerBookmarksReader);
     }
 
     @GuardedBy("mProgressLock")
@@ -254,8 +278,7 @@ public class PartnerBookmarksReader {
                 observer.onCompletedFaviconLoading();
             }
         }
-        PartnerBookmarksReaderJni.get()
-                .destroy(mNativePartnerBookmarksReader, PartnerBookmarksReader.this);
+        PartnerBookmarksReaderJni.get().destroy(mNativePartnerBookmarksReader);
         mNativePartnerBookmarksReader = 0;
         mShutDown = true;
     }
@@ -283,8 +306,8 @@ public class PartnerBookmarksReader {
             }
 
             // Get a snapshot of the bookmarks.
-            LinkedHashMap<Long, PartnerBookmark> idMap = new LinkedHashMap<Long, PartnerBookmark>();
-            HashSet<String> urlSet = new HashSet<String>();
+            LinkedHashMap<Long, PartnerBookmark> idMap = new LinkedHashMap<>();
+            HashSet<String> urlSet = new HashSet<>();
 
             PartnerBookmark rootBookmarksFolder = createRootBookmarksFolderBookmark();
             idMap.put(ROOT_FOLDER_ID, rootBookmarksFolder);
@@ -326,7 +349,7 @@ public class PartnerBookmarksReader {
                 return null;
             }
 
-            readBookmarkHierarchy(rootBookmarksFolder, new HashSet<PartnerBookmark>());
+            readBookmarkHierarchy(rootBookmarksFolder, new HashSet<>());
 
             return null;
         }
@@ -344,7 +367,7 @@ public class PartnerBookmarksReader {
 
                 // Look for invalid parent ids and self-cycles.
                 if (!idMap.containsKey(bookmark.mParentId) || bookmark.mParentId == bookmark.mId) {
-                    bookmark.mParent = idMap.get(ROOT_FOLDER_ID);
+                    bookmark.mParent = assumeNonNull(idMap.get(ROOT_FOLDER_ID));
                     bookmark.mParent.mEntries.add(bookmark);
                     continue;
                 }
@@ -410,25 +433,23 @@ public class PartnerBookmarksReader {
     interface Natives {
         long init(@JniType("Profile*") Profile profile);
 
-        void reset(long nativePartnerBookmarksReader, PartnerBookmarksReader caller);
+        void reset(long nativePartnerBookmarksReader);
 
-        void destroy(long nativePartnerBookmarksReader, PartnerBookmarksReader caller);
+        void destroy(long nativePartnerBookmarksReader);
 
         long addPartnerBookmark(
                 long nativePartnerBookmarksReader,
-                PartnerBookmarksReader caller,
-                String url,
+                @Nullable String url,
                 String title,
                 boolean isFolder,
                 long parentId,
-                byte[] favicon,
-                byte[] touchicon,
+                byte @Nullable [] favicon,
+                byte @Nullable [] touchicon,
                 boolean fetchUncachedFaviconsFromServer,
                 int desiredFaviconSizePx,
                 FetchFaviconCallback callback);
 
-        void partnerBookmarksCreationComplete(
-                long nativePartnerBookmarksReader, PartnerBookmarksReader caller);
+        void partnerBookmarksCreationComplete(long nativePartnerBookmarksReader);
 
         @JniType("std::string")
         String getNativeUrlString(@JniType("std::string") String url);

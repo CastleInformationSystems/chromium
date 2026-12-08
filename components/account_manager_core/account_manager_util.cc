@@ -91,6 +91,14 @@ FromMojoScopeLimitedUnrecoverableErrorReason(
         kAdminPolicyEnforced:
       return GoogleServiceAuthError::ScopeLimitedUnrecoverableErrorReason::
           kAdminPolicyEnforced;
+    case cm::GoogleServiceAuthError::ScopeLimitedUnrecoverableErrorReason::
+        kRemoteConsentResolutionRequired:
+      return GoogleServiceAuthError::ScopeLimitedUnrecoverableErrorReason::
+          kRemoteConsentResolutionRequired;
+    case cm::GoogleServiceAuthError::ScopeLimitedUnrecoverableErrorReason::
+        kAccessDenied:
+      return GoogleServiceAuthError::ScopeLimitedUnrecoverableErrorReason::
+          kAccessDenied;
   }
 }
 
@@ -114,6 +122,14 @@ ToMojoScopeLimitedUnrecoverableErrorReason(
         kAdminPolicyEnforced:
       return cm::GoogleServiceAuthError::ScopeLimitedUnrecoverableErrorReason::
           kAdminPolicyEnforced;
+    case GoogleServiceAuthError::ScopeLimitedUnrecoverableErrorReason::
+        kRemoteConsentResolutionRequired:
+      return cm::GoogleServiceAuthError::ScopeLimitedUnrecoverableErrorReason::
+          kRemoteConsentResolutionRequired;
+    case GoogleServiceAuthError::ScopeLimitedUnrecoverableErrorReason::
+        kAccessDenied:
+      return cm::GoogleServiceAuthError::ScopeLimitedUnrecoverableErrorReason::
+          kAccessDenied;
   }
 }
 
@@ -124,8 +140,8 @@ crosapi::mojom::GoogleServiceAuthError::State ToMojoGoogleServiceAuthErrorState(
       return cm::GoogleServiceAuthError::State::kNone;
     case GoogleServiceAuthError::State::INVALID_GAIA_CREDENTIALS:
       return cm::GoogleServiceAuthError::State::kInvalidGaiaCredentials;
-    case GoogleServiceAuthError::State::USER_NOT_SIGNED_UP:
-      return cm::GoogleServiceAuthError::State::kUserNotSignedUp;
+    case GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND:
+      return cm::GoogleServiceAuthError::State::kAccountNotFound;
     case GoogleServiceAuthError::State::CONNECTION_FAILED:
       return cm::GoogleServiceAuthError::State::kConnectionFailed;
     case GoogleServiceAuthError::State::SERVICE_UNAVAILABLE:
@@ -140,6 +156,8 @@ crosapi::mojom::GoogleServiceAuthError::State ToMojoGoogleServiceAuthErrorState(
       return cm::GoogleServiceAuthError::State::kScopeLimitedUnrecoverableError;
     case GoogleServiceAuthError::State::CHALLENGE_RESPONSE_REQUIRED:
       return cm::GoogleServiceAuthError::State::kChallengeResponseRequired;
+    case GoogleServiceAuthError::State::DEVICE_MANAGEMENT_ERROR:
+      NOTREACHED();
     case GoogleServiceAuthError::State::NUM_STATES:
       NOTREACHED();
   }
@@ -298,9 +316,9 @@ std::optional<GoogleServiceAuthError> FromMojoGoogleServiceAuthError(
     case cm::GoogleServiceAuthError::State::kUnexpectedServiceResponse:
       return GoogleServiceAuthError::FromUnexpectedServiceResponse(
           mojo_error->error_message);
-    case cm::GoogleServiceAuthError::State::kUserNotSignedUp:
+    case cm::GoogleServiceAuthError::State::kAccountNotFound:
       return GoogleServiceAuthError(
-          GoogleServiceAuthError::State::USER_NOT_SIGNED_UP);
+          GoogleServiceAuthError::State::ACCOUNT_NOT_FOUND);
     case cm::GoogleServiceAuthError::State::kServiceUnavailable:
       return GoogleServiceAuthError(
           GoogleServiceAuthError::State::SERVICE_UNAVAILABLE);
@@ -328,7 +346,7 @@ crosapi::mojom::GoogleServiceAuthErrorPtr ToMojoGoogleServiceAuthError(
       crosapi::mojom::GoogleServiceAuthError::New();
   mojo_result->error_message = error.error_message();
   if (error.state() == GoogleServiceAuthError::State::CONNECTION_FAILED) {
-    mojo_result->network_error = error.network_error();
+    mojo_result->network_error = error.GetNetworkError();
   }
   if (error.state() ==
       GoogleServiceAuthError::State::INVALID_GAIA_CREDENTIALS) {

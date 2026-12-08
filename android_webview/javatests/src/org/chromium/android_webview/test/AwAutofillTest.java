@@ -14,8 +14,6 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 import android.graphics.Rect;
 import android.net.Uri;
-import android.os.Build;
-import android.os.Build.VERSION;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.SystemClock;
@@ -40,7 +38,7 @@ import org.junit.runners.Parameterized;
 import org.junit.runners.Parameterized.UseParametersRunnerFactory;
 
 import org.chromium.android_webview.AwContents;
-import org.chromium.android_webview.AwContentsClient.AwWebResourceRequest;
+import org.chromium.android_webview.AwWebResourceRequest;
 import org.chromium.android_webview.test.AwActivityTestRule.TestDependencyFactory;
 import org.chromium.autofill.mojom.SubmissionSource;
 import org.chromium.base.Log;
@@ -52,7 +50,6 @@ import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.HistogramWatcher;
@@ -63,20 +60,24 @@ import org.chromium.components.autofill.AutofillPopup;
 import org.chromium.components.autofill.AutofillProvider;
 import org.chromium.components.autofill.AutofillProviderTestHelper;
 import org.chromium.components.autofill.AutofillProviderUMA;
+import org.chromium.components.autofill.FieldType;
 import org.chromium.components.autofill.TestViewStructure;
 import org.chromium.components.autofill_public.ViewType;
 import org.chromium.components.embedder_support.util.WebResourceResponseInfo;
 import org.chromium.content_public.browser.test.util.DOMUtils;
 import org.chromium.content_public.browser.test.util.TouchCommon;
+import org.chromium.content_public.browser.test.util.WebContentsUtils;
 import org.chromium.net.test.EmbeddedTestServer;
 import org.chromium.net.test.util.TestWebServer;
 
 import java.io.ByteArrayInputStream;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedList;
 import java.util.List;
+import java.util.Queue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeoutException;
@@ -96,18 +97,16 @@ public class AwAutofillTest extends AwParameterizedTest {
     public static final int AUTOFILL_VIEW_EXITED = 1;
     public static final int AUTOFILL_VALUE_CHANGED = 2;
     public static final int AUTOFILL_COMMIT = 3;
-    public static final int AUTOFILL_CANCEL_PRE_P = 4;
-    public static final int AUTOFILL_CANCEL = 5;
-    public static final int AUTOFILL_SESSION_STARTED = 6;
-    public static final int AUTOFILL_PREDICTIONS_AVAILABLE = 7;
-    public static final int AUTOFILL_EVENT_MAX = 8;
+    public static final int AUTOFILL_CANCEL = 4;
+    public static final int AUTOFILL_SESSION_STARTED = 5;
+    public static final int AUTOFILL_PREDICTIONS_AVAILABLE = 6;
+    public static final int AUTOFILL_EVENT_MAX = 7;
 
     public static final String[] EVENT = {
         "VIEW_ENTERED",
         "VIEW_EXITED",
         "VALUE_CHANGED",
         "COMMIT",
-        "CANCEL_PRE_P",
         "CANCEL",
         "SESSION_STARTED",
         "QUERY_DONE"
@@ -226,25 +225,26 @@ public class AwAutofillTest extends AwParameterizedTest {
     private static class AwAutofillSessionUMATestHelper {
         private static final String DATA =
                 """
-                    <html>
-                    <head></head>
-                    <body>
-                        <form action="a.html" name="formname" id="formid">
-                            <label>User Name:</label>
-                               <input type="text" id="text1" name="username"
-                                      placeholder="placeholder@placeholder.com"
-                                      autocomplete="username name" />
-                               <input type="submit" />
-                        </form>
-                        <form><input type="text" id="text2" /></form>
-                    </body>
-                    </html>""";
+                <html>
+                <head></head>
+                <body>
+                    <form action="a.html" name="formname" id="formid">
+                        <label>User Name:</label>
+                           <input type="text" id="text1" name="username"
+                                  placeholder="placeholder@placeholder.com"
+                                  autocomplete="username name" />
+                           <input type="submit" />
+                    </form>
+                    <form><input type="text" id="text2" /></form>
+                </body>
+                </html>\
+                """;
 
         private static final int TOTAL_CONTROLS = 1; // text1
 
         private int mCnt;
-        private AwAutofillTest mTest;
-        private TestWebServer mWebServer;
+        private final AwAutofillTest mTest;
+        private final TestWebServer mWebServer;
 
         public AwAutofillSessionUMATestHelper(AwAutofillTest test, TestWebServer webServer) {
             mTest = test;
@@ -260,7 +260,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                     mTest.waitForCallbackAndVerifyTypes(
                             mCnt,
                             new Integer[] {
-                                AUTOFILL_CANCEL_PRE_P,
                                 AUTOFILL_VIEW_ENTERED,
                                 AUTOFILL_SESSION_STARTED,
                                 AUTOFILL_VALUE_CHANGED
@@ -278,7 +277,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                     mTest.waitForCallbackAndVerifyTypes(
                             mCnt,
                             new Integer[] {
-                                AUTOFILL_CANCEL_PRE_P,
                                 AUTOFILL_VIEW_ENTERED,
                                 AUTOFILL_SESSION_STARTED,
                                 AUTOFILL_VALUE_CHANGED
@@ -343,7 +341,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                             mCnt,
                             new Integer[] {
                                 AUTOFILL_VIEW_EXITED,
-                                AUTOFILL_CANCEL_PRE_P,
                                 AUTOFILL_VIEW_ENTERED,
                                 AUTOFILL_SESSION_STARTED,
                                 AUTOFILL_VALUE_CHANGED
@@ -367,10 +364,10 @@ public class AwAutofillTest extends AwParameterizedTest {
     private EmbeddedTestServer mEmbeddedServer;
     private AwTestContainerView mTestContainerView;
     private AwAutofillTestClient mContentsClient;
-    private CallbackHelper mCallbackHelper = new CallbackHelper();
+    private final CallbackHelper mCallbackHelper = new CallbackHelper();
     private AwContents mAwContents;
-    private ConcurrentLinkedQueue<Integer> mEventQueue = new ConcurrentLinkedQueue<>();
-    private TestValues mTestValues = new TestValues();
+    private final ConcurrentLinkedQueue<Integer> mEventQueue = new ConcurrentLinkedQueue<>();
+    private final TestValues mTestValues = new TestValues();
     private int mSubmissionSource;
     private TestAutofillManagerWrapper mTestAutofillManagerWrapper;
     private AwAutofillSessionUMATestHelper mUMATestHelper;
@@ -405,8 +402,9 @@ public class AwAutofillTest extends AwParameterizedTest {
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> {
                             return HistogramWatcher.newSingleRecordWatcher(
-                                    AutofillProviderUMA.UMA_AUTOFILL_CREATED_BY_ACTIVITY_CONTEXT,
-                                    true);
+                                    AutofillProviderUMA.UMA_AUTOFILL_CREATION_CONTEXT,
+                                    AutofillProviderUMA.AutofillManagerCreationContext
+                                            .ACTIVITY_CONTEXT);
                         });
         mContentsClient = new AwAutofillTestClient();
         mTestContainerView =
@@ -475,9 +473,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         cnt +=
                 waitForCallbackAndVerifyTypes(
                         cnt,
-                        new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P, AUTOFILL_VIEW_ENTERED, AUTOFILL_SESSION_STARTED
-                        });
+                        new Integer[] { AUTOFILL_VIEW_ENTERED, AUTOFILL_SESSION_STARTED});
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
         waitForCallbackAndVerifyTypes(cnt, new Integer[] {AUTOFILL_VALUE_CHANGED});
 
@@ -487,29 +483,33 @@ public class AwAutofillTest extends AwParameterizedTest {
 
     @Test
     @SmallTest
-    @CommandLineFlags.Add({"disable-features=AutofillServerCommunication"})
+    @CommandLineFlags.Add({
+        "disable-features=AutofillServerCommunication",
+        "enable-features=AutofillIgnoreCheckableElements"
+    })
     @Feature({"AndroidWebView"})
     public void testBasicAutofill() throws Throwable {
         final String url =
                 loadHTML(
                         """
-                            <form action='a.html' name='formname'>
-                                <label>User Name:</label>
-                                    <input type='text' id='text1' name='name' maxlength='30'
-                                        placeholder='Your name'
-                                        autocomplete='name given-name'>
-                                    <input type='checkbox' id='checkbox1' name='showpassword'>
-                                    <select id='select1' name='month'>
-                                        <option value='1'>Jan</option>
-                                        <option value='2'>Feb</option>
-                                    </select><textarea id='textarea1'></textarea>
-                                    <div contenteditable id='div1'>hello</div>
-                                    <input type='submit'>
-                                    <input type='reset' id='reset1'>
-                                    <input type='color' id='color1'><input type='file' id='file1'>
-                                    <input type='image' id='image1'>
-                            </form>""");
-        final int totalControls = 4; // text1, checkbox1, select1, textarea1
+                        <form action='a.html' name='formname'>
+                            <label>User Name:</label>
+                                <input type='text' id='text1' name='name' maxlength='30'
+                                    placeholder='Your name'
+                                    autocomplete='name given-name'>
+                                <input type='checkbox' id='checkbox1' name='showpassword'>
+                                <select id='select1' name='month'>
+                                    <option value='1'>Jan</option>
+                                    <option value='2'>Feb</option>
+                                </select><textarea id='textarea1'></textarea>
+                                <div contenteditable id='div1'>hello</div>
+                                <input type='submit'>
+                                <input type='reset' id='reset1'>
+                                <input type='color' id='color1'><input type='file' id='file1'>
+                                <input type='image' id='image1'>
+                        </form>\
+                        """);
+        final int totalControls = 3; // text1, select1, textarea1
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -517,7 +517,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -560,9 +559,9 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals("30", htmlInfo0.getAttribute("maxlength"));
         assertEquals("NAME_FIRST", htmlInfo0.getAttribute("ua-autofill-hints"));
 
-        // Verify checkbox control filled correctly in ViewStructure.
+        // Verify select control filled correctly in ViewStructure.
         TestViewStructure child1 = viewStructure.getChild(1);
-        assertEquals(View.AUTOFILL_TYPE_TOGGLE, child1.getAutofillType());
+        assertEquals(View.AUTOFILL_TYPE_LIST, child1.getAutofillType());
         assertEquals("", child1.getHint());
         assertNull(child1.getAutofillHints());
         assertFalse(child1.getDimensRect().isEmpty());
@@ -570,16 +569,15 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(0, child1.getDimensScrollX());
         assertEquals(0, child1.getDimensScrollY());
         TestViewStructure.TestHtmlInfo htmlInfo1 = child1.getHtmlInfo();
-        assertEquals("checkbox", htmlInfo1.getAttribute("type"));
-        assertEquals("checkbox1", htmlInfo1.getAttribute("id"));
-        assertEquals("showpassword", htmlInfo1.getAttribute("name"));
-        assertEquals("", htmlInfo1.getAttribute("label"));
-        assertNull(htmlInfo1.getAttribute("maxlength"));
-        assertNull(htmlInfo1.getAttribute("ua-autofill-hints"));
+        assertEquals("month", htmlInfo1.getAttribute("name"));
+        assertEquals("select1", htmlInfo1.getAttribute("id"));
+        CharSequence[] options = child1.getAutofillOptions();
+        assertEquals("Jan", options[0]);
+        assertEquals("Feb", options[1]);
 
-        // Verify select control filled correctly in ViewStructure.
+        // Verify textarea control is filled correctly in ViewStructure.
         TestViewStructure child2 = viewStructure.getChild(2);
-        assertEquals(View.AUTOFILL_TYPE_LIST, child2.getAutofillType());
+        assertEquals(View.AUTOFILL_TYPE_TEXT, child2.getAutofillType());
         assertEquals("", child2.getHint());
         assertNull(child2.getAutofillHints());
         assertFalse(child2.getDimensRect().isEmpty());
@@ -587,30 +585,13 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(0, child2.getDimensScrollX());
         assertEquals(0, child2.getDimensScrollY());
         TestViewStructure.TestHtmlInfo htmlInfo2 = child2.getHtmlInfo();
-        assertEquals("month", htmlInfo2.getAttribute("name"));
-        assertEquals("select1", htmlInfo2.getAttribute("id"));
-        CharSequence[] options = child2.getAutofillOptions();
-        assertEquals("Jan", options[0]);
-        assertEquals("Feb", options[1]);
-
-        // Verify textarea control is filled correctly in ViewStructure.
-        TestViewStructure child3 = viewStructure.getChild(3);
-        assertEquals(View.AUTOFILL_TYPE_TEXT, child3.getAutofillType());
-        assertEquals("", child3.getHint());
-        assertNull(child3.getAutofillHints());
-        assertFalse(child3.getDimensRect().isEmpty());
-        // The field has no scroll, should always be zero.
-        assertEquals(0, child3.getDimensScrollX());
-        assertEquals(0, child3.getDimensScrollY());
-        TestViewStructure.TestHtmlInfo htmlInfo3 = child3.getHtmlInfo();
-        assertEquals("textarea1", htmlInfo3.getAttribute("name"));
+        assertEquals("textarea1", htmlInfo2.getAttribute("name"));
 
         // Autofill form and verify filled values.
         SparseArray<AutofillValue> values = new SparseArray<AutofillValue>();
         values.append(child0.getId(), AutofillValue.forText("Juan"));
-        values.append(child1.getId(), AutofillValue.forToggle(true));
-        values.append(child2.getId(), AutofillValue.forList(1));
-        values.append(child3.getId(), AutofillValue.forText("aaa"));
+        values.append(child1.getId(), AutofillValue.forList(1));
+        values.append(child2.getId(), AutofillValue.forText("aaa"));
         cnt = getCallbackCount();
         clearChangedValues();
         invokeAutofill(values);
@@ -618,10 +599,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         waitForCallbackAndVerifyTypes(
                 cnt,
                 new Integer[] {
-                    AUTOFILL_VALUE_CHANGED,
-                    AUTOFILL_VALUE_CHANGED,
-                    AUTOFILL_VALUE_CHANGED,
-                    AUTOFILL_VALUE_CHANGED,
+                    AUTOFILL_VALUE_CHANGED, AUTOFILL_VALUE_CHANGED, AUTOFILL_VALUE_CHANGED,
                 });
 
         // Verify form filled by Javascript
@@ -629,18 +607,14 @@ public class AwAutofillTest extends AwParameterizedTest {
                 executeJavaScriptAndWaitForResult("document.getElementById('text1').value;");
         assertEquals("\"Juan\"", value0);
         String value1 =
-                executeJavaScriptAndWaitForResult("document.getElementById('checkbox1').value;");
-        assertEquals("\"on\"", value1);
-        String value2 =
                 executeJavaScriptAndWaitForResult("document.getElementById('select1').value;");
-        assertEquals("\"2\"", value2);
-        String value3 =
+        assertEquals("\"2\"", value1);
+        String value2 =
                 executeJavaScriptAndWaitForResult("document.getElementById('textarea1').value;");
-        assertEquals("\"aaa\"", value3);
+        assertEquals("\"aaa\"", value2);
         ArrayList<Pair<Integer, AutofillValue>> changedValues = getChangedValues();
         assertEquals("Juan", changedValues.get(0).second.getTextValue());
-        assertTrue(changedValues.get(1).second.getToggleValue());
-        assertEquals(1, changedValues.get(2).second.getListValue());
+        assertEquals(1, changedValues.get(1).second.getListValue());
     }
 
     /** Tests that a frame-transcending form is filled correctly. */
@@ -655,12 +629,13 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testCrossFrameAutofill() throws Throwable {
         loadHTML(
                 """
-                    <form>
-                        <input autocomplete=cc-name>
-                        <iframe srcdoc='<input autocomplete=cc-number>'></iframe>
-                        <iframe srcdoc='<input autocomplete=cc-exp>'></iframe>
-                        <iframe srcdoc='<input autocomplete=cc-csc>'></iframe>
-                   </form>""");
+                 <form>
+                     <input autocomplete=cc-name>
+                     <iframe srcdoc='<input autocomplete=cc-number>'></iframe>
+                     <iframe srcdoc='<input autocomplete=cc-exp>'></iframe>
+                     <iframe srcdoc='<input autocomplete=cc-csc>'></iframe>
+                </form>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult(
                 "window.frames[0].document.body.firstElementChild.select();");
@@ -669,7 +644,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VIEW_EXITED,
@@ -739,8 +713,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         cnt +=
                 waitForCallbackAndVerifyTypes(
                         cnt,
-                        new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P, AUTOFILL_VIEW_ENTERED, AUTOFILL_SESSION_STARTED
+                        new Integer[] { AUTOFILL_VIEW_ENTERED, AUTOFILL_SESSION_STARTED
                         });
 
         // Reload the page and check that the user clicking on the same form field ends the current
@@ -755,7 +728,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                         new Integer[] {
                             AUTOFILL_VIEW_EXITED,
                             AUTOFILL_CANCEL,
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED
                         });
@@ -776,7 +748,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -812,7 +783,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -847,13 +817,14 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testCommit() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname' id='formid'>
-                        <input type='text' id='text1' name='username'
-                            placeholder='placeholder@placeholder.com'
-                            autocomplete='username name'>
-                        <input type='password' id='passwordid' name='passwordname'>
-                        <input type='submit'>
-                    </form>""");
+                <form action='a.html' name='formname' id='formid'>
+                    <input type='text' id='text1' name='username'
+                        placeholder='placeholder@placeholder.com'
+                        autocomplete='username name'>
+                    <input type='password' id='passwordid' name='passwordname'>
+                    <input type='submit'>
+                </form>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -861,7 +832,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -901,13 +871,14 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testCommitWithChangedFormProperties() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname' id='formid'>
-                        <input type='text' id='text1' name='username'
-                            placeholder='placeholder@placeholder.com'
-                            autocomplete='username name'>
-                        <input type='password' id='passwordid' name='passwordname'>
-                        <input type='submit'>
-                    </form>""");
+                <form action='a.html' name='formname' id='formid'>
+                    <input type='text' id='text1' name='username'
+                        placeholder='placeholder@placeholder.com'
+                        autocomplete='username name'>
+                    <input type='password' id='passwordid' name='passwordname'>
+                    <input type='submit'>
+                </form>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -915,7 +886,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -967,13 +937,14 @@ public class AwAutofillTest extends AwParameterizedTest {
         // the fields.
         loadHTML(
                 """
-                    <form>
-                        <input id=name>
-                        <iframe srcdoc='<form action=arbitrary.html method=GET>
-                            <input id=num></form>'></iframe>
-                        <iframe srcdoc='<input id=exp>'></iframe>
-                        <iframe srcdoc='<input id=csc>'></iframe>
-                   </form>""");
+                 <form>
+                     <input id=name>
+                     <iframe srcdoc='<form action=arbitrary.html method=GET>
+                         <input id=num></form>'></iframe>
+                     <iframe srcdoc='<input id=exp>'></iframe>
+                     <iframe srcdoc='<input id=csc>'></iframe>
+                </form>\
+                """);
         int cnt = 0;
         // Fill name field.
         executeJavaScriptAndWaitForResult("document.forms[0].elements[0].select();");
@@ -982,7 +953,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -1058,7 +1028,6 @@ public class AwAutofillTest extends AwParameterizedTest {
         waitForCallbackAndVerifyTypes(
                 cnt,
                 new Integer[] {
-                    AUTOFILL_CANCEL_PRE_P,
                     AUTOFILL_VIEW_ENTERED,
                     AUTOFILL_SESSION_STARTED,
                     AUTOFILL_VALUE_CHANGED
@@ -1072,18 +1041,19 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testMovingToOtherForm() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname' id='formid'>
-                        <input type='text' id='text1' name='username'
-                            placeholder='placeholder@placeholder.com'
-                            autocomplete='username name'>
-                        <input type='submit'>
-                    </form>
-                    <form action='a.html' name='formname' id='formid2'>
-                        <input type='text' id='text2' name='username'
-                            placeholder='placeholder@placeholder.com'
-                            autocomplete='username name'>
-                        <input type='submit'>
-                    </form>""");
+                <form action='a.html' name='formname' id='formid'>
+                    <input type='text' id='text1' name='username'
+                        placeholder='placeholder@placeholder.com'
+                        autocomplete='username name'>
+                    <input type='submit'>
+                </form>
+                <form action='a.html' name='formname' id='formid2'>
+                    <input type='text' id='text2' name='username'
+                        placeholder='placeholder@placeholder.com'
+                        autocomplete='username name'>
+                    <input type='submit'>
+                </form>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -1091,7 +1061,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -1103,7 +1072,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 cnt,
                 new Integer[] {
                     AUTOFILL_VIEW_EXITED,
-                    AUTOFILL_CANCEL_PRE_P,
                     AUTOFILL_VIEW_ENTERED,
                     AUTOFILL_SESSION_STARTED,
                     AUTOFILL_VALUE_CHANGED
@@ -1130,17 +1098,18 @@ public class AwAutofillTest extends AwParameterizedTest {
                         + "</body></html>";
         final String iframeData =
                 """
-                    <html>
-                    <head></head>
-                    <body>
-                        <form name='formname' id='formid'>
-                            <input type='text' id='text1' name='username'
-                                placeholder='placeholder@placeholder.com'
-                                autocomplete='username name' autofocus>
-                            <input type='submit'>
-                        </form>
-                    </body>
-                    </html>""";
+                <html>
+                <head></head>
+                <body>
+                    <form name='formname' id='formid'>
+                        <input type='text' id='text1' name='username'
+                            placeholder='placeholder@placeholder.com'
+                            autocomplete='username name' autofocus>
+                        <input type='submit'>
+                    </form>
+                </body>
+                </html>\
+                """;
         final String url = mWebServer.setResponse(FILE, data, null);
         mContentsClient.setShouldInterceptRequestImpl(
                 new AwAutofillTestClient.ShouldInterceptRequestImpl() {
@@ -1150,15 +1119,14 @@ public class AwAutofillTest extends AwParameterizedTest {
                     public WebResourceResponseInfo shouldInterceptRequest(
                             AwWebResourceRequest request) {
                         try {
-                            if (url.equals(request.url)) {
+                            if (url.equals(request.getUrl())) {
                                 // Only intercept the iframe's request.
                                 if (mCallCount == 1) {
-                                    final String encoding = "UTF-8";
                                     return new WebResourceResponseInfo(
                                             "text/html",
-                                            encoding,
+                                            "UTF-8",
                                             new ByteArrayInputStream(
-                                                    iframeData.getBytes(encoding)));
+                                                    iframeData.getBytes(StandardCharsets.UTF_8)));
                                 }
                                 mCallCount++;
                             }
@@ -1178,7 +1146,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         count,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -1197,7 +1164,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 count,
                 new Integer[] {
                     AUTOFILL_VIEW_EXITED,
-                    AUTOFILL_CANCEL_PRE_P,
                     AUTOFILL_VIEW_ENTERED,
                     AUTOFILL_SESSION_STARTED,
                     AUTOFILL_VALUE_CHANGED
@@ -1224,10 +1190,11 @@ public class AwAutofillTest extends AwParameterizedTest {
         int cnt = 0;
         loadHTML(
                 """
-                    <form action='a.html' name='formname' id='formid'>
-                        <input type='password' id='passwordid'
-                            name='passwordname'> <input type='submit'>
-                    </form>""");
+                <form action='a.html' name='formname' id='formid'>
+                    <input type='password' id='passwordid'
+                        name='passwordname'> <input type='submit'>
+                </form>\
+                """);
         DOMUtils.waitForNonZeroNodeBounds(mAwContents.getWebContents(), "passwordid");
         // Note that we currently depend on keyboard app's behavior.
         // TODO(changwan): mock out IME interaction.
@@ -1235,8 +1202,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         cnt +=
                 waitForCallbackAndVerifyTypes(
                         cnt,
-                        new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P, AUTOFILL_VIEW_ENTERED, AUTOFILL_SESSION_STARTED
+                        new Integer[] { AUTOFILL_VIEW_ENTERED, AUTOFILL_SESSION_STARTED
                         });
     }
 
@@ -1255,12 +1221,13 @@ public class AwAutofillTest extends AwParameterizedTest {
         int cnt = 0;
         loadHTML(
                 """
-                    <form action='a.html' name='formname' id='formid'>
-                        <input type='text' id='text1' name='username'
-                            placeholder='placeholder@placeholder.com'
-                            autocomplete='username name'>
-                        <input type='password' id='passwordid' name='passwordname'>
-                    </form>""");
+                <form action='a.html' name='formname' id='formid'>
+                    <input type='text' id='text1' name='username'
+                        placeholder='placeholder@placeholder.com'
+                        autocomplete='username name'>
+                    <input type='password' id='passwordid' name='passwordname'>
+                </form>\
+                """);
 
         // Start the session by clicking on the username element.
         DOMUtils.waitForNonZeroNodeBounds(mAwContents.getWebContents(), "text1");
@@ -1269,8 +1236,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         cnt +=
                 waitForCallbackAndVerifyTypes(
                         cnt,
-                        new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P, AUTOFILL_VIEW_ENTERED, AUTOFILL_SESSION_STARTED
+                        new Integer[] { AUTOFILL_VIEW_ENTERED, AUTOFILL_SESSION_STARTED
                         });
 
         // Removing focus from this element should cause a notification that the autofill view was
@@ -1302,13 +1268,14 @@ public class AwAutofillTest extends AwParameterizedTest {
         int cnt = 0;
         loadHTML(
                 """
-                    <form action='a.html' name='formname' id='formid'>
-                        <input type='text' id='text1' name='username'
-                            placeholder='placeholder@placeholder.com'
-                            autocomplete='username name'>
-                        <input type='password' id='passwordid' name='passwordname'>
-                    </form>
-                    >""");
+                <form action='a.html' name='formname' id='formid'>
+                    <input type='text' id='text1' name='username'
+                        placeholder='placeholder@placeholder.com'
+                        autocomplete='username name'>
+                    <input type='password' id='passwordid' name='passwordname'>
+                </form>
+                >\
+                """);
         final String success = "<!DOCTYPE html>" + "<html>" + "<body>" + "</body>" + "</html>";
         mWebServer.setResponse("/success.html", success, null);
 
@@ -1318,7 +1285,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -1343,12 +1309,13 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testNoSubmissionWithoutFillingForm() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname' id='formid'>
-                        <input type='text' id='text1' name='username'
-                        placeholder='placeholder@placeholder.com'
-                            autocomplete='username name'>
-                        <input type='password' id='passwordid' name='passwordname'>
-                    </form>""");
+                <form action='a.html' name='formname' id='formid'>
+                    <input type='text' id='text1' name='username'
+                    placeholder='placeholder@placeholder.com'
+                        autocomplete='username name'>
+                    <input type='password' id='passwordid' name='passwordname'>
+                </form>\
+                """);
         final String success = "<!DOCTYPE html>" + "<html>" + "<body>" + "</body>" + "</html>";
         mWebServer.setResponse("/success.html", success, null);
         executeJavaScriptAndWaitForResult("window.location.href = 'success.html'; ");
@@ -1360,27 +1327,24 @@ public class AwAutofillTest extends AwParameterizedTest {
     @SmallTest
     @Feature({"AndroidWebView"})
     @CommandLineFlags.Add({"disable-features=AutofillServerCommunication"})
-    @DisableIf.Build(
-            sdk_is_less_than = Build.VERSION_CODES.P,
-            message = "This test is disabled on Android O because of https://crbug.com/997362")
     public void testSelectControlChangeNotification() throws Throwable {
         int cnt = 0;
         loadHTML(
                 """
-                    <form action='a.html' name='formname' id='formid'>
-                        <input type='text' id='text1' name='username'>
-                        <select id='color' autofocus>
-                            <option value='red'>red</option>
-                            <option value='blue' id='blue'>blue</option>
-                        </select>
-                    </form>""");
+                <form action='a.html' name='formname' id='formid'>
+                    <input type='text' id='text1' name='username'>
+                    <select id='color' autofocus>
+                        <option value='red'>red</option>
+                        <option value='blue' id='blue'>blue</option>
+                    </select>
+                </form>\
+                """);
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
         cnt +=
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -1412,20 +1376,18 @@ public class AwAutofillTest extends AwParameterizedTest {
     @SmallTest
     @Feature({"AndroidWebView"})
     @CommandLineFlags.Add({"disable-features=AutofillServerCommunication"})
-    @DisableIf.Build(
-            sdk_is_less_than = Build.VERSION_CODES.P,
-            message = "This test is disabled on Android O because of https://crbug.com/997362")
     public void testSelectControlChangeStartAutofillSession() throws Throwable {
         int cnt = 0;
         loadHTML(
                 """
-                    <form action='a.html' name='formname' id='formid'>
-                        <input type='text' id='text1' name='username'>
-                        <select id='color' autofocus>
-                            <option value='red'>red</option>
-                            <option value='blue' id='blue'>blue</option>
-                        </select>
-                    </form>""");
+                <form action='a.html' name='formname' id='formid'>
+                    <input type='text' id='text1' name='username'>
+                    <select id='color' autofocus>
+                        <option value='red'>red</option>
+                        <option value='blue' id='blue'>blue</option>
+                    </select>
+                </form>\
+                """);
         // Change select control first shall start autofill session.
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_SPACE);
         // Use key B to select 'blue'.
@@ -1434,7 +1396,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -1467,25 +1428,25 @@ public class AwAutofillTest extends AwParameterizedTest {
         int cnt = 0;
         loadHTML(
                 """
-                    <script>
-                        function myFunction() {
-                            document.getElementById('color').value = 'blue';
-                        }
-                    </script>
-                    <form action='a.html' name='formname' id='formid'>
-                        <button onclick='myFunction();' autofocus>button </button>
-                        <select id='color'>
-                            <option value='red'>red</option>
-                            <option value='blue' id='blue'>blue</option>
-                        </select>
-                    </form>""");
+                <script>
+                    function myFunction() {
+                        document.getElementById('color').value = 'blue';
+                    }
+                </script>
+                <form action='a.html' name='formname' id='formid'>
+                    <button onclick='myFunction();' autofocus>button </button>
+                    <select id='color'>
+                        <option value='red'>red</option>
+                        <option value='blue' id='blue'>blue</option>
+                    </select>
+                </form>\
+                """);
         // Change select control first shall start autofill session.
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_SPACE);
         cnt +=
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -1504,21 +1465,22 @@ public class AwAutofillTest extends AwParameterizedTest {
         int cnt = 0;
         loadHTML(
                 """
-                    <script>
-                        function myFunction() {
-                            document.getElementById('color').value = 'blue';
-                        }
-                    </script>
-                    <script defer>
-                        myFunction();
-                    </script>
-                    <form action='a.html' name='formname' id='formid'>
-                        <button onclick='myFunction();' autofocus>button </button>
-                        <select id='color'>
-                            <option value='red'>red</option>
-                            <option value='blue' id='blue'>blue</option>
-                        </select>
-                    </form>""");
+                <script>
+                    function myFunction() {
+                        document.getElementById('color').value = 'blue';
+                    }
+                </script>
+                <script defer>
+                    myFunction();
+                </script>
+                <form action='a.html' name='formname' id='formid'>
+                    <button onclick='myFunction();' autofocus>button </button>
+                    <select id='color'>
+                        <option value='red'>red</option>
+                        <option value='blue' id='blue'>blue</option>
+                    </select>
+                </form>\
+                """);
         // There is no good way to verify no callback occurred, we just simulate user trigger
         // the autofill and verify autofill is only triggered once, then this proves javascript
         // didn't trigger the autofill, since
@@ -1529,7 +1491,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -1542,26 +1503,30 @@ public class AwAutofillTest extends AwParameterizedTest {
 
     @Test
     @SmallTest
-    @CommandLineFlags.Add({"disable-features=AutofillServerCommunication"})
+    @CommandLineFlags.Add({
+        "disable-features=AutofillServerCommunication",
+        "enable-features=AutofillIgnoreCheckableElements"
+    })
     @Feature({"AndroidWebView"})
     public void testUaAutofillHints() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname'>
-                        <label for=\"frmAddressB\">Address</label>
-                        <input name=\"bill-address\" id=\"frmAddressB\">
-                        <label for=\"frmCityB\">City</label>
-                        <input name=\"bill-city\" id=\"frmCityB\">
-                        <label for=\"frmStateB\">State</label>
-                        <input name=\"bill-state\" id=\"frmStateB\">
-                        <label for=\"frmZipB\">Zip</label>
-                        <input name=\"bill-zip\" id=\"frmZipB\">
-                        <input type='checkbox' id='checkbox1' name='showpassword'>
-                        <label for=\"frmCountryB\">Country</label>
-                        <input name=\"bill-country\" id=\"frmCountryB\">
-                        <input type='submit'>
-                    </form>""");
-        final int totalControls = 6;
+                <form action='a.html' name='formname'>
+                    <label for=\"frmAddressB\">Address</label>
+                    <input name=\"bill-address\" id=\"frmAddressB\">
+                    <label for=\"frmCityB\">City</label>
+                    <input name=\"bill-city\" id=\"frmCityB\">
+                    <label for=\"frmStateB\">State</label>
+                    <input name=\"bill-state\" id=\"frmStateB\">
+                    <label for=\"frmZipB\">Zip</label>
+                    <input name=\"bill-zip\" id=\"frmZipB\">
+                    <input type='checkbox' id='checkbox1' name='showpassword'>
+                    <label for=\"frmCountryB\">Country</label>
+                    <input name=\"bill-country\" id=\"frmCountryB\">
+                    <input type='submit'>
+                </form>\
+                """);
+        final int totalControls = 5;
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('frmAddressB').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -1569,7 +1534,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -1597,11 +1561,7 @@ public class AwAutofillTest extends AwParameterizedTest {
 
         TestViewStructure child4 = viewStructure.getChild(4);
         TestViewStructure.TestHtmlInfo htmlInfo4 = child4.getHtmlInfo();
-        assertNull(htmlInfo4.getAttribute("ua-autofill-hints"));
-
-        TestViewStructure child5 = viewStructure.getChild(5);
-        TestViewStructure.TestHtmlInfo htmlInfo5 = child5.getHtmlInfo();
-        assertEquals("ADDRESS_HOME_COUNTRY", htmlInfo5.getAttribute("ua-autofill-hints"));
+        assertEquals("ADDRESS_HOME_COUNTRY", htmlInfo4.getAttribute("ua-autofill-hints"));
     }
 
     @Test
@@ -2072,7 +2032,7 @@ public class AwAutofillTest extends AwParameterizedTest {
                                             true)
                                     .build();
                         });
-        mUMATestHelper.simulateServerPredictionBeforeTriggeringAutofill(/*USERNAME*/ 86);
+        mUMATestHelper.simulateServerPredictionBeforeTriggeringAutofill(FieldType.USERNAME);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     histograms.assertExpected();
@@ -2099,7 +2059,7 @@ public class AwAutofillTest extends AwParameterizedTest {
                                     .build();
                         });
         mUMATestHelper.triggerAutofill();
-        mUMATestHelper.simulateServerPrediction(/*NO_SERVER_DATA*/ 0);
+        mUMATestHelper.simulateServerPrediction(FieldType.NO_SERVER_DATA);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     histograms.assertExpected();
@@ -2158,6 +2118,7 @@ public class AwAutofillTest extends AwParameterizedTest {
     @SmallTest
     @Feature({"AndroidWebView"})
     @CommandLineFlags.Add({"disable-features=AutofillServerCommunication"})
+    @DisabledTest(message = "crbug.com/485170693")
     public void testUMAFormSubmissionProbablyFormSubmitted() throws Throwable {
         var histograms =
                 ThreadUtils.runOnUiThreadBlocking(
@@ -2197,25 +2158,24 @@ public class AwAutofillTest extends AwParameterizedTest {
                         });
         loadHTML(
                 """
-                    <div id='parent'>
-                        <iframe id='frame' srcdoc='<input id="username">'></iframe>
-                    </div>""");
+                <div id='parent'>
+                    <iframe id='frame' srcdoc='<input id="username">'></iframe>
+                </div>\
+                """);
 
         int cnt = 0;
         executeJavaScriptAndWaitForResult(
                 """
-                    var iframe = document.getElementById('frame');
-                    var frame_doc = iframe.contentDocument;
-                    frame_doc.getElementById('username').select();""");
+                var iframe = document.getElementById('frame');
+                var frame_doc = iframe.contentDocument;
+                frame_doc.getElementById('username').select();\
+                """);
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
         cnt +=
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
-                            AUTOFILL_VIEW_ENTERED,
-                            AUTOFILL_SESSION_STARTED,
-                            AUTOFILL_VALUE_CHANGED
+                            AUTOFILL_VIEW_ENTERED, AUTOFILL_SESSION_STARTED, AUTOFILL_VALUE_CHANGED
                         });
         invokeOnProvideAutoFillVirtualStructure();
         executeJavaScriptAndWaitForResult(
@@ -2258,9 +2218,10 @@ public class AwAutofillTest extends AwParameterizedTest {
 
         loadHTML(
                 """
-                    <input id='username'>
-                    <a id='link' href='#destination'></a>
-                    <div id='destination'></div>""");
+                <input id='username'>
+                <a id='link' href='#destination'></a>
+                <div id='destination'></div>\
+                """);
 
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('username').select();");
@@ -2269,7 +2230,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -2277,8 +2237,9 @@ public class AwAutofillTest extends AwParameterizedTest {
         invokeOnProvideAutoFillVirtualStructure();
         executeJavaScriptAndWaitForResult(
                 """
-                    document.getElementById('link').click();
-                    document.getElementById('username').remove();""");
+                document.getElementById('link').click();
+                document.getElementById('username').remove();\
+                """);
         cnt +=
                 waitForCallbackAndVerifyTypes(
                         cnt,
@@ -2324,7 +2285,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -2335,10 +2295,11 @@ public class AwAutofillTest extends AwParameterizedTest {
         executeJavaScriptAndWaitForResult(
                 String.format(
                         """
-                    document.getElementById('username').remove();
-                    const xhr = new XMLHttpRequest();
-                    xhr.open('GET', '%s', true);
-                    xhr.send(null);""",
+                        document.getElementById('username').remove();
+                        const xhr = new XMLHttpRequest();
+                        xhr.open('GET', '%s', true);
+                        xhr.send(null);\
+                        """,
                         xhrUrl));
         cnt +=
                 waitForCallbackAndVerifyTypes(
@@ -2424,12 +2385,13 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testPageScrollTriggerViewExitAndEnter() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname'>
-                        <input type='text' id='text1' name='username'
-                            placeholder='placeholder@placeholder.com'
-                            autocomplete='username name'>
-                    </form>
-                    <p style='height: 100vh'>Hello</p>""");
+                <form action='a.html' name='formname'>
+                    <input type='text' id='text1' name='username'
+                        placeholder='placeholder@placeholder.com'
+                        autocomplete='username name'>
+                </form>
+                <p style='height: 100vh'>Hello</p>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -2438,7 +2400,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -2451,11 +2412,6 @@ public class AwAutofillTest extends AwParameterizedTest {
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_B);
         List<Integer> expectedValues = new ArrayList<>();
 
-        // On Android version below P scroll triggers additional
-        // AUTOFILL_VIEW_ENTERED (@see AutofillProvider#onTextFieldDidScroll).
-        if (VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            expectedValues.add(AUTOFILL_VIEW_ENTERED);
-        }
         // Check if NotifyVirtualValueChanged() called again and with extra AUTOFILL_VIEW_EXITED
         // and AUTOFILL_VIEW_ENTERED
         expectedValues.addAll(
@@ -2478,7 +2434,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -2512,7 +2467,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -2543,6 +2497,7 @@ public class AwAutofillTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @DisabledTest(message = "crbug.com/424007303")
     @CommandLineFlags.Add({"disable-features=AutofillServerCommunication"})
     public void testNoEventSentToAutofillServiceForFocusedDatalist() throws Throwable {
         final String url = getAbsoluteTestPageUrl("form_with_datalist.html");
@@ -2553,8 +2508,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         // Verify not notifying AUTOFILL_VIEW_ENTERED and AUTOFILL_VALUE_CHANGED events for the
         // datalist.
         cnt +=
-                waitForCallbackAndVerifyTypes(
-                        cnt, new Integer[] {AUTOFILL_CANCEL_PRE_P, AUTOFILL_SESSION_STARTED});
+                waitForCallbackAndVerifyTypes(cnt, new Integer[] {AUTOFILL_SESSION_STARTED});
         // Verify input accepted.
         String value1 =
                 executeJavaScriptAndWaitForResult("document.getElementById('text2').value;");
@@ -2573,6 +2527,7 @@ public class AwAutofillTest extends AwParameterizedTest {
     @SmallTest
     @Feature({"AndroidWebView"})
     @CommandLineFlags.Add({"disable-features=AutofillServerCommunication"})
+    @DisabledTest(message = "crbug.com/424007303")
     public void testDatalistPopup() throws Throwable {
         final String url = getAbsoluteTestPageUrl("form_with_datalist.html");
         loadUrlSync(url);
@@ -2609,10 +2564,11 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testVisibility() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname'>
-                        <input type='text' id='text1' name='username'>
-                        <input type='text' name='email' id='text2' style='display: none;' />
-                    </form>""");
+                <form action='a.html' name='formname'>
+                    <input type='text' id='text1' name='username'>
+                    <input type='text' name='email' id='text2' style='display: none;' />
+                </form>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -2621,7 +2577,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -2642,10 +2597,11 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testServerPredictionArrivesBeforeAutofillStart() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname'>
-                        <input type='text' id='text1' name='username'>
-                        <input type='text' name='email' id='text2' autocomplete='email' />
-                    </form>""");
+                <form action='a.html' name='formname'>
+                    <input type='text' id='text1' name='username'>
+                    <input type='text' name='email' id='text2' autocomplete='email' />
+                </form>\
+                """);
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
                         AutofillProviderTestHelper
@@ -2653,8 +2609,12 @@ public class AwAutofillTest extends AwParameterizedTest {
                                         mAwContents.getWebContents(),
                                         new String[] {"text1", "text2"},
                                         new int[][] {
-                                            {86 /* USERNAME */, 9 /* EMAIL_ADDRESS */,},
-                                            {9 /* EMAIL_ADDRESS */,}
+                                            {
+                                                FieldType.USERNAME, FieldType.EMAIL_ADDRESS,
+                                            },
+                                            {
+                                                FieldType.EMAIL_ADDRESS,
+                                            }
                                         }));
 
         int cnt = 0;
@@ -2665,7 +2625,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -2721,13 +2680,14 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testCrossFrameServerPredictionArrivesBeforeAutofillStart() throws Throwable {
         loadHTML(
                 """
-                    <form>
-                        <input id=name>
-                        <iframe srcdoc='<form action=arbitrary.html method=GET>
-                                    <input id=num autocomplete=cc-number></form>' sandbox></iframe>
-                        <iframe srcdoc='<input id=exp>'></iframe>
-                        <iframe srcdoc='<input id=csc>'></iframe>
-                    </form>""");
+                <form>
+                    <input id=name>
+                    <iframe srcdoc='<form action=arbitrary.html method=GET>
+                                <input id=num autocomplete=cc-number></form>' sandbox></iframe>
+                    <iframe srcdoc='<input id=exp>'></iframe>
+                    <iframe srcdoc='<input id=csc>'></iframe>
+                </form>\
+                """);
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
                         AutofillProviderTestHelper
@@ -2735,13 +2695,10 @@ public class AwAutofillTest extends AwParameterizedTest {
                                         mAwContents.getWebContents(),
                                         new String[] {"name", "num", "exp", "csc"},
                                         new int[][] {
-                                            {51 /* CREDIT_CARD_NAME_FULL */},
-                                            {52 /*CREDIT_CARD_NUMBER*/},
-                                            {
-                                                56 /*CREDIT_CARD_EXP_DATE_2_DIGIT_YEAR*/,
-                                                57 /*CREDIT_CARD_EXP_DATE_4_DIGIT_YEAR*/,
-                                            },
-                                            {59 /*CREDIT_CARD_VERIFICATION_CODE*/}
+                                            {FieldType.CREDIT_CARD_NAME_FULL},
+                                            {FieldType.CREDIT_CARD_NUMBER},
+                                            {FieldType.CREDIT_CARD_EXP_DATE_2_DIGIT_YEAR},
+                                            {FieldType.CREDIT_CARD_VERIFICATION_CODE}
                                         }));
 
         int cnt = 0;
@@ -2752,7 +2709,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -2805,7 +2761,7 @@ public class AwAutofillTest extends AwParameterizedTest {
                 "CREDIT_CARD_EXP_DATE_2_DIGIT_YEAR",
                 viewStructure.getChild(2).getHtmlInfo().getAttribute("computed-autofill-hints"));
         assertEquals(
-                "CREDIT_CARD_EXP_DATE_2_DIGIT_YEAR,CREDIT_CARD_EXP_DATE_4_DIGIT_YEAR",
+                "CREDIT_CARD_EXP_DATE_2_DIGIT_YEAR",
                 viewStructure
                         .getChild(2)
                         .getHtmlInfo()
@@ -2838,17 +2794,18 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testServerPredictionPrimaryTypeArrivesBeforeAutofillStart() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname'>
-                        <input type='text' id='text1' name='username'>
-                        <input type='text' name='email' id='text2' autocomplete='email' />
-                    </form>""");
+                <form action='a.html' name='formname'>
+                    <input type='text' id='text1' name='username'>
+                    <input type='text' name='email' id='text2' autocomplete='email' />
+                </form>\
+                """);
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
                         AutofillProviderTestHelper
                                 .simulateMainFrameAutofillServerResponseForTesting(
                                         mAwContents.getWebContents(),
                                         new String[] {"text1", "text2"},
-                                        new int[] {86 /* USERNAME */, 9 /* EMAIL_ADDRESS */}));
+                                        new int[] {FieldType.USERNAME, FieldType.EMAIL_ADDRESS}));
 
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
@@ -2858,7 +2815,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -2906,17 +2862,15 @@ public class AwAutofillTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
-    @CommandLineFlags.Add({
-        "enable-features=AutofillFixValueSemantics",
-        "disable-features=AutofillServerCommunication"
-    })
+    @CommandLineFlags.Add({"disable-features=AutofillServerCommunication"})
     public void testServerPredictionArrivesAfterAutofillStart() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname'>
-                        <input type='text' id='text1' name='username'>
-                        <input type='text' name='email' id='text2' autocomplete='email' />
-                    </form>""");
+                <form action='a.html' name='formname'>
+                    <input type='text' id='text1' name='username'>
+                    <input type='text' name='email' id='text2' autocomplete='email' />
+                </form>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -2925,7 +2879,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -2944,8 +2897,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(
                 "UNKNOWN_TYPE",
                 viewStructure.getChild(0).getHtmlInfo().getAttribute("computed-autofill-hints"));
-        assertEquals(
-                "NO_SERVER_DATA",
+        assertNull(
                 viewStructure
                         .getChild(0)
                         .getHtmlInfo()
@@ -2959,8 +2911,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(
                 "HTML_TYPE_EMAIL",
                 viewStructure.getChild(1).getHtmlInfo().getAttribute("computed-autofill-hints"));
-        assertEquals(
-                "NO_SERVER_DATA",
+        assertNull(
                 viewStructure
                         .getChild(1)
                         .getHtmlInfo()
@@ -2979,8 +2930,8 @@ public class AwAutofillTest extends AwParameterizedTest {
                                         mAwContents.getWebContents(),
                                         new String[] {"text1", "text2"},
                                         new int[][] {
-                                            {86 /* USERNAME */, 9 /* EMAIL_ADDRESS */},
-                                            {9 /* EMAIL_ADDRESS */}
+                                            {FieldType.USERNAME, FieldType.EMAIL_ADDRESS},
+                                            {FieldType.EMAIL_ADDRESS}
                                         }));
 
         cnt += waitForCallbackAndVerifyTypes(cnt, new Integer[] {AUTOFILL_PREDICTIONS_AVAILABLE});
@@ -2990,30 +2941,28 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(2, viewTypes.size());
         assertEquals(viewStructure.getChild(0).getAutofillId(), viewTypes.get(0).mAutofillId);
         assertEquals("USERNAME", viewTypes.get(0).mServerType);
-        assertEquals("USERNAME", viewTypes.get(0).mComputedType);
+        assertEquals("USERNAME", viewTypes.get(0).mOverallType);
         assertArrayEquals(
                 new String[] {"USERNAME", "EMAIL_ADDRESS"},
                 viewTypes.get(0).getServerPredictions());
         assertEquals(viewStructure.getChild(1).getAutofillId(), viewTypes.get(1).mAutofillId);
         assertEquals("EMAIL_ADDRESS", viewTypes.get(1).mServerType);
-        assertEquals("HTML_TYPE_EMAIL", viewTypes.get(1).mComputedType);
+        assertEquals("HTML_TYPE_EMAIL", viewTypes.get(1).mOverallType);
         assertArrayEquals(new String[] {"EMAIL_ADDRESS"}, viewTypes.get(1).getServerPredictions());
     }
 
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
-    @CommandLineFlags.Add({
-        "enable-features=AutofillFixValueSemantics",
-        "disable-features=AutofillServerCommunication"
-    })
+    @CommandLineFlags.Add({"disable-features=AutofillServerCommunication"})
     public void testServerPredictionPrimaryTypeArrivesAfterAutofillStart() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname'>
-                        <input type='text' id='text1' name='username'>
-                        <input type='text' name='email' id='text2' autocomplete='email' />
-                    </form>""");
+                <form action='a.html' name='formname'>
+                    <input type='text' id='text1' name='username'>
+                    <input type='text' name='email' id='text2' autocomplete='email' />
+                </form>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -3022,7 +2971,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -3041,8 +2989,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(
                 "UNKNOWN_TYPE",
                 viewStructure.getChild(0).getHtmlInfo().getAttribute("computed-autofill-hints"));
-        assertEquals(
-                "NO_SERVER_DATA",
+        assertNull(
                 viewStructure
                         .getChild(0)
                         .getHtmlInfo()
@@ -3056,8 +3003,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(
                 "HTML_TYPE_EMAIL",
                 viewStructure.getChild(1).getHtmlInfo().getAttribute("computed-autofill-hints"));
-        assertEquals(
-                "NO_SERVER_DATA",
+        assertNull(
                 viewStructure
                         .getChild(1)
                         .getHtmlInfo()
@@ -3075,7 +3021,7 @@ public class AwAutofillTest extends AwParameterizedTest {
                                 .simulateMainFrameAutofillServerResponseForTesting(
                                         mAwContents.getWebContents(),
                                         new String[] {"text1", "text2"},
-                                        new int[] {86 /* USERNAME */, 9 /* EMAIL_ADDRESS */}));
+                                        new int[] {FieldType.USERNAME, FieldType.EMAIL_ADDRESS}));
 
         cnt += waitForCallbackAndVerifyTypes(cnt, new Integer[] {AUTOFILL_PREDICTIONS_AVAILABLE});
         assertTrue(mTestAutofillManagerWrapper.isQuerySucceed());
@@ -3084,28 +3030,26 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(2, viewTypes.size());
         assertEquals(viewStructure.getChild(0).getAutofillId(), viewTypes.get(0).mAutofillId);
         assertEquals("USERNAME", viewTypes.get(0).mServerType);
-        assertEquals("USERNAME", viewTypes.get(0).mComputedType);
+        assertEquals("USERNAME", viewTypes.get(0).mOverallType);
         assertArrayEquals(new String[] {"USERNAME"}, viewTypes.get(0).getServerPredictions());
         assertEquals(viewStructure.getChild(1).getAutofillId(), viewTypes.get(1).mAutofillId);
         assertEquals("EMAIL_ADDRESS", viewTypes.get(1).mServerType);
-        assertEquals("HTML_TYPE_EMAIL", viewTypes.get(1).mComputedType);
+        assertEquals("HTML_TYPE_EMAIL", viewTypes.get(1).mOverallType);
         assertArrayEquals(new String[] {"EMAIL_ADDRESS"}, viewTypes.get(1).getServerPredictions());
     }
 
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
-    @CommandLineFlags.Add({
-        "enable-features=AutofillFixValueSemantics",
-        "disable-features=AutofillServerCommunication"
-    })
+    @CommandLineFlags.Add({"disable-features=AutofillServerCommunication"})
     public void testServerPredictionArrivesBeforeCallbackRegistered() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html' name='formname'>
-                        <input type='text' id='text1' name='username'>
-                        <input type='text' name='email' id='text2' autocomplete='email' />
-                    </form>""");
+                <form action='a.html' name='formname'>
+                    <input type='text' id='text1' name='username'>
+                    <input type='text' name='email' id='text2' autocomplete='email' />
+                </form>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -3114,7 +3058,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -3133,8 +3076,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(
                 "UNKNOWN_TYPE",
                 viewStructure.getChild(0).getHtmlInfo().getAttribute("computed-autofill-hints"));
-        assertEquals(
-                "NO_SERVER_DATA",
+        assertNull(
                 viewStructure
                         .getChild(0)
                         .getHtmlInfo()
@@ -3148,8 +3090,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(
                 "HTML_TYPE_EMAIL",
                 viewStructure.getChild(1).getHtmlInfo().getAttribute("computed-autofill-hints"));
-        assertEquals(
-                "NO_SERVER_DATA",
+        assertNull(
                 viewStructure
                         .getChild(1)
                         .getHtmlInfo()
@@ -3162,8 +3103,8 @@ public class AwAutofillTest extends AwParameterizedTest {
                                         mAwContents.getWebContents(),
                                         new String[] {"text1", "text2"},
                                         new int[][] {
-                                            {86 /* USERNAME */, 9 /* EMAIL_ADDRESS */},
-                                            {9 /* EMAIL_ADDRESS */}
+                                            {FieldType.USERNAME, FieldType.EMAIL_ADDRESS},
+                                            {FieldType.EMAIL_ADDRESS}
                                         }));
 
         cnt += waitForCallbackAndVerifyTypes(cnt, new Integer[] {AUTOFILL_PREDICTIONS_AVAILABLE});
@@ -3179,13 +3120,13 @@ public class AwAutofillTest extends AwParameterizedTest {
         assertEquals(2, viewTypes.size());
         assertEquals(viewStructure.getChild(0).getAutofillId(), viewTypes.get(0).mAutofillId);
         assertEquals("USERNAME", viewTypes.get(0).mServerType);
-        assertEquals("USERNAME", viewTypes.get(0).mComputedType);
+        assertEquals("USERNAME", viewTypes.get(0).mOverallType);
         assertArrayEquals(
                 new String[] {"USERNAME", "EMAIL_ADDRESS"},
                 viewTypes.get(0).getServerPredictions());
         assertEquals(viewStructure.getChild(1).getAutofillId(), viewTypes.get(1).mAutofillId);
         assertEquals("EMAIL_ADDRESS", viewTypes.get(1).mServerType);
-        assertEquals("HTML_TYPE_EMAIL", viewTypes.get(1).mComputedType);
+        assertEquals("HTML_TYPE_EMAIL", viewTypes.get(1).mOverallType);
         assertArrayEquals(new String[] {"EMAIL_ADDRESS"}, viewTypes.get(1).getServerPredictions());
     }
 
@@ -3199,12 +3140,13 @@ public class AwAutofillTest extends AwParameterizedTest {
         // fill.
         loadHTML(
                 """
-                    <form action='a.html' name='formname'>
-                        <label>User Name:</label>
-                        <input type='text' id='text1' name='name' />
-                        <label>Password:</label>
-                        <input type='password' id='pwdid' name='pwd' />
-                    </form>""");
+                <form action='a.html' name='formname'>
+                    <label>User Name:</label>
+                    <input type='text' id='text1' name='name' />
+                    <label>Password:</label>
+                    <input type='password' id='pwdid' name='pwd' />
+                </form>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('text1').select();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -3212,7 +3154,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -3225,8 +3166,9 @@ public class AwAutofillTest extends AwParameterizedTest {
         // Append a field.
         executeJavaScriptAndWaitForResult(
                 """
-                    document.getElementById('pwdid').insertAdjacentHTML(
-                        'afterend', '<input type=\"password\" id=\"pwdid2\"/>');""");
+                document.getElementById('pwdid').insertAdjacentHTML(
+                    'afterend', '<input type=\"password\" id=\"pwdid2\"/>');\
+                """);
 
         // Autofill the original form.
         SparseArray<AutofillValue> values = new SparseArray<AutofillValue>();
@@ -3260,12 +3202,13 @@ public class AwAutofillTest extends AwParameterizedTest {
         // executing the fill.
         loadHTML(
                 """
-                    <form action='a.html' name='formname'>
-                        <label>User Name:</label>
-                        <input type='text' id='text1' name='name' />
-                        <label>Password:</label>
-                        <input type='password' id='pwdid' name='pwd' />
-                    </form>""");
+                <form action='a.html' name='formname'>
+                    <label>User Name:</label>
+                    <input type='text' id='text1' name='name' />
+                    <label>Password:</label>
+                    <input type='password' id='pwdid' name='pwd' />
+                </form>\
+                """);
         int cnt = 0;
         // Focus on the second element, since the first one is about to be removed. Removing the
         // element on which the fill was triggered would cancel the filling operation.
@@ -3275,7 +3218,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -3311,62 +3253,65 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testFrameDetachedOnFormSubmission() throws Throwable {
         final String subFrame =
                 """
-                    <html>
-                    <body>
-                        <script>
-                            function send_post() {
-                                window.parent.postMessage('SubmitComplete', '*');
-                            }
-                        </script>
-                        <form action='inner_frame_address_form.html' id='deleting_form'
-                            onsubmit='send_post(); return false;'>
-                            <input type='text' id='address_field' name='address'
-                                autocomplete='on'>
-                            <input type='submit' id='submit_button'
-                                name='submit_button'>
-                        </form>
-                    </body>
-                    </html>""";
+                <html>
+                <body>
+                    <script>
+                        function send_post() {
+                            window.parent.postMessage('SubmitComplete', '*');
+                        }
+                    </script>
+                    <form action='inner_frame_address_form.html' id='deleting_form'
+                        onsubmit='send_post(); return false;'>
+                        <input type='text' id='address_field' name='address'
+                            autocomplete='on'>
+                        <input type='submit' id='submit_button'
+                            name='submit_button'>
+                    </form>
+                </body>
+                </html>\
+                """;
         final String subFrameURL =
                 mWebServer.setResponse("/inner_frame_address_form.html", subFrame, null);
         assertTrue(Uri.parse(subFrameURL).getPath().equals("/inner_frame_address_form.html"));
         loadHTML(
                 """
-                    <script>
-                        function receiveMessage(event) {
-                            var address_iframe = document.getElementById('address_iframe');
-                            address_iframe.parentNode.removeChild(address_iframe);
-                            setTimeout(delayedUpload, 0);
-                        }
-                        window.addEventListener('message', receiveMessage, false);
-                    </script>
-                    <iframe src='inner_frame_address_form.html' id='address_iframe'
-                        name='address_iframe'>
-                    </iframe>""");
+                <script>
+                    function receiveMessage(event) {
+                        var address_iframe = document.getElementById('address_iframe');
+                        address_iframe.parentNode.removeChild(address_iframe);
+                        setTimeout(delayedUpload, 0);
+                    }
+                    window.addEventListener('message', receiveMessage, false);
+                </script>
+                <iframe src='inner_frame_address_form.html' id='address_iframe'
+                    name='address_iframe'>
+                </iframe>\
+                """);
 
         int cnt = 0;
         pollJavascriptResult(
                 """
-                    var iframe = document.getElementById('address_iframe');
-                    var frame_doc = iframe.contentDocument;
-                    frame_doc.getElementById('address_field').focus();
-                    frame_doc.activeElement.id;""",
+                var iframe = document.getElementById('address_iframe');
+                var frame_doc = iframe.contentDocument;
+                frame_doc.getElementById('address_field').focus();
+                frame_doc.activeElement.id;\
+                """,
                 "\"address_field\"");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
         cnt +=
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
                         });
         executeJavaScriptAndWaitForResult(
                 """
-                    var iframe = document.getElementById('address_iframe');
-                    var frame_doc = iframe.contentDocument;
-                    frame_doc.getElementById('submit_button').click();""");
+                var iframe = document.getElementById('address_iframe');
+                var frame_doc = iframe.contentDocument;
+                frame_doc.getElementById('submit_button').click();\
+                """);
         waitForCallbackAndVerifyTypes(
                 cnt, new Integer[] {AUTOFILL_VALUE_CHANGED, AUTOFILL_COMMIT, AUTOFILL_CANCEL});
         assertEquals(SubmissionSource.FORM_SUBMISSION, mSubmissionSource);
@@ -3379,55 +3324,58 @@ public class AwAutofillTest extends AwParameterizedTest {
     public void testFrameDetachedOnFormlessSubmission() throws Throwable {
         final String subFrame =
                 """
-                    <html>
-                    <body>
-                        <script>
-                            function send_post() {
-                                window.parent.postMessage('SubmitComplete', '*');
-                            }
-                        </script>
-                        <input type='text' id='address_field' name='address' autocomplete='on'>
-                        <input type='button' id='submit_button' name='submit_button' onclick='send_post()'>
-                    </body>
-                    </html>""";
+                <html>
+                <body>
+                    <script>
+                        function send_post() {
+                            window.parent.postMessage('SubmitComplete', '*');
+                        }
+                    </script>
+                    <input type='text' id='address_field' name='address' autocomplete='on'>
+                    <input type='button' id='submit_button' name='submit_button' onclick='send_post()'>
+                </body>
+                </html>\
+                """;
         final String subFrameURL =
                 mWebServer.setResponse("/inner_frame_address_formless.html", subFrame, null);
         assertTrue(Uri.parse(subFrameURL).getPath().equals("/inner_frame_address_formless.html"));
         loadHTML(
                 """
-                    <script>
-                        function receiveMessage(event) {
-                            var address_iframe = document.getElementById('address_iframe');
-                            address_iframe.parentNode.removeChild(address_iframe);
-                        }
-                        window.addEventListener('message', receiveMessage, false);
-                    </script>
-                    <iframe src='inner_frame_address_formless.html' id='address_iframe' name='address_iframe'>
-                    </iframe>""");
+                <script>
+                    function receiveMessage(event) {
+                        var address_iframe = document.getElementById('address_iframe');
+                        address_iframe.parentNode.removeChild(address_iframe);
+                    }
+                    window.addEventListener('message', receiveMessage, false);
+                </script>
+                <iframe src='inner_frame_address_formless.html' id='address_iframe' name='address_iframe'>
+                </iframe>\
+                """);
 
         int cnt = 0;
         pollJavascriptResult(
                 """
-                    var iframe = document.getElementById('address_iframe');
-                    var frame_doc = iframe.contentDocument;
-                    frame_doc.getElementById('address_field').focus();
-                    frame_doc.activeElement.id;""",
+                var iframe = document.getElementById('address_iframe');
+                var frame_doc = iframe.contentDocument;
+                frame_doc.getElementById('address_field').focus();
+                frame_doc.activeElement.id;\
+                """,
                 "\"address_field\"");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
         cnt +=
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
                         });
         executeJavaScriptAndWaitForResult(
                 """
-                    var iframe = document.getElementById('address_iframe');
-                    var frame_doc = iframe.contentDocument;
-                    frame_doc.getElementById('submit_button').click();""");
+                var iframe = document.getElementById('address_iframe');
+                var frame_doc = iframe.contentDocument;
+                frame_doc.getElementById('submit_button').click();\
+                """);
         // The additional AUTOFILL_VIEW_EXITED event caused by 'click' of the button.
         waitForCallbackAndVerifyTypes(
                 cnt,
@@ -3440,16 +3388,18 @@ public class AwAutofillTest extends AwParameterizedTest {
     @Test
     @SmallTest
     @Feature({"AndroidWebView"})
+    @DisabledTest(message = "crbug.com/404869375")
     public void testLabelChange() throws Throwable {
         loadHTML(
                 """
-                    <form action='a.html'>
-                        <label id='label_id'> Address </label>
-                        <input type='text' id='address' name='address' autocomplete='on' />
-                        <p id='p_id'>Address 1</p>
-                        <input type='text' name='address1' autocomplete='on' />
-                        <input type='submit' id='submit_button' name='submit_button' />
-                    </form>""");
+                <form action='a.html'>
+                    <label id='label_id'> Address </label>
+                    <input type='text' id='address' name='address' autocomplete='on' />
+                    <p id='p_id'>Address 1</p>
+                    <input type='text' name='address1' autocomplete='on' />
+                    <input type='submit' id='submit_button' name='submit_button' />
+                </form>\
+                """);
         int cnt = 0;
         executeJavaScriptAndWaitForResult("document.getElementById('address').focus();");
         dispatchDownAndUpKeyEvents(KeyEvent.KEYCODE_A);
@@ -3457,7 +3407,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                 waitForCallbackAndVerifyTypes(
                         cnt,
                         new Integer[] {
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -3472,7 +3421,6 @@ public class AwAutofillTest extends AwParameterizedTest {
                         cnt,
                         new Integer[] {
                             AUTOFILL_VIEW_EXITED,
-                            AUTOFILL_CANCEL_PRE_P,
                             AUTOFILL_VIEW_ENTERED,
                             AUTOFILL_SESSION_STARTED,
                             AUTOFILL_VALUE_CHANGED
@@ -3537,6 +3485,9 @@ public class AwAutofillTest extends AwParameterizedTest {
         mRule.loadUrlSync(
                 mTestContainerView.getAwContents(), mContentsClient.getOnPageFinishedHelper(), url);
         done.waitForCallback(callCount);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> WebContentsUtils.simulateEndOfPaintHolding(mAwContents.getWebContents()));
     }
 
     private void reloadSync() throws Exception {
@@ -3596,18 +3547,7 @@ public class AwAutofillTest extends AwParameterizedTest {
     private int waitForCallbackAndVerifyTypes(int currentCallCount, Integer[] expectedEventArray)
             throws TimeoutException {
         Integer[] adjustedEventArray;
-        ArrayList<Integer> adjusted = new ArrayList<>();
-            for (Integer event : expectedEventArray) {
-            // Filter out AUTOFILL_CANCEL_PRE_P.
-            // TODO(b/326551145): clean that up once we stop supporting android O.
-            if (event == AUTOFILL_CANCEL_PRE_P) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-                    adjusted.add(AUTOFILL_CANCEL);
-                }
-                continue;
-            }
-            adjusted.add(event);
-        }
+        ArrayList<Integer> adjusted = new ArrayList<>(Arrays.asList(expectedEventArray));
 
         adjustedEventArray = new Integer[adjusted.size()];
         adjusted.toArray(adjustedEventArray);
@@ -3653,8 +3593,7 @@ public class AwAutofillTest extends AwParameterizedTest {
         final int maxCallsToWaitFor = 20;
         int numCallsToWaitFor = 0;
 
-        LinkedList<Integer> expectedEventsQueue =
-                new LinkedList<Integer>(Arrays.asList(expectedEvents));
+        Queue<Integer> expectedEventsQueue = new ArrayDeque<Integer>(Arrays.asList(expectedEvents));
 
         while (!expectedEventsQueue.isEmpty() && numCallsToWaitFor < maxCallsToWaitFor) {
             if (mEventQueue.isEmpty()) {
@@ -3708,12 +3647,12 @@ public class AwAutofillTest extends AwParameterizedTest {
         final String data =
                 String.format(
                         """
-                    <html>
-                    <head></head>
-                    <body>
-                    %s
-                    </body>
-                    </html>
+                        <html>
+                        <head></head>
+                        <body>
+                        %s
+                        </body>
+                        </html>
                         """,
                         htmlBody);
         final String url = mWebServer.setResponse(FILE, data, null);

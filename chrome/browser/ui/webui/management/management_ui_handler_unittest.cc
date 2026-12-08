@@ -24,11 +24,13 @@
 #include "chrome/browser/enterprise/connectors/test/deep_scanning_test_utils.h"
 #include "chrome/browser/enterprise/reporting/prefs.h"
 #include "chrome/browser/policy/dm_token_utils.h"
+#include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/browser/ui/webui/management/management_ui_constants.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "chrome/test/base/testing_profile_manager.h"
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/enterprise/browser/reporting/common_pref_names.h"
 #include "components/enterprise/browser/reporting/real_time_report_type.h"
@@ -87,7 +89,6 @@
 #include "chrome/browser/net/stub_resolver_config_reader.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/ui/webui/management/management_ui_handler_chromeos.h"
-#include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "chromeos/ash/components/dbus/shill/shill_service_client.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
@@ -98,6 +99,7 @@
 #include "chromeos/ash/components/network/proxy/ui_proxy_config_service.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
+#include "chromeos/constants/pref_names.h"
 #include "chromeos/dbus/power/power_manager_client.h"
 #include "components/account_id/account_id.h"
 #include "components/onc/onc_pref_names.h"
@@ -143,18 +145,22 @@ struct ContextualManagementSourceUpdate {
   std::u16string management_overview;
   std::u16string update_required_eol;
   bool show_monitored_network_privacy_disclosure;
+  bool show_windows_notice_for_desk_sync;
+  bool show_cookies_notice_for_desk_sync;
 #else
   std::u16string browser_management_notice;
 #endif  // BUILDFLAG(IS_CHROMEOS)
   bool managed;
 };
 
-#if BUILDFLAG(IS_CHROMEOS)
 namespace {
 const char kUser[] = "user@domain.com";
+#if BUILDFLAG(IS_CHROMEOS)
 const GaiaId::Literal kGaiaId("gaia_id");
+#endif  // BUILDFLAG(IS_CHROMEOS)
 }  // namespace
 
+#if BUILDFLAG(IS_CHROMEOS)
 // This class is just to mock the behaviour of the few flags we need for
 // simulating the behaviour of the policy::DeviceStatusCollector.
 // The expected flags are passed to the constructor.
@@ -227,7 +233,7 @@ class TestDeviceCloudPolicyManagerAsh
 using ManagementUIHandlerBase = ManagementUIHandlerChromeOS;
 #else
 using ManagementUIHandlerBase = ManagementUIHandler;
-#endif
+#endif  // BUILDFLAG(IS_CHROMEOS)
 class TestManagementUIHandler : public ManagementUIHandlerBase {
  public:
   TestManagementUIHandler() : ManagementUIHandlerBase(/*profile=*/nullptr) {}
@@ -244,12 +250,12 @@ class TestManagementUIHandler : public ManagementUIHandlerBase {
     update_required_eol_ = enable;
   }
 
-  base::Value::Dict GetContextualManagedDataForTesting(Profile* profile) {
+  base::DictValue GetContextualManagedDataForTesting(Profile* profile) {
     return GetContextualManagedData(profile);
   }
 
-  base::Value::List GetReportingInfo(bool can_collect_signals = true,
-                                     bool is_browser = true) {
+  base::ListValue GetReportingInfo(bool can_collect_signals = true,
+                                   bool is_browser = true) {
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
     EXPECT_CALL(mock_user_permission_service_, CanCollectSignals())
         .WillOnce(
@@ -257,16 +263,16 @@ class TestManagementUIHandler : public ManagementUIHandlerBase {
                        ? device_signals::UserPermission::kGranted
                        : device_signals::UserPermission::kMissingConsent));
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-    base::Value::List report_sources;
+    base::ListValue report_sources;
     AddReportingInfo(&report_sources, is_browser);
     return report_sources;
   }
 
-  base::Value::List GetManagedWebsitesInfo(Profile* profile) {
+  base::ListValue GetManagedWebsitesInfo(Profile* profile) {
     return ManagementUIHandlerBase::GetManagedWebsitesInfo(profile);
   }
 
-  base::Value::Dict GetThreatProtectionInfo(Profile* profile) {
+  base::DictValue GetThreatProtectionInfo(Profile* profile) {
     return ManagementUIHandlerBase::GetThreatProtectionInfo(profile);
   }
 
@@ -320,8 +326,7 @@ class TestManagementUIHandler : public ManagementUIHandlerBase {
 // better separated.
 class ManagementUIHandlerTests :
 #if BUILDFLAG(IS_CHROMEOS)
-    public ash::DeviceSettingsTestBase,
-    public Profile::Delegate
+    public ash::DeviceSettingsTestBase
 #else
     public testing::Test
 #endif
@@ -369,14 +374,15 @@ class ManagementUIHandlerTests :
   void SetConnectorPolicyValue(const char* policy_key,
                                const std::string& value,
                                policy::PolicyMap& policies) {
-    auto policy_value = base::JSONReader::Read(value);
+    auto policy_value =
+        base::JSONReader::Read(value, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
     EXPECT_TRUE(policy_value.has_value());
     policies.Set(policy_key, policy::POLICY_LEVEL_MANDATORY,
                  policy::POLICY_SCOPE_MACHINE, policy::POLICY_SOURCE_CLOUD,
                  std::move(policy_value.value()), nullptr);
   }
 
-  std::u16string ExtractPathFromDict(const base::Value::Dict& data,
+  std::u16string ExtractPathFromDict(const base::DictValue& data,
                                      const std::string path) {
     const std::string* buf = data.FindStringByDottedPath(path);
     if (!buf) {
@@ -385,7 +391,7 @@ class ManagementUIHandlerTests :
     return base::UTF8ToUTF16(*buf);
   }
 
-  void ExtractContextualSourceUpdate(const base::Value::Dict& data) {
+  void ExtractContextualSourceUpdate(const base::DictValue& data) {
     extracted_.extension_reporting_subtitle =
         ExtractPathFromDict(data, "extensionReportingSubtitle");
     extracted_.managed_websites_title =
@@ -394,10 +400,12 @@ class ManagementUIHandlerTests :
 #if BUILDFLAG(IS_CHROMEOS)
     extracted_.management_overview = ExtractPathFromDict(data, "overview");
     extracted_.update_required_eol = ExtractPathFromDict(data, "eolMessage");
-    std::optional<bool> showProxyDisclosure =
-        data.FindBool("showMonitoredNetworkPrivacyDisclosure");
     extracted_.show_monitored_network_privacy_disclosure =
-        showProxyDisclosure.has_value() && showProxyDisclosure.value();
+        data.FindBool("showMonitoredNetworkPrivacyDisclosure").value_or(false);
+    extracted_.show_windows_notice_for_desk_sync =
+        data.FindBool("showWindowsNoticeForDeskSync").value_or(false);
+    extracted_.show_cookies_notice_for_desk_sync =
+        data.FindBool("showCookiesNoticeForDeskSync").value_or(false);
 #else
     extracted_.browser_management_notice =
         ExtractPathFromDict(data, "browserManagementNotice");
@@ -424,21 +432,22 @@ class ManagementUIHandlerTests :
     bool crostini_report_usage;
     bool cloud_reporting_enabled;
     bool cloud_profile_reporting_enabled;
-    std::string profile_name;
+    std::string profile_name = kUser;
     bool override_policy_connector_is_managed;
     bool managed_account;
     bool managed_browser;
     bool managed_device;
     std::string device_domain;
-    base::FilePath crostini_ansible_playbook_filepath;
     bool insights_extension_enabled;
     bool legacy_tech_reporting_enabled;
     bool real_time_url_check_connector_enabled;
-    base::Value::List report_app_inventory;
-    base::Value::List report_app_usage;
-    base::Value::List report_website_telemetry;
-    base::Value::List report_website_activity_allowlist;
-    base::Value::List report_website_telemetry_allowlist;
+    base::ListValue report_app_inventory;
+    base::ListValue report_app_usage;
+    base::ListValue report_website_telemetry;
+    base::ListValue report_website_activity_allowlist;
+    base::ListValue report_website_telemetry_allowlist;
+    bool sync_windows;
+    bool sync_cookies;
   };
 
   void ResetTestConfig() { ResetTestConfig(true); }
@@ -459,33 +468,31 @@ class ManagementUIHandlerTests :
     setup_config_.crostini_report_usage = default_value;
     setup_config_.cloud_reporting_enabled = default_value;
     setup_config_.cloud_profile_reporting_enabled = default_value;
-    setup_config_.profile_name = "";
+    setup_config_.profile_name = kUser;
     setup_config_.override_policy_connector_is_managed = false;
     setup_config_.managed_account = true;
     setup_config_.managed_browser = true;
     setup_config_.managed_device = false;
     setup_config_.device_domain = "devicedomain.com";
     setup_config_.insights_extension_enabled = false;
-    setup_config_.report_app_inventory = base::Value::List();
-    setup_config_.report_app_usage = base::Value::List();
-    setup_config_.report_website_telemetry = base::Value::List();
-    setup_config_.report_website_activity_allowlist = base::Value::List();
-    setup_config_.report_website_telemetry_allowlist = base::Value::List();
+    setup_config_.report_app_inventory = base::ListValue();
+    setup_config_.report_app_usage = base::ListValue();
+    setup_config_.report_website_telemetry = base::ListValue();
+    setup_config_.report_website_activity_allowlist = base::ListValue();
+    setup_config_.report_website_telemetry_allowlist = base::ListValue();
     setup_config_.legacy_tech_reporting_enabled = false;
     setup_config_.real_time_url_check_connector_enabled = default_value;
-  }
-
-  void SetUpLocalState() {
-    RegisterLocalState(local_state_.registry());
-    TestingBrowserProcess::GetGlobal()->SetLocalState(&local_state_);
+    setup_config_.sync_windows = false;
+    setup_config_.sync_cookies = false;
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
   void SetUp() override {
-    SetUpLocalState();
-
-    fake_user_manager_.Reset(
-        std::make_unique<user_manager::FakeUserManager>(&local_state_));
+    profile_manager_ = std::make_unique<TestingProfileManager>(
+        TestingBrowserProcess::GetGlobal());
+    ASSERT_TRUE(profile_manager_->SetUp());
+    fake_user_manager_.Reset(std::make_unique<user_manager::FakeUserManager>(
+        TestingBrowserProcess::GetGlobal()->local_state()));
 
     const AccountId account_id(AccountId::FromUserEmailGaiaId(kUser, kGaiaId));
     fake_user_manager_->AddGaiaUser(account_id,
@@ -501,8 +508,8 @@ class ManagementUIHandlerTests :
     network_handler_test_helper_ =
         std::make_unique<ash::NetworkHandlerTestHelper>();
     ash::NetworkMetadataStore::RegisterPrefs(user_prefs_.registry());
-    stub_resolver_config_reader_ =
-        std::make_unique<StubResolverConfigReader>(&local_state_);
+    stub_resolver_config_reader_ = std::make_unique<StubResolverConfigReader>(
+        TestingBrowserProcess::GetGlobal()->local_state());
     SystemNetworkContextManager::set_stub_resolver_config_reader_for_testing(
         stub_resolver_config_reader_.get());
     // The |DeviceSettingsTestBase| setup above instantiates
@@ -518,9 +525,13 @@ class ManagementUIHandlerTests :
     manager_.reset();
     DeviceSettingsTestBase::TearDown();
     install_attributes_.reset();
+    web_contents_.reset();
+    fake_user_manager_->OnUserProfileWillBeDestroyed(
+        AccountId::FromUserEmailGaiaId(GetTestConfig().profile_name, kGaiaId));
+    profile_ = nullptr;
+    profile_manager_.reset();
     user_ = nullptr;
     fake_user_manager_.Reset();
-    TestingBrowserProcess::GetGlobal()->SetLocalState(nullptr);
   }
 
   void SetUpConnectManager() {
@@ -530,19 +541,21 @@ class ManagementUIHandlerTests :
             base::SingleThreadTaskRunner::GetCurrentDefault());
     manager_ = std::make_unique<TestDeviceCloudPolicyManagerAsh>(
         std::move(store), &state_keys_broker_);
-    manager_.get()->Initialize(&local_state_);
+    manager_.get()->Initialize(
+        TestingBrowserProcess::GetGlobal()->local_state());
   }
 
-  base::Value::List SetUpForReportingInfo() {
+  base::ListValue SetUpForReportingInfo() {
     GetTestConfig().override_policy_connector_is_managed = true;
     GetTestConfig().managed_device = true;
     if (!SetUpProfileAndHandler()) {
       return {};
     }
     const TestDeviceStatusCollector status_collector(
-        &local_state_, GetTestConfig().report_activity_times,
-        GetTestConfig().report_nics, GetTestConfig().report_hardware_data,
-        GetTestConfig().report_users, GetTestConfig().report_crash_info,
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        GetTestConfig().report_activity_times, GetTestConfig().report_nics,
+        GetTestConfig().report_hardware_data, GetTestConfig().report_users,
+        GetTestConfig().report_crash_info,
         GetTestConfig().report_app_info_and_activity);
     settings_.device_settings()->SetTrustedStatus(
         ash::CrosSettingsProvider::TRUSTED);
@@ -556,13 +569,14 @@ class ManagementUIHandlerTests :
     settings_.device_settings()->SetBoolean(
         ash::kDeviceReportXDREvents, GetTestConfig().device_report_xdr_events);
     profile_->GetPrefs()->SetBoolean(
-        prefs::kPrintingSendUsernameAndFilenameEnabled,
+        ash::prefs::kPrintingSendUsernameAndFilenameEnabled,
         GetTestConfig().printing_send_username_and_filename);
     profile_->GetPrefs()->SetBoolean(
         crostini::prefs::kReportCrostiniUsageEnabled,
         GetTestConfig().crostini_report_usage);
-    local_state_.SetBoolean(enterprise_reporting::kCloudReportingEnabled,
-                            GetTestConfig().cloud_reporting_enabled);
+    TestingBrowserProcess::GetGlobal()->local_state()->SetBoolean(
+        enterprise_reporting::kCloudReportingEnabled,
+        GetTestConfig().cloud_reporting_enabled);
     profile_->GetPrefs()->SetInteger(
         enterprise_connectors::kEnterpriseRealTimeUrlCheckMode, 1);
     profile_->GetPrefs()->SetInteger(
@@ -570,16 +584,13 @@ class ManagementUIHandlerTests :
         policy::POLICY_SCOPE_MACHINE);
 
     if (GetTestConfig().legacy_tech_reporting_enabled) {
-      base::Value::List allowlist;
+      base::ListValue allowlist;
       allowlist.Append("www.example.com");
       profile_->GetTestingPrefService()->SetManagedPref(
           enterprise_reporting::kCloudLegacyTechReportAllowlist,
           std::make_unique<base::Value>(std::move(allowlist)));
     }
 
-    profile_->GetPrefs()->SetFilePath(
-        crostini::prefs::kCrostiniAnsiblePlaybookFilePath,
-        GetTestConfig().crostini_ansible_playbook_filepath);
     crostini_features()->set_is_allowed_now(true);
 
     profile_->GetPrefs()->SetBoolean(
@@ -607,7 +618,7 @@ class ManagementUIHandlerTests :
         /*task_runner=*/task_runner_);
     ON_CALL(testing::Const(handler_), GetDeviceCloudPolicyManager())
         .WillByDefault(Return(manager_.get()));
-    base::Value::List result;
+    base::ListValue result;
     ManagementUIHandlerBase::AddDeviceReportingInfoForTesting(
         &result, &status_collector, &system_log_uploader, GetProfile());
     if (GetTestConfig().report_dlp_events) {
@@ -616,59 +627,65 @@ class ManagementUIHandlerTests :
     }
     return result;
   }
-
-  void OnProfileCreationStarted(Profile* profile,
-                                Profile::CreateMode create_mode) override {
-    ash::AnnotatedAccountId::Set(
-        profile, AccountId::FromUserEmailGaiaId(kUser, kGaiaId));
-  }
-
-  void OnProfileCreationFinished(Profile* profile,
-                                 Profile::CreateMode create_mode,
-                                 bool success,
-                                 bool is_new_profile) override {
-    // Do nothing.
-  }
-
 #else
-  void SetUp() override { SetUpLocalState(); }
-  void TearDown() override {
-    TestingBrowserProcess::GetGlobal()->SetLocalState(nullptr);
+  void SetUp() override {
+    profile_manager_ = std::make_unique<TestingProfileManager>(
+        TestingBrowserProcess::GetGlobal());
+    ASSERT_TRUE(profile_manager_->SetUp());
   }
+  void TearDown() override {
+    web_contents_.reset();
+    profile_ = nullptr;
+    profile_manager_.reset();
+  }
+
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   [[nodiscard]] bool SetUpProfileAndHandler() {
     if (profile_) {
       return false;
     }
-    TestingProfile::Builder builder;
-    builder.SetProfileName(GetTestConfig().profile_name);
-    if (GetTestConfig().override_policy_connector_is_managed) {
-      builder.OverridePolicyConnectorIsManagedForTesting(true);
-    }
 #if BUILDFLAG(IS_CHROMEOS)
-    builder.SetDelegate(this);
+    const AccountId account_id =
+        AccountId::FromUserEmailGaiaId(GetTestConfig().profile_name, kGaiaId);
+    fake_user_manager_->UserLoggedIn(
+        account_id,
+        user_manager::FakeUserManager::GetFakeUsernameHash(account_id));
+    fake_user_manager_->SwitchActiveUser(account_id);
 #endif  // BUILDFLAG(IS_CHROMEOS)
-    profile_ = builder.Build();
+
+    profile_ =
+        profile_manager_->CreateTestingProfile(GetTestConfig().profile_name);
+    if (GetTestConfig().override_policy_connector_is_managed) {
+      profile_->GetProfilePolicyConnector()->OverrideIsManagedForTesting(true);
+    }
 
 #if BUILDFLAG(IS_CHROMEOS)
-    fake_user_manager_->OnUserProfileCreated(
-        AccountId::FromUserEmailGaiaId(kUser, kGaiaId), profile_->GetPrefs());
+    // Set Floating Workspace (responsible for syncing windows) pref.
+    profile_->GetTestingPrefService()->SetManagedPref(
+        chromeos::prefs::kFloatingWorkspaceV2Enabled,
+        std::make_unique<base::Value>(GetTestConfig().sync_windows));
+    // Set Floating SSO (responsible for syncing cookies) pref.
+    profile_->GetTestingPrefService()->SetManagedPref(
+        chromeos::prefs::kFloatingSsoEnabled,
+        std::make_unique<base::Value>(GetTestConfig().sync_cookies));
+    fake_user_manager_->OnUserProfileCreated(account_id, profile_->GetPrefs());
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
     web_contents_ = content::WebContents::Create(
-        content::WebContents::CreateParams(profile_.get()));
+        content::WebContents::CreateParams(profile_));
     web_ui_.set_web_contents(web_contents_.get());
     handler_.SetAccountManagedForTesting(GetTestConfig().managed_account);
 #if BUILDFLAG(IS_CHROMEOS)
     handler_.SetDeviceManagedForTesting(GetTestConfig().managed_device);
     handler_.SetDeviceDomain(GetTestConfig().device_domain);
-    handler_.CreateSecureDnsManagerForTesting(&local_state_, *user_.get());
+    handler_.CreateSecureDnsManagerForTesting(
+        TestingBrowserProcess::GetGlobal()->local_state(), *user_.get());
 #else
     handler_.SetBrowserManagedForTesting(GetTestConfig().managed_browser);
 #endif
-    base::Value::Dict data =
-        handler_.GetContextualManagedDataForTesting(profile_.get());
+    base::DictValue data =
+        handler_.GetContextualManagedDataForTesting(profile_);
     ExtractContextualSourceUpdate(data);
 
     return true;
@@ -678,11 +695,8 @@ class ManagementUIHandlerTests :
     if (profile_) {
       return false;
     }
-    TestingProfile::Builder builder_no_domain;
-#if BUILDFLAG(IS_CHROMEOS)
-    builder_no_domain.SetDelegate(this);
-#endif
-    profile_ = builder_no_domain.Build();
+    profile_ =
+        profile_manager_->CreateTestingProfile(GetTestConfig().profile_name);
     return true;
   }
 
@@ -704,6 +718,14 @@ class ManagementUIHandlerTests :
   bool GetShowMonitoredNetworkPrivacyDisclosure() const {
     return extracted_.show_monitored_network_privacy_disclosure;
   }
+
+  bool GetShowWindowsNoticeForDeskSync() const {
+    return extracted_.show_windows_notice_for_desk_sync;
+  }
+
+  bool GetShowCookiesNoticeForDeskSync() const {
+    return extracted_.show_cookies_notice_for_desk_sync;
+  }
 #else
 
   std::u16string GetBrowserManagementNotice() const {
@@ -722,7 +744,7 @@ class ManagementUIHandlerTests :
 
   std::u16string GetPageSubtitle() const { return extracted_.subtitle; }
 
-  TestingProfile* GetProfile() const { return profile_.get(); }
+  TestingProfile* GetProfile() const { return profile_; }
 
   TestConfig& GetTestConfig() { return setup_config_; }
 
@@ -732,8 +754,8 @@ class ManagementUIHandlerTests :
   policy::PolicyMap empty_policy_map_;
   std::u16string device_domain_;
   ContextualManagementSourceUpdate extracted_;
-  TestingPrefServiceSimple local_state_;
   TestingPrefServiceSimple user_prefs_;
+  std::unique_ptr<TestingProfileManager> profile_manager_;
 #if BUILDFLAG(IS_CHROMEOS)
   user_manager::TypedScopedUserManager<user_manager::FakeUserManager>
       fake_user_manager_;
@@ -750,7 +772,7 @@ class ManagementUIHandlerTests :
 #else
   content::BrowserTaskEnvironment task_environment_;
 #endif
-  std::unique_ptr<TestingProfile> profile_;
+  raw_ptr<TestingProfile> profile_;
   content::TestWebUI web_ui_;
   std::unique_ptr<content::WebContents> web_contents_;
 
@@ -759,7 +781,7 @@ class ManagementUIHandlerTests :
 
 AssertionResult MessagesToBeEQ(const char* infolist_expr,
                                const char* expected_infolist_expr,
-                               const base::Value::List& infolist,
+                               const base::ListValue& infolist,
                                const std::set<std::string>& expected_messages) {
   std::set<std::string> tmp_expected(expected_messages);
   std::vector<std::string> tmp_info_messages;
@@ -804,7 +826,7 @@ AssertionResult MessagesToBeEQ(const char* infolist_expr,
 AssertionResult ReportingElementsToBeEQ(
     const char* elements_expr,
     const char* expected_elements_expr,
-    const base::Value::List& elements,
+    const base::ListValue& elements,
     const std::map<std::string, std::string> expected_elements) {
   std::map<std::string, std::string> tmp_expected(expected_elements);
   for (const base::Value& element : elements) {
@@ -1142,7 +1164,6 @@ TEST_F(ManagementUIHandlerTests,
 TEST_F(ManagementUIHandlerTests, ManagementContextualSourceUpdateUnmanaged) {
   const auto device_type = ui::GetChromeOSDeviceTypeResourceId();
   ResetTestConfig();
-  GetTestConfig().profile_name = "";
   GetTestConfig().managed_account = false;
   GetTestConfig().managed_browser = false;
   GetTestConfig().device_domain = "";
@@ -1195,7 +1216,7 @@ TEST_F(ManagementUIHandlerTests, NoDeviceReportingInfo) {
   GetTestConfig().managed_account = false;
   ASSERT_TRUE(SetUpProfileAndHandler());
 
-  base::Value::List info = ManagementUIHandlerChromeOS::GetDeviceReportingInfo(
+  base::ListValue info = ManagementUIHandlerChromeOS::GetDeviceReportingInfo(
       nullptr, GetProfile());
 
   EXPECT_EQ(info.size(), 0u);
@@ -1204,7 +1225,7 @@ TEST_F(ManagementUIHandlerTests, NoDeviceReportingInfo) {
 TEST_F(ManagementUIHandlerTests, AllEnabledDeviceReportingInfo) {
   ResetTestConfig(true);
   GetTestConfig().report_users = false;
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportActivityTimes, "device activity"},
       {kManagementReportNetworkData, "device"},
@@ -1226,36 +1247,10 @@ TEST_F(ManagementUIHandlerTests, AllEnabledDeviceReportingInfo) {
   ASSERT_PRED_FORMAT2(ReportingElementsToBeEQ, info, expected_elements);
 }
 
-TEST_F(ManagementUIHandlerTests,
-       AllEnabledCrostiniAnsiblePlaybookDeviceReportingInfo) {
-  ResetTestConfig(true);
-  GetTestConfig().report_dlp_events = false;
-  GetTestConfig().crostini_ansible_playbook_filepath = base::FilePath("/tmp/");
-  const base::Value::List info = SetUpForReportingInfo();
-  const std::map<std::string, std::string> expected_elements = {
-      {kManagementReportActivityTimes, "device activity"},
-      {kManagementReportNetworkData, "device"},
-      {kManagementReportDeviceAudioStatus, "device"},
-      {kManagementReportDevicePeripherals, "peripherals"},
-      {kManagementReportHardwareData, "device statistics"},
-      {kManagementReportCrashReports, "crash report"},
-      {kManagementReportAppInfoAndActivity, "app info and activity"},
-      {kManagementLogUploadEnabled, "logs"},
-      {kManagementPrinting, "print"},
-      {kManagementCrostiniContainerConfiguration, "crostini"},
-      {kManagementExtensionReportUsername, "username"},
-      {kManagementReportExtensions, "extension"},
-      {kManagementReportAndroidApplications, "android application"},
-      {kManagementReportLoginLogout, "login-logout"},
-      {kManagementReportFileEvents, "file events"}};
-
-  ASSERT_PRED_FORMAT2(ReportingElementsToBeEQ, info, expected_elements);
-}
-
 TEST_F(ManagementUIHandlerTests, OnlyReportDlpEvents) {
   ResetTestConfig(false);
   GetTestConfig().report_dlp_events = true;
-  base::Value::List info = SetUpForReportingInfo();
+  base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportDlpEvents, "dlp events"}};
 
@@ -1265,7 +1260,7 @@ TEST_F(ManagementUIHandlerTests, OnlyReportDlpEvents) {
 TEST_F(ManagementUIHandlerTests, OnlyReportUsersDeviceReportingInfo) {
   ResetTestConfig(false);
   GetTestConfig().report_users = true;
-  base::Value::List info = SetUpForReportingInfo();
+  base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportUsers, "supervised user"}};
 
@@ -1274,7 +1269,7 @@ TEST_F(ManagementUIHandlerTests, OnlyReportUsersDeviceReportingInfo) {
 
 TEST_F(ManagementUIHandlerTests, AllDisabledDeviceReportingInfo) {
   ResetTestConfig(false);
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {};
 
   ASSERT_PRED_FORMAT2(ReportingElementsToBeEQ, info, expected_elements);
@@ -1284,7 +1279,7 @@ TEST_F(ManagementUIHandlerTests,
        DeviceReportingInfoWhenInsightsExtensionEnabled) {
   ResetTestConfig(false);
   GetTestConfig().insights_extension_enabled = true;
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportActivityTimes, "device activity"},
       {kManagementReportNetworkData, "device"}};
@@ -1295,7 +1290,7 @@ TEST_F(ManagementUIHandlerTests,
 TEST_F(ManagementUIHandlerTests, ReportDeviceAudioStatusEnabled) {
   ResetTestConfig(false);
   GetTestConfig().report_audio_status = true;
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportActivityTimes, "device activity"},
       {kManagementReportDeviceAudioStatus, "device"}};
@@ -1306,7 +1301,7 @@ TEST_F(ManagementUIHandlerTests, ReportDeviceAudioStatusEnabled) {
 TEST_F(ManagementUIHandlerTests, ReportDevicePeripheralsEnabled) {
   ResetTestConfig(false);
   GetTestConfig().report_device_peripherals = true;
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportActivityTimes, "device activity"},
       {kManagementReportDevicePeripherals, "peripherals"}};
@@ -1317,7 +1312,7 @@ TEST_F(ManagementUIHandlerTests, ReportDevicePeripheralsEnabled) {
 TEST_F(ManagementUIHandlerTests, ReportDeviceXdrEventsEnabled) {
   ResetTestConfig(false);
   GetTestConfig().device_report_xdr_events = true;
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportActivityTimes, "device activity"},
       {kManagementReportAppInfoAndActivity, "app info and activity"},
@@ -1329,10 +1324,10 @@ TEST_F(ManagementUIHandlerTests, ReportDeviceXdrEventsEnabled) {
 
 TEST_F(ManagementUIHandlerTests, ReportAppInventory) {
   ResetTestConfig(false);
-  base::Value::List allowed_app_types;
+  base::ListValue allowed_app_types;
   allowed_app_types.Append(::ash::reporting::kAppCategoryAndroidApps);
   GetTestConfig().report_app_inventory = std::move(allowed_app_types);
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportAppInfoAndActivity, "app info and activity"}};
 
@@ -1341,10 +1336,10 @@ TEST_F(ManagementUIHandlerTests, ReportAppInventory) {
 
 TEST_F(ManagementUIHandlerTests, ReportAppUsage) {
   ResetTestConfig(false);
-  base::Value::List allowed_app_types;
+  base::ListValue allowed_app_types;
   allowed_app_types.Append(::ash::reporting::kAppCategoryAndroidApps);
   GetTestConfig().report_app_usage = std::move(allowed_app_types);
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportAppInfoAndActivity, "app info and activity"}};
 
@@ -1354,14 +1349,14 @@ TEST_F(ManagementUIHandlerTests, ReportAppUsage) {
 TEST_F(ManagementUIHandlerTests,
        ReportAllWebsiteTelemetry_AllowlistedTelemetryType) {
   ResetTestConfig(false);
-  base::Value::List allowed_telemetry_types;
+  base::ListValue allowed_telemetry_types;
   allowed_telemetry_types.Append(::reporting::kWebsiteTelemetryUsageType);
   GetTestConfig().report_website_telemetry = std::move(allowed_telemetry_types);
 
-  base::Value::List allowed_urls;
+  base::ListValue allowed_urls;
   allowed_urls.Append(ContentSettingsPattern::Wildcard().ToString());
   GetTestConfig().report_website_telemetry_allowlist = std::move(allowed_urls);
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportAllWebsiteInfoAndActivity,
        "website info and activity"}};
@@ -1373,10 +1368,10 @@ TEST_F(ManagementUIHandlerTests,
        ReportAllWebsiteTelemetry_DisallowedTelemetryTypes) {
   ResetTestConfig(false);
 
-  base::Value::List allowed_urls;
+  base::ListValue allowed_urls;
   allowed_urls.Append(ContentSettingsPattern::Wildcard().ToString());
   GetTestConfig().report_website_telemetry_allowlist = std::move(allowed_urls);
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {};
 
   ASSERT_PRED_FORMAT2(ReportingElementsToBeEQ, info, expected_elements);
@@ -1385,14 +1380,14 @@ TEST_F(ManagementUIHandlerTests,
 TEST_F(ManagementUIHandlerTests,
        ReportWebsiteTelemetry_AllowlistedTelemetryType) {
   ResetTestConfig(false);
-  base::Value::List allowed_telemetry_types;
+  base::ListValue allowed_telemetry_types;
   allowed_telemetry_types.Append(::reporting::kWebsiteTelemetryUsageType);
   GetTestConfig().report_website_telemetry = std::move(allowed_telemetry_types);
 
-  base::Value::List allowed_urls;
+  base::ListValue allowed_urls;
   allowed_urls.Append("[*.]google.com");
   GetTestConfig().report_website_telemetry_allowlist = std::move(allowed_urls);
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportWebsiteInfoAndActivity, "website info and activity"}};
 
@@ -1403,10 +1398,10 @@ TEST_F(ManagementUIHandlerTests,
        ReportWebsiteTelemetry_DisallowedTelemetryTypes) {
   ResetTestConfig(false);
 
-  base::Value::List allowed_urls;
+  base::ListValue allowed_urls;
   allowed_urls.Append("[*.]google.com");
   GetTestConfig().report_website_telemetry_allowlist = std::move(allowed_urls);
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {};
 
   ASSERT_PRED_FORMAT2(ReportingElementsToBeEQ, info, expected_elements);
@@ -1415,11 +1410,11 @@ TEST_F(ManagementUIHandlerTests,
 TEST_F(ManagementUIHandlerTests,
        ReportNoWebsiteTelemetry_AllowlistedTelemetryType) {
   ResetTestConfig(false);
-  base::Value::List allowed_telemetry_types;
+  base::ListValue allowed_telemetry_types;
   allowed_telemetry_types.Append(::reporting::kWebsiteTelemetryUsageType);
   GetTestConfig().report_website_telemetry = std::move(allowed_telemetry_types);
 
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {};
 
   ASSERT_PRED_FORMAT2(ReportingElementsToBeEQ, info, expected_elements);
@@ -1429,7 +1424,7 @@ TEST_F(ManagementUIHandlerTests,
        ReportNoWebsiteTelemetry_DisallowedTelemetryTypes) {
   ResetTestConfig(false);
 
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {};
 
   ASSERT_PRED_FORMAT2(ReportingElementsToBeEQ, info, expected_elements);
@@ -1438,10 +1433,10 @@ TEST_F(ManagementUIHandlerTests,
 TEST_F(ManagementUIHandlerTests, ReportAllWebsiteActivity) {
   ResetTestConfig(false);
 
-  base::Value::List allowed_urls;
+  base::ListValue allowed_urls;
   allowed_urls.Append(ContentSettingsPattern::Wildcard().ToString());
   GetTestConfig().report_website_activity_allowlist = std::move(allowed_urls);
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportAllWebsiteInfoAndActivity,
        "website info and activity"}};
@@ -1452,10 +1447,10 @@ TEST_F(ManagementUIHandlerTests, ReportAllWebsiteActivity) {
 TEST_F(ManagementUIHandlerTests, ReportWebsiteActivity) {
   ResetTestConfig(false);
 
-  base::Value::List allowed_urls;
+  base::ListValue allowed_urls;
   allowed_urls.Append("[*.]google.com");
   GetTestConfig().report_website_activity_allowlist = std::move(allowed_urls);
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementReportWebsiteInfoAndActivity, "website info and activity"}};
 
@@ -1465,7 +1460,7 @@ TEST_F(ManagementUIHandlerTests, ReportWebsiteActivity) {
 TEST_F(ManagementUIHandlerTests, ReportNoWebsiteActivity) {
   ResetTestConfig(false);
 
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {};
 
   ASSERT_PRED_FORMAT2(ReportingElementsToBeEQ, info, expected_elements);
@@ -1474,7 +1469,7 @@ TEST_F(ManagementUIHandlerTests, ReportNoWebsiteActivity) {
 TEST_F(ManagementUIHandlerTests, ReportLegacyTechReport) {
   ResetTestConfig(false);
   GetTestConfig().legacy_tech_reporting_enabled = true;
-  const base::Value::List info = SetUpForReportingInfo();
+  const base::ListValue info = SetUpForReportingInfo();
   const std::map<std::string, std::string> expected_elements = {
       {kManagementLegacyTechReport, "legacy-tech"}};
 
@@ -1484,11 +1479,13 @@ TEST_F(ManagementUIHandlerTests, ReportLegacyTechReport) {
 TEST_F(ManagementUIHandlerTests,
        ShowPrivacyDisclosureForSecureDnsWithIdentifiers) {
   ResetTestConfig();
-  local_state_.SetManagedPref(prefs::kDnsOverHttpsMode,
-                              base::Value(SecureDnsConfig::kModeSecure));
-  local_state_.Set(prefs::kDnsOverHttpsSalt, base::Value("test-salt"));
-  local_state_.Set(prefs::kDnsOverHttpsTemplatesWithIdentifiers,
-                   base::Value("www.test-dns.com"));
+  TestingBrowserProcess::GetGlobal()->GetTestingLocalState()->SetManagedPref(
+      prefs::kDnsOverHttpsMode, base::Value(SecureDnsConfig::kModeSecure));
+  TestingBrowserProcess::GetGlobal()->local_state()->Set(
+      prefs::kDnsOverHttpsSalt, base::Value("test-salt"));
+  TestingBrowserProcess::GetGlobal()->local_state()->Set(
+      prefs::kDnsOverHttpsTemplatesWithIdentifiers,
+      base::Value("www.test-dns.com"));
 
   base::RunLoop().RunUntilIdle();
 
@@ -1521,8 +1518,8 @@ TEST_F(ManagementUIHandlerTests, ShowPrivacyDisclosureForActiveProxy) {
   ResetTestConfig();
   // Set pref to use a proxy.
   PrefProxyConfigTrackerImpl::RegisterProfilePrefs(user_prefs_.registry());
-  ash::NetworkHandler::Get()->InitializePrefServices(&user_prefs_,
-                                                     &local_state_);
+  ash::NetworkHandler::Get()->InitializePrefServices(
+      &user_prefs_, TestingBrowserProcess::GetGlobal()->local_state());
   user_prefs_.SetUserPref(proxy_config::prefs::kProxy,
                           ProxyConfigDictionary::CreateAutoDetect());
   base::RunLoop().RunUntilIdle();
@@ -1537,8 +1534,8 @@ TEST_F(ManagementUIHandlerTests, ProxyServerDisclosureDeviceOffline) {
   ResetTestConfig();
   // Simulate network disconnected state.
   PrefProxyConfigTrackerImpl::RegisterProfilePrefs(user_prefs_.registry());
-  ash::NetworkHandler::Get()->InitializePrefServices(&user_prefs_,
-                                                     &local_state_);
+  ash::NetworkHandler::Get()->InitializePrefServices(
+      &user_prefs_, TestingBrowserProcess::GetGlobal()->local_state());
   ash::NetworkStateHandler::NetworkStateList networks;
   ash::NetworkHandler::Get()->network_state_handler()->GetNetworkListByType(
       ash::NetworkTypePattern::Default(),
@@ -1566,8 +1563,8 @@ TEST_F(ManagementUIHandlerTests, HideProxyServerDisclosureForDirectProxy) {
   ResetTestConfig();
   // Set pref not to use proxy.
   PrefProxyConfigTrackerImpl::RegisterProfilePrefs(user_prefs_.registry());
-  ash::NetworkHandler::Get()->InitializePrefServices(&user_prefs_,
-                                                     &local_state_);
+  ash::NetworkHandler::Get()->InitializePrefServices(
+      &user_prefs_, TestingBrowserProcess::GetGlobal()->local_state());
   user_prefs_.SetUserPref(proxy_config::prefs::kProxy,
                           ProxyConfigDictionary::CreateDirect());
   base::RunLoop().RunUntilIdle();
@@ -1578,6 +1575,38 @@ TEST_F(ManagementUIHandlerTests, HideProxyServerDisclosureForDirectProxy) {
   EXPECT_FALSE(GetShowMonitoredNetworkPrivacyDisclosure());
 
   ash::NetworkHandler::Get()->NetworkHandler::ShutdownPrefServices();
+}
+
+TEST_F(ManagementUIHandlerTests, ShowDeskSyncWindowsNotice) {
+  ResetTestConfig();
+  GetTestConfig().managed_device = true;
+  GetTestConfig().sync_windows = true;
+  ASSERT_TRUE(SetUpProfileAndHandler());
+  EXPECT_TRUE(GetShowWindowsNoticeForDeskSync());
+}
+
+TEST_F(ManagementUIHandlerTests, HideDeskSyncWindowsNotice) {
+  ResetTestConfig();
+  GetTestConfig().managed_device = true;
+  GetTestConfig().sync_windows = false;
+  ASSERT_TRUE(SetUpProfileAndHandler());
+  EXPECT_FALSE(GetShowWindowsNoticeForDeskSync());
+}
+
+TEST_F(ManagementUIHandlerTests, ShowDeskSyncCookiesNotice) {
+  ResetTestConfig();
+  GetTestConfig().managed_device = true;
+  GetTestConfig().sync_cookies = true;
+  ASSERT_TRUE(SetUpProfileAndHandler());
+  EXPECT_TRUE(GetShowCookiesNoticeForDeskSync());
+}
+
+TEST_F(ManagementUIHandlerTests, HideDeskSyncCookiesNotice) {
+  ResetTestConfig();
+  GetTestConfig().managed_device = true;
+  GetTestConfig().sync_cookies = false;
+  ASSERT_TRUE(SetUpProfileAndHandler());
+  EXPECT_FALSE(GetShowCookiesNoticeForDeskSync());
 }
 
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -1595,7 +1624,8 @@ TEST_F(ManagementUIHandlerTests, CloudReportingPolicy) {
   policy::PolicyMap policies;
   EXPECT_CALL(policy_service_, GetPolicies(_))
       .WillRepeatedly(ReturnRef(policies));
-  local_state_.SetBoolean(enterprise_reporting::kCloudReportingEnabled, true);
+  TestingBrowserProcess::GetGlobal()->local_state()->SetBoolean(
+      enterprise_reporting::kCloudReportingEnabled, true);
   ASSERT_TRUE(SetUpProfileAndHandler());
 
   profile_->GetPrefs()->SetInteger(
@@ -1648,7 +1678,8 @@ TEST_F(ManagementUIHandlerTests,
   policy::PolicyMap policies;
   EXPECT_CALL(policy_service_, GetPolicies(_))
       .WillRepeatedly(ReturnRef(policies));
-  local_state_.SetBoolean(enterprise_reporting::kCloudReportingEnabled, true);
+  TestingBrowserProcess::GetGlobal()->local_state()->SetBoolean(
+      enterprise_reporting::kCloudReportingEnabled, true);
   profile_->GetPrefs()->SetInteger(
       enterprise_connectors::kEnterpriseRealTimeUrlCheckMode, 1);
   profile_->GetPrefs()->SetInteger(
@@ -1675,7 +1706,7 @@ TEST_F(ManagementUIHandlerTests, LegacyTechReport) {
       .WillRepeatedly(ReturnRef(policies));
   ASSERT_TRUE(SetUpProfileAndHandler());
 
-  base::Value::List allowlist;
+  base::ListValue allowlist;
   allowlist.Append(base::Value("www.example.com"));
   profile_->GetTestingPrefService()->SetManagedPref(
       enterprise_reporting::kCloudLegacyTechReportAllowlist,
@@ -1728,7 +1759,8 @@ TEST_F(ManagementUIHandlerTests, ExtensionReportingInfoPoliciesMerge) {
   EXPECT_CALL(policy_service_,
               GetPolicies(on_prem_reporting_extension_beta_policy_namespace))
       .WillOnce(ReturnRef(on_prem_reporting_extension_beta_policies));
-  local_state_.SetBoolean(enterprise_reporting::kCloudReportingEnabled, true);
+  TestingBrowserProcess::GetGlobal()->local_state()->SetBoolean(
+      enterprise_reporting::kCloudReportingEnabled, true);
   profile_->GetPrefs()->SetInteger(
       enterprise_connectors::kEnterpriseRealTimeUrlCheckMode, 1);
   profile_->GetPrefs()->SetInteger(
@@ -1753,19 +1785,19 @@ TEST_F(ManagementUIHandlerTests, ExtensionReportingInfoPoliciesMerge) {
 
 TEST_F(ManagementUIHandlerTests, ManagedWebsitiesInfoNoPolicySet) {
   ASSERT_TRUE(SetUpNoDomainProfile());
-  auto info = handler_.GetManagedWebsitesInfo(profile_.get());
+  auto info = handler_.GetManagedWebsitesInfo(profile_);
   EXPECT_EQ(info.size(), 0u);
 }
 
 TEST_F(ManagementUIHandlerTests, ManagedWebsitiesInfoWebsites) {
   ASSERT_TRUE(SetUpNoDomainProfile());
-  base::Value::List managed_websites;
-  base::Value::Dict entry;
+  base::ListValue managed_websites;
+  base::DictValue entry;
   entry.Set("origin", "https://example.com");
   managed_websites.Append(std::move(entry));
   profile_->GetPrefs()->Set(prefs::kManagedConfigurationPerOrigin,
                             base::Value(std::move(managed_websites)));
-  auto info = handler_.GetManagedWebsitesInfo(profile_.get());
+  auto info = handler_.GetManagedWebsitesInfo(profile_);
   EXPECT_EQ(info.size(), 1u);
   EXPECT_EQ(info.begin()->GetString(), "https://example.com");
 }
@@ -1785,7 +1817,7 @@ TEST_F(ManagementUIHandlerTests, ThreatReportingInfo) {
       .WillRepeatedly(ReturnRef(chrome_policies));
 
   // When no policies are set, nothing to report.
-  auto info = handler_.GetThreatProtectionInfo(profile_.get());
+  auto info = handler_.GetThreatProtectionInfo(profile_);
   EXPECT_TRUE(info.FindList("info")->empty());
   EXPECT_EQ(
       l10n_util::GetStringUTF16(IDS_MANAGEMENT_THREAT_PROTECTION_DESCRIPTION),
@@ -1809,7 +1841,7 @@ TEST_F(ManagementUIHandlerTests, ThreatReportingInfo) {
   profile_->GetPrefs()->SetInteger(
       enterprise_connectors::kEnterpriseRealTimeUrlCheckMode, 0);
 
-  info = handler_.GetThreatProtectionInfo(profile_.get());
+  info = handler_.GetThreatProtectionInfo(profile_);
   EXPECT_TRUE(info.FindList("info")->empty());
   EXPECT_EQ(
       l10n_util::GetStringUTF16(IDS_MANAGEMENT_THREAT_PROTECTION_DESCRIPTION),
@@ -1846,7 +1878,7 @@ TEST_F(ManagementUIHandlerTests, ThreatReportingInfo) {
       enterprise_connectors::kEnterpriseRealTimeUrlCheckScope,
       policy::POLICY_SCOPE_MACHINE);
 
-  info = handler_.GetThreatProtectionInfo(profile_.get());
+  info = handler_.GetThreatProtectionInfo(profile_);
   EXPECT_TRUE(info.FindList("info")->empty());
   EXPECT_EQ(
       l10n_util::GetStringUTF16(IDS_MANAGEMENT_THREAT_PROTECTION_DESCRIPTION),
@@ -1856,7 +1888,7 @@ TEST_F(ManagementUIHandlerTests, ThreatReportingInfo) {
   // token, report them.
   policy::SetDMTokenForTesting(policy::DMToken::CreateValidToken("fake-token"));
 
-  info = handler_.GetThreatProtectionInfo(profile_.get());
+  info = handler_.GetThreatProtectionInfo(profile_);
 #if BUILDFLAG(IS_CHROMEOS)
   const size_t expected_size = 8u;
 #else
@@ -1867,53 +1899,53 @@ TEST_F(ManagementUIHandlerTests, ThreatReportingInfo) {
       l10n_util::GetStringUTF16(IDS_MANAGEMENT_THREAT_PROTECTION_DESCRIPTION),
       base::UTF8ToUTF16(*info.FindString("description")));
 
-  base::Value::List expected_info;
+  base::ListValue expected_info;
   {
-    base::Value::Dict value;
+    base::DictValue value;
     value.Set("title", kManagementOnFileAttachedEvent);
     value.Set("permission", kManagementOnFileAttachedVisibleData);
     expected_info.Append(std::move(value));
   }
   {
-    base::Value::Dict value;
+    base::DictValue value;
     value.Set("title", kManagementOnFileDownloadedEvent);
     value.Set("permission", kManagementOnFileDownloadedVisibleData);
     expected_info.Append(std::move(value));
   }
   {
-    base::Value::Dict value;
+    base::DictValue value;
     value.Set("title", kManagementOnBulkDataEntryEvent);
     value.Set("permission", kManagementOnBulkDataEntryVisibleData);
     expected_info.Append(std::move(value));
   }
   {
-    base::Value::Dict value;
+    base::DictValue value;
     value.Set("title", kManagementOnPrintEvent);
     value.Set("permission", kManagementOnPrintVisibleData);
     expected_info.Append(std::move(value));
   }
 #if BUILDFLAG(IS_CHROMEOS)
   {
-    base::Value::Dict value;
+    base::DictValue value;
     value.Set("title", kManagementOnFileTransferEvent);
     value.Set("permission", kManagementOnFileTransferVisibleData);
     expected_info.Append(std::move(value));
   }
 #endif
   {
-    base::Value::Dict value;
+    base::DictValue value;
     value.Set("title", kManagementEnterpriseReportingEvent);
     value.Set("permission", kManagementEnterpriseReportingVisibleData);
     expected_info.Append(std::move(value));
   }
   {
-    base::Value::Dict value;
+    base::DictValue value;
     value.Set("title", kManagementOnPageVisitedEvent);
     value.Set("permission", kManagementOnPageVisitedVisibleData);
     expected_info.Append(std::move(value));
   }
   {
-    base::Value::Dict value;
+    base::DictValue value;
     value.Set("title", kManagementOnExtensionTelemetryEvent);
     value.Set("permission", kManagementOnExtensionTelemetryVisibleData);
     expected_info.Append(std::move(value));
@@ -1926,12 +1958,12 @@ TEST_F(ManagementUIHandlerTests, ThreatReportingInfo) {
 TEST_F(ManagementUIHandlerTests, GetFilesUploadToCloud) {
   ResetTestConfig();
   ASSERT_TRUE(SetUpProfileAndHandler());
-  EXPECT_TRUE(handler_.GetFilesUploadToCloudInfo(profile_.get()).empty());
+  EXPECT_TRUE(handler_.GetFilesUploadToCloudInfo(profile_).empty());
   profile_->GetTestingPrefService()->SetManagedPref(
       ash::prefs::kCaptureModePolicySavePath,
       std::make_unique<base::Value>(
           policy::local_user_files::kOneDrivePolicyVariableName));
 
-  EXPECT_FALSE(handler_.GetFilesUploadToCloudInfo(profile_.get()).empty());
+  EXPECT_FALSE(handler_.GetFilesUploadToCloudInfo(profile_).empty());
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)

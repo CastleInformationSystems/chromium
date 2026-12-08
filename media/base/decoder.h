@@ -26,9 +26,10 @@ enum class AudioDecoderType : int {
   kAudioToolbox = 7,     // AudioToolbox (macOS)
   kMediaFoundation = 8,  // MediaFoundationAudioDecoder
   kPassthroughDTS = 9,   // Passthrough DTS audio
+  kSymphonia = 10,       // Symphonia Rust-backed SymphoniaAudioDecoder.
 
   // Keep this at the end and equal to the last entry.
-  kMaxValue = kPassthroughDTS,
+  kMaxValue = kSymphonia,
 };
 
 // List of known VideoDecoder implementations; recorded to UKM, always add new
@@ -60,8 +61,8 @@ enum class VideoDecoderType : int {
   kMaxValue = kVideoToolbox
 };
 
-MEDIA_EXPORT std::string GetDecoderName(AudioDecoderType type);
-MEDIA_EXPORT std::string GetDecoderName(VideoDecoderType type);
+MEDIA_EXPORT const char* GetDecoderName(AudioDecoderType type);
+MEDIA_EXPORT const char* GetDecoderName(VideoDecoderType type);
 MEDIA_EXPORT std::ostream& operator<<(std::ostream& out, AudioDecoderType type);
 MEDIA_EXPORT std::ostream& operator<<(std::ostream& out, VideoDecoderType type);
 

@@ -8,7 +8,7 @@
 #include <set>
 #include <utility>
 
-#include "base/containers/contains.h"
+#include "base/notimplemented.h"
 #include "build/build_config.h"
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -238,7 +238,7 @@ class ExternalMojoBroker::ConnectorImpl : public mojom::ExternalConnector {
   void RegisterServiceInstance(
       const std::string& service_name,
       mojo::PendingRemote<mojom::ExternalService> service_remote) {
-    if (base::Contains(services_, service_name)) {
+    if (services_.contains(service_name)) {
       LOG(ERROR) << "Duplicate service " << service_name;
       return;
     }
@@ -427,7 +427,7 @@ ExternalMojoBroker::ExternalMojoBroker(const std::string& broker_path) {
 #if BUILDFLAG(IS_ANDROID)
   // Monolithic MediaShell can just access the service broker directly in the
   // same process, so there's no need to stand up a server.
-  if (!base::android::BundleUtils::IsBundle()) {
+  if (!base::android::BundleUtils::HasAnyInstalledSplits()) {
     return;
   }
   // On Android, use the abstract namespace to avoid filesystem access.

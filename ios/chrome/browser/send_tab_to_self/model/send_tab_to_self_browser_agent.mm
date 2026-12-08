@@ -11,7 +11,7 @@
 #import <vector>
 
 #import "base/check.h"
-#import "base/notreached.h"
+#import "base/notimplemented.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "components/infobars/core/infobar.h"
@@ -28,15 +28,12 @@
 #import "ios/chrome/browser/sync/model/send_tab_to_self_sync_service_factory.h"
 #import "ios/web/public/web_state.h"
 
-BROWSER_USER_DATA_KEY_IMPL(SendTabToSelfBrowserAgent)
-
 SendTabToSelfBrowserAgent::SendTabToSelfBrowserAgent(Browser* browser)
-    : browser_(browser),
+    : BrowserUserData(browser),
       model_(
           SendTabToSelfSyncServiceFactory::GetForProfile(browser_->GetProfile())
               ->GetSendTabToSelfModel()) {
   model_observation_.Observe(model_.get());
-  browser_observation_.Observe(browser_.get());
 }
 
 SendTabToSelfBrowserAgent::~SendTabToSelfBrowserAgent() = default;
@@ -122,16 +119,6 @@ void SendTabToSelfBrowserAgent::WebStateDestroyed(web::WebState* web_state) {
 
   web_state_observation_.Reset();
   pending_web_state_ = nullptr;
-}
-
-void SendTabToSelfBrowserAgent::BrowserDestroyed(Browser* browser) {
-  model_observation_.Reset();
-
-  web_state_list_observation_.Reset();
-
-  web_state_observation_.Reset();
-
-  browser_observation_.Reset();
 }
 
 void SendTabToSelfBrowserAgent::DisplayInfoBar(

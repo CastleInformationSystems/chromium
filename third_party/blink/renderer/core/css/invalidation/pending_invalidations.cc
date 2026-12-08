@@ -30,7 +30,7 @@ void PendingInvalidations::ScheduleInvalidationSetsForNode(
     // SetNeedsStyleRecalc(), so make sure we're set up to trace invalidations
     // if necessary.
     InvalidationSetToSelectorMap::StartOrStopTrackingIfNeeded(
-        node.GetDocument().GetStyleEngine());
+        node.GetTreeScope(), node.GetDocument().GetStyleEngine());
 
     for (auto& invalidation_set : invalidation_lists.descendants) {
       if (invalidation_set->InvalidatesNth()) {
@@ -141,6 +141,7 @@ void PendingInvalidations::ScheduleSiblingInvalidationsAsDescendants(
   // SetNeedsStyleRecalc(), so make sure we're set up to trace invalidations
   // if necessary.
   InvalidationSetToSelectorMap::StartOrStopTrackingIfNeeded(
+      scheduling_parent.GetTreeScope(),
       scheduling_parent.GetDocument().GetStyleEngine());
 
   for (auto& invalidation_set : invalidation_lists.siblings) {
@@ -185,11 +186,11 @@ void PendingInvalidations::RescheduleSiblingInvalidationsAsDescendants(
   auto pending_invalidations_iterator =
       pending_invalidation_map_.find(&element);
   if (pending_invalidations_iterator == pending_invalidation_map_.end() ||
-      pending_invalidations_iterator->value.Siblings().empty()) {
+      pending_invalidations_iterator->value->Siblings().empty()) {
     return;
   }
   NodeInvalidationSets& pending_invalidations =
-      pending_invalidations_iterator->value;
+      *pending_invalidations_iterator->value;
 
   InvalidationLists invalidation_lists;
   for (const auto& invalidation_set : pending_invalidations.Siblings()) {
@@ -213,11 +214,12 @@ NodeInvalidationSets& PendingInvalidations::EnsurePendingInvalidations(
     ContainerNode& node) {
   auto it = pending_invalidation_map_.find(&node);
   if (it != pending_invalidation_map_.end()) {
-    return it->value;
+    return *it->value;
   }
   PendingInvalidationMap::AddResult add_result =
-      pending_invalidation_map_.insert(&node, NodeInvalidationSets());
-  return add_result.stored_value->value;
+      pending_invalidation_map_.insert(
+          &node, std::make_unique<NodeInvalidationSets>());
+  return *add_result.stored_value->value;
 }
 
 }  // namespace blink

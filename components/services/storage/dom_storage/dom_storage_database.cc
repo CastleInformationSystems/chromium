@@ -2,115 +2,59 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "components/services/storage/dom_storage/dom_storage_database.h"
 
-#include <algorithm>
-#include <utility>
-
 #include "base/debug/leak_annotations.h"
-#include "base/memory/ptr_util.h"
-#include "base/no_destructor.h"
-#include "base/strings/utf_string_conversions.h"
-#include "base/task/sequenced_task_runner.h"
-#include "base/task/task_traits.h"
-#include "base/trace_event/memory_allocator_dump.h"
-#include "base/trace_event/memory_dump_manager.h"
-#include "base/trace_event/process_memory_dump.h"
-#include "components/services/storage/filesystem_proxy_factory.h"
-#include "third_party/leveldatabase/leveldb_chrome.h"
-#include "third_party/leveldatabase/src/include/leveldb/write_batch.h"
+#include "base/feature_list.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
+#include "base/task/thread_pool.h"
+#include "base/types/expected_macros.h"
+#include "components/services/storage/dom_storage/dom_storage_constants.h"
+#include "components/services/storage/dom_storage/features.h"
+#include "components/services/storage/dom_storage/leveldb/dom_storage_database_leveldb.h"
+#include "components/services/storage/dom_storage/leveldb/local_storage_leveldb.h"
+#include "components/services/storage/dom_storage/leveldb/session_storage_leveldb.h"
+#include "components/services/storage/dom_storage/sqlite/local_storage_sqlite.h"
+#include "components/services/storage/dom_storage/sqlite/session_storage_sqlite.h"
+#include "components/services/storage/dom_storage/sqlite/sqlite_database_utils.h"
+#include "components/services/storage/public/cpp/constants.h"
 
 namespace storage {
-
 namespace {
 
-// IOError message returned whenever a call is made on a DomStorageDatabase
-// which has been invalidated (e.g. by a failed |RewriteDB()| operation).
-const char kInvalidDatabaseMessage[] = "DomStorageDatabase no longer valid.";
-
-class DomStorageDatabaseEnv : public leveldb_env::ChromiumEnv {
- public:
-  DomStorageDatabaseEnv() : ChromiumEnv(CreateFilesystemProxy()) {}
-
-  DomStorageDatabaseEnv(const DomStorageDatabaseEnv&) = delete;
-  DomStorageDatabaseEnv& operator=(const DomStorageDatabaseEnv&) = delete;
-};
-
-std::string MakeFullPersistentDBName(const base::FilePath& directory,
-                                     const std::string& db_name) {
-  // ChromiumEnv treats DB name strings as UTF-8 file paths.
-  return directory.Append(base::FilePath::FromUTF8Unsafe(db_name))
-      .AsUTF8Unsafe();
-}
-
-// Used for disk DBs.
-leveldb_env::Options MakeOptions() {
-  leveldb_env::Options options;
-  options.create_if_missing = true;
-  options.max_open_files = 0;  // use minimum
-  // Default write_buffer_size is 4 MB but that might leave a 3.999
-  // memory allocation in RAM from a log file recovery.
-  options.write_buffer_size = 64 * 1024;
-
-  // We disable caching because all reads are one-offs such as in
-  // `LocalStorageImpl::OnDatabaseOpened()`, or they are bulk scans (as in
-  // `ForEachWithPrefix`). In the case of bulk scans, they're either for
-  // deletion (where caching doesn't make sense) or a mass-read, which we cache
-  // in memory.
-  options.block_cache = leveldb_chrome::GetSharedInMemoryBlockCache();
-
-  static base::NoDestructor<DomStorageDatabaseEnv> env;
-  options.env = env.get();
-  return options;
-}
-
-std::unique_ptr<leveldb::DB> TryOpenDB(
-    const leveldb_env::Options& options,
-    const std::string& name,
-    scoped_refptr<base::SequencedTaskRunner> callback_task_runner,
-    DomStorageDatabase::StatusCallback callback) {
-  std::unique_ptr<leveldb::DB> db;
-  leveldb::Status status = leveldb_env::OpenDB(options, name, &db);
-  callback_task_runner->PostTask(FROM_HERE,
-                                 base::BindOnce(std::move(callback), status));
-  return db;
-}
-
-leveldb::Slice MakeSlice(base::span<const uint8_t> data) {
-  if (data.empty())
-    return leveldb::Slice();
-  return leveldb::Slice(reinterpret_cast<const char*>(data.data()),
-                        data.size());
-}
-
-DomStorageDatabase::KeyValuePair MakeKeyValuePair(const leveldb::Slice& key,
-                                                  const leveldb::Slice& value) {
-  base::span key_span(key);
-  base::span value_span(value);
-  return DomStorageDatabase::KeyValuePair(
-      DomStorageDatabase::Key(key_span.begin(), key_span.end()),
-      DomStorageDatabase::Value(value_span.begin(), value_span.end()));
-}
-
-template <typename Func>
-DomStorageDatabase::Status ForEachWithPrefix(leveldb::DB* db,
-                                             DomStorageDatabase::KeyView prefix,
-                                             Func function) {
-  std::unique_ptr<leveldb::Iterator> iter(
-      db->NewIterator(leveldb::ReadOptions()));
-  const leveldb::Slice prefix_slice(MakeSlice(prefix));
-  iter->Seek(prefix_slice);
-  for (; iter->Valid(); iter->Next()) {
-    if (!iter->key().starts_with(prefix_slice))
-      break;
-    function(iter->key(), iter->value());
+// Returns true if the SQLite backend should be used for DOMStorage.
+// `kDomStorageSqlite` enables SQLite for both in-memory and on-disk databases.
+// `kDomStorageSqliteInMemory` enables SQLite only for in-memory databases.
+bool ShouldUseSqliteBackend(bool is_in_memory) {
+  if (base::FeatureList::IsEnabled(kDomStorageSqlite)) {
+    return true;
   }
-  return iter->status();
+  if (is_in_memory) {
+    return base::FeatureList::IsEnabled(kDomStorageSqliteInMemory);
+  }
+  return false;
+}
+
+// Constructs an absolute path to the session storage database using
+// `storage_partition_dir`.  For LevelDB, the path is a directory:
+//
+// `storage_partition_dir`/Session Storage
+//
+// When the `kDomStorageSqlite` feature flag is enabled, the path is a file:
+//
+// `storage_partition_dir`/SessionStorage
+base::FilePath GetSessionStorageDatabasePath(
+    const base::FilePath& storage_partition_dir) {
+  CHECK(!storage_partition_dir.empty());
+  CHECK(storage_partition_dir.IsAbsolute());
+
+  if (base::FeatureList::IsEnabled(kDomStorageSqlite)) {
+    return storage_partition_dir.AppendASCII("SessionStorage");
+  }
+  return storage_partition_dir.AppendASCII("Session Storage");
 }
 
 }  // namespace
@@ -137,241 +81,277 @@ bool DomStorageDatabase::KeyValuePair::operator==(
   return std::tie(key, value) == std::tie(rhs.key, rhs.value);
 }
 
-DomStorageDatabase::DomStorageDatabase(
-    PassKey,
-    const base::FilePath& directory,
-    const std::string& name,
-    const std::optional<base::trace_event::MemoryAllocatorDumpGuid>&
-        memory_dump_id,
-    scoped_refptr<base::SequencedTaskRunner> callback_task_runner,
-    StatusCallback callback)
-    : name_(MakeFullPersistentDBName(directory, name)),
-      options_(MakeOptions()),
-      memory_dump_id_(memory_dump_id) {
-  Init(std::move(callback_task_runner), std::move(callback));
+DomStorageDatabase::MapLocator::MapLocator(blink::StorageKey storage_key)
+    : storage_key_(storage_key) {}
+
+DomStorageDatabase::MapLocator::MapLocator(blink::StorageKey storage_key,
+                                           int64_t map_id)
+    : storage_key_(storage_key), map_id_(map_id) {}
+
+DomStorageDatabase::MapLocator::MapLocator(std::string session_id,
+                                           blink::StorageKey storage_key)
+    : storage_key_(storage_key) {
+  session_ids_.push_back(std::move(session_id));
 }
 
-DomStorageDatabase::DomStorageDatabase(
-    PassKey,
-    const std::string& tracking_name,
-    const std::optional<base::trace_event::MemoryAllocatorDumpGuid>&
-        memory_dump_id,
-    scoped_refptr<base::SequencedTaskRunner> callback_task_runner,
-    StatusCallback callback)
-    : env_(leveldb_chrome::NewMemEnv(tracking_name)),
-      memory_dump_id_(memory_dump_id) {
-  options_.env = env_.get();
-  Init(std::move(callback_task_runner), std::move(callback));
+DomStorageDatabase::MapLocator::MapLocator(std::string session_id,
+                                           blink::StorageKey storage_key,
+                                           int64_t map_id)
+    : storage_key_(storage_key), map_id_(map_id) {
+  session_ids_.push_back(std::move(session_id));
 }
 
-void DomStorageDatabase::Init(
-    scoped_refptr<base::SequencedTaskRunner> callback_task_runner,
-    StatusCallback callback) {
-  db_ = TryOpenDB(options_, name_, std::move(callback_task_runner),
-                  std::move(callback));
-  base::trace_event::MemoryDumpManager::GetInstance()
-      ->RegisterDumpProviderWithSequencedTaskRunner(
-          this, "MojoLevelDB", base::SequencedTaskRunner::GetCurrentDefault(),
-          MemoryDumpProvider::Options());
+DomStorageDatabase::MapLocator::~MapLocator() = default;
+
+DomStorageDatabase::MapLocator::MapLocator(MapLocator&&) = default;
+
+DomStorageDatabase::MapLocator& DomStorageDatabase::MapLocator::operator=(
+    MapLocator&&) = default;
+
+const blink::StorageKey& DomStorageDatabase::MapLocator::storage_key() const {
+  return storage_key_;
 }
 
-template <typename... Args>
-void DomStorageDatabase::CreateSequenceBoundDomStorageDatabase(
-    scoped_refptr<base::SequencedTaskRunner> blocking_task_runner,
-    DomStorageDatabase::OpenCallback callback,
-    Args&&... args) {
-  auto database = std::make_unique<base::SequenceBound<DomStorageDatabase>>();
-
-  // Subtle: We bind `database` as an unmanaged pointer during the async opening
-  // operation so that it leaks in case the bound callback below never gets a
-  // chance to run (because scheduler shutdown happens first).
-  //
-  // This is because the callback below is posted to
-  // SequencedTaskRunner::GetCurrentDefault(), which may not itself be
-  // shutdown-blocking; so if shutdown completes before the task runs, the
-  // callback below is destroyed along with any of its owned arguments.
-  // Meanwhile, SequenceBound destruction posts a task to its bound TaskRunner,
-  // which in this case is one which runs shutdown-blocking tasks.
-  //
-  // The net result of all of this is that if the SequenceBound were an owned
-  // argument, it might attempt to post a shutdown-blocking task after shutdown
-  // has completed, which is not allowed and will DCHECK. Leaving the object
-  // temporarily unmanaged during this window of potential failure avoids such a
-  // DCHECK, and if shutdown does not happen during that window, the object's
-  // ownership will finally be left to the caller's discretion.
-  //
-  // See https://crbug.com/1174179.
-  auto* database_ptr = database.release();
-  ANNOTATE_LEAKING_OBJECT_PTR(database_ptr);
-  *database_ptr = base::SequenceBound<DomStorageDatabase>(
-      blocking_task_runner, PassKey(), args...,
-      base::SequencedTaskRunner::GetCurrentDefault(),
-      base::BindOnce(
-          [](base::SequenceBound<DomStorageDatabase>* database_ptr,
-             DomStorageDatabase::OpenCallback callback,
-             leveldb::Status status) {
-            auto database = base::WrapUnique(database_ptr);
-            if (status.ok())
-              std::move(callback).Run(std::move(*database), status);
-            else
-              std::move(callback).Run({}, status);
-          },
-          database_ptr, std::move(callback)));
+const std::vector<std::string>& DomStorageDatabase::MapLocator::session_ids()
+    const {
+  return session_ids_;
 }
 
-DomStorageDatabase::~DomStorageDatabase() {
-  base::trace_event::MemoryDumpManager::GetInstance()->UnregisterDumpProvider(
-      this);
-  if (destruction_callback_)
-    std::move(destruction_callback_).Run();
+std::optional<int64_t> DomStorageDatabase::MapLocator::map_id() const {
+  return map_id_;
 }
 
-// static
-void DomStorageDatabase::OpenDirectory(
-    const base::FilePath& directory,
-    const std::string& name,
-    const std::optional<base::trace_event::MemoryAllocatorDumpGuid>&
-        memory_dump_id,
-    scoped_refptr<base::SequencedTaskRunner> blocking_task_runner,
-    OpenCallback callback) {
-  DCHECK(directory.IsAbsolute());
-  CreateSequenceBoundDomStorageDatabase(std::move(blocking_task_runner),
-                                        std::move(callback), directory, name,
-                                        memory_dump_id);
+void DomStorageDatabase::MapLocator::AddSession(std::string session_id) {
+  session_ids_.push_back(std::move(session_id));
 }
 
-// static
-void DomStorageDatabase::OpenInMemory(
-    const std::string& name,
-    const std::optional<base::trace_event::MemoryAllocatorDumpGuid>&
-        memory_dump_id,
-    scoped_refptr<base::SequencedTaskRunner> blocking_task_runner,
-    OpenCallback callback) {
-  CreateSequenceBoundDomStorageDatabase(std::move(blocking_task_runner),
-                                        std::move(callback), name,
-                                        memory_dump_id);
+void DomStorageDatabase::MapLocator::RemoveSession(
+    const std::string& session_id) {
+  std::erase(session_ids_, session_id);
+}
+
+DomStorageDatabase::MapLocator DomStorageDatabase::MapLocator::Clone() const {
+  MapLocator clone;
+  clone.session_ids_ = session_ids_;
+  clone.storage_key_ = storage_key_;
+  clone.map_id_ = map_id_;
+  return clone;
+}
+
+std::string DomStorageDatabase::MapLocator::ToDebugString() const {
+  std::string sessions = base::JoinString(session_ids_, /*separator=*/":");
+  std::string map_id = map_id_ ? base::NumberToString(*map_id_) : "null";
+
+  return base::StringPrintf("sessions_ids:%s, storage_key:%s, map_id:%s",
+                            sessions, storage_key_.GetDebugString(), map_id);
+}
+
+DomStorageDatabase::MapLocator::MapLocator() = default;
+
+DomStorageDatabase::SharedMapLocator::SharedMapLocator(MapLocator source)
+    : MapLocator(std::move(source)) {}
+
+DomStorageDatabase::SharedMapLocator::~SharedMapLocator() = default;
+
+DomStorageDatabase::Metadata::Metadata() = default;
+
+DomStorageDatabase::Metadata::Metadata(
+    std::vector<MapMetadata> source_map_metadata)
+    : map_metadata(std::move(source_map_metadata)) {}
+
+DomStorageDatabase::Metadata::~Metadata() = default;
+
+DomStorageDatabase::Metadata::Metadata(Metadata&&) = default;
+
+DomStorageDatabase::Metadata& DomStorageDatabase::Metadata::operator=(
+    Metadata&&) = default;
+
+DomStorageDatabase::MapBatchUpdate::MapBatchUpdate(MapLocator map_to_update)
+    : map_locator{std::move(map_to_update)} {}
+
+DomStorageDatabase::MapBatchUpdate::~MapBatchUpdate() = default;
+
+DomStorageDatabase::MapBatchUpdate::MapBatchUpdate(MapBatchUpdate&&) = default;
+
+DomStorageDatabase::MapBatchUpdate&
+DomStorageDatabase::MapBatchUpdate::operator=(MapBatchUpdate&&) = default;
+
+base::FilePath DomStorageDatabase::GetPath(
+    StorageType storage_type,
+    const base::FilePath& storage_partition_dir) {
+  switch (storage_type) {
+    case StorageType::kLocalStorage:
+      return GetLocalStorageDatabasePath(storage_partition_dir);
+    case StorageType::kSessionStorage:
+      return GetSessionStorageDatabasePath(storage_partition_dir);
+  }
+  NOTREACHED();
 }
 
 // static
-void DomStorageDatabase::Destroy(
-    const base::FilePath& directory,
-    const std::string& name,
-    scoped_refptr<base::SequencedTaskRunner> blocking_task_runner,
-    StatusCallback callback) {
-  blocking_task_runner->PostTask(
-      FROM_HERE,
-      base::BindOnce(
-          [](const std::string& db_name,
-             scoped_refptr<base::SequencedTaskRunner> callback_task_runner,
-             StatusCallback callback) {
-            callback_task_runner->PostTask(
-                FROM_HERE,
-                base::BindOnce(std::move(callback),
-                               leveldb::DestroyDB(db_name, MakeOptions())));
-          },
-          MakeFullPersistentDBName(directory, name),
-          base::SequencedTaskRunner::GetCurrentDefault(), std::move(callback)));
+base::SequenceBound<DomStorageDatabase> DomStorageDatabaseFactory::Create(
+    StorageType storage_type,
+    bool is_in_memory,
+    scoped_refptr<base::SequencedTaskRunner> blocking_task_runner) {
+  switch (storage_type) {
+    case StorageType::kLocalStorage: {
+      if (ShouldUseSqliteBackend(is_in_memory)) {
+        return base::SequenceBound<LocalStorageSqlite>(
+            std::move(blocking_task_runner), PassKey());
+      }
+      return base::SequenceBound<LocalStorageLevelDB>(
+          std::move(blocking_task_runner), PassKey());
+    }
+    case StorageType::kSessionStorage: {
+      if (ShouldUseSqliteBackend(is_in_memory)) {
+        return base::SequenceBound<SessionStorageSqlite>(
+            std::move(blocking_task_runner), PassKey());
+      }
+      return base::SequenceBound<SessionStorageLevelDB>(
+          std::move(blocking_task_runner), PassKey());
+    }
+  }
+  NOTREACHED();
 }
 
-DomStorageDatabase::Status DomStorageDatabase::Get(KeyView key,
-                                                   Value* out_value) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!db_)
-    return Status::IOError(kInvalidDatabaseMessage);
-  std::string value;
-  Status status = db_->Get(leveldb::ReadOptions(), MakeSlice(key), &value);
-  *out_value = Value(value.begin(), value.end());
-  return status;
+// static
+void DomStorageDatabaseFactory::Destroy(const base::FilePath& database_path,
+                                        StatusCallback callback) {
+  CHECK(!database_path.empty());
+  CHECK(database_path.IsAbsolute());
+
+  scoped_refptr<base::SequencedTaskRunner> blocking_task_runner =
+      GetTaskRunnerForDb(database_path);
+
+  base::OnceCallback<DbStatus()> destroy_database_callback;
+  if (base::FeatureList::IsEnabled(kDomStorageSqlite)) {
+    destroy_database_callback =
+        base::BindOnce(&sqlite::DestroyDatabase, database_path);
+  } else {
+    destroy_database_callback =
+        base::BindOnce(&DomStorageDatabaseLevelDB::Destroy, database_path);
+  }
+  blocking_task_runner->PostTaskAndReplyWithResult(
+      FROM_HERE, std::move(destroy_database_callback), std::move(callback));
 }
 
-DomStorageDatabase::Status DomStorageDatabase::Put(KeyView key,
-                                                   ValueView value) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!db_)
-    return Status::IOError(kInvalidDatabaseMessage);
-  return db_->Put(leveldb::WriteOptions(), MakeSlice(key), MakeSlice(value));
+base::PassKey<DomStorageDatabaseFactory>
+DomStorageDatabaseFactory::CreatePassKeyForTesting() {
+  return base::PassKey<DomStorageDatabaseFactory>();
 }
 
-DomStorageDatabase::Status DomStorageDatabase::GetPrefixed(
-    KeyView prefix,
-    std::vector<KeyValuePair>* entries) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!db_)
-    return Status::IOError(kInvalidDatabaseMessage);
-  return ForEachWithPrefix(
-      db_.get(), prefix,
-      [&](const leveldb::Slice& key, const leveldb::Slice& value) {
-        entries->push_back(MakeKeyValuePair(key, value));
-      });
+scoped_refptr<base::SequencedTaskRunner> GetTaskRunnerForDb(
+    const base::FilePath& database_path) {
+  if (database_path.empty()) {
+    // For the in-memory case, blocking shutdown is only important to avoid
+    // leaking the SequenceBound on shutdown (and triggering ASAN failures).
+    return base::ThreadPool::CreateSequencedTaskRunner(
+        {base::WithBaseSyncPrimitives(),
+         base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
+  }
+
+  //  This will always return the same task runner for a given `database_path`.
+  return base::ThreadPool::CreateSequencedTaskRunnerForResource(
+      {base::MayBlock(), base::WithBaseSyncPrimitives(),
+       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+      database_path);
 }
 
-DomStorageDatabase::Status DomStorageDatabase::DeletePrefixed(
-    KeyView prefix,
-    leveldb::WriteBatch* batch) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!db_)
-    return Status::IOError(kInvalidDatabaseMessage);
-  Status status = ForEachWithPrefix(
-      db_.get(), prefix,
-      [&](const leveldb::Slice& key, const leveldb::Slice& value) {
-        batch->Delete(key);
-      });
-  return status;
+DbStatus PurgeOrigins(DomStorageDatabase& database,
+                      std::set<url::Origin> origins) {
+  ASSIGN_OR_RETURN(DomStorageDatabase::Metadata all_metadata,
+                   database.ReadAllMetadata());
+
+  std::vector<blink::StorageKey> metadata_to_delete;
+  std::vector<DomStorageDatabase::MapLocator> maps_to_delete;
+
+  for (const DomStorageDatabase::MapMetadata& metadata :
+       all_metadata.map_metadata) {
+    // Ideally we would be recording last_accessed instead, but there is no
+    // historical data on that. Instead, we will use last_modified as a sanity
+    // check against other data as we try to understand how many 'old' storage
+    // buckets are still in use. This is split into two buckets for greater
+    // resolution on near and far term ages.
+    if (metadata.last_modified && *metadata.last_modified < base::Time::Now()) {
+      const int days_since_last_modified =
+          (base::Time::Now() - *metadata.last_modified).InDays();
+      base::UmaHistogramCustomCounts("LocalStorage.DaysSinceLastModified",
+                                     days_since_last_modified, 1,
+                                     kLocalStorageStaleBucketCutoffInDays, 100);
+    }
+
+    const blink::StorageKey& storage_key = metadata.map_locator.storage_key();
+
+    for (const url::Origin& origin : origins) {
+      if (storage_key.origin() == origin ||
+          (storage_key.IsThirdPartyContext() &&
+           storage_key.top_level_site().IsSameSiteWith(origin))) {
+        metadata_to_delete.push_back(storage_key);
+        maps_to_delete.emplace_back(storage_key);
+        break;
+      }
+    }
+  }
+  return database.DeleteStorageKeysFromSession(/*session_id=*/std::string(),
+                                               std::move(metadata_to_delete),
+                                               std::move(maps_to_delete));
 }
 
-DomStorageDatabase::Status DomStorageDatabase::CopyPrefixed(
-    KeyView prefix,
-    KeyView new_prefix,
-    leveldb::WriteBatch* batch) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!db_)
-    return Status::IOError(kInvalidDatabaseMessage);
-  Key new_key(new_prefix.begin(), new_prefix.end());
-  Status status = ForEachWithPrefix(
-      db_.get(), prefix,
-      [&](const leveldb::Slice& key, const leveldb::Slice& value) {
-        DCHECK_GE(key.size(), prefix.size());  // By definition.
-        size_t suffix_length = key.size() - prefix.size();
-        new_key.resize(new_prefix.size() + suffix_length);
-        std::copy(key.data() + prefix.size(), key.data() + key.size(),
-                  new_key.begin() + new_prefix.size());
-        batch->Put(MakeSlice(new_key), value);
-      });
-  return status;
-}
+DbStatus MigrateDatabase(DomStorageDatabase& source,
+                         DomStorageDatabase& destination) {
+  ASSIGN_OR_RETURN(DomStorageDatabase::Metadata source_metadata,
+                   source.ReadAllMetadata());
 
-DomStorageDatabase::Status DomStorageDatabase::Commit(
-    leveldb::WriteBatch* batch) const {
-  if (!db_)
-    return Status::IOError(kInvalidDatabaseMessage);
-  if (fail_commits_for_testing_)
-    return Status::IOError("Simulated I/O Error");
-  return db_->Write(leveldb::WriteOptions(), batch);
-}
+  // Migrate the `next_map_id` metadata.
+  if (source_metadata.next_map_id) {
+    DomStorageDatabase::Metadata map_id_metadata;
+    map_id_metadata.next_map_id = source_metadata.next_map_id;
+    destination.PutMetadata(std::move(map_id_metadata));
+  }
 
-DomStorageDatabase::Status DomStorageDatabase::RewriteDB() {
-  if (!db_)
-    return Status::IOError(kInvalidDatabaseMessage);
-  Status status = leveldb_env::RewriteDB(options_, name_, &db_);
-  if (!status.ok())
-    db_.reset();
-  return status;
-}
+  // Migrate each map in `source_metadata`.
+  for (DomStorageDatabase::MapMetadata& source_map :
+       source_metadata.map_metadata) {
+    // Migrate the map's key/value pairs by reading all entries from
+    // `source_map`.
+    ASSIGN_OR_RETURN((std::map<DomStorageDatabase::Key,
+                               DomStorageDatabase::Value> map_entries),
+                     source.ReadMapKeyValues(source_map.map_locator.Clone()));
 
-bool DomStorageDatabase::OnMemoryDump(
-    const base::trace_event::MemoryDumpArgs& args,
-    base::trace_event::ProcessMemoryDump* pmd) {
-  auto* dump = leveldb_env::DBTracker::GetOrCreateAllocatorDump(pmd, db_.get());
-  if (!dump)
-    return true;
-  auto* global_dump = pmd->CreateSharedGlobalAllocatorDump(*memory_dump_id_);
-  pmd->AddOwnershipEdge(global_dump->guid(), dump->guid());
-  // Add size to global dump to propagate the size of the database to the
-  // client's dump.
-  global_dump->AddScalar(base::trace_event::MemoryAllocatorDump::kNameSize,
-                         base::trace_event::MemoryAllocatorDump::kUnitsBytes,
-                         dump->GetSizeInternal());
-  return true;
+    // Then create a batch update to add all key/value pairs to `destination`.
+    DomStorageDatabase::MapBatchUpdate update(source_map.map_locator.Clone());
+    for (auto& [key, value] : map_entries) {
+      update.entries_to_add.emplace_back(std::move(key), std::move(value));
+    }
+
+    // Migrate the map's usage metadata as  part of the batch update.
+    bool has_access_metadata = source_map.last_accessed.has_value();
+    bool has_write_metadata = source_map.last_modified && source_map.total_size;
+    if (has_access_metadata || has_write_metadata) {
+      DomStorageDatabase::MapBatchUpdate::Usage usage;
+      if (has_access_metadata) {
+        usage.SetLastAccessed(*source_map.last_accessed);
+      }
+      if (has_write_metadata) {
+        usage.SetLastModifiedAndTotalSize(*source_map.last_modified,
+                                          *source_map.total_size);
+      }
+      update.map_usage = std::move(usage);
+    } else {
+      // When no usage metadata exists, write the metadata separately to
+      // associate this map's session IDs and storage key with its map ID.
+      DomStorageDatabase::Metadata metadata_to_write;
+      metadata_to_write.map_metadata.push_back(std::move(source_map));
+      DB_RETURN_IF_ERROR(destination.PutMetadata(std::move(metadata_to_write)));
+    }
+
+    // Commit the batch update for `destination`, containing the key/value pairs
+    // and optional usage metadata.
+    std::vector<DomStorageDatabase::MapBatchUpdate> updates;
+    updates.push_back(std::move(update));
+    DB_RETURN_IF_ERROR(destination.UpdateMaps(std::move(updates)));
+  }
+  return DbStatus::OK();
 }
 
 }  // namespace storage

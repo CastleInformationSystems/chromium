@@ -4,15 +4,18 @@
 
 package org.chromium.chrome.browser.compositor.layouts;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+
 import android.content.Context;
 import android.view.ViewGroup;
 
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.compositor.layouts.phone.NewTabAnimationLayout;
-import org.chromium.chrome.browser.compositor.layouts.phone.SimpleAnimationLayout;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.hub.HubLayoutDependencyHolder;
 import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.tab.Tab;
@@ -22,17 +25,24 @@ import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
 import org.chromium.chrome.browser.toolbar.ControlContainer;
+import org.chromium.chrome.browser.toolbar.ToolbarManager;
+import org.chromium.chrome.browser.ui.edge_to_edge.TopInsetProvider;
 import org.chromium.ui.resources.dynamics.DynamicResourceLoader;
+
+import java.util.function.Supplier;
 
 /**
  * {@link LayoutManagerChromePhone} is the specialization of {@link LayoutManagerChrome} for the
  * phone.
  */
+@NullMarked
 public class LayoutManagerChromePhone extends LayoutManagerChrome {
-    // TODO(crbug.com/40282469): Rename SimpleAnimationLayout to NewTabAnimationLayout once it is
-    // rolled out.
-    private final ObservableSupplier<CompositorViewHolder> mCompositorViewHolderSupplier;
-    private Layout mSimpleAnimationLayout;
+    private final Supplier<@Nullable CompositorViewHolder> mCompositorViewHolderSupplier;
+    private final TopInsetProvider mTopInsetProvider;
+    private final NonNullObservableSupplier<Boolean> mScrimVisibilitySupplier;
+    private final ToolbarManager mToolbarManager;
+    private final ViewGroup mContentView;
+    private Layout mNewTabAnimationLayout;
 
     /**
      * Creates an instance of a {@link LayoutManagerChromePhone}.
@@ -46,17 +56,25 @@ public class LayoutManagerChromePhone extends LayoutManagerChrome {
      * @param tabContentManagerSupplier Supplier of the {@link TabContentManager} instance.
      * @param topUiThemeColorProvider {@link ThemeColorProvider} for top UI.
      * @param hubLayoutDependencyHolder The dependency holder for creating {@link HubLayout}.
-     * @param compositorViewHolderSupplier Supplier to the {@link CompositorViewHolder} instance.
+     * @param compositorViewHolderSupplier Supplier of the {@link CompositorViewHolder} instance.
+     * @param contentView The base content view.
+     * @param toolbarManager The {@link ToolbarManager} instance.
+     * @param scrimVisibilitySupplier Supplier for the Scrim visibility.
+     * @param topInsetProvider The {@link TopInsetProvider} instance.
      */
     public LayoutManagerChromePhone(
             LayoutManagerHost host,
             ViewGroup contentContainer,
             Supplier<TabSwitcher> tabSwitcherSupplier,
             Supplier<TabModelSelector> tabModelSelectorSupplier,
-            ObservableSupplier<TabContentManager> tabContentManagerSupplier,
+            MonotonicObservableSupplier<TabContentManager> tabContentManagerSupplier,
             Supplier<TopUiThemeColorProvider> topUiThemeColorProvider,
             HubLayoutDependencyHolder hubLayoutDependencyHolder,
-            ObservableSupplier<CompositorViewHolder> compositorViewHolderSupplier) {
+            Supplier<@Nullable CompositorViewHolder> compositorViewHolderSupplier,
+            ViewGroup contentView,
+            ToolbarManager toolbarManager,
+            NonNullObservableSupplier<Boolean> scrimVisibilitySupplier,
+            TopInsetProvider topInsetProvider) {
         super(
                 host,
                 contentContainer,
@@ -66,39 +84,43 @@ public class LayoutManagerChromePhone extends LayoutManagerChrome {
                 topUiThemeColorProvider,
                 hubLayoutDependencyHolder);
         mCompositorViewHolderSupplier = compositorViewHolderSupplier;
+        mContentView = contentView;
+        mToolbarManager = toolbarManager;
+        mScrimVisibilitySupplier = scrimVisibilitySupplier;
+        mTopInsetProvider = topInsetProvider;
     }
 
     @Override
     public void destroy() {
         super.destroy();
-        mSimpleAnimationLayout.destroy();
+        mNewTabAnimationLayout.destroy();
     }
 
     @Override
+    @Initializer
     public void init(
             TabModelSelector selector,
             TabCreatorManager creator,
-            ControlContainer controlContainer,
+            @Nullable ControlContainer controlContainer,
             DynamicResourceLoader dynamicResourceLoader,
             TopUiThemeColorProvider topUiColorProvider,
-            ObservableSupplier<Integer> bottomControlsOffsetSupplier) {
+            NonNullObservableSupplier<Integer> bottomControlsOffsetSupplier) {
         Context context = mHost.getContext();
         LayoutRenderHost renderHost = mHost.getLayoutRenderHost();
 
-        if (ChromeFeatureList.sShowNewTabAnimations.isEnabled()) {
-            // TODO(crbug.com/40282469): Change from getContentContainer() as it is z-indexed behind
-            // the NTP.
-            mSimpleAnimationLayout =
-                    new NewTabAnimationLayout(
-                            context,
-                            this,
-                            renderHost,
-                            getContentContainer(),
-                            mCompositorViewHolderSupplier);
-        } else {
-            mSimpleAnimationLayout =
-                    new SimpleAnimationLayout(context, this, renderHost, getContentContainer());
-        }
+        mNewTabAnimationLayout =
+                new NewTabAnimationLayout(
+                        context,
+                        this,
+                        renderHost,
+                        this,
+                        getContentContainer(),
+                        assertNonNull(mCompositorViewHolderSupplier.get()),
+                        mContentView,
+                        mToolbarManager,
+                        getBrowserControlsManager(),
+                        mScrimVisibilitySupplier,
+                        mTopInsetProvider);
 
         super.init(
                 selector,
@@ -111,14 +133,14 @@ public class LayoutManagerChromePhone extends LayoutManagerChrome {
         // Initialize Layouts
         TabContentManager tabContentManager = mTabContentManagerSupplier.get();
         assert tabContentManager != null;
-        mSimpleAnimationLayout.setTabModelSelector(selector);
-        mSimpleAnimationLayout.setTabContentManager(tabContentManager);
+        mNewTabAnimationLayout.setTabModelSelector(selector);
+        mNewTabAnimationLayout.setTabContentManager(tabContentManager);
     }
 
     @Override
     protected Layout getLayoutForType(int layoutType) {
         if (layoutType == LayoutType.SIMPLE_ANIMATION) {
-            return mSimpleAnimationLayout;
+            return mNewTabAnimationLayout;
         }
         return super.getLayoutForType(layoutType);
     }
@@ -131,7 +153,6 @@ public class LayoutManagerChromePhone extends LayoutManagerChrome {
             // overview mode when the animation is finished.
             if (getActiveLayoutType() == LayoutType.SIMPLE_ANIMATION) {
                 setNextLayout(getLayoutForType(LayoutType.TAB_SWITCHER), true);
-                getActiveLayout().onTabClosed(time(), id, nextId, incognito);
             } else {
                 super.tabClosed(id, nextId, incognito, tabRemoved);
             }
@@ -151,11 +172,11 @@ public class LayoutManagerChromePhone extends LayoutManagerChrome {
         } else if (animationsEnabled()) {
             if (!isLayoutVisible(LayoutType.TAB_SWITCHER)) {
                 if (getActiveLayout() != null && getActiveLayout().isStartingToHide()) {
-                    setNextLayout(mSimpleAnimationLayout, true);
+                    setNextLayout(mNewTabAnimationLayout, true);
                     // The method Layout#doneHiding() will automatically show the next layout.
                     getActiveLayout().doneHiding();
                 } else {
-                    startShowing(mSimpleAnimationLayout, false);
+                    startShowing(mNewTabAnimationLayout, false);
                 }
             }
             if (getActiveLayout() != null) {

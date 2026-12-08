@@ -14,13 +14,13 @@ import android.view.View;
 import androidx.annotation.ColorInt;
 import androidx.annotation.ColorRes;
 import androidx.annotation.DrawableRes;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 
+import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.OneshotSupplier;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.merchant_viewer.MerchantTrustSignalsCoordinator;
 import org.chromium.chrome.browser.omnibox.LocationBarDataProvider;
 import org.chromium.chrome.browser.omnibox.R;
@@ -31,45 +31,41 @@ import org.chromium.chrome.browser.omnibox.status.StatusProperties.StatusIconRes
 import org.chromium.chrome.browser.omnibox.status.StatusView.IconTransitionType;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.page_info.ChromePageInfoHighlight;
-import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.theme.ThemeUtils;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.browser_ui.settings.SettingsUtils;
-import org.chromium.components.browser_ui.site_settings.ContentSettingsResources;
-import org.chromium.components.browser_ui.site_settings.SiteSettingsUtil;
-import org.chromium.components.content_settings.ContentSettingValues;
-import org.chromium.components.content_settings.ContentSettingsType;
-import org.chromium.components.content_settings.CookieBlocking3pcdStatus;
+import org.chromium.components.browser_ui.util.DrawableUtils;
 import org.chromium.components.content_settings.CookieControlsBridge;
 import org.chromium.components.content_settings.CookieControlsObserver;
 import org.chromium.components.metrics.OmniboxEventProtos.OmniboxEventProto.PageClassification;
-import org.chromium.components.page_info.PageInfoController;
 import org.chromium.components.permissions.PermissionDialogController;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.search_engines.TemplateUrlService.TemplateUrlServiceObserver;
 import org.chromium.components.security_state.ConnectionSecurityLevel;
-import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.BrowserContextHandle;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modelutil.PropertyModel;
 
+import java.util.function.Supplier;
+
 /** Contains the controller logic of the Status component. */
+@NullMarked
 public class StatusMediator
-        implements PermissionDialogController.Observer,
-                TemplateUrlServiceObserver,
+        implements TemplateUrlServiceObserver,
                 MerchantTrustSignalsCoordinator.OmniboxIconController,
-                CookieControlsObserver {
-    private static final int PERMISSION_ICON_DEFAULT_DISPLAY_TIMEOUT_MS = 8500;
-    public static final String PERMISSION_ICON_TIMEOUT_MS_PARAM = "PermissionIconTimeoutMs";
+                CookieControlsObserver,
+                SearchEngineUtils.SearchEngineIconObserver,
+                PermissionStatusHandler.Delegate {
 
     static final String COOKIE_CONTROLS_ICON = "COOKIE_CONTROLS_ICON";
 
     private final PropertyModel mModel;
     private final OneshotSupplier<TemplateUrlService> mTemplateUrlServiceSupplier;
-    private final Supplier<Profile> mProfileSupplier;
-    private final Supplier<MerchantTrustSignalsCoordinator>
+    private final MonotonicObservableSupplier<Profile> mProfileSupplier;
+    private final @Nullable Supplier<MerchantTrustSignalsCoordinator>
             mMerchantTrustSignalsCoordinatorSupplier;
     private boolean mUrlHasFocus;
     private boolean mVerboseStatusSpaceAvailable;
@@ -77,7 +73,7 @@ public class StatusMediator
     private boolean mPageIsOffline;
     private boolean mShowStatusIconWhenUrlFocused;
     private boolean mIsSecurityViewShown;
-    private boolean mIsTablet;
+    private final boolean mIsTablet;
 
     private int mUrlMinWidth;
     private int mSeparatorMinWidth;
@@ -91,15 +87,14 @@ public class StatusMediator
     private @StringRes int mSecurityIconDescriptionRes;
     private @ColorRes int mNavigationIconTintRes;
 
-    private Context mContext;
+    private final Context mContext;
 
-    private LocationBarDataProvider mLocationBarDataProvider;
-    private UrlBarEditingTextStateProvider mUrlBarEditingTextStateProvider;
+    private final LocationBarDataProvider mLocationBarDataProvider;
+    private final UrlBarEditingTextStateProvider mUrlBarEditingTextStateProvider;
 
-    private final PermissionDialogController mPermissionDialogController;
-    private final Handler mPermissionTaskHandler = new Handler();
+    private final PermissionStatusHandler mPermissionStatusHandler;
+    private final Handler mIconTaskHandler = new Handler();
     private final Handler mStoreIconHandler = new Handler();
-    private @ContentSettingsType.EnumType int mLastPermission = ContentSettingsType.DEFAULT;
     private final PageInfoIphController mPageInfoIphController;
     private final WindowAndroid mWindowAndroid;
 
@@ -109,14 +104,16 @@ public class StatusMediator
 
     private float mUrlFocusPercent;
 
-    private int mPermissionIconDisplayTimeoutMs = PERMISSION_ICON_DEFAULT_DISPLAY_TIMEOUT_MS;
-
-    private CookieControlsBridge mCookieControlsBridge;
-    private boolean mCookieControlsVisible;
-    private boolean mThirdPartyCookiesBlocked;
-    private int mBlockingStatus3pcd;
+    private @Nullable CookieControlsBridge mCookieControlsBridge;
+    private @Nullable SearchEngineUtils mSearchEngineUtils;
+    private @Nullable StatusIconResource mSearchEngineIcon;
     private int mLastTabId;
     private boolean mCurrentTabCrashed;
+    private Drawable mDefaultStatusBackground;
+    private Drawable mDefaultStatusBackgroundIncognito;
+    private Drawable mVerboseStatusBackground;
+    private Drawable mVerboseStatusBackgroundIncognito;
+    private boolean mShowStatusIconForSecureOrigins;
 
     /**
      * @param model The {@link PropertyModel} for this mediator.
@@ -141,15 +138,16 @@ public class StatusMediator
             LocationBarDataProvider locationBarDataProvider,
             PermissionDialogController permissionDialogController,
             OneshotSupplier<TemplateUrlService> templateUrlServiceSupplier,
-            Supplier<Profile> profileSupplier,
+            MonotonicObservableSupplier<Profile> profileSupplier,
             PageInfoIphController pageInfoIphController,
             WindowAndroid windowAndroid,
-            @Nullable
-                    Supplier<MerchantTrustSignalsCoordinator>
-                            merchantTrustSignalsCoordinatorSupplier) {
+            @Nullable Supplier<MerchantTrustSignalsCoordinator>
+                    merchantTrustSignalsCoordinatorSupplier) {
+        initBackgroundDrawables(context);
         mModel = model;
         mLocationBarDataProvider = locationBarDataProvider;
         mTemplateUrlServiceSupplier = templateUrlServiceSupplier;
+        mShowStatusIconForSecureOrigins = true;
         mTemplateUrlServiceSupplier.onAvailable(
                 (templateUrlService) -> {
                     templateUrlService.addObserver(this);
@@ -165,26 +163,50 @@ public class StatusMediator
 
         mIsTablet = isTablet;
         mShowStatusIconWhenUrlFocused = mIsTablet;
+        mModel.set(StatusProperties.INCOGNITO_BADGE_VISIBLE, false);
 
-        mPermissionDialogController = permissionDialogController;
-        mPermissionDialogController.addObserver(this);
+        mPermissionStatusHandler =
+                new PermissionStatusHandler(
+                        context,
+                        locationBarDataProvider,
+                        permissionDialogController,
+                        pageInfoIphController,
+                        profileSupplier,
+                        windowAndroid,
+                        this,
+                        mIconTaskHandler);
+
+        mProfileSupplier.addSyncObserverAndPostIfNonNull(
+                p -> {
+                    if (mSearchEngineUtils != null) {
+                        mSearchEngineUtils.removeIconObserver(this);
+                    }
+                    mSearchEngineUtils = SearchEngineUtils.getForProfile(p);
+                    mSearchEngineUtils.addIconObserver(this);
+                });
 
         updateColorTheme();
-        setStatusIconShown(/* show= */ !mLocationBarDataProvider.isIncognitoBranded());
+        setStatusIconShown(/* show= */ true);
         updateLocationBarIcon(IconTransitionType.CROSSFADE);
     }
 
     public void destroy() {
-        mPermissionTaskHandler.removeCallbacksAndMessages(null);
-        mPermissionDialogController.removeObserver(this);
+        if (mSearchEngineUtils != null) {
+            mSearchEngineUtils.removeIconObserver(this);
+            mSearchEngineUtils = null;
+        }
+
+        mPermissionStatusHandler.destroy();
         mStoreIconHandler.removeCallbacksAndMessages(null);
+        mIconTaskHandler.removeCallbacksAndMessages(null);
         if (mMerchantTrustSignalsCoordinatorSupplier != null
                 && mMerchantTrustSignalsCoordinatorSupplier.get() != null) {
             mMerchantTrustSignalsCoordinatorSupplier.get().setOmniboxIconController(null);
         }
 
-        if (mTemplateUrlServiceSupplier.hasValue()) {
-            mTemplateUrlServiceSupplier.get().removeObserver(this);
+        var templateUrlService = mTemplateUrlServiceSupplier.get();
+        if (templateUrlService != null) {
+            templateUrlService.removeObserver(this);
         }
         if (mCookieControlsBridge != null) {
             mCookieControlsBridge.destroy();
@@ -238,7 +260,13 @@ public class StatusMediator
             updateVerboseStatusTextVisibility();
             updateLocationBarIcon(IconTransitionType.CROSSFADE);
             updateColorTheme();
+            updateVisibilityForOriginSecurity();
         }
+    }
+
+    void setShowStatusIconForSecureOrigins(boolean showStatusIconForSecureOrigins) {
+        mShowStatusIconForSecureOrigins = showStatusIconForSecureOrigins;
+        updateVisibilityForOriginSecurity();
     }
 
     /** Specify minimum width of the separator field. */
@@ -305,28 +333,16 @@ public class StatusMediator
         mModel.set(StatusProperties.STATUS_ICON_ALPHA, alpha);
     }
 
+    public void setUseSmallWidget(boolean useSmallWidget) {
+        mModel.set(StatusProperties.USE_SMALL_WIDGET, useSmallWidget);
+    }
+
     void updateStatusVisibility() {
         // This logic doesn't apply to tablets.
         if (mIsTablet) return;
 
-        boolean shouldShowLogo = !mLocationBarDataProvider.isIncognitoBranded();
-        setShowIconsWhenUrlFocused(shouldShowLogo);
-        if (!shouldShowLogo) return;
-
-        if (mProfileSupplier.hasValue() && isNtpVisible()) {
-            setStatusIconShown(shouldShowLogo && (mUrlHasFocus || mUrlFocusPercent > 0));
-        } else {
-            setStatusIconShown(true);
-        }
-    }
-
-    /**
-     * Sets the visibility of the status icon background.
-     *
-     * @param show True to make it visible.
-     */
-    void setStatusIconBackgroundVisibility(boolean show) {
-        mModel.set(StatusProperties.SHOW_STATUS_ICON_BACKGROUND, show);
+        setShowIconsWhenUrlFocused(true);
+        setStatusIconShown(true);
     }
 
     /**
@@ -343,13 +359,7 @@ public class StatusMediator
                         || (percent == 0.0f && mUrlFocusPercent > 0.0f);
         mUrlFocusPercent = percent;
         updateStatusVisibility();
-
-        // Only fade the animation on the new tab page.
-        if (mProfileSupplier.hasValue() && isNtpVisible()) {
-            setStatusIconAlpha(percent);
-        } else {
-            setStatusIconAlpha(1f);
-        }
+        setStatusIconAlpha(1f);
 
         if (couldAffectIcon) {
             updateLocationBarIcon(IconTransitionType.CROSSFADE);
@@ -397,6 +407,7 @@ public class StatusMediator
         if (newVisibility) {
             mModel.set(StatusProperties.VERBOSE_STATUS_TEXT_STRING_RES, statusText);
         }
+        mModel.set(StatusProperties.VERBOSE_STATUS_TEXT_VISIBLE, newVisibility);
 
         applyStatusIconAndTooltipProperties(
                 mModel.get(StatusProperties.SHOW_STATUS_ICON), newVisibility);
@@ -435,7 +446,7 @@ public class StatusMediator
 
     /** Get a CookieControlsBridge instance for testing purposes. */
     @VisibleForTesting
-    CookieControlsBridge getCookieControlsBridge() {
+    @Nullable CookieControlsBridge getCookieControlsBridge() {
         return mCookieControlsBridge;
     }
 
@@ -451,7 +462,21 @@ public class StatusMediator
     }
 
     private boolean isNtpVisible() {
-        return mLocationBarDataProvider.getNewTabPageDelegate().isCurrentlyVisible();
+        return mLocationBarDataProvider.getNewTabPageDelegate() != null
+                && mLocationBarDataProvider.getNewTabPageDelegate().isCurrentlyVisible();
+    }
+
+    private boolean isIncognitoNtpVisible() {
+        return mLocationBarDataProvider.getNewTabPageDelegate() != null
+                && mLocationBarDataProvider
+                        .getNewTabPageDelegate()
+                        .isIncognitoNewTabPageCurrentlyVisible();
+    }
+
+    @Override
+    public void showPermissionIcon(PermissionIconResource icon) {
+        mModel.set(StatusProperties.STATUS_ICON_RESOURCE, icon);
+        mModel.set(StatusProperties.STATUS_ICON_DESCRIPTION_RES, icon.getContentDescriptionRes());
     }
 
     /**
@@ -470,14 +495,16 @@ public class StatusMediator
      *       </ul>
      * </ul>
      */
-    void updateLocationBarIcon(@IconTransitionType int transitionType) {
-        // Reset the last saved permission.
-        mLastPermission = ContentSettingsType.DEFAULT;
+    @Override
+    public void updateLocationBarIcon(@IconTransitionType int transitionType) {
         // Reset the store icon status.
         mIsStoreIconShowing = false;
 
         // No need to proceed further if we've already updated it for the search engine icon.
-        if (maybeUpdateStatusIconForSearchEngineIcon()) return;
+        if (maybeUpdateStatusIconForSearchEngineIcon()) {
+            mPermissionStatusHandler.reset(/* shouldDismissNativePrompt= */ true);
+            return;
+        }
 
         int icon = 0;
         int tint = 0;
@@ -486,8 +513,9 @@ public class StatusMediator
 
         mIsSecurityViewShown = false;
 
-        if (mLocationBarDataProvider.getPageClassification(false)
+        if (mLocationBarDataProvider.getPageClassification(/* prefetch= */ false)
                 == PageClassification.ANDROID_HUB_VALUE) {
+            mPermissionStatusHandler.reset(/* shouldDismissNativePrompt= */ false);
             // Show the status icon primarily for incognito since it is defaulted off there.
             setStatusIconShown(/* show= */ true);
             icon = R.drawable.ic_arrow_back_24dp;
@@ -497,6 +525,7 @@ public class StatusMediator
                     mModel.get(StatusProperties.SHOW_STATUS_ICON),
                     mModel.get(StatusProperties.VERBOSE_STATUS_TEXT_VISIBLE));
         } else if (mUrlHasFocus) {
+            mPermissionStatusHandler.reset(/* shouldDismissNativePrompt= */ true);
             if (mShowStatusIconWhenUrlFocused) {
                 icon =
                         mUrlBarTextIsSearch
@@ -504,6 +533,8 @@ public class StatusMediator
                                 : R.drawable.ic_globe_24dp;
                 tint = mNavigationIconTintRes;
             }
+        } else if (mPermissionStatusHandler.isClapperQuietIconShowing()) {
+            return;
         } else if (mSecurityIconRes != 0) {
             mIsSecurityViewShown = true;
             icon = mSecurityIconRes;
@@ -526,6 +557,11 @@ public class StatusMediator
                 doubleTapDescriptionRes);
     }
 
+    @VisibleForTesting
+    public PermissionStatusHandler getPermissionStatusHandler() {
+        return mPermissionStatusHandler;
+    }
+
     /**
      * @return True if the security icon has been set for the search engine icon.
      */
@@ -544,12 +580,8 @@ public class StatusMediator
      * independent from alpha/visibility.
      */
     boolean shouldDisplaySearchEngineIcon() {
-        if (mLocationBarDataProvider.getPageClassification(false)
+        if (mLocationBarDataProvider.getPageClassification(/* prefetch= */ false)
                 == PageClassification.ANDROID_HUB_VALUE) {
-            return false;
-        }
-
-        if (mLocationBarDataProvider.isIncognitoBranded()) {
             return false;
         }
 
@@ -557,29 +589,30 @@ public class StatusMediator
             return true;
         }
 
-        return (mUrlHasFocus || mUrlFocusPercent > 0)
-                && isNtpVisible()
-                && mProfileSupplier.hasValue();
+        return (isNtpVisible() || isIncognitoNtpVisible()) && mProfileSupplier.get() != null;
     }
 
     /** Returns status icon resource for the user-selected default search engine. */
-    private @NonNull StatusIconResource getStatusIconResourceForSearchEngineIcon() {
+    private StatusIconResource getStatusIconResourceForSearchEngineIcon() {
         // If the current url text is a valid url, then swap the dse icon for a globe.
         if (!mUrlBarTextIsSearch) {
-            return SearchEngineUtils.getFallbackNavigationIcon(mBrandedColorScheme);
+            return new StatusIconResource(
+                    R.drawable.ic_globe_24dp,
+                    ThemeUtils.getThemedToolbarIconTintRes(mBrandedColorScheme));
         }
 
-        if (!mProfileSupplier.hasValue()) {
-            return SearchEngineUtils.getFallbackSearchIcon(mBrandedColorScheme);
+        if (mSearchEngineIcon == null) {
+            return new StatusIconResource(
+                    R.drawable.ic_search_24dp,
+                    ThemeUtils.getThemedToolbarIconTintRes(mBrandedColorScheme));
         }
 
-        var profile = mProfileSupplier.get();
-        return SearchEngineUtils.getForProfile(profile).getSearchEngineLogo(mBrandedColorScheme);
+        return mSearchEngineIcon;
     }
 
     /** Return the resource id for the accessibility description or 0 if none apply. */
     private int getAccessibilityDescriptionRes() {
-        if (mLocationBarDataProvider.getPageClassification(false)
+        if (mLocationBarDataProvider.getPageClassification(/* prefetch= */ false)
                 == PageClassification.ANDROID_HUB_VALUE) {
             return R.string.hub_search_status_view_back_button_icon_description;
         }
@@ -621,47 +654,7 @@ public class StatusMediator
         return urlTextWithAutocomplete;
     }
 
-    public void onIncognitoStateChanged() {
-        boolean incognitoBadgeVisible = mLocationBarDataProvider.isIncognitoBranded();
-        mModel.set(StatusProperties.INCOGNITO_BADGE_VISIBLE, incognitoBadgeVisible);
-        mModel.set(StatusProperties.STATUS_ICON_RESOURCE, null);
-        setStatusIconAlpha(1f);
-        setStatusIconShown(false);
-    }
-
-    // PermissionDialogController.Observer interface
-    @Override
-    public void onDialogResult(
-            WindowAndroid window,
-            @ContentSettingsType.EnumType int[] permissions,
-            @ContentSettingValues int result) {
-        if (window != mWindowAndroid) {
-            return;
-        }
-        @ContentSettingsType.EnumType
-        int permission = SiteSettingsUtil.getHighestPriorityPermission(permissions);
-        // The permission is not available in the settings page. Do not show an icon.
-        if (permission == ContentSettingsType.DEFAULT) return;
-        resetCustomIconsStatus();
-        mLastPermission = permission;
-
-        boolean isIncognitoBranded = mLocationBarDataProvider.isIncognitoBranded();
-        Drawable permissionDrawable =
-                ContentSettingsResources.getIconForOmnibox(
-                        mContext, mLastPermission, result, isIncognitoBranded);
-        PermissionIconResource permissionIconResource =
-                new PermissionIconResource(permissionDrawable, isIncognitoBranded);
-        permissionIconResource.setTransitionType(IconTransitionType.ROTATE);
-        // We only want to notify the IPH controller after the icon transition is finished.
-        // IPH is controlled by the FeatureEngagement system through finch with a field trial
-        // testing configuration.
-        permissionIconResource.setAnimationFinishedCallback(this::startIph);
-        // Set the timer to switch the icon back afterwards.
-        mPermissionTaskHandler.removeCallbacksAndMessages(null);
-        mModel.set(StatusProperties.STATUS_ICON_RESOURCE, permissionIconResource);
-        Runnable finishIconAnimation = () -> updateLocationBarIcon(IconTransitionType.ROTATE);
-        mPermissionTaskHandler.postDelayed(finishIconAnimation, mPermissionIconDisplayTimeoutMs);
-    }
+    public void onIncognitoStateChanged() {}
 
     // CookieControlsObserver interface
     @Override
@@ -669,29 +662,17 @@ public class StatusMediator
         if (shouldHighlight) {
             animateCookieControlsIcon(
                     () -> {
-                        if (mBlockingStatus3pcd == CookieBlocking3pcdStatus.NOT_IN3PCD) {
-                            mPageInfoIphController.showCookieControlsIph(
-                                    getIphTimeout(), R.string.cookie_controls_iph_message);
-                        }
+                        mPageInfoIphController.showCookieControlsIph(
+                                mPermissionStatusHandler.getIphTimeoutMs(),
+                                R.string.cookie_controls_iph_message);
                     });
         }
     }
 
-    @Override
-    public void onStatusChanged(
-            boolean controlsVisible,
-            boolean protectionsOn,
-            int enforcement,
-            int blockingStatus,
-            long expiration) {
-        mCookieControlsVisible = controlsVisible;
-        mThirdPartyCookiesBlocked = protectionsOn;
-        mBlockingStatus3pcd = blockingStatus;
-    }
-
     private void animateCookieControlsIcon(Runnable onAnimationFinished) {
         // Check if the web content is valid before attempting to animate.
-        if (mLocationBarDataProvider.getTab().getWebContents() == null) {
+        Tab tab = mLocationBarDataProvider.getTab();
+        if (tab == null || tab.getWebContents() == null) {
             return;
         }
         resetCustomIconsStatus();
@@ -718,16 +699,11 @@ public class StatusMediator
                 });
 
         // Set the timer to switch the icon back afterwards.
-        mPermissionTaskHandler.removeCallbacksAndMessages(null);
+        mIconTaskHandler.removeCallbacksAndMessages(null);
         mModel.set(StatusProperties.STATUS_ICON_RESOURCE, permissionIconResource);
-        mPermissionTaskHandler.postDelayed(
+        mIconTaskHandler.postDelayed(
                 () -> updateLocationBarIcon(IconTransitionType.ROTATE),
-                mPermissionIconDisplayTimeoutMs);
-    }
-
-    private void startIph() {
-        if (!mProfileSupplier.hasValue()) return;
-        mPageInfoIphController.onPermissionDialogShown(mProfileSupplier.get(), getIphTimeout());
+                PermissionStatusHandler.PERMISSION_ICON_DEFAULT_DISPLAY_TIMEOUT_MS);
     }
 
     void setStoreIconController() {
@@ -742,7 +718,7 @@ public class StatusMediator
     public void showStoreIcon(
             WindowAndroid window,
             String url,
-            Drawable drawable,
+            @Nullable Drawable drawable,
             @StringRes int stringId,
             boolean canShowIph) {
         if ((window != mWindowAndroid)
@@ -758,7 +734,8 @@ public class StatusMediator
         storeIconResource.setAnimationFinishedCallback(
                 () -> {
                     if (canShowIph) {
-                        mPageInfoIphController.showStoreIconIph(getIphTimeout(), stringId);
+                        mPageInfoIphController.showStoreIconIph(
+                                mPermissionStatusHandler.getIphTimeoutMs(), stringId);
                     }
                 });
         mModel.set(StatusProperties.STATUS_ICON_RESOURCE, storeIconResource);
@@ -766,35 +743,29 @@ public class StatusMediator
                 () -> {
                     updateLocationBarIcon(IconTransitionType.ROTATE);
                 },
-                mPermissionIconDisplayTimeoutMs);
+                PermissionStatusHandler.PERMISSION_ICON_DEFAULT_DISPLAY_TIMEOUT_MS);
         mIsStoreIconShowing = true;
     }
 
     // Reset all customized icons' status to avoid different icons' conflicts.
     @VisibleForTesting
-    void resetCustomIconsStatus() {
-        mPermissionTaskHandler.removeCallbacksAndMessages(null);
-        mLastPermission = ContentSettingsType.DEFAULT;
-        mStoreIconHandler.removeCallbacksAndMessages(null);
-        mIsStoreIconShowing = false;
-    }
-
-    /**
-     * @return A timeout for the IPH bubble. The bubble is shown after the permission icon animation
-     *     finishes and should disappear when it animates out.
-     */
-    private int getIphTimeout() {
-        return mPermissionIconDisplayTimeoutMs - (2 * StatusView.ICON_ROTATION_DURATION_MS);
+    @Override
+    public void resetCustomIconsStatus() {
+        mPermissionStatusHandler.reset(/* shouldDismissNativePrompt= */ true);
+        resetEmbeddedIconHandlers();
     }
 
     /** Notifies that the page info was opened. */
     void onPageInfoOpened() {
-        resetCustomIconsStatus();
+        mPermissionStatusHandler.onPageInfoOpened();
+        resetEmbeddedIconHandlers();
         updateLocationBarIcon(IconTransitionType.CROSSFADE);
     }
 
-    public int getLastPermission() {
-        return mLastPermission;
+    private void resetEmbeddedIconHandlers() {
+        mStoreIconHandler.removeCallbacksAndMessages(null);
+        mIconTaskHandler.removeCallbacksAndMessages(null);
+        mIsStoreIconShowing = false;
     }
 
     boolean isStoreIconShowing() {
@@ -806,8 +777,9 @@ public class StatusMediator
      *     user clicks the omnibox icon.
      */
     ChromePageInfoHighlight getPageInfoHighlight() {
-        if (mLastPermission != PageInfoController.NO_HIGHLIGHTED_PERMISSION) {
-            return ChromePageInfoHighlight.forPermission(mLastPermission);
+        ChromePageInfoHighlight highlight = mPermissionStatusHandler.getPageInfoHighlight();
+        if (highlight != null) {
+            return highlight;
         } else if (mIsStoreIconShowing) {
             return ChromePageInfoHighlight.forStoreInfo(true);
         } else {
@@ -820,6 +792,12 @@ public class StatusMediator
         updateLocationBarIcon(IconTransitionType.CROSSFADE);
     }
 
+    @Override
+    public void onSearchEngineIconChanged(@Nullable StatusIconResource newIcon) {
+        mSearchEngineIcon = newIcon;
+        maybeUpdateStatusIconForSearchEngineIcon();
+    }
+
     void setTranslationX(float translationX) {
         mModel.set(StatusProperties.TRANSLATION_X, translationX);
     }
@@ -830,17 +808,17 @@ public class StatusMediator
                 mModel.get(StatusProperties.VERBOSE_STATUS_TEXT_VISIBLE));
     }
 
-    void setHoverHighlight(@DrawableRes int hoverHighlightResId) {
+    void setBackground() {
         applyStatusIconAndTooltipProperties(
                 mModel.get(StatusProperties.SHOW_STATUS_ICON),
                 mModel.get(StatusProperties.VERBOSE_STATUS_TEXT_VISIBLE));
     }
 
-    public void onUrlChanged() {
+    public void onUrlChanged(boolean isTabChanging) {
         var currentTab = mLocationBarDataProvider.getTab();
-        if (mProfileSupplier.hasValue() && currentTab != null) {
+        Profile profile = mProfileSupplier.get();
+        if (profile != null && currentTab != null) {
             WebContents webContents = currentTab.getWebContents();
-            Profile profile = mProfileSupplier.get();
 
             if (webContents != null && profile != null) {
                 BrowserContextHandle originalBrowserContext =
@@ -862,26 +840,6 @@ public class StatusMediator
         }
     }
 
-    public void onPageLoadStopped() {
-        Profile profile = mProfileSupplier.get();
-        if (profile == null) {
-            return;
-        }
-        if (mPageSecurityLevel != ConnectionSecurityLevel.SECURE) {
-            return;
-        }
-        if (mBlockingStatus3pcd != CookieBlocking3pcdStatus.NOT_IN3PCD) {
-            if (!mCookieControlsVisible || !mThirdPartyCookiesBlocked) return;
-
-            if (UserPrefs.get(profile).getInteger(Pref.TRACKING_PROTECTION_ONBOARDING_ACK_ACTION)
-                    == 0) {
-                return;
-            }
-
-            animateCookieControlsIcon(() -> {});
-        }
-    }
-
     public void onTabCrashed() {
         mCurrentTabCrashed = true;
     }
@@ -893,19 +851,60 @@ public class StatusMediator
     private void applyStatusIconAndTooltipProperties(
             boolean showIcon, boolean verboseStatusTextVisible) {
         boolean isHubSearch =
-                mLocationBarDataProvider.getPageClassification(false)
+                mLocationBarDataProvider.getPageClassification(/* prefetch= */ false)
                         == PageClassification.ANDROID_HUB_VALUE;
         mModel.set(StatusProperties.SHOW_STATUS_ICON, showIcon);
         if (showIcon && !isHubSearch) {
-            mModel.set(
-                    StatusProperties.STATUS_VIEW_HOVER_HIGHLIGHT,
-                    verboseStatusTextVisible
-                            ? R.drawable.status_view_verbose_ripple
-                            : R.drawable.status_view_ripple);
+            Drawable background;
+            if (mLocationBarDataProvider.isIncognitoBranded()) {
+                background =
+                        verboseStatusTextVisible
+                                ? mVerboseStatusBackgroundIncognito
+                                : mDefaultStatusBackgroundIncognito;
+            } else {
+                background =
+                        verboseStatusTextVisible
+                                ? mVerboseStatusBackground
+                                : mDefaultStatusBackground;
+            }
+            mModel.set(StatusProperties.STATUS_VIEW_BACKGROUND, background);
             mModel.set(StatusProperties.STATUS_VIEW_TOOLTIP_TEXT, R.string.accessibility_menu_info);
         } else {
             mModel.set(StatusProperties.STATUS_VIEW_TOOLTIP_TEXT, Resources.ID_NULL);
-            mModel.set(StatusProperties.STATUS_VIEW_HOVER_HIGHLIGHT, Resources.ID_NULL);
+            mModel.set(StatusProperties.STATUS_VIEW_BACKGROUND, null);
         }
+    }
+
+    private void initBackgroundDrawables(Context context) {
+        int verboseStatusViewHeight =
+                context.getResources()
+                        .getDimensionPixelSize(R.dimen.status_view_verbose_highlight_height);
+        int verboseStatusViewWidth =
+                context.getResources()
+                        .getDimensionPixelSize(R.dimen.status_view_verbose_highlight_width);
+        mVerboseStatusBackground =
+                DrawableUtils.getSearchBoxIconBackground(
+                        context,
+                        /* isIncognito= */ false,
+                        verboseStatusViewHeight,
+                        verboseStatusViewWidth);
+        mVerboseStatusBackgroundIncognito =
+                DrawableUtils.getSearchBoxIconBackground(
+                        context,
+                        /* isIncognito= */ true,
+                        verboseStatusViewHeight,
+                        verboseStatusViewWidth);
+
+        int size = context.getResources().getDimensionPixelSize(R.dimen.small_icon_background_size);
+        mDefaultStatusBackground =
+                DrawableUtils.getIconBackground(context, /* isIncognito= */ false, size, size);
+        mDefaultStatusBackgroundIncognito =
+                DrawableUtils.getIconBackground(context, /* isIncognito= */ true, size, size);
+    }
+
+    private void updateVisibilityForOriginSecurity() {
+        setShowStatusView(
+                mShowStatusIconForSecureOrigins
+                        || mPageSecurityLevel != ConnectionSecurityLevel.SECURE);
     }
 }

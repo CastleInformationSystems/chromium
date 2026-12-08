@@ -101,11 +101,13 @@ void AutofillWebDataService::UpdateAutofillProfile(
 
 void AutofillWebDataService::RemoveAutofillProfile(
     const std::string& guid,
+    AutofillProfileChange::Type change_type,
     base::OnceCallback<void(const AutofillProfileChange&)> on_success) {
   wdbs_->ScheduleDBTask(
       FROM_HERE,
       base::BindOnce(&AutofillWebDataBackendImpl::RemoveAutofillProfile,
-                     autofill_backend_, guid, std::move(on_success)));
+                     autofill_backend_, guid, change_type,
+                     std::move(on_success)));
 }
 
 WebDataServiceBase::Handle AutofillWebDataService::GetAutofillProfiles(
@@ -127,13 +129,21 @@ void AutofillWebDataService::AddOrUpdateEntityInstance(
                      std::move(on_success)));
 }
 
+void AutofillWebDataService::UpdateEntityMetadata(
+    const EntityInstance& entity) {
+  wdbs_->ScheduleDBTask(
+      FROM_HERE,
+      base::BindOnce(&AutofillWebDataBackendImpl::UpdateEntityMetadata,
+                     autofill_backend_, entity));
+}
+
 void AutofillWebDataService::RemoveEntityInstance(
-    base::Uuid guid,
+    EntityInstance entity,
     base::OnceCallback<void(EntityInstanceChange)> on_success) {
   wdbs_->ScheduleDBTask(
       FROM_HERE,
       base::BindOnce(&AutofillWebDataBackendImpl::RemoveEntityInstance,
-                     autofill_backend_, std::move(guid),
+                     autofill_backend_, std::move(entity),
                      std::move(on_success)));
 }
 
@@ -163,6 +173,14 @@ WebDataServiceBase::Handle AutofillWebDataService::GetLoyaltyCards(
       base::BindOnce(&AutofillWebDataBackendImpl::GetLoyaltyCards,
                      autofill_backend_),
       std::move(consumer));
+}
+
+void AutofillWebDataService::UpdateValuableMetadata(
+    const ValuableMetadata& metadata) {
+  wdbs_->ScheduleDBTask(
+      FROM_HERE,
+      base::BindOnce(&AutofillWebDataBackendImpl::UpdateValuableMetadata,
+                     autofill_backend_, metadata));
 }
 
 WebDataServiceBase::Handle
@@ -286,6 +304,22 @@ void AutofillWebDataService::ClearLocalCvcs() {
       FROM_HERE, base::BindOnce(&AutofillWebDataBackendImpl::ClearLocalCvcs,
                                 autofill_backend_));
 }
+
+void AutofillWebDataService::ClearLocalCvcsUpToMay2025() {
+  wdbs_->ScheduleDBTask(
+      FROM_HERE,
+      base::BindOnce(&AutofillWebDataBackendImpl::ClearLocalCvcsUpToMay2025,
+                     autofill_backend_));
+}
+
+#if BUILDFLAG(IS_IOS)
+void AutofillWebDataService::CleanupForCrbug445879524() {
+  wdbs_->ScheduleDBTask(
+      FROM_HERE,
+      base::BindOnce(&AutofillWebDataBackendImpl::CleanupForCrbug445879524,
+                     autofill_backend_));
+}
+#endif  // BUILDFLAG(IS_IOS)
 
 WebDataServiceBase::Handle AutofillWebDataService::GetCreditCards(
     WebDataServiceRequestCallback consumer) {
@@ -427,7 +461,7 @@ void AutofillWebDataService::RemoveObserver(
   }
 }
 
-base::SupportsUserData* AutofillWebDataService::GetDBUserData() {
+base::SupportsUserData& AutofillWebDataService::GetDBUserData() {
   return autofill_backend_->GetDBUserData();
 }
 

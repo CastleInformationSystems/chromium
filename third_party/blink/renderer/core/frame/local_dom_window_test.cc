@@ -46,7 +46,6 @@
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/scheduler/public/event_loop.h"
-#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/wtf/threading.h"
@@ -68,6 +67,12 @@ class LocalDOMWindowTest : public PageTestBase {
         blink::WebPolicyContainerPolicies(),
         mock_policy_container_host.BindNewEndpointAndPassDedicatedRemote());
     params->policy_container->policies.sandbox_flags = sandbox_flags;
+    if ((params->policy_container->policies.sandbox_flags &
+         network::mojom::blink::WebSandboxFlags::kOrigin) !=
+        network::mojom::blink::WebSandboxFlags::kNone) {
+      params->origin_to_commit =
+          SecurityOrigin::Create(url)->DeriveNewOpaqueOrigin();
+    }
     GetFrame().Loader().CommitNavigation(std::move(params),
                                          /*extra_data=*/nullptr);
     test::RunPendingTasks();
@@ -202,7 +207,7 @@ TEST_F(LocalDOMWindowTest, EnforceSandboxFlags) {
     url::ScopedSchemeRegistryForTests scoped_registry;
     url::AddStandardScheme("very-special-scheme", url::SCHEME_WITH_HOST);
 #if DCHECK_IS_ON()
-    WTF::SetIsBeforeThreadCreatedForTest();  // Required for next operation:
+    SetIsBeforeThreadCreatedForTest();  // Required for next operation:
 #endif
     SchemeRegistry::RegisterURLSchemeBypassingSecureContextCheck(
         "very-special-scheme");
@@ -308,37 +313,27 @@ TEST_F(PageTestBase, CSPForWorld) {
 }
 
 TEST_F(LocalDOMWindowTest, ConsoleMessageCategory) {
-  auto unknown_location = CaptureSourceLocation(String(), 0, 0);
+  auto* unknown_location = CaptureSourceLocation(String(), 0, 0);
   auto* console_message = MakeGarbageCollected<ConsoleMessage>(
       mojom::blink::ConsoleMessageSource::kJavaScript,
-      mojom::blink::ConsoleMessageLevel::kError, "Kaboom!",
-      std::move(unknown_location));
+      mojom::blink::ConsoleMessageLevel::kError, "Kaboom!", unknown_location);
   console_message->SetCategory(mojom::blink::ConsoleMessageCategory::Cors);
   auto* window = GetFrame().DomWindow();
   window->AddConsoleMessageImpl(console_message, false);
   auto* message_storage = &GetFrame().GetPage()->GetConsoleMessageStorage();
   EXPECT_EQ(1u, message_storage->size());
-  for (WTF::wtf_size_t i = 0; i < message_storage->size(); ++i) {
+  for (wtf_size_t i = 0; i < message_storage->size(); ++i) {
     EXPECT_EQ(mojom::blink::ConsoleMessageCategory::Cors,
               *message_storage->at(i)->Category());
   }
-}
-TEST_F(LocalDOMWindowTest, NavigationId) {
-  String navigation_id1 = GetFrame().DomWindow()->GetNavigationId();
-  GetFrame().DomWindow()->GenerateNewNavigationId();
-  String navigation_id2 = GetFrame().DomWindow()->GetNavigationId();
-  GetFrame().DomWindow()->GenerateNewNavigationId();
-  String navigation_id3 = GetFrame().DomWindow()->GetNavigationId();
-  EXPECT_NE(navigation_id1, navigation_id2);
-  EXPECT_NE(navigation_id1, navigation_id3);
-  EXPECT_NE(navigation_id2, navigation_id3);
 }
 
 TEST_F(LocalDOMWindowTest, StorageAccessApiStatus) {
   EXPECT_EQ(GetFrame().DomWindow()->GetStorageAccessApiStatus(),
             net::StorageAccessApiStatus::kNone);
   GetFrame().DomWindow()->SetStorageAccessApiStatus(
-      net::StorageAccessApiStatus::kAccessViaAPI);
+      net::StorageAccessApiStatus::kAccessViaAPI,
+      LocalDOMWindow::StorageAccessApiNotifyEmbedder::kBrowserProcess);
   EXPECT_EQ(GetFrame().DomWindow()->GetStorageAccessApiStatus(),
             net::StorageAccessApiStatus::kAccessViaAPI);
 }

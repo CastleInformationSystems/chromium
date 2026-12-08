@@ -150,6 +150,9 @@ struct ComboSquattingParams {
 
   // List of popular keywords such as "login", "online".
   base::raw_span<const std::string_view> popular_keywords;
+
+  // Needed to provide a non-trivial destructor so NoDestructor can be used.
+  ~ComboSquattingParams() {}
 };
 
 struct DomainInfo {
@@ -210,9 +213,6 @@ bool IsLikelyEditDistanceFalsePositive(const DomainInfo& navigated_domain,
 // Assumes |navigated_domain| and |matched_domain| are within 1 character swap.
 bool IsLikelyCharacterSwapFalsePositive(const DomainInfo& navigated_domain,
                                         const DomainInfo& matched_domain);
-
-// Returns true if the domain given by |domain_info| is a top domain.
-bool IsTopDomain(const DomainInfo& domain_info);
 
 // Returns eTLD+1 of |hostname|. This excludes private registries, and returns
 // "blogspot.com" for "test.blogspot.com" (blogspot.com is listed as a private

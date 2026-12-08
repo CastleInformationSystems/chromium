@@ -1,5 +1,5 @@
 abhishek.shanthkumar@microsoft.com
-estade@chromium.org
+evanstade@microsoft.com
 fergal@chromium.org
 horo@chromium.org
 leimy@chromium.org
@@ -7,10 +7,10 @@ mych@chromium.org
 rakina@chromium.org
 stevebe@microsoft.com
 
-# Emeritus
-jsbell@chromium.org
-
 file://storage/OWNERS  #{LAST_RESORT_SUGGESTION}
 
 per-file *.mojom=set noparent
 per-file *.mojom=file://ipc/SECURITY_OWNERS
+
+# For trivial or mechanical horizontal WebUI changes.
+per-file indexed_db_internals_ui*=file://ui/webui/PLATFORM_OWNERS

@@ -12,14 +12,16 @@
 #include "base/memory/ref_counted.h"
 #include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
-#include "components/viz/common/resources/shared_image_format_utils.h"
+#include "components/viz/common/resources/shared_image_format.h"
 #include "media/base/bitstream_buffer.h"
+#include "media/base/encoder_status.h"
 #include "media/base/media_log.h"
 #include "media/base/media_switches.h"
 #include "media/base/svc_scalability_mode.h"
@@ -148,29 +150,32 @@ VideoEncodeAccelerator::Config SetUpVeaConfig(
   config.require_low_delay =
       opts.latency_mode == VideoEncoder::LatencyMode::Realtime;
   config.required_encoder_type = required_encoder_type;
+  config.manual_reference_buffer_control = opts.manual_reference_buffer_control;
 
   return config;
 }
 
 }  // namespace
 
-class VideoEncodeAcceleratorAdapter::GpuMemoryBufferVideoFramePool
-    : public base::RefCountedThreadSafe<GpuMemoryBufferVideoFramePool> {
+class VideoEncodeAcceleratorAdapter::MappableSharedImageVideoFramePool
+    : public base::RefCountedThreadSafe<MappableSharedImageVideoFramePool> {
  public:
-  GpuMemoryBufferVideoFramePool(GpuVideoAcceleratorFactories* gpu_factories,
-                                const gfx::Size& coded_size)
+  REQUIRE_ADOPTION_FOR_REFCOUNTED_TYPE();
+
+  MappableSharedImageVideoFramePool(GpuVideoAcceleratorFactories* gpu_factories,
+                                    const gfx::Size& coded_size)
       : gpu_factories_(gpu_factories), coded_size_(coded_size) {}
-  GpuMemoryBufferVideoFramePool(const GpuMemoryBufferVideoFramePool&) = delete;
-  GpuMemoryBufferVideoFramePool& operator=(
-      const GpuMemoryBufferVideoFramePool&) = delete;
+  MappableSharedImageVideoFramePool(const MappableSharedImageVideoFramePool&) =
+      delete;
+  MappableSharedImageVideoFramePool& operator=(
+      const MappableSharedImageVideoFramePool&) = delete;
 
   scoped_refptr<VideoFrame> MaybeCreateVideoFrame(
       const gfx::Size& visible_size) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     DCHECK(gfx::Rect(coded_size_).Contains(gfx::Rect(visible_size)));
 
-    const auto buffer_format = gfx::BufferFormat::YUV_420_BIPLANAR;
-    const auto si_format = viz::GetSharedImageFormat(buffer_format);
+    const auto si_format = viz::MultiPlaneFormat::kNV12;
     const auto buffer_usage =
         gfx::BufferUsage::VEA_READ_CAMERA_AND_CPU_READ_WRITE;
 
@@ -202,9 +207,9 @@ class VideoEncodeAcceleratorAdapter::GpuMemoryBufferVideoFramePool
     auto shared_image = std::move(available_shared_images_.back());
     available_shared_images_.pop_back();
 
-    auto shared_image_release_cb =
-        base::BindPostTaskToCurrentDefault(base::BindOnce(
-            &GpuMemoryBufferVideoFramePool::ReuseFrame, this, shared_image));
+    auto shared_image_release_cb = base::BindPostTaskToCurrentDefault(
+        base::BindOnce(&MappableSharedImageVideoFramePool::ReuseFrame, this,
+                       shared_image));
     video_frame = media::VideoFrame::WrapMappableSharedImage(
         std::move(shared_image), sync_token, std::move(shared_image_release_cb),
         gfx::Rect(visible_size), visible_size, base::TimeDelta());
@@ -212,14 +217,13 @@ class VideoEncodeAcceleratorAdapter::GpuMemoryBufferVideoFramePool
   }
 
  private:
-  friend class RefCountedThreadSafe<GpuMemoryBufferVideoFramePool>;
-  ~GpuMemoryBufferVideoFramePool() = default;
+  friend class RefCountedThreadSafe<MappableSharedImageVideoFramePool>;
+  ~MappableSharedImageVideoFramePool() = default;
 
   // |shared_image| will be used when MappableSI is enabled. It will be null
   // otherwise.
   void ReuseFrame(scoped_refptr<gpu::ClientSharedImage> shared_image,
-                  const gpu::SyncToken& token,
-                  std::unique_ptr<gfx::GpuMemoryBuffer> gpu_memory_buffer) {
+                  const gpu::SyncToken& token) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     constexpr size_t kMaxPooledFrames = 5;
     if (shared_image && (available_shared_images_.size() < kMaxPooledFrames)) {
@@ -239,6 +243,8 @@ class VideoEncodeAcceleratorAdapter::GpuMemoryBufferVideoFramePool
 class VideoEncodeAcceleratorAdapter::ReadOnlyRegionPool
     : public base::RefCountedThreadSafe<ReadOnlyRegionPool> {
  public:
+  REQUIRE_ADOPTION_FOR_REFCOUNTED_TYPE();
+
   struct Handle {
     using ReuseBufferCallback =
         base::OnceCallback<void(std::unique_ptr<base::MappedReadOnlyRegion>)>;
@@ -461,7 +467,6 @@ void VideoEncodeAcceleratorAdapter::InitializeOnAcceleratorThread(
         // BUILDFLAG(ENABLE_HEVC_PARSER_AND_HW_DECODER)
 #endif  // BUILDFLAG(USE_PROPRIETARY_CODECS)
 
-  auto format = PIXEL_FORMAT_I420;
   auto storage_type = VideoEncodeAccelerator::Config::StorageType::kShmem;
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   // Linux/ChromeOS require a special configuration to use dmabuf storage.
@@ -471,17 +476,17 @@ void VideoEncodeAcceleratorAdapter::InitializeOnAcceleratorThread(
   if (input_buffer_preference_ == InputBufferKind::Any) {
     input_buffer_preference_ = InputBufferKind::GpuMemBuf;
   }
-  format = PIXEL_FORMAT_NV12;
   storage_type = VideoEncodeAccelerator::Config::StorageType::kGpuMemoryBuffer;
 #endif
 
-  auto vea_config = SetUpVeaConfig(profile_, options_, format, storage_type,
-                                   supported_rc_modes_, required_encoder_type_);
+  auto vea_config =
+      SetUpVeaConfig(profile_, options_, kDefaultPixelFormat, storage_type,
+                     supported_rc_modes_, required_encoder_type_);
 
-  if (!accelerator_->Initialize(vea_config, this, media_log_->Clone())) {
-    std::move(done_cb).Run(
-        EncoderStatus(EncoderStatus::Codes::kEncoderInitializationError,
-                      "Failed to initialize video encode accelerator."));
+  if (auto status =
+          accelerator_->Initialize(vea_config, this, media_log_->Clone());
+      !status.is_ok()) {
+    std::move(done_cb).Run(std::move(status));
     return;
   }
 
@@ -534,7 +539,7 @@ void VideoEncodeAcceleratorAdapter::EncodeOnAcceleratorThread(
   // 1. the frame already has GPU buffer
   // 2. frame doesn't need resizing or can be resized by GPU encoder.
   bool use_gpu_buffer =
-      (frame->HasMappableGpuBuffer() ||
+      (frame->HasMappableSharedImage() ||
        (frame->HasSharedImage() && supports_gpu_shared_images_)) &&
       (!frame_needs_resizing || gpu_resize_supported_);
 
@@ -930,12 +935,11 @@ void VideoEncodeAcceleratorAdapter::NotifyEncoderInfoChange(
     const VideoEncoderInfo& info) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(accelerator_sequence_checker_);
   supports_frame_size_change_ = info.supports_frame_size_change;
+  supports_gpu_shared_images_ = info.supports_gpu_shared_images;
+  gpu_supported_pixel_formats_ = info.gpu_supported_pixel_formats;
 
-  VideoEncoderInfo adjusted_info = info;
-  adjusted_info.supports_gpu_shared_images = supports_gpu_shared_images_;
-  adjusted_info.gpu_supported_pixel_formats = gpu_supported_pixel_formats_;
   if (info_cb_) {
-    info_cb_.Run(adjusted_info);
+    info_cb_.Run(info);
   }
 }
 
@@ -1011,7 +1015,8 @@ T VideoEncodeAcceleratorAdapter::WrapCallback(T cb) {
 }
 
 // Copy a frame into a shared mem buffer and resize it as the same time. Input
-// frames can I420, NV12, or RGB -- they'll be converted to I420 if needed.
+// frames can I420, NV12, or RGB.
+// They'll be converted to kDefaultPixelFormat if needed.
 EncoderStatus::Or<scoped_refptr<VideoFrame>>
 VideoEncodeAcceleratorAdapter::PrepareCpuFrame(
     scoped_refptr<VideoFrame> src_frame) {
@@ -1025,7 +1030,8 @@ VideoEncodeAcceleratorAdapter::PrepareCpuFrame(
   // It is because VEAAdapter recycles the SharedMemoryRegion, but
   // mojo_video_frame_traits doesn't.
   if (src_frame->storage_type() == VideoFrame::STORAGE_SHMEM &&
-      src_frame->format() == PIXEL_FORMAT_I420 &&
+      (src_frame->format() == kDefaultPixelFormat ||
+       src_frame->format() == PIXEL_FORMAT_I420) &&
       src_frame->visible_rect() == dest_visible_rect &&
       src_frame->coded_size() == dest_coded_size) {
     // Nothing to do here, the input frame is already what we need.
@@ -1034,7 +1040,7 @@ VideoEncodeAcceleratorAdapter::PrepareCpuFrame(
 
   if (!input_pool_) {
     const size_t input_buffer_size =
-        VideoFrame::AllocationSize(PIXEL_FORMAT_I420, dest_coded_size);
+        VideoFrame::AllocationSize(kDefaultPixelFormat, dest_coded_size);
     input_pool_ = base::MakeRefCounted<ReadOnlyRegionPool>(input_buffer_size);
   }
 
@@ -1044,13 +1050,12 @@ VideoEncodeAcceleratorAdapter::PrepareCpuFrame(
     return EncoderStatus(EncoderStatus::Codes::kOutOfMemoryError);
 
   const base::WritableSharedMemoryMapping* mapping = handle->mapping();
-  auto mapped_src_frame = src_frame->HasMappableGpuBuffer()
+  auto mapped_src_frame = src_frame->HasMappableSharedImage()
                               ? ConvertToMemoryMappedFrame(src_frame)
                               : src_frame;
   auto shared_frame = VideoFrame::WrapExternalData(
-      PIXEL_FORMAT_I420, dest_coded_size, dest_visible_rect,
-      dest_visible_rect.size(), static_cast<const uint8_t*>(mapping->memory()),
-      mapping->size(), src_frame->timestamp());
+      kDefaultPixelFormat, dest_coded_size, dest_visible_rect,
+      dest_visible_rect.size(), *mapping, src_frame->timestamp());
 
   if (!shared_frame || !mapped_src_frame)
     return EncoderStatus(EncoderStatus::Codes::kSystemAPICallError);
@@ -1082,7 +1087,7 @@ VideoEncodeAcceleratorAdapter::PrepareGpuFrame(
       std::ranges::find(gpu_supported_pixel_formats_, src_frame->format()) !=
       gpu_supported_pixel_formats_.end();
 
-  if ((src_frame->HasMappableGpuBuffer() || src_frame->HasSharedImage()) &&
+  if ((src_frame->HasMappableSharedImage() || src_frame->HasSharedImage()) &&
       (src_frame->format() == PIXEL_FORMAT_NV12 || is_gpu_supported_format) &&
       (gpu_resize_supported_ || src_frame->coded_size() == dest_coded_size)) {
     // Nothing to do here, the input frame is already what we need
@@ -1090,7 +1095,7 @@ VideoEncodeAcceleratorAdapter::PrepareGpuFrame(
   }
 
   if (!gmb_frame_pool_) {
-    gmb_frame_pool_ = base::MakeRefCounted<GpuMemoryBufferVideoFramePool>(
+    gmb_frame_pool_ = base::MakeRefCounted<MappableSharedImageVideoFramePool>(
         gpu_factories_, dest_coded_size);
   }
 
@@ -1110,7 +1115,7 @@ VideoEncodeAcceleratorAdapter::PrepareGpuFrame(
   // This is true because |gpu_frame| is created with
   // |VEA_READ_CAMERA_AND_CPU_READ_WRITE| usage flag.
   auto mapped_gpu_frame = ConvertToMemoryMappedFrame(gpu_frame);
-  auto mapped_src_frame = src_frame->HasMappableGpuBuffer()
+  auto mapped_src_frame = src_frame->HasMappableSharedImage()
                               ? ConvertToMemoryMappedFrame(src_frame)
                               : src_frame;
   if (!mapped_gpu_frame || !mapped_src_frame)
@@ -1124,10 +1129,6 @@ VideoEncodeAcceleratorAdapter::PrepareGpuFrame(
 
   // |mapped_gpu_frame| has the color space respecting the color conversion in
   // ConvertAndScale().
-#if BUILDFLAG(IS_MAC)
-  gpu_frame->shared_image()->SetColorSpaceOnNativeBuffer(
-      mapped_gpu_frame->ColorSpace());
-#endif
   gpu_frame->set_color_space(mapped_gpu_frame->ColorSpace());
 
   return gpu_frame;

@@ -78,7 +78,7 @@ class MahiCondensedMenuButton : public views::LabelButton {
   void OnButtonClicked() {
     // TODO(b/324647147): Add separate button type for condensed menu.
     chromeos::MahiWebContentsManager::Get()->OnContextMenuClicked(
-        display::Screen::GetScreen()
+        display::Screen::Get()
             ->GetDisplayNearestWindow(GetWidget()->GetNativeWindow())
             .id(),
         /*button_type=*/::chromeos::mahi::ButtonType::kSummary,
@@ -92,7 +92,7 @@ class MahiCondensedMenuButton : public views::LabelButton {
 
   void SetBackgroundHighlighted(bool background_highlighted) {
     if (background_highlighted) {
-      SetBackground(views::CreateThemedRoundedRectBackground(
+      SetBackground(views::CreateRoundedRectBackground(
           ui::kColorMenuItemBackgroundHighlighted,
           views::LayoutProvider::Get()->GetCornerRadiusMetric(
               views::ShapeContextTokens::kMenuRadius)));
@@ -116,8 +116,8 @@ MahiCondensedMenuView::MahiCondensedMenuView()
   view_shadow_->SetRoundedCornerRadius(corner_radius);
 
   SetUseDefaultFillLayout(true);
-  SetBackground(views::CreateThemedRoundedRectBackground(ui::kColorSysSurface,
-                                                         corner_radius));
+  SetBackground(
+      views::CreateRoundedRectBackground(ui::kColorSysSurface, corner_radius));
 
   menu_button_ = AddChildView(std::make_unique<MahiCondensedMenuButton>());
 }

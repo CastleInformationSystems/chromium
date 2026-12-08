@@ -313,8 +313,7 @@ void InputType::SetValueAsDouble(double double_value,
 }
 
 void InputType::SetValueAsDecimal(const Decimal& new_value,
-                                  TextFieldEventBehavior event_behavior,
-                                  ExceptionState&) const {
+                                  TextFieldEventBehavior event_behavior) const {
   GetElement().SetValue(Serialize(new_value), event_behavior);
 }
 
@@ -1048,7 +1047,7 @@ void InputType::ApplyStep(const Decimal& current,
   Decimal new_value = current;
   const AtomicString& step_string =
       GetElement().FastGetAttribute(html_names::kStepAttr);
-  if (!EqualIgnoringASCIICase(step_string, "any") &&
+  if (!EqualIgnoringAsciiCase(step_string, "any") &&
       step_range.StepMismatch(current)) {
     // Snap-to-step / clamping steps
     // If the current value is not matched to step value:
@@ -1069,8 +1068,9 @@ void InputType::ApplyStep(const Decimal& current,
   }
   new_value = new_value + step_range.Step() * Decimal::FromDouble(count);
 
-  if (!EqualIgnoringASCIICase(step_string, "any"))
+  if (!EqualIgnoringAsciiCase(step_string, "any")) {
     new_value = step_range.AlignValueForStep(current, new_value);
+  }
 
   // 8. If the element has a minimum, and value is less than that minimum,
   // then set value to the smallest value that, when subtracted from the step
@@ -1109,7 +1109,7 @@ void InputType::ApplyStep(const Decimal& current,
           new_value.ToString()) != DispatchEventResult::kNotCanceled) {
     return;
   }
-  SetValueAsDecimal(new_value, event_behavior, exception_state);
+  SetValueAsDecimal(new_value, event_behavior);
 
   if (AXObjectCache* cache = GetElement().GetDocument().ExistingAXObjectCache())
     cache->HandleValueChanged(&GetElement());
@@ -1217,14 +1217,12 @@ void InputType::StepUpFromLayoutObject(int n) {
       current = step_range.Minimum() - next_diff;
     if (current > step_range.Maximum() - next_diff)
       current = step_range.Maximum() - next_diff;
-    SetValueAsDecimal(current, TextFieldEventBehavior::kDispatchNoEvent,
-                      IGNORE_EXCEPTION_FOR_TESTING);
+    SetValueAsDecimal(current, TextFieldEventBehavior::kDispatchNoEvent);
   }
   if ((sign > 0 && current < step_range.Minimum()) ||
       (sign < 0 && current > step_range.Maximum())) {
     SetValueAsDecimal(sign > 0 ? step_range.Minimum() : step_range.Maximum(),
-                      TextFieldEventBehavior::kDispatchChangeEvent,
-                      IGNORE_EXCEPTION_FOR_TESTING);
+                      TextFieldEventBehavior::kDispatchChangeEvent);
     return;
   }
   if ((sign > 0 && current >= step_range.Maximum()) ||
@@ -1287,26 +1285,29 @@ StepRange InputType::CreateStepRange(
     const Decimal& maximum_default,
     const StepRange::StepDescription& step_description,
     bool supports_reversed_range) const {
-  bool has_range_limitations = false;
+  bool has_min = false;
+  bool has_max = false;
   const Decimal step_base = FindStepBase(step_base_default);
   Decimal minimum =
       ParseToNumberOrNaN(GetElement().FastGetAttribute(html_names::kMinAttr));
-  if (minimum.IsFinite())
-    has_range_limitations = true;
-  else
+  if (minimum.IsFinite()) {
+    has_min = true;
+  } else {
     minimum = minimum_default;
+  }
   Decimal maximum =
       ParseToNumberOrNaN(GetElement().FastGetAttribute(html_names::kMaxAttr));
-  if (maximum.IsFinite())
-    has_range_limitations = true;
-  else
+  if (maximum.IsFinite()) {
+    has_max = true;
+  } else {
     maximum = maximum_default;
+  }
   const Decimal step = StepRange::ParseStep(
       any_step_handling, step_description,
       GetElement().FastGetAttribute(html_names::kStepAttr));
   bool has_reversed_range =
-      has_range_limitations && supports_reversed_range && maximum < minimum;
-  return StepRange(step_base, minimum, maximum, has_range_limitations,
+      (has_min || has_max) && supports_reversed_range && maximum < minimum;
+  return StepRange(step_base, minimum, maximum, has_min, has_max,
                    has_reversed_range, step, step_description);
 }
 
@@ -1316,8 +1317,12 @@ void InputType::AddWarningToConsole(const char* message_format,
       MakeGarbageCollected<ConsoleMessage>(
           mojom::ConsoleMessageSource::kRendering,
           mojom::ConsoleMessageLevel::kWarning,
-          String::Format(message_format,
-                         JSONValue::QuoteString(value).Utf8().c_str())));
+          UNSAFE_TODO(String::Format(
+              message_format, JSONValue::QuoteString(value).Utf8().c_str()))));
+}
+
+bool InputType::SupportsBaseAppearance(Element::BaseAppearanceValue) const {
+  return false;
 }
 
 }  // namespace blink

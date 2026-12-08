@@ -127,15 +127,15 @@ export class FlagsAppElement extends CrLitElement {
     };
   }
 
-  protected tabNames_: string[] = [
+  protected accessor tabNames_: string[] = [
     loadTimeData.getString('available'),
     // <if expr="not is_ios">
     loadTimeData.getString('unavailable'),
     // </if>
   ];
-  protected selectedTabIndex_: number = 0;
+  protected accessor selectedTabIndex_: number = 0;
 
-  protected data: ExperimentalFeaturesData = {
+  protected accessor data: ExperimentalFeaturesData = {
     supportedFeatures: [],
     // <if expr="not is_ios">
     unsupportedFeatures: [],
@@ -148,10 +148,10 @@ export class FlagsAppElement extends CrLitElement {
     // </if>
   };
 
-  protected defaultFeatures: Feature[] = [];
-  protected nonDefaultFeatures: Feature[] = [];
-  protected searching: boolean = false;
-  protected needsRestart: boolean = false;
+  protected accessor defaultFeatures: Feature[] = [];
+  protected accessor nonDefaultFeatures: Feature[] = [];
+  protected accessor searching: boolean = false;
+  protected accessor needsRestart: boolean = false;
 
   private announceStatusDelayMs: number = 100;
   private featuresResolver: PromiseResolver<void> = new PromiseResolver();
@@ -175,6 +175,72 @@ export class FlagsAppElement extends CrLitElement {
     assert(el);
     assert(el instanceof HTMLElement);
     return el;
+  }
+
+  override connectedCallback() {
+    super.connectedCallback();
+
+    // <if expr="not is_ios">
+    const pathname = new URL(window.location.href).pathname;
+    this.isFlagsDeprecatedUrl_ =
+        ['/deprecated', '/deprecated/test_loader.html'].includes(pathname);
+    // </if>
+
+    // Get and display the data upon loading.
+    this.requestExperimentalFeaturesData();
+
+    FocusOutlineManager.forDocument(document);
+
+    // <if expr="not is_ios">
+    if (this.isFlagsDeprecatedUrl_) {
+      // Update strings that are slightly different when on
+      // chrome://flags/deprecated
+      document.title = loadTimeData.getString('deprecatedTitle');
+      this.getRequiredElement('.section-header-title').textContent =
+          loadTimeData.getString('deprecatedHeading');
+      this.getRequiredElement('.blurb-warning').textContent = '';
+      this.getRequiredElement('.blurb-warning + span').textContent =
+          loadTimeData.getString('deprecatedPageWarningExplanation');
+      this.$.search.placeholder =
+          loadTimeData.getString('deprecatedSearchPlaceholder');
+      for (const element of this.shadowRoot.querySelectorAll('.no-match')) {
+        element.textContent = loadTimeData.getString('deprecatedNoResults');
+      }
+    }
+    // </if>
+
+    this.eventTracker_ = new EventTracker();
+
+    // Update the highlighted flag when the hash changes.
+    this.eventTracker_.add(
+        window, 'hashchange', () => this.highlightReferencedFlag());
+
+    this.eventTracker_.add(window, 'keyup', (e: KeyboardEvent) => {
+      // Check for an active input field inside a <flags-experiment>.
+      const activeElement = getDeepActiveElement();
+      const isTextInput = activeElement?.nodeName &&
+          ['TEXTAREA', 'INPUT'].includes(activeElement.nodeName);
+      if (e.key === '/' && isTextInput) {
+        return;
+      }
+      switch (e.key) {
+        case '/':
+          this.$.search.focus();
+          break;
+        case 'Escape':
+          this.$.search.blur();
+          break;
+        default:
+          break;
+      }
+    });
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    assert(this.eventTracker_);
+    this.eventTracker_.removeAll();
+    this.eventTracker_ = null;
   }
 
   override willUpdate(changedProperties: PropertyValues<this>) {
@@ -229,68 +295,6 @@ export class FlagsAppElement extends CrLitElement {
         '#experiment-restart-button');
   }
   // </if>
-
-  override connectedCallback() {
-    super.connectedCallback();
-
-    // <if expr="not is_ios">
-    const pathname = new URL(window.location.href).pathname;
-    this.isFlagsDeprecatedUrl_ =
-        ['/deprecated', '/deprecated/test_loader.html'].includes(pathname);
-    // </if>
-
-    // Get and display the data upon loading.
-    this.requestExperimentalFeaturesData();
-
-    FocusOutlineManager.forDocument(document);
-
-    // <if expr="not is_ios">
-    if (this.isFlagsDeprecatedUrl_) {
-      // Update strings that are slightly different when on
-      // chrome://flags/deprecated
-      document.title = loadTimeData.getString('deprecatedTitle');
-      this.getRequiredElement('.section-header-title').textContent =
-          loadTimeData.getString('deprecatedHeading');
-      this.getRequiredElement('.blurb-warning').textContent = '';
-      this.getRequiredElement('.blurb-warning + span').textContent =
-          loadTimeData.getString('deprecatedPageWarningExplanation');
-      this.$.search.placeholder =
-          loadTimeData.getString('deprecatedSearchPlaceholder');
-      for (const element of this.shadowRoot.querySelectorAll('.no-match')) {
-        element.textContent = loadTimeData.getString('deprecatedNoResults');
-      }
-    }
-    // </if>
-
-    this.eventTracker_ = new EventTracker();
-
-    // Update the highlighted flag when the hash changes.
-    this.eventTracker_.add(
-        window, 'hashchange', () => this.highlightReferencedFlag());
-
-    this.eventTracker_.add(window, 'keyup', (e: KeyboardEvent) => {
-      // Check for an active textarea inside a <flags-experiment>.
-      const activeElement = getDeepActiveElement();
-      if (activeElement && activeElement.nodeName === 'TEXTAREA') {
-        return;
-      }
-      switch (e.key) {
-        case '/':
-          this.$.search.focus();
-          break;
-        case 'Escape':
-          this.$.search.blur();
-          break;
-      }
-    });
-  }
-
-  override disconnectedCallback() {
-    super.disconnectedCallback();
-    assert(this.eventTracker_);
-    this.eventTracker_.removeAll();
-    this.eventTracker_ = null;
-  }
 
   setAnnounceStatusDelayMsForTesting(delay: number) {
     this.announceStatusDelayMs = delay;
@@ -542,7 +546,7 @@ export class FlagsAppElement extends CrLitElement {
         this.data.showDevChannelPromotion;
   }
 
-  protected onSelectedTabIndexChanged_(e: CustomEvent<{value: number}>) {
+  protected onTabsSelectedChanged_(e: CustomEvent<{value: number}>) {
     this.selectedTabIndex_ = e.detail.value;
   }
 

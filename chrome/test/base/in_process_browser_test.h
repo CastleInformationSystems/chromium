@@ -21,6 +21,13 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/page_transition_types.h"
 
+#if defined(TOOLKIT_VIEWS)
+// TODO(crbug.com/421758609): Remove this and forward declare
+// BrowserWindowInterface only once all clients are converted to passing
+// BrowserWindowInterface rather than Browser.
+#include "chrome/browser/ui/browser.h"
+#endif  // defined(TOOLKIT_VIEWS)
+
 #if BUILDFLAG(IS_MAC)
 #include <optional>
 
@@ -63,8 +70,10 @@ class ScopedLaunchBrowserForTesting;
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 class Browser;
+class BrowserWindowInterface;
 class PrefService;
 class Profile;
+class TabListInterface;
 #if BUILDFLAG(IS_MAC)
 class ScopedBundleSwizzlerMac;
 #endif  // BUILDFLAG(IS_MAC)
@@ -157,7 +166,7 @@ class InProcessBrowserTest : public content::BrowserTestBase {
   // Restores state configured in SetUp().
   void TearDown() override;
 
-  using SetUpBrowserFunction = bool(const Browser*);
+  using SetUpBrowserFunction = bool(const BrowserWindowInterface*);
 
   // Sets a function that is called from InProcessBrowserTest::SetUp() with the
   // first browser. This is intended to set up state applicable to all tests
@@ -173,17 +182,13 @@ class InProcessBrowserTest : public content::BrowserTestBase {
   // and setup functions.
   static size_t GetTestPreCount();
 
-  // Returns the browser created by BrowserMain().
-  // If no browser is created in BrowserMain(), this will return nullptr unless
-  // another browser instance is created at a later time and
-  // SelectFirstBrowser() is called.
+  // Returns the browser created by BrowserMain(). If no browser is created in
+  // BrowserMain(), this will return nullptr unless another browser instance is
+  // created at a later time and `SetBrowser()` is called.
   Browser* browser() const { return browser_; }
 
-  // Set |browser_| to the first browser on the browser list.
-  // Call this when your test subclass wants to access a non-null browser
-  // instance through browser() but browser creation is delayed until after
-  // PreRunTestOnMainThread().
-  void SelectFirstBrowser();
+  // Sets the default `browser_` instance for the fixture.
+  void SetBrowser(BrowserWindowInterface* browser);
 
   // This function is used to record a set of properties for a test case in
   // gtest result and that will be used by resultDB. The map's key value pair
@@ -195,14 +200,22 @@ class InProcessBrowserTest : public content::BrowserTestBase {
   // Tests can override this to customize the initial local_state.
   virtual void SetUpLocalStatePrefService(PrefService* local_state);
 
+  // Returns the profile. Prefer this method to browser()->profile() for
+  // cross-platform compatibility.
+  Profile* GetProfile() const;
+
+  // Returns the TabListInterface for the test. On Desktop this calls
+  // TabListInterface::From(browser()).
+  TabListInterface* GetTabListInterface() const;
+
  protected:
   // Closes the given browser and waits for it to release all its resources.
-  void CloseBrowserSynchronously(Browser* browser);
+  void CloseBrowserSynchronously(BrowserWindowInterface* browser);
 
   // Closes the browser without waiting for it to release all its resources.
   // WARNING: This may leave tasks posted, but not yet run, in the message
   // loops. Prefer CloseBrowserSynchronously() over this method.
-  void CloseBrowserAsynchronously(Browser* browser);
+  void CloseBrowserAsynchronously(BrowserWindowInterface* browser);
 
   // Closes all browsers. No guarantees are made about the destruction of
   // outstanding resources.
@@ -217,12 +230,12 @@ class InProcessBrowserTest : public content::BrowserTestBase {
   // navigation succeeded. |check_navigation_success| is ignored and will be
   // removed as part of check_navigation_success http://crbug.com/1014186.
   // Do not add new usages of the version with |check_navigation_success|.
-  [[nodiscard]] bool AddTabAtIndexToBrowser(Browser* browser,
+  [[nodiscard]] bool AddTabAtIndexToBrowser(BrowserWindowInterface* bwi,
                                             int index,
                                             const GURL& url,
                                             ui::PageTransition transition,
                                             bool check_navigation_success);
-  [[nodiscard]] bool AddTabAtIndexToBrowser(Browser* browser,
+  [[nodiscard]] bool AddTabAtIndexToBrowser(BrowserWindowInterface* bwi,
                                             int index,
                                             const GURL& url,
                                             ui::PageTransition transition);
@@ -294,7 +307,11 @@ class InProcessBrowserTest : public content::BrowserTestBase {
 
   // Called from the various CreateBrowser methods to add a blank tab, wait for
   // the navigation to complete, and show the browser's window.
-  void AddBlankTabAndShow(Browser* browser);
+  // `wait_for_activation` indicates if this method should wait until the
+  // browser activation happens, which should be true in most of the case unless
+  // the caller knows that it won't happen (e.g. when the browser is created
+  // with minimized window).
+  void AddBlankTabAndShow(Browser* browser, bool wait_for_activation = true);
 
 #if !BUILDFLAG(IS_MAC)
   // Return a CommandLine object that is used to relaunch the browser_test
@@ -315,48 +332,6 @@ class InProcessBrowserTest : public content::BrowserTestBase {
 
   // Returns the test data path used by the embedded test server.
   base::FilePath GetChromeTestDataDir() const;
-
-  // Returns the HTTPS embedded test server.
-  // By default, the HTTPS test server is configured to have a valid
-  // certificate for the set of hostnames:
-  //   - [*.]example.com
-  //   - [*.]foo.com
-  //   - [*.]bar.com
-  //   - [*.]a.com
-  //   - [*.]b.com
-  //   - [*.]c.com
-  //
-  // After starting the server, you can get a working HTTPS URL for any of
-  // those hostnames. For example:
-  //
-  // ```
-  //   void SetUpOnMainThread() override {
-  //     host_resolver()->AddRule("*", "127.0.0.1");
-  //     ASSERT_TRUE(embedded_https_test_server().Start());
-  //     InProcessBrowserTest::SetUpOnMainThread();
-  //   }
-  //   ...
-  //   (later in the test logic):
-  //   embedded_https_test_server().GetURL("foo.com", "/simple.html");
-  // ```
-  //
-  // Tests can override the set of valid hostnames by calling
-  // `net::EmbeddedTestServer::SetCertHostnames()` before starting the test
-  // server, and a valid test certificate will be automatically generated for
-  // the hostnames passed in. For example:
-  //
-  //   ```
-  //   embedded_https_test_server().SetCertHostnames(
-  //       {"example.com", "example.org"});
-  //   ASSERT_TRUE(embedded_https_test_server().Start());
-  //   embedded_https_test_server().GetURL("example.org", "/simple.html");
-  //   ```
-  const net::EmbeddedTestServer& embedded_https_test_server() const {
-    return *embedded_https_test_server_;
-  }
-  net::EmbeddedTestServer& embedded_https_test_server() {
-    return *embedded_https_test_server_;
-  }
 
   void set_exit_when_last_browser_closes(bool value) {
     exit_when_last_browser_closes_ = value;
@@ -400,9 +375,8 @@ class InProcessBrowserTest : public content::BrowserTestBase {
   static SetUpBrowserFunction* global_browser_set_up_function_;
 
   // Usually references the browser created in BrowserMain().
-  // If no browser is created in BrowserMain(), then |browser_| will remain
-  // nullptr unless SelectFirstBrowser() is called after the creation of the
-  // first browser instance at a later time.
+  // If no browser is created in BrowserMain(), then `browser_` will remain
+  // nullptr unless `SetBrowser()` is called at a later time.
   raw_ptr<Browser, AcrossTasksDanglingUntriaged> browser_ = nullptr;
 
   // Used to run the process until the BrowserProcess signals the test to quit.
@@ -456,9 +430,6 @@ class InProcessBrowserTest : public content::BrowserTestBase {
 
   // Used to set up test factories for each browser context.
   base::CallbackListSubscription create_services_subscription_;
-
-  // Embedded HTTPS test server, cheap to create, started on demand.
-  std::unique_ptr<net::EmbeddedTestServer> embedded_https_test_server_;
 
 #if BUILDFLAG(IS_CHROMEOS)
   // ChromeOS does not create a browser by default when the full restore feature

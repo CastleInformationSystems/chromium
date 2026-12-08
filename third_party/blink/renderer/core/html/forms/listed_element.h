@@ -59,6 +59,10 @@ class CORE_EXPORT ListedElement : public GarbageCollectedMixin {
   const HTMLElement& ToHTMLElement() const;
   HTMLElement& ToHTMLElement();
 
+  // Returns the associated form element or its host element if the form is
+  // associated through reference target.
+  HTMLElement* RetargetedForm() const;
+  // Returns the associated form element.
   HTMLFormElement* Form() const { return form_.Get(); }
   ValidityState* validity();
 
@@ -206,6 +210,8 @@ class CORE_EXPORT ListedElement : public GarbageCollectedMixin {
   void UpdateWillValidateCache(
       WillValidateReason = WillValidateReason::kDefault);
   virtual bool RecalcWillValidate() const;
+  // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#barred-from-constraint-validation
+  virtual bool ReadOnlyPreventsConstraintValidation() const { return false; }
 
   String CustomValidationMessage() const;
   // This is just a setter. This doesn't set |customError| flag.

@@ -4,28 +4,33 @@
 
 #include "gpu/command_buffer/service/shared_image/compound_image_backing.h"
 
+#include <ostream>
+
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/metrics/histogram_macros.h"
 #include "base/strings/stringprintf.h"
 #include "base/trace_event/memory_allocator_dump_guid.h"
 #include "base/trace_event/process_memory_dump.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
-#include "gpu/command_buffer/common/gpu_memory_buffer_support.h"
 #include "gpu/command_buffer/common/mailbox.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "gpu/command_buffer/service/memory_tracking.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_backing_factory.h"
+#include "gpu/command_buffer/service/shared_image/shared_image_copy_manager.h"
+#include "gpu/command_buffer/service/shared_image/shared_image_factory.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_format_service_utils.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
 #include "gpu/command_buffer/service/shared_image/shared_memory_image_backing.h"
+#include "gpu/command_buffer/service/shared_image/shared_memory_image_backing_factory.h"
 #include "gpu/command_buffer/service/shared_memory_region_wrapper.h"
 #include "gpu/config/gpu_finch_features.h"
-#include "gpu/ipc/common/gpu_memory_buffer_impl_shared_memory.h"
 #include "third_party/skia/include/core/SkAlphaType.h"
 #include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkSurface.h"
@@ -34,11 +39,14 @@
 #include "third_party/skia/include/gpu/ganesh/GrTypes.h"
 #include "third_party/skia/include/gpu/graphite/BackendTexture.h"
 #include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
-#include "ui/gfx/buffer_format_util.h"
 #include "ui/gfx/buffer_types.h"
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/geometry/size.h"
-#include "ui/gfx/gpu_memory_buffer.h"
+#include "ui/gfx/gpu_memory_buffer_handle.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "ui/gfx/win/d3d_shared_fence.h"
+#endif
 
 namespace gpu {
 namespace {
@@ -54,6 +62,10 @@ base::trace_event::MemoryAllocatorDumpGuid GetSubBackingGUIDForTracing(
                          mailbox.ToDebugString().c_str(), backing_index));
 }
 
+// LINT.IfChange(ContentSyncReason)
+enum class ContentSyncReason { kRead = 0, kWrite = 1, kMaxValue = kWrite };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/gpu/enums.xml:ContentSyncReason)
+
 #if BUILDFLAG(IS_WIN)
 // Only allow shmem overlays for NV12 on Windows.
 // This moves the SCANOUT flag from the GPU backing to the shmem backing in the
@@ -64,13 +76,50 @@ constexpr bool kAllowShmOverlays = false;
 #endif
 
 gpu::SharedImageUsageSet GetShmSharedImageUsage(SharedImageUsageSet usage) {
-  if (kAllowShmOverlays) {
-    return usage.Has(gpu::SHARED_IMAGE_USAGE_SCANOUT)
-               ? SHARED_IMAGE_USAGE_CPU_WRITE_ONLY | SHARED_IMAGE_USAGE_SCANOUT
-               : SHARED_IMAGE_USAGE_CPU_WRITE_ONLY;
+  gpu::SharedImageUsageSet new_usage = SHARED_IMAGE_USAGE_CPU_WRITE_ONLY;
+  if (usage.Has(SHARED_IMAGE_USAGE_CPU_READ)) {
+    new_usage |= SHARED_IMAGE_USAGE_CPU_READ;
   }
+  if (kAllowShmOverlays && usage.Has(gpu::SHARED_IMAGE_USAGE_SCANOUT)) {
+    new_usage |= SHARED_IMAGE_USAGE_SCANOUT;
+  }
+  return new_usage;
+}
 
-  return SHARED_IMAGE_USAGE_CPU_WRITE_ONLY;
+// This might need further tweaking in order to be able to choose appropriate
+// backing. Note that the backing usually doesnt know at this point if the
+// access stream will be used for read or write.
+SharedImageUsageSet GetUsageFromAccessStream(SharedImageAccessStream stream) {
+  switch (stream) {
+    case SharedImageAccessStream::kGL:
+      return SHARED_IMAGE_USAGE_GLES2_READ | SHARED_IMAGE_USAGE_GLES2_WRITE;
+    case SharedImageAccessStream::kSkia:
+      return SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE |
+             SHARED_IMAGE_USAGE_DISPLAY_READ | SHARED_IMAGE_USAGE_DISPLAY_WRITE;
+    case SharedImageAccessStream::kDawn:
+      return SHARED_IMAGE_USAGE_WEBGPU_READ | SHARED_IMAGE_USAGE_WEBGPU_WRITE;
+    case SharedImageAccessStream::kDawnBuffer:
+      return SHARED_IMAGE_USAGE_WEBGPU_READ | SHARED_IMAGE_USAGE_WEBGPU_WRITE;
+    case SharedImageAccessStream::kOverlay:
+      return SHARED_IMAGE_USAGE_SCANOUT;
+    case SharedImageAccessStream::kVaapi:
+      return SHARED_IMAGE_USAGE_VIDEO_DECODE;
+    case SharedImageAccessStream::kWebNNTensor:
+      // Note that SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR is the main usage, we
+      // always need it for WebNN, the two other(*_TENSOR_READ/WRITE) are for
+      // additional functionality in webnn (upload/readback of the tensor).
+      return SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR;
+    case SharedImageAccessStream::kVulkan:
+      return SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE |
+             SHARED_IMAGE_USAGE_DISPLAY_READ | SHARED_IMAGE_USAGE_DISPLAY_WRITE;
+    case SharedImageAccessStream::kMemory:
+      // Below usage set ensures that only SharedMemoryImageBacking will be able
+      // to support this stream.
+      return SHARED_IMAGE_USAGE_CPU_WRITE_ONLY | SHARED_IMAGE_USAGE_CPU_READ |
+             SHARED_IMAGE_USAGE_RASTER_COPY_SOURCE;
+    default:
+      NOTREACHED();
+  }
 }
 
 }  // namespace
@@ -99,12 +148,16 @@ class WrappedGLTextureCompoundImageRepresentation
   bool BeginAccess(GLenum mode) final {
     AccessMode access_mode =
         mode == kReadAccessMode ? AccessMode::kRead : AccessMode::kWrite;
-    compound_backing()->NotifyBeginAccess(SharedImageAccessStream::kGL,
-                                          access_mode);
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(), access_mode,
+                                          SharedImageAccessStream::kGL);
+    access_mode_ = access_mode;
     return wrapped_->BeginAccess(mode);
   }
 
-  void EndAccess() final { wrapped_->EndAccess(); }
+  void EndAccess() override {
+    wrapped_->EndAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(), access_mode_);
+  }
 
   gpu::TextureBase* GetTextureBase(int plane_index) final {
     return wrapped_->GetTextureBase(plane_index);
@@ -120,6 +173,7 @@ class WrappedGLTextureCompoundImageRepresentation
 
  private:
   std::unique_ptr<GLTextureImageRepresentation> wrapped_;
+  AccessMode access_mode_ = AccessMode::kNone;
 };
 
 class WrappedGLTexturePassthroughCompoundImageRepresentation
@@ -140,14 +194,18 @@ class WrappedGLTexturePassthroughCompoundImageRepresentation
   }
 
   // GLTexturePassthroughImageRepresentation implementation.
-  bool BeginAccess(GLenum mode) final {
+  bool BeginAccess(GLenum mode) override {
     AccessMode access_mode =
         mode == kReadAccessMode ? AccessMode::kRead : AccessMode::kWrite;
-    compound_backing()->NotifyBeginAccess(SharedImageAccessStream::kGL,
-                                          access_mode);
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(), access_mode,
+                                          SharedImageAccessStream::kGL);
+    access_mode_ = access_mode;
     return wrapped_->BeginAccess(mode);
   }
-  void EndAccess() final { wrapped_->EndAccess(); }
+  void EndAccess() override {
+    wrapped_->EndAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(), access_mode_);
+  }
 
   gpu::TextureBase* GetTextureBase(int plane_index) final {
     return wrapped_->GetTextureBase(plane_index);
@@ -164,6 +222,7 @@ class WrappedGLTexturePassthroughCompoundImageRepresentation
 
  private:
   std::unique_ptr<GLTexturePassthroughImageRepresentation> wrapped_;
+  AccessMode access_mode_ = AccessMode::kNone;
 };
 
 class WrappedSkiaGaneshCompoundImageRepresentation
@@ -196,8 +255,9 @@ class WrappedSkiaGaneshCompoundImageRepresentation
       std::vector<GrBackendSemaphore>* begin_semaphores,
       std::vector<GrBackendSemaphore>* end_semaphores,
       std::unique_ptr<skgpu::MutableTextureState>* end_state) final {
-    compound_backing()->NotifyBeginAccess(SharedImageAccessStream::kSkia,
-                                          AccessMode::kWrite);
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(),
+                                          AccessMode::kWrite,
+                                          SharedImageAccessStream::kSkia);
     return wrapped_->BeginWriteAccess(final_msaa_count, surface_props,
                                       update_rect, begin_semaphores,
                                       end_semaphores, end_state);
@@ -206,23 +266,31 @@ class WrappedSkiaGaneshCompoundImageRepresentation
       std::vector<GrBackendSemaphore>* begin_semaphores,
       std::vector<GrBackendSemaphore>* end_semaphores,
       std::unique_ptr<skgpu::MutableTextureState>* end_state) final {
-    compound_backing()->NotifyBeginAccess(SharedImageAccessStream::kSkia,
-                                          AccessMode::kWrite);
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(),
+                                          AccessMode::kWrite,
+                                          SharedImageAccessStream::kSkia);
     return wrapped_->BeginWriteAccess(begin_semaphores, end_semaphores,
                                       end_state);
   }
-  void EndWriteAccess() final { wrapped_->EndWriteAccess(); }
+  void EndWriteAccess() final {
+    wrapped_->EndWriteAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(),
+                                        AccessMode::kWrite);
+  }
 
   std::vector<sk_sp<GrPromiseImageTexture>> BeginReadAccess(
       std::vector<GrBackendSemaphore>* begin_semaphores,
       std::vector<GrBackendSemaphore>* end_semaphores,
       std::unique_ptr<skgpu::MutableTextureState>* end_state) final {
-    compound_backing()->NotifyBeginAccess(SharedImageAccessStream::kSkia,
-                                          AccessMode::kRead);
+    compound_backing()->NotifyBeginAccess(
+        wrapped_->backing(), AccessMode::kRead, SharedImageAccessStream::kSkia);
     return wrapped_->BeginReadAccess(begin_semaphores, end_semaphores,
                                      end_state);
   }
-  void EndReadAccess() final { wrapped_->EndReadAccess(); }
+  void EndReadAccess() final {
+    wrapped_->EndReadAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(), AccessMode::kRead);
+  }
 
  private:
   std::unique_ptr<SkiaGaneshImageRepresentation> wrapped_;
@@ -249,27 +317,39 @@ class WrappedSkiaGraphiteCompoundImageRepresentation
   bool SupportsMultipleConcurrentReadAccess() final {
     return wrapped_->SupportsMultipleConcurrentReadAccess();
   }
+  bool SupportsDeferredGraphiteSubmit() final {
+    return wrapped_->SupportsDeferredGraphiteSubmit();
+  }
 
   std::vector<sk_sp<SkSurface>> BeginWriteAccess(
       const SkSurfaceProps& surface_props,
       const gfx::Rect& update_rect) final {
-    compound_backing()->NotifyBeginAccess(SharedImageAccessStream::kSkia,
-                                          AccessMode::kWrite);
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(),
+                                          AccessMode::kWrite,
+                                          SharedImageAccessStream::kSkia);
     return wrapped_->BeginWriteAccess(surface_props, update_rect);
   }
   std::vector<scoped_refptr<GraphiteTextureHolder>> BeginWriteAccess() final {
-    compound_backing()->NotifyBeginAccess(SharedImageAccessStream::kSkia,
-                                          AccessMode::kWrite);
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(),
+                                          AccessMode::kWrite,
+                                          SharedImageAccessStream::kSkia);
     return wrapped_->BeginWriteAccess();
   }
-  void EndWriteAccess() final { wrapped_->EndWriteAccess(); }
+  void EndWriteAccess() final {
+    wrapped_->EndWriteAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(),
+                                        AccessMode::kWrite);
+  }
 
   std::vector<scoped_refptr<GraphiteTextureHolder>> BeginReadAccess() final {
-    compound_backing()->NotifyBeginAccess(SharedImageAccessStream::kSkia,
-                                          AccessMode::kRead);
+    compound_backing()->NotifyBeginAccess(
+        wrapped_->backing(), AccessMode::kRead, SharedImageAccessStream::kSkia);
     return wrapped_->BeginReadAccess();
   }
-  void EndReadAccess() final { wrapped_->EndReadAccess(); }
+  void EndReadAccess() final {
+    wrapped_->EndReadAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(), AccessMode::kRead);
+  }
 
  private:
   std::unique_ptr<SkiaGraphiteImageRepresentation> wrapped_;
@@ -293,20 +373,62 @@ class WrappedDawnCompoundImageRepresentation : public DawnImageRepresentation {
 
   // DawnImageRepresentation implementation.
   wgpu::Texture BeginAccess(wgpu::TextureUsage webgpu_usage,
-                            wgpu::TextureUsage internal_usage) final {
+                            wgpu::TextureUsage internal_usage) override {
     AccessMode access_mode =
         webgpu_usage & kWriteUsage ? AccessMode::kWrite : AccessMode::kRead;
     if (internal_usage & kWriteUsage) {
       access_mode = AccessMode::kWrite;
     }
-    compound_backing()->NotifyBeginAccess(SharedImageAccessStream::kDawn,
-                                          access_mode);
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(), access_mode,
+                                          SharedImageAccessStream::kDawn);
+    access_mode_ = access_mode;
     return wrapped_->BeginAccess(webgpu_usage, internal_usage);
   }
-  void EndAccess() final { wrapped_->EndAccess(); }
+  void EndAccess() override {
+    wrapped_->EndAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(), access_mode_);
+  }
 
  private:
   std::unique_ptr<DawnImageRepresentation> wrapped_;
+  AccessMode access_mode_ = AccessMode::kNone;
+};
+
+class WrappedDawnBufferCompoundImageRepresentation
+    : public DawnBufferRepresentation {
+ public:
+  WrappedDawnBufferCompoundImageRepresentation(
+      SharedImageManager* manager,
+      SharedImageBacking* backing,
+      MemoryTypeTracker* tracker,
+      std::unique_ptr<DawnBufferRepresentation> wrapped)
+      : DawnBufferRepresentation(manager, backing, tracker),
+        wrapped_(std::move(wrapped)) {
+    DCHECK(wrapped_);
+  }
+
+ private:
+  CompoundImageBacking* compound_backing() {
+    return static_cast<CompoundImageBacking*>(backing());
+  }
+
+  wgpu::Buffer BeginAccess(wgpu::BufferUsage usage) override {
+    AccessMode access_mode = usage & wgpu::BufferUsage::MapWrite
+                                 ? AccessMode::kWrite
+                                 : AccessMode::kRead;
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(), access_mode,
+                                          SharedImageAccessStream::kDawnBuffer);
+    access_mode_ = access_mode;
+    return wrapped_->BeginAccess(usage);
+  }
+
+  void EndAccess() override {
+    wrapped_->EndAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(), access_mode_);
+  }
+
+  std::unique_ptr<DawnBufferRepresentation> wrapped_;
+  AccessMode access_mode_ = AccessMode::kNone;
 };
 
 class WrappedOverlayCompoundImageRepresentation
@@ -328,17 +450,34 @@ class WrappedOverlayCompoundImageRepresentation
 
   // OverlayImageRepresentation implementation.
   bool BeginReadAccess(gfx::GpuFenceHandle& acquire_fence) final {
-    compound_backing()->NotifyBeginAccess(SharedImageAccessStream::kOverlay,
-                                          AccessMode::kRead);
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(),
+                                          AccessMode::kRead,
+                                          SharedImageAccessStream::kOverlay);
 
     return wrapped_->BeginReadAccess(acquire_fence);
   }
   void EndReadAccess(gfx::GpuFenceHandle release_fence) final {
-    return wrapped_->EndReadAccess(std::move(release_fence));
+    wrapped_->EndReadAccess(std::move(release_fence));
+    compound_backing()->NotifyEndAccess(wrapped_->backing(), AccessMode::kRead);
   }
-#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_ANDROID)
+  AHardwareBuffer* GetAHardwareBuffer() final {
+    return wrapped_->GetAHardwareBuffer();
+  }
+  std::unique_ptr<base::android::ScopedHardwareBufferFenceSync>
+  GetAHardwareBufferFenceSync() final {
+    return wrapped_->GetAHardwareBufferFenceSync();
+  }
+#elif BUILDFLAG(IS_WIN)
   std::optional<gl::DCLayerOverlayImage> GetDCLayerOverlayImage() final {
     return wrapped_->GetDCLayerOverlayImage();
+  }
+#elif BUILDFLAG(IS_APPLE)
+  gfx::ScopedIOSurface GetIOSurface() const final {
+    return wrapped_->GetIOSurface();
+  }
+  bool IsInUseByWindowServer() const final {
+    return wrapped_->IsInUseByWindowServer();
   }
 #endif
 
@@ -346,18 +485,203 @@ class WrappedOverlayCompoundImageRepresentation
   std::unique_ptr<OverlayImageRepresentation> wrapped_;
 };
 
+class WrappedWebNNTensorCompoundImageRepresentation
+    : public WebNNTensorRepresentation {
+ public:
+  WrappedWebNNTensorCompoundImageRepresentation(
+      SharedImageManager* manager,
+      SharedImageBacking* backing,
+      MemoryTypeTracker* tracker,
+      std::unique_ptr<WebNNTensorRepresentation> wrapped)
+      : WebNNTensorRepresentation(manager, backing, tracker),
+        wrapped_(std::move(wrapped)) {
+    DCHECK(wrapped_);
+  }
+
+#if BUILDFLAG(IS_WIN)
+  scoped_refptr<gfx::D3DSharedFence> GetAcquireFence() const final {
+    return wrapped_->GetAcquireFence();
+  }
+
+  void SetReleaseFence(scoped_refptr<gfx::D3DSharedFence> release_fence) final {
+    wrapped_->SetReleaseFence(std::move(release_fence));
+  }
+
+  Microsoft::WRL::ComPtr<ID3D12Resource> GetD3D12Buffer() const final {
+    return wrapped_->GetD3D12Buffer();
+  }
+#endif
+
+#if BUILDFLAG(IS_APPLE)
+  IOSurfaceRef GetIOSurface() const final { return wrapped_->GetIOSurface(); }
+#endif
+
+ private:
+  CompoundImageBacking* compound_backing() {
+    return static_cast<CompoundImageBacking*>(backing());
+  }
+
+  bool BeginAccess() override {
+    compound_backing()->NotifyBeginAccess(
+        wrapped_->backing(), AccessMode::kWrite,
+        SharedImageAccessStream::kWebNNTensor);
+    return wrapped_->BeginAccess();
+  }
+
+  void EndAccess() final {
+    wrapped_->EndAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(),
+                                        AccessMode::kWrite);
+  }
+
+  std::unique_ptr<WebNNTensorRepresentation> wrapped_;
+};
+
+class WrappedMemoryCompoundImageRepresentation
+    : public MemoryImageRepresentation {
+ public:
+  WrappedMemoryCompoundImageRepresentation(
+      SharedImageManager* manager,
+      SharedImageBacking* backing,
+      MemoryTypeTracker* tracker,
+      std::unique_ptr<MemoryImageRepresentation> wrapped)
+      : MemoryImageRepresentation(manager, backing, tracker),
+        wrapped_(std::move(wrapped)) {
+    CHECK(wrapped_);
+  }
+
+  CompoundImageBacking* compound_backing() {
+    return static_cast<CompoundImageBacking*>(backing());
+  }
+
+  SkPixmap BeginReadAccess() override {
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(),
+                                          AccessMode::kRead,
+                                          SharedImageAccessStream::kMemory);
+    return wrapped_->BeginReadAccess();
+  }
+
+ private:
+  std::unique_ptr<MemoryImageRepresentation> wrapped_;
+};
+
+class WrappedVideoCompoundImageRepresentation
+    : public VideoImageRepresentation {
+ public:
+  WrappedVideoCompoundImageRepresentation(
+      SharedImageManager* manager,
+      SharedImageBacking* backing,
+      MemoryTypeTracker* tracker,
+      std::unique_ptr<VideoImageRepresentation> wrapped)
+      : VideoImageRepresentation(manager, backing, tracker),
+        wrapped_(std::move(wrapped)) {
+    CHECK(wrapped_);
+  }
+
+  CompoundImageBacking* compound_backing() {
+    return static_cast<CompoundImageBacking*>(backing());
+  }
+
+  bool BeginWriteAccess() override {
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(),
+                                          AccessMode::kWrite,
+                                          SharedImageAccessStream::kVaapi);
+    return wrapped_->BeginWriteAccess();
+  }
+  void EndWriteAccess() override {
+    wrapped_->EndWriteAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(),
+                                        AccessMode::kWrite);
+  }
+  bool BeginReadAccess() override {
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(),
+                                          AccessMode::kRead,
+                                          SharedImageAccessStream::kVaapi);
+    return wrapped_->BeginReadAccess();
+  }
+  void EndReadAccess() override {
+    wrapped_->EndReadAccess();
+    compound_backing()->NotifyEndAccess(wrapped_->backing(), AccessMode::kRead);
+  }
+#if BUILDFLAG(IS_WIN)
+  D3D11TextureAndArrayIndex GetD3D11Texture() const override {
+    return wrapped_->GetD3D11Texture();
+  }
+#endif
+#if BUILDFLAG(IS_ANDROID)
+  AHardwareBuffer* GetAHardwareBuffer() const override {
+    return wrapped_->GetAHardwareBuffer();
+  }
+#endif
+
+ private:
+  std::unique_ptr<VideoImageRepresentation> wrapped_;
+};
+
+#if BUILDFLAG(ENABLE_VULKAN)
+class WrappedVulkanCompoundImageRepresentation
+    : public VulkanImageRepresentation {
+ public:
+  WrappedVulkanCompoundImageRepresentation(
+      SharedImageManager* manager,
+      SharedImageBacking* backing,
+      MemoryTypeTracker* tracker,
+      gpu::VulkanDeviceQueue* vulkan_device_queue,
+      gpu::VulkanImplementation& vulkan_impl,
+      std::unique_ptr<VulkanImageRepresentation> wrapped)
+      : VulkanImageRepresentation(manager,
+                                  backing,
+                                  tracker,
+                                  nullptr,
+                                  vulkan_device_queue,
+                                  vulkan_impl),
+        wrapped_(std::move(wrapped)) {
+    DCHECK(wrapped_);
+  }
+
+  CompoundImageBacking* compound_backing() {
+    return static_cast<CompoundImageBacking*>(backing());
+  }
+
+  bool BeginAccess(AccessMode access_mode,
+                   std::vector<VkSemaphore>& begin_semaphores,
+                   std::vector<VkSemaphore>& end_semaphores) override {
+    compound_backing()->NotifyBeginAccess(wrapped_->backing(), access_mode,
+                                          SharedImageAccessStream::kVulkan);
+    if (!wrapped_->BeginAccess(access_mode, begin_semaphores, end_semaphores)) {
+      return false;
+    }
+    return true;
+  }
+
+  void EndAccess(bool is_read_only, VkSemaphore end_semaphore) override {
+    wrapped_->EndAccess(is_read_only, end_semaphore);
+    compound_backing()->NotifyEndAccess(
+        wrapped_->backing(),
+        is_read_only ? AccessMode::kRead : AccessMode::kWrite);
+  }
+
+  gpu::VulkanImage& GetVulkanImage() override {
+    return wrapped_->GetVulkanImage();
+  }
+
+ private:
+  std::unique_ptr<VulkanImageRepresentation> wrapped_;
+};
+
+#endif
+
 // static
-bool CompoundImageBacking::IsValidSharedMemoryBufferFormat(
+bool CompoundImageBacking::IsValidSharedMemoryFormat(
     const gfx::Size& size,
     viz::SharedImageFormat format) {
-  if (format.PrefersExternalSampler() ||
-      !viz::HasEquivalentBufferFormat(format)) {
-    DVLOG(1) << "Not a valid format: " << format.ToString();
+  if (format.PrefersExternalSampler()) {
+    DVLOG(1) << "Unsupported external sampler for format: "
+             << format.ToString();
     return false;
   }
 
-  if (!gpu::IsImageSizeValidForGpuMemoryBufferFormat(size,
-                                                     ToBufferFormat(format))) {
+  if (!IsSizeForBufferHandleValid(size, format)) {
     DVLOG(1) << "Invalid image size: " << size.ToString()
              << " for format: " << format.ToString();
     return false;
@@ -376,15 +700,26 @@ SharedImageUsageSet CompoundImageBacking::GetGpuSharedImageUsage(
     // Remove SCANOUT usage since it was previously moved to the shmem backing.
     // See: |GetShmSharedImageUsage|
     usage.RemoveAll(SharedImageUsageSet(gpu::SHARED_IMAGE_USAGE_SCANOUT));
-    return usage;
+  }
+  if (usage.Has(SHARED_IMAGE_USAGE_CPU_READ)) {
+    // Remove CPU_READ usage since it was previously moved to the shmem backing.
+    // See: |GetShmSharedImageUsage|
+    usage.RemoveAll(SharedImageUsageSet(gpu::SHARED_IMAGE_USAGE_CPU_READ));
+  }
+  if (usage.Has(SHARED_IMAGE_USAGE_CPU_WRITE_ONLY)) {
+    // Remove CPU_WRITE usage since it was previously moved to the shmem
+    // backing. See: |GetShmSharedImageUsage|
+    usage.RemoveAll(
+        SharedImageUsageSet(gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY));
   }
 
   return usage;
 }
 
 // static
-std::unique_ptr<SharedImageBacking> CompoundImageBacking::CreateSharedMemory(
-    SharedImageBackingFactory* gpu_backing_factory,
+std::unique_ptr<SharedImageBacking> CompoundImageBacking::Create(
+    SharedImageFactory* shared_image_factory,
+    scoped_refptr<SharedImageCopyManager> copy_manager,
     const Mailbox& mailbox,
     gfx::GpuMemoryBufferHandle handle,
     viz::SharedImageFormat format,
@@ -394,28 +729,37 @@ std::unique_ptr<SharedImageBacking> CompoundImageBacking::CreateSharedMemory(
     SkAlphaType alpha_type,
     SharedImageUsageSet usage,
     std::string debug_label) {
-  DCHECK(IsValidSharedMemoryBufferFormat(size, format));
-
-  SharedMemoryRegionWrapper shm_wrapper;
-  if (!shm_wrapper.Initialize(handle, size, ToBufferFormat(format))) {
-    DLOG(ERROR) << "Failed to create SharedMemoryRegionWrapper";
+  if (!IsValidSharedMemoryFormat(size, format)) {
     return nullptr;
   }
 
-  auto shm_backing = std::make_unique<SharedMemoryImageBacking>(
+  auto* gpu_backing_factory = shared_image_factory->GetFactoryByUsage(
+      GetGpuSharedImageUsage(SharedImageUsageSet(usage)), format, size,
+      /*pixel_data=*/{}, gfx::EMPTY_BUFFER);
+  if (!gpu_backing_factory) {
+    return nullptr;
+  }
+
+  auto shm_backing = SharedMemoryImageBackingFactory().CreateSharedImage(
       mailbox, format, size, color_space, surface_origin, alpha_type,
-      GetShmSharedImageUsage(usage), debug_label, std::move(shm_wrapper));
+      GetShmSharedImageUsage(usage), debug_label,
+      /*is_thread_safe=*/false, std::move(handle));
+  if (!shm_backing) {
+    return nullptr;
+  }
   shm_backing->SetNotRefCounted();
 
   return base::WrapUnique(new CompoundImageBacking(
       mailbox, format, size, color_space, surface_origin, alpha_type, usage,
       std::move(debug_label), std::move(shm_backing),
-      gpu_backing_factory->GetWeakPtr()));
+      shared_image_factory->GetWeakPtr(), gpu_backing_factory->GetWeakPtr(),
+      std::move(copy_manager)));
 }
 
 // static
-std::unique_ptr<SharedImageBacking> CompoundImageBacking::CreateSharedMemory(
-    SharedImageBackingFactory* gpu_backing_factory,
+std::unique_ptr<SharedImageBacking> CompoundImageBacking::Create(
+    SharedImageFactory* shared_image_factory,
+    scoped_refptr<SharedImageCopyManager> copy_manager,
     const Mailbox& mailbox,
     viz::SharedImageFormat format,
     const gfx::Size& size,
@@ -425,28 +769,117 @@ std::unique_ptr<SharedImageBacking> CompoundImageBacking::CreateSharedMemory(
     SharedImageUsageSet usage,
     std::string debug_label,
     gfx::BufferUsage buffer_usage) {
-  DCHECK(IsValidSharedMemoryBufferFormat(size, format));
-
-  auto buffer_format = ToBufferFormat(format);
-  auto handle = GpuMemoryBufferImplSharedMemory::CreateGpuMemoryBuffer(
-      gfx::GpuMemoryBufferId(0), size, buffer_format, buffer_usage);
-
-  SharedMemoryRegionWrapper shm_wrapper;
-  if (!shm_wrapper.Initialize(handle, size, buffer_format)) {
-    DLOG(ERROR) << "Failed to create SharedMemoryRegionWrapper";
+  if (!IsValidSharedMemoryFormat(size, format)) {
     return nullptr;
   }
 
-  auto shm_backing = std::make_unique<SharedMemoryImageBacking>(
-      mailbox, format, size, color_space, surface_origin, alpha_type,
-      GetShmSharedImageUsage(usage), debug_label, std::move(shm_wrapper),
-      std::move(handle));
+  auto* gpu_backing_factory = shared_image_factory->GetFactoryByUsage(
+      GetGpuSharedImageUsage(SharedImageUsageSet(usage)), format, size,
+      /*pixel_data=*/{}, gfx::EMPTY_BUFFER);
+  if (!gpu_backing_factory) {
+    return nullptr;
+  }
+
+  auto shm_backing = SharedMemoryImageBackingFactory().CreateSharedImage(
+      mailbox, format, kNullSurfaceHandle, size, color_space, surface_origin,
+      alpha_type, GetShmSharedImageUsage(usage), debug_label,
+      /*is_thread_safe=*/false, buffer_usage);
+  if (!shm_backing) {
+    return nullptr;
+  }
   shm_backing->SetNotRefCounted();
 
   return base::WrapUnique(new CompoundImageBacking(
       mailbox, format, size, color_space, surface_origin, alpha_type, usage,
       std::move(debug_label), std::move(shm_backing),
-      gpu_backing_factory->GetWeakPtr(), std::move(buffer_usage)));
+      shared_image_factory->GetWeakPtr(), gpu_backing_factory->GetWeakPtr(),
+      std::move(copy_manager), std::move(buffer_usage)));
+}
+
+std::unique_ptr<SharedImageBacking> CompoundImageBacking::WrapExternalBacking(
+    SharedImageFactory* shared_image_factory,
+    scoped_refptr<SharedImageCopyManager> copy_manager,
+    std::unique_ptr<SharedImageBacking> backing) {
+  if (!backing) {
+    return nullptr;
+  }
+
+  // We don't wrap an existing CompoundImageBacking which consists of a shm and
+  // a gpu backing.
+  CHECK_NE(backing->GetType(), SharedImageBackingType::kCompound);
+
+  backing->SetNotRefCounted();
+
+  auto si_usage =
+      shared_image_factory->IsSharedBetweenThreads(backing->usage());
+  auto buffer_usage = backing->buffer_usage();
+  return base::WrapUnique(new CompoundImageBacking(
+      std::move(si_usage), std::move(buffer_usage), std::move(backing),
+      std::move(copy_manager), shared_image_factory->GetWeakPtr()));
+}
+
+// static
+std::unique_ptr<SharedImageBacking>
+CompoundImageBacking::CreateSharedMemoryForTesting(
+    SharedImageBackingFactory* gpu_backing_factory,
+    scoped_refptr<SharedImageCopyManager> copy_manager,
+    const Mailbox& mailbox,
+    gfx::GpuMemoryBufferHandle handle,
+    viz::SharedImageFormat format,
+    const gfx::Size& size,
+    const gfx::ColorSpace& color_space,
+    GrSurfaceOrigin surface_origin,
+    SkAlphaType alpha_type,
+    SharedImageUsageSet usage,
+    std::string debug_label) {
+  DCHECK(IsValidSharedMemoryFormat(size, format));
+
+  auto shm_backing = SharedMemoryImageBackingFactory().CreateSharedImage(
+      mailbox, format, size, color_space, surface_origin, alpha_type,
+      GetShmSharedImageUsage(usage), debug_label,
+      /*is_thread_safe=*/false, std::move(handle));
+  if (!shm_backing) {
+    return nullptr;
+  }
+  shm_backing->SetNotRefCounted();
+
+  return base::WrapUnique(new CompoundImageBacking(
+      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
+      std::move(debug_label), std::move(shm_backing),
+      /*shared_image_factory=*/nullptr, gpu_backing_factory->GetWeakPtr(),
+      std::move(copy_manager)));
+}
+
+// static
+std::unique_ptr<SharedImageBacking>
+CompoundImageBacking::CreateSharedMemoryForTesting(
+    SharedImageBackingFactory* gpu_backing_factory,
+    scoped_refptr<SharedImageCopyManager> copy_manager,
+    const Mailbox& mailbox,
+    viz::SharedImageFormat format,
+    const gfx::Size& size,
+    const gfx::ColorSpace& color_space,
+    GrSurfaceOrigin surface_origin,
+    SkAlphaType alpha_type,
+    SharedImageUsageSet usage,
+    std::string debug_label,
+    gfx::BufferUsage buffer_usage) {
+  DCHECK(IsValidSharedMemoryFormat(size, format));
+
+  auto shm_backing = SharedMemoryImageBackingFactory().CreateSharedImage(
+      mailbox, format, kNullSurfaceHandle, size, color_space, surface_origin,
+      alpha_type, GetShmSharedImageUsage(usage), debug_label,
+      /*is_thread_safe=*/false, buffer_usage);
+  if (!shm_backing) {
+    return nullptr;
+  }
+  shm_backing->SetNotRefCounted();
+
+  return base::WrapUnique(new CompoundImageBacking(
+      mailbox, format, size, color_space, surface_origin, alpha_type, usage,
+      std::move(debug_label), std::move(shm_backing),
+      /*shared_image_factory=*/nullptr, gpu_backing_factory->GetWeakPtr(),
+      std::move(copy_manager), std::move(buffer_usage)));
 }
 
 CompoundImageBacking::CompoundImageBacking(
@@ -458,79 +891,224 @@ CompoundImageBacking::CompoundImageBacking(
     SkAlphaType alpha_type,
     SharedImageUsageSet usage,
     std::string debug_label,
-    std::unique_ptr<SharedMemoryImageBacking> shm_backing,
+    std::unique_ptr<SharedImageBacking> shm_backing,
+    base::WeakPtr<SharedImageFactory> shared_image_factory,
     base::WeakPtr<SharedImageBackingFactory> gpu_backing_factory,
+    scoped_refptr<SharedImageCopyManager> copy_manager,
     std::optional<gfx::BufferUsage> buffer_usage)
-    : SharedImageBacking(mailbox,
-                         format,
-                         size,
-                         color_space,
-                         surface_origin,
-                         alpha_type,
-                         usage,
-                         debug_label,
-                         shm_backing->GetEstimatedSize(),
-                         /*is_thread_safe=*/false,
-                         std::move(buffer_usage)) {
+    : ClearTrackingSharedImageBacking(mailbox,
+                                      format,
+                                      size,
+                                      color_space,
+                                      surface_origin,
+                                      alpha_type,
+                                      usage,
+                                      debug_label,
+                                      shm_backing->GetEstimatedSize(),
+                                      /*is_thread_safe=*/false,
+                                      std::move(buffer_usage)),
+      shared_image_factory_(std::move(shared_image_factory)),
+      copy_manager_(std::move(copy_manager)) {
   DCHECK(shm_backing);
   DCHECK_EQ(size, shm_backing->size());
-  elements_[0].backing = std::move(shm_backing);
-  elements_[0].access_streams = kMemoryStreamSet;
-  if (kAllowShmOverlays && usage.Has(gpu::SHARED_IMAGE_USAGE_SCANOUT)) {
-    elements_[0].access_streams.Put(SharedImageAccessStream::kOverlay);
-  }
-  elements_[0].content_id_ = latest_content_id_;
 
-  elements_[1].create_callback = base::BindOnce(
-      &CompoundImageBacking::LazyCreateBacking, base::Unretained(this),
-      std::move(gpu_backing_factory), std::move(debug_label));
-  elements_[1].access_streams =
+  // Create shared-memory element (stream = kMemory).
+  ElementHolder shm_element;
+  shm_element.access_streams = kMemoryStreamSet;
+  if (kAllowShmOverlays && usage.Has(gpu::SHARED_IMAGE_USAGE_SCANOUT)) {
+    shm_element.access_streams.Put(SharedImageAccessStream::kOverlay);
+  }
+  shm_element.content_id_ = latest_content_id_;
+  shm_element.backing = std::move(shm_backing);
+  has_shm_backing_ = true;
+  elements_.push_back(std::move(shm_element));
+
+  // Whenever CompoundImageBacking is created with a shm backing, mark it as
+  // fully cleared.
+  SetClearedRectInternal(gfx::Rect(size));
+
+  // Create placeholder for GPU-backed element (streams = all except kMemory).
+  ElementHolder gpu_element;
+  gpu_element.access_streams =
       base::Difference(AccessStreamSet::All(), kMemoryStreamSet);
+
+  // CreateBackingFromBackingFactory will be called on demand. Hence this is
+  // lazy backing creation.
+  gpu_element.create_callback =
+      base::BindOnce(&CompoundImageBacking::CreateBackingFromBackingFactory,
+                     base::Unretained(this), std::move(gpu_backing_factory),
+                     std::move(debug_label), GetGpuSharedImageUsage(usage));
+  elements_.push_back(std::move(gpu_element));
+  max_elements_allocated_ = 2;
+}
+
+CompoundImageBacking::CompoundImageBacking(
+    bool is_thread_safe,
+    std::optional<gfx::BufferUsage> buffer_usage,
+    std::unique_ptr<SharedImageBacking> backing,
+    scoped_refptr<SharedImageCopyManager> copy_manager,
+    base::WeakPtr<SharedImageFactory> shared_image_factory)
+    : ClearTrackingSharedImageBacking(backing->mailbox(),
+                                      backing->format(),
+                                      backing->size(),
+                                      backing->color_space(),
+                                      backing->surface_origin(),
+                                      backing->alpha_type(),
+                                      backing->usage(),
+                                      backing->debug_label(),
+                                      backing->GetEstimatedSize(),
+                                      is_thread_safe,
+                                      std::move(buffer_usage)),
+      shared_image_factory_(std::move(shared_image_factory)),
+      copy_manager_(std::move(copy_manager)) {
+  // Create the element from the backing.
+  ElementHolder element;
+
+  // We set the inner backing to support all streams so that we forward all
+  // Produce calls to it. This is necessary because:
+  // 1. The inner backing might support more than we assume (e.g. SharedMemory
+  // supporting Overlay).
+  // 2. We want to delegate the decision of "is this supported?" to the inner
+  // backing. For example, if ProduceMemory is called on a GPU backing, we want
+  // to forward it so the backing can return nullptr (unsupported), rather than
+  // CompoundImageBacking logging an error because it thinks no backing exists
+  // for that stream.
+  // 3. This matches current behavior where we just have one backing handling
+  // everything.
+  // Future work for dynamic backing allocation will need a way to identify
+  // backing support for specific streams based on usage.
+  element.access_streams = AccessStreamSet::All();
+
+  // |backing| may have a cleared rect set (e.g. from initial pixel data).
+  // Propagate this to the CompoundImageBacking to keep them in sync.
+  SetClearedRectInternal(backing->ClearedRect());
+
+  // The backing is already created, so this is not a lazy initialization.
+  element.backing = std::move(backing);
+
+  // Mark the backing as having the latest content since it's the only one
+  // created so far.
+  element.content_id_ = latest_content_id_;
+  elements_.push_back(std::move(element));
+  CHECK_EQ(elements_.size(), 1u);
+  max_elements_allocated_ = 1;
 }
 
 CompoundImageBacking::~CompoundImageBacking() {
+  UMA_HISTOGRAM_COUNTS_100("GPU.CompoundImageBacking.TotalElementsAllocated",
+                           max_elements_allocated_);
   if (pending_copy_to_gmb_callback_) {
     std::move(pending_copy_to_gmb_callback_).Run(/*success=*/false);
   }
 }
 
-void CompoundImageBacking::NotifyBeginAccess(SharedImageAccessStream stream,
-                                             RepresentationAccessMode mode) {
-  // Compound backings don't support VAAPI yet.
-  DCHECK_NE(stream, SharedImageAccessStream::kVaapi);
-
-  // TODO(kylechar): Keep track of access to the compound backing as we
-  // only want to update a backing if it's not currently being accessed.
-
-  auto& access_element = GetElement(stream);
-
-  if (access_element.access_streams.Has(SharedImageAccessStream::kMemory)) {
-    DCHECK_EQ(mode, RepresentationAccessMode::kRead);
+void CompoundImageBacking::NotifyBeginAccess(SharedImageBacking* backing,
+                                             RepresentationAccessMode mode,
+                                             SharedImageAccessStream stream) {
+  AutoLock auto_lock(this);
+  ElementHolder* access_element = GetElement(backing);
+  if (!access_element) {
+    LOG(ERROR) << "Backing (" << backing->GetName()
+               << ") not in the element list";
     return;
   }
 
-  auto& shm_element = GetElement(SharedImageAccessStream::kMemory);
-  DCHECK_NE(&shm_element, &access_element);
-
-  bool updated_backing = false;
-
-  if (!HasLatestContent(access_element)) {
-    DCHECK(HasLatestContent(shm_element));
-
-    auto* gpu_backing = access_element.GetBacking();
-    if (gpu_backing &&
-        gpu_backing->UploadFromMemory(GetSharedMemoryPixmaps())) {
-      updated_backing = true;
-    } else {
-      DLOG(ERROR) << "Failed to upload from shared memory to GPU backing";
+  // If this element already has the latest content, we're good for read access.
+  if (access_element->content_id_ == latest_content_id_) {
+    if (mode == RepresentationAccessMode::kWrite) {
+      // For write access, this backing is about to become the new latest.
+      ++latest_content_id_;
+      access_element->content_id_ = latest_content_id_;
     }
+    return;
   }
 
-  // If a backing was updated or this is write access update what has the latest
-  // content.
-  bool is_write_access = mode == RepresentationAccessMode::kWrite;
-  if (updated_backing || is_write_access)
-    SetLatestContent(stream, is_write_access);
+  // This backing is stale. We need to find the element which has the latest
+  // content and copy from it.
+  ElementHolder* latest_content_element = GetElementWithLatestContent();
+  bool updated_backing = false;
+  bool copy_succeeded = false;
+  if (latest_content_element) {
+    copy_succeeded = copy_manager_->CopyImage(
+        /*src_backing=*/latest_content_element->GetBacking(),
+        /*dst_backing=*/access_element->GetBacking());
+    if (copy_succeeded) {
+      updated_backing = true;
+
+      // Propagate the clear rect from the source backing to the destination
+      // backing as well as all the other child backings and
+      // CompoundImageBacking.
+      const gfx::Rect src_cleared_rect =
+          latest_content_element->GetBacking()->ClearedRect();
+      SetClearedRectInternal(src_cleared_rect);
+      for (auto& element : elements_) {
+        if (element.backing) {
+          element.backing->SetClearedRect(src_cleared_rect);
+        }
+      }
+    } else {
+      LOG(ERROR) << "Failed to copy from "
+                 << latest_content_element->GetBacking()->GetName() << " to "
+                 << access_element->GetBacking()->GetName()
+                 << ". Backing can be using stale data";
+    }
+
+    UMA_HISTOGRAM_BOOLEAN("GPU.CompoundImageBacking.ContentSync.Success",
+                          copy_succeeded);
+    UMA_HISTOGRAM_ENUMERATION(
+        "GPU.CompoundImageBacking.ContentSync.SourceBackingType",
+        latest_content_element->GetBacking()->GetType());
+    UMA_HISTOGRAM_ENUMERATION(
+        "GPU.CompoundImageBacking.ContentSync.DestBackingType",
+        access_element->GetBacking()->GetType());
+    UMA_HISTOGRAM_ENUMERATION("GPU.CompoundImageBacking.ContentSync.Reason",
+                              mode == RepresentationAccessMode::kRead
+                                  ? ContentSyncReason::kRead
+                                  : ContentSyncReason::kWrite);
+    UMA_HISTOGRAM_ENUMERATION(
+        "GPU.CompoundImageBacking.ContentSync.TriggeringAccessStream", stream);
+    UMA_HISTOGRAM_SPARSE(
+        "GPU.CompoundImageBacking.ContentSync.InitialSharedImageUsage",
+        static_cast<int32_t>(static_cast<uint32_t>(this->usage())));
+  }
+
+  // Update content IDs. In case of write, we are updating the
+  // |latest_content_id_| as well as marking the |access_element| as having
+  // latest content irrespective of above copy failures since write will likely
+  // overwrite all of the previous content. Although not necessarily true for
+  // partial writes. For read, we only mark the |access_element| as having
+  // latest content if the copy succeeded.
+  if (mode == RepresentationAccessMode::kWrite) {
+    ++latest_content_id_;
+    access_element->content_id_ = latest_content_id_;
+  } else if (updated_backing) {
+    access_element->content_id_ = latest_content_id_;
+  }
+}
+
+void CompoundImageBacking::NotifyEndAccess(SharedImageBacking* backing,
+                                           RepresentationAccessMode mode) {
+  AutoLock auto_lock(this);
+  CHECK(backing);
+
+  // If the last access was a write and an underlying backing was accessed,
+  // propagate its cleared rect to the compound backing if it's different.
+  if (mode == RepresentationAccessMode::kWrite) {
+    auto cleared_rect = backing->ClearedRect();
+    if (cleared_rect != ClearedRect()) {
+      SetClearedRectInternal(cleared_rect);
+    }
+  }
+}
+
+void CompoundImageBacking::OnContextLost() {
+  ClearTrackingSharedImageBacking::OnContextLost();
+  AutoLock auto_lock(this);
+  for (const auto& element : elements_) {
+    if (element.backing) {
+      element.backing->OnContextLost();
+    }
+  }
 }
 
 SharedImageBackingType CompoundImageBacking::GetType() const {
@@ -538,33 +1116,52 @@ SharedImageBackingType CompoundImageBacking::GetType() const {
 }
 
 void CompoundImageBacking::Update(std::unique_ptr<gfx::GpuFence> in_fence) {
-  DCHECK(!in_fence);
-  SetLatestContent(SharedImageAccessStream::kMemory,
-                   /*write_access=*/true);
+  // Update() synchronizes CPU-side writes (from Shared Memory or GMB) with the
+  // GPU. Hence it must target the backing which owns the CPU-mappable memory.
+  //
+  // Per this backing's design:
+  // 1. SharedMemoryImageBacking if present is the exclusive owner of CPU
+  // memory.
+  // 2. A SharedMemoryImageBacking or other CPU-mappable backing is always
+  // created only at initialization time. Hence it is guaranteed to be at
+  // elements_[0].
+  // 3. |elements_| always contains at least one element.
+  AutoLock auto_lock(this);
+  CHECK(!elements_.empty());
+  auto& element = elements_[0];
+  CHECK(element.backing);
+  element.backing->Update(std::move(in_fence));
+
+  // Incrementing the content ID marks this backing as the new "source
+  // of truth." Subsequent access to other backings will trigger an
+  // efficient copy from this element to ensure consistency.
+  element.content_id_ = ++latest_content_id_;
 }
 
 bool CompoundImageBacking::CopyToGpuMemoryBuffer() {
-  auto& shm_element = GetElement(SharedImageAccessStream::kMemory);
+  AutoLock auto_lock(this);
+  auto& shm_element = GetShmElement();
 
   if (HasLatestContent(shm_element)) {
     return true;
   }
 
-  auto* gpu_backing = elements_[1].GetBacking();
-  const std::vector<SkPixmap>& pixmaps = GetSharedMemoryPixmaps();
-  if (!gpu_backing || !gpu_backing->ReadbackToMemory(pixmaps)) {
-    DLOG(ERROR) << "Failed to copy from GPU backing to shared memory";
+  auto* gpu_backing = GetGpuBacking();
+  if (!gpu_backing ||
+      !copy_manager_->CopyImage(gpu_backing, shm_element.GetBacking())) {
+    LOG(ERROR) << "Failed to copy from GPU backing (" << gpu_backing->GetName()
+               << ") to shared memory";
     return false;
   }
 
-  SetLatestContent(SharedImageAccessStream::kMemory, /*write_access=*/false);
-
+  shm_element.content_id_ = latest_content_id_;
   return true;
 }
 
 void CompoundImageBacking::CopyToGpuMemoryBufferAsync(
     base::OnceCallback<void(bool)> callback) {
-  auto& shm_element = GetElement(SharedImageAccessStream::kMemory);
+  AutoLock auto_lock(this);
+  auto& shm_element = GetShmElement();
 
   if (HasLatestContent(shm_element)) {
     std::move(callback).Run(true);
@@ -577,9 +1174,10 @@ void CompoundImageBacking::CopyToGpuMemoryBufferAsync(
     return;
   }
 
-  auto* gpu_backing = elements_[1].GetBacking();
+  auto* gpu_backing = GetGpuBacking();
   if (!gpu_backing) {
-    DLOG(ERROR) << "Failed to copy from GPU backing to shared memory";
+    LOG(ERROR) << "Failed to copy from GPU backing (" << gpu_backing->GetName()
+               << ") to shared memory";
     std::move(callback).Run(false);
     return;
   }
@@ -593,23 +1191,74 @@ void CompoundImageBacking::CopyToGpuMemoryBufferAsync(
 }
 
 void CompoundImageBacking::OnCopyToGpuMemoryBufferComplete(bool success) {
+  AutoLock auto_lock(this);
   if (success) {
-    SetLatestContent(SharedImageAccessStream::kMemory, /*write_access=*/false);
+    auto& shm_element = GetShmElement();
+    shm_element.content_id_ = latest_content_id_;
   }
   std::move(pending_copy_to_gmb_callback_).Run(success);
 }
 
 gfx::Rect CompoundImageBacking::ClearedRect() const {
-  // Copy on access will always ensure backing is cleared by first access.
-  return gfx::Rect(size());
+  // If we have a shm_backing, we always copy on access and mark entire backing
+  // as cleared.
+  return ClearedRectInternal();
 }
 
-void CompoundImageBacking::SetClearedRect(const gfx::Rect& cleared_rect) {}
+void CompoundImageBacking::SetClearedRect(const gfx::Rect& cleared_rect) {
+  AutoLock auto_lock(this);
+  SetClearedRectInternal(cleared_rect);
+
+  // Propagate the cleared rect to all underlying backings. This is important
+  // because SetClearedRect can be called on a CompoundImageBacking without a
+  // preceding BeginAccess call (e.g. in WebGPU's AssociateMailbox with the
+  // WEBGPU_MAILBOX_DISCARD flag). In such cases, it is hard to know which
+  // backing is currently being accessed. so we must ensure all potential
+  // backings are updated
+  for (auto& element : elements_) {
+    if (element.backing) {
+      element.backing->SetClearedRect(cleared_rect);
+    }
+  }
+}
+
+void CompoundImageBacking::MarkForDestruction() {
+  AutoLock auto_lock(this);
+  for (const auto& element : elements_) {
+    if (element.backing) {
+      element.backing->MarkForDestruction();
+    }
+  }
+}
 
 gfx::GpuMemoryBufferHandle CompoundImageBacking::GetGpuMemoryBufferHandle() {
-  auto& element = GetElement(SharedImageAccessStream::kMemory);
+  // A GpuMemoryBufferHandle corresponds to the shared memory or native buffer
+  // (like an IOSurface, AHardwareBuffer, or DXGI Handle) that backs the image.
+  //
+  // Per this backing's design:
+  // 1. Any CPU-mappable backing including SharedMemoryImageBacking is always
+  // created only at initialization time and never allocated dynamically during
+  // runtime. Hence it is guaranteed to be at elements_[0].
+  // 2. |elements_| always contains at least one element.
+  AutoLock auto_lock(this);
+  CHECK(!elements_.empty());
+  auto& element = elements_[0];
   CHECK(element.backing);
   return element.backing->GetGpuMemoryBufferHandle();
+}
+
+scoped_refptr<gfx::NativePixmap> CompoundImageBacking::GetNativePixmap() {
+  // The purpose of this function is to get NativePixmap for overlay testing,
+  // so it needs be the same NativePixmap that we would later get from the
+  // ProduceOverlay representation. Hence using Overlay stream backing here.
+  AutoLock auto_lock(this);
+  for (const auto& element : elements_) {
+    if (element.access_streams.Has(SharedImageAccessStream::kOverlay) &&
+        element.backing) {
+      return element.backing->GetNativePixmap();
+    }
+  }
+  return nullptr;
 }
 
 std::unique_ptr<DawnImageRepresentation> CompoundImageBacking::ProduceDawn(
@@ -619,7 +1268,11 @@ std::unique_ptr<DawnImageRepresentation> CompoundImageBacking::ProduceDawn(
     wgpu::BackendType backend_type,
     std::vector<wgpu::TextureFormat> view_formats,
     scoped_refptr<SharedContextState> context_state) {
-  auto* backing = GetBacking(SharedImageAccessStream::kDawn);
+  AccessParams access_params;
+  access_params.wgpu_device = device;
+  access_params.context_state = context_state;
+  auto* backing =
+      GetOrAllocateBacking(SharedImageAccessStream::kDawn, access_params);
   if (!backing)
     return nullptr;
 
@@ -632,10 +1285,42 @@ std::unique_ptr<DawnImageRepresentation> CompoundImageBacking::ProduceDawn(
       manager, this, tracker, std::move(real_rep));
 }
 
+std::unique_ptr<DawnBufferRepresentation>
+CompoundImageBacking::ProduceDawnBuffer(
+    SharedImageManager* manager,
+    MemoryTypeTracker* tracker,
+    const wgpu::Device& device,
+    wgpu::BackendType backend_type,
+    scoped_refptr<SharedContextState> context_state) {
+  AccessParams access_params;
+  access_params.wgpu_device = device;
+  access_params.context_state = context_state;
+  auto* backing =
+      GetOrAllocateBacking(SharedImageAccessStream::kDawnBuffer, access_params);
+  if (!backing) {
+    return nullptr;
+  }
+
+  auto real_rep = backing->ProduceDawnBuffer(manager, tracker, device,
+                                             backend_type, context_state);
+  if (!real_rep) {
+    return nullptr;
+  }
+
+  return std::make_unique<WrappedDawnBufferCompoundImageRepresentation>(
+      manager, this, tracker, std::move(real_rep));
+}
+
 std::unique_ptr<GLTextureImageRepresentation>
 CompoundImageBacking::ProduceGLTexture(SharedImageManager* manager,
                                        MemoryTypeTracker* tracker) {
-  auto* backing = GetBacking(SharedImageAccessStream::kGL);
+  // For GLTextureImageRepresentation, the SharedImageAccessStream::kGL is
+  // specific enough for backing selection. While AccessParams could be extended
+  // in the future to include GL context information for stricter correctness
+  // checks (e.g., ensuring a backing created on one GL context isn't used on
+  // another, unless it's an EglImageBacking), it is not currently needed.
+  auto* backing =
+      GetOrAllocateBacking(SharedImageAccessStream::kGL, AccessParams());
   if (!backing)
     return nullptr;
 
@@ -650,7 +1335,12 @@ CompoundImageBacking::ProduceGLTexture(SharedImageManager* manager,
 std::unique_ptr<GLTexturePassthroughImageRepresentation>
 CompoundImageBacking::ProduceGLTexturePassthrough(SharedImageManager* manager,
                                                   MemoryTypeTracker* tracker) {
-  auto* backing = GetBacking(SharedImageAccessStream::kGL);
+  // For GLTexturePassthroughImageRepresentation, the
+  // SharedImageAccessStream::kGL is specific enough for backing selection.
+  // While AccessParams could be extended in the future to include GL context
+  // information for stricter correctness checks, it is not currently needed.
+  auto* backing =
+      GetOrAllocateBacking(SharedImageAccessStream::kGL, AccessParams());
   if (!backing)
     return nullptr;
 
@@ -668,7 +1358,10 @@ CompoundImageBacking::ProduceSkiaGanesh(
     SharedImageManager* manager,
     MemoryTypeTracker* tracker,
     scoped_refptr<SharedContextState> context_state) {
-  auto* backing = GetBacking(SharedImageAccessStream::kSkia);
+  AccessParams access_params;
+  access_params.context_state = context_state;
+  auto* backing =
+      GetOrAllocateBacking(SharedImageAccessStream::kSkia, access_params);
   if (!backing)
     return nullptr;
 
@@ -686,7 +1379,10 @@ CompoundImageBacking::ProduceSkiaGraphite(
     SharedImageManager* manager,
     MemoryTypeTracker* tracker,
     scoped_refptr<SharedContextState> context_state) {
-  auto* backing = GetBacking(SharedImageAccessStream::kSkia);
+  AccessParams access_params;
+  access_params.context_state = context_state;
+  auto* backing =
+      GetOrAllocateBacking(SharedImageAccessStream::kSkia, access_params);
   if (!backing) {
     return nullptr;
   }
@@ -703,7 +1399,10 @@ CompoundImageBacking::ProduceSkiaGraphite(
 std::unique_ptr<OverlayImageRepresentation>
 CompoundImageBacking::ProduceOverlay(SharedImageManager* manager,
                                      MemoryTypeTracker* tracker) {
-  auto* backing = GetBacking(SharedImageAccessStream::kOverlay);
+  // For OverlayImageRepresentation, no specific context information is
+  // currently required for backing selection, so AccessParams is empty.
+  auto* backing =
+      GetOrAllocateBacking(SharedImageAccessStream::kOverlay, AccessParams());
   if (!backing)
     return nullptr;
 
@@ -715,6 +1414,91 @@ CompoundImageBacking::ProduceOverlay(SharedImageManager* manager,
       manager, this, tracker, std::move(real_rep));
 }
 
+std::unique_ptr<WebNNTensorRepresentation>
+CompoundImageBacking::ProduceWebNNTensor(SharedImageManager* manager,
+                                         MemoryTypeTracker* tracker) {
+  // For WebNNTensorRepresentation, no specific context information is
+  // currently required for backing selection, so AccessParams is empty.
+  auto* backing = GetOrAllocateBacking(SharedImageAccessStream::kWebNNTensor,
+                                       AccessParams());
+  if (!backing) {
+    return nullptr;
+  }
+
+  auto real_rep = backing->ProduceWebNNTensor(manager, tracker);
+  if (!real_rep) {
+    return nullptr;
+  }
+
+  return std::make_unique<WrappedWebNNTensorCompoundImageRepresentation>(
+      manager, this, tracker, std::move(real_rep));
+}
+
+std::unique_ptr<MemoryImageRepresentation> CompoundImageBacking::ProduceMemory(
+    SharedImageManager* manager,
+    MemoryTypeTracker* tracker) {
+  // For MemoryImageRepresentation, no specific context information is
+  // currently required for backing selection, so AccessParams is empty.
+  auto* backing =
+      GetOrAllocateBacking(SharedImageAccessStream::kMemory, AccessParams());
+  if (!backing) {
+    return nullptr;
+  }
+
+  auto real_rep = backing->ProduceMemory(manager, tracker);
+  if (!real_rep) {
+    return nullptr;
+  }
+
+  return std::make_unique<WrappedMemoryCompoundImageRepresentation>(
+      manager, this, tracker, std::move(real_rep));
+}
+
+std::unique_ptr<VideoImageRepresentation> CompoundImageBacking::ProduceVideo(
+    SharedImageManager* manager,
+    MemoryTypeTracker* tracker,
+    VideoDevice device) {
+  auto* backing =
+      GetOrAllocateBacking(SharedImageAccessStream::kGL, AccessParams());
+  if (!backing) {
+    return nullptr;
+  }
+
+  auto real_rep = backing->ProduceVideo(manager, tracker, device);
+  if (!real_rep) {
+    return nullptr;
+  }
+
+  return std::make_unique<WrappedVideoCompoundImageRepresentation>(
+      manager, this, tracker, std::move(real_rep));
+}
+
+#if BUILDFLAG(ENABLE_VULKAN)
+std::unique_ptr<VulkanImageRepresentation> CompoundImageBacking::ProduceVulkan(
+    SharedImageManager* manager,
+    MemoryTypeTracker* tracker,
+    gpu::VulkanDeviceQueue* vulkan_device_queue,
+    gpu::VulkanImplementation& vulkan_impl,
+    bool needs_detiling) {
+  // For VulkanImageRepresentation, AccessParams is not needed as of now.
+  auto* backing =
+      GetOrAllocateBacking(SharedImageAccessStream::kVulkan, AccessParams());
+  if (!backing) {
+    return nullptr;
+  }
+
+  auto real_rep = backing->ProduceVulkan(manager, tracker, vulkan_device_queue,
+                                         vulkan_impl, needs_detiling);
+  if (!real_rep) {
+    return nullptr;
+  }
+
+  return std::make_unique<WrappedVulkanCompoundImageRepresentation>(
+      manager, this, tracker, vulkan_device_queue, vulkan_impl,
+      std::move(real_rep));
+}
+#endif
+
 base::trace_event::MemoryAllocatorDump* CompoundImageBacking::OnMemoryDump(
     const std::string& dump_name,
     base::trace_event::MemoryAllocatorDumpGuid client_guid,
@@ -722,6 +1506,7 @@ base::trace_event::MemoryAllocatorDump* CompoundImageBacking::OnMemoryDump(
     uint64_t client_tracing_id) {
   // Create dump but don't add scalar size. The size will be inferred from the
   // sizes of the sub-backings.
+  AutoLock auto_lock(this);
   base::trace_event::MemoryAllocatorDump* dump =
       pmd->CreateAllocatorDump(dump_name);
 
@@ -744,7 +1529,26 @@ base::trace_event::MemoryAllocatorDump* CompoundImageBacking::OnMemoryDump(
     if (!backing)
       continue;
 
-    auto element_client_guid = GetSubBackingGUIDForTracing(mailbox(), i + 1);
+    // When CompoundImageBacking wraps a single backing, use the client's global
+    // Mailbox GUID instead of sub-backing GUID. This ensures correct effective
+    // size attribution to the client process where client claims all of the
+    // memory/effective_size(since client usually has higher
+    // TracingImportance(2) than service side (0)).
+    // This does not work well when CompoundImageBacking has multiple gpu
+    // backings. In that case, each child element creates its own sub-backing
+    // GUID and links to it rather than linking to global mailbox GUID. However,
+    // the client only knows about the single Global Mailbox GUID. As a result,
+    // the client claims the Global GUID, but the GPU service claims the memory
+    // for the individual Sub-Backing GUIDs. This leads to over-reporting
+    // (actual effective_size = Client Size + Sum of Sub-Backings instead of
+    // expected effective_size = Sum of Sub-Backings). This is currently a known
+    // architectural limitation that requires further design to unify memory
+    // attribution (e.g., via dynamic IPC updates to the client about total
+    // elements OR by shifting total ownership to the service with higher
+    // importance).
+    auto element_client_guid =
+        elements_.size() == 1 ? client_guid
+                              : GetSubBackingGUIDForTracing(mailbox(), i + 1);
     std::string element_dump_name =
         base::StringPrintf("%s/element_%d", dump_name.c_str(), i);
     backing->OnMemoryDump(element_dump_name, element_client_guid, pmd,
@@ -754,32 +1558,130 @@ base::trace_event::MemoryAllocatorDump* CompoundImageBacking::OnMemoryDump(
 }
 
 const std::vector<SkPixmap>& CompoundImageBacking::GetSharedMemoryPixmaps() {
-  auto* shm_backing = GetElement(SharedImageAccessStream::kMemory).GetBacking();
+  AutoLock auto_lock(this);
+  auto* shm_backing = GetShmElement().GetBacking();
   DCHECK(shm_backing);
 
   return static_cast<SharedMemoryImageBacking*>(shm_backing)->pixmaps();
 }
 
-CompoundImageBacking::ElementHolder& CompoundImageBacking::GetElement(
-    SharedImageAccessStream stream) {
+CompoundImageBacking::ElementHolder& CompoundImageBacking::GetShmElement() {
   for (auto& element : elements_) {
-    // For each access stream there should be exactly one element where this
-    // returns true.
-    if (element.access_streams.Has(stream))
+    // There should be exactly one element where this returns true.
+    if (element.access_streams.Has(SharedImageAccessStream::kMemory)) {
       return element;
+    }
   }
 
   NOTREACHED();
 }
 
-SharedImageBacking* CompoundImageBacking::GetBacking(
-    SharedImageAccessStream stream) {
-  return GetElement(stream).GetBacking();
+CompoundImageBacking::ElementHolder* CompoundImageBacking::GetElement(
+    const SharedImageBacking* backing) {
+  for (auto& element : elements_) {
+    if (element.GetBacking() == backing) {
+      return &element;
+    }
+  }
+  return nullptr;
 }
 
-void CompoundImageBacking::LazyCreateBacking(
+CompoundImageBacking::ElementHolder*
+CompoundImageBacking::GetElementWithLatestContent() {
+  // Note that for now iterating over all elements should be fine since we would
+  // likely not ever had too many backings existing concurrently. We can
+  // optimize this code by using better algorithm or more suitable data
+  // structure later if needed.
+  for (auto& element : elements_) {
+    if (element.content_id_ == latest_content_id_ && element.GetBacking()) {
+      return &element;
+    }
+  }
+  return nullptr;
+}
+
+SharedImageBacking* CompoundImageBacking::GetOrAllocateBacking(
+    SharedImageAccessStream stream,
+    const AccessParams& params) {
+  AutoLock auto_lock(this);
+  ElementHolder* best_match = nullptr;
+  ElementHolder* any_match = nullptr;
+
+  // Note that for now iterating over all elements should be fine since we would
+  // likely not ever had too many backings existing concurrently. We can
+  // optimize this code by using better algorithm or more suitable data
+  // structure later if needed.
+  for (auto& element : elements_) {
+    if (element.access_streams.Has(stream) && element.GetBacking() &&
+        element.GetBacking()->SupportsAccess(stream, params)) {
+      if (element.content_id_ == latest_content_id_) {
+        best_match = &element;
+        break;
+      }
+      if (!any_match) {
+        any_match = &element;
+      }
+    }
+  }
+
+  ElementHolder* target_element = best_match ? best_match : any_match;
+  if (target_element) {
+    return target_element->GetBacking();
+  }
+
+  // If no backing is found, we will try to create a new one. This feature is
+  // disabled by default currently until SharedImageCopyManager is fully ready
+  // to support all the existing gpu-gpu copy usages.
+  if (base::FeatureList::IsEnabled(features::kUseDynamicBackingAllocations) &&
+      shared_image_factory_) {
+    SharedImageUsageSet usage = GetUsageFromAccessStream(stream);
+    auto* gpu_backing_factory = shared_image_factory_->GetFactoryByUsage(
+        usage, format(), size(),
+        /*pixel_data=*/{}, gfx::EMPTY_BUFFER);
+
+    if (gpu_backing_factory) {
+      ElementHolder element;
+      element.access_streams.Put(stream);
+      CreateBackingFromBackingFactory(gpu_backing_factory->GetWeakPtr(),
+                                      debug_label(), usage, element.backing);
+      if (element.backing) {
+        UMA_HISTOGRAM_ENUMERATION(
+            "GPU.CompoundImageBacking.DynamicAllocation.BackingType",
+            element.backing->GetType());
+        UMA_HISTOGRAM_ENUMERATION(
+            "GPU.CompoundImageBacking.DynamicAllocation.AccessStream", stream);
+        UMA_HISTOGRAM_SPARSE(
+            "GPU.CompoundImageBacking.DynamicAllocation."
+            "InitialSharedImageUsage",
+            static_cast<int32_t>(static_cast<uint32_t>(this->usage())));
+
+        elements_.push_back(std::move(element));
+        if (elements_.size() > max_elements_allocated_) {
+          max_elements_allocated_ = elements_.size();
+        }
+        return elements_.back().GetBacking();
+      }
+    }
+  }
+
+  LOG(ERROR) << "Could not find or create a backing for stream " << stream;
+  return nullptr;
+}
+
+SharedImageBacking* CompoundImageBacking::GetGpuBacking() {
+  for (auto& element : elements_) {
+    if (!element.access_streams.Has(SharedImageAccessStream::kMemory)) {
+      return element.GetBacking();
+    }
+  }
+  LOG(ERROR) << "No GPU backing found.";
+  return nullptr;
+}
+
+void CompoundImageBacking::CreateBackingFromBackingFactory(
     base::WeakPtr<SharedImageBackingFactory> factory,
     std::string debug_label,
+    SharedImageUsageSet usage,
     std::unique_ptr<SharedImageBacking>& backing) {
   if (!factory) {
     DLOG(ERROR) << "Can't allocate backing after image has been destroyed";
@@ -788,9 +1690,8 @@ void CompoundImageBacking::LazyCreateBacking(
 
   backing = factory->CreateSharedImage(
       mailbox(), format(), kNullSurfaceHandle, size(), color_space(),
-      surface_origin(), alpha_type(),
-      GetGpuSharedImageUsage(SharedImageUsageSet(usage())),
-      std::move(debug_label), /*is_thread_safe=*/false);
+      surface_origin(), alpha_type(), usage, std::move(debug_label),
+      /*is_thread_safe=*/false);
   if (!backing) {
     DLOG(ERROR) << "Failed to allocate GPU backing";
     return;
@@ -801,7 +1702,17 @@ void CompoundImageBacking::LazyCreateBacking(
   UMA_HISTOGRAM_ENUMERATION("GPU.SharedImage.BackingType", backing->GetType());
 
   backing->SetNotRefCounted();
-  backing->SetCleared();
+
+  // When a CompoundImageBacking is created with a shared memory backing, it's
+  // considered logically cleared from the start, as the shared memory provides
+  // the initial content. For consistency, any newly created GPU backings also
+  // need to reflect this cleared state, even if their physical memory isn't
+  // yet initialized. The system ensures a copy from the shared memory backing
+  // to the GPU backing will occur on first access, synchronizing the physical
+  // content.
+  if (has_shm_backing_) {
+    backing->SetCleared();
+  }
 
   // Update peak GPU memory tracking with the new estimated size.
   size_t estimated_size = 0;
@@ -810,7 +1721,6 @@ void CompoundImageBacking::LazyCreateBacking(
       estimated_size += element.backing->GetEstimatedSize();
   }
 
-  AutoLock auto_lock(this);
   UpdateEstimatedSize(estimated_size);
 }
 
@@ -818,21 +1728,12 @@ bool CompoundImageBacking::HasLatestContent(ElementHolder& element) {
   return element.content_id_ == latest_content_id_;
 }
 
-void CompoundImageBacking::SetLatestContent(SharedImageAccessStream stream,
-                                            bool write_access) {
-  if (write_access)
-    ++latest_content_id_;
-
-  auto& element = GetElement(stream);
-  DCHECK(element.backing);
-  element.content_id_ = latest_content_id_;
-}
-
 void CompoundImageBacking::OnAddSecondaryReference() {
   // When client adds a reference from another processes it expects this
   // SharedImage can outlive original factory ref and so potentially
   // SharedimageFactory. We should create all backings now as we might not have
   // access to corresponding SharedImageBackingFactories later.
+  AutoLock auto_lock(this);
   for (auto& element : elements_) {
     element.CreateBackingIfNecessary();
   }
@@ -840,6 +1741,10 @@ void CompoundImageBacking::OnAddSecondaryReference() {
 
 CompoundImageBacking::ElementHolder::ElementHolder() = default;
 CompoundImageBacking::ElementHolder::~ElementHolder() = default;
+CompoundImageBacking::ElementHolder::ElementHolder(ElementHolder&& other) =
+    default;
+CompoundImageBacking::ElementHolder&
+CompoundImageBacking::ElementHolder::operator=(ElementHolder&& other) = default;
 
 void CompoundImageBacking::ElementHolder::CreateBackingIfNecessary() {
   if (create_callback) {
@@ -850,6 +1755,41 @@ void CompoundImageBacking::ElementHolder::CreateBackingIfNecessary() {
 SharedImageBacking* CompoundImageBacking::ElementHolder::GetBacking() {
   CreateBackingIfNecessary();
   return backing.get();
+}
+
+GPU_GLES2_EXPORT std::ostream& operator<<(
+    std::ostream& os,
+    gpu::SharedImageAccessStream access_stream) {
+  switch (access_stream) {
+    case gpu::SharedImageAccessStream::kSkia:
+      os << "kSkia";
+      break;
+    case gpu::SharedImageAccessStream::kOverlay:
+      os << "kOverlay";
+      break;
+    case gpu::SharedImageAccessStream::kGL:
+      os << "kGL";
+      break;
+    case gpu::SharedImageAccessStream::kDawn:
+      os << "kDawn";
+      break;
+    case gpu::SharedImageAccessStream::kDawnBuffer:
+      os << "kDawnBuffer";
+      break;
+    case gpu::SharedImageAccessStream::kMemory:
+      os << "kMemory";
+      break;
+    case gpu::SharedImageAccessStream::kVaapi:
+      os << "kVaapi";
+      break;
+    case gpu::SharedImageAccessStream::kWebNNTensor:
+      os << "kWebNNTensor";
+      break;
+    case gpu::SharedImageAccessStream::kVulkan:
+      os << "kVulkan";
+      break;
+  }
+  return os;
 }
 
 }  // namespace gpu

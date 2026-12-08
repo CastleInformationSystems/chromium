@@ -4,6 +4,41 @@
 
 import("//components/metrics/generate_expired_histograms_array.gni")
 
+source_set("metrics") {
+  sources = [
+    "accessibility_state_provider.h",
+    "cached_metrics_profile.h",
+    "network_quality_estimator_provider_impl.h",
+    "ukm_background_recorder_service.h",
+  ]
+  public_deps = [
+    "//base",
+    "//chrome/browser/profiles:profile",
+    "//components/keyed_service/core",
+    "//components/metrics",
+    "//components/metrics:net",
+    "//services/metrics/public/cpp:metrics_cpp",
+    "//services/network/public/cpp",
+  ]
+
+  if (is_chromeos) {
+    sources += [
+      "chromeos_metrics_provider.h",
+      "chromeos_system_profile_provider.h",
+    ]
+    public_deps += [
+      "//chrome/browser/metrics/perf",
+      "//chromeos/ash/experiences/arc:arc_base",
+      "//chromeos/dbus/tpm_manager:tpm_manager_proto",
+    ]
+  }
+
+  if (is_win) {
+    sources += [ "antivirus_metrics_provider_win.h" ]
+    public_deps += [ "//chrome/services/util_win/public/mojom" ]
+  }
+}
+
 source_set("test_support") {
   testonly = true
   sources = [
@@ -11,15 +46,13 @@ source_set("test_support") {
     "testing/metrics_consent_override.h",
     "testing/metrics_reporting_pref_helper.cc",
     "testing/metrics_reporting_pref_helper.h",
-    "testing/sync_metrics_test_utils.cc",
-    "testing/sync_metrics_test_utils.h",
   ]
 
   deps = [
     "//base",
     "//chrome/browser",
     "//chrome/browser/sync",
-    "//chrome/test:sync_integration_test_support",
+    "//chrome/browser/sync/test/integration:sync_integration_test_support",
     "//components/metrics_services_manager",
     "//components/signin/public/identity_manager",
     "//components/sync:test_support",

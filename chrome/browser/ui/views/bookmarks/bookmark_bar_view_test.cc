@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -25,9 +26,12 @@
 #include "base/test/bind.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
+#include "chrome/browser/apps/app_service/publishers/publisher_host_factory_impl.h"
 #include "chrome/browser/bookmarks/bookmark_merged_surface_service.h"
 #include "chrome/browser/bookmarks/bookmark_merged_surface_service_factory.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/bookmarks/bookmark_test_helpers.h"
 #include "chrome/browser/bookmarks/managed_bookmark_service_factory.h"
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/browser/gcm/gcm_profile_service_factory.h"
@@ -50,7 +54,6 @@
 #include "chrome/browser/ui/views/test/view_event_test_base.h"
 #include "chrome/common/chrome_content_client.h"
 #include "chrome/test/base/interactive_test_utils.h"
-#include "chrome/test/base/scoped_testing_local_state.h"
 #include "chrome/test/base/test_browser_window.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
@@ -317,6 +320,11 @@ class BookmarkBarViewEventTestBase : public ViewEventTestBase {
   ~BookmarkBarViewEventTestBase() override = default;
 
   void SetUp() override {
+    // Inject the publisher dependency to AppService.
+    publisher_host_factory_resetter_ =
+        apps::AppServiceProxyFactory::GetInstance()->SetPublisherHostFactory(
+            std::make_unique<apps::PublisherHostFactoryImpl>());
+
     InitializeActionIdStringMapping();
     content_client_ = std::make_unique<ChromeContentClient>();
     content::SetContentClient(content_client_.get());
@@ -327,8 +335,6 @@ class BookmarkBarViewEventTestBase : public ViewEventTestBase {
     BookmarkBarView::DisableAnimationsForTesting(true);
     SetConstrainedWindowViewsClient(CreateChromeConstrainedWindowViewsClient());
 
-    local_state_ = std::make_unique<ScopedTestingLocalState>(
-        TestingBrowserProcess::GetGlobal());
     TestingProfile::Builder profile_builder;
     profile_builder.AddTestingFactory(
         BookmarkModelFactory::GetInstance(),
@@ -341,7 +347,8 @@ class BookmarkBarViewEventTestBase : public ViewEventTestBase {
         BookmarkMergedSurfaceServiceFactory::GetDefaultFactory());
     profile_ = profile_builder.Build();
     model_ = BookmarkModelFactory::GetForBrowserContext(profile_.get());
-    bookmarks::test::WaitForBookmarkModelToLoad(model_);
+    WaitForBookmarkMergedSurfaceServiceToLoad(
+        BookmarkMergedSurfaceServiceFactory::GetForProfile(profile_.get()));
     profile_->GetPrefs()->SetBoolean(bookmarks::prefs::kShowBookmarkBar, true);
 
     Browser::CreateParams native_params(profile_.get(), true);
@@ -363,7 +370,7 @@ class BookmarkBarViewEventTestBase : public ViewEventTestBase {
     static_cast<TestBrowserWindow*>(browser_->window())
         ->SetNativeWindow(window()->GetNativeWindow());
 
-    chrome::BookmarkNavigationWrapper::SetInstanceForTesting(&wrapper_);
+    bookmarks::BookmarkNavigationWrapper::SetInstanceForTesting(&wrapper_);
 
     // Verify the layout triggered by the initial size preserves the overflow
     // state calculated in GetPreferredSizeForContents().
@@ -394,6 +401,8 @@ class BookmarkBarViewEventTestBase : public ViewEventTestBase {
     browser_content_client_.reset();
     content_client_.reset();
     content::SetContentClient(nullptr);
+
+    publisher_host_factory_resetter_.reset();
   }
 
  protected:
@@ -519,11 +528,12 @@ class BookmarkBarViewEventTestBase : public ViewEventTestBase {
     model_->AddURL(of2, 1, u"of2b", GURL(test_base + "of2b"));
   }
 
+  std::optional<base::AutoReset<std::unique_ptr<apps::PublisherHostFactory>>>
+      publisher_host_factory_resetter_;
   std::unique_ptr<ChromeContentClient> content_client_;
   std::unique_ptr<ChromeContentBrowserClient> browser_content_client_;
   std::unique_ptr<TestingProfile> profile_;
   std::unique_ptr<Browser> browser_;
-  std::unique_ptr<ScopedTestingLocalState> local_state_;
 };
 
 class BookmarkBarViewDragTestBase : public BookmarkBarViewEventTestBase,
@@ -539,7 +549,7 @@ class BookmarkBarViewDragTestBase : public BookmarkBarViewEventTestBase,
     GetDragTaskRunner()->PostTask(
         FROM_HERE,
         base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseMove),
-                       target.x(), target.y(), ui_controls::kNoWindowHint));
+                       target.x(), target.y(), gfx::NativeWindow()));
   }
 
   void OnWidgetDragComplete(views::Widget* widget) override {
@@ -599,8 +609,7 @@ class BookmarkBarViewDragTestBase : public BookmarkBarViewEventTestBase,
         FROM_HERE,
         base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseEvents),
                        ui_controls::LEFT, ui_controls::UP,
-                       ui_controls::kNoAccelerator,
-                       ui_controls::kNoWindowHint));
+                       ui_controls::kNoAccelerator, gfx::NativeWindow()));
   }
 
   // Called after the drag ends; returns the node the test thinks should be the
@@ -822,7 +831,7 @@ class BookmarkContextMenuNotificationObserver {
 };
 
 // Opens a bookmark folder, right clicks on the first bookmark to get a context
-// menu, and selects the first menu item (open).
+// menu, and selects the first menu item (open in new tab).
 class BookmarkBarViewTest4 : public BookmarkBarViewEventTestBase {
  public:
   BookmarkBarViewTest4()
@@ -852,9 +861,9 @@ class BookmarkBarViewTest4 : public BookmarkBarViewEventTestBase {
     views::MenuItemView* context_menu = bb_view_->GetContextMenu();
     ASSERT_TRUE(MenuIsShowing(context_menu));
 
-    // Select the first menu item (open).
+    // Select the first menu item (open in new tab).
     ui_test_utils::MoveMouseToCenterAndClick(
-        context_menu->GetSubmenu()->GetMenuItemAt(1), ui_controls::LEFT,
+        context_menu->GetSubmenu()->GetMenuItemAt(0), ui_controls::LEFT,
         ui_controls::DOWN | ui_controls::UP,
         CreateEventTask(this, &BookmarkBarViewTest4::Step4));
   }
@@ -948,13 +957,13 @@ class BookmarkBarViewTest6 : public BookmarkBarViewEventTestBase {
   }
 };
 
-#if BUILDFLAG(IS_OZONE_WAYLAND) || BUILDFLAG(IS_WIN)
+#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND) || BUILDFLAG(IS_WIN)
 // TODO (crbug/1523247): This test is failing under wayland and Windows. This
 // skips it until it can be fixed.
 #define MAYBE_OpenMenuOnClickAndHold DISABLED_OpenMenuOnClickAndHold
 #else
 #define MAYBE_OpenMenuOnClickAndHold OpenMenuOnClickAndHold
-#endif  // BUILDFLAG(IS_OZONE_WAYLAND) || BUILDFLAG(IS_WIN)
+#endif  // BUILDFLAG(SUPPORTS_OZONE_WAYLAND) || BUILDFLAG(IS_WIN)
 // If this flakes, disable and log details in http://crbug.com/523255.
 VIEW_TEST(BookmarkBarViewTest6, MAYBE_OpenMenuOnClickAndHold)
 
@@ -982,7 +991,7 @@ class BookmarkBarViewTest7 : public BookmarkBarViewDragTestBase {
     GetDragTaskRunner()->PostTask(
         FROM_HERE,
         base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseMove),
-                       target.x(), target.y(), ui_controls::kNoWindowHint));
+                       target.x(), target.y(), gfx::NativeWindow()));
   }
 
   void OnWidgetDragComplete(views::Widget* widget) override {
@@ -1044,7 +1053,7 @@ class BookmarkBarViewTest8 : public BookmarkBarViewDragTestBase {
     GetDragTaskRunner()->PostTask(
         FROM_HERE,
         base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseMove),
-                       target.x(), target.y(), ui_controls::kNoWindowHint));
+                       target.x(), target.y(), gfx::NativeWindow()));
   }
 
   void OnWidgetDragComplete(views::Widget* widget) override {
@@ -1131,9 +1140,6 @@ class BookmarkBarViewTest9 : public BookmarkBarViewEventTestBase {
         ui_test_utils::GetCenterInScreenCoordinates(scroll_down_button);
     const gfx::NativeWindow window =
         scroll_down_button->GetWidget()->GetNativeWindow();
-    // TODO(pkasting): As of November 2023, LaCrOS fails without this first
-    // mouse move, which seems wrong.
-    ASSERT_TRUE(ui_controls::SendMouseMove(loc.x() - 1, loc.y() - 1, window));
     ASSERT_TRUE(ui_controls::SendMouseMove(loc.x(), loc.y(), window));
   }
 
@@ -1168,7 +1174,7 @@ class BookmarkBarViewTest9 : public BookmarkBarViewEventTestBase {
 // hover the scroll buttons sends the mouse to the wrong location, so it never
 // winds up over the button, so the test times out.
 // TODO(crbug.com/40947483): Flaky on Windows.
-#if BUILDFLAG(IS_OZONE_WAYLAND) || BUILDFLAG(IS_WIN)
+#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND) || BUILDFLAG(IS_WIN)
 #define MAYBE_ScrollButtonScrolls DISABLED_ScrollButtonScrolls
 #else
 #define MAYBE_ScrollButtonScrolls ScrollButtonScrolls
@@ -1414,7 +1420,7 @@ class BookmarkBarViewTest12 : public BookmarkBarViewEventTestBase {
   }
 
   base::AutoReset<size_t> prompt_immediately_resetter_{
-      &chrome::kNumBookmarkUrlsBeforePrompting, 1};
+      &bookmarks::kNumBookmarkUrlsBeforePrompting, 1};
 };
 
 // TODO(crbug.com/40947483): Flaky on Windows.
@@ -1911,11 +1917,11 @@ END_METADATA
 // TODO(crbug.com/40947483): Flaky on Windows.
 // TODO (crbug/1523247): This test is failing under wayland and Windows. This
 // skips it until it can be fixed.
-#if BUILDFLAG(IS_OZONE_WAYLAND) || BUILDFLAG(IS_WIN)
+#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND) || BUILDFLAG(IS_WIN)
 #define MAYBE_ContextMenuExitTest DISABLED_ContextMenuExitTest
 #else
 #define MAYBE_ContextMenuExitTest ContextMenuExitTest
-#endif  // BUILDFLAG(IS_OZONE_WAYLAND) || BUILDFLAG(IS_WIN)
+#endif  // BUILDFLAG(SUPPORTS_OZONE_WAYLAND) || BUILDFLAG(IS_WIN)
 VIEW_TEST(BookmarkBarViewTest20, MAYBE_ContextMenuExitTest)
 
 // Tests context menu by way of opening a context menu for a empty folder menu.
@@ -2079,9 +2085,9 @@ class BookmarkBarViewTest23 : public BookmarkBarViewEventTestBase {
     views::MenuItemView* context_menu = bb_view_->GetContextMenu();
     ASSERT_TRUE(MenuIsShowing(context_menu));
 
-    // Select the first menu item (open).
+    // Select the first menu item (open in new tab).
     ui_test_utils::MoveMouseToCenterAndClick(
-        context_menu->GetSubmenu()->GetMenuItemAt(1), ui_controls::LEFT,
+        context_menu->GetSubmenu()->GetMenuItemAt(0), ui_controls::LEFT,
         ui_controls::DOWN | ui_controls::UP,
         CreateEventTask(this, &BookmarkBarViewTest23::Step6));
   }
@@ -2337,7 +2343,7 @@ class BookmarkBarViewTest29 : public BookmarkBarViewDragTestBase {
     GetDragTaskRunner()->PostTask(
         FROM_HERE,
         base::BindOnce(base::IgnoreResult(&ui_controls::SendMouseMove),
-                       target.x(), target.y(), ui_controls::kNoWindowHint));
+                       target.x(), target.y(), gfx::NativeWindow()));
   }
 
  protected:
@@ -2360,9 +2366,8 @@ class BookmarkBarViewTest29 : public BookmarkBarViewDragTestBase {
   }
 };
 
-// TODO(crbug.com/40943907): Flaky on Mac.
-// TODO(crbug.com/40947483): Flaky on Windows.
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+// Fails on Mac. crbug.com/405061054
+#if BUILDFLAG(IS_MAC)
 #define MAYBE_DNDToEmptyMenu DISABLED_DNDToEmptyMenu
 #else
 #define MAYBE_DNDToEmptyMenu DNDToEmptyMenu

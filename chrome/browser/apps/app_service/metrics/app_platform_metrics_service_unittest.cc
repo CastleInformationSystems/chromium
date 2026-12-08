@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "ash/constants/ash_features.h"
-#include "ash/test/ash_test_base.h"
 #include "ash/test/ash_test_helper.h"
 #include "base/containers/extend.h"
 #include "base/containers/flat_set.h"
@@ -25,10 +24,8 @@
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "base/unguessable_token.h"
-#include "chrome/browser/apps/app_service/app_launch_params.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
-#include "chrome/browser/apps/app_service/browser_app_launcher.h"
 #include "chrome/browser/apps/app_service/metrics/app_platform_metrics.h"
 #include "chrome/browser/apps/app_service/metrics/app_platform_metrics_service_test_base.h"
 #include "chrome/browser/apps/app_service/metrics/app_platform_metrics_utils.h"
@@ -40,10 +37,12 @@
 #include "chrome/browser/ash/guest_os/guest_os_registry_service_factory.h"
 #include "chrome/browser/metrics/usertype_by_devicetype_metrics_provider.h"
 #include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
+#include "chrome/test/base/chrome_ash_test_base.h"
 #include "chrome/test/base/test_browser_window_aura.h"
 #include "chrome/test/base/testing_profile.h"
+#include "chromeos/ash/components/login/session/session_termination_manager.h"
 #include "chromeos/components/mgs/managed_guest_session_test_utils.h"
 #include "chromeos/dbus/power/fake_power_manager_client.h"
 #include "chromeos/dbus/power_manager/idle.pb.h"
@@ -58,6 +57,7 @@
 #include "components/metrics/structured/test/test_structured_metrics_provider.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
 #include "components/services/app_service/public/cpp/app_types.h"
 #include "components/services/app_service/public/cpp/instance.h"
@@ -296,6 +296,14 @@ class AppPlatformMetricsServiceTest : public AppPlatformMetricsServiceTestBase {
                  InstallReason::kUser, InstallSource::kUnknown)});
 
     pre_installed_apps_.insert(
+        {kSystemWebAppId,
+         // SystemWebApp is registered as AppType::kWeb in production.
+         TestApp(kSystemWebAppId, AppType::kWeb, "chrome://os-settings",
+                 Readiness::kReady, InstallReason::kSystem,
+                 InstallSource::kSystem,
+                 /*should_notify_initialized=*/false)});
+
+    pre_installed_apps_.insert(
         {kWebAppId1,
          TestApp(kWebAppId1, AppType::kWeb, "https://foo.com",
                  Readiness::kReady, InstallReason::kSync, InstallSource::kSync,
@@ -305,11 +313,6 @@ class AppPlatformMetricsServiceTest : public AppPlatformMetricsServiceTestBase {
         {kWebAppId2, TestApp(kWebAppId2, AppType::kWeb, "https://foo2.com",
                              Readiness::kReady, InstallReason::kSync,
                              InstallSource::kSync)});
-    pre_installed_apps_.insert(
-        {kSystemWebAppId,
-         TestApp(kSystemWebAppId, AppType::kSystemWeb, "https://os-settings",
-                 Readiness::kReady, InstallReason::kSystem,
-                 InstallSource::kSystem)});
 
     pre_installed_apps_.insert(
         {"u", TestApp("u", AppType::kUnknown, "", Readiness::kReady,
@@ -432,8 +435,8 @@ class AppPlatformMetricsServiceTest : public AppPlatformMetricsServiceTestBase {
     params.type = Browser::TYPE_NORMAL;
     browser_window1_ =
         std::make_unique<TestBrowserWindowAura>(std::move(window));
-    params.window = browser_window1_.get();
-    return std::unique_ptr<Browser>(Browser::Create(params));
+    params.window = browser_window1_.release();
+    return Browser::DeprecatedCreateOwnedForTesting(params);
   }
 
   std::unique_ptr<Browser> CreateBrowserWithAuraWindow2() {
@@ -445,8 +448,8 @@ class AppPlatformMetricsServiceTest : public AppPlatformMetricsServiceTestBase {
     params.type = Browser::TYPE_NORMAL;
     browser_window2_ =
         std::make_unique<TestBrowserWindowAura>(std::move(window));
-    params.window = browser_window2_.get();
-    return std::unique_ptr<Browser>(Browser::Create(params));
+    params.window = browser_window2_.release();
+    return Browser::DeprecatedCreateOwnedForTesting(params);
   }
 
   std::unique_ptr<Browser> CreateBrowserWindow(
@@ -456,15 +459,14 @@ class AppPlatformMetricsServiceTest : public AppPlatformMetricsServiceTestBase {
                   /*is_platform_app=*/false, WindowMode::kUnknown,
                   install_reason);
     std::unique_ptr<Browser> browser = CreateBrowserWithAuraWindow1();
-    EXPECT_EQ(1U, BrowserList::GetInstance()->size());
+    EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
     return browser;
   }
 
   std::unique_ptr<aura::Window> CreateWebAppWindow(aura::Window* parent) {
-    std::unique_ptr<aura::Window> window(
-        aura::test::CreateTestWindowWithDelegate(&delegate1_, 1, gfx::Rect(),
-                                                 parent));
-    return window;
+    return aura::test::CreateTestWindow({.delegate = &delegate1_,
+                                         .parent = parent,
+                                         .window_id = 1});
   }
 
   GURL GetSourceUrlForApp(const std::string& app_id) {
@@ -485,7 +487,7 @@ class AppPlatformMetricsServiceTest : public AppPlatformMetricsServiceTestBase {
 
   void VerifyAppRunningDuration(const base::TimeDelta time_delta,
                                 AppTypeName app_type_name) {
-    const base::Value::Dict& dict =
+    const base::DictValue& dict =
         GetPrefService()->GetDict(kAppRunningDuration);
     std::string key = GetAppTypeHistogramName(app_type_name);
 
@@ -539,8 +541,7 @@ class AppPlatformMetricsServiceTest : public AppPlatformMetricsServiceTestBase {
   }
 
   void VerifyAppActivatedCount(int expected_count, AppTypeName app_type_name) {
-    const base::Value::Dict& dict =
-        GetPrefService()->GetDict(kAppActivatedCount);
+    const base::DictValue& dict = GetPrefService()->GetDict(kAppActivatedCount);
     std::string key = GetAppTypeHistogramName(app_type_name);
 
     std::optional<int> activated_count = dict.FindIntByDottedPath(key);
@@ -759,6 +760,7 @@ class AppPlatformMetricsServiceTest : public AppPlatformMetricsServiceTestBase {
   }
 
  private:
+  ash::SessionTerminationManager session_termination_manager_;
   std::unique_ptr<TestBrowserWindowAura> browser_window1_;
   std::unique_ptr<TestBrowserWindowAura> browser_window2_;
   aura::test::TestWindowDelegate delegate1_;
@@ -822,12 +824,11 @@ TEST_F(AppPlatformMetricsServiceTest, BrowserWindow) {
   InstallOneApp(app_constants::kChromeAppId, AppType::kChromeApp, "Chrome",
                 Readiness::kReady, InstallSource::kSystem);
 
-  BrowserList* active_browser_list = BrowserList::GetInstance();
-  // Expect BrowserList is empty at the beginning.
-  EXPECT_EQ(0U, active_browser_list->size());
+  // Expect no Browsers at the beginning.
+  EXPECT_EQ(0U, chrome::GetTotalBrowserCount());
   std::unique_ptr<Browser> browser1 = CreateBrowserWithAuraWindow1();
 
-  EXPECT_EQ(1U, active_browser_list->size());
+  EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
 
   // Set the browser window active.
   ModifyInstance(app_constants::kChromeAppId,
@@ -845,7 +846,7 @@ TEST_F(AppPlatformMetricsServiceTest, BrowserWindow) {
 
   // Test multiple browsers.
   std::unique_ptr<Browser> browser2 = CreateBrowserWithAuraWindow2();
-  EXPECT_EQ(2U, active_browser_list->size());
+  EXPECT_EQ(2U, chrome::GetTotalBrowserCount());
 
   ModifyInstance(app_constants::kChromeAppId,
                  browser2->window()->GetNativeWindow(), kActiveInstanceState);
@@ -1267,7 +1268,7 @@ TEST_F(AppPlatformMetricsServiceTest, UsageTimeUkmWithMultipleWindows) {
   InstallOneApp(app_constants::kChromeAppId, AppType::kChromeApp, "Chrome",
                 Readiness::kReady, InstallSource::kSystem);
   std::unique_ptr<Browser> browser1 = CreateBrowserWithAuraWindow1();
-  EXPECT_EQ(1U, BrowserList::GetInstance()->size());
+  EXPECT_EQ(1U, chrome::GetTotalBrowserCount());
 
   // Set the browser window1 active.
   ModifyInstance(app_constants::kChromeAppId,
@@ -1280,7 +1281,7 @@ TEST_F(AppPlatformMetricsServiceTest, UsageTimeUkmWithMultipleWindows) {
   task_environment_.FastForwardBy(base::Minutes(1));
 
   std::unique_ptr<Browser> browser2 = CreateBrowserWithAuraWindow2();
-  EXPECT_EQ(2U, BrowserList::GetInstance()->size());
+  EXPECT_EQ(2U, chrome::GetTotalBrowserCount());
 
   // Set the browser window2 active.
   ModifyInstance(app_constants::kChromeAppId,
@@ -1591,9 +1592,8 @@ TEST_F(AppPlatformMetricsServiceTest, LaunchApps) {
   VerifyAppLaunchPerAppTypeHistogram(1, GetWebAppTypeName());
   VerifyAppLaunchPerAppTypeV2Histogram(1, AppTypeNameV2::kWebWindow);
 
-  // TODO(crbug.com/40199106): Register non-mojom apps and use
-  // AppServiceProxy::LaunchAppWithParams to test launching.
-  proxy->BrowserAppLauncher()->LaunchAppWithParamsForTesting(AppLaunchParams(
+  // TODO(crbug.com/40199106): Register non-mojom apps.
+  proxy->LaunchAppWithParams(AppLaunchParams(
       kWebAppId2, LaunchContainer::kLaunchContainerTab,
       WindowOpenDisposition::NEW_FOREGROUND_TAB, LaunchSource::kFromTest));
 
@@ -1602,7 +1602,7 @@ TEST_F(AppPlatformMetricsServiceTest, LaunchApps) {
   VerifyAppLaunchPerAppTypeHistogram(1, AppTypeName::kChromeBrowser);
   VerifyAppLaunchPerAppTypeV2Histogram(1, AppTypeNameV2::kWebTab);
 
-  proxy->BrowserAppLauncher()->LaunchAppWithParamsForTesting(AppLaunchParams(
+  proxy->LaunchAppWithParams(AppLaunchParams(
       kSystemWebAppId, LaunchContainer::kLaunchContainerTab,
       WindowOpenDisposition::NEW_FOREGROUND_TAB, LaunchSource::kFromTest));
   VerifyAppsLaunchUkm("app://" + std::string(kSystemWebAppId),
@@ -1768,7 +1768,7 @@ class AppPlatformInputMetricsTest : public AppPlatformMetricsServiceTest {
   void SetUp() override {
     PreSetUp();
     AppPlatformMetricsServiceTest::SetUp();
-    widget_ = ash::AshTestBase::CreateTestWidget(
+    widget_ = ChromeAshTestBase::CreateTestWidget(
         views::Widget::InitParams::WIDGET_OWNS_NATIVE_WIDGET);
   }
 
@@ -1834,10 +1834,9 @@ class AppPlatformInputMetricsTest : public AppPlatformMetricsServiceTest {
     Browser::CreateParams params(profile(), true);
     params.type = Browser::TYPE_NORMAL;
     browser_window_ = std::make_unique<TestBrowserWindow>();
-    params.window = browser_window_.get();
     browser_window_->SetNativeWindow(window());
-    params.window = browser_window_.get();
-    return std::unique_ptr<Browser>(Browser::Create(params));
+    params.window = browser_window_.release();
+    return Browser::DeprecatedCreateOwnedForTesting(params);
   }
 
   TestApp& ActivatePreInstalledApp(const std::string& app_id) {
@@ -1972,8 +1971,8 @@ TEST_F(AppPlatformInputMetricsTest, KeyEvents) {
     counts.insert(
         *(test_ukm_recorder()->GetEntryMetric(entry, "AppInputEventCount")));
   }
-  EXPECT_TRUE(base::Contains(counts, 1));
-  EXPECT_TRUE(base::Contains(counts, 2));
+  EXPECT_TRUE(counts.contains(1));
+  EXPECT_TRUE(counts.contains(2));
 }
 
 TEST_F(AppPlatformInputMetricsTest, MultipleEvents) {
@@ -2769,11 +2768,6 @@ TEST_F(AppDiscoveryMetricsTest, AppActivityMetricsRecordedForTwoInstances) {
 class AppPlatformMetricsServiceObserverTest
     : public AppPlatformMetricsServiceTestBase {
  protected:
-  void SetUp() override {
-    // Set up test user.
-    AddRegularUser("test@test.com");
-  }
-
   MockObserver* observer() { return &observer_; }
 
  private:

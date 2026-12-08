@@ -8,7 +8,6 @@
 #include "base/files/file_util.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/uuid.h"
-#include "chrome/browser/ash/login/demo_mode/demo_session.h"
 #include "chrome/browser/ash/login/login_pref_names.h"
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
@@ -20,6 +19,8 @@
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/pref_names.h"
+#include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
+#include "chromeos/ash/components/login/session/session_termination_manager.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/metrics/metrics_service_client.h"
 #include "components/metrics/unsent_log_store_metrics_impl.h"
@@ -117,8 +118,8 @@ PerUserStateManagerChromeOS::PerUserStateManagerChromeOS(
       local_state_(local_state),
       storage_limits_(storage_limits),
       signing_key_(signing_key) {
-  user_manager_->AddSessionStateObserver(this);
-  user_manager_->AddObserver(this);
+  user_manager_observation_.Observe(user_manager_);
+  user_session_state_observation_.Observe(user_manager_);
   // This could be null in very narrow cases during early browser startup
   // (PreMainMessageLoopRun) or shutdown (destruction of
   // ChromeMainBrowserPartsAsh).
@@ -146,10 +147,7 @@ PerUserStateManagerChromeOS::PerUserStateManagerChromeOS(
   DCHECK(user_manager::UserManager::IsInitialized());
 }
 
-PerUserStateManagerChromeOS::~PerUserStateManagerChromeOS() {
-  user_manager_->RemoveObserver(this);
-  user_manager_->RemoveSessionStateObserver(this);
-}
+PerUserStateManagerChromeOS::~PerUserStateManagerChromeOS() = default;
 
 // static
 void PerUserStateManagerChromeOS::RegisterPrefs(PrefRegistrySimple* registry) {
@@ -374,7 +372,7 @@ void PerUserStateManagerChromeOS::WaitForOwnershipStatus() {
 
 bool PerUserStateManagerChromeOS::ShouldUseUserLogStore() const {
   CHECK_GT(state_, State::CONSTRUCTED);
-  return !ash::DemoSession::IsDeviceInDemoMode();
+  return !ash::demo_mode::IsDeviceInDemoMode();
 }
 
 void PerUserStateManagerChromeOS::InitializeProfileMetricsState(
@@ -499,9 +497,6 @@ void PerUserStateManagerChromeOS::UpdateLocalStatePrefs(bool metrics_enabled) {
 
   auto* user_prefs = GetCurrentUserPrefs();
 
-  // TODO(crbug.com/40203990): In the case that multiple users toggle consent
-  // off to on, this will cause the client ID to be reset each time, which is
-  // not necessary. Look for a way to allow resetting client id less eager.
   if (user_prefs->GetBoolean(prefs::kMetricsRequiresClientIdResetOnConsent)) {
     RecordIdReset(IdResetType::kClientId);
     ForceClientIdReset();

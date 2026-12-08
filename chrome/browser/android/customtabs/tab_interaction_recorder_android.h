@@ -14,7 +14,6 @@
 #include "content/public/browser/document_user_data.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
-#include "url/gurl.h"
 
 namespace customtabs {
 
@@ -34,15 +33,14 @@ class AutofillObserverImpl : public autofill::AutofillManager::Observer {
   ~AutofillObserverImpl() override;
 
   // AutofillManager::Observer:
-  void OnFormSubmitted(autofill::AutofillManager&,
-                       const autofill::FormData&) override;
+  void OnBeforeFormSubmitted(autofill::AutofillManager&,
+                             const autofill::FormData&) override;
   void OnAfterSelectControlSelectionChanged(autofill::AutofillManager&,
                                             autofill::FormGlobalId,
                                             autofill::FieldGlobalId) override;
   void OnAfterTextFieldValueChanged(autofill::AutofillManager&,
                                     autofill::FormGlobalId,
-                                    autofill::FieldGlobalId,
-                                    const std::u16string&) override;
+                                    autofill::FieldGlobalId) override;
   void OnAfterTextFieldDidScroll(autofill::AutofillManager&,
                                  autofill::FormGlobalId,
                                  autofill::FieldGlobalId) override;
@@ -121,10 +119,10 @@ class TabInteractionRecorderAndroid
   void DidGetUserInteraction(const blink::WebInputEvent& event) override;
 
   // JNI methods
-  jboolean DidGetUserInteraction(JNIEnv* env) const;
-  jboolean HadFormInteractionInSession(JNIEnv* env) const;
-  jboolean HadFormInteractionInActivePage(JNIEnv* env) const;
-  jboolean HadNavigationInteraction(JNIEnv* env) const;
+  bool DidGetUserInteraction(JNIEnv* env) const;
+  bool HadFormInteractionInSession(JNIEnv* env) const;
+  bool HadFormInteractionInActivePage(JNIEnv* env) const;
+  bool HadNavigationInteraction(JNIEnv* env) const;
   void Reset(JNIEnv* env);
 
 #ifdef UNIT_TEST

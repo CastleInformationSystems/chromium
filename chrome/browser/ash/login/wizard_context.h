@@ -146,7 +146,7 @@ class WizardContext {
   // version rollback.
   // Set by WizardController.
   // Used by multiple screens.
-  base::Value::Dict configuration;
+  base::DictValue configuration;
 
   // Indicates that enterprise enrollment was triggered early in the OOBE
   // process, so Update screen should be skipped and Enrollment start right
@@ -184,6 +184,12 @@ class WizardContext {
   // To test an optional screen without selecting the screen from CHOOBE screen,
   // set this flag to true before logging in as a new user.
   bool skip_choobe_for_tests = false;
+
+  // When true, skips the Auto Enrollment Check screen during OOBE for tests.
+  // `ShowAutoEnrollmentCheckScreen()` will directly trigger
+  // `OnAutoEnrollmentCheckScreenExit()` instead of attempting to show the auto
+  // enrollment check screen.
+  bool skip_auto_enrollment_check_for_tests = false;
 
   // Whether user creation screen is enabled (could be disabled due to disabled
   // feature or on managed device). It determines the behavior of back button

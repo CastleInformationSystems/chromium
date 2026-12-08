@@ -79,6 +79,7 @@ interface Internals {
     // Animation testing.
     [RaisesException] void pauseAnimations(double pauseTime);
     boolean isCompositedAnimation(Animation animation);
+    boolean isMainThreadAnimation(Animation animation);
     void disableCompositedAnimation(Animation animation);
 
     // Advances an animated image. For BitmapImage (e.g., animated gifs) this
@@ -325,7 +326,9 @@ interface Internals {
     unsigned long canvasFontCacheMaxFonts();
     void forceLoseCanvasContext(CanvasRenderingContext2D ctx);
     void forceLoseCanvasContext(OffscreenCanvasRenderingContext2D ctx);
-    void disableCanvasAcceleration(HTMLCanvasElement canvas);
+    void disableCanvasAccelerationForCanvas2D(HTMLCanvasElement canvas);
+    boolean isCanvasImageSourceAccelerated(HTMLCanvasElement imageSource);
+    boolean isCanvasImageSourceAccelerated(OffscreenCanvas imageSource);
 
     DictionaryTest dictionaryTest();
     RecordTest recordTest();

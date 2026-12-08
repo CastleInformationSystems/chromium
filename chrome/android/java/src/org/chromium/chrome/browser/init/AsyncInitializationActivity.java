@@ -10,38 +10,44 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.view.Display;
-import android.view.Menu;
 import android.view.View;
 import android.view.WindowManager;
 
 import androidx.annotation.CallSuper;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.SysUtils;
 import org.chromium.base.TraceEvent;
-import org.chromium.base.library_loader.LibraryLoader;
 import org.chromium.base.library_loader.LoaderErrors;
 import org.chromium.base.library_loader.ProcessInitException;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.build.BuildConfig;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeBaseAppCompatActivity;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.LaunchIntentDispatcher;
 import org.chromium.chrome.browser.WarmupManager;
+import org.chromium.chrome.browser.base.ColdStartTracker;
 import org.chromium.chrome.browser.firstrun.FirstRunFlowSequencer;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcherProvider;
 import org.chromium.chrome.browser.metrics.SimpleStartupForegroundSessionDetector;
 import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
 import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcherImpl;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
+import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.util.BrowserUiUtils;
 import org.chromium.components.browser_ui.share.ShareHelper;
 import org.chromium.components.browser_ui.util.FirstDrawDetector;
@@ -49,17 +55,21 @@ import org.chromium.ui.base.ActivityIntentRequestTrackerDelegate;
 import org.chromium.ui.base.ActivityWindowAndroid;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.IntentRequestTracker;
+import org.chromium.ui.base.UiAndroidFeatureList;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.display.DisplayUtil;
+import org.chromium.ui.widget.Toast;
 
 /**
  * An activity that talks with application and activity level delegates for async initialization.
  */
+@NullMarked
 public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatActivity
         implements ChromeActivityNativeDelegate, BrowserParts, ActivityLifecycleDispatcherProvider {
     @VisibleForTesting
     public static final String FIRST_DRAW_COMPLETED_TIME_MS_UMA = "FirstDrawCompletedTime";
 
+    public static final String TAG_PERSIST_ACROSS_REBOOTS = "PersistAcrossReboots";
     public static final String TAG_MULTI_INSTANCE = "MultiInstance";
 
     protected final Handler mHandler;
@@ -88,9 +98,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
      */
     private long mOnPauseBeforeFoldRecreateTimestampMs;
 
-    private ActivityWindowAndroid mWindowAndroid;
-    private OneshotSupplier<ProfileProvider> mProfileProviderSupplier;
-    private Bundle mSavedInstanceState;
+    private @Nullable ActivityWindowAndroid mWindowAndroid;
+    private @MonotonicNonNull OneshotSupplier<ProfileProvider> mProfileProviderSupplier;
+    private @Nullable Bundle mSavedInstanceState;
+    private boolean mReceivedPersistentState;
+    private @Nullable PersistableBundle mPersistentInstanceState;
     private int mCurrentOrientation;
     private boolean mDestroyed;
     private boolean mIsTablet;
@@ -104,7 +116,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     private boolean mStartupDelayed;
     private boolean mFirstDrawComplete;
 
-    private Runnable mOnInflationCompleteCallback;
+    private @Nullable Runnable mOnInflationCompleteCallback;
     private boolean mInitialLayoutInflationComplete;
 
     // See enableHardwareAcceleration()
@@ -134,35 +146,48 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     @Override
     protected void onDestroy() {
         mDestroyed = true;
-        mLifecycleDispatcher.onDestroyStarted();
 
+        // Dispatch onDestroy() for objects created for the activity.
+        mLifecycleDispatcher.dispatchOnDestroy();
+
+        // Destroy ActivityWindowAndroid if it exists. This must be after
+        // mLifecycleDispatcher.dispatchOnDestroy() because objects subscribing to
+        // mLifecycleDispatcher's onDestroy events may have references to ActivityWindowAndroid.
         if (mWindowAndroid != null) {
             mWindowAndroid.destroy();
             mWindowAndroid = null;
         }
 
+        // Finally, destroy the activity. This must be after destroying ActivityWindowAndroid
+        // because it has a reference to the Activity.
         super.onDestroy();
-        mLifecycleDispatcher.dispatchOnDestroy();
     }
 
     @Override
-    @CallSuper
     protected boolean applyOverrides(Context baseContext, Configuration overrideConfig) {
-        super.applyOverrides(baseContext, overrideConfig);
-
-        // We override the smallestScreenWidthDp here for two reasons:
-        // 1. To prevent multi-window from hiding the tabstrip when on a tablet.
-        // 2. To ensure mIsTablet only needs to be set once. Since the override lasts for the life
-        //    of the activity, it will never change via onConfigurationUpdated().
-        // See crbug.com/588838, crbug.com/662338, crbug.com/780593.
-        overrideConfig.smallestScreenWidthDp =
-                DisplayUtil.getCurrentSmallestScreenWidth(baseContext);
-        return true;
+        boolean result = super.applyOverrides(baseContext, overrideConfig);
+        if (!UiAndroidFeatureList.sRefactorMinWidthContextOverride.isEnabled()) {
+            // We override the smallestScreenWidthDp here for two reasons:
+            // 1. To prevent multi-window from hiding the tabstrip when on a tablet.
+            // 2. To ensure mIsTablet only needs to be set once. Since the override lasts for the
+            //    life of the activity, it will never change via onConfigurationUpdated().
+            // See crbug.com/588838, crbug.com/662338, crbug.com/780593.
+            overrideConfig.smallestScreenWidthDp =
+                    DisplayUtil.getCurrentSmallestScreenWidth(baseContext);
+            return true;
+        }
+        return result;
     }
 
     @Override
     public final void preInflationStartup() {
         performPreInflationStartup();
+    }
+
+    // Returns whether startup was cold or not.
+    protected boolean isColdStart() {
+        return ColdStartTracker.wasColdOnFirstActivityCreationOrNow()
+                && SimpleStartupForegroundSessionDetector.runningCleanForegroundSession();
     }
 
     /**
@@ -172,7 +197,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     @CallSuper
     protected void performPreInflationStartup() {
         mIsTablet = DeviceFormFactor.isNonMultiDisplayContextOnTablet(this);
-        mHadWarmStart = LibraryLoader.getInstance().isInitialized();
+        mHadWarmStart = !isColdStart();
         SimpleStartupForegroundSessionDetector.onTransitionToForeground();
         // TODO(crbug.com/40621278): Dispatch in #preInflationStartup instead so that
         // subclass's #performPreInflationStartup has executed before observers are notified.
@@ -200,9 +225,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     /** Controls the parameter of {@link NativeInitializationController#startBackgroundTasks}. */
     @VisibleForTesting
     public boolean shouldAllocateChildConnection() {
-        // If a spare WebContents exists, a child connection has already been allocated that will be
-        // used by the next created tab.
-        return !WarmupManager.getInstance().hasSpareWebContents();
+        return false;
     }
 
     @Override
@@ -247,13 +270,13 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
             TraceEvent.begin("maybePreconnect");
             Intent intent = getIntent();
             if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
-            // TODO(https://crbug.com/372710946): Clean this up if CCTEarlyNav doesn't ship.
-            if (intent.getBooleanExtra(IntentHandler.EXTRA_SKIP_PRECONNECT, false)) return;
+            // Preconnect is too late if we've already started navigation early.
+            if (intent.getBooleanExtra(IntentHandler.EXTRA_CCT_EARLY_NAV, false)) return;
             String url = IntentHandler.getUrlFromIntent(intent);
             if (url == null) return;
             // Blocking pre-connect for all off-the-record profiles.
             if (IntentHandler.hasAnyIncognitoExtra(intent.getExtras())) return;
-            assert getProfileProviderSupplier().hasValue();
+            assert getProfileProviderSupplier().get() != null;
             getProfileProviderSupplier()
                     .runSyncOrOnAvailable(
                             (profileProvider) -> {
@@ -300,12 +323,15 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
 
     @CallSuper
     @Override
-    public void onStartupFailure(Exception failureCause) {
+    public void onStartupFailure(@Nullable Exception failureCause) {
         throw new ProcessInitException(LoaderErrors.NATIVE_STARTUP_FAILED, failureCause);
     }
 
+    @CallSuper
     @Override
-    public void onTopResumedActivityChangedWithNative(boolean isTopResumedActivity) {}
+    public void onTopResumedActivityChangedWithNative(boolean isTopResumedActivity) {
+        mLifecycleDispatcher.dispatchOnTopResumedActivityChangedWithNative(isTopResumedActivity);
+    }
 
     /**
      * Extending classes should override {@link AsyncInitializationActivity#preInflationStartup()},
@@ -315,8 +341,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
      */
     @Override
     @SuppressLint("MissingSuperCall") // Called in onCreateInternal.
-    protected final void onCreate(Bundle savedInstanceState) {
+    protected final void onCreate(@Nullable Bundle savedInstanceState) {
         TraceEvent.begin("AsyncInitializationActivity.onCreate()");
+        if (ChromeFeatureList.sClearIntentWhenRecreated.isEnabled()) {
+            setIntent(IntentHandler.rewriteFromHistoryIntent(getIntent(), savedInstanceState));
+        }
         onPreCreate();
         boolean willCreate = onCreateInternal(savedInstanceState);
         if (!willCreate) {
@@ -327,9 +356,34 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
         TraceEvent.end("AsyncInitializationActivity.onCreate()");
     }
 
+    @Override
+    public void onCreate(
+            @Nullable Bundle savedInstanceState, @Nullable PersistableBundle outPersistentState) {
+        if (ChromeFeatureList.sPersistAcrossRebootsDebugLogs.isEnabled()) {
+            Log.i(TAG_PERSIST_ACROSS_REBOOTS, "onCreate()");
+        }
+        if (shouldPersistAcrossReboots()) {
+            mReceivedPersistentState = outPersistentState != null;
+            if (ChromeFeatureList.sPersistAcrossRebootsDebugLogs.isEnabled()) {
+                Log.i(
+                        TAG_PERSIST_ACROSS_REBOOTS,
+                        mReceivedPersistentState ? "Has persistent state" : "No persistent state");
+            }
+            mPersistentInstanceState = outPersistentState;
+            verifyPersistentState(outPersistentState);
+        }
+        super.onCreate(savedInstanceState, outPersistentState);
+    }
+
     /**
-     * Override to perform operations in the first opportunity after the framework calls
-     * {@link #onCreate}. Note the activity may still be aborted by {@link #onCreateInternal}.
+     * Verify that the persistent state received matches the latest state that was saved, if
+     * applicable.
+     */
+    protected void verifyPersistentState(@Nullable PersistableBundle outPersistentState) {}
+
+    /**
+     * Override to perform operations in the first opportunity after the framework calls {@link
+     * #onCreate}. Note the activity may still be aborted by {@link #onCreateInternal}.
      */
     protected void onPreCreate() {}
 
@@ -348,23 +402,26 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     protected void onPostCreate() {}
 
     /**
-     * Called from onCreate() to give derived classes a chance to dispatch the intent using
-     * {@link LaunchIntentDispatcher}. If the method returns anything other than Action.CONTINUE,
-     * the activity is aborted. Default implementation returns Action.CONTINUE.
+     * Called from onCreate() to give derived classes a chance to dispatch the intent using {@link
+     * LaunchIntentDispatcher}. If the method returns anything other than Action.CONTINUE, the
+     * activity is aborted. Default implementation returns Action.CONTINUE.
+     *
      * @param intent intent to dispatch
      * @return {@link LaunchIntentDispatcher.Action} to take
      */
     protected @LaunchIntentDispatcher.Action int maybeDispatchLaunchIntent(
-            Intent intent, Bundle savedInstanceState) {
+            Intent intent, @Nullable Bundle savedInstanceState) {
         return LaunchIntentDispatcher.Action.CONTINUE;
     }
 
     /**
      * @return true if will proceed with Activity creation, false if will abort.
      */
-    private boolean onCreateInternal(Bundle savedInstanceState) {
+    private boolean onCreateInternal(@Nullable Bundle savedInstanceState) {
         initializeStartupMetrics();
-        setIntent(IntentHandler.rewriteFromHistoryIntent(getIntent()));
+        if (!ChromeFeatureList.sClearIntentWhenRecreated.isEnabled()) {
+            setIntent(IntentHandler.rewriteFromHistoryIntent(getIntent(), null));
+        }
 
         @LaunchIntentDispatcher.Action
         int dispatchAction = maybeDispatchLaunchIntent(getIntent(), savedInstanceState);
@@ -392,6 +449,20 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
         mWindowAndroid = createWindowAndroid();
         mIntentRequestTracker.restoreInstanceState(getSavedInstanceState());
         mProfileProviderSupplier = createProfileProvider();
+        if (getSupportedProfileType() == SupportedProfileType.OFF_THE_RECORD) {
+            mProfileProviderSupplier.runSyncOrOnAvailable(
+                    (profileProvider) -> {
+                        Profile profile = profileProvider.getOriginalProfile();
+                        if (profile != null && !IncognitoUtils.isIncognitoModeEnabled(profile)) {
+                            Toast.makeText(
+                                            AsyncInitializationActivity.this,
+                                            R.string.incognito_not_available_message,
+                                            Toast.LENGTH_LONG)
+                                    .show();
+                            finishAndRemoveTask();
+                        }
+                    });
+        }
 
         mStartupDelayed = shouldDelayBrowserStartup();
 
@@ -452,10 +523,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     }
 
     /**
-     * Allows subclasses to override the instance state passed to super.onCreate().
-     * The original instance state will still be available via getSavedInstanceState().
+     * Allows subclasses to override the instance state passed to super.onCreate(). The original
+     * instance state will still be available via getSavedInstanceState().
      */
-    protected Bundle transformSavedInstanceStateForOnCreate(Bundle savedInstanceState) {
+    protected @Nullable Bundle transformSavedInstanceStateForOnCreate(
+            @Nullable Bundle savedInstanceState) {
         return savedInstanceState;
     }
 
@@ -478,6 +550,13 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     /** Whether or not the Activity was started up via a valid Intent. */
     protected boolean isStartedUpCorrectly(Intent intent) {
         return true;
+    }
+
+    /**
+     * @return The supported profile type for this activity.
+     */
+    protected @SupportedProfileType int getSupportedProfileType() {
+        return SupportedProfileType.UNSET;
     }
 
     /**
@@ -518,13 +597,40 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     /**
      * @return The saved bundle for the last recorded state.
      */
-    public Bundle getSavedInstanceState() {
+    public @Nullable Bundle getSavedInstanceState() {
         return mSavedInstanceState;
+    }
+
+    /**
+     * @return The saved {@link PersistableBundle} for the last persisted state.
+     */
+    public @Nullable PersistableBundle getPersistentInstanceState() {
+        if (!shouldPersistAcrossReboots()) {
+            assert mPersistentInstanceState == null
+                    : "Persistent state should be null if the feature is not enabled.";
+            return null;
+        }
+        return mPersistentInstanceState;
+    }
+
+    /**
+     * @return Whether persistent state was restored during this session, i.e. whether a non-null
+     *     {@link PersistableBundle} was received from the OS in this Activity's #onCreate().
+     */
+    public boolean wasPersistentStateRestored() {
+        return mReceivedPersistentState;
     }
 
     /** Resets the saved state and makes it unavailable for the rest of the activity lifecycle. */
     protected void resetSavedInstanceState() {
         mSavedInstanceState = null;
+    }
+
+    /**
+     * Resets the persistent state and makes it unavailable for the rest of the activity lifecycle.
+     */
+    protected void resetPersistentInstanceState() {
+        mPersistentInstanceState = null;
     }
 
     @CallSuper
@@ -592,7 +698,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     @CallSuper
     @Override
     @SuppressLint("MissingSuperCall") // Empty method in parent Activity class.
-    public void onActivityResult(int requestCode, int resultCode, Intent data) {
+    public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         mNativeInitializationController.onActivityResult(requestCode, resultCode, data);
     }
 
@@ -658,19 +764,13 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     public void performOnConfigurationChanged(Configuration newConfig) {}
 
     @Override
-    public void onMultiWindowModeChanged(boolean inMultiWindowMode) {
-        super.onMultiWindowModeChanged(inMultiWindowMode);
+    public void handleMultiWindowModeChanged(boolean inMultiWindowMode) {
+        super.handleMultiWindowModeChanged(inMultiWindowMode);
         mMultiWindowModeStateDispatcher.dispatchMultiWindowModeChanged(inMultiWindowMode);
     }
 
     @Override
     public abstract boolean shouldStartGpuProcess();
-
-    @CallSuper
-    @Override
-    public void onContextMenuClosed(Menu menu) {
-        if (mWindowAndroid != null) mWindowAndroid.onContextMenuClosed();
-    }
 
     /**
      * Called when the content view gets drawn for the first time. See {@link FirstDrawDetector} for
@@ -711,7 +811,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
      *
      * <p>Implementers should not assume the native library is loaded when this is triggered.
      */
-    protected abstract @NonNull OneshotSupplier<ProfileProvider> createProfileProvider();
+    protected abstract OneshotSupplier<ProfileProvider> createProfileProvider();
 
     /** Return a supplier for the ProfileProvider. */
     public OneshotSupplier<ProfileProvider> getProfileProviderSupplier() {
@@ -721,12 +821,13 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     }
 
     /**
-     * This will handle passing {@link Intent} results back to the {@link WindowAndroid}.  It will
+     * This will handle passing {@link Intent} results back to the {@link WindowAndroid}. It will
      * return whether or not the {@link WindowAndroid} has consumed the event or not.
      */
     @CallSuper
     @Override
-    public boolean onActivityResultWithNative(int requestCode, int resultCode, Intent intent) {
+    public boolean onActivityResultWithNative(
+            int requestCode, int resultCode, @Nullable Intent intent) {
         if (mIntentRequestTracker.onActivityResult(requestCode, resultCode, intent)) {
             return true;
         }
@@ -754,6 +855,16 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
         mIntentRequestTracker.saveInstanceState(outState);
 
         mLifecycleDispatcher.dispatchOnSaveInstanceState(outState);
+    }
+
+    @CallSuper
+    @Override
+    public void onSaveInstanceState(Bundle outState, PersistableBundle outPersistentState) {
+        super.onSaveInstanceState(outState, outPersistentState);
+
+        if (shouldPersistAcrossReboots()) {
+            mLifecycleDispatcher.dispatchOnSaveInstanceState(outState, outPersistentState);
+        }
     }
 
     @CallSuper
@@ -795,8 +906,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     }
 
     /**
-     * @return Whether the activity had a warm start because the native library was already fully
-     *     loaded and initialized.
+     * @return Whether the activity had a warm start.
      */
     public boolean hadWarmStart() {
         return mHadWarmStart;
@@ -840,6 +950,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
      * Extending classes should implement this, inflate the layout, set the content view and then
      * call {@link #onInitialLayoutInflationComplete}.
      */
+    @Initializer
     protected abstract void triggerLayoutInflation();
 
     /**

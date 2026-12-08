@@ -17,7 +17,7 @@
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/enterprise/connectors/common.h"
@@ -31,10 +31,6 @@
 #include "content/public/browser/browser_thread.h"
 #include "url/gurl.h"
 
-#if !BUILDFLAG(IS_ANDROID)
-#include "components/safe_browsing/core/browser/sync/safe_browsing_primary_account_token_fetcher.h"
-#endif
-
 namespace network {
 class SimpleURLLoader;
 }
@@ -42,6 +38,10 @@ class SimpleURLLoader;
 namespace safe_browsing {
 
 class DownloadProtectionService;
+
+#if !BUILDFLAG(IS_ANDROID)
+class SafeBrowsingTokenFetcher;
+#endif
 
 class CheckClientDownloadRequestBase {
  public:
@@ -67,6 +67,8 @@ class CheckClientDownloadRequestBase {
 
   virtual download::DownloadItem* item() const = 0;
 
+  CheckDownloadCallback TakeCallback() { return std::move(callback_); }
+
  protected:
   // Subclasses can call this method to mark the request as finished (for
   // example because the download was cancelled) before the safe browsing
@@ -83,11 +85,26 @@ class CheckClientDownloadRequestBase {
   bool IsDownloadManuallyBlocklisted(const ClientDownloadRequest& request);
 
   void OnUrlAllowlistCheckDone(bool is_allowlisted);
-  void OnRequestBuilt(std::unique_ptr<ClientDownloadRequest> request_proto);
+  void OnRequestBuilt(DownloadRequestMaker::RequestCreationDetails details,
+                      std::unique_ptr<ClientDownloadRequest> request_proto);
+
+  // Give the DownloadProtectionDelegate a chance to modify the request proto
+  // in various ways before serializing and sending it. This is a two-phase
+  // process because the individual modifications may be asynchronous.
+  // First, `StartModificationsFromDelegate()` solicits a number of pending
+  // modifications from the delegate, in the form of callbacks, which it
+  // kicks off to evaluate the modifications (potentially simultaneously and
+  // asynchronously). Then, `ApplyModificationsAndSendRequest` is run when the
+  // modifications have all been computed, to apply the modifications and
+  // continue with the request flow. There are no ordering guarantees on the
+  // modifications that ultimately get run.
+  void StartModificationsFromDelegate();
+  void ApplyModificationsAndSendRequest(
+      std::vector<ClientDownloadRequestModification> modifications);
 
   void StartTimeout();
   void SendRequest();
-  void OnURLLoaderComplete(std::unique_ptr<std::string> response_body);
+  void OnURLLoaderComplete(std::optional<std::string> response_body);
 
   // If we need to perform additional prompting (e.g. deep scanning, local
   // password decryption) due to the response, this method will update `result`
@@ -99,7 +116,13 @@ class CheckClientDownloadRequestBase {
                                  DownloadCheckResultReason* reason,
                                  std::string* token) const;
 
-  virtual bool IsSupportedDownload(DownloadCheckResultReason* reason) = 0;
+  // Returns enum value indicating whether `item` is eligible for
+  // CheckClientDownloadRequest. If return value is not kMayCheckDownload, then
+  // `reason` will be populated with the reason why.
+  // TODO(chlily): Rename this method since it does not return a bool.
+  virtual MayCheckDownloadResult IsSupportedDownload(
+      DownloadCheckResultReason* reason) = 0;
+
   virtual content::BrowserContext* GetBrowserContext() const = 0;
   virtual bool IsCancelled() = 0;
   virtual base::WeakPtr<CheckClientDownloadRequestBase> GetWeakPtr() = 0;
@@ -205,7 +228,6 @@ class CheckClientDownloadRequestBase {
   const raw_ptr<DownloadProtectionService> service_;
   const scoped_refptr<SafeBrowsingDatabaseManager> database_manager_;
   const bool pingback_enabled_;
-  base::CancelableTaskTracker request_tracker_;  // For HistoryService lookup.
   base::TimeTicks start_time_ = base::TimeTicks::Now();  // Used for stats.
   base::TimeTicks timeout_start_time_;
   base::TimeTicks request_start_time_;
@@ -228,6 +250,8 @@ class CheckClientDownloadRequestBase {
 
   // Used to create the download request proto.
   std::unique_ptr<DownloadRequestMaker> download_request_maker_;
+  // Records details about the DownloadRequestMaker run.
+  DownloadRequestMaker::RequestCreationDetails request_creation_details_;
 };  // namespace safe_browsing
 
 }  // namespace safe_browsing

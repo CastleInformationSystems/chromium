@@ -62,7 +62,9 @@ class Extension;
 //      the filepath in case-insensitive systems and trimming ignored suffixes
 //      if appropriate.
 //      See content_verifier_utils::CanonicalizeRelativePath() for details.
-class ContentVerifier : public base::RefCountedThreadSafe<ContentVerifier>,
+class ContentVerifier : public base::RefCountedThreadSafe<
+                            ContentVerifier,
+                            content::BrowserThread::DeleteOnIOThread>,
                         public ExtensionRegistryObserver {
  public:
   class TestObserver {
@@ -88,6 +90,7 @@ class ContentVerifier : public base::RefCountedThreadSafe<ContentVerifier>,
   static scoped_refptr<ContentVerifyJob> CreateAndStartJobFor(
       const ExtensionId& extension_id,
       const base::FilePath& extension_root,
+      const base::Version& extension_version,
       const base::FilePath& relative_path,
       scoped_refptr<ContentVerifier> verifier);
 
@@ -102,16 +105,16 @@ class ContentVerifier : public base::RefCountedThreadSafe<ContentVerifier>,
       base::OnceCallback<void(scoped_refptr<const ContentHash>)>;
 
   // Creates, adds to cache, and returns ContentHash for an extension through
-  // |callback|.
+  // `callback`.
   // Must be called on IO thread.
-  // |callback| is called on IO thread.
-  // |force_missing_computed_hashes_creation| should be true if
+  // `callback` is called on IO thread.
+  // `force_missing_computed_hashes_creation` should be true if
   // computed_hashes.json is required to be created if that file is missing or
   // unreadable.
-  // TODO(lazyboy): |force_missing_computed_hashes_creation| should always be
+  // TODO(lazyboy): `force_missing_computed_hashes_creation` should always be
   // true, handing its behavior adds extra complexity in HashHelper and this
   // param should be removed when we can unify/fix computed_hashes.json
-  // treatment, see https://crbug.com/819832 for details.
+  // treatment, see https://crbug.com/40566167 for details.
   void CreateContentHash(const ExtensionId& extension_id,
                          const base::FilePath& extension_root,
                          const base::Version& extension_version,
@@ -123,6 +126,7 @@ class ContentVerifier : public base::RefCountedThreadSafe<ContentVerifier>,
   scoped_refptr<const ContentHash> GetCachedContentHash(
       const ExtensionId& extension_id,
       const base::Version& extension_version,
+      const base::FilePath& extension_root,
       bool force_missing_computed_hashes_creation);
 
   // Returns whether or not we should compute hashes during installation.
@@ -143,11 +147,11 @@ class ContentVerifier : public base::RefCountedThreadSafe<ContentVerifier>,
   void VerifyFailedForTest(const ExtensionId& extension_id,
                            ContentVerifyJob::FailureReason reason);
 
-  // Test helper to recompute |io_data_| for |extension| without having to
-  // call |OnExtensionLoaded|.
+  // Test helper to recompute `io_data_` for `extension` without having to
+  // call `OnExtensionLoaded`.
   void ResetIODataForTesting(const Extension* extension);
 
-  // Test helper to clear all cached ContentHash entries from |cache_|.
+  // Test helper to clear all cached ContentHash entries from `cache_`.
   void ClearCacheForTesting();
 
   // Test helper to normalize relative path of file.
@@ -163,7 +167,12 @@ class ContentVerifier : public base::RefCountedThreadSafe<ContentVerifier>,
       std::unique_ptr<ContentVerifierDelegate> delegate);
 
  private:
-  friend class base::RefCountedThreadSafe<ContentVerifier>;
+  friend class base::RefCountedThreadSafe<
+      ContentVerifier,
+      content::BrowserThread::DeleteOnIOThread>;
+  friend struct content::BrowserThread::DeleteOnThread<
+      content::BrowserThread::IO>;
+  friend class base::DeleteHelper<ContentVerifier>;
   friend class HashHelper;
   ~ContentVerifier() override;
 
@@ -186,9 +195,14 @@ class ContentVerifier : public base::RefCountedThreadSafe<ContentVerifier>,
   // Called after a verification job is created.
   void OnJobCreated(scoped_refptr<ContentVerifyJob> job);
 
-  // If a verification is needed, starts the verification job and returns true.
-  // Otherwise, returns false without starting the job.
-  bool StartJob(const scoped_refptr<ContentVerifyJob>& job);
+  // If a verification is needed, starts the verification job. A verification is
+  // not needed if:
+  // - The extension was unloaded/uninstalled.
+  // - The specific file resource does not require verification (e.g.
+  //   manifest.json, locale files).
+  // - The job is for an older version of an extension that has since been
+  //   updated.
+  void StartJob(const scoped_refptr<ContentVerifyJob>& job);
 
   struct CacheKey;
   class HashHelper;
@@ -216,7 +230,8 @@ class ContentVerifier : public base::RefCountedThreadSafe<ContentVerifier>,
       std::unique_ptr<ContentVerifierIOData::ExtensionData> data);
   // Performs IO thread operations after extension unload.
   void OnExtensionUnloadedOnIO(const ExtensionId& extension_id,
-                               const base::Version& extension_version);
+                               const base::Version& extension_version,
+                               const base::FilePath& extension_root);
 
   // Called to indicate that all the relevant data is ready for the extension,
   // and we can start verifying files.
@@ -232,10 +247,10 @@ class ContentVerifier : public base::RefCountedThreadSafe<ContentVerifier>,
                     ContentVerifyJob::FailureReason reason);
 
   // Returns the HashHelper instance, making sure we create it at most once.
-  // Must *not* be called after |shutdown_on_io_| is set to true.
+  // Must *not* be called after `shutdown_on_io_` is set to true.
   HashHelper* GetOrCreateHashHelper();
 
-  // Set to true once |Start| is called to enable content verification. Updated
+  // Set to true once `Start` is called to enable content verification. Updated
   // and accessed only on IO thread.
   bool verification_enabled_ = false;
 
@@ -258,13 +273,12 @@ class ContentVerifier : public base::RefCountedThreadSafe<ContentVerifier>,
 
   const raw_ptr<content::BrowserContext, AcrossTasksDanglingUntriaged> context_;
 
-  // Guards creation of |hash_helper_|, limiting number of creation to <= 1.
+  // Guards creation of `hash_helper_`, limiting number of creation to <= 1.
   // Accessed only on IO thread.
   bool hash_helper_created_ = false;
 
   // Created and used on IO thread.
-  std::unique_ptr<HashHelper, content::BrowserThread::DeleteOnIOThread>
-      hash_helper_;
+  std::unique_ptr<HashHelper> hash_helper_;
 
   std::map<CacheKey, scoped_refptr<const ContentHash>> cache_;
 

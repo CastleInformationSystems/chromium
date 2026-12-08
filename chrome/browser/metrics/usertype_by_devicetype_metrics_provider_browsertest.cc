@@ -13,10 +13,10 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "build/build_config.h"
 #include "chrome/browser/ash/app_mode/kiosk_test_helper.h"
-#include "chrome/browser/ash/app_mode/test/kiosk_session_initialized_waiter.h"
+#include "chrome/browser/ash/app_mode/test/kiosk_test_utils.h"
 #include "chrome/browser/ash/app_mode/test/scoped_device_settings.h"
-#include "chrome/browser/ash/app_mode/web_app/web_kiosk_app_data.h"
-#include "chrome/browser/ash/app_mode/web_app/web_kiosk_app_manager.h"
+#include "chrome/browser/ash/app_mode/web_app/kiosk_web_app_data.h"
+#include "chrome/browser/ash/app_mode/web_app/kiosk_web_app_manager.h"
 #include "chrome/browser/ash/login/demo_mode/demo_mode_test_utils.h"
 #include "chrome/browser/ash/login/demo_mode/demo_session.h"
 #include "chrome/browser/ash/login/existing_user_controller.h"
@@ -29,13 +29,14 @@
 #include "chrome/browser/ash/policy/test_support/embedded_policy_test_server_mixin.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part_ash.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/test/base/fake_gaia_mixin.h"
 #include "chromeos/ash/components/dbus/session_manager/fake_session_manager_client.h"
+#include "chromeos/ash/components/policy/device_local_account/device_local_account_type.h"
 #include "components/metrics/metrics_service.h"
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
 #include "components/policy/core/common/cloud/mock_cloud_policy_store.h"
 #include "components/policy/core/common/cloud/test/policy_builder.h"
-#include "components/policy/core/common/device_local_account_type.h"
 #include "components/policy/proto/device_management_backend.pb.h"
 #include "content/public/test/browser_test.h"
 
@@ -43,10 +44,10 @@ namespace {
 
 namespace em = enterprise_management;
 using UserSegment = UserTypeByDeviceTypeMetricsProvider::UserSegment;
-using ash::KioskSessionInitializedWaiter;
+using ash::KioskWebAppManager;
 using ash::LoginScreenTestApi;
 using ash::ScopedDeviceSettings;
-using ash::WebKioskAppManager;
+using ash::kiosk::test::WaitKioskLaunched;
 using testing::InvokeWithoutArgs;
 
 const char kAccountId1[] = "dla1@example.com";
@@ -339,7 +340,9 @@ class UserTypeByDeviceTypeMetricsProviderTest
     ash::DemoSession::SetDemoConfigForTesting(
         ash::DemoSession::DemoModeConfig::kOnline);
     ash::test::LockDemoDeviceInstallAttributes();
-    ash::DemoSession::StartIfInDemoMode();
+    ash::DemoSession::StartIfInDemoMode(
+        g_browser_process->local_state(),
+        g_browser_process->GetFeatures()->application_locale_storage());
 
     // Start the public session, Demo Mode is a special public session.
     StartPublicSession();
@@ -362,13 +365,13 @@ class UserTypeByDeviceTypeMetricsProviderTest
 
   bool LaunchApp() {
     return LoginScreenTestApi::LaunchApp(
-        WebKioskAppManager::Get()->GetAppByAccountId(account_id_2_)->app_id());
+        KioskWebAppManager::Get()->GetAppByAccountId(account_id_2_)->app_id());
   }
 
   void StartKioskApp() {
     PrepareAppLaunch();
     LaunchApp();
-    KioskSessionInitializedWaiter().Wait();
+    ASSERT_TRUE(WaitKioskLaunched());
   }
 
   void WaitForSessionStart() {

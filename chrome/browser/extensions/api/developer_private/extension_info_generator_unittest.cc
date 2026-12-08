@@ -21,7 +21,6 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
-#include "chrome/browser/extensions/account_extension_tracker.h"
 #include "chrome/browser/extensions/api/developer_private/developer_private_api.h"
 #include "chrome/browser/extensions/api/developer_private/inspectable_views_finder.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
@@ -29,18 +28,14 @@
 #include "chrome/browser/extensions/extension_action_test_util.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/extension_service_test_with_install.h"
-#include "chrome/browser/extensions/extension_sync_util.h"
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/extensions/manifest_v2_experiment_manager.h"
 #include "chrome/browser/extensions/mv2_experiment_stage.h"
-#include "chrome/browser/extensions/permissions/permissions_test_util.h"
-#include "chrome/browser/extensions/permissions/permissions_updater.h"
-#include "chrome/browser/extensions/permissions/scripting_permissions_modifier.h"
 #include "chrome/browser/extensions/signin_test_util.h"
+#include "chrome/browser/extensions/sync/account_extension_tracker.h"
+#include "chrome/browser/extensions/sync/extension_sync_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
-#include "chrome/browser/supervised_user/supervised_user_extensions_delegate_impl.h"
-#include "chrome/browser/supervised_user/supervised_user_test_util.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/extensions/api/developer_private.h"
@@ -49,15 +44,18 @@
 #include "chrome/grit/generated_resources.h"
 #include "components/crx_file/id_util.h"
 #include "components/signin/public/base/signin_pref_names.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
-#include "components/supervised_user/core/common/features.h"
 #include "extensions/browser/blocklist_state.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/permissions/permissions_test_util.h"
+#include "extensions/browser/permissions/permissions_updater.h"
+#include "extensions/browser/permissions/scripting_permissions_modifier.h"
 #include "extensions/browser/supervised_user_extensions_delegate.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/api/extension_action/action_info.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
@@ -76,6 +74,14 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
 
+#if BUILDFLAG(ENABLE_SUPERVISED_USERS)
+#include "chrome/browser/supervised_user/supervised_user_extensions_delegate_impl.h"
+#include "chrome/browser/supervised_user/supervised_user_test_util.h"
+#include "components/supervised_user/core/common/features.h"
+#endif
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+
 namespace extensions {
 
 using mojom::ManifestLocation;
@@ -86,7 +92,7 @@ namespace {
 
 const char kAllHostsPermission[] = "*://*/*";
 
-std::optional<base::Value::Dict> DeserializeJSONTestData(
+std::optional<base::DictValue> DeserializeJSONTestData(
     const base::FilePath& path,
     std::string* error) {
   JSONFileValueDeserializer deserializer(path);
@@ -114,14 +120,12 @@ const developer::ExtensionInfo* GetInfoFromList(
 // validation considerably more concise and readable.
 std::string SiteControlsToString(
     const std::vector<developer::SiteControl>& controls) {
-  base::Value::List list;
+  base::ListValue list;
   for (const auto& control : controls) {
     list.Append(control.ToValue());
   }
 
-  std::string json;
-  CHECK(base::JSONWriter::Write(list, &json));
-  return json;
+  return base::WriteJson(list).value_or("");
 }
 
 }  // namespace
@@ -206,14 +210,14 @@ class ExtensionInfoGeneratorUnitTest : public ExtensionServiceTestWithInstall {
 
   const scoped_refptr<const Extension> CreateExtension(
       const std::string& name,
-      base::Value::List permissions,
+      base::ListValue permissions,
       mojom::ManifestLocation location,
       const std::string& update_url =
           extension_urls::kChromeWebstoreUpdateURL) {
     const ExtensionId kId = crx_file::id_util::GenerateId(name);
     scoped_refptr<const Extension> extension =
         ExtensionBuilder()
-            .SetManifest(base::Value::Dict()
+            .SetManifest(base::DictValue()
                              .Set("name", name)
                              .Set("description", "an extension")
                              .Set("manifest_version", 2)
@@ -224,7 +228,7 @@ class ExtensionInfoGeneratorUnitTest : public ExtensionServiceTestWithInstall {
             .SetID(kId)
             .Build();
 
-    service()->AddExtension(extension.get());
+    registrar()->AddExtension(extension.get());
     PermissionsUpdater updater(profile());
     updater.InitializePermissions(extension.get());
     updater.GrantActivePermissions(extension.get());
@@ -254,7 +258,7 @@ class ExtensionInfoGeneratorUnitTest : public ExtensionServiceTestWithInstall {
       InspectableViewsFinder::ViewList views,
       const base::FilePath& expected_output_path) {
     std::string error;
-    std::optional<base::Value::Dict> expected_output_data =
+    std::optional<base::DictValue> expected_output_data =
         DeserializeJSONTestData(expected_output_path, &error);
     ASSERT_TRUE(expected_output_data);
     EXPECT_EQ(std::string(), error);
@@ -264,7 +268,7 @@ class ExtensionInfoGeneratorUnitTest : public ExtensionServiceTestWithInstall {
         CreateExtensionInfoFromPath(extension_path,
                                     mojom::ManifestLocation::kUnpacked);
     info->views = std::move(views);
-    base::Value::Dict actual_output_data = info->ToValue();
+    base::DictValue actual_output_data = info->ToValue();
 
     // Compare the outputs.
     // Ignore unknown fields in the actual output data.
@@ -282,8 +286,8 @@ class ExtensionInfoGeneratorUnitTest : public ExtensionServiceTestWithInstall {
         continue;
       }
       if (*actual_value != expected_value) {
-        base::JSONWriter::Write(expected_value, &expected_string);
-        base::JSONWriter::Write(*actual_value, &actual_string);
+        expected_string = base::WriteJson(expected_value).value_or("");
+        actual_string = base::WriteJson(*actual_value).value_or("");
         EXPECT_EQ(expected_string, actual_string)
             << field.first << paths_details;
       }
@@ -302,20 +306,20 @@ TEST_F(ExtensionInfoGeneratorUnitTest, BasicInfoTest) {
   const char kName[] = "extension name";
   const char kVersion[] = "1.0.0.1";
   ExtensionId id = crx_file::id_util::GenerateId("alpha");
-  base::Value::Dict manifest =
-      base::Value::Dict()
+  base::DictValue manifest =
+      base::DictValue()
           .Set("name", kName)
           .Set("version", kVersion)
           .Set("manifest_version", 3)
           .Set("description", "an extension")
-          .Set("host_permissions", base::Value::List()
+          .Set("host_permissions", base::ListValue()
                                        .Append("file://*/*")
                                        .Append("*://*.google.com/*")
                                        .Append("*://*.example.com/*")
                                        .Append("*://*.foo.bar/*")
                                        .Append("*://*.chromium.org/*"))
-          .Set("permissions", base::Value::List().Append("tabs"));
-  base::Value::Dict manifest_copy = manifest.Clone();
+          .Set("permissions", base::ListValue().Append("tabs"));
+  base::DictValue manifest_copy = manifest.Clone();
   scoped_refptr<const Extension> extension =
       ExtensionBuilder()
           .SetManifest(std::move(manifest))
@@ -323,7 +327,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest, BasicInfoTest) {
           .SetPath(data_dir())
           .SetID(id)
           .Build();
-  service()->AddExtension(extension.get());
+  registrar()->AddExtension(extension.get());
   PermissionsUpdater updater(profile());
   updater.InitializePermissions(extension.get());
   updater.GrantActivePermissions(extension.get());
@@ -392,7 +396,6 @@ TEST_F(ExtensionInfoGeneratorUnitTest, BasicInfoTest) {
     ++i;
   }
   EXPECT_TRUE(info->permissions.runtime_host_permissions);
-  EXPECT_TRUE(info->permissions.can_access_site_data);
 
   ASSERT_EQ(2u, info->runtime_errors.size());
   const api::developer_private::RuntimeError& runtime_error =
@@ -411,6 +414,44 @@ TEST_F(ExtensionInfoGeneratorUnitTest, BasicInfoTest) {
       info->manifest_errors[0];
   EXPECT_EQ(extension->id(), manifest_error.extension_id);
 
+  // Additional sanity check for service worker background: `canInspect` should
+  // be true for runtime errors from a service worker-based extension, even when
+  // no RenderFrameHost exists.
+  {
+    scoped_refptr<const Extension> sw_extension =
+        ExtensionBuilder("sw_extension")
+            .SetBackgroundContext(
+                ExtensionBuilder::BackgroundContext::SERVICE_WORKER)
+            .SetPath(data_dir())
+            .Build();
+
+    registrar()->AddExtension(sw_extension.get());
+    PermissionsUpdater sw_updater(profile());
+    sw_updater.InitializePermissions(sw_extension.get());
+    sw_updater.GrantActivePermissions(sw_extension.get());
+
+    ErrorConsole* sw_error_console = ErrorConsole::Get(profile());
+    const GURL sw_context_url("http://example.com");
+    // Simulate a service worker runtime error. Use -1 IDs to reflect the lack
+    // of a RenderFrameHost for service workers.
+    sw_error_console->ReportError(std::make_unique<RuntimeError>(
+        sw_extension->id(), false, u"source", u"message",
+        StackTrace(1, StackFrame(1, 1, u"source", u"function")), sw_context_url,
+        logging::LOGGING_ERROR,
+        /*render_frame_id=*/-1,
+        /*render_process_id=*/-1,
+        /*is_from_service_worker=*/true));
+
+    std::unique_ptr<api::developer_private::ExtensionInfo> sw_info =
+        GenerateExtensionInfo(sw_extension->id());
+    ASSERT_TRUE(sw_info);
+    ASSERT_EQ(1u, sw_info->runtime_errors.size());
+    const api::developer_private::RuntimeError& sw_runtime_error =
+        sw_info->runtime_errors[0];
+    EXPECT_TRUE(sw_runtime_error.is_service_worker);
+    EXPECT_TRUE(sw_runtime_error.can_inspect);
+  }
+
   // Test an extension that isn't unpacked.
   manifest_copy.Set("update_url",
                     "https://clients2.google.com/service/update2/crx");
@@ -420,7 +461,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest, BasicInfoTest) {
                   .SetLocation(ManifestLocation::kExternalPref)
                   .SetID(id)
                   .Build();
-  service()->AddExtension(extension.get());
+  registrar()->AddExtension(extension.get());
   info = GenerateExtensionInfo(extension->id());
   EXPECT_EQ(developer::Location::kThirdParty, info->location);
   EXPECT_FALSE(info->path);
@@ -431,8 +472,8 @@ TEST_F(ExtensionInfoGeneratorUnitTest, BasicInfoTest) {
 TEST_F(ExtensionInfoGeneratorUnitTest, ExtensionInfoInstalledByDefault) {
   profile()->GetPrefs()->SetBoolean(prefs::kExtensionsUIDeveloperMode, true);
 
-  base::Value::Dict manifest =
-      base::Value::Dict()
+  base::DictValue manifest =
+      base::DictValue()
           .Set("name", "installed by default")
           .Set("version", "1.2")
           .Set("manifest_version", 3)
@@ -446,7 +487,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest, ExtensionInfoInstalledByDefault) {
           .SetID(crx_file::id_util::GenerateId("alpha"))
           .AddFlags(Extension::WAS_INSTALLED_BY_DEFAULT)
           .Build();
-  service()->AddExtension(extension.get());
+  registrar()->AddExtension(extension.get());
 
   std::unique_ptr<api::developer_private::ExtensionInfo> info =
       GenerateExtensionInfo(extension->id());
@@ -458,8 +499,8 @@ TEST_F(ExtensionInfoGeneratorUnitTest, ExtensionInfoInstalledByDefault) {
 TEST_F(ExtensionInfoGeneratorUnitTest, ExtensionInfoInstalledByOem) {
   profile()->GetPrefs()->SetBoolean(prefs::kExtensionsUIDeveloperMode, true);
 
-  base::Value::Dict manifest =
-      base::Value::Dict()
+  base::DictValue manifest =
+      base::DictValue()
           .Set("name", "installed by OEM")
           .Set("version", "1.2")
           .Set("manifest_version", 3)
@@ -474,7 +515,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest, ExtensionInfoInstalledByOem) {
           .AddFlags(Extension::WAS_INSTALLED_BY_DEFAULT |
                     Extension::WAS_INSTALLED_BY_OEM)
           .Build();
-  service()->AddExtension(extension.get());
+  registrar()->AddExtension(extension.get());
 
   std::unique_ptr<api::developer_private::ExtensionInfo> info =
       GenerateExtensionInfo(extension->id());
@@ -485,7 +526,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest, ExtensionInfoInstalledByOem) {
 TEST_F(ExtensionInfoGeneratorUnitTest, ExtensionInfoGenerateSafetyHubData) {
   ExtensionPrefs* prefs = ExtensionPrefs::Get(profile());
   const scoped_refptr<const Extension> extension =
-      CreateExtension("test", base::Value::List(), ManifestLocation::kInternal);
+      CreateExtension("test", base::ListValue(), ManifestLocation::kInternal);
   {
     // Test that an offstore extension returns the proper information.
     std::unique_ptr<developer::ExtensionInfo> info =
@@ -575,9 +616,9 @@ TEST_F(ExtensionInfoGeneratorUnitTest, GenerateExtensionsJSONData) {
 
 // Tests the generation of the runtime host permissions entries.
 TEST_F(ExtensionInfoGeneratorUnitTest, RuntimeHostPermissions) {
-  scoped_refptr<const Extension> all_urls_extension = CreateExtension(
-      "all_urls", base::Value::List().Append(kAllHostsPermission),
-      ManifestLocation::kInternal);
+  scoped_refptr<const Extension> all_urls_extension =
+      CreateExtension("all_urls", base::ListValue().Append(kAllHostsPermission),
+                      ManifestLocation::kInternal);
 
   std::unique_ptr<developer::ExtensionInfo> info =
       GenerateExtensionInfo(all_urls_extension->id());
@@ -626,10 +667,9 @@ TEST_F(ExtensionInfoGeneratorUnitTest, RuntimeHostPermissions) {
   // An extension that doesn't request any host permissions should not have
   // runtime access controls.
   scoped_refptr<const Extension> no_urls_extension = CreateExtension(
-      "no urls", base::Value::List(), ManifestLocation::kInternal);
+      "no urls", base::ListValue(), ManifestLocation::kInternal);
   info = GenerateExtensionInfo(no_urls_extension->id());
   EXPECT_FALSE(info->permissions.runtime_host_permissions);
-  EXPECT_FALSE(info->permissions.can_access_site_data);
 }
 
 // Tests that specific_site_controls is correctly populated when permissions
@@ -638,7 +678,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest, RuntimeHostPermissions) {
 TEST_F(ExtensionInfoGeneratorUnitTest,
        RuntimeHostPermissionsBeyondRequestedScope) {
   scoped_refptr<const Extension> extension =
-      CreateExtension("extension", base::Value::List().Append("http://*/*"),
+      CreateExtension("extension", base::ListValue().Append("http://*/*"),
                       ManifestLocation::kInternal);
 
   std::unique_ptr<developer::ExtensionInfo> info =
@@ -683,7 +723,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest,
 TEST_F(ExtensionInfoGeneratorUnitTest, RuntimeHostPermissionsSpecificHosts) {
   scoped_refptr<const Extension> extension =
       CreateExtension("extension",
-                      base::Value::List()
+                      base::ListValue()
                           .Append("https://example.com/*")
                           .Append("https://chromium.org/*"),
                       ManifestLocation::kInternal);
@@ -720,9 +760,9 @@ TEST_F(ExtensionInfoGeneratorUnitTest, RuntimeHostPermissionsSpecificHosts) {
 // Tests that requesting all_url style permissions as a runtime granted pattern
 // correctly is treated as having access to all sites.
 TEST_F(ExtensionInfoGeneratorUnitTest, RuntimeHostPermissionsAllURLs) {
-  scoped_refptr<const Extension> all_urls_extension = CreateExtension(
-      "all_urls", base::Value::List().Append(kAllHostsPermission),
-      ManifestLocation::kInternal);
+  scoped_refptr<const Extension> all_urls_extension =
+      CreateExtension("all_urls", base::ListValue().Append(kAllHostsPermission),
+                      ManifestLocation::kInternal);
 
   // Withholding host permissions should result in the extension being set to
   // run on click.
@@ -760,7 +800,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest, RuntimeHostPermissionsAllURLs) {
 TEST_F(ExtensionInfoGeneratorUnitTest, WithheldUrlsOverlapping) {
   scoped_refptr<const Extension> extension =
       CreateExtension("extension",
-                      base::Value::List()
+                      base::ListValue()
                           .Append("*://example.com/*")
                           .Append("https://chromium.org/*"),
                       ManifestLocation::kInternal);
@@ -897,10 +937,10 @@ TEST_F(ExtensionInfoGeneratorUnitTest,
 }
 
 // Tests that file:// access checkbox shows up for extensions with activeTab
-// permission. See crbug.com/850643.
+// permission. See crbug.com/41393344.
 TEST_F(ExtensionInfoGeneratorUnitTest, ActiveTabFileUrls) {
   scoped_refptr<const Extension> extension =
-      CreateExtension("activeTab", base::Value::List().Append("activeTab"),
+      CreateExtension("activeTab", base::ListValue().Append("activeTab"),
                       ManifestLocation::kInternal);
   std::unique_ptr<developer::ExtensionInfo> info =
       GenerateExtensionInfo(extension->id());
@@ -910,37 +950,15 @@ TEST_F(ExtensionInfoGeneratorUnitTest, ActiveTabFileUrls) {
   EXPECT_FALSE(info->file_access.is_active);
 }
 
-// Test that `permissions.can_access_site_data` is set to true for extensions
-// with API permissions that can access site data, without specifying host
-// permissions.
-TEST_F(ExtensionInfoGeneratorUnitTest,
-       CanAccessSiteDataWithoutHostPermissions) {
-  scoped_refptr<const Extension> active_tab_extension =
-      CreateExtension("activeTab", base::Value::List().Append("activeTab"),
-                      ManifestLocation::kInternal);
-  scoped_refptr<const Extension> debugger_extension =
-      CreateExtension("activeTab", base::Value::List().Append("debugger"),
-                      ManifestLocation::kInternal);
-
-  std::unique_ptr<developer::ExtensionInfo> active_tab_info =
-      GenerateExtensionInfo(active_tab_extension->id());
-  std::unique_ptr<developer::ExtensionInfo> debugger_info =
-      GenerateExtensionInfo(debugger_extension->id());
-
-  EXPECT_TRUE(active_tab_info->permissions.can_access_site_data);
-  EXPECT_TRUE(debugger_info->permissions.can_access_site_data);
-}
-
 // Tests that the granted optional API permissions, when revoked, are not
 // removed from the generated extension info.
 TEST_F(ExtensionInfoGeneratorUnitTest,
        RevokedOptionalNonHostPermissionsInfoTest) {
   scoped_refptr<const Extension> extension =
       ExtensionBuilder("test")
-          .SetManifestVersion(3)
           .AddOptionalAPIPermission("notifications")
           .Build();
-  service()->AddExtension(extension.get());
+  registrar()->AddExtension(extension.get());
   PermissionsUpdater updater(profile());
   updater.InitializePermissions(extension.get());
   updater.GrantActivePermissions(extension.get());
@@ -953,7 +971,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest,
   std::unique_ptr<const PermissionSet> active_permissions;
   {
     // Grant the optional API permissions
-    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile_.get()));
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
     updater.GrantOptionalPermissions(*extension, delta, base::DoNothing());
     waiter.WaitForExtensionPermissionsUpdate();
     // Make sure the extension's active permissions reflect the change.
@@ -966,9 +984,10 @@ TEST_F(ExtensionInfoGeneratorUnitTest,
   {
     // Revoking the optional permissions should remove the granted API
     // permission from the active set.
-    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile_.get()));
-    updater.RevokeOptionalPermissions(
-        *extension, delta, PermissionsUpdater::REMOVE_SOFT, base::DoNothing());
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    updater.RevokeOptionalPermissions(*extension, delta,
+                                      PermissionsUpdater::RemoveType::kSoft,
+                                      base::DoNothing());
     waiter.WaitForExtensionPermissionsUpdate();
     // Make sure the extension's active permissions reflect the change.
     active_permissions =
@@ -1003,20 +1022,20 @@ TEST_F(ExtensionInfoGeneratorUnitTest,
 // removed from the generated extension info.
 TEST_F(ExtensionInfoGeneratorUnitTest, RevokedOptionalHostPermissionsInfoTest) {
   // Load the test extension.
-  base::Value::Dict manifest =
-      base::Value::Dict()
+  base::DictValue manifest =
+      base::DictValue()
           .Set("name", "revoked_optional_permissions")
           .Set("version", "1.2")
           .Set("manifest_version", 3)
-          .Set("permissions", base::Value::List().Append("management"))
-          .Set("host_permissions", base::Value::List().Append("http://a.com/*"))
+          .Set("permissions", base::ListValue().Append("management"))
+          .Set("host_permissions", base::ListValue().Append("http://a.com/*"))
           .Set("optional_permissions",
-               base::Value::List().Append("notifications"))
+               base::ListValue().Append("notifications"))
           .Set("optional_host_permissions",
-               base::Value::List().Append("http://*.c.com/*"));
+               base::ListValue().Append("http://*.c.com/*"));
   scoped_refptr<const Extension> extension =
       ExtensionBuilder().SetManifest(std::move(manifest)).Build();
-  service()->AddExtension(extension.get());
+  registrar()->AddExtension(extension.get());
   PermissionsUpdater updater(profile());
   updater.InitializePermissions(extension.get());
   updater.GrantActivePermissions(extension.get());
@@ -1033,7 +1052,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest, RevokedOptionalHostPermissionsInfoTest) {
     PermissionSet delta(apis.Clone(), ManifestPermissionSet(),
                         URLPatternSet({host}), URLPatternSet());
 
-    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile_.get()));
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
     updater.GrantOptionalPermissions(*extension, delta, base::DoNothing());
     waiter.WaitForExtensionPermissionsUpdate();
 
@@ -1052,9 +1071,10 @@ TEST_F(ExtensionInfoGeneratorUnitTest, RevokedOptionalHostPermissionsInfoTest) {
     PermissionSet delta(apis.Clone(), ManifestPermissionSet(),
                         URLPatternSet({host}), URLPatternSet());
 
-    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile_.get()));
-    updater.RevokeOptionalPermissions(
-        *extension, delta, PermissionsUpdater::REMOVE_SOFT, base::DoNothing());
+    PermissionsManagerWaiter waiter(PermissionsManager::Get(profile()));
+    updater.RevokeOptionalPermissions(*extension, delta,
+                                      PermissionsUpdater::RemoveType::kSoft,
+                                      base::DoNothing());
     waiter.WaitForExtensionPermissionsUpdate();
 
     // Make sure the extension's active permissions reflect the change.
@@ -1094,10 +1114,10 @@ TEST_F(ExtensionInfoGeneratorUnitTest, RevokedOptionalHostPermissionsInfoTest) {
 
 // Tests that blocklisted extensions are returned by the ExtensionInfoGenerator.
 TEST_F(ExtensionInfoGeneratorUnitTest, Blocklisted) {
-  const scoped_refptr<const Extension> extension1 = CreateExtension(
-      "test1", base::Value::List(), ManifestLocation::kInternal);
-  const scoped_refptr<const Extension> extension2 = CreateExtension(
-      "test2", base::Value::List(), ManifestLocation::kInternal);
+  const scoped_refptr<const Extension> extension1 =
+      CreateExtension("test1", base::ListValue(), ManifestLocation::kInternal);
+  const scoped_refptr<const Extension> extension2 =
+      CreateExtension("test2", base::ListValue(), ManifestLocation::kInternal);
 
   const ExtensionId& id1 = extension1->id();
   const ExtensionId& id2 = extension2->id();
@@ -1144,20 +1164,20 @@ TEST_F(ExtensionInfoGeneratorUnitTest, ExtensionActionCommands) {
 
   for (const auto& test_case : test_cases) {
     SCOPED_TRACE(test_case.name);
-    base::Value::Dict command_dict =
-        base::Value::Dict()
+    base::DictValue command_dict =
+        base::DictValue()
             .Set("suggested_key",
-                 base::Value::Dict().Set("default", "Ctrl+Shift+P"))
+                 base::DictValue().Set("default", "Ctrl+Shift+P"))
             .Set("description", "Execute!");
     scoped_refptr<const Extension> extension =
         ExtensionBuilder(test_case.name)
             .SetAction(test_case.action_type)
             .SetManifestKey("commands",
-                            base::Value::Dict().Set(test_case.command_key,
-                                                    std::move(command_dict)))
+                            base::DictValue().Set(test_case.command_key,
+                                                  std::move(command_dict)))
             .SetManifestVersion(test_case.manifest_version)
             .Build();
-    service()->AddExtension(extension.get());
+    registrar()->AddExtension(extension.get());
     auto info = GenerateExtensionInfo(extension->id());
     ASSERT_TRUE(info);
     ASSERT_EQ(1u, info->commands.size());
@@ -1206,8 +1226,8 @@ TEST_F(ExtensionInfoGeneratorUnitTest,
 // and if it can, whether or not it's pinned.
 TEST_F(ExtensionInfoGeneratorUnitTest, IsPinnedToToolbar) {
   // By default, the extension is not pinned to the toolbar but can be.
-  const scoped_refptr<const Extension> extension = CreateExtension(
-      "test1", base::Value::List(), ManifestLocation::kInternal);
+  const scoped_refptr<const Extension> extension =
+      CreateExtension("test1", base::ListValue(), ManifestLocation::kInternal);
   std::unique_ptr<developer::ExtensionInfo> info =
       GenerateExtensionInfo(extension->id());
   EXPECT_FALSE(*info->pinned_to_toolbar);
@@ -1222,8 +1242,8 @@ TEST_F(ExtensionInfoGeneratorUnitTest, IsPinnedToToolbar) {
 
   // Disable the extension. Since disabled extensions have no action, the
   // `pinned_to_toolbar` field should not exist.
-  service()->DisableExtension(extension->id(),
-                              disable_reason::DISABLE_USER_ACTION);
+  registrar()->DisableExtension(extension->id(),
+                                {disable_reason::DISABLE_USER_ACTION});
   info = GenerateExtensionInfo(extension->id());
   EXPECT_FALSE(info->pinned_to_toolbar.has_value());
 }
@@ -1231,18 +1251,15 @@ TEST_F(ExtensionInfoGeneratorUnitTest, IsPinnedToToolbar) {
 // Test that extensions cannot be uploaded to the user's account if they are
 // signed out or signed in with full sync consent (automatically syncs all data
 // types including extensions).
+#if BUILDFLAG(IS_CHROMEOS)
 TEST_F(ExtensionInfoGeneratorUnitTest, UploadAsAccountExtension_FullSync) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
-      switches::kEnableExtensionsExplicitBrowserSignin);
-
   // Create two extensions: one syncable and one non-syncable.
-  const scoped_refptr<const Extension> syncable_extension = CreateExtension(
-      "test1", base::Value::List(), ManifestLocation::kInternal);
+  const scoped_refptr<const Extension> syncable_extension =
+      CreateExtension("test1", base::ListValue(), ManifestLocation::kInternal);
   EXPECT_TRUE(sync_util::ShouldSync(profile(), syncable_extension.get()));
 
-  const scoped_refptr<const Extension> unsyncable_extension = CreateExtension(
-      "test2", base::Value::List(), ManifestLocation::kUnpacked);
+  const scoped_refptr<const Extension> unsyncable_extension =
+      CreateExtension("test2", base::ListValue(), ManifestLocation::kUnpacked);
   EXPECT_FALSE(sync_util::ShouldSync(profile(), unsyncable_extension.get()));
 
   // Neither extension can be uploaded to the user's account since there is no
@@ -1269,16 +1286,14 @@ TEST_F(ExtensionInfoGeneratorUnitTest, UploadAsAccountExtension_FullSync) {
   info = GenerateExtensionInfo(unsyncable_extension->id());
   EXPECT_FALSE(info->can_upload_as_account_extension);
 }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 // Same test as above, except test that extensions CAN be uploaded if the user
 // is signed into transport mode with extensions sync enabled.
+// Disabled on ChromeOS since users should not be able to sign into transport
+// mode on ChromeOS.
+#if !BUILDFLAG(IS_CHROMEOS)
 TEST_F(ExtensionInfoGeneratorUnitTest, UploadAsAccountExtension_TransportMode) {
-  // Allow extensions to sync in transport mode.
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {switches::kEnableExtensionsExplicitBrowserSignin},
-      /*disabled_features=*/{});
-
   // Sign the user in without full sync with an explicit signin.
   auto identity_test_env_profile_adaptor =
       std::make_unique<IdentityTestEnvironmentProfileAdaptor>(profile());
@@ -1286,12 +1301,12 @@ TEST_F(ExtensionInfoGeneratorUnitTest, UploadAsAccountExtension_TransportMode) {
       profile(), identity_test_env_profile_adaptor->identity_test_env());
 
   // Create two extensions: one syncable and one non-syncable.
-  const scoped_refptr<const Extension> syncable_extension = CreateExtension(
-      "test1", base::Value::List(), ManifestLocation::kInternal);
+  const scoped_refptr<const Extension> syncable_extension =
+      CreateExtension("test1", base::ListValue(), ManifestLocation::kInternal);
   EXPECT_TRUE(sync_util::ShouldSync(profile(), syncable_extension.get()));
 
-  const scoped_refptr<const Extension> unsyncable_extension = CreateExtension(
-      "test2", base::Value::List(), ManifestLocation::kUnpacked);
+  const scoped_refptr<const Extension> unsyncable_extension =
+      CreateExtension("test2", base::ListValue(), ManifestLocation::kUnpacked);
   EXPECT_FALSE(sync_util::ShouldSync(profile(), unsyncable_extension.get()));
 
   // Only the `syncable_extension` can be uploaded.
@@ -1310,6 +1325,7 @@ TEST_F(ExtensionInfoGeneratorUnitTest, UploadAsAccountExtension_TransportMode) {
   info = GenerateExtensionInfo(syncable_extension->id());
   EXPECT_FALSE(info->can_upload_as_account_extension);
 }
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 class ExtensionInfoGeneratorWithMV2DeprecationUnitTest
     : public ExtensionInfoGeneratorUnitTest,
@@ -1322,8 +1338,6 @@ class ExtensionInfoGeneratorWithMV2DeprecationUnitTest
     experiment_stage_ = GetParam();
     switch (experiment_stage_) {
       case MV2ExperimentStage::kWarning:
-        enabled_features.push_back(
-            extensions_features::kExtensionManifestV2DeprecationWarning);
         disabled_features.push_back(
             extensions_features::kExtensionManifestV2Disabled);
         disabled_features.push_back(
@@ -1333,23 +1347,11 @@ class ExtensionInfoGeneratorWithMV2DeprecationUnitTest
         enabled_features.push_back(
             extensions_features::kExtensionManifestV2Disabled);
         disabled_features.push_back(
-            extensions_features::kExtensionManifestV2DeprecationWarning);
-        disabled_features.push_back(
-            extensions_features::kExtensionManifestV2Unsupported);
-        break;
-      case MV2ExperimentStage::kNone:
-        disabled_features.push_back(
-            extensions_features::kExtensionManifestV2DeprecationWarning);
-        disabled_features.push_back(
-            extensions_features::kExtensionManifestV2Disabled);
-        disabled_features.push_back(
             extensions_features::kExtensionManifestV2Unsupported);
         break;
       case MV2ExperimentStage::kUnsupported:
         enabled_features.push_back(
             extensions_features::kExtensionManifestV2Unsupported);
-        disabled_features.push_back(
-            extensions_features::kExtensionManifestV2DeprecationWarning);
         disabled_features.push_back(
             extensions_features::kExtensionManifestV2Disabled);
         break;
@@ -1371,14 +1373,11 @@ class ExtensionInfoGeneratorWithMV2DeprecationUnitTest
 INSTANTIATE_TEST_SUITE_P(
     All,
     ExtensionInfoGeneratorWithMV2DeprecationUnitTest,
-    testing::Values(MV2ExperimentStage::kNone,
-                    MV2ExperimentStage::kWarning,
+    testing::Values(MV2ExperimentStage::kWarning,
                     MV2ExperimentStage::kDisableWithReEnable,
                     MV2ExperimentStage::kUnsupported),
     [](const testing::TestParamInfo<MV2ExperimentStage>& info) {
       switch (info.param) {
-        case MV2ExperimentStage::kNone:
-          return "NoneExperiment";
         case MV2ExperimentStage::kWarning:
           return "WarningExperiment";
         case MV2ExperimentStage::kDisableWithReEnable:
@@ -1389,23 +1388,18 @@ INSTANTIATE_TEST_SUITE_P(
     });
 
 // Tests that acknowledging the MV2 deprecation notice updates the extension
-// info when the experiment stage is different than 'kNone'.
+// info.
 TEST_P(ExtensionInfoGeneratorWithMV2DeprecationUnitTest,
        DidAcknowledgeMv2DeprecationNotice) {
   scoped_refptr<const Extension> extension =
       ExtensionBuilder("ext").SetManifestVersion(2).Build();
-  service()->AddExtension(extension.get());
+  registrar()->AddExtension(extension.get());
 
   ManifestV2ExperimentManager* experiment_manager =
       ManifestV2ExperimentManager::Get(browser_context());
 
-  if (experiment_stage() == MV2ExperimentStage::kNone) {
-    // Extensions are not affected by MV2 deprecation in this stage.
-    EXPECT_FALSE(experiment_manager->IsExtensionAffected(*extension));
-  } else {
-    // Extensions with manifest version 2 are affected in the other stages.
-    EXPECT_TRUE(experiment_manager->IsExtensionAffected(*extension));
-  }
+  // Extensions with manifest version 2 are affected in the other stages.
+  EXPECT_TRUE(experiment_manager->IsExtensionAffected(*extension));
   EXPECT_FALSE(experiment_manager->DidUserAcknowledgeNotice(extension->id()));
 
   {
@@ -1419,10 +1413,9 @@ TEST_P(ExtensionInfoGeneratorWithMV2DeprecationUnitTest,
   {
     std::unique_ptr<developer::ExtensionInfo> info =
         GenerateExtensionInfo(extension->id());
-    if (experiment_stage() == MV2ExperimentStage::kNone ||
-        experiment_stage() == MV2ExperimentStage::kUnsupported) {
-      // Cannot acknowledge a notice that doesn't exist (none stage) or cannot
-      // be dismissed (unsupported stage).
+    if (experiment_stage() == MV2ExperimentStage::kUnsupported) {
+      // Cannot acknowledge a notice that cannot be dismissed (unsupported
+      // stage).
       EXPECT_FALSE(info->did_acknowledge_mv2_deprecation_notice);
     } else {
       EXPECT_TRUE(info->did_acknowledge_mv2_deprecation_notice);
@@ -1432,27 +1425,10 @@ TEST_P(ExtensionInfoGeneratorWithMV2DeprecationUnitTest,
 
 #if BUILDFLAG(ENABLE_SUPERVISED_USERS)
 
-// Whether parental controls apply to extensions.
-enum class ExtensionsParentalControlState : int { kEnabled = 0, kDisabled = 1 };
-
-// Whether the parental controls on Extensions are managed by the preference
-// `SkipParentApprovalToInstallExtensions`, which corresponds to the
-// "Allow to add extensions without asking permission" Family Link switch
-// or by the preference `kSupervisedUserExtensionsMayRequestPermissions`
-// which corresponds to the "Permissions for Sites, Apps and Extensions"
-// Family Link switch.
-enum class ExtensionManagementFamilyLinkSwitch : int {
-  kManagedByExtensionsSwitch = 0,
-  kManagedByPermissionsSwitch = 1
-};
-
 // Tests for supervised users (child accounts). Supervised users are not allowed
 // to install apps or extensions unless their parent approves.
 class ExtensionInfoGeneratorUnitTestSupervised
-    : public ExtensionInfoGeneratorUnitTest,
-      public testing::WithParamInterface<
-          std::tuple<ExtensionsParentalControlState,
-                     ExtensionManagementFamilyLinkSwitch>> {
+    : public ExtensionInfoGeneratorUnitTest {
  public:
   ExtensionInfoGeneratorUnitTestSupervised() = default;
   ~ExtensionInfoGeneratorUnitTestSupervised() override = default;
@@ -1470,70 +1446,17 @@ class ExtensionInfoGeneratorUnitTestSupervised
 
     // Set up custodians (parents) for the child.
     supervised_user_test_util::AddCustodians(profile());
-
-    // Set the pref to allow the child to request extension install.
-    supervised_user_test_util::
-        SetSupervisedUserExtensionsMayRequestPermissionsPref(profile(), true);
-
   }
 
   void TearDown() override {
     ExtensionInfoGeneratorUnitTest::TearDown();
   }
-
-  bool ApplyParentalControlsOnExtensions() {
-    return std::get<0>(GetParam()) == ExtensionsParentalControlState::kEnabled;
-  }
-
-  ExtensionManagementFamilyLinkSwitch GetExtensionManagementFamilyLinkSwitch() {
-    return std::get<1>(GetParam());
-  }
 };
 
-// Tests that when an extension:
-// 1) is disabled pending permission updates and
-// 2) the parent has turned off the "Permissions for sites, apps and extensions"
-// toggle on Family Link and
-// 3) the extension parental controls are managed by the Family link
-// "Permissions for sites, apps and extensions" (legacy flow), instead of the
-// "Allow to add extensions without asking permission" Family Link switch (new
-// flow)" then supervised users will see a kite error icon with a tooltip.
-TEST_P(ExtensionInfoGeneratorUnitTestSupervised,
-       ParentDisabledPermissionsForSupervisedUsers) {
-  // Extension permissions for supervised users is already enabled on ChromeOS.
-  base::test::ScopedFeatureList feature_list;
-  std::vector<base::test::FeatureRef> enabled_features;
-  std::vector<base::test::FeatureRef> disabled_features;
-
-  if (ApplyParentalControlsOnExtensions()) {
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-    enabled_features.push_back(
-        supervised_user::
-            kEnableExtensionsPermissionsForSupervisedUsersOnDesktop);
-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-    if (GetExtensionManagementFamilyLinkSwitch() ==
-        ExtensionManagementFamilyLinkSwitch::kManagedByExtensionsSwitch) {
-      enabled_features.push_back(
-          supervised_user::
-              kEnableSupervisedUserSkipParentApprovalToInstallExtensions);
-
-    } else {
-      disabled_features.push_back(
-          supervised_user::
-              kEnableSupervisedUserSkipParentApprovalToInstallExtensions);
-    }
-  } else {
-    disabled_features.push_back(
-        supervised_user::
-            kEnableSupervisedUserSkipParentApprovalToInstallExtensions);
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-    disabled_features.push_back(
-        supervised_user::
-            kEnableExtensionsPermissionsForSupervisedUsersOnDesktop);
-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-  }
-  feature_list.InitWithFeatures(enabled_features, disabled_features);
-
+// Tests that when a supervised user is never blocked from
+// updating the permissions of an extension after a permissions' increase.
+TEST_F(ExtensionInfoGeneratorUnitTestSupervised,
+       AlwaysAllowPermissionUpdatesForSupervisedUsers) {
   ASSERT_TRUE(profile()->IsChild());
 
   std::unique_ptr<SupervisedUserExtensionsDelegate>
@@ -1543,33 +1466,22 @@ TEST_P(ExtensionInfoGeneratorUnitTestSupervised,
   base::FilePath pem_path = base_path.AppendASCII("permissions.pem");
   base::FilePath path = base_path.AppendASCII("v1");
 
-  // When extension parental controls apply, on the default behaviour
-  // the extensions will be installed but disabled until custodian approvals are
-  // performed. When extension parental controls do not apply, the extensions
-  // will be installed and enabled.
-  InstallState install_state =
-      ApplyParentalControlsOnExtensions() ? INSTALL_WITHOUT_LOAD : INSTALL_NEW;
+  // The extensions will be installed but disabled until custodian approvals are
+  // performed.
+  InstallState install_state = INSTALL_WITHOUT_LOAD;
   const Extension* extension = PackAndInstallCRX(path, pem_path, install_state);
   ASSERT_TRUE(extension);
-  if (ApplyParentalControlsOnExtensions()) {
     EXPECT_TRUE(registry()->disabled_extensions().Contains(extension->id()));
-  } else {
-    EXPECT_TRUE(registry()->enabled_extensions().Contains(extension->id()));
-  }
 
   // Save the id, as |extension| will be destroyed during updating.
   ExtensionId extension_id = extension->id();
 
   ExtensionPrefs* prefs = ExtensionPrefs::Get(profile());
-  if (ApplyParentalControlsOnExtensions()) {
     EXPECT_TRUE(prefs->HasDisableReason(
         extension_id, disable_reason::DISABLE_CUSTODIAN_APPROVAL_REQUIRED));
 
     // Simulate parent approval for the extension installation.
     supervised_user_extensions_delegate->AddExtensionApproval(*extension);
-  } else {
-    EXPECT_FALSE(prefs->IsExtensionDisabled(extension_id));
-  }
 
   // The extension should be enabled.
   EXPECT_TRUE(registry()->enabled_extensions().Contains(extension_id));
@@ -1584,52 +1496,119 @@ TEST_P(ExtensionInfoGeneratorUnitTestSupervised,
   // Due to a permission increase, prefs will contain escalation information.
   EXPECT_TRUE(prefs->DidExtensionEscalatePermissions(extension_id));
 
-  // Simulate the parent disallowing the child from approving permission
-  // updates. If extensions parental controls don't apply, or the extensions
-  // are managed by the `SkipParentApprovalToInstallExtensions` preference
-  // then this has no effect.
+  // Disable the supervised user preferences relating to permissions and
+  // extensions.
   supervised_user_test_util::
       SetSupervisedUserExtensionsMayRequestPermissionsPref(profile(), false);
+  supervised_user_test_util::SetSkipParentApprovalToInstallExtensionsPref(
+      profile(), false); /* Default value. */
 
-  // The extension should be disabled only if the extension parental controls
-  // are enabled and the extensions are governed by the
-  // `kSupervisedUserExtensionsMayRequestPermissions` preference.
+  // The supervised user is never blocked from updating the permissions of an
+  // extension.
   std::unique_ptr<api::developer_private::ExtensionInfo> info =
       GenerateExtensionInfo(extension_id);
-  bool is_extension_disabled =
-      ApplyParentalControlsOnExtensions() &&
-      GetExtensionManagementFamilyLinkSwitch() ==
-          ExtensionManagementFamilyLinkSwitch::kManagedByPermissionsSwitch;
-  EXPECT_EQ(info->disable_reasons.parent_disabled_permissions,
-            is_extension_disabled);
+  EXPECT_FALSE(info->disable_reasons.parent_disabled_permissions);
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    ExtensionsForSupervisedUsers,
-    ExtensionInfoGeneratorUnitTestSupervised,
-    testing::Combine(
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-        testing::Values(ExtensionsParentalControlState::kEnabled,
-                        ExtensionsParentalControlState::kDisabled),
-#else
-        // For ChromeOS the extension parental controls are on by default.
-        testing::Values(ExtensionsParentalControlState::kEnabled),
-#endif
-        testing::Values(
-            ExtensionManagementFamilyLinkSwitch::kManagedByPermissionsSwitch,
-            ExtensionManagementFamilyLinkSwitch::kManagedByExtensionsSwitch)),
-    [](const auto& info) {
-      return std::string(std::get<0>(info.param) ==
-                                 ExtensionsParentalControlState::kEnabled
-                             ? "WithExtensionParentalControls"
-                             : "WithoutExtensionParentalControls") +
-             std::string(std::get<1>(info.param) ==
-                                 ExtensionManagementFamilyLinkSwitch::
-                                     kManagedByExtensionsSwitch
-                             ? "ManagedByExtensionsFamilyLinkSwitch"
-                             : "ManagedByPermissionsFamilyLinkSwitch");
-    });
 
 #endif  // BUILDFLAG(ENABLE_SUPERVISED_USERS)
 
+#if BUILDFLAG(IS_CHROMEOS)
+
+enum PendingSettingType { kAllowIncognito, kAllowOnFileUrls };
+
+class ExtensionInfoGeneratorSettingPendingUnitTest
+    : public ExtensionInfoGeneratorUnitTest,
+      public testing::WithParamInterface<std::tuple<PendingSettingType, bool>> {
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    SettingPending,
+    ExtensionInfoGeneratorSettingPendingUnitTest,
+    ::testing::Combine(::testing::Values(PendingSettingType::kAllowIncognito,
+                                         PendingSettingType::kAllowOnFileUrls),
+                       ::testing::Bool()));
+
+TEST_P(ExtensionInfoGeneratorSettingPendingUnitTest,
+       GenerateExtensionInfoWithPendingSettings) {
+  scoped_refptr<const Extension> extension = ExtensionBuilder("alpha").Build();
+  registrar()->AddExtension(extension.get());
+
+  auto [setting, initial_setting_value] = GetParam();
+  bool pending_setting_value = !initial_setting_value;
+  auto* prefs = ExtensionPrefs::Get(profile());
+
+  switch (setting) {
+    case PendingSettingType::kAllowIncognito:
+      prefs->SetIsIncognitoEnabled(extension->id(), initial_setting_value);
+      prefs->SetIsIncognitoEnabledDelayed(extension->id(),
+                                          pending_setting_value);
+      break;
+    case PendingSettingType::kAllowOnFileUrls:
+      prefs->SetAllowFileAccess(extension->id(), initial_setting_value);
+      prefs->SetAllowFileAccessDelayed(extension->id(), pending_setting_value);
+      break;
+    default:
+      break;
+  }
+
+  std::unique_ptr<api::developer_private::ExtensionInfo> info =
+      GenerateExtensionInfo(extension->id());
+  ASSERT_TRUE(info);
+
+  switch (setting) {
+    case PendingSettingType::kAllowIncognito:
+      ASSERT_TRUE(info->incognito_access_pending_change);
+      ASSERT_FALSE(info->file_access_pending_change);
+      ASSERT_EQ(info->incognito_access.is_active, pending_setting_value);
+      break;
+    case PendingSettingType::kAllowOnFileUrls:
+      ASSERT_TRUE(info->file_access_pending_change);
+      ASSERT_FALSE(info->incognito_access_pending_change);
+      ASSERT_EQ(info->file_access.is_active, pending_setting_value);
+      break;
+    default:
+      break;
+  }
+}
+
+TEST_P(ExtensionInfoGeneratorSettingPendingUnitTest,
+       GenerateExtensionInfoWithNoPendingSettings) {
+  scoped_refptr<const Extension> extension = ExtensionBuilder("alpha").Build();
+  registrar()->AddExtension(extension.get());
+
+  auto [setting, initial_setting_value] = GetParam();
+  auto* prefs = ExtensionPrefs::Get(profile());
+
+  switch (setting) {
+    case PendingSettingType::kAllowIncognito:
+      prefs->SetIsIncognitoEnabled(extension->id(), initial_setting_value);
+      prefs->SetIsIncognitoEnabledDelayed(extension->id(),
+                                          initial_setting_value);
+      break;
+    case PendingSettingType::kAllowOnFileUrls:
+      prefs->SetAllowFileAccess(extension->id(), initial_setting_value);
+      prefs->SetAllowFileAccessDelayed(extension->id(), initial_setting_value);
+      break;
+    default:
+      break;
+  }
+
+  std::unique_ptr<api::developer_private::ExtensionInfo> info =
+      GenerateExtensionInfo(extension->id());
+  ASSERT_TRUE(info);
+
+  ASSERT_FALSE(info->incognito_access_pending_change);
+  ASSERT_FALSE(info->file_access_pending_change);
+  switch (setting) {
+    case PendingSettingType::kAllowIncognito:
+      ASSERT_EQ(info->incognito_access.is_active, initial_setting_value);
+      break;
+    case PendingSettingType::kAllowOnFileUrls:
+      ASSERT_EQ(info->file_access.is_active, initial_setting_value);
+      break;
+    default:
+      break;
+  }
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
 }  // namespace extensions

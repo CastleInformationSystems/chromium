@@ -4,6 +4,8 @@
 
 package org.chromium.chrome.browser.toolbar.bottom;
 
+import static com.google.common.truth.Truth.assertThat;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -12,7 +14,6 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 
 import static org.chromium.chrome.browser.toolbar.bottom.BottomControlsProperties.ANDROID_VIEW_HEIGHT;
 import static org.chromium.chrome.browser.toolbar.bottom.BottomControlsProperties.ANDROID_VIEW_VISIBLE;
@@ -33,14 +34,15 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
 
-import org.chromium.base.supplier.ObservableSupplierImpl;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.cc.input.BrowserControlsState;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browser_controls.BrowserStateBrowserControlsVisibilityDelegate;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.layouts.LayoutManager;
 import org.chromium.chrome.browser.layouts.LayoutType;
@@ -48,14 +50,16 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeControllerImpl;
-import org.chromium.components.browser_ui.edge_to_edge.EdgeToEdgeManager;
-import org.chromium.components.browser_ui.edge_to_edge.EdgeToEdgeStateProvider;
-import org.chromium.components.browser_ui.edge_to_edge.EdgeToEdgeSupplier.ChangeObserver;
-import org.chromium.ui.InsetObserver;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.edge_to_edge.EdgeToEdgeManager;
+import org.chromium.ui.edge_to_edge.EdgeToEdgeStateProvider;
+import org.chromium.ui.edge_to_edge.EdgeToEdgeSupplier.ChangeObserver;
+import org.chromium.ui.insets.InsetObserver;
 import org.chromium.ui.modelutil.PropertyModel;
+
+import java.util.function.Supplier;
 
 /** Unit tests for {@link BottomControlsMediator}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -78,7 +82,6 @@ public class BottomControlsMediatorTest {
 
     @Mock BottomControlsStacker mBottomControlsStacker;
     @Mock BrowserControlsStateProvider mBrowserControlsStateProvider;
-    @Mock BrowserStateBrowserControlsVisibilityDelegate mBrowserControlsVisibilityDelegate;
     @Mock LayoutManager mLayoutManager;
     @Mock WindowAndroid mWindowAndroid;
     @Mock TabObscuringHandler mTabObscuringHandler;
@@ -90,10 +93,12 @@ public class BottomControlsMediatorTest {
     @Mock EdgeToEdgeStateProvider mEdgeToEdgeStateProvider;
     @Mock EdgeToEdgeManager mEdgeToEdgeManager;
 
-    private ObservableSupplierImpl<EdgeToEdgeController> mEdgeToEdgeControllerSupplier;
-    private ObservableSupplierImpl<Tab> mTabObservableSupplier = new ObservableSupplierImpl();
-    private ObservableSupplierImpl<Boolean> mOverlayPanelVisibilitySupplier =
-            new ObservableSupplierImpl();
+    private BrowserStateBrowserControlsVisibilityDelegate mBrowserControlsVisibilityDelegate;
+    private SettableMonotonicObservableSupplier<EdgeToEdgeController> mEdgeToEdgeControllerSupplier;
+    private final SettableNullableObservableSupplier<Tab> mTabObservableSupplier =
+            ObservableSuppliers.createNullable();
+    private final SettableNonNullObservableSupplier<Boolean> mOverlayPanelVisibilitySupplier =
+            ObservableSuppliers.createNonNull(false);
 
     private PropertyModel mModel;
     private BottomControlsMediator mMediator;
@@ -105,12 +110,15 @@ public class BottomControlsMediatorTest {
         doReturn(mInsetObserver).when(mWindowAndroid).getInsetObserver();
         doReturn(mBrowserControlsStateProvider).when(mBottomControlsStacker).getBrowserControls();
         doReturn(mEdgeToEdgeStateProvider).when(mEdgeToEdgeManager).getEdgeToEdgeStateProvider();
+        mBrowserControlsVisibilityDelegate =
+                new BrowserStateBrowserControlsVisibilityDelegate(
+                        ObservableSuppliers.alwaysFalse());
         mModel =
                 new PropertyModel.Builder(BottomControlsProperties.ALL_KEYS)
                         .with(BottomControlsProperties.ANDROID_VIEW_VISIBLE, false)
                         .with(BottomControlsProperties.COMPOSITED_VIEW_VISIBLE, false)
                         .build();
-        mEdgeToEdgeControllerSupplier = new ObservableSupplierImpl<>(mEdgeToEdgeController);
+        mEdgeToEdgeControllerSupplier = ObservableSuppliers.createMonotonic(mEdgeToEdgeController);
         mMediator =
                 new BottomControlsMediator(
                         mWindowAndroid,
@@ -139,7 +147,7 @@ public class BottomControlsMediatorTest {
                         DEFAULT_HEIGHT,
                         DEFAULT_SHADOW_HEIGHT,
                         mOverlayPanelVisibilitySupplier,
-                        new ObservableSupplierImpl<>(null),
+                        ObservableSuppliers.alwaysNull(),
                         mReadAloudRestoringSupplier);
         assertNull(plainMediator.getEdgeToEdgeChangeObserverForTesting());
     }
@@ -159,15 +167,6 @@ public class BottomControlsMediatorTest {
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.EDGE_TO_EDGE_BOTTOM_CHIN)
-    public void testEdgeToEdge_ToEdge_bottomChinDisabled() {
-        ChangeObserver changeObserver = mMediator.getEdgeToEdgeChangeObserverForTesting();
-        changeObserver.onToEdgeChange(
-                DEFAULT_INSET, /* isDrawingToEdge= */ true, /* isPageOptInToEdge= */ false);
-        assertEquals(DEFAULT_HEIGHT + DEFAULT_INSET, mModel.get(ANDROID_VIEW_HEIGHT));
-    }
-
-    @Test
     public void testEdgeToEdge_ObserverDestroyed() {
         // Set up a mediator with a live EdgeToEdgeController.
         Activity activity = Robolectric.buildActivity(TestActivity.class).setup().get();
@@ -179,7 +178,7 @@ public class BottomControlsMediatorTest {
                         null,
                         mEdgeToEdgeManager,
                         mBrowserControlsStateProvider,
-                        new ObservableSupplierImpl<>(mLayoutManager),
+                        ObservableSuppliers.createNonNull(mLayoutManager),
                         mFullscreenManager);
         BottomControlsMediator plainMediator =
                 new BottomControlsMediator(
@@ -192,7 +191,7 @@ public class BottomControlsMediatorTest {
                         DEFAULT_HEIGHT,
                         DEFAULT_SHADOW_HEIGHT,
                         mOverlayPanelVisibilitySupplier,
-                        new ObservableSupplierImpl<>(liveEdgeToEdgeController),
+                        ObservableSuppliers.createNonNull(liveEdgeToEdgeController),
                         mReadAloudRestoringSupplier);
         assertNotNull(liveEdgeToEdgeController.getAnyChangeObserverForTesting());
         plainMediator.destroy();
@@ -211,7 +210,7 @@ public class BottomControlsMediatorTest {
                         null,
                         mEdgeToEdgeManager,
                         mBrowserControlsStateProvider,
-                        new ObservableSupplierImpl<>(mLayoutManager),
+                        ObservableSuppliers.createNonNull(mLayoutManager),
                         mFullscreenManager);
         new BottomControlsMediator(
                 mWindowAndroid,
@@ -223,7 +222,7 @@ public class BottomControlsMediatorTest {
                 DEFAULT_HEIGHT,
                 DEFAULT_SHADOW_HEIGHT,
                 mOverlayPanelVisibilitySupplier,
-                new ObservableSupplierImpl<>(liveEdgeToEdgeController),
+                ObservableSuppliers.createNonNull(liveEdgeToEdgeController),
                 mReadAloudRestoringSupplier);
         assertNotNull(liveEdgeToEdgeController.getAnyChangeObserverForTesting());
         liveEdgeToEdgeController.setIsOptedIntoEdgeToEdgeForTesting(false);
@@ -236,18 +235,18 @@ public class BottomControlsMediatorTest {
     @Test
     public void testSetVisibility() {
         // The initial visibility is false, defined in #setup.
-        verifyNoInteractions(mBrowserControlsVisibilityDelegate);
+        assertThat(mBrowserControlsVisibilityDelegate.get()).isEqualTo(BrowserControlsState.BOTH);
 
         mMediator.setBottomControlsVisible(true);
         assertTrue("Compositor view is not visible.", mModel.get(COMPOSITED_VIEW_VISIBLE));
         assertTrue("Android view is not visible.", mModel.get(ANDROID_VIEW_VISIBLE));
-        verify(mBrowserControlsVisibilityDelegate).showControlsTransient();
+        assertThat(mBrowserControlsVisibilityDelegate.get()).isEqualTo(BrowserControlsState.SHOWN);
     }
 
     @Test
     public void testSetVisibility_SwipeLayout() {
         // The initial visibility is false, defined in #setup.
-        verifyNoInteractions(mBrowserControlsVisibilityDelegate);
+        assertThat(mBrowserControlsVisibilityDelegate.get()).isEqualTo(BrowserControlsState.BOTH);
 
         mMediator.onStartedShowing(LayoutType.TOOLBAR_SWIPE);
         mMediator.setBottomControlsVisible(true);
@@ -255,13 +254,13 @@ public class BottomControlsMediatorTest {
         assertFalse(
                 "Android view is not visible during toolbar swipe.",
                 mModel.get(ANDROID_VIEW_VISIBLE));
-        verify(mBrowserControlsVisibilityDelegate).showControlsTransient();
+        assertThat(mBrowserControlsVisibilityDelegate.get()).isEqualTo(BrowserControlsState.SHOWN);
     }
 
     @Test
     public void testSetVisibility_OverviewPannel() {
         // The initial visibility is false, defined in #setup.
-        verifyNoInteractions(mBrowserControlsVisibilityDelegate);
+        assertThat(mBrowserControlsVisibilityDelegate.get()).isEqualTo(BrowserControlsState.BOTH);
 
         mOverlayPanelVisibilitySupplier.set(true);
         mMediator.setBottomControlsVisible(true);
@@ -269,6 +268,6 @@ public class BottomControlsMediatorTest {
         assertFalse(
                 "Android view is not visible during overlay panel.",
                 mModel.get(ANDROID_VIEW_VISIBLE));
-        verify(mBrowserControlsVisibilityDelegate).showControlsTransient();
+        assertThat(mBrowserControlsVisibilityDelegate.get()).isEqualTo(BrowserControlsState.SHOWN);
     }
 }

@@ -2,19 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/390223051): Remove C-library calls to fix the errors.
-#pragma allow_unsafe_libc_calls
-#endif
-
 #include "chrome/browser/extensions/extension_management.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <utility>
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
+#include "base/containers/flat_set.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -29,18 +25,19 @@
 #include "base/values.h"
 #include "base/version.h"
 #include "build/chromeos_buildflags.h"
+#include "chrome/browser/enterprise/util/managed_browser_utils.h"
 #include "chrome/browser/extensions/cws_info_service.h"
 #include "chrome/browser/extensions/extension_management_constants.h"
 #include "chrome/browser/extensions/extension_management_internal.h"
 #include "chrome/browser/extensions/external_policy_loader.h"
 #include "chrome/browser/extensions/external_provider_impl.h"
 #include "chrome/browser/extensions/forced_extensions/install_stage_tracker_factory.h"
+#include "chrome/browser/extensions/managed_installation_mode.h"
+#include "chrome/browser/extensions/managed_toolbar_pin_mode.h"
 #include "chrome/browser/extensions/permissions_based_management_policy_provider.h"
 #include "chrome/browser/extensions/standard_management_policy_provider.h"
 #include "chrome/browser/profiles/incognito_helpers.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/themes/theme_service.h"
-#include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/extensions/extension_constants.h"
@@ -49,8 +46,11 @@
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/common/content_switches.h"
+#include "extensions/browser/blocklist_extension_prefs.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/forced_extensions/install_stage_tracker.h"
 #include "extensions/browser/pref_names.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_features.h"
 #include "extensions/common/extension_urls.h"
@@ -61,6 +61,15 @@
 #include "extensions/common/url_pattern.h"
 #include "url/gurl.h"
 
+#if BUILDFLAG(IS_ANDROID)
+#include "google_apis/gaia/gaia_auth_util.h"
+#endif
+
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+#include "chrome/browser/themes/theme_service.h"
+#include "chrome/browser/themes/theme_service_factory.h"
+#endif
+
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #else
@@ -68,28 +77,22 @@
 #endif
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-#include "chrome/browser/enterprise/browser_management/management_service_factory.h"
+#include "chrome/browser/extensions/management/management_util.h"
 #endif
+
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 namespace extensions {
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 // Disables off-store force-installed extensions in low trust environments.
 BASE_FEATURE(kDisableOffstoreForceInstalledExtensionsInLowTrustEnviroment,
-             "DisableOffstoreForceInstalledExtensionsInLowTrustEnviroment",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// The highest level of trustworthiness for either platform or browser.
-policy::ManagementAuthorityTrustworthiness GetHighestTrustworthiness(
-    Profile* profile) {
-  policy::ManagementAuthorityTrustworthiness platform_trustworthiness =
-      policy::ManagementServiceFactory::GetForPlatform()
-          ->GetManagementAuthorityTrustworthiness();
-  policy::ManagementAuthorityTrustworthiness browser_trustworthiness =
-      policy::ManagementServiceFactory::GetForProfile(profile)
-          ->GetManagementAuthorityTrustworthiness();
-  return std::max(platform_trustworthiness, browser_trustworthiness);
-}
+// Disables force-installed extensions in low trust environments when
+// greylisted.
+BASE_FEATURE(kDisableForceInstalledExtensionsInLowTrustEnviromentWhenGreylisted,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 #endif
 
 ExtensionManagement::ExtensionManagement(Profile* profile)
@@ -123,6 +126,7 @@ ExtensionManagement::ExtensionManagement(Profile* profile)
                              pref_change_callback);
   pref_change_registrar_.Add(pref_names::kExtensionUnpublishedAvailability,
                              pref_change_callback);
+
   // Note that both |global_settings_| and |default_settings_| will be null
   // before first call to Refresh(), so in order to resolve this, Refresh() must
   // be called in the initialization of ExtensionManagement.
@@ -159,11 +163,13 @@ ExtensionManagement::GetProviders() const {
 }
 
 bool ExtensionManagement::BlocklistedByDefault() const {
-  return (default_settings_->installation_mode == INSTALLATION_BLOCKED ||
-          default_settings_->installation_mode == INSTALLATION_REMOVED);
+  return (default_settings_->installation_mode ==
+              ManagedInstallationMode::kBlocked ||
+          default_settings_->installation_mode ==
+              ManagedInstallationMode::kRemoved);
 }
 
-ExtensionManagement::InstallationMode ExtensionManagement::GetInstallationMode(
+ManagedInstallationMode ExtensionManagement::GetInstallationMode(
     const Extension* extension) {
   const std::string* update_url =
       extension->manifest()->FindStringPath(manifest_keys::kUpdateURL);
@@ -171,9 +177,34 @@ ExtensionManagement::InstallationMode ExtensionManagement::GetInstallationMode(
                              update_url ? *update_url : std::string());
 }
 
-ExtensionManagement::InstallationMode ExtensionManagement::GetInstallationMode(
+#if BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
+bool ExtensionManagement::ExtensionsEnabledForDesktopAndroid() const {
+  std::string user_name = profile_->GetProfileUserName();
+  // Crude check to avoid passing invalid strings to `ExtractDomainName`.
+  if (user_name.contains("@")) {
+    std::string domain = gaia::ExtractDomainName(user_name);
+    if (domain == "google.com" || domain == "managedchrome.com") {
+      return base::FeatureList::IsEnabled(
+              extensions_features::kEnableExtensionsForCorpDesktopAndroid);
+    }
+  }
+  return true;
+}
+#endif  // BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
+
+ManagedInstallationMode ExtensionManagement::GetInstallationMode(
     const ExtensionId& extension_id,
     const std::string& update_url) {
+#if BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
+  // Block extensions for managed profiles on Desktop Android. This is
+  // temporary until extensions are ready for dogfooding.
+  // TODO(crbug.com/422307625): Remove this check once extensions are ready for
+  // dogfooding.
+  if (!ExtensionsEnabledForDesktopAndroid()) {
+    return ManagedInstallationMode::kRemoved;
+  }
+#endif  // BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
+
   // Check per-extension installation mode setting first.
   auto* setting = GetSettingsForId(extension_id);
   if (setting)
@@ -188,36 +219,47 @@ ExtensionManagement::InstallationMode ExtensionManagement::GetInstallationMode(
   return default_settings_->installation_mode;
 }
 
-base::Value::Dict ExtensionManagement::GetForceInstallList() const {
-  return GetInstallListByMode(INSTALLATION_FORCED);
+base::DictValue ExtensionManagement::GetForceInstallList() const {
+  return GetInstallListByMode(ManagedInstallationMode::kForced);
 }
 
-base::Value::Dict ExtensionManagement::GetRecommendedInstallList() const {
-  return GetInstallListByMode(INSTALLATION_RECOMMENDED);
+base::DictValue ExtensionManagement::GetRecommendedInstallList() const {
+  return GetInstallListByMode(ManagedInstallationMode::kRecommended);
 }
 
 bool ExtensionManagement::HasAllowlistedExtension() {
   // TODO(rdevlin.cronin): investigate implementation correctness per
   // https://crbug.com/1258180.
-  if (default_settings_->installation_mode != INSTALLATION_BLOCKED &&
-      default_settings_->installation_mode != INSTALLATION_REMOVED) {
+  if (default_settings_->installation_mode !=
+          ManagedInstallationMode::kBlocked &&
+      default_settings_->installation_mode !=
+          ManagedInstallationMode::kRemoved) {
     return true;
   }
 
   for (const auto& it : settings_by_id_) {
-    if (it.second->installation_mode == INSTALLATION_ALLOWED)
+    if (it.second->installation_mode == ManagedInstallationMode::kAllowed) {
       return true;
+    }
   }
 
   // If there are deferred extensions try loading them.
+  if (deferred_ids_.empty()) {
+    return false;
+  }
+
   while (!deferred_ids_.empty()) {
     auto extension_id = *deferred_ids_.begin();
     // This will remove the entry from |deferred_ids_|.
     LoadDeferredExtensionSetting(extension_id);
-    DCHECK(!base::Contains(deferred_ids_, extension_id));
-    if (AccessById(extension_id)->installation_mode == INSTALLATION_ALLOWED)
+    DCHECK(!deferred_ids_.contains(extension_id));
+    if (AccessById(extension_id)->installation_mode ==
+        ManagedInstallationMode::kAllowed) {
+      NotifyExtensionManagementPrefChanged();
       return true;
+    }
   }
+  NotifyExtensionManagementPrefChanged();
 
   return false;
 }
@@ -261,13 +303,16 @@ bool ExtensionManagement::IsInstallationExplicitlyAllowed(
     const ExtensionId& id) {
   auto* setting = GetSettingsForId(id);
   // No settings explicitly specified for |id|.
-  if (setting == nullptr)
+  if (setting == nullptr) {
     return false;
+  }
+
   // Checks if the extension is on the automatically installed list or
   // install allow-list.
-  InstallationMode mode = setting->installation_mode;
-  return mode == INSTALLATION_FORCED || mode == INSTALLATION_RECOMMENDED ||
-         mode == INSTALLATION_ALLOWED;
+  ManagedInstallationMode mode = setting->installation_mode;
+  return mode == ManagedInstallationMode::kForced ||
+         mode == ManagedInstallationMode::kRecommended ||
+         mode == ManagedInstallationMode::kAllowed;
 }
 
 bool ExtensionManagement::IsInstallationExplicitlyBlocked(
@@ -277,8 +322,9 @@ bool ExtensionManagement::IsInstallationExplicitlyBlocked(
   if (setting == nullptr)
     return false;
   // Checks if the extension is listed as blocked or removed.
-  InstallationMode mode = setting->installation_mode;
-  return mode == INSTALLATION_BLOCKED || mode == INSTALLATION_REMOVED;
+  ManagedInstallationMode mode = setting->installation_mode;
+  return mode == ManagedInstallationMode::kBlocked ||
+         mode == ManagedInstallationMode::kRemoved;
 }
 
 bool ExtensionManagement::IsOffstoreInstallAllowed(
@@ -301,17 +347,19 @@ bool ExtensionManagement::IsOffstoreInstallAllowed(
 bool ExtensionManagement::IsAllowedManifestType(
     Manifest::Type manifest_type,
     const std::string& extension_id) const {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
   // If a managed theme has been set for the current profile, theme extension
   // installations are not allowed.
   if (manifest_type == Manifest::Type::TYPE_THEME &&
       ThemeServiceFactory::GetForProfile(profile_)->UsingPolicyTheme())
     return false;
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
   if (!global_settings_->allowed_types.has_value())
     return true;
   const std::vector<Manifest::Type>& allowed_types =
       *global_settings_->allowed_types;
-  return base::Contains(allowed_types, manifest_type);
+  return std::ranges::contains(allowed_types, manifest_type);
 }
 
 bool ExtensionManagement::IsAllowedManifestVersion(
@@ -340,8 +388,8 @@ bool ExtensionManagement::IsAllowedManifestVersion(
       auto installation_mode =
           GetInstallationMode(extension_id, /*update_url=*/std::string());
       return manifest_version >= 3 ||
-             installation_mode == INSTALLATION_FORCED ||
-             installation_mode == INSTALLATION_RECOMMENDED;
+             installation_mode == ManagedInstallationMode::kForced ||
+             installation_mode == ManagedInstallationMode::kRecommended;
   }
 }
 
@@ -378,8 +426,8 @@ bool ExtensionManagement::IsExemptFromMV2DeprecationByPolicy(
       // installed extension only.
       auto installation_mode =
           GetInstallationMode(extension_id, /*update_url=*/std::string());
-      return installation_mode == INSTALLATION_FORCED ||
-             installation_mode == INSTALLATION_RECOMMENDED;
+      return installation_mode == ManagedInstallationMode::kForced ||
+             installation_mode == ManagedInstallationMode::kRecommended;
   }
 
   return false;
@@ -438,10 +486,36 @@ bool ExtensionManagement::IsAllowedByUnpackedDeveloperModePolicy(
   return in_developer_mode;
 }
 
+bool ExtensionManagement::IsGreylistedForceInstalledInLowTrustEnvironment(
+    const ExtensionId& extension_id) {
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+  if (!base::FeatureList::IsEnabled(
+          kDisableForceInstalledExtensionsInLowTrustEnviromentWhenGreylisted)) {
+    return false;
+  }
+
+  if (!blocklist_prefs::IsExtensionGreylisted(extension_id,
+                                              ExtensionPrefs::Get(profile_))) {
+    return false;
+  }
+
+  auto* setting = GetSettingsForId(extension_id);
+  if (setting == nullptr ||
+      setting->installation_mode != ManagedInstallationMode::kForced) {
+    return false;
+  }
+
+  return GetHigherManagementAuthorityTrustworthiness(profile_) <
+         policy::ManagementAuthorityTrustworthiness::TRUSTED;
+#else
+  return false;
+#endif
+}
+
 bool ExtensionManagement::IsForceInstalledInLowTrustEnvironment(
     const Extension& extension) {
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-  if (GetInstallationMode(&extension) != INSTALLATION_FORCED) {
+  if (GetInstallationMode(&extension) != ManagedInstallationMode::kForced) {
     return false;
   }
 
@@ -449,7 +523,7 @@ bool ExtensionManagement::IsForceInstalledInLowTrustEnvironment(
     return false;
   }
 
-  return GetHighestTrustworthiness(profile_) <
+  return GetHigherManagementAuthorityTrustworthiness(profile_) <
          policy::ManagementAuthorityTrustworthiness::TRUSTED;
 #else
   return false;
@@ -466,15 +540,14 @@ bool ExtensionManagement::ShouldBlockForceInstalledOffstoreExtension(
   if (extension.from_webstore() || UpdatesFromWebstore(extension)) {
     return false;
   }
-  if (GetInstallationMode(&extension) !=
-      ExtensionManagement::INSTALLATION_FORCED) {
+  if (GetInstallationMode(&extension) != ManagedInstallationMode::kForced) {
     return false;
   }
   if (!Manifest::IsPolicyLocation(extension.location())) {
     return false;
   }
 
-  return GetHighestTrustworthiness(profile_) <
+  return GetHigherManagementAuthorityTrustworthiness(profile_) <
          policy::ManagementAuthorityTrustworthiness::TRUSTED;
 #else
   return false;
@@ -586,8 +659,9 @@ const std::string ExtensionManagement::BlockedInstallMessage(
 ExtensionIdSet ExtensionManagement::GetForcePinnedList() const {
   ExtensionIdSet force_pinned_list;
   for (const auto& entry : settings_by_id_) {
-    if (entry.second->toolbar_pin == ToolbarPinMode::kForcePinned)
+    if (entry.second->toolbar_pin == ManagedToolbarPinMode::kForcePinned) {
       force_pinned_list.insert(entry.first);
+    }
   }
   return force_pinned_list;
 }
@@ -595,6 +669,15 @@ ExtensionIdSet ExtensionManagement::GetForcePinnedList() const {
 bool ExtensionManagement::IsFileUrlNavigationAllowed(const ExtensionId& id) {
   auto* setting = GetSettingsForId(id);
   return setting && setting->file_url_navigation_allowed;
+}
+
+extensions::ManagedToolbarPinMode ExtensionManagement::GetToolbarPinMode(
+    const ExtensionId& extension_id) {
+  auto* setting = GetSettingsForId(extension_id);
+  if (setting) {
+    return setting->toolbar_pin;
+  }
+  return extensions::ManagedToolbarPinMode::kDefaultUnpinned;
 }
 
 bool ExtensionManagement::CheckMinimumVersion(const Extension* extension,
@@ -615,19 +698,19 @@ void ExtensionManagement::Refresh() {
   TRACE_EVENT0("browser,startup", "ExtensionManagement::Refresh");
   SCOPED_UMA_HISTOGRAM_TIMER("Extensions.Management_Refresh");
   // Load all extension management settings preferences.
-  const base::Value::List* allowed_list_pref =
+  const base::ListValue* allowed_list_pref =
       LoadListPreference(pref_names::kInstallAllowList, true);
   // Allow user to use preference to block certain extensions. Note that policy
   // managed forcelist or allowlist will always override this.
-  const base::Value::List* denied_list_pref =
+  const base::ListValue* denied_list_pref =
       LoadListPreference(pref_names::kInstallDenyList, false);
-  const base::Value::Dict* forced_list_pref =
+  const base::DictValue* forced_list_pref =
       LoadDictPreference(pref_names::kInstallForceList, true);
-  const base::Value::List* install_sources_pref =
+  const base::ListValue* install_sources_pref =
       LoadListPreference(pref_names::kAllowedInstallSites, true);
-  const base::Value::List* allowed_types_pref =
+  const base::ListValue* allowed_types_pref =
       LoadListPreference(pref_names::kAllowedTypes, true);
-  const base::Value::Dict* dict_pref =
+  const base::DictValue* dict_pref =
       LoadDictPreference(pref_names::kExtensionManagement, true);
   const base::Value* extension_request_pref = LoadPreference(
       prefs::kCloudExtensionRequestEnabled, false, base::Value::Type::BOOLEAN);
@@ -646,13 +729,12 @@ void ExtensionManagement::Refresh() {
   default_settings_ = std::make_unique<internal::IndividualSettings>();
 
   // Parse default settings.
-  const base::Value wildcard("*");
-  if ((denied_list_pref && base::Contains(*denied_list_pref, wildcard)) ||
+  if ((denied_list_pref && denied_list_pref->contains("*")) ||
       (extension_request_pref && extension_request_pref->GetBool())) {
-    default_settings_->installation_mode = INSTALLATION_BLOCKED;
+    default_settings_->installation_mode = ManagedInstallationMode::kBlocked;
   }
 
-  if (const base::Value::Dict* subdict =
+  if (const base::DictValue* subdict =
           dict_pref ? dict_pref->FindDict(schema_constants::kWildcard)
                     : nullptr) {
     if (!default_settings_->Parse(
@@ -662,7 +744,7 @@ void ExtensionManagement::Refresh() {
     }
 
     // Settings from new preference have higher priority over legacy ones.
-    const base::Value::List* list_value =
+    const base::ListValue* list_value =
         subdict->FindList(schema_constants::kInstallSources);
     if (list_value)
       install_sources_pref = list_value;
@@ -676,14 +758,16 @@ void ExtensionManagement::Refresh() {
   if (allowed_list_pref) {
     for (const auto& entry : *allowed_list_pref) {
       if (entry.is_string() && crx_file::id_util::IdIsValid(entry.GetString()))
-        AccessById(entry.GetString())->installation_mode = INSTALLATION_ALLOWED;
+        AccessById(entry.GetString())->installation_mode =
+            ManagedInstallationMode::kAllowed;
     }
   }
 
   if (denied_list_pref) {
     for (const auto& entry : *denied_list_pref) {
       if (entry.is_string() && crx_file::id_util::IdIsValid(entry.GetString()))
-        AccessById(entry.GetString())->installation_mode = INSTALLATION_BLOCKED;
+        AccessById(entry.GetString())->installation_mode =
+            ManagedInstallationMode::kBlocked;
     }
   }
 
@@ -737,23 +821,26 @@ void ExtensionManagement::Refresh() {
   if (dict_pref) {
     // Parse new extension management preference.
 
-    std::unordered_set<std::string> installed_extensions;
     auto* extension_prefs = ExtensionPrefs::Get(profile_);
     auto extensions_info = extension_prefs->GetInstalledExtensionsInfo();
-    for (const auto& extension_info : extensions_info) {
-      installed_extensions.insert(extension_info.extension_id);
+    std::vector<std::string> installed_extension_ids;
+    installed_extension_ids.reserve(extensions_info.size());
+    for (auto& extension_info : extensions_info) {
+      installed_extension_ids.push_back(std::move(extension_info.extension_id));
     }
+    base::flat_set<std::string> installed_extension_ids_set(
+        std::move(installed_extension_ids));
 
     for (auto iter : *dict_pref) {
       if (iter.first == schema_constants::kWildcard)
         continue;
-      const base::Value::Dict* subdict = iter.second.GetIfDict();
+      const base::DictValue* subdict = iter.second.GetIfDict();
       if (!subdict)
         continue;
-      if (base::StartsWith(iter.first, schema_constants::kUpdateUrlPrefix,
-                           base::CompareCase::SENSITIVE)) {
-        const std::string& update_url =
-            iter.first.substr(strlen(schema_constants::kUpdateUrlPrefix));
+      std::optional<std::string_view> remainder =
+          base::RemovePrefix(iter.first, schema_constants::kUpdateUrlPrefix);
+      if (remainder) {
+        const std::string update_url(*remainder);
         if (!GURL(update_url).is_valid()) {
           LOG(WARNING) << "Invalid update URL: " << update_url << ".";
           continue;
@@ -776,15 +863,15 @@ void ExtensionManagement::Refresh() {
             continue;
           }
 
-          auto should_defer = [&extension_id, &installed_extensions](
-                                  const base::Value::Dict& dict,
+          auto should_defer = [&extension_id, &installed_extension_ids_set](
+                                  const base::DictValue& dict,
                                   const SettingsIdMap* settings_by_id) {
             // If in legacy force list, don't defer since already have an
             // entry. This ensures that the entry in these settings matches
             // the entry in the forcelist. Also don't defer if the extension
             // is installed.
-            if (base::Contains(*settings_by_id, extension_id) ||
-                base::Contains(installed_extensions, extension_id)) {
+            if (settings_by_id->contains(extension_id) ||
+                installed_extension_ids_set.contains(extension_id)) {
               return false;
             }
             auto* install_mode =
@@ -804,7 +891,7 @@ void ExtensionManagement::Refresh() {
 
           internal::IndividualSettings* by_id = AccessById(extension_id);
           const bool included_in_forcelist =
-              by_id->installation_mode == InstallationMode::INSTALLATION_FORCED;
+              by_id->installation_mode == ManagedInstallationMode::kForced;
           if (!ParseById(extension_id, *subdict))
             continue;
 
@@ -812,11 +899,11 @@ void ExtensionManagement::Refresh() {
           // from force-installed to anything else, the extension might not get
           // installed and will get stuck in CREATED stage.
           if (included_in_forcelist &&
-              by_id->installation_mode !=
-                  InstallationMode::INSTALLATION_FORCED) {
-            InstallStageTracker::Get(profile_)->ReportFailure(
-                extension_id,
-                InstallStageTracker::FailureReason::OVERRIDDEN_BY_SETTINGS);
+              by_id->installation_mode != ManagedInstallationMode::kForced) {
+            InstallStageTrackerFactory::GetForBrowserContext(profile_)
+                ->ReportFailure(
+                    extension_id,
+                    InstallStageTracker::FailureReason::OVERRIDDEN_BY_SETTINGS);
           }
         }
       }
@@ -825,13 +912,13 @@ void ExtensionManagement::Refresh() {
 }
 
 bool ExtensionManagement::ParseById(const std::string& extension_id,
-                                    const base::Value::Dict& subdict) {
+                                    const base::DictValue& subdict) {
   internal::IndividualSettings* by_id = AccessById(extension_id);
   if (by_id->Parse(subdict, internal::IndividualSettings::SCOPE_INDIVIDUAL))
     return true;
 
   settings_by_id_.erase(extension_id);
-  InstallStageTracker::Get(profile_)->ReportFailure(
+  InstallStageTrackerFactory::GetForBrowserContext(profile_)->ReportFailure(
       extension_id,
       InstallStageTracker::FailureReason::MALFORMED_EXTENSION_SETTINGS);
   SYSLOG(WARNING) << "Malformed Extension Management settings for "
@@ -841,8 +928,10 @@ bool ExtensionManagement::ParseById(const std::string& extension_id,
 
 internal::IndividualSettings* ExtensionManagement::GetSettingsForId(
     const std::string& extension_id) {
-  if (base::Contains(deferred_ids_, extension_id))
+  if (deferred_ids_.contains(extension_id)) {
     LoadDeferredExtensionSetting(extension_id);
+    NotifyExtensionManagementPrefChanged();
+  }
 
   auto iter_id = settings_by_id_.find(extension_id);
   if (iter_id == settings_by_id_.end())
@@ -853,12 +942,12 @@ internal::IndividualSettings* ExtensionManagement::GetSettingsForId(
 
 void ExtensionManagement::LoadDeferredExtensionSetting(
     const std::string& extension_id) {
-  DCHECK(base::Contains(deferred_ids_, extension_id));
+  DCHECK(deferred_ids_.contains(extension_id));
 
   // No need to check again later.
   deferred_ids_.erase(extension_id);
 
-  const base::Value::Dict* dict_pref =
+  const base::DictValue* dict_pref =
       LoadDictPreference(pref_names::kExtensionManagement, true);
   bool found = false;
   for (auto iter : *dict_pref) {
@@ -867,13 +956,13 @@ void ExtensionManagement::LoadDeferredExtensionSetting(
                          base::CompareCase::SENSITIVE)) {
       continue;
     }
-    const base::Value::Dict* subdict = iter.second.GetIfDict();
+    const base::DictValue* subdict = iter.second.GetIfDict();
     if (!subdict)
       continue;
 
     auto extension_ids = base::SplitStringPiece(
         iter.first, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
-    if (base::Contains(extension_ids, extension_id)) {
+    if (std::ranges::contains(extension_ids, extension_id)) {
       // Found our settings. After parsing, continue looking for more entries.
       ParseById(extension_id, *subdict);
       found = true;
@@ -900,7 +989,7 @@ const base::Value* ExtensionManagement::LoadPreference(
   return nullptr;
 }
 
-const base::Value::Dict* ExtensionManagement::LoadDictPreference(
+const base::DictValue* ExtensionManagement::LoadDictPreference(
     const char* pref_name,
     bool force_managed) const {
   const base::Value* value =
@@ -908,7 +997,7 @@ const base::Value::Dict* ExtensionManagement::LoadDictPreference(
   return value ? &value->GetDict() : nullptr;
 }
 
-const base::Value::List* ExtensionManagement::LoadListPreference(
+const base::ListValue* ExtensionManagement::LoadListPreference(
     const char* pref_name,
     bool force_managed) const {
   const base::Value* value =
@@ -934,9 +1023,9 @@ void ExtensionManagement::ReportExtensionManagementInstallCreationStage(
     InstallStageTracker::InstallCreationStage forced_stage,
     InstallStageTracker::InstallCreationStage other_stage) {
   InstallStageTracker* install_stage_tracker =
-      InstallStageTracker::Get(profile_);
+      InstallStageTrackerFactory::GetForBrowserContext(profile_);
   for (const auto& entry : settings_by_id_) {
-    if (entry.second->installation_mode == INSTALLATION_FORCED) {
+    if (entry.second->installation_mode == ManagedInstallationMode::kForced) {
       install_stage_tracker->ReportInstallCreationStage(entry.first,
                                                         forced_stage);
     } else {
@@ -946,14 +1035,14 @@ void ExtensionManagement::ReportExtensionManagementInstallCreationStage(
   }
 }
 
-base::Value::Dict ExtensionManagement::GetInstallListByMode(
-    InstallationMode installation_mode) const {
+base::DictValue ExtensionManagement::GetInstallListByMode(
+    ManagedInstallationMode installation_mode) const {
   // This is only meaningful if we 've loaded the extensions for the given
   // installation mode.
-  DCHECK(installation_mode == INSTALLATION_FORCED ||
-         installation_mode == INSTALLATION_RECOMMENDED);
+  DCHECK(installation_mode == ManagedInstallationMode::kForced ||
+         installation_mode == ManagedInstallationMode::kRecommended);
 
-  base::Value::Dict extension_dict;
+  base::DictValue extension_dict;
   for (const auto& [id, settings] : settings_by_id_) {
     if (settings->installation_mode == installation_mode) {
       ExternalPolicyLoader::AddExtension(extension_dict, id,
@@ -964,19 +1053,19 @@ base::Value::Dict ExtensionManagement::GetInstallListByMode(
 }
 
 void ExtensionManagement::UpdateForcedExtensions(
-    const base::Value::Dict* extension_dict) {
+    const base::DictValue* extension_dict) {
   if (!extension_dict)
     return;
 
   InstallStageTracker* install_stage_tracker =
-      InstallStageTracker::Get(profile_);
+      InstallStageTrackerFactory::GetForBrowserContext(profile_);
   for (auto it : *extension_dict) {
     if (!crx_file::id_util::IdIsValid(it.first)) {
       install_stage_tracker->ReportFailure(
           it.first, InstallStageTracker::FailureReason::INVALID_ID);
       continue;
     }
-    const base::Value::Dict* dict_value = it.second.GetIfDict();
+    const base::DictValue* dict_value = it.second.GetIfDict();
     if (!dict_value) {
       install_stage_tracker->ReportFailure(
           it.first, InstallStageTracker::FailureReason::NO_UPDATE_URL);
@@ -990,7 +1079,7 @@ void ExtensionManagement::UpdateForcedExtensions(
       continue;
     }
     internal::IndividualSettings* by_id = AccessById(it.first);
-    by_id->installation_mode = INSTALLATION_FORCED;
+    by_id->installation_mode = ManagedInstallationMode::kForced;
     by_id->update_url = *update_url;
     install_stage_tracker->ReportInstallationStage(
         it.first, InstallStageTracker::Stage::CREATED);
@@ -1040,8 +1129,8 @@ ExtensionManagementFactory::ExtensionManagementFactory()
           "ExtensionManagement",
           ProfileSelections::Builder()
               .WithRegular(ProfileSelection::kRedirectedToOriginal)
-              // TODO(crbug.com/40257657): Check if this service is needed in
-              // Guest mode.
+              // TODO(crbug.com/40257657): Audit whether these should be
+              // redirected or should have their own instance.
               .WithGuest(ProfileSelection::kRedirectedToOriginal)
               // TODO(crbug.com/41488885): Check if this service is needed for
               // Ash Internals.

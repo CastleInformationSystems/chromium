@@ -90,6 +90,10 @@ class ANIMATION_EXPORT Tween {
     // Moderate acceleration and soft deceleration. Used for elements that are
     // visible at the beginning and end of a transition.
     ACCEL_40_DECEL_100_3,
+    ACCEL_45_DECEL_88,     // A more dramatic version of EASE_IN_OUT that starts
+                           // very slowly, accelerates very rapidly, and then
+                           // decelerates very rapidly. This creates a snappy,
+                           // high-energy transition.
     ACCEL_80_DECEL_20,     // Slow in and fast out with ease.
     ACCEL_0_40_DECEL_100,  // Specialized curve with an emphasized deceleration
                            // drift.
@@ -117,11 +121,13 @@ class ANIMATION_EXPORT Tween {
   static SkColor ColorValueBetween(double value, SkColor start, SkColor target);
   static double DoubleValueBetween(double value, double start, double target);
   static float FloatValueBetween(double value, float start, float target);
-  static float ClampedFloatValueBetween(const base::TimeTicks& time,
-                                        const base::TimeTicks& start_time,
-                                        float start,
-                                        const base::TimeTicks& target_time,
-                                        float target);
+  static float ClampedFloatValueBetween(
+      const base::TimeTicks& time,
+      const base::TimeTicks& start_time,
+      float start,
+      const base::TimeTicks& target_time,
+      float target,
+      gfx::Tween::Type type = gfx::Tween::LINEAR);
 
   // Interpolated between start and target, with every integer in this range
   // given equal weight.

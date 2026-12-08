@@ -13,7 +13,6 @@
 #include "base/check_is_test.h"
 #include "base/containers/flat_tree.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/types/expected.h"
@@ -55,7 +54,7 @@ void NotifyExtensionAppUiClosed(
   auto event = std::make_unique<extensions::Event>(
       extensions::events::OS_DIAGNOSTICS_ON_ROUTINE_EXCEPTION,
       cx_diag::OnRoutineException::kEventName,
-      base::Value::List().Append(exception.ToValue()), browser_context);
+      base::ListValue().Append(exception.ToValue()), browser_context);
 
   // The `EventRouter` might be unavailable in unittests.
   if (!extensions::EventRouter::Get(browser_context)) {

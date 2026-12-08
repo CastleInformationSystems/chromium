@@ -5,27 +5,32 @@
 import("//build/config/apple/mobile_config.gni")
 import("//build/config/apple/symbols.gni")
 import("//build/config/chrome_build.gni")
-import("//build/config/features.gni")
 import("//build/config/ios/config.gni")
 import("//build/config/ios/ios_sdk.gni")
-import("//components/sync/base/features.gni")
+import("//build/config/jatter_args.gni")
+
+assert(target_platform == "iphoneos",
+       "This file must be included only on iOS phone builds.")
 
 # LINT.IfChange
 
-# Xcode 16.0 or higher is required to build Chromium on iOS. This file should
+# Xcode 26.0 or higher is required to build Chromium on iOS. This file should
 # only be included when building Chromium, not other related projects (cronet,
 # webrtc, ...).
-assert(xcode_version_int >= 1600, "Xcode 16.0 or higher is required.")
+#
+# TODO(crbug.com/6910795): remove `|| taget_environment == "catalyst"` when
+# the catalyst bot has been updated to use Xcode 26.0+.
+assert(xcode_version_int >= 2600 || target_environment == "catalyst",
+       "Xcode 26.0 or higher is required ($xcode_version_verbatim detected).")
 
 # LINT.ThenChange(//docs/ios/build_instructions.md)
 
 declare_args() {
-  # Disable notification center widget extensions.
-  ios_enable_content_widget_extension = false
-  ios_enable_search_widget_extension = false
-
   # Enable share extension.
   ios_enable_share_extension = true
+
+  # Enable the new share extension UI and entry points.
+  ios_enable_extended_share_extension = true
 
   # Enable open in extension.
   ios_enable_open_extension = true
@@ -49,9 +54,11 @@ declare_args() {
   # Overridden when using the Google-internal repository to build Chrome on iOS.
   ios_account_verification_provider_target = "//ios/chrome/credential_provider_extension:account_verification_provider_implementation"
 
-  # Label of the target providing implementation for PasskeyKeychainProvider.
+  # Label of the targets providing implementation for PasskeyKeychainProvider.
+  # Different for Chrome and extensions due to different internal dependencies.
   # Overridden when using the Google-internal repository to build Chrome on iOS.
-  ios_passkey_keychain_provider_target = "//ios/chrome/credential_provider_extension:passkey_keychain_provider_implementation"
+  ios_passkey_keychain_provider_chrome_target = "//ios/chrome/common/credential_provider:passkey_keychain_provider_implementation"
+  ios_passkey_keychain_provider_extension_target = "//ios/chrome/common/credential_provider:passkey_keychain_provider_implementation"
 
   # Label of the target providing implementation for FontProvider.
   # Overridden when using the Google-internal repository to build Chrome on iOS.
@@ -62,17 +69,17 @@ declare_args() {
   # Overridden when using the Google-internal repository to build Chrome on iOS.
   ios_push_notification_service_extension_target = "//ios/chrome/push_notification_service_extension:push_notification_service_extension_implementation"
 
+  # Enable credential exchange capability in the Credential Provider Extension (CPE).
+  ios_cpe_enable_credential_exchange = true
+
   # The API key to query Google services in the Credential Provider Extension.
   ios_credential_provider_extension_api_key = ""
-
-  # Controls whether ScreenTime API is used.
-  ios_enable_screen_time = false
 
   # Enable background fetch mode for app refresh.
   ios_enable_background_mode = true
 
-  # Enable iOS 17 widgets improvements to support multi profile.
-  ios_enable_widgets_for_mim = false
+  # Enable iOS 26 liquid glass.
+  ios_enable_liquid_glass = true
 
   # Value of the encryption export compliance code. See "Cryptography and
   # U.S. Export Compliance" in "Submitting the App to App Review" in the
@@ -107,9 +114,9 @@ declare_args() {
   # Enable memory debugging.
   ios_enable_memory_debugging = !is_chrome_branded
 
-  # The iOS app bundle id.
-  ios_chromium_bundle_id =
-      "$ios_app_bundle_id_prefix.chrome.ios$apple_mobile_app_bundle_id_suffix"
+  # The iOS app bundle id. Jatter: the environment's ID (site.beacon.*), which
+  # the web app's apple-app-site-association names, so Universal Links match.
+  ios_chromium_bundle_id = jatter_app_id
 
   # Path to a PrivacyInfo.xcprivacy file to be included in app extensions.
   ios_app_extension_privacy_manifest = ""
@@ -117,17 +124,11 @@ declare_args() {
 
 if (target_environment == "catalyst") {
   # Some extensions uses API that are not available in "catalyst" environment.
-  ios_enable_content_widget_extension = false
-  ios_enable_search_widget_extension = false
   ios_enable_credential_provider_extension = false
   ios_enable_widget_kit_extension = false
   ios_enable_prebuilt_widget_kit_extension = false
   ios_enable_open_extension = false
   ios_enable_push_notification_service_extension = false
-
-  # ScreenTime framework is not available in the iOS support libraries provided
-  # by "catalyst" environment.
-  ios_enable_screen_time = false
 }
 
 if (ios_chrome_generate_order_file) {
@@ -137,8 +138,6 @@ if (ios_chrome_generate_order_file) {
 
   # Disable all extensions as the order file is only generated based on running
   # the primary application.
-  ios_enable_content_widget_extension = false
-  ios_enable_search_widget_extension = false
   ios_enable_credential_provider_extension = false
   ios_enable_widget_kit_extension = false
   ios_enable_prebuilt_widget_kit_extension = false
@@ -167,10 +166,10 @@ if (is_chrome_branded) {
   url_unsecure_scheme = "googlechrome"
   url_x_callback_scheme = "googlechrome-x-callback"
 } else {
-  chromium_short_name = "Chromium"
-  url_channel_scheme = "chromium-dev"
-  url_secure_scheme = "chromiums"
-  url_ssoauth_scheme = "$ios_app_bundle_id_prefix.sso.chromium"
-  url_unsecure_scheme = "chromium"
-  url_x_callback_scheme = "chromium-x-callback"
+  chromium_short_name = "Jatter"
+  url_channel_scheme = "jatter-dev"
+  url_secure_scheme = "jatters"
+  url_ssoauth_scheme = "$ios_app_bundle_id_prefix.sso.jatter"
+  url_unsecure_scheme = "jatter"
+  url_x_callback_scheme = "jatter-x-callback"
 }

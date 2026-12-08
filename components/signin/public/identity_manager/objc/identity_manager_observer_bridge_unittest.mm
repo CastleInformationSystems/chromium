@@ -25,7 +25,7 @@
 @property(nonatomic, assign)
     NSInteger onEndBatchOfRefreshTokenStateChangesCount;
 @property(nonatomic, assign) NSInteger onIdentityManagerShutdownCount;
-@property(nonatomic, assign) ProceduralBlock onIdentityManagerShutdownBlock;
+@property(nonatomic, strong) ProceduralBlock onIdentityManagerShutdownBlock;
 
 @property(nonatomic, assign) signin::PrimaryAccountChangeEvent receivedEvent;
 @property(nonatomic, assign) CoreAccountInfo receivedPrimaryAccountInfo;
@@ -134,7 +134,7 @@ TEST_F(IdentityManagerObserverBridgeTest, TestOnPrimaryAccountChanged) {
   PrimaryAccountChangeEvent::State current_state(account_info_,
                                                  signin::ConsentLevel::kSync);
   PrimaryAccountChangeEvent event_details(
-      previous_state, current_state, signin_metrics::AccessPoint::kUnknown);
+      previous_state, current_state, signin_metrics::AccessPoint::kStartPage);
   observer_bridge_.get()->OnPrimaryAccountChanged(event_details);
   EXPECT_EQ(1, observer_bridge_delegate_.onPrimaryAccountChangedCount);
   EXPECT_EQ(event_details.GetPreviousState(),

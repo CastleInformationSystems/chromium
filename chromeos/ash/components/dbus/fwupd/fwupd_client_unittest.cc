@@ -6,11 +6,15 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_switches.h"
+#include "base/command_line.h"
+#include "base/files/file.h"
 #include "base/files/scoped_file.h"
 #include "base/files/scoped_temp_file.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/test/bind.h"
@@ -20,6 +24,8 @@
 #include "chromeos/ash/components/dbus/fwupd/fwupd_properties.h"
 #include "chromeos/ash/components/dbus/fwupd/fwupd_request.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
+#include "chromeos/ash/components/settings/cros_settings.h"
+#include "chromeos/ash/components/settings/fake_cros_settings_provider.h"
 #include "dbus/message.h"
 #include "dbus/mock_bus.h"
 #include "dbus/mock_object_proxy.h"
@@ -159,10 +165,21 @@ namespace ash {
 
 class FwupdClientTest : public testing::Test {
  public:
+  void SetUp() override {
+    cros_settings_ = std::make_unique<ash::CrosSettings>();
+    // for ensuring enrolled users only get internal updates
+    // when FlexSyStemFirmwareUpdates are enabled
+    auto provider =
+        std::make_unique<ash::FakeCrosSettingsProvider>(base::DoNothing());
+    provider->Set(ash::kDeviceUserInitiatedFlexSystemFirmwareUpdatesEnabled,
+                  false);
+    cros_settings_->AddSettingsProvider(std::move(provider));
+  }
+  void TearDown() override { cros_settings_.reset(); }
   FwupdClientTest() {
     dbus::Bus::Options options;
     options.bus_type = dbus::Bus::SYSTEM;
-    bus_ = base::MakeRefCounted<dbus::MockBus>(options);
+    bus_ = base::MakeRefCounted<dbus::MockBus>(std::move(options));
 
     dbus::ObjectPath fwupd_service_path(kFwupdServicePath);
     proxy_ = base::MakeRefCounted<dbus::MockObjectProxy>(
@@ -172,7 +189,7 @@ class FwupdClientTest : public testing::Test {
                 GetObjectProxy(kFwupdServiceName, fwupd_service_path))
         .WillRepeatedly(testing::Return(proxy_.get()));
 
-    EXPECT_CALL(*proxy_, DoConnectToSignal(_, _, _, _))
+    EXPECT_CALL(*proxy_, ConnectToSignal(_, _, _, _))
         .WillRepeatedly(Invoke(this, &FwupdClientTest::ConnectToSignal));
 
     expected_properties_ = std::make_unique<FwupdDbusProperties>(
@@ -206,14 +223,14 @@ class FwupdClientTest : public testing::Test {
 
   void OnMethodCalled(dbus::MethodCall* method_call,
                       int timeout_ms,
-                      dbus::ObjectProxy::ResponseOrErrorCallback* callback) {
+                      dbus::ObjectProxy::ResponseOrErrorCallback callback) {
     ASSERT_FALSE(dbus_method_call_simulated_results_.empty());
     MethodCallResult result =
         std::move(dbus_method_call_simulated_results_.front());
     dbus_method_call_simulated_results_.pop_front();
     task_environment_.GetMainThreadTaskRunner()->PostTask(
         FROM_HERE,
-        base::BindOnce(&RunResponseOrErrorCallback, std::move(*callback),
+        base::BindOnce(&RunResponseOrErrorCallback, std::move(callback),
                        std::move(result.first), std::move(result.second)));
   }
 
@@ -307,7 +324,7 @@ class FwupdClientTest : public testing::Test {
     // This value is returned by DBus as a uint32_t and is added to a dictionary
     // that doesn't support unsigned numbers. So it needs to be casted to int.
     EXPECT_EQ(expected_priority_, (*updates)[0].priority);
-    EXPECT_EQ(kFakeUpdateUriForTesting, (*updates)[0].filepath.value());
+    EXPECT_EQ(expected_location_, (*updates)[0].filepath.value());
     EXPECT_EQ(expected_checksum_, (*updates)[0].checksum);
   }
 
@@ -328,6 +345,10 @@ class FwupdClientTest : public testing::Test {
   }
 
   void SetExpectNoUpdates(bool no_updates) { expect_no_updates_ = no_updates; }
+
+  void SetExpectedLocation(const std::string& location) {
+    expected_location_ = location;
+  }
 
   void CheckPropertyChanged(FwupdProperties* properties) {
     if (properties->IsPercentageValid()) {
@@ -371,18 +392,20 @@ class FwupdClientTest : public testing::Test {
   std::unique_ptr<FwupdProperties> expected_properties_;
   ash::ScopedStubInstallAttributes test_install_attributes_;
 
+  std::unique_ptr<ash::CrosSettings> cros_settings_;
+
  private:
   // Handles calls to |proxy_|'s ConnectToSignal() method.
   void ConnectToSignal(
       const std::string& interface_name,
       const std::string& signal_name,
       dbus::ObjectProxy::SignalCallback signal_callback,
-      dbus::ObjectProxy::OnConnectedCallback* on_connected_callback) {
+      dbus::ObjectProxy::OnConnectedCallback on_connected_callback) {
     signal_callbacks_[signal_name] = signal_callback;
 
     task_environment_.GetMainThreadTaskRunner()->PostTask(
         FROM_HERE,
-        base::BindOnce(std::move(*on_connected_callback), interface_name,
+        base::BindOnce(std::move(on_connected_callback), interface_name,
                        signal_name, true /* success */));
   }
 
@@ -406,12 +429,27 @@ class FwupdClientTest : public testing::Test {
   std::string expected_checksum_;
   std::string expected_description_;
   int expected_priority_ = kFakeUpdatePriorityForTesting;
+  std::string expected_location_ = kFakeUpdateUriForTesting;
 
   base::test::ScopedFeatureList scoped_feature_list_;
 
  protected:
   // This field must come after |task_environment_|.
   base::RunLoop run_loop_;
+};
+
+class FwupdClientTestPolicyEnabled : public FwupdClientTest {
+ public:
+  void SetUp() override {
+    cros_settings_ = std::make_unique<ash::CrosSettings>();
+    // for ensuring enrolled users only get internal updates
+    // when FlexSyStemFirmwareUpdates are enabled
+    auto provider =
+        std::make_unique<ash::FakeCrosSettingsProvider>(base::DoNothing());
+    provider->Set(ash::kDeviceUserInitiatedFlexSystemFirmwareUpdatesEnabled,
+                  true);
+    cros_settings_->AddSettingsProvider(std::move(provider));
+  }
 };
 
 // TODO (swifton): Rewrite this test with an observer when it's available.
@@ -429,7 +467,7 @@ TEST_F(FwupdClientTest, RequestDevices) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckDevices));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   AddDbusMethodCallResultSimulation(CreateCheckDevicesResponse(), nullptr);
@@ -448,7 +486,7 @@ TEST_F(FwupdClientTest, RequestDevicesFlexEnabled) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckDevicesWithInternal));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   AddDbusMethodCallResultSimulation(CreateCheckDevicesResponse(), nullptr);
@@ -472,7 +510,36 @@ TEST_F(FwupdClientTest, RequestDevicesEnrolledFlexEnabled) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckDevices));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
+      .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
+
+  AddDbusMethodCallResultSimulation(CreateCheckDevicesResponse(), nullptr);
+
+  // Enable reven firmware updates.
+  base::CommandLine& command_line = *base::CommandLine::ForCurrentProcess();
+  command_line.AppendSwitch(switches::kRevenBranding);
+  EnableFeatureFlag(features::kFlexFirmwareUpdate);
+
+  // Set enrolled.
+  test_install_attributes_.Get()->SetCloudManaged("test-domain",
+                                                  "FAKE_DEVICE_ID");
+
+  fwupd_client_->RequestDevices();
+
+  run_loop_.Run();
+}
+
+TEST_F(FwupdClientTestPolicyEnabled,
+       RequestDevicesEnrolledFlexEnabledPolicyEnabled) {
+  // The observer will check that the device description is parsed and passed
+  // correctly.
+  MockObserver observer;
+  EXPECT_CALL(observer, OnDeviceListResponse(_))
+      .Times(1)
+      .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckDevicesWithInternal));
+  fwupd_client_->AddObserver(&observer);
+
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   AddDbusMethodCallResultSimulation(CreateCheckDevicesResponse(), nullptr);
@@ -500,7 +567,7 @@ TEST_F(FwupdClientTest, RequestUpgrades) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   RequestUpdatesResponse response;
@@ -523,7 +590,7 @@ TEST_F(FwupdClientTest, RequestUpgradesWithoutPriority) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   RequestUpdatesResponse response;
@@ -551,7 +618,7 @@ TEST_F(FwupdClientTest, TwoChecksumAvailable) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   const std::string checksum = std::string(kFakeSha256ForTesting) +
@@ -579,7 +646,7 @@ TEST_F(FwupdClientTest, TwoChecksumAvailableInverse) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   const std::string checksum = "badbbadbad1ef97238fb24c5e40a979bc544bb2b," +
@@ -607,7 +674,7 @@ TEST_F(FwupdClientTest, MissingChecksum) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   RequestUpdatesResponse response;
@@ -630,7 +697,7 @@ TEST_F(FwupdClientTest, BadFormatChecksum) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   RequestUpdatesResponse response;
@@ -653,7 +720,7 @@ TEST_F(FwupdClientTest, BadFormatChecksumOnlyComma) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   RequestUpdatesResponse response;
@@ -677,7 +744,7 @@ TEST_F(FwupdClientTest, NoTrustedReports) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   RequestUpdatesResponse response;
@@ -702,7 +769,7 @@ TEST_F(FwupdClientTest, NoTrustedReportsFlexEnabled) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   RequestUpdatesResponse response;
@@ -723,8 +790,65 @@ TEST_F(FwupdClientTest, NoTrustedReportsFlexEnabled) {
   run_loop_.Run();
 }
 
+// Test that accepts firmware with invalid URI when fwupd dev mode is enabled.
+TEST_F(FwupdClientTest, AcceptAnyUriInDevMode) {
+  // The observer will check that the update description is parsed and passed
+  // correctly.
+  MockObserver observer;
+  EXPECT_CALL(observer, OnUpdateListResponse(_, _))
+      .Times(1)
+      .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
+  fwupd_client_->AddObserver(&observer);
+
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
+      .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
+
+  std::string fake_location = "http://fakelocation.com/firmware.cab/auth";
+  RequestUpdatesResponse response;
+  response.locations = {fake_location};
+
+  AddDbusMethodCallResultSimulation(response.Create(), nullptr);
+  EnableFeatureFlag(features::kFwupdDeveloperMode);
+
+  SetExpectedLocation(fake_location);
+  SetExpectedDescription(kFakeUpdateDescriptionForTesting);
+  SetExpectedChecksum(kFakeSha256ForTesting);
+
+  fwupd_client_->RequestUpdates(kFakeDeviceIdForTesting);
+
+  run_loop_.Run();
+}
+
+// Test that accepts firmware with no trusted reports when fwupd dev mode is
+// enabled.
+TEST_F(FwupdClientTest, AcceptNoTrustedReportsInDevMode) {
+  // The observer will check that the update description is parsed and passed
+  // correctly.
+  MockObserver observer;
+  EXPECT_CALL(observer, OnUpdateListResponse(_, _))
+      .Times(1)
+      .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
+  fwupd_client_->AddObserver(&observer);
+
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
+      .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
+
+  RequestUpdatesResponse response;
+  response.trusted = false;
+
+  AddDbusMethodCallResultSimulation(response.Create(), nullptr);
+  EnableFeatureFlag(features::kFwupdDeveloperMode);
+
+  SetExpectedDescription(kFakeUpdateDescriptionForTesting);
+  SetExpectedChecksum(kFakeSha256ForTesting);
+
+  fwupd_client_->RequestUpdates(kFakeDeviceIdForTesting);
+
+  run_loop_.Run();
+}
+
 TEST_F(FwupdClientTest, Install) {
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   auto response = dbus::Response::CreateEmpty();
@@ -783,7 +907,7 @@ TEST_F(FwupdClientTest, NoDescription) {
       .WillRepeatedly(Invoke(this, &FwupdClientTest::CheckUpdates));
   fwupd_client_->AddObserver(&observer);
 
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   RequestUpdatesResponse response;
@@ -802,7 +926,7 @@ TEST_F(FwupdClientTest, NoDescription) {
 TEST_F(FwupdClientTest, SetFeatureFlagsWithV2FlagDisabled) {
   // Fwupd feature flags should not be set if the v2 flag is disabled.
   // To test this, verify that no D-Bus method calls are made.
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _)).Times(0);
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _)).Times(0);
   DisableFeatureFlag(ash::features::kFirmwareUpdateUIV2);
   CallSetFwupdFeatureFlags();
 }
@@ -827,7 +951,7 @@ TEST_F(FwupdClientTest, SetFeatureFlagsWithV2FlagEnabled) {
 
   EXPECT_CALL(
       *proxy_,
-      DoCallMethodWithErrorResponse(
+      CallMethodWithErrorResponse(
           testing::AllOf(
               testing::ResultOf("method name",
                                 std::mem_fn(&dbus::MethodCall::GetMember),
@@ -913,11 +1037,11 @@ TEST_P(FwupdClientTest_DeviceRequest, OnDeviceRequestReceived) {
 
   MockObserver observer;
   EXPECT_CALL(observer, OnDeviceRequestResponse(_))
-      .WillOnce(Invoke([&](FwupdRequest req) {
+      .WillOnce([&](FwupdRequest req) {
         EXPECT_EQ(req.id, GetParam().expected_index_of_request_id);
         EXPECT_EQ(req.kind, 2u);
         run_loop_.Quit();
-      }));
+      });
 
   fwupd_client_->AddObserver(&observer);
 
@@ -927,7 +1051,7 @@ TEST_P(FwupdClientTest_DeviceRequest, OnDeviceRequestReceived) {
 }
 
 TEST_F(FwupdClientTest, UpdateMetadata) {
-  EXPECT_CALL(*proxy_, DoCallMethodWithErrorResponse(_, _, _))
+  EXPECT_CALL(*proxy_, CallMethodWithErrorResponse(_, _, _))
       .WillRepeatedly(Invoke(this, &FwupdClientTest::OnMethodCalled));
 
   auto response = dbus::Response::CreateEmpty();
@@ -958,59 +1082,59 @@ TEST_F(FwupdClientTest, UpdateMetadata) {
 }
 
 TEST(FwupdClientUpdatePath, MissingLocations) {
-  base::Value::Dict dict;
+  base::DictValue dict;
   EXPECT_TRUE(GetUpdatePathFromDict(dict).empty());
 }
 
 TEST(FwupdClientUpdatePath, EmptyLocations) {
-  base::Value::Dict dict;
-  dict.Set(kLocationsKey, base::Value::List());
+  base::DictValue dict;
+  dict.Set(kLocationsKey, base::ListValue());
   EXPECT_TRUE(GetUpdatePathFromDict(dict).empty());
 }
 
 TEST(FwupdClientUpdatePath, WrongType) {
-  base::Value::Dict dict;
-  base::Value::List list;
+  base::DictValue dict;
+  base::ListValue list;
   list.Append(123);
   dict.Set(kLocationsKey, std::move(list));
   EXPECT_TRUE(GetUpdatePathFromDict(dict).empty());
 }
 
 TEST(FwupdClientUpdatePath, InvalidUrl) {
-  base::Value::Dict dict;
-  base::Value::List list;
+  base::DictValue dict;
+  base::ListValue list;
   list.Append("");
   dict.Set(kLocationsKey, std::move(list));
   EXPECT_TRUE(GetUpdatePathFromDict(dict).empty());
 }
 
 TEST(FwupdClientUpdatePath, InvalidScheme) {
-  base::Value::Dict dict;
-  base::Value::List list;
+  base::DictValue dict;
+  base::ListValue list;
   list.Append("invalid:///usr/test.cab");
   dict.Set(kLocationsKey, std::move(list));
   EXPECT_TRUE(GetUpdatePathFromDict(dict).empty());
 }
 
 TEST(FwupdClientUpdatePath, FileUrl) {
-  base::Value::Dict dict;
-  base::Value::List list;
+  base::DictValue dict;
+  base::ListValue list;
   list.Append("file:///usr/test.cab");
   dict.Set(kLocationsKey, std::move(list));
   EXPECT_EQ(GetUpdatePathFromDict(dict).value(), "file:///usr/test.cab");
 }
 
 TEST(FwupdClientUpdatePath, HttpsUrlNotOnMirror) {
-  base::Value::Dict dict;
-  base::Value::List list;
+  base::DictValue dict;
+  base::ListValue list;
   list.Append("https://fwupd.org/downloads/test.cab");
   dict.Set(kLocationsKey, std::move(list));
   EXPECT_TRUE(GetUpdatePathFromDict(dict).empty());
 }
 
 TEST(FwupdClientUpdatePath, ValidHttpsUrl) {
-  base::Value::Dict dict;
-  base::Value::List list;
+  base::DictValue dict;
+  base::ListValue list;
   list.Append(
       "https://storage.googleapis.com/chromeos-localmirror/lvfs/test.cab");
   dict.Set(kLocationsKey, std::move(list));

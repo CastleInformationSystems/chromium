@@ -6,7 +6,8 @@
 
 #include <algorithm>
 
-#include "base/containers/contains.h"
+#include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "components/autofill/core/common/autofill_regexes.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_field_data.h"
@@ -28,6 +29,19 @@ bool IsLikelyPasswordField(std::u16string_view name, std::u16string_view id) {
 // The minimum length of the input name that allows considering it as potential
 // single username field.
 const size_t kMinInputNameLengthForSingleUsername = 2;
+
+bool FormContainsWebauthnAutocomplete(const autofill::FormData& form) {
+  return std::ranges::any_of(
+      form.fields(), [](const autofill::FormFieldData& field) {
+        std::vector<std::string_view> tokens = base::SplitStringPiece(
+            field.autocomplete_attribute(), base::kWhitespaceASCII,
+            base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+
+        return !tokens.empty() &&
+               base::EqualsCaseInsensitiveASCII(
+                   tokens.back(), constants::kAutocompleteWebAuthn);
+      });
+}
 
 bool IsRendererRecognizedCredentialForm(const autofill::FormData& form) {
   // TODO(crbug.com/40276126): Consolidate with the parsing logic in
@@ -80,8 +94,7 @@ bool CanValueBeConsideredAsSingleUsername(const std::u16string& value) {
 bool IsLikelyOtp(std::u16string_view name,
                  std::u16string_view id,
                  std::string_view autocomplete) {
-  return base::Contains(
-             autocomplete,
+  return autocomplete.contains(
              password_manager::constants::kAutocompleteOneTimePassword) ||
          autofill::MatchesRegex<password_manager::constants::kOneTimePwdRe>(
              name) ||

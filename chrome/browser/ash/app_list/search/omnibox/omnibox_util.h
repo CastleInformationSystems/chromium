@@ -16,7 +16,6 @@
 #include "ui/base/page_transition_types.h"
 
 class AutocompleteController;
-class FaviconCache;
 class GURL;
 
 namespace bookmarks {
@@ -31,10 +30,10 @@ class OmniboxResult;
 
 // The magic number 1500 is the highest score of an omnibox result.
 // See comments in autocomplete_provider.h.
-constexpr double kMaxOmniboxScore = 1500.0;
+inline constexpr double kMaxOmniboxScore = 1500.0;
 
 // Traffic annotation details for fetching Omnibox image icons.
-constexpr net::NetworkTrafficAnnotationTag kOmniboxTrafficAnnotation =
+inline constexpr net::NetworkTrafficAnnotationTag kOmniboxTrafficAnnotation =
     net::DefineNetworkTrafficAnnotation("cros_launcher_omnibox", R"(
         semantics {
           sender: "Chrome OS Launcher"
@@ -62,7 +61,7 @@ constexpr net::NetworkTrafficAnnotationTag kOmniboxTrafficAnnotation =
 
 // Some omnibox answers overtrigger on short queries. This controls the minimum
 // query length before they are displayed.
-constexpr size_t kMinQueryLengthForCommonAnswers = 4u;
+inline constexpr size_t kMinQueryLengthForCommonAnswers = 4u;
 
 // Returns the tag vector for the given text type.
 ash::SearchResultTags TagsForText(const std::u16string& text,
@@ -82,6 +81,10 @@ void RemoveDuplicateResults(
 ui::PageTransition PageTransitionToUiPageTransition(
     crosapi::mojom::SearchResult::PageTransition transition);
 
+// Determines whether a result with the given omnibox type is eligible for a
+// favicon.
+bool IsEligibleForFavicon(crosapi::mojom::SearchResult::OmniboxType type);
+
 // Creates an Omnibox answer card result from the AutocompleteMatch. Match must
 // either have its answer field populated or be a calculator result.
 crosapi::mojom::SearchResultPtr CreateAnswerResult(
@@ -92,17 +95,12 @@ crosapi::mojom::SearchResultPtr CreateAnswerResult(
 
 // Creates an Omnibox search result from the AutocompleteMatch. Match must not
 // have its answer field populated or be a calculator result.
+// The `favicon` field will not be populated.
 crosapi::mojom::SearchResultPtr CreateResult(
     const AutocompleteMatch& match,
     AutocompleteController* controller,
-    FaviconCache* favicon_cache,
     bookmarks::BookmarkModel* bookmark_model,
     const AutocompleteInput& input);
-
-// Convenience function to compare crosapi bools.
-inline bool OptionalBoolIsTrue(crosapi::mojom::SearchResult::OptionalBool b) {
-  return b == crosapi::mojom::SearchResult::OptionalBool::kTrue;
-}
 
 }  // namespace app_list
 

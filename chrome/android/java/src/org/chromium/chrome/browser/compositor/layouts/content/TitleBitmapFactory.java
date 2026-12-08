@@ -14,7 +14,6 @@ import android.os.SystemClock;
 import android.text.Layout;
 import android.text.TextPaint;
 import android.text.TextUtils;
-import android.util.Log;
 import android.view.InflateException;
 
 import androidx.annotation.ColorInt;
@@ -22,16 +21,21 @@ import androidx.annotation.Px;
 import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.content.res.AppCompatResources;
 
+import org.chromium.base.Log;
+import org.chromium.base.Token;
 import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutGroupTitle;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tasks.tab_management.ColorPickerUtils;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
 import org.chromium.ui.util.StyleUtils;
 
 /** A factory that creates text and favicon bitmaps. */
+@NullMarked
 public class TitleBitmapFactory {
     private static final String TAG = "TitleBitmapFactory";
 
@@ -125,16 +129,27 @@ public class TitleBitmapFactory {
     /**
      * Generates the favicon bitmap.
      *
-     * @param favicon   The favicon of the tab.
-     * @return          The Bitmap with the favicon.
+     * @param favicon The favicon of the tab.
+     * @return The Bitmap with the favicon.
      */
-    public Bitmap getFaviconBitmap(Bitmap favicon) {
+    public @Nullable Bitmap getFaviconBitmap(Bitmap favicon) {
         assert favicon != null;
         try {
             Bitmap b =
                     Bitmap.createBitmap(
                             mFaviconDimension, mFaviconDimension, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(b);
+
+            // Disable density scaling on the canvas so bitmaps are drawn at their exact pixel
+            // dimensions. This prevents any automatic DPI-based scaling by the canvas.
+            c.setDensity(Bitmap.DENSITY_NONE);
+
+            // Smooth edges and apply bilinear filtering when the bitmap is scaled to prevent
+            // pixelation.
+            Paint paint = new Paint();
+            paint.setAntiAlias(true);
+            paint.setFilterBitmap(true);
+
             if (favicon.getWidth() > mFaviconDimension || favicon.getHeight() > mFaviconDimension) {
                 float scale =
                         (float) mFaviconDimension
@@ -145,7 +160,7 @@ public class TitleBitmapFactory {
                         Math.round((mFaviconDimension - favicon.getWidth()) / 2.0f),
                         Math.round((mFaviconDimension - favicon.getHeight()) / 2.0f));
             }
-            c.drawBitmap(favicon, 0, 0, null);
+            c.drawBitmap(favicon, 0, 0, paint);
             return b;
         } catch (OutOfMemoryError ex) {
             Log.e(TAG, "OutOfMemoryError while building favicon texture.");
@@ -162,7 +177,7 @@ public class TitleBitmapFactory {
      * @param title The title of the group.
      * @return The Bitmap with the title.
      */
-    public Bitmap getTabTitleBitmap(String title) {
+    public @Nullable Bitmap getTabTitleBitmap(String title) {
         return getTitleBitmap(mTabTextPaint, mTabTextHeight, mTabTextYOffset, title);
     }
 
@@ -171,17 +186,27 @@ public class TitleBitmapFactory {
      *
      * @param filter To fetch tab information from.
      * @param context The current Android's context.
-     * @param rootId The root ID of the group.
+     * @param groupId The group ID.
      * @param title The title of the group.
-     * @return The Bitmap with the title.
+     * @return The Bitmap with the title. {@code null} if it cannot be generated.
      */
-    public Bitmap getGroupTitleBitmap(
-            TabGroupModelFilter filter, Context context, int rootId, String title) {
-        @TabGroupColorId int colorId = filter.getTabGroupColor(rootId);
+    public @Nullable Bitmap getGroupTitleBitmap(
+            TabGroupModelFilter filter, Context context, Token groupId, String title) {
+        if (!filter.tabGroupExists(groupId)) return null;
+        @TabGroupColorId int colorId = filter.getTabGroupColor(groupId);
         @ColorInt
         int color =
-                ColorPickerUtils.getTabGroupColorPickerItemTextColor(context, colorId, mIncognito);
+                TabGroupColorPickerUtils.getTabGroupColorPickerItemTextColor(
+                        context, colorId, mIncognito);
         mGroupTextPaint.setColor(color);
+        return getTitleBitmap(mGroupTextPaint, mGroupTextHeight, mGroupTextYOffset, title);
+    }
+
+    /** Generates a generic button text bitmap using the smaller group text style. */
+    public @Nullable Bitmap getButtonTextBitmap(String title) {
+        // TODO(crbug.com/488156860): Based on UX decision, either reuse group styling and rename
+        // the variables, or create new text styling.
+        mGroupTextPaint.setColor(mTabTextPaint.getColor());
         return getTitleBitmap(mGroupTextPaint, mGroupTextHeight, mGroupTextYOffset, title);
     }
 
@@ -194,7 +219,8 @@ public class TitleBitmapFactory {
      * @param title The title of the tab.
      * @return The Bitmap with the title.
      */
-    public Bitmap getTitleBitmap(TextPaint textPaint, float height, float yOffset, String title) {
+    public @Nullable Bitmap getTitleBitmap(
+            TextPaint textPaint, float height, float yOffset, String title) {
         try {
             final long startTime = SystemClock.elapsedRealtime();
             boolean drawText = !TextUtils.isEmpty(title);
@@ -240,10 +266,10 @@ public class TitleBitmapFactory {
     }
 
     /**
-     * @param titleString The title of the tab group.
+     * @param titleString The title to measure.
      * @return The width in px of the title.
      */
-    public int getGroupTitleWidth(String titleString) {
+    public int getTitleWidth(String titleString) {
         return getTitleWidth(titleString, mGroupTextPaint);
     }
 

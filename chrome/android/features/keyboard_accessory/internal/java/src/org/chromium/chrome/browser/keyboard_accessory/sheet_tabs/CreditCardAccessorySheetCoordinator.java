@@ -5,17 +5,18 @@
 package org.chromium.chrome.browser.keyboard_accessory.sheet_tabs;
 
 import static org.chromium.chrome.browser.autofill.AutofillUiUtils.getCardIcon;
+import static org.chromium.chrome.browser.autofill.AutofillUiUtils.getValuableIcon;
 import static org.chromium.chrome.browser.keyboard_accessory.sheet_tabs.AccessorySheetTabProperties.ITEMS;
 
 import android.content.Context;
 import android.view.ViewGroup;
 
-import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.recyclerview.widget.RecyclerView;
 
-import org.chromium.chrome.browser.autofill.PersonalDataManager;
-import org.chromium.chrome.browser.autofill.PersonalDataManagerFactory;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.autofill.AutofillImageFetcher;
+import org.chromium.chrome.browser.autofill.AutofillImageFetcherFactory;
 import org.chromium.chrome.browser.keyboard_accessory.AccessoryAction;
 import org.chromium.chrome.browser.keyboard_accessory.AccessoryTabType;
 import org.chromium.chrome.browser.keyboard_accessory.R;
@@ -41,19 +42,19 @@ public class CreditCardAccessorySheetCoordinator extends AccessorySheetTabCoordi
     public CreditCardAccessorySheetCoordinator(
             Context context,
             Profile profile,
-            @Nullable RecyclerView.OnScrollListener scrollListener) {
+            RecyclerView.@Nullable OnScrollListener scrollListener) {
         super(
                 context.getString(R.string.autofill_payment_methods),
-                IconProvider.getIcon(context, R.drawable.infobar_autofill_cc),
+                R.drawable.infobar_autofill_cc,
                 context.getString(R.string.credit_card_accessory_sheet_toggle),
                 R.layout.credit_card_accessory_sheet,
                 AccessoryTabType.CREDIT_CARDS,
                 scrollListener);
         mUiConfiguration =
-                createUiConfiguration(context, PersonalDataManagerFactory.getForProfile(profile));
+                createUiConfiguration(context, AutofillImageFetcherFactory.getForProfile(profile));
         mMediator =
                 new AccessorySheetTabMediator(
-                        mModel, Type.CREDIT_CARD_INFO, AccessoryAction.MANAGE_CREDIT_CARDS, null);
+                        mModel, Type.CREDIT_CARD_INFO, AccessoryAction.MANAGE_CREDIT_CARDS);
     }
 
     @Override
@@ -70,19 +71,27 @@ public class CreditCardAccessorySheetCoordinator extends AccessorySheetTabCoordi
 
     @VisibleForTesting
     static CreditCardAccessorySheetViewBinder.UiConfiguration createUiConfiguration(
-            Context context, PersonalDataManager personalDataManager) {
+            Context context, AutofillImageFetcher imageFetcher) {
         CreditCardAccessorySheetViewBinder.UiConfiguration uiConfiguration =
                 new CreditCardAccessorySheetViewBinder.UiConfiguration();
         uiConfiguration.cardDrawableFunction =
                 (info) ->
                         getCardIcon(
                                 context,
-                                personalDataManager,
+                                imageFetcher,
                                 info.getIconUrl(),
                                 CreditCardAccessorySheetViewBinder.getDrawableForOrigin(
                                         info.getOrigin()),
                                 ImageSize.SMALL,
                                 /* showCustomIcon= */ true);
+        uiConfiguration.loyaltyCardDrawableFunction =
+                (info) ->
+                        getValuableIcon(
+                                context,
+                                imageFetcher,
+                                info.getProgramLogoUrl(),
+                                ImageSize.SMALL,
+                                info.getMerchantName());
         return uiConfiguration;
     }
 }

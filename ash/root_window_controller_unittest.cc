@@ -41,8 +41,10 @@
 #include "ui/base/ui_base_features.h"
 #include "ui/display/manager/display_manager.h"
 #include "ui/display/test/display_manager_test_api.h"
+#include "ui/events/base_event_utils.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/events/test/test_event_handler.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/views/controls/menu/menu_controller.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
@@ -76,11 +78,12 @@ class DeleteOnBlurDelegate : public aura::test::TestWindowDelegate,
   void OnWindowFocused(aura::Window* gained_focus,
                        aura::Window* lost_focus) override {
     if (window_ == lost_focus) {
-      delete window_;
+      window_ = nullptr;
+      delete lost_focus;
     }
   }
 
-  raw_ptr<aura::Window, DanglingUntriaged> window_{nullptr};
+  raw_ptr<aura::Window> window_{nullptr};
 };
 
 aura::LayoutManager* GetLayoutManager(RootWindowController* controller,
@@ -105,7 +108,8 @@ class RootWindowControllerTest : public AshTestBase {
   }
 
   views::WidgetDelegate* CreateModalWidgetDelegate() {
-    auto delegate = std::make_unique<views::WidgetDelegateView>();
+    auto delegate = std::make_unique<views::WidgetDelegateView>(
+        views::WidgetDelegateView::CreatePassKey());
     delegate->SetModalType(ui::mojom::ModalType::kSystem);
     return delegate.release();
   }
@@ -189,8 +193,10 @@ TEST_F(RootWindowControllerTest, MoveWindows_Basic) {
   // will not crash.
   aura::WindowTracker tracker;
   DeleteOnBlurDelegate delete_on_blur_delegate;
-  aura::Window* d2 = CreateTestWindowInShellWithDelegate(
-      &delete_on_blur_delegate, 0, gfx::Rect(50, 50, 100, 100));
+  aura::Window* d2 =
+      CreateTestWindowInShell({.delegate = &delete_on_blur_delegate,
+                               .bounds = {50, 50, 100, 100},
+                               .window_id = 0});
   delete_on_blur_delegate.SetWindow(d2);
   aura::client::GetFocusClient(root_windows[0])->FocusWindow(d2);
   tracker.Add(d2);
@@ -347,7 +353,7 @@ TEST_F(RootWindowControllerTest, MoveWindows_LockWindowsInUnified) {
 TEST_F(RootWindowControllerTest, MoveWindows_MaintainMRUordering) {
   UpdateDisplay("600x500,300x250");
 
-  display::Screen* screen = display::Screen::GetScreen();
+  display::Screen* screen = display::Screen::Get();
   const display::Display primary_display = screen->GetPrimaryDisplay();
   const display::Display secondary_display = GetSecondaryDisplay();
 
@@ -444,7 +450,7 @@ TEST_F(RootWindowControllerTest, ModalContainerNotLoggedInLoggedIn) {
   login_modal_widget->Close();
 
   // Configure user session environment.
-  SimulateUserLogin(kDefaultUserEmail);
+  SimulateUserLogin(kRegularUserLoginInfo);
   EXPECT_EQ(1, session_controller->NumberOfLoggedInUsers());
   EXPECT_TRUE(session_controller->IsActiveUserSessionStarted());
   EXPECT_EQ(GetLayoutManager(controller, kShellWindowId_SystemModalContainer),
@@ -618,6 +624,64 @@ TEST_F(RootWindowControllerTest, FocusBlockedWindow) {
   }
 }
 
+class ExpandedHitRegionRootWindowControllerTest
+    : public AshTestBase,
+      public testing::WithParamInterface<ash::ShellWindowId> {
+ public:
+  views::Widget* CreateTestWindow(const gfx::Rect& bounds,
+                                  ash::ShellWindowId container_id) {
+    RootWindowController* controller = Shell::GetPrimaryRootWindowController();
+    aura::Window* container = controller->GetContainer(container_id);
+
+    views::Widget* widget =
+        Widget::CreateWindowWithParent(nullptr, container, bounds);
+
+    widget->Show();
+    return widget;
+  }
+};
+
+TEST_P(ExpandedHitRegionRootWindowControllerTest,
+       ExpandedHitRegionForCertainContainer) {
+  views::Widget* widget = CreateTestWindow(gfx::Rect(20, 20, 100, 100),
+                                           /*container_id=*/GetParam());
+  aura::Window* window = widget->GetNativeWindow();
+  window->SetProperty(aura::client::kResizeBehaviorKey,
+                      aura::client::kResizeBehaviorCanResize);
+
+  ui::EventTarget* root_target = window->GetRootWindow();
+  auto* targeter = root_target->GetEventTargeter();
+  {
+    // Mouse event outside the extended hit region.
+    gfx::Point location{0, 0};
+    ui::MouseEvent mouse(ui::EventType::kMouseMoved, location, location,
+                         ui::EventTimeForNow(), ui::EF_NONE, ui::EF_NONE);
+    EXPECT_NE(window, targeter->FindTargetForEvent(root_target, &mouse));
+  }
+  {
+    // Mouse event inside the extended hit region.
+    gfx::Point location{18, 18};
+    ui::MouseEvent mouse(ui::EventType::kMouseMoved, location, location,
+                         ui::EventTimeForNow(), ui::EF_NONE, ui::EF_NONE);
+    EXPECT_EQ(window, targeter->FindTargetForEvent(root_target, &mouse));
+  }
+  {
+    // Touch event inside the extended hit region.
+    gfx::PointF location{9, 9};
+    ui::TouchEvent touch(ui::EventType::kTouchPressed, location, location,
+                         ui::EventTimeForNow(),
+                         ui::PointerDetails(ui::EventPointerType::kTouch));
+    EXPECT_EQ(window, targeter->FindTargetForEvent(root_target, &touch));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    /* no prefix */,
+    ExpandedHitRegionRootWindowControllerTest,
+    testing::Values(kShellWindowId_AlwaysOnTopContainer,
+                    kShellWindowId_FloatContainer,
+                    kShellWindowId_DeskContainerA));
+
 // Tracks whether OnWindowDestroying() has been invoked.
 class DestroyedWindowObserver : public aura::WindowObserver {
  public:
@@ -654,34 +718,54 @@ class DestroyedWindowObserver : public aura::WindowObserver {
   raw_ptr<Window> window_{nullptr};
 };
 
+namespace {
+
+class RootWindowControllerAfterShutdownTest : public RootWindowControllerTest {
+ public:
+  RootWindowControllerAfterShutdownTest() = default;
+  RootWindowControllerAfterShutdownTest(const RootWindowControllerTest&) =
+      delete;
+  RootWindowControllerAfterShutdownTest operator=(
+      const RootWindowControllerTest&) = delete;
+  ~RootWindowControllerAfterShutdownTest() override = default;
+
+  void TearDown() override {
+    RootWindowControllerTest::TearDown();
+
+    ASSERT_FALSE(observer1_.destroyed());
+    window1_.reset();
+
+    ASSERT_FALSE(observer2_.destroyed());
+    window2_.reset();
+  }
+
+ protected:
+  aura::test::TestWindowDelegate delegate1_;
+  DestroyedWindowObserver observer1_;
+  std::unique_ptr<aura::Window> window1_;
+  DestroyedWindowObserver observer2_;
+  std::unique_ptr<aura::Window> window2_;
+};
+
+}  // namespace
+
 // Verifies shutdown doesn't delete windows that are not owned by the parent.
-TEST_F(RootWindowControllerTest, DontDeleteWindowsNotOwnedByParent) {
-  DestroyedWindowObserver observer1;
-  aura::test::TestWindowDelegate delegate1;
-  std::unique_ptr<aura::Window> window1 = std::make_unique<aura::Window>(
-      &delegate1, aura::client::WINDOW_TYPE_CONTROL);
-  window1->set_owned_by_parent(false);
-  observer1.SetWindow(window1.get());
-  window1->Init(ui::LAYER_NOT_DRAWN);
+TEST_F(RootWindowControllerAfterShutdownTest,
+       DontDeleteWindowsNotOwnedByParent) {
+  window1_ = std::make_unique<aura::Window>(&delegate1_,
+                                            aura::client::WINDOW_TYPE_CONTROL);
+  window1_->set_owned_by_parent(false);
+  observer1_.SetWindow(window1_.get());
+  window1_->Init(ui::LAYER_NOT_DRAWN);
   aura::client::ParentWindowWithContext(
-      window1.get(), Shell::GetPrimaryRootWindow(), gfx::Rect(),
+      window1_.get(), Shell::GetPrimaryRootWindow(), gfx::Rect(),
       display::kInvalidDisplayId);
 
-  DestroyedWindowObserver observer2;
-  std::unique_ptr<aura::Window> window2 =
-      std::make_unique<aura::Window>(nullptr);
-  window2->set_owned_by_parent(false);
-  observer2.SetWindow(window2.get());
-  window2->Init(ui::LAYER_NOT_DRAWN);
-  Shell::GetPrimaryRootWindow()->AddChild(window2.get());
-
-  Shell::GetPrimaryRootWindowController()->CloseChildWindows();
-
-  ASSERT_FALSE(observer1.destroyed());
-  window1.reset();
-
-  ASSERT_FALSE(observer2.destroyed());
-  window2.reset();
+  window2_ = std::make_unique<aura::Window>(nullptr);
+  window2_->set_owned_by_parent(false);
+  observer2_.SetWindow(window2_.get());
+  window2_->Init(ui::LAYER_NOT_DRAWN);
+  Shell::GetPrimaryRootWindow()->AddChild(window2_.get());
 }
 
 // Verify that the context menu gets hidden when entering or exiting tablet
@@ -826,12 +910,10 @@ TEST_F(VirtualKeyboardRootWindowControllerTest, RestoreWorkspaceAfterLogin) {
       keyboard::test::KeyboardBoundsFromRootBounds(root_window->bounds(), 100));
   contents_window->Show();
 
-  gfx::Rect before =
-      display::Screen::GetScreen()->GetPrimaryDisplay().work_area();
+  gfx::Rect before = display::Screen::Get()->GetPrimaryDisplay().work_area();
 
   if (!controller->IsKeyboardOverscrollEnabled()) {
-    gfx::Rect after =
-        display::Screen::GetScreen()->GetPrimaryDisplay().work_area();
+    gfx::Rect after = display::Screen::Get()->GetPrimaryDisplay().work_area();
     EXPECT_LT(after, before);
   }
 
@@ -839,8 +921,7 @@ TEST_F(VirtualKeyboardRootWindowControllerTest, RestoreWorkspaceAfterLogin) {
   SessionInfo info;
   info.state = session_manager::SessionState::ACTIVE;
   Shell::Get()->session_controller()->SetSessionInfo(info);
-  EXPECT_EQ(display::Screen::GetScreen()->GetPrimaryDisplay().work_area(),
-            before);
+  EXPECT_EQ(display::Screen::Get()->GetPrimaryDisplay().work_area(), before);
 }
 
 // Ensure that system modal dialogs do not block events targeted at the virtual
@@ -908,7 +989,7 @@ TEST_F(VirtualKeyboardRootWindowControllerTest,
        EnsureCaretInWorkAreaWithMultipleDisplays) {
   UpdateDisplay("600x500,600x500");
   const int64_t primary_display_id =
-      display::Screen::GetScreen()->GetPrimaryDisplay().id();
+      display::Screen::Get()->GetPrimaryDisplay().id();
   const int64_t secondary_display_id = GetSecondaryDisplay().id();
   ASSERT_NE(primary_display_id, secondary_display_id);
 
@@ -992,9 +1073,9 @@ TEST_F(VirtualKeyboardRootWindowControllerTest, ZOrderTest) {
   // Normal window is partially occluded by the virtual keyboard.
   aura::test::TestWindowDelegate delegate;
   std::unique_ptr<aura::Window> normal(
-      CreateTestWindowInShellWithDelegateAndType(
-          &delegate, aura::client::WINDOW_TYPE_NORMAL, 0,
-          gfx::Rect(0, 0, window_width, window_height)));
+      CreateTestWindowInShell({.delegate = &delegate,
+                               .bounds = {window_width, window_height},
+                               .window_id = 0}));
   normal->set_owned_by_parent(false);
   normal->Show();
   TargetHitTestEventHandler normal_handler;
@@ -1011,9 +1092,11 @@ TEST_F(VirtualKeyboardRootWindowControllerTest, ZOrderTest) {
 
   // Menu overlaps virtual keyboard.
   aura::test::TestWindowDelegate delegate2;
-  std::unique_ptr<aura::Window> menu(CreateTestWindowInShellWithDelegateAndType(
-      &delegate2, aura::client::WINDOW_TYPE_MENU, 0,
-      gfx::Rect(window_width, 0, window_width, window_height)));
+  std::unique_ptr<aura::Window> menu(CreateTestWindowInShell(
+      {.delegate = &delegate2,
+       .bounds = {window_width, 0, window_width, window_height},
+       .window_type = aura::client::WINDOW_TYPE_MENU,
+       .window_id = 0}));
   menu->set_owned_by_parent(false);
   menu->Show();
   TargetHitTestEventHandler menu_handler;
@@ -1078,8 +1161,8 @@ TEST_F(VirtualKeyboardRootWindowControllerTest, ClickDoesNotFocusKeyboard) {
 
   // Create a test window in the background with the same size as the screen.
   aura::test::EventCountDelegate delegate;
-  std::unique_ptr<aura::Window> background_window(
-      CreateTestWindowInShellWithDelegate(&delegate, 0, root_window->bounds()));
+  std::unique_ptr<aura::Window> background_window(CreateTestWindowInShell(
+      {.delegate = &delegate, .bounds = root_window->bounds()}));
   background_window->Focus();
   EXPECT_TRUE(background_window->IsVisible());
   EXPECT_TRUE(background_window->HasFocus());

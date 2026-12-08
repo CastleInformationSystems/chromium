@@ -2,125 +2,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
-import type {AppearanceBrowserProxy, /*CrButtonElement,*/ CustomizeColorSchemeModeClientRemote, SettingsAppearancePageElement, SettingsDropdownMenuElement} from 'chrome://settings/settings.js';
-import {AppearanceBrowserProxyImpl, ColorSchemeMode, CustomizeColorSchemeModeBrowserProxy, CustomizeColorSchemeModeClientCallbackRouter, CustomizeColorSchemeModeHandlerRemote, SystemTheme} from 'chrome://settings/settings.js';
+import type {CustomizeColorSchemeModeClientRemote, SettingsAppearancePageElement, SettingsDropdownMenuElement, SettingsToggleButtonElement} from 'chrome://settings/settings.js';
+import {AppearanceBrowserProxyImpl, ColorSchemeMode, CustomizeColorSchemeModeBrowserProxy, CustomizeColorSchemeModeClientCallbackRouter, CustomizeColorSchemeModeHandlerRemote, loadTimeData, MetricsBrowserProxyImpl, SystemTheme} from 'chrome://settings/settings.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 import {TestMock} from 'chrome://webui-test/test_mock.js';
 import {isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
-class TestAppearanceBrowserProxy extends TestBrowserProxy implements
-    AppearanceBrowserProxy {
-  private defaultZoom_: number = 1;
-  private isChildAccount_: boolean = false;
-  private isHomeUrlValid_: boolean = true;
-  private pinnedToolbarActionsAreDefaultResponse_: boolean = true;
+import {TestAppearanceBrowserProxy} from './test_appearance_browser_proxy.js';
+import {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
 
-  constructor() {
-    super([
-      'getDefaultZoom',
-      'getThemeInfo',
-      'isChildAccount',
-      'openCustomizeChrome',
-      'openCustomizeChromeToolbarSection',
-      'recordHoverCardImagesEnabledChanged',
-      'resetPinnedToolbarActions',
-      'useDefaultTheme',
-      // <if expr="is_linux">
-      'useGtkTheme',
-      'useQtTheme',
-      // </if>
-      'validateStartupPage',
-      'pinnedToolbarActionsAreDefault',
-    ]);
-  }
-
-  getDefaultZoom() {
-    this.methodCalled('getDefaultZoom');
-    return Promise.resolve(this.defaultZoom_);
-  }
-
-  getThemeInfo(themeId: string) {
-    this.methodCalled('getThemeInfo', themeId);
-    return Promise.resolve({
-      id: '',
-      name: 'Sports car red',
-      shortName: '',
-      description: '',
-      version: '',
-      mayDisable: false,
-      enabled: false,
-      isApp: false,
-      offlineEnabled: false,
-      optionsUrl: '',
-      permissions: [],
-      hostPermissions: [],
-    });
-  }
-
-  isChildAccount() {
-    this.methodCalled('isChildAccount');
-    return this.isChildAccount_;
-  }
-
-  openCustomizeChrome() {
-    this.methodCalled('openCustomizeChrome');
-  }
-
-  openCustomizeChromeToolbarSection() {
-    this.methodCalled('openCustomizeChromeToolbarSection');
-  }
-
-  recordHoverCardImagesEnabledChanged(enabled: boolean) {
-    this.methodCalled('recordHoverCardImagesEnabledChanged', enabled);
-  }
-
-  resetPinnedToolbarActions() {
-    this.methodCalled('resetPinnedToolbarActions');
-  }
-
-  useDefaultTheme() {
-    this.methodCalled('useDefaultTheme');
-  }
-
-  // <if expr="is_linux">
-  useGtkTheme() {
-    this.methodCalled('useGtkTheme');
-  }
-
-  useQtTheme() {
-    this.methodCalled('useQtTheme');
-  }
-  // </if>
-
-  setDefaultZoom(defaultZoom: number) {
-    this.defaultZoom_ = defaultZoom;
-  }
-
-  setIsChildAccount(isChildAccount: boolean) {
-    this.isChildAccount_ = isChildAccount;
-  }
-
-  validateStartupPage(url: string) {
-    this.methodCalled('validateStartupPage', url);
-    return Promise.resolve(this.isHomeUrlValid_);
-  }
-
-  setValidStartupPageResponse(isValid: boolean) {
-    this.isHomeUrlValid_ = isValid;
-  }
-
-  pinnedToolbarActionsAreDefault() {
-    this.methodCalled('pinnedToolbarActionsAreDefault');
-    return Promise.resolve(this.pinnedToolbarActionsAreDefaultResponse_);
-  }
-
-  setPinnedToolbarActionsAreDefaultResponse(areDefault: boolean) {
-    this.pinnedToolbarActionsAreDefaultResponse_ = areDefault;
-  }
-}
 
 let appearancePage: SettingsAppearancePageElement;
 let appearanceBrowserProxy: TestAppearanceBrowserProxy;
@@ -178,11 +69,29 @@ function createAppearancePage() {
         type: chrome.settingsPrivate.PrefType.BOOLEAN,
         value: false,
       },
+      pinned_to_tabstrip: {
+        type: chrome.settingsPrivate.PrefType.BOOLEAN,
+        value: true,
+      },
     },
-  });
-
-  appearancePage.set('pageVisibility', {
-    setWallpaper: true,
+    projects_panel: {
+      pinned_to_tabstrip: {
+        type: chrome.settingsPrivate.PrefType.BOOLEAN,
+        value: true,
+      },
+    },
+    everything_menu: {
+      pinned_to_tabstrip: {
+        type: chrome.settingsPrivate.PrefType.BOOLEAN,
+        value: true,
+      },
+    },
+    vertical_tabs: {
+      enabled: {
+        type: chrome.settingsPrivate.PrefType.BOOLEAN,
+        value: false,
+      },
+    },
   });
 
   document.body.appendChild(appearancePage);
@@ -381,8 +290,6 @@ suite('AppearanceHandler', function() {
   });
 
   test('ColorSchemeMode', async () => {
-    assertFalse(isVisible(appearancePage.$.colorSchemeModeRow));
-
     colorSchemeHandler.reset();
     createAppearancePage();
     await colorSchemeHandler.whenCalled('initializeColorSchemeMode');
@@ -408,7 +315,7 @@ suite('AppearanceHandler', function() {
   test('default zoom handling', async function() {
     function getDefaultZoomText() {
       const zoomLevel = appearancePage.$.zoomLevel;
-      return zoomLevel.options[zoomLevel.selectedIndex]!.textContent!.trim();
+      return zoomLevel.options[zoomLevel.selectedIndex]!.textContent.trim();
     }
 
     await appearanceBrowserProxy.whenCalled('getDefaultZoom');
@@ -437,11 +344,9 @@ suite('AppearanceHandler', function() {
   test('show home button toggling', function() {
     assertFalse(
         !!appearancePage.shadowRoot!.querySelector('#home-button-options'));
-    appearancePage.set('prefs', {
-      autogenerated: {theme: {policy: {color: {value: 0}}}},
-      browser: {show_home_button: {value: true}},
-      extensions: {theme: {id: {value: ''}}},
-      toolbar: {pinned_actions: {value: []}},
+    appearancePage.set('prefs.browser.show_home_button', {
+      type: chrome.settingsPrivate.PrefType.BOOLEAN,
+      value: true,
     });
     flush();
 
@@ -455,147 +360,209 @@ suite('AppearanceHandler', function() {
         !!appearancePage.shadowRoot!.querySelector('#sidePanelPosition'));
   });
 
-  test('show tab search options', async function() {
+
+
+  test('show split view drag and drop options', async function() {
     loadTimeData.overrideValues({
-      showTabSearchPositionSettings: true,
+      showSplitViewDragAndDropSetting: true,
     });
     createAppearancePage();
     await microtasksFinished();
     assertTrue(
-        !!appearancePage.shadowRoot!.querySelector('#tabSearchPositionRow'));
+        !!appearancePage.shadowRoot!.querySelector('#splitViewDragAndDrop'));
+    assertFalse(!!appearancePage.shadowRoot!
+                      .querySelector<SettingsToggleButtonElement>(
+                          '#splitViewDragAndDrop')!.hidden);
   });
 
-  test('hide tab search options', async function() {
+  test('split view drag and drop toggle updates pref', async function() {
     loadTimeData.overrideValues({
-      showTabSearchPositionSettings: false,
+      showSplitViewDragAndDropSetting: true,
     });
     createAppearancePage();
+    appearancePage.set('prefs.browser.split_view_drag_and_drop_enabled', {
+      type: chrome.settingsPrivate.PrefType.BOOLEAN,
+      value: true,
+    });
     await microtasksFinished();
-    assertTrue(
-        !appearancePage.shadowRoot!.querySelector('#tabSearchPositionRow'));
+
+    const toggle =
+        appearancePage.shadowRoot!.querySelector<SettingsToggleButtonElement>(
+            '#splitViewDragAndDrop');
+    assertTrue(!!toggle);
+    assertTrue(toggle.checked);
+
+    toggle.click();
+    await microtasksFinished();
+    assertFalse(appearancePage.get(
+        'prefs.browser.split_view_drag_and_drop_enabled.value'));
   });
 });
 
-suite('TabSearchPositionSettings', () => {
-  const TAB_SEARCH_IS_RIGHT_ALIGNED_PREF_PATH = 'tab_search.is_right_aligned';
-  const DEFAULT_TAB_SEARCH_IS_RIGHT_ALIGNED = false;
-  const UI_FEATURE_ALIGN_LEFT = 'foo';
-  const UI_FEATURE_ALIGN_RIGHT = 'bar';
-  const FALSEY_STRING = 'false';
-  const TRUTHY_STRING = 'true';
+suite('TabStripPositionSettings', () => {
+  let metricsBrowserProxy: TestMetricsBrowserProxy;
 
-  async function buildPage(startupPref: boolean, currentPref: boolean) {
+  setup(async () => {
     loadTimeData.overrideValues({
-      uiFeatureAlignLeft: UI_FEATURE_ALIGN_LEFT,
-      uiFeatureAlignRight: UI_FEATURE_ALIGN_RIGHT,
-      showTabSearchPositionSettings: true,
-      tabSearchIsRightAlignedAtStartup: startupPref,
+      showVerticalTabsEnabled: true,
     });
+
+    appearanceBrowserProxy = new TestAppearanceBrowserProxy();
+    AppearanceBrowserProxyImpl.setInstance(appearanceBrowserProxy);
+
+    metricsBrowserProxy = new TestMetricsBrowserProxy();
+    MetricsBrowserProxyImpl.setInstance(metricsBrowserProxy);
 
     createAppearancePage();
 
-    appearancePage.setPrefValue(
-        TAB_SEARCH_IS_RIGHT_ALIGNED_PREF_PATH, currentPref);
-    flush();
     await microtasksFinished();
-  }
-
-  function getTabSearchDropdown(): SettingsDropdownMenuElement|null {
-    return appearancePage.shadowRoot!
-        .querySelector<SettingsDropdownMenuElement>(
-            '#tabSearchPositionDropdown');
-  }
-
-  function getTabSearchRestartButton(): HTMLElement|null {
-    return appearancePage.shadowRoot!.querySelector(
-        '#tabSearchPositionRestart');
-  }
-
-  async function userClicksDropdownForOption(userChoice: boolean) {
-    const dropdown: SettingsDropdownMenuElement|null = getTabSearchDropdown();
-    if (dropdown === null) {
-      return;
-    }
-
-    dropdown.$.dropdownMenu.value = userChoice ? TRUTHY_STRING : FALSEY_STRING;
-    dropdown.dispatchEvent(new CustomEvent('change'));
-
-    // simulate the pref changing in the backend, This doesnt get triggered
-    // because the prefs are hardcoded.
-    appearancePage.setPrefValue(
-        TAB_SEARCH_IS_RIGHT_ALIGNED_PREF_PATH, userChoice);
-    flush();
-    await microtasksFinished();
-  }
-
-  setup(async () => {
-    await buildPage(
-        DEFAULT_TAB_SEARCH_IS_RIGHT_ALIGNED,
-        DEFAULT_TAB_SEARCH_IS_RIGHT_ALIGNED);
   });
 
-  test('shows when showTabSearchPositionSettings is true', () => {
-    assertTrue(!!getTabSearchDropdown());
+  teardown(function() {
+    appearancePage.remove();
   });
 
-  test('dropdown has expected options', () => {
-    const dropdown: SettingsDropdownMenuElement|null = getTabSearchDropdown();
+  test('Dropdown menu updates vertical_tabs.enabled.value', async function() {
+    assertFalse(appearancePage.get('prefs.vertical_tabs.enabled.value'));
 
+    const dropdown =
+        appearancePage.shadowRoot!.querySelector<SettingsDropdownMenuElement>(
+            '#tabStripPosition');
     assertTrue(!!dropdown);
-    assertEquals(2, dropdown?.menuOptions.length);
-    assertTrue(!!dropdown?.menuOptions.some(
-        option => option.name === UI_FEATURE_ALIGN_LEFT &&
-            option.value === FALSEY_STRING));
-    assertTrue(!!dropdown?.menuOptions.some(
-        option => option.name === UI_FEATURE_ALIGN_RIGHT &&
-            option.value === TRUTHY_STRING));
+
+    const selectElement = dropdown.$.dropdownMenu;
+    assertTrue(!!selectElement);
+
+    assertEquals('false', selectElement.value);
+
+    selectElement.value = 'true';
+    selectElement.dispatchEvent(new Event('change'));
+    await microtasksFinished();
+
+    assertTrue(appearancePage.get('prefs.vertical_tabs.enabled.value'));
+    assertEquals('true', selectElement.value);
+
+    selectElement.value = 'false';
+    selectElement.dispatchEvent(new Event('change'));
+    await microtasksFinished();
+
+    assertFalse(appearancePage.get('prefs.vertical_tabs.enabled.value'));
+    assertEquals('false', selectElement.value);
   });
 
-  test('dropdown sets the value', async () => {
-    const dropdown: SettingsDropdownMenuElement|null = getTabSearchDropdown();
+  test('Dropdown menu records user actions', async function() {
+    assertFalse(appearancePage.get('prefs.vertical_tabs.enabled.value'));
 
-    // Should be set to initial option of "False" based on pref.
-    assertEquals(FALSEY_STRING, dropdown?.getSelectedValue());
+    const dropdown =
+        appearancePage.shadowRoot!.querySelector<SettingsDropdownMenuElement>(
+            '#tabStripPosition');
+    assertTrue(!!dropdown);
 
-    // on user click of true, the dropdown should now show truthy
-    await userClicksDropdownForOption(/*userChoice=*/ true);
-    assertEquals(TRUTHY_STRING, dropdown?.getSelectedValue());
+    const selectElement = dropdown.$.dropdownMenu;
+    assertTrue(!!selectElement);
+    assertEquals('false', selectElement.value);
 
-    // on user click of false, the dropdown should now show falsey
-    await userClicksDropdownForOption(/*userChoice=*/ false);
-    assertEquals(FALSEY_STRING, dropdown?.getSelectedValue());
+    selectElement.value = 'true';
+    selectElement.dispatchEvent(new Event('change'));
+    const verticalEnabled = await appearanceBrowserProxy.whenCalled(
+        'recordVerticalTabStripModeChanged');
+    assertTrue(verticalEnabled);
+
+    appearanceBrowserProxy.reset();
+
+    selectElement.value = 'false';
+    selectElement.dispatchEvent(new Event('change'));
+    const horizontalEnabled = await appearanceBrowserProxy.whenCalled(
+        'recordVerticalTabStripModeChanged');
+    assertFalse(horizontalEnabled);
+  });
+});
+
+suite('TabStripComboButtonSettings', () => {
+  setup(async () => {
+    loadTimeData.overrideValues({
+      showTabStripComboButtonEnabled: true,
+      showProjectsPanelEnabled: true,
+    });
+
+    appearanceBrowserProxy = new TestAppearanceBrowserProxy();
+    AppearanceBrowserProxyImpl.setInstance(appearanceBrowserProxy);
+
+    createAppearancePage();
+
+    await microtasksFinished();
   });
 
-  test('restart button A11y', async () => {
-    await buildPage(/*startupPref=*/ false, /*currentPref=*/ true);
-    const button = getTabSearchRestartButton();
-    assertTrue(!!button);
-
-    // The restart button needs to have the "alert" aria attribute.
-    assertEquals('alert', button.role);
+  teardown(function() {
+    appearancePage.remove();
   });
 
-  test('restart button steady state', async () => {
-    await buildPage(/*startupPref=*/ false, /*currentPref=*/ false);
-    assertFalse(!!getTabSearchRestartButton());
+  test('Toggles update correct prefs', async function() {
+    assertTrue(appearancePage.get('prefs.tab_search.pinned_to_tabstrip.value'));
+    assertTrue(
+        appearancePage.get('prefs.projects_panel.pinned_to_tabstrip.value'));
 
-    await buildPage(/*startupPref=*/ false, /*currentPref=*/ true);
-    assertTrue(!!getTabSearchRestartButton());
+    const tabSearchToggle =
+        appearancePage.shadowRoot!.querySelector<SettingsToggleButtonElement>(
+            '#showTabSearchButton');
+    assertTrue(!!tabSearchToggle);
+    assertTrue(tabSearchToggle.checked);
 
-    await buildPage(/*startupPref=*/ true, /*currentPref=*/ false);
-    assertTrue(!!getTabSearchRestartButton());
+    const projectsToggle =
+        appearancePage.shadowRoot!.querySelector<SettingsToggleButtonElement>(
+            '#showProjectsPanelButton');
+    assertTrue(!!projectsToggle);
+    assertTrue(projectsToggle.checked);
 
-    await buildPage(/*startupPref=*/ true, /*currentPref=*/ true);
-    assertFalse(!!getTabSearchRestartButton());
+    tabSearchToggle.click();
+    await microtasksFinished();
+    assertFalse(
+        appearancePage.get('prefs.tab_search.pinned_to_tabstrip.value'));
+
+    projectsToggle.click();
+    await microtasksFinished();
+    assertFalse(
+        appearancePage.get('prefs.projects_panel.pinned_to_tabstrip.value'));
   });
 
-  test('restart button shows on change', async () => {
-    assertFalse(!!getTabSearchRestartButton());
+  test('Everything menu toggle updates correct pref', async function() {
+    loadTimeData.overrideValues({
+      showTabStripComboButtonEnabled: true,
+      showProjectsPanelEnabled: false,
+      showEverythingMenuEnabled: true,
+    });
+    createAppearancePage();
+    await microtasksFinished();
 
-    await userClicksDropdownForOption(/*userChoice=*/ true);
-    assertTrue(!!getTabSearchRestartButton());
+    assertTrue(
+        appearancePage.get('prefs.everything_menu.pinned_to_tabstrip.value'));
 
-    await userClicksDropdownForOption(/*userChoice=*/ false);
-    assertFalse(!!getTabSearchRestartButton());
+    const everythingToggle =
+        appearancePage.shadowRoot!.querySelector<SettingsToggleButtonElement>(
+            '#showEverythingMenuButton');
+    assertTrue(!!everythingToggle);
+    assertTrue(everythingToggle.checked);
+
+    everythingToggle.click();
+    await microtasksFinished();
+    assertFalse(
+        appearancePage.get('prefs.everything_menu.pinned_to_tabstrip.value'));
+  });
+
+  test('Toggles hidden when disabled', async function() {
+    loadTimeData.overrideValues({
+      showTabStripComboButtonEnabled: false,
+      showProjectsPanelEnabled: false,
+      showEverythingMenuEnabled: false,
+    });
+    createAppearancePage();
+    await microtasksFinished();
+
+    assertFalse(
+        !!appearancePage.shadowRoot!.querySelector('#showTabSearchButton'));
+    assertFalse(
+        !!appearancePage.shadowRoot!.querySelector('#showProjectsPanelButton'));
+    assertFalse(!!appearancePage.shadowRoot!.querySelector(
+        '#showEverythingMenuButton'));
   });
 });

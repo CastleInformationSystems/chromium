@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
 #include "base/notreached.h"
@@ -17,10 +18,10 @@
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/tab_search_feature.h"
 #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model_factory.h"
 #include "chrome/browser/ui/toolbar/toolbar_pref_names.h"
-#include "chrome/browser/ui/ui_features.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
@@ -64,15 +65,13 @@ bool PinnedToolbarActionsModel::CanUpdate() {
   return profile_->IsRegularProfile();
 }
 
-bool PinnedToolbarActionsModel::Contains(
-    const actions::ActionId& action_id) const {
+bool PinnedToolbarActionsModel::Contains(actions::ActionId action_id) const {
   auto iter = std::ranges::find(pinned_action_ids_, action_id);
   return iter != pinned_action_ids_.end();
 }
 
-void PinnedToolbarActionsModel::UpdatePinnedState(
-    const actions::ActionId& action_id,
-    const bool should_pin) {
+void PinnedToolbarActionsModel::UpdatePinnedState(actions::ActionId action_id,
+                                                  const bool should_pin) {
   if (!CanUpdate()) {
     // At a minimum, incognito should be read-only. Guest mode should not be
     // able to modify the prefs either.
@@ -102,9 +101,8 @@ void PinnedToolbarActionsModel::UpdatePinnedState(
   }
 }
 
-void PinnedToolbarActionsModel::MovePinnedAction(
-    const actions::ActionId& action_id,
-    int target_index) {
+void PinnedToolbarActionsModel::MovePinnedAction(actions::ActionId action_id,
+                                                 int target_index) {
   if (!CanUpdate()) {
     // At a minimum, incognito should be read-only. Guest mode should not be
     // able to modify the prefs either.
@@ -153,7 +151,7 @@ void PinnedToolbarActionsModel::MovePinnedAction(
   }
 }
 
-void PinnedToolbarActionsModel::PinAction(const actions::ActionId& action_id) {
+void PinnedToolbarActionsModel::PinAction(actions::ActionId action_id) {
   std::vector<actions::ActionId> updated_pinned_action_ids = pinned_action_ids_;
 
   updated_pinned_action_ids.push_back(action_id);
@@ -167,8 +165,7 @@ void PinnedToolbarActionsModel::PinAction(const actions::ActionId& action_id) {
   }
 }
 
-void PinnedToolbarActionsModel::UnpinAction(
-    const actions::ActionId& action_id) {
+void PinnedToolbarActionsModel::UnpinAction(actions::ActionId action_id) {
   std::vector<actions::ActionId> updated_pinned_action_ids = pinned_action_ids_;
   std::erase(updated_pinned_action_ids, action_id);
 
@@ -182,7 +179,7 @@ void PinnedToolbarActionsModel::UnpinAction(
 }
 
 void PinnedToolbarActionsModel::UpdatePinnedActionIds() {
-  const base::Value::List& updated_pinned_action_ids =
+  const base::ListValue& updated_pinned_action_ids =
       pref_service_->GetList(prefs::kPinnedActions);
 
   // TODO(dljames): Investigate if there is a more optimal way to do this kind
@@ -219,6 +216,8 @@ void PinnedToolbarActionsModel::UpdatePinnedActionIds() {
 void PinnedToolbarActionsModel::ResetToDefault() {
   pref_service_->ClearPref(prefs::kShowHomeButton);
   pref_service_->ClearPref(prefs::kShowForwardButton);
+  pref_service_->ClearPref(prefs::kPinSplitTabButton);
+  pref_service_->ClearPref(prefs::kPinContextualTaskButton);
   pref_service_->ClearPref(prefs::kPinnedActions);
 }
 
@@ -226,13 +225,20 @@ bool PinnedToolbarActionsModel::IsDefault() const {
   const bool action_are_default =
       pref_service_->GetDefaultPrefValue(prefs::kPinnedActions)->GetList() ==
       pref_service_->GetList(prefs::kPinnedActions);
-  const bool home_is_default =
-      pref_service_->GetDefaultPrefValue(prefs::kShowHomeButton)->GetBool() ==
-      pref_service_->GetBoolean(prefs::kShowHomeButton);
+
+  auto is_default_pref_value = [&](const std::string pref_path) {
+    return pref_service_->GetDefaultPrefValue(pref_path)->GetBool() ==
+           pref_service_->GetBoolean(pref_path);
+  };
+  const bool home_is_default = is_default_pref_value(prefs::kShowHomeButton);
   const bool forward_is_default =
-      pref_service_->GetDefaultPrefValue(prefs::kShowForwardButton)
-          ->GetBool() == pref_service_->GetBoolean(prefs::kShowForwardButton);
-  return action_are_default && home_is_default && forward_is_default;
+      is_default_pref_value(prefs::kShowForwardButton);
+  const bool open_split_is_default =
+      is_default_pref_value(prefs::kPinSplitTabButton);
+  const bool contextual_task_is_default =
+      is_default_pref_value(prefs::kPinContextualTaskButton);
+  return action_are_default && home_is_default && forward_is_default &&
+         open_split_is_default && contextual_task_is_default;
 }
 
 void PinnedToolbarActionsModel::MaybeMigrateExistingPinnedStates() {
@@ -243,9 +249,12 @@ void PinnedToolbarActionsModel::MaybeMigrateExistingPinnedStates() {
     UpdatePinnedState(kActionShowChromeLabs, true);
     pref_service_->SetBoolean(prefs::kPinnedChromeLabsMigrationComplete, true);
   }
-
-  if (base::FeatureList::IsEnabled(features::kPinnedCastButton) &&
-      !pref_service_->GetBoolean(prefs::kPinnedCastMigrationComplete)) {
+  if (features::HasTabSearchToolbarButton() &&
+      !pref_service_->GetBoolean(prefs::kTabSearchMigrationComplete)) {
+    UpdatePinnedState(kActionTabSearch, true);
+    pref_service_->SetBoolean(prefs::kTabSearchMigrationComplete, true);
+  }
+  if (!pref_service_->GetBoolean(prefs::kPinnedCastMigrationComplete)) {
     bool previously_pinned =
         pref_service_->GetBoolean(prefs::kShowCastIconInToolbar);
     UpdatePinnedState(kActionRouteMedia, previously_pinned);
@@ -261,7 +270,7 @@ PinnedToolbarActionsModel::PinnedActionIds() const {
 void PinnedToolbarActionsModel::UpdatePref(
     const std::vector<actions::ActionId>& updated_list) {
   ScopedListPrefUpdate update(pref_service_, prefs::kPinnedActions);
-  base::Value::List& list_of_values = update.Get();
+  base::ListValue& list_of_values = update.Get();
   list_of_values.clear();
   for (auto id : updated_list) {
     const std::optional<std::string>& id_string =

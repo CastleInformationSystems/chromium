@@ -11,11 +11,11 @@
 #include <utility>
 
 #include "base/callback_list.h"
+#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
-#include "chrome/browser/ui/tabs/tab_utils.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/tabs/fade_footer_view.h"
 #include "ui/base/metadata/metadata_header_macros.h"
@@ -31,10 +31,16 @@ namespace gfx {
 class ImageSkia;
 }
 
-class Tab;
+namespace tabs {
+enum class TabAlert;
+}
+
 class TabStyle;
 class FadeLabelView;
-struct TabRendererData;
+class HoverCardAnchorTarget;
+namespace tabs {
+struct TabData;
+}
 
 // Dialog that displays an informational hover card containing page information.
 class TabHoverCardBubbleView : public views::BubbleDialogDelegateView {
@@ -58,17 +64,18 @@ class TabHoverCardBubbleView : public views::BubbleDialogDelegateView {
     bool show_memory_usage = true;
   };
 
-  explicit TabHoverCardBubbleView(Tab* tab, const InitParams& params);
+  explicit TabHoverCardBubbleView(HoverCardAnchorTarget* anchor_target,
+                                  const InitParams& params);
   TabHoverCardBubbleView(const TabHoverCardBubbleView&) = delete;
   TabHoverCardBubbleView& operator=(const TabHoverCardBubbleView&) = delete;
   ~TabHoverCardBubbleView() override;
 
-  // Create the CollaborationMessagingRowData from TabRendererData.
+  // Create the CollaborationMessagingRowData from tabs::TabData.
   CollaborationMessagingRowData GetCollaborationMessagingData(
-      const TabRendererData& tab_data);
+      const tabs::TabData& tab_data);
 
   // Updates and formats title, alert state, domain, and preview image.
-  void UpdateCardContent(const Tab* tab);
+  void UpdateCardContent(const HoverCardAnchorTarget* anchor_target);
 
   // Update the text fade to the given percent, which should be between 0 and 1.
   void SetTextFade(double percent);
@@ -79,6 +86,12 @@ class TabHoverCardBubbleView : public views::BubbleDialogDelegateView {
   // Specifies that the hover card should display a placeholder image
   // specifying that no preview for the tab is available (yet).
   void SetPlaceholderImage();
+
+  // Specifies that the hover card should display a crashed image
+  // specifying that the tab has crashed.
+  void SetCrashedImage();
+
+  void SetSliding(bool sliding) { sliding_ = sliding; }
 
   // Accessors used by tests.
   std::u16string_view GetTitleTextForTesting() const;
@@ -91,6 +104,10 @@ class TabHoverCardBubbleView : public views::BubbleDialogDelegateView {
   // available, or `std::nullopt` to disable crossfades entirely.
   static std::optional<double> GetPreviewImageCrossfadeStart();
 
+ protected:
+  // views::View:
+  void AddedToWidget() override;
+
  private:
   FRIEND_TEST_ALL_PREFIXES(TabHoverCardFadeFooterInteractiveUiTest,
                            BackgroundTabHoverCardContentsHaveCorrectDimensions);
@@ -100,11 +117,16 @@ class TabHoverCardBubbleView : public views::BubbleDialogDelegateView {
   gfx::Size CalculatePreferredSize(
       const views::SizeBounds& available_size) const override;
 
+  // BubbleDialogDelegate:
+  void OnAnchorBoundsChanged() override;
+
+  bool sliding_ = false;
+
   raw_ptr<FadeLabelView> title_label_ = nullptr;
   raw_ptr<FadeLabelView> domain_label_ = nullptr;
   raw_ptr<ThumbnailView> thumbnail_view_ = nullptr;
   raw_ptr<FooterView> footer_view_ = nullptr;
-  std::optional<TabAlertState> alert_state_;
+  std::optional<tabs::TabAlert> alert_state_;
   const raw_ptr<const TabStyle> tab_style_;
 
   const InitParams bubble_params_;

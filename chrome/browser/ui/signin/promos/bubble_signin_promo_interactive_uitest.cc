@@ -2,7 +2,15 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/path_service.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/test_future.h"
+#include "base/version.h"
+#include "base/version_info/version_info.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
+#include "chrome/browser/extensions/sync/account_extension_tracker.h"
 #include "chrome/browser/password_manager/password_manager_test_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/chrome_signin_client_test_util.h"
@@ -11,6 +19,10 @@
 #include "chrome/browser/signin/signin_util.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/extensions/extension_post_install_dialog.h"
+#include "chrome/browser/ui/hats/hats_service_factory.h"
+#include "chrome/browser/ui/hats/mock_hats_service.h"
+#include "chrome/browser/ui/hats/survey_config.h"
 #include "chrome/browser/ui/passwords/manage_passwords_test.h"
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
 #include "chrome/browser/ui/signin/promos/bubble_signin_promo_signin_button_view.h"
@@ -18,15 +30,24 @@
 #include "chrome/browser/ui/signin/promos/signin_promo_tab_helper.h"
 #include "chrome/browser/ui/views/autofill/address_sign_in_promo_view.h"
 #include "chrome/browser/ui/views/autofill/save_address_profile_view.h"
+#include "chrome/browser/ui/views/bookmarks/bookmark_bubble_view.h"
+#include "chrome/browser/ui/views/bookmarks/bookmark_sign_in_promo_bubble_view.h"
+#include "chrome/browser/ui/views/extensions/extension_post_install_dialog_view_utils.h"
 #include "chrome/browser/ui/views/passwords/password_bubble_view_base.h"
 #include "chrome/browser/ui/views/passwords/password_save_update_view.h"
+#include "chrome/browser/ui/webui/signin/signin_utils_desktop.h"
+#include "chrome/common/chrome_paths.h"
+#include "chrome/grit/branded_strings.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "components/autofill/content/browser/content_autofill_client.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/bookmark_node.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_form_manager.h"
 #include "components/password_manager/core/browser/password_manager_test_utils.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
 #include "components/signin/public/base/consent_level.h"
@@ -37,10 +58,16 @@
 #include "components/signin/public/identity_manager/accounts_mutator.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
+#include "components/signin/public/identity_manager/identity_utils.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/features.h"
-#include "components/sync/test/mock_sync_service.h"
+#include "components/sync/base/user_selectable_type.h"
+#include "components/sync/service/local_data_description.h"
+#include "components/sync/test/test_sync_service.h"
+#include "components/sync_bookmarks/switches.h"
 #include "content/public/test/browser_test.h"
+#include "extensions/browser/install_verifier.h"
+#include "extensions/common/extension.h"
 #include "google_apis/gaia/gaia_auth_consumer.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/window/dialog_client_view.h"
@@ -53,20 +80,35 @@ using autofill::AutofillProfile;
 using autofill::ContentAutofillClient;
 using autofill::SaveAddressProfileView;
 
+using extensions::AccountExtensionTracker;
+using extensions::Extension;
+
 constexpr char kButton[] = "SignInButton";
 
 using testing::_;
+using testing::Eq;
+using testing::Pair;
 using testing::Return;
+using testing::UnorderedElementsAre;
 
-std::unique_ptr<KeyedService> BuildMockSyncService(
+std::unique_ptr<KeyedService> BuildTestSyncService(
     content::BrowserContext* context) {
-  return std::make_unique<testing::NiceMock<syncer::MockSyncService>>();
+  return std::make_unique<testing::NiceMock<syncer::TestSyncService>>();
 }
 
 }  // namespace
 
 class BubbleSignInPromoInteractiveUITest : public ManagePasswordsTest {
  public:
+  BubbleSignInPromoInteractiveUITest() {
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/
+        {switches::kSyncEnableBookmarksInTransportMode,
+         switches::kChromeIdentitySurveySigninPromoBubbleDismissed,
+         syncer::kUnoPhase2FollowUp},
+        /*disabled_features=*/{});
+  }
+
   void SetUpInProcessBrowserTestFixture() override {
     ManagePasswordsTest::SetUpInProcessBrowserTestFixture();
     url_loader_factory_helper_.SetUp();
@@ -76,37 +118,79 @@ class BubbleSignInPromoInteractiveUITest : public ManagePasswordsTest {
                 base::BindRepeating(&BubbleSignInPromoInteractiveUITest::
                                         OnWillCreateBrowserContextServices,
                                     base::Unretained(this)));
-    scoped_feature_list_.InitWithFeatures(
-        /*enabled_features=*/{switches::kImprovedSigninUIOnDesktop},
-        /*disabled_features=*/{});
   }
 
   void OnWillCreateBrowserContextServices(content::BrowserContext* context) {
     // Create local password store and mock sync service.
     local_password_store_ = CreateAndUseTestPasswordStore(context);
     SyncServiceFactory::GetInstance()->SetTestingFactoryAndUse(
-        context, base::BindRepeating(&BuildMockSyncService));
+        context, base::BindRepeating(&BuildTestSyncService));
   }
 
   void SetUpOnMainThread() override {
     ManagePasswordsTest::SetUpOnMainThread();
-    ON_CALL(sync_service_mock(), GetDataTypesForTransportOnlyMode())
-        .WillByDefault(Return(syncer::DataTypeSet::All()));
+
+    // Test Sync Service is signed in by default.
+    test_sync_service().SetSignedOut();
+
+    mock_hats_service_ = static_cast<MockHatsService*>(
+        HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+            browser()->profile(), base::BindRepeating(&BuildMockHatsService)));
   }
 
-  // Trigger the password save by simulating an "Accept" in the password bubble,
-  // and wait for it to appear in the profile store.
-  void SavePassword();
+  void TearDownOnMainThread() override {
+    mock_hats_service_ = nullptr;
+    ManagePasswordsTest::TearDownOnMainThread();
+  }
 
-  // Address save callback for `TriggerSaveAddressBubble`.
-  void SaveAddress(autofill::AutofillClient::AddressPromptUserDecision decision,
-                   base::optional_ref<const AutofillProfile> profile);
+  // Sets the values returned by `TestSyncService::GetLocalDataDescriptions()`.
+  // Overrides existing values previously set.
+  void SetLocalDataDescription(syncer::DataType data_type,
+                               syncer::LocalDataItemModel::DataId data_id);
+
+  // Returns whether the SyncService has `data_id` with `data_type` as the type
+  // in its local storage fetched from
+  // `TestSyncService::GetLocalDataDescriptions()`.
+  bool HasLocalDataItemId(syncer::DataType data_type,
+                          syncer::LocalDataItemModel::DataId data_id);
+
+  // Shows the Password Bubble and trigger the password save by simulating an
+  // "Accept" in the password bubble, and wait for it to appear in the profile
+  // store. Saves the password in the sync service local data, and returns the
+  // corresponding `syncer::LocalDataItemModel::DataId`.
+  syncer::LocalDataItemModel::DataId SaveLocalPassword();
+
+  // Address save callback for `TriggerSaveLocalAddressBubble`.
+  void SaveLocalAddress(
+      autofill::AutofillClient::AddressPromptUserDecision decision,
+      base::optional_ref<const AutofillProfile> address);
 
   // Trigger the address save bubble. This does not save the address yet.
-  void TriggerSaveAddressBubble(const AutofillProfile& address);
+  void TriggerSaveLocalAddressBubble(const AutofillProfile& address);
 
-  // Perform a sign in with the `access_point`.
-  void SignIn(signin_metrics::AccessPoint access_point);
+  // Shows the bookmark bubble and saves a new bookmark as a child of `parent`.
+  // For local bookmarks, the bookmark is also added to the local storage so
+  // that it is retrieved from the Sync Service. It is also added when the
+  // signed in account is in pending state to simplify test expectations.
+  // Returns the saved bookmark.
+  const bookmarks::BookmarkNode* SaveAndShowBookmarkBubble(
+      const bookmarks::BookmarkNode* parent);
+
+  // Add a local extension.
+  scoped_refptr<const Extension> InstallLocalExtension();
+
+  // Generates a step that expects that `data_id` is retrievable from the
+  // `SyncService` local data.
+  auto ExpectLocalDataIsStored(syncer::DataType data_type,
+                               syncer::LocalDataItemModel::DataId data_id);
+
+  // Perform a sign in with the `access_point`. Also enables Transport mode in
+  // `TestSyncService`.
+  AccountInfo SignIn(signin_metrics::AccessPoint access_point);
+
+  // Matches the sign in state of the `TestSyncService` to align with that of
+  // the `signin::IdentityManager`.
+  void EnsureSyncServiceSigninStateConsistency();
 
   // Returns true if the current tab's URL is a sign in URL.
   bool IsSignInURL();
@@ -114,13 +198,6 @@ class BubbleSignInPromoInteractiveUITest : public ManagePasswordsTest {
   // Returns true if there is a primary account without a refresh token in
   // persistent error state.
   bool IsSignedIn();
-
-  // Mock the activation of the sync service upon sign in.
-  void ActivateSyncService() {
-    ON_CALL(sync_service_mock(), GetTransportState())
-        .WillByDefault(Return(syncer::SyncService::TransportState::ACTIVE));
-    ON_CALL(sync_service_mock(), HasSyncConsent()).WillByDefault(Return(true));
-  }
 
   auto SendKeyPress(ui::KeyboardCode key) {
     return Check([this, key]() {
@@ -141,8 +218,8 @@ class BubbleSignInPromoInteractiveUITest : public ManagePasswordsTest {
     return client().GetPersonalDataManager().address_data_manager();
   }
 
-  syncer::MockSyncService& sync_service_mock() {
-    return *static_cast<syncer::MockSyncService*>(
+  syncer::TestSyncService& test_sync_service() {
+    return *static_cast<syncer::TestSyncService*>(
         SyncServiceFactory::GetForProfile(browser()->profile()));
   }
 
@@ -155,6 +232,7 @@ class BubbleSignInPromoInteractiveUITest : public ManagePasswordsTest {
   }
 
  protected:
+  raw_ptr<MockHatsService> mock_hats_service_ = nullptr;
   base::test::ScopedFeatureList scoped_feature_list_;
 
   ChromeSigninClientWithURLLoaderHelper url_loader_factory_helper_;
@@ -162,41 +240,168 @@ class BubbleSignInPromoInteractiveUITest : public ManagePasswordsTest {
   scoped_refptr<password_manager::TestPasswordStore> local_password_store_;
 };
 
-void BubbleSignInPromoInteractiveUITest::SavePassword() {
+void BubbleSignInPromoInteractiveUITest::SetLocalDataDescription(
+    syncer::DataType data_type,
+    syncer::LocalDataItemModel::DataId data_id) {
+  syncer::LocalDataItemModel local_data_model;
+  local_data_model.id = std::move(data_id);
+  syncer::LocalDataDescription local_data_description;
+  local_data_description.type = data_type;
+  local_data_description.local_data_models.push_back(local_data_model);
+
+  test_sync_service().SetLocalDataDescriptions(
+      {{data_type, std::move(local_data_description)}});
+}
+
+bool BubbleSignInPromoInteractiveUITest::HasLocalDataItemId(
+    syncer::DataType data_type,
+    syncer::LocalDataItemModel::DataId data_id) {
+  // Gets all local descriptions.
+  base::test::TestFuture<
+      std::map<syncer::DataType, syncer::LocalDataDescription>>
+      future_local_data;
+  test_sync_service().GetLocalDataDescriptions({data_type},
+                                               future_local_data.GetCallback());
+  std::map<syncer::DataType, syncer::LocalDataDescription> local_data =
+      future_local_data.Get();
+
+  // Filters by `data_type`.
+  // Then checks whether `data_id` exists in the list of models by comparing
+  // `syncer::LocalDataItemModel::Id`
+  if (auto it = local_data.find(data_type); it != local_data.end()) {
+    return std::find_if(it->second.local_data_models.begin(),
+                        it->second.local_data_models.end(),
+                        [data_id](const syncer::LocalDataItemModel& model) {
+                          return model.id == data_id;
+                        }) != it->second.local_data_models.end();
+  }
+
+  return false;
+}
+
+syncer::LocalDataItemModel::DataId
+BubbleSignInPromoInteractiveUITest::SaveLocalPassword() {
+  // Set up password and the local password store.
+  std::unique_ptr<password_manager::PasswordFormManager> password_form_manager =
+      CreateFormManager(local_password_store_.get(), nullptr);
+  password_manager::PasswordForm password_form =
+      password_form_manager->GetPendingCredentials();
+  GetController()->OnPasswordSubmitted(std::move(password_form_manager));
+
   password_manager::PasswordStoreWaiter store_waiter(
       local_password_store_.get());
-
   PasswordBubbleViewBase* bubble =
       PasswordBubbleViewBase::manage_password_bubble();
   bubble->AcceptDialog();
-
   store_waiter.WaitOrReturn();
+
+  // Check that it was properly saved to profile store.
+  EXPECT_EQ(1u, local_password_store_->stored_passwords().size());
+
+  syncer::LocalDataItemModel::DataId data_id =
+      PasswordFormUniqueKey(password_form);
+  SetLocalDataDescription(syncer::DataType::PASSWORDS, data_id);
+  return data_id;
 }
 
-void BubbleSignInPromoInteractiveUITest::SaveAddress(
+void BubbleSignInPromoInteractiveUITest::SaveLocalAddress(
     autofill::AutofillClient::AddressPromptUserDecision decision,
-    base::optional_ref<const AutofillProfile> profile) {
-  address_data_manager().AddProfile(*profile);
+    base::optional_ref<const AutofillProfile> address) {
+  address_data_manager().AddProfile(*address);
+
+  SetLocalDataDescription(syncer::DataType::CONTACT_INFO, address->guid());
 }
 
-void BubbleSignInPromoInteractiveUITest::TriggerSaveAddressBubble(
+void BubbleSignInPromoInteractiveUITest::TriggerSaveLocalAddressBubble(
     const AutofillProfile& address) {
   client().ConfirmSaveAddressProfile(
-      address, nullptr, false,
-      base::BindOnce(&BubbleSignInPromoInteractiveUITest::SaveAddress,
+      address, nullptr, /*save_address_bubble_type=*/
+      autofill::AutofillClient::SaveAddressBubbleType::kSave,
+      base::BindOnce(&BubbleSignInPromoInteractiveUITest::SaveLocalAddress,
                      base::Unretained(this)));
 }
 
-void BubbleSignInPromoInteractiveUITest::SignIn(
+const bookmarks::BookmarkNode*
+BubbleSignInPromoInteractiveUITest::SaveAndShowBookmarkBubble(
+    const bookmarks::BookmarkNode* parent) {
+  const GURL kUrl("http://test.com");
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  const bookmarks::BookmarkNode* bookmark =
+      model->AddURL(parent, 0, std::u16string(), kUrl);
+  browser()->window()->ShowBookmarkBubble(bookmark->url(), false);
+
+  // Adds the new bookmarks into the local storage to be retrieved from the
+  // Sync Service.
+  if (model->IsLocalOnlyNode(*parent) ||
+      // In production this does not happen - but in this test, it allows to
+      // simply test that
+      // `SyncService::SelectTypeAndMigrateLocalDataItemsWhenActive()` is
+      // called correctly, even though it is a no-op when in sign-in pending
+      // and saving an account bookmark.
+      signin_util::IsSigninPending(identity_manager())) {
+    SetLocalDataDescription(syncer::DataType::BOOKMARKS, bookmark->id());
+  }
+
+  return bookmark;
+}
+
+scoped_refptr<const Extension>
+BubbleSignInPromoInteractiveUITest::InstallLocalExtension() {
+  extensions::ScopedInstallVerifierBypassForTest install_verifier_bypass;
+  base::FilePath test_data_dir;
+  base::PathService::Get(chrome::DIR_TEST_DATA, &test_data_dir);
+  test_data_dir = test_data_dir.AppendASCII("extensions");
+
+  extensions::ChromeTestExtensionLoader extension_loader(browser()->profile());
+  extension_loader.set_pack_extension(true);
+
+  scoped_refptr<const Extension> extension = extension_loader.LoadExtension(
+      test_data_dir.AppendASCII("simple_with_file"));
+  SetLocalDataDescription(syncer::DataType::EXTENSIONS, extension->id());
+  return extension;
+}
+
+auto BubbleSignInPromoInteractiveUITest::ExpectLocalDataIsStored(
+    syncer::DataType data_type,
+    syncer::LocalDataItemModel::DataId data_id) {
+  return Do([&, data_type, data_id]() {
+    EXPECT_TRUE(HasLocalDataItemId(data_type, data_id));
+  });
+}
+
+AccountInfo BubbleSignInPromoInteractiveUITest::SignIn(
     signin_metrics::AccessPoint access_point) {
-  ActivateSyncService();
-  signin::MakeAccountAvailable(
+  AccountInfo account_info = signin::MakeAccountAvailable(
       identity_manager(),
       signin::AccountAvailabilityOptionsBuilder(test_url_loader_factory())
           .WithCookie()
           .WithAccessPoint(access_point)
           .AsPrimary(signin::ConsentLevel::kSignin)
           .Build("test@email.com"));
+  ExtendAccountInfo(account_info);
+
+  EnsureSyncServiceSigninStateConsistency();
+
+  return account_info;
+}
+
+void BubbleSignInPromoInteractiveUITest::
+    EnsureSyncServiceSigninStateConsistency() {
+  if (IsSignedIn()) {
+    test_sync_service().SetSignedIn(
+        signin::ConsentLevel::kSignin,
+        identity_manager()->FindExtendedAccountInfo(
+            identity_manager()->GetPrimaryAccountInfo(
+                signin::ConsentLevel::kSignin)));
+
+    test_sync_service().SetMaxTransportState(
+        syncer::SyncService::TransportState::ACTIVE);
+  } else {
+    test_sync_service().SetSignedOut();
+    test_sync_service().SetMaxTransportState(
+        syncer::SyncService::TransportState::DISABLED);
+  }
 }
 
 bool BubbleSignInPromoInteractiveUITest::IsSignInURL() {
@@ -211,8 +416,10 @@ bool BubbleSignInPromoInteractiveUITest::IsSignedIn() {
 }
 
 void BubbleSignInPromoInteractiveUITest::ExtendAccountInfo(AccountInfo& info) {
-  info.given_name = "FirstName";
-  info.full_name = "FirstName LastName";
+  info = AccountInfo::Builder(info)
+             .SetGivenName("FirstName")
+             .SetFullName("FirstName LastName")
+             .Build();
   signin::UpdateAccountInfoForAccount(identity_manager(), info);
 }
 
@@ -223,29 +430,25 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
                        PasswordSignInPromoNoAccountPresent) {
   base::HistogramTester histogram_tester;
 
-  // Set up password and the local password store.
-  GetController()->OnPasswordSubmitted(
-      CreateFormManager(local_password_store_.get(), nullptr));
-
-  // Save the password and check that it was properly saved to profile store.
-  SavePassword();
-  EXPECT_EQ(1u, local_password_store_->stored_passwords().size());
+  // Save a local password.
+  syncer::LocalDataItemModel::DataId password_data_id = SaveLocalPassword();
 
   // Wait for the bubble to be replaced with the sign in promo and click the
   // sign in button.
   RunTestSequence(
       WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
                    kBubbleSignInPromoSignInButtonHasCallback),
-      EnsurePresent(PasswordSaveUpdateView::kPasswordBubble),
+      EnsurePresent(PasswordSaveUpdateView::kPasswordBubbleElementId),
+      EnsureNotPresent(PasswordSaveUpdateView::kExtraButtonElementId),
       SetOnIncompatibleAction(
           OnIncompatibleAction::kIgnoreAndContinue,
           "Screenshot can only run in pixel_tests on Windows."),
-      Screenshot(PasswordSaveUpdateView::kPasswordBubble, std::string(),
-                 "5455375"),
+      Screenshot(PasswordSaveUpdateView::kPasswordBubbleElementId,
+                 std::string(), "5455375"),
       NameChildViewByType<views::MdTextButton>(
           BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
       PressButton(kButton).SetMustRemainVisible(false),
-      EnsureNotPresent(PasswordSaveUpdateView::kPasswordBubble));
+      EnsureNotPresent(PasswordSaveUpdateView::kPasswordBubbleElementId));
 
   // Check that clicking the sign in button navigated to a sign in page.
   EXPECT_TRUE(IsSignInURL());
@@ -256,10 +459,12 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
                   *browser()->tab_strip_model()->GetActiveWebContents())
                   ->IsInitializedForTesting());
 
-  // This would move the password to account storage.
-  EXPECT_CALL(sync_service_mock(), SelectTypeAndMigrateLocalDataItemsWhenActive(
-                                       syncer::PASSWORDS, _))
-      .Times(1);
+  // Passwords are initially off.
+  ASSERT_FALSE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kPasswords));
+  // Local password can be retrieved from SyncService local data.
+  ASSERT_TRUE(
+      HasLocalDataItemId(syncer::DataType::PASSWORDS, password_data_id));
 
   // Simulate a sign in event with the correct access point, which should call
   // `SelectTypeAndMigrateLocalDataItemsWhenActive()`.
@@ -267,6 +472,13 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
 
   // Check that the sign in was successful.
   EXPECT_TRUE(IsSignedIn());
+
+  // Passwords are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kPasswords));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(
+      HasLocalDataItemId(syncer::DataType::PASSWORDS, password_data_id));
 
   // Signin metrics - Offered/Started/Completed are recorded, but no values for
   // WebSignin (WithDefault).
@@ -286,6 +498,10 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
   histogram_tester.ExpectBucketCount(
       "Signin.SignInPromo.Accepted",
       signin_metrics::AccessPoint::kPasswordBubble, 1);
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kPasswordBubble, 0);
 }
 
 IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
@@ -302,36 +518,33 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
           .Build("test@email.com"));
   ExtendAccountInfo(info);
 
-  // Set up password and the local password store.
-  GetController()->OnPasswordSubmitted(
-      CreateFormManager(local_password_store_.get(), nullptr));
+  // Save a local password.
+  syncer::LocalDataItemModel::DataId password_data_id = SaveLocalPassword();
 
-  // Save the password and check that it was properly saved to profile store.
-  SavePassword();
-  EXPECT_EQ(1u, local_password_store_->stored_passwords().size());
-
-  // This would move the password to account storage.
-  EXPECT_CALL(sync_service_mock(), SelectTypeAndMigrateLocalDataItemsWhenActive(
-                                       syncer::PASSWORDS, _))
-      .Times(1);
+  // Passwords are initially off.
+  ASSERT_FALSE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kPasswords));
+  // Local password can be retrieved from SyncService local data.
+  ASSERT_TRUE(
+      HasLocalDataItemId(syncer::DataType::PASSWORDS, password_data_id));
 
   // Wait for the bubble to be replaced with the sign in promo and click the
   // sign in button. This should directly sign the user in and trigger the data
   // migration.
-  ActivateSyncService();
   RunTestSequence(
       WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
                    kBubbleSignInPromoSignInButtonHasCallback),
-      EnsurePresent(PasswordSaveUpdateView::kPasswordBubble),
+      EnsurePresent(PasswordSaveUpdateView::kPasswordBubbleElementId),
+      EnsureNotPresent(PasswordSaveUpdateView::kExtraButtonElementId),
       SetOnIncompatibleAction(
           OnIncompatibleAction::kIgnoreAndContinue,
           "Screenshot can only run in pixel_tests on Windows."),
-      Screenshot(PasswordSaveUpdateView::kPasswordBubble, std::string(),
-                 "5455375"),
+      Screenshot(PasswordSaveUpdateView::kPasswordBubbleElementId,
+                 std::string(), "5455375"),
       NameChildViewByType<views::MdTextButton>(
           BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
       PressButton(kButton).SetMustRemainVisible(false),
-      EnsureNotPresent(PasswordSaveUpdateView::kPasswordBubble));
+      EnsureNotPresent(PasswordSaveUpdateView::kPasswordBubbleElementId));
 
   // Check that there is no helper attached to the sign in tab, because the
   // password was already moved.
@@ -341,6 +554,14 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
 
   // Check that the sign in was successful.
   EXPECT_TRUE(IsSignedIn());
+  EnsureSyncServiceSigninStateConsistency();
+
+  // Passwords are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kPasswords));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(
+      HasLocalDataItemId(syncer::DataType::PASSWORDS, password_data_id));
 
   // Signin metrics - WebSignin (WithDefault) metrics are also recorded.
   histogram_tester.ExpectBucketCount(
@@ -363,43 +584,48 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
   histogram_tester.ExpectBucketCount(
       "Signin.SignInPromo.Accepted",
       signin_metrics::AccessPoint::kPasswordBubble, 1);
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kPasswordBubble, 0);
 }
 
 IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
                        PasswordSignInPromoWithAccountSignInPending) {
   // Sign in with an account, and put its refresh token into an error
   // state. This simulates the "sign in pending" state.
-  AccountInfo info = signin::MakePrimaryAccountAvailable(
-      identity_manager(), "test@email.com", signin::ConsentLevel::kSignin);
-  ExtendAccountInfo(info);
+  AccountInfo account_info = SignIn(signin_metrics::AccessPoint::kUserManager);
   signin::SetInvalidRefreshTokenForPrimaryAccount(identity_manager());
-
-  // Set up password and the local password store.
-  GetController()->OnPasswordSubmitted(
-      CreateFormManager(local_password_store_.get(), nullptr));
 
   // Start recording metrics after signing in.
   base::HistogramTester histogram_tester;
 
-  // Save the password and check that it was properly saved to profile store.
-  SavePassword();
-  EXPECT_EQ(1u, local_password_store_->stored_passwords().size());
+  // Save a local password.
+  syncer::LocalDataItemModel::DataId password_data_id = SaveLocalPassword();
+
+  // Passwords are already enabled.
+  ASSERT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kPasswords));
+  // Local password can be retrieved from SyncService local data.
+  ASSERT_TRUE(
+      HasLocalDataItemId(syncer::DataType::PASSWORDS, password_data_id));
 
   // Wait for the bubble to be replaced with the sign in promo and click
   // the sign in button.
   RunTestSequence(
       WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
                    kBubbleSignInPromoSignInButtonHasCallback),
-      EnsurePresent(PasswordSaveUpdateView::kPasswordBubble),
+      EnsurePresent(PasswordSaveUpdateView::kPasswordBubbleElementId),
+      EnsureNotPresent(PasswordSaveUpdateView::kExtraButtonElementId),
       SetOnIncompatibleAction(
           OnIncompatibleAction::kIgnoreAndContinue,
           "Screenshot can only run in pixel_tests on Windows."),
-      Screenshot(PasswordSaveUpdateView::kPasswordBubble, std::string(),
-                 "5455375"),
+      Screenshot(PasswordSaveUpdateView::kPasswordBubbleElementId,
+                 std::string(), "5455375"),
       NameChildViewByType<views::MdTextButton>(
           BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
       PressButton(kButton).SetMustRemainVisible(false),
-      EnsureNotPresent(PasswordSaveUpdateView::kPasswordBubble));
+      EnsureNotPresent(PasswordSaveUpdateView::kPasswordBubbleElementId));
 
   // Check that clicking the sign in button navigated to a sign in page.
   EXPECT_TRUE(IsSignInURL());
@@ -411,17 +637,11 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
                   ->IsInitializedForTesting());
   EXPECT_FALSE(IsSignedIn());
 
-  // This would move the password to account storage.
-  EXPECT_CALL(sync_service_mock(), SelectTypeAndMigrateLocalDataItemsWhenActive(
-                                       syncer::PASSWORDS, _))
-      .Times(1);
-
   // Set a new refresh token for the primary account, which verifies the
   // user's identity and signs them back in. This triggers the local data
   // migration.
-  ActivateSyncService();
   identity_manager()->GetAccountsMutator()->AddOrUpdateAccount(
-      info.gaia, info.email, "dummy_refresh_token",
+      account_info.gaia, account_info.email, "dummy_refresh_token",
       /*is_under_advanced_protection=*/false,
       signin_metrics::AccessPoint::kPasswordBubble,
       signin_metrics::SourceForRefreshTokenOperation::
@@ -429,18 +649,21 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
 
   // Check that the sign in was successful.
   EXPECT_TRUE(IsSignedIn());
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(
+      HasLocalDataItemId(syncer::DataType::PASSWORDS, password_data_id));
 
   // Signin metrics - nothing should be recorded for reauth.
-  histogram_tester.ExpectTotalCount("Signin.SignIn.Offered", 0);
-  histogram_tester.ExpectTotalCount("Signin.SignIn.Started", 0);
-  histogram_tester.ExpectTotalCount("Signin.SignIn.Completed", 0);
-  histogram_tester.ExpectTotalCount("Signin.SignIn.Offered.WithDefault", 0);
-  histogram_tester.ExpectTotalCount(
-      "Signin.SignIn.Offered.NewAccountNoExistingAccount", 0);
+  EXPECT_THAT(histogram_tester.GetTotalCountsForPrefix("Signin.SignIn."),
+              testing::ContainerEq(base::HistogramTester::CountsMap()));
   histogram_tester.ExpectTotalCount("Signin.WebSignin.SourceToChromeSignin", 0);
 
+  // It was recorded that the reauth sign in promo was shown and accepted.
   histogram_tester.ExpectBucketCount(
       "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kPasswordBubble, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
       signin_metrics::AccessPoint::kPasswordBubble, 1);
 }
 
@@ -453,12 +676,18 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
 
   // Trigger the address save bubble.
   AutofillProfile address = autofill::test::GetFullProfile();
-  TriggerSaveAddressBubble(address);
+  TriggerSaveLocalAddressBubble(address);
+
+  // Addresses are initially off.
+  ASSERT_FALSE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kAutofill));
 
   // Accept the save bubble, wait for it to be replaced with the sign in promo
   // and click the sign in button.
   RunTestSequence(
       PressButton(views::DialogClientView::kOkButtonElementId),
+      // Local address can be retrieved from SyncService after save.
+      ExpectLocalDataIsStored(syncer::DataType::CONTACT_INFO, address.guid()),
       WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
                    kBubbleSignInPromoSignInButtonHasCallback),
       EnsureNotPresent(SaveAddressProfileView::kTopViewId),
@@ -482,18 +711,19 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
                   *browser()->tab_strip_model()->GetActiveWebContents())
                   ->IsInitializedForTesting());
 
-  // This would move the address to account storage.
-  std::vector<syncer::LocalDataItemModel::DataId> items{address.guid()};
-  EXPECT_CALL(sync_service_mock(), SelectTypeAndMigrateLocalDataItemsWhenActive(
-                                       syncer::CONTACT_INFO, items))
-      .Times(1);
-
   // Simulate a sign in event with the correct access point, which will move the
   // address.
   SignIn(signin_metrics::AccessPoint::kAddressBubble);
 
   // Check that the sign in was successful.
   EXPECT_TRUE(IsSignedIn());
+
+  // Addresses are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kAutofill));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(
+      HasLocalDataItemId(syncer::DataType::CONTACT_INFO, address.guid()));
 
   // Signin metrics - Offered/Started/Completed are recorded, but no values for
   // WebSignin (WithDefault).
@@ -513,6 +743,10 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
   histogram_tester.ExpectBucketCount(
       "Signin.SignInPromo.Accepted",
       signin_metrics::AccessPoint::kAddressBubble, 1);
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kAddressBubble, 0);
 }
 
 IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
@@ -531,20 +765,19 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
 
   // Trigger the address save bubble.
   AutofillProfile address = autofill::test::GetFullProfile();
-  TriggerSaveAddressBubble(address);
+  TriggerSaveLocalAddressBubble(address);
 
-  // This would move the address to account storage.
-  std::vector<syncer::LocalDataItemModel::DataId> items{address.guid()};
-  EXPECT_CALL(sync_service_mock(), SelectTypeAndMigrateLocalDataItemsWhenActive(
-                                       syncer::CONTACT_INFO, items))
-      .Times(1);
+  // Addresses are initially off.
+  ASSERT_FALSE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kAutofill));
 
   // Accept the save bubble, wait for the save bubble to be replaced with the
   // sign in promo and click the sign in button. This should directly sign the
   // user in and move the address.
-  ActivateSyncService();
   RunTestSequence(
       PressButton(views::DialogClientView::kOkButtonElementId),
+      // Local address can be retrieved from SyncService after save.
+      ExpectLocalDataIsStored(syncer::DataType::CONTACT_INFO, address.guid()),
       WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
                    kBubbleSignInPromoSignInButtonHasCallback),
       EnsureNotPresent(SaveAddressProfileView::kTopViewId),
@@ -560,13 +793,21 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
       EnsureNotPresent(AddressSignInPromoView::kBubbleFrameViewId));
 
   // Check that there is no helper attached to the sign in tab, because the
-  // password was already moved.
+  // address was already moved.
   EXPECT_FALSE(SigninPromoTabHelper::GetForWebContents(
                    *browser()->tab_strip_model()->GetActiveWebContents())
                    ->IsInitializedForTesting());
 
   // Check that the sign in was successful.
   EXPECT_TRUE(IsSignedIn());
+  EnsureSyncServiceSigninStateConsistency();
+
+  // Addresses are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kAutofill));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(
+      HasLocalDataItemId(syncer::DataType::CONTACT_INFO, address.guid()));
 
   // Signin metrics - WebSignin (WithDefault) metrics are also recorded.
   histogram_tester.ExpectBucketCount(
@@ -589,15 +830,17 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
   histogram_tester.ExpectBucketCount(
       "Signin.SignInPromo.Accepted",
       signin_metrics::AccessPoint::kAddressBubble, 1);
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kAddressBubble, 0);
 }
 
 IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
                        AddressSignInPromoWithAccountSignInPending) {
   // Sign in with an account, and put its refresh token into an error
   // state. This simulates the "sign in pending" state.
-  AccountInfo info = signin::MakePrimaryAccountAvailable(
-      identity_manager(), "test@email.com", signin::ConsentLevel::kSignin);
-  ExtendAccountInfo(info);
+  AccountInfo account_info = SignIn(signin_metrics::AccessPoint::kUserManager);
   signin::SetInvalidRefreshTokenForPrimaryAccount(identity_manager());
 
   // Start recording metrics after signing in.
@@ -605,12 +848,18 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
 
   // Trigger the address save bubble.
   AutofillProfile address = autofill::test::GetFullProfile();
-  TriggerSaveAddressBubble(address);
+  TriggerSaveLocalAddressBubble(address);
+
+  // Addresses are already enabled.
+  ASSERT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kAutofill));
 
   // Accept the save bubble, wait for the save bubble to be replaced with the
   // sign in promo and click the sign in button.
   RunTestSequence(
       PressButton(views::DialogClientView::kOkButtonElementId),
+      // Local address can be retrieved from SyncService after save.
+      ExpectLocalDataIsStored(syncer::DataType::CONTACT_INFO, address.guid()),
       WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
                    kBubbleSignInPromoSignInButtonHasCallback),
       EnsureNotPresent(SaveAddressProfileView::kTopViewId),
@@ -634,18 +883,11 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
                   *browser()->tab_strip_model()->GetActiveWebContents())
                   ->IsInitializedForTesting());
 
-  // This would move the address to account storage.
-  std::vector<syncer::LocalDataItemModel::DataId> items{address.guid()};
-  EXPECT_CALL(sync_service_mock(), SelectTypeAndMigrateLocalDataItemsWhenActive(
-                                       syncer::CONTACT_INFO, items))
-      .Times(1);
-
   // Set a new refresh token for the primary account, which verifies the
   // user's identity and signs them back in. This would trigger the data
   // migration.
-  ActivateSyncService();
   identity_manager()->GetAccountsMutator()->AddOrUpdateAccount(
-      info.gaia, info.email, "dummy_refresh_token",
+      account_info.gaia, account_info.email, "dummy_refresh_token",
       /*is_under_advanced_protection=*/false,
       signin_metrics::AccessPoint::kAddressBubble,
       signin_metrics::SourceForRefreshTokenOperation::
@@ -654,17 +896,24 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
   // Check that the sign in was successful.
   EXPECT_TRUE(IsSignedIn());
 
+  // Addresses are still enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kAutofill));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(
+      HasLocalDataItemId(syncer::DataType::CONTACT_INFO, address.guid()));
+
   // Signin metrics - nothing should be recorded for reauth.
-  histogram_tester.ExpectTotalCount("Signin.SignIn.Offered", 0);
-  histogram_tester.ExpectTotalCount("Signin.SignIn.Started", 0);
-  histogram_tester.ExpectTotalCount("Signin.SignIn.Completed", 0);
-  histogram_tester.ExpectTotalCount("Signin.SignIn.Offered.WithDefault", 0);
-  histogram_tester.ExpectTotalCount(
-      "Signin.SignIn.Offered.NewAccountNoExistingAccount", 0);
+  EXPECT_THAT(histogram_tester.GetTotalCountsForPrefix("Signin.SignIn."),
+              testing::ContainerEq(base::HistogramTester::CountsMap()));
   histogram_tester.ExpectTotalCount("Signin.WebSignin.SourceToChromeSignin", 0);
 
+  // It was recorded that the reauth sign in promo was shown and accepted.
   histogram_tester.ExpectBucketCount(
       "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kAddressBubble, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
       signin_metrics::AccessPoint::kAddressBubble, 1);
 }
 
@@ -679,9 +928,16 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
   ExtendAccountInfo(info);
   signin::SetInvalidRefreshTokenForPrimaryAccount(identity_manager());
 
+  // Verify that the HaTS service launches a survey when the user actively
+  // dismisses the sign-in promo bubble with the escape key.
+  EXPECT_CALL(
+      *mock_hats_service_,
+      LaunchDelayedSurvey(kHatsSurveyTriggerIdentitySigninPromoBubbleDismissed,
+                          _, _, _));
+
   // Trigger the address save bubble.
   AutofillProfile address = autofill::test::GetFullProfile();
-  TriggerSaveAddressBubble(address);
+  TriggerSaveLocalAddressBubble(address);
 
   // Accept the save bubble, wait for the save bubble to be replaced with the
   // sign in promo and dismiss it.
@@ -691,8 +947,8 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
                    kBubbleSignInPromoSignInButtonHasCallback),
       EnsureNotPresent(SaveAddressProfileView::kTopViewId),
       EnsurePresent(AddressSignInPromoView::kBubbleFrameViewId),
-      // Click the promo to put the bubble into focus.
-      MoveMouseTo(AddressSignInPromoView::kBubbleFrameViewId), ClickMouse(),
+      // Ensure the surface containing the promo is active.
+      ActivateSurface(AddressSignInPromoView::kBubbleFrameViewId),
       SendKeyPress(ui::VKEY_ESCAPE),
       WaitForHide(AddressSignInPromoView::kBubbleFrameViewId));
 
@@ -712,9 +968,23 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
   ExtendAccountInfo(info);
   signin::SetInvalidRefreshTokenForPrimaryAccount(identity_manager());
 
+  // Verify that the HaTS service launches a survey when the user actively
+  // dismisses the sign-in promo bubble with the close button.
+  EXPECT_CALL(
+      *mock_hats_service_,
+      LaunchDelayedSurvey(
+          kHatsSurveyTriggerIdentitySigninPromoBubbleDismissed, _, _,
+          UnorderedElementsAre(
+              Pair("Channel", _),
+              Pair("Chrome Version", version_info::GetVersion().GetString()),
+              Pair("Number of Chrome Profiles", "1"),
+              Pair("Number of Google Accounts", "1"),
+              Pair("Data type Sign-in Bubble Dismissed", "Address Bubble"),
+              Pair("Sign-in Status", "Sign-in Pending"))));
+
   // Trigger the address save bubble.
   AutofillProfile address = autofill::test::GetFullProfile();
-  TriggerSaveAddressBubble(address);
+  TriggerSaveLocalAddressBubble(address);
 
   // Accept the save bubble, wait for the save bubble to be replaced with the
   // sign in promo and dismiss it.
@@ -730,4 +1000,1004 @@ IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
   histogram_tester.ExpectBucketCount(
       "Signin.SignInPromo.DismissedCloseButton",
       signin_metrics::AccessPoint::kAddressBubble, 1);
+}
+
+/////////////////////////////////////////////////////////////////
+///// Bookmark Sign in Promo
+
+IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
+                       BookmarkSignInPromoNoAccountPresent) {
+  base::HistogramTester histogram_tester;
+
+  // Trigger the bookmark bubble.
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  const bookmarks::BookmarkNode* bookmark =
+      SaveAndShowBookmarkBubble(/*parent=*/model->other_node());
+
+  // Bookmarks are initially off.
+  ASSERT_FALSE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // Local Bookmark can be retrieved from SyncService after save.
+  ASSERT_TRUE(HasLocalDataItemId(syncer::BOOKMARKS, bookmark->id()));
+
+  // Accept the save bubble, wait for it to be replaced with the sign in promo
+  // and click the sign in button.
+  RunTestSequence(
+      PressButton(kBookmarkBubbleOkButtonId),
+      WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
+                   kBubbleSignInPromoSignInButtonHasCallback),
+      EnsureNotPresent(kBookmarkBubbleFrameViewId),
+      EnsurePresent(kBookmarkSigninPromoFrameViewId),
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshot can only run in pixel_tests on Windows."),
+      Screenshot(kBookmarkSigninPromoFrameViewId, std::string(), "7213561"),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(kBookmarkSigninPromoFrameViewId));
+
+  // Check that clicking the sign in button navigated to a sign in page.
+  EXPECT_TRUE(IsSignInURL());
+
+  // Check that there is a helper attached to the sign in tab, because the
+  // bookmark still needs to be moved.
+  EXPECT_TRUE(SigninPromoTabHelper::GetForWebContents(
+                  *browser()->tab_strip_model()->GetActiveWebContents())
+                  ->IsInitializedForTesting());
+
+  // Simulate a sign in event with the correct access point, which will move the
+  // bookmark.
+  SignIn(signin_metrics::AccessPoint::kBookmarkBubble);
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+
+  // Bookmarks are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(HasLocalDataItemId(syncer::DataType::BOOKMARKS, bookmark->id()));
+
+  // Signin metrics - Offered/Started/Completed are recorded, but no values for
+  // WebSignin (WithDefault).
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered", signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered.NewAccountNoExistingAccount",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectTotalCount("Signin.SignIn.Offered.WithDefault", 0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Started", signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Completed", signin_metrics::AccessPoint::kBookmarkBubble,
+      1);
+  histogram_tester.ExpectTotalCount("Signin.WebSignin.SourceToChromeSignin", 0);
+
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kBookmarkBubble, 0);
+}
+
+IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
+                       BookmarkSignInPromoWithWebSignedInAccount) {
+  base::HistogramTester histogram_tester;
+
+  // Sign in with an account, but only on the web. The primary account is not
+  // set.
+  AccountInfo info = signin::MakeAccountAvailable(
+      identity_manager(),
+      signin::AccountAvailabilityOptionsBuilder(test_url_loader_factory())
+          .WithCookie()
+          .WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build("test@email.com"));
+  ExtendAccountInfo(info);
+
+  // Trigger the bookmark bubble.
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  const bookmarks::BookmarkNode* bookmark =
+      SaveAndShowBookmarkBubble(/*parent=*/model->other_node());
+
+  // Bookmarks are initially off.
+  ASSERT_FALSE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // Local Bookmark can be retrieved from SyncService after save.
+  ASSERT_TRUE(HasLocalDataItemId(syncer::BOOKMARKS, bookmark->id()));
+
+  // Accept the save bubble, wait for it to be replaced with the sign in promo
+  // and click the sign in button. This should directly sign the user in and
+  // move the bookmark.
+  RunTestSequence(
+      PressButton(kBookmarkBubbleOkButtonId),
+      WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
+                   kBubbleSignInPromoSignInButtonHasCallback),
+      EnsureNotPresent(kBookmarkBubbleFrameViewId),
+      EnsurePresent(kBookmarkSigninPromoFrameViewId),
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshot can only run in pixel_tests on Windows."),
+      Screenshot(kBookmarkSigninPromoFrameViewId, std::string(), "7213561"),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(kBookmarkSigninPromoFrameViewId));
+
+  // Check that there is no helper attached to the sign in tab, because the
+  // bookmark was already moved.
+  EXPECT_FALSE(SigninPromoTabHelper::GetForWebContents(
+                   *browser()->tab_strip_model()->GetActiveWebContents())
+                   ->IsInitializedForTesting());
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+  EnsureSyncServiceSigninStateConsistency();
+
+  // Bookmarks are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(HasLocalDataItemId(syncer::DataType::BOOKMARKS, bookmark->id()));
+
+  // Signin metrics - WebSignin (WithDefault) metrics are also recorded.
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered", signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectTotalCount("Signin.SignIn.Started", 0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Completed", signin_metrics::AccessPoint::kBookmarkBubble,
+      1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered", signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered.WithDefault",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectTotalCount(
+      "Signin.SignIn.Offered.NewAccountNoExistingAccount", 0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.WebSignin.SourceToChromeSignin",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kBookmarkBubble, 0);
+}
+
+IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
+                       BookmarkSignInPromoWithAccountSignInPending) {
+  // Sign in with an account, and put its refresh token into an error
+  // state. This simulates the "sign in pending" state.
+  AccountInfo account_info = SignIn(signin_metrics::AccessPoint::kUserManager);
+  signin::SetInvalidRefreshTokenForPrimaryAccount(identity_manager());
+
+  // Addresses are already enabled.
+  ASSERT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+
+  // Start recording metrics after signing in.
+  base::HistogramTester histogram_tester;
+
+  // Trigger the bookmark bubble.
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  model->CreateAccountPermanentFolders();
+  const bookmarks::BookmarkNode* bookmark =
+      SaveAndShowBookmarkBubble(/*parent=*/model->account_other_node());
+
+  // Local Bookmark can be retrieved from SyncService after save - even though
+  // this is not really a local bookark, but it allows to more easily check the
+  // move later on. Check `SaveAndShowBookmarkBubble()` special case.
+  ASSERT_TRUE(HasLocalDataItemId(syncer::BOOKMARKS, bookmark->id()));
+
+  // Accept the save bubble, wait for it to be replaced with the sign in promo
+  // and click the sign in button.
+  RunTestSequence(
+      PressButton(kBookmarkBubbleOkButtonId),
+      WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
+                   kBubbleSignInPromoSignInButtonHasCallback),
+      EnsureNotPresent(kBookmarkBubbleFrameViewId),
+      EnsurePresent(kBookmarkSigninPromoFrameViewId),
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshot can only run in pixel_tests on Windows."),
+      Screenshot(kBookmarkSigninPromoFrameViewId, std::string(), "7213561"),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(kBookmarkSigninPromoFrameViewId));
+
+  // Check that clicking the sign in button navigated to a sign in page.
+  EXPECT_TRUE(IsSignInURL());
+
+  // Check that there is a helper attached to the sign in tab, even if it is not
+  // technically needed.
+  EXPECT_TRUE(SigninPromoTabHelper::GetForWebContents(
+                  *browser()->tab_strip_model()->GetActiveWebContents())
+                  ->IsInitializedForTesting());
+
+  // Set a new refresh token for the primary account, which verifies the user's
+  // identity and signs them back in. This would trigger the automatic upload.
+  identity_manager()->GetAccountsMutator()->AddOrUpdateAccount(
+      account_info.gaia, account_info.email, "dummy_refresh_token",
+      /*is_under_advanced_protection=*/false,
+      signin_metrics::AccessPoint::kBookmarkBubble,
+      signin_metrics::SourceForRefreshTokenOperation::
+          kDiceResponseHandler_Signin);
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+
+  // Bookmarks is still enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(HasLocalDataItemId(syncer::DataType::BOOKMARKS, bookmark->id()));
+
+  // Signin metrics - nothing should be recorded for reauth.
+  EXPECT_THAT(histogram_tester.GetTotalCountsForPrefix("Signin.SignIn."),
+              testing::ContainerEq(base::HistogramTester::CountsMap()));
+  histogram_tester.ExpectTotalCount("Signin.WebSignin.SourceToChromeSignin", 0);
+
+  // It was recorded that the reauth sign in promo was shown and accepted.
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    BubbleSignInPromoInteractiveUITest,
+    BookmarkSignInPromoWithAccountSignInPendingWithoutDataTypeEnabled) {
+  // Sign in with an account, and put its refresh token into an error
+  // state. This simulates the "sign in pending" state.
+  AccountInfo account_info = SignIn(signin_metrics::AccessPoint::kUserManager);
+  signin::SetInvalidRefreshTokenForPrimaryAccount(identity_manager());
+
+  // Explicitly turn account storage for bookmarks off initially.
+  test_sync_service().GetUserSettings()->SetSelectedType(
+      syncer::UserSelectableType::kBookmarks, /*is_type_on=*/false);
+
+  // Trigger the bookmark bubble.
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  const bookmarks::BookmarkNode* bookmark =
+      SaveAndShowBookmarkBubble(/*parent=*/model->other_node());
+
+  // Local Bookmark can be retrieved from SyncService after save.
+  ASSERT_TRUE(HasLocalDataItemId(syncer::BOOKMARKS, bookmark->id()));
+
+  // Accept the save bubble, wait for it to be replaced with the sign in promo
+  // and click the sign in button.
+  RunTestSequence(
+      PressButton(kBookmarkBubbleOkButtonId),
+      WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
+                   kBubbleSignInPromoSignInButtonHasCallback),
+      EnsureNotPresent(kBookmarkBubbleFrameViewId),
+      EnsurePresent(kBookmarkSigninPromoFrameViewId),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(kBookmarkSigninPromoFrameViewId));
+
+  // Check that clicking the sign in button navigated to a sign in page.
+  EXPECT_TRUE(IsSignInURL());
+
+  // Check that there is a helper attached to the sign in tab, because the
+  // bookmark still needs to be moved.
+  EXPECT_TRUE(SigninPromoTabHelper::GetForWebContents(
+                  *browser()->tab_strip_model()->GetActiveWebContents())
+                  ->IsInitializedForTesting());
+
+  // Set a new refresh token for the primary account, which verifies the
+  // user's identity and signs them back in. This would trigger the automatic
+  // upload.
+  identity_manager()->GetAccountsMutator()->AddOrUpdateAccount(
+      account_info.gaia, account_info.email, "dummy_refresh_token",
+      /*is_under_advanced_protection=*/false,
+      signin_metrics::AccessPoint::kBookmarkBubble,
+      signin_metrics::SourceForRefreshTokenOperation::
+          kDiceResponseHandler_Signin);
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+
+  // Bookmarks are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(HasLocalDataItemId(syncer::DataType::BOOKMARKS, bookmark->id()));
+}
+
+/////////////////////////////////////////////////////////////////
+///// Extension Sign in Promo
+
+IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
+                       ExtensionSignInPromoNoAccountPresent) {
+  base::HistogramTester histogram_tester;
+
+  // Install a local extension and trigger the extension bubble.
+  scoped_refptr<const Extension> extension = InstallLocalExtension();
+  ASSERT_TRUE(extension);
+  ASSERT_EQ(AccountExtensionTracker::AccountExtensionType::kLocal,
+            AccountExtensionTracker::Get(browser()->profile())
+                ->GetAccountExtensionType(extension->id()));
+  // Extensions are disabled.
+  ASSERT_FALSE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kExtensions));
+  // Local extension can be retrieved from SyncService local data.
+  ASSERT_TRUE(
+      HasLocalDataItemId(syncer::DataType::EXTENSIONS, extension->id()));
+
+  extensions::TriggerPostInstallDialog(
+      browser()->profile(), extension, SkBitmap(),
+      base::BindOnce(
+          [](Browser* b) {
+            return b->tab_strip_model()->GetActiveWebContents();
+          },
+          browser()));
+
+  // Click the sign in button.
+  RunTestSequence(
+      // We cannot add an element identifier to the dialog when it's built using
+      // DialogModel::Builder. Thus, we check for its existence by checking the
+      // visibility of one of its elements.
+      WaitForShow(BubbleSignInPromoSignInButtonView::kPromoSignInButton),
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshot can only run in pixel_tests on Windows."),
+      ScreenshotSurface(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
+                        std::string(), "7141450"),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(BubbleSignInPromoSignInButtonView::kPromoSignInButton));
+
+  // Check that clicking the sign in button navigated to a sign in page.
+  EXPECT_TRUE(IsSignInURL());
+
+  // Check that there is a helper attached to the sign in tab, because the
+  // extension still needs to be moved.
+  EXPECT_TRUE(SigninPromoTabHelper::GetForWebContents(
+                  *browser()->tab_strip_model()->GetActiveWebContents())
+                  ->IsInitializedForTesting());
+
+  // Simulate a sign in event with the correct access point, which will move the
+  // extension to account storage.
+  SignIn(signin_metrics::AccessPoint::kExtensionInstallBubble);
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+
+  // Extensions are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kExtensions));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(
+      HasLocalDataItemId(syncer::DataType::EXTENSIONS, extension->id()));
+
+  // Signin metrics - Offered/Started/Completed are recorded, but no values for
+  // WebSignin (WithDefault).
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered.NewAccountNoExistingAccount",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+  histogram_tester.ExpectTotalCount("Signin.SignIn.Offered.WithDefault", 0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Started",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Completed",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+  histogram_tester.ExpectTotalCount("Signin.WebSignin.SourceToChromeSignin", 0);
+
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
+                       ExtensionSignInPromoWithWebSignedInAccount) {
+  base::HistogramTester histogram_tester;
+
+  // Sign in with an account, but only on the web. The primary account is not
+  // set.
+  AccountInfo info = signin::MakeAccountAvailable(
+      identity_manager(),
+      signin::AccountAvailabilityOptionsBuilder(test_url_loader_factory())
+          .WithCookie()
+          .WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build("test@email.com"));
+  ExtendAccountInfo(info);
+
+  // Install a local extension and trigger the extension bubble.
+  scoped_refptr<const Extension> extension = InstallLocalExtension();
+  ASSERT_TRUE(extension);
+  ASSERT_EQ(AccountExtensionTracker::AccountExtensionType::kLocal,
+            AccountExtensionTracker::Get(browser()->profile())
+                ->GetAccountExtensionType(extension->id()));
+  // Extensions are disabled.
+  ASSERT_FALSE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kExtensions));
+  // Local extension can be retrieved from SyncService local data.
+  ASSERT_TRUE(
+      HasLocalDataItemId(syncer::DataType::EXTENSIONS, extension->id()));
+
+  extensions::TriggerPostInstallDialog(
+      browser()->profile(), extension, SkBitmap(),
+      base::BindOnce(
+          [](Browser* b) {
+            return b->tab_strip_model()->GetActiveWebContents();
+          },
+          browser()));
+
+  // Click the sign in button. This should directly sign the user in and move
+  // the extension to account storage.
+  RunTestSequence(
+      // We cannot add an element identifier to the dialog when it's built using
+      // DialogModel::Builder. Thus, we check for its existence by checking the
+      // visibility of one of its elements.
+      WaitForShow(BubbleSignInPromoSignInButtonView::kPromoSignInButton),
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshot can only run in pixel_tests on Windows."),
+      ScreenshotSurface(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
+                        std::string(), "7141450"),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(BubbleSignInPromoSignInButtonView::kPromoSignInButton));
+
+  // Check that there is no helper attached to the sign in tab, because the
+  // extension was already moved.
+  EXPECT_FALSE(SigninPromoTabHelper::GetForWebContents(
+                   *browser()->tab_strip_model()->GetActiveWebContents())
+                   ->IsInitializedForTesting());
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+  EnsureSyncServiceSigninStateConsistency();
+
+  // Extensions are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kExtensions));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(
+      HasLocalDataItemId(syncer::DataType::EXTENSIONS, extension->id()));
+
+  // Signin metrics - WebSignin (WithDefault) metrics are also recorded.
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+  histogram_tester.ExpectTotalCount("Signin.SignIn.Started", 0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Completed",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered.WithDefault",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+  histogram_tester.ExpectTotalCount(
+      "Signin.SignIn.Offered.NewAccountNoExistingAccount", 0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.WebSignin.SourceToChromeSignin",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
+                       ExtensionSignInPromoWithAccountSignInPending) {
+  // Sign in with an account, and put its refresh token into an error
+  // state. This simulates the "sign in pending" state.
+  AccountInfo info = SignIn(signin_metrics::AccessPoint::kUserManager);
+  signin::SetInvalidRefreshTokenForPrimaryAccount(identity_manager());
+
+  // Start recording metrics after signing in.
+  base::HistogramTester histogram_tester;
+
+  // Install an extension, which will add it to the pending account storage.
+  // Then trigger the extension bubble.
+  scoped_refptr<const Extension> extension = InstallLocalExtension();
+  ASSERT_TRUE(extension);
+  ASSERT_EQ(
+      AccountExtensionTracker::AccountExtensionType::kAccountInstalledSignedIn,
+      AccountExtensionTracker::Get(browser()->profile())
+          ->GetAccountExtensionType(extension->id()));
+
+  // Extensions are enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kExtensions));
+  // Local extension can be retrieved from SyncService local data.
+  // In production this does not happen - but in this test, it allows to simply
+  // test that `SyncService::SelectTypeAndMigrateLocalDataItemsWhenActive()` is
+  // called correctly, even though it is a no-op.
+  ASSERT_TRUE(
+      HasLocalDataItemId(syncer::DataType::EXTENSIONS, extension->id()));
+
+  extensions::TriggerPostInstallDialog(
+      browser()->profile(), extension, SkBitmap(),
+      base::BindOnce(
+          [](Browser* b) {
+            return b->tab_strip_model()->GetActiveWebContents();
+          },
+          browser()));
+  // Click the sign in button.
+  RunTestSequence(
+      // We cannot add an element identifier to the dialog when it's built using
+      // DialogModel::Builder. Thus, we check for its existence by checking the
+      // visibility of one of its elements.
+      WaitForShow(BubbleSignInPromoSignInButtonView::kPromoSignInButton),
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshot can only run in pixel_tests on Windows."),
+      ScreenshotSurface(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
+                        std::string(), "7141450"),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(BubbleSignInPromoSignInButtonView::kPromoSignInButton));
+
+  // Check that clicking the sign in button navigated to a sign in page.
+  EXPECT_TRUE(IsSignInURL());
+
+  // Check that there is a helper attached to the sign in tab.
+  EXPECT_TRUE(SigninPromoTabHelper::GetForWebContents(
+                  *browser()->tab_strip_model()->GetActiveWebContents())
+                  ->IsInitializedForTesting());
+
+  // Set a new refresh token for the primary account, which verifies the
+  // user's identity and signs them back in. This would trigger the automatic
+  // upload.
+  identity_manager()->GetAccountsMutator()->AddOrUpdateAccount(
+      info.gaia, info.email, "dummy_refresh_token",
+      /*is_under_advanced_protection=*/false,
+      signin_metrics::AccessPoint::kExtensionInstallBubble,
+      signin_metrics::SourceForRefreshTokenOperation::
+          kDiceResponseHandler_Signin);
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+
+  // Extensions are still enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kExtensions));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(
+      HasLocalDataItemId(syncer::DataType::EXTENSIONS, extension->id()));
+
+  // Signin metrics - nothing should be recorded for reauth.
+  EXPECT_THAT(histogram_tester.GetTotalCountsForPrefix("Signin.SignIn."),
+              testing::ContainerEq(base::HistogramTester::CountsMap()));
+  histogram_tester.ExpectTotalCount("Signin.WebSignin.SourceToChromeSignin", 0);
+
+  // It was recorded that the reauth sign in promo was shown and accepted.
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kExtensionInstallBubble, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    BubbleSignInPromoInteractiveUITest,
+    ExtensionSignInPromoWithAccountSignInPendingWithoutDataTypeEnabled) {
+  // Sign in with an account, and put its refresh token into an error
+  // state. This simulates the "sign in pending" state.
+  AccountInfo info = SignIn(signin_metrics::AccessPoint::kUserManager);
+  signin::SetInvalidRefreshTokenForPrimaryAccount(identity_manager());
+
+  // Explicitly turn account storage for extensions off initially.
+  test_sync_service().GetUserSettings()->SetSelectedType(
+      syncer::UserSelectableType::kExtensions, /*is_type_on=*/false);
+
+  // Install an extension, which will add it to the local storage. Then trigger
+  // the extension bubble.
+  scoped_refptr<const Extension> extension = InstallLocalExtension();
+  ASSERT_TRUE(extension);
+  ASSERT_EQ(AccountExtensionTracker::AccountExtensionType::kLocal,
+            AccountExtensionTracker::Get(browser()->profile())
+                ->GetAccountExtensionType(extension->id()));
+  ASSERT_TRUE(
+      HasLocalDataItemId(syncer::DataType::EXTENSIONS, extension->id()));
+
+  extensions::TriggerPostInstallDialog(
+      browser()->profile(), extension, SkBitmap(),
+      base::BindOnce(
+          [](Browser* b) {
+            return b->tab_strip_model()->GetActiveWebContents();
+          },
+          browser()));
+
+  // Click the sign in button.
+  RunTestSequence(
+      // We cannot add an element identifier to the dialog when it's built using
+      // DialogModel::Builder. Thus, we check for its existence by checking the
+      // visibility of one of its elements.
+      WaitForShow(BubbleSignInPromoSignInButtonView::kPromoSignInButton),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(BubbleSignInPromoSignInButtonView::kPromoSignInButton));
+
+  // Check that clicking the sign in button navigated to a sign in page.
+  EXPECT_TRUE(IsSignInURL());
+
+  // Check that there is a helper attached to the sign in tab, because the
+  // extension still needs to be moved.
+  EXPECT_TRUE(SigninPromoTabHelper::GetForWebContents(
+                  *browser()->tab_strip_model()->GetActiveWebContents())
+                  ->IsInitializedForTesting());
+
+  // Set a new refresh token for the primary account, which verifies the
+  // user's identity and signs them back in. This would trigger the automatic
+  // upload.
+  identity_manager()->GetAccountsMutator()->AddOrUpdateAccount(
+      info.gaia, info.email, "dummy_refresh_token",
+      /*is_under_advanced_protection=*/false,
+      signin_metrics::AccessPoint::kExtensionInstallBubble,
+      signin_metrics::SourceForRefreshTokenOperation::
+          kDiceResponseHandler_Signin);
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+
+  // Extensions are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kExtensions));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(
+      HasLocalDataItemId(syncer::DataType::EXTENSIONS, extension->id()));
+}
+
+/////////////////////////////////////////////////////////////////
+///// Other tests
+
+IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITest,
+                       PasswordSignInPromoAccountDisallowedByPattern) {
+  // Set the signin pattern
+  g_browser_process->local_state()->SetString(
+      prefs::kGoogleServicesUsernamePattern, "*@signinallowed.com");
+
+  // Sign in with an account, but only on the web. The primary account is not
+  // set, and is not allowed to be set with this account.
+  AccountInfo info = signin::MakeAccountAvailable(
+      identity_manager(),
+      signin::AccountAvailabilityOptionsBuilder(test_url_loader_factory())
+          .WithCookie()
+          .WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build("test@email.com"));
+  ExtendAccountInfo(info);
+
+  PrefService* local_state = g_browser_process->local_state();
+  ASSERT_FALSE(signin::IsUsernameAllowedByPatternFromPrefs(local_state,
+                                                           "test@email.com"));
+
+  base::HistogramTester histogram_tester;
+
+  // Save a local password.
+  SaveLocalPassword();
+
+  // Wait for the bubble to be replaced with the sign in promo and click the
+  // sign in button.
+  RunTestSequence(
+      WaitForEvent(BubbleSignInPromoSignInButtonView::kPromoSignInButton,
+                   kBubbleSignInPromoSignInButtonHasCallback),
+      EnsurePresent(PasswordSaveUpdateView::kPasswordBubbleElementId),
+      EnsureNotPresent(PasswordSaveUpdateView::kExtraButtonElementId),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      // The button has the generic non-personalized "Sign in to Chrome" text.
+      CheckViewProperty(
+          kButton, &views::MdTextButton::GetText,
+          l10n_util::GetStringUTF16(IDS_PROFILE_MENU_SIGNIN_PROMO_BUTTON)),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(PasswordSaveUpdateView::kPasswordBubbleElementId));
+
+  // Check that clicking the sign in button navigated to a sign in page.
+  EXPECT_TRUE(IsSignInURL());
+
+  // And did not sign the user in.
+  EXPECT_FALSE(IsSignedIn());
+
+  // Signin metrics - Offered/Started/Completed are recorded, but no values for
+  // WebSignin (WithDefault).
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered", signin_metrics::AccessPoint::kPasswordBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered.NewAccountNoExistingAccount",
+      signin_metrics::AccessPoint::kPasswordBubble, 1);
+  histogram_tester.ExpectTotalCount("Signin.SignIn.Offered.WithDefault", 0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Started", signin_metrics::AccessPoint::kPasswordBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Completed", signin_metrics::AccessPoint::kPasswordBubble,
+      0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kPasswordBubble, 1);
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kPasswordBubble, 0);
+}
+
+// The bookmark sign in promo is split into a separate bubble with
+// `UnoPhase2FollowUp` enabled. These are regression tests for the old footnote
+// promo.
+class BubbleSignInPromoInteractiveUITestWithoutPhase2FollowUp
+    : public BubbleSignInPromoInteractiveUITest {
+ public:
+  BubbleSignInPromoInteractiveUITestWithoutPhase2FollowUp() {
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/
+        {switches::kSyncEnableBookmarksInTransportMode,
+         switches::kChromeIdentitySurveySigninPromoBubbleDismissed},
+        /*disabled_features=*/{syncer::kUnoPhase2FollowUp});
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITestWithoutPhase2FollowUp,
+                       BookmarkSignInPromoNoAccountPresent) {
+  base::HistogramTester histogram_tester;
+
+  // Trigger the bookmark bubble.
+  const GURL kUrl("http://test.com");
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  const bookmarks::BookmarkNode* bookmark =
+      model->AddURL(model->other_node(), 0, std::u16string(), kUrl);
+  browser()->window()->ShowBookmarkBubble(kUrl, false);
+  ASSERT_EQ(1u, model->other_node()->children().size());
+  SetLocalDataDescription(syncer::DataType::BOOKMARKS, bookmark->id());
+
+  // Bookmarks are disabled.
+  ASSERT_FALSE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // Local bookmark can be retrieved from SyncService local data.
+  ASSERT_TRUE(HasLocalDataItemId(syncer::DataType::BOOKMARKS, bookmark->id()));
+
+  // Click the sign in button.
+  RunTestSequence(
+      EnsurePresent(kBookmarkBubbleFrameViewId),
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshot can only run in pixel_tests on Windows."),
+      Screenshot(kBookmarkBubbleFrameViewId, std::string(), "7213561"),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(kBookmarkBubbleFrameViewId));
+
+  // Check that clicking the sign in button navigated to a sign in page.
+  EXPECT_TRUE(IsSignInURL());
+
+  // Check that there is a helper attached to the sign in tab, because the
+  // bookmark still needs to be moved.
+  EXPECT_TRUE(SigninPromoTabHelper::GetForWebContents(
+                  *browser()->tab_strip_model()->GetActiveWebContents())
+                  ->IsInitializedForTesting());
+
+  // Simulate a sign in event with the correct access point, which will move the
+  // bookmark.
+  SignIn(signin_metrics::AccessPoint::kBookmarkBubble);
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+
+  // Bookmarks are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(HasLocalDataItemId(syncer::DataType::BOOKMARKS, bookmark->id()));
+
+  // Signin metrics - Offered/Started/Completed are recorded, but no values for
+  // WebSignin (WithDefault).
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered", signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered.NewAccountNoExistingAccount",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectTotalCount("Signin.SignIn.Offered.WithDefault", 0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Started", signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Completed", signin_metrics::AccessPoint::kBookmarkBubble,
+      1);
+  histogram_tester.ExpectTotalCount("Signin.WebSignin.SourceToChromeSignin", 0);
+
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kBookmarkBubble, 0);
+}
+
+IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITestWithoutPhase2FollowUp,
+                       BookmarkSignInPromoWithWebSignedInAccount) {
+  base::HistogramTester histogram_tester;
+
+  // Sign in with an account, but only on the web. The primary account is not
+  // set.
+  AccountInfo info = signin::MakeAccountAvailable(
+      identity_manager(),
+      signin::AccountAvailabilityOptionsBuilder(test_url_loader_factory())
+          .WithCookie()
+          .WithAccessPoint(signin_metrics::AccessPoint::kWebSignin)
+          .Build("test@email.com"));
+  ExtendAccountInfo(info);
+
+  // Trigger the bookmark bubble.
+  const GURL kUrl("http://test.com");
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  const bookmarks::BookmarkNode* bookmark =
+      model->AddURL(model->other_node(), 0, std::u16string(), kUrl);
+  browser()->window()->ShowBookmarkBubble(kUrl, false);
+  ASSERT_EQ(1u, model->other_node()->children().size());
+  SetLocalDataDescription(syncer::DataType::BOOKMARKS, bookmark->id());
+
+  // Bookmarks are disabled.
+  ASSERT_FALSE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // Local bookmark can be retrieved from SyncService local data.
+  ASSERT_TRUE(HasLocalDataItemId(syncer::DataType::BOOKMARKS, bookmark->id()));
+
+  // Click the sign in button. This should directly sign the user in and move
+  // the bookmark.
+  RunTestSequence(
+      EnsurePresent(kBookmarkBubbleFrameViewId),
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshot can only run in pixel_tests on Windows."),
+      Screenshot(kBookmarkBubbleFrameViewId, std::string(), "7213561"),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(kBookmarkBubbleFrameViewId));
+
+  // Check that there is no helper attached to the sign in tab, because the
+  // bookmark was already moved.
+  EXPECT_FALSE(SigninPromoTabHelper::GetForWebContents(
+                   *browser()->tab_strip_model()->GetActiveWebContents())
+                   ->IsInitializedForTesting());
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+  EnsureSyncServiceSigninStateConsistency();
+
+  // Bookmarks are now enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(HasLocalDataItemId(syncer::DataType::BOOKMARKS, bookmark->id()));
+
+  // Signin metrics - WebSignin (WithDefault) metrics are also recorded.
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered", signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectTotalCount("Signin.SignIn.Started", 0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Completed", signin_metrics::AccessPoint::kBookmarkBubble,
+      1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered", signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignIn.Offered.WithDefault",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectTotalCount(
+      "Signin.SignIn.Offered.NewAccountNoExistingAccount", 0);
+  histogram_tester.ExpectBucketCount(
+      "Signin.WebSignin.SourceToChromeSignin",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kBookmarkBubble, 0);
+}
+
+IN_PROC_BROWSER_TEST_F(BubbleSignInPromoInteractiveUITestWithoutPhase2FollowUp,
+                       BookmarkSignInPromoWithAccountSignInPending) {
+  // Sign in with an account, and put its refresh token into an error
+  // state. This simulates the "sign in pending" state.
+  AccountInfo info = SignIn(signin_metrics::AccessPoint::kUserManager);
+  signin::SetInvalidRefreshTokenForPrimaryAccount(identity_manager());
+
+  // Start recording metrics after signing in.
+  base::HistogramTester histogram_tester;
+
+  // Trigger the bookmark bubble.
+  const GURL kUrl("http://test.com");
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  const bookmarks::BookmarkNode* bookmark =
+      model->AddURL(model->other_node(), 0, std::u16string(), kUrl);
+  browser()->window()->ShowBookmarkBubble(kUrl, false);
+  ASSERT_EQ(1u, model->other_node()->children().size());
+  SetLocalDataDescription(syncer::DataType::BOOKMARKS, bookmark->id());
+
+  // Bookmarks are initially enabled.
+  ASSERT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // Local bookmark can be retrieved from SyncService local data.
+  // In production this does not happen - but in this test, it allows to simply
+  // test that `SyncService::SelectTypeAndMigrateLocalDataItemsWhenActive()` is
+  // called correctly, even though it is a no-op.
+  ASSERT_TRUE(HasLocalDataItemId(syncer::DataType::BOOKMARKS, bookmark->id()));
+
+  // Click the sign in button.
+  RunTestSequence(
+      EnsurePresent(kBookmarkBubbleFrameViewId),
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshot can only run in pixel_tests on Windows."),
+      Screenshot(kBookmarkBubbleFrameViewId, std::string(), "7213561"),
+      NameChildViewByType<views::MdTextButton>(
+          BubbleSignInPromoSignInButtonView::kPromoSignInButton, kButton),
+      PressButton(kButton).SetMustRemainVisible(false),
+      EnsureNotPresent(kBookmarkBubbleFrameViewId));
+
+  // Check that clicking the sign in button navigated to a sign in page.
+  EXPECT_TRUE(IsSignInURL());
+
+  // Check that there is a helper attached to the sign in tab.
+  EXPECT_TRUE(SigninPromoTabHelper::GetForWebContents(
+                  *browser()->tab_strip_model()->GetActiveWebContents())
+                  ->IsInitializedForTesting());
+
+  // Set a new refresh token for the primary account, which verifies the
+  // user's identity and signs them back in. This would trigger the automatic
+  // upload.
+  identity_manager()->GetAccountsMutator()->AddOrUpdateAccount(
+      info.gaia, info.email, "dummy_refresh_token",
+      /*is_under_advanced_protection=*/false,
+      signin_metrics::AccessPoint::kBookmarkBubble,
+      signin_metrics::SourceForRefreshTokenOperation::
+          kDiceResponseHandler_Signin);
+
+  // Check that the sign in was successful.
+  EXPECT_TRUE(IsSignedIn());
+
+  // Bookmarks are still enabled.
+  EXPECT_TRUE(test_sync_service().GetUserSettings()->GetSelectedTypes().Has(
+      syncer::UserSelectableType::kBookmarks));
+  // And the data is not present in the local storage anymore.
+  EXPECT_FALSE(HasLocalDataItemId(syncer::DataType::BOOKMARKS, bookmark->id()));
+
+  // Signin metrics - nothing should be recorded for reauth.
+  EXPECT_THAT(histogram_tester.GetTotalCountsForPrefix("Signin.SignIn."),
+              testing::ContainerEq(base::HistogramTester::CountsMap()));
+  histogram_tester.ExpectTotalCount("Signin.WebSignin.SourceToChromeSignin", 0);
+
+  // It was recorded that the reauth sign in promo was shown and accepted.
+  histogram_tester.ExpectBucketCount(
+      "Signin.SignInPromo.Accepted",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninPending.Offered",
+      signin_metrics::AccessPoint::kBookmarkBubble, 1);
 }

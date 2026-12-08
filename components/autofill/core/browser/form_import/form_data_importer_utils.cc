@@ -4,7 +4,8 @@
 
 #include "components/autofill/core/browser/form_import/form_data_importer_utils.h"
 
-#include "base/containers/contains.h"
+#include <algorithm>
+
 #include "base/strings/utf_string_conversions.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_quality/addresses/profile_requirement_utils.h"
@@ -22,10 +23,10 @@ bool IsOriginPartOfDeletionInfo(const std::optional<url::Origin>& origin,
     return false;
   }
   return deletion_info.IsAllHistory() ||
-         base::Contains(deletion_info.deleted_rows(), *origin,
-                        [](const history::URLRow& url_row) {
-                          return url::Origin::Create(url_row.url());
-                        });
+         std::ranges::contains(deletion_info.deleted_rows(), *origin,
+                               [](const history::URLRow& url_row) {
+                                 return url::Origin::Create(url_row.url());
+                               });
 }
 
 }  // anonymous namespace
@@ -126,7 +127,7 @@ void MultiStepImportMerger::OnAddressDataChanged(
     AddressDataManager& address_data_manager) {
   auto it = multistep_candidates_.begin();
   while (it != multistep_candidates_.end()) {
-    // `it` might get erased, so `it++` at the end of the loop doesn't suffice.
+    // `it` might get erased, so `++it` at the end of the loop doesn't suffice.
     auto next = std::next(it);
     // Incomplete profiles are not imported yet, so they cannot have changed.
     if (it->is_imported) {
@@ -163,8 +164,8 @@ void FormAssociator::TrackFormAssociations(const url::Origin& origin,
   container.Push(form_signature, origin);
 }
 
-std::optional<FormStructure::FormAssociations>
-FormAssociator::GetFormAssociations(FormSignature form_signature) const {
+FormStructure::FormAssociations FormAssociator::GetFormAssociations(
+    FormSignature form_signature) const {
   FormStructure::FormAssociations associations;
   if (!recent_address_forms_.empty()) {
     associations.last_address_form_submitted = *recent_address_forms_.begin();
@@ -175,7 +176,7 @@ FormAssociator::GetFormAssociations(FormSignature form_signature) const {
   }
   if (associations.last_address_form_submitted != form_signature &&
       associations.last_credit_card_form_submitted != form_signature) {
-    return std::nullopt;
+    return {};
   }
   if (recent_address_forms_.size() > 1) {
     associations.second_last_address_form_submitted =

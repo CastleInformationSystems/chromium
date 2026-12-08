@@ -18,7 +18,6 @@
 #include <utility>
 
 #include "ash/constants/ash_pref_names.h"
-#include "base/containers/contains.h"
 #include "base/containers/queue.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -27,6 +26,7 @@
 #include "base/logging.h"
 #include "base/memory/singleton.h"
 #include "base/posix/eintr_wrapper.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
@@ -1072,7 +1072,7 @@ void ArcBluetoothBridge::DisableAdapter(DisableAdapterCallback callback) {
     BLUETOOTH_LOG(EVENT) << "Received a request to disable adapter (remote)";
     // Silently ignore any request to turn off Bluetooth from Android.
     // Android will still receive the success callback.
-    // (https://crbug.com/851097)
+    // (https://crbug.com/40580051)
   }
 
   OnPoweredOff(std::move(callback), false /* save_user_pref */);
@@ -1700,7 +1700,7 @@ void ArcBluetoothBridge::SendBluetoothPoweredStateBroadcast(
   if (!intent_instance)
     return;
 
-  base::Value::Dict extras;
+  base::DictValue extras;
   extras.Set("enable", powered == AdapterPowerState::TURN_ON);
   std::string extras_json;
   bool write_success = base::JSONWriter::Write(extras, &extras_json);
@@ -1932,7 +1932,7 @@ void ArcBluetoothBridge::RegisterForGattNotification(
   // exist. Note that the notification session object may have been created as
   // a result of a previous call to WriteGattDescriptor, which can be left
   // as-is.
-  if (!base::Contains(notification_session_, char_id_str)) {
+  if (!notification_session_.contains(char_id_str)) {
     notification_session_.emplace(char_id_str, nullptr);
   }
 
@@ -2651,9 +2651,9 @@ ArcBluetoothBridge::GetDeviceProperties(mojom::BluetoothPropertyType type,
 std::vector<mojom::BluetoothPropertyPtr>
 ArcBluetoothBridge::GetAdapterProperties(
     mojom::BluetoothPropertyType type) const {
-  // TODO(crbug.com/40189401): Since this function is invoked from ARC side, it
-  // is possible that adapter is not present or powered here. It's not
-  // meaningful to return any property when that happens.
+  // Since this function is invoked from ARC side, it is possible that adapter
+  // is not present or powered here. It's not meaningful to return any property
+  // when that happens.
   const std::string adapter_address = bluetooth_adapter_->GetAddress();
   if (adapter_address.empty()) {
     LOG(ERROR) << "Bluetooth adapter does not have a valid address";

@@ -55,6 +55,8 @@ class LiveTabContextBrowserAgent
       const tab_groups::TabGroupId& group) const override;
   const std::optional<base::Uuid> GetSavedTabGroupIdForGroup(
       const tab_groups::TabGroupId& group) const override;
+  const std::optional<tab_groups::TabGroupId> GetGroupIdForSavedGroup(
+      const base::Uuid& saved) const override;
   bool IsTabPinned(int index) const override;
   void SetVisualDataForGroup(
       const tab_groups::TabGroupId& group,
@@ -66,6 +68,7 @@ class LiveTabContextBrowserAgent
       const sessions::tab_restore::Tab& tab,
       int tab_index,
       bool select,
+      bool is_restoring_group_or_window,
       sessions::tab_restore::Type original_session_type) override;
   sessions::LiveTab* ReplaceRestoredTab(
       const sessions::tab_restore::Tab& tab) override;
@@ -73,7 +76,6 @@ class LiveTabContextBrowserAgent
 
  private:
   friend class BrowserUserData<LiveTabContextBrowserAgent>;
-  BROWSER_USER_DATA_KEY_DECL();
 
   explicit LiveTabContextBrowserAgent(Browser* browser);
 

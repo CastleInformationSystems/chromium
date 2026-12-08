@@ -10,13 +10,13 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "base/sequence_checker.h"
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
-#include "content/browser/attribution_reporting/aggregatable_result.mojom-forward.h"
 #include "content/browser/attribution_reporting/attribution_report.h"
 #include "content/browser/attribution_reporting/attribution_resolver.h"
 #include "content/browser/attribution_reporting/attribution_storage_sql.h"
@@ -26,7 +26,6 @@
 #include "content/common/content_export.h"
 #include "content/public/browser/attribution_data_model.h"
 #include "content/public/browser/storage_partition.h"
-#include "third_party/abseil-cpp/absl/types/variant.h"
 
 namespace base {
 class FilePath;
@@ -125,10 +124,10 @@ class CONTENT_EXPORT AttributionResolverImpl : public AttributionResolver {
     AttributionReport replaced_report;
   };
 
-  using ReplaceReportResult = absl::variant<ReplaceReportError,
-                                            AddNewReport,
-                                            DropNewReport,
-                                            ReplaceOldReport>;
+  using ReplaceReportResult = std::variant<ReplaceReportError,
+                                           AddNewReport,
+                                           DropNewReport,
+                                           ReplaceOldReport>;
 
   [[nodiscard]] ReplaceReportResult MaybeReplaceLowerPriorityEventLevelReport(
       const AttributionReport& report,

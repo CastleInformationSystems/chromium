@@ -50,6 +50,7 @@
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/html/html_font_element.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -322,6 +323,31 @@ bool StyleCommands::ExecuteToggleStyleInList(LocalFrame& frame,
   const String new_style =
       ComputeToggleStyleInList(*selection_style, property_id, value);
 
+  // When toggling off a decoration in an empty element, clear the typing style
+  // completely rather than setting it to "none". This prevents stale decoration
+  // properties from being applied to subsequently typed text.
+  if (RuntimeEnabledFeatures::
+          FixStrikethroughToggleInEmptyContentEditableEnabled() &&
+      new_style == "none" &&
+      property_id == CSSPropertyID::kWebkitTextDecorationsInEffect) {
+    const VisibleSelection& selection =
+        frame.Selection().ComputeVisibleSelectionInDOMTree();
+
+    if (selection.IsCaret()) {
+      Element* element = AssociatedElementOf(selection.Start());
+      if (element && !element->HasChildren()) {
+        if (EditingStyle* typing_style = frame.GetEditor().TypingStyle()) {
+          // Remove all decoration-related properties to ensure clean state.
+          // Both -webkit-text-decorations-in-effect and text-decoration-line
+          // can contribute to decorations being applied.
+          typing_style->Style()->RemoveProperty(property_id);
+          typing_style->Style()->RemoveProperty(CSSPropertyID::kTextDecoration);
+          return true;
+        }
+      }
+    }
+  }
+
   // TODO(editing-dev): We shouldn't be having to convert new style into text.
   // We should have setPropertyCSSValue.
   auto* const new_mutable_style =
@@ -359,7 +385,7 @@ bool StyleCommands::ExecuteStyleWithCSS(LocalFrame& frame,
                                         EditorCommandSource,
                                         const String& value) {
   frame.GetEditor().SetShouldStyleWithCSS(
-      !EqualIgnoringASCIICase(value, "false"));
+      !EqualIgnoringAsciiCase(value, "false"));
   return true;
 }
 
@@ -368,7 +394,7 @@ bool StyleCommands::ExecuteUseCSS(LocalFrame& frame,
                                   EditorCommandSource,
                                   const String& value) {
   frame.GetEditor().SetShouldStyleWithCSS(
-      EqualIgnoringASCIICase(value, "false"));
+      EqualIgnoringAsciiCase(value, "false"));
   return true;
 }
 
@@ -650,6 +676,25 @@ String StyleCommands::ValueFontSizeDelta(const EditorInternalCommand&,
                                          LocalFrame& frame,
                                          Event*) {
   return ValueStyle(frame, CSSPropertyID::kInternalFontSizeDelta);
+}
+
+String StyleCommands::ValueJustify(const EditorInternalCommand&,
+                                   LocalFrame& frame,
+                                   Event*) {
+  String value = ValueStyle(frame, CSSPropertyID::kTextAlign);
+
+  // Map logical "start"/"end" to physical "left"/"right" per
+  // https://w3c.github.io/editing/docs/execCommand/#alignment-value
+  if (value == "start" || value == "end") {
+    bool is_ltr = ValueStyle(frame, CSSPropertyID::kDirection) != "rtl";
+    if (value == "start") {
+      return is_ltr ? "left" : "right";
+    } else {
+      return is_ltr ? "right" : "left";
+    }
+  }
+
+  return value;
 }
 
 }  // namespace blink

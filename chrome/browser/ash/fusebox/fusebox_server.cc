@@ -9,10 +9,12 @@
 
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
 #include "base/logging.h"
+#include "base/notimplemented.h"
 #include "base/strings/escape.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
@@ -68,9 +70,9 @@ bool UseEmptyTruncateWorkaround(std::string_view fs_url_as_string,
 
 std::pair<std::string, bool> ResolvePrefixMap(
     const fusebox::Server::PrefixMap& prefix_map,
-    const std::string& s) {
+    std::string_view s) {
   size_t i = s.find('/');
-  if (i == std::string::npos) {
+  if (i == std::string_view::npos) {
     i = s.size();
   }
   auto iter = prefix_map.find(s.substr(0, i));
@@ -130,7 +132,7 @@ ParseError::ParseError(int posix_error_code_arg, bool is_moniker_root_arg)
 base::expected<Parsed, ParseError> ParseFileSystemURL(
     const fusebox::MonikerMap& moniker_map,
     const fusebox::Server::PrefixMap& prefix_map,
-    const std::string& fs_url_as_string) {
+    std::string_view fs_url_as_string) {
   scoped_refptr<storage::FileSystemContext> fs_context =
       file_manager::util::GetFileManagerFileSystemContext(
           ProfileManager::GetActiveUserProfile());
@@ -152,13 +154,12 @@ base::expected<Parsed, ParseError> ParseFileSystemURL(
   // ResolvePrefixMap and MonikerMap::ExtractToken expects to find.
   std::string encoded;
   size_t slash = fs_url_as_string.find('/');
-  if (slash == std::string::npos) {
-    encoded = fs_url_as_string;
+  if (slash == std::string_view::npos) {
+    encoded = std::string(fs_url_as_string);
   } else {
-    url::RawCanonOutputT<char> canon_output;
-    url::EncodeURIComponent(fs_url_as_string.substr(slash + 1), &canon_output);
     encoded = base::StrCat(
-        {fs_url_as_string.substr(0, slash + 1), canon_output.view()});
+        {fs_url_as_string.substr(0, slash + 1),
+         url::UriComponentEncoder(fs_url_as_string.substr(slash + 1)).view()});
   }
 
   storage::FileSystemURL fs_url;
@@ -668,18 +669,18 @@ void Server::FuseFileMapEntry::DoWrite2(const Write2RequestProto& request,
 void Server::FuseFileMapEntry::Do(PendingOp& op,
                                   base::WeakPtr<Server> weak_ptr_server,
                                   uint64_t fuse_handle) {
-  if (absl::holds_alternative<PendingFlush>(op)) {
-    PendingFlush& pending = absl::get<PendingFlush>(op);
+  if (std::holds_alternative<PendingFlush>(op)) {
+    PendingFlush& pending = std::get<PendingFlush>(op);
     DoFlush(pending.first,
             base::BindOnce(&Server::OnFlush, weak_ptr_server, fuse_handle,
                            std::move(pending.second)));
-  } else if (absl::holds_alternative<PendingRead2>(op)) {
-    PendingRead2& pending = absl::get<PendingRead2>(op);
+  } else if (std::holds_alternative<PendingRead2>(op)) {
+    PendingRead2& pending = std::get<PendingRead2>(op);
     DoRead2(pending.first,
             base::BindOnce(&Server::OnRead2, weak_ptr_server, fuse_handle,
                            std::move(pending.second)));
-  } else if (absl::holds_alternative<PendingWrite2>(op)) {
-    PendingWrite2& pending = absl::get<PendingWrite2>(op);
+  } else if (std::holds_alternative<PendingWrite2>(op)) {
+    PendingWrite2& pending = std::get<PendingWrite2>(op);
     DoWrite2(pending.first,
              base::BindOnce(&Server::OnWrite2, weak_ptr_server, fuse_handle,
                             std::move(pending.second)));
@@ -803,7 +804,7 @@ void Server::UnregisterFSURLPrefix(const std::string& subdir) {
 }
 
 storage::FileSystemURL Server::ResolveFilename(Profile* profile,
-                                               const std::string& filename) {
+                                               std::string_view filename) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
   if (!base::StartsWith(filename, file_manager::util::kFuseBoxMediaSlashPath)) {
@@ -852,7 +853,7 @@ base::FilePath Server::InverseResolveFSURL(
 void Server::GetDebugJSONForKey(
     std::string_view key,
     base::OnceCallback<void(JSONKeyValuePair)> callback) {
-  base::Value::Dict subdirs;
+  base::DictValue subdirs;
   subdirs.Set(kMonikerSubdir, base::Value("[special]"));
   for (const auto& i : prefix_map_) {
     subdirs.Set(i.first,
@@ -861,7 +862,7 @@ void Server::GetDebugJSONForKey(
                      i.second.read_only ? " (read-only)" : " (read-write)"})));
   }
 
-  base::Value::Dict dict;
+  base::DictValue dict;
   dict.Set("monikers", moniker_map_.GetDebugJSON());
   dict.Set("subdirs", std::move(subdirs));
   std::move(callback).Run(std::make_pair(key, base::Value(std::move(dict))));
@@ -888,15 +889,15 @@ void Server::Close2(const Close2RequestProto& request_proto,
   fuse_file_map_.erase(iter);
 
   for (auto& pending_op : pending_ops) {
-    if (absl::holds_alternative<PendingRead2>(pending_op)) {
+    if (std::holds_alternative<PendingRead2>(pending_op)) {
       Read2ResponseProto read2_response_proto;
       read2_response_proto.set_posix_error_code(EBUSY);
-      std::move(absl::get<PendingRead2>(pending_op).second)
+      std::move(std::get<PendingRead2>(pending_op).second)
           .Run(read2_response_proto);
-    } else if (absl::holds_alternative<PendingWrite2>(pending_op)) {
+    } else if (std::holds_alternative<PendingWrite2>(pending_op)) {
       Write2ResponseProto write2_response_proto;
       write2_response_proto.set_posix_error_code(EBUSY);
-      std::move(absl::get<PendingWrite2>(pending_op).second)
+      std::move(std::get<PendingWrite2>(pending_op).second)
           .Run(write2_response_proto);
     } else {
       NOTREACHED();

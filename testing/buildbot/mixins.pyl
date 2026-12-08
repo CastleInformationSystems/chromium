@@ -25,6 +25,11 @@
         },
       ],
     },
+    'resultdb': {
+      'base_variant': {
+        'device_os': 'RSR1.210722.013.A2',
+      },
+    },
   },
   'amd_radeon_rx_5500_xt': {
     'swarming': {
@@ -108,30 +113,6 @@
       ],
     },
   },
-  'chromeos-generic-vm': {
-    'args': [
-      '--magic-vm-cache=magic_cros_vm_cache',
-    ],
-    'swarming': {
-      'dimensions': {
-        'cpu': 'x86-64',
-        'kvm': '1',
-        'os': 'Ubuntu-22.04',
-        'pool': 'chromium.tests',
-      },
-      'optional_dimensions': {
-        '60': {
-          'caches': 'cros_vm',
-        },
-      },
-      'named_caches': [
-        {
-          'name': 'cros_vm',
-          'path': 'magic_cros_vm_cache',
-        },
-      ],
-    },
-  },
   'chromium-tester-service-account': {
     'fail_if_unused': False,
     'swarming': {
@@ -162,9 +143,16 @@
       },
     },
   },
-  'cros-cbx-dut': {
-    'skylab': {
-      'cros_cbx': True,
+  'chromium_pixel_2_q': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'device_os': 'QQ1A.191205.008',
+        'device_os_flavor': 'google',
+        'device_type': 'walleye',
+        'os': 'Android',
+        'pool': 'chromium.tests',
+      },
     },
   },
   'crosier-no-arc': {
@@ -245,19 +233,24 @@
       '--extra-browser-args=--force_high_performance_gpu',
     ],
   },
-  'gpu_force_high_performance_gpu_for_webgl': {
+  'gpu_force_high_performance_gpu_for_webgl_metal': {
     'args': [
       '--extra-browser-args=--enable-features=EGLDualGPURendering,ForceHighPerformanceGPUForWebGL',
     ],
   },
   'gpu_force_skia_ganesh': {
     'args': [
-      '--extra-browser-args=--disable-features=SkiaGraphite',
+      '--extra-browser-args=--disable-skia-graphite',
     ],
   },
   'gpu_force_skia_graphite': {
     'args': [
-      '--extra-browser-args=--enable-features=SkiaGraphite',
+      '--extra-browser-args=--enable-skia-graphite',
+    ],
+  },
+  'gpu_gtest_common_args': {
+    'android_args': [
+      '$$MAGIC_SUBSTITUTION_AndroidDesktopForceMainUser',
     ],
   },
   'gpu_integration_test_common_args': {
@@ -266,6 +259,7 @@
     ],
     'android_args': [
       '$$MAGIC_SUBSTITUTION_GPUTelemetryNoRootForUnrootedDevices',
+      '$$MAGIC_SUBSTITUTION_AndroidDesktopTelemetryRemote',
       '--initial-find-device-attempts=3',
     ],
     'chromeos_args': [
@@ -318,6 +312,28 @@
       '$$MAGIC_SUBSTITUTION_GPUWebGLRuntimeFile',
     ],
   },
+  'gpu_intel_arc_140v_linux_experimental': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'display_attached': '1',
+        'gpu': '8086:64a0',
+        'os': 'Ubuntu',
+        'pool': 'chromium.tests.gpu.experimental',
+      },
+    },
+  },
+  'gpu_linux_gce_stable': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'cpu': 'x86-64',
+        'gpu': 'none',
+        'os': 'Ubuntu-22.04',
+        'pool': 'chromium.tests.gpu',
+      },
+    },
+  },
   'gpu_nvidia_shield_tv_stable': {
     'fail_if_unused': False,
     'swarming': {
@@ -325,6 +341,18 @@
         'os': 'Android',
         'device_type': 'mdarcy',
         'device_os': 'PPR1.180610.011',
+        'device_os_type': 'userdebug',
+        'pool': 'chromium.tests.gpu',
+      },
+    },
+  },
+  'gpu_pixel_10_stable': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'os': 'Android',
+        'device_type': 'frankel',
+        'device_os': 'BD3A.250721.001',
         'device_os_type': 'userdebug',
         'pool': 'chromium.tests.gpu',
       },
@@ -395,7 +423,7 @@
     'swarming': {
       'dimensions': {
         'device_type': 'dm1q',
-        'device_os': 'UP1A.231005.007',
+        'device_os': 'AP3A.240905.015.A2',
         'device_os_type': 'user',
         'os': 'Android',
         'pool': 'chromium.tests.gpu',
@@ -406,10 +434,32 @@
     'fail_if_unused': False,
     'swarming': {
       'dimensions': {
-        'device_type': 'e2s',
+        'device_type': 's5e9945',
         'device_os': 'UP1A.231005.007',
         'device_os_type': 'user',
         'os': 'Android',
+        'pool': 'chromium.tests.gpu',
+      },
+    },
+  },
+  'gpu_win11_intel_arc_140v_experimental': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'display_attached': '1',
+        'gpu': '8086:64a0',
+        'os': 'Windows-11',
+        'pool': 'chromium.tests.gpu.experimental',
+      },
+    },
+  },
+  'gpu_win_gce_stable': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'cpu': 'x86-64',
+        'gpu': 'none',
+        'os': 'Windows-10-19045',
         'pool': 'chromium.tests.gpu',
       },
     },
@@ -427,18 +477,15 @@
       },
     },
   },
-  'ios_runtime_cache_18_0': {
+  'ios_runtime_cache_18_2': {
     'swarming': {
       'named_caches': [
         {
-          'name': 'runtime_ios_18_0',
-          'path': 'Runtime-ios-18.0',
+          'name': 'runtime_ios_18_2',
+          'path': 'Runtime-ios-18.2',
         },
       ],
     },
-  },
-  'isolate_profile_data': {
-    'isolate_profile_data': True,
   },
   'limited_capacity_bot': {
     'fail_if_unused': False,
@@ -451,6 +498,28 @@
     'swarming': {
       'dimensions': {
         'os': 'Ubuntu-22.04',
+      },
+    },
+  },
+  'linux_amd_780m_experimental': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'gpu': '1002:1900-25.2.2',
+        'os': 'Ubuntu-24.04',
+        'display_attached': '1',
+        'pool': 'chromium.tests.gpu.experimental',
+      },
+    },
+  },
+  'linux_amd_890m_experimental': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'gpu': '1002:150e-25.0.7',
+        'os': 'Ubuntu-24.04',
+        'display_attached': '1',
+        'pool': 'chromium.tests.gpu.experimental',
       },
     },
   },
@@ -469,7 +538,7 @@
     'fail_if_unused': False,
     'swarming': {
       'dimensions': {
-        'gpu': '1002:7480-24.2.8',
+        'gpu': '1002:7480-25.0.7',
         'os': 'Ubuntu-24.04',
         'display_attached': '1',
         'pool': 'chromium.tests.gpu',
@@ -502,7 +571,7 @@
     'swarming': {
       'dimensions': {
         'gpu': '8086:4680-23.2.1',
-        'os': 'Ubuntu-22.04.4',
+        'os': 'Ubuntu-22.04',
         'display_attached': '1',
         'pool': 'chromium.tests.gpu',
       },
@@ -522,8 +591,18 @@
     'fail_if_unused': False,
     'swarming': {
       'dimensions': {
-        'gpu': '10de:2184-440.100',
-        'os': 'Ubuntu-18.04.5|Ubuntu-18.04.6',
+        'gpu': '10de:2184-535.183.01',
+        'os': 'Ubuntu-22.04',
+        'pool': 'chromium.tests.gpu',
+      },
+    },
+  },
+  'linux_nvidia_rtx_4070_super_stable': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'gpu': '10de:2783-580.95.05',
+        'os': 'Ubuntu-24.04',
         'pool': 'chromium.tests.gpu',
       },
     },
@@ -548,7 +627,7 @@
         'cpu': 'arm64',
         'gpu': 'apple:m1',
         'mac_model': 'Macmini9,1',
-        'os': 'Mac-14.5',
+        'os': 'Mac-15.7',
         'pool': 'chromium.tests',
         'display_attached': '1',
       },
@@ -561,7 +640,7 @@
         'cpu': 'arm64',
         'gpu': 'apple:m1',
         'mac_model': 'Macmini9,1',
-        'os': 'Mac-14.5',
+        'os': 'Mac-15.7',
         'pool': 'chromium.tests',
         'display_attached': '1',
       },
@@ -595,11 +674,25 @@
       },
     },
   },
+  'mac_arm64_apple_m3_retina_gpu_stable': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'cpu': 'arm64',
+        'gpu': 'apple:m3',
+        'mac_model': 'Mac15,3',
+        'os': 'Mac-15.4.1',
+        'pool': 'chromium.tests.gpu',
+        'display_attached': '1',
+        'hidpi': '1',
+      },
+    },
+  },
   'mac_default_arm64': {
     'swarming': {
       'dimensions': {
         'cpu': 'arm64',
-        'os': 'Mac-14',
+        'os': 'Mac-15',
       },
     },
   },
@@ -607,7 +700,7 @@
     'swarming': {
       'dimensions': {
         'cpu': 'x86-64',
-        'os': 'Mac-14',
+        'os': 'Mac-15',
       },
     },
   },
@@ -617,7 +710,7 @@
       'dimensions': {
         'cpu': 'x86-64',
         'gpu': '8086:3e9b',
-        'os': 'Mac-15.0',
+        'os': 'Mac-15.5',
         'display_attached': '1',
       },
     },
@@ -645,12 +738,25 @@
       },
     },
   },
-  'mac_retina_amd_gpu_experimental': {
+  'mac_retina_amd_555x_gpu_stable': {
     'fail_if_unused': False,
     'swarming': {
       'dimensions': {
         'cpu': 'x86-64',
         'gpu': '1002:67ef',
+        'hidpi': '1',
+        'os': 'Mac-14.4.1',
+        'pool': 'chromium.tests.gpu',
+        'display_attached': '1',
+      },
+    },
+  },
+  'mac_retina_amd_gpu_experimental': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'cpu': 'x86-64',
+        'gpu': '1002:7340',
         'hidpi': '1',
         'os': 'Mac-14.4.1',
         'pool': 'chromium.tests.gpu',
@@ -671,39 +777,13 @@
       },
     },
   },
-  'mac_retina_nvidia_gpu_experimental': {
-    'fail_if_unused': False,
-    'swarming': {
-      'dimensions': {
-        'cpu': 'x86-64',
-        'gpu': '10de:0fe9',
-        'hidpi': '1',
-        'os': 'Mac-11.7.9',
-        'pool': 'chromium.tests.gpu',
-        'display_attached': '1',
-      },
-    },
-  },
-  'mac_retina_nvidia_gpu_stable': {
-    'fail_if_unused': False,
-    'swarming': {
-      'dimensions': {
-        'cpu': 'x86-64',
-        'gpu': '10de:0fe9',
-        'hidpi': '1',
-        'os': 'Mac-11.7.9',
-        'pool': 'chromium.tests.gpu',
-        'display_attached': '1',
-      },
-    },
-  },
   'mac_toolchain': {
     'swarming': {
       'cipd_packages': [
         {
           'cipd_package': 'infra/tools/mac_toolchain/${platform}',
           'location': '.',
-          'revision': 'git_revision:a18b7d95d26f3c6bf9591978b19cf0ca8268ac7d',
+          'revision': 'git_revision:4c7290150d1c360cecc6a93c0214dc531585c3ab',
         },
       ],
     },
@@ -713,6 +793,19 @@
     'swarming': {
       'dimensions': {
         'gpu': 'none',
+      },
+    },
+  },
+  'no_tombstones': {
+    'fail_if_unused': False,
+    'args': [
+      '--do-not-store-tombstones',
+    ],
+  },
+  'non-gce': {
+    'swarming': {
+      'dimensions': {
+        'gce': '0',
       },
     },
   },
@@ -739,25 +832,50 @@
       '--buildbucket-id=${buildbucket_build_id}',
     ],
   },
-  'skylab-shards-20': {
+  'skylab-20-tests-per-shard': {
     'skylab': {
-      'shards': 20,
+      'cros_test_max_in_shard': 20
     },
   },
-  'skylab-shards-30': {
+  'skylab-40-tests-per-shard': {
     'skylab': {
-      'shards': 30,
+      'cros_test_max_in_shard': 40
     },
   },
-  'skylab-shards-50': {
+  'skylab-50-tests-per-shard': {
     'skylab': {
-      'shards': 50,
+      'cros_test_max_in_shard': 50
+    },
+  },
+  'skylab-rdb-gtest': {
+    'resultdb': {
+      'result_format': 'gtest',
+    },
+  },
+  'skylab-rdb-native': {
+    'resultdb': {
+      'result_format': 'native',
+    },
+  },
+  'skylab-rdb-tast': {
+    'resultdb': {
+      'result_format': 'tast',
     },
   },
   'swarming_containment_auto': {
     'fail_if_unused': False,
     'swarming': {
       'containment_type': 'AUTO',
+    },
+  },
+  'tfc-cq-tast': {
+    'skylab': {
+      'cros_test_tags': [
+        'group:mainline',
+        'dep:chrome',
+        'group:cq-medium',
+      ],
+      'cros_test_max_in_shard': 10
     },
   },
   'timeout_15m': {
@@ -772,6 +890,12 @@
       '--stop-ui',
       '--gtest_filter="VaapiTest.*"',
     ],
+  },
+  'very_limited_capacity_bot': {
+    'fail_if_unused': False,
+    'swarming': {
+      'expiration': 43200,
+    },
   },
   'win-arm64': {
     'swarming': {
@@ -794,17 +918,6 @@
     'swarming': {
       'dimensions': {
         'os': 'Windows-10',
-      },
-    },
-  },
-  'win10_amd_rx_5500_xt_stable': {
-    'fail_if_unused': False,
-    'swarming': {
-      'dimensions': {
-        'display_attached': '1',
-        'gpu': '1002:7340-31.0.24002.92',
-        'os': 'Windows-10-19045.3930',
-        'pool': 'chromium.tests.gpu',
       },
     },
   },
@@ -847,7 +960,7 @@
       'dimensions': {
         'display_attached': '1',
         'gpu': '8086:4680-31.0.101.5333',
-        'os': 'Windows-10-19045.3930',
+        'os': 'Windows-10-19045',
         'pool': 'chromium.tests.gpu',
       },
     },
@@ -857,8 +970,8 @@
     'swarming': {
       'dimensions': {
         'display_attached': '1',
-        'gpu': '10de:2184-31.0.15.4601',
-        'os': 'Windows-10-19045',
+        'gpu': '10de:2184-32.0.15.8180',
+        'os': 'Windows-11-26100',
         'pool': 'chromium.tests.gpu',
       },
     },
@@ -874,13 +987,68 @@
       },
     },
   },
+  'win11_amd_780m_experimental': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'display_attached': '1',
+        'gpu': '1002:1900-32.0.21025.10016',
+        'os': 'Windows-11-26100',
+        'pool': 'chromium.tests.gpu.experimental',
+      },
+    },
+  },
+  'win11_amd_890m_experimental': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'gpu': '1002:150e-32.0.21025.10016',
+        'os': 'Windows-11-26100',
+        'display_attached': '1',
+        'pool': 'chromium.tests.gpu.experimental',
+      },
+    },
+  },
+  'win11_amd_rx_5500_xt_experimental': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'display_attached': '1',
+        'gpu': '1002:7340-32.0.21037.1004',
+        'os': 'Windows-11-26100',
+        'pool': 'chromium.tests.gpu',
+      },
+    },
+  },
+  'win11_amd_rx_5500_xt_stable': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'display_attached': '1',
+        'gpu': '1002:7340-32.0.21037.1004',
+        'os': 'Windows-11-26100',
+        'pool': 'chromium.tests.gpu',
+      },
+    },
+  },
   'win11_amd_rx_7600_stable': {
     'fail_if_unused': False,
     'swarming': {
       'dimensions': {
         'display_attached': '1',
-        'gpu': '1002:7480',
+        'gpu': '1002:7480-32.0.12033.1030',
         'os': 'Windows-11-26100',
+        'pool': 'chromium.tests.gpu',
+      },
+    },
+  },
+  'win11_nvidia_rtx_4070_super_experimental': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'display_attached': '1',
+        'gpu': '10de:2783-32.0.15.8129',
+        'os': 'Windows-11',
         'pool': 'chromium.tests.gpu',
       },
     },
@@ -890,7 +1058,7 @@
     'swarming': {
       'dimensions': {
         'display_attached': '1',
-        'gpu': '10de:2783-32.0.15.6070',
+        'gpu': '10de:2783-32.0.15.8129',
         'os': 'Windows-11',
         'pool': 'chromium.tests.gpu',
       },
@@ -909,6 +1077,19 @@
       },
     },
   },
+  'win11_qualcomm_snapdragon_x_elite_stable': {
+    'fail_if_unused': False,
+    'swarming': {
+      'dimensions': {
+        'display_attached': '1',
+        'screen_scaling_percent': '100',
+        'cpu': 'arm64',
+        'gpu': 'qcom:0c36-31.0.121.1',
+        'os': 'Windows-11-26100',
+        'pool': 'chromium.tests.gpu',
+      },
+    },
+  },
   'x86-64': {
     'fail_if_unused': False,
     'swarming': {
@@ -917,15 +1098,15 @@
       },
     },
   },
-  'xcode_16_main': {
+  'xcode_26_main': {
     'args': [
       '--xcode-build-version',
-      '16c5032a',
+      '17a400',
     ],
     'swarming': {
       'named_caches': [
         {
-          'name': 'xcode_ios_16c5032a',
+          'name': 'xcode_ios_17a400',
           'path': 'Xcode.app',
         },
       ],

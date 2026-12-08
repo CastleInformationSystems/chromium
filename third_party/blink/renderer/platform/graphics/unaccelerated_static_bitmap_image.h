@@ -5,9 +5,9 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_UNACCELERATED_STATIC_BITMAP_IMAGE_H_
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_UNACCELERATED_STATIC_BITMAP_IMAGE_H_
 
-#include "base/memory/weak_ptr.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/thread_checker.h"
+#include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
 
@@ -26,7 +26,7 @@ class PLATFORM_EXPORT UnacceleratedStaticBitmapImage final
       PaintImage,
       ImageOrientation orientation = ImageOrientationEnum::kDefault);
 
-  bool CurrentFrameKnownToBeOpaque() override;
+  bool IsOpaque() override;
 
   void Draw(cc::PaintCanvas*,
             const cc::PaintFlags&,
@@ -38,8 +38,9 @@ class PLATFORM_EXPORT UnacceleratedStaticBitmapImage final
 
   void Transfer() final;
 
-  bool CopyToResourceProvider(CanvasResourceProvider* resource_provider,
-                              const gfx::Rect& copy_rect) override;
+  bool CopyToResourceProvider(
+      CanvasNon2DResourceProviderSharedImage* resource_provider,
+      const gfx::Rect& copy_rect) override;
 
   SkImageInfo GetSkImageInfo() const;
   gfx::Size GetSize() const override {
@@ -48,14 +49,12 @@ class PLATFORM_EXPORT UnacceleratedStaticBitmapImage final
   SkAlphaType GetAlphaType() const override {
     return GetSkImageInfo().alphaType();
   }
-  SkColorType GetSkColorType() const override {
-    return GetSkImageInfo().colorType();
-  }
-  sk_sp<SkColorSpace> GetSkColorSpace() const override {
-    return GetSkImageInfo().refColorSpace();
+  gfx::ColorSpace GetColorSpace() const override {
+    return SkColorSpaceToGfxColorSpace(GetSkImageInfo().refColorSpace());
   }
   viz::SharedImageFormat GetSharedImageFormat() const override {
-    return viz::SkColorTypeToSinglePlaneSharedImageFormat(GetSkColorType());
+    return viz::SkColorTypeToSinglePlaneSharedImageFormat(
+        GetSkImageInfo().colorType());
   }
 
  private:

@@ -9,6 +9,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyFloat;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -45,42 +46,26 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
 
 import org.chromium.base.Callback;
 import org.chromium.base.SysUtils;
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.compositor.overlays.strip.StripTabHoverCardViewUnitTest.ShadowSysUtils;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tab_ui.TabThumbnailView;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.components.browser_ui.styles.ChromeColors;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.url.JUnitTestGURLs;
 
 /** Unit tests for {@link StripTabHoverCardView}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        qualifiers = "sw600dp",
-        shadows = {ShadowSysUtils.class})
+@Config(manifest = Config.NONE, qualifiers = "sw600dp")
 public class StripTabHoverCardViewUnitTest {
-    @Implements(SysUtils.class)
-    static class ShadowSysUtils {
-        public static boolean sIsLowEndDevice;
-
-        @Implementation
-        public static boolean isLowEndDevice() {
-            return sIsLowEndDevice;
-        }
-    }
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -88,9 +73,12 @@ public class StripTabHoverCardViewUnitTest {
 
     @Mock private Tab mHoveredTab;
     @Mock private TabModelSelector mTabModelSelector;
-    @Mock private ObservableSupplier<TabContentManager> mTabContentManagerSupplier;
     @Mock private TabContentManager mTabContentManager;
-    @Mock private ObservableSupplierImpl<TabModel> mTabModelSupplier;
+
+    private final SettableMonotonicObservableSupplier<TabContentManager>
+            mTabContentManagerSupplier = ObservableSuppliers.createMonotonic();
+    private final SettableMonotonicObservableSupplier<TabModel> mTabModelSupplier =
+            ObservableSuppliers.createMonotonic();
 
     private static final float STRIP_STACK_HEIGHT = 500.f;
     private static final float TAB_WIDTH = 100f;
@@ -107,6 +95,8 @@ public class StripTabHoverCardViewUnitTest {
 
     @Before
     public void setUp() {
+        mTabContentManagerSupplier.set(mTabContentManager);
+
         Activity activity = buildActivity(Activity.class).setup().get();
         activity.setTheme(R.style.Theme_BrowserUI_DayNight);
         var tabHoverCardView =
@@ -121,7 +111,6 @@ public class StripTabHoverCardViewUnitTest {
         mContext = mTabHoverCardView.getContext();
         mContext.getResources().getDisplayMetrics().density = 1f;
 
-        when(mTabContentManagerSupplier.get()).thenReturn(mTabContentManager);
         when(mTabModelSelector.getCurrentTabModelSupplier()).thenReturn(mTabModelSupplier);
         mTabHoverCardView.initialize(mTabModelSelector, mTabContentManagerSupplier);
         mBitmap = Bitmap.createBitmap(100, 200, Bitmap.Config.RGB_565);
@@ -137,10 +126,11 @@ public class StripTabHoverCardViewUnitTest {
         var originalLayoutParams = new LayoutParams((int) mHoverCardWidth, 200);
         when(mTabHoverCardView.getLayoutParams()).thenReturn(originalLayoutParams);
 
-        ShadowSysUtils.sIsLowEndDevice = false;
+        SysUtils.setIsLowEndDeviceForTesting(false);
     }
 
     @Test
+    @SuppressWarnings("DirectInvocationOnMock")
     public void show() {
         var url = JUnitTestGURLs.EXAMPLE_URL;
         var title = "Tab 1";
@@ -181,6 +171,55 @@ public class StripTabHoverCardViewUnitTest {
     }
 
     @Test
+    public void show_ThumbnailScalesWithCardWidth() {
+        // Set window width to be slightly smaller than the default card width.
+        int windowWidth = (int) (mHoverCardWidth - 1);
+        mContext.getResources().getDisplayMetrics().widthPixels = windowWidth;
+        int expectedCardWidth = Math.round(0.9f * windowWidth);
+
+        // Mock getLayoutParams to return the constrained width.
+        // Since show() calls getHoverCardPosition() which calls setLayoutParams(),
+        // and then show() calls getLayoutParams().width, we need to ensure
+        // getLayoutParams() returns the updated width.
+        LayoutParams layoutParams = new LayoutParams(expectedCardWidth, 200);
+        when(mTabHoverCardView.getLayoutParams()).thenReturn(layoutParams);
+
+        var url = JUnitTestGURLs.EXAMPLE_URL;
+        var title = "Tab 1";
+        when(mHoveredTab.getTitle()).thenReturn(title);
+        when(mHoveredTab.getUrl()).thenReturn(url);
+        when(mHoveredTab.getId()).thenReturn(1);
+
+        // Ensure mThumbnailView has layout params to avoid crash.
+        if (mThumbnailView.getLayoutParams() == null) {
+            mThumbnailView.setLayoutParams(new ViewGroup.LayoutParams(0, 0));
+        }
+
+        mTabHoverCardView.show(mHoveredTab, false, 10, 20, STRIP_STACK_HEIGHT, 0f);
+
+        float hoverCardDefaultWidthPx =
+                mContext.getResources().getDimension(R.dimen.tab_hover_card_width);
+        float hoverCardThumbnailDefaultHeightPx =
+                mContext.getResources().getDimension(R.dimen.tab_hover_card_thumbnail_height);
+        int expectedThumbnailHeight =
+                Math.round(
+                        (float) expectedCardWidth
+                                / hoverCardDefaultWidthPx
+                                * hoverCardThumbnailDefaultHeightPx);
+
+        // Verify thumbnail layout params height is scaled.
+        assertEquals(
+                "Thumbnail height is incorrect.",
+                expectedThumbnailHeight,
+                mThumbnailView.getLayoutParams().height);
+
+        // Verify TabContentManager is called with the scaled size.
+        verify(mTabContentManager)
+                .getTabThumbnailWithCallback(
+                        eq(1), refEq(new Size(expectedCardWidth, expectedThumbnailHeight)), any());
+    }
+
+    @Test
     public void hoverCardOffsetsByStripTopPadding() {
         var url = JUnitTestGURLs.EXAMPLE_URL;
         var title = "Tab 1";
@@ -196,6 +235,7 @@ public class StripTabHoverCardViewUnitTest {
     }
 
     @Test
+    @SuppressWarnings("DirectInvocationOnMock")
     public void hoveredTabUsesChromeScheme() {
         var url = JUnitTestGURLs.NTP_URL;
         var title = "Tab 1";
@@ -407,7 +447,7 @@ public class StripTabHoverCardViewUnitTest {
 
     @Test
     public void getHoverCardPosition_LowEndDevice() {
-        ShadowSysUtils.sIsLowEndDevice = true;
+        SysUtils.setIsLowEndDeviceForTesting(true);
 
         float[] position =
                 mTabHoverCardView.getHoverCardPosition(
@@ -439,7 +479,8 @@ public class StripTabHoverCardViewUnitTest {
                                 ColorStateList.valueOf(
                                         ContextCompat.getColor(
                                                 mContext,
-                                                R.color.default_bg_color_dark_elev_5_baseline))));
+                                                R.color
+                                                        .gm3_baseline_surface_container_highest_dark))));
         assertEquals(
                 "Title text color is incorrect.",
                 mContext.getColor(R.color.default_text_color_light),
@@ -456,8 +497,8 @@ public class StripTabHoverCardViewUnitTest {
                 .setBackgroundTintList(
                         eq(
                                 ColorStateList.valueOf(
-                                        ChromeColors.getSurfaceColor(
-                                                mContext, R.dimen.tab_hover_card_bg_color_elev))));
+                                        ContextCompat.getColor(
+                                                mContext, R.color.tab_hover_card_bg_color))));
         assertEquals(
                 "Title text color is incorrect.",
                 SemanticColorUtils.getDefaultTextColor(mContext),
@@ -508,7 +549,7 @@ public class StripTabHoverCardViewUnitTest {
 
     @Test
     public void maybeUpdateBackgroundOnLowEndDevice() {
-        ShadowSysUtils.sIsLowEndDevice = true;
+        SysUtils.setIsLowEndDeviceForTesting(true);
         mTabHoverCardView.maybeUpdateBackgroundOnLowEndDevice();
 
         assertEquals(

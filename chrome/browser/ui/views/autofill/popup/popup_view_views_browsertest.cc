@@ -23,9 +23,10 @@
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
 #include "components/autofill/core/common/aliases.h"
 #include "components/autofill/core/common/autofill_test_utils.h"
-#include "components/plus_addresses/fake_plus_address_allocator.h"
-#include "components/plus_addresses/plus_address_suggestion_generator.h"
-#include "components/plus_addresses/settings/fake_plus_address_setting_service.h"
+#include "components/plus_addresses/core/browser/fake_plus_address_allocator.h"
+#include "components/plus_addresses/core/browser/fake_plus_address_service.h"
+#include "components/plus_addresses/core/browser/plus_address_test_utils.h"
+#include "components/plus_addresses/core/browser/settings/fake_plus_address_setting_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -72,17 +73,17 @@ std::vector<Suggestion> CreateTypicalPasswordChildSuggestions() {
 
 std::vector<Suggestion> CreateAutofillProfileSuggestions() {
   std::vector<Suggestion> suggestions;
-  suggestions.emplace_back("123 Apple St.", "Charles Stewart",
+  suggestions.emplace_back(u"123 Apple St.", u"Charles Stewart",
                            Suggestion::Icon::kAccount,
                            SuggestionType::kAddressEntry);
-  suggestions.emplace_back("3734 Elvis Presley Blvd.", "Elvis",
+  suggestions.emplace_back(u"3734 Elvis Presley Blvd.", u"Elvis",
                            Suggestion::Icon::kAccount,
                            SuggestionType::kAddressEntry);
 
   suggestions.emplace_back(SuggestionType::kSeparator);
 
-  Suggestion settings(l10n_util::GetStringUTF16(IDS_AUTOFILL_MANAGE_ADDRESSES));
-  settings.type = SuggestionType::kManageAddress;
+  Suggestion settings(l10n_util::GetStringUTF16(IDS_AUTOFILL_MANAGE_ADDRESSES),
+                      SuggestionType::kManageAddress);
   settings.icon = Suggestion::Icon::kSettings;
   suggestions.push_back(std::move(settings));
 
@@ -91,20 +92,37 @@ std::vector<Suggestion> CreateAutofillProfileSuggestions() {
 
 std::vector<Suggestion> CreateCreditCardSuggestions() {
   std::vector<Suggestion> suggestions;
-  suggestions.emplace_back("Credit card main text", "Credit card minor text",
+  suggestions.emplace_back(u"Credit card main text", u"Credit card minor text",
                            Suggestion::Icon::kCardUnionPay,
                            SuggestionType::kCreditCardEntry);
-  suggestions.emplace_back("Credit card main text", "Credit card minor text",
+  suggestions.emplace_back(u"Credit card main text", u"Credit card minor text",
                            Suggestion::Icon::kCardVisa,
                            SuggestionType::kCreditCardEntry);
   suggestions.emplace_back(SuggestionType::kSeparator);
 
   Suggestion settings(
-      l10n_util::GetStringUTF16(IDS_AUTOFILL_MANAGE_PAYMENT_METHODS));
-  settings.type = SuggestionType::kManageCreditCard;
+      l10n_util::GetStringUTF16(IDS_AUTOFILL_MANAGE_PAYMENT_METHODS),
+      SuggestionType::kManageCreditCard);
   settings.icon = Suggestion::Icon::kSettings;
   suggestions.push_back(std::move(settings));
 
+  return suggestions;
+}
+
+std::vector<Suggestion> CreateLoyaltyCardSuggestions() {
+  std::vector<Suggestion> suggestions;
+  suggestions.emplace_back(u"37262999281", u"Ticket Maester ",
+                           Suggestion::Icon::kNoIcon,
+                           SuggestionType::kLoyaltyCardEntry);
+  suggestions.back().custom_icon = Suggestion::LetterMonochromeIcon(u"T");
+  suggestions.emplace_back(u"987654321987654321", u"CVS Pharmacy",
+                           Suggestion::Icon::kNoIcon,
+                           SuggestionType::kLoyaltyCardEntry);
+  suggestions.back().custom_icon = Suggestion::LetterMonochromeIcon(u"C");
+  suggestions.emplace_back(SuggestionType::kSeparator);
+  suggestions.emplace_back(
+      l10n_util::GetStringUTF16(IDS_AUTOFILL_MANAGE_LOYALTY_CARDS), u"",
+      Suggestion::Icon::kSettings, SuggestionType::kManageLoyaltyCard);
   return suggestions;
 }
 
@@ -139,21 +157,21 @@ std::vector<Suggestion> CreateWebAuthnSuggestions(
         Suggestion::Acceptability::kAcceptable) {
   std::vector<Suggestion> suggestions;
   suggestions.push_back(Suggestion(
-      "cool passkey",
+      u"cool passkey",
       {{Suggestion::Text(
           l10n_util::GetStringUTF16(IDS_PASSWORD_MANAGER_USE_GENERIC_DEVICE))}},
       Suggestion::Icon::kGlobe, SuggestionType::kWebauthnCredential));
   suggestions.back().acceptability = acceptability;
 
   suggestions.push_back(Suggestion(
-      "coolest passkey",
+      u"coolest passkey",
       {{Suggestion::Text(l10n_util::GetStringUTF16(
-          IDS_PASSWORD_MANAGER_PASSKEY_FROM_GOOGLE_PASSWORD_MANAGER_NEW))}},
+          IDS_PASSWORD_MANAGER_PASSKEY_FROM_GOOGLE_PASSWORD_MANAGER))}},
       Suggestion::Icon::kGlobe, SuggestionType::kWebauthnCredential));
   suggestions.back().acceptability = acceptability;
 
   suggestions.emplace_back(
-      l10n_util::GetStringUTF16(IDS_PASSWORD_MANAGER_USE_DIFFERENT_PASSKEY),
+      l10n_util::GetStringUTF16(IDS_PASSWORD_MANAGER_USE_PASSKEY_OTHER_DEVICE),
       SuggestionType::kWebauthnSignInWithAnotherDevice);
   suggestions.back().acceptability = acceptability;
   suggestions.emplace_back(
@@ -181,9 +199,9 @@ std::vector<Suggestion> CreatePasswordAndWebAuthnSuggestions(
 }
 
 std::vector<Suggestion> CreateAutocompleteSuggestions() {
-  return {Suggestion("Autocomplete entry 1", "", Suggestion::Icon::kNoIcon,
+  return {Suggestion(u"Autocomplete entry 1", u"", Suggestion::Icon::kNoIcon,
                      SuggestionType::kAutocompleteEntry),
-          Suggestion("Autocomplete entry 2", "", Suggestion::Icon::kNoIcon,
+          Suggestion(u"Autocomplete entry 2", u"", Suggestion::Icon::kNoIcon,
                      SuggestionType::kAutocompleteEntry)};
 }
 
@@ -254,8 +272,37 @@ class PopupViewViewsBrowsertestBase
 
 using PopupViewViewsBrowsertest = PopupViewViewsBrowsertestBase;
 
+IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest, InvokeUi_CreditCard) {
+  PrepareSuggestions(CreateCreditCardSuggestions());
+  ShowAndVerifyUi();
+}
+
+IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
+                       InvokeUi_CreditCard_MultipleLabels) {
+  Suggestion suggestion1(
+      u"Visa",
+      {{Suggestion::Text(u"Filling credit card - your card for payments"),
+        Suggestion::Text(u"Alexander Joseph Ricardo Park")},
+       {Suggestion::Text(u"Full credit card"), Suggestion::Text(u"Alex Park")}},
+      Suggestion::Icon::kCardVisa, SuggestionType::kCreditCardEntry);
+
+  // Also create a 1 label line suggestion to make sure they work well together.
+  Suggestion suggestion2(
+      u"Visa",
+      {{Suggestion::Text(u"Filling credit card - your card for payments")}},
+      Suggestion::Icon::kCardVisa, SuggestionType::kCreditCardEntry);
+  PrepareSuggestions({suggestion1, suggestion2});
+  ShowAndVerifyUi();
+}
+
 IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest, InvokeUi_Autocomplete) {
   PrepareSuggestions(CreateAutocompleteSuggestions());
+  ShowAndVerifyUi();
+}
+
+IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
+                       InvokeUi_Autofill_LoyaltyCards) {
+  PrepareSuggestions(CreateLoyaltyCardSuggestions());
   ShowAndVerifyUi();
 }
 
@@ -305,14 +352,10 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
            u"Fill full address - Main Second First Third Street 123"),
        Suggestion::Text(u"Alexander Joseph Ricardo Park")},
       {Suggestion::Text(u"Fill full address"), Suggestion::Text(u"Alex Park")}};
-  Suggestion suggestion("Google", std::move(labels), Suggestion::Icon::kAccount,
+  Suggestion suggestion(u"Google", std::move(labels),
+                        Suggestion::Icon::kAccount,
                         SuggestionType::kAddressEntry);
   PrepareSuggestions({suggestion});
-  ShowAndVerifyUi();
-}
-
-IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest, InvokeUi_CreditCard) {
-  PrepareSuggestions(CreateCreditCardSuggestions());
   ShowAndVerifyUi();
 }
 
@@ -342,42 +385,22 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
 }
 
 IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
-                       InvokeUi_CreditCard_MultipleLabels) {
-  Suggestion suggestion1(
-      "Visa",
-      {{Suggestion::Text(u"Filling credit card - your card for payments"),
-        Suggestion::Text(u"Alexander Joseph Ricardo Park")},
-       {Suggestion::Text(u"Full credit card"), Suggestion::Text(u"Alex Park")}},
-      Suggestion::Icon::kCardVisa, SuggestionType::kCreditCardEntry);
-
-  // Also create a 1 label line suggestion to make sure they work well together.
-  Suggestion suggestion2(
-      "Visa",
-      {{Suggestion::Text(u"Filling credit card - your card for payments")}},
-      Suggestion::Icon::kCardVisa, SuggestionType::kCreditCardEntry);
-  PrepareSuggestions({suggestion1, suggestion2});
-  ShowAndVerifyUi();
-}
-
-IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
                        InvokeUi_Passwords_PasswordField) {
   // An account store entry.
   std::vector<Suggestion> suggestions;
-  Suggestion entry1(u"User1");
+  Suggestion entry1(u"User1", SuggestionType::kAccountStoragePasswordEntry);
   entry1.main_text.is_primary = Suggestion::Text::IsPrimary(true);
   entry1.labels = {{Suggestion::Text(
       std::u16string(10, gfx::RenderText::kPasswordReplacementChar))}};
-  entry1.type = SuggestionType::kAccountStoragePasswordEntry;
   entry1.icon = Suggestion::Icon::kGlobe;
   entry1.trailing_icon = Suggestion::Icon::kGoogle;
   suggestions.push_back(std::move(entry1));
 
   // A profile store entry.
-  Suggestion entry2(u"User2");
+  Suggestion entry2(u"User2", SuggestionType::kPasswordEntry);
   entry2.main_text.is_primary = Suggestion::Text::IsPrimary(true);
   entry2.labels = {{Suggestion::Text(
       std::u16string(6, gfx::RenderText::kPasswordReplacementChar))}};
-  entry2.type = SuggestionType::kPasswordEntry;
   entry2.icon = Suggestion::Icon::kGlobe;
   entry2.trailing_icon = Suggestion::Icon::kNoIcon;
   suggestions.push_back(std::move(entry2));
@@ -386,8 +409,8 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
 
   // The entry to open settings.
   Suggestion settings(
-      l10n_util::GetStringUTF16(IDS_PASSWORD_MANAGER_MANAGE_PASSWORDS));
-  settings.type = SuggestionType::kAllSavedPasswordsEntry;
+      l10n_util::GetStringUTF16(IDS_PASSWORD_MANAGER_MANAGE_PASSWORDS),
+      SuggestionType::kAllSavedPasswordsEntry);
   settings.icon = Suggestion::Icon::kSettings;
   settings.trailing_icon = Suggestion::Icon::kGooglePasswordManager;
   suggestions.push_back(std::move(settings));
@@ -399,8 +422,8 @@ IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
 IN_PROC_BROWSER_TEST_P(PopupViewViewsBrowsertest,
                        InvokeUi_InsecureContext_PaymentDisabled) {
   Suggestion warning(
-      l10n_util::GetStringUTF16(IDS_AUTOFILL_WARNING_INSECURE_CONNECTION));
-  warning.type = SuggestionType::kInsecureContextPaymentDisabledMessage;
+      l10n_util::GetStringUTF16(IDS_AUTOFILL_WARNING_INSECURE_CONNECTION),
+      SuggestionType::kInsecureContextPaymentDisabledMessage);
   PrepareSuggestions({std::move(warning)});
   ShowAndVerifyUi();
 }
@@ -518,46 +541,22 @@ class PopupViewViewsPlusAddressSuggestionBrowsertest
 
   std::vector<Suggestion> GetPlusAddressSuggestion(
       const std::vector<std::string>& affiliated_plus_addresses) {
-    plus_addresses::PlusAddressSuggestionGenerator generator(
-        &setting_service(), &allocator(),
-        url::Origin::Create(GURL("https://foo.bar")));
-    FormData form = autofill::test::CreateTestSignupFormData();
-    return generator.GetSuggestions(
-        affiliated_plus_addresses,
-        /*is_creation_enabled=*/true, form, form.fields()[0],
-        /*form_field_type_groups=*/{}, PasswordFormClassification(),
-        AutofillSuggestionTriggerSource::kFormControlElementClicked);
+    return service_.GetSuggestionsFromPlusAddresses(affiliated_plus_addresses);
   }
 
  private:
-  autofill::test::AutofillUnitTestEnvironment autofill_env_;
+  autofill::test::AutofillBrowserTestEnvironment autofill_env_;
 
   plus_addresses::FakePlusAddressAllocator allocator_;
   plus_addresses::FakePlusAddressSettingService setting_service_;
+  plus_addresses::FakePlusAddressService service_;
 };
-
-IN_PROC_BROWSER_TEST_P(PopupViewViewsPlusAddressSuggestionBrowsertest,
-                       FirstTimeCreation) {
-  setting_service().set_has_accepted_notice(false);
-  PrepareSuggestions(
-      GetPlusAddressSuggestion(/*affiliated_plus_addresses=*/{}));
-  ShowAndVerifyUi();
-}
-
-IN_PROC_BROWSER_TEST_P(PopupViewViewsPlusAddressSuggestionBrowsertest,
-                       InlineGenerationWithPreallocatedAddresses) {
-  setting_service().set_has_accepted_notice(true);
-  allocator().set_is_next_allocation_synchronous(true);
-  PrepareSuggestions(
-      GetPlusAddressSuggestion(/*affiliated_plus_addresses=*/{}));
-  ShowAndVerifyUi();
-}
 
 IN_PROC_BROWSER_TEST_P(PopupViewViewsPlusAddressSuggestionBrowsertest,
                        Filling) {
   setting_service().set_has_accepted_notice(true);
   PrepareSuggestions(
-      GetPlusAddressSuggestion(/*affiliated_plus_addresses=*/{"foo@moo.com"}));
+      GetPlusAddressSuggestion({plus_addresses::test::kFakePlusAddress}));
   ShowAndVerifyUi();
 }
 

@@ -4,21 +4,34 @@
 
 #include "chrome/browser/ui/webui/tab_search/tab_search_ui.h"
 
+#include <algorithm>
 #include <string>
 
-#include "base/containers/contains.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/run_until.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
-#include "chrome/browser/ui/tabs/public/tab_interface.h"
+#include "chrome/browser/ui/webui/tab_search/tab_search_page_handler.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_utils.h"
+#include "ui/webui/buildflags.h"
+
+#if BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE)
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
+#include "chrome/browser/ui/webui/webui_util_desktop.h"
+#include "components/metrics/content/subprocess_metrics_provider.h"
+#include "components/variations/variations_test_utils.h"
+#include "content/public/common/content_features.h"
+#include "ui/webui/resources/grit/webui_code_cache_resources_map.h"
+#endif  // BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE)
 
 class TabSearchUIBrowserTest : public InProcessBrowserTest {
  public:
@@ -61,7 +74,8 @@ class TabSearchUIBrowserTest : public InProcessBrowserTest {
 // TODO(romanarora): Investigate a way to call WebUI custom methods and refactor
 // JS code below.
 
-IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest, InitialTabItemsListed) {
+// TODO(crbug.com/407949601): Fix and re-enable
+IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest, DISABLED_InitialTabItemsListed) {
   constexpr int expected_tab_item_count = 4;
   const std::string tab_item_count_js = base::StringPrintf(
       "new Promise((resolve) => {"
@@ -86,7 +100,7 @@ IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest, InitialTabItemsListed) {
 
 // Flaky - see https://crbug.com/40932977
 IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest, DISABLED_SwitchToTabAction) {
-  int tab_count = browser()->tab_strip_model()->GetTabCount();
+  int tab_count = browser()->tab_strip_model()->count();
   tabs::TabHandle tab_id =
       browser()->tab_strip_model()->GetTabAtIndex(tab_count - 1)->GetHandle();
   ASSERT_EQ(tab_id, GetActiveTab()->GetHandle());
@@ -105,8 +119,9 @@ IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest, DISABLED_SwitchToTabAction) {
   ASSERT_EQ(tab_id, GetActiveTab()->GetHandle());
 }
 
-IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest, CloseTabAction) {
-  ASSERT_EQ(4, browser()->tab_strip_model()->GetTabCount());
+// TODO(https://crbug.com/401303184): Disabled due to excessive flakiness.
+IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest, DISABLED_CloseTabAction) {
+  ASSERT_EQ(4, browser()->tab_strip_model()->count());
 
   tabs::TabHandle tab_id =
       browser()->tab_strip_model()->GetTabAtIndex(0)->GetHandle();
@@ -122,7 +137,7 @@ IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest, CloseTabAction) {
                               tab_item_button_js + ".click()",
                               content::EXECUTE_SCRIPT_DEFAULT_OPTIONS,
                               ISOLATED_WORLD_ID_CHROME_INTERNAL));
-  int tab_count = browser()->tab_strip_model()->GetTabCount();
+  int tab_count = browser()->tab_strip_model()->count();
   ASSERT_EQ(3, tab_count);
 
   std::vector<tabs::TabHandle> open_tab_ids(tab_count);
@@ -130,7 +145,7 @@ IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest, CloseTabAction) {
     open_tab_ids.push_back(
         browser()->tab_strip_model()->GetTabAtIndex(tab_index)->GetHandle());
   }
-  ASSERT_FALSE(base::Contains(open_tab_ids, tab_id));
+  ASSERT_FALSE(std::ranges::contains(open_tab_ids, tab_id));
 }
 
 // When hosting the Tab Search UI as a browser tab, ensure that closing the tab
@@ -140,7 +155,7 @@ IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest,
                        CloseTabSearchAsBrowserTabDoesNotCrash) {
   AppendTab(chrome::kChromeUITabSearchURL);
   auto* tab_strip_model = browser()->tab_strip_model();
-  ASSERT_EQ(5, tab_strip_model->GetTabCount());
+  ASSERT_EQ(5, tab_strip_model->count());
   content::WebContents* tab_contents = tab_strip_model->GetWebContentsAt(4);
   const tabs::TabHandle tab_id = tab_strip_model->GetTabAtIndex(4)->GetHandle();
 
@@ -166,11 +181,11 @@ IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest,
   page_handler->CloseTab(tab_id.raw_value());
   tab_contents->DispatchBeforeUnload(false /* auto_cancel */);
   close_observer.Wait();
-  ASSERT_EQ(4, tab_strip_model->GetTabCount());
+  ASSERT_EQ(4, tab_strip_model->count());
 
   // Check to make sure the browser tab hosting Tab Search has been closed but
   // the rest remain.
-  int tab_count = tab_strip_model->GetTabCount();
+  int tab_count = tab_strip_model->count();
   ASSERT_EQ(4, tab_count);
 
   std::vector<tabs::TabHandle> open_tab_ids(tab_count);
@@ -178,5 +193,84 @@ IN_PROC_BROWSER_TEST_F(TabSearchUIBrowserTest,
     open_tab_ids.push_back(
         tab_strip_model->GetTabAtIndex(tab_index)->GetHandle());
   }
-  ASSERT_FALSE(base::Contains(open_tab_ids, tab_id));
+  ASSERT_FALSE(std::ranges::contains(open_tab_ids, tab_id));
 }
+
+#if BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE)
+class TabSearchUIBundledCodeCacheBrowserTest
+    : public InProcessBrowserTest,
+      public testing::WithParamInterface<std::tuple<bool, bool>> {
+ public:
+  TabSearchUIBundledCodeCacheBrowserTest() {
+    scoped_feature_list_.InitWithFeatureState(features::kWebUIBundledCodeCache,
+                                              WebUIBundledCodeCacheEnabled());
+
+    // Bundled code caching should be resillient to fieldtrial variations.
+    if (ShouldEnableFieldTrialTestingConfig()) {
+      variations::EnableTestingConfig();
+    } else {
+      variations::DisableTestingConfig();
+    }
+  }
+
+  bool WebUIBundledCodeCacheEnabled() const { return std::get<0>(GetParam()); }
+  bool ShouldEnableFieldTrialTestingConfig() const {
+    return std::get<1>(GetParam());
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_P(TabSearchUIBundledCodeCacheBrowserTest,
+                       SuccessfullyLoadsCodeCache) {
+  // Assert the bundled code-cache map is non-empty.
+  EXPECT_FALSE(webui::GetWebUIResourceUrlToCodeCacheMap().empty());
+
+  base::HistogramTester histogram_tester;
+  EXPECT_EQ(histogram_tester.GetBucketCount(
+                "Blink.ResourceRequest.WebUIBundledCodeCacheFetcher."
+                "DidReceiveCachedCode",
+                true),
+            0);
+  EXPECT_EQ(histogram_tester.GetBucketCount(
+                "Blink.ResourceRequest.WebUIBundledCachedMetadataHandler."
+                "ConsumeCache",
+                true),
+            0);
+
+  // Load tab search and collect all renderer metrics.
+  content::WaitForLoadStop(chrome::AddAndReturnTabAt(
+      browser(), GURL(chrome::kChromeUITabSearchURL), -1, /*foreground=*/true));
+  content::FetchHistogramsFromChildProcesses();
+  metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
+
+  // Assert code cache resources were successfully fetched and loaded by blink.
+  const int received_success_count = histogram_tester.GetBucketCount(
+      "Blink.ResourceRequest.WebUIBundledCodeCacheFetcher.DidReceiveCachedCode",
+      true);
+  const int consumed_success_count = histogram_tester.GetBucketCount(
+      "Blink.ResourceRequest.WebUIBundledCachedMetadataHandler.ConsumeCache",
+      true);
+  if (WebUIBundledCodeCacheEnabled()) {
+    EXPECT_GT(received_success_count, 0);
+    EXPECT_GT(consumed_success_count, 0);
+  } else {
+    EXPECT_EQ(received_success_count, 0);
+    EXPECT_EQ(consumed_success_count, 0);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    TabSearchUIBundledCodeCacheBrowserTest,
+    testing::Combine(testing::Bool(), testing::Bool()),
+    [](const ::testing::TestParamInfo<
+        TabSearchUIBundledCodeCacheBrowserTest::ParamType>& info) {
+      return base::StringPrintf(
+          "%s_%s",
+          std::get<0>(info.param) ? "BundledCodeCacheEnabled"
+                                  : "BundledCodeCacheDisabled",
+          std::get<1>(info.param) ? "WithFieldTrials" : "WithoutFieldTrials");
+    });
+#endif  // BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE)

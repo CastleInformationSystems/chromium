@@ -14,10 +14,13 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "remoting/base/cloud_service_client.h"
 #include "remoting/base/compute_engine_service_client.h"
 #include "remoting/base/http_status.h"
+#include "remoting/base/instance_identity_token.h"
+#include "remoting/base/logging.h"
 #include "remoting/base/oauth_token_info.h"
 #include "remoting/base/passthrough_oauth_token_getter.h"
 #include "remoting/base/service_urls.h"
@@ -53,7 +56,7 @@ class CloudHostStarter : public HostStarterBase {
   void RetrieveApiAccessToken() override;
   void RegisterNewHost(std::optional<std::string> access_token) override;
   void RemoveOldHostFromDirectory(base::OnceClosure on_host_removed) override;
-  void ApplyConfigValues(base::Value::Dict& config) override;
+  void ApplyConfigValues(base::DictValue& config) override;
 
   // CloudServiceClient callback.
   void OnProvisionGceInstanceResponse(
@@ -99,8 +102,13 @@ void CloudHostStarter::RetrieveApiAccessToken() {
 }
 
 void CloudHostStarter::OnIdentityTokenRetrieved(const HttpStatus& status) {
-  if (status.ok() && !status.response_body().empty()) {
-    instance_identity_token_ = status.response_body();
+  if (status.ok()) {
+    auto jwt = status.response_body();
+    auto validated_token = InstanceIdentityToken::Create(jwt);
+    if (validated_token.has_value()) {
+      HOST_LOG << "Retrieved instance identity token:\n" << *validated_token;
+      instance_identity_token_ = std::move(jwt);
+    }
   } else {
     int error_code = static_cast<int>(status.error_code());
     LOG(WARNING) << "Failed to retrieve an Instance Identity token.\n"
@@ -111,7 +119,7 @@ void CloudHostStarter::OnIdentityTokenRetrieved(const HttpStatus& status) {
 
   // The two modes to configure a Cloud host are to generate an API_KEY and use
   // that to access the provisioning RPC or to generate an access token using
-  // the default service-account. If an API_KEY is being used, we can skip the
+  // the default service account. If an API_KEY is being used, we can skip the
   // access token request since it won't be used.
   if (params().api_key.empty()) {
     compute_engine_service_client_->GetServiceAccountAccessToken(
@@ -131,7 +139,8 @@ void CloudHostStarter::OnApiAccessTokenRetrieved(const HttpStatus& status) {
     HandleError("Token response is empty.", Result::OAUTH_ERROR);
     return;
   }
-  auto token_payload = base::JSONReader::Read(status.response_body());
+  auto token_payload = base::JSONReader::Read(
+      status.response_body(), base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (!token_payload.has_value()) {
     HandleError("Token response was not valid JSON.", Result::OAUTH_ERROR);
     return;
@@ -197,7 +206,7 @@ void CloudHostStarter::RemoveOldHostFromDirectory(
   std::move(on_host_removed).Run();
 }
 
-void CloudHostStarter::ApplyConfigValues(base::Value::Dict& config) {
+void CloudHostStarter::ApplyConfigValues(base::DictValue& config) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   config.Set(kHostTypeHintPath, kCloudHostTypeHint);

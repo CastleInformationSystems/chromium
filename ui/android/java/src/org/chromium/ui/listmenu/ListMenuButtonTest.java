@@ -5,7 +5,11 @@
 package org.chromium.ui.listmenu;
 
 import android.content.Context;
+import android.os.Build;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.filters.SmallTest;
@@ -20,8 +24,13 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
+import org.chromium.base.test.util.CallbackHelper;
+import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.ui.R;
+import org.chromium.ui.base.MotionEventTestUtils;
 import org.chromium.ui.test.util.BlankUiTestActivity;
+
+import java.util.concurrent.TimeoutException;
 
 /** Unit tests for {@link ListMenuButton}. */
 @RunWith(BaseJUnit4ClassRunner.class)
@@ -58,15 +67,67 @@ public class ListMenuButtonTest {
     @Test
     @SmallTest
     public void testTriggerShowMenuTwice() {
+        ListMenuButton button = createListMenuButton();
+
+        // Expect no crash when calling showMenu twice.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    button.showMenu();
+                    button.showMenu();
+                });
+    }
+
+    @Test
+    @SmallTest
+    @MinAndroidSdkLevel(Build.VERSION_CODES.R)
+    public void testSecondaryClick() {
+        ListMenuButton button = new ListMenuButton(mContext, null);
+        CallbackHelper longClickHelper = new CallbackHelper();
+        button.setOnLongClickListener(
+                (v) -> {
+                    longClickHelper.notifyCalled();
+                    return true;
+                });
+        MotionEvent secondaryClickEvent = MotionEventTestUtils.getTrackRightClickEvent();
+        button.onGenericMotionEvent(secondaryClickEvent);
+        try {
+            longClickHelper.waitForNext();
+        } catch (TimeoutException e) {
+            throw new AssertionError("Long click should be performed on secondary click.", e);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testMenuOpenSetsPressedState() {
+        ListMenuButton button = createListMenuButton();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    Assert.assertFalse(
+                            "Button should not be pressed initially.", button.isPressed());
+
+                    button.showMenu();
+                    Assert.assertTrue(
+                            "Button should be pressed when menu is open.", button.isPressed());
+
+                    button.dismiss();
+                    Assert.assertFalse(
+                            "Button should not be pressed after menu is dismissed.",
+                            button.isPressed());
+                });
+    }
+
+    private ListMenuButton createListMenuButton() {
+        ViewGroup contentView = new FrameLayout(mContext);
         ListMenuButton button = new ListMenuButton(mContext, null);
         button.setAttachedToWindowForTesting();
-        View view = new View(mContext);
         button.setDelegate(
                 () ->
                         new ListMenu() {
                             @Override
                             public View getContentView() {
-                                return view;
+                                return contentView;
                             }
 
                             @Override
@@ -78,11 +139,6 @@ public class ListMenuButtonTest {
                             }
                         },
                 true);
-        // Expect no crash when calling showMenu twice.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    button.showMenu();
-                    button.showMenu();
-                });
+        return button;
     }
 }

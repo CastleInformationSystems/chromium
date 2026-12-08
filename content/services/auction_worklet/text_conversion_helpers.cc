@@ -7,7 +7,9 @@
 #include "base/compiler_specific.h"
 #include "base/memory/ref_counted.h"
 #include "content/services/auction_worklet/auction_v8_helper.h"
+#include "content/services/auction_worklet/public/cpp/auction_worklet_features.h"
 #include "content/services/auction_worklet/webidl_compat.h"
+#include "gin/public/gin_embedders.h"
 #include "v8/include/v8-array-buffer.h"
 #include "v8/include/v8-exception.h"
 #include "v8/include/v8-function-callback.h"
@@ -21,34 +23,37 @@ TextConversionHelpers::TextConversionHelpers(AuctionV8Helper* v8_helper)
     : v8_helper_(v8_helper) {}
 
 void TextConversionHelpers::AttachToContext(v8::Local<v8::Context> context) {
-  // We do everything in ReInitialize, since we attach to an object and not
-  // globally.
-}
+  if (!base::FeatureList::IsEnabled(features::kFledgeTextConversionHelpers)) {
+    return;
+  }
 
-void TextConversionHelpers::Reset() {}
-
-void TextConversionHelpers::ReInitialize(v8::Local<v8::Context> context,
-                                         v8::Local<v8::Object> object) {
-  v8::Local<v8::External> v8_this =
-      v8::External::New(v8_helper_->isolate(), this);
+  v8::Local<v8::External> v8_this = v8::External::New(
+      v8_helper_->isolate(), this, gin::kTextConversionHelpersTag);
   v8::Local<v8::Function> encode =
       v8::Function::New(context, &TextConversionHelpers::EncodeUtf8, v8_this)
           .ToLocalChecked();
   v8::Local<v8::Function> decode =
       v8::Function::New(context, &TextConversionHelpers::DecodeUtf8, v8_this)
           .ToLocalChecked();
-  object
+  v8::Local<v8::Object> pa_object = v8::Object::New(v8_helper_->isolate());
+  context->Global()
+      ->Set(context, v8_helper_->CreateStringFromLiteral("protectedAudience"),
+            pa_object)
+      .Check();
+  pa_object
       ->Set(context, v8_helper_->CreateStringFromLiteral("encodeUtf8"), encode)
       .Check();
-  object
+  pa_object
       ->Set(context, v8_helper_->CreateStringFromLiteral("decodeUtf8"), decode)
       .Check();
 }
 
+void TextConversionHelpers::Reset() {}
+
 void TextConversionHelpers::EncodeUtf8(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   TextConversionHelpers* bindings = static_cast<TextConversionHelpers*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kTextConversionHelpersTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
   v8::Isolate* isolate = v8_helper->isolate();
 
@@ -114,7 +119,7 @@ void TextConversionHelpers::EncodeUtf8(
 void TextConversionHelpers::DecodeUtf8(
     const v8::FunctionCallbackInfo<v8::Value>& args) {
   TextConversionHelpers* bindings = static_cast<TextConversionHelpers*>(
-      v8::External::Cast(*args.Data())->Value());
+      v8::External::Cast(*args.Data())->Value(gin::kTextConversionHelpersTag));
   AuctionV8Helper* v8_helper = bindings->v8_helper_;
   v8::Isolate* isolate = v8_helper->isolate();
 

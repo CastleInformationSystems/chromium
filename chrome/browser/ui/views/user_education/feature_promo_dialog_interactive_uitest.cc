@@ -17,15 +17,21 @@
 #include "chrome/browser/apps/app_service/app_registry_cache_waiter.h"
 #include "chrome/browser/banners/test_app_banner_manager_desktop.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
+#include "chrome/browser/ui/page_action/page_action_icon_type.h"
+#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/global_media_controls/media_toolbar_button_view.h"
 #include "chrome/browser/ui/views/location_bar/intent_chip_button.h"
+#include "chrome/browser/ui/views/page_action/page_action_controller.h"
 #include "chrome/browser/ui/views/page_action/page_action_icon_controller.h"
 #include "chrome/browser/ui/views/page_action/page_action_icon_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+#include "chrome/browser/user_education/user_education_service.h"
+#include "chrome/browser/user_education/user_education_service_factory.h"
 #include "chrome/browser/web_applications/link_capturing_features.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
@@ -50,10 +56,6 @@
 #include "ui/base/interaction/expect_call_in_scope.h"
 #include "ui/base/interaction/interaction_sequence_test_util.h"
 
-#if BUILDFLAG(ENABLE_WEBUI_TAB_STRIP)
-#include "ui/base/pointer/touch_ui_controller.h"
-#endif  // BUILDFLAG(ENABLE_WEBUI_TAB_STRIP)
-
 using ::testing::_;
 using ::testing::AnyNumber;
 using ::testing::NiceMock;
@@ -74,7 +76,7 @@ GetReplacementsForFeature(const base::Feature& feature) {
 
 }  // namespace
 
-using TestBase = InteractiveFeaturePromoTestT<DialogBrowserTest>;
+using TestBase = InteractiveFeaturePromoTestMixin<DialogBrowserTest>;
 
 class FeaturePromoDialogTest : public TestBase {
  public:
@@ -123,8 +125,10 @@ class FeaturePromoDialogTest : public TestBase {
   // DialogBrowserTest:
   void ShowUi(const std::string& name) override {
     auto* const promo_controller =
-        BrowserView::GetBrowserViewForBrowser(browser())
+        UserEducationServiceFactory::GetForBrowserContext(browser()->profile())
             ->GetFeaturePromoControllerForTesting();
+    auto const context = BrowserUserEducationInterface::From(browser())
+                             ->GetUserEducationContextForTesting();
     ASSERT_TRUE(promo_controller);
 
     // The browser may have already queued a promo for startup. Since the test
@@ -148,7 +152,7 @@ class FeaturePromoDialogTest : public TestBase {
     params.show_promo_result_callback = show_callback.Get();
     EXPECT_ASYNC_CALL_IN_SCOPE(
         show_callback, Run(user_education::FeaturePromoResult::Success()),
-        promo_controller->MaybeShowPromo(std::move(params)));
+        promo_controller->MaybeShowPromo(std::move(params), context));
   }
 
  private:
@@ -204,12 +208,24 @@ IN_PROC_BROWSER_TEST_F(FeaturePromoDialogTest, InvokeUi_IPH_DesktopPwaInstall) {
   auto* app_banner_manager =
       webapps::TestAppBannerManagerDesktop::FromWebContents(web_contents);
   app_banner_manager->WaitForInstallableCheck();
+  // TODO(crbug.com/376283433): The legacy page action has a bug that prevents
+  // it from displaying in "chip" mode (just the icon shows). We force the
+  // migrated page action to be collapsed for now to ensure consistency in the
+  // snapshot.
+  // This can be removed once the page action migration path is fully rolled
+  // out.
+  if (IsPageActionMigrated(PageActionIconType::kPwaInstall)) {
+    browser()
+        ->GetActiveTabInterface()
+        ->GetTabFeatures()
+        ->page_action_controller()
+        ->HideSuggestionChip(kActionInstallPwa);
+  }
   EXPECT_TRUE(BrowserView::GetBrowserViewForBrowser(browser())
-                  ->toolbar()
-                  ->location_bar()
-                  ->page_action_icon_controller()
-                  ->GetIconView(PageActionIconType::kPwaInstall)
+                  ->toolbar_button_provider()
+                  ->GetPageActionView(kActionInstallPwa)
                   ->GetVisible());
+
   browser()->window()->Activate();
   ui_test_utils::BrowserActivationWaiter(browser()).WaitForActivation();
 
@@ -223,39 +239,8 @@ IN_PROC_BROWSER_TEST_F(FeaturePromoDialogTest, InvokeUi_IPH_ProfileSwitch) {
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
-IN_PROC_BROWSER_TEST_F(FeaturePromoDialogTest, InvokeUi_IPH_TabSearch) {
-  set_baseline("2991858");
-  ShowAndVerifyUi();
-}
-
 IN_PROC_BROWSER_TEST_F(FeaturePromoDialogTest,
                        InvokeUi_IPH_DesktopSharedHighlighting) {
   set_baseline("3253618");
   ShowAndVerifyUi();
 }
-
-#if BUILDFLAG(ENABLE_WEBUI_TAB_STRIP)
-
-// Need a separate fixture to override the feature flag.
-class FeaturePromoDialogWebUITabStripTest : public FeaturePromoDialogTest {
- public:
-  FeaturePromoDialogWebUITabStripTest() {
-    feature_list_.InitAndEnableFeature(features::kWebUITabStrip);
-  }
-
-  ~FeaturePromoDialogWebUITabStripTest() override = default;
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(FeaturePromoDialogWebUITabStripTest,
-                       InvokeUi_IPH_WebUITabStrip) {
-  ui::TouchUiController::TouchUiScoperForTesting touch_override(true);
-  RunScheduledLayouts();
-
-  set_baseline("2473537");
-  ShowAndVerifyUi();
-}
-
-#endif  // BUILDFLAG(ENABLE_WEBUI_TAB_STRIP)

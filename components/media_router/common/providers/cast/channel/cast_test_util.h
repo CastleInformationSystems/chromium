@@ -12,6 +12,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/protobuf_matchers.h"
 #include "components/media_router/common/providers/cast/channel/cast_channel_enum.h"
 #include "components/media_router/common/providers/cast/channel/cast_message_handler.h"
 #include "components/media_router/common/providers/cast/channel/cast_message_util.h"
@@ -26,6 +27,8 @@
 #include "third_party/openscreen/src/cast/common/channel/proto/cast_channel.pb.h"
 
 namespace cast_channel {
+
+using base::test::EqualsProto;
 
 class MockCastTransport : public CastTransport {
  public:
@@ -167,9 +170,6 @@ class MockCastSocket : public CastSocket {
   CastChannelFlags flags() const override { return flags_; }
   void SetFlags(CastChannelFlags flags) { flags_ = flags; }
 
-  bool keep_alive() const override { return keep_alive_; }
-  void SetKeepAlive(bool keep_alive) { keep_alive_ = keep_alive; }
-
   bool audio_only() const override { return audio_only_; }
   void SetAudioOnly(bool audio_only) { audio_only_ = audio_only; }
 
@@ -178,11 +178,10 @@ class MockCastSocket : public CastSocket {
 
  private:
   net::IPEndPoint ip_endpoint_;
-  int channel_id_;
-  ChannelError error_state_;
+  int channel_id_ = 0;
+  ChannelError error_state_ = ChannelError::NONE;
   CastChannelFlags flags_{kCastChannelFlagsNone};
-  bool keep_alive_;
-  bool audio_only_;
+  bool audio_only_ = false;
 
   std::unique_ptr<MockCastTransport> mock_transport_;
   std::unique_ptr<Observer> observer_;
@@ -246,14 +245,14 @@ class MockCastMessageHandler : public CastMessageHandler {
   MOCK_METHOD(std::optional<int>,
               SendMediaRequest,
               (int channel_id,
-               const base::Value::Dict& body,
+               const base::DictValue& body,
                const std::string& source_id,
                const std::string& destination_id),
               (override));
   MOCK_METHOD(void,
               SendSetVolumeRequest,
               (int channel_id,
-               const base::Value::Dict& body,
+               const base::DictValue& body,
                const std::string& source_id,
                ResultCallback callback),
               (override));
@@ -261,17 +260,6 @@ class MockCastMessageHandler : public CastMessageHandler {
 
 // Creates the IPEndpoint 192.168.1.1.
 net::IPEndPoint CreateIPEndPointForTest();
-
-// Checks if two proto messages are the same.
-// From
-// third_party/cacheinvalidation/overrides/google/cacheinvalidation/deps/gmock.h
-// TODO(kmarshall): promote to a shared testing library.
-MATCHER_P(EqualsProto, message, "") {
-  std::string expected_serialized, actual_serialized;
-  message.SerializeToString(&expected_serialized);
-  arg.SerializeToString(&actual_serialized);
-  return expected_serialized == actual_serialized;
-}
 
 ACTION_TEMPLATE(PostCompletionCallbackTask,
                 HAS_1_TEMPLATE_PARAMS(int, cb_idx),

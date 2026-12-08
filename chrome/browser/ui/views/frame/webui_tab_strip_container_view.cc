@@ -46,7 +46,6 @@
 #include "chrome/browser/ui/views/toolbar/webui_tab_counter_button.h"
 #include "chrome/browser/ui/webui/tab_strip/tab_strip_ui.h"
 #include "chrome/browser/ui/webui/tab_strip/tab_strip_ui_layout.h"
-#include "chrome/browser/ui/webui/tab_strip/tab_strip_ui_metrics.h"
 #include "chrome/browser/ui/webui/tab_strip/tab_strip_ui_util.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/webui_url_constants.h"
@@ -59,6 +58,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_ui.h"
 #include "ui/accessibility/ax_mode.h"
+#include "ui/accessibility/platform/ax_platform.h"
 #include "ui/aura/window.h"
 #include "ui/base/clipboard/clipboard_format_type.h"
 #include "ui/base/clipboard/custom_data_helper.h"
@@ -206,7 +206,7 @@ TabStripUI* GetTabStripUI(content::WebContents* web_contents) {
 class WebUITabStripContainerView::AutoCloser : public ui::EventHandler,
                                                public views::ViewObserver {
  public:
-  using CloseCallback = base::RepeatingCallback<void(TabStripUICloseAction)>;
+  using CloseCallback = base::RepeatingClosure;
 
   AutoCloser(CloseCallback close_callback,
              views::View* top_container,
@@ -274,7 +274,7 @@ class WebUITabStripContainerView::AutoCloser : public ui::EventHandler,
     }
 
     located_event->StopPropagation();
-    close_callback_.Run(TabStripUICloseAction::kTapInTabContent);
+    close_callback_.Run();
   }
 
   // views::ViewObserver:
@@ -286,7 +286,7 @@ class WebUITabStripContainerView::AutoCloser : public ui::EventHandler,
       return;
     }
 
-    close_callback_.Run(TabStripUICloseAction::kOmniboxFocusedOrNewTabOpened);
+    close_callback_.Run();
   }
 
   void OnViewIsDeleting(views::View* observed_view) override {
@@ -502,9 +502,7 @@ bool WebUITabStripContainerView::UseTouchableTabStrip(const Browser* browser) {
   // TODO(crbug.com/1136185, crbug.com/1136236): We currently do not switch to
   // touchable tabstrip in Screen Reader mode due to the touchable tabstrip
   // being less accessible than the traditional tabstrip.
-  if (content::BrowserAccessibilityState::GetInstance()
-          ->GetAccessibilityMode()
-          .has_mode(ui::AXMode::kScreenReader)) {
+  if (ui::AXPlatform::GetInstance().IsScreenReaderActive()) {
     return false;
   }
 
@@ -554,7 +552,6 @@ void WebUITabStripContainerView::OpenForTabDrag() {
     return;
   }
 
-  RecordTabStripUIOpenHistogram(TabStripUIOpenAction::kTabDraggedIntoWindow);
   SetContainerTargetVisibility(true, WebUITabStripOpenCloseReason::kOther);
 }
 
@@ -647,13 +644,6 @@ void WebUITabStripContainerView::EndDragToOpen(
     opening = (fling_direction == WebUITabStripDragDirection::kDown);
   }
 
-  if (opening) {
-    RecordTabStripUIOpenHistogram(TabStripUIOpenAction::kToolbarDrag);
-  } else {
-    browser_view_->AbortFeaturePromo(
-        feature_engagement::kIPHWebUITabStripFeature);
-  }
-
   animation_.Reset(open_proportion);
   SetContainerTargetVisibility(
       opening, fling_direction.has_value()
@@ -663,11 +653,6 @@ void WebUITabStripContainerView::EndDragToOpen(
 
 void WebUITabStripContainerView::TabCounterPressed(const ui::Event& event) {
   const bool new_visibility = !GetVisible();
-  if (new_visibility) {
-    RecordTabStripUIOpenHistogram(TabStripUIOpenAction::kTapOnTabCounter);
-  } else {
-    RecordTabStripUICloseHistogram(TabStripUICloseAction::kTapOnTabCounter);
-  }
 
   SetContainerTargetVisibility(new_visibility,
                                WebUITabStripOpenCloseReason::kOther);
@@ -688,8 +673,8 @@ void WebUITabStripContainerView::SetContainerTargetVisibility(
     }
 
     immersive_revealed_lock_ =
-        browser_view_->immersive_mode_controller()->GetRevealedLock(
-            ImmersiveModeController::ANIMATE_REVEAL_YES);
+        ImmersiveModeController::From(browser_view_->browser())
+            ->GetRevealedLock(ImmersiveModeController::ANIMATE_REVEAL_YES);
 
     SetVisible(true);
     PreferredSizeChanged();
@@ -707,19 +692,7 @@ void WebUITabStripContainerView::SetContainerTargetVisibility(
     // are actually directed to the WebUITabStrip.
     web_view_->SetFocusBehavior(FocusBehavior::ALWAYS);
     web_view_->RequestFocus();
-
-    time_at_open_ = base::TimeTicks::Now();
-
-    browser_view_->NotifyFeaturePromoFeatureUsed(
-        feature_engagement::kIPHWebUITabStripFeature,
-        FeaturePromoFeatureUsedAction::kClosePromoIfPresent);
   } else {
-    if (time_at_open_) {
-      RecordTabStripUIOpenDurationHistogram(base::TimeTicks::Now() -
-                                            time_at_open_.value());
-      time_at_open_ = std::nullopt;
-    }
-
     const double current_value = animation_.GetCurrentValue();
     if (current_value > 0.0) {
       animation_.SetSlideDuration(GetTimeDeltaForTabstripOpenClose(
@@ -739,9 +712,7 @@ void WebUITabStripContainerView::SetContainerTargetVisibility(
   auto_closer_->set_enabled(target_visible);
 }
 
-void WebUITabStripContainerView::CloseForEventOutsideTabStrip(
-    TabStripUICloseAction reason) {
-  RecordTabStripUICloseHistogram(reason);
+void WebUITabStripContainerView::CloseForEventOutsideTabStrip() {
   SetContainerTargetVisibility(false, WebUITabStripOpenCloseReason::kOther);
 }
 
@@ -796,14 +767,15 @@ void WebUITabStripContainerView::ShowEditDialogForGroupAtPoint(
   ConvertPointToScreen(this, &point);
   rect.set_origin(point);
   editor_bubble_widget_ = TabGroupEditorBubbleView::Show(
-      browser_view_->browser(), group, nullptr, rect, this);
+      browser_view_->browser(), group, /*anchor_view=*/this,
+      /*anchor_rect=*/rect, /*stop_context_menu_propagation=*/false);
   scoped_widget_observation_.Observe(editor_bubble_widget_.get());
 }
 
 void WebUITabStripContainerView::HideEditDialogForGroup() {
   if (editor_bubble_widget_) {
     editor_bubble_widget_->CloseWithReason(
-        BrowserFrame::ClosedReason::kUnspecified);
+        BrowserWidget::ClosedReason::kUnspecified);
   }
 }
 
@@ -823,7 +795,8 @@ TabStripUILayout WebUITabStripContainerView::GetLayout() {
   // changing thumbnail sizes.
   //
   // See: crbug.com/1066652 for more info
-  const int max_bookmark_height = GetLayoutConstant(BOOKMARK_BAR_HEIGHT);
+  const int max_bookmark_height =
+      GetLayoutConstant(LayoutConstant::kBookmarkBarHeight);
   const views::View* bookmarks = browser_view_->bookmark_bar();
   const int bookmark_bar_height =
       (bookmarks && bookmarks->GetVisible()) ? bookmarks->height() : 0;

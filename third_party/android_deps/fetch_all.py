@@ -21,9 +21,11 @@ import contextlib
 import fnmatch
 import logging
 import os
+import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import urllib.request
@@ -34,6 +36,9 @@ from typing import Dict
 # Assume this script is stored under third_party/android_deps/
 _CHROMIUM_SRC = os.path.normpath(os.path.join(__file__, '..', '..', '..'))
 
+sys.path.insert(1, os.path.join(_CHROMIUM_SRC, 'build/autoroll'))
+import fetch_util
+
 # Default android_deps directory.
 _PRIMARY_ANDROID_DEPS_DIR = os.path.join(_CHROMIUM_SRC, 'third_party',
                                          'android_deps')
@@ -42,10 +47,13 @@ _PRIMARY_ANDROID_DEPS_DIR = os.path.join(_CHROMIUM_SRC, 'third_party',
 _ADDITIONAL_README_PATHS = 'additional_readme_paths.json'
 
 # Path to Bill of Materials json output by gradle.
-_BOM_PATH = 'bill_of_materials.json'
+_BOM_NAME = 'bill_of_materials.json'
 
 # Path to BUILD.gn file from custom 'android_deps' directory.
 _BUILD_GN = 'BUILD.gn'
+
+# The word DEPS in case we forget how to spell XD.
+_DEPS = 'DEPS'
 
 # Path to build.gradle file relative to custom 'android_deps' directory.
 _BUILD_GRADLE = 'build.gradle'
@@ -53,7 +61,7 @@ _BUILD_GRADLE = 'build.gradle'
 # Location of the android_deps libs directory relative to custom 'android_deps' directory.
 _LIBS_DIR = 'libs'
 
-_GN_PATH = os.path.join(_CHROMIUM_SRC, 'third_party', 'depot_tools', 'gn')
+_GN_PATH = os.path.join(_CHROMIUM_SRC, 'third_party', 'depot_tools', 'gn.py')
 
 _GRADLEW = os.path.join(_CHROMIUM_SRC, 'third_party', 'android_build_tools',
                         'gradle_wrapper', 'gradlew')
@@ -66,13 +74,11 @@ _PRIMARY_ANDROID_DEPS_FILES = [
     'buildSrc',
     'licenses',
     'settings.gradle.template',
-    'vulnerability_supressions.xml',
 ]
 
 # Git-controlled files needed by and updated by this tool.
 # Relative to args.android_deps_dir.
 _CUSTOM_ANDROID_DEPS_FILES = [
-    os.path.join('..', '..', 'DEPS'),
     _BUILD_GN,
     _ADDITIONAL_README_PATHS,
     'subprojects.txt',
@@ -261,7 +267,12 @@ def CopyFileOrDirectory(src_path, dst_path, ignore_extension=None):
         subprocess.run(['chmod', '-R', '+w', dst_path])
     elif not ignore_extension or not re.match(r'.*\.' + ignore_extension[1:],
                                               src_path):
+        # cipd/gclient extract files as read only, allow writing before trying
+        # to override.
+        if os.path.exists(dst_path):
+            subprocess.run(['chmod', '+w', dst_path])
         shutil.copy(src_path, dst_path)
+        # In case src_path was also from cipd, +w after copying too.
         subprocess.run(['chmod', '+w', dst_path])
 
 
@@ -311,7 +322,7 @@ _RE_CIPD_PACKAGE = re.compile(r'package: (\S*)')
 def _ParseSubprojects(subproject_path):
     """Parses listing of subproject build.gradle files. Returns list of paths."""
     if not os.path.exists(subproject_path):
-        return None
+        return {}
 
     subprojects = {}
     for subproject in open(subproject_path):
@@ -347,46 +358,35 @@ def _GenerateSettingsGradle(subproject_dirs: Dict[str, str],
         f.write(template_content)
 
 
+def _InitSubprojects(android_deps_dir, build_android_deps_dir,
+                     using_build_dir: bool):
+    subprojects = _ParseSubprojects(
+        os.path.join(android_deps_dir, 'subprojects.txt'))
+    subdirs = {name: f'subproject_{name}' for name in subprojects}
+    for name, original_path in subprojects.items():
+        subdir = subdirs[name]
+        build_gradle = os.path.join(subdir, _BUILD_GRADLE)
+        src_path = pathlib.Path(android_deps_dir) / original_path
+        data = src_path.read_text()
+        if '// <ANDROIDX_REPO>' in data:
+            version = fetch_util.get_current_androidx_version()
+            repo_url = fetch_util.make_androidx_maven_url(version)
+            data = data.replace('// <ANDROIDX_REPO>',
+                                f'maven {{ url "{repo_url}" }}')
+        dst_path = pathlib.Path(build_android_deps_dir) / build_gradle
+        dst_path.parent.mkdir(exist_ok=using_build_dir)
+        dst_path.write_text(data)
+
+    _GenerateSettingsGradle(
+        subdirs,
+        os.path.join(_PRIMARY_ANDROID_DEPS_DIR, 'settings.gradle.template'),
+        os.path.join(build_android_deps_dir, 'settings.gradle'))
+
 def _BuildGradleCmd(build_android_deps_dir, task):
     return [
         _GRADLEW, '-p', build_android_deps_dir, '--stacktrace',
         '--warning-mode', 'all', task
     ]
-
-
-def _CheckVulnerabilities(build_android_deps_dir, report_dst):
-    logging.warning('Running Gradle dependencyCheckAnalyze. This may take a '
-                    'few minutes the first time.')
-
-    # Separate command from main gradle command so that we can provide specific
-    # diagnostics in case of failure of this step.
-    gradle_cmd = _BuildGradleCmd(build_android_deps_dir,
-                                 'dependencyCheckAnalyze')
-
-    report_src = os.path.join(build_android_deps_dir, 'build', 'reports')
-    if os.path.exists(report_dst):
-        shutil.rmtree(report_dst)
-
-    try:
-        logging.info('CMD: %s', ' '.join(gradle_cmd))
-        RunCommand(gradle_cmd, print_stdout=True)
-    except Exception:
-        report_path = os.path.join(report_dst, 'dependency-check-report.html')
-        logging.error(
-            textwrap.dedent("""
-               =============================================================================
-               A package has a known vulnerability. It may not be in a package or packages
-               which you just added, but you need to resolve the problem before proceeding.
-               If you can't easily fix it by rolling the package to a fixed version now,
-               please file a crbug of type= Bug-Security providing all relevant information,
-               and then rerun this command with --ignore-vulnerabilities.
-               The html version of the report is avialable at: {}
-               =============================================================================
-               """.format(report_path)))
-        raise
-    finally:
-        if os.path.exists(report_src):
-            CopyFileOrDirectory(report_src, report_dst)
 
 
 def _ReduceNameLength(path_str):
@@ -441,6 +441,8 @@ def ParseDeps(root_dir, libs_dir):
     result = {}
     root_dir = os.path.abspath(root_dir)
     libs_dir = os.path.abspath(os.path.join(root_dir, libs_dir))
+    # TODO(mheikal): do not use cipd.yaml for this since it is not useful for
+    # subprojects. Change to read from a README.chromium
     for cipd_file in FindInDirectory(libs_dir, 'cipd.yaml'):
         pkg_name, pkg_tag = GetCipdPackageInfo(cipd_file)
         cipd_path = os.path.dirname(cipd_file)
@@ -509,6 +511,22 @@ def _CreateAarInfos(aar_files):
             raise Exception('Command Failed: {}\n'.format(' '.join(cmd)))
 
 
+def _FixArchiveNames(android_deps_dir):
+    # Make sure the .aar / .jar has the filename according to the cipd.yaml
+    # file. 3pp bot does this transformation for us, but it's needed for
+    # --local and for the autorolled / androidx packages.
+    src_libs_dir = os.path.join(android_deps_dir, _LIBS_DIR)
+    # Match .aar and .jar
+    for src_path in FindInDirectory(src_libs_dir, '*.?ar'):
+        dirname = os.path.dirname(src_path)
+        yaml_path = os.path.join(dirname, 'cipd.yaml')
+        data = pathlib.Path(yaml_path).read_text('utf-8')
+        new_name = re.search(r'- file: (.*)', data).group(1)
+        dst_path = os.path.join(dirname, new_name)
+        logging.debug('mv [%s -> %s]', src_path, dst_path)
+        shutil.move(src_path, dst_path)
+
+
 def _CopyJarFilesToCipd(android_deps_dir):
     src_libs_dir = os.path.join(android_deps_dir, _LIBS_DIR)
     # Match .aar and .jar
@@ -531,20 +549,18 @@ def main():
         help='Path to directory containing build.gradle from chromium-dir.',
         default=_PRIMARY_ANDROID_DEPS_DIR)
     parser.add_argument(
+        '--output-subdir',
+        help='Path to subdirectory under --android-deps-dir to output to '
+        'instead.')
+    parser.add_argument(
         '--build-dir',
         help='Path to build directory (default is temporary directory).')
     parser.add_argument('--ignore-licenses',
                         help='Ignores licenses for these deps.',
                         action='store_true')
-    parser.add_argument('--ignore-vulnerabilities',
-                        help='Ignores vulnerabilities for these deps.',
-                        action='store_true')
     parser.add_argument('--override-artifact',
                         action='append',
                         help='lib_subpath:url of .aar / .jar to override.')
-    parser.add_argument('--no-subprojects',
-                        action='store_true',
-                        help='Ignore subprojects.txt for faster runs.')
     parser.add_argument('--local',
                         help='Move .jar and .aar files to cipd/ directory '
                         'after running (3pp bot requires this to not '
@@ -563,7 +579,8 @@ def main():
         format='%(levelname).1s %(relativeCreated)6d %(message)s')
     debug = args.verbose_count >= 2
 
-    if 'SWARMING_TASK_ID' not in os.environ and not args.local:
+    if 'SWARMING_TASK_ID' not in os.environ and not (args.local
+                                                     or args.output_subdir):
         logging.warning(
             'Detected not running on a bot. You probably want to use --local')
 
@@ -572,10 +589,15 @@ def main():
             args.android_deps_dir, _BUILD_GRADLE))
     is_primary_android_deps = os.path.samefile(args.android_deps_dir,
                                                _PRIMARY_ANDROID_DEPS_DIR)
-    android_deps_subdir = os.path.relpath(args.android_deps_dir, _CHROMIUM_SRC)
+    android_deps_relpath = os.path.relpath(args.android_deps_dir,
+                                           _CHROMIUM_SRC)
+    output_android_deps_dir = args.android_deps_dir
+    if args.output_subdir:
+        output_android_deps_dir = os.path.join(args.android_deps_dir,
+                                               args.output_subdir)
 
     with BuildDir(args.build_dir) as build_dir:
-        build_android_deps_dir = os.path.join(build_dir, android_deps_subdir)
+        build_android_deps_dir = os.path.join(build_dir, android_deps_relpath)
 
         logging.info('Using build directory: %s', build_dir)
         if args.build_dir:
@@ -593,30 +615,10 @@ def main():
              _CUSTOM_ANDROID_DEPS_FILES,
              src_path_must_exist=is_primary_android_deps)
 
-        if args.no_subprojects:
-            subprojects = None
-        else:
-            subprojects = _ParseSubprojects(
-                os.path.join(args.android_deps_dir, 'subprojects.txt'))
-        subproject_subdirs = {}
-        if subprojects:
-            for subproject_name, original_path in subprojects.items():
-                subproject_subdir = f'subproject_{subproject_name}'
-                Copy(args.android_deps_dir, [original_path],
-                     build_android_deps_dir,
-                     [os.path.join(subproject_subdir, 'build.gradle')])
-                subproject_subdirs[subproject_name] = subproject_subdir
+        Copy(_CHROMIUM_SRC, [_DEPS], build_dir, [_DEPS])
 
-        _GenerateSettingsGradle(
-            subproject_subdirs,
-            os.path.join(_PRIMARY_ANDROID_DEPS_DIR,
-                         'settings.gradle.template'),
-            os.path.join(build_android_deps_dir, 'settings.gradle'))
-
-        if not args.ignore_vulnerabilities:
-            report_dst = os.path.join(args.android_deps_dir,
-                                      'vulnerability_reports')
-            _CheckVulnerabilities(build_android_deps_dir, report_dst)
+        _InitSubprojects(args.android_deps_dir, build_android_deps_dir,
+                         bool(args.build_dir))
 
         logging.info('Running Gradle.')
 
@@ -634,8 +636,8 @@ def main():
         logging.info('# Reformat %s.',
                      os.path.join(args.android_deps_dir, _BUILD_GN))
         gn_path = os.path.relpath(_GN_PATH, _CHROMIUM_SRC)
-        gn_input = os.path.join(
-            os.path.relpath(build_android_deps_dir, _CHROMIUM_SRC), _BUILD_GN)
+
+        gn_input = os.path.join(build_android_deps_dir, _BUILD_GN)
         gn_args = [gn_path, 'format', gn_input]
         try:
             RunCommand(gn_args, print_stdout=debug, cwd=_CHROMIUM_SRC)
@@ -667,7 +669,7 @@ def main():
                             f.write(z.read(_THIRD_PARTY_LICENSE_FILENAME))
 
         logging.info('# Compare CIPD packages.')
-        existing_packages = ParseDeps(args.android_deps_dir, _LIBS_DIR)
+        existing_packages = ParseDeps(output_android_deps_dir, _LIBS_DIR)
         build_packages = ParseDeps(build_android_deps_dir, _LIBS_DIR)
 
         deleted_packages = []
@@ -686,31 +688,38 @@ def main():
         # Copy updated DEPS and BUILD.gn to build directory.
         Copy(build_android_deps_dir,
              _CUSTOM_ANDROID_DEPS_FILES,
-             args.android_deps_dir,
+             output_android_deps_dir,
              _CUSTOM_ANDROID_DEPS_FILES,
              src_path_must_exist=is_primary_android_deps)
 
+        # Auto-rollers adjust DEPS for androidx & autorolled.
+        if is_primary_android_deps:
+            Copy(build_dir, [_DEPS], _CHROMIUM_SRC, [_DEPS])
+
         # Not all projects (eg: the primary project) output a bill of materials.
         # Thus only copy if it exists.
-        Copy(build_android_deps_dir, [_BOM_PATH],
-             args.android_deps_dir, [_BOM_PATH],
+        Copy(build_android_deps_dir, [_BOM_NAME],
+             output_android_deps_dir, [_BOM_NAME],
              src_path_must_exist=False)
 
         # Delete obsolete or updated package directories.
+        # TODO(mheikal): also delete directories that do not have a cipd.yaml
+        # file, there shouldn't be any of those under libs/
         for pkg in existing_packages.values():
-            pkg_path = os.path.join(args.android_deps_dir, pkg.path)
+            pkg_path = os.path.join(output_android_deps_dir, pkg.path)
             DeleteDirectory(pkg_path)
 
         # Copy new and updated packages from build directory.
         for pkg in build_packages.values():
             pkg_path = pkg.path
-            dst_pkg_path = os.path.join(args.android_deps_dir, pkg_path)
+            dst_pkg_path = os.path.join(output_android_deps_dir, pkg_path)
             src_pkg_path = os.path.join(build_android_deps_dir, pkg_path)
             CopyFileOrDirectory(src_pkg_path,
                                 dst_pkg_path,
                                 ignore_extension=".tmp")
 
-        if args.local:
+        _FixArchiveNames(output_android_deps_dir)
+        if args.local and not args.output_subdir:
             _CopyJarFilesToCipd(args.android_deps_dir)
 
         # Useful for printing timestamp.

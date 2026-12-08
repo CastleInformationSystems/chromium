@@ -18,12 +18,13 @@
 #include "components/autofill/core/browser/foundations/browser_autofill_manager.h"
 #include "components/autofill/core/browser/foundations/browser_autofill_manager_test_api.h"
 #include "components/autofill/core/browser/foundations/test_autofill_manager_waiter.h"
+#include "components/autofill/core/browser/payments/test/mock_bnpl_manager.h"
 #include "ui/gfx/image/image_unittest_util.h"
 
 namespace autofill {
 
+class MockBnplManager;
 class AutofillDriver;
-class FormStructure;
 class TestPersonalDataManager;
 
 class TestBrowserAutofillManager : public BrowserAutofillManager {
@@ -49,19 +50,22 @@ class TestBrowserAutofillManager : public BrowserAutofillManager {
   void OnTextFieldValueChanged(const FormData& form,
                                const FieldGlobalId& field_id,
                                const base::TimeTicks timestamp) override;
+  void OnDidEndTextFieldEditing() override;
   void OnTextFieldDidScroll(const FormData& form,
                             const FieldGlobalId& field_id) override;
   void OnSelectControlSelectionChanged(const FormData& form,
                                        const FieldGlobalId& field_id) override;
+  void OnSelectFieldOptionsDidChange(const FormData& form,
+                                     const FieldGlobalId& field_id) override;
   void OnAskForValuesToFill(
       const FormData& form,
       const FieldGlobalId& field_id,
       const gfx::Rect& caret_bounds,
-      AutofillSuggestionTriggerSource trigger_source) override;
+      AutofillSuggestionTriggerSource trigger_source,
+      std::optional<PasswordSuggestionRequest> password_request) override;
   void OnFocusOnFormField(const FormData& form,
                           const FieldGlobalId& field_id) override;
-  void OnDidFillAutofillFormData(const FormData& form,
-                                 const base::TimeTicks timestamp) override;
+  void OnDidAutofillForm(const FormData& form) override;
   void OnJavaScriptChangedAutofilledValue(
       const FormData& form,
       const FieldGlobalId& field_id,
@@ -71,32 +75,25 @@ class TestBrowserAutofillManager : public BrowserAutofillManager {
 
   // BrowserAutofillManager overrides.
   const gfx::Image& GetCardImage(const CreditCard& credit_card) override;
+  testing::NiceMock<MockBnplManager>* GetPaymentsBnplManager() override;
 
   // Unique to TestBrowserAutofillManager:
 
   void AddSeenForm(const FormData& form,
-                   const std::vector<FieldType>& field_types,
-                   bool preserve_values_in_form_structure = false) {
+                   const std::vector<FieldType>& field_types) {
     AddSeenForm(form, /*heuristic_types=*/field_types,
-                /*server_types=*/field_types,
-                preserve_values_in_form_structure);
+                /*server_types=*/field_types);
   }
 
   void AddSeenForm(const FormData& form,
                    const std::vector<FieldType>& heuristic_types,
-                   const std::vector<FieldType>& server_types,
-                   bool preserve_values_in_form_structure = false);
+                   const std::vector<FieldType>& server_types);
 
   void AddSeenForm(
       const FormData& form,
       const std::vector<std::vector<std::pair<HeuristicSource, FieldType>>>&
           heuristic_types,
-      const std::vector<FieldType>& server_types,
-      bool preserve_values_in_form_structure = false);
-
-  void AddSeenFormStructure(std::unique_ptr<FormStructure> form_structure);
-
-  void ClearFormStructures();
+      const std::vector<FieldType>& server_types);
 
   const std::string& GetSubmittedFormSignature();
 
@@ -105,10 +102,13 @@ class TestBrowserAutofillManager : public BrowserAutofillManager {
       const FormData& form,
       const FieldGlobalId& field_id,
       AutofillSuggestionTriggerSource trigger_source =
-          AutofillSuggestionTriggerSource::kTextFieldValueChanged);
+          AutofillSuggestionTriggerSource::kTextFieldValueChanged,
+      std::optional<PasswordSuggestionRequest> password_request = std::nullopt);
 
  private:
   const gfx::Image card_image_ = gfx::test::CreateImage(40, 24);
+
+  testing::NiceMock<MockBnplManager> mock_bnpl_manager_{this};
 
   TestAutofillManagerWaiter waiter_{*this};
 };

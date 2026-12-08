@@ -2,6 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#ifdef UNSAFE_BUFFERS_BUILD
+// TODO(crbug.com/40284755): Remove this and spanify to fix the errors.
+#pragma allow_unsafe_buffers
+#endif
+
 #include "partition_alloc/pointers/raw_ptr.h"
 
 #include <climits>
@@ -1197,15 +1202,15 @@ TEST_F(RawPtrTest, SetLookupUsesGetForComparison) {
                   .wrap_raw_ptr_cnt = 0,
                   .get_for_dereference_cnt = 0,
                   .get_for_extraction_cnt = 0,
-                  // 2 items to compare to => 4 calls.
-                  .get_for_comparison_cnt = 4,
-                  // 1 element to compare to => 2 calls.
-                  .wrapped_ptr_less_cnt = 2,
+                  // 2 comparisons => 2 spaceship operator calls.
+                  .get_for_comparison_cnt = 2,
+                  // The comparisons above can be reused
+                  .wrapped_ptr_less_cnt = 0,
               }),
               CountersMatch());
 
   RawPtrCountingImpl::ClearCounters();
-  set.count(&x);
+  std::ignore = set.count(&x);
   EXPECT_THAT((CountingRawPtrExpectations{
                   .wrap_raw_ptr_cnt = 0,
                   .get_for_dereference_cnt = 0,
@@ -1219,15 +1224,15 @@ TEST_F(RawPtrTest, SetLookupUsesGetForComparison) {
               CountersMatch());
 
   RawPtrCountingImpl::ClearCounters();
-  set.count(ptr);
+  std::ignore = set.count(ptr);
   EXPECT_THAT((CountingRawPtrExpectations{
                   .wrap_raw_ptr_cnt = 0,
                   .get_for_dereference_cnt = 0,
                   .get_for_extraction_cnt = 0,
-                  // 2 comparisons => 4 extractions.
-                  .get_for_comparison_cnt = 4,
-                  // 2 items to compare to => 4 calls.
-                  .wrapped_ptr_less_cnt = 2,
+                  // 2 comparisons => 2 spaceship operator calls.
+                  .get_for_comparison_cnt = 2,
+                  // The comparisons above can be reused.
+                  .wrapped_ptr_less_cnt = 0,
               }),
               CountersMatch());
 }
@@ -1620,7 +1625,7 @@ namespace base::internal {
     !defined(MEMORY_TOOL_REPLACES_ALLOCATOR)
 
 void HandleOOM(size_t unused_size) {
-  LOG(FATAL) << "Out of memory";
+  PA_LOG(FATAL) << "Out of memory";
 }
 
 class BackupRefPtrTest : public testing::Test {
@@ -1746,7 +1751,7 @@ TEST_F(BackupRefPtrTest, QuarantinedBytes) {
   EXPECT_EQ(allocator_.root()->total_size_of_brp_quarantined_bytes.load(
                 std::memory_order_relaxed),
             0U);
-  EXPECT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots.load(
+  EXPECT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots_.load(
                 std::memory_order_relaxed),
             0U);
 
@@ -1755,7 +1760,7 @@ TEST_F(BackupRefPtrTest, QuarantinedBytes) {
   EXPECT_GT(allocator_.root()->total_size_of_brp_quarantined_bytes.load(
                 std::memory_order_relaxed),
             0U);
-  EXPECT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots.load(
+  EXPECT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots_.load(
                 std::memory_order_relaxed),
             1U);
 
@@ -1768,7 +1773,7 @@ TEST_F(BackupRefPtrTest, QuarantinedBytes) {
   EXPECT_EQ(allocator_.root()->total_size_of_brp_quarantined_bytes.load(
                 std::memory_order_relaxed),
             0U);
-  EXPECT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots.load(
+  EXPECT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots_.load(
                 std::memory_order_relaxed),
             0U);
 }
@@ -1777,13 +1782,13 @@ TEST_F(BackupRefPtrTest, SameSlotAssignmentWhenDangling) {
   uint64_t* ptr = reinterpret_cast<uint64_t*>(
       allocator_.root()->Alloc(sizeof(uint64_t), ""));
   raw_ptr<uint64_t, DisableDanglingPtrDetection> wrapped_ptr = ptr;
-  ASSERT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots.load(
+  ASSERT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots_.load(
                 std::memory_order_relaxed),
             0U);
 
   // Make the pointer dangle. Memory will get quarantined.
   allocator_.root()->Free(ptr);
-  ASSERT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots.load(
+  ASSERT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots_.load(
                 std::memory_order_relaxed),
             1U);
 
@@ -1795,7 +1800,7 @@ TEST_F(BackupRefPtrTest, SameSlotAssignmentWhenDangling) {
   // Many things may go wrong after the above instruction (particularly on
   // DCHECK builds), but just in case check that memory continues to be
   // quarantined.
-  EXPECT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots.load(
+  EXPECT_EQ(allocator_.root()->total_count_of_brp_quarantined_slots_.load(
                 std::memory_order_relaxed),
             1U);
 }
@@ -1869,13 +1874,13 @@ TEST_F(BackupRefPtrTest, Advance) {
   // exactly where the allocation ends.
   size_t raw_size = 300003;
   ASSERT_GT(raw_size, partition_alloc::internal::MaxRegularSlotSpanSize());
-  ASSERT_LE(raw_size, partition_alloc::internal::kMaxBucketed);
+  ASSERT_LE(raw_size, partition_alloc::BucketIndexLookup::kMaxBucketSize);
   requested_size = allocator_.root()->AdjustSizeForExtrasSubtract(raw_size);
   RunBackupRefPtrImplAdvanceTest(allocator_, requested_size);
 
   // Same for direct map.
   raw_size = 1001001;
-  ASSERT_GT(raw_size, partition_alloc::internal::kMaxBucketed);
+  ASSERT_GT(raw_size, partition_alloc::BucketIndexLookup::kMaxBucketSize);
   requested_size = allocator_.root()->AdjustSizeForExtrasSubtract(raw_size);
   RunBackupRefPtrImplAdvanceTest(allocator_, requested_size);
 }
@@ -2398,7 +2403,7 @@ TEST_F(BackupRefPtrTest, WriteAfterFree) {
         // Write something different from |kQuarantinedByte|.
         *ptr = kPayload;
         // Write-after-Free should lead to crash
-        // on |PartitionAllocFreeForRefCounting|.
+        // on |PartitionRoot::FreeAfterBRPQuarantine|.
         ptr = nullptr;
       },
       "");
@@ -2437,54 +2442,6 @@ TEST_F(BackupRefPtrTest, QuarantineHook) {
   }  // <- unquarantined here
 
   partition_alloc::PartitionAllocHooks::SetQuarantineOverrideHook(nullptr);
-}
-
-TEST_F(BackupRefPtrTest, RawPtrTraits_DisableBRP) {
-  // Allocate a slot so that a slot span doesn't get decommitted from memory,
-  // while we allocate/deallocate/access the tested slot below.
-  void* sentinel = allocator_.root()->Alloc(sizeof(unsigned int), "");
-  constexpr uint32_t kQuarantined2Bytes =
-      partition_alloc::internal::kQuarantinedByte |
-      (partition_alloc::internal::kQuarantinedByte << 8);
-  constexpr uint32_t kQuarantined4Bytes =
-      kQuarantined2Bytes | (kQuarantined2Bytes << 16);
-
-  {
-    raw_ptr<unsigned int, DanglingUntriaged> ptr = static_cast<unsigned int*>(
-        allocator_.root()->Alloc(sizeof(unsigned int), ""));
-    *ptr = 0;
-    // Freeing would  update the MTE tag so use |TagPtr()| to dereference it
-    // below.
-    allocator_.root()->Free(ptr);
-#if PA_BUILDFLAG(DCHECKS_ARE_ON) || \
-    PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SLOW_CHECKS)
-    // Recreate the raw_ptr so we can use a pointer with the updated MTE tag.
-    // Reassigning to |ptr| would hit the PartitionRefCount cookie check rather
-    // than the |IsPointeeAlive()| check.
-    raw_ptr<unsigned int, DanglingUntriaged> dangling_ptr =
-        partition_alloc::internal::TagPtr(ptr.get());
-    EXPECT_DEATH_IF_SUPPORTED(*dangling_ptr = 0, "");
-#else
-    EXPECT_EQ(kQuarantined4Bytes,
-              *partition_alloc::internal::TagPtr(ptr.get()));
-#endif
-  }
-  // raw_ptr with DisableBRP, BRP is expected to be off.
-  {
-    raw_ptr<unsigned int, DanglingUntriaged | RawPtrTraits::kDisableBRP> ptr =
-        static_cast<unsigned int*>(
-            allocator_.root()->Alloc(sizeof(unsigned int), ""));
-    *ptr = 0;
-    allocator_.root()->Free(ptr);
-    // A tad fragile as a new allocation or free-list pointer may be there, but
-    // highly unlikely it'll match 4 quarantine bytes in a row.
-    // Use |TagPtr()| for this dereference because freeing would have updated
-    // the MTE tag.
-    EXPECT_NE(kQuarantined4Bytes,
-              *partition_alloc::internal::TagPtr(ptr.get()));
-  }
-
-  allocator_.root()->Free(sentinel);
 }
 
 #endif  // PA_BUILDFLAG(USE_RAW_PTR_BACKUP_REF_IMPL) &&

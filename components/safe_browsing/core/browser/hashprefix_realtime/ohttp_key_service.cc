@@ -4,6 +4,10 @@
 
 #include "components/safe_browsing/core/browser/hashprefix_realtime/ohttp_key_service.h"
 
+#include <optional>
+#include <string>
+#include <utility>
+
 #include "base/base64.h"
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
@@ -18,6 +22,7 @@
 #include "google_apis/google_api_keys.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_request_headers.h"
+#include "net/http/http_response_headers.h"
 #include "net/http/http_status_code.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -26,15 +31,19 @@
 
 namespace {
 
-constexpr base::TimeDelta kKeyFetchTimeout = base::Seconds(3);
-
-constexpr char kKeyFetchServerUrl[] =
-    "https://safebrowsingohttpgateway.googleapis.com/v1/ohttp/hpkekeyconfig";
+// In practice, the key response is currently always below 100 bytes.
+// It will get larger if we decide to support post-quantum cryptography,
+// but even with that it will never reach 1MB. If it is larger than this,
+// stop reading the response because it will be bogus anyway. This limit
+// ensures we don't buffer arbitrarily large amounts of data.
+constexpr size_t kMaxKeyResponseSize = 1048576;
+// Time after which |GetOhttpKey| calls will be timed out and called with
+// |nullopt|.
+constexpr base::TimeDelta kKeyFetchApiTimeout = base::Seconds(3);
+// Time after which the URL loader will time out a network key fetch.
+constexpr base::TimeDelta kKeyFetchNetworkTimeout = base::Seconds(30);
 // Key older than 3 days is considered expired and should be refetched.
 constexpr base::TimeDelta kKeyExpirationDuration = base::Days(3);
-// For slower rotated keys (the old mechanism), key older than 7 days is
-// considered expired and should be refetched.
-constexpr base::TimeDelta kSlowerKeyExpirationDuration = base::Days(7);
 
 // Async fetch will kick in if the key is close to the expiration threshold.
 constexpr base::TimeDelta kKeyCloseToExpirationThreshold = base::Days(1);
@@ -60,9 +69,9 @@ constexpr char kKeyRotatedHeader[] = "X-OhttpPublickey-Rotated";
 constexpr int kServerTriggeredFetchMaxDelayTimeSec = 60;
 
 // Backoff constants
-const size_t kNumFailuresToEnforceBackoff = 3;
-const size_t kMinBackOffResetDurationInSeconds = 5 * 60;   //  5 minutes.
-const size_t kMaxBackOffResetDurationInSeconds = 24 * 60 * 60;  // 1 day.
+constexpr size_t kNumFailuresToEnforceBackoff = 3;
+constexpr size_t kMinBackOffResetDurationInSeconds = 5 * 60;  //  5 minutes.
+constexpr size_t kMaxBackOffResetDurationInSeconds = 24 * 60 * 60;  // 1 day.
 
 constexpr net::NetworkTrafficAnnotationTag kOhttpKeyTrafficAnnotation =
     net::DefineNetworkTrafficAnnotation("safe_browsing_ohttp_key_fetch",
@@ -135,7 +144,7 @@ bool IsEnabled(PrefService* pref_service,
 }
 
 GURL GetKeyFetchingUrl() {
-  GURL url(kKeyFetchServerUrl);
+  GURL url(safe_browsing::kHashPrefixRealTimeLookupsKeyFetchUrl.Get());
   std::string api_key = google_apis::GetAPIKey();
   if (!api_key.empty()) {
     url = url.Resolve("?key=" + base::EscapeQueryParamValue(api_key, true));
@@ -205,14 +214,11 @@ void OhttpKeyService::SetEnabled(bool enable) {
   enabled_ = enable;
   if (!enabled_) {
     url_loader_.reset();
-    pending_callbacks_.Notify(std::nullopt);
+    pending_callbacks_timer_.Stop();
+    NotifyPendingCallbacks(std::nullopt);
     async_fetch_timer_.Stop();
     return;
   }
-  base::UmaHistogramBoolean(
-      "SafeBrowsing.HPRT.OhttpKeyService.IsFasterOhttpKeyRotationEnabled",
-      base::FeatureList::IsEnabled(
-          kHashPrefixRealTimeLookupsFasterOhttpKeyRotation));
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(&OhttpKeyService::MaybeStartOrRescheduleAsyncFetch,
@@ -220,10 +226,6 @@ void OhttpKeyService::SetEnabled(bool enable) {
 }
 
 void OhttpKeyService::GetOhttpKey(Callback callback) {
-  base::UmaHistogramBoolean(
-      "SafeBrowsing.HPRT.OhttpKeyService.IsEnabledFreshnessOnKeyFetch",
-      enabled_ == IsEnabled(pref_service_, country_getter_.Run(),
-                            are_background_lookups_allowed_));
   if (!enabled_) {
     std::move(callback).Run(std::nullopt);
     return;
@@ -278,7 +280,8 @@ void OhttpKeyService::NotifyLookupResponse(
         base::BindOnce(&OhttpKeyService::MaybeStartServerTriggeredFetch,
                        weak_factory_.GetWeakPtr(), key,
                        FetchTriggerReason::kKeyRelatedHttpErrorCode),
-        base::Seconds(base::RandInt(0, kServerTriggeredFetchMaxDelayTimeSec)));
+        base::Seconds(
+            base::RandIntInclusive(0, kServerTriggeredFetchMaxDelayTimeSec)));
     return;
   }
 
@@ -292,7 +295,8 @@ void OhttpKeyService::NotifyLookupResponse(
         base::BindOnce(&OhttpKeyService::MaybeStartServerTriggeredFetch,
                        weak_factory_.GetWeakPtr(), key,
                        FetchTriggerReason::kKeyRotatedHeader),
-        base::Seconds(base::RandInt(0, kServerTriggeredFetchMaxDelayTimeSec)));
+        base::Seconds(
+            base::RandIntInclusive(0, kServerTriggeredFetchMaxDelayTimeSec)));
     return;
   }
 }
@@ -310,7 +314,22 @@ void OhttpKeyService::StartFetch(Callback callback,
     return;
   }
 
-  pending_callbacks_.AddUnsafe(std::move(callback));
+  pending_callbacks_.emplace_back();
+  PendingCallback& pending_callback = pending_callbacks_.back();
+  pending_callback.callback = std::move(callback);
+  if (trigger_reason == FetchTriggerReason::kDuringHashRealTimeLookup) {
+    pending_callback.timeout_time =
+        base::TimeTicks::Now() + kKeyFetchApiTimeout;
+  }
+
+  if (!pending_callbacks_timer_.IsRunning() &&
+      pending_callback.timeout_time.has_value()) {
+    pending_callbacks_timer_.Start(
+        FROM_HERE, *pending_callback.timeout_time, this,
+        &OhttpKeyService::PendingCallbacksTimerFired,
+        base::subtle::DelayPolicy::kFlexibleNoSooner);
+  }
+
   // If url_loader_ is not null, that means a request is already in progress.
   // Will notify the callback when it is completed.
   if (url_loader_) {
@@ -319,22 +338,21 @@ void OhttpKeyService::StartFetch(Callback callback,
   auto resource_request = std::make_unique<network::ResourceRequest>();
   resource_request->url = GetKeyFetchingUrl();
   resource_request->credentials_mode = network::mojom::CredentialsMode::kOmit;
-  if (base::FeatureList::IsEnabled(
-          kHashPrefixRealTimeLookupsFasterOhttpKeyRotation)) {
-    resource_request->headers.SetHeader("X-OhttpPublickey-Fst", "true");
-  }
+  resource_request->headers.SetHeader("X-OhttpPublickey-Fst", "true");
+  resource_request->headers.SetHeader("Accept", "application/ohttp-keys");
   url_loader_ = network::SimpleURLLoader::Create(std::move(resource_request),
                                                  kOhttpKeyTrafficAnnotation);
-  url_loader_->SetTimeoutDuration(kKeyFetchTimeout);
-  url_loader_->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
+  url_loader_->SetTimeoutDuration(kKeyFetchNetworkTimeout);
+  url_loader_->DownloadToString(
       url_loader_factory_.get(),
       base::BindOnce(&OhttpKeyService::OnURLLoaderComplete,
-                     weak_factory_.GetWeakPtr(), base::TimeTicks::Now()));
+                     weak_factory_.GetWeakPtr(), base::TimeTicks::Now()),
+      kMaxKeyResponseSize);
 }
 
 void OhttpKeyService::OnURLLoaderComplete(
     base::TimeTicks request_start_time,
-    std::unique_ptr<std::string> response_body) {
+    std::optional<std::string> response_body) {
   DCHECK(url_loader_);
   int net_error = url_loader_->NetError();
   int response_code = 0;
@@ -342,8 +360,10 @@ void OhttpKeyService::OnURLLoaderComplete(
     response_code = url_loader_->ResponseInfo()->headers->response_code();
   }
 
+  base::TimeDelta request_duration =
+      base::TimeTicks::Now() - request_start_time;
   base::UmaHistogramTimes("SafeBrowsing.HPRT.OhttpKeyService.Network.Time",
-                          base::TimeTicks::Now() - request_start_time);
+                          request_duration);
   RecordHttpResponseOrErrorCode(
       "SafeBrowsing.HPRT.OhttpKeyService.Network.Result", net_error,
       response_code);
@@ -352,21 +372,22 @@ void OhttpKeyService::OnURLLoaderComplete(
   bool is_key_fetch_successful =
       response_body && net_error == net::OK && response_code == net::HTTP_OK;
   if (is_key_fetch_successful) {
-    ohttp_key_ = {*response_body,
-                  base::Time::Now() +
-                      (base::FeatureList::IsEnabled(
-                           kHashPrefixRealTimeLookupsFasterOhttpKeyRotation)
-                           ? kKeyExpirationDuration
-                           : kSlowerKeyExpirationDuration)};
+    base::UmaHistogramTimes(
+        "SafeBrowsing.HPRT.OhttpKeyService.Network.Time.Success",
+        request_duration);
+    ohttp_key_ = {*response_body, base::Time::Now() + kKeyExpirationDuration};
     StoreKeyToPref();
     has_received_lookup_response_from_current_key_ = false;
     backoff_operator_->ReportSuccess();
   } else {
+    base::UmaHistogramTimes(
+        "SafeBrowsing.HPRT.OhttpKeyService.Network.Time.Failure",
+        request_duration);
     backoff_operator_->ReportError();
   }
-  pending_callbacks_.Notify(is_key_fetch_successful
-                                ? std::optional<std::string>(*response_body)
-                                : std::nullopt);
+  pending_callbacks_timer_.Stop();
+  NotifyPendingCallbacks(is_key_fetch_successful ? std::move(response_body)
+                                                 : std::nullopt);
 }
 
 void OhttpKeyService::MaybeStartOrRescheduleAsyncFetch() {
@@ -426,7 +447,10 @@ void OhttpKeyService::PopulateKeyFromPref() {
       pref_service_->GetString(prefs::kSafeBrowsingHashRealTimeOhttpKey);
   base::Time expiration_time = pref_service_->GetTime(
       prefs::kSafeBrowsingHashRealTimeOhttpExpirationTime);
-  if (!key.empty() && expiration_time > base::Time::Now()) {
+  std::string key_fetch_url = pref_service_->GetString(
+      prefs::kSafeBrowsingHashRealTimeOhttpKeyFetchUrl);
+  if (!key.empty() && expiration_time > base::Time::Now() &&
+      key_fetch_url == kHashPrefixRealTimeLookupsKeyFetchUrl.Get()) {
     std::string decoded_key;
     base::Base64Decode(key, &decoded_key);
     ohttp_key_ = {decoded_key, expiration_time};
@@ -440,12 +464,15 @@ void OhttpKeyService::StoreKeyToPref() {
                              base64_encoded_key);
     pref_service_->SetTime(prefs::kSafeBrowsingHashRealTimeOhttpExpirationTime,
                            ohttp_key_->expiration);
+    pref_service_->SetString(prefs::kSafeBrowsingHashRealTimeOhttpKeyFetchUrl,
+                             kHashPrefixRealTimeLookupsKeyFetchUrl.Get());
   }
 }
 
 void OhttpKeyService::Shutdown() {
   url_loader_.reset();
-  pending_callbacks_.Notify(std::nullopt);
+  pending_callbacks_timer_.Stop();
+  NotifyPendingCallbacks(std::nullopt);
   pref_change_registrar_.RemoveAll();
   local_state_pref_change_registrar_.RemoveAll();
   async_fetch_timer_.Stop();
@@ -460,5 +487,46 @@ std::optional<OhttpKeyService::OhttpKeyAndExpiration>
 OhttpKeyService::get_ohttp_key_for_testing() {
   return ohttp_key_;
 }
+
+void OhttpKeyService::NotifyPendingCallbacks(
+    std::optional<std::string> ohttp_key) {
+  base::OnceCallbackList<Callback::RunType> callbacks_to_run;
+  auto it = pending_callbacks_.begin();
+  while (it != pending_callbacks_.end()) {
+    callbacks_to_run.AddUnsafe(std::move(it->callback));
+    it = pending_callbacks_.erase(it);
+  }
+  callbacks_to_run.Notify(ohttp_key);
+}
+
+void OhttpKeyService::PendingCallbacksTimerFired() {
+  base::OnceCallbackList<Callback::RunType> callbacks_to_run;
+  base::TimeTicks now = base::TimeTicks::Now();
+  auto it = pending_callbacks_.begin();
+  while (it != pending_callbacks_.end()) {
+    if (!it->timeout_time.has_value()) {
+      ++it;
+      continue;
+    }
+    if (now >= *it->timeout_time) {
+      callbacks_to_run.AddUnsafe(std::move(it->callback));
+      it = pending_callbacks_.erase(it);
+      continue;
+    }
+    pending_callbacks_timer_.Start(
+        FROM_HERE, *it->timeout_time, this,
+        &OhttpKeyService::PendingCallbacksTimerFired,
+        base::subtle::DelayPolicy::kFlexibleNoSooner);
+    break;
+  }
+  callbacks_to_run.Notify(std::nullopt);
+}
+
+OhttpKeyService::PendingCallback::PendingCallback() = default;
+
+OhttpKeyService::PendingCallback::~PendingCallback() = default;
+
+OhttpKeyService::PendingCallback::PendingCallback(PendingCallback&& other)
+    : callback(std::move(other.callback)), timeout_time(other.timeout_time) {}
 
 }  // namespace safe_browsing

@@ -82,6 +82,16 @@ void PostStyleUpdateScope::ApplyAnimations() {
     element_animations->CssAnimations().MaybeApplyPendingUpdate(element.Get());
   }
 
+  // NOTE: We avoid performing the trigger attachments if we know we still need
+  // to run layout because the trigger names (and scopes) are made visible by
+  // propagating them through the fragment tree which happens during layout.
+  // Otherwise, we run the risk of performing attachments based on obsolete
+  // trigger names and scopes.
+  if (RuntimeEnabledFeatures::AnimationTriggerEnabled() &&
+      !document_.View()->NeedsLayout()) {
+    document_.GetDocumentAnimations().UpdateAnimationTriggerAttachments();
+  }
+
   DCHECK(animation_data_.elements_with_pending_updates_.empty())
       << "MaybeApplyPendingUpdate must not set further pending updates";
 }

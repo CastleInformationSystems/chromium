@@ -23,7 +23,8 @@ import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.settings.SettingsActivity;
 import org.chromium.chrome.browser.site_settings.SiteSettingsTestUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.components.browser_ui.settings.ChromeImageViewPreference;
 import org.chromium.components.browser_ui.settings.ExpandablePreferenceGroup;
 import org.chromium.components.browser_ui.site_settings.SingleCategorySettings;
@@ -31,7 +32,7 @@ import org.chromium.components.browser_ui.site_settings.SingleWebsiteSettings;
 import org.chromium.components.browser_ui.site_settings.SiteSettingsCategory;
 import org.chromium.components.browser_ui.site_settings.Website;
 import org.chromium.components.browser_ui.site_settings.WebsiteAddress;
-import org.chromium.components.content_settings.ContentSettingValues;
+import org.chromium.components.content_settings.ContentSetting;
 import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.components.embedder_support.util.Origin;
 
@@ -42,13 +43,14 @@ import org.chromium.components.embedder_support.util.Origin;
 })
 public class TrustedWebActivityPreferencesUiTest {
     @Rule
-    public ChromeTabbedActivityTestRule mActivityTestRule = new ChromeTabbedActivityTestRule();
+    public FreshCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
     private String mPackage;
 
     @Before
     public void setUp() throws Exception {
-        mActivityTestRule.startMainActivityOnBlankPage();
+        mActivityTestRule.startOnBlankPage();
 
         mPackage = ApplicationProvider.getApplicationContext().getPackageName();
     }
@@ -71,7 +73,7 @@ public class TrustedWebActivityPreferencesUiTest {
                                 origin,
                                 mPackage,
                                 ContentSettingsType.NOTIFICATIONS,
-                                ContentSettingValues.ALLOW));
+                                ContentSetting.ALLOW));
 
         SettingsActivity settingsActivity =
                 SiteSettingsTestUtils.startSiteSettingsCategory(
@@ -133,7 +135,7 @@ public class TrustedWebActivityPreferencesUiTest {
                                 origin,
                                 mPackage,
                                 ContentSettingsType.NOTIFICATIONS,
-                                ContentSettingValues.ALLOW));
+                                ContentSetting.ALLOW));
 
         WebsiteAddress address = WebsiteAddress.create(site);
         Website website = new Website(address, address);

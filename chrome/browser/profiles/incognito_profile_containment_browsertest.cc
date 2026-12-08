@@ -4,7 +4,6 @@
 
 #include <algorithm>
 
-#include "base/containers/contains.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -27,6 +26,8 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "url/gurl.h"
 
 namespace {
@@ -38,7 +39,7 @@ namespace {
 // with "/test-user".
 // TODO(http://crbug.com/1234755): Add audit comment (or fix the issue) for all
 // paths that do not have a comment.
-const char* kAllowListPrefixesForAllPlatforms[] = {
+constexpr const char* kAllowListPrefixesForAllPlatforms[] = {
     "/Default/data_reduction_proxy_leveldb",
     "/Default/Extension State",
     "/Default/GCM Store/",
@@ -52,9 +53,10 @@ const char* kAllowListPrefixesForAllPlatforms[] = {
     "/GrShaderCache/GPUCache",
     "/Local State"};
 #if BUILDFLAG(IS_MAC)
-const char* kAllowListPrefixesForPlatform[] = {"/Default/Visited Links"};
+constexpr const char* kAllowListPrefixesForPlatform[] = {
+    "/Default/Visited Links"};
 #elif BUILDFLAG(IS_WIN)
-const char* kAllowListPrefixesForPlatform[] = {
+constexpr const char* kAllowListPrefixesForPlatform[] = {
     "/Default/databases-off-the-record",
     "/Default/heavy_ad_intervention_opt_out.db", "/Default/Top Sites",
     "/GrShaderCache/old_GPUCache",
@@ -63,21 +65,21 @@ const char* kAllowListPrefixesForPlatform[] = {
     // therefore it's safe to be written in Incognito.
     "/Last Browser"};
 #elif BUILDFLAG(IS_CHROMEOS)
-const char* kAllowListPrefixesForPlatform[] = {
+constexpr const char* kAllowListPrefixesForPlatform[] = {
     "/Default/Local Storage/leveldb/CURRENT",
     "/Default/Site Characteristics Database", "/Default/Sync Data/LevelDB",
     "/test-user/.variations-list.txt"};
 #elif BUILDFLAG(IS_LINUX)
-const char* kAllowListPrefixesForPlatform[] = {"/Default/Web Data"};
+constexpr const char* kAllowListPrefixesForPlatform[] = {"/Default/Web Data"};
 #else
-const char* kAllowListPrefixesForPlatform[] = {};
+constexpr const char* kAllowListPrefixesForPlatform[] = {};
 #endif
 
 // List of directory prefixes that are known to be added as an empty directory
 // during an Incognito session.
 // TODO(http://crbug.com/1234755): Add audit comment (or fix the issue) for all
 // paths that do not have a comment.
-const char* kAllowListEmptyDirectoryPrefixesForAllPlatforms[] = {
+constexpr const char* kAllowListEmptyDirectoryPrefixesForAllPlatforms[] = {
     "/Default/AutofillStrikeDatabase",
     "/Default/Download Service",
     "/Default/Feature Engagement Tracker",
@@ -97,8 +99,8 @@ struct FileData {
 };
 
 struct Snapshot {
-  std::unordered_map<std::string, FileData> files;
-  std::unordered_set<std::string> directories;
+  absl::flat_hash_map<std::string, FileData> files;
+  absl::flat_hash_set<std::string> directories;
 };
 
 bool ComputeFileHash(const base::FilePath& file_path, uint32_t* hash_code) {
@@ -163,7 +165,7 @@ bool AreDirectoriesModified(Snapshot& snapshot_before,
 
   // Check for new directories.
   for (const std::string& directory : snapshot_after.directories) {
-    if (!base::Contains(snapshot_before.directories, directory)) {
+    if (!snapshot_before.directories.contains(directory)) {
       // If a file/prefix in this directory is allowlisted, ignore directory
       // addition.
       if (std::ranges::any_of(allow_list,

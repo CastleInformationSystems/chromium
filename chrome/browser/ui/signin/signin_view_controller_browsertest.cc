@@ -6,10 +6,9 @@
 
 #include <string_view>
 
-#include "base/functional/callback_forward.h"
+#include "base/scoped_observation.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/enterprise/signin/managed_profile_required_navigation_throttle.h"
 #include "chrome/browser/profiles/profile.h"
@@ -19,11 +18,13 @@
 #include "chrome/browser/signin/signin_ui_util.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/signin/chrome_signout_confirmation_prompt.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/signin/signin_utils.h"
 #include "chrome/browser/ui/webui/signin/signout_confirmation/signout_confirmation_ui.h"
+#include "chrome/browser/ui/webui/signin/signout_confirmation/test_signout_confirmation_handler_waiter.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome_signout_confirmation_prompt.h"
 #include "components/keyed_service/core/keyed_service.h"
@@ -31,13 +32,13 @@
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_pref_names.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/sync/base/data_type.h"
+#include "components/sync/base/data_type_histogram.h"
 #include "components/sync/test/test_sync_service.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_navigation_observer.h"
@@ -52,8 +53,9 @@
 #if BUILDFLAG(ENABLE_EXTENSIONS)
 #include "base/path_service.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
-#include "chrome/browser/extensions/extension_sync_util.h"
+#include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/extensions/signin_test_util.h"
+#include "chrome/browser/extensions/sync/extension_sync_util.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/webui/test_support/webui_interactive_test_mixin.h"
 #include "chrome/common/chrome_paths.h"
@@ -75,7 +77,12 @@ constexpr char kConfirmationUnsyncedReauthHistogramName[] =
     "Signin.ChromeSignoutConfirmationPrompt.UnsyncedReauth";
 constexpr char kConfirmationSupervisedProfileHistogramName[] =
     "Signin.ChromeSignoutConfirmationPrompt.SupervisedProfile";
+constexpr char kConfirmationTooManyBookmarksHistogramName[] =
+    "Signin.ChromeSignoutConfirmationPrompt.TooManyBookmarks";
 constexpr char16_t kTestExtensionName[] = u"Test extension";
+
+constexpr char kAccountExtensionsSignoutChoiceHistogramName[] =
+    "Signin.Extensions.AccountExtensionsSignoutChoice";
 
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kWebContentsId);
 DEFINE_LOCAL_CUSTOM_ELEMENT_EVENT_TYPE(kElementExists);
@@ -89,27 +96,79 @@ void VerifySignoutPromptHistogram(
     const base::HistogramTester& histogram_tester,
     ChromeSignoutConfirmationPromptVariant variant,
     ChromeSignoutConfirmationChoice choice) {
-  const char* histogram_name = kConfirmationUnsyncedHistogramName;
+  const char* confirmation_prompt_histogram_name;
   switch (variant) {
     case ChromeSignoutConfirmationPromptVariant::kNoUnsyncedData:
-      histogram_name = kConfirmationNoUnsyncedHistogramName;
+      confirmation_prompt_histogram_name = kConfirmationNoUnsyncedHistogramName;
       break;
     case ChromeSignoutConfirmationPromptVariant::kUnsyncedData:
+      confirmation_prompt_histogram_name = kConfirmationUnsyncedHistogramName;
       break;
     case ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton:
-      histogram_name = kConfirmationUnsyncedReauthHistogramName;
+      confirmation_prompt_histogram_name =
+          kConfirmationUnsyncedReauthHistogramName;
       break;
     case ChromeSignoutConfirmationPromptVariant::kProfileWithParentalControls:
-      histogram_name = kConfirmationSupervisedProfileHistogramName;
+      confirmation_prompt_histogram_name =
+          kConfirmationSupervisedProfileHistogramName;
+      break;
+    case ChromeSignoutConfirmationPromptVariant::kTooManyBookmarks:
+      confirmation_prompt_histogram_name =
+          kConfirmationTooManyBookmarksHistogramName;
       break;
   }
 
-  histogram_tester.ExpectUniqueSample(histogram_name, choice, 1);
+  histogram_tester.ExpectUniqueSample(confirmation_prompt_histogram_name,
+                                      choice, 1);
   base::HistogramTester::CountsMap expected_counts;
-  expected_counts[histogram_name] = 1;
+  expected_counts[confirmation_prompt_histogram_name] = 1;
   EXPECT_THAT(histogram_tester.GetTotalCountsForPrefix(
                   "Signin.ChromeSignoutConfirmationPrompt."),
               testing::ContainerEq(expected_counts));
+}
+
+void VerifyUnsyncedDataCountHistograms(
+    const base::HistogramTester& histogram_tester,
+    ChromeSignoutConfirmationPromptVariant variant) {
+  // Unsynced data histograms.
+  using syncer::UnsyncedDataRecordingEvent;
+  // No records for extensions, because the unsynced data is a bookmark:
+  histogram_tester.ExpectTotalCount(
+      "Sync.DataTypeNumUnsyncedEntitiesOnModelReady.EXTENSION", 0);
+  histogram_tester.ExpectTotalCount(
+      "Sync.DataTypeNumUnsyncedEntitiesOnReauthFromPendingState.EXTENSION", 0);
+  histogram_tester.ExpectTotalCount(
+      "Sync.DataTypeNumUnsyncedEntitiesOnSignoutConfirmationFromPendingState."
+      "EXTENSION",
+      /*expected_count=*/0);
+  histogram_tester.ExpectTotalCount(
+      "Sync.DataTypeNumUnsyncedEntitiesOnSignoutConfirmation.EXTENSION", 0);
+  // Records for bookmarks:
+  histogram_tester.ExpectTotalCount(
+      "Sync.DataTypeNumUnsyncedEntitiesOnModelReady.BOOKMARK", 0);
+  histogram_tester.ExpectTotalCount(
+      "Sync.DataTypeNumUnsyncedEntitiesOnReauthFromPendingState.BOOKMARK", 0);
+  if (variant == ChromeSignoutConfirmationPromptVariant::kUnsyncedData) {
+    histogram_tester.ExpectUniqueSample(
+        "Sync.DataTypeNumUnsyncedEntitiesOnSignoutConfirmation.BOOKMARK",
+        /*sample=*/1, /*expected_bucket_count=*/1);
+  } else {
+    histogram_tester.ExpectTotalCount(
+        "Sync.DataTypeNumUnsyncedEntitiesOnSignoutConfirmation.BOOKMARK",
+        /*expected_count=*/0);
+  }
+  if (variant ==
+      ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton) {
+    histogram_tester.ExpectUniqueSample(
+        "Sync.DataTypeNumUnsyncedEntitiesOnSignoutConfirmationFromPendingState."
+        "BOOKMARK",
+        /*sample=*/1, /*expected_bucket_count=*/1);
+  } else {
+    histogram_tester.ExpectTotalCount(
+        "Sync.DataTypeNumUnsyncedEntitiesOnSignoutConfirmationFromPendingState."
+        "BOOKMARK",
+        /*expected_count=*/0);
+  }
 }
 
 }  // namespace
@@ -125,7 +184,7 @@ class SigninViewControllerBrowserTestBase : public SigninBrowserTestBase {
 
   void AddUnsyncedData() {
     GetTestSyncService()->SetTypesWithUnsyncedData(
-        syncer::DataTypeSet{syncer::DataType::PASSWORDS});
+        syncer::DataTypeSet{syncer::DataType::BOOKMARKS});
   }
 
   SignoutConfirmationUI* TriggerSignoutAndWaitForConfirmationPrompt() {
@@ -133,7 +192,8 @@ class SigninViewControllerBrowserTestBase : public SigninBrowserTestBase {
     content::TestNavigationObserver observer(url);
     observer.StartWatchingNewWebContents();
 
-    auto* signin_view_controller = browser()->signin_view_controller();
+    auto* signin_view_controller =
+        browser()->GetFeatures().signin_view_controller();
     signin_view_controller->SignoutOrReauthWithPrompt(
         kTestAccessPoint,
         signin_metrics::ProfileSignout::kUserClickedSignoutProfileMenu,
@@ -143,8 +203,16 @@ class SigninViewControllerBrowserTestBase : public SigninBrowserTestBase {
     observer.Wait();
 
     CHECK(signin_view_controller->ShowsModalDialog());
-    return SignoutConfirmationUI::GetForTesting(
-        signin_view_controller->GetModalDialogWebContentsForTesting());
+    SignoutConfirmationUI* signout_confirmation_ui =
+        SignoutConfirmationUI::GetForTesting(
+            signin_view_controller->GetModalDialogWebContentsForTesting());
+    // TODO(crbug.com/469344442): Explore using a standard widget observer
+    // checking for the widget's visibility, instead of custom ui observer.
+    TestSignoutConfirmationHandlerWaiter handler_observer(
+        signout_confirmation_ui);
+    handler_observer.Wait();
+
+    return signout_confirmation_ui;
   }
 
   bool IsSigninTab(
@@ -170,6 +238,12 @@ class SigninViewControllerBrowserTestBase : public SigninBrowserTestBase {
     return LogoutTabHelper::FromWebContents(tab);
   }
 
+ protected:
+  syncer::TestSyncService* GetTestSyncService() {
+    return static_cast<syncer::TestSyncService*>(
+        SyncServiceFactory::GetForProfile(GetProfile()));
+  }
+
  private:
   void OnWillCreateBrowserContextServices(
       content::BrowserContext* context) override {
@@ -177,23 +251,12 @@ class SigninViewControllerBrowserTestBase : public SigninBrowserTestBase {
     SyncServiceFactory::GetInstance()->SetTestingFactory(
         context, base::BindRepeating(&CreateTestSyncService));
   }
-
-  syncer::TestSyncService* GetTestSyncService() {
-    return static_cast<syncer::TestSyncService*>(
-        SyncServiceFactory::GetForProfile(GetProfile()));
-  }
 };
 
 class SigninViewControllerBrowserTest
     : public SigninViewControllerBrowserTestBase {
  public:
-  SigninViewControllerBrowserTest() {
-    feature_list_.InitWithFeatures(
-        /*enabled_features=*/
-        {switches::kImprovedSigninUIOnDesktop,
-         features::kManagedProfileRequiredInterstitial},
-        /*disabled_features=*/{});
-  }
+  SigninViewControllerBrowserTest() = default;
 
   views::DialogDelegate* TriggerChromeSigninDialogForExtensionsPrompt(
       base::OnceClosure on_complete) {
@@ -201,7 +264,8 @@ class SigninViewControllerBrowserTest
         views::test::AnyWidgetTestPasskey{},
         "ChromeSigninChoiceForExtensionsPrompt");
     browser()
-        ->signin_view_controller()
+        ->GetFeatures()
+        .signin_view_controller()
         ->MaybeShowChromeSigninDialogForExtensions(kTestExtensionName,
                                                    std::move(on_complete));
 
@@ -211,15 +275,52 @@ class SigninViewControllerBrowserTest
   }
 
  private:
-  base::test::ScopedFeatureList feature_list_;
+  base::test::ScopedFeatureList feature_list_{
+      features::kManagedProfileRequiredInterstitial};
 };
 
-IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
-                       SignoutOrReauthWithPrompt_Reauth) {
+IN_PROC_BROWSER_TEST_F(
+    SigninViewControllerBrowserTest,
+    SignoutOrReauthWithPromptForPersistentErrorState_Reauth) {
   // Setup a primary account in error state.
   AccountInfo primary_account_info = SetPrimaryAccount();
-  ASSERT_TRUE(
-      GetProfile()->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
+  identity_test_env()->UpdatePersistentErrorOfRefreshTokenForAccount(
+      primary_account_info.account_id,
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER));
+
+  // Add pending sync data.
+  AddUnsyncedData();
+
+  base::HistogramTester histogram_tester;
+  // Trigger the Chrome signout action.
+  SignoutConfirmationUI* signout_confirmation_ui =
+      TriggerSignoutAndWaitForConfirmationPrompt();
+  ASSERT_TRUE(signout_confirmation_ui);
+
+  // Click "Verify it's you".
+  signout_confirmation_ui->CancelDialogAndReauthForTesting();
+  VerifySignoutPromptHistogram(
+      histogram_tester,
+      ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton,
+      ChromeSignoutConfirmationChoice::kCancelSignoutAndReauth);
+  VerifyUnsyncedDataCountHistograms(
+      histogram_tester,
+      ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton);
+
+  // The tab was navigated to the signin page.
+  content::WebContents* tab =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(tab);
+  EXPECT_TRUE(IsSigninTab(tab));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    SigninViewControllerBrowserTest,
+    SignoutOrReauthWithPromptForPersistentErrorState_SignOutWithUnsyncedData) {
+  // Setup a primary account in error state.
+  AccountInfo primary_account_info = SetPrimaryAccount();
   identity_test_env()->UpdatePersistentErrorOfRefreshTokenForAccount(
       primary_account_info.account_id,
       GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
@@ -230,46 +331,54 @@ IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
   AddUnsyncedData();
 
   // Trigger the Chrome signout action.
+  base::HistogramTester histogram_tester;
   SignoutConfirmationUI* signout_confirmation_ui =
       TriggerSignoutAndWaitForConfirmationPrompt();
   ASSERT_TRUE(signout_confirmation_ui);
 
-  // Click "Verify it's you".
-  base::HistogramTester histogram_tester;
+  // Click "Sign Out Anyway".
+  // Note: This is the accept action.
   signout_confirmation_ui->AcceptDialogForTesting();
   VerifySignoutPromptHistogram(
       histogram_tester,
       ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton,
-      ChromeSignoutConfirmationChoice::kCancelSignoutAndReauth);
+      ChromeSignoutConfirmationChoice::kSignout);
+  VerifyUnsyncedDataCountHistograms(
+      histogram_tester,
+      ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton);
 
-  // The tab was navigated to the signin page.
+  // User was signed out.
+  EXPECT_FALSE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+
+  // The tab was navigated to the signout page.
   content::WebContents* tab =
       browser()->tab_strip_model()->GetActiveWebContents();
   ASSERT_TRUE(tab);
-  EXPECT_TRUE(IsSigninTab(tab));
+  EXPECT_TRUE(IsSignoutTab(tab));
 }
 
 IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
                        SignoutOrReauthWithPrompt_Cancel) {
   // Setup a primary account.
   AccountInfo primary_account_info = SetPrimaryAccount();
-  ASSERT_TRUE(
-      GetProfile()->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
 
   // Add pending sync data.
   AddUnsyncedData();
 
   // Trigger the Chrome signout action.
+  base::HistogramTester histogram_tester;
   SignoutConfirmationUI* signout_confirmation_ui =
       TriggerSignoutAndWaitForConfirmationPrompt();
   ASSERT_TRUE(signout_confirmation_ui);
 
   // Click "Cancel".
-  base::HistogramTester histogram_tester;
   signout_confirmation_ui->CancelDialogForTesting();
   VerifySignoutPromptHistogram(
       histogram_tester, ChromeSignoutConfirmationPromptVariant::kUnsyncedData,
       ChromeSignoutConfirmationChoice::kCancelSignout);
+  VerifyUnsyncedDataCountHistograms(
+      histogram_tester, ChromeSignoutConfirmationPromptVariant::kUnsyncedData);
 
   // User is still signed in.
   EXPECT_EQ(
@@ -287,23 +396,23 @@ IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
                        SignoutOrReauthWithPrompt_SignOutWithUnsyncedData) {
   // Setup a primary account.
   AccountInfo primary_account_info = SetPrimaryAccount();
-  ASSERT_TRUE(
-      GetProfile()->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
 
   // Add pending sync data.
   AddUnsyncedData();
 
   // Trigger the Chrome signout action.
+  base::HistogramTester histogram_tester;
   SignoutConfirmationUI* signout_confirmation_ui =
       TriggerSignoutAndWaitForConfirmationPrompt();
   ASSERT_TRUE(signout_confirmation_ui);
 
   // Click "Sign Out Anyway".
-  base::HistogramTester histogram_tester;
   signout_confirmation_ui->AcceptDialogForTesting();
   VerifySignoutPromptHistogram(
       histogram_tester, ChromeSignoutConfirmationPromptVariant::kUnsyncedData,
       ChromeSignoutConfirmationChoice::kSignout);
+  VerifyUnsyncedDataCountHistograms(
+      histogram_tester, ChromeSignoutConfirmationPromptVariant::kUnsyncedData);
 
   // User was signed out.
   EXPECT_FALSE(
@@ -320,20 +429,23 @@ IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
                        SignoutOrReauthWithPrompt_SignOut) {
   // Setup a primary account.
   AccountInfo primary_account_info = SetPrimaryAccount();
-  ASSERT_TRUE(
-      GetProfile()->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
 
   // Trigger the Chrome signout action.
+  base::HistogramTester histogram_tester;
   SignoutConfirmationUI* signout_confirmation_ui =
       TriggerSignoutAndWaitForConfirmationPrompt();
   ASSERT_TRUE(signout_confirmation_ui);
 
   // Click "Sign Out Anyway".
-  base::HistogramTester histogram_tester;
   signout_confirmation_ui->AcceptDialogForTesting();
   VerifySignoutPromptHistogram(
       histogram_tester, ChromeSignoutConfirmationPromptVariant::kNoUnsyncedData,
       ChromeSignoutConfirmationChoice::kSignout);
+  VerifyUnsyncedDataCountHistograms(
+      histogram_tester,
+      ChromeSignoutConfirmationPromptVariant::kNoUnsyncedData);
+  histogram_tester.ExpectUniqueSample(
+      "Sync.BookmarksLimitExceededOnSignoutPrompt", false, 1);
 
   // User was signed out.
   EXPECT_FALSE(
@@ -350,8 +462,7 @@ IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
                        SignoutOrReauthWithPrompt_NoPrompt) {
   // Setup a primary account in auth error.
   AccountInfo primary_account_info = SetPrimaryAccount();
-  ASSERT_TRUE(
-      GetProfile()->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
+
   identity_test_env()->UpdatePersistentErrorOfRefreshTokenForAccount(
       primary_account_info.account_id,
       GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
@@ -359,7 +470,7 @@ IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
               CREDENTIALS_REJECTED_BY_SERVER));
 
   // Trigger the Chrome signout action.
-  browser()->signin_view_controller()->SignoutOrReauthWithPrompt(
+  browser()->GetFeatures().signin_view_controller()->SignoutOrReauthWithPrompt(
       kTestAccessPoint,
       signin_metrics::ProfileSignout::kUserClickedSignoutProfileMenu,
       signin_metrics::SourceForRefreshTokenOperation::
@@ -383,21 +494,138 @@ IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
   AccountCapabilitiesTestMutator mutator(&primary_account_info.capabilities);
   mutator.set_is_subject_to_parental_controls(true);
   identity_test_env()->UpdateAccountInfoForAccount(primary_account_info);
-  ASSERT_TRUE(
-      GetProfile()->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
 
   // Trigger the Chrome signout action.
+  base::HistogramTester histogram_tester;
   SignoutConfirmationUI* signout_confirmation_ui =
       TriggerSignoutAndWaitForConfirmationPrompt();
   ASSERT_TRUE(signout_confirmation_ui);
 
   // Click "Sign Out Anyway".
-  base::HistogramTester histogram_tester;
   signout_confirmation_ui->AcceptDialogForTesting();
   VerifySignoutPromptHistogram(
       histogram_tester,
       ChromeSignoutConfirmationPromptVariant::kProfileWithParentalControls,
       ChromeSignoutConfirmationChoice::kSignout);
+  VerifyUnsyncedDataCountHistograms(
+      histogram_tester,
+      ChromeSignoutConfirmationPromptVariant::kProfileWithParentalControls);
+
+  // User was signed out.
+  EXPECT_FALSE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+
+  // The tab was navigated to the signout page.
+  content::WebContents* tab =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(tab);
+  EXPECT_TRUE(IsSignoutTab(tab));
+}
+
+IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
+                       SignoutOrReauthWithPrompt_BookmarksLimitExceeded) {
+  // Setup a primary account.
+  AccountInfo primary_account_info = SetPrimaryAccount();
+
+  // Set Bookmarks Limit Exceeded error.
+  GetTestSyncService()->SetBookmarksLimitExceeded(true);
+
+  {
+    // Trigger the Chrome signout action.
+    base::HistogramTester histogram_tester;
+    SignoutConfirmationUI* signout_confirmation_ui =
+        TriggerSignoutAndWaitForConfirmationPrompt();
+    ASSERT_TRUE(signout_confirmation_ui);
+
+    // Click "Cancel".
+    signout_confirmation_ui->CancelDialogForTesting();
+    VerifySignoutPromptHistogram(
+        histogram_tester,
+        ChromeSignoutConfirmationPromptVariant::kTooManyBookmarks,
+        ChromeSignoutConfirmationChoice::kCancelSignout);
+    VerifyUnsyncedDataCountHistograms(
+        histogram_tester,
+        ChromeSignoutConfirmationPromptVariant::kTooManyBookmarks);
+    histogram_tester.ExpectUniqueSample(
+        "Sync.BookmarksLimitExceededOnSignoutPrompt", true, 1);
+  }
+
+  // User is still signed in.
+  EXPECT_TRUE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+
+  // The tab was not navigated to the signin page or signout page.
+  content::WebContents* active_tab =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(active_tab);
+  EXPECT_FALSE(IsSigninTab(active_tab));
+  EXPECT_FALSE(IsSignoutTab(active_tab));
+
+  {
+    // Trigger the Chrome signout action again.
+    base::HistogramTester histogram_tester;
+    SignoutConfirmationUI* signout_confirmation_ui =
+        TriggerSignoutAndWaitForConfirmationPrompt();
+    ASSERT_TRUE(signout_confirmation_ui);
+
+    // Click "Sign Out Anyway".
+    signout_confirmation_ui->AcceptDialogForTesting();
+    VerifySignoutPromptHistogram(
+        histogram_tester,
+        ChromeSignoutConfirmationPromptVariant::kTooManyBookmarks,
+        ChromeSignoutConfirmationChoice::kSignout);
+    VerifyUnsyncedDataCountHistograms(
+        histogram_tester,
+        ChromeSignoutConfirmationPromptVariant::kTooManyBookmarks);
+    histogram_tester.ExpectUniqueSample(
+        "Sync.BookmarksLimitExceededOnSignoutPrompt", true, 1);
+  }
+
+  // User was signed out.
+  EXPECT_FALSE(
+      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
+
+  // The tab was navigated to the signout page.
+  content::WebContents* tab =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(tab);
+  EXPECT_TRUE(IsSignoutTab(tab));
+}
+
+IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
+                       SignoutOrReauthWithPrompt_ReauthAndBookmarksLimit) {
+  // Setup a primary account in error state.
+  AccountInfo primary_account_info = SetPrimaryAccount();
+  identity_test_env()->UpdatePersistentErrorOfRefreshTokenForAccount(
+      primary_account_info.account_id,
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER));
+
+  // Set Bookmarks Limit Exceeded error.
+  GetTestSyncService()->SetBookmarksLimitExceeded(true);
+
+  // Trigger the Chrome signout action.
+  base::HistogramTester histogram_tester;
+  SignoutConfirmationUI* signout_confirmation_ui =
+      TriggerSignoutAndWaitForConfirmationPrompt();
+  ASSERT_TRUE(signout_confirmation_ui);
+
+  // Click "Sign Out Anyway".
+  // Note: This is the accept action.
+  signout_confirmation_ui->AcceptDialogForTesting();
+  VerifySignoutPromptHistogram(
+      histogram_tester,
+      ChromeSignoutConfirmationPromptVariant::kUnsyncedDataWithReauthButton,
+      ChromeSignoutConfirmationChoice::kSignout);
+
+  // If we are in a bookmark limit state, we should not have any unsynced data
+  // of type BOOKMARK. The reason is that the BOOKMARK data type is disabled,
+  // hence bookmark entities are not forwarded to the commit path.
+  histogram_tester.ExpectTotalCount(
+      "Sync.DataTypeNumUnsyncedEntitiesOnSignoutConfirmationFromPendingState."
+      "BOOKMARK",
+      /*expected_count=*/0);
 
   // User was signed out.
   EXPECT_FALSE(
@@ -536,8 +764,11 @@ IN_PROC_BROWSER_TEST_F(
       identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
 
   base::test::TestFuture<void> future;
-  browser()->signin_view_controller()->MaybeShowChromeSigninDialogForExtensions(
-      kTestExtensionName, future.GetCallback());
+  browser()
+      ->GetFeatures()
+      .signin_view_controller()
+      ->MaybeShowChromeSigninDialogForExtensions(kTestExtensionName,
+                                                 future.GetCallback());
   EXPECT_TRUE(future.IsReady());
 }
 
@@ -545,22 +776,25 @@ IN_PROC_BROWSER_TEST_F(
     SigninViewControllerBrowserTest,
     ShowChromeSigninDialogForExtensionsPromptNotShownNoAccounts) {
   base::test::TestFuture<void> future;
-  browser()->signin_view_controller()->MaybeShowChromeSigninDialogForExtensions(
-      kTestExtensionName, future.GetCallback());
+  browser()
+      ->GetFeatures()
+      .signin_view_controller()
+      ->MaybeShowChromeSigninDialogForExtensions(kTestExtensionName,
+                                                 future.GetCallback());
   EXPECT_TRUE(future.IsReady());
 }
 
 IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
                        UpdateAccessPointOfSignInTab) {
   // Request a sign in tab, which will open a new tab.
-  browser()->signin_view_controller()->ShowDiceAddAccountTab(
+  browser()->GetFeatures().signin_view_controller()->ShowDiceAddAccountTab(
       signin_metrics::AccessPoint::kPasswordBubble, std::string());
   EXPECT_TRUE(IsSigninTab(browser()->tab_strip_model()->GetActiveWebContents(),
                           signin_metrics::AccessPoint::kPasswordBubble));
 
   // Request a sign in tab with a different access point, which will update the
   // existing sign in tab's access point.
-  browser()->signin_view_controller()->ShowDiceAddAccountTab(
+  browser()->GetFeatures().signin_view_controller()->ShowDiceAddAccountTab(
       signin_metrics::AccessPoint::kAddressBubble, std::string());
   EXPECT_TRUE(IsSigninTab(browser()->tab_strip_model()->GetActiveWebContents(),
                           signin_metrics::AccessPoint::kAddressBubble));
@@ -578,31 +812,41 @@ IN_PROC_BROWSER_TEST_F(SigninViewControllerBrowserTest,
   base::MockCallback<signin::SigninChoiceCallback>
       mock_process_user_choice_callback;
   base::MockCallback<base::OnceClosure> mock_done_callback;
-  browser()->signin_view_controller()->ShowModalManagedUserNoticeDialog(
-      std::make_unique<signin::EnterpriseProfileCreationDialogParams>(
-          account_info,
-          /*is_oidc_account=*/false,
-          /*profile_creation_required_by_policy=*/false,
-          /*show_link_data_option=*/false,
-          /*process_user_choice_callback=*/
-          mock_process_user_choice_callback.Get(), mock_done_callback.Get()));
+  browser()
+      ->GetFeatures()
+      .signin_view_controller()
+      ->ShowModalManagedUserNoticeDialog(
+          std::make_unique<signin::EnterpriseProfileCreationDialogParams>(
+              account_info,
+              /*is_oidc_account=*/false,
+              /*user_already_signed_in=*/false,
+              /*profile_creation_required_by_policy=*/false,
+              /*show_link_data_option=*/false,
+              /*process_user_choice_callback=*/
+              mock_process_user_choice_callback.Get(),
+              mock_done_callback.Get()));
   EXPECT_FALSE(ManagedProfileRequiredNavigationThrottle::IsBlockingNavigations(
       browser()->profile()));
-  browser()->signin_view_controller()->CloseModalSignin();
+  browser()->GetFeatures().signin_view_controller()->CloseModalSignin();
   EXPECT_FALSE(ManagedProfileRequiredNavigationThrottle::IsBlockingNavigations(
       browser()->profile()));
 
-  browser()->signin_view_controller()->ShowModalManagedUserNoticeDialog(
-      std::make_unique<signin::EnterpriseProfileCreationDialogParams>(
-          account_info,
-          /*is_oidc_account=*/false,
-          /*profile_creation_required_by_policy=*/true,
-          /*show_link_data_option=*/false,
-          /*process_user_choice_callback=*/
-          mock_process_user_choice_callback.Get(), mock_done_callback.Get()));
+  browser()
+      ->GetFeatures()
+      .signin_view_controller()
+      ->ShowModalManagedUserNoticeDialog(
+          std::make_unique<signin::EnterpriseProfileCreationDialogParams>(
+              account_info,
+              /*is_oidc_account=*/false,
+              /*user_already_signed_in=*/false,
+              /*profile_creation_required_by_policy=*/true,
+              /*show_link_data_option=*/false,
+              /*process_user_choice_callback=*/
+              mock_process_user_choice_callback.Get(),
+              mock_done_callback.Get()));
   EXPECT_TRUE(ManagedProfileRequiredNavigationThrottle::IsBlockingNavigations(
       browser()->profile()));
-  browser()->signin_view_controller()->CloseModalSignin();
+  browser()->GetFeatures().signin_view_controller()->CloseModalSignin();
   EXPECT_FALSE(ManagedProfileRequiredNavigationThrottle::IsBlockingNavigations(
       browser()->profile()));
 }
@@ -617,12 +861,6 @@ class SigninViewControllerInteractiveBrowserTest
       public testing::WithParamInterface<bool> {
  public:
   SigninViewControllerInteractiveBrowserTest() {
-    feature_list_.InitWithFeatures(
-        /*enabled_features=*/
-        {switches::kImprovedSigninUIOnDesktop,
-         switches::kEnableExtensionsExplicitBrowserSignin},
-        /*disabled_features=*/{});
-
     base::FilePath test_data_dir;
     if (!base::PathService::Get(chrome::DIR_TEST_DATA, &test_data_dir)) {
       ADD_FAILURE();
@@ -632,6 +870,14 @@ class SigninViewControllerInteractiveBrowserTest
   }
 
  protected:
+  const DeepQuery kExtensionsSectionExpandButton = {
+      "signout-confirmation-app", "extensions-section", "#expandButton"};
+  const DeepQuery kExtensionsSectionCollapse = {
+      "signout-confirmation-app", "extensions-section", "#collapse"};
+  const DeepQuery kExtensionsSectionAccountExtensions = {
+      "signout-confirmation-app", "extensions-section",
+      "#account-extensions-list"};
+
   bool uninstall_account_extensions() const { return GetParam(); }
 
   const base::FilePath& extension_data_dir() const {
@@ -655,6 +901,34 @@ class SigninViewControllerInteractiveBrowserTest
     element_exists.event = kElementExists;
     element_exists.where = element;
     return WaitForStateChange(contents_id, element_exists);
+  }
+
+  // Show the signout confirmation dialog and instrument its internal
+  // WebContents.
+  auto ShowAndInstrumentSignoutConfirmationDialog() {
+    return Steps(
+        Do([&] {
+          browser()
+              ->GetFeatures()
+              .signin_view_controller()
+              ->SignoutOrReauthWithPrompt(
+                  kTestAccessPoint,
+                  signin_metrics::ProfileSignout::
+                      kUserClickedSignoutProfileMenu,
+                  signin_metrics::SourceForRefreshTokenOperation::
+                      kUserMenu_SignOutAllAccounts);
+        }),
+        WaitForShow(
+            SigninViewController::kSignoutConfirmationDialogViewElementId),
+        Check([&] {
+          return browser()
+              ->GetFeatures()
+              .signin_view_controller()
+              ->ShowsModalDialog();
+        }),
+        InstrumentNonTabWebView(
+            kWebContentsId,
+            SigninViewController::kSignoutConfirmationDialogViewElementId));
   }
 
   // Waits for the dialog to be ready to uninstall account extensions.
@@ -686,7 +960,10 @@ class SigninViewControllerInteractiveBrowserTest
             SigninViewController::kSignoutConfirmationDialogViewElementId),
         CheckResult(
             [&] {
-              return browser()->signin_view_controller()->ShowsModalDialog();
+              return browser()
+                  ->GetFeatures()
+                  .signin_view_controller()
+                  ->ShowsModalDialog();
             },
             false),
         // Verify that the user has signed out.
@@ -720,9 +997,15 @@ class SigninViewControllerInteractiveBrowserTest
         installed);
   }
 
- private:
-  base::test::ScopedFeatureList feature_list_;
+  // Loads the extension from `extension_path`.
+  auto LoadExtension(const std::string& extension_path) {
+    extensions::ChromeTestExtensionLoader extension_loader(GetProfile());
+    extension_loader.set_pack_extension(true);
+    return extension_loader.LoadExtension(
+        extension_data_dir().AppendASCII(extension_path));
+  }
 
+ private:
   // chrome/test/data/extensions/
   base::FilePath extension_data_dir_;
 };
@@ -735,17 +1018,13 @@ class SigninViewControllerInteractiveBrowserTest
 // - KeepAccountExtensions: account extensions are kept after signing out.
 IN_PROC_BROWSER_TEST_P(SigninViewControllerInteractiveBrowserTest,
                        ShowAccountExtensionsInSignoutPrompt) {
-  auto load_extension = [this](const std::string& extension_path) {
-    extensions::ChromeTestExtensionLoader extension_loader(GetProfile());
-    extension_loader.set_pack_extension(true);
-    return extension_loader.LoadExtension(
-        extension_data_dir().AppendASCII(extension_path));
-  };
+  // TODO(https://crbug.com/40804030): Remove this when updated to use MV3.
+  extensions::ScopedTestMV2Enabler mv2_enabler;
 
   // Install a local extension; it should not be shown in the list of account
   // extensions in the dialog.
   scoped_refptr<const extensions::Extension> local_extension =
-      load_extension("simple_with_file");
+      LoadExtension("simple_with_file");
   ASSERT_TRUE(local_extension);
   auto local_extension_id = local_extension->id();
 
@@ -753,60 +1032,37 @@ IN_PROC_BROWSER_TEST_P(SigninViewControllerInteractiveBrowserTest,
   extensions::signin_test_util::SimulateExplicitSignIn(
       GetProfile(), identity_test_env(), kTestEmail);
 
-  // Verify that the user has performed an explicit signin.
-  ASSERT_TRUE(
-      GetProfile()->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-  // And that they can sync extensions while in transport mode.
+  // Verify that the user can sync extensions while in transport mode.
   ASSERT_TRUE(
       extensions::sync_util::IsSyncingExtensionsInTransportMode(GetProfile()));
 
   // Install two account extensions: both should eventually be shown in the
   // dialog.
   scoped_refptr<const extensions::Extension> first_account_extension =
-      load_extension("simple_with_host");
+      LoadExtension("simple_with_host");
   ASSERT_TRUE(first_account_extension);
   auto first_account_extension_id = first_account_extension->id();
 
   scoped_refptr<const extensions::Extension> second_account_extension =
-      load_extension("simple_with_icon");
+      LoadExtension("simple_with_icon");
   ASSERT_TRUE(second_account_extension);
   auto second_account_extension_id = second_account_extension->id();
 
   const int expected_num_account_extensions = 2;
-
-  const DeepQuery kExtensionsSectionExpandButton = {
-      "signout-confirmation-app", "extensions-section", "#expandButton"};
-  const DeepQuery kExtensionsSectionCollapse = {
-      "signout-confirmation-app", "extensions-section", "#collapse"};
-  const DeepQuery kExtensionsSectionAccountExtensions = {
-      "signout-confirmation-app", "extensions-section",
-      "#account-extensions-list"};
 
   const char* get_num_shown_account_extensions = R"((el) => {
     if (!el.opened) { return -1; }
     return el.querySelectorAll('.account-extension').length;
   })";
 
+  base::HistogramTester histogram_tester;
+
   // Test sequence setup:
   // - User is signed in and is about to sign out via confirmation prompt.
-  // - Use has two account extensions installed while signed in.
+  // - User has two account extensions installed while signed in.
   RunTestSequence(
       // Show the dialog and verify that it has shown.
-      Do([&] {
-        browser()->signin_view_controller()->SignoutOrReauthWithPrompt(
-            kTestAccessPoint,
-            signin_metrics::ProfileSignout::kUserClickedSignoutProfileMenu,
-            signin_metrics::SourceForRefreshTokenOperation::
-                kUserMenu_SignOutAllAccounts);
-      }),
-      WaitForShow(
-          SigninViewController::kSignoutConfirmationDialogViewElementId),
-      Check([&] {
-        return browser()->signin_view_controller()->ShowsModalDialog();
-      }),
-      InstrumentNonTabWebView(
-          kWebContentsId,
-          SigninViewController::kSignoutConfirmationDialogViewElementId),
+      ShowAndInstrumentSignoutConfirmationDialog(),
 
       // Within the dialog, verify that the extensions section is visible but
       // the list of account extensions is collapsed.
@@ -835,6 +1091,72 @@ IN_PROC_BROWSER_TEST_P(SigninViewControllerInteractiveBrowserTest,
       CheckExtensionInstalled(first_account_extension_id,
                               !uninstall_account_extensions()),
       CheckExtensionInstalled(second_account_extension_id,
+                              !uninstall_account_extensions()));
+
+  AccountExtensionsSignoutChoice choice =
+      uninstall_account_extensions()
+          ? AccountExtensionsSignoutChoice::kSignoutAccountExtensionsUninstalled
+          : AccountExtensionsSignoutChoice::kSignoutAccountExtensionsKept;
+  histogram_tester.ExpectUniqueSample(
+      kAccountExtensionsSignoutChoiceHistogramName, choice, 1);
+}
+
+// Test that the signout confirmation dialog will show account extensions if the
+// user has disabled extensions syncing and that the user can choose to
+// uninstall them on signout.
+IN_PROC_BROWSER_TEST_P(SigninViewControllerInteractiveBrowserTest,
+                       ShowAccountExtensionsSyncDisabled) {
+  // TODO(https://crbug.com/40804030): Remove this when updated to use MV3.
+  extensions::ScopedTestMV2Enabler mv2_enabler;
+
+  // Setup a primary account.
+  extensions::signin_test_util::SimulateExplicitSignIn(
+      GetProfile(), identity_test_env(), kTestEmail);
+
+  // Verify that the user can sync extensions while in transport mode.
+  ASSERT_TRUE(
+      extensions::sync_util::IsSyncingExtensionsInTransportMode(GetProfile()));
+
+  // Install an account extension.
+  scoped_refptr<const extensions::Extension> account_extension =
+      LoadExtension("simple_with_host");
+  ASSERT_TRUE(account_extension);
+  auto account_extension_id = account_extension->id();
+
+  // Disable extension syncing for this user.
+  syncer::SyncService* sync_service =
+      SyncServiceFactory::GetForProfile(GetProfile());
+  sync_service->GetUserSettings()->SetSelectedType(
+      syncer::UserSelectableType::kExtensions, false);
+
+  // Install another extension; it should not be treated as an account
+  // extension.
+  scoped_refptr<const extensions::Extension> non_account_extension =
+      LoadExtension("simple_with_icon");
+  ASSERT_TRUE(non_account_extension);
+  auto non_account_extension_id = non_account_extension->id();
+
+  // Test sequence setup:
+  // - User is signed in and is about to sign out via confirmation prompt.
+  // - User has one account extension and one non-account extension installed
+  //   while signed in.
+  RunTestSequence(
+      // Show the dialog and verify that it has shown.
+      ShowAndInstrumentSignoutConfirmationDialog(),
+
+      // Within the dialog, verify that the extensions section is visible
+      // despite extensions not currently being synced.
+      WaitForElementExists(kWebContentsId, kExtensionsSectionExpandButton),
+
+      // Now accept the dialog and sign out.
+      AcceptDialogAndSignout(),
+
+      // The local extension should always still be installed.
+      CheckExtensionInstalled(non_account_extension_id, true),
+
+      // The account extension should be uninstalled if the user chose to
+      // uninstall them from the dialog based on uninstall_account_extensions().
+      CheckExtensionInstalled(account_extension_id,
                               !uninstall_account_extensions()));
 }
 
@@ -865,8 +1187,6 @@ IN_PROC_BROWSER_TEST_P(SigninViewControllerBrowserCookieParamTest, SignOut) {
           .signed_out = false}});
   }
   identity_test_env()->SetFreshnessOfAccountsInGaiaCookie(true);
-  ASSERT_TRUE(
-      GetProfile()->GetPrefs()->GetBoolean(prefs::kExplicitBrowserSignin));
 
   // Trigger the Chrome signout action, and confirm the prompt.
   SignoutConfirmationUI* signout_confirmation_ui =

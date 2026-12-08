@@ -27,11 +27,14 @@
 #include "components/crx_file/crx_verifier.h"
 #include "components/update_client/configurator.h"
 #include "components/update_client/crx_cache.h"
+#include "components/update_client/pipeline_util.h"
+#include "components/update_client/protocol_definition.h"
 #include "components/update_client/task_traits.h"
 #include "components/update_client/unpacker.h"
 #include "components/update_client/unzipper.h"
 #include "components/update_client/update_client.h"
 #include "components/update_client/update_client_errors.h"
+#include "components/update_client/utils.h"
 #include "third_party/puffin/src/include/puffin/puffpatch.h"
 
 namespace update_client {
@@ -81,12 +84,25 @@ class CallbackChecker : public base::RefCountedThreadSafe<CallbackChecker> {
 
 // Runs on the original sequence.
 void InstallComplete(
-    base::OnceCallback<void(const CrxInstaller::Result&)> callback,
-    base::RepeatingCallback<void(base::Value::Dict)> event_adder,
+    base::OnceCallback<void(const CrxInstaller::Result&)>
+        installer_result_callback,
+    base::OnceCallback<void(base::expected<base::FilePath, CategorizedError>)>
+        callback,
+    base::RepeatingCallback<void(base::DictValue)> event_adder,
+    base::FilePath crx_file,
     const CrxInstaller::Result& result) {
-  // TODO(crbug.com/353249967): Add an event describing the install's outcome.
+  event_adder.Run(
+      MakeSimpleOperationEvent(result.result, protocol_request::kEventCrx3));
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(std::move(callback), result));
+      FROM_HERE, base::BindOnce(std::move(installer_result_callback), result));
+  if (result.result.category != ErrorCategory::kNone) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(std::move(callback), base::unexpected(result.result)));
+    return;
+  }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(std::move(callback), crx_file));
 }
 
 // Runs in the blocking thread pool.
@@ -95,36 +111,23 @@ void InstallBlocking(
     base::OnceCallback<void(const CrxInstaller::Result&)> callback,
     const base::FilePath& unpack_path,
     const std::string& public_key,
-    const std::string& next_fp,
     std::unique_ptr<CrxInstaller::InstallParams> install_params,
     scoped_refptr<CrxInstaller> installer) {
-  // Write manifest.fingerprint.
-  if (!base::WriteFile(
-          unpack_path.Append(FILE_PATH_LITERAL("manifest.fingerprint")),
-          next_fp)) {
-    std::move(callback).Run(CrxInstaller::Result(
-        {.category_ = ErrorCategory::kInstall,
-         .code_ = static_cast<int>(InstallError::FINGERPRINT_WRITE_FAILED),
-         .extra_ = static_cast<int>(logging::GetLastSystemErrorCode())}));
-    return;
-  }
-
   installer->Install(unpack_path, public_key, std::move(install_params),
                      progress_callback, std::move(callback));
 }
 
 // Runs on the original sequence.
 void Install(base::OnceCallback<void(const CrxInstaller::Result&)> callback,
-             const std::string& next_fp,
              std::unique_ptr<CrxInstaller::InstallParams> install_params,
              scoped_refptr<CrxInstaller> installer,
              CrxInstaller::ProgressCallback progress_callback,
              const Unpacker::Result& result) {
   if (result.error != UnpackerError::kNone) {
     std::move(callback).Run(
-        CrxInstaller::Result({.category_ = ErrorCategory::kUnpack,
-                              .code_ = static_cast<int>(result.error),
-                              .extra_ = result.extended_error}));
+        CrxInstaller::Result({.category = ErrorCategory::kUnpack,
+                              .code = static_cast<int>(result.error),
+                              .extra = result.extended_error}));
     return;
   }
 
@@ -139,8 +142,12 @@ void Install(base::OnceCallback<void(const CrxInstaller::Result&)> callback,
              const CrxInstaller::Result& result) {
             base::ThreadPool::PostTaskAndReply(
                 FROM_HERE, kTaskTraits,
-                base::BindOnce(IgnoreResult(&base::DeletePathRecursively),
-                               unpack_path),
+                base::BindOnce(
+                    [](const base::FilePath& unpack_path) {
+                      RetryFileOperation(&base::DeletePathRecursively,
+                                         unpack_path);
+                    },
+                    unpack_path),
                 base::BindOnce(std::move(callback), result));
           },
           std::move(callback), result.unpack_path),
@@ -154,12 +161,14 @@ void Install(base::OnceCallback<void(const CrxInstaller::Result&)> callback,
                          &CallbackChecker::Progress, checker)),
                      base::BindPostTaskToCurrentDefault(
                          base::BindOnce(&CallbackChecker::Done, checker)),
-                     result.unpack_path, result.public_key, next_fp,
+                     result.unpack_path, result.public_key,
                      std::move(install_params), installer));
 }
 
 // Runs on the original sequence.
 void Unpack(base::OnceCallback<void(const Unpacker::Result&)> callback,
+            const std::string& id,
+            const std::string& prod_id,
             const base::FilePath& crx_file,
             std::unique_ptr<Unzipper> unzipper,
             const std::vector<uint8_t>& pk_hash,
@@ -174,7 +183,11 @@ void Unpack(base::OnceCallback<void(const Unpacker::Result&)> callback,
            const Unpacker::Result& result) {
           base::ThreadPool::PostTaskAndReply(
               FROM_HERE, kTaskTraits,
-              base::BindOnce(IgnoreResult(&base::DeleteFile), crx_file),
+              base::BindOnce(
+                  [](const base::FilePath& crx_file) {
+                    RetryFileOperation(&base::DeleteFile, crx_file);
+                  },
+                  crx_file),
               base::BindOnce(std::move(callback), result));
         },
         crx_file, std::move(callback));
@@ -185,7 +198,7 @@ void Unpack(base::OnceCallback<void(const Unpacker::Result&)> callback,
       ->PostTask(
           FROM_HERE,
           base::BindOnce(
-              &Unpacker::Unpack, pk_hash,
+              &Unpacker::Unpack, id, prod_id, pk_hash,
               // If and only if cached, the original path no longer exists.
               cache_result.has_value() ? cache_result.value() : crx_file,
               std::move(unzipper), crx_format,
@@ -199,24 +212,31 @@ base::OnceClosure InstallOperation(
     std::unique_ptr<Unzipper> unzipper,
     crx_file::VerifierFormat crx_format,
     const std::string& id,
+    const std::string& prod_id,
+    const std::string& file_hash,
     const std::vector<uint8_t>& pk_hash,
     scoped_refptr<CrxInstaller> installer,
     std::unique_ptr<CrxInstaller::InstallParams> install_params,
-    const std::string& next_fp,
-    base::RepeatingCallback<void(base::Value::Dict)> event_adder,
+    base::RepeatingCallback<void(base::DictValue)> event_adder,
+    base::RepeatingCallback<void(ComponentState)> state_tracker,
     CrxInstaller::ProgressCallback progress_callback,
-    base::OnceCallback<void(const CrxInstaller::Result&)> callback,
-    const base::FilePath& crx_file) {
+    base::OnceCallback<void(const CrxInstaller::Result&)>
+        installer_result_callback,
+    const base::FilePath& crx_file,
+    base::OnceCallback<void(base::expected<base::FilePath, CategorizedError>)>
+        callback) {
+  state_tracker.Run(ComponentState::kUpdating);
   crx_cache->Put(
-      crx_file, id, next_fp,
+      crx_file, id, file_hash,
       base::BindOnce(
           &Unpack,
-          base::BindOnce(&Install,
-                         base::BindOnce(&InstallComplete, std::move(callback),
-                                        event_adder),
-                         next_fp, std::move(install_params), installer,
-                         progress_callback),
-          crx_file, std::move(unzipper), pk_hash, crx_format));
+          base::BindOnce(
+              &Install,
+              base::BindOnce(&InstallComplete,
+                             std::move(installer_result_callback),
+                             std::move(callback), event_adder, crx_file),
+              std::move(install_params), installer, progress_callback),
+          id, prod_id, crx_file, std::move(unzipper), pk_hash, crx_format));
   return base::DoNothing();
 }
 

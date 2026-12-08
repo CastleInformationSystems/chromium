@@ -16,11 +16,10 @@
 #include "ash/system/focus_mode/focus_mode_util.h"
 #include "ash/system/focus_mode/sounds/focus_mode_sounds_controller.h"
 #include "ash/system/video_conference/fake_video_conference_tray_controller.h"
+#include "base/containers/flat_map.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "base/version_info/version_info.h"
 #include "chrome/browser/ash/file_suggest/file_suggest_keyed_service.h"
@@ -30,6 +29,7 @@
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
 #include "chrome/browser/ash/release_notes/release_notes_storage.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/send_tab_to_self_sync_service_factory.h"
@@ -45,7 +45,9 @@
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
+#include "chromeos/crosapi/mojom/video_conference.mojom.h"
 #include "components/favicon/core/test/mock_favicon_service.h"
+#include "components/send_tab_to_self/page_context.h"
 #include "components/send_tab_to_self/send_tab_to_self_entry.h"
 #include "components/send_tab_to_self/send_tab_to_self_model.h"
 #include "components/send_tab_to_self/target_device_info.h"
@@ -190,6 +192,17 @@ class MockOpenTabsUIDelegate : public sync_sessions::OpenTabsUIDelegate {
     return !sessions->empty();
   }
 
+  base::flat_map<std::string, base::Time>
+  GetAllForeignSessionLastModifiedTimes() const override {
+    std::vector<std::pair<std::string, base::Time>> timestamps;
+    timestamps.reserve(foreign_sessions_.size());
+    for (const auto& session : foreign_sessions_) {
+      timestamps.emplace_back(session->GetSessionTag(),
+                              session->GetModifiedTime());
+    }
+    return base::flat_map<std::string, base::Time>(std::move(timestamps));
+  }
+
   MOCK_METHOD1(GetLocalSession,
                bool(const sync_sessions::SyncedSession** local_session));
 
@@ -248,10 +261,11 @@ class SendTabToSelfModelMock : public send_tab_to_self::TestSendTabToSelfModel {
   send_tab_to_self::SendTabToSelfEntry* AddEntry(
       const GURL& url,
       const std::string& title,
-      const std::string& target_device_cache_guid) override {
+      const std::string& target_device_cache_guid,
+      const send_tab_to_self::PageContext& context) override {
     auto entry = std::make_unique<send_tab_to_self::SendTabToSelfEntry>(
         kChromeSyncGuid, url, title, base::Time::Now(), kChromeSyncDeviceName,
-        target_device_cache_guid);
+        target_device_cache_guid, context);
 
     auto* result = entry.get();
 
@@ -396,9 +410,8 @@ class BirchKeyedServiceTest : public BrowserWithTestWindowTest {
             base::test::TaskEnvironment::TimeSource::MOCK_TIME),
         fake_user_manager_(std::make_unique<FakeChromeUserManager>()) {
     feature_list_.InitWithFeatures(
-        {features::kForestFeature,
-         ash::features::kReleaseNotesNotificationAllChannels,
-         ash::features::kBirchVideoConferenceSuggestions},
+        {features::kReleaseNotesNotificationAllChannels,
+         features::kBirchVideoConferenceSuggestions},
         {});
   }
 
@@ -497,7 +510,8 @@ class BirchKeyedServiceTest : public BrowserWithTestWindowTest {
     const GURL kUrl(kChromeSyncUrl);
     const std::string kTitle("Chrome Sync Title");
     const std::string kTargetDeviceSyncCacheGuid(kTargetDeviceCacheGuid);
-    send_tab_to_self_model_->AddEntry(kUrl, kTitle, kTargetDeviceSyncCacheGuid);
+    send_tab_to_self_model_->AddEntry(kUrl, kTitle, kTargetDeviceSyncCacheGuid,
+                                      send_tab_to_self::PageContext());
   }
 
   void SimulateMediaMetadataInit() {
@@ -575,10 +589,6 @@ class BirchKeyedServiceTest : public BrowserWithTestWindowTest {
     return version_info::GetVersion().components()[0];
   }
 
-  TestSessionControllerClient* GetSessionControllerClient() {
-    return ash_test_helper()->test_session_controller_client();
-  }
-
   BirchLostMediaProvider* GetLostMediaProvider() {
     return static_cast<BirchLostMediaProvider*>(
         birch_keyed_service()->GetLostMediaProvider());
@@ -621,6 +631,9 @@ class BirchKeyedServiceTest : public BrowserWithTestWindowTest {
             FileSuggestKeyedServiceFactory::GetInstance(),
             base::BindRepeating(
                 &MockFileSuggestKeyedService::BuildMockFileSuggestKeyedService,
+                TestingBrowserProcess::GetGlobal()
+                    ->GetFeatures()
+                    ->application_locale_storage(),
                 temp_dir_.GetPath())},
         TestingProfile::TestingFactory{
             SessionSyncServiceFactory::GetInstance(),
@@ -667,22 +680,6 @@ class BirchKeyedServiceTest : public BrowserWithTestWindowTest {
   std::unique_ptr<ReleaseNotesStorage> release_notes_storage_;
 
   base::test::ScopedFeatureList feature_list_;
-};
-
-// A test harness that enables focus mode.
-class BirchKeyedServiceFocusModeTest : public BirchKeyedServiceTest {
- public:
-  BirchKeyedServiceFocusModeTest() {
-    scoped_feature_list_.InitAndEnableFeature(features::kFocusMode);
-  }
-  BirchKeyedServiceFocusModeTest(const BirchKeyedServiceFocusModeTest&) =
-      delete;
-  BirchKeyedServiceFocusModeTest& operator=(
-      const BirchKeyedServiceFocusModeTest&) = delete;
-  ~BirchKeyedServiceFocusModeTest() override = default;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 TEST_F(BirchKeyedServiceTest, HasDataProviders) {
@@ -1062,7 +1059,7 @@ TEST_F(BirchKeyedServiceTest, LostMediaProvider_PausedDoesNotShow) {
   EXPECT_EQ(lost_media_items.size(), 1u);
 }
 
-TEST_F(BirchKeyedServiceFocusModeTest, LostMediaProvider_FocusModeDoesNotShow) {
+TEST_F(BirchKeyedServiceTest, LostMediaProvider_FocusModeDoesNotShow) {
   BirchModel* model = Shell::Get()->birch_model();
   BirchDataProvider* lost_media_provider =
       birch_keyed_service()->GetLostMediaProvider();

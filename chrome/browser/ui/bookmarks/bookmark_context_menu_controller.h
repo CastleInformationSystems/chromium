@@ -9,11 +9,12 @@
 #include <vector>
 
 #include "base/functional/callback_forward.h"
+#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/bookmarks/bookmark_stats.h"
 #include "components/bookmarks/browser/base_bookmark_model_observer.h"
-#include "ui/gfx/native_widget_types.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/menus/simple_menu_model.h"
 
 class Browser;
@@ -21,6 +22,7 @@ class Profile;
 
 class BookmarkMergedSurfaceService;
 struct BookmarkParentFolder;
+class BookmarkUIOperationsHelperMergedSurfaces;
 
 // An interface implemented by an object that performs actions on the actual
 // menu for the controller.
@@ -87,11 +89,30 @@ class BookmarkContextMenuController
   bool IsItemForCommandIdDynamic(int command_id) const override;
   std::u16string GetLabelForCommandId(int command_id) const override;
 
+  // Updates the `can_paste_` cache and runs `callback` when finished.
+  void UpdateCanPaste(base::OnceClosure callback);
+
   // Public for testing.
   // Returns index at which the newly added nodes will be added.
   size_t GetIndexForNewNodes() const;
 
  private:
+  void OnPasteFinished(
+      std::unique_ptr<BookmarkUIOperationsHelperMergedSurfaces> paste_helper);
+
+  friend class BookmarkContextMenuControllerTest;
+  FRIEND_TEST_ALL_PREFIXES(
+      BookmarkContextMenuControllerTest,
+      ComputeNodeToFocusForBookmarkManagerForPermanentNodesSelection);
+  FRIEND_TEST_ALL_PREFIXES(BookmarkContextMenuControllerTest,
+                           ComputeNodeToFocusForBookmarkManagerReturnsNoNode);
+  FRIEND_TEST_ALL_PREFIXES(
+      BookmarkContextMenuControllerTest,
+      ComputeNodeToFocusForBookmarkManagerForDirectChildrenOfPermanentNodes);
+  FRIEND_TEST_ALL_PREFIXES(
+      BookmarkContextMenuControllerTest,
+      ComputeNodeToFocusForBookmarkManagerForNonDirectChildrenOfPermanentNodes);
+
   void BuildMenu();
 
   // Adds a IDC_* style command to the menu with a string16.
@@ -107,6 +128,10 @@ class BookmarkContextMenuController
   // Any change to the model results in closing the menu.
   void BookmarkModelChanged() override;
 
+  // Returns the node that needs to be focused based on the `selection_`.
+  // Returns null if no node should be focused.
+  const bookmarks::BookmarkNode* ComputeNodeToFocusForBookmarkManager() const;
+
   gfx::NativeWindow parent_window_;
   raw_ptr<BookmarkContextMenuControllerDelegate> delegate_;
   const raw_ptr<Browser> browser_;
@@ -117,8 +142,17 @@ class BookmarkContextMenuController
   const raw_ptr<BookmarkMergedSurfaceService> bookmark_service_;
   std::unique_ptr<ui::SimpleMenuModel> menu_model_;
   const std::unique_ptr<BookmarkParentFolder> new_nodes_parent_;
+  // Cached value for IDC_PASTE.
+  bool can_paste_ = false;
   // Used to detect deletion of |this| executing a command.
   base::WeakPtrFactory<BookmarkContextMenuController> weak_factory_{this};
 };
+
+// Returns true if `selection` represents a permanent bookmark folder.
+// It can be represented by two nodes (local and account) of the same permanent
+// type.
+bool IsSelectionPermanentBookmarkFolder(
+    const std::vector<
+        raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>& selection);
 
 #endif  // CHROME_BROWSER_UI_BOOKMARKS_BOOKMARK_CONTEXT_MENU_CONTROLLER_H_

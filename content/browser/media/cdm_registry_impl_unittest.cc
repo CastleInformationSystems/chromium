@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/342213636): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
 
 #include "content/browser/media/cdm_registry_impl.h"
 
@@ -15,7 +11,6 @@
 
 #include "base/base_paths.h"
 #include "base/command_line.h"
-#include "base/containers/contains.h"
 #include "base/containers/flat_set.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback_helpers.h"
@@ -252,9 +247,9 @@ class CdmRegistryImplTest : public testing::Test {
 #if BUILDFLAG(IS_ANDROID)
   // On Android checking for key system support can be run on a separate
   // thread. Disable this for testing.
-  void DisableMediaCodecCallsInSeparateThread() {
+  void DisableMediaDrmQueryInSeparateProcess() {
     scoped_feature_list_.InitAndDisableFeature(
-        media::kAllowMediaCodecCallsInSeparateProcess);
+        media::kMediaDrmQueryInSeparateProcess);
   }
 #endif
 
@@ -355,12 +350,10 @@ TEST_F(CdmRegistryImplTest, Profiles) {
       kTestKeySystem, CdmInfo::Robustness::kSoftwareSecure);
   CdmInfo& cdm = *cdm_info;
   EXPECT_VIDEO_CODECS(VideoCodec::kVP9);
-  EXPECT_TRUE(base::Contains(
-      cdm.capability->video_codecs[VideoCodec::kVP9].supported_profiles,
-      media::VP9PROFILE_PROFILE0));
-  EXPECT_TRUE(base::Contains(
-      cdm.capability->video_codecs[VideoCodec::kVP9].supported_profiles,
-      media::VP9PROFILE_PROFILE2));
+  EXPECT_TRUE(cdm.capability->video_codecs[VideoCodec::kVP9]
+                  .supported_profiles.contains(media::VP9PROFILE_PROFILE0));
+  EXPECT_TRUE(cdm.capability->video_codecs[VideoCodec::kVP9]
+                  .supported_profiles.contains(media::VP9PROFILE_PROFILE2));
   EXPECT_TRUE(
       cdm.capability->video_codecs[VideoCodec::kVP9].supports_clear_lead);
 }
@@ -1076,7 +1069,7 @@ TEST_F(
 
 TEST_F(CdmRegistryImplTest, KeySystemCapabilities_NoOverride) {
 #if BUILDFLAG(IS_ANDROID)
-  DisableMediaCodecCallsInSeparateThread();
+  DisableMediaDrmQueryInSeparateProcess();
 #endif
 
   // kTestKeySystem doesn't exist on any platform, but this should at least

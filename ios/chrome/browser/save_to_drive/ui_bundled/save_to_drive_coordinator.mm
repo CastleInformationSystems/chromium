@@ -7,6 +7,7 @@
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/user_metrics.h"
 #import "base/strings/sys_string_conversions.h"
+#import "components/signin/public/base/signin_metrics.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_configuration.h"
 #import "ios/chrome/browser/account_picker/ui_bundled/account_picker_coordinator.h"
@@ -15,7 +16,6 @@
 #import "ios/chrome/browser/download/model/download_manager_tab_helper.h"
 #import "ios/chrome/browser/drive/model/drive_metrics.h"
 #import "ios/chrome/browser/drive/model/drive_service_factory.h"
-#import "ios/chrome/browser/drive/model/manage_storage_url_util.h"
 #import "ios/chrome/browser/google_one/shared/google_one_entry_point.h"
 #import "ios/chrome/browser/save_to_drive/ui_bundled/file_destination_picker_view_controller.h"
 #import "ios/chrome/browser/save_to_drive/ui_bundled/save_to_drive_mediator.h"
@@ -23,15 +23,17 @@
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/account_picker_commands.h"
-#import "ios/chrome/browser/shared/public/commands/application_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/google_one_commands.h"
 #import "ios/chrome/browser/shared/public/commands/manage_storage_alert_commands.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
 #import "ios/chrome/browser/shared/public/commands/save_to_drive_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
+#import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/web/public/download/download_task.h"
@@ -46,7 +48,7 @@
 @end
 
 @implementation SaveToDriveCoordinator {
-  raw_ptr<web::DownloadTask> _downloadTask;
+  raw_ptr<web::DownloadTask, DanglingUntriaged> _downloadTask;
   SaveToDriveMediator* _mediator;
   AccountPickerCoordinator* _accountPickerCoordinator;
   FileDestinationPickerViewController* _destinationPicker;
@@ -71,22 +73,27 @@
                            forProtocol:@protocol(AccountPickerCommands)];
   [dispatcher startDispatchingToTarget:self
                            forProtocol:@protocol(ManageStorageAlertCommands)];
-  ProfileIOS* profile = self.browser->GetProfile();
+  ProfileIOS* profile = self.profile;
   drive::DriveService* driveService =
       drive::DriveServiceFactory::GetForProfile(profile);
   ChromeAccountManagerService* accountManagerService =
       ChromeAccountManagerServiceFactory::GetForProfile(profile);
+  signin::IdentityManager* identityManager =
+      IdentityManagerFactory::GetForProfile(profile);
   PrefService* prefService = profile->GetPrefs();
   id<SaveToDriveCommands> saveToDriveHandler =
       HandlerForProtocol(dispatcher, SaveToDriveCommands);
-  _mediator =
-      [[SaveToDriveMediator alloc] initWithDownloadTask:_downloadTask
-                                     saveToDriveHandler:saveToDriveHandler
-                              manageStorageAlertHandler:self
-                                   accountPickerHandler:self
-                                            prefService:prefService
-                                  accountManagerService:accountManagerService
-                                           driveService:driveService];
+  _mediator = [[SaveToDriveMediator alloc]
+           initWithDownloadTask:_downloadTask
+             saveToDriveHandler:saveToDriveHandler
+      manageStorageAlertHandler:self
+           accountPickerHandler:self
+                    prefService:prefService
+          authenticationService:AuthenticationServiceFactory::GetForProfile(
+                                    self.profile)
+          accountManagerService:accountManagerService
+                identityManager:identityManager
+                   driveService:driveService];
 
   AccountPickerConfiguration* accountPickerConfiguration =
       drive::GetAccountPickerConfiguration(_downloadTask);
@@ -99,7 +106,8 @@
   _accountPickerCoordinator = [[AccountPickerCoordinator alloc]
       initWithBaseViewController:self.baseViewController
                          browser:self.browser
-                   configuration:accountPickerConfiguration];
+                   configuration:accountPickerConfiguration
+                     accessPoint:signin_metrics::AccessPoint::kSaveToDriveIos];
   _accountPickerCoordinator.delegate = self;
   _accountPickerCoordinator.logger = self;
   _destinationPicker = [[FileDestinationPickerViewController alloc] init];
@@ -131,35 +139,12 @@
 
 - (void)accountPickerCoordinator:
             (AccountPickerCoordinator*)accountPickerCoordinator
-    openAddAccountWithCompletion:(void (^)(id<SystemIdentity>))completion {
-  id<ApplicationCommands> applicationCommandsHandler = HandlerForProtocol(
-      self.browser->GetCommandDispatcher(), ApplicationCommands);
-  ShowSigninCommand* addAccountCommand = [[ShowSigninCommand alloc]
-      initWithOperation:AuthenticationOperation::kAddAccount
-               identity:nil
-            accessPoint:signin_metrics::AccessPoint::kSaveToDriveIos
-            promoAction:signin_metrics::PromoAction::
-                            PROMO_ACTION_NO_SIGNIN_PROMO
-             completion:^(SigninCoordinatorResult result,
-                          id<SystemIdentity> completionIdentity) {
-               if (completion) {
-                 completion(completionIdentity);
-               }
-             }];
-  [applicationCommandsHandler
-              showSignin:addAccountCommand
-      baseViewController:accountPickerCoordinator.viewController];
-}
-
-- (void)accountPickerCoordinator:
-            (AccountPickerCoordinator*)accountPickerCoordinator
                didSelectIdentity:(id<SystemIdentity>)identity
                     askEveryTime:(BOOL)askEveryTime {
-  CHECK(identity);
   [_mediator saveWithSelectedIdentity:identity];
 }
 
-- (void)accountPickerCoordinatorCancel:
+- (void)accountPickerCoordinatorWantsToBeStopped:
     (AccountPickerCoordinator*)accountPickerCoordinator {
   [_mediator cancelSaveToDrive];
 }
@@ -251,24 +236,12 @@
   }
   [_mediator willShowManageStorage];
   CommandDispatcher* dispatcher = self.browser->GetCommandDispatcher();
-  if (base::FeatureList::IsEnabled(kIOSManageAccountStorage)) {
-    id<GoogleOneCommands> googleOneHandler =
-        HandlerForProtocol(dispatcher, GoogleOneCommands);
-    [googleOneHandler
-        showGoogleOneForIdentity:identity
-                      entryPoint:GoogleOneEntryPoint::kSaveToDriveAlert
-              baseViewController:_accountPickerCoordinator.viewController];
-    return;
-  }
-  // The uploading identity's user email is used to switch to the uploading
-  // account before loading the "Manage Storage" web page.
-  GURL manageStorageURL = GenerateManageDriveStorageUrl(
-      base::SysNSStringToUTF8(identity.userEmail));
-  OpenNewTabCommand* newTabCommand =
-      [OpenNewTabCommand commandWithURLFromChrome:manageStorageURL];
-  id<ApplicationCommands> applicationHandler =
-      HandlerForProtocol(dispatcher, ApplicationCommands);
-  [applicationHandler openURLInNewTab:newTabCommand];
+  id<GoogleOneCommands> googleOneHandler =
+      HandlerForProtocol(dispatcher, GoogleOneCommands);
+  [googleOneHandler
+      showGoogleOneForIdentity:identity
+                    entryPoint:GoogleOneEntryPoint::kSaveToDriveAlert
+            baseViewController:_accountPickerCoordinator.viewController];
 }
 
 #pragma mark - AccountPickerCommands

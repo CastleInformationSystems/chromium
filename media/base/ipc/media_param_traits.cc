@@ -5,7 +5,7 @@
 #include "media/base/ipc/media_param_traits.h"
 
 #include "base/strings/stringprintf.h"
-#include "ipc/ipc_message_utils.h"
+#include "ipc/param_traits_utils.h"
 #include "media/base/audio_parameters.h"
 #include "media/base/audio_point.h"
 #include "media/base/encryption_pattern.h"
@@ -63,16 +63,22 @@ bool ParamTraits<AudioParameters>::Read(const base::Pickle* m,
                          frames_per_buffer);
   }
 
+  // Forbid bitstream formats if passthrough is disabled.
+#if !BUILDFLAG(ENABLE_PASSTHROUGH_AUDIO_CODECS)
+  if (r->IsBitstreamFormat() ||
+      (r->hardware_capabilities() &&
+       r->hardware_capabilities()->bitstream_formats != 0)) {
+    DLOG(ERROR) << "Failing AudioParameter serialization. Bitstream formats "
+                   "are disabled.";
+    return false;
+  }
+#endif
+
   r->set_effects(effects);
   r->set_mic_positions(mic_positions);
   r->set_latency_tag(latency_tag);
 
   return r->IsValid();
-}
-
-void ParamTraits<AudioParameters>::Log(const AudioParameters& p,
-                                       std::string* l) {
-  l->append(base::StringPrintf("<AudioParameters>"));
 }
 
 void ParamTraits<AudioParameters::HardwareCapabilities>::Write(
@@ -115,22 +121,6 @@ bool ParamTraits<AudioParameters::HardwareCapabilities>::Read(
   return true;
 }
 
-void ParamTraits<AudioParameters::HardwareCapabilities>::Log(
-    const param_type& p,
-    std::string* l) {
-  l->append(base::StringPrintf("<AudioParameters::HardwareCapabilities>"));
-}
-
-template <>
-struct ParamTraits<media::EncryptionPattern> {
-  typedef media::EncryptionPattern param_type;
-  static void Write(base::Pickle* m, const param_type& p);
-  static bool Read(const base::Pickle* m,
-                   base::PickleIterator* iter,
-                   param_type* r);
-  static void Log(const param_type& p, std::string* l);
-};
-
 void ParamTraits<media::EncryptionPattern>::Write(base::Pickle* m,
                                                   const param_type& p) {
   WriteParam(m, p.crypt_byte_block());
@@ -150,11 +140,6 @@ bool ParamTraits<media::EncryptionPattern>::Read(const base::Pickle* m,
   return true;
 }
 
-void ParamTraits<media::EncryptionPattern>::Log(const param_type& p,
-                                                std::string* l) {
-  l->append(base::StringPrintf("<EncryptionPattern>"));
-}
-
 }  // namespace IPC
 
 // Generate param traits write methods.
@@ -166,13 +151,6 @@ namespace IPC {
 
 // Generate param traits read methods.
 #include "ipc/param_traits_read_macros.h"
-namespace IPC {
-#undef MEDIA_BASE_IPC_MEDIA_PARAM_TRAITS_MACROS_H_
-#include "media/base/ipc/media_param_traits_macros.h"
-}  // namespace IPC
-
-// Generate param traits log methods.
-#include "ipc/param_traits_log_macros.h"
 namespace IPC {
 #undef MEDIA_BASE_IPC_MEDIA_PARAM_TRAITS_MACROS_H_
 #include "media/base/ipc/media_param_traits_macros.h"

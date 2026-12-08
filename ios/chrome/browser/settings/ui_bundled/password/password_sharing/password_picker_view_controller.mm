@@ -130,6 +130,22 @@ bool CompareCredentialsByType(const password_manager::CredentialUIEntry& lhs,
 - (UITableViewCell*)tableView:(UITableView*)tableView
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
   BOOL isPassword = _credentials[indexPath.row].passkey_credential_id.empty();
+
+  TableViewItem* item = [self.tableViewModel itemAtIndexPath:indexPath];
+  TableViewURLItem* URLItem =
+      base::apple::ObjCCastStrict<TableViewURLItem>(item);
+  if (!URLItem.faviconAttributes) {
+    __weak __typeof(self) weakSelf = self;
+    [self.imageDataSource
+        faviconForPageURL:URLItem.URL
+               completion:^(FaviconAttributes* attributes, BOOL cached) {
+                 [weakSelf didFetchFaviconAttributes:attributes
+                                              cached:cached
+                                                item:URLItem
+                                           indexPath:indexPath];
+               }];
+  }
+
   UITableViewCell* cell = [super tableView:tableView
                      cellForRowAtIndexPath:indexPath];
 
@@ -145,17 +161,6 @@ bool CompareCredentialsByType(const password_manager::CredentialUIEntry& lhs,
   if (!isPassword) {
     cell.contentView.alpha = kBackgroundDisabledAlpha;
   }
-
-  TableViewItem* item = [self.tableViewModel itemAtIndexPath:indexPath];
-  TableViewURLItem* URLItem =
-      base::apple::ObjCCastStrict<TableViewURLItem>(item);
-  TableViewURLCell* URLCell =
-      base::apple::ObjCCastStrict<TableViewURLCell>(cell);
-  [self.imageDataSource
-      faviconForPageURL:URLItem.URL
-             completion:^(FaviconAttributes* attributes) {
-               [URLCell.faviconView configureWithAttributes:attributes];
-             }];
 
   return cell;
 }
@@ -189,6 +194,30 @@ bool CompareCredentialsByType(const password_manager::CredentialUIEntry& lhs,
 }
 
 #pragma mark - Private
+
+// Called when a favicon is fetched.
+- (void)didFetchFaviconAttributes:(FaviconAttributes*)attributes
+                           cached:(bool)cached
+                             item:(TableViewURLItem*)item
+                        indexPath:(NSIndexPath*)indexPath {
+  item.faviconAttributes = attributes;
+  if (!cached && attributes.faviconImage) {
+    if (![self.tableViewModel hasItemAtIndexPath:indexPath] ||
+        [self.tableViewModel itemAtIndexPath:indexPath] != item) {
+      return;
+    }
+    LegacyTableViewCell* cell =
+        base::apple::ObjCCastStrict<LegacyTableViewCell>(
+            [self.tableView cellForRowAtIndexPath:indexPath]);
+    if (!cell) {
+      return;
+    }
+    // Even if Apple documentation hints toward reconfiguring the row instead
+    // of just updating the cell, it creates a visible jank. Use the item
+    // configuration method instead. See crbug.com/479692041 for more info.
+    [item configureCell:cell withStyler:self.styler];
+  }
+}
 
 - (void)cancelButtonTapped {
   [self.delegate passwordPickerWasDismissed:self];

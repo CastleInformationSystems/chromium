@@ -25,7 +25,7 @@
 class GURL;
 
 namespace viz {
-struct FrameTimingDetails;
+class FrameTimingDetails;
 class LocalSurfaceId;
 }
 
@@ -42,7 +42,6 @@ class LayerTreeSettings;
 class PaintWorkletLayerPainter;
 class ProxyMain;
 class RenderFrameMetadataObserver;
-class RenderingStatsInstrumentation;
 class ScopedCommitCompletionEvent;
 class SwapPromise;
 class TaskRunnerProvider;
@@ -58,7 +57,6 @@ class CC_EXPORT ProxyImpl : public LayerTreeHostImplClient,
             LayerTreeHost* layer_tree_host,
             int id,
             const LayerTreeSettings* settings,
-            RenderingStatsInstrumentation* rendering_stats_instrumentation,
             TaskRunnerProvider* task_runner_provider);
   ProxyImpl(const ProxyImpl&) = delete;
   ~ProxyImpl() override;
@@ -96,14 +94,13 @@ class CC_EXPORT ProxyImpl : public LayerTreeHostImplClient,
                                  std::unique_ptr<CommitState> commit_state,
                                  const ThreadUnsafeCommitState* unsafe_state,
                                  base::TimeTicks main_thread_start_time,
-                                 const viz::BeginFrameArgs& commit_args,
                                  bool scroll_and_viewport_changes_synced,
                                  CommitTimestamps* commit_timestamps,
                                  bool commit_timeout = false);
-  void QueueImageDecodeOnImpl(int request_id, std::unique_ptr<DrawImage> image);
+  void QueueImageDecodeOnImpl(int request_id,
+                              std::unique_ptr<DrawImage> image,
+                              bool speculative);
   void SetSourceURL(ukm::SourceId source_id, const GURL& url);
-  void SetUkmSmoothnessDestination(
-      base::WritableSharedMemoryMapping ukm_smoothness_data);
   void SetUkmDroppedFramesDestination(
       base::WritableSharedMemoryMapping ukm_dropped_frames_data);
   void SetRenderFrameObserver(
@@ -121,6 +118,10 @@ class CC_EXPORT ProxyImpl : public LayerTreeHostImplClient,
       const {
     return smoothness_priority_expiration_notifier_;
   }
+  void SetShouldThrottleFrameRate(bool flag);
+  void SetRequestHighFramerate(bool flag);
+
+  void NotifyNewLocalSurfaceIdExpectedWhilePaused();
 
  private:
   // LayerTreeHostImplClient implementation
@@ -138,6 +139,7 @@ class CC_EXPORT ProxyImpl : public LayerTreeHostImplClient,
   void SetNeedsPrepareTilesOnImplThread() override;
   void SetNeedsCommitOnImplThread(bool urgent) override;
   void SetVideoNeedsBeginFrames(bool needs_begin_frames) override;
+  void DidChangeBeginFrameSourcePaused(bool paused) override;
   void SetDeferBeginMainFrameFromImpl(bool defer_begin_main_frame) override;
   bool IsInsideDraw() override;
   void RenewTreePriority() override;
@@ -151,6 +153,7 @@ class CC_EXPORT ProxyImpl : public LayerTreeHostImplClient,
   void SetNeedsImplSideInvalidation(
       bool needs_first_draw_on_activation) override;
   void NotifyImageDecodeRequestFinished(int request_id,
+                                        bool speculative,
                                         bool decode_succeeded) override;
   void NotifyTransitionRequestFinished(
       uint32_t sequence_id,

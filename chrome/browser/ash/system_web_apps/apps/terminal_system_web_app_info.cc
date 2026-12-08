@@ -6,7 +6,9 @@
 
 #include <memory>
 
+#include "ash/constants/webui_url_constants.h"
 #include "base/strings/strcat.h"
+#include "chrome/browser/ash/browser_delegate/browser_delegate.h"
 #include "chrome/browser/ash/crostini/crostini_features.h"
 #include "chrome/browser/ash/crostini/crostini_pref_names.h"
 #include "chrome/browser/ash/guest_os/guest_os_terminal.h"
@@ -15,10 +17,8 @@
 #include "chrome/browser/ash/guest_os/public/guest_os_terminal_provider_registry.h"
 #include "chrome/browser/ash/system_web_apps/apps/system_web_app_install_utils.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
-#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/chrome_unscaled_resources.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/prefs/pref_service.h"
@@ -39,7 +39,7 @@ constexpr gfx::Size TERMINAL_SETTINGS_DEFAULT_SIZE(768, 512);
 TerminalSystemAppDelegate::TerminalSystemAppDelegate(Profile* profile)
     : ash::SystemWebAppDelegate(ash::SystemWebAppType::TERMINAL,
                                 "Terminal",
-                                GURL(chrome::kChromeUIUntrustedTerminalURL),
+                                GURL(ash::kChromeUIUntrustedTerminalURL),
                                 profile) {}
 
 std::unique_ptr<web_app::WebAppInstallInfo>
@@ -48,7 +48,7 @@ TerminalSystemAppDelegate::GetWebAppInfo() const {
   GURL start_url("chrome-untrusted://terminal/html/terminal.html");
   auto info =
       web_app::CreateSystemWebAppInstallInfoWithStartUrlAsIdentity(start_url);
-  info->scope = GURL(chrome::kChromeUIUntrustedTerminalURL);
+  info->scope = GURL(ash::kChromeUIUntrustedTerminalURL);
   info->title = l10n_util::GetStringUTF16(IDS_CROSTINI_TERMINAL_APP_NAME);
   web_app::CreateIconInfoForSystemWebApp(
       info->start_url(),
@@ -61,8 +61,9 @@ TerminalSystemAppDelegate::GetWebAppInfo() const {
   return info;
 }
 
-Browser* TerminalSystemAppDelegate::GetWindowForLaunch(Profile* profile,
-                                                       const GURL& url) const {
+ash::BrowserDelegate* TerminalSystemAppDelegate::GetWindowForLaunch(
+    Profile* profile,
+    const GURL& url) const {
   return nullptr;
 }
 
@@ -90,10 +91,11 @@ bool TerminalSystemAppDelegate::ShouldHaveTabStrip() const {
   return true;
 }
 
-gfx::Rect TerminalSystemAppDelegate::GetDefaultBounds(Browser* browser) const {
-  if (browser->is_type_app_popup()) {
+gfx::Rect TerminalSystemAppDelegate::GetDefaultBounds(
+    ash::BrowserDelegate* browser) const {
+  if (browser->GetType() == ash::BrowserType::kAppPopup) {
     gfx::Rect bounds =
-        display::Screen::GetScreen()->GetDisplayForNewWindows().work_area();
+        display::Screen::Get()->GetDisplayForNewWindows().work_area();
     bounds.ClampToCenteredSize(TERMINAL_SETTINGS_DEFAULT_SIZE);
     return bounds;
   }
@@ -129,7 +131,7 @@ bool TerminalSystemAppDelegate::ShouldShowTabContextMenuShortcut(
 }
 
 bool TerminalSystemAppDelegate::ShouldPinTab(GURL url) const {
-  return url == GURL(base::StrCat({chrome::kChromeUIUntrustedTerminalURL,
+  return url == GURL(base::StrCat({ash::kChromeUIUntrustedTerminalURL,
                                    guest_os::kTerminalHomePath}));
 }
 

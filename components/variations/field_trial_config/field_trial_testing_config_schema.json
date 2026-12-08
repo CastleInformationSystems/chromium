@@ -43,6 +43,15 @@
                 "optional": "True"
               },
               {
+                "field": "disable_benchmarking",
+                "type": "class",
+                "ctype": "std::optional<bool>",
+                "javatype": "Boolean",
+                "default": "std::nullopt",
+                "java_default": "null",
+                "optional": "True"
+              },
+              {
                 "field": "min_os_version",
                 "type": "string"
               },
@@ -71,18 +80,6 @@
               {
                 "field": "forcing_flag",
                 "type": "string"
-              },
-              {
-                "field": "override_ui_string",
-                "type": "array",
-                "contents": {
-                  "type_name": "OverrideUIString",
-                  "type": "struct",
-                  "fields": [
-                    {"field": "name_hash", "type": "int"},
-                    {"field": "value", "type": "string"}
-                  ]
-                }
               },
               {
                 "field": "hardware_classes",

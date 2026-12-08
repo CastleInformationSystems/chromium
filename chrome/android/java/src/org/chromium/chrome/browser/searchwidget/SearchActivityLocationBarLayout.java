@@ -5,26 +5,22 @@
 package org.chromium.chrome.browser.searchwidget;
 
 import android.content.Context;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.util.AttributeSet;
 import android.view.View;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.content.ContextCompat;
 
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.lens.LensEntryPoint;
 import org.chromium.chrome.browser.locale.LocaleManager;
+import org.chromium.chrome.browser.omnibox.LocationBarBackgroundDrawable;
 import org.chromium.chrome.browser.omnibox.LocationBarDataProvider;
 import org.chromium.chrome.browser.omnibox.LocationBarLayout;
-import org.chromium.chrome.browser.omnibox.UrlBar;
 import org.chromium.chrome.browser.omnibox.UrlBarCoordinator;
-import org.chromium.chrome.browser.omnibox.UrlBarCoordinator.SelectionState;
-import org.chromium.chrome.browser.omnibox.UrlBarData;
 import org.chromium.chrome.browser.omnibox.status.StatusCoordinator;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.omnibox.suggestions.AutocompleteCoordinator;
@@ -33,11 +29,11 @@ import org.chromium.chrome.browser.toolbar.top.ToolbarPhone;
 import org.chromium.chrome.browser.ui.searchactivityutils.SearchActivityExtras.IntentOrigin;
 import org.chromium.chrome.browser.ui.searchactivityutils.SearchActivityExtras.SearchType;
 import org.chromium.chrome.browser.ui.searchactivityutils.SearchActivityPreferencesManager;
-import org.chromium.components.browser_ui.styles.ChromeColors;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.widget.Toast;
 
 /** Implementation of the {@link LocationBarLayout} that is displayed for widget searches. */
+@NullMarked
 public class SearchActivityLocationBarLayout extends LocationBarLayout {
     private boolean mPendingSearchPromoDecision;
     private boolean mPendingBeginQuery;
@@ -45,30 +41,29 @@ public class SearchActivityLocationBarLayout extends LocationBarLayout {
     private boolean mIsIncognito;
 
     public SearchActivityLocationBarLayout(Context context, AttributeSet attrs) {
-        super(context, attrs, R.layout.location_bar_base);
+        super(context, attrs, R.layout.location_bar);
     }
 
     @Override
     public void initialize(
-            @NonNull AutocompleteCoordinator autocompleteCoordinator,
-            @NonNull UrlBarCoordinator urlCoordinator,
-            @NonNull StatusCoordinator statusCoordinator,
-            @NonNull LocationBarDataProvider locationBarDataProvider) {
+            AutocompleteCoordinator autocompleteCoordinator,
+            UrlBarCoordinator urlCoordinator,
+            StatusCoordinator statusCoordinator,
+            LocationBarDataProvider locationBarDataProvider,
+            WindowAndroid windowAndroid) {
         super.initialize(
                 autocompleteCoordinator,
                 urlCoordinator,
                 statusCoordinator,
-                locationBarDataProvider);
+                locationBarDataProvider,
+                windowAndroid);
         mIsIncognito = locationBarDataProvider.isIncognitoBranded();
         mPendingSearchPromoDecision = LocaleManager.getInstance().needToCheckForSearchEnginePromo();
         mAutocompleteCoordinator.setShouldPreventOmniboxAutocomplete(mPendingSearchPromoDecision);
-        findViewById(R.id.url_action_container).setVisibility(View.VISIBLE);
 
-        GradientDrawable backgroundDrawable =
-                ToolbarPhone.createModernLocationBarBackground(getContext());
-        backgroundDrawable.setTint(
-                ChromeColors.getSurfaceColor(
-                        getContext(), R.dimen.omnibox_suggestion_bg_elevation));
+        var backgroundDrawable = ToolbarPhone.createModernLocationBarBackground(getContext());
+        backgroundDrawable.setBackgroundColor(
+                ContextCompat.getColor(getContext(), R.color.search_suggestion_bg_color));
         backgroundDrawable.setCornerRadius(
                 getResources()
                         .getDimensionPixelSize(R.dimen.omnibox_suggestion_bg_round_corner_radius));
@@ -76,11 +71,12 @@ public class SearchActivityLocationBarLayout extends LocationBarLayout {
         // Replicate LocationBarBackground bounds from ToolbarPhone.
         int verticalInsets =
                 getResources().getDimensionPixelSize(R.dimen.location_bar_vertical_margin)
-                        - OmniboxResourceProvider.getToolbarOnFocusHeightIncrease(getContext()) / 2;
-        LayerDrawable layerDrawable = new LayerDrawable(new Drawable[] {backgroundDrawable});
-        layerDrawable.setLayerInset(0, 0, verticalInsets, 0, verticalInsets); // Adjust padding
+                        - OmniboxResourceProvider.getLocationBarBackgroundOnFocusHeightIncrease(
+                                        getContext())
+                                / 2;
+        backgroundDrawable.setInsets(0, verticalInsets, 0, verticalInsets);
 
-        setBackground(layerDrawable);
+        setBackground(backgroundDrawable);
 
         // Expand status view's left and right space, and expand the vertical padding of the
         // location bar to match the expanded interface on the regular omnibox.
@@ -97,7 +93,7 @@ public class SearchActivityLocationBarLayout extends LocationBarLayout {
     }
 
     /** Called when the SearchActivity has finished initialization. */
-    void onDeferredStartup(@SearchType int searchType, @NonNull WindowAndroid windowAndroid) {
+    void onDeferredStartup(@SearchType int searchType, WindowAndroid windowAndroid) {
         SearchActivityPreferencesManager.updateFeatureAvailability(getContext(), windowAndroid);
         assert !LocaleManager.getInstance().needToCheckForSearchEnginePromo();
         mPendingSearchPromoDecision = false;
@@ -117,15 +113,13 @@ public class SearchActivityLocationBarLayout extends LocationBarLayout {
      *
      * @param origin The SearchActivity requestor.
      * @param searchType The type of search to invoke.
-     * @param optionalText Prepopulate with a query, this may be null.
      * @param windowAndroid WindowAndroid context.
      */
     @VisibleForTesting
     public void beginQuery(
             @IntentOrigin int origin,
             @SearchType int searchType,
-            @Nullable String optionalText,
-            @NonNull WindowAndroid windowAndroid) {
+            @Nullable WindowAndroid windowAndroid) {
 
         // TODO(crbug.com/372036449): Move setting the hint text from the layout to using the URL
         // bar view binder and model properties.
@@ -142,14 +136,6 @@ public class SearchActivityLocationBarLayout extends LocationBarLayout {
             mUrlBar.setHint(R.string.omnibox_empty_hint);
         }
 
-        // Clear the text regardless of the promo decision.  This allows the user to enter text
-        // before native has been initialized and have it not be cleared one the delayed beginQuery
-        // logic is performed.
-        mUrlCoordinator.setUrlBarData(
-                UrlBarData.forNonUrlText(optionalText == null ? "" : optionalText),
-                UrlBar.ScrollType.NO_SCROLL,
-                SelectionState.SELECT_END);
-
         if (mPendingSearchPromoDecision || (searchType != SearchType.TEXT && !mNativeInitialized)) {
             mPendingBeginQuery = true;
             return;
@@ -159,11 +145,12 @@ public class SearchActivityLocationBarLayout extends LocationBarLayout {
     }
 
     private void beginQueryInternal(
-            @SearchType int searchType, @NonNull WindowAndroid windowAndroid) {
+            @SearchType int searchType, @Nullable WindowAndroid windowAndroid) {
         assert !mPendingSearchPromoDecision;
 
         // Update voice and lens eligibility in case anything changed in the process.
         if (mNativeInitialized) {
+            assert windowAndroid != null;
             SearchActivityPreferencesManager.updateFeatureAvailability(getContext(), windowAndroid);
         }
 
@@ -177,7 +164,7 @@ public class SearchActivityLocationBarLayout extends LocationBarLayout {
     }
 
     /** Begins a new Voice query. */
-    @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+    @VisibleForTesting
     void runVoiceSearch() {
         View micButton = findViewById(R.id.mic_button);
         if (!micButton.performClick()) {
@@ -216,10 +203,10 @@ public class SearchActivityLocationBarLayout extends LocationBarLayout {
     }
 
     @Override
-    public int getVoiceRecogintionSource() {
+    public int getVoiceRecognitionSource() {
         return mInteractionFromWidget
                 ? VoiceRecognitionHandler.VoiceInteractionSource.SEARCH_WIDGET
-                : super.getVoiceRecogintionSource();
+                : super.getVoiceRecognitionSource();
     }
 
     @Override
@@ -227,5 +214,10 @@ public class SearchActivityLocationBarLayout extends LocationBarLayout {
         return mInteractionFromWidget
                 ? LensEntryPoint.QUICK_ACTION_SEARCH_WIDGET
                 : super.getLensEntryPoint();
+    }
+
+    @Override
+    public LocationBarBackgroundDrawable getBackground() {
+        return (LocationBarBackgroundDrawable) super.getBackground();
     }
 }

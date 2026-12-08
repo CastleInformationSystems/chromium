@@ -5,14 +5,17 @@
 #include "chrome/browser/ui/views/location_bar/selected_keyword_view.h"
 
 #include "base/check.h"
+#include "build/branding_buildflags.h"
+#include "build/build_config.h"
 #include "chrome/browser/history_embeddings/history_embeddings_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/grit/generated_resources.h"
-#include "components/history_embeddings/history_embeddings_features.h"
+#include "components/history_embeddings/core/history_embeddings_features.h"
 #include "components/omnibox/browser/vector_icons.h"
+#include "components/omnibox/common/omnibox_features.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url_starter_pack_data.h"
 #include "components/strings/grit/components_strings.h"
@@ -33,27 +36,26 @@
 #include "ui/gfx/text_constants.h"
 #include "ui/gfx/vector_icon_types.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/property_effects.h"
 
 // static
 SelectedKeywordView::KeywordLabelNames
 SelectedKeywordView::GetKeywordLabelNames(const std::u16string& keyword,
                                           const TemplateURLService* service) {
   KeywordLabelNames names;
-  if (service) {
-    bool is_extension_keyword = false;
-    bool is_gemini_keyword = false;
-    names.short_name = service->GetKeywordShortName(
-        keyword, &is_extension_keyword, &is_gemini_keyword);
-    if (is_gemini_keyword) {
-      names.full_name = l10n_util::GetStringFUTF16(
-          IDS_OMNIBOX_SELECTED_KEYWORD_ASK_TEXT, names.short_name);
-    } else if (is_extension_keyword) {
-      names.full_name = names.short_name;
-    } else {
-      names.full_name = l10n_util::GetStringFUTF16(IDS_OMNIBOX_KEYWORD_TEXT_MD,
-                                                   names.short_name);
-    }
+  if (!service) {
+    return names;
   }
+
+  const TemplateURL* template_url = service->GetTemplateURLForKeyword(keyword);
+  if (template_url) {
+    names.short_name = template_url->AdjustedShortNameForLocaleDirection();
+    names.full_name = template_url->GetFullName();
+    return names;
+  }
+
+  names.full_name =
+      l10n_util::GetStringFUTF16(IDS_OMNIBOX_KEYWORD_TEXT_MD, names.short_name);
   return names;
 }
 
@@ -85,7 +87,7 @@ SelectedKeywordView::SelectedKeywordView(
 SelectedKeywordView::~SelectedKeywordView() = default;
 
 void SelectedKeywordView::SetCustomImage(const gfx::Image& image) {
-  const int icon_size = GetLayoutConstant(LOCATION_BAR_ICON_SIZE);
+  const int icon_size = GetLayoutConstant(LayoutConstant::kLocationBarIconSize);
   using_custom_image_ = !image.IsEmpty();
   if (using_custom_image_) {
     IconLabelBubbleView::SetImageModel(ui::ImageModel::FromImageSkia(
@@ -96,23 +98,39 @@ void SelectedKeywordView::SetCustomImage(const gfx::Image& image) {
     return;
   }
 
-  // Use the search icon for most keywords. Use special icons for '@gemini' and
-  // @history'.
+  // Use the search icon for most keywords.
+  auto* vector_icon = &vector_icons::kSearchIcon;
+
   const TemplateURL* template_url =
       TemplateURLServiceFactory::GetForProfile(profile_)
           ->GetTemplateURLForKeyword(keyword_);
-
-  auto* vector_icon = &vector_icons::kSearchIcon;
   if (template_url &&
-      template_url->starter_pack_id() == TemplateURLStarterPackData::kGemini) {
+      template_url->starter_pack_id() ==
+          template_url_starter_pack_data::StarterPackId::kGemini) {
     vector_icon = &omnibox::kSparkIcon;
+  } else if (template_url &&
+             template_url->starter_pack_id() ==
+                 template_url_starter_pack_data::StarterPackId::kAiMode) {
+    vector_icon = &omnibox::kSearchSparkIcon;
+  } else if (template_url &&  // JATTER(omnibox-ask): @jatter's own icon.
+             template_url->starter_pack_id() ==
+                 template_url_starter_pack_data::StarterPackId::kJatter) {
+    vector_icon = &omnibox::kJatterIcon;
   } else if (history_embeddings::IsHistoryEmbeddingsEnabledForProfile(
                  profile_) &&
              history_embeddings::GetFeatureParameters().omnibox_scoped &&
              template_url &&
              template_url->starter_pack_id() ==
-                 TemplateURLStarterPackData::kHistory) {
+                 template_url_starter_pack_data::StarterPackId::kHistory) {
     vector_icon = &omnibox::kSearchSparkIcon;
+  } else if (template_url &&
+             template_url->policy_origin() ==
+                 TemplateURLData::PolicyOrigin::kSearchAggregator) {
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+    vector_icon = base::FeatureList::IsEnabled(omnibox::kUseAgentspace25Logo)
+                      ? &vector_icons::kGoogleAgentspaceMonochromeLogo25Icon
+                      : &vector_icons::kGoogleAgentspaceMonochromeLogoIcon;
+#endif
   }
 
   IconLabelBubbleView::SetImageModel(ui::ImageModel::FromVectorIcon(
@@ -150,7 +168,7 @@ void SelectedKeywordView::SetKeyword(const std::u16string& keyword) {
     return;
   }
   keyword_ = keyword;
-  OnPropertyChanged(&keyword_, views::kPropertyEffectsNone);
+  OnPropertyChanged(&keyword_, views::PropertyEffects::kNone);
 
   const auto* template_url_service =
       TemplateURLServiceFactory::GetForProfile(profile_);

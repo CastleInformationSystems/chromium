@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/ash/login/login_display_host_common.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -12,15 +13,17 @@
 #include <vector>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "ash/public/cpp/login_accelerators.h"
 #include "ash/public/cpp/wallpaper/wallpaper_controller.h"
 #include "base/check_deref.h"
-#include "base/containers/contains.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/notreached.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/types/pass_key.h"
+#include "base/values.h"
 #include "chrome/browser/ash/accessibility/accessibility_manager.h"
 #include "chrome/browser/ash/app_mode/kiosk_app_types.h"
 #include "chrome/browser/ash/app_mode/kiosk_controller.h"
@@ -38,6 +41,7 @@
 #include "chrome/browser/ash/login/screens/app_launch_splash_screen.h"
 #include "chrome/browser/ash/login/screens/encryption_migration_screen.h"
 #include "chrome/browser/ash/login/screens/gaia_screen.h"
+#include "chrome/browser/ash/login/screens/osauth/password_selection_screen.h"
 #include "chrome/browser/ash/login/screens/osauth/recovery_eligibility_screen.h"
 #include "chrome/browser/ash/login/screens/pin_setup_screen.h"
 #include "chrome/browser/ash/login/screens/reset_screen.h"
@@ -51,21 +55,19 @@
 #include "chrome/browser/ash/profiles/signin_profile_handler.h"
 #include "chrome/browser/ash/system/device_disabling_manager.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/browser_process_platform_part.h"
-#include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/chrome_device_id_helper.h"
 #include "chrome/browser/ui/ash/login/login_feedback.h"
 #include "chrome/browser/ui/ash/login/signin_ui.h"
 #include "chrome/browser/ui/ash/system/system_tray_client_impl.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/webui/ash/diagnostics_dialog/diagnostics_dialog.h"
 #include "chrome/browser/ui/webui/ash/login/family_link_notice_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/gaia_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/locale_switch_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/management_transition_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/offline_login_screen_handler.h"
+#include "chrome/browser/ui/webui/ash/login/password_selection_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/reset_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/saml_confirm_password_handler.h"
 #include "chrome/browser/ui/webui/ash/login/signin_fatal_error_screen_handler.h"
@@ -80,6 +82,7 @@
 #include "chromeos/ash/components/language_preferences/language_preferences.h"
 #include "chromeos/ash/components/login/auth/auth_performer.h"
 #include "chromeos/ash/components/osauth/public/auth_session_storage.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/strings/grit/components_strings.h"
 #include "extensions/common/features/feature_session_type.h"
@@ -102,12 +105,14 @@ void PushFrontImIfNotExists(const std::string& input_method_id,
     return;
   }
 
-  if (!base::Contains(*input_method_ids, input_method_id)) {
+  if (!std::ranges::contains(*input_method_ids, input_method_id)) {
     input_method_ids->insert(input_method_ids->begin(), input_method_id);
   }
 }
 
-void SetGaiaInputMethods(const AccountId& account_id) {
+void SetGaiaInputMethods(const PrefService& local_state,
+                         const std::string& application_locale,
+                         const AccountId& account_id) {
   input_method::InputMethodManager* imm =
       input_method::InputMethodManager::Get();
 
@@ -124,8 +129,7 @@ void SetGaiaInputMethods(const AccountId& account_id) {
     lock_screen_utils::EnforceDevicePolicyInputMethods(std::string());
     std::vector<std::string> input_method_ids;
     if (gaia_ime_state->GetAllowedInputMethodIds().empty()) {
-      input_method_ids =
-          imm->GetInputMethodUtil()->GetHardwareLoginInputMethodIds();
+      input_method_ids = imm->GetInputMethodUtil()->GetHardwareInputMethodIds();
     } else {
       input_method_ids = gaia_ime_state->GetAllowedInputMethodIds();
     }
@@ -133,14 +137,13 @@ void SetGaiaInputMethods(const AccountId& account_id) {
         lock_screen_utils::GetUserLastInputMethodId(
             user_manager::UserManager::Get()->GetOwnerAccountId());
     const std::string system_input_method_id =
-        g_browser_process->local_state()->GetString(
-            language_prefs::kPreferredKeyboardLayout);
+        local_state.GetString(language_prefs::kPreferredKeyboardLayout);
 
     PushFrontImIfNotExists(owner_input_method_id, &input_method_ids);
     PushFrontImIfNotExists(system_input_method_id, &input_method_ids);
 
-    gaia_ime_state->EnableLoginLayouts(
-        g_browser_process->GetApplicationLocale(), input_method_ids);
+    gaia_ime_state->EnableOobeInputMethods(application_locale,
+                                           input_method_ids);
 
     if (!system_input_method_id.empty()) {
       gaia_ime_state->ChangeInputMethod(system_input_method_id,
@@ -225,23 +228,44 @@ CreateSecondDeviceAuthBroker() {
 }  // namespace
 
 LoginDisplayHostCommon::LoginDisplayHostCommon(
+    PrefService* local_state,
+    ApplicationLocaleStorage* application_locale_storage,
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
     bool update_geolocation_usage_allowed)
-    : keep_alive_(KeepAliveOrigin::LOGIN_DISPLAY_HOST_WEBUI,
+    : local_state_(CHECK_DEREF(local_state)),
+      application_locale_storage_(CHECK_DEREF(application_locale_storage)),
+      browser_policy_connector_ash_(CHECK_DEREF(browser_policy_connector_ash)),
+      keep_alive_(KeepAliveOrigin::LOGIN_DISPLAY_HOST_WEBUI,
                   KeepAliveRestartOption::DISABLED),
+      kiosk_app_menu_controller_(local_state),
       login_ui_pref_controller_(std::make_unique<LoginUIPrefController>(
+          local_state,
           update_geolocation_usage_allowed)),
       wizard_context_(std::make_unique<WizardContext>()),
-      oobe_metrics_helper_(std::make_unique<OobeMetricsHelper>()) {
+      // TODO(crbug.com/446058312): OobeMetricsHelper ctor should take a
+      // `PrefService` pointer as parameter (g_browser_process->local_state()).
+      // However, given the lifecycle of LoginDisplayHostCommon (that schedules
+      // its deletion or self-deletes it), it is not trivial to ensure that
+      // this PrefService reference won't become dangling.
+      // Pass a getter callback for safity until the ownership described is
+      // reworked.
+      oobe_metrics_helper_(std::make_unique<OobeMetricsHelper>(
+          base::PassKey<LoginDisplayHostCommon>(),
+          base::BindRepeating(
+              []() { return g_browser_process->local_state(); }),
+          base::BindRepeating(
+              []() { return g_browser_process->metrics_service(); }))) {
   if (features::IsOobeCrosEventsEnabled()) {
-    oobe_cros_events_metrics_ =
-        std::make_unique<OobeCrosEventsMetrics>(oobe_metrics_helper_.get());
+    oobe_cros_events_metrics_ = std::make_unique<OobeCrosEventsMetrics>(
+        &local_state_.get(), oobe_metrics_helper_.get());
   }
+
+  browser_controller_observation_.Observe(BrowserController::GetInstance());
+
   // Close the login screen on app termination (for the case where shutdown
   // occurs before login completes).
-  app_terminating_subscription_ =
-      browser_shutdown::AddAppTerminatingCallback(base::BindOnce(
-          &LoginDisplayHostCommon::OnAppTerminating, base::Unretained(this)));
-  BrowserList::AddObserver(this);
+  session_termination_observation_.Observe(
+      ash::SessionTerminationManager::Get());
 }
 
 LoginDisplayHostCommon::~LoginDisplayHostCommon() = default;
@@ -296,9 +320,7 @@ void LoginDisplayHostCommon::StartSignInScreen() {
   }
 
   // Initiate device policy fetching.
-  policy::BrowserPolicyConnectorAsh* connector =
-      g_browser_process->platform_part()->browser_policy_connector_ash();
-  connector->ScheduleServiceInitialization(
+  browser_policy_connector_ash_->ScheduleServiceInitialization(
       kPolicyServiceInitializationDelayMilliseconds);
 
   // Run UI-specific logic.
@@ -447,6 +469,14 @@ void LoginDisplayHostCommon::CancelPasswordChangedFlow() {
 }
 
 bool LoginDisplayHostCommon::HandleAccelerator(LoginAcceleratorAction action) {
+  if (KioskController::Get().IsSessionStarting()) {
+    KioskController::Get().HandleAccelerator(action);
+    // Mark all accelerators as handled during kiosk launch so they are not
+    // forwarded to the next accelerator target, meaning all accelerators are
+    // suppressed during the kiosk launch.
+    return true;
+  }
+
   if (action == LoginAcceleratorAction::kShowFeedback) {
     login_feedback_ = std::make_unique<LoginFeedback>(
         ProfileHelper::Get()->GetSigninProfile());
@@ -461,10 +491,6 @@ bool LoginDisplayHostCommon::HandleAccelerator(LoginAcceleratorAction action) {
       return false;
     }
     DiagnosticsDialog::ShowDialog();
-    return true;
-  }
-
-  if (KioskController::Get().HandleAccelerator(action)) {
     return true;
   }
 
@@ -519,8 +545,8 @@ void LoginDisplayHostCommon::OnPowerwashAllowedCallback(
   }
   if (tpm_firmware_update_mode.has_value()) {
     // Force the TPM firmware update option to be enabled.
-    g_browser_process->local_state()->SetInteger(
-        ::prefs::kFactoryResetTPMFirmwareUpdateMode,
+    local_state_->SetInteger(
+        ash::prefs::kFactoryResetTPMFirmwareUpdateMode,
         static_cast<int>(tpm_firmware_update_mode.value()));
   }
   StartWizard(ResetView::kScreenId);
@@ -528,7 +554,7 @@ void LoginDisplayHostCommon::OnPowerwashAllowedCallback(
 
 void LoginDisplayHostCommon::StartUserOnboarding() {
   oobe_metrics_helper_->RecordOnboardingStart(
-      g_browser_process->local_state()->GetTime(prefs::kOobeStartTime));
+      local_state_->GetTime(prefs::kOobeStartTime));
   StartWizard(LocaleSwitchView::kScreenId);
 }
 
@@ -563,6 +589,10 @@ void LoginDisplayHostCommon::ShowNewTermsForFlexUsers() {
 
   wizard_context_->is_cloud_ready_update_flow = true;
   StartWizard(TermsOfServiceScreenView::kScreenId);
+}
+
+void LoginDisplayHostCommon::ShowPasswordSelectionScreen() {
+  StartWizard(PasswordSelectionScreenView::kScreenId);
 }
 
 void LoginDisplayHostCommon::SetAuthSessionForOnboarding(
@@ -647,6 +677,12 @@ void LoginDisplayHostCommon::ShowSigninError(SigninError error,
   StartWizard(SignInFatalErrorView::kScreenId);
 }
 
+void LoginDisplayHostCommon::ShowOobeNotCompletedError() {
+  GetWizardController()->GetScreen<SignInFatalErrorScreen>()->SetErrorState(
+      SignInFatalErrorScreen::Error::kOobeCompletionSkipped, base::DictValue());
+  StartWizard(SignInFatalErrorView::kScreenId);
+}
+
 void LoginDisplayHostCommon::SAMLConfirmPassword(
     ::login::StringList scraped_passwords,
     std::unique_ptr<UserContext> user_context) {
@@ -657,21 +693,28 @@ void LoginDisplayHostCommon::SAMLConfirmPassword(
   StartWizard(SamlConfirmPasswordView::kScreenId);
 }
 
+void LoginDisplayHostCommon::ShowSamlConfirmPassword(
+    std::unique_ptr<UserContext> user_context) {
+  CHECK(features::IsManagedLocalPinAndPasswordEnabled());
+  wizard_context_->user_context = std::move(user_context);
+  StartWizard(SamlConfirmPasswordView::kScreenId);
+}
+
 WizardContext* LoginDisplayHostCommon::GetWizardContextForTesting() {
   return GetWizardContext();
 }
 
-void LoginDisplayHostCommon::OnBrowserAdded(Browser* browser) {
-  VLOG(4) << "OnBrowserAdded " << session_starting_;
+void LoginDisplayHostCommon::OnBrowserCreated(BrowserDelegate* browser) {
+  VLOG(4) << "OnBrowserCreated " << session_starting_;
   // Browsers created before session start (windows opened by extensions, for
   // example) are ignored.
   if (session_starting_) {
-    // OnBrowserAdded is called when the browser is created, but not shown yet.
-    // Lock window has to be closed at this point so that a browser window
+    // OnBrowserCreated is called when the browser is created, but not shown
+    // yet. Lock window has to be closed at this point so that a browser window
     // exists and the window can acquire input focus.
     OnBrowserCreated();
-    app_terminating_subscription_ = {};
-    BrowserList::RemoveObserver(this);
+    session_termination_observation_.Reset();
+    browser_controller_observation_.Reset();
   }
 }
 
@@ -709,7 +752,8 @@ void LoginDisplayHostCommon::ShowGaiaDialogCommon(
   if (GetExistingUserController()->IsSigninInProgress()) {
     return;
   }
-  SetGaiaInputMethods(prefilled_account);
+  SetGaiaInputMethods(local_state_.get(), application_locale_storage_->Get(),
+                      prefilled_account);
 
   if (!prefilled_account.is_valid()) {
     StartWizard(UserCreationView::kScreenId);
@@ -739,7 +783,7 @@ LoginDisplayHostCommon::GetQuickStartBootstrapController() {
 
     bootstrap_controller_ =
         std::make_unique<ash::quick_start::TargetDeviceBootstrapController>(
-            CreateSecondDeviceAuthBroker(),
+            &local_state_.get(), CreateSecondDeviceAuthBroker(),
             std::make_unique<AccessibilityManagerWrapper>(), service);
   }
   return bootstrap_controller_->GetAsWeakPtrForClient();
@@ -757,8 +801,8 @@ void LoginDisplayHostCommon::Cleanup() {
   }
 
   SigninProfileHandler::Get()->ClearSigninProfile(base::DoNothing());
-  app_terminating_subscription_ = {};
-  BrowserList::RemoveObserver(this);
+  session_termination_observation_.Reset();
+  browser_controller_observation_.Reset();
   login_ui_pref_controller_.reset();
 
   // Cancel kiosk session start since kiosk holds a pointer to `this` during

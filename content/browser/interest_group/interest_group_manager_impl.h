@@ -20,13 +20,12 @@
 #include "base/functional/callback_forward.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/observer_list.h"
-#include "base/threading/sequence_bound.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/types/expected.h"
 #include "content/browser/interest_group/auction_process_manager.h"
-#include "content/browser/interest_group/bidding_and_auction_serializer.h"
 #include "content/browser/interest_group/bidding_and_auction_server_key_fetcher.h"
+#include "content/browser/interest_group/data_decoder_manager.h"
 #include "content/browser/interest_group/for_debugging_only_report_util.h"
 #include "content/browser/interest_group/interest_group_caching_storage.h"
 #include "content/browser/interest_group/interest_group_k_anonymity_manager.h"
@@ -59,7 +58,9 @@ class FilePath;
 namespace content {
 
 class AdAuctionPageData;
+class BrowserContext;
 class InterestGroupStorage;
+class NavigationOrDocumentHandle;
 class TrustedSignalsCacheImpl;
 struct DebugReportLockoutAndCooldowns;
 
@@ -137,13 +138,16 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
   // InterestGroupManager overrides:
   void GetAllInterestGroupJoiningOrigins(
       base::OnceCallback<void(std::vector<url::Origin>)> callback) override;
-
   void GetAllInterestGroupDataKeys(
       base::OnceCallback<void(std::vector<InterestGroupDataKey>)> callback)
       override;
-
   void RemoveInterestGroupsByDataKey(InterestGroupDataKey data_key,
                                      base::OnceClosure callback) override;
+  void AddTrustedServerKeysDebugOverride(
+      TrustedServerAPIType api,
+      const url::Origin& coordinator,
+      std::string serialized_keys,
+      base::OnceCallback<void(std::optional<std::string>)> callback) override;
 
   /******** Proxy function calls to InterestGroupsStorage **********/
 
@@ -214,18 +218,10 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
       const url::Origin& owner,
       std::set<std::string> interest_groups_to_keep,
       url::Origin main_frame_origin);
-  // Loads all interest groups owned by `owner`, then updates their
+  // Loads all interest groups owned by `owners`, then updates their
   // definitions by fetching their `updateURL`. Interest group updates
   // that fail to load or validate are skipped, but other updates will
   // proceed.
-  void UpdateInterestGroupsOfOwner(
-      const url::Origin& owner,
-      network::mojom::ClientSecurityStatePtr client_security_state,
-      std::optional<std::string> user_agent_override,
-      AreReportingOriginsAttestedCallback callback);
-  // Like UpdateInterestGroupsOfOwner(), but handles multiple interest group
-  // owners.
-  //
   // The list is shuffled in-place to ensure fairness.
   void UpdateInterestGroupsOfOwners(
       std::vector<url::Origin> owners,
@@ -279,6 +275,30 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
   void RecordDebugReportCooldown(const url::Origin& origin,
                                  base::Time cooldown_start,
                                  DebugReportCooldownType cooldown_type);
+
+  // Records a view or a click event. Aggregate time bucketed view and click
+  // information is provided to bidder's browsing signals in generateBid().
+  //
+  // `navigation_or_document_handle` may be null -- in that case, the top-frame
+  // origin for the IsInterestGroupAPIAllowed() check is an opaque origin.
+  void RecordViewClick(
+      BrowserContext& browser_context,
+      const NavigationOrDocumentHandle* navigation_or_document_handle,
+      const std::optional<url::Origin>& maybe_top_frame_origin,
+      network::AdAuctionEventRecord event_record);
+
+  // Test-only variant; this lacks permission & attestation checks (so tests
+  // don't need to set up things they need to operate).
+  void RecordViewClickForTesting(network::AdAuctionEventRecord event_record);
+
+  // Invokes `callback` with whether the database has a record of view/click
+  // events for given combination of provider & eligible origins.
+  //
+  // nullopt will be passed in case of some sort of database error.
+  void CheckViewClickInfoInDbForTesting(
+      url::Origin provider_origin,
+      url::Origin eligible_origin,
+      base::OnceCallback<void(std::optional<bool>)> callback);
 
   // Reports the ad keys to the k-anonymity service. Should be called when
   // FLEDGE selects an ad.
@@ -335,6 +355,7 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
   // empty then apply to all storage keys.
   void DeleteInterestGroupData(
       StoragePartition::StorageKeyMatcherFunction storage_key_matcher,
+      bool user_initiated_deletion,
       base::OnceClosure completion_callback);
 
   // Completely delete all interest group data, including k-anonymity data that
@@ -344,11 +365,6 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
   // Get the last maintenance time from the underlying InterestGroupStorage.
   void GetLastMaintenanceTimeForTesting(
       base::RepeatingCallback<void(base::Time)> callback) const;
-
-  // Returns a user agent override string for the given frame tree node,
-  // if one is available and the feature is enabled.
-  std::optional<std::string> MaybeGetUserAgentOverride(
-      const FrameTreeNodeId& frame_tree_node_id);
 
   // Enqueues reports for the specified URLs. Virtual for testing.
   virtual void EnqueueReports(
@@ -402,6 +418,8 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
   AuctionProcessManager& auction_process_manager() {
     return *auction_process_manager_;
   }
+
+  DataDecoderManager& data_decoder_manager() { return data_decoder_manager_; }
 
   void AddInterestGroupObserver(InterestGroupObserver* observer) {
     observers_.AddObserver(observer);
@@ -484,11 +502,17 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
   void UpdateKAnonymity(const blink::InterestGroupKey& interest_group_key,
                         const std::vector<std::string>& positive_hashed_keys,
                         const base::Time update_time,
-                        bool initial_update);
+                        bool replace_existing_values);
 
-  // Gets lockout and cooldown for sending forDebuggingOnly reports.
+  // Gets lockout and cooldowns of `origins` for sending forDebuggingOnly
+  // reports.
   void GetDebugReportLockoutAndCooldowns(
       base::flat_set<url::Origin> origins,
+      base::OnceCallback<void(std::optional<DebugReportLockoutAndCooldowns>)>
+          callback);
+
+  // Gets lockout and all cooldowns for sending forDebuggingOnly reports.
+  void GetDebugReportLockoutAndAllCooldowns(
       base::OnceCallback<void(std::optional<DebugReportLockoutAndCooldowns>)>
           callback);
 
@@ -499,17 +523,11 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
   // Updates the last time that the key was reported to the k-anonymity server.
   void UpdateLastKAnonymityReported(const std::string& hashed_key);
 
-  void GetInterestGroupAdAuctionData(
-      url::Origin top_level_origin,
-      base::Uuid generation_id,
-      base::Time timestamp,
-      blink::mojom::AuctionDataConfigPtr config,
-      base::OnceCallback<void(BiddingAndAuctionData)> callback);
-
   // Get the public key to use for the auction data. The `callback` may be
   // called synchronously if the key is already available or the coordinator is
   // not recognized.
-  void GetBiddingAndAuctionServerKey(
+  void GetTrustedServerKey(
+      TrustedServerAPIType api,
       const url::Origin& seller,
       const std::optional<url::Origin>& coordinator,
       base::OnceCallback<void(
@@ -547,6 +565,10 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
     return trusted_signals_cache_.get();
   }
 
+  InterestGroupCachingStorage* GetCachingStorageForTesting() {
+    return &caching_storage_;
+  }
+
  private:
   friend class InterestGroupManagerImplTestPeer;
 
@@ -582,15 +604,6 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
     const char* name;
     int request_url_size_bytes;
     FrameTreeNodeId frame_tree_node_id;
-  };
-
-  struct AdAuctionDataLoaderState {
-    AdAuctionDataLoaderState();
-    ~AdAuctionDataLoaderState();
-    AdAuctionDataLoaderState(AdAuctionDataLoaderState&& state);
-    BiddingAndAuctionSerializer serializer;
-    base::OnceCallback<void(BiddingAndAuctionData)> callback;
-    base::TimeTicks start_time;
   };
 
   // Callbacks for CheckPermissionsAndJoinInterestGroup(),
@@ -680,39 +693,6 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
   // Clears `report_requests_`.  Does not abort currently pending requests.
   void TimeoutReports();
 
-  // Shuffles the owners then calls `LoadNextInterestGroupAdAuctionData()`.
-  // We need the shuffle so that interest group owners are not included in the
-  // auction data in the same order every time. Our serialization only solves
-  // an approximation of the "knapsack" problem, so the amount of interest
-  // groups we can fit for each owner may depend on the order in which
-  // they are processed. Shuffling helps guarantee fairness.
-  void ShuffleOwnersThenLoadInterestGroupAdAuctionData(
-      AdAuctionDataLoaderState state,
-      std::vector<url::Origin> owners);
-
-  // Loads the next owner's interest group data. If there are no more owners
-  // whose interest groups need to be loaded, calls OnAdAuctionDataLoadComplete.
-  void LoadNextInterestGroupAdAuctionData(AdAuctionDataLoaderState state,
-                                          std::vector<url::Origin> owners);
-
-  // Serializes the loaded auction data and then calls
-  // LoadNextInterestGroupAdAuctionData to continue loading.
-  void OnLoadedNextInterestGroupAdAuctionData(
-      AdAuctionDataLoaderState state,
-      std::vector<url::Origin> owners,
-      url::Origin owner,
-      scoped_refptr<StorageInterestGroups> groups);
-
-  // Invoked when loading interest groups is completed. Load debug report
-  // lockout information if sampling debug report is enabled, otherwise invoke
-  // `OnAdAuctionDataLoadComplete()` directly.
-  void OnInterestGroupAdAuctionDataLoadComplete(AdAuctionDataLoaderState state);
-
-  // Constructs the AuctionAdata when the load is complete and calls the
-  // provided callback.
-  void OnAdAuctionDataLoadComplete(AdAuctionDataLoaderState state,
-                                   std::optional<DebugReportLockout> lockout);
-
   // Helper to that returns bound NotifyInterestGroupAccessed() callbacks to
   // allow notifications to be sent after a database update.
   base::OnceClosure CreateNotifyInterestGroupAccessedCallback(
@@ -724,6 +704,9 @@ class CONTENT_EXPORT InterestGroupManagerImpl : public InterestGroupManager {
   // InterestGroupStorage. Returns cached values for GetInterestGroupsForOwner
   // when available.
   InterestGroupCachingStorage caching_storage_;
+
+  // This must be above the `trusted_signals_cache_`, which depends on it.
+  DataDecoderManager data_decoder_manager_;
 
   // Cache for trusted browser signals version 2. Only populated if
   // kFledgeTrustedSignalsKVv2Support and kFledgeUseKvv2SignalsCache features

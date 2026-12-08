@@ -2,16 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "components/omnibox/browser/featured_search_provider.h"
 
 #include <stddef.h>
 
-#include <array>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <utility>
@@ -22,7 +17,9 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
-#include "components/history_embeddings/history_embeddings_features.h"
+#include "base/test/task_environment.h"
+#include "components/history_embeddings/core/history_embeddings_features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/autocomplete_match_type.h"
@@ -30,6 +27,7 @@
 #include "components/omnibox/browser/fake_autocomplete_provider_client.h"
 #include "components/omnibox/browser/omnibox_prefs.h"
 #include "components/omnibox/browser/test_scheme_classifier.h"
+#include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/testing_pref_service.h"
@@ -51,12 +49,20 @@ constexpr char16_t kTabsKeyword[] = u"@tabs";
 constexpr char16_t kGeminiKeyword[] = u"@gemini";
 
 const std::string kBookmarksUrl =
-    TemplateURLStarterPackData::bookmarks.destination_url;
+    template_url_starter_pack_data::bookmarks.destination_url;
 const std::string kHistoryUrl =
-    TemplateURLStarterPackData::history.destination_url;
-const std::string kTabsUrl = TemplateURLStarterPackData::tabs.destination_url;
+    template_url_starter_pack_data::history.destination_url;
+const std::string kTabsUrl =
+    template_url_starter_pack_data::tabs.destination_url;
 const std::string kGeminiUrl =
-    TemplateURLStarterPackData::Gemini.destination_url;
+    template_url_starter_pack_data::gemini.destination_url;
+const std::string kPageUrl =
+    template_url_starter_pack_data::page.destination_url;
+const std::string kAiModeUrl =
+    template_url_starter_pack_data::ai_mode.destination_url;
+// JATTER(omnibox-ask)
+const std::string kJatterUrl =
+    template_url_starter_pack_data::jatter.destination_url;
 
 struct TestData {
   const std::u16string input;
@@ -91,8 +97,21 @@ class FeaturedSearchProviderTest : public testing::Test {
   ~FeaturedSearchProviderTest() override = default;
 
   void SetUp() override {
+    // JATTER(omnibox-ask): these cases test upstream's "@" list, without
+    // @jatter (see jatter_provider_unittest.cc). Tests can still turn it on.
+    jatter_feature_list_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
+    toolbelt_scoped_config_.Get().enabled = true;
     client_ = std::make_unique<FakeAutocompleteProviderClient>();
-    provider_ = new FeaturedSearchProvider(client_.get());
+
+    MockAimEligibilityService* mock_aim_eligibility_service =
+        static_cast<MockAimEligibilityService*>(
+            client_->GetAimEligibilityService());
+    EXPECT_CALL(*mock_aim_eligibility_service, IsAimEligible())
+        .WillRepeatedly(testing::Return(true));
+    EXPECT_CALL(*mock_aim_eligibility_service, IsAimLocallyEligible())
+        .WillRepeatedly(testing::Return(true));
+    provider_ =
+        new FeaturedSearchProvider(client_.get(), /*show_iph_matches=*/true);
     omnibox::RegisterProfilePrefs(
         static_cast<sync_preferences::TestingPrefServiceSyncable*>(
             client_->GetPrefs())
@@ -110,11 +129,15 @@ class FeaturedSearchProviderTest : public testing::Test {
       input.set_allow_exact_keyword_match(false);
       provider_->Start(input, false);
       EXPECT_TRUE(provider_->done());
-      matches = provider_->matches();
-      ASSERT_EQ(cases[i].output.size(), matches.size());
-      for (size_t j = 0; j < cases[i].output.size(); ++j) {
-        EXPECT_EQ(GURL(cases[i].output[j]), matches[j].destination_url);
-      }
+
+      std::vector<GURL> actual_urls;
+      std::ranges::transform(
+          provider_->matches(), std::back_inserter(actual_urls),
+          [](const auto& match) { return match.destination_url; });
+      std::vector<GURL> expected_urls;
+      std::ranges::transform(cases[i].output, std::back_inserter(expected_urls),
+                             [](const std::string& url) { return GURL(url); });
+      EXPECT_THAT(actual_urls, testing::ElementsAreArray(expected_urls));
     }
   }
 
@@ -151,7 +174,7 @@ class FeaturedSearchProviderTest : public testing::Test {
   // Populate the TemplateURLService with starter pack entries.
   void AddStarterPackEntriesToTemplateUrlService() {
     std::vector<std::unique_ptr<TemplateURLData>> turls =
-        TemplateURLStarterPackData::GetStarterPackEngines();
+        template_url_starter_pack_data::GetStarterPackEngines();
     for (auto& turl : turls) {
       client_->GetTemplateURLService()->Add(
           std::make_unique<TemplateURL>(std::move(*turl)));
@@ -162,20 +185,28 @@ class FeaturedSearchProviderTest : public testing::Test {
   void AddFeaturedEnterpriseSearchEngine(
       const std::u16string& keyword,
       const std::string& url,
-      const TemplateURLData::PolicyOrigin& policy_origin) {
+      const TemplateURLData::PolicyOrigin& policy_origin,
+      const TemplateURLData::ActiveStatus& is_active =
+          TemplateURLData::ActiveStatus::kTrue) {
     TemplateURLData template_url_data;
     template_url_data.SetKeyword(keyword);
     template_url_data.SetShortName(keyword + u" Name");
     template_url_data.SetURL(url);
     template_url_data.policy_origin = policy_origin;
-    template_url_data.enforced_by_policy = false;
+    template_url_data.enforced_by_policy = true;
     template_url_data.featured_by_policy = true;
     template_url_data.safe_for_autoreplace = false;
+    template_url_data.is_active = is_active;
 
     client_->GetTemplateURLService()->Add(
         std::make_unique<TemplateURL>(template_url_data));
   }
 
+  base::test::TaskEnvironment task_environment_;
+  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
+  omnibox_feature_configs::ScopedConfigForTesting<
+      omnibox_feature_configs::Toolbelt>
+      toolbelt_scoped_config_;
   std::unique_ptr<MockAutocompleteProviderClient> client_;
   scoped_refptr<FeaturedSearchProvider> provider_;
 };
@@ -215,7 +246,8 @@ TEST_F(FeaturedSearchProviderTest, DoesNotSupportMatchesOnFocus) {
 
 TEST_F(FeaturedSearchProviderTest, StarterPack) {
   base::test::ScopedFeatureList features;
-  features.InitAndDisableFeature(omnibox::kStarterPackExpansion);
+  features.InitWithFeatures({omnibox::kAiModeStartPack},
+                            {omnibox::kStarterPackExpansion});
 
   AddStarterPackEntriesToTemplateUrlService();
 
@@ -235,7 +267,7 @@ TEST_F(FeaturedSearchProviderTest, StarterPack) {
       {u"@gemini", {}},
 
       // Typing '@' should give all the starter pack suggestions.
-      {u"@", {kBookmarksUrl, kHistoryUrl, kTabsUrl}},
+      {u"@", {kAiModeUrl, kBookmarksUrl, kHistoryUrl, kTabsUrl}},
 
       // Typing a portion of "@bookmarks" should give the bookmarks suggestion.
       {std::u16string(kBookmarksKeyword, 0, 3), {kBookmarksUrl}},
@@ -255,7 +287,8 @@ TEST_F(FeaturedSearchProviderTest, StarterPack) {
 
 TEST_F(FeaturedSearchProviderTest, StarterPackExpansion) {
   base::test::ScopedFeatureList features;
-  features.InitAndEnableFeature(omnibox::kStarterPackExpansion);
+  features.InitWithFeatures(
+      {omnibox::kStarterPackExpansion, omnibox::kAiModeStartPack}, {});
 
   AddStarterPackEntriesToTemplateUrlService();
   std::vector<TestData> typing_scheme_cases = {
@@ -271,7 +304,7 @@ TEST_F(FeaturedSearchProviderTest, StarterPackExpansion) {
       {u"gemi", {}},
 
       // Typing '@' should give all the starter pack suggestions.
-      {u"@", {kBookmarksUrl, kGeminiUrl, kHistoryUrl, kTabsUrl}},
+      {u"@", {kAiModeUrl, kBookmarksUrl, kGeminiUrl, kHistoryUrl, kTabsUrl}},
 
       // Typing a portion of "@bookmarks" should give the bookmarks suggestion.
       {std::u16string(kBookmarksKeyword, 0, 3), {kBookmarksUrl}},
@@ -295,7 +328,14 @@ TEST_F(FeaturedSearchProviderTest, StarterPackExpansion) {
 
 TEST_F(FeaturedSearchProviderTest, StarterPackExpansionRelevance) {
   base::test::ScopedFeatureList features;
-  features.InitAndEnableFeature(omnibox::kStarterPackExpansion);
+  features.InitWithFeatures(
+      {omnibox::kStarterPackExpansion, omnibox::kAiModeStartPack,
+       jatter::kJatterOmniboxAskRow},  // JATTER(omnibox-ask)
+      {});
+  omnibox_feature_configs::ScopedConfigForTesting<
+      omnibox_feature_configs::ContextualSearch>
+      scoped_config;
+  scoped_config.Get().starter_pack_page = true;
 
   AddStarterPackEntriesToTemplateUrlService();
 
@@ -305,7 +345,7 @@ TEST_F(FeaturedSearchProviderTest, StarterPackExpansionRelevance) {
   provider_->Start(input, false);
   EXPECT_TRUE(provider_->done());
   ACMatches matches = provider_->matches();
-  ASSERT_EQ(TemplateURLStarterPackData::GetStarterPackEngines().size(),
+  ASSERT_EQ(template_url_starter_pack_data::GetStarterPackEngines().size(),
             matches.size());
 
   // Sort the matches according to relevances (in descending order), and make
@@ -314,20 +354,20 @@ TEST_F(FeaturedSearchProviderTest, StarterPackExpansionRelevance) {
     return x.relevance > y.relevance;
   });
 
-  auto expected_match_order = std::to_array<std::string>({
-      kGeminiUrl,
-      kBookmarksUrl,
-      kHistoryUrl,
-      kTabsUrl,
-  });
+  auto expected_match_order = std::vector<std::string>{
+      kJatterUrl,  // JATTER(omnibox-ask)
+      kAiModeUrl, kGeminiUrl, kHistoryUrl, kBookmarksUrl, kPageUrl, kTabsUrl,
+  };
+  ASSERT_EQ(matches.size(), expected_match_order.size());
   for (size_t i = 0; i < matches.size(); i++) {
-    EXPECT_EQ(matches[i].destination_url, GURL(expected_match_order[i]));
+    EXPECT_EQ(matches[i].destination_url, GURL(expected_match_order[i])) << i;
   }
 }
 
 TEST_F(FeaturedSearchProviderTest, FeaturedEnterpriseSearch) {
   base::test::ScopedFeatureList features;
-  features.InitWithFeatures({omnibox::kStarterPackExpansion}, {});
+  features.InitWithFeatures(
+      {omnibox::kStarterPackExpansion, omnibox::kAiModeStartPack}, {});
 
   AddStarterPackEntriesToTemplateUrlService();
 
@@ -335,14 +375,16 @@ TEST_F(FeaturedSearchProviderTest, FeaturedEnterpriseSearch) {
                                     TemplateURLData::PolicyOrigin::kSiteSearch);
   AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(1), FeaturedUrlN(1),
                                     TemplateURLData::PolicyOrigin::kSiteSearch);
+  // Inactive featured enterprise keywords should not be shown.
   AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(3), FeaturedUrlN(3),
+                                    TemplateURLData::PolicyOrigin::kSiteSearch,
+                                    TemplateURLData::ActiveStatus::kFalse);
+  AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(5), FeaturedUrlN(5),
                                     TemplateURLData::PolicyOrigin::kSiteSearch);
   AddFeaturedEnterpriseSearchEngine(
       FeaturedKeywordN(4), FeaturedUrlN(4),
       TemplateURLData::PolicyOrigin::kSearchAggregator);
   // At most 4 featured enterprise keywords should be shown.
-  AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(5), FeaturedUrlN(5),
-                                    TemplateURLData::PolicyOrigin::kSiteSearch);
   AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(6), FeaturedUrlN(6),
                                     TemplateURLData::PolicyOrigin::kSiteSearch);
   AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(7), FeaturedUrlN(7),
@@ -363,13 +405,13 @@ TEST_F(FeaturedSearchProviderTest, FeaturedEnterpriseSearch) {
       // alphabetical order). Re-ordering by relevance will be made
       // later on.
       {u"@",
-       {kBookmarksUrl, FeaturedUrlN(1), FeaturedUrlN(2), FeaturedUrlN(3),
-        FeaturedUrlN(4), kGeminiUrl, kHistoryUrl, kTabsUrl}},
+       {kAiModeUrl, kBookmarksUrl, FeaturedUrlN(1), FeaturedUrlN(2),
+        FeaturedUrlN(4), FeaturedUrlN(5), kGeminiUrl, kHistoryUrl, kTabsUrl}},
 
       // Typing a portion of "@featured" should give the featured engine
       // suggestions.
       {std::u16string(FeaturedKeywordN(1), 0, 3),
-       {FeaturedUrlN(1), FeaturedUrlN(2), FeaturedUrlN(3), FeaturedUrlN(4)}},
+       {FeaturedUrlN(1), FeaturedUrlN(2), FeaturedUrlN(4), FeaturedUrlN(5)}},
       {FeaturedKeywordN(1), {FeaturedUrlN(1)}},
   };
 
@@ -378,8 +420,9 @@ TEST_F(FeaturedSearchProviderTest, FeaturedEnterpriseSearch) {
 
 TEST_F(FeaturedSearchProviderTest, ZeroSuggestStarterPackIPHSuggestion) {
   base::test::ScopedFeatureList features;
-  features.InitWithFeaturesAndParameters(
-      {{omnibox::kStarterPackExpansion, {}}, {omnibox::kStarterPackIPH, {}}},
+  features.InitWithFeatures(
+      {omnibox::kStarterPackExpansion, omnibox::kStarterPackIPH,
+       omnibox::kAiModeStartPack},
       {});
 
   // "Focus" omnibox with zero input to put us in Zero suggest mode.
@@ -404,7 +447,7 @@ TEST_F(FeaturedSearchProviderTest, ZeroSuggestStarterPackIPHSuggestion) {
   AddStarterPackEntriesToTemplateUrlService();
   std::vector<TestData> typing_scheme_cases = {
       // Typing '@' should give all the starter pack suggestions, and no IPH.
-      {u"@", {kBookmarksUrl, kGeminiUrl, kHistoryUrl, kTabsUrl}}};
+      {u"@", {kAiModeUrl, kBookmarksUrl, kGeminiUrl, kHistoryUrl, kTabsUrl}}};
   RunTest(typing_scheme_cases);
 }
 
@@ -447,10 +490,12 @@ TEST_F(FeaturedSearchProviderTest,
   EXPECT_EQ(matches.size(), 0u);
 }
 
-TEST_F(FeaturedSearchProviderTest, ZeroSuggestFeaturedSearchIPHSuggestion) {
+TEST_F(FeaturedSearchProviderTest,
+       ZeroSuggestFeaturedEnterpriseSiteSearchIPHSuggestion) {
   base::test::ScopedFeatureList features;
-  features.InitWithFeatures({omnibox::kStarterPackExpansion},
-                            {omnibox::kStarterPackIPH});
+  features.InitWithFeatures(
+      {omnibox::kStarterPackExpansion, omnibox::kAiModeStartPack},
+      {omnibox::kStarterPackIPH});
 
   AddStarterPackEntriesToTemplateUrlService();
 
@@ -458,23 +503,25 @@ TEST_F(FeaturedSearchProviderTest, ZeroSuggestFeaturedSearchIPHSuggestion) {
                                     TemplateURLData::PolicyOrigin::kSiteSearch);
   AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(1), FeaturedUrlN(1),
                                     TemplateURLData::PolicyOrigin::kSiteSearch);
+  // Inactive featured enterprise keywords should not be shown or included in
+  // IPH.
   AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(3), FeaturedUrlN(3),
-                                    TemplateURLData::PolicyOrigin::kSiteSearch);
-  AddFeaturedEnterpriseSearchEngine(
-      FeaturedKeywordN(4), FeaturedUrlN(4),
-      TemplateURLData::PolicyOrigin::kSearchAggregator);
+                                    TemplateURLData::PolicyOrigin::kSiteSearch,
+                                    TemplateURLData::ActiveStatus::kFalse);
 
   // "Focus" omnibox with zero input to put us in Zero suggest mode.
   AutocompleteInput input;
   input.set_focus_type(metrics::INTERACTION_FOCUS);
 
   // Run the provider, there should be one match corresponding to IPH for
-  // featured Enterprise search.
+  // Enterprise search aggregator.
   provider_->Start(input, false);
   ACMatches matches = provider_->matches();
   EXPECT_EQ(matches.size(), 1u);
   EXPECT_EQ(matches[0].type, AutocompleteMatchType::NULL_RESULT_MESSAGE);
-  EXPECT_EQ(matches[0].iph_type, IphType::kFeaturedEnterpriseSearch);
+  EXPECT_EQ(matches[0].iph_type, IphType::kFeaturedEnterpriseSiteSearch);
+  EXPECT_EQ(matches[0].contents,
+            u"Type @ to search across featured1.com, featured2.com");
 
   // Not in ZPS, the IPH should not be provided.
   input.set_focus_type(metrics::INTERACTION_DEFAULT);
@@ -486,13 +533,13 @@ TEST_F(FeaturedSearchProviderTest, ZeroSuggestFeaturedSearchIPHSuggestion) {
   std::vector<TestData> typing_scheme_cases = {
       // Typing '@' should give all the starter pack suggestions, and no IPH.
       {u"@",
-       {kBookmarksUrl, FeaturedUrlN(1), FeaturedUrlN(2), FeaturedUrlN(3),
-        FeaturedUrlN(4), kGeminiUrl, kHistoryUrl, kTabsUrl}}};
+       {kAiModeUrl, kBookmarksUrl, FeaturedUrlN(1), FeaturedUrlN(2), kGeminiUrl,
+        kHistoryUrl, kTabsUrl}}};
   RunTest(typing_scheme_cases);
 }
 
 TEST_F(FeaturedSearchProviderTest,
-       ZeroSuggestFeaturedSearchIPHSuggestion_DeleteMatch) {
+       ZeroSuggestFeaturedSiteSearchIPHSuggestion_DeleteMatch) {
   history_embeddings::ScopedFeatureParametersForTesting feature_parameters(
       base::BindOnce([](history_embeddings::FeatureParameters& parameters) {
         parameters.omnibox_scoped = false;
@@ -509,18 +556,18 @@ TEST_F(FeaturedSearchProviderTest,
                                     TemplateURLData::PolicyOrigin::kSiteSearch);
   AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(1), FeaturedUrlN(1),
                                     TemplateURLData::PolicyOrigin::kSiteSearch);
+  // Inactive featured enterprise keywords should not be shown or included in
+  // IPH.
   AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(3), FeaturedUrlN(3),
-                                    TemplateURLData::PolicyOrigin::kSiteSearch);
-  AddFeaturedEnterpriseSearchEngine(
-      FeaturedKeywordN(4), FeaturedUrlN(4),
-      TemplateURLData::PolicyOrigin::kSearchAggregator);
+                                    TemplateURLData::PolicyOrigin::kSiteSearch,
+                                    TemplateURLData::ActiveStatus::kFalse);
 
   // "Focus" omnibox with zero input to put us in Zero suggest mode.
   AutocompleteInput input;
   input.set_focus_type(metrics::INTERACTION_FOCUS);
 
   // Run the provider, there should be one match corresponding to IPH for
-  // featured Enterprise search.
+  // featured Enterprise site search.
   PrefService* prefs = client_->GetPrefs();
   EXPECT_FALSE(prefs->GetBoolean(
       omnibox::kDismissedFeaturedEnterpriseSiteSearchIphPrefName));
@@ -528,7 +575,9 @@ TEST_F(FeaturedSearchProviderTest,
   ACMatches matches = provider_->matches();
   EXPECT_EQ(matches.size(), 1u);
   EXPECT_EQ(matches[0].type, AutocompleteMatchType::NULL_RESULT_MESSAGE);
-  EXPECT_EQ(matches[0].iph_type, IphType::kFeaturedEnterpriseSearch);
+  EXPECT_EQ(matches[0].iph_type, IphType::kFeaturedEnterpriseSiteSearch);
+  EXPECT_EQ(matches[0].contents,
+            u"Type @ to search across featured1.com, featured2.com");
 
   // Call `DeleteMatch()`, match should be deleted from `matches_` and the pref
   // should be set to false.
@@ -545,7 +594,7 @@ TEST_F(FeaturedSearchProviderTest,
 }
 
 TEST_F(FeaturedSearchProviderTest,
-       ZeroSuggestStarerPackIPHAfterFeaturedSearchIPHDeleted) {
+       ZeroSuggestStarterPackIPHAfterFeaturedSiteSearchIPHDeleted) {
   history_embeddings::ScopedFeatureParametersForTesting feature_parameters(
       base::BindOnce([](history_embeddings::FeatureParameters& parameters) {
         parameters.omnibox_scoped = false;
@@ -563,18 +612,18 @@ TEST_F(FeaturedSearchProviderTest,
                                     TemplateURLData::PolicyOrigin::kSiteSearch);
   AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(1), FeaturedUrlN(1),
                                     TemplateURLData::PolicyOrigin::kSiteSearch);
+  // Inactive featured enterprise keywords should not be shown or included in
+  // IPH.
   AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(3), FeaturedUrlN(3),
-                                    TemplateURLData::PolicyOrigin::kSiteSearch);
-  AddFeaturedEnterpriseSearchEngine(
-      FeaturedKeywordN(4), FeaturedUrlN(4),
-      TemplateURLData::PolicyOrigin::kSearchAggregator);
+                                    TemplateURLData::PolicyOrigin::kSiteSearch,
+                                    TemplateURLData::ActiveStatus::kFalse);
 
   // "Focus" omnibox with zero input to put us in Zero suggest mode.
   AutocompleteInput input;
   input.set_focus_type(metrics::INTERACTION_FOCUS);
 
   // Run the provider, there should be one match corresponding to IPH for
-  // featured Enterprise search.
+  // featured Enterprise site search.
   PrefService* prefs = client_->GetPrefs();
   EXPECT_FALSE(prefs->GetBoolean(
       omnibox::kDismissedFeaturedEnterpriseSiteSearchIphPrefName));
@@ -583,7 +632,7 @@ TEST_F(FeaturedSearchProviderTest,
   ACMatches matches = provider_->matches();
   EXPECT_EQ(matches.size(), 1u);
   EXPECT_EQ(matches[0].type, AutocompleteMatchType::NULL_RESULT_MESSAGE);
-  EXPECT_EQ(matches[0].iph_type, IphType::kFeaturedEnterpriseSearch);
+  EXPECT_EQ(matches[0].iph_type, IphType::kFeaturedEnterpriseSiteSearch);
 
   // Call `DeleteMatch()`, match should be deleted from `matches_` and the pref
   // should be set to false.
@@ -616,6 +665,156 @@ TEST_F(FeaturedSearchProviderTest,
   provider_->Start(input, false);
   matches = provider_->matches();
   EXPECT_EQ(matches.size(), 0u);
+}
+
+TEST_F(FeaturedSearchProviderTest,
+       ZeroSuggestEnterpriseSearchAggregatorIPHSuggestion) {
+  base::test::ScopedFeatureList features;
+  features.InitWithFeatures(
+      {omnibox::kStarterPackExpansion, omnibox::kAiModeStartPack},
+      {omnibox::kStarterPackIPH});
+
+  AddStarterPackEntriesToTemplateUrlService();
+
+  AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(1), FeaturedUrlN(1),
+                                    TemplateURLData::PolicyOrigin::kSiteSearch);
+  AddFeaturedEnterpriseSearchEngine(
+      FeaturedKeywordN(4), FeaturedUrlN(4),
+      TemplateURLData::PolicyOrigin::kSearchAggregator);
+
+  // "Focus" omnibox with zero input to put us in Zero suggest mode.
+  AutocompleteInput input;
+  input.set_focus_type(metrics::INTERACTION_FOCUS);
+
+  // Run the provider, there should be one match corresponding to IPH for
+  // Enterprise search aggregator.
+  provider_->Start(input, false);
+  ACMatches matches = provider_->matches();
+  EXPECT_EQ(matches.size(), 1u);
+  EXPECT_EQ(matches[0].type, AutocompleteMatchType::NULL_RESULT_MESSAGE);
+  EXPECT_EQ(matches[0].iph_type, IphType::kEnterpriseSearchAggregator);
+
+  // Not in ZPS, the IPH should not be provided.
+  input.set_focus_type(metrics::INTERACTION_DEFAULT);
+  provider_->Start(input, false);
+  matches = provider_->matches();
+  EXPECT_EQ(matches.size(), 0u);
+
+  // "@" state - Confirm expected starter pack is still shown but no ZPS.
+  std::vector<TestData> typing_scheme_cases = {
+      // Typing '@' should give all the starter pack suggestions, and no IPH.
+      {u"@",
+       {kAiModeUrl, kBookmarksUrl, FeaturedUrlN(1), FeaturedUrlN(4), kGeminiUrl,
+        kHistoryUrl, kTabsUrl}}};
+  RunTest(typing_scheme_cases);
+}
+
+TEST_F(FeaturedSearchProviderTest,
+       ZeroSuggestEnterpriseSearchAggregatorIPHSuggestion_DeleteMatch) {
+  history_embeddings::ScopedFeatureParametersForTesting feature_parameters(
+      base::BindOnce([](history_embeddings::FeatureParameters& parameters) {
+        parameters.omnibox_scoped = false;
+      }));
+  base::test::ScopedFeatureList features;
+  features.InitWithFeaturesAndParameters(
+      {{history_embeddings::kHistoryEmbeddings, {}},
+       {omnibox::kStarterPackExpansion, {}}},
+      {omnibox::kStarterPackIPH});
+
+  AddStarterPackEntriesToTemplateUrlService();
+
+  AddFeaturedEnterpriseSearchEngine(
+      FeaturedKeywordN(4), FeaturedUrlN(4),
+      TemplateURLData::PolicyOrigin::kSearchAggregator);
+
+  // "Focus" omnibox with zero input to put us in Zero suggest mode.
+  AutocompleteInput input;
+  input.set_focus_type(metrics::INTERACTION_FOCUS);
+
+  // Run the provider, there should be one match corresponding to IPH for
+  // Enterprise search aggregator.
+  PrefService* prefs = client_->GetPrefs();
+  EXPECT_FALSE(prefs->GetBoolean(
+      omnibox::kDismissedFeaturedEnterpriseSiteSearchIphPrefName));
+  provider_->Start(input, false);
+  ACMatches matches = provider_->matches();
+  EXPECT_EQ(matches.size(), 1u);
+  EXPECT_EQ(matches[0].type, AutocompleteMatchType::NULL_RESULT_MESSAGE);
+  EXPECT_EQ(matches[0].iph_type, IphType::kEnterpriseSearchAggregator);
+
+  // Call `DeleteMatch()`, match should be deleted from `matches_` and the pref
+  // should be set to false.
+  provider_->DeleteMatch(matches[0]);
+  matches = provider_->matches();
+  EXPECT_EQ(matches.size(), 0u);
+  EXPECT_TRUE(prefs->GetBoolean(
+      omnibox::kDismissedEnterpriseSearchAggregatorIphPrefName));
+
+  // Run the provider again, IPH match should not be provided.
+  provider_->Start(input, false);
+  matches = provider_->matches();
+  EXPECT_EQ(matches.size(), 0u);
+}
+TEST_F(
+    FeaturedSearchProviderTest,
+    ZeroSuggestFeaturedSiteSearchIPHAfterEnterpriseSearchAggregatorIPHDeleted) {
+  history_embeddings::ScopedFeatureParametersForTesting feature_parameters(
+      base::BindOnce([](history_embeddings::FeatureParameters& parameters) {
+        parameters.omnibox_scoped = false;
+      }));
+  base::test::ScopedFeatureList features;
+  features.InitWithFeaturesAndParameters(
+      {{history_embeddings::kHistoryEmbeddings, {}},
+       {omnibox::kStarterPackExpansion, {}},
+       {omnibox::kStarterPackIPH, {}}},
+      {});
+
+  AddStarterPackEntriesToTemplateUrlService();
+
+  AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(1), FeaturedUrlN(1),
+                                    TemplateURLData::PolicyOrigin::kSiteSearch);
+  AddFeaturedEnterpriseSearchEngine(
+      FeaturedKeywordN(4), FeaturedUrlN(4),
+      TemplateURLData::PolicyOrigin::kSearchAggregator);
+
+  // "Focus" omnibox with zero input to put us in Zero suggest mode.
+  AutocompleteInput input;
+  input.set_focus_type(metrics::INTERACTION_FOCUS);
+
+  // Run the provider, there should be one match corresponding to IPH for
+  // Enterprise search aggregator.
+  PrefService* prefs = client_->GetPrefs();
+  EXPECT_FALSE(prefs->GetBoolean(
+      omnibox::kDismissedEnterpriseSearchAggregatorIphPrefName));
+  EXPECT_FALSE(prefs->GetBoolean(
+      omnibox::kDismissedFeaturedEnterpriseSiteSearchIphPrefName));
+  provider_->Start(input, false);
+  ACMatches matches = provider_->matches();
+  EXPECT_EQ(matches.size(), 1u);
+  EXPECT_EQ(matches[0].type, AutocompleteMatchType::NULL_RESULT_MESSAGE);
+  EXPECT_EQ(matches[0].iph_type, IphType::kEnterpriseSearchAggregator);
+
+  // Call `DeleteMatch()`, match should be deleted from `matches_` and the pref
+  // should be set to false.
+  provider_->DeleteMatch(matches[0]);
+  matches = provider_->matches();
+  EXPECT_EQ(matches.size(), 0u);
+  EXPECT_TRUE(prefs->GetBoolean(
+      omnibox::kDismissedEnterpriseSearchAggregatorIphPrefName));
+  EXPECT_FALSE(prefs->GetBoolean(
+      omnibox::kDismissedFeaturedEnterpriseSiteSearchIphPrefName));
+
+  // Run the provider again, there should be one match corresponding to IPH for
+  // featured Enterprise site search. The match should not include the search
+  // aggregator keyword.
+  EXPECT_FALSE(prefs->GetBoolean(
+      omnibox::kDismissedFeaturedEnterpriseSiteSearchIphPrefName));
+  provider_->Start(input, false);
+  matches = provider_->matches();
+  EXPECT_EQ(matches.size(), 1u);
+  EXPECT_EQ(matches[0].type, AutocompleteMatchType::NULL_RESULT_MESSAGE);
+  EXPECT_EQ(matches[0].iph_type, IphType::kFeaturedEnterpriseSiteSearch);
+  EXPECT_EQ(matches[0].contents, u"Type @ to search across featured1.com");
 }
 
 TEST_F(FeaturedSearchProviderTest, HistoryEmbedding_Iphs) {
@@ -665,10 +864,7 @@ TEST_F(FeaturedSearchProviderTest, HistoryEmbedding_Iphs) {
   // feature is enabled).
   {
     base::test::ScopedFeatureList features;
-    features.InitWithFeatures(
-        {{history_embeddings::kHistoryEmbeddings},
-         {optimization_guide::features::kAiSettingsPageRefresh}},
-        {});
+    features.InitWithFeatures({{history_embeddings::kHistoryEmbeddings}}, {});
     mock_setting(false, false);
     {
       SCOPED_TRACE("");
@@ -769,44 +965,6 @@ TEST_F(FeaturedSearchProviderTest, HistoryEmbedding_Iphs) {
       RunAndVerifyIph(scope_input, {});
     }
   }
-
-  // TODO(crbug.com/362225975): Remove after AiSettingsPageRefresh is launched.
-  //   History Embeddings Promo points to chrome://settings/historySearch when
-  //   AI refresh flag is disabled.
-  {
-    base::test::ScopedFeatureList features_without_ai_refresh;
-    features_without_ai_refresh.InitWithFeatures(
-        {history_embeddings::kHistoryEmbeddings},
-        {optimization_guide::features::kAiSettingsPageRefresh});
-    mock_setting(true, false);
-    {
-      SCOPED_TRACE("");
-      RunAndVerifyIph(
-          scope_input,
-          {{IphType::kHistoryEmbeddingsSettingsPromo,
-            // Should end with whitespace since there's a link following it.
-            u"For a more powerful way to search your browsing history, turn "
-            u"on ",
-            u"History search, powered by AI",
-            GURL("chrome://settings/historySearch")}});
-    }
-
-    // History Embeddings Disclaimer points to chrome://settings/historySearch
-    // when AI refresh flag is disabled.
-    mock_setting(true, true);
-    {
-      SCOPED_TRACE("");
-      RunAndVerifyIph(
-          scope_input,
-          {{IphType::kHistoryEmbeddingsDisclaimer,
-            // Should end with whitespace since there's a link following it.
-            u"Your searches, best matches, and their page contents are sent to "
-            u"Google and may be seen by human reviewers to improve this "
-            u"feature. "
-            u"This is an experimental feature and won't always get it right. ",
-            u"Learn more", GURL("chrome://settings/historySearch")}});
-    }
-  }
 }
 
 TEST_F(FeaturedSearchProviderTest, IphShownLimit) {
@@ -847,7 +1005,8 @@ TEST_F(FeaturedSearchProviderTest, IphShownLimit) {
 
   // Start a new session, should see an IPH 3 more times. But not the same IPH
   // as before, since it already consumed its limit.
-  provider_ = new FeaturedSearchProvider(client_.get());
+  provider_ =
+      new FeaturedSearchProvider(client_.get(), /*show_iph_matches=*/true);
   {
     SCOPED_TRACE("");
     test(input, {IphType::kHistoryScopePromo});
@@ -866,7 +1025,7 @@ TEST_F(FeaturedSearchProviderTest, IphShownLimit) {
   }
 }
 
-TEST_F(FeaturedSearchProviderTest, OffTheRecord) {
+TEST_F(FeaturedSearchProviderTest, OffTheRecord_HistoryEmbeddings) {
   base::test::ScopedFeatureList features;
   features.InitWithFeatures({history_embeddings::kHistoryEmbeddings},
                             {omnibox::kStarterPackIPH});
@@ -881,4 +1040,34 @@ TEST_F(FeaturedSearchProviderTest, OffTheRecord) {
   // doesn't make sense to promote it in these windows.
   EXPECT_CALL(*client_, IsOffTheRecord()).WillRepeatedly(testing::Return(true));
   RunAndVerifyIphTypes(input, {});
+}
+
+TEST_F(FeaturedSearchProviderTest, OffTheRecord_FeaturedEnterpriseSearch) {
+  base::test::ScopedFeatureList features;
+  features.InitWithFeatures(
+      {omnibox::kStarterPackExpansion, omnibox::kAiModeStartPack},
+      {omnibox::kStarterPackIPH});
+  AddStarterPackEntriesToTemplateUrlService();
+  AddFeaturedEnterpriseSearchEngine(FeaturedKeywordN(1), FeaturedUrlN(1),
+                                    TemplateURLData::PolicyOrigin::kSiteSearch);
+  AddFeaturedEnterpriseSearchEngine(
+      FeaturedKeywordN(2), FeaturedUrlN(2),
+      TemplateURLData::PolicyOrigin::kSearchAggregator);
+  AutocompleteInput input;
+  input.set_focus_type(metrics::INTERACTION_FOCUS);
+
+  // The enterprise search aggregator scope doesn't work in Incognito or guest
+  // mode. However, the match and IPH for enterprise site search engine should
+  // still show.
+  EXPECT_CALL(*client_, IsOffTheRecord()).WillRepeatedly(testing::Return(true));
+  RunAndVerifyIph(input, {{IphType::kFeaturedEnterpriseSiteSearch,
+                           u"Type @ to search across featured1.com"}});
+
+  // "@" state.
+  std::vector<TestData> typing_scheme_cases = {
+      // Typing '@' should give all the starter pack suggestions (excluding
+      // history), featured site search engine, and no IPH.
+      {u"@",
+       {kAiModeUrl, kBookmarksUrl, FeaturedUrlN(1), kGeminiUrl, kTabsUrl}}};
+  RunTest(typing_scheme_cases);
 }

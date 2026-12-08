@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <string_view>
+#include <utility>
 
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
@@ -35,6 +36,7 @@
 #include "media/audio/audio_device_description.h"
 #include "media/audio/wav_audio_handler.h"
 #include "media/base/audio_bus.h"
+#include "media/base/audio_sample_types.h"
 #include "media/mojo/mojom/audio_data.mojom.h"
 #include "media/mojo/mojom/audio_data_pipe.mojom.h"
 #include "media/mojo/mojom/audio_input_stream.mojom.h"
@@ -44,7 +46,6 @@
 #include "sandbox/policy/switches.h"
 #include "services/audio/public/cpp/fake_stream_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
-#include "third_party/abseil-cpp/absl/utility/utility.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -212,9 +213,7 @@ void SpeechRecognitionServiceTest::OnSpeechRecognitionRecognitionEvent(
   std::string transcription = result.transcription;
   // The language pack used by the MacOS builder is newer and has punctuation
   // enabled whereas the one used by the Linux builder does not.
-  transcription.erase(
-      std::remove(transcription.begin(), transcription.end(), ','),
-      transcription.end());
+  std::erase(transcription, ',');
   recognition_results_.push_back(std::move(transcription));
   std::move(reply).Run(is_client_requesting_speech_recognition_);
 }
@@ -339,7 +338,7 @@ void SpeechRecognitionServiceTest::SendAudioChunk(
     }
 
     speech_recognition_recognizer_->SendAudioToSpeechRecognitionService(
-        std::move(signed_buffer));
+        std::move(signed_buffer), std::nullopt);
     chunk_start += chunk_size;
 
     // Sleep for 20ms to simulate real-time audio. SODA requires audio
@@ -470,7 +469,7 @@ IN_PROC_BROWSER_TEST_F(SpeechRecognitionServiceTest,
 #else
   usleep(100000);
 #endif
-  ASSERT_GT(static_cast<int>(recognition_results_.size()), 3);
+  ASSERT_GT(recognition_results_.size(), 3u);
   ASSERT_EQ(recognition_results_.back(), "Hey Google Hey Google");
 
   metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();

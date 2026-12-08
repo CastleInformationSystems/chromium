@@ -37,12 +37,17 @@
 #include "base/auto_reset.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/scoped_refptr.h"
+#include "cc/animation/animation.h"
 #include "cc/animation/animation_host.h"
+#include "cc/animation/keyframe_effect.h"
 #include "cc/animation/keyframe_model.h"
 #include "cc/layers/picture_layer.h"
+#include "cc/trees/single_thread_proxy.h"
 #include "cc/trees/transform_node.h"
+#include "content/test/test_blink_web_unit_test_support.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/web/web_settings.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_animation_play_state.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_cssnumericvalue_double.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_cssnumericvalue_string_unrestricteddouble.h"
 #include "third_party/blink/renderer/core/animation/animation.h"
@@ -53,6 +58,7 @@
 #include "third_party/blink/renderer/core/animation/element_animations.h"
 #include "third_party/blink/renderer/core/animation/keyframe_effect.h"
 #include "third_party/blink/renderer/core/animation/pending_animations.h"
+#include "third_party/blink/renderer/core/animation/timeline_trigger.h"
 #include "third_party/blink/renderer/core/css/background_color_paint_image_generator.h"
 #include "third_party/blink/renderer/core/css/clip_path_paint_image_generator.h"
 #include "third_party/blink/renderer/core/css/css_custom_ident_value.h"
@@ -76,11 +82,15 @@
 #include "third_party/blink/renderer/core/style/style_generated_image.h"
 #include "third_party/blink/renderer/core/svg/svg_element.h"
 #include "third_party/blink/renderer/core/svg/svg_length.h"
+#include "third_party/blink/renderer/core/testing/color_scheme_helper.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
 #include "third_party/blink/renderer/core/testing/null_execution_context.h"
+#include "third_party/blink/renderer/core/testing/sim/sim_request.h"
+#include "third_party/blink/renderer/core/testing/sim/sim_test.h"
 #include "third_party/blink/renderer/platform/graphics/bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
+#include "third_party/blink/renderer/platform/heap/disallow_new_wrapper.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/testing/find_cc_layer.h"
@@ -142,9 +152,19 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
 
   Timing timing_;
   CompositorAnimations::CompositorTiming compositor_timing_;
-  Persistent<HeapVector<Member<StringKeyframe>>> keyframe_vector2_;
+
+  using VectorHolder = DisallowNewWrapper<HeapVector<Member<StringKeyframe>>>;
+
+  const HeapVector<Member<StringKeyframe>>& keyframe_vector2() const {
+    return keyframe_vector2_->Value();
+  }
+  const HeapVector<Member<StringKeyframe>>& keyframe_vector5() const {
+    return keyframe_vector5_->Value();
+  }
+
+  Persistent<VectorHolder> keyframe_vector2_;
   Persistent<StringKeyframeEffectModel> keyframe_animation_effect2_;
-  Persistent<HeapVector<Member<StringKeyframe>>> keyframe_vector5_;
+  Persistent<VectorHolder> keyframe_vector5_;
   Persistent<StringKeyframeEffectModel> keyframe_animation_effect5_;
 
   Persistent<Element> element_;
@@ -165,13 +185,15 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
     timing_ = CreateCompositableTiming();
     compositor_timing_ = CompositorAnimations::CompositorTiming();
 
-    keyframe_vector2_ = CreateCompositableFloatKeyframeVector(2);
+    keyframe_vector2_ = MakeGarbageCollected<VectorHolder>(
+        CreateCompositableFloatKeyframeVector(2));
     keyframe_animation_effect2_ =
-        MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector2_);
+        MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector2());
 
-    keyframe_vector5_ = CreateCompositableFloatKeyframeVector(5);
+    keyframe_vector5_ = MakeGarbageCollected<VectorHolder>(
+        CreateCompositableFloatKeyframeVector(5));
     keyframe_animation_effect5_ =
-        MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector5_);
+        MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector5());
 
     GetAnimationClock().ResetTimeForTesting();
 
@@ -228,12 +250,12 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
       const Element& element,
       const Animation* animation,
       const EffectModel& effect_model,
-      PropertyHandleSet* unsupported_properties = nullptr) {
+      PropertyHandleSet* unsupported_properties_for_tracing = nullptr) {
     const PaintArtifactCompositor* paint_artifact_compositor =
         GetDocument().View()->GetPaintArtifactCompositor();
     return CompositorAnimations::CheckCanStartEffectOnCompositor(
         timing, NormalizedTiming(timing), element, animation, effect_model,
-        paint_artifact_compositor, 1, unsupported_properties);
+        paint_artifact_compositor, 1, unsupported_properties_for_tracing);
   }
 
   CompositorAnimations::FailureReasons CheckCanStartElementOnCompositor(
@@ -386,7 +408,7 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
     return results;
   }
 
-  HeapVector<Member<StringKeyframe>>* CreateCompositableFloatKeyframeVector(
+  HeapVector<Member<StringKeyframe>> CreateCompositableFloatKeyframeVector(
       size_t n) {
     Vector<double> values;
     for (size_t i = 0; i < n; i++) {
@@ -395,14 +417,13 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
     return CreateCompositableFloatKeyframeVector(values);
   }
 
-  HeapVector<Member<StringKeyframe>>* CreateCompositableFloatKeyframeVector(
+  HeapVector<Member<StringKeyframe>> CreateCompositableFloatKeyframeVector(
       Vector<double>& values) {
-    HeapVector<Member<StringKeyframe>>* frames =
-        MakeGarbageCollected<HeapVector<Member<StringKeyframe>>>();
+    HeapVector<Member<StringKeyframe>> frames;
     for (wtf_size_t i = 0; i < values.size(); i++) {
       double offset = 1.0 / (values.size() - 1) * i;
       String value = String::Number(values[i]);
-      frames->push_back(
+      frames.push_back(
           CreateReplaceOpKeyframe(CSSPropertyID::kOpacity, value, offset));
     }
     return frames;
@@ -470,9 +491,7 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
       bool IsNeutral() const final { return true; }
       bool IsRevert() const final { return false; }
       bool IsRevertLayer() const final { return false; }
-      PropertySpecificKeyframe* CloneWithOffset(double) const final {
-        NOTREACHED();
-      }
+      bool IsRevertRule() const final { return false; }
       bool PopulateCompositorKeyframeValue(
           const PropertyHandle&,
           Element&,
@@ -508,18 +527,6 @@ class AnimationCompositorAnimationsTest : public PaintTestConfigurations,
     keyframe->SetCSSPropertyValue(id, value,
                                   SecureContextMode::kInsecureContext, nullptr);
     keyframe->SetComposite(EffectModel::kCompositeReplace);
-    keyframe->SetEasing(LinearTimingFunction::Shared());
-
-    return keyframe;
-  }
-
-  StringKeyframe* CreateSVGKeyframe(const QualifiedName& name,
-                                    const String& value,
-                                    double offset) {
-    auto* keyframe = MakeGarbageCollected<StringKeyframe>();
-    keyframe->SetSVGAttributeValue(name, value);
-    keyframe->SetComposite(EffectModel::kCompositeReplace);
-    keyframe->SetOffset(offset);
     keyframe->SetEasing(LinearTimingFunction::Shared());
 
     return keyframe;
@@ -649,7 +656,8 @@ class LayoutObjectProxy : public LayoutObject {
   static void Dispose(LayoutObjectProxy* proxy) { proxy->Destroy(); }
 
   const char* GetName() const override { return nullptr; }
-  gfx::RectF LocalBoundingBoxRectForAccessibility() const override {
+  gfx::RectF LocalBoundingBoxRectForAccessibility(
+      IncludeDescendants include_descendants) const override {
     return gfx::RectF();
   }
 
@@ -763,18 +771,18 @@ TEST_P(AnimationCompositorAnimationsTest,
   UpdateAllLifecyclePhasesForTest();
   const auto* style = GetDocument().GetStyleResolver().ResolveStyle(
       element_, StyleRecalcContext());
-  EXPECT_TRUE(style->NonInheritedVariables());
+  EXPECT_FALSE(style->NonInheritedVariables().IsEmpty());
   EXPECT_TRUE(style->NonInheritedVariables()
-                  ->GetData(AtomicString("--foo"))
+                  .GetData(AtomicString("--foo"))
                   .value_or(nullptr));
   EXPECT_TRUE(style->NonInheritedVariables()
-                  ->GetData(AtomicString("--bar"))
+                  .GetData(AtomicString("--bar"))
                   .value_or(nullptr));
   EXPECT_TRUE(style->NonInheritedVariables()
-                  ->GetData(AtomicString("--loo"))
+                  .GetData(AtomicString("--loo"))
                   .value_or(nullptr));
   EXPECT_TRUE(style->NonInheritedVariables()
-                  ->GetData(AtomicString("--x"))
+                  .GetData(AtomicString("--x"))
                   .value_or(nullptr));
   EXPECT_TRUE(style->GetVariableData(AtomicString("--y")));
   EXPECT_TRUE(style->GetVariableData(AtomicString("--z")));
@@ -1053,13 +1061,13 @@ TEST_P(AnimationCompositorAnimationsTest,
 
 TEST_P(AnimationCompositorAnimationsTest,
        CanStartEffectOnCompositorNonLinearTimingFunctionOnFirstOrLastFrame) {
-  keyframe_vector2_->at(0)->SetEasing(cubic_ease_timing_function_.get());
+  keyframe_vector2().at(0)->SetEasing(cubic_ease_timing_function_.get());
   keyframe_animation_effect2_ =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector2_);
+      MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector2());
 
-  keyframe_vector5_->at(3)->SetEasing(cubic_ease_timing_function_.get());
+  keyframe_vector5().at(3)->SetEasing(cubic_ease_timing_function_.get());
   keyframe_animation_effect5_ =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector5_);
+      MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector5());
 
   timing_.timing_function = cubic_ease_timing_function_;
   EXPECT_EQ(CanStartEffectOnCompositor(timing_, *keyframe_animation_effect2_),
@@ -1265,7 +1273,7 @@ TEST_P(AnimationCompositorAnimationsTest,
       *effect1->GetPropertySpecificKeyframes(target_property1h);
   EXPECT_EQ(2u, keyframes1.size());
   EXPECT_FALSE(keyframes1[0]->GetCompositorKeyframeValue());
-  EXPECT_EQ(1u, effect1->Properties().size());
+  EXPECT_EQ(1u, effect1->Properties().UniqueProperties().size());
   EXPECT_TRUE(CheckCanStartEffectOnCompositor(timing_, *element_.Get(),
                                               animation1, *effect1) &
               CompositorAnimations::kUnsupportedCSSProperty);
@@ -1288,7 +1296,7 @@ TEST_P(AnimationCompositorAnimationsTest,
       *effect2->GetPropertySpecificKeyframes(target_property2h);
   EXPECT_EQ(2u, keyframes2.size());
   EXPECT_TRUE(keyframes2[0]->GetCompositorKeyframeValue());
-  EXPECT_EQ(1u, effect2->Properties().size());
+  EXPECT_EQ(1u, effect2->Properties().UniqueProperties().size());
   EXPECT_TRUE(CheckCanStartEffectOnCompositor(timing_, *inline_.Get(),
                                               animation2, *effect2) &
               CompositorAnimations::
@@ -1314,7 +1322,7 @@ TEST_P(AnimationCompositorAnimationsTest,
       *effect3->GetPropertySpecificKeyframes(target_property3h);
   EXPECT_EQ(2u, keyframes3.size());
   EXPECT_TRUE(keyframes3[0]->GetCompositorKeyframeValue());
-  EXPECT_EQ(1u, effect3->Properties().size());
+  EXPECT_EQ(1u, effect3->Properties().UniqueProperties().size());
   EXPECT_TRUE(CheckCanStartEffectOnCompositor(timing_, *element_.Get(),
                                               animation3, *effect3) &
               CompositorAnimations::kUnsupportedCSSProperty);
@@ -1399,11 +1407,12 @@ TEST_P(AnimationCompositorAnimationsTest,
                                                      nullptr);
 
   // Make sure supported properties do not register a failure
-  PropertyHandleSet unsupported_properties1;
-  EXPECT_EQ(CheckCanStartEffectOnCompositor(timing_, *inline_.Get(), animation1,
-                                            *effect1, &unsupported_properties1),
+  PropertyHandleSet unsupported_properties_for_tracing1;
+  EXPECT_EQ(CheckCanStartEffectOnCompositor(
+                timing_, *inline_.Get(), animation1, *effect1,
+                &unsupported_properties_for_tracing1),
             CompositorAnimations::kNoFailure);
-  EXPECT_TRUE(unsupported_properties1.empty());
+  EXPECT_TRUE(unsupported_properties_for_tracing1.empty());
 
   StringKeyframeEffectModel* effect2 = CreateKeyframeEffectModel(
       CreateReplaceOpKeyframe(CSSPropertyID::kHeight, "100px", 0),
@@ -1417,15 +1426,16 @@ TEST_P(AnimationCompositorAnimationsTest,
                                                      nullptr);
 
   // Make sure unsupported properties are reported
-  PropertyHandleSet unsupported_properties2;
-  EXPECT_TRUE(CheckCanStartEffectOnCompositor(timing_, *inline_.Get(),
-                                              animation2, *effect2,
-                                              &unsupported_properties2) &
+  PropertyHandleSet unsupported_properties_for_tracing2;
+  EXPECT_TRUE(CheckCanStartEffectOnCompositor(
+                  timing_, *inline_.Get(), animation2, *effect2,
+                  &unsupported_properties_for_tracing2) &
               CompositorAnimations::kUnsupportedCSSProperty);
-  EXPECT_EQ(unsupported_properties2.size(), 1U);
-  EXPECT_EQ(
-      unsupported_properties2.begin()->GetCSSPropertyName().ToAtomicString(),
-      "height");
+  EXPECT_EQ(unsupported_properties_for_tracing2.size(), 1U);
+  EXPECT_EQ(unsupported_properties_for_tracing2.begin()
+                ->GetCSSPropertyName()
+                .ToAtomicString(),
+            "height");
 
   StringKeyframeEffectModel* effect3 =
       MakeGarbageCollected<StringKeyframeEffectModel>(StringKeyframeVector({
@@ -1449,82 +1459,83 @@ TEST_P(AnimationCompositorAnimationsTest,
                                                      nullptr);
 
   // Make sure only the unsupported properties are reported
-  PropertyHandleSet unsupported_properties3;
-  EXPECT_TRUE(CheckCanStartEffectOnCompositor(timing_, *inline_.Get(),
-                                              animation3, *effect3,
-                                              &unsupported_properties3) &
+  PropertyHandleSet unsupported_properties_for_tracing3;
+  EXPECT_TRUE(CheckCanStartEffectOnCompositor(
+                  timing_, *inline_.Get(), animation3, *effect3,
+                  &unsupported_properties_for_tracing3) &
               CompositorAnimations::kUnsupportedCSSProperty);
-  EXPECT_EQ(unsupported_properties3.size(), 1U);
-  EXPECT_EQ(
-      unsupported_properties3.begin()->GetCSSPropertyName().ToAtomicString(),
-      "height");
+  EXPECT_EQ(unsupported_properties_for_tracing3.size(), 1U);
+  EXPECT_EQ(unsupported_properties_for_tracing3.begin()
+                ->GetCSSPropertyName()
+                .ToAtomicString(),
+            "height");
 }
 
 TEST_P(AnimationCompositorAnimationsTest,
        CanStartEffectOnCompositorTimingFunctionChainedCubicMatchingOffsets) {
-  keyframe_vector2_->at(0)->SetEasing(cubic_ease_timing_function_.get());
+  keyframe_vector2().at(0)->SetEasing(cubic_ease_timing_function_.get());
   keyframe_animation_effect2_ =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector2_);
+      MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector2());
   EXPECT_EQ(CanStartEffectOnCompositor(timing_, *keyframe_animation_effect2_),
             CompositorAnimations::kNoFailure);
 
-  keyframe_vector2_->at(0)->SetEasing(cubic_custom_timing_function_.get());
+  keyframe_vector2().at(0)->SetEasing(cubic_custom_timing_function_.get());
   keyframe_animation_effect2_ =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector2_);
+      MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector2());
   EXPECT_EQ(CanStartEffectOnCompositor(timing_, *keyframe_animation_effect2_),
             CompositorAnimations::kNoFailure);
 
-  keyframe_vector5_->at(0)->SetEasing(cubic_ease_timing_function_.get());
-  keyframe_vector5_->at(1)->SetEasing(cubic_custom_timing_function_.get());
-  keyframe_vector5_->at(2)->SetEasing(cubic_custom_timing_function_.get());
-  keyframe_vector5_->at(3)->SetEasing(cubic_custom_timing_function_.get());
+  keyframe_vector5().at(0)->SetEasing(cubic_ease_timing_function_.get());
+  keyframe_vector5().at(1)->SetEasing(cubic_custom_timing_function_.get());
+  keyframe_vector5().at(2)->SetEasing(cubic_custom_timing_function_.get());
+  keyframe_vector5().at(3)->SetEasing(cubic_custom_timing_function_.get());
   keyframe_animation_effect5_ =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector5_);
+      MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector5());
   EXPECT_EQ(CanStartEffectOnCompositor(timing_, *keyframe_animation_effect5_),
             CompositorAnimations::kNoFailure);
 }
 
 TEST_P(AnimationCompositorAnimationsTest,
        CanStartEffectOnCompositorTimingFunctionMixedGood) {
-  keyframe_vector5_->at(0)->SetEasing(linear_timing_function_.get());
-  keyframe_vector5_->at(1)->SetEasing(cubic_ease_timing_function_.get());
-  keyframe_vector5_->at(2)->SetEasing(cubic_ease_timing_function_.get());
-  keyframe_vector5_->at(3)->SetEasing(linear_timing_function_.get());
+  keyframe_vector5().at(0)->SetEasing(linear_timing_function_.get());
+  keyframe_vector5().at(1)->SetEasing(cubic_ease_timing_function_.get());
+  keyframe_vector5().at(2)->SetEasing(cubic_ease_timing_function_.get());
+  keyframe_vector5().at(3)->SetEasing(linear_timing_function_.get());
   keyframe_animation_effect5_ =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector5_);
+      MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector5());
   EXPECT_EQ(CanStartEffectOnCompositor(timing_, *keyframe_animation_effect5_),
             CompositorAnimations::kNoFailure);
 }
 
 TEST_P(AnimationCompositorAnimationsTest,
        CanStartEffectOnCompositorTimingFunctionWithStepOrFrameOkay) {
-  keyframe_vector2_->at(0)->SetEasing(step_timing_function_.get());
+  keyframe_vector2().at(0)->SetEasing(step_timing_function_.get());
   keyframe_animation_effect2_ =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector2_);
+      MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector2());
   EXPECT_EQ(CanStartEffectOnCompositor(timing_, *keyframe_animation_effect2_),
             CompositorAnimations::kNoFailure);
 
-  keyframe_vector5_->at(0)->SetEasing(step_timing_function_.get());
-  keyframe_vector5_->at(1)->SetEasing(linear_timing_function_.get());
-  keyframe_vector5_->at(2)->SetEasing(cubic_ease_timing_function_.get());
+  keyframe_vector5().at(0)->SetEasing(step_timing_function_.get());
+  keyframe_vector5().at(1)->SetEasing(linear_timing_function_.get());
+  keyframe_vector5().at(2)->SetEasing(cubic_ease_timing_function_.get());
   keyframe_animation_effect5_ =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector5_);
+      MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector5());
   EXPECT_EQ(CanStartEffectOnCompositor(timing_, *keyframe_animation_effect5_),
             CompositorAnimations::kNoFailure);
 
-  keyframe_vector5_->at(1)->SetEasing(step_timing_function_.get());
-  keyframe_vector5_->at(2)->SetEasing(cubic_ease_timing_function_.get());
-  keyframe_vector5_->at(3)->SetEasing(linear_timing_function_.get());
+  keyframe_vector5().at(1)->SetEasing(step_timing_function_.get());
+  keyframe_vector5().at(2)->SetEasing(cubic_ease_timing_function_.get());
+  keyframe_vector5().at(3)->SetEasing(linear_timing_function_.get());
   keyframe_animation_effect5_ =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector5_);
+      MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector5());
   EXPECT_EQ(CanStartEffectOnCompositor(timing_, *keyframe_animation_effect5_),
             CompositorAnimations::kNoFailure);
 
-  keyframe_vector5_->at(0)->SetEasing(linear_timing_function_.get());
-  keyframe_vector5_->at(2)->SetEasing(cubic_ease_timing_function_.get());
-  keyframe_vector5_->at(3)->SetEasing(step_timing_function_.get());
+  keyframe_vector5().at(0)->SetEasing(linear_timing_function_.get());
+  keyframe_vector5().at(2)->SetEasing(cubic_ease_timing_function_.get());
+  keyframe_vector5().at(3)->SetEasing(step_timing_function_.get());
   keyframe_animation_effect5_ =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*keyframe_vector5_);
+      MakeGarbageCollected<StringKeyframeEffectModel>(keyframe_vector5());
   EXPECT_EQ(CanStartEffectOnCompositor(timing_, *keyframe_animation_effect5_),
             CompositorAnimations::kNoFailure);
 }
@@ -1568,22 +1579,6 @@ TEST_P(AnimationCompositorAnimationsTest, CanStartEffectOnCompositorBasic) {
       non_allowed_frames_vector);
   EXPECT_TRUE(CanStartEffectOnCompositor(timing_, *non_allowed_frames) &
               CompositorAnimations::kEffectHasNonReplaceCompositeMode);
-
-  // Set SVGAttribute keeps a pointer to this thing for the lifespan of
-  // the Keyframe.  This is ugly but sufficient to work around it.
-  QualifiedName fake_name(AtomicString("prefix"), AtomicString("local"),
-                          AtomicString("uri"));
-
-  StringKeyframeVector non_css_frames_vector;
-  non_css_frames_vector.push_back(CreateSVGKeyframe(fake_name, "cargo", 0.0));
-  non_css_frames_vector.push_back(CreateSVGKeyframe(fake_name, "Fargo", 1.0));
-  auto* non_css_frames =
-      MakeGarbageCollected<StringKeyframeEffectModel>(non_css_frames_vector);
-  EXPECT_TRUE(CanStartEffectOnCompositor(timing_, *non_css_frames) &
-              CompositorAnimations::kAnimationAffectsNonCSSProperties);
-  EXPECT_TRUE(non_css_frames->RequiresPropertyNode());
-  // NB: Important that non_css_frames_vector goes away and cleans up
-  // before fake_name.
 }
 
 // -----------------------------------------------------------------------
@@ -2085,14 +2080,16 @@ TEST_P(AnimationCompositorAnimationsTest, MixedCustomPropertyAnimation) {
 
 TEST_P(AnimationCompositorAnimationsTest,
        CancelIncompatibleCompositorAnimations) {
-  Persistent<HeapVector<Member<StringKeyframe>>> key_frames =
-      MakeGarbageCollected<HeapVector<Member<StringKeyframe>>>(
+  Persistent<GCedHeapVector<Member<StringKeyframe>>> key_frames =
+      MakeGarbageCollected<GCedHeapVector<Member<StringKeyframe>>>(
           CreateDefaultKeyframeVector(CSSPropertyID::kOpacity,
                                       EffectModel::kCompositeReplace));
   KeyframeEffectModelBase* animation_effect1 =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*key_frames);
+      MakeGarbageCollected<StringKeyframeEffectModel>(
+          StringKeyframeEffectModel::KeyframeVector(*key_frames.Get()));
   KeyframeEffectModelBase* animation_effect2 =
-      MakeGarbageCollected<StringKeyframeEffectModel>(*key_frames);
+      MakeGarbageCollected<StringKeyframeEffectModel>(
+          StringKeyframeEffectModel::KeyframeVector(*key_frames.Get()));
 
   Timing timing;
   timing.iteration_duration = ANIMATION_TIME_DELTA_FROM_SECONDS(1);
@@ -2538,13 +2535,6 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   EXPECT_FALSE(CanStartAnimation("svg-zoomed"));
   EXPECT_FALSE(CanStartAnimation("rect-zoomed"));
-
-  To<SVGElement>(GetDocument().getElementById(AtomicString("rect")))
-      ->SetWebAnimatedAttribute(
-          svg_names::kXAttr,
-          MakeGarbageCollected<SVGLength>(SVGLength::Initial::kPercent50,
-                                          SVGLengthMode::kOther));
-  EXPECT_FALSE(CanStartAnimation("rect"));
 }
 
 TEST_P(AnimationCompositorAnimationsTest, UnsupportedSVGCSSProperty) {
@@ -2566,7 +2556,41 @@ TEST_P(AnimationCompositorAnimationsTest, UnsupportedSVGCSSProperty) {
       *element->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(CompositorAnimations::kUnsupportedCSSProperty,
             animation.CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
+}
+
+TEST_P(AnimationCompositorAnimationsTest, UnsupportedSVGResource) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes slide {
+        0% { transform: translateX(-100%); }
+        100% { transform: translateX(-10%); }
+      }
+      svg * {
+        animation: slide 4s linear infinite;
+      }
+    </style>
+    <svg id="root">
+      <linearGradient>
+        <stop/>
+      </linearGradient>
+      <pattern>
+        <rect width="100" height="100"/>
+      </pattern>
+    </svg>
+  )HTML");
+
+  for (Element& child :
+       ElementTraversal::DescendantsOf(*GetElementById("root"))) {
+    const Animation& animation =
+        *child.GetElementAnimations()->Animations().begin()->key;
+    EXPECT_TRUE(animation.CheckCanStartAnimationOnCompositor(
+                    GetDocument().View()->GetPaintArtifactCompositor(),
+                    StartOnCompositorReason::kGeneric) &
+                CompositorAnimations::kTargetHasInvalidCompositingState)
+        << child.localName();
+  }
 }
 
 TEST_P(AnimationCompositorAnimationsTest,
@@ -2647,7 +2671,8 @@ TEST_P(AnimationCompositorAnimationsTest, Fragmented) {
   EXPECT_TRUE(target->GetLayoutObject()->IsFragmented());
   EXPECT_EQ(CompositorAnimations::kTargetHasInvalidCompositingState,
             animation.CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
 }
 
 TEST_P(AnimationCompositorAnimationsTest,
@@ -2727,7 +2752,8 @@ TEST_P(AnimationCompositorAnimationsTest,
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   // Setting a small negative playback rate has the following effects:
   // The scaled active duration in microseconds now exceeds the max
   // for an int64. Since the playback rate is negative we need to jump
@@ -2736,14 +2762,15 @@ TEST_P(AnimationCompositorAnimationsTest,
   animation->setPlaybackRate(-0.01);
   EXPECT_TRUE(CompositorAnimations::kInvalidAnimationOrEffect &
               animation->CheckCanStartAnimationOnCompositor(
-                  GetDocument().View()->GetPaintArtifactCompositor()));
+                  GetDocument().View()->GetPaintArtifactCompositor(),
+                  StartOnCompositorReason::kGeneric));
 }
 
 class ScopedBackgroundColorPaintImageGenerator {
  public:
   explicit ScopedBackgroundColorPaintImageGenerator(LocalFrame* frame)
       : paint_image_generator_(
-        MakeGarbageCollected<FakeBackgroundColorPaintImageGenerator>()),
+            MakeGarbageCollected<FakeBackgroundColorPaintImageGenerator>()),
         frame_(frame) {
     frame_->SetBackgroundColorPaintImageGeneratorForTesting(
         paint_image_generator_);
@@ -2797,7 +2824,7 @@ class ScopedClipPathPaintImageGenerator {
   class FakeClipPathPaintImageGenerator : public ClipPathPaintImageGenerator {
     scoped_refptr<Image> Paint(float zoom,
                                const gfx::RectF& reference_box,
-                               const gfx::SizeF& clip_area_size,
+                               const gfx::RectF& clip_area_rect,
                                const Node& node) override {
       LayoutObject* layout_object = node.GetLayoutObject();
       layout_object->GetMutableForPainting().FirstFragment().EnsureId();
@@ -2811,6 +2838,11 @@ class ScopedClipPathPaintImageGenerator {
       // are violated. These additional constraints should be tested in
       // *_paint_definitiion_test.cc.
       return GetAnimation(element, PropertyHandle(GetCSSPropertyClipPath()));
+    }
+
+    std::optional<gfx::RectF> GetAnimationBoundingRect(
+        const LayoutObject& obj) override {
+      return gfx::RectF(InfiniteIntRect());
     }
 
     void Shutdown() override {}
@@ -2902,7 +2934,8 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletProperties) {
   // Restricted to 1 native paint worklet property per animation.
   EXPECT_EQ(CompositorAnimations::kUnsupportedCSSProperty,
             animation->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNotComposited,
             target->GetElementAnimations()->CompositedBackgroundColorStatus());
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNotComposited,
@@ -2915,7 +2948,8 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletProperties) {
       animation->GetNativePaintWorkletReasons());
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
             target->GetElementAnimations()->CompositedBackgroundColorStatus());
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNoAnimation,
@@ -2927,7 +2961,8 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletProperties) {
             animation->GetNativePaintWorkletReasons());
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNoAnimation,
             target->GetElementAnimations()->CompositedBackgroundColorStatus());
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
@@ -2939,19 +2974,75 @@ TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletProperties) {
   auto it = target->GetElementAnimations()->Animations().begin();
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             it->key->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   EXPECT_TRUE(it->key->HasActiveAnimationsOnCompositor());
   // Intentionally flattening the traversal of the animations so that in the
   // event of a failure, we know which animation was problematic.
   it++;
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             it->key->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
 
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
             target->GetElementAnimations()->CompositedBackgroundColorStatus());
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
             target->GetElementAnimations()->CompositedClipPathStatus());
+}
+
+TEST_P(AnimationCompositorAnimationsTest, NativePaintWorkletForcedColorsMode) {
+  // Setting forced color mode suppresses background-color as a valid native
+  // paint worklet property.
+  ColorSchemeHelper color_scheme_helper(GetDocument());
+  color_scheme_helper.SetInForcedColors(GetDocument(),
+                                        /*in_forced_colors=*/true);
+
+  std::unique_ptr<ScopedCompositeBGColorAnimationForTest>
+      scoped_composite_bgcolor_animation =
+          std::make_unique<ScopedCompositeBGColorAnimationForTest>(true);
+
+  // Normally, we don't get image generators set up in a testing environment.
+  // Construct fake ones to allow us to test that we are making the correct
+  // compositing decision.
+  ScopedBackgroundColorPaintImageGenerator background_image_generator(
+      GetDocument().GetFrame());
+
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes anim {
+        0% {
+          background-color: red;
+        }
+        100% {
+          background-color: green;
+        }
+      }
+
+      #target {
+        width: 20vw;
+        height: 20vw;
+        display: inline-block;
+        animation: anim 1s linear;
+      }
+    }
+    </style>
+    <div id="target"></div>
+  )HTML");
+
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Animation* animation =
+      target->GetElementAnimations()->Animations().begin()->key;
+  EXPECT_EQ(Animation::NativePaintWorkletProperties::kNoPaintWorklet,
+            animation->GetNativePaintWorkletReasons());
+  EXPECT_EQ(CompositorAnimations::kUnsupportedCSSProperty,
+            animation->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
+  EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNoAnimation,
+            target->GetElementAnimations()->CompositedBackgroundColorStatus());
 }
 
 TEST_P(AnimationCompositorAnimationsTest, BackgroundShorthand) {
@@ -2987,7 +3078,8 @@ TEST_P(AnimationCompositorAnimationsTest, BackgroundShorthand) {
 
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
 
   EXPECT_TRUE(IsUseCounted(WebFeature::kStaticPropertyInAnimation));
 }
@@ -3036,20 +3128,21 @@ TEST_P(AnimationCompositorAnimationsTest, ClipPathWithViewTimeline) {
   Element* element = GetElementById("target");
   EXPECT_TRUE(element->GetElementAnimations());
   EXPECT_EQ(element->GetElementAnimations()->Animations().size(), 1u);
-  // A scroll-driven animation that is outside the active phase is forced onto
-  // the main thread. No need to tick even on the compositor until scrolled.
+  // TODO(crbug.com/403708813): Native paint worklets do not presently support
+  // non-monotonic timelines. Once fixed, we may get fresh compositing decisions
+  // when entering and leaving the active phase. For now, the compositing
+  // decision remains kNotComposited.
   EXPECT_EQ(element->GetElementAnimations()->CompositedClipPathStatus(),
             ElementAnimations::CompositedPaintStatus::kNotComposited);
   Animation* animation =
       element->GetElementAnimations()->Animations().begin()->key;
   EXPECT_FALSE(animation->HasActiveAnimationsOnCompositor());
-  EXPECT_EQ(CompositorAnimations::kInvalidAnimationOrEffect,
+  EXPECT_EQ(CompositorAnimations::kUnsupportedCSSProperty,
             animation->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()) &
-                CompositorAnimations::kInvalidAnimationOrEffect);
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric) &
+                CompositorAnimations::kUnsupportedCSSProperty);
 
-  // Shrinking the top spacer places the animated element onscreen and the
-  // animation enters the active phase. A new compositing decision is made.
   GetElementById("adjustable-spacer")
       ->classList()
       .add({"thin"}, ASSERT_NO_EXCEPTION);
@@ -3063,11 +3156,9 @@ TEST_P(AnimationCompositorAnimationsTest, ClipPathWithViewTimeline) {
   UpdateAllLifecyclePhasesForTest();
 
   EXPECT_EQ(element->GetElementAnimations()->CompositedClipPathStatus(),
-            ElementAnimations::CompositedPaintStatus::kComposited);
-  EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+            ElementAnimations::CompositedPaintStatus::kNotComposited);
+  EXPECT_FALSE(animation->HasActiveAnimationsOnCompositor());
 
-  // Expanding the top spacer places the animated element off-screen and the
-  // animation enters the before phase. A new compositing decision is made.
   GetElementById("adjustable-spacer")
       ->classList()
       .remove({"thin"}, ASSERT_NO_EXCEPTION);
@@ -3155,7 +3246,8 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
             target->GetElementAnimations()->CompositedBackgroundColorStatus());
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNoAnimation,
@@ -3164,7 +3256,8 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation2->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNoAnimation,
             target2->GetElementAnimations()->CompositedBackgroundColorStatus());
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNoAnimation,
@@ -3173,7 +3266,8 @@ TEST_P(AnimationCompositorAnimationsTest,
 
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation3->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNoAnimation,
             target3->GetElementAnimations()->CompositedBackgroundColorStatus());
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kComposited,
@@ -3257,12 +3351,14 @@ TEST_P(AnimationCompositorAnimationsTest,
   HeapVector<Member<Animation>> animations = target->getAnimations();
   EXPECT_EQ(CompositorAnimations::kTargetHasIncompatibleAnimations,
             animations[0]->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   EXPECT_FALSE(animations[0]->HasActiveAnimationsOnCompositor());
   EXPECT_EQ(CompositorAnimations::kUnsupportedCSSProperty |
                 CompositorAnimations::kTargetHasIncompatibleAnimations,
             animations[1]->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   EXPECT_FALSE(animations[1]->HasActiveAnimationsOnCompositor());
 
   EXPECT_EQ(ElementAnimations::CompositedPaintStatus::kNotComposited,
@@ -3311,7 +3407,8 @@ TEST_P(AnimationCompositorAnimationsTest, StaticNonCompositableProperty) {
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   EXPECT_TRUE(IsUseCounted(WebFeature::kStaticPropertyInAnimation));
 }
 
@@ -3337,7 +3434,8 @@ TEST_P(AnimationCompositorAnimationsTest, StaticCompositableProperty) {
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_TRUE(CompositorAnimations::kAnimationHasNoVisibleChange &
               animation->CheckCanStartAnimationOnCompositor(
-                  GetDocument().View()->GetPaintArtifactCompositor()));
+                  GetDocument().View()->GetPaintArtifactCompositor(),
+                  StartOnCompositorReason::kGeneric));
   EXPECT_TRUE(IsUseCounted(WebFeature::kStaticPropertyInAnimation));
 }
 
@@ -3360,7 +3458,8 @@ TEST_P(AnimationCompositorAnimationsTest, EmptyKeyframes) {
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_TRUE(CompositorAnimations::kAnimationHasNoVisibleChange &
               animation->CheckCanStartAnimationOnCompositor(
-                  GetDocument().View()->GetPaintArtifactCompositor()));
+                  GetDocument().View()->GetPaintArtifactCompositor(),
+                  StartOnCompositorReason::kGeneric));
   EXPECT_FALSE(IsUseCounted(WebFeature::kStaticPropertyInAnimation));
 }
 
@@ -3386,7 +3485,8 @@ TEST_P(AnimationCompositorAnimationsTest, StaticPropertiesPlusStartDelay) {
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
   EXPECT_TRUE(IsUseCounted(WebFeature::kStaticPropertyInAnimation));
@@ -3400,6 +3500,156 @@ TEST_P(AnimationCompositorAnimationsTest, StaticPropertiesPlusStartDelay) {
       PropertyHandle(GetCSSPropertyOpacity())));
   EXPECT_FALSE(keyframe_effect->HasActiveAnimationsOnCompositor(
       PropertyHandle(GetCSSPropertyTransform())));
+}
+
+TEST_P(AnimationCompositorAnimationsTest,
+       ProvisionallyStaticWithNeutralKeyframe) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes resize-from {
+        from {
+          height: 200px;
+          width: 200px;
+        }
+      }
+      @keyframes resize-to {
+        to {
+          height: 200px;
+          width: 200px;
+        }
+      }
+      #target1, #target2 {
+        height: 200px;
+        width: 200px;
+      }
+      #target1 {
+        animation: resize-from 1s;
+      }
+      #target2 {
+        animation: resize-to 1s;
+      }
+      #target1.tweak, #target2.tweak {
+        height: 100px;
+        width: 100px;
+      }
+    </style>
+    <div id="target1"></div>
+    <div id="target2"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  Element* target1 = GetDocument().getElementById(AtomicString("target1"));
+  Element* target2 = GetDocument().getElementById(AtomicString("target2"));
+  Animation* animation1 =
+      target1->GetElementAnimations()->Animations().begin()->key;
+  Animation* animation2 =
+      target2->GetElementAnimations()->Animations().begin()->key;
+
+  // Presently static as the underlying height and width match the keyframe
+  // values.
+  EXPECT_EQ(CompositorAnimations::kAnimationHasNoVisibleChange,
+            animation1->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
+  EXPECT_EQ(CompositorAnimations::kAnimationHasNoVisibleChange,
+            animation2->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
+
+  target1->classList().add({"tweak"}, ASSERT_NO_EXCEPTION);
+  target2->classList().add({"tweak"}, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  // Start ticking the animation on the main thread.
+  EXPECT_EQ(animation1->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric) &
+                CompositorAnimations::kUnsupportedCSSProperty,
+            CompositorAnimations::kUnsupportedCSSProperty);
+  EXPECT_EQ(animation2->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric) &
+                CompositorAnimations::kUnsupportedCSSProperty,
+            CompositorAnimations::kUnsupportedCSSProperty);
+}
+
+TEST_P(AnimationCompositorAnimationsTest,
+       ProvisionallyStaticWithNeutralKeyframeInheritedProerty) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes resize {
+        to {
+          height: 160px;
+          width: 160px;
+        }
+      }
+      #container {
+        font-size: 16px;
+      }
+      #container.tweak {
+        font-size: 10px;
+      }
+      #target {
+        height: 10em;
+        width: 10em;
+        animation: resize 1s;
+      }
+    </style>
+    <div id="container">
+      <div id="target"></div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Animation* animation =
+      target->GetElementAnimations()->Animations().begin()->key;
+
+  // Presently static as the underlying values matches the keyframe values.
+  EXPECT_EQ(CompositorAnimations::kAnimationHasNoVisibleChange,
+            animation->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
+
+  container->classList().add({"tweak"}, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  // Start ticking the animation on the main thread.
+  EXPECT_EQ(animation->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric) &
+                CompositorAnimations::kUnsupportedCSSProperty,
+            CompositorAnimations::kUnsupportedCSSProperty);
+}
+
+TEST_P(AnimationCompositorAnimationsTest, NeutralKeyframeCompositeAdd) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes resize-from {
+        from {
+          height: 200px;
+          width: 200px;
+        }
+      }
+      #target {
+        height: 200px;
+        width: 200px;
+        animation: resize-from 1s;
+        animation-composition: add;
+      }
+    </style>
+    <div id="target"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Animation* animation =
+      target->GetElementAnimations()->Animations().begin()->key;
+
+  // Not static due to composite mode.
+  EXPECT_EQ(animation->CheckCanStartAnimationOnCompositor(
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric) &
+                CompositorAnimations::kUnsupportedCSSProperty,
+            CompositorAnimations::kUnsupportedCSSProperty);
 }
 
 TEST_P(AnimationCompositorAnimationsTest,
@@ -3430,9 +3680,556 @@ TEST_P(AnimationCompositorAnimationsTest,
       target->GetElementAnimations()->Animations().begin()->key;
   EXPECT_EQ(CompositorAnimations::kNoFailure,
             animation->CheckCanStartAnimationOnCompositor(
-                GetDocument().View()->GetPaintArtifactCompositor()));
+                GetDocument().View()->GetPaintArtifactCompositor(),
+                StartOnCompositorReason::kGeneric));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(animation->HasActiveAnimationsOnCompositor());
+}
+
+class CompositorAnimationTriggerTest : public SimTest {
+ public:
+  CompositorAnimationTriggerTest() {
+    scoped_composited_timeline_triggers_ =
+        std::make_unique<ScopedCompositorTimelineTriggerForTest>(true);
+  }
+  void SetUp() override {
+    was_threaded_animation_enabled_ =
+        content::TestBlinkWebUnitTestSupport::SetThreadedAnimationEnabled(true);
+    SimTest::SetUp();
+  }
+
+  void TearDown() override {
+    SimTest::TearDown();
+
+    content::TestBlinkWebUnitTestSupport::SetThreadedAnimationEnabled(
+        was_threaded_animation_enabled_);
+  }
+
+  cc::LayerTreeHostImpl* GetLayerTreeHostImpl() {
+    return static_cast<cc::SingleThreadProxy*>(
+               GetWebFrameWidget().LayerTreeHostForTesting()->proxy())
+        ->LayerTreeHostImplForTesting();
+  }
+
+  cc::AnimationHost* GetAnimationHostImpl() {
+    return static_cast<cc::AnimationHost*>(
+        GetLayerTreeHostImpl()->mutator_host());
+  }
+
+  Element* GetElement(String id) {
+    return GetDocument().getElementById(AtomicString(id));
+  }
+
+ private:
+  std::unique_ptr<ScopedCompositorTimelineTriggerForTest>
+      scoped_composited_timeline_triggers_;
+  bool was_threaded_animation_enabled_;
+};
+
+TEST_F(CompositorAnimationTriggerTest, AddTimelineTriggers) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      @keyframes expand {
+        from { transform: scaleX(1); }
+        to { transform: scaleX(5); }
+      }
+      @keyframes fadein {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      @keyframes blur {
+        to { backdrop-filter: blur(5px); }
+      }
+
+      .single-animation {
+        timeline-trigger: --trigger view();
+        animation: expand .5s;
+        animation-trigger: --trigger none;
+      }
+      .multiple-animations {
+        timeline-trigger: --trigger view(), --trigger2 view(),
+                          --trigger3 view();
+        animation: expand .5s, fadein .4s, blur .3s;
+        animation-trigger: --trigger none, --trigger2 none, --trigger3 none;
+      }
+
+      #target {
+        background: green;
+        height: 100px;
+        width: 100px;
+      }
+    </style>
+    <div id="target"></div>
+  )HTML");
+  Compositor().BeginFrame();
+
+  Element* target = GetElement("target");
+
+  cc::AnimationHost* host = GetAnimationHostImpl();
+  const cc::AnimationHost::IdToTriggerMap& triggers =
+      host->GetTriggersForTesting();
+
+  // Test for the presence of n triggers, each of which is associated with a
+  // separate animation.
+  // NOTE(crbug.com/474398437): Currently, a trigger may be associated with
+  // multiple animations but an animation may only be associated with a single
+  // trigger. We will eventually support associating an animation with multiple
+  // triggers.
+  auto test_for_n_triggers = [&](int n) {
+    EXPECT_EQ(triggers.size(), n);
+    for (auto& it : triggers) {
+      cc::AnimationTrigger* trigger = it.second.get();
+      EXPECT_TRUE(trigger->IsTimelineTrigger());
+      EXPECT_FALSE(trigger->IsEventTrigger());
+      EXPECT_EQ(trigger->GetAnimationDataForTest().size(), 1);
+      int timeline_id = trigger->GetAnimationDataForTest().begin()->timeline_id;
+      cc::AnimationTimeline* timeline = host->GetTimelineById(timeline_id);
+      int animation_id =
+          trigger->GetAnimationDataForTest().begin()->animation_id;
+      // TODO(crbug.com/451238244): Modify this to check that the animation *is*
+      // playing (perhaps after a few impl frames promoting the KeyframeModels)
+      // as the target is within the trigger range. For now,
+      // cc::AnimationTriggers are not functional, so the Keyframes remain
+      // paused.
+      cc::Animation* cc_animation = timeline->GetAnimationById(animation_id);
+      cc::KeyframeEffect* effect = cc_animation->keyframe_effect();
+      for (const auto& km : effect->keyframe_models()) {
+        EXPECT_EQ(km->run_state(), gfx::KeyframeModel::RunState::PAUSED);
+      }
+    }
+  };
+
+  test_for_n_triggers(0);
+
+  target->classList().add({"single-animation"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  test_for_n_triggers(1);
+
+  target->classList().remove({"single-animation"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  test_for_n_triggers(0);
+
+  // This tests multiple animations, each with a single trigger.
+  target->classList().add({"multiple-animations"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  test_for_n_triggers(3);
+
+  target->classList().remove({"multiple-animations"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  test_for_n_triggers(0);
+}
+
+TEST_F(CompositorAnimationTriggerTest, ChangeTimelineTrigger) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      @keyframes expand {
+        from { transform: scaleX(1); }
+        to { transform: scaleX(5); }
+      }
+
+      .source1 {
+        timeline-trigger: --trigger --timeline;
+      }
+      .source2 {
+        timeline-trigger: --trigger scroll();
+      }
+      .source3 {
+        timeline-trigger: --trigger view() contain 0%;
+      }
+
+      #target {
+        animation: expand .5s;
+        animation-trigger: --trigger play;
+        background: green;
+        height: 100px;
+        width: 100px;
+        view-timeline: --timeline;
+      }
+    </style>
+    <div id="target" class="source1"></div>
+  )HTML");
+  Compositor().BeginFrame();
+
+  Element* target = GetElement("target");
+
+  cc::AnimationHost* host = GetAnimationHostImpl();
+  const cc::AnimationHost::IdToTriggerMap& triggers =
+      host->GetTriggersForTesting();
+  scoped_refptr<cc::AnimationTrigger> trigger1 = triggers.begin()->second;
+
+  target->classList().remove({"source1"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  EXPECT_TRUE(triggers.empty());
+
+  target->classList().add({"source2"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  scoped_refptr<cc::AnimationTrigger> trigger2 = triggers.begin()->second.get();
+  EXPECT_NE(trigger1, trigger2);
+  EXPECT_NE(trigger1->id(), trigger2->id());
+
+  target->classList().remove({"source2"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  EXPECT_TRUE(triggers.empty());
+
+  target->classList().add({"source3"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  scoped_refptr<cc::AnimationTrigger> trigger3 = triggers.begin()->second.get();
+  EXPECT_NE(trigger1, trigger3);
+  EXPECT_NE(trigger1->id(), trigger2->id());
+  EXPECT_NE(trigger2, trigger3);
+  EXPECT_NE(trigger2->id(), trigger3->id());
+}
+
+TEST_F(CompositorAnimationTriggerTest, MultipleAnimationsPerTimelineTrigger) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      @keyframes expand {
+        from { transform: scaleX(1); }
+        to { transform: scaleX(5); }
+      }
+      @keyframes fadein {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      @keyframes blur {
+        to { backdrop-filter: blur(5px); }
+      }
+
+      .one {
+        timeline-trigger: --trigger view();
+        animation: expand .5s;
+        animation-trigger: --trigger play;
+      }
+      .two {
+        timeline-trigger: --trigger view();
+        animation: expand .5s, fadein .4s;
+        animation-trigger: --trigger play, --trigger pause;
+      }
+      .three {
+        timeline-trigger: --trigger view();
+        animation: expand .5s, fadein .4s, blur .3s;
+        animation-trigger: --trigger play, --trigger pause, --trigger reset;
+      }
+
+      #target {
+        background: green;
+        height: 100px;
+        width: 100px;
+      }
+    </style>
+    <div id="target"></div>
+  )HTML");
+  Compositor().BeginFrame();
+
+  Element* target = GetElement("target");
+
+  const cc::AnimationHost::IdToTriggerMap& trigger_map =
+      GetAnimationHostImpl()->GetTriggersForTesting();
+
+  EXPECT_EQ(trigger_map.size(), 0);
+
+  auto test_for_n_animations = [&](int n) {
+    EXPECT_EQ(GetAnimationHostImpl()->GetTriggersForTesting().size(), 1);
+    cc::AnimationTrigger* trigger =
+        GetAnimationHostImpl()->GetTriggersForTesting().begin()->second.get();
+    EXPECT_TRUE(trigger->IsTimelineTrigger());
+    EXPECT_FALSE(trigger->IsEventTrigger());
+    EXPECT_EQ(trigger->GetAnimationDataForTest().size(), n);
+  };
+
+  target->classList().add({"one"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  test_for_n_animations(1);
+
+  target->classList().remove({"one"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  EXPECT_EQ(trigger_map.size(), 0);
+
+  target->classList().add({"two"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  test_for_n_animations(2);
+
+  target->classList().remove({"two"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  EXPECT_EQ(trigger_map.size(), 0);
+
+  target->classList().add({"three"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  test_for_n_animations(3);
+
+  target->classList().remove({"three"}, ASSERT_NO_EXCEPTION);
+  Compositor().BeginFrame();
+  EXPECT_EQ(trigger_map.size(), 0);
+}
+
+TEST_F(CompositorAnimationTriggerTest, NonCompositedAnimation) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      @keyframes expand_composited {
+        0% { transform: scaleX(1); }
+        100% { transform: scaleX(5); }
+      }
+
+      @keyframes expand_noncomposited {
+        0% { width: 100%; }
+        100% { width: 200%; }
+      }
+
+      .source {
+        timeline-trigger: --trigger view();
+      }
+
+      .target, .source {
+        background: green;
+        height: 100px;
+        width: 100px;
+      }
+
+      .composited {
+        animation: expand_composited .5s;
+        animation-trigger: --trigger play;
+      }
+
+      .noncomposited {
+        animation: expand_noncomposited .5s;
+        animation-trigger: --trigger play;
+      }
+
+      .long {
+        height: 200%;
+        width: 50%;
+      }
+      .scroller {
+        height: 500px;
+        width: 500px;
+        overflow-y: scroll;
+      }
+    </style>
+    <div id="composited_target" class="composited target"></div>
+    <div class="scroller">
+      <div class="long"></div>
+      <div id="source" class="source"></div>
+      <div class="long"></div>
+    </div>
+    <div id="noncomposited_target" class="noncomposited target"></div>
+  )HTML");
+  Compositor().BeginFrame();
+
+  Element* source = GetElement("source");
+  // The blink trigger should have 2 animations.
+  AnimationTrigger* blink_trigger = source->NamedTriggers()->begin()->value;
+  EXPECT_EQ(blink_trigger->BehaviorMapForTest().size(), 2);
+
+  Element* composited_target = GetElement("composited_target");
+  Element* noncomposited_target = GetElement("noncomposited_target");
+
+  Animation* composited_animation =
+      composited_target->GetElementAnimations()->Animations().begin()->key;
+  Animation* noncomposited_animation =
+      noncomposited_target->GetElementAnimations()->Animations().begin()->key;
+
+  EXPECT_EQ(composited_animation->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+  EXPECT_EQ(noncomposited_animation->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+  GetAnimationHostImpl()->PromoteScrollTimelinesPendingToActive();
+  double time_delta_in_seconds = 0.016;
+  double frame_count = 1;
+  Compositor().BeginFrame();
+
+  const cc::AnimationHost::IdToTriggerMap& trigger_map =
+      GetAnimationHostImpl()->GetTriggersForTesting();
+  // There should be one composited trigger.
+  EXPECT_EQ(trigger_map.size(), 1);
+  // That composited trigger should have 1 animation.
+  cc::AnimationTrigger* impl_trigger = trigger_map.begin()->second.get();
+  EXPECT_EQ(impl_trigger->GetAnimationDataForTest().size(), 1);
+
+  // Instigate the trigger condition.
+  source->scrollIntoView(nullptr);
+  // We need one frame to commit the main thread scroll offset to cc and one
+  // frame to get the updated cc trigger state to main.
+  Compositor().BeginFrame(frame_count++ * time_delta_in_seconds,
+                          /*raster=*/true);
+  Compositor().BeginFrame(frame_count++ * time_delta_in_seconds,
+                          /*raster=*/true);
+
+  // TODO(crbug.com/451238244): The composited animation should also be played
+  // by the trigger but as cc triggers are currently not functional, the
+  // animation remains paused.
+  EXPECT_EQ(composited_animation->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kPaused);
+  EXPECT_EQ(noncomposited_animation->CalculateAnimationPlayState(),
+            V8AnimationPlayState::Enum::kRunning);
+}
+
+TEST_P(AnimationCompositorAnimationsTest, ClipExpanderUpdate) {
+  std::unique_ptr<ScopedCompositeClipPathAnimationForTest>
+      scoped_composite_clip_path_animation =
+          std::make_unique<ScopedCompositeClipPathAnimationForTest>(true);
+
+  // Negative insets expand the clip rect.
+  // inset(-0.1px) on 100x100 -> 100.2x100.2. Enclosing int rect: 101x101.
+  // inset(-0.2px) on 100x100 -> 100.4x100.4. Enclosing int rect: 101x101.
+  // The enclosing int rect (paint_clip_rect) remains unchanged, but the
+  // float rect (expanded_layout_clip_rect) changes.
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes anim1 {
+        from { clip-path: inset(0px); }
+        to { clip-path: inset(-0.1px); }
+      }
+      @keyframes anim2 {
+        from { clip-path: inset(0px); }
+        to { clip-path: inset(-0.2px); }
+      }
+      #target {
+        width: 100px;
+        height: 100px;
+        animation: anim1 1000s infinite alternate;
+        will-change: clip-path;
+      }
+    </style>
+    <div id="target"></div>
+  )HTML");
+
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* target = GetDocument().getElementById(AtomicString("target"));
+  const auto* properties =
+      target->GetLayoutObject()->FirstFragment().PaintProperties();
+  gfx::RectF rect = properties->MaskClip()->LayoutClipRect().Rect();
+  // inset(-0.1px) on 100x100 -> 100.2x100.2
+  EXPECT_FLOAT_EQ(-0.1f, rect.x());
+  EXPECT_FLOAT_EQ(-0.1f, rect.y());
+  EXPECT_FLOAT_EQ(100.2f, rect.width());
+  EXPECT_FLOAT_EQ(100.2f, rect.height());
+
+  // Switch to anim2 to trigger a change in the animation bounds.
+  target->setAttribute(html_names::kStyleAttr,
+                       AtomicString("animation-name: anim2"));
+  UpdateAllLifecyclePhasesForTest();
+
+  // After updating to the new animation, the bounds should change.
+  rect = properties->MaskClip()->LayoutClipRect().Rect();
+  // inset(-0.2px) on 100x100 -> 100.4x100.4
+  EXPECT_FLOAT_EQ(-0.2f, rect.x());
+  EXPECT_FLOAT_EQ(-0.2f, rect.y());
+  EXPECT_FLOAT_EQ(100.4f, rect.width());
+  EXPECT_FLOAT_EQ(100.4f, rect.height());
+}
+
+TEST_F(CompositorAnimationTriggerTest, SyncTimelineTriggerStateOnMain) {
+  SimRequest request("https://example.com/test.html", "text/html");
+  LoadURL("https://example.com/test.html");
+  request.Complete(R"HTML(
+    <!DOCTYPE html>
+    <style>
+      @keyframes swell {
+        0% { transform: scaleX(1); }
+        50% { transform: scaleX(5); }
+        100% { transform: scaleX(1); }
+      }
+
+      .long {
+        height: 300px;
+        width: 100px;
+      }
+      .scroller {
+        overflow: scroll;
+        height: 150px;
+        width: 100px;
+      }
+
+      #target {
+        timeline-trigger: --trigger view() contain 0% contain 100%;
+        animation: swell .5s both;
+        animation-trigger: --trigger play;
+
+        background: green;
+        height: 100px;
+        width: 100px;
+      }
+    </style>
+    <div id="scroller" class="scroller">
+      <div class="long"></div>
+      <div id="target"></div>
+      <div class="long"></div>
+    </div>
+  )HTML");
+  Compositor().BeginFrame();
+
+  Element* target = GetElement("target");
+  Element* scroller = GetElement("scroller");
+
+  TimelineTrigger* trigger =
+      DynamicTo<TimelineTrigger>(target->NamedTriggers()->begin()->value.Get());
+  EXPECT_EQ(trigger->GetState(), TimelineTrigger::State::kIdle);
+
+  double scroller_size = 150;
+  double long_size = 300;
+  double target_size = 100;
+
+  double contain0 = long_size + target_size - scroller_size;
+  double contain100 = long_size;
+
+  double time_delta_in_seconds = 0.016;
+  double frame_count = 1;
+  auto commit = [&]() {
+    // For the tests that follow, we need one commit to have the compositor pick
+    // up the scroll offset update from main and another commit for the main
+    // thread trigger to sync with the updated compositor trigger.
+    Compositor().BeginFrame(frame_count++ * time_delta_in_seconds,
+                            /*raster=*/true);
+    Compositor().BeginFrame(frame_count++ * time_delta_in_seconds,
+                            /*raster=*/true);
+  };
+
+  GetAnimationHostImpl()->PromoteScrollTimelinesPendingToActive();
+
+  scroller->setScrollTop((contain0 + contain100) / 2);
+
+  // Our cc::AnimationTrigger is the source of truth for the trigger state.
+  // We shouldn't change state until a commit has occurred and we receive the
+  // state update.
+  EXPECT_EQ(trigger->GetState(), TimelineTrigger::State::kIdle);
+
+  commit();
+  EXPECT_EQ(trigger->GetState(), TimelineTrigger::State::kPrimary);
+
+  scroller->setScrollTop(contain100 + 50);
+
+  //  No commit yet, not state change expected.
+  EXPECT_EQ(trigger->GetState(), TimelineTrigger::State::kPrimary);
+  //  Post-commit, new state should be visible.
+  commit();
+  EXPECT_EQ(trigger->GetState(), TimelineTrigger::State::kInverse);
+
+  // Go back into the trigger range.
+  scroller->setScrollTop((contain0 + contain100) / 2);
+  EXPECT_EQ(trigger->GetState(), TimelineTrigger::State::kInverse);
+
+  commit();
+  EXPECT_EQ(trigger->GetState(), TimelineTrigger::State::kPrimary);
+
+  // Go back out of the trigger range.
+  scroller->setScrollTop(contain0 - 50);
+  EXPECT_EQ(trigger->GetState(), TimelineTrigger::State::kPrimary);
+
+  commit();
+  EXPECT_EQ(trigger->GetState(), TimelineTrigger::State::kInverse);
 }
 
 }  // namespace blink

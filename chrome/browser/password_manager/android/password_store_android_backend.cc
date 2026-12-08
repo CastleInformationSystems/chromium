@@ -11,6 +11,7 @@
 #include <list>
 #include <memory>
 #include <optional>
+#include <variant>
 #include <vector>
 
 #include "base/barrier_callback.h"
@@ -27,7 +28,6 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_runner.h"
 #include "base/time/time.h"
-#include "chrome/browser/password_manager/android/password_manager_eviction_util.h"
 #include "chrome/browser/password_manager/android/password_manager_lifecycle_helper_impl.h"
 #include "chrome/browser/password_manager/android/password_store_android_backend_api_error_codes.h"
 #include "chrome/browser/password_manager/android/password_store_android_backend_bridge_helper.h"
@@ -43,8 +43,6 @@
 #include "components/password_manager/core/browser/password_store/password_store_util.h"
 #include "components/password_manager/core/browser/password_store/psl_matching_helper.h"
 #include "components/password_manager/core/browser/password_sync_util.h"
-#include "components/password_manager/core/common/password_manager_pref_names.h"
-#include "components/prefs/pref_service.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
 #include "components/sync/service/sync_service.h"
 
@@ -80,7 +78,7 @@ std::string FormToSignonRealmQuery(const PasswordFormDigest& form,
   if (form.scheme == PasswordForm::Scheme::kHtml &&
       !affiliations::IsValidAndroidFacetURI(form.signon_realm)) {
     // Check federated matches and matches for exact signon realm.
-    return form.url.host();
+    return form.url.GetHost();
   }
   // Check matches for exact signon realm.
   return form.signon_realm;
@@ -91,7 +89,7 @@ bool MatchesRegexWithCache(std::u16string_view input,
   static base::NoDestructor<autofill::AutofillRegexCache> cache(
       autofill::ThreadSafe(true));
   const icu::RegexPattern* regex_pattern = cache->GetRegexPattern(regex);
-  return autofill::MatchesRegex(input, *regex_pattern);
+  return autofill::MatchesRegex(input, regex_pattern);
 }
 
 bool MatchesIncludedPSLAndFederation(const PasswordForm& retrieved_login,
@@ -139,11 +137,11 @@ void ValidateSignonRealm(const PasswordFormDigest& form_digest_to_match,
                          bool include_psl,
                          LoginsOrErrorReply callback,
                          LoginsResultOrError logins_or_error) {
-  if (absl::holds_alternative<PasswordStoreBackendError>(logins_or_error)) {
+  if (std::holds_alternative<PasswordStoreBackendError>(logins_or_error)) {
     std::move(callback).Run(std::move(logins_or_error));
     return;
   }
-  std::erase_if(absl::get<LoginsResult>(logins_or_error),
+  std::erase_if(std::get<LoginsResult>(logins_or_error),
                 [&form_digest_to_match, include_psl](const auto& form) {
                   return !MatchesIncludedPSLAndFederation(
                       form, form_digest_to_match, include_psl);
@@ -154,11 +152,11 @@ void ValidateSignonRealm(const PasswordFormDigest& form_digest_to_match,
 void ProcessGroupedLoginsAndReply(const PasswordFormDigest& form_digest,
                                   LoginsOrErrorReply callback,
                                   LoginsResultOrError logins_or_error) {
-  if (absl::holds_alternative<PasswordStoreBackendError>(logins_or_error)) {
+  if (std::holds_alternative<PasswordStoreBackendError>(logins_or_error)) {
     std::move(callback).Run(std::move(logins_or_error));
     return;
   }
-  for (auto& form : absl::get<LoginsResult>(logins_or_error)) {
+  for (auto& form : std::get<LoginsResult>(logins_or_error)) {
     switch (GetMatchResult(form, form_digest)) {
       case MatchResult::NO_MATCH:
         // If it's not PSL nor exact match it has to be affiliated or grouped.
@@ -187,10 +185,10 @@ LoginsResultOrError JoinRetrievedLoginsOrError(
   LoginsResult joined_logins;
   for (auto& result : results) {
     // If one of retrievals ended with an error, pass on the error.
-    if (absl::holds_alternative<PasswordStoreBackendError>(result)) {
-      return std::move(absl::get<PasswordStoreBackendError>(result));
+    if (std::holds_alternative<PasswordStoreBackendError>(result)) {
+      return std::move(std::get<PasswordStoreBackendError>(result));
     }
-    LoginsResult logins = std::move(absl::get<LoginsResult>(result));
+    LoginsResult logins = std::move(std::get<LoginsResult>(result));
     std::move(logins.begin(), logins.end(), std::back_inserter(joined_logins));
   }
   return joined_logins;
@@ -291,33 +289,36 @@ void RecordCancelledRetryMetrics(PasswordStoreOperation operation,
       base::StrCat({kRetryHistogramBase, ".CancelledAtAttempt"}), attempt,
       kMaxReportedRetryAttempts);
 }
-enum class ActionOnApiError {
-  // See password_manager_upm_eviction::EvictCurrentUser().
-  kEvict,
-  // See prefs::kSavePasswordsSuspendedByError.
-  kDisableSaving,
-  // See PasswordStoreAndroidBackend::TryFixPassphraseErrorCb.
-  kDisableSavingAndTryFixPassphraseError,
-  kRetry,
-};
 
-bool ShouldRetryOperationOnError(PasswordStoreOperation operation,
-                                 AndroidBackendAPIErrorCode api_error_code,
-                                 base::TimeDelta delay) {
+bool IsRetriableOperation(PasswordStoreOperation operation) {
   const base::flat_set<PasswordStoreOperation> kRetriableOperations = {
       PasswordStoreOperation::kGetAllLoginsAsync,
       PasswordStoreOperation::kGetAutofillableLoginsAsync,
   };
+  return kRetriableOperations.contains(operation);
+}
+
+bool IsRetriableApiError(AndroidBackendAPIErrorCode api_error_code) {
   const base::flat_set<AndroidBackendAPIErrorCode> kRetriableErrors = {
       AndroidBackendAPIErrorCode::kNetworkError,
       AndroidBackendAPIErrorCode::kApiNotConnected,
       AndroidBackendAPIErrorCode::kConnectionSuspendedDuringCall,
       AndroidBackendAPIErrorCode::kReconnectionTimedOut,
       AndroidBackendAPIErrorCode::kBackendGeneric};
-  return delay < kTaskRetryTimeout &&
-         kRetriableOperations.contains(operation) &&
-         kRetriableErrors.contains(
-             static_cast<AndroidBackendAPIErrorCode>(api_error_code));
+  return kRetriableErrors.contains(api_error_code);
+}
+
+bool IsRetriableError(const PasswordStoreBackendError& reported_error) {
+  return reported_error.android_backend_api_error.has_value() &&
+         IsRetriableApiError(static_cast<AndroidBackendAPIErrorCode>(
+             reported_error.android_backend_api_error.value()));
+}
+
+bool ShouldRetryOperationOnError(PasswordStoreOperation operation,
+                                 AndroidBackendAPIErrorCode api_error_code,
+                                 base::TimeDelta delay) {
+  return delay < kTaskRetryTimeout && IsRetriableOperation(operation) &&
+         IsRetriableApiError(api_error_code);
 }
 
 PasswordStoreBackendErrorType APIErrorCodeToErrorType(
@@ -362,17 +363,22 @@ PasswordStoreBackendErrorType APIErrorCodeToErrorType(
   return PasswordStoreBackendErrorType::kUncategorized;
 }
 
+ActionableError GetLastErrorForOperation(
+    const PasswordStoreBackendError& reported_error,
+    PasswordStoreOperation operation) {
+  return IsRetriableError(reported_error) && IsRetriableOperation(operation)
+             ? ActionableError::kInactionableTemporaryError
+             : BackendErrorToActionableError(reported_error.type);
+}
+
 }  // namespace
 
 PasswordStoreAndroidBackend::PasswordStoreAndroidBackend(
     std::unique_ptr<PasswordStoreAndroidBackendBridgeHelper> bridge_helper,
-    std::unique_ptr<PasswordManagerLifecycleHelper> lifecycle_helper,
-    PrefService* prefs)
+    std::unique_ptr<PasswordManagerLifecycleHelper> lifecycle_helper)
     : lifecycle_helper_(std::move(lifecycle_helper)),
-      bridge_helper_(std::move(bridge_helper)),
-      prefs_(prefs) {
+      bridge_helper_(std::move(bridge_helper)) {
   DCHECK(bridge_helper_);
-  DCHECK(prefs_);
   bridge_helper_->SetConsumer(weak_ptr_factory_.GetWeakPtr());
 }
 
@@ -765,7 +771,7 @@ void PasswordStoreAndroidBackend::OnCompleteWithLogins(
     return;  // Task cleaned up after returning from background.
   }
 
-  OnCallToGMSCoreSucceeded();
+  last_error_ = ActionableError::kNoError;
   reply->RecordMetrics(/*error=*/std::nullopt);
   DCHECK(reply->Holds<LoginsOrErrorReply>());
   main_task_runner_->PostTask(
@@ -783,7 +789,7 @@ void PasswordStoreAndroidBackend::OnLoginsChanged(JobId job_id,
   reply->RecordMetrics(/*error=*/std::nullopt);
   DCHECK(reply->Holds<PasswordChangesOrErrorReply>());
 
-  OnCallToGMSCoreSucceeded();
+  last_error_ = ActionableError::kNoError;
   main_task_runner_->PostTask(
       FROM_HERE,
       base::BindOnce(std::move(*reply).Get<PasswordChangesOrErrorReply>(),
@@ -800,16 +806,11 @@ void PasswordStoreAndroidBackend::OnError(JobId job_id,
 
   PasswordStoreOperation operation = reply->GetOperation();
 
-  // The error to report is computed before potential eviction. This is because
-  // eviction resets state which might be used to infer the recovery type of
-  // the error.
   base::TimeDelta delay = reply->GetDelay();
   PasswordStoreBackendError reported_error(
       PasswordStoreBackendErrorType::kUncategorized);
 
   if (error.api_error_code.has_value()) {
-    // TODO(crbug.com/40839365): DCHECK_EQ(api_error_code,
-    // AndroidBackendAPIErrorCode::kDeveloperError) to catch dev errors.
     DCHECK_EQ(AndroidBackendErrorType::kExternalError, error.type);
     int api_error = error.api_error_code.value();
     reported_error.android_backend_api_error = api_error;
@@ -829,14 +830,13 @@ void PasswordStoreAndroidBackend::OnError(JobId job_id,
       reported_error.type = APIErrorCodeToErrorType(api_error_code);
     }
   }
+  last_error_ = GetLastErrorForOperation(reported_error, operation);
 
   reply->RecordMetrics(std::move(error));
-  // The decision whether to show an error UI depends on the re-enrollment pref
-  // and as such the consumers should be called last.
   if (reply->Holds<LoginsOrErrorReply>()) {
     main_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(std::move(*reply).Get<LoginsOrErrorReply>(),
-                                  reported_error));
+                                  std::move(reported_error)));
     return;
   }
   if (reply->Holds<PasswordChangesOrErrorReply>()) {
@@ -844,7 +844,7 @@ void PasswordStoreAndroidBackend::OnError(JobId job_id,
     main_task_runner_->PostTask(
         FROM_HERE,
         base::BindOnce(std::move(*reply).Get<PasswordChangesOrErrorReply>(),
-                       reported_error));
+                       std::move(reported_error)));
   }
 }
 
@@ -882,13 +882,13 @@ void PasswordStoreAndroidBackend::FilterAndRemoveLogins(
     base::Time delete_end,
     PasswordChangesOrErrorReply reply,
     LoginsResultOrError result) {
-  if (absl::holds_alternative<PasswordStoreBackendError>(result)) {
+  if (std::holds_alternative<PasswordStoreBackendError>(result)) {
     std::move(reply).Run(
-        std::move(absl::get<PasswordStoreBackendError>(result)));
+        std::move(std::get<PasswordStoreBackendError>(result)));
     return;
   }
 
-  LoginsResult logins = std::move(absl::get<LoginsResult>(result));
+  LoginsResult logins = std::move(std::get<LoginsResult>(result));
   std::vector<PasswordForm> logins_to_remove;
   for (auto& login : logins) {
     if (login.date_created >= delete_begin && login.date_created < delete_end &&
@@ -919,13 +919,13 @@ void PasswordStoreAndroidBackend::FilterAndDisableAutoSignIn(
     const base::RepeatingCallback<bool(const GURL&)>& origin_filter,
     PasswordChangesOrErrorReply completion,
     LoginsResultOrError result) {
-  if (absl::holds_alternative<PasswordStoreBackendError>(result)) {
+  if (std::holds_alternative<PasswordStoreBackendError>(result)) {
     std::move(completion)
-        .Run(std::move(absl::get<PasswordStoreBackendError>(result)));
+        .Run(std::move(std::get<PasswordStoreBackendError>(result)));
     return;
   }
 
-  LoginsResult logins = std::move(absl::get<LoginsResult>(result));
+  LoginsResult logins = std::move(std::get<LoginsResult>(result));
   std::vector<PasswordForm> logins_to_update;
   for (auto& login : logins) {
     // Update login if it matches |origin_filer| and has autosignin enabled.
@@ -963,7 +963,7 @@ PasswordStoreAndroidBackend::ReportMetricsAndInvokeCallbackForLoginsRetrieval(
       [](PasswordStoreBackendMetricsRecorder metrics_recorder,
          LoginsOrErrorReply callback, LoginsResultOrError results) {
         metrics_recorder.RecordMetrics(
-            absl::holds_alternative<PasswordStoreBackendError>(results)
+            std::holds_alternative<PasswordStoreBackendError>(results)
                 ? SuccessStatus::kError
                 : SuccessStatus::kSuccess,
             /*error=*/std::nullopt);

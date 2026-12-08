@@ -13,7 +13,7 @@
 #include "base/no_destructor.h"
 #include "base/process/process_handle.h"
 #include "base/synchronization/lock.h"
-#include "base/trace_event/base_tracing.h"
+#include "base/tracing/protos/chrome_enums.pbzero.h"
 #include "build/buildflag.h"
 
 namespace tracing {
@@ -26,13 +26,20 @@ namespace mojo::core {
 class Channel;
 }
 
+namespace network {
+class ContentDecodingInterceptor;
+}  // namespace network
+
 namespace base {
 namespace test {
 class CurrentProcessForTest;
 }  // namespace test
 
-using CurrentProcessType =
-    perfetto::protos::pbzero::ChromeProcessDescriptor::ProcessType;
+#if BUILDFLAG(IS_ANDROID)
+class PlatformThreadPriorityMonitor;
+#endif  // BUILDFLAG(IS_ANDROID)
+
+using CurrentProcessType = perfetto::protos::chrome_enums::pbzero::ProcessType;
 
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
@@ -78,6 +85,7 @@ class BASE_EXPORT CurrentProcess {
     friend class ::tracing::CustomEventRecorder;
     friend class ::tracing::TrackNameRecorder;
     friend class ::mojo::core::Channel;
+    friend class ::network::ContentDecodingInterceptor;
   };
   // Returns an enum corresponding to the type of the current process (e.g.
   // browser / renderer / utility / etc). It can be used in metrics or tracing
@@ -97,6 +105,9 @@ class BASE_EXPORT CurrentProcess {
   class NameKey {
    private:
     NameKey() = default;
+#if BUILDFLAG(IS_ANDROID)
+    friend class ::base::PlatformThreadPriorityMonitor;
+#endif  // BUILDFLAG(IS_ANDROID)
     friend class ::base::test::CurrentProcessForTest;
     friend class ::tracing::TraceEventDataSource;
     friend class ::tracing::TrackNameRecorder;

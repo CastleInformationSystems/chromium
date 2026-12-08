@@ -13,6 +13,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/test/scoped_feature_list.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/content_client.h"
@@ -24,8 +25,13 @@
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
 #include "content/test/test_content_browser_client.h"
+#include "ui/accessibility/accessibility_features.h"
+#include "ui/accessibility/ax_mode.h"
+#include "ui/accessibility/platform/ax_platform.h"
 #include "ui/events/event.h"
 #include "ui/events/event_utils.h"
+#include "ui/gfx/native_ui_types.h"
+#include "ui/views/accessibility/tree/widget_ax_manager.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/test/views_test_utils.h"
@@ -211,12 +217,12 @@ class WebViewUnitTest : public views::test::WidgetTest {
   }
 
  protected:
-  Widget* top_level_widget() { return top_level_widget_; }
-  WebView* web_view() {
+  Widget* top_level_widget() const { return top_level_widget_; }
+  WebView* web_view() const {
     return static_cast<WebView*>(
         top_level_widget()->GetContentsView()->GetViewByID(kWebViewID));
   }
-  NativeViewHost* holder() { return web_view()->holder_; }
+  NativeViewHost* holder() const { return web_view()->holder_; }
 
   std::unique_ptr<content::WebContents> CreateWebContents() const {
     return content::WebContents::Create(
@@ -232,6 +238,14 @@ class WebViewUnitTest : public views::test::WidgetTest {
     view->OnAXModeAdded(mode);
   }
 
+  bool HasAXModeObservation() const {
+    return web_view()->IsObservingAXModeForTesting();
+  }
+
+  bool IsObservingWidgetAXManager() const {
+    return web_view()->IsObservingWidgetAXManagerForTesting();
+  }
+
  private:
   std::unique_ptr<content::RenderViewHostTestEnabler> rvh_enabler_;
   std::unique_ptr<content::TestBrowserContext> browser_context_;
@@ -240,6 +254,12 @@ class WebViewUnitTest : public views::test::WidgetTest {
       scoped_web_contents_creator_;
 
   raw_ptr<Widget> top_level_widget_ = nullptr;
+};
+
+class WebViewAXTreeEnabledTest : public WebViewUnitTest {
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_{
+      ::features::kAccessibilityTreeForViews};
 };
 
 // Tests that attaching and detaching a WebContents to a WebView makes the
@@ -365,7 +385,7 @@ TEST_F(WebViewUnitTest, CrashedOverlayView) {
   web_view->SetWebContents(web_contents.get());
 
   auto crashed_overlay_view = std::make_unique<View>();
-  crashed_overlay_view->set_owned_by_client();
+  crashed_overlay_view->set_owned_by_client(View::OwnedByClientPassKey());
   web_view->SetCrashedOverlayView(crashed_overlay_view.get());
   EXPECT_FALSE(crashed_overlay_view->IsDrawn());
 
@@ -373,6 +393,76 @@ TEST_F(WebViewUnitTest, CrashedOverlayView) {
   EXPECT_TRUE(crashed_overlay_view->IsDrawn());
 
   web_view->SetCrashedOverlayView(nullptr);
+}
+
+// Test that the specified crashed overlay view is shown when a WebContents
+// is in a crashed state, using TakeCrashedOverlayView.
+TEST_F(WebViewUnitTest, TakeCrashedOverlayView) {
+  const std::unique_ptr<content::WebContents> web_contents =
+      CreateTestWebContents();
+
+  View* contents_view = top_level_widget()->GetContentsView();
+  auto* web_view = contents_view->AddChildView(
+      std::make_unique<WebView>(web_contents->GetBrowserContext()));
+  web_view->SetWebContents(web_contents.get());
+
+  View* crashed_overlay_view =
+      web_view->TakeCrashedOverlayView(std::make_unique<View>());
+  EXPECT_FALSE(crashed_overlay_view->IsDrawn());
+
+  SimulateRendererCrash(web_contents.get(), web_view);
+  EXPECT_TRUE(crashed_overlay_view->IsDrawn());
+
+  web_view->DetachCrashedOverlayView();
+}
+
+// Tests crashed overlay ownership return upon setting the crash overlay view to
+// null.
+TEST_F(WebViewUnitTest, TakeCrashedOverlayViewSetNull) {
+  const std::unique_ptr<content::WebContents> web_contents =
+      CreateTestWebContents();
+
+  View* contents_view = top_level_widget()->GetContentsView();
+  auto* web_view = contents_view->AddChildView(
+      std::make_unique<WebView>(web_contents->GetBrowserContext()));
+  web_view->SetWebContents(web_contents.get());
+
+  std::unique_ptr<View> owner_after_new_webcontents;
+  View* crashed_overlay_view = web_view->TakeCrashedOverlayView(
+      std::make_unique<View>(),
+      base::BindOnce(
+          [](std::unique_ptr<View>* receiver, std::unique_ptr<View> view) {
+            *receiver = std::move(view);
+          },
+          &owner_after_new_webcontents));
+  ASSERT_FALSE(owner_after_new_webcontents.get());
+  web_view->TakeCrashedOverlayView(nullptr);
+  EXPECT_EQ(crashed_overlay_view, owner_after_new_webcontents.get());
+}
+
+// Tests crashed overlay ownership return upon clearing the WebContents
+TEST_F(WebViewUnitTest, TakeCrashedOverlayViewReturnOwnership) {
+  const std::unique_ptr<content::WebContents> web_contents =
+      CreateTestWebContents();
+
+  View* contents_view = top_level_widget()->GetContentsView();
+  auto* web_view = contents_view->AddChildView(
+      std::make_unique<WebView>(web_contents->GetBrowserContext()));
+  web_view->SetWebContents(web_contents.get());
+
+  std::unique_ptr<View> owner_after_new_webcontents;
+  View* crashed_overlay_view = web_view->TakeCrashedOverlayView(
+      std::make_unique<View>(),
+      base::BindOnce(
+          [](std::unique_ptr<View>* receiver, std::unique_ptr<View> view) {
+            *receiver = std::move(view);
+          },
+          &owner_after_new_webcontents));
+  ASSERT_FALSE(owner_after_new_webcontents.get());
+  const std::unique_ptr<content::WebContents> web_contents_new =
+      CreateTestWebContents();
+  web_view->SetWebContents(web_contents_new.get());
+  EXPECT_EQ(crashed_overlay_view, owner_after_new_webcontents.get());
 }
 
 // Tests to make sure we can default construct the WebView class and set the
@@ -419,7 +509,8 @@ TEST_F(WebViewUnitTest, ReparentingUpdatesParentAccessible) {
   // a reference to the old parent's accessible object.
   std::unique_ptr<WebView> removed_view =
       contents_view_1->RemoveChildViewT(added_web_view);
-  EXPECT_EQ(nullptr, added_web_view->holder()->GetParentAccessible());
+  EXPECT_EQ(gfx::NativeViewAccessible(),
+            added_web_view->holder()->GetParentAccessible());
   added_web_view = contents_view_2->AddChildView(std::move(removed_view));
 
   // After reparenting the holder's NativeViewAccessible should match that of
@@ -470,6 +561,79 @@ TEST_F(WebViewUnitTest, AccessibleProperties) {
   ui::AXNodeData data;
   web_view->GetViewAccessibility().GetAccessibleNodeData(&data);
   EXPECT_EQ(data.role, ax::mojom::Role::kWebView);
+}
+
+TEST_F(WebViewAXTreeEnabledTest, ObservesManagerUntilEnableCompletes) {
+  if (!ViewAccessibility::IsViewsAccessibilityTreeEnabled()) {
+    // Not all platforms support ViewsAX, e.g. ChromeOS.
+    return;
+  }
+
+  auto web_contents = CreateWebContents();
+  web_view()->SetWebContents(web_contents.get());
+
+  ASSERT_TRUE(HasAXModeObservation());
+
+  Widget* widget = top_level_widget();
+  ASSERT_TRUE(widget->ax_manager());
+  EXPECT_FALSE(widget->ax_manager()->is_enabled());
+  EXPECT_TRUE(IsObservingWidgetAXManager());
+
+  ui::AXPlatform::GetInstance().NotifyModeAdded(ui::AXMode::kNativeAPIs);
+
+  EXPECT_TRUE(widget->ax_manager()->is_enabled());
+  EXPECT_FALSE(IsObservingWidgetAXManager());
+}
+
+TEST_F(WebViewAXTreeEnabledTest, AlreadyEnabledManagerSkipsObservation) {
+  if (!ViewAccessibility::IsViewsAccessibilityTreeEnabled()) {
+    // Not all platforms support ViewsAX, e.g. ChromeOS.
+    return;
+  }
+
+  Widget* widget = top_level_widget();
+  ASSERT_TRUE(widget->ax_manager());
+
+  ui::AXPlatform::GetInstance().NotifyModeAdded(ui::AXMode::kNativeAPIs);
+
+  auto web_contents = CreateWebContents();
+  web_view()->SetWebContents(web_contents.get());
+
+  EXPECT_TRUE(widget->ax_manager()->is_enabled());
+  EXPECT_TRUE(HasAXModeObservation());
+  EXPECT_FALSE(IsObservingWidgetAXManager());
+}
+
+TEST_F(WebViewAXTreeEnabledTest, ReparentingUpdatesParentAccessible) {
+  const std::unique_ptr<content::WebContents> web_contents =
+      CreateWebContents();
+  auto web_view = std::make_unique<WebView>(web_contents->GetBrowserContext());
+  web_view->SetWebContents(web_contents.get());
+
+  WidgetAutoclosePtr widget_1(CreateTopLevelPlatformWidget());
+  View* contents_view_1 = widget_1->GetContentsView();
+  WebView* added_web_view = contents_view_1->AddChildView(std::move(web_view));
+
+  // After being added to the widget hierarchy the holder's NativeViewAccessible
+  // should match that of the web view.
+  EXPECT_EQ(static_cast<View*>(added_web_view)->GetNativeViewAccessible(),
+            added_web_view->holder()->GetParentAccessible());
+
+  WidgetAutoclosePtr widget_2(CreateTopLevelPlatformWidget());
+  View* contents_view_2 = widget_2->GetContentsView();
+
+  // Reparent the web view. During reparenting, the holder should not return
+  // a reference to the old parent's accessible object.
+  std::unique_ptr<WebView> removed_view =
+      contents_view_1->RemoveChildViewT(added_web_view);
+  EXPECT_EQ(gfx::NativeViewAccessible(),
+            added_web_view->holder()->GetParentAccessible());
+  added_web_view = contents_view_2->AddChildView(std::move(removed_view));
+
+  // After reparenting the holder's NativeViewAccessible should match that of
+  // the web view's.
+  EXPECT_EQ(static_cast<View*>(added_web_view)->GetNativeViewAccessible(),
+            added_web_view->holder()->GetParentAccessible());
 }
 
 }  // namespace views

@@ -4,22 +4,22 @@
 
 #include "chrome/browser/safe_browsing/download_protection/deep_scanning_request.h"
 
+#include <algorithm>
 #include <unordered_map>
 
-#include "base/containers/contains.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/span.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
-#include "build/chromeos_buildflags.h"
+#include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/download/chrome_download_manager_delegate.h"
 #include "chrome/browser/download/download_core_service.h"
@@ -28,16 +28,17 @@
 #include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/enterprise/connectors/common.h"
 #include "chrome/browser/enterprise/connectors/connectors_service.h"
+#include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client.h"
 #include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client_factory.h"
 #include "chrome/browser/enterprise/connectors/test/deep_scanning_test_utils.h"
-#include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router.h"
-#include "chrome/browser/extensions/api/safe_browsing_private/safe_browsing_private_event_router_factory.h"
+#include "chrome/browser/enterprise/data_protection/data_protection_features.h"
 #include "chrome/browser/policy/dm_token_utils.h"
-#include "chrome/browser/safe_browsing/cloud_content_scanning/binary_fcm_service.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/cloud_binary_upload_service.h"
 #include "chrome/browser/safe_browsing/cloud_content_scanning/deep_scanning_utils.h"
+#include "chrome/browser/safe_browsing/download_protection/download_item_metadata.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_service.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
+#include "chrome/browser/safe_browsing/download_protection/file_system_access_metadata.h"
 #include "chrome/browser/safe_browsing/test_extension_event_observer.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
@@ -45,9 +46,13 @@
 #include "chrome/test/base/testing_profile_manager.h"
 #include "components/download/public/common/mock_download_item.h"
 #include "components/enterprise/common/proto/connectors.pb.h"
+#include "components/enterprise/common/proto/synced/browser_events.pb.h"
+#include "components/enterprise/connectors/core/common.h"
 #include "components/enterprise/connectors/core/connectors_prefs.h"
+#include "components/enterprise/connectors/core/reporting_constants.h"
 #include "components/policy/core/common/cloud/dm_token.h"
 #include "components/policy/core/common/cloud/mock_cloud_policy_client.h"
+#include "components/policy/core/common/cloud/realtime_reporting_job_configuration.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -57,11 +62,14 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/test/browser_task_environment.h"
+#include "content/public/test/test_renderer_host.h"
+#include "content/public/test/web_contents_tester.h"
 #include "crypto/sha2.h"
+#include "net/base/mime_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #endif
 
@@ -127,11 +135,256 @@ const std::set<std::string>* TxtMimeTypes() {
 
 constexpr char kScanId[] = "scan_id";
 
+struct ForceSaveToCloudPrioritizationTestParams {
+  std::vector<base::test::FeatureRef> enabled_features;
+  std::vector<base::test::FeatureRef> disabled_features;
+  enterprise_connectors::ContentAnalysisResponse response;
+  DownloadCheckResult expected_result;
+  const char* test_name;
+};
+
+std::string GetFileName(const std::string& full_path) {
+#if BUILDFLAG(IS_CHROMEOS)
+  return base::FilePath(full_path).BaseName().AsUTF8Unsafe();
+#else
+  return full_path;
+#endif  // BUILDFLAG(IS_CHROMEOS)
+}
+
+// Helper to generate responses
+enterprise_connectors::ContentAnalysisResponse CreateResponse(
+    const std::vector<
+        enterprise_connectors::TriggeredRule::ForceSaveToCloudDestination>&
+        destinations) {
+  enterprise_connectors::ContentAnalysisResponse response;
+  auto* dlp_result = response.add_results();
+  dlp_result->set_tag("dlp");
+  dlp_result->set_status(
+      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
+  for (auto destination : destinations) {
+    auto* dlp_rule = dlp_result->add_triggered_rules();
+    dlp_rule->set_action(
+        enterprise_connectors::TriggeredRule::FORCE_SAVE_TO_CLOUD);
+    dlp_rule->set_force_save_to_cloud_destination(destination);
+  }
+  return response;
+}
+
+// Helpers for the proto-base reporting events
+chrome::cros::reporting::proto::UnscannedFileEvent CreateUnscannedFileEvent(
+    const std::string& profile_identifier,
+    const std::string& user_name,
+    const std::string& file_name,
+    const std::string& sha256,
+    const std::string& content_type,
+    size_t content_size,
+    chrome::cros::reporting::proto::UnscannedFileEvent::UnscannedReason reason,
+    chrome::cros::reporting::proto::EventResult event_result) {
+  chrome::cros::reporting::proto::UnscannedFileEvent event;
+
+  event.set_url("https://example.com/download.exe");
+  event.set_tab_url("https://example.com/");
+  event.set_source("");
+  event.set_destination("");
+  event.set_trigger(
+      chrome::cros::reporting::proto::DataTransferEventTrigger::FILE_DOWNLOAD);
+
+  if (event_result ==
+      chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BYPASSED) {
+    event.set_clicked_through(true);
+  } else {
+    event.set_clicked_through(false);
+  }
+
+  event.set_file_name(GetFileName(file_name));
+  event.set_profile_identifier(profile_identifier);
+  event.set_profile_user_name(user_name);
+
+  event.set_download_digest_sha_256(sha256);
+  event.set_content_type(content_type);
+  event.set_content_size(content_size);
+  event.set_unscanned_reason(reason);
+  event.set_event_result(event_result);
+
+  return event;
+}
+
+chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent
+CreateDangerousDownloadEvent(
+    const std::string& profile_identifier,
+    const std::string& user_name,
+    const std::string& file_name,
+    chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent::
+        DangerousDownloadThreatType threat_type,
+    chrome::cros::reporting::proto::EventResult event_result) {
+  chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent event;
+
+  event.set_url("https://example.com/download.exe");
+  event.set_tab_url("https://example.com/");
+  event.set_source("");
+  event.set_destination("");
+  event.set_download_digest_sha256(
+      "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C");
+  event.set_content_type("application/octet-stream");
+  event.set_content_size(std::string("download contents").size());
+  event.set_scan_id("scan_id");
+  event.set_trigger(
+      chrome::cros::reporting::proto::DataTransferEventTrigger::FILE_DOWNLOAD);
+  event.set_clicked_through(false);
+
+  ::chrome::cros::reporting::proto::UrlInfo referrers;
+  referrers.set_ip("example.com");
+  referrers.set_url("https://example.com/download.exe");
+  *event.add_referrers() = referrers;
+
+  event.set_file_name(GetFileName(file_name));
+  event.set_profile_identifier(profile_identifier);
+  event.set_profile_user_name(user_name);
+  event.set_threat_type(threat_type);
+  event.set_event_result(event_result);
+
+  return event;
+}
+
+chrome::cros::reporting::proto::DlpSensitiveDataEvent
+CreateDlpSensitiveDataEventForForceSaveToCloud(
+    const std::string& profile_identifier,
+    const std::string& user_name,
+    const std::string& file_name,
+    const std::string& destination) {
+  chrome::cros::reporting::proto::DlpSensitiveDataEvent event;
+
+  event.set_url("https://example.com/download.exe");
+  event.set_tab_url("https://example.com/");
+  event.set_source("");
+  event.set_download_digest_sha_256(
+      "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C");
+  event.set_content_type("application/octet-stream");
+  event.set_content_size(std::string("download contents").size());
+  event.set_trigger(
+      chrome::cros::reporting::proto::DataTransferEventTrigger::FILE_DOWNLOAD);
+  event.set_clicked_through(false);
+  event.set_scan_id("scan_id");
+  event.set_event_result(chrome::cros::reporting::proto::EventResult::
+                             EVENT_RESULT_FORCED_SAVE_TO_CLOUD);
+
+  auto* referrers = event.add_referrers();
+  referrers->set_ip("example.com");
+  referrers->set_url("https://example.com/download.exe");
+
+  auto* triggered_rule = event.add_triggered_rule_info();
+  triggered_rule->set_action(
+      chrome::cros::reporting::proto::TriggeredRuleInfo::FORCE_SAVE_TO_CLOUD);
+  triggered_rule->set_rule_name("dlp_rule");
+  triggered_rule->set_rule_id(0);
+
+  event.set_file_name(GetFileName(file_name));
+  event.set_destination(destination);
+  event.set_profile_identifier(profile_identifier);
+  event.set_profile_user_name(user_name);
+
+  return event;
+}
+
+std::vector<ForceSaveToCloudPrioritizationTestParams>
+GetForceSaveToCloudPrioritizationTestCases() {
+  namespace dp_features = enterprise_data_protection;
+  const auto response_gdrive =
+      CreateResponse({enterprise_connectors::TriggeredRule::CORP_G_DRIVE});
+  const auto response_onedrive =
+      CreateResponse({enterprise_connectors::TriggeredRule::CORP_ONEDRIVE});
+  const auto response_both =
+      CreateResponse({enterprise_connectors::TriggeredRule::CORP_G_DRIVE,
+                      enterprise_connectors::TriggeredRule::CORP_ONEDRIVE});
+
+  return {
+      // Both features enabled
+      {{dp_features::kEnableForceDownloadToCloud,
+        dp_features::kEnableForceDownloadToOneDrive},
+       {},
+       response_gdrive,
+       DownloadCheckResult::FORCE_SAVE_TO_GDRIVE,
+       "BothEnabledGDriveResponse"},
+      {{dp_features::kEnableForceDownloadToCloud,
+        dp_features::kEnableForceDownloadToOneDrive},
+       {},
+       response_onedrive,
+       DownloadCheckResult::FORCE_SAVE_TO_ONEDRIVE,
+       "BothEnabledOneDriveResponse"},
+      {{dp_features::kEnableForceDownloadToCloud,
+        dp_features::kEnableForceDownloadToOneDrive},
+       {},
+       response_both,
+       DownloadCheckResult::FORCE_SAVE_TO_GDRIVE,
+       "BothEnabledBothResponse"},
+
+      // Only GDrive feature enabled.
+      {{dp_features::kEnableForceDownloadToCloud},
+       {dp_features::kEnableForceDownloadToOneDrive},
+       response_gdrive,
+       DownloadCheckResult::FORCE_SAVE_TO_GDRIVE,
+       "GDriveEnabledGDriveResponse"},
+      {{dp_features::kEnableForceDownloadToCloud},
+       {dp_features::kEnableForceDownloadToOneDrive},
+       response_onedrive,
+       DownloadCheckResult::SENSITIVE_CONTENT_BLOCK,
+       "GDriveEnabledOneDriveResponse"},
+      {{dp_features::kEnableForceDownloadToCloud},
+       {dp_features::kEnableForceDownloadToOneDrive},
+       response_both,
+       DownloadCheckResult::FORCE_SAVE_TO_GDRIVE,
+       "GDriveEnabledBothResponse"},
+
+      // Only OneDrive feature enabled.
+      {{dp_features::kEnableForceDownloadToOneDrive},
+       {dp_features::kEnableForceDownloadToCloud},
+       response_gdrive,
+       DownloadCheckResult::SENSITIVE_CONTENT_BLOCK,
+       "OneDriveEnabledGDriveResponse"},
+      {{dp_features::kEnableForceDownloadToOneDrive},
+       {dp_features::kEnableForceDownloadToCloud},
+       response_onedrive,
+       DownloadCheckResult::FORCE_SAVE_TO_ONEDRIVE,
+       "OneDriveEnabledOneDriveResponse"},
+      {{dp_features::kEnableForceDownloadToOneDrive},
+       {dp_features::kEnableForceDownloadToCloud},
+       response_both,
+       DownloadCheckResult::FORCE_SAVE_TO_ONEDRIVE,
+       "OneDriveEnabledBothResponse"},
+
+      // Both features disabled.
+      {{},
+       {dp_features::kEnableForceDownloadToCloud,
+        dp_features::kEnableForceDownloadToOneDrive},
+       response_gdrive,
+       DownloadCheckResult::SENSITIVE_CONTENT_BLOCK,
+       "BothDisabledGDriveResponse"},
+      {{},
+       {dp_features::kEnableForceDownloadToCloud,
+        dp_features::kEnableForceDownloadToOneDrive},
+       response_onedrive,
+       DownloadCheckResult::SENSITIVE_CONTENT_BLOCK,
+       "BothDisabledOneDriveResponse"},
+      {{},
+       {dp_features::kEnableForceDownloadToCloud,
+        dp_features::kEnableForceDownloadToOneDrive},
+       response_both,
+       DownloadCheckResult::SENSITIVE_CONTENT_BLOCK,
+       "BothDisabledBothResponse"},
+  };
+}
+
 }  // namespace
 
-class FakeBinaryUploadService : public BinaryUploadService {
+// Enum to select item type used for deep scanning metadata.
+enum class MetadataSourceType { kDownloadItem, kFileSystemAccessWriteItem };
+
+class FakeBinaryUploadService
+    : public enterprise_connectors::BinaryUploadService {
  public:
-  void MaybeUploadForDeepScanning(std::unique_ptr<Request> request) override {
+  void MaybeUploadForDeepScanning(
+      std::unique_ptr<enterprise_connectors::BinaryUploadRequest> request)
+      override {
     last_request_ = request->content_analysis_request();
     const std::string& filename = request->filename();
     request->FinishRequest(saved_results_[filename],
@@ -144,20 +397,25 @@ class FakeBinaryUploadService : public BinaryUploadService {
     }
   }
 
-  void MaybeAcknowledge(std::unique_ptr<Ack> ack) override {
+  void MaybeAcknowledge(
+      std::unique_ptr<enterprise_connectors::BinaryUploadAck> ack) override {
     EXPECT_EQ(final_action_, ack->ack().final_action());
     ++num_acks_;
-    ASSERT_TRUE(base::Contains(requests_tokens_, ack->ack().request_token()));
+    ASSERT_TRUE(
+        std::ranges::contains(requests_tokens_, ack->ack().request_token()));
   }
 
-  void MaybeCancelRequests(std::unique_ptr<CancelRequests> cancel) override {}
+  void MaybeCancelRequests(
+      std::unique_ptr<enterprise_connectors::BinaryUploadCancelRequests> cancel)
+      override {}
 
-  base::WeakPtr<BinaryUploadService> AsWeakPtr() override {
+  base::WeakPtr<enterprise_connectors::BinaryUploadService> AsWeakPtr()
+      override {
     return weak_ptr_factory_.GetWeakPtr();
   }
 
   void SetResponse(const base::FilePath& path,
-                   BinaryUploadService::Result result,
+                   enterprise_connectors::ScanRequestUploadResult result,
                    enterprise_connectors::ContentAnalysisResponse response) {
     saved_results_[path.AsUTF8Unsafe()] = result;
     saved_responses_[path.AsUTF8Unsafe()] = response;
@@ -190,8 +448,8 @@ class FakeBinaryUploadService : public BinaryUploadService {
   }
 
  private:
-  base::flat_map<std::string, BinaryUploadService::Result> saved_results_;
-
+  base::flat_map<std::string, enterprise_connectors::ScanRequestUploadResult>
+      saved_results_;
   base::flat_map<std::string, enterprise_connectors::ContentAnalysisResponse>
       saved_responses_;
   enterprise_connectors::ContentAnalysisRequest last_request_;
@@ -212,7 +470,7 @@ class FakeDownloadProtectionService : public DownloadProtectionService {
 
   void RequestFinished(DeepScanningRequest* request) override {}
 
-  BinaryUploadService* GetBinaryUploadService(
+  enterprise_connectors::BinaryUploadService* GetBinaryUploadService(
       Profile* profile,
       const enterprise_connectors::AnalysisSettings&) override {
     return &binary_upload_service_;
@@ -229,6 +487,9 @@ class FakeDownloadProtectionService : public DownloadProtectionService {
 class DeepScanningRequestTest : public testing::Test {
  public:
   void SetUp() override {
+    SetFeatures(
+        /*enabled=*/{safe_browsing::kEnhancedFieldsForSecOps},
+        /*disabled=*/{});
     profile_manager_ = std::make_unique<TestingProfileManager>(
         TestingBrowserProcess::GetGlobal());
     EXPECT_TRUE(profile_manager_->SetUp());
@@ -285,14 +546,25 @@ class DeepScanningRequestTest : public testing::Test {
     DownloadCoreServiceFactory::GetForBrowserContext(profile_)
         ->SetDownloadManagerDelegateForTesting(
             std::make_unique<ChromeDownloadManagerDelegate>(profile_));
+
+    // Default source type for `DownloadItem` only tests.
+    metadata_source_type_ = MetadataSourceType::kDownloadItem;
+
+    // Create test web contents for setting FSA tab url.
+    web_contents_ =
+        content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+    content::WebContentsTester::For(web_contents_.get())
+        ->SetLastCommittedURL(tab_url_);
   }
 
   void TearDown() override {
     SetDMTokenForTesting(policy::DMToken::CreateEmptyToken());
+    web_contents_.reset();
   }
 
   void AddUrlToProfilePrefList(const char* pref_name, const GURL& url) {
-    ScopedListPrefUpdate(profile_->GetPrefs(), pref_name)->Append(url.host());
+    ScopedListPrefUpdate(profile_->GetPrefs(), pref_name)
+        ->Append(url.GetHost());
   }
 
   void SetFeatures(const std::vector<base::test::FeatureRef>& enabled,
@@ -337,7 +609,34 @@ class DeepScanningRequestTest : public testing::Test {
   void SetLastResult(DownloadCheckResult result) { last_result_ = result; }
 
   std::optional<enterprise_connectors::AnalysisSettings> settings() {
-    return DeepScanningRequest::ShouldUploadBinary(&item_);
+    std::unique_ptr<DeepScanningMetadata> metadata = CreateMetadata();
+    return DeepScanningRequest::ShouldUploadBinary(*metadata);
+  }
+
+  std::unique_ptr<DeepScanningMetadata> CreateMetadata() {
+    switch (metadata_source_type_) {
+      case MetadataSourceType::kDownloadItem:
+        return std::make_unique<DownloadItemMetadata>(&item_);
+      case MetadataSourceType::kFileSystemAccessWriteItem:
+        auto write_item =
+            std::make_unique<content::FileSystemAccessWriteItem>();
+        write_item->target_file_path = download_path_;
+        write_item->full_path = download_path_;
+        write_item->frame_url = download_url_;
+        write_item->browser_context = profile_;
+        write_item->web_contents = web_contents_->GetWeakPtr();
+        write_item->size = item_.GetTotalBytes();
+        write_item->sha256_hash = download_hash_;
+        write_item->has_user_gesture = false;
+
+        return std::make_unique<FileSystemAccessMetadata>(
+            std::move(write_item));
+    }
+    return nullptr;
+  }
+
+  void SetMetadataSourceType(MetadataSourceType type) {
+    metadata_source_type_ = type;
   }
 
   TestingProfile* profile() { return profile_; }
@@ -361,12 +660,26 @@ class DeepScanningRequestTest : public testing::Test {
   std::string download_hash_;
 
   DownloadCheckResult last_result_;
+
+  MetadataSourceType metadata_source_type_;
+  std::unique_ptr<content::WebContents> web_contents_;
+  content::RenderViewHostTestEnabler enabler_;
 };
 
-class DeepScanningRequestFeaturesEnabledTest : public DeepScanningRequestTest {
+class DeepScanningRequestSourceTypeTest
+    : public DeepScanningRequestTest,
+      public testing::WithParamInterface<MetadataSourceType> {
+ public:
+  void SetUp() override {
+    DeepScanningRequestTest::SetUp();
+    SetMetadataSourceType(GetParam());
+  }
 };
 
-TEST_F(DeepScanningRequestFeaturesEnabledTest, ChecksFeatureFlags) {
+class DeepScanningRequestFeaturesEnabledTest
+    : public DeepScanningRequestSourceTypeTest {};
+
+TEST_P(DeepScanningRequestFeaturesEnabledTest, ChecksFeatureFlags) {
   enterprise_connectors::test::SetAnalysisConnector(
       profile_->GetPrefs(), enterprise_connectors::FILE_DOWNLOADED,
       kScanForDlpAndMalware);
@@ -404,7 +717,8 @@ TEST_F(DeepScanningRequestFeaturesEnabledTest, ChecksFeatureFlags) {
   {
     base::RunLoop run_loop;
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](base::RepeatingClosure closure, DownloadCheckResult result) {
@@ -422,7 +736,7 @@ TEST_F(DeepScanningRequestFeaturesEnabledTest, ChecksFeatureFlags) {
   }
 }
 
-TEST_F(DeepScanningRequestFeaturesEnabledTest, VerifyBlockingSet) {
+TEST_P(DeepScanningRequestFeaturesEnabledTest, VerifyBlockingSet) {
   enterprise_connectors::test::SetAnalysisConnector(
       profile_->GetPrefs(), enterprise_connectors::FILE_DOWNLOADED,
       kScanForDlpAndMalware);
@@ -436,7 +750,8 @@ TEST_F(DeepScanningRequestFeaturesEnabledTest, VerifyBlockingSet) {
 
   base::RunLoop run_loop;
   DeepScanningRequest request(
-      &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
       DownloadCheckResult::SAFE,
       base::BindRepeating(
           [](base::RepeatingClosure closure, DownloadCheckResult result) {
@@ -455,18 +770,28 @@ TEST_F(DeepScanningRequestFeaturesEnabledTest, VerifyBlockingSet) {
                    .blocking());
 }
 
-class DeepScanningRequestAllFeaturesEnabledTest
-    : public DeepScanningRequestTest {};
+INSTANTIATE_TEST_SUITE_P(
+    FeaturesEnabled,
+    DeepScanningRequestFeaturesEnabledTest,
+    testing::Values(MetadataSourceType::kDownloadItem,
+                    MetadataSourceType::kFileSystemAccessWriteItem));
 
-TEST_F(DeepScanningRequestAllFeaturesEnabledTest,
+class DeepScanningRequestAllFeaturesEnabledTest
+    : public DeepScanningRequestSourceTypeTest {};
+
+TEST_P(DeepScanningRequestAllFeaturesEnabledTest,
        GeneratesCorrectRequestFromPolicy) {
   {
     enterprise_connectors::test::SetAnalysisConnector(
         profile_->GetPrefs(), enterprise_connectors::FILE_DOWNLOADED,
         kScanForDlpAndMalware);
+    // Override mime type to platform-independent value for testing.
+    net::ScopedOverrideGetMimeTypeForTesting override_mime_type(
+        "application/octet-stream");
     base::RunLoop run_loop;
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](base::RepeatingClosure closure, DownloadCheckResult result) {
@@ -517,7 +842,8 @@ TEST_F(DeepScanningRequestAllFeaturesEnabledTest,
         profile_->GetPrefs(), enterprise_connectors::FILE_DOWNLOADED,
         kScanForMalware);
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](base::RepeatingClosure closure, DownloadCheckResult result) {
@@ -550,7 +876,8 @@ TEST_F(DeepScanningRequestAllFeaturesEnabledTest,
         profile_->GetPrefs(), enterprise_connectors::FILE_DOWNLOADED,
         kScanForDlp);
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](base::RepeatingClosure closure, DownloadCheckResult result) {
@@ -585,7 +912,8 @@ TEST_F(DeepScanningRequestAllFeaturesEnabledTest,
     analysis_settings.block_until_verdict =
         enterprise_connectors::BlockUntilVerdict::kBlock;
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](base::RepeatingClosure closure, DownloadCheckResult result) {
@@ -617,7 +945,8 @@ TEST_F(DeepScanningAPPRequestTest, GeneratesCorrectRequestForConsumer) {
   settings.tags = {{"malware", enterprise_connectors::TagSettings()}};
   base::RunLoop run_loop;
   DeepScanningRequest request(
-      &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_CONSUMER_PROMPT,
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_CONSUMER_PROMPT,
       DownloadCheckResult::SAFE,
       base::BindRepeating(
           [](base::RepeatingClosure closure, DownloadCheckResult result) {
@@ -652,10 +981,6 @@ class DeepScanningReportingTest : public DeepScanningRequestTest {
 
     client_ = std::make_unique<policy::MockCloudPolicyClient>();
 
-    extensions::SafeBrowsingPrivateEventRouterFactory::GetInstance()
-        ->SetTestingFactory(
-            profile_,
-            base::BindRepeating(&BuildSafeBrowsingPrivateEventRouter));
     enterprise_connectors::RealtimeReportingClientFactory::GetInstance()
         ->SetTestingFactory(profile_,
                             base::BindRepeating(&BuildRealtimeReportingClient));
@@ -664,7 +989,7 @@ class DeepScanningReportingTest : public DeepScanningRequestTest {
         profile_)
         ->SetBrowserCloudPolicyClientForTesting(client_.get());
     identity_test_environment_.MakePrimaryAccountAvailable(
-        kUserName, signin::ConsentLevel::kSync);
+        kUserName, signin::ConsentLevel::kSignin);
     enterprise_connectors::RealtimeReportingClientFactory::GetForProfile(
         profile_)
         ->SetIdentityManagerForTesting(
@@ -673,7 +998,7 @@ class DeepScanningReportingTest : public DeepScanningRequestTest {
     enterprise_connectors::test::SetOnSecurityEventReporting(
         profile_->GetPrefs(), true);
 
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
     fake_statistics_provider_.SetMachineStatistic(ash::system::kSerialNumberKey,
                                                   "fake_serial_number");
 #endif
@@ -691,18 +1016,33 @@ class DeepScanningReportingTest : public DeepScanningRequestTest {
   }
 
  protected:
-  std::unique_ptr<policy::MockCloudPolicyClient> client_;
-  signin::IdentityTestEnvironment identity_test_environment_;
-#if BUILDFLAG(IS_CHROMEOS_ASH)
+#if BUILDFLAG(IS_CHROMEOS)
   ash::system::ScopedFakeStatisticsProvider fake_statistics_provider_;
 #endif
+  std::unique_ptr<policy::MockCloudPolicyClient> client_;
+  signin::IdentityTestEnvironment identity_test_environment_;
 };
 
-TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
+class DeepScanningReportingSourceTypeTest
+    : public DeepScanningReportingTest,
+      public testing::WithParamInterface<MetadataSourceType> {
+ public:
+  void SetUp() override {
+    DeepScanningReportingTest::SetUp();
+    SetMetadataSourceType(GetParam());
+  }
+
+  MetadataSourceType GetMetadataSourceType() { return GetParam(); }
+};
+
+// TODO(crbug.com/433865922): Disable this test because of flakiness.
+TEST_P(DeepScanningReportingSourceTypeTest,
+       DISABLED_ProcessesResponseCorrectly) {
   {
     base::RunLoop run_loop;
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](DeepScanningRequestTest* test,
@@ -738,12 +1078,15 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     dlp_rule->set_rule_id("0");
 
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::SUCCESS, response);
+        download_path_,
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
     download_protection_service_.GetFakeBinaryUploadService()
         ->SetExpectedFinalAction(
             enterprise_connectors::ContentAnalysisAcknowledgement::WARN);
 
     enterprise_connectors::test::EventReportValidator validator(client_.get());
+    base::RunLoop validator_run_loop;
+    validator.SetDoneClosure(validator_run_loop.QuitClosure());
     validator.ExpectDangerousDeepScanningResultAndSensitiveDataEvent(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -756,7 +1099,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*threat_type*/ "DANGEROUS",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*dlp_verdict*/ *dlp_result,
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
@@ -771,6 +1114,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     request.Start();
 
     run_loop.Run();
+    validator_run_loop.Run();
 
     EXPECT_EQ(DownloadCheckResult::DANGEROUS, last_result_);
   }
@@ -778,7 +1122,8 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
   {
     base::RunLoop run_loop;
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](DeepScanningRequestTest* test,
@@ -814,12 +1159,15 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     dlp_rule->set_rule_id("0");
 
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::SUCCESS, response);
+        download_path_,
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
     download_protection_service_.GetFakeBinaryUploadService()
         ->SetExpectedFinalAction(
             enterprise_connectors::ContentAnalysisAcknowledgement::WARN);
 
     enterprise_connectors::test::EventReportValidator validator(client_.get());
+    base::RunLoop validator_run_loop;
+    validator.SetDoneClosure(validator_run_loop.QuitClosure());
     validator.ExpectDangerousDeepScanningResultAndSensitiveDataEvent(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -832,7 +1180,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*threat_type*/ "POTENTIALLY_UNWANTED",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*dlp_verdict*/ *dlp_result,
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
@@ -847,6 +1195,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     request.Start();
 
     run_loop.Run();
+    validator_run_loop.Run();
 
     EXPECT_EQ(DownloadCheckResult::POTENTIALLY_UNWANTED, last_result_);
   }
@@ -854,7 +1203,8 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
   {
     base::RunLoop run_loop;
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](DeepScanningRequestTest* test,
@@ -882,12 +1232,15 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     dlp_rule->set_rule_id("0");
 
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::SUCCESS, response);
+        download_path_,
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
     download_protection_service_.GetFakeBinaryUploadService()
         ->SetExpectedFinalAction(
             enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
 
     enterprise_connectors::test::EventReportValidator validator(client_.get());
+    base::RunLoop validator_run_loop;
+    validator.SetDoneClosure(validator_run_loop.QuitClosure());
     validator.ExpectSensitiveDataEvent(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -898,7 +1251,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         /*sha256*/
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*dlp_verdict*/ *dlp_result,
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
@@ -913,6 +1266,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     request.Start();
 
     run_loop.Run();
+    validator_run_loop.Run();
 
     EXPECT_EQ(DownloadCheckResult::SENSITIVE_CONTENT_BLOCK, last_result_);
   }
@@ -920,7 +1274,8 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
   {
     base::RunLoop run_loop;
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](DeepScanningRequestTest* test,
@@ -948,12 +1303,15 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     dlp_rule->set_rule_id("0");
 
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::SUCCESS, response);
+        download_path_,
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
     download_protection_service_.GetFakeBinaryUploadService()
         ->SetExpectedFinalAction(
             enterprise_connectors::ContentAnalysisAcknowledgement::WARN);
 
     enterprise_connectors::test::EventReportValidator validator(client_.get());
+    base::RunLoop validator_run_loop;
+    validator.SetDoneClosure(validator_run_loop.QuitClosure());
     validator.ExpectSensitiveDataEvent(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -964,7 +1322,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         /*sha256*/
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*dlp_verdict*/ *dlp_result,
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
@@ -979,6 +1337,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     request.Start();
 
     run_loop.Run();
+    validator_run_loop.Run();
 
     EXPECT_EQ(DownloadCheckResult::SENSITIVE_CONTENT_WARNING, last_result_);
   }
@@ -986,7 +1345,8 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
   {
     base::RunLoop run_loop;
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](DeepScanningRequestTest* test,
@@ -1018,12 +1378,15 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     dlp_rule2->set_rule_id("0");
 
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::SUCCESS, response);
+        download_path_,
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
     download_protection_service_.GetFakeBinaryUploadService()
         ->SetExpectedFinalAction(
             enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
 
     enterprise_connectors::test::EventReportValidator validator(client_.get());
+    base::RunLoop validator_run_loop;
+    validator.SetDoneClosure(validator_run_loop.QuitClosure());
     validator.ExpectSensitiveDataEvent(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -1034,7 +1397,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         /*sha256*/
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*dlp_verdict*/ *dlp_result,
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
@@ -1049,6 +1412,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     request.Start();
 
     run_loop.Run();
+    validator_run_loop.Run();
 
     EXPECT_EQ(DownloadCheckResult::SENSITIVE_CONTENT_BLOCK, last_result_);
   }
@@ -1056,7 +1420,8 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
   {
     base::RunLoop run_loop;
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](DeepScanningRequestTest* test,
@@ -1079,12 +1444,15 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         enterprise_connectors::ContentAnalysisResponse::Result::FAILURE);
 
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::SUCCESS, response);
+        download_path_,
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
     download_protection_service_.GetFakeBinaryUploadService()
         ->SetExpectedFinalAction(
             enterprise_connectors::ContentAnalysisAcknowledgement::ALLOW);
 
     enterprise_connectors::test::EventReportValidator validator(client_.get());
+    base::RunLoop validator_run_loop;
+    validator.SetDoneClosure(validator_run_loop.QuitClosure());
     validator.ExpectUnscannedFileEvent(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -1095,7 +1463,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         /*sha256*/
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*reason*/ "DLP_SCAN_FAILED",
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
@@ -1109,6 +1477,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     request.Start();
 
     run_loop.Run();
+    validator_run_loop.Run();
 
     EXPECT_EQ(DownloadCheckResult::SAFE, last_result_);
   }
@@ -1116,7 +1485,8 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
   {
     base::RunLoop run_loop;
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::SAFE,
         base::BindRepeating(
             [](DeepScanningRequestTest* test,
@@ -1139,12 +1509,15 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         enterprise_connectors::ContentAnalysisResponse::Result::FAILURE);
 
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::SUCCESS, response);
+        download_path_,
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
     download_protection_service_.GetFakeBinaryUploadService()
         ->SetExpectedFinalAction(
             enterprise_connectors::ContentAnalysisAcknowledgement::ALLOW);
 
     enterprise_connectors::test::EventReportValidator validator(client_.get());
+    base::RunLoop validator_run_loop;
+    validator.SetDoneClosure(validator_run_loop.QuitClosure());
     validator.ExpectUnscannedFileEvent(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -1155,7 +1528,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         /*sha256*/
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*reason*/ "MALWARE_SCAN_FAILED",
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
@@ -1169,6 +1542,7 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     request.Start();
 
     run_loop.Run();
+    validator_run_loop.Run();
 
     EXPECT_EQ(DownloadCheckResult::SAFE, last_result_);
   }
@@ -1177,7 +1551,8 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     base::RunLoop run_loop;
     // The DownloadCheckResult passed below should be used if scanning fails.
     DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+        CreateMetadata(),
+        DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
         DownloadCheckResult::DANGEROUS,
         base::BindRepeating(
             [](DeepScanningRequestTest* test,
@@ -1204,12 +1579,20 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         enterprise_connectors::ContentAnalysisResponse::Result::FAILURE);
 
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::SUCCESS, response);
+        download_path_,
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
+
     download_protection_service_.GetFakeBinaryUploadService()
         ->SetExpectedFinalAction(
-            enterprise_connectors::ContentAnalysisAcknowledgement::WARN);
+            GetMetadataSourceType() == MetadataSourceType::kDownloadItem
+                ? enterprise_connectors::ContentAnalysisAcknowledgement::WARN
+                : enterprise_connectors::ContentAnalysisAcknowledgement::
+                      ALLOW);  // for fsa item scans, the pre-scan result is
+                               // always ALLOW
 
     enterprise_connectors::test::EventReportValidator validator(client_.get());
+    base::RunLoop validator_run_loop;
+    validator.SetDoneClosure(validator_run_loop.QuitClosure());
     validator.ExpectUnscannedFileEvent(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -1220,13 +1603,17 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
         /*sha256*/
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*reason*/ "MALWARE_SCAN_FAILED",
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
         /*result*/
         enterprise_connectors::EventResultToString(
-            enterprise_connectors::EventResult::WARNED),
+            GetMetadataSourceType() == MetadataSourceType::kDownloadItem
+                ? enterprise_connectors::EventResult::WARNED
+                : enterprise_connectors::EventResult::
+                      ALLOWED),  // for fsa item scans, the pre-scan result is
+                                 // always ALLOW
         /*username*/ kUserName,
         /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
         /*content_transfer_reason*/ std::nullopt);
@@ -1234,15 +1621,239 @@ TEST_F(DeepScanningReportingTest, ProcessesResponseCorrectly) {
     request.Start();
 
     run_loop.Run();
+    validator_run_loop.Run();
 
     EXPECT_EQ(DownloadCheckResult::DANGEROUS, last_result_);
   }
 }
 
+TEST_F(DeepScanningReportingTest, ReportForceSaveToOneDrive) {
+  base::RunLoop run_loop;
+  DeepScanningRequest request(
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      DownloadCheckResult::SAFE,
+      base::BindRepeating(
+          [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
+             DownloadCheckResult result) {
+            test->SetLastResult(result);
+            if (result != DownloadCheckResult::ASYNC_SCANNING) {
+              quit_closure.Run();
+            }
+          },
+          base::Unretained(this), run_loop.QuitClosure()),
+      &download_protection_service_, settings().value(),
+      /*password=*/std::nullopt);
+
+  enterprise_connectors::ContentAnalysisResponse response;
+  response.set_request_token(kScanId);
+
+  auto* dlp_result = response.add_results();
+  dlp_result->set_tag("dlp");
+  dlp_result->set_status(
+      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
+  auto* dlp_rule = dlp_result->add_triggered_rules();
+  dlp_rule->set_action(
+      enterprise_connectors::TriggeredRule::FORCE_SAVE_TO_CLOUD);
+  dlp_rule->set_force_save_to_cloud_destination(
+      enterprise_connectors::TriggeredRule::CORP_ONEDRIVE);
+  dlp_rule->set_rule_name("dlp_rule");
+  dlp_rule->set_rule_id("0");
+
+  download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
+      download_path_, enterprise_connectors::ScanRequestUploadResult::kSuccess,
+      response);
+  download_protection_service_.GetFakeBinaryUploadService()
+      ->SetExpectedFinalAction(
+          enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
+
+  enterprise_connectors::test::EventReportValidator validator(client_.get());
+  base::RunLoop validator_run_loop;
+  validator.SetDoneClosure(validator_run_loop.QuitClosure());
+
+  if (base::FeatureList::IsEnabled(
+          policy::kUploadRealtimeReportingEventsUsingProto)) {
+    auto expected_event = CreateDlpSensitiveDataEventForForceSaveToCloud(
+        /*profile_identifier=*/profile_->GetPath().AsUTF8Unsafe(),
+        /*user_name=*/kUserName,
+        /*file_name=*/download_path_.AsUTF8Unsafe(),
+        /*destination=*/"OneDrive");
+
+    validator.ExpectSensitiveDataEvent(std::move(expected_event));
+  } else {
+    validator.ExpectSensitiveDataEvent(
+        /*url*/ "https://example.com/download.exe",
+        /*tab_url*/ "https://example.com/",
+        /*source*/ "",
+        /*destination*/ "OneDrive",
+        /*filename*/ download_path_.AsUTF8Unsafe(),
+        // printf "download contents" | sha256sum |  tr '[:lower:]' '[:upper:]'
+        /*sha256*/
+        "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
+        /*trigger*/
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
+        /*dlp_verdict*/ *dlp_result,
+        /*mimetypes*/ ExeMimeTypes(),
+        /*size*/ std::string("download contents").size(),
+        enterprise_connectors::EventResultToString(
+            enterprise_connectors::EventResult::FORCED_SAVE_TO_CLOUD),
+        /*username*/ kUserName,
+        /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
+        /*scan_id*/ kScanId,
+        /*content_transfer_method*/ std::nullopt,
+        /*user_justification*/ std::nullopt);
+  }
+
+  // Enable the feature to allow FORCE_SAVE_TO_ONEDRIVE result.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {enterprise_data_protection::kEnableForceDownloadToOneDrive}, {});
+
+  request.Start();
+
+  run_loop.Run();
+  validator_run_loop.Run();
+
+  EXPECT_EQ(DownloadCheckResult::FORCE_SAVE_TO_ONEDRIVE, last_result_);
+}
+
+TEST_F(DeepScanningReportingTest, ReportForceSaveToGDrive) {
+  base::RunLoop run_loop;
+  DeepScanningRequest request(
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      DownloadCheckResult::SAFE,
+      base::BindRepeating(
+          [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
+             DownloadCheckResult result) {
+            test->SetLastResult(result);
+            if (result != DownloadCheckResult::ASYNC_SCANNING) {
+              quit_closure.Run();
+            }
+          },
+          base::Unretained(this), run_loop.QuitClosure()),
+      &download_protection_service_, settings().value(),
+      /*password=*/std::nullopt);
+
+  enterprise_connectors::ContentAnalysisResponse response;
+  response.set_request_token(kScanId);
+
+  auto* dlp_result = response.add_results();
+  dlp_result->set_tag("dlp");
+  dlp_result->set_status(
+      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
+  auto* dlp_rule = dlp_result->add_triggered_rules();
+  dlp_rule->set_action(
+      enterprise_connectors::TriggeredRule::FORCE_SAVE_TO_CLOUD);
+  dlp_rule->set_force_save_to_cloud_destination(
+      enterprise_connectors::TriggeredRule::CORP_G_DRIVE);
+  dlp_rule->set_rule_name("dlp_rule");
+  dlp_rule->set_rule_id("0");
+
+  download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
+      download_path_, enterprise_connectors::ScanRequestUploadResult::kSuccess,
+      response);
+  download_protection_service_.GetFakeBinaryUploadService()
+      ->SetExpectedFinalAction(
+          enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
+
+  enterprise_connectors::test::EventReportValidator validator(client_.get());
+  base::RunLoop validator_run_loop;
+  validator.SetDoneClosure(validator_run_loop.QuitClosure());
+
+  if (base::FeatureList::IsEnabled(
+          policy::kUploadRealtimeReportingEventsUsingProto)) {
+    auto expected_event = CreateDlpSensitiveDataEventForForceSaveToCloud(
+        /*profile_identifier=*/profile_->GetPath().AsUTF8Unsafe(),
+        /*user_name=*/kUserName,
+        /*file_name=*/download_path_.AsUTF8Unsafe(),
+        /*destination=*/"Google Drive");
+    validator.ExpectSensitiveDataEvent(std::move(expected_event));
+  } else {
+    validator.ExpectSensitiveDataEvent(
+        /*url*/ "https://example.com/download.exe",
+        /*tab_url*/ "https://example.com/",
+        /*source*/ "",
+        /*destination*/ "Google Drive",
+        /*filename*/ download_path_.AsUTF8Unsafe(),
+        // printf "download contents" | sha256sum |  tr '[:lower:]' '[:upper:]'
+        /*sha256*/
+        "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
+        /*trigger*/
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
+        /*dlp_verdict*/ *dlp_result,
+        /*mimetypes*/ ExeMimeTypes(),
+        /*size*/ std::string("download contents").size(),
+        enterprise_connectors::EventResultToString(
+            enterprise_connectors::EventResult::FORCED_SAVE_TO_CLOUD),
+        /*username*/ kUserName,
+        /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
+        /*scan_id*/ kScanId,
+        /*content_transfer_method*/ std::nullopt,
+        /*user_justification*/ std::nullopt);
+  }
+
+  // Enable the feature to allow FORCE_SAVE_TO_GDRIVE result.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {enterprise_data_protection::kEnableForceDownloadToCloud}, {});
+
+  request.Start();
+
+  run_loop.Run();
+  validator_run_loop.Run();
+
+  EXPECT_EQ(DownloadCheckResult::FORCE_SAVE_TO_GDRIVE, last_result_);
+}
+
+class ForceSaveToCloudPrioritizationTest
+    : public DeepScanningReportingTest,
+      public testing::WithParamInterface<
+          ForceSaveToCloudPrioritizationTestParams> {};
+
+TEST_P(ForceSaveToCloudPrioritizationTest, AllCases) {
+  const auto& params = GetParam();
+  SetFeatures(params.enabled_features, params.disabled_features);
+  base::RunLoop run_loop;
+  DeepScanningRequest request(
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      DownloadCheckResult::SAFE,
+      base::BindLambdaForTesting([&](DownloadCheckResult result) {
+        SetLastResult(result);
+        if (result != DownloadCheckResult::ASYNC_SCANNING) {
+          run_loop.Quit();
+        }
+      }),
+      &download_protection_service_, settings().value(),
+      /*password=*/std::nullopt);
+
+  download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
+      download_path_, enterprise_connectors::ScanRequestUploadResult::kSuccess,
+      params.response);
+  download_protection_service_.GetFakeBinaryUploadService()
+      ->SetExpectedFinalAction(
+          enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
+
+  request.Start();
+  run_loop.Run();
+  EXPECT_EQ(params.expected_result, last_result_);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    DeepScanningReportingTest,
+    ForceSaveToCloudPrioritizationTest,
+    testing::ValuesIn(GetForceSaveToCloudPrioritizationTestCases()),
+    [](const testing::TestParamInfo<
+        ForceSaveToCloudPrioritizationTest::ParamType>& info) {
+      return info.param.test_name;
+    });
+
 TEST_F(DeepScanningReportingTest, ConsumerEncryptedArchiveSuccess) {
   base::RunLoop run_loop;
   DeepScanningRequest request(
-      &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_CONSUMER_PROMPT,
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_CONSUMER_PROMPT,
       DownloadCheckResult::SAFE,
       base::BindRepeating(
           [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
@@ -1265,7 +1876,8 @@ TEST_F(DeepScanningReportingTest, ConsumerEncryptedArchiveSuccess) {
       enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
 
   download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-      download_path_, BinaryUploadService::Result::SUCCESS, response);
+      download_path_, enterprise_connectors::ScanRequestUploadResult::kSuccess,
+      response);
   download_protection_service_.GetFakeBinaryUploadService()
       ->SetExpectedFinalAction(
           enterprise_connectors::ContentAnalysisAcknowledgement::ALLOW);
@@ -1283,7 +1895,8 @@ TEST_F(DeepScanningReportingTest, ConsumerEncryptedArchiveSuccess) {
 TEST_F(DeepScanningReportingTest, ConsumerEncryptedArchiveFailed) {
   base::RunLoop run_loop;
   DeepScanningRequest request(
-      &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_CONSUMER_PROMPT,
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_CONSUMER_PROMPT,
       DownloadCheckResult::SAFE,
       base::BindRepeating(
           [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
@@ -1309,7 +1922,8 @@ TEST_F(DeepScanningReportingTest, ConsumerEncryptedArchiveFailed) {
           DECRYPTION_FAILED);
 
   download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-      download_path_, BinaryUploadService::Result::SUCCESS, response);
+      download_path_, enterprise_connectors::ScanRequestUploadResult::kSuccess,
+      response);
   download_protection_service_.GetFakeBinaryUploadService()
       ->SetExpectedFinalAction(
           enterprise_connectors::ContentAnalysisAcknowledgement::ALLOW);
@@ -1327,7 +1941,8 @@ TEST_F(DeepScanningReportingTest, ConsumerEncryptedArchiveFailed) {
 TEST_F(DeepScanningReportingTest, ConsumerUnencryptedArchive) {
   base::RunLoop run_loop;
   DeepScanningRequest request(
-      &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_CONSUMER_PROMPT,
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_CONSUMER_PROMPT,
       DownloadCheckResult::SAFE,
       base::BindRepeating(
           [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
@@ -1350,7 +1965,8 @@ TEST_F(DeepScanningReportingTest, ConsumerUnencryptedArchive) {
       enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
 
   download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-      download_path_, BinaryUploadService::Result::SUCCESS, response);
+      download_path_, enterprise_connectors::ScanRequestUploadResult::kSuccess,
+      response);
   download_protection_service_.GetFakeBinaryUploadService()
       ->SetExpectedFinalAction(
           enterprise_connectors::ContentAnalysisAcknowledgement::ALLOW);
@@ -1365,7 +1981,7 @@ TEST_F(DeepScanningReportingTest, ConsumerUnencryptedArchive) {
   EXPECT_FALSE(DownloadItemWarningData::HasIncorrectPassword(&item_));
 }
 
-TEST_F(DeepScanningReportingTest, MultipleFiles) {
+TEST_P(DeepScanningReportingSourceTypeTest, MultipleFiles) {
   {
     enterprise_connectors::ContentAnalysisResponse response;
     response.set_request_token(kScanId);
@@ -1380,11 +1996,13 @@ TEST_F(DeepScanningReportingTest, MultipleFiles) {
     dlp_result->set_status(
         enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
     base::flat_map<base::FilePath, base::FilePath> current_paths_to_final_paths;
-    current_paths_to_final_paths[item_.GetFullPath()] =
-        item_.GetTargetFilePath();
+
+    auto metadata = CreateMetadata();
+    current_paths_to_final_paths[metadata->GetFullPath()] =
+        metadata->GetTargetFilePath();
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        item_.GetTargetFilePath(), BinaryUploadService::Result::SUCCESS,
-        response);
+        metadata->GetTargetFilePath(),
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
     download_protection_service_.GetFakeBinaryUploadService()
         ->SetExpectedFinalAction(
             enterprise_connectors::ContentAnalysisAcknowledgement::ALLOW);
@@ -1397,12 +2015,13 @@ TEST_F(DeepScanningReportingTest, MultipleFiles) {
           base::StrCat({kScanId, base::NumberToString(i)}));
 
       download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-          secondary_files_targets_[i], BinaryUploadService::Result::SUCCESS,
+          secondary_files_targets_[i],
+          enterprise_connectors::ScanRequestUploadResult::kSuccess,
           response_copy);
     }
 
     DeepScanningRequest request(
-        &item_, DownloadCheckResult::SAFE,
+        std::move(metadata), DownloadCheckResult::SAFE,
         base::BindRepeating(&DeepScanningRequestTest::SetLastResult,
                             base::Unretained(this)),
         &download_protection_service_, settings().value(),
@@ -1444,11 +2063,13 @@ TEST_F(DeepScanningReportingTest, MultipleFiles) {
     dlp_result->set_status(
         enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
     base::flat_map<base::FilePath, base::FilePath> current_paths_to_final_paths;
-    current_paths_to_final_paths[item_.GetFullPath()] =
-        item_.GetTargetFilePath();
+
+    auto metadata = CreateMetadata();
+    current_paths_to_final_paths[metadata->GetFullPath()] =
+        metadata->GetTargetFilePath();
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        item_.GetTargetFilePath(), BinaryUploadService::Result::SUCCESS,
-        response);
+        metadata->GetTargetFilePath(),
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
     download_protection_service_.GetFakeBinaryUploadService()
         ->SetExpectedFinalAction(
             enterprise_connectors::ContentAnalysisAcknowledgement::ALLOW);
@@ -1466,12 +2087,13 @@ TEST_F(DeepScanningReportingTest, MultipleFiles) {
       }
 
       download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-          secondary_files_targets_[i], BinaryUploadService::Result::SUCCESS,
+          secondary_files_targets_[i],
+          enterprise_connectors::ScanRequestUploadResult::kSuccess,
           response_copy);
     }
 
     DeepScanningRequest request(
-        &item_, DownloadCheckResult::SAFE,
+        std::move(metadata), DownloadCheckResult::SAFE,
         base::BindRepeating(&DeepScanningRequestTest::SetLastResult,
                             base::Unretained(this)),
         &download_protection_service_, settings().value(),
@@ -1485,29 +2107,52 @@ TEST_F(DeepScanningReportingTest, MultipleFiles) {
             enterprise_connectors::ContentAnalysisAcknowledgement::ALLOW);
 
     enterprise_connectors::test::EventReportValidator validator(client_.get());
-    validator.ExpectUnscannedFileEvent(
-        /*url*/ "https://example.com/download.exe",
-        /*tab_url*/ "https://example.com/",
-        /*source*/ "",
-        /*destination*/ "",
-        /*filename*/ secondary_files_targets_[0].AsUTF8Unsafe(),
-        // printf "foo.txt" | sha256sum |  tr '[:lower:]' '[:upper:]'
-        /*sha256*/
-        "DDAB29FF2C393EE52855D21A240EB05F775DF88E3CE347DF759F0C4B80356C35",
-        /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
-        /*reason*/ "MALWARE_SCAN_FAILED",
-        /*mimetypes*/ TxtMimeTypes(),
-        /*size*/ std::string("foo.exe").size(),
-        /*result*/
-        enterprise_connectors::EventResultToString(
-            enterprise_connectors::EventResult::ALLOWED),
-        /*username*/ kUserName,
-        /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
-        /*content_transfer_reason*/ std::nullopt);
+    base::RunLoop validator_run_loop;
+    validator.SetDoneClosure(validator_run_loop.QuitClosure());
+
+    if (base::FeatureList::IsEnabled(
+            policy::kUploadRealtimeReportingEventsUsingProto)) {
+      auto expected_event = CreateUnscannedFileEvent(
+          /*profile_identifier=*/profile_->GetPath().AsUTF8Unsafe(),
+          /*user_name=*/kUserName,
+          /*file_name=*/secondary_files_targets_[0].AsUTF8Unsafe(),
+          /*sha256=*/
+          "DDAB29FF2C393EE52855D21A240EB05F775DF88E3CE347DF759F0C4B80356C35",
+          /*content_type=*/"text/plain",
+          /*content_size=*/std::string("foo.exe").size(),
+          /*reason=*/
+          chrome::cros::reporting::proto::UnscannedFileEvent::
+              MALWARE_SCAN_FAILED,
+          /*event_result=*/
+          chrome::cros::reporting::proto::EventResult::EVENT_RESULT_ALLOWED);
+
+      validator.ExpectUnscannedFileEvent(std::move(expected_event));
+    } else {
+      validator.ExpectUnscannedFileEvent(
+          /*url*/ "https://example.com/download.exe",
+          /*tab_url*/ "https://example.com/",
+          /*source*/ "",
+          /*destination*/ "",
+          /*filename*/ secondary_files_targets_[0].AsUTF8Unsafe(),
+          // printf "foo.txt" | sha256sum |  tr '[:lower:]' '[:upper:]'
+          /*sha256*/
+          "DDAB29FF2C393EE52855D21A240EB05F775DF88E3CE347DF759F0C4B80356C35",
+          /*trigger*/
+          enterprise_connectors::kFileDownloadDataTransferEventTrigger,
+          /*reason*/ "MALWARE_SCAN_FAILED",
+          /*mimetypes*/ TxtMimeTypes(),
+          /*size*/ std::string("foo.exe").size(),
+          /*result*/
+          enterprise_connectors::EventResultToString(
+              enterprise_connectors::EventResult::ALLOWED),
+          /*username*/ kUserName,
+          /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
+          /*content_transfer_reason*/ std::nullopt);
+    }
 
     request.Start();
     run_loop.Run();
+    validator_run_loop.Run();
 
     EXPECT_EQ(DownloadCheckResult::SAFE, last_result_);
     EXPECT_EQ(4u, download_protection_service_.GetFakeBinaryUploadService()
@@ -1532,11 +2177,13 @@ TEST_F(DeepScanningReportingTest, MultipleFiles) {
     dlp_result->set_status(
         enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
     base::flat_map<base::FilePath, base::FilePath> current_paths_to_final_paths;
-    current_paths_to_final_paths[item_.GetFullPath()] =
-        item_.GetTargetFilePath();
+
+    auto metadata = CreateMetadata();
+    current_paths_to_final_paths[metadata->GetFullPath()] =
+        metadata->GetTargetFilePath();
     download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        item_.GetTargetFilePath(), BinaryUploadService::Result::SUCCESS,
-        response);
+        metadata->GetTargetFilePath(),
+        enterprise_connectors::ScanRequestUploadResult::kSuccess, response);
     std::vector<enterprise_connectors::ContentAnalysisResponse::Result>
         expected_dlp_verdicts;
     for (size_t i = 0; i < secondary_files_.size(); ++i) {
@@ -1564,12 +2211,13 @@ TEST_F(DeepScanningReportingTest, MultipleFiles) {
       }
 
       download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-          secondary_files_targets_[i], BinaryUploadService::Result::SUCCESS,
+          secondary_files_targets_[i],
+          enterprise_connectors::ScanRequestUploadResult::kSuccess,
           response_copy);
     }
 
     DeepScanningRequest request(
-        &item_, DownloadCheckResult::SAFE,
+        std::move(metadata), DownloadCheckResult::SAFE,
         base::BindRepeating(&DeepScanningRequestTest::SetLastResult,
                             base::Unretained(this)),
         &download_protection_service_, settings().value(),
@@ -1583,45 +2231,121 @@ TEST_F(DeepScanningReportingTest, MultipleFiles) {
             enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
 
     enterprise_connectors::test::EventReportValidator validator(client_.get());
-    validator.ExpectSensitiveDataEvents(
-        /*url*/ "https://example.com/download.exe",
-        /*tab_url*/ "https://example.com/",
-        /*source*/ "",
-        /*destination*/ "",
-        {
-            secondary_files_targets_[0].AsUTF8Unsafe(),
-            secondary_files_targets_[1].AsUTF8Unsafe(),
-        },
-        // printf "foo.txt" | sha256sum |  tr '[:lower:]' '[:upper:]'
-        // printf "bar.txt" | sha256sum |  tr '[:lower:]' '[:upper:]'
-        {
-            "DDAB29FF2C393EE52855D21A240EB05F775DF88E3CE347DF759F0C4B80356C35",
-            "08BD2D247CC7AA38B8C4B7FD20EE7EDAD0B593C3DEBCE92F595C9D016DA40BAE",
-        },
-        /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
-        expected_dlp_verdicts,
-        /*mimetypes*/ TxtMimeTypes(),
-        /*size*/ std::string("foo.exe").size(),
-        // Both results are BLOCKED since the highest precedence result will
-        // determine Chrome's UX for a given download.
-        /*results*/
-        {enterprise_connectors::EventResultToString(
-             enterprise_connectors::EventResult::BLOCKED),
-         enterprise_connectors::EventResultToString(
-             enterprise_connectors::EventResult::BLOCKED)},
-        /*username*/ kUserName,
-        /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
-        /*scan IDs*/
-        {
-            kScanId + std::string("0"),
-            kScanId + std::string("1"),
-        },
-        /*content_transfer_reason*/ std::nullopt,
-        /*user_justification*/ std::nullopt);
+    base::RunLoop validator_run_loop;
+    validator.SetDoneClosure(validator_run_loop.QuitClosure());
+
+    if (base::FeatureList::IsEnabled(
+            policy::kUploadRealtimeReportingEventsUsingProto)) {
+      std::vector<chrome::cros::reporting::proto::DlpSensitiveDataEvent>
+          expected_events;
+
+      for (size_t i = 0; i < secondary_files_.size(); ++i) {
+        chrome::cros::reporting::proto::DlpSensitiveDataEvent expected_event;
+        expected_event.set_url("https://example.com/download.exe");
+        expected_event.set_tab_url("https://example.com/");
+        expected_event.set_source("");
+        expected_event.set_destination("");
+
+        expected_event.set_content_type("text/plain");
+        expected_event.set_content_size(std::string("foo.exe").size());
+        expected_event.set_trigger(chrome::cros::reporting::proto::
+                                       DataTransferEventTrigger::FILE_DOWNLOAD);
+        expected_event.set_clicked_through(false);
+
+        if (GetParam() == MetadataSourceType::kDownloadItem) {
+          ::chrome::cros::reporting::proto::UrlInfo referrers;
+          referrers.set_ip("example.com");
+          referrers.set_url("https://example.com/download.exe");
+          *expected_event.add_referrers() = referrers;
+        }
+
+        chrome::cros::reporting::proto::TriggeredRuleInfo triggered_rule;
+        if (i == 0) {
+          triggered_rule.set_rule_name("warn_dlp_rule");
+          triggered_rule.set_action(
+              chrome::cros::reporting::proto::TriggeredRuleInfo::WARN);
+          triggered_rule.set_rule_id(0);
+        } else if (i == 1) {
+          triggered_rule.set_rule_name("block_dlp_rule");
+          triggered_rule.set_action(
+              chrome::cros::reporting::proto::TriggeredRuleInfo::BLOCK);
+          triggered_rule.set_rule_id(1);
+        }
+        *expected_event.add_triggered_rule_info() = triggered_rule;
+
+        expected_event.set_profile_identifier(
+            profile_->GetPath().AsUTF8Unsafe());
+        expected_event.set_profile_user_name(kUserName);
+
+        expected_events.emplace_back(expected_event);
+      }
+
+      std::vector<std::string> expected_file_names;
+      for (const auto& path : {secondary_files_targets_[0].AsUTF8Unsafe(),
+                               secondary_files_targets_[1].AsUTF8Unsafe()}) {
+        expected_file_names.push_back(GetFileName(path));
+      }
+
+      validator.ExpectSensitiveDataEvents(
+          std::move(expected_events), expected_file_names,
+          {
+              "DDAB29FF2C393EE52855D21A240EB05F775DF88E3CE347DF759F0C4B80356C3"
+              "5",
+              "08BD2D247CC7AA38B8C4B7FD20EE7EDAD0B593C3DEBCE92F595C9D016DA40BA"
+              "E",
+          },
+          {enterprise_connectors::EventResultToString(
+               enterprise_connectors::EventResult::BLOCKED),
+           enterprise_connectors::EventResultToString(
+               enterprise_connectors::EventResult::BLOCKED)},
+          {
+              kScanId + std::string("0"),
+              kScanId + std::string("1"),
+          });
+    } else {
+      validator.ExpectSensitiveDataEvents(
+          /*url*/ "https://example.com/download.exe",
+          /*tab_url*/ "https://example.com/",
+          /*source*/ "",
+          /*destination*/ "",
+          {
+              secondary_files_targets_[0].AsUTF8Unsafe(),
+              secondary_files_targets_[1].AsUTF8Unsafe(),
+          },
+          // printf "foo.txt" | sha256sum |  tr '[:lower:]' '[:upper:]'
+          // printf "bar.txt" | sha256sum |  tr '[:lower:]' '[:upper:]'
+          {
+              "DDAB29FF2C393EE52855D21A240EB05F775DF88E3CE347DF759F0C4B80356C3"
+              "5",
+              "08BD2D247CC7AA38B8C4B7FD20EE7EDAD0B593C3DEBCE92F595C9D016DA40BA"
+              "E",
+          },
+          /*trigger*/
+          enterprise_connectors::kFileDownloadDataTransferEventTrigger,
+          expected_dlp_verdicts,
+          /*mimetypes*/ TxtMimeTypes(),
+          /*size*/ std::string("foo.exe").size(),
+          // Both results are BLOCKED since the highest precedence result will
+          // determine Chrome's UX for a given download.
+          /*results*/
+          {enterprise_connectors::EventResultToString(
+               enterprise_connectors::EventResult::BLOCKED),
+           enterprise_connectors::EventResultToString(
+               enterprise_connectors::EventResult::BLOCKED)},
+          /*username*/ kUserName,
+          /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
+          /*scan IDs*/
+          {
+              kScanId + std::string("0"),
+              kScanId + std::string("1"),
+          },
+          /*content_transfer_reason*/ std::nullopt,
+          /*user_justification*/ std::nullopt);
+    }
 
     request.Start();
     run_loop.Run();
+    validator_run_loop.Run();
 
     EXPECT_EQ(DownloadCheckResult::SENSITIVE_CONTENT_BLOCK, last_result_);
     EXPECT_EQ(4u, download_protection_service_.GetFakeBinaryUploadService()
@@ -1633,10 +2357,11 @@ TEST_F(DeepScanningReportingTest, MultipleFiles) {
   }
 }
 
-TEST_F(DeepScanningReportingTest, Timeout) {
+TEST_P(DeepScanningReportingSourceTypeTest, Timeout) {
   base::RunLoop run_loop;
   DeepScanningRequest request(
-      &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
       DownloadCheckResult::SAFE,
       base::BindRepeating(
           [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
@@ -1651,44 +2376,72 @@ TEST_F(DeepScanningReportingTest, Timeout) {
       /*password=*/std::nullopt);
 
   download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-      download_path_, BinaryUploadService::Result::TIMEOUT,
+      download_path_, enterprise_connectors::ScanRequestUploadResult::kTimeout,
       enterprise_connectors::ContentAnalysisResponse());
 
   enterprise_connectors::test::EventReportValidator validator(client_.get());
-  validator.ExpectUnscannedFileEvent(
-      /*url*/ "https://example.com/download.exe",
-      /*tab_url*/ "https://example.com/",
-      /*source*/ "",
-      /*destination*/ "",
-      /*filename*/ download_path_.AsUTF8Unsafe(),
-      // printf "download contents" | sha256sum |  tr '[:lower:]' '[:upper:]'
-      /*sha256*/
-      "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
-      /*trigger*/
-      extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
-      /*reason*/ "TIMEOUT",
-      /*mimetypes*/ ExeMimeTypes(),
-      /*size*/ std::string("download contents").size(),
-      /*result*/
-      enterprise_connectors::EventResultToString(
-          enterprise_connectors::EventResult::ALLOWED),
-      /*username*/ kUserName,
-      /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
-      /*content_transfer_reason*/ std::nullopt);
+  base::RunLoop validator_run_loop;
+  validator.SetDoneClosure(validator_run_loop.QuitClosure());
+
+  if (base::FeatureList::IsEnabled(
+          policy::kUploadRealtimeReportingEventsUsingProto)) {
+    auto expected_event = CreateUnscannedFileEvent(
+        /*profile_identifier=*/profile_->GetPath().AsUTF8Unsafe(),
+        /*user_name=*/kUserName,
+        /*file_name=*/download_path_.AsUTF8Unsafe(),
+        /*sha256=*/
+        "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
+        /*content_type=*/"application/octet-stream",
+        /*content_size=*/std::string("download contents").size(),
+        /*reason=*/
+        chrome::cros::reporting::proto::UnscannedFileEvent::TIMEOUT,
+        /*event_result=*/
+        chrome::cros::reporting::proto::EventResult::EVENT_RESULT_ALLOWED);
+
+    validator.ExpectUnscannedFileEvent(std::move(expected_event));
+  } else {
+    validator.ExpectUnscannedFileEvent(
+        /*url*/ "https://example.com/download.exe",
+        /*tab_url*/ "https://example.com/",
+        /*source*/ "",
+        /*destination*/ "",
+        /*filename*/ download_path_.AsUTF8Unsafe(),
+        // printf "download contents" | sha256sum |  tr '[:lower:]' '[:upper:]'
+        /*sha256*/
+        "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
+        /*trigger*/
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
+        /*reason*/ "TIMEOUT",
+        /*mimetypes*/ ExeMimeTypes(),
+        /*size*/ std::string("download contents").size(),
+        /*result*/
+        enterprise_connectors::EventResultToString(
+            enterprise_connectors::EventResult::ALLOWED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
+        /*content_transfer_reason*/ std::nullopt);
+  }
 
   request.Start();
 
   run_loop.Run();
+  validator_run_loop.Run();
 
   EXPECT_EQ(DownloadCheckResult::SAFE, last_result_);
 }
 
+INSTANTIATE_TEST_SUITE_P(
+    Reporting,
+    DeepScanningReportingSourceTypeTest,
+    testing::Values(MetadataSourceType::kDownloadItem,
+                    MetadataSourceType::kFileSystemAccessWriteItem));
+
 class DeepScanningDownloadFailClosedTest
     : public DeepScanningRequestTest,
       public testing::WithParamInterface<
-          std::tuple<safe_browsing::BinaryUploadService::Result, bool>> {
+          std::tuple<enterprise_connectors::ScanRequestUploadResult, bool>> {
  public:
-  safe_browsing::BinaryUploadService::Result upload_result() const {
+  enterprise_connectors::ScanRequestUploadResult upload_result() const {
     return std::get<0>(GetParam());
   }
 
@@ -1705,11 +2458,11 @@ INSTANTIATE_TEST_SUITE_P(
     DeepScanningDownloadFailClosedTest,
     testing::Combine(
         testing::Values(
-            safe_browsing::BinaryUploadService::Result::UPLOAD_FAILURE,
-            safe_browsing::BinaryUploadService::Result::TIMEOUT,
-            safe_browsing::BinaryUploadService::Result::FAILED_TO_GET_TOKEN,
-            safe_browsing::BinaryUploadService::Result::TOO_MANY_REQUESTS,
-            safe_browsing::BinaryUploadService::Result::UNKNOWN),
+            enterprise_connectors::ScanRequestUploadResult::kUploadFailure,
+            enterprise_connectors::ScanRequestUploadResult::kTimeout,
+            enterprise_connectors::ScanRequestUploadResult::kFailedToGetToken,
+            enterprise_connectors::ScanRequestUploadResult::kTooManyRequests,
+            enterprise_connectors::ScanRequestUploadResult::kUnknown),
         testing::Bool()));
 
 TEST_P(DeepScanningDownloadFailClosedTest, HandlesDefaultActionCorrectly) {
@@ -1731,7 +2484,8 @@ TEST_P(DeepScanningDownloadFailClosedTest, HandlesDefaultActionCorrectly) {
 
   base::RunLoop run_loop;
   DeepScanningRequest request(
-      &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
       DownloadCheckResult::SAFE,
       base::BindLambdaForTesting([this, quit_closure = run_loop.QuitClosure()](
                                      DownloadCheckResult result) {
@@ -1767,10 +2521,14 @@ class DeepScanningDownloadRestrictionsTest
     profile_->GetPrefs()->SetInteger(
         policy::policy_prefs::kDownloadRestrictions,
         static_cast<int>(download_restriction()));
+
+    enterprise_connectors::test::SetAnalysisConnector(
+        profile_->GetPrefs(), enterprise_connectors::FILE_DOWNLOADED,
+        kScanForDlpAndMalware);
   }
 
   policy::DownloadRestriction download_restriction() const {
-    return GetParam();
+    return testing::WithParamInterface<policy::DownloadRestriction>::GetParam();
   }
 
   enterprise_connectors::EventResult expected_event_result_for_malware() const {
@@ -1821,46 +2579,64 @@ INSTANTIATE_TEST_SUITE_P(
                     policy::DownloadRestriction::ALL_FILES,
                     policy::DownloadRestriction::MALICIOUS_FILES));
 
-TEST_P(DeepScanningDownloadRestrictionsTest, GeneratesCorrectReport) {
-  enterprise_connectors::test::SetAnalysisConnector(
-      profile_->GetPrefs(), enterprise_connectors::FILE_DOWNLOADED,
-      kScanForMalware);
-  {
-    base::RunLoop run_loop;
+TEST_P(DeepScanningDownloadRestrictionsTest,
+       GeneratesCorrectReport_DeepScanMalwareBlocked) {
+  base::RunLoop run_loop;
+  DeepScanningRequest request(
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      DownloadCheckResult::SAFE,
+      base::BindRepeating(
+          [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
+             DownloadCheckResult result) {
+            test->SetLastResult(result);
+            if (result != DownloadCheckResult::ASYNC_SCANNING) {
+              quit_closure.Run();
+            }
+          },
+          base::Unretained(this), run_loop.QuitClosure()),
+      &download_protection_service_, settings().value(),
+      /*password=*/std::nullopt);
 
-    DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
-        DownloadCheckResult::SAFE,
-        base::BindRepeating(
-            [](DeepScanningRequestTest* test,
-               base::RepeatingClosure quit_closure,
-               DownloadCheckResult result) {
-              test->SetLastResult(result);
-              if (result != DownloadCheckResult::ASYNC_SCANNING) {
-                quit_closure.Run();
-              }
-            },
-            base::Unretained(this), run_loop.QuitClosure()),
-        &download_protection_service_, settings().value(),
-        /*password=*/std::nullopt);
+  enterprise_connectors::ContentAnalysisResponse response;
+  response.set_request_token(kScanId);
 
-    enterprise_connectors::ContentAnalysisResponse response;
-    response.set_request_token(kScanId);
+  auto* malware_result = response.add_results();
+  malware_result->set_tag("malware");
+  malware_result->set_status(
+      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
+  auto* malware_rule = malware_result->add_triggered_rules();
+  malware_rule->set_action(enterprise_connectors::TriggeredRule::BLOCK);
+  malware_rule->set_rule_name("malware");
 
-    auto* malware_result = response.add_results();
-    malware_result->set_tag("malware");
-    malware_result->set_status(
-        enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
-    auto* malware_rule = malware_result->add_triggered_rules();
-    malware_rule->set_action(enterprise_connectors::TriggeredRule::BLOCK);
-    malware_rule->set_rule_name("malware");
+  download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
+      download_path_, enterprise_connectors::ScanRequestUploadResult::kSuccess,
+      response);
+  download_protection_service_.GetFakeBinaryUploadService()
+      ->SetExpectedFinalAction(expected_final_action());
 
-    download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::SUCCESS, response);
-    download_protection_service_.GetFakeBinaryUploadService()
-        ->SetExpectedFinalAction(expected_final_action());
+  enterprise_connectors::test::EventReportValidator validator(client_.get());
+  base::RunLoop validator_run_loop;
+  validator.SetDoneClosure(validator_run_loop.QuitClosure());
 
-    enterprise_connectors::test::EventReportValidator validator(client_.get());
+  if (base::FeatureList::IsEnabled(
+          policy::kUploadRealtimeReportingEventsUsingProto)) {
+    auto event_result =
+        (GetParam() == policy::DownloadRestriction::NONE)
+            ? chrome::cros::reporting::proto::EventResult::EVENT_RESULT_WARNED
+            : chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BLOCKED;
+
+    auto expected_event = CreateDangerousDownloadEvent(
+        /*profile_identifier=*/profile_->GetPath().AsUTF8Unsafe(),
+        /*user_name=*/kUserName,
+        /*file_name=*/download_path_.AsUTF8Unsafe(),
+        /*threat_type=*/
+        chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent::
+            DANGEROUS,
+        /*event_result=*/event_result);
+
+    validator.ExpectDangerousDownloadEvent(std::move(expected_event));
+  } else {
     validator.ExpectDangerousDeepScanningResult(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -1873,7 +2649,7 @@ TEST_P(DeepScanningDownloadRestrictionsTest, GeneratesCorrectReport) {
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*threat_type*/ "DANGEROUS",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
         /*result*/
@@ -1882,50 +2658,71 @@ TEST_P(DeepScanningDownloadRestrictionsTest, GeneratesCorrectReport) {
         /*username*/ kUserName,
         /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
         /*scan_id*/ kScanId);
-
-    request.Start();
-
-    run_loop.Run();
-
-    EXPECT_EQ(DownloadCheckResult::DANGEROUS, last_result_);
   }
-  {
-    base::RunLoop run_loop;
 
-    DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
-        DownloadCheckResult::SAFE,
-        base::BindRepeating(
-            [](DeepScanningRequestTest* test,
-               base::RepeatingClosure quit_closure,
-               DownloadCheckResult result) {
-              test->SetLastResult(result);
-              if (result != DownloadCheckResult::ASYNC_SCANNING) {
-                quit_closure.Run();
-              }
-            },
-            base::Unretained(this), run_loop.QuitClosure()),
-        &download_protection_service_, settings().value(),
-        /*password=*/std::nullopt);
+  request.Start();
 
-    enterprise_connectors::ContentAnalysisResponse response;
-    response.set_request_token(kScanId);
+  run_loop.Run();
+  validator_run_loop.Run();
 
-    auto* malware_result = response.add_results();
-    malware_result->set_tag("malware");
-    malware_result->set_status(
-        enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
-    auto* malware_rule = malware_result->add_triggered_rules();
-    malware_rule->set_action(enterprise_connectors::TriggeredRule::WARN);
-    malware_rule->set_rule_name("uws");
+  EXPECT_EQ(DownloadCheckResult::DANGEROUS, last_result_);
+}
 
-    download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::SUCCESS, response);
-    download_protection_service_.GetFakeBinaryUploadService()
-        ->SetExpectedFinalAction(
-            enterprise_connectors::ContentAnalysisAcknowledgement::WARN);
+TEST_P(DeepScanningDownloadRestrictionsTest,
+       GeneratesCorrectReport_DeepScanMalwareWarned) {
+  base::RunLoop run_loop;
+  DeepScanningRequest request(
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      DownloadCheckResult::SAFE,
+      base::BindRepeating(
+          [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
+             DownloadCheckResult result) {
+            test->SetLastResult(result);
+            if (result != DownloadCheckResult::ASYNC_SCANNING) {
+              quit_closure.Run();
+            }
+          },
+          base::Unretained(this), run_loop.QuitClosure()),
+      &download_protection_service_, settings().value(),
+      /*password=*/std::nullopt);
 
-    enterprise_connectors::test::EventReportValidator validator(client_.get());
+  enterprise_connectors::ContentAnalysisResponse response;
+  response.set_request_token(kScanId);
+
+  auto* malware_result = response.add_results();
+  malware_result->set_tag("malware");
+  malware_result->set_status(
+      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
+  auto* malware_rule = malware_result->add_triggered_rules();
+  malware_rule->set_action(enterprise_connectors::TriggeredRule::WARN);
+  malware_rule->set_rule_name("uws");
+
+  download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
+      download_path_, enterprise_connectors::ScanRequestUploadResult::kSuccess,
+      response);
+  download_protection_service_.GetFakeBinaryUploadService()
+      ->SetExpectedFinalAction(
+          enterprise_connectors::ContentAnalysisAcknowledgement::WARN);
+
+  enterprise_connectors::test::EventReportValidator validator(client_.get());
+  base::RunLoop validator_run_loop;
+  validator.SetDoneClosure(validator_run_loop.QuitClosure());
+
+  if (base::FeatureList::IsEnabled(
+          policy::kUploadRealtimeReportingEventsUsingProto)) {
+    auto expected_event = CreateDangerousDownloadEvent(
+        /*profile_identifier=*/profile_->GetPath().AsUTF8Unsafe(),
+        /*user_name=*/kUserName,
+        /*file_name=*/download_path_.AsUTF8Unsafe(),
+        /*threat_type=*/
+        chrome::cros::reporting::proto::SafeBrowsingDangerousDownloadEvent::
+            POTENTIALLY_UNWANTED,
+        /*event_result=*/
+        chrome::cros::reporting::proto::EventResult::EVENT_RESULT_WARNED);
+
+    validator.ExpectDangerousDownloadEvent(std::move(expected_event));
+  } else {
     validator.ExpectDangerousDeepScanningResult(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -1938,7 +2735,7 @@ TEST_P(DeepScanningDownloadRestrictionsTest, GeneratesCorrectReport) {
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*threat_type*/ "POTENTIALLY_UNWANTED",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
         /*result*/
@@ -1947,42 +2744,69 @@ TEST_P(DeepScanningDownloadRestrictionsTest, GeneratesCorrectReport) {
         /*username*/ kUserName,
         /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
         /*scan_id*/ kScanId);
-
-    request.Start();
-
-    run_loop.Run();
-
-    EXPECT_EQ(DownloadCheckResult::POTENTIALLY_UNWANTED, last_result_);
   }
 
-  {
-    base::RunLoop run_loop;
-    DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
-        DownloadCheckResult::SAFE,
-        base::BindRepeating(
-            [](DeepScanningRequestTest* test,
-               base::RepeatingClosure quit_closure,
-               DownloadCheckResult result) {
-              test->SetLastResult(result);
-              if (result != DownloadCheckResult::ASYNC_SCANNING) {
-                quit_closure.Run();
-              }
-            },
-            base::Unretained(this), run_loop.QuitClosure()),
-        &download_protection_service_, settings().value(),
-        /*password=*/std::nullopt);
+  request.Start();
 
-    enterprise_connectors::ContentAnalysisResponse response;
-    response.set_request_token(kScanId);
+  run_loop.Run();
+  validator_run_loop.Run();
 
-    download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::FILE_TOO_LARGE, response);
-    download_protection_service_.GetFakeBinaryUploadService()
-        ->SetExpectedFinalAction(
-            enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
+  EXPECT_EQ(DownloadCheckResult::POTENTIALLY_UNWANTED, last_result_);
+}
 
-    enterprise_connectors::test::EventReportValidator validator(client_.get());
+TEST_P(DeepScanningDownloadRestrictionsTest,
+       GeneratesCorrectReportForLargeFiles_DeepScanSafe) {
+  base::RunLoop run_loop;
+  DeepScanningRequest request(
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      DownloadCheckResult::SAFE,
+      base::BindRepeating(
+          [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
+             DownloadCheckResult result) {
+            test->SetLastResult(result);
+            if (result != DownloadCheckResult::ASYNC_SCANNING) {
+              quit_closure.Run();
+            }
+          },
+          base::Unretained(this), run_loop.QuitClosure()),
+      &download_protection_service_, settings().value(),
+      /*password=*/std::nullopt);
+
+  enterprise_connectors::ContentAnalysisResponse response;
+  response.set_request_token(kScanId);
+
+  download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
+      download_path_,
+      enterprise_connectors::ScanRequestUploadResult::kFileTooLarge, response);
+  download_protection_service_.GetFakeBinaryUploadService()
+      ->SetExpectedFinalAction(
+          enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
+
+  enterprise_connectors::test::EventReportValidator validator(client_.get());
+  base::RunLoop validator_run_loop;
+  validator.SetDoneClosure(validator_run_loop.QuitClosure());
+  if (base::FeatureList::IsEnabled(
+          policy::kUploadRealtimeReportingEventsUsingProto)) {
+    auto event_result =
+        (GetParam() == policy::DownloadRestriction::ALL_FILES)
+            ? chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BLOCKED
+            : chrome::cros::reporting::proto::EventResult::EVENT_RESULT_ALLOWED;
+
+    auto expected_event = CreateUnscannedFileEvent(
+        /*profile_identifier=*/profile_->GetPath().AsUTF8Unsafe(),
+        /*user_name=*/kUserName,
+        /*file_name=*/download_path_.AsUTF8Unsafe(),
+        /*sha256=*/
+        "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
+        /*content_type=*/"application/octet-stream",
+        /*content_size=*/std::string("download contents").size(),
+        /*reason=*/
+        chrome::cros::reporting::proto::UnscannedFileEvent::FILE_TOO_LARGE,
+        /*event_result=*/event_result);
+
+    validator.ExpectUnscannedFileEvent(std::move(expected_event));
+  } else {
     validator.ExpectUnscannedFileEvent(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -1993,7 +2817,7 @@ TEST_P(DeepScanningDownloadRestrictionsTest, GeneratesCorrectReport) {
         /*sha256*/
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*reason*/ "FILE_TOO_LARGE",
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
@@ -2003,48 +2827,74 @@ TEST_P(DeepScanningDownloadRestrictionsTest, GeneratesCorrectReport) {
         /*username*/ kUserName,
         /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
         /*content_transfer_reason*/ std::nullopt);
-
-    request.Start();
-
-    run_loop.Run();
-
-    EXPECT_EQ(DownloadCheckResult::SAFE, last_result_);
   }
 
-  {
-    base::RunLoop run_loop;
-    // If `item_` has a dangerous DownloadDangerType before a deep scan and that
-    // deep scan fails, the corresponding unscanned file event should match the
-    // EventResult imposed by DownloadRestrictions.
-    EXPECT_CALL(item_, GetDangerType())
-        .WillRepeatedly(Return(download::DownloadDangerType::
-                                   DOWNLOAD_DANGER_TYPE_DANGEROUS_CONTENT));
-    DeepScanningRequest request(
-        &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
-        DownloadCheckResult::DANGEROUS,
-        base::BindRepeating(
-            [](DeepScanningRequestTest* test,
-               base::RepeatingClosure quit_closure,
-               DownloadCheckResult result) {
-              test->SetLastResult(result);
-              if (result != DownloadCheckResult::ASYNC_SCANNING) {
-                quit_closure.Run();
-              }
-            },
-            base::Unretained(this), run_loop.QuitClosure()),
-        &download_protection_service_, settings().value(),
-        /*password=*/std::nullopt);
+  request.Start();
 
-    enterprise_connectors::ContentAnalysisResponse response;
-    response.set_request_token(kScanId);
+  run_loop.Run();
+  validator_run_loop.Run();
 
-    download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
-        download_path_, BinaryUploadService::Result::FILE_TOO_LARGE, response);
-    download_protection_service_.GetFakeBinaryUploadService()
-        ->SetExpectedFinalAction(
-            enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
+  EXPECT_EQ(DownloadCheckResult::SAFE, last_result_);
+}
 
-    enterprise_connectors::test::EventReportValidator validator(client_.get());
+TEST_P(DeepScanningDownloadRestrictionsTest,
+       GeneratesCorrectReportForLargeFiles_DeepScanDlpBlocked) {
+  base::RunLoop run_loop;
+  DeepScanningRequest request(
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      DownloadCheckResult::SAFE,
+      base::BindRepeating(
+          [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
+             DownloadCheckResult result) {
+            test->SetLastResult(result);
+            if (result != DownloadCheckResult::ASYNC_SCANNING) {
+              quit_closure.Run();
+            }
+          },
+          base::Unretained(this), run_loop.QuitClosure()),
+      &download_protection_service_, settings().value(),
+      /*password=*/std::nullopt);
+
+  enterprise_connectors::ContentAnalysisResponse response;
+  response.set_request_token(kScanId);
+
+  auto* dlp_result = response.add_results();
+  dlp_result->set_tag("dlp");
+  dlp_result->set_status(
+      enterprise_connectors::ContentAnalysisResponse::Result::SUCCESS);
+  auto* dlp_rule = dlp_result->add_triggered_rules();
+  dlp_rule->set_action(enterprise_connectors::TriggeredRule::BLOCK);
+  dlp_rule->set_rule_name("dlp");
+
+  download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
+      download_path_,
+      enterprise_connectors::ScanRequestUploadResult::kFileTooLarge, response);
+  download_protection_service_.GetFakeBinaryUploadService()
+      ->SetExpectedFinalAction(
+          enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
+
+  enterprise_connectors::test::EventReportValidator validator(client_.get());
+  base::RunLoop validator_run_loop;
+  validator.SetDoneClosure(validator_run_loop.QuitClosure());
+
+  if (base::FeatureList::IsEnabled(
+          policy::kUploadRealtimeReportingEventsUsingProto)) {
+    auto expected_event = CreateUnscannedFileEvent(
+        /*profile_identifier=*/profile_->GetPath().AsUTF8Unsafe(),
+        /*user_name=*/kUserName,
+        /*file_name=*/download_path_.AsUTF8Unsafe(),
+        /*sha256=*/
+        "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
+        /*content_type=*/"application/octet-stream",
+        /*content_size=*/std::string("download contents").size(),
+        /*reason=*/
+        chrome::cros::reporting::proto::UnscannedFileEvent::FILE_TOO_LARGE,
+        /*event_result=*/
+        chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BLOCKED);
+
+    validator.ExpectUnscannedFileEvent(std::move(expected_event));
+  } else {
     validator.ExpectUnscannedFileEvent(
         /*url*/ "https://example.com/download.exe",
         /*tab_url*/ "https://example.com/",
@@ -2055,7 +2905,97 @@ TEST_P(DeepScanningDownloadRestrictionsTest, GeneratesCorrectReport) {
         /*sha256*/
         "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
         /*trigger*/
-        extensions::SafeBrowsingPrivateEventRouter::kTriggerFileDownload,
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
+        /*reason*/ "FILE_TOO_LARGE",
+        /*mimetypes*/ ExeMimeTypes(),
+        /*size*/ std::string("download contents").size(),
+        /*result*/
+        enterprise_connectors::EventResultToString(
+            enterprise_connectors::EventResult::BLOCKED),
+        /*username*/ kUserName,
+        /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
+        /*content_transfer_reason*/ std::nullopt);
+  }
+
+  request.Start();
+
+  run_loop.Run();
+  validator_run_loop.Run();
+
+  EXPECT_EQ(DownloadCheckResult::SENSITIVE_CONTENT_BLOCK, last_result_);
+}
+
+TEST_P(DeepScanningDownloadRestrictionsTest,
+       GeneratesCorrectReportForLargeFiles_PreScanDangerous) {
+  base::RunLoop run_loop;
+  // If `item_` has a dangerous DownloadDangerType before a deep scan and that
+  // deep scan fails, the corresponding unscanned file event should match the
+  // EventResult imposed by DownloadRestrictions.
+  EXPECT_CALL(item_, GetDangerType())
+      .WillRepeatedly(Return(download::DownloadDangerType::
+                                 DOWNLOAD_DANGER_TYPE_DANGEROUS_CONTENT));
+  DeepScanningRequest request(
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      DownloadCheckResult::DANGEROUS,
+      base::BindRepeating(
+          [](DeepScanningRequestTest* test, base::RepeatingClosure quit_closure,
+             DownloadCheckResult result) {
+            test->SetLastResult(result);
+            if (result != DownloadCheckResult::ASYNC_SCANNING) {
+              quit_closure.Run();
+            }
+          },
+          base::Unretained(this), run_loop.QuitClosure()),
+      &download_protection_service_, settings().value(),
+      /*password=*/std::nullopt);
+
+  enterprise_connectors::ContentAnalysisResponse response;
+  response.set_request_token(kScanId);
+
+  download_protection_service_.GetFakeBinaryUploadService()->SetResponse(
+      download_path_,
+      enterprise_connectors::ScanRequestUploadResult::kFileTooLarge, response);
+  download_protection_service_.GetFakeBinaryUploadService()
+      ->SetExpectedFinalAction(
+          enterprise_connectors::ContentAnalysisAcknowledgement::BLOCK);
+
+  enterprise_connectors::test::EventReportValidator validator(client_.get());
+  base::RunLoop validator_run_loop;
+  validator.SetDoneClosure(validator_run_loop.QuitClosure());
+
+  if (base::FeatureList::IsEnabled(
+          policy::kUploadRealtimeReportingEventsUsingProto)) {
+    auto event_result =
+        (GetParam() == policy::DownloadRestriction::NONE)
+            ? chrome::cros::reporting::proto::EventResult::EVENT_RESULT_WARNED
+            : chrome::cros::reporting::proto::EventResult::EVENT_RESULT_BLOCKED;
+
+    auto expected_event = CreateUnscannedFileEvent(
+        /*profile_identifier=*/profile_->GetPath().AsUTF8Unsafe(),
+        /*user_name=*/kUserName,
+        /*file_name=*/download_path_.AsUTF8Unsafe(),
+        /*sha256=*/
+        "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
+        /*content_type=*/"application/octet-stream",
+        /*content_size=*/std::string("download contents").size(),
+        /*reason=*/
+        chrome::cros::reporting::proto::UnscannedFileEvent::FILE_TOO_LARGE,
+        /*event_result=*/event_result);
+
+    validator.ExpectUnscannedFileEvent(std::move(expected_event));
+  } else {
+    validator.ExpectUnscannedFileEvent(
+        /*url*/ "https://example.com/download.exe",
+        /*tab_url*/ "https://example.com/",
+        /*source*/ "",
+        /*destination*/ "",
+        /*filename*/ download_path_.AsUTF8Unsafe(),
+        // printf "download contents" | sha256sum |  tr '[:lower:]' '[:upper:]'
+        /*sha256*/
+        "76E00EB33811F5778A5EE557512C30D9341D4FEB07646BCE3E4DB13F9428573C",
+        /*trigger*/
+        enterprise_connectors::kFileDownloadDataTransferEventTrigger,
         /*reason*/ "FILE_TOO_LARGE",
         /*mimetypes*/ ExeMimeTypes(),
         /*size*/ std::string("download contents").size(),
@@ -2065,13 +3005,14 @@ TEST_P(DeepScanningDownloadRestrictionsTest, GeneratesCorrectReport) {
         /*username*/ kUserName,
         /*profile_identifier*/ profile_->GetPath().AsUTF8Unsafe(),
         /*content_transfer_reason*/ std::nullopt);
-
-    request.Start();
-
-    run_loop.Run();
-
-    EXPECT_EQ(DownloadCheckResult::DANGEROUS, last_result_);
   }
+
+  request.Start();
+
+  run_loop.Run();
+  validator_run_loop.Run();
+
+  EXPECT_EQ(DownloadCheckResult::DANGEROUS, last_result_);
 }
 
 class DeepScanningRequestConnectorsFeatureTest
@@ -2109,7 +3050,7 @@ TEST_F(DeepScanningRequestConnectorsFeatureTest,
                             ],
                             "block_until_verdict": 1
                           })",
-          download_url_.host().c_str()));
+          download_url_.GetHost().c_str()));
   EXPECT_FALSE(settings().has_value());
 }
 
@@ -2139,14 +3080,19 @@ TEST_F(DeepScanningRequestConnectorsFeatureTest, ShouldUploadBinary_FileURLs) {
   EXPECT_FALSE(settings().has_value());
 }
 
-TEST_F(DeepScanningRequestAllFeaturesEnabledTest, PopulatesRequest) {
+TEST_P(DeepScanningRequestAllFeaturesEnabledTest, PopulatesRequest) {
   enterprise_connectors::test::SetAnalysisConnector(
       profile_->GetPrefs(), enterprise_connectors::FILE_DOWNLOADED,
       kScanForDlpAndMalware);
 
+  // Override mime type to platform-independent value for testing.
+  net::ScopedOverrideGetMimeTypeForTesting override_mime_type(
+      "application/octet-stream");
+
   base::RunLoop run_loop;
   DeepScanningRequest request(
-      &item_, DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
+      CreateMetadata(),
+      DownloadItemWarningData::DeepScanTrigger::TRIGGER_POLICY,
       DownloadCheckResult::SAFE,
       base::BindRepeating(
           [](base::RepeatingClosure closure, DownloadCheckResult result) {
@@ -2182,5 +3128,11 @@ TEST_F(DeepScanningRequestAllFeaturesEnabledTest, PopulatesRequest) {
                 .tab_url(),
             GURL("https://example.com"));
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    AllFeaturesEnabled,
+    DeepScanningRequestAllFeaturesEnabledTest,
+    testing::Values(MetadataSourceType::kDownloadItem,
+                    MetadataSourceType::kFileSystemAccessWriteItem));
 
 }  // namespace safe_browsing

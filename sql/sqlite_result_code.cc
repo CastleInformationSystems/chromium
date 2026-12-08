@@ -126,6 +126,8 @@ constexpr SqliteResultCodeMappingEntry kResultCodeMapping[] = {
      static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
     {SQLITE_WARNING_AUTOINDEX,
      static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
+    {SQLITE_OK_SYMLINK,
+     static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
     {SQLITE_ERROR_RETRY,
      static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
     {SQLITE_ABORT_ROLLBACK,
@@ -182,6 +184,11 @@ file lock requests"
 
     {SQLITE_CONSTRAINT_FOREIGNKEY,
      static_cast<int>(SqliteLoggedResultCode::kConstraintForeignKey)},
+    {SQLITE_NOTICE_RBU,
+     static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
+    // Unused as of SQLite 3.51.2.
+    {SQLITE_ERROR_RESERVESIZE,
+     static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
     {SQLITE_READONLY_DBMOVED,
      static_cast<int>(SqliteLoggedResultCode::kReadOnlyDbMoved)},
     {SQLITE_IOERR_FSYNC, static_cast<int>(SqliteLoggedResultCode::kIoFsync)},
@@ -193,6 +200,8 @@ file lock requests"
     // Chrome does not use extension functions.
     {SQLITE_CONSTRAINT_FUNCTION,
      static_cast<int>(SqliteLoggedResultCode::kUnusedChrome)},
+    // Unused as of SQLite 3.51.2.
+    {SQLITE_ERROR_KEY, static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
 
     {SQLITE_READONLY_CANTINIT,
      static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
@@ -202,6 +211,9 @@ file lock requests"
      static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
     {SQLITE_CONSTRAINT_NOTNULL,
      static_cast<int>(SqliteLoggedResultCode::kConstraintNotNull)},
+    // Only used internally as of SQLite 3.51.2.
+    {SQLITE_ERROR_UNABLE,
+     static_cast<int>(SqliteLoggedResultCode::kUnusedChrome)},
     {SQLITE_READONLY_DIRECTORY,
      static_cast<int>(SqliteLoggedResultCode::kReadOnlyDirectory)},
     {SQLITE_IOERR_TRUNCATE,
@@ -306,7 +318,31 @@ file lock requests"
 
     {SQLITE_IOERR_CORRUPTFS,
      static_cast<int>(SqliteLoggedResultCode::kIoCorruptFileSystem)},
+
+    {SQLITE_IOERR_IN_PAGE, static_cast<int>(SqliteLoggedResultCode::kIoInPage)},
+    // Unused as of SQLite 3.51.2.
+    {SQLITE_IOERR_BADKEY,
+     static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
+    // Unused as of SQLite 3.51.2.
+    {SQLITE_IOERR_CODEC,
+     static_cast<int>(SqliteLoggedResultCode::kUnusedSqlite)},
 };
+
+// Number of #defines in https://www.sqlite.org/c3ref/c_abort.html
+//
+// This number is also stated at
+// https://www.sqlite.org/rescode.html#primary_result_code_list
+static constexpr int kPrimaryResultCodes = 31;
+
+// Number of extended codes defined in //third_party/sqlite/src/src/sqlite.h.in.
+//
+// Note that https://www.sqlite.org/rescode.html#extended_result_code_list shows
+// an outdated list as of this writing.
+static constexpr int kExtendedResultCodes = 82;
+
+static_assert(std::size(kResultCodeMapping) ==
+                  size_t{kPrimaryResultCodes + kExtendedResultCodes},
+              "Mapping table has incorrect number of entries");
 
 // Looks up a `sqlite_result_code` in the mapping tables.
 //
@@ -447,22 +483,6 @@ void CheckSqliteLoggedResultCodeForTesting() {
         << "Unmapped SQLite result code: " << result_code
         << " SQLite message: " << error_message;
   }
-
-  // Number of #defines in https://www.sqlite.org/c3ref/c_abort.html
-  //
-  // This number is also stated at
-  // https://www.sqlite.org/rescode.html#primary_result_code_list
-  static constexpr int kPrimaryResultCodes = 31;
-
-  // Number of #defines in https://www.sqlite.org/c3ref/c_abort_rollback.html
-  //
-  // This number is also stated at
-  // https://www.sqlite.org/rescode.html#extended_result_code_list
-  static constexpr int kExtendedResultCodes = 74;
-
-  DCHECK_EQ(std::size(kResultCodeMapping),
-            size_t{kPrimaryResultCodes + kExtendedResultCodes})
-      << "Mapping table has incorrect number of entries";
 }
 
 }  // namespace sql

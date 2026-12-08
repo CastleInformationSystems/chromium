@@ -8,7 +8,6 @@
 #include <memory>
 #include <string>
 
-#include "base/feature_list.h"
 #include "base/gtest_prod_util.h"
 #include "build/build_config.h"
 #include "components/language/core/browser/accept_languages_service.h"
@@ -118,6 +117,10 @@ class ChromeTranslateClient
                        translate::TranslateErrors error_type,
                        bool triggered_from_menu) override;
   bool IsTranslatableURL(const GURL& url) override;
+
+  // Performs a one-time undo of the translation and shows the translation
+  // bubble.
+  void UndoTranslate();
 
   // TranslateDriver::LanguageDetectionObserver implementation.
   void OnLanguageDetermined(

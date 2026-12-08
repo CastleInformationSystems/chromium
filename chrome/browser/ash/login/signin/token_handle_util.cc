@@ -7,6 +7,7 @@
 #include "base/json/values_util.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notreached.h"
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
@@ -27,6 +28,7 @@ const char kTokenHandleLastCheckedPref[] = "TokenHandleLastChecked";
 
 const char kHandleStatusValid[] = "valid";
 const char kHandleStatusInvalid[] = "invalid";
+const char kHandleStatusStale[] = "stale";
 
 constexpr int kMaxRetries = 3;
 
@@ -49,7 +51,8 @@ bool MaybeReturnCachedStatus(
     return true;
   }
 
-  if (*saved_status == kHandleStatusInvalid) {
+  if (*saved_status == kHandleStatusInvalid ||
+      *saved_status == kHandleStatusStale) {
     std::move(*callback).Run(account_id, token, /*reauth_required=*/true);
     return true;
   }
@@ -113,6 +116,15 @@ bool HasTokenStatusInvalid(const AccountId& account_id) {
       known_user.FindStringPath(account_id, kTokenHandleStatusPref);
 
   return status && *status == kHandleStatusInvalid;
+}
+
+// Checks if token handle is explicitly marked as `kStale` for `account_id`.
+bool HasTokenStatusStale(const AccountId& account_id) {
+  user_manager::KnownUser known_user(g_browser_process->local_state());
+  const std::string* status =
+      known_user.FindStringPath(account_id, kTokenHandleStatusPref);
+
+  return status && *status == kHandleStatusStale;
 }
 
 // Callback used in `AuthFactorEditor::GetAuthFactorsConfiguration()`.
@@ -202,9 +214,9 @@ void TokenHandleUtil::IsReauthRequired(
     return;
   }
 
-  // If token is explicitly marked as invalid, it does not make sense to check
-  // it again.
-  if (HasTokenStatusInvalid(account_id)) {
+  // If token is explicitly marked as invalid, or stale, it does not make sense
+  // to check it again.
+  if (HasTokenStatusInvalid(account_id) || HasTokenStatusStale(account_id)) {
     std::move(callback).Run(account_id, *token, /*reauth_required=*/true);
     return;
   }
@@ -227,6 +239,25 @@ void TokenHandleUtil::StoreTokenHandle(const AccountId& account_id,
                            kHandleStatusValid);
   known_user.SetPath(account_id, kTokenHandleLastCheckedPref,
                      base::TimeToValue(base::Time::Now()));
+}
+
+void TokenHandleUtil::MaybeFetchTokenHandle(
+    PrefService* token_handle_mapping_store,
+    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
+    const AccountId& account_id,
+    const std::string& access_token,
+    const std::string& refresh_token_hash) {
+  NOTREACHED() << "This is a new interface method not defined for the legacy"
+               << "implementation and should not be accessed";
+}
+
+void TokenHandleUtil::DiagnoseTokenHandleMapping(
+    PrefService* token_handle_mapping_store,
+    account_manager::AccountManager* account_manager,
+    const AccountId& account_id,
+    const std::string& token) const {
+  NOTREACHED() << "This is a new interface method not defined for the legacy"
+               << "implementation and should not be accessed";
 }
 
 // static
@@ -308,7 +339,7 @@ void TokenHandleUtil::TokenDelegate::RecordTokenCheckResponseTime() {
 }
 
 void TokenHandleUtil::TokenDelegate::OnGetTokenInfoResponse(
-    const base::Value::Dict& token_info) {
+    const base::DictValue& token_info) {
   Status outcome = Status::kUnknown;
   if (!token_info.Find("error")) {
     std::optional<int> expires_in = token_info.FindInt("expires_in");
@@ -319,6 +350,11 @@ void TokenHandleUtil::TokenDelegate::OnGetTokenInfoResponse(
 
   std::move(callback_).Run(account_id_, token_, outcome);
   NotifyDone(/*request_completed=*/true);
+}
+
+void TokenHandleUtil::SetTokenHandleStale(const AccountId& account_id) {
+  NOTREACHED() << "This is a new interface method not defined for the legacy"
+               << "implementation and should not be accessed";
 }
 
 }  // namespace ash

@@ -27,8 +27,6 @@
 #include "chrome/browser/search/background/ntp_custom_background_service_constants.h"
 #include "chrome/browser/search/background/ntp_custom_background_service_observer.h"
 #include "chrome/browser/search/background/wallpaper_search/wallpaper_search_background_manager.h"
-#include "chrome/browser/themes/theme_service_factory.h"
-#include "chrome/browser/themes/theme_syncable_service.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/search/instant_types.h"
 #include "chrome/common/url_constants.h"
@@ -49,11 +47,16 @@
 #include "ui/gfx/image/image.h"
 #include "url/gurl.h"
 
+// TODO(crbug.com/456789190): All Android-related components should be discussed
+// later to determine if refactoring is necessary. This includes elements like
+// color extraction, the general policy, and the NotifyAboutBackgrounds logic
+// used in the image upload method.
+
 namespace {
 
 constexpr char kSidePanelSnapshotImageOptions[] = "=w320-h180-p-k-no-nd-mv";
 
-base::Value::Dict GetBackgroundInfoAsDict(
+base::DictValue GetBackgroundInfoAsDict(
     const GURL& background_url,
     const std::string& attribution_line_1,
     const std::string& attribution_line_2,
@@ -61,7 +64,7 @@ base::Value::Dict GetBackgroundInfoAsDict(
     const std::optional<std::string>& collection_id,
     const std::optional<std::string>& resume_token,
     std::optional<int> refresh_timestamp) {
-  base::Value::Dict background_info;
+  base::DictValue background_info;
   background_info.Set(kNtpCustomBackgroundURL,
                       base::Value(background_url.spec()));
   background_info.Set(kNtpCustomBackgroundAttributionLine1,
@@ -80,17 +83,17 @@ base::Value::Dict GetBackgroundInfoAsDict(
   return background_info;
 }
 
-base::Value::Dict GetBackgroundInfoWithColor(
-    const base::Value::Dict* background_info,
+base::DictValue GetBackgroundInfoWithColor(
+    const base::DictValue* background_info,
     const SkColor color) {
-  base::Value::Dict new_background_info = background_info->Clone();
+  base::DictValue new_background_info = background_info->Clone();
   new_background_info.Set(kNtpCustomBackgroundMainColor,
                           base::Value(static_cast<int>(color)));
   return new_background_info;
 }
 
-base::Value::Dict NtpCustomBackgroundDefaults() {
-  base::Value::Dict defaults;
+base::DictValue NtpCustomBackgroundDefaults() {
+  base::DictValue defaults;
   defaults.Set(kNtpCustomBackgroundURL, base::Value(base::Value::Type::STRING));
   defaults.Set(kNtpCustomBackgroundAttributionLine1,
                base::Value(base::Value::Type::STRING));
@@ -107,6 +110,7 @@ base::Value::Dict NtpCustomBackgroundDefaults() {
   return defaults;
 }
 
+#if !BUILDFLAG(IS_ANDROID)
 void CopyFileToProfilePath(const base::FilePath& from_path,
                            const base::FilePath& profile_path) {
   base::CopyFile(from_path,
@@ -119,8 +123,12 @@ std::string ReadFileToString(const base::FilePath& path) {
   base::ReadFileToString(path, &image_data);
   return image_data;
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 void RemoveLocalBackgroundImageCopy(Profile* profile) {
+#if !BUILDFLAG(IS_ANDROID)
+  // TODO(crbug.com/456789190): Discuss about propagating the deletion request
+  // to Java.
   // Delete wallpaper search image.
   if (base::FeatureList::IsEnabled(
           ntp_features::kCustomizeChromeWallpaperSearch) &&
@@ -134,6 +142,7 @@ void RemoveLocalBackgroundImageCopy(Profile* profile) {
   base::ThreadPool::PostTask(
       FROM_HERE, {base::TaskPriority::BEST_EFFORT, base::MayBlock()},
       base::GetDeleteFileCallback(path));
+#endif  // !BUILDFLAG(IS_ANDROID)
 }
 
 // |GetBitmapMainColor| just wraps |CalculateKMeanColorOfBitmap|.
@@ -148,16 +157,21 @@ SkColor GetBitmapMainColor(const SkBitmap& bitmap) {
 // static
 void NtpCustomBackgroundService::RegisterProfilePrefs(
     PrefRegistrySimple* registry) {
+#if !BUILDFLAG(IS_ANDROID)
   registry->RegisterDictionaryPref(
-      prefs::kNtpCustomBackgroundDictDoNotUse, NtpCustomBackgroundDefaults(),
+      prefs::kDeprecatedNtpCustomBackgroundDictDoNotUse,
+      NtpCustomBackgroundDefaults(),
       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-  registry->RegisterDictionaryPref(
-      prefs::kNonSyncingNtpCustomBackgroundDictDoNotUse,
-      NtpCustomBackgroundDefaults());
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+  registry->RegisterDictionaryPref(prefs::kNtpCustomBackgroundDict,
+                                   NtpCustomBackgroundDefaults());
   registry->RegisterBooleanPref(prefs::kNtpCustomBackgroundLocalToDevice,
                                 false);
   registry->RegisterStringPref(prefs::kNtpCustomBackgroundLocalToDeviceId, "");
   registry->RegisterBooleanPref(prefs::kNtpCustomBackgroundInspiration, false);
+
+#if !BUILDFLAG(IS_ANDROID)
   // Register wallpaper search profile prefs.
   if (base::FeatureList::IsEnabled(
           ntp_features::kCustomizeChromeWallpaperSearch) &&
@@ -165,14 +179,14 @@ void NtpCustomBackgroundService::RegisterProfilePrefs(
           optimization_guide::features::kOptimizationGuideModelExecution)) {
     WallpaperSearchBackgroundManager::RegisterProfilePrefs(registry);
   }
+#endif  // !BUILDFLAG(IS_ANDROID)
 }
 
 // static
 void NtpCustomBackgroundService::ResetNtpTheme(Profile* profile) {
   auto* pref_service = profile->GetPrefs();
   RemoveLocalBackgroundImageCopy(profile);
-  pref_service->ClearPref(GetThemePrefNameInMigration(
-      ThemePrefInMigration::kNtpCustomBackgroundDict));
+  pref_service->ClearPref(prefs::kNtpCustomBackgroundDict);
   pref_service->SetBoolean(prefs::kNtpCustomBackgroundLocalToDevice, false);
   pref_service->ClearPref(prefs::kNtpCustomBackgroundLocalToDeviceId);
   pref_service->SetBoolean(prefs::kNtpCustomBackgroundInspiration, false);
@@ -197,16 +211,13 @@ NtpCustomBackgroundService::NtpCustomBackgroundService(Profile* profile)
       clock_(base::DefaultClock::GetInstance()),
       background_updated_timestamp_(base::TimeTicks::Now()) {
   background_service_ = NtpBackgroundServiceFactory::GetForProfile(profile_);
-  theme_service_ = ThemeServiceFactory::GetForProfile(profile_);
   if (background_service_)
     background_service_observation_.Observe(background_service_.get());
-  theme_service_observation_.Observe(theme_service_);
 
   // Update theme info when the pref is changed via Sync.
   pref_change_registrar_.Init(pref_service_);
   pref_change_registrar_.Add(
-      GetThemePrefNameInMigration(
-          ThemePrefInMigration::kNtpCustomBackgroundDict),
+      prefs::kNtpCustomBackgroundDict,
       base::BindRepeating(&NtpCustomBackgroundService::UpdateBackgroundFromSync,
                           weak_ptr_factory_.GetWeakPtr()));
 
@@ -214,7 +225,11 @@ NtpCustomBackgroundService::NtpCustomBackgroundService(Profile* profile)
       std::make_unique<ImageDecoderImpl>(), profile_->GetURLLoaderFactory());
 }
 
-NtpCustomBackgroundService::~NtpCustomBackgroundService() = default;
+NtpCustomBackgroundService::~NtpCustomBackgroundService() {
+  if (theme_delegate_) {
+    theme_delegate_->OnNtpCustomBackgroundServiceShuttingDown();
+  }
+}
 
 void NtpCustomBackgroundService::OnCollectionInfoAvailable() {}
 
@@ -235,13 +250,12 @@ void NtpCustomBackgroundService::OnNextCollectionImageAvailable() {
   FetchCustomBackgroundAndExtractBackgroundColor(image.image_url,
                                                  image.thumbnail_image_url);
 
-  base::Value::Dict background_info = GetBackgroundInfoAsDict(
+  base::DictValue background_info = GetBackgroundInfoAsDict(
       image.image_url, attribution1, attribution2, image.attribution_action_url,
       image.collection_id, resume_token, timestamp);
 
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  pref_service_->SetDict(GetThemePrefNameInMigration(
-                             ThemePrefInMigration::kNtpCustomBackgroundDict),
+  pref_service_->SetDict(prefs::kNtpCustomBackgroundDict,
                          std::move(background_info));
 }
 
@@ -249,12 +263,6 @@ void NtpCustomBackgroundService::OnNtpBackgroundServiceShuttingDown() {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   background_service_observation_.Reset();
   background_service_ = nullptr;
-}
-
-void NtpCustomBackgroundService::OnThemeChanged() {}
-
-void NtpCustomBackgroundService::OnCustomNtpBackgroundObsolete() {
-  ResetNtpTheme(profile_);
 }
 
 void NtpCustomBackgroundService::UpdateBackgroundFromSync() {
@@ -281,16 +289,6 @@ void NtpCustomBackgroundService::SetCustomBackgroundInfo(
   if (IsCustomBackgroundDisabledByPolicy()) {
     return;
   }
-  // Store current background info before it is changed so it can be used if
-  // RevertBackgroundChanges is called.
-  if (previous_background_info_ == std::nullopt) {
-    previous_background_info_ = std::make_optional(
-        pref_service_
-            ->GetValue(GetThemePrefNameInMigration(
-                ThemePrefInMigration::kNtpCustomBackgroundDict))
-            .Clone());
-    previous_local_background_ = false;
-  }
 
   bool is_backdrop_collection =
       background_service_ &&
@@ -301,9 +299,7 @@ void NtpCustomBackgroundService::SetCustomBackgroundInfo(
 
   bool need_forced_refresh =
       pref_service_->GetBoolean(prefs::kNtpCustomBackgroundLocalToDevice) &&
-      pref_service_
-          ->FindPreference(GetThemePrefNameInMigration(
-              ThemePrefInMigration::kNtpCustomBackgroundDict))
+      pref_service_->FindPreference(prefs::kNtpCustomBackgroundDict)
           ->IsDefaultValue();
   RemoveLocalBackgroundImageCopy(profile_);
   pref_service_->SetBoolean(prefs::kNtpCustomBackgroundLocalToDevice, false);
@@ -319,15 +315,13 @@ void NtpCustomBackgroundService::SetCustomBackgroundInfo(
       FetchCustomBackgroundAndExtractBackgroundColor(background_url,
                                                      thumbnail_url);
     }
-    base::Value::Dict background_info = GetBackgroundInfoAsDict(
+    base::DictValue background_info = GetBackgroundInfoAsDict(
         background_url, attribution_line_1, attribution_line_2, action_url,
         collection_id, std::nullopt, std::nullopt);
-    pref_service_->SetDict(GetThemePrefNameInMigration(
-                               ThemePrefInMigration::kNtpCustomBackgroundDict),
+    pref_service_->SetDict(prefs::kNtpCustomBackgroundDict,
                            std::move(background_info));
   } else {
-    pref_service_->ClearPref(GetThemePrefNameInMigration(
-        ThemePrefInMigration::kNtpCustomBackgroundDict));
+    pref_service_->ClearPref(prefs::kNtpCustomBackgroundDict);
 
     // If this device was using a local image and did not have a non-local
     // background saved, UpdateBackgroundFromSync will not fire. Therefore, we
@@ -343,8 +337,9 @@ void NtpCustomBackgroundService::UpdateLocalCustomBackgroundPrefsWithColor(
   // Make sure that local background is still set.
   if (pref_service_->GetBoolean(prefs::kNtpCustomBackgroundLocalToDevice)) {
     // Set background color.
-    theme_service_->SetUserColorAndBrowserColorVariant(
-        color, ui::mojom::BrowserColorVariant::kTonalSpot);
+    if (theme_delegate_) {
+      theme_delegate_->OnBackgroundColorExtracted(color);
+    }
   }
 }
 
@@ -377,28 +372,33 @@ void NtpCustomBackgroundService::ProcessLocalImageData(std::string image_data) {
 
 void NtpCustomBackgroundService::SelectLocalBackgroundImage(
     const base::FilePath& path) {
+#if BUILDFLAG(IS_ANDROID)
+  SetBackgroundToLocalResource();
+#else
+  // TODO(crbug.com/456789190): Discuss the relevance to Android and the
+  // implementation of the policy check before notifying Java.
   if (IsCustomBackgroundDisabledByPolicy()) {
     return;
   }
-  previous_background_info_.reset();
-  previous_local_background_ = true;
   base::ThreadPool::PostTaskAndReply(
       FROM_HERE, {base::TaskPriority::USER_VISIBLE, base::MayBlock()},
       base::BindOnce(&CopyFileToProfilePath, path, profile_->GetPath()),
       base::BindOnce(&NtpCustomBackgroundService::SetBackgroundToLocalResource,
                      weak_ptr_factory_.GetWeakPtr()));
+#endif
 }
 
 void NtpCustomBackgroundService::RefreshBackgroundIfNeeded() {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   // Do not refresh background & color if extension theme is in use.
-  if (theme_service_->UsingExtensionTheme()) {
+  if (theme_delegate_ && theme_delegate_->UsingExtensionTheme()) {
     return;
   }
 
-  const base::Value::Dict& background_info =
-      pref_service_->GetDict(GetThemePrefNameInMigration(
-          ThemePrefInMigration::kNtpCustomBackgroundDict));
+  const base::DictValue& background_info =
+      pref_service_->GetDict(prefs::kNtpCustomBackgroundDict);
+
+#if !BUILDFLAG(IS_ANDROID)
   int64_t refresh_timestamp = 0;
   const base::Value* timestamp_value =
       background_info.Find(kNtpCustomBackgroundRefreshTimestamp);
@@ -407,31 +407,16 @@ void NtpCustomBackgroundService::RefreshBackgroundIfNeeded() {
   if (refresh_timestamp == 0)
     return;
 
-  if (clock_->Now().ToTimeT() > refresh_timestamp) {
-    std::string collection_id =
-        background_info.Find(kNtpCustomBackgroundCollectionId)->GetString();
-    std::string resume_token =
-        background_info.Find(kNtpCustomBackgroundResumeToken)->GetString();
-    background_service_->FetchNextCollectionImage(collection_id, resume_token);
+  if (clock_->Now().ToTimeT() <= refresh_timestamp) {
+    return;
   }
-}
+#endif  // !BUILDFLAG(IS_ANDROID)
 
-void NtpCustomBackgroundService::RevertBackgroundChanges() {
-  if (previous_background_info_.has_value()) {
-    pref_service_->Set(GetThemePrefNameInMigration(
-                           ThemePrefInMigration::kNtpCustomBackgroundDict),
-                       *previous_background_info_);
-  }
-  if (previous_local_background_) {
-    SetBackgroundToLocalResource();
-  }
-  previous_background_info_.reset();
-  previous_local_background_ = false;
-}
-
-void NtpCustomBackgroundService::ConfirmBackgroundChanges() {
-  previous_background_info_.reset();
-  previous_local_background_ = false;
+  std::string collection_id =
+      background_info.Find(kNtpCustomBackgroundCollectionId)->GetString();
+  std::string resume_token =
+      background_info.Find(kNtpCustomBackgroundResumeToken)->GetString();
+  background_service_->FetchNextCollectionImage(collection_id, resume_token);
 }
 
 std::optional<CustomBackground>
@@ -467,9 +452,8 @@ NtpCustomBackgroundService::GetCustomBackground() {
   // Attempt to get custom background URL from preferences.
   if (IsCustomBackgroundPrefValid()) {
     auto custom_background = std::make_optional<CustomBackground>();
-    const base::Value::Dict& background_info =
-        pref_service_->GetDict(GetThemePrefNameInMigration(
-            ThemePrefInMigration::kNtpCustomBackgroundDict));
+    const base::DictValue& background_info =
+        pref_service_->GetDict(prefs::kNtpCustomBackgroundDict);
     GURL custom_background_url(
         background_info.Find(kNtpCustomBackgroundURL)->GetString());
 
@@ -548,17 +532,22 @@ void NtpCustomBackgroundService::RemoveObserver(
   observers_.RemoveObserver(observer);
 }
 
+void NtpCustomBackgroundService::SetThemeDelegate(ThemeDelegate* delegate) {
+  theme_delegate_ = delegate;
+}
+
+void NtpCustomBackgroundService::RemoveThemeDelegate() {
+  theme_delegate_ = nullptr;
+}
+
 bool NtpCustomBackgroundService::IsCustomBackgroundDisabledByPolicy() {
   // |prefs::kNtpCustomBackgroundDict| is managed by policy only if
   // |policy::key::kNTPCustomBackgroundEnabled| is set to false and therefore
   // should be empty.
-  bool managed = pref_service_->IsManagedPreference(GetThemePrefNameInMigration(
-      ThemePrefInMigration::kNtpCustomBackgroundDict));
+  bool managed =
+      pref_service_->IsManagedPreference(prefs::kNtpCustomBackgroundDict);
   if (managed) {
-    DCHECK(pref_service_
-               ->GetDict(GetThemePrefNameInMigration(
-                   ThemePrefInMigration::kNtpCustomBackgroundDict))
-               .empty());
+    DCHECK(pref_service_->GetDict(prefs::kNtpCustomBackgroundDict).empty());
   }
   return managed;
 }
@@ -611,6 +600,7 @@ void NtpCustomBackgroundService::VerifyCustomBackgroundImageURL() {
 
 void NtpCustomBackgroundService::SetBackgroundToLocalResource() {
   background_updated_timestamp_ = base::TimeTicks::Now();
+#if !BUILDFLAG(IS_ANDROID)
   // If these conditions are true, a wallpaper search image is set so it must
   // be removed.
   if (pref_service_->GetBoolean(prefs::kNtpCustomBackgroundLocalToDevice) &&
@@ -618,8 +608,14 @@ void NtpCustomBackgroundService::SetBackgroundToLocalResource() {
            .empty()) {
     WallpaperSearchBackgroundManager::RemoveWallpaperSearchBackground(profile_);
   }
+#endif  // !BUILDFLAG(IS_ANDROID)
+
   pref_service_->SetBoolean(prefs::kNtpCustomBackgroundLocalToDevice, true);
   pref_service_->ClearPref(prefs::kNtpCustomBackgroundLocalToDeviceId);
+
+#if !BUILDFLAG(IS_ANDROID)
+  // TODO(crbug.com/456789190): Discuss notifying java through
+  // NtpCustomBackgroundService.
   NotifyAboutBackgrounds();
   if (base::FeatureList::IsEnabled(
           ntp_features::kCustomizeChromeWallpaperSearch) &&
@@ -633,6 +629,7 @@ void NtpCustomBackgroundService::SetBackgroundToLocalResource() {
         base::BindOnce(&NtpCustomBackgroundService::ProcessLocalImageData,
                        weak_ptr_factory_.GetWeakPtr()));
   }
+#endif  // !BUILDFLAG(IS_ANDROID)
 }
 
 void NtpCustomBackgroundService::SetBackgroundToLocalResourceWithId(
@@ -651,9 +648,8 @@ void NtpCustomBackgroundService::SetBackgroundToLocalResourceWithId(
 void NtpCustomBackgroundService::ForceRefreshBackground() {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
-  const base::Value::Dict& background_info =
-      pref_service_->GetDict(GetThemePrefNameInMigration(
-          ThemePrefInMigration::kNtpCustomBackgroundDict));
+  const base::DictValue& background_info =
+      pref_service_->GetDict(prefs::kNtpCustomBackgroundDict);
   std::string collection_id =
       background_info.Find(kNtpCustomBackgroundCollectionId)->GetString();
   std::string resume_token =
@@ -663,9 +659,8 @@ void NtpCustomBackgroundService::ForceRefreshBackground() {
 
 bool NtpCustomBackgroundService::IsCustomBackgroundPrefValid() {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  const base::Value::Dict& background_info =
-      pref_service_->GetDict(GetThemePrefNameInMigration(
-          ThemePrefInMigration::kNtpCustomBackgroundDict));
+  const base::DictValue& background_info =
+      pref_service_->GetDict(prefs::kNtpCustomBackgroundDict);
 
   const base::Value* background_url =
       background_info.Find(kNtpCustomBackgroundURL);
@@ -684,24 +679,25 @@ void NtpCustomBackgroundService::UpdateCustomBackgroundPrefsWithColor(
     const GURL& image_url,
     SkColor color) {
   // Update background color only if the selected background is still the same.
-  const base::Value::Dict& background_info =
-      pref_service_->GetDict(GetThemePrefNameInMigration(
-          ThemePrefInMigration::kNtpCustomBackgroundDict));
+  const base::DictValue& background_info =
+      pref_service_->GetDict(prefs::kNtpCustomBackgroundDict);
 
   GURL current_bg_url(
       background_info.Find(kNtpCustomBackgroundURL)->GetString());
   if (current_bg_url == image_url) {
-    pref_service_->SetDict(GetThemePrefNameInMigration(
-                               ThemePrefInMigration::kNtpCustomBackgroundDict),
+    pref_service_->SetDict(prefs::kNtpCustomBackgroundDict,
                            GetBackgroundInfoWithColor(&background_info, color));
-    theme_service_->SetUserColorAndBrowserColorVariant(
-        color, ui::mojom::BrowserColorVariant::kTonalSpot);
+    if (theme_delegate_) {
+      theme_delegate_->OnBackgroundColorExtracted(color);
+    }
   }
 }
 
 void NtpCustomBackgroundService::FetchCustomBackgroundAndExtractBackgroundColor(
     const GURL& image_url,
     const GURL& fetch_url) {
+// TODO(crbug.com/456789190): Discuss about color extraction in Android.
+#if !BUILDFLAG(IS_ANDROID)
   net::NetworkTrafficAnnotationTag traffic_annotation =
       net::DefineNetworkTrafficAnnotation("ntp_custom_background",
                                           R"(
@@ -744,6 +740,7 @@ void NtpCustomBackgroundService::FetchCustomBackgroundAndExtractBackgroundColor(
           &NtpCustomBackgroundService::UpdateCustomBackgroundColorAsync,
           weak_ptr_factory_.GetWeakPtr(), image_url),
       std::move(params));
+#endif  // !BUILDFLAG(IS_ANDROID)
 }
 
 void NtpCustomBackgroundService::OnCustomBackgroundURLHeadersReceived(

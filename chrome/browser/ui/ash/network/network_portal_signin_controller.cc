@@ -12,15 +12,16 @@
 #include "chrome/browser/chromeos/network/network_portal_signin_window.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/ui/browser_dialogs.h"
+#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_navigator_params.h"
+#include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/scoped_tabbed_browser_displayer.h"
+#include "chrome/browser/ui/webui/ash/floating_workspace/floating_workspace_dialog.h"
 #include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/network/network_event_log.h"
 #include "chromeos/ash/components/network/network_handler.h"
 #include "chromeos/ash/components/network/network_state_handler.h"
-#include "chromeos/ash/components/network/portal_detector/network_portal_detector.h"
 #include "chromeos/ash/components/network/proxy/proxy_config_service_impl.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "chromeos/constants/pref_names.h"
@@ -72,7 +73,7 @@ class SigninWebDialogDelegate : public ui::WebDialogDelegate {
 
     const float kScale = 0.8;
     set_dialog_size(gfx::ScaleToRoundedSize(
-        display::Screen::GetScreen()->GetPrimaryDisplay().size(), kScale));
+        display::Screen::Get()->GetPrimaryDisplay().size(), kScale));
   }
 
   ~SigninWebDialogDelegate() override = default;
@@ -130,7 +131,7 @@ void NetworkPortalSigninController::ShowSignin(SigninSource source) {
 
   url = default_network->probe_url();
   if (url.is_empty()) {
-    url = GURL(captive_portal::CaptivePortalDetector::kDefaultURL);
+    url = GURL(captive_portal::CaptivePortalDetector::GetDefaultUrl());
   }
 
   SigninMode mode = GetSigninMode(portal_state);
@@ -168,6 +169,9 @@ void NetworkPortalSigninController::ShowSignin(SigninSource source) {
       ShowSigninWindow(url);
       break;
     }
+    case SigninMode::kFloatingWorkspaceDialog:
+      ShowSigninDialog(url);
+      break;
   }
 }
 
@@ -214,6 +218,13 @@ NetworkPortalSigninController::GetSigninMode(
       &availability);
   if (availability == policy::IncognitoModeAvailability::kDisabled) {
     return SigninMode::kIncognitoDisabledByPolicy;
+  }
+
+  // In case of being called from the FloatingWorkspaceDialog in session we
+  // want to show the captive portal on top of the dialog, because by
+  // default it will be shown in a tab behind the modal dialog.
+  if (ash::FloatingWorkspaceDialog::IsShown()) {
+    return SigninMode::kFloatingWorkspaceDialog;
   }
 
   return SigninMode::kSigninDefault;
@@ -291,9 +302,8 @@ void NetworkPortalSigninController::ShowSigninDialog(const GURL& url) {
 }
 
 void NetworkPortalSigninController::ShowSigninWindow(const GURL& url) {
-  // Calls NetworkPortalSigninWindow::Show in the appropriate browser (Ash or
-  // Lacros).
-  ash::NewWindowDelegate::GetPrimary()->OpenCaptivePortalSignin(url);
+  // Calls NetworkPortalSigninWindow::Show in the appropriate browser.
+  ash::NewWindowDelegate::GetInstance()->OpenCaptivePortalSignin(url);
 }
 
 void NetworkPortalSigninController::ShowTab(Profile* profile, const GURL& url) {
@@ -313,8 +323,8 @@ void NetworkPortalSigninController::ShowTab(Profile* profile, const GURL& url) {
 }
 
 void NetworkPortalSigninController::ShowActiveProfileTab(const GURL& url) {
-  // Opens a new tab the appropriate browser (Ash or Lacros).
-  ash::NewWindowDelegate::GetPrimary()->OpenUrl(
+  // Opens a new tab the appropriate browser.
+  ash::NewWindowDelegate::GetInstance()->OpenUrl(
       url, NewWindowDelegate::OpenUrlFrom::kUserInteraction,
       NewWindowDelegate::Disposition::kNewForegroundTab);
 }
@@ -338,6 +348,9 @@ std::ostream& operator<<(
     case NetworkPortalSigninController::SigninMode::
         kIncognitoDisabledByParentalControls:
       stream << "Signin Window (Incognito mode disabled by parental controls)";
+      break;
+    case NetworkPortalSigninController::SigninMode::kFloatingWorkspaceDialog:
+      stream << "Floating Workspace Dialog";
       break;
   }
   return stream;

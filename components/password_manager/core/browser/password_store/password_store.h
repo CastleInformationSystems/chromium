@@ -14,8 +14,6 @@
 #include "base/cancelable_callback.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
-#include "base/gtest_prod_util.h"
-#include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
@@ -31,8 +29,6 @@
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/smart_bubble_stats_store.h"
 
-class PrefService;
-
 namespace syncer {
 class DataTypeControllerDelegate;
 }  // namespace syncer
@@ -44,10 +40,6 @@ struct PasswordForm;
 using metrics_util::GaiaPasswordHashChange;
 
 class PasswordStoreConsumer;
-
-// Used to notify that unsynced credentials are about to be deleted.
-using UnsyncedCredentialsDeletionNotifier =
-    base::RepeatingCallback<void(std::vector<PasswordForm>)>;
 
 // Partial, cross-platform implementation for storing form passwords.
 // The login request/manipulation API is not threadsafe and must be used
@@ -63,14 +55,13 @@ class PasswordStore : public PasswordStoreInterface {
 
   // Always call this too on the UI thread.
   // TODO(crbug.com/40185648): Move initialization into the core interface, too.
-  void Init(PrefService* prefs,
-            std::unique_ptr<AffiliatedMatchHelper> affiliated_match_helper);
+  void Init(std::unique_ptr<AffiliatedMatchHelper> affiliated_match_helper);
 
   // RefcountedKeyedService:
   void ShutdownOnUIThread() override;
 
   // PasswordStoreInterface:
-  bool IsAbleToSavePasswords() const override;
+  ActionableError GetError() const override;
   void AddLogin(const PasswordForm& form,
                 base::OnceClosure completion = base::DoNothing()) override;
   void AddLogins(const std::vector<PasswordForm>& forms,
@@ -144,9 +135,8 @@ class PasswordStore : public PasswordStoreInterface {
   // Notifies observers that password store data may have been changed. If
   // available, it forwards the changes to observers. Otherwise, all logins are
   // requested and forwarded to `NotifyLoginsRetainedOnMainSequence`.
-  void NotifyLoginsChangedOnMainSequence(
-      LoginsChangedTrigger change_event,
-      std::optional<PasswordStoreChangeList> changes);
+  void NotifyLoginsChangedOnMainSequence(LoginsChangedTrigger change_event,
+                                         PasswordChangesOrError);
 
   // Notifies observers with all logins remaining after a modifying operation.
   void NotifyLoginsRetainedOnMainSequence(LoginsResultOrError result);
@@ -179,8 +169,6 @@ class PasswordStore : public PasswordStoreInterface {
   base::ObserverList<Observer, /*check_empty=*/true> observers_;
 
   std::unique_ptr<AffiliatedMatchHelper> affiliated_match_helper_;
-
-  raw_ptr<PrefService> prefs_ = nullptr;
 
   base::Time construction_time_;
 

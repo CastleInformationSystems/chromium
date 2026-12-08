@@ -5,60 +5,61 @@
 #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
 
 #include <algorithm>
-#include <limits>
+#include <memory>
 #include <optional>
 #include <set>
 #include <utility>
+#include <variant>
 
 #include "base/auto_reset.h"
+#include "base/check.h"
 #include "base/containers/adapters.h"
-#include "base/containers/contains.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/i18n/rtl.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_auto_reset.h"
-#include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/layout_constants.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/sad_tab_helper.h"
 #include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/organization/metrics.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
-#include "chrome/browser/ui/tabs/tab_group.h"
+#include "chrome/browser/ui/tabs/split_tab_util.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/chrome_widget_sublevel.h"
-#include "chrome/browser/ui/views/frame/browser_non_client_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/tabs/dragging/tab_strip_scroll_session.h"
+#include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+#include "chrome/browser/ui/views/tabs/dragging/drag_session_data.h"
+#include "chrome/browser/ui/views/tabs/dragging/tab_drag_context.h"
+#include "chrome/browser/ui/views/tabs/dragging/tab_drag_target.h"
 #include "chrome/browser/ui/views/tabs/tab.h"
 #include "chrome/browser/ui/views/tabs/tab_slot_view.h"
-#include "chrome/browser/ui/views/tabs/tab_strip.h"
-#include "chrome/browser/ui/views/tabs/tab_strip_layout_helper.h"
-#include "chrome/browser/ui/views/tabs/tab_style_views.h"
 #include "chrome/browser/ui/views/tabs/window_finder.h"
+#include "chrome/browser/ui/waap/initial_webui_window_metrics_manager.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_tabbed_utils.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
-#include "chrome/common/chrome_features.h"
-#include "chrome/grit/chrome_unscaled_resources.h"
 #include "components/tab_groups/tab_group_id.h"
+#include "components/tabs/public/tab_group.h"
+#include "components/tabs/public/tab_interface.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/clipboard/clipboard_constants.h"
@@ -70,19 +71,20 @@
 #include "ui/display/screen.h"
 #include "ui/events/gestures/gesture_recognizer.h"
 #include "ui/events/types/event_type.h"
-#include "ui/gfx/geometry/point_conversions.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/vector2d.h"
 #include "ui/gfx/image/image_skia_operations.h"
-#include "ui/views/controls/scroll_view.h"
+#include "ui/gfx/range/range.h"
 #include "ui/views/drag_utils.h"
 #include "ui/views/event_monitor.h"
 #include "ui/views/interaction/element_tracker_views.h"
+#include "ui/views/view.h"
 #include "ui/views/view_tracker.h"
-#include "ui/views/widget/root_view.h"
 #include "ui/views/widget/widget.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/public/cpp/window_properties.h"  // nogncheck
+#include "chrome/browser/ash/boca/on_task/on_task_locked_controller.h"
 #include "chromeos/ui/base/window_properties.h"
 #include "chromeos/ui/base/window_state_type.h"  // nogncheck
 #endif
@@ -98,10 +100,6 @@
 #include "ui/aura/env.h"                            // nogncheck
 #include "ui/aura/window.h"                         // nogncheck
 #include "ui/wm/core/window_modality_controller.h"  // nogncheck
-#endif
-
-#if BUILDFLAG(IS_OZONE)
-#include "ui/ozone/public/ozone_platform.h"
 #endif
 
 using content::OpenURLParams;
@@ -122,8 +120,6 @@ constexpr char kTabDraggingPresentationTimeHistogram[] =
     "Browser.TabDragging.PresentationTime";
 constexpr char kTabDraggingPresentationTimeMaxHistogram[] =
     "Browser.TabDragging.PresentationTimeMax";
-constexpr char kDragAmongTabsPresentationTimeHistogram[] =
-    "Browser.TabDragging.DragAmongTabsPresentationTime";
 constexpr char kDragToNewBrowserPresentationTimeHistogram[] =
     "Browser.TabDragging.DragToNewBrowserPresentationTime";
 
@@ -134,7 +130,7 @@ aura::Window* GetWindowForTabDraggingProperties(const TabDragContext* context) {
   return context ? context->GetWidget()->GetNativeWindow() : nullptr;
 }
 
-// Returns true if |context| browser window is snapped.
+// Returns true if `context` browser window is snapped.
 bool IsSnapped(const TabDragContext* context) {
   DCHECK(context);
   chromeos::WindowStateType type =
@@ -161,8 +157,8 @@ gfx::Rect GetTabstripScreenBounds(const TabDragContext* context) {
   return view_screen_bounds;
 }
 
-// Returns true if |bounds| contains the y-coordinate |y|. The y-coordinate
-// of |bounds| is adjusted by |vertical_adjustment|.
+// Returns true if `bounds` contains the y-coordinate `y`. The y-coordinate
+// of `bounds` is adjusted by `vertical_adjustment`.
 bool DoesRectContainVerticalPointExpanded(const gfx::Rect& bounds,
                                           int vertical_adjustment,
                                           int y) {
@@ -171,7 +167,7 @@ bool DoesRectContainVerticalPointExpanded(const gfx::Rect& bounds,
   return y >= lower_threshold && y <= upper_threshold;
 }
 
-// Adds |x_offset| to all the rectangles in |rects|.
+// Adds `x_offset` to all the rectangles in `rects`.
 void OffsetX(int x_offset, std::vector<gfx::Rect>* rects) {
   if (x_offset == 0) {
     return;
@@ -182,9 +178,17 @@ void OffsetX(int x_offset, std::vector<gfx::Rect>* rects) {
   }
 }
 
-bool IsWindowDragUsingSystemDragDropAllowed() {
-  return base::FeatureList::IsEnabled(
-      features::kAllowWindowDragUsingSystemDragDrop);
+// Gets the source browser view during a tab dragging. Returns nullptr if there
+// is none.
+BrowserView* GetBrowserViewForContext(const TabDragContext* context) {
+  if (!context) {
+    return nullptr;
+  }
+  gfx::NativeWindow source_window = context->GetWidget()->GetNativeWindow();
+  if (source_window) {
+    return BrowserView::GetBrowserViewForNativeWindow(source_window);
+  }
+  return nullptr;
 }
 
 void UpdateSystemDnDDragImage(TabDragContext* attached_context,
@@ -198,6 +202,27 @@ void UpdateSystemDnDDragImage(TabDragContext* attached_context,
         ->UpdateDragImage(image, {image.width() / 2, image.height() / 2});
   }
 #endif  // BUILDFLAG(IS_LINUX)
+}
+
+class DefaultTabDragPointResolver : public TabDragPointResolver {
+ public:
+  DefaultTabDragPointResolver() = default;
+  ~DefaultTabDragPointResolver() override = default;
+
+  TabDragTarget* GetDragTarget(BrowserView& browser_view,
+                               const gfx::Point& point_in_screen) override {
+    return browser_view.GetTabDragTarget(point_in_screen);
+  }
+};
+
+TabDragPointResolver* g_tab_drag_point_resolver_ = nullptr;
+
+TabDragPointResolver* GetTabDragPointResolver() {
+  if (!g_tab_drag_point_resolver_) {
+    static DefaultTabDragPointResolver resolver;
+    g_tab_drag_point_resolver_ = &resolver;
+  }
+  return g_tab_drag_point_resolver_;
 }
 
 }  // namespace
@@ -294,16 +319,6 @@ class TabDragController::DraggedTabsClosedTracker
   const raw_ptr<TabDragController, DanglingUntriaged> parent_;
 };
 
-TabDragController::TabDragData::TabDragData()
-    : contents(nullptr),
-      source_model_index(std::nullopt),
-      attached_view(nullptr),
-      pinned(false) {}
-
-TabDragController::TabDragData::~TabDragData() = default;
-
-TabDragController::TabDragData::TabDragData(TabDragData&&) = default;
-
 ///////////////////////////////////////////////////////////////////////////////
 // TabDragController, public:
 
@@ -318,11 +333,8 @@ TabDragController::TabDragController()
       source_context_(nullptr),
       attached_context_(nullptr),
       can_release_capture_(true),
-      offset_to_width_ratio_(0),
       old_focused_view_tracker_(std::make_unique<views::ViewTracker>()),
-      source_view_index_(std::numeric_limits<size_t>::max()),
-      initial_move_(true),
-      detach_behavior_(DETACHABLE),
+      detach_behavior_(DetachBehavior::kDetachable),
       is_dragging_new_browser_(false),
       was_source_maximized_(false),
       was_source_fullscreen_(false),
@@ -360,13 +372,12 @@ TabDragController::~TabDragController() {
 TabDragController::Liveness TabDragController::Init(
     TabDragContext* source_context,
     TabSlotView* source_view,
-    const std::vector<raw_ptr<TabSlotView, VectorExperimental>>& dragging_views,
-    const gfx::Point& mouse_offset,
-    int source_view_offset,
+    const std::vector<TabSlotView*>& dragging_views,
+    const gfx::Point& offset_from_source_view,
     ui::ListSelectionModel initial_selection_model,
     ui::mojom::DragEventSource event_source) {
   DCHECK(!dragging_views.empty());
-  DCHECK(base::Contains(dragging_views, source_view));
+  DCHECK(std::ranges::contains(dragging_views, source_view));
 
   // There's some rare condition on Windows where we are destroying ourselves
   // during Init() at some point. It's unclear how this happens, so we'll take
@@ -396,11 +407,8 @@ TabDragController::Liveness TabDragController::Init(
   ref->can_release_capture_ = false;
 #endif
   ref->start_point_in_screen_ =
-      gfx::Point(source_view_offset, mouse_offset.y());
-  views::View::ConvertPointToScreen(source_view,
-                                    &(ref->start_point_in_screen_));
+      views::View::ConvertPointToScreen(source_view, offset_from_source_view);
   ref->event_source_ = event_source;
-  ref->mouse_offset_ = mouse_offset;
   ref->last_point_in_screen_ = start_point_in_screen_;
   // Detachable tabs are not supported on Mac if the window is an out-of-process
   // (remote_cocoa) window, i.e. a PWA window.
@@ -409,9 +417,10 @@ TabDragController::Liveness TabDragController::Init(
   if (ref->source_context_->GetWidget() &&
       remote_cocoa::IsWindowRemote(
           ref->source_context_->GetWidget()->GetNativeWindow())) {
-    ref->detach_behavior_ = NOT_DETACHABLE;
+    ref->detach_behavior_ = DetachBehavior::kNotDetachable;
   }
 #else
+#if BUILDFLAG(IS_CHROMEOS)
   // Tabs should not be detachable from the window if any of the following are
   // true:
   // 1. The app window is locked for OnTask. Not applicable for web browser
@@ -421,101 +430,74 @@ TabDragController::Liveness TabDragController::Init(
   Browser* source_browser = BrowserView::GetBrowserViewForNativeWindow(
                                 source_context->GetWidget()->GetNativeWindow())
                                 ->browser();
-#if BUILDFLAG(IS_CHROMEOS)
-  if (source_browser->IsLockedForOnTask()) {
-    ref->detach_behavior_ = NOT_DETACHABLE;
+  if (ash::boca::OnTaskLockedController::From(source_browser)
+          ->is_locked_for_on_task()) {
+    ref->detach_behavior_ = DetachBehavior::kNotDetachable;
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
-  if (source_browser->app_controller() &&
-      source_browser->app_controller()->has_tab_strip() &&
-      web_app::HasPinnedHomeTab(source_browser->tab_strip_model())) {
-    for (TabSlotView* dragging_view : dragging_views) {
-      if (source_context->GetIndexOf(dragging_view) == 0) {
-        ref->detach_behavior_ = NOT_DETACHABLE;
-      }
+  for (TabSlotView* dragging_view : dragging_views) {
+    if (!source_context->IsTabDetachable(dragging_view)) {
+      ref->detach_behavior_ = DetachBehavior::kNotDetachable;
     }
   }
 #endif  // BUILDFLAG(IS_MAC)
-
-  const gfx::Point start_point_in_source_context =
-      views::View::ConvertPointFromScreen(source_context,
-                                          ref->start_point_in_screen_);
-  ref->last_move_attached_context_loc_ = start_point_in_source_context.x();
 
   ref->source_context_emptiness_tracker_ =
       std::make_unique<SourceTabStripEmptinessTracker>(
           ref->source_context_->GetTabStripModel(), this);
 
+  const TabStripModel* tab_strip_model =
+      ref->source_context_->GetTabStripModel();
   if (source_view->GetTabSlotViewType() ==
       TabSlotView::ViewType::kTabGroupHeader) {
-    const TabStripModel* tab_strip_model =
-        ref->source_context_->GetTabStripModel();
     const tab_groups::TabGroupId group_id = source_view->group().value();
     const std::optional<tab_groups::TabGroupId> active_group_id =
         tab_strip_model->GetActiveTab()->GetGroup();
-    const std::optional<int> group_starting_index =
-        tab_strip_model->group_model()->GetTabGroup(group_id)->GetFirstTab();
+    gfx::Range group_range =
+        tab_strip_model->group_model()->GetTabGroup(group_id)->ListTabs();
     const int active_tab_index_within_group =
         (active_group_id.has_value() && active_group_id.value() == group_id &&
-         group_starting_index.has_value())
-            ? tab_strip_model->active_index() - group_starting_index.value()
+         !group_range.is_empty())
+            ? tab_strip_model->active_index() - group_range.GetMin()
             : 0;
-    ref->group_drag_data_ = std::make_optional<GroupDragData>(
-        group_id, active_tab_index_within_group);
-  } else {
-    ref->group_drag_data_ = std::nullopt;
+    ref->drag_data_.group_header_drag_data_ =
+        std::make_optional<GroupHeaderDragData>(group_id,
+                                                active_tab_index_within_group);
   }
 
-  ref->drag_data_.resize(dragging_views.size());
-  for (size_t i = 0; i < dragging_views.size(); ++i) {
-    ref->InitDragData(dragging_views[i], &(ref->drag_data_[i]));
+  for (TabSlotView* dragging_view : dragging_views) {
+    ref->drag_data_.tab_drag_data_.emplace_back(source_context_, dragging_view);
+    if (dragging_view->GetTabSlotViewType() ==
+        TabSlotView::ViewType::kTabGroupHeader) {
+      ref->drag_data_.dragging_groups.insert(*dragging_view->group());
+    }
   }
-  ref->source_view_index_ =
+
+  ref->drag_data_.source_view_index_ =
       std::ranges::find(dragging_views, source_view) - dragging_views.begin();
 
   // Listen for Esc key presses and mouse releases.
   ref->event_tracker_ = std::make_unique<EventTracker>(
       base::BindOnce(&TabDragController::EndDrag, base::Unretained(this),
-                     END_DRAG_COMPLETE),
+                     EndDragReason::kComplete),
       base::BindOnce(&TabDragController::EndDrag, base::Unretained(this),
-                     END_DRAG_CANCEL),
+                     EndDragReason::kCancel),
       ref->source_context_->GetWidget()->GetNativeWindow());
 
   if (source_view->width() > 0) {
-    ref->offset_to_width_ratio_ =
+    ref->drag_data_.mouse_offset_to_size_ratios.set_x(
         static_cast<float>(
-            source_view->GetMirroredXInView(source_view_offset)) /
-        source_view->width();
+            source_view->GetMirroredXInView(offset_from_source_view.x())) /
+        source_view->width());
+  }
+  if (source_view->height() > 0) {
+    ref->drag_data_.mouse_offset_to_size_ratios.set_y(
+        static_cast<float>(offset_from_source_view.y()) /
+        source_view->height());
   }
   ref->initial_selection_model_ = std::move(initial_selection_model);
 
   ref->window_finder_ = std::make_unique<WindowFinder>();
-
-  if (base::FeatureList::IsEnabled(tabs::kScrollableTabStrip) &&
-      base::FeatureList::IsEnabled(tabs::kScrollableTabStripWithDragging)) {
-    const int drag_with_scroll_mode = base::GetFieldTrialParamByFeatureAsInt(
-        tabs::kScrollableTabStripWithDragging,
-        tabs::kTabScrollingWithDraggingModeName, 1);
-
-    switch (drag_with_scroll_mode) {
-      case static_cast<int>(ScrollWithDragStrategy::kConstantSpeed):
-        ref->drag_with_scroll_mode_ = ScrollWithDragStrategy::kConstantSpeed;
-        ref->tab_strip_scroll_session_ =
-            std::make_unique<TabStripScrollSessionWithTimer>(
-                *this, TabStripScrollSessionWithTimer::ScrollSessionTimerType::
-                           kConstantTimer);
-        break;
-      case static_cast<int>(ScrollWithDragStrategy::kVariableSpeed):
-        ref->drag_with_scroll_mode_ = ScrollWithDragStrategy::kVariableSpeed;
-        ref->tab_strip_scroll_session_ =
-            std::make_unique<TabStripScrollSessionWithTimer>(
-                *this, TabStripScrollSessionWithTimer::ScrollSessionTimerType::
-                           kVariableTimer);
-        break;
-      default:
-        NOTREACHED();
-    }
-  }
 
   // Start listening for tabs to be closed or replaced in `source_context_`, in
   // case this happens before the mouse is moved enough to fully start the drag.
@@ -536,17 +518,17 @@ TabDragController::Liveness TabDragController::Init(
     // Chrome. This may result in the drag ending, destroying `this`. This
     // behavior has been observed on Windows in https://crbug.com/964322 and
     // ChromeOS in https://crbug.com/1431369.
-    if (SetCapture(ref->source_context_) == Liveness::DELETED) {
-      return Liveness::DELETED;
+    if (SetCapture(ref->source_context_) == Liveness::kDeleted) {
+      return Liveness::kDeleted;
     }
   }
 
   CHECK(ref);
-  return Liveness::ALIVE;
+  return Liveness::kAlive;
 }
 
 // static
-bool TabDragController::IsAttachedTo(const TabDragContextBase* context) {
+bool TabDragController::IsAttachedTo(const TabDragContext* context) {
   return (g_tab_drag_controller && g_tab_drag_controller->active() &&
           g_tab_drag_controller->attached_context() == context);
 }
@@ -594,7 +576,7 @@ void TabDragController::OnSystemDnDEnded() {
   // drag might put us in an infinite loop of being notified about the drag end,
   // requesting to cancel the drag, being notified again, and so on.
   g_tab_drag_controller->system_drag_and_drop_session_running_ = false;
-  g_tab_drag_controller->EndDrag(END_DRAG_COMPLETE);
+  g_tab_drag_controller->EndDrag(EndDragReason::kComplete);
 }
 
 // static
@@ -613,7 +595,7 @@ void TabDragController::TabWasAdded() {
   // called means a tab was added to the source window of the drag. We don't
   // need to cancel the drag in that case.
   if (current_state_ == DragState::kDraggingWindow && !is_mutating_) {
-    EndDrag(END_DRAG_COMPLETE);
+    EndDrag(EndDragReason::kComplete);
   }
 }
 
@@ -621,7 +603,7 @@ void TabDragController::OnTabWillBeRemoved(content::WebContents* contents) {
   // End the drag before we remove a tab that's being dragged, to avoid
   // complex special cases that could result.
   if (!CanRemoveTabDuringDrag(contents)) {
-    EndDrag(END_DRAG_COMPLETE);
+    EndDrag(EndDragReason::kComplete);
   }
 }
 
@@ -637,7 +619,7 @@ bool TabDragController::CanRestoreFullscreenWindowDuringDrag() const {
   // On macOS in immersive fullscreen mode restoring the window moves the tab
   // strip between widgets breaking a number of assumptions during the drag.
   // Disable window restoration during a drag while in immersive fullscreen.
-  return !base::FeatureList::IsEnabled(features::kImmersiveFullscreen);
+  return false;
 #else
   return true;
 #endif
@@ -656,35 +638,35 @@ TabDragController::Liveness TabDragController::Drag(
   if (current_state_ == DragState::kWaitingToExitRunLoop ||
       current_state_ == DragState::kWaitingToDragTabs ||
       current_state_ == DragState::kStopped) {
-    return Liveness::ALIVE;
+    return Liveness::kAlive;
   }
 
   bring_to_front_timer_.Stop();
 
   if (current_state_ == DragState::kNotStarted) {
     if (!CanStartDrag(point_in_screen)) {
-      return Liveness::ALIVE;  // User hasn't dragged far enough yet.
+      return Liveness::kAlive;  // User hasn't dragged far enough yet.
     }
 
     // If any of the tabs have disappeared (e.g. closed or discarded), cancel
     // the drag session. See crbug.com/1445776.
     if (GetViewsMatchingDraggedContents(source_context_).empty()) {
-      EndDrag(END_DRAG_CANCEL);
-      return Liveness::DELETED;
+      EndDrag(EndDragReason::kCancel);
+      return Liveness::kDeleted;
     }
 
     // On windows SaveFocus() may trigger a capture lost, which destroys us.
     {
       const Liveness alive = SaveFocus();
-      if (alive == Liveness::DELETED) {
-        return Liveness::DELETED;
+      if (alive == Liveness::kDeleted) {
+        return Liveness::kDeleted;
       }
     }
 
-    current_state_ = DragState::kDraggingTabs;
     StartDrag();
 
-    if (num_dragging_tabs() == source_context_->GetTabStripModel()->count()) {
+    if (drag_data_.num_dragging_tabs() ==
+        source_context_->GetTabStripModel()->count()) {
       if (ShouldDragWindowUsingSystemDnD()) {
         return StartSystemDnDSessionIfNecessary(attached_context_,
                                                 point_in_screen);
@@ -704,6 +686,9 @@ TabDragController::Liveness TabDragController::Drag(
           attached_context_->GetWidget()->GetWindowBoundsInScreen().origin();
       return RunMoveLoop(point_in_screen, drag_offset);
     }
+
+    current_state_ = DragState::kDraggingTabs;
+      StartDraggingTabsSession(true, point_in_screen);
   }
 
   return ContinueDragging(point_in_screen);
@@ -717,18 +702,23 @@ void TabDragController::EndDrag(EndDragReason reason) {
     return;
   }
 
-  if (tab_strip_scroll_session_) {
-    tab_strip_scroll_session_->Stop();
-  }
-
   // Some drags need to react to the model being mutated before the model can
   // change its state.
-  if (reason == END_DRAG_MODEL_ADDED_TAB) {
-    // if the drag is not a header drag, ignore this signal. We must place the
+  if (reason == EndDragReason::kModelAddedTab) {
+    // If a group is being dragged, we must place the
     // drag at the current position in the tabstrip or else we will be
     // re-entering into tabstrip mutation code.
-    if (group_drag_data_.has_value()) {
-      EndDragImpl(source_context_ == attached_context_ ? CANCELED : NORMAL);
+    bool group_dragged = false;
+
+    for (const TabDragData& tab_drag_datum : drag_data_.tab_drag_data_) {
+      if (tab_drag_datum.view_type == TabSlotView::ViewType::kTabGroupHeader) {
+        group_dragged = true;
+      }
+    }
+
+    if (group_dragged) {
+      EndDragImpl(source_context_ == attached_context_ ? EndDragType::kCanceled
+                                                       : EndDragType::kNormal);
     }
     return;
   }
@@ -736,13 +726,13 @@ void TabDragController::EndDrag(EndDragReason reason) {
   // If we're dragging a window ignore capture lost since it'll ultimately
   // trigger the move loop to end and we'll revert the drag when RunMoveLoop()
   // finishes.
-  if (reason == END_DRAG_CAPTURE_LOST &&
+  if (reason == EndDragReason::kCaptureLost &&
       current_state_ == DragState::kDraggingWindow) {
     return;
   }
 
-  // We always lose capture when hiding |attached_context_|, just ignore it.
-  if (reason == END_DRAG_CAPTURE_LOST &&
+  // We always lose capture when hiding `attached_context_`, just ignore it.
+  if (reason == EndDragReason::kCaptureLost &&
       current_state_ == DragState::kDraggingUsingSystemDnD) {
     return;
   }
@@ -754,8 +744,18 @@ void TabDragController::EndDrag(EndDragReason reason) {
     GetAttachedBrowserWidget()->EndMoveLoop();
   }
 
-  EndDragImpl(reason != END_DRAG_COMPLETE && source_context_ ? CANCELED
-                                                             : NORMAL);
+  if (reason == EndDragReason::kComplete && drag_start_time_.has_value()) {
+    // If we support a mixture of dragging between VT and HT, then update this
+    // metric accordingly.
+    base::UmaHistogramTimes(
+        absl::StrFormat("TabStrip.%s.TabDragDuration", GetTabStripMode()),
+        base::TimeTicks::Now() - drag_start_time_.value());
+  }
+  drag_start_time_.reset();
+
+  EndDragImpl(reason != EndDragReason::kComplete && source_context_
+                  ? EndDragType::kCanceled
+                  : EndDragType::kNormal);
 }
 
 void TabDragController::SetDragLoopDoneCallbackForTesting(
@@ -763,26 +763,43 @@ void TabDragController::SetDragLoopDoneCallbackForTesting(
   drag_loop_done_callback_ = std::move(callback);
 }
 
-void TabDragController::InitDragData(TabSlotView* view,
-                                     TabDragData* drag_data) {
-  TRACE_EVENT0("views", "TabDragController::InitDragData");
-  const std::optional<int> source_model_index =
-      source_context_->GetIndexOf(view);
-  drag_data->source_model_index = source_model_index;
-  if (source_model_index.has_value()) {
-    drag_data->contents = source_context_->GetTabStripModel()->GetWebContentsAt(
-        drag_data->source_model_index.value());
-    drag_data->pinned = source_context_->IsTabPinned(static_cast<Tab*>(view));
-  }
-  std::optional<tab_groups::TabGroupId> tab_group_id = view->group();
-  if (tab_group_id.has_value()) {
-    drag_data->tab_group_data = TabDragData::TabGroupData{
-        tab_group_id.value(), *source_context_->GetTabStripModel()
-                                   ->group_model()
-                                   ->GetTabGroup(tab_group_id.value())
-                                   ->visual_data()};
-  }
+std::unique_ptr<tabs::TabModel> TabDragController::DetachTabAtForInsertion(
+    int drag_idx) {
+  CHECK_EQ(current_state_, DragState::kStopped)
+      << "Detaching is only supported after the drag is stopped";
+  CHECK(attached_context_);
+
+  TabDragData& tab_data = drag_data_.tab_drag_data_[drag_idx];
+  // We can't move the tab if `contents` was destroyed during the drag, or if
+  // this is a group header.
+  CHECK(tab_data.contents);
+  tab_data.attached_view->set_detached();
+  tab_data.attached_view = nullptr;
+
+  const int from_idx =
+      attached_context_->GetTabStripModel()->GetIndexOfWebContents(
+          tab_data.contents);
+  CHECK_NE(from_idx, TabStripModel::kNoTab);
+
+  base::AutoReset<bool> setter(&is_mutating_, true);
+  base::AutoReset<bool> is_removing_last_tab_setter(&is_moving_last_tab_, true);
+  std::unique_ptr<tabs::TabModel> detached_tab =
+      attached_context_->GetTabStripModel()->DetachTabAtForInsertion(from_idx);
+  OnContextDraggedTabsDetached();
+
+  return detached_tab;
 }
+
+const DragSessionData& TabDragController::GetSessionData() const {
+  return drag_data_;
+}
+
+const TabDragContext* TabDragController::GetAttachedContext() const {
+  return attached_context();
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// TabDragController, private:
 
 void TabDragController::OnWidgetBoundsChanged(views::Widget* widget,
                                               const gfx::Rect& new_bounds) {
@@ -817,7 +834,7 @@ void TabDragController::OnSourceTabStripEmpty() {
 void TabDragController::OnActiveStripWebContentsRemoved(
     content::WebContents* contents) {
   // Mark closed tabs as destroyed so we don't try to manipulate them later.
-  for (auto& drag_datum : drag_data_) {
+  for (auto& drag_datum : drag_data_.tab_drag_data_) {
     if (drag_datum.contents == contents) {
       drag_datum.contents = nullptr;
       break;
@@ -828,16 +845,13 @@ void TabDragController::OnActiveStripWebContentsRemoved(
 void TabDragController::OnActiveStripWebContentsReplaced(
     content::WebContents* previous,
     content::WebContents* next) {
-  for (auto& drag_datum : drag_data_) {
+  for (auto& drag_datum : drag_data_.tab_drag_data_) {
     if (drag_datum.contents == previous) {
       drag_datum.contents = next;
       break;
     }
   }
 }
-
-///////////////////////////////////////////////////////////////////////////////
-// TabDragController, private:
 
 TabDragController::Liveness TabDragController::SaveFocus() {
   base::WeakPtr<TabDragController> ref(weak_factory_.GetWeakPtr());
@@ -848,23 +862,41 @@ TabDragController::Liveness TabDragController::SaveFocus() {
   source_context_->GetWidget()->GetFocusManager()->ClearFocus();
 
   // WARNING: we may have been deleted.
-  return ref ? Liveness::ALIVE : Liveness::DELETED;
+  return ref ? Liveness::kAlive : Liveness::kDeleted;
 }
 
 void TabDragController::RestoreFocus() {
   if (attached_context_ != source_context_) {
     if (is_dragging_new_browser_) {
-      content::WebContents* active_contents = source_dragged_contents();
-      if (active_contents && !active_contents->FocusLocationBarByDefault()) {
-        active_contents->Focus();
+      content::WebContents* active_contents =
+          drag_data_.source_dragged_contents();
+      if (active_contents) {
+        // If the tab is split, make the last active split tab stay active
+        // instead of the drag source.
+        const tabs::TabInterface* tab =
+            tabs::TabInterface::GetFromContents(active_contents);
+
+        if (tab->IsSplit()) {
+          TabStripModel* tab_strip_model =
+              attached_context_->GetTabStripModel();
+          active_contents = tab_strip_model->GetWebContentsAt(
+              split_tabs::GetIndexOfLastActiveTab(tab_strip_model,
+                                                  tab->GetSplit().value()));
+        }
+
+        if (!active_contents->FocusLocationBarByDefault()) {
+          active_contents->Focus();
+        }
       }
     }
     return;
   }
+
   views::View* old_focused_view = old_focused_view_tracker_->view();
   if (!old_focused_view || !old_focused_view->GetFocusManager()) {
     return;
   }
+
   old_focused_view->GetFocusManager()->SetFocusedView(old_focused_view);
 }
 
@@ -890,12 +922,21 @@ TabDragController::Liveness TabDragController::ContinueDragging(
   DCHECK(attached_context_);
 
   TabDragContext* target_context = source_context_;
-  if (detach_behavior_ == DETACHABLE) {
-    auto [alive, context] = GetTargetTabStripForPoint(point_in_screen);
-    if (alive == Liveness::DELETED) {
-      return Liveness::DELETED;
+  if (detach_behavior_ == DetachBehavior::kDetachable) {
+    auto [alive, context, drop_target] = GetDragTargetForPoint(point_in_screen);
+    if (alive == Liveness::kDeleted) {
+      return Liveness::kDeleted;
     }
     target_context = context;
+    UpdateDragTarget(drop_target, point_in_screen);
+    if (current_drag_target_) {
+      TabDragContext* delegate_context =
+          current_drag_target_->OnTabDragUpdated(*this, point_in_screen);
+      if (!delegate_context && current_state_ == DragState::kDraggingWindow) {
+        delegate_context = attached_context_;
+      }
+      target_context = delegate_context;
+    }
   }
 
   if (target_context != attached_context_) {
@@ -912,10 +953,11 @@ TabDragController::Liveness TabDragController::ContinueDragging(
                        base::Unretained(this), point_in_screen));
   }
 
-  if (current_state_ == DragState::kDraggingTabs) {
-    MoveAttached(point_in_screen, false);
+  if (current_state_ == DragState::kDraggingTabs &&
+      attached_context_->GetPositioningDelegate()) {
+    dragging_tabs_session_->MoveAttached(point_in_screen);
   }
-  return Liveness::ALIVE;
+  return Liveness::kAlive;
 }
 
 TabDragController::Liveness TabDragController::DragBrowserToNewTabStrip(
@@ -923,6 +965,8 @@ TabDragController::Liveness TabDragController::DragBrowserToNewTabStrip(
     const gfx::Point& point_in_screen) {
   TRACE_EVENT1("views", "TabDragController::DragBrowserToNewTabStrip",
                "point_in_screen", point_in_screen.ToString());
+
+  dragging_tabs_session_ = nullptr;
 
   if (!target_context) {
     return DetachIntoNewBrowserAndRunMoveLoop(point_in_screen);
@@ -951,7 +995,7 @@ TabDragController::Liveness TabDragController::DragBrowserToNewTabStrip(
     if (can_release_capture_) {
       browser_widget->ReleaseCapture();
     } else {
-      CHECK_EQ(SetCapture(target_context), Liveness::ALIVE);
+      CHECK_EQ(SetCapture(target_context), Liveness::kAlive);
     }
 
 #if !BUILDFLAG(IS_LINUX)
@@ -976,9 +1020,10 @@ TabDragController::Liveness TabDragController::DragBrowserToNewTabStrip(
       tab_strip_to_attach_to_after_exit_ = target_context;
       current_state_ = DragState::kWaitingToDragTabs;
     } else {
-      // We already transferred ownership of |this| above, before we released
+      // We already transferred ownership of `this` above, before we released
       // capture.
-      DetachAndAttachToNewContext(DONT_RELEASE_CAPTURE, target_context);
+      DetachAndAttachToNewContext(ReleaseCapture::kDontReleaseCapture,
+                                  target_context);
 
       // Enter kWaitingToExitRunLoop until we actually have exited the nested
       // run loop. Otherwise, we might attempt to start another nested run loop,
@@ -986,11 +1031,11 @@ TabDragController::Liveness TabDragController::DragBrowserToNewTabStrip(
       current_state_ = DragState::kWaitingToExitRunLoop;
 
       // Move the tabs into position.
-      MoveAttached(point_in_screen, true);
+      StartDraggingTabsSession(false, point_in_screen);
       attached_context_->GetWidget()->Activate();
     }
 
-    return Liveness::ALIVE;
+    return Liveness::kAlive;
   }
 
   if (current_state_ == DragState::kDraggingUsingSystemDnD) {
@@ -1006,30 +1051,24 @@ TabDragController::Liveness TabDragController::DragBrowserToNewTabStrip(
   // tabstrip to trigger dragging a window;
   // - or the platform does not support RunMoveLoop() and this is the normal
   // behaviour.
-  DetachAndAttachToNewContext(DONT_RELEASE_CAPTURE, target_context);
-  MoveAttached(point_in_screen, true);
+  DetachAndAttachToNewContext(ReleaseCapture::kDontReleaseCapture,
+                              target_context);
+
+  StartDraggingTabsSession(false, point_in_screen);
   attached_context_->GetWidget()->Activate();
-  return Liveness::ALIVE;
+  return Liveness::kAlive;
 }
 
 bool TabDragController::ShouldDragWindowUsingSystemDnD() {
-  return IsWindowDragUsingSystemDragDropAllowed() &&
-         !GetAttachedBrowserWidget()->IsMoveLoopSupported();
+  return !GetAttachedBrowserWidget()->IsMoveLoopSupported();
 }
 
 void TabDragController::RequestTabThumbnail() {
-  VLOG(1) << __func__;
-  WebContents* contents;
-  if (group_drag_data_.has_value()) {
-    contents = source_context_->GetTabStripModel()->GetActiveWebContents();
-    // If the group header was dragged while a tab not belonging to the
-    // group was active, we request a thumbnail of the group's first tab.
-    if (!IsDraggingTab(contents)) {
-      contents = drag_data_[first_tab_index()].contents;
-    }
-  } else {
-    contents = source_view_drag_data()->contents.get();
-  }
+  WebContents* contents =
+      source_context_->GetTabStripModel()->GetActiveWebContents();
+  CHECK(contents);
+  CHECK(IsDraggingTab(contents));
+
   content::RenderWidgetHostView* rwhv = contents->GetRenderWidgetHostView();
   if (rwhv) {
     float scale = rwhv->GetDeviceScaleFactor();
@@ -1037,14 +1076,16 @@ void TabDragController::RequestTabThumbnail() {
     // empty target size means no scaling (as we don't know the surface
     // size, it's easier to scale the bitmap to the correct size later).
     rwhv->CopyFromSurface(
-        gfx::Rect(), gfx::Size(),
+        gfx::Rect(), gfx::Size(), base::TimeDelta(),
         base::BindOnce(&TabDragController::OnTabThumbnailAvailable,
                        weak_factory_.GetWeakPtr(), scale));
   }
 }
 
-void TabDragController::OnTabThumbnailAvailable(float window_scale,
-                                                const SkBitmap& thumbnail) {
+void TabDragController::OnTabThumbnailAvailable(
+    float window_scale,
+    const content::CopyFromSurfaceResult& result) {
+  const SkBitmap& thumbnail = result.has_value() ? result->bitmap : SkBitmap();
   VLOG(1) << __func__ << " " << thumbnail.width() << "x" << thumbnail.height();
   constexpr size_t kTargetHeightDip = 200;
   constexpr int kRoundedCornerRadius = 4;
@@ -1072,7 +1113,7 @@ void TabDragController::OnTabThumbnailAvailable(float window_scale,
 TabDragController::Liveness TabDragController::StartSystemDnDSessionIfNecessary(
     TabDragContext* context,
     gfx::Point point_in_screen) {
-  CHECK(IsWindowDragUsingSystemDragDropAllowed());
+  CHECK(ShouldDragWindowUsingSystemDnD());
   CHECK(ui::ResourceBundle::HasSharedInstance());
   current_state_ = DragState::kDraggingUsingSystemDnD;
 
@@ -1080,13 +1121,14 @@ TabDragController::Liveness TabDragController::StartSystemDnDSessionIfNecessary(
     // Show the drag image again.
     UpdateSystemDnDDragImage(attached_context_, drag_image_);
 
-    return Liveness::ALIVE;
+    return Liveness::kAlive;
   }
 
   system_drag_and_drop_session_running_ = true;
 
   if (attached_context_ == source_context_ &&
-      num_dragging_tabs() == source_context_->GetTabStripModel()->count()) {
+      drag_data_.num_dragging_tabs() ==
+          source_context_->GetTabStripModel()->count()) {
     // When dragging all of a window's tabs, we just hide that window instead of
     // creating a new hidden one. On some platforms (e.g. Wayland) the drag and
     // drop session must be started before hiding the window, so defer until the
@@ -1112,7 +1154,7 @@ TabDragController::Liveness TabDragController::StartSystemDnDSessionIfNecessary(
         drag_image_, {drag_image_.width() / 2, drag_image_.height() / 2});
   }
 
-  // Pull into a local to avoid use-after-free if RunShellDrag deletes |this|.
+  // Pull into a local to avoid use-after-free if RunShellDrag deletes `this`.
   base::OnceClosure drag_loop_done_callback =
       std::move(drag_loop_done_callback_);
 
@@ -1145,14 +1187,14 @@ TabDragController::Liveness TabDragController::StartSystemDnDSessionIfNecessary(
   // to end the drag session ourselves.
   if (ref && current_state_ == DragState::kDraggingUsingSystemDnD) {
     VLOG(1) << __func__ << " Ending drag";
-    EndDrag(END_DRAG_COMPLETE);
+    EndDrag(EndDragReason::kComplete);
   }
 
   if (drag_loop_done_callback) {
     std::move(drag_loop_done_callback).Run();
   }
 
-  return ref ? Liveness::ALIVE : Liveness::DELETED;
+  return ref ? Liveness::kAlive : Liveness::kDeleted;
 }
 
 void TabDragController::HideAttachedContext() {
@@ -1169,156 +1211,8 @@ void TabDragController::HideAttachedContext() {
 #endif  // defined(USE_AURA)
 }
 
-gfx::Rect TabDragController::GetEnclosingRectForDraggedTabs() {
-  CHECK_GT(drag_data_.size(), 0UL);
-
-  const TabSlotView* const last_tab = drag_data_.back().attached_view;
-  const TabSlotView* const first_tab = drag_data_.front().attached_view;
-
-  DCHECK(attached_context_);
-  DCHECK(first_tab->parent() == attached_context_);
-
-  const gfx::Point right_point_of_last_tab = last_tab->bounds().bottom_right();
-  const gfx::Point left_point_of_first_tab = first_tab->bounds().origin();
-
-  return gfx::Rect(left_point_of_first_tab.x(), 0,
-                   right_point_of_last_tab.x() - left_point_of_first_tab.x(),
-                   0);
-}
-
-gfx::Point TabDragController::GetLastPointInScreen() {
-  return last_point_in_screen_;
-}
-
-bool TabDragController::IsDraggingTabState() {
-  return current_state_ == DragState::kDraggingTabs;
-}
-
-views::View* TabDragController::GetAttachedContext() {
-  return attached_context_;
-}
-
-views::ScrollView* TabDragController::GetScrollView() {
-  return attached_context_->GetScrollView();
-}
-
-void TabDragController::MoveAttached(const gfx::Point& point_in_screen,
-                                     bool just_attached) {
-  DCHECK(attached_context_);
-  DCHECK(current_state_ == DragState::kDraggingTabs ||
-         current_state_ == DragState::kWaitingToExitRunLoop)
-      << "MoveAttached called with invalid DragState "
-      << static_cast<std::underlying_type<DragState>::type>(current_state_);
-
-  gfx::Point dragged_view_point = GetAttachedDragPoint(point_in_screen);
-
-  const int threshold = attached_context_->GetHorizontalDragThreshold();
-
-  std::vector<raw_ptr<TabSlotView, VectorExperimental>> views(
-      drag_data_.size());
-  for (size_t i = 0; i < drag_data_.size(); ++i) {
-    views[i] = drag_data_[i].attached_view.get();
-  }
-
-  bool did_layout = false;
-
-  gfx::Point point_in_attached_context =
-      gfx::Point(point_in_screen.x(), point_in_screen.y());
-  views::View::ConvertPointFromScreen(attached_context_,
-                                      &point_in_attached_context);
-
-  // Update the model, moving the WebContents from one index to another. Do this
-  // only if we have moved a minimum distance since the last reorder (to prevent
-  // jitter), or if this the first move and the tabs are not consecutive, or if
-  // we have just attached to a new tabstrip and need to move to the correct
-  // initial position.
-  if (just_attached ||
-      (abs(point_in_attached_context.x() - last_move_attached_context_loc_) >
-       threshold) ||
-      (initial_move_ && !AreTabsConsecutive())) {
-    TabStripModel* attached_model = attached_context_->GetTabStripModel();
-    int to_index = attached_context_->GetInsertionIndexForDraggedBounds(
-        GetDraggedViewTabStripBounds(dragged_view_point),
-        GetViewsMatchingDraggedContents(attached_context_), num_dragging_tabs(),
-        group_drag_data_.has_value()
-            ? std::make_optional<tab_groups::TabGroupId>(
-                  group_drag_data_.value().group)
-            : std::nullopt);
-
-    WebContents* last_contents = drag_data_.back().contents;
-    int index_of_last_item =
-        attached_model->GetIndexOfWebContents(last_contents);
-    if (initial_move_) {
-      // TabDragContext determines if the tabs needs to be animated
-      // based on model position. This means we need to invoke
-      // LayoutDraggedTabsAt before changing the model.
-      attached_context_->LayoutDraggedViewsAt(
-          views, source_view_drag_data()->attached_view, dragged_view_point,
-          initial_move_);
-      did_layout = true;
-    }
-
-    // Only record the metric when the tab is moved to a different index.
-    if (!just_attached && index_of_last_item != to_index) {
-      attached_context_->GetWidget()
-          ->GetCompositor()
-          ->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
-              [](base::TimeTicks now,
-                 const viz::FrameTimingDetails& frame_timing_details) {
-                base::TimeTicks presentation_timestamp =
-                    frame_timing_details.presentation_feedback.timestamp;
-                UmaHistogramTimes(kDragAmongTabsPresentationTimeHistogram,
-                                  presentation_timestamp - now);
-              },
-              base::TimeTicks::Now()));
-    }
-
-    if (group_drag_data_.has_value()) {
-      attached_model->MoveGroupTo(group_drag_data_.value().group, to_index);
-    } else {
-      attached_model->MoveSelectedTabsTo(
-          to_index, CalculateGroupForDraggedTabs(to_index));
-    }
-
-    // Move may do nothing in certain situations (such as when dragging pinned
-    // tabs). Make sure the tabstrip actually changed before updating
-    // `last_move_attached_context_loc_`.
-    if (index_of_last_item !=
-        attached_model->GetIndexOfWebContents(last_contents)) {
-      last_move_attached_context_loc_ = point_in_attached_context.x();
-    }
-  }
-
-  // Let stop be handled by the callback of `tab_strip_scroll_session_`
-  if (tab_strip_scroll_session_) {
-    tab_strip_scroll_session_->MaybeStart();
-  }
-
-  if (!did_layout) {
-    attached_context_->LayoutDraggedViewsAt(
-        views, source_view_drag_data()->attached_view, dragged_view_point,
-        initial_move_);
-  }
-
-  initial_move_ = false;
-
-  // Snap the non-dragged tabs to their ideal bounds now, otherwise those tabs
-  // will animate to those bounds after attach, which looks flickery/bad. See
-  // https://crbug.com/1360330.
-  if (just_attached) {
-    attached_context_->ForceLayout();
-  }
-}
-
-void TabDragController::DetachAndAttachToNewContext(
-    ReleaseCapture release_capture,
-    TabDragContext* target_context) {
-  std::unique_ptr<TabDragController> me = Detach(release_capture);
-  AttachToNewContext(target_context, std::move(me));
-}
-
-std::tuple<TabDragController::Liveness, TabDragContext*>
-TabDragController::GetTargetTabStripForPoint(gfx::Point point_in_screen) {
+std::tuple<TabDragController::Liveness, TabDragContext*, TabDragTarget*>
+TabDragController::GetDragTargetForPoint(gfx::Point point_in_screen) {
   TRACE_EVENT1("views", "TabDragController::GetTargetTabStripForPoint",
                "point_in_screen", point_in_screen.ToString());
 
@@ -1326,36 +1220,48 @@ TabDragController::GetTargetTabStripForPoint(gfx::Point point_in_screen) {
   const Liveness state = GetLocalProcessWindow(
       point_in_screen, current_state_ == DragState::kDraggingWindow,
       &local_window);
-  if (state == Liveness::DELETED) {
-    return std::tuple(Liveness::DELETED, nullptr);
+  if (state == Liveness::kDeleted) {
+    return std::tuple(Liveness::kDeleted, nullptr, nullptr);
   }
 
   if (local_window && CanAttachTo(local_window)) {
+    BrowserView* browser_view =
+        BrowserView::GetBrowserViewForNativeWindow(local_window);
     TabDragContext* destination_tab_strip =
-        BrowserView::GetBrowserViewForNativeWindow(local_window)
-            ->tabstrip()
-            ->GetDragContext();
-    if (destination_tab_strip &&
-        DoesTabStripContain(destination_tab_strip, point_in_screen)) {
-      return std::tuple(Liveness::ALIVE, destination_tab_strip);
+        browser_view->tab_strip_view()->GetDragContext();
+    if (destination_tab_strip) {
+      if (DoesTabStripContain(destination_tab_strip, point_in_screen)) {
+        return std::tuple(Liveness::kAlive, destination_tab_strip, nullptr);
+      } else if (TabDragTarget* candidate =
+                     GetTabDragPointResolver()->GetDragTarget(
+                         *browser_view, point_in_screen)) {
+        // The delegate will provide the context to attach to.
+        return std::tuple(Liveness::kAlive, nullptr, candidate);
+      }
     }
   }
 
-  return std::tuple(Liveness::ALIVE,
+  return std::tuple(Liveness::kAlive,
                     current_state_ == DragState::kDraggingWindow
                         ? attached_context_.get()
-                        : nullptr);
+                        : nullptr,
+                    nullptr);
 }
 
 bool TabDragController::DoesTabStripContain(
     TabDragContext* context,
     const gfx::Point& point_in_screen) const {
+  TabDragPositioningDelegate* positioning_delegate =
+      context->GetPositioningDelegate();
+  if (!positioning_delegate) {
+    return false;
+  }
   // Make sure the specified screen point is actually within the bounds of the
   // specified context...
   gfx::Rect tabstrip_bounds = GetTabstripScreenBounds(context);
   const int x_in_strip = point_in_screen.x() - tabstrip_bounds.x();
-  return (x_in_strip >= context->TabDragAreaBeginX()) &&
-         (x_in_strip < context->TabDragAreaEndX()) &&
+  return (x_in_strip >= positioning_delegate->TabDragAreaBeginX()) &&
+         (x_in_strip < positioning_delegate->TabDragAreaEndX()) &&
          DoesRectContainVerticalPointExpanded(
              tabstrip_bounds, kVerticalDetachMagnetism, point_in_screen.y());
 }
@@ -1364,22 +1270,27 @@ void TabDragController::StartDrag() {
   // `source_context_` already owns `this` (it created us, even), so no need
   // to hand off ownership.
   CHECK_EQ(source_context_->GetDragController(), this);
+  CHECK(!current_drag_target_);
   attached_context_ = source_context_;
 
+  AttachImpl();
+
+  drag_start_time_ = base::TimeTicks::Now();
+  drag_data_.drag_start_time = *drag_start_time_;
+
   // Request a thumbnail to use as drag image if we'll use fallback tab
-  // dragging. Do this before calling AttachImpl() to minimize the delay between
-  // detaching the tabs and showing the drag icon, as capturing the tab
-  // thumbnail is asynchronous.
+  // dragging.
   if (ShouldDragWindowUsingSystemDnD()) {
     RequestTabThumbnail();
   }
-
-  AttachImpl();
 }
 
 void TabDragController::AttachToNewContext(
     TabDragContext* attached_context,
-    std::unique_ptr<TabDragController> controller) {
+    std::unique_ptr<TabDragController> controller,
+    std::vector<std::variant<std::unique_ptr<DetachedTab>,
+                             std::unique_ptr<DetachedTabCollection>>>
+        owned_tabs_and_collections) {
   // We should already have detached by the time we get here.
   CHECK(!attached_context_);
   attached_context_ = attached_context;
@@ -1392,54 +1303,76 @@ void TabDragController::AttachToNewContext(
   // the new model.
   CHECK(GetViewsMatchingDraggedContents(attached_context_).empty());
 
-  selection_model_before_attach_ =
-      attached_context_->GetTabStripModel()->selection_model();
-
-  // Register a new group if necessary, so that the insertion index in the
-  // tab strip can be calculated based on the group membership of tabs.
-  if (group_drag_data_.has_value()) {
-    const tab_groups::TabGroupVisualData og_visual_data =
-        source_view_drag_data()->tab_group_data.value().group_visual_data;
-    // Create the new group already un-collapsed, regardless of whether the
-    // original group started out collapsed or not.
-    const tab_groups::TabGroupVisualData new_visual_data =
-        tab_groups::TabGroupVisualData(og_visual_data.title(),
-                                       og_visual_data.color(),
-                                       /*is_collapsed=*/false);
-
-    attached_context_->GetTabStripModel()->AddTabGroup(
-        group_drag_data_.value().group, new_visual_data);
-  }
+  selection_model_before_attach_ = attached_context_->GetTabStripModel()
+                                       ->selection_model()
+                                       .GetListSelectionModel();
 
   // Insert at any valid index in the tabstrip. We'll fix up the insertion
   // index in MoveAttached() later, if we're transitioning to kDraggingTabs;
   // if we're transitioning to kDraggingWindow this is the correct index, 0.
-  const int index = attached_context_->GetPinnedTabCount();
+  size_t index =
+      attached_context_->GetTabStripModel()->IndexOfFirstNonPinnedTab();
 
   base::AutoReset<bool> setter(&is_mutating_, true);
-  for (size_t i = first_tab_index(); i < drag_data_.size(); ++i) {
-    int add_types = AddTabTypes::ADD_NONE;
-    if (drag_data_[i].pinned) {
-      add_types |= AddTabTypes::ADD_PINNED;
-    }
 
-    // We should have owned_tab here, this CHECK is used to gather data for
-    // https://crbug.com/677806.
-    CHECK(drag_data_[i].owned_tab);
+  const auto update_sad_tab = base::BindRepeating(
+      [](TabStripModel* model, size_t sad_index) {
+        // If a sad tab is showing, the SadTabView needs to be updated.
+        SadTabHelper* const sad_tab_helper =
+            SadTabHelper::FromWebContents(model->GetWebContentsAt(sad_index));
+        if (sad_tab_helper) {
+          sad_tab_helper->ReinstallInWebView();
+        }
+      },
+      attached_context_->GetTabStripModel());
 
-    attached_context_->GetTabStripModel()->InsertDetachedTabAt(
-        index + i - first_tab_index(), std::move(drag_data_[i].owned_tab),
-        add_types,
-        group_drag_data_.has_value()
-            ? std::make_optional<tab_groups::TabGroupId>(
-                  group_drag_data_.value().group)
-            : std::nullopt);
+  for (auto& tab_or_collection : owned_tabs_and_collections) {
+    if (auto* tab =
+            std::get_if<std::unique_ptr<DetachedTab>>(&tab_or_collection)) {
+      const WebContents* web_contents = tab->get()->tab->GetContents();
+      // If it's a tab - we add it to the tabstrip.
+      int add_types = AddTabTypes::ADD_NONE;
+      TabDragData& tab_data = *std::find_if(
+          drag_data_.tab_drag_data_.begin(), drag_data_.tab_drag_data_.end(),
+          [web_contents](TabDragData& tab_data) {
+            return web_contents == tab_data.contents;
+          });
+      if (tab_data.pinned) {
+        add_types |= AddTabTypes::ADD_PINNED;
+      }
 
-    // If a sad tab is showing, the SadTabView needs to be updated.
-    SadTabHelper* const sad_tab_helper =
-        SadTabHelper::FromWebContents(drag_data_[i].contents);
-    if (sad_tab_helper) {
-      sad_tab_helper->ReinstallInWebView();
+      const size_t inserted_index =
+          attached_context_->GetTabStripModel()->InsertDetachedTabAt(
+              index, std::move(tab->get()->tab), add_types);
+      CHECK_EQ(inserted_index, index);
+      update_sad_tab.Run(index);
+      index++;
+    } else {
+      gfx::Range collection_indices;
+      auto* detached_tab_collection =
+          std::get_if<std::unique_ptr<DetachedTabCollection>>(
+              &tab_or_collection);
+
+      const bool pinned = detached_tab_collection->get()->pinned_;
+
+      if (std::holds_alternative<std::unique_ptr<tabs::TabGroupTabCollection>>(
+              detached_tab_collection->get()->collection_)) {
+        collection_indices =
+            attached_context_->GetTabStripModel()->InsertDetachedTabGroupAt(
+                std::move(*detached_tab_collection), index);
+      } else {
+        collection_indices =
+            attached_context_->GetTabStripModel()->InsertDetachedSplitTabAt(
+                std::move(*detached_tab_collection), index, pinned);
+      }
+
+      CHECK_EQ(collection_indices.start(), index);
+      index += collection_indices.length();
+
+      for (size_t sad_index = collection_indices.start();
+           sad_index < collection_indices.end(); sad_index++) {
+        update_sad_tab.Run(sad_index);
+      }
     }
   }
 
@@ -1447,49 +1380,39 @@ void TabDragController::AttachToNewContext(
   // re-attached.
   MaybeResumeTrackingSavedTabGroup();
 
-  AttachImpl();
-
   attached_context_->OwnDragController(std::move(controller));
+
+  AttachImpl();
 }
 
 void TabDragController::AttachImpl() {
-  const std::vector<raw_ptr<TabSlotView, VectorExperimental>> views =
+  const std::vector<TabSlotView*> views =
       GetViewsMatchingDraggedContents(attached_context_);
 
-  DCHECK_EQ(views.size(), drag_data_.size());
-  for (size_t i = 0; i < drag_data_.size(); ++i) {
-    drag_data_[i].attached_view = views[i].get();
-    attached_views_.push_back(views[i]);
+  DCHECK_EQ(views.size(), drag_data_.tab_drag_data_.size());
+  for (size_t i = 0; i < drag_data_.tab_drag_data_.size(); ++i) {
+    drag_data_.tab_drag_data_[i].attached_view = views[i];
   }
 
   ResetSelection(attached_context_->GetTabStripModel());
 
   // This should be called after ResetSelection() in order to generate
   // bounds correctly. http://crbug.com/836004
-  attached_context_->StartedDragging(views);
-
-  // The size of the dragged tab may have changed. Adjust the x offset so that
-  // ratio of mouse_offset_ to original width is maintained.
-  std::vector<raw_ptr<TabSlotView, VectorExperimental>> tabs_to_source(views);
-  tabs_to_source.erase(tabs_to_source.begin() + source_view_index_ + 1,
-                       tabs_to_source.end());
-  const int new_x = TabStrip::GetSizeNeededForViews(tabs_to_source) -
-                    views[source_view_index_]->width() +
-                    base::ClampRound(offset_to_width_ratio_ *
-                                     views[source_view_index_]->width());
-  mouse_offset_.set_x(new_x);
+  OnContextStartedDragging(views);
 
   // Make sure the window has capture. This is important so that if activation
   // changes the drag isn't prematurely canceled.
-  CHECK_EQ(SetCapture(attached_context_), Liveness::ALIVE);
+  CHECK_EQ(SetCapture(attached_context_), Liveness::kAlive);
 
   attached_context_tabs_closed_tracker_ =
       std::make_unique<DraggedTabsClosedTracker>(
           attached_context_->GetTabStripModel(), this);
 }
 
-std::unique_ptr<TabDragController> TabDragController::Detach(
-    ReleaseCapture release_capture) {
+std::tuple<std::unique_ptr<TabDragController>,
+           std::vector<std::variant<std::unique_ptr<DetachedTab>,
+                                    std::unique_ptr<DetachedTabCollection>>>>
+TabDragController::Detach(ReleaseCapture release_capture) {
   TRACE_EVENT1("views", "TabDragController::Detach", "release_capture",
                release_capture);
 
@@ -1505,7 +1428,7 @@ std::unique_ptr<TabDragController> TabDragController::Detach(
       attached_context_->ReleaseDragController();
   DCHECK_EQ(me.get(), this);
 
-  if (release_capture == RELEASE_CAPTURE) {
+  if (release_capture == ReleaseCapture::kReleaseCapture) {
     attached_context_->GetWidget()->ReleaseCapture();
   }
 
@@ -1515,20 +1438,32 @@ std::unique_ptr<TabDragController> TabDragController::Detach(
   // Attach. Otherwise, the group will get emptied out as we close all the tabs.
   MaybePauseTrackingSavedTabGroup();
 
-  for (size_t i = first_tab_index(); i < drag_data_.size(); ++i) {
-    int index = attached_model->GetIndexOfWebContents(drag_data_[i].contents);
-    DCHECK_NE(TabStripModel::kNoTab, index);
-    // Move the tab out of `attached_model`. Marking the view as detached tells
-    // the TabStrip to not animate its closure, as it's actually being moved.
-    drag_data_[i].attached_view->set_detached();
-    drag_data_[i].owned_tab = attached_model->DetachTabAtForInsertion(index);
+  for (TabDragData& tab_drag_datum : drag_data_.tab_drag_data_) {
+    // Marking the view as detached tells the TabStrip to not animate its
+    // closure, as it's actually being moved.
+    // TODO(tbergquist): Is this the right path for this bit to take? Would it
+    // make more sense for the model notification to have this information, and
+    // for the tabstrip to use that instead?
+    tab_drag_datum.attached_view->set_detached();
+    // Detaching may end up deleting the view, drop references to it.
+    tab_drag_datum.attached_view = nullptr;
+  }
 
-    // Detaching may end up deleting the tab, drop references to it.
-    drag_data_[i].attached_view = nullptr;
+  std::vector<int> dragged_indices;
+
+  // TODO(crbug.com/435178910) Remove this usage of ListSelectionModel.
+  for (int dragged_index : attached_model->selection_model()
+                               .GetListSelectionModel()
+                               .selected_indices()) {
+    dragged_indices.push_back(dragged_index);
   }
-  if (group_drag_data_.has_value()) {
-    source_view_drag_data()->attached_view = nullptr;
-  }
+  const std::vector<tab_groups::TabGroupId> groups_to_move =
+      attached_model->GetGroupsDestroyedFromRemovingIndices(dragged_indices);
+
+  std::vector<std::variant<std::unique_ptr<DetachedTab>,
+                           std::unique_ptr<DetachedTabCollection>>>
+      owned_tabs_and_collections =
+          attached_model->DetachTabsAndCollectionsForInsertion(dragged_indices);
 
   // If we've removed the last Tab from the TabDragContext, hide the
   // frame now.
@@ -1538,24 +1473,31 @@ std::unique_ptr<TabDragController> TabDragController::Detach(
         selection_model_before_attach_.active().value() <
             static_cast<size_t>(attached_model->count())) {
       // Restore the selection.
-      attached_model->SetSelectionFromModel(selection_model_before_attach_);
+      UpdateSelectionModel(attached_model, selection_model_before_attach_);
     } else if (attached_context_ == source_context_ &&
                !initial_selection_model_.empty()) {
       RestoreInitialSelection();
     }
   }
 
-  attached_context_->DraggedTabsDetached();
+  OnContextDraggedTabsDetached();
   attached_context_ = nullptr;
-  attached_views_.clear();
 
-  return me;
+  return std::make_tuple(std::move(me), std::move(owned_tabs_and_collections));
+}
+
+void TabDragController::DetachAndAttachToNewContext(
+    ReleaseCapture release_capture,
+    TabDragContext* target_context) {
+  auto [me, owned_tabs] = Detach(release_capture);
+  AttachToNewContext(target_context, std::move(me), std::move(owned_tabs));
 }
 
 TabDragController::Liveness
 TabDragController::DetachIntoNewBrowserAndRunMoveLoop(
     gfx::Point point_in_screen) {
-  if (attached_context_->GetTabStripModel()->count() == num_dragging_tabs()) {
+  if (attached_context_->GetTabStripModel()->count() ==
+      drag_data_.num_dragging_tabs()) {
     // All the tabs in a browser are being dragged but all the tabs weren't
     // initially being dragged. For this to happen the user would have to
     // start dragging a set of tabs, the other tabs close, then detach.
@@ -1582,12 +1524,18 @@ TabDragController::DetachIntoNewBrowserAndRunMoveLoop(
     return RunMoveLoop(point_in_screen, drag_offset);
   }
 
-  const int previous_tab_area_width = attached_context_->GetTabDragAreaWidth();
   const gfx::Size new_size = CalculateDraggedWindowSize(attached_context_);
-  const int first_tab_leading_x =
-      GetTabOffsetForDetachedWindow(point_in_screen);
-  const std::vector<gfx::Rect> drag_bounds =
-      attached_context_->CalculateBoundsForDraggedViews(attached_views_);
+
+  int previous_tab_area_width;
+  int first_tab_leading_x;
+  std::vector<gfx::Rect> drag_bounds;
+  if (TabDragPositioningDelegate* positioning_delegate =
+          attached_context_->GetPositioningDelegate()) {
+    previous_tab_area_width = positioning_delegate->GetTabDragAreaWidth();
+    first_tab_leading_x = GetTabOffsetForDetachedWindow(point_in_screen);
+    drag_bounds = positioning_delegate->CalculateBoundsForDraggedViews(
+        drag_data_.attached_views());
+  }
 
   Browser* browser = CreateBrowserForDrag(attached_context_, new_size);
 
@@ -1618,18 +1566,24 @@ TabDragController::DetachIntoNewBrowserAndRunMoveLoop(
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
-  // On ChromeOS, Detach should release capture; |can_release_capture_| is
+  dragged_widget->GetNativeWindow()->SetProperty(
+      ash::kTabDraggingSourceWindowKey,
+      attached_context_->GetWidget()->GetNativeWindow());
+
+  // On ChromeOS, Detach should release capture; `can_release_capture_` is
   // false on ChromeOS because it can cancel touches, but for this cases
   // the touches are already transferred, so releasing is fine. Without
   // releasing, the capture remains and further touch events can be sent to a
   // wrong target.
-  const ReleaseCapture release_capture = RELEASE_CAPTURE;
+  const ReleaseCapture release_capture = ReleaseCapture::kReleaseCapture;
 #else
   const ReleaseCapture release_capture =
-      can_release_capture_ ? RELEASE_CAPTURE : DONT_RELEASE_CAPTURE;
+      can_release_capture_ ? ReleaseCapture::kReleaseCapture
+                           : ReleaseCapture::kDontReleaseCapture;
 #endif
-  DetachAndAttachToNewContext(
-      release_capture, dragged_browser_view->tabstrip()->GetDragContext());
+  TabDragContext* new_context =
+      attached_context_->GetContextForNewBrowser(dragged_browser_view);
+  DetachAndAttachToNewContext(release_capture, new_context);
 
   if (ShouldDragWindowUsingSystemDnD()) {
     // Keep the new window hidden and start a system DnD session.
@@ -1639,25 +1593,38 @@ TabDragController::DetachIntoNewBrowserAndRunMoveLoop(
     return StartSystemDnDSessionIfNecessary(source_context_, point_in_screen);
   }
 
-  AdjustTabBoundsForDrag(previous_tab_area_width, first_tab_leading_x,
-                         drag_bounds);
+  if (attached_context_->GetPositioningDelegate()) {
+    AdjustTabBoundsForDrag(previous_tab_area_width, first_tab_leading_x,
+                           drag_bounds);
+  }
 
+  const gfx::Vector2d drag_offset = CalculateWindowDragOffset();
+#if (!BUILDFLAG(IS_MAC))
   // Set the window origin before making it visible, to avoid flicker on
   // Windows. See https://crbug.com/394529650
-  const gfx::Vector2d drag_offset = CalculateWindowDragOffset();
   dragged_widget->SetBounds(
       gfx::Rect(point_in_screen - drag_offset, dragged_widget->GetSize()));
+#else
+  const gfx::Size widget_size = dragged_widget->GetSize();
+#endif
 
   dragged_widget->SetVisibilityChangedAnimationsEnabled(false);
   browser->window()->Show();
   dragged_widget->SetVisibilityChangedAnimationsEnabled(true);
+
+#if BUILDFLAG(IS_MAC)
+  // Set the window origin after making it visible, to avoid child windows (such
+  // as the find bar) being misplaced on Mac. See https://crbug.com/403129048
+  dragged_widget->SetBoundsConstrained(
+      gfx::Rect(point_in_screen - drag_offset, widget_size));
+#endif
 
   // Activate may trigger a focus loss, destroying us.
   {
     base::WeakPtr<TabDragController> ref(weak_factory_.GetWeakPtr());
     browser->window()->Activate();
     if (!ref) {
-      return Liveness::DELETED;
+      return Liveness::kDeleted;
     }
   }
   return RunMoveLoop(point_in_screen, drag_offset);
@@ -1698,7 +1665,7 @@ TabDragController::Liveness TabDragController::RunMoveLoop(
           ? views::Widget::MoveLoopEscapeBehavior::kHide
           : views::Widget::MoveLoopEscapeBehavior::kDontHide;
 
-  // Pull into a local to avoid use-after-free if RunMoveLoop deletes |this|.
+  // Pull into a local to avoid use-after-free if RunMoveLoop deletes `this`.
   base::OnceClosure drag_loop_done_callback =
       std::move(drag_loop_done_callback_);
 
@@ -1711,14 +1678,14 @@ TabDragController::Liveness TabDragController::RunMoveLoop(
   in_move_loop_ = true;
   views::Widget::MoveLoopResult result = move_loop_widget_->RunMoveLoop(
       drag_offset, move_loop_source, escape_behavior);
-  // Note: |this| can be deleted here!
+  // Note: `this` can be deleted here!
 
   if (drag_loop_done_callback) {
     std::move(drag_loop_done_callback).Run();
   }
 
   if (!ref) {
-    return Liveness::DELETED;
+    return Liveness::kDeleted;
   }
 
   in_move_loop_ = false;
@@ -1729,83 +1696,63 @@ TabDragController::Liveness TabDragController::RunMoveLoop(
     current_state_ = DragState::kDraggingTabs;
   } else if (current_state_ == DragState::kWaitingToDragTabs) {
     DCHECK(tab_strip_to_attach_to_after_exit_);
-    DetachAndAttachToNewContext(DONT_RELEASE_CAPTURE,
+    DetachAndAttachToNewContext(ReleaseCapture::kDontReleaseCapture,
                                 tab_strip_to_attach_to_after_exit_);
     current_state_ = DragState::kDraggingTabs;
+
     // Move the tabs into position.
-    MoveAttached(GetCursorScreenPoint(), true);
+    StartDraggingTabsSession(false, GetCursorScreenPoint());
     attached_context_->GetWidget()->Activate();
     // Activate may trigger a focus loss, destroying us.
     if (!ref) {
-      return Liveness::DELETED;
+      return Liveness::kDeleted;
     }
     tab_strip_to_attach_to_after_exit_ = nullptr;
   } else if (current_state_ == DragState::kDraggingWindow) {
     EndDrag(result == views::Widget::MoveLoopResult::kCanceled
-                ? END_DRAG_CANCEL
-                : END_DRAG_COMPLETE);
-    return Liveness::DELETED;
+                ? EndDragReason::kCancel
+                : EndDragReason::kComplete);
+    return Liveness::kDeleted;
   }
 
-  return Liveness::ALIVE;
+  return Liveness::kAlive;
 }
 
-gfx::Rect TabDragController::GetDraggedViewTabStripBounds(
-    const gfx::Point& tab_strip_point) {
-  // attached_view is null when inserting into a new context.
-  if (source_view_drag_data()->attached_view) {
-    std::vector<gfx::Rect> all_bounds =
-        attached_context_->CalculateBoundsForDraggedViews(attached_views_);
-    int total_width = all_bounds.back().right() - all_bounds.front().x();
-    return gfx::Rect(tab_strip_point.x(), tab_strip_point.y(), total_width,
-                     source_view_drag_data()->attached_view->height());
-  }
-
-  return gfx::Rect(tab_strip_point.x(), tab_strip_point.y(),
-                   attached_context_->GetActiveTabWidth(),
-                   GetLayoutConstant(TAB_HEIGHT));
-}
-
-gfx::Point TabDragController::GetAttachedDragPoint(
-    const gfx::Point& point_in_screen) {
-  DCHECK(attached_context_);  // The tab must be attached.
-
-  gfx::Point tab_loc(point_in_screen);
-  views::View::ConvertPointFromScreen(attached_context_, &tab_loc);
-  const int x =
-      attached_context_->GetMirroredXInView(tab_loc.x()) - mouse_offset_.x();
-
-  // If the width needed for the `attached_views_` is greater than what is
-  // available in the tab drag area the attached drag point should simply be the
-  // beginning of the tab strip. Once attached the `attached_views_` will simply
-  // overflow as usual (see https://crbug.com/1250184).
-  const int max_x =
-      std::max(0, attached_context_->GetTabDragAreaWidth() -
-                      TabStrip::GetSizeNeededForViews(attached_views_));
-  return gfx::Point(std::clamp(x, 0, max_x), 0);
-}
-
-std::vector<raw_ptr<TabSlotView, VectorExperimental>>
-TabDragController::GetViewsMatchingDraggedContents(TabDragContext* context) {
+std::vector<TabSlotView*> TabDragController::GetViewsMatchingDraggedContents(
+    TabDragContext* context) {
   const TabStripModel* const model = context->GetTabStripModel();
-  std::vector<raw_ptr<TabSlotView, VectorExperimental>> views;
-  for (size_t i = first_tab_index(); i < drag_data_.size(); ++i) {
-    const int model_index =
-        model->GetIndexOfWebContents(drag_data_[i].contents);
-    if (model_index == TabStripModel::kNoTab) {
-      return std::vector<raw_ptr<TabSlotView, VectorExperimental>>();
+  std::vector<TabSlotView*> views;
+  for (const TabDragData& tab_drag_datum : drag_data_.tab_drag_data_) {
+    // TODO(crbug.com/477230662): Ideally, split tabs would also be directly
+    // compatible with `TabDragController`, rather than relying on the tab
+    // selection model to achieve expected behavior. As is, this is incompatible
+    // with the vertical tab strip because the split tabs are contained within
+    // a single dedicated `VerticalSplitTabView`.
+    if (tab_drag_datum.view_type == TabSlotView::ViewType::kTab) {
+      TabSlotView* tab_view =
+          context->GetTabForContents(tab_drag_datum.contents);
+      if (!tab_view) {
+        return {};
+      }
+      views.push_back(tab_view);
+    } else {
+      // Return empty vector if the group is not present in the model.
+      if (!model->group_model()->ContainsTabGroup(
+              tab_drag_datum.tab_group_data->group_id)) {
+        return {};
+      }
+
+      TabSlotView* header_view =
+          context->GetTabGroupHeader(tab_drag_datum.tab_group_data->group_id);
+      CHECK(header_view);
+      views.push_back(header_view);
     }
-    views.push_back(context->GetTabAt(model_index));
-  }
-  if (group_drag_data_.has_value()) {
-    views.insert(views.begin(),
-                 context->GetTabGroupHeader(group_drag_data_.value().group));
   }
   return views;
 }
 
 void TabDragController::EndDragImpl(EndDragType type) {
-  VLOG(1) << __func__ << " type=" << type
+  VLOG(1) << __func__ << " type=" << static_cast<int>(type)
           << " state=" << static_cast<int>(current_state_);
 
   DragState previous_state = current_state_;
@@ -1818,7 +1765,7 @@ void TabDragController::EndDragImpl(EndDragType type) {
   // dragged from out of a tab group into a tab group.
   NotifyEventIfTabAddedToGroup();
 
-  if (type != TAB_DESTROYED) {
+  if (type != EndDragType::kTabDestroyed) {
     // We only finish up the drag if we were actually dragging. If start_drag_
     // is false, the user just clicked and released and didn't move the mouse
     // enough to trigger a drag.
@@ -1832,7 +1779,7 @@ void TabDragController::EndDragImpl(EndDragType type) {
       }
 
       GetAttachedBrowserWidget()->SetCanAppearInExistingFullscreenSpaces(false);
-      if (type == CANCELED) {
+      if (type == EndDragType::kCanceled) {
         RevertDrag();
       } else {
         if (previous_state == DragState::kDraggingUsingSystemDnD) {
@@ -1857,7 +1804,7 @@ void TabDragController::EndDragImpl(EndDragType type) {
         CompleteDrag();
       }
     }
-  } else if (drag_data_.size() > 1) {
+  } else if (drag_data_.tab_drag_data_.size() > 1) {
     initial_selection_model_.Clear();
     if (previous_state != DragState::kNotStarted) {
       RevertDrag();
@@ -1865,7 +1812,11 @@ void TabDragController::EndDragImpl(EndDragType type) {
   }  // else case the only tab we were dragging was deleted. Nothing to do.
 
   // Clear out drag data so we don't attempt to do anything with it.
-  drag_data_.clear();
+  drag_data_.tab_drag_data_.clear();
+  if (current_drag_target_) {
+    current_drag_target_->OnTabDragEnded();
+    ResetDragTarget();
+  }
 
   TabDragContext* owning_context =
       attached_context_ ? attached_context_.get() : source_context_.get();
@@ -1874,34 +1825,70 @@ void TabDragController::EndDragImpl(EndDragType type) {
 
 void TabDragController::RevertDrag() {
   CHECK(attached_context_);
+  CHECK(source_context_);
+
+  dragging_tabs_session_ = nullptr;
+
   // If we're dragging a saved tab group, suspend tracking during the revert.
   // Otherwise, the group will get emptied out as we revert all the tabs.
   MaybePauseTrackingSavedTabGroup();
 
-  if (group_drag_data_.has_value()) {
-    RevertHeaderDrag(group_drag_data_.value().group);
-  } else {
-    for (size_t i = first_tab_index(); i < drag_data_.size(); ++i) {
-      if (drag_data_[i].contents) {
-        // Contents is NULL if a tab was destroyed while the drag was under way.
-        RevertDragAt(i);
-      }
+  base::AutoReset<bool> is_mutating_setter(&is_mutating_, true);
+  base::AutoReset<bool> is_removing_last_tab_setter(&is_moving_last_tab_, true);
+
+  // If we support a mixture of dragging between VT and HT, then update this
+  // metric accordingly.
+  base::UmaHistogramEnumeration(
+      absl::StrFormat("TabStrip.%s.TabDragDestination", GetTabStripMode()),
+      TabDraggingDestination::kAbandoned);
+
+  if (attached_context_ != source_context_) {
+    for (TabDragData& tab_datum : drag_data_.tab_drag_data_) {
+      tab_datum.attached_view->set_detached();
+      tab_datum.attached_view = nullptr;
     }
   }
 
+  // Revert each tab, split and group. We manually increment `i` because
+  // each group or split has multiple entries in `tab_drag_data_`.
+  for (size_t i = 0; i < drag_data_.tab_drag_data_.size();) {
+    const TabDragData tab_data = drag_data_.tab_drag_data_[i];
+    if (tab_data.view_type == TabSlotView::ViewType::kTabGroupHeader) {
+      RevertGroupAt(i);
+      // Skip all the tabs in the group too.
+      i += source_context_->GetTabStripModel()
+               ->group_model()
+               ->GetTabGroup(tab_data.tab_group_data->group_id)
+               ->tab_count() +
+           1;
+    } else {
+      CHECK(tab_data.contents);
+
+      const tabs::TabInterface* tab =
+          tabs::TabInterface::GetFromContents(tab_data.contents);
+
+      if (tab->IsSplit()) {
+        split_tabs::SplitTabId split_id = tab->GetSplit().value();
+        RevertSplitAt(i);
+        i += source_context_->GetTabStripModel()
+                 ->GetSplitData(split_id)
+                 ->ListTabs()
+                 .size();
+      } else {
+        RevertTabAt(i);
+        i++;
+      }
+    }
+  }
   MaybeResumeTrackingSavedTabGroup();
 
   if (did_restore_window_) {
     MaximizeAttachedWindow();
   }
   if (attached_context_ == source_context_) {
-    source_context_->StoppedDragging();
-    if (group_drag_data_.has_value()) {
-      source_context_->GetTabStripModel()->MoveTabGroup(
-          group_drag_data_.value().group);
-    }
+    OnContextStoppedDragging();
   } else {
-    attached_context_->DraggedTabsDetached();
+    OnContextDraggedTabsDetached();
   }
 
   // If tabs were closed during this drag, the initial selection might include
@@ -1917,29 +1904,33 @@ void TabDragController::RevertDrag() {
   if (initial_selection_model_.empty()) {
     ResetSelection(source_context_->GetTabStripModel());
   } else {
-    source_context_->GetTabStripModel()->SetSelectionFromModel(
-        initial_selection_model_);
+    UpdateSelectionModel(source_context_->GetTabStripModel(),
+                         initial_selection_model_);
   }
 
-  if (source_context_) {
-    source_context_->GetWidget()->Activate();
-  }
+  source_context_->GetWidget()->Activate();
 }
 
 void TabDragController::ResetSelection(TabStripModel* model) {
   DCHECK(model);
   ui::ListSelectionModel selection_model;
   bool has_one_valid_tab = false;
-  for (size_t i = 0; i < drag_data_.size(); ++i) {
-    // |contents| is NULL if a tab was deleted out from under us.
-    if (drag_data_[i].contents) {
-      int index = model->GetIndexOfWebContents(drag_data_[i].contents);
+  for (size_t i = 0; i < drag_data_.tab_drag_data_.size(); ++i) {
+    // `contents` is NULL if a tab was deleted out from under us.
+    if (drag_data_.tab_drag_data_[i].contents) {
+      int index =
+          model->GetIndexOfWebContents(drag_data_.tab_drag_data_[i].contents);
       DCHECK_GE(index, 0);
       selection_model.AddIndexToSelection(static_cast<size_t>(index));
-      if (!has_one_valid_tab || i == source_view_index_ ||
-          (group_drag_data_.has_value() &&
-           (group_drag_data_.value().active_tab_index_within_group +
-            first_tab_index()) == static_cast<int>(i))) {
+      // Set this tab as active if:
+      // a) we don't have an active tab yet
+      // b) this was the source view for the drag
+      // c) we're in a header drag, and this tab was active before the drag
+      if (!has_one_valid_tab || i == drag_data_.source_view_index_ ||
+          (drag_data_.group_header_drag_data_.has_value() &&
+           (drag_data_.group_header_drag_data_.value()
+                .active_tab_index_within_group +
+            1) == static_cast<int>(i))) {
         // Reset the active/lead to the first tab. If the source tab is still
         // valid we'll reset these again later on.
         selection_model.set_active(static_cast<size_t>(index));
@@ -1952,7 +1943,7 @@ void TabDragController::ResetSelection(TabStripModel* model) {
     return;
   }
 
-  model->SetSelectionFromModel(selection_model);
+  UpdateSelectionModel(model, selection_model);
 }
 
 void TabDragController::RestoreInitialSelection() {
@@ -1961,7 +1952,7 @@ void TabDragController::RestoreInitialSelection() {
   // the tabs from initial_selection_model_ as it was created with the tabs
   // still there.
   ui::ListSelectionModel selection_model = initial_selection_model_;
-  for (const TabDragData& data : base::Reversed(drag_data_)) {
+  for (const TabDragData& data : base::Reversed(drag_data_.tab_drag_data_)) {
     if (data.source_model_index.has_value()) {
       selection_model.DecrementFrom(data.source_model_index.value());
     }
@@ -1972,9 +1963,9 @@ void TabDragController::RestoreInitialSelection() {
     return;
   }
 
-  // Tabs in |source_context_| may have closed since the drag began. In that
-  // case, |initial_selection_model_| may include indices that are no longer
-  // valid in |source_context_|. Abort restoring the selection if so.
+  // Tabs in `source_context_` may have closed since the drag began. In that
+  // case, `initial_selection_model_` may include indices that are no longer
+  // valid in `source_context_`. Abort restoring the selection if so.
   if (!source_context_->GetTabStripModel()->ContainsIndex(
           *(selection_model.selected_indices().rbegin()))) {
     return;
@@ -1988,84 +1979,83 @@ void TabDragController::RestoreInitialSelection() {
   if (!selection_model.active().has_value()) {
     selection_model.set_active(*selection_model.selected_indices().begin());
   }
-  source_context_->GetTabStripModel()->SetSelectionFromModel(selection_model);
+  UpdateSelectionModel(source_context_->GetTabStripModel(), selection_model);
 }
 
-void TabDragController::RevertHeaderDrag(tab_groups::TabGroupId group_id) {
-  CHECK_NE(current_state_, DragState::kNotStarted);
-  CHECK(source_context_);
+void TabDragController::RevertGroupAt(size_t drag_index) {
+  const tab_groups::TabGroupId group_id =
+      drag_data_.tab_drag_data_[drag_index].tab_group_data->group_id;
+  const TabDragData first_tab_in_group =
+      drag_data_.tab_drag_data_[drag_index + 1];
+  int target_index = first_tab_in_group.source_model_index.value();
+  if (attached_context_ != source_context_) {
+    source_context_->GetTabStripModel()->InsertDetachedTabGroupAt(
+        attached_context_->GetTabStripModel()->DetachTabGroupForInsertion(
+            group_id),
+        target_index);
+    source_context_->GetTabStripModel()->ChangeTabGroupVisuals(
+        group_id, first_tab_in_group.tab_group_data->group_visual_data);
+    return;
+  }
 
-  const size_t first_tab_in_group_index = first_tab_index();
-  CHECK(drag_data_[first_tab_in_group_index].contents);
+  const int index =
+      attached_context_->GetTabStripModel()->GetIndexOfWebContents(
+          first_tab_in_group.contents);
+  CHECK_NE(index, TabStripModel::kNoTab);
 
-  if (attached_context_ && attached_context_ == source_context_) {
-    base::AutoReset<bool> setter(&is_mutating_, true);
-    attached_context_->GetTabStripModel()->MoveGroupTo(
-        group_id,
-        drag_data_[first_tab_in_group_index].source_model_index.value());
-  } else {
-    const tab_groups::TabGroupVisualData og_visual_data =
-        source_view_drag_data()->tab_group_data.value().group_visual_data;
-
-    source_context_->GetTabStripModel()->AddTabGroup(
-        group_drag_data_.value().group, og_visual_data);
-
-    for (size_t i = first_tab_index(); i < drag_data_.size(); ++i) {
-      if (drag_data_[i].contents) {
-        // Contents is NULL if a tab was destroyed while the drag was under way.
-        RevertDragAt(i);
+  if (target_index > index) {
+    for (size_t i = drag_index + 1; i < drag_data_.tab_drag_data_.size(); ++i) {
+      const TabDragData other_tab = drag_data_.tab_drag_data_[i];
+      // Ignore group headers, they don't have model indices to skip over.
+      if (other_tab.view_type != TabSlotView::ViewType::kTab) {
+        continue;
       }
+      // Ignore other tabs in this group, they will get moved along with us
+      // so we won't skip over them.
+      if (other_tab.tab_group_data.has_value() &&
+          other_tab.tab_group_data->group_id == group_id) {
+        continue;
+      }
+
+      ++target_index;
     }
   }
+
+  source_context_->GetTabStripModel()->MoveGroupTo(
+      first_tab_in_group.tab_group_data->group_id, target_index);
 }
 
-void TabDragController::RevertDragAt(size_t drag_index) {
+void TabDragController::RevertTabAt(size_t drag_index) {
   CHECK_NE(current_state_, DragState::kNotStarted);
   CHECK(attached_context_);
   CHECK(source_context_);
   // We can't revert if `contents` was destroyed during the drag, or if this is
   // a group header.
-  CHECK(drag_data_[drag_index].contents);
+  CHECK(drag_data_.tab_drag_data_[drag_index].contents);
 
-  base::AutoReset<bool> setter(&is_mutating_, true);
-  TabDragData* data = &(drag_data_[drag_index]);
-  // The index we will try to insert the tab at. It may or may not end up at
-  // this index, if the source tabstrip has changed since the drag began.
-  int target_index = data->source_model_index.value();
+  const TabDragData tab_data = drag_data_.tab_drag_data_[drag_index];
 
-  std::optional<TabDragData::TabGroupData> drag_data = data->tab_group_data;
-
-  // Create the group if not present in the group model.
+  // The tab will be reverted into its original group.
   const std::optional<tab_groups::TabGroupId> existing_group =
-      drag_data.has_value() &&
-              source_context_->GetTabStripModel()
-                  ->group_model()
-                  ->ContainsTabGroup(drag_data.value().group_id)
-          ? std::make_optional(drag_data.value().group_id)
+      tab_data.tab_group_data.has_value()
+          ? std::make_optional(tab_data.tab_group_data->group_id)
           : std::nullopt;
 
-  const int index =
+  const int from_index =
       attached_context_->GetTabStripModel()->GetIndexOfWebContents(
-          data->contents);
+          tab_data.contents);
+  CHECK_NE(from_index, TabStripModel::kNoTab);
+  int target_index = tab_data.source_model_index.value();
+
   if (attached_context_ != source_context_) {
-    std::unique_ptr<base::AutoReset<bool>> removing_last_tab_setter;
-    if (attached_context_->GetTabStripModel()->count() == 1) {
-      removing_last_tab_setter = std::make_unique<base::AutoReset<bool>>(
-          &is_removing_last_tab_for_revert_, true);
-    }
     // The Tab was inserted into another TabDragContext. We need to
-    // put it back into the original one. Marking the view as detached tells
-    // the TabStrip to not animate its closure, as it's actually being moved.
-    data->attached_view->set_detached();
+    // put it back into the original one.
     std::unique_ptr<tabs::TabModel> detached_tab =
-        attached_context_->GetTabStripModel()->DetachTabAtForInsertion(index);
-    // No-longer removing the last tab, so reset state.
-    removing_last_tab_setter.reset();
-    // TODO(beng): (Cleanup) seems like we should use Attach() for this
-    //             somehow.
+        attached_context_->GetTabStripModel()->DetachTabAtForInsertion(
+            from_index);
     source_context_->GetTabStripModel()->InsertDetachedTabAt(
         target_index, std::move(detached_tab),
-        (data->pinned ? AddTabTypes::ADD_PINNED : 0), existing_group);
+        (tab_data.pinned ? AddTabTypes::ADD_PINNED : 0), existing_group);
   } else {
     // The Tab was moved within the TabDragContext where the drag
     // was initiated. Move it back to the starting location.
@@ -2074,21 +2064,113 @@ void TabDragController::RevertDragAt(size_t drag_index) {
     // occupying indices between this tab and the target index. Those
     // unreverted tabs will later be reverted to the right of the target
     // index, so we skip those indices.
-    if (target_index > index) {
-      for (size_t i = drag_index + 1; i < drag_data_.size(); ++i) {
-        if (drag_data_[i].contents) {
+    if (target_index > from_index) {
+      for (size_t i = drag_index + 1; i < drag_data_.tab_drag_data_.size();
+           ++i) {
+        if (drag_data_.tab_drag_data_[i].contents) {
           ++target_index;
         }
       }
     }
+
     source_context_->GetTabStripModel()->MoveWebContentsAt(
-        index, target_index, false, existing_group);
+        from_index, target_index, false, existing_group);
+  }
+}
+
+void TabDragController::RevertSplitAt(size_t drag_index) {
+  CHECK_NE(current_state_, DragState::kNotStarted);
+  CHECK(attached_context_);
+  CHECK(source_context_);
+  // We can't revert if `contents` was destroyed during the drag, or if this is
+  // a group header.
+  CHECK(drag_data_.tab_drag_data_[drag_index].contents);
+
+  const TabDragData tab_data = drag_data_.tab_drag_data_[drag_index];
+  const tabs::TabInterface* tab =
+      tabs::TabInterface::GetFromContents(tab_data.contents);
+  split_tabs::SplitTabId split_id = tab->GetSplit().value();
+
+  // The split will be reverted into its original group.
+  const std::optional<tab_groups::TabGroupId> existing_group =
+      tab_data.tab_group_data.has_value()
+          ? std::make_optional(tab_data.tab_group_data->group_id)
+          : std::nullopt;
+
+  const int from_index =
+      attached_context_->GetTabStripModel()->GetIndexOfWebContents(
+          tab_data.contents);
+  CHECK_NE(from_index, TabStripModel::kNoTab);
+  int target_index = tab_data.source_model_index.value();
+
+  if (attached_context_ != source_context_) {
+    // The Split was inserted into another TabDragContext. We need to
+    // put it back into the original one.
+    std::unique_ptr<DetachedTabCollection> detached_split =
+        attached_context_->GetTabStripModel()->DetachSplitTabForInsertion(
+            split_id);
+    source_context_->GetTabStripModel()->InsertDetachedSplitTabAt(
+        std::move(detached_split), target_index, tab_data.pinned,
+        existing_group);
+  } else {
+    if (target_index > from_index) {
+      for (size_t i = drag_index + 1; i < drag_data_.tab_drag_data_.size();
+           ++i) {
+        const TabDragData other_tab = drag_data_.tab_drag_data_[i];
+
+        // Ignore group headers, they don't have model indices to skip over.
+        if (other_tab.view_type != TabSlotView::ViewType::kTab) {
+          continue;
+        }
+
+        tabs::TabInterface* other_tab_interface =
+            tabs::TabInterface::GetFromContents(other_tab.contents);
+
+        CHECK(other_tab_interface);
+
+        // Ignore other tabs in this split, they will get moved along with us
+        // so we won't skip over them.
+        if (other_tab_interface->GetSplit() == split_id) {
+          continue;
+        }
+
+        ++target_index;
+      }
+    }
+
+    source_context_->GetTabStripModel()->MoveSplitTo(
+        split_id, target_index, tab_data.pinned, existing_group);
   }
 }
 
 void TabDragController::CompleteDrag() {
   CHECK_NE(current_state_, DragState::kNotStarted);
   CHECK(attached_context_);
+
+  TabDraggingDestination destination = TabDraggingDestination::kExistingWindow;
+  if (is_dragging_new_browser_) {
+    destination = TabDraggingDestination::kNewWindow;
+  } else if (source_context_ == attached_context_) {
+    destination = TabDraggingDestination::kSameWindow;
+  }
+  // If we support a mixture of dragging between VT and HT, then update this
+  // metric accordingly.
+  base::UmaHistogramEnumeration(
+      absl::StrFormat("TabStrip.%s.TabDragDestination", GetTabStripMode()),
+      destination);
+
+  if (current_drag_target_ && current_drag_target_->CanDropTab()) {
+    current_drag_target_->HandleTabDrop(*this);
+    OnContextStoppedDragging();
+
+    // The delegate is expected to handle all tab dragging finalization, and
+    // therefore we return here.
+    // The logic below is specific for dragging to a tabstrip, most of which
+    // should be moved to tabstrip's `TabDragTarget` implementation. Some
+    // functionality, such as restoring tab model selection, may be shared as
+    // part of the `TabDragTarget::DragController` interface.
+    return;
+  }
 
   if (is_dragging_new_browser_ || did_restore_window_) {
     if (IsSnapped(attached_context_)) {
@@ -2111,7 +2193,7 @@ void TabDragController::CompleteDrag() {
     }
 #endif  // !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_MAC)
   }
-  attached_context_->StoppedDragging();
+  OnContextStoppedDragging();
 
   // Tabbed PWAs with a home tab should have a home tab in every window.
   // This means when dragging tabs out to create a new window, a home tab
@@ -2129,19 +2211,19 @@ void TabDragController::CompleteDrag() {
     }
   }
 
-  if (group_drag_data_.has_value()) {
+  if (drag_data_.group_header_drag_data_.has_value()) {
     // Manually reset the selection to just the active tab in the group.
-    // Otherwise, it's easy to accidentally delete the fully-selected group
-    // by dragging on any of its still-selected members.
+    // For multi tab select keep the selection model as the user used it as the
+    // original selection.
     TabStripModel* model = attached_context_
                                ? attached_context_->GetTabStripModel()
                                : source_context_->GetTabStripModel();
     ui::ListSelectionModel selection;
-    const int drag_data_index =
-        first_tab_index() +
-        group_drag_data_.value().active_tab_index_within_group;
-    int index =
-        model->GetIndexOfWebContents(drag_data_[drag_data_index].contents);
+    // Offset by 1 to account for the group header.
+    const int drag_data_index = 1 + drag_data_.group_header_drag_data_.value()
+                                        .active_tab_index_within_group;
+    const int index = model->GetIndexOfWebContents(
+        drag_data_.tab_drag_data_[drag_data_index].contents);
 
     // The tabs in the group may have been closed during the drag.
     if (index != TabStripModel::kNoTab) {
@@ -2149,7 +2231,7 @@ void TabDragController::CompleteDrag() {
       selection.AddIndexToSelection(static_cast<size_t>(index));
       selection.set_active(static_cast<size_t>(index));
       selection.set_anchor(static_cast<size_t>(index));
-      model->SetSelectionFromModel(selection);
+      UpdateSelectionModel(model, selection);
     }
   }
 
@@ -2186,7 +2268,7 @@ void TabDragController::BringWindowUnderPointToFront(
     const gfx::Point& point_in_screen) {
   gfx::NativeWindow native_window;
   if (GetLocalProcessWindow(point_in_screen, true, &native_window) ==
-      Liveness::DELETED) {
+      Liveness::kDeleted) {
     return;
   }
 
@@ -2249,11 +2331,11 @@ TabDragController::Liveness TabDragController::SetCapture(
     TabDragContext* context) {
   auto ref = weak_factory_.GetWeakPtr();
   context->GetWidget()->SetCapture(context);
-  return ref ? Liveness::ALIVE : Liveness::DELETED;
+  return ref ? Liveness::kAlive : Liveness::kDeleted;
 }
 
 bool TabDragController::IsDraggingTab(content::WebContents* contents) const {
-  for (auto& drag_data : drag_data_) {
+  for (auto& drag_data : drag_data_.tab_drag_data_) {
     if (drag_data.contents == contents) {
       return true;
     }
@@ -2263,19 +2345,6 @@ bool TabDragController::IsDraggingTab(content::WebContents* contents) const {
 
 views::Widget* TabDragController::GetAttachedBrowserWidget() {
   return attached_context_->GetWidget();
-}
-
-bool TabDragController::AreTabsConsecutive() {
-  for (size_t i = 1; i < drag_data_.size(); ++i) {
-    const std::optional<int> previous_source_index =
-        drag_data_[i - 1].source_model_index;
-    const std::optional<int> source_index = drag_data_[i].source_model_index;
-    if (previous_source_index.has_value() && source_index.has_value() &&
-        previous_source_index.value() + 1 != source_index.value()) {
-      return false;
-    }
-  }
-  return true;
 }
 
 void TabDragController::RestoreAttachedWindowForDrag() {
@@ -2302,7 +2371,7 @@ gfx::Size TabDragController::CalculateDraggedWindowSize(
 
   // Limit the window size to the current display's size, less some insets.
   const gfx::Size work_area =
-      display::Screen::GetScreen()
+      display::Screen::Get()
           ->GetDisplayNearestPoint(last_point_in_screen_)
           .work_area()
           .size();
@@ -2328,20 +2397,23 @@ gfx::Size TabDragController::CalculateDraggedWindowSize(
 
 int TabDragController::GetTabOffsetForDetachedWindow(
     gfx::Point point_in_screen) {
-  DCHECK(attached_context_);
+  CHECK(attached_context_);
+  TabDragPositioningDelegate* positioning_delegate =
+      attached_context_->GetPositioningDelegate();
+  CHECK(positioning_delegate);
   const gfx::Point attached_point =
       views::View::ConvertPointFromScreen(attached_context_, point_in_screen);
-  if (attached_point.x() < attached_context_->TabDragAreaBeginX()) {
+  if (attached_point.x() < positioning_delegate->TabDragAreaBeginX()) {
     // Detaching to the left; tabs should be at the beginning of the window.
     return 0;
   }
-  if (attached_point.x() >= attached_context_->TabDragAreaEndX()) {
+  if (attached_point.x() >= positioning_delegate->TabDragAreaEndX()) {
     // Detaching to the right; tabs should be at the beginning of the window.
     return 0;
   }
 
   // Detaching above or below; tabs should keep their current offset.
-  return GetAttachedDragPoint(point_in_screen).x();
+  return drag_data_.tab_drag_data_[0].attached_view->bounds().x();
 }
 
 void TabDragController::AdjustTabBoundsForDrag(
@@ -2349,9 +2421,13 @@ void TabDragController::AdjustTabBoundsForDrag(
     int first_tab_leading_x,
     std::vector<gfx::Rect> drag_bounds) {
   CHECK(!ShouldDragWindowUsingSystemDnD());
+  TabDragPositioningDelegate* positioning_delegate =
+      attached_context_->GetPositioningDelegate();
+  CHECK(positioning_delegate);
 
-  attached_context_->ForceLayout();
-  const int current_tab_area_width = attached_context_->GetTabDragAreaWidth();
+  positioning_delegate->ForceLayout();
+  const int current_tab_area_width =
+      positioning_delegate->GetTabDragAreaWidth();
 
   // If the new tabstrip region is smaller than the old, resize and reposition
   // the tabs to provide a sense of continuity.
@@ -2380,15 +2456,16 @@ void TabDragController::AdjustTabBoundsForDrag(
   } else {
     OffsetX(first_tab_leading_x, &drag_bounds);
   }
-  attached_context_->SetBoundsForDrag(attached_views_, drag_bounds);
+  positioning_delegate->SetBoundsForDrag(drag_data_.attached_views(),
+                                         drag_bounds);
 }
 
 std::optional<webapps::AppId> TabDragController::GetControllingAppForDrag(
     Browser* browser) {
-  content::WebContents* active_contents = source_dragged_contents();
+  content::WebContents* active_contents = drag_data_.source_dragged_contents();
   if (!base::FeatureList::IsEnabled(
           features::kTearOffWebAppTabOpensWebAppWindow) ||
-      drag_data_.size() != 1 || !active_contents) {
+      drag_data_.tab_drag_data_.size() != 1 || !active_contents) {
     return std::nullopt;
   }
   const web_app::WebAppProvider* provider =
@@ -2435,6 +2512,13 @@ Browser* TabDragController::CreateBrowserForDrag(TabDragContext* source,
                 /* user_gesture=*/true)
           : from_browser->create_params();
 
+  if (auto* controller =
+          tabs::VerticalTabStripStateController::From(from_browser)) {
+    create_params.vertical_tab_strip_collapsed = controller->IsCollapsed();
+    create_params.vertical_tab_strip_uncollapsed_width =
+        controller->GetUncollapsedWidth();
+  }
+
   // Web app windows have their own initial size independent of the source
   // browser window.
   if (!open_as_web_app) {
@@ -2449,9 +2533,8 @@ Browser* TabDragController::CreateBrowserForDrag(TabDragContext* source,
   create_params.restore_id = Browser::kDefaultRestoreId;
 
   // Open the window in the same display.
-  display::Display display =
-      display::Screen::GetScreen()->GetDisplayNearestWindow(
-          source->GetWidget()->GetNativeWindow());
+  display::Display display = display::Screen::Get()->GetDisplayNearestWindow(
+      source->GetWidget()->GetNativeWindow());
   create_params.display_id = display.id();
 #endif
   // Do not copy attached window's show state as the attached window might be a
@@ -2469,7 +2552,12 @@ Browser* TabDragController::CreateBrowserForDrag(TabDragContext* source,
   // the previous window.
   create_params.user_title = std::string();
 
+  base::TimeTicks now = base::TimeTicks::Now();
   Browser* browser = Browser::Create(create_params);
+  if (auto* manager = InitialWebUIWindowMetricsManager::From(browser)) {
+    manager->SetWindowCreationInfo(
+        waap::NewWindowCreationSource::kDragToNewWindow, now);
+  }
   is_dragging_new_browser_ = true;
   BrowserView::GetBrowserViewForBrowser(browser)
       ->GetWidget()
@@ -2496,19 +2584,24 @@ gfx::Point TabDragController::GetCursorScreenPoint() {
   return aura::Env::GetInstance()->GetLastPointerPoint(
       event_source_, widget_window, /*fallback=*/last_point_in_screen_);
 #else
-  return display::Screen::GetScreen()->GetCursorScreenPoint();
+  return display::Screen::Get()->GetCursorScreenPoint();
 #endif
 }
 
 gfx::Vector2d TabDragController::CalculateWindowDragOffset() {
-  const gfx::Rect source_tab_bounds =
-      attached_views_[source_view_index_]->bounds();
-  const int cursor_offset_within_tab =
-      base::ClampRound(source_tab_bounds.width() * offset_to_width_ratio_);
+  const views::View* source_view =
+      drag_data_.attached_views()[drag_data_.source_view_index_];
+  const gfx::Rect source_tab_bounds = source_view->bounds();
+  const int cursor_x_offset_within_tab = base::ClampRound(
+      source_tab_bounds.width() * drag_data_.mouse_offset_to_size_ratios.x());
+  const int cursor_y_offset_within_tab = base::ClampRound(
+      source_tab_bounds.height() * drag_data_.mouse_offset_to_size_ratios.y());
   gfx::Point desired_cursor_pos_in_widget(
       attached_context_->GetMirroredXInView(source_tab_bounds.x() +
-                                            cursor_offset_within_tab),
-      source_tab_bounds.height() / 2);
+                                            cursor_x_offset_within_tab),
+      source_tab_bounds.y() + cursor_y_offset_within_tab);
+  desired_cursor_pos_in_widget = views::View::ConvertPointToTarget(
+      source_view->parent(), attached_context_, desired_cursor_pos_in_widget);
   views::View::ConvertPointToWidget(attached_context_,
                                     &desired_cursor_pos_in_widget);
   return desired_cursor_pos_in_widget.OffsetFromOrigin();
@@ -2533,128 +2626,17 @@ TabDragController::Liveness TabDragController::GetLocalProcessWindow(
   // window which was used for dragging is not hidden once all of its tabs are
   // attached to another browser window in DragBrowserToNewTabStrip().
   // TODO(pkotwicz): Fix this properly (crbug.com/358482)
-  for (Browser* browser : *BrowserList::GetInstance()) {
-    if (browser->tab_strip_model()->empty()) {
-      exclude.insert(browser->window()->GetNativeWindow());
-    }
-  }
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [&exclude](BrowserWindowInterface* browser) {
+        if (browser->GetTabStripModel()->empty()) {
+          exclude.insert(browser->GetWindow()->GetNativeWindow());
+        }
+        return true;
+      });
 #endif
   base::WeakPtr<TabDragController> ref(weak_factory_.GetWeakPtr());
   *window = window_finder_->GetLocalProcessWindowAtPoint(screen_point, exclude);
-  return ref ? Liveness::ALIVE : Liveness::DELETED;
-}
-
-std::optional<tab_groups::TabGroupId>
-TabDragController::CalculateGroupForDraggedTabs(int to_index) {
-  TabStripModel* attached_model = attached_context_->GetTabStripModel();
-
-  // Get the proposed tabstrip model assuming the selection has taken place.
-  std::pair<std::optional<int>, std::optional<int>> adjacent_indices =
-      attached_model->GetAdjacentTabsAfterSelectedMove(
-          base::PassKey<TabDragController>(), to_index);
-
-  const ui::ListSelectionModel::SelectedIndices& selected =
-      attached_model->selection_model().selected_indices();
-
-  // Pinned tabs cannot be grouped, so we only change the group membership of
-  // unpinned tabs.
-  std::vector<int> selected_unpinned;
-  for (size_t selected_index : selected) {
-    if (!attached_model->IsTabPinned(selected_index)) {
-      selected_unpinned.push_back(selected_index);
-    }
-  }
-
-  if (selected_unpinned.empty()) {
-    return std::nullopt;
-  }
-
-  std::optional<tab_groups::TabGroupId> left_group =
-      adjacent_indices.first.has_value()
-          ? attached_model->GetTabGroupForTab(adjacent_indices.first.value())
-          : std::nullopt;
-  std::optional<tab_groups::TabGroupId> right_group =
-      adjacent_indices.second.has_value()
-          ? attached_model->GetTabGroupForTab(adjacent_indices.second.value())
-          : std::nullopt;
-  std::optional<tab_groups::TabGroupId> current_group =
-      attached_model->GetTabGroupForTab(selected_unpinned[0]);
-
-  if (left_group == right_group) {
-    return left_group;
-  }
-
-  // If the tabs on the left and right have different group memberships,
-  // including if one is ungrouped or nonexistent, change the group of the
-  // dragged tab based on whether it is "leaning" toward the left or the
-  // right of the gap. If the tab is centered in the gap, make the tab
-  // ungrouped.
-
-  const Tab* left_most_selected_tab =
-      attached_context_->GetTabAt(selected_unpinned[0]);
-
-  const int buffer = left_most_selected_tab->width() / 4;
-
-  // The tab's bounds are larger than what visually appears in order to include
-  // space for the rounded feet. Adding {tab_left_inset} to the horizontal
-  // bounds of the tab results in the x position that would be drawn when there
-  // are no feet showing.
-  const int tab_left_inset = TabStyle::Get()->GetTabOverlap() / 2;
-
-  const auto tab_bounds_in_drag_context_coords = [this](int model_index) {
-    const Tab* const tab = attached_context_->GetTabAt(model_index);
-    return ToEnclosingRect(views::View::ConvertRectToTarget(
-        tab, attached_context_, gfx::RectF(tab->GetLocalBounds())));
-  };
-
-  // Use the left edge for a reliable fallback, e.g. if this is the leftmost
-  // tab or there is a group header to the immediate left.
-  int left_edge =
-      adjacent_indices.first.has_value()
-          ? tab_bounds_in_drag_context_coords(adjacent_indices.first.value())
-                    .right() -
-                tab_left_inset
-          : tab_left_inset;
-
-  // Extra polish: Prefer staying in an existing group, if any. This prevents
-  // tabs at the edge of the group from flickering between grouped and
-  // ungrouped. It also gives groups a slightly "sticky" feel while dragging.
-  if (left_group.has_value() && left_group == current_group) {
-    left_edge += buffer;
-  }
-  if (right_group.has_value() && right_group == current_group &&
-      left_edge > tab_left_inset) {
-    left_edge -= buffer;
-  }
-
-  int left_most_selected_x_position =
-      left_most_selected_tab->x() + tab_left_inset;
-
-  if (left_group.has_value() &&
-      !attached_model->IsGroupCollapsed(left_group.value())) {
-    // Take the dragged tabs out of left_group if they are at the rightmost edge
-    // of the tabstrip. This happens when the tabstrip is full and the dragged
-    // tabs are as far right as they can go without being pulled out into a new
-    // window. In this case, since the dragged tabs can't move further right in
-    // the tabstrip, it will never go "beyond" the left_group and therefore
-    // never leave it unless we add this check. See crbug.com/1134376.
-    // TODO(crbug.com/40842551): Update this to work better with Tab Scrolling
-    // once dragging near the end of the tabstrip is cleaner.
-    if (tab_bounds_in_drag_context_coords(selected_unpinned.back()).right() >=
-        attached_context_->TabDragAreaEndX()) {
-      return std::nullopt;
-    }
-
-    if (left_most_selected_x_position <= left_edge - buffer) {
-      return left_group;
-    }
-  }
-  if ((left_most_selected_x_position >= left_edge + buffer) &&
-      right_group.has_value() &&
-      !attached_model->IsGroupCollapsed(right_group.value())) {
-    return right_group;
-  }
-  return std::nullopt;
+  return ref ? Liveness::kAlive : Liveness::kDeleted;
 }
 
 bool TabDragController::CanAttachTo(gfx::NativeWindow window) {
@@ -2665,6 +2647,15 @@ bool TabDragController::CanAttachTo(gfx::NativeWindow window) {
   if (window == GetAttachedBrowserWidget()->GetNativeWindow()) {
     return true;
   }
+
+#if BUILDFLAG(IS_CHROMEOS)
+  // TODO(crbug.com/447246798): Don't allow dragging into an overview item as
+  // the implementation is buggy. Triggering this appears to require drag by
+  // touch, as drag by click causes the overview session to end immediately.
+  if (window->GetProperty(chromeos::kIsShowingInOverviewKey)) {
+    return false;
+  }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
   // Return false if `other_browser_view` is null or already closed. The latter
   // check is required since the widget may still alive on asynchronous
@@ -2714,13 +2705,14 @@ bool TabDragController::CanAttachTo(gfx::NativeWindow window) {
   }
 #endif  // BUILDFLAG(IS_MAC)
 
-  if (model->IsTabBlocked(active_index)) {
+  if (model->GetActiveTab()->IsBlocked()) {
     return false;
   }
 #endif  // BUILDFLAG(USE_AURA)
 
   // We don't allow drops on windows that don't have tabstrips.
-  if (!other_browser->SupportsWindowFeature(Browser::FEATURE_TABSTRIP)) {
+  if (!other_browser->SupportsWindowFeature(
+          Browser::WindowFeature::kFeatureTabStrip)) {
     return false;
   }
 
@@ -2755,16 +2747,16 @@ void TabDragController::NotifyEventIfTabAddedToGroup() {
   }
 
   const TabStripModel* source_model = source_context_->GetTabStripModel();
-  for (size_t i = first_tab_index(); i < drag_data_.size(); ++i) {
+  for (const TabDragData& tab_drag_datum : drag_data_.tab_drag_data_) {
     // If the tab already had a group, skip it.
-    if (drag_data_[i].tab_group_data.has_value()) {
+    if (tab_drag_datum.tab_group_data.has_value()) {
       continue;
     }
 
     // Get the tab group from the source model.
     std::optional<tab_groups::TabGroupId> group_id =
         source_model->GetTabGroupForTab(
-            source_model->GetIndexOfWebContents(drag_data_[i].contents));
+            source_model->GetIndexOfWebContents(tab_drag_datum.contents));
 
     // If there was a tab group for that tab, then send the custom event for
     // adding a tab to a group.
@@ -2772,21 +2764,15 @@ void TabDragController::NotifyEventIfTabAddedToGroup() {
       continue;
     }
 
-    ui::TrackedElement* element =
-        views::ElementTrackerViews::GetInstance()->GetElementForView(
-            drag_data_[i].attached_view);
-    if (!element) {
-      continue;
+    if (views::ElementTrackerViews::GetInstance()->NotifyCustomEvent(
+            kTabGroupedCustomEventId, tab_drag_datum.attached_view)) {
+      break;
     }
-
-    ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(
-        element, kTabGroupedCustomEventId);
-    break;
   }
 }
 
 void TabDragController::MaybePauseTrackingSavedTabGroup() {
-  if (!group_drag_data_.has_value()) {
+  if (!drag_data_.group_header_drag_data_.has_value()) {
     return;
   }
 
@@ -2796,10 +2782,11 @@ void TabDragController::MaybePauseTrackingSavedTabGroup() {
           ->browser();
 
   tab_groups::TabGroupSyncService* tab_group_service =
-      tab_groups::SavedTabGroupUtils::GetServiceForProfile(browser->profile());
+      tab_groups::TabGroupSyncServiceFactory::GetForProfile(browser->profile());
 
   if (!tab_group_service ||
-      !tab_group_service->GetGroup(group_drag_data_.value().group)) {
+      !tab_group_service->GetGroup(
+          drag_data_.group_header_drag_data_.value().group)) {
     return;
   }
 
@@ -2807,7 +2794,7 @@ void TabDragController::MaybePauseTrackingSavedTabGroup() {
 }
 
 void TabDragController::MaybeResumeTrackingSavedTabGroup() {
-  if (!group_drag_data_.has_value() || !observation_pauser_) {
+  if (!drag_data_.group_header_drag_data_.has_value() || !observation_pauser_) {
     return;
   }
 
@@ -2817,13 +2804,121 @@ void TabDragController::MaybeResumeTrackingSavedTabGroup() {
           ->browser();
 
   tab_groups::TabGroupSyncService* tab_group_service =
-      tab_groups::SavedTabGroupUtils::GetServiceForProfile(browser->profile());
+      tab_groups::TabGroupSyncServiceFactory::GetForProfile(browser->profile());
 
   if (!tab_group_service) {
     return;
   }
 
   observation_pauser_.reset();
+}
+
+void TabDragController::StartDraggingTabsSession(
+    bool initial_move,
+    gfx::Point start_point_in_screen) {
+  CHECK(current_state_ == DragState::kDraggingTabs ||
+        current_state_ == DragState::kWaitingToExitRunLoop);
+  CHECK_EQ(dragging_tabs_session_, nullptr);
+  CHECK(attached_context_);
+  if (!attached_context_->GetPositioningDelegate()) {
+    return;
+  }
+
+  dragging_tabs_session_ = std::make_unique<DraggingTabsSession>(
+      drag_data_, *attached_context_,
+      *attached_context_->GetPositioningDelegate(), initial_move,
+      start_point_in_screen);
+}
+
+void TabDragController::UpdateSelectionModel(
+    TabStripModel* tab_strip_model,
+    ui::ListSelectionModel selection_model) {
+  if (selection_model.active().has_value()) {
+    std::optional<split_tabs::SplitTabId> split_id =
+        tab_strip_model->GetSplitForTab(selection_model.active().value());
+    if (split_id.has_value()) {
+      selection_model.set_active(split_tabs::GetIndexOfLastActiveTab(
+          tab_strip_model, split_id.value()));
+    }
+  }
+
+  if (selection_model.anchor().has_value()) {
+    std::optional<split_tabs::SplitTabId> split_id =
+        tab_strip_model->GetSplitForTab(selection_model.anchor().value());
+    if (split_id.has_value()) {
+      selection_model.set_anchor(split_tabs::GetIndexOfLastActiveTab(
+          tab_strip_model, split_id.value()));
+    }
+  }
+
+  tab_strip_model->SetSelectionFromModel(selection_model);
+}
+
+void TabDragController::OnContextStartedDragging(
+    const std::vector<TabSlotView*>& views) {
+  CHECK(attached_context_);
+  const bool dragging_window =
+      views.size() ==
+      static_cast<size_t>(attached_context_->GetTabStripModel()->count());
+  BrowserView* attached_browser_view =
+      GetBrowserViewForContext(attached_context_);
+  CHECK(attached_browser_view);
+  attached_browser_view->browser_widget()->SetTabDragKind(
+      dragging_window ? TabDragKind::kAllTabs : TabDragKind::kTab);
+
+  // Update the source browser as well to ensure fast-resizing is enabled
+  // during dragging.
+  BrowserView* source_browser_view = GetBrowserViewForContext(source_context_);
+  if (source_browser_view && source_browser_view != attached_browser_view) {
+    source_browser_view->browser_widget()->SetTabDragKind(TabDragKind::kTab);
+  }
+
+#if BUILDFLAG(IS_CHROMEOS)
+  attached_browser_view->GetWidget()->GetNativeWindow()->SetProperty(
+      ash::kIsDraggingTabsKey, true);
+#endif  // BUILDFLAG(IS_CHROMEOS)
+  attached_context_->StartedDragging(views);
+}
+
+void TabDragController::OnContextStoppedDragging() {
+  UpdateBrowserViewsForDragEnd();
+  attached_context_->StoppedDragging();
+}
+
+void TabDragController::OnContextDraggedTabsDetached() {
+  UpdateBrowserViewsForDragEnd();
+  attached_context_->DraggedTabsDetached();
+}
+
+void TabDragController::UpdateBrowserViewsForDragEnd() {
+  CHECK(attached_context_);
+  BrowserView* source_browser_view = GetBrowserViewForContext(source_context_);
+  BrowserView* attached_browser_view =
+      GetBrowserViewForContext(attached_context_);
+  CHECK(attached_browser_view);
+  // Only reset the source window's fast resize bit after the entire drag
+  // ends.
+  if (attached_browser_view != source_browser_view) {
+    attached_browser_view->browser_widget()->SetTabDragKind(TabDragKind::kNone);
+  }
+  if (source_browser_view && !IsActive()) {
+    source_browser_view->browser_widget()->SetTabDragKind(TabDragKind::kNone);
+  }
+
+#if BUILDFLAG(IS_CHROMEOS)
+  // Clear the drag properties unless the drag browser's tabs got merged into
+  // another browser, in which case SplitViewController::TabDragWindowObserver
+  // still needs to read the properties. We detect this case by checking if the
+  // tab strip model is now empty. Since it was non-empty originally and the
+  // drag browser can't have any pending downloads. we know that it's about to
+  // get destroyed anyways.
+  if (!attached_context_->GetTabStripModel()->empty()) {
+    attached_browser_view->GetWidget()->GetNativeWindow()->ClearProperty(
+        ash::kIsDraggingTabsKey);
+    attached_browser_view->GetWidget()->GetNativeWindow()->ClearProperty(
+        ash::kTabDraggingSourceWindowKey);
+  }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
 #if defined(USE_AURA)
@@ -2838,3 +2933,35 @@ void TabDragController::OnDragDropClientDestroying() {
   drag_drop_client_observation_.Reset();
 }
 #endif  // defined(USE_AURA)
+
+void TabDragController::UpdateDragTarget(TabDragTarget* new_target,
+                                         const gfx::Point& point_in_screen) {
+  if (current_drag_target_ && current_drag_target_ != new_target) {
+    current_drag_target_->OnTabDragExited(point_in_screen);
+  }
+  current_drag_target_ = new_target;
+  if (current_drag_target_) {
+    current_drag_target_->OnTabDragEntered();
+    drag_target_destroyed_subscription_ =
+        current_drag_target_->RegisterWillDestroyCallback(base::BindOnce(
+            &TabDragController::ResetDragTarget, base::Unretained(this)));
+  }
+}
+
+void TabDragController::ResetDragTarget() {
+  current_drag_target_ = nullptr;
+}
+
+// static
+void TabDragController::SetTabDragPointResolver(
+    TabDragPointResolver& resolver) {
+  g_tab_drag_point_resolver_ = &resolver;
+}
+
+const char* TabDragController::GetTabStripMode() const {
+  BrowserView* browser_view = GetBrowserViewForContext(attached_context_);
+  CHECK(browser_view);
+
+  return browser_view->ShouldDrawVerticalTabStrip() ? "VerticalTabStrip"
+                                                    : "HorizontalTabStrip";
+}

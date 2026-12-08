@@ -65,7 +65,7 @@ import java.util.List;
 public class HistorySyncRenderTest {
     /** Parameter provider for night mode state and device orientation. */
     public static class NightModeAndOrientationParameterProvider implements ParameterProvider {
-        private static List<ParameterSet> sParams =
+        private static final List<ParameterSet> sParams =
                 Arrays.asList(
                         new ParameterSet()
                                 .value(/* firstArg= */ false, Configuration.ORIENTATION_PORTRAIT)
@@ -185,8 +185,14 @@ public class HistorySyncRenderTest {
                                     mActivityTestRule.getActivity(),
                                     mHistorySyncDelegateMock,
                                     ProfileManager.getLastUsedRegularProfile(),
-                                    new HistorySyncConfig(),
-                                    SigninAccessPoint.UNKNOWN,
+                                    new HistorySyncConfig(
+                                            mActivityTestRule
+                                                    .getActivity()
+                                                    .getString(R.string.history_sync_title),
+                                            mActivityTestRule
+                                                    .getActivity()
+                                                    .getString(R.string.history_sync_subtitle)),
+                                    SigninAccessPoint.WEB_SIGNIN,
                                     /* showEmailInFooter= */ false,
                                     /* shouldSignOutOnDecline= */ false,
                                     null);

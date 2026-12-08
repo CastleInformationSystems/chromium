@@ -31,6 +31,11 @@ NSString* const kUserDefaultsCredentialProviderManagedUserID =
 NSString* const kUserDefaultsCredentialProviderUserID =
     @"kUserDefaultsCredentialProviderUserID";
 
+// Used to generate the key for the app group user defaults containing whether
+// multiple profiles are currently in use.
+NSString* const kUserDefaultsCredentialProviderMultiProfile =
+    @"kUserDefaultsCredentialProviderMultiProfile";
+
 // Used to generate the key for the app group user defaults containing the
 // current user id.
 NSString* const kUserDefaultsCredentialProviderUserEmail =
@@ -72,9 +77,20 @@ NSString* const kUserDefaultsCredentialProviderPasskeyPRFSetting =
     @"kUserDefaultsCredentialProviderPasskeyPRFSetting";
 
 // Used to generate the key for the app group user defaults containing whether
-// the passkeys M2 feature is currently enabled.
-NSString* const kUserDefaultsCredentialProviderPasskeysM2Enabled =
-    @"kUserDefaultsCredentialProviderPasskeysM2Enabled";
+// passkey Large Blob support is currently enabled.
+NSString* const kUserDefaultsCredentialProviderPasskeyLargeBlobSetting =
+    @"kUserDefaultsCredentialProviderPasskeyLargeBlobSetting";
+
+// Used to generate the key for the app group user defaults containing whether
+// signal API is currently enabled.
+NSString* const kUserDefaultsCredentialProviderSignalAPISetting =
+    @"kUserDefaultsCredentialProviderSignalAPISetting";
+
+// Used to generate the key for the app group user defaults containing whether
+// the button order in the confirmation alerts should be swapped.
+NSString* const
+    kUserDefaultsCredentialProviderConfirmationButtonSwapOrderSetting =
+        @"ConfirmationButtonSwapOrderKey";
 
 // Used to generate a unique AppGroupPrefix to differentiate between different
 // versions of Chrome running in the same device.
@@ -126,6 +142,11 @@ NSString* AppGroupUserDefaultsCredentialProviderUserID() {
       stringByAppendingString:kUserDefaultsCredentialProviderUserID];
 }
 
+NSString* AppGroupUserDefaultsCredentialProviderMultiProfileSetting() {
+  return [AppGroupPrefix()
+      stringByAppendingString:kUserDefaultsCredentialProviderMultiProfile];
+}
+
 NSString* AppGroupUserDefaultsCredentialProviderUserEmail() {
   return [AppGroupPrefix()
       stringByAppendingString:kUserDefaultsCredentialProviderUserEmail];
@@ -172,7 +193,20 @@ NSString* AppGroupUserDefaulsCredentialProviderPasskeyPRFEnabled() {
       stringByAppendingString:kUserDefaultsCredentialProviderPasskeyPRFSetting];
 }
 
-NSString* AppGroupUserDefaultsCredentialProviderPasskeysM2Enabled() {
+NSString* AppGroupUserDefaulsCredentialProviderPasskeyLargeBlobEnabled() {
   return [AppGroupPrefix()
-      stringByAppendingString:kUserDefaultsCredentialProviderPasskeysM2Enabled];
+      stringByAppendingString:
+          kUserDefaultsCredentialProviderPasskeyLargeBlobSetting];
+}
+
+NSString* AppGroupUserDefaulsCredentialProviderSignalAPIEnabled() {
+  return [AppGroupPrefix()
+      stringByAppendingString:kUserDefaultsCredentialProviderSignalAPISetting];
+}
+
+NSString*
+AppGroupUserDefaulsCredentialProviderConfirmationButtonSwapOrderEnabled() {
+  return [AppGroupPrefix()
+      stringByAppendingString:
+          kUserDefaultsCredentialProviderConfirmationButtonSwapOrderSetting];
 }

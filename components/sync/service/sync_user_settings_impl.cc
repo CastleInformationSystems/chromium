@@ -54,27 +54,6 @@ int GetCurrentMajorProductVersion() {
   return version_info::GetVersion().components()[0];
 }
 
-// Checks if the AUTOFILL_WALLET_CREDENTIAL should be ignored if it is the only
-// encrypted datatype.
-bool ShouldAutofillWalletCredentialBeIgnoredIfOnlyEncryptedType(
-    const SyncPrefs& prefs) {
-  // Explicit sign-in to the browser via native UI, making this scenario an edge
-  // case as more features will usually be enabled, including PASSWORDS. Thus,
-  // AUTOFILL_WALLET_CREDENTIAL is not the only active encrypted type.
-  if (prefs.IsExplicitBrowserSignin()) {
-    return false;
-  }
-  // Similar to above: more features will usually be enabled, including
-  // PASSWORDS, making this an edge case.
-  if (base::FeatureList::IsEnabled(
-          syncer::kReplaceSyncPromosWithSignInPromos)) {
-    return false;
-  }
-  // AUTOFILL_WALLET_CREDENTIAL is the only active encrypted type for the
-  // previously signed-in-non-syncing users.
-  return true;
-}
-
 }  // namespace
 
 SyncUserSettingsImpl::SyncUserSettingsImpl(Delegate* delegate,
@@ -88,6 +67,7 @@ SyncUserSettingsImpl::SyncUserSettingsImpl(Delegate* delegate,
   CHECK(delegate_);
   CHECK(crypto_);
   CHECK(prefs_);
+  prefs_observation_.Observe(prefs_);
 }
 
 SyncUserSettingsImpl::~SyncUserSettingsImpl() = default;
@@ -104,6 +84,7 @@ void SyncUserSettingsImpl::SetInitialSyncFeatureSetupComplete(
   }
   UMA_HISTOGRAM_ENUMERATION("Signin.SyncFirstSetupCompleteSource", source);
   prefs_->SetInitialSyncFeatureSetupComplete();
+  delegate_->OnInitialSyncFeatureSetupCompleted();
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
@@ -118,7 +99,7 @@ UserSelectableTypeSet SyncUserSettingsImpl::GetSelectedTypes() const {
     case SyncPrefs::SyncAccountState::kNotSignedIn: {
       return UserSelectableTypeSet();
     }
-    case SyncPrefs::SyncAccountState::kSignedInNotSyncing: {
+    case SyncPrefs::SyncAccountState::kSignedInWithoutSyncConsent: {
       types = prefs_->GetSelectedTypesForAccount(
           delegate_->GetSyncAccountInfoForPrefs().gaia);
       break;
@@ -147,12 +128,11 @@ SyncUserSettings::UserSelectableTypePrefState
 SyncUserSettingsImpl::GetTypePrefStateForAccount(
     UserSelectableType type) const {
   if (delegate_->GetSyncAccountStateForPrefs() !=
-      SyncPrefs::SyncAccountState::kSignedInNotSyncing) {
+      SyncPrefs::SyncAccountState::kSignedInWithoutSyncConsent) {
     return SyncUserSettings::UserSelectableTypePrefState::kNotApplicable;
   }
-  signin::GaiaIdHash gaia_id_hash = signin::GaiaIdHash::FromGaiaId(
-      delegate_->GetSyncAccountInfoForPrefs().gaia);
-  if (prefs_->IsTypeDisabledByUserForAccount(type, gaia_id_hash)) {
+  if (prefs_->IsTypeDisabledByUserForAccount(
+          type, delegate_->GetSyncAccountInfoForPrefs().gaia)) {
     return SyncUserSettings::UserSelectableTypePrefState::kDisabled;
   }
   return SyncUserSettings::UserSelectableTypePrefState::kEnabledOrDefault;
@@ -167,11 +147,8 @@ void SyncUserSettingsImpl::SetSelectedTypes(bool sync_everything,
 
   switch (delegate_->GetSyncAccountStateForPrefs()) {
     case SyncPrefs::SyncAccountState::kNotSignedIn:
-      // TODO(crbug.com/40945692): Convert to NOTREACHED.
-      DUMP_WILL_BE_NOTREACHED()
-          << "Must not set selected types while signed out";
-      break;
-    case SyncPrefs::SyncAccountState::kSignedInNotSyncing:
+      NOTREACHED();
+    case SyncPrefs::SyncAccountState::kSignedInWithoutSyncConsent:
       for (UserSelectableType type : registered_types) {
         SetSelectedType(type, types.Has(type) || sync_everything);
       }
@@ -189,16 +166,11 @@ void SyncUserSettingsImpl::SetSelectedType(UserSelectableType type,
   CHECK(registered_types.Has(type));
 
   switch (delegate_->GetSyncAccountStateForPrefs()) {
-    case SyncPrefs::SyncAccountState::kNotSignedIn: {
-      // TODO(crbug.com/40945692): Convert to NOTREACHED.
-      DUMP_WILL_BE_NOTREACHED()
-          << "Must not set selected types while signed out";
-      break;
-    }
-    case SyncPrefs::SyncAccountState::kSignedInNotSyncing: {
-      signin::GaiaIdHash gaia_id_hash = signin::GaiaIdHash::FromGaiaId(
-          delegate_->GetSyncAccountInfoForPrefs().gaia);
-      prefs_->SetSelectedTypeForAccount(type, is_type_on, gaia_id_hash);
+    case SyncPrefs::SyncAccountState::kNotSignedIn:
+      NOTREACHED();
+    case SyncPrefs::SyncAccountState::kSignedInWithoutSyncConsent: {
+      prefs_->SetSelectedTypeForAccount(
+          type, is_type_on, delegate_->GetSyncAccountInfoForPrefs().gaia);
       break;
     }
     case SyncPrefs::SyncAccountState::kSyncing: {
@@ -212,8 +184,15 @@ void SyncUserSettingsImpl::SetSelectedType(UserSelectableType type,
   }
 }
 
+void SyncUserSettingsImpl::ResetSelectedType(UserSelectableType type) {
+  CHECK_EQ(SyncPrefs::SyncAccountState::kSignedInWithoutSyncConsent,
+           delegate_->GetSyncAccountStateForPrefs());
+  prefs_->ResetSelectedTypeForAccount(
+      type, delegate_->GetSyncAccountInfoForPrefs().gaia);
+}
+
 void SyncUserSettingsImpl::KeepAccountSettingsPrefsOnlyForUsers(
-    const std::vector<signin::GaiaIdHash>& available_gaia_ids) {
+    const std::vector<GaiaId>& available_gaia_ids) {
   prefs_->KeepAccountSettingsPrefsOnlyForUsers(available_gaia_ids);
 }
 
@@ -236,7 +215,11 @@ void SyncUserSettingsImpl::SetSyncFeatureDisabledViaDashboard() {
 }
 
 void SyncUserSettingsImpl::ClearSyncFeatureDisabledViaDashboard() {
+  if (!IsSyncFeatureDisabledViaDashboard()) {
+    return;
+  }
   prefs_->ClearSyncFeatureDisabledViaDashboard();
+  delegate_->OnSyncFeatureDisabledViaDashboardCleared();
 }
 
 bool SyncUserSettingsImpl::IsSyncFeatureDisabledViaDashboard() const {
@@ -358,37 +341,39 @@ bool SyncUserSettingsImpl::SetDecryptionPassphrase(
   return crypto_->SetDecryptionPassphrase(passphrase);
 }
 
-void SyncUserSettingsImpl::SetExplicitPassphraseDecryptionNigoriKey(
-    std::unique_ptr<Nigori> nigori) {
-  return crypto_->SetExplicitPassphraseDecryptionNigoriKey(std::move(nigori));
-}
-
-std::unique_ptr<Nigori>
-SyncUserSettingsImpl::GetExplicitPassphraseDecryptionNigoriKey() const {
-  return crypto_->GetExplicitPassphraseDecryptionNigoriKey();
-}
-
 DataTypeSet SyncUserSettingsImpl::GetPreferredDataTypes() const {
   DataTypeSet types = UserSelectableTypesToDataTypes(GetSelectedTypes());
-  types.PutAll(AlwaysPreferredUserTypes());
+
 #if BUILDFLAG(IS_CHROMEOS)
-  types.PutAll(UserSelectableOsTypesToDataTypes(GetSelectedOsTypes()));
+  if (IsSyncFeatureDisabledViaDashboard()) {
+    // If sync is disabled via dashboard, only a minimal set of datatypes should
+    // sync. This prevents code changes from causing accidental behavioral
+    // differences in this ChromeOS-specific edge case, as a side effect of
+    // starting sync-the-transport.
+    types.Clear();
+  } else {
+    types.PutAll(UserSelectableOsTypesToDataTypes(GetSelectedOsTypes()));
+  }
 #endif
+
+  types.PutAll(AlwaysPreferredUserTypes());
   types.RetainAll(registered_data_types_);
 
   // Control types (in practice, NIGORI) are always considered "preferred", even
   // though they're technically not registered.
   types.PutAll(ControlTypes());
 
-  static_assert(54 == GetNumDataTypes(),
+  static_assert(63 == GetNumDataTypes(),
                 "If adding a new sync data type, update the list below below if"
                 " you want to disable the new data type for local sync, aka"
                 " roaming profiles on Windows.");
   if (prefs_->IsLocalSyncEnabled()) {
+    types.Remove(ACCOUNT_SETTING);
     types.Remove(APP_LIST);
     // Note: AUTOFILL_WALLET_CREDENTIAL *is* supported - the user can still save
     // CVVs for local credit cards.
-    types.Remove(AUTOFILL_LOYALTY_CARD);
+    types.Remove(AUTOFILL_VALUABLE);
+    types.Remove(AUTOFILL_VALUABLE_METADATA);
     types.Remove(AUTOFILL_WALLET_DATA);
     types.Remove(AUTOFILL_WALLET_METADATA);
     types.Remove(AUTOFILL_WALLET_OFFER);
@@ -404,11 +389,19 @@ DataTypeSet SyncUserSettingsImpl::GetPreferredDataTypes() const {
     types.Remove(PLUS_ADDRESS_SETTING);
     types.Remove(SECURITY_EVENTS);
     types.Remove(SEND_TAB_TO_SELF);
+    types.Remove(SHARED_COMMENT);
+    types.Remove(SHARED_TAB_GROUP_ACCOUNT_DATA);
     types.Remove(SHARED_TAB_GROUP_DATA);
     types.Remove(SHARING_MESSAGE);
     types.Remove(USER_CONSENTS);
     types.Remove(USER_EVENTS);
     types.Remove(WORKSPACE_DESK);
+    types.Remove(AI_THREAD);
+    types.Remove(CONTEXTUAL_TASK);
+    types.Remove(SKILL);
+    types.Remove(GEMINI_THREAD);
+    types.Remove(THEMES_IOS);
+    types.Remove(ACCESSIBILITY_ANNOTATION);
   }
   return types;
 }
@@ -421,15 +414,6 @@ bool SyncUserSettingsImpl::IsEncryptedDatatypePreferred() const {
   DataTypeSet preferred_types = GetPreferredDataTypes();
   const DataTypeSet encrypted_types = GetAllEncryptedDataTypes();
   DCHECK(encrypted_types.HasAll(AlwaysEncryptedUserTypes()));
-  if (ShouldAutofillWalletCredentialBeIgnoredIfOnlyEncryptedType(*prefs_)) {
-    // Remove AUTOFILL_WALLET_CREDENTIAL from the set to avoid that the
-    // function returns true for the case where the set ONLY includes
-    // AUTOFILL_WALLET_CREDENTIAL. This feature alone is not sufficient to
-    // trigger error UI, which may be confusing to some users given that strings
-    // may allude to passwords. This is a side effect of
-    // AUTOFILL_WALLET_CREDENTIAL being listed as AlwaysEncryptedUserTypes().
-    preferred_types.Remove(syncer::AUTOFILL_WALLET_CREDENTIAL);
-  }
   return !Intersection(preferred_types, encrypted_types).empty();
 }
 
@@ -438,22 +422,31 @@ std::string SyncUserSettingsImpl::GetEncryptionBootstrapToken() const {
   if (gaia_id.empty()) {
     return std::string();
   }
-  signin::GaiaIdHash gaia_id_hash = signin::GaiaIdHash::FromGaiaId(gaia_id);
-  CHECK(gaia_id_hash.IsValid());
-  return prefs_->GetEncryptionBootstrapTokenForAccount(gaia_id_hash);
+  return prefs_->GetEncryptionBootstrapTokenForAccount(gaia_id);
 }
 
 void SyncUserSettingsImpl::SetEncryptionBootstrapToken(
     const std::string& token) {
   const GaiaId& gaia_id = delegate_->GetSyncAccountInfoForPrefs().gaia;
   if (gaia_id.empty()) {
-    // TODO(crbug.com/40945692): Convert to NOTREACHED.
-    DUMP_WILL_BE_NOTREACHED() << "Must not set passphrase while signed out";
+    // The user must be signed in, so the only legit scenario where SyncService
+    // uses no Gaia ID is local sync (roaming profiles).
+    CHECK(prefs_->IsLocalSyncEnabled());
     return;
   }
-  signin::GaiaIdHash gaia_id_hash = signin::GaiaIdHash::FromGaiaId(gaia_id);
-  CHECK(gaia_id_hash.IsValid());
-  prefs_->SetEncryptionBootstrapTokenForAccount(token, gaia_id_hash);
+  prefs_->SetEncryptionBootstrapTokenForAccount(token, gaia_id);
+}
+
+bool SyncUserSettingsImpl::IsSyncClientDisabledByPolicy() const {
+  return prefs_->IsSyncClientDisabledByPolicy();
+}
+
+void SyncUserSettingsImpl::OnSyncManagedPrefChange(bool is_sync_managed) {
+  delegate_->OnSyncClientDisabledByPolicyChanged();
+}
+
+void SyncUserSettingsImpl::OnSelectedTypesPrefChange() {
+  delegate_->OnSelectedTypesChanged();
 }
 
 }  // namespace syncer

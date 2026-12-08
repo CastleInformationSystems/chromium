@@ -9,7 +9,6 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "build/build_config.h"
@@ -21,8 +20,10 @@
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/events/event_utils.h"
 #include "ui/events/keycodes/dom/dom_code.h"
+#include "ui/gfx/native_ui_types.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/context_menu_controller.h"
+#include "ui/views/focus/focus_manager.h"
 #include "ui/views/test/ax_event_counter.h"
 #include "ui/views/test/test_views.h"
 #include "ui/views/test/views_test_base.h"
@@ -219,6 +220,69 @@ TEST_F(RootViewTest, ContextMenuFromKeyEvent) {
   controller.Reset();
 #endif
 }
+
+#if BUILDFLAG(IS_MAC)
+TEST_F(RootViewTest, ContextMenuFromKeyEventMac) {
+  RootViewTestState state(this);
+  internal::RootView* root_view = state.GetRootView();
+
+  TestContextMenuController controller;
+  View* focused_view = root_view->GetContentsView();
+  focused_view->set_context_menu_controller(&controller);
+  focused_view->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  focused_view->RequestFocus();
+
+  auto expect_menu_shown = [&](ui::KeyEvent event) {
+    ui::EventDispatchDetails details = root_view->OnEventFromSource(&event);
+    EXPECT_FALSE(details.target_destroyed);
+    EXPECT_FALSE(details.dispatcher_destroyed);
+    EXPECT_EQ(1, controller.show_context_menu_calls());
+    EXPECT_EQ(focused_view, controller.menu_source_view());
+    EXPECT_EQ(ui::mojom::MenuSourceType::kKeyboard,
+              controller.menu_source_type());
+    controller.Reset();
+  };
+
+  auto expect_menu_not_shown = [&](ui::KeyEvent event) {
+    ui::EventDispatchDetails details = root_view->OnEventFromSource(&event);
+    EXPECT_FALSE(details.target_destroyed);
+    EXPECT_FALSE(details.dispatcher_destroyed);
+    EXPECT_EQ(0, controller.show_context_menu_calls());
+    EXPECT_EQ(nullptr, controller.menu_source_view());
+    EXPECT_EQ(ui::mojom::MenuSourceType::kNone, controller.menu_source_type());
+    controller.Reset();
+  };
+
+  expect_menu_shown(ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_APPS,
+                                 ui::EF_CONTROL_DOWN));
+
+  expect_menu_not_shown(ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_F10,
+                                     ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN));
+  expect_menu_not_shown(ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_F10,
+                                     ui::EF_SHIFT_DOWN));
+  expect_menu_not_shown(ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_APPS,
+                                     ui::EF_COMMAND_DOWN));
+  expect_menu_not_shown(
+      ui::KeyEvent(ui::EventType::kKeyReleased, ui::VKEY_APPS, ui::EF_NONE));
+  expect_menu_not_shown(ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_APPS,
+                                     ui::EF_COMMAND_DOWN));
+  expect_menu_not_shown(
+      ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_F10, ui::EF_NONE));
+  expect_menu_not_shown(ui::KeyEvent(ui::EventType::kKeyReleased, ui::VKEY_F10,
+                                     ui::EF_SHIFT_DOWN));
+  expect_menu_not_shown(
+      ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_A, ui::EF_NONE));
+
+  focused_view->SetEnabled(false);
+  expect_menu_not_shown(
+      ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_APPS, ui::EF_NONE));
+  focused_view->SetEnabled(true);
+
+  root_view->GetFocusManager()->ClearFocus();
+  expect_menu_not_shown(
+      ui::KeyEvent(ui::EventType::kKeyPressed, ui::VKEY_APPS, ui::EF_NONE));
+}
+#endif  // BUILDFLAG(IS_MAC)
 
 // View which handles all gesture events.
 class GestureHandlingView : public View {
@@ -649,7 +713,7 @@ TEST_F(RootViewTest, RemoveViewOnMouseEnterDispatch) {
   // to prevent test memory leak.
   RemoveViewOnEvent child(ui::EventType::kMouseEntered);
 
-  content->AddChildView(&child);
+  content->AddChildViewRaw(&child);
 
   // Make |child| smaller than the containing Widget and RootView.
   child.SetBounds(100, 100, 100, 100);
@@ -865,7 +929,6 @@ TEST_F(RootViewTest, DeleteWidgetOnMouseExitDispatchFromChild) {
   EXPECT_FALSE(widget_deletion_observer.IsWidgetAlive());
 }
 
-namespace {
 class RootViewTestDialogDelegate : public DialogDelegateView {
  public:
   RootViewTestDialogDelegate() {
@@ -898,14 +961,13 @@ class RootViewTestDialogDelegate : public DialogDelegateView {
 
   int layout_count_ = 0;
 };
-}  // namespace
 
 // Ensure only one layout happens during Widget initialization, and ensure it
 // happens at the ContentView's preferred size.
 TEST_F(RootViewTest, SingleLayoutDuringInit) {
   RootViewTestDialogDelegate* delegate = new RootViewTestDialogDelegate();
-  Widget* widget =
-      DialogDelegate::CreateDialogWidget(delegate, GetContext(), nullptr);
+  Widget* widget = DialogDelegate::CreateDialogWidget(delegate, GetContext(),
+                                                      gfx::NativeView());
   EXPECT_EQ(1, delegate->layout_count());
   widget->CloseNow();
 }
@@ -915,8 +977,8 @@ using RootViewDesktopNativeWidgetTest = ViewsTestWithDesktopNativeWidget;
 // Also test Aura desktop Widget codepaths.
 TEST_F(RootViewDesktopNativeWidgetTest, SingleLayoutDuringInit) {
   RootViewTestDialogDelegate* delegate = new RootViewTestDialogDelegate();
-  Widget* widget =
-      DialogDelegate::CreateDialogWidget(delegate, GetContext(), nullptr);
+  Widget* widget = DialogDelegate::CreateDialogWidget(delegate, GetContext(),
+                                                      gfx::NativeView());
   EXPECT_EQ(1, delegate->layout_count());
   widget->CloseNow();
 }
@@ -1015,9 +1077,9 @@ TEST_F(RootViewTest, MouseEventDispatchedToClosestEnabledView) {
   v2->SetBoundsRect(gfx::Rect(0, 0, 10, 10));
   v3->SetBoundsRect(gfx::Rect(0, 0, 10, 10));
 
-  v1->set_handle_mode(EventCountView::CONSUME_EVENTS);
-  v2->set_handle_mode(EventCountView::CONSUME_EVENTS);
-  v3->set_handle_mode(EventCountView::CONSUME_EVENTS);
+  v1->set_handle_mode(EventCountView::HandleMode::kConsumeEvents);
+  v2->set_handle_mode(EventCountView::HandleMode::kConsumeEvents);
+  v3->set_handle_mode(EventCountView::HandleMode::kConsumeEvents);
 
   ui::MouseEvent pressed_event(ui::EventType::kMousePressed, gfx::Point(5, 5),
                                gfx::Point(5, 5), ui::EventTimeForNow(), 0, 0);
@@ -1066,19 +1128,19 @@ TEST_F(RootViewTest, DoubleClickHandledIffFirstClickHandled) {
                                 gfx::Point(5, 5), ui::EventTimeForNow(), 0, 0);
 
   // First click handled, second click unhandled.
-  v1->set_handle_mode(EventCountView::CONSUME_EVENTS);
+  v1->set_handle_mode(EventCountView::HandleMode::kConsumeEvents);
   pressed_event.SetClickCount(1);
   released_event.SetClickCount(1);
   EXPECT_TRUE(root_view->OnMousePressed(pressed_event));
   root_view->OnMouseReleased(released_event);
-  v1->set_handle_mode(EventCountView::PROPAGATE_EVENTS);
+  v1->set_handle_mode(EventCountView::HandleMode::kPropagateEvents);
   pressed_event.SetClickCount(2);
   released_event.SetClickCount(2);
   EXPECT_TRUE(root_view->OnMousePressed(pressed_event));
   root_view->OnMouseReleased(released_event);
 
   // Both clicks unhandled.
-  v1->set_handle_mode(EventCountView::PROPAGATE_EVENTS);
+  v1->set_handle_mode(EventCountView::HandleMode::kPropagateEvents);
   pressed_event.SetClickCount(1);
   released_event.SetClickCount(1);
   EXPECT_FALSE(root_view->OnMousePressed(pressed_event));

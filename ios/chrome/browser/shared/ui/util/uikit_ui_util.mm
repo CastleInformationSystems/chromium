@@ -53,6 +53,40 @@ void MaybeSetUILabelScaledFont(BOOL maybe, UILabel* label, UIFont* font) {
   }
 }
 
+UIFont* PreferredFontForTextStyle(UIFontTextStyle style,
+                                  std::optional<UIFontWeight> weight,
+                                  std::optional<CGFloat> max_size) {
+  // Fallback to using the simpler method if no weight or max_size was given.
+  if (!weight.has_value() && !max_size.has_value()) {
+    return [UIFont preferredFontForTextStyle:style];
+  }
+
+  // Get a "base font", with the given style and weight.
+  UITraitCollection* default_traits =
+      [UITraitCollection traitCollectionWithPreferredContentSizeCategory:
+                             UIContentSizeCategoryLarge];
+  UIFont* base_font;
+  if (weight.has_value()) {
+    UIFontDescriptor* descriptor =
+        [UIFontDescriptor preferredFontDescriptorWithTextStyle:style
+                                 compatibleWithTraitCollection:default_traits];
+    base_font = [UIFont systemFontOfSize:descriptor.pointSize
+                                  weight:weight.value()];
+  } else {
+    base_font = [UIFont preferredFontForTextStyle:style
+                    compatibleWithTraitCollection:default_traits];
+  }
+
+  // Return a scaled version of the base font, that can be adjusted
+  // automatically by setting adjustsFontForContentSizeCategory.
+  UIFontMetrics* metrics = [UIFontMetrics metricsForTextStyle:style];
+  if (max_size.has_value()) {
+    return [metrics scaledFontForFont:base_font
+                     maximumPointSize:max_size.value()];
+  }
+  return [metrics scaledFontForFont:base_font];
+}
+
 void SetUITextFieldScaledFont(UITextField* textField, UIFont* font) {
   textField.font = [[UIFontMetrics defaultMetrics] scaledFontForFont:font];
   textField.adjustsFontForContentSizeCategory = YES;
@@ -194,6 +228,23 @@ UIImage* CircularImageFromImage(UIImage* image, CGFloat width) {
       }];
 }
 
+UIImage* ImageWithCornerRadius(UIImage* image, CGFloat cornerRadius) {
+  CGRect rect = CGRectMake(0, 0, image.size.width, image.size.height);
+
+  UIGraphicsImageRenderer* renderer =
+      [[UIGraphicsImageRenderer alloc] initWithSize:rect.size];
+
+  UIImage* roundedImage = [renderer
+      imageWithActions:^(UIGraphicsImageRendererContext* rendererContext) {
+        UIBezierPath* path =
+            [UIBezierPath bezierPathWithRoundedRect:rect
+                                       cornerRadius:cornerRadius];
+        [path addClip];
+        [image drawInRect:rect];
+      }];
+  return roundedImage;
+}
+
 bool IsPortrait(UIWindow* window) {
   UIInterfaceOrientation orient = GetInterfaceOrientation(window);
   return UIInterfaceOrientationIsPortrait(orient) ||
@@ -202,6 +253,21 @@ bool IsPortrait(UIWindow* window) {
 
 bool IsLandscape(UIWindow* window) {
   return UIInterfaceOrientationIsLandscape(GetInterfaceOrientation(window));
+}
+
+bool CanShowTabStrip(UITraitCollection* traitCollection) {
+  if (IsRegularXRegularSizeClass(traitCollection)) {
+    return true;
+  }
+  if (@available(iOS 26, *)) {
+    return ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET;
+  }
+
+  return false;
+}
+
+bool CanShowTabStrip(id<UITraitEnvironment> environment) {
+  return CanShowTabStrip(environment.traitCollection);
 }
 
 bool IsCompactWidth(id<UITraitEnvironment> environment) {
@@ -359,7 +425,7 @@ NSAttributedString* TextForTabGroupCount(int count, CGFloat font_size) {
   if (count <= 0) {
     string = @"";
   } else if (count < 100) {
-    string = [NSString stringWithFormat:@"+%d", count];
+    string = [NSString stringWithFormat:@"%d", count];
   } else {
     string = @"99+";
   }
@@ -386,15 +452,15 @@ UIView* ViewHierarchyRootForView(UIView* view) {
   return ViewHierarchyRootForView(view.superview);
 }
 
-bool IsScrollViewScrolledToTop(UIScrollView* scroll_view) {
-  return scroll_view.contentOffset.y <= -scroll_view.adjustedContentInset.top;
+CGFloat RemainingScrollDistanceToTop(UIScrollView* scroll_view) {
+  return scroll_view.contentOffset.y + scroll_view.adjustedContentInset.top;
 }
 
-bool IsScrollViewScrolledToBottom(UIScrollView* scroll_view) {
+CGFloat RemainingScrollDistanceToBottom(UIScrollView* scroll_view) {
   CGFloat scrollable_height = scroll_view.contentSize.height +
                               scroll_view.adjustedContentInset.bottom -
                               scroll_view.bounds.size.height;
-  return scroll_view.contentOffset.y >= scrollable_height;
+  return scrollable_height - scroll_view.contentOffset.y;
 }
 
 CGFloat DeviceCornerRadius() {
@@ -411,9 +477,18 @@ CGFloat DeviceCornerRadius() {
     }
   }
 
-  const BOOL isRoundedDevice =
-      (idiom == UIUserInterfaceIdiomPhone && window.safeAreaInsets.bottom);
-  return isRoundedDevice ? 40.0 : 0.0;
+  // Estimated iPhone rounded corners radii.
+  if (window.safeAreaInsets.bottom && idiom == UIUserInterfaceIdiomPhone) {
+    return 50.0;
+  }
+
+  // Estimated iPad rounded corners radii.
+  if (window.safeAreaInsets.bottom && idiom == UIUserInterfaceIdiomPad) {
+    return 18.0;
+  }
+
+  // Device has square corners.
+  return 0.0;
 }
 
 bool IsBottomOmniboxAvailable() {
@@ -445,11 +520,9 @@ NSArray<UITrait>* TraitCollectionSetForTraits(NSArray<UITrait>* traits) {
       UITraitVerticalSizeClass.class
     ] mutableCopy];
 
-#if defined(__IPHONE_18_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_18_0
     if (@available(iOS 18, *)) {
       [mutableTraits addObject:UITraitListEnvironment.class];
     }
-#endif
 
     everyUIMutableTrait = [NSArray arrayWithArray:mutableTraits];
   });

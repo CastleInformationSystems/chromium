@@ -36,19 +36,34 @@ using content::BrowserThread;
 
 namespace custom_handlers {
 
-base::Value::Dict GetProtocolHandlerValue(const std::string& protocol,
-                                          const std::string& url) {
-  base::Value::Dict value;
+base::DictValue GetProtocolHandlerValue(
+    const std::string& protocol,
+    const std::string& url,
+    bool is_confirmed = true,
+    std::optional<std::string> app_id = std::nullopt,
+    std::optional<std::string> extension_id = std::nullopt) {
+  base::DictValue value;
   value.Set("protocol", protocol);
   value.Set("url", url);
+  value.Set("is_confirmed", is_confirmed);
+  if (app_id.has_value()) {
+    value.Set("app_id", *app_id);
+  }
+  if (extension_id.has_value()) {
+    value.Set("extension_id", *extension_id);
+  }
   return value;
 }
 
-base::Value::Dict GetProtocolHandlerValueWithDefault(
+base::DictValue GetProtocolHandlerValueWithDefault(
     const std::string& protocol,
     const std::string& url,
-    bool is_default) {
-  base::Value::Dict value = GetProtocolHandlerValue(protocol, url);
+    bool is_default,
+    bool is_confirmed = true,
+    std::optional<std::string> app_id = std::nullopt,
+    std::optional<std::string> extension_id = std::nullopt) {
+  base::DictValue value = GetProtocolHandlerValue(protocol, url, is_confirmed,
+                                                  app_id, extension_id);
   value.Set("default", is_default);
   return value;
 }
@@ -145,6 +160,14 @@ class ProtocolHandlerRegistryTest : public testing::Test {
     return ProtocolHandler::CreateWebAppProtocolHandler(protocol, url, app_id);
   }
 
+  ProtocolHandler CreateExtensionProtocolHandler(
+      const std::string& protocol,
+      const GURL& url,
+      const std::string& extension_id) {
+    return ProtocolHandler::CreateExtensionProtocolHandler(protocol, url,
+                                                           extension_id);
+  }
+
   bool ProtocolHandlerCanRegisterProtocol(
       const std::string& protocol,
       const GURL& handler_url,
@@ -160,7 +183,7 @@ class ProtocolHandlerRegistryTest : public testing::Test {
   }
 
   int InPrefHandlerCount() {
-    const base::Value::List& in_pref_handlers = GetPrefs()->GetList(
+    const base::ListValue& in_pref_handlers = GetPrefs()->GetList(
         custom_handlers::prefs::kRegisteredProtocolHandlers);
     return static_cast<int>(in_pref_handlers.size());
   }
@@ -174,7 +197,7 @@ class ProtocolHandlerRegistryTest : public testing::Test {
   }
 
   int InPrefIgnoredHandlerCount() {
-    const base::Value::List& in_pref_ignored_handlers =
+    const base::ListValue& in_pref_ignored_handlers =
         GetPrefs()->GetList(custom_handlers::prefs::kIgnoredProtocolHandlers);
     return static_cast<int>(in_pref_ignored_handlers.size());
   }
@@ -296,7 +319,8 @@ TEST_F(ProtocolHandlerRegistryTest, SaveAndLoad) {
 
 TEST_F(ProtocolHandlerRegistryTest, Encode) {
   base::Time now = base::Time::Now();
-  ProtocolHandler handler("news", GURL("https://example.com"), "app_id", now,
+  ProtocolHandler handler("news", GURL("https://example.com"), "app_id",
+                          std::nullopt, now, true,
                           blink::ProtocolHandlerSecurityLevel::kStrict);
   auto value = handler.Encode();
   ProtocolHandler recreated = ProtocolHandler::CreateProtocolHandler(value);
@@ -378,6 +402,34 @@ TEST_F(ProtocolHandlerRegistryTest, ClearHandlersBetween) {
   EXPECT_FALSE(registry()->IsIgnored(ignored1));
   EXPECT_FALSE(registry()->IsIgnored(ignored2));
   EXPECT_FALSE(registry()->IsIgnored(ignored3));
+}
+
+TEST_F(ProtocolHandlerRegistryTest, TestExtensionProtocolHandlers) {
+  const std::string kIdFoo("fooabbbbccccddddeeeeffffgggghhhh");
+  ProtocolHandler ph1 =
+      CreateExtensionProtocolHandler("news", GURL("https://test/%s"), kIdFoo);
+  registry()->OnAcceptRegisterProtocolHandler(ph1);
+  ASSERT_TRUE(registry()->IsHandledProtocol("news"));
+  ASSERT_TRUE(registry()->IsDefault(ph1));
+
+  const std::string kIdBar("barabbbbccccddddeeeeffffgggghhhh");
+  ProtocolHandler ph2 =
+      CreateExtensionProtocolHandler("mailto", GURL("https://test/%s"), kIdBar);
+  registry()->OnAcceptRegisterProtocolHandler(ph2);
+  ASSERT_TRUE(registry()->IsHandledProtocol("mailto"));
+  ASSERT_TRUE(registry()->IsDefault(ph2));
+
+  {
+    ProtocolHandlerRegistry::ProtocolHandlerList handlers =
+        registry()->GetExtensionProtocolHandlers();
+    ASSERT_EQ(static_cast<size_t>(2), handlers.size());
+  }
+
+  {
+    ProtocolHandlerRegistry::ProtocolHandlerList handlers =
+        registry()->GetExtensionProtocolHandlers(kIdBar);
+    ASSERT_EQ(static_cast<size_t>(1), handlers.size());
+  }
 }
 
 TEST_F(ProtocolHandlerRegistryTest, TestEnabledDisabled) {
@@ -808,8 +860,8 @@ TEST_F(ProtocolHandlerRegistryTest, TestInstallDefaultHandler) {
 #define URL_p3u1 "https://p3u1.com/%s"
 
 TEST_F(ProtocolHandlerRegistryTest, TestPrefPolicyOverlapRegister) {
-  base::Value::List handlers_registered_by_pref;
-  base::Value::List handlers_registered_by_policy;
+  base::ListValue handlers_registered_by_pref;
+  base::ListValue handlers_registered_by_policy;
 
   handlers_registered_by_pref.Append(
       GetProtocolHandlerValueWithDefault("news", URL_p1u2, true));
@@ -888,8 +940,8 @@ TEST_F(ProtocolHandlerRegistryTest, TestPrefPolicyOverlapRegister) {
 }
 
 TEST_F(ProtocolHandlerRegistryTest, TestPrefPolicyOverlapIgnore) {
-  base::Value::List handlers_ignored_by_pref;
-  base::Value::List handlers_ignored_by_policy;
+  base::ListValue handlers_ignored_by_pref;
+  base::ListValue handlers_ignored_by_policy;
 
   handlers_ignored_by_pref.Append(GetProtocolHandlerValue("news", URL_p1u1));
   handlers_ignored_by_pref.Append(GetProtocolHandlerValue("news", URL_p1u2));
@@ -1169,13 +1221,67 @@ TEST_F(ProtocolHandlerRegistryTest, ProtocolHandlerSecurityLevels) {
       blink::ProtocolHandlerSecurityLevel::kExtensionFeatures));
 }
 
+TEST_F(ProtocolHandlerRegistryTest, OnlyExtensionHandlersUnconfirmed) {
+  registry()->OnAcceptRegisterProtocolHandler(
+      CreateProtocolHandler("web+play", GURL("https://test/%s")));
+  EXPECT_TRUE(registry()->IsProtocolHandlerConfirmed("web+play"));
+
+  const std::string kIdFoo("fooId");
+  registry()->OnAcceptRegisterProtocolHandler(
+      CreateWebAppProtocolHandler("web+mail", GURL("https://test/%s"), kIdFoo));
+  EXPECT_TRUE(registry()->IsProtocolHandlerConfirmed("web+mail"));
+
+  const std::string kIdBar("barabbbbccccddddeeeeffffgggghhhh");
+  registry()->OnAcceptRegisterProtocolHandler(CreateExtensionProtocolHandler(
+      "web+news", GURL("https://test/%s"), kIdBar));
+  EXPECT_FALSE(registry()->IsProtocolHandlerConfirmed("web+news"));
+}
+
+TEST_F(ProtocolHandlerRegistryTest, ConfirmHandler) {
+  const std::string kIdBar("barabbbbccccddddeeeeffffgggghhhh");
+  registry()->OnAcceptRegisterProtocolHandler(CreateExtensionProtocolHandler(
+      "web+news", GURL("https://test/%s"), kIdBar));
+  EXPECT_FALSE(registry()->IsProtocolHandlerConfirmed("web+news"));
+
+  registry()->ConfirmProtocolHandler("web+news", false /*save*/);
+  EXPECT_TRUE(registry()->IsProtocolHandlerConfirmed("web+news"));
+}
+
+TEST_F(ProtocolHandlerRegistryTest, RestoreUnconfirmedHandlerFromPref) {
+  const std::string kIdBar("barabbbbccccddddeeeeffffgggghhhh");
+  base::ListValue handlers_registered_by_pref;
+
+  handlers_registered_by_pref.Append(GetProtocolHandlerValueWithDefault(
+      "news", URL_p1u1, true, false, std::nullopt, kIdBar));
+
+  GetPrefs()->SetList(custom_handlers::prefs::kRegisteredProtocolHandlers,
+                      std::move(handlers_registered_by_pref));
+  registry()->InitProtocolSettings();
+
+  ASSERT_TRUE(registry()->IsHandledProtocol("news"));
+  EXPECT_FALSE(registry()->IsProtocolHandlerConfirmed("news"));
+}
+
+TEST_F(ProtocolHandlerRegistryTest, ConfirmHandlerAndSave) {
+  const std::string kIdBar("barabbbbccccddddeeeeffffgggghhhh");
+  registry()->OnAcceptRegisterProtocolHandler(CreateExtensionProtocolHandler(
+      "web+news", GURL("https://test/%s"), kIdBar));
+  EXPECT_FALSE(registry()->IsProtocolHandlerConfirmed("web+news"));
+
+  registry()->ConfirmProtocolHandler("web+news", true /*save*/);
+  EXPECT_TRUE(registry()->IsProtocolHandlerConfirmed("web+news"));
+
+  // Restore the registry from prefs.
+  delegate()->Reset();
+  RecreateRegistry(true);
+  EXPECT_TRUE(registry()->IsProtocolHandlerConfirmed("web+news"));
+}
+
 namespace {
 
 enum class ProtocolTestMode {
-  kFtpOffPaytoOn,
-  kFtpOnPaytoOff,
-  kFtpOnPaytoOn,
-  kFtpOffPaytoOff,
+  kPaytoOff,
+  kPaytoOn,
 };
 
 }  // namespace
@@ -1190,27 +1296,14 @@ class ProtocolHandlerRegistrySchemeTest
   void SetUp() override {
     ProtocolHandlerRegistryTest::SetUp();
     switch (GetParam()) {
-    case ProtocolTestMode::kFtpOffPaytoOn:
-      scoped_feature_list_.InitWithFeatures(
-          {blink::features::kSafelistPaytoToRegisterProtocolHandler},
-          {blink::features::kSafelistFTPToRegisterProtocolHandler});
-      break;
-    case ProtocolTestMode::kFtpOnPaytoOff:
-      scoped_feature_list_.InitWithFeatures(
-          {blink::features::kSafelistFTPToRegisterProtocolHandler},
-          {blink::features::kSafelistPaytoToRegisterProtocolHandler});
-      break;
-    case ProtocolTestMode::kFtpOnPaytoOn:
-      scoped_feature_list_.InitWithFeatures(
-          {blink::features::kSafelistFTPToRegisterProtocolHandler,
-          blink::features::kSafelistPaytoToRegisterProtocolHandler}, {});
-      break;
-    case ProtocolTestMode::kFtpOffPaytoOff:
-    default:
-      scoped_feature_list_.InitWithFeatures({},
-          {blink::features::kSafelistFTPToRegisterProtocolHandler,
-          blink::features::kSafelistPaytoToRegisterProtocolHandler});
-      break;
+      case ProtocolTestMode::kPaytoOff:
+        scoped_feature_list_.InitWithFeatures(
+            {}, {blink::features::kSafelistPaytoToRegisterProtocolHandler});
+        break;
+      case ProtocolTestMode::kPaytoOn:
+        scoped_feature_list_.InitWithFeatures(
+            {blink::features::kSafelistPaytoToRegisterProtocolHandler}, {});
+        break;
     }
   }
 
@@ -1218,10 +1311,8 @@ class ProtocolHandlerRegistrySchemeTest
 };
 INSTANTIATE_TEST_SUITE_P(All,
                          ProtocolHandlerRegistrySchemeTest,
-                         testing::Values(ProtocolTestMode::kFtpOffPaytoOn,
-                                         ProtocolTestMode::kFtpOnPaytoOff,
-                                         ProtocolTestMode::kFtpOnPaytoOn,
-                                         ProtocolTestMode::kFtpOffPaytoOff));
+                         testing::Values(ProtocolTestMode::kPaytoOff,
+                                         ProtocolTestMode::kPaytoOn));
 // See
 // https://html.spec.whatwg.org/multipage/system-state.html#safelisted-scheme
 TEST_P(ProtocolHandlerRegistrySchemeTest, SafelistedSchemes) {
@@ -1241,20 +1332,14 @@ TEST_P(ProtocolHandlerRegistrySchemeTest, SafelistedSchemes) {
   for (auto& scheme : kFtpSchemes) {
     registry()->OnAcceptRegisterProtocolHandler(
         CreateProtocolHandler(scheme, GURL("https://example.com/url=%s")));
-    if (GetParam() == ProtocolTestMode::kFtpOnPaytoOff ||
-        GetParam() == ProtocolTestMode::kFtpOnPaytoOn) {
-      ASSERT_TRUE(registry()->IsHandledProtocol(scheme));
-    } else {
-      ASSERT_FALSE(registry()->IsHandledProtocol(scheme));
-    }
+    ASSERT_TRUE(registry()->IsHandledProtocol(scheme));
   }
   registry()->OnAcceptRegisterProtocolHandler(
     CreateProtocolHandler(kPaytoScheme, GURL("https://example.com/url=%s")));
-  if (GetParam() == ProtocolTestMode::kFtpOffPaytoOn ||
-      GetParam() == ProtocolTestMode::kFtpOnPaytoOn) {
-     ASSERT_TRUE(registry()->IsHandledProtocol(kPaytoScheme));
+  if (GetParam() == ProtocolTestMode::kPaytoOn) {
+    ASSERT_TRUE(registry()->IsHandledProtocol(kPaytoScheme));
   } else {
-     ASSERT_FALSE(registry()->IsHandledProtocol(kPaytoScheme));
+    ASSERT_FALSE(registry()->IsHandledProtocol(kPaytoScheme));
   }
 }
 

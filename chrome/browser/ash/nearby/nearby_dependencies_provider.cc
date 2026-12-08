@@ -11,6 +11,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/singleton.h"
+#include "base/notimplemented.h"
 #include "chrome/browser/ash/nearby/bluetooth_adapter_manager.h"
 #include "chrome/browser/ash/nearby/nearby_dependencies_provider_factory.h"
 #include "chrome/browser/ash/nearby/presence/credential_storage/credential_storage_initializer.h"
@@ -293,26 +294,18 @@ NearbyDependenciesProvider::GetWifiLanDependencies() {
       std::move(tcp_socket_factory.receiver));
 
   MojoPipe<::sharing::mojom::MdnsManager> mdns_manager;
-  if (::features::IsNearbyMdnsEnabled()) {
-    mojo::MakeSelfOwnedReceiver(
-        std::make_unique<::nearby::sharing::NearbyConnectionsMdnsManager>(),
-        std::move(mdns_manager.receiver));
-  }
+  mojo::MakeSelfOwnedReceiver(
+      std::make_unique<::nearby::sharing::NearbyConnectionsMdnsManager>(),
+      std::move(mdns_manager.receiver));
 
   return ::sharing::mojom::WifiLanDependencies::New(
       std::move(cros_network_config.remote),
       std::move(firewall_hole_factory.remote),
-      std::move(tcp_socket_factory.remote),
-      (::features::IsNearbyMdnsEnabled() ? std::move(mdns_manager.remote)
-                                         : mojo::NullRemote()));
+      std::move(tcp_socket_factory.remote), std::move(mdns_manager.remote));
 }
 
 sharing::mojom::WifiDirectDependenciesPtr
 NearbyDependenciesProvider::GetWifiDirectDependencies() {
-  if (!ash::features::IsWifiDirectEnabled()) {
-    return nullptr;
-  }
-
   MojoPipe<sharing::mojom::FirewallHoleFactory> firewall_hole_factory;
   mojo::MakeSelfOwnedReceiver(
       std::make_unique<NearbyConnectionsFirewallHoleFactory>(),

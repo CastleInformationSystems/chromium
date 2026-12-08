@@ -4,8 +4,9 @@
 
 #include "extensions/browser/extension_registrar.h"
 
+#include "base/check_is_test.h"
 #include "base/check_op.h"
-#include "base/containers/contains.h"
+#include "base/debug/alias.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -18,13 +19,16 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "extensions/browser/blocklist_extension_prefs.h"
+#include "extensions/browser/delayed_install_manager.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_host.h"
+#include "extensions/browser/extension_pref_names.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registrar_factory.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/extension_util.h"
+#include "extensions/browser/extensions_browser_client.h"
 #include "extensions/browser/lazy_context_id.h"
 #include "extensions/browser/lazy_context_task_queue.h"
 #include "extensions/browser/management_policy.h"
@@ -46,10 +50,20 @@ namespace extensions {
 namespace {
 
 BASE_FEATURE(kExtensionUpdatesImmediatelyUnregisterWorker,
-             "ExtensionUpdatesImmediatelyUnregisterWorker",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+bool g_disable_lazy_context_spinup_for_test = false;
+
 }  // namespace
+
+// Returns an empty set to clear disable reasons when a new extension version
+// is installed. Override this method to preserve specific disable reasons
+// across extension updates.
+base::flat_set<int> ExtensionRegistrar::Delegate::GetDisableReasonsOnInstalled(
+    const Extension* extension,
+    int install_flags) {
+  return {};
+}
 
 ExtensionRegistrar::ExtensionRegistrar(content::BrowserContext* browser_context)
     : browser_context_(browser_context),
@@ -73,8 +87,34 @@ ExtensionRegistrar* ExtensionRegistrar::Get(content::BrowserContext* context) {
   return ExtensionRegistrarFactory::GetForBrowserContext(context);
 }
 
-void ExtensionRegistrar::SetDelegate(Delegate* delegate) {
+void ExtensionRegistrar::Init(
+    Delegate* delegate,
+    bool extensions_enabled,
+    const base::CommandLine* command_line,
+    const base::FilePath& install_directory,
+    const base::FilePath& unpacked_install_directory) {
   delegate_ = delegate;
+  // Figure out if extension installation should be enabled.
+  if (ExtensionsBrowserClient::Get()->AreExtensionsDisabled(*command_line,
+                                                            browser_context_)) {
+    extensions_enabled = false;
+  }
+
+  extensions_enabled_ = extensions_enabled;
+  install_directory_ = install_directory;
+  unpacked_install_directory_ = unpacked_install_directory;
+
+  // TODO(https://crbug.com/410635478): We can't put this in ctor because
+  // there's a KeyedService cycle between DelayedInstallManager and
+  // ExtensionRegistrar.
+  delayed_install_manager_ = DelayedInstallManager::Get(browser_context_);
+  delayed_install_manager_observation_.Reset();
+  delayed_install_manager_observation_.Observe(delayed_install_manager_);
+}
+
+bool ExtensionRegistrar::IsInitialized() const {
+  // The registrar is initialized if a delegate has been assigned.
+  return !!delegate_;
 }
 
 base::WeakPtr<ExtensionRegistrar> ExtensionRegistrar::GetWeakPtr() {
@@ -86,6 +126,18 @@ void ExtensionRegistrar::Shutdown() {
   // the `ExtensionSystem` keyed service is destroyed.
   extension_system_ = nullptr;
   delegate_ = nullptr;
+  delayed_install_manager_observation_.Reset();
+  delayed_install_manager_ = nullptr;
+}
+
+void ExtensionRegistrar::OnDelayedInstallFinished(
+    scoped_refptr<const Extension> extension) {
+  ExtensionPrefs::DelayedInstallInfo info =
+      extension_prefs_->GetDelayedInstallInfo(extension->id());
+
+  AddNewOrUpdatedExtension(extension.get(), info.install_flags,
+                           info.page_ordinal, info.install_parameter,
+                           std::move(info.ruleset_install_prefs));
 }
 
 void ExtensionRegistrar::AddExtension(
@@ -94,7 +146,7 @@ void ExtensionRegistrar::AddExtension(
 
   if (!Manifest::IsValidLocation(extension->location())) {
     // TODO(devlin): We should *never* add an extension with an invalid
-    // location, but some bugs (e.g. crbug.com/692069) seem to indicate we do.
+    // location, but some bugs (e.g. crbug.com/41301792) seem to indicate we do.
     // Track down the cases when this can happen, and remove this
     // DumpWithoutCrashing() (possibly replacing it with a CHECK).
     DEBUG_ALIAS_FOR_CSTR(extension_id_copy, extension->id().c_str(), 33);
@@ -107,14 +159,14 @@ void ExtensionRegistrar::AddExtension(
     NOTREACHED();
   }
 
-  if (!delegate_->CanAddExtension(extension.get())) {
+  if (!CanAddExtension(extension.get())) {
     return;
   }
 
-  bool is_extension_loaded = false;
+  bool is_extension_installed = false;
   const Extension* old = registry_->GetInstalledExtension(extension->id());
   if (old) {
-    is_extension_loaded = true;
+    is_extension_installed = true;
     int version_compare_result = extension->version().CompareTo(old->version());
     // Other than for unpacked extensions, we should not be downgrading.
     if (!Manifest::IsUnpackedLocation(extension->location()) &&
@@ -142,13 +194,14 @@ void ExtensionRegistrar::AddExtension(
   UntrackTerminatedExtension(extension->id());
 
   // Notify the delegate we will add the extension.
+  CHECK(delegate_);
   delegate_->PreAddExtension(extension.get(), old);
 
   if (was_reloading) {
     failed_to_reload_unpacked_extensions_.erase(extension->path());
     ReplaceReloadedExtension(extension);
   } else {
-    if (is_extension_loaded) {
+    if (is_extension_installed) {
       // To upgrade an extension in place, remove the old one and then activate
       // the new one. ReloadExtension disables the extension, which is
       // sufficient.
@@ -189,7 +242,7 @@ void ExtensionRegistrar::AddNewExtension(
     // of this class, and ExtensionService checks when loading installed
     // extensions.
     registry_->AddBlocklisted(extension);
-  } else if (delegate_->ShouldBlockExtension(extension.get())) {
+  } else if (ShouldBlockExtension(extension.get())) {
     DCHECK(!Manifest::IsComponentLocation(extension->location()));
     registry_->AddBlocked(extension);
   } else if (extension_prefs_->IsExtensionDisabled(extension->id())) {
@@ -198,6 +251,36 @@ void ExtensionRegistrar::AddNewExtension(
     registry_->AddEnabled(extension);
     ActivateExtension(extension.get(), true);
   }
+}
+
+void ExtensionRegistrar::AddNewOrUpdatedExtension(
+    const Extension* extension,
+    int install_flags,
+    const syncer::StringOrdinal& page_ordinal,
+    const std::string& install_parameter,
+    base::DictValue ruleset_install_prefs) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  base::flat_set<int> disable_reasons =
+      delegate_->GetDisableReasonsOnInstalled(extension, install_flags);
+  extension_prefs_->OnExtensionInstalled(
+      extension, disable_reasons, page_ordinal, install_flags,
+      install_parameter, std::move(ruleset_install_prefs));
+
+  delayed_install_manager_->Remove(extension->id());
+
+  delegate_->OnAddNewOrUpdatedExtension(extension);
+
+  FinishInstallation(extension);
+}
+
+void ExtensionRegistrar::OnExtensionInstalled(
+    const Extension* extension,
+    const syncer::StringOrdinal& page_ordinal,
+    int install_flags,
+    base::DictValue ruleset_install_prefs) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  delegate_->OnExtensionInstalled(extension, page_ordinal, install_flags,
+                                  std::move(ruleset_install_prefs));
 }
 
 void ExtensionRegistrar::RemoveExtension(const ExtensionId& extension_id,
@@ -230,8 +313,15 @@ void ExtensionRegistrar::RemoveExtension(const ExtensionId& extension_id,
   reloading_extensions_.erase(extension->id());
 
   if (registry_->enabled_extensions().Contains(extension_id)) {
+    // Put the pending removal extension in disabled set because underlying
+    // code of `DeactivateExtension` needs to access it.
+    // See https://crbug.com/443038597
+    registry_->AddDisabled(extension);
+
     registry_->RemoveEnabled(extension_id);
     DeactivateExtension(extension.get(), reason);
+
+    registry_->RemoveDisabled(extension_id);
   } else {
     // The extension was already deactivated from the call to
     // DisableExtension().
@@ -261,7 +351,7 @@ void ExtensionRegistrar::EnableExtension(const ExtensionId& extension_id) {
     return;
 
   // Now that we know the extension can be enabled, update the prefs.
-  extension_prefs_->SetExtensionEnabled(extension_id);
+  extension_prefs_->ClearDisableReasons(extension_id);
 
   // This can happen if sync enables an extension that is not installed yet.
   if (!extension)
@@ -291,6 +381,7 @@ void ExtensionRegistrar::DisableExtensionWithRawReasons(
   scoped_refptr<const Extension> extension =
       registry_->GetExtensionById(extension_id, ExtensionRegistry::EVERYTHING);
 
+  CHECK(delegate_);
   bool is_controlled_extension =
       !delegate_->CanDisableExtension(extension.get());
 
@@ -329,8 +420,8 @@ void ExtensionRegistrar::DisableExtensionWithRawReasons(
     return;
   }
 
-  extension_prefs_->SetExtensionDisabledWithRawReasons(passkey, extension_id,
-                                                       disable_reasons);
+  extension_prefs_->ReplaceRawDisableReasons(passkey, extension_id,
+                                             disable_reasons);
 
   int include_mask =
       ExtensionRegistry::EVERYTHING & ~ExtensionRegistry::DISABLED;
@@ -435,7 +526,7 @@ base::flat_set<int> ExtensionRegistrar::GetDisableReasonsOnInstalled(
     // the initial install if it is supposed to be, and this allows us to turn
     // this on for other platforms without disabling already-installed
     // extensions.
-    if (extension->GetType() != Manifest::TYPE_HOSTED_APP &&
+    if (extension->GetType() != Manifest::Type::kHostedApp &&
         Manifest::IsExternalLocation(extension->location()) &&
         !extension_prefs_->IsExternalExtensionAcknowledged(extension->id()) &&
         !is_update_from_same_type) {
@@ -444,6 +535,37 @@ base::flat_set<int> ExtensionRegistrar::GetDisableReasonsOnInstalled(
   }
 
   return {};
+}
+
+void ExtensionRegistrar::AddComponentExtension(const Extension* extension) {
+  extension_prefs_->ClearInapplicableDisableReasonsForComponentExtension(
+      extension->id());
+  const std::string old_version_string(
+      extension_prefs_->GetVersionString(extension->id()));
+  const base::Version old_version(old_version_string);
+
+  VLOG(1) << "AddComponentExtension " << extension->name();
+  if (!old_version.IsValid() || old_version != extension->version()) {
+    VLOG(1) << "Component extension " << extension->name() << " ("
+            << extension->id() << ") installing/upgrading from '"
+            << old_version_string << "' to "
+            << extension->version().GetString();
+
+    // If there was a previous installation, we need to clear the extension
+    // service worker. This is a workaround to ensure component extension
+    // updates are applied. See crbug.com/425464855.
+    if (old_version.IsValid()) {
+      UnregisterServiceWorkerWithRootScope(extension);
+    }
+    // TODO(crbug.com/40508457): If needed, add support for Declarative Net
+    // Request to component extensions and pass the ruleset install prefs here.
+    AddNewOrUpdatedExtension(extension, kInstallFlagNone,
+                             syncer::StringOrdinal(), std::string(),
+                             /*ruleset_install_prefs=*/{});
+    return;
+  }
+
+  AddExtension(extension);
 }
 
 void ExtensionRegistrar::RemoveComponentExtension(
@@ -506,77 +628,13 @@ std::vector<scoped_refptr<DevToolsAgentHost>> GetDevToolsAgentHostsFor(
 }
 }  // namespace
 
-void ExtensionRegistrar::ReloadExtension(
-    const ExtensionId extension_id,  // Passed by value because reloading can
-                                     // invalidate a reference to the ID.
-    LoadErrorBehavior load_error_behavior) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+void ExtensionRegistrar::ReloadExtension(const ExtensionId& extension_id) {
+  DoReloadExtension(extension_id, LoadErrorBehavior::kNoisy);
+}
 
-  base::FilePath path;
-
-  const Extension* disabled_extension =
-      registry_->disabled_extensions().GetByID(extension_id);
-
-  if (disabled_extension) {
-    path = disabled_extension->path();
-  }
-
-  // If the extension is already reloading, don't reload again.
-  if (extension_prefs_->HasDisableReason(extension_id,
-                                         disable_reason::DISABLE_RELOAD)) {
-    DCHECK(disabled_extension);
-    // If an unpacked extension previously failed to reload, it will still be
-    // marked as disabled, but we can try to reload it again - the developer
-    // may have fixed the issue.
-    if (failed_to_reload_unpacked_extensions_.count(path) == 0)
-      return;
-    failed_to_reload_unpacked_extensions_.erase(path);
-  }
-  // Ignore attempts to reload a blocklisted or blocked extension. Sometimes
-  // this can happen in a convoluted reload sequence triggered by the
-  // termination of a blocklisted or blocked extension and a naive attempt to
-  // reload it. For an example see http://crbug.com/373842.
-  if (registry_->blocklisted_extensions().Contains(extension_id) ||
-      registry_->blocked_extensions().Contains(extension_id)) {
-    return;
-  }
-
-  const Extension* enabled_extension =
-      registry_->enabled_extensions().GetByID(extension_id);
-
-  // Disable the extension if it's loaded. It might not be loaded if it crashed.
-  if (enabled_extension) {
-    // If the extension has an inspector open for its background page, detach
-    // the inspector and hang onto a cookie for it, so that we can reattach
-    // later.
-    // TODO(yoz): this is not incognito-safe!
-    ProcessManager* manager = ProcessManager::Get(browser_context_);
-    auto agent_hosts = GetDevToolsAgentHostsFor(manager, enabled_extension);
-    if (!agent_hosts.empty()) {
-      for (auto& host : agent_hosts) {
-        // Let DevTools know we'll be back once extension is reloaded.
-        host->DisconnectWebContents();
-      }
-      // Retain DevToolsAgentHosts for the extension being reloaded to prevent
-      // client disconnecting. We will re-attach later, when the extension is
-      // loaded.
-      // TODO(crbug.com/40196582): clean up upon failure to reload.
-      orphaned_dev_tools_[extension_id] = std::move(agent_hosts);
-    }
-    path = enabled_extension->path();
-    DisableExtension(extension_id, {disable_reason::DISABLE_RELOAD});
-    DCHECK(registry_->disabled_extensions().Contains(extension_id));
-    reloading_extensions_.insert(extension_id);
-  } else if (!disabled_extension) {
-    std::map<ExtensionId, base::FilePath>::const_iterator iter =
-        unloaded_extension_paths_.find(extension_id);
-    if (iter == unloaded_extension_paths_.end()) {
-      return;
-    }
-    path = unloaded_extension_paths_[extension_id];
-  }
-
-  delegate_->LoadExtensionForReload(extension_id, path, load_error_behavior);
+void ExtensionRegistrar::ReloadExtensionWithQuietFailure(
+    const ExtensionId& extension_id) {
+  DoReloadExtension(extension_id, LoadErrorBehavior::kQuiet);
 }
 
 bool ExtensionRegistrar::UninstallExtension(
@@ -600,7 +658,7 @@ bool ExtensionRegistrar::UninstallExtension(
   // managed extensions.
   // Shared modules being uninstalled will also set |external_uninstall| to true
   // so that we can guarantee users don't uninstall a shared module.
-  // (crbug.com/273300)
+  // (crbug.com/40329049)
   // TODO(rdevlin.cronin): This is probably not right. We should do something
   // else, like include an enum IS_INTERNAL_UNINSTALL or IS_USER_UNINSTALL so
   // we don't do this.
@@ -646,7 +704,7 @@ bool ExtensionRegistrar::UninstallExtension(
 
   // Perform the necessary clean up work after extension un-installation event
   // has been notified to all observers.
-  delegate_->PostNotifyUninstallExtension(extension.get());
+  delayed_install_manager_->Remove(extension->id());
 
   extension_prefs_->OnExtensionUninstalled(
       extension->id(), extension->location(), external_uninstall);
@@ -695,7 +753,7 @@ void ExtensionRegistrar::FinishInstallation(const Extension* extension) {
   // Check extensions that may have been delayed only because this shared module
   // was not available.
   if (SharedModuleInfo::IsSharedModule(extension)) {
-    delegate_->FinishDelayedInstallationsIfAny();
+    delayed_install_manager_->MaybeFinishDelayedInstallations();
   }
 }
 
@@ -711,6 +769,11 @@ bool ExtensionRegistrar::CanBlockExtension(const Extension* extension) const {
 // locked. Extensions are no longer considered enabled or disabled. Blocklisted
 // extensions are now considered both blocklisted and locked.
 void ExtensionRegistrar::BlockAllExtensions() {
+  if (block_extensions_) {
+    return;
+  }
+  block_extensions_ = true;
+
   // Blocklisted extensions are already unloaded, need not be blocked.
   const ExtensionSet extensions = registry_->GenerateInstalledExtensionsSet(
       ExtensionRegistry::ENABLED | ExtensionRegistry::DISABLED |
@@ -728,7 +791,15 @@ void ExtensionRegistrar::BlockAllExtensions() {
   }
 }
 
+// All locked extensions should revert to being either enabled or disabled
+// as appropriate.
 void ExtensionRegistrar::UnblockAllExtensions() {
+  if (!block_extensions_) {
+    return;
+  }
+
+  block_extensions_ = false;
+
   const ExtensionSet to_unblock =
       registry_->GenerateInstalledExtensionsSet(ExtensionRegistry::BLOCKED);
 
@@ -736,6 +807,10 @@ void ExtensionRegistrar::UnblockAllExtensions() {
     registry_->RemoveBlocked(extension->id());
     AddExtension(extension.get());
   }
+
+  // While extensions are blocked, we won't display any external install
+  // warnings. Now that they are unblocked, we should update the error.
+  delegate_->UpdateExternalExtensionAlert();
 }
 
 void ExtensionRegistrar::OnBlocklistStateRemoved(
@@ -765,8 +840,7 @@ void ExtensionRegistrar::OnBlocklistStateAdded(
   if (blocklist_prefs::HasAcknowledgedBlocklistState(
           extension_id, BitMapBlocklistState::BLOCKLISTED_MALWARE,
           extension_prefs_)) {
-    DCHECK(base::Contains(registry_->blocklisted_extensions().GetIDs(),
-                          extension_id));
+    DCHECK(registry_->blocklisted_extensions().GetIDs().contains(extension_id));
     return;
   }
 
@@ -792,6 +866,19 @@ void ExtensionRegistrar::OnGreylistStateRemoved(
                                                    extension_prefs_);
   RemoveDisableReasonAndMaybeEnable(extension_id,
                                     disable_reason::DISABLE_GREYLIST);
+
+  // A user can enable and disable a force-installed extension while it is
+  // greylisted. If a user disables an extension while greylisted, the
+  // extension gets a DISABLE_USER_ACTION disable reason assigned to it. So
+  // remove the DISABLE_USER_ACTION disable reason as well when a
+  // force-installed extension gets "un-greylisted" to allow the extension
+  // to be re-enabled.
+  const Extension* extension = registry_->GetInstalledExtension(extension_id);
+  if (extension && extension_system_->management_policy()->MustRemainEnabled(
+                       extension, nullptr)) {
+    RemoveDisableReasonAndMaybeEnable(extension_id,
+                                      disable_reason::DISABLE_USER_ACTION);
+  }
 }
 
 void ExtensionRegistrar::OnGreylistStateAdded(const std::string& extension_id,
@@ -836,7 +923,17 @@ void ExtensionRegistrar::GreylistExtensionForTest(
     const BitMapBlocklistState& state) {
   blocklist_prefs::SetSafeBrowsingExtensionBlocklistState(extension_id, state,
                                                           extension_prefs_);
-  OnGreylistStateAdded(extension_id, state);
+  if (state == BitMapBlocklistState::NOT_BLOCKLISTED) {
+    OnGreylistStateRemoved(extension_id);
+  } else {
+    OnGreylistStateAdded(extension_id, state);
+  }
+}
+
+// static
+base::AutoReset<bool> ExtensionRegistrar::DisableLazyContextSpinupForTest() {
+  CHECK_IS_TEST();
+  return base::AutoReset<bool>(&g_disable_lazy_context_spinup_for_test, true);
 }
 
 void ExtensionRegistrar::OnUnpackedExtensionReloadFailed(
@@ -848,6 +945,11 @@ void ExtensionRegistrar::GrantPermissionsAndEnableExtension(
     const Extension& extension) {
   delegate_->GrantActivePermissions(&extension);
   EnableExtension(extension.id());
+}
+
+void ExtensionRegistrar::AddDisableFlagExemptedExtension(
+    const ExtensionId& extension_id) {
+  disable_flag_exempted_extensions_.insert(extension_id);
 }
 
 void ExtensionRegistrar::TerminateExtension(const ExtensionId& extension_id) {
@@ -862,7 +964,7 @@ void ExtensionRegistrar::TerminateExtension(const ExtensionId& extension_id) {
   // even if it's not permanently installed.
   unloaded_extension_paths_[extension->id()] = extension->path();
 
-  DCHECK(!base::Contains(reloading_extensions_, extension->id()))
+  DCHECK(!reloading_extensions_.contains(extension->id()))
       << "Enabled extension shouldn't be marked for reloading";
 
   registry_->AddTerminated(extension);
@@ -895,8 +997,9 @@ bool ExtensionRegistrar::IsExtensionEnabled(
     return false;
   }
 
-  if (delegate_->ShouldBlockExtension(nullptr))
+  if (ShouldBlockExtension(nullptr)) {
     return false;
+  }
 
   // If the extension hasn't been loaded yet, check the prefs for it. Assume
   // enabled unless otherwise noted.
@@ -950,22 +1053,114 @@ void ExtensionRegistrar::ActivateExtension(const Extension* extension,
 
   // When an extension is activated, and it is either event page-based or
   // service worker-based, it may be necessary to spin up its context.
-  if (BackgroundInfo::HasLazyContext(extension))
+  bool extension_enabled =
+      registry_->enabled_extensions().Contains(extension->id());
+  if (extension_enabled && BackgroundInfo::HasLazyContext(extension)) {
     MaybeSpinUpLazyContext(extension, is_newly_added);
+  }
 
   registry_->AddReady(extension);
-  if (registry_->enabled_extensions().Contains(extension->id())) {
+  if (extension_enabled) {
     registry_->TriggerOnReady(extension);
   }
 }
 
 void ExtensionRegistrar::DeactivateExtension(const Extension* extension,
                                              UnloadedExtensionReason reason) {
+  // NOTE: Call `TriggerOnUnloaded` before `DeactivateTaskQueueForExtension`.
+  // If an extension service worker is running, this stops it, which triggers a
+  // synchronous notification. This notification updates the
+  // `ServiceWorkerState` and untracks the worker from `ProcessManager`.
+  // `ServiceWorkerTaskQueue` can then operate in a consistent state, safely
+  // assuming the worker is no longer active.
   registry_->TriggerOnUnloaded(extension, reason);
   renderer_helper_->OnExtensionUnloaded(*extension);
   DeactivateTaskQueueForExtension(browser_context_, extension);
 
   delegate_->PostDeactivateExtension(extension);
+}
+
+void ExtensionRegistrar::DoReloadExtension(
+    ExtensionId extension_id,
+    LoadErrorBehavior load_error_behavior) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+
+  base::FilePath path;
+
+  const Extension* disabled_extension =
+      registry_->disabled_extensions().GetByID(extension_id);
+
+  if (disabled_extension) {
+    path = disabled_extension->path();
+  }
+
+  // If the extension is already reloading, don't reload again.
+  if (extension_prefs_->HasDisableReason(extension_id,
+                                         disable_reason::DISABLE_RELOAD)) {
+    DCHECK(disabled_extension);
+    // If an unpacked extension previously failed to reload, it will still be
+    // marked as disabled, but we can try to reload it again - the developer
+    // may have fixed the issue.
+    if (failed_to_reload_unpacked_extensions_.count(path) == 0) {
+      return;
+    }
+    failed_to_reload_unpacked_extensions_.erase(path);
+  }
+  // Ignore attempts to reload a blocklisted or blocked extension. Sometimes
+  // this can happen in a convoluted reload sequence triggered by the
+  // termination of a blocklisted or blocked extension and a naive attempt to
+  // reload it. For an example see http://crbug.com/41107702.
+  if (registry_->blocklisted_extensions().Contains(extension_id) ||
+      registry_->blocked_extensions().Contains(extension_id)) {
+    return;
+  }
+
+  const Extension* enabled_extension =
+      registry_->enabled_extensions().GetByID(extension_id);
+
+  // Disable the extension if it's loaded. It might not be loaded if it crashed.
+  if (enabled_extension) {
+    // If the extension has an inspector open for its background page, detach
+    // the inspector and hang onto a cookie for it, so that we can reattach
+    // later.
+    // TODO(yoz): this is not incognito-safe!
+    ProcessManager* manager = ProcessManager::Get(browser_context_);
+    auto agent_hosts = GetDevToolsAgentHostsFor(manager, enabled_extension);
+    if (!agent_hosts.empty()) {
+      for (auto& host : agent_hosts) {
+        // Let DevTools know we'll be back once extension is reloaded.
+        host->DisconnectWebContents();
+      }
+      // Retain DevToolsAgentHosts for the extension being reloaded to prevent
+      // client disconnecting. We will re-attach later, when the extension is
+      // loaded.
+      // TODO(crbug.com/40196582): clean up upon failure to reload.
+      orphaned_dev_tools_[extension_id] = std::move(agent_hosts);
+    }
+    path = enabled_extension->path();
+    DisableExtension(extension_id, {disable_reason::DISABLE_RELOAD});
+    DCHECK(registry_->disabled_extensions().Contains(extension_id));
+    reloading_extensions_.insert(extension_id);
+  } else if (!disabled_extension) {
+    std::map<ExtensionId, base::FilePath>::const_iterator iter =
+        unloaded_extension_paths_.find(extension_id);
+    if (iter == unloaded_extension_paths_.end()) {
+      return;
+    }
+    path = unloaded_extension_paths_[extension_id];
+  }
+
+  if (delayed_install_manager_->Contains(extension_id) &&
+      delayed_install_manager_->FinishDelayedInstallationIfReady(
+          extension_id, true /*install_immediately*/)) {
+    return;
+  }
+
+  if (load_error_behavior == LoadErrorBehavior::kQuiet) {
+    delegate_->LoadExtensionForReloadWithQuietFailure(extension_id, path);
+  } else {
+    delegate_->LoadExtensionForReload(extension_id, path);
+  }
 }
 
 void ExtensionRegistrar::UnregisterServiceWorkerWithRootScope(
@@ -1042,13 +1237,16 @@ bool ExtensionRegistrar::ReplaceReloadedExtension(
   // The extension must already be disabled, and the original extension has
   // been unloaded.
   CHECK(registry_->disabled_extensions().Contains(extension->id()));
-  if (!delegate_->CanEnableExtension(extension.get()))
+  if (!delegate_->CanEnableExtension(extension.get())) {
     return false;
+  }
 
-  // TODO(michaelpg): Other disable reasons might have been added after the
-  // reload started. We may want to keep the extension disabled and just remove
-  // the DISABLE_RELOAD reason in that case.
-  extension_prefs_->SetExtensionEnabled(extension->id());
+  // We want to keep the extension disabled if there are other disable reasons.
+  extension_prefs_->RemoveDisableReason(extension->id(),
+                                        disable_reason::DISABLE_RELOAD);
+  if (!extension_prefs_->GetDisableReasons(extension->id()).empty()) {
+    return false;
+  }
 
   // Move it over to the enabled list.
   CHECK(registry_->RemoveDisabled(extension->id()));
@@ -1063,10 +1261,13 @@ void ExtensionRegistrar::MaybeSpinUpLazyContext(const Extension* extension,
                                                 bool is_newly_added) {
   DCHECK(BackgroundInfo::HasLazyContext(extension));
 
+  if (g_disable_lazy_context_spinup_for_test) {
+    return;
+  }
+
   // For orphaned devtools, we will reconnect devtools to it later in
   // DidCreateMainFrameForBackgroundPage().
-  bool has_orphaned_dev_tools =
-      base::Contains(orphaned_dev_tools_, extension->id());
+  bool has_orphaned_dev_tools = orphaned_dev_tools_.contains(extension->id());
 
   // Reloading component extension does not trigger install, so RuntimeAPI won't
   // be able to detect its loading. Therefore, we need to spin up its lazy
@@ -1087,18 +1288,32 @@ void ExtensionRegistrar::MaybeSpinUpLazyContext(const Extension* extension,
           mojom::APIPermissionID::kWebRequest) &&
       BackgroundInfo::IsServiceWorkerBased(extension);
 
+  // It's possible that the worker has been registered but hasn't fully run yet,
+  // as in the case where a service worker may have been interrupted during it's
+  // startup flow. In that case, start it to ensure that it runs at least once.
+  bool needs_spinup_because_hasnt_started = false;
+  if (BackgroundInfo::IsServiceWorkerBased(extension)) {
+    bool has_started = false;
+    extension_prefs_->ReadPrefAsBoolean(
+        extension->id(), kPrefHasStartedServiceWorker, &has_started);
+    needs_spinup_because_hasnt_started = !has_started;
+  }
+
   // If there aren't any special cases, we're done.
   if (!has_orphaned_dev_tools && !is_component_extension &&
-      !needs_spinup_for_web_request) {
+      !needs_spinup_for_web_request && !needs_spinup_because_hasnt_started) {
     return;
   }
 
-  // If the extension's not being reloaded (|is_newly_added| = true),
-  // only wake it up if it has the webRequest permission.
-  if (is_newly_added && !needs_spinup_for_web_request)
+  // If the extension's not being reloaded (`is_newly_added` == true),
+  // only wake it up if it has the webRequest permission or hasn't fully
+  // started.
+  if (is_newly_added && !needs_spinup_for_web_request &&
+      !needs_spinup_because_hasnt_started) {
     return;
+  }
 
-  // Wake up the extension by posting a dummy task. In the case of a service
+  // Wake up the extension by posting a no-op task. In the case of a service
   // worker-based extension with the webRequest permission that's being newly
   // installed, this will result in a no-op task that's not necessary, since
   // this is really only needed for a previously-installed extension. However,
@@ -1115,6 +1330,32 @@ void ExtensionRegistrar::OnStartedTrackingServiceWorkerInstance(
   // worker-based extensions is to keep the host around for the target
   // auto-attacher to do its job.
   orphaned_dev_tools_.erase(worker_id.extension_id);
+}
+
+bool ExtensionRegistrar::CanAddExtension(const Extension* extension) const {
+  // TODO(jstritar): We may be able to get rid of this branch by overriding the
+  // default extension state to DISABLED when the --disable-extensions flag
+  // is set (http://crbug.com/29067).
+  if (!extensions_enabled() &&
+      !Manifest::ShouldAlwaysLoadExtension(extension->location(),
+                                           extension->is_theme()) &&
+      disable_flag_exempted_extensions_.count(extension->id()) == 0) {
+    return false;
+  }
+  return true;
+}
+
+bool ExtensionRegistrar::ShouldBlockExtension(
+    const Extension* extension) const {
+  if (!block_extensions_) {
+    return false;
+  }
+
+  // Blocked extensions aren't marked as such in prefs, thus if
+  // `block_extensions_` is true then CanBlockExtension() must be called with an
+  // Extension object. If `extension` is not loaded, assume it should be
+  // blocked.
+  return !extension || CanBlockExtension(extension);
 }
 
 }  // namespace extensions

@@ -11,10 +11,15 @@
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/browser/defaults.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -42,8 +47,8 @@ class BrowserRootViewBrowserTest : public InProcessBrowserTest {
   }
 
   void PerformMouseWheelOnTabStrip(const gfx::Vector2d& offset) {
-    TabStrip* tabstrip =
-        BrowserView::GetBrowserViewForBrowser(browser())->tabstrip();
+    TabStrip* tabstrip = BrowserView::GetBrowserViewForBrowser(browser())
+                             ->horizontal_tab_strip_for_testing();
     const gfx::Point tabstrip_center = tabstrip->GetLocalBounds().CenterPoint();
     const gfx::Point location = views::View::ConvertPointToTarget(
         tabstrip, browser_root_view(), tabstrip_center);
@@ -56,23 +61,26 @@ class BrowserRootViewBrowserTest : public InProcessBrowserTest {
     browser_root_view()->OnMouseWheel(wheel_event);
   }
 
+  void WaitForDragStart(const ui::DropTargetEvent& event) {
+    base::RunLoop run_loop;
+    BrowserRootView* const root_view = browser_root_view();
+    root_view->SetOnFilteringCompleteClosureForTesting(run_loop.QuitClosure());
+    root_view->OnDragEntered(event);
+    run_loop.Run();
+  }
+
   void StartAndFinishDrag(const ui::OSExchangeData& data,
                           ui::mojom::DragOperation& out_drag_op) {
     ui::DropTargetEvent event(data, gfx::PointF(), gfx::PointF(),
                               ui::DragDropTypes::DRAG_COPY);
-    BrowserRootView* root_view = browser_root_view();
-
-    base::RunLoop run_loop;
-    root_view->SetOnFilteringCompleteClosureForTesting(run_loop.QuitClosure());
-    root_view->OnDragEntered(event);
+    WaitForDragStart(event);
 
     // At this point, the drag information will have been set, and a background
     // task will have been posted to process the dragged URLs
     // (`GetURLMimeTypes()` -> `FilterURLs()`). Ensure that all background
     // processing is complete before checking the drag operation or invoking the
     // drag callback.
-    run_loop.Run();
-
+    BrowserRootView* const root_view = browser_root_view();
     EXPECT_NE(ui::DragDropTypes::DRAG_NONE, root_view->OnDragUpdated(event));
 
     auto drop_cb = root_view->GetDropCallback(event);
@@ -174,6 +182,52 @@ IN_PROC_BROWSER_TEST_F(BrowserRootViewBrowserTest, WheelTabChange) {
   EXPECT_EQ(1, model->active_index());
 }
 
+class BrowserRootViewWithVerticalTabsBrowserTest
+    : public BrowserRootViewBrowserTest {
+ public:
+  BrowserRootViewWithVerticalTabsBrowserTest() {
+    scoped_feature_list_.InitAndEnableFeature(tabs::kVerticalTabs);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(BrowserRootViewWithVerticalTabsBrowserTest,
+                       WheelTabChange) {
+  if (!browser_defaults::kScrollEventChangesTab) {
+    GTEST_SKIP() << "Test does not apply to this platform.";
+  }
+
+  TabStripModel* model = browser()->tab_strip_model();
+
+  while (model->count() < 2) {
+    ASSERT_TRUE(
+        AddTabAtIndex(0, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_LINK));
+  }
+
+  tabs::VerticalTabStripStateController::From(browser())
+      ->SetVerticalTabsEnabled(true);
+  RunScheduledLayouts();
+
+  model->ActivateTabAt(1);
+  ASSERT_EQ(1, model->active_index());
+
+  const gfx::Vector2d kWheelUp(0, ui::MouseWheelEvent::kWheelDelta);
+
+  // When Vertical Tabs is enabled, the active tab should not change.
+  PerformMouseWheelOnTabStrip(kWheelUp);
+  EXPECT_EQ(1, model->active_index());
+
+  tabs::VerticalTabStripStateController::From(browser())
+      ->SetVerticalTabsEnabled(false);
+  RunScheduledLayouts();
+
+  // When Vertical Tabs is disabled, the active tab should change.
+  PerformMouseWheelOnTabStrip(kWheelUp);
+  EXPECT_EQ(0, model->active_index());
+}
+
 IN_PROC_BROWSER_TEST_F(BrowserRootViewBrowserTest,
                        WheelTabChangeWithCollapsedTabGroups) {
   if (!browser_defaults::kScrollEventChangesTab) {
@@ -181,8 +235,8 @@ IN_PROC_BROWSER_TEST_F(BrowserRootViewBrowserTest,
   }
 
   TabStripModel* model = browser()->tab_strip_model();
-  TabStrip* tabstrip =
-      BrowserView::GetBrowserViewForBrowser(browser())->tabstrip();
+  TabStrip* tabstrip = BrowserView::GetBrowserViewForBrowser(browser())
+                           ->horizontal_tab_strip_for_testing();
   ASSERT_TRUE(model->SupportsTabGroups());
 
   // Create 5 tabs, with the leftmost, center, and rightmost in collapsed tab
@@ -224,7 +278,13 @@ IN_PROC_BROWSER_TEST_F(BrowserRootViewBrowserTest,
   EXPECT_EQ(3, model->active_index());
 }
 
-IN_PROC_BROWSER_TEST_F(BrowserRootViewBrowserTest, DropOrderingCorrect) {
+// TODO(crbug.com/386194202): Flaky on Linux.
+#if BUILDFLAG(IS_LINUX)
+#define MAYBE_DropOrderingCorrect DISABLED_DropOrderingCorrect
+#else
+#define MAYBE_DropOrderingCorrect DropOrderingCorrect
+#endif
+IN_PROC_BROWSER_TEST_F(BrowserRootViewBrowserTest, MAYBE_DropOrderingCorrect) {
   TabStripModel* model = browser()->tab_strip_model();
 
   // HELPER FUNCTION: Verify that the tabs in the current browser window match
@@ -470,4 +530,33 @@ IN_PROC_BROWSER_TEST_F(BrowserRootViewBrowserTest,
   EXPECT_EQ(target_url, contents->GetLastCommittedURL());
   EXPECT_TRUE(observer.last_initiator_origin().has_value());
   EXPECT_EQ(initiator_origin, observer.last_initiator_origin().value());
+}
+
+IN_PROC_BROWSER_TEST_F(BrowserRootViewBrowserTest, NavigateToUrlFromText) {
+  ASSERT_TRUE(AddTabAtIndex(0, GURL("about:blank"), ui::PAGE_TRANSITION_LINK));
+  using BrowserRootView::DropIndex::RelativeToIndex::kReplaceIndex;
+
+  ui::OSExchangeData data;
+  data.SetString(u"chrome://settings/");
+  ui::DropTargetEvent event(data, gfx::PointF(), gfx::PointF(),
+                            ui::DragDropTypes::DRAG_COPY);
+  WaitForDragStart(event);
+
+  EXPECT_EQ(ui::DragDropTypes::DRAG_COPY,
+            browser_root_view()->OnDragUpdated(event));
+}
+IN_PROC_BROWSER_TEST_F(BrowserRootViewBrowserTest,
+                       DoesNotNavigateToUrlFromRendererTaintedText) {
+  ASSERT_TRUE(AddTabAtIndex(0, GURL("about:blank"), ui::PAGE_TRANSITION_LINK));
+  using BrowserRootView::DropIndex::RelativeToIndex::kReplaceIndex;
+
+  ui::OSExchangeData data;
+  data.SetString(u"chrome://settings/");
+  data.MarkRendererTaintedFromOrigin(url::Origin());
+  ui::DropTargetEvent event(data, gfx::PointF(), gfx::PointF(),
+                            ui::DragDropTypes::DRAG_COPY);
+  WaitForDragStart(event);
+
+  EXPECT_EQ(ui::DragDropTypes::DRAG_NONE,
+            browser_root_view()->OnDragUpdated(event));
 }

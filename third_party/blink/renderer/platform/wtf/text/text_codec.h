@@ -34,7 +34,7 @@
 #include "third_party/blink/renderer/platform/wtf/text/wtf_uchar.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 
-namespace WTF {
+namespace blink {
 
 class TextEncoding;
 
@@ -113,16 +113,13 @@ class WTF_EXPORT TextCodec {
                                                UnencodableHandling);
 };
 
-typedef void (*EncodingNameRegistrar)(const char* alias, const char* name);
+using EncodingNameRegistrar = void (*)(const char* alias,
+                                       const AtomicString& canonical_name);
 
-typedef std::unique_ptr<TextCodec> (
-    *NewTextCodecFunction)(const TextEncoding&, const void* additional_data);
-typedef void (*TextCodecRegistrar)(const char* name,
-                                   NewTextCodecFunction,
-                                   const void* additional_data);
+typedef std::unique_ptr<TextCodec> (*NewTextCodecFunction)(const TextEncoding&);
+using TextCodecRegistrar = void (*)(const char* canonical_name,
+                                    NewTextCodecFunction);
 
-}  // namespace WTF
-
-using WTF::TextCodec;
+}  // namespace blink
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_WTF_TEXT_TEXT_CODEC_H_

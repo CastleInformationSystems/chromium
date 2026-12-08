@@ -31,15 +31,15 @@ public class PrintingContext {
     /** The pointer to the native PrintingContextAndroid object. */
     private final long mNativeObject;
 
-    private PrintingContext(long ptr) {
-        mController = PrintingControllerImpl.getInstance();
+    private PrintingContext(long ptr, WindowAndroid window) {
+        mController = PrintingControllerImpl.getInstance(window);
         mNativeObject = ptr;
     }
 
     @CalledByNative
-    public static PrintingContext create(long nativeObjectPointer) {
+    public static PrintingContext create(long nativeObjectPointer, WindowAndroid window) {
         ThreadUtils.assertOnUiThread();
-        return new PrintingContext(nativeObjectPointer);
+        return new PrintingContext(nativeObjectPointer, window);
     }
 
     @CalledByNative
@@ -77,10 +77,10 @@ public class PrintingContext {
     }
 
     @CalledByNative
-    public static void pdfWritingDone(int pageCount) {
+    public static void pdfWritingDone(int pageCount, WindowAndroid window) {
         ThreadUtils.assertOnUiThread();
 
-        PrintingControllerImpl.getInstance().pdfWritingDone(pageCount);
+        PrintingControllerImpl.getInstance(window).pdfWritingDone(pageCount);
     }
 
     @CalledByNative
@@ -89,7 +89,7 @@ public class PrintingContext {
         Activity activity = window.getActivity().get();
         if (activity == null) return;
 
-        PrintingController printingController = PrintingControllerImpl.getInstance();
+        PrintingController printingController = PrintingControllerImpl.getInstance(window);
         printingController.setPendingPrint(
                 printable, new PrintManagerDelegateImpl(activity), renderProcessId, renderFrameId);
     }
@@ -111,20 +111,18 @@ public class PrintingContext {
 
     private void askUserForSettingsReply(boolean success) {
         assert mNativeObject != 0;
-        PrintingContextJni.get()
-                .askUserForSettingsReply(mNativeObject, PrintingContext.this, success);
+        PrintingContextJni.get().askUserForSettingsReply(mNativeObject, success);
     }
 
     private void showSystemDialogDone() {
         assert mNativeObject != 0;
-        PrintingContextJni.get().showSystemDialogDone(mNativeObject, PrintingContext.this);
+        PrintingContextJni.get().showSystemDialogDone(mNativeObject);
     }
 
     @NativeMethods
     interface Natives {
-        void askUserForSettingsReply(
-                long nativePrintingContextAndroid, PrintingContext caller, boolean success);
+        void askUserForSettingsReply(long nativePrintingContextAndroid, boolean success);
 
-        void showSystemDialogDone(long nativePrintingContextAndroid, PrintingContext caller);
+        void showSystemDialogDone(long nativePrintingContextAndroid);
     }
 }

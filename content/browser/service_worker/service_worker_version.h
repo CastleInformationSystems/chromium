@@ -20,6 +20,7 @@
 #include "base/containers/id_map.h"
 #include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
+#include "base/memory/advanced_memory_safety_checks.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/observer_list.h"
@@ -44,10 +45,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/service_worker_client_info.h"
-#include "ipc/ipc_message.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
-#include "mojo/public/cpp/bindings/associated_remote.h"
-#include "mojo/public/cpp/bindings/pending_associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
@@ -134,11 +132,18 @@ class CONTENT_EXPORT ServiceWorkerVersion
       public blink::mojom::AssociatedInterfaceProvider,
       public base::RefCounted<ServiceWorkerVersion>,
       public EmbeddedWorkerInstance::Listener {
+  // TODO(crbug.com/40864997): Remove this macro once we identified the cause of
+  // the bug.
+  ADVANCED_MEMORY_SAFETY_CHECKS();
+
  public:
   using StatusCallback =
       base::OnceCallback<void(blink::ServiceWorkerStatusCode)>;
   using SimpleEventCallback =
       base::OnceCallback<void(blink::mojom::ServiceWorkerEventStatus)>;
+  using PushEventCallback =
+      base::OnceCallback<void(blink::mojom::ServiceWorkerEventStatus,
+                              const std::optional<std::vector<GURL>>&)>;
   using FetchHandlerExistence = blink::mojom::FetchHandlerExistence;
   using FetchHandlerType = blink::mojom::ServiceWorkerFetchHandlerType;
   using FetchHandlerBypassOption =
@@ -180,6 +185,7 @@ class CONTENT_EXPORT ServiceWorkerVersion
 
   class Observer {
    public:
+    virtual void OnStartWorkerMessageSent(ServiceWorkerVersion* version) {}
     virtual void OnRunningStateChanged(ServiceWorkerVersion* version) {}
     virtual void OnVersionStateChanged(ServiceWorkerVersion* version) {}
     virtual void OnDevToolsRoutingIdChanged(ServiceWorkerVersion* version) {}
@@ -400,6 +406,10 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // Simple event means those events expecting a response with only a status
   // code and the dispatch time. See service_worker.mojom.
   SimpleEventCallback CreateSimpleEventCallback(int request_id);
+
+  // Creates a callback for handling the completion of push events dispatched
+  // through blink::mojom::ServiceWorker as finished for the |request_id|.
+  PushEventCallback CreatePushEventCallback(int request_id);
 
   // This must be called when is_endpoint_ready() returns true, which is after
   // InitializeGlobalScope() is called.
@@ -673,10 +683,8 @@ class CONTENT_EXPORT ServiceWorkerVersion
     return receiver_;
   }
 
-  void set_policy_container_host(
-      scoped_refptr<PolicyContainerHost> policy_container_host) {
-    policy_container_host_ = std::move(policy_container_host);
-  }
+  void SetPolicyContainerHost(
+      scoped_refptr<PolicyContainerHost> policy_container_host);
 
   // Initializes the global scope of the ServiceWorker on the renderer side.
   void InitializeGlobalScope();
@@ -728,14 +736,21 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // handler.
   blink::mojom::ControllerServiceWorkerMode GetControllerMode() const;
 
-  void SetResponseHeadForSyntheticResponse(
-      const network::mojom::URLResponseHead& response_head) {
-    synthetic_response_head_ = response_head.Clone();
+  void ResetResponseHeadForSyntheticResponse() {
+    synthetic_response_head_.reset();
   }
 
-  network::mojom::URLResponseHeadPtr GetResponseHeadForSyntheticResponse() {
-    return synthetic_response_head_.Clone();
+  void SetResponseHeadForSyntheticResponse(
+      network::mojom::URLResponseHeadPtr response_head) {
+    synthetic_response_head_ = std::move(response_head);
   }
+
+  const network::mojom::URLResponseHeadPtr&
+  GetResponseHeadForSyntheticResponse() const {
+    return synthetic_response_head_;
+  }
+
+  void OnPaymentHandlerDisconnect();
 
   // Timeout for a request to be handled.
   static constexpr base::TimeDelta kRequestTimeout = base::Minutes(5);
@@ -858,6 +873,11 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // Keeps track of the status of each request, which starts at StartRequest()
   // and ends at FinishRequest().
   struct InflightRequest {
+    // TODO(crbug.com/40864997): Remove this macro once we identified the cause
+    // of the bug.
+    ADVANCED_MEMORY_SAFETY_CHECKS();
+
+   public:
     InflightRequest(StatusCallback error_callback,
                     base::Time time,
                     const base::TimeTicks& time_ticks,
@@ -892,6 +912,7 @@ class CONTENT_EXPORT ServiceWorkerVersion
   void OnScriptLoaded() override;
   void OnProcessAllocated() override;
   void OnStarting() override;
+  void OnStartWorkerMessageSent() override;
   void OnStarted(blink::mojom::ServiceWorkerStartStatus status,
                  FetchHandlerType new_fetch_handler_type,
                  bool new_has_hid_event_handlers,
@@ -980,6 +1001,13 @@ class CONTENT_EXPORT ServiceWorkerVersion
   void OnSimpleEventFinished(int request_id,
                              blink::mojom::ServiceWorkerEventStatus status);
 
+  // Callback function for push events dispatched through mojo interface
+  // blink::mojom::ServiceWorker.
+  void OnPushEventFinished(
+      int request_id,
+      blink::mojom::ServiceWorkerEventStatus status,
+      const std::optional<std::vector<GURL>>& requested_urls);
+
   // The timeout timer periodically calls OnTimeoutTimer, which stops the worker
   // if it is excessively idle or unresponsive to ping.
   void StartTimeoutTimer();
@@ -1041,6 +1069,23 @@ class CONTENT_EXPORT ServiceWorkerVersion
                                  GetClientCallback callback,
                                  bool success);
 
+  void DidShowPaymentHandlerWindow(
+      const GURL& url,
+      const blink::StorageKey& key,
+      const base::WeakPtr<ServiceWorkerContextCore>& context,
+      blink::mojom::ServiceWorkerHost::OpenPaymentHandlerWindowCallback
+          callback,
+      bool success,
+      int render_process_id,
+      int render_frame_id);
+
+  // Called when the payment handler timeout timer fires.
+  void OnPaymentHandlerTimeout();
+
+  // Disconnects the payment handler and records UMA.
+  // |is_timeout| indicates whether the disconnect was due to a timeout.
+  void DisconnectPaymentHandler(bool is_timeout);
+
   const int64_t version_id_;
   const int64_t registration_id_;
   const GURL script_url_;
@@ -1093,11 +1138,6 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // For service worker script updates, this is set by `PrepareForUpdate()` once
   // the updated script headers have been fetched.
   // For service workers loaded from disk, this is restored from disk.
-  //
-  // TODO(crbug.com/40056874): Set all of this, not just COEP, on script
-  // updates.
-  // TODO(crbug.com/40056874): Persist all of this to disk, not just the
-  // COEP field.
   network::mojom::ClientSecurityStatePtr client_security_state_;
 
   Status status_ = NEW;
@@ -1222,10 +1262,6 @@ class CONTENT_EXPORT ServiceWorkerVersion
   bool is_update_scheduled_ = false;
   bool in_dtor_ = false;
 
-  // If true, warms up service worker after service worker is stopped.
-  // (https://crbug.com/1431792).
-  bool will_warm_up_on_stopped_ = false;
-
   // Populated via network::mojom::URLResponseHead of the main script.
   std::unique_ptr<MainScriptResponse> main_script_response_;
 
@@ -1256,6 +1292,13 @@ class CONTENT_EXPORT ServiceWorkerVersion
   bool stop_when_devtools_detached_ = false;
 
   bool is_stopping_warmed_up_worker_ = false;
+
+  bool payment_handler_connected_ = false;
+
+  // Timer for payment handler timeout. When payment_handler_connected_ is set
+  // to true, this timer starts. If it fires before OnPaymentHandlerDisconnect()
+  // is called, the payment handler connection is considered timed out.
+  base::OneShotTimer payment_handler_timeout_timer_;
 
   // This is the set of features that were used up until installation of this
   // version completed, or used during the lifetime of |this|.

@@ -29,7 +29,6 @@ const ThemeColorPickerElementBase = I18nMixinLit(CrLitElement);
 
 export interface ThemeColorPickerElement {
   $: {
-    customColorContainer: HTMLElement,
     customColor: ThemeColorElement,
     colorPickerIcon: HTMLElement,
     hueSlider: ThemeHueSliderDialogElement,
@@ -65,19 +64,19 @@ export class ThemeColorPickerElement extends ThemeColorPickerElementBase {
     };
   }
 
-  protected defaultColor_: Color = EMPTY_COLOR;
-  protected greyDefaultColor_: Color = EMPTY_COLOR;
-  protected colors_: ChromeColor[] = [];
-  private theme_?: Theme;
-  protected selectedColor_: SelectedColor = {type: ColorType.NONE};
-  protected isDefaultColorSelected_: boolean = false;
-  protected isGreyDefaultColorSelected_: boolean = false;
-  protected isCustomColorSelected_: boolean = false;
-  protected customColor_: Color = EMPTY_COLOR;
+  protected accessor defaultColor_: Color = EMPTY_COLOR;
+  protected accessor greyDefaultColor_: Color = EMPTY_COLOR;
+  protected accessor colors_: ChromeColor[] = [];
+  private accessor theme_: Theme|undefined;
+  protected accessor selectedColor_: SelectedColor = {type: ColorType.NONE};
+  protected accessor isDefaultColorSelected_: boolean = false;
+  protected accessor isGreyDefaultColorSelected_: boolean = false;
+  protected accessor isCustomColorSelected_: boolean = false;
+  protected accessor customColor_: Color = EMPTY_COLOR;
   private setThemeListenerId_: number|null = null;
 
-  protected showManagedDialog_: boolean = false;
-  columns: number = 4;
+  protected accessor showManagedDialog_: boolean = false;
+  accessor columns: number = 4;
 
   private handler_: ThemeColorPickerHandlerRemote =
       ThemeColorPickerBrowserProxy.getInstance().handler;
@@ -150,6 +149,9 @@ export class ThemeColorPickerElement extends ThemeColorPickerElementBase {
   private computeSelectedColor_(): SelectedColor {
     if (!this.colors_ || !this.theme_) {
       return {type: ColorType.NONE};
+    }
+    if (this.theme_.followDeviceTheme) {
+      return {type: ColorType.CUSTOM};
     }
     if (this.theme_.isGreyBaseline) {
       return {type: ColorType.GREY};
@@ -237,7 +239,7 @@ export class ThemeColorPickerElement extends ThemeColorPickerElementBase {
       return;
     }
 
-    this.$.hueSlider.showAt(this.$.customColorContainer);
+    this.$.hueSlider.showAt(this.$.colorPickerIcon);
   }
 
   protected onSelectedHueChanged_() {
@@ -260,6 +262,7 @@ export class ThemeColorPickerElement extends ThemeColorPickerElementBase {
     this.customColor_ = {
       background: this.theme_.backgroundColor,
       foreground: this.theme_.foregroundColor!,
+      base: {value: 0},
     };
     this.$.colorPickerIcon.style.setProperty(
         'background-color', skColorToRgba(this.theme_.colorPickerIconColor));
@@ -272,7 +275,7 @@ export class ThemeColorPickerElement extends ThemeColorPickerElementBase {
         (await this.handler_.getChromeColors(this.theme_.isDarkMode)).colors;
   }
 
-  protected onManagedDialogClosed_() {
+  protected onManagedDialogClose_() {
     this.showManagedDialog_ = false;
   }
 

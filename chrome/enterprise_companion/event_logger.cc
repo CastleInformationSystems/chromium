@@ -16,15 +16,14 @@
 #include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
-#include "base/files/file_util.h"
 #include "base/files/platform_file.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
+#include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/system/sys_info.h"
 #include "base/task/bind_post_task.h"
@@ -47,9 +46,12 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/struct_ptr.h"
 #include "net/base/net_errors.h"
+#include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_access_result.h"
+#include "net/cookies/cookie_inclusion_status.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/http/http_request_headers.h"
+#include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -163,6 +165,61 @@ proto::Status ToProtoStatus(EnterpriseCompanionStatus status) {
   return proto_status;
 }
 
+// Creates a logging cookie from the provided value. Returns nullptr if the
+// value is invalid.
+std::unique_ptr<net::CanonicalCookie> MakeLoggingCookieFromValue(
+    const GURL& url,
+    const std::string& cookie_value) {
+  net::CookieInclusionStatus cookie_status;
+  std::unique_ptr<net::CanonicalCookie> cookie =
+      net::CanonicalCookie::CreateSanitizedCookie(
+          url, "NID", cookie_value,
+          base::StrCat({".", url::SchemeHostPort(url).host()}),
+          /*path=*/"/", /*creation_time=*/base::Time::Now(),
+          /*expiration_time=*/base::Time::Now() + base::Days(180),
+          /*last_access_time=*/base::Time::Now(), /*secure=*/false,
+          /*http_only=*/true, net::CookieSameSite::UNSPECIFIED,
+          net::CookiePriority::COOKIE_PRIORITY_DEFAULT,
+          /*partition_key=*/std::nullopt, &cookie_status);
+  if (!cookie) {
+    VLOG(1) << "Failed to initialize logging cookie: " << cookie_status;
+    return nullptr;
+  }
+  if (!cookie->IsCanonical()) {
+    VLOG(1) << "Failed to initialize logging cookie. Not canonical: "
+            << cookie->DebugString();
+    return nullptr;
+  }
+  return cookie;
+}
+
+// Initializes a logging cookie from the contents of a file. Returns nullptr if
+// the file can not be read or the contents are invalid.
+std::unique_ptr<net::CanonicalCookie> MakeLoggingCookieFromFile(
+    const GURL& url,
+    base::File& file) {
+  std::string cookie_value(kCookieValueBufferSize, 0);
+  std::optional<size_t> bytes_read =
+      file.Read(0, base::as_writable_byte_span(cookie_value));
+  if (!bytes_read || bytes_read == 0) {
+    return nullptr;
+  }
+  cookie_value.resize(*bytes_read);
+  return MakeLoggingCookieFromValue(url, cookie_value);
+}
+
+// Initializes a logging cookie from the contents of a file. If the file could
+// not be read or the contents are invalid, returns a logging cookie with the
+// default value. Returns nullptr if no cookie could be made.
+std::unique_ptr<net::CanonicalCookie> MakeLoggingCookie(const GURL& url,
+                                                        base::File& file) {
+  std::unique_ptr<net::CanonicalCookie> file_cookie =
+      MakeLoggingCookieFromFile(url, file);
+  return file_cookie
+             ? std::move(file_cookie)
+             : MakeLoggingCookieFromValue(url, kLoggingCookieDefaultValue);
+}
+
 class EventUploader {
  public:
   explicit EventUploader(
@@ -234,9 +291,10 @@ class EventLoggerDelegate : public EventTelemetryLogger::Delegate {
   // Overrides of EventLogger:Delegate.
   // This is a long-live app and doesn't actually store the next allowed time
   // for relaunch.
-  bool StoreNextAllowedAttemptTime(base::Time time) override { return true; }
-  std::optional<base::Time> GetNextAllowedAttemptTime() const override {
-    return std::nullopt;
+  void StoreNextAllowedAttemptTime(base::Time,
+                                   base::OnceClosure callback) override {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(callback));
   }
 
   void DoPostRequest(const std::string& request_body,
@@ -298,19 +356,15 @@ class EventLoggerCookieHandlerImpl : public EventLoggerCookieHandler,
   // one on the next request.
   void InitLoggingCookie(base::OnceClosure callback) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-    std::string cookie_value(kCookieValueBufferSize, 0);
-    std::optional<size_t> bytes_read =
-        cookie_file_.Read(0, base::as_writable_byte_span(cookie_value));
-    if (!bytes_read || bytes_read == 0) {
-      // If no logging cookie is present, the default value will signal to the
-      // server to provision a new one.
-      cookie_value = kLoggingCookieDefaultValue;
-    } else {
-      cookie_value.resize(*bytes_read);
-    }
-
     const GURL event_logging_url =
         GetGlobalConstants()->EnterpriseCompanionEventLoggingURL();
+    std::unique_ptr<net::CanonicalCookie> cookie =
+        MakeLoggingCookie(event_logging_url, cookie_file_);
+    if (!cookie) {
+      VLOG(1) << "Failed to initialize logging cookie.";
+      std::move(callback).Run();
+      return;
+    }
 
     net::CookieOptions cookie_options;
     cookie_options.set_include_httponly();
@@ -318,31 +372,12 @@ class EventLoggerCookieHandlerImpl : public EventLoggerCookieHandler,
         net::CookieOptions::SameSiteCookieContext(
             net::CookieOptions::SameSiteCookieContext::ContextType::
                 SAME_SITE_STRICT));
-    url::SchemeHostPort event_logging_scheme_host_port =
-        url::SchemeHostPort(event_logging_url);
-    std::unique_ptr<net::CanonicalCookie> cookie =
-        net::CanonicalCookie::CreateSanitizedCookie(
-            event_logging_url, "NID", cookie_value,
-            base::StrCat({".", event_logging_scheme_host_port.host()}),
-            /*path=*/"/", /*creation_time=*/base::Time::Now(),
-            /*expiration_time=*/base::Time::Now() + base::Days(180),
-            /*last_access_time=*/base::Time::Now(), /*secure=*/false,
-            /*http_only=*/true, net::CookieSameSite::UNSPECIFIED,
-            net::CookiePriority::COOKIE_PRIORITY_DEFAULT,
-            /*partition_key=*/std::nullopt, /*status=*/nullptr);
-
-    if (cookie->IsCanonical()) {
-      cookie_manager_remote_->SetCanonicalCookie(
-          *cookie, event_logging_url, cookie_options,
-          base::BindOnce([](net::CookieAccessResult result) {
-            LOG_IF(ERROR, !result.status.IsInclude())
-                << "Failed to set logging cookie: " << result.status;
-          }).Then(std::move(callback)));
-    } else {
-      VLOG(1) << "Failed to initialize logging cookie. Not canonical: "
-              << cookie->DebugString();
-      std::move(callback).Run();
-    }
+    cookie_manager_remote_->SetCanonicalCookie(
+        *cookie, event_logging_url, cookie_options,
+        base::BindOnce([](net::CookieAccessResult result) {
+          LOG_IF(ERROR, !result.status.IsInclude())
+              << "Failed to set logging cookie: " << result.status;
+        }).Then(std::move(callback)));
   }
 
   // Overrides for network::mojom::CookieChangeListener
@@ -370,7 +405,10 @@ class EnterpriseCompanionEventLoggerImpl
  public:
   explicit EnterpriseCompanionEventLoggerImpl(
       std::unique_ptr<EventTelemetryLogger::Delegate> logger_delegate)
-      : impl_(EventTelemetryLogger::Create(std::move(logger_delegate))) {}
+      : impl_(EventTelemetryLogger::Create(
+            std::move(logger_delegate),
+            /*first_allowed_attempt_time=*/std::nullopt,
+            /*auto_flush=*/true)) {}
   EnterpriseCompanionEventLoggerImpl() = delete;
   EnterpriseCompanionEventLoggerImpl(
       const EnterpriseCompanionEventLoggerImpl&) = delete;
@@ -421,7 +459,7 @@ std::optional<base::File> OpenDefaultEventLoggerCookieFile() {
   if (!install_dir) {
     return std::nullopt;
   }
-  return base::File(install_dir->AppendASCII("logging_cookie"),
+  return base::File(install_dir->Append(FILE_PATH_LITERAL("logging_cookie")),
                     base::File::FLAG_OPEN_ALWAYS | base::File::FLAG_READ |
                         base::File::FLAG_WRITE);
 }

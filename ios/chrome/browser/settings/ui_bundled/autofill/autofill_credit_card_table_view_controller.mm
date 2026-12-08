@@ -10,6 +10,7 @@
 #import "base/memory/raw_ptr.h"
 #import "base/metrics/user_metrics.h"
 #import "base/strings/sys_string_conversions.h"
+#import "components/application_locale_storage/application_locale_storage.h"
 #import "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #import "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #import "components/autofill/core/browser/metrics/payments/mandatory_reauth_metrics.h"
@@ -26,6 +27,9 @@
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_add_credit_card_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_add_credit_card_coordinator_delegate.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_credit_card_edit_table_view_controller.h"
+#import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_cvc_storage_view_controller.h"
+#import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_cvc_storage_view_coordinator.h"
+#import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_cvc_storage_view_coordinator_delegate.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/cells/autofill_card_item.h"
 #import "ios/chrome/browser/settings/ui_bundled/elements/enterprise_info_popover_view_controller.h"
@@ -34,12 +38,11 @@
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
-#import "ios/chrome/browser/shared/ui/table_view/cells/table_view_info_button_cell.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_info_button_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_link_header_footer_item.h"
-#import "ios/chrome/browser/shared/ui/table_view/cells/table_view_switch_cell.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_switch_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_header_footer_item.h"
+#import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/table_view_utils.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
@@ -58,6 +61,7 @@ enum SectionIdentifier : NSInteger {
   SectionIdentifierAutofillCardSwitch = kSectionIdentifierEnumZero,
   SectionIdentifierMandatoryReauthSwitch,
   SectionIdentifierCards,
+  SectionIdentifierCVCStorage,
 };
 
 enum ItemType : NSInteger {
@@ -68,6 +72,8 @@ enum ItemType : NSInteger {
   ItemTypeHeader,
   ItemTypeMandatoryReauthSwitch,
   ItemTypeMandatoryReauthSwitchSubtitle,
+  ItemTypeCVCStorageButton,
+  ItemTypeCVCStorageButtonSubtitle,
 };
 
 }  // namespace
@@ -81,6 +87,7 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
 
 @interface AutofillCreditCardTableViewController () <
     AutofillAddCreditCardCoordinatorDelegate,
+    AutofillCvcStorageViewCoordinatorDelegate,
     PersonalDataManagerObserver,
     PopoverLabelViewControllerDelegate,
     SuccessfulReauthTimeAccessor> {
@@ -97,6 +104,9 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
 
   // Coordinator to add new credit card.
   AutofillAddCreditCardCoordinator* _addCreditCardCoordinator;
+
+  // Coordinator for the CVC storage subpage.
+  AutofillCvcStorageViewCoordinator* _cvcStorageCoordinator;
 
   // Add button for the toolbar.
   UIBarButtonItem* _addButtonInToolbar;
@@ -131,8 +141,8 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
     _browser = browser;
     _personalDataManager = autofill::PersonalDataManagerFactory::GetForProfile(
         _browser->GetProfile());
-    _observer.reset(new autofill::PersonalDataManagerObserverBridge(self));
-    _personalDataManager->AddObserver(_observer.get());
+    _observer = std::make_unique<autofill::PersonalDataManagerObserverBridge>(
+        _personalDataManager, self);
   }
   return self;
 }
@@ -216,6 +226,15 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
   [model setFooter:[self mandatoryReauthSwitchFooter]
       forSectionWithIdentifier:SectionIdentifierMandatoryReauthSwitch];
 
+  if (base::FeatureList::IsEnabled(
+          autofill::features::kAutofillEnableCvcStorageAndFilling)) {
+    [model addSectionWithIdentifier:SectionIdentifierCVCStorage];
+    [model addItem:[self cvcStorageItem]
+        toSectionWithIdentifier:SectionIdentifierCVCStorage];
+    [model setFooter:[self cvcStorageFooter]
+        forSectionWithIdentifier:SectionIdentifierCVCStorage];
+  }
+
   [self populateCardSection];
 }
 
@@ -247,6 +266,8 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
       [[TableViewSwitchItem alloc] initWithType:ItemTypeAutofillCardSwitch];
   switchItem.text =
       l10n_util::GetNSString(IDS_AUTOFILL_ENABLE_CREDIT_CARDS_TOGGLE_LABEL);
+  switchItem.target = self;
+  switchItem.selector = @selector(autofillCardSwitchChanged:);
   switchItem.on = [self isAutofillCreditCardEnabled];
   switchItem.accessibilityIdentifier = kAutofillCreditCardSwitchViewId;
   return switchItem;
@@ -261,6 +282,8 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
   cardManagedItem.statusText = l10n_util::GetNSString(IDS_IOS_SETTING_OFF);
   cardManagedItem.accessibilityHint =
       l10n_util::GetNSString(IDS_IOS_TOGGLE_SETTING_MANAGED_ACCESSIBILITY_HINT);
+  cardManagedItem.target = self;
+  cardManagedItem.selector = @selector(didTapManagedUIInfoButton:);
   cardManagedItem.accessibilityIdentifier = kAutofillCreditCardManagedViewId;
   return cardManagedItem;
 }
@@ -279,6 +302,8 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
   switchItem.text = l10n_util::GetNSString(
       IDS_PAYMENTS_AUTOFILL_ENABLE_MANDATORY_REAUTH_TOGGLE_LABEL);
   switchItem.accessibilityIdentifier = kAutofillMandatoryReauthSwitchViewId;
+  switchItem.target = self;
+  switchItem.selector = @selector(mandatoryReauthSwitchChanged:);
   BOOL canAttemptReauth = [self.reauthenticationModule canAttemptReauth];
   switchItem.enabled = canAttemptReauth;
   switchItem.on =
@@ -295,6 +320,24 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
   return footer;
 }
 
+- (TableViewItem*)cvcStorageItem {
+  TableViewTextItem* cvcStorageItem =
+      [[TableViewTextItem alloc] initWithType:ItemTypeCVCStorageButton];
+
+  cvcStorageItem.text = l10n_util::GetNSString(
+      IDS_PAYMENTS_AUTOFILL_ENABLE_SAVE_SECURITY_CODES_LABEL);
+  cvcStorageItem.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+  return cvcStorageItem;
+}
+
+- (TableViewHeaderFooterItem*)cvcStorageFooter {
+  TableViewLinkHeaderFooterItem* footer = [[TableViewLinkHeaderFooterItem alloc]
+      initWithType:ItemTypeCVCStorageButtonSubtitle];
+  footer.text = l10n_util::GetNSString(
+      IDS_PAYMENTS_AUTOFILL_ENABLE_SAVE_SECURITY_CODES_SUBLABEL);
+  return footer;
+}
+
 - (TableViewHeaderFooterItem*)cardSectionHeader {
   TableViewTextHeaderFooterItem* header =
       [[TableViewTextHeaderFooterItem alloc] initWithType:ItemTypeHeader];
@@ -306,12 +349,21 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
 - (TableViewItem*)itemForCreditCard:(const autofill::CreditCard&)creditCard {
   std::string guid(creditCard.guid());
   NSString* creditCardName = autofill::GetCreditCardName(
-      creditCard, GetApplicationContext()->GetApplicationLocale());
+      creditCard,
+      GetApplicationContext()->GetApplicationLocaleStorage()->Get());
 
   AutofillCardItem* item = [[AutofillCardItem alloc] initWithType:ItemTypeCard];
   item.text = creditCardName;
-  item.leadingDetailText =
+  NSString* cardLeadingDetailText =
       autofill::GetCreditCardNameAndLastFourDigits(creditCard);
+  NSString* cardCvcIndicator = @"";
+  if (!creditCard.cvc().empty()) {
+    cardCvcIndicator = l10n_util::GetNSString(
+        IDS_AUTOFILL_SETTINGS_PAGE_CVC_TAG_FOR_CREDIT_CARD_LIST_ENTRY);
+    cardLeadingDetailText = [cardLeadingDetailText
+        stringByAppendingFormat:@" | %@", cardCvcIndicator];
+  }
+  item.leadingDetailText = cardLeadingDetailText;
   item.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
   item.accessibilityIdentifier = creditCardName;
   item.deletable = autofill::IsCreditCardLocal(creditCard);
@@ -343,8 +395,8 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
 - (void)settingsWillBeDismissed {
   DCHECK(!_settingsAreDismissed);
 
-  _personalDataManager->RemoveObserver(_observer.get());
   [self stopAutofillAddCreditCardCoordinator];
+  [self stopCvcStorageCoordinator];
 
   // Remove observer bridges.
   _observer.reset();
@@ -455,50 +507,6 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
       buttonView.bounds;
   bubbleViewController.popoverPresentationController.permittedArrowDirections =
       UIPopoverArrowDirectionAny;
-}
-
-#pragma mark - UITableViewDataSource
-
-- (UITableViewCell*)tableView:(UITableView*)tableView
-        cellForRowAtIndexPath:(NSIndexPath*)indexPath {
-  UITableViewCell* cell = [super tableView:tableView
-                     cellForRowAtIndexPath:indexPath];
-
-  switch (static_cast<ItemType>(
-      [self.tableViewModel itemTypeForIndexPath:indexPath])) {
-    case ItemTypeAutofillCardSwitchSubtitle:
-    case ItemTypeCard:
-    case ItemTypeHeader:
-    case ItemTypeMandatoryReauthSwitchSubtitle:
-      break;
-    case ItemTypeMandatoryReauthSwitch: {
-      TableViewSwitchCell* switchCell =
-          base::apple::ObjCCastStrict<TableViewSwitchCell>(cell);
-      [switchCell.switchView addTarget:self
-                                action:@selector(mandatoryReauthSwitchChanged:)
-                      forControlEvents:UIControlEventValueChanged];
-      break;
-    }
-    case ItemTypeAutofillCardSwitch: {
-      TableViewSwitchCell* switchCell =
-          base::apple::ObjCCastStrict<TableViewSwitchCell>(cell);
-      [switchCell.switchView addTarget:self
-                                action:@selector(autofillCardSwitchChanged:)
-                      forControlEvents:UIControlEventValueChanged];
-      break;
-    }
-    case ItemTypeAutofillCardManaged: {
-      TableViewInfoButtonCell* managedCell =
-          base::apple::ObjCCastStrict<TableViewInfoButtonCell>(cell);
-      [managedCell.trailingButton
-                 addTarget:self
-                    action:@selector(didTapManagedUIInfoButton:)
-          forControlEvents:UIControlEventTouchUpInside];
-      break;
-    }
-  }
-
-  return cell;
 }
 
 #pragma mark - Switch Callbacks
@@ -613,6 +621,11 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
   TableViewModel* model = self.tableViewModel;
   NSInteger type = [model itemTypeForIndexPath:indexPath];
+  if (type == ItemTypeCVCStorageButton) {
+    [self openCvcStorageCoordinator];
+    return;
+  }
+
   if (type != ItemTypeCard) {
     return;
   }
@@ -651,6 +664,15 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
               IDS_PAYMENTS_AUTOFILL_SETTINGS_EDIT_MANDATORY_REAUTH)
                   canReusePreviousAuth:YES
                                handler:completionHandler];
+}
+
+- (void)openCvcStorageCoordinator {
+  [self stopCvcStorageCoordinator];
+  _cvcStorageCoordinator = [[AutofillCvcStorageViewCoordinator alloc]
+      initWithBaseViewController:self.navigationController
+                         browser:_browser];
+  _cvcStorageCoordinator.delegate = self;
+  [_cvcStorageCoordinator start];
 }
 
 - (void)openCreditCardDetails:(autofill::CreditCard)creditCard {
@@ -699,7 +721,40 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
       editingStyle != UITableViewCellEditingStyleDelete) {
     return;
   }
-  [self deleteItemAtIndexPaths:@[ indexPath ]];
+
+  if (_personalDataManager->payments_data_manager()
+          .IsPaymentMethodsMandatoryReauthEnabled() &&
+      [self.reauthenticationModule canAttemptReauth]) {
+    LogMandatoryReauthSettingsPageDeleteCardEvent(
+        MandatoryReauthAuthenticationFlowEvent::kFlowStarted);
+
+    auto completionHandler = ^(ReauthenticationResult result) {
+      switch (result) {
+        case ReauthenticationResult::kSuccess:
+          LogMandatoryReauthSettingsPageDeleteCardEvent(
+              MandatoryReauthAuthenticationFlowEvent::kFlowSucceeded);
+          [self deleteItemAtIndexPaths:@[ indexPath ]];
+          break;
+        case ReauthenticationResult::kSkipped:
+          LogMandatoryReauthSettingsPageDeleteCardEvent(
+              MandatoryReauthAuthenticationFlowEvent::kFlowSkipped);
+          [self deleteItemAtIndexPaths:@[ indexPath ]];
+          break;
+        case ReauthenticationResult::kFailure:
+          LogMandatoryReauthSettingsPageDeleteCardEvent(
+              MandatoryReauthAuthenticationFlowEvent::kFlowFailed);
+          break;
+      }
+    };
+    [self.reauthenticationModule
+        attemptReauthWithLocalizedReason:
+            l10n_util::GetNSString(
+                IDS_PAYMENTS_AUTOFILL_SETTINGS_EDIT_MANDATORY_REAUTH)
+                    canReusePreviousAuth:YES
+                                 handler:completionHandler];
+  } else {
+    [self deleteItemAtIndexPaths:@[ indexPath ]];
+  }
 }
 
 #pragma mark - helper methods
@@ -713,6 +768,13 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
   for (NSIndexPath* indexPath in indexPaths) {
     AutofillCardItem* item = base::apple::ObjCCastStrict<AutofillCardItem>(
         [self.tableViewModel itemAtIndexPath:indexPath]);
+    const autofill::CreditCard* credit_card =
+        _personalDataManager->payments_data_manager().GetCreditCardByGUID(
+            item.GUID);
+    if (credit_card && !credit_card->cvc().empty()) {
+      base::RecordAction(
+          base::UserMetricsAction("AutofillCreditCardDeletedAndHadCvc"));
+    }
     _personalDataManager->payments_data_manager().RemoveByGUID(item.GUID);
   }
 
@@ -842,6 +904,11 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
   _addCreditCardCoordinator = nil;
 }
 
+- (void)stopCvcStorageCoordinator {
+  [_cvcStorageCoordinator stop];
+  _cvcStorageCoordinator = nil;
+}
+
 // Function that is invoked when the reauth is finished, and handles the reauth
 // result.
 - (void)handleReauthenticationResult:(ReauthenticationResult)result {
@@ -884,6 +951,14 @@ using autofill::autofill_metrics::MandatoryReauthOptInOrOutSource;
     (AutofillAddCreditCardCoordinator*)coordinator {
   CHECK_EQ(coordinator, _addCreditCardCoordinator);
   [self stopAutofillAddCreditCardCoordinator];
+}
+
+#pragma mark - AutofillCvcStorageViewCoordinatorDelegate
+
+- (void)autofillCvcStorageCoordinatorWantsToBeStopped:
+    (AutofillCvcStorageViewCoordinator*)coordinator {
+  DCHECK_EQ(coordinator, _cvcStorageCoordinator);
+  [self stopCvcStorageCoordinator];
 }
 
 @end

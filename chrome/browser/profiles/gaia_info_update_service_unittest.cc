@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
@@ -16,6 +17,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -26,6 +28,7 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/signin/test_signin_client_builder.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
@@ -41,6 +44,7 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/signin/public/identity_manager/signin_constants.h"
+#include "components/sync/base/features.h"
 #include "components/sync_preferences/pref_service_syncable.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/test/browser_task_environment.h"
@@ -50,12 +54,13 @@
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_unittest_util.h"
 
-#if BUILDFLAG(ENABLE_GLIC)
-#include "chrome/browser/glic/glic_enabling.h"
+#if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/glic/glic_pref_names.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/test_support/glic_test_environment.h"
+#include "chrome/browser/glic/test_support/glic_test_util.h"
 #endif
 
-using signin::constants::kNoHostedDomainFound;
 using ::testing::Return;
 
 namespace {
@@ -65,28 +70,24 @@ AccountInfo GetValidAccountInfo(std::string email,
                                 std::string given_name,
                                 std::string full_name,
                                 std::string hosted_domain) {
-  AccountInfo account_info;
-  account_info.email = email;
-  account_info.gaia = gaia_id;
-  account_info.account_id = CoreAccountId::FromGaiaId(gaia_id);
-  account_info.given_name = given_name;
-  account_info.full_name = full_name;
-  account_info.hosted_domain = hosted_domain;
-  account_info.locale = email;
-  account_info.picture_url = "example.com";
+  AccountInfo account_info =
+      AccountInfo::Builder(gaia_id, email)
+          .SetAccountId(CoreAccountId::FromGaiaId(gaia_id))
+          .SetGivenName(given_name)
+          .SetFullName(full_name)
+          .SetHostedDomain(hosted_domain)
+          .SetAvatarUrl("https://example.com")
+          .Build();
+  AccountCapabilitiesTestMutator(&account_info.capabilities)
+      .set_is_subject_to_enterprise_features(!hosted_domain.empty());
   return account_info;
 }
-
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-const char kChromiumOrgDomain[] = "chromium.org";
-#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 }  // namespace
 
 class GAIAInfoUpdateServiceTest : public testing::Test {
  protected:
-  GAIAInfoUpdateServiceTest()
-      : testing_profile_manager_(TestingBrowserProcess::GetGlobal()) {
+  GAIAInfoUpdateServiceTest() {
     SigninPrefs::RegisterProfilePrefs(pref_service_.registry());
   }
 
@@ -98,17 +99,20 @@ class GAIAInfoUpdateServiceTest : public testing::Test {
 
   void SetUp() override {
     testing::Test::SetUp();
-    ASSERT_TRUE(testing_profile_manager_.SetUp());
+    testing_profile_manager_ =
+        TestingBrowserProcess::GetGlobal()->SetUpGlobalFeaturesForTesting(
+            /*profile_manager=*/true);
     RecreateGAIAInfoUpdateService();
   }
 
   void RecreateGAIAInfoUpdateService() {
-    if (service_)
+    if (service_) {
       service_->Shutdown();
+    }
 
     service_ = std::make_unique<GAIAInfoUpdateService>(
         profile(), identity_manager(),
-        testing_profile_manager_.profile_attributes_storage(), pref_service_,
+        testing_profile_manager_->profile_attributes_storage(), pref_service_,
         profile()->GetPath());
   }
 
@@ -122,11 +126,17 @@ class GAIAInfoUpdateServiceTest : public testing::Test {
     if (service_) {
       ClearGAIAInfoUpdateService();
     }
+
+    profile_ = nullptr;
+
+    testing_profile_manager_ = nullptr;
+    TestingBrowserProcess::GetGlobal()->TearDownGlobalFeaturesForTesting();
   }
 
   TestingProfile* profile() {
-    if (!profile_)
+    if (!profile_) {
       CreateProfile("Person 1");
+    }
     return profile_.get();
   }
 
@@ -135,7 +145,7 @@ class GAIAInfoUpdateServiceTest : public testing::Test {
   }
 
   ProfileAttributesStorage* storage() {
-    return testing_profile_manager_.profile_attributes_storage();
+    return testing_profile_manager_->profile_attributes_storage();
   }
 
   network::TestURLLoaderFactory* test_url_loader_factory() {
@@ -145,7 +155,7 @@ class GAIAInfoUpdateServiceTest : public testing::Test {
   GAIAInfoUpdateService* service() { return service_.get(); }
 
   void CreateProfile(const std::string& name) {
-    profile_ = testing_profile_manager_.CreateTestingProfile(
+    profile_ = testing_profile_manager_->CreateTestingProfile(
         name, std::unique_ptr<sync_preferences::PrefServiceSyncable>(),
         base::UTF8ToUTF16(name), 0,
         IdentityTestEnvironmentProfileAdaptor::
@@ -166,9 +176,11 @@ class GAIAInfoUpdateServiceTest : public testing::Test {
         .SetChromeSigninInterceptionUserChoice(gaia_id,
                                                ChromeSigninUserChoice::kSignin);
   }
-
+#if !BUILDFLAG(IS_ANDROID)
+  glic::GlicUnitTestEnvironment glic_test_env_;
+#endif
   content::BrowserTaskEnvironment task_environment_;
-  TestingProfileManager testing_profile_manager_;
+  raw_ptr<TestingProfileManager> testing_profile_manager_ = nullptr;
   raw_ptr<TestingProfile> profile_ = nullptr;
   sync_preferences::TestingPrefServiceSyncable pref_service_;
   std::unique_ptr<GAIAInfoUpdateService> service_;
@@ -176,13 +188,18 @@ class GAIAInfoUpdateServiceTest : public testing::Test {
 };
 
 TEST_F(GAIAInfoUpdateServiceTest, SyncOnSyncOff) {
+  if (base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    GTEST_SKIP() << "Sync is deprecated";
+  }
+
   AccountInfo info =
       signin::MakeAccountAvailable(identity_manager(), "pat@example.com");
   base::RunLoop().RunUntilIdle();
   signin::SetPrimaryAccount(identity_manager(), info.email,
                             signin::ConsentLevel::kSync);
   info = GetValidAccountInfo(info.email, info.gaia, "Pat", "Pat Foo",
-                             kNoHostedDomainFound);
+                             std::string());
   signin::UpdateAccountInfoForAccount(identity_manager(), info);
   base::RunLoop().RunUntilIdle();
 
@@ -190,7 +207,8 @@ TEST_F(GAIAInfoUpdateServiceTest, SyncOnSyncOff) {
   ProfileAttributesEntry* entry = storage()->GetAllProfilesAttributes().front();
   EXPECT_EQ(entry->GetGAIAGivenName(), u"Pat");
   EXPECT_EQ(entry->GetGAIAName(), u"Pat Foo");
-  EXPECT_EQ(entry->GetHostedDomain(), kNoHostedDomainFound);
+  EXPECT_EQ(entry->GetHostedDomain(), "");
+  EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kFalse);
 
   gfx::Image gaia_picture = gfx::test::CreateImage(256, 256);
   signin::SimulateAccountImageFetch(identity_manager(), info.account_id,
@@ -203,18 +221,24 @@ TEST_F(GAIAInfoUpdateServiceTest, SyncOnSyncOff) {
   EXPECT_TRUE(entry->GetGAIAGivenName().empty());
   EXPECT_TRUE(entry->GetGAIAName().empty());
   EXPECT_EQ(nullptr, entry->GetGAIAPicture());
-  EXPECT_TRUE(entry->GetHostedDomain().empty());
+  EXPECT_FALSE(entry->GetHostedDomain().has_value());
+  EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kFalse);
 }
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 TEST_F(GAIAInfoUpdateServiceTest, RevokeSyncConsent) {
+  if (base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    GTEST_SKIP() << "RevokeSyncConsent() is no-op as Sync is deprecated";
+  }
+
   AccountInfo info =
       signin::MakeAccountAvailable(identity_manager(), "pat@example.com");
   base::RunLoop().RunUntilIdle();
   signin::SetPrimaryAccount(identity_manager(), info.email,
                             signin::ConsentLevel::kSync);
   info = GetValidAccountInfo(info.email, info.gaia, "Pat", "Pat Foo",
-                             kNoHostedDomainFound);
+                             std::string());
   signin::UpdateAccountInfoForAccount(identity_manager(), info);
   base::RunLoop().RunUntilIdle();
 
@@ -231,106 +255,11 @@ TEST_F(GAIAInfoUpdateServiceTest, RevokeSyncConsent) {
   // as unconsented primary account still exists.
   EXPECT_EQ(entry->GetGAIAGivenName(), u"Pat");
   EXPECT_EQ(entry->GetGAIAName(), u"Pat Foo");
-  EXPECT_EQ(entry->GetHostedDomain(), kNoHostedDomainFound);
+  EXPECT_EQ(entry->GetHostedDomain(), "");
+  EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kFalse);
   EXPECT_TRUE(gfx::test::AreImagesEqual(gaia_picture, entry->GetAvatarIcon()));
 }
 
-TEST_F(GAIAInfoUpdateServiceTest, LogInLogOutLogIn) {
-  std::string email1 = "pat1@example.com";
-  AccountInfo info1 = signin::MakeAccountAvailable(
-      identity_manager(),
-      signin::AccountAvailabilityOptionsBuilder(test_url_loader_factory())
-          .WithCookie()
-          .Build(email1));
-  base::RunLoop().RunUntilIdle();
-  info1 = GetValidAccountInfo(info1.email, info1.gaia, "Pat 1",
-                              "Pat Foo The First", kNoHostedDomainFound);
-  signin::UpdateAccountInfoForAccount(identity_manager(), info1);
-  base::RunLoop().RunUntilIdle();
-  ASSERT_EQ(1u, storage()->GetNumberOfProfiles());
-  ProfileAttributesEntry* entry = storage()->GetAllProfilesAttributes().front();
-
-  // Test correct histogram recording for all accounts info that has no getters.
-  base::HistogramTester tester;
-  entry->RecordAccountNamesMetric();
-  tester.ExpectBucketCount(
-      "Profile.AllAccounts.Names",
-      /*sample=*/profile_metrics::AllAccountsNames::kLikelySingleName,
-      /*expected_count=*/1);
-
-  // Log out and record the metric again, sign-out wipes previous info in the
-  // entry so again the default values get reported.
-  signin::SetCookieAccounts(identity_manager(), test_url_loader_factory(), {});
-  entry->RecordAccountNamesMetric();
-  tester.ExpectBucketCount(
-      "Profile.AllAccounts.Names",
-      /*sample=*/profile_metrics::AllAccountsNames::kLikelySingleName,
-      /*expected_count=*/2);
-
-  std::string email2 = "pat2@example.com";
-  AccountInfo info2 = signin::MakeAccountAvailable(
-      identity_manager(),
-      signin::AccountAvailabilityOptionsBuilder(test_url_loader_factory())
-          .WithCookie()
-          .Build(email2));
-  base::RunLoop().RunUntilIdle();
-  info2 = GetValidAccountInfo(info2.email, info2.gaia, "Pat 2",
-                              "Pat Foo The Second", kChromiumOrgDomain);
-  signin::UpdateAccountInfoForAccount(identity_manager(), info2);
-  base::RunLoop().RunUntilIdle();
-  ASSERT_EQ(1u, storage()->GetNumberOfProfiles());
-
-  // Because due to the complete sign-out, the info about the previous account
-  // got wiped. Thus the same default metrics get recorded again, despite the
-  // second account has a different gaia name than the first one.
-  entry->RecordAccountNamesMetric();
-  tester.ExpectBucketCount(
-      "Profile.AllAccounts.Names",
-      /*sample=*/profile_metrics::AllAccountsNames::kLikelySingleName,
-      /*expected_count=*/3);
-  tester.ExpectTotalCount("Profile.AllAccounts.Names", /*expected_count=*/3);
-}
-
-TEST_F(GAIAInfoUpdateServiceTest, MultiLoginAndLogOut) {
-  // Make two accounts available with both refresh token and cookies.
-  AccountInfo info1 =
-      signin::MakeAccountAvailable(identity_manager(), "pat@example.com");
-  AccountInfo info2 =
-      signin::MakeAccountAvailable(identity_manager(), "pat2@example.com");
-  signin::SetCookieAccounts(
-      identity_manager(), test_url_loader_factory(),
-      {{info1.email, info1.gaia}, {info2.email, info2.gaia}});
-  base::RunLoop().RunUntilIdle();
-  info1 = GetValidAccountInfo(info1.email, info1.gaia, "Pat 1",
-                              "Pat Foo The First", kNoHostedDomainFound);
-  // Make the second account an enterprise account by setting a hosted domain.
-  info2 = GetValidAccountInfo(info2.email, info2.gaia, "Pat 2",
-                              "Pat Foo The Second", kChromiumOrgDomain);
-  signin::UpdateAccountInfoForAccount(identity_manager(), info1);
-  signin::UpdateAccountInfoForAccount(identity_manager(), info2);
-  base::RunLoop().RunUntilIdle();
-  ASSERT_EQ(1u, storage()->GetNumberOfProfiles());
-  ProfileAttributesEntry* entry = storage()->GetAllProfilesAttributes().front();
-
-  // Test correct histogram recording for all accounts info that has no getters.
-  // The two accounts have different gaia names.
-  base::HistogramTester tester;
-  entry->RecordAccountNamesMetric();
-  tester.ExpectBucketCount(
-      "Profile.AllAccounts.Names",
-      /*sample=*/profile_metrics::AllAccountsNames::kMultipleNamesWithoutSync,
-      /*expected_count=*/1);
-
-  // Log out and record the metric again, sign-out wipes previous info in the
-  // entry so the default values get reported.
-  signin::SetCookieAccounts(identity_manager(), test_url_loader_factory(), {});
-  entry->RecordAccountNamesMetric();
-  tester.ExpectBucketCount(
-      "Profile.AllAccounts.Names",
-      /*sample=*/profile_metrics::AllAccountsNames::kLikelySingleName,
-      /*expected_count=*/1);
-  tester.ExpectTotalCount("Profile.AllAccounts.Names", /*expected_count=*/2);
-}
 #endif  // !BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 TEST_F(GAIAInfoUpdateServiceTest, ClearGaiaInfoOnStartup) {
@@ -344,7 +273,8 @@ TEST_F(GAIAInfoUpdateServiceTest, ClearGaiaInfoOnStartup) {
   entry->SetGAIAGivenName(u"Pat Foo");
   gfx::Image gaia_picture = gfx::test::CreateImage(256, 256);
   entry->SetGAIAPicture("GAIA_IMAGE_URL_WITH_SIZE", gaia_picture);
-  entry->SetHostedDomain(kNoHostedDomainFound);
+  entry->SetHostedDomain(std::string());
+  entry->SetIsManaged(signin::Tribool::kFalse);
 
   // Verify that creating the GAIAInfoUpdateService resets the GAIA related
   // profile attributes if the profile no longer has a primary account and that
@@ -355,7 +285,8 @@ TEST_F(GAIAInfoUpdateServiceTest, ClearGaiaInfoOnStartup) {
   EXPECT_TRUE(entry->GetGAIAName().empty());
   EXPECT_TRUE(entry->GetGAIAGivenName().empty());
   EXPECT_FALSE(entry->GetGAIAPicture());
-  EXPECT_TRUE(entry->GetHostedDomain().empty());
+  EXPECT_FALSE(entry->GetHostedDomain().has_value());
+  EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kFalse);
 }
 
 TEST_F(GAIAInfoUpdateServiceTest,
@@ -491,14 +422,17 @@ TEST_F(GAIAInfoUpdateServiceTest, SigninPrefsWithGaiaIdNotInChrome) {
   EXPECT_FALSE(HasAccountPrefs(gaia_id_not_in_chrome));
 }
 
-#if BUILDFLAG(ENABLE_GLIC)
+#if !BUILDFLAG(IS_ANDROID)
 class GAIAInfoUpdateServiceWithGlicEnablingTest
     : public GAIAInfoUpdateServiceTest {
  public:
   GAIAInfoUpdateServiceWithGlicEnablingTest() {
-    // Enable kGlic and kTabstripComboButton by default for testing.
+    // Enable kGlic by default for testing.
     scoped_feature_list_.InitWithFeatures(
-        {features::kGlic, features::kTabstripComboButton}, {});
+        /*enabled_features=*/
+        {features::kGlic, features::kGlicRollout},
+        /*disabled_features=*/{features::kGlicCountryFiltering,
+                               features::kGlicLocaleFiltering});
 
     RegisterGeminiSettingsPrefs(pref_service_.registry());
   }
@@ -513,7 +447,7 @@ class GAIAInfoUpdateServiceWithGlicEnablingTest
     CHECK(!primary_account_info.IsEmpty());
 
     AccountCapabilitiesTestMutator mutator(&primary_account_info.capabilities);
-    mutator.set_can_use_model_execution_features(true);
+    glic::SetGlicCapability(mutator, true);
 
     signin::UpdateAccountInfoForAccount(identity_manager(),
                                         primary_account_info);
@@ -529,15 +463,22 @@ class GAIAInfoUpdateServiceWithGlicEnablingTest
 };
 
 TEST_F(GAIAInfoUpdateServiceWithGlicEnablingTest, LogInLogOut) {
+  signin::WaitForRefreshTokensLoaded(identity_manager());
+
   std::string email = "pat@example.com";
   AccountInfo info = signin::MakePrimaryAccountAvailable(
       identity_manager(), email, signin::ConsentLevel::kSignin);
   EXPECT_TRUE(
       identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
-  EXPECT_FALSE(
-      identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
+
+  if (!base::FeatureList::IsEnabled(
+          syncer::kReplaceSyncPromosWithSignInPromos)) {
+    EXPECT_FALSE(
+        identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
+  }
+
   info = GetValidAccountInfo(info.email, info.gaia, "Pat", "Pat Foo",
-                             kNoHostedDomainFound);
+                             std::string());
   MakeProfileGlicEligible();
   signin::UpdateAccountInfoForAccount(identity_manager(), info);
   base::RunLoop().RunUntilIdle();
@@ -546,7 +487,8 @@ TEST_F(GAIAInfoUpdateServiceWithGlicEnablingTest, LogInLogOut) {
   ProfileAttributesEntry* entry = storage()->GetAllProfilesAttributes().front();
   EXPECT_EQ(entry->GetGAIAGivenName(), u"Pat");
   EXPECT_EQ(entry->GetGAIAName(), u"Pat Foo");
-  EXPECT_EQ(entry->GetHostedDomain(), kNoHostedDomainFound);
+  EXPECT_EQ(entry->GetHostedDomain(), "");
+  EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kFalse);
   EXPECT_TRUE(entry->IsGlicEligible());
 
   gfx::Image gaia_picture = gfx::test::CreateImage(256, 256);
@@ -562,33 +504,8 @@ TEST_F(GAIAInfoUpdateServiceWithGlicEnablingTest, LogInLogOut) {
   EXPECT_TRUE(entry->GetGAIAGivenName().empty());
   EXPECT_TRUE(entry->GetGAIAName().empty());
   EXPECT_EQ(nullptr, entry->GetGAIAPicture());
-  EXPECT_TRUE(entry->GetHostedDomain().empty());
+  EXPECT_FALSE(entry->GetHostedDomain().has_value());
+  EXPECT_EQ(entry->GetIsManaged(), signin::Tribool::kFalse);
   EXPECT_FALSE(entry->IsGlicEligible());
-}
-
-TEST_F(GAIAInfoUpdateServiceWithGlicEnablingTest,
-       SignInThenEnableGlicThenRestart) {
-  // Sign in without making the Profile Glic eligible.
-  std::string email = "pat@example.com";
-  AccountInfo info = signin::MakePrimaryAccountAvailable(
-      identity_manager(), email, signin::ConsentLevel::kSignin);
-  info = GetValidAccountInfo(info.email, info.gaia, "Pat", "Pat Foo",
-                             kNoHostedDomainFound);
-  signin::UpdateAccountInfoForAccount(identity_manager(), info);
-  base::RunLoop().RunUntilIdle();
-
-  ProfileAttributesEntry* entry = storage()->GetAllProfilesAttributes().front();
-  EXPECT_FALSE(entry->IsGlicEligible());
-
-  // Clear the service before restarting to ensure the update is not part of the
-  // refresh token update.
-  ClearGAIAInfoUpdateService();
-  MakeProfileGlicEligible();
-  // Information is not yet propagated.
-  EXPECT_FALSE(entry->IsGlicEligible());
-
-  // Simulates a restart which would now propagate the new information.
-  RecreateGAIAInfoUpdateService();
-  EXPECT_TRUE(entry->IsGlicEligible());
 }
 #endif

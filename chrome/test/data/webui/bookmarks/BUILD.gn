@@ -5,6 +5,11 @@
 import("../build_webui_tests.gni")
 
 build_webui_tests("build") {
+  cc_test_files = [
+    "bookmarks_browsertest.cc",
+    "bookmarks_focus_test.cc",
+  ]
+
   files = [
     "actions_test.ts",
     "app_test.ts",
@@ -47,7 +52,7 @@ build_webui_tests("build") {
   ]
   ts_deps = [
     "//chrome/browser/resources/bookmarks:build_ts",
-    "//third_party/polymer/v3_0:library",
+    "//third_party/lit/v3_0:build_ts",
     "//ui/webui/resources/js:build_ts",
   ]
 }

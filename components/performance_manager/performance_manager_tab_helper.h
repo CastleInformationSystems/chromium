@@ -16,6 +16,7 @@
 #include "components/performance_manager/graph/page_node_impl.h"
 #include "components/performance_manager/public/mojom/coordination_unit.mojom-forward.h"
 #include "content/public/browser/permission_controller.h"
+#include "content/public/browser/permission_result.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
@@ -69,6 +70,11 @@ class PerformanceManagerTabHelper
   void RenderFrameDeleted(content::RenderFrameHost* render_frame_host) override;
   void RenderFrameHostChanged(content::RenderFrameHost* old_host,
                               content::RenderFrameHost* new_host) override;
+  void RenderFrameHostStateChanged(
+      content::RenderFrameHost* render_frame_host,
+      content::RenderFrameHost::LifecycleState old_state,
+      content::RenderFrameHost::LifecycleState new_state) override;
+  void OnVisibilityWillChange(content::Visibility visibility) override;
   void OnVisibilityChanged(content::Visibility visibility) override;
   void OnAudioStateChanged(bool audible) override;
   void OnFrameAudioStateChanged(content::RenderFrameHost* render_frame_host,
@@ -108,7 +114,8 @@ class PerformanceManagerTabHelper
 
   // Retrieves the frame node associated with |render_frame_host|. Returns
   // nullptr if none exist for that frame.
-  FrameNodeImpl* GetFrameNode(content::RenderFrameHost* render_frame_host);
+  FrameNodeImpl* GetFrameNode(
+      content::RenderFrameHost* render_frame_host) const;
 
   class Observer : public base::CheckedObserver {
    public:
@@ -143,8 +150,8 @@ class PerformanceManagerTabHelper
 
   // Callback invoked when the current main frame's notification permission
   // status changes.
-  void OnNotificationPermissionStatusChange(
-      blink::mojom::PermissionStatus permission_status);
+  void OnNotificationPermissionResultChange(
+      content::PermissionResult permission_result);
 
   // Unsubscribe from changes to the current main frame's notification
   // permission status, or no-op if there is no subscription.
@@ -179,7 +186,10 @@ class PerformanceManagerTabHelper
       permission_controller_subscription_id_;
 
   raw_ptr<DestructionObserver> destruction_observer_ = nullptr;
-  base::ObserverList<Observer, true, false> observers_;
+  base::ObserverList<Observer,
+                     true,
+                     base::ObserverListReentrancyPolicy::kDisallowReentrancy>
+      observers_;
 
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };

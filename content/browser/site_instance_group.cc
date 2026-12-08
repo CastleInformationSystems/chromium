@@ -42,6 +42,10 @@ base::SafeRef<SiteInstanceGroup> SiteInstanceGroup::GetSafeRef() {
   return weak_ptr_factory_.GetSafeRef();
 }
 
+base::WeakPtr<SiteInstanceGroup> SiteInstanceGroup::GetWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
+}
+
 base::WeakPtr<SiteInstanceGroup>
 SiteInstanceGroup::GetWeakPtrToAllowDangling() {
   return weak_ptr_factory_.GetWeakPtr();
@@ -75,9 +79,9 @@ void SiteInstanceGroup::IncrementActiveFrameCount() {
 void SiteInstanceGroup::DecrementActiveFrameCount() {
   if (--active_frame_count_ == 0) {
     base::AutoReset<bool> scope(&is_notifying_observers_, true);
-    for (auto& observer : observers_) {
-      observer.ActiveFrameCountIsZero(this);
-    }
+    // Allow reentrancy because this can be called within RenderProcessExited.
+    observers_.NotifyAllowReentrancy(
+        &SiteInstanceGroup::Observer::ActiveFrameCountIsZero, this);
   }
 }
 
@@ -104,11 +108,6 @@ void SiteInstanceGroup::DecrementKeepAliveCount() {
 
 bool SiteInstanceGroup::IsRelatedSiteInstanceGroup(SiteInstanceGroup* group) {
   return browsing_instance_id() == group->browsing_instance_id();
-}
-
-bool SiteInstanceGroup::IsCoopRelatedSiteInstanceGroup(
-    SiteInstanceGroup* group) {
-  return coop_related_group_token() == group->coop_related_group_token();
 }
 
 void SiteInstanceGroup::RenderProcessHostDestroyed(RenderProcessHost* host) {
@@ -149,9 +148,7 @@ SiteInstanceGroup* SiteInstanceGroup::CreateForTesting(
                            WebExposedIsolationInfo::CreateNonIsolated(),
                            /*is_guest=*/false,
                            /*is_fenced=*/false,
-                           /*is_fixed_storage_partition=*/false,
-                           /*coop_related_group=*/nullptr,
-                           /*common_coop_origin=*/std::nullopt),
+                           /*is_fixed_storage_partition=*/false),
       process);
 }
 

@@ -12,14 +12,15 @@
 
 #include "base/check.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
 #include "cc/paint/paint_flags.h"
 #include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/bookmarks/bookmark_utils_desktop.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
+#include "chrome/browser/ui/tabs/saved_tab_groups/tab_group_menu_utils.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_group_theme.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
@@ -32,8 +33,8 @@
 #include "chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/saved_tab_groups/public/saved_tab_group.h"
+#include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/tab_groups/tab_group_id.h"
-#include "ui/accessibility/ax_enums.mojom-shared.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/base/dragdrop/drag_drop_types.h"
@@ -92,8 +93,7 @@ SavedTabGroupButton::SavedTabGroupButton(const SavedTabGroup& group,
       is_shared_(group.is_shared_tab_group()),
       tab_group_color_id_(group.color()),
       guid_(group.saved_guid()),
-      local_group_id_(group.local_group_id()),
-      tabs_(group.saved_tabs()) {
+      local_group_id_(group.local_group_id()) {
   GetViewAccessibility().SetRole(ax::mojom::Role::kButton);
   GetViewAccessibility().SetName(GetAccessibleNameForButton());
   GetViewAccessibility().SetRoleDescription(l10n_util::GetStringUTF16(
@@ -136,8 +136,6 @@ void SavedTabGroupButton::UpdateButtonData(const SavedTabGroup& group) {
   tab_group_color_id_ = group.color();
   local_group_id_ = group.local_group_id();
   guid_ = group.saved_guid();
-  tabs_.clear();
-  tabs_ = group.saved_tabs();
   is_shared_ = group.is_shared_tab_group();
 
   UpdateButtonLayout();
@@ -156,6 +154,16 @@ bool SavedTabGroupButton::OnKeyPressed(const ui::KeyEvent& event) {
   }
 
   return false;
+}
+
+gfx::Point SavedTabGroupButton::GetKeyboardContextMenuLocation() {
+  // Use center bottom of the button as menu location so the context menu does
+  // not overlap with text.
+  gfx::Rect vis_bounds = GetVisibleBounds();
+  gfx::Point screen_point(vis_bounds.x() + vis_bounds.width() / 2,
+                          vis_bounds.y() + vis_bounds.height());
+  ConvertPointToScreen(this, &screen_point);
+  return screen_point;
 }
 
 bool SavedTabGroupButton::IsTriggerableEvent(const ui::Event& e) {
@@ -196,12 +204,17 @@ std::u16string SavedTabGroupButton::GetAccessibleNameForButton() const {
           ? l10n_util::GetStringUTF16(IDS_SAVED_GROUP_AX_LABEL_OPENED)
           : l10n_util::GetStringUTF16(IDS_SAVED_GROUP_AX_LABEL_CLOSED);
 
+  const std::u16string& shared_state =
+      is_shared_ ? l10n_util::GetStringUTF16(IDS_SAVED_GROUP_AX_LABEL_SHARED)
+                 : u"";
+
   const std::u16string saved_group_acessible_name =
       GetText().empty()
           ? l10n_util::GetStringFUTF16(
-                IDS_GROUP_AX_LABEL_UNNAMED_SAVED_GROUP_FORMAT, opened_state)
+                IDS_GROUP_AX_LABEL_UNNAMED_SAVED_GROUP_FORMAT, shared_state,
+                opened_state)
           : l10n_util::GetStringFUTF16(
-                IDS_GROUP_AX_LABEL_NAMED_SAVED_GROUP_FORMAT,
+                IDS_GROUP_AX_LABEL_NAMED_SAVED_GROUP_FORMAT, shared_state,
                 std::u16string(GetText()), opened_state);
   return saved_group_acessible_name;
 }
@@ -228,7 +241,7 @@ void SavedTabGroupButton::SetTextProperties(const SavedTabGroup& group) {
 
 void SavedTabGroupButton::UpdateButtonLayout() {
   SetEnabledTextColors(GetSavedTabGroupForegroundColorId(tab_group_color_id_));
-  SetBackground(views::CreateThemedRoundedRectBackground(
+  SetBackground(views::CreateRoundedRectBackground(
       GetTabGroupBookmarkColorId(tab_group_color_id_), kButtonRadius));
 
   // Adjust the insets so the share icon can fit within the bounds of this
@@ -243,20 +256,18 @@ void SavedTabGroupButton::UpdateButtonLayout() {
   if (!local_group_id_.has_value()) {
     SetBorder(views::CreateEmptyBorder(insets));
   } else {
-    std::unique_ptr<views::Border> border =
-        views::CreateThemedRoundedRectBorder(
-            kBorderThickness, kButtonRadius,
-            GetSavedTabGroupOutlineColorId(tab_group_color_id_));
+    std::unique_ptr<views::Border> border = views::CreateRoundedRectBorder(
+        kBorderThickness, kButtonRadius,
+        GetSavedTabGroupOutlineColorId(tab_group_color_id_));
     SetBorder(views::CreatePaddedBorder(std::move(border), insets));
   }
 
   if (is_shared_) {
-    const ui::ColorId icon_color =
-        GetText().empty() ? GetSavedTabGroupOutlineColorId(tab_group_color_id_)
-                          : ui::kColorMenuIcon;
     SetImageModel(ButtonState::STATE_NORMAL,
-                  ui::ImageModel::FromVectorIcon(kPeopleGroupIcon, icon_color,
-                                                 gfx::kFaviconSize));
+                  ui::ImageModel::FromVectorIcon(
+                      kPeopleGroupIcon,
+                      GetSavedTabGroupForegroundColorId(tab_group_color_id_),
+                      gfx::kFaviconSize));
   }
 
   if (GetText().empty()) {
@@ -315,7 +326,8 @@ void SavedTabGroupButton::ShowContextMenuForViewImpl(
     const gfx::Point& point,
     ui::mojom::MenuSourceType source_type) {
   TabGroupSyncService* tab_group_service =
-      tab_groups::SavedTabGroupUtils::GetServiceForProfile(browser_->profile());
+      tab_groups::TabGroupSyncServiceFactory::GetForProfile(
+          browser_->profile());
 
   const std::optional<SavedTabGroup> saved_group =
       tab_group_service->GetGroup(guid_);
@@ -324,7 +336,8 @@ void SavedTabGroupButton::ShowContextMenuForViewImpl(
     return;
   }
 
-  menu_model_ = std::make_unique<STGTabsMenuModel>(browser_);
+  menu_model_ = std::make_unique<STGTabsMenuModel>(
+      browser_, TabGroupMenuContext::SAVED_TAB_GROUP_BUTTON_CONTEXT_MENU);
   menu_model_->Build(
       saved_group.value(),
       base::BindRepeating(&SavedTabGroupButton::GetAndIncrementLatestCommandId,

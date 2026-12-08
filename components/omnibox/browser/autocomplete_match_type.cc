@@ -8,10 +8,12 @@
 
 #include "base/check.h"
 #include "base/notreached.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/omnibox/browser/actions/omnibox_action.h"
 #include "components/omnibox/browser/autocomplete_match.h"
+#include "components/omnibox/browser/autocomplete_provider.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/browser/omnibox_popup_selection.h"
 #include "components/omnibox/browser/suggestion_answer.h"
@@ -62,6 +64,7 @@ std::string AutocompleteMatchType::ToString(AutocompleteMatchType::Type type) {
     "history-embeddings",
     "featured-enterprise-search",
     "history-embeddings-answer",
+    "tab-group",
   });
   // clang-format on
   static_assert(strings.size() == AutocompleteMatchType::NUM_TYPES,
@@ -109,15 +112,18 @@ std::u16string GetAccessibilityBaseLabel(const AutocompleteMatch& match,
                                          int* label_prefix_length) {
   // Types with a message ID of zero get |text| returned as-is.
   static constexpr auto message_ids = std::to_array<int>({
-      0,                                      // URL_WHAT_YOU_TYPED
-      IDS_ACC_AUTOCOMPLETE_HISTORY,           // HISTORY_URL
-      IDS_ACC_AUTOCOMPLETE_HISTORY,           // HISTORY_TITLE
-      IDS_ACC_AUTOCOMPLETE_HISTORY,           // HISTORY_BODY
-      0,                                      // HISTORY_KEYWORD (deprecated)
-      0,                                      // NAVSUGGEST
-      IDS_ACC_AUTOCOMPLETE_SEARCH,            // SEARCH_WHAT_YOU_TYPED
-      IDS_ACC_AUTOCOMPLETE_SEARCH_HISTORY,    // SEARCH_HISTORY
-      IDS_ACC_AUTOCOMPLETE_SUGGESTED_SEARCH,  // SEARCH_SUGGEST
+      0,                             // URL_WHAT_YOU_TYPED
+      IDS_ACC_AUTOCOMPLETE_HISTORY,  // HISTORY_URL
+      IDS_ACC_AUTOCOMPLETE_HISTORY,  // HISTORY_TITLE
+      IDS_ACC_AUTOCOMPLETE_HISTORY,  // HISTORY_BODY
+
+      // HISTORY_KEYWORD is a custom search engine with no %s in its string - so
+      // more or less a regular URL.
+      0,                                             // HISTORY_KEYWORD
+      0,                                             // NAVSUGGEST
+      IDS_ACC_AUTOCOMPLETE_SEARCH,                   // SEARCH_WHAT_YOU_TYPED
+      IDS_ACC_AUTOCOMPLETE_SEARCH_HISTORY,           // SEARCH_HISTORY
+      IDS_ACC_AUTOCOMPLETE_SUGGESTED_SEARCH,         // SEARCH_SUGGEST
       IDS_ACC_AUTOCOMPLETE_SUGGESTED_SEARCH_ENTITY,  // SEARCH_SUGGEST_ENTITY
       IDS_ACC_AUTOCOMPLETE_SUGGESTED_SEARCH,         // SEARCH_SUGGEST_TAIL
 
@@ -156,6 +162,7 @@ std::u16string GetAccessibilityBaseLabel(const AutocompleteMatch& match,
       IDS_ACC_AUTOCOMPLETE_HISTORY,          // HISTORY_EMBEDDINGS
       0,                                     // FEATURED_ENTERPRISE_SEARCH
       0,                                     // HISTORY_EMBEDDINGS_ANSWER
+      0,                                     // TAB_GROUP
   });
   static_assert(std::size(message_ids) == AutocompleteMatchType::NUM_TYPES,
                 "message_ids must have NUM_TYPES elements");
@@ -175,6 +182,15 @@ std::u16string GetAccessibilityBaseLabel(const AutocompleteMatch& match,
     DCHECK(match.takeover_action);
     return match.takeover_action->GetLabelStrings().accessibility_hint;
   }
+
+  // --- JATTER(omnibox-ask): read the Ask Jatter row as "<text>, Ask Jatter".
+  // The default for its type, "<text> search", sounds like the search row.
+  if (match.provider &&
+      match.provider->type() == AutocompleteProvider::TYPE_JATTER &&
+      !match.description.empty()) {
+    return base::StrCat({match_text, u", ", match.description});
+  }
+  // --- JATTER END ---
 
   int message = message_ids[match.type];
   if (!message)
@@ -247,6 +263,7 @@ std::u16string GetAccessibilityBaseLabel(const AutocompleteMatch& match,
 // static
 std::u16string AutocompleteMatchType::ToAccessibilityLabel(
     const AutocompleteMatch& match,
+    const std::u16string& header_text,
     const std::u16string& match_text,
     size_t match_index,
     size_t total_matches,
@@ -258,6 +275,11 @@ std::u16string AutocompleteMatchType::ToAccessibilityLabel(
   // Start with getting the base label.
   std::u16string result =
       GetAccessibilityBaseLabel(match, match_text, label_prefix_length);
+
+  // Add the suggestion group header text, if applicable.
+  if (!header_text.empty()) {
+    result = base::StrCat({result, u", ", header_text});
+  }
 
   // Add the additional message, if applicable.
   if (!additional_message_format.empty()) {

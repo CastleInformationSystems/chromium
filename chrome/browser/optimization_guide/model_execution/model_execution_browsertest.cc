@@ -2,8 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/command_line.h"
 #include "base/feature_list.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/task/current_thread.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -12,8 +15,9 @@
 #include "base/test/with_feature_override.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
-#include "chrome/browser/optimization_guide/model_execution/chrome_on_device_model_service_controller.h"
+#include "chrome/browser/optimization_guide/model_execution/optimization_guide_global_state.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
@@ -31,16 +35,20 @@
 #include "components/optimization_guide/core/model_execution/on_device_model_adaptation_loader.h"
 #include "components/optimization_guide/core/model_execution/on_device_model_service_controller.h"
 #include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
+#include "components/optimization_guide/core/model_execution/performance_class.h"
+#include "components/optimization_guide/core/model_execution/remote_model_executor.h"
+#include "components/optimization_guide/core/model_execution/test/fake_model_assets.h"
+#include "components/optimization_guide/core/model_execution/test/feature_config_builder.h"
 #include "components/optimization_guide/core/model_quality/model_execution_logging_wrappers.h"
 #include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
 #include "components/optimization_guide/core/optimization_guide_constants.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/core/optimization_guide_logger.h"
-#include "components/optimization_guide/core/optimization_guide_model_executor.h"
 #include "components/optimization_guide/core/optimization_guide_switches.h"
 #include "components/optimization_guide/core/optimization_guide_util.h"
 #include "components/optimization_guide/proto/model_quality_service.pb.h"
 #include "components/optimization_guide/proto/on_device_model_execution_config.pb.h"
+#include "components/optimization_guide/public/mojom/model_broker.mojom-shared.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
 #include "components/policy/core/common/policy_map.h"
@@ -50,16 +58,13 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "net/dns/mock_host_resolver.h"
+#include "services/on_device_model/public/cpp/cpu.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/tflite/buildflags.h"
 
 namespace optimization_guide {
 
 namespace {
-
-const base::Value::Dict kTestManifest = base::Value::Dict().Set(
-    "BaseModelSpec",
-    base::Value::Dict().Set("version", "0.0.1").Set("name", "Test"));
 
 enum class ModelExecutionRemoteResponseType {
   kSuccessful = 0,
@@ -74,8 +79,8 @@ proto::ExecuteResponse BuildComposeResponse(const std::string& output) {
   compose_response.set_output(output);
   proto::ExecuteResponse execute_response;
   proto::Any* any_metadata = execute_response.mutable_response_metadata();
-  any_metadata->set_type_url("type.googleapis.com/" +
-                             compose_response.GetTypeName());
+  any_metadata->set_type_url(
+      base::StrCat({"type.googleapis.com/", compose_response.GetTypeName()}));
   compose_response.SerializeToString(any_metadata->mutable_value());
   auto response_data = ParsedAnyMetadata<proto::ComposeResponse>(*any_metadata);
   EXPECT_TRUE(response_data);
@@ -109,9 +114,6 @@ class ScopedSetMetricsConsent {
   const bool consent_;
 };
 
-constexpr float kTestDefaultTemperature = 0.9;
-constexpr uint32_t kTestDefaultTopK = 7;
-
 }  // namespace
 
 class ModelExecutionBrowserTestBase : public InProcessBrowserTest {
@@ -129,7 +131,7 @@ class ModelExecutionBrowserTestBase : public InProcessBrowserTest {
         net::EmbeddedTestServer::TYPE_HTTPS);
     net::EmbeddedTestServer::ServerCertificateConfig cert_config;
     cert_config.dns_names = {
-        GURL(kOptimizationGuideServiceModelExecutionDefaultURL).host(),
+        GURL(kOptimizationGuideServiceModelExecutionDefaultURL).GetHost(),
     };
     model_execution_server_->SetSSLConfig(cert_config);
     model_execution_server_->RegisterRequestHandler(base::BindRepeating(
@@ -141,7 +143,7 @@ class ModelExecutionBrowserTestBase : public InProcessBrowserTest {
     model_quality_logs_server_ = std::make_unique<net::EmbeddedTestServer>(
         net::EmbeddedTestServer::TYPE_HTTPS);
     cert_config.dns_names = {
-        GURL(kOptimizationGuideServiceModelQualtiyDefaultURL).host(),
+        GURL(kOptimizationGuideServiceModelQualtiyDefaultURL).GetHost(),
     };
     model_quality_logs_server_->SetSSLConfig(cert_config);
     model_quality_logs_server_->RegisterRequestHandler(base::BindRepeating(
@@ -158,15 +160,15 @@ class ModelExecutionBrowserTestBase : public InProcessBrowserTest {
     cmd->AppendSwitchASCII(
         switches::kOptimizationGuideServiceModelExecutionURL,
         model_execution_server_
-            ->GetURL(
-                GURL(kOptimizationGuideServiceModelExecutionDefaultURL).host(),
-                "/")
+            ->GetURL(GURL(kOptimizationGuideServiceModelExecutionDefaultURL)
+                         .GetHost(),
+                     "/")
             .spec());
     cmd->AppendSwitchASCII(
         switches::kModelQualityServiceURL,
         model_quality_logs_server_
             ->GetURL(
-                GURL(kOptimizationGuideServiceModelQualtiyDefaultURL).host(),
+                GURL(kOptimizationGuideServiceModelQualtiyDefaultURL).GetHost(),
                 "/")
             .spec());
   }
@@ -238,7 +240,7 @@ class ModelExecutionBrowserTestBase : public InProcessBrowserTest {
   }
 
   OnDeviceModelEligibilityReason GetOnDeviceModelEligibility(
-      ModelBasedCapabilityKey feature,
+      mojom::OnDeviceFeature feature,
       Profile* profile = nullptr) {
     return GetOptimizationGuideKeyedService(profile)
         ->GetOnDeviceModelEligibility(feature);
@@ -307,8 +309,8 @@ class ModelExecutionBrowserTestBase : public InProcessBrowserTest {
     EXPECT_NE(request.headers.end(), request.headers.find("X-Client-Data"));
 
     // Access token should be set.
-    EXPECT_TRUE(base::Contains(request.headers,
-                               net::HttpRequestHeaders::kAuthorization));
+    EXPECT_TRUE(
+        request.headers.contains(net::HttpRequestHeaders::kAuthorization));
     EXPECT_EQ(expected_bearer_access_token_,
               request.headers.at(net::HttpRequestHeaders::kAuthorization));
 
@@ -356,8 +358,8 @@ class ModelExecutionBrowserTestBase : public InProcessBrowserTest {
     EXPECT_NE(request.headers.end(), request.headers.find("X-Client-Data"));
 
     // Access token should not be set.
-    EXPECT_FALSE(base::Contains(request.headers,
-                                net::HttpRequestHeaders::kAuthorization));
+    EXPECT_FALSE(
+        request.headers.contains(net::HttpRequestHeaders::kAuthorization));
 
     std::string serialized_response;
     response->set_code(net::HTTP_OK);
@@ -416,14 +418,14 @@ IN_PROC_BROWSER_TEST_F(ModelExecutionDisabledBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(ModelExecutionDisabledBrowserTest,
                        GetOnDeviceModelEligibilityExecutionDisabled) {
-  EXPECT_EQ(GetOnDeviceModelEligibility(ModelBasedCapabilityKey::kCompose),
+  EXPECT_EQ(GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kCompose),
             OnDeviceModelEligibilityReason::kFeatureNotEnabled);
 }
 
 IN_PROC_BROWSER_TEST_F(
     ModelExecutionDisabledBrowserTest,
     GetOnDeviceModelEligibilityExecutionDisabledNullDebugReason) {
-  EXPECT_NE(GetOnDeviceModelEligibility(ModelBasedCapabilityKey::kCompose),
+  EXPECT_NE(GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kCompose),
             OnDeviceModelEligibilityReason::kSuccess);
 }
 
@@ -439,14 +441,14 @@ class ModelExecutionEnabledOnDeviceDisabledBrowserTest
 
 IN_PROC_BROWSER_TEST_F(ModelExecutionEnabledOnDeviceDisabledBrowserTest,
                        GetOnDeviceModelEligibilityOnDeviceDisabled) {
-  EXPECT_EQ(GetOnDeviceModelEligibility(ModelBasedCapabilityKey::kCompose),
+  EXPECT_EQ(GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kCompose),
             OnDeviceModelEligibilityReason::kFeatureNotEnabled);
 }
 
 IN_PROC_BROWSER_TEST_F(
     ModelExecutionEnabledOnDeviceDisabledBrowserTest,
     GetOnDeviceModelEligibilityExecutionDisabledNullDebugReason) {
-  EXPECT_NE(GetOnDeviceModelEligibility(ModelBasedCapabilityKey::kCompose),
+  EXPECT_NE(GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kCompose),
             OnDeviceModelEligibilityReason::kSuccess);
 }
 
@@ -458,6 +460,11 @@ class ModelExecutionEnabledBrowserTest : public ModelExecutionBrowserTestBase {
          features::kModelQualityLogging,
          features::kOptimizationGuideOnDeviceModel},
         {});
+  }
+
+  void SetUpLocalStatePrefService(PrefService* local_state) override {
+    UpdatePerformanceClassPref(local_state,
+                               OnDeviceModelPerformanceClass::kServiceCrash);
   }
 
   OptimizationGuideKeyedService* GetOptGuideKeyedService() {
@@ -656,30 +663,20 @@ IN_PROC_BROWSER_TEST_F(ModelExecutionEnabledBrowserTest,
       0);
 }
 
-// TODO(crbug.com/388544208): Flaky on linux-win-cross-rel.
-#if BUILDFLAG(IS_WIN)
-#define MAYBE_GetOnDeviceModelEligibilityModelNotEligible \
-  DISABLED_GetOnDeviceModelEligibilityModelNotEligible
-#else
-#define MAYBE_GetOnDeviceModelEligibilityModelNotEligible \
-  GetOnDeviceModelEligibilityModelNotEligible
-#endif
 IN_PROC_BROWSER_TEST_F(ModelExecutionEnabledBrowserTest,
-                       MAYBE_GetOnDeviceModelEligibilityModelNotEligible) {
-  EXPECT_EQ(GetOnDeviceModelEligibility(ModelBasedCapabilityKey::kCompose),
-            OnDeviceModelEligibilityReason::kModelNotEligible);
-}
-
-IN_PROC_BROWSER_TEST_F(
-    ModelExecutionEnabledBrowserTest,
-    GetOnDeviceModelEligibilityExecutionDisabledNullDebugReason) {
-  EXPECT_NE(GetOnDeviceModelEligibility(ModelBasedCapabilityKey::kCompose),
+                       GetOnDeviceModelEligibilityExecutionDisabled) {
+  EXPECT_NE(GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kCompose),
             OnDeviceModelEligibilityReason::kSuccess);
 }
+
+#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
 
 class OnDeviceModelExecutionEnabledBrowserTest
     : public ModelExecutionEnabledBrowserTest {
  public:
+  static constexpr float kTestDefaultTemperature = 0.9;
+  static constexpr uint32_t kTestDefaultTopK = 7;
+
   void InitializeFeatureList() override {
     scoped_feature_list_.InitWithFeaturesAndParameters(
         {{features::kOptimizationGuideModelExecution, {}},
@@ -688,86 +685,119 @@ class OnDeviceModelExecutionEnabledBrowserTest
          {features::kOnDeviceModelPerformanceParams,
           {{"compatible_on_device_performance_classes", "*"}}}},
         {});
-  }
-  void SetUpBaseModel() {
-    model_execution::prefs::RecordFeatureUsage(
-        g_browser_process->local_state(), ModelBasedCapabilityKey::kCompose);
-    OnDeviceModelComponentStateManager::GetInstanceForTesting()->SetReady(
-        base::Version("0.1.1"), base::FilePath(FILE_PATH_LITERAL("/some/path")),
-        kTestManifest);
+
+    // This test depends on the disk information being available in a timely
+    // manner (see crbug.com/346579988). Use this flag to have the information
+    // retrieved with higher priority which reduces the chances of flakiness.
+    base::CommandLine::ForCurrentProcess()->AppendSwitch(
+        optimization_guide::switches::
+            kGetFreeDiskSpaceWithUserVisiblePriorityTask);
   }
 
-  void SetUpComposeModelExecutionConfig() {
-    proto::OnDeviceModelExecutionFeatureConfig feature_config;
-    feature_config.set_can_skip_text_safety(true);
-    auto sampling_params_proto =
-        std::make_unique<optimization_guide::proto::SamplingParams>();
-    sampling_params_proto->set_top_k(kTestDefaultTopK);
-    sampling_params_proto->set_temperature(kTestDefaultTemperature);
-    feature_config.set_allocated_sampling_params(
-        sampling_params_proto.release());
-    auto metadata = OnDeviceModelAdaptationMetadata::New(
-        nullptr, 123,
-        base::MakeRefCounted<OnDeviceModelFeatureAdapter>(
-            std::move(feature_config)));
-    ChromeOnDeviceModelServiceController::GetSingleInstanceMayBeNull()
-        ->MaybeUpdateModelAdaptation(ModelBasedCapabilityKey::kCompose,
-                                     std::move(metadata));
-    base::test::RunUntil([&]() {
-      return ChromeOnDeviceModelServiceController::GetSingleInstanceMayBeNull()
-          ->model_metadata_.get();
-    });
+  ModelBrokerState* broker_state() {
+    // Ensure keyed service is created, which should create and hold state.
+    GetOptimizationGuideKeyedService();
+    return &g_browser_process->GetFeatures()
+                ->optimization_guide_global_feature()
+                ->Get()
+                .model_broker_state();
   }
+
+  void SetUpLocalStatePrefService(PrefService* local_state) override {
+    model_execution::prefs::RecordFeatureUsage(
+        local_state, mojom::OnDeviceFeature::kCompose);
+    UpdatePerformanceClassPref(local_state,
+                               OnDeviceModelPerformanceClass::kVeryHigh);
+  }
+
+  void SetUpGlobalAssets() {
+    base_model_asset_.SetReadyIn(broker_state()->component_state_manager());
+  }
+
+  // Set up assets which are registered per-profile.
+  void SetUpProfileAssets() {
+    compose_asset_.SendTo(broker_state()->service_controller());
+  }
+
+ private:
+  FakeBaseModelAsset base_model_asset_;
+  FakeAdaptationAsset compose_asset_{{
+      .config =
+          []() {
+            proto::OnDeviceModelExecutionFeatureConfig config;
+            config.set_feature(proto::MODEL_EXECUTION_FEATURE_COMPOSE);
+            config.set_can_skip_text_safety(true);
+            auto* params = config.mutable_sampling_params();
+            params->set_top_k(kTestDefaultTopK);
+            params->set_temperature(kTestDefaultTemperature);
+            return config;
+          }(),
+  }};
 };
 
 IN_PROC_BROWSER_TEST_F(OnDeviceModelExecutionEnabledBrowserTest,
                        GetOnDeviceModelEligibilityInRegularProfile) {
-  SetUpBaseModel();
-  SetUpComposeModelExecutionConfig();
+  SetUpGlobalAssets();
+  SetUpProfileAssets();
 
-  EXPECT_EQ(GetOnDeviceModelEligibility(ModelBasedCapabilityKey::kCompose),
-            OnDeviceModelEligibilityReason::kSuccess);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kCompose,
+                                       nullptr) ==
+           OnDeviceModelEligibilityReason::kSuccess;
+  })) << "Timeout waiting for model to be marked eligible.";
 }
 
 IN_PROC_BROWSER_TEST_F(OnDeviceModelExecutionEnabledBrowserTest,
                        GetOnDeviceModelEligibilityInIncognito) {
-  SetUpBaseModel();
+  SetUpGlobalAssets();
 
   Browser* otr_browser = CreateIncognitoBrowser();
-  SetUpComposeModelExecutionConfig();
+  SetUpProfileAssets();
 
-  EXPECT_EQ(GetOnDeviceModelEligibility(ModelBasedCapabilityKey::kCompose,
-                                        otr_browser->profile()),
-            OnDeviceModelEligibilityReason::kSuccess);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kCompose,
+                                       otr_browser->profile()) ==
+           OnDeviceModelEligibilityReason::kSuccess;
+  })) << "Timeout waiting for model to be marked eligible.";
 }
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
 // Guest profile only available in some platforms.
 IN_PROC_BROWSER_TEST_F(OnDeviceModelExecutionEnabledBrowserTest,
                        GetOnDeviceModelEligibilityInGuestProfile) {
-  SetUpBaseModel();
+  SetUpGlobalAssets();
 
   Browser* guest_browser = CreateGuestBrowser();
-  SetUpComposeModelExecutionConfig();
+  SetUpProfileAssets();
 
-  EXPECT_EQ(GetOnDeviceModelEligibility(ModelBasedCapabilityKey::kCompose,
-                                        guest_browser->profile()),
-            OnDeviceModelEligibilityReason::kSuccess);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kCompose,
+                                       guest_browser->profile()) ==
+           OnDeviceModelEligibilityReason::kSuccess;
+  })) << "Timeout waiting for model to be marked eligible.";
 }
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
 
 IN_PROC_BROWSER_TEST_F(OnDeviceModelExecutionEnabledBrowserTest,
                        GetSamplingParamsConfig) {
-  SetUpBaseModel();
-  SetUpComposeModelExecutionConfig();
+  SetUpGlobalAssets();
+  SetUpProfileAssets();
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kCompose,
+                                       nullptr) ==
+           OnDeviceModelEligibilityReason::kSuccess;
+  })) << "Timeout waiting for model to be marked eligible.";
 
   auto sampling_config =
       GetOptimizationGuideKeyedService()->GetSamplingParamsConfig(
-          ModelBasedCapabilityKey::kCompose);
+          mojom::OnDeviceFeature::kCompose);
 
   EXPECT_EQ(sampling_config->default_top_k, kTestDefaultTopK);
   EXPECT_EQ(sampling_config->default_temperature, kTestDefaultTemperature);
 }
+
+#endif  // BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE)
 
 class ModelExecutionInternalsPageBrowserTest
     : public ModelExecutionEnabledBrowserTest {
@@ -979,8 +1009,7 @@ class ModelExecutionNewFeaturesEnabledAutomaticallyTest
 #if !BUILDFLAG(IS_ANDROID)
 
 class ModelExecutionEnterprisePolicyBrowserTest
-    : public ModelExecutionEnabledBrowserTest,
-      public ::testing::WithParamInterface<bool> {
+    : public ModelExecutionEnabledBrowserTest {
  public:
   void SetUp() override {
     policy_provider_.SetDefaultReturns(
@@ -1003,164 +1032,14 @@ class ModelExecutionEnterprisePolicyBrowserTest
         features::internal::kTabOrganizationGraduated,
         features::internal::kWallpaperSearchGraduated};
 
-    if (ShowEnterpriseDisabledFeatures()) {
-      enabled_features.push_back(features::kAiSettingsPageEnterpriseDisabledUi);
-    } else {
-      disabled_features.push_back(
-          features::kAiSettingsPageEnterpriseDisabledUi);
-    }
-
     scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
   }
-
-  bool ShowEnterpriseDisabledFeatures() { return GetParam(); }
 
  protected:
   testing::NiceMock<policy::MockConfigurationPolicyProvider> policy_provider_;
 };
 
-IN_PROC_BROWSER_TEST_P(ModelExecutionEnterprisePolicyBrowserTest,
-                       DisableThenEnable) {
-  EnableSignin();
-
-  auto* prefs = browser()->profile()->GetPrefs();
-  prefs->SetInteger(
-      prefs::GetSettingEnabledPrefName(UserVisibleFeatureKey::kTabOrganization),
-      static_cast<int>(prefs::FeatureOptInState::kEnabled));
-  base::RunLoop().RunUntilIdle();
-
-  // Default policy value allows the feature.
-  EXPECT_TRUE(IsSettingVisible(UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_TRUE(ShouldFeatureBeCurrentlyEnabledForUser(
-      UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_TRUE(ShouldFeatureBeCurrentlyAllowedForLogging(
-      proto::LogAiDataRequest::FeatureCase::kTabOrganization));
-  EXPECT_FALSE(IsSettingVisible(UserVisibleFeatureKey::kCompose));
-  EXPECT_TRUE(ShouldFeatureBeCurrentlyAllowedForLogging(
-      proto::LogAiDataRequest::FeatureCase::kCompose));
-
-  // Disable via the enterprise policy.
-  policy::PolicyMap policies;
-  policies.Set(policy::key::kTabOrganizerSettings,
-               policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
-               policy::POLICY_SOURCE_CLOUD,
-               base::Value(static_cast<int>(
-                   model_execution::prefs::ModelExecutionEnterprisePolicyValue::
-                       kDisable)),
-               nullptr);
-  policy_provider_.UpdateChromePolicy(policies);
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(ShowEnterpriseDisabledFeatures(),
-            IsSettingVisible(UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_FALSE(ShouldFeatureBeCurrentlyEnabledForUser(
-      UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_FALSE(IsSettingVisible(UserVisibleFeatureKey::kCompose));
-  EXPECT_TRUE(ShouldFeatureBeCurrentlyAllowedForLogging(
-      proto::LogAiDataRequest::FeatureCase::kCompose));
-  EXPECT_FALSE(ShouldFeatureBeCurrentlyAllowedForLogging(
-      proto::LogAiDataRequest::FeatureCase::kTabOrganization));
-
-  // Enable via the enterprise policy.
-  policies.Set(
-      policy::key::kTabOrganizerSettings, policy::POLICY_LEVEL_MANDATORY,
-      policy::POLICY_SCOPE_USER, policy::POLICY_SOURCE_CLOUD,
-      base::Value(static_cast<int>(
-          model_execution::prefs::ModelExecutionEnterprisePolicyValue::kAllow)),
-      nullptr);
-  policy_provider_.UpdateChromePolicy(policies);
-  prefs->SetInteger(
-      prefs::GetSettingEnabledPrefName(UserVisibleFeatureKey::kTabOrganization),
-      static_cast<int>(prefs::FeatureOptInState::kEnabled));
-  base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(IsSettingVisible(UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_TRUE(ShouldFeatureBeCurrentlyEnabledForUser(
-      UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_TRUE(ShouldFeatureBeCurrentlyAllowedForLogging(
-      proto::LogAiDataRequest::FeatureCase::kTabOrganization));
-  EXPECT_FALSE(IsSettingVisible(UserVisibleFeatureKey::kCompose));
-  EXPECT_TRUE(ShouldFeatureBeCurrentlyAllowedForLogging(
-      proto::LogAiDataRequest::FeatureCase::kCompose));
-}
-
-IN_PROC_BROWSER_TEST_P(ModelExecutionEnterprisePolicyBrowserTest,
-                       DisableThenEnableCompose) {
-  EnableSignin();
-
-  SetExpectedBearerAccessToken("Bearer access_token");
-  SetResponseType(ModelExecutionRemoteResponseType::kUnsupportedLanguage);
-
-  // Enable metrics consent for logging.
-  SetMetricsConsent(true);
-  ASSERT_TRUE(
-      g_browser_process->GetMetricsServicesManager()->IsMetricsConsentGiven());
-
-  auto* prefs = browser()->profile()->GetPrefs();
-  prefs->SetInteger(
-      prefs::GetSettingEnabledPrefName(UserVisibleFeatureKey::kCompose),
-      static_cast<int>(prefs::FeatureOptInState::kEnabled));
-  base::RunLoop().RunUntilIdle();
-
-  // Default policy value allows the feature.
-  EXPECT_TRUE(IsSettingVisible(UserVisibleFeatureKey::kCompose));
-  EXPECT_TRUE(
-      ShouldFeatureBeCurrentlyEnabledForUser(UserVisibleFeatureKey::kCompose));
-
-  // Disable via the enterprise policy.
-  policy::PolicyMap policies;
-  policies.Set(policy::key::kHelpMeWriteSettings,
-               policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
-               policy::POLICY_SOURCE_CLOUD,
-               base::Value(static_cast<int>(
-                   model_execution::prefs::ModelExecutionEnterprisePolicyValue::
-                       kDisable)),
-               nullptr);
-  policy_provider_.UpdateChromePolicy(policies);
-  base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(IsSettingVisible(UserVisibleFeatureKey::kCompose));
-  EXPECT_FALSE(
-      ShouldFeatureBeCurrentlyEnabledForUser(UserVisibleFeatureKey::kCompose));
-
-  proto::ComposeRequest request_1;
-  request_1.mutable_generate_params()->set_user_input("a user typed this");
-  ExecuteModel(UserVisibleFeatureKey::kCompose, request_1);
-
-  // As the feature is fully disabled by enterprise policy, logs should also be
-  // disabled.
-  histogram_tester_.ExpectUniqueSample(
-      "OptimizationGuide.ModelQualityLogsUploaderService.UploadStatus.Compose",
-      optimization_guide::ModelQualityLogsUploadStatus::
-          kDisabledDueToEnterprisePolicy,
-      1);
-
-  // Enable via the enterprise policy and check upload.
-  policies.Set(
-      policy::key::kHelpMeWriteSettings, policy::POLICY_LEVEL_MANDATORY,
-      policy::POLICY_SCOPE_USER, policy::POLICY_SOURCE_CLOUD,
-      base::Value(static_cast<int>(
-          model_execution::prefs::ModelExecutionEnterprisePolicyValue::kAllow)),
-      nullptr);
-  policy_provider_.UpdateChromePolicy(policies);
-  prefs->SetInteger(
-      prefs::GetSettingEnabledPrefName(UserVisibleFeatureKey::kCompose),
-      static_cast<int>(optimization_guide::prefs::FeatureOptInState::kEnabled));
-  base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(IsSettingVisible(UserVisibleFeatureKey::kCompose));
-  EXPECT_TRUE(
-      ShouldFeatureBeCurrentlyEnabledForUser(UserVisibleFeatureKey::kCompose));
-
-  proto::ComposeRequest request_2;
-  request_2.mutable_generate_params()->set_user_input("a user typed this");
-  ExecuteModel(UserVisibleFeatureKey::kCompose, request_2);
-
-  // No new blocked logs samples should have been recorded.
-  histogram_tester_.ExpectUniqueSample(
-      "OptimizationGuide.ModelQualityLogsUploaderService.UploadStatus.Compose",
-      optimization_guide::ModelQualityLogsUploadStatus::
-          kDisabledDueToEnterprisePolicy,
-      1);
-}
-
-IN_PROC_BROWSER_TEST_P(ModelExecutionEnterprisePolicyBrowserTest,
+IN_PROC_BROWSER_TEST_F(ModelExecutionEnterprisePolicyBrowserTest,
                        EnableComposeWithoutLogging) {
   EnableSignin();
 
@@ -1230,7 +1109,7 @@ IN_PROC_BROWSER_TEST_P(ModelExecutionEnterprisePolicyBrowserTest,
       1);
 }
 
-IN_PROC_BROWSER_TEST_P(ModelExecutionEnterprisePolicyBrowserTest,
+IN_PROC_BROWSER_TEST_F(ModelExecutionEnterprisePolicyBrowserTest,
                        DisableThenEnableWallpaperSearch) {
   EnableSignin();
 
@@ -1256,8 +1135,7 @@ IN_PROC_BROWSER_TEST_P(ModelExecutionEnterprisePolicyBrowserTest,
                nullptr);
   policy_provider_.UpdateChromePolicy(policies);
   base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(ShowEnterpriseDisabledFeatures(),
-            IsSettingVisible(UserVisibleFeatureKey::kWallpaperSearch));
+  EXPECT_TRUE(IsSettingVisible(UserVisibleFeatureKey::kWallpaperSearch));
   EXPECT_FALSE(ShouldFeatureBeCurrentlyEnabledForUser(
       UserVisibleFeatureKey::kWallpaperSearch));
 
@@ -1277,44 +1155,6 @@ IN_PROC_BROWSER_TEST_P(ModelExecutionEnterprisePolicyBrowserTest,
   EXPECT_TRUE(ShouldFeatureBeCurrentlyEnabledForUser(
       UserVisibleFeatureKey::kWallpaperSearch));
 }
-
-IN_PROC_BROWSER_TEST_P(ModelExecutionEnterprisePolicyBrowserTest,
-                       EnableTabOrganizationWithoutLogging) {
-  EnableSignin();
-
-  auto* prefs = browser()->profile()->GetPrefs();
-  prefs->SetInteger(
-      prefs::GetSettingEnabledPrefName(UserVisibleFeatureKey::kTabOrganization),
-      static_cast<int>(prefs::FeatureOptInState::kEnabled));
-  base::RunLoop().RunUntilIdle();
-
-  // EnableWithoutLogging via the enterprise policy.
-  policy::PolicyMap policies;
-  policies.Set(policy::key::kTabOrganizerSettings,
-               policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
-               policy::POLICY_SOURCE_CLOUD,
-               base::Value(static_cast<int>(
-                   model_execution::prefs::ModelExecutionEnterprisePolicyValue::
-                       kAllowWithoutLogging)),
-               nullptr);
-  policy_provider_.UpdateChromePolicy(policies);
-  prefs->SetInteger(
-      prefs::GetSettingEnabledPrefName(UserVisibleFeatureKey::kTabOrganization),
-      static_cast<int>(prefs::FeatureOptInState::kEnabled));
-  base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(IsSettingVisible(UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_TRUE(ShouldFeatureBeCurrentlyEnabledForUser(
-      UserVisibleFeatureKey::kTabOrganization));
-  EXPECT_FALSE(ShouldFeatureBeCurrentlyAllowedForLogging(
-      proto::LogAiDataRequest::FeatureCase::kTabOrganization));
-  EXPECT_FALSE(IsSettingVisible(UserVisibleFeatureKey::kCompose));
-  EXPECT_TRUE(ShouldFeatureBeCurrentlyAllowedForLogging(
-      proto::LogAiDataRequest::FeatureCase::kCompose));
-}
-
-INSTANTIATE_TEST_SUITE_P(,
-                         ModelExecutionEnterprisePolicyBrowserTest,
-                         ::testing::Bool());
 
 #endif  //  !BUILDFLAG(IS_ANDROID)
 

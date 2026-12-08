@@ -15,9 +15,8 @@
 #include "build/chromecast_buildflags.h"
 #include "content/common/buildflags.h"
 #include "content/common/content_export.h"
-#include "content/public/browser/child_process_id.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_constants.h"
-#include "ipc/ipc_sender.h"
 #include "mojo/public/cpp/bindings/generic_pending_receiver.h"
 
 namespace base {
@@ -26,12 +25,6 @@ class File;
 #endif
 class FilePath;
 }  // namespace base
-
-#if BUILDFLAG(CONTENT_ENABLE_LEGACY_IPC)
-namespace IPC {
-class MessageFilter;
-}
-#endif
 
 namespace mojo {
 class OutgoingInvitation;
@@ -44,42 +37,23 @@ class ChildProcessHostDelegate;
 // This represents a non-browser process. This can include traditional child
 // processes like plugins, or an embedder could even use this for long lived
 // processes that run independent of the browser process.
-class CONTENT_EXPORT ChildProcessHost : public IPC::Sender {
+//
+// Every ChildProcessHost provides a single primordial Mojo message pipe to
+// the launched child process, with the other end held by the ChildProcessHost
+// (the primordial pipe is a content.mojom.ChildProcess pipe).
+//
+class CONTENT_EXPORT ChildProcessHost {
  public:
-  ~ChildProcessHost() override;
+  virtual ~ChildProcessHost();
 
   // This is a value never returned as the unique id of any child processes of
   // any kind, including the values returned by
   // RenderProcessHost::GetDeprecatedID().
   enum : int { kInvalidUniqueID = kInvalidChildProcessUniqueId };
 
-  // Every ChildProcessHost provides a single primordial Mojo message pipe to
-  // the launched child process, with the other end held by the
-  // ChildProcessHost.
-  //
-  // This enum (given to |Create()|) determines how the ChildProcessHost uses
-  // the pipe.
-  enum class IpcMode {
-    // In this mode, the primordial pipe is a content.mojom.ChildProcess pipe.
-    // The ChildProcessHost is fully functional in this mode, and all new
-    // process hosts should prefer to use this mode.
-    kNormal,
-
-    // In this mode, the primordial pipe is a legacy IPC Channel bootstrapping
-    // pipe (IPC.mojom.ChannelBootstrap). This should be used when the child
-    // process only uses legacy Chrome IPC (e.g. Chrome's NaCl processes.)
-    //
-    // In this mode, ChildProcessHost methods like |BindReceiver()| are not
-    // functional.
-    //
-    // DEPRECATED: Do not introduce new uses of this mode.
-    kLegacy,
-  };
-
   // Used to create a child process host. The delegate must outlive this object.
   static std::unique_ptr<ChildProcessHost> Create(
-      ChildProcessHostDelegate* delegate,
-      IpcMode ipc_mode);
+      ChildProcessHostDelegate* delegate);
 
   // Returns a unique ID to identify a child process. Used by both child
   // processes that are derived from ChildProcessHost, but also used to generate
@@ -107,8 +81,8 @@ class CONTENT_EXPORT ChildProcessHost : public IPC::Sender {
     CHILD_ALLOW_SELF = 1 << 0,
 #elif BUILDFLAG(IS_MAC)
     // Note, on macOS these are not bitwise flags and each value is mutually
-    // exclusive with the others. Each one of these options should correspond
-    // to a value in //content/public/app/mac_helpers.gni.
+    // exclusive with the others. Each one of these options must correspond to a
+    // value in //content/public/app/mac_helpers.gni.
 
     // Starts a child process with the macOS entitlement that allows JIT (i.e.
     // memory that is writable and executable). In order to make use of this,
@@ -124,12 +98,14 @@ class CONTENT_EXPORT ChildProcessHost : public IPC::Sender {
     CHILD_GPU,
 
     // Starts a child process with the macOS entitlement that ignores the
-    // library validation code signing enforcement. Library validation mandates
-    // that all executable pages be backed by a code signature that either 1)
-    // is signed by Apple, or 2) signed by the same Team ID as the main
-    // executable. Binary plug-ins that are not always signed by the same Team
-    // ID as the main binary, so this flag should be used when needing to load
-    // third-party plug-ins.
+    // library validation code signing enforcement.
+    //
+    // Library validation mandates that all executable pages be backed by a code
+    // signature of either 1) Apple, or 2) the same Team ID as the main
+    // executable. Third-party plug-ins are not signed by the same Team ID as
+    // the main binary, so this flag must be used when loading them.
+    //
+    // This is deprecated and being removed; see https://crbug.com/461717105.
     CHILD_PLUGIN,
 
     // Marker for the start of embedder-specific helper child process types.
@@ -166,17 +142,12 @@ class CONTENT_EXPORT ChildProcessHost : public IPC::Sender {
   // Creates a legacy IPC channel over a Mojo message pipe. Must be called if
   // legacy IPC will be used to communicate with the child process, but
   // otherwise should not be called.
-  virtual void CreateChannelMojo() = 0;
+  virtual void CreateChannel() = 0;
 
   // Returns true iff the IPC channel is currently being opened; this means
-  // CreateChannelMojo() has been called, but OnChannelConnected() has not yet
+  // CreateChannel() has been called, but OnChannelConnected() has not yet
   // been invoked.
   virtual bool IsChannelOpening() = 0;
-
-#if BUILDFLAG(CONTENT_ENABLE_LEGACY_IPC)
-  // Adds an IPC message filter.  A reference will be kept to the filter.
-  virtual void AddFilter(IPC::MessageFilter* filter) = 0;
-#endif
 
   // Bind an interface exposed by the child process. Whether or not the
   // interface in |receiver| can be bound depends on the process type and

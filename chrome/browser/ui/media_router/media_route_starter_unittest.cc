@@ -9,6 +9,7 @@
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
 #include "chrome/browser/media/router/chrome_media_router_factory.h"
@@ -45,7 +46,6 @@
 #endif
 
 using testing::_;
-using testing::Invoke;
 using testing::NiceMock;
 using testing::Return;
 
@@ -308,7 +308,9 @@ class MediaRouteStarterTest : public ChromeRenderViewHostTestHarness {
 
   std::string GetLogEntry(const std::string& logs_json,
                           const std::string& attribute) {
-    base::Value logs = base::JSONReader::Read(logs_json).value();
+    base::Value logs =
+        base::JSONReader::Read(logs_json, base::JSON_PARSE_CHROMIUM_EXTENSIONS)
+            .value();
     return *logs.GetList()[0].GetDict().FindString(attribute);
   }
 

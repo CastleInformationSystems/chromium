@@ -18,8 +18,8 @@ std::unique_ptr<GuestPageHolder> GuestPageHolder::Create(
     scoped_refptr<SiteInstance> site_instance,
     base::WeakPtr<GuestPageHolder::Delegate> delegate) {
   CHECK(owner_web_contents);
-  // Note that `site_instance->IsGuest()` would only be true for <webview>, not
-  // other guest types.
+  // Note that `site_instance->GetSecurityPrincipal().IsGuest()` would only be
+  // true for <webview>, not other guest types.
   CHECK(site_instance);
   CHECK(delegate);
 
@@ -37,8 +37,8 @@ std::unique_ptr<GuestPageHolder> GuestPageHolder::CreateWithOpener(
     scoped_refptr<SiteInstance> site_instance,
     base::WeakPtr<GuestPageHolder::Delegate> delegate) {
   CHECK(owner_web_contents);
-  // Note that `site_instance->IsGuest()` would only be true for <webview>, not
-  // other guest types.
+  // Note that `site_instance->GetSecurityPrincipal().IsGuest()` would only be
+  // true for <webview>, not other guest types.
   CHECK(site_instance);
   CHECK(delegate);
 
@@ -181,11 +181,11 @@ void GuestPageHolderImpl::SetFocusedFrame(FrameTreeNode* node,
   owner_web_contents_->SetFocusedFrame(node, source);
 }
 
-FrameTree* GuestPageHolderImpl::GetOwnedPictureInPictureFrameTree() {
+FrameTree* GuestPageHolderImpl::GetOwnedDocumentPictureInPictureFrameTree() {
   return nullptr;
 }
 
-FrameTree* GuestPageHolderImpl::GetPictureInPictureOpenerFrameTree() {
+FrameTree* GuestPageHolderImpl::GetDocumentPictureInPictureOpenerFrameTree() {
   return nullptr;
 }
 
@@ -216,6 +216,21 @@ bool GuestPageHolderImpl::ShouldPreserveAbortedURLs() {
 void GuestPageHolderImpl::UpdateOverridingUserAgent() {
   owner_web_contents_->UpdateOverridingUserAgent();
 }
+
+#if BUILDFLAG(IS_ANDROID)
+
+scoped_refptr<viz::RasterContextProvider>
+GuestPageHolderImpl::GetRasterContextProvider() {
+  NOTREACHED();
+}
+
+gfx::ColorSpace GuestPageHolderImpl::GetOutputColorSpace(
+    gfx::ContentColorUsage color_usage,
+    bool needs_alpha) {
+  NOTREACHED();
+}
+
+#endif  // BUILDFLAG(IS_ANDROID)
 
 ForwardingAudioStreamFactory* GuestPageHolderImpl::GetAudioStreamFactory() {
   if (!audio_stream_factory_) {
@@ -321,6 +336,10 @@ bool GuestPageHolderImpl::OnRenderFrameProxyVisibilityChanged(
                                  : blink::mojom::PageVisibilityState::kVisible);
   });
   return false;
+}
+
+PrerenderHostId GuestPageHolderImpl::GetPrerenderHostId() {
+  return PrerenderHostId();
 }
 
 }  // namespace content

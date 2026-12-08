@@ -12,7 +12,9 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "components/permissions/features.h"
-#include "components/permissions/permission_ui_selector.h"
+#include "components/permissions/permission_uma_util.h"
+#include "components/permissions/prediction_service/permission_ui_selector.h"
+#include "components/permissions/resolvers/permission_prompt_options.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
@@ -57,7 +59,7 @@ class PermissionPrompt {
 
     // These pointers should not be stored as the actual request objects may be
     // deleted upon navigation and so on.
-    virtual const std::vector<raw_ptr<PermissionRequest, VectorExperimental>>&
+    virtual const std::vector<std::unique_ptr<PermissionRequest>>&
     Requests() = 0;
 
     // Get the single origin for the current set of requests.
@@ -67,11 +69,15 @@ class PermissionPrompt {
     // associated with the requests.
     virtual GURL GetEmbeddingOrigin() const = 0;
 
-    virtual void Accept() = 0;
-    virtual void AcceptThisTime() = 0;
-    virtual void Deny() = 0;
-    virtual void Dismiss() = 0;
-    virtual void Ignore() = 0;
+    virtual void Accept(const PromptOptions& prompt_options) = 0;
+    virtual void AcceptThisTime(const PromptOptions& prompt_options) = 0;
+    virtual void Deny(const PromptOptions& prompt_options) = 0;
+    virtual void Dismiss(const PromptOptions& prompt_options) = 0;
+    virtual void Ignore(const PromptOptions& prompt_options) = 0;
+    virtual void SwitchToLoudPrompt() = 0;
+
+    virtual GeolocationAccuracy GetInitialGeolocationAccuracySelection()
+        const = 0;
 
     // Called to explicitly finalize the request, if
     // |ShouldFinalizeRequestAfterDecided| returns false.

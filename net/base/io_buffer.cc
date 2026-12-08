@@ -61,7 +61,7 @@ VectorIOBuffer::VectorIOBuffer(std::vector<uint8_t> vector)
   SetSpan(vector_);
 }
 
-VectorIOBuffer::VectorIOBuffer(base::span<uint8_t> span)
+VectorIOBuffer::VectorIOBuffer(base::span<const uint8_t> span)
     : VectorIOBuffer(std::vector(span.begin(), span.end())) {}
 
 VectorIOBuffer::~VectorIOBuffer() {
@@ -83,7 +83,7 @@ StringIOBuffer::~StringIOBuffer() {
 }
 
 DrainableIOBuffer::DrainableIOBuffer(scoped_refptr<IOBuffer> base, size_t size)
-    : IOBuffer(base->span().first(size)), base_(std::move(base)) {}
+    : IOBuffer(base->first(size)), base_(std::move(base)) {}
 
 void DrainableIOBuffer::DidConsume(int bytes) {
   SetOffset(used_ + bytes);

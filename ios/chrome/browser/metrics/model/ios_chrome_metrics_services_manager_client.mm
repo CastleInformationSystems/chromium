@@ -22,7 +22,6 @@
 #import "ios/chrome/browser/shared/model/profile/incognito_session_tracker.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/variations/model/ios_chrome_variations_service_client.h"
-#import "ios/chrome/browser/variations/model/ios_ui_string_overrider_factory.h"
 #import "services/network/public/cpp/shared_url_loader_factory.h"
 
 class IOSChromeMetricsServicesManagerClient::IOSChromeEnabledStateProvider
@@ -53,8 +52,7 @@ IOSChromeMetricsServicesManagerClient::
     ~IOSChromeMetricsServicesManagerClient() = default;
 
 std::unique_ptr<variations::VariationsService>
-IOSChromeMetricsServicesManagerClient::CreateVariationsService(
-    variations::SyntheticTrialRegistry* synthetic_trial_registry) {
+IOSChromeMetricsServicesManagerClient::CreateVariationsService() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   // NOTE: On iOS, disabling background networking is not supported, so pass in
@@ -63,10 +61,8 @@ IOSChromeMetricsServicesManagerClient::CreateVariationsService(
   return variations::VariationsService::Create(
       std::make_unique<IOSChromeVariationsServiceClient>(), local_state_,
       GetMetricsStateManager(), "dummy-disable-background-switch",
-      ::CreateUIStringOverrider(),
       base::BindOnce(&ApplicationContext::GetNetworkConnectionTracker,
-                     base::Unretained(GetApplicationContext())),
-      synthetic_trial_registry);
+                     base::Unretained(GetApplicationContext())));
 }
 
 std::unique_ptr<metrics::MetricsServiceClient>

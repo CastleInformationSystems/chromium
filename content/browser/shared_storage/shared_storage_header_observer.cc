@@ -34,6 +34,7 @@
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "services/network/public/cpp/shared_storage_utils.h"
 #include "services/network/public/mojom/shared_storage.mojom.h"
+#include "third_party/blink/public/common/shared_storage/shared_storage_utils.h"
 
 namespace content {
 
@@ -42,7 +43,7 @@ namespace {
 using MethodWithOptionsPtr =
     network::mojom::SharedStorageModifierMethodWithOptionsPtr;
 using ContextType = StoragePartitionImpl::ContextType;
-using AccessScope = SharedStorageLockManager::AccessScope;
+using AccessScope = blink::SharedStorageAccessScope;
 
 bool IsSharedStorageAllowedByPermissionsPolicy(
     SharedStorageHeaderObserver::PermissionsPolicyDoubleCheckStatus
@@ -55,12 +56,12 @@ bool IsSharedStorageAllowedByPermissionsPolicy(
                  kEnabled;
 }
 
-FrameTreeNodeId GetMainFrameIdFromRFH(RenderFrameHost* rfh) {
+GlobalRenderFrameHostId GetMainFrameIdFromRFH(RenderFrameHost* rfh) {
   return static_cast<RenderFrameHostImpl*>(rfh->GetOutermostMainFrame())
-      ->GetFrameTreeNodeId();
+      ->GetGlobalId();
 }
 
-FrameTreeNodeId GetMainFrameIdFromNavigationOrDocumentHandle(
+GlobalRenderFrameHostId GetMainFrameIdFromNavigationOrDocumentHandle(
     NavigationOrDocumentHandle* navigation_or_document_handle) {
   if (auto* navigation_request =
           navigation_or_document_handle->GetNavigationRequest()) {
@@ -70,7 +71,7 @@ FrameTreeNodeId GetMainFrameIdFromNavigationOrDocumentHandle(
   if (auto* rfh = navigation_or_document_handle->GetDocument()) {
     return GetMainFrameIdFromRFH(rfh);
   }
-  return FrameTreeNodeId();
+  return GlobalRenderFrameHostId();
 }
 
 }  // namespace
@@ -241,8 +242,9 @@ void SharedStorageHeaderObserver::HeaderReceived(
     return;
   }
 
-  FrameTreeNodeId main_frame_id = GetMainFrameIdFromNavigationOrDocumentHandle(
-      navigation_or_document_handle);
+  GlobalRenderFrameHostId main_frame_id =
+      GetMainFrameIdFromNavigationOrDocumentHandle(
+          navigation_or_document_handle);
 
   std::vector<MethodWithOptionsPtr> cloned_methods_with_options;
   cloned_methods_with_options.reserve(methods_with_options.size());
@@ -256,6 +258,7 @@ void SharedStorageHeaderObserver::HeaderReceived(
       .SharedStorageBatchUpdate(
           std::move(methods_with_options), with_lock, request_origin,
           AccessScope::kHeader, main_frame_id,
+          /*worklet_devtools_token=*/base::UnguessableToken::Null(),
           base::BindOnce(&SharedStorageHeaderObserver::OnBatchUpdateFinished,
                          weak_ptr_factory_.GetWeakPtr(), request_origin,
                          std::move(cloned_methods_with_options), with_lock));
@@ -304,16 +307,12 @@ SharedStorageHeaderObserver::DoPermissionsPolicyDoubleCheck(
         // be ineligible for writing to shared storage.
         return PermissionsPolicyDoubleCheckStatus::kSubresourceSourceNoPolicy;
       }
-      // Create a dummy `network::ResourceRequest` so that we can signal to
-      // `permissions_policy` that the actual request was opted-in to shared
-      // storage and hence that
+
       // `network::mojom::PermissionsPolicyFeature::kSharedStorage` should be
       // treated as an assumed opt-in feature during the permissions check.
-      network::ResourceRequest dummy_request;
-      dummy_request.shared_storage_writable_eligible = true;
-      return permissions_policy->IsFeatureEnabledForSubresourceRequest(
+      return permissions_policy->IsFeatureEnabledForOrigin(
                  network::mojom::PermissionsPolicyFeature::kSharedStorage,
-                 request_origin, dummy_request)
+                 request_origin, /*override_default_policy_to_all=*/true)
                  ? PermissionsPolicyDoubleCheckStatus::kEnabled
                  : PermissionsPolicyDoubleCheckStatus::kDisabled;
     }
@@ -335,7 +334,7 @@ SharedStorageHeaderObserver::DoPermissionsPolicyDoubleCheck(
                  ? PermissionsPolicyDoubleCheckStatus::kEnabled
                  : PermissionsPolicyDoubleCheckStatus::kDisabled;
     }
-    case ContextType::kServiceWorkerContext:
+    case ContextType::kSharedOrServiceWorkerContext:
       // TODO(cammie): Handle the service worker case. Currently, the headers
       // aren't available to requests initiated by service workers.
       [[fallthrough]];
@@ -369,16 +368,6 @@ bool SharedStorageHeaderObserver::IsSharedStorageAllowedBySiteSettings(
       storage_partition_->browser_context(), rfh, top_frame_origin,
       request_origin, out_debug_message,
       /*out_block_is_site_setting_specific=*/nullptr);
-}
-
-void SharedStorageHeaderObserver::NotifySharedStorageAccessed(
-    AccessType type,
-    FrameTreeNodeId main_frame_id,
-    const url::Origin& request_origin,
-    const SharedStorageEventParams& params) {
-  storage_partition_->GetSharedStorageRuntimeManager()
-      ->NotifySharedStorageAccessed(type, main_frame_id,
-                                    request_origin.Serialize(), params);
 }
 
 }  // namespace content

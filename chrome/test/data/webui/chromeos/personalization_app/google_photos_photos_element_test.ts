@@ -5,7 +5,6 @@ import 'chrome://personalization/strings.m.js';
 
 import type {GooglePhotosPhoto, GooglePhotosPhotosSection, SetErrorAction, WallpaperGridItemElement} from 'chrome://personalization/js/personalization_app.js';
 import {fetchGooglePhotosEnabled, fetchGooglePhotosPhotos, getNumberOfGridItemsPerRow, GooglePhotosPhotosElement, PersonalizationActionName, WallpaperLayout, WallpaperType} from 'chrome://personalization/js/personalization_app.js';
-import {mojoString16ToString, stringToMojoString16} from 'chrome://resources/js/mojo_type_util.js';
 import {assertDeepEquals, assertEquals, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {waitAfterNextRender} from 'chrome://webui-test/polymer_test_util.js';
 
@@ -51,7 +50,7 @@ suite('GooglePhotosPhotosElementTest', function() {
     const sections: GooglePhotosPhotosSection[] = [];
 
     photos.forEach((photo, i) => {
-      const date = mojoString16ToString(photo.date);
+      const date = photo.date;
 
       // Find/create the appropriate |section| in which to insert |photo|.
       let section = sections[sections.length - 1];
@@ -103,8 +102,8 @@ suite('GooglePhotosPhotosElementTest', function() {
         id: '1',
         dedupKey: '1',
         name: '1',
-        date: stringToMojoString16('First row'),
-        url: {url: createSvgDataUrl('1')},
+        date: 'First row',
+        url: createSvgDataUrl('1'),
         location: '1',
       },
       // Second row.
@@ -112,16 +111,16 @@ suite('GooglePhotosPhotosElementTest', function() {
         id: '2',
         dedupKey: '2',
         name: '2',
-        date: stringToMojoString16('Second row'),
-        url: {url: createSvgDataUrl('2')},
+        date: 'Second row',
+        url: createSvgDataUrl('2'),
         location: '2',
       },
       {
         id: '3',
         dedupKey: '3',
         name: '3',
-        date: stringToMojoString16('Second row'),
-        url: {url: createSvgDataUrl('3')},
+        date: 'Second row',
+        url: createSvgDataUrl('3'),
         location: '3',
       },
       // Third row.
@@ -129,8 +128,8 @@ suite('GooglePhotosPhotosElementTest', function() {
         id: '4',
         dedupKey: '4',
         name: '4',
-        date: stringToMojoString16('Third row'),
-        url: {url: createSvgDataUrl('4')},
+        date: 'Third row',
+        url: createSvgDataUrl('4'),
         location: '4',
       },
     ];
@@ -275,8 +274,8 @@ suite('GooglePhotosPhotosElementTest', function() {
         id: '9bd1d7a3-f995-4445-be47-53c5b58ce1cb',
         dedupKey: '2d0d1595-14af-4471-b2db-b9c8eae3a491',
         name: 'foo',
-        date: stringToMojoString16('Wednesday, February 16, 2022'),
-        url: {url: createSvgDataUrl('svg-0')},
+        date: 'Wednesday, February 16, 2022',
+        url: createSvgDataUrl('svg-0'),
         location: null,
       },
       // Section of photos with one location.
@@ -284,16 +283,16 @@ suite('GooglePhotosPhotosElementTest', function() {
         id: '0ec40478-9712-42e1-b5bf-3e75870ca042',
         dedupKey: '2cb1b955-0b7e-4f59-b9d0-802227aeeb28',
         name: 'bar',
-        date: stringToMojoString16('Friday, November 12, 2021'),
-        url: {url: createSvgDataUrl('svg-1')},
+        date: 'Friday, November 12, 2021',
+        url: createSvgDataUrl('svg-1'),
         location: 'home1',
       },
       {
         id: '0a268a37-877a-4936-81d4-38cc84b0f596',
         dedupKey: 'd99eedfa-43e5-4bca-8882-b881222b8db9',
         name: 'baz',
-        date: stringToMojoString16('Friday, November 12, 2021'),
-        url: {url: createSvgDataUrl('svg-2')},
+        date: 'Friday, November 12, 2021',
+        url: createSvgDataUrl('svg-2'),
         location: 'home1',
       },
       // Section of photos with different locations.
@@ -301,16 +300,16 @@ suite('GooglePhotosPhotosElementTest', function() {
         id: '0a5231as-97a2-42e1-bdbf-3e75870ca042',
         dedupKey: 'ef8795ae-e6c8-4580-8184-0bcad20fd013',
         name: 'bare',
-        date: stringToMojoString16('Friday, July 16, 2021'),
-        url: {url: createSvgDataUrl('svg-3')},
+        date: 'Friday, July 16, 2021',
+        url: createSvgDataUrl('svg-3'),
         location: 'home2',
       },
       {
         id: '0a268a11-877a-4936-81d4-38cc8s9dn396',
         dedupKey: 'c8817402-822f-4ee8-9716-1f4b36c3263f',
         name: 'baze',
-        date: stringToMojoString16('Friday, July 16, 2021'),
-        url: {url: createSvgDataUrl('svg-4')},
+        date: 'Friday, July 16, 2021',
+        url: createSvgDataUrl('svg-4'),
         location: 'home3',
       },
     ];
@@ -338,9 +337,6 @@ suite('GooglePhotosPhotosElementTest', function() {
     await fetchGooglePhotosEnabled(wallpaperProvider, personalizationStore);
     await fetchGooglePhotosPhotos(wallpaperProvider, personalizationStore);
     await waitAfterNextRender(googlePhotosPhotosElement);
-
-    // The wallpaper controller is expected to impose max resolution.
-    photos.forEach(photo => photo.url.url += '=s512');
 
     // Verify that the number of rendered row-info and |photos| is as expected.
     assertEquals(querySelectorAll(photoRowInfo)!.length, sections.length);
@@ -380,7 +376,8 @@ suite('GooglePhotosPhotosElementTest', function() {
           const photoEl = rowEl!.querySelector<WallpaperGridItemElement>(
               `${photoSelector}:nth-of-type(${photoIndex + 1})`);
           assertTrue(!!photoEl);
-          assertDeepEquals(photoEl.src, photo.url);
+          // The wallpaper controller is expected to impose max resolution.
+          assertEquals(photoEl.src, photo.url + '=s512');
           assertEquals(photoEl.primaryText, undefined);
           assertEquals(photoEl.secondaryText, undefined);
         });
@@ -395,8 +392,8 @@ suite('GooglePhotosPhotosElementTest', function() {
       id: '9bd1d7a3-f995-4445-be47-53c5b58ce1cb',
       dedupKey: '2d0d1595-14af-4471-b2db-b9c8eae3a491',
       name: 'foo',
-      date: {data: []},
-      url: {url: 'foo.com'},
+      date: '',
+      url: 'foo.com',
       location: 'home1',
     };
 
@@ -404,8 +401,8 @@ suite('GooglePhotosPhotosElementTest', function() {
       id: '0ec40478-9712-42e1-b5bf-3e75870ca042',
       dedupKey: '2cb1b955-0b7e-4f59-b9d0-802227aeeb28',
       name: 'bar',
-      date: {data: []},
-      url: {url: 'bar.com'},
+      date: '',
+      url: 'bar.com',
       location: 'home2',
     };
 
@@ -413,8 +410,8 @@ suite('GooglePhotosPhotosElementTest', function() {
       id: '0a268a37-877a-4936-81d4-38cc84b0f596',
       dedupKey: anotherPhoto.dedupKey,
       name: 'baz',
-      date: {data: []},
-      url: {url: 'baz.com'},
+      date: '',
+      url: 'baz.com',
       location: 'home3',
     };
 
@@ -427,9 +424,9 @@ suite('GooglePhotosPhotosElementTest', function() {
     await fetchGooglePhotosPhotos(wallpaperProvider, personalizationStore);
 
     // The wallpaper controller is expected to impose max resolution.
-    photo.url.url += '=s512';
-    anotherPhoto.url.url += '=s512';
-    yetAnotherPhoto.url.url += '=s512';
+    photo.url += '=s512';
+    anotherPhoto.url += '=s512';
+    yetAnotherPhoto.url += '=s512';
 
     // Initialize |googlePhotosPhotosElement|.
     googlePhotosPhotosElement =
@@ -462,6 +459,7 @@ suite('GooglePhotosPhotosElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: photo.id,
       layout: WallpaperLayout.kCenter,
       type: WallpaperType.kOnceGooglePhotos,
@@ -488,6 +486,7 @@ suite('GooglePhotosPhotosElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: anotherPhoto.dedupKey!,
       layout: WallpaperLayout.kCenter,
       type: WallpaperType.kOnceGooglePhotos,
@@ -515,6 +514,7 @@ suite('GooglePhotosPhotosElementTest', function() {
     personalizationStore.data.wallpaper.currentSelected = {
       descriptionContent: '',
       descriptionTitle: '',
+      actionUrl: null,
       key: '//foo',
       layout: WallpaperLayout.kCenter,
       type: WallpaperType.kCustomized,
@@ -531,15 +531,15 @@ suite('GooglePhotosPhotosElementTest', function() {
   test('displays placeholders until photos are present', async () => {
     // Prepare Google Photos data.
     const photosCount = 5;
-    const photos: GooglePhotosPhoto[] = Array.from(
-        {length: photosCount}, (_, i) => ({
-                                 id: `id-${i}`,
-                                 dedupKey: `dedupKey-${i}`,
-                                 name: `name-${i}`,
-                                 date: {data: []},
-                                 url: {url: createSvgDataUrl(`url-${i}`)},
-                                 location: `location-${i}`,
-                               }));
+    const photos: GooglePhotosPhoto[] =
+        Array.from({length: photosCount}, (_, i) => ({
+                                            id: `id-${i}`,
+                                            dedupKey: `dedupKey-${i}`,
+                                            name: `name-${i}`,
+                                            date: '',
+                                            url: createSvgDataUrl(`url-${i}`),
+                                            location: `location-${i}`,
+                                          }));
 
     // Initialize |googlePhotosPhotosElement|.
     googlePhotosPhotosElement =
@@ -614,8 +614,8 @@ suite('GooglePhotosPhotosElementTest', function() {
             id: `id-${nextPhotoId}`,
             dedupKey: `dedupKey-${nextPhotoId}`,
             name: `name-${nextPhotoId}`,
-            date: {data: []},
-            url: {url: createSvgDataUrl(`url-${nextPhotoId}`)},
+            date: '',
+            url: createSvgDataUrl(`url-${nextPhotoId}`),
             location: `location-${nextPhotoId++}`,
           };
         }));
@@ -642,8 +642,8 @@ suite('GooglePhotosPhotosElementTest', function() {
             id: `id-${nextPhotoId}`,
             dedupKey: `dedupKey-${nextPhotoId}`,
             name: `name-${nextPhotoId}`,
-            date: {data: []},
-            url: {url: `url-${nextPhotoId}`},
+            date: '',
+            url: `url-${nextPhotoId}`,
             location: `location-${nextPhotoId++}`,
           };
         }));
@@ -764,8 +764,8 @@ suite('GooglePhotosPhotosElementTest', function() {
       id: '9bd1d7a3-f995-4445-be47-53c5b58ce1cb',
       dedupKey: '2d0d1595-14af-4471-b2db-b9c8eae3a491',
       name: 'foo',
-      date: {data: []},
-      url: {url: 'foo.com'},
+      date: '',
+      url: 'foo.com',
       location: 'home',
     };
 
@@ -777,7 +777,7 @@ suite('GooglePhotosPhotosElementTest', function() {
     await fetchGooglePhotosPhotos(wallpaperProvider, personalizationStore);
 
     // The wallpaper controller is expected to impose max resolution.
-    photo.url.url += '=s512';
+    photo.url += '=s512';
 
     // Initialize |googlePhotosPhotosElement|.
     googlePhotosPhotosElement =
@@ -811,5 +811,60 @@ suite('GooglePhotosPhotosElementTest', function() {
     assertEquals(
         personalizationStore.data.wallpaper.loading.selected.image, false);
     assertEquals(personalizationStore.data.wallpaper.pendingSelected, null);
+  });
+
+  test('sets row id and aria-describedby', async () => {
+    const photos: GooglePhotosPhoto[] = [
+      // Section of photos with different locations.
+      {
+        id: 'id0',
+        dedupKey: 'ef8795ae-e6c8-4580-8184-0bcad20fd013',
+        name: 'bare',
+        date: 'Friday, July 16, 2021',
+        url: createSvgDataUrl('svg-3'),
+        location: 'home2',
+      },
+      {
+        id: 'id1',
+        dedupKey: 'c8817402-822f-4ee8-9716-1f4b36c3263f',
+        name: 'baze',
+        date: 'Friday, July 16, 2021',
+        url: createSvgDataUrl('svg-4'),
+        location: 'home3',
+      },
+    ];
+
+    // Set values returned by |wallpaperProvider|.
+    wallpaperProvider.setGooglePhotosPhotos(photos);
+
+    // Initialize Google Photos data in the |personalizationStore|.
+    await fetchGooglePhotosEnabled(wallpaperProvider, personalizationStore);
+    await fetchGooglePhotosPhotos(wallpaperProvider, personalizationStore);
+
+    googlePhotosPhotosElement =
+        initElement(GooglePhotosPhotosElement, {hidden: false});
+    await waitAfterNextRender(googlePhotosPhotosElement);
+
+    const photoElements = querySelectorAll(
+        `wallpaper-grid-item:not([hidden]).photo:not([placeholder])`);
+
+    assertDeepEquals(
+        ['bare', 'baze'], photoElements?.map(item => item.ariaLabel),
+        'expected aria labels not found');
+
+    const expectedAriaDescriptionIds =
+        ['photo-id0-description', 'photo-id1-description'];
+
+    assertDeepEquals(
+        expectedAriaDescriptionIds,
+        photoElements?.map(item => item.getAttribute('aria-describedby')),
+        'expected aria-describedby ids not found');
+
+    assertDeepEquals(
+        ['Friday, July 16, 2021home2', 'Friday, July 16, 2021home3'],
+        expectedAriaDescriptionIds.map(
+            id => googlePhotosPhotosElement?.shadowRoot?.getElementById(id)
+                      ?.innerText),
+        'expected aria descriptions not found');
   });
 });

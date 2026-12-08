@@ -10,13 +10,17 @@ import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 import androidx.preference.ListPreference;
 import androidx.preference.Preference;
-import androidx.preference.PreferenceFragmentCompat;
 
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
+import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
 import org.chromium.chrome.browser.tracing.TracingController;
 import org.chromium.chrome.browser.tracing.TracingNotificationManager;
 import org.chromium.components.browser_ui.settings.EmbeddableSettingsPage;
@@ -30,7 +34,8 @@ import java.util.Map;
 import java.util.Set;
 
 /** Settings fragment that shows options for recording a performance trace. */
-public class TracingSettings extends PreferenceFragmentCompat
+@NullMarked
+public class TracingSettings extends ChromeBaseSettingsFragment
         implements EmbeddableSettingsPage, TracingController.Observer {
     static final String NON_DEFAULT_CATEGORY_PREFIX = "disabled-by-default-";
 
@@ -60,12 +65,12 @@ public class TracingSettings extends PreferenceFragmentCompat
     private static final String MSG_MODE_RECORD_CONTINUOUSLY = "Record continuously";
     private static final String MSG_SHARE_TRACE = "Share trace";
 
-    private final ObservableSupplier<String> mPageTitle =
-            new ObservableSupplierImpl<>(MSG_TRACING_TITLE);
+    private final NonNullObservableSupplier<String> mPageTitle =
+            ObservableSuppliers.createNonNull(MSG_TRACING_TITLE);
 
     @VisibleForTesting
     static final String MSG_NOTIFICATIONS_DISABLED =
-            "Please enable Chrome browser notifications to record a trace.";
+            "Please enable Jatter browser notifications to record a trace.";
 
     // Ordered map that maps tracing mode string to resource id for its description.
     private static final Map<String, String> TRACING_MODES = createTracingModesMap();
@@ -181,7 +186,7 @@ public class TracingSettings extends PreferenceFragmentCompat
     }
 
     @Override
-    public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
+    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
         SettingsUtils.addPreferencesFromResource(this, R.xml.tracing_preferences);
 
         mPrefDefaultCategories = findPreference(UI_PREF_DEFAULT_CATEGORIES);
@@ -227,14 +232,19 @@ public class TracingSettings extends PreferenceFragmentCompat
     }
 
     @Override
-    public ObservableSupplier<String> getPageTitle() {
+    public MonotonicObservableSupplier<String> getPageTitle() {
         return mPageTitle;
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        updatePreferences();
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        updatePreferences();
         TracingController.getInstance().addObserver(this);
     }
 
@@ -250,11 +260,17 @@ public class TracingSettings extends PreferenceFragmentCompat
     }
 
     private void updatePreferences() {
+        TracingNotificationManager.browserNotificationsEnabled(
+                (notificationsEnabled) -> {
+                    updatePreferences(notificationsEnabled);
+                });
+    }
+
+    private void updatePreferences(boolean notificationsEnabled) {
         @TracingController.State int state = TracingController.getInstance().getState();
         boolean initialized = state != TracingController.State.INITIALIZING;
         boolean idle = state == TracingController.State.IDLE || !initialized;
         boolean hasTrace = state == TracingController.State.STOPPED;
-        boolean notificationsEnabled = TracingNotificationManager.browserNotificationsEnabled();
 
         mPrefDefaultCategories.setEnabled(initialized);
         mPrefNondefaultCategories.setEnabled(initialized);
@@ -296,4 +312,13 @@ public class TracingSettings extends PreferenceFragmentCompat
             mPrefTracingStatus.setTitle(MSG_ACTIVE_SUMMARY);
         }
     }
+
+    @Override
+    public @AnimationType int getAnimationType() {
+        return AnimationType.PROPERTY;
+    }
+
+    public static final ChromeBaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
+            new ChromeBaseSearchIndexProvider(
+                    TracingSettings.class.getName(), R.xml.tracing_preferences);
 }

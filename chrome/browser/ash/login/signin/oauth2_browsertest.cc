@@ -33,6 +33,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/chrome_extension_test_notification_observer.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
+#include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
@@ -262,7 +263,7 @@ class OAuth2Test : public OobeBaseTest {
     base::PathService::Get(chrome::DIR_TEST_DATA, &test_data_dir_);
 
     // Disable sync since we don't really need this for these tests and it also
-    // makes OAuth2Test.MergeSession test flaky http://crbug.com/408867.
+    // makes OAuth2Test.MergeSession test flaky http://crbug.com/41129041.
     command_line->AppendSwitch(syncer::kDisableSync);
     // Skip post login screens.
     command_line->AppendSwitch(switches::kOobeSkipPostLogin);
@@ -303,7 +304,7 @@ class OAuth2Test : public OobeBaseTest {
 
   void SetupGaiaServerForUnexpiredAccount() {
     FakeGaia::Configuration params;
-    params.email = kTestEmail;
+    params.emails = {kTestEmail};
     fake_gaia_.fake_gaia()->SetConfiguration(params);
     fake_gaia_.SetupFakeGaiaForLogin(kTestEmail, kTestGaiaId,
                                      kTestRefreshToken);
@@ -363,7 +364,7 @@ class OAuth2Test : public OobeBaseTest {
   user_manager::User::OAuthTokenStatus GetOAuthStatusFromLocalState(
       const std::string& email) const {
     PrefService* local_state = g_browser_process->local_state();
-    const base::Value::Dict& prefs_oauth_status =
+    const base::DictValue& prefs_oauth_status =
         local_state->GetDict("OAuthTokenStatus");
 
     std::optional<int> oauth_token_status = prefs_oauth_status.FindInt(email);
@@ -460,7 +461,7 @@ class OAuth2Test : public OobeBaseTest {
   void InterceptRequest(const HttpRequest& request) {
     const GURL request_url =
         GURL("http://localhost").Resolve(request.relative_url);
-    auto it = request_deferers_.find(request_url.path());
+    auto it = request_deferers_.find(request_url.GetPath());
     if (it == request_deferers_.end())
       return;
 
@@ -485,6 +486,9 @@ class OAuth2Test : public OobeBaseTest {
   base::FilePath test_data_dir_;
   std::map<std::string, raw_ptr<RequestDeferrer, CtnExperimental>>
       request_deferers_;
+
+  // TODO(https://crbug.com/40804030): Remove this when updated to use MV3.
+  extensions::ScopedTestMV2Enabler mv2_enabler;
 };
 
 class CookieReader {
@@ -623,7 +627,7 @@ IN_PROC_BROWSER_TEST_F(OAuth2Test, DISABLED_OverlappingContinueSessionRestore) {
   SimulateNetworkOnline();
 
   // Blocks database thread to control TokenService::LoadCredentials timing.
-  // TODO(achuith): Fix this. crbug.com/753615.
+  // TODO(achuith): Fix this. crbug.com/260078930.
   auto thread_blocker = std::make_unique<ThreadBlocker>(nullptr);
 
   // Signs in as the existing user created in pre test.
@@ -655,7 +659,7 @@ IN_PROC_BROWSER_TEST_F(OAuth2Test, DISABLED_OverlappingContinueSessionRestore) {
 
 // Tests that user session is terminated if merge session fails for an online
 // sign-in. This is necessary to prevent policy exploit.
-// See http://crbug.com/677312
+// See http://crbug.com/41292933
 IN_PROC_BROWSER_TEST_F(OAuth2Test, TerminateOnBadMergeSessionAfterOnlineAuth) {
   SimulateNetworkOnline();
   WaitForGaiaPageLoad();
@@ -732,7 +736,7 @@ class FakeGoogle {
     // The scheme and host of the URL is actually not important but required to
     // get a valid GURL in order to parse `request.relative_url`.
     GURL request_url = GURL("http://localhost").Resolve(request.relative_url);
-    std::string request_path = request_url.path();
+    std::string request_path = request_url.GetPath();
     std::unique_ptr<BasicHttpResponse> http_response(new BasicHttpResponse());
     if (request_path == kHelloPagePath) {  // Serving "google" page.
       start_event_.Signal();

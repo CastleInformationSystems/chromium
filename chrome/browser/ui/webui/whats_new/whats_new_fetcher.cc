@@ -4,6 +4,9 @@
 
 #include "chrome/browser/ui/webui/whats_new/whats_new_fetcher.h"
 
+#include <optional>
+#include <string>
+
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -11,6 +14,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/browser_process.h"
@@ -18,11 +22,11 @@
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_list_observer.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/whats_new/whats_new_util.h"
 #include "chrome/common/chrome_version.h"
+#include "components/user_education/webui/whats_new_registry.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/reduce_accept_language_controller_delegate.h"
@@ -34,40 +38,65 @@
 #include "url/gurl.h"
 
 namespace whats_new {
-const char kChromeWhatsNewV2URL[] =
-    "https://www.google.com/chrome/v2/whats-new/";
-const char kChromeWhatsNewV2StagingURL[] =
-    "https://chrome-staging.corp.google.com/chrome/v2/whats-new/";
+const char kChromeWhatsNewURL[] = "https://www.google.com/chrome/whats-new/";
+const char kChromeWhatsNewRefreshURL[] =
+    "https://www.google.com/chrome/wn-2025/whats-new/";
+const char kChromeWhatsNewStagingURL[] =
+    "https://chrome-staging.corp.google.com/chrome/whats-new/";
+const char kChromeWhatsNewRefreshStagingURL[] =
+    "https://chrome-staging.corp.google.com/chrome/wn-2025/whats-new/";
 
 const int64_t kMaxDownloadBytes = 1024 * 1024;
 
-GURL GetV2ServerURL(bool is_staging) {
-  const GURL base_url = is_staging ? GURL(kChromeWhatsNewV2StagingURL)
-                                   : GURL(kChromeWhatsNewV2URL);
-  return net::AppendQueryParameter(base_url, "version",
-                                   base::NumberToString(CHROME_VERSION_MAJOR));
+GURL AddVersionParameter(const WhatsNewRegistry& whats_new_registry,
+                         const GURL& base_url) {
+  return net::AppendQueryParameter(
+      base_url, "version",
+      base::NumberToString(whats_new_registry.version_override().value_or(
+          CHROME_VERSION_MAJOR)));
 }
 
-GURL GetV2ServerURLForRender(const WhatsNewRegistry& whats_new_registry,
-                             bool is_staging) {
-  GURL url = GetV2ServerURL(is_staging);
+GURL GetServerLegacyURL(const WhatsNewRegistry& whats_new_registry,
+                        bool is_staging) {
+  const GURL base_url =
+      is_staging ? GURL(kChromeWhatsNewStagingURL) : GURL(kChromeWhatsNewURL);
+  return AddVersionParameter(whats_new_registry, base_url);
+}
+
+GURL GetServerRefreshURL(const WhatsNewRegistry& whats_new_registry,
+                         bool is_staging) {
+  const GURL base_url = is_staging ? GURL(kChromeWhatsNewRefreshStagingURL)
+                                   : GURL(kChromeWhatsNewRefreshURL);
+  return AddVersionParameter(whats_new_registry, base_url);
+}
+
+GURL GetServerURL(const WhatsNewRegistry& whats_new_registry, bool is_staging) {
+  const bool use_staging = is_staging || UseStagingOverrideEnabled();
+
+  return base::FeatureList::IsEnabled(features::kWhatsNewDesktopRefresh)
+             ? GetServerRefreshURL(whats_new_registry, use_staging)
+             : GetServerLegacyURL(whats_new_registry, use_staging);
+}
+
+GURL GetServerURLForRender(const WhatsNewRegistry& whats_new_registry,
+                           bool is_staging) {
+  GURL url = GetServerURL(whats_new_registry, is_staging);
   const auto active_features = whats_new_registry.GetActiveFeatureNames();
   if (!active_features.empty()) {
-    url = net::AppendQueryParameter(
-        url, "enabled", base::JoinString(active_features, std::string(",")));
+    url = net::AppendQueryParameter(url, "enabled",
+                                    base::JoinString(active_features, ","));
   }
 
   const auto rolled_features = whats_new_registry.GetRolledFeatureNames();
   if (!rolled_features.empty()) {
-    url = net::AppendQueryParameter(
-        url, "rolled", base::JoinString(rolled_features, std::string(",")));
+    url = net::AppendQueryParameter(url, "rolled",
+                                    base::JoinString(rolled_features, ","));
   }
 
   const auto customizations = whats_new_registry.GetCustomizations();
   if (!customizations.empty()) {
-    url = net::AppendQueryParameter(
-        url, "customization",
-        base::JoinString(customizations, std::string(",")));
+    url = net::AppendQueryParameter(url, "customization",
+                                    base::JoinString(customizations, ","));
   }
 
   return net::AppendQueryParameter(url, "internal", "true");
@@ -75,12 +104,23 @@ GURL GetV2ServerURLForRender(const WhatsNewRegistry& whats_new_registry,
 
 namespace {
 
-class WhatsNewFetcher : public BrowserListObserver {
+class WhatsNewFetcher {
  public:
   explicit WhatsNewFetcher(Browser* browser) : browser_(browser) {
-    BrowserList::AddObserver(this);
+    browser_did_close_subscription_ =
+        browser_->RegisterBrowserDidClose(base::BindRepeating(
+            &WhatsNewFetcher::OnBrowserClosed, base::Unretained(this)));
+    browser_did_become_active_subscription_ = browser_->RegisterDidBecomeActive(
+        base::BindRepeating(&WhatsNewFetcher::OnBrowserDidBecomeActive,
+                            base::Unretained(this)));
+    browser_did_become_inactive_subscription_ =
+        browser_->RegisterDidBecomeActive(
+            base::BindRepeating(&WhatsNewFetcher::OnBrowserDidBecomeInactive,
+                                base::Unretained(this)));
 
-    GURL server_url = GetV2ServerURL();
+    const WhatsNewRegistry* whats_new_registry =
+        g_browser_process->GetFeatures()->whats_new_registry();
+    GURL server_url = GetServerURL(*whats_new_registry);
     startup_url_ = GetWebUIStartupURL();
 
     if (IsRemoteContentDisabled()) {
@@ -158,29 +198,22 @@ class WhatsNewFetcher : public BrowserListObserver {
         kMaxDownloadBytes);
   }
 
-  ~WhatsNewFetcher() override { BrowserList::RemoveObserver(this); }
+  ~WhatsNewFetcher() = default;
 
-  // BrowserListObserver:
-  void OnBrowserRemoved(Browser* browser) override {
-    if (browser != browser_) {
-      return;
-    }
+  void OnBrowserDidBecomeActive(BrowserWindowInterface* browser) {
+    browser_closed_or_inactive_ = false;
+  }
 
+  void OnBrowserDidBecomeInactive(BrowserWindowInterface* browser) {
     browser_closed_or_inactive_ = true;
-    BrowserList::RemoveObserver(this);
+  }
+
+  void OnBrowserClosed(BrowserWindowInterface* browser) {
+    CHECK(browser_ == browser);
+    browser_closed_or_inactive_ = true;
+    browser_did_become_active_subscription_ = {};
+    browser_did_become_inactive_subscription_ = {};
     browser_ = nullptr;
-  }
-
-  void OnBrowserNoLongerActive(Browser* browser) override {
-    if (browser == browser_) {
-      browser_closed_or_inactive_ = true;
-    }
-  }
-
-  void OnBrowserSetLastActive(Browser* browser) override {
-    if (browser == browser_) {
-      browser_closed_or_inactive_ = false;
-    }
   }
 
  private:
@@ -203,7 +236,7 @@ class WhatsNewFetcher : public BrowserListObserver {
     delete this;
   }
 
-  void OnResponseLoaded(std::unique_ptr<std::string> body) {
+  void OnResponseLoaded(std::optional<std::string> body) {
     int error_or_response_code = simple_loader_->NetError();
     const auto& headers = simple_loader_->ResponseInfo()
                               ? simple_loader_->ResponseInfo()->headers
@@ -246,6 +279,9 @@ class WhatsNewFetcher : public BrowserListObserver {
   raw_ptr<Browser> browser_;
   bool browser_closed_or_inactive_ = false;
   GURL startup_url_;
+  base::CallbackListSubscription browser_did_close_subscription_;
+  base::CallbackListSubscription browser_did_become_active_subscription_;
+  base::CallbackListSubscription browser_did_become_inactive_subscription_;
 };
 
 }  // namespace

@@ -8,12 +8,15 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewStub;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
-
-import org.chromium.base.supplier.ObservableSupplier;
-import org.chromium.base.supplier.ObservableSupplierImpl;
-import org.chromium.base.supplier.Supplier;
+import org.chromium.base.Log;
+import org.chromium.base.supplier.MonotonicObservableSupplier;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+import org.chromium.build.annotations.Initializer;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.compositor.LayerTitleCache;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutHelperManager;
@@ -21,25 +24,33 @@ import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutHelperMa
 import org.chromium.chrome.browser.data_sharing.DataSharingTabManager;
 import org.chromium.chrome.browser.device.DeviceClassManager;
 import org.chromium.chrome.browser.hub.HubLayoutDependencyHolder;
+import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
+import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tab_ui.ActionConfirmationManager;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tab_ui.TabSwitcher;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.chrome.browser.tasks.tab_management.ActionConfirmationManager;
 import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
 import org.chromium.chrome.browser.toolbar.ControlContainer;
 import org.chromium.chrome.browser.toolbar.ToolbarManager;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.dragdrop.DragAndDropDelegate;
-import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.resources.dynamics.DynamicResourceLoader;
+import org.chromium.ui.xr.scenecore.XrSceneCoreSessionManager;
+
+import java.util.function.Supplier;
 
 /** LayoutManagerChromeTablet is the specialization of LayoutManagerChrome for the tablet. */
+@NullMarked
 public class LayoutManagerChromeTablet extends LayoutManagerChrome {
+    private static final String TAG = "LayoutManagerChrome";
     // Tab Strip
     private StripLayoutHelperManager mTabStripLayoutHelperManager;
 
@@ -48,11 +59,12 @@ public class LayoutManagerChromeTablet extends LayoutManagerChrome {
     // This cache should not be cleared in LayoutManagerImpl#emptyCachesExcept(), since that method
     // is currently called when returning to the static layout, which is when these titles will be
     // visible. See https://crbug.com/1329293.
-    protected LayerTitleCache mLayerTitleCache;
+    protected @Nullable LayerTitleCache mLayerTitleCache;
 
-    protected ObservableSupplierImpl<LayerTitleCache> mLayerTitleCacheSupplier =
-            new ObservableSupplierImpl<>();
-    private final ObservableSupplier<Integer> mTabStripHeightSupplier;
+    protected SettableMonotonicObservableSupplier<LayerTitleCache> mLayerTitleCacheSupplier =
+            ObservableSuppliers.createMonotonic();
+    private final Supplier<Integer> mTabStripHeightSupplier;
+    private final @Nullable XrSceneCoreSessionManager mXrSceneCoreSessionManager;
 
     /**
      * Creates an instance of a LayoutManagerChromePhone.
@@ -72,9 +84,18 @@ public class LayoutManagerChromeTablet extends LayoutManagerChrome {
      *     tab drag and drop.
      * @param toolbarContainerView View passed to StripLayoutHelper to support tab drag and drop.
      * @param tabHoverCardViewStub The ViewStub representing the strip tab hover card.
-     * @param tabStripTooltipViewStub The ViewStub representing the tooltip for NTB or MSB.
+     * @param windowAndroid The @{@link WindowAndroid} instance to access Activity.
      * @param toolbarManager The ToolbarManager instance.
      * @param desktopWindowStateManager The DesktopWindowStateManager for the app header.
+     * @param actionConfirmationManager The {@link ActionConfirmationManager} for group actions.
+     * @param dataSharingTabManager The {@link DataSharingTabManager} for shared groups.
+     * @param bottomSheetController The {@link BottomSheetController} used to show bottom sheets.
+     * @param shareDelegateSupplier Supplies {@link ShareDelegate} to share tab URLs.
+     * @param xrSceneCoreSessionManager The {@link XrSceneCoreSessionManager} to switch between
+     *     space modes on XR.
+     * @param backPressManager The {@link BackPressManager} for handling back press.
+     * @param snackbarManager The {@link SnackbarManager} used to show snackbar UI.
+     * @param glicClickHandler The click handler for the tab strip Glic button.
      */
     public LayoutManagerChromeTablet(
             LayoutManagerHost host,
@@ -82,22 +103,26 @@ public class LayoutManagerChromeTablet extends LayoutManagerChrome {
             Supplier<TabSwitcher> tabSwitcherSupplier,
             Supplier<TabModelSelector> tabModelSelectorSupplier,
             BrowserControlsStateProvider browserControlsStateProvider,
-            ObservableSupplier<TabContentManager> tabContentManagerSupplier,
+            MonotonicObservableSupplier<TabContentManager> tabContentManagerSupplier,
             Supplier<TopUiThemeColorProvider> topUiThemeColorProvider,
-            ObservableSupplier<TabModelStartupInfo> tabModelStartupInfoSupplier,
+            MonotonicObservableSupplier<TabModelStartupInfo> tabModelStartupInfoSupplier,
             ActivityLifecycleDispatcher lifecycleDispatcher,
             HubLayoutDependencyHolder hubLayoutDependencyHolder,
             MultiInstanceManager multiInstanceManager,
             DragAndDropDelegate dragAndDropDelegate,
             View toolbarContainerView,
-            @NonNull ViewStub tabHoverCardViewStub,
-            @NonNull ViewStub tabStripTooltipViewStub,
-            @NonNull WindowAndroid windowAndroid,
-            @NonNull ToolbarManager toolbarManager,
+            ViewStub tabHoverCardViewStub,
+            WindowAndroid windowAndroid,
+            ToolbarManager toolbarManager,
             @Nullable DesktopWindowStateManager desktopWindowStateManager,
             ActionConfirmationManager actionConfirmationManager,
-            ModalDialogManager modalDialogManager,
-            DataSharingTabManager dataSharingTabManager) {
+            DataSharingTabManager dataSharingTabManager,
+            BottomSheetController bottomSheetController,
+            MonotonicObservableSupplier<ShareDelegate> shareDelegateSupplier,
+            @Nullable XrSceneCoreSessionManager xrSceneCoreSessionManager,
+            BackPressManager backPressManager,
+            SnackbarManager snackbarManager,
+            Runnable glicClickHandler) {
         super(
                 host,
                 contentContainer,
@@ -106,6 +131,13 @@ public class LayoutManagerChromeTablet extends LayoutManagerChrome {
                 tabContentManagerSupplier,
                 topUiThemeColorProvider,
                 hubLayoutDependencyHolder);
+
+        mXrSceneCoreSessionManager = xrSceneCoreSessionManager;
+        NonNullObservableSupplier<Boolean> xrSpaceModeObservableSupplier =
+                mXrSceneCoreSessionManager != null
+                        ? mXrSceneCoreSessionManager.getXrSpaceModeObservableSupplier()
+                        : null;
+
         mTabStripLayoutHelperManager =
                 new StripLayoutHelperManager(
                         host.getContext(),
@@ -119,15 +151,19 @@ public class LayoutManagerChromeTablet extends LayoutManagerChrome {
                         dragAndDropDelegate,
                         toolbarContainerView,
                         tabHoverCardViewStub,
-                        tabStripTooltipViewStub,
                         tabContentManagerSupplier,
                         browserControlsStateProvider,
                         windowAndroid,
                         toolbarManager,
                         desktopWindowStateManager,
                         actionConfirmationManager,
-                        modalDialogManager,
-                        dataSharingTabManager);
+                        dataSharingTabManager,
+                        bottomSheetController,
+                        shareDelegateSupplier,
+                        xrSpaceModeObservableSupplier,
+                        backPressManager,
+                        snackbarManager,
+                        glicClickHandler);
         addSceneOverlay(mTabStripLayoutHelperManager);
         addObserver(mTabStripLayoutHelperManager.getTabSwitcherObserver());
         mDesktopWindowStateManager = desktopWindowStateManager;
@@ -137,6 +173,7 @@ public class LayoutManagerChromeTablet extends LayoutManagerChrome {
     }
 
     @Override
+    @SuppressWarnings("NullAway")
     public void destroy() {
         super.destroy();
 
@@ -168,13 +205,14 @@ public class LayoutManagerChromeTablet extends LayoutManagerChrome {
     }
 
     @Override
+    @Initializer
     public void init(
             TabModelSelector selector,
             TabCreatorManager creator,
-            ControlContainer controlContainer,
+            @Nullable ControlContainer controlContainer,
             DynamicResourceLoader dynamicResourceLoader,
             TopUiThemeColorProvider topUiColorProvider,
-            ObservableSupplier<Integer> bottomControlsOffsetSupplier) {
+            NonNullObservableSupplier<Integer> bottomControlsOffsetSupplier) {
         super.init(
                 selector,
                 creator,
@@ -187,9 +225,9 @@ public class LayoutManagerChromeTablet extends LayoutManagerChrome {
                     new LayerTitleCache(
                             mHost.getContext(),
                             getResourceManager(),
-                            mTabStripHeightSupplier.get());
+                            mTabStripHeightSupplier.get(),
+                            selector);
             // TODO: TitleCache should be a part of the ResourceManager.
-            mLayerTitleCache.setTabModelSelector(selector);
             mLayerTitleCacheSupplier.set(mLayerTitleCache);
         }
 
@@ -201,7 +239,9 @@ public class LayoutManagerChromeTablet extends LayoutManagerChrome {
     @Override
     public void releaseResourcesForTab(int tabId) {
         super.releaseResourcesForTab(tabId);
-        mLayerTitleCache.removeTabTitle(tabId);
+        if (mLayerTitleCache != null) {
+            mLayerTitleCache.removeTabTitle(tabId);
+        }
     }
 
     @Override
@@ -210,7 +250,48 @@ public class LayoutManagerChromeTablet extends LayoutManagerChrome {
     }
 
     @Override
-    public boolean hasTabletUi() {
-        return true;
+    public NonNullObservableSupplier<Boolean> getLayoutNeedOffsetTagSupplier() {
+        return mTabStripLayoutHelperManager.getLayoutNeedOffsetTagSupplier();
+    }
+
+    @Override
+    public void showLayout(@LayoutType int layoutType, boolean animate) {
+        // The Tab Switcher should always appear in the Full Space mode on XR.
+        if (mXrSceneCoreSessionManager != null
+                && layoutType == LayoutType.TAB_SWITCHER
+                && !mXrSceneCoreSessionManager.isXrFullSpaceMode()) {
+            boolean spaceModeChangeStarted =
+                    mXrSceneCoreSessionManager.requestSpaceModeChange(
+                            /* requestFullSpaceMode= */ true,
+                            () -> super.showLayout(layoutType, animate));
+            if (spaceModeChangeStarted) {
+                // The layout will be shown after the XR space mode is changed.
+                return;
+            } else {
+                Log.w(TAG, "Unable to show the Tab Switcher in Full Space mode on XR.");
+            }
+        }
+        super.showLayout(layoutType, animate);
+    }
+
+    @Override
+    protected void startShowing(Layout layout, boolean animate) {
+        super.startShowing(layout, animate);
+        if (mXrSceneCoreSessionManager != null && isTabSwitcher(layout)) {
+            mXrSceneCoreSessionManager.setMainPanelVisibility(true);
+        }
+    }
+
+    @Override
+    public void doneHiding() {
+        if (mXrSceneCoreSessionManager != null && isTabSwitcher(getActiveLayout())) {
+            mXrSceneCoreSessionManager.requestSpaceModeChange(/* requestFullSpaceMode= */ false);
+            mXrSceneCoreSessionManager.setMainPanelVisibility(false);
+        }
+        super.doneHiding();
+    }
+
+    private boolean isTabSwitcher(@Nullable Layout layout) {
+        return layout != null && layout.getLayoutType() == LayoutType.TAB_SWITCHER;
     }
 }

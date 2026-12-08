@@ -62,7 +62,7 @@ constexpr auto kPenColors =
         {SkColorSetRGB(0x19, 0x67, 0xD2), StrokeMetricPenColor::kBlue3},
         {SkColorSetRGB(0x88, 0x59, 0x45), StrokeMetricPenColor::kTan3},
     });
-// LINT.ThenChange(//chrome/browser/resources/pdf/elements/ink_color_selector.ts:PenColors)
+// LINT.ThenChange(//chrome/browser/resources/pdf/elements//ink_annotation_brush_mixin.ts:PenColors)
 
 // LINT.IfChange(HighlighterColors)
 constexpr auto kHighlighterColors =
@@ -85,7 +85,11 @@ constexpr auto kHighlighterColors =
         {SkColorSetRGB(0xFF, 0x63, 0x0C),
          StrokeMetricHighlighterColor::kOrange},
     });
-// LINT.ThenChange(//chrome/browser/resources/pdf/elements/ink_color_selector.ts:HighlighterColors)
+// LINT.ThenChange(//chrome/browser/resources/pdf/elements//ink_annotation_brush_mixin.ts:HighlighterColors)
+
+constexpr char kStrokeInputDeviceMetricName[] = "PDF.Ink2StrokeInputDeviceType";
+constexpr char kTextHighlightInputDeviceMetricName[] =
+    "PDF.Ink2TextHighlightInputDeviceType";
 
 void ReportStrokeTypeAndMaybeSize(StrokeMetricBrushType type,
                                   std::optional<StrokeMetricBrushSize> size) {
@@ -106,22 +110,27 @@ void ReportStrokeTypeAndMaybeSize(StrokeMetricBrushType type,
   base::UmaHistogramEnumeration(size_metric, size.value());
 }
 
-void ReportStrokeInputDeviceType(ink::StrokeInput::ToolType tool_type) {
-  StrokeMetricInputDeviceType type;
+void ReportTextHighlighterColor(const ink::Brush& brush) {
+  SkColor sk_color = GetSkColorFromInkBrush(brush);
+  auto color_iter = kHighlighterColors.find(sk_color);
+  CHECK(color_iter != kHighlighterColors.end());
+  base::UmaHistogramEnumeration("PDF.Ink2TextHighlighterColor",
+                                color_iter->second);
+}
+
+StrokeMetricInputDeviceType GetStrokeInputDeviceType(
+    ink::StrokeInput::ToolType tool_type) {
   switch (tool_type) {
-    case ink::StrokeInput::ToolType::kMouse:
-      type = StrokeMetricInputDeviceType::kMouse;
-      break;
-    case ink::StrokeInput::ToolType::kTouch:
-      type = StrokeMetricInputDeviceType::kTouch;
-      break;
-    case ink::StrokeInput::ToolType::kStylus:
-      type = StrokeMetricInputDeviceType::kPen;
-      break;
-    default:
+    case ink::StrokeInput::ToolType::kUnknown:
       NOTREACHED();
+    case ink::StrokeInput::ToolType::kMouse:
+      return StrokeMetricInputDeviceType::kMouse;
+    case ink::StrokeInput::ToolType::kTouch:
+      return StrokeMetricInputDeviceType::kTouch;
+    case ink::StrokeInput::ToolType::kStylus:
+      return StrokeMetricInputDeviceType::kPen;
   }
-  base::UmaHistogramEnumeration("PDF.Ink2StrokeInputDeviceType", type);
+  NOTREACHED();
 }
 
 }  // namespace
@@ -137,7 +146,8 @@ void ReportDrawStroke(PdfInkBrush::Type type,
   ReportStrokeTypeAndMaybeSize(is_pen ? StrokeMetricBrushType::kPen
                                       : StrokeMetricBrushType::kHighlighter,
                                size_iter->second);
-  ReportStrokeInputDeviceType(tool_type);
+  base::UmaHistogramEnumeration(kStrokeInputDeviceMetricName,
+                                GetStrokeInputDeviceType(tool_type));
 
   SkColor sk_color = GetSkColorFromInkBrush(brush);
   if (is_pen) {
@@ -154,7 +164,21 @@ void ReportDrawStroke(PdfInkBrush::Type type,
 
 void ReportEraseStroke(ink::StrokeInput::ToolType tool_type) {
   ReportStrokeTypeAndMaybeSize(StrokeMetricBrushType::kEraser, std::nullopt);
-  ReportStrokeInputDeviceType(tool_type);
+  base::UmaHistogramEnumeration(kStrokeInputDeviceMetricName,
+                                GetStrokeInputDeviceType(tool_type));
+}
+
+void ReportTextHighlight(const ink::Brush& brush,
+                         ink::StrokeInput::ToolType tool_type) {
+  ReportTextHighlighterColor(brush);
+  base::UmaHistogramEnumeration(kTextHighlightInputDeviceMetricName,
+                                GetStrokeInputDeviceType(tool_type));
+}
+
+void ReportKeyboardTextHighlight(const ink::Brush& brush) {
+  ReportTextHighlighterColor(brush);
+  base::UmaHistogramEnumeration(kTextHighlightInputDeviceMetricName,
+                                StrokeMetricInputDeviceType::kKeyboard);
 }
 
 void RecordPdfLoadedWithV2InkAnnotations(

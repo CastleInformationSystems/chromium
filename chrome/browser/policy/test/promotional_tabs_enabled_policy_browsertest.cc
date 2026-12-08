@@ -132,14 +132,14 @@ class PromotionalTabsEnabledPolicyWhatsNewTest
     base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
 
     std::string json;
-    base::Value::Dict prefs;
+    base::DictValue prefs;
     // Set the session startup pref to NewTab. This enables consistent test
     // expectations across platforms - we should always expect to see the NTP.
     // Without this line, on ChromeOS only, the default type is LAST, which
     // tries to restore the last session and suppresses the NTP.
     prefs.SetByDottedPath(prefs::kRestoreOnStartup,
                           SessionStartupPref::kPrefValueNewTab);
-    base::JSONWriter::Write(prefs, &json);
+    json = base::WriteJson(prefs).value_or("");
 
     base::FilePath default_dir =
         user_data_dir.AppendASCII(chrome::kInitialProfile);
@@ -156,11 +156,10 @@ class PromotionalTabsEnabledPolicyWhatsNewTest
     }
 
     // Also set the version for What's New in the local state.
-    base::Value::Dict local_state;
+    base::DictValue local_state;
     local_state.SetByDottedPath(prefs::kLastWhatsNewVersion,
                                 WhatsNewVersionForPref());
-    std::string local_state_string;
-    base::JSONWriter::Write(local_state, &local_state_string);
+    std::string local_state_string = base::WriteJson(local_state).value_or("");
     base::FilePath local_state_path =
         user_data_dir.Append(chrome::kLocalStateFilename);
     if (!base::WriteFile(local_state_path, local_state_string)) {

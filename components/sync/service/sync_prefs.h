@@ -11,10 +11,12 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
+#include "base/observer_list_types.h"
 #include "base/sequence_checker.h"
 #include "build/build_config.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_member.h"
+#include "components/signin/public/base/signin_buildflags.h"
 #include "components/sync/base/passphrase_enums.h"
 #include "components/sync/base/user_selectable_type.h"
 
@@ -23,29 +25,21 @@ class PrefRegistrySimple;
 class PrefService;
 class PrefValueMap;
 
-namespace signin {
-class GaiaIdHash;
-}  // namespace signin
-
 namespace sync_pb {
 class TrustedVaultAutoUpgradeExperimentGroup;
 }  // namespace sync_pb
 
 namespace syncer {
 
-class SyncPrefObserver {
+class SyncPrefObserver : public base::CheckedObserver {
  public:
   virtual void OnSyncManagedPrefChange(bool is_sync_managed) = 0;
-#if !BUILDFLAG(IS_CHROMEOS)
-  virtual void OnFirstSetupCompletePrefChange(
-      bool is_initial_sync_feature_setup_complete) = 0;
-#endif  // !BUILDFLAG(IS_CHROMEOS)
   // Called when any of the prefs related to the user's selected data types has
   // changed.
   virtual void OnSelectedTypesPrefChange() = 0;
 
  protected:
-  virtual ~SyncPrefObserver();
+  ~SyncPrefObserver() override;
 };
 
 // SyncPrefs is a helper class that manages getting, setting, and persisting
@@ -53,10 +47,13 @@ class SyncPrefObserver {
 class SyncPrefs {
  public:
   enum class SyncAccountState {
-    kNotSignedIn = 0,
-    // In transport mode.
-    kSignedInNotSyncing = 1,
-    kSyncing = 2
+    kNotSignedIn,
+    kSignedInWithoutSyncConsent,
+    // Note that kSyncing is also used for local sync (an enterprise feature
+    // known as roaming profiles) as well as in some advanced transport-mode
+    // scenarios such as the advanced sync setup flow interrupted case or, on
+    // ChromeOS, after sync is reset from the sync dashboard.
+    kSyncing,
   };
 
   // `pref_service` must not be null and must outlive this object.
@@ -78,11 +75,6 @@ class SyncPrefs {
   // enable sync-the-feature.
   bool IsInitialSyncFeatureSetupComplete() const;
 
-  // Returns true if the user is considered explicitly signed in to the browser.
-  // Returns false if the user is signed out or implicilty signed in (through
-  // Dice).
-  bool IsExplicitBrowserSignin() const;
-
   // ChromeOS Ash, IsInitialSyncFeatureSetupComplete() always returns true.
 #if !BUILDFLAG(IS_CHROMEOS)
   void SetInitialSyncFeatureSetupComplete();
@@ -99,7 +91,7 @@ class SyncPrefs {
   // into account (i.e. returns "all types").
   // If some types are force-disabled by policy, they will not be included.
   UserSelectableTypeSet GetSelectedTypesForSyncingUser() const;
-  // Returns the set of types for the given gaia_id_hash for sign-in users.
+  // Returns the set of types for the given gaia_id for signed-in users.
   // If some types are force-disabled by policy, they will not be included.
   // Note: this is used for signed-in not syncing users.
   UserSelectableTypeSet GetSelectedTypesForAccount(const GaiaId& gaia_id) const;
@@ -113,9 +105,8 @@ class SyncPrefs {
 
   // Returns true if no value exists for the type pref. Otherwise,
   // returns false.
-  bool DoesTypeHaveDefaultValueForAccount(
-      const UserSelectableType type,
-      const signin::GaiaIdHash& gaia_id_hash);
+  bool DoesTypeHaveDefaultValueForAccount(const UserSelectableType type,
+                                          const GaiaId& gaia_id);
 
   // Returns true if the type is disabled; that was either set by a user
   // choice, or when a policy enforces disabling the type. Otherwise, returns
@@ -123,7 +114,7 @@ class SyncPrefs {
   // Note: this method checks the actual pref value even if there is a policy
   // applied on the type.
   bool IsTypeDisabledByUserForAccount(const UserSelectableType type,
-                                      const signin::GaiaIdHash& gaia_id_hash);
+                                      const GaiaId& gaia_id);
 
   // Sets the selection state for all `registered_types` and "keep everything
   // synced" flag.
@@ -141,12 +132,16 @@ class SyncPrefs {
   // Note: this is used for signed-in not syncing users.
   void SetSelectedTypeForAccount(UserSelectableType type,
                                  bool is_type_on,
-                                 const signin::GaiaIdHash& gaia_id_hash);
+                                 const GaiaId& gaia_id);
+  // Used to reset user's selected types prefs in Sync-the-transport mode to its
+  // default value. Note: this is used for signed-in not syncing users.
+  void ResetSelectedTypeForAccount(UserSelectableType type,
+                                   const GaiaId& gaia_id);
 
   // Used to clear per account prefs for all users *except* the ones in the
   // passed-in `available_gaia_ids`.
   void KeepAccountSettingsPrefsOnlyForUsers(
-      const std::vector<signin::GaiaIdHash>& available_gaia_ids);
+      const std::vector<GaiaId>& available_gaia_ids);
 
 #if BUILDFLAG(IS_CHROMEOS)
   // Functions to deal with the Ash-specific state where sync-the-feature is
@@ -217,19 +212,17 @@ class SyncPrefs {
 
   // The encryption bootstrap token is used for explicit passphrase users
   // (usually custom passphrase) and represents a user-entered passphrase.
-  // TODO(crbug.com/40282890): ClearAllEncryptionBootstrapTokens is only needed
+  // TODO(crbug.com/369297671): ClearAllEncryptionBootstrapTokens is only needed
   // to clear the gaia-keyed pref on signout for syncing users. It should be
   // removed only when kMigrateSyncingUserToSignedIn is fully rolled-out.
   void ClearAllEncryptionBootstrapTokens();
   // The encryption bootstrap token per account. Used for explicit passphrase
   // users (usually custom passphrase) and represents a user-entered passphrase.
   std::string GetEncryptionBootstrapTokenForAccount(
-      const signin::GaiaIdHash& gaia_id_hash) const;
-  void SetEncryptionBootstrapTokenForAccount(
-      const std::string& token,
-      const signin::GaiaIdHash& gaia_id_hash);
-  void ClearEncryptionBootstrapTokenForAccount(
-      const signin::GaiaIdHash& gaia_id_hash);
+      const GaiaId& gaia_id) const;
+  void SetEncryptionBootstrapTokenForAccount(const std::string& token,
+                                             const GaiaId& gaia_id);
+  void ClearEncryptionBootstrapTokenForAccount(const GaiaId& gaia_id);
 
   // Muting mechanism for passphrase prompts, used on Android.
   int GetPassphrasePromptMutedProductVersion() const;
@@ -242,48 +235,38 @@ class SyncPrefs {
   // more precisely, new profiles).
   // This should be called early during browser startup.
   // Returns whether the migration ran, i.e. whether any user settings were set.
-  bool MaybeMigratePrefsForSyncToSigninPart1(
-      SyncAccountState account_state,
-      const signin::GaiaIdHash& gaia_id_hash);
+  bool MaybeMigratePrefsForSyncToSigninPart1(SyncAccountState account_state,
+                                             const GaiaId& gaia_id);
 
   // Second part of the above migration, which depends on the user's passphrase
   // type, which isn't known yet during browser startup. This should be called
   // as soon as the passphrase type is known, and will only do any migration if
   // the above method has flagged that it's necessary.
   // Returns whether the migration ran, i.e. whether any user settings were set.
-  bool MaybeMigratePrefsForSyncToSigninPart2(
-      const signin::GaiaIdHash& gaia_id_hash,
-      bool is_using_explicit_passphrase);
+  bool MaybeMigratePrefsForSyncToSigninPart2(const GaiaId& gaia_id,
+                                             bool is_using_explicit_passphrase);
 
   // Migrates kSyncEncryptionBootstrapToken to the gaia-keyed pref, for the
   // feature `kSyncRememberCustomPassphraseAfterSignout`. This should be called
   // early during browser startup.
   // TODO(crbug.com/325201878): Clean up the migration logic and the old pref.
-  void MaybeMigrateCustomPassphrasePref(const signin::GaiaIdHash& gaia_id_hash);
+  void MaybeMigrateCustomPassphrasePref(const GaiaId& gaia_id);
 
   // Should be called when Sync gets disabled / the user signs out. Clears any
   // temporary state from the above migration.
   void MarkPartialSyncToSigninMigrationFullyDone();
 
-  // Setting to false causes GetSelectedTypesForSyncingUser() and
-  // GetSelectedTypesForAccount() to not include passwords, no matter the
-  // underlying user settings.
-  // TODO(crbug.com/328190573): Remove this when local UPM migration is gone.
-  void SetPasswordSyncAllowed(bool allowed);
-
   static void MigrateAutofillWalletImportEnabledPref(PrefService* pref_service);
 
   // Copies the global versions of the selected-types prefs (used for syncing
-  // users) to the per-account prefs for the given `gaia_id_hash` (used for
-  // signed-in non-syncing users). To be used when an existing syncing user is
-  // migrated to signed-in.
-  static void MigrateGlobalDataTypePrefsToAccount(
-      PrefService* pref_service,
-      const signin::GaiaIdHash& gaia_id_hash);
+  // users) to the per-account prefs for the given `gaia_id` (used for signed-in
+  // non-syncing users). To be used when an existing syncing user is migrated to
+  // signed-in.
+  static void MigrateGlobalDataTypePrefsToAccount(PrefService* pref_service,
+                                                  const GaiaId& gaia_id);
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-  // If switches::kExplicitBrowserSigninUIOnDesktop is enabled, performs a
-  // one-off migration which ensures that, for a user who...
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  // Performs a one-off migration which ensures that, for a user who...
   // ...enabled sync-the-feature, then...
   // ...disabled an autofill data type, then...
   // ...disabled sync-the-feature, then...
@@ -292,7 +275,12 @@ class SyncPrefs {
   // Internally this works by reading the global passwords setting and writing
   // it to the account setting for kGoogleServicesLastSyncingGaiaId.
   static void MaybeMigrateAutofillToPerAccountPref(PrefService* pref_service);
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
+  // Returns whether a UserSelectableType is enabled by default in transport
+  // mode, that is, without an explicit value stored in prefs.
+  bool IsTypeSelectedByDefaultInTransportMode(UserSelectableType type,
+                                              const GaiaId& gaia_id) const;
 
  private:
   static void RegisterTypeSelectedPref(PrefRegistrySimple* prefs,
@@ -309,14 +297,10 @@ class SyncPrefs {
 
   void OnSelectedTypesPrefChanged(const std::string& pref_name);
 
-#if !BUILDFLAG(IS_CHROMEOS)
-  void OnFirstSetupCompletePrefChange();
-#endif  // !BUILDFLAG(IS_CHROMEOS)
-
   // Never null.
   const raw_ptr<PrefService> pref_service_;
 
-  base::ObserverList<SyncPrefObserver>::Unchecked sync_pref_observers_;
+  base::ObserverList<SyncPrefObserver> sync_pref_observers_;
 
   // The preference that controls whether sync is under control by
   // configuration management (aka policy).
@@ -325,12 +309,6 @@ class SyncPrefs {
   PrefChangeRegistrar pref_change_registrar_;
 
   bool batch_updating_selected_types_ = false;
-
-  bool password_sync_allowed_ = true;
-
-#if !BUILDFLAG(IS_CHROMEOS)
-  BooleanPrefMember pref_initial_sync_feature_setup_complete_;
-#endif  // !BUILDFLAG(IS_CHROMEOS)
 
   // Caches the value of the kEnableLocalSyncBackend pref to avoid it flipping
   // during the lifetime of the service.

@@ -47,11 +47,13 @@
 #include "mediapipe/tasks/cc/genai/inference/proto/transformer_params.pb.h"
 #include "mediapipe/tasks/cc/genai/inference/utils/llm_utils/metadata_utils.h"
 #include "mediapipe/tasks/cc/genai/inference/utils/llm_utils/model_data.h"
-#include "mediapipe/tasks/cc/genai/inference/utils/llm_utils/scoped_file.h"
 #include "mediapipe/tasks/cc/genai/inference/utils/xnn_utils/graph_builder.h"
 #include "mediapipe/tasks/cc/genai/inference/utils/xnn_utils/llm.h"
 #include "mediapipe/tasks/cc/genai/inference/utils/xnn_utils/llm_builder_factory.h"
 #include "mediapipe/tasks/cc/genai/inference/utils/xnn_utils/llm_weights.h"
+// clang-format off
+#include "mediapipe/tasks/cc/genai/inference/utils/llm_utils/scoped_file.h"
+// clang-format on
 #include "sentencepiece/src/sentencepiece_processor.h"  // from @com_google_sentencepiece
 #include "sentencepiece/src/util.h"  // from @com_google_sentencepiece
 #include "tensorflow/lite/c/common.h"
@@ -63,6 +65,8 @@
 #include "tensorflow/lite/model_builder.h"
 
 namespace {
+
+using ::mediapipe::tasks::genai::llm_utils::ScopedFile;
 
 constexpr int kCheckLastKChars = 10;
 
@@ -318,8 +322,7 @@ void* start_llm_function(void* args) {
 absl::StatusOr<std::unique_ptr<LlmInferenceEngineCpu_Engine>>
 CreateXnnLlmCpuEngine(const LlmModelSettings* model_settings) {
   MP_ASSIGN_OR_RETURN(auto model_file,
-                      mediapipe::tasks::genai::llm_utils::ScopedFile::Open(
-                          model_settings->model_path));
+                      ScopedFile::Open(model_settings->model_path));
   MP_ASSIGN_OR_RETURN(auto model_data,
                       mediapipe::tasks::genai::llm_utils::ModelData::Create(
                           std::move(model_file)));
@@ -479,8 +482,7 @@ CreateTfliteLlmCpuEngine(const LlmModelSettings* model_settings) {
   MP_RETURN_IF_ERROR(tokenizer->LoadFromSerializedProto(tokenizer_buffer));
 
   auto llm_parameters = odml::infra::proto::LlmParameters();
-  RET_CHECK(llm_parameters.ParseFromArray(params_buffer.data(),
-                                          params_buffer.size()));
+  RET_CHECK(llm_parameters.ParseFromString(params_buffer));
 
   auto start_token_id = tokenizer->PieceToId(llm_parameters.start_token());
 
@@ -573,8 +575,9 @@ int LlmInferenceEngine_CreateSession(LlmInferenceEngine_Engine* engine,
   return 0;
 }
 
-void LlmInferenceEngine_Session_Delete(LlmInferenceEngine_Session* session) {
+int LlmInferenceEngine_Session_Delete(LlmInferenceEngine_Session* session) {
   delete reinterpret_cast<LlmInferenceEngineCpu_Session*>(session);
+  return 0;
 }
 
 int LlmInferenceEngine_Session_AddQueryChunk(
@@ -587,6 +590,13 @@ int LlmInferenceEngine_Session_AddQueryChunk(
 ODML_EXPORT int LlmInferenceEngine_Session_AddImage(
     LlmInferenceEngine_Session* session, const void* sk_bitmap,
     char** error_msg) {
+  *error_msg = strdup("Not implemented");
+  return 12;
+}
+
+ODML_EXPORT int LlmInferenceEngine_Session_AddAudio(
+    LlmInferenceEngine_Session* session, const char* audio_bytes,
+    int audio_bytes_size, char** error_msg) {
   *error_msg = strdup("Not implemented");
   return 12;
 }
@@ -679,6 +689,12 @@ int LlmInferenceEngine_Session_PredictAsync(
   return 0;
 }
 
+int LlmInferenceEngine_Session_PendingProcessCancellation(
+    LlmInferenceEngine_Session* session, char** error_msg) {
+  *error_msg = strdup("Not implemented");
+  return 12;
+}
+
 int LlmInferenceEngine_Session_Clone(
     LlmInferenceEngine_Session* session,
     LlmInferenceEngine_Session** cloned_session, char** error_msg) {
@@ -697,4 +713,18 @@ int LlmInferenceEngine_Session_SizeInTokens(LlmInferenceEngine_Session* session,
     return -1;
   }
   return output_ids.size();
+}
+
+int LlmInferenceEngine_UpdateRuntimeConfig(LlmInferenceEngine_Session* session,
+                                           const SessionRuntimeConfig* config,
+                                           char** error_msg) {
+  *error_msg = strdup("Not implemented");
+  return 12;
+}
+
+int LlmInferenceEngine_GetSentencePieceProcessor(
+    LlmInferenceEngine_Engine* engine,
+    const SentencePieceProcessor** processor_out, char** error_msg) {
+  *error_msg = strdup("Not implemented");
+  return 12;
 }

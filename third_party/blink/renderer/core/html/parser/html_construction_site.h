@@ -28,6 +28,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_HTML_PARSER_HTML_CONSTRUCTION_SITE_H_
 
 #include "base/check_op.h"
+#include "third_party/blink/renderer/core/dom/container_node.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/parser_content_policy.h"
 #include "third_party/blink/renderer/core/html/parser/html_element_stack.h"
@@ -48,10 +49,12 @@ struct HTMLConstructionSiteTask {
     kInsertAlreadyParsedChild,  // Insert w/o calling begin/end parsing.
     kReparent,
     kTakeAllChildren,
+    kRemoveChildren,
+    kReplaceChild,
   };
 
   explicit HTMLConstructionSiteTask(Operation op)
-      : operation(op), self_closing(false), dom_parts_needed({}) {}
+      : operation(op), self_closing(false) {}
 
   void Trace(Visitor* visitor) const {
     visitor->Trace(parent);
@@ -71,7 +74,6 @@ struct HTMLConstructionSiteTask {
   Member<Node> next_child;
   Member<Node> child;
   bool self_closing;
-  DOMPartsNeeded dom_parts_needed;
 };
 
 }  // namespace blink
@@ -97,7 +99,7 @@ class Document;
 class Element;
 class HTMLFormElement;
 class HTMLParserReentryPermit;
-class PartRoot;
+class StreamingSanitizer;
 
 class HTMLConstructionSite final {
   DISALLOW_NEW();
@@ -108,11 +110,14 @@ class HTMLConstructionSite final {
   HTMLConstructionSite(HTMLParserReentryPermit*,
                        Document&,
                        ParserContentPolicy,
-                       DocumentFragment*,
-                       Element*);
+                       ContainerNode*,
+                       Element*,
+                       CustomElementRegistry*,
+                       StreamingSanitizer*);
   HTMLConstructionSite(const HTMLConstructionSite&) = delete;
   HTMLConstructionSite& operator=(const HTMLConstructionSite&) = delete;
   ~HTMLConstructionSite();
+
   void Trace(Visitor*) const;
 
   void Detach();
@@ -144,6 +149,9 @@ class HTMLConstructionSite final {
   void FinishedParsing();
 
   void InsertDoctype(AtomicHTMLToken*);
+  void InsertProcessingInstruction(AtomicHTMLToken*);
+  void InsertProcessingInstructionOnDocument(AtomicHTMLToken*);
+  void InsertProcessingInstructionOnHTMLHtmlElement(AtomicHTMLToken*);
   void InsertComment(AtomicHTMLToken*);
   void InsertCommentOnDocument(AtomicHTMLToken*);
   void InsertCommentOnHTMLHtmlElement(AtomicHTMLToken*);
@@ -203,11 +211,6 @@ class HTMLConstructionSite final {
   bool CurrentIsRootNode() {
     return open_elements_.TopNode() == open_elements_.RootNode();
   }
-  bool InParsePartsScope() { return open_elements_.InParsePartsScope(); }
-  void SetDOMPartsAllowedState(DOMPartsAllowed state) {
-    DCHECK(RuntimeEnabledFeatures::DOMPartsAPIEnabled());
-    open_elements_.SetDOMPartsAllowedState(state);
-  }
 
   Element* Head() const { return head_->GetElement(); }
   HTMLStackItem* HeadStackItem() const { return head_.Get(); }
@@ -219,12 +222,13 @@ class HTMLConstructionSite final {
     return parser_content_policy_;
   }
 
-  void FinishedTemplateElement(DocumentFragment* content_fragment);
+  bool PreprocessInsertionTask(HTMLConstructionSiteTask&);
 
   static CustomElementDefinition* LookUpCustomElementDefinition(
       Document&,
       const QualifiedName&,
-      const AtomicString& is);
+      const AtomicString& is,
+      CustomElementRegistry* registry);
 
   class RedirectToFosterParentGuard {
     STACK_ALLOCATED();
@@ -261,7 +265,6 @@ class HTMLConstructionSite final {
 
   void AttachLater(ContainerNode* parent,
                    Node* child,
-                   const DOMPartsNeeded& dom_parts_needed = {},
                    bool self_closing = false);
 
   void FindFosterSite(HTMLConstructionSiteTask&);
@@ -273,6 +276,7 @@ class HTMLConstructionSite final {
 
   void ExecuteTask(HTMLConstructionSiteTask&);
   void QueueTask(const HTMLConstructionSiteTask&, bool flush_pending_text);
+  bool SanitizeIfNeeded(HTMLConstructionSiteTask&);
 
   void SetAttributes(Element* element, AtomicHTMLToken* token);
 
@@ -342,32 +346,6 @@ class HTMLConstructionSite final {
 
   PendingText pending_text_;
 
-  class PendingDOMParts final : public GarbageCollected<PendingDOMParts> {
-   public:
-    explicit PendingDOMParts(ContainerNode* attachment_root);
-
-    void AddNodePart(Comment& node_part_comment, Vector<String> metadata);
-    void AddNodePart(Vector<String> metadata);
-    void AddChildNodePartStart(Node& previous_sibling, Vector<String> metadata);
-    void AddChildNodePartEnd(Node& next_sibling);
-    void MaybeConstructNodePart(Node& last_node);
-    void ConstructDOMPartsIfNeeded(Node& last_node,
-                                   const DOMPartsNeeded& dom_parts_needed);
-
-    PartRoot* CurrentPartRoot() const;
-    void PushPartRoot(PartRoot* root);
-    PartRoot* PopPartRoot();
-
-    void Trace(Visitor*) const;
-
-   private:
-    Vector<String> pending_node_part_metadata_;
-    HeapVector<Member<PartRoot>> part_root_stack_;
-  };
-
-  // Only non-nullptr if RuntimeEnabledFeatures::DOMPartsAPIEnabled().
-  Member<PendingDOMParts> pending_dom_parts_;
-
   const ParserContentPolicy parser_content_policy_;
   const bool is_scripting_content_allowed_;
   bool is_parsing_fragment_;
@@ -382,6 +360,12 @@ class HTMLConstructionSite final {
 
   // Whether duplicate attribute was reported.
   bool reported_duplicate_attribute_ = false;
+
+  // The custom element registry used to parse html and grab definition from
+  // when custom elements are encountered.
+  Member<CustomElementRegistry> custom_element_registry_;
+
+  Member<StreamingSanitizer> sanitizer_;
 };
 
 }  // namespace blink

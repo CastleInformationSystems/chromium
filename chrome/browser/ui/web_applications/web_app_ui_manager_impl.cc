@@ -6,14 +6,17 @@
 
 #include <map>
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
@@ -23,22 +26,29 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/types/pass_key.h"
 #include "build/build_config.h"
-#include "chrome/browser/apps/app_service/app_launch_params.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/browser_navigator.h"
 #include "chrome/browser/ui/browser_navigator_params.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/browser/ui/intent_picker_tab_helper.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+#include "chrome/browser/ui/views/web_apps/web_app_blocked_migration_infobar_delegate.h"
 #include "chrome/browser/ui/web_applications/web_app_dialog_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_dialogs.h"
 #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_metrics.h"
 #include "chrome/browser/ui/web_applications/web_app_run_on_os_login_notification.h"
+#include "chrome/browser/user_education/user_education_service.h"
+#include "chrome/browser/user_education/user_education_service_factory.h"
 #include "chrome/browser/web_applications/web_app_callback_app_identity.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_icon_manager.h"
@@ -48,11 +58,14 @@
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
 #include "chrome/browser/web_applications/web_app_uninstall_dialog_user_options.h"
+#include "chrome/browser/web_applications/web_app_utils.h"
 #include "components/feature_engagement/public/feature_constants.h"
+#include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/user_education/common/feature_promo/feature_promo_controller.h"
 #include "components/user_education/common/feature_promo/feature_promo_result.h"
 #include "components/user_education/common/user_education_data.h"
 #include "components/webapps/browser/installable/installable_metrics.h"
+#include "components/webapps/browser/installable/ml_install_operation_tracker.h"
 #include "components/webapps/browser/uninstall_result_code.h"
 #include "components/webapps/common/web_app_id.h"
 #include "content/public/browser/clear_site_data_utils.h"
@@ -63,7 +76,8 @@
 #include "third_party/blink/public/mojom/manifest/manifest.mojom-shared.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/page_transition_types.h"
-#include "ui/views/native_window_tracker.h"
+#include "ui/gfx/native_ui_types.h"
+#include "ui/native_window_tracker/native_window_tracker.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 #include "url/url_constants.h"
@@ -137,10 +151,7 @@ void UninstallWebAppWithDialogFromStartupSwitch(
     SynchronizeOsOptions synchronize_options;
     synchronize_options.force_unregister_os_integration = true;
     provider->scheduler().SynchronizeOsIntegration(
-        app_id,
-        base::BindOnce(
-            [](std::unique_ptr<ScopedKeepAlive> scoped_keep_alive) {},
-            std::move(scoped_keep_alive)),
+        app_id, base::DoNothingWithBoundArgs(std::move(scoped_keep_alive)),
         synchronize_options);
   }
 }
@@ -161,6 +172,25 @@ std::unique_ptr<WebAppUiManager> WebAppUiManager::Create(Profile* profile) {
   return std::make_unique<WebAppUiManagerImpl>(profile);
 }
 
+// static
+void WebAppUiManager::TriggerInstallNotSupportedDialog(
+    content::WebContents* web_contents,
+    Profile* profile,
+    base::OnceClosure callback) {
+  NotSupportedReason reason;
+  if (profile->IsGuestSession()) {
+    reason = NotSupportedReason::kGuestMode;
+  } else if (profile->IsOffTheRecord()) {
+    reason = NotSupportedReason::kOffTheRecord;
+  } else if (!web_app::IsWebAppInstallByUserPolicyEnabled(profile)) {
+    reason = NotSupportedReason::kPolicyDisabled;
+  } else {
+    NOTREACHED();
+  }
+  ShowInstallNotSupportedDialog(web_contents, profile, reason,
+                                std::move(callback));
+}
+
 WebAppUiManagerImpl::WebAppUiManagerImpl(Profile* profile)
     : profile_(profile) {}
 
@@ -170,23 +200,27 @@ void WebAppUiManagerImpl::Start() {
   DCHECK(!started_);
   started_ = true;
 
-  for (Browser* browser : *BrowserList::GetInstance()) {
-    if (!IsBrowserForInstalledApp(browser)) {
-      continue;
-    }
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [this](BrowserWindowInterface* browser_window_interface) {
+        if (!IsBrowserForInstalledApp(browser_window_interface)) {
+          return true;
+        }
 
-    ++num_windows_for_apps_map_[GetAppIdForBrowser(browser)];
-  }
+        ++num_windows_for_apps_map_[GetAppIdForBrowser(
+            browser_window_interface)];
+        return true;
+      });
 
   extensions::ExtensionSystem::Get(profile_)->ready().Post(
       FROM_HERE, base::BindOnce(&WebAppUiManagerImpl::OnExtensionSystemReady,
                                 weak_ptr_factory_.GetWeakPtr()));
 
-  BrowserList::AddObserver(this);
+  browser_collection_observation_.Observe(
+      GlobalBrowserCollection::GetInstance());
 }
 
 void WebAppUiManagerImpl::Shutdown() {
-  BrowserList::RemoveObserver(this);
+  browser_collection_observation_.Reset();
   started_ = false;
 }
 
@@ -208,12 +242,15 @@ size_t WebAppUiManagerImpl::GetNumWindowsForApp(const webapps::AppId& app_id) {
 void WebAppUiManagerImpl::CloseAppWindows(const webapps::AppId& app_id) {
   DCHECK(started_);
 
-  for (Browser* browser : *BrowserList::GetInstance()) {
-    const AppBrowserController* app_controller = browser->app_controller();
-    if (app_controller && app_controller->app_id() == app_id) {
-      browser->window()->Close();
-    }
-  }
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [&app_id](BrowserWindowInterface* browser_window_interface) {
+        const auto* const app_controller =
+            AppBrowserController::From(browser_window_interface);
+        if (app_controller && app_controller->app_id() == app_id) {
+          browser_window_interface->GetWindow()->Close();
+        }
+        return true;
+      });
 }
 
 void WebAppUiManagerImpl::NotifyOnAllAppWindowsClosed(
@@ -299,15 +336,18 @@ Browser* WebAppUiManagerImpl::ReparentAppTabToWindow(
     bool shortcut_created) {
   DCHECK(CanReparentAppTabToWindow(app_id, shortcut_created, contents));
   // Reparent the tab into an app window immediately.
-  return ReparentWebContentsIntoAppBrowser(contents, app_id);
+  BrowserWindowInterface* browser =
+      ReparentWebContentsIntoAppBrowser(contents, app_id);
+  return browser ? browser->GetBrowserForMigrationOnly() : nullptr;
 }
 
 Browser* WebAppUiManagerImpl::ReparentAppTabToWindow(
     content::WebContents* contents,
     const webapps::AppId& app_id,
     base::OnceCallback<void(content::WebContents*)> completion_callback) {
-  return ReparentWebContentsIntoAppBrowser(contents, app_id,
-                                           std::move(completion_callback));
+  BrowserWindowInterface* browser = ReparentWebContentsIntoAppBrowser(
+      contents, app_id, std::move(completion_callback));
+  return browser == nullptr ? nullptr : browser->GetBrowserForMigrationOnly();
 }
 
 void WebAppUiManagerImpl::ShowWebAppFileLaunchDialog(
@@ -316,6 +356,14 @@ void WebAppUiManagerImpl::ShowWebAppFileLaunchDialog(
     WebAppLaunchAcceptanceCallback launch_callback) {
   ::web_app::ShowWebAppFileLaunchDialog(file_paths, profile_, app_id,
                                         std::move(launch_callback));
+}
+
+void WebAppUiManagerImpl::ShowWebAppProtocolLaunchDialog(
+    const GURL& protocol_url,
+    const webapps::AppId& app_id,
+    WebAppLaunchAcceptanceCallback launch_callback) {
+  ::web_app::ShowWebAppProtocolLaunchDialog(protocol_url, profile_, app_id,
+                                            std::move(launch_callback));
 }
 
 void WebAppUiManagerImpl::ShowWebAppIdentityUpdateDialog(
@@ -331,6 +379,19 @@ void WebAppUiManagerImpl::ShowWebAppIdentityUpdateDialog(
   ::web_app::ShowWebAppIdentityUpdateDialog(
       app_id, title_change, icon_change, old_title, new_title, old_icon,
       new_icon, web_contents, std::move(callback));
+}
+
+void WebAppUiManagerImpl::ShowSubAppsInstallDialog(
+    content::WebContents* initiating_web_contents,
+    const std::vector<std::unique_ptr<WebAppInstallInfo>>& sub_apps,
+    const webapps::AppId& parent_app_id,
+    base::OnceCallback<void(bool)> callback) {
+  std::string parent_app_name = WebAppProvider::GetForWebApps(profile_)
+                                    ->registrar_unsafe()
+                                    .GetAppShortName(parent_app_id);
+  web_app::ShowSubAppsInstallDialog(initiating_web_contents, sub_apps,
+                                    parent_app_name, parent_app_id,
+                                    std::move(callback));
 }
 
 void WebAppUiManagerImpl::ShowWebAppSettings(const webapps::AppId& app_id) {
@@ -354,12 +415,6 @@ void WebAppUiManagerImpl::LaunchWebApp(apps::AppLaunchParams params,
                                        WithAppResources& lock) {
   ::web_app::LaunchWebApp(std::move(params), launch_setting, profile, lock,
                           std::move(callback));
-}
-
-void WebAppUiManagerImpl::WaitForFirstRunService(
-    Profile& profile,
-    FirstRunServiceCompletedCallback callback) {
-  std::move(callback).Run(/*success=*/true);
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -423,6 +478,29 @@ void WebAppUiManagerImpl::TriggerInstallDialog(
   web_app::CreateWebAppFromManifest(web_contents, source, std::move(callback));
 }
 
+void WebAppUiManagerImpl::TriggerInstallDialogForBackgroundInstall(
+    content::WebContents* initiating_web_contents,
+    std::unique_ptr<webapps::MlInstallOperationTracker> tracker,
+    const GURL& install_url,
+    const std::optional<GURL>& manifest_id,
+    const GURL& last_committed_url,
+    InstallCallback callback) {
+  web_app::CreateWebAppForBackgroundInstall(
+      initiating_web_contents, std::move(tracker), install_url, manifest_id,
+      last_committed_url, std::move(callback));
+}
+
+void WebAppUiManagerImpl::TriggerLaunchDialogForBackgroundInstall(
+    content::WebContents* initiating_web_contents,
+    const webapps::AppId& app_id,
+    Profile* profile,
+    const std::string& app_name,
+    const SkBitmap& icon,
+    WebInstallAppLaunchAcceptanceCallback callback) {
+  ShowWebInstallAppLaunchDialog(initiating_web_contents, app_id, profile,
+                                app_name, icon, std::move(callback));
+}
+
 void WebAppUiManagerImpl::PresentUserUninstallDialog(
     const webapps::AppId& app_id,
     webapps::WebappUninstallSource uninstall_source,
@@ -430,7 +508,7 @@ void WebAppUiManagerImpl::PresentUserUninstallDialog(
     UninstallCompleteCallback callback) {
   PresentUserUninstallDialog(
       app_id, uninstall_source,
-      parent_window ? parent_window->GetNativeWindow() : nullptr,
+      parent_window ? parent_window->GetNativeWindow() : gfx::NativeWindow(),
       std::move(callback), base::DoNothing());
 }
 
@@ -449,9 +527,9 @@ void WebAppUiManagerImpl::PresentUserUninstallDialog(
     gfx::NativeWindow parent_window,
     UninstallCompleteCallback uninstall_complete_callback,
     UninstallScheduledCallback uninstall_scheduled_callback) {
-  std::unique_ptr<views::NativeWindowTracker> parent_window_tracker;
+  std::unique_ptr<ui::NativeWindowTracker> parent_window_tracker;
   if (parent_window) {
-    parent_window_tracker = views::NativeWindowTracker::Create(parent_window);
+    parent_window_tracker = ui::NativeWindowTracker::Create(parent_window);
   }
 
   if (parent_window && parent_window_tracker->WasNativeWindowDestroyed()) {
@@ -463,14 +541,32 @@ void WebAppUiManagerImpl::PresentUserUninstallDialog(
   WebAppProvider* provider = WebAppProvider::GetForWebApps(profile_);
   CHECK(provider);
 
-  provider->icon_manager().ReadIcons(
-      app_id, IconPurpose::ANY,
-      provider->registrar_unsafe().GetAppDownloadedIconSizesAny(app_id),
+  provider->icon_manager().ReadTrustedIconsWithFallbackToManifestIcons(
+      app_id,
+      provider->registrar_unsafe().GetAppTrustedIconSizesFallbackToUntrusted(
+          app_id),
+      IconPurpose::ANY,
       base::BindOnce(&WebAppUiManagerImpl::OnIconsReadForUninstall,
                      weak_ptr_factory_.GetWeakPtr(), app_id, uninstall_source,
                      parent_window, std::move(parent_window_tracker),
                      std::move(uninstall_complete_callback),
                      std::move(uninstall_scheduled_callback)));
+}
+
+void WebAppUiManagerImpl::ShowIntentPicker(
+    const GURL& url,
+    content::WebContents* web_contents,
+    ShowIntentPickerBubbleCallback callback) {
+  IntentPickerTabHelper* intent_picker_tab_helper =
+      IntentPickerTabHelper::FromWebContents(web_contents);
+
+  if (!intent_picker_tab_helper) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), /*launched=*/false));
+    return;
+  }
+  intent_picker_tab_helper->ShowIntentPickerBubbleOrLaunchApp(
+      url, /*always_show =*/true, std::move(callback));
 }
 
 void WebAppUiManagerImpl::LaunchOrFocusIsolatedWebAppInstaller(
@@ -514,6 +610,16 @@ void WebAppUiManagerImpl::MaybeCreateEnableSupportedLinksInfobar(
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 }
 
+void WebAppUiManagerImpl::MaybeCreateWebAppBlockedMigrationInfoBar(
+    content::WebContents* web_contents) {
+  WebAppBlockedMigrationInfoBarDelegate::Create(web_contents);
+}
+
+void WebAppUiManagerImpl::MaybeRemoveWebAppBlockedMigrationInfoBar(
+    content::WebContents* web_contents) {
+  WebAppBlockedMigrationInfoBarDelegate::Remove(web_contents);
+}
+
 void WebAppUiManagerImpl::MaybeShowIPHPromoForAppsLaunchedViaLinkCapturing(
     Browser* browser,
     Profile* profile,
@@ -526,27 +632,28 @@ void WebAppUiManagerImpl::MaybeShowIPHPromoForAppsLaunchedViaLinkCapturing(
     return;
   }
 
-  const Browser* app_browser =
+  BrowserWindowInterface* const app_browser =
       browser ? browser : AppBrowserController::FindForWebApp(*profile, app_id);
   if (!app_browser) {
     return;
   }
 
   if (WebAppPrefGuardrails::GetForNavigationCapturingIph(
-          app_browser->profile()->GetPrefs())
+          app_browser->GetProfile()->GetPrefs())
           .IsBlockedByGuardrails(app_id)) {
     return;
   }
 
   web_app::PostCallbackOnBrowserActivation(
-      app_browser, kToolbarAppMenuButtonElementId,
+      app_browser->GetBrowserForMigrationOnly(), kToolbarAppMenuButtonElementId,
       base::BindOnce(
           &WebAppUiManagerImpl::ShowIPHPromoForAppsLaunchedViaLinkCapturing,
-          weak_ptr_factory_.GetWeakPtr(), app_browser, app_id));
+          weak_ptr_factory_.GetWeakPtr(),
+          app_browser->GetBrowserForMigrationOnly(), app_id));
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 }
 
-void WebAppUiManagerImpl::OnBrowserAdded(Browser* browser) {
+void WebAppUiManagerImpl::OnBrowserCreated(BrowserWindowInterface* browser) {
   DCHECK(started_);
   if (!IsBrowserForInstalledApp(browser)) {
     return;
@@ -555,26 +662,16 @@ void WebAppUiManagerImpl::OnBrowserAdded(Browser* browser) {
   ++num_windows_for_apps_map_[GetAppIdForBrowser(browser)];
 
 #if BUILDFLAG(IS_CHROMEOS)
-  browser->tab_strip_model()->AddObserver(this);
+  // TODO(crbug.com/452120900): TabStripModel auto-unregistered by dtor
+  browser->GetTabStripModel()->AddObserver(this);
+  browser_close_cancelled_subscriptions_.push_back(
+      browser->RegisterBrowserCloseCancelled(
+          base::BindRepeating(&WebAppUiManagerImpl::OnBrowserCloseCancelled,
+                              base::Unretained(this))));
 #endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
-#if BUILDFLAG(IS_CHROMEOS)
-void WebAppUiManagerImpl::OnBrowserCloseCancelled(Browser* browser,
-                                                  BrowserClosingStatus reason) {
-  DCHECK(started_);
-  if (!IsBrowserForInstalledApp(browser) ||
-      reason != BrowserClosingStatus::kDeniedByPolicy) {
-    return;
-  }
-
-  ShowNonclosableAppToast(
-      WebAppProvider::GetForWebApps(profile_)->registrar_unsafe(),
-      GetAppIdForBrowser(browser));
-}
-#endif  // BUILDFLAG(IS_CHROMEOS)
-
-void WebAppUiManagerImpl::OnBrowserRemoved(Browser* browser) {
+void WebAppUiManagerImpl::OnBrowserClosed(BrowserWindowInterface* browser) {
   DCHECK(started_);
   if (!IsBrowserForInstalledApp(browser)) {
     return;
@@ -585,10 +682,6 @@ void WebAppUiManagerImpl::OnBrowserRemoved(Browser* browser) {
   size_t& num_windows_for_app = num_windows_for_apps_map_[app_id];
   DCHECK_GT(num_windows_for_app, 0u);
   --num_windows_for_app;
-
-#if BUILDFLAG(IS_CHROMEOS)
-  browser->tab_strip_model()->RemoveObserver(this);
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
   if (num_windows_for_app > 0) {
     return;
@@ -607,8 +700,8 @@ void WebAppUiManagerImpl::OnBrowserRemoved(Browser* browser) {
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
-void WebAppUiManagerImpl::TabCloseCancelled(
-    const content::WebContents* contents) {
+void WebAppUiManagerImpl::OnTabCloseCancelled(const tabs::TabInterface* tab) {
+  const content::WebContents* contents = tab->GetContents();
   CHECK(contents);
   const WebAppTabHelper* tab_helper =
       WebAppTabHelper::FromWebContents(contents);
@@ -638,30 +731,32 @@ void WebAppUiManagerImpl::UninstallWebAppFromStartupSwitch(
 }
 #endif  //  BUILDFLAG(IS_WIN)
 
-bool WebAppUiManagerImpl::IsBrowserForInstalledApp(Browser* browser) {
-  if (browser->profile() != profile_) {
+bool WebAppUiManagerImpl::IsBrowserForInstalledApp(
+    const BrowserWindowInterface* browser) const {
+  if (browser->GetProfile() != profile_) {
     return false;
   }
 
-  if (!browser->app_controller()) {
+  if (!web_app::AppBrowserController::IsWebApp(browser)) {
     return false;
   }
 
   return true;
 }
 
-webapps::AppId WebAppUiManagerImpl::GetAppIdForBrowser(Browser* browser) {
-  return browser->app_controller()->app_id();
+webapps::AppId WebAppUiManagerImpl::GetAppIdForBrowser(
+    const BrowserWindowInterface* browser) const {
+  return web_app::AppBrowserController::From(browser)->app_id();
 }
 
 void WebAppUiManagerImpl::OnIconsReadForUninstall(
     const webapps::AppId& app_id,
     webapps::WebappUninstallSource uninstall_source,
     gfx::NativeWindow parent_window,
-    std::unique_ptr<views::NativeWindowTracker> parent_window_tracker,
+    std::unique_ptr<ui::NativeWindowTracker> parent_window_tracker,
     UninstallCompleteCallback complete_callback,
     UninstallScheduledCallback uninstall_scheduled_callback,
-    std::map<SquareSizePx, SkBitmap> icon_bitmaps) {
+    IconMetadataFromDisk icon_metadata) {
   if (parent_window && parent_window_tracker->WasNativeWindowDestroyed()) {
     OnUninstallCancelled(std::move(complete_callback),
                          std::move(uninstall_scheduled_callback));
@@ -670,7 +765,7 @@ void WebAppUiManagerImpl::OnIconsReadForUninstall(
 
   ShowWebAppUninstallDialog(
       profile_, app_id, uninstall_source, parent_window,
-      std::move(icon_bitmaps),
+      std::move(icon_metadata),
       base::BindOnce(&WebAppUiManagerImpl::ScheduleUninstallIfUserRequested,
                      weak_ptr_factory_.GetWeakPtr(), app_id, uninstall_source,
                      std::move(complete_callback),
@@ -750,14 +845,14 @@ void WebAppUiManagerImpl::ClearWebAppSiteDataIfNeeded(
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 const base::Feature& GetPromoFeatureEngagementFromBrowser(
-    const Browser* browser) {
-  return browser->app_controller() != nullptr
+    const BrowserWindowInterface* browser) {
+  return web_app::AppBrowserController::IsWebApp(browser)
              ? feature_engagement::kIPHDesktopPWAsLinkCapturingLaunch
              : feature_engagement::kIPHDesktopPWAsLinkCapturingLaunchAppInTab;
 }
 
 void WebAppUiManagerImpl::ShowIPHPromoForAppsLaunchedViaLinkCapturing(
-    const Browser* browser,
+    Browser* browser,
     const webapps::AppId& app_id,
     bool is_activated) {
   if (!is_activated) {
@@ -777,7 +872,8 @@ void WebAppUiManagerImpl::ShowIPHPromoForAppsLaunchedViaLinkCapturing(
         }
       });
 
-  browser->window()->MaybeShowFeaturePromo(std::move(promo_params));
+  BrowserUserEducationInterface::From(browser)->MaybeShowFeaturePromo(
+      std::move(promo_params));
 
   // This is only needed for IPH bubbles that are anchored to a tab in a
   // browser. App browsers don't require this logic since tab switching and
@@ -795,15 +891,15 @@ void WebAppUiManagerImpl::ShowIPHPromoForAppsLaunchedViaLinkCapturing(
 }
 
 void WebAppUiManagerImpl::OnIPHPromoResponseForLinkCapturing(
-    const Browser* browser,
+    BrowserWindowInterface* browser,
     const webapps::AppId& app_id) {
   if (!browser) {
     return;
   }
 
   const auto* const feature_promo_controller =
-      browser->window()->GetFeaturePromoController(
-          base::PassKey<WebAppUiManagerImpl>());
+      UserEducationServiceFactory::GetForBrowserContext(browser->GetProfile())
+          ->GetFeaturePromoController(base::PassKey<WebAppUiManagerImpl>());
   if (!feature_promo_controller) {
     return;
   }
@@ -816,7 +912,7 @@ void WebAppUiManagerImpl::OnIPHPromoResponseForLinkCapturing(
       base::RecordAction(
           base::UserMetricsAction("LinkCapturingIPHAppBubbleAccepted"));
       WebAppPrefGuardrails::GetForNavigationCapturingIph(
-          browser->profile()->GetPrefs())
+          browser->GetProfile()->GetPrefs())
           .RecordAccept(app_id);
       break;
     case user_education::FeaturePromoClosedReason::kDismiss:
@@ -827,7 +923,7 @@ void WebAppUiManagerImpl::OnIPHPromoResponseForLinkCapturing(
       base::RecordAction(
           base::UserMetricsAction("LinkCapturingIPHAppBubbleNotAccepted"));
       WebAppPrefGuardrails::GetForNavigationCapturingIph(
-          browser->profile()->GetPrefs())
+          browser->GetProfile()->GetPrefs())
           .RecordDismiss(app_id, base::Time::Now());
       break;
     default:
@@ -835,17 +931,36 @@ void WebAppUiManagerImpl::OnIPHPromoResponseForLinkCapturing(
   }
 }
 
-void WebAppUiManagerImpl::OnTabChangedDuringIph(const Browser* browser) {
+void WebAppUiManagerImpl::OnTabChangedDuringIph(
+    BrowserWindowInterface* browser) {
   const auto& feature =
       feature_engagement::kIPHDesktopPWAsLinkCapturingLaunchAppInTab;
-  if (browser->window()->IsFeaturePromoQueued(feature)) {
-    browser->window()->AbortFeaturePromo(feature);
-  } else if (browser->window()->IsFeaturePromoActive(feature)) {
-    browser->window()->NotifyFeaturePromoFeatureUsed(
+  auto* const user_education = BrowserUserEducationInterface::From(browser);
+  if (user_education->IsFeaturePromoQueued(feature)) {
+    user_education->AbortFeaturePromo(feature);
+  } else if (user_education->IsFeaturePromoActive(feature)) {
+    user_education->NotifyFeaturePromoFeatureUsed(
         feature, FeaturePromoFeatureUsedAction::kClosePromoIfPresent);
   }
 }
 
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+
+#if BUILDFLAG(IS_CHROMEOS)
+void WebAppUiManagerImpl::OnBrowserCloseCancelled(
+    BrowserWindowInterface* browser,
+    BrowserWindowInterface::ClosingStatus closing_status) {
+  DCHECK(started_);
+  if (!IsBrowserForInstalledApp(browser) ||
+      closing_status !=
+          BrowserWindowInterface::ClosingStatus::kDeniedByPolicy) {
+    return;
+  }
+
+  ShowNonclosableAppToast(
+      WebAppProvider::GetForWebApps(profile_)->registrar_unsafe(),
+      GetAppIdForBrowser(browser));
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace web_app

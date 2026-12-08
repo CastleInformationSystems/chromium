@@ -6,10 +6,13 @@
 
 #include <memory>
 #include <string>
+#include <variant>
 
 #include "base/functional/bind.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
 #include "chrome/browser/ui/tabs/organization/logging_util.h"
@@ -21,7 +24,6 @@
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
-#include "chrome/browser/ui/tabs/test_util.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
 #include "content/public/browser/render_process_host.h"
@@ -31,10 +33,11 @@
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/unowned_user_data/unowned_user_data_host.h"
 
 namespace {
 
-int kMinimumValidTabs = 2;
+constexpr int kMinimumValidTabs = 2;
 
 class FakeModelQualityLogEntry
     : public optimization_guide::ModelQualityLogEntry {
@@ -53,26 +56,28 @@ class TabOrganizationTest : public testing::Test {
     void OnResponse(TabOrganizationResponse* response) { was_called = true; }
   };
 
-  TabOrganizationTest()
-      : profile_(new TestingProfile),
-        delegate_(new TestTabStripModelDelegate),
-        tab_strip_model_(new TabStripModel(delegate(), profile())),
-        browser_window_interface_(new MockBrowserWindowInterface()) {
-    ON_CALL(*browser_window_interface_, GetTabStripModel)
-        .WillByDefault(::testing::Return(tab_strip_model_.get()));
-    delegate_->SetBrowserWindowInterface(browser_window_interface_.get());
+  TabOrganizationTest() {
+    ON_CALL(browser_window_interface_, GetTabStripModel())
+        .WillByDefault(::testing::Return(&tab_strip_model_));
+    ON_CALL(browser_window_interface_, GetUnownedUserDataHost)
+        .WillByDefault(::testing::ReturnRef(user_data_host_));
+    ON_CALL(browser_window_interface_, GetFeatures())
+        .WillByDefault(::testing::ReturnRef(browser_window_features_));
+    ON_CALL(::testing::Const(browser_window_interface_), GetFeatures())
+        .WillByDefault(::testing::ReturnRef(browser_window_features_));
+    delegate_.SetBrowserWindowInterface(&browser_window_interface_);
   }
 
   ~TabOrganizationTest() override {
     // Break loop so we can deconstruct without dangling pointers.
-    delegate_->SetBrowserWindowInterface(nullptr);
+    delegate_.SetBrowserWindowInterface(nullptr);
   }
 
-  TestingProfile* profile() { return profile_.get(); }
-  TestTabStripModelDelegate* delegate() { return delegate_.get(); }
-  TabStripModel* tab_strip_model() { return tab_strip_model_.get(); }
+  TestingProfile* profile() { return &profile_; }
+  TestTabStripModelDelegate* delegate() { return &delegate_; }
+  TabStripModel* tab_strip_model() { return &tab_strip_model_; }
   MockBrowserWindowInterface* browser_window_interface() {
-    return browser_window_interface_.get();
+    return &browser_window_interface_;
   }
 
   std::unique_ptr<content::WebContents> CreateWebContents() {
@@ -95,7 +100,7 @@ class TabOrganizationTest : public testing::Test {
         ->NavigateAndCommit(url.has_value() ? url.value() : GetUniqueTestURL());
     content::WebContents* content_ptr = contents_unique_ptr.get();
     if (!tab_strip_model) {
-      tab_strip_model = tab_strip_model_.get();
+      tab_strip_model = &tab_strip_model_;
     }
     tab_strip_model->AppendWebContents(std::move(contents_unique_ptr), true);
     return tab_strip_model->GetTabForWebContents(content_ptr);
@@ -125,8 +130,7 @@ class TabOrganizationTest : public testing::Test {
     return organization;
   }
 
-  std::unique_ptr<TabOrganizationSession> CreateSessionWithValidOrganization(
-      TabOrganizationEntryPoint entrypoint = TabOrganizationEntryPoint::kNone) {
+  std::unique_ptr<TabOrganizationSession> CreateSessionWithValidOrganization() {
     std::unique_ptr<TabOrganizationRequest> request =
         std::make_unique<TabOrganizationRequest>();
     TabOrganizationRequest* request_ptr = request.get();
@@ -147,8 +151,7 @@ class TabOrganizationTest : public testing::Test {
         std::make_unique<TabOrganizationResponse>(response_organizations);
 
     std::unique_ptr<TabOrganizationSession> session =
-        std::make_unique<TabOrganizationSession>(std::move(request),
-                                                 entrypoint);
+        std::make_unique<TabOrganizationSession>(std::move(request));
 
     session->StartRequest();
     request_ptr->CompleteRequestForTesting(std::move(response));
@@ -158,12 +161,13 @@ class TabOrganizationTest : public testing::Test {
  private:
   content::BrowserTaskEnvironment task_environment_;
   content::RenderViewHostTestEnabler rvh_test_enabler_;
-  const std::unique_ptr<TestingProfile> profile_;
-
-  const std::unique_ptr<TestTabStripModelDelegate> delegate_;
-  const std::unique_ptr<TabStripModel> tab_strip_model_;
-  const std::unique_ptr<MockBrowserWindowInterface> browser_window_interface_;
-  tabs::PreventTabFeatureInitialization prevent_;
+  TestingProfile profile_;
+  TestTabStripModelDelegate delegate_;
+  TabStripModel tab_strip_model_{&delegate_, &profile_};
+  ui::UnownedUserDataHost user_data_host_;
+  BrowserWindowFeatures browser_window_features_;
+  ::testing::NiceMock<MockBrowserWindowInterface> browser_window_interface_;
+  const tabs::TabModel::PreventFeatureInitializationForTesting prevent_;
 };
 
 class SessionObserver : public TabOrganizationSession::Observer {
@@ -229,7 +233,7 @@ TEST_F(TabOrganizationTest, TabDataOnTabStripModelDestroyed) {
   std::unique_ptr<TabStripModel> new_tab_strip_model =
       std::make_unique<TabStripModel>(delegate(), profile());
 
-  ON_CALL(*browser_window_interface(), GetTabStripModel)
+  ON_CALL(*browser_window_interface(), GetTabStripModel())
       .WillByDefault(::testing::Return(new_tab_strip_model.get()));
 
   // Create a tab data that should be listening to the tabstrip model.
@@ -424,12 +428,12 @@ TEST_F(TabOrganizationTest, TabOrganizationIDs) {
 
 TEST_F(TabOrganizationTest, TabOrganizationAddingTabData) {
   TabOrganization organization({}, {u"default_name"});
-  EXPECT_EQ(static_cast<int>(organization.tab_datas().size()), 0);
+  EXPECT_EQ(organization.tab_datas().size(), 0u);
   tabs::TabInterface* tab = AddTab();
   std::unique_ptr<TabData> tab_data = std::make_unique<TabData>(tab);
 
   organization.AddTabData(std::move(tab_data));
-  EXPECT_EQ(static_cast<int>(organization.tab_datas().size()), 1);
+  EXPECT_EQ(organization.tab_datas().size(), 1u);
 }
 
 TEST_F(TabOrganizationTest, TabOrganizationRemovingTabData) {
@@ -438,32 +442,30 @@ TEST_F(TabOrganizationTest, TabOrganizationRemovingTabData) {
   std::unique_ptr<TabData> tab_data = std::make_unique<TabData>(tab);
   TabData::TabID tab_data_id = tab_data->tab_id();
   organization.AddTabData(std::move(tab_data));
-  EXPECT_EQ(static_cast<int>(organization.tab_datas().size()), 1);
+  EXPECT_EQ(organization.tab_datas().size(), 1u);
 
   organization.RemoveTabData(tab_data_id);
-  EXPECT_EQ(static_cast<int>(organization.tab_datas().size()), 0);
+  EXPECT_EQ(organization.tab_datas().size(), 0u);
 }
 
 TEST_F(TabOrganizationTest, TabOrganizationChangingCurrentName) {
   std::u16string name_0 = u"name_0";
   std::u16string name_1 = u"name_1";
   TabOrganization organization({}, {name_0, name_1});
-  EXPECT_TRUE(absl::holds_alternative<size_t>(organization.current_name()));
-  EXPECT_EQ(static_cast<int>(absl::get<size_t>(organization.current_name())),
-            0);
+  EXPECT_TRUE(std::holds_alternative<size_t>(organization.current_name()));
+  EXPECT_EQ(std::get<size_t>(organization.current_name()), 0u);
   EXPECT_EQ(organization.GetDisplayName(), name_0);
 
   organization.SetCurrentName(1u);
-  EXPECT_TRUE(absl::holds_alternative<size_t>(organization.current_name()));
-  EXPECT_EQ(static_cast<int>(absl::get<size_t>(organization.current_name())),
-            1);
+  EXPECT_TRUE(std::holds_alternative<size_t>(organization.current_name()));
+  EXPECT_EQ(std::get<size_t>(organization.current_name()), 1u);
   EXPECT_EQ(organization.GetDisplayName(), name_1);
 
   std::u16string custom_name = u"custom_name";
   organization.SetCurrentName(custom_name);
   EXPECT_TRUE(
-      absl::holds_alternative<std::u16string>(organization.current_name()));
-  EXPECT_EQ((absl::get<std::u16string>(organization.current_name())),
+      std::holds_alternative<std::u16string>(organization.current_name()));
+  EXPECT_EQ((std::get<std::u16string>(organization.current_name())),
             custom_name);
   EXPECT_EQ(organization.GetDisplayName(), custom_name);
 }
@@ -1365,147 +1367,4 @@ TEST_F(TabOrganizationTest, LoggingUtilAddOrganizationsToModelQualityAccepted) {
         quality_org_label = quality_org.label();
     EXPECT_FALSE(quality_org_label.edited());
   }
-}
-
-TEST_F(TabOrganizationTest, HistogramLogNoOrganization) {
-  base::HistogramTester histogram_tester;
-  std::unique_ptr<TabOrganizationRequest> request =
-      std::make_unique<TabOrganizationRequest>();
-  TabOrganizationRequest* request_ptr = request.get();
-
-  std::unique_ptr<TabOrganizationResponse> response =
-      std::make_unique<TabOrganizationResponse>(
-          std::vector<TabOrganizationResponse::Organization>());
-
-  std::unique_ptr<TabOrganizationSession> session =
-      std::make_unique<TabOrganizationSession>(std::move(request));
-
-  session->StartRequest();
-  request_ptr->CompleteRequestForTesting(std::move(response));
-
-  session.reset();
-
-  histogram_tester.ExpectUniqueSample("Tab.Organization.Response.Succeeded",
-                                      true, 1);
-  histogram_tester.ExpectUniqueSample("Tab.Organization.Response.TabCount", 0,
-                                      1);
-}
-
-TEST_F(TabOrganizationTest, HistogramLogNoChoiceOrganization) {
-  base::HistogramTester histogram_tester;
-  std::unique_ptr<TabOrganizationSession> session =
-      CreateSessionWithValidOrganization();
-
-  ASSERT_NE(session->GetNextTabOrganization(), nullptr);
-  session.reset();
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.Organization.TabRemovedCount", 0, 0);
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.Organization.LabelEdited", false, 0);
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.AllEntrypoints.UserChoice",
-      TabOrganization::UserChoice::kNoChoice, 1);
-}
-
-TEST_F(TabOrganizationTest, HistogramLogRejectOrganization) {
-  base::HistogramTester histogram_tester;
-  std::unique_ptr<TabOrganizationSession> session =
-      CreateSessionWithValidOrganization();
-
-  ASSERT_NE(session->GetNextTabOrganization(), nullptr);
-  session->GetNextTabOrganization()->Reject();
-
-  session.reset();
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.Organization.TabRemovedCount", 0, 0);
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.Organization.LabelEdited", false, 0);
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.AllEntrypoints.UserChoice",
-      TabOrganization::UserChoice::kRejected, 1);
-}
-
-TEST_F(TabOrganizationTest, HistogramLogAcceptOrganizationNoEntrypoint) {
-  base::HistogramTester histogram_tester;
-  std::unique_ptr<TabOrganizationSession> session =
-      CreateSessionWithValidOrganization();
-
-  ASSERT_NE(session->GetNextTabOrganization(), nullptr);
-  session->GetNextTabOrganization()->Accept();
-
-  session.reset();
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.Organization.TabRemovedCount", 0, 1);
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.Organization.LabelEdited", false, 1);
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.AllEntrypoints.UserChoice",
-      TabOrganization::UserChoice::kAccepted, 1);
-}
-
-TEST_F(TabOrganizationTest,
-       HistogramLogAcceptOrganizationTabContextMenuEntryPoint) {
-  base::HistogramTester histogram_tester;
-  std::unique_ptr<TabOrganizationSession> session =
-      CreateSessionWithValidOrganization(
-          TabOrganizationEntryPoint::kTabContextMenu);
-
-  ASSERT_NE(session->GetNextTabOrganization(), nullptr);
-  session->GetNextTabOrganization()->Accept();
-
-  session.reset();
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.TabContextMenu.UserChoice",
-      TabOrganization::UserChoice::kAccepted, 1);
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.AllEntrypoints.UserChoice",
-      TabOrganization::UserChoice::kAccepted, 1);
-}
-
-TEST_F(TabOrganizationTest,
-       HistogramLogRejectOrganizationThreeDotMenuEntryPoint) {
-  base::HistogramTester histogram_tester;
-  std::unique_ptr<TabOrganizationSession> session =
-      CreateSessionWithValidOrganization(
-          TabOrganizationEntryPoint::kThreeDotMenu);
-
-  ASSERT_NE(session->GetNextTabOrganization(), nullptr);
-  session->GetNextTabOrganization()->Reject();
-
-  session.reset();
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.ThreeDotMenu.UserChoice",
-      TabOrganization::UserChoice::kRejected, 1);
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.AllEntrypoints.UserChoice",
-      TabOrganization::UserChoice::kRejected, 1);
-}
-
-TEST_F(TabOrganizationTest,
-       HistogramLogNoChoiceOrganizationProactiveEntryPoint) {
-  base::HistogramTester histogram_tester;
-  std::unique_ptr<TabOrganizationSession> session =
-      CreateSessionWithValidOrganization(TabOrganizationEntryPoint::kProactive);
-  ASSERT_NE(session->GetNextTabOrganization(), nullptr);
-
-  session.reset();
-
-  histogram_tester.ExpectUniqueSample("Tab.Organization.Proactive.UserChoice",
-                                      TabOrganization::UserChoice::kNoChoice,
-                                      1);
-
-  histogram_tester.ExpectUniqueSample(
-      "Tab.Organization.AllEntrypoints.UserChoice",
-      TabOrganization::UserChoice::kNoChoice, 1);
 }

@@ -2,27 +2,24 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/342213636): Remove this and spanify to fix the errors.
-#pragma allow_unsafe_buffers
-#endif
-
 #include "content/public/test/browser_test_utils.h"
 
 #include <stddef.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <set>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "base/command_line.h"
-#include "base/containers/contains.h"
-#include "base/files/file_util.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_forward.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
@@ -33,6 +30,7 @@
 #include "base/strings/pattern.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/waitable_event.h"
@@ -50,16 +48,19 @@
 #include "cc/test/pixel_test_utils.h"
 #include "components/input/render_widget_host_input_event_router.h"
 #include "components/viz/client/frame_evictor.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/browser/file_system/file_system_manager_impl.h"
 #include "content/browser/file_system_access/file_system_access_manager_impl.h"
 #include "content/browser/renderer_host/cross_process_frame_connector.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/media/media_stream_manager.h"
 #include "content/browser/renderer_host/navigation_request.h"
+#include "content/browser/renderer_host/navigation_throttle_runner.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/renderer_host/render_frame_metadata_provider_impl.h"
 #include "content/browser/renderer_host/render_frame_proxy_host.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
+#include "content/browser/renderer_host/render_widget_host_factory.h"
 #include "content/browser/renderer_host/render_widget_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_view_child_frame.h"
 #include "content/browser/screen_orientation/screen_orientation_provider.h"
@@ -81,7 +82,9 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host_observer.h"
+#include "content/public/browser/screen_orientation_delegate.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
@@ -90,6 +93,7 @@
 #include "content/public/test/no_renderer_crashes_assertion.h"
 #include "content/public/test/simple_url_loader_test_helper.h"
 #include "content/public/test/synchronize_visual_properties_interceptor.h"
+#include "content/public/test/test_devtools_protocol_client.h"
 #include "content/public/test/test_fileapi_operation_waiter.h"
 #include "content/public/test/test_frame_navigation_observer.h"
 #include "content/public/test/test_launcher.h"
@@ -97,7 +101,6 @@
 #include "content/public/test/test_utils.h"
 #include "content/test/did_commit_navigation_interceptor.h"
 #include "content/test/mock_commit_deferring_condition.h"
-#include "ipc/ipc_security_test_util.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -127,6 +130,7 @@
 #include "storage/browser/file_system/file_system_context.h"
 #include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/blink/public/common/chrome_debug_urls.h"
 #include "third_party/blink/public/common/frame/frame_visual_properties.h"
 #include "third_party/blink/public/common/input/synthetic_web_input_event_builders.h"
@@ -139,13 +143,16 @@
 #include "ui/accessibility/platform/browser_accessibility_manager.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/clipboard/test/test_clipboard.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/compositor/test/draw_waiter_for_test.h"
 #include "ui/events/base_event_utils.h"
+#include "ui/events/event_constants.h"
 #include "ui/events/gesture_detection/gesture_configuration.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
+#include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/latency/latency_info.h"
@@ -356,8 +363,9 @@ CrossSiteRedirectResponseHandler(const net::EmbeddedTestServer* test_server,
   // A hostname to redirect to must be included in the URL, therefore at least
   // one '/' character is expected.
   size_t slash = params.find('/');
-  if (slash == std::string::npos)
+  if (slash == std::string::npos) {
     return nullptr;
+  }
 
   // Replace the host of the URL with the one passed in the URL.
   GURL::Replacements replace_host;
@@ -383,17 +391,20 @@ CrossSiteRedirectResponseHandler(const net::EmbeddedTestServer* test_server,
 class TestNavigationManagerThrottle : public NavigationThrottle {
  public:
   TestNavigationManagerThrottle(
-      NavigationHandle* handle,
+      NavigationThrottleRegistry& registry,
       base::OnceClosure on_will_start_request_closure,
       base::RepeatingClosure on_will_redirect_request_closure,
-      base::OnceClosure on_will_process_response_closure)
-      : NavigationThrottle(handle),
+      base::OnceClosure on_will_process_response_closure,
+      base::OnceClosure on_will_fail_request_closure)
+      : NavigationThrottle(registry),
         on_will_start_request_closure_(
             std::move(on_will_start_request_closure)),
         on_will_redirect_request_closure_(
             std::move(on_will_redirect_request_closure)),
         on_will_process_response_closure_(
-            std::move(on_will_process_response_closure)) {}
+            std::move(on_will_process_response_closure)),
+        on_will_fail_request_closure_(std::move(on_will_fail_request_closure)) {
+  }
   ~TestNavigationManagerThrottle() override {}
 
   const char* GetNameForLogging() override {
@@ -423,21 +434,27 @@ class TestNavigationManagerThrottle : public NavigationThrottle {
     return NavigationThrottle::DEFER;
   }
 
+  NavigationThrottle::ThrottleCheckResult WillFailRequest() override {
+    CHECK(on_will_fail_request_closure_);
+    GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE, std::move(on_will_fail_request_closure_));
+    return NavigationThrottle::DEFER;
+  }
+
   base::OnceClosure on_will_start_request_closure_;
   base::RepeatingClosure on_will_redirect_request_closure_;
   base::OnceClosure on_will_process_response_closure_;
+  base::OnceClosure on_will_fail_request_closure_;
 };
 
 #if BUILDFLAG(IS_CHROMEOS)
 void AppendGzippedResource(const base::RefCountedMemory& encoded,
                            std::string* to_append) {
   auto source_stream = std::make_unique<net::MockSourceStream>();
-  auto encoded_chars = base::as_chars(base::span(encoded));
-  source_stream->AddReadResult(encoded_chars.data(), encoded_chars.size(),
-                               net::OK, net::MockSourceStream::SYNC);
+  source_stream->AddReadResult(base::span(encoded), net::OK,
+                               net::MockSourceStream::SYNC);
   // Add an EOF.
-  auto end = encoded_chars.last(0u);
-  source_stream->AddReadResult(end.data(), end.size(), net::OK,
+  source_stream->AddReadResult(base::span<uint8_t>(), net::OK,
                                net::MockSourceStream::SYNC);
   std::unique_ptr<net::GzipSourceStream> filter = net::GzipSourceStream::Create(
       std::move(source_stream), net::SourceStreamType::kGzip);
@@ -447,8 +464,9 @@ void AppendGzippedResource(const base::RefCountedMemory& encoded,
     int rv = filter->Read(dest_buffer.get(), dest_buffer->size(),
                           net::CompletionOnceCallback());
     ASSERT_LE(0, rv);
-    if (rv <= 0)
+    if (rv <= 0) {
       break;
+    }
     to_append->append(dest_buffer->data(), rv);
   }
 }
@@ -533,8 +551,9 @@ class ResizeObserver : public RenderWidgetHostObserver {
   // RenderWidgetHostObserver:
   void RenderWidgetHostDidUpdateVisualProperties(
       RenderWidgetHost* widget_host) override {
-    if (is_complete_callback_.Run())
+    if (is_complete_callback_.Run()) {
       run_loop_.Quit();
+    }
   }
 
   void Wait() { run_loop_.Run(); }
@@ -563,8 +582,9 @@ class ProxyHostObserver : public RenderFrameProxyHost::TestObserver {
  private:
   // RenderFrameProxyHost::TestObserver:
   void OnCreated(RenderFrameProxyHost* rfph) override {
-    if (created_callback_)
+    if (created_callback_) {
       created_callback_.Run(rfph);
+    }
   }
 
   // Callback which runs on RenderFrameProxyHost is created.
@@ -614,8 +634,9 @@ bool NavigateToURL(WebContents* web_contents,
   NavigateToURLBlockUntilNavigationsComplete(
       web_contents, url, 1,
       /*ignore_uncommitted_navigations=*/false);
-  if (!IsLastCommittedEntryOfPageType(web_contents, PAGE_TYPE_NORMAL))
+  if (!IsLastCommittedEntryOfPageType(web_contents, PAGE_TYPE_NORMAL)) {
     return false;
+  }
 
   bool is_same_url = web_contents->GetLastCommittedURL() == expected_commit_url;
   if (!is_same_url) {
@@ -635,8 +656,9 @@ bool NavigateToURLFromRenderer(const ToRenderFrameHost& adapter,
                                const GURL& expected_commit_url) {
   RenderFrameHost* rfh = adapter.render_frame_host();
   TestFrameNavigationObserver nav_observer(rfh);
-  if (!BeginNavigateToURLFromRenderer(adapter, url))
+  if (!BeginNavigateToURLFromRenderer(adapter, url)) {
     return false;
+  }
   nav_observer.Wait();
   return nav_observer.last_committed_url() == expected_commit_url &&
          nav_observer.last_navigation_succeeded();
@@ -715,8 +737,9 @@ void NavigateToURLBlockUntilNavigationsComplete(
       web_contents, number_of_navigations,
       MessageLoopRunner::QuitMode::IMMEDIATE,
       /*ignore_uncommitted_navigations=*/ignore_uncommitted_navigations);
-  if (!blink::IsRendererDebugURL(params.url) && number_of_navigations == 1)
+  if (!blink::IsRendererDebugURL(params.url) && number_of_navigations == 1) {
     same_tab_observer.set_expected_initial_url(params.url);
+  }
 
   web_contents->GetController().LoadURLWithParams(params);
   web_contents->GetOutermostWebContents()->Focus();
@@ -872,7 +895,7 @@ void PrepContentsForBeforeUnloadTest(WebContents* web_contents,
 }
 
 bool IsLastCommittedEntryOfPageType(WebContents* web_contents,
-                                    content::PageType page_type) {
+                                    PageType page_type) {
   NavigationEntry* last_entry =
       web_contents->GetController().GetLastCommittedEntry();
   return last_entry && last_entry->GetPageType() == page_type;
@@ -889,6 +912,21 @@ void CrashTab(WebContents* web_contents) {
   RenderProcessHostWatcher watcher(
       rph, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
   EXPECT_TRUE(rph->Shutdown(RESULT_CODE_KILLED));
+  watcher.Wait();
+  EXPECT_FALSE(watcher.did_exit_normally());
+  EXPECT_TRUE(web_contents->IsCrashed());
+}
+
+void SimulateUnresponsivePrimaryMainFrameAndWaitForExit(
+    WebContents* web_contents) {
+  RenderProcessHost* rph = web_contents->GetPrimaryMainFrame()->GetProcess();
+  RenderProcessHostWatcher watcher(
+      rph, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+
+  SimulateUnresponsiveRenderer(
+      web_contents, web_contents->GetPrimaryMainFrame()->GetRenderWidgetHost());
+
+  EXPECT_TRUE(rph->Shutdown(RESULT_CODE_HUNG));
   watcher.Wait();
   EXPECT_FALSE(watcher.did_exit_normally());
   EXPECT_TRUE(web_contents->IsCrashed());
@@ -924,8 +962,9 @@ bool IsResizeComplete(aura::test::WindowEventDispatcherTestApi* dispatcher_test,
 
 void WaitForResizeComplete(WebContents* web_contents) {
   aura::Window* content = web_contents->GetContentNativeView();
-  if (!content)
+  if (!content) {
     return;
+  }
 
   aura::WindowTreeHost* window_host = content->GetHost();
   aura::WindowEventDispatcher* dispatcher = window_host->dispatcher();
@@ -1008,6 +1047,26 @@ void NotifyCopyableViewInFrame(RenderFrameHost* render_frame_host,
   rwhi->InsertVisualStateCallback(std::move(first_frame_done));
 }
 
+// TODO(crbug.com/40278950): Use
+// `WebFrameWidgetImpl::NotifySwapAndPresentationTime` instead.
+void WaitForCopyableViewInWebContents(WebContents* web_contents) {
+  WaitForCopyableViewInFrame(web_contents->GetPrimaryMainFrame());
+}
+
+void WaitForCopyableViewInFrame(RenderFrameHost* render_frame_host) {
+  base::test::TestFuture<void> future;
+  NotifyCopyableViewInFrame(render_frame_host, future.GetCallback());
+  CHECK(future.Wait());
+}
+
+void SimulateEndOfPaintHoldingOnPrimaryMainFrame(WebContents* web_contents) {
+  WebContentsImpl* web_contents_impl =
+      static_cast<WebContentsImpl*>(web_contents);
+  RenderWidgetHostImpl* main_frame_rwh =
+      web_contents_impl->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  main_frame_rwh->ForceFirstFrameAfterNavigationTimeout();
+}
+
 void SimulateMouseClick(WebContents* web_contents,
                         int modifiers,
                         blink::WebMouseEvent::Button button) {
@@ -1059,7 +1118,7 @@ gfx::PointF GetCenterCoordinatesOfElementWithId(
   return gfx::PointF(x, y);
 }
 
-void SimulateMouseClickOrTapElementWithId(content::WebContents* web_contents,
+void SimulateMouseClickOrTapElementWithId(WebContents* web_contents,
                                           std::string_view id) {
   gfx::Point point = gfx::ToFlooredPoint(
       GetCenterCoordinatesOfElementWithId(web_contents, id));
@@ -1141,7 +1200,7 @@ void SimulateTouchscreenPinch(WebContents* web_contents,
                               float scale_change,
                               base::OnceClosure on_complete) {
   SyntheticPinchGestureParams params;
-  params.gesture_source_type = content::mojom::GestureSourceType::kTouchInput;
+  params.gesture_source_type = mojom::GestureSourceType::kTouchInput;
   params.scale_factor = scale_change;
   params.anchor = anchor;
 
@@ -1364,9 +1423,8 @@ class SelectionBoundsWaiter : public TextInputManager::Observer {
 };
 
 NonZeroCaretSizeWaiter::NonZeroCaretSizeWaiter(WebContents* web_contents) {
-  RenderWidgetHostViewAura* rwhva =
-      static_cast<content::RenderWidgetHostViewAura*>(
-          web_contents->GetRenderWidgetHostView());
+  RenderWidgetHostViewAura* rwhva = static_cast<RenderWidgetHostViewAura*>(
+      web_contents->GetRenderWidgetHostView());
   selection_bounds_waiter_ = std::make_unique<SelectionBoundsWaiter>(
       rwhva, base::BindLambdaForTesting([rwhva]() {
         return !rwhva->GetCaretBounds().size().IsZero();
@@ -1380,9 +1438,8 @@ void NonZeroCaretSizeWaiter::Wait() {
 }
 
 CaretBoundsUpdateWaiter::CaretBoundsUpdateWaiter(WebContents* web_contents) {
-  RenderWidgetHostViewAura* rwhva =
-      static_cast<content::RenderWidgetHostViewAura*>(
-          web_contents->GetRenderWidgetHostView());
+  RenderWidgetHostViewAura* rwhva = static_cast<RenderWidgetHostViewAura*>(
+      web_contents->GetRenderWidgetHostView());
   const gfx::Rect current_caret_bounds = rwhva->GetCaretBounds();
   selection_bounds_waiter_ = std::make_unique<SelectionBoundsWaiter>(
       rwhva, base::BindLambdaForTesting([rwhva, current_caret_bounds]() {
@@ -1397,9 +1454,8 @@ void CaretBoundsUpdateWaiter::Wait() {
 }
 
 BoundingBoxUpdateWaiter::BoundingBoxUpdateWaiter(WebContents* web_contents) {
-  RenderWidgetHostViewAura* rwhva =
-      static_cast<content::RenderWidgetHostViewAura*>(
-          web_contents->GetRenderWidgetHostView());
+  RenderWidgetHostViewAura* rwhva = static_cast<RenderWidgetHostViewAura*>(
+      web_contents->GetRenderWidgetHostView());
   const gfx::Rect current_bounding_box = rwhva->GetSelectionBoundingBox();
   selection_bounds_waiter_ = std::make_unique<SelectionBoundsWaiter>(
       rwhva, base::BindLambdaForTesting([rwhva, current_bounding_box]() {
@@ -1459,9 +1515,7 @@ void SimulateProxyHostPostMessage(RenderFrameHost* source_render_frame_host,
   proxy_host->RouteMessageEvent(
       source_render_frame_host->GetFrameToken(),
       source_render_frame_host->GetLastCommittedOrigin(),
-      base::UTF8ToUTF16(
-          target_render_frame_host->GetLastCommittedOrigin().Serialize()),
-      std::move(message));
+      target_render_frame_host->GetLastCommittedOrigin(), std::move(message));
 }
 
 ScopedSimulateModifierKeyPress::ScopedSimulateModifierKeyPress(
@@ -1544,62 +1598,115 @@ void ExecuteScriptAsyncWithoutUserGesture(const ToRenderFrameHost& adapter,
 
 // EvalJsResult methods.
 EvalJsResult::EvalJsResult(base::Value value, std::string_view error)
-    : value(error.empty() ? std::move(value) : base::Value()), error(error) {}
+    : data_(error.empty() ? std::variant<std::string, base::Value>(
+                                std::in_place_type_t<base::Value>(),
+                                std::move(value))
+                          : std::variant<std::string, base::Value>(
+                                std::in_place_type_t<std::string>(),
+                                error)) {}
 
 EvalJsResult::EvalJsResult(const EvalJsResult& other)
-    : value(other.value.Clone()), error(other.error) {}
+    : data_(std::visit(
+          absl::Overload{
+              [](const std::string& error)
+                  -> std::variant<std::string, base::Value> { return error; },
+              [](const base::Value& value)
+                  -> std::variant<std::string, base::Value> {
+                return value.Clone();
+              },
+          },
+          other.data_)) {}
+
+EvalJsResult& EvalJsResult::operator=(const EvalJsResult& other) {
+  data_ = std::visit(
+      absl::Overload{
+          [](const std::string& error)
+              -> std::variant<std::string, base::Value> { return error; },
+          [](const base::Value& value)
+              -> std::variant<std::string, base::Value> {
+            return value.Clone();
+          },
+      },
+      other.data_);
+  return *this;
+}
+
+EvalJsResult::EvalJsResult(EvalJsResult&&) = default;
+
+EvalJsResult& EvalJsResult::operator=(EvalJsResult&&) = default;
+
+EvalJsResult::~EvalJsResult() = default;
 
 const std::string& EvalJsResult::ExtractString() const {
-  CHECK(error.empty())
+  CHECK(is_ok())
       << "Can't ExtractString() because the script encountered a problem: "
-      << error;
-  CHECK(value.is_string()) << "Can't ExtractString() because script result: "
-                           << value << "is not a string.";
-  return value.GetString();
+      << *error();
+  CHECK(value()->is_string())
+      << "Can't ExtractString() because script result: " << *value()
+      << "is not a string.";
+  return value()->GetString();
 }
 
 int EvalJsResult::ExtractInt() const {
-  CHECK(error.empty())
+  CHECK(is_ok())
       << "Can't ExtractInt() because the script encountered a problem: "
-      << error;
-  CHECK(value.is_int()) << "Can't ExtractInt() because script result: " << value
-                        << "is not an int.";
-  return value.GetInt();
+      << *error();
+  CHECK(value()->is_int()) << "Can't ExtractInt() because script result: "
+                           << *value() << "is not an int.";
+  return value()->GetInt();
 }
 
 bool EvalJsResult::ExtractBool() const {
-  CHECK(error.empty())
+  CHECK(is_ok())
       << "Can't ExtractBool() because the script encountered a problem: "
-      << error;
-  CHECK(value.is_bool()) << "Can't ExtractBool() because script result: "
-                         << value << "is not a bool.";
-  return value.GetBool();
+      << *error();
+  CHECK(value()->is_bool())
+      << "Can't ExtractBool() because script result: " << *value()
+      << "is not a bool.";
+  return value()->GetBool();
 }
 
 double EvalJsResult::ExtractDouble() const {
-  CHECK(error.empty())
+  CHECK(is_ok())
       << "Can't ExtractDouble() because the script encountered a problem: "
-      << error;
-  CHECK(value.is_double() || value.is_int())
-      << "Can't ExtractDouble() because script result: " << value
+      << *error();
+  CHECK(value()->is_double() || value()->is_int())
+      << "Can't ExtractDouble() because script result: " << *value()
       << "is not a double or int.";
-  return value.GetDouble();
+  return value()->GetDouble();
 }
 
-base::Value::List EvalJsResult::ExtractList() const {
-  CHECK(error.empty())
+const base::ListValue& EvalJsResult::ExtractList() const {
+  CHECK(is_ok())
       << "Can't ExtractList() because the script encountered a problem: "
-      << error;
-  CHECK(value.is_list()) << "Can't ExtractList() because script result: "
-                         << value << "is not a list.";
-  return value.GetList().Clone();
+      << *error();
+  CHECK(value()->is_list())
+      << "Can't ExtractList() because script result: " << *value()
+      << "is not a list.";
+  return value()->GetList();
+}
+
+const base::DictValue& EvalJsResult::ExtractDict() const {
+  CHECK(is_ok())
+      << "Can't ExtractDict() because the script encountered a problem: "
+      << *error();
+  CHECK(value()->is_dict())
+      << "Can't ExtractDict() because script result: " << *value()
+      << "is not a dictionary.";
+  return value()->GetDict();
+}
+
+const std::string& EvalJsResult::ExtractError() const {
+  CHECK(!is_ok()) << "Can't ExtractError() because the script did not fail: "
+                  << *value();
+  return error().value();
 }
 
 std::ostream& operator<<(std::ostream& os, const EvalJsResult& bar) {
-  if (!bar.error.empty()) {
-    os << bar.error;
+  if (!bar.is_ok()) {
+    os << bar.ExtractError();
   } else {
-    os << bar.value;
+    os << *bar.value();
   }
   return os;
 }
@@ -1667,8 +1774,10 @@ std::string AnnotateAndAdjustJsStackTraces(std::string_view js_error,
         // Apply adjustment requested by caller to columns on the first line.
         // This allows us to add preamble boilerplate to the script, but still
         // locate errors correctly.
-        if (line_number == 1 && column_number > column_adjustment_for_line_one)
+        if (line_number == 1 &&
+            column_number > column_adjustment_for_line_one) {
           column_number -= column_adjustment_for_line_one;
+        }
 
         // Some source lines are huge. Elide |source_line| so that it doesn't
         // occupy more than one actual line.
@@ -1719,8 +1828,9 @@ class ExecuteJavaScriptForTestsWaiter : public WebContentsObserver {
   }
 
   bool Wait() {
-    if (!has_value_)
+    if (!has_value_) {
       run_loop_.Run();
+    }
     return has_value_;
   }
 
@@ -1744,16 +1854,18 @@ class ExecuteJavaScriptForTestsWaiter : public WebContentsObserver {
     UpdateAfterScriptFailed("Renderer terminated.");
   }
   void RenderFrameDeleted(RenderFrameHost* render_frame_host) override {
-    if (render_frame_host_ != render_frame_host)
+    if (render_frame_host_ != render_frame_host) {
       return;
+    }
     UpdateAfterScriptFailed("RenderFrame deleted.");
   }
 
  private:
   void UpdateAfterScriptFailed(const std::string& msg) {
     render_frame_host_ = nullptr;
-    if (has_value_)
+    if (has_value_) {
       return;
+    }
     SetValue(blink::mojom::JavaScriptExecutionResultType::kException,
              base::Value(msg));
   }
@@ -1829,6 +1941,14 @@ EvalJsResult EvalJsRunner(
   return EvalJsResult(result_value.Clone(), std::string());
 }
 
+class ScopedTestDevToolsProtocolClient : public TestDevToolsProtocolClient {
+ public:
+  explicit ScopedTestDevToolsProtocolClient(RenderFrameHost& rfh) {
+    AttachToFrameTreeHost(&rfh);
+  }
+  ~ScopedTestDevToolsProtocolClient() override { DetachProtocolClient(); }
+};
+
 }  // namespace
 
 ::testing::AssertionResult ExecJs(const ToRenderFrameHost& execution_target,
@@ -1842,8 +1962,9 @@ EvalJsResult EvalJsRunner(
       EvalJs(execution_target, script, options, world_id);
 
   // NOTE: |eval_result.value| is intentionally ignored by ExecJs().
-  if (!eval_result.error.empty())
-    return ::testing::AssertionFailure() << eval_result.error;
+  if (!eval_result.is_ok()) {
+    return ::testing::AssertionFailure() << eval_result;
+  }
   return ::testing::AssertionSuccess();
 }
 
@@ -1905,15 +2026,19 @@ EvalJsResult EvalJsAfterLifecycleUpdate(
   EvalJsResult result = EvalJsRunner(execution_target, runner_script,
                                      kWrapperURL, options, world_id);
 
-  if (base::StartsWith(result.error, "a JavaScript error: \"EvalError: Refused",
+  if (!result.is_ok() &&
+      base::StartsWith(result.ExtractError(),
+                       "a JavaScript error: \"EvalError: Evaluating",
                        base::CompareCase::SENSITIVE)) {
-    return EvalJsResult(
-        base::Value(),
-        "EvalJsAfterLifecycleUpdate encountered an EvalError, because eval() "
-        "is blocked by the document's CSP on this page. To test content that "
-        "is protected by CSP, consider using EvalJsAfterLifecycleUpdate in an "
-        "isolated world. Details: " +
-            result.error);
+    return EvalJsResult(base::Value(),
+                        base::StrCat({"EvalJsAfterLifecycleUpdate encountered "
+                                      "an EvalError, because eval() "
+                                      "is blocked by the document's CSP on "
+                                      "this page. To test content that "
+                                      "is protected by CSP, consider using "
+                                      "EvalJsAfterLifecycleUpdate in an "
+                                      "isolated world. Details: ",
+                                      result.ExtractError()}));
   }
   return result;
 }
@@ -1924,8 +2049,9 @@ RenderFrameHost* FrameMatchingPredicateOrNullptr(
   std::set<RenderFrameHost*> frame_set;
   page.GetMainDocument().ForEachRenderFrameHost(
       [&predicate, &frame_set](RenderFrameHost* rfh) {
-        if (predicate.Run(rfh))
+        if (predicate.Run(rfh)) {
           frame_set.insert(rfh);
+        }
       });
   EXPECT_LE(frame_set.size(), 1u);
   return frame_set.size() == 1 ? *frame_set.begin() : nullptr;
@@ -1934,7 +2060,7 @@ RenderFrameHost* FrameMatchingPredicateOrNullptr(
 RenderFrameHost* FrameMatchingPredicate(
     Page& page,
     base::RepeatingCallback<bool(RenderFrameHost*)> predicate) {
-  content::RenderFrameHost* rfh =
+  RenderFrameHost* rfh =
       FrameMatchingPredicateOrNullptr(page, std::move(predicate));
   EXPECT_TRUE(rfh);
   return rfh;
@@ -1955,8 +2081,9 @@ bool FrameHasSourceUrl(const GURL& url, RenderFrameHost* frame) {
 RenderFrameHost* ChildFrameAt(const ToRenderFrameHost& adapter, size_t index) {
   RenderFrameHostImpl* rfh =
       static_cast<RenderFrameHostImpl*>(adapter.render_frame_host());
-  if (index >= rfh->frame_tree_node()->child_count())
+  if (index >= rfh->frame_tree_node()->child_count()) {
     return nullptr;
+  }
   return rfh->frame_tree_node()->child_at(index)->current_frame_host();
 }
 
@@ -1964,14 +2091,8 @@ bool HasOriginKeyedProcess(RenderFrameHost* frame) {
   return static_cast<RenderFrameHostImpl*>(frame)
       ->GetSiteInstance()
       ->GetSiteInfo()
-      .requires_origin_keyed_process();
-}
-
-bool HasSandboxedSiteInstance(RenderFrameHost* frame) {
-  return static_cast<RenderFrameHostImpl*>(frame)
-      ->GetSiteInstance()
-      ->GetSiteInfo()
-      .is_sandboxed();
+      .agent_cluster_key()
+      .IsOriginKeyed();
 }
 
 std::vector<RenderFrameHost*> CollectAllRenderFrameHosts(
@@ -2039,8 +2160,9 @@ bool ExecuteWebUIResourceTest(WebContents* web_contents) {
 
   std::string message;
   do {
-    if (!message_queue.WaitForMessage(&message))
+    if (!message_queue.WaitForMessage(&message)) {
       return false;
+    }
   } while (message.compare("\"PENDING\"") == 0);
 
   return message.compare("\"SUCCESS\"") == 0;
@@ -2092,7 +2214,7 @@ bool SetCookie(
     net::CookieOptions::SameSiteCookieContext context,
     base::optional_ref<const net::CookiePartitionKey> cookie_partition_key) {
   if (cookie_partition_key) {
-    DCHECK(base::Contains(base::ToLowerASCII(value), ";partitioned"));
+    DCHECK(base::ToLowerASCII(value).contains(";partitioned"));
   }
   mojo::Remote<network::mojom::CookieManager> cookie_manager;
   browser_context->GetDefaultStoragePartition()
@@ -2159,15 +2281,16 @@ void SetupCrossSiteRedirector(net::EmbeddedTestServer* embedded_test_server) {
 void SetFileSystemAccessPermissionContext(
     BrowserContext* browser_context,
     FileSystemAccessPermissionContext* permission_context) {
-  static_cast<content::FileSystemAccessManagerImpl*>(
+  static_cast<FileSystemAccessManagerImpl*>(
       browser_context->GetDefaultStoragePartition()
           ->GetFileSystemAccessEntryFactory())
       ->SetPermissionContextForTesting(permission_context);
 }
 
 bool WaitForRenderFrameReady(RenderFrameHost* rfh) {
-  if (!rfh)
+  if (!rfh) {
     return false;
+  }
   std::string result =
       EvalJs(rfh,
              "(async function() {"
@@ -2198,8 +2321,9 @@ ui::AXNodeData GetFocusedAccessibilityNodeInfo(WebContents* web_contents) {
       static_cast<WebContentsImpl*>(web_contents);
   ui::BrowserAccessibilityManager* manager =
       web_contents_impl->GetRootBrowserAccessibilityManager();
-  if (!manager)
+  if (!manager) {
     return ui::AXNodeData();
+  }
   ui::BrowserAccessibility* focused_node = manager->GetFocus();
   return focused_node->GetData();
 }
@@ -2210,19 +2334,27 @@ bool AccessibilityTreeContainsNodeWithName(ui::BrowserAccessibility* node,
   // makes sense to check both in the same test helper.
   if (node->GetStringAttribute(ax::mojom::StringAttribute::kName) == name ||
       node->GetStringAttribute(ax::mojom::StringAttribute::kImageAnnotation) ==
-          name)
+          name) {
     return true;
+  }
   for (unsigned i = 0; i < node->PlatformChildCount(); i++) {
-    if (AccessibilityTreeContainsNodeWithName(node->PlatformGetChild(i), name))
+    if (AccessibilityTreeContainsNodeWithName(node->PlatformGetChild(i),
+                                              name)) {
       return true;
+    }
   }
   return false;
 }
 
 void WaitForAccessibilityTreeToChange(WebContents* web_contents) {
-  AccessibilityNotificationWaiter accessibility_waiter(
-      web_contents, ui::AXMode(), ax::mojom::Event::kNone);
+  AccessibilityNotificationWaiter accessibility_waiter(web_contents);
   ASSERT_TRUE(accessibility_waiter.WaitForNotification());
+}
+
+bool WaitForAccessibilityTreeToChange(WebContents* web_contents,
+                                      base::TimeDelta timeout) {
+  AccessibilityNotificationWaiter accessibility_waiter(web_contents);
+  return accessibility_waiter.WaitForNotificationWithTimeout(timeout);
 }
 
 void WaitForAccessibilityTreeToContainNodeWithName(WebContents* web_contents,
@@ -2246,8 +2378,9 @@ ui::AXTreeUpdate GetAccessibilityTreeSnapshot(WebContents* web_contents) {
       static_cast<WebContentsImpl*>(web_contents);
   ui::BrowserAccessibilityManager* manager =
       web_contents_impl->GetRootBrowserAccessibilityManager();
-  if (!manager)
+  if (!manager) {
     return ui::AXTreeUpdate();
+  }
   return manager->SnapshotAXTreeForTesting();
 }
 
@@ -2296,8 +2429,9 @@ ui::AXPlatformNodeDelegate* FindAccessibilityNodeInSubtree(
     ui::BrowserAccessibility* child = node_internal->PlatformGetChild(i);
     ui::AXPlatformNodeDelegate* result =
         FindAccessibilityNodeInSubtree(child, criteria);
-    if (result)
+    if (result) {
       return result;
+    }
   }
   return nullptr;
 }
@@ -2435,8 +2569,12 @@ RenderFrameMetadataProviderImpl* RenderFrameMetadataProviderFromRenderFrameHost(
 }  // namespace
 
 TitleWatcher::TitleWatcher(WebContents* web_contents,
-                           std::u16string_view expected_title)
-    : WebContentsObserver(web_contents) {
+                           std::u16string_view expected_title,
+                           bool include_nestable_tasks)
+    : WebContentsObserver(web_contents),
+      run_loop_(include_nestable_tasks
+                    ? base::RunLoop::Type::kNestableTasksAllowed
+                    : base::RunLoop::Type::kDefault) {
   expected_titles_.emplace_back(expected_title);
 }
 
@@ -2466,7 +2604,7 @@ void TitleWatcher::TitleWasSet(NavigationEntry* entry) {
 
 void TitleWatcher::TestTitle() {
   const std::u16string& current_title = web_contents()->GetTitle();
-  if (base::Contains(expected_titles_, current_title)) {
+  if (std::ranges::contains(expected_titles_, current_title)) {
     observed_title_ = current_title;
     run_loop_.Quit();
   }
@@ -2478,8 +2616,7 @@ RenderProcessHostWatcher::RenderProcessHostWatcher(
     : type_(type),
       did_exit_normally_(true),
       allow_renderer_crashes_(
-          std::make_unique<ScopedAllowRendererCrashes>(render_process_host)),
-      quit_closure_(run_loop_.QuitClosure()) {
+          std::make_unique<ScopedAllowRendererCrashes>(render_process_host)) {
   observation_.Observe(render_process_host);
 }
 
@@ -2490,24 +2627,25 @@ RenderProcessHostWatcher::RenderProcessHostWatcher(WebContents* web_contents,
           type) {}
 RenderProcessHostWatcher::~RenderProcessHostWatcher() = default;
 
-void RenderProcessHostWatcher::Wait() {
-  run_loop_.Run();
+bool RenderProcessHostWatcher::Wait() {
+  bool result = waiter_helper_.Wait();
 
   DCHECK(allow_renderer_crashes_)
       << "RenderProcessHostWatcher::Wait() may only be called once";
   allow_renderer_crashes_.reset();
   // Call this here just in case something else quits the RunLoop.
   observation_.Reset();
+  return result;
 }
-
-void RenderProcessHostWatcher::QuitRunLoop() {
-  std::move(quit_closure_).Run();
+void RenderProcessHostWatcher::OnEvent() {
+  waiter_helper_.OnEvent();
   observation_.Reset();
 }
 
 void RenderProcessHostWatcher::RenderProcessReady(RenderProcessHost* host) {
-  if (type_ == WATCH_FOR_PROCESS_READY)
-    QuitRunLoop();
+  if (type_ == WATCH_FOR_PROCESS_READY) {
+    OnEvent();
+  }
 }
 
 void RenderProcessHostWatcher::RenderProcessExited(
@@ -2515,14 +2653,16 @@ void RenderProcessHostWatcher::RenderProcessExited(
     const ChildProcessTerminationInfo& info) {
   did_exit_normally_ =
       info.status == base::TERMINATION_STATUS_NORMAL_TERMINATION;
-  if (type_ == WATCH_FOR_PROCESS_EXIT)
-    QuitRunLoop();
+  if (type_ == WATCH_FOR_PROCESS_EXIT) {
+    OnEvent();
+  }
 }
 
 void RenderProcessHostWatcher::RenderProcessHostDestroyed(
     RenderProcessHost* host) {
-  if (type_ == WATCH_FOR_HOST_DESTRUCTION)
-    QuitRunLoop();
+  if (type_ == WATCH_FOR_HOST_DESTRUCTION) {
+    OnEvent();
+  }
 }
 
 RenderProcessHostKillWaiter::RenderProcessHostKillWaiter(
@@ -2587,8 +2727,9 @@ RenderProcessHostBadMojoMessageWaiter::
 
 std::optional<std::string> RenderProcessHostBadMojoMessageWaiter::Wait() {
   std::optional<int> bad_message_reason = kill_waiter_.Wait();
-  if (!bad_message_reason.has_value())
+  if (!bad_message_reason.has_value()) {
     return std::nullopt;
+  }
   if (bad_message_reason.value() != bad_message::RPH_MOJO_PROCESS_ERROR) {
     LOG(ERROR) << "Unexpected |bad_message_reason|: "
                << bad_message_reason.value();
@@ -2601,8 +2742,9 @@ std::optional<std::string> RenderProcessHostBadMojoMessageWaiter::Wait() {
 void RenderProcessHostBadMojoMessageWaiter::OnBadMojoMessage(
     ChildProcessId render_process_id,
     const std::string& error) {
-  if (render_process_id == monitored_render_process_id_)
+  if (render_process_id == monitored_render_process_id_) {
     observed_mojo_error_ = error;
+  }
 }
 
 class DOMMessageQueue::MessageObserver : public WebContentsObserver {
@@ -2676,7 +2818,6 @@ DOMMessageQueue::~DOMMessageQueue() = default;
 
 void DOMMessageQueue::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus status) {
-  VLOG(0) << "DOMMessageQueue::RenderProcessGone " << status;
   switch (status) {
     case base::TERMINATION_STATUS_NORMAL_TERMINATION:
     case base::TERMINATION_STATUS_STILL_RUNNING:
@@ -2743,8 +2884,9 @@ bool DOMMessageQueue::WaitForMessage(std::string* message) {
 
 bool DOMMessageQueue::PopMessage(std::string* message) {
   DCHECK(message);
-  if (renderer_crashed_ || message_queue_.empty())
+  if (renderer_crashed_ || message_queue_.empty()) {
     return false;
+  }
   *message = message_queue_.front();
   message_queue_.pop();
   return true;
@@ -2765,13 +2907,15 @@ void WebContentsAddedObserver::WebContentsCreated(WebContents* web_contents) {
   DCHECK(!web_contents_);
   web_contents_ = web_contents;
 
-  if (quit_closure_)
+  if (quit_closure_) {
     std::move(quit_closure_).Run();
+  }
 }
 
 WebContents* WebContentsAddedObserver::GetWebContents() {
-  if (web_contents_)
+  if (web_contents_) {
     return web_contents_;
+  }
 
   base::RunLoop run_loop;
   quit_closure_ = run_loop.QuitClosure();
@@ -2784,12 +2928,13 @@ bool RequestFrame(WebContents* web_contents) {
   return RenderWidgetHostImpl::From(web_contents->GetPrimaryMainFrame()
                                         ->GetRenderViewHost()
                                         ->GetWidget())
-      ->RequestRepaintForTesting();
+      ->RequestRepaintOnNewSurface();
 }
 
 RenderFrameSubmissionObserver::RenderFrameSubmissionObserver(
     RenderFrameMetadataProviderImpl* render_frame_metadata_provider)
-    : render_frame_metadata_provider_(render_frame_metadata_provider) {
+    : render_frame_metadata_provider_(
+          render_frame_metadata_provider->GetWeakPtr()) {
   render_frame_metadata_provider_->AddObserver(this);
   render_frame_metadata_provider_->ReportAllFrameSubmissionsForTesting(true);
 }
@@ -2812,14 +2957,30 @@ RenderFrameSubmissionObserver::RenderFrameSubmissionObserver(
           RenderFrameMetadataProviderFromRenderFrameHost(rfh)) {}
 
 RenderFrameSubmissionObserver::~RenderFrameSubmissionObserver() {
-  render_frame_metadata_provider_->RemoveObserver(this);
-  render_frame_metadata_provider_->ReportAllFrameSubmissionsForTesting(false);
+  if (render_frame_metadata_provider_) {
+    render_frame_metadata_provider_->RemoveObserver(this);
+    render_frame_metadata_provider_->ReportAllFrameSubmissionsForTesting(false);
+  }
+}
+
+void RenderFrameSubmissionObserver::SetWaitForNextFrame() {
+  wait_for_render_frame_count_ = (render_frame_count_ + 1);
+  LOG(ERROR) << "SetWaitForNextFrame";
 }
 
 void RenderFrameSubmissionObserver::WaitForAnyFrameSubmission() {
-  break_on_any_frame_ = true;
+  CHECK(!wait_for_render_frame_count_.has_value());
+  wait_for_render_frame_count_ = render_frame_count_;
   Wait();
-  break_on_any_frame_ = false;
+  wait_for_render_frame_count_.reset();
+}
+
+void RenderFrameSubmissionObserver::WaitForNextFrameSubmission() {
+  CHECK(wait_for_render_frame_count_.has_value());
+  while (render_frame_count_ < wait_for_render_frame_count_.value()) {
+    Wait();
+  }
+  wait_for_render_frame_count_.reset();
 }
 
 void RenderFrameSubmissionObserver::WaitForMetadataChange() {
@@ -2885,8 +3046,9 @@ void RenderFrameSubmissionObserver::NotifyOnNextMetadataChange(
 }
 
 void RenderFrameSubmissionObserver::Quit() {
-  if (quit_closure_)
+  if (quit_closure_) {
     std::move(quit_closure_).Run();
+  }
 }
 
 void RenderFrameSubmissionObserver::Wait() {
@@ -2902,14 +3064,16 @@ void RenderFrameSubmissionObserver::
 void RenderFrameSubmissionObserver::OnRenderFrameMetadataChangedAfterActivation(
     base::TimeTicks activation_time) {
   Quit();
-  if (metadata_change_closure_)
+  if (metadata_change_closure_) {
     std::move(metadata_change_closure_).Run();
+  }
 }
 
 void RenderFrameSubmissionObserver::OnRenderFrameSubmission() {
   render_frame_count_++;
-  if (break_on_any_frame_)
+  if (wait_for_render_frame_count_.has_value()) {
     Quit();
+  }
 }
 
 void RenderFrameSubmissionObserver::OnLocalSurfaceIdChanged(
@@ -2933,8 +3097,9 @@ void MainThreadFrameObserver::Wait() {
 }
 
 void MainThreadFrameObserver::Quit(bool) {
-  if (quit_closure_)
+  if (quit_closure_) {
     std::move(quit_closure_).Run();
+  }
 }
 
 InputMsgWatcher::InputMsgWatcher(RenderWidgetHost* render_widget_host,
@@ -2958,13 +3123,15 @@ void InputMsgWatcher::OnInputEventAck(
   if (event.GetType() == wait_for_type_) {
     ack_result_ = ack_state;
     ack_source_ = ack_source;
-    if (quit_closure_)
+    if (quit_closure_) {
       std::move(quit_closure_).Run();
+    }
   }
 }
 
 void InputMsgWatcher::OnInputEvent(const RenderWidgetHost& widget,
-                                   const blink::WebInputEvent& event) {
+                                   const blink::WebInputEvent& event,
+                                   InputEventSource source) {
   last_sent_event_type_ = event.GetType();
 }
 
@@ -2982,8 +3149,9 @@ blink::mojom::InputEventResultState InputMsgWatcher::WaitForAck() {
 
 blink::mojom::InputEventResultState
 InputMsgWatcher::GetAckStateWaitIfNecessary() {
-  if (HasReceivedAck())
+  if (HasReceivedAck()) {
     return ack_result_;
+  }
   return WaitForAck();
 }
 
@@ -3039,8 +3207,17 @@ void InputEventAckWaiter::OnInputEventAck(
     const blink::WebInputEvent& event) {
   if (predicate_.Run(source, state, event)) {
     event_received_ = true;
-    if (quit_closure_)
+    if (quit_closure_) {
       std::move(quit_closure_).Run();
+    }
+  }
+}
+
+void GestureTapEventObserver::OnInputEvent(const RenderWidgetHost& host,
+                                           const blink::WebInputEvent& event,
+                                           InputEventSource source) {
+  if (event.GetType() == blink::WebInputEvent::Type::kGestureTap) {
+    num_gesture_tap_seen_++;
   }
 }
 
@@ -3067,8 +3244,9 @@ void BrowserTestClipboardScope::SetText(const std::string& text) {
 }
 
 void BrowserTestClipboardScope::GetText(std::string* result) {
-  ui::Clipboard::GetForCurrentThread()->ReadAsciiText(
-      ui::ClipboardBuffer::kCopyPaste, /* data_dst = */ nullptr, result);
+  *result = ui::clipboard_test_util::ReadAsciiText(
+      ui::Clipboard::GetForCurrentThread(), ui::ClipboardBuffer::kCopyPaste,
+      /* data_dst = */ nullptr);
 }
 
 class FrameFocusedObserver::FrameTreeNodeObserverImpl
@@ -3078,20 +3256,23 @@ class FrameFocusedObserver::FrameTreeNodeObserverImpl
     owner->AddObserver(this);
   }
   ~FrameTreeNodeObserverImpl() override {
-    if (owner_)
+    if (owner_) {
       owner_->RemoveObserver(this);
+    }
   }
 
   void Run() { run_loop_.Run(); }
 
   void OnFrameTreeNodeFocused(FrameTreeNode* node) override {
-    if (node == owner_)
+    if (node == owner_) {
       run_loop_.Quit();
+    }
   }
 
   void OnFrameTreeNodeDestroyed(FrameTreeNode* node) override {
-    if (node == owner_)
+    if (node == owner_) {
       owner_ = nullptr;
+    }
   }
 
  private:
@@ -3137,7 +3318,7 @@ class FrameDeletedObserver::FrameTreeNodeObserverImpl
     }
   }
 
-  const content::FrameTreeNodeId frame_tree_node_id_;
+  const FrameTreeNodeId frame_tree_node_id_;
   raw_ptr<FrameTreeNode> owner_;
   base::RunLoop run_loop_;
 };
@@ -3156,7 +3337,7 @@ bool FrameDeletedObserver::IsDeleted() const {
   return impl_->IsDestroyed();
 }
 
-content::FrameTreeNodeId FrameDeletedObserver::GetFrameTreeNodeId() const {
+FrameTreeNodeId FrameDeletedObserver::GetFrameTreeNodeId() const {
   return impl_->frame_tree_node_id();
 }
 
@@ -3172,8 +3353,9 @@ bool TestNavigationManager::WaitForFirstYieldAfterDidStartNavigation() {
   TRACE_EVENT(
       "test",
       "TestNavigationManager::WaitForFirstYieldAfterDidStartNavigation");
-  if (current_state_ >= NavigationState::WILL_START)
+  if (current_state_ >= NavigationState::WILL_START) {
     return true;
+  }
 
   DCHECK_EQ(desired_state_, NavigationState::WILL_START);
   // Ignore the result because DidStartNavigation will update |desired_state_|
@@ -3205,7 +3387,8 @@ void TestNavigationManager::ResumeNavigation() {
   TRACE_EVENT("test", "TestNavigationManager::ResumeNavigation");
   CHECK(current_state_ == NavigationState::REQUEST_STARTED ||
         current_state_ == NavigationState::REDIRECTED ||
-        current_state_ == NavigationState::RESPONSE);
+        current_state_ == NavigationState::RESPONSE ||
+        current_state_ == NavigationState::REQUEST_FAILED);
   CHECK_EQ(current_state_, desired_state_);
   CHECK(navigation_paused_);
   ResumeIfPaused();
@@ -3223,6 +3406,12 @@ ukm::SourceId TestActivationManager::next_page_ukm_source_id() const {
 bool TestNavigationManager::WaitForResponse() {
   TRACE_EVENT("test", "TestNavigationManager::WaitForResponse");
   desired_state_ = NavigationState::RESPONSE;
+  return WaitForDesiredState();
+}
+
+bool TestNavigationManager::WaitForRequestFailed() {
+  TRACE_EVENT("test", "TestNavigationManager::WaitForRequestFailed");
+  desired_state_ = NavigationState::REQUEST_FAILED;
   return WaitForDesiredState();
 }
 
@@ -3248,22 +3437,26 @@ void TestNavigationManager::WaitForSpeculativeRenderFrameHostCreation() {
 }
 
 void TestNavigationManager::DidStartNavigation(NavigationHandle* handle) {
-  if (!ShouldMonitorNavigation(handle))
+  if (!ShouldMonitorNavigation(handle)) {
     return;
+  }
 
   DCHECK(!handle->IsPageActivation())
       << "For PageActivating navigations, use TestActivationManager.";
 
   request_ = NavigationRequest::From(handle);
-  auto throttle = std::make_unique<TestNavigationManagerThrottle>(
-      request_,
+  NavigationThrottleRegistry& registry =
+      *request_->GetNavigationThrottleRegistryForTesting();
+  registry.AddThrottle(std::make_unique<TestNavigationManagerThrottle>(
+      registry,
       base::BindOnce(&TestNavigationManager::OnWillStartRequest,
                      weak_factory_.GetWeakPtr()),
       base::BindRepeating(&TestNavigationManager::OnWillRedirectRequest,
                           weak_factory_.GetWeakPtr()),
       base::BindOnce(&TestNavigationManager::OnWillProcessResponse,
-                     weak_factory_.GetWeakPtr()));
-  request_->RegisterThrottleForTesting(std::move(throttle));
+                     weak_factory_.GetWeakPtr()),
+      base::BindOnce(&TestNavigationManager::OnWillFailRequest,
+                     weak_factory_.GetWeakPtr())));
 
   current_state_ = NavigationState::WILL_START;
 
@@ -3310,8 +3503,9 @@ void TestNavigationManager::DidRedirectNavigation(NavigationHandle* handle) {
 }
 
 void TestNavigationManager::DidFinishNavigation(NavigationHandle* handle) {
-  if (handle != request_)
+  if (handle != request_) {
     return;
+  }
   was_committed_ = handle->HasCommitted();
   was_successful_ = was_committed_ && !handle->IsErrorPage();
   current_state_ = NavigationState::FINISHED;
@@ -3340,6 +3534,12 @@ void TestNavigationManager::OnWillRedirectRequest() {
 
 void TestNavigationManager::OnWillProcessResponse() {
   current_state_ = NavigationState::RESPONSE;
+  navigation_paused_ = true;
+  OnNavigationStateChanged();
+}
+
+void TestNavigationManager::OnWillFailRequest() {
+  current_state_ = NavigationState::REQUEST_FAILED;
   navigation_paused_ = true;
   OnNavigationStateChanged();
 }
@@ -3376,8 +3576,9 @@ RenderFrameHost* TestNavigationManager::GetCreatedSpeculativeRFH() {
 // it through the throttle.
 bool TestNavigationManager::WaitForDesiredState() {
   // If the desired state has already been reached, just return.
-  if (current_state_ == desired_state_)
+  if (current_state_ == desired_state_) {
     return true;
+  }
 
   // Resume the navigation if it was paused.
   ResumeIfPaused();
@@ -3415,19 +3616,25 @@ void TestNavigationManager::OnNavigationStateChanged() {
 void TestNavigationManager::ResumeIfPaused() {
   TRACE_EVENT("test", "TestNavigationManager::ResumeIfPaused", "this", this);
 
-  if (!navigation_paused_)
+  if (!navigation_paused_) {
     return;
+  }
 
   navigation_paused_ = false;
 
-  request_->GetNavigationThrottleRunnerForTesting()->CallResumeForTesting();
+  auto* registry = request_->GetNavigationThrottleRegistryForTesting();
+  ASSERT_EQ(1u, registry->GetDeferringThrottles().size());
+  registry->ResumeProcessingNavigationEvent(
+      *registry->GetDeferringThrottles().cbegin());
 }
 
 bool TestNavigationManager::ShouldMonitorNavigation(NavigationHandle* handle) {
-  if (request_ || handle->GetURL() != url_)
+  if (request_ || handle->GetURL() != url_) {
     return false;
-  if (current_state_ != NavigationState::INITIAL)
+  }
+  if (current_state_ != NavigationState::INITIAL) {
     return false;
+  }
   return true;
 }
 
@@ -3493,8 +3700,9 @@ CommitDeferringCondition::Result ConditionCallbackWeakWrapper(
     base::OnceClosure resume_callback) {
   // If the manager was destroyed, we don't need to pause navigation any longer
   // so just proceed.
-  if (!manager)
+  if (!manager) {
     return CommitDeferringCondition::Result::kProceed;
+  }
 
   return manager_func.Run(manager.get(), condition, std::move(resume_callback));
 }
@@ -3564,8 +3772,9 @@ TestActivationManager::TestActivationManager(WebContents* web_contents,
 
 TestActivationManager::~TestActivationManager() {
   DCHECK(!quit_closure_);
-  if (is_paused())
+  if (is_paused()) {
     std::move(resume_callback_).Run();
+  }
 }
 
 bool TestActivationManager::WaitForBeforeChecks() {
@@ -3610,8 +3819,9 @@ void TestActivationManager::SetCallbackCalledAfterActivationIsReady(
 CommitDeferringCondition::Result TestActivationManager::FirstConditionCallback(
     CommitDeferringCondition& condition,
     base::OnceClosure resume_callback) {
-  if (condition.GetNavigationHandle().GetURL() != url_)
+  if (condition.GetNavigationHandle().GetURL() != url_) {
     return CommitDeferringCondition::Result::kProceed;
+  }
 
   DCHECK(!is_tracking_activation_)
       << "Second request for watched URL: " << url_;
@@ -3627,8 +3837,9 @@ CommitDeferringCondition::Result TestActivationManager::FirstConditionCallback(
   DCHECK_EQ(current_state_, ActivationState::kInitial);
   current_state_ = ActivationState::kBeforeChecks;
 
-  if (current_state_ < desired_state_)
+  if (current_state_ < desired_state_) {
     return CommitDeferringCondition::Result::kProceed;
+  }
 
   resume_callback_ = std::move(resume_callback);
   StopWaitingIfNeeded();
@@ -3645,14 +3856,16 @@ CommitDeferringCondition::Result TestActivationManager::LastConditionCallback(
     std::move(callback_in_last_condition).Run();
   }
 
-  if (request_ != &condition.GetNavigationHandle())
+  if (request_ != &condition.GetNavigationHandle()) {
     return CommitDeferringCondition::Result::kProceed;
+  }
 
   DCHECK(is_tracking_activation_);
 
   current_state_ = ActivationState::kAfterChecks;
-  if (current_state_ < desired_state_)
+  if (current_state_ < desired_state_) {
     return CommitDeferringCondition::Result::kProceed;
+  }
 
   resume_callback_ = std::move(resume_callback);
   StopWaitingIfNeeded();
@@ -3677,12 +3890,14 @@ bool TestActivationManager::WaitForDesiredState() {
   DCHECK_LE(current_state_, desired_state_);
 
   // If the desired state has already been reached, just return.
-  if (current_state_ == desired_state_)
+  if (current_state_ == desired_state_) {
     return true;
+  }
 
   // Resume the navigation if it was paused.
-  if (is_paused())
+  if (is_paused()) {
     ResumeActivation();
+  }
 
   // Wait for the desired state if needed.
   if (current_state_ < desired_state_) {
@@ -3698,19 +3913,21 @@ bool TestActivationManager::WaitForDesiredState() {
 }
 
 void TestActivationManager::StopWaitingIfNeeded() {
-  if (current_state_ == desired_state_ && quit_closure_)
+  if (current_state_ == desired_state_ && quit_closure_) {
     std::move(quit_closure_).Run();
+  }
 }
 
 NavigationHandleCommitObserver::NavigationHandleCommitObserver(
-    content::WebContents* web_contents,
+    WebContents* web_contents,
     const GURL& url)
     : WebContentsObserver(web_contents), url_(url) {}
 
 void NavigationHandleCommitObserver::DidFinishNavigation(
-    content::NavigationHandle* handle) {
-  if (handle->GetURL() != url_)
+    NavigationHandle* handle) {
+  if (handle->GetURL() != url_) {
     return;
+  }
   has_committed_ = true;
   was_same_document_ = handle->IsSameDocument();
   was_renderer_initiated_ = handle->IsRendererInitiated();
@@ -3719,7 +3936,7 @@ void NavigationHandleCommitObserver::DidFinishNavigation(
 }
 
 WebContentsConsoleObserver::WebContentsConsoleObserver(
-    content::WebContents* web_contents)
+    WebContents* web_contents)
     : WebContentsObserver(web_contents) {}
 WebContentsConsoleObserver::~WebContentsConsoleObserver() = default;
 
@@ -3754,8 +3971,9 @@ void WebContentsConsoleObserver::OnDidAddMessageToConsole(
     const std::optional<std::u16string>& untrusted_stack_trace) {
   Message message(
       {source_frame, log_level, message_contents, line_no, source_id});
-  if (filter_ && !filter_.Run(message))
+  if (filter_ && !filter_.Run(message)) {
     return;
+  }
 
   if (!pattern_.empty() &&
       !base::MatchPattern(base::UTF16ToUTF8(message_contents), pattern_)) {
@@ -3812,9 +4030,10 @@ void DevToolsInspectorLogWatcher::DispatchProtocolMessage(
     DevToolsAgentHost* host,
     base::span<const uint8_t> message) {
   std::string_view message_str(reinterpret_cast<const char*>(message.data()),
-                                message.size());
-  auto parsed_message =
-      std::move(base::JSONReader::Read(message_str)->GetDict());
+                               message.size());
+  auto parsed_message = std::move(
+      base::JSONReader::Read(message_str, base::JSON_PARSE_CHROMIUM_EXTENSIONS)
+          ->GetDict());
   std::optional<int> command_id = parsed_message.FindInt("id");
   if (command_id.has_value()) {
     switch (command_id.value()) {
@@ -3851,6 +4070,30 @@ void DevToolsInspectorLogWatcher::DispatchProtocolMessage(
 
   if (notification->find("Media.") != std::string::npos) {
     last_media_notification_ = *notification;
+
+    if (*notification == "Media.playerEventsAdded") {
+      bool last_auto_pip_event_info_set = false;
+      const base::ListValue* events =
+          parsed_message.FindListByDottedPath("params.events");
+      if (events) {
+        for (const base::Value& event : *events) {
+          const auto* dict = event.GetIfDict();
+          if (!dict) {
+            continue;
+          }
+          const std::string* text = dict->FindString("value");
+          if ((text != nullptr) &&
+              ((*text).find("auto_picture_in_picture_info") !=
+               std::string::npos)) {
+            last_auto_picture_in_picture_event_info_ = *text;
+            last_auto_pip_event_info_set = true;
+          }
+        }
+      }
+      if (last_auto_pip_event_info_set) {
+        NotifyLastAutoPipEventInfoSet();
+      }
+    }
   }
 }
 
@@ -3871,6 +4114,12 @@ void DevToolsInspectorLogWatcher::FlushAndStopWatching() {
   }
 
   run_loop_disable_log_.Run();
+}
+
+void DevToolsInspectorLogWatcher::NotifyLastAutoPipEventInfoSet() {
+  for (DevToolsInspectorLogWatcherObserver& obs : observers_) {
+    obs.OnLastAutoPipEventInfoSet();
+  }
 }
 
 namespace {
@@ -3960,8 +4209,9 @@ class EvictionStateWaiter : public DelegatedFrameHost::Observer {
   }
 
   void WaitForEvictionState(DelegatedFrameHost::FrameEvictionState state) {
-    if (delegated_frame_host_->frame_eviction_state() == state)
+    if (delegated_frame_host_->frame_eviction_state() == state) {
       return;
+    }
 
     waited_eviction_state_ = state;
     base::RunLoop run_loop;
@@ -3972,8 +4222,9 @@ class EvictionStateWaiter : public DelegatedFrameHost::Observer {
   // DelegatedFrameHost::Observer:
   void OnFrameEvictionStateChanged(
       DelegatedFrameHost::FrameEvictionState new_state) override {
-    if (!quit_closure_.is_null() && (new_state == waited_eviction_state_))
+    if (!quit_closure_.is_null() && (new_state == waited_eviction_state_)) {
       std::move(quit_closure_).Run();
+    }
   }
 
  private:
@@ -4035,13 +4286,9 @@ blink::mojom::BlobURLStore* BlobURLStoreInterceptor::GetForwardingInterface() {
 void BlobURLStoreInterceptor::Register(
     mojo::PendingRemote<blink::mojom::Blob> blob,
     const GURL& url,
-    // TODO(crbug.com/40775506): Remove these once experiment is over.
-    const base::UnguessableToken& unsafe_agent_cluster_id,
-    const std::optional<net::SchemefulSite>& unsafe_top_level_site,
     RegisterCallback callback) {
-  GetForwardingInterface()->Register(
-      std::move(blob), target_url_, unsafe_agent_cluster_id,
-      unsafe_top_level_site, std::move(callback));
+  GetForwardingInterface()->Register(std::move(blob), target_url_,
+                                     std::move(callback));
 }
 
 BlobURLStoreInterceptor::BlobURLStoreInterceptor(GURL target_url)
@@ -4068,7 +4315,7 @@ int LoadBasicRequest(
                                        TRAFFIC_ANNOTATION_FOR_TESTS);
 
   simple_loader->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
-      url_loader_factory, simple_loader_helper.GetCallbackDeprecated());
+      url_loader_factory, simple_loader_helper.GetCallback());
   simple_loader_helper.WaitForCallback();
 
   return simple_loader->NetError();
@@ -4082,7 +4329,8 @@ int LoadBasicRequest(network::mojom::NetworkContext* network_context,
   mojo::Remote<network::mojom::URLLoaderFactory> url_loader_factory;
   network::mojom::URLLoaderFactoryParamsPtr url_loader_factory_params =
       network::mojom::URLLoaderFactoryParams::New();
-  url_loader_factory_params->process_id = network::mojom::kBrowserProcessId;
+  url_loader_factory_params->process_id =
+      network::OriginatingProcessId::browser();
   url_loader_factory_params->is_orb_enabled = false;
   url::Origin origin = url::Origin::Create(url);
   url_loader_factory_params->isolation_info =
@@ -4105,6 +4353,26 @@ int LoadBasicRequest(RenderFrameHost* frame, const GURL& url) {
   return LoadBasicRequest(
       url_loader_factory.get(), url, 0 /* load_flags */,
       frame->GetLastCommittedOrigin() /* request_initiator */);
+}
+
+bool WaitUntilHasPreloadSharedDictionaryInfo(
+    network::mojom::NetworkContext* network_context,
+    bool expected_value) {
+  base::Time deadline = base::Time::Now() + TestTimeouts::action_timeout();
+  while (base::Time::Now() < deadline) {
+    base::test::TestFuture<bool> result_future;
+    network_context->HasPreloadedSharedDictionaryInfoForTesting(
+        result_future.GetCallback());
+    if (result_future.Get() == expected_value) {
+      return true;
+    }
+    base::OneShotTimer one_shot_timer;
+    base::test::TestFuture<void> timer_future;
+    one_shot_timer.Start(FROM_HERE, TestTimeouts::tiny_timeout(),
+                         timer_future.GetCallback());
+    timer_future.Get();
+  }
+  return false;
 }
 
 void EnsureCookiesFlushed(BrowserContext* browser_context) {
@@ -4133,8 +4401,9 @@ bool TestGuestAutoresize(WebContents* embedder_web_contents,
       guest_rwh_impl->GetView()->GetLocalSurfaceId();
   // The guest may not yet be fully attached / initted. If not, |current_id|
   // will be invalid, and we should wait for an ID before proceeding.
-  if (!current_id.is_valid())
+  if (!current_id.is_valid()) {
     current_id = interceptor->WaitForSurfaceId();
+  }
 
   // Enable auto-resize.
   gfx::Size min_size(10, 10);
@@ -4184,16 +4453,18 @@ DidStartNavigationObserver::DidStartNavigationObserver(WebContents* contents)
 DidStartNavigationObserver::~DidStartNavigationObserver() = default;
 
 void DidStartNavigationObserver::DidStartNavigation(NavigationHandle* handle) {
-  if (observed_)
+  if (observed_) {
     return;
+  }
   observed_ = true;
   navigation_handle_ = handle;
   run_loop_.Quit();
 }
 
 void DidStartNavigationObserver::DidFinishNavigation(NavigationHandle* handle) {
-  if (navigation_handle_ == handle)
+  if (navigation_handle_ == handle) {
     navigation_handle_ = nullptr;
+  }
 }
 
 ProxyDSFObserver::ProxyDSFObserver() {
@@ -4211,8 +4482,9 @@ ProxyDSFObserver::~ProxyDSFObserver() {
 }
 
 void ProxyDSFObserver::WaitForOneProxyHostCreation() {
-  if (!proxy_host_created_dsf_.empty())
+  if (!proxy_host_created_dsf_.empty()) {
     return;
+  }
   runner_ = std::make_unique<base::RunLoop>();
   runner_->Run();
 }
@@ -4222,10 +4494,11 @@ void ProxyDSFObserver::OnCreation(RenderFrameProxyHost* rfph) {
   // CrossProcessFrameConnector. We're only interested in the ones that do.
   if (auto* cpfc = rfph->cross_process_frame_connector()) {
     proxy_host_created_dsf_.push_back(
-        cpfc->screen_infos().current().device_scale_factor);
+        cpfc->GetScreenInfos().current().device_scale_factor);
   }
-  if (runner_)
+  if (runner_) {
     runner_->Quit();
+  }
 }
 
 bool CompareWebContentsOutputToReference(
@@ -4257,29 +4530,31 @@ bool CompareWebContentsOutputToReference(
   {
     base::RunLoop run_loop;
     rwh->GetView()->CopyFromSurface(
-        gfx::Rect(), gfx::Size(),
-        base::BindLambdaForTesting([&](const SkBitmap& bitmap) {
-          base::ScopedAllowBlockingForTesting allow_blocking;
-          ASSERT_FALSE(bitmap.drawsNothing());
+        gfx::Rect(), gfx::Size(), base::TimeDelta(),
+        base::BindLambdaForTesting(
+            [&](const content::CopyFromSurfaceResult& result) {
+              ASSERT_TRUE(result.has_value());
+              const SkBitmap& bitmap = result->bitmap;
+              base::ScopedAllowBlockingForTesting allow_blocking;
 
-          SkBitmap clipped_bitmap;
-          bitmap.extractSubset(
-              &clipped_bitmap,
-              SkIRect::MakeWH(snapshot_size.width(), snapshot_size.height()));
+              SkBitmap clipped_bitmap;
+              bitmap.extractSubset(&clipped_bitmap,
+                                   SkIRect::MakeWH(snapshot_size.width(),
+                                                   snapshot_size.height()));
 
-          snapshot_matches =
-              cc::MatchesPNGFile(clipped_bitmap, expected_path, comparator);
+              snapshot_matches =
+                  cc::MatchesPNGFile(clipped_bitmap, expected_path, comparator);
 
-          // When rebaselining the pixel test, the test may fail. However, the
-          // reference file will still be overwritten.
-          if (base::CommandLine::ForCurrentProcess()->HasSwitch(
-                  switches::kRebaselinePixelTests)) {
-            ASSERT_TRUE(cc::WritePNGFile(clipped_bitmap, expected_path,
-                                         /*discard_transparency=*/false));
-          }
+              // When rebaselining the pixel test, the test may fail. However,
+              // the reference file will still be overwritten.
+              if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+                      switches::kRebaselinePixelTests)) {
+                ASSERT_TRUE(cc::WritePNGFile(clipped_bitmap, expected_path,
+                                             /*discard_transparency=*/false));
+              }
 
-          run_loop.Quit();
-        }));
+              run_loop.Quit();
+            }));
     run_loop.Run();
   }
 
@@ -4297,8 +4572,9 @@ RenderFrameHostChangedCallbackRunner::~RenderFrameHostChangedCallbackRunner() =
 void RenderFrameHostChangedCallbackRunner::RenderFrameHostChanged(
     RenderFrameHost* old_host,
     RenderFrameHost* new_host) {
-  if (callback_)
+  if (callback_) {
     std::move(callback_).Run(old_host, new_host);
+  }
 }
 
 DidFinishNavigationObserver::DidFinishNavigationObserver(
@@ -4354,64 +4630,70 @@ bool HistoryGoForward(WebContents* wc) {
 }
 
 CreateAndLoadWebContentsObserver::CreateAndLoadWebContentsObserver(
-    int num_expected_contents)
+    size_t num_expected_contents,
+    base::RepeatingCallback<bool(WebContents*)> filter)
     : creation_subscription_(
           RegisterWebContentsCreationCallback(base::BindRepeating(
               &CreateAndLoadWebContentsObserver::OnWebContentsCreated,
               base::Unretained(this)))),
-      num_expected_contents_(num_expected_contents) {
-  EXPECT_GE(num_expected_contents, 1);
-}
+      num_expected_contents_(num_expected_contents),
+      filter_(std::move(filter)) {}
 
 CreateAndLoadWebContentsObserver::~CreateAndLoadWebContentsObserver() = default;
 
+WebContents* CreateAndLoadWebContentsObserver::Wait() {
+  while (true) {
+    // Wait for any still-loading `WebContents` to load before checking whether
+    // they pass `filter_`. Don't use for-range loop as `load_stop_observers_`'s
+    // size may change during the `Wait()`s.
+    for (size_t i = 0; i < load_stop_observers_.size(); i++) {
+      load_stop_observers_[i]->Wait();
+    }
+    auto filtered_web_contents = GetFilteredWebContents();
+    // Check too many `WebContents` weren't created.
+    EXPECT_LE(filtered_web_contents.size(), num_expected_contents_)
+        << "Unexpected WebContents creation";
+    // If the expected number of `WebContents` were created; finish waiting.
+    if (filtered_web_contents.size() >= num_expected_contents_) {
+      return filtered_web_contents[0];
+    }
+    // If insufficient `WebContents` were created, wait for another to be
+    // created.
+    if (filtered_web_contents.size() < num_expected_contents_) {
+      base::RunLoop run_loop;
+      contents_creation_quit_closure_ = run_loop.QuitClosure();
+      run_loop.Run();
+    }
+  }
+}
+
 void CreateAndLoadWebContentsObserver::OnWebContentsCreated(
     WebContents* web_contents) {
-  ++num_new_contents_seen_;
-  if (num_new_contents_seen_ < num_expected_contents_) {
-    return;
-  }
-
-  // If there is already a WebContents, then this will fail the test later.
-  if (num_new_contents_seen_ > num_expected_contents_) {
-    ADD_FAILURE() << "Unexpected WebContents creation";
-    // If we're called before Wait(), then `contents_creation_quit_closure_`
-    // has not been set. If we're called after, then we'll clear this when
-    // we see the creation of the expected contents and it won't be set again.
-    EXPECT_FALSE(contents_creation_quit_closure_);
-    return;
-  }
-
-  web_contents_ = web_contents;
-  load_stop_observer_.emplace(web_contents_);
-
-  if (contents_creation_quit_closure_)
+  load_stop_observers_.push_back(
+      std::make_unique<LoadStopObserver>(web_contents));
+  // If `Wait()` is waiting for another `WebContents`, awaken it.
+  if (contents_creation_quit_closure_) {
     std::move(contents_creation_quit_closure_).Run();
-}
-
-WebContents* CreateAndLoadWebContentsObserver::Wait() {
-  // Wait for a new WebContents if we haven't gotten one yet.
-  if (!load_stop_observer_) {
-    base::RunLoop run_loop;
-    contents_creation_quit_closure_ = run_loop.QuitClosure();
-    run_loop.Run();
   }
-
-  load_stop_observer_->Wait();
-
-  // Do this after waiting for load to complete, since only the specified number
-  // of WebContents should be created before Wait() returns. If an additional
-  // one is created while the expected contents is loading, then we still fail
-  // the test.
-  EXPECT_EQ(num_expected_contents_, num_new_contents_seen_);
-  creation_subscription_ = base::CallbackListSubscription();
-
-  return web_contents_;
 }
 
-CookieChangeObserver::CookieChangeObserver(content::WebContents* web_contents,
+std::vector<WebContents*>
+CreateAndLoadWebContentsObserver::GetFilteredWebContents() {
+  std::vector<WebContents*> filtered_web_contents;
+  for (const auto& load_stop_observer : load_stop_observers_) {
+    WebContents* web_contents = load_stop_observer->web_contents();
+    // `web_contents()` will return null if the `WebContents` has been
+    // destroyed.
+    if (web_contents && filter_.Run(web_contents)) {
+      filtered_web_contents.push_back(web_contents);
+    }
+  }
+  return filtered_web_contents;
+}
+
+CookieChangeObserver::CookieChangeObserver(WebContents* web_contents,
                                            int num_expected_calls)
-    : content::WebContentsObserver(web_contents),
+    : WebContentsObserver(web_contents),
       run_loop_(base::RunLoop::Type::kNestableTasksAllowed),
       num_expected_calls_(num_expected_calls) {}
 
@@ -4422,19 +4704,19 @@ void CookieChangeObserver::Wait() {
 }
 
 void CookieChangeObserver::OnCookiesAccessed(
-    content::RenderFrameHost* render_frame_host,
-    const content::CookieAccessDetails& details) {
+    RenderFrameHost* render_frame_host,
+    const CookieAccessDetails& details) {
   OnCookieAccessed(details);
 }
 
 void CookieChangeObserver::OnCookiesAccessed(
-    content::NavigationHandle* navigation,
-    const content::CookieAccessDetails& details) {
+    NavigationHandle* navigation,
+    const CookieAccessDetails& details) {
   OnCookieAccessed(details);
 }
 
 void CookieChangeObserver::OnCookieAccessed(
-    const content::CookieAccessDetails& details) {
+    const CookieAccessDetails& details) {
   if (details.type == CookieAccessDetails::Type::kRead) {
     num_read_seen_++;
   } else if (details.type == CookieAccessDetails::Type::kChange) {
@@ -4447,9 +4729,9 @@ void CookieChangeObserver::OnCookieAccessed(
 }
 
 SpeculativeRenderFrameHostObserver::SpeculativeRenderFrameHostObserver(
-    content::WebContents* web_contents,
+    WebContents* web_contents,
     const GURL& url)
-    : content::WebContentsObserver(web_contents), url_(url) {}
+    : WebContentsObserver(web_contents), url_(url) {}
 
 SpeculativeRenderFrameHostObserver::~SpeculativeRenderFrameHostObserver() =
     default;
@@ -4507,8 +4789,8 @@ base::CallbackListSubscription RegisterWebContentsCreationCallback(
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 void SetConditionalFocusWindowForTesting(base::TimeDelta window) {
-  content::MediaStreamManager::GetInstance()
-      ->SetConditionalFocusWindowForTesting(window);
+  MediaStreamManager::GetInstance()->SetConditionalFocusWindowForTesting(
+      window);
 }
 
 void SetCapturedSurfaceControllerFactoryForTesting(
@@ -4540,5 +4822,401 @@ void SetCapturedSurfaceControllerFactoryForTesting(
       ->SetCapturedSurfaceControllerFactoryForTesting(wrapped_factory);
 }
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+
+std::optional<int> GetDOMNodeId(RenderFrameHost& rfh,
+                                std::string_view query_selector) {
+  ScopedTestDevToolsProtocolClient devtools_client(rfh);
+
+  // Get the document node.
+  const base::DictValue* result =
+      devtools_client.SendCommandSync("DOM.getDocument");
+  CHECK(result);
+
+  std::optional<int> document_id = result->FindIntByDottedPath("root.nodeId");
+  CHECK(document_id.has_value());
+
+  // Find a node matching the selector in the document.
+  auto params = base::DictValue()
+                    .Set("nodeId", document_id.value())
+                    .Set("selector", query_selector);
+  result =
+      devtools_client.SendCommandSync("DOM.querySelector", std::move(params));
+  CHECK(result);
+
+  // QuerySelector returns a node_id: 0 when the selector isn't matched.
+  std::optional<int> node_id = result->FindInt("nodeId");
+  if (!node_id || node_id.value() == 0) {
+    return std::nullopt;
+  }
+
+  // Extract the backendNodeId from the matched node. backendNodeId corresponds
+  // to the Blink DOMNodeId
+  params = base::DictValue().Set("nodeId", node_id.value());
+  result =
+      devtools_client.SendCommandSync("DOM.describeNode", std::move(params));
+  CHECK(result);
+
+  std::optional<int> dom_node_id =
+      result->FindIntByDottedPath("node.backendNodeId");
+  CHECK(dom_node_id.has_value());
+
+  return dom_node_id;
+}
+
+std::optional<int> GetDOMNodeIdFromSubframe(
+    content::RenderFrameHost& rfh,
+    std::string_view subframe_query_selector,
+    std::string_view query_selector) {
+  content::ScopedTestDevToolsProtocolClient devtools_client(rfh);
+
+  // Get the main document node.
+  const base::DictValue* result =
+      devtools_client.SendCommandSync("DOM.getDocument");
+  CHECK(result);
+  std::optional<int> document_id = result->FindIntByDottedPath("root.nodeId");
+  CHECK(document_id.has_value());
+
+  // Find the <iframe> element node in the main document.
+  auto params = base::DictValue()
+                    .Set("nodeId", document_id.value())
+                    .Set("selector", subframe_query_selector);
+  result =
+      devtools_client.SendCommandSync("DOM.querySelector", std::move(params));
+  CHECK(result);
+  std::optional<int> iframe_node_id = result->FindInt("nodeId");
+  if (!iframe_node_id || iframe_node_id.value() == 0) {
+    return std::nullopt;
+  }
+
+  // Get contentDocument of iframe.
+  params = base::DictValue().Set("nodeId", iframe_node_id.value());
+  result =
+      devtools_client.SendCommandSync("DOM.describeNode", std::move(params));
+  CHECK(result);
+  std::optional<int> content_doc_backend_node_id =
+      result->FindIntByDottedPath("node.contentDocument.backendNodeId");
+  if (!content_doc_backend_node_id) {
+    return std::nullopt;
+  }
+
+  // Resolve that backendNodeId to get a Runtime objectId for the document.
+  params = base::DictValue().Set("backendNodeId",
+                                 content_doc_backend_node_id.value());
+  result =
+      devtools_client.SendCommandSync("DOM.resolveNode", std::move(params));
+  CHECK(result);
+  const std::string* content_doc_object_id =
+      result->FindStringByDottedPath("object.objectId");
+  if (!content_doc_object_id) {
+    return std::nullopt;
+  }
+
+  // Request the DOM nodeId for the iframe's document from its objectId.
+  params = base::DictValue().Set("objectId", *content_doc_object_id);
+  result =
+      devtools_client.SendCommandSync("DOM.requestNode", std::move(params));
+  CHECK(result);
+  std::optional<int> content_doc_node_id = result->FindInt("nodeId");
+  if (!content_doc_node_id || content_doc_node_id.value() == 0) {
+    return std::nullopt;
+  }
+
+  // Query for the target element within the iframe's document.
+  params = base::DictValue()
+               .Set("nodeId", content_doc_node_id.value())
+               .Set("selector", query_selector);
+  result =
+      devtools_client.SendCommandSync("DOM.querySelector", std::move(params));
+  CHECK(result);
+  std::optional<int> final_node_id = result->FindInt("nodeId");
+  if (!final_node_id || final_node_id.value() == 0) {
+    return std::nullopt;
+  }
+
+  params = base::DictValue().Set("nodeId", final_node_id.value());
+  result =
+      devtools_client.SendCommandSync("DOM.describeNode", std::move(params));
+  CHECK(result);
+  std::optional<int> dom_node_id =
+      result->FindIntByDottedPath("node.backendNodeId");
+  CHECK(dom_node_id.has_value());
+
+  return dom_node_id;
+}
+
+namespace {
+
+class DOMContentLoadedObserver : public WebContentsObserver {
+ public:
+  explicit DOMContentLoadedObserver(RenderFrameHost* render_frame_host)
+      : WebContentsObserver(
+            WebContents::FromRenderFrameHost(render_frame_host)),
+        render_frame_host_(render_frame_host->GetWeakDocumentPtr()) {}
+
+  void DOMContentLoaded(RenderFrameHost* render_frame_host) override {
+    if (render_frame_host_.AsRenderFrameHostIfValid() == render_frame_host) {
+      run_loop_.Quit();
+    }
+  }
+
+  // Block the running thread until the DOMContentLoaded event fires. Returns
+  // true if the function returns as a result of the DOMContentLoaded event
+  // being fired, false otherwise (e.g. timeout).
+  [[nodiscard]] bool Wait() {
+    CHECK(render_frame_host_.AsRenderFrameHostIfValid());
+    if (render_frame_host_.AsRenderFrameHostIfValid()->IsDOMContentLoaded()) {
+      run_loop_.Quit();
+    }
+    run_loop_.Run();
+    CHECK(render_frame_host_.AsRenderFrameHostIfValid());
+    return render_frame_host_.AsRenderFrameHostIfValid()->IsDOMContentLoaded();
+  }
+
+ private:
+  WeakDocumentPtr render_frame_host_;
+  base::RunLoop run_loop_;
+};
+
+}  // namespace
+
+// Suspends execution in the current thread until the DOMContentLoaded event
+// fires in the given RenderFrameHost. Note, this will only observe the Document
+// associated with the given RenderFrameHost at the time of the call.
+bool WaitForDOMContentLoaded(RenderFrameHost* rfh) {
+  DOMContentLoadedObserver observer(rfh);
+  return observer.Wait();
+}
+
+std::vector<RenderWidgetHost*> GetPopupWidgets(WebContents* web_contents) {
+  std::vector<RenderWidgetHost*> popup_widgets;
+  for (RenderWidgetHostView* view : static_cast<WebContentsImpl*>(web_contents)
+                                        ->GetRenderWidgetHostViewsForTests()) {
+    if (static_cast<RenderWidgetHostViewBase*>(view)->GetWidgetType() ==
+        WidgetType::kPopup) {
+      popup_widgets.push_back(view->GetRenderWidgetHost());
+    }
+  }
+  return popup_widgets;
+}
+
+CreateNewPopupWidgetInterceptor::CreateNewPopupWidgetInterceptor(
+    RenderFrameHost* rfh,
+    base::OnceCallback<void(RenderWidgetHost*)> did_create_callback)
+    : swapped_impl_(static_cast<RenderFrameHostImpl*>(rfh)
+                        ->local_frame_host_receiver_for_testing(),
+                    this),
+      did_create_callback_(std::move(did_create_callback)) {}
+
+CreateNewPopupWidgetInterceptor::~CreateNewPopupWidgetInterceptor() = default;
+
+void CreateNewPopupWidgetInterceptor::CreateNewPopupWidget(
+    mojo::PendingAssociatedReceiver<blink::mojom::PopupWidgetHost>
+        blink_popup_widget_host,
+    mojo::PendingAssociatedReceiver<blink::mojom::WidgetHost> blink_widget_host,
+    mojo::PendingAssociatedRemote<blink::mojom::Widget> blink_widget) {
+  class PopupWidgetCreationObserver : public RenderWidgetHostFactory {
+   public:
+    PopupWidgetCreationObserver() { RegisterFactory(this); }
+
+    ~PopupWidgetCreationObserver() override { UnregisterFactory(); }
+
+    // RenderWidgetHostFactory overrides:
+    RenderWidgetHostImpl* CreateSelfOwnedRenderWidgetHost(
+        FrameTree* frame_tree,
+        RenderWidgetHostDelegate* delegate,
+        base::SafeRef<SiteInstanceGroup> site_instance_group,
+        int32_t routing_id,
+        bool hidden) override {
+      CHECK(!last_created_widget_);
+      last_created_widget_ =
+          RenderWidgetHostFactory::CreateSelfOwnedRenderWidgetHost(
+              frame_tree, delegate, std::move(site_instance_group), routing_id,
+              hidden);
+      return last_created_widget_;
+    }
+
+    RenderWidgetHostImpl* TakeLastCreatedWidget() {
+      return std::exchange(last_created_widget_, nullptr);
+    }
+
+   private:
+    raw_ptr<RenderWidgetHostImpl> last_created_widget_;
+  };
+
+  PopupWidgetCreationObserver creation_observer;
+
+  GetForwardingInterface()->CreateNewPopupWidget(
+      std::move(blink_popup_widget_host), std::move(blink_widget_host),
+      std::move(blink_widget));
+
+  if (!did_create_callback_) {
+    return;
+  }
+
+  if (auto* widget = creation_observer.TakeLastCreatedWidget(); widget) {
+    std::move(did_create_callback_).Run(widget);
+  }
+}
+
+blink::mojom::LocalFrameHost*
+CreateNewPopupWidgetInterceptor::GetForwardingInterface() {
+  return swapped_impl_.old_impl();
+}
+
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
+ShowPopupWidgetWaiter::ShowPopupMenuInterceptor::ShowPopupMenuInterceptor(
+    RenderFrameHost* rfh,
+    base::OnceCallback<void(const gfx::Rect&)> did_show_popup_menu_callback)
+    : swapped_impl_(static_cast<RenderFrameHostImpl*>(rfh)
+                        ->local_frame_host_receiver_for_testing(),
+                    this),
+      did_show_popup_menu_callback_(std::move(did_show_popup_menu_callback)) {}
+
+ShowPopupWidgetWaiter::ShowPopupMenuInterceptor::~ShowPopupMenuInterceptor() =
+    default;
+
+void ShowPopupWidgetWaiter::ShowPopupMenuInterceptor::ShowPopupMenu(
+    mojo::PendingRemote<blink::mojom::PopupMenuClient> popup_client,
+    const gfx::Rect& bounds,
+    double font_size,
+    int32_t selected_item,
+    std::vector<blink::mojom::MenuItemPtr> menu_items,
+    bool right_aligned,
+    bool allow_multiple_selection) {
+  if (did_show_popup_menu_callback_) {
+    std::move(did_show_popup_menu_callback_).Run(bounds);
+    mojo::Remote<blink::mojom::PopupMenuClient>(std::move(popup_client))
+        ->DidCancel();
+    return;
+  }
+
+  GetForwardingInterface()->ShowPopupMenu(
+      std::move(popup_client), bounds, font_size, selected_item,
+      std::move(menu_items), right_aligned, allow_multiple_selection);
+}
+
+blink::mojom::LocalFrameHost*
+ShowPopupWidgetWaiter::ShowPopupMenuInterceptor::GetForwardingInterface() {
+  return swapped_impl_.old_impl();
+}
+#endif
+
+ShowPopupWidgetWaiter::ShowPopupWidgetWaiter(WebContents* web_contents,
+                                             RenderFrameHost* frame_host)
+    : create_new_popup_widget_interceptor_(
+          static_cast<RenderFrameHostImpl*>(frame_host),
+          base::BindOnce(&ShowPopupWidgetWaiter::DidCreatePopupWidget,
+                         base::Unretained(this))),
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
+      show_popup_menu_interceptor_(
+          frame_host,
+          base::BindOnce(&ShowPopupWidgetWaiter::DidShowPopupMenu,
+                         base::Unretained(this))),
+#endif
+
+      frame_host_(frame_host) {
+}
+
+ShowPopupWidgetWaiter::~ShowPopupWidgetWaiter() {
+  if (auto* rwhi = RenderWidgetHostImpl::FromID(process_id_, routing_id_)) {
+    std::ignore =
+        rwhi->popup_widget_host_receiver_for_testing().SwapImplForTesting(rwhi);
+  }
+}
+
+void ShowPopupWidgetWaiter::Wait() {
+  run_loop_.Run();
+}
+
+blink::mojom::PopupWidgetHost* ShowPopupWidgetWaiter::GetForwardingInterface() {
+  DCHECK_NE(IPC::mojom::kRoutingIdNone, routing_id_);
+  return RenderWidgetHostImpl::FromID(process_id_, routing_id_);
+}
+
+void ShowPopupWidgetWaiter::ShowPopup(const gfx::Rect& initial_rect,
+                                      const gfx::Rect& initial_anchor_rect,
+                                      ShowPopupCallback callback) {
+  GetForwardingInterface()->ShowPopup(initial_rect, initial_anchor_rect,
+                                      std::move(callback));
+  initial_rect_ = initial_rect;
+  run_loop_.Quit();
+}
+
+void ShowPopupWidgetWaiter::DidCreatePopupWidget(
+    RenderWidgetHost* render_widget_host) {
+  process_id_ = render_widget_host->GetProcess()->GetDeprecatedID();
+  routing_id_ = render_widget_host->GetRoutingID();
+  // Swapped back in destructor from process_id_ and routing_id_ lookup.
+  std::ignore = static_cast<RenderWidgetHostImpl*>(render_widget_host)
+                    ->popup_widget_host_receiver_for_testing()
+                    .SwapImplForTesting(this);
+}
+
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
+void ShowPopupWidgetWaiter::DidShowPopupMenu(const gfx::Rect& bounds) {
+  initial_rect_ = bounds;
+  run_loop_.Quit();
+}
+#endif
+
+RequestCloseWidgetInterceptor::RequestCloseWidgetInterceptor(
+    RenderWidgetHost* render_widget_host)
+    : swapped_impl_(static_cast<RenderWidgetHostImpl*>(render_widget_host)
+                        ->popup_widget_host_receiver_for_testing(),
+                    this) {}
+
+RequestCloseWidgetInterceptor::~RequestCloseWidgetInterceptor() = default;
+
+blink::mojom::PopupWidgetHost*
+RequestCloseWidgetInterceptor::GetForwardingInterface() {
+  return swapped_impl_.old_impl();
+}
+
+void RequestCloseWidgetInterceptor::RequestClosePopup() {}
+
+void SimulateCharTyped(WebContents* web_contents, char16_t character) {
+  ui::DomKey dom_key;
+  ui::DomCode dom_code;
+  ui::KeyboardCode key_code;
+
+  if (character == '\t') {
+    dom_key = ui::DomKey::TAB;
+    dom_code = ui::DomCode::TAB;
+    key_code = ui::VKEY_TAB;
+  } else if (character == '\b') {
+    dom_key = ui::DomKey::BACKSPACE;
+    dom_code = ui::DomCode::BACKSPACE;
+    key_code = ui::VKEY_BACK;
+  } else if (character == '\n') {
+    dom_key = ui::DomKey::ENTER;
+    dom_code = ui::DomCode::ENTER;
+    key_code = ui::VKEY_RETURN;
+  } else {
+    dom_key = ui::DomKey::FromCharacter(character);
+    dom_code = ui::UsLayoutDomKeyToDomCode(dom_key);
+    key_code = ui::DomCodeToUsLayoutKeyboardCode(dom_code);
+  }
+
+  CHECK_NE(dom_code, ui::DomCode::NONE)
+      << "Unsupported character: " << static_cast<int>(character);
+
+  bool shift =
+      (character != ui::DomCodeToUsLayoutCharacter(dom_code, ui::EF_NONE));
+
+  SimulateKeyPress(web_contents, dom_key, dom_code, key_code,
+                   /*control=*/false, shift, /*alt=*/false,
+                   /*command=*/false);
+}
+
+[[nodiscard]] bool CrashFrameProcess(const ToRenderFrameHost& adapter) {
+  RenderFrameHost* rfh = adapter.render_frame_host();
+  auto* process = rfh->GetProcess();
+  content::ScopedAllowRendererCrashes allow_renderer_crashes(process);
+
+  RenderProcessHostWatcher watcher(
+      process, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+  process->Shutdown(content::RESULT_CODE_KILLED);
+  return watcher.Wait();
+}
 
 }  // namespace content

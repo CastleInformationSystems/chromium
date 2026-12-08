@@ -11,6 +11,8 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/signin/signin_view_controller.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
@@ -35,6 +37,7 @@ const int kMinorModeRestrictionsFetchDeadlineMs = 1000;
 EnterpriseProfileCreationDialogParams::EnterpriseProfileCreationDialogParams(
     AccountInfo account_info,
     bool is_oidc_account,
+    bool user_already_signed_in,
     bool profile_creation_required_by_policy,
     bool show_link_data_option,
     SigninChoiceCallbackVariant process_user_choice_callback,
@@ -42,6 +45,7 @@ EnterpriseProfileCreationDialogParams::EnterpriseProfileCreationDialogParams(
     base::RepeatingClosure retry_callback)
     : account_info(account_info),
       is_oidc_account(is_oidc_account),
+      user_already_signed_in(user_already_signed_in),
       profile_creation_required_by_policy(profile_creation_required_by_policy),
       show_link_data_option(show_link_data_option),
       process_user_choice_callback(std::move(process_user_choice_callback)),
@@ -93,13 +97,13 @@ base::TimeDelta GetMinorModeRestrictionsDeadline() {
 
 void SetInitializedModalHeight(Browser* browser,
                                content::WebUI* web_ui,
-                               const base::Value::List& args) {
+                               const base::ListValue& args) {
   if (!browser) {
     return;
   }
 
   double height = args[0].GetDouble();
-  browser->signin_view_controller()->SetModalSigninHeight(
+  browser->GetFeatures().signin_view_controller()->SetModalSigninHeight(
       static_cast<int>(height));
 }
 
@@ -121,7 +125,7 @@ void ClearProfileWithManagedAccounts(Profile* profile) {
 
 std::string GetAccountPictureUrl(const AccountInfo& account_info) {
   return account_info.account_image.IsEmpty()
-             ? profiles::GetPlaceholderAvatarIconUrl()
+             ? std::string(profiles::GetPlaceholderAvatarIconUrl())
              : webui::GetBitmapDataUrl(account_info.account_image.AsBitmap());
 }
 

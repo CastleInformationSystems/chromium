@@ -8,7 +8,6 @@
 #include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
 #include "chrome/browser/download/download_item_model.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
-#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -19,6 +18,7 @@
 #include "content/public/browser/download_item_utils.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/clipboard/test/test_clipboard.h"
 #include "ui/events/test/test_event.h"
 #include "ui/events/types/event_type.h"
@@ -54,12 +54,8 @@ class DownloadBubbleRowViewTest : public TestWithBrowserView {
         .WillByDefault(ReturnRef(GURL::EmptyGURL()));
 
     DownloadBubbleNavigationHandler* navigation_handler;
-    if (base::FeatureList::IsEnabled(features::kPinnableDownloadsButton)) {
       navigation_handler =
           browser()->GetFeatures().download_toolbar_ui_controller();
-    } else {
-      navigation_handler = browser_view()->toolbar()->download_button();
-    }
     DownloadBubbleUIController* controller =
         browser_view()->GetDownloadBubbleUIController();
 
@@ -75,7 +71,7 @@ class DownloadBubbleRowViewTest : public TestWithBrowserView {
     auto input_protector =
         std::make_unique<NiceMock<views::MockInputEventActivationProtector>>();
     input_protector_ = input_protector.get();
-    ON_CALL(*input_protector_, IsPossiblyUnintendedInteraction(_))
+    ON_CALL(*input_protector_, IsPossiblyUnintendedInteraction(_, _))
         .WillByDefault(Return(false));
     row_view_->SetInputProtectorForTesting(std::move(input_protector));
   }
@@ -111,10 +107,8 @@ TEST_F(DownloadBubbleRowViewTest, CopyAcceleratorCopiesFile) {
   ASSERT_TRUE(browser_view()->GetAccelerator(IDC_COPY, &accelerator));
 
   row_view()->AcceleratorPressed(accelerator);
-
-  std::vector<ui::FileInfo> filenames;
-  clipboard->ReadFilenames(ui::ClipboardBuffer::kCopyPaste, nullptr,
-                           &filenames);
+  std::vector<ui::FileInfo> filenames = ui::clipboard_test_util::ReadFilenames(
+      clipboard, ui::ClipboardBuffer::kCopyPaste, nullptr);
   ASSERT_EQ(filenames.size(), 1u);
   EXPECT_EQ(filenames[0].path, target_path);
 
@@ -178,7 +172,7 @@ TEST_F(DownloadBubbleRowViewTest, OnlyEnabledQuickActionsVisible) {
 
 // Test that the input protector can deny button clicks.
 TEST_F(DownloadBubbleRowViewTest, InputProtectorDeniesClicks) {
-  EXPECT_CALL(*input_protector_, IsPossiblyUnintendedInteraction(_))
+  EXPECT_CALL(*input_protector_, IsPossiblyUnintendedInteraction(_, _))
       .WillRepeatedly(Return(true));
 
   // Test main button

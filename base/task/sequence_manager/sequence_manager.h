@@ -6,6 +6,7 @@
 #define BASE_TASK_SEQUENCE_MANAGER_SEQUENCE_MANAGER_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "base/task/sequence_manager/task_time_observer.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_type.h"
 #include "base/time/default_tick_clock.h"
 
 namespace base {
@@ -47,15 +49,19 @@ class BASE_EXPORT SequenceManager {
 
   class BASE_EXPORT PrioritySettings {
    public:
+    using ThreadTypeMapping = ThreadType (*)(TaskQueue::QueuePriority);
+
     // This limit is based on an implementation detail of `TaskQueueSelector`'s
     // `ActivePriorityTracker`, which can be refactored if more priorities are
     // needed.
     static constexpr size_t kMaxPriorities = sizeof(size_t) * 8 - 1;
 
     static PrioritySettings CreateDefault();
+    static ThreadType DefaultTaskPriorityToThreadType(
+        TaskQueue::QueuePriority priority);
 
-    template <typename T,
-              typename = typename std::enable_if_t<std::is_enum_v<T>>>
+    template <typename T>
+      requires(std::is_enum_v<T>)
     PrioritySettings(T priority_count, T default_priority)
         : PrioritySettings(
               static_cast<TaskQueue::QueuePriority>(priority_count),
@@ -80,52 +86,34 @@ class BASE_EXPORT SequenceManager {
       return default_priority_;
     }
 
-#if BUILDFLAG(ENABLE_BASE_TRACING)
     void SetProtoPriorityConverter(
         perfetto::protos::pbzero::SequenceManagerTask::Priority (
             *proto_priority_converter)(TaskQueue::QueuePriority)) {
       proto_priority_converter_ = proto_priority_converter;
     }
 
+    // Sets a mapping functions from custom priority to ThreadType, which
+    // will be returned by internal::GetCurrentTaskImportance().
+    void SetThreadTypeMapping(ThreadTypeMapping thread_type_mapping) {
+      thread_type_mapping_ = thread_type_mapping;
+    }
+
     perfetto::protos::pbzero::SequenceManagerTask::Priority TaskPriorityToProto(
         TaskQueue::QueuePriority priority) const;
-#endif
+
+    // Returns the ThreadType corresponding to `priority`, using the mapping
+    // provided via SetThreadTypeMapping() if applicable.
+    ThreadType TaskPriorityToThreadType(
+        TaskQueue::QueuePriority priority) const;
 
    private:
     TaskQueue::QueuePriority priority_count_;
     TaskQueue::QueuePriority default_priority_;
 
-#if BUILDFLAG(ENABLE_BASE_TRACING)
     perfetto::protos::pbzero::SequenceManagerTask::Priority (
         *proto_priority_converter_)(TaskQueue::QueuePriority) = nullptr;
-#endif
 
-#if DCHECK_IS_ON()
-   public:
-    PrioritySettings(
-        TaskQueue::QueuePriority priority_count,
-        TaskQueue::QueuePriority default_priority,
-        std::vector<TimeDelta> per_priority_cross_thread_task_delay,
-        std::vector<TimeDelta> per_priority_same_thread_task_delay);
-
-    const std::vector<TimeDelta>& per_priority_cross_thread_task_delay() const
-        LIFETIME_BOUND {
-      return per_priority_cross_thread_task_delay_;
-    }
-
-    const std::vector<TimeDelta>& per_priority_same_thread_task_delay() const
-        LIFETIME_BOUND {
-      return per_priority_same_thread_task_delay_;
-    }
-
-   private:
-    // Scheduler policy induced raciness is an area of concern. This lets us
-    // apply an extra delay per priority for cross thread posting.
-    std::vector<TimeDelta> per_priority_cross_thread_task_delay_;
-
-    // Like the above but for same thread posting.
-    std::vector<TimeDelta> per_priority_same_thread_task_delay_;
-#endif
+    ThreadTypeMapping thread_type_mapping_ = &DefaultTaskPriorityToThreadType;
   };
 
   // Settings defining the desired SequenceManager behaviour.
@@ -142,6 +130,11 @@ class BASE_EXPORT SequenceManager {
     ~Settings();
 
     MessagePumpType message_loop_type = MessagePumpType::DEFAULT;
+
+    // Whether or not CPU time should be sampled for a fixed percentage of
+    // tasks.
+    bool sample_cpu_time = false;
+
     raw_ptr<const TickClock, DanglingUntriaged> clock =
         DefaultTickClock::GetInstance();
 
@@ -153,27 +146,20 @@ class BASE_EXPORT SequenceManager {
 
     PrioritySettings priority_settings = PrioritySettings::CreateDefault();
 
+    // Whether this sequence manager represents the main thread of the process.
+    // This is only used to set
+    // base::SingleThreadTaskRunner::GetMainThreadDefault().
+    bool is_main_thread = false;
+
+    bool should_report_lock_metrics = false;
+
+    // If true, tasks posted to this sequence manager should be delayed when a
+    // Scoped(*)ExecutionFence covering the task type exists. For example
+    // best-effort tasks would be delayed by ScopedBestEffortExecutionFence.
+    // (Note: ScopedThreadPoolExecutionFence only ever affects the ThreadPool.)
+    bool should_block_on_scoped_fences = false;
+
 #if DCHECK_IS_ON()
-    // TODO(alexclarke): Consider adding command line flags to control these.
-    enum class TaskLogging {
-      kNone,
-      kEnabled,
-      kEnabledWithBacktrace,
-
-      // Logs high priority tasks and the lower priority tasks they skipped
-      // past.  Useful for debugging test failures caused by scheduler policy
-      // changes.
-      kReorderedOnly,
-    };
-    TaskLogging task_execution_logging = TaskLogging::kNone;
-
-    // If true PostTask will emit a debug log.
-    bool log_post_task = false;
-
-    // If true debug logs will be emitted when a delayed task becomes eligible
-    // to run.
-    bool log_task_delay_expiry = false;
-
     // If not zero this seeds a PRNG used by the task selection logic to choose
     // a random TaskQueue for a given priority rather than the TaskQueue with
     // the oldest EnqueueOrder.
@@ -196,6 +182,10 @@ class BASE_EXPORT SequenceManager {
   // CreateUnboundSequenceManager(). Must not be called in any other
   // circumstances. The ownership of the pump is transferred to SequenceManager.
   virtual void BindToMessagePump(std::unique_ptr<MessagePump> message_pump) = 0;
+
+  // Gets a pointer to the message pump that this sequence manager is bound to,
+  // if any.
+  virtual MessagePump* GetMessagePump() const = 0;
 
   // Must be called on the main thread.
   // Can be called only once, before creating TaskQueues.
@@ -252,6 +242,12 @@ class BASE_EXPORT SequenceManager {
 
   virtual TaskQueue::QueuePriority GetPriorityCount() const = 0;
 
+  // Returns all TaskQueues with the priority used for "best-effort" tasks. This
+  // is the largest value (lowest priority) defined by the PrioritySettings,
+  // unless that's the default priority, in which case there's no "best-effort"
+  // priority and the returned list is empty.
+  virtual std::vector<TaskQueue*> GetBestEffortTaskQueues() = 0;
+
   // Creates a `TaskQueue` and returns a `TaskQueue::Handle`for it. The queue is
   // owned by the handle and shut down when the handle is destroyed. Must be
   // called on the main thread.
@@ -288,6 +284,10 @@ class BASE_EXPORT SequenceManager::Settings::Builder {
   // Sets the MessagePumpType which is used to create a MessagePump.
   Builder& SetMessagePumpType(MessagePumpType message_loop_type);
 
+  // Whether or not CPU time will be sampled for tasks at a fixed sampling
+  // ratio.
+  Builder& SetShouldSampleCPUTime(bool enable);
+
   // Sets the TickClock the SequenceManager uses to obtain Now.
   Builder& SetTickClock(const TickClock* clock);
 
@@ -299,17 +299,16 @@ class BASE_EXPORT SequenceManager::Settings::Builder {
 
   Builder& SetPrioritySettings(PrioritySettings settings);
 
+  Builder& SetIsMainThread(bool is_main_thread);
+
+  // Whether lock contention metrics should be reported to UMA.
+  Builder& SetShouldReportLockMetrics(bool enable);
+
+  // Whether tasks posted to this sequence manager should be delayed when a
+  // Scoped(*)ExecutionFence covering the task type exists.
+  Builder& SetShouldBlockOnScopedFences(bool enable);
+
 #if DCHECK_IS_ON()
-  // Controls task execution logging.
-  Builder& SetTaskLogging(TaskLogging task_execution_logging);
-
-  // Whether or not PostTask will emit a debug log.
-  Builder& SetLogPostTask(bool log_post_task);
-
-  // Whether or not debug logs will be emitted when a delayed task becomes
-  // eligible to run.
-  Builder& SetLogTaskDelayExpiry(bool log_task_delay_expiry);
-
   // If not zero this seeds a PRNG used by the task selection logic to choose a
   // random TaskQueue for a given priority rather than the TaskQueue with the
   // oldest EnqueueOrder.
@@ -342,6 +341,20 @@ CreateSequenceManagerOnCurrentThreadWithPump(
 // on the target thread by calling one of the Bind*() methods.
 BASE_EXPORT std::unique_ptr<SequenceManager> CreateUnboundSequenceManager(
     SequenceManager::Settings settings = SequenceManager::Settings());
+
+// Wrapper around SequenceManager::Settings.
+//
+// If you need `SequenceManager::Settings` in a header file, forward declare
+// this `SequenceManagerSettings` instead of including the full
+// `sequence_manager.h` header file. This helps avoid increasing compile size.
+// For an example of its usage, see base/thread.h.
+struct BASE_EXPORT SequenceManagerSettings {
+  explicit SequenceManagerSettings(SequenceManager::Settings settings);
+  SequenceManagerSettings(const SequenceManagerSettings&) = delete;
+  SequenceManagerSettings& operator=(const SequenceManagerSettings&) = delete;
+
+  SequenceManager::Settings settings;
+};
 
 }  // namespace sequence_manager
 }  // namespace base

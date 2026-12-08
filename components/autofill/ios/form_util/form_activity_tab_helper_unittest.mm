@@ -11,6 +11,7 @@
 #import "base/test/bind.h"
 #import "base/test/ios/wait_util.h"
 #import "base/test/metrics/histogram_tester.h"
+#import "base/test/scoped_feature_list.h"
 #import "base/test/with_feature_override.h"
 #import "base/time/time.h"
 #import "base/unguessable_token.h"
@@ -20,15 +21,14 @@
 #import "components/autofill/core/common/unique_ids.h"
 #import "components/autofill/ios/browser/autofill_java_script_feature.h"
 #import "components/autofill/ios/browser/autofill_util.h"
-#import "components/autofill/ios/browser/test_autofill_java_script_feature_container.h"
 #import "components/autofill/ios/common/features.h"
 #import "components/autofill/ios/common/javascript_feature_util.h"
 #import "components/autofill/ios/form_util/autofill_form_features_java_script_feature.h"
 #import "components/autofill/ios/form_util/autofill_test_with_web_state.h"
 #import "components/autofill/ios/form_util/form_activity_observer.h"
 #import "components/autofill/ios/form_util/form_handlers_java_script_feature.h"
-#import "components/autofill/ios/form_util/form_util_java_script_feature.h"
 #import "components/autofill/ios/form_util/programmatic_form_submission_handler_java_script_feature.h"
+#import "components/autofill/ios/form_util/renderer_id_test_util.h"
 #import "components/autofill/ios/form_util/test_form_activity_observer.h"
 #import "ios/web/public/js_messaging/java_script_feature.h"
 #import "ios/web/public/js_messaging/web_frame.h"
@@ -76,23 +76,24 @@ constexpr NSString* kTestHTMLFormWithIframes =
 
 // Returns the `FormData` representation of the form in `kTestHTMLForm`.
 [[nodiscard]] FormData BuildTestFormData(std::string frame_id) {
+  std::optional<base::UnguessableToken> host_frame =
+      DeserializeJavaScriptFrameId(frame_id);
+
   FormData test_form_data;
   test_form_data.set_name(u"form-name");
   test_form_data.set_url(GURL("https://chromium.test/"));
   test_form_data.set_action(GURL("https://chromium.test/"));
   test_form_data.set_name_attribute(u"form-name");
   test_form_data.set_renderer_id(FormRendererId(1));
-  std::optional<base::UnguessableToken> host_frame =
-      DeserializeJavaScriptFrameId(frame_id);
   test_form_data.set_host_frame(LocalFrameToken(*host_frame));
 
   FormFieldData test_field_data;
   test_field_data.set_name(u"text");
   test_field_data.set_form_control_type(FormControlType::kInputText);
+  test_field_data.set_host_frame(LocalFrameToken(*host_frame));
+  test_field_data.set_host_form_id(test_form_data.renderer_id());
   test_field_data.set_renderer_id(FieldRendererId(2));
   test_field_data.set_id_attribute(u"text");
-  // user_edited is true when the sources of inputs are not being tracked.
-  test_field_data.set_is_user_edited(true);
   test_field_data.set_max_length(kTextInputFieldMaxLength);
 
   test_form_data.set_fields({test_field_data});
@@ -110,7 +111,6 @@ class FormActivityTabHelperTest : public AutofillTestWithWebState {
     web::FakeWebClient* web_client =
         static_cast<web::FakeWebClient*>(GetWebClient());
     std::vector<JavaScriptFeature*> features = {
-        FormUtilJavaScriptFeature::GetInstance(),
         FormHandlersJavaScriptFeature::GetInstance(),
         AutofillJavaScriptFeature::GetInstance(),
         ProgrammaticFormSubmissionHandlerJavaScriptFeature::GetInstance(),
@@ -160,9 +160,103 @@ class FormActivityTabHelperTest : public AutofillTestWithWebState {
     EXPECT_EQ(params, expected_activity_params);
   }
 
+  // Returns the value of `__gCrHasBeenPassword` symbol for the specified HTML
+  // element
+  id GetHasBeenPasswordForElement(NSString* element_id) {
+    NSString* script =
+        [NSString stringWithFormat:@"document.getElementById('%@')[Symbol.for('"
+                                   @"__gCrHasBeenPassword')]",
+                                   element_id];
+    return ExecuteJavaScript(script);
+  }
+
   base::HistogramTester histogram_tester_;
   std::unique_ptr<TestFormActivityObserver> observer_;
 };
+
+// Tests that a password input element added dynamically is marked as has been
+// password.
+TEST_F(FormActivityTabHelperTest, TestPasswordSymbolSetOnNewElement) {
+  base::test::ScopedFeatureList feature_list(kAutofillTrackPasswordFieldsIos);
+
+  // Load an empty page so main_frame exists.
+  LoadHtml(@"<div />");
+
+  web::WebFramesManager* frames_manager =
+      autofill::AutofillJavaScriptFeature::GetInstance()->GetWebFramesManager(
+          web_state());
+  web::WebFrame* main_frame = frames_manager->GetMainWebFrame();
+  ASSERT_TRUE(main_frame);
+
+  autofill::FormHandlersJavaScriptFeature::GetInstance()->TrackFormMutations(
+      main_frame, /*mutation_tracking_delay=*/200);
+
+  // Adds a password input in the page to see if the mutation callback
+  // will set the attribute correctly.
+  ExecuteJavaScript(
+      @"document.body.innerHTML = '<input type=\"password\" id=\"pw\"/>';");
+
+  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForJSCompletionTimeout, ^bool {
+    return [GetHasBeenPasswordForElement(@"pw") isEqual:@YES];
+  }));
+}
+
+// Tests that an input is marked as has been password when the type changes to
+// password.
+TEST_F(FormActivityTabHelperTest, TestPasswordSymbolSetOnTypeChange) {
+  base::test::ScopedFeatureList feature_list(kAutofillTrackPasswordFieldsIos);
+
+  LoadHtml(@"<input type='text' id='user'/>"
+            "<input type='email' id='email'/>"
+            "<input type='password' id='pw'/>");
+
+  web::WebFramesManager* frames_manager =
+      autofill::AutofillJavaScriptFeature::GetInstance()->GetWebFramesManager(
+          web_state());
+  web::WebFrame* main_frame = frames_manager->GetMainWebFrame();
+  ASSERT_TRUE(main_frame);
+
+  autofill::FormHandlersJavaScriptFeature::GetInstance()->TrackFormMutations(
+      main_frame, /*mutation_tracking_delay=*/200);
+
+  // Loading the page should have set the attribute since the input is a
+  // password.
+  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForJSCompletionTimeout, ^bool {
+    return [GetHasBeenPasswordForElement(@"pw") isEqual:@YES];
+  }));
+
+  // Change the type to text to simulate `Show Password`.
+  ExecuteJavaScript(@"document.getElementById('pw').type = 'text';"
+                     "document.getElementById('email').remove();");
+
+  // The input still have the attribute set correctly.
+  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForJSCompletionTimeout, ^bool {
+    return [GetHasBeenPasswordForElement(@"pw") isEqual:@YES];
+  }));
+}
+
+// Tests that a password input is not marked as has been password if the feature
+// is disabled.
+TEST_F(FormActivityTabHelperTest, TestPasswordSymbolFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kAutofillTrackPasswordFieldsIos);
+
+  LoadHtml(@"<input type='password' id='pw'/>");
+
+  web::WebFramesManager* frames_manager =
+      autofill::AutofillJavaScriptFeature::GetInstance()->GetWebFramesManager(
+          web_state());
+  web::WebFrame* main_frame = frames_manager->GetMainWebFrame();
+  ASSERT_TRUE(main_frame);
+
+  autofill::FormHandlersJavaScriptFeature::GetInstance()->TrackFormMutations(
+      main_frame, /*mutation_tracking_delay=*/200);
+
+  // The Has Been Password symbol is not set since the feature is disabled
+  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForJSCompletionTimeout, ^bool {
+    return GetHasBeenPasswordForElement(@"pw") == nil;
+  }));
+}
 
 // Tests that observer is called on form submission using submit control.
 TEST_F(FormActivityTabHelperTest, TestObserverDocumentSubmitted) {
@@ -712,17 +806,14 @@ TEST_F(FormMutationTest, RemoveFormlessFields) {
   const FieldRendererId phone_id = FieldRendererId(4);
   const FieldRendererId url_id = FieldRendererId(5);
   const FieldRendererId number_id = FieldRendererId(6);
-  const FieldRendererId checkbox_id = FieldRendererId(7);
-  const FieldRendererId radio_id = FieldRendererId(8);
-  const FieldRendererId select_id = FieldRendererId(9);
-  const FieldRendererId textarea_id = FieldRendererId(10);
+  const FieldRendererId select_id = FieldRendererId(7);
+  const FieldRendererId textarea_id = FieldRendererId(8);
 
   EXPECT_THAT(form_removal_params.value().removed_forms, IsEmpty());
 
   EXPECT_THAT(form_removal_params.value().removed_unowned_fields,
               UnorderedElementsAre(password_id, text_id, email_id, phone_id,
-                                   url_id, number_id, checkbox_id, radio_id,
-                                   select_id, textarea_id));
+                                   url_id, number_id, select_id, textarea_id));
 }
 
 // Tests that a new form triggers form_changed event.
@@ -817,19 +908,20 @@ INSTANTIATE_TEST_SUITE_P(
 // in the isolated world enabled.
 // TODO(crbug.com/359538514): Remove this fixture and move test back to
 // FormActivityTabHelperTest once isolated world for Autofill is launched.
-class FormSubmittedHookTest : public WithFeatureOverride,
-                              public FormActivityTabHelperTest {
+class FormSubmittedHookTest : public FormActivityTabHelperTest {
  public:
-  FormSubmittedHookTest()
-      : WithFeatureOverride(kAutofillIsolatedWorldForJavascriptIos),
-        FormActivityTabHelperTest() {
+  FormSubmittedHookTest() : FormActivityTabHelperTest() {
     web::FakeWebClient* web_client =
         static_cast<web::FakeWebClient*>(GetWebClient());
+
+    renderer_id_feature_ =
+        autofill::test::CreateRendererIdTestJavaScriptFeature();
+
     web_client->SetJavaScriptFeatures({
-        FormUtilJavaScriptFeature::GetInstance(),
-        feature_container_.form_handlers_java_script_feature(),
-        feature_container_.autofill_java_script_feature(),
+        FormHandlersJavaScriptFeature::GetInstance(),
+        AutofillJavaScriptFeature::GetInstance(),
         ProgrammaticFormSubmissionHandlerJavaScriptFeature::GetInstance(),
+        renderer_id_feature_.get(),
     });
   }
 
@@ -842,7 +934,7 @@ class FormSubmittedHookTest : public WithFeatureOverride,
       return false;
     }
     __block bool finished = false;
-    feature_container_.autofill_java_script_feature()->FetchForms(
+    AutofillJavaScriptFeature::GetInstance()->FetchForms(
         main_frame, base::BindOnce(^(NSString* result) {
           finished = true;
         }));
@@ -852,32 +944,30 @@ class FormSubmittedHookTest : public WithFeatureOverride,
     });
   }
 
-  //  Test instances of JavaScriptFeature's that are injected in a different
-  //  content world depending on kAutofillIsolatedWorldForJavascriptIos.
-  //  TODO(crbug.com/359538514): Remove this variable and use
-  //  the statically stored instances once Autofill in the isolated
-  //  world is launched.
-  TestAutofillJavaScriptFeatureContainer feature_container_;
+ private:
+  std::unique_ptr<web::JavaScriptFeature> renderer_id_feature_;
 };
 
 // Validate that programmatic form submissions are detected and sent to
 // observers of the tab helper.
-TEST_P(FormSubmittedHookTest, TestFormSubmittedHook) {
+TEST_F(FormSubmittedHookTest, TestFormSubmittedHook) {
   LoadHtml(kTestHTMLForm);
 
   WebFrame* main_frame = WaitForMainFrame();
   ASSERT_TRUE(main_frame);
 
   AutofillFormFeaturesJavaScriptFeature::GetInstance()
-      ->SetAutofillIsolatedContentWorld(main_frame, IsParamFeatureEnabled());
+      ->SetAutofillIsolatedContentWorld(main_frame, true);
 
   web::test::ExecuteJavaScriptForFeature(
       web_state(),
       @"var form = document.forms[0];"
-       "__gCrWeb.fill.setUniqueIDIfNeeded(form);"
+       "__gCrWeb.getRegisteredApi('renderer_id_test').getFunction('"
+       "setUniqueIDIfNeeded')(form);"
        "var input = document.getElementById('text');"
-       "__gCrWeb.fill.setUniqueIDIfNeeded(input);",
-      feature_container_.autofill_java_script_feature());
+       "__gCrWeb.getRegisteredApi('renderer_id_test').getFunction('"
+       "setUniqueIDIfNeeded')(input);",
+      AutofillJavaScriptFeature::GetInstance());
 
   ASSERT_FALSE(observer_->submit_document_info());
 
@@ -887,12 +977,11 @@ TEST_P(FormSubmittedHookTest, TestFormSubmittedHook) {
       web_state(), @"document.forms[0].submit();",
       ProgrammaticFormSubmissionHandlerJavaScriptFeature::GetInstance());
 
-  FormData kTestFormData = BuildTestFormData(main_frame->GetFrameId());
+  FormData test_form_data = BuildTestFormData(main_frame->GetFrameId());
 
   ASSERT_TRUE(observer_->submit_document_info());
-  EXPECT_EQ(web_state(), observer_->submit_document_info()->web_state);
   EXPECT_EQ(main_frame, observer_->submit_document_info()->sender_frame);
-  EXPECT_EQ(kTestFormData, observer_->submit_document_info()->form_data);
+  EXPECT_EQ(test_form_data, observer_->submit_document_info()->form_data);
   EXPECT_FALSE(observer_->submit_document_info()->has_user_gesture);
 
   histogram_tester_.ExpectUniqueSample(kProgrammaticFormSubmissionHistogram,
@@ -907,9 +996,7 @@ TEST_P(FormSubmittedHookTest, TestFormSubmittedHook) {
 
 // Validate that programmatic form submissions are detected and sent to
 // observers of the tab helper.
-TEST_P(FormSubmittedHookTest, TestFormSubmittedHookAcrossIframes) {
-  base::test::ScopedFeatureList feature(features::kAutofillAcrossIframesIos);
-
+TEST_F(FormSubmittedHookTest, TestFormSubmittedHookAcrossIframes) {
   LoadHtml(kTestHTMLFormWithIframes);
 
   WebFrame* main_frame = WaitForMainFrame();
@@ -917,13 +1004,12 @@ TEST_P(FormSubmittedHookTest, TestFormSubmittedHookAcrossIframes) {
 
   // Set feature flags in both worlds.
   AutofillFormFeaturesJavaScriptFeature::GetInstance()
-      ->SetAutofillIsolatedContentWorld(main_frame, IsParamFeatureEnabled());
+      ->SetAutofillIsolatedContentWorld(main_frame, true);
   AutofillFormFeaturesJavaScriptFeature::GetInstance()
       ->SetAutofillAcrossIframes(main_frame, true);
   AutofillFormFeaturesJavaScriptFeature::GetInstance()
       ->SetAutofillIsolatedContentWorld(
-          WaitForMainFrame(web::ContentWorld::kPageContentWorld),
-          IsParamFeatureEnabled());
+          WaitForMainFrame(web::ContentWorld::kPageContentWorld), true);
   AutofillFormFeaturesJavaScriptFeature::GetInstance()
       ->SetAutofillAcrossIframes(
           WaitForMainFrame(web::ContentWorld::kPageContentWorld), true);
@@ -950,5 +1036,4 @@ TEST_P(FormSubmittedHookTest, TestFormSubmittedHookAcrossIframes) {
                          VariantWith<RemoteFrameToken>(IsTrue()))));
 }
 
-INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(FormSubmittedHookTest);
 }  // namespace autofill

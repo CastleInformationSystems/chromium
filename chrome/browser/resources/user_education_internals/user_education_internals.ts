@@ -6,19 +6,25 @@ import '/strings.m.js';
 import 'chrome://resources/cr_components/help_bubble/help_bubble.js';
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import 'chrome://resources/cr_elements/cr_expand_button/cr_expand_button.js';
+import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
 import 'chrome://resources/cr_elements/cr_menu_selector/cr_menu_selector.js';
 import 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar.js';
 import 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar_search_field.js';
+import '//resources/cr_elements/cr_input/cr_input.js';
 import '//resources/cr_elements/icons.html.js';
 import './user_education_internals_card.js';
 import './user_education_whats_new_internals_card.js';
 
+// <if expr="not is_chromeos">
+import type {CrInputElement} from '//resources/cr_elements/cr_input/cr_input.js';
+// </if>
+
 import {ColorChangeUpdater} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
 import {HelpBubbleMixinLit} from 'chrome://resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
-import {CrContainerShadowMixinLit} from 'chrome://resources/cr_elements/cr_container_shadow_mixin_lit.js';
-import type {CrMenuSelector} from 'chrome://resources/cr_elements/cr_menu_selector/cr_menu_selector.js';
+import type {CrMenuSelectorElement} from 'chrome://resources/cr_elements/cr_menu_selector/cr_menu_selector.js';
 import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
+import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
@@ -31,12 +37,14 @@ export interface UserEducationInternalsElement {
   $: {
     content: HTMLElement,
     errorMessageToast: CrToastElement,
-    menu: CrMenuSelector,
+    menu: CrMenuSelectorElement,
+    // <if expr="not is_chromeos">
+    whatsNewVersionOverride: CrInputElement,
+    // </if>
   };
 }
 
-const UserEducationInternalsElementBase =
-    CrContainerShadowMixinLit(HelpBubbleMixinLit(CrLitElement));
+const UserEducationInternalsElementBase = HelpBubbleMixinLit(CrLitElement);
 
 export class UserEducationInternalsElement extends
     UserEducationInternalsElementBase {
@@ -67,6 +75,7 @@ export class UserEducationInternalsElement extends
       featurePromos_: {type: Array},
       featurePromoErrorMessage_: {type: String},
       narrow_: {type: Boolean},
+      newBadges_: {type: Array},
 
       /**
        * Indicates if the information about session data is expanded or
@@ -76,44 +85,44 @@ export class UserEducationInternalsElement extends
         type: Boolean,
         value: false,
       },
+
+      ntpPromoPreferencesExpanded_: {
+        type: Boolean,
+        value: false,
+      },
+
+      /**
+       * The current version used to request the What's New page.
+       */
+      whatsNewVersionToRequest_: {
+        type: Number,
+      },
     };
   }
 
-  filter: string = '';
-  protected tutorials_: FeaturePromoDemoPageInfo[] = [];
-  protected featurePromos_: FeaturePromoDemoPageInfo[] = [];
-  protected newBadges_: FeaturePromoDemoPageInfo[] = [];
+  accessor filter: string = '';
+  protected accessor tutorials_: FeaturePromoDemoPageInfo[] = [];
+  protected accessor featurePromos_: FeaturePromoDemoPageInfo[] = [];
+  protected accessor newBadges_: FeaturePromoDemoPageInfo[] = [];
   protected whatsNewModules_: WhatsNewModuleDemoPageInfo[] = [];
   protected whatsNewEditions_: WhatsNewEditionDemoPageInfo[] = [];
-  protected featurePromoErrorMessage_: string = '';
-  protected narrow_: boolean = false;
-  protected sessionExpanded_: boolean = false;
+  protected ntpPromos_: FeaturePromoDemoPageInfo[] = [];
+  protected ntpPromoPreferences_: FeaturePromoDemoPageData[] = [];
+  protected accessor ntpPromoPreferencesExpanded_: boolean = false;
+  protected accessor featurePromoErrorMessage_: string = '';
+  protected accessor narrow_: boolean = false;
+  protected accessor sessionExpanded_: boolean = false;
   protected sessionData_: FeaturePromoDemoPageData[] = [];
+  protected accessor whatsNewVersionToRequest_: number =
+      loadTimeData.getInteger('whatsNewVersionToRequest');
+  protected currentChromeVersion_: number =
+      loadTimeData.getInteger('currentChromeVersion');
 
   private handler_: UserEducationInternalsPageHandlerInterface;
 
   constructor() {
     super();
     this.handler_ = UserEducationInternalsPageHandler.getRemote();
-  }
-
-  override updated(changedProperties: PropertyValues) {
-    super.updated(changedProperties as PropertyValues<this>);
-
-    // There is a self-referential demo IPH for showing a help bubble in a
-    // WebUI (specifically, this WebUI). Because of that, the target anchor for
-    // the help bubble needs to be registered.
-    //
-    // However, because we want to attach the help bubble to an element
-    // dynamically created, we have to wait until after the element is
-    // populated to register the anchor element.
-    if (changedProperties.has('featurePromos_')) {
-      if (this.shadowRoot.querySelector('#IPH_WebUiHelpBubbleTest')) {
-        this.registerHelpBubble(
-            'kWebUIIPHDemoElementIdentifier',
-            ['#IPH_WebUiHelpBubbleTest', '#launch']);
-      }
-    }
   }
 
   override firstUpdated() {
@@ -142,13 +151,40 @@ export class UserEducationInternalsElement extends
     this.handler_.getWhatsNewEditions().then(({whatsNewEditions}) => {
       this.whatsNewEditions_ = whatsNewEditions;
     });
+
+    this.handler_.getNtpPromos().then(({ntpPromos}) => {
+      this.ntpPromos_ = ntpPromos;
+    });
+
+    this.handler_.getNtpPromoPreferences().then(({ntpPromoPreferences}) => {
+      this.ntpPromoPreferences_ = ntpPromoPreferences;
+    });
+  }
+
+  override updated(changedProperties: PropertyValues) {
+    super.updated(changedProperties as PropertyValues<this>);
+
+    // There is a self-referential demo IPH for showing a help bubble in a
+    // WebUI (specifically, this WebUI). Because of that, the target anchor for
+    // the help bubble needs to be registered.
+    //
+    // However, because we want to attach the help bubble to an element
+    // dynamically created, we have to wait until after the element is
+    // populated to register the anchor element.
+    if (changedProperties.has('featurePromos_')) {
+      if (this.shadowRoot.querySelector('#IPH_WebUiHelpBubbleTest')) {
+        this.registerHelpBubble(
+            'kWebUIIPHDemoElementIdentifier',
+            ['#IPH_WebUiHelpBubbleTest', '#launch']);
+      }
+    }
   }
 
   protected onSearchChanged_(e: CustomEvent<string>) {
     this.filter = e.detail.toLowerCase();
   }
 
-  protected startTutorial_(e: CustomEvent) {
+  protected onTutorialPromoLaunch_(e: CustomEvent<string>) {
     const id = e.detail;
     this.featurePromoErrorMessage_ = '';
 
@@ -160,7 +196,7 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected showFeaturePromo_(e: CustomEvent) {
+  protected onFeaturePromoPromoLaunch_(e: CustomEvent<string>) {
     const id = e.detail;
     this.featurePromoErrorMessage_ = '';
 
@@ -178,7 +214,7 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected clearPromoData_(e: CustomEvent) {
+  protected onFeaturePromoClearPromoData_(e: CustomEvent<string>) {
     const id = e.detail;
     this.featurePromoErrorMessage_ = '';
 
@@ -189,12 +225,18 @@ export class UserEducationInternalsElement extends
       } else {
         this.handler_.getFeaturePromos().then(({featurePromos}) => {
           this.featurePromos_ = featurePromos;
+          this.requestUpdate();
         });
       }
     });
   }
 
-  protected clearSessionData_() {
+  protected onClearSessionDataClick_() {
+    if (!confirm(
+            'This will reset the browser to a "fresh profile" state,' +
+            ' which may trigger multiple grace periods. Proceed?')) {
+      return;
+    }
     this.handler_.clearSessionData().then(({errorMessage}) => {
       this.featurePromoErrorMessage_ = errorMessage;
       if (errorMessage !== '') {
@@ -202,12 +244,41 @@ export class UserEducationInternalsElement extends
       } else {
         this.handler_.getSessionData().then(({sessionData}) => {
           this.sessionData_ = sessionData;
+          this.requestUpdate();
         });
       }
     });
   }
 
-  protected clearNewBadgeData_(e: CustomEvent) {
+  protected onForceNewSessionClick_() {
+    this.handler_.forceNewSession().then(({errorMessage}) => {
+      this.featurePromoErrorMessage_ = errorMessage;
+      if (errorMessage !== '') {
+        this.$.errorMessageToast.show();
+      } else {
+        this.handler_.getSessionData().then(({sessionData}) => {
+          this.sessionData_ = sessionData;
+          this.requestUpdate();
+        });
+      }
+    });
+  }
+
+  protected onRemoveGracePeriodsClick_() {
+    this.handler_.removeGracePeriods().then(({errorMessage}) => {
+      this.featurePromoErrorMessage_ = errorMessage;
+      if (errorMessage !== '') {
+        this.$.errorMessageToast.show();
+      } else {
+        this.handler_.getSessionData().then(({sessionData}) => {
+          this.sessionData_ = sessionData;
+          this.requestUpdate();
+        });
+      }
+    });
+  }
+
+  protected onNewBadgeClearPromoData_(e: CustomEvent<string>) {
     const id = e.detail;
     this.featurePromoErrorMessage_ = '';
 
@@ -218,12 +289,13 @@ export class UserEducationInternalsElement extends
       } else {
         this.handler_.getNewBadges().then(({newBadges}) => {
           this.newBadges_ = newBadges;
+          this.requestUpdate();
         });
       }
     });
   }
 
-  protected clearWhatsNewData_() {
+  protected onClearWhatsNewData_() {
     this.featurePromoErrorMessage_ = '';
 
     this.handler_.clearWhatsNewData().then(({errorMessage}) => {
@@ -233,9 +305,41 @@ export class UserEducationInternalsElement extends
       } else {
         this.handler_.getWhatsNewModules().then(({whatsNewModules}) => {
           this.whatsNewModules_ = whatsNewModules;
+          this.requestUpdate();
         });
         this.handler_.getWhatsNewEditions().then(({whatsNewEditions}) => {
           this.whatsNewEditions_ = whatsNewEditions;
+          this.requestUpdate();
+        });
+      }
+    });
+  }
+
+  protected onNtpPromoClearPromoData_(e: CustomEvent<string>) {
+    const id = e.detail;
+    this.featurePromoErrorMessage_ = '';
+    this.handler_.clearNtpPromoData(id).then(({errorMessage}) => {
+      this.featurePromoErrorMessage_ = errorMessage;
+      if (errorMessage !== '') {
+        this.$.errorMessageToast.show();
+      } else {
+        this.handler_.getNtpPromos().then(({ntpPromos}) => {
+          this.ntpPromos_ = ntpPromos;
+          this.requestUpdate();
+        });
+      }
+    });
+  }
+
+  protected onClearNtpPromoPreferencesClick_() {
+    this.handler_.clearNtpPromoPreferences().then(({errorMessage}) => {
+      this.featurePromoErrorMessage_ = errorMessage;
+      if (errorMessage !== '') {
+        this.$.errorMessageToast.show();
+      } else {
+        this.handler_.getNtpPromoPreferences().then(({ntpPromoPreferences}) => {
+          this.ntpPromoPreferences_ = ntpPromoPreferences;
+          this.requestUpdate();
         });
       }
     });
@@ -265,7 +369,7 @@ export class UserEducationInternalsElement extends
     event.preventDefault();
   }
 
-  protected onSelectorActivate_(event: CustomEvent<{selected: string}>) {
+  protected onSelectorIronActivate_(event: CustomEvent<{selected: string}>) {
     const url = event.detail.selected;
     this.$.menu.selected = url;
     const idx = url.lastIndexOf('#');
@@ -281,9 +385,29 @@ export class UserEducationInternalsElement extends
     this.sessionExpanded_ = e.detail.value;
   }
 
-  protected launchWhatsNewStaging_() {
+  protected onNtpPromoPreferencesExpandedChanged_(
+      e: CustomEvent<{value: boolean}>) {
+    this.ntpPromoPreferencesExpanded_ = e.detail.value;
+  }
+
+  // <if expr="not is_chromeos">
+  protected onLaunchWhatsNewStagingClick_() {
     this.handler_.launchWhatsNewStaging();
   }
+
+  protected onWhatsNewVersionOverrideClick_() {
+    if (!this.$.whatsNewVersionOverride.validate()) {
+      return;
+    }
+    const versionOverride: number =
+        Number.parseInt(this.$.whatsNewVersionOverride.value);
+    if (Number.isNaN(versionOverride)) {
+      return;
+    }
+    this.handler_.updateWhatsNewVersionOverride(versionOverride);
+    this.whatsNewVersionToRequest_ = versionOverride;
+  }
+  // </if>
 }
 
 declare global {

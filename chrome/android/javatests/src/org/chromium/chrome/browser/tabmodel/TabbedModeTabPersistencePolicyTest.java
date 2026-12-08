@@ -6,39 +6,46 @@ package org.chromium.chrome.browser.tabmodel;
 
 import static androidx.test.espresso.matcher.ViewMatchers.assertThat;
 
+import static org.junit.Assert.assertNotNull;
+import static org.mockito.Mockito.when;
+
+import static org.chromium.base.test.util.Batch.UNIT_TESTS;
+
 import android.app.Activity;
 import android.content.Context;
+import android.util.Pair;
 
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.hamcrest.Matchers;
 import org.junit.After;
-import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.lifetime.Destroyable;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.test.util.AdvancedMockContext;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
-import org.chromium.chrome.browser.app.tabmodel.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.app.tabmodel.TabbedModeTabModelOrchestrator;
+import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.crypto.CipherFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
 import org.chromium.chrome.browser.price_tracking.PriceTrackingFeatures;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
@@ -49,9 +56,10 @@ import org.chromium.chrome.browser.tab.TabStateExtractor;
 import org.chromium.chrome.browser.tab.WebContentsState;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
 import org.chromium.chrome.browser.tabmodel.TabPersistenceFileInfo.TabStateFileInfo;
-import org.chromium.chrome.browser.tabmodel.TabPersistentStore.TabModelSelectorMetadata;
 import org.chromium.chrome.browser.tabmodel.TabPersistentStore.TabPersistentStoreObserver;
 import org.chromium.chrome.browser.tabpersistence.TabStateDirectory;
+import org.chromium.chrome.browser.tabwindow.TabModelSelectorFactory;
+import org.chromium.chrome.browser.tabwindow.WindowId;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModel;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModelSelector;
@@ -61,13 +69,16 @@ import org.chromium.url.GURL;
 import java.nio.ByteBuffer;
 
 /**
- * Tests for the tabbed-mode persisitence policy. TODO: Consider turning this into a unit test after
+ * Tests for the tabbed-mode persistence policy. TODO: Consider turning this into a unit test after
  * resolving the task involving disk I/O.
  */
+@Batch(UNIT_TESTS)
 @RunWith(ChromeJUnit4ClassRunner.class)
 public class TabbedModeTabPersistencePolicyTest {
     private static final WebContentsState WEB_CONTENTS_STATE =
-            new WebContentsState(ByteBuffer.allocateDirect(100));
+            new WebContentsState(
+                    ByteBuffer.allocateDirect(100),
+                    WebContentsState.CONTENTS_STATE_CURRENT_VERSION);
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -76,9 +87,10 @@ public class TabbedModeTabPersistencePolicyTest {
     @Mock Profile mIncognitoProfile;
     @Mock ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
     @Mock ModalDialogManager mModalDialogManager;
+    @Mock MismatchedIndicesHandler mMismatchedIndicesHandler;
+    @Mock TabModelSelector mArchivedTabModelSelector;
 
     private TestTabModelDirectory mMockDirectory;
-    private AdvancedMockContext mAppContext;
     private CipherFactory mCipherFactory;
 
     @Before
@@ -86,34 +98,48 @@ public class TabbedModeTabPersistencePolicyTest {
         TabWindowManagerSingleton.setTabModelSelectorFactoryForTesting(
                 new TabModelSelectorFactory() {
                     @Override
-                    public TabModelSelector buildSelector(
+                    public TabModelSelector buildTabbedSelector(
                             Context context,
                             ModalDialogManager modalDialogManager,
                             OneshotSupplier<ProfileProvider> profileProviderSupplier,
                             TabCreatorManager tabCreatorManager,
-                            NextTabPolicySupplier nextTabPolicySupplier) {
+                            NextTabPolicySupplier nextTabPolicySupplier,
+                            MultiInstanceManager multiInstanceManager) {
                         return new MockTabModelSelector(mProfile, mIncognitoProfile, 0, 0, null);
                     }
+
+                    @Override
+                    public Pair<TabModelSelector, Destroyable> buildHeadlessSelector(
+                            @WindowId int windowId, Profile profile) {
+                        return Pair.create(null, null);
+                    }
                 });
-        mAppContext =
+        AdvancedMockContext appContext =
                 new AdvancedMockContext(
                         InstrumentationRegistry.getInstrumentation()
                                 .getTargetContext()
                                 .getApplicationContext());
-        ContextUtils.initApplicationContextForTests(mAppContext);
+        ContextUtils.initApplicationContextForTests(appContext);
 
         mMockDirectory =
                 new TestTabModelDirectory(
-                        mAppContext,
+                        appContext,
                         "TabbedModeTabPersistencePolicyTest",
                         TabStateDirectory.TABBED_MODE_DIRECTORY);
         TabStateDirectory.setBaseStateDirectoryForTests(mMockDirectory.getBaseDirectory());
 
         mCipherFactory = new CipherFactory();
 
-        Mockito.when(mProfileProvider.getOriginalProfile()).thenReturn(mProfile);
-        Mockito.when(mIncognitoProfile.isOffTheRecord()).thenReturn(true);
+        when(mProfileProvider.getOriginalProfile()).thenReturn(mProfile);
+        when(mIncognitoProfile.isOffTheRecord()).thenReturn(true);
         PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(false);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    when(mArchivedTabModelSelector.isTabStateInitialized()).thenReturn(true);
+                    TabWindowManagerSingleton.getInstance()
+                            .setArchivedTabModelSelector(mArchivedTabModelSelector);
+                });
     }
 
     @After
@@ -125,6 +151,10 @@ public class TabbedModeTabPersistencePolicyTest {
         }
 
         TabWindowManagerSingleton.resetTabModelSelectorFactoryForTesting();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    TabWindowManagerSingleton.getInstance().setArchivedTabModelSelector(null);
+                });
     }
 
     private TabbedModeTabModelOrchestrator buildTestTabModelSelector(
@@ -144,7 +174,8 @@ public class TabbedModeTabPersistencePolicyTest {
                                         return new GURL("https://www.google.com");
                                     }
                                 };
-                        tab.initialize(null, null, null, null, null, null, false, null, false);
+                        tab.initialize(
+                                null, null, null, null, null, null, false, null, false, false);
                         return tab;
                     }
                 };
@@ -170,25 +201,23 @@ public class TabbedModeTabPersistencePolicyTest {
                                     profileProviderSupplier,
                                     null,
                                     null,
-                                    (activityAtRequestedIndex,
-                                            isActivityInAppTasks,
-                                            isActivityInSameTask) -> false,
+                                    null,
+                                    mMismatchedIndicesHandler,
                                     0);
                             TabModelSelector selector = tmpOrchestrator.getTabModelSelector();
                             ((MockTabModelSelector) selector)
                                     .initializeTabModels(normalTabModel, incognitoTabModel);
                             return tmpOrchestrator;
                         });
-        TabPersistentStore store =
+        TabPersistentStoreImpl store =
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> {
-                            TabPersistentStore tmpStore =
+                            TabPersistentStoreImpl tmpStore =
                                     orchestrator.getTabPersistentStoreForTesting();
                             tmpStore.addObserver(
                                     new TabPersistentStoreObserver() {
                                         @Override
-                                        public void onMetadataSavedAsynchronously(
-                                                TabModelSelectorMetadata metadata) {
+                                        public void onMetadataSavedAsynchronously() {
                                             callbackSignal.notifyCalled();
                                         }
                                     });
@@ -226,7 +255,7 @@ public class TabbedModeTabPersistencePolicyTest {
         while (tabModel.getCount() > 0) tabModel.removeTab(tabModel.getTabAt(0));
     }
 
-    private void addTabToSaveQueue(TabPersistentStore store, TabModel tabModel, Tab tab) {
+    private void addTabToSaveQueue(TabPersistentStoreImpl store, TabModel tabModel, Tab tab) {
         TabState tabState = new TabState();
         tabState.contentsState = WEB_CONTENTS_STATE;
         TabStateExtractor.setTabStateForTesting(tab.getId(), tabState);
@@ -241,19 +270,16 @@ public class TabbedModeTabPersistencePolicyTest {
     @Test
     @Feature("TabPersistentStore")
     @MediumTest
-    @DisableFeatures({
-        ChromeFeatureList.TAB_WINDOW_MANAGER_REPORT_INDICES_MISMATCH,
-        ChromeFeatureList.ANDROID_TAB_DECLUTTER_RESCUE_KILLSWITCH
-    })
+    @DisableFeatures({ChromeFeatureList.TAB_WINDOW_MANAGER_REPORT_INDICES_MISMATCH})
     public void testCleanupInstanceState() throws Throwable {
-        Assert.assertNotNull(TabStateDirectory.getOrCreateBaseStateDirectory());
+        assertNotNull(TabStateDirectory.getOrCreateBaseStateDirectory());
 
         // Delete instance 1. Among the tabs (4, 6, 7) (12, 14, 19), only (4, 12, 14)
         // are not used by any other instances, therefore will be the target for cleanup.
         //
         // We remove the tabs to simulate that they weren't cleaned up and the instance is not
         // running. A running instance would have had its tabs closed in
-        // MultiInstanceManagerApi31#closeInstance already. Failing to do so will throw an
+        // MultiInstanceManagerApi31#closeWindow already. Failing to do so will throw an
         // IllegalStateException.
         buildTestTabModelSelector(
                 new int[] {3, 5, 7}, new int[] {11, 13, 17}, /* removeTabs= */ false);

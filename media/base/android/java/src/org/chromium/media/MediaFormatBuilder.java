@@ -28,33 +28,12 @@ class MediaFormatBuilder {
             boolean allowAdaptivePlayback,
             int profile) {
         MediaFormat format = MediaFormat.createVideoFormat(mime, width, height);
-        if (format == null) return null;
         setCodecSpecificData(format, csds);
         if (hdrMetadata != null) {
             hdrMetadata.addMetadataToFormat(format);
         }
         addInputSizeInfoToFormat(format, allowAdaptivePlayback);
         addProfileInfoToFormat(format, profile);
-        return format;
-    }
-
-    public static MediaFormat createVideoEncoderFormat(
-            String mime,
-            int width,
-            int height,
-            int bitrateMode,
-            int bitRate,
-            int frameRate,
-            int iFrameInterval,
-            int colorFormat,
-            boolean allowAdaptivePlayback) {
-        MediaFormat format = MediaFormat.createVideoFormat(mime, width, height);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameInterval);
-        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat);
-        format.setInteger(MediaFormat.KEY_BITRATE_MODE, bitrateMode);
-        addInputSizeInfoToFormat(format, allowAdaptivePlayback);
         return format;
     }
 
@@ -117,7 +96,7 @@ class MediaFormatBuilder {
         }
         int maxWidth = Math.max(128, format.getInteger(MediaFormat.KEY_WIDTH));
         if (allowAdaptivePlayback && format.containsKey(MediaFormat.KEY_MAX_WIDTH)) {
-            maxWidth = Math.max(maxHeight, format.getInteger(MediaFormat.KEY_MAX_WIDTH));
+            maxWidth = Math.max(maxWidth, format.getInteger(MediaFormat.KEY_MAX_WIDTH));
         }
         int maxPixels;
         int minCompressionRatio;

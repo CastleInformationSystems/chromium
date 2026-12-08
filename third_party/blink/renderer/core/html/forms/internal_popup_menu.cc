@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/core/html/forms/internal_popup_menu.h"
 
 #include "base/containers/span.h"
+#include "base/strings/string_view_util.h"
 #include "build/build_config.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/blink/public/platform/platform.h"
@@ -20,7 +21,7 @@
 #include "third_party/blink/renderer/core/dom/element_traversal.h"
 #include "third_party/blink/renderer/core/dom/events/scoped_event_queue.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
-#include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
 #include "third_party/blink/renderer/core/geometry/dom_rect.h"
@@ -43,6 +44,8 @@
 #include "third_party/blink/renderer/platform/fonts/font_selector_client.h"
 #include "third_party/blink/renderer/platform/text/platform_locale.h"
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/gfx/geometry/rect.h"
 
@@ -59,8 +62,37 @@ const char* FontStyleToString(FontSelectionValue slope) {
   return "normal";
 }
 
-StringView TextTransformToString(ETextTransform transform) {
-  return GetCSSValueNameAs<StringView>(PlatformEnumToCSSValueID(transform));
+String TextTransformToString(ETextTransform transform) {
+  if (transform == ETextTransform::kNone) {
+    return "none";
+  }
+  if (transform == ETextTransform::kMathAuto) {
+    return "math-auto";
+  }
+
+  StringBuilder result;
+  if (EnumHasFlags(transform, ETextTransform::kCapitalize)) {
+    result.Append("capitalize");
+  } else if (EnumHasFlags(transform, ETextTransform::kUppercase)) {
+    result.Append("uppercase");
+  } else if (EnumHasFlags(transform, ETextTransform::kLowercase)) {
+    result.Append("lowercase");
+  }
+
+  if (EnumHasFlags(transform, ETextTransform::kFullWidth)) {
+    if (!result.empty()) {
+      result.Append(' ');
+    }
+    result.Append("full-width");
+  }
+  if (EnumHasFlags(transform, ETextTransform::kFullSizeKana)) {
+    if (!result.empty()) {
+      result.Append(' ');
+    }
+    result.Append("full-size-kana");
+  }
+
+  return result.ReleaseString();
 }
 
 StringView TextAlignToString(ETextAlign align) {
@@ -72,8 +104,8 @@ const String SerializeComputedStyleForProperty(const ComputedStyle& style,
   const CSSProperty& property = CSSProperty::Get(id);
   const CSSValue* value = property.CSSValueFromComputedStyle(
       style, nullptr, false, CSSValuePhase::kResolvedValue);
-  return String::Format("%s : %s;\n", property.GetPropertyName(),
-                        value->CssText().Utf8().c_str());
+  return UNSAFE_TODO(String::Format("%s : %s;\n", property.GetPropertyName(),
+                                    value->CssText().Utf8().c_str()));
 }
 
 const String SerializeColorScheme(const ComputedStyle& style) {
@@ -334,7 +366,7 @@ void InternalPopupMenu::WriteDocument(SegmentedBuffer& data) {
           owner_element, owner_element.GetComputedStyle(), temp_scrollbar,
           target.first);
       if (part_style) {
-        AppendOwnerElementPseudoStyles(target.second + ":hover", data,
+        AppendOwnerElementPseudoStyles(StrCat({target.second, ":hover"}), data,
                                        *part_style);
       }
     }
@@ -344,35 +376,31 @@ void InternalPopupMenu::WriteDocument(SegmentedBuffer& data) {
 
   data.Append(ChooserResourceLoader::GetPickerCommonStyleSheet());
   data.Append(ChooserResourceLoader::GetListPickerStyleSheet());
-  if (taller_options_) {
-    int padding = static_cast<int>(roundf(4 * scale_factor));
-    int min_height = static_cast<int>(roundf(24 * scale_factor));
-    PagePopupClient::AddString(String::Format("option, optgroup {"
-                                              "padding-top: %dpx;"
-                                              "}\n"
-                                              "option {"
-                                              "padding-bottom: %dpx;"
-                                              "min-block-size: %dpx;"
-                                              "display: flex;"
-                                              "align-items: center;"
-                                              "}\n",
-                                              padding, padding, min_height),
-                               data);
-    // Sets the min target size of <option> to 24x24 CSS pixels to meet
-    // Accessibility standards.
-    if (RuntimeEnabledFeatures::SelectOptionAccessibilityTargetSizeEnabled()) {
-      PagePopupClient::AddString(
-          String::Format("option {"
-                         "display: block;"
-                         "align-content: center;"
-                         "min-inline-size: %dpx;"
-                         "min-block-size: %dpx;"
-                         "box-sizing: border-box;"
-                         "}\n",
-                         min_height, std::max(24, min_height)),
-          data);
-    }
-  }
+  int padding = static_cast<int>(roundf(4 * scale_factor));
+  int min_height = static_cast<int>(roundf(24 * scale_factor));
+  PagePopupClient::AddString(String::Format("option, optgroup {"
+                                            "padding-top: %dpx;"
+                                            "}\n"
+                                            "option {"
+                                            "padding-bottom: %dpx;"
+                                            "min-block-size: %dpx;"
+                                            "display: flex;"
+                                            "align-items: center;"
+                                            "}\n",
+                                            padding, padding, min_height),
+                             data);
+  // Sets the min target size of <option> to 24x24 CSS pixels to meet
+  // Accessibility standards.
+  PagePopupClient::AddString(
+      String::Format("option {"
+                     "display: block;"
+                     "align-content: center;"
+                     "min-inline-size: %dpx;"
+                     "min-block-size: %dpx;"
+                     "box-sizing: border-box;"
+                     "}\n",
+                     min_height, std::max(24, min_height)),
+      data);
 
   PagePopupClient::AddString(
       "</style></head><body><div id=main>Loading...</div><script>\n"
@@ -385,15 +413,25 @@ void InternalPopupMenu::WriteDocument(SegmentedBuffer& data) {
   const HeapVector<Member<HTMLElement>>& items = owner_element.GetListItems();
   for (; context.list_index_ < items.size(); ++context.list_index_) {
     Element& child = *items[context.list_index_];
-    // TODO this shouldn't just look at parentNode right??
-    if (!IsA<HTMLOptGroupElement>(child.parentNode()))
-      context.FinishGroupIfNecessary();
-    if (auto* option = DynamicTo<HTMLOptionElement>(child))
+    if (auto* option = DynamicTo<HTMLOptionElement>(child)) {
+      if (!option->NearestAncestorOptgroup()) {
+        context.FinishGroupIfNecessary();
+      }
       AddOption(context, *option);
-    else if (auto* optgroup = DynamicTo<HTMLOptGroupElement>(child))
+    } else if (auto* optgroup = DynamicTo<HTMLOptGroupElement>(child)) {
+      // Nested optgroups are not supported, so we can always end any existing
+      // optgroup before starting the next one.
+      context.FinishGroupIfNecessary();
       AddOptGroup(context, *optgroup);
-    else if (auto* hr = DynamicTo<HTMLHRElement>(child))
+    } else if (auto* hr = DynamicTo<HTMLHRElement>(child)) {
+      // The parser doesn't allow <hr> inside <optgroup>, but the popup seems to
+      // support rendering it, so only close the active optgroup if there is an
+      // optgroup ancestor.
+      if (!hr->NearestAncestorOptgroup()) {
+        context.FinishGroupIfNecessary();
+      }
       AddSeparator(context, *hr);
+    }
   }
   context.FinishGroupIfNecessary();
   PagePopupClient::AddString("],\n", data);
@@ -554,7 +592,7 @@ void InternalPopupMenu::AppendOwnerElementPseudoStyles(
     const String& target,
     SegmentedBuffer& data,
     const ComputedStyle& style) {
-  PagePopupClient::AddString(target + "{ \n", data);
+  PagePopupClient::AddString(StrCat({target, "{ \n"}), data);
 
   const CSSPropertyID serialize_targets[] = {
       CSSPropertyID::kDisplay,        CSSPropertyID::kBackgroundColor,
@@ -584,9 +622,9 @@ void InternalPopupMenu::SetValueAndClosePopup(int num_value,
   DCHECK(popup_);
   DCHECK(owner_element_);
   if (!string_value.empty()) {
-    bool success;
-    int list_index = string_value.ToInt(&success);
-    DCHECK(success);
+    auto result = StringToIntLoose(string_value);
+    int list_index = result.value_or(0);
+    DCHECK(result.has_value());
 
     EventQueueScope scope;
     owner_element_->SelectOptionByPopup(list_index);
@@ -612,9 +650,7 @@ void InternalPopupMenu::SetValueAndClosePopup(int num_value,
       // Only dispatch mouseup event when the interaction was not keyboard
       // initiated.
       // https://crbug.com/40698108
-      if (!RuntimeEnabledFeatures::
-              SelectNoMouseUpForKeyboardSelectionEnabled() ||
-          !is_keyboard_event) {
+      if (!is_keyboard_event) {
         frame->GetEventHandler().HandleTargetedMouseEvent(
             owner, event, event_type_names::kMouseup, Vector<WebMouseEvent>(),
             Vector<WebMouseEvent>());
@@ -629,9 +665,9 @@ void InternalPopupMenu::SetValueAndClosePopup(int num_value,
 
 void InternalPopupMenu::SetValue(const String& value) {
   DCHECK(owner_element_);
-  bool success;
-  int list_index = value.ToInt(&success);
-  DCHECK(success);
+  auto result = StringToIntLoose(value);
+  int list_index = result.value_or(0);
+  DCHECK(result.has_value());
   owner_element_->ProvisionalSelectionChanged(list_index);
 }
 
@@ -668,10 +704,6 @@ void InternalPopupMenu::Dispose() {
 
 void InternalPopupMenu::Show(PopupMenu::ShowEventType type) {
   DCHECK(!popup_);
-  taller_options_ =
-      type == PopupMenu::kTouch ||
-      RuntimeEnabledFeatures::ForceTallerSelectPopupEnabled() ||
-      RuntimeEnabledFeatures::SelectOptionAccessibilityTargetSizeEnabled();
   popup_ = chrome_client_->OpenPagePopup(this);
 }
 
@@ -739,7 +771,7 @@ void InternalPopupMenu::DisconnectClient() {
 }
 
 void InternalPopupMenu::SetMenuListOptionsBoundsInAXTree(
-    WTF::Vector<gfx::Rect>& options_bounds,
+    Vector<gfx::Rect>& options_bounds,
     gfx::Point popup_origin) {
   WebFrameWidgetImpl* widget =
       WebLocalFrameImpl::FromFrame(owner_element_->GetDocument().GetFrame())

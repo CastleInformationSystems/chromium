@@ -12,7 +12,9 @@
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/chrome_widget_sublevel.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/sub_apps_permission_explanation.h"
 #include "components/permissions/features.h"
+#include "components/permissions/permission_util.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -44,6 +46,8 @@ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(EmbeddedPermissionPromptBaseView,
                                       kLabelViewId2);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(EmbeddedPermissionPromptBaseView,
                                       kTitleViewId);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(EmbeddedPermissionPromptBaseView,
+                                      kOkButtonId);
 
 using permissions::feature_params::PermissionElementPromptPosition;
 
@@ -85,7 +89,7 @@ int GetPermissionIconSize() {
 
 float GetScreenScaleFactor(Browser* browser) {
   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
-  return browser_view ? display::Screen::GetScreen()
+  return browser_view ? display::Screen::Get()
                             ->GetPreferredScaleFactorForWindow(
                                 browser_view->GetNativeWindow())
                             .value_or(1.0f)
@@ -130,9 +134,16 @@ EmbeddedPermissionPromptBaseView::EmbeddedPermissionPromptBaseView(
   views::View::ConvertRectToScreen(content_view, &element_rect_);
 }
 
-EmbeddedPermissionPromptBaseView::~EmbeddedPermissionPromptBaseView() = default;
+EmbeddedPermissionPromptBaseView::~EmbeddedPermissionPromptBaseView() {
+  permissions::PermissionUmaUtil::RecordBrowserAlwaysActiveWhilePrompting(
+      request_type(), /*embedded_permission_element_initiated*/ true,
+      record_browser_always_active_value());
+}
 
 void EmbeddedPermissionPromptBaseView::Show() {
+  permissions::PermissionUmaUtil::RecordPromptShownInActiveBrowser(
+      request_type(), /*embedded_permission_element_initiated*/ true,
+      record_browser_always_active_value());
   CreateWidget();
   ShowWidget();
 }
@@ -227,7 +238,9 @@ void EmbeddedPermissionPromptBaseView::PrepareToClose() {
 
 PermissionElementPromptPosition
 EmbeddedPermissionPromptBaseView::GetPromptPosition() const {
-  CHECK(base::FeatureList::IsEnabled(blink::features::kPermissionElement));
+  CHECK(base::FeatureList::IsEnabled(blink::features::kInstallElement) ||
+        base::FeatureList::IsEnabled(blink::features::kGeolocationElement) ||
+        base::FeatureList::IsEnabled(blink::features::kUserMediaElement));
   if (!base::FeatureList::IsEnabled(
           permissions::features::kPermissionElementPromptPositioning)) {
     return PermissionElementPromptPosition::kWindowMiddle;
@@ -253,8 +266,7 @@ void EmbeddedPermissionPromptBaseView::UpdateAnchor(views::Widget* widget) {
     return;
   }
   SetAnchorView(widget->GetContentsView());
-  set_parent_window(
-      platform_util::GetViewForWindow(browser()->window()->GetNativeWindow()));
+  set_parent_window(widget->GetNativeView());
 
   SetArrow(views::BubbleBorder::Arrow::BOTTOM_LEFT);
 }
@@ -280,6 +292,25 @@ void EmbeddedPermissionPromptBaseView::Init() {
   int index = 0;
   for (auto& request : requests_configuration) {
     AddRequestLine(request, index++);
+  }
+
+  if (delegate_ && delegate_->GetPermissionPromptDelegate()) {
+    if (std::optional<std::u16string> explanation =
+            GetSubAppsPermissionExplanation(
+                delegate_->GetPermissionPromptDelegate()
+                    ->GetAssociatedWebContents())) {
+      auto custom_label = std::make_unique<views::Label>(
+          *explanation, views::style::CONTEXT_DIALOG_BODY_TEXT,
+          views::style::STYLE_BODY_4);
+      custom_label->SetMultiLine(true);
+      custom_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+      custom_label->SetProperty(
+          views::kMarginsKey,
+          gfx::Insets::VH(views::LayoutProvider::Get()->GetDistanceMetric(
+                              views::DISTANCE_RELATED_CONTROL_VERTICAL),
+                          0));
+      AddChildView(std::move(custom_label));
+    }
   }
 
   SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));

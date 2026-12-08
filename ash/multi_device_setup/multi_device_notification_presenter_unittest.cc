@@ -117,7 +117,8 @@ class MultiDeviceNotificationPresenterTest : public NoSessionAshTestBase {
     delegate->SetMultiDeviceSetupBinder(base::BindRepeating(
         &multidevice_setup::MultiDeviceSetupBase::BindReceiver,
         base::Unretained(fake_multidevice_setup_.get())));
-    NoSessionAshTestBase::SetUp(std::move(delegate));
+    set_shell_delegate(std::move(delegate));
+    NoSessionAshTestBase::SetUp();
 
     test_system_tray_client_ = GetSystemTrayClient();
 
@@ -128,21 +129,15 @@ class MultiDeviceNotificationPresenterTest : public NoSessionAshTestBase {
 
   void TearDown() override {
     notification_presenter_.reset();
+    test_system_tray_client_ = nullptr;
     NoSessionAshTestBase::TearDown();
+    fake_multidevice_setup_.reset();
   }
 
   void InvokePendingMojoCalls() { notification_presenter_->FlushForTesting(); }
 
   void SignIntoAccount() {
-    TestSessionControllerClient* test_session_client =
-        GetSessionControllerClient();
-    test_session_client->AddUserSession(
-        kTestUserEmail, user_manager::UserType::kRegular,
-        /*pref_service=*/nullptr, false /* is_new_profile */);
-    test_session_client->SetSessionState(session_manager::SessionState::ACTIVE);
-    test_session_client->SwitchActiveUser(
-        AccountId::FromUserEmail(kTestUserEmail));
-
+    SimulateUserLogin({kTestUserEmail});
     InvokePendingMojoCalls();
     EXPECT_TRUE(fake_multidevice_setup_->delegate().is_bound());
   }
@@ -304,7 +299,7 @@ class MultiDeviceNotificationPresenterTest : public NoSessionAshTestBase {
   }
 
   base::HistogramTester histogram_tester_;
-  raw_ptr<TestSystemTrayClient, DanglingUntriaged> test_system_tray_client_;
+  raw_ptr<TestSystemTrayClient> test_system_tray_client_;
   TestMessageCenter test_message_center_;
   std::unique_ptr<multidevice_setup::FakeMultiDeviceSetup>
       fake_multidevice_setup_;

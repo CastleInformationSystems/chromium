@@ -69,7 +69,7 @@ AutomationInternalPerformActionFunction::Result ConvertToAXActionData(
     int32_t automation_node_id,
     const std::string& action_type_string,
     int request_id,
-    const base::Value::Dict& additional_properties,
+    const base::DictValue& additional_properties,
     const ExtensionId& extension_id,
     ui::AXActionData* action) {
   AutomationInternalPerformActionFunction::Result validation_error_result;
@@ -290,6 +290,9 @@ AutomationInternalPerformActionFunction::Result ConvertToAXActionData(
       break;
     case api::automation::ActionType::kLongClick:
       action->action = ax::mojom::Action::kLongClick;
+      break;
+    case api::automation::ActionType::kRequestLayoutBasedAction:
+      action->action = ax::mojom::Action::kRequestLayoutBasedAction;
       break;
     case api::automation::ActionType::kAnnotatePageImages:
     case api::automation::ActionType::kSignalEndOfTest:
